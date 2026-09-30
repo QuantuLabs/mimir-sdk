@@ -1064,7 +1064,7 @@ async function syntheticDlmmPlan(noop = false, ringRead = false, family: "meteor
     fixtureAccounts[oracleIndex] = { ...fixtureAccounts[oracleIndex]!, address: oracle };
   }
   if (!isClmm) poolRow.data.set(addressBytes(oracle), 552);
-  const oldTimestamp = newTimestamp - 120n;
+  const oldTimestamp = newTimestamp - (isClmm ? 120n : 240n);
   const readPlan = deriveMimirBetaCaptureReadPlan({ descriptor: fixture.input.descriptor, primary: poolRow,
     pair: fixture.input.pair, context: { observedSlot: contextSlot - 1n, observedUnixTimestamp: isClmm ? newTimestamp : 1n } });
   const candidate = await decodeMimirBetaCaptureCandidate({ ...fixture.input, context: readPlan.context, expectedPlan: readPlan,
@@ -1155,7 +1155,7 @@ async function syntheticDlmmPlan(noop = false, ringRead = false, family: "meteor
     const dlmmOracle = Buffer.alloc(128); dlmmOracle.set([139, 194, 131, 179, 140, 179, 229, 244]);
     writeU64(dlmmOracle, 8, 2n); writeU64(dlmmOracle, 16, 3n); writeU64(dlmmOracle, 24, 3n);
     writeU64(dlmmOracle, 48, oldTimestamp); writeU64(dlmmOracle, 56, oldTimestamp);
-    writeU64(dlmmOracle, 80, oldTimestamp + 60n); writeU64(dlmmOracle, 88, oldTimestamp + 60n);
+    writeU64(dlmmOracle, 80, oldTimestamp + 120n); writeU64(dlmmOracle, 88, oldTimestamp + 120n);
     writeU64(dlmmOracle, 112, newTimestamp); writeU64(dlmmOracle, 120, newTimestamp);
     oracleData = dlmmOracle;
     if (token2022Mint !== null) {
@@ -1258,6 +1258,67 @@ async function syntheticDlmmPlan(noop = false, ringRead = false, family: "meteor
   const result = await buildMimirNativeMonoPoolLiveRefreshPlan({ deployment: { cluster: "localnet", mimirProgramId: programId },
     discovery: { revalidateSelectedPools: async () => ({ slot: contextSlot - 1n, pools: [pool], freshPools: [pool] }) }, rpc } as any,
   refreshArgs) as MimirTwapLiveRefreshPlan;
+  if (rejectObservationSubstitution || !isClmm) {
+    const { evidence } = await prepareMimirBetaMonoPoolRefreshEvidence({
+      deployment: { cluster: "localnet", mimirProgramId: programId },
+      discovery: { revalidateSelectedPools: async () => ({ slot: contextSlot - 1n, pools: [pool], freshPools: [pool] }) }, rpc,
+    } as any, refreshArgs);
+    const key = (value: Address) => new PublicKey(value);
+    const owned = (value: { owner: Address; data: Uint8Array }) => ({ owner: key(value.owner), data: value.data });
+    const instruction = (value: typeof evidence.instructions[number]) => new TransactionInstruction({
+      programId: key(value.programAddress), data: Buffer.from(value.data),
+      keys: value.accounts.map((meta) => ({ pubkey: key(meta.address), isSigner: meta.isSigner, isWritable: meta.isWritable })),
+    });
+    const [tag77, tag60] = evidence.instructions.map(instruction) as [TransactionInstruction, TransactionInstruction];
+    const token2022 = (value: { address: Address; owner: Address; executable: boolean; data: Uint8Array }) =>
+      ({ address: key(value.address), owner: key(value.owner), executable: value.executable, data: value.data });
+    const verifyTag77 = (keys: typeof tag77.keys, observationState = evidence.accounts.observationState,
+      observation = { owner: evidence.observation!.owner, data: evidence.observation!.data }) => {
+      const accounts = evidence.accounts;
+      verifyMimirMonoPoolRefreshReadBundle({ programId: key(evidence.programId),
+        instructions: [new TransactionInstruction({ programId: tag77.programId, data: tag77.data, keys }), tag60], expected: {
+          payer: key(evidence.payer), feedId: evidence.feedId, twapVersion: evidence.twapVersion,
+          simulationContextSlot: evidence.simulationContextSlot, sourceSetSiblings: evidence.sourceSetSiblings,
+          accountsSiblings: evidence.accountsSiblings,
+          accounts: { feedSnapshot: key(accounts.feedSnapshot), feedConfig: key(accounts.feedConfig), registry: key(accounts.registry),
+            sourcingPlan: key(accounts.sourcingPlan), feedTwap: key(accounts.feedTwap), sourceConfig: key(accounts.sourceConfig),
+            sourceRing: key(accounts.sourceRing), baseVault: key(accounts.baseVault), quoteVault: key(accounts.quoteVault),
+            poolOrMarket: key(accounts.poolOrMarket), observationState: key(observationState!),
+            ...(accounts.ammConfig === undefined ? {} : { ammConfig: key(accounts.ammConfig) }),
+            ...(accounts.dlmmBinArrays === undefined ? {} : { dlmmBinArrays: accounts.dlmmBinArrays.map(key) }) },
+          previous: { snapshot: owned(evidence.previous.snapshot), twap: owned(evidence.previous.twap), sourceRing: owned(evidence.previous.sourceRing) },
+          post: { snapshot: owned(evidence.post.snapshot), twap: owned(evidence.post.twap), sourceRing: owned(evidence.post.sourceRing) },
+          feedConfig: owned(evidence.feedConfig), sourcingPlan: owned(evidence.sourcingPlan), sourceConfig: owned(evidence.sourceConfig),
+          registry: owned(evidence.registry), pool: owned(evidence.pool), observation: owned(observation),
+          clock: { data: evidence.clock.data },
+          ...(evidence.token2022MintAccount === undefined ? {} : { token2022MintAccount: token2022(evidence.token2022MintAccount),
+            token2022SelectedVaultAccount: token2022(evidence.token2022SelectedVaultAccount!) }),
+        } });
+    };
+    if (!isClmm) {
+      const bins = evidence.accounts.dlmmBinArrays!;
+      const v1 = token2022Mint !== null;
+      assert.ok(bins.length === 1 || bins.length === 3);
+      assert.equal(tag77.keys.length, 13 + bins.length + (v1 ? 1 : 0));
+      assert.equal(evidence.accounts.observationState, oracle);
+      assert.deepEqual(tag77.keys.slice(-4).map((meta) => meta.pubkey.toBase58()), [oracle,
+        "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", "HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu", "11111111111111111111111111111111"]);
+      assert.ok(tag77.keys.slice(6).every((meta) => !meta.isSigner && !meta.isWritable));
+      verifyTag77(tag77.keys);
+      const n = tag77.keys.length;
+      for (const mutate of [
+        (keys: typeof tag77.keys) => { keys[n - 3] = { ...keys[n - 3]!, isWritable: true }; },
+        (keys: typeof tag77.keys) => { keys[n - 3] = { ...keys[n - 3]!, isSigner: true }; },
+        (keys: typeof tag77.keys) => { keys[n - 2] = { ...keys[n - 2]!, isWritable: true }; },
+        (keys: typeof tag77.keys) => { keys[n - 2] = { ...keys[n - 2]!, isSigner: true }; },
+        (keys: typeof tag77.keys) => { [keys[n - 3], keys[n - 2]] = [keys[n - 2]!, keys[n - 3]!]; },
+        (keys: typeof tag77.keys) => { keys.splice(n - 3, 2); },
+      ]) {
+        const keys = tag77.keys.map((meta) => ({ ...meta })); mutate(keys);
+        assert.throws(() => verifyTag77(keys), /InvalidMimirMonoPoolRefreshReadBundle/);
+      }
+    }
+  }
   if (rejectObservationSubstitution) {
     const { evidence } = await prepareMimirBetaMonoPoolRefreshEvidence({
       deployment: { cluster: "localnet", mimirProgramId: programId },
@@ -1860,7 +1921,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
       const now = new DataView(first.clockData.buffer).getBigInt64(32,true);
       fingerprint = createHash("sha256").update("MIMIR_METEORA_DLMM_NATIVE_RING_V1").update(addressBytes(oracle))
         .update(addressBytes(artifact.sourceConfig)).update(addressBytes(part.pool.pool)).update(planHash)
-        .update(scalar(now-120n,8)).update(scalar(now,8)).update(Buffer.alloc(32)).digest();
+        .update(scalar(now-240n,8)).update(scalar(now,8)).update(Buffer.alloc(32)).digest();
     }
     ringData.set(fingerprint,RING_OFFSETS.lastObservationHash);
     if (options.staleSource && index === 2) writeU64(ringData,RING_OFFSETS.completedEndSlot,contextSlot-151n);

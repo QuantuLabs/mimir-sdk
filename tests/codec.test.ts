@@ -9,7 +9,7 @@ import { bytesAddress } from "../src/beta/bytes.js";
 import { sourceAdapterSupportsVersion as betaSourceAdapterSupportsVersion } from "../src/beta/types.js";
 import { ObservationKind, sourceAdapterSupportsVersion as sharedSourceAdapterSupportsVersion } from "../src/constants.js";
 import { findSourceTemporalPda } from "../src/pda.js";
-import { readRaydiumClmmPoolObservationKey } from "../src/codec.js";
+import { readRaydiumClmmPoolObservationKey, METEORA_DLMM_PROGRAMDATA_ADDRESS, ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX } from "../src/codec.js";
 import { decodeCpmmQuietTemporalModuleV2,  decodeSourceObservationRingV1Header, decodeSourceTemporalModuleV1, SOURCE_RING_DAMM_ONLYB_V1 } from "../src/codec.js";
 import { decodeMimirBetaLiveRing } from "../src/beta/liveAbi.js";
 import {  decodeMimirBetaLiveSourceTemporalModuleV1 } from "../src/beta/index.js";
@@ -2298,15 +2298,17 @@ assert.deepEqual(
   [nativeDlmmObservationStatePda[0].toBase58(), nativeDlmmObservationStatePda[1]],
 );
 const nativeDlmmOracleDiscriminator = Uint8Array.of(139, 194, 131, 179, 140, 179, 229, 244);
+const nativeDlmmT = 1_790_576_000n;
 function buildNativeDlmmOracle(params: {
   oldUpdated?: bigint;
   midUpdated?: bigint;
   newUpdated?: bigint;
   oldCumulative?: bigint;
   newCumulative?: bigint;
+  records?: readonly (readonly [cumulative: bigint, created: bigint, updated: bigint])[];
 } = {}): Uint8Array {
-  const oldUpdated = params.oldUpdated ?? 1n;
-  const newUpdated = params.newUpdated ?? 121n;
+  const oldUpdated = params.oldUpdated ?? nativeDlmmT;
+  const newUpdated = params.newUpdated ?? nativeDlmmT + 240n;
   const midUpdated = params.midUpdated ?? (oldUpdated + newUpdated) / 2n;
   const data = new Uint8Array(128);
   data.set(nativeDlmmOracleDiscriminator);
@@ -2314,14 +2316,18 @@ function buildNativeDlmmOracle(params: {
   view.setBigUint64(8, 2n, true);
   view.setBigUint64(16, 3n, true);
   view.setBigUint64(24, 3n, true);
-  const writeSample = (index: number, cumulative: bigint, timestamp: bigint) => {
+  const writeSample = (index: number, cumulative: bigint, timestamp: bigint, created = timestamp) => {
     const offset = 32 + index * 32;
     const encoded = cumulative < 0n ? (1n << 128n) + cumulative : cumulative;
     view.setBigUint64(offset, encoded & ((1n << 64n) - 1n), true);
     view.setBigUint64(offset + 8, encoded >> 64n, true);
-    view.setBigUint64(offset + 16, timestamp, true);
+    view.setBigUint64(offset + 16, created, true);
     view.setBigUint64(offset + 24, timestamp, true);
   };
+  if (params.records) {
+    params.records.forEach(([cumulative, created, updated], index) => writeSample(index, cumulative, updated, created));
+    return data;
+  }
   writeSample(0, params.oldCumulative ?? 0n, oldUpdated);
   writeSample(1, ((params.oldCumulative ?? 0n) + (params.newCumulative ?? 120n)) / 2n, midUpdated);
   writeSample(2, params.newCumulative ?? 120n, newUpdated);
@@ -2338,7 +2344,10 @@ function buildNativeDlmmPool(reverse = false): Uint8Array {
   data.set(reverse ? nativeDlmmSourceConfig.baseVault : nativeDlmmSourceConfig.quoteVault, 184);
   return data;
 }
-assert.equal(METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS, 120);
+assert.equal(METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS, 240);
+assert.equal(ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX, 1780470187n);
+assert.equal(Buffer.from(new PublicKey(METEORA_DLMM_PROGRAMDATA_ADDRESS).toBytes()).toString("hex"),
+  "f6158048804122cbd528149bb50667d1a8e3f4a7493b8f54d92775954f32ca58");
 assert.equal(METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS, 60);
 const nativeDlmmPool = buildNativeDlmmPool();
 const copiedNativeDlmmObservationKey = readMeteoraDlmmPoolObservationKey(nativeDlmmPool);
@@ -2351,14 +2360,14 @@ malformedNativeDlmmPool[0] ^= 1;
 assert.throws(() => readMeteoraDlmmPoolObservationKey(malformedNativeDlmmPool));
 const nativeDlmmOracle = buildNativeDlmmOracle();
 const nativeDlmmSample = extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle });
-assert.equal(nativeDlmmSample.oldTimestamp, 1n);
-assert.equal(nativeDlmmSample.newTimestamp - nativeDlmmSample.oldTimestamp, 120n);
+assert.equal(nativeDlmmSample.oldTimestamp, nativeDlmmT);
+assert.equal(nativeDlmmSample.newTimestamp - nativeDlmmSample.oldTimestamp, 240n);
 assert.deepEqual(
-  extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: 181n }),
+  extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: nativeDlmmT + 300n }),
   nativeDlmmSample,
 );
-assert.throws(() => extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: 182n }));
-assert.throws(() => extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: 120n }));
+assert.throws(() => extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: nativeDlmmT + 301n }));
+assert.throws(() => extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: nativeDlmmT + 239n }));
 assert.throws(() => extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: -1n }));
 assert.throws(() => extractMeteoraDlmmNativeTwapSample({
   oracleData: nativeDlmmOracle, currentTimestamp: 1n << 64n,
@@ -2367,29 +2376,68 @@ const malformedNativeDlmmOracle = Uint8Array.from(nativeDlmmOracle);
 malformedNativeDlmmOracle[0] ^= 1;
 assert.throws(() => extractMeteoraDlmmNativeTwapSample({ oracleData: malformedNativeDlmmOracle }));
 assert.throws(() => extractMeteoraDlmmNativeTwapSample({
-  oracleData: buildNativeDlmmOracle({ oldUpdated: 122n }),
-}));
+  oracleData: buildNativeDlmmOracle({ oldUpdated: nativeDlmmT + 130n, midUpdated: nativeDlmmT + 120n }),
+}), /InvalidTwapState/);
 assert.throws(() => extractMeteoraDlmmNativeTwapSample({
-  oracleData: buildNativeDlmmOracle({ oldUpdated: 2n }),
+  oracleData: buildNativeDlmmOracle({ oldUpdated: nativeDlmmT + 1n }),
 }));
 {
-  const sparse = (midUpdated: bigint) => {
-    try { extractMeteoraDlmmNativeTwapSample({ oracleData: buildNativeDlmmOracle({ midUpdated }), currentTimestamp: 121n }); }
+  const T = nativeDlmmT;
+  const outcome = (records: readonly (readonly [bigint, bigint, bigint])[], currentTimestamp: bigint | undefined = T + 240n) => {
+    try { return extractMeteoraDlmmNativeTwapSample({ oracleData: buildNativeDlmmOracle({ records }), currentTimestamp }); }
     catch (error) { return error; }
-    return null;
   };
-  assert.equal(sparse(61n), null);
-  for (const [midUpdated, olderUnixTs] of [[60n, 60n], [62n, 1n]] as const) {
-    const error = sparse(midUpdated);
+  const unavailable = (error: unknown, reason: string, olderUnixTs: bigint | null) => {
     assert.ok(error instanceof MimirNativeTwapUnavailableError);
     assert.equal(error.message, "InvalidTwapState");
-    assert.equal(error.reason, "interval-too-sparse");
+    assert.equal(error.reason, reason);
     assert.equal(error.timestamps.olderUnixTs, olderUnixTs);
+  };
+  const sparse = (midUpdated: bigint) => outcome([[0n, T, T], [60n, midUpdated, midUpdated], [120n, T + 240n, T + 240n]]);
+  assert.deepEqual(sparse(T + 120n), { oldTimestamp: T, newTimestamp: T + 240n, oldCumulativeBin: 0n, newCumulativeBin: 120n });
+  unavailable(sparse(T + 119n), "interval-too-sparse", T + 119n);
+  unavailable(sparse(T + 121n), "interval-too-sparse", T);
+  // Record span h: < 120 accepted, 120 refused, on the latest, interior and boundary records.
+  assert.equal((outcome([[0n, T, T], [60n, T + 1n, T + 120n], [120n, T + 121n, T + 240n]]) as { oldTimestamp: bigint }).oldTimestamp, T);
+  unavailable(outcome([[0n, T, T], [60n, T + 120n, T + 120n], [120n, T + 120n, T + 240n]]), "interval-too-sparse", null);
+  unavailable(outcome([[0n, T, T], [60n, T, T + 120n], [120n, T + 240n, T + 240n]]), "interval-too-sparse", T + 120n);
+  unavailable(outcome([[0n, T - 120n, T], [60n, T + 120n, T + 120n], [120n, T + 240n, T + 240n]]), "interval-too-sparse", T);
+  // Zero creation gap is an ordering failure, not a sparse history.
+  const zeroGap = outcome([[0n, T, T], [60n, T + 1n, T + 120n], [120n, T + 120n, T + 239n]]);
+  assert.ok(zeroGap instanceof Error && !(zeroGap instanceof MimirNativeTwapUnavailableError) && zeroGap.message === "InvalidTwapState");
+  // Window start must be strictly after the pinned DLMM deployment second.
+  const D = ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX;
+  const chronology = (start: bigint) => outcome([[0n, start, start], [0n, start + 120n, start + 120n], [0n, start + 240n, start + 240n]], start + 240n);
+  unavailable(chronology(D), "history-too-short", D);
+  assert.deepEqual(chronology(D + 1n), { oldTimestamp: D + 1n, newTimestamp: D + 241n, oldCumulativeBin: 0n, newCumulativeBin: 0n });
+  // Final-return example: accepted as (T, T+240, 0, 0); the event-ordered bound is 5 bins.
+  assert.deepEqual(outcome([[0n, T, T], [0n, T + 120n, T + 120n], [0n, T + 240n, T + 240n]]),
+    { oldTimestamp: T, newTimestamp: T + 240n, oldCumulativeBin: 0n, newCumulativeBin: 0n });
+  {
+    type Event = { t: bigint; write: boolean; bin: number };
+    const events: Event[] = [{ t: T, write: true, bin: 0 }, { t: T + 120n, write: true, bin: -10 },
+      { t: T + 240n, write: false, bin: 0 }, { t: T + 240n, write: true, bin: 0 }];
+    let bin = 0, lastWrite = T, prev = T, integral = 0, charged = 0, eventBound = 0, strictBound = 0;
+    for (const event of events.slice(1)) {
+      integral += bin * Number(event.t - prev);
+      if (event.write) charged += bin * Number(event.t - lastWrite);
+      const move = Math.abs(event.bin - bin);
+      if (!event.write && move !== 0) {
+        eventBound += move * Number(event.t - lastWrite);
+        if (event.t < T + 240n) strictBound += move * Number(event.t - lastWrite);
+      }
+      if (event.write) lastWrite = event.t;
+      prev = event.t; bin = event.bin;
+    }
+    const mu = integral / 240, m = charged / 240;
+    assert.equal(mu, -5); assert.equal(m, 0);
+    assert.equal(eventBound / 240, 5); assert.equal(strictBound, 0);
+    assert.ok(Math.abs(mu - m) <= eventBound / 240 && strictBound / 240 < 5);
   }
-  const stale = (() => { try { extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: 182n }); }
+  const stale = (() => { try { extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: nativeDlmmT + 301n }); }
     catch (error) { return error; } })();
-  assert.ok(stale instanceof MimirNativeTwapUnavailableError && stale.reason === "stale-oracle" && stale.timestamps.latestUnixTs === 121n);
-  const short = (() => { try { extractMeteoraDlmmNativeTwapSample({ oracleData: buildNativeDlmmOracle({ oldUpdated: 2n }) }); }
+  assert.ok(stale instanceof MimirNativeTwapUnavailableError && stale.reason === "stale-oracle" && stale.timestamps.latestUnixTs === nativeDlmmT + 240n);
+  const short = (() => { try { extractMeteoraDlmmNativeTwapSample({ oracleData: buildNativeDlmmOracle({ oldUpdated: nativeDlmmT + 1n }) }); }
     catch (error) { return error; } })();
   assert.ok(short instanceof MimirNativeTwapUnavailableError && short.reason === "history-too-short");
   // Program ring walk wraps over active_size, not the allocated length.
@@ -2399,11 +2447,11 @@ assert.throws(() => extractMeteoraDlmmNativeTwapSample({
   wrappedView.setBigUint64(8, 0n, true); wrappedView.setBigUint64(16, 3n, true); wrappedView.setBigUint64(24, 8n, true);
   wrapped.set(nativeDlmmOracle.subarray(96, 128), 32);
   wrapped.set(nativeDlmmOracle.subarray(32, 96), 64);
-  assert.deepEqual(extractMeteoraDlmmNativeTwapSample({ oracleData: wrapped, currentTimestamp: 121n }), nativeDlmmSample);
+  assert.deepEqual(extractMeteoraDlmmNativeTwapSample({ oracleData: wrapped, currentTimestamp: nativeDlmmT + 240n }), nativeDlmmSample);
   wrappedView.setBigUint64(8, 3n, true);
   assert.throws(() => extractMeteoraDlmmNativeTwapSample({ oracleData: wrapped }), /InvalidMeteoraDlmmOracleState/);
 }
-// This same sample is 61 seconds old at 182; omitting the clock parses structure only.
+// This same sample is 61 seconds old at T+301; omitting the clock parses structure only.
 const structurallyReadStaleDlmmSample = extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle });
 assert.equal("currentTimestamp" in structurallyReadStaleDlmmSample, false);
 

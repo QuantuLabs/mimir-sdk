@@ -137,21 +137,31 @@ for (const [version, length] of [[0, 7], [0, 8], [1, 8], [1, 9]] as const) {
 await assert.rejects(betaClmmInstruction(0, 9), /invalid tag-77 adapter account vector/);
 await assert.rejects(betaClmmInstruction(1, 7), /invalid tag-77 adapter account vector/);
 
-const betaDlmmAccounts = (length: number) => Array.from({ length }, (_, index) => addr(110 + index));
-const betaDlmmInstruction = (version: 0 | 1, length: number) => buildMimirBetaLiveRefreshInstruction({
-  programId: addr(9), payer: addr(10), sourceRing: addr(13), sourceConfig: addr(14), feedConfig: addr(15),
-  sourcingPlan: addr(16), registry: liveRegistry, adapterType: 3, adapterVersion: version,
-  adapterAccounts: betaDlmmAccounts(length), refresh: liveRefresh,
-  sourceSetSiblings: [1, 2, 3].map(raw), accountsSiblings: [4, 5, 6].map(raw),
-});
-for (const [version, length] of [[0, 4], [0, 5], [0, 6], [0, 7], [1, 5], [1, 6], [1, 7], [1, 8]] as const) {
-  const instruction = await betaDlmmInstruction(version, length);
+const dlmmGeneration = ["LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", "HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu"] as Address[];
+const betaDlmmAccounts = (length: number, native = false) => [
+  ...Array.from({ length: native ? length - 2 : length }, (_, index) => addr(110 + index)), ...(native ? dlmmGeneration : [])];
+const betaDlmmInstruction = (version: 0 | 1, length: number, native = false, accounts = betaDlmmAccounts(length, native)) =>
+  buildMimirBetaLiveRefreshInstruction({
+    programId: addr(9), payer: addr(10), sourceRing: addr(13), sourceConfig: addr(14), feedConfig: addr(15),
+    sourcingPlan: addr(16), registry: liveRegistry, adapterType: 3, adapterVersion: version,
+    adapterAccounts: accounts, refresh: liveRefresh,
+    sourceSetSiblings: [1, 2, 3].map(raw), accountsSiblings: [4, 5, 6].map(raw),
+  });
+for (const [version, length, native] of [[0, 4, false], [0, 6, false], [0, 7, true], [0, 9, true],
+  [1, 5, false], [1, 7, false], [1, 8, true], [1, 10, true]] as const) {
+  const instruction = await betaDlmmInstruction(version, length, native);
   assert.equal(instruction.accounts.length, 7 + length);
-  assert.deepEqual(instruction.accounts.slice(6, 6 + length).map(({ address }) => address), betaDlmmAccounts(length));
+  assert.deepEqual(instruction.accounts.slice(6, 6 + length).map(({ address }) => address), betaDlmmAccounts(length, native));
+  assert.ok(instruction.accounts.slice(6).every((meta) => !meta.isSigner && !meta.isWritable));
 }
-await assert.rejects(betaDlmmInstruction(0, 8), /invalid tag-77 adapter account vector/);
-await assert.rejects(betaDlmmInstruction(1, 4), /invalid tag-77 adapter account vector/);
-await assert.rejects(betaDlmmInstruction(1, 9), /invalid tag-77 adapter account vector/);
+for (const [version, length] of [[0, 5], [0, 8], [1, 4], [1, 6], [1, 9]] as const) {
+  await assert.rejects(betaDlmmInstruction(version, length), /invalid tag-77 adapter account vector/);
+}
+await assert.rejects(betaDlmmInstruction(0, 7), /invalid tag-77 adapter account vector/);
+await assert.rejects(betaDlmmInstruction(1, 8), /invalid tag-77 adapter account vector/);
+await assert.rejects(betaDlmmInstruction(0, 9, false, [...betaDlmmAccounts(7), ...[...dlmmGeneration].reverse()]),
+  /invalid tag-77 adapter account vector/);
+await assert.rejects(betaDlmmInstruction(0, 6, false, [...betaDlmmAccounts(4), ...dlmmGeneration]), /invalid tag-77 adapter account vector/);
 
 const orcaFixture = await makeBetaCaptureFixture("orca-whirlpool", { seed: 77 });
 const orcaCandidate = await decodeMimirBetaCaptureCandidate(orcaFixture.input);
