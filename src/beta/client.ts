@@ -1,0 +1,158 @@
+import { address, type Address } from "@solana/kit";
+import {
+  validateMimirBetaDeployment,
+  type MimirBetaDeployment,
+} from "./deployment.js";
+import type {
+  MimirBetaCount,
+  MimirBetaFeedOwnership,
+} from "./types.js";
+import type { MimirBetaFinalizedRpc } from "./rpc.js";
+import type {
+  MimirBetaPoolDiscovery,
+  MimirBetaPoolSearchResult,
+  MimirBetaPoolSourceDescriptor,
+} from "./discovery.js";
+import type { Mimir8004IdentityAdapter } from "./identity8004.js";
+import {
+  prepareMimirBetaCompositeFeed,
+  prepareMimirBetaConfiguredCompositeActivation,
+  prepareMimirBetaSimpleFeed,
+  type PrepareConfiguredCompositeActivationArgs,
+  type PrepareCompositeFeedArgs,
+  type PrepareSimpleFeedArgs,
+} from "./creation.js";
+import type { MimirBetaPreparedConfiguredCompositeActivation, MimirBetaPreparedCreation } from "./review.js";
+import { inspectMimirFeedOwnership } from "./ownership.js";
+import { betaError } from "./errors.js";
+import { FinalizedRpcReader } from "./rpc.js";
+import {
+  MIMIR_BETA_TRANSACTION_V1_FEATURE,
+  MIMIR_BETA_TRANSACTION_V1_FEATURE_OWNER,
+} from "./transactionV1.js";
+import {
+  prepareMimirBetaLiveRefresh,
+  type MimirBetaPreparedLiveRefresh,
+  type PrepareMimirBetaLiveRefreshArgs,
+} from "./live.js";
+import {
+  authenticateMimirBetaCompositeRevenueClaimReceipt,
+  createMimirBetaCompositeRevenueClaimReceipt,
+  inspectMimirBetaCompositeRevenue,
+  prepareMimirBetaCompositeRevenueClaim,
+  reconcileMimirBetaCompositeRevenueClaim,
+  type MimirBetaCompositeRevenue,
+  type MimirBetaPreparedCompositeRevenueClaim,
+} from "./revenue.js";
+import type { MimirBetaReconciliationRpc } from "./rpc.js";
+
+export interface MimirBetaFacadeDeployment extends MimirBetaDeployment {
+  readonly tokenProgramId: Address;
+}
+
+export interface MimirBetaRpcPending<T = unknown> { send(): Promise<T>; }
+
+export interface MimirBetaPlanningRpc extends MimirBetaFinalizedRpc {
+  getLatestBlockhash(config: Readonly<{ commitment: "confirmed" | "finalized" }>): MimirBetaRpcPending<unknown>;
+  getFeeForMessage?(messageBase64: string, config: Readonly<{ commitment: "finalized" }>): MimirBetaRpcPending<unknown>;
+  getMinimumBalanceForRentExemption?(dataLength: bigint, config: Readonly<{ commitment: "finalized" }>): MimirBetaRpcPending<unknown>;
+  simulateTransaction(wireTransactionBase64: string, config: Readonly<{
+    commitment: "confirmed" | "finalized";
+    encoding: "base64";
+    sigVerify: false;
+    replaceRecentBlockhash: false;
+    minContextSlot?: bigint;
+    accounts?: Readonly<{ addresses: readonly Address[]; encoding: "base64" }>;
+  }>): MimirBetaRpcPending<unknown>;
+}
+
+export interface CreateMimirBetaClientArgs {
+  readonly deployment: MimirBetaFacadeDeployment;
+  readonly rpc: MimirBetaPlanningRpc;
+  readonly discovery: MimirBetaPoolDiscovery;
+  readonly identity: Mimir8004IdentityAdapter;
+}
+
+export interface MimirBetaClient {
+  listPoolSources(): Promise<readonly MimirBetaPoolSourceDescriptor[]>;
+  searchSpotPools(args: Readonly<{ baseMint: Address; quoteMint: Address; query: string; maxPools: MimirBetaCount }>): Promise<MimirBetaPoolSearchResult>;
+  prepareSimpleFeed(args: PrepareSimpleFeedArgs): Promise<MimirBetaPreparedCreation>;
+  prepareCompositeFeed(args: PrepareCompositeFeedArgs): Promise<MimirBetaPreparedCreation>;
+  prepareConfiguredCompositeActivation(args: PrepareConfiguredCompositeActivationArgs): Promise<MimirBetaPreparedConfiguredCompositeActivation>;
+  prepareLiveRefresh(args: PrepareMimirBetaLiveRefreshArgs): Promise<MimirBetaPreparedLiveRefresh>;
+  inspectFeedOwnership(args: Readonly<{ feed: Address; minContextSlot?: bigint }>): Promise<MimirBetaFeedOwnership>;
+  inspectCompositeRevenue(args: Readonly<{ feed: Address; minContextSlot?: bigint }>): Promise<MimirBetaCompositeRevenue>;
+  prepareCompositeRevenueClaim(args: Readonly<{ feed: Address; currentOwner: Address; minContextSlot?: bigint }>): Promise<MimirBetaPreparedCompositeRevenueClaim>;
+  createCompositeRevenueClaimReceipt(args: Readonly<{ prepared: MimirBetaPreparedCompositeRevenueClaim; signature: string }>): ReturnType<typeof createMimirBetaCompositeRevenueClaimReceipt>;
+  authenticateCompositeRevenueClaimReceipt(receipt: unknown): ReturnType<typeof authenticateMimirBetaCompositeRevenueClaimReceipt>;
+  reconcileCompositeRevenueClaim(args: Readonly<{ rpc: MimirBetaReconciliationRpc; receipt: unknown; prepared?: MimirBetaPreparedCompositeRevenueClaim }>): ReturnType<typeof reconcileMimirBetaCompositeRevenueClaim>;
+}
+
+function validateFacadeDeployment(input: MimirBetaFacadeDeployment): MimirBetaFacadeDeployment {
+  if (!input || !input.tokenProgramId) betaError("CREATION_CONTEXT_REQUIRED", "facade deployment programs are required");
+  const base = validateMimirBetaDeployment(input);
+  let tokenProgramId: Address;
+  try { tokenProgramId = address(input.tokenProgramId); }
+  catch { return betaError("INVALID_ARGUMENT", "facade program address invalid"); }
+  const roles = [base.mimirProgramId, base.agentRegistryProgramId, base.mplCoreProgramId, base.systemProgramId,
+    base.physicalCollection, tokenProgramId];
+  if (new Set(roles).size !== roles.length) betaError("INVALID_ARGUMENT", "facade deployment roles alias");
+  return Object.freeze({ ...base, tokenProgramId });
+}
+
+async function proveTransactionV1Feature(rpc: MimirBetaPlanningRpc): Promise<void> {
+  const proof = await new FinalizedRpcReader(rpc).account(MIMIR_BETA_TRANSACTION_V1_FEATURE);
+  const account = proof.value;
+  if (!account || account.owner !== MIMIR_BETA_TRANSACTION_V1_FEATURE_OWNER || account.executable ||
+    account.data.length !== 9 || account.data[0] !== 1) {
+    betaError("TRANSACTION_MALFORMED", "finalized Transaction v1 feature account proof is missing or malformed");
+  }
+  const activationSlot = new DataView(account.data.buffer, account.data.byteOffset + 1, 8).getBigUint64(0, true);
+  if (proof.slot < activationSlot) {
+    betaError("RPC_CONTEXT_MISMATCH", "Transaction v1 feature proof predates its activation slot");
+  }
+}
+
+export function createMimirBetaClient(args: CreateMimirBetaClientArgs): MimirBetaClient {
+  if (!args || !args.rpc || !args.discovery || !args.identity) {
+    betaError("CREATION_CONTEXT_REQUIRED", "client dependencies must be injected");
+  }
+  const deployment = validateFacadeDeployment(args.deployment);
+  for (const key of ["cluster", "mimirProgramId", "agentRegistryProgramId", "mplCoreProgramId", "systemProgramId",
+    "physicalCollection", "collectionPointer"] as const) {
+    if (args.identity[key] !== deployment[key]) betaError("INVALID_ARGUMENT", "identity adapter deployment mismatch");
+  }
+  const dependencies = Object.freeze({ deployment, rpc: args.rpc, discovery: args.discovery, identity: args.identity });
+  let featureProof: Promise<void> | undefined;
+  const requireFeature = (): Promise<void> => featureProof ??= proveTransactionV1Feature(args.rpc);
+  const client: MimirBetaClient = {
+    listPoolSources: () => args.discovery.listPoolSources(),
+    searchSpotPools: (input) => args.discovery.searchSpotPools(input),
+    prepareSimpleFeed: async (input) => { await requireFeature(); return prepareMimirBetaSimpleFeed(dependencies, input); },
+    prepareCompositeFeed: async (input) => { await requireFeature(); return prepareMimirBetaCompositeFeed(dependencies, input); },
+    prepareConfiguredCompositeActivation: async (input) => {
+      await requireFeature(); return prepareMimirBetaConfiguredCompositeActivation(dependencies, input);
+    },
+    prepareLiveRefresh: async (input) => { await requireFeature(); return prepareMimirBetaLiveRefresh(dependencies, input); },
+    inspectFeedOwnership: (input) => inspectMimirFeedOwnership({
+      feed: input.feed,
+      minContextSlot: input.minContextSlot,
+      deployment,
+      rpc: args.rpc,
+    }),
+    inspectCompositeRevenue: (input) => inspectMimirBetaCompositeRevenue({
+      feed: input.feed,
+      minContextSlot: input.minContextSlot,
+      deployment,
+      rpc: args.rpc,
+    }),
+    prepareCompositeRevenueClaim: async (input) => {
+      await requireFeature();
+      return prepareMimirBetaCompositeRevenueClaim({ deployment, rpc: args.rpc }, input);
+    },
+    createCompositeRevenueClaimReceipt: createMimirBetaCompositeRevenueClaimReceipt,
+    authenticateCompositeRevenueClaimReceipt: authenticateMimirBetaCompositeRevenueClaimReceipt,
+    reconcileCompositeRevenueClaim: (input) => reconcileMimirBetaCompositeRevenueClaim({ ...input, deployment }),
+  };
+  return Object.freeze(client);
+}

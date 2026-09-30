@@ -1,0 +1,334 @@
+import { address, getAddressFromPublicKey, getPublicKeyFromAddress, type Address } from "@solana/addresses";
+import { AccountRole, type Instruction } from "@solana/instructions";
+import { signatureBytes, verifySignature } from "@solana/keys";
+import { blockhash } from "@solana/rpc-types";
+import {
+  getCompiledTransactionMessageEncoder,
+  getCompiledTransactionMessageDecoder,
+  type TransactionMessage,
+  type TransactionMessageWithBlockhashLifetime,
+  type TransactionMessageWithFeePayer,
+} from "@solana/transaction-messages";
+import {
+  compileTransaction,
+  getTransactionDecoder,
+  getTransactionEncoder,
+  partiallySignTransaction,
+  type Transaction,
+} from "@solana/transactions";
+import bs58 from "bs58";
+import { bytesEqual, fromBase64, hex, sha256 } from "./bytes.js";
+import { betaError, type MimirBetaErrorCode } from "./errors.js";
+import type { MimirBetaInstruction } from "./types.js";
+import type {
+  MimirBetaPacketProfile,
+  MimirBetaSignerSignature,
+  MimirBetaReviewedStepLineage,
+  MimirBetaTransactionV1Config,
+  MimirBetaUnsignedTransaction,
+} from "./review.js";
+
+export interface MimirBetaParsedReviewedMessageV1 {
+  readonly messageBytes: Uint8Array;
+  readonly blockhash: string;
+  readonly requiredSignatureCount: number;
+  readonly readonlySignedCount: number;
+  readonly readonlyUnsignedCount: number;
+  readonly staticAccountKeys: readonly Address[];
+  readonly instructions: readonly Readonly<{ programIdIndex: number; accountIndexes: readonly number[]; data: Uint8Array }>[];
+}
+
+function reviewedMessageError(code: MimirBetaErrorCode, message: string): never {
+  return betaError(code, message);
+}
+
+function reviewedWritable(parsed: MimirBetaParsedReviewedMessageV1, index: number): boolean {
+  if (index < parsed.requiredSignatureCount) return index < parsed.requiredSignatureCount - parsed.readonlySignedCount;
+  return index < parsed.staticAccountKeys.length - parsed.readonlyUnsignedCount;
+}
+
+/** Parses canonical message-first V1 bytes and binds every signer, role and instruction to the durable review. */
+export function assertMimirBetaReviewedMessageV1(
+  messageBytes: Uint8Array,
+  reviewedStep: MimirBetaReviewedStepLineage,
+  errorCode: MimirBetaErrorCode = "RECEIPT_MISMATCH",
+): MimirBetaParsedReviewedMessageV1 {
+  if (!(messageBytes instanceof Uint8Array) || messageBytes.length < 1 || messageBytes.length > MIMIR_BETA_TRANSACTION_V1_MAX_BYTES || messageBytes[0] !== 0x81) {
+    return reviewedMessageError(errorCode, "message is not strict message-first Transaction v1 bytes");
+  }
+  let message;
+  try { message = getCompiledTransactionMessageDecoder().decode(messageBytes); }
+  catch { return reviewedMessageError(errorCode, "Transaction v1 message is malformed"); }
+  if (!bytesEqual(new Uint8Array(getCompiledTransactionMessageEncoder().encode(message)), messageBytes) || message.version !== 1 ||
+    message.configMask !== 12 || message.configValues.length !== 2 ||
+    message.configValues[0]?.kind !== "u32" || message.configValues[0].value !== 1_400_000 ||
+    message.configValues[1]?.kind !== "u32" || message.configValues[1].value !== 67_108_864 ||
+    message.numStaticAccounts < 1 || message.numStaticAccounts > 64 || message.numInstructions > 64 ||
+    message.header.numSignerAccounts < 1 || message.header.numSignerAccounts > 12) {
+    return reviewedMessageError(errorCode, "Transaction v1 message config/count envelope is invalid");
+  }
+  const parsed: MimirBetaParsedReviewedMessageV1 = {
+    messageBytes,
+    blockhash: message.lifetimeToken,
+    requiredSignatureCount: message.header.numSignerAccounts,
+    readonlySignedCount: message.header.numReadonlySignerAccounts,
+    readonlyUnsignedCount: message.header.numReadonlyNonSignerAccounts,
+    staticAccountKeys: message.staticAccounts,
+    instructions: message.instructionHeaders.map((header, index) => ({
+      programIdIndex: header.programAccountIndex,
+      accountIndexes: message.instructionPayloads[index]!.instructionAccountIndices,
+      data: new Uint8Array(message.instructionPayloads[index]!.instructionData),
+    })),
+  };
+  const review = reviewedStep.review;
+  const roles = new Map<Address, { isSigner: boolean; isWritable: boolean }>();
+  const merge = (key: Address, role: { isSigner: boolean; isWritable: boolean }) => {
+    const current = roles.get(key);
+    roles.set(key, { isSigner: Boolean(current?.isSigner || role.isSigner), isWritable: Boolean(current?.isWritable || role.isWritable) });
+  };
+  for (const signer of review.requiredSigners) merge(signer, { isSigner: true, isWritable: false });
+  merge(review.authority, { isSigner: true, isWritable: true });
+  if (parsed.instructions.length !== review.instructions.length) return reviewedMessageError(errorCode, "compiled instruction count differs from review");
+  parsed.instructions.forEach((instruction, instructionIndex) => {
+    const expected = review.instructions[instructionIndex]!;
+    merge(expected.programAddress, { isSigner: false, isWritable: false });
+    if (parsed.staticAccountKeys[instruction.programIdIndex] !== expected.programAddress ||
+      instruction.accountIndexes.length !== expected.accounts.length || !bytesEqual(instruction.data, fromBase64(expected.dataBase64))) {
+      reviewedMessageError(errorCode, `compiled instruction ${instructionIndex} differs from review`);
+    }
+    instruction.accountIndexes.forEach((accountIndex, position) => {
+      const expectedAccount = expected.accounts[position]!;
+      merge(expectedAccount.address, expectedAccount);
+      if (parsed.staticAccountKeys[accountIndex] !== expectedAccount.address) reviewedMessageError(errorCode, `compiled instruction ${instructionIndex} account ${position} differs from review`);
+    });
+  });
+  if (roles.size !== parsed.staticAccountKeys.length || parsed.staticAccountKeys.some((key, index) => {
+    const expected = roles.get(key);
+    return !expected || expected.isSigner !== (index < parsed.requiredSignatureCount) || expected.isWritable !== reviewedWritable(parsed, index);
+  })) return reviewedMessageError(errorCode, "resolved message global account roles differ from reviewed transaction-wide union");
+  if (parsed.staticAccountKeys[0] !== review.authority || parsed.requiredSignatureCount !== review.requiredSigners.length ||
+    !parsed.staticAccountKeys.slice(0, parsed.requiredSignatureCount).every((key, index) => key === review.requiredSigners[index]) ||
+    parsed.requiredSignatureCount !== review.packet.signatureCount || parsed.staticAccountKeys.length !== review.packet.accountCount ||
+    parsed.instructions.length !== review.packet.instructionCount) {
+    return reviewedMessageError(errorCode, "reviewed fee payer/signer/account envelope differs from raw message");
+  }
+  return parsed;
+}
+
+export const MIMIR_BETA_TRANSACTION_V1_FEATURE = address("txv1aq4pp281K9um3tnPgkfX8UqtFT6wcVW3hNezGLL");
+export const MIMIR_BETA_TRANSACTION_V1_FEATURE_OWNER = address("Feature111111111111111111111111111111111111");
+export const MIMIR_BETA_TRANSACTION_V1_MAX_BYTES = 4_096;
+export const MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS = 64;
+export const MIMIR_BETA_TRANSACTION_V1_MAX_INSTRUCTIONS = 64;
+export const MIMIR_BETA_TRANSACTION_V1_MAX_SIGNATURES = 12;
+export const MIMIR_BETA_TRANSACTION_V1_CONFIG: MimirBetaTransactionV1Config = Object.freeze({
+  computeUnitLimit: 1_400_000,
+  loadedAccountsDataSizeLimit: 67_108_864,
+} as const);
+
+type V1Message = Extract<TransactionMessage, { version: 1 }> &
+  TransactionMessageWithFeePayer & TransactionMessageWithBlockhashLifetime;
+
+function failTooLarge(fact: string): never {
+  return betaError("TRANSACTION_TOO_LARGE", `Transaction v1 exceeds ${fact}; no fallback or split is permitted`);
+}
+
+function kitRole(isSigner: boolean, isWritable: boolean): AccountRole {
+  if (isSigner) return isWritable ? AccountRole.WRITABLE_SIGNER : AccountRole.READONLY_SIGNER;
+  return isWritable ? AccountRole.WRITABLE : AccountRole.READONLY;
+}
+
+function kitInstruction(instruction: MimirBetaInstruction): Instruction {
+  return {
+    programAddress: address(instruction.programAddress),
+    accounts: instruction.accounts.map((account) => ({
+      address: address(account.address),
+      role: kitRole(account.isSigner, account.isWritable),
+    })),
+    data: new Uint8Array(instruction.data),
+  };
+}
+
+function assertCaps(accountCount: number, instructionCount: number, signatureCount: number, bytes: number): void {
+  if (accountCount > MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS) failTooLarge("64 accounts");
+  if (instructionCount > MIMIR_BETA_TRANSACTION_V1_MAX_INSTRUCTIONS) failTooLarge("64 instructions");
+  if (signatureCount > MIMIR_BETA_TRANSACTION_V1_MAX_SIGNATURES) failTooLarge("12 signatures");
+  if (bytes > MIMIR_BETA_TRANSACTION_V1_MAX_BYTES) failTooLarge("4,096 serialized bytes");
+}
+
+function decodeCanonicalV1(bytes: Uint8Array, label: string): Transaction {
+  if (!(bytes instanceof Uint8Array) || bytes[0] !== 0x81) {
+    betaError("TRANSACTION_MALFORMED", `${label} is not a message-first Transaction v1`);
+  }
+  let decoded: Transaction;
+  try { decoded = getTransactionDecoder().decode(bytes); }
+  catch { return betaError("TRANSACTION_MALFORMED", `${label} is not canonical Transaction v1 bytes`); }
+  const canonical = new Uint8Array(getTransactionEncoder().encode(decoded));
+  if (!bytesEqual(canonical, bytes)) betaError("TRANSACTION_MALFORMED", `${label} serialization is non-canonical`);
+  return decoded;
+}
+
+function signerAddresses(transaction: MimirBetaUnsignedTransaction): readonly Address[] {
+  const compiled = getCompiledTransactionMessageDecoder().decode(transaction.serializedMessage);
+  if (compiled.version !== 1 || compiled.header.numSignerAccounts !== transaction.requiredSigners.length) {
+    betaError("TRANSACTION_MALFORMED", "reviewed Transaction v1 signer header is invalid");
+  }
+  return compiled.staticAccounts.slice(0, compiled.header.numSignerAccounts);
+}
+
+export async function compileMimirBetaTransactionV1(args: Readonly<{
+  feePayer: Address;
+  recentBlockhash: string;
+  lastValidBlockHeight: bigint;
+  instructions: readonly MimirBetaInstruction[];
+}>): Promise<MimirBetaUnsignedTransaction> {
+  if (!Array.isArray(args.instructions) || args.instructions.length === 0) {
+    betaError("INVALID_ARGUMENT", "unsigned step has no instructions");
+  }
+  if (args.instructions.length > MIMIR_BETA_TRANSACTION_V1_MAX_INSTRUCTIONS) failTooLarge("64 instructions");
+  const accountAddresses = new Set<Address>([args.feePayer]);
+  const signerAddresses = new Set<Address>([args.feePayer]);
+  for (const instruction of args.instructions) {
+    accountAddresses.add(instruction.programAddress);
+    for (const account of instruction.accounts) {
+      accountAddresses.add(account.address);
+      if (account.isSigner) signerAddresses.add(account.address);
+    }
+  }
+  assertCaps(accountAddresses.size, args.instructions.length, signerAddresses.size, 0);
+  if (typeof args.lastValidBlockHeight !== "bigint" || args.lastValidBlockHeight < 0n) {
+    betaError("INVALID_ARGUMENT", "last valid block height is invalid");
+  }
+  let message: V1Message;
+  try {
+    message = {
+      version: 1,
+      feePayer: { address: address(args.feePayer) },
+      lifetimeConstraint: { blockhash: blockhash(args.recentBlockhash), lastValidBlockHeight: args.lastValidBlockHeight },
+      instructions: args.instructions.map(kitInstruction),
+      config: MIMIR_BETA_TRANSACTION_V1_CONFIG,
+    };
+  } catch { return betaError("INVALID_ARGUMENT", "Transaction v1 input is malformed"); }
+  let transaction: Transaction;
+  try { transaction = compileTransaction(message); }
+  catch { return betaError("PROGRAM_ABI_MISMATCH", "Transaction v1 message compilation failed"); }
+  const serializedMessage = new Uint8Array(transaction.messageBytes);
+  const serializedTransaction = new Uint8Array(getTransactionEncoder().encode(transaction));
+  if (serializedMessage[0] !== 0x81 || serializedTransaction[0] !== 0x81) {
+    betaError("PROGRAM_ABI_MISMATCH", "Kit did not produce message-first Transaction v1 bytes");
+  }
+  const compiled = getCompiledTransactionMessageDecoder().decode(serializedMessage);
+  if (compiled.version !== 1) betaError("PROGRAM_ABI_MISMATCH", "compiled message is not Transaction v1");
+  const requiredSigners = compiled.staticAccounts.slice(0, compiled.header.numSignerAccounts);
+  assertCaps(compiled.numStaticAccounts, compiled.numInstructions, requiredSigners.length, serializedTransaction.length);
+  if (serializedTransaction.length !== serializedMessage.length + requiredSigners.length * 64 ||
+    !bytesEqual(serializedTransaction.subarray(0, serializedMessage.length), serializedMessage) ||
+    serializedTransaction.subarray(serializedMessage.length).some((byte) => byte !== 0)) {
+    betaError("PROGRAM_ABI_MISMATCH", "unsigned Transaction v1 signature vector is not fixed and trailing");
+  }
+  const packet: MimirBetaPacketProfile = {
+    packetLimitBytes: MIMIR_BETA_TRANSACTION_V1_MAX_BYTES,
+    serializedMessageBytes: serializedMessage.length,
+    serializedTransactionBytes: serializedTransaction.length,
+    accountCount: compiled.numStaticAccounts,
+    instructionCount: compiled.numInstructions,
+    signatureCount: requiredSigners.length,
+    config: MIMIR_BETA_TRANSACTION_V1_CONFIG,
+    fitsPacketLimit: true,
+  };
+  return {
+    messageVersion: 1,
+    feePayer: args.feePayer,
+    recentBlockhash: args.recentBlockhash,
+    lastValidBlockHeight: args.lastValidBlockHeight,
+    instructions: args.instructions,
+    requiredSigners,
+    serializedMessage,
+    serializedTransaction,
+    messageHash: hex(await sha256(serializedMessage)),
+    config: MIMIR_BETA_TRANSACTION_V1_CONFIG,
+    packet,
+  };
+}
+
+export async function partiallySignMimirBetaTransactionV1(args: Readonly<{
+  transaction: MimirBetaUnsignedTransaction;
+  signerAddress: Address;
+  keyPair: CryptoKeyPair;
+}>): Promise<Readonly<{ serializedTransaction: Uint8Array; signature: MimirBetaSignerSignature }>> {
+  const expected = signerAddresses(args.transaction);
+  if (!expected.includes(args.signerAddress)) betaError("RECEIPT_MISMATCH", "local signer is not required by the reviewed message");
+  let derived: Address;
+  try { derived = await getAddressFromPublicKey(args.keyPair.publicKey); }
+  catch { return betaError("INVALID_ARGUMENT", "asset CryptoKeyPair is invalid"); }
+  if (derived !== args.signerAddress) betaError("RECEIPT_MISMATCH", "asset CryptoKeyPair address differs from reviewed signer");
+  const decoded = decodeCanonicalV1(args.transaction.serializedTransaction, "partial-sign input");
+  if (!bytesEqual(new Uint8Array(decoded.messageBytes), args.transaction.serializedMessage)) {
+    betaError("RECEIPT_MISMATCH", "partial-sign input message differs from review");
+  }
+  const normalized = {
+    ...decoded,
+    messageBytes: new Uint8Array(decoded.messageBytes) as unknown as typeof decoded.messageBytes,
+    signatures: { ...decoded.signatures },
+  };
+  const signed = await partiallySignTransaction([args.keyPair], normalized);
+  const signature = signed.signatures[address(args.signerAddress)];
+  if (!signature) betaError("RECEIPT_MISMATCH", "asset signer produced no signature");
+  const serializedTransaction = new Uint8Array(getTransactionEncoder().encode(signed));
+  assertCaps(args.transaction.packet.accountCount, args.transaction.packet.instructionCount,
+    args.transaction.packet.signatureCount, serializedTransaction.length);
+  return { serializedTransaction, signature: { address: args.signerAddress, signature: new Uint8Array(signature) } };
+}
+
+export async function verifyMimirBetaWalletSignedTransactionV1(args: Readonly<{
+  transaction: MimirBetaUnsignedTransaction;
+  walletAddress: Address;
+  walletSignedTransaction: Uint8Array;
+  preservedSignatures: readonly MimirBetaSignerSignature[];
+}>): Promise<Readonly<{
+  serializedTransaction: Uint8Array;
+  firstSignature: string;
+  signatures: readonly Readonly<{ address: Address; signature: Uint8Array; signatureBase58: string }>[];
+}>> {
+  const expected = signerAddresses(args.transaction);
+  if (args.walletAddress !== args.transaction.feePayer || expected[0] !== args.walletAddress) {
+    betaError("RECEIPT_MISMATCH", "wallet is not the reviewed Transaction v1 fee payer");
+  }
+  if (new Set(args.preservedSignatures.map((entry) => entry.address)).size !== args.preservedSignatures.length ||
+    args.preservedSignatures.some((entry) => entry.address === args.walletAddress || !expected.includes(entry.address) || entry.signature.length !== 64)) {
+    betaError("RECEIPT_MISMATCH", "preserved signature evidence is invalid");
+  }
+  const decoded = decodeCanonicalV1(args.walletSignedTransaction, "wallet result");
+  if (!bytesEqual(new Uint8Array(decoded.messageBytes), args.transaction.serializedMessage)) {
+    betaError("RECEIPT_MISMATCH", "wallet changed the reviewed Transaction v1 message");
+  }
+  const returned = Object.keys(decoded.signatures) as Address[];
+  if (returned.length !== expected.length || returned.some((value, index) => value !== expected[index])) {
+    betaError("RECEIPT_MISMATCH", "wallet changed the ordered Transaction v1 signer vector");
+  }
+  const evidence = [] as Array<Readonly<{ address: Address; signature: Uint8Array; signatureBase58: string }>>;
+  for (const signer of expected) {
+    const value = decoded.signatures[address(signer)];
+    if (!value) betaError("RECEIPT_MISMATCH", `wallet result is missing signature ${signer}`);
+    const bytes = new Uint8Array(value);
+    const preserved = args.preservedSignatures.find((entry) => entry.address === signer);
+    if (preserved && !bytesEqual(bytes, preserved.signature)) {
+      betaError("RECEIPT_MISMATCH", `wallet mutated preserved signature ${signer}`);
+    }
+    const publicKey = await getPublicKeyFromAddress(address(signer));
+    if (!(await verifySignature(publicKey, signatureBytes(bytes), new Uint8Array(decoded.messageBytes)))) {
+      betaError("RECEIPT_MISMATCH", `Transaction v1 signature is invalid for ${signer}`);
+    }
+    evidence.push({ address: signer, signature: bytes, signatureBase58: bs58.encode(bytes) });
+  }
+  if (args.preservedSignatures.some((entry) => !evidence.some((proof) => proof.address === entry.address))) {
+    betaError("RECEIPT_MISMATCH", "preserved signature evidence is incomplete");
+  }
+  assertCaps(args.transaction.packet.accountCount, args.transaction.packet.instructionCount,
+    args.transaction.packet.signatureCount, args.walletSignedTransaction.length);
+  return {
+    serializedTransaction: new Uint8Array(args.walletSignedTransaction),
+    firstSignature: evidence[0]!.signatureBase58,
+    signatures: evidence,
+  };
+}

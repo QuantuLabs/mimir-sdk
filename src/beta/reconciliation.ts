@@ -1,0 +1,836 @@
+import type { Address } from "@solana/kit";
+import bs58 from "bs58";
+import {
+  bytesEqual,
+  addressBytes,
+  bytesAddress,
+  canonicalJson,
+  domainHash,
+  fromBase64,
+  hex,
+  sha256,
+} from "./bytes.js";
+import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
+import { getTransactionDecoder, getTransactionEncoder } from "@solana/transactions";
+import { decodeMimirClassicConfig, decodeMimirCompositeConfig, decodeMimirTickerClaim } from "./codecs.js";
+import { decodeFeedSnapshotHeader, decodeFeedTwapStateHeader, decodeMimirBrowserCompositeSnapshotHeader,
+  decodeMimirBrowserSourceRingV1 } from "../internal/nativeMonoRefreshCore.js";
+import { deriveMimirBetaFeedPdas, deriveMimirBetaPda, deriveMimirBetaTickerPda } from "./abi.js";
+import { decodeMimirBetaSplMint, decodeMimirBetaSplTokenAccount } from "./context.js";
+import { betaError } from "./errors.js";
+import { decodeMimir8004AgentAccount, decodeMimir8004DisplayNameMetadata } from "./identity8004.js";
+import {
+  authenticateMimirBetaReviewedStep,
+  type MimirBetaAccountPostcondition,
+  type MimirBetaExpectedWrite,
+  type MimirBetaPreparedStep,
+  type MimirBetaProvenObservation,
+  type MimirBetaReconciliationCodec,
+  type MimirBetaReviewedStepLineage,
+  type MimirBetaStageReceipt,
+} from "./review.js";
+import {
+  decodeMimirBetaFinalizedTransactionResponse,
+  decodeMimirBetaBlockhashValidityResponse,
+  decodeMimirBetaSignatureStatusResponse,
+  FinalizedRpcReader,
+  type MimirBetaReconciliationRpc,
+} from "./rpc.js";
+import { assertMimirBetaReviewedMessageV1 } from "./transactionV1.js";
+import type {
+  MimirBetaAccount,
+  MimirBetaAccountFingerprint,
+  MimirBetaCompiledInnerInstruction,
+  MimirBetaContext,
+  MimirBetaFinalizedTransactionEvidence,
+  MimirBetaTokenBalanceEvidence,
+  MimirBetaWriteEvidence,
+} from "./types.js";
+
+type ParsedInstruction = Readonly<{
+  programIdIndex: number;
+  accountIndexes: readonly number[];
+  data: Uint8Array;
+}>;
+
+interface ParsedV1Transaction {
+  readonly signatures: readonly string[];
+  readonly messageBytes: Uint8Array;
+  readonly requiredSignatureCount: number;
+  readonly readonlySignedCount: number;
+  readonly readonlyUnsignedCount: number;
+  readonly staticAccountKeys: readonly Address[];
+  readonly instructions: readonly ParsedInstruction[];
+}
+
+function malformed(message: string): never {
+  return betaError("TRANSACTION_MALFORMED", message);
+}
+
+function conflict(message: string, address?: Address): never {
+  return betaError("RECONCILIATION_CONFLICT", message, address);
+}
+
+type NativeTrioCodec = Extract<MimirBetaReconciliationCodec,
+  "native-mono-source-ring-v1" | "native-mono-feed-twap-v0" | "native-mono-feed-snapshot-v0">;
+type NativeTrioWrite = { readonly codec: MimirBetaReconciliationCodec | undefined; readonly address: Address;
+  readonly account: MimirBetaAccount | null };
+
+function decodeNativeRing(address: Address, data: Uint8Array, contextSlot: bigint) {
+  if (data.length !== 544) conflict("native source ring codec length invalid", address);
+  const ring = decodeMimirBrowserSourceRingV1(data);
+  if (ring.status !== 0 || ring.observationKind !== 0 || ![1, 2, 3].includes(ring.adapterType) || ring.windowFlags !== 3 ||
+      ring.completedEndSlot === 0n || ring.completedEndSlot !== ring.newestSlot || ring.completedEndSlot > contextSlot ||
+      ring.completedActivitySlot !== 0n || ring.completedPriceX64 === 0n || ring.completedMinDepthTo50BpsNative === 0n ||
+      ring.completedMinLiquidityNative === 0n || ring.completedMinEconLossFloorNative === 0n ||
+      ring.completedMinCapitalRequiredFloorNative === 0n) conflict("native source ring is not finalized and ready", address);
+  return ring;
+}
+
+function decodeNativeTwap(address: Address, data: Uint8Array, contextSlot: bigint) {
+  if (data.length !== 640) conflict("native TWAP codec length invalid", address);
+  const twap = decodeFeedTwapStateHeader(data);
+  if (twap.status !== 0 || twap.revision === 0n || twap.coverageRatioBps !== 10_000 || twap.sourceTableCount !== 1 ||
+      twap.sourceActivitySlotMin > contextSlot || twap.shortEndSlot > contextSlot || twap.mediumEndSlot > contextSlot ||
+      twap.longEndSlot > contextSlot || twap.attackerSetWeightBps !== 10_000 || twap.attackerSetSourceCount !== 1 ||
+      twap.effectiveSourceCount !== 1 || (twap.sourceMask & (twap.sourceMask - 1n)) !== 0n) {
+    conflict("native TWAP is not finalized single-source state", address);
+  }
+  return twap;
+}
+
+function nativePriceMantissa(priceX64: bigint, exponent: number, address: Address): bigint {
+  if (priceX64 === 0n || !Number.isInteger(exponent) || exponent < -36 || exponent > 36) {
+    conflict("native snapshot price/exponent is invalid", address);
+  }
+  const scale = 10n ** BigInt(Math.abs(exponent));
+  const mantissa = exponent < 0 ? priceX64 * scale / (1n << 64n) : (priceX64 / (1n << 64n)) / scale;
+  if (mantissa === 0n || mantissa > (1n << 64n) - 1n) conflict("native snapshot price mantissa is out of range", address);
+  return mantissa;
+}
+
+function decodeNativeSnapshot(address: Address, data: Uint8Array, transactionSlot: bigint, contextSlot: bigint) {
+  if (data.length !== 512) conflict("native snapshot codec length invalid", address);
+  const snapshot = decodeFeedSnapshotHeader(data);
+  if (snapshot.status !== 0 || snapshot.snapshotSource !== 2 || snapshot.snapshotRevision === 0n ||
+      snapshot.snapshotSlot < transactionSlot || snapshot.snapshotSlot > contextSlot || snapshot.validUntilSlot < snapshot.snapshotSlot ||
+      snapshot.sourceCount !== 1 || snapshot.venueCount !== 1 || snapshot.correlationGroupCount !== 1 ||
+      snapshot.coverageRatioBps !== 10_000 || snapshot.priceX64 === 0n || snapshot.priceLowerX64 === 0n ||
+      snapshot.priceLowerX64 > snapshot.priceX64 || snapshot.priceX64 > snapshot.priceUpperX64 ||
+      snapshot.priceMantissa !== nativePriceMantissa(snapshot.priceX64, snapshot.priceExponent, address)) {
+    conflict("native snapshot is not finalized Deep state", address);
+  }
+  return snapshot;
+}
+
+function decodeNativeAccount<T>(codec: NativeTrioCodec, address: Address, account: MimirBetaAccount,
+  decode: () => T): T {
+  if (account.address !== address || account.executable) conflict("native account identity/executable state is invalid", address);
+  try { return decode(); }
+  catch (error) {
+    if (error instanceof Error && error.name === "MimirBetaError") throw error;
+    return conflict(`SDK codec rejected ${codec} account`, address);
+  }
+}
+
+/** Checks only the native refresh accounts already bound by the reviewed write set. */
+export async function assertMimirBetaNativeRefreshTrios(args: {
+  readonly writes: readonly NativeTrioWrite[];
+  readonly programId: Address;
+  readonly transactionSlot: bigint;
+  readonly accountContextSlot: bigint;
+}): Promise<void> {
+  const native = args.writes.filter((write): write is NativeTrioWrite & { codec: NativeTrioCodec } =>
+    write.codec === "native-mono-source-ring-v1" || write.codec === "native-mono-feed-twap-v0" ||
+    write.codec === "native-mono-feed-snapshot-v0");
+  if (native.length === 0) return;
+  if (args.accountContextSlot < args.transactionSlot) conflict("native account context precedes transaction");
+  const cohorts = new Map<string, Partial<Record<NativeTrioCodec, { address: Address; account: MimirBetaAccount;
+    decoded: ReturnType<typeof decodeNativeRing> | ReturnType<typeof decodeNativeTwap> | ReturnType<typeof decodeNativeSnapshot> }>>>();
+  for (const write of native) {
+    const { account, address, codec } = write;
+    if (!account || account.owner !== args.programId || account.lamports < 0n) conflict("native reviewed account is missing or has wrong owner", address);
+    const decoded = codec === "native-mono-source-ring-v1"
+      ? decodeNativeAccount(codec, address, account, () => decodeNativeRing(address, account.data, args.accountContextSlot))
+      : codec === "native-mono-feed-twap-v0"
+        ? decodeNativeAccount(codec, address, account, () => decodeNativeTwap(address, account.data, args.accountContextSlot))
+        : decodeNativeAccount(codec, address, account, () => decodeNativeSnapshot(address, account.data,
+          args.transactionSlot, args.accountContextSlot));
+    const feedId = decoded.feedId;
+    const key = hex(feedId);
+    const cohort = cohorts.get(key) ?? {};
+    if (cohort[codec]) conflict("duplicate native refresh account in feed trio", address);
+    cohort[codec] = { address, account, decoded };
+    cohorts.set(key, cohort);
+  }
+  for (const [feedKey, cohort] of cohorts) {
+    const ringEntry = cohort["native-mono-source-ring-v1"];
+    const twapEntry = cohort["native-mono-feed-twap-v0"];
+    const snapshotEntry = cohort["native-mono-feed-snapshot-v0"];
+    if (!ringEntry || !twapEntry || !snapshotEntry) conflict("native refresh feed trio is incomplete");
+    const ring = ringEntry.decoded as ReturnType<typeof decodeNativeRing>;
+    const twap = twapEntry.decoded as ReturnType<typeof decodeNativeTwap>;
+    const snapshot = snapshotEntry.decoded as ReturnType<typeof decodeNativeSnapshot>;
+    if (new Set([ringEntry.address, twapEntry.address, snapshotEntry.address]).size !== 3 ||
+        !bytesEqual(ring.feedId, twap.feedId) || !bytesEqual(ring.feedId, snapshot.feedId) || hex(ring.feedId) !== feedKey ||
+        !bytesEqual(ring.selectedPlanHash, twap.selectedPlanHash) || !bytesEqual(ring.selectedPlanHash, snapshot.sourcingPlanHash) ||
+        ring.sourceSetRevision !== twap.sourceSetRevision) conflict("native refresh feed/plan/source-set identity is incoherent", ringEntry.address);
+    const [ringPda] = await deriveMimirBetaPda({ programId: args.programId, seed: "source_ring",
+      values: [ring.feedId, Uint8Array.of(ring.sourceIndex), Uint8Array.of(1, 0)] });
+    const feedPdas = await deriveMimirBetaFeedPdas({ programId: args.programId, feedId: bytesAddress(ring.feedId) });
+    if (ringEntry.address !== ringPda || twapEntry.address !== feedPdas.twap[0] || snapshotEntry.address !== feedPdas.snapshot[0]) {
+      conflict("native refresh accounts are not the reviewed feed PDAs", ringEntry.address);
+    }
+    const mask = 1n << BigInt(ring.sourceIndex);
+    const sourceCap = twap.sourceCapEntries[0];
+    const manipulationFloor = ring.completedMinDepthTo50BpsNative < ring.completedMinLiquidityNative
+      ? ring.completedMinDepthTo50BpsNative : ring.completedMinLiquidityNative;
+    const safetyFactor = snapshot.riskTier === 3 ? 6 : snapshot.riskTier === 2 ? 8 : snapshot.riskTier === 1 ? 10 : 0;
+    const maxRecommendedNotional = ring.completedMinCapitalRequiredFloorNative * 10_000n /
+      BigInt(snapshot.econLossBandBps) / BigInt(snapshot.capTierSafetyFactor);
+    if (twap.sourceMask !== mask || twap.attackerSourceMask !== mask || twap.shortEndSlot !== ring.completedEndSlot ||
+        twap.mediumEndSlot !== ring.completedEndSlot || twap.longEndSlot !== ring.completedEndSlot ||
+        twap.twapShortX64 !== ring.completedPriceX64 || twap.twapMediumX64 !== ring.completedPriceX64 ||
+        twap.twapLongX64 !== ring.completedPriceX64 || twap.minDepthTo50BpsWindow !== ring.completedMinDepthTo50BpsNative ||
+        twap.manipulationCostFloorWindow !== manipulationFloor || twap.sourceActivitySlotMin !== ring.completedEndSlot ||
+        twap.attackerSetEconLossFloorWindowNative !== ring.completedMinEconLossFloorNative ||
+        twap.attackerSetCapitalRequiredFloorWindowNative !== ring.completedMinCapitalRequiredFloorNative ||
+        twap.capModelFlags !== ring.completedCapModelFlags || twap.sourceTableCount !== 1 ||
+        sourceCap?.sourceIndex !== ring.sourceIndex || sourceCap.flags !== ((ring.completedCapModelFlags & 0xff) | 1) ||
+        sourceCap.weightBps !== 10_000 || sourceCap.routeCorrelationGroup !== ring.routeCorrelationGroup ||
+        sourceCap.econLossFloorNative !== ring.completedMinEconLossFloorNative ||
+        sourceCap.capitalRequiredFloorNative !== ring.completedMinCapitalRequiredFloorNative ||
+        sourceCap.sourceSetRevision !== ring.sourceSetRevision || snapshot.sourceMask !== mask ||
+        snapshot.attackerSourceMask !== mask || snapshot.priceX64 !== ring.completedPriceX64 ||
+        snapshot.twapShortEndSlot !== ring.completedEndSlot || snapshot.twapMediumEndSlot !== ring.completedEndSlot ||
+        snapshot.twapLongEndSlot !== ring.completedEndSlot || snapshot.oldestSourceActivitySlot !== ring.completedEndSlot ||
+        snapshot.manipulationCostFloor !== ring.completedMinEconLossFloorNative || snapshot.maxRecommendedNotional !== maxRecommendedNotional ||
+        snapshot.capModelFlags !== twap.capModelFlags || safetyFactor === 0 || snapshot.capTierSafetyFactor !== safetyFactor ||
+        snapshot.freshnessProfile !== twap.freshnessProfile || snapshot.confidenceBps !== twap.maxConfidenceBps ||
+        snapshot.dispersionBps !== twap.maxDispersionBps || snapshot.attackerSetWeightBps !== twap.attackerSetWeightBps ||
+        snapshot.attackerSetSourceCount !== twap.attackerSetSourceCount || snapshot.effectiveSourceCount !== twap.effectiveSourceCount ||
+        snapshot.attackerSetEconLossFloorNative !== ring.completedMinEconLossFloorNative ||
+        snapshot.attackerSetCapitalRequiredFloorNative !== ring.completedMinCapitalRequiredFloorNative) {
+      conflict("native ring/TWAP/snapshot relation is incoherent", ringEntry.address);
+    }
+  }
+}
+
+function parseRawV1Transaction(bytes: Uint8Array): ParsedV1Transaction {
+  if (!(bytes instanceof Uint8Array) || bytes[0] !== 0x81 || bytes.length > 4096) malformed("transaction is not strict Transaction v1 bytes");
+  let transaction;
+  try { transaction = getTransactionDecoder().decode(bytes); }
+  catch { return malformed("Transaction v1 bytes are malformed"); }
+  if (!bytesEqual(new Uint8Array(getTransactionEncoder().encode(transaction)), bytes)) malformed("Transaction v1 bytes are non-canonical");
+  const messageBytes = new Uint8Array(transaction.messageBytes);
+  const message = getCompiledTransactionMessageDecoder().decode(messageBytes);
+  if (message.version !== 1 || message.configMask !== 12 || message.configValues.length !== 2 ||
+    message.configValues[0]?.kind !== "u32" || message.configValues[0].value !== 1_400_000 ||
+    message.configValues[1]?.kind !== "u32" || message.configValues[1].value !== 67_108_864 ||
+    message.numStaticAccounts > 64 || message.numInstructions > 64 || message.header.numSignerAccounts < 1 ||
+    message.header.numSignerAccounts > 12 || bytes.length !== messageBytes.length + message.header.numSignerAccounts * 64) {
+    malformed("Transaction v1 config/count envelope is invalid");
+  }
+  const signatures = message.staticAccounts.slice(0, message.header.numSignerAccounts).map((signer) => {
+    const signature = transaction.signatures[signer];
+    if (!signature) return malformed("Transaction v1 signature is missing");
+    return bs58.encode(new Uint8Array(signature));
+  });
+  const instructions = message.instructionHeaders.map((header, index): ParsedInstruction => ({
+    programIdIndex: header.programAccountIndex,
+    accountIndexes: message.instructionPayloads[index]!.instructionAccountIndices,
+    data: new Uint8Array(message.instructionPayloads[index]!.instructionData),
+  }));
+  return {
+    signatures,
+    messageBytes,
+    requiredSignatureCount: message.header.numSignerAccounts,
+    readonlySignedCount: message.header.numReadonlySignerAccounts,
+    readonlyUnsignedCount: message.header.numReadonlyNonSignerAccounts,
+    staticAccountKeys: message.staticAccounts,
+    instructions,
+  };
+}
+
+function sameAddresses(left: readonly Address[], right: readonly Address[]): boolean {
+  return left.length === right.length && left.every((address, index) => address === right[index]);
+}
+
+function sameStrings(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function sameNumbers(left: readonly number[], right: readonly number[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function resolvedWritable(parsed: ParsedV1Transaction, index: number): boolean {
+  if (index < parsed.staticAccountKeys.length) {
+    if (index < parsed.requiredSignatureCount) return index < parsed.requiredSignatureCount - parsed.readonlySignedCount;
+    return index < parsed.staticAccountKeys.length - parsed.readonlyUnsignedCount;
+  }
+  return false;
+}
+
+type ExpectedGlobalRole = { isSigner: boolean; isWritable: boolean };
+
+function mergeExpectedGlobalRole(
+  roles: Map<Address, ExpectedGlobalRole>,
+  address: Address,
+  role: ExpectedGlobalRole,
+): void {
+  const current = roles.get(address);
+  roles.set(address, {
+    isSigner: Boolean(current?.isSigner || role.isSigner),
+    isWritable: Boolean(current?.isWritable || role.isWritable),
+  });
+}
+
+function assertFinalizedMessageEnvelope(
+  parsed: ParsedV1Transaction,
+  reviewedStep: MimirBetaReviewedStepLineage,
+  transaction: MimirBetaFinalizedTransactionEvidence,
+): readonly Address[] {
+  const loaded = transaction.meta.loadedAddresses;
+  if (loaded.writable.length !== 0 || loaded.readonly.length !== 0) conflict("Transaction v1 cannot resolve loaded addresses");
+  const reviewed = assertMimirBetaReviewedMessageV1(parsed.messageBytes, reviewedStep, "RECONCILIATION_CONFLICT");
+  const resolved = [...reviewed.staticAccountKeys];
+  if (!sameAddresses(resolved, transaction.resolvedAccountKeys) || new Set(resolved).size !== resolved.length) {
+    conflict("resolved message account vector is inconsistent or duplicated");
+  }
+  if (transaction.meta.preBalances.length !== resolved.length || transaction.meta.postBalances.length !== resolved.length) {
+    conflict("balance vectors do not cover resolved message accounts");
+  }
+  return resolved;
+}
+
+export async function fingerprintMimirBetaAccount(account: MimirBetaAccount | null): Promise<MimirBetaAccountFingerprint> {
+  return account === null ? {
+    exists: false,
+    owner: null,
+    executable: null,
+    lamports: 0n,
+    dataLength: null,
+    dataSha256: null,
+  } : {
+    exists: true,
+    owner: account.owner,
+    executable: account.executable,
+    lamports: account.lamports,
+    dataLength: account.data.length,
+    dataSha256: hex(await sha256(account.data)),
+  };
+}
+
+function fingerprintShape(fingerprint: MimirBetaAccountFingerprint): boolean {
+  return fingerprint.exists
+    ? fingerprint.owner !== null && fingerprint.executable !== null && fingerprint.lamports >= 0n &&
+      fingerprint.dataLength !== null && fingerprint.dataLength >= 0 && fingerprint.dataSha256 !== null && /^[0-9a-f]{64}$/.test(fingerprint.dataSha256)
+    : fingerprint.owner === null && fingerprint.executable === null && fingerprint.lamports === 0n &&
+      fingerprint.dataLength === null && fingerprint.dataSha256 === null;
+}
+
+function proofAddresses(writes: readonly MimirBetaExpectedWrite[]): readonly Address[] {
+  const addresses: Address[] = [];
+  const add = (address: Address) => { if (!addresses.includes(address)) addresses.push(address); };
+  const identities = new Set<string>();
+  const burnIdentities = new Set<string>();
+  const burnIndexes = new Set<number>();
+  const accountProofs = new Set<Address>();
+  const lamportProofs = new Set<Address>();
+  for (const write of writes) {
+    const proof = write.proof;
+    if (proof.kind !== "spl-token-burn-checked") {
+      const identity = `${proof.kind}:${write.address}`;
+      if (identities.has(identity)) betaError("PROGRAM_ABI_MISMATCH", "duplicate expected proof identity", write.address);
+      identities.add(identity);
+    }
+    if (proof.kind === "account") {
+      if (lamportProofs.has(write.address)) betaError("PROGRAM_ABI_MISMATCH", "account and lamport proofs conflict", write.address);
+      if (proof.transition !== write.effect || !fingerprintShape(proof.before) ||
+        (proof.transition === "create" && proof.before.exists) || (proof.transition !== "create" && !proof.before.exists)) {
+        betaError("PROGRAM_ABI_MISMATCH", "account transition baseline is incoherent", write.address);
+      }
+      if ((proof.transition === "close") !== !proof.after.exists) betaError("PROGRAM_ABI_MISMATCH", "account transition postcondition is incoherent", write.address);
+      if (proof.after.exists ? typeof proof.after.lamports !== "bigint" || proof.after.lamports < 0n : proof.after.lamports !== 0n) {
+        betaError("PROGRAM_ABI_MISMATCH", "account postcondition lamports are incoherent", write.address);
+      }
+      if (proof.after.exists && (write.ownerAfter !== proof.after.owner ||
+        write.dataLengthAfter !== null && write.dataLengthAfter !== proof.after.data.length) ||
+        !proof.after.exists && (write.ownerAfter !== null || write.dataLengthAfter !== null || write.discriminatorHex !== null)) {
+        betaError("PROGRAM_ABI_MISMATCH", "display account transition differs from mandatory proof", write.address);
+      }
+      accountProofs.add(write.address);
+      add(write.address);
+    } else if (proof.kind === "lamports") {
+      if (accountProofs.has(write.address)) betaError("PROGRAM_ABI_MISMATCH", "account and lamport proofs conflict", write.address);
+      if (write.effect !== "lamports" || write.ownerAfter !== null || write.dataLengthAfter !== null || write.discriminatorHex !== null ||
+        typeof proof.programDeltaLamports !== "bigint" || proof.programDeltaLamports === 0n) {
+        betaError("PROGRAM_ABI_MISMATCH", "lamport proof is incoherent", write.address);
+      }
+      lamportProofs.add(write.address);
+      add(write.address);
+    } else {
+      if (write.effect !== "token-burn" || write.address !== proof.sourceTokenAccount || proof.amountRaw <= 0n ||
+        proof.decimals < 0 || proof.decimals > 255 || !Number.isInteger(proof.outerInstructionIndex)) {
+        betaError("PROGRAM_ABI_MISMATCH", "BurnChecked proof is incoherent", write.address);
+      }
+      const identity = canonicalJson(proof as never);
+      if (burnIdentities.has(identity) || burnIndexes.has(proof.outerInstructionIndex)) {
+        betaError("PROGRAM_ABI_MISMATCH", "duplicate BurnChecked proof identity or outer index", write.address);
+      }
+      burnIdentities.add(identity); burnIndexes.add(proof.outerInstructionIndex);
+      add(proof.sourceTokenAccount);
+      add(proof.mint);
+    }
+  }
+  return addresses;
+}
+
+function assertPostAccountOrder(addresses: readonly Address[], post: MimirBetaContext<readonly (MimirBetaAccount | null)[]>, slot: bigint): void {
+  if (post.slot < slot || post.value.length !== addresses.length || !post.addresses || !sameAddresses(post.addresses, addresses)) {
+    conflict("post-account context is regressed, incomplete, or not address-bound");
+  }
+  post.value.forEach((account, index) => {
+    if (account !== null && account.address !== addresses[index]) conflict("post-account order differs from proof-address order", account.address);
+  });
+}
+
+export async function createMimirBetaReconciliationSemanticHash(args: {
+  readonly codec: MimirBetaReconciliationCodec;
+  readonly address: Address;
+  readonly account: MimirBetaAccount;
+  readonly transactionSlot: bigint;
+  readonly accountContextSlot?: bigint;
+  readonly blockTime: bigint | null;
+}): Promise<string> {
+  const { codec, address, account } = args;
+  const accountContextSlot = args.accountContextSlot ?? args.transactionSlot;
+  if (accountContextSlot < args.transactionSlot) conflict("account context precedes finalized transaction", address);
+  let semanticData = account.data;
+  let runtimeContract: Readonly<Record<string, bigint>> | null = null;
+  try {
+    if (codec === "identity-agent-v1") decodeMimir8004AgentAccount(account.data);
+    else if (codec === "identity-display-name-v1") decodeMimir8004DisplayNameMetadata(account.data);
+    else if (codec === "classic-feed-v1") {
+      const decoded = decodeMimirClassicConfig(account.data);
+      if (decoded.version !== 1) conflict("classic codec requires V1", address);
+    } else if (codec === "composite-feed-v1") {
+      const decoded = decodeMimirCompositeConfig(account.data);
+      if (decoded.version !== 1) conflict("composite codec requires V1", address);
+    } else if (codec === "feed-plan-proposal-v1") {
+      if (account.data.length < 608 || (account.data.length - 608) % 392 !== 0 || account.data.length > 608 + 5 * 392 ||
+        new DataView(account.data.buffer, account.data.byteOffset, account.data.byteLength).getUint16(8, true) !== 1 ||
+        new DataView(account.data.buffer, account.data.byteOffset, account.data.byteLength).getUint16(10, true) !== 608) conflict("proposal codec tuple invalid", address);
+      const view = new DataView(account.data.buffer, account.data.byteOffset, account.data.byteLength);
+      if (view.getBigUint64(408, true) !== args.transactionSlot ||
+        args.blockTime !== null && view.getBigInt64(416, true) !== args.blockTime) conflict("proposal runtime fields differ from finalized transaction context", address);
+      semanticData = Uint8Array.from(account.data);
+      semanticData.fill(0, 408, 424);
+    } else if (codec === "source-config-v0") {
+      if (account.data.length !== 384) conflict("source config codec tuple invalid", address);
+    } else if (codec === "native-mono-source-ring-v1") {
+      const ring = decodeNativeAccount(codec, address, account,
+        () => decodeNativeRing(address, account.data, accountContextSlot));
+      semanticData = Uint8Array.from(account.data);
+      semanticData.fill(0, 64, 104); semanticData.fill(0, 112, 168); semanticData.fill(0, 184, 216);
+      semanticData.fill(0, 320, 352); semanticData.fill(0, 384, 544);
+    } else if (codec === "native-mono-feed-twap-v0") {
+      decodeNativeAccount(codec, address, account, () => decodeNativeTwap(address, account.data, accountContextSlot));
+      semanticData = Uint8Array.from(account.data);
+      semanticData.fill(0, 56, 128); semanticData.fill(0, 136, 144); semanticData.fill(0, 160, 192);
+      semanticData.fill(0, 320, 352); semanticData.fill(0, 392, 424);
+    } else if (codec === "native-mono-feed-snapshot-v0") {
+      decodeNativeAccount(codec, address, account, () => decodeNativeSnapshot(address, account.data,
+        args.transactionSlot, accountContextSlot));
+      semanticData = Uint8Array.from(account.data);
+      semanticData.fill(0, 116, 196); semanticData.fill(0, 200, 248); semanticData.fill(0, 302, 334);
+      semanticData.fill(0, 440, 472);
+    } else if (codec === "source-ring-v1") {
+      const ring = decodeMimirBrowserSourceRingV1(account.data);
+      if (ring.observationKind !== 0 || ring.sampleCount !== 1 || ring.windowFlags !== 1 || ring.lastActivitySlot !== 0n ||
+        ring.completedActivitySlot !== 0n || ring.completedEndSlot === 0n || ring.completedEndSlot > accountContextSlot ||
+        ring.completedPriceX64 === 0n || ring.completedMinDepthTo50BpsNative === 0n ||
+        ring.completedMinLiquidityNative === 0n || ring.completedMinEconLossFloorNative === 0n ||
+        ring.completedMinCapitalRequiredFloorNative === 0n) conflict("source ring is not finalized Atomic-Lite SPOT input", address);
+      semanticData = Uint8Array.from(account.data);
+      semanticData.fill(0, 64, 168); semanticData.fill(0, 184, 216); semanticData.fill(0, 320, 362); semanticData.fill(0, 366, 544);
+      semanticData.fill(0, 544, account.data.length);
+    } else if (codec === "feed-snapshot-v0") {
+      const snapshot = decodeFeedSnapshotHeader(account.data);
+      if (snapshot.status !== 0 || snapshot.snapshotSource !== 1 || snapshot.quoteStatus !== 0 || snapshot.snapshotRevision === 0n ||
+        snapshot.snapshotSlot < args.transactionSlot || snapshot.snapshotSlot > accountContextSlot ||
+        snapshot.validUntilSlot < snapshot.snapshotSlot || snapshot.spotSlot === 0n ||
+        snapshot.spotSlot > snapshot.snapshotSlot || snapshot.oldestSourceObservedSlot !== snapshot.spotSlot ||
+        snapshot.oldestSourceActivitySlot !== 0n || snapshot.twapShortEndSlot !== 0n || snapshot.twapMediumEndSlot !== 0n ||
+        snapshot.twapLongEndSlot !== 0n || snapshot.priceX64 === 0n || snapshot.priceLowerX64 === 0n ||
+        snapshot.priceUpperX64 === 0n || snapshot.sourceCount < 1 || snapshot.sourceCount > 5 ||
+        snapshot.coverageRatioBps !== 10_000 || snapshot.sourceMask === 0n) conflict("snapshot is not finalized Atomic-Lite state", address);
+      semanticData = Uint8Array.from(account.data);
+      semanticData.fill(0, 116, 196); semanticData.fill(0, 200, 252); semanticData.fill(0, 302, 334);
+      semanticData.fill(0, 422, 472);
+    } else if (codec === "feed-twap-sentinel-v0") {
+      if (account.data.length !== 640) conflict("TWAP sentinel codec tuple invalid", address);
+    } else if (codec === "composite-snapshot-v1") {
+      const snapshot = decodeMimirBrowserCompositeSnapshotHeader(account.data);
+      const [expectedConfig] = await deriveMimirBetaPda({ programId: account.owner, seed: "composite_feed_config", values: [snapshot.compositeFeedId] });
+      if (!bytesEqual(snapshot.compositeConfig, addressBytes(expectedConfig))) conflict("Composite root snapshot config PDA is invalid", address);
+      if (snapshot.status !== 0 || snapshot.snapshotRevision !== 1n || snapshot.configRevision !== 1n ||
+          snapshot.snapshotSlot !== args.transactionSlot || snapshot.validUntilSlot < args.transactionSlot ||
+          snapshot.priceX64 === 0n || snapshot.components.some((component) => component.snapshotRevision === 0n ||
+            component.snapshotSlot === 0n || component.snapshotSlot > args.transactionSlot)) {
+        conflict("Composite root snapshot is not finalized and ready", address);
+      }
+      semanticData = Uint8Array.from(account.data);
+      semanticData.fill(0, 112, 160); semanticData.fill(0, 164, 248); semanticData.fill(0, 280, 312);
+      for (let index = 0; index < snapshot.componentCount; index += 1) {
+        const offset = 320 + index * 80; semanticData.fill(0, offset + 40, offset + 80);
+      }
+    } else if (codec === "mpl-core-asset-v1" || codec === "mpl-core-collection-v1") {
+      if (account.data.length < 33) conflict("MPL Core codec account truncated", address);
+    } else if (codec === "mimir-exact-layout-v1") {
+      if (account.data.length === 160 && String.fromCharCode(...account.data.subarray(0, 8)) === "MIMIRCOL") {
+        const view = new DataView(account.data.buffer, account.data.byteOffset, account.data.byteLength);
+        if (view.getBigUint64(120, true) !== args.transactionSlot ||
+          args.blockTime !== null && view.getBigInt64(128, true) !== args.blockTime) conflict("collateral-lock runtime fields differ from finalized transaction context", address);
+        semanticData = Uint8Array.from(account.data);
+        semanticData.fill(0, 120, 136);
+      }
+    } else if (codec === "ticker-claim-v1") {
+      decodeMimirTickerClaim(account.data);
+    } else {
+      betaError("PROGRAM_ABI_MISMATCH", "unknown reconciliation codec", address);
+    }
+  } catch (error) {
+    if (error instanceof Error && error.name === "MimirBetaError") throw error;
+    conflict(`SDK codec rejected ${codec} account`, address);
+  }
+  return domainHash(`MIMIR_BETA_CODEC_${codec.toUpperCase()}\0`, canonicalJson({ address, data: semanticData, runtimeContract }));
+}
+
+async function verifyAccountPostcondition(
+  address: Address,
+  after: MimirBetaAccountPostcondition,
+  account: MimirBetaAccount | null,
+  transactionSlot: bigint,
+  accountContextSlot: bigint,
+  blockTime: bigint | null,
+): Promise<string> {
+  if (!after.exists) {
+    if (account !== null) conflict("closed account still exists", address);
+    return domainHash("MIMIR_BETA_ACCOUNT_CLOSE_EVIDENCE_V1\0", canonicalJson({ address, exists: false, lamports: 0n }));
+  }
+  if (account === null || account.lamports !== after.lamports || account.owner !== after.owner || account.executable !== after.executable) {
+    conflict("account lamports/owner/executable postcondition mismatch", address);
+  }
+  if (account.data.length !== after.data.length) conflict("account data length postcondition mismatch", address);
+  const observedHash = after.data.kind === "exact" ? hex(await sha256(account.data)) : await createMimirBetaReconciliationSemanticHash({
+    codec: after.data.codec,
+    address,
+    account,
+    transactionSlot,
+    accountContextSlot,
+    blockTime,
+  });
+  const expectedHash = after.data.kind === "exact" ? after.data.sha256 : after.data.semanticHash;
+  if (!/^[0-9a-f]{64}$/.test(expectedHash) || observedHash !== expectedHash) conflict("account data postcondition hash mismatch", address);
+  return domainHash("MIMIR_BETA_ACCOUNT_WRITE_EVIDENCE_V1\0", canonicalJson({ address, owner: account.owner,
+    executable: account.executable, lamports: account.lamports, length: account.data.length, observedHash }));
+}
+
+function tokenKey(balance: MimirBetaTokenBalanceEvidence): string {
+  return `${balance.accountIndex}:${balance.mint}:${balance.owner ?? ""}:${balance.programId}:${balance.decimals}`;
+}
+
+function tokenMaps(balances: readonly MimirBetaTokenBalanceEvidence[]): Map<string, MimirBetaTokenBalanceEvidence> {
+  const out = new Map<string, MimirBetaTokenBalanceEvidence>();
+  for (const balance of balances) {
+    const key = tokenKey(balance);
+    if (out.has(key)) conflict("duplicate token balance identity");
+    out.set(key, balance);
+  }
+  return out;
+}
+
+function innerMatchesBurn(
+  instruction: MimirBetaCompiledInnerInstruction,
+  proof: Extract<MimirBetaExpectedWrite["proof"], { kind: "spl-token-burn-checked" }>,
+  resolved: readonly Address[],
+): boolean {
+  if (instruction.programIdIndex >= resolved.length || resolved[instruction.programIdIndex] !== proof.tokenProgram || instruction.accountIndexes.length !== 3 ||
+    instruction.accountIndexes.some((index) => index >= resolved.length) || resolved[instruction.accountIndexes[0]!] !== proof.sourceTokenAccount ||
+    resolved[instruction.accountIndexes[1]!] !== proof.mint || resolved[instruction.accountIndexes[2]!] !== proof.authority || instruction.data.length !== 10 ||
+    instruction.data[0] !== 15 || instruction.data[9] !== proof.decimals) return false;
+  return new DataView(instruction.data.buffer, instruction.data.byteOffset, instruction.data.byteLength).getBigUint64(1, true) === proof.amountRaw;
+}
+
+async function verifySuccess(
+  writes: readonly MimirBetaExpectedWrite[],
+  addresses: readonly Address[],
+  post: MimirBetaContext<readonly (MimirBetaAccount | null)[]>,
+  parsed: ParsedV1Transaction,
+  transaction: MimirBetaFinalizedTransactionEvidence,
+  resolved: readonly Address[],
+  reviewedStep: MimirBetaReviewedStepLineage,
+): Promise<readonly MimirBetaWriteEvidence[]> {
+  const accounts = new Map(addresses.map((address, index) => [address, post.value[index] ?? null]));
+  await assertMimirBetaNativeRefreshTrios({
+    writes: writes.flatMap((write): NativeTrioWrite[] => write.proof.kind === "account" && write.proof.after.exists &&
+      write.proof.after.data.kind === "sdk-codec" ? [{ codec: write.proof.after.data.codec, address: write.address,
+        account: accounts.get(write.address) ?? null }] : []),
+    programId: reviewedStep.review.programId,
+    transactionSlot: transaction.slot,
+    accountContextSlot: post.slot,
+  });
+  const hasTickerProof = writes.some((write) => write.proof.kind === "account" && write.proof.after.exists &&
+    write.proof.after.data.kind === "sdk-codec" && write.proof.after.data.codec === "ticker-claim-v1");
+  if (reviewedStep.step.stepId === "classic:activate" || reviewedStep.step.stepId.startsWith("composite:classic-activate:") ||
+    reviewedStep.step.stepId === "composite:configure" || reviewedStep.step.stepId === "composite:activate" && hasTickerProof) {
+    const [canonicalTickerPda, canonicalBump] = await deriveMimirBetaTickerPda(reviewedStep.review.programId, reviewedStep.review.ticker);
+    const tickerWrites = writes.filter((write) => write.proof.kind === "account" && write.proof.after.exists &&
+      write.proof.after.data.kind === "sdk-codec" && write.proof.after.data.codec === "ticker-claim-v1" &&
+      write.address === canonicalTickerPda);
+    if (tickerWrites.length !== 1) conflict("terminal ticker claim expectation is missing or duplicated");
+    const tickerWrite = tickerWrites[0]!;
+    const tickerAccount = accounts.get(tickerWrite.address);
+    const configAccount = accounts.get(reviewedStep.review.feed);
+    if (!tickerAccount || !configAccount) conflict("ticker claim or feed config post-state missing");
+    const claim = decodeMimirTickerClaim(tickerAccount.data);
+    const config = reviewedStep.review.kind === "classic"
+      ? decodeMimirClassicConfig(configAccount.data)
+      : decodeMimirCompositeConfig(configAccount.data);
+    if (tickerWrite.address !== canonicalTickerPda || claim.bump !== canonicalBump || claim.config !== reviewedStep.review.feed ||
+      config.ticker !== reviewedStep.review.ticker) {
+      conflict("ticker PDA, bump, config back-reference, or decoded ticker mismatch", tickerWrite.address);
+    }
+  }
+  const programDeltaExpectations = new Map<number, bigint>();
+  const preToken = tokenMaps(transaction.meta.preTokenBalances);
+  const postToken = tokenMaps(transaction.meta.postTokenBalances);
+  const consumedTokenKeys = new Set<string>();
+  const burnGroups = new Map<string, bigint>();
+  for (const write of writes) {
+    if (write.proof.kind !== "spl-token-burn-checked") continue;
+    const proof = write.proof;
+    const sourceIndex = resolved.indexOf(proof.sourceTokenAccount);
+    const key = `${sourceIndex}:${proof.mint}:${proof.authority}:${proof.tokenProgram}:${proof.decimals}`;
+    burnGroups.set(key, (burnGroups.get(key) ?? 0n) + proof.amountRaw);
+  }
+  const evidence: MimirBetaWriteEvidence[] = [];
+  for (let index = 0; index < writes.length; index += 1) {
+    const write = writes[index]!;
+    const proof = write.proof;
+    let evidenceHash: string;
+    if (proof.kind === "account") {
+      evidenceHash = await verifyAccountPostcondition(write.address, proof.after, accounts.get(write.address) ?? null,
+        transaction.slot, post.slot, transaction.blockTime);
+      const keyIndex = resolved.indexOf(write.address);
+      if (keyIndex < 0 || transaction.meta.preBalances[keyIndex] !== proof.before.lamports) {
+        conflict("account transition pre-lamports differ from reviewed baseline", write.address);
+      }
+      if (keyIndex === 0 || programDeltaExpectations.has(keyIndex)) conflict("account transition lamport identity is ambiguous", write.address);
+      const reviewedPostLamports = proof.after.exists ? proof.after.lamports : 0n;
+      if (transaction.meta.postBalances[keyIndex] !== reviewedPostLamports) {
+        conflict("account transition post-lamports differ from reviewed postcondition", write.address);
+      }
+      const delta = reviewedPostLamports - proof.before.lamports;
+      if (proof.transition === "create" && reviewedPostLamports <= 0n || proof.transition === "close" && reviewedPostLamports !== 0n) {
+        conflict("account transition lamport direction is invalid", write.address);
+      }
+      programDeltaExpectations.set(keyIndex, delta);
+    } else if (proof.kind === "lamports") {
+      const keyIndex = resolved.indexOf(write.address);
+      if (keyIndex < 0 || programDeltaExpectations.has(keyIndex)) conflict("lamport expectation address is absent, duplicated, or conflicting", write.address);
+      const coherentPost = accounts.get(write.address) ?? null;
+      if (coherentPost === null || coherentPost.lamports !== transaction.meta.postBalances[keyIndex]) {
+        conflict("lamport expectation differs from coherent post-read", write.address);
+      }
+      programDeltaExpectations.set(keyIndex, proof.programDeltaLamports);
+      evidenceHash = await domainHash("MIMIR_BETA_LAMPORT_EVIDENCE_V1\0", canonicalJson({ address: write.address, delta: proof.programDeltaLamports }));
+    } else {
+      const group = transaction.meta.innerInstructions.find((entry) => entry.outerInstructionIndex === proof.outerInstructionIndex);
+      const matches = group?.instructions.filter((instruction) => innerMatchesBurn(instruction, proof, resolved)) ?? [];
+      if (matches.length !== 1) conflict("BurnChecked CPI proof is missing or duplicated", write.address);
+      const sourceIndex = resolved.indexOf(proof.sourceTokenAccount);
+      const key = `${sourceIndex}:${proof.mint}:${proof.authority}:${proof.tokenProgram}:${proof.decimals}`;
+      const aggregateAmountRaw = burnGroups.get(key);
+      const before = preToken.get(key); const after = postToken.get(key);
+      if (aggregateAmountRaw === undefined || !before || !after) conflict("BurnChecked token balance evidence missing", write.address);
+      if (!consumedTokenKeys.has(key)) {
+        if (before.amountRaw < aggregateAmountRaw || before.amountRaw - after.amountRaw !== aggregateAmountRaw) {
+          conflict("aggregate BurnChecked token amount delta mismatch", write.address);
+        }
+        const source = accounts.get(proof.sourceTokenAccount); const mint = accounts.get(proof.mint);
+        if (!source || !mint) conflict("BurnChecked coherent source/mint post-read missing", write.address);
+        const decodedSource = decodeMimirBetaSplTokenAccount(source, proof.tokenProgram);
+        const decodedMint = decodeMimirBetaSplMint(mint, proof.tokenProgram);
+        if (decodedSource.mint !== proof.mint || decodedSource.owner !== proof.authority || decodedSource.amount !== after.amountRaw ||
+          decodedMint.decimals !== proof.decimals) conflict("BurnChecked coherent source/mint post-state mismatch", write.address);
+        consumedTokenKeys.add(key);
+      }
+      evidenceHash = await domainHash("MIMIR_BETA_BURN_CHECKED_EVIDENCE_V1\0", canonicalJson({ proof,
+        preAmountRaw: before.amountRaw, postAmountRaw: after.amountRaw, aggregateAmountRaw }));
+    }
+    evidence.push({ index, address: write.address, kind: proof.kind, evidenceHash });
+  }
+  let nonPayerProgramDelta = 0n;
+  for (const [keyIndex, delta] of programDeltaExpectations) {
+    if (keyIndex !== 0) nonPayerProgramDelta += delta;
+  }
+  const derivedPayerProgramDelta = -nonPayerProgramDelta;
+  const reviewedPayerProgramDelta = programDeltaExpectations.get(0);
+  if (derivedPayerProgramDelta === 0n ? reviewedPayerProgramDelta !== undefined : reviewedPayerProgramDelta !== derivedPayerProgramDelta) {
+    conflict("fee payer program delta is missing, zero, or differs from reviewed conservation residual", resolved[0]);
+  }
+  programDeltaExpectations.set(0, derivedPayerProgramDelta);
+  let adjustedSum = 0n;
+  for (let index = 0; index < resolved.length; index += 1) {
+    let delta = transaction.meta.postBalances[index]! - transaction.meta.preBalances[index]!;
+    if (index === 0) delta += transaction.meta.fee;
+    adjustedSum += delta;
+    const expected = programDeltaExpectations.get(index) ?? 0n;
+    if (delta !== expected) conflict("lamport delta differs from review or is unmodelled", resolved[index]);
+  }
+  if (adjustedSum !== 0n) conflict("fee-adjusted lamport conservation failed");
+  const allTokenKeys = new Set([...preToken.keys(), ...postToken.keys()]);
+  for (const key of allTokenKeys) {
+    const before = preToken.get(key); const after = postToken.get(key);
+    if (!before || !after) conflict("token balance identity appeared or disappeared");
+    if (before.amountRaw !== after.amountRaw && !consumedTokenKeys.has(key)) conflict("unmodelled token balance delta");
+  }
+  return evidence;
+}
+
+async function verifyFailureRollback(
+  writes: readonly MimirBetaExpectedWrite[],
+  addresses: readonly Address[],
+  post: MimirBetaContext<readonly (MimirBetaAccount | null)[]>,
+  transaction: MimirBetaFinalizedTransactionEvidence,
+  resolved: readonly Address[],
+): Promise<"baseline-matched" | "state-diverged"> {
+  for (let index = 0; index < resolved.length; index += 1) {
+    const delta = transaction.meta.postBalances[index]! - transaction.meta.preBalances[index]!;
+    if (index === 0 ? delta !== -transaction.meta.fee : delta !== 0n) conflict("failed transaction has non-atomic lamport effects", resolved[index]);
+  }
+  const pre = tokenMaps(transaction.meta.preTokenBalances); const postMap = tokenMaps(transaction.meta.postTokenBalances);
+  if (pre.size !== postMap.size || [...pre].some(([key, value]) => postMap.get(key)?.amountRaw !== value.amountRaw)) {
+    conflict("failed transaction has non-atomic token effects");
+  }
+  const current = new Map(addresses.map((address, index) => [address, post.value[index] ?? null]));
+  for (const write of writes) {
+    if (write.proof.kind !== "account") continue;
+    const fingerprint = await fingerprintMimirBetaAccount(current.get(write.address) ?? null);
+    const expected = write.proof.before;
+    const expectedLamports = write.address === resolved[0] && expected.exists ? expected.lamports - transaction.meta.fee : expected.lamports;
+    if (expectedLamports < 0n || fingerprint.exists !== expected.exists || fingerprint.owner !== expected.owner ||
+      fingerprint.executable !== expected.executable || fingerprint.lamports !== expectedLamports ||
+      fingerprint.dataLength !== expected.dataLength || fingerprint.dataSha256 !== expected.dataSha256) return "state-diverged";
+  }
+  return "baseline-matched";
+}
+
+export async function verifyMimirBetaFinalizedReceiptEvidence(args: {
+  readonly receipt: MimirBetaStageReceipt;
+  readonly preparedStep?: MimirBetaPreparedStep;
+  readonly transaction: MimirBetaFinalizedTransactionEvidence;
+  readonly postAccounts: MimirBetaContext<readonly (MimirBetaAccount | null)[]>;
+}): Promise<Exclude<MimirBetaProvenObservation, { state: "pending" }>> {
+  const { receipt, transaction } = args;
+  const reviewedStep = await authenticateMimirBetaReviewedStep(receipt);
+  if (args.preparedStep && (canonicalJson(args.preparedStep.step as never) !== canonicalJson(reviewedStep.step as never) ||
+    canonicalJson(args.preparedStep.review as never) !== canonicalJson(reviewedStep.review as never) ||
+    args.preparedStep.canonicalReviewJson !== reviewedStep.canonicalReviewJson ||
+    args.preparedStep.reviewHash !== reviewedStep.reviewHash ||
+    args.preparedStep.transaction.messageHash !== receipt.messageHash)) conflict("supplied prepared step differs from durable reviewed lineage");
+  const parsed = parseRawV1Transaction(transaction.transactionBytes);
+  if (transaction.version !== 1 || transaction.signature !== receipt.signature || parsed.signatures[0] !== receipt.signature ||
+    !sameStrings(parsed.signatures, transaction.signatures) || !bytesEqual(parsed.messageBytes, transaction.messageBytes) ||
+    args.preparedStep && !bytesEqual(parsed.messageBytes, args.preparedStep.transaction.serializedMessage)) conflict("raw transaction signature/message differs from receipt");
+  const messageHash = hex(await sha256(parsed.messageBytes));
+  if (messageHash !== receipt.messageHash) conflict("raw transaction message hash differs from receipt");
+  const resolved = assertFinalizedMessageEnvelope(parsed, reviewedStep, transaction);
+  const addresses = proofAddresses(reviewedStep.step.expectedWrites);
+  for (const address of addresses) {
+    const index = resolved.indexOf(address);
+    if (index < 0 || !resolvedWritable(parsed, index)) conflict("expected write address is absent or readonly", address);
+  }
+  assertPostAccountOrder(addresses, args.postAccounts, transaction.slot);
+  if (transaction.meta.err === null) {
+    const writes = await verifySuccess(reviewedStep.step.expectedWrites, addresses, args.postAccounts, parsed, transaction, resolved, reviewedStep);
+    const evidenceHash = await domainHash("MIMIR_BETA_FINALIZED_EVIDENCE_V1\0", canonicalJson({ signature: receipt.signature,
+      slot: transaction.slot, accountContextSlot: args.postAccounts.slot, messageHash, writes } as never));
+    return { state: "finalized", stepId: receipt.stepId, signature: receipt.signature, observedSlot: transaction.slot,
+      accountContextSlot: args.postAccounts.slot, messageHash, evidenceHash, writes };
+  }
+  const rollback = await verifyFailureRollback(reviewedStep.step.expectedWrites, addresses, args.postAccounts, transaction, resolved);
+  const errorHash = await domainHash("MIMIR_BETA_TRANSACTION_ERROR_V1\0", transaction.meta.err);
+  const evidenceHash = await domainHash("MIMIR_BETA_FAILED_EVIDENCE_V1\0", canonicalJson({ signature: receipt.signature,
+    slot: transaction.slot, messageHash, errorHash, rollback }));
+  return { state: "failed", stepId: receipt.stepId, signature: receipt.signature, observedSlot: transaction.slot,
+    messageHash, errorHash, rollback, evidenceHash };
+}
+
+export async function observeMimirBetaReceipt(args: {
+  readonly rpc: MimirBetaReconciliationRpc;
+  readonly receipt: MimirBetaStageReceipt;
+  readonly preparedStep?: MimirBetaPreparedStep;
+}): Promise<MimirBetaProvenObservation> {
+  const reviewedStep = await authenticateMimirBetaReviewedStep(args.receipt);
+  const message = assertMimirBetaReviewedMessageV1(fromBase64(args.receipt.messageBase64), reviewedStep);
+  const getTransaction = async () => decodeMimirBetaFinalizedTransactionResponse(args.receipt.signature, await args.rpc.getTransaction(args.receipt.signature, {
+    commitment: "finalized",
+    encoding: "base64",
+    maxSupportedTransactionVersion: 1,
+  }).send());
+  const verify = async (transaction: MimirBetaFinalizedTransactionEvidence) => {
+    const addresses = proofAddresses(reviewedStep.step.expectedWrites);
+    const postAccounts = await new FinalizedRpcReader(args.rpc).accounts(addresses, transaction.slot);
+    return verifyMimirBetaFinalizedReceiptEvidence({ receipt: args.receipt, preparedStep: args.preparedStep, transaction, postAccounts });
+  };
+  let transaction = await getTransaction();
+  if (transaction) return verify(transaction);
+  if (!args.rpc.getSignatureStatuses || !args.rpc.isBlockhashValid) malformed("reconciliation RPC does not support authenticated expiry history");
+  const getSignatureStatuses = args.rpc.getSignatureStatuses.bind(args.rpc);
+  const isBlockhashValid = args.rpc.isBlockhashValid.bind(args.rpc);
+  const status1 = decodeMimirBetaSignatureStatusResponse(await getSignatureStatuses([args.receipt.signature], { searchTransactionHistory: true }).send());
+  if (status1.status) {
+    if (status1.status.confirmationStatus !== "finalized") return { state: "pending", stepId: args.receipt.stepId, signature: args.receipt.signature };
+    transaction = await getTransaction();
+    if (!transaction) conflict("finalized signature status has no finalized transaction body");
+    return verify(transaction);
+  }
+  const validity = decodeMimirBetaBlockhashValidityResponse(await isBlockhashValid(message.blockhash, { commitment: "finalized" }).send());
+  if (validity.valid) return { state: "pending", stepId: args.receipt.stepId, signature: args.receipt.signature };
+  const status2 = decodeMimirBetaSignatureStatusResponse(await getSignatureStatuses([args.receipt.signature], { searchTransactionHistory: true }).send());
+  if (status2.slot < validity.slot || status2.slot < status1.slot) betaError("RPC_CONTEXT_MISMATCH", "post-invalidity signature status context regressed");
+  if (status2.status) {
+    if (status2.status.confirmationStatus !== "finalized") return { state: "pending", stepId: args.receipt.stepId, signature: args.receipt.signature };
+    transaction = await getTransaction();
+    if (!transaction) conflict("finalized signature status has no finalized transaction body");
+    return verify(transaction);
+  }
+  transaction = await getTransaction();
+  if (transaction) return verify(transaction);
+  const historyUnavailableMessage = "RPC history unavailable; transaction outcome unknown";
+  const getFirstAvailableBlock = args.rpc.getFirstAvailableBlock;
+  if (!getFirstAvailableBlock) betaError("CREATION_CONTEXT_REQUIRED", historyUnavailableMessage);
+  let rawFirstAvailableBlock: unknown;
+  try {
+    rawFirstAvailableBlock = await getFirstAvailableBlock.call(args.rpc).send();
+  } catch (error) {
+    if (error instanceof Error && error.message.trim()) throw error;
+    betaError("CREATION_CONTEXT_REQUIRED", historyUnavailableMessage);
+  }
+  let firstAvailableBlock: bigint | null = null;
+  if (typeof rawFirstAvailableBlock === "bigint" && rawFirstAvailableBlock >= 0n) firstAvailableBlock = rawFirstAvailableBlock;
+  else if (typeof rawFirstAvailableBlock === "number" && Number.isSafeInteger(rawFirstAvailableBlock) && rawFirstAvailableBlock >= 0) {
+    firstAvailableBlock = BigInt(rawFirstAvailableBlock);
+  }
+  if (firstAvailableBlock === null || firstAvailableBlock > reviewedStep.review.simulation.contextSlot) {
+    betaError("CREATION_CONTEXT_REQUIRED", historyUnavailableMessage);
+  }
+  const evidenceHash = await domainHash("MIMIR_BETA_EXPIRED_EVIDENCE_V1\0", canonicalJson({ stepId: args.receipt.stepId,
+    signature: args.receipt.signature, messageHash: args.receipt.messageHash, blockhash: message.blockhash, observedSlot: status2.slot }));
+  return { state: "expired", stepId: args.receipt.stepId, signature: args.receipt.signature, observedSlot: status2.slot,
+    messageHash: args.receipt.messageHash, blockhash: message.blockhash, evidenceHash };
+}

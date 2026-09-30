@@ -1,0 +1,238 @@
+import { address } from "@solana/kit";
+import { PublicKey, type TransactionInstruction } from "@solana/web3.js";
+import { createHash } from "node:crypto";
+import { decodeRefreshClassicMixedBoundedSnapshotV1Data } from "../instructions.js";
+import type { FeedConfigHeader, SourceConfigHeader, SourceObservationRingV1Header, SourcingPlanHeader,
+  MimirMixedBoundedProofV1 } from "../types.js";
+import { computeRaydiumClmmNativeTwapObservationFingerprint, computeRaydiumCpmmNativeTwapObservationFingerprint,
+  decodeMimirBrowserDammReserveTemporalModuleV3, dlmmMonoFingerprint, decodeMimirBrowserSourceTemporalModuleV1, decodeMimirBrowserCpmmQuietTemporalModuleV2,
+  verifyDammExecutableGeneration, verifyCpmmExecutableGeneration, deriveMimirMixedClmmSample } from "./nativeMonoRefreshCore.js";
+
+const fail = (message = "InvalidMixedBoundedProof"): never => { throw new Error(message); };
+const equal = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b));
+type Endpoint = bigint | null; // null is +infinity; never an arithmetic operand.
+type Shell = { address: PublicKey; owner: PublicKey; executable: boolean; data: Uint8Array };
+export interface MimirMixedSupportV1 {
+  readonly sourceIndex: number; readonly kind: MimirMixedBoundedProofV1["kind"];
+  readonly startUnixTs: bigint; readonly endUnixTs: bigint;
+  readonly endSlot: bigint;
+}
+export interface MimirMixedBoundedProjectionV1 {
+  readonly kind: "mixedBounded";
+  readonly selectedSourceIndices: readonly number[];
+  readonly validUntilSlot: bigint;
+  readonly effectiveSources: readonly Readonly<{ sourceIndex: number; weightBps: number }>[];
+  readonly qualifiedMask: bigint; readonly qualifiedWeightBps: number;
+  readonly supports: readonly MimirMixedSupportV1[];
+  readonly commonSupport: Readonly<{ startUnixTs: bigint; endUnixTs: bigint }>;
+  readonly priceX64: bigint; readonly lowerX64: bigint; readonly upperX64: bigint;
+  readonly confidenceBps: number; readonly dispersionBps: number;
+  readonly capTable: readonly Readonly<{ sourceIndex: number; weightBps: number; selected: boolean;
+    econLossFloorNative: bigint; capitalRequiredFloorNative: bigint }>[];
+  readonly attackerWeightBps: number; readonly attackerMask: bigint;
+  readonly econLossFloorNative: bigint; readonly capitalRequiredFloorNative: bigint;
+}
+
+function median(entries: readonly { sourceIndex: number; weightBps: number; value: Endpoint }[]): Endpoint {
+  const sorted = [...entries].sort((a, b) => a.value === b.value ? a.sourceIndex - b.sourceIndex :
+    a.value === null ? 1 : b.value === null ? -1 : a.value < b.value ? -1 : 1);
+  let cumulative = 0;
+  for (let index = 0; index < sorted.length; index++) {
+    const row = sorted[index]!; cumulative += row.weightBps;
+    if (cumulative >= 5000) {
+      if (cumulative !== 5000) return row.value;
+      const next = sorted[index + 1] ?? fail();
+      return row.value === null || next.value === null ? null : row.value + (next.value - row.value) / 2n;
+    }
+  }
+  return fail();
+}
+
+/** Internal projection only: callers must authenticate the complete cohort; this never grants preparation authority. */
+export function projectMimirMixedBoundedV1(input: {
+  feed: FeedConfigHeader; plan: SourcingPlanHeader; programId: PublicKey; clock: { slot: bigint; unixTs: bigint };
+  maxObservationAgeSlots: number;
+  /** Retained openings use authenticated publication time; current Clock still checks every freshness bound. */
+  publicationUnixTs?: bigint;
+  sources: readonly Readonly<{ config: SourceConfigHeader; ring: SourceObservationRingV1Header;
+    sourceConfig: PublicKey; proof: MimirMixedBoundedProofV1;
+    quiet?: Readonly<{ module: Shell; sourceProgram: Shell; sourceProgramData: Shell }> }>[];
+}): MimirMixedBoundedProjectionV1 {
+  const { feed, plan, clock } = input;
+  if (!input.sources.length || input.sources.length > 5 || clock.unixTs < 0n) fail();
+  const age = BigInt(Math.min(input.maxObservationAgeSlots, feed.maxSourceActivityAgeSlots, plan.maxSourceActivityAgeSlots));
+  const cheaper = (a: typeof input.sources[number], b: typeof input.sources[number]) =>
+    a.ring.completedMinEconLossFloorNative < b.ring.completedMinEconLossFloorNative ||
+    a.ring.completedMinEconLossFloorNative === b.ring.completedMinEconLossFloorNative &&
+      (a.ring.completedMinCapitalRequiredFloorNative < b.ring.completedMinCapitalRequiredFloorNative ||
+        a.ring.completedMinCapitalRequiredFloorNative === b.ring.completedMinCapitalRequiredFloorNative && a.config.sourceIndex < b.config.sourceIndex);
+  const normalize = (rows: typeof input.sources) => {
+    const groups = new Map<number, typeof input.sources[number]>();
+    for (const row of rows) {
+      const previous = groups.get(row.ring.routeCorrelationGroup);
+      if (!previous || cheaper(row, previous)) groups.set(row.ring.routeCorrelationGroup, row);
+    }
+    const effective = [...groups.values()], total = effective.reduce((sum, row) => sum + row.ring.sourceWeightBps, 0);
+    if (total <= 0) fail();
+    const weights = effective.map(row => ({ row, sourceIndex: row.config.sourceIndex,
+      weightBps: Math.floor(row.ring.sourceWeightBps * 10000 / total), remainder: row.ring.sourceWeightBps * 10000 % total }));
+    const order = [...weights].sort((a, b) => b.remainder - a.remainder || a.sourceIndex - b.sourceIndex);
+    const residual = 10000 - weights.reduce((sum, row) => sum + row.weightBps, 0);
+    if (residual < 0 || residual > order.length) fail();
+    for (let index = 0; index < residual; index++) order[index]!.weightBps++;
+    if (weights.some(row => row.weightBps <= 0)) fail();
+    return weights.sort((a, b) => a.sourceIndex - b.sourceIndex);
+  };
+  const dispersion = (value: bigint, center: bigint) => {
+    if (center <= 0n) return fail();
+    const product = (value > center ? value - center : center - value) * 10000n;
+    if (product >= 1n << 128n) fail();
+    return product / center;
+  };
+  input.sources.forEach(({ config, ring }, index) => {
+    if (config.sourceIndex !== index || ring.sourceIndex !== index || ring.newestSlot > clock.slot ||
+        ring.completedEndSlot > clock.slot || ring.completedActivitySlot > clock.slot || ring.completedPriceX64 <= 0n ||
+        ring.sourceWeightBps !== config.maxSourceWeightBps || ring.routeCorrelationGroup !== config.routeCorrelationGroup ||
+        ring.sourceConfigRevision !== config.sourceConfigRevision || ring.sourceSetRevision !== config.sourceSetRevision ||
+        !equal(ring.selectedPlanHash, plan.planHash)) fail();
+  });
+  const eligible = input.sources.filter(({ ring }) => (ring.windowFlags & 1) !== 0 &&
+    clock.slot - ring.completedEndSlot <= age &&
+    (ring.completedActivitySlot === 0n || clock.slot - ring.completedActivitySlot <= age));
+  if (eligible.length < plan.minSources) fail("StaleSourceActivity");
+  const preliminary = median(normalize(eligible).map(row => ({ ...row, value: row.row.ring.completedPriceX64 }))) ?? fail();
+  const selected = eligible.filter(row => dispersion(row.ring.completedPriceX64, preliminary) <= BigInt(plan.maxDispersionBps));
+  if (selected.length < plan.minSources || selected.length < feed.minSourceCount ||
+      new Set(selected.map(row => row.config.venueGroup).filter(group => group !== 0xffff)).size < Math.max(plan.minVenues, feed.minVenueCount) ||
+      new Set(selected.map(row => row.config.routeCorrelationGroup).filter(group => group !== 0xffff)).size < Math.max(plan.minCorrelationGroups, feed.minCorrelationGroupCount))
+    fail("InsufficientSourceCount");
+  const effective = normalize(selected);
+  const supports = new Map<number, MimirMixedSupportV1>();
+  const bounds = new Map<number, { lower: bigint; upper: bigint }>();
+  // Every declared proof is checked, including configured rows filtered out of E.
+  for (const row of input.sources) {
+    const { config: source, ring, proof } = row;
+    if (proof.kind === 0) { if (row.quiet) fail(); continue; }
+    let startUnixTs: bigint, endUnixTs: bigint, supportEndSlot = ring.completedEndSlot,
+      lower = ring.completedPriceX64, upper = lower;
+    if (proof.kind === 4 || proof.kind === 5 || proof.kind === 6) {
+      const quiet = row.quiet ?? fail();
+      const version = proof.kind === 6 ? 3 : proof.kind === 4 ? 1 : 2;
+      const modulePda = PublicKey.findProgramAddressSync([Buffer.from("source_temporal"), Buffer.from(source.feedId),
+        Buffer.from([source.sourceIndex]), Buffer.from([version, 0])], input.programId)[0];
+      const portable = (shell: Shell) => ({ ...shell, address: address(shell.address.toBase58()), owner: address(shell.owner.toBase58()) });
+      if (source.adapterVersion !== 0 || source.adapterType !== (proof.kind === 5 ? 2 : 7) || ring.windowFlags !== 1 ||
+          !quiet.module.address.equals(modulePda) || !quiet.module.owner.equals(input.programId) || quiet.module.executable ||
+          !(proof.kind === 5 ? verifyCpmmExecutableGeneration : verifyDammExecutableGeneration)(portable(quiet.sourceProgram), portable(quiet.sourceProgramData))) fail();
+      let endSlot: bigint, refreshedUnix: bigint;
+      if (proof.kind === 4 || proof.kind === 6) {
+        const module = proof.kind === 6 ? decodeMimirBrowserDammReserveTemporalModuleV3(quiet.module.data, ring) :
+          decodeMimirBrowserSourceTemporalModuleV1(quiet.module.data, ring);
+        const tail = "dammReserveTail" in module ? module.dammReserveTail : module.dammOnlyBTail;
+        if (proof.kind === 6 && (tail.anchor.slot < 445230614n || tail.pendingAnchor !== null && tail.pendingAnchor.slot < 445230614n)) fail();
+        const publication = tail.publication ?? fail("MixedBoundedWarming");
+        if (module.lastModuleRefreshSlot !== ring.newestSlot || tail.invalidated || source.direction !== 1) fail();
+        startUnixTs = tail.anchor.unixTs; endUnixTs = publication.endUnixTs; endSlot = publication.endSlot;
+        refreshedUnix = tail.lastObservationUnixTs; lower = publication.lowerX64; upper = publication.upperX64;
+      } else {
+        const module = decodeMimirBrowserCpmmQuietTemporalModuleV2(quiet.module.data, ring), b = module.anchorB ?? fail("MixedBoundedWarming");
+        if (module.ringNewestSlot !== ring.newestSlot || module.invalidated || module.qLowerX64 === 0n ||
+            new DataView(quiet.module.data.buffer, quiet.module.data.byteOffset).getUint16(18, true) !== 7) fail();
+        startUnixTs = module.anchorA.unixTs; endUnixTs = b.unixTs; endSlot = b.slot;
+        refreshedUnix = module.lastRefreshUnixTs; lower = module.qLowerX64; upper = module.qUpperX64;
+      }
+      if (refreshedUnix > clock.unixTs || endSlot > clock.slot || clock.slot - endSlot > age ||
+          lower > ring.completedPriceX64 || upper < ring.completedPriceX64) fail();
+      const deviation = ring.completedPriceX64 - lower > upper - ring.completedPriceX64 ? ring.completedPriceX64 - lower : upper - ring.completedPriceX64;
+      if ((deviation * 10000n + ring.completedPriceX64 - 1n) / ring.completedPriceX64 > BigInt(feed.maxConfidenceBps)) fail("ConfidenceTooWide");
+      supportEndSlot = endSlot;
+    } else {
+      if (row.quiet || ring.windowFlags !== 3 || ring.lastPriceX64 !== ring.completedPriceX64 ||
+          ring.completedEndSlot !== ring.newestSlot || source.adapterType !== proof.kind ||
+          (source.adapterVersion !== 0 && source.adapterVersion !== 1) ||
+          (proof.kind === 2 ? source.adapterVersion !== 0 : Boolean(proof.token2022) !== (source.adapterVersion === 1))) fail();
+      const binding = "token2022" in proof ? proof.token2022 : undefined;
+      if (binding && (!equal(binding.selectedMint, binding.selectedBase ? source.baseMint : source.quoteMint) ||
+          binding.selectedMultiplierQ64 < 1n << 32n || binding.selectedMultiplierQ64 > 1n << 96n)) fail();
+      let fingerprint: Uint8Array;
+      if (proof.kind === 1) {
+        const publication = input.publicationUnixTs ?? clock.unixTs;
+        if (publication < 0n || publication > clock.unixTs) fail();
+        const sample = deriveMimirMixedClmmSample(proof, publication);
+        fingerprint = computeRaydiumClmmNativeTwapObservationFingerprint({ observationState: proof.oraclePubkey,
+          sourceConfig: row.sourceConfig.toBytes(), pool: source.poolOrMarket, selectedPlanHash: plan.planHash,
+          sourceConfigRevision: source.sourceConfigRevision, sourceSetRevision: source.sourceSetRevision, adapterVersion: source.adapterVersion,
+          sample,
+          ...(binding ? { token2022Binding: { mintAddress: binding.selectedMint, selectedBase: binding.selectedBase,
+            selectedMultiplierQ64: binding.selectedMultiplierQ64 } } : {}) });
+        startUnixTs = proof.oldTimestamp; endUnixTs = sample.endTimestamp;
+      } else if (proof.kind === 2) {
+        fingerprint = computeRaydiumCpmmNativeTwapObservationFingerprint({ observationState: proof.oraclePubkey,
+          oldTimestamp: proof.oldTimestamp, newTimestamp: proof.newTimestamp,
+          oldCumulativeToken0PriceX32: proof.selectedOldCumulative, newCumulativeToken0PriceX32: proof.selectedNewCumulative,
+          oldCumulativeToken1PriceX32: 0n, newCumulativeToken1PriceX32: 0n, useToken0Price: true });
+        startUnixTs = proof.oldTimestamp; endUnixTs = proof.newTimestamp;
+      } else {
+        fingerprint = dlmmMonoFingerprint(address(new PublicKey(proof.oraclePubkey).toBase58()), address(row.sourceConfig.toBase58()),
+          address(new PublicKey(source.poolOrMarket).toBase58()), plan.planHash, proof.oldTimestamp, proof.newTimestamp,
+          proof.oldCumulativeBin, proof.newCumulativeBin, binding ? { mintAddress: binding.selectedMint,
+            selectedBase: binding.selectedBase, selectedMultiplierQ64: binding.selectedMultiplierQ64 } : undefined);
+        startUnixTs = proof.oldTimestamp; endUnixTs = proof.newTimestamp;
+      }
+      if (!equal(fingerprint, ring.lastObservationHash)) fail("InvalidMixedNativeOpening");
+    }
+    if (startUnixTs < 0n || endUnixTs - startUnixTs < 120n || endUnixTs > clock.unixTs || clock.unixTs - endUnixTs > 60n ||
+        lower <= 0n || upper < lower || upper >= 1n << 128n) fail("InvalidMixedFullSupport");
+    supports.set(source.sourceIndex, { sourceIndex: source.sourceIndex, kind: proof.kind, startUnixTs, endUnixTs, endSlot: supportEndSlot });
+    bounds.set(source.sourceIndex, { lower, upper });
+  }
+  const qualified = effective.filter(row => supports.has(row.sourceIndex));
+  const qualifiedWeightBps = qualified.reduce((sum, row) => sum + row.weightBps, 0);
+  if (qualifiedWeightBps <= 5000) fail("MixedBoundedInsufficientFiniteWeight");
+  const fullSupports = qualified.map(row => supports.get(row.sourceIndex)!);
+  const startUnixTs = fullSupports.reduce((value, row) => row.startUnixTs > value ? row.startUnixTs : value, 0n);
+  const endUnixTs = fullSupports.reduce((value, row) => row.endUnixTs < value ? row.endUnixTs : value, fullSupports[0]!.endUnixTs);
+  if (endUnixTs - startUnixTs < 120n) fail("MixedBoundedCommonSupportTooShort");
+  const priceX64 = median(effective.map(row => ({ ...row, value: row.row.ring.completedPriceX64 }))) ?? fail();
+  const lowerX64 = median(effective.map(row => ({ ...row, value: bounds.get(row.sourceIndex)?.lower ?? 0n }))) ?? fail();
+  const upperX64 = median(effective.map(row => ({ ...row, value: bounds.get(row.sourceIndex)?.upper ?? null }))) ?? fail();
+  if (lowerX64 <= 0n || lowerX64 > priceX64 || priceX64 > upperX64) fail();
+  const deviation = priceX64 - lowerX64 > upperX64 - priceX64 ? priceX64 - lowerX64 : upperX64 - priceX64;
+  const width = (deviation * 10000n + priceX64 - 1n) / priceX64;
+  const confidenceBps = Math.max(...selected.map(row => row.ring.completedMaxConfidenceBps), Number(width));
+  const dispersionBps = Number(effective.reduce((value, row) => {
+    const current = dispersion(row.row.ring.completedPriceX64, priceX64); return current > value ? current : value;
+  }, 0n));
+  if (confidenceBps > feed.maxConfidenceBps || dispersionBps > Math.min(feed.maxDispersionBps, plan.maxDispersionBps)) fail("ConfidenceTooWide");
+  const capOrder = [...effective].sort((a, b) => cheaper(a.row, b.row) ? -1 : cheaper(b.row, a.row) ? 1 : 0);
+  let attackerWeightBps = 0, attackerMask = 0n, econLossFloorNative = 0n, capitalRequiredFloorNative = 0n;
+  const capTable = capOrder.map(row => {
+    const selected = attackerWeightBps < 5000;
+    const loss = row.row.ring.completedMinEconLossFloorNative, capital = row.row.ring.completedMinCapitalRequiredFloorNative;
+    if (selected) { attackerWeightBps += row.weightBps; attackerMask |= 1n << BigInt(row.sourceIndex); econLossFloorNative += loss; capitalRequiredFloorNative += capital; }
+    return { sourceIndex: row.sourceIndex, weightBps: row.weightBps, selected, econLossFloorNative: loss, capitalRequiredFloorNative: capital };
+  });
+  if (econLossFloorNative <= 0n || capitalRequiredFloorNative <= 0n || econLossFloorNative >= 1n << 128n || capitalRequiredFloorNative >= 1n << 128n) fail();
+  const expiry = [clock.slot + BigInt(feed.maxSnapshotAgeSlots),
+    ...selected.map(row => row.ring.completedEndSlot + age), ...fullSupports.map(row => row.endSlot + age)];
+  const validUntilSlot = expiry.reduce((a, b) => a < b ? a : b);
+  return { kind: "mixedBounded", selectedSourceIndices: selected.map(row => row.config.sourceIndex), validUntilSlot,
+    effectiveSources: effective.map(({ sourceIndex, weightBps }) => ({ sourceIndex, weightBps })),
+    qualifiedMask: qualified.reduce((mask, row) => mask | 1n << BigInt(row.sourceIndex), 0n), qualifiedWeightBps,
+    supports: fullSupports, commonSupport: { startUnixTs, endUnixTs }, priceX64, lowerX64, upperX64, confidenceBps, dispersionBps,
+    capTable, attackerWeightBps, attackerMask, econLossFloorNative, capitalRequiredFloorNative };
+}
+
+/** Parent's exact length-delimited provenance preimage, distinct from mono proof domains. */
+export function mixedBoundedProvenanceV1(ix83: TransactionInstruction, snapshot: Uint8Array,
+  sources: readonly Readonly<{ config: Uint8Array; ring: Uint8Array }>[] , modules: readonly Uint8Array[]): Uint8Array {
+  const wire = decodeRefreshClassicMixedBoundedSnapshotV1Data(ix83.data);
+  const quiet = wire.proofs.filter(proof => proof.kind === 4 || proof.kind === 5 || proof.kind === 6);
+  if (snapshot.length !== 512 || ix83.data[0] !== 83 || ix83.keys.length > 255 || sources.some(row => row.config.length !== 384 || row.ring.length !== 544) ||
+      sources.length !== wire.sourceCount || modules.length !== quiet.length || ix83.keys.length !== 5 + sources.length * 2 + modules.length * 3 ||
+      modules.some((data, index) => data.length !== (quiet[index]!.kind === 6 ? 320 : quiet[index]!.kind === 4 ? 256 : 192))) fail();
+  const length = Buffer.alloc(4); length.writeUInt32LE(ix83.data.length);
+  return createHash("sha256").update(Buffer.concat([Buffer.from("MIMIR_MIXED_BOUNDED_PROOF_V1", "ascii"), length, ix83.data,
+    Buffer.from([ix83.keys.length]), ...ix83.keys.map(meta => meta.pubkey.toBuffer()), Buffer.from(snapshot),
+    ...sources.flatMap(row => [Buffer.from(row.config), Buffer.from(row.ring)]), ...modules.map(data => Buffer.from(data))])).digest();
+}

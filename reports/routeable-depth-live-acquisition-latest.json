@@ -1,0 +1,902 @@
+{
+  "acquisitionHash": "3674fa5e6e775445998bb6a77c9620c77d5eceff77dd70fb538a62b7430ff8d1",
+  "hashDomain": "MIMIR_ROUTEABLE_DEPTH_LIVE_ACQUISITION_V1",
+  "mode": "offline-live-account-acquisition-plan",
+  "payload": {
+    "config": {
+      "cluster": null,
+      "commitment": "confirmed",
+      "resolvedCluster": null,
+      "resolvedGenesisHash": null,
+      "rpcUrl": null
+    },
+    "configuredFixtureIds": [],
+    "configuredRoleBindings": [
+      {
+        "fixtureId": "orca-whirlpool-tick-array-v1",
+        "roles": [
+          {
+            "configured": false,
+            "role": "source-config"
+          },
+          {
+            "configured": false,
+            "role": "pool"
+          },
+          {
+            "configured": false,
+            "role": "whirlpools-config"
+          },
+          {
+            "configured": false,
+            "role": "base-vault"
+          },
+          {
+            "configured": false,
+            "role": "quote-vault"
+          },
+          {
+            "configured": false,
+            "role": "tick-array-lower"
+          },
+          {
+            "configured": false,
+            "role": "tick-array-active"
+          },
+          {
+            "configured": false,
+            "role": "tick-array-upper"
+          }
+        ]
+      },
+      {
+        "fixtureId": "raydium-clmm-tick-array-v1",
+        "roles": [
+          {
+            "configured": false,
+            "role": "source-config"
+          },
+          {
+            "configured": false,
+            "role": "pool"
+          },
+          {
+            "configured": false,
+            "role": "base-vault"
+          },
+          {
+            "configured": false,
+            "role": "quote-vault"
+          },
+          {
+            "configured": false,
+            "role": "tick-array-lower"
+          },
+          {
+            "configured": false,
+            "role": "tick-array-active"
+          },
+          {
+            "configured": false,
+            "role": "tick-array-upper"
+          }
+        ]
+      },
+      {
+        "fixtureId": "meteora-dlmm-three-bin-array-v1",
+        "roles": [
+          {
+            "configured": false,
+            "role": "source-config"
+          },
+          {
+            "configured": false,
+            "role": "lb-pair"
+          },
+          {
+            "configured": false,
+            "role": "base-vault"
+          },
+          {
+            "configured": false,
+            "role": "quote-vault"
+          },
+          {
+            "configured": false,
+            "role": "lower-bin-array"
+          },
+          {
+            "configured": false,
+            "role": "active-bin-array"
+          },
+          {
+            "configured": false,
+            "role": "upper-bin-array"
+          }
+        ]
+      },
+      {
+        "fixtureId": "openbook-l2-book-v1",
+        "roles": [
+          {
+            "configured": false,
+            "role": "source-config"
+          },
+          {
+            "configured": false,
+            "role": "market"
+          },
+          {
+            "configured": false,
+            "role": "bids"
+          },
+          {
+            "configured": false,
+            "role": "asks"
+          },
+          {
+            "configured": false,
+            "role": "event-heap"
+          }
+        ]
+      }
+    ],
+    "expectedOwnerProgramStatuses": [],
+    "fetchedBundleHashes": [],
+    "fetchedBundleSetHash": null,
+    "fetchedProductionPriorityBundleHashes": [],
+    "fetchedProductionPriorityBundleSetHash": null,
+    "fetchedSupportOnlyBundleHashes": [],
+    "fetchedSupportOnlyBundleSetHash": null,
+    "inputs": {
+      "accountBundleSetHash": "0d03b696817534dda5ffdafdcfcc3f75cdfd11dce74163005e98a811c4b6bd47",
+      "adapterFixturesReportPath": "reports/routeable-depth-adapter-fixtures-latest.json",
+      "adapterFixturesReportSha256": "cc7daa8b123cff2f6f15213937108125f6b03b5e4f82f83054617f97792030ad",
+      "fixtureSetHash": "05f67c176dc9641aac072d30ec2d8c9e18498aafd2063484fd7dc80cb6a95107",
+      "liveAccountsConfigPath": null,
+      "liveAccountsConfigSha256": null,
+      "productionInputTemplateHash": "b2ff44fbacc4068f592707c06a48dcd1c4a709afae9c4097a9363030c7618720",
+      "productionInputsTemplateReportPath": "reports/routeable-depth-production-inputs-template-latest.json",
+      "productionInputsTemplateReportSha256": "3b8f6c4c08bee6c2e777a14f0e95e0bb0c362dfddd859d3ef1ece9345b1e523e"
+    },
+    "productionPriorityFixtureIds": [
+      "orca-whirlpool-tick-array-v1",
+      "raydium-clmm-tick-array-v1",
+      "meteora-dlmm-three-bin-array-v1"
+    ],
+    "productionPriorityLiveAccountsConfigTemplate": {
+      "hashDomain": "MIMIR_ROUTEABLE_DEPTH_PRODUCTION_PRIORITY_LIVE_ACCOUNTS_CONFIG_TEMPLATE_V1",
+      "productionPriorityLiveAccountsConfigTemplateHash": "e48507437684ee950dce9a1e6e95430d47c1eacf806c2b5e28f320ef2caf8c46",
+      "template": {
+        "cluster": "<mainnet-beta>",
+        "fixtures": [
+          {
+            "accountGuards": [
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+                "minDataLength": 384,
+                "role": "source-config"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+                "minDataLength": 512,
+                "role": "pool"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+                "minDataLength": 128,
+                "role": "whirlpools-config"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+                "minDataLength": 165,
+                "role": "base-vault"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+                "minDataLength": 165,
+                "role": "quote-vault"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+                "minDataLength": 512,
+                "role": "tick-array-lower"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+                "minDataLength": 512,
+                "role": "tick-array-active"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+                "minDataLength": 512,
+                "role": "tick-array-upper"
+              }
+            ],
+            "accounts": {
+              "base-vault": "<base58-pubkey>",
+              "pool": "<base58-pubkey>",
+              "quote-vault": "<base58-pubkey>",
+              "source-config": "<base58-pubkey>",
+              "tick-array-active": "<base58-pubkey>",
+              "tick-array-lower": "<base58-pubkey>",
+              "tick-array-upper": "<base58-pubkey>",
+              "whirlpools-config": "<base58-pubkey>"
+            },
+            "adapterName": "Orca Whirlpool",
+            "adapterType": 0,
+            "fixtureId": "orca-whirlpool-tick-array-v1",
+            "productionPriorityEligible": true,
+            "sourceLayout": "orca-whirlpool-pool-plus-tick-arrays-v1"
+          },
+          {
+            "accountGuards": [
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+                "minDataLength": 384,
+                "role": "source-config"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+                "minDataLength": 1544,
+                "role": "pool"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+                "minDataLength": 165,
+                "role": "base-vault"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+                "minDataLength": 165,
+                "role": "quote-vault"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+                "minDataLength": 10240,
+                "role": "tick-array-lower"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+                "minDataLength": 10240,
+                "role": "tick-array-active"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+                "minDataLength": 10240,
+                "role": "tick-array-upper"
+              }
+            ],
+            "accounts": {
+              "base-vault": "<base58-pubkey>",
+              "pool": "<base58-pubkey>",
+              "quote-vault": "<base58-pubkey>",
+              "source-config": "<base58-pubkey>",
+              "tick-array-active": "<base58-pubkey>",
+              "tick-array-lower": "<base58-pubkey>",
+              "tick-array-upper": "<base58-pubkey>"
+            },
+            "adapterName": "Raydium CLMM",
+            "adapterType": 1,
+            "fixtureId": "raydium-clmm-tick-array-v1",
+            "productionPriorityEligible": true,
+            "sourceLayout": "raydium-clmm-pool-plus-tick-arrays-v1"
+          },
+          {
+            "accountGuards": [
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+                "minDataLength": 384,
+                "role": "source-config"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+                "minDataLength": 512,
+                "role": "lb-pair"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+                "minDataLength": 165,
+                "role": "base-vault"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+                "minDataLength": 165,
+                "role": "quote-vault"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+                "minDataLength": 512,
+                "role": "lower-bin-array"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+                "minDataLength": 512,
+                "role": "active-bin-array"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+                "minDataLength": 512,
+                "role": "upper-bin-array"
+              }
+            ],
+            "accounts": {
+              "active-bin-array": "<base58-pubkey>",
+              "base-vault": "<base58-pubkey>",
+              "lb-pair": "<base58-pubkey>",
+              "lower-bin-array": "<base58-pubkey>",
+              "quote-vault": "<base58-pubkey>",
+              "source-config": "<base58-pubkey>",
+              "upper-bin-array": "<base58-pubkey>"
+            },
+            "adapterName": "Meteora DLMM",
+            "adapterType": 3,
+            "fixtureId": "meteora-dlmm-three-bin-array-v1",
+            "productionPriorityEligible": true,
+            "sourceLayout": "meteora-dlmm-lower-active-upper-bin-arrays-v1"
+          }
+        ],
+        "inputs": {
+          "accountBundleSetHash": "0d03b696817534dda5ffdafdcfcc3f75cdfd11dce74163005e98a811c4b6bd47",
+          "adapterFixturesReportSha256": "cc7daa8b123cff2f6f15213937108125f6b03b5e4f82f83054617f97792030ad",
+          "fixtureSetHash": "05f67c176dc9641aac072d30ec2d8c9e18498aafd2063484fd7dc80cb6a95107",
+          "productionInputTemplateHash": "b2ff44fbacc4068f592707c06a48dcd1c4a709afae9c4097a9363030c7618720"
+        },
+        "openBookSupportOnly": true,
+        "productionPriorityAdmissionRequiresSupportOnlyFixtures": false,
+        "safety": {
+          "deploysProgram": false,
+          "extendsProgramData": false,
+          "loadsKeypair": false,
+          "onchainExternalOracleDependency": false,
+          "onchainProviderParserRequired": false,
+          "readOnlyRpcOnly": true,
+          "sendsTransactions": false,
+          "signsTransactions": false
+        },
+        "schema": "mimir-routeable-depth-production-priority-live-accounts-config-template-v1",
+        "supportOnlyFixtureIds": [
+          "openbook-l2-book-v1"
+        ]
+      }
+    },
+    "productionPriorityLiveAcquisitionRequest": {
+      "hashDomain": "MIMIR_ROUTEABLE_DEPTH_PRODUCTION_PRIORITY_LIVE_ACQUISITION_REQUEST_V1",
+      "productionPriorityLiveAcquisitionRequestHash": "bb0569bfc9e82b713f205b5d7e333a0fda4ab62112c036e3235dc81dbf6780d1",
+      "request": {
+        "accountBundleSetHash": "0d03b696817534dda5ffdafdcfcc3f75cdfd11dce74163005e98a811c4b6bd47",
+        "adapterFixturesReportSha256": "cc7daa8b123cff2f6f15213937108125f6b03b5e4f82f83054617f97792030ad",
+        "command": "NO_DNA=1 MIMIR_ROUTEABLE_DEPTH_LIVE_ACCOUNTS_JSON=<path> MIMIR_ROUTEABLE_DEPTH_LIVE_RPC_URL=<read-only-rpc> npm run evidence:routeable-depth-live-acquisition",
+        "fixtureSetHash": "05f67c176dc9641aac072d30ec2d8c9e18498aafd2063484fd7dc80cb6a95107",
+        "liveAccountsConfigPath": null,
+        "liveAccountsConfigSha256": null,
+        "liveAccountsJsonEnv": "MIMIR_ROUTEABLE_DEPTH_LIVE_ACCOUNTS_JSON",
+        "liveRpcConfigured": false,
+        "liveRpcUrlEnv": "MIMIR_ROUTEABLE_DEPTH_LIVE_RPC_URL",
+        "onchainExternalOracleDependency": false,
+        "onchainProviderParserRequired": false,
+        "openBookSupportOnly": true,
+        "productionInputTemplateHash": "b2ff44fbacc4068f592707c06a48dcd1c4a709afae9c4097a9363030c7618720",
+        "productionInputsTemplateReportSha256": "3b8f6c4c08bee6c2e777a14f0e95e0bb0c362dfddd859d3ef1ece9345b1e523e",
+        "productionPriorityBlueprints": [
+          {
+            "accountCount": 8,
+            "adapterName": "Orca Whirlpool",
+            "adapterType": 0,
+            "executableOnchainAdapter": true,
+            "fixtureId": "orca-whirlpool-tick-array-v1",
+            "productionPriorityBlockingReasons": [],
+            "productionPriorityEligible": true,
+            "requests": [
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+                "minDataLength": 384,
+                "role": "source-config"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+                "minDataLength": 512,
+                "role": "pool"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+                "minDataLength": 128,
+                "role": "whirlpools-config"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+                "minDataLength": 165,
+                "role": "base-vault"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+                "minDataLength": 165,
+                "role": "quote-vault"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+                "minDataLength": 512,
+                "role": "tick-array-lower"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+                "minDataLength": 512,
+                "role": "tick-array-active"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+                "minDataLength": 512,
+                "role": "tick-array-upper"
+              }
+            ],
+            "sourceLayout": "orca-whirlpool-pool-plus-tick-arrays-v1"
+          },
+          {
+            "accountCount": 7,
+            "adapterName": "Raydium CLMM",
+            "adapterType": 1,
+            "executableOnchainAdapter": true,
+            "fixtureId": "raydium-clmm-tick-array-v1",
+            "productionPriorityBlockingReasons": [],
+            "productionPriorityEligible": true,
+            "requests": [
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+                "minDataLength": 384,
+                "role": "source-config"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+                "minDataLength": 1544,
+                "role": "pool"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+                "minDataLength": 165,
+                "role": "base-vault"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+                "minDataLength": 165,
+                "role": "quote-vault"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+                "minDataLength": 10240,
+                "role": "tick-array-lower"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+                "minDataLength": 10240,
+                "role": "tick-array-active"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+                "minDataLength": 10240,
+                "role": "tick-array-upper"
+              }
+            ],
+            "sourceLayout": "raydium-clmm-pool-plus-tick-arrays-v1"
+          },
+          {
+            "accountCount": 7,
+            "adapterName": "Meteora DLMM",
+            "adapterType": 3,
+            "executableOnchainAdapter": true,
+            "fixtureId": "meteora-dlmm-three-bin-array-v1",
+            "productionPriorityBlockingReasons": [],
+            "productionPriorityEligible": true,
+            "requests": [
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+                "minDataLength": 384,
+                "role": "source-config"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+                "minDataLength": 512,
+                "role": "lb-pair"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+                "minDataLength": 165,
+                "role": "base-vault"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+                "minDataLength": 165,
+                "role": "quote-vault"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+                "minDataLength": 512,
+                "role": "lower-bin-array"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+                "minDataLength": 512,
+                "role": "active-bin-array"
+              },
+              {
+                "allowExecutable": false,
+                "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+                "minDataLength": 512,
+                "role": "upper-bin-array"
+              }
+            ],
+            "sourceLayout": "meteora-dlmm-lower-active-upper-bin-arrays-v1"
+          }
+        ],
+        "productionPriorityFixtureIds": [
+          "orca-whirlpool-tick-array-v1",
+          "raydium-clmm-tick-array-v1",
+          "meteora-dlmm-three-bin-array-v1"
+        ],
+        "productionPriorityLiveAccountsConfigTemplateHash": "e48507437684ee950dce9a1e6e95430d47c1eacf806c2b5e28f320ef2caf8c46",
+        "productionPriorityLiveAccountsConfigTemplateHashDomain": "MIMIR_ROUTEABLE_DEPTH_PRODUCTION_PRIORITY_LIVE_ACCOUNTS_CONFIG_TEMPLATE_V1",
+        "requiredOffchainOnly": true,
+        "supportOnlyFixtureIds": [
+          "openbook-l2-book-v1"
+        ]
+      },
+      "status": {
+        "fetchedProductionPriorityBundleSetHash": null,
+        "fetchedProductionPriorityFixtureCount": 0,
+        "note": "This request binds the exact off-chain live account acquisition inputs for production-priority routeable sources. OpenBook remains support-only until non-dust executed turnover and live book-flow evidence are bound, and no keypair, signature, send, ProgramData extend, deploy, CPI, or on-chain provider parser is permitted.",
+        "openBookSupportOnly": true,
+        "productionPriorityLiveAccountAcquisitionComplete": false,
+        "productionPriorityLiveAccountsConfigured": false,
+        "supportOnlyLiveAccountAcquisitionComplete": false,
+        "supportOnlyLiveAccountsConfigured": false
+      }
+    },
+    "remainingGates": [
+      "provide live account bindings for every production-priority routeable-depth fixture id",
+      "run the report with a read-only RPC URL to fetch and hash production-priority live account bundles",
+      "feed the fetched production-priority bundle-set hash into production routeable-depth calibration"
+    ],
+    "requestBlueprints": [
+      {
+        "accountCount": 8,
+        "adapterName": "Orca Whirlpool",
+        "adapterType": 0,
+        "executableOnchainAdapter": true,
+        "fixtureId": "orca-whirlpool-tick-array-v1",
+        "productionPriorityBlockingReasons": [],
+        "productionPriorityEligible": true,
+        "requests": [
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+            "minDataLength": 384,
+            "role": "source-config"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+            "minDataLength": 512,
+            "role": "pool"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+            "minDataLength": 128,
+            "role": "whirlpools-config"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+            "minDataLength": 165,
+            "role": "base-vault"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+            "minDataLength": 165,
+            "role": "quote-vault"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+            "minDataLength": 512,
+            "role": "tick-array-lower"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+            "minDataLength": 512,
+            "role": "tick-array-active"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+            "minDataLength": 512,
+            "role": "tick-array-upper"
+          }
+        ],
+        "sourceLayout": "orca-whirlpool-pool-plus-tick-arrays-v1"
+      },
+      {
+        "accountCount": 7,
+        "adapterName": "Raydium CLMM",
+        "adapterType": 1,
+        "executableOnchainAdapter": true,
+        "fixtureId": "raydium-clmm-tick-array-v1",
+        "productionPriorityBlockingReasons": [],
+        "productionPriorityEligible": true,
+        "requests": [
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+            "minDataLength": 384,
+            "role": "source-config"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+            "minDataLength": 1544,
+            "role": "pool"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+            "minDataLength": 165,
+            "role": "base-vault"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+            "minDataLength": 165,
+            "role": "quote-vault"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+            "minDataLength": 10240,
+            "role": "tick-array-lower"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+            "minDataLength": 10240,
+            "role": "tick-array-active"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+            "minDataLength": 10240,
+            "role": "tick-array-upper"
+          }
+        ],
+        "sourceLayout": "raydium-clmm-pool-plus-tick-arrays-v1"
+      },
+      {
+        "accountCount": 7,
+        "adapterName": "Meteora DLMM",
+        "adapterType": 3,
+        "executableOnchainAdapter": true,
+        "fixtureId": "meteora-dlmm-three-bin-array-v1",
+        "productionPriorityBlockingReasons": [],
+        "productionPriorityEligible": true,
+        "requests": [
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+            "minDataLength": 384,
+            "role": "source-config"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+            "minDataLength": 512,
+            "role": "lb-pair"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+            "minDataLength": 165,
+            "role": "base-vault"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+            "minDataLength": 165,
+            "role": "quote-vault"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+            "minDataLength": 512,
+            "role": "lower-bin-array"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+            "minDataLength": 512,
+            "role": "active-bin-array"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+            "minDataLength": 512,
+            "role": "upper-bin-array"
+          }
+        ],
+        "sourceLayout": "meteora-dlmm-lower-active-upper-bin-arrays-v1"
+      },
+      {
+        "accountCount": 5,
+        "adapterName": "OpenBook",
+        "adapterType": 4,
+        "executableOnchainAdapter": false,
+        "fixtureId": "openbook-l2-book-v1",
+        "productionPriorityBlockingReasons": [
+          "openbook-live-trade-flow-proof-missing",
+          "openbook-positive-live-turnover-proof-missing",
+          "openbook-two-sided-depth-proof-missing",
+          "openbook-liquidity-age-calibration-missing",
+          "openbook-manipulation-cost-calibration-missing"
+        ],
+        "productionPriorityEligible": false,
+        "requests": [
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+            "minDataLength": 384,
+            "role": "source-config"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "0bfebfbdfbabfad0b46571bf958c1eb824787bb0994bb1846b2978071e1799be",
+            "minDataLength": 848,
+            "role": "market"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "0bfebfbdfbabfad0b46571bf958c1eb824787bb0994bb1846b2978071e1799be",
+            "minDataLength": 90952,
+            "role": "bids"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "0bfebfbdfbabfad0b46571bf958c1eb824787bb0994bb1846b2978071e1799be",
+            "minDataLength": 90952,
+            "role": "asks"
+          },
+          {
+            "allowExecutable": false,
+            "expectedOwnerProgramIdHex": "0bfebfbdfbabfad0b46571bf958c1eb824787bb0994bb1846b2978071e1799be",
+            "minDataLength": 91288,
+            "role": "event-heap"
+          }
+        ],
+        "sourceLayout": "openbook-l2-book-levels-v1"
+      }
+    ],
+    "summary": {
+      "blockingReasons": [
+        "live-account-config-missing",
+        "live-fixture-bindings-missing",
+        "read-only-live-account-bundles-not-fetched"
+      ],
+      "configuredFixtureCount": 0,
+      "fetchedFixtureCount": 0,
+      "fetchedProductionPriorityFixtureCount": 0,
+      "fetchedSupportOnlyFixtureCount": 0,
+      "liveAccountAcquisitionComplete": false,
+      "liveAccountBundlesFetched": false,
+      "liveAccountTargetsPlanned": true,
+      "liveAccountsConfigured": false,
+      "missingExpectedOwnerPrograms": [],
+      "missingFixtureIds": [
+        "orca-whirlpool-tick-array-v1",
+        "raydium-clmm-tick-array-v1",
+        "meteora-dlmm-three-bin-array-v1",
+        "openbook-l2-book-v1"
+      ],
+      "missingProductionPriorityFixtureIds": [
+        "orca-whirlpool-tick-array-v1",
+        "raydium-clmm-tick-array-v1",
+        "meteora-dlmm-three-bin-array-v1"
+      ],
+      "missingProductionPriorityOwnerPrograms": [],
+      "missingProductionPriorityRoleBindings": [],
+      "missingRoleBindings": [],
+      "missingSupportOnlyFixtureIds": [
+        "openbook-l2-book-v1"
+      ],
+      "missingSupportOnlyRoleBindings": [],
+      "productionBlockingReasons": [
+        "live-account-config-missing",
+        "production-priority-live-fixture-bindings-missing",
+        "production-priority-read-only-live-account-bundles-not-fetched"
+      ],
+      "productionInputTemplateBound": true,
+      "productionPriorityLiveAccountAcquisitionComplete": false,
+      "productionPriorityLiveAccountsConfigTemplateHash": "e48507437684ee950dce9a1e6e95430d47c1eacf806c2b5e28f320ef2caf8c46",
+      "productionPriorityLiveAccountsConfigured": false,
+      "productionPriorityLiveAcquisitionRequestHash": "bb0569bfc9e82b713f205b5d7e333a0fda4ab62112c036e3235dc81dbf6780d1",
+      "requiredAccountCounts": [
+        {
+          "accountCount": 8,
+          "fixtureId": "orca-whirlpool-tick-array-v1"
+        },
+        {
+          "accountCount": 7,
+          "fixtureId": "raydium-clmm-tick-array-v1"
+        },
+        {
+          "accountCount": 7,
+          "fixtureId": "meteora-dlmm-three-bin-array-v1"
+        },
+        {
+          "accountCount": 5,
+          "fixtureId": "openbook-l2-book-v1"
+        }
+      ],
+      "requiredFixtureCount": 4,
+      "requiredProductionPriorityFixtureCount": 3,
+      "requiredProductionPriorityLiveAccountCount": 22,
+      "requiredSupportOnlyFixtureCount": 1,
+      "requiredSupportOnlyLiveAccountCount": 5,
+      "supportOnlyLiveAccountAcquisitionComplete": false,
+      "supportOnlyLiveAccountsConfigured": false
+    },
+    "supportOnlyFixtureIds": [
+      "openbook-l2-book-v1"
+    ]
+  },
+  "safety": {
+    "deploysProgram": false,
+    "extendsProgramData": false,
+    "loadsKeypair": false,
+    "note": "Plans or fetches routeable-depth live account bundles read-only. It never loads keypairs, signs, sends, extends ProgramData, deploys, performs CPI, or adds on-chain provider dependencies.",
+    "sendsTransactions": false,
+    "signsTransactions": false,
+    "usesRpc": false
+  },
+  "schema": "mimir-routeable-depth-live-acquisition-report-v1"
+}

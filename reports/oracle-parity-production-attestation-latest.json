@@ -1,0 +1,287 @@
+{
+  "attestationHash": "9b5b42e0db9239fac054a7330c99681d64ceb5822ad89880814f1d2632111543",
+  "hashDomain": "MIMIR_ORACLE_PARITY_PRODUCTION_ATTESTATION_V1",
+  "mode": "offline-oracle-parity-production-attestation-plan",
+  "payload": {
+    "approvedSignerSet": {
+      "approvalAuthority": null,
+      "approvalSetId": null,
+      "approvedSignerCount": 0,
+      "provided": false,
+      "signerPublicKeyDerHash": null
+    },
+    "attestationResult": null,
+    "inputs": {
+      "approvedSignersConfigPath": null,
+      "approvedSignersConfigSha256": null,
+      "attestationConfigPath": null,
+      "attestationConfigSha256": null,
+      "fixtureSignerPublicKeyDerHash": "a050837d85070582ccf7394b0988847cc312cb88259b894899f6f239cf1791a5",
+      "oracleParityProofHash": "71c8894ba79fdf029eaf9b04fb55252c976a7cfcc1553ff2e7439a9dcacc33b3",
+      "oracleParityReportHash": "e5152d9fc504a3c78ab730a28ace5e7088571f513994ec9399e742decbc0fed9",
+      "oracleParityReportPath": "reports/oracle-parity-latest.json",
+      "oracleParityReportSha256": "1af5c1ae4f8af713b1978731eac496e2af203f9d4d63d7135feb4d1b3ec3667a",
+      "providerLiveAcquisitionComplete": true,
+      "providerLiveAcquisitionHash": "d54953d40791702e00bd8823c69149a0b7456360ed6ba4666438513a7df8a18e",
+      "providerLiveAcquisitionReportPath": "reports/provider-account-live-acquisition-latest.json",
+      "providerLiveAcquisitionReportSha256": "892d8e39dd55384eec02a69c90051e98962c9b87ae4ec9dfdfc3d4c3f63def00",
+      "providerLiveAcquisitionRequestHash": "a09422ad47c2fd2a8e8c7fa986d39f5769fb14e5b1d2f323285046d158f4df5d"
+    },
+    "productionSignerApprovalRequest": {
+      "hashDomain": "MIMIR_ORACLE_PARITY_PRODUCTION_SIGNER_APPROVAL_REQUEST_V1",
+      "productionSignerApprovalRequestHash": "0ef43b6f9637ada93d1ca4bd5365b3d368d0d9266b872002349ea5dc5f0a5ce9",
+      "request": {
+        "approvedSignersJsonEnv": "MIMIR_ORACLE_PARITY_APPROVED_SIGNERS_JSON",
+        "attestationCannotSelfApproveSigner": true,
+        "attestationJsonEnv": "MIMIR_ORACLE_PARITY_PRODUCTION_ATTESTATION_JSON",
+        "command": "NO_DNA=1 MIMIR_ORACLE_PARITY_APPROVED_SIGNERS_JSON=<approved-signers-json> MIMIR_ORACLE_PARITY_PRODUCTION_ATTESTATION_JSON=<attestation-json> npm run evidence:oracle-parity-production-attestation",
+        "createsLocalSignature": false,
+        "externalProviderProgramLinkedInMimirProgram": false,
+        "feedId": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+        "fixtureSignerPublicKeyDerHash": "a050837d85070582ccf7394b0988847cc312cb88259b894899f6f239cf1791a5",
+        "onchainExternalOracleDependency": false,
+        "onchainProviderAccountRequired": false,
+        "onchainProviderCpiRequired": false,
+        "onchainSignatureVerifierRequired": false,
+        "oracleParityProofHash": "71c8894ba79fdf029eaf9b04fb55252c976a7cfcc1553ff2e7439a9dcacc33b3",
+        "oracleParityReportHash": "e5152d9fc504a3c78ab730a28ace5e7088571f513994ec9399e742decbc0fed9",
+        "productionSignerInputTemplateHash": "c64610183123e018d0fdf5ad79f62190582079d961632ec2949a2a894ffb42b1",
+        "providerLiveAcquisitionComplete": true,
+        "providerLiveAcquisitionHash": "d54953d40791702e00bd8823c69149a0b7456360ed6ba4666438513a7df8a18e",
+        "providerLiveAcquisitionRequestHash": "a09422ad47c2fd2a8e8c7fa986d39f5769fb14e5b1d2f323285046d158f4df5d",
+        "pythSwitchboardLazerOnchainDependency": false,
+        "reportSlot": "100",
+        "requiredMessageDomain": "MIMIR_ORACLE_PARITY_PROOF_MESSAGE_V1",
+        "requiredSignatureAlgorithm": "ed25519",
+        "requiresExternalApprovedSignerSet": true,
+        "signerApprovalBoundaryPolicyHash": "08b42661a5be7c48c8c8aeb2d402549ce7db1705725b266ff6286651ab0d6997",
+        "verifiesProvidedSignatureOnly": true
+      },
+      "status": {
+        "externalProviderProgramLinkedInMimirProgram": false,
+        "note": "This request binds the exact external approved signer set and production attestation inputs. The attestation JSON cannot self-approve its signer, and this script never creates signatures, loads keypairs, signs, sends, performs CPI, or adds provider dependencies on-chain.",
+        "onchainExternalOracleDependency": false,
+        "onchainProviderAccountRequired": false,
+        "onchainProviderCpiRequired": false,
+        "onchainSignatureVerifierRequired": false,
+        "productionApprovedSignerCount": 0,
+        "productionApprovedSignerSetProvided": false,
+        "productionAttestationConfigProvided": false,
+        "productionOracleParityAttestationComplete": false,
+        "productionSignerApproved": false,
+        "productionSignerAttestationVerified": false,
+        "pythSwitchboardLazerOnchainDependency": false,
+        "signerApprovalBoundaryPlanComplete": true,
+        "signerApprovalBoundaryPolicyHash": "08b42661a5be7c48c8c8aeb2d402549ce7db1705725b266ff6286651ab0d6997"
+      }
+    },
+    "productionSignerInputTemplate": {
+      "hashDomain": "MIMIR_ORACLE_PARITY_PRODUCTION_SIGNER_INPUT_TEMPLATE_V1",
+      "productionSignerInputTemplateHash": "c64610183123e018d0fdf5ad79f62190582079d961632ec2949a2a894ffb42b1",
+      "status": {
+        "createsLocalSignature": false,
+        "externalProviderProgramLinkedInMimirProgram": false,
+        "loadsSolanaKeypair": false,
+        "onchainExternalOracleDependency": false,
+        "onchainProviderAccountRequired": false,
+        "onchainProviderCpiRequired": false,
+        "onchainSignatureVerifierRequired": false,
+        "productionSignerInputTemplateComplete": true,
+        "pythSwitchboardLazerOnchainDependency": false,
+        "sendsSolanaTransaction": false,
+        "signsSolanaTransaction": false
+      },
+      "template": {
+        "approvedSignersJsonEnv": "MIMIR_ORACLE_PARITY_APPROVED_SIGNERS_JSON",
+        "approvedSignersJsonTemplate": {
+          "approvalAuthority": "<governance-or-multisig-authority-reference>",
+          "approvalSetId": "<production-oracle-parity-approval-set-id>",
+          "approvedSignerPublicKeyDerHashes": [
+            "<sha256-ed25519-spki-der-public-key-hex>"
+          ]
+        },
+        "attestationJsonEnv": "MIMIR_ORACLE_PARITY_PRODUCTION_ATTESTATION_JSON",
+        "attestationJsonTemplate": {
+          "approvedSignerPublicKeyDerHash": "<sha256-ed25519-spki-der-public-key-hex-from-approved-set>",
+          "clockSlot": "<decimal-current-slot>",
+          "maxProofAgeSlots": "<decimal-max-proof-age-slots>",
+          "messageDomain": "MIMIR_ORACLE_PARITY_PROOF_MESSAGE_V1",
+          "signature": "<ed25519-signature-64-byte-hex>",
+          "signatureAlgorithm": "ed25519",
+          "signerPublicKeyDer": "<ed25519-spki-der-public-key-hex>"
+        },
+        "bindingInputs": {
+          "feedId": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+          "fixtureSignerPublicKeyDerHash": "a050837d85070582ccf7394b0988847cc312cb88259b894899f6f239cf1791a5",
+          "oracleParityProofHash": "71c8894ba79fdf029eaf9b04fb55252c976a7cfcc1553ff2e7439a9dcacc33b3",
+          "oracleParityReportHash": "e5152d9fc504a3c78ab730a28ace5e7088571f513994ec9399e742decbc0fed9",
+          "providerLiveAcquisitionComplete": true,
+          "providerLiveAcquisitionHash": "d54953d40791702e00bd8823c69149a0b7456360ed6ba4666438513a7df8a18e",
+          "providerLiveAcquisitionRequestHash": "a09422ad47c2fd2a8e8c7fa986d39f5769fb14e5b1d2f323285046d158f4df5d",
+          "reportSlot": "100",
+          "signerApprovalBoundaryPolicyHash": "08b42661a5be7c48c8c8aeb2d402549ce7db1705725b266ff6286651ab0d6997"
+        },
+        "inputContract": {
+          "approvedSignersJson": {
+            "approvalAuthority": {
+              "format": "printable-ascii-governance-or-multisig-reference",
+              "required": true
+            },
+            "approvalSetId": {
+              "format": "printable-ascii-stable-id",
+              "required": true
+            },
+            "approvedSignerPublicKeyDerHashes": {
+              "itemFormat": "hex-32-byte-sha256-spki-der",
+              "minItems": 1,
+              "required": true,
+              "uniqueItems": true
+            }
+          },
+          "attestationCannotSelfApproveSigner": true,
+          "attestationJson": {
+            "approvedSignerPublicKeyDerHash": {
+              "format": "hex-32-byte-sha256-spki-der-or-null",
+              "required": false
+            },
+            "clockSlot": {
+              "format": "decimal-nonnegative-slot",
+              "required": true
+            },
+            "maxProofAgeSlots": {
+              "format": "decimal-nonnegative-slot-window",
+              "required": true
+            },
+            "messageDomain": {
+              "allowedValues": [
+                "MIMIR_ORACLE_PARITY_PROOF_MESSAGE_V1"
+              ],
+              "default": "MIMIR_ORACLE_PARITY_PROOF_MESSAGE_V1",
+              "required": false
+            },
+            "signature": {
+              "format": "hex-64-byte-ed25519-signature",
+              "required": true
+            },
+            "signatureAlgorithm": {
+              "allowedValues": [
+                "ed25519"
+              ],
+              "default": "ed25519",
+              "required": false
+            },
+            "signerPublicKeyDer": {
+              "format": "hex-ed25519-spki-der",
+              "required": true
+            }
+          },
+          "liveProviderEvidenceRequiredBeforeCompletion": true,
+          "signerApprovalBoundaryPolicyHash": "08b42661a5be7c48c8c8aeb2d402549ce7db1705725b266ff6286651ab0d6997"
+        },
+        "safety": {
+          "createsLocalSignature": false,
+          "externalProviderProgramLinkedInMimirProgram": false,
+          "loadsSolanaKeypair": false,
+          "onchainExternalOracleDependency": false,
+          "onchainProviderAccountRequired": false,
+          "onchainProviderCpiRequired": false,
+          "onchainSignatureVerifierRequired": false,
+          "pythSwitchboardLazerOnchainDependency": false,
+          "sendsSolanaTransaction": false,
+          "signsSolanaTransaction": false
+        }
+      }
+    },
+    "remainingGates": [
+      "fill the production signer input template with an externally approved signer set",
+      "provide approved production oracle-parity signer public key hash",
+      "bind the approved signer hash through MIMIR_ORACLE_PARITY_APPROVED_SIGNERS_JSON",
+      "provide production Ed25519 attestation signature for the bound parity report"
+    ],
+    "requestBlueprint": {
+      "approvedSignersJsonEnv": "MIMIR_ORACLE_PARITY_APPROVED_SIGNERS_JSON",
+      "attestationJsonEnv": "MIMIR_ORACLE_PARITY_PRODUCTION_ATTESTATION_JSON",
+      "feedId": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+      "productionSignerInputTemplateHash": "c64610183123e018d0fdf5ad79f62190582079d961632ec2949a2a894ffb42b1",
+      "reportHash": "e5152d9fc504a3c78ab730a28ace5e7088571f513994ec9399e742decbc0fed9",
+      "reportSlot": "100",
+      "requiredMessageDomain": "MIMIR_ORACLE_PARITY_PROOF_MESSAGE_V1",
+      "requiredSignatureAlgorithm": "ed25519",
+      "requiresExternalApprovedSignerSet": true,
+      "signerApprovalBoundaryPolicyHash": "08b42661a5be7c48c8c8aeb2d402549ce7db1705725b266ff6286651ab0d6997",
+      "verifiesProvidedSignatureOnly": true
+    },
+    "signerApprovalBoundaryPolicy": {
+      "hashDomain": "MIMIR_ORACLE_PARITY_SIGNER_APPROVAL_BOUNDARY_POLICY_V1",
+      "policy": {
+        "approvedSignerSetSource": "external-approved-signers-json-only",
+        "attestationCannotSelfApproveSigner": true,
+        "attestationInputSource": "external-attestation-json-only",
+        "createsLocalSignature": false,
+        "externalProviderProgramLinkedInMimirProgram": false,
+        "liveProviderEvidenceRequiredBeforeCompletion": true,
+        "loadsSolanaKeypair": false,
+        "onchainAdmissionInput": "mimir-oracle-admission-hashes-and-policy",
+        "onchainExternalOracleDependency": false,
+        "onchainProviderAccountRequired": false,
+        "onchainProviderCpiRequired": false,
+        "onchainSignatureVerifierRequired": false,
+        "providerEvidenceMustBeReducedToMimirHashes": true,
+        "pythSwitchboardLazerOnchainDependency": false,
+        "requiredMessageDomain": "MIMIR_ORACLE_PARITY_PROOF_MESSAGE_V1",
+        "requiredSignatureAlgorithm": "ed25519",
+        "requiresExternalApprovedSignerSet": true,
+        "sendsSolanaTransaction": false,
+        "signatureVerificationLocation": "sdk-offchain-only",
+        "signsSolanaTransaction": false,
+        "verifiesProvidedSignatureOnly": true
+      },
+      "signerApprovalBoundaryPolicyHash": "08b42661a5be7c48c8c8aeb2d402549ce7db1705725b266ff6286651ab0d6997"
+    },
+    "summary": {
+      "attestationPlanComplete": true,
+      "blockingReasons": [
+        "approved-production-signer-set-missing",
+        "production-attestation-config-missing",
+        "production-signer-not-approved",
+        "production-signer-attestation-unverified"
+      ],
+      "externalProviderProgramLinkedInMimirProgram": false,
+      "liveProviderAccountAcquisitionComplete": true,
+      "onchainExternalOracleDependency": false,
+      "onchainProviderAccountRequired": false,
+      "onchainProviderCpiRequired": false,
+      "onchainSignatureVerifierRequired": false,
+      "productionApprovedSignerCount": 0,
+      "productionApprovedSignerSetProvided": false,
+      "productionAttestationConfigProvided": false,
+      "productionOracleParityAttestationComplete": false,
+      "productionReady": false,
+      "productionSignerApprovalRequestHash": "0ef43b6f9637ada93d1ca4bd5365b3d368d0d9266b872002349ea5dc5f0a5ce9",
+      "productionSignerApproved": false,
+      "productionSignerAttestationVerified": false,
+      "productionSignerInputTemplateComplete": true,
+      "productionSignerInputTemplateHash": "c64610183123e018d0fdf5ad79f62190582079d961632ec2949a2a894ffb42b1",
+      "pythSwitchboardLazerOnchainDependency": false,
+      "signerApprovalBoundaryPlanComplete": true,
+      "signerApprovalBoundaryPolicyHash": "08b42661a5be7c48c8c8aeb2d402549ce7db1705725b266ff6286651ab0d6997"
+    }
+  },
+  "safety": {
+    "createsLocalEd25519FixtureSignature": false,
+    "deploysProgram": false,
+    "extendsProgramData": false,
+    "externalProviderProgramLinkedInMimirProgram": false,
+    "loadsKeypair": false,
+    "note": "Verifies a supplied production oracle-parity Ed25519 attestation only. It never creates signatures, loads keypairs, sends transactions, performs CPI, parses provider accounts on-chain, or adds Pyth/Switchboard/Lazer/provider dependencies to mimir-program.",
+    "onchainExternalOracleDependency": false,
+    "onchainProviderAccountRequired": false,
+    "onchainProviderCpiRequired": false,
+    "onchainPythSwitchboardLazerDependency": false,
+    "onchainSignatureVerifierRequired": false,
+    "sendsTransactions": false,
+    "signsTransactions": false,
+    "usesRpc": false
+  },
+  "schema": "mimir-oracle-parity-production-attestation-report-v1"
+}

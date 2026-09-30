@@ -1,0 +1,66 @@
+{
+  "evaluation": {
+    "anchorPolicy": {
+      "anchorPolicyHash": "6803078b910d21921cfec9ba8fae201c8d8f12326758ab0e8a49e31139f9a195",
+      "eligible": true,
+      "failures": []
+    },
+    "divergenceBps": 10,
+    "eligible": true,
+    "failures": [],
+    "reportHash": "e5152d9fc504a3c78ab730a28ace5e7088571f513994ec9399e742decbc0fed9"
+  },
+  "hashDomain": "MIMIR_ORACLE_PARITY_REPORT_V1",
+  "mode": "offline-deterministic-anchor-policy-bound",
+  "proof": {
+    "feedId": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+    "messageDomain": "MIMIR_ORACLE_PARITY_PROOF_MESSAGE_V1",
+    "reportHash": "e5152d9fc504a3c78ab730a28ace5e7088571f513994ec9399e742decbc0fed9",
+    "reportSlot": "100",
+    "signature": "4969204b2d938c7f9d492da65cddbf4cdae75a1a73fd94bfbc104b62a518358eee1b9c5b2ee3dea040554c18506c01cc7e8c37c717ce57525006b19e06e7300c",
+    "signatureAlgorithm": "ed25519",
+    "signerPublicKeyDer": "302a300506032b657003210003a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"
+  },
+  "proofEvaluation": {
+    "failures": [],
+    "messageHash": "0d6b7329f2e04fc90398067c1fe8285cd6e20e5f39c0eb15b88d8139f0300d8d",
+    "proofHash": "71c8894ba79fdf029eaf9b04fb55252c976a7cfcc1553ff2e7439a9dcacc33b3",
+    "reportHash": "e5152d9fc504a3c78ab730a28ace5e7088571f513994ec9399e742decbc0fed9",
+    "signerPublicKeyDerHash": "a050837d85070582ccf7394b0988847cc312cb88259b894899f6f239cf1791a5",
+    "verified": true
+  },
+  "proofHash": "71c8894ba79fdf029eaf9b04fb55252c976a7cfcc1553ff2e7439a9dcacc33b3",
+  "proofHashDomain": "MIMIR_ORACLE_PARITY_PROOF_V1",
+  "proofMessageDomain": "MIMIR_ORACLE_PARITY_PROOF_MESSAGE_V1",
+  "remainingGates": [
+    "live external-oracle reference acquisition",
+    "live production signer attestation acquisition",
+    "on-chain parity/policy admission"
+  ],
+  "report": {
+    "anchorConfidenceBps": 8,
+    "anchorPolicyHash": "6803078b910d21921cfec9ba8fae201c8d8f12326758ab0e8a49e31139f9a195",
+    "anchorProvider": 1,
+    "anchorStatus": 0,
+    "correlationGroupCount": 4,
+    "feedId": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+    "maxAnchorConfidenceBps": 10,
+    "maxAnchorDivergenceBps": 25,
+    "mimirPriceX64": "1000150",
+    "referenceFeedHash": "3131313131313131313131313131313131313131313131313131313131313131",
+    "referencePriceX64": "1001150",
+    "reportSlot": "100",
+    "sourceCount": 4,
+    "venueGroupCount": 4
+  },
+  "reportHash": "e5152d9fc504a3c78ab730a28ace5e7088571f513994ec9399e742decbc0fed9",
+  "safety": {
+    "createsLocalEd25519FixtureSignature": true,
+    "loadsKeypair": false,
+    "note": "SDK-only oracle parity synthetic report bound to the selected anchor policy; no live provider fetch, Solana keypair, transaction signature, send, CPI, or on-chain provider parser path.",
+    "sendsTransactions": false,
+    "signsTransactions": false,
+    "usesRpc": false
+  },
+  "schema": "mimir-oracle-parity-report-v1"
+}

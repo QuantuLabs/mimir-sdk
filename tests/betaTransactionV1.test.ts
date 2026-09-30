@@ -1,0 +1,576 @@
+import assert from "node:assert/strict";
+import { webcrypto } from "node:crypto";
+import { getAddressFromPublicKey, type Address } from "@solana/addresses";
+import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
+import { PublicKey, SystemProgram } from "@solana/web3.js";
+import { addressBytes, base64, bytesAddress } from "../src/beta/bytes.js";
+import { MimirBetaError } from "../src/beta/errors.js";
+import {
+  MIMIR_BETA_TRANSACTION_V1_CONFIG,
+  compileMimirBetaTransactionV1,
+  partiallySignMimirBetaTransactionV1,
+  verifyMimirBetaWalletSignedTransactionV1,
+} from "../src/beta/transactionV1.js";
+import { createRefreshSourceRingV1Instruction } from "../src/instructions.js";
+import { findOracleRegistryPda } from "../src/pda.js";
+import { freshAdapterAccounts, prepareMimirBetaLiveRefresh } from "../src/beta/live.js";
+import { buildMimirBetaLiveRefreshInstruction, decodeMimirBetaLiveRing, decodeMimirBetaLiveSource } from "../src/beta/liveAbi.js";
+import { buildMimirBetaClassicSourceArtifacts, deriveMimirBetaClassicFeedId, deriveMimirBetaFeedPdas, deriveMimirBetaPda } from "../src/beta/abi.js";
+import { decodeMimirBetaCaptureCandidate, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "../src/beta/capture.js";
+import { makeBetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
+import { buildTestFeedConfigHeader, buildTestOracleRegistryHeader, buildTestSourceConfigHeader,
+  buildTestSourceObservationRingHeader, buildTestSourcingPlanHeader } from "../src/fixtures.js";
+import { computeLifecycleSourcingPlanHash, decodeSourcingPlanHeader } from "../src/codec.js";
+import { CONFIG_OFFSETS, FEED_CONFIG_IDENTITY_ASSET_OFFSET, MIMIR_PROGRAM_ID, PLAN_OFFSETS, RING_OFFSETS,
+  SOURCE_OFFSETS } from "../src/constants.js";
+import type { MimirBetaPlanningRpc } from "../src/beta/client.js";
+import { buildMimirBetaPoolCreationBinding, type MimirBetaEligiblePool, type MimirBetaPoolDiscovery } from "../src/beta/discovery.js";
+import type { MimirBetaAccount } from "../src/beta/types.js";
+
+const addr = (byte: number) => bytesAddress(Uint8Array.from({ length: 32 }, () => byte));
+const code = (expected: MimirBetaError["code"]) => (error: unknown) =>
+  error instanceof MimirBetaError && error.code === expected;
+const keyPair = async (): Promise<CryptoKeyPair> =>
+  webcrypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]) as Promise<CryptoKeyPair>;
+
+const walletKeyPair = await keyPair();
+const assetKeyPair = await keyPair();
+const wallet = await getAddressFromPublicKey(walletKeyPair.publicKey);
+const asset = await getAddressFromPublicKey(assetKeyPair.publicKey);
+const program = addr(9);
+const transaction = await compileMimirBetaTransactionV1({
+  feePayer: wallet,
+  recentBlockhash: "11111111111111111111111111111111",
+  lastValidBlockHeight: 50n,
+  instructions: [{
+    programAddress: program,
+    accounts: [
+      { address: wallet, isSigner: true, isWritable: true },
+      { address: asset, isSigner: true, isWritable: true },
+    ],
+    data: Uint8Array.of(7),
+  }],
+});
+assert.equal(transaction.messageVersion, 1);
+assert.equal(transaction.serializedMessage[0], 0x81);
+assert.equal(transaction.serializedTransaction[0], 0x81);
+const compiledV1 = getCompiledTransactionMessageDecoder().decode(transaction.serializedMessage);
+assert.equal(compiledV1.version, 1);
+assert.equal(((compiledV1 as unknown as { addressTableLookups?: readonly unknown[] }).addressTableLookups?.length ?? 0), 0);
+assert.deepEqual(transaction.config, MIMIR_BETA_TRANSACTION_V1_CONFIG);
+assert.deepEqual(transaction.requiredSigners, [wallet, asset]);
+assert.deepEqual(transaction.packet, {
+  packetLimitBytes: 4096,
+  serializedMessageBytes: transaction.serializedMessage.length,
+  serializedTransactionBytes: transaction.serializedTransaction.length,
+  accountCount: 3,
+  instructionCount: 1,
+  signatureCount: 2,
+  config: MIMIR_BETA_TRANSACTION_V1_CONFIG,
+  fitsPacketLimit: true,
+});
+assert.equal(transaction.serializedTransaction.length, transaction.serializedMessage.length + 128);
+assert.ok(transaction.serializedTransaction.subarray(transaction.serializedMessage.length).every((byte) => byte === 0));
+
+const assetPartial = await partiallySignMimirBetaTransactionV1({ transaction, signerAddress: asset, keyPair: assetKeyPair });
+assert.equal(assetPartial.signature.address, asset);
+assert.equal(assetPartial.signature.signature.length, 64);
+assert.deepEqual(assetPartial.serializedTransaction.subarray(0, transaction.serializedMessage.length), transaction.serializedMessage);
+const walletPartial = await partiallySignMimirBetaTransactionV1({
+  transaction: { ...transaction, serializedTransaction: assetPartial.serializedTransaction },
+  signerAddress: wallet,
+  keyPair: walletKeyPair,
+});
+const finalized = await verifyMimirBetaWalletSignedTransactionV1({
+  transaction,
+  walletAddress: wallet,
+  walletSignedTransaction: walletPartial.serializedTransaction,
+  preservedSignatures: [assetPartial.signature],
+});
+assert.equal(finalized.firstSignature, finalized.signatures[0]!.signatureBase58);
+assert.deepEqual(finalized.serializedTransaction, walletPartial.serializedTransaction);
+
+const mutatedMessage = walletPartial.serializedTransaction.slice();
+mutatedMessage[10] ^= 1;
+await assert.rejects(() => verifyMimirBetaWalletSignedTransactionV1({
+  transaction, walletAddress: wallet, walletSignedTransaction: mutatedMessage, preservedSignatures: [assetPartial.signature],
+}), code("RECEIPT_MISMATCH"));
+const erasedAsset = walletPartial.serializedTransaction.slice();
+erasedAsset.fill(0, erasedAsset.length - 64, erasedAsset.length);
+await assert.rejects(() => verifyMimirBetaWalletSignedTransactionV1({
+  transaction, walletAddress: wallet, walletSignedTransaction: erasedAsset, preservedSignatures: [assetPartial.signature],
+}), code("RECEIPT_MISMATCH"));
+const v0 = walletPartial.serializedTransaction.slice(); v0[0] = 0x80;
+await assert.rejects(() => verifyMimirBetaWalletSignedTransactionV1({
+  transaction, walletAddress: wallet, walletSignedTransaction: v0, preservedSignatures: [assetPartial.signature],
+}), code("TRANSACTION_MALFORMED"));
+
+const base = { feePayer: wallet, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1n };
+await assert.rejects(() => compileMimirBetaTransactionV1({ ...base, instructions: Array.from({ length: 65 }, () => ({
+  programAddress: program, accounts: [], data: new Uint8Array(),
+})) }), code("TRANSACTION_TOO_LARGE"));
+await assert.rejects(() => compileMimirBetaTransactionV1({ ...base, instructions: [{
+  programAddress: program,
+  accounts: Array.from({ length: 64 }, (_, index) => ({ address: addr(index + 20), isSigner: false, isWritable: false })),
+  data: new Uint8Array(),
+}] }), code("TRANSACTION_TOO_LARGE"));
+await assert.rejects(() => compileMimirBetaTransactionV1({ ...base, instructions: [{
+  programAddress: program,
+  accounts: Array.from({ length: 12 }, (_, index) => ({ address: addr(index + 100), isSigner: true, isWritable: false })),
+  data: new Uint8Array(),
+}] }), code("TRANSACTION_TOO_LARGE"));
+await assert.rejects(() => compileMimirBetaTransactionV1({ ...base, instructions: [{
+  programAddress: program, accounts: [], data: new Uint8Array(4096),
+}] }), code("TRANSACTION_TOO_LARGE"));
+
+const web3 = (byte: number) => new PublicKey(Uint8Array.from({ length: 32 }, () => byte));
+const mimirProgram = web3(171); const payer = web3(172); const [registry] = findOracleRegistryPda(0, mimirProgram);
+const refresh = { feedId: Uint8Array.from({ length: 32 }, () => 1), sourceIndex: 0, ringVersion: 1, minSlotGap: 1,
+  expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n, expectedPrevNewestSlot: 1n,
+  expectedPlanHash: Uint8Array.from({ length: 32 }, () => 2) };
+const membershipProof = { sourceSetSiblings: [3, 4, 5].map((byte) => Uint8Array.from({ length: 32 }, () => byte)),
+  accountsSiblings: [6, 7, 8].map((byte) => Uint8Array.from({ length: 32 }, () => byte)) };
+const tag77Cases = [
+  [0, [4, 7], [3, 5, 6, 8]], [1, [4, 7, 8], [3, 5, 6, 9]], [2, [4, 5], [3, 6]],
+  [3, [4, 5, 6, 7], [3, 8]], [4, [6], [5, 7]], [6, [7], [6, 8]], [7, [3], [2, 4]],
+] as const;
+const tag77Prefix = [payer, web3(173), web3(174), web3(175), web3(176), registry];
+let tag77Data: Uint8Array | undefined;
+for (const [adapterType, acceptedCounts, rejectedCounts] of tag77Cases) {
+  for (const adapterCount of acceptedCounts) {
+    const adapterAccounts = Array.from({ length: adapterCount }, (_, index) => web3(20 + adapterType * 10 + index));
+    const ix = createRefreshSourceRingV1Instruction({ payer, sourceRing: tag77Prefix[1]!, sourceConfig: tag77Prefix[2]!,
+      feedConfig: tag77Prefix[3]!, sourcingPlan: tag77Prefix[4]!, registry, adapterType, adapterVersion: 0, adapterAccounts, refresh, membershipProof,
+      programId: mimirProgram });
+    const betaIx = await buildMimirBetaLiveRefreshInstruction({ programId: bytesAddress(mimirProgram.toBytes()),
+      payer: bytesAddress(payer.toBytes()), sourceRing: bytesAddress(tag77Prefix[1]!.toBytes()),
+      sourceConfig: bytesAddress(tag77Prefix[2]!.toBytes()), feedConfig: bytesAddress(tag77Prefix[3]!.toBytes()),
+      sourcingPlan: bytesAddress(tag77Prefix[4]!.toBytes()), registry: bytesAddress(registry.toBytes()), adapterType, adapterVersion: 0,
+      adapterAccounts: adapterAccounts.map((key) => bytesAddress(key.toBytes())), refresh,
+      sourceSetSiblings: membershipProof.sourceSetSiblings, accountsSiblings: membershipProof.accountsSiblings });
+    assert.deepEqual(betaIx.data, Uint8Array.from(ix.data));
+    assert.deepEqual(betaIx.accounts, ix.keys.map((meta) => ({ address: bytesAddress(meta.pubkey.toBytes()),
+      isSigner: meta.isSigner, isWritable: meta.isWritable })));
+    assert.equal(ix.keys.length, 7 + adapterCount);
+    assert.deepEqual(ix.keys.slice(0, 6).map((meta) => meta.pubkey.toBytes()), tag77Prefix.map((key) => key.toBytes()));
+    assert.equal(ix.keys[5]!.pubkey.toBase58(), registry.toBase58());
+    assert.deepEqual(ix.keys.slice(6, -1).map((meta) => meta.pubkey.toBase58()), adapterAccounts.map((key) => key.toBase58()));
+    const systemMeta = ix.keys[ix.keys.length - 1]!;
+    assert.equal(systemMeta.pubkey.toBase58(), SystemProgram.programId.toBase58());
+    assert.equal(systemMeta.isSigner, false); assert.equal(systemMeta.isWritable, false);
+    assert.equal(ix.data[0], 77);
+    if (tag77Data) assert.deepEqual(Uint8Array.from(ix.data), tag77Data); else tag77Data = Uint8Array.from(ix.data);
+    const exact = await compileMimirBetaTransactionV1({ feePayer: addr(172), recentBlockhash: base.recentBlockhash,
+      lastValidBlockHeight: 1n, instructions: [betaIx] });
+    assert.deepEqual(exact.requiredSigners, [addr(172)]); assert.equal(exact.messageVersion, 1); assert.equal(exact.packet.fitsPacketLimit, true);
+  }
+  for (const adapterCount of rejectedCounts) assert.throws(() => createRefreshSourceRingV1Instruction({
+    payer, sourceRing: tag77Prefix[1]!, sourceConfig: tag77Prefix[2]!, feedConfig: tag77Prefix[3]!, sourcingPlan: tag77Prefix[4]!,
+    registry, adapterType, adapterVersion: 0, adapterAccounts: Array.from({ length: adapterCount }, (_, index) => web3(100 + index)),
+    refresh, membershipProof, programId: mimirProgram,
+  }), /InvalidRefreshSourceRingV1AccountVector/);
+  for (const adapterCount of rejectedCounts) await assert.rejects(() => buildMimirBetaLiveRefreshInstruction({
+    programId: bytesAddress(mimirProgram.toBytes()), payer: bytesAddress(payer.toBytes()),
+    sourceRing: bytesAddress(tag77Prefix[1]!.toBytes()), sourceConfig: bytesAddress(tag77Prefix[2]!.toBytes()),
+    feedConfig: bytesAddress(tag77Prefix[3]!.toBytes()), sourcingPlan: bytesAddress(tag77Prefix[4]!.toBytes()),
+    registry: bytesAddress(registry.toBytes()), adapterType, adapterVersion: 0,
+    adapterAccounts: Array.from({ length: adapterCount }, (_, index) => addr(100 + index)), refresh,
+    sourceSetSiblings: membershipProof.sourceSetSiblings, accountsSiblings: membershipProof.accountsSiblings,
+  }), code("PROGRAM_ABI_MISMATCH"));
+}
+const cpmmSpot = await buildMimirBetaLiveRefreshInstruction({ programId: bytesAddress(mimirProgram.toBytes()),
+  payer: bytesAddress(payer.toBytes()), sourceRing: bytesAddress(tag77Prefix[1]!.toBytes()),
+  sourceConfig: bytesAddress(tag77Prefix[2]!.toBytes()), feedConfig: bytesAddress(tag77Prefix[3]!.toBytes()),
+    sourcingPlan: bytesAddress(tag77Prefix[4]!.toBytes()), registry: bytesAddress(registry.toBytes()), adapterType: 2, adapterVersion: 0,
+  adapterAccounts: Array.from({ length: 4 }, (_, index) => addr(120 + index)), refresh,
+  sourceSetSiblings: membershipProof.sourceSetSiblings, accountsSiblings: membershipProof.accountsSiblings });
+assert.equal(cpmmSpot.accounts.length, 11, "four-account CPMM Spot vector remains supported");
+assert.throws(() => createRefreshSourceRingV1Instruction({ payer, sourceRing: web3(173), sourceConfig: web3(174),
+  feedConfig: web3(175), sourcingPlan: web3(176), registry: web3(177), adapterType: 4, adapterVersion: 0,
+  adapterAccounts: Array.from({ length: 6 }, (_, index) => web3(80 + index)), refresh, membershipProof, programId: mimirProgram }),
+  /InvalidRegistryAddress/);
+await assert.rejects(() => buildMimirBetaLiveRefreshInstruction({ programId: bytesAddress(mimirProgram.toBytes()),
+  payer: bytesAddress(payer.toBytes()), sourceRing: addr(173), sourceConfig: addr(174), feedConfig: addr(175), sourcingPlan: addr(176),
+  registry: addr(177), adapterType: 4, adapterVersion: 0, adapterAccounts: Array.from({ length: 6 }, (_, index) => addr(80 + index)), refresh,
+  sourceSetSiblings: membershipProof.sourceSetSiblings, accountsSiblings: membershipProof.accountsSiblings }),
+  code("PROGRAM_ABI_MISMATCH"));
+
+const clmmV1Accounts = Array.from({ length: 8 }, (_, index) => web3(190 + index));
+const clmmV1Ix = createRefreshSourceRingV1Instruction({ payer, sourceRing: tag77Prefix[1]!, sourceConfig: tag77Prefix[2]!,
+  feedConfig: tag77Prefix[3]!, sourcingPlan: tag77Prefix[4]!, registry, adapterType: 1, adapterVersion: 1,
+  adapterAccounts: clmmV1Accounts, refresh, membershipProof, programId: mimirProgram });
+assert.equal(clmmV1Ix.keys.length, 15);
+assert.deepEqual(clmmV1Ix.keys.slice(6, -1).map((meta) => meta.pubkey.toBase58()), clmmV1Accounts.map((key) => key.toBase58()));
+const clmmV1BetaIx = await buildMimirBetaLiveRefreshInstruction({ programId: bytesAddress(mimirProgram.toBytes()),
+  payer: bytesAddress(payer.toBytes()), sourceRing: bytesAddress(tag77Prefix[1]!.toBytes()), sourceConfig: bytesAddress(tag77Prefix[2]!.toBytes()),
+  feedConfig: bytesAddress(tag77Prefix[3]!.toBytes()), sourcingPlan: bytesAddress(tag77Prefix[4]!.toBytes()), registry: bytesAddress(registry.toBytes()),
+  adapterType: 1, adapterVersion: 1, adapterAccounts: clmmV1Accounts.map((key) => bytesAddress(key.toBytes())), refresh,
+  sourceSetSiblings: membershipProof.sourceSetSiblings, accountsSiblings: membershipProof.accountsSiblings });
+assert.equal(clmmV1BetaIx.accounts.length, 15);
+assert.deepEqual(clmmV1BetaIx.accounts.slice(6, -1).map((meta) => meta.address), clmmV1Accounts.map((key) => bytesAddress(key.toBytes())));
+const clmmV1NativeAccounts = Array.from({ length: 9 }, (_, index) => web3(200 + index));
+const clmmV1NativeIx = createRefreshSourceRingV1Instruction({ payer, sourceRing: tag77Prefix[1]!, sourceConfig: tag77Prefix[2]!,
+  feedConfig: tag77Prefix[3]!, sourcingPlan: tag77Prefix[4]!, registry, adapterType: 1, adapterVersion: 1,
+  adapterAccounts: clmmV1NativeAccounts, refresh, membershipProof, programId: mimirProgram });
+assert.equal(clmmV1NativeIx.keys.length, 16);
+const clmmV1NativeBetaIx = await buildMimirBetaLiveRefreshInstruction({ programId: bytesAddress(mimirProgram.toBytes()),
+  payer: bytesAddress(payer.toBytes()), sourceRing: bytesAddress(tag77Prefix[1]!.toBytes()), sourceConfig: bytesAddress(tag77Prefix[2]!.toBytes()),
+  feedConfig: bytesAddress(tag77Prefix[3]!.toBytes()), sourcingPlan: bytesAddress(tag77Prefix[4]!.toBytes()), registry: bytesAddress(registry.toBytes()),
+  adapterType: 1, adapterVersion: 1, adapterAccounts: clmmV1NativeAccounts.map((key) => bytesAddress(key.toBytes())), refresh,
+  sourceSetSiblings: membershipProof.sourceSetSiblings, accountsSiblings: membershipProof.accountsSiblings });
+assert.equal(clmmV1NativeBetaIx.accounts.length, 16);
+for (const adapterCount of [4, 7]) {
+  assert.throws(() => createRefreshSourceRingV1Instruction({ payer, sourceRing: tag77Prefix[1]!, sourceConfig: tag77Prefix[2]!,
+    feedConfig: tag77Prefix[3]!, sourcingPlan: tag77Prefix[4]!, registry, adapterType: 1, adapterVersion: 1,
+    adapterAccounts: Array.from({ length: adapterCount }, (_, index) => web3(210 + index)), refresh, membershipProof, programId: mimirProgram }),
+    /InvalidRefreshSourceRingV1AccountVector/);
+  await assert.rejects(() => buildMimirBetaLiveRefreshInstruction({ programId: bytesAddress(mimirProgram.toBytes()),
+    payer: bytesAddress(payer.toBytes()), sourceRing: bytesAddress(tag77Prefix[1]!.toBytes()), sourceConfig: bytesAddress(tag77Prefix[2]!.toBytes()),
+    feedConfig: bytesAddress(tag77Prefix[3]!.toBytes()), sourcingPlan: bytesAddress(tag77Prefix[4]!.toBytes()), registry: bytesAddress(registry.toBytes()),
+    adapterType: 1, adapterVersion: 1, adapterAccounts: Array.from({ length: adapterCount }, (_, index) => addr(210 + index)), refresh,
+    sourceSetSiblings: membershipProof.sourceSetSiblings, accountsSiblings: membershipProof.accountsSiblings }), code("PROGRAM_ABI_MISMATCH"));
+}
+assert.throws(() => createRefreshSourceRingV1Instruction({ payer, sourceRing: tag77Prefix[1]!, sourceConfig: tag77Prefix[2]!,
+  feedConfig: tag77Prefix[3]!, sourcingPlan: tag77Prefix[4]!, registry, adapterType: 1, adapterVersion: 0,
+  adapterAccounts: clmmV1NativeAccounts, refresh, membershipProof, programId: mimirProgram }), /InvalidRefreshSourceRingV1AccountVector/);
+await assert.rejects(() => buildMimirBetaLiveRefreshInstruction({ programId: bytesAddress(mimirProgram.toBytes()),
+  payer: bytesAddress(payer.toBytes()), sourceRing: bytesAddress(tag77Prefix[1]!.toBytes()), sourceConfig: bytesAddress(tag77Prefix[2]!.toBytes()),
+  feedConfig: bytesAddress(tag77Prefix[3]!.toBytes()), sourcingPlan: bytesAddress(tag77Prefix[4]!.toBytes()), registry: bytesAddress(registry.toBytes()),
+  adapterType: 1, adapterVersion: 0, adapterAccounts: clmmV1NativeAccounts.map((key) => bytesAddress(key.toBytes())), refresh,
+  sourceSetSiblings: membershipProof.sourceSetSiblings, accountsSiblings: membershipProof.accountsSiblings }), code("PROGRAM_ABI_MISMATCH"));
+assert.throws(() => createRefreshSourceRingV1Instruction({ payer, sourceRing: tag77Prefix[1]!, sourceConfig: tag77Prefix[2]!,
+  feedConfig: tag77Prefix[3]!, sourcingPlan: tag77Prefix[4]!, registry, adapterType: 2, adapterVersion: 1,
+  adapterAccounts: Array.from({ length: 4 }, (_, index) => web3(220 + index)), refresh, membershipProof, programId: mimirProgram }), /UnsupportedSourceAdapterType/);
+await assert.rejects(() => buildMimirBetaLiveRefreshInstruction({ programId: bytesAddress(mimirProgram.toBytes()),
+  payer: bytesAddress(payer.toBytes()), sourceRing: bytesAddress(tag77Prefix[1]!.toBytes()), sourceConfig: bytesAddress(tag77Prefix[2]!.toBytes()),
+  feedConfig: bytesAddress(tag77Prefix[3]!.toBytes()), sourcingPlan: bytesAddress(tag77Prefix[4]!.toBytes()), registry: bytesAddress(registry.toBytes()),
+  adapterType: 2, adapterVersion: 1, adapterAccounts: Array.from({ length: 4 }, (_, index) => addr(220 + index)), refresh,
+  sourceSetSiblings: membershipProof.sourceSetSiblings, accountsSiblings: membershipProof.accountsSiblings }), code("PROGRAM_ABI_MISMATCH"));
+
+const writeU64 = (data: Uint8Array, offset: number, value: bigint) => new DataView(data.buffer, data.byteOffset).setBigUint64(offset, value, true);
+const writeU128 = (data: Uint8Array, offset: number, value: bigint) => {
+  writeU64(data, offset, value & ((1n << 64n) - 1n)); writeU64(data, offset + 8, value >> 64n);
+};
+const V1 = { windowFlags: 369, reserved: 382, activeMinDepth: 384, completedEndSlot: 448, completedPrice: 464, completedMinDepth: 480,
+  completedMinLiquidity: 496, completedMinEconLoss: 512, completedMinCapital: 528 } as const;
+const activeRingV1 = (adapterType: number): Uint8Array => {
+  const data = new Uint8Array(544); data.set(buildTestSourceObservationRingHeader());
+  const dataView = new DataView(data.buffer); dataView.setUint16(10, 544, true); dataView.setUint16(RING_OFFSETS.ringVersion, 1, true);
+  data[RING_OFFSETS.adapterType] = adapterType; data[RING_OFFSETS.observationKind] = 0;
+  dataView.setUint16(RING_OFFSETS.sampleCount, 1, true); dataView.setUint16(RING_OFFSETS.capacity, 300, true);
+  dataView.setUint16(RING_OFFSETS.head, 0, true); dataView.setUint16(RING_OFFSETS.minSlotGap, 1, true);
+  writeU64(data, RING_OFFSETS.oldestSlot, 100n); writeU64(data, RING_OFFSETS.newestSlot, 100n);
+  writeU64(data, RING_OFFSETS.lastActivitySlot, 100n); writeU128(data, RING_OFFSETS.cumulativePriceX64, 0n);
+  writeU64(data, RING_OFFSETS.cumulativeSlotDelta, 0n);
+  return data;
+};
+for (const adapterType of [0, 1, 2, 3, 4, 6, 7]) assert.equal(decodeMimirBetaLiveRing(activeRingV1(adapterType)).adapterType, adapterType);
+const nativeRing = activeRingV1(2); nativeRing[V1.windowFlags] = 3; writeU64(nativeRing, V1.completedEndSlot, 100n);
+writeU128(nativeRing, V1.completedPrice, 1n); writeU128(nativeRing, V1.completedMinDepth, 1n);
+writeU128(nativeRing, V1.completedMinLiquidity, 1n); writeU128(nativeRing, V1.completedMinEconLoss, 1n);
+writeU128(nativeRing, V1.completedMinCapital, 1n); assert.equal(decodeMimirBetaLiveRing(nativeRing).windowFlags, 3);
+const pausedRing = activeRingV1(0); pausedRing[RING_OFFSETS.status] = 2; pausedRing.fill(0, RING_OFFSETS.sampleCount, RING_OFFSETS.sourceConfigRevision);
+pausedRing.fill(0, RING_OFFSETS.lastObservationHash, RING_OFFSETS.sourceConfig); pausedRing.fill(0, RING_OFFSETS.bump + 1, RING_OFFSETS.sourceWeightBps);
+pausedRing.fill(0, RING_OFFSETS.capModelFlags); assert.equal(decodeMimirBetaLiveRing(pausedRing).status, 2);
+const sentinelRingV1 = (adapterType: number): Uint8Array => {
+  const data = activeRingV1(adapterType); data[RING_OFFSETS.status] = 2;
+  data.fill(0, RING_OFFSETS.sampleCount, RING_OFFSETS.sourceConfigRevision);
+  data.fill(0, RING_OFFSETS.lastObservationHash, RING_OFFSETS.sourceConfig);
+  data.fill(0, RING_OFFSETS.bump + 1, RING_OFFSETS.sourceWeightBps); data.fill(0, RING_OFFSETS.capModelFlags);
+  return data;
+};
+for (const mutate of [
+  (data: Uint8Array) => { writeU128(data, V1.activeMinDepth, 1n); },
+  (data: Uint8Array) => { data[V1.reserved] = 1; },
+  (data: Uint8Array) => { data[V1.windowFlags] = 0x80; },
+  (data: Uint8Array) => { data[V1.windowFlags] = 2; },
+  (data: Uint8Array) => { writeU64(data, RING_OFFSETS.sourceConfigRevision, 0n); },
+  (data: Uint8Array) => { writeU64(data, RING_OFFSETS.sourceSetRevision, 0n); },
+]) {
+  const malformed = activeRingV1(0); mutate(malformed); assert.throws(() => decodeMimirBetaLiveRing(malformed), /InvalidSourceRing/);
+}
+assert.throws(() => decodeMimirBetaLiveRing(activeRingV1(5)), /InvalidSourceRing/);
+assert.throws(() => decodeMimirBetaLiveRing(activeRingV1(0).subarray(0, 384)), /InvalidAccountData/);
+
+for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora-dlmm", "raydium-amm-v4", "pumpswap"] as const) {
+  const seed = { "orca-whirlpool": 21, "raydium-clmm": 41, "raydium-cpmm": 11, "meteora-dlmm": 61,
+    "raydium-amm-v4": 31, pumpswap: 91 }[family];
+  const fixture = await makeBetaCaptureFixture(family, { seed });
+  const candidate = await decodeMimirBetaCaptureCandidate(fixture.input);
+  const pool: MimirBetaEligiblePool = { family, adapterVersion: candidate.adapterVersion, token2022Mint: candidate.token2022Mint, token2022PolicyHash: candidate.token2022PolicyHash,
+    programId: candidate.programId, pool: candidate.pool,
+    descriptorId: candidate.descriptorId, descriptorHash: candidate.descriptorHash, readPlan: fixture.input.expectedPlan,
+    canonicalMint0: candidate.canonicalMint0, canonicalMint1: candidate.canonicalMint1, canonicalPairKey: candidate.canonicalPairKey,
+    direction: "quote-per-base", baseMint: candidate.baseMint, quoteMint: candidate.quoteMint, eligibility: "eligible",
+    baseVault: candidate.baseVault, quoteVault: candidate.quoteVault, minLiquidityNative: candidate.minLiquidityNative,
+    minDepthTo50BpsNative: candidate.minDepthTo50BpsNative, observedSlot: 100n, validThroughSlot: 300n,
+    evidenceHash: ({ "orca-whirlpool": "0", "raydium-clmm": "1", "raydium-cpmm": "2", "meteora-dlmm": "3",
+      "raydium-amm-v4": "4", pumpswap: "6" } as const)[family].repeat(64), creation: fixture.creation };
+  const programAddress = bytesAddress(MIMIR_PROGRAM_ID.toBytes()); const feedId = await deriveMimirBetaClassicFeedId(pool.baseMint, pool.quoteMint);
+  const pdas = await deriveMimirBetaFeedPdas({ programId: programAddress, feedId });
+  const [registryAddress, registryBump] = await deriveMimirBetaPda({ programId: programAddress, seed: "mimir_registry", values: [Uint8Array.of(0, 0)] });
+  const [sourceConfig, sourceBump] = await deriveMimirBetaPda({ programId: programAddress, seed: "source_config", values: [addressBytes(feedId), Uint8Array.of(0)] });
+  const [sourceRing, ringBump] = await deriveMimirBetaPda({ programId: programAddress, seed: "source_ring", values: [addressBytes(feedId), Uint8Array.of(0), Uint8Array.of(1, 0)] });
+  const facts = fixture.creation.staticAccounts.map(({ address }) => {
+    const account = fixture.fixtureAccounts.find((entry) => entry.address === address)!;
+    return { address, owner: account.owner, executable: account.executable };
+  });
+  const artifacts = await buildMimirBetaClassicSourceArtifacts({ programId: programAddress, feedId, baseMint: pool.baseMint,
+    quoteMint: pool.quoteMint, pools: [pool], physicalAccounts: facts });
+  assert.equal(artifacts.artifacts[0]!.source.maxSourceWeightBps, 10_000);
+  const fiveSourceArtifacts = await buildMimirBetaClassicSourceArtifacts({ programId: programAddress, feedId, baseMint: pool.baseMint,
+    quoteMint: pool.quoteMint, pools: [pool, pool, pool, pool, pool], physicalAccounts: facts });
+  assert.deepEqual(fiveSourceArtifacts.artifacts.map(({ source }) => source.maxSourceWeightBps), [2_000, 2_000, 2_000, 2_000, 2_000]);
+  const registryData = buildTestOracleRegistryHeader((data) => {
+    writeU64(data, 80, 0xdfn); data[105] = registryBump;
+    for (const adapter of [0, 1, 2, 3, 4, 6, 7]) new DataView(data.buffer).setUint16(106 + adapter * 2, 1, true);
+  });
+  const feedData = new Uint8Array(352); feedData.set(buildTestFeedConfigHeader());
+  new DataView(feedData.buffer).setUint16(8, 1, true); new DataView(feedData.buffer).setUint16(10, 352, true);
+  feedData.set(addressBytes(feedId), CONFIG_OFFSETS.feedId); feedData.set(addressBytes(pool.baseMint), CONFIG_OFFSETS.baseMint);
+  feedData.set(addressBytes(pool.quoteMint), CONFIG_OFFSETS.quoteMint); feedData.set(artifacts.sourceSetRoot, CONFIG_OFFSETS.sourceSetHash);
+  feedData.set(addressBytes(pdas.sourcingPlan[0]), CONFIG_OFFSETS.defaultSourcingPlan); feedData.set(addressBytes(pdas.sourcingPlan[0]), CONFIG_OFFSETS.fallbackSourcingPlan);
+  feedData[CONFIG_OFFSETS.minSourceCount] = 1; feedData[CONFIG_OFFSETS.minVenueCount] = 1; feedData[CONFIG_OFFSETS.minCorrelationGroupCount] = 1;
+  feedData[CONFIG_OFFSETS.bump] = pdas.feed[1]; feedData.set(addressBytes(addr(199)), FEED_CONFIG_IDENTITY_ASSET_OFFSET);
+  const planData = buildTestSourcingPlanHeader((data) => {
+    data.set(addressBytes(feedId), PLAN_OFFSETS.feedId); new DataView(data.buffer).setUint16(PLAN_OFFSETS.planId, 0, true);
+    new DataView(data.buffer).setUint16(PLAN_OFFSETS.planVersion, 0, true); data[PLAN_OFFSETS.minSources] = 1; data[PLAN_OFFSETS.minVenues] = 1;
+    data[PLAN_OFFSETS.minCorrelationGroups] = 1; data.set(addressBytes(pool.baseMint), PLAN_OFFSETS.baseMint); data.set(addressBytes(pool.quoteMint), PLAN_OFFSETS.quoteMint);
+    data.set(artifacts.sourceSetRoot, PLAN_OFFSETS.sourceSetHash); data.set(artifacts.staticAccountsRoot, PLAN_OFFSETS.accountsHash);
+    data.set(addressBytes(pdas.twap[0]), PLAN_OFFSETS.twapState); writeU64(data, PLAN_OFFSETS.adapterMask, artifacts.adapterMask);
+    data[PLAN_OFFSETS.bump] = pdas.sourcingPlan[1]; data[PLAN_OFFSETS.hashSchemeVersion] = 1;
+    new DataView(data.buffer).setUint16(PLAN_OFFSETS.ringVersion, 1, true); data[PLAN_OFFSETS.accountsBindingVersion] = 1;
+  });
+  const decodedPlan = decodeSourcingPlanHeader(planData); planData.set(computeLifecycleSourcingPlanHash({ ...decodedPlan,
+    hashSchemeVersion: 1, ringVersion: 1, accountsBindingVersion: 1 }), PLAN_OFFSETS.planHash);
+  const sourceData = buildTestSourceConfigHeader(0, (data) => {
+    const source = artifacts.artifacts[0]!.source; data.set(addressBytes(feedId), SOURCE_OFFSETS.feedId); data[SOURCE_OFFSETS.adapterType] = source.adapterType;
+    data[SOURCE_OFFSETS.direction] = source.direction; for (const [offset, value] of [[SOURCE_OFFSETS.venueGroup, source.venueGroup],
+      [SOURCE_OFFSETS.operatorGroup, source.operatorGroup], [SOURCE_OFFSETS.liquidityOwnerGroup, source.liquidityOwnerGroup],
+      [SOURCE_OFFSETS.routeCorrelationGroup, source.routeCorrelationGroup], [SOURCE_OFFSETS.quoteAssetGroup, source.quoteAssetGroup],
+      [SOURCE_OFFSETS.bridgeOrWrapperGroup, source.bridgeOrWrapperGroup], [SOURCE_OFFSETS.oracleSourceClass, source.oracleSourceClass],
+      [SOURCE_OFFSETS.upgradeAuthorityGroup, source.upgradeAuthorityGroup], [SOURCE_OFFSETS.maxSourceWeightBps, source.maxSourceWeightBps]] as const) {
+      new DataView(data.buffer).setUint16(offset, value, true);
+    }
+    writeU128(data, SOURCE_OFFSETS.minLiquidityNative, source.minLiquidityNative); writeU128(data, SOURCE_OFFSETS.minDepthTo50BpsNative, source.minDepthTo50BpsNative);
+    for (const [offset, value] of [[SOURCE_OFFSETS.programId, source.programId], [SOURCE_OFFSETS.poolOrMarket, source.poolOrMarket],
+      [SOURCE_OFFSETS.baseVault, source.baseVault], [SOURCE_OFFSETS.quoteVault, source.quoteVault], [SOURCE_OFFSETS.baseMint, pool.baseMint],
+      [SOURCE_OFFSETS.quoteMint, pool.quoteMint], [SOURCE_OFFSETS.tokenProgram, source.tokenProgram], [SOURCE_OFFSETS.vaultAuthority, source.vaultAuthority]] as const) data.set(addressBytes(value), offset);
+    data[SOURCE_OFFSETS.bump] = sourceBump;
+  });
+  const ringData = family === "orca-whirlpool" ? sentinelRingV1(pool.creation.adapterType) : activeRingV1(pool.creation.adapterType);
+  ringData.set(addressBytes(feedId), RING_OFFSETS.feedId);
+  ringData.set(addressBytes(sourceConfig), RING_OFFSETS.sourceConfig); ringData.set(addressBytes(pool.pool), RING_OFFSETS.poolOrMarket);
+  ringData.set(planData.subarray(PLAN_OFFSETS.planHash, PLAN_OFFSETS.planHash + 32), RING_OFFSETS.selectedPlanHash); ringData[RING_OFFSETS.bump] = ringBump;
+  const accountRows = new Map<string, { owner: Address; executable: boolean; data: Uint8Array }>();
+  const add = (key: Address, owner: Address, executable: boolean, data: Uint8Array) => accountRows.set(key, { owner, executable, data });
+  add(registryAddress, programAddress, false, registryData); add(pdas.feed[0], programAddress, false, feedData);
+  add(pdas.sourcingPlan[0], programAddress, false, planData); add(sourceConfig, programAddress, false, sourceData); add(sourceRing, programAddress, false, ringData);
+  for (const account of fixture.fixtureAccounts) if (fixture.creation.staticAccounts.some((entry) => entry.address === account.address) ||
+      fixture.creation.observationState === account.address || pool.readPlan.allAddresses.includes(account.address)) {
+    add(account.address, account.owner, account.executable, account.data);
+  }
+  const rpcAccount = (row: { owner: Address; executable: boolean; data: Uint8Array }) => ({ owner: row.owner, executable: row.executable, lamports: 1, data: [base64(row.data), "base64"] });
+  const pending = <T>(value: T) => ({ send: async () => value });
+  let blockhashCalls = 0; let simulationCalls = 0;
+  const liveRpc: MimirBetaPlanningRpc = {
+    getAccountInfo: (key) => pending({ context: { slot: 200 }, value: accountRows.has(key) ? rpcAccount(accountRows.get(key)!) : null }),
+    getMultipleAccounts: (keys) => pending({ context: { slot: 200 }, value: keys.map((key) => accountRows.has(key) ? rpcAccount(accountRows.get(key)!) : null) }),
+    getLatestBlockhash: () => { blockhashCalls += 1; return pending({ value: { blockhash: base.recentBlockhash, lastValidBlockHeight: 250 } }); },
+    simulateTransaction: () => { simulationCalls += 1; return pending({ context: { slot: 200 }, value: { err: null, logs: [], unitsConsumed: 1 } }); },
+  };
+  const dynamic = pool.creation.adapterType === 0 || pool.creation.adapterType === 1 || pool.creation.adapterType === 3;
+  const stalePool = dynamic ? { ...pool, readPlan: { ...pool.readPlan, auxiliary: pool.readPlan.auxiliary.map((node, index) =>
+    index === 0 ? { ...node, address: addr(240) } : node), allAddresses: pool.readPlan.allAddresses.map((entry, index) => index === 1 ? addr(240) : entry) } } : pool;
+  const aboveFloorPool = { ...pool, minLiquidityNative: pool.minLiquidityNative + 1n,
+    minDepthTo50BpsNative: pool.minDepthTo50BpsNative + 1n };
+  let freshPool = aboveFloorPool;
+  const discovery: MimirBetaPoolDiscovery = { listPoolSources: async () => [], searchSpotPools: async () => { throw new Error("unused"); },
+    revalidateSelectedPools: async ({ pools }) => ({ slot: 150n, pools, freshPools: [freshPool] }) };
+  const prepare = () => prepareMimirBetaLiveRefresh({ deployment: { cluster: "localnet", mimirProgramId: programAddress,
+    agentRegistryProgramId: addr(181), mplCoreProgramId: addr(182), systemProgramId: "11111111111111111111111111111111" as Address,
+    physicalCollection: addr(183), collectionPointer: "c1:bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", tokenProgramId: addr(184) },
+    rpc: liveRpc, discovery }, { payer: addr(172), pools: [stalePool], sourceIndex: 0, minSlotGap: 1 });
+  const prepared = await prepare();
+  assert.equal(prepared.adapterType, pool.creation.adapterType);
+  const adapterCounts = { 0: 7, 1: 7, 2: 5, 3: 4, 4: 6, 6: 7 } as const;
+  assert.equal(prepared.transaction.instructions[0]!.accounts.length, 7 + adapterCounts[pool.creation.adapterType as keyof typeof adapterCounts]);
+  if (dynamic) assert.deepEqual(prepared.transaction.instructions[0]!.accounts.slice(6, -1).map(({ address }) => address).slice(-adapterCounts[pool.creation.adapterType as 0 | 1 | 3] + pool.creation.staticAccounts.length),
+    pool.creation.adapterType === 3
+      ? [pool.readPlan.auxiliary.find((node) => node.role === "depth-bin-array" && node.index === "0")!.address]
+      : ["tick-array-lower", "tick-array-active", "tick-array-upper"].map((role) => pool.readPlan.auxiliary.find((node) => node.role === role)!.address));
+  if (family === "raydium-cpmm") assert.deepEqual(prepared.transaction.instructions[0]!.accounts.slice(6, 11).map(({ address }) => address),
+    [...pool.creation.staticAccounts.map(({ address }) => address), pool.creation.observationState]);
+  assert.equal(prepared.transaction.messageVersion, 1); assert.deepEqual(prepared.transaction.requiredSigners, [addr(172)]); assert.equal(prepared.simulation.status, "succeeded");
+  for (const [liquidityDelta, depthDelta] of [[0n, 0n], [0n, 1n], [1n, 0n]] as const) {
+    freshPool = { ...pool, minLiquidityNative: pool.minLiquidityNative + liquidityDelta,
+      minDepthTo50BpsNative: pool.minDepthTo50BpsNative + depthDelta };
+    await prepare();
+  }
+  freshPool = aboveFloorPool;
+  for (const capacity of ["minLiquidityNative", "minDepthTo50BpsNative"] as const) {
+    freshPool = { ...aboveFloorPool, [capacity]: pool[capacity] - 1n };
+    const beforeBlockhash = blockhashCalls; const beforeSimulation = simulationCalls;
+    try { await assert.rejects(prepare, code("PLAN_STALE")); }
+    finally { freshPool = aboveFloorPool; }
+    assert.equal(blockhashCalls, beforeBlockhash); assert.equal(simulationCalls, beforeSimulation);
+  }
+  if (dynamic) {
+    const dynamicAddress = pool.readPlan.auxiliary.find((node) => node.role.startsWith("tick-array-") || node.role === "depth-bin-array")!.address;
+    const dynamicRow = accountRows.get(dynamicAddress)!; accountRows.delete(dynamicAddress);
+    try {
+      if (pool.creation.adapterType === 1) assert.equal((await prepare()).adapterType, pool.creation.adapterType);
+      else await assert.rejects(prepare, code("PLAN_STALE"));
+    } finally { accountRows.set(dynamicAddress, dynamicRow); }
+    accountRows.set(dynamicAddress, { ...dynamicRow, owner: addr(241) });
+    try { await assert.rejects(prepare, code("ACCOUNT_OWNER_MISMATCH")); } finally { accountRows.set(dynamicAddress, dynamicRow); }
+    const poolRow = accountRows.get(pool.pool)!; const changedPool = Uint8Array.from(poolRow.data);
+    const rule = fixture.input.descriptor.planRule;
+    const dynamicOffset = rule.kind === "meteora-dlmm" ? rule.activeIdOffset : rule.kind === "orca-whirlpool" || rule.kind === "raydium-clmm" ? rule.tickOffset : 0;
+    const changedView = new DataView(changedPool.buffer); changedView.setInt32(dynamicOffset, changedView.getInt32(dynamicOffset, true) + 1_000, true);
+    accountRows.set(pool.pool, { ...poolRow, data: changedPool });
+    try { await assert.rejects(prepare, code("CAPTURE_PLAN_MISMATCH")); } finally { accountRows.set(pool.pool, poolRow); }
+  }
+  if (family === "raydium-cpmm") {
+    const observationAddress = pool.creation.observationState!; const observation = accountRows.get(observationAddress)!;
+    accountRows.set(observationAddress, { ...observation, executable: true });
+    try { await assert.rejects(prepare, code("ACCOUNT_MALFORMED")); } finally { accountRows.set(observationAddress, observation); }
+    const malformed = Uint8Array.from(observation.data); malformed[11] ^= 1; accountRows.set(observationAddress, { ...observation, data: malformed });
+    try { await assert.rejects(prepare, code("PLAN_STALE")); } finally { accountRows.set(observationAddress, observation); }
+  }
+  if (family === "raydium-amm-v4") {
+    const hostile = async (key: Address, mutate: (data: Uint8Array) => void) => {
+      const row = accountRows.get(key)!; const original = row.data; const changed = Uint8Array.from(original); mutate(changed);
+      accountRows.set(key, { ...row, data: changed }); const beforeBlockhash = blockhashCalls; const beforeSimulation = simulationCalls;
+      try { await assert.rejects(prepare, code("PLAN_STALE")); }
+      finally { accountRows.set(key, row); }
+      assert.equal(blockhashCalls, beforeBlockhash); assert.equal(simulationCalls, beforeSimulation);
+    };
+    await hostile(pdas.feed[0], (data) => { data[0] ^= 1; });
+    await hostile(pdas.feed[0], (data) => { new DataView(data.buffer).setUint16(8, 0, true); });
+    await hostile(pdas.feed[0], (data) => { new DataView(data.buffer).setUint16(10, 320, true); });
+    await hostile(pdas.sourcingPlan[0], (data) => { data[PLAN_OFFSETS.planHash] ^= 1; });
+    await hostile(pdas.sourcingPlan[0], (data) => { data[PLAN_OFFSETS.sourceSetHash] ^= 1; });
+    await hostile(pdas.sourcingPlan[0], (data) => { data[PLAN_OFFSETS.reservedTail] = 1; });
+    await hostile(sourceConfig, (data) => { writeU64(data, SOURCE_OFFSETS.sourceConfigRevision, 2n); });
+    await hostile(sourceConfig, (data) => { data[SOURCE_OFFSETS.poolOrMarket] ^= 1; });
+    await hostile(sourceRing, (data) => { writeU64(data, RING_OFFSETS.sourceConfigRevision, 2n); });
+    await hostile(sourceRing, (data) => { writeU64(data, RING_OFFSETS.newestSlot, 0n); });
+  }
+}
+
+// V1 creation, live-account closure, and source reconstruction must preserve the
+// adapter version and the selected Token-2022 mint instead of falling back to V0.
+const token2022LiveBase = await makeBetaCaptureFixture("raydium-clmm", { seed: 511, baseMint: addr(191), quoteMint: addr(192) });
+const token2022LiveInput = {
+  ...token2022LiveBase.input,
+  accounts: token2022LiveBase.input.accounts.map((row) =>
+    row.address === token2022LiveBase.input.pair.baseMint || row.address === token2022LiveBase.input.expectedPlan.baseVault
+      ? { ...row, owner: MIMIR_BETA_TOKEN_2022_PROGRAM_ID } : row),
+};
+const token2022LiveCandidate = await decodeMimirBetaCaptureCandidate(token2022LiveInput);
+assert.equal(token2022LiveCandidate.adapterVersion, 1);
+assert.equal(token2022LiveCandidate.token2022Mint, token2022LiveInput.pair.baseMint);
+const token2022LiveCreation = buildMimirBetaPoolCreationBinding(token2022LiveCandidate);
+const token2022ProgramAddress = bytesAddress(MIMIR_PROGRAM_ID.toBytes());
+const token2022LivePool: MimirBetaEligiblePool = {
+  family: token2022LiveCandidate.family, adapterVersion: token2022LiveCandidate.adapterVersion,
+  token2022Mint: token2022LiveCandidate.token2022Mint, token2022PolicyHash: token2022LiveCandidate.token2022PolicyHash,
+  programId: token2022LiveCandidate.programId, pool: token2022LiveCandidate.pool,
+  descriptorId: token2022LiveCandidate.descriptorId, descriptorHash: token2022LiveCandidate.descriptorHash,
+  readPlan: token2022LiveInput.expectedPlan, canonicalMint0: token2022LiveCandidate.canonicalMint0,
+  canonicalMint1: token2022LiveCandidate.canonicalMint1, canonicalPairKey: token2022LiveCandidate.canonicalPairKey,
+  direction: "quote-per-base", baseMint: token2022LiveCandidate.baseMint, quoteMint: token2022LiveCandidate.quoteMint,
+  eligibility: "eligible", baseVault: token2022LiveCandidate.baseVault, quoteVault: token2022LiveCandidate.quoteVault,
+  minLiquidityNative: token2022LiveCandidate.minLiquidityNative, minDepthTo50BpsNative: token2022LiveCandidate.minDepthTo50BpsNative,
+  observedSlot: 100n, validThroughSlot: 300n, evidenceHash: "c".repeat(64), creation: token2022LiveCreation,
+};
+const token2022LiveFacts = token2022LiveCreation.staticAccounts.map(({ address }) => {
+  const account = token2022LiveInput.accounts.find((row) => row.address === address)!;
+  return { address, owner: account.owner, executable: account.executable };
+});
+const token2022LiveFeed = await deriveMimirBetaClassicFeedId(token2022LivePool.baseMint, token2022LivePool.quoteMint);
+const token2022LiveArtifacts = await buildMimirBetaClassicSourceArtifacts({
+  programId: token2022ProgramAddress, feedId: token2022LiveFeed, baseMint: token2022LivePool.baseMint,
+  quoteMint: token2022LivePool.quoteMint, pools: [token2022LivePool], physicalAccounts: token2022LiveFacts,
+});
+const token2022LiveRows = new Map<Address, MimirBetaAccount>(token2022LiveInput.accounts.map((row) =>
+  [row.address, { ...row, lamports: 1n }]));
+const token2022AdapterAccounts = await freshAdapterAccounts(token2022LivePool, token2022LiveRows, true);
+assert.deepEqual(token2022AdapterAccounts.slice(0, token2022LiveCreation.staticAccounts.length),
+  token2022LiveCreation.staticAccounts.map(({ address }) => address));
+assert.equal(token2022AdapterAccounts[4], token2022LiveCandidate.token2022Mint);
+assert.equal(token2022LiveArtifacts.artifacts[0]!.source.adapterVersion, 1);
+assert.equal(token2022LiveArtifacts.artifacts[0]!.source.tokenProgram, MIMIR_BETA_TOKEN_2022_PROGRAM_ID);
+const token2022Source = token2022LiveArtifacts.artifacts[0]!.source;
+const token2022SourceData = buildTestSourceConfigHeader(0, (data) => {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  data.set(addressBytes(token2022LiveFeed), SOURCE_OFFSETS.feedId);
+  data[SOURCE_OFFSETS.adapterType] = token2022Source.adapterType; data[SOURCE_OFFSETS.direction] = token2022Source.direction;
+  view.setUint16(SOURCE_OFFSETS.adapterVersion, token2022Source.adapterVersion, true);
+  for (const [offset, value] of [[SOURCE_OFFSETS.venueGroup, token2022Source.venueGroup], [SOURCE_OFFSETS.operatorGroup, token2022Source.operatorGroup],
+    [SOURCE_OFFSETS.liquidityOwnerGroup, token2022Source.liquidityOwnerGroup], [SOURCE_OFFSETS.routeCorrelationGroup, token2022Source.routeCorrelationGroup],
+    [SOURCE_OFFSETS.quoteAssetGroup, token2022Source.quoteAssetGroup], [SOURCE_OFFSETS.bridgeOrWrapperGroup, token2022Source.bridgeOrWrapperGroup],
+    [SOURCE_OFFSETS.oracleSourceClass, token2022Source.oracleSourceClass], [SOURCE_OFFSETS.upgradeAuthorityGroup, token2022Source.upgradeAuthorityGroup],
+    [SOURCE_OFFSETS.maxSourceWeightBps, token2022Source.maxSourceWeightBps]] as const) view.setUint16(offset, value, true);
+  writeU128(data, SOURCE_OFFSETS.minLiquidityNative, token2022Source.minLiquidityNative);
+  writeU128(data, SOURCE_OFFSETS.minDepthTo50BpsNative, token2022Source.minDepthTo50BpsNative);
+  for (const [offset, value] of [[SOURCE_OFFSETS.programId, token2022Source.programId], [SOURCE_OFFSETS.poolOrMarket, token2022Source.poolOrMarket],
+    [SOURCE_OFFSETS.baseVault, token2022Source.baseVault], [SOURCE_OFFSETS.quoteVault, token2022Source.quoteVault],
+    [SOURCE_OFFSETS.baseMint, token2022LivePool.baseMint], [SOURCE_OFFSETS.quoteMint, token2022LivePool.quoteMint],
+    [SOURCE_OFFSETS.tokenProgram, token2022Source.tokenProgram], [SOURCE_OFFSETS.vaultAuthority, token2022Source.vaultAuthority]] as const) {
+    data.set(addressBytes(value), offset);
+  }
+});
+const reconstructedToken2022Source = decodeMimirBetaLiveSource(token2022SourceData);
+assert.equal(reconstructedToken2022Source.adapterType, 1);
+assert.equal(reconstructedToken2022Source.adapterVersion, 1);
+assert.deepEqual(reconstructedToken2022Source.poolOrMarket, addressBytes(token2022LivePool.pool));
+assert.deepEqual(reconstructedToken2022Source.tokenProgram, addressBytes(MIMIR_BETA_TOKEN_2022_PROGRAM_ID));
+
+type AdapterType = MimirBetaEligiblePool["creation"]["adapterType"];
+const staticAccountCounts: Readonly<Record<AdapterType, number>> = { 0: 4, 1: 4, 2: 4, 3: 3, 4: 6, 6: 7, 7: 3 };
+const familyByAdapter: Readonly<Record<AdapterType, MimirBetaEligiblePool["family"]>> = {
+  0: "orca-whirlpool", 1: "raydium-clmm", 2: "raydium-cpmm", 3: "meteora-dlmm",
+  4: "raydium-amm-v4", 6: "pumpswap", 7: "meteora-damm-v2",
+};
+const staticRoles = ["base-vault", "quote-vault", "pool", "amm-config", "base-mint", "quote-mint", "global-config"] as const;
+function lifecyclePool(adapterType: AdapterType, index: number): MimirBetaEligiblePool {
+  const staticAccounts = staticRoles.slice(0, staticAccountCounts[adapterType]).map((role, offset) =>
+    ({ role, address: addr(100 + index * 10 + offset) }));
+  return {
+    eligibility: "eligible", family: familyByAdapter[adapterType], adapterVersion: 0, token2022Mint: null, token2022PolicyHash: null, programId: addr(200 + adapterType), pool: staticAccounts[2]!.address,
+    descriptorId: `lifecycle-${adapterType}`, descriptorHash: "a".repeat(64), readPlan: {} as never,
+    canonicalMint0: addr(210), canonicalMint1: addr(211), canonicalPairKey: "lifecycle", direction: "quote-per-base",
+    baseMint: addr(210), quoteMint: addr(211), baseVault: staticAccounts[0]!.address, quoteVault: staticAccounts[1]!.address,
+    minLiquidityNative: 1n, minDepthTo50BpsNative: 1n, observedSlot: 1n, validThroughSlot: 2n,
+    evidenceHash: "b".repeat(64), creation: { adapterType, adapterVersion: 0, token2022Mint: null,
+      bindingVariant: adapterType === 0 || adapterType === 1 ? "routeable" : "direct",
+      tokenProgramId: addr(220), vaultAuthority: addr(221), staticAccounts,
+      observationState: adapterType === 2 ? addr(180 + index) : null, operatorGroup: 1, liquidityOwnerGroup: 1,
+      quoteAssetGroup: 1, bridgeOrWrapperGroup: 1, oracleSourceClass: 1, upgradeAuthorityGroup: 1 },
+  };
+}
+async function assertLifecycleGroups(adapters: readonly AdapterType[], expected: readonly number[], distinct: number): Promise<void> {
+  const pools = adapters.map(lifecyclePool);
+  const physicalAccounts = pools.flatMap((pool) => pool.creation.staticAccounts.map(({ address }) =>
+    ({ address, owner: addr(230), executable: false })));
+  const result = await buildMimirBetaClassicSourceArtifacts({ programId: addr(231), feedId: addr(232),
+    baseMint: addr(210), quoteMint: addr(211), pools, physicalAccounts });
+  assert.deepEqual(result.artifacts.map(({ source }) => source.venueGroup), expected);
+  assert.deepEqual(result.artifacts.map(({ source }) => source.routeCorrelationGroup), expected);
+  assert.equal(result.lifecycleGroupCount, distinct);
+}
+
+await assertLifecycleGroups([0, 1, 7, 1, 1], [0, 1, 2, 1, 1], 3);
+await assertLifecycleGroups([6], [0], 1);
+await assertLifecycleGroups([6, 4, 2, 3, 7], [0, 1, 1, 2, 2], 3);
+await assertLifecycleGroups([6, 0, 1, 3], [0, 1, 2, 3], 4);
+const unsupported = lifecyclePool(0, 0);
+await assert.rejects(() => buildMimirBetaClassicSourceArtifacts({ programId: addr(231), feedId: addr(232),
+  baseMint: addr(210), quoteMint: addr(211), pools: [{ ...unsupported,
+    creation: { ...unsupported.creation, adapterType: 5 as AdapterType } }],
+  physicalAccounts: unsupported.creation.staticAccounts.map(({ address }) => ({ address, owner: addr(230), executable: false })) }),
+code("PROGRAM_ABI_MISMATCH"));
+
+console.log("beta Transaction v1 tests passed");

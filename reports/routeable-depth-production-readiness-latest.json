@@ -1,0 +1,191 @@
+{
+  "hashDomain": "MIMIR_ROUTEABLE_DEPTH_PRODUCTION_READINESS_V1",
+  "mode": "offline-production-routeable-depth-readiness",
+  "readinessHash": "01141c3be739e2e29703b3164853965bd0cd6a417ac5df3934e71fdd937b917b",
+  "readinessPayload": {
+    "adapterReadiness": [
+      {
+        "accountCount": 8,
+        "adapterName": "Orca Whirlpool",
+        "adapterType": 0,
+        "blockingReasons": [
+          "production-priority-live-account-acquisition-missing",
+          "production-priority-liquidity-calibration-missing"
+        ],
+        "executableOnchainAdapter": true,
+        "expectedAccountCount": 8,
+        "fixtureEligible": true,
+        "fixtureId": "orca-whirlpool-tick-array-v1",
+        "liveAccountAcquisition": "plan-only",
+        "liveCalibrationReady": false,
+        "observedLiquidityAgeSlotsMin": "128",
+        "productionPriorityBlockingReasons": [],
+        "productionPriorityEligible": true,
+        "sourceLayout": "orca-whirlpool-pool-plus-tick-arrays-v1"
+      },
+      {
+        "accountCount": 7,
+        "adapterName": "Raydium CLMM",
+        "adapterType": 1,
+        "blockingReasons": [
+          "production-priority-live-account-acquisition-missing",
+          "production-priority-liquidity-calibration-missing"
+        ],
+        "executableOnchainAdapter": true,
+        "expectedAccountCount": 7,
+        "fixtureEligible": true,
+        "fixtureId": "raydium-clmm-tick-array-v1",
+        "liveAccountAcquisition": "plan-only",
+        "liveCalibrationReady": false,
+        "observedLiquidityAgeSlotsMin": "112",
+        "productionPriorityBlockingReasons": [],
+        "productionPriorityEligible": true,
+        "sourceLayout": "raydium-clmm-pool-plus-tick-arrays-v1"
+      },
+      {
+        "accountCount": 7,
+        "adapterName": "Meteora DLMM",
+        "adapterType": 3,
+        "blockingReasons": [
+          "production-priority-live-account-acquisition-missing",
+          "production-priority-liquidity-calibration-missing"
+        ],
+        "executableOnchainAdapter": true,
+        "expectedAccountCount": 7,
+        "fixtureEligible": true,
+        "fixtureId": "meteora-dlmm-three-bin-array-v1",
+        "liveAccountAcquisition": "plan-only",
+        "liveCalibrationReady": false,
+        "observedLiquidityAgeSlotsMin": "96",
+        "productionPriorityBlockingReasons": [],
+        "productionPriorityEligible": true,
+        "sourceLayout": "meteora-dlmm-lower-active-upper-bin-arrays-v1"
+      },
+      {
+        "accountCount": 5,
+        "adapterName": "OpenBook",
+        "adapterType": 4,
+        "blockingReasons": [
+          "support-only-live-account-acquisition-missing",
+          "support-only-liquidity-calibration-missing",
+          "onchain-routeable-adapter-not-executable",
+          "openbook-live-trade-flow-proof-missing",
+          "openbook-positive-live-turnover-proof-missing",
+          "openbook-two-sided-depth-proof-missing",
+          "openbook-liquidity-age-calibration-missing",
+          "openbook-manipulation-cost-calibration-missing"
+        ],
+        "executableOnchainAdapter": false,
+        "expectedAccountCount": 5,
+        "fixtureEligible": true,
+        "fixtureId": "openbook-l2-book-v1",
+        "liveAccountAcquisition": "plan-only",
+        "liveCalibrationReady": false,
+        "observedLiquidityAgeSlotsMin": "96",
+        "productionPriorityBlockingReasons": [
+          "openbook-live-trade-flow-proof-missing",
+          "openbook-positive-live-turnover-proof-missing",
+          "openbook-two-sided-depth-proof-missing",
+          "openbook-liquidity-age-calibration-missing",
+          "openbook-manipulation-cost-calibration-missing"
+        ],
+        "productionPriorityEligible": false,
+        "sourceLayout": "openbook-l2-book-levels-v1"
+      }
+    ],
+    "config": {
+      "acceptedNotional": "10000",
+      "minLiquidityAgeSlots": "64",
+      "requiredAccountCounts": [
+        {
+          "accountCount": 8,
+          "fixtureId": "orca-whirlpool-tick-array-v1"
+        },
+        {
+          "accountCount": 7,
+          "fixtureId": "raydium-clmm-tick-array-v1"
+        },
+        {
+          "accountCount": 7,
+          "fixtureId": "meteora-dlmm-three-bin-array-v1"
+        },
+        {
+          "accountCount": 5,
+          "fixtureId": "openbook-l2-book-v1"
+        }
+      ],
+      "requiredFixtureIds": [
+        "orca-whirlpool-tick-array-v1",
+        "raydium-clmm-tick-array-v1",
+        "meteora-dlmm-three-bin-array-v1",
+        "openbook-l2-book-v1"
+      ],
+      "targetBps": 50
+    },
+    "inputs": {
+      "accountBundleSetHash": "0d03b696817534dda5ffdafdcfcc3f75cdfd11dce74163005e98a811c4b6bd47",
+      "adapterFixturesReportPath": "reports/routeable-depth-adapter-fixtures-latest.json",
+      "adapterFixturesReportSha256": "cc7daa8b123cff2f6f15213937108125f6b03b5e4f82f83054617f97792030ad",
+      "fixtureSetHash": "05f67c176dc9641aac072d30ec2d8c9e18498aafd2063484fd7dc80cb6a95107",
+      "liveAcquisitionHash": "85de6250cede110b79282e9a0924c1746ed3dee88ea18a8dd1e3fadaa7eb7d1b",
+      "liveAcquisitionReportPath": "reports/routeable-depth-live-acquisition-latest.json",
+      "liveAcquisitionReportSha256": "41554c54a9af2daa658c9862c76f18fb580337b83dfe2c3b4e2051e223776451",
+      "productionCalibrationHash": "a64c94c2ba73af45156f0966331c95be683eed42fb79edfe2641dc8ac907236e",
+      "productionCalibrationReportPath": "reports/routeable-depth-production-calibration-latest.json",
+      "productionCalibrationReportSha256": "24bcbb7e1e0591147a8ee42e572f91dbb52e83be6c58944ee79b638b0d17395b",
+      "traversalSetHash": "224ec33e6c9737b87f98ff7f2b1b7b00026c2c97aa6fee09cd7e8cbdab2d8e4e"
+    },
+    "remainingGates": [
+      "collect read-only live production account bundles for each production-priority fixture id",
+      "calibrate min liquidity age and economic-loss floors from production-priority live markets",
+      "bind calibrated live routeable-depth evidence into TierA admission"
+    ],
+    "summary": {
+      "allFixtureLiveAccountAcquisitionComplete": false,
+      "blockingReasons": [
+        "production-priority-live-account-acquisition-missing",
+        "production-priority-liquidity-calibration-missing"
+      ],
+      "executableAdapterCount": 3,
+      "fixtureCoverageComplete": true,
+      "liveAcquisitionTargetPlanComplete": true,
+      "liveProductionAccountAcquisitionComplete": false,
+      "missingExecutableAdapterFixtureIds": [],
+      "offlineFixtureSetEligible": true,
+      "onchainExecutableAdapterCoverageComplete": true,
+      "openBookProductionPriorityBlocked": true,
+      "openBookProductionPriorityBlockingReasons": [
+        "openbook-live-trade-flow-proof-missing",
+        "openbook-positive-live-turnover-proof-missing",
+        "openbook-two-sided-depth-proof-missing",
+        "openbook-liquidity-age-calibration-missing",
+        "openbook-manipulation-cost-calibration-missing"
+      ],
+      "productionCalibrationPlanComplete": true,
+      "productionLiquidityCalibrationComplete": false,
+      "productionPriorityCoverageComplete": true,
+      "productionPriorityFixtureIds": [
+        "orca-whirlpool-tick-array-v1",
+        "raydium-clmm-tick-array-v1",
+        "meteora-dlmm-three-bin-array-v1"
+      ],
+      "productionPriorityLiquidityCalibrationComplete": false,
+      "productionPriorityLiveAccountAcquisitionComplete": false,
+      "productionReady": false,
+      "requiredExecutableAdapterCount": 3,
+      "supportOnlyFixtureIds": [
+        "openbook-l2-book-v1"
+      ],
+      "supportOnlyLiveAccountAcquisitionComplete": false,
+      "supportOnlyProductionLiquidityCalibrationComplete": false
+    }
+  },
+  "safety": {
+    "loadsKeypair": false,
+    "note": "Reads checked local adapter fixtures and records production readiness gates only. It does not fetch live accounts, sign, send, or add any on-chain provider dependency.",
+    "sendsTransactions": false,
+    "signsTransactions": false,
+    "usesRpc": false
+  },
+  "schema": "mimir-routeable-depth-production-readiness-report-v1"
+}

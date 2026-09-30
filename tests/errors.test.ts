@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import {
+  MIMIR_PROGRAM_ID,
+  formatMimirProgramErrorForUser,
+  isRetryableMimirHotStateDrift,
+  parseMimirProgramError,
+} from "../src/index.js";
+
+function makeMimirCustomError(customCode: number): Error & { logs: string[] } {
+  const id = MIMIR_PROGRAM_ID.toBase58();
+  const error = new Error(
+    `Transaction simulation failed: {"InstructionError":[0,{"Custom":${customCode}}]}`,
+  ) as Error & { logs: string[] };
+  error.logs = [
+    `Program ${id} invoke [1]`,
+    `Program ${id} failed: custom program error: 0x${customCode.toString(16)}`,
+  ];
+  return error;
+}
+
+const dispersionError = makeMimirCustomError(33);
+const parsedDispersion = parseMimirProgramError(dispersionError);
+assert.equal(parsedDispersion?.code, 33);
+assert.equal(parsedDispersion?.name, "DispersionTooWide");
+
+const activationMessage = formatMimirProgramErrorForUser(dispersionError, {
+  action: "activation",
+});
+assert.match(activationMessage ?? "", /Activation cannot finish yet/);
+assert.match(activationMessage ?? "", /Raydium CP-Swap native TWAP/);
+assert.match(activationMessage ?? "", /single-source Raydium CP-Swap feed/);
+assert.match(activationMessage ?? "", /Wait for the TWAP window to converge/);
+
+const genericMessage = formatMimirProgramErrorForUser(dispersionError);
+assert.match(genericMessage ?? "", /Mimir oracle refresh cannot finish yet/);
+
+const invalidTwapMessage = formatMimirProgramErrorForUser(
+  makeMimirCustomError(50),
+  { action: "activation" },
+);
+assert.match(invalidTwapMessage ?? "", /Activation cannot finish yet/);
+assert.match(invalidTwapMessage ?? "", /Mimir TWAP state is not usable/);
+assert.match(invalidTwapMessage ?? "", /Rebuild the oracle refresh/);
+
+assert.equal(
+  isRetryableMimirHotStateDrift(makeMimirCustomError(54)),
+  true,
+  "source-ring expectedPrevNewestSlot drift should rebuild from live state",
+);
+assert.equal(
+  isRetryableMimirHotStateDrift(makeMimirCustomError(56)),
+  true,
+  "same-slot source-ring refresh should wait/rebuild from live state",
+);
+assert.equal(isRetryableMimirHotStateDrift(makeMimirCustomError(33)), false);
+
+assert.equal(formatMimirProgramErrorForUser(makeMimirCustomError(58)), null);

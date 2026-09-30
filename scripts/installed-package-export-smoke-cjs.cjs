@@ -1,0 +1,27 @@
+const sdk = require("@quantulabs/mimir-sdk");
+const beta = require("@quantulabs/mimir-sdk/beta");
+
+if (typeof beta.createMimir8004IdentityAdapter !== "function" || typeof beta.buildMimirBetaCoreTransferV1 !== "function" ||
+  typeof beta.createMimirBetaClient !== "function" || typeof beta.observeMimirBetaReceipt !== "function" ||
+  typeof beta.verifyMimirBetaFinalizedReceiptEvidence !== "function") {
+  throw new Error("Installed CJS package is missing the beta facade");
+}
+if ("encodeCreateCompositeFeedConfigV1Data" in sdk ||
+  "createCompositeFeedConfigV1Instruction" in sdk) {
+  throw new Error("Installed CJS package exposes rejected tag-64 constructors");
+}
+
+if (typeof sdk.MIMIR_CREATION_EXECUTION_INVENTORY_ENVELOPE_V1 !== "object") {
+  throw new Error("Installed CJS package is missing the creation inventory envelope");
+}
+if (typeof sdk.mimirCreationExecutionInventoryAddressBoundV1 !== "function") {
+  throw new Error("Installed CJS package is missing the creation inventory helper");
+}
+if (
+  sdk.mimirCreationExecutionInventoryAddressBoundV1({
+    adapterVersion: 0,
+    sources: [{ adapterType: 2, shape: "basic" }],
+  }) !== 15
+) {
+  throw new Error("Installed CJS package returned the wrong inventory bound");
+}

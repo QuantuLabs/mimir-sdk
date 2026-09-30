@@ -1,0 +1,134 @@
+{
+  "hashDomain": "MIMIR_MANIPULATION_COST_VECTOR_V1",
+  "mode": "offline-adapter-fixture-vector",
+  "payload": {
+    "acceptedNotional": "10000",
+    "evaluation": {
+      "capitalRequiredFloorMin": "120000",
+      "correlationGroupCount": 4,
+      "correlationGroups": [
+        {
+          "group": 1,
+          "sourceCount": 1,
+          "weightBps": 2500,
+          "weightedEconomicLossFloor": "30250"
+        },
+        {
+          "group": 2,
+          "sourceCount": 1,
+          "weightBps": 2500,
+          "weightedEconomicLossFloor": "30500"
+        },
+        {
+          "group": 3,
+          "sourceCount": 1,
+          "weightBps": 2500,
+          "weightedEconomicLossFloor": "27500"
+        },
+        {
+          "group": 4,
+          "sourceCount": 1,
+          "weightBps": 2500,
+          "weightedEconomicLossFloor": "29000"
+        }
+      ],
+      "economicLossFloorMin": "110000",
+      "eligible": true,
+      "failures": [],
+      "requiredEconomicLossFloor": "100000",
+      "sourceCount": 4,
+      "totalWeightBps": 10000,
+      "venueGroupCount": 4,
+      "weightedEconomicLossFloor": "117250"
+    },
+    "fixtureSetHash": "b7c59d39f2f981a7bd3ba0a913f420d678959eb90a709f48410f89761b50679d",
+    "manipulationSafetyFactor": 10,
+    "productionPriorityPolicy": {
+      "note": "Support-only sources are profiled for packet/evidence coverage but are not production-priority inputs until their blockers clear.",
+      "openBookSupportOnly": true,
+      "productionPrioritySourceIds": [
+        "orca-whirlpool-tick-array-v1",
+        "raydium-clmm-tick-array-v1",
+        "meteora-dlmm-three-bin-array-v1"
+      ],
+      "supportOnlySourceIds": [
+        "openbook-l2-book-v1"
+      ]
+    },
+    "sources": [
+      {
+        "adapterType": 0,
+        "capitalRequiredFloor": "130000",
+        "correlationGroup": 1,
+        "economicLossFloor": "121000",
+        "executableOnchainAdapter": true,
+        "fixtureHash": "4e55fa7468b87a63afad69d9654c17fbdec26bf7b3f8a043a1ae72b743fe916e",
+        "productionPriorityBlockingReasons": [],
+        "productionPriorityEligible": true,
+        "sourceId": "orca-whirlpool-tick-array-v1",
+        "venueGroup": 1,
+        "weightBps": 2500
+      },
+      {
+        "adapterType": 1,
+        "capitalRequiredFloor": "140000",
+        "correlationGroup": 2,
+        "economicLossFloor": "122000",
+        "executableOnchainAdapter": true,
+        "fixtureHash": "baccfe23f926fed23046e69bd5e749a3710e60736c0e9d9747bf2487792a3215",
+        "productionPriorityBlockingReasons": [],
+        "productionPriorityEligible": true,
+        "sourceId": "raydium-clmm-tick-array-v1",
+        "venueGroup": 2,
+        "weightBps": 2500
+      },
+      {
+        "adapterType": 3,
+        "capitalRequiredFloor": "120000",
+        "correlationGroup": 3,
+        "economicLossFloor": "110000",
+        "executableOnchainAdapter": true,
+        "fixtureHash": "39b760e609353b24d2f4fbdb75c5bb7caeb54e503f16f80eb70b3cee552ff7a5",
+        "productionPriorityBlockingReasons": [],
+        "productionPriorityEligible": true,
+        "sourceId": "meteora-dlmm-three-bin-array-v1",
+        "venueGroup": 3,
+        "weightBps": 2500
+      },
+      {
+        "adapterType": 4,
+        "capitalRequiredFloor": "132000",
+        "correlationGroup": 4,
+        "economicLossFloor": "116000",
+        "executableOnchainAdapter": false,
+        "fixtureHash": "607724fe4a275b7cf90ba700142e95ef68f4a694a60401c89508e7b14de01805",
+        "productionPriorityBlockingReasons": [
+          "openbook-live-trade-flow-proof-missing",
+          "openbook-positive-live-turnover-proof-missing",
+          "openbook-two-sided-depth-proof-missing",
+          "openbook-liquidity-age-calibration-missing",
+          "openbook-manipulation-cost-calibration-missing"
+        ],
+        "productionPriorityEligible": false,
+        "sourceId": "openbook-l2-book-v1",
+        "venueGroup": 4,
+        "weightBps": 2500
+      }
+    ]
+  },
+  "remainingGates": [
+    "live CLMM/DLMM/book traversal from decoded market accounts",
+    "per-market manipulation-cost calibration",
+    "OpenBook non-dust executed-turnover plus live book-flow/depth/liquidity-age calibration before production-priority use",
+    "on-chain TierA admission proof wiring"
+  ],
+  "safety": {
+    "loadsKeypair": false,
+    "note": "Offline SDK manipulation-cost vector only; no live traversal, provider parser, CPI, signature, transaction, or on-chain admission path.",
+    "sendsTransactions": false,
+    "signsTransactions": false,
+    "usesRpc": false
+  },
+  "schema": "mimir-manipulation-cost-vector-report-v1",
+  "vectorHash": "4d4d8d1b73a8edaa9b1891354bfae7ce4b13e3b287ba546c7159233413403740"
+}

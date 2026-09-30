@@ -1,0 +1,254 @@
+import assert from "node:assert/strict";
+import bs58 from "bs58";
+import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
+import { getTransactionDecoder } from "@solana/transactions";
+import {
+  buildMimirBetaIdentityActivationInstruction,
+  buildMimirBetaIdentityCompositeInstruction,
+  buildMimirBetaIdentityProposalInstruction,
+  buildMimirBetaSourceAppendInstruction,
+  encodeMimirBetaCompositeV1Config,
+  encodeMimirBetaIdentityCompositeData,
+} from "../src/beta/abi.js";
+import { addressBytes, base64, bytesAddress, hex, sha256 } from "../src/beta/bytes.js";
+import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID } from "../src/beta/capture.js";
+import { MIMIR_BETA_AGENT_URI_MAX_UTF8_BYTES } from "../src/beta/creation.js";
+import { MIMIR_BETA_MPL_CORE_PROGRAM_ID, MIMIR_BETA_SYSTEM_PROGRAM_ID } from "../src/beta/deployment.js";
+import { createMimir8004IdentityAdapter } from "../src/beta/identity8004.js";
+import { assertMimirBetaFusedSignedTransaction, type MimirBetaPreparedStep } from "../src/beta/review.js";
+import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
+import type { MimirBetaInstruction, MimirBetaInstructionAccount } from "../src/beta/types.js";
+
+let nextAddress = 1;
+const fresh = () => {
+  const bytes = new Uint8Array(32);
+  new DataView(bytes.buffer).setUint32(28, nextAddress++, false);
+  return bytesAddress(bytes);
+};
+const authority = fresh(); const asset = fresh(); const mimirProgramId = fresh();
+const agentRegistryProgramId = fresh(); const physicalCollection = fresh();
+const identity = createMimir8004IdentityAdapter({
+  cluster: "localnet", mimirProgramId, agentRegistryProgramId,
+  mplCoreProgramId: MIMIR_BETA_MPL_CORE_PROGRAM_ID, systemProgramId: MIMIR_BETA_SYSTEM_PROGRAM_ID,
+  physicalCollection, collectionPointer: "c1:bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+});
+const meta = (address = fresh(), isSigner = false, isWritable = false): MimirBetaInstructionAccount =>
+  ({ address, isSigner, isWritable });
+const blockhash = bs58.encode(new Uint8Array(32).fill(91));
+const exactBoundaryUri = `https://example.com/${"a".repeat(34)}`;
+assert.equal(new TextEncoder().encode(exactBoundaryUri).length, MIMIR_BETA_AGENT_URI_MAX_UTF8_BYTES);
+const code = (expected: string) => (error: unknown) => (error as { code?: string }).code === expected;
+
+function rawCompositeConfig(componentCount: number): Uint8Array {
+  const config = new Uint8Array(656); const view = new DataView(config.buffer);
+  view.setUint16(8, 1, true); view.setUint16(10, 656, true); view.setUint32(12, 1, true);
+  config[119] = componentCount; config.set([3, 65, 66, 67, 0, 0, 0], 185);
+  for (let index = 0; index < componentCount; index += 1) {
+    const offset = 224 + index * 80;
+    config.fill(index + 1, offset, offset + 32); config.fill(index + 11, offset + 32, offset + 64);
+    view.setBigUint64(offset + 64, BigInt(index + 1), true);
+  }
+  config.set(addressBytes(asset), 624);
+  return config;
+}
+
+function assertDecodedSemantics(transaction: Awaited<ReturnType<typeof compileMimirBetaTransactionV1>>, kind: "classic" | "composite",
+  instructionCount: number): void {
+  const decoded = getTransactionDecoder().decode(transaction.serializedTransaction);
+  assert.deepEqual(Object.keys(decoded.signatures), transaction.requiredSigners);
+  assert.ok(Object.values(decoded.signatures).every((signature) => signature === null));
+  assert.deepEqual(new Uint8Array(decoded.messageBytes), transaction.serializedMessage);
+  const message = getCompiledTransactionMessageDecoder().decode(transaction.serializedMessage);
+  assert.equal(message.version, 1);
+  if (message.version !== 1) throw new Error("expected Transaction v1 message");
+  assert.equal(message.configMask, 12);
+  assert.deepEqual(message.configValues, [
+    { kind: "u32", value: 1_400_000 }, { kind: "u32", value: 67_108_864 },
+  ]);
+  assert.equal(message.numInstructions, instructionCount);
+  assert.equal(message.header.numSignerAccounts, 2);
+  assert.deepEqual(message.staticAccounts.slice(0, 2), [authority, asset]);
+}
+
+async function compileFused(kind: "classic" | "composite", count: 1 | 2 | 3 | 4 | 5, withSolConversion: boolean) {
+  const [register, pointer] = await Promise.all([
+    identity.buildRegister({ asset, authority, agentUri: exactBoundaryUri }), identity.buildSetCollectionPointer({ asset, authority }),
+  ]);
+  const [agent] = await identity.deriveAgentAccount(asset); const [root] = await identity.deriveRootConfig();
+  let terminal: MimirBetaInstruction;
+  if (kind === "classic") {
+    const prefix = Array.from({ length: 12 }, (_, index) =>
+      index === 0 ? meta(authority, true, true) : meta(fresh(), false, index < 8));
+    const sources = Array.from({ length: count * 8 }, () => meta(fresh(), false, true));
+    const suffix = [meta(agent, false, true), meta(root), meta(physicalCollection, false, true), meta(asset, true, true)];
+    const accounts = [...prefix, ...sources, meta(fresh(), false, true), ...suffix];
+    assert.throws(() => buildMimirBetaIdentityActivationInstruction({ programId: mimirProgramId,
+      accounts: [...accounts, meta(fresh()), meta(fresh()), meta(fresh()), meta(fresh())], sourceBundleAccountCount: sources.length, ticker: "ABC" }));
+    terminal = buildMimirBetaIdentityActivationInstruction({ programId: mimirProgramId, accounts,
+      sourceBundleAccountCount: sources.length, ticker: "ABC" });
+  } else {
+    const config = rawCompositeConfig(count);
+    const componentSources = Array.from({ length: count }, (_, index) =>
+      bytesAddress(config.subarray(256 + index * 80, 288 + index * 80)));
+    const conversionSource = withSolConversion ? fresh() : undefined;
+    if (conversionSource) config.set(addressBytes(conversionSource), 192);
+    const sourceAccounts = [...componentSources, ...(conversionSource ? [conversionSource] : [])].map((source) => meta(source));
+    const componentAccounts = Array.from({ length: count }, (_, index) => {
+      const offset = 224 + index * 80;
+      return [meta(bytesAddress(config.subarray(offset, offset + 32))), meta(fresh()), meta(authority, false, true)];
+    }).flat();
+    const accounts = [meta(authority, true, true), meta(authority, true), meta(), meta(fresh(), false, true), meta(),
+      meta(fresh(), false, true), meta(MIMIR_BETA_SYSTEM_PROGRAM_ID), ...sourceAccounts,
+      meta(fresh(), false, true), meta(fresh(), false, true), meta(fresh(), false, true), meta(MIMIR_BETA_SPL_TOKEN_PROGRAM_ID),
+      meta(fresh(), false, true), meta(agent, false, true), meta(root), meta(physicalCollection, false, true), meta(asset, true, true),
+      meta(fresh(), false, true), ...componentAccounts];
+    assert.throws(() => buildMimirBetaIdentityCompositeInstruction({ programId: mimirProgramId,
+      accounts: accounts.slice(0, -1), canonicalConfig: config, componentSourceCount: sourceAccounts.length }));
+    terminal = buildMimirBetaIdentityCompositeInstruction({ programId: mimirProgramId, accounts,
+      canonicalConfig: config, componentSourceCount: sourceAccounts.length });
+  }
+  const classicPrefix = kind === "classic" && count === 1 ? [
+    buildMimirBetaIdentityProposalInstruction({ programId: mimirProgramId,
+      accounts: [meta(authority, true, true), ...terminal.accounts.slice(1, 6), terminal.accounts[8]!], identityAsset: asset,
+      init: { baseMint: terminal.accounts[3]!.address, quoteMint: terminal.accounts[4]!.address,
+        sourceSetRoot: new Uint8Array(32).fill(1), staticAccountsRoot: new Uint8Array(32).fill(2),
+        anchorPolicyHash: new Uint8Array(32).fill(3), nativeExceptionHash: new Uint8Array(32).fill(4), adapterMask: 1n,
+        namespaceVersion: 1, planId: 0, planVersion: 0, hashSchemeVersion: 1, ringVersion: 1,
+        profile: 0, riskTier: 1, sourceCount: 1, minSources: 1, minVenues: 1, minCorrelationGroups: 1,
+        baseDecimals: 6, quoteDecimals: 6, bindingVariants: [0, 0, 0, 0, 0], priceExponent: 0,
+        maxDispersionBps: 1, maxSourceActivityAgeSlots: 5, minCoverageRatioBps: 1,
+        maxConfidenceBps: 1, maxSnapshotAgeSlots: 1 } }),
+    buildMimirBetaSourceAppendInstruction({ programId: mimirProgramId,
+      accounts: [terminal.accounts[1]!, terminal.accounts[12]!],
+      source: { feedId: terminal.accounts[3]!.address, sourceIndex: 0, adapterType: 7, direction: 0,
+        adapterVersion: 0, venueGroup: 1, operatorGroup: 1, liquidityOwnerGroup: 1, routeCorrelationGroup: 1,
+        quoteAssetGroup: 1, bridgeOrWrapperGroup: 1, oracleSourceClass: 1, upgradeAuthorityGroup: 1,
+        maxSourceWeightBps: 10_000, minLiquidityNative: 1n, minDepthTo50BpsNative: 1n,
+        programId: terminal.accounts[12]!.address, poolOrMarket: terminal.accounts[13]!.address,
+        baseVault: terminal.accounts[14]!.address, quoteVault: terminal.accounts[15]!.address,
+        tokenProgram: terminal.accounts[16]!.address, vaultAuthority: terminal.accounts[17]!.address,
+        sourceConfigRevision: 1n, sourceSetRevision: 1n },
+      sourceRootProof: Array.from({ length: 3 }, (_, index) => new Uint8Array(32).fill(index + 5)),
+      accountRootProof: Array.from({ length: 3 }, (_, index) => new Uint8Array(32).fill(index + 8)) }),
+  ] : [];
+  const instructions = kind === "composite"
+    ? [register, pointer, await identity.buildSetImmutableDisplayName({ asset, authority, displayName: "é".repeat(125) }), terminal]
+    : [register, pointer, ...classicPrefix, terminal];
+  const transaction = await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: blockhash,
+    lastValidBlockHeight: 100n, instructions });
+  const expectedInstructionCount = kind === "composite" ? 4 : count === 1 ? 5 : 3;
+  assertDecodedSemantics(transaction, kind, expectedInstructionCount);
+  assert.equal(transaction.packet.signatureCount, 2); assert.equal(transaction.packet.instructionCount, expectedInstructionCount);
+  assert.ok(transaction.packet.serializedTransactionBytes <= 4096);
+  return transaction;
+}
+
+const profiles = [];
+for (const count of [1, 2, 3, 4, 5] as const) {
+  const simple = await compileFused("classic", count, false);
+  profiles.push({ kind: "classic", count, conversion: false, messageHash: simple.messageHash,
+    wireHash: hex(await sha256(simple.serializedTransaction)), ...simple.packet });
+  for (const conversion of [false, true]) {
+    const composite = await compileFused("composite", count, conversion);
+    profiles.push({ kind: "composite", count, conversion, messageHash: composite.messageHash,
+      wireHash: hex(await sha256(composite.serializedTransaction)), ...composite.packet });
+  }
+}
+const worstSimple = profiles.find((profile) => profile.kind === "classic" && profile.count === 5)!;
+const worstComposite = profiles.find((profile) => profile.kind === "composite" && profile.count === 5 && profile.conversion)!;
+assert.equal(worstSimple.serializedTransactionBytes, 2391); assert.equal(worstSimple.accountCount, 62);
+// Composite fixtures share the synthetic address sequence with later Classic fixtures.
+assert.deepEqual(profiles.filter((profile) => profile.kind === "classic").map(({ count, messageHash, wireHash }) => ({ count, messageHash, wireHash })), [
+  { count: 1, messageHash: "f858edd0125f45fa1c6b6dea7d38974177687b8cad2201f137bf364c6c9c700a", wireHash: "ace9354d2fb3bbc7c11740574d5cf67f5985a9d8dd60882b73e67668a135a169" },
+  { count: 2, messageHash: "f26cbd20ecc6f6b3a08aa4facb5ec2e708674a16c797c2ed9efbf637279d7772", wireHash: "bcf2ce1d67e08bc198c87248e044a603330246afed2df7fa82901e34b9cb20ad" },
+  { count: 3, messageHash: "76d58176063cf6a7ba462227cb69e14e3ceea85aacbc1ca7f2a202105ac739fd", wireHash: "d990cf940c5da330c0aed59fbec2bd58dbcbd5f61a10e261f14cc03f5fafb2a2" },
+  { count: 4, messageHash: "c640b1357e740b2133d30727b799a6a7ec85ad7d4c1236f8d89d52ca6fb264bf", wireHash: "59ef4e21b86f6572335de2cdba1474617137a0a815cc9e852f89accc7745c826" },
+  { count: 5, messageHash: "b91755bacdc2e3abb6953246a10e4a30d188d87fdd5b18507474219c3f413529", wireHash: "360ce17e6baadb5d5c891bbfcc14d3d98fcfa4c424eb9ef1930290512cddde9b" },
+], "Classic fused bytes and hashes remain exact");
+assert.equal(worstComposite.serializedTransactionBytes, 2534); assert.equal(worstComposite.accountCount, 37);
+assert.ok(profiles.every((profile) => profile.fitsPacketLimit && profile.serializedTransactionBytes <= 4096 && profile.accountCount <= 64 &&
+  profile.instructionCount === (profile.kind === "composite" ? 4 : profile.count === 1 ? 5 : 3) && profile.signatureCount === 2));
+
+for (const kind of ["classic", "composite"] as const) {
+  const transaction = await compileFused(kind, kind === "classic" ? 1 : 5, kind === "composite");
+  const stepId = kind === "classic" ? "classic:activate" : "composite:activate";
+  const compositeWrites = kind === "composite" ? [{ address: asset, proof: { kind: "account", transition: "create",
+    after: { exists: true, data: { kind: "sdk-codec", codec: "mpl-core-asset-v1" } } } },
+  { address: authority, proof: { kind: "spl-token-burn-checked", outerInstructionIndex: 3,
+    tokenProgram: mimirProgramId, sourceTokenAccount: authority, mint: asset, authority, amountRaw: 1n, decimals: 0 } }] : [];
+  const preparedStep = { step: { stepId, stage: "mimir-create", ordinal: 0, prerequisiteStepIds: [],
+    requiredSigners: [authority, asset], expectedWrites: compositeWrites }, transaction,
+    review: { authority, identityAsset: asset, programId: mimirProgramId, requiredSigners: [authority, asset], expectedWrites: compositeWrites,
+      packet: transaction.packet,
+      instructions: transaction.instructions.map((instruction) => ({ programAddress: instruction.programAddress,
+        accounts: instruction.accounts, dataBase64: base64(instruction.data) })) } } as unknown as MimirBetaPreparedStep;
+  const signatures = [new Uint8Array(64).fill(31), new Uint8Array(64).fill(32)];
+  const signed = transaction.serializedTransaction.slice();
+  signed.set(signatures[0]!, transaction.serializedMessage.length); signed.set(signatures[1]!, transaction.serializedMessage.length + 64);
+  const supplied = [{ address: authority, signature: signatures[0]! }, { address: asset, signature: signatures[1]! }];
+  assert.doesNotThrow(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: signed, signatures: supplied }));
+  assert.throws(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: signed, signatures: supplied.slice(1) }));
+  const thirdSigner = fresh(); const threeSigners = [authority, asset, thirdSigner];
+  const forgedPreparedStep = { ...preparedStep,
+    step: { ...preparedStep.step, requiredSigners: threeSigners },
+    transaction: { ...transaction, requiredSigners: threeSigners, packet: { ...transaction.packet, signatureCount: 3 } },
+    review: { ...preparedStep.review, requiredSigners: threeSigners } } as MimirBetaPreparedStep;
+  assert.throws(() => assertMimirBetaFusedSignedTransaction({ preparedStep: forgedPreparedStep, signedTransaction: signed,
+    signatures: [...supplied, { address: thirdSigner, signature: new Uint8Array(64).fill(33) }] }));
+  const mutatedSignature = signed.slice(); mutatedSignature[mutatedSignature.length - 1] ^= 1;
+  assert.throws(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: mutatedSignature, signatures: supplied }));
+  const mutatedMessage = signed.slice(); mutatedMessage[10] ^= 1;
+  assert.throws(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: mutatedMessage, signatures: supplied }));
+  {
+    const metadata = transaction.instructions[2]!;
+    const hostile = kind === "composite" ? [
+      transaction.instructions.filter((_, index) => index !== 2),
+      [transaction.instructions[0]!, metadata, transaction.instructions[1]!, transaction.instructions[3]!],
+      [...transaction.instructions.slice(0, 3), metadata, transaction.instructions[3]!],
+      transaction.instructions.map((instruction, index) => index === 2 ? { ...instruction,
+        data: Uint8Array.from(instruction.data, (byte, byteIndex) => byteIndex === instruction.data.length - 2 ? byte ^ 1 : byte) } : instruction),
+    ] : [
+      transaction.instructions.filter((_, index) => index !== 2),
+      [transaction.instructions[0]!, transaction.instructions[1]!, transaction.instructions[3]!,
+        transaction.instructions[2]!, transaction.instructions[4]!],
+      transaction.instructions.map((instruction, index) => index === 3 ? { ...instruction,
+        data: Uint8Array.from(instruction.data, (byte, byteIndex) => byteIndex === 0 ? byte ^ 1 : byte) } : instruction),
+    ];
+    for (const instructions of hostile) {
+      const altered = await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: blockhash,
+        lastValidBlockHeight: 100n, instructions });
+      const alteredSigned = altered.serializedTransaction.slice();
+      alteredSigned.set(signatures[0]!, altered.serializedMessage.length);
+      alteredSigned.set(signatures[1]!, altered.serializedMessage.length + 64);
+      assert.throws(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: alteredSigned, signatures: supplied }));
+    }
+  }
+}
+
+await assert.doesNotReject(() => encodeMimirBetaCompositeV1Config({
+  programId: mimirProgramId, creator: authority, quoteMint: fresh(), priceExponent: 0,
+  maxSnapshotAgeSlots: 1, maxComponentSnapshotAgeSlots: 1,
+  maxComponentConfidenceBps: 1, maxComponentDispersionBps: 1,
+  registryEpoch: 1n, configRevision: 1n, adminConfigRevisionAtCreation: 1n,
+  components: [{ feedId: fresh(), sourceConfig: fresh(), quantityX64: 1n }], identityAsset: asset, ticker: "ABC",
+}));
+
+const oneComponentConfig = rawCompositeConfig(1);
+const repeatedFeedConfig = rawCompositeConfig(2);
+repeatedFeedConfig.set(repeatedFeedConfig.subarray(224, 256), 304);
+const repeatedSourceConfig = rawCompositeConfig(2);
+repeatedSourceConfig.set(repeatedSourceConfig.subarray(256, 288), 336);
+const reversedConfig = rawCompositeConfig(2); const firstComponent = reversedConfig.slice(224, 304);
+reversedConfig.copyWithin(224, 304, 384); reversedConfig.set(firstComponent, 304);
+const zeroQuantityConfig = rawCompositeConfig(2); zeroQuantityConfig.fill(0, 288, 304);
+const dirtyInactiveConfig = rawCompositeConfig(2); dirtyInactiveConfig[384] = 1;
+for (const config of [repeatedFeedConfig, repeatedSourceConfig, reversedConfig,
+  zeroQuantityConfig, dirtyInactiveConfig]) {
+  assert.throws(() => encodeMimirBetaIdentityCompositeData(config), code("PROGRAM_ABI_MISMATCH"));
+}
+assert.throws(() => buildMimirBetaIdentityCompositeInstruction({
+  programId: mimirProgramId, accounts: Array.from({ length: 16 }, () => meta()),
+  canonicalConfig: oneComponentConfig, componentSourceCount: 1,
+}), code("PROGRAM_ABI_MISMATCH"));
+
+console.log(JSON.stringify({ fusedIdentityTransactionV1Profiles: profiles }));

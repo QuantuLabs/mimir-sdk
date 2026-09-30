@@ -1,0 +1,950 @@
+{
+  "accountBundleHashes": [
+    {
+      "accountCount": 8,
+      "bundleHash": "9acda6f810ec24d2719d638b89cbb6011c6965e11292775d5c462923402a5b58",
+      "fixtureId": "orca-whirlpool-tick-array-v1"
+    },
+    {
+      "accountCount": 7,
+      "bundleHash": "db28f9d59bfdd4a4f18e5d348fcda281a619ced4938095bcbec4716c2fc4b2c8",
+      "fixtureId": "raydium-clmm-tick-array-v1"
+    },
+    {
+      "accountCount": 7,
+      "bundleHash": "117111da64d35700f7698acda48c0b7ce4f046d05a17fde14206bb024d244548",
+      "fixtureId": "meteora-dlmm-three-bin-array-v1"
+    },
+    {
+      "accountCount": 5,
+      "bundleHash": "1e3c4c3b902a28e9fb604aaf7f170ebe1f2693c7b8ef40962246404005b1a3c8",
+      "fixtureId": "openbook-l2-book-v1"
+    }
+  ],
+  "accountBundleSetHash": "0d03b696817534dda5ffdafdcfcc3f75cdfd11dce74163005e98a811c4b6bd47",
+  "accountBundles": [
+    {
+      "accountCount": 8,
+      "bundleHash": "9acda6f810ec24d2719d638b89cbb6011c6965e11292775d5c462923402a5b58",
+      "commitment": "confirmed",
+      "fixtureId": "orca-whirlpool-tick-array-v1",
+      "records": [
+        {
+          "dataHash": "0c7fa04a5594bd9b4b4d9681998b3ebb7d7e89f9b387a3755fb5d4284f46f706",
+          "dataLength": 384,
+          "executable": false,
+          "ownerProgramId": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+          "publicKey": "E4yEisECEuDtPoefJJYKxBfvjP7qNxwiQ2C8A8cB88yz",
+          "role": "source-config"
+        },
+        {
+          "dataHash": "94c2a13c848e7a3e959182c29a9c1b67b873c13168c98d9c29efb28d37a12058",
+          "dataLength": 512,
+          "executable": false,
+          "ownerProgramId": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+          "publicKey": "3mg7sM6RFEBHiiFotFNfvteH1WdFcc9cujKuPaqZdfDz",
+          "role": "pool"
+        },
+        {
+          "dataHash": "4a4394c12ac06255da626246c1b1ddcd4af3ccb84b635aa493b276c1566faa87",
+          "dataLength": 128,
+          "executable": false,
+          "ownerProgramId": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+          "publicKey": "2LecshUwdy9xi7meFgHtFJQNSKk4KdTrcpvaB56dP2NQ",
+          "role": "whirlpools-config"
+        },
+        {
+          "dataHash": "619a196eed3f95762281f1be6ef785f6e61886cf1449f824d74f8b6b66d7042a",
+          "dataLength": 165,
+          "executable": false,
+          "ownerProgramId": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+          "publicKey": "3qbR1eZRqXUWroWKKYhbDmR3FfqTHfqSU8zZSxtANzYh",
+          "role": "base-vault"
+        },
+        {
+          "dataHash": "a6910092cb9f16888312d01edfccc3eee508ab63a6f7c3af5b6a99e43efc5b3b",
+          "dataLength": 165,
+          "executable": false,
+          "ownerProgramId": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+          "publicKey": "3uWi9x2SRpmjztkpkr2WWeBoVq3exjXG2YfDWLvm8KsQ",
+          "role": "quote-vault"
+        },
+        {
+          "dataHash": "ac63a140032ce6108d4af45a2b674ea0bbd96300e8c49560ac57d293ed3f507f",
+          "dataLength": 512,
+          "executable": false,
+          "ownerProgramId": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+          "publicKey": "3yS1JFVT284y8z1LC9MRoWxZjzFrdoD5axKsZiyMsfC7",
+          "role": "tick-array-lower"
+        },
+        {
+          "dataHash": "089146a4e0db325a8896bd74bfb7918299db9e32cebec90ec8b26d96720a9672",
+          "dataLength": 512,
+          "executable": false,
+          "ownerProgramId": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+          "publicKey": "43MJSYxTcRNCH5FqdSgM6PjKz9U4Jrtu9MzXd71xczWp",
+          "role": "tick-array-active"
+        },
+        {
+          "dataHash": "cd2777bf25add03e03317bede3827109d6e52a96f783cf715aa3ce58ffae5f0c",
+          "dataLength": 512,
+          "executable": false,
+          "ownerProgramId": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+          "publicKey": "47GbarRUCifRRAWM4k1GPGW6EJgFyvaihmfBgV4ZNKqX",
+          "role": "tick-array-upper"
+        }
+      ]
+    },
+    {
+      "accountCount": 7,
+      "bundleHash": "db28f9d59bfdd4a4f18e5d348fcda281a619ced4938095bcbec4716c2fc4b2c8",
+      "commitment": "confirmed",
+      "fixtureId": "raydium-clmm-tick-array-v1",
+      "records": [
+        {
+          "dataHash": "1a4c62bbc1defad1891b48ddcb4b859aad1f94df93ebe124b393af02e72d13ba",
+          "dataLength": 384,
+          "executable": false,
+          "ownerProgramId": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+          "publicKey": "64tMU3tow92AY6vEfUW6TT8KXaxA5ZachJ3PvRn4k9NR",
+          "role": "source-config"
+        },
+        {
+          "dataHash": "459d53742e49aacc523643294374c077f32e2641746ba4c34a562cdccdce0b68",
+          "dataLength": 1544,
+          "executable": false,
+          "ownerProgramId": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+          "publicKey": "5842jNQd5C7pWXFxcDu3kQ5XtgqH5st25tf2ZBjYaKg8",
+          "role": "pool"
+        },
+        {
+          "dataHash": "d9c95d2ac657d029438338cc337c4f82df28a1e1fcc2ab2453ee1cc27b739c7c",
+          "dataLength": 165,
+          "executable": false,
+          "ownerProgramId": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+          "publicKey": "5ByKsfsdfVR3ecWU3XDy3GrJ8r3UkwZqeJKgcZn9Kezq",
+          "role": "base-vault"
+        },
+        {
+          "dataHash": "ddbbe56a8ab750186767ce6233c448abef952d5dcfcb0ba471f81e4c3b8c92d3",
+          "dataLength": 165,
+          "executable": false,
+          "ownerProgramId": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+          "publicKey": "5Ftd1yLeFniGnhkyUpYtL9d4P1FgS1FfChzLfwpk4zKY",
+          "role": "quote-vault"
+        },
+        {
+          "dataHash": "f4080678ed3e9d398dda9df6093cc378bd8fea458384c5bedb4cd763972792c4",
+          "dataLength": 10240,
+          "executable": false,
+          "ownerProgramId": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+          "publicKey": "5KovAGoer61Vvo1Uv7sod2PpdATt74wUm7ezjKsLpKeF",
+          "role": "tick-array-lower"
+        },
+        {
+          "dataHash": "46dc65b7af7415bfab135089f43131c58ba19e89976aad1d59bf25604d52b1a5",
+          "dataLength": 10240,
+          "executable": false,
+          "ownerProgramId": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+          "publicKey": "5PjDJaGfSPJj4tFzMRCiuuAasKg5n8dJKXKenhuwZexx",
+          "role": "tick-array-active"
+        },
+        {
+          "dataHash": "822735c566d94f026f4be823e4d98d86034a9c3d94edf27dbb22753824c35220",
+          "dataLength": 10240,
+          "executable": false,
+          "ownerProgramId": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+          "publicKey": "5TeWSsjg2gbxCyWVniXeCmwM7UtHTCK7svzJr5xYJzHf",
+          "role": "tick-array-upper"
+        }
+      ]
+    },
+    {
+      "accountCount": 7,
+      "bundleHash": "117111da64d35700f7698acda48c0b7ce4f046d05a17fde14206bb024d244548",
+      "commitment": "confirmed",
+      "fixtureId": "meteora-dlmm-three-bin-array-v1",
+      "records": [
+        {
+          "dataHash": "7f132eeecc6b2b566eb624d301a85d70557016baff9d2b1024c67c23b3a7dd23",
+          "dataLength": 384,
+          "executable": false,
+          "ownerProgramId": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+          "publicKey": "q2icwBVpnSM1YU7L6ZiZR4NokLy6afpUfw7vf6TfNXV",
+          "role": "source-config"
+        },
+        {
+          "dataHash": "c3c070039983212ba7719eea9e2cb081f0ad3983a649b975269494a549b0ebeb",
+          "dataLength": 512,
+          "executable": false,
+          "ownerProgramId": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+          "publicKey": "4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4",
+          "role": "lb-pair"
+        },
+        {
+          "dataHash": "dba986c5c70455cc612fa667e43866813703981a33f778bf064faf36d9ae1cd9",
+          "dataLength": 165,
+          "executable": false,
+          "ownerProgramId": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+          "publicKey": "4WnNSfDXkWSnFi1PgXxn8X8fhFwU2Jhe4Df82mL9rKmm",
+          "role": "base-vault"
+        },
+        {
+          "dataHash": "103337cd3309a98937cf94e88091da71099caf61a24979afd9a8965fded83748",
+          "dataLength": 165,
+          "executable": false,
+          "ownerProgramId": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+          "publicKey": "4ahfaxgYLok1PoFu7qHhRPuRwR9fhNPTcdKn69Nkbf6U",
+          "role": "quote-vault"
+        },
+        {
+          "dataHash": "ad9bc0104f54b6d8ef39157785d8c70d29cacd20f7c5bb19f7d75a14cd7b52c7",
+          "dataLength": 512,
+          "executable": false,
+          "ownerProgramId": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+          "publicKey": "4iYFsZcZXQLTfykuzRwY19SxRja53Vm6jSf6CuTx6Kjt",
+          "role": "lower-bin-array"
+        },
+        {
+          "dataHash": "6b7a5472bdfc49b280ea24b888fd7db2dbf5676b6aeaa91e6b2e7111fb1a96ba",
+          "dataLength": 512,
+          "executable": false,
+          "ownerProgramId": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+          "publicKey": "4ecxjG9Yw73EXtWQZ8cciGgCBaMsNS5HB2zS9XRMLzRB",
+          "role": "active-bin-array"
+        },
+        {
+          "dataHash": "513c9479f8aeaf6bc40e26722274d19715623635d653920a503155c02d31f25c",
+          "dataLength": 512,
+          "executable": false,
+          "ownerProgramId": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+          "publicKey": "4nTZ1s5a7hdgp51RRjGTJ2DiftnGiZSvHrKkGHWYqf4b",
+          "role": "upper-bin-array"
+        }
+      ]
+    },
+    {
+      "accountCount": 5,
+      "bundleHash": "1e3c4c3b902a28e9fb604aaf7f170ebe1f2693c7b8ef40962246404005b1a3c8",
+      "commitment": "confirmed",
+      "fixtureId": "openbook-l2-book-v1",
+      "records": [
+        {
+          "dataHash": "3e4263412d2b1ed3d8c54f73d66b3199f2a33409a2fc39268d96e6a6187f4437",
+          "dataLength": 384,
+          "executable": false,
+          "ownerProgramId": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+          "publicKey": "BfsBjzWVPYW7Ujd8cFLVNpJB1z8hCbZeSFGmAZwqEZKX",
+          "role": "source-config"
+        },
+        {
+          "dataHash": "206643f9ac2677090a9ce3c24008d6159718f2764d8ae452641b2941f03b1669",
+          "dataLength": 848,
+          "executable": false,
+          "ownerProgramId": "0bfebfbdfbabfad0b46571bf958c1eb824787bb0994bb1846b2978071e1799be",
+          "publicKey": "79cu2QNvp92chEmBhBgcUfERDT9KHnUcr8eiJb5WzKML",
+          "role": "market"
+        },
+        {
+          "dataHash": "af3d22fb9c127ad99034610f347314557cda8e40c572d174af98d2681e5dd879",
+          "dataLength": 90952,
+          "executable": false,
+          "ownerProgramId": "0bfebfbdfbabfad0b46571bf958c1eb824787bb0994bb1846b2978071e1799be",
+          "publicKey": "7DYCAhqwQSKqqL1h8V1XmY1BTcMWxrASQYKNMy87jeg3",
+          "role": "bids"
+        },
+        {
+          "dataHash": "70738a699af05fef7dcfc5e0ada9321592bbdd49ac376dcaa6b78751b9242d00",
+          "dataLength": 90952,
+          "executable": false,
+          "ownerProgramId": "0bfebfbdfbabfad0b46571bf958c1eb824787bb0994bb1846b2978071e1799be",
+          "publicKey": "7HTVK1Jwzjd4yRGCZnLT4QmwhmZidurFxwz2RMAiUyzk",
+          "role": "asks"
+        },
+        {
+          "dataHash": "e40f83a7167feee516ae3c83a576a51f69f693c6b78447538dc7bfcff73f6a7c",
+          "dataLength": 91288,
+          "executable": false,
+          "ownerProgramId": "0bfebfbdfbabfad0b46571bf958c1eb824787bb0994bb1846b2978071e1799be",
+          "publicKey": "7MNnTJmxb2vJ7WWi15fNMHYhwvmvJyY5XMegUjDKEKKT",
+          "role": "event-heap"
+        }
+      ]
+    }
+  ],
+  "config": {
+    "acceptedNotional": "10000",
+    "accountAcquisitionCommitment": "confirmed",
+    "manipulationSafetyFactor": 10,
+    "minLiquidityAgeSlots": "64",
+    "sourceConfigFeedIdHex": "42780c9c137b911b539623c360f16aa697efbf2a0968af6e12eea4f4a7614032",
+    "targetBps": 50,
+    "targetCluster": "mainnet-beta",
+    "targetProgramId": "By89yKDgx3aQCrb4vxW9Qirw6vrhhUQewWLumkWCmwUm",
+    "traversalCurrentSlot": "1000"
+  },
+  "fixtureHashes": [
+    {
+      "eligible": true,
+      "fixtureHash": "b8c7dff65a62765dc15ec4620c155e46ec85f63f7eb2ac87cfb89c5b0dac844d",
+      "fixtureId": "orca-whirlpool-tick-array-v1"
+    },
+    {
+      "eligible": true,
+      "fixtureHash": "94309d12cbd56fb9fa8508ab4217806cc2bdae61546476afbe22e2d0a919dd2a",
+      "fixtureId": "raydium-clmm-tick-array-v1"
+    },
+    {
+      "eligible": true,
+      "fixtureHash": "d4ca5172602c7b10600699b6b747b1350435ad52a82029027a331467728f595d",
+      "fixtureId": "meteora-dlmm-three-bin-array-v1"
+    },
+    {
+      "eligible": true,
+      "fixtureHash": "a788e98dc777c942e53a5519a7671f727946c65c7fa5c05a06be09136e68d28d",
+      "fixtureId": "openbook-l2-book-v1"
+    }
+  ],
+  "fixtureSetHash": "05f67c176dc9641aac072d30ec2d8c9e18498aafd2063484fd7dc80cb6a95107",
+  "fixtures": [
+    {
+      "accountGraphHash": "61c5455969f2e73e99f5d8cf9de9f2942227a1234f6def689aa00566016ce3ba",
+      "adapterName": "Orca Whirlpool",
+      "adapterType": 0,
+      "evaluation": {
+        "capitalRequiredFloor": "130000",
+        "economicLossFloor": "121000",
+        "eligible": true,
+        "failures": [],
+        "minLiquidityAgeSlotsObserved": "128",
+        "requiredCapitalFloor": "10000",
+        "requiredEconomicLossFloor": "100000",
+        "targetBps": 50
+      },
+      "executableOnchainAdapter": true,
+      "fixtureId": "orca-whirlpool-tick-array-v1",
+      "notes": [
+        "On-chain Orca path validates lower/active/upper tick arrays and computes conservative 50 bps CLMM depth."
+      ],
+      "productionPriorityBlockingReasons": [],
+      "productionPriorityEligible": true,
+      "rangeEvidence": {
+        "rangeSummaries": [
+          {
+            "capitalRequiredFloor": "130000",
+            "coverageEndBps": 50,
+            "covered": true,
+            "economicLossFloor": "121000",
+            "liquidityAgeSlotsMin": "128",
+            "missingRangeCount": 0,
+            "rangeCount": 3,
+            "side": "up",
+            "targetBps": 50
+          },
+          {
+            "capitalRequiredFloor": "135000",
+            "coverageEndBps": 50,
+            "covered": true,
+            "economicLossFloor": "128000",
+            "liquidityAgeSlotsMin": "136",
+            "missingRangeCount": 0,
+            "rangeCount": 2,
+            "side": "down",
+            "targetBps": 50
+          }
+        ],
+        "sides": [
+          {
+            "capitalRequiredFloor": "130000",
+            "covered": true,
+            "economicLossFloor": "121000",
+            "liquidityAgeSlotsMin": "128",
+            "missingRangeCount": 0,
+            "rangeCount": 3,
+            "side": "up",
+            "targetBps": 50
+          },
+          {
+            "capitalRequiredFloor": "135000",
+            "covered": true,
+            "economicLossFloor": "128000",
+            "liquidityAgeSlotsMin": "136",
+            "missingRangeCount": 0,
+            "rangeCount": 2,
+            "side": "down",
+            "targetBps": 50
+          }
+        ],
+        "targetBps": 50
+      },
+      "sourceLayout": "orca-whirlpool-pool-plus-tick-arrays-v1"
+    },
+    {
+      "accountGraphHash": "828bec0f1f95d238c8eb3888495cd4b9d42aff0c40587e3e308072ccf29d38d1",
+      "adapterName": "Raydium CLMM",
+      "adapterType": 1,
+      "evaluation": {
+        "capitalRequiredFloor": "140000",
+        "economicLossFloor": "122000",
+        "eligible": true,
+        "failures": [],
+        "minLiquidityAgeSlotsObserved": "112",
+        "requiredCapitalFloor": "10000",
+        "requiredEconomicLossFloor": "100000",
+        "targetBps": 50
+      },
+      "executableOnchainAdapter": true,
+      "fixtureId": "raydium-clmm-tick-array-v1",
+      "notes": [
+        "Matches the current bounded lower/active/upper TickArray account-graph shape."
+      ],
+      "productionPriorityBlockingReasons": [],
+      "productionPriorityEligible": true,
+      "rangeEvidence": {
+        "rangeSummaries": [
+          {
+            "capitalRequiredFloor": "142000",
+            "coverageEndBps": 50,
+            "covered": true,
+            "economicLossFloor": "122000",
+            "liquidityAgeSlotsMin": "112",
+            "missingRangeCount": 0,
+            "rangeCount": 2,
+            "side": "up",
+            "targetBps": 50
+          },
+          {
+            "capitalRequiredFloor": "140000",
+            "coverageEndBps": 50,
+            "covered": true,
+            "economicLossFloor": "125000",
+            "liquidityAgeSlotsMin": "118",
+            "missingRangeCount": 0,
+            "rangeCount": 2,
+            "side": "down",
+            "targetBps": 50
+          }
+        ],
+        "sides": [
+          {
+            "capitalRequiredFloor": "142000",
+            "covered": true,
+            "economicLossFloor": "122000",
+            "liquidityAgeSlotsMin": "112",
+            "missingRangeCount": 0,
+            "rangeCount": 2,
+            "side": "up",
+            "targetBps": 50
+          },
+          {
+            "capitalRequiredFloor": "140000",
+            "covered": true,
+            "economicLossFloor": "125000",
+            "liquidityAgeSlotsMin": "118",
+            "missingRangeCount": 0,
+            "rangeCount": 2,
+            "side": "down",
+            "targetBps": 50
+          }
+        ],
+        "targetBps": 50
+      },
+      "sourceLayout": "raydium-clmm-pool-plus-tick-arrays-v1"
+    },
+    {
+      "accountGraphHash": "af65109de4da52c8b3b57b7081659db538d0d0adebd8d09e11e765bac09d1cc7",
+      "adapterName": "Meteora DLMM",
+      "adapterType": 3,
+      "evaluation": {
+        "capitalRequiredFloor": "120000",
+        "economicLossFloor": "110000",
+        "eligible": true,
+        "failures": [],
+        "minLiquidityAgeSlotsObserved": "96",
+        "requiredCapitalFloor": "10000",
+        "requiredEconomicLossFloor": "100000",
+        "targetBps": 50
+      },
+      "executableOnchainAdapter": true,
+      "fixtureId": "meteora-dlmm-three-bin-array-v1",
+      "notes": [
+        "Matches the current bounded lower/active/upper BinArray account-graph shape."
+      ],
+      "productionPriorityBlockingReasons": [],
+      "productionPriorityEligible": true,
+      "rangeEvidence": {
+        "rangeSummaries": [
+          {
+            "capitalRequiredFloor": "120000",
+            "coverageEndBps": 50,
+            "covered": true,
+            "economicLossFloor": "110000",
+            "liquidityAgeSlotsMin": "96",
+            "missingRangeCount": 0,
+            "rangeCount": 3,
+            "side": "up",
+            "targetBps": 50
+          },
+          {
+            "capitalRequiredFloor": "130000",
+            "coverageEndBps": 50,
+            "covered": true,
+            "economicLossFloor": "115000",
+            "liquidityAgeSlotsMin": "120",
+            "missingRangeCount": 0,
+            "rangeCount": 2,
+            "side": "down",
+            "targetBps": 50
+          }
+        ],
+        "sides": [
+          {
+            "capitalRequiredFloor": "120000",
+            "covered": true,
+            "economicLossFloor": "110000",
+            "liquidityAgeSlotsMin": "96",
+            "missingRangeCount": 0,
+            "rangeCount": 3,
+            "side": "up",
+            "targetBps": 50
+          },
+          {
+            "capitalRequiredFloor": "130000",
+            "covered": true,
+            "economicLossFloor": "115000",
+            "liquidityAgeSlotsMin": "120",
+            "missingRangeCount": 0,
+            "rangeCount": 2,
+            "side": "down",
+            "targetBps": 50
+          }
+        ],
+        "targetBps": 50
+      },
+      "sourceLayout": "meteora-dlmm-lower-active-upper-bin-arrays-v1"
+    },
+    {
+      "accountGraphHash": "de034f3bb6ea2c593356e563b6d4724860bb91a77c6405bdb0f27d5e8eeae2c2",
+      "adapterName": "OpenBook",
+      "adapterType": 4,
+      "evaluation": {
+        "capitalRequiredFloor": "132000",
+        "economicLossFloor": "116000",
+        "eligible": true,
+        "failures": [],
+        "minLiquidityAgeSlotsObserved": "96",
+        "requiredCapitalFloor": "10000",
+        "requiredEconomicLossFloor": "100000",
+        "targetBps": 50
+      },
+      "executableOnchainAdapter": false,
+      "fixtureId": "openbook-l2-book-v1",
+      "notes": [
+        "Matches the current fixed-order OpenBook v2 market, bids, asks, and event-heap account-graph shape.",
+        "Support-only until non-dust turnover, live flow, depth, liquidity age, and manipulation-cost proof."
+      ],
+      "productionPriorityBlockingReasons": [
+        "openbook-live-trade-flow-proof-missing",
+        "openbook-positive-live-turnover-proof-missing",
+        "openbook-two-sided-depth-proof-missing",
+        "openbook-liquidity-age-calibration-missing",
+        "openbook-manipulation-cost-calibration-missing"
+      ],
+      "productionPriorityEligible": false,
+      "rangeEvidence": {
+        "rangeSummaries": [
+          {
+            "capitalRequiredFloor": "135000",
+            "coverageEndBps": 50,
+            "covered": true,
+            "economicLossFloor": "120000",
+            "liquidityAgeSlotsMin": "96",
+            "missingRangeCount": 0,
+            "rangeCount": 2,
+            "side": "up",
+            "targetBps": 50
+          },
+          {
+            "capitalRequiredFloor": "132000",
+            "coverageEndBps": 50,
+            "covered": true,
+            "economicLossFloor": "116000",
+            "liquidityAgeSlotsMin": "96",
+            "missingRangeCount": 0,
+            "rangeCount": 2,
+            "side": "down",
+            "targetBps": 50
+          }
+        ],
+        "sides": [
+          {
+            "capitalRequiredFloor": "135000",
+            "covered": true,
+            "economicLossFloor": "120000",
+            "liquidityAgeSlotsMin": "96",
+            "missingRangeCount": 0,
+            "rangeCount": 2,
+            "side": "up",
+            "targetBps": 50
+          },
+          {
+            "capitalRequiredFloor": "132000",
+            "covered": true,
+            "economicLossFloor": "116000",
+            "liquidityAgeSlotsMin": "96",
+            "missingRangeCount": 0,
+            "rangeCount": 2,
+            "side": "down",
+            "targetBps": 50
+          }
+        ],
+        "targetBps": 50
+      },
+      "sourceLayout": "openbook-l2-book-levels-v1"
+    }
+  ],
+  "hashDomains": {
+    "accountBundle": "MIMIR_ROUTEABLE_DEPTH_ACCOUNT_BUNDLE_V1",
+    "accountBundleSet": "MIMIR_ROUTEABLE_DEPTH_ACCOUNT_BUNDLE_SET_V1",
+    "accountData": "MIMIR_ROUTEABLE_DEPTH_ACCOUNT_DATA_V1",
+    "fixture": "MIMIR_ROUTEABLE_DEPTH_ADAPTER_FIXTURE_V1",
+    "fixtureSet": "MIMIR_ROUTEABLE_DEPTH_ADAPTER_FIXTURE_SET_V1",
+    "traversal": "MIMIR_ROUTEABLE_DEPTH_TRAVERSAL_V1",
+    "traversalSet": "MIMIR_ROUTEABLE_DEPTH_TRAVERSAL_SET_V1"
+  },
+  "mode": "offline-pinned-adapter-fixtures",
+  "remainingGates": [
+    "live CLMM/DLMM/book account acquisition for production markets",
+    "aged production liquidity calibration",
+    "on-chain TierA admission proof wiring"
+  ],
+  "safety": {
+    "loadsKeypair": false,
+    "note": "Offline SDK decoded-level traversal and fixture hashing only; no live account acquisition, provider parser, CPI, signature, transaction, or on-chain admission path.",
+    "sendsTransactions": false,
+    "signsTransactions": false,
+    "usesRpc": false
+  },
+  "schema": "mimir-routeable-depth-adapter-fixtures-report-v1",
+  "traversalHashes": [
+    {
+      "fixtureId": "orca-whirlpool-tick-array-v1",
+      "traversalHash": "16a943de46edafbf04a1342ddf790eb2645b5c15416e0e5465ccaa9cb7086ebd"
+    },
+    {
+      "fixtureId": "raydium-clmm-tick-array-v1",
+      "traversalHash": "c5bc70ee2d0b7e19bdbd539257d0271c602ee58125405f49035aaf2067b68ad8"
+    },
+    {
+      "fixtureId": "meteora-dlmm-three-bin-array-v1",
+      "traversalHash": "68e37b492f70ef1da575fcc727896ba05a854f84b1e7c6043de520e8c1ce7788"
+    },
+    {
+      "fixtureId": "openbook-l2-book-v1",
+      "traversalHash": "0da57b1495466f9414ff577e7a21aa896279e4d3da21042192597d118d99c1f1"
+    }
+  ],
+  "traversalSetHash": "224ec33e6c9737b87f98ff7f2b1b7b00026c2c97aa6fee09cd7e8cbdab2d8e4e",
+  "traversals": [
+    {
+      "fixtureId": "orca-whirlpool-tick-array-v1",
+      "sourceLayout": "orca-whirlpool-pool-plus-tick-arrays-v1",
+      "traversal": {
+        "currentSlot": "1000",
+        "rangeEvidence": {
+          "rangeSummaries": [
+            {
+              "capitalRequiredFloor": "130000",
+              "coverageEndBps": 50,
+              "covered": true,
+              "economicLossFloor": "121000",
+              "liquidityAgeSlotsMin": "128",
+              "missingRangeCount": 0,
+              "rangeCount": 3,
+              "side": "up",
+              "targetBps": 50
+            },
+            {
+              "capitalRequiredFloor": "135000",
+              "coverageEndBps": 50,
+              "covered": true,
+              "economicLossFloor": "128000",
+              "liquidityAgeSlotsMin": "136",
+              "missingRangeCount": 0,
+              "rangeCount": 2,
+              "side": "down",
+              "targetBps": 50
+            }
+          ],
+          "sides": [
+            {
+              "capitalRequiredFloor": "130000",
+              "covered": true,
+              "economicLossFloor": "121000",
+              "liquidityAgeSlotsMin": "128",
+              "missingRangeCount": 0,
+              "rangeCount": 3,
+              "side": "up",
+              "targetBps": 50
+            },
+            {
+              "capitalRequiredFloor": "135000",
+              "covered": true,
+              "economicLossFloor": "128000",
+              "liquidityAgeSlotsMin": "136",
+              "missingRangeCount": 0,
+              "rangeCount": 2,
+              "side": "down",
+              "targetBps": 50
+            }
+          ],
+          "targetBps": 50
+        },
+        "traversalSummaries": [
+          {
+            "coverageEndBps": 50,
+            "inputLevelCount": 3,
+            "liquidityAgeSlotsMin": "128",
+            "missingRangeCount": 0,
+            "side": "up",
+            "usedLevelCount": 3
+          },
+          {
+            "coverageEndBps": 50,
+            "inputLevelCount": 2,
+            "liquidityAgeSlotsMin": "136",
+            "missingRangeCount": 0,
+            "side": "down",
+            "usedLevelCount": 2
+          }
+        ]
+      },
+      "traversalHash": "16a943de46edafbf04a1342ddf790eb2645b5c15416e0e5465ccaa9cb7086ebd"
+    },
+    {
+      "fixtureId": "raydium-clmm-tick-array-v1",
+      "sourceLayout": "raydium-clmm-pool-plus-tick-arrays-v1",
+      "traversal": {
+        "currentSlot": "1000",
+        "rangeEvidence": {
+          "rangeSummaries": [
+            {
+              "capitalRequiredFloor": "142000",
+              "coverageEndBps": 50,
+              "covered": true,
+              "economicLossFloor": "122000",
+              "liquidityAgeSlotsMin": "112",
+              "missingRangeCount": 0,
+              "rangeCount": 2,
+              "side": "up",
+              "targetBps": 50
+            },
+            {
+              "capitalRequiredFloor": "140000",
+              "coverageEndBps": 50,
+              "covered": true,
+              "economicLossFloor": "125000",
+              "liquidityAgeSlotsMin": "118",
+              "missingRangeCount": 0,
+              "rangeCount": 2,
+              "side": "down",
+              "targetBps": 50
+            }
+          ],
+          "sides": [
+            {
+              "capitalRequiredFloor": "142000",
+              "covered": true,
+              "economicLossFloor": "122000",
+              "liquidityAgeSlotsMin": "112",
+              "missingRangeCount": 0,
+              "rangeCount": 2,
+              "side": "up",
+              "targetBps": 50
+            },
+            {
+              "capitalRequiredFloor": "140000",
+              "covered": true,
+              "economicLossFloor": "125000",
+              "liquidityAgeSlotsMin": "118",
+              "missingRangeCount": 0,
+              "rangeCount": 2,
+              "side": "down",
+              "targetBps": 50
+            }
+          ],
+          "targetBps": 50
+        },
+        "traversalSummaries": [
+          {
+            "coverageEndBps": 50,
+            "inputLevelCount": 2,
+            "liquidityAgeSlotsMin": "112",
+            "missingRangeCount": 0,
+            "side": "up",
+            "usedLevelCount": 2
+          },
+          {
+            "coverageEndBps": 50,
+            "inputLevelCount": 2,
+            "liquidityAgeSlotsMin": "118",
+            "missingRangeCount": 0,
+            "side": "down",
+            "usedLevelCount": 2
+          }
+        ]
+      },
+      "traversalHash": "c5bc70ee2d0b7e19bdbd539257d0271c602ee58125405f49035aaf2067b68ad8"
+    },
+    {
+      "fixtureId": "meteora-dlmm-three-bin-array-v1",
+      "sourceLayout": "meteora-dlmm-lower-active-upper-bin-arrays-v1",
+      "traversal": {
+        "currentSlot": "1000",
+        "rangeEvidence": {
+          "rangeSummaries": [
+            {
+              "capitalRequiredFloor": "120000",
+              "coverageEndBps": 50,
+              "covered": true,
+              "economicLossFloor": "110000",
+              "liquidityAgeSlotsMin": "96",
+              "missingRangeCount": 0,
+              "rangeCount": 3,
+              "side": "up",
+              "targetBps": 50
+            },
+            {
+              "capitalRequiredFloor": "130000",
+              "coverageEndBps": 50,
+              "covered": true,
+              "economicLossFloor": "115000",
+              "liquidityAgeSlotsMin": "120",
+              "missingRangeCount": 0,
+              "rangeCount": 2,
+              "side": "down",
+              "targetBps": 50
+            }
+          ],
+          "sides": [
+            {
+              "capitalRequiredFloor": "120000",
+              "covered": true,
+              "economicLossFloor": "110000",
+              "liquidityAgeSlotsMin": "96",
+              "missingRangeCount": 0,
+              "rangeCount": 3,
+              "side": "up",
+              "targetBps": 50
+            },
+            {
+              "capitalRequiredFloor": "130000",
+              "covered": true,
+              "economicLossFloor": "115000",
+              "liquidityAgeSlotsMin": "120",
+              "missingRangeCount": 0,
+              "rangeCount": 2,
+              "side": "down",
+              "targetBps": 50
+            }
+          ],
+          "targetBps": 50
+        },
+        "traversalSummaries": [
+          {
+            "coverageEndBps": 50,
+            "inputLevelCount": 3,
+            "liquidityAgeSlotsMin": "96",
+            "missingRangeCount": 0,
+            "side": "up",
+            "usedLevelCount": 3
+          },
+          {
+            "coverageEndBps": 50,
+            "inputLevelCount": 2,
+            "liquidityAgeSlotsMin": "120",
+            "missingRangeCount": 0,
+            "side": "down",
+            "usedLevelCount": 2
+          }
+        ]
+      },
+      "traversalHash": "68e37b492f70ef1da575fcc727896ba05a854f84b1e7c6043de520e8c1ce7788"
+    },
+    {
+      "fixtureId": "openbook-l2-book-v1",
+      "sourceLayout": "openbook-l2-book-levels-v1",
+      "traversal": {
+        "currentSlot": "1000",
+        "rangeEvidence": {
+          "rangeSummaries": [
+            {
+              "capitalRequiredFloor": "135000",
+              "coverageEndBps": 50,
+              "covered": true,
+              "economicLossFloor": "120000",
+              "liquidityAgeSlotsMin": "96",
+              "missingRangeCount": 0,
+              "rangeCount": 2,
+              "side": "up",
+              "targetBps": 50
+            },
+            {
+              "capitalRequiredFloor": "132000",
+              "coverageEndBps": 50,
+              "covered": true,
+              "economicLossFloor": "116000",
+              "liquidityAgeSlotsMin": "96",
+              "missingRangeCount": 0,
+              "rangeCount": 2,
+              "side": "down",
+              "targetBps": 50
+            }
+          ],
+          "sides": [
+            {
+              "capitalRequiredFloor": "135000",
+              "covered": true,
+              "economicLossFloor": "120000",
+              "liquidityAgeSlotsMin": "96",
+              "missingRangeCount": 0,
+              "rangeCount": 2,
+              "side": "up",
+              "targetBps": 50
+            },
+            {
+              "capitalRequiredFloor": "132000",
+              "covered": true,
+              "economicLossFloor": "116000",
+              "liquidityAgeSlotsMin": "96",
+              "missingRangeCount": 0,
+              "rangeCount": 2,
+              "side": "down",
+              "targetBps": 50
+            }
+          ],
+          "targetBps": 50
+        },
+        "traversalSummaries": [
+          {
+            "coverageEndBps": 50,
+            "inputLevelCount": 2,
+            "liquidityAgeSlotsMin": "96",
+            "missingRangeCount": 0,
+            "side": "up",
+            "usedLevelCount": 2
+          },
+          {
+            "coverageEndBps": 50,
+            "inputLevelCount": 2,
+            "liquidityAgeSlotsMin": "96",
+            "missingRangeCount": 0,
+            "side": "down",
+            "usedLevelCount": 2
+          }
+        ]
+      },
+      "traversalHash": "0da57b1495466f9414ff577e7a21aa896279e4d3da21042192597d118d99c1f1"
+    }
+  ]
+}

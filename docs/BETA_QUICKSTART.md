@@ -1,0 +1,397 @@
+# Mimir beta quickstart
+
+Import only the explicit beta subpath:
+
+```ts
+import {
+  createMimir8004IdentityAdapter,
+  createMimirBetaClient,
+  createMimirBetaStageReceipt,
+  partiallySignMimirBetaTransactionV1,
+  verifyMimirBetaWalletSignedTransactionV1,
+  MIMIR_BETA_AGENT_URI_MAX_UTF8_BYTES,
+  assertMimirBetaFusedSignedTransaction,
+  observeMimirBetaReceipt,
+  parseMimirBetaIntegerQuantityX64,
+  verifyMimirBetaFinalizedReceiptEvidence,
+  type MimirBetaPreparedStep,
+  type MimirBetaPlanningRpc,
+  type MimirBetaPoolDiscovery,
+  type MimirBetaStageReceipt,
+} from "@quantulabs/mimir-sdk/beta";
+```
+
+## 1. Inject every environment dependency
+
+Supply the cluster, program addresses, physical MPL Core collection, canonical
+collection pointer, finalized RPC transport, and pool discovery implementation.
+The SDK has no RPC URL, secret, signer, send, lookup-table, fallback, or split
+transaction default.
+
+```ts
+const identity = createMimir8004IdentityAdapter(deployment);
+const client = createMimirBetaClient({
+  deployment,                // localnet or mainnet-beta; all IDs explicit
+  rpc: finalizedRpc as MimirBetaPlanningRpc,
+  discovery: poolDiscovery as MimirBetaPoolDiscovery,
+  identity,
+});
+```
+
+Before the first preparation, the client proves the finalized local Transaction
+v1 feature account once and caches that promise. Missing, inactive, malformed,
+wrong-owner, or stale evidence blocks before blockhash, review, signing, or send.
+
+`listPoolSources()` describes the injected families. Search and bound the
+selection before preparation:
+
+```ts
+const sources = await client.listPoolSources();
+const result = await client.searchSpotPools({
+  baseMint,
+  quoteMint,
+  query: "",
+  maxPools: 5,
+});
+const selected = result.recommendedPools.slice(0, 3);
+```
+
+Search and revalidation fail closed on empty, stale, ineligible, duplicated, or
+role-confusable pools. A simple feed accepts 1..5 selected pools.
+
+The public simple and composite creation facade requires a canonical, non-empty,
+trim-stable agent URI of at most
+`MIMIR_BETA_AGENT_URI_MAX_UTF8_BYTES` (54) UTF-8 bytes. This fused-creation
+limit ensures packet parity across Classic/simple N=1..5 and Composite N=2..5 transactions; it
+is a Solana transaction-packet bound, not an 8004 reputation or economics
+policy. The non-sensitive example URI below is within the bound.
+
+## 2. Prepare and review a simple feed
+
+```ts
+import { generateKeyPairSigner, type KeyPairSigner } from "@solana/kit";
+
+let freshAssetSigner: KeyPairSigner | null = await generateKeyPairSigner();
+const freshCoreAssetSignerAddress = freshAssetSigner.address;
+
+let prepared = await client.prepareSimpleFeed({
+  authority,
+  baseMint,
+  quoteMint,
+  pools: selected,
+  identity: {
+    asset: freshCoreAssetSignerAddress,
+    agentUri: "https://example.com/mimir/feed.json",
+  },
+  creatorCollateralTokenAccount,
+  policy: {
+    profile: 0,
+    riskTier: 1,
+    priceExponent: -8,
+    maxDispersionBps: 100,
+    maxSourceActivityAgeSlots: 150,
+    minCoverageRatioBps: 8_000,
+    maxConfidenceBps: 100,
+    maxSnapshotAgeSlots: 150,
+    anchorPolicyHash,
+    nativeExceptionHash,
+  },
+});
+
+if (prepared.next) {
+  showReview(prepared.next.review);
+  // The application-owned flow below signs and persists this exact review.
+}
+```
+
+Each call prepares only the next reviewable step. Feed creation ends at classic
+tag-80 activation. Its TWAP, snapshot, source rings, and optional native proofs
+are created as sentinels in `awaiting first refresh`; keeper refresh is outside
+the Create Feed plan.
+
+## 3. Co-sign the exact fused terminal step and write ahead
+
+`classic:activate` contains exactly three outer instructions—8004 register with
+the exact reviewed agent URI and ATOM disabled, locked collection pointer, then
+Mimir tag 80. `composite:activate` contains those identity instructions, the
+immutable display-name metadata write, then Mimir tag 81: exactly four outer
+instructions. Both have exactly two required signers: the
+authority wallet and the fresh Core asset. Use an injected non-modifying
+`TransactionPartialSigner` for the wallet. Both signers sign the same decoded
+reviewed transaction; neither may replace or augment its message. The SDK does
+not perform any of these signing, persistence, sending, or lifecycle actions.
+
+```ts
+import {
+  assertIsFullySignedTransaction,
+  assertIsTransactionWithinSizeLimit,
+  getPublicKeyFromAddress,
+  getSignatureFromTransaction,
+  getTransactionDecoder,
+  getTransactionEncoder,
+  signatureBytes,
+  verifySignature,
+  type Address,
+  type Blockhash,
+  type KeyPairSigner,
+  type ReadonlyUint8Array,
+  type SignatureDictionary,
+  type Slot,
+  type TransactionPartialSigner,
+  type TransactionWithBlockhashLifetime,
+} from "@solana/kit";
+
+type AuthorityWallet = Pick<TransactionPartialSigner, "address" | "signTransactions">;
+
+const sameBytes = (left: ArrayLike<number>, right: ArrayLike<number>) => {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+};
+const sameAddressSet = (left: readonly string[], right: readonly string[]) =>
+  left.length === right.length && new Set(left).size === left.length &&
+  [...left].sort().every((value, index) => value === [...right].sort()[index]);
+const assertOneSignature = (dictionary: SignatureDictionary, signer: Address) => {
+  const keys = Object.keys(dictionary);
+  const signature = dictionary[signer];
+  if (keys.length !== 1 || keys[0] !== signer ||
+      !(signature instanceof Uint8Array) || signature.length !== 64) {
+    throw new Error("missing, extra, or mismatched signer response");
+  }
+};
+
+async function signPersistAndSendIdentity(args: {
+  preparedStep: MimirBetaPreparedStep;
+  authorityWallet: AuthorityWallet;
+  assetSigner: KeyPairSigner;
+  attempt: 1 | 2;
+  retryOfSignature: string | null;
+  persistReceipt: (receipt: MimirBetaStageReceipt) => Promise<void>;
+  sendRawTransaction: (wire: ReadonlyUint8Array) => Promise<string>;
+}) {
+  const { preparedStep, authorityWallet, assetSigner } = args;
+  const reviewed = preparedStep.transaction;
+  if ((preparedStep.step.stepId !== "classic:activate" &&
+       preparedStep.step.stepId !== "composite:activate") ||
+      preparedStep.review.authority !== authorityWallet.address ||
+      preparedStep.review.identityAsset !== assetSigner.address ||
+      reviewed.feePayer !== authorityWallet.address) {
+    throw new Error("identity review/signer binding mismatch");
+  }
+
+  const required = [...reviewed.requiredSigners];
+  const expected = [authorityWallet.address, assetSigner.address];
+  if (!sameAddressSet(required, expected) ||
+      !sameAddressSet(preparedStep.step.requiredSigners, required) ||
+      !sameAddressSet(preparedStep.review.requiredSigners, required)) {
+    throw new Error("identity required signer set mismatch");
+  }
+
+  const decoder = getTransactionDecoder();
+  const decoded = decoder.decode(reviewed.serializedTransaction);
+  if (!sameAddressSet(Object.keys(decoded.signatures), required) ||
+      Object.values(decoded.signatures).some((value) => value !== null) ||
+      !sameBytes(decoded.messageBytes, reviewed.serializedMessage)) {
+    throw new Error("reviewed bytes or zero-signature map mismatch");
+  }
+  const immutableMessage = decoded.messageBytes.slice();
+  const signable = {
+    ...decoded,
+    messageBytes: Uint8Array.from(decoded.messageBytes) as unknown as typeof decoded.messageBytes,
+    signatures: { ...decoded.signatures },
+    lifetimeConstraint: {
+      blockhash: reviewed.recentBlockhash as Blockhash,
+      lastValidBlockHeight: reviewed.lastValidBlockHeight as Slot,
+    },
+  } as typeof decoded & TransactionWithBlockhashLifetime;
+  assertIsTransactionWithinSizeLimit(signable);
+
+  // Never share one mutable transaction object across signer boundaries.
+  const walletInput = {
+    ...signable,
+    messageBytes: signable.messageBytes.slice() as unknown as typeof signable.messageBytes,
+    signatures: { ...signable.signatures },
+    lifetimeConstraint: { ...signable.lifetimeConstraint },
+  } as typeof signable;
+  const assetInput = {
+    ...signable,
+    messageBytes: signable.messageBytes.slice() as unknown as typeof signable.messageBytes,
+    signatures: { ...signable.signatures },
+    lifetimeConstraint: { ...signable.lifetimeConstraint },
+  } as typeof signable;
+
+  const [walletResults, assetResults] = await Promise.all([
+    authorityWallet.signTransactions([walletInput]),
+    assetSigner.signTransactions([assetInput]),
+  ]);
+  if (walletResults.length !== 1 || assetResults.length !== 1 ||
+      !sameBytes(signable.messageBytes, immutableMessage) ||
+      !sameBytes(walletInput.messageBytes, immutableMessage) ||
+      !sameBytes(assetInput.messageBytes, immutableMessage)) {
+    throw new Error("signer changed reviewed bytes or result cardinality");
+  }
+  assertOneSignature(walletResults[0], authorityWallet.address);
+  assertOneSignature(assetResults[0], assetSigner.address);
+  const [walletKey, assetKey] = await Promise.all([
+    getPublicKeyFromAddress(authorityWallet.address),
+    getPublicKeyFromAddress(assetSigner.address),
+  ]);
+  const [walletSignatureValid, assetSignatureValid] = await Promise.all([
+    verifySignature(
+      walletKey,
+      signatureBytes(walletResults[0][authorityWallet.address]),
+      immutableMessage,
+    ),
+    verifySignature(
+      assetKey,
+      signatureBytes(assetResults[0][assetSigner.address]),
+      immutableMessage,
+    ),
+  ]);
+  if (!walletSignatureValid || !assetSignatureValid) {
+    throw new Error("signature does not verify against the reviewed message");
+  }
+
+  const signatures = { ...decoded.signatures, ...walletResults[0], ...assetResults[0] };
+  if (!sameAddressSet(Object.keys(signatures), required)) {
+    throw new Error("merged signature map mismatch");
+  }
+  const signed = { ...signable, signatures };
+  assertIsFullySignedTransaction(signed);
+  const wire = getTransactionEncoder().encode(signed);
+  if (!sameBytes(getTransactionDecoder().decode(wire).messageBytes, immutableMessage)) {
+    throw new Error("encoded message changed before send");
+  }
+  assertMimirBetaFusedSignedTransaction({
+    preparedStep,
+    signedTransaction: Uint8Array.from(wire),
+    signatures: [
+      { address: authorityWallet.address, signature: Uint8Array.from(walletResults[0][authorityWallet.address]) },
+      { address: assetSigner.address, signature: Uint8Array.from(assetResults[0][assetSigner.address]) },
+    ],
+  });
+
+  const receipt: MimirBetaStageReceipt = createMimirBetaStageReceipt({
+    preparedStep,
+    signature: getSignatureFromTransaction(signed),
+    attempt: args.attempt,
+    retryOfSignature: args.retryOfSignature,
+  });
+  await args.persistReceipt(receipt); // durable public write-ahead; no key material
+  const sentSignature = await args.sendRawTransaction(wire); // the sole raw send
+  if (sentSignature !== receipt.signature) throw new Error("transport signature mismatch");
+  return receipt;
+}
+```
+
+Reject before persistence and send if either required signer is missing or
+extra, either signature dictionary is not keyed only by its declared signer,
+either signature fails cryptographic verification against the immutable
+reviewed message, the signature-map union differs from the reviewed signer set,
+or any message byte changes. Give each signer an independent transaction clone;
+never share a mutable message buffer across signer boundaries. Never stringify,
+export, persist, log, or pass
+`freshAssetSigner.keyPair` to callbacks. Retain the signer while the identity
+receipt is pending (and through the single permitted retry); after a finalized
+fused activation observation or an explicit terminal abandon, end the lifecycle and
+drop every reference:
+
+```ts
+// Only at one of those two terminal outcomes:
+freshAssetSigner = null;
+```
+
+An application cannot synchronously erase a WebCrypto private key; disposal
+means making the signer unreachable. If a transient observer error is still
+retryable, it is not a terminal abandon and the signer must remain live.
+
+## 4. Reconcile a receipt before resuming
+
+```ts
+const observation = await observeMimirBetaReceipt({
+  rpc: finalizedRpc,
+  receipt,
+});
+
+prepared = await client.prepareSimpleFeed({
+  ...sameDraftInputs,
+  receipts: [...receipts, receipt],
+  observations: [...observations, observation],
+});
+```
+
+The receipt carries only the immutable public reviewed step/review lineage, not
+message or transaction bytes. After a reload, the collector authenticates that
+lineage and one finalized raw Transaction v1, then performs
+one address-bound `getMultipleAccounts` read with `minContextSlot` equal to the
+transaction slot. `verifyMimirBetaFinalizedReceiptEvidence` is the equivalent
+pure verifier when those two evidence objects are already available. There is
+no caller-authored `expectedWritesMatch` switch. An atomic failed attempt is
+retryable once only when its review-hashed baseline still matches; the retry
+retains `stepIntentHash` and `expectedWritesHash` but requires a fresh message,
+review, signature, and `retryOfSignature`.
+
+## 5. Prepare a composite feed
+
+The legacy tag-64 constructor is intentionally unavailable from the package root because the accepted Program rejects tag 64. Standalone users should use `@quantulabs/mimir-sdk/beta` and `client.prepareCompositeFeed`, which builds permissionless tag 81.
+
+Use the exact integer helper for user-facing positive whole quantities. It
+accepts canonical decimal digits from 1 through `u64::MAX` and returns
+`BigInt(value) << 64`; signs, fractions, exponent notation, leading zeroes, zero,
+and overflow are rejected.
+
+```ts
+const composite = await client.prepareCompositeFeed({
+  authority,
+  displayName: "SOL Ecosystem Index",
+  quoteMint,
+  components: selectedComponents.map((component) => ({
+    feedId: component.feedId,
+    sourceConfig: component.sourceConfig,
+    quantityX64: parseMimirBetaIntegerQuantityX64(component.quantityText),
+  })),
+  identity: {
+    asset: freshCoreAssetSignerAddress,
+    agentUri: "https://example.com/mimir/feed.json",
+  },
+  creatorCollateralTokenAccount,
+  policy: {
+    priceExponent: -8,
+    maxSnapshotAgeSlots: 150,
+    maxComponentSnapshotAgeSlots: 150,
+    maxComponentConfidenceBps: 100,
+    maxComponentDispersionBps: 100,
+  },
+});
+```
+
+Advanced callers may provide a raw positive `quantityX64` up to `u128::MAX`.
+Composite tag-81 activation is permissionless, uses the fixed global
+`compositeRefreshFeeLamports` from AdminConfig, and likewise reports `awaiting
+first refresh`.
+
+## 6. Inspect ownership, not entitlements
+
+```ts
+const ownership = await client.inspectFeedOwnership({ feed, minContextSlot });
+```
+
+The returned relation binds the immutable Mimir feed-to-8004 asset identity and
+the asset's current live MPL Core owner. Catalogue consumers must use
+`ownership.displayName` only when `ownership.verificationStatus === "verified"`;
+Composite names come from the immutable coherent 8004 metadata read, never an
+external directory label. Mimir does not define or enforce market,
+trading, fee, reputation, revenue, governance, or other economic rights for that
+owner. Each consumer protocol or app must define and enforce those rights in its
+own on-chain authority boundary.
+
+## Failure boundary
+
+Handle `MimirBetaError.code`. Configuration and state failures are explicit,
+including `CREATION_CONTEXT_REQUIRED`, `RPC_CONTEXT_MISMATCH`, `POOL_STALE`,
+`TRANSACTION_TOO_LARGE`, `SIMULATION_FAILED`,
+`RECEIPT_MISMATCH`, `RECONCILIATION_CONFLICT`, and
+`UNCHANGED_RETRY_EXHAUSTED`. Never fall back to a hidden endpoint, unsigned
+claim, caller boolean, lookup table, v0 transport, fallback, or split after one of these errors.

@@ -1,0 +1,125 @@
+import assert from "node:assert/strict";
+import { bytesAddress } from "../src/beta/bytes.js";
+import {
+  decodeMimirClassicConfig,
+  decodeMimirCompositeConfig,
+  encodeMimirClassicV1,
+  encodeMimirCompositeV1,
+} from "../src/beta/codecs.js";
+import {
+  computeMimirBetaTickerTariff,
+  decodeMimirBetaTicker,
+  deriveMimirBetaTickerPda,
+  encodeMimirBetaTicker,
+} from "../src/beta/abi.js";
+
+const key = (byte: number) => Uint8Array.from({ length: 32 }, () => byte);
+const asset = bytesAddress(key(9));
+
+function classic(): Uint8Array {
+  const out = new Uint8Array(320);
+  out.set(new TextEncoder().encode("MIMIRCFG"));
+  new DataView(out.buffer).setUint16(10, 320, true);
+  out.set(key(1), 16); out.set(key(2), 48); out.set(key(3), 80);
+  out[118] = 9; out[119] = 6; out[120] = 1; out[121] = 1; out[122] = 1; out[312] = 7;
+  return out;
+}
+
+function composite(): Uint8Array {
+  const out = new Uint8Array(624);
+  out.set(new TextEncoder().encode("MIMIRCFC"));
+  new DataView(out.buffer).setUint16(10, 624, true);
+  out.set(key(1), 16); out.set(key(2), 48); out.set(key(3), 80); out[119] = 1;
+  out[116] = 1; out[117] = 4;
+  const view = new DataView(out.buffer); view.setUint16(120, 1, true); view.setUint16(122, 1, true);
+  view.setBigUint64(160, 1n, true); view.setBigUint64(168, 1n, true); view.setBigUint64(176, 1n, true);
+  out.set(key(4), 128); out[184] = 8; out.set(key(5), 224); out.set(key(6), 256);
+  new DataView(out.buffer).setBigUint64(288, 1n, true);
+  return out;
+}
+
+function compositeN2(): Uint8Array {
+  const out = composite(); out[119] = 2; out.set(key(1), 224); out.set(key(15), 304); out.set(key(7), 336);
+  new DataView(out.buffer).setBigUint64(368, 1n, true);
+  return out;
+}
+
+const classicV0 = classic();
+assert.equal(decodeMimirClassicConfig(classicV0).identityAsset, null);
+const classicV1 = encodeMimirClassicV1(classicV0, asset, "ABC123");
+assert.equal(classicV1.length, 352);
+assert.equal(decodeMimirClassicConfig(classicV1).identityAsset, asset);
+assert.equal(decodeMimirClassicConfig(classicV1).ticker, "ABC123");
+assert.deepEqual(encodeMimirClassicV1(decodeMimirClassicConfig(classicV1).rawV0, asset, "ABC123"), classicV1);
+
+const compositeV0 = composite();
+assert.equal(decodeMimirCompositeConfig(compositeV0).components.length, 1);
+const compositeV1 = encodeMimirCompositeV1(compositeV0, asset, "INDEX");
+assert.equal(decodeMimirCompositeConfig(compositeV1).identityAsset, asset);
+assert.equal(decodeMimirCompositeConfig(compositeV1).ticker, "INDEX");
+
+const compositeN2V1 = encodeMimirCompositeV1(compositeN2(), asset, "INDEX");
+const compositeN2Input = Buffer.from(compositeN2V1); const compositeN2Before = Buffer.from(compositeN2Input);
+assert.deepEqual(decodeMimirCompositeConfig(compositeN2Input).components.map(({ feed }) => feed),
+  [bytesAddress(key(1)), bytesAddress(key(15))], "canonical ordering follows feed bytes 01 < 0f");
+assert.deepEqual(compositeN2Input, compositeN2Before, "N2 decode leaves authoritative Buffer bytes unchanged");
+const reversedN2 = Buffer.from(compositeN2V1); const firstN2Component = Buffer.from(reversedN2.subarray(224, 304));
+reversedN2.copyWithin(224, 304, 384); reversedN2.set(firstN2Component, 304);
+assert.throws(() => decodeMimirCompositeConfig(reversedN2), /composite components not canonical/);
+const duplicateN2 = Buffer.from(compositeN2V1); duplicateN2.set(key(1), 304);
+assert.throws(() => decodeMimirCompositeConfig(duplicateN2), /duplicate or zero composite component/);
+
+for (const [bytes, decode] of [[classicV1, decodeMimirClassicConfig], [compositeV1, decodeMimirCompositeConfig]] as const) {
+  const input = Buffer.from(bytes), before = Buffer.from(input);
+  decode(input);
+  assert.deepEqual(input, before, "decoding a Node Buffer must not mutate authoritative account bytes");
+  assert.equal(decode(input).version, 1);
+}
+
+for (const invalid of [
+  classicV1.slice(0, 351),
+  Uint8Array.from([...classicV1, 0]),
+  (() => { const value = classicV1.slice(); value[8] = 2; return value; })(),
+  (() => { const value = classicV1.slice(); value.fill(0, 320); return value; })(),
+  (() => { const value = classicV1.slice(); value[313] = 0; return value; })(),
+]) assert.throws(() => decodeMimirClassicConfig(invalid));
+
+for (const invalid of [
+  compositeV1.slice(0, 655),
+  Uint8Array.from([...compositeV1, 0]),
+  (() => { const value = compositeV1.slice(); value[10] = 0; return value; })(),
+  (() => { const value = compositeV1.slice(); value.fill(0, 624); return value; })(),
+  (() => { const value = compositeV1.slice(); value[185] = 0; return value; })(),
+]) assert.throws(() => decodeMimirCompositeConfig(invalid));
+
+assert.equal(decodeMimirClassicConfig(encodeMimirClassicV1(classicV0, asset, "abcdef")).ticker, "ABCDEF");
+const sevenTickerBytes = encodeMimirBetaTicker("ab12xyz");
+assert.deepEqual([...sevenTickerBytes], [...new TextEncoder().encode("AB12XYZ")]);
+assert.equal(decodeMimirBetaTicker(sevenTickerBytes), "AB12XYZ");
+assert.equal(decodeMimirClassicConfig(encodeMimirClassicV1(classicV0, asset, "AB12XYZ")).ticker, "AB12XYZ");
+const tickerProgramId = bytesAddress(key(42));
+assert.deepEqual(await deriveMimirBetaTickerPda(tickerProgramId, "ABCDEF"),
+  ["CGLWzURbNiFZt7CCpH8TznfwMFAEtT4YVPHEhRdSUBvb", 252]);
+assert.deepEqual(await deriveMimirBetaTickerPda(tickerProgramId, "ABC1234"),
+  ["5mGUkx2mnQsTdscEmQ1VcLxsSHFoi5PtyLW7gcTYgmnk", 254]);
+for (const invalid of [
+  Uint8Array.of(7, 65, 66, 49, 50, 88, 89),
+  Uint8Array.of(65, 66, 49, 50, 88, 89, 58),
+  Uint8Array.of(65, 66, 49, 50, 88, 89, 122),
+]) assert.throws(() => decodeMimirBetaTicker(invalid));
+for (const ticker of ["", "TOOLONG8", "A-B", "É"]) {
+  assert.throws(() => encodeMimirClassicV1(classicV0, asset, ticker));
+}
+
+const base = 50_000_000_000_000n;
+for (const [ticker, expected] of [["AB", 750_000_000_000_000n], ["ABC", 150_000_000_000_000n],
+  ["ABCD", 25_000_000_000_000n], ["ABCDE", 10_000_000_000_000n], ["ABCDEF", 10_000_000_000_000n],
+  ["ABCDEFG", 10_000_000_000_000n]] as const) {
+  assert.equal(computeMimirBetaTickerTariff(base, ticker), expected);
+}
+assert.throws(() => computeMimirBetaTickerTariff(base, "A"));
+assert.throws(() => computeMimirBetaTickerTariff((1n << 64n) - 1n, "AB"));
+assert.throws(() => computeMimirBetaTickerTariff(3n, "ABCD"));
+assert.throws(() => computeMimirBetaTickerTariff(6n, "ABCDE"));
+
+console.log("beta codecs tests passed");

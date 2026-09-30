@@ -1,0 +1,202 @@
+{
+  "hashDomain": "MIMIR_ORACLE_ADMISSION_PRODUCTION_INPUTS_TEMPLATE_V1",
+  "mode": "offline-oracle-admission-production-input-contract",
+  "oracleAdmissionInputTemplateHash": "d9a088a112627976b24e57481bd65ce9644e25ed4160f8ef3784cc50ac583a64",
+  "payload": {
+    "admissionStatusEncoding": {
+      "active": 1,
+      "status": "active",
+      "statusSource": "OracleAdmissionStatus.Active"
+    },
+    "boundaryPolicy": {
+      "boundaryPolicyHash": "d7a65c291c548fcd66400578b67f94ad23fd6d171eb3c920ada2bf600f13ef86",
+      "hashDomain": "MIMIR_ORACLE_ADMISSION_BOUNDARY_POLICY_V1",
+      "policy": {
+        "createsOnchainProviderParser": false,
+        "externalProviderProgramLinkedInMimirProgram": false,
+        "invokesExternalProviderCpi": false,
+        "liveProviderEvidenceSource": "sdk-offchain-read-only-rpc-only",
+        "onchainAdmissionInput": "mimir-oracle-admission-hashes-and-policy",
+        "onchainExternalOracleDependency": false,
+        "onchainProviderAccountRequired": false,
+        "onchainProviderCpiRequired": false,
+        "onchainSignatureVerifierRequired": false,
+        "onchainStateScope": "mimir-registry-feed-config-sourcing-plan-and-oracle-admission-only",
+        "parsesExternalProviderAccountsOnchain": false,
+        "productionSignerEvidenceSource": "sdk-offchain-approved-signer-attestation-only",
+        "providerEvidenceMustBeReducedToMimirHashes": true,
+        "pythSwitchboardLazerOnchainDependency": false,
+        "requiresApprovedSignerAttestationBeforeExecution": true,
+        "requiresExternalProviderAccountsOnchain": false,
+        "requiresLiveProviderEvidenceBeforeExecution": true,
+        "requiresLiveRegistryStateBeforeExecution": true,
+        "signerEvidenceMustBeReducedToMimirHashes": true,
+        "verifiesExternalProviderSignatureOnchain": false
+      }
+    },
+    "inputs": {
+      "anchorPolicyHash": "6803078b910d21921cfec9ba8fae201c8d8f12326758ab0e8a49e31139f9a195",
+      "anchorPolicyReportPath": "reports/anchor-policy-latest.json",
+      "anchorPolicyReportSha256": "b6bebb6f2d1973153ff8e0b1c888e2cb5b1e6c488d51047a0448e3407d2fa6f4",
+      "onchainOracleBoundaryHash": "7b84fa333a50e37eb43b41e59ce92d44ab8a07e3a66da9ae28b5b988c1b89b1f",
+      "onchainOracleBoundaryReportPath": "reports/onchain-oracle-boundary-latest.json",
+      "onchainOracleBoundaryReportSha256": "c12649a3c4eede11a632384b3f08f1bd125eb3c8d03670152c717c13764b2ed4",
+      "oracleParityProductionAttestationHash": "9b5b42e0db9239fac054a7330c99681d64ceb5822ad89880814f1d2632111543",
+      "oracleParityProductionAttestationReportPath": "reports/oracle-parity-production-attestation-latest.json",
+      "oracleParityProductionAttestationReportSha256": "5f3ac993a8eefd14cc19e00b2032dbe66611fce4e378e6036e1c6628b880c95a",
+      "oracleParityProofHash": "71c8894ba79fdf029eaf9b04fb55252c976a7cfcc1553ff2e7439a9dcacc33b3",
+      "oracleParityProofSignerPubkeyHash": "a050837d85070582ccf7394b0988847cc312cb88259b894899f6f239cf1791a5",
+      "oracleParityReportHash": "e5152d9fc504a3c78ab730a28ace5e7088571f513994ec9399e742decbc0fed9",
+      "oracleParityReportPath": "reports/oracle-parity-latest.json",
+      "oracleParityReportSha256": "1af5c1ae4f8af713b1978731eac496e2af203f9d4d63d7135feb4d1b3ec3667a",
+      "productionSignerApprovalRequestHash": "0ef43b6f9637ada93d1ca4bd5365b3d368d0d9266b872002349ea5dc5f0a5ce9",
+      "productionSignerInputTemplateHash": "c64610183123e018d0fdf5ad79f62190582079d961632ec2949a2a894ffb42b1",
+      "providerLiveAcquisitionHash": "d54953d40791702e00bd8823c69149a0b7456360ed6ba4666438513a7df8a18e",
+      "providerLiveAcquisitionReportPath": "reports/provider-account-live-acquisition-latest.json",
+      "providerLiveAcquisitionReportSha256": "892d8e39dd55384eec02a69c90051e98962c9b87ae4ec9dfdfc3d4c3f63def00",
+      "providerLiveAcquisitionRequestHash": "a09422ad47c2fd2a8e8c7fa986d39f5769fb14e5b1d2f323285046d158f4df5d",
+      "tierAEvidenceBundleHash": "f61d02d05fb199e463861441fd2bf769208c42a4b871cbfd5c757096c11a1500",
+      "tierAEvidenceReportPath": "reports/tier-a-evidence-latest.json",
+      "tierAEvidenceReportSha256": "2ca3cb5f6da3900dc56bf6f44b17eaa2d00c7217ab6e4e37d4a0d7f22992d848"
+    },
+    "oracleAdmissionInstructionTemplate": {
+      "anchorPolicyHash": "6803078b910d21921cfec9ba8fae201c8d8f12326758ab0e8a49e31139f9a195",
+      "expectedFeedConfigRevision": "<decimal-feed-config-revision-from-live-feed-config>",
+      "expectedNewRevision": "<decimal-next-oracle-admission-revision>",
+      "expectedPrevRevision": "<decimal-current-oracle-admission-revision-or-0>",
+      "expectedRegistryEpoch": "<decimal-registry-epoch-from-live-registry>",
+      "expectedSourcingPlanHash": "<hex-32-byte-live-sourcing-plan-hash>",
+      "feedId": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+      "oracleParityProofHash": "71c8894ba79fdf029eaf9b04fb55252c976a7cfcc1553ff2e7439a9dcacc33b3",
+      "oracleParityReportHash": "e5152d9fc504a3c78ab730a28ace5e7088571f513994ec9399e742decbc0fed9",
+      "reportSlot": "100",
+      "signerPubkeyHash": "a050837d85070582ccf7394b0988847cc312cb88259b894899f6f239cf1791a5",
+      "status": "active",
+      "tierAEvidenceBundleHash": "f61d02d05fb199e463861441fd2bf769208c42a4b871cbfd5c757096c11a1500",
+      "validUntilSlot": "<decimal-live-valid-until-slot-after-provider-signer-attestation>"
+    },
+    "oracleAdmissionRequestTemplate": {
+      "hashDomain": "MIMIR_ORACLE_ADMISSION_PRODUCTION_REQUEST_TEMPLATE_V1",
+      "oracleAdmissionRequestTemplateHash": "5848268753d1fe07013bc15356c125d2f154348f90779319d5757f1db608f00d",
+      "request": {
+        "boundaryPolicyHash": "d7a65c291c548fcd66400578b67f94ad23fd6d171eb3c920ada2bf600f13ef86",
+        "instruction": "UpsertOracleAdmission",
+        "instructionTemplate": {
+          "anchorPolicyHash": "6803078b910d21921cfec9ba8fae201c8d8f12326758ab0e8a49e31139f9a195",
+          "expectedFeedConfigRevision": "<decimal-feed-config-revision-from-live-feed-config>",
+          "expectedNewRevision": "<decimal-next-oracle-admission-revision>",
+          "expectedPrevRevision": "<decimal-current-oracle-admission-revision-or-0>",
+          "expectedRegistryEpoch": "<decimal-registry-epoch-from-live-registry>",
+          "expectedSourcingPlanHash": "<hex-32-byte-live-sourcing-plan-hash>",
+          "feedId": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+          "oracleParityProofHash": "71c8894ba79fdf029eaf9b04fb55252c976a7cfcc1553ff2e7439a9dcacc33b3",
+          "oracleParityReportHash": "e5152d9fc504a3c78ab730a28ace5e7088571f513994ec9399e742decbc0fed9",
+          "reportSlot": "100",
+          "signerPubkeyHash": "a050837d85070582ccf7394b0988847cc312cb88259b894899f6f239cf1791a5",
+          "status": "active",
+          "tierAEvidenceBundleHash": "f61d02d05fb199e463861441fd2bf769208c42a4b871cbfd5c757096c11a1500",
+          "validUntilSlot": "<decimal-live-valid-until-slot-after-provider-signer-attestation>"
+        },
+        "liveStatePrerequisites": {
+          "currentOracleAdmissionRevision": "<read-only-live-oracle-admission.revision-or-0-if-missing>",
+          "feedConfigRevision": "<read-only-live-feed-config.feed_config_revision>",
+          "registryEpoch": "<read-only-live-registry.registry_epoch>",
+          "sourcingPlanHash": "<read-only-live-sourcing-plan.plan_hash>"
+        },
+        "pdaTemplate": {
+          "account": "OracleAdmission",
+          "seedValues": {
+            "feedId": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+            "oracleParityReportHash": "e5152d9fc504a3c78ab730a28ace5e7088571f513994ec9399e742decbc0fed9"
+          },
+          "seeds": [
+            "oracle_admission",
+            "feed_id",
+            "oracle_parity_report_hash"
+          ]
+        },
+        "productionReadyPreconditions": {
+          "approvedClusterExecutionComplete": false,
+          "liveProviderAccountAcquisitionComplete": true,
+          "liveRegistryFeedConfigAndSourcingPlanBound": false,
+          "productionOracleParityAttestationComplete": false
+        },
+        "requiredHashes": {
+          "anchorPolicyHash": "6803078b910d21921cfec9ba8fae201c8d8f12326758ab0e8a49e31139f9a195",
+          "onchainOracleBoundaryHash": "7b84fa333a50e37eb43b41e59ce92d44ab8a07e3a66da9ae28b5b988c1b89b1f",
+          "oracleParityProofHash": "71c8894ba79fdf029eaf9b04fb55252c976a7cfcc1553ff2e7439a9dcacc33b3",
+          "oracleParityReportHash": "e5152d9fc504a3c78ab730a28ace5e7088571f513994ec9399e742decbc0fed9",
+          "productionAttestationHash": "9b5b42e0db9239fac054a7330c99681d64ceb5822ad89880814f1d2632111543",
+          "productionSignerApprovalRequestHash": "0ef43b6f9637ada93d1ca4bd5365b3d368d0d9266b872002349ea5dc5f0a5ce9",
+          "productionSignerInputTemplateHash": "c64610183123e018d0fdf5ad79f62190582079d961632ec2949a2a894ffb42b1",
+          "providerLiveAcquisitionHash": "d54953d40791702e00bd8823c69149a0b7456360ed6ba4666438513a7df8a18e",
+          "providerLiveAcquisitionRequestHash": "a09422ad47c2fd2a8e8c7fa986d39f5769fb14e5b1d2f323285046d158f4df5d",
+          "tierAEvidenceBundleHash": "f61d02d05fb199e463861441fd2bf769208c42a4b871cbfd5c757096c11a1500"
+        },
+        "requiredOffchainOnly": true
+      }
+    },
+    "remainingGates": [
+      "bind read-only live registry epoch, feed-config revision, sourcing-plan hash, and current oracle-admission revision",
+      "complete approved production oracle-parity signer attestation verification",
+      "execute UpsertOracleAdmission only after mainnet post-upgrade readiness"
+    ],
+    "summary": {
+      "anchorPolicyHash": "6803078b910d21921cfec9ba8fae201c8d8f12326758ab0e8a49e31139f9a195",
+      "createsOnchainProviderParser": false,
+      "externalProviderProgramLinkedInMimirProgram": false,
+      "invokesExternalProviderCpi": false,
+      "liveProviderAccountAcquisitionComplete": true,
+      "liveProviderEvidenceMustBeReducedToMimirHashes": true,
+      "onchainExternalOracleDependency": false,
+      "onchainOracleBoundaryHash": "7b84fa333a50e37eb43b41e59ce92d44ab8a07e3a66da9ae28b5b988c1b89b1f",
+      "onchainProviderAccountRequired": false,
+      "onchainProviderCpiRequired": false,
+      "onchainProviderParserRequired": false,
+      "onchainSignatureVerifierRequired": false,
+      "oracleAdmissionBoundaryPolicyHash": "d7a65c291c548fcd66400578b67f94ad23fd6d171eb3c920ada2bf600f13ef86",
+      "oracleAdmissionInputsReducedToMimirHashes": true,
+      "oracleAdmissionProductionInputTemplateComplete": true,
+      "oracleAdmissionRequestTemplateHash": "5848268753d1fe07013bc15356c125d2f154348f90779319d5757f1db608f00d",
+      "oracleParityProofHash": "71c8894ba79fdf029eaf9b04fb55252c976a7cfcc1553ff2e7439a9dcacc33b3",
+      "oracleParityProofSignerPubkeyHash": "a050837d85070582ccf7394b0988847cc312cb88259b894899f6f239cf1791a5",
+      "oracleParityReportHash": "e5152d9fc504a3c78ab730a28ace5e7088571f513994ec9399e742decbc0fed9",
+      "parsesExternalProviderAccountsOnchain": false,
+      "productionOracleParityAttestationComplete": false,
+      "productionReady": false,
+      "productionSignerApprovalRequestHash": "0ef43b6f9637ada93d1ca4bd5365b3d368d0d9266b872002349ea5dc5f0a5ce9",
+      "productionSignerInputTemplateComplete": true,
+      "productionSignerInputTemplateHash": "c64610183123e018d0fdf5ad79f62190582079d961632ec2949a2a894ffb42b1",
+      "providerLiveAcquisitionBoundToOracleAdmissionInputs": true,
+      "providerLiveAcquisitionHash": "d54953d40791702e00bd8823c69149a0b7456360ed6ba4666438513a7df8a18e",
+      "providerLiveAcquisitionRequestHash": "a09422ad47c2fd2a8e8c7fa986d39f5769fb14e5b1d2f323285046d158f4df5d",
+      "providerLiveExpectedFeedId": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+      "providerLiveExpectedProviderProgramId": "0cb7fabb52f7a648bb5b317d9a018b9057cb024774fafe01e6c4df98cc385881",
+      "providerLiveFeedIdMatchesAnchorPolicyFeedId": true,
+      "providerLiveObservedAnchorPolicyHash": "6803078b910d21921cfec9ba8fae201c8d8f12326758ab0e8a49e31139f9a195",
+      "providerLiveObservedAnchorPolicyHashMatchesAnchorPolicyHash": true,
+      "providerLiveObservedProviderFeedHash": "0d7c718ad7d99fa104dccc4131e5bd2e5c18f9e16a8822d386f762442a6ec4b4",
+      "providerLiveProgramIdMatchesAnchorPolicyProviderProgramId": true,
+      "providerLiveProviderFeedHashMatchesAnchorPolicyProviderFeedHash": true,
+      "pythSwitchboardLazerOnchainDependency": false,
+      "tierAEvidenceBundleHash": "f61d02d05fb199e463861441fd2bf769208c42a4b871cbfd5c757096c11a1500"
+    }
+  },
+  "safety": {
+    "createsOnchainProviderParser": false,
+    "deploysProgram": false,
+    "extendsProgramData": false,
+    "invokesExternalProviderCpi": false,
+    "loadsKeypair": false,
+    "note": "Builds the off-chain input contract for OracleAdmission from checked local Mimir hashes only. It does not fetch accounts, load keypairs, sign, send, extend ProgramData, deploy, parse provider accounts on-chain, perform CPI, or add Pyth/Switchboard/Lazer dependencies.",
+    "onchainExternalOracleDependency": false,
+    "onchainPythSwitchboardLazerDependency": false,
+    "onchainSignatureVerifierRequired": false,
+    "parsesExternalProviderAccounts": false,
+    "requiresExternalProviderAccounts": false,
+    "sendsTransactions": false,
+    "signsTransactions": false,
+    "usesRpc": false
+  },
+  "schema": "mimir-oracle-admission-production-inputs-template-v1"
+}

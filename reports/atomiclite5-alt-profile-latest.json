@@ -1,0 +1,46 @@
+{
+  "profile": "AtomicLite5 CPMM refresh + consumer",
+  "packetLimitBytes": 1232,
+  "programId": "A5QV8qriqY19uW2NMa3mhRzXkyrWLtoRf3kjFJRyPVBq",
+  "recentBlockhash": "11111111111111111111111111111111",
+  "atomicInstruction": {
+    "dataBytes": 519,
+    "accountMetas": 30,
+    "writableMetas": 7,
+    "signerMetas": 1,
+    "includesSystemProgram": true
+  },
+  "consumerInstruction": {
+    "dataBytes": 16,
+    "accountMetas": 8,
+    "writableMetas": 2,
+    "signerMetas": 0
+  },
+  "legacy": {
+    "bytes": null,
+    "fits": false,
+    "error": "Transaction too large: 1962 > 1232"
+  },
+  "v0NoAlt": {
+    "bytes": null,
+    "fits": false,
+    "error": "encoding overruns Uint8Array",
+    "staticAccountKeys": null,
+    "lookupTableCount": null,
+    "loadedWritableIndexes": null,
+    "loadedReadonlyIndexes": null,
+    "loadedAddressCount": null
+  },
+  "v0WithAlt": {
+    "bytes": 851,
+    "fits": true,
+    "error": null,
+    "staticAccountKeys": 3,
+    "lookupTableCount": 1,
+    "loadedWritableIndexes": 8,
+    "loadedReadonlyIndexes": 29,
+    "loadedAddressCount": 37
+  },
+  "altAddressCount": 37,
+  "conclusion": "v0+ALT fits where legacy does not"
+}

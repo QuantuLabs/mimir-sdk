@@ -1,0 +1,934 @@
+import type { Address } from "@solana/kit";
+import { bytesEqual, canonicalJson, concatBytes, domainHash, fromBase64, base64, hex, sha256, utf8 } from "./bytes.js";
+import { sha256 as sha256Sync } from "@noble/hashes/sha2.js";
+import { getPublicKeyFromAddress } from "@solana/addresses";
+import { signatureBytes, verifySignature } from "@solana/keys";
+import bs58 from "bs58";
+import { assertMimirBetaReviewedMessageV1 } from "./transactionV1.js";
+import type { MimirBetaCluster } from "./deployment.js";
+import type { MimirBetaEligiblePool } from "./discovery.js";
+import { betaError } from "./errors.js";
+import { validateMimirBetaDisplayName } from "./identity8004.js";
+import type {
+  MimirBetaAccountFingerprint,
+  MimirBetaInstruction,
+  MimirBetaInstructionAccount,
+  MimirBetaWriteEvidence,
+} from "./types.js";
+
+export type MimirBetaSourceOrdinal = 0 | 1 | 2 | 3 | 4;
+export type MimirBetaStageId = "mimir-create";
+export type MimirBetaStepId =
+  | "classic:proposal-init"
+  | `classic:source-append:${MimirBetaSourceOrdinal}`
+  | "classic:activate"
+  | `classic:source-initialize:${MimirBetaSourceOrdinal}`
+  | "classic:ready"
+  | `composite:classic-activate:${MimirBetaSourceOrdinal}`
+  | "composite:configure"
+  | "composite:existing-ready"
+  | `composite:existing-ready:${bigint}`
+  | "composite:activate";
+
+export interface MimirBetaExpectedWrite {
+  readonly address: Address;
+  readonly effect: "create" | "write" | "close" | "lamports" | "token-burn";
+  readonly ownerAfter: Address | null;
+  readonly dataLengthAfter: number | null;
+  readonly discriminatorHex: string | null;
+  readonly description: string;
+  readonly proof: MimirBetaExpectedWriteProof;
+}
+
+export type MimirBetaReconciliationCodec =
+  | "identity-agent-v1"
+  | "identity-display-name-v1"
+  | "mpl-core-asset-v1"
+  | "mpl-core-collection-v1"
+  | "feed-plan-proposal-v1"
+  | "classic-feed-v1"
+  | "composite-feed-v1"
+  | "ticker-claim-v1"
+  | "source-config-v0"
+  | "source-ring-v1"
+  | "native-mono-source-ring-v1"
+  | "native-mono-feed-twap-v0"
+  | "native-mono-feed-snapshot-v0"
+  | "feed-snapshot-v0"
+  | "feed-twap-sentinel-v0"
+  | "composite-snapshot-v1"
+  | "mimir-exact-layout-v1";
+
+export type MimirBetaAccountPostcondition =
+  | { readonly exists: false; readonly lamports: 0n }
+  | {
+      readonly exists: true;
+      readonly lamports: bigint;
+      readonly owner: Address;
+      readonly executable: boolean;
+      readonly data:
+        | { readonly kind: "exact"; readonly length: number; readonly sha256: string }
+        | { readonly kind: "sdk-codec"; readonly codec: MimirBetaReconciliationCodec; readonly length: number; readonly semanticHash: string };
+    };
+
+export type MimirBetaExpectedWriteProof =
+  | { readonly kind: "account"; readonly transition: "create" | "write" | "close"; readonly before: MimirBetaAccountFingerprint; readonly after: MimirBetaAccountPostcondition }
+  | { readonly kind: "lamports"; readonly programDeltaLamports: bigint }
+  | {
+      readonly kind: "spl-token-burn-checked";
+      readonly tokenProgram: Address;
+      readonly mint: Address;
+      readonly sourceTokenAccount: Address;
+      readonly authority: Address;
+      readonly amountRaw: bigint;
+      readonly decimals: number;
+      readonly outerInstructionIndex: number;
+    };
+
+export interface MimirBetaPlanStep {
+  readonly stepId: MimirBetaStepId;
+  readonly stage: MimirBetaStageId;
+  readonly ordinal: number;
+  readonly prerequisiteStepIds: readonly MimirBetaStepId[];
+  readonly requiredSigners: readonly Address[];
+  readonly expectedWrites: readonly MimirBetaExpectedWrite[];
+}
+
+export interface MimirBetaUnsignedPlan {
+  readonly schema: "mimir-beta-unsigned-plan";
+  readonly version: 1;
+  readonly kind: "classic" | "composite";
+  readonly draftHash: string;
+  readonly cluster: MimirBetaCluster;
+  readonly programId: Address;
+  readonly authority: Address;
+  readonly feedId: Address;
+  readonly feed: Address;
+  readonly identityAsset: Address;
+  readonly ticker: string;
+  readonly displayName: string | null;
+  readonly steps: readonly MimirBetaPlanStep[];
+}
+
+export interface MimirBetaPacketProfile {
+  readonly packetLimitBytes: 4096;
+  readonly serializedMessageBytes: number;
+  readonly serializedTransactionBytes: number;
+  readonly accountCount: number;
+  readonly instructionCount: number;
+  readonly signatureCount: number;
+  readonly config: MimirBetaTransactionV1Config;
+  readonly fitsPacketLimit: true;
+}
+
+export interface MimirBetaTransactionV1Config {
+  readonly computeUnitLimit: 1_400_000;
+  readonly loadedAccountsDataSizeLimit: 67_108_864;
+}
+
+export interface MimirBetaSimulationFacts {
+  readonly status: "succeeded";
+  readonly contextSlot: bigint;
+  readonly unitsConsumed: bigint | null;
+  readonly logsHash: string;
+  readonly returnDataHash: string | null;
+  readonly error: null;
+}
+
+export interface MimirBetaUnsignedTransaction {
+  readonly messageVersion: 1;
+  readonly feePayer: Address;
+  readonly recentBlockhash: string;
+  readonly lastValidBlockHeight: bigint;
+  readonly instructions: readonly MimirBetaInstruction[];
+  readonly requiredSigners: readonly Address[];
+  readonly serializedMessage: Uint8Array;
+  readonly serializedTransaction: Uint8Array;
+  readonly messageHash: string;
+  readonly config: MimirBetaTransactionV1Config;
+  readonly packet: MimirBetaPacketProfile;
+}
+
+export interface MimirBetaCreationReviewV1 {
+  readonly schema: "mimir-beta-creation-review";
+  readonly version: 1;
+  readonly draftHash: string;
+  readonly stepId: MimirBetaStepId;
+  readonly kind: "classic" | "composite";
+  readonly cluster: MimirBetaCluster;
+  readonly programId: Address;
+  readonly authority: Address;
+  readonly feedId: Address;
+  readonly feed: Address;
+  readonly identityAsset: Address;
+  readonly ticker: string;
+  readonly displayName: string | null;
+  readonly requiredSigners: readonly Address[];
+  readonly instructions: readonly Readonly<{
+    programAddress: Address;
+    accounts: readonly MimirBetaInstructionAccount[];
+    dataBase64: string;
+    dataSha256: string;
+  }>[];
+  readonly expectedWrites: readonly MimirBetaExpectedWrite[];
+  readonly messageHash: string;
+  readonly stepIntentHash: string;
+  readonly expectedWritesHash: string;
+  readonly packet: MimirBetaPacketProfile;
+  readonly simulation: MimirBetaSimulationFacts;
+  readonly warnings: readonly string[];
+}
+
+export interface MimirBetaPreparedStep {
+  readonly step: MimirBetaPlanStep;
+  readonly transaction: MimirBetaUnsignedTransaction;
+  readonly review: MimirBetaCreationReviewV1;
+  readonly canonicalReviewJson: string;
+  readonly reviewHash: string;
+}
+
+export interface MimirBetaSignerSignature {
+  readonly address: Address;
+  readonly signature: Uint8Array;
+}
+
+function compositeActivationCount(step: MimirBetaPlanStep): number {
+  return step.expectedWrites.filter((write) => write.proof.kind === "spl-token-burn-checked").length;
+}
+
+type CompositeCodecWrite = { readonly address: Address; readonly codec: string; readonly transition: "create" | "write" | "close" };
+
+function compositeCodecWrites(step: MimirBetaPlanStep): CompositeCodecWrite[] {
+  return step.expectedWrites.flatMap((write) => write.proof.kind === "account" && write.proof.after.exists &&
+    write.proof.after.data.kind === "sdk-codec"
+    ? [{ address: write.address, codec: write.proof.after.data.codec, transition: write.proof.transition }]
+    : []);
+}
+
+function nativeWriteCounts(writes: readonly CompositeCodecWrite[]) {
+  return {
+    ring: writes.filter(({ codec }) => codec === "native-mono-source-ring-v1").length,
+    twap: writes.filter(({ codec }) => codec === "native-mono-feed-twap-v0").length,
+    snapshot: writes.filter(({ codec }) => codec === "native-mono-feed-snapshot-v0").length,
+  };
+}
+
+function compositeReadinessInstructionCount(step: MimirBetaPlanStep): number {
+  const writes = compositeCodecWrites(step);
+  const native = nativeWriteCounts(writes);
+  if (native.ring !== native.twap || native.ring !== native.snapshot) return -1;
+  return writes.filter(({ codec }) => codec === "source-ring-v1" || codec === "feed-snapshot-v0").length + native.ring * 2;
+}
+
+function terminalInstructionCount(step: MimirBetaPlanStep): number {
+  const writes = compositeCodecWrites(step);
+  const native = nativeWriteCounts(writes);
+  if (native.ring !== native.twap || native.ring !== native.snapshot) return -1;
+  const readySources = writes.filter(({ codec }) => codec === "source-ring-v1").length;
+  const readySnapshot = writes.filter(({ codec }) => codec === "feed-snapshot-v0").length;
+  const nativePair = native.ring * 2;
+  const compositeRoot = writes.some(({ codec }) => codec === "composite-snapshot-v1") ? 1 : 0;
+  if (step.stepId === "composite:configure") return 4;
+  if (step.stepId === "composite:activate") return compositeActivationCount(step) === 0
+    ? readySources + readySnapshot + nativePair + compositeRoot
+    : 5 * (compositeActivationCount(step) - 1) + 4 + readySources + readySnapshot + nativePair + compositeRoot;
+  if (step.stepId.startsWith("composite:classic-activate:")) return 5 + readySources + readySnapshot + nativePair;
+  return (step.ordinal === 0 && step.prerequisiteStepIds.length === 0 ? 5 : 3) + readySources + readySnapshot + nativePair;
+}
+
+function isClassicActivationStep(stepId: MimirBetaStepId): boolean {
+  return stepId === "classic:activate" || stepId.startsWith("composite:classic-activate:");
+}
+
+export function isCompositeReadinessStep(stepId: string): stepId is Extract<MimirBetaStepId, `composite:existing-ready${string}`> {
+  return stepId === "composite:existing-ready" || /^composite:existing-ready:[1-9][0-9]*$/.test(stepId);
+}
+
+function validNativeRefreshPair(
+  ringInstruction: MimirBetaCreationReviewV1["instructions"][number],
+  twapInstruction: MimirBetaCreationReviewV1["instructions"][number],
+  ring: CompositeCodecWrite,
+  twap: CompositeCodecWrite,
+  snapshot: CompositeCodecWrite,
+  programId: Address,
+): boolean {
+  const ringData = fromBase64(ringInstruction.dataBase64);
+  const twapData = fromBase64(twapInstruction.dataBase64);
+  const ringTarget = ringInstruction.accounts[1];
+  const snapshotTarget = twapInstruction.accounts[0];
+  const twapTarget = twapInstruction.accounts[4];
+  const linkedRing = twapInstruction.accounts[6];
+  return ringData.length === 286 && twapData.length === 73 && ringData[0] === 77 && twapData[0] === 60 &&
+    bytesEqual(ringData.subarray(1, 33), twapData.subarray(1, 33)) && ringInstruction.programAddress === programId &&
+    twapInstruction.programAddress === programId && ringTarget?.address === ring.address && ringTarget.isWritable && !ringTarget.isSigner &&
+    snapshotTarget?.address === snapshot.address && snapshotTarget.isWritable && !snapshotTarget.isSigner &&
+    twapTarget?.address === twap.address && twapTarget.isWritable && !twapTarget.isSigner &&
+    linkedRing?.address === ring.address && !linkedRing.isWritable && !linkedRing.isSigner &&
+    ring.codec === "native-mono-source-ring-v1" && twap.codec === "native-mono-feed-twap-v0" &&
+    snapshot.codec === "native-mono-feed-snapshot-v0" && ring.transition === "write" && twap.transition === "write" &&
+    snapshot.transition === "write";
+}
+
+function validCodecInstruction(instruction: MimirBetaCreationReviewV1["instructions"][number],
+  expected: CompositeCodecWrite, programId: Address): boolean {
+  const tag = fromBase64(instruction.dataBase64)[0];
+  const target = instruction.accounts[tag === 77 ? 1 : tag === 82 ? 0 : tag === 65 ? 1 : -1];
+  const codec = tag === 77 ? "source-ring-v1" : tag === 82 ? "feed-snapshot-v0" :
+    tag === 65 ? "composite-snapshot-v1" : null;
+  return instruction.programAddress === programId && !!target?.isWritable && !target.isSigner &&
+    target.address === expected.address && expected.codec === codec &&
+    (tag !== 65 || expected.transition === "create");
+}
+
+function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: MimirBetaCreationReviewV1): boolean {
+  const burns = step.expectedWrites.flatMap((write) => write.proof.kind === "spl-token-burn-checked" ? [write.proof] : []);
+  if (burns.length === 0) {
+    const hasConfiguredPrerequisite = step.prerequisiteStepIds.length === 0 ||
+      step.prerequisiteStepIds.at(-1) === "composite:configure";
+    if (step.requiredSigners.length !== 1 || step.requiredSigners[0] !== review.authority ||
+      !hasConfiguredPrerequisite || review.packet.signatureCount !== 1) return false;
+    const writes = compositeCodecWrites(step).filter(({ codec }) => codec === "source-ring-v1" || codec === "feed-snapshot-v0" ||
+      codec === "native-mono-source-ring-v1" || codec === "native-mono-feed-twap-v0" ||
+      codec === "native-mono-feed-snapshot-v0" || codec === "composite-snapshot-v1");
+    const feeProofsValid = step.expectedWrites.every((write) => writes.some(({ address }) => address === write.address) ||
+      write.proof.kind === "lamports" || write.proof.kind === "account" && write.proof.transition === "write" &&
+      write.proof.after.exists && write.proof.after.owner === review.programId && write.proof.after.data.length === 160);
+    const roots = writes.filter(({ codec }) => codec === "composite-snapshot-v1");
+    if (!feeProofsValid || roots.length !== 1 || roots[0]!.transition !== "create" || writes.at(-1) !== roots[0]) return false;
+    const native = nativeWriteCounts(writes);
+    if (native.ring !== native.twap || native.ring !== native.snapshot ||
+      review.instructions.length !== writes.filter(({ codec }) => codec === "source-ring-v1" || codec === "feed-snapshot-v0" ||
+        codec === "composite-snapshot-v1").length + native.ring * 2) return false;
+    try {
+      let writeIndex = 0; let instructionIndex = 0;
+      while (writeIndex < writes.length) {
+        const expected = writes[writeIndex]!;
+        if (expected.codec === "native-mono-source-ring-v1") {
+          const twap = writes[writeIndex + 1]; const snapshot = writes[writeIndex + 2];
+          const ringInstruction = review.instructions[instructionIndex]; const twapInstruction = review.instructions[instructionIndex + 1];
+          if (!twap || !snapshot || !ringInstruction || !twapInstruction ||
+            !validNativeRefreshPair(ringInstruction, twapInstruction, expected, twap, snapshot, review.programId)) return false;
+          writeIndex += 3; instructionIndex += 2;
+        } else {
+          const instruction = review.instructions[instructionIndex];
+          if (!instruction || !validCodecInstruction(instruction, expected, review.programId)) return false;
+          writeIndex += 1; instructionIndex += 1;
+        }
+      }
+      return instructionIndex === review.instructions.length;
+    } catch { return false; }
+  }
+  const missingCount = burns.length - 1;
+  const burnIndexes = [...Array.from({ length: missingCount }, (_, index) => 7 * index + 4), 7 * missingCount + 3];
+  const first = burns[0]!;
+  if (!burns.every((burn, index) => burn.outerInstructionIndex === burnIndexes[index] &&
+    burn.tokenProgram === first.tokenProgram && burn.sourceTokenAccount === first.sourceTokenAccount && burn.mint === first.mint &&
+    burn.authority === first.authority && burn.decimals === first.decimals) ||
+    first.authority !== review.authority || review.instructions.length !== terminalInstructionCount(step)) return false;
+  try {
+    if (burnIndexes.some((outerIndex, index) => {
+      const instruction = review.instructions[outerIndex];
+      return !instruction || instruction.programAddress !== review.programId ||
+        fromBase64(instruction.dataBase64)[0] !== (index < missingCount ? 80 : 81);
+    })) return false;
+  } catch { return false; }
+  const assets = step.expectedWrites.flatMap((write) => write.proof.kind === "account" &&
+    write.proof.transition === "create" && write.proof.after.exists && write.proof.after.data.kind === "sdk-codec" &&
+    write.proof.after.data.codec === "mpl-core-asset-v1" ? [write.address] : []);
+  const expectedAssets = review.requiredSigners.slice(1);
+  return assets.length === burns.length && new Set(assets).size === assets.length &&
+    expectedAssets.length === assets.length && new Set(expectedAssets).size === expectedAssets.length &&
+    assets.every((asset) => expectedAssets.includes(asset)) && burnIndexes.every((outerIndex, index) => {
+      const instruction = review.instructions[outerIndex]!;
+      const data = fromBase64(instruction.dataBase64);
+      const identityIndex = data[0] === 81
+        ? 15 + data[120]! + Number(data.subarray(193, 225).some((byte) => byte !== 0))
+        : -1;
+      const identity = data[0] === 81 ? instruction.accounts[identityIndex] : instruction.accounts.at(-1);
+      return identity?.address === assets[index] && identity.isSigner;
+    }) && assets.at(-1) === review.identityAsset && review.packet.signatureCount === review.requiredSigners.length;
+}
+
+function validCompositeReadinessEnvelope(step: MimirBetaPlanStep, review: MimirBetaCreationReviewV1): boolean {
+  if (step.requiredSigners.length !== 1 || step.requiredSigners[0] !== review.authority ||
+    review.packet.signatureCount !== 1 || review.instructions.length === 0) return false;
+  const writes = compositeCodecWrites(step);
+  if (writes.length !== step.expectedWrites.length || writes.some(({ transition }) => transition !== "write") ||
+      review.instructions.length !== compositeReadinessInstructionCount(step)) return false;
+  try {
+    let writeIndex = 0; let instructionIndex = 0;
+    while (writeIndex < writes.length) {
+      const expected = writes[writeIndex]!;
+      if (expected.codec === "native-mono-source-ring-v1") {
+        const twap = writes[writeIndex + 1]; const snapshot = writes[writeIndex + 2];
+        const ringInstruction = review.instructions[instructionIndex]; const twapInstruction = review.instructions[instructionIndex + 1];
+        if (!twap || !snapshot || !ringInstruction || !twapInstruction ||
+          !validNativeRefreshPair(ringInstruction, twapInstruction, expected, twap, snapshot, review.programId)) return false;
+        writeIndex += 3; instructionIndex += 2;
+      } else {
+        const instruction = review.instructions[instructionIndex];
+        if (!instruction || !validCodecInstruction(instruction, expected, review.programId)) return false;
+        writeIndex += 1; instructionIndex += 1;
+      }
+    }
+    return instructionIndex === review.instructions.length;
+  } catch { return false; }
+}
+
+/**
+ * Verifies that wallet packaging preserved the reviewed message-first bytes and
+ * changed only the fixed trailing signature vector.
+ * This does not sign or send and must run only after the review receipt is persisted.
+ */
+export function assertMimirBetaFusedSignedTransaction(args: {
+  readonly preparedStep: MimirBetaPreparedStep;
+  readonly signedTransaction: Uint8Array;
+  readonly signatures: readonly MimirBetaSignerSignature[];
+}): void {
+  const { preparedStep } = args;
+  const expectedSigners = preparedStep.transaction.requiredSigners;
+  const readiness = isCompositeReadinessStep(preparedStep.step.stepId);
+  const expectedInstructionCount = readiness ? compositeReadinessInstructionCount(preparedStep.step) : terminalInstructionCount(preparedStep.step);
+  const expectedSignerCount = readiness ? 1 : preparedStep.step.stepId === "composite:activate"
+    ? compositeActivationCount(preparedStep.step) + 1 : 2;
+  if ((!isClassicActivationStep(preparedStep.step.stepId) && preparedStep.step.stepId !== "composite:configure" &&
+      preparedStep.step.stepId !== "composite:activate" && !readiness) ||
+    preparedStep.transaction.instructions.length !== expectedInstructionCount ||
+    !sameStringVector(expectedSigners, preparedStep.step.requiredSigners) ||
+    !sameStringVector(expectedSigners, preparedStep.review.requiredSigners) ||
+    expectedSigners.length !== expectedSignerCount || expectedSigners[0] !== preparedStep.review.authority ||
+    (isClassicActivationStep(preparedStep.step.stepId) && expectedSigners.at(-1) !== preparedStep.review.identityAsset) ||
+    preparedStep.transaction.packet.signatureCount !== expectedSignerCount ||
+    ((preparedStep.step.stepId === "composite:configure" || preparedStep.step.stepId === "composite:activate") &&
+      !validCompositeActivationEnvelope(preparedStep.step, preparedStep.review)) ||
+    (readiness && !validCompositeReadinessEnvelope(preparedStep.step, preparedStep.review)) ||
+    preparedStep.transaction.serializedTransaction[0] !== 0x81 ||
+    args.signedTransaction.length !== preparedStep.transaction.serializedTransaction.length || args.signedTransaction[0] !== 0x81 ||
+    args.signatures.length !== expectedSignerCount) {
+    betaError("RECEIPT_MISMATCH", "fused transaction/signature envelope invalid");
+  }
+  for (let index = 0; index < expectedSignerCount; index += 1) {
+    const supplied = args.signatures[index]!;
+    const start = preparedStep.transaction.serializedMessage.length + index * 64;
+    if (supplied.address !== expectedSigners[index] || supplied.signature.length !== 64 ||
+      supplied.signature.every((byte) => byte === 0) ||
+      preparedStep.transaction.serializedTransaction.subarray(start, start + 64).some((byte) => byte !== 0) ||
+      supplied.signature.some((byte, byteIndex) => args.signedTransaction[start + byteIndex] !== byte)) {
+      betaError("RECEIPT_MISMATCH", "missing, reordered, or mutated fused signature");
+    }
+  }
+  const packagedMessage = args.signedTransaction.subarray(0, preparedStep.transaction.serializedMessage.length);
+  if (packagedMessage.length !== preparedStep.transaction.serializedMessage.length ||
+    packagedMessage.some((byte, index) => byte !== preparedStep.transaction.serializedMessage[index]) ||
+    packagedMessage.some((byte, index) => byte !== preparedStep.transaction.serializedTransaction[index])) {
+    betaError("RECEIPT_MISMATCH", "signed transaction message differs from reviewed bytes");
+  }
+}
+
+export interface MimirBetaStageReceipt {
+  readonly schema: "mimir-beta-stage-receipt";
+  readonly version: 2;
+  readonly draftHash: string;
+  readonly stepId: MimirBetaStepId;
+  readonly attempt: 1 | 2;
+  readonly stepIntentHash: string;
+  readonly expectedWritesHash: string;
+  readonly reviewHash: string;
+  readonly messageHash: string;
+  readonly messageBase64: string;
+  readonly signature: string;
+  readonly retryOfSignature: string | null;
+  readonly reviewedStep: MimirBetaReviewedStepLineage;
+}
+
+export interface MimirBetaReviewedStepLineage {
+  readonly step: MimirBetaPlanStep;
+  readonly review: MimirBetaCreationReviewV1;
+  readonly canonicalReviewJson: string;
+  readonly reviewHash: string;
+}
+
+export type MimirBetaProvenObservation =
+  | { readonly state: "pending"; readonly stepId: MimirBetaStepId; readonly signature: string }
+  | {
+      readonly state: "expired";
+      readonly stepId: MimirBetaStepId;
+      readonly signature: string;
+      readonly observedSlot: bigint;
+      readonly messageHash: string;
+      readonly blockhash: string;
+      readonly evidenceHash: string;
+    }
+  | {
+      readonly state: "finalized";
+      readonly stepId: MimirBetaStepId;
+      readonly signature: string;
+      readonly observedSlot: bigint;
+      readonly accountContextSlot: bigint;
+      readonly messageHash: string;
+      readonly evidenceHash: string;
+      readonly writes: readonly MimirBetaWriteEvidence[];
+    }
+  | {
+      readonly state: "failed";
+      readonly stepId: MimirBetaStepId;
+      readonly signature: string;
+      readonly observedSlot: bigint;
+      readonly messageHash: string;
+      readonly errorHash: string;
+      readonly rollback: "baseline-matched" | "state-diverged";
+      readonly evidenceHash: string;
+    };
+
+/** @deprecated Proven observations replace caller-authored reconciliation claims. */
+export type ReconciliationObservation = MimirBetaProvenObservation;
+
+export interface MimirBetaStepReconciliation {
+  readonly stepId: MimirBetaStepId;
+  readonly state: "blocked" | "reviewable" | "pending" | "finalized" | "failed" | "conflict";
+  readonly finalizedSignature: string | null;
+  readonly observedSlot: bigint | null;
+}
+
+export interface MimirBetaCreationReconciliation {
+  readonly steps: readonly MimirBetaStepReconciliation[];
+  readonly action: "review-next-step" | "await-finality" | "retry-once" | "complete" | "blocked";
+  readonly nextStepId: MimirBetaStepId | null;
+  readonly observedSlot: bigint;
+}
+
+export interface MimirBetaPreparedCreation {
+  readonly schema: "mimir-beta-prepared-creation";
+  readonly version: 1;
+  readonly canonicalDraftJson: string;
+  readonly draftHash: string;
+  readonly selectedPools: readonly MimirBetaEligiblePool[] | null;
+  readonly plan: MimirBetaUnsignedPlan;
+  readonly reconciliation: MimirBetaCreationReconciliation;
+  readonly next: MimirBetaPreparedStep | null;
+}
+
+export interface MimirBetaPreparedConfiguredCompositeActivation extends MimirBetaPreparedCreation {
+  readonly provenance: Readonly<{
+    readonly source: "finalized-configured-accounts";
+    readonly configureTransactionStatus: "unknown";
+    readonly accountContextSlot: bigint;
+  }>;
+}
+
+const STEP_IDS = new Set<string>([
+  "classic:proposal-init",
+  "classic:source-append:0", "classic:source-append:1", "classic:source-append:2",
+  "classic:source-append:3", "classic:source-append:4", "classic:activate",
+  "classic:source-initialize:0", "classic:source-initialize:1", "classic:source-initialize:2",
+  "classic:source-initialize:3", "classic:source-initialize:4", "classic:ready",
+  "composite:classic-activate:0", "composite:classic-activate:1", "composite:classic-activate:2",
+  "composite:classic-activate:3", "composite:classic-activate:4", "composite:configure", "composite:existing-ready", "composite:activate",
+]);
+const validStepId = (stepId: string) => STEP_IDS.has(stepId) || isCompositeReadinessStep(stepId);
+const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const RECEIPT_KEYS = ["attempt", "draftHash", "expectedWritesHash", "messageBase64", "messageHash", "retryOfSignature", "reviewHash",
+  "reviewedStep", "schema", "signature", "stepId", "stepIntentHash", "version"] as const;
+const REVIEWED_STEP_KEYS = ["canonicalReviewJson", "review", "reviewHash", "step"] as const;
+const STEP_KEYS = ["expectedWrites", "ordinal", "prerequisiteStepIds", "requiredSigners", "stage", "stepId"] as const;
+const FORBIDDEN_PUBLIC_KEY_FRAGMENTS = Object.freeze([
+  "private", "secret", "seed", "keypair", "keymaterial", "wallet", "cryptokey",
+]);
+const FORBIDDEN_PUBLIC_KEYS = new Set([
+  "serializedmessage", "serializedtransaction", "transactionbytes", "messagebytes", "signedbytes", "signaturebytes",
+]);
+
+function isForbiddenPublicKey(key: string): boolean {
+  const normalized = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
+  return FORBIDDEN_PUBLIC_KEYS.has(normalized) || FORBIDDEN_PUBLIC_KEY_FRAGMENTS.some((fragment) => normalized.includes(fragment));
+}
+
+function exactKeys(value: object, expected: readonly string[]): boolean {
+  const actual = Object.keys(value).sort();
+  const wanted = [...expected].sort();
+  return actual.length === wanted.length && actual.every((key, index) => key === wanted[index]);
+}
+
+function publicSnapshot<T>(value: T): T {
+  if (value === null || typeof value === "string" || typeof value === "boolean" || typeof value === "bigint") return value;
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) betaError("RECEIPT_MISMATCH", "reviewed lineage contains a non-integer number");
+    return value;
+  }
+  if (value instanceof Uint8Array || typeof value !== "object") {
+    betaError("RECEIPT_MISMATCH", "reviewed lineage contains bytes or a non-public value");
+  }
+  if (Array.isArray(value)) return Object.freeze(value.map((entry) => publicSnapshot(entry))) as T;
+  if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) {
+    betaError("RECEIPT_MISMATCH", "reviewed lineage contains a non-plain object");
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, member] of Object.entries(value)) {
+    if (isForbiddenPublicKey(key) || member === undefined) {
+      betaError("RECEIPT_MISMATCH", "reviewed lineage contains a forbidden public field");
+    }
+    out[key] = publicSnapshot(member);
+  }
+  return Object.freeze(out) as T;
+}
+
+function jsonSafePublicValue(value: unknown): unknown {
+  if (typeof value === "bigint") return value.toString(10);
+  if (Array.isArray(value)) return value.map(jsonSafePublicValue);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, member]) => [key, jsonSafePublicValue(member)]));
+  return value;
+}
+
+function receiptBigint(value: unknown, label: string): bigint {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "string" && /^(?:0|[1-9][0-9]*)$/.test(value)) return BigInt(value);
+  return betaError("RECEIPT_MISMATCH", `reviewed lineage ${label} is not canonical unsigned bigint`);
+}
+
+function receiptSignedBigint(value: unknown, label: string): bigint {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "string" && /^(?:0|-?[1-9][0-9]*)$/.test(value)) return BigInt(value);
+  return betaError("RECEIPT_MISMATCH", `reviewed lineage ${label} is not canonical bigint`);
+}
+
+function reviveExpectedWrite(write: MimirBetaExpectedWrite): MimirBetaExpectedWrite {
+  const proof = write.proof;
+  if (proof.kind === "account") return { ...write, proof: { ...proof,
+    before: { ...proof.before, lamports: receiptBigint(proof.before.lamports, "account baseline lamports") },
+    after: { ...proof.after, lamports: receiptBigint(proof.after.lamports, "account post lamports") } as MimirBetaAccountPostcondition,
+  } };
+  if (proof.kind === "lamports") return { ...write, proof: { ...proof,
+    programDeltaLamports: receiptSignedBigint(proof.programDeltaLamports, "program lamport delta") } };
+  return { ...write, proof: { ...proof, amountRaw: receiptBigint(proof.amountRaw, "burn amount") } };
+}
+
+function reviveReviewedStep(lineage: MimirBetaReviewedStepLineage): MimirBetaReviewedStepLineage {
+  const step = { ...lineage.step, expectedWrites: lineage.step.expectedWrites.map(reviveExpectedWrite) };
+  const review = { ...lineage.review,
+    expectedWrites: lineage.review.expectedWrites.map(reviveExpectedWrite),
+    simulation: { ...lineage.review.simulation,
+      contextSlot: receiptBigint(lineage.review.simulation.contextSlot, "simulation slot"),
+      unitsConsumed: lineage.review.simulation.unitsConsumed === null ? null : receiptBigint(lineage.review.simulation.unitsConsumed, "simulation units"),
+    },
+  };
+  return { ...lineage, step, review };
+}
+
+function base58Length(value: string): number {
+  if (value.length === 0) return 0;
+  const bytes = [0];
+  for (const character of value) {
+    const digit = BASE58.indexOf(character);
+    if (digit < 0) return -1;
+    let carry = digit;
+    for (let index = 0; index < bytes.length; index += 1) {
+      carry += bytes[index]! * 58;
+      bytes[index] = carry & 0xff;
+      carry >>= 8;
+    }
+    while (carry > 0) { bytes.push(carry & 0xff); carry >>= 8; }
+  }
+  let zeroes = 0;
+  while (zeroes < value.length && value[zeroes] === "1") zeroes += 1;
+  return bytes.length + zeroes - (bytes.length === 1 && bytes[0] === 0 ? 1 : 0);
+}
+
+export async function createDraftHash(payload: object): Promise<{ readonly canonicalDraftJson: string; readonly draftHash: string }> {
+  const canonicalDraftJson = canonicalJson(payload as never);
+  return { canonicalDraftJson, draftHash: await domainHash("MIMIR_BETA_DRAFT_V1\0", canonicalDraftJson) };
+}
+
+export async function createReviewHash(payload: object): Promise<{ readonly canonicalReviewJson: string; readonly reviewHash: string }> {
+  const canonicalReviewJson = canonicalJson(payload as never);
+  return { canonicalReviewJson, reviewHash: await domainHash("MIMIR_BETA_REVIEW_V1\0", canonicalReviewJson) };
+}
+
+export async function createMessageHash(serializedMessage: Uint8Array): Promise<string> {
+  return hex(await sha256(serializedMessage));
+}
+
+export async function createExpectedWritesHash(writes: readonly MimirBetaExpectedWrite[]): Promise<string> {
+  return domainHash("MIMIR_BETA_EXPECTED_WRITES_V1\0", canonicalJson(writes as never));
+}
+
+export async function createStepIntentHash(args: {
+  readonly draftHash: string;
+  readonly step: MimirBetaPlanStep;
+  readonly expectedWritesHash: string;
+}): Promise<string> {
+  return domainHash("MIMIR_BETA_STEP_INTENT_V1\0", canonicalJson(args as never));
+}
+
+/**
+ * Snapshots the public reviewed lineage before a caller persists a signed-stage receipt.
+ * This helper never signs, sends, or persists transaction bytes.
+ */
+export function createMimirBetaStageReceipt(args: {
+  readonly preparedStep: MimirBetaPreparedStep;
+  readonly signature: string;
+  readonly attempt: 1 | 2;
+  readonly retryOfSignature: string | null;
+}): MimirBetaStageReceipt {
+  if (args.preparedStep.step.stepId !== args.preparedStep.review.stepId ||
+    args.preparedStep.transaction.messageHash !== args.preparedStep.review.messageHash ||
+    !/^[0-9a-f]{64}$/.test(args.preparedStep.reviewHash) ||
+    args.preparedStep.canonicalReviewJson.length === 0 ||
+    !sameStringVector(args.preparedStep.step.requiredSigners, args.preparedStep.review.requiredSigners) ||
+    !sameStringVector(args.preparedStep.transaction.requiredSigners, args.preparedStep.review.requiredSigners) ||
+    canonicalJson(args.preparedStep.step.expectedWrites as never) !== canonicalJson(args.preparedStep.review.expectedWrites as never)) {
+    betaError("RECEIPT_MISMATCH", "prepared step public review binding invalid");
+  }
+  const reviewedStep = publicSnapshot<MimirBetaReviewedStepLineage>({
+    step: args.preparedStep.step,
+    review: args.preparedStep.review,
+    canonicalReviewJson: args.preparedStep.canonicalReviewJson,
+    reviewHash: args.preparedStep.reviewHash,
+  });
+  const receipt: MimirBetaStageReceipt = {
+    schema: "mimir-beta-stage-receipt",
+    version: 2,
+    draftHash: reviewedStep.review.draftHash,
+    stepId: reviewedStep.step.stepId,
+    attempt: args.attempt,
+    stepIntentHash: reviewedStep.review.stepIntentHash,
+    expectedWritesHash: reviewedStep.review.expectedWritesHash,
+    reviewHash: reviewedStep.reviewHash,
+    messageHash: reviewedStep.review.messageHash,
+    messageBase64: base64(args.preparedStep.transaction.serializedMessage),
+    signature: args.signature,
+    retryOfSignature: args.retryOfSignature,
+    reviewedStep,
+  };
+  Object.defineProperty(receipt, "toJSON", { enumerable: false, value: () => jsonSafePublicValue(receipt) });
+  Object.freeze(receipt);
+  validateStageReceipt(receipt);
+  return receipt;
+}
+
+export function validateStageReceipt(receipt: MimirBetaStageReceipt): void {
+  const lineage = receipt?.reviewedStep;
+  if (!receipt || typeof receipt !== "object" || !exactKeys(receipt, RECEIPT_KEYS) ||
+    receipt.schema !== "mimir-beta-stage-receipt" || receipt.version !== 2 ||
+    !validStepId(receipt.stepId) || (receipt.attempt !== 1 && receipt.attempt !== 2) ||
+    !/^[0-9a-f]{64}$/.test(receipt.draftHash) || !/^[0-9a-f]{64}$/.test(receipt.reviewHash) ||
+    !/^[0-9a-f]{64}$/.test(receipt.messageHash) || typeof receipt.messageBase64 !== "string" || !/^[0-9a-f]{64}$/.test(receipt.stepIntentHash) ||
+    !/^[0-9a-f]{64}$/.test(receipt.expectedWritesHash) || base58Length(receipt.signature) !== 64 ||
+    (receipt.attempt === 1 ? receipt.retryOfSignature !== null : base58Length(receipt.retryOfSignature ?? "") !== 64) ||
+    !lineage || typeof lineage !== "object" || !exactKeys(lineage, REVIEWED_STEP_KEYS) ||
+    !lineage.step || typeof lineage.step !== "object" || !exactKeys(lineage.step, STEP_KEYS) ||
+    !lineage.review || typeof lineage.review !== "object" || typeof lineage.canonicalReviewJson !== "string" ||
+    !/^[0-9a-f]{64}$/.test(lineage.reviewHash) || !Array.isArray(lineage.step.prerequisiteStepIds) ||
+    !Array.isArray(lineage.step.requiredSigners) || !Array.isArray(lineage.step.expectedWrites) ||
+    !Array.isArray(lineage.review.requiredSigners) || !Array.isArray(lineage.review.instructions) ||
+    !Array.isArray(lineage.review.expectedWrites)) {
+    betaError("RECEIPT_MISMATCH", "receipt schema/hash/signature invalid");
+  }
+  publicSnapshot(lineage);
+}
+
+/** Recomputes every public reviewed-step binding carried by a durable receipt. */
+export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageReceipt): Promise<MimirBetaReviewedStepLineage> {
+  validateStageReceipt(receipt);
+  const revived = reviveReviewedStep(receipt.reviewedStep);
+  const { step, review, canonicalReviewJson, reviewHash } = revived;
+  const expectedWritesHash = await createExpectedWritesHash(step.expectedWrites);
+  const stepIntentHash = await createStepIntentHash({ draftHash: receipt.draftHash, step, expectedWritesHash });
+  const recomputedReview = await createReviewHash(review);
+  const instructionsValid = review.instructions.every((instruction) => {
+    if (!instruction || typeof instruction !== "object" || typeof instruction.programAddress !== "string" ||
+      !Array.isArray(instruction.accounts) || typeof instruction.dataBase64 !== "string" ||
+      !/^[0-9a-f]{64}$/.test(instruction.dataSha256)) return false;
+    try {
+      const data = fromBase64(instruction.dataBase64);
+      return instruction.accounts.every((account) => account && typeof account.address === "string" &&
+        typeof account.isSigner === "boolean" && typeof account.isWritable === "boolean") && data.length >= 0;
+    } catch { return false; }
+  });
+  const instructionHashes = await Promise.all(review.instructions.map(async (instruction) =>
+    hex(await sha256(fromBase64(instruction.dataBase64)))));
+  const readiness = isCompositeReadinessStep(step.stepId);
+  const terminal = isClassicActivationStep(step.stepId) || step.stepId === "composite:configure" || step.stepId === "composite:activate";
+  const expectedInstructionCount = readiness ? compositeReadinessInstructionCount(step) : terminalInstructionCount(step);
+  const expectedSignerCount = step.stepId === "composite:activate" ? compositeActivationCount(step) + 1 : 2;
+  if (review.schema !== "mimir-beta-creation-review" || review.version !== 1 || review.draftHash !== receipt.draftHash ||
+    review.stepId !== receipt.stepId || step.stepId !== receipt.stepId || step.stage !== "mimir-create" ||
+    !Number.isSafeInteger(step.ordinal) || step.ordinal < 0 || step.prerequisiteStepIds.some((id) => !validStepId(id)) ||
+    new Set(step.prerequisiteStepIds).size !== step.prerequisiteStepIds.length ||
+    !sameStringVector(step.requiredSigners, review.requiredSigners) || new Set(step.requiredSigners).size !== step.requiredSigners.length ||
+    canonicalJson(step.expectedWrites as never) !== canonicalJson(review.expectedWrites as never) ||
+    receipt.expectedWritesHash !== expectedWritesHash || review.expectedWritesHash !== expectedWritesHash ||
+    receipt.stepIntentHash !== stepIntentHash || review.stepIntentHash !== stepIntentHash ||
+    receipt.messageHash !== review.messageHash || !/^[0-9a-f]{64}$/.test(review.messageHash) ||
+    receipt.reviewHash !== reviewHash || reviewHash !== recomputedReview.reviewHash ||
+    canonicalReviewJson !== recomputedReview.canonicalReviewJson || !instructionsValid ||
+    instructionHashes.some((hash, index) => hash !== review.instructions[index]!.dataSha256) ||
+    !review.packet || typeof review.packet !== "object" || review.packet.packetLimitBytes !== 4096 ||
+    review.packet.config?.computeUnitLimit !== 1_400_000 ||
+    review.packet.config?.loadedAccountsDataSizeLimit !== 67_108_864 ||
+    review.authority !== review.requiredSigners[0] ||
+    !/^[A-Z0-9]{1,7}$/.test(review.ticker) ||
+    (terminal && (review.requiredSigners.length !== expectedSignerCount ||
+      isClassicActivationStep(step.stepId) && review.requiredSigners.at(-1) !== review.identityAsset ||
+      review.instructions.length !== expectedInstructionCount || review.packet.signatureCount !== expectedSignerCount)) ||
+    (readiness && review.instructions.length !== expectedInstructionCount) ||
+    ((step.stepId === "composite:configure" || step.stepId === "composite:activate") &&
+      !validCompositeActivationEnvelope(step, review)) ||
+    (isCompositeReadinessStep(step.stepId) && !validCompositeReadinessEnvelope(step, review)) ||
+    (review.kind === "classic" ? review.displayName !== null : typeof review.displayName !== "string")) {
+    betaError("RECEIPT_MISMATCH", "receipt reviewed-step authority invalid");
+  }
+  if (review.kind === "composite") {
+    try { validateMimirBetaDisplayName(review.displayName as string); }
+    catch { betaError("RECEIPT_MISMATCH", "receipt display name is not canonical"); }
+  }
+  let messageBytes: Uint8Array;
+  let signature: Uint8Array;
+  try {
+    messageBytes = fromBase64(receipt.messageBase64);
+    signature = Uint8Array.from(bs58.decode(receipt.signature));
+  } catch { return betaError("RECEIPT_MISMATCH", "receipt message/signature encoding invalid"); }
+  if (messageBytes.length < 1 || messageBytes.length > 4096 || base64(messageBytes) !== receipt.messageBase64 ||
+    hex(await sha256(messageBytes)) !== receipt.messageHash) betaError("RECEIPT_MISMATCH", "receipt message encoding/hash invalid");
+  const parsed = assertMimirBetaReviewedMessageV1(messageBytes, revived);
+  if (parsed.staticAccountKeys[0] !== review.authority || signature.length !== 64 ||
+    !(await verifySignature(await getPublicKeyFromAddress(review.authority), signatureBytes(signature), messageBytes))) {
+    betaError("RECEIPT_MISMATCH", "receipt payer signature is not authentic");
+  }
+  return revived;
+}
+
+function sameStringVector(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function validExpiredObservation(receipt: MimirBetaStageReceipt, observation: Extract<MimirBetaProvenObservation, { state: "expired" }>): boolean {
+  const parsed = assertMimirBetaReviewedMessageV1(fromBase64(receipt.messageBase64), receipt.reviewedStep);
+  const canonical = canonicalJson({ stepId: observation.stepId, signature: observation.signature, messageHash: observation.messageHash,
+    blockhash: observation.blockhash, observedSlot: observation.observedSlot });
+  return observation.blockhash === parsed.blockhash && observation.observedSlot >= 0n &&
+    observation.evidenceHash === hex(sha256Sync(concatBytes(utf8("MIMIR_BETA_EXPIRED_EVIDENCE_V1\0"), utf8(canonical))));
+}
+
+export function reconcileStepReceipts(args: {
+  readonly draftHash: string;
+  readonly steps: readonly MimirBetaPlanStep[];
+  readonly receipts: readonly MimirBetaStageReceipt[];
+  readonly observations: readonly MimirBetaProvenObservation[];
+  readonly observedSlot: bigint;
+}): MimirBetaCreationReconciliation {
+  const ordered = args.steps;
+  if (ordered.length === 0 || new Set(ordered.map((step) => step.stepId)).size !== ordered.length ||
+    ordered.some((step, index) => step.ordinal !== index || !validStepId(step.stepId))) {
+    betaError("INVALID_ARGUMENT", "invalid ordered step plan");
+  }
+  const receiptMap = new Map<MimirBetaStepId, MimirBetaStageReceipt[]>();
+  for (const receipt of args.receipts) {
+    validateStageReceipt(receipt);
+    const plannedStep = ordered.find((step) => step.stepId === receipt.stepId);
+    if (receipt.draftHash !== args.draftHash || !plannedStep ||
+      canonicalJson(plannedStep as never) !== canonicalJson(receipt.reviewedStep.step as never) ||
+      receipt.reviewedStep.review.draftHash !== receipt.draftHash || receipt.reviewedStep.review.stepId !== receipt.stepId ||
+      receipt.reviewedStep.reviewHash !== receipt.reviewHash || receipt.reviewedStep.review.messageHash !== receipt.messageHash ||
+      receipt.reviewedStep.review.expectedWritesHash !== receipt.expectedWritesHash ||
+      receipt.reviewedStep.review.stepIntentHash !== receipt.stepIntentHash) {
+      betaError("RECEIPT_MISMATCH", "receipt bound to another draft or step");
+    }
+    const list = receiptMap.get(receipt.stepId) ?? [];
+    if (list.some((other) => other.attempt === receipt.attempt || other.signature === receipt.signature)) {
+      betaError("RECEIPT_MISMATCH", "replayed receipt");
+    }
+    if (list.length > 0 && (list[0]!.stepIntentHash !== receipt.stepIntentHash || list[0]!.expectedWritesHash !== receipt.expectedWritesHash ||
+      receipt.retryOfSignature !== list[0]!.signature || receipt.reviewHash === list[0]!.reviewHash ||
+      receipt.messageHash === list[0]!.messageHash || receipt.signature === list[0]!.signature)) {
+      betaError("RECEIPT_MISMATCH", "retry intent or fresh transaction binding invalid");
+    }
+    if (list.length >= 2) betaError("UNCHANGED_RETRY_EXHAUSTED", `step ${receipt.stepId} has more than two attempts`);
+    list.push(receipt);
+    receiptMap.set(receipt.stepId, list);
+  }
+  const observationMap = new Map<string, MimirBetaProvenObservation>();
+  for (const observation of args.observations) {
+    const key = `${observation.stepId}:${observation.signature}`;
+    if (observationMap.has(key)) betaError("RECEIPT_MISMATCH", "duplicate observation");
+    observationMap.set(key, observation);
+  }
+  const states: MimirBetaStepReconciliation[] = [];
+  const finalized = new Set<MimirBetaStepId>();
+  let action: MimirBetaCreationReconciliation["action"] = "complete";
+  let nextStepId: MimirBetaStepId | null = null;
+  let terminalChosen = false;
+  for (const step of ordered) {
+    const receipts = [...(receiptMap.get(step.stepId) ?? [])].sort((a, b) => a.attempt - b.attempt);
+    const prerequisitesMet = step.prerequisiteStepIds.every((id) => finalized.has(id));
+    let state: MimirBetaStepReconciliation["state"];
+    let signature: string | null = null;
+    let observedSlot: bigint | null = null;
+    if (receipts.length === 0) {
+      if (!prerequisitesMet) state = "blocked";
+      else state = "reviewable";
+    } else {
+      const receipt = receipts.at(-1)!;
+      const observation = observationMap.get(`${step.stepId}:${receipt.signature}`);
+      observedSlot = observation && observation.state !== "pending" ? observation.observedSlot : null;
+      if (!observation || observation.state === "pending") state = "pending";
+      else if (observation.messageHash !== receipt.messageHash) {
+        state = "conflict";
+        signature = observation.signature;
+      } else if (observation.state === "failed") {
+        state = observation.rollback === "baseline-matched" ? "failed" : "conflict";
+        signature = observation.signature;
+        if (receipt.attempt === 2 && observation.rollback === "baseline-matched") betaError("UNCHANGED_RETRY_EXHAUSTED", `step ${step.stepId} failed twice`);
+      } else if (observation.state === "expired") {
+        state = validExpiredObservation(receipt, observation) ? "blocked" : "conflict";
+        signature = observation.signature;
+      } else if (observation.accountContextSlot >= observation.observedSlot && /^[0-9a-f]{64}$/.test(observation.evidenceHash) &&
+        observation.writes.length === step.expectedWrites.length && observation.writes.every((write, index) => {
+          const expected = step.expectedWrites[index];
+          const expectedKind = expected?.proof.kind === "spl-token-burn-checked" ? "spl-token-burn-checked" : expected?.proof.kind;
+          return write.index === index && write.address === expected?.address && write.kind === expectedKind &&
+            /^[0-9a-f]{64}$/.test(write.evidenceHash);
+        })) {
+        state = "finalized";
+        signature = observation.signature;
+        finalized.add(step.stepId);
+      } else {
+        state = "conflict";
+        signature = observation.signature;
+      }
+    }
+    states.push({ stepId: step.stepId, state, finalizedSignature: signature, observedSlot });
+    if (!terminalChosen && state !== "finalized") {
+      terminalChosen = true;
+      nextStepId = step.stepId;
+      if (state === "reviewable") action = "review-next-step";
+      else if (state === "pending") action = "await-finality";
+      else if (state === "failed") action = "retry-once";
+      else action = "blocked";
+    }
+  }
+  return { steps: states, action, nextStepId, observedSlot: args.observedSlot };
+}
+
+/** Backwards-compatible name; reconciliation is step-bound in the beta facade. */
+export const reconcileStageReceipts = reconcileStepReceipts;
+
+export function verifyOrphanIdentityBinding(args: {
+  readonly expectedDraftHash: string;
+  readonly receipt: MimirBetaStageReceipt;
+  readonly creatorMatches: boolean;
+  readonly assetMatches: boolean;
+  readonly atomDisabled: boolean;
+  readonly collectionMatches: boolean;
+  readonly pointerLockedAndMatches: boolean;
+  readonly coreOwnerVerified: boolean;
+  readonly conflictingMimirConfigExists: boolean;
+}): void {
+  validateStageReceipt(args.receipt);
+  if (!isClassicActivationStep(args.receipt.stepId) && args.receipt.stepId !== "composite:configure" &&
+    args.receipt.stepId !== "composite:activate" ||
+    args.receipt.draftHash !== args.expectedDraftHash ||
+    !args.creatorMatches || !args.assetMatches || !args.atomDisabled || !args.collectionMatches ||
+    !args.pointerLockedAndMatches || !args.coreOwnerVerified || args.conflictingMimirConfigExists) {
+    betaError("RECONCILIATION_CONFLICT", "orphan identity binding mismatch");
+  }
+}

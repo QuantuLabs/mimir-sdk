@@ -1,0 +1,560 @@
+{
+  "hashDomain": "MIMIR_ROUTEABLE_DEPTH_PRODUCTION_INPUTS_TEMPLATE_V1",
+  "inputTemplateHash": "b81da083ed9b8f1519ea39e3855fc81237e7941714422c12fc8280e1c8e141fe",
+  "mode": "offline-production-routeable-depth-input-contract",
+  "payload": {
+    "calibrationJsonTemplate": {
+      "fixtures": [
+        {
+          "capitalRequiredFloor": "130000",
+          "economicLossFloor": "121000",
+          "fixtureId": "orca-whirlpool-tick-array-v1",
+          "minLiquidityAgeSlots": "64",
+          "observationCount": "<positive-integer>",
+          "observationWindowSlots": "<positive-decimal-slots>",
+          "source": "<production-observation-source>"
+        },
+        {
+          "capitalRequiredFloor": "140000",
+          "economicLossFloor": "122000",
+          "fixtureId": "raydium-clmm-tick-array-v1",
+          "minLiquidityAgeSlots": "64",
+          "observationCount": "<positive-integer>",
+          "observationWindowSlots": "<positive-decimal-slots>",
+          "source": "<production-observation-source>"
+        },
+        {
+          "capitalRequiredFloor": "120000",
+          "economicLossFloor": "110000",
+          "fixtureId": "meteora-dlmm-three-bin-array-v1",
+          "minLiquidityAgeSlots": "64",
+          "observationCount": "<positive-integer>",
+          "observationWindowSlots": "<positive-decimal-slots>",
+          "source": "<production-observation-source>"
+        },
+        {
+          "capitalRequiredFloor": "132000",
+          "economicLossFloor": "116000",
+          "fixtureId": "openbook-l2-book-v1",
+          "minLiquidityAgeSlots": "64",
+          "observationCount": "<positive-integer>",
+          "observationWindowSlots": "<positive-decimal-slots>",
+          "source": "<production-observation-source>"
+        }
+      ]
+    },
+    "environment": {
+      "calibrationCommand": "NO_DNA=1 MIMIR_ROUTEABLE_DEPTH_CALIBRATION_JSON=<path> npm run evidence:routeable-depth-production-calibration",
+      "calibrationJsonEnv": "MIMIR_ROUTEABLE_DEPTH_CALIBRATION_JSON",
+      "liveAccountsJsonEnv": "MIMIR_ROUTEABLE_DEPTH_LIVE_ACCOUNTS_JSON",
+      "liveAcquisitionCommand": "NO_DNA=1 MIMIR_ROUTEABLE_DEPTH_LIVE_ACCOUNTS_JSON=<path> MIMIR_ROUTEABLE_DEPTH_LIVE_RPC_URL=<read-only-rpc> npm run evidence:routeable-depth-live-acquisition",
+      "liveRpcUrlEnv": "MIMIR_ROUTEABLE_DEPTH_LIVE_RPC_URL"
+    },
+    "fixtureInputContracts": [
+      {
+        "adapterName": "Orca Whirlpool",
+        "adapterType": 0,
+        "calibration": {
+          "capitalRequiredFloor": "130000",
+          "economicLossFloor": "121000",
+          "minLiquidityAgeSlotsFloor": "64",
+          "observationCountMinimum": 1,
+          "observationWindowSlotsMinimum": "1",
+          "sourceRequirement": "ASCII production observation label, 1..128 bytes, from retained live market observations"
+        },
+        "executableOnchainAdapter": true,
+        "fixtureId": "orca-whirlpool-tick-array-v1",
+        "liveAccounts": {
+          "accountCount": 8,
+          "requests": [
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+              "liveAccountPlaceholder": "<orca-whirlpool-tick-array-v1:source-config:base58-public-key>",
+              "minDataLength": 384,
+              "role": "source-config"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+              "liveAccountPlaceholder": "<orca-whirlpool-tick-array-v1:pool:base58-public-key>",
+              "minDataLength": 512,
+              "role": "pool"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+              "liveAccountPlaceholder": "<orca-whirlpool-tick-array-v1:whirlpools-config:base58-public-key>",
+              "minDataLength": 128,
+              "role": "whirlpools-config"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+              "liveAccountPlaceholder": "<orca-whirlpool-tick-array-v1:base-vault:base58-public-key>",
+              "minDataLength": 165,
+              "role": "base-vault"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+              "liveAccountPlaceholder": "<orca-whirlpool-tick-array-v1:quote-vault:base58-public-key>",
+              "minDataLength": 165,
+              "role": "quote-vault"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+              "liveAccountPlaceholder": "<orca-whirlpool-tick-array-v1:tick-array-lower:base58-public-key>",
+              "minDataLength": 512,
+              "role": "tick-array-lower"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+              "liveAccountPlaceholder": "<orca-whirlpool-tick-array-v1:tick-array-active:base58-public-key>",
+              "minDataLength": 512,
+              "role": "tick-array-active"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "0e03685f8e909053e458121c66f5a76aedc7706aa11c82f8aa952a8f2b7879a9",
+              "liveAccountPlaceholder": "<orca-whirlpool-tick-array-v1:tick-array-upper:base58-public-key>",
+              "minDataLength": 512,
+              "role": "tick-array-upper"
+            }
+          ]
+        },
+        "productionPriorityBlockingReasons": [],
+        "productionPriorityEligible": true,
+        "sourceLayout": "orca-whirlpool-pool-plus-tick-arrays-v1"
+      },
+      {
+        "adapterName": "Raydium CLMM",
+        "adapterType": 1,
+        "calibration": {
+          "capitalRequiredFloor": "140000",
+          "economicLossFloor": "122000",
+          "minLiquidityAgeSlotsFloor": "64",
+          "observationCountMinimum": 1,
+          "observationWindowSlotsMinimum": "1",
+          "sourceRequirement": "ASCII production observation label, 1..128 bytes, from retained live market observations"
+        },
+        "executableOnchainAdapter": true,
+        "fixtureId": "raydium-clmm-tick-array-v1",
+        "liveAccounts": {
+          "accountCount": 7,
+          "requests": [
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+              "liveAccountPlaceholder": "<raydium-clmm-tick-array-v1:source-config:base58-public-key>",
+              "minDataLength": 384,
+              "role": "source-config"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+              "liveAccountPlaceholder": "<raydium-clmm-tick-array-v1:pool:base58-public-key>",
+              "minDataLength": 1544,
+              "role": "pool"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+              "liveAccountPlaceholder": "<raydium-clmm-tick-array-v1:base-vault:base58-public-key>",
+              "minDataLength": 165,
+              "role": "base-vault"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+              "liveAccountPlaceholder": "<raydium-clmm-tick-array-v1:quote-vault:base58-public-key>",
+              "minDataLength": 165,
+              "role": "quote-vault"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+              "liveAccountPlaceholder": "<raydium-clmm-tick-array-v1:tick-array-lower:base58-public-key>",
+              "minDataLength": 10240,
+              "role": "tick-array-lower"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+              "liveAccountPlaceholder": "<raydium-clmm-tick-array-v1:tick-array-active:base58-public-key>",
+              "minDataLength": 10240,
+              "role": "tick-array-active"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e",
+              "liveAccountPlaceholder": "<raydium-clmm-tick-array-v1:tick-array-upper:base58-public-key>",
+              "minDataLength": 10240,
+              "role": "tick-array-upper"
+            }
+          ]
+        },
+        "productionPriorityBlockingReasons": [],
+        "productionPriorityEligible": true,
+        "sourceLayout": "raydium-clmm-pool-plus-tick-arrays-v1"
+      },
+      {
+        "adapterName": "Meteora DLMM",
+        "adapterType": 3,
+        "calibration": {
+          "capitalRequiredFloor": "120000",
+          "economicLossFloor": "110000",
+          "minLiquidityAgeSlotsFloor": "64",
+          "observationCountMinimum": 1,
+          "observationWindowSlotsMinimum": "1",
+          "sourceRequirement": "ASCII production observation label, 1..128 bytes, from retained live market observations"
+        },
+        "executableOnchainAdapter": true,
+        "fixtureId": "meteora-dlmm-three-bin-array-v1",
+        "liveAccounts": {
+          "accountCount": 7,
+          "requests": [
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+              "liveAccountPlaceholder": "<meteora-dlmm-three-bin-array-v1:source-config:base58-public-key>",
+              "minDataLength": 384,
+              "role": "source-config"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+              "liveAccountPlaceholder": "<meteora-dlmm-three-bin-array-v1:lb-pair:base58-public-key>",
+              "minDataLength": 512,
+              "role": "lb-pair"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+              "liveAccountPlaceholder": "<meteora-dlmm-three-bin-array-v1:base-vault:base58-public-key>",
+              "minDataLength": 165,
+              "role": "base-vault"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "06ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a9",
+              "liveAccountPlaceholder": "<meteora-dlmm-three-bin-array-v1:quote-vault:base58-public-key>",
+              "minDataLength": 165,
+              "role": "quote-vault"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+              "liveAccountPlaceholder": "<meteora-dlmm-three-bin-array-v1:lower-bin-array:base58-public-key>",
+              "minDataLength": 512,
+              "role": "lower-bin-array"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+              "liveAccountPlaceholder": "<meteora-dlmm-three-bin-array-v1:active-bin-array:base58-public-key>",
+              "minDataLength": 512,
+              "role": "active-bin-array"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "04e9e12fbc84e826c932cce9e2640cce15590c1c6273b0925708ba3b8520b0bc",
+              "liveAccountPlaceholder": "<meteora-dlmm-three-bin-array-v1:upper-bin-array:base58-public-key>",
+              "minDataLength": 512,
+              "role": "upper-bin-array"
+            }
+          ]
+        },
+        "productionPriorityBlockingReasons": [],
+        "productionPriorityEligible": true,
+        "sourceLayout": "meteora-dlmm-lower-active-upper-bin-arrays-v1"
+      },
+      {
+        "adapterName": "OpenBook",
+        "adapterType": 4,
+        "calibration": {
+          "capitalRequiredFloor": "132000",
+          "economicLossFloor": "116000",
+          "minLiquidityAgeSlotsFloor": "64",
+          "observationCountMinimum": 1,
+          "observationWindowSlotsMinimum": "1",
+          "sourceRequirement": "support-only retained observations; production priority requires separate non-dust executed-turnover, live-flow, and depth calibration"
+        },
+        "executableOnchainAdapter": false,
+        "fixtureId": "openbook-l2-book-v1",
+        "liveAccounts": {
+          "accountCount": 5,
+          "requests": [
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "a2f57c009c317dc190ca1cd1ec01454691b2b7fc314d19a634eb71fc1cb73e52",
+              "liveAccountPlaceholder": "<openbook-l2-book-v1:source-config:base58-public-key>",
+              "minDataLength": 384,
+              "role": "source-config"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "0bfebfbdfbabfad0b46571bf958c1eb824787bb0994bb1846b2978071e1799be",
+              "liveAccountPlaceholder": "<openbook-l2-book-v1:market:base58-public-key>",
+              "minDataLength": 848,
+              "role": "market"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "0bfebfbdfbabfad0b46571bf958c1eb824787bb0994bb1846b2978071e1799be",
+              "liveAccountPlaceholder": "<openbook-l2-book-v1:bids:base58-public-key>",
+              "minDataLength": 90952,
+              "role": "bids"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "0bfebfbdfbabfad0b46571bf958c1eb824787bb0994bb1846b2978071e1799be",
+              "liveAccountPlaceholder": "<openbook-l2-book-v1:asks:base58-public-key>",
+              "minDataLength": 90952,
+              "role": "asks"
+            },
+            {
+              "allowExecutable": false,
+              "expectedOwnerProgramIdHex": "0bfebfbdfbabfad0b46571bf958c1eb824787bb0994bb1846b2978071e1799be",
+              "liveAccountPlaceholder": "<openbook-l2-book-v1:event-heap:base58-public-key>",
+              "minDataLength": 91288,
+              "role": "event-heap"
+            }
+          ]
+        },
+        "productionPriorityBlockingReasons": [
+          "openbook-live-trade-flow-proof-missing",
+          "openbook-positive-live-turnover-proof-missing",
+          "openbook-two-sided-depth-proof-missing",
+          "openbook-liquidity-age-calibration-missing",
+          "openbook-manipulation-cost-calibration-missing"
+        ],
+        "productionPriorityEligible": false,
+        "sourceLayout": "openbook-l2-book-levels-v1"
+      }
+    ],
+    "inputs": {
+      "accountBundleSetHash": "0d03b696817534dda5ffdafdcfcc3f75cdfd11dce74163005e98a811c4b6bd47",
+      "adapterFixturesReportPath": "reports/routeable-depth-adapter-fixtures-latest.json",
+      "adapterFixturesReportSha256": "cc7daa8b123cff2f6f15213937108125f6b03b5e4f82f83054617f97792030ad",
+      "fixtureSetHash": "05f67c176dc9641aac072d30ec2d8c9e18498aafd2063484fd7dc80cb6a95107",
+      "manipulationCostVectorHash": "4d4d8d1b73a8edaa9b1891354bfae7ce4b13e3b287ba546c7159233413403740",
+      "manipulationCostVectorReportPath": "reports/manipulation-cost-vector-latest.json",
+      "manipulationCostVectorReportSha256": "32a0f41076a033f9819d67878ed6d0639a9a9e0e56b0b47379224520c9a4950d",
+      "traversalSetHash": "224ec33e6c9737b87f98ff7f2b1b7b00026c2c97aa6fee09cd7e8cbdab2d8e4e"
+    },
+    "liveAccountsJsonTemplate": {
+      "cluster": "mainnet-beta",
+      "fixtures": [
+        {
+          "accounts": {
+            "base-vault": "<orca-whirlpool-tick-array-v1:base-vault:base58-public-key>",
+            "pool": "<orca-whirlpool-tick-array-v1:pool:base58-public-key>",
+            "quote-vault": "<orca-whirlpool-tick-array-v1:quote-vault:base58-public-key>",
+            "source-config": "<orca-whirlpool-tick-array-v1:source-config:base58-public-key>",
+            "tick-array-active": "<orca-whirlpool-tick-array-v1:tick-array-active:base58-public-key>",
+            "tick-array-lower": "<orca-whirlpool-tick-array-v1:tick-array-lower:base58-public-key>",
+            "tick-array-upper": "<orca-whirlpool-tick-array-v1:tick-array-upper:base58-public-key>",
+            "whirlpools-config": "<orca-whirlpool-tick-array-v1:whirlpools-config:base58-public-key>"
+          },
+          "fixtureId": "orca-whirlpool-tick-array-v1"
+        },
+        {
+          "accounts": {
+            "base-vault": "<raydium-clmm-tick-array-v1:base-vault:base58-public-key>",
+            "pool": "<raydium-clmm-tick-array-v1:pool:base58-public-key>",
+            "quote-vault": "<raydium-clmm-tick-array-v1:quote-vault:base58-public-key>",
+            "source-config": "<raydium-clmm-tick-array-v1:source-config:base58-public-key>",
+            "tick-array-active": "<raydium-clmm-tick-array-v1:tick-array-active:base58-public-key>",
+            "tick-array-lower": "<raydium-clmm-tick-array-v1:tick-array-lower:base58-public-key>",
+            "tick-array-upper": "<raydium-clmm-tick-array-v1:tick-array-upper:base58-public-key>"
+          },
+          "fixtureId": "raydium-clmm-tick-array-v1"
+        },
+        {
+          "accounts": {
+            "active-bin-array": "<meteora-dlmm-three-bin-array-v1:active-bin-array:base58-public-key>",
+            "base-vault": "<meteora-dlmm-three-bin-array-v1:base-vault:base58-public-key>",
+            "lb-pair": "<meteora-dlmm-three-bin-array-v1:lb-pair:base58-public-key>",
+            "lower-bin-array": "<meteora-dlmm-three-bin-array-v1:lower-bin-array:base58-public-key>",
+            "quote-vault": "<meteora-dlmm-three-bin-array-v1:quote-vault:base58-public-key>",
+            "source-config": "<meteora-dlmm-three-bin-array-v1:source-config:base58-public-key>",
+            "upper-bin-array": "<meteora-dlmm-three-bin-array-v1:upper-bin-array:base58-public-key>"
+          },
+          "fixtureId": "meteora-dlmm-three-bin-array-v1"
+        },
+        {
+          "accounts": {
+            "asks": "<openbook-l2-book-v1:asks:base58-public-key>",
+            "bids": "<openbook-l2-book-v1:bids:base58-public-key>",
+            "event-heap": "<openbook-l2-book-v1:event-heap:base58-public-key>",
+            "market": "<openbook-l2-book-v1:market:base58-public-key>",
+            "source-config": "<openbook-l2-book-v1:source-config:base58-public-key>"
+          },
+          "fixtureId": "openbook-l2-book-v1"
+        }
+      ]
+    },
+    "productionPriorityCalibrationJsonTemplate": {
+      "fixtures": [
+        {
+          "capitalRequiredFloor": "130000",
+          "economicLossFloor": "121000",
+          "fixtureId": "orca-whirlpool-tick-array-v1",
+          "minLiquidityAgeSlots": "64",
+          "observationCount": "<positive-integer>",
+          "observationWindowSlots": "<positive-decimal-slots>",
+          "source": "<production-observation-source>"
+        },
+        {
+          "capitalRequiredFloor": "140000",
+          "economicLossFloor": "122000",
+          "fixtureId": "raydium-clmm-tick-array-v1",
+          "minLiquidityAgeSlots": "64",
+          "observationCount": "<positive-integer>",
+          "observationWindowSlots": "<positive-decimal-slots>",
+          "source": "<production-observation-source>"
+        },
+        {
+          "capitalRequiredFloor": "120000",
+          "economicLossFloor": "110000",
+          "fixtureId": "meteora-dlmm-three-bin-array-v1",
+          "minLiquidityAgeSlots": "64",
+          "observationCount": "<positive-integer>",
+          "observationWindowSlots": "<positive-decimal-slots>",
+          "source": "<production-observation-source>"
+        }
+      ]
+    },
+    "productionPriorityLiveAccountsJsonTemplate": {
+      "cluster": "mainnet-beta",
+      "fixtures": [
+        {
+          "accounts": {
+            "base-vault": "<orca-whirlpool-tick-array-v1:base-vault:base58-public-key>",
+            "pool": "<orca-whirlpool-tick-array-v1:pool:base58-public-key>",
+            "quote-vault": "<orca-whirlpool-tick-array-v1:quote-vault:base58-public-key>",
+            "source-config": "<orca-whirlpool-tick-array-v1:source-config:base58-public-key>",
+            "tick-array-active": "<orca-whirlpool-tick-array-v1:tick-array-active:base58-public-key>",
+            "tick-array-lower": "<orca-whirlpool-tick-array-v1:tick-array-lower:base58-public-key>",
+            "tick-array-upper": "<orca-whirlpool-tick-array-v1:tick-array-upper:base58-public-key>",
+            "whirlpools-config": "<orca-whirlpool-tick-array-v1:whirlpools-config:base58-public-key>"
+          },
+          "fixtureId": "orca-whirlpool-tick-array-v1"
+        },
+        {
+          "accounts": {
+            "base-vault": "<raydium-clmm-tick-array-v1:base-vault:base58-public-key>",
+            "pool": "<raydium-clmm-tick-array-v1:pool:base58-public-key>",
+            "quote-vault": "<raydium-clmm-tick-array-v1:quote-vault:base58-public-key>",
+            "source-config": "<raydium-clmm-tick-array-v1:source-config:base58-public-key>",
+            "tick-array-active": "<raydium-clmm-tick-array-v1:tick-array-active:base58-public-key>",
+            "tick-array-lower": "<raydium-clmm-tick-array-v1:tick-array-lower:base58-public-key>",
+            "tick-array-upper": "<raydium-clmm-tick-array-v1:tick-array-upper:base58-public-key>"
+          },
+          "fixtureId": "raydium-clmm-tick-array-v1"
+        },
+        {
+          "accounts": {
+            "active-bin-array": "<meteora-dlmm-three-bin-array-v1:active-bin-array:base58-public-key>",
+            "base-vault": "<meteora-dlmm-three-bin-array-v1:base-vault:base58-public-key>",
+            "lb-pair": "<meteora-dlmm-three-bin-array-v1:lb-pair:base58-public-key>",
+            "lower-bin-array": "<meteora-dlmm-three-bin-array-v1:lower-bin-array:base58-public-key>",
+            "quote-vault": "<meteora-dlmm-three-bin-array-v1:quote-vault:base58-public-key>",
+            "source-config": "<meteora-dlmm-three-bin-array-v1:source-config:base58-public-key>",
+            "upper-bin-array": "<meteora-dlmm-three-bin-array-v1:upper-bin-array:base58-public-key>"
+          },
+          "fixtureId": "meteora-dlmm-three-bin-array-v1"
+        }
+      ]
+    },
+    "remainingGates": [
+      "replace every production-priority live account placeholder with a production account public key",
+      "run read-only live account acquisition against the selected cluster RPC for production-priority fixtures",
+      "replace production-priority calibration placeholders with retained production observation counts and windows",
+      "run production calibration after production-priority live account acquisition is complete"
+    ],
+    "sourcePriorityPolicy": {
+      "openBookSupportOnly": true,
+      "productionPriorityAdmissionRequiresSupportOnlyFixtures": false,
+      "productionPriorityFixtureIds": [
+        "orca-whirlpool-tick-array-v1",
+        "raydium-clmm-tick-array-v1",
+        "meteora-dlmm-three-bin-array-v1"
+      ],
+      "supportOnlyFixtureIds": [
+        "openbook-l2-book-v1"
+      ],
+      "supportOnlyPromotionRequirement": "OpenBook cannot become production-priority until retained non-dust executed-turnover, live trade-flow, two-sided-depth, liquidity-age, and manipulation-cost calibration evidence is bound."
+    },
+    "summary": {
+      "calibrationJsonTemplateComplete": true,
+      "defaultReportFetchesRpc": false,
+      "liveAccountsJsonTemplateComplete": true,
+      "minLiquidityAgeSlotsFloor": "64",
+      "missingFloorFixtureIds": [],
+      "onchainExternalOracleDependency": false,
+      "onchainProviderParserRequired": false,
+      "openBookSupportOnly": true,
+      "productionInputTemplateComplete": true,
+      "productionPriorityAdmissionRequiresSupportOnlyFixtures": false,
+      "productionPriorityCalibrationJsonTemplateComplete": true,
+      "productionPriorityInputTemplateComplete": true,
+      "productionPriorityLiveAccountsJsonTemplateComplete": true,
+      "requiredCalibrationFixtureCount": 4,
+      "requiredFixtureCount": 4,
+      "requiredLiveAccountCount": 27,
+      "requiredProductionPriorityCalibrationFixtureCount": 3,
+      "requiredProductionPriorityFixtureCount": 3,
+      "requiredProductionPriorityLiveAccountCount": 22,
+      "requiredSupportOnlyCalibrationFixtureCount": 1,
+      "requiredSupportOnlyFixtureCount": 1,
+      "requiredSupportOnlyLiveAccountCount": 5,
+      "supportOnlyCalibrationJsonTemplatePresent": true,
+      "supportOnlyInputTemplatePresent": true,
+      "supportOnlyLiveAccountsJsonTemplatePresent": true
+    },
+    "supportOnlyCalibrationJsonTemplate": {
+      "fixtures": [
+        {
+          "capitalRequiredFloor": "132000",
+          "economicLossFloor": "116000",
+          "fixtureId": "openbook-l2-book-v1",
+          "minLiquidityAgeSlots": "64",
+          "observationCount": "<positive-integer>",
+          "observationWindowSlots": "<positive-decimal-slots>",
+          "source": "<production-observation-source>"
+        }
+      ]
+    },
+    "supportOnlyLiveAccountsJsonTemplate": {
+      "cluster": "mainnet-beta",
+      "fixtures": [
+        {
+          "accounts": {
+            "asks": "<openbook-l2-book-v1:asks:base58-public-key>",
+            "bids": "<openbook-l2-book-v1:bids:base58-public-key>",
+            "event-heap": "<openbook-l2-book-v1:event-heap:base58-public-key>",
+            "market": "<openbook-l2-book-v1:market:base58-public-key>",
+            "source-config": "<openbook-l2-book-v1:source-config:base58-public-key>"
+          },
+          "fixtureId": "openbook-l2-book-v1"
+        }
+      ]
+    }
+  },
+  "safety": {
+    "deploysProgram": false,
+    "extendsProgramData": false,
+    "loadsKeypair": false,
+    "note": "Derives an off-chain JSON input contract for live routeable-depth account acquisition and production calibration. It does not fetch accounts, load keypairs, sign, send, extend ProgramData, deploy, perform CPI, parse provider accounts on-chain, or add Pyth/Switchboard/Lazer dependencies.",
+    "onchainExternalOracleDependency": false,
+    "onchainPythSwitchboardLazerDependency": false,
+    "sendsTransactions": false,
+    "signsTransactions": false,
+    "usesRpc": false
+  },
+  "schema": "mimir-routeable-depth-production-inputs-template-v1"
+}

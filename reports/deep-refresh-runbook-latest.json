@@ -1,0 +1,443 @@
+{
+  "schema": "mimir-deep-refresh-runbook-report-v1",
+  "mode": "plan-only",
+  "safety": {
+    "usesRpc": false,
+    "loadsKeypair": false,
+    "signsTransactions": false,
+    "sendsTransactions": false,
+    "note": "This Deep Refresh runbook only composes instruction plans and never signs or sends."
+  },
+  "config": {
+    "programId": "A5QV8qriqY19uW2NMa3mhRzXkyrWLtoRf3kjFJRyPVBq",
+    "feedId": "0101010101010101010101010101010101010101010101010101010101010101",
+    "sourceIndices": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "bucketSpanSlots": 5,
+    "currentSlot": "104",
+    "lastContiguousFeedBucketStartSlot": "80",
+    "lastTwapEndBucketStartSlot": "80",
+    "maxFeedBucketsPerRun": 4,
+    "shortWindowBucketCount": 1,
+    "mediumWindowBucketCount": 2,
+    "longWindowBucketCount": 4,
+    "minSourceCount": 4,
+    "maxObservationAgeSlots": 5,
+    "maxTwapAgeSlots": 5,
+    "expectedTwapRevision": "3",
+    "expectedSnapshotRevision": "0"
+  },
+  "accounts": {
+    "payer": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+    "snapshot": "9R3US9186RkVz7XP58xbbsZJ9coCHR1JhyyVfDGkhMEc",
+    "feedConfig": "Bf9cH9WwP3WcyUg9NZdszYtJ442MrYk8N6gGZG6AuK4u",
+    "registry": "FHHz98qXE8NdswTSfj93iRxVUdn5Ty8SqM8bdZbnTujz",
+    "sourcingPlan": "GNgsDg3xSP6CYC4AyDebei997QtymDbVZa9s6XJNGkmk",
+    "feedTwap": "4AYars4qEgz4jZkmTs5rYipjkZgUXSc1Ng9QfPSfPpDN",
+    "sourceConfigs": [
+      {
+        "sourceIndex": 0,
+        "sourceConfig": "B7MJD1FK4NE1JsZfcyWqtj1URSvNiTN1FsP5c1cVCY8t"
+      },
+      {
+        "sourceIndex": 1,
+        "sourceConfig": "B69fuUZ6FPnpJzsn75xcBpPTsVekKW7i7TYbNGZ3ZU1r"
+      },
+      {
+        "sourceIndex": 2,
+        "sourceConfig": "5wDzxS8NXGaL6ASpUb9Jt1zkF5Tf9RhTNdyAGjQdVUr1"
+      },
+      {
+        "sourceIndex": 3,
+        "sourceConfig": "FzSqKacTroj7EYCXAmfFuN3MbgtXxxbbTjdJq8itZnQg"
+      }
+    ],
+    "sourceRings": [
+      {
+        "sourceIndex": 0,
+        "sourceRing": "GoqFqJJ1vQwqcu7QSDU992jeZsJC26AJwYxHYbBMxHaa"
+      },
+      {
+        "sourceIndex": 1,
+        "sourceRing": "27q8kMYFsCG6Fkz38YB21gZ6MgAazLQEdZFfUTipgWP1"
+      },
+      {
+        "sourceIndex": 2,
+        "sourceRing": "Dn1kEyrNRba8MXczLJjw191rzruGvLXuxxyxPSZt1con"
+      },
+      {
+        "sourceIndex": 3,
+        "sourceRing": "Ga36RR9NMT8ptZNNirHnKxhvx6WV3k5JEWVnt9z84RBa"
+      }
+    ]
+  },
+  "cadence": {
+    "currentBucketStartSlot": "100",
+    "retainedFeedBucketStartSlots": [
+      "85",
+      "90",
+      "95",
+      "100"
+    ],
+    "missingFeedBucketStartSlots": [
+      "85",
+      "90",
+      "95",
+      "100"
+    ],
+    "plannedFeedBucketStartSlots": [
+      "85",
+      "90",
+      "95",
+      "100"
+    ],
+    "backfillCompleteAfterPlan": true,
+    "shouldRefreshFeedTwap": true,
+    "staleBeforeBucketStartSlot": "85",
+    "nextWakeSlot": "105"
+  },
+  "instructions": {
+    "total": {
+      "count": 23,
+      "tags": [
+        46,
+        46,
+        46,
+        46,
+        47,
+        46,
+        46,
+        46,
+        46,
+        47,
+        46,
+        46,
+        46,
+        46,
+        47,
+        46,
+        46,
+        46,
+        46,
+        47,
+        48,
+        43,
+        0
+      ],
+      "dataBytes": 1332,
+      "accountMetas": 118
+    },
+    "bucketKeeper": {
+      "count": 21,
+      "tags": [
+        46,
+        46,
+        46,
+        46,
+        47,
+        46,
+        46,
+        46,
+        46,
+        47,
+        46,
+        46,
+        46,
+        46,
+        47,
+        46,
+        46,
+        46,
+        46,
+        47,
+        48
+      ],
+      "dataBytes": 1083,
+      "accountMetas": 102
+    },
+    "buckets": [
+      {
+        "bucketStartSlot": "85",
+        "sourceBucketInstructions": {
+          "count": 4,
+          "tags": [
+            46,
+            46,
+            46,
+            46
+          ],
+          "dataBytes": 192,
+          "accountMetas": 16
+        },
+        "feedBucketInstruction": {
+          "count": 1,
+          "tags": [
+            47
+          ],
+          "dataBytes": 62,
+          "accountMetas": 8
+        },
+        "batchInstructions": {
+          "count": 5,
+          "tags": [
+            46,
+            46,
+            46,
+            46,
+            47
+          ],
+          "dataBytes": 254,
+          "accountMetas": 24
+        }
+      },
+      {
+        "bucketStartSlot": "90",
+        "sourceBucketInstructions": {
+          "count": 4,
+          "tags": [
+            46,
+            46,
+            46,
+            46
+          ],
+          "dataBytes": 192,
+          "accountMetas": 16
+        },
+        "feedBucketInstruction": {
+          "count": 1,
+          "tags": [
+            47
+          ],
+          "dataBytes": 62,
+          "accountMetas": 8
+        },
+        "batchInstructions": {
+          "count": 5,
+          "tags": [
+            46,
+            46,
+            46,
+            46,
+            47
+          ],
+          "dataBytes": 254,
+          "accountMetas": 24
+        }
+      },
+      {
+        "bucketStartSlot": "95",
+        "sourceBucketInstructions": {
+          "count": 4,
+          "tags": [
+            46,
+            46,
+            46,
+            46
+          ],
+          "dataBytes": 192,
+          "accountMetas": 16
+        },
+        "feedBucketInstruction": {
+          "count": 1,
+          "tags": [
+            47
+          ],
+          "dataBytes": 62,
+          "accountMetas": 8
+        },
+        "batchInstructions": {
+          "count": 5,
+          "tags": [
+            46,
+            46,
+            46,
+            46,
+            47
+          ],
+          "dataBytes": 254,
+          "accountMetas": 24
+        }
+      },
+      {
+        "bucketStartSlot": "100",
+        "sourceBucketInstructions": {
+          "count": 4,
+          "tags": [
+            46,
+            46,
+            46,
+            46
+          ],
+          "dataBytes": 192,
+          "accountMetas": 16
+        },
+        "feedBucketInstruction": {
+          "count": 1,
+          "tags": [
+            47
+          ],
+          "dataBytes": 62,
+          "accountMetas": 8
+        },
+        "batchInstructions": {
+          "count": 5,
+          "tags": [
+            46,
+            46,
+            46,
+            46,
+            47
+          ],
+          "dataBytes": 254,
+          "accountMetas": 24
+        }
+      }
+    ],
+    "refreshFeedTwapInstruction": {
+      "count": 1,
+      "tags": [
+        48
+      ],
+      "dataBytes": 67,
+      "accountMetas": 6
+    },
+    "refreshSnapshotInstruction": {
+      "count": 1,
+      "tags": [
+        43
+      ],
+      "dataBytes": 61,
+      "accountMetas": 11
+    },
+    "verifySnapshotInstruction": {
+      "count": 1,
+      "tags": [
+        0
+      ],
+      "dataBytes": 188,
+      "accountMetas": 5
+    }
+  },
+  "executionPlan": {
+    "mode": "plan",
+    "sendApproved": false,
+    "canExecute": true,
+    "canComplete": true,
+    "canSend": false,
+    "blockedReason": null,
+    "stepCount": 7,
+    "instructionCount": 23,
+    "instructionDataBytes": 1332,
+    "accountMetaCount": 118,
+    "writableAccountCount": 43,
+    "signerCount": 1,
+    "requiresSimulationBeforeSend": true,
+    "steps": [
+      {
+        "label": "bucket-batch/85",
+        "kind": "bucket-batch",
+        "bucketStartSlot": "85",
+        "instructionCount": 5,
+        "instructionDataBytes": 254,
+        "accountMetaCount": 24,
+        "writableAccountCount": 10,
+        "signerCount": 1,
+        "requiresSimulationBeforeSend": true
+      },
+      {
+        "label": "bucket-batch/90",
+        "kind": "bucket-batch",
+        "bucketStartSlot": "90",
+        "instructionCount": 5,
+        "instructionDataBytes": 254,
+        "accountMetaCount": 24,
+        "writableAccountCount": 10,
+        "signerCount": 1,
+        "requiresSimulationBeforeSend": true
+      },
+      {
+        "label": "bucket-batch/95",
+        "kind": "bucket-batch",
+        "bucketStartSlot": "95",
+        "instructionCount": 5,
+        "instructionDataBytes": 254,
+        "accountMetaCount": 24,
+        "writableAccountCount": 10,
+        "signerCount": 1,
+        "requiresSimulationBeforeSend": true
+      },
+      {
+        "label": "bucket-batch/100",
+        "kind": "bucket-batch",
+        "bucketStartSlot": "100",
+        "instructionCount": 5,
+        "instructionDataBytes": 254,
+        "accountMetaCount": 24,
+        "writableAccountCount": 10,
+        "signerCount": 1,
+        "requiresSimulationBeforeSend": true
+      },
+      {
+        "label": "feed-twap-refresh/100",
+        "kind": "feed-twap-refresh",
+        "bucketStartSlot": "100",
+        "instructionCount": 1,
+        "instructionDataBytes": 67,
+        "accountMetaCount": 6,
+        "writableAccountCount": 1,
+        "signerCount": 0,
+        "requiresSimulationBeforeSend": true
+      },
+      {
+        "label": "snapshot-refresh",
+        "kind": "snapshot-refresh",
+        "bucketStartSlot": null,
+        "instructionCount": 1,
+        "instructionDataBytes": 61,
+        "accountMetaCount": 11,
+        "writableAccountCount": 2,
+        "signerCount": 1,
+        "requiresSimulationBeforeSend": true
+      },
+      {
+        "label": "snapshot-verify",
+        "kind": "snapshot-verify",
+        "bucketStartSlot": null,
+        "instructionCount": 1,
+        "instructionDataBytes": 188,
+        "accountMetaCount": 5,
+        "writableAccountCount": 0,
+        "signerCount": 0,
+        "requiresSimulationBeforeSend": true
+      }
+    ]
+  },
+  "packetProfile": {
+    "executionStepCount": 7,
+    "plannedInstructionCount": 23,
+    "allStepsFitPacket": true,
+    "maxStepSerializedBytes": 811,
+    "canComplete": true,
+    "blockedReason": null,
+    "requiresSimulationBeforeSend": true
+  },
+  "telemetry": {
+    "bucketInstructionCount": 21,
+    "feedTwapRefreshInstructionBuilt": true,
+    "snapshotRefreshInstructionBuilt": true,
+    "verifyInstructionBuilt": true,
+    "snapshotBlockedReason": null,
+    "plannedInstructionCount": 23
+  },
+  "runbook": [
+    "Fetch current slot and keeper cursors from validated program-owned accounts.",
+    "Build this plan and require snapshotBlockedReason = null before snapshot publication.",
+    "Simulate every planned batch with the exact payer, blockhash, and current account data before any send.",
+    "Send bucket batches oldest-to-newest, then the retained-window TWAP refresh, then snapshot/verify.",
+    "Abort on missing expected TWAP revision, incomplete backfill, critical keeper health, or any simulation error."
+  ]
+}
