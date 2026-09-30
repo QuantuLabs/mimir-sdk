@@ -1171,6 +1171,20 @@ await assert.rejects(buildMimirLiveRefreshPlan({
   policy: { maxObservationAgeSlots: 5, maxSnapshotAgeSlots: 5, minSourceCount: 1, priceExponent: TEST_PRICE_EXPONENT },
 }), /InvalidLifecycleSnapshotSentinel/);
 
+const coldOrdinary = (mutateTwap?: (data: Buffer) => void) => {
+  const fixture = recurringNativeFixture(SourceAdapterType.RaydiumCpmm);
+  mutateTwap?.(fixture.accounts.get(feedTwapPda.toBase58())!.data as Buffer);
+  return buildMimirLiveRefreshPlan({
+    connection: fixture.connection, feedId: TEST_FEED_ID, registryVersion: 0,
+    sourcingPlanId: TEST_PLAN_ID, sourcingPlanVersion: TEST_PLAN_VERSION, twapVersion: TEST_TWAP_VERSION,
+    sourceRingVersion: PLAN_CANONICAL_RING_VERSION_MERKLE_V1, mode: "rings-and-snapshot",
+    policy: { maxObservationAgeSlots: 5, maxSnapshotAgeSlots: 5, minSourceCount: 1, priceExponent: TEST_PRICE_EXPONENT },
+  });
+};
+await assert.rejects(coldOrdinary(), /MimirLiveRefreshInactiveHotState/);
+await assert.rejects(coldOrdinary((data) => { data[TWAP_OFFSETS.feedId] ^= 1; }), /InvalidLifecycleTwapSentinel/);
+await assert.rejects(coldOrdinary((data) => { data[TWAP_OFFSETS.bump] ^= 1; }), /InvalidLifecycleTwapSentinel/);
+
 const additiveRegistryFixture = initialFixture(1);
 additiveRegistryFixture.accounts.get(oracleRegistryPda.toBase58())!.data.writeBigUInt64LE(2n, REGISTRY_OFFSETS.registryEpoch);
 const additiveRegistryPlan = await buildMimirLiveRefreshPlan({

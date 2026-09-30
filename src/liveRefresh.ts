@@ -1688,7 +1688,7 @@ export async function buildMimirLiveRefreshPlan(
     args.sourcingPlanVersion,
     programId,
   );
-  const [feedTwapPda] = findFeedTwapPda(feedId, args.twapVersion, programId);
+  const [feedTwapPda, feedTwapBump] = findFeedTwapPda(feedId, args.twapVersion, programId);
   const commitment = args.commitment ?? "confirmed";
   const clockPromise = loadClock(args.connection, args.clock);
   const coreAccountPubkeys = [
@@ -1726,7 +1726,12 @@ export async function buildMimirLiveRefreshPlan(
     : decodeFeedConfigHeader(configAccount.data);
   const registry = decodeOracleRegistryHeader(registryAccount.data);
   const sourcingPlan = decodeSourcingPlanHeader(planAccount.data);
-  const twap = decodeFeedTwapStateHeader(twapAccount.data);
+  const twap = twapAccount.data.readBigUInt64LE(TWAP_OFFSETS.revision) === 0n
+    ? decodeLifecycleFeedTwapSentinel(twapAccount.data, {
+        feedId, twapVersion: args.twapVersion,
+        selectedPlanHash: sourcingPlan.planHash, bump: feedTwapBump,
+      })
+    : decodeFeedTwapStateHeader(twapAccount.data);
   const behavior = args.revisionBehavior ?? "advance";
   if (
     !bytesEqual(snapshot.feedId, feedId) ||
@@ -1742,7 +1747,7 @@ export async function buildMimirLiveRefreshPlan(
     twap.twapVersion !== args.twapVersion ||
     !new PublicKey(snapshot.feedConfig).equals(feedConfigPda) ||
     !new PublicKey(sourcingPlan.twapState).equals(feedTwapPda) ||
-    snapshot.sourceMask !== twap.sourceMask
+    ("sourceMask" in twap && snapshot.sourceMask !== twap.sourceMask)
   ) {
     throw new Error("MimirLiveRefreshAccountMismatch");
   }
@@ -1752,7 +1757,8 @@ export async function buildMimirLiveRefreshPlan(
     feedConfig.lifecycleState !== 3 ||
     registry.status !== 0 ||
     sourcingPlan.status !== 0 ||
-    twap.status !== 0
+    twap.status !== 0 ||
+    !("sourceMask" in twap)
   ) {
     throw new Error("MimirLiveRefreshInactiveHotState");
   }
