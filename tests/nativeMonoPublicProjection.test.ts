@@ -1747,7 +1747,7 @@ await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection, com
 
 // N79 F1–F4: complete public-envelope fixtures use real discovery, compilation and post-state verification.
 async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boolean; quorum?: number;
-  mixed?: boolean; bounded?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
+  mixed?: boolean; bounded?: boolean; unmatchedRoot?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
   simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean } = {}) {
   const contextSlot = options.reserveV3 ? 446192692n : BigInt(capture.contextSlot);
   const dammIndex = options.reserveV3 === 1 ? 0 : 2;
@@ -1762,9 +1762,9 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     ? ["meteora-dlmm", "meteora-dlmm", "meteora-dlmm"] : ["raydium-clmm", "meteora-dlmm", "raydium-clmm"]).entries()) {
     await syntheticDlmmPlan(false, false, family as any, false, options.clmmClock?.token2022 || options.dlmm?.v1 ? "base" : null,
       false, false, false, options.clmmClock?.token2022 ? 2 : 1,
-      index === 2 && !options.clmmClock?.token2022 ? 2_400n : 0n, 81 + index, part => parts.push(part));
+      index === 2 && !options.clmmClock?.token2022 && !(options.bounded && options.dlmm?.v1) ? 2_400n : 0n, 81 + index, part => parts.push(part));
   }
-  if (options.bounded && !options.clmmClock?.token2022) {
+  if (options.bounded && !options.clmmClock?.token2022 && !options.dlmm?.v1) {
     const template = parts[0], dlmmPart = parts[1]; parts.length = 0;
     if (options.clmmClock) {
       template.clockData = Uint8Array.from(template.clockData);
@@ -1775,7 +1775,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
       if (options.clmmClock && index === 0) {
         parts.push({ ...template, rows: new Map(template.rows) }); continue;
       }
-      if (options.dlmm && index === 1) { parts.push({ ...dlmmPart, rows: new Map(dlmmPart.rows) }); continue; }
+      if (options.dlmm && (index === 1 || options.dlmm.v1)) { parts.push({ ...dlmmPart, rows: new Map(dlmmPart.rows) }); continue; }
       const fixture = await makeBetaCaptureFixture(family as any, { seed: 181 + index, baseMint: bytesAddress(feed.baseMint),
         quoteMint: bytesAddress(feed.quoteMint), baseDecimals: feed.baseDecimals, quoteDecimals: feed.quoteDecimals });
       const poolRow = fixture.fixtureAccounts.find(row => row.fixtureRole === "pool")!;
@@ -1823,7 +1823,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     const oracle = bytesAddress(poolRow.data.subarray(201, 233)); rows.set(oracle, part.rows.get(oracle)!);
     if (options.clmmClock.token2022) rows.set(part.pool.baseMint, part.rows.get(part.pool.baseMint)!);
   }
-  if (options.bounded && !options.clmmClock?.token2022) {
+  if (options.bounded && !options.clmmClock?.token2022 && !options.dlmm?.v1) {
     const pool = pools[dammIndex]!, row = rows.get(pool.pool)!, data = Uint8Array.from(row.data);
     // The old kind4 control is truly OnlyB; V3 uses authenticated BothToken/layoutV1.
     data[484] = options.reserveV3 ? 0 : 1;
@@ -1845,18 +1845,19 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     quoteMint: pools[0].quoteMint, pools: pools.map(pool => options.dlmm?.routeable && pool.creation.adapterType === 3
       ? { ...pool, creation: { ...pool.creation, bindingVariant: "routeable" } } : pool), physicalAccounts });
   const feedData = Uint8Array.from(first.feedData), planData = Uint8Array.from(first.planData);
-  const quorum = options.reserveV3 === 1 ? 1 : options.clmmClock?.token2022 ? 3 : options.bounded ? 4 : options.quorum ?? 2;
+  const quorum = options.reserveV3 === 1 ? 1 : options.clmmClock?.token2022 ? 3 : options.bounded ? options.dlmm?.v1 ? 3 : 4 : options.quorum ?? 2;
   new DataView(planData.buffer).setUint16(PLAN_OFFSETS.maxDispersionBps,10,true);
   feedData[CONFIG_OFFSETS.minSourceCount] = quorum; planData[PLAN_OFFSETS.minSources] = quorum;
   const diversity = options.dlmm?.v1 ? 1 : 2;
   feedData[CONFIG_OFFSETS.minVenueCount] = diversity; planData[PLAN_OFFSETS.minVenues] = diversity;
   feedData[CONFIG_OFFSETS.minCorrelationGroupCount] = diversity; planData[PLAN_OFFSETS.minCorrelationGroups] = diversity;
   if (options.bounded) { new DataView(planData.buffer).setUint16(PLAN_OFFSETS.maxDispersionBps, 10000, true);
-    feedData[CONFIG_OFFSETS.minVenueCount] = options.reserveV3 === 1 || options.clmmClock?.token2022 ? 1 : 3; planData[PLAN_OFFSETS.minVenues] = feedData[CONFIG_OFFSETS.minVenueCount];
-    feedData[CONFIG_OFFSETS.minCorrelationGroupCount] = options.reserveV3 === 1 || options.clmmClock?.token2022 ? 1 : 3; planData[PLAN_OFFSETS.minCorrelationGroups] = feedData[CONFIG_OFFSETS.minCorrelationGroupCount]; }
+    feedData[CONFIG_OFFSETS.minVenueCount] = options.reserveV3 === 1 || options.clmmClock?.token2022 || options.dlmm?.v1 ? 1 : 3; planData[PLAN_OFFSETS.minVenues] = feedData[CONFIG_OFFSETS.minVenueCount];
+    feedData[CONFIG_OFFSETS.minCorrelationGroupCount] = options.reserveV3 === 1 || options.clmmClock?.token2022 || options.dlmm?.v1 ? 1 : 3; planData[PLAN_OFFSETS.minCorrelationGroups] = feedData[CONFIG_OFFSETS.minCorrelationGroupCount]; }
   feedData.set(artifacts.sourceSetRoot, CONFIG_OFFSETS.sourceSetHash);
   planData.set(artifacts.sourceSetRoot, PLAN_OFFSETS.sourceSetHash); planData.set(artifacts.staticAccountsRoot, PLAN_OFFSETS.accountsHash);
   writeU64(planData, PLAN_OFFSETS.adapterMask, artifacts.adapterMask);
+  if (options.unmatchedRoot) planData[PLAN_OFFSETS.accountsHash] ^= 1;
   const planHash = computeLifecycleSourcingPlanHash({ ...decodeSourcingPlanHeader(planData), hashSchemeVersion: 1, ringVersion: 1, accountsBindingVersion: 1 });
   planData.set(planHash, PLAN_OFFSETS.planHash);
   const put = (key: Address, data: Uint8Array) => rows.set(key, { address: key, owner: programId, executable: false, data: Uint8Array.from(data) });
@@ -1921,7 +1922,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
           sourceConfigRevision: config.sourceConfigRevision, sourceSetRevision: config.sourceSetRevision,
           adapterVersion: config.adapterVersion, sample, ...(binding ? { token2022Binding: binding } : {}) }), RING_OFFSETS.lastObservationHash);
       }
-      if (options.dlmm && index === 1) {
+      if (options.dlmm && (index === 1 || options.dlmm.v1)) {
         ringData[RING_OFFSETS.windowFlags] = 3;
         ringData.set(await dlmmFingerprint(part.pool, artifact.sourceConfig), RING_OFFSETS.lastObservationHash);
       }
@@ -1980,7 +1981,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
   }
   if (options.expired) writeU64(snapshotData,OFFSETS.validUntilSlot,contextSlot-1n);
   put(first.pdas.twap[0],twapData); put(first.pdas.snapshot[0],snapshotData);
-  if (options.bounded && !options.clmmClock?.token2022) {
+  if (options.bounded && !options.clmmClock?.token2022 && !options.dlmm?.v1) {
     const { computeMimirCpmmQuietContextHash, SOURCE_TEMPORAL_MODULE_V1 } = await import("../src/internal/nativeMonoRefreshCore.js");
     const now = new DataView(first.clockData.buffer).getBigInt64(32, true);
     const priorClock = Buffer.from(first.clockData); writeU64(priorClock, 0, contextSlot - 1n);
@@ -2072,6 +2073,11 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     rows.set(address("SysvarC1ock11111111111111111111111111111111"), { address: address("SysvarC1ock11111111111111111111111111111111"),
       owner: address("Sysvar1111111111111111111111111111111111111"), executable: false, data: priorClock });
   }
+  if (options.bounded && options.dlmm?.v1) {
+    const clock = address("SysvarC1ock11111111111111111111111111111111");
+    const data = Uint8Array.from(first.clockData); writeU64(data, 0, contextSlot - 1n);
+    rows.set(clock, { address: clock, owner: address("Sysvar1111111111111111111111111111111111111"), executable: false, data });
+  }
   const post=new Map(rows); post.set(address("SysvarC1ock11111111111111111111111111111111"), {address:address("SysvarC1ock11111111111111111111111111111111"),owner:address("Sysvar1111111111111111111111111111111111111"),executable:false,data:first.clockData});
   if (!options.noop) {
     const sentinel=new Uint8Array(640); sentinel.set(new TextEncoder().encode("MIMIRTWP")); const view=new DataView(sentinel.buffer);
@@ -2091,7 +2097,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     if (options.clmmClock) view.setBigInt64(OFFSETS.snapshotUnixTs, options.clmmClock.executed, true);
     writeU64(data, OFFSETS.snapshotSlot, contextSlot);
     data[OFFSETS.snapshotSource] = 5; data[OFFSETS.sourceCount] = 4; data[OFFSETS.venueCount] = 3; data[OFFSETS.correlationGroupCount] = 3;
-    const risk = options.reserveV3 === 1 || options.clmmClock?.token2022 ? 1 : Math.min(feed.riskTier, plan.riskTier, feed.nativeExceptionHash.some(Boolean) ? 3 : 2);
+    const risk = options.reserveV3 === 1 || options.clmmClock?.token2022 || options.dlmm?.v1 ? 1 : Math.min(feed.riskTier, plan.riskTier, feed.nativeExceptionHash.some(Boolean) ? 3 : 2);
     const safety = risk === 3 ? 6 : risk === 2 ? 8 : 10;
     data[OFFSETS.riskTier] = risk; data[OFFSETS.routeabilityStatus] = risk;
     data[OFFSETS.anchorProvider] = risk === 3 ? 4 : 0; data[OFFSETS.anchorStatus] = risk === 3 ? 0 : 1;
@@ -2099,14 +2105,14 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     for (const offset of [OFFSETS.oldestSourceActivitySlot, OFFSETS.twapShortEndSlot, OFFSETS.twapMediumEndSlot, OFFSETS.twapLongEndSlot]) writeU64(data, offset, 0n);
     writeU64(data, OFFSETS.sourceMask, 15n); writeU64(data, OFFSETS.spotSlot, contextSlot); writeU64(data, OFFSETS.oldestSourceObservedSlot, contextSlot);
     const age = BigInt(Math.min(feed.maxSourceActivityAgeSlots, plan.maxSourceActivityAgeSlots));
-    writeU64(data, OFFSETS.validUntilSlot, contextSlot + BigInt(feed.maxSnapshotAgeSlots) < (contextSlot - (options.clmmClock?.token2022 ? 0n : 1n)) + age ? contextSlot + BigInt(feed.maxSnapshotAgeSlots) : (contextSlot - (options.clmmClock?.token2022 ? 0n : 1n)) + age);
+    writeU64(data, OFFSETS.validUntilSlot, contextSlot + BigInt(feed.maxSnapshotAgeSlots) < (contextSlot - (options.clmmClock?.token2022 || options.dlmm?.v1 ? 0n : 1n)) + age ? contextSlot + BigInt(feed.maxSnapshotAgeSlots) : (contextSlot - (options.clmmClock?.token2022 || options.dlmm?.v1 ? 0n : 1n)) + age);
     for (const offset of [OFFSETS.priceX64, OFFSETS.priceLowerX64, OFFSETS.priceUpperX64]) writeU128(data, offset, first.priceX64);
     writeU128(data, OFFSETS.manipulationCostFloor, 3n); writeU128(data, OFFSETS.attackerSetEconLossFloorNative, 3n);
     writeU128(data, OFFSETS.attackerSetCapitalRequiredFloorNative, 6n); writeU128(data, OFFSETS.maxRecommendedNotional, 6n * 10000n / 50n / BigInt(safety));
     view.setUint16(OFFSETS.attackerSetWeightBps, 6667, true); data[OFFSETS.attackerSetSourceCount] = 2; data[OFFSETS.effectiveSourceCount] = 3;
     view.setUint16(OFFSETS.capTierSafetyFactor, safety, true); writeU64(data, OFFSETS.attackerSourceMask, 5n);
     view.setUint16(OFFSETS.capModelFlags, rings[0]!.completedCapModelFlags | (rings[2]?.completedCapModelFlags ?? 0) | (rings[options.clmmClock ? 1 : 3]?.completedCapModelFlags ?? 0), true);
-    if (options.clmmClock?.token2022) {
+    if (options.clmmClock?.token2022 || options.dlmm?.v1) {
       const { deriveMimirOracleSnapshotPriceFromX64 } = await import("../src/liveRefresh.js");
       writeU64(data, OFFSETS.priceMantissa, deriveMimirOracleSnapshotPriceFromX64({ priceX64: first.priceX64, priceExponent: feed.priceExponent }));
       data[OFFSETS.sourceCount] = 3; data[OFFSETS.venueCount] = 1; data[OFFSETS.correlationGroupCount] = 1;
@@ -2153,7 +2159,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
       }
       post.set(artifact.sourceRing, { ...row, data });
     }
-    for (const index of options.clmmClock?.token2022 ? [] : temporalIndices) {
+    for (const index of options.clmmClock?.token2022 || options.dlmm?.v1 ? [] : temporalIndices) {
       const module = bytesAddress(findSourceTemporalPda(addressBytes(feedId), index, index === dammIndex ? options.reserveV3 ? 3 : 1 : 2, new PublicKey(programId))[0].toBytes());
       if (!post.has(module)) continue;
       const row = post.get(module)!, data = Buffer.from(row.data); writeU64(data, 8, contextSlot);
@@ -2209,20 +2215,33 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
       options.dlmm.routeable ? 3 : 1);
     assert.ok(keys.includes(oracle));
     assert.equal(options.dlmm.v1, keys.includes(pool.baseMint));
+    if (options.bounded && options.dlmm.v1) {
+      for (const [index, resolvedPool] of pools.entries()) {
+        const metas = envelope.plans[0]!.instructions[index]!.keys;
+        assert.equal(metas.length, options.dlmm.routeable ? 17 : 15);
+        const [oraclePda] = await deriveMimirBetaPda({ programId: resolvedPool.programId, seed: "oracle", values: [addressBytes(resolvedPool.pool)] });
+        assert.equal(metas.at(-4)!.pubkey.toBase58(), oraclePda);
+        assert.equal(metas.at(-3)!.pubkey.toBase58(), "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
+        assert.equal(metas.at(-2)!.pubkey.toBase58(), "HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu");
+        assert.ok(metas.every((meta, position) => position === 0 || !meta.isSigner));
+        assert.ok(metas.slice(-4).every(meta => !meta.isWritable));
+      }
+    }
+
   }
   if (options.bounded) {
     const plan = envelope.plans[0]!;
     assert.equal(plan.proof.mode, "mixedBounded");
     if (!("mixedBounded" in plan)) throw new Error("mixed public plan missing");
-    assert.deepEqual(plan.instructions.map(ix => ix.data[0]), options.reserveV3 === 1 ? [77, 83] : options.clmmClock?.token2022 ? [77, 77, 77, 83] : [77, 77, 77, 77, 83]);
+    assert.deepEqual(plan.instructions.map(ix => ix.data[0]), options.reserveV3 === 1 ? [77, 83] : options.clmmClock?.token2022 || options.dlmm?.v1 ? [77, 77, 77, 83] : [77, 77, 77, 77, 83]);
     assert.deepEqual(plan.instructions.slice(0, parts.length).map(ix => ix.data[33]), parts.map((_, index) => index));
     assert.throws(() => plan.instructions.reverse(), TypeError);
-    assert.deepEqual(plan.mixedBounded.effectiveSources, options.reserveV3 === 1 || options.clmmClock?.token2022 ? [{ sourceIndex: 0, weightBps: 10000 }] : options.clmmClock
+    assert.deepEqual(plan.mixedBounded.effectiveSources, options.reserveV3 === 1 || options.clmmClock?.token2022 || options.dlmm?.v1 ? [{ sourceIndex: 0, weightBps: 10000 }] : options.clmmClock
       ? [{ sourceIndex: 0, weightBps: 3334 }, { sourceIndex: 1, weightBps: 3333 }, { sourceIndex: 2, weightBps: 3333 }]
       : [{ sourceIndex: 0, weightBps: 3334 }, { sourceIndex: 2, weightBps: 3333 }, { sourceIndex: 3, weightBps: 3333 }]);
-    assert.equal(plan.mixedBounded.qualifiedWeightBps, options.reserveV3 === 1 || options.clmmClock?.token2022 ? 10000 : options.clmmClock ? 6667 : 6666);
-    assert.equal(plan.mixedBounded.qualifiedMask, options.reserveV3 === 1 || options.clmmClock?.token2022 ? 1n : options.clmmClock ? 5n : 12n);
-    assert.deepEqual(plan.mixedBounded.sourceKinds, options.dlmm ? [0, 3, 4, 5] : options.reserveV3 === 1 ? [6] : options.reserveV3 === 4 ? [0, 0, 6, 5] : options.clmmClock?.token2022 ? [1, 1, 1] : options.clmmClock ? [1, 0, 4, 5] : options.freshCpmm ? [0, 0, 4, 2] : [0, 0, 4, 5]);
+    assert.equal(plan.mixedBounded.qualifiedWeightBps, options.reserveV3 === 1 || options.clmmClock?.token2022 || options.dlmm?.v1 ? 10000 : options.clmmClock ? 6667 : 6666);
+    assert.equal(plan.mixedBounded.qualifiedMask, options.reserveV3 === 1 || options.clmmClock?.token2022 || options.dlmm?.v1 ? 1n : options.clmmClock ? 5n : 12n);
+    assert.deepEqual(plan.mixedBounded.sourceKinds, options.dlmm?.v1 ? [3, 3, 3] : options.dlmm ? [0, 3, 4, 5] : options.reserveV3 === 1 ? [6] : options.reserveV3 === 4 ? [0, 0, 6, 5] : options.clmmClock?.token2022 ? [1, 1, 1] : options.clmmClock ? [1, 0, 4, 5] : options.freshCpmm ? [0, 0, 4, 2] : [0, 0, 4, 5]);
     if (options.clmmClock) {
       const { decodeRefreshClassicMixedBoundedSnapshotV1Data } = await import("../src/instructions.js");
       const ix = plan.instructions.at(-1)!;
@@ -2394,3 +2413,23 @@ console.log("mixed warming with a native opening: failed 83 simulation maps to r
 await assert.rejects(correctedMultiEnvelope({ bounded: true, freshCpmm: "module", scalarFresh: true, historicalTwap: true }),
   /InvalidMimirMultiSourceRefreshCohort/);
 console.log("CPMM prefix layout follows the selected proof (kind2 12 / kind5 15 accounts); scalar refuses NATIVE_BOUNDED post-rings");
+
+// Existing-feed all-DLMM-V1 mixed-bounded: DIRECT/ROUTEABLE committed roots, V0-domain/root negatives, zero-match refusal before simulation.
+
+for (const routeable of [false, true]) {
+  await correctedMultiEnvelope({ bounded: true, dlmm: { routeable, v1: true } });
+  console.log("N271 DLMM V1 mixed-bounded PASS variant=" + (routeable ? "ROUTEABLE" : "DIRECT"));
+}
+await assert.rejects(correctedMultiEnvelope({ bounded: true, dlmm: { routeable: true, v1: true, v0Domain: true } }), /InvalidMimirMultiSourceRefreshCohort/);
+await assert.rejects(correctedMultiEnvelope({ bounded: true, corruptRoot: true, dlmm: { routeable: true, v1: true } }), /InvalidMimirMultiSourceRefreshCohort/);
+console.log("N271 DLMM V1 mixed-bounded V0-domain/root negatives PASS");
+
+let zeroMatchSimulations = 0;
+await assert.rejects(correctedMultiEnvelope({ bounded: true, unmatchedRoot: true, dlmm: { routeable: true, v1: true }, onSimulate: () => { zeroMatchSimulations++; } }), (error: unknown) => {
+  assert.ok(error instanceof Error);
+  assert.equal((error as any).code, "PLAN_STALE");
+  assert.equal(error.message, "PLAN_STALE:live-refresh Merkle roots or adapter mask changed");
+  return true;
+});
+assert.equal(zeroMatchSimulations, 0);
+console.log("N271 no authenticated variant: PLAN_STALE before simulation, no fallback PASS");
