@@ -37,6 +37,7 @@ export const MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE = 7 as const;
 const SourceAdapterType = { RaydiumClmm: 1, RaydiumCpmm: 2, MeteoraDlmm: 3,
   MeteoraDammV2: MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE } as const;
 const METEORA_DLMM_PROGRAM = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo" as Address;
+export const METEORA_DLMM_PROGRAMDATA_ADDRESS = "HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu" as Address;
 const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" as Address;
 const RAYDIUM_CLMM_PROGRAM = canonicalAddress("RAYDIUM_CLMM") as Address;
 const RAYDIUM_CLMM_MAX_TICK = 443_636;
@@ -82,8 +83,11 @@ const METEORA_DLMM_ORACLE_DISCRIMINATOR = Uint8Array.of(139, 194, 131, 179, 140,
 const METEORA_DLMM_ORACLE_HEADER_LEN = 32;
 const METEORA_DLMM_ORACLE_SAMPLE_LEN = 32;
 const METEORA_DLMM_ORACLE_MAX_READ_SAMPLES = 128;
-const METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS_BIGINT = 120n;
+const METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS_BIGINT = 240n;
 const METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT = 60n;
+const METEORA_DLMM_NATIVE_MAX_CREATION_GAP_SECS_BIGINT = 120n;
+const METEORA_DLMM_NATIVE_MAX_RECORD_SPAN_SECS_BIGINT = 120n;
+export const ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX = 1780470187n;
 export const METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS = Number(METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS_BIGINT);
 export const METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS = Number(METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT);
 
@@ -138,10 +142,12 @@ export function extractMeteoraDlmmNativeTwapSample(params: {
   if (latest.updated < latest.created || (currentTimestamp !== undefined && latest.updated > currentTimestamp)) {
     throw new Error("InvalidTwapState");
   }
+  if (latest.updated - latest.created >= METEORA_DLMM_NATIVE_MAX_RECORD_SPAN_SECS_BIGINT) throw unavailable("interval-too-sparse", null);
   if (currentTimestamp !== undefined && currentTimestamp - latest.updated > METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT) {
     throw unavailable("stale-oracle", null);
   }
   let newerTimestamp = latest.updated;
+  let newerCreated = latest.created;
   const maxWalk = Number(activeSize < BigInt(METEORA_DLMM_ORACLE_MAX_READ_SAMPLES)
     ? activeSize : BigInt(METEORA_DLMM_ORACLE_MAX_READ_SAMPLES));
   for (let distance = 1; distance < maxWalk; distance += 1) {
@@ -150,16 +156,18 @@ export function extractMeteoraDlmmNativeTwapSample(params: {
     const old = entry(index);
     if (old.created === 0n) throw unavailable("history-too-short", null);
     if (old.updated < old.created || old.updated >= newerTimestamp) throw new Error("InvalidTwapState");
-    if (newerTimestamp - old.updated > METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT) {
-      throw unavailable("interval-too-sparse", old.updated);
-    }
+    if (old.updated - old.created >= METEORA_DLMM_NATIVE_MAX_RECORD_SPAN_SECS_BIGINT) throw unavailable("interval-too-sparse", old.updated);
+    if (newerCreated <= old.updated) throw new Error("InvalidTwapState");
+    if (newerCreated - old.updated > METEORA_DLMM_NATIVE_MAX_CREATION_GAP_SECS_BIGINT) throw unavailable("interval-too-sparse", old.updated);
     if (latest.updated - old.updated >= METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS_BIGINT) {
+      if (old.updated <= ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX) throw unavailable("history-too-short", old.updated);
       const delta = latest.cumulative - old.cumulative;
       if (delta < -(1n << 127n) || delta > (1n << 127n) - 1n) throw new Error("ArithmeticOverflow");
       return { oldTimestamp: old.updated, newTimestamp: latest.updated,
         oldCumulativeBin: old.cumulative, newCumulativeBin: latest.cumulative };
     }
     newerTimestamp = old.updated;
+    newerCreated = old.created;
   }
   throw unavailable("history-too-short", newerTimestamp);
 }
@@ -1066,7 +1074,7 @@ export function verifyMimirNativeSourceObservation(input: Pick<MimirMonoRefreshC
           (source.adapterVersion !== 0 && source.adapterVersion !== 1) ||
           (source.adapterVersion === 1 && (!selectedMintAddress || tag77.accounts[9]?.address !== selectedMintAddress)) ||
           (source.adapterVersion === 0 && (input.token2022MintAccount !== undefined || input.token2022SelectedVaultAccount !== undefined)) ||
-          tag77.accounts.length !== 11 + bins.length + (source.adapterVersion === 1 ? 1 : 0) || pool.data.length !== 904 ||
+          tag77.accounts.length !== 13 + bins.length + (source.adapterVersion === 1 ? 1 : 0) || pool.data.length !== 904 ||
           !eqBytes(pool.data.subarray(0, 8), METEORA_DLMM_POOL_DISCRIMINATOR) || nativeProgram !== METEORA_DLMM_PROGRAM ||
           pool.owner !== METEORA_DLMM_PROGRAM || observation!.owner !== METEORA_DLMM_PROGRAM ||
           accounts.observationState !== expectedObservation ||
@@ -1109,7 +1117,7 @@ export function verifyMimirMonoPoolRefreshCore(input: MimirMonoRefreshCoreInput)
   const refreshInstruction = spotIntervalRequested ? input.tag82 : input.tag60;
   const expectedRing = pdas.ring[0], expectedSource = pdas.source[0], expectedFeed = pdas.feed,
     expectedTwap = pdas.twap, expectedPlan = pdas.plan;
-  if (!refreshInstruction || tag77.data.length !== 286 || ![10, 12, 13, 14, 15, 16].includes(tag77.accounts.length) ||
+  if (!refreshInstruction || tag77.data.length !== 286 || ![10, 12, 13, 14, 15, 16, 17].includes(tag77.accounts.length) ||
       (spotIntervalRequested ? refreshInstruction.data.length !== 92 || refreshInstruction.accounts.length !== 6 ||
         feedConfigAccount.data.length !== 352 : refreshInstruction.data.length !== 73 || refreshInstruction.accounts.length !== 7) ||
       expectedSiblings.length !== 6 || expectedSiblings.some(x => x.length !== 32) ||
@@ -1271,7 +1279,8 @@ export function verifyMimirMonoPoolRefreshCore(input: MimirMonoRefreshCoreInput)
           (source.adapterVersion !== 0 && source.adapterVersion !== 1)) fail();
       metas77 = [...prefix, ...(selectedMintAddress === undefined ? [] : [[selectedMintAddress, false, false] as const]),
         ...(accounts.dlmmBinArrays ?? []).map(key => [key, false, false] as const),
-        [accounts.observationState!, false, false], [MIMIR_NATIVE_SYSTEM_PROGRAM, false, false]];
+        [accounts.observationState!, false, false], [METEORA_DLMM_PROGRAM, false, false],
+        [METEORA_DLMM_PROGRAMDATA_ADDRESS, false, false], [MIMIR_NATIVE_SYSTEM_PROGRAM, false, false]];
     } else {
       const tickArrays = pdas.clmmTickArrays ?? fail();
       const ammConfig = accounts.ammConfig ?? fail();

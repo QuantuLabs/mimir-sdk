@@ -573,8 +573,8 @@ export function verifyMimirMonoPoolRefreshReadBundle(
     ? tag77KeyCount === rawTag77Keys.length
     : adapterType === SourceAdapterType.RaydiumCpmm ||
       (adapterType === SourceAdapterType.MeteoraDlmm &&
-        (adapterVersion === 0 ? tag77KeyCount === 12 || tag77KeyCount === 14
-          : adapterVersion === 1 && (tag77KeyCount === 13 || tag77KeyCount === 15))));
+        (adapterVersion === 0 ? tag77KeyCount === 14 || tag77KeyCount === 16
+          : adapterVersion === 1 && (tag77KeyCount === 15 || tag77KeyCount === 17))));
   const tag77 = captureBundleInstruction(args.instructions[0], tag77KeyCount, 1 + REFRESH_SOURCE_RING_V1_LEN);
   const tag60 = captureBundleInstruction(args.instructions[1], 7, 1 + REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_LEN);
   assertNativeBundle(args.expected.sourceSetSiblings.length === 3 && args.expected.accountsSiblings.length === 3);

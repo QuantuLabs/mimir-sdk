@@ -3802,8 +3802,9 @@ async function buildExistingMultiSourcePlan(
     sourceConfigPda: key(artifact.sourceConfig), sourceRingPda: key(artifact.sourceRing) }));
   function nativeAt(index: number, at: typeof before, unixTs: bigint) {
     const pool = pools[index]!, source = sourceConfigs[index]!, adapterAccounts = loaded.adapterAccounts[index]!;
-    const observation = adapterAccounts.at(-1)!;
-    const dynamic = adapterAccounts.slice(pool.creation.staticAccounts.length, -1);
+    const tail = source.adapterType === 3 ? -3 : -1;
+    const observation = adapterAccounts.at(tail)!;
+    const dynamic = adapterAccounts.slice(pool.creation.staticAccounts.length, tail);
     const poolAccount = at(pool.pool), dataView = new DataView(poolAccount.data.buffer, poolAccount.data.byteOffset);
     const nativeProgram = key(pool.programId);
     const nativePda = (seed: string, value: Buffer) => {

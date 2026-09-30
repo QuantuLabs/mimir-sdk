@@ -253,13 +253,22 @@ export async function buildMimirBetaLiveRefreshInstruction(args: Readonly<{
   const adapterVersion = args.adapterVersion;
   if (!sourceAdapterSupportsVersion(args.adapterType, adapterVersion)) betaError("PROGRAM_ABI_MISMATCH", "unsupported source adapter version");
   const counts: Readonly<Partial<Record<MimirBetaAdapterType, readonly number[]>>> = {
-    0: [4, 7], 1: [4, 7], 2: [4, 5], 3: [4, 5, 6, 7], 4: [6], 6: [7], 7: [3],
+    0: [4, 7], 1: [4, 7], 2: [4, 5], 3: [4, 6, 7, 9], 4: [6], 6: [7], 7: [3],
   };
   const allowed = args.adapterType === 1
     ? adapterVersion === 0 ? [4, 7, 8] : adapterVersion === 1 ? [8, 9] : undefined
-    : args.adapterType === 3 && adapterVersion === 1 ? [5, 6, 7, 8]
+    : args.adapterType === 3 && adapterVersion === 1 ? [5, 7, 8, 10]
     : counts[args.adapterType];
   if (!allowed?.includes(args.adapterAccounts.length)) betaError("PROGRAM_ABI_MISMATCH", "invalid tag-77 adapter account vector");
+  if (args.adapterType === 3) {
+    const native = args.adapterAccounts.length === (adapterVersion === 1 ? 8 : 7) ||
+      args.adapterAccounts.length === (adapterVersion === 1 ? 10 : 9);
+    const [program, programData] = args.adapterAccounts.slice(-2);
+    if (native !== (program === "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo" &&
+        programData === "HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu")) {
+      betaError("PROGRAM_ABI_MISMATCH", "invalid tag-77 adapter account vector");
+    }
+  }
   if (args.sourceTemporalRoles) {
     const roles = args.sourceTemporalRoles;
     if (args.adapterType === 7) {

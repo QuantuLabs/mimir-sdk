@@ -781,7 +781,7 @@ const TAG_77_ADAPTER_ACCOUNT_COUNTS: Readonly<Record<number, readonly number[]>>
   [SourceAdapterType.OrcaWhirlpool]: [4, 7],
   [SourceAdapterType.RaydiumClmm]: [4, 7],
   [SourceAdapterType.RaydiumCpmm]: [4, 5],
-  [SourceAdapterType.MeteoraDlmm]: [4, 5, 6, 7],
+  [SourceAdapterType.MeteoraDlmm]: [4, 6, 7, 9],
   [SourceAdapterType.RaydiumAmmV4]: [6],
   [SourceAdapterType.PumpSwap]: [7],
   [SourceAdapterType.MeteoraDammV2]: [3],
@@ -827,6 +827,15 @@ export function createRefreshSourceRingV1Instruction(args: {
   const allowedCounts = tag77AdapterAccountCounts(args.adapterType, adapterVersion);
   if (!allowedCounts?.includes(args.adapterAccounts.length)) {
     throw new Error("InvalidRefreshSourceRingV1AccountVector");
+  }
+  if (args.adapterType === SourceAdapterType.MeteoraDlmm) {
+    const native = args.adapterAccounts.length === (adapterVersion === VERSION_V1 ? 8 : 7) ||
+      args.adapterAccounts.length === (adapterVersion === VERSION_V1 ? 10 : 9);
+    const [program, programData] = args.adapterAccounts.slice(-2);
+    if (native !== (program!.toBase58() === "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo" &&
+        programData!.toBase58() === "HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu")) {
+      throw new Error("InvalidRefreshSourceRingV1AccountVector");
+    }
   }
   if (args.sourceTemporalRoles) {
     const roles = args.sourceTemporalRoles;

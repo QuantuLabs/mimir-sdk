@@ -96,6 +96,47 @@ and the current zero-fee immediate-unwind `economicLossFloor`.
 price helper, including the bounded exponent domain and overflow behavior. Use
 it to precompute or verify DLMM spot fixtures and source-plan assumptions.
 
+### Meteora DLMM native TWAP (mixed kind 3): guarantees and limits
+
+Kind 3 publishes a Q64 price derived from the Meteora DLMM program's own oracle. Mimir reads two observations of the pool's DLMM oracle, takes the mean active bin that the DLMM program charged between them, `m = (C_new − C_old) / (t_new − t_old)`, and applies Mimir's deterministic bin-to-price conversion, decimal normalization and, for V1 sources, the mint's current Token-2022 multiplier. Anyone can recompute the published price bit-for-bit from the kind-3 opening and the pool's configuration. The ring flags are `READY|AUTH` (3): the price is a point, not an interval.
+
+A window is used only when all of the following hold:
+- it is at least 240 s long (`W = t_new − t_old ≥ 240`);
+- every observation in it was created at most 120 s after the previous observation's last update;
+- every observation in it, including the one at `t_old`, was updated in place for less than 120 s;
+- the newest update is at most 60 s old, and at most 128 observations are read;
+- it starts after the pinned DLMM deployment second (`t_old > 1780470187`), and the refresh carries the pinned DLMM program generation: program `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`, ProgramData `HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu`, deployment slot `423977638`.
+
+**Conditional bound.** The bound below holds only if all of these premises hold for the pinned DLMM program. They are modelled from observed behaviour, not proven for the deployed binary; the generation pin identifies the binary but does not prove how it behaves.
+1. Each oracle write adds (charged active bin) × (seconds since the previous write) to the cumulative, writes happen in chronological order, and nothing else (initialisation, resizing or any other instruction) changes an initialised observation.
+2. Observation timestamps and Mimir's clock are the same cluster Unix clock.
+3. The pool's `bin_step` does not change inside the window.
+4. The charged bin is either the active bin just before the writing instruction moves it ("pre-swap") or just after ("post-swap"). Which of the two applies has not been established, so the bound is stated for both.
+
+Let `μ` be the true time-weighted mean active bin over `(t_old, t_new]`. Under premises 1–4:
+
+`|μ − m| ≤ (1/W)·Σ|G|·(t − w) ≤ (120/W)·Σ|G| ≤ Σ|G|/2`
+
+The sum runs over active-bin changes `G`. Membership is decided by execution order, not by timestamps alone:
+- Pre-swap: every change made by an instruction that does not write the oracle, executed after the last oracle write at `t_old` and before the first oracle write at `t_new`. A change in the same second as `t_new` that executes before that write is included; a change after it is not. `t` is the change's Unix time and `w` the time of the last oracle write before it.
+- Post-swap: the changes above, plus the bin change made by each oracle-writing instruction that is the first write in its second within `(t_old, t_new]`; for these, `t − w` is the time since the previous such write.
+
+Example (pre-swap): the active bin is 0; a swap that writes the oracle at `T+120` moves it to −10; an instruction that moves the bin without writing the oracle returns it to 0 at `T+240`, just before the final oracle write in that same second. The observations at `T`, `T+120` and `T+240` all have cumulative 0, so `m = 0`, while the true mean is `μ = −5`. The bound gives `10 × 120 / 240 = 5` bins, which is exact here. This window is accepted.
+
+In price terms, with ideal arithmetic before Q64 rounding: `β^μ / β^m` lies in `[β^−δ, β^δ]`, where `β = 1 + bin_step/10000` and `δ = (1/W)·Σ|G|·(t − w)`. `β^μ` is the exponential of the true mean bin, i.e. the time-weighted geometric mean of the pool's bin price. It is not the arithmetic time-average price. For inverse orientation the sides swap.
+
+**Not guaranteed:**
+- Any absolute error limit. `Σ|G|` cannot be seen in the oracle, the pool or the current price. A move away and back between two oracle writes can leave every observation and the spot price unchanged while the true mean differs, for example by 5 bins (50.1 bps at bin_step 10) over 240 s.
+- That the deployed DLMM program satisfies premises 1–4.
+- The last ≤ 60 s after the newest oracle update, which is covered only by the freshness limit.
+- Q64 conversion rounding.
+- Token-2022 multiplier changes inside the window; the current multiplier is applied.
+- `bin_step` changes inside the window (premise 3).
+
+The ring confidence (10 bps floor) and the point flags `READY|AUTH` are not an error bound and do not describe an interval that contains the true price. If you need an absolute limit, use a source that provides one, or enforce your own bound on hidden moves.
+
+Any upgrade of the DLMM program (a new ProgramData deployment slot) makes kind 3 unavailable, and refreshes that include it fail, until a reviewed Mimir release pins the new generation.
+
 `squareQ64ToX64`, `normalizedDirectQ64PriceX64`,
 `normalizedInverseQ64PriceX64`, and `normalizedCpmmPriceX64` mirror the
 on-chain CLMM/CPMM price-normalization helpers, including u128 overflow checks,

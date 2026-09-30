@@ -25,6 +25,7 @@ import { MIMIR_NATIVE_CLOCK_ADDRESS, readMimirMonoPreviousRevisions, verifyMimir
   selectMimirDammTemporalVersion, decodeSourcingPlanHeader, decodeSourceConfigHeader, MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE } from "../internal/nativeMonoRefreshCore.js";
 
 const METEORA_DLMM_PROGRAM = address("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
+const METEORA_DLMM_PROGRAMDATA = address("HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu");
 const METEORA_DAMM_V2_PROGRAM = address("cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG");
 const METEORA_DAMM_V2_PROGRAMDATA = address("AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH");
 const RAYDIUM_CPMM_PROGRAM = address("CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C");
@@ -372,7 +373,9 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
   });
   const adapterAccounts = await Promise.all(pools.map(async (pool, index) => [
     ...await freshAdapterAccounts(pool, captureRows),
-    ...((nativeSourceSet || monoSourceIndex === index) && (pool.creation.adapterType === 1 || pool.creation.adapterType === 3) ? [observations[index]!] : []),
+    ...((nativeSourceSet || monoSourceIndex === index) && (pool.creation.adapterType === 1 || pool.creation.adapterType === 3)
+      ? [observations[index]!, ...(pool.creation.adapterType === 3 ? [METEORA_DLMM_PROGRAM, METEORA_DLMM_PROGRAMDATA] : [])]
+      : []),
   ]));
   if (monoSourceIndex !== undefined && pools[monoSourceIndex]!.creation.adapterType === 3) {
     const selected = pools[monoSourceIndex]!; const observation = observations[monoSourceIndex]!;
@@ -583,7 +586,7 @@ async function prepareMimirBetaLiveRefreshInternal(
   let monoEvidence: MimirBetaMonoPoolPreparationEvidence | null = null;
   if (mono) {
     const selectedObservation = selected.creation.adapterType === MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE
-      ? undefined : loaded.adapterAccounts[args.sourceIndex]!.at(-1)!;
+      ? undefined : loaded.adapterAccounts[args.sourceIndex]!.at(selected.creation.adapterType === 3 ? -3 : -1)!;
     const token2022MintAddress = (selected.creation.adapterType === 1 || selected.creation.adapterType === 3) && selected.creation.adapterVersion === 1
       ? selected.creation.token2022Mint ?? betaError("PLAN_STALE", "Token-2022 source mint binding is missing", selected.pool)
       : null;
@@ -637,7 +640,7 @@ async function prepareMimirBetaLiveRefreshInternal(
       const proofSource = decodeSourceConfigHeader(simulatedSource!.data);
       const u16 = (value: number) => Uint8Array.of(value & 0xff, value >> 8);
       const selectedDynamic = loaded.adapterAccounts[args.sourceIndex]!.slice(selected.creation.staticAccounts.length,
-        selected.creation.adapterType === 1 || selected.creation.adapterType === 3 ? -1 : undefined);
+        selected.creation.adapterType === 3 ? -3 : selected.creation.adapterType === 1 ? -1 : undefined);
       const activeIndex = selected.creation.adapterType === 3
         ? Math.floor(new DataView(simulatedPool!.data.buffer, simulatedPool!.data.byteOffset).getInt32(76, true) / 70) : 0;
       const binIndexes = selected.creation.adapterType === 3
