@@ -69,6 +69,7 @@ import {
   extractRaydiumCpmmNativeTwapObservationSample,
   projectRaydiumCpmmObservationAfterCrank,
   RaydiumCpmmNativeTwapWindowWarmingError,
+  MimirNativeTwapUnavailableError,
   
   
   computeTierAAnchorPolicyHash,
@@ -2299,18 +2300,20 @@ assert.deepEqual(
 const nativeDlmmOracleDiscriminator = Uint8Array.of(139, 194, 131, 179, 140, 179, 229, 244);
 function buildNativeDlmmOracle(params: {
   oldUpdated?: bigint;
+  midUpdated?: bigint;
   newUpdated?: bigint;
   oldCumulative?: bigint;
   newCumulative?: bigint;
 } = {}): Uint8Array {
   const oldUpdated = params.oldUpdated ?? 1n;
   const newUpdated = params.newUpdated ?? 121n;
-  const data = new Uint8Array(96);
+  const midUpdated = params.midUpdated ?? (oldUpdated + newUpdated) / 2n;
+  const data = new Uint8Array(128);
   data.set(nativeDlmmOracleDiscriminator);
   const view = new DataView(data.buffer);
-  view.setBigUint64(8, 1n, true);
-  view.setBigUint64(16, 2n, true);
-  view.setBigUint64(24, 2n, true);
+  view.setBigUint64(8, 2n, true);
+  view.setBigUint64(16, 3n, true);
+  view.setBigUint64(24, 3n, true);
   const writeSample = (index: number, cumulative: bigint, timestamp: bigint) => {
     const offset = 32 + index * 32;
     const encoded = cumulative < 0n ? (1n << 128n) + cumulative : cumulative;
@@ -2320,7 +2323,8 @@ function buildNativeDlmmOracle(params: {
     view.setBigUint64(offset + 24, timestamp, true);
   };
   writeSample(0, params.oldCumulative ?? 0n, oldUpdated);
-  writeSample(1, params.newCumulative ?? 120n, newUpdated);
+  writeSample(1, ((params.oldCumulative ?? 0n) + (params.newCumulative ?? 120n)) / 2n, midUpdated);
+  writeSample(2, params.newCumulative ?? 120n, newUpdated);
   return data;
 }
 function buildNativeDlmmPool(reverse = false): Uint8Array {
@@ -2368,6 +2372,37 @@ assert.throws(() => extractMeteoraDlmmNativeTwapSample({
 assert.throws(() => extractMeteoraDlmmNativeTwapSample({
   oracleData: buildNativeDlmmOracle({ oldUpdated: 2n }),
 }));
+{
+  const sparse = (midUpdated: bigint) => {
+    try { extractMeteoraDlmmNativeTwapSample({ oracleData: buildNativeDlmmOracle({ midUpdated }), currentTimestamp: 121n }); }
+    catch (error) { return error; }
+    return null;
+  };
+  assert.equal(sparse(61n), null);
+  for (const [midUpdated, olderUnixTs] of [[60n, 60n], [62n, 1n]] as const) {
+    const error = sparse(midUpdated);
+    assert.ok(error instanceof MimirNativeTwapUnavailableError);
+    assert.equal(error.message, "InvalidTwapState");
+    assert.equal(error.reason, "interval-too-sparse");
+    assert.equal(error.timestamps.olderUnixTs, olderUnixTs);
+  }
+  const stale = (() => { try { extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: 182n }); }
+    catch (error) { return error; } })();
+  assert.ok(stale instanceof MimirNativeTwapUnavailableError && stale.reason === "stale-oracle" && stale.timestamps.latestUnixTs === 121n);
+  const short = (() => { try { extractMeteoraDlmmNativeTwapSample({ oracleData: buildNativeDlmmOracle({ oldUpdated: 2n }) }); }
+    catch (error) { return error; } })();
+  assert.ok(short instanceof MimirNativeTwapUnavailableError && short.reason === "history-too-short");
+  // Program ring walk wraps over active_size, not the allocated length.
+  const wrapped = new Uint8Array(32 + 8 * 32);
+  wrapped.set(nativeDlmmOracle.subarray(0, 32));
+  const wrappedView = new DataView(wrapped.buffer);
+  wrappedView.setBigUint64(8, 0n, true); wrappedView.setBigUint64(16, 3n, true); wrappedView.setBigUint64(24, 8n, true);
+  wrapped.set(nativeDlmmOracle.subarray(96, 128), 32);
+  wrapped.set(nativeDlmmOracle.subarray(32, 96), 64);
+  assert.deepEqual(extractMeteoraDlmmNativeTwapSample({ oracleData: wrapped, currentTimestamp: 121n }), nativeDlmmSample);
+  wrappedView.setBigUint64(8, 3n, true);
+  assert.throws(() => extractMeteoraDlmmNativeTwapSample({ oracleData: wrapped }), /InvalidMeteoraDlmmOracleState/);
+}
 // This same sample is 61 seconds old at 182; omitting the clock parses structure only.
 const structurallyReadStaleDlmmSample = extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle });
 assert.equal("currentTimestamp" in structurallyReadStaleDlmmSample, false);

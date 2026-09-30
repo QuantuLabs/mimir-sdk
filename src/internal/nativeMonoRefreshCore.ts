@@ -94,6 +94,17 @@ export interface MeteoraDlmmNativeTwapSample {
   newCumulativeBin: bigint;
 }
 
+export type MimirNativeTwapUnavailableReason = "stale-oracle" | "interval-too-sparse" | "history-too-short";
+
+export class MimirNativeTwapUnavailableError extends Error {
+  constructor(readonly adapter: "meteora-dlmm" | "raydium-clmm", readonly reason: MimirNativeTwapUnavailableReason,
+    readonly timestamps: Readonly<{ latestUnixTs: bigint | null; olderUnixTs: bigint | null; currentUnixTs: bigint | null }>,
+    message: string) {
+    super(message);
+    this.name = "MimirNativeTwapUnavailableError";
+  }
+}
+
 // Byte parsing only; omission makes no freshness claim. The caller authenticates owner, PDA, pool identity, and freshness.
 export function extractMeteoraDlmmNativeTwapSample(params: {
   oracleData: Uint8Array;
@@ -112,7 +123,7 @@ export function extractMeteoraDlmmNativeTwapSample(params: {
   const maxSafeLength = BigInt(Math.floor((Number.MAX_SAFE_INTEGER - METEORA_DLMM_ORACLE_HEADER_LEN) /
     METEORA_DLMM_ORACLE_SAMPLE_LEN));
   if (length > maxSafeLength || data.length !== METEORA_DLMM_ORACLE_HEADER_LEN + Number(length) * METEORA_DLMM_ORACLE_SAMPLE_LEN ||
-      activeSize === 0n || activeSize > length || latestIndex >= length) {
+      activeSize === 0n || activeSize > length || latestIndex >= activeSize) {
     throw new Error("InvalidMeteoraDlmmOracleState");
   }
   const entry = (index: bigint) => {
@@ -120,20 +131,27 @@ export function extractMeteoraDlmmNativeTwapSample(params: {
     return { cumulative: readI128(data, offset), created: readU64(data, offset + 16), updated: readU64(data, offset + 24) };
   };
   const latest = entry(latestIndex);
-  if (latest.created === 0n || latest.updated < latest.created ||
-      (currentTimestamp !== undefined && (latest.updated > currentTimestamp ||
-        currentTimestamp - latest.updated > METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT))) {
+  const unavailable = (reason: MimirNativeTwapUnavailableReason, olderUnixTs: bigint | null) =>
+    new MimirNativeTwapUnavailableError("meteora-dlmm", reason,
+      { latestUnixTs: latest.updated, olderUnixTs, currentUnixTs: currentTimestamp ?? null }, "InvalidTwapState");
+  if (latest.created === 0n) throw unavailable("history-too-short", null);
+  if (latest.updated < latest.created || (currentTimestamp !== undefined && latest.updated > currentTimestamp)) {
     throw new Error("InvalidTwapState");
+  }
+  if (currentTimestamp !== undefined && currentTimestamp - latest.updated > METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT) {
+    throw unavailable("stale-oracle", null);
   }
   let newerTimestamp = latest.updated;
   const maxWalk = Number(activeSize < BigInt(METEORA_DLMM_ORACLE_MAX_READ_SAMPLES)
     ? activeSize : BigInt(METEORA_DLMM_ORACLE_MAX_READ_SAMPLES));
   for (let distance = 1; distance < maxWalk; distance += 1) {
     const distanceBigInt = BigInt(distance);
-    const index = latestIndex >= distanceBigInt ? latestIndex - distanceBigInt : length - (distanceBigInt - latestIndex);
+    const index = latestIndex >= distanceBigInt ? latestIndex - distanceBigInt : activeSize - (distanceBigInt - latestIndex);
     const old = entry(index);
-    if (old.created === 0n || old.updated < old.created || old.updated >= newerTimestamp) {
-      throw new Error("InvalidTwapState");
+    if (old.created === 0n) throw unavailable("history-too-short", null);
+    if (old.updated < old.created || old.updated >= newerTimestamp) throw new Error("InvalidTwapState");
+    if (newerTimestamp - old.updated > METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT) {
+      throw unavailable("interval-too-sparse", old.updated);
     }
     if (latest.updated - old.updated >= METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS_BIGINT) {
       const delta = latest.cumulative - old.cumulative;
@@ -143,7 +161,7 @@ export function extractMeteoraDlmmNativeTwapSample(params: {
     }
     newerTimestamp = old.updated;
   }
-  throw new Error("InvalidTwapState");
+  throw unavailable("history-too-short", newerTimestamp);
 }
 
 /**
@@ -3042,7 +3060,11 @@ export function extractRaydiumClmmNativeTwapObservationSample(params: {
 }): RaydiumClmmNativeTwapObservationSample {
   const state = parseRaydiumClmmNativeTwapObservationState({ ...params, currentTimestamp: params.nowTimestamp });
   const sample = selectRaydiumClmmNativeTwapObservationSample({ state, currentTick: params.currentTick, nowTimestamp: params.nowTimestamp });
-  if (!sample) throw new Error("InvalidRaydiumClmmTwapState");
+  if (!sample) {
+    throw new MimirNativeTwapUnavailableError("raydium-clmm", "history-too-short", {
+      latestUnixTs: state.observations[0]?.timestamp ?? null, olderUnixTs: null, currentUnixTs: params.nowTimestamp,
+    }, "InvalidRaydiumClmmTwapState");
+  }
   return sample;
 }
 

@@ -1,7 +1,8 @@
 import { PublicKey } from "@solana/web3.js";
 import { freshPublicKey } from "./internal/canonicalAuthority.js";
 
-export { RaydiumCpmmNativeTwapWindowWarmingError } from "./internal/nativeMonoRefreshCore.js";
+export { RaydiumCpmmNativeTwapWindowWarmingError, MimirNativeTwapUnavailableError } from "./internal/nativeMonoRefreshCore.js";
+export type { MimirNativeTwapUnavailableReason } from "./internal/nativeMonoRefreshCore.js";
 
 export const MIMIR_ERROR_NAMES: Readonly<Record<number, string>> = {
   0: "InvalidInstruction",

@@ -1149,10 +1149,11 @@ async function syntheticDlmmPlan(noop = false, ringRead = false, family: "meteor
       .update("MIMIR_METEORA_DLMM_NATIVE_TOKEN2022_ECONOMIC_V1", "ascii").update(baseFingerprint)
       .update(addressBytes(token2022Mint)).update(Buffer.from([token2022Side === "base" ? 1 : 0]))
       .update(scalar(BigInt(token2022Multiplier) << 64n, 16)).digest();
-    const dlmmOracle = Buffer.alloc(96); dlmmOracle.set([139, 194, 131, 179, 140, 179, 229, 244]);
-    writeU64(dlmmOracle, 8, 1n); writeU64(dlmmOracle, 16, 2n); writeU64(dlmmOracle, 24, 2n);
+    const dlmmOracle = Buffer.alloc(128); dlmmOracle.set([139, 194, 131, 179, 140, 179, 229, 244]);
+    writeU64(dlmmOracle, 8, 2n); writeU64(dlmmOracle, 16, 3n); writeU64(dlmmOracle, 24, 3n);
     writeU64(dlmmOracle, 48, oldTimestamp); writeU64(dlmmOracle, 56, oldTimestamp);
-    writeU64(dlmmOracle, 80, newTimestamp); writeU64(dlmmOracle, 88, newTimestamp);
+    writeU64(dlmmOracle, 80, oldTimestamp + 60n); writeU64(dlmmOracle, 88, oldTimestamp + 60n);
+    writeU64(dlmmOracle, 112, newTimestamp); writeU64(dlmmOracle, 120, newTimestamp);
     oracleData = dlmmOracle;
     if (token2022Mint !== null) {
       const source = decodeSourceConfigHeader(sourceData);
