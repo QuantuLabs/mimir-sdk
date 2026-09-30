@@ -889,4 +889,26 @@ await assert.rejects(() => dlmmPolicyProvider.revalidateSelectedPools({
   pools: [dlmmPolicySelected], minContextSlot: 12n,
 }), (error) => (error as { code?: string }).code === "POOL_STALE");
 
+const inactiveDlmm = await makeBetaCaptureFixture("meteora-dlmm", { seed: 913, baseMint, quoteMint });
+const inactiveStatus = inactiveDlmm.input.descriptor.status!;
+const inactiveData = inactiveDlmm.poolAccount.data.slice();
+if (inactiveStatus.acceptedU64) new DataView(inactiveData.buffer).setBigUint64(inactiveStatus.offset, 0n, true);
+else inactiveData[inactiveStatus.offset] = inactiveStatus.disabledMask ?? (inactiveStatus.enabled! + 1);
+const inactiveFixture = { ...inactiveDlmm, poolAccount: { ...inactiveDlmm.poolAccount, data: inactiveData } };
+const inactiveState: LoaderState = { contextSlot: 12n, calls: 0, requests: [] };
+const inactiveResult = await createInjectedPoolDiscovery(providerConfig([inactiveFixture], inactiveState))
+  .searchSpotPools({ baseMint, quoteMint, query: "", maxPools: 1 });
+assert.equal(inactiveResult.recommendedPools.length, 0);
+assert.deepEqual(inactiveResult.pools.map((pool) => [pool.eligibility, pool.pool, (pool as { exclusionCode?: string }).exclusionCode]),
+  [["ineligible", inactiveDlmm.poolAccount.address, "POOL_INELIGIBLE"]]);
+assert.equal(inactiveState.calls, 0);
+const mixedInactiveState: LoaderState = { contextSlot: 12n, calls: 0, requests: [] };
+const mixedInactive = await createInjectedPoolDiscovery(providerConfig([inactiveFixture, selectedFixture], mixedInactiveState))
+  .searchSpotPools({ baseMint, quoteMint, query: "", maxPools: 2 });
+assert.deepEqual(mixedInactive.recommendedPools.map((pool) => pool.pool), [selectedFixture.input.expectedPlan.pool]);
+assert.equal(mixedInactive.pools.length, 2);
+await assert.rejects(() => createInjectedPoolDiscovery({ ...providerConfig([selectedFixture], { contextSlot: 12n, calls: 0, requests: [] }),
+  sources: [{ ...sourceFromFixtures([selectedFixture]), scan: async () => [] }] }).searchSpotPools({ baseMint, quoteMint, query: "", maxPools: 1 }),
+  (error) => (error as { code?: string }).code === "NO_ELIGIBLE_POOLS");
+
 console.log("beta discovery tests passed");

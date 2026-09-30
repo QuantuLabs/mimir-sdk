@@ -111,7 +111,7 @@ export interface MimirBetaIneligiblePool {
   readonly pool: Address;
   readonly baseMint: Address;
   readonly quoteMint: Address;
-  readonly exclusionCode: NonNullable<PoolCoreCandidate["exclusion"]> | "TOKEN_PROGRAM_PAIR_UNSUPPORTED" | "TOKEN_2022_POLICY_UNSUPPORTED" | "CONFIDENCE_EXCEEDS_POLICY";
+  readonly exclusionCode: NonNullable<PoolCoreCandidate["exclusion"]> | "TOKEN_PROGRAM_PAIR_UNSUPPORTED" | "TOKEN_2022_POLICY_UNSUPPORTED" | "CONFIDENCE_EXCEEDS_POLICY" | "POOL_INELIGIBLE";
 }
 
 export type MimirBetaPool = MimirBetaEligiblePool | MimirBetaIneligiblePool;
@@ -1021,14 +1021,29 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
     entries: readonly Readonly<{ source: AdmittedDiscoverySource; account: PoolCoreAccount }>[],
     pair: Readonly<{ baseMint: Address; quoteMint: Address }>,
     minimum: Readonly<{ slot: bigint; unixTimestamp: bigint }>,
-  ): readonly PlannedEntry[] {
-    return entries.map(({ source, account }) => {
+  ): Readonly<{ planned: readonly PlannedEntry[]; ineligible: readonly MimirBetaIneligiblePool[] }> {
+    const planned: PlannedEntry[] = [];
+    const ineligible: MimirBetaIneligiblePool[] = [];
+    for (const { source, account } of entries) {
       const descriptor = descriptorForScannedAccount(source, account);
-      const plan = deriveMimirBetaCaptureReadPlan({ descriptor,
-        primary: { address: account.address as Address, owner: account.owner as Address, executable: false, data: account.data },
-        pair, context: { observedSlot: minimum.slot, observedUnixTimestamp: minimum.unixTimestamp } });
-      return Object.freeze({ source, descriptor, plan });
-    });
+      try {
+        const plan = deriveMimirBetaCaptureReadPlan({ descriptor,
+          primary: { address: account.address as Address, owner: account.owner as Address, executable: false, data: account.data },
+          pair, context: { observedSlot: minimum.slot, observedUnixTimestamp: minimum.unixTimestamp } });
+        planned.push(Object.freeze({ source, descriptor, plan }));
+      } catch (error) {
+        const exclusionCode = searchRefusalCode(error);
+        ineligible.push(Object.freeze({ eligibility: "ineligible" as const, family: descriptor.family, programId: descriptor.programId,
+          pool: account.address as Address, baseMint: pair.baseMint, quoteMint: pair.quoteMint, exclusionCode }));
+      }
+    }
+    return { planned, ineligible };
+  }
+
+  function searchRefusalCode(error: unknown): "TOKEN_PROGRAM_PAIR_UNSUPPORTED" | "TOKEN_2022_POLICY_UNSUPPORTED" | "POOL_INELIGIBLE" {
+    if (error instanceof MimirBetaError && (error.code === "TOKEN_PROGRAM_PAIR_UNSUPPORTED" ||
+      error.code === "TOKEN_2022_POLICY_UNSUPPORTED" || error.code === "POOL_INELIGIBLE")) return error.code;
+    throw error;
   }
 
   async function loadPlanAccounts(requestPlans: readonly LoaderPlan[], minimumContextSlot: bigint): Promise<Readonly<{
@@ -1120,9 +1135,9 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
         const creation = buildMimirBetaPoolCreationBinding(candidate);
         return Object.freeze({ candidate, creation, plan });
       } catch (error) {
-        if (!(error instanceof MimirBetaError) ||
-          (error.code !== "TOKEN_PROGRAM_PAIR_UNSUPPORTED" && error.code !== "TOKEN_2022_POLICY_UNSUPPORTED")) throw error;
-        const exclusionCode = error.code;
+        if (!searchConfidenceAsIneligible && !(error instanceof MimirBetaError &&
+          (error.code === "TOKEN_PROGRAM_PAIR_UNSUPPORTED" || error.code === "TOKEN_2022_POLICY_UNSUPPORTED"))) throw error;
+        const exclusionCode = searchRefusalCode(error);
         return Object.freeze({ ineligible: Object.freeze({
           eligibility: "ineligible" as const,
           family: descriptor.family,
@@ -1157,8 +1172,9 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
       const minimum = snapshotContext(await receiver.getContext.call(receiver));
       const entries = (await Promise.all(sources.map((source) => scanSource(source, snapshot)))).flat();
       if (entries.length === 0) betaError("NO_ELIGIBLE_POOLS", "search found no candidate pools");
-      const planned = planScannedEntries(entries, snapshot, minimum);
-      const resolved = await resolveCapacities(planned, minimum.slot, receiver.maxConfidenceBps, true);
+      const { planned, ineligible: planIneligible } = planScannedEntries(entries, snapshot, minimum);
+      const resolved = planned.length === 0 ? { contextSlot: minimum.slot, candidates: [] } :
+        await resolveCapacities(planned, minimum.slot, receiver.maxConfidenceBps, true);
       const candidates = resolved.candidates.filter((entry): entry is Extract<typeof entry, { candidate: MimirBetaCaptureCandidate }> => "candidate" in entry).map((candidate) => ({ ...candidate }));
       assertUnambiguousMimirBetaCaptureCandidates(candidates.map(({ candidate }) => candidate));
       candidates.sort((left, right) => compareMimirBetaCaptureCandidates(left.candidate, right.candidate));
@@ -1179,8 +1195,8 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
           evidenceHash: await evidenceHash({ cluster, candidate, creation, observedSlot: resolved.contextSlot, validThroughSlot }),
         };
       }))).filter((pool) => query.length === 0 || `${pool.family} ${pool.programId} ${pool.pool}`.toLowerCase().includes(query));
-      const ineligiblePools = resolved.candidates.filter((entry): entry is Extract<typeof entry, { ineligible: MimirBetaIneligiblePool }> => "ineligible" in entry)
-        .map(({ ineligible }) => ineligible)
+      const ineligiblePools = [...planIneligible, ...resolved.candidates.filter((entry): entry is Extract<typeof entry, { ineligible: MimirBetaIneligiblePool }> => "ineligible" in entry)
+        .map(({ ineligible }) => ineligible)]
         .filter((pool) => query.length === 0 || `${pool.family} ${pool.programId} ${pool.pool}`.toLowerCase().includes(query));
       const pools: readonly MimirBetaPool[] = [...eligiblePools, ...ineligiblePools];
       if (pools.length === 0) betaError("NO_ELIGIBLE_POOLS", "search found no eligible pools");
