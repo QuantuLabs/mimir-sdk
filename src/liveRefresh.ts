@@ -3781,21 +3781,22 @@ async function buildExistingMultiSourcePlan(
     expectedPrevSnapshotRevision: snapshot.snapshotRevision, expectedNewSnapshotRevision: snapshot.snapshotRevision + 1n,
   } : deriveMimirLiveExpectedRevisions({ twapRevision: twap.revision,
     snapshotRevision: snapshot.snapshotRevision, behavior: "advance" });
-  const prefixes = await Promise.all(pools.map((pool, sourceIndex) => {
-    const artifact = artifacts.artifacts[sourceIndex]!, state = sourceStates[sourceIndex]!;
+  const buildPrefix = (sourceIndex: number, temporalRoles: boolean) => {
+    const pool = pools[sourceIndex]!, artifact = artifacts.artifacts[sourceIndex]!, state = sourceStates[sourceIndex]!;
     return buildMimirBetaLiveRefreshInstruction({ programId: dependencies.deployment.mimirProgramId,
       payer: address(args.payer!.toBase58()), sourceRing: artifact.sourceRing, sourceConfig: artifact.sourceConfig,
       feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0], registry: canonical.registry[0],
       adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion,
       adapterAccounts: loaded.adapterAccounts[sourceIndex]!,
-      ...(loaded.mixedTemporal[sourceIndex] ? { sourceTemporalRoles: {
+      ...(temporalRoles && loaded.mixedTemporal[sourceIndex] ? { sourceTemporalRoles: {
         module: loaded.mixedTemporal[sourceIndex]!.module[0], sourceProgram: loaded.mixedTemporal[sourceIndex]!.sourceProgram,
         sourceProgramData: loaded.mixedTemporal[sourceIndex]!.sourceProgramData } } : {}),
       refresh: { feedId, sourceIndex, ringVersion: sourcingPlan.ringVersion, minSlotGap: 1,
         expectedSourceConfigRevision: state.source.sourceConfigRevision, expectedSourceSetRevision: state.source.sourceSetRevision,
         expectedPrevNewestSlot: state.ring.newestSlot, expectedPlanHash: sourcingPlan.planHash },
       sourceSetSiblings: artifact.sourceRootProof, accountsSiblings: artifact.accountRootProof });
-  }));
+  };
+  const prefixes = await Promise.all(pools.map((_, sourceIndex) => buildPrefix(sourceIndex, true)));
   const sourceAccounts = artifacts.artifacts.map((artifact, sourceIndex) => ({ sourceIndex,
     sourceConfigPda: key(artifact.sourceConfig), sourceRingPda: key(artifact.sourceRing) }));
   function nativeAt(index: number, at: typeof before, unixTs: bigint) {
@@ -3917,6 +3918,9 @@ async function buildExistingMultiSourcePlan(
       }
       proofs.push(proof);
     }
+    for (let index = 0; index < pools.length; index++) {
+      if (sourceConfigs[index]!.adapterType === 2 && loaded.mixedTemporal[index] && proofs[index]!.kind === 2) prefixes[index] = await buildPrefix(index, false);
+    }
     if (validBeforeUnixTs !== null && now + 5n >= validBeforeUnixTs) throw new MimirMixedBoundedPreparationExpiredError(validBeforeUnixTs);
     if (warming.length && proofs.every(proof => proof.kind === 0)) {
       throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)));
@@ -3973,6 +3977,7 @@ async function buildExistingMultiSourcePlan(
   // Mixed never reads the retained account as active scalar authority; byte equality is checked below.
   const postTwap = mixed ? twap as FeedTwapStateHeader : decodeFeedTwapStateHeader(after(pdas.twap[0]).data);
   const postRings = artifacts.artifacts.map(artifact => decodeMimirBrowserSourceRingV1(after(artifact.sourceRing).data));
+  if (!mixed && postRings.some(ring => (ring.windowFlags & 4) !== 0)) invalid();
   for (let index = 0; index < pools.length; index += 1) {
     const pool = pools[index]!, source = sourceConfigs[index]!, ring = postRings[index]!, oldRing = sourceRings[index]!;
     if (ring.sourceIndex !== index || ring.bump !== loaded.sourcePdas[index]!.sourceRing[1] || ring.status !== 0 ||

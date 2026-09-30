@@ -1685,7 +1685,7 @@ await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection, com
 // N79 F1–F4: complete public-envelope fixtures use real discovery, compilation and post-state verification.
 async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boolean; quorum?: number;
   mixed?: boolean; bounded?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
-  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; corruptOwner?: boolean; corruptRoot?: boolean; staleSource?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean } = {}) {
+  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFlags7?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; staleSource?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean } = {}) {
   const contextSlot = options.reserveV3 ? 446192692n : BigInt(capture.contextSlot);
   const dammIndex = options.reserveV3 === 1 ? 0 : 2;
   const temporalIndices = options.reserveV3 === 1 ? [0] : [2, 3];
@@ -1938,7 +1938,15 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
       } else {
         const oracle = pool.creation.observationState!, row = rows.get(oracle)!;
         const oracleData = Buffer.from(row.data); oracleData.fill(0, 43, 4043); oracleData.writeUInt16LE(0, 9); oracleData.writeBigUInt64LE(now - 1000n, 43);
-        oracleData.writeBigUInt64LE(options.ordinaryCpmmSplit ? now - 998n : now - 1000n, 4043); rows.set(oracle, { ...row, data: oracleData });
+        oracleData.writeBigUInt64LE(options.ordinaryCpmmSplit ? now - 998n : now - 1000n, 4043);
+        if (options.freshCpmm) {
+          oracleData.writeUInt16LE(2, 9);
+          for (const [slot, t, c] of [[0, now - 121n, 0n], [1, now - 120n, 1n << 32n], [2, now, 121n << 32n]] as const) {
+            oracleData.writeBigUInt64LE(t, 43 + slot * 40); oracleData.writeBigUInt64LE(c, 51 + slot * 40); oracleData.writeBigUInt64LE(0n, 59 + slot * 40);
+          }
+          oracleData.writeBigUInt64LE(now, 4043);
+        }
+        rows.set(oracle, { ...row, data: oracleData });
         for (const [offset, unix, slot] of [[64, start, contextSlot - 500n], [112, end, contextSlot - 1n]] as const) {
           v.setBigUint64(offset, slot, true); v.setBigInt64(offset + 8, unix, true); v.setBigUint64(offset + 16, now - 1000n, true);
           for (const delta of [24, 32, 40]) v.setBigUint64(offset + delta, 1n, true);
@@ -1964,7 +1972,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
       if (options.boundedNegative === "warming") {
         v.setUint16(18, 1, true); data.fill(0, index === dammIndex ? 136 : 112); v.setBigInt64(72, now - 119n, true);
       }
-      put(module, data);
+      if (!(options.freshCpmm === "absent" && index !== dammIndex)) put(module, data);
     }
   }
   if (options.clmmClock?.token2022) {
@@ -2052,6 +2060,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     }
     for (const index of options.clmmClock?.token2022 ? [] : temporalIndices) {
       const module = bytesAddress(findSourceTemporalPda(addressBytes(feedId), index, index === dammIndex ? options.reserveV3 ? 3 : 1 : 2, new PublicKey(programId))[0].toBytes());
+      if (!post.has(module)) continue;
       const row = post.get(module)!, data = Buffer.from(row.data); writeU64(data, 8, contextSlot);
       post.set(module, { ...row, data });
     }
@@ -2067,6 +2076,8 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
   const feeds: Array<{ feedId: Uint8Array; proofRequirement?: "mixed-bounded-v1" }> = [{feedId:addressBytes(feedId), ...(options.bounded && !options.ordinaryCpmmSplit ? { proofRequirement: "mixed-bounded-v1" as const } : {})}];
   if(options.mixed) { for(const [key,row] of pre) if(!rows.has(key)) rows.set(key,row); for(let index=0;index<postAddresses.length;index++){const row=account(index);if(!post.has(row.address))post.set(row.address,row);} feeds.push({feedId:decodeSourceConfigHeader(account(15).data).feedId}); }
   if(options.missingPool) rows.delete(pools[0].pool);
+  if (options.scalarFlags7) { const row = post.get(artifacts.artifacts[0]!.sourceRing)!, data = Uint8Array.from(row.data);
+    data[RING_OFFSETS.windowFlags] = 7; data[RING_OFFSETS.adapterType] = 2; post.set(artifacts.artifacts[0]!.sourceRing, { ...row, data }); }
   const web=(key:PublicKey)=>rows.has(address(key.toBase58()))?web3(rows.get(address(key.toBase58()))!):null;
   let simulations=0, blockhashes=0;
   const connection={ getAccountInfo:async(key:PublicKey)=>web(key), getMultipleAccountsInfo:async(keys:PublicKey[])=>keys.map(web),
@@ -2074,7 +2085,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     getAccountInfoAndContext:async(key:PublicKey)=>({context:{slot:Number(contextSlot-1n)},value:web(key)}),
     getSlot:async()=>Number(contextSlot-1n),getBlockTime:async()=>Number(new DataView(first.clockData.buffer).getBigInt64(32,true)),
     getLatestBlockhash:async()=>{blockhashes++;return {blockhash,lastValidBlockHeight:1000000000};},
-    _rpcRequest:async(_method:string,args:any[])=>{simulations++;return {result:{context:{slot:Number(contextSlot)},value:{err:options.simulationErr?{InstructionError:[4,{Custom:15}]}:null,logs:[],unitsConsumed:300000,
+    _rpcRequest:async(_method:string,args:any[])=>{simulations++;options.onSimulate?.(args[0]);return {result:{context:{slot:Number(contextSlot)},value:{err:options.simulationErr?{InstructionError:[4,{Custom:15}]}:null,logs:[],unitsConsumed:300000,
       accounts:args[1].accounts.addresses.map((key:Address)=>rpcValue(post.get(key)!))}}};}};
   const envelope=await buildMimirExistingFeedLiveRefreshEnvelope({connection:connection as any,
     profile:resolveMimirProgramProfile({cluster:"localnet",programId:new PublicKey(programId)}),payer:new PublicKey(payer),feeds});
@@ -2228,3 +2239,28 @@ await assert.rejects(correctedMultiEnvelope({ bounded: true, clmmClock: { prepar
   return true;
 });
 console.log("mixed warming with a native opening: failed 83 simulation maps to refresh-only warming error");
+
+// Fresh native CPMM selects kind 2 with the 12-account tag77 prefix; quiet CPMM keeps kind 5 with 15 accounts.
+{
+  const { getCompiledTransactionMessageDecoder } = await import("@solana/transaction-messages");
+  const { getTransactionDecoder } = await import("@solana/transactions");
+  const prefixCounts = async (options: Parameters<typeof correctedMultiEnvelope>[0]) => {
+    let wire: string | undefined, failure: unknown;
+    await correctedMultiEnvelope({ ...options, onSimulate: value => { wire = value; } }).catch(error => { failure = error; });
+    const message = getCompiledTransactionMessageDecoder().decode(getTransactionDecoder().decode(Buffer.from(wire!, "base64")).messageBytes);
+    if (message.version !== 1) throw new Error("expected Transaction v1");
+    const ixs = message.instructionPayloads.map(ix => ({ accountKeyIndexes: ix.instructionAccountIndices, data: ix.instructionData }));
+    return { failure, counts: ixs.map(ix => ix.accountKeyIndexes.length), tags: ixs.map(ix => ix.data[0]),
+      kinds: decodeRefreshClassicMixedBoundedSnapshotV1Data(Buffer.from(ixs.at(-1)!.data)).proofs.map(proof => proof.kind) };
+  };
+  const { decodeRefreshClassicMixedBoundedSnapshotV1Data } = await import("../src/instructions.js");
+  const quiet = await prefixCounts({ bounded: true });
+  assert.equal(quiet.failure, undefined); assert.deepEqual(quiet.tags, [77, 77, 77, 77, 83]);
+  assert.equal(quiet.kinds[3], 5); assert.equal(quiet.counts[3], 15);
+  for (const freshCpmm of ["module", "absent"] as const) {
+    const fresh = await prefixCounts({ bounded: true, freshCpmm });
+    assert.deepEqual(fresh.tags, [77, 77, 77, 77, 83]); assert.equal(fresh.kinds[3], 2); assert.equal(fresh.counts[3], 12);
+  }
+}
+await assert.rejects(correctedMultiEnvelope({ scalarFlags7: true }), /InvalidMimirMultiSourceRefreshCohort/);
+console.log("CPMM prefix layout follows the selected proof (kind2 12 / kind5 15 accounts); scalar refuses NATIVE_BOUNDED post-rings");
