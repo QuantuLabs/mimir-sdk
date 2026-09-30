@@ -34,7 +34,7 @@ const identity = createMimir8004IdentityAdapter({
 });
 ```
 
-Every deployment value is explicit; there are no cluster or address defaults. Mimir authenticates identity and the current MPL Core owner only. Consumer protocols enforce trading, fee, revenue, governance, and other economic rights at their own trustless boundary.
+Every deployment value is explicit; there are no cluster or address defaults. Mimir authenticates identity and the current MPL Core owner and enforces holder fee claims and component inclusion payments. Consumer protocols enforce any additional trading, fee, revenue, governance and other economic rights at their own onchain boundary.
 
 Classic tag-80 and composite tag-81 activation are the terminal Create Feed
 steps. A newly activated feed is `awaiting first refresh`; oracle/source refresh
