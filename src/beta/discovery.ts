@@ -1199,7 +1199,6 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
         .map(({ ineligible }) => ineligible)]
         .filter((pool) => query.length === 0 || `${pool.family} ${pool.programId} ${pool.pool}`.toLowerCase().includes(query));
       const pools: readonly MimirBetaPool[] = [...eligiblePools, ...ineligiblePools];
-      if (pools.length === 0) betaError("NO_ELIGIBLE_POOLS", "search found no eligible pools");
       const recommendedPools = eligiblePools.slice(0, snapshot.maxPools);
       const result = { baseMint: snapshot.baseMint, quoteMint: snapshot.quoteMint, query: snapshot.query, observedSlot: resolved.contextSlot,
         pools, recommendedPools, maxPools: snapshot.maxPools };

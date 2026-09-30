@@ -910,5 +910,12 @@ assert.equal(mixedInactive.pools.length, 2);
 await assert.rejects(() => createInjectedPoolDiscovery({ ...providerConfig([selectedFixture], { contextSlot: 12n, calls: 0, requests: [] }),
   sources: [{ ...sourceFromFixtures([selectedFixture]), scan: async () => [] }] }).searchSpotPools({ baseMint, quoteMint, query: "", maxPools: 1 }),
   (error) => (error as { code?: string }).code === "NO_ELIGIBLE_POOLS");
+for (const fixture of [selectedFixture, inactiveFixture]) {
+  const provider = createInjectedPoolDiscovery(providerConfig([fixture], { contextSlot: 12n, calls: 0, requests: [] }));
+  assert.equal((await provider.searchSpotPools({ baseMint, quoteMint, query: "", maxPools: 1 })).pools.length, 1);
+  const unmatched = await provider.searchSpotPools({ baseMint, quoteMint, query: "no_matching_pool", maxPools: 1 });
+  assert.equal(unmatched.pools.length, 0);
+  assert.equal(unmatched.recommendedPools.length, 0);
+}
 
 console.log("beta discovery tests passed");
