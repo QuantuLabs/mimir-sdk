@@ -7,7 +7,6 @@ import {
   MIMIR_PROGRAM_ID,
   buildRouteableDepthEvidenceFromDecodedLevels,
   computeMeteoraDlmmRouteableSourceAccountsHash,
-  computeOpenBookRouteableSourceAccountsHash,
   computeOrcaWhirlpoolRouteableSourceAccountsHash,
   computeRaydiumClmmRouteableSourceAccountsHash,
   computeRouteableDepthAdapterFixtureHash,
@@ -20,10 +19,6 @@ import {
   fetchRouteableDepthAccountBundle,
   findSourceConfigPda,
   METEORA_DLMM_PROGRAM_ID,
-  OPENBOOK_V2_BOOK_SIDE_LEN,
-  OPENBOOK_V2_EVENT_HEAP_LEN,
-  OPENBOOK_V2_MARKET_LEN,
-  OPENBOOK_V2_PROGRAM_ID,
   ORCA_WHIRLPOOLS_CONFIG_MAINNET,
   ORCA_WHIRLPOOL_PROGRAM_ID,
   RAYDIUM_CLMM_MAINNET_PROGRAM_ID,
@@ -35,7 +30,6 @@ import {
   ROUTEABLE_DEPTH_TRAVERSAL_HASH_DOMAIN,
   ROUTEABLE_DEPTH_TRAVERSAL_SET_HASH_DOMAIN,
   SourceAdapterType,
-  SOURCE_CONFIG_HEADER_LEN,
   stringifyRouteableDepthRangeEvidenceReport,
   SPL_TOKEN_PROGRAM_ID,
   type BuiltRouteableDepthEvidence,
@@ -47,7 +41,6 @@ import {
 } from "../src/index.js";
 import {
   buildTestMeteoraDlmmSourceConfigHeader,
-  buildTestOpenBookSourceConfigHeader,
   buildTestOrcaWhirlpoolSourceConfigHeader,
   buildTestRaydiumClmmSourceConfigHeader,
   TEST_FEED_ID
@@ -65,14 +58,6 @@ const MIN_LIQUIDITY_AGE_SLOTS = 64n;
 const MANIPULATION_SAFETY_FACTOR = 10;
 const CURRENT_SLOT = 1_000n;
 const ACCOUNT_ACQUISITION_COMMITMENT = "confirmed" as const;
-const HISTORICAL_OPENBOOK_ADAPTER_BYTE = 4;
-const OPENBOOK_PRODUCTION_PRIORITY_BLOCKING_REASONS = [
-  "openbook-live-trade-flow-proof-missing",
-  "openbook-positive-live-turnover-proof-missing",
-  "openbook-two-sided-depth-proof-missing",
-  "openbook-liquidity-age-calibration-missing",
-  "openbook-manipulation-cost-calibration-missing",
-] as const;
 
 function assertTargetCluster(cluster: string): "mainnet-beta" {
   if (cluster === "mainnet-beta") return cluster;
@@ -237,9 +222,6 @@ async function main(): Promise<void> {
   const meteoraSourceConfig = decodeSourceConfigHeader(
     buildTestMeteoraDlmmSourceConfigHeader(2),
   );
-  const openBookSourceConfig = decodeSourceConfigHeader(
-    buildTestOpenBookSourceConfigHeader(3),
-  );
 
   const orcaTraversal = buildTraversal(
     [
@@ -357,40 +339,6 @@ async function main(): Promise<void> {
       },
     ],
   );
-  const openBookTraversal = buildTraversal(
-    [
-      {
-        lowerBps: 0,
-        upperBps: 20,
-        capitalRequired: 60_000n,
-        economicLoss: 55_000n,
-        liquidityAgeSlots: 96n,
-      },
-      {
-        lowerBps: 20,
-        upperBps: 50,
-        capitalRequired: 75_000n,
-        economicLoss: 65_000n,
-        liquidityAgeSlots: 96n,
-      },
-    ],
-    [
-      {
-        lowerBps: 0,
-        upperBps: 25,
-        capitalRequired: 62_000n,
-        economicLoss: 56_000n,
-        liquidityAgeSlots: 96n,
-      },
-      {
-        lowerBps: 25,
-        upperBps: 50,
-        capitalRequired: 70_000n,
-        economicLoss: 60_000n,
-        liquidityAgeSlots: 96n,
-      },
-    ],
-  );
 
   const fixtures = [
     buildFixture({
@@ -472,33 +420,6 @@ async function main(): Promise<void> {
         "Matches the current bounded lower/active/upper BinArray account-graph shape.",
       ],
     }),
-    buildFixture({
-      fixtureId: "openbook-l2-book-v1",
-      adapterName: "OpenBook",
-      adapterType: HISTORICAL_OPENBOOK_ADAPTER_BYTE,
-      sourceLayout: "openbook-l2-book-levels-v1",
-      executableOnchainAdapter: false,
-      productionPriorityEligible: false,
-      productionPriorityBlockingReasons:
-        OPENBOOK_PRODUCTION_PRIORITY_BLOCKING_REASONS,
-      accountGraphHash: computeOpenBookRouteableSourceAccountsHash({
-        sourceConfigAddress: findSourceConfigPda(
-          TEST_FEED_ID,
-          3,
-          TARGET_PROGRAM_ID,
-        )[0],
-        sourceConfig: openBookSourceConfig,
-        market: pubkey(91),
-        bids: pubkey(92),
-        asks: pubkey(93),
-        eventHeap: pubkey(94),
-      }),
-      rangeEvidence: openBookTraversal.rangeEvidence,
-      notes: [
-        "Matches the current fixed-order OpenBook v2 market, bids, asks, and event-heap account-graph shape.",
-        "Support-only until non-dust turnover, live flow, depth, liquidity age, and manipulation-cost proof.",
-      ],
-    }),
   ];
   const fixtureHashes = fixtures.map((fixture) => ({
     fixtureId: fixture.fixtureId,
@@ -521,11 +442,6 @@ async function main(): Promise<void> {
       fixtureId: "meteora-dlmm-three-bin-array-v1",
       sourceLayout: "meteora-dlmm-lower-active-upper-bin-arrays-v1",
       traversal: meteoraTraversal,
-    },
-    {
-      fixtureId: "openbook-l2-book-v1",
-      sourceLayout: "openbook-l2-book-levels-v1",
-      traversal: openBookTraversal,
     },
   ].map((entry) => {
     const traversalHash = computeRouteableDepthTraversalHash(entry);
@@ -696,43 +612,6 @@ async function main(): Promise<void> {
         expectedOwnerProgramId: METEORA_DLMM_PROGRAM_ID,
         minDataLength: 512,
         dataFill: 36,
-      }),
-    ]),
-    buildMockAccountBundle("openbook-l2-book-v1", [
-      accountPlan({
-        role: "source-config",
-        publicKey: findSourceConfigPda(TEST_FEED_ID, 3, TARGET_PROGRAM_ID)[0],
-        expectedOwnerProgramId: TARGET_PROGRAM_ID,
-        minDataLength: SOURCE_CONFIG_HEADER_LEN,
-        dataFill: 40,
-      }),
-      accountPlan({
-        role: "market",
-        publicKey: pubkey(91),
-        expectedOwnerProgramId: OPENBOOK_V2_PROGRAM_ID,
-        minDataLength: OPENBOOK_V2_MARKET_LEN,
-        dataFill: 41,
-      }),
-      accountPlan({
-        role: "bids",
-        publicKey: pubkey(92),
-        expectedOwnerProgramId: OPENBOOK_V2_PROGRAM_ID,
-        minDataLength: OPENBOOK_V2_BOOK_SIDE_LEN,
-        dataFill: 42,
-      }),
-      accountPlan({
-        role: "asks",
-        publicKey: pubkey(93),
-        expectedOwnerProgramId: OPENBOOK_V2_PROGRAM_ID,
-        minDataLength: OPENBOOK_V2_BOOK_SIDE_LEN,
-        dataFill: 43,
-      }),
-      accountPlan({
-        role: "event-heap",
-        publicKey: pubkey(94),
-        expectedOwnerProgramId: OPENBOOK_V2_PROGRAM_ID,
-        minDataLength: OPENBOOK_V2_EVENT_HEAP_LEN,
-        dataFill: 44,
       }),
     ]),
   ]);

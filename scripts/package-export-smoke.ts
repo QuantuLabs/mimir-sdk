@@ -56,30 +56,6 @@ for (const [format, betaSdk] of [["ESM", beta], ["CJS", cjsBeta]] as const) {
 }
 
 const requiredFunctionExports = [
-  "createUpsertOracleAdmissionInstruction",
-  "createRefreshSourceRingFromCpmmInstruction",
-  "createRefreshSourceRingFromOrcaWhirlpoolInstruction",
-  "createRefreshSourceRingFromMeteoraDlmmInstruction",
-  "createRefreshSourceRingFromPumpSwapInstruction",
-  "encodeRefreshSourceRingFromPumpSwapData",
-  "createRefreshSourceRingFromRaydiumClmmInstruction",
-  "createRefreshFeedTwapFromBucketWindowInstruction",
-  "planBucketKeeperWindow",
-  "planBucketKeeperCadence",
-  "buildBucketKeeperDaemonRun",
-  "buildBucketKeeperExecutionPlan",
-  "evaluateBucketKeeperHealth",
-  "summarizeFeedTwapFromBuckets",
-  "evaluateFeedBucketDerivedPolicy",
-  "evaluateFeedBucketTierAEvidence",
-  "buildTierAEvidenceBundleReport",
-  "computeTierAEvidenceBundleHash",
-  "computeTierAProviderAccountDataHash",
-  "evaluateTierAProviderAccountEvidence",
-  "stringifyProviderAccountEvidenceReport",
-  "parsePythPriceAccountData",
-  "buildPythProviderAccountEvidence",
-  "fetchPythProviderAccountEvidence",
   "evaluateRouteableDepthEvidence",
   "fetchRouteableDepthAccountBundle",
   "computeRouteableDepthAccountDataHash",
@@ -97,20 +73,6 @@ const requiredFunctionExports = [
   "computeTierAAnchorPolicyHash",
   "evaluateTierAAnchorPolicy",
   "stringifyAnchorPolicyReport",
-  "computeTierAOracleParityReportHash",
-  "evaluateTierAOracleParityReport",
-  "stringifyOracleParityReport",
-  "buildTierAOracleParityProofMessage",
-  "computeTierAOracleParityProofHash",
-  "verifyTierAOracleParityProof",
-  "findSourceBucketPda",
-  "findFeedBucketPda",
-  "findOracleAdmissionPda",
-  "decodeOracleAdmissionHeader",
-  "decodeSourceObservationBucketHeader",
-  "decodeFeedObservationBucketHeader",
-  "verifySourceObservationBucketAccount",
-  "verifyFeedObservationBucketAccount",
   "cpmmZeroFeeImmediateUnwindBounds",
   "inspectCpmmSourceFloorProof",
   "meteoraDlmmPriceFromIdX64",
@@ -118,11 +80,6 @@ const requiredFunctionExports = [
   "normalizedDirectQ64PriceX64",
   "normalizedInverseQ64PriceX64",
   "normalizedCpmmPriceX64",
-  "atomicNonCpmmCanonicalSourceSetKey",
-  "atomicNonCpmmSourceSetKey",
-  "resolveAtomicNonCpmmSourceSetExecution",
-  "buildAtomicNonCpmmSourceSetInstruction",
-  "profileAtomicNonCpmmSourceSet",
   "computeMeteoraDlmmRouteableSourceAccountsHash",
   "deriveMintPairFeedId",
   "deriveMintPairFeedIdHex",
@@ -136,13 +93,7 @@ const requiredFunctionExports = [
   "computeMintOraclePoolScore",
   "buildMintOracleSourceConfigArgs",
   "computeMintOracleSourceSetHash",
-  "computeMintOracleAccountsHash",
-  "computeMintOraclePlanHash",
-  "buildMintOracleCreationPlan",
   "evaluateMintOracleLongTailPools",
-  "buildMintOracleRefreshAndReadPlan",
-  "buildMintOracleRefreshAndReadTransaction",
-  "createMintOracleClient",
   "buildMimirLiveRefreshPlan",
   "withMimirLiveRefreshRetry",
   "collectV0AltLookupAddresses",
@@ -154,13 +105,6 @@ const requiredFunctionExports = [
   "chunkSizeAwareV0InstructionsByPacket",
   "projectRaydiumCpmmObservationAfterCrank",
   "RaydiumCpmmNativeTwapWindowWarmingError",
-  "decodeMimirCollateralOutputConfigV1",
-  "decodeMimirCollateralOutputSnapshotV1",
-  "findMimirCollateralOutputConfigV1Pda",
-  "findMimirCollateralOutputSnapshotV1Pda",
-  "createCollateralOutputConfigV1Instruction",
-  "createCollateralOutputSnapshotV1Instruction",
-  "createValidateCollateralPriceV1Instruction",
 ] as const;
 
 for (const exportName of requiredFunctionExports) {
@@ -292,15 +236,6 @@ for (const [format, rootSdk] of [["ESM", sdk], ["CJS", cjsSdk]] as const) {
     "buildDeepRefreshPlan",
   ] as const) {
     if (exportName in rootSdk) throw new Error(`Unexpected ${format} root export: ${exportName}`);
-  }
-}
-
-for (const exportName of [
-  "encodeCreateCompositeFeedConfigV1Data",
-  "createCompositeFeedConfigV1Instruction",
-] as const) {
-  if (typeof internalInstructions[exportName] !== "function") {
-    throw new Error(`Missing internal instruction export: ${exportName}`);
   }
 }
 
