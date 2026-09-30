@@ -6,6 +6,7 @@ import {
   assertRevisionAdvance,
   loadKeypair,
   parseFeedId,
+  parseDammRefreshBounds,
   parseLocalnetCliArgs,
   readRequired,
   readRevisionState,
@@ -15,11 +16,10 @@ import {
 // Usage: tsx scripts/localnet-damm-current-refresh.ts --rpc <url> --keypair <path> --feed-id <hex>
 //   --damm-source-index <n> [--program-id <base58>] [--min-sources <n>]
 const cli = parseLocalnetCliArgs(process.argv.slice(2), ["feed-id", "damm-source-index"]);
+const { dammSourceIndex, minSources } = parseDammRefreshBounds(cli.values);
+const feedId = parseFeedId(cli.values.get("feed-id")!);
 const connection = new Connection(cli.rpc, "confirmed");
 const payer = loadKeypair(cli.keypair);
-const feedId = parseFeedId(cli.values.get("feed-id")!);
-const dammSourceIndex = Number(cli.values.get("damm-source-index"));
-const minSources = Number(cli.values.get("min-sources") ?? "2");
 const profile = resolveMimirProgramProfile({
   cluster: "localnet",
   ...(cli.values.has("program-id") ? { programId: new PublicKey(cli.values.get("program-id")!) } : {}),
