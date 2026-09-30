@@ -105,6 +105,10 @@ const requiredFunctionExports = [
   "chunkSizeAwareV0InstructionsByPacket",
   "projectRaydiumCpmmObservationAfterCrank",
   "RaydiumCpmmNativeTwapWindowWarmingError",
+  "MimirNativeTwapUnavailableError",
+  "MimirNativeObservationUnavailableError",
+  "MimirExistingFeedIsCompositeError",
+  "mimirWarmingRemainingSeconds",
 ] as const;
 
 for (const exportName of requiredFunctionExports) {

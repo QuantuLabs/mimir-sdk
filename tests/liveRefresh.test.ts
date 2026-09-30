@@ -68,7 +68,11 @@ import {
   captureAuthenticatedMimirLiveRefreshPlan,
   inspectMimirDammOnlyBStoredReadV1,
   MimirDammOnlyBIntervalUnavailableError,
+  MimirExistingFeedIsCompositeError,
+  MimirMixedBoundedWarmingError,
+  mimirWarmingRemainingSeconds,
 } from "../src/liveRefresh.js";
+import { findCompositeFeedConfigPda } from "../src/pda.js";
 import { decodeMimirBrowserSourceTemporalModuleV1 } from "../src/internal/nativeMonoRefreshCore.js";
 import { verifyMimirMonoPoolRefreshCore } from "../src/internal/nativeMonoRefreshCore.js";
 import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaLiveRefreshInstruction } from "../src/beta/liveAbi.js";
@@ -1012,6 +1016,38 @@ async function expectInitialRejected(
   for (let index = 0; index < 5; index += 1) {
     assert(fixture.requests.some(keys => keys.some(key => key.equals(findSourceConfigPda(TEST_FEED_ID, index)[0]))));
   }
+}
+
+// A single non-native source with the lifecycle TWAP sentinel takes the mixed multi-source route, not the active-TWAP decoder.
+{
+  const fixture = initialFixture(1, SourceAdapterType.MeteoraDammV2);
+  const connection = { ...fixture.connection,
+    async getAccountInfo(pubkey: PublicKey) { return fixture.accounts.get(pubkey.toBase58()) ?? null; } };
+  await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection: connection as any,
+    profile: resolveMimirProgramProfile(), payer: Keypair.generate().publicKey, feeds: [{ feedId: TEST_FEED_ID }] }),
+    (error: Error) => !/InvalidTwapState/.test(error.message) && /MimirExistingPoolAccountMissing/.test(error.message));
+}
+
+// Composite feed ids are recognized instead of failing on the missing classic FeedConfig PDA.
+{
+  const profile = resolveMimirProgramProfile();
+  const compositeKey = findCompositeFeedConfigPda(TEST_FEED_ID, profile.programId)[0];
+  const connection = { async getAccountInfo(pubkey: PublicKey) {
+    return pubkey.equals(compositeKey) ? { owner: profile.programId, executable: false, lamports: 1, data: Buffer.alloc(0) } : null;
+  } };
+  await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection: connection as any, profile,
+    payer: Keypair.generate().publicKey, feeds: [{ feedId: TEST_FEED_ID }] }), (error: unknown) =>
+    error instanceof MimirExistingFeedIsCompositeError && error.compositeConfig.equals(compositeKey) &&
+    Buffer.from(error.feedId).equals(Buffer.from(TEST_FEED_ID)));
+}
+
+{
+  const warming = (readyAt: (bigint | null)[]) => new MimirMixedBoundedWarmingError(Uint8Array.from(TEST_FEED_ID),
+    readyAt.map((readyAtUnixTs, sourceIndex) => ({ sourceIndex, committedAnchorUnixTs: readyAtUnixTs === null ? null : readyAtUnixTs - 120n,
+      readyAtUnixTs })), []);
+  assert.equal(mimirWarmingRemainingSeconds(warming([1_120n, 1_150n]), 1_100n), 50n);
+  assert.equal(mimirWarmingRemainingSeconds(warming([1_120n]), 1_200n), 0n);
+  assert.equal(mimirWarmingRemainingSeconds(warming([1_120n, null]), 1_100n), null);
 }
 
 for (const sourceCount of [1, 5]) {

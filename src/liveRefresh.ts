@@ -114,6 +114,8 @@ import {
 } from "./math.js";
 import { verifyMimirMonoPoolRefreshReadBundle } from "./consumer.js";
 import {
+  findCompositeFeedConfigPda,
+  findCompositeSnapshotPda,
   findFeedConfigPda,
   findFeedSnapshotPda,
   findFeedTwapPda,
@@ -159,6 +161,8 @@ import {
   verifyDammExecutableGeneration,
   computeMimirCpmmQuietContextHash,
   RaydiumCpmmNativeTwapWindowWarmingError,
+  MimirNativeTwapUnavailableError,
+  type MimirNativeTwapUnavailableReason,
 } from "./internal/nativeMonoRefreshCore.js";
 
 const {
@@ -502,9 +506,36 @@ export interface MimirMixedBoundedLiveRefreshPlanV1 extends Omit<MimirTwapLiveRe
 /** No simulated anchor grants committed warmup. Submit these ordinary refreshes, then prepare again using chain time. */
 export class MimirMixedBoundedWarmingError extends Error {
   readonly code = "MimirMixedBoundedWarming";
-  constructor(readonly sources: readonly Readonly<{ sourceIndex: number; committedAnchorUnixTs: bigint | null;
+  constructor(readonly feedId: Uint8Array, readonly sources: readonly Readonly<{ sourceIndex: number; committedAnchorUnixTs: bigint | null;
     readyAtUnixTs: bigint | null }>[], readonly refreshOnlyInstructions: readonly TransactionInstruction[]) {
     super("Mimir mixed bounded support is warming; commit the ordinary anchor refresh and wait for chain time before preparing again.");
+  }
+}
+
+/** Seconds until every warming source is ready at chain time; null when any source has no committed anchor yet. */
+export function mimirWarmingRemainingSeconds(error: MimirMixedBoundedWarmingError, chainUnixTs: bigint): bigint | null {
+  let readyAt = 0n;
+  for (const source of error.sources) {
+    if (source.readyAtUnixTs === null) return null;
+    if (source.readyAtUnixTs > readyAt) readyAt = source.readyAtUnixTs;
+  }
+  return readyAt > chainUnixTs ? readyAt - chainUnixTs : 0n;
+}
+
+/** A DLMM or CLMM source's native oracle history cannot yield a TWAP sample the program accepts at this clock. */
+export class MimirNativeObservationUnavailableError extends Error {
+  readonly code = "MimirNativeObservationUnavailable";
+  constructor(readonly feedId: Uint8Array, readonly sourceIndex: number, readonly adapter: MimirNativeTwapUnavailableError["adapter"],
+    readonly reason: MimirNativeTwapUnavailableReason, readonly timestamps: MimirNativeTwapUnavailableError["timestamps"]) {
+    super(`Mimir ${adapter} source ${sourceIndex} native TWAP unavailable (${reason}).`);
+  }
+}
+
+/** The feed id names a composite feed; refresh it with the composite (tag65) builder, not the classic existing-feed envelope. */
+export class MimirExistingFeedIsCompositeError extends Error {
+  readonly code = "MimirExistingFeedIsComposite";
+  constructor(readonly feedId: Uint8Array, readonly compositeConfig: PublicKey, readonly compositeSnapshot: PublicKey) {
+    super("Mimir feed is a composite feed; use the composite refresh builder.");
   }
 }
 
@@ -3417,7 +3448,7 @@ async function deriveExistingFeedPlanArgs(
 ): Promise<Readonly<{ args: MimirLiveRefreshPlanArgs & {
   readonly mode: "rings-and-snapshot";
   readonly initialSourceIndices?: undefined;
-}; nativeSource: SourceConfigHeader | null; multiSources: readonly SourceConfigHeader[] }>> {
+}; nativeSource: SourceConfigHeader | null; multiSources: readonly SourceConfigHeader[]; mixed: boolean }>> {
   if (input.proofRequirement !== undefined && input.proofRequirement !== "damm-onlyb-interval-v1" &&
       input.proofRequirement !== "cpmm-quiet-interval-v2" && input.proofRequirement !== "mixed-bounded-v1") {
     throw new Error("MimirMonoPoolProofRequirementUnsupported");
@@ -3425,8 +3456,16 @@ async function deriveExistingFeedPlanArgs(
   const feedId = Buffer.from(input.feedId);
   if (feedId.length !== 32) throw new Error("MimirFeedIdMustBe32Bytes");
   const feedKey = findFeedConfigPda(feedId, profile.programId)[0];
-  const feedAccount = requireAccount("FeedConfig", feedKey,
-    await connection.getAccountInfo(feedKey, commitment), profile.programId,
+  const feedInfo = await connection.getAccountInfo(feedKey, commitment);
+  if (feedInfo === null) {
+    const compositeKey = findCompositeFeedConfigPda(feedId, profile.programId)[0];
+    const composite = await connection.getAccountInfo(compositeKey, commitment);
+    if (composite !== null && composite.owner.equals(profile.programId)) {
+      throw new MimirExistingFeedIsCompositeError(Uint8Array.from(feedId), compositeKey,
+        findCompositeSnapshotPda(feedId, profile.programId)[0]);
+    }
+  }
+  const feedAccount = requireAccount("FeedConfig", feedKey, feedInfo, profile.programId,
     [FEED_CONFIG_HEADER_LEN, FEED_CONFIG_V1_HEADER_LEN]);
   const feed = decodeLifecycleFeedConfigHeader(feedAccount.data);
   const planKey = new PublicKey(feed.defaultSourcingPlan);
@@ -3445,7 +3484,7 @@ async function deriveExistingFeedPlanArgs(
       feedId, twapVersion, selectedPlanHash: plan.planHash, bump: canonicalTwapBump,
     })
     : decodeFeedTwapStateHeader(twapAccount.data);
-  let nativeSource: SourceConfigHeader | null = null;
+  let nativeSource: SourceConfigHeader | null = null, mixed = input.proofRequirement === "mixed-bounded-v1";
   const multiSources: SourceConfigHeader[] = [];
   const configuredKeys = Array.from({ length: 5 }, (_, index) => findSourceConfigPda(feedId, index, profile.programId)[0]);
   const configuredInfos = await connection.getMultipleAccountsInfo(configuredKeys, commitment);
@@ -3490,6 +3529,9 @@ async function deriveExistingFeedPlanArgs(
     if (source.adapterType === SourceAdapterType.RaydiumClmm || source.adapterType === SourceAdapterType.RaydiumCpmm ||
         source.adapterType === SourceAdapterType.MeteoraDlmm || dammOnlyBRequested || cpmmQuietRequested) {
       nativeSource = source;
+    } else if (twap.revision === 0n) {
+      multiSources.push(...configured);
+      mixed = true;
     }
   } else if (input.proofRequirement !== undefined) {
     throw new Error(input.proofRequirement === "cpmm-quiet-interval-v2"
@@ -3512,7 +3554,7 @@ async function deriveExistingFeedPlanArgs(
       priceExponent: feed.priceExponent,
     },
     commitment,
-  }, nativeSource, multiSources };
+  }, nativeSource, multiSources, mixed };
 }
 
 async function discoverExactExistingPool(
@@ -3776,7 +3818,7 @@ async function buildExistingMultiSourcePlan(
       source.adapterType === 2 ? address(new PublicKey(readRaydiumCpmmPoolAmmConfig(poolAccount.data)).toBase58()) : undefined;
     const mint = source.adapterVersion === 1 ? source.adapterType === 1 ? prefixes[index]!.accounts[10]?.address : prefixes[index]!.accounts[9]?.address : undefined;
     const selectedVault = mint === pool.baseMint ? pool.baseVault : pool.quoteVault;
-    return verifyMimirNativeSourceObservation({ tag77: prefixes[index]!,
+    try { return verifyMimirNativeSourceObservation({ tag77: prefixes[index]!,
       accounts: { feedSnapshot: pdas.snapshot[0], feedConfig: pdas.feed[0], registry: canonical.registry[0], sourcingPlan: pdas.sourcingPlan[0],
         feedTwap: pdas.twap[0], sourceConfig: artifacts.artifacts[index]!.sourceConfig, sourceRing: artifacts.artifacts[index]!.sourceRing,
         baseVault: pool.baseVault, quoteVault: pool.quoteVault, poolOrMarket: pool.pool, observationState: observation,
@@ -3787,7 +3829,11 @@ async function buildExistingMultiSourcePlan(
       ...(mint == null ? {} : { token2022MintAccount: at(mint), token2022SelectedVaultAccount: at(selectedVault) }) },
       { source, feed: feedConfig, planHash: sourcingPlan.planHash, clockUnixTimestamp: unixTs,
         expectedSource: artifacts.artifacts[index]!.sourceConfig,
-        expectedObservation });
+        expectedObservation }); }
+    catch (error) {
+      if (!(error instanceof MimirNativeTwapUnavailableError)) throw error;
+      throw new MimirNativeObservationUnavailableError(Uint8Array.from(feedId), index, error.adapter, error.reason, error.timestamps);
+    }
   }
   const toWeb3 = (instruction: MimirBetaInstruction) => new TransactionInstruction({ programId: key(instruction.programAddress),
     data: Buffer.from(instruction.data), keys: instruction.accounts.map(meta => ({ pubkey: key(meta.address), isSigner: meta.isSigner, isWritable: meta.isWritable })) });
@@ -3848,7 +3894,7 @@ async function buildExistingMultiSourcePlan(
     }
     if (validBeforeUnixTs !== null && now + 5n >= validBeforeUnixTs) throw new MimirMixedBoundedPreparationExpiredError(validBeforeUnixTs);
     if (warming.length && proofs.every(proof => proof.kind === 0)) {
-      throw new MimirMixedBoundedWarmingError(Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)));
+      throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)));
     }
   }
   const materialize = mixed ? createRefreshClassicMixedBoundedSnapshotV1Instruction({ snapshot: key(pdas.snapshot[0]),
@@ -3876,7 +3922,7 @@ async function buildExistingMultiSourcePlan(
   const simulated = await cohort.simulate({ instructions: betaInstructions, minContextSlot: loaded.coherentSlot,
     expectedProgram: dependencies.deployment.mimirProgramId, addresses: postAddresses }).catch((error: unknown) => {
     if (warming.length && error instanceof MimirBetaError && error.code === "SIMULATION_FAILED") {
-      throw new MimirMixedBoundedWarmingError(Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)));
+      throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)));
     }
     throw error;
   });
@@ -4291,8 +4337,7 @@ export async function buildMimirExistingFeedLiveRefreshEnvelope(
       if (offset !== undefined) return [async (cohort: MimirBetaMonoSimulationCohort) => ({ index,
         mono: await prepareMimirBetaMonoPoolRefreshEvidence(dependencies, nativeArgs[offset]!, cohort, commitment), multi: null })];
       if (entry.multiSources.length) return [async (cohort: MimirBetaMonoSimulationCohort) => ({ index, mono: null,
-        multi: await buildExistingMultiSourcePlan(entry.args, entry.multiSources, cohort,
-          args.feeds[index]!.proofRequirement === "mixed-bounded-v1") })];
+        multi: await buildExistingMultiSourcePlan(entry.args, entry.multiSources, cohort, entry.mixed) })];
       return [];
     });
   const results = cohortPreparations.length === 0 ? [] : await runMimirBetaRefreshEvidenceCohort(
