@@ -132,13 +132,16 @@ const membershipProof = { sourceSetSiblings: [3, 4, 5].map((byte) => Uint8Array.
   accountsSiblings: [6, 7, 8].map((byte) => Uint8Array.from({ length: 32 }, () => byte)) };
 const tag77Cases = [
   [0, [4, 7], [3, 5, 6, 8]], [1, [4, 7, 8], [3, 5, 6, 9]], [2, [4, 5], [3, 6]],
-  [3, [4, 5, 6, 7], [3, 8]], [4, [6], [5, 7]], [6, [7], [6, 8]], [7, [3], [2, 4]],
+  [3, [4, 6, 7, 9], [3, 5, 8, 10]], [4, [6], [5, 7]], [6, [7], [6, 8]], [7, [3], [2, 4]],
 ] as const;
+const dlmmGeneration = [new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"), new PublicKey("HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu")];
 const tag77Prefix = [payer, web3(173), web3(174), web3(175), web3(176), registry];
 let tag77Data: Uint8Array | undefined;
 for (const [adapterType, acceptedCounts, rejectedCounts] of tag77Cases) {
   for (const adapterCount of acceptedCounts) {
-    const adapterAccounts = Array.from({ length: adapterCount }, (_, index) => web3(20 + adapterType * 10 + index));
+    const dlmmNative = adapterType === 3 && (adapterCount === 7 || adapterCount === 9);
+    const adapterAccounts = [...Array.from({ length: dlmmNative ? adapterCount - 2 : adapterCount }, (_, index) => web3(20 + adapterType * 10 + index)),
+      ...(dlmmNative ? dlmmGeneration : [])];
     const ix = createRefreshSourceRingV1Instruction({ payer, sourceRing: tag77Prefix[1]!, sourceConfig: tag77Prefix[2]!,
       feedConfig: tag77Prefix[3]!, sourcingPlan: tag77Prefix[4]!, registry, adapterType, adapterVersion: 0, adapterAccounts, refresh, membershipProof,
       programId: mimirProgram });
@@ -177,6 +180,19 @@ for (const [adapterType, acceptedCounts, rejectedCounts] of tag77Cases) {
     adapterAccounts: Array.from({ length: adapterCount }, (_, index) => addr(100 + index)), refresh,
     sourceSetSiblings: membershipProof.sourceSetSiblings, accountsSiblings: membershipProof.accountsSiblings,
   }), code("PROGRAM_ABI_MISMATCH"));
+}
+const dlmmVector = (adapterVersion: number, adapterAccounts: PublicKey[]) => createRefreshSourceRingV1Instruction({ payer,
+  sourceRing: tag77Prefix[1]!, sourceConfig: tag77Prefix[2]!, feedConfig: tag77Prefix[3]!, sourcingPlan: tag77Prefix[4]!, registry,
+  adapterType: 3, adapterVersion, adapterAccounts, refresh, membershipProof, programId: mimirProgram });
+const dlmmPlain = (count: number) => Array.from({ length: count }, (_, index) => web3(60 + index));
+for (const [version, count, native] of [[1, 5, false], [1, 7, false], [1, 8, true], [1, 10, true]] as const) {
+  const ix = dlmmVector(version, native ? [...dlmmPlain(count - 2), ...dlmmGeneration] : dlmmPlain(count));
+  assert.equal(ix.keys.length, 7 + count);
+  assert.ok(ix.keys.slice(6).every((meta) => !meta.isSigner && !meta.isWritable));
+}
+for (const [version, accounts] of [[0, dlmmPlain(7)], [1, dlmmPlain(8)], [0, [...dlmmPlain(7), ...[...dlmmGeneration].reverse()]],
+  [0, [...dlmmPlain(4), ...dlmmGeneration]], [1, dlmmPlain(4)], [1, dlmmPlain(6)], [1, dlmmPlain(9)]] as const) {
+  assert.throws(() => dlmmVector(version, [...accounts]), /InvalidRefreshSourceRingV1AccountVector/);
 }
 const cpmmSpot = await buildMimirBetaLiveRefreshInstruction({ programId: bytesAddress(mimirProgram.toBytes()),
   payer: bytesAddress(payer.toBytes()), sourceRing: bytesAddress(tag77Prefix[1]!.toBytes()),

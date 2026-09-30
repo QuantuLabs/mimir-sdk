@@ -641,7 +641,7 @@ export interface RefreshClassicMixedBoundedSnapshotV1Args extends RefreshClassic
 }
 
 function encodeMixedProof(proof: MimirMixedBoundedProofV1): Buffer {
-  if (proof.kind === 0 || proof.kind === 4 || proof.kind === 5 || proof.kind === 6) return Buffer.alloc(0);
+  if (proof.kind === 0 || proof.kind === 4 || proof.kind === 5 || proof.kind === 6 || proof.kind === 7) return Buffer.alloc(0);
   const native = proof as Extract<MimirMixedBoundedProofV1, { oraclePubkey: Uint8Array }>;
   const binding = "token2022" in native ? native.token2022 : undefined;
   if (native.kind === 2 && binding) throw new Error("InvalidMixedBoundedProof");
@@ -649,7 +649,8 @@ function encodeMixedProof(proof: MimirMixedBoundedProofV1): Buffer {
       binding && (binding.selectedMint.length !== 32 || isZero32(binding.selectedMint) ||
         typeof binding.selectedBase !== "boolean" || binding.selectedMultiplierQ64 < 1n << 32n ||
         binding.selectedMultiplierQ64 > 1n << 96n)) throw new Error("InvalidMixedBoundedProof");
-  const out = Buffer.alloc((native.kind === 1 ? 70 : 80) + (binding ? 49 : 0));
+  if (native.kind === 2 && (native.lowerX64 <= 0n || native.upperX64 < native.lowerX64)) throw new Error("InvalidMixedBoundedProof");
+  const out = Buffer.alloc((native.kind === 1 ? 70 : native.kind === 2 ? 112 : 80) + (binding ? 49 : 0));
   out.set(native.oraclePubkey); let offset = 32;
   const u64 = (value: bigint) => { out.writeBigUInt64LE(value, offset); offset += 8; };
   const i64 = (value: bigint) => { out.writeBigInt64LE(value, offset); offset += 8; };
@@ -664,7 +665,9 @@ function encodeMixedProof(proof: MimirMixedBoundedProofV1): Buffer {
     out.writeInt32LE(native.currentTick, offset); offset += 4;
   } else {
     u64(native.oldTimestamp); u64(native.newTimestamp);
-    if (native.kind === 2) { int128(native.selectedOldCumulative); int128(native.selectedNewCumulative); }
+    if (native.kind === 2) {
+      int128(native.selectedOldCumulative); int128(native.selectedNewCumulative); int128(native.lowerX64); int128(native.upperX64);
+    }
     else { int128(native.oldCumulativeBin, true); int128(native.newCumulativeBin, true); }
   }
   if (binding) { out.set(binding.selectedMint, offset); offset += 32; out[offset++] = Number(binding.selectedBase); int128(binding.selectedMultiplierQ64); }
@@ -675,7 +678,7 @@ export function encodeRefreshClassicMixedBoundedSnapshotV1Data(args: RefreshClas
   const header = encodeRefreshClassicAtomicLiteSnapshotV1Data(args); header[0] = 83;
   if (args.proofs.length !== args.sourceCount) throw new Error("InvalidMixedBoundedProofCount");
   return Buffer.concat([header, ...args.proofs.map(proof => {
-    if (![0, 1, 2, 3, 4, 5, 6].includes(proof.kind)) throw new Error("InvalidMixedBoundedProofKind");
+    if (![0, 1, 2, 3, 4, 5, 6, 7].includes(proof.kind)) throw new Error("InvalidMixedBoundedProofKind");
     const payload = encodeMixedProof(proof), entry = Buffer.alloc(3);
     entry[0] = proof.kind; entry.writeUInt16LE(payload.length, 1); return Buffer.concat([entry, payload]);
   })]);
@@ -694,11 +697,11 @@ export function decodeRefreshClassicMixedBoundedSnapshotV1Data(input: Uint8Array
   for (let index = 0; index < header.sourceCount; index++) {
     if (offset + 3 > data.length) invalid();
     const kind = data[offset]!, length = data.readUInt16LE(offset + 1); offset += 3;
-    if (offset + length > data.length || ![0, 1, 2, 3, 4, 5, 6].includes(kind) ||
-        (kind === 0 || kind === 4 || kind === 5 || kind === 6 ? length !== 0 : kind === 1 ? ![70, 119].includes(length) :
-          kind === 2 ? length !== 80 : ![80, 129].includes(length))) invalid();
+    if (offset + length > data.length || ![0, 1, 2, 3, 4, 5, 6, 7].includes(kind) ||
+        (kind === 0 || kind >= 4 ? length !== 0 : kind === 1 ? ![70, 119].includes(length) :
+          kind === 2 ? length !== 112 : ![80, 129].includes(length))) invalid();
     const payload = data.subarray(offset, offset + length); offset += length;
-    if (kind === 0 || kind === 4 || kind === 5 || kind === 6) { proofs.push({ kind }); continue; }
+    if (kind === 0 || kind >= 4) { proofs.push({ kind: kind as 0 | 4 | 5 | 6 | 7 }); continue; }
     let cursor = 32;
     const u64 = () => { const value = payload.readBigUInt64LE(cursor); cursor += 8; return value; };
     const i64 = () => { const value = payload.readBigInt64LE(cursor); cursor += 8; return value; };
@@ -712,7 +715,8 @@ export function decodeRefreshClassicMixedBoundedSnapshotV1Data(input: Uint8Array
       proof = { kind, oraclePubkey, latestIndex, oldTimestamp, oldCumulative, latestTimestamp, latestCumulative, currentTick };
     } else {
       const oldTimestamp = u64(), newTimestamp = u64();
-      proof = kind === 2 ? { kind, oraclePubkey, oldTimestamp, newTimestamp, selectedOldCumulative: int128(), selectedNewCumulative: int128() }
+      proof = kind === 2 ? { kind, oraclePubkey, oldTimestamp, newTimestamp, selectedOldCumulative: int128(), selectedNewCumulative: int128(),
+          lowerX64: int128(), upperX64: int128() }
         : { kind: 3, oraclePubkey, oldTimestamp, newTimestamp, oldCumulativeBin: int128(true), newCumulativeBin: int128(true) };
     }
     if (cursor < length) {
@@ -731,11 +735,12 @@ export function decodeRefreshClassicMixedBoundedSnapshotV1Data(input: Uint8Array
 export function createRefreshClassicMixedBoundedSnapshotV1Instruction(args: {
   snapshot: PublicKey; feedConfig: PublicKey; registry: PublicKey; sourcingPlan: PublicKey;
   sources: readonly Readonly<{ sourceConfig: PublicKey; sourceRing: PublicKey;
+    /** Kind 7: temporalModule is the read-only Whirlpool account. */
     quiet?: Readonly<{ temporalModule: PublicKey; sourceProgram: PublicKey; sourceProgramData: PublicKey }> }>[];
   refresh: RefreshClassicMixedBoundedSnapshotV1Args; programId?: PublicKey;
 }): TransactionInstruction {
   if (args.sources.length !== args.refresh.sourceCount || args.sources.some((source, index) =>
-      Boolean(source.quiet) !== [4, 5, 6].includes(args.refresh.proofs[index]?.kind ?? -1)))
+      Boolean(source.quiet) !== [4, 5, 6, 7].includes(args.refresh.proofs[index]?.kind ?? -1)))
     throw new Error("InvalidMixedBoundedAccountVector");
   const read = (pubkey: PublicKey) => ({ pubkey, isSigner: false, isWritable: false });
   return new TransactionInstruction({ programId: args.programId ?? CANONICAL_MIMIR_PROGRAM_ID,
@@ -776,7 +781,7 @@ const TAG_77_ADAPTER_ACCOUNT_COUNTS: Readonly<Record<number, readonly number[]>>
   [SourceAdapterType.OrcaWhirlpool]: [4, 7],
   [SourceAdapterType.RaydiumClmm]: [4, 7],
   [SourceAdapterType.RaydiumCpmm]: [4, 5],
-  [SourceAdapterType.MeteoraDlmm]: [4, 5, 6, 7],
+  [SourceAdapterType.MeteoraDlmm]: [4, 6, 7, 9],
   [SourceAdapterType.RaydiumAmmV4]: [6],
   [SourceAdapterType.PumpSwap]: [7],
   [SourceAdapterType.MeteoraDammV2]: [3],
@@ -822,6 +827,15 @@ export function createRefreshSourceRingV1Instruction(args: {
   const allowedCounts = tag77AdapterAccountCounts(args.adapterType, adapterVersion);
   if (!allowedCounts?.includes(args.adapterAccounts.length)) {
     throw new Error("InvalidRefreshSourceRingV1AccountVector");
+  }
+  if (args.adapterType === SourceAdapterType.MeteoraDlmm) {
+    const native = args.adapterAccounts.length === (adapterVersion === VERSION_V1 ? 8 : 7) ||
+      args.adapterAccounts.length === (adapterVersion === VERSION_V1 ? 10 : 9);
+    const [program, programData] = args.adapterAccounts.slice(-2);
+    if (native !== (program!.toBase58() === "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo" &&
+        programData!.toBase58() === "HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu")) {
+      throw new Error("InvalidRefreshSourceRingV1AccountVector");
+    }
   }
   if (args.sourceTemporalRoles) {
     const roles = args.sourceTemporalRoles;

@@ -18,7 +18,7 @@ import { bytesEqual as eqBytes, utf8, addressBytes, bytesAddress, concatBytes } 
 import type { DammOnlyBAnchorV1, DammOnlyBIntervalTailV1, SourceObservationRingHeader, SourceObservationRingV1Header, SourceTemporalModuleV1 } from "../types.js";
 import type { DammReserveTemporalModuleV3, CpmmQuietTemporalAnchorV2, CpmmQuietTemporalModuleV2 } from "../types.js";
 import type { MimirMixedBoundedProofV1 } from "../types.js";
-import { Q64, squareQ64ToX64 } from "../math.js";
+import { Q64, squareQ64ToX64, ratioToX64, pow10U128 } from "../math.js";
 import { parseToken2022ClmmMint, parseToken2022ClmmVault, type Token2022ClmmAccount } from "../token2022Clmm.js";
 const SOURCE_RING_V1_HEADER_LEN = 544;
 const SOURCE_RING_MAGIC = utf8("MIMIRRNG");
@@ -37,6 +37,7 @@ export const MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE = 7 as const;
 const SourceAdapterType = { RaydiumClmm: 1, RaydiumCpmm: 2, MeteoraDlmm: 3,
   MeteoraDammV2: MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE } as const;
 const METEORA_DLMM_PROGRAM = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo" as Address;
+export const METEORA_DLMM_PROGRAMDATA_ADDRESS = "HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu" as Address;
 const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" as Address;
 const RAYDIUM_CLMM_PROGRAM = canonicalAddress("RAYDIUM_CLMM") as Address;
 const RAYDIUM_CLMM_MAX_TICK = 443_636;
@@ -82,8 +83,11 @@ const METEORA_DLMM_ORACLE_DISCRIMINATOR = Uint8Array.of(139, 194, 131, 179, 140,
 const METEORA_DLMM_ORACLE_HEADER_LEN = 32;
 const METEORA_DLMM_ORACLE_SAMPLE_LEN = 32;
 const METEORA_DLMM_ORACLE_MAX_READ_SAMPLES = 128;
-const METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS_BIGINT = 120n;
+const METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS_BIGINT = 240n;
 const METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT = 60n;
+const METEORA_DLMM_NATIVE_MAX_CREATION_GAP_SECS_BIGINT = 120n;
+const METEORA_DLMM_NATIVE_MAX_RECORD_SPAN_SECS_BIGINT = 120n;
+export const ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX = 1780470187n;
 export const METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS = Number(METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS_BIGINT);
 export const METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS = Number(METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT);
 
@@ -97,7 +101,7 @@ export interface MeteoraDlmmNativeTwapSample {
 export type MimirNativeTwapUnavailableReason = "stale-oracle" | "interval-too-sparse" | "history-too-short";
 
 export class MimirNativeTwapUnavailableError extends Error {
-  constructor(readonly adapter: "meteora-dlmm" | "raydium-clmm", readonly reason: MimirNativeTwapUnavailableReason,
+  constructor(readonly adapter: "meteora-dlmm" | "raydium-clmm" | "raydium-cpmm", readonly reason: MimirNativeTwapUnavailableReason,
     readonly timestamps: Readonly<{ latestUnixTs: bigint | null; olderUnixTs: bigint | null; currentUnixTs: bigint | null }>,
     message: string) {
     super(message);
@@ -138,10 +142,12 @@ export function extractMeteoraDlmmNativeTwapSample(params: {
   if (latest.updated < latest.created || (currentTimestamp !== undefined && latest.updated > currentTimestamp)) {
     throw new Error("InvalidTwapState");
   }
+  if (latest.updated - latest.created >= METEORA_DLMM_NATIVE_MAX_RECORD_SPAN_SECS_BIGINT) throw unavailable("interval-too-sparse", null);
   if (currentTimestamp !== undefined && currentTimestamp - latest.updated > METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT) {
     throw unavailable("stale-oracle", null);
   }
   let newerTimestamp = latest.updated;
+  let newerCreated = latest.created;
   const maxWalk = Number(activeSize < BigInt(METEORA_DLMM_ORACLE_MAX_READ_SAMPLES)
     ? activeSize : BigInt(METEORA_DLMM_ORACLE_MAX_READ_SAMPLES));
   for (let distance = 1; distance < maxWalk; distance += 1) {
@@ -150,16 +156,18 @@ export function extractMeteoraDlmmNativeTwapSample(params: {
     const old = entry(index);
     if (old.created === 0n) throw unavailable("history-too-short", null);
     if (old.updated < old.created || old.updated >= newerTimestamp) throw new Error("InvalidTwapState");
-    if (newerTimestamp - old.updated > METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT) {
-      throw unavailable("interval-too-sparse", old.updated);
-    }
+    if (old.updated - old.created >= METEORA_DLMM_NATIVE_MAX_RECORD_SPAN_SECS_BIGINT) throw unavailable("interval-too-sparse", old.updated);
+    if (newerCreated <= old.updated) throw new Error("InvalidTwapState");
+    if (newerCreated - old.updated > METEORA_DLMM_NATIVE_MAX_CREATION_GAP_SECS_BIGINT) throw unavailable("interval-too-sparse", old.updated);
     if (latest.updated - old.updated >= METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS_BIGINT) {
+      if (old.updated <= ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX) throw unavailable("history-too-short", old.updated);
       const delta = latest.cumulative - old.cumulative;
       if (delta < -(1n << 127n) || delta > (1n << 127n) - 1n) throw new Error("ArithmeticOverflow");
       return { oldTimestamp: old.updated, newTimestamp: latest.updated,
         oldCumulativeBin: old.cumulative, newCumulativeBin: latest.cumulative };
     }
     newerTimestamp = old.updated;
+    newerCreated = old.created;
   }
   throw unavailable("history-too-short", newerTimestamp);
 }
@@ -544,7 +552,8 @@ function decodeMimirBrowserSourceRingV1WithDammTail(input: Uint8Array): {
       ring.capacity !== 300 || ring.head !== 0 ||
       ring.minSlotGap !== 1 || ring.sampleCount > 300 || activeEnd > U64_MAX || activeEnd !== ring.newestSlot ||
       ring.cumulativeSlotDelta >= 300n || ring.lastPriceX64 > M01_PRICE_MAX_X64 || ring.capModelFlags !== 0 ||
-      (ring.windowFlags & ~3) !== 0 || (authenticated && (!ready || !authenticatedAdapterAllowed)) ||
+      (ring.windowFlags & ~7) !== 0 || (authenticated && (!ready || !authenticatedAdapterAllowed)) ||
+      ((ring.windowFlags & 4) !== 0 && (!authenticated || ring.adapterType !== SourceAdapterType.RaydiumCpmm)) ||
       ring.activeMaxConfidenceBps > 10_000 || ring.activeMaxSpreadBps > 10_000 || ring.activeCapModelFlags !== 0 ||
       ring.completedMaxConfidenceBps > 10_000 || ring.completedMaxSpreadBps > 10_000 || ring.completedCapModelFlags !== 0 ||
       data.subarray(RING_OFFSETS.v1Reserved, RING_OFFSETS.activeMinDepthTo50BpsNative).some(Boolean) ||
@@ -826,6 +835,13 @@ const CPMM_PROGRAMDATA_ADDRESS = "DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU" 
 const UPGRADEABLE_LOADER_ADDRESS = "BPFLoaderUpgradeab1e11111111111111111111111" as Address;
 const ACCEPTED_DAMM_DEPLOYMENT_SLOT = 445230614n;
 const ACCEPTED_CPMM_DEPLOYMENT_SLOT = 445763504n;
+const ORCA_PROGRAM_ADDRESS = "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc" as Address;
+const ORCA_PROGRAMDATA_ADDRESS = "CtXfPzz36dH5Ws4UYKZvrQ1Xqzn42ecDW6y8NKuiN8nD" as Address;
+const ACCEPTED_ORCA_DEPLOYMENT_SLOT = 440170207n;
+export const ACCEPTED_ORCA_DEPLOYMENT_UNIX = 1787102934n;
+export const ORCA_WHIRLPOOL_ACCOUNT_LEN = 653;
+const ORCA_WHIRLPOOL_DISCRIMINATOR = Uint8Array.from([0x3f, 0x95, 0xd1, 0x0c, 0xe1, 0x80, 0x63, 0x09]);
+const ORCA_WHIRLPOOL_MARKER_OFFSET = 261;
 
 function verifyExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount,
   expectedProgram: Address, expectedProgramData: Address, deploymentSlot: bigint): boolean {
@@ -842,6 +858,23 @@ function verifyExecutableGeneration(program: MonoGenerationAccount, programData:
 export function verifyDammExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount): boolean {
   return verifyExecutableGeneration(program, programData, DAMM_PROGRAM_ADDRESS, DAMM_PROGRAMDATA_ADDRESS,
     ACCEPTED_DAMM_DEPLOYMENT_SLOT);
+}
+
+export function verifyOrcaExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount): boolean {
+  return verifyExecutableGeneration(program, programData, ORCA_PROGRAM_ADDRESS, ORCA_PROGRAMDATA_ADDRESS,
+    ACCEPTED_ORCA_DEPLOYMENT_SLOT);
+}
+
+/** Kind-7 marker-quiet interval: start = max(M + 1, D + 1); ready once now - start >= 120. */
+export function mimirOrcaMarkerQuietInterval(whirlpoolData: Uint8Array, officialConfig: Uint8Array, nowUnixTs: bigint,
+  deploymentUnixTs: bigint = ACCEPTED_ORCA_DEPLOYMENT_UNIX): { markerUnixTs: bigint; startUnixTs: bigint; readyAtUnixTs: bigint; ready: boolean } {
+  if (whirlpoolData.length !== ORCA_WHIRLPOOL_ACCOUNT_LEN || !eqBytes(whirlpoolData.subarray(0, 8), ORCA_WHIRLPOOL_DISCRIMINATOR) ||
+      !eqBytes(whirlpoolData.subarray(8, 40), officialConfig)) throw new Error("InvalidAccountData");
+  const markerUnixTs = readU64(whirlpoolData, ORCA_WHIRLPOOL_MARKER_OFFSET);
+  if (markerUnixTs === 0n) throw new Error("InvalidSourceRing");
+  const startUnixTs = markerUnixTs + 1n > deploymentUnixTs + 1n ? markerUnixTs + 1n : deploymentUnixTs + 1n;
+  return { markerUnixTs, startUnixTs, readyAtUnixTs: startUnixTs + 120n,
+    ready: markerUnixTs < nowUnixTs && nowUnixTs - startUnixTs >= 120n };
 }
 
 export function verifyCpmmExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount): boolean {
@@ -901,6 +934,23 @@ function monoFingerprint(observation: Address, oldTimestamp: bigint, newTimestam
   return sha256(concatBytes(utf8("MIMIR_RAYDIUM_CPMM_NATIVE_RING_V1"), addressBytes(observation), timesAndCumulatives));
 }
 
+export interface RaydiumCpmmNativeBoundedSample {
+  readonly startTimestamp: bigint; readonly endTimestamp: bigint;
+  readonly startCumulativeX32: bigint; readonly endCumulativeX32: bigint;
+  readonly lowerX64: bigint; readonly upperX64: bigint; readonly centerX64: bigint;
+}
+
+export function computeRaydiumCpmmNativeBoundedFingerprint(observationState: Uint8Array, sample: RaydiumCpmmNativeBoundedSample): Uint8Array {
+  if (observationState.length !== 32) throw new Error("InvalidRaydiumCpmmObservationState");
+  const values = new Uint8Array(80), data = new DataView(values.buffer);
+  data.setBigUint64(0, sample.startTimestamp, true); data.setBigUint64(8, sample.endTimestamp, true);
+  [sample.startCumulativeX32, sample.endCumulativeX32, sample.lowerX64, sample.upperX64].forEach((value, index) => {
+    if (value < 0n || value >= 1n << 128n) throw new Error("InvalidTwapState");
+    data.setBigUint64(16 + index * 16, value & U64_MAX, true); data.setBigUint64(24 + index * 16, value >> 64n, true);
+  });
+  return sha256(concatBytes(utf8("MIMIR_RAYDIUM_CPMM_NATIVE_RING_V2"), observationState, values));
+}
+
 export function computeRaydiumCpmmNativeTwapObservationFingerprint(params: {
   observationState: Uint8Array;
   oldTimestamp: bigint;
@@ -939,7 +989,9 @@ export function dlmmMonoFingerprint(oracle: Address, sourceConfig: Address, pool
 export function verifyMimirNativeSourceObservation(input: Pick<MimirMonoRefreshCoreCommonInput,
   "tag77" | "accounts" | "pool" | "observation" | "pdas" | "token2022MintAccount" | "token2022SelectedVaultAccount">,
   context: { source: SourceConfigHeader; feed: FeedConfigHeader; planHash: Uint8Array; clockUnixTimestamp: bigint;
-    expectedSource: Address; expectedObservation: Address }): { nativePrice: bigint; selectedFingerprint: Uint8Array;
+    expectedSource: Address; expectedObservation: Address;
+    /** CPMM only: net-reserve spot the tag77 prefix observes; bounds are widened to enclose it. */
+    spotPriceX64?: bigint }): { nativePrice: bigint; selectedFingerprint: Uint8Array;
       mixedOpening: MimirMixedBoundedProofV1; selectionExpiresAtUnixTs: bigint | null;
       multiplierExpiresAtUnixTs: bigint | null } {
   const fail = (): never => { throw new Error("InvalidMimirNativeSourceObservation"); };
@@ -956,21 +1008,30 @@ export function verifyMimirNativeSourceObservation(input: Pick<MimirMonoRefreshC
           bytesAddress(readRaydiumCpmmPoolAmmConfig(pool.data)) !== accounts.ammConfig ||
           bytesAddress(readRaydiumCpmmPoolObservationKey(pool.data)) !== accounts.observationState) fail();
       const token0IsBase = raydiumCpmmPoolToken0IsBaseForFeed(pool.data, feed, source);
-      const sample = extractRaydiumCpmmNativeTwapObservationSample({ observationState: observation!.data,
-        observationStateAddress: addressBytes(accounts.observationState!), expectedPoolState: addressBytes(poolAddress), windowSecs: 120n });
-      const observationIndex = new DataView(observation!.data.buffer, observation!.data.byteOffset).getUint16(9, true);
-      const latestOffset = 43 + observationIndex * 40;
-      if (readU64(observation!.data, latestOffset) !== readU64(observation!.data, 4043) ||
-          sample.newTimestamp > clockUnixTimestamp || clockUnixTimestamp - sample.newTimestamp > 60n) fail();
-      nativePrice = computeRaydiumCpmmNativeTwapPriceX64({ poolStateData: pool.data, sourceConfig: source, feedConfig: feed, sample });
       const useToken0Price = (token0IsBase && source.direction === SourceDirection.QuotePerBase) ||
         (!token0IsBase && source.direction === SourceDirection.BasePerQuote);
-      selectedFingerprint = monoFingerprint(accounts.observationState!, sample.oldTimestamp, sample.newTimestamp,
-        useToken0Price ? sample.oldCumulativeToken0PriceX32 : sample.oldCumulativeToken1PriceX32,
-        useToken0Price ? sample.newCumulativeToken0PriceX32 : sample.newCumulativeToken1PriceX32);
-      mixedOpening = { kind: 2, oraclePubkey: addressBytes(accounts.observationState!), oldTimestamp: sample.oldTimestamp,
-        newTimestamp: sample.newTimestamp, selectedOldCumulative: useToken0Price ? sample.oldCumulativeToken0PriceX32 : sample.oldCumulativeToken1PriceX32,
-        selectedNewCumulative: useToken0Price ? sample.newCumulativeToken0PriceX32 : sample.newCumulativeToken1PriceX32 };
+      if (context.spotPriceX64 === undefined) {
+        // Legacy scalar V1 ring (pre-bounded program); never a mixed opening.
+        const sample = extractRaydiumCpmmNativeTwapObservationSample({ observationState: observation!.data,
+          observationStateAddress: addressBytes(accounts.observationState!), expectedPoolState: addressBytes(poolAddress), windowSecs: 120n });
+        const observationIndex = new DataView(observation!.data.buffer, observation!.data.byteOffset).getUint16(9, true);
+        if (readU64(observation!.data, 43 + observationIndex * 40) !== readU64(observation!.data, 4043) ||
+            sample.newTimestamp > clockUnixTimestamp || clockUnixTimestamp - sample.newTimestamp > 60n) fail();
+        nativePrice = computeRaydiumCpmmNativeTwapPriceX64({ poolStateData: pool.data, sourceConfig: source, feedConfig: feed, sample });
+        selectedFingerprint = monoFingerprint(accounts.observationState!, sample.oldTimestamp, sample.newTimestamp,
+          useToken0Price ? sample.oldCumulativeToken0PriceX32 : sample.oldCumulativeToken1PriceX32,
+          useToken0Price ? sample.newCumulativeToken0PriceX32 : sample.newCumulativeToken1PriceX32);
+        return { nativePrice, selectedFingerprint, mixedOpening: { kind: 0 }, selectionExpiresAtUnixTs: null, multiplierExpiresAtUnixTs: null };
+      }
+      if (source.adapterVersion !== 0) fail();
+      const sample = extractRaydiumCpmmNativeBoundedSample({ observationState: observation!.data,
+        expectedPoolState: addressBytes(poolAddress), useToken0Price, ...raydiumCpmmNativeBoundedScales(feed, source.direction),
+        spotPriceX64: context.spotPriceX64!, currentTimestamp: clockUnixTimestamp });
+      nativePrice = sample.centerX64;
+      selectedFingerprint = computeRaydiumCpmmNativeBoundedFingerprint(addressBytes(accounts.observationState!), sample);
+      mixedOpening = { kind: 2, oraclePubkey: addressBytes(accounts.observationState!), oldTimestamp: sample.startTimestamp,
+        newTimestamp: sample.endTimestamp, selectedOldCumulative: sample.startCumulativeX32, selectedNewCumulative: sample.endCumulativeX32,
+        lowerX64: sample.lowerX64, upperX64: sample.upperX64 };
     } else if (source.adapterType === SourceAdapterType.RaydiumClmm) {
       const tickArrays = pdas.clmmTickArrays;
       if (!tickArrays || tickArrays.length !== 3 || tag77.accounts.length !== (source.adapterVersion === 0 ? 15 : 16) ||
@@ -1013,7 +1074,7 @@ export function verifyMimirNativeSourceObservation(input: Pick<MimirMonoRefreshC
           (source.adapterVersion !== 0 && source.adapterVersion !== 1) ||
           (source.adapterVersion === 1 && (!selectedMintAddress || tag77.accounts[9]?.address !== selectedMintAddress)) ||
           (source.adapterVersion === 0 && (input.token2022MintAccount !== undefined || input.token2022SelectedVaultAccount !== undefined)) ||
-          tag77.accounts.length !== 11 + bins.length + (source.adapterVersion === 1 ? 1 : 0) || pool.data.length !== 904 ||
+          tag77.accounts.length !== 13 + bins.length + (source.adapterVersion === 1 ? 1 : 0) || pool.data.length !== 904 ||
           !eqBytes(pool.data.subarray(0, 8), METEORA_DLMM_POOL_DISCRIMINATOR) || nativeProgram !== METEORA_DLMM_PROGRAM ||
           pool.owner !== METEORA_DLMM_PROGRAM || observation!.owner !== METEORA_DLMM_PROGRAM ||
           accounts.observationState !== expectedObservation ||
@@ -1056,7 +1117,7 @@ export function verifyMimirMonoPoolRefreshCore(input: MimirMonoRefreshCoreInput)
   const refreshInstruction = spotIntervalRequested ? input.tag82 : input.tag60;
   const expectedRing = pdas.ring[0], expectedSource = pdas.source[0], expectedFeed = pdas.feed,
     expectedTwap = pdas.twap, expectedPlan = pdas.plan;
-  if (!refreshInstruction || tag77.data.length !== 286 || ![10, 12, 13, 14, 15, 16].includes(tag77.accounts.length) ||
+  if (!refreshInstruction || tag77.data.length !== 286 || ![10, 12, 13, 14, 15, 16, 17].includes(tag77.accounts.length) ||
       (spotIntervalRequested ? refreshInstruction.data.length !== 92 || refreshInstruction.accounts.length !== 6 ||
         feedConfigAccount.data.length !== 352 : refreshInstruction.data.length !== 73 || refreshInstruction.accounts.length !== 7) ||
       expectedSiblings.length !== 6 || expectedSiblings.some(x => x.length !== 32) ||
@@ -1218,7 +1279,8 @@ export function verifyMimirMonoPoolRefreshCore(input: MimirMonoRefreshCoreInput)
           (source.adapterVersion !== 0 && source.adapterVersion !== 1)) fail();
       metas77 = [...prefix, ...(selectedMintAddress === undefined ? [] : [[selectedMintAddress, false, false] as const]),
         ...(accounts.dlmmBinArrays ?? []).map(key => [key, false, false] as const),
-        [accounts.observationState!, false, false], [MIMIR_NATIVE_SYSTEM_PROGRAM, false, false]];
+        [accounts.observationState!, false, false], [METEORA_DLMM_PROGRAM, false, false],
+        [METEORA_DLMM_PROGRAMDATA_ADDRESS, false, false], [MIMIR_NATIVE_SYSTEM_PROGRAM, false, false]];
     } else {
       const tickArrays = pdas.clmmTickArrays ?? fail();
       const ammConfig = accounts.ammConfig ?? fail();
@@ -2817,6 +2879,84 @@ export function extractRaydiumCpmmNativeTwapObservationSample(params: {
         RAYDIUM_CPMM_OBSERVATION_CUMULATIVE_TOKEN1_PRICE_X32_OFFSET,
     ),
   };
+}
+
+/** Program-parity native-history bracket: fixed start entry with predecessor, end = actual last update, outward rounding. */
+export function extractRaydiumCpmmNativeBoundedSample(params: {
+  observationState: Uint8Array; expectedPoolState?: Uint8Array; useToken0Price: boolean;
+  numeratorScale: bigint; denominatorScale: bigint; spotPriceX64: bigint; currentTimestamp: bigint;
+}): RaydiumCpmmNativeBoundedSample {
+  const data = params.observationState;
+  if (data.length !== RAYDIUM_CPMM_OBSERVATION_STATE_LEN ||
+      !eqBytes(data.subarray(0, RAYDIUM_CPMM_OBSERVATION_STATE_DISCRIMINATOR.length), RAYDIUM_CPMM_OBSERVATION_STATE_DISCRIMINATOR) ||
+      data[RAYDIUM_CPMM_OBSERVATION_STATE_INITIALIZED_OFFSET] === 0 ||
+      (params.expectedPoolState && !eqBytes(data.subarray(RAYDIUM_CPMM_OBSERVATION_STATE_POOL_ID_OFFSET,
+        RAYDIUM_CPMM_OBSERVATION_STATE_POOL_ID_OFFSET + 32), params.expectedPoolState))) {
+    throw new Error("InvalidRaydiumCpmmObservationState");
+  }
+  const now = params.currentTimestamp;
+  if (now < 0n) throw new Error("InvalidStatus");
+  const cumulativeOffset = params.useToken0Price ? RAYDIUM_CPMM_OBSERVATION_CUMULATIVE_TOKEN0_PRICE_X32_OFFSET
+    : RAYDIUM_CPMM_OBSERVATION_CUMULATIVE_TOKEN1_PRICE_X32_OFFSET;
+  const latestIndex = readU16(data, RAYDIUM_CPMM_OBSERVATION_STATE_INDEX_OFFSET);
+  const latestOffset = raydiumCpmmObservationOffset(latestIndex);
+  const lastUpdate = readU64(data, RAYDIUM_CPMM_OBSERVATION_STATE_LAST_UPDATE_TIMESTAMP_OFFSET);
+  const latestCreated = readU64(data, latestOffset + RAYDIUM_CPMM_OBSERVATION_TIMESTAMP_OFFSET);
+  const timestamps = { latestUnixTs: lastUpdate, olderUnixTs: null, currentUnixTs: now };
+  if (latestCreated === 0n || latestCreated > lastUpdate || lastUpdate > now || lastUpdate - latestCreated >= 15n) {
+    throw new Error("InvalidTwapState");
+  }
+  if (now - lastUpdate > 60n) {
+    throw new MimirNativeTwapUnavailableError("raydium-cpmm", "stale-oracle", timestamps, "StaleSourceActivity");
+  }
+  let previousTimestamp = 0n, previousOffset = 0;
+  let selected: { predecessorOffset: number; startOffset: number; startTimestamp: bigint } | null = null;
+  for (let step = 1; step <= RAYDIUM_CPMM_OBSERVATION_STATE_OBSERVATION_COUNT; step++) {
+    const index = (latestIndex + step) % RAYDIUM_CPMM_OBSERVATION_STATE_OBSERVATION_COUNT;
+    const offset = raydiumCpmmObservationOffset(index);
+    const timestamp = readU64(data, offset + RAYDIUM_CPMM_OBSERVATION_TIMESTAMP_OFFSET);
+    if (timestamp === 0n) {
+      if (previousTimestamp !== 0n || data.subarray(offset, offset + RAYDIUM_CPMM_OBSERVATION_STATE_OBSERVATION_LEN).some(Boolean)) {
+        throw new Error("InvalidTwapState");
+      }
+      continue;
+    }
+    if (timestamp <= previousTimestamp || timestamp > lastUpdate) throw new Error("InvalidTwapState");
+    if (selected === null && previousTimestamp !== 0n && index !== latestIndex && lastUpdate - timestamp >= 120n &&
+        lastUpdate - previousTimestamp <= 0xffff_ffffn) {
+      selected = { predecessorOffset: previousOffset, startOffset: offset, startTimestamp: timestamp };
+    }
+    previousTimestamp = timestamp; previousOffset = offset;
+  }
+  if (selected === null) {
+    throw new MimirNativeTwapUnavailableError("raydium-cpmm", "history-too-short", timestamps, "InvalidTwapState");
+  }
+  const mask = (1n << 128n) - 1n;
+  const predecessorCumulative = readU128(data, selected.predecessorOffset + cumulativeOffset);
+  const startCumulativeX32 = readU128(data, selected.startOffset + cumulativeOffset);
+  const endCumulativeX32 = readU128(data, latestOffset + cumulativeOffset);
+  const deltaLo = (endCumulativeX32 - startCumulativeX32) & mask;
+  const deltaHi = (endCumulativeX32 - predecessorCumulative) & mask;
+  if (deltaLo === 0n || deltaLo > deltaHi || params.spotPriceX64 <= 0n) throw new Error("InvalidTwapState");
+  const span = lastUpdate - selected.startTimestamp;
+  const denominator = span << 32n;
+  if (denominator > mask || deltaHi + span > mask) throw new Error("ArithmeticOverflow");
+  const nativeLower = ratioToX64(deltaLo, params.numeratorScale, denominator, params.denominatorScale);
+  const nativeUpper = ratioToX64(deltaHi + span, params.numeratorScale, denominator, params.denominatorScale) + 1n;
+  if (nativeUpper > mask) throw new Error("ArithmeticOverflow");
+  if (nativeLower === 0n) throw new Error("InvalidTwapState");
+  return { startTimestamp: selected.startTimestamp, endTimestamp: lastUpdate, startCumulativeX32, endCumulativeX32,
+    lowerX64: nativeLower < params.spotPriceX64 ? nativeLower : params.spotPriceX64,
+    upperX64: nativeUpper > params.spotPriceX64 ? nativeUpper : params.spotPriceX64,
+    centerX64: nativeLower + (nativeUpper - nativeLower) / 2n };
+}
+
+/** Scale pair for the bounded extractor, mirroring the program's direction/decimal normalization. */
+export function raydiumCpmmNativeBoundedScales(feed: FeedConfigHeader, direction: number): { numeratorScale: bigint; denominatorScale: bigint } {
+  const base = pow10U128(feed.baseDecimals), quote = pow10U128(feed.quoteDecimals);
+  if (direction === SourceDirection.QuotePerBase) return { numeratorScale: base, denominatorScale: quote };
+  if (direction === SourceDirection.BasePerQuote) return { numeratorScale: quote, denominatorScale: base };
+  throw new Error("InvalidSourceConfig");
 }
 
 export function raydiumCpmmObservationOffset(index: number): number {
