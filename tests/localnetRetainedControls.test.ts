@@ -73,7 +73,7 @@ assert.throws(() => assertRevisionAdvance(state, advanced, expected, Number.POSI
 
 const bounds = (entries: Record<string, string>) => parseDammRefreshBounds(new Map(Object.entries(entries)));
 assert.deepEqual(bounds({ "damm-source-index": "3" }), { dammSourceIndex: 3, minSources: 2 });
-for (const bad of [{ "damm-source-index": "NaN" }, { "damm-source-index": "64" }, { "damm-source-index": "-1" },
+for (const bad of <Record<string, string>[]>[{ "damm-source-index": "NaN" }, { "damm-source-index": "64" }, { "damm-source-index": "-1" },
   { "damm-source-index": "1.5" }, { "damm-source-index": "0", "min-sources": "NaN" },
   { "damm-source-index": "0", "min-sources": "1" }, { "damm-source-index": "0", "min-sources": "6" },
   { "damm-source-index": "0", "min-sources": "1e3" }]) {
