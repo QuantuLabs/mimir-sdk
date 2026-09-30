@@ -2,22 +2,18 @@ import { PublicKey } from "@solana/web3.js";
 import { freshCanonicalAuthority } from "./internal/canonicalAuthority.js";
 import { Q64 } from "./math.js";
 import {
-  decodeFeedObservationBucketHeader,
   decodeFeedConfigHeader,
   decodeFeedReservationHeader,
   decodeFeedTwapStateHeader,
   decodeOracleRegistryHeader,
   decodeSourceConfigHeader,
-  decodeSourceObservationBucketHeader,
   decodeSourceObservationRingHeader,
   decodeSourcingPlanHeader,
   decodeFeedSnapshotHeader,
   verifyFeedConfigForSnapshot,
-  verifyFeedObservationBucketHeader,
   verifyFeedTwapStateHeader,
   verifyRegistryForSnapshot,
   verifySourceConfigHeader,
-  verifySourceObservationBucketHeader,
   verifySourceObservationRingHeader,
   verifySourcingPlanForSnapshot,
   verifySnapshotHeader,
@@ -29,12 +25,10 @@ import {
   findCompositeFeedConfigPda,
   findCompositeSnapshotPda,
   findFeedConfigPda,
-  findFeedBucketPda,
   findFeedReservationPda,
   findFeedSnapshotPda,
   findFeedTwapPda,
   findOracleRegistryPda,
-  findSourceBucketPda,
   findSourceConfigPda,
   findSourceRingPda,
   findSourcingPlanPda,
@@ -43,13 +37,11 @@ import type {
   FeedConfigHeader,
   CompositeFeedConfigHeader,
   CompositeSnapshotHeader,
-  FeedObservationBucketHeader,
   FeedReservationHeader,
   FeedSnapshotHeader,
   FeedTwapStateHeader,
   SnapshotPolicy,
   SourceConfigHeader,
-  SourceObservationBucketHeader,
   SourceObservationRingHeader,
   SourcingPlanHeader,
 } from "./types.js";
@@ -515,85 +507,6 @@ export function verifySourceObservationRingAccount(args: {
     args.expectedPlanHash,
     args.clockSlot,
     args.maxObservationAgeSlots,
-  );
-  return header;
-}
-
-export function verifySourceObservationBucketAccount(args: {
-  sourceBucket: PublicKey;
-  owner: PublicKey;
-  data: Uint8Array;
-  expectedFeedId: Uint8Array;
-  expectedSourceIndex: number;
-  expectedRingVersion: number;
-  expectedBucketSpanSlots: number;
-  expectedBucketStartSlot: bigint;
-  expectedSourceRing: PublicKey;
-  expectedPlanHash: Uint8Array;
-  programId?: PublicKey;
-}): SourceObservationBucketHeader {
-  const programId = args.programId ?? CANONICAL_MIMIR_PROGRAM_ID;
-  if (!args.owner.equals(programId)) throw new Error("InvalidAccountOwner");
-  const [expectedBucket, expectedBucketBump] = findSourceBucketPda(
-    args.expectedFeedId,
-    args.expectedSourceIndex,
-    args.expectedRingVersion,
-    args.expectedBucketSpanSlots,
-    args.expectedBucketStartSlot,
-    programId,
-  );
-  if (!args.sourceBucket.equals(expectedBucket)) {
-    throw new Error("InvalidSourceBucketAddress");
-  }
-  const header = decodeSourceObservationBucketHeader(args.data);
-  if (header.bump !== expectedBucketBump) throw new Error("InvalidSourceBucketAddress");
-  verifySourceObservationBucketHeader(
-    header,
-    args.expectedFeedId,
-    args.expectedSourceIndex,
-    args.expectedRingVersion,
-    args.expectedBucketSpanSlots,
-    args.expectedBucketStartSlot,
-    args.expectedSourceRing.toBuffer(),
-    args.expectedPlanHash,
-  );
-  return header;
-}
-
-export function verifyFeedObservationBucketAccount(args: {
-  feedBucket: PublicKey;
-  owner: PublicKey;
-  data: Uint8Array;
-  expectedFeedId: Uint8Array;
-  expectedTwapVersion: number;
-  expectedBucketSpanSlots: number;
-  expectedBucketStartSlot: bigint;
-  expectedPlanHash: Uint8Array;
-  expectedCorrelationMaskHash: Uint8Array;
-  programId?: PublicKey;
-}): FeedObservationBucketHeader {
-  const programId = args.programId ?? CANONICAL_MIMIR_PROGRAM_ID;
-  if (!args.owner.equals(programId)) throw new Error("InvalidAccountOwner");
-  const [expectedBucket, expectedBucketBump] = findFeedBucketPda(
-    args.expectedFeedId,
-    args.expectedTwapVersion,
-    args.expectedBucketSpanSlots,
-    args.expectedBucketStartSlot,
-    programId,
-  );
-  if (!args.feedBucket.equals(expectedBucket)) {
-    throw new Error("InvalidFeedBucketAddress");
-  }
-  const header = decodeFeedObservationBucketHeader(args.data);
-  if (header.bump !== expectedBucketBump) throw new Error("InvalidFeedBucketAddress");
-  verifyFeedObservationBucketHeader(
-    header,
-    args.expectedFeedId,
-    args.expectedTwapVersion,
-    args.expectedBucketSpanSlots,
-    args.expectedBucketStartSlot,
-    args.expectedPlanHash,
-    args.expectedCorrelationMaskHash,
   );
   return header;
 }

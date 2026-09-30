@@ -9,9 +9,6 @@ import {
   CONFIG_OFFSETS,
   FEED_CONFIG_HEADER_LEN,
   FEED_CONFIG_MAGIC,
-  FEED_BUCKET_HEADER_LEN,
-  FEED_BUCKET_MAGIC,
-  FEED_BUCKET_OFFSETS,
   FEED_RESERVATION_HEADER_LEN,
   FEED_RESERVATION_MAGIC,
   FEED_SNAPSHOT_MAGIC,
@@ -31,15 +28,10 @@ import {
   GovernanceActionTargetKind,
   GovernancePolicyStatus,
   MIMIR_MAINNET_USDC_MINT,
-  ORACLE_ADMISSION_HEADER_LEN,
-  ORACLE_ADMISSION_MAGIC,
-  ORACLE_ADMISSION_OFFSETS,
-  OracleAdmissionStatus,
   METEORA_DLMM_PROGRAM_ID,
   ObservationKind,
   OFFSETS,
   ORCA_WHIRLPOOL_PROGRAM_ID,
-  OPENBOOK_V2_PROGRAM_ID,
   ORACLE_REGISTRY_HEADER_LEN,
   ORACLE_REGISTRY_MAGIC,
   PLAN_OFFSETS,
@@ -60,9 +52,6 @@ import {
   SOURCE_CAP_ENTRY_OFFSETS,
   SOURCE_CONFIG_MAGIC,
   SOURCE_OFFSETS,
-  SOURCE_BUCKET_HEADER_LEN,
-  SOURCE_BUCKET_MAGIC,
-  SOURCE_BUCKET_OFFSETS,
   SOURCE_RING_HEADER_LEN,
   SOURCE_RING_MAGIC,
   SourceAdapterType,
@@ -79,20 +68,16 @@ import {
 } from "./constants.js";
 import { PublicKey } from "@solana/web3.js";
 import {
-  findFeedBucketPda,
   findFeedConfigPda,
   findFeedReservationPda,
   findFeedTwapPda,
   findGovernanceActionPda,
   findGovernancePolicyPda,
-  findOracleAdmissionPda,
   findOracleRegistryPda,
-  findSourceBucketPda,
   findSourceConfigPda,
   findSourceRingPda,
   findSourcingPlanPda,
 } from "./pda.js";
-import type { CompactSourceRingArgs } from "./instructions.js";
 import type { RefreshTwapPolicy, SnapshotPolicy } from "./types.js";
 
 const TEST_BASE_MINT = Buffer.alloc(32, 10);
@@ -246,11 +231,10 @@ export function buildTestSnapshotHeader(overrides?: (data: Buffer) => void): Buf
   writeU64(data, OFFSETS.sourceMask, 0b1111n);
   writeU128(data, OFFSETS.maxRecommendedNotional, TEST_MAX_RECOMMENDED_NOTIONAL);
   writeU128(data, OFFSETS.manipulationCostFloor, 600_000n);
-  data[OFFSETS.anchorProvider] = AnchorProvider.Pyth;
+  data[OFFSETS.anchorProvider] = AnchorProvider.NativeOnlyException;
   data[OFFSETS.anchorStatus] = AnchorStatus.Ok;
-  data.writeUInt16LE(15, OFFSETS.anchorConfidenceBps);
-  data.writeUInt16LE(8, OFFSETS.anchorDivergenceBps);
   TEST_ANCHOR_POLICY_HASH.copy(data, OFFSETS.anchorPolicyHash);
+  TEST_NATIVE_EXCEPTION_HASH.copy(data, OFFSETS.nativeExceptionHash);
   data.writeUInt16LE(CAP_MODEL_VERSION_V2, OFFSETS.capModelVersion);
   data.writeUInt16LE(0, OFFSETS.capModelFlags);
   data.writeUInt16LE(CAP_MODEL_ECON_LOSS_BAND_BPS, OFFSETS.econLossBandBps);
@@ -411,77 +395,6 @@ export function buildTestGovernanceActionHeader(
   writeU64(data, GOVERNANCE_ACTION_OFFSETS.revision, 1n);
   data[GOVERNANCE_ACTION_OFFSETS.bump] = actionPda[1];
   applyOverrides?.(data);
-  return data;
-}
-
-export function buildTestOracleAdmissionHeader(args: {
-  oracleParityReportHash: Uint8Array;
-  oracleParityProofHash: Uint8Array;
-  tierAEvidenceBundleHash?: Uint8Array;
-  signerPubkeyHash?: Uint8Array;
-  reportSlot?: bigint;
-  validUntilSlot?: bigint;
-  revision?: bigint;
-  status?: number;
-  overrides?: (data: Buffer) => void;
-}): Buffer {
-  if (
-    args.oracleParityReportHash.length !== 32 ||
-    args.oracleParityProofHash.length !== 32 ||
-    (args.tierAEvidenceBundleHash != null &&
-      args.tierAEvidenceBundleHash.length !== 32) ||
-    (args.signerPubkeyHash != null && args.signerPubkeyHash.length !== 32)
-  ) {
-    throw new Error("Expected32Bytes");
-  }
-  const data = Buffer.alloc(ORACLE_ADMISSION_HEADER_LEN);
-  const feedConfig = findFeedConfigPda(TEST_FEED_ID)[0];
-  const sourcingPlan = findSourcingPlanPda(
-    TEST_FEED_ID,
-    TEST_PLAN_ID,
-    TEST_PLAN_VERSION,
-  )[0];
-  const oracleAdmission = findOracleAdmissionPda(
-    TEST_FEED_ID,
-    args.oracleParityReportHash,
-  );
-  ORACLE_ADMISSION_MAGIC.copy(data, ORACLE_ADMISSION_OFFSETS.magic);
-  data.writeUInt16LE(0, ORACLE_ADMISSION_OFFSETS.version);
-  data.writeUInt16LE(
-    ORACLE_ADMISSION_HEADER_LEN,
-    ORACLE_ADMISSION_OFFSETS.headerLen,
-  );
-  data[ORACLE_ADMISSION_OFFSETS.status] =
-    args.status ?? OracleAdmissionStatus.Active;
-  data[ORACLE_ADMISSION_OFFSETS.bump] = oracleAdmission[1];
-  TEST_FEED_ID.copy(data, ORACLE_ADMISSION_OFFSETS.feedId);
-  feedConfig.toBuffer().copy(data, ORACLE_ADMISSION_OFFSETS.feedConfig);
-  sourcingPlan.toBuffer().copy(data, ORACLE_ADMISSION_OFFSETS.sourcingPlan);
-  TEST_ANCHOR_POLICY_HASH.copy(data, ORACLE_ADMISSION_OFFSETS.anchorPolicyHash);
-  Buffer.from(args.oracleParityReportHash).copy(
-    data,
-    ORACLE_ADMISSION_OFFSETS.oracleParityReportHash,
-  );
-  Buffer.from(args.oracleParityProofHash).copy(
-    data,
-    ORACLE_ADMISSION_OFFSETS.oracleParityProofHash,
-  );
-  Buffer.from(args.tierAEvidenceBundleHash ?? Buffer.alloc(32, 92)).copy(
-    data,
-    ORACLE_ADMISSION_OFFSETS.tierAEvidenceBundleHash,
-  );
-  Buffer.from(args.signerPubkeyHash ?? Buffer.alloc(32, 77)).copy(
-    data,
-    ORACLE_ADMISSION_OFFSETS.signerPubkeyHash,
-  );
-  writeU64(data, ORACLE_ADMISSION_OFFSETS.reportSlot, args.reportSlot ?? 100n);
-  writeU64(
-    data,
-    ORACLE_ADMISSION_OFFSETS.validUntilSlot,
-    args.validUntilSlot ?? 110n,
-  );
-  writeU64(data, ORACLE_ADMISSION_OFFSETS.revision, args.revision ?? 1n);
-  args.overrides?.(data);
   return data;
 }
 
@@ -655,25 +568,6 @@ export function buildTestRaydiumClmmSourceConfigHeader(
   });
 }
 
-const HISTORICAL_OPENBOOK_ADAPTER_BYTE = 4;
-export function buildTestOpenBookSourceConfigHeader(
-  sourceIndex = 0,
-  overrides?: (data: Buffer) => void,
-): Buffer {
-  return buildTestSourceConfigHeader(sourceIndex, (data) => {
-    data[SOURCE_OFFSETS.adapterType] = HISTORICAL_OPENBOOK_ADAPTER_BYTE;
-    data[SOURCE_OFFSETS.direction] = SourceDirection.QuotePerBase;
-    OPENBOOK_V2_PROGRAM_ID.toBuffer().copy(data, SOURCE_OFFSETS.programId);
-    SPL_TOKEN_PROGRAM_ID.toBuffer().copy(data, SOURCE_OFFSETS.tokenProgram);
-    writeU128(data, SOURCE_OFFSETS.minLiquidityNative, 1n);
-    writeU128(data, SOURCE_OFFSETS.minDepthTo50BpsNative, 1n);
-    Buffer.alloc(32, 91).copy(data, SOURCE_OFFSETS.poolOrMarket);
-    Buffer.alloc(32, 95).copy(data, SOURCE_OFFSETS.baseVault);
-    Buffer.alloc(32, 96).copy(data, SOURCE_OFFSETS.quoteVault);
-    Buffer.alloc(32, 94).copy(data, SOURCE_OFFSETS.vaultAuthority);
-    overrides?.(data);
-  });
-}
 
 export function buildTestFeedTwapStateHeader(overrides?: (data: Buffer) => void): Buffer {
   const data = Buffer.alloc(FEED_TWAP_HEADER_LEN);
@@ -786,160 +680,6 @@ export function buildTestSourceObservationRingHeader(
   return data;
 }
 
-export function buildTestSourceObservationBucketHeader(
-  sourceIndex = 0,
-  overrides?: (data: Buffer) => void,
-): Buffer {
-  const data = Buffer.alloc(SOURCE_BUCKET_HEADER_LEN);
-  const sourceRing = findSourceRingPda(TEST_FEED_ID, sourceIndex, TEST_RING_VERSION)[0];
-  const bucketPda = findSourceBucketPda(TEST_FEED_ID, sourceIndex, TEST_RING_VERSION, 5, TEST_SNAPSHOT_SLOT);
-  SOURCE_BUCKET_MAGIC.copy(data, SOURCE_BUCKET_OFFSETS.magic);
-  data.writeUInt16LE(0, SOURCE_BUCKET_OFFSETS.version);
-  data.writeUInt16LE(SOURCE_BUCKET_HEADER_LEN, SOURCE_BUCKET_OFFSETS.headerLen);
-  TEST_FEED_ID.copy(data, SOURCE_BUCKET_OFFSETS.feedId);
-  data[SOURCE_BUCKET_OFFSETS.sourceIndex] = sourceIndex;
-  data[SOURCE_BUCKET_OFFSETS.status] = SourceStatus.Active;
-  data.writeUInt16LE(TEST_RING_VERSION, SOURCE_BUCKET_OFFSETS.ringVersion);
-  data.writeUInt16LE(5, SOURCE_BUCKET_OFFSETS.bucketSpanSlots);
-  data.writeUInt16LE(2, SOURCE_BUCKET_OFFSETS.updateCount);
-  writeU64(data, SOURCE_BUCKET_OFFSETS.bucketStartSlot, TEST_SNAPSHOT_SLOT);
-  writeU64(data, SOURCE_BUCKET_OFFSETS.firstObservationSlot, TEST_SNAPSHOT_SLOT);
-  writeU64(data, SOURCE_BUCKET_OFFSETS.newestObservationSlot, TEST_SNAPSHOT_SLOT + 1n);
-  writeU64(data, SOURCE_BUCKET_OFFSETS.sourceActivitySlotMin, TEST_SNAPSHOT_SLOT);
-  writeU128(data, SOURCE_BUCKET_OFFSETS.openPriceX64, TEST_TWAP_PRICE_X64);
-  writeU128(data, SOURCE_BUCKET_OFFSETS.closePriceX64, TEST_TWAP_PRICE_X64 + 1_000n);
-  writeU128(data, SOURCE_BUCKET_OFFSETS.minPriceX64, TEST_TWAP_PRICE_X64);
-  writeU128(data, SOURCE_BUCKET_OFFSETS.maxPriceX64, TEST_TWAP_PRICE_X64 + 1_000n);
-  writeU128(data, SOURCE_BUCKET_OFFSETS.sumPriceX64, TEST_TWAP_PRICE_X64 * 2n + 1_000n);
-  writeU128(data, SOURCE_BUCKET_OFFSETS.sumWeight, 2n);
-  writeU128(data, SOURCE_BUCKET_OFFSETS.depthTo50BpsMin, 500_000n);
-  writeU128(data, SOURCE_BUCKET_OFFSETS.liquidityMin, 1_000_000n);
-  data.writeUInt16LE(17, SOURCE_BUCKET_OFFSETS.confidenceMaxBps);
-  data.writeUInt16LE(22, SOURCE_BUCKET_OFFSETS.spreadMaxBps);
-  writeU64(data, SOURCE_BUCKET_OFFSETS.sourceConfigRevision, 1n);
-  writeU64(data, SOURCE_BUCKET_OFFSETS.sourceSetRevision, 1n);
-  sourceRing.toBuffer().copy(data, SOURCE_BUCKET_OFFSETS.sourceRing);
-  TEST_PLAN_HASH.copy(data, SOURCE_BUCKET_OFFSETS.selectedPlanHash);
-  Buffer.alloc(32, 27).copy(data, SOURCE_BUCKET_OFFSETS.lastObservationHash);
-  data[SOURCE_BUCKET_OFFSETS.bump] = bucketPda[1];
-  writeU128(data, SOURCE_BUCKET_OFFSETS.econLossFloorMinNative, 250_000n);
-  writeU128(data, SOURCE_BUCKET_OFFSETS.capitalRequiredFloorMinNative, 5_000_000n);
-  data.writeUInt16LE(
-    CAP_MODEL_ECON_LOSS_BAND_BPS,
-    SOURCE_BUCKET_OFFSETS.econLossBandBps,
-  );
-  data.writeUInt16LE(2_500, SOURCE_BUCKET_OFFSETS.sourceWeightBps);
-  data.writeUInt16LE(sourceIndex + 1, SOURCE_BUCKET_OFFSETS.routeCorrelationGroup);
-  data.writeUInt16LE(0, SOURCE_BUCKET_OFFSETS.capModelFlags);
-  overrides?.(data);
-  return data;
-}
-
-export function buildTestFeedObservationBucketHeader(
-  overrides?: (data: Buffer) => void,
-): Buffer {
-  const data = Buffer.alloc(FEED_BUCKET_HEADER_LEN);
-  const bucketPda = findFeedBucketPda(TEST_FEED_ID, TEST_TWAP_VERSION, 5, TEST_SNAPSHOT_SLOT);
-  FEED_BUCKET_MAGIC.copy(data, FEED_BUCKET_OFFSETS.magic);
-  data.writeUInt16LE(0, FEED_BUCKET_OFFSETS.version);
-  data.writeUInt16LE(FEED_BUCKET_HEADER_LEN, FEED_BUCKET_OFFSETS.headerLen);
-  TEST_FEED_ID.copy(data, FEED_BUCKET_OFFSETS.feedId);
-  data.writeUInt16LE(TEST_TWAP_VERSION, FEED_BUCKET_OFFSETS.twapVersion);
-  data[FEED_BUCKET_OFFSETS.status] = TwapStatus.Active;
-  data[FEED_BUCKET_OFFSETS.sourceCount] = 4;
-  data.writeUInt16LE(5, FEED_BUCKET_OFFSETS.bucketSpanSlots);
-  data.writeUInt16LE(10_000, FEED_BUCKET_OFFSETS.coverageRatioBps);
-  writeU64(data, FEED_BUCKET_OFFSETS.bucketStartSlot, TEST_SNAPSHOT_SLOT);
-  writeU64(data, FEED_BUCKET_OFFSETS.firstObservationSlot, TEST_SNAPSHOT_SLOT);
-  writeU64(data, FEED_BUCKET_OFFSETS.newestObservationSlot, TEST_SNAPSHOT_SLOT);
-  writeU64(data, FEED_BUCKET_OFFSETS.sourceActivitySlotMin, TEST_SNAPSHOT_SLOT);
-  writeU128(data, FEED_BUCKET_OFFSETS.openPriceX64, TEST_TWAP_PRICE_X64);
-  writeU128(data, FEED_BUCKET_OFFSETS.closePriceX64, TEST_TWAP_PRICE_X64 + 1_500n);
-  writeU128(data, FEED_BUCKET_OFFSETS.twapPriceX64, TEST_TWAP_PRICE_X64 + 750n);
-  writeU128(data, FEED_BUCKET_OFFSETS.minPriceX64, TEST_TWAP_PRICE_X64);
-  writeU128(data, FEED_BUCKET_OFFSETS.maxPriceX64, TEST_TWAP_PRICE_X64 + 3_000n);
-  writeU128(data, FEED_BUCKET_OFFSETS.sumPriceX64, TEST_TWAP_PRICE_X64 * 8n + 6_000n);
-  writeU128(data, FEED_BUCKET_OFFSETS.sumWeight, 8n);
-  writeU128(data, FEED_BUCKET_OFFSETS.depthTo50BpsMin, 500_000n);
-  writeU128(data, FEED_BUCKET_OFFSETS.liquidityMin, 1_000_000n);
-  data.writeUInt16LE(17, FEED_BUCKET_OFFSETS.confidenceMaxBps);
-  data.writeUInt16LE(22, FEED_BUCKET_OFFSETS.spreadMaxBps);
-  data.writeUInt16LE(15, FEED_BUCKET_OFFSETS.maxDispersionBps);
-  writeU64(data, FEED_BUCKET_OFFSETS.revision, 1n);
-  writeU64(data, FEED_BUCKET_OFFSETS.sourceSetRevision, 1n);
-  writeU64(data, FEED_BUCKET_OFFSETS.sourceMask, 0b1111n);
-  writeU64(data, FEED_BUCKET_OFFSETS.sourceBucketUpdateCountSum, 8n);
-  TEST_PLAN_HASH.copy(data, FEED_BUCKET_OFFSETS.selectedPlanHash);
-  Buffer.alloc(32, 12).copy(data, FEED_BUCKET_OFFSETS.correlationMaskHash);
-  Buffer.alloc(32, 31).copy(data, FEED_BUCKET_OFFSETS.aggregationHash);
-  data[FEED_BUCKET_OFFSETS.bump] = bucketPda[1];
-  writeU128(data, FEED_BUCKET_OFFSETS.attackerSetEconLossFloorNative, 600_000n);
-  writeU128(
-    data,
-    FEED_BUCKET_OFFSETS.attackerSetCapitalRequiredFloorNative,
-    15_000n,
-  );
-  data.writeUInt16LE(5_000, FEED_BUCKET_OFFSETS.attackerSetWeightBps);
-  data[FEED_BUCKET_OFFSETS.attackerSetSourceCount] = 2;
-  data[FEED_BUCKET_OFFSETS.effectiveSourceCount] = 4;
-  data.writeUInt16LE(0, FEED_BUCKET_OFFSETS.capModelFlags);
-  data.writeUInt16LE(
-    CAP_MODEL_ECON_LOSS_BAND_BPS,
-    FEED_BUCKET_OFFSETS.econLossBandBps,
-  );
-  writeU64(data, FEED_BUCKET_OFFSETS.attackerSourceMask, 0b0011n);
-  data[FEED_BUCKET_OFFSETS.sourceTableCount] = 2;
-  writeSourceCapEntryV2(data, FEED_BUCKET_OFFSETS.sourceTable, 0, {
-    sourceIndex: 0,
-    flags: 1,
-    weightBps: 2_500,
-    routeCorrelationGroup: 1,
-    econLossFloorNative: 250_000n,
-    capitalRequiredFloorNative: 6_000n,
-    sourceSetRevision: 1n,
-  });
-  writeSourceCapEntryV2(data, FEED_BUCKET_OFFSETS.sourceTable, 1, {
-    sourceIndex: 1,
-    flags: 1,
-    weightBps: 2_500,
-    routeCorrelationGroup: 2,
-    econLossFloorNative: 350_000n,
-    capitalRequiredFloorNative: 9_000n,
-    sourceSetRevision: 1n,
-  });
-  overrides?.(data);
-  return data;
-}
-
-export function buildTestCompactSourceRingArgs(
-  sourceIndex = 0,
-  overrides?: (args: CompactSourceRingArgs) => void,
-): CompactSourceRingArgs {
-  const args: CompactSourceRingArgs = {
-    ringVersion: TEST_RING_VERSION,
-    observationKind: ObservationKind.Bucket,
-    sampleCount: 4,
-    capacity: 16,
-    head: 3,
-    minSlotGap: 1,
-    newestSlot: TEST_SNAPSHOT_SLOT,
-    oldestSlot: TEST_SNAPSHOT_SLOT - 4n,
-    lastActivitySlot: TEST_SNAPSHOT_SLOT,
-    lastPriceX64: TEST_TWAP_PRICE_X64,
-    lastConfidenceBps: 15,
-    lastSpreadBps: 20,
-    lastDepthTo50BpsNative: 500_000n,
-    lastLiquidityNative: 1_000_000n,
-    cumulativePriceX64: TEST_TWAP_PRICE_X64 * 4n,
-    cumulativeSlotDelta: 4n,
-    lastObservationHash: Buffer.alloc(32, 27),
-    selectedPlanHash: TEST_PLAN_HASH,
-  };
-  void sourceIndex;
-  overrides?.(args);
-  return args;
-}
-
 export function defaultTestSnapshotPolicy(): SnapshotPolicy {
   return {
     expectedFeedId: TEST_FEED_ID,
@@ -960,7 +700,7 @@ export function defaultTestSnapshotPolicy(): SnapshotPolicy {
     expectedSnapshotRevision: 1n,
     expectedTwapRevision: 0n,
     expectedRouteabilityStatus: RouteabilityStatus.TierA,
-    flags: VerifyFlags.RequireTierA,
+    flags: VerifyFlags.RequireTierA | VerifyFlags.AllowNativeException,
   };
 }
 

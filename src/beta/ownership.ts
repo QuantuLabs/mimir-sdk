@@ -125,12 +125,7 @@ async function verifySnapshot(args: {
     }
 
     if (identityAsset === null) {
-      return result(args.deployment, args.feed, args.slot, {
-        feedKind: kind,
-        immutableCreator,
-        verificationStatus: "legacy-v0-unlinked",
-        failureCode: null,
-      });
+      throw new MimirBetaError("ACCOUNT_MALFORMED", "feed has no identity asset");
     }
 
     const [[rootAddress], [registryAddress], [agentAddress], [metadataAddress]] = await Promise.all([

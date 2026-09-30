@@ -129,22 +129,6 @@ export interface GovernanceActionHeader {
   bump: number;
 }
 
-export interface OracleAdmissionHeader {
-  feedId: Bytes32;
-  feedConfig: Bytes32;
-  sourcingPlan: Bytes32;
-  anchorPolicyHash: Bytes32;
-  oracleParityReportHash: Bytes32;
-  oracleParityProofHash: Bytes32;
-  tierAEvidenceBundleHash: Bytes32;
-  signerPubkeyHash: Bytes32;
-  reportSlot: bigint;
-  validUntilSlot: bigint;
-  revision: bigint;
-  status: number;
-  bump: number;
-}
-
 export interface AdminConfigHeader {
   compositeOwnerShareBps: number;
   adminAuthority: Bytes32;
@@ -626,84 +610,6 @@ export interface CpmmQuietTemporalModuleV2 {
   qLowerX64: bigint;
   qUpperX64: bigint;
   invalidated: boolean;
-}
-
-export interface SourceObservationBucketHeader {
-  feedId: Bytes32;
-  sourceIndex: number;
-  status: number;
-  ringVersion: number;
-  bucketSpanSlots: number;
-  updateCount: number;
-  bucketStartSlot: bigint;
-  firstObservationSlot: bigint;
-  newestObservationSlot: bigint;
-  sourceActivitySlotMin: bigint;
-  openPriceX64: bigint;
-  closePriceX64: bigint;
-  minPriceX64: bigint;
-  maxPriceX64: bigint;
-  sumPriceX64: bigint;
-  sumWeight: bigint;
-  depthTo50BpsMin: bigint;
-  liquidityMin: bigint;
-  confidenceMaxBps: number;
-  spreadMaxBps: number;
-  sourceConfigRevision: bigint;
-  sourceSetRevision: bigint;
-  sourceRing: Bytes32;
-  selectedPlanHash: Bytes32;
-  lastObservationHash: Bytes32;
-  bump: number;
-  econLossFloorMinNative: bigint;
-  capitalRequiredFloorMinNative: bigint;
-  econLossBandBps: number;
-  sourceWeightBps: number;
-  routeCorrelationGroup: number;
-  capModelFlags: number;
-}
-
-export interface FeedObservationBucketHeader {
-  feedId: Bytes32;
-  twapVersion: number;
-  status: number;
-  sourceCount: number;
-  bucketSpanSlots: number;
-  coverageRatioBps: number;
-  bucketStartSlot: bigint;
-  firstObservationSlot: bigint;
-  newestObservationSlot: bigint;
-  sourceActivitySlotMin: bigint;
-  openPriceX64: bigint;
-  closePriceX64: bigint;
-  twapPriceX64: bigint;
-  minPriceX64: bigint;
-  maxPriceX64: bigint;
-  sumPriceX64: bigint;
-  sumWeight: bigint;
-  depthTo50BpsMin: bigint;
-  liquidityMin: bigint;
-  confidenceMaxBps: number;
-  spreadMaxBps: number;
-  maxDispersionBps: number;
-  revision: bigint;
-  sourceSetRevision: bigint;
-  sourceMask: bigint;
-  sourceBucketUpdateCountSum: bigint;
-  selectedPlanHash: Bytes32;
-  correlationMaskHash: Bytes32;
-  aggregationHash: Bytes32;
-  bump: number;
-  attackerSetEconLossFloorNative: bigint;
-  attackerSetCapitalRequiredFloorNative: bigint;
-  attackerSetWeightBps: number;
-  attackerSetSourceCount: number;
-  effectiveSourceCount: number;
-  capModelFlags: number;
-  econLossBandBps: number;
-  attackerSourceMask: bigint;
-  sourceTableCount: number;
-  sourceCapEntries: readonly SourceCapEntryV2[];
 }
 
 export interface SnapshotPolicy {

@@ -3,66 +3,27 @@ import { address } from "@solana/kit";
 import {
   PublicKey,
   type AccountInfo,
-  type AddressLookupTableAccount,
   type Connection,
-  type MessageV0,
-  type TransactionInstruction,
-  type VersionedTransaction,
 } from "@solana/web3.js";
 import {
-  createMimirAuditedDirectReadConsumerInstructions,
-  createMimirRefreshReadConsumerInstructions,
-} from "./consumer.js";
-import {
-  FEED_RESERVATION_HEADER_LEN,
   isMimirAdmittedPoolQuoteMint,
   isMimirClassicFeedQuoteMint,
   RAYDIUM_CPMM_POOL_STATE_MAINNET_LEN,
   UNKNOWN_CORRELATED_DOMAIN,
   VERSION_V0,
   MAX_SOURCE_INDEX,
-  MAX_TWAP_AGGREGATION_SOURCES,
   REFRESH_CPMM_SOURCE_AND_FEED_TWAP_LEN,
-  REFRESH_CPMM_SOURCE_AND_FEED_TWAP_TAG,
-  REFRESH_FEED_BUCKET_FROM_SOURCE_BUCKETS_LEN,
-  REFRESH_FEED_BUCKET_FROM_SOURCE_BUCKETS_TAG,
-  REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_LEN,
-  REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG,
   REFRESH_FIVE_CPMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_FIVE_CPMM_SOURCES_AND_FEED_TWAP_TAG,
   REFRESH_FOUR_CPMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_FOUR_CPMM_SOURCES_AND_FEED_TWAP_TAG,
   REFRESH_METEORA_DLMM_SOURCE_AND_FEED_TWAP_LEN,
-  REFRESH_METEORA_DLMM_SOURCE_AND_FEED_TWAP_TAG,
   REFRESH_METEORA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_METEORA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_TAG,
   REFRESH_ORCA_METEORA_DLMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_ORCA_METEORA_DLMM_SOURCES_AND_FEED_TWAP_TAG,
   REFRESH_ORCA_METEORA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_ORCA_METEORA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_TAG,
   REFRESH_ORCA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_ORCA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_TAG,
   REFRESH_ORCA_WHIRLPOOL_SOURCE_AND_FEED_TWAP_LEN,
-  REFRESH_ORCA_WHIRLPOOL_SOURCE_AND_FEED_TWAP_TAG,
   REFRESH_RAYDIUM_CLMM_SOURCE_AND_FEED_TWAP_LEN,
-  REFRESH_RAYDIUM_CLMM_SOURCE_AND_FEED_TWAP_TAG,
-  REFRESH_SOURCE_BUCKET_FROM_RING_LEN,
-  REFRESH_SOURCE_BUCKET_FROM_RING_TAG,
-  REFRESH_SOURCE_RING_FROM_CPMM_TAG,
-  REFRESH_SOURCE_RING_FROM_CPMM_LEN,
-  REFRESH_SOURCE_RING_FROM_METEORA_DLMM_LEN,
-  REFRESH_SOURCE_RING_FROM_METEORA_DLMM_TAG,
-  REFRESH_SOURCE_RING_FROM_METEORA_DAMM_V2_LEN,
-  REFRESH_SOURCE_RING_FROM_METEORA_DAMM_V2_TAG,
-  REFRESH_SOURCE_RING_FROM_ORCA_WHIRLPOOL_LEN,
-  REFRESH_SOURCE_RING_FROM_ORCA_WHIRLPOOL_TAG,
-  REFRESH_SOURCE_RING_FROM_RAYDIUM_CLMM_LEN,
-  REFRESH_SOURCE_RING_FROM_RAYDIUM_CLMM_TAG,
   REFRESH_THREE_CPMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_THREE_CPMM_SOURCES_AND_FEED_TWAP_TAG,
   REFRESH_TWO_CPMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_TWO_CPMM_SOURCES_AND_FEED_TWAP_TAG,
-  REFRESH_TWAP_POLICY_LEN,
 } from "./constants.js";
 import {
   canonicalListIncludes,
@@ -71,16 +32,8 @@ import {
   freshStringList,
 } from "./internal/canonicalAuthority.js";
 import {
-  createRefreshFeedTwapFromRingsAndSnapshotInstruction,
-  createFeedConfigWithAdminV1Instruction,
-  createReserveFeedIdInstruction,
-  createSourcingPlanCompactInstruction,
-  createUpsertSourceConfigCompactInstruction,
 } from "./instructions.js";
 import {
-  buildSizeAwareV0Transaction,
-  collectV0AltLookupAddresses,
-  type MimirV0AltPacketProfile,
 } from "./v0Alt.js";
 import {
   conservativeMintOracleSourceConfigFloor,
@@ -89,51 +42,19 @@ import {
   squareQ64ToX64,
 } from "./math.js";
 import {
-  computeCpmmSourceAccountsHash,
-  computeFiveCpmmSourcesAccountsHash,
-  computeFourCpmmSourcesAccountsHash,
-  computeMeteoraDammV2SourceAccountsHash,
-  computeMeteoraDlmmSourceAccountsHash,
-  computeMeteoraRaydiumClmmSourcesAccountsHash,
-  computeOrcaMeteoraDlmmSourcesAccountsHash,
-  computeOrcaMeteoraRaydiumClmmSourcesAccountsHash,
-  computeOrcaRaydiumClmmSourcesAccountsHash,
-  computeOrcaWhirlpoolSourceAccountsHash,
-  computePumpSwapSourceAccountsHash,
-  computeRaydiumClmmRouteableSourceAccountsHash,
-  computeRaydiumClmmSourceAccountsHash,
-  computeRetainedRingSourcesAccountsHash,
-  computeThreeCpmmSourcesAccountsHash,
-  computeTwoCpmmSourcesAccountsHash,
-  type CpmmSourceAccountsHashInput,
-  type MeteoraDammV2SourceAccountsHashInput,
-  type MeteoraDlmmSourceAccountsHashInput,
-  type OrcaWhirlpoolSourceAccountsHashInput,
-  type PumpSwapSourceAccountsHashInput,
-  type RaydiumClmmRouteableSourceAccountsHashInput,
-  type RaydiumClmmSourceAccountsHashInput,
-} from "./sourceGraph.js";
-import {
   findAdminConfigPda,
-  findFeedBucketPda,
   findFeedCollateralLockPda,
   findFeedConfigPda,
   findFeedFeeVaultPda,
   findFeedReservationPda,
   findFeedSnapshotPda,
   findFeedTwapPda,
-  findOracleRegistryPda,
-  findOracleAdmissionPda,
-  findSourceBucketPda,
   findSourceConfigPda,
   findSourceRingPda,
   findSourcingPlanPda,
 } from "./pda.js";
 import type {
-  CompactCreateFeedConfigArgs,
-  CompactCreateSourcingPlanArgs,
   CompactSourceConfigArgs,
-  SnapshotPolicy,
 } from "./types.js";
 import { legacyWeb3PoolAccountToCore } from "./internal/legacyWeb3PoolDiscoveryAdapter.js";
 import { validatePoolCoreAccountEnvelope } from "./internal/rpcPoolDiscoveryCore.js";
@@ -149,28 +70,22 @@ import {
 const PUBLIC_AUTHORITY = freshCanonicalAuthority(PublicKey);
 const PRIVATE_AUTHORITY = freshCanonicalAuthority(PublicKey);
 const {
-  MIMIR_PROGRAM_ID: CANONICAL_MIMIR_PROGRAM_ID,
   MIMIR_MAINNET_USDC_MINT,
   MIMIR_MAINNET_USDT_MINT,
   MIMIR_SOL_MINT,
-  FEED_RESERVATION_MAGIC,
-  FeedReservationStatus,
   METEORA_DLMM_PROGRAM_ID,
   METEORA_DAMM_V2_PROGRAM_ID,
-  OPENBOOK_V2_PROGRAM_ID,
   ORCA_WHIRLPOOLS_CONFIG_MAINNET: CANONICAL_ORCA_WHIRLPOOLS_CONFIG_MAINNET,
   ORCA_WHIRLPOOL_PROGRAM_ID: CANONICAL_ORCA_WHIRLPOOL_PROGRAM_ID,
   PUMPSWAP_PROGRAM_ID,
   RAYDIUM_CLMM_MAINNET_PROGRAM_ID,
   RAYDIUM_CPMM_MAINNET_PROGRAM_ID,
-  RESERVATION_OFFSETS,
   RiskTier,
   SourceAdapterType,
   SourceDirection,
   SPL_TOKEN_PROGRAM_ID: CANONICAL_SPL_TOKEN_PROGRAM_ID,
   SPL_TOKEN_2022_PROGRAM_ID,
   ZERO_PUBLIC_KEY,
-  SYSTEM_PROGRAM_ID,
 } = PRIVATE_AUTHORITY;
 
 export type PublicKeyInput = PublicKey | string | Uint8Array;
@@ -181,26 +96,19 @@ export type MintOracleSourceFamily =
   | "meteora-damm-v2"
   | "raydium-clmm"
   | "raydium-cpmm"
-  | "pumpswap"
-  | "openbook";
+  | "pumpswap";
 
 export type MintOracleCluster = "mainnet" | "localnet";
 
-const MINT_ORACLE_MAINNET_MIN_COVERAGE_RATIO_BPS = 9_000;
-
 export type MintOracleSourcePriority =
   | "production-priority"
-  | "adapter-separate"
-  | "support-only";
+  | "adapter-separate";
 
 export const MINT_ORACLE_PRODUCTION_PRIORITY_SOURCE_FAMILIES: readonly MintOracleSourceFamily[] =
   PUBLIC_AUTHORITY.MINT_ORACLE_PRODUCTION_PRIORITY_SOURCE_FAMILIES;
 
 export const MINT_ORACLE_ADAPTER_SEPARATE_SOURCE_FAMILIES: readonly MintOracleSourceFamily[] =
   PUBLIC_AUTHORITY.MINT_ORACLE_ADAPTER_SEPARATE_SOURCE_FAMILIES;
-
-export const MINT_ORACLE_SUPPORT_ONLY_SOURCE_FAMILIES: readonly MintOracleSourceFamily[] =
-  PUBLIC_AUTHORITY.MINT_ORACLE_SUPPORT_ONLY_SOURCE_FAMILIES;
 
 export const MINT_ORACLE_DEFAULT_DISCOVERY_SOURCE_FAMILIES: readonly MintOracleSourceFamily[] =
   PUBLIC_AUTHORITY.MINT_ORACLE_DEFAULT_DISCOVERY_SOURCE_FAMILIES;
@@ -348,16 +256,12 @@ export interface ResolveMintOracleAccountsArgs
   twapVersion?: number;
   planId?: number;
   planVersion?: number;
-  bucketSpanSlots?: number;
-  bucketStartSlot?: bigint;
-  oracleParityReportHash?: Uint8Array;
 }
 
 export interface ResolvedMintOracleSourceAccounts {
   sourceIndex: number;
   sourceConfig: PublicKey;
   sourceRing: PublicKey;
-  sourceBucket: PublicKey | null;
 }
 
 export interface ResolvedMintOracleAccounts {
@@ -373,8 +277,6 @@ export interface ResolvedMintOracleAccounts {
   feedSnapshot: PublicKey;
   feedTwap: PublicKey;
   sourcingPlan: PublicKey;
-  feedBucket: PublicKey | null;
-  oracleAdmission: PublicKey | null;
   sourceAccounts: readonly ResolvedMintOracleSourceAccounts[];
 }
 
@@ -491,7 +393,6 @@ export interface SelectMintOraclePoolsArgs {
   pools: readonly MintOracleDiscoveredPool[];
   families?: readonly MintOracleSourceFamily[];
   includeAdapterSeparate?: boolean;
-  includeSupportOnly?: boolean;
   maxPoolsPerFamily?: number;
   minProductionSourceCount?: number;
   strict?: boolean;
@@ -502,7 +403,6 @@ export interface SelectedMintOraclePools {
   selectedPools: readonly MintOracleDiscoveredPool[];
   productionPriorityPools: readonly MintOracleDiscoveredPool[];
   adapterSeparatePools: readonly MintOracleDiscoveredPool[];
-  supportOnlyPools: readonly MintOracleDiscoveredPool[];
   sourceFamilies: readonly MintOracleSourceFamily[];
   sourcePriority: MintOracleSourcePriority;
   programRiskTier: MintOracleProgramRiskTierEvaluation;
@@ -595,139 +495,6 @@ export interface BuildMintOracleSourceConfigArgs {
   sourceSetRevision?: bigint;
 }
 
-export interface BuildMintFeedReservationHeaderArgs {
-  feedId?: Uint8Array;
-  authority: PublicKeyInput;
-  baseMint: PublicKeyInput;
-  quoteMint: PublicKeyInput;
-  registryEpoch: bigint;
-  maxRiskTier?: number;
-  programId?: PublicKey;
-  cluster: MintOracleCluster;
-  namespace?: string;
-  allowPoolQuoteMint?: boolean;
-}
-
-export interface BuildMintOracleCreationPlanArgs
-  extends Omit<ResolveMintOracleAccountsArgs, "feedId" | "namespace"> {
-  payer: PublicKey;
-  authority: PublicKey;
-  registry: PublicKey;
-  registryEpoch: bigint;
-  pools: readonly MintOracleDiscoveredPool[];
-  cluster: MintOracleCluster;
-  allowUnverifiedPools?: UnsafeUnverifiedMintOraclePools;
-  priceExponent: number;
-  baseDecimals: number;
-  quoteDecimals: number;
-  planProfile?: number;
-  minSources?: number;
-  minVenues?: number;
-  minCorrelationGroups?: number;
-  maxDispersionBps?: number;
-  maxSourceActivityAgeSlots?: number;
-  minCoverageRatioBps?: number;
-  maxConfidenceBps?: number;
-  maxSnapshotAgeSlots?: number;
-  anchorPolicyHash: Uint8Array;
-  nativeTierAExceptionHash?: Uint8Array;
-  sourceConfigRevision?: bigint;
-  sourceSetRevision?: bigint;
-  expectedAdminConfigRevision?: bigint;
-  feedId?: Uint8Array;
-  namespace?: string;
-  creationCollateral?: {
-    creatorCollateralTokenAccount: PublicKey;
-    collateralMint: PublicKey;
-    tokenProgram?: PublicKey;
-  };
-}
-
-export interface MintOracleCreationPlan {
-  accounts: ResolvedMintOracleAccounts;
-  feedConfigArgs: CompactCreateFeedConfigArgs;
-  sourceConfigArgs: readonly CompactSourceConfigArgs[];
-  sourcingPlanArgs: CompactCreateSourcingPlanArgs;
-  feedReservationHeader: Buffer;
-  instructions: readonly TransactionInstruction[];
-}
-
-export interface MintOracleFusedRefreshArgs {
-  maxObservationAgeSlots: number;
-  maxTwapAgeSlots: number;
-  expectedPrevTwapRevision: bigint;
-  expectedNewTwapRevision?: bigint;
-  expectedPrevSnapshotRevision: bigint;
-  expectedNewSnapshotRevision?: bigint;
-  minSourceCount?: number;
-}
-
-export interface BuildMintOracleRefreshAndReadPlanArgs
-  extends Omit<ResolveMintOracleAccountsArgs, "feedId" | "namespace"> {
-  namespace?: string;
-  snapshotPolicy: SnapshotPolicy;
-  refreshInstructions?: readonly TransactionInstruction[];
-  fusedRefresh?: MintOracleFusedRefreshArgs;
-  consumerInstruction: TransactionInstruction;
-  requireRevisionBinding?: boolean;
-  feePayer?: PublicKeyInput;
-  auditedDirectRead?: {
-    auditId: string;
-    consumerProgramId?: PublicKeyInput;
-    requiresTwapRead?: boolean;
-  };
-}
-
-export interface MintOracleRefreshAndReadPlan {
-  accounts: ResolvedMintOracleAccounts;
-  instructions: readonly TransactionInstruction[];
-  refreshInstructions: readonly TransactionInstruction[];
-  verifyInstruction: TransactionInstruction | null;
-  consumerInstruction: TransactionInstruction;
-  instructionCount: number;
-  accountKeyCount: number;
-  transactionEncoding: "v0+alt";
-  v0AltLookupAddresses: readonly PublicKey[];
-}
-
-export interface BuildMintOracleRefreshAndReadTransactionArgs
-  extends BuildMintOracleRefreshAndReadPlanArgs {
-  feePayer: PublicKeyInput;
-  recentBlockhash: string;
-  lookupTables: readonly AddressLookupTableAccount[];
-  packetLimitBytes?: number;
-  requirePacketFit?: boolean;
-}
-
-export interface MintOracleRefreshAndReadTransaction {
-  plan: MintOracleRefreshAndReadPlan;
-  message: MessageV0;
-  transaction: VersionedTransaction;
-  profile: MimirV0AltPacketProfile;
-  transactionEncoding: "v0" | "v0+alt";
-}
-
-export interface CreateMintOracleClientConfig {
-  defaultQuoteMintAddress: PublicKeyInput;
-  programId?: PublicKey;
-  cluster: MintOracleCluster;
-  planId?: number;
-  planVersion?: number;
-  twapVersion?: number;
-  ringVersion?: number;
-  sourceIndices?: readonly number[];
-}
-
-export interface CreateMintOracleClientFromUsdQuoteSelectionConfig
-  extends Omit<CreateMintOracleClientConfig, "defaultQuoteMintAddress"> {
-  usdQuoteSelection: MintOracleUsdQuotePoolSelection;
-}
-
-export interface BuildMintOracleCreationPlanFromUsdQuoteSelectionArgs
-  extends Omit<BuildMintOracleCreationPlanArgs, "defaultQuoteMintAddress" | "pools"> {
-  usdQuoteSelection: MintOracleUsdQuotePoolSelection;
-}
-
 function toPublicKey(value: PublicKeyInput, name: string): PublicKey {
   try {
     return value instanceof PublicKey
@@ -804,7 +571,7 @@ function poolRouteCorrelationGroup(pool: MintOracleDiscoveredPool): number {
 }
 
 function isExecutableRetainedRingFamily(family: MintOracleSourceFamily): boolean {
-  return family !== "openbook" && family !== "pumpswap";
+  return family !== "pumpswap";
 }
 
 function poolOperatorGroup(pool: MintOracleDiscoveredPool): number {
@@ -977,8 +744,6 @@ function priorityRank(priority: MintOracleSourcePriority): number {
       return 0;
     case "adapter-separate":
       return 1;
-    case "support-only":
-      return 2;
   }
 }
 
@@ -996,8 +761,6 @@ function sourceGraphOrderRank(family: MintOracleSourceFamily): number {
       return 4;
     case "pumpswap":
       return 5;
-    case "openbook":
-      return 6;
   }
 }
 
@@ -1038,11 +801,6 @@ function activeMintOraclePolicyCluster(
   return "mainnet";
 }
 
-function defaultMintOracleMinCoverageRatioBps(cluster: MintOracleCluster): number {
-  activeMintOraclePolicyCluster(cluster);
-  return MINT_ORACLE_MAINNET_MIN_COVERAGE_RATIO_BPS;
-}
-
 function resolveMintOraclePoolSourceIndices(
   pools: readonly MintOracleDiscoveredPool[],
 ): number[] {
@@ -1074,78 +832,6 @@ function assertVerifiedMintOraclePools(
   }
   if (!pools.every((pool) => hasRpcMintOracleDiscoveryEvidence(pool))) {
     throw new Error("UnverifiedMintOraclePoolGraph");
-  }
-}
-
-function assertMintOracleDecimals(value: number, name: string): void {
-  if (!Number.isInteger(value) || value < 0 || value > 18) {
-    throw new Error(name);
-  }
-}
-
-function deriveMintOracleUnitMetadata(args: {
-  pools: readonly MintOracleDiscoveredPool[];
-  allowUnverifiedPools?: UnsafeUnverifiedMintOraclePools;
-  cluster: MintOracleCluster;
-  priceExponent: number;
-  baseDecimals: number;
-  quoteDecimals: number;
-}): { priceExponent: number; baseDecimals: number; quoteDecimals: number } {
-  assertMintOracleDecimals(args.baseDecimals, "InvalidMintOracleMintMetadata");
-  assertMintOracleDecimals(args.quoteDecimals, "InvalidMintOracleMintMetadata");
-  if (!Number.isInteger(args.priceExponent) || args.priceExponent < -36 || args.priceExponent > 19) {
-    throw new Error("InvalidMintOraclePriceExponent");
-  }
-
-  if (args.allowUnverifiedPools === "unsafe-unverified-test-fixture") {
-    if (
-      process.env.MIMIR_ALLOW_UNVERIFIED_TEST_FIXTURES !== "1" ||
-      requireMintOracleCluster(args.cluster) !== "localnet"
-    ) {
-      throw new Error("UnverifiedMintOraclePoolGraph");
-    }
-    return {
-      priceExponent: args.priceExponent,
-      baseDecimals: args.baseDecimals,
-      quoteDecimals: args.quoteDecimals,
-    };
-  }
-
-  let baseDecimals: number | null = null;
-  let quoteDecimals: number | null = null;
-  for (const pool of args.pools) {
-    const evidence = rpcMintOracleMarketEvidence(pool);
-    if (evidence?.baseDecimals == null || evidence.quoteDecimals == null) {
-      throw new Error("UnverifiedMintOracleMintMetadata");
-    }
-    if (baseDecimals == null) baseDecimals = evidence.baseDecimals;
-    if (quoteDecimals == null) quoteDecimals = evidence.quoteDecimals;
-    if (
-      baseDecimals !== evidence.baseDecimals ||
-      quoteDecimals !== evidence.quoteDecimals
-    ) {
-      throw new Error("InvalidMintOracleMintMetadata");
-    }
-  }
-  if (baseDecimals == null || quoteDecimals == null) {
-    throw new Error("UnverifiedMintOracleMintMetadata");
-  }
-  const priceExponent = -quoteDecimals;
-  if (
-    args.baseDecimals !== baseDecimals ||
-    args.quoteDecimals !== quoteDecimals ||
-    args.priceExponent !== priceExponent
-  ) {
-    throw new Error("InvalidMintOracleMintMetadata");
-  }
-  return { priceExponent, baseDecimals, quoteDecimals };
-}
-
-function assertNoSupportOnlyMintOracleSources(
-  pools: readonly MintOracleDiscoveredPool[],
-): void {
-  if (pools.some((pool) => sourcePriorityForFamily(pool.family) === "support-only")) {
-    throw new Error("SupportOnlyMintOracleSourceNotExecutableV01");
   }
 }
 
@@ -1434,9 +1120,6 @@ export function evaluateMintOracleLongTailPools(args: {
   ) {
     flag("HIGH_DISPERSION", `confidence ${confidenceBpsMax} bps above ${policy.maxConfidenceBps}`);
   }
-  if (args.pools.some((pool) => sourcePriorityForFamily(pool.family) === "support-only")) {
-    flag("SUPPORT_ONLY_SOURCE_PRESENT", "support-only source selected");
-  }
   if (args.hasAnchor !== true) {
     flag(
       "ANCHOR_MISSING",
@@ -1476,10 +1159,6 @@ function comparePoolsForSelection(
   return publicKeyInputSortKey(a.poolOrMarket).localeCompare(
     publicKeyInputSortKey(b.poolOrMarket),
   );
-}
-
-function writePubkey(data: Buffer, offset: number, value: PublicKey): void {
-  Buffer.from(value.toBuffer()).copy(data, offset);
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
@@ -1550,8 +1229,6 @@ export function resolveMintOracleAccounts(
   const sourceIndices = args.sourceIndices;
   const ringVersion = args.ringVersion ?? 0;
   const twapVersion = args.twapVersion ?? 0;
-  const bucketSpanSlots = args.bucketSpanSlots ?? 5;
-  const bucketStartSlot = args.bucketStartSlot;
 
   assertUniqueSourceIndices(sourceIndices);
 
@@ -1567,17 +1244,6 @@ export function resolveMintOracleAccounts(
     args.planVersion ?? 1,
     programId,
   );
-  const [feedBucket] =
-    bucketStartSlot === undefined
-      ? [null]
-      : findFeedBucketPda(feedId, twapVersion, bucketSpanSlots, bucketStartSlot, programId);
-  const [oracleAdmission] = args.oracleParityReportHash
-    ? findOracleAdmissionPda(
-        feedId,
-        bytes32(args.oracleParityReportHash, "OracleParityReportHash"),
-        programId,
-      )
-    : [null];
 
   return {
     programId,
@@ -1592,8 +1258,6 @@ export function resolveMintOracleAccounts(
     feedSnapshot,
     feedTwap,
     sourcingPlan,
-    feedBucket,
-    oracleAdmission,
     sourceAccounts: sourceIndices.map((sourceIndex) => {
       const [sourceConfig] = findSourceConfigPda(feedId, sourceIndex, programId);
       const [sourceRing] = findSourceRingPda(
@@ -1602,22 +1266,10 @@ export function resolveMintOracleAccounts(
         ringVersion,
         programId,
       );
-      const [sourceBucket] =
-        bucketStartSlot === undefined
-          ? [null]
-          : findSourceBucketPda(
-              feedId,
-              sourceIndex,
-              ringVersion,
-              bucketSpanSlots,
-              bucketStartSlot,
-              programId,
-            );
       return {
         sourceIndex,
         sourceConfig,
         sourceRing,
-        sourceBucket,
       };
     }),
   };
@@ -1629,10 +1281,7 @@ export function sourcePriorityForFamily(
   if (canonicalListIncludes("MINT_ORACLE_PRODUCTION_PRIORITY_SOURCE_FAMILIES", family)) {
     return "production-priority";
   }
-  if (canonicalListIncludes("MINT_ORACLE_ADAPTER_SEPARATE_SOURCE_FAMILIES", family)) {
-    return "adapter-separate";
-  }
-  return "support-only";
+  return "adapter-separate";
 }
 
 export function sourceFamilyToAdapterType(
@@ -1651,8 +1300,6 @@ export function sourceFamilyToAdapterType(
       return SourceAdapterType.RaydiumCpmm;
     case "pumpswap":
       return SourceAdapterType.PumpSwap;
-    case "openbook":
-      throw new Error("SupportOnlyMintOracleSourceNotExecutableV01");
   }
 }
 
@@ -1674,8 +1321,6 @@ export function defaultProgramIdForSourceFamily(
       return freshPublicKey("RAYDIUM_CPMM", PublicKey);
     case "pumpswap":
       return freshPublicKey("PUMPSWAP", PublicKey);
-    case "openbook":
-      return freshPublicKey("OPENBOOK_V2", PublicKey);
   }
 }
 
@@ -2954,8 +2599,6 @@ async function scanMintOraclePoolFamily(args: {
       break;
     case "pumpswap":
       break;
-    case "openbook":
-      break;
   }
   const out = await hydrateMintOraclePoolCandidates({
     connection: args.connection,
@@ -3123,8 +2766,6 @@ function sourceFamilyPairLayout(args: {
         vaultBOffset: PUMPSWAP_POOL_OFFSET_QUOTE_VAULT,
         isOpen: pumpSwapPoolDataIsEligible,
       };
-    case "openbook":
-      throw new Error("SupportOnlyMintOracleSourceNotExecutableV01");
   }
 }
 
@@ -3157,7 +2798,6 @@ export async function verifyMintOraclePoolsWithRpc(
     ) {
       throw new Error("InvalidMintOracleMintMetadata");
     }
-    assertNoSupportOnlyMintOracleSources([pool]);
     const layout = sourceFamilyPairLayout({
       family: pool.family,
       cluster,
@@ -3431,7 +3071,7 @@ export function createRpcMintOraclePoolDiscoveryProvider(
     async discoverMintOraclePools(args): Promise<readonly MintOracleDiscoveredPool[]> {
       requireMintOracleCluster(args.cluster);
       const families = args.families.filter(
-        (family) => family !== "openbook" && family !== "pumpswap",
+        (family) => family !== "pumpswap",
       );
       const currentUnixTimestamp =
         config.currentUnixTimestamp ?? Math.floor(Date.now() / 1_000);
@@ -3623,9 +3263,6 @@ export function selectMintOraclePools(
   const adapterSeparatePools = cappedPools.filter(
     (pool) => sourcePriorityForFamily(pool.family) === "adapter-separate",
   );
-  const supportOnlyPools = cappedPools.filter(
-    (pool) => sourcePriorityForFamily(pool.family) === "support-only",
-  );
   const minProductionSourceCount = args.minProductionSourceCount ?? 3;
   const warnings: string[] = [];
   const selectedPools =
@@ -3648,13 +3285,6 @@ export function selectMintOraclePools(
       `Only ${productionPriorityPools.length} production-priority pool(s) found; expected at least ${minProductionSourceCount}.`,
     );
   }
-  if (supportOnlyPools.length > 0) {
-    warnings.push(
-      args.includeSupportOnly
-        ? "OpenBook pool(s) were discovered but cannot be selected for v0.1 execution."
-        : "OpenBook pool(s) were discovered but left support-only by default.",
-    );
-  }
   if (warnings.length > 0 && args.strict) {
     throw new Error(warnings.join(" "));
   }
@@ -3669,22 +3299,15 @@ export function selectMintOraclePools(
     selectedPools,
     productionPriorityPools,
     adapterSeparatePools,
-    supportOnlyPools,
     sourceFamilies: selectedPools.map((pool) => pool.family),
     sourcePriority:
-      selectedPools.length === 0 && supportOnlyPools.length > 0
-        ? "support-only"
-        : selectedPools.length > 0 &&
-            selectedPools.every(
-              (pool) =>
-                sourcePriorityForFamily(pool.family) === "production-priority",
-            )
-          ? "production-priority"
-          : selectedPools.some(
-                (pool) => sourcePriorityForFamily(pool.family) === "support-only",
-              )
-            ? "support-only"
-            : "adapter-separate",
+      selectedPools.length > 0 &&
+      selectedPools.every(
+        (pool) =>
+          sourcePriorityForFamily(pool.family) === "production-priority",
+      )
+        ? "production-priority"
+        : "adapter-separate",
     programRiskTier: evaluateMintOracleProgramRiskTier({
       pools: selectedPools,
     }),
@@ -3701,7 +3324,6 @@ export async function discoverMintOraclePoolsForMint(args: {
   cluster: MintOracleCluster;
   families?: readonly MintOracleSourceFamily[];
   includeAdapterSeparate?: boolean;
-  includeSupportOnly?: boolean;
   maxPoolsPerFamily?: number;
   minProductionSourceCount?: number;
   strict?: boolean;
@@ -3725,7 +3347,6 @@ export async function discoverMintOraclePoolsForMint(args: {
       pools: allPools,
       families,
       includeAdapterSeparate: args.includeAdapterSeparate,
-      includeSupportOnly: args.includeSupportOnly,
       maxPoolsPerFamily: args.maxPoolsPerFamily,
       minProductionSourceCount: args.minProductionSourceCount,
       strict: args.strict,
@@ -3827,7 +3448,6 @@ function withResolvedMintOracleSourceIndices(
     selectedPools: indexedSelected,
     productionPriorityPools: rewrite(selection.productionPriorityPools),
     adapterSeparatePools: rewrite(selection.adapterSeparatePools),
-    supportOnlyPools: rewrite(selection.supportOnlyPools),
   };
 }
 
@@ -3979,46 +3599,6 @@ export async function discoverMintOracleUsdQuotePoolsForMint(
   };
 }
 
-function assertUsdQuoteSelectionSupportsCanonicalFeedCreation(
-  selection: MintOracleUsdQuotePoolSelection,
-): MintOracleUsdQuoteAlternative {
-  const selected = selection.selected;
-  if (selected.quoteKind === "sol-via-canonical-feed") {
-    throw new Error("MintOracleUsdSolRouteRequiresConversionAwareCreation");
-  }
-  if (selected.requiresQuoteConversion) {
-    throw new Error("MintOracleUsdQuoteRouteRequiresConversionAwareCreation");
-  }
-  return selected;
-}
-
-export function createMintOracleClientFromUsdQuoteSelection(
-  config: CreateMintOracleClientFromUsdQuoteSelectionConfig,
-): ReturnType<typeof createMintOracleClient> {
-  const selected = assertUsdQuoteSelectionSupportsCanonicalFeedCreation(
-    config.usdQuoteSelection,
-  );
-  const { usdQuoteSelection: _ignoredSelection, ...rest } = config;
-  return createMintOracleClient({
-    ...rest,
-    defaultQuoteMintAddress: selected.quoteMintAddress,
-  });
-}
-
-export function buildMintOracleCreationPlanFromUsdQuoteSelection(
-  args: BuildMintOracleCreationPlanFromUsdQuoteSelectionArgs,
-): MintOracleCreationPlan {
-  const selected = assertUsdQuoteSelectionSupportsCanonicalFeedCreation(
-    args.usdQuoteSelection,
-  );
-  const { usdQuoteSelection: _ignoredSelection, ...rest } = args;
-  return buildMintOracleCreationPlan({
-    ...rest,
-    defaultQuoteMintAddress: selected.quoteMintAddress,
-    pools: selected.selectedPools,
-  });
-}
-
 export function buildMintOracleSourceConfigArgs(
   args: BuildMintOracleSourceConfigArgs,
 ): CompactSourceConfigArgs[] {
@@ -4027,7 +3607,6 @@ export function buildMintOracleSourceConfigArgs(
   const quoteMint = toPublicKey(args.quoteMint, "QuoteMint");
   const cluster = requireMintOracleCluster(args.cluster);
   assertDistinctMintPair(baseMint, quoteMint);
-  assertNoSupportOnlyMintOracleSources(args.pools);
   assertSupportedPumpSwapSelection(args.pools, baseMint);
   assertVerifiedMintOraclePools(args.pools, args.allowUnverifiedPools, cluster);
   const sourceConfigRevision = args.sourceConfigRevision ?? 1n;
@@ -4176,25 +3755,6 @@ function canonicalMintOracleSourceConfigArgs(
     .sort((a, b) => a.sourceIndex - b.sourceIndex);
 }
 
-export interface ComputeMintOracleAccountsHashArgs {
-  sourceConfigArgs: readonly CompactSourceConfigArgs[];
-  pools: readonly MintOracleDiscoveredPool[];
-  baseMint: PublicKeyInput;
-  quoteMint: PublicKeyInput;
-  cluster?: MintOracleCluster;
-  programId?: PublicKey;
-  allowUnverifiedPools?: UnsafeUnverifiedMintOraclePools;
-}
-
-type MintOracleSourceAccountsHashInput =
-  | CpmmSourceAccountsHashInput
-  | OrcaWhirlpoolSourceAccountsHashInput
-  | MeteoraDlmmSourceAccountsHashInput
-  | MeteoraDammV2SourceAccountsHashInput
-  | PumpSwapSourceAccountsHashInput
-  | RaydiumClmmSourceAccountsHashInput
-  | RaydiumClmmRouteableSourceAccountsHashInput;
-
 function hasRouteableRaydiumClmmTickArrays(
   pool: MintOracleDiscoveredPool,
 ): boolean {
@@ -4206,1078 +3766,10 @@ function hasRouteableRaydiumClmmTickArrays(
   );
 }
 
-function isRaydiumClmmRouteableSourceAccountsHashInput(
-  input: MintOracleSourceAccountsHashInput,
-): input is RaydiumClmmRouteableSourceAccountsHashInput {
-  return (
-    "lowerTickArray" in input &&
-    "activeTickArray" in input &&
-    "upperTickArray" in input
-  );
-}
-
 function requiredPoolAccount(
   account: PublicKeyInput | undefined,
   name: string,
 ): PublicKey {
   if (account === undefined) throw new Error(`Missing${name}`);
   return toPublicKey(account, name);
-}
-
-function sourceHashInputForMintOraclePool(args: {
-  source: CompactSourceConfigArgs;
-  pool: MintOracleDiscoveredPool;
-  baseMint: PublicKey;
-  quoteMint: PublicKey;
-  programId: PublicKey;
-}): MintOracleSourceAccountsHashInput {
-  const [sourceConfigAddress] = findSourceConfigPda(
-    args.source.feedId,
-    args.source.sourceIndex,
-    args.programId,
-  );
-  const sourceConfig = {
-    ...args.source,
-    baseMint: args.baseMint.toBuffer(),
-    quoteMint: args.quoteMint.toBuffer(),
-  };
-  const base = {
-    sourceConfigAddress,
-    sourceConfig,
-    poolOrMarket: args.source.poolOrMarket,
-    baseVault: args.source.baseVault,
-    quoteVault: args.source.quoteVault,
-  };
-
-  switch (args.pool.family) {
-    case "orca-whirlpool":
-      return {
-        ...base,
-        whirlpoolsConfig: requiredPoolAccount(
-          args.pool.whirlpoolsConfig,
-          "WhirlpoolsConfig",
-        ),
-      };
-    case "meteora-dlmm":
-      return {
-        ...base,
-        ...(args.source.adapterVersion === 1
-          ? { token2022Mint: requiredPoolAccount(args.pool.token2022Mint, "Token2022Mint") }
-          : {}),
-        activeBinArray: requiredPoolAccount(
-          args.pool.activeBinArray,
-          "ActiveBinArray",
-        ),
-      };
-    case "meteora-damm-v2":
-      return base;
-    case "raydium-clmm":
-      if (args.source.adapterVersion === 1 && !hasRouteableRaydiumClmmTickArrays(args.pool)) {
-        throw new Error("RaydiumClmmV1RequiresRouteableTickArrays");
-      }
-      if (hasRouteableRaydiumClmmTickArrays(args.pool)) {
-        return {
-          ...base,
-          ...(args.source.adapterVersion === 1
-            ? { token2022Mint: requiredPoolAccount(args.pool.token2022Mint, "Token2022Mint") }
-            : {}),
-          lowerTickArray: requiredPoolAccount(
-            args.pool.lowerTickArray,
-            "LowerTickArray",
-          ),
-          activeTickArray: requiredPoolAccount(
-            args.pool.activeTickArray,
-            "ActiveTickArray",
-          ),
-          upperTickArray: requiredPoolAccount(
-            args.pool.upperTickArray,
-            "UpperTickArray",
-          ),
-        };
-      }
-      return base;
-    case "raydium-cpmm":
-      return base;
-    case "pumpswap":
-      return base;
-    case "openbook":
-      throw new Error("SupportOnlyMintOracleSourceNotExecutableV01");
-  }
-}
-
-export function computeMintOracleAccountsHash(
-  args: ComputeMintOracleAccountsHashArgs | readonly CompactSourceConfigArgs[],
-): Buffer {
-  if (Array.isArray(args)) {
-    throw new Error("MintOracleAccountsHashRequiresSourceGraphContext");
-  }
-  const context = args as ComputeMintOracleAccountsHashArgs;
-  assertNoSupportOnlyMintOracleSources(context.pools);
-  const baseMint = toPublicKey(context.baseMint, "BaseMint");
-  assertSupportedPumpSwapSelection(context.pools, baseMint);
-  assertVerifiedMintOraclePools(
-    context.pools,
-    context.allowUnverifiedPools,
-    context.cluster,
-  );
-  const quoteMint = toPublicKey(context.quoteMint, "QuoteMint");
-  const programId = context.programId ?? CANONICAL_MIMIR_PROGRAM_ID;
-  const sourceConfigArgs = canonicalMintOracleSourceConfigArgs(
-    context.sourceConfigArgs,
-  );
-  const sourceIndices = resolveMintOraclePoolSourceIndices(context.pools);
-  const poolByIndex = new Map<number, MintOracleDiscoveredPool>();
-  context.pools.forEach((pool, index) => {
-    const sourceIndex = sourceIndices[index] ?? index;
-    assertSourceIndex(sourceIndex);
-    if (poolByIndex.has(sourceIndex)) throw new Error("DuplicateSourceIndex");
-    poolByIndex.set(sourceIndex, pool);
-  });
-  const sourceInputs = sourceConfigArgs.map((source) => {
-    const pool = poolByIndex.get(source.sourceIndex);
-    if (!pool) throw new Error("MissingMintOraclePoolForSourceIndex");
-    return {
-      family: pool.family,
-      input: sourceHashInputForMintOraclePool({
-        source,
-        pool,
-        baseMint,
-        quoteMint,
-        programId,
-      }),
-    };
-  });
-  const families = sourceInputs.map((entry) => entry.family);
-  const familyKey = families.join(",");
-  if (familyKey === "pumpswap") {
-    return computePumpSwapSourceAccountsHash(
-      sourceInputs[0]!.input as PumpSwapSourceAccountsHashInput,
-    );
-  }
-  if (families.every((family) => family === "raydium-cpmm")) {
-    const cpmmInputs = sourceInputs.map(
-      (entry) => entry.input as CpmmSourceAccountsHashInput,
-    );
-    switch (cpmmInputs.length) {
-      case 1:
-        return computeCpmmSourceAccountsHash(cpmmInputs[0]!);
-      case 2:
-        return computeTwoCpmmSourcesAccountsHash(
-          cpmmInputs as [
-            CpmmSourceAccountsHashInput,
-            CpmmSourceAccountsHashInput,
-          ],
-        );
-      case 3:
-        return computeThreeCpmmSourcesAccountsHash(
-          cpmmInputs as [
-            CpmmSourceAccountsHashInput,
-            CpmmSourceAccountsHashInput,
-            CpmmSourceAccountsHashInput,
-          ],
-        );
-      case 4:
-        return computeFourCpmmSourcesAccountsHash(
-          cpmmInputs as [
-            CpmmSourceAccountsHashInput,
-            CpmmSourceAccountsHashInput,
-            CpmmSourceAccountsHashInput,
-            CpmmSourceAccountsHashInput,
-          ],
-        );
-      case 5:
-        return computeFiveCpmmSourcesAccountsHash(
-          cpmmInputs as [
-            CpmmSourceAccountsHashInput,
-            CpmmSourceAccountsHashInput,
-            CpmmSourceAccountsHashInput,
-            CpmmSourceAccountsHashInput,
-            CpmmSourceAccountsHashInput,
-          ],
-        );
-      default:
-        throw new Error("UnsupportedMintOracleCpmmSourceCount");
-    }
-  }
-
-  const byFamily = new Map<MintOracleSourceFamily, MintOracleSourceAccountsHashInput>();
-  for (const entry of sourceInputs) {
-    if (!byFamily.has(entry.family)) {
-      byFamily.set(entry.family, entry.input);
-    }
-  }
-  switch (familyKey) {
-    case "orca-whirlpool":
-      return computeOrcaWhirlpoolSourceAccountsHash(
-        sourceInputs[0]!.input as OrcaWhirlpoolSourceAccountsHashInput,
-      );
-    case "meteora-dlmm":
-      return computeMeteoraDlmmSourceAccountsHash(
-        sourceInputs[0]!.input as MeteoraDlmmSourceAccountsHashInput,
-      );
-    case "meteora-damm-v2":
-      return computeMeteoraDammV2SourceAccountsHash(
-        sourceInputs[0]!.input as MeteoraDammV2SourceAccountsHashInput,
-      );
-    case "raydium-clmm":
-      {
-        const input = sourceInputs[0]!.input;
-        return isRaydiumClmmRouteableSourceAccountsHashInput(input)
-          ? computeRaydiumClmmRouteableSourceAccountsHash(input)
-          : computeRaydiumClmmSourceAccountsHash(
-              input as RaydiumClmmSourceAccountsHashInput,
-            );
-      }
-    case "orca-whirlpool,raydium-clmm":
-      return computeOrcaRaydiumClmmSourcesAccountsHash([
-        byFamily.get("orca-whirlpool") as OrcaWhirlpoolSourceAccountsHashInput,
-        byFamily.get("raydium-clmm") as RaydiumClmmSourceAccountsHashInput,
-      ]);
-    case "meteora-dlmm,raydium-clmm":
-      return computeMeteoraRaydiumClmmSourcesAccountsHash([
-        byFamily.get("meteora-dlmm") as MeteoraDlmmSourceAccountsHashInput,
-        byFamily.get("raydium-clmm") as RaydiumClmmSourceAccountsHashInput,
-      ]);
-    case "orca-whirlpool,meteora-dlmm":
-      return computeOrcaMeteoraDlmmSourcesAccountsHash([
-        byFamily.get("orca-whirlpool") as OrcaWhirlpoolSourceAccountsHashInput,
-        byFamily.get("meteora-dlmm") as MeteoraDlmmSourceAccountsHashInput,
-      ]);
-    case "orca-whirlpool,meteora-dlmm,raydium-clmm":
-      return computeOrcaMeteoraRaydiumClmmSourcesAccountsHash([
-        byFamily.get("orca-whirlpool") as OrcaWhirlpoolSourceAccountsHashInput,
-        byFamily.get("meteora-dlmm") as MeteoraDlmmSourceAccountsHashInput,
-        byFamily.get("raydium-clmm") as RaydiumClmmSourceAccountsHashInput,
-      ]);
-    default:
-      return computeRetainedRingSourcesAccountsHash(
-        sourceInputs.map((entry) => entry.input),
-      );
-  }
-}
-
-export function computeMintOraclePlanHash(args: {
-  feedId: Uint8Array;
-  sourceSetHash: Uint8Array;
-  accountsHash: Uint8Array;
-  planId: number;
-  planVersion: number;
-  adapterMask: bigint;
-}): Buffer {
-  const hasher = createHash("sha256");
-  const planId = Buffer.alloc(2);
-  const planVersion = Buffer.alloc(2);
-  const adapterMask = Buffer.alloc(8);
-  planId.writeUInt16LE(args.planId, 0);
-  planVersion.writeUInt16LE(args.planVersion, 0);
-  adapterMask.writeBigUInt64LE(args.adapterMask, 0);
-  hasher.update(Buffer.from("MIMIR_MINT_ORACLE_PLAN_V1", "ascii"));
-  hasher.update(bytes32(args.feedId, "FeedId"));
-  hasher.update(bytes32(args.sourceSetHash, "SourceSetHash"));
-  hasher.update(bytes32(args.accountsHash, "AccountsHash"));
-  hasher.update(planId);
-  hasher.update(planVersion);
-  hasher.update(adapterMask);
-  return hasher.digest();
-}
-
-export function buildMintFeedReservationHeader(
-  args: BuildMintFeedReservationHeaderArgs,
-): Buffer {
-  const programId = args.programId ?? CANONICAL_MIMIR_PROGRAM_ID;
-  const authority = toPublicKey(args.authority, "Authority");
-  const baseMint = toPublicKey(args.baseMint, "BaseMint");
-  const quoteMint = toPublicKey(args.quoteMint, "QuoteMint");
-  assertDistinctMintPair(baseMint, quoteMint);
-  if (args.allowPoolQuoteMint) {
-    assertAdmittedMintOraclePoolQuoteMint(quoteMint, args.cluster);
-  } else {
-    assertAdmittedMintOracleClassicFeedQuoteMint(quoteMint, args.cluster);
-  }
-  const canonicalFeedId = deriveMintPairFeedId({
-    mintAddress: baseMint,
-    quoteMintAddress: quoteMint,
-    cluster: args.cluster,
-    namespace: args.namespace,
-    allowPoolQuoteMint: args.allowPoolQuoteMint,
-  });
-  if (args.feedId != null && !sameBytes(args.feedId, canonicalFeedId)) {
-    throw new Error("InvalidFeedReservation");
-  }
-  const feedId = canonicalFeedId;
-  const [, bump] = findFeedReservationPda(feedId, programId);
-  const maxRiskTier = args.maxRiskTier ?? RiskTier.TierC;
-  const data = Buffer.alloc(FEED_RESERVATION_HEADER_LEN);
-  FEED_RESERVATION_MAGIC.copy(data, RESERVATION_OFFSETS.magic);
-  data.writeUInt16LE(VERSION_V0, RESERVATION_OFFSETS.version);
-  data.writeUInt16LE(FEED_RESERVATION_HEADER_LEN, RESERVATION_OFFSETS.headerLen);
-  feedId.copy(data, RESERVATION_OFFSETS.feedId);
-  writePubkey(data, RESERVATION_OFFSETS.authority, authority);
-  writePubkey(data, RESERVATION_OFFSETS.baseMint, baseMint);
-  writePubkey(data, RESERVATION_OFFSETS.quoteMint, quoteMint);
-  data[RESERVATION_OFFSETS.maxRiskTier] = maxRiskTier;
-  data[RESERVATION_OFFSETS.status] = FeedReservationStatus.Reserved;
-  data[RESERVATION_OFFSETS.bump] = bump;
-  data.writeBigUInt64LE(args.registryEpoch, RESERVATION_OFFSETS.registryEpoch);
-  data.writeBigUInt64LE(1n, RESERVATION_OFFSETS.reservationRevision);
-  return data;
-}
-
-export function buildMintOracleCreationPlan(
-  args: BuildMintOracleCreationPlanArgs,
-): MintOracleCreationPlan {
-  const cluster = requireMintOracleCluster(args.cluster);
-  const baseMint = toPublicKey(args.mintAddress, "Mint");
-  const quoteMint = requireQuoteMint(args);
-  assertDistinctMintPair(baseMint, quoteMint);
-  assertNoSupportOnlyMintOracleSources(args.pools);
-  assertSupportedPumpSwapSelection(args.pools, baseMint);
-  if (args.pools.some((pool) => pool.family === "pumpswap")) {
-    if (!quoteMint.equals(SOL_MINT)) throw new Error("UnsupportedPumpSwapQuoteMint");
-    assertAdmittedMintOraclePoolQuoteMint(quoteMint, cluster);
-  } else {
-    assertAdmittedMintOracleClassicFeedQuoteMint(quoteMint, cluster);
-  }
-  const feedId = deriveMintPairFeedId({
-    mintAddress: baseMint,
-    quoteMintAddress: quoteMint,
-    cluster,
-    namespace: args.namespace,
-    allowPoolQuoteMint: args.pools.some((pool) => pool.family === "pumpswap"),
-  });
-  const sourceConfigArgs = buildMintOracleSourceConfigArgs({
-    feedId,
-    baseMint,
-    quoteMint,
-    pools: args.pools,
-    cluster,
-    allowUnverifiedPools: args.allowUnverifiedPools,
-    sourceConfigRevision: args.sourceConfigRevision ?? 1n,
-    sourceSetRevision: args.sourceSetRevision ?? 1n,
-  });
-  if (sourceConfigArgs.length === 0) {
-    throw new Error("NoMintOraclePoolsSelected");
-  }
-  const poolSourceIndices = resolveMintOraclePoolSourceIndices(args.pools);
-  const sourceFamilies = sourceConfigArgs.map((source) => {
-    const family = args.pools.find(
-      (_pool, index) => (poolSourceIndices[index] ?? index) === source.sourceIndex,
-    )?.family;
-    if (!family) throw new Error("MissingSourceFamily");
-    return family;
-  });
-  const riskEvaluation = evaluateMintOracleProgramRiskTier({
-    pools: args.pools,
-    anchorPolicyHash: args.anchorPolicyHash,
-    nativeTierAExceptionHash: args.nativeTierAExceptionHash,
-  });
-  const riskTierCap = riskEvaluation.creationRiskTier;
-  if (riskTierCap < RiskTier.TierC || riskTierCap > RiskTier.TierA) {
-    throw new Error("UnsupportedMintOracleCreationRiskTier");
-  }
-  const nativeExceptionHash =
-    riskTierCap === RiskTier.TierA
-      ? bytes32(
-          args.nativeTierAExceptionHash ?? Buffer.alloc(32),
-          "NativeTierAExceptionHash",
-        )
-      : Buffer.alloc(32);
-  if (riskTierCap === RiskTier.TierA && nativeExceptionHash.every((byte) => byte === 0)) {
-    throw new Error("MissingNativeTierAExceptionHash");
-  }
-  const sourceIndices = sourceConfigArgs.map((source) => source.sourceIndex);
-  const {
-    feedId: _ignoredInjectedFeedId,
-    sourceConfigRevision: _ignoredSourceConfigRevision,
-    sourceSetRevision: _ignoredSourceSetRevision,
-    ...accountArgs
-  } = args as BuildMintOracleCreationPlanArgs & {
-    feedId?: Uint8Array;
-    namespace?: string;
-  };
-  const accounts = resolveMintOracleAccounts({
-    ...accountArgs,
-    feedId,
-    sourceIndices,
-    allowPoolQuoteMint: args.pools.some((pool) => pool.family === "pumpswap"),
-  });
-  const registry = findOracleRegistryPda(0, accounts.programId)[0];
-  if (!args.registry.equals(registry)) {
-    throw new Error("InvalidMintOracleRegistry");
-  }
-  const unitMetadata = deriveMintOracleUnitMetadata({
-    pools: args.pools,
-    allowUnverifiedPools: args.allowUnverifiedPools,
-    cluster,
-    priceExponent: args.priceExponent,
-    baseDecimals: args.baseDecimals,
-    quoteDecimals: args.quoteDecimals,
-  });
-  const feedReservationHeader = buildMintFeedReservationHeader({
-    feedId: accounts.feedId,
-    authority: args.authority,
-    baseMint: accounts.baseMint,
-    quoteMint: accounts.quoteMint,
-    registryEpoch: args.registryEpoch,
-    maxRiskTier: riskTierCap,
-    programId: accounts.programId,
-    cluster: args.cluster,
-    namespace: args.namespace,
-    allowPoolQuoteMint: args.pools.some((pool) => pool.family === "pumpswap"),
-  });
-  const feedConfigArgs: CompactCreateFeedConfigArgs = {
-    feedId: accounts.feedId,
-    priceExponent: unitMetadata.priceExponent,
-    riskTier: riskTierCap,
-    baseDecimals: unitMetadata.baseDecimals,
-    quoteDecimals: unitMetadata.quoteDecimals,
-  };
-  const sourceSetHash = computeMintOracleSourceSetHash(sourceConfigArgs);
-  const accountsHash = computeMintOracleAccountsHash({
-    sourceConfigArgs,
-    pools: args.pools,
-    baseMint: accounts.baseMint,
-    quoteMint: accounts.quoteMint,
-    cluster,
-    programId: accounts.programId,
-    allowUnverifiedPools: args.allowUnverifiedPools,
-  });
-  const planId = args.planId ?? 1;
-  const planVersion = args.planVersion ?? 1;
-  const adapterMask = adapterMaskForSourceFamilies(sourceFamilies);
-  const derivedMinSources = sourceConfigArgs.length;
-  const derivedMinVenues = new Set(
-    sourceConfigArgs.map((source) => source.venueGroup),
-  ).size;
-  const derivedMinCorrelationGroups = new Set(
-    sourceConfigArgs.map((source) => source.routeCorrelationGroup),
-  ).size;
-  if (
-    (args.minSources != null && args.minSources !== derivedMinSources) ||
-    (args.minVenues != null && args.minVenues !== derivedMinVenues) ||
-    (args.minCorrelationGroups != null &&
-      args.minCorrelationGroups !== derivedMinCorrelationGroups)
-  ) {
-    throw new Error("InvalidMintOracleDerivedPlanThreshold");
-  }
-  const sourcingPlanArgs: CompactCreateSourcingPlanArgs = {
-    feedId: accounts.feedId,
-    planId,
-    planVersion,
-    profile: args.planProfile ?? 1,
-    riskTier: riskTierCap,
-    minSources: derivedMinSources,
-    minVenues: derivedMinVenues,
-    minCorrelationGroups: derivedMinCorrelationGroups,
-    maxDispersionBps: args.maxDispersionBps ?? 1_000,
-    maxSourceActivityAgeSlots: args.maxSourceActivityAgeSlots ?? 150,
-    minCoverageRatioBps:
-      args.minCoverageRatioBps ?? defaultMintOracleMinCoverageRatioBps(cluster),
-    maxConfidenceBps: args.maxConfidenceBps ?? 100,
-    maxSnapshotAgeSlots: args.maxSnapshotAgeSlots ?? args.maxSourceActivityAgeSlots ?? 150,
-    sourceSetHash,
-    accountsHash,
-    planHash: computeMintOraclePlanHash({
-      feedId: accounts.feedId,
-      sourceSetHash,
-      accountsHash,
-      planId,
-      planVersion,
-      adapterMask,
-    }),
-    anchorPolicyHash: bytes32(args.anchorPolicyHash, "AnchorPolicyHash"),
-    nativeExceptionHash,
-    adapterMask,
-  };
-  const createFeedConfigIx = createFeedConfigWithAdminV1Instruction({
-    payer: args.payer,
-    authority: args.authority,
-    registry,
-    feedReservation: accounts.feedReservation,
-    feedConfig: accounts.feedConfig,
-    adminConfig: accounts.adminConfig,
-    config: {
-      config: feedConfigArgs,
-      expectedAdminConfigRevision: args.expectedAdminConfigRevision ?? 1n,
-    },
-    collateral: args.creationCollateral
-      ? {
-          feedCollateralLock: accounts.feedCollateralLock,
-          creatorCollateralTokenAccount:
-            args.creationCollateral.creatorCollateralTokenAccount,
-          collateralMint: args.creationCollateral.collateralMint,
-          tokenProgram: args.creationCollateral.tokenProgram,
-          cluster,
-        }
-      : undefined,
-    programId: accounts.programId,
-  });
-  const instructions: TransactionInstruction[] = [
-    createReserveFeedIdInstruction({
-      payer: args.payer,
-      authority: args.authority,
-      registry,
-      feedReservation: accounts.feedReservation,
-      feedReservationHeader,
-      programId: accounts.programId,
-    }),
-    createFeedConfigIx,
-    ...sourceConfigArgs.map((sourceConfigArgs, index) =>
-      createUpsertSourceConfigCompactInstruction({
-        payer: args.payer,
-        authority: args.authority,
-        registry,
-        feedConfig: accounts.feedConfig,
-        sourceConfig: accounts.sourceAccounts[index].sourceConfig,
-        sourceConfigArgs,
-        programId: accounts.programId,
-      }),
-    ),
-    createSourcingPlanCompactInstruction({
-      payer: args.payer,
-      authority: args.authority,
-      registry,
-      feedConfig: accounts.feedConfig,
-      feedTwap: accounts.feedTwap,
-      sourcingPlan: accounts.sourcingPlan,
-      sourceConfigs: accounts.sourceAccounts.map((source) => source.sourceConfig),
-      sourcingPlanArgs,
-      programId: accounts.programId,
-    }),
-  ];
-
-  return {
-    accounts,
-    feedConfigArgs,
-    sourceConfigArgs,
-    sourcingPlanArgs,
-    feedReservationHeader,
-    instructions,
-  };
-}
-
-function validateMintOracleRefreshInstructions(
-  refreshInstructions: readonly TransactionInstruction[],
-  accounts: ResolvedMintOracleAccounts,
-): void {
-  const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => {
-    if (a.length !== b.length) return false;
-    for (let index = 0; index < a.length; index += 1) {
-      if (a[index] !== b[index]) return false;
-    }
-    return true;
-  };
-  const readU64 = (data: Uint8Array, offset: number): bigint => {
-    const buffer = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-    return buffer.readBigUInt64LE(offset);
-  };
-  const readU16 = (data: Uint8Array, offset: number): number => {
-    const buffer = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-    return buffer.readUInt16LE(offset);
-  };
-  const assertFeedIdAt = (
-    instruction: TransactionInstruction,
-    offset: number,
-  ): void => {
-    if (!sameBytes(instruction.data.subarray(offset, offset + 32), accounts.feedId)) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-  };
-  const assertStrictRevisionStep = (
-    instruction: TransactionInstruction,
-    previousOffset: number,
-  ): void => {
-    const previous = readU64(instruction.data, previousOffset);
-    const next = readU64(instruction.data, previousOffset + 8);
-    if (next !== previous + 1n) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-  };
-  const assertRefreshTwapPolicyAt = (
-    instruction: TransactionInstruction,
-    offset: number,
-  ): void => {
-    assertFeedIdAt(instruction, offset);
-    const maxObservationAgeSlots = readU16(instruction.data, offset + 34);
-    const minSourceCount = instruction.data[offset + 36];
-    const previous = readU64(instruction.data, offset + 37);
-    const next = readU64(instruction.data, offset + 45);
-    if (
-      maxObservationAgeSlots === 0 ||
-      minSourceCount === 0 ||
-      minSourceCount > MAX_TWAP_AGGREGATION_SOURCES ||
-      previous === 0n ||
-      next !== previous + 1n
-    ) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-  };
-  const assertMeta = (
-    instruction: TransactionInstruction,
-    index: number,
-    pubkey: PublicKey,
-    writable: boolean,
-    signer = false,
-  ): void => {
-    const meta = instruction.keys[index];
-    if (
-      meta == null ||
-      !meta.pubkey.equals(pubkey) ||
-      meta.isWritable !== writable ||
-      meta.isSigner !== signer
-    ) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-  };
-  const assertSourceRefreshMetas = (instruction: TransactionInstruction): number => {
-    const tag = instruction.data[0];
-    const expectedLength =
-      tag === REFRESH_SOURCE_RING_FROM_CPMM_TAG
-        ? 1 + REFRESH_SOURCE_RING_FROM_CPMM_LEN
-        : tag === REFRESH_SOURCE_RING_FROM_ORCA_WHIRLPOOL_TAG
-          ? 1 + REFRESH_SOURCE_RING_FROM_ORCA_WHIRLPOOL_LEN
-          : tag === REFRESH_SOURCE_RING_FROM_METEORA_DLMM_TAG
-            ? 1 + REFRESH_SOURCE_RING_FROM_METEORA_DLMM_LEN
-            : tag === REFRESH_SOURCE_RING_FROM_METEORA_DAMM_V2_TAG
-              ? 1 + REFRESH_SOURCE_RING_FROM_METEORA_DAMM_V2_LEN
-              : tag === REFRESH_SOURCE_RING_FROM_RAYDIUM_CLMM_TAG
-                ? 1 + REFRESH_SOURCE_RING_FROM_RAYDIUM_CLMM_LEN
-                : 0;
-    if (expectedLength === 0 || instruction.data.length !== expectedLength) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-    assertFeedIdAt(instruction, 1);
-    const sourceIndex = instruction.data[33];
-    if (sourceIndex == null) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-    const source = accounts.sourceAccounts.find(
-      (candidate) => candidate.sourceIndex === sourceIndex,
-    );
-    if (source == null) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-    if (
-      readU64(instruction.data, 38) === 0n ||
-      readU64(instruction.data, 46) === 0n ||
-      instruction.data.subarray(62, 94).every((byte) => byte === 0)
-    ) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-    const payerMeta = instruction.keys[0];
-    if (
-      payerMeta == null ||
-      !payerMeta.isSigner ||
-      !payerMeta.isWritable
-    ) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-    assertMeta(instruction, 1, source.sourceRing, true);
-    assertMeta(instruction, 2, source.sourceConfig, false);
-    assertMeta(instruction, 3, accounts.feedConfig, false);
-    assertMeta(instruction, 4, accounts.sourcingPlan, false);
-    const systemProgramMeta = instruction.keys[instruction.keys.length - 1];
-    if (
-      systemProgramMeta == null ||
-      !systemProgramMeta.pubkey.equals(SYSTEM_PROGRAM_ID) ||
-      systemProgramMeta.isSigner ||
-      systemProgramMeta.isWritable
-    ) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-    return sourceIndex;
-  };
-  const assertFusedRingsSnapshotMetas = (
-    instruction: TransactionInstruction,
-  ): void => {
-    assertRefreshTwapPolicyAt(instruction, 1);
-    const canonicalSourceCount = accounts.sourceAccounts.length;
-    const minSourceCount = instruction.data[1 + 36];
-    const maxTwapAgeOffset = 1 + REFRESH_TWAP_POLICY_LEN;
-    if (readU16(instruction.data, maxTwapAgeOffset) === 0) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-    assertStrictRevisionStep(instruction, maxTwapAgeOffset + 2);
-    const sourceCount = instruction.data[maxTwapAgeOffset + 18];
-    if (
-      sourceCount === 0 ||
-      sourceCount > MAX_TWAP_AGGREGATION_SOURCES ||
-      sourceCount !== canonicalSourceCount ||
-      minSourceCount !== canonicalSourceCount ||
-      instruction.keys.length < 5 + sourceCount * 2
-    ) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-    assertMeta(instruction, 0, accounts.feedSnapshot, true);
-    assertMeta(instruction, 1, accounts.feedConfig, false);
-    assertMeta(
-      instruction,
-      2,
-      findOracleRegistryPda(0, accounts.programId)[0],
-      false,
-    );
-    assertMeta(instruction, 3, accounts.sourcingPlan, false);
-    assertMeta(instruction, 4, accounts.feedTwap, true);
-    const sourceConfigStart = 5;
-    const sourceRingStart = sourceConfigStart + sourceCount;
-    if (instruction.keys.length !== sourceRingStart + sourceCount) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-    const seen = new Set<string>();
-    for (let index = 0; index < sourceCount; index += 1) {
-      const sourceConfigMeta = instruction.keys[sourceConfigStart + index];
-      const source = accounts.sourceAccounts.find((candidate) =>
-        candidate.sourceConfig.equals(sourceConfigMeta?.pubkey),
-      );
-      const sourceRingMeta = instruction.keys[sourceRingStart + index];
-      if (
-        sourceConfigMeta == null ||
-        source == null ||
-        sourceConfigMeta.isSigner ||
-        sourceConfigMeta.isWritable ||
-        sourceRingMeta == null ||
-        !sourceRingMeta.pubkey.equals(source.sourceRing) ||
-        sourceRingMeta.isSigner ||
-        sourceRingMeta.isWritable ||
-        seen.has(source.sourceConfig.toBase58())
-      ) {
-        throw new Error("InvalidMintOracleRefreshInstruction");
-      }
-      seen.add(source.sourceConfig.toBase58());
-    }
-    if (seen.size !== accounts.sourceAccounts.length) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-  };
-  for (const instruction of refreshInstructions) {
-    if (!instruction.programId.equals(accounts.programId)) {
-      throw new Error("MintOracleRefreshInstructionMustTargetMimir");
-    }
-  }
-  if (refreshInstructions.length === 1) {
-    const instruction = refreshInstructions[0]!;
-    if (
-      instruction.data[0] !== REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG ||
-      instruction.data.length !== 1 + REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_LEN ||
-      !sameBytes(instruction.data.subarray(1, 33), accounts.feedId)
-    ) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-    assertFusedRingsSnapshotMetas(instruction);
-    return;
-  }
-  const lastInstruction = refreshInstructions[refreshInstructions.length - 1]!;
-  let terminalStart = refreshInstructions.length - 1;
-  if (
-    lastInstruction.data[0] === REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG &&
-    lastInstruction.data.length === 1 + REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_LEN &&
-    sameBytes(lastInstruction.data.subarray(1, 33), accounts.feedId)
-  ) {
-    assertFusedRingsSnapshotMetas(lastInstruction);
-  } else {
-    throw new Error("InvalidMintOracleRefreshInstruction");
-  }
-  if (terminalStart === 0) {
-    return;
-  }
-  if (terminalStart !== accounts.sourceAccounts.length) {
-    throw new Error("InvalidMintOracleRefreshInstruction");
-  }
-  const seenSourceIndices = new Set<number>();
-  for (const instruction of refreshInstructions.slice(0, terminalStart)) {
-    const sourceIndex = assertSourceRefreshMetas(instruction);
-    if (seenSourceIndices.has(sourceIndex)) {
-      throw new Error("InvalidMintOracleRefreshInstruction");
-    }
-    seenSourceIndices.add(sourceIndex);
-  }
-  if (seenSourceIndices.size !== accounts.sourceAccounts.length) {
-    throw new Error("InvalidMintOracleRefreshInstruction");
-  }
-}
-
-function buildMintOracleFusedRefreshInstruction(args: {
-  accounts: ResolvedMintOracleAccounts;
-  twapVersion?: number;
-  fusedRefresh: MintOracleFusedRefreshArgs;
-}): TransactionInstruction {
-  const sourceCount = args.accounts.sourceAccounts.length;
-  if (sourceCount === 0 || sourceCount > MAX_TWAP_AGGREGATION_SOURCES) {
-    throw new Error("InvalidMintOracleRefreshInstruction");
-  }
-  if (
-    args.fusedRefresh.minSourceCount != null &&
-    args.fusedRefresh.minSourceCount !== sourceCount
-  ) {
-    throw new Error("MintOracleFusedRefreshMustCoverAllSources");
-  }
-  const registry = findOracleRegistryPda(0, args.accounts.programId)[0];
-  return createRefreshFeedTwapFromRingsAndSnapshotInstruction({
-    snapshot: args.accounts.feedSnapshot,
-    feedConfig: args.accounts.feedConfig,
-    registry,
-    sourcingPlan: args.accounts.sourcingPlan,
-    feedTwap: args.accounts.feedTwap,
-    sourceConfigs: args.accounts.sourceAccounts.map((source) => source.sourceConfig),
-    sourceRings: args.accounts.sourceAccounts.map((source) => source.sourceRing),
-    refresh: {
-      twapPolicy: {
-        expectedFeedId: args.accounts.feedId,
-        twapVersion: args.twapVersion ?? 0,
-        maxObservationAgeSlots: args.fusedRefresh.maxObservationAgeSlots,
-        minSourceCount: sourceCount,
-        expectedPrevRevision: args.fusedRefresh.expectedPrevTwapRevision,
-        expectedNewRevision:
-          args.fusedRefresh.expectedNewTwapRevision ??
-          args.fusedRefresh.expectedPrevTwapRevision + 1n,
-      },
-      maxTwapAgeSlots: args.fusedRefresh.maxTwapAgeSlots,
-      expectedPrevSnapshotRevision: args.fusedRefresh.expectedPrevSnapshotRevision,
-      expectedNewSnapshotRevision:
-        args.fusedRefresh.expectedNewSnapshotRevision ??
-        args.fusedRefresh.expectedPrevSnapshotRevision + 1n,
-      sourceCount,
-    },
-    programId: args.accounts.programId,
-  });
-}
-
-export function buildMintOracleRefreshAndReadPlan(
-  args: BuildMintOracleRefreshAndReadPlanArgs,
-): MintOracleRefreshAndReadPlan {
-  const { feedId: _ignoredInjectedFeedId, ...accountArgs } =
-    args as BuildMintOracleRefreshAndReadPlanArgs & {
-      feedId?: Uint8Array;
-      namespace?: string;
-    };
-  const accounts = resolveMintOracleAccounts(accountArgs);
-  if (!Buffer.from(args.snapshotPolicy.expectedFeedId).equals(accounts.feedId)) {
-    throw new Error("MintOracleSnapshotPolicyFeedMismatch");
-  }
-  if (args.refreshInstructions != null && args.fusedRefresh != null) {
-    throw new Error("AmbiguousMintOracleRefreshPlan");
-  }
-  const refreshInstructions =
-    args.refreshInstructions ??
-    (args.fusedRefresh == null
-      ? []
-      : [
-          buildMintOracleFusedRefreshInstruction({
-            accounts,
-            twapVersion: args.twapVersion,
-            fusedRefresh: args.fusedRefresh,
-          }),
-        ]);
-  if (refreshInstructions.length === 0) {
-    throw new Error("MissingMintOracleAtomicRefreshInstruction");
-  }
-  if (refreshInstructions.length > 0) {
-    validateMintOracleRefreshInstructions(refreshInstructions, accounts);
-  }
-  const instructions =
-    args.auditedDirectRead == null
-      ? createMimirRefreshReadConsumerInstructions({
-          snapshot: accounts.feedSnapshot,
-          feedConfig: accounts.feedConfig,
-          registry: findOracleRegistryPda(0, accounts.programId)[0],
-          sourcingPlan: accounts.sourcingPlan,
-          feedTwap: accounts.feedTwap,
-          policy: args.snapshotPolicy,
-          consumerInstruction: args.consumerInstruction,
-          preReadInstructions: refreshInstructions,
-          programId: accounts.programId,
-          requireRevisionBinding: args.requireRevisionBinding,
-        })
-      : createMimirAuditedDirectReadConsumerInstructions({
-          snapshot: accounts.feedSnapshot,
-          feedConfig: accounts.feedConfig,
-          registry: findOracleRegistryPda(0, accounts.programId)[0],
-          sourcingPlan: accounts.sourcingPlan,
-          feedTwap: accounts.feedTwap,
-          policy: args.snapshotPolicy,
-          consumerInstruction: args.consumerInstruction,
-          preReadInstructions: refreshInstructions,
-          programId: accounts.programId,
-          requireRevisionBinding: args.requireRevisionBinding,
-          auditedConsumer: {
-            auditId: args.auditedDirectRead.auditId,
-            consumerProgramId:
-              args.auditedDirectRead.consumerProgramId == null
-                ? args.consumerInstruction.programId
-                : toPublicKey(
-                    args.auditedDirectRead.consumerProgramId,
-                    "AuditedConsumerProgram",
-                  ),
-            requiresTwapRead: args.auditedDirectRead.requiresTwapRead,
-          },
-        });
-  const verifyInstruction: TransactionInstruction | null =
-    args.auditedDirectRead == null
-      ? instructions[refreshInstructions.length] ?? null
-      : null;
-  const uniqueKeys = new Set<string>();
-  for (const instruction of instructions) {
-    uniqueKeys.add(instruction.programId.toBase58());
-    for (const meta of instruction.keys) uniqueKeys.add(meta.pubkey.toBase58());
-  }
-  return {
-    accounts,
-    instructions,
-    refreshInstructions,
-    verifyInstruction,
-    consumerInstruction: args.consumerInstruction,
-    instructionCount: instructions.length,
-    accountKeyCount: uniqueKeys.size,
-    transactionEncoding: "v0+alt",
-    v0AltLookupAddresses: collectV0AltLookupAddresses({
-      instructions,
-      feePayer: args.feePayer ? toPublicKey(args.feePayer, "FeePayer") : undefined,
-    }).lookupAddresses,
-  };
-}
-
-export function buildMintOracleRefreshAndReadTransaction(
-  args: BuildMintOracleRefreshAndReadTransactionArgs,
-): MintOracleRefreshAndReadTransaction {
-  const feePayer = toPublicKey(args.feePayer, "FeePayer");
-  const plan = buildMintOracleRefreshAndReadPlan({
-    ...args,
-    feePayer,
-  });
-  const built = buildSizeAwareV0Transaction({
-    feePayer,
-    recentBlockhash: args.recentBlockhash,
-    instructions: plan.instructions,
-    lookupTables: args.lookupTables,
-    packetLimitBytes: args.packetLimitBytes,
-    requirePacketFit: args.requirePacketFit,
-    label: "Mint oracle refresh/read transaction",
-  });
-  return {
-    plan,
-    message: built.message,
-    transaction: built.transaction,
-    profile: built.profile,
-    transactionEncoding: built.profile.usesAddressLookupTable ? "v0+alt" : "v0",
-  };
-}
-
-export function createMintOracleClient(config: CreateMintOracleClientConfig): {
-  deriveFeedId(args: Omit<
-    DeriveMintPairFeedIdArgs,
-    "defaultQuoteMintAddress" | "cluster"
-  >): Buffer;
-  resolveAccounts(args: Omit<
-    ResolveMintOracleAccountsArgs,
-    "defaultQuoteMintAddress" | "programId" | "feedId" | "cluster"
-  >): ResolvedMintOracleAccounts;
-  discoverPools(args: {
-    discoveryProvider: MintOraclePoolDiscoveryProvider;
-    mintAddress: PublicKeyInput;
-    quoteMintAddress?: PublicKeyInput;
-    families?: readonly MintOracleSourceFamily[];
-    includeAdapterSeparate?: boolean;
-    includeSupportOnly?: boolean;
-    maxPoolsPerFamily?: number;
-    minProductionSourceCount?: number;
-    strict?: boolean;
-    longTailPolicy?: MintOracleLongTailPolicy;
-  }): Promise<SelectedMintOraclePools & { allPools: readonly MintOracleDiscoveredPool[] }>;
-  buildCreationPlan(args: Omit<
-    BuildMintOracleCreationPlanArgs,
-    | "defaultQuoteMintAddress"
-    | "programId"
-    | "cluster"
-    | "planId"
-    | "planVersion"
-    | "twapVersion"
-    | "ringVersion"
-    | "sourceIndices"
-    | "feedId"
-  >): MintOracleCreationPlan;
-  buildRefreshAndReadPlan(args: Omit<
-    BuildMintOracleRefreshAndReadPlanArgs,
-    "defaultQuoteMintAddress" | "programId" | "feedId" | "cluster"
-  >): MintOracleRefreshAndReadPlan;
-  buildRefreshAndReadTransaction(args: Omit<
-    BuildMintOracleRefreshAndReadTransactionArgs,
-    "defaultQuoteMintAddress" | "programId" | "feedId" | "cluster"
-  >): MintOracleRefreshAndReadTransaction;
-} {
-  const cluster = requireMintOracleCluster(config.cluster);
-  return {
-    deriveFeedId(args) {
-      return deriveMintPairFeedId({
-        ...args,
-        defaultQuoteMintAddress: config.defaultQuoteMintAddress,
-        cluster,
-      });
-    },
-    resolveAccounts(args) {
-      const { feedId: _ignoredInjectedFeedId, ...accountArgs } =
-        args as Omit<
-          ResolveMintOracleAccountsArgs,
-          "defaultQuoteMintAddress" | "programId" | "feedId" | "cluster"
-        > & {
-          feedId?: Uint8Array;
-        };
-      return resolveMintOracleAccounts({
-        ...accountArgs,
-        defaultQuoteMintAddress: config.defaultQuoteMintAddress,
-        programId: config.programId,
-        cluster,
-        planId: accountArgs.planId ?? config.planId,
-        planVersion: accountArgs.planVersion ?? config.planVersion,
-        twapVersion: accountArgs.twapVersion ?? config.twapVersion,
-        ringVersion: accountArgs.ringVersion ?? config.ringVersion,
-        sourceIndices: accountArgs.sourceIndices ?? config.sourceIndices,
-      });
-    },
-    discoverPools(args) {
-      return discoverMintOraclePoolsForMint({
-        ...args,
-        defaultQuoteMintAddress: config.defaultQuoteMintAddress,
-        cluster,
-      });
-    },
-    buildCreationPlan(args) {
-      return buildMintOracleCreationPlan({
-        ...args,
-        defaultQuoteMintAddress: config.defaultQuoteMintAddress,
-        programId: config.programId,
-        cluster,
-        planId: config.planId,
-        planVersion: config.planVersion,
-        twapVersion: config.twapVersion,
-        ringVersion: config.ringVersion,
-        sourceIndices: config.sourceIndices,
-      });
-    },
-    buildRefreshAndReadPlan(args) {
-      return buildMintOracleRefreshAndReadPlan({
-        ...args,
-        defaultQuoteMintAddress: config.defaultQuoteMintAddress,
-        programId: config.programId,
-        cluster,
-        planId: args.planId ?? config.planId,
-        planVersion: args.planVersion ?? config.planVersion,
-        twapVersion: args.twapVersion ?? config.twapVersion,
-        ringVersion: args.ringVersion ?? config.ringVersion,
-        sourceIndices: args.sourceIndices ?? config.sourceIndices,
-      });
-    },
-    buildRefreshAndReadTransaction(args) {
-      return buildMintOracleRefreshAndReadTransaction({
-        ...args,
-        defaultQuoteMintAddress: config.defaultQuoteMintAddress,
-        programId: config.programId,
-        cluster,
-        planId: args.planId ?? config.planId,
-        planVersion: args.planVersion ?? config.planVersion,
-        twapVersion: args.twapVersion ?? config.twapVersion,
-        ringVersion: args.ringVersion ?? config.ringVersion,
-        sourceIndices: args.sourceIndices ?? config.sourceIndices,
-      });
-    },
-  };
 }

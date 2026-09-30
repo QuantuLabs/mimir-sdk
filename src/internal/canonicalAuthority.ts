@@ -30,7 +30,6 @@ const ADDRESSES = {
   PUMPSWAP: "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
   PUMP: "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
   PUMP_FEE: "pfeeUxB6jkeY1Hxd7CsFCAjcbHA9rWtchMGdZ6VojVZ",
-  OPENBOOK_V2: "opnb2LAfJYbRMAHHvqjCwQxanZn7ReEHp1k81EohpZb",
 } as const;
 
 const BYTES = {
@@ -45,21 +44,15 @@ const BYTES = {
   SOURCE_CONFIG_MAGIC: "4d494d4952535243",
   FEED_TWAP_MAGIC: "4d494d4952545750",
   SOURCE_RING_MAGIC: "4d494d4952524e47",
-  SOURCE_BUCKET_MAGIC: "4d494d4952424b54",
-  FEED_BUCKET_MAGIC: "4d494d495246424b",
   NATIVE_TWAP_PROOF_MAGIC: "4d494d49524e5450",
   GOVERNANCE_POLICY_MAGIC: "4d494d4952474f56",
   GOVERNANCE_ACTION_MAGIC: "4d494d4952414354",
-  ORACLE_ADMISSION_MAGIC: "4d494d495241444d",
   ADMIN_CONFIG_MAGIC: "4d494d4952434647",
   FEED_COLLATERAL_LOCK_MAGIC: "4d494d4952434f4c",
   FEED_FEE_VAULT_MAGIC: "4d494d4952464545",
   COMPOSITE_FEED_CONFIG_MAGIC: "4d494d4952434643",
   COMPOSITE_SNAPSHOT_MAGIC: "4d494d4952435350",
   CAP_MODEL_HASH_V2: "4d494d49525f4341505f4d4f44454c5f56325f46494e414c5f32303236303632",
-  PYTH_PRICE_UPDATE_V2_ACCOUNT_DISCRIMINATOR: "22f123639d7ef4cd",
-  MIMIR_COLLATERAL_OUTPUT_CONFIG_V1_MAGIC: "4d494d4952434643",
-  MIMIR_COLLATERAL_OUTPUT_SNAPSHOT_V1_MAGIC: "4d494d4952435350",
 } as const;
 
 const RECORDS = {
@@ -93,7 +86,7 @@ const RECORDS = {
   FreshnessProfile: { Hot0: 0, Hot1: 1, Fast2: 2, Safe5: 3, PreviousSlotOnly: 4, AnchorChecked: 5 },
   PlanProfile: { Snapshot: 0, AtomicLite3: 1, AtomicLite4: 2, AtomicLite5: 3, Deep: 4 },
   QuoteStatus: { Ok: 0, Depeg: 1, Unknown: 2 },
-  AnchorProvider: { None: 0, ExternalPrimary: 1, ExternalSecondary: 2, Custom: 3, NativeOnlyException: 4, Pyth: 1, Switchboard: 2 },
+  AnchorProvider: { None: 0, NativeOnlyException: 4 },
   AnchorStatus: { Ok: 0, Missing: 1, Stale: 2, WideConfidence: 3, Diverged: 4, InvalidVerification: 5 },
   FeedLifecycleState: { Created: 0, SourcesPending: 1, Warming: 2, Active: 3, SafetyOnly: 4, Deprecated: 5, Paused: 6, Halted: 7 },
   RegistryStatus: { Active: 0, SafetyOnly: 1, Paused: 2 },
@@ -186,37 +179,6 @@ const RECORDS = {
     completedMinEconLossFloorNative: 512,
     completedMinCapitalRequiredFloorNative: 528,
   },
-  SOURCE_BUCKET_OFFSETS: {
-    magic: 0, version: 8, headerLen: 10, flags: 12, feedId: 16,
-    sourceIndex: 48, status: 49, ringVersion: 50, bucketSpanSlots: 52,
-    updateCount: 54, bucketStartSlot: 56, firstObservationSlot: 64,
-    newestObservationSlot: 72, sourceActivitySlotMin: 80, openPriceX64: 88,
-    closePriceX64: 104, minPriceX64: 120, maxPriceX64: 136,
-    sumPriceX64: 152, sumWeight: 168, depthTo50BpsMin: 184,
-    liquidityMin: 200, confidenceMaxBps: 216, spreadMaxBps: 218,
-    sourceConfigRevision: 224, sourceSetRevision: 232, sourceRing: 240,
-    selectedPlanHash: 272, lastObservationHash: 304, bump: 336,
-    econLossFloorMinNative: 344, capitalRequiredFloorMinNative: 360,
-    econLossBandBps: 376, sourceWeightBps: 378, routeCorrelationGroup: 380,
-    capModelFlags: 382,
-  },
-  FEED_BUCKET_OFFSETS: {
-    magic: 0, version: 8, headerLen: 10, flags: 12, feedId: 16,
-    twapVersion: 48, status: 50, sourceCount: 51, bucketSpanSlots: 52,
-    coverageRatioBps: 54, bucketStartSlot: 56, firstObservationSlot: 64,
-    newestObservationSlot: 72, sourceActivitySlotMin: 80, openPriceX64: 88,
-    closePriceX64: 104, twapPriceX64: 120, minPriceX64: 136,
-    maxPriceX64: 152, sumPriceX64: 168, sumWeight: 184,
-    depthTo50BpsMin: 200, liquidityMin: 216, confidenceMaxBps: 232,
-    spreadMaxBps: 234, maxDispersionBps: 236, revision: 240,
-    sourceSetRevision: 248, sourceMask: 256, sourceBucketUpdateCountSum: 264,
-    selectedPlanHash: 272, correlationMaskHash: 304, aggregationHash: 336,
-    bump: 368, attackerSetEconLossFloorNative: 384,
-    attackerSetCapitalRequiredFloorNative: 400, attackerSetWeightBps: 416,
-    attackerSetSourceCount: 418, effectiveSourceCount: 419,
-    capModelFlags: 420, econLossBandBps: 422, attackerSourceMask: 424,
-    sourceTableCount: 432, sourceTable: 448,
-  },
   SOURCE_CAP_ENTRY_OFFSETS: {
     sourceIndex: 0, flags: 1, weightBps: 2, routeCorrelationGroup: 4,
     reserved: 6, econLossFloorNative: 8, capitalRequiredFloorNative: 24,
@@ -232,14 +194,6 @@ const RECORDS = {
     actionHash: 48, targetKind: 80, status: 81, approvalMask: 82,
     threshold: 83, proposedSlot: 88, effectiveSlot: 96, expiresSlot: 104,
     revision: 112, bump: 120,
-  },
-  ORACLE_ADMISSION_OFFSETS: {
-    magic: 0, version: 8, headerLen: 10, status: 12, bump: 13,
-    reserved0: 14, feedId: 16, feedConfig: 48, sourcingPlan: 80,
-    anchorPolicyHash: 112, oracleParityReportHash: 144,
-    oracleParityProofHash: 176, signerPubkeyHash: 208, reportSlot: 240,
-    validUntilSlot: 248, revision: 256, tierAEvidenceBundleHash: 264,
-    reservedTail: 296,
   },
   ADMIN_CONFIG_OFFSETS: {
     magic: 0, version: 8, headerLen: 10, status: 12, bump: 13,
@@ -296,7 +250,6 @@ const RECORDS = {
   AdminConfigStatus: { Active: 1, Paused: 2 },
   GovernancePolicyStatus: { Active: 0, Paused: 1 },
   GovernanceActionStatus: { Pending: 0, Approved: 1, Consumed: 2 },
-  OracleAdmissionStatus: { Active: 0, Revoked: 1 },
   GovernanceActionTargetKind: { Registry: 1, Policy: 2 },
   VerifyFlags: {
     AllowDepegQuote: 1 << 0, AllowNativeException: 1 << 1,
@@ -316,33 +269,6 @@ const RECORDS = {
     BOOTSTRAP_LIQUIDITY: 1 << 18, DOMINANT_SOURCE: 1 << 19,
     MANIPULATION_COST_LOW: 1 << 20,
   },
-  MimirCollateralOutputProfile: { CollateralOnlyV1: 1 },
-  MimirCollateralOutputSnapshotStatus: { Uninitialized: 0, Valid: 1 },
-  MIMIR_COLLATERAL_OUTPUT_CONFIG_V1_OFFSETS: {
-    magic: 0, version: 8, headerLen: 10, flags: 12, bump: 14, status: 15,
-    collateralMint: 16, quoteMint: 48, collateralSolConfig: 80,
-    solQuoteConfig: 112, registry: 144, registryEpoch: 176,
-    collateralDecimals: 184, solDecimals: 185, quoteDecimals: 186,
-    orientation: 187, priceExponent: 188, profile: 192,
-    reservedProfile: 193, orderedPolicyHash: 200, cohortHash: 232,
-    configHash: 264, reservedTail: 296,
-  },
-  MIMIR_COLLATERAL_OUTPUT_SNAPSHOT_V1_OFFSETS: {
-    magic: 0, version: 8, headerLen: 10, flags: 12, bump: 14, status: 15,
-    config: 16, configHash: 48, collateralSolConfig: 80,
-    solQuoteConfig: 112, revision: 144, collateralSolConfigRevision: 152,
-    solQuoteConfigRevision: 160, collateralSolSnapshotRevision: 168,
-    solQuoteSnapshotRevision: 176, collateralSolObservationSlot: 184,
-    solQuoteObservationSlot: 192, collateralSolValidUntilSlot: 200,
-    solQuoteValidUntilSlot: 208, snapshotSlot: 216, validUntilSlot: 224,
-    priceX64: 232, priceLowerX64: 248, priceUpperX64: 264,
-    maxRecommendedNotionalQuoteE6: 280, manipulationCostFloorQuoteE6: 296,
-    econLossFloorQuoteE6: 312, capitalRequiredFloorQuoteE6: 328,
-    confidenceBps: 344, dispersionBps: 346, coverageRatioBps: 348,
-    sourceCount: 350, venueCount: 351, correlationGroupCount: 352,
-    quoteStatus: 353, riskTier: 354, reservedQuality: 355,
-    orderedInputHash: 360, snapshotHash: 392, reservedTail: 424,
-  },
 } as const;
 
 const STRING_LISTS = {
@@ -350,40 +276,13 @@ const STRING_LISTS = {
     "raydium-clmm", "meteora-dlmm", "meteora-damm-v2", "orca-whirlpool",
   ],
   MINT_ORACLE_ADAPTER_SEPARATE_SOURCE_FAMILIES: ["raydium-cpmm", "pumpswap"],
-  MINT_ORACLE_SUPPORT_ONLY_SOURCE_FAMILIES: ["openbook"],
   MINT_ORACLE_DEFAULT_DISCOVERY_SOURCE_FAMILIES: [
     "raydium-clmm", "meteora-dlmm", "meteora-damm-v2", "orca-whirlpool",
     "raydium-cpmm",
   ],
   MINT_ORACLE_SOURCE_FAMILY_ORDER: [
     "raydium-clmm", "meteora-dlmm", "meteora-damm-v2", "orca-whirlpool",
-    "raydium-cpmm", "pumpswap", "openbook",
-  ],
-  ALL_ATOMIC_NON_CPMM_SOURCE_SETS: [
-    "orca-whirlpool", "meteora-dlmm", "raydium-clmm",
-    "orca-whirlpool+raydium-clmm", "meteora-dlmm+raydium-clmm",
-    "orca-whirlpool+meteora-dlmm",
-    "orca-whirlpool+meteora-dlmm+raydium-clmm",
-  ],
-  SUPPORTED_ATOMIC_NON_CPMM_SOURCE_SETS: [
-    "orca-whirlpool", "meteora-dlmm", "raydium-clmm",
-    "orca-whirlpool+raydium-clmm", "meteora-dlmm+raydium-clmm",
-    "orca-whirlpool+meteora-dlmm",
-    "orca-whirlpool+meteora-dlmm+raydium-clmm",
-  ],
-  PRODUCTION_PRIORITY_ATOMIC_NON_CPMM_SOURCE_FAMILIES: [
-    "raydium-clmm", "meteora-dlmm", "orca-whirlpool",
-  ],
-  SUPPORT_ONLY_ATOMIC_NON_CPMM_SOURCE_FAMILIES: [],
-  PRODUCTION_PRIORITY_ATOMIC_NON_CPMM_SOURCE_SETS: [
-    "orca-whirlpool", "meteora-dlmm", "raydium-clmm",
-    "orca-whirlpool+raydium-clmm", "meteora-dlmm+raydium-clmm",
-    "orca-whirlpool+meteora-dlmm",
-    "orca-whirlpool+meteora-dlmm+raydium-clmm",
-  ],
-  SUPPORT_ONLY_ATOMIC_NON_CPMM_SOURCE_SETS: [],
-  ATOMIC_NON_CPMM_FAMILY_ORDER: [
-    "orca-whirlpool", "meteora-dlmm", "raydium-clmm",
+    "raydium-cpmm", "pumpswap",
   ],
 } as const;
 
@@ -516,7 +415,6 @@ export function freshCanonicalAuthority(PublicKeyClass: PublicKeyConstructor) {
     PUMPSWAP_FEE_PROGRAM_ID: PUMP_FEE_PROGRAM_ID,
     PUMPSWAP_GLOBAL_CONFIG,
     PUMPSWAP_FEE_CONFIG,
-    OPENBOOK_V2_PROGRAM_ID: freshPublicKey("OPENBOOK_V2", PublicKeyClass),
     MIMIR_COLLATERAL_PROGRAM_ID: freshPublicKey("MIMIR", PublicKeyClass),
     ...data,
   };

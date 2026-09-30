@@ -32,12 +32,12 @@ function key(data: Uint8Array, offset: number, label: string, allowZero = false)
   return bytesAddress(bytes);
 }
 
-function header(data: Uint8Array, magic: Uint8Array, v0: number, v1: number): 0 | 1 {
+function header(data: Uint8Array, magic: Uint8Array, v0: number, v1: number, allowV0: boolean): 0 | 1 {
   if (!bytesEqual(data.subarray(0, 8), magic)) betaError("ACCOUNT_MALFORMED", "wrong magic");
   const dataView = view(data);
   const version = dataView.getUint16(8, true);
   const headerLength = dataView.getUint16(10, true);
-  if (version === 0 && data.length === v0 && headerLength === v0) return 0;
+  if (allowV0 && version === 0 && data.length === v0 && headerLength === v0) return 0;
   if (version === 1 && data.length === v1 && headerLength === v1) return 1;
   betaError("ACCOUNT_MALFORMED", "wrong version/header/length tuple");
 }
@@ -54,7 +54,11 @@ export interface MimirClassicConfig {
 }
 
 export function decodeMimirClassicConfig(data: Uint8Array): MimirClassicConfig {
-  const version = header(data, CLASSIC_MAGIC, CLASSIC_V0_LENGTH, CLASSIC_V1_LENGTH);
+  return decodeClassicConfig(data, false);
+}
+
+function decodeClassicConfig(data: Uint8Array, allowV0: boolean): MimirClassicConfig {
+  const version = header(data, CLASSIC_MAGIC, CLASSIC_V0_LENGTH, CLASSIC_V1_LENGTH, allowV0);
   const flags = view(data).getUint32(12, true);
   if (flags !== 0 && flags !== MIMIR_BETA_PRIMARY_TICKER_PRESENT || version === 0 && flags !== 0) {
     betaError("ACCOUNT_MALFORMED", "classic flags unsupported");
@@ -108,7 +112,11 @@ export interface MimirCompositeConfig {
 }
 
 export function decodeMimirCompositeConfig(data: Uint8Array): MimirCompositeConfig {
-  const version = header(data, COMPOSITE_MAGIC, COMPOSITE_V0_LENGTH, COMPOSITE_V1_LENGTH);
+  return decodeCompositeConfig(data, false);
+}
+
+function decodeCompositeConfig(data: Uint8Array, allowV0: boolean): MimirCompositeConfig {
+  const version = header(data, COMPOSITE_MAGIC, COMPOSITE_V0_LENGTH, COMPOSITE_V1_LENGTH, allowV0);
   const flags = view(data).getUint32(12, true);
   if (flags !== 0 && flags !== MIMIR_BETA_PRIMARY_TICKER_PRESENT || version === 0 && flags !== 0) {
     betaError("ACCOUNT_MALFORMED", "composite flags unsupported");
@@ -182,12 +190,12 @@ function encodeV1(v0: Uint8Array, identityAsset: Address, ticker: string, target
 }
 
 export function encodeMimirClassicV1(v0: Uint8Array, identityAsset: Address, ticker: string): Uint8Array {
-  decodeMimirClassicConfig(v0);
+  decodeClassicConfig(v0, true);
   return encodeV1(v0, identityAsset, ticker, CLASSIC_V1_LENGTH);
 }
 
 export function encodeMimirCompositeV1(v0: Uint8Array, identityAsset: Address, ticker: string): Uint8Array {
-  decodeMimirCompositeConfig(v0);
+  decodeCompositeConfig(v0, true);
   return encodeV1(v0, identityAsset, ticker, COMPOSITE_V1_LENGTH);
 }
 

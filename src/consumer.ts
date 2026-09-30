@@ -17,60 +17,13 @@ import {
   RAYDIUM_CPMM_POOL_STATE_LEN,
   RAYDIUM_CPMM_NATIVE_TWAP_MIN_WINDOW_SECS,
   RAYDIUM_CPMM_OBSERVATION_STATE_LEN,
-  REFRESH_CPMM_NATIVE_TWAP_SOURCE_AND_FEED_TWAP_LEN,
-  REFRESH_CPMM_NATIVE_TWAP_SOURCE_AND_FEED_TWAP_TAG,
-  REFRESH_CPMM_SOURCE_AND_FEED_TWAP_LEN,
-  REFRESH_CPMM_SOURCE_AND_FEED_TWAP_TAG,
   REFRESH_COMPOSITE_SNAPSHOT_V1_LEN,
   REFRESH_COMPOSITE_SNAPSHOT_V1_TAG,
-  REFRESH_FEED_TWAP_FROM_BUCKETS_LEN,
-  REFRESH_FEED_TWAP_FROM_BUCKETS_TAG,
   REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_LEN,
   REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG,
-  REFRESH_FEED_TWAP_FROM_RINGS_TAG,
-  REFRESH_FIVE_CPMM_COMPONENT_SOURCE_RINGS_AND_COMPOSITE_SNAPSHOT_V1_LEN,
-  REFRESH_FIVE_CPMM_COMPONENT_SOURCE_RINGS_AND_COMPOSITE_SNAPSHOT_V1_TAG,
-  REFRESH_FIVE_CPMM_COMPONENT_SOURCE_RINGS_LEN,
-  REFRESH_FIVE_CPMM_COMPONENT_SOURCE_RINGS_TAG,
-  REFRESH_FIVE_CPMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_FIVE_CPMM_SOURCES_AND_FEED_TWAP_TAG,
-  REFRESH_FOUR_CPMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_FOUR_CPMM_SOURCES_AND_FEED_TWAP_TAG,
-  REFRESH_FOUR_CPMM_COMPONENT_SOURCE_RINGS_LEN,
-  REFRESH_FOUR_CPMM_COMPONENT_SOURCE_RINGS_TAG,
-  REFRESH_METEORA_DLMM_SOURCE_AND_FEED_TWAP_LEN,
-  REFRESH_METEORA_DLMM_SOURCE_AND_FEED_TWAP_TAG,
-  REFRESH_METEORA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_METEORA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_TAG,
-  REFRESH_ORCA_METEORA_DLMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_ORCA_METEORA_DLMM_SOURCES_AND_FEED_TWAP_TAG,
-  REFRESH_ORCA_METEORA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_ORCA_METEORA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_TAG,
-  REFRESH_ORCA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_ORCA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_TAG,
-  REFRESH_ORCA_WHIRLPOOL_SOURCE_AND_FEED_TWAP_LEN,
-  REFRESH_ORCA_WHIRLPOOL_SOURCE_AND_FEED_TWAP_TAG,
-  REFRESH_RAYDIUM_CLMM_SOURCE_AND_FEED_TWAP_LEN,
-  REFRESH_RAYDIUM_CLMM_SOURCE_AND_FEED_TWAP_TAG,
-  REFRESH_SOURCE_RING_FROM_CPMM_LEN,
-  REFRESH_SOURCE_RING_FROM_CPMM_TAG,
   REFRESH_SOURCE_RING_V1_LEN,
   REFRESH_SOURCE_RING_V1_TAG,
-  REFRESH_SOURCE_RING_FROM_METEORA_DLMM_LEN,
-  REFRESH_SOURCE_RING_FROM_METEORA_DLMM_TAG,
-  REFRESH_SOURCE_RING_FROM_ORCA_WHIRLPOOL_LEN,
-  REFRESH_SOURCE_RING_FROM_ORCA_WHIRLPOOL_TAG,
-  REFRESH_SOURCE_RING_FROM_RAYDIUM_CLMM_LEN,
-  REFRESH_SOURCE_RING_FROM_RAYDIUM_CLMM_TAG,
-  REFRESH_THREE_CPMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_THREE_CPMM_SOURCES_AND_FEED_TWAP_TAG,
-  REFRESH_THREE_CPMM_COMPONENT_SOURCE_RINGS_LEN,
-  REFRESH_THREE_CPMM_COMPONENT_SOURCE_RINGS_TAG,
   REFRESH_TWAP_POLICY_LEN,
-  REFRESH_TWO_CPMM_COMPONENT_SOURCE_RINGS_LEN,
-  REFRESH_TWO_CPMM_COMPONENT_SOURCE_RINGS_TAG,
-  REFRESH_TWO_CPMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_TWO_CPMM_SOURCES_AND_FEED_TWAP_TAG,
   SOURCE_CONFIG_HEADER_LEN,
   SOURCE_OFFSETS,
   SOURCE_RING_HEADER_LEN,
@@ -95,8 +48,6 @@ import {
 } from "./pda.js";
 import {
   createVerifySnapshotInstruction,
-  decodeRefreshCpmmNativeTwapSourceAndFeedTwapData,
-  encodeRefreshCpmmNativeTwapSourceAndFeedTwapData,
 } from "./instructions.js";
 import {
   verifyFeedSnapshotAccount,
@@ -144,79 +95,6 @@ import type {
   SourceObservationRingHeader,
   SourcingPlanHeader,
 } from "./types.js";
-
-interface FixedTwapRefreshInstructionLayout {
-  feedTwapIndex: number;
-  feedConfigIndex: number;
-  sourcingPlanIndex: number;
-  sourceRingIndex?: number;
-  sourceConfigIndex?: number;
-}
-
-function fixedTwapRefreshInstructionLayout(
-  instruction: TransactionInstruction,
-): FixedTwapRefreshInstructionLayout | null {
-  const tag = instruction.data[0];
-  const singleSourceLayout = {
-    feedTwapIndex: 2,
-    feedConfigIndex: 4,
-    sourcingPlanIndex: 5,
-    sourceRingIndex: 1,
-    sourceConfigIndex: 3,
-  } as const;
-  const nativeSingleSourceLayout = {
-    feedTwapIndex: 2,
-    feedConfigIndex: 5,
-    sourcingPlanIndex: 6,
-    sourceRingIndex: 1,
-    sourceConfigIndex: 4,
-  } as const;
-  const multiSourceLayout = {
-    feedTwapIndex: 1,
-    feedConfigIndex: 2,
-    sourcingPlanIndex: 3,
-  } as const;
-  if (
-    (tag === REFRESH_CPMM_SOURCE_AND_FEED_TWAP_TAG &&
-      instruction.data.length === 1 + REFRESH_CPMM_SOURCE_AND_FEED_TWAP_LEN) ||
-    (tag === REFRESH_ORCA_WHIRLPOOL_SOURCE_AND_FEED_TWAP_TAG &&
-      instruction.data.length === 1 + REFRESH_ORCA_WHIRLPOOL_SOURCE_AND_FEED_TWAP_LEN) ||
-    (tag === REFRESH_METEORA_DLMM_SOURCE_AND_FEED_TWAP_TAG &&
-      instruction.data.length === 1 + REFRESH_METEORA_DLMM_SOURCE_AND_FEED_TWAP_LEN) ||
-    (tag === REFRESH_RAYDIUM_CLMM_SOURCE_AND_FEED_TWAP_TAG &&
-      instruction.data.length === 1 + REFRESH_RAYDIUM_CLMM_SOURCE_AND_FEED_TWAP_LEN)
-  ) {
-    return singleSourceLayout;
-  }
-  if (
-    tag === REFRESH_CPMM_NATIVE_TWAP_SOURCE_AND_FEED_TWAP_TAG &&
-    instruction.data.length === 1 + REFRESH_CPMM_NATIVE_TWAP_SOURCE_AND_FEED_TWAP_LEN
-  ) {
-    return nativeSingleSourceLayout;
-  }
-  if (
-    (tag === REFRESH_TWO_CPMM_SOURCES_AND_FEED_TWAP_TAG &&
-      instruction.data.length === 1 + REFRESH_TWO_CPMM_SOURCES_AND_FEED_TWAP_LEN) ||
-    (tag === REFRESH_THREE_CPMM_SOURCES_AND_FEED_TWAP_TAG &&
-      instruction.data.length === 1 + REFRESH_THREE_CPMM_SOURCES_AND_FEED_TWAP_LEN) ||
-    (tag === REFRESH_FOUR_CPMM_SOURCES_AND_FEED_TWAP_TAG &&
-      instruction.data.length === 1 + REFRESH_FOUR_CPMM_SOURCES_AND_FEED_TWAP_LEN) ||
-    (tag === REFRESH_FIVE_CPMM_SOURCES_AND_FEED_TWAP_TAG &&
-      instruction.data.length === 1 + REFRESH_FIVE_CPMM_SOURCES_AND_FEED_TWAP_LEN) ||
-    (tag === REFRESH_ORCA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_TAG &&
-      instruction.data.length === 1 + REFRESH_ORCA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_LEN) ||
-    (tag === REFRESH_METEORA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_TAG &&
-      instruction.data.length === 1 + REFRESH_METEORA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_LEN) ||
-    (tag === REFRESH_ORCA_METEORA_DLMM_SOURCES_AND_FEED_TWAP_TAG &&
-      instruction.data.length === 1 + REFRESH_ORCA_METEORA_DLMM_SOURCES_AND_FEED_TWAP_LEN) ||
-    (tag === REFRESH_ORCA_METEORA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_TAG &&
-      instruction.data.length ===
-        1 + REFRESH_ORCA_METEORA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_LEN)
-  ) {
-    return multiSourceLayout;
-  }
-  return null;
-}
 
 export interface MimirVerifiedConsumerAccounts {
   snapshot: PublicKey;
@@ -995,14 +873,8 @@ function assertSnapshotAtomicPreReadInstructions(
     for (const instruction of preReadInstructions.slice(0, -1)) {
       const tag = instruction.data[0];
       const lengthOk =
-        (tag === REFRESH_SOURCE_RING_FROM_CPMM_TAG &&
-          instruction.data.length === 1 + REFRESH_SOURCE_RING_FROM_CPMM_LEN) ||
-        (tag === REFRESH_SOURCE_RING_FROM_ORCA_WHIRLPOOL_TAG &&
-          instruction.data.length === 1 + REFRESH_SOURCE_RING_FROM_ORCA_WHIRLPOOL_LEN) ||
-        (tag === REFRESH_SOURCE_RING_FROM_METEORA_DLMM_TAG &&
-          instruction.data.length === 1 + REFRESH_SOURCE_RING_FROM_METEORA_DLMM_LEN) ||
-        (tag === REFRESH_SOURCE_RING_FROM_RAYDIUM_CLMM_TAG &&
-          instruction.data.length === 1 + REFRESH_SOURCE_RING_FROM_RAYDIUM_CLMM_LEN);
+        tag === REFRESH_SOURCE_RING_V1_TAG &&
+        instruction.data.length === 1 + REFRESH_SOURCE_RING_V1_LEN;
       if (!lengthOk || instruction.keys.length < 9) {
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
@@ -1034,74 +906,6 @@ function assertSnapshotAtomicPreReadInstructions(
     }
     return;
   }
-  if (preReadInstructions.length !== 2) {
-    throw new Error("InvalidMimirAtomicRefreshInstruction");
-  }
-  const twapInstruction = preReadInstructions[0]!;
-  if (
-    !(
-      (twapInstruction.data[0] === REFRESH_FEED_TWAP_FROM_RINGS_TAG &&
-        twapInstruction.data.length === 1 + REFRESH_TWAP_POLICY_LEN) ||
-      (twapInstruction.data[0] === REFRESH_FEED_TWAP_FROM_BUCKETS_TAG &&
-        twapInstruction.data.length === 1 + REFRESH_FEED_TWAP_FROM_BUCKETS_LEN) ||
-      fixedTwapRefreshInstructionLayout(twapInstruction) != null
-    )
-  ) {
-    throw new Error("InvalidMimirAtomicRefreshInstruction");
-  }
-  const fixedTwapLayout = fixedTwapRefreshInstructionLayout(twapInstruction);
-  if (fixedTwapLayout != null) {
-    const payerMeta = twapInstruction.keys[0];
-    const systemProgramMeta =
-      twapInstruction.keys[twapInstruction.keys.length - 1];
-    if (
-      payerMeta == null ||
-      !payerMeta.isSigner ||
-      !payerMeta.isWritable ||
-      systemProgramMeta == null ||
-      !systemProgramMeta.pubkey.equals(SYSTEM_PROGRAM_ID) ||
-      systemProgramMeta.isSigner ||
-      systemProgramMeta.isWritable
-    ) {
-      throw new Error("InvalidMimirAtomicRefreshInstruction");
-    }
-    assertInstructionMeta(
-      twapInstruction,
-      fixedTwapLayout.feedTwapIndex,
-      args.feedTwap,
-      true,
-    );
-    assertInstructionMeta(
-      twapInstruction,
-      fixedTwapLayout.feedConfigIndex,
-      args.feedConfig,
-      false,
-    );
-    assertInstructionMeta(
-      twapInstruction,
-      fixedTwapLayout.sourcingPlanIndex,
-      args.sourcingPlan,
-      false,
-    );
-    if (fixedTwapLayout.sourceRingIndex != null) {
-      const sourceRingMeta = twapInstruction.keys[fixedTwapLayout.sourceRingIndex];
-      const sourceConfigMeta = twapInstruction.keys[fixedTwapLayout.sourceConfigIndex!];
-      if (
-        sourceRingMeta == null ||
-        !sourceRingMeta.isWritable ||
-        sourceRingMeta.isSigner ||
-        sourceConfigMeta == null ||
-        sourceConfigMeta.isSigner ||
-        sourceConfigMeta.isWritable
-      ) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-    }
-  } else {
-    assertInstructionMeta(twapInstruction, 0, args.feedTwap, true);
-    assertInstructionMeta(twapInstruction, 1, args.sourcingPlan, false);
-  }
-
   throw new Error("InvalidMimirAtomicRefreshInstruction");
 }
 
@@ -1120,21 +924,13 @@ function assertCompositeAtomicPreReadInstructions(
   const isCompositeRefreshInstruction =
     instruction.data[0] === REFRESH_COMPOSITE_SNAPSHOT_V1_TAG &&
     instruction.data.length === 1 + REFRESH_COMPOSITE_SNAPSHOT_V1_LEN;
-  const isFusedFiveCpmmCompositeRefreshInstruction =
-    instruction.data[0] ===
-      REFRESH_FIVE_CPMM_COMPONENT_SOURCE_RINGS_AND_COMPOSITE_SNAPSHOT_V1_TAG &&
-    instruction.data.length ===
-      1 + REFRESH_FIVE_CPMM_COMPONENT_SOURCE_RINGS_AND_COMPOSITE_SNAPSHOT_V1_LEN;
-  if (!isCompositeRefreshInstruction && !isFusedFiveCpmmCompositeRefreshInstruction) {
+  if (!isCompositeRefreshInstruction) {
     throw new Error("InvalidMimirAtomicRefreshInstruction");
   }
   assertInstructionMeta(instruction, 1, args.compositeSnapshot, true);
   assertInstructionMeta(instruction, 2, args.compositeConfig, false);
   if (preReadInstructions.length === 1) {
     return;
-  }
-  if (isFusedFiveCpmmCompositeRefreshInstruction) {
-    throw new Error("InvalidMimirAtomicRefreshInstruction");
   }
   const componentCount = instruction.data[1 + 32 + 8 + 8 + 8];
   if (
@@ -1179,35 +975,12 @@ function assertCompositeAtomicPreReadInstructions(
   }
   const seenPairs = new Set<string>();
   const pendingSolConversionRings = new Set<string>();
-  let pendingSolConversionFeedTwap: PublicKey | null = null;
   let sawSolConversionRefresh = false;
   for (const refreshInstruction of preReadInstructions.slice(0, -1)) {
     const tag = refreshInstruction.data[0];
     const singleSourceRefresh =
-      (tag === REFRESH_SOURCE_RING_FROM_CPMM_TAG &&
-        refreshInstruction.data.length === 1 + REFRESH_SOURCE_RING_FROM_CPMM_LEN) ||
-      (tag === REFRESH_SOURCE_RING_FROM_ORCA_WHIRLPOOL_TAG &&
-        refreshInstruction.data.length === 1 + REFRESH_SOURCE_RING_FROM_ORCA_WHIRLPOOL_LEN) ||
-      (tag === REFRESH_SOURCE_RING_FROM_METEORA_DLMM_TAG &&
-        refreshInstruction.data.length === 1 + REFRESH_SOURCE_RING_FROM_METEORA_DLMM_LEN) ||
-      (tag === REFRESH_SOURCE_RING_FROM_RAYDIUM_CLMM_TAG &&
-        refreshInstruction.data.length === 1 + REFRESH_SOURCE_RING_FROM_RAYDIUM_CLMM_LEN);
-    const batchLen =
-      tag === REFRESH_TWO_CPMM_COMPONENT_SOURCE_RINGS_TAG
-        ? REFRESH_TWO_CPMM_COMPONENT_SOURCE_RINGS_LEN
-        : tag === REFRESH_THREE_CPMM_COMPONENT_SOURCE_RINGS_TAG
-          ? REFRESH_THREE_CPMM_COMPONENT_SOURCE_RINGS_LEN
-          : tag === REFRESH_FOUR_CPMM_COMPONENT_SOURCE_RINGS_TAG
-            ? REFRESH_FOUR_CPMM_COMPONENT_SOURCE_RINGS_LEN
-            : tag === REFRESH_FIVE_CPMM_COMPONENT_SOURCE_RINGS_TAG
-              ? REFRESH_FIVE_CPMM_COMPONENT_SOURCE_RINGS_LEN
-              : null;
-    const fixedTwapLayout = fixedTwapRefreshInstructionLayout(refreshInstruction);
-    const genericSolConversionTwapRefresh =
-      (tag === REFRESH_FEED_TWAP_FROM_RINGS_TAG &&
-        refreshInstruction.data.length === 1 + REFRESH_TWAP_POLICY_LEN) ||
-      (tag === REFRESH_FEED_TWAP_FROM_BUCKETS_TAG &&
-        refreshInstruction.data.length === 1 + REFRESH_FEED_TWAP_FROM_BUCKETS_LEN);
+      tag === REFRESH_SOURCE_RING_V1_TAG &&
+      refreshInstruction.data.length === 1 + REFRESH_SOURCE_RING_V1_LEN;
     const fusedSolConversionRefresh =
       tag === REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG &&
       refreshInstruction.data.length ===
@@ -1216,8 +989,7 @@ function assertCompositeAtomicPreReadInstructions(
       if (
         solConversionSourceConfigMeta == null ||
         solConversionSnapshotMeta == null ||
-        sawSolConversionRefresh ||
-        pendingSolConversionFeedTwap != null
+        sawSolConversionRefresh
       ) {
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
@@ -1275,93 +1047,6 @@ function assertCompositeAtomicPreReadInstructions(
       sawSolConversionRefresh = true;
       continue;
     }
-    if (fixedTwapLayout != null || genericSolConversionTwapRefresh) {
-      if (
-        solConversionSourceConfigMeta == null ||
-        solConversionSnapshotMeta == null ||
-        sawSolConversionRefresh ||
-        pendingSolConversionFeedTwap != null
-      ) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      if (fixedTwapLayout != null) {
-        const payerMeta = refreshInstruction.keys[0];
-        const systemProgramMeta =
-          refreshInstruction.keys[refreshInstruction.keys.length - 1];
-        const feedTwapMeta = refreshInstruction.keys[fixedTwapLayout.feedTwapIndex];
-        if (
-          payerMeta == null ||
-          !payerMeta.isSigner ||
-          !payerMeta.isWritable ||
-          feedTwapMeta == null ||
-          !feedTwapMeta.isWritable ||
-          feedTwapMeta.isSigner ||
-          systemProgramMeta == null ||
-          !systemProgramMeta.pubkey.equals(SYSTEM_PROGRAM_ID) ||
-          systemProgramMeta.isSigner ||
-          systemProgramMeta.isWritable
-        ) {
-          throw new Error("InvalidMimirAtomicRefreshInstruction");
-        }
-        if (
-          fixedTwapLayout.sourceRingIndex != null ||
-          fixedTwapLayout.sourceConfigIndex != null
-        ) {
-          const sourceRingMeta = refreshInstruction.keys[fixedTwapLayout.sourceRingIndex!];
-          const sourceConfigMeta =
-            refreshInstruction.keys[fixedTwapLayout.sourceConfigIndex!];
-          if (
-            sourceRingMeta == null ||
-            !sourceRingMeta.isWritable ||
-            sourceRingMeta.isSigner ||
-            sourceConfigMeta == null ||
-            sourceConfigMeta.isSigner ||
-            sourceConfigMeta.isWritable ||
-            !samePubkey(sourceConfigMeta.pubkey, solConversionSourceConfigMeta.pubkey) ||
-            pendingSolConversionRings.size > 0
-          ) {
-            throw new Error("InvalidMimirAtomicRefreshInstruction");
-          }
-        } else if (pendingSolConversionRings.size > 0) {
-          throw new Error("InvalidMimirAtomicRefreshInstruction");
-        }
-        pendingSolConversionFeedTwap = feedTwapMeta.pubkey;
-        continue;
-      }
-      if (refreshInstruction.keys.length < 2) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      const feedTwapMeta = refreshInstruction.keys[0];
-      const sourcingPlanMeta = refreshInstruction.keys[1];
-      if (
-        feedTwapMeta == null ||
-        !feedTwapMeta.isWritable ||
-        feedTwapMeta.isSigner ||
-        sourcingPlanMeta == null ||
-        sourcingPlanMeta.isSigner ||
-        sourcingPlanMeta.isWritable
-      ) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      if (tag === REFRESH_FEED_TWAP_FROM_RINGS_TAG) {
-        const sourceRingSet = new Set<string>();
-        for (const sourceRingMeta of refreshInstruction.keys.slice(2)) {
-          if (sourceRingMeta.isSigner || sourceRingMeta.isWritable) {
-            throw new Error("InvalidMimirAtomicRefreshInstruction");
-          }
-          sourceRingSet.add(sourceRingMeta.pubkey.toBase58());
-        }
-        for (const ring of pendingSolConversionRings) {
-          if (!sourceRingSet.has(ring)) {
-            throw new Error("InvalidMimirAtomicRefreshInstruction");
-          }
-        }
-      } else if (pendingSolConversionRings.size > 0) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      pendingSolConversionFeedTwap = feedTwapMeta.pubkey;
-      continue;
-    }
     const payerMeta = refreshInstruction.keys[0];
     const systemProgramMeta =
       refreshInstruction.keys[refreshInstruction.keys.length - 1];
@@ -1403,7 +1088,6 @@ function assertCompositeAtomicPreReadInstructions(
       if (
         solConversionSourceConfigMeta == null ||
         sawSolConversionRefresh ||
-        pendingSolConversionFeedTwap != null ||
         !samePubkey(configMeta.pubkey, solConversionSourceConfigMeta.pubkey)
       ) {
         throw new Error("InvalidMimirAtomicRefreshInstruction");
@@ -1415,43 +1099,9 @@ function assertCompositeAtomicPreReadInstructions(
       pendingSolConversionRings.add(ringKey);
       continue;
     }
-    if (batchLen != null) {
-      if (refreshInstruction.data.length !== 1 + batchLen) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      const sourceCount = (refreshInstruction.keys.length - 2) / 7;
-      if (
-        sourceCount < 2 ||
-        !Number.isInteger(sourceCount) ||
-        refreshInstruction.keys.length !== 2 + sourceCount * 7
-      ) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      for (let index = 0; index < sourceCount; index += 1) {
-        const offset = 1 + index * 7;
-        const ringMeta = refreshInstruction.keys[offset];
-        const configMeta = refreshInstruction.keys[offset + 1];
-        if (
-          ringMeta == null ||
-          configMeta == null ||
-          !ringMeta.isWritable ||
-          ringMeta.isSigner ||
-          configMeta.isSigner ||
-          configMeta.isWritable
-        ) {
-          throw new Error("InvalidMimirAtomicRefreshInstruction");
-        }
-        const pairKey = `${ringMeta.pubkey.toBase58()}:${configMeta.pubkey.toBase58()}`;
-        if (!validPairs.has(pairKey) || seenPairs.has(pairKey)) {
-          throw new Error("InvalidMimirAtomicRefreshInstruction");
-        }
-        seenPairs.add(pairKey);
-      }
-      continue;
-    }
     throw new Error("InvalidMimirAtomicRefreshInstruction");
   }
-  if (pendingSolConversionFeedTwap != null || pendingSolConversionRings.size > 0) {
+  if (pendingSolConversionRings.size > 0) {
     throw new Error("InvalidMimirAtomicRefreshInstruction");
   }
 }

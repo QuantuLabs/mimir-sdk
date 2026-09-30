@@ -1,4 +1,4 @@
-import { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeMimirBrowserCompositeSnapshotHeader, validateEnum, bitCountU64, decodeFeedTwapStateHeader, decodeSourceCapEntriesV2, validCapModelSourceTable, decodeLifecycleFeedConfigHeader, decodeFeedConfigHeader, decodeOracleRegistryHeader, decodeSourcingPlanHeader, decodeSourceConfigHeader, readRaydiumCpmmPoolObservationKey, readRaydiumCpmmPoolAmmConfig, raydiumCpmmPoolToken0IsBaseForFeed, raydiumCpmmPoolToken0IsBase, extractRaydiumCpmmNativeTwapObservationSample, raydiumCpmmObservationOffset, computeRaydiumCpmmNativeTwapPriceX64, assertRaydiumCpmmNativeTwapSampleMatchesPool } from "./internal/nativeMonoRefreshCore.js";
+import { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeMimirBrowserCompositeSnapshotHeader, validateEnum, decodeFeedTwapStateHeader, decodeLifecycleFeedConfigHeader, decodeFeedConfigHeader, decodeOracleRegistryHeader, decodeSourcingPlanHeader, decodeSourceConfigHeader, readRaydiumCpmmPoolObservationKey, readRaydiumCpmmPoolAmmConfig, raydiumCpmmPoolToken0IsBaseForFeed, raydiumCpmmPoolToken0IsBase, extractRaydiumCpmmNativeTwapObservationSample, raydiumCpmmObservationOffset, computeRaydiumCpmmNativeTwapPriceX64, assertRaydiumCpmmNativeTwapSampleMatchesPool } from "./internal/nativeMonoRefreshCore.js";
 export { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeFeedTwapStateHeader, decodeLifecycleFeedConfigHeader, decodeFeedConfigHeader, decodeOracleRegistryHeader, decodeSourcingPlanHeader, decodeSourceConfigHeader, decodeLifecycleFeedTwapSentinel, decodeLifecycleFeedSnapshotSentinel, readRaydiumCpmmPoolObservationKey, readMeteoraDlmmPoolObservationKey, readRaydiumCpmmPoolAmmConfig, raydiumCpmmPoolToken0IsBaseForFeed, raydiumCpmmPoolToken0IsBase, extractRaydiumCpmmNativeTwapObservationSample, computeRaydiumCpmmNativeTwapPriceX64, extractMeteoraDlmmNativeTwapSample, computeMeteoraDlmmNativeTwapPriceX64, METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS, METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS } from "./internal/nativeMonoRefreshCore.js";
 export type { MeteoraDlmmNativeTwapSample } from "./internal/nativeMonoRefreshCore.js";
 
@@ -8,7 +8,7 @@ export function decodeMixedBoundedSnapshotV1(input: Uint8Array) {
   if (snapshot.snapshotSource !== 5) throw new Error("InvalidMixedBoundedSnapshot");
   return { ...snapshot, snapshotSource: 5 as const };
 }
-import { decodeMimirBrowserSourceRingFields, decodeMimirBrowserSourceRingV1, decodeMimirBrowserSourceRingDammOnlyBTailV1,
+import { decodeMimirBrowserSourceRingFields, decodeMimirBrowserSourceRingV1,
   decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceTemporalModuleV1, decodeMimirBrowserCpmmQuietTemporalModuleV2 } from "./internal/nativeMonoRefreshCore.js";
 export { SOURCE_RING_DAMM_ONLYB_V1, SOURCE_TEMPORAL_MODULE_V1 } from "./internal/nativeMonoRefreshCore.js";
 import { createHash } from "node:crypto";
@@ -21,16 +21,12 @@ import {
   FEED_TWAP_HEADER_LEN,
   GOVERNANCE_ACTION_HEADER_LEN,
   GOVERNANCE_POLICY_HEADER_LEN,
-  ORACLE_ADMISSION_HEADER_LEN,
   EXECUTABLE_SOURCE_ADAPTER_MASK_V0,
-  FEED_BUCKET_HEADER_LEN,
   ADMIN_CONFIG_HEADER_LEN,
   FEED_FEE_VAULT_HEADER_LEN,
   COMPOSITE_COMPONENT_CONFIG_LEN,
   COMPOSITE_FEED_CONFIG_HEADER_LEN,
-  CAP_MODEL_ATTACKER_WEIGHT_THRESHOLD_BPS,
   CAP_MODEL_ECON_LOSS_BAND_BPS,
-  CAP_MODEL_MAX_SOURCES,
   CAP_MODEL_SOURCE_ENTRY_LEN,
   CAP_MODEL_VERSION_V2,
   FEE_SOURCE_DLMM_PAIR,
@@ -47,7 +43,6 @@ import {
   MAX_SOURCE_INDEX,
   MAX_TWAP_AGGREGATION_SOURCES,
   SOURCE_CONFIG_HEADER_LEN,
-  SOURCE_BUCKET_HEADER_LEN,
   SOURCE_RING_HEADER_LEN,
   SOURCE_RING_V1_HEADER_LEN,
   isKnownSourceAdapterType,
@@ -96,7 +91,6 @@ import type {
   FeedFeeVaultClaimSummary,
   FeedFeeVaultHeader,
   FeedConfigHeader,
-  FeedObservationBucketHeader,
   FeedReservationHeader,
   FeedSnapshotHeader,
   FeedTwapStateHeader,
@@ -104,12 +98,10 @@ import type {
   LifecycleSourcingPlanHeader,
   GovernanceActionHeader,
   GovernancePolicyHeader,
-  OracleAdmissionHeader,
   OracleRegistryHeader,
   SnapshotPolicy,
   SourceConfigHeader,
   SourceCapEntryV2,
-  SourceObservationBucketHeader,
   SourceObservationRingHeader,
   SourceObservationRingV1Header,
   SourcingPlanHeader,
@@ -119,7 +111,6 @@ import type {
 
 const {
   AnchorProvider,
-  AnchorStatus,
   CONFIG_OFFSETS,
   FEED_CONFIG_MAGIC,
   FEED_RESERVATION_MAGIC,
@@ -135,11 +126,6 @@ const {
   GovernanceActionStatus,
   GovernanceActionTargetKind,
   GovernancePolicyStatus,
-  ORACLE_ADMISSION_MAGIC,
-  ORACLE_ADMISSION_OFFSETS,
-  OracleAdmissionStatus,
-  FEED_BUCKET_MAGIC,
-  FEED_BUCKET_OFFSETS,
   ADMIN_CONFIG_MAGIC,
   ADMIN_CONFIG_OFFSETS,
   AdminConfigStatus,
@@ -165,8 +151,6 @@ const {
   SOURCE_CONFIG_MAGIC,
   SOURCE_OFFSETS,
   SOURCE_CAP_ENTRY_OFFSETS,
-  SOURCE_BUCKET_MAGIC,
-  SOURCE_BUCKET_OFFSETS,
   SOURCE_RING_MAGIC,
   SourceAdapterType,
   SourceDirection,
@@ -718,92 +702,6 @@ export function decodeGovernanceActionHeader(input: Uint8Array): GovernanceActio
     header.revision === 0n
   ) {
     throw new Error("InvalidGovernanceAction");
-  }
-  return header;
-}
-
-export function decodeOracleAdmissionHeader(input: Uint8Array): OracleAdmissionHeader {
-  const data = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
-  if (data.length < ORACLE_ADMISSION_HEADER_LEN) {
-    throw new Error("InvalidAccountData");
-  }
-  if (
-    !eqBytes(
-      data.subarray(
-        ORACLE_ADMISSION_OFFSETS.magic,
-        ORACLE_ADMISSION_OFFSETS.magic + 8,
-      ),
-      ORACLE_ADMISSION_MAGIC,
-    )
-  ) {
-    throw new Error("InvalidMagic");
-  }
-  if (readU16(data, ORACLE_ADMISSION_OFFSETS.version) !== VERSION_V0) {
-    throw new Error("UnsupportedVersion");
-  }
-  if (
-    readU16(data, ORACLE_ADMISSION_OFFSETS.headerLen) !==
-    ORACLE_ADMISSION_HEADER_LEN
-  ) {
-    throw new Error("InvalidHeaderLength");
-  }
-  if (
-    data
-      .subarray(
-        ORACLE_ADMISSION_OFFSETS.reserved0,
-        ORACLE_ADMISSION_OFFSETS.feedId,
-      )
-      .some((byte) => byte !== 0) ||
-    data
-      .subarray(
-        ORACLE_ADMISSION_OFFSETS.reservedTail,
-        ORACLE_ADMISSION_HEADER_LEN,
-      )
-      .some((byte) => byte !== 0)
-  ) {
-    throw new Error("InvalidAccountData");
-  }
-  const header = {
-    feedId: bytes32(data, ORACLE_ADMISSION_OFFSETS.feedId),
-    feedConfig: bytes32(data, ORACLE_ADMISSION_OFFSETS.feedConfig),
-    sourcingPlan: bytes32(data, ORACLE_ADMISSION_OFFSETS.sourcingPlan),
-    anchorPolicyHash: bytes32(
-      data,
-      ORACLE_ADMISSION_OFFSETS.anchorPolicyHash,
-    ),
-    oracleParityReportHash: bytes32(
-      data,
-      ORACLE_ADMISSION_OFFSETS.oracleParityReportHash,
-    ),
-    oracleParityProofHash: bytes32(
-      data,
-      ORACLE_ADMISSION_OFFSETS.oracleParityProofHash,
-    ),
-    tierAEvidenceBundleHash: bytes32(
-      data,
-      ORACLE_ADMISSION_OFFSETS.tierAEvidenceBundleHash,
-    ),
-    signerPubkeyHash: bytes32(data, ORACLE_ADMISSION_OFFSETS.signerPubkeyHash),
-    reportSlot: readU64(data, ORACLE_ADMISSION_OFFSETS.reportSlot),
-    validUntilSlot: readU64(data, ORACLE_ADMISSION_OFFSETS.validUntilSlot),
-    revision: readU64(data, ORACLE_ADMISSION_OFFSETS.revision),
-    status: data[ORACLE_ADMISSION_OFFSETS.status],
-    bump: data[ORACLE_ADMISSION_OFFSETS.bump],
-  };
-  validateEnum(header.status, OracleAdmissionStatus.Revoked);
-  if (
-    isZeroBytes(header.feedId) ||
-    isZeroBytes(header.feedConfig) ||
-    isZeroBytes(header.sourcingPlan) ||
-    isZeroBytes(header.anchorPolicyHash) ||
-    isZeroBytes(header.oracleParityReportHash) ||
-    isZeroBytes(header.oracleParityProofHash) ||
-    isZeroBytes(header.tierAEvidenceBundleHash) ||
-    isZeroBytes(header.signerPubkeyHash) ||
-    header.validUntilSlot < header.reportSlot ||
-    header.revision === 0n
-  ) {
-    throw new Error("InvalidOracleAdmission");
   }
   return header;
 }
@@ -1399,11 +1297,6 @@ export function decodeSourceObservationRingV1Header(input: Uint8Array): SourceOb
   return decodeMimirBrowserSourceRingV1(input);
 }
 
-/** Structural tail decoding only; callers still authenticate owner/PDA/context, Clock, freshness, quality, and caps. */
-export function decodeSourceObservationRingDammOnlyBTailV1(input: Uint8Array) {
-  return decodeMimirBrowserSourceRingDammOnlyBTailV1(input);
-}
-
 export function decodeSourceTemporalModuleV1(input: Uint8Array, ring: SourceObservationRingV1Header) {
   return decodeMimirBrowserSourceTemporalModuleV1(input, ring);
 }
@@ -1441,283 +1334,6 @@ export function verifySourceObservationRingHeader(
     clockSlot - activitySlot > BigInt(maxObservationAgeSlots)
   ) {
     throw new Error("StaleSourceActivity");
-  }
-}
-
-export function decodeSourceObservationBucketHeader(input: Uint8Array): SourceObservationBucketHeader {
-  const data = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
-  if (data.length < SOURCE_BUCKET_HEADER_LEN) throw new Error("InvalidAccountData");
-  if (
-    !eqBytes(
-      data.subarray(SOURCE_BUCKET_OFFSETS.magic, SOURCE_BUCKET_OFFSETS.magic + 8),
-      SOURCE_BUCKET_MAGIC,
-    )
-  ) {
-    throw new Error("InvalidMagic");
-  }
-  if (readU16(data, SOURCE_BUCKET_OFFSETS.version) !== VERSION_V0) {
-    throw new Error("UnsupportedVersion");
-  }
-  if (readU16(data, SOURCE_BUCKET_OFFSETS.headerLen) !== SOURCE_BUCKET_HEADER_LEN) {
-    throw new Error("InvalidHeaderLength");
-  }
-
-  const header = {
-    feedId: bytes32(data, SOURCE_BUCKET_OFFSETS.feedId),
-    sourceIndex: data[SOURCE_BUCKET_OFFSETS.sourceIndex],
-    status: data[SOURCE_BUCKET_OFFSETS.status],
-    ringVersion: readU16(data, SOURCE_BUCKET_OFFSETS.ringVersion),
-    bucketSpanSlots: readU16(data, SOURCE_BUCKET_OFFSETS.bucketSpanSlots),
-    updateCount: readU16(data, SOURCE_BUCKET_OFFSETS.updateCount),
-    bucketStartSlot: readU64(data, SOURCE_BUCKET_OFFSETS.bucketStartSlot),
-    firstObservationSlot: readU64(data, SOURCE_BUCKET_OFFSETS.firstObservationSlot),
-    newestObservationSlot: readU64(data, SOURCE_BUCKET_OFFSETS.newestObservationSlot),
-    sourceActivitySlotMin: readU64(data, SOURCE_BUCKET_OFFSETS.sourceActivitySlotMin),
-    openPriceX64: readU128(data, SOURCE_BUCKET_OFFSETS.openPriceX64),
-    closePriceX64: readU128(data, SOURCE_BUCKET_OFFSETS.closePriceX64),
-    minPriceX64: readU128(data, SOURCE_BUCKET_OFFSETS.minPriceX64),
-    maxPriceX64: readU128(data, SOURCE_BUCKET_OFFSETS.maxPriceX64),
-    sumPriceX64: readU128(data, SOURCE_BUCKET_OFFSETS.sumPriceX64),
-    sumWeight: readU128(data, SOURCE_BUCKET_OFFSETS.sumWeight),
-    depthTo50BpsMin: readU128(data, SOURCE_BUCKET_OFFSETS.depthTo50BpsMin),
-    liquidityMin: readU128(data, SOURCE_BUCKET_OFFSETS.liquidityMin),
-    confidenceMaxBps: readU16(data, SOURCE_BUCKET_OFFSETS.confidenceMaxBps),
-    spreadMaxBps: readU16(data, SOURCE_BUCKET_OFFSETS.spreadMaxBps),
-    sourceConfigRevision: readU64(data, SOURCE_BUCKET_OFFSETS.sourceConfigRevision),
-    sourceSetRevision: readU64(data, SOURCE_BUCKET_OFFSETS.sourceSetRevision),
-    sourceRing: bytes32(data, SOURCE_BUCKET_OFFSETS.sourceRing),
-    selectedPlanHash: bytes32(data, SOURCE_BUCKET_OFFSETS.selectedPlanHash),
-    lastObservationHash: bytes32(data, SOURCE_BUCKET_OFFSETS.lastObservationHash),
-    bump: data[SOURCE_BUCKET_OFFSETS.bump],
-    econLossFloorMinNative: readU128(
-      data,
-      SOURCE_BUCKET_OFFSETS.econLossFloorMinNative,
-    ),
-    capitalRequiredFloorMinNative: readU128(
-      data,
-      SOURCE_BUCKET_OFFSETS.capitalRequiredFloorMinNative,
-    ),
-    econLossBandBps: readU16(data, SOURCE_BUCKET_OFFSETS.econLossBandBps),
-    sourceWeightBps: readU16(data, SOURCE_BUCKET_OFFSETS.sourceWeightBps),
-    routeCorrelationGroup: readU16(
-      data,
-      SOURCE_BUCKET_OFFSETS.routeCorrelationGroup,
-    ),
-    capModelFlags: readU16(data, SOURCE_BUCKET_OFFSETS.capModelFlags),
-  };
-
-  validateEnum(header.status, SourceStatus.Paused);
-  const zero = new Uint8Array(32);
-  const bucketEndSlot = header.bucketStartSlot + BigInt(header.bucketSpanSlots);
-  if (
-    header.sourceIndex > MAX_SOURCE_INDEX ||
-    header.bucketSpanSlots === 0 ||
-    header.updateCount === 0 ||
-    header.firstObservationSlot < header.bucketStartSlot ||
-    header.newestObservationSlot < header.firstObservationSlot ||
-    header.newestObservationSlot >= bucketEndSlot ||
-    header.sourceActivitySlotMin > header.newestObservationSlot ||
-    header.openPriceX64 === 0n ||
-    header.closePriceX64 === 0n ||
-    header.minPriceX64 === 0n ||
-    header.maxPriceX64 === 0n ||
-    header.minPriceX64 > header.maxPriceX64 ||
-    header.sumPriceX64 === 0n ||
-    header.sumWeight === 0n ||
-    header.depthTo50BpsMin === 0n ||
-    header.liquidityMin === 0n ||
-    header.confidenceMaxBps > 10_000 ||
-    header.spreadMaxBps > 10_000 ||
-    header.sourceConfigRevision === 0n ||
-    header.sourceSetRevision === 0n ||
-    eqBytes(header.sourceRing, zero) ||
-    eqBytes(header.selectedPlanHash, zero) ||
-    eqBytes(header.lastObservationHash, zero) ||
-    header.econLossFloorMinNative === 0n ||
-    header.capitalRequiredFloorMinNative === 0n ||
-    header.econLossBandBps !== CAP_MODEL_ECON_LOSS_BAND_BPS ||
-    header.sourceWeightBps === 0 ||
-    header.sourceWeightBps > 10_000
-  ) {
-    throw new Error("InvalidSourceBucket");
-  }
-  return header;
-}
-
-export function verifySourceObservationBucketHeader(
-  bucket: SourceObservationBucketHeader,
-  expectedFeedId: Uint8Array,
-  expectedSourceIndex: number,
-  expectedRingVersion: number,
-  expectedBucketSpanSlots: number,
-  expectedBucketStartSlot: bigint,
-  expectedSourceRing: Uint8Array,
-  expectedPlanHash: Uint8Array,
-): void {
-  if (
-    !eqBytes(bucket.feedId, expectedFeedId) ||
-    bucket.sourceIndex !== expectedSourceIndex ||
-    bucket.ringVersion !== expectedRingVersion ||
-    bucket.bucketSpanSlots !== expectedBucketSpanSlots ||
-    bucket.bucketStartSlot !== expectedBucketStartSlot ||
-    !eqBytes(bucket.sourceRing, expectedSourceRing)
-  ) {
-    throw new Error("InvalidSourceBucket");
-  }
-  if (bucket.status !== SourceStatus.Active) throw new Error("SourceBucketNotActive");
-  if (!eqBytes(bucket.selectedPlanHash, expectedPlanHash)) throw new Error("InvalidPlan");
-}
-
-export function decodeFeedObservationBucketHeader(input: Uint8Array): FeedObservationBucketHeader {
-  const data = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
-  if (data.length < FEED_BUCKET_HEADER_LEN) throw new Error("InvalidAccountData");
-  if (!eqBytes(data.subarray(FEED_BUCKET_OFFSETS.magic, FEED_BUCKET_OFFSETS.magic + 8), FEED_BUCKET_MAGIC)) {
-    throw new Error("InvalidMagic");
-  }
-  if (readU16(data, FEED_BUCKET_OFFSETS.version) !== VERSION_V0) {
-    throw new Error("UnsupportedVersion");
-  }
-  if (readU16(data, FEED_BUCKET_OFFSETS.headerLen) !== FEED_BUCKET_HEADER_LEN) {
-    throw new Error("InvalidHeaderLength");
-  }
-
-  const sourceTableCount = data[FEED_BUCKET_OFFSETS.sourceTableCount];
-  if (sourceTableCount === 0) {
-    throw new Error("InvalidFeedBucket");
-  }
-
-  const header = {
-    feedId: bytes32(data, FEED_BUCKET_OFFSETS.feedId),
-    twapVersion: readU16(data, FEED_BUCKET_OFFSETS.twapVersion),
-    status: data[FEED_BUCKET_OFFSETS.status],
-    sourceCount: data[FEED_BUCKET_OFFSETS.sourceCount],
-    bucketSpanSlots: readU16(data, FEED_BUCKET_OFFSETS.bucketSpanSlots),
-    coverageRatioBps: readU16(data, FEED_BUCKET_OFFSETS.coverageRatioBps),
-    bucketStartSlot: readU64(data, FEED_BUCKET_OFFSETS.bucketStartSlot),
-    firstObservationSlot: readU64(data, FEED_BUCKET_OFFSETS.firstObservationSlot),
-    newestObservationSlot: readU64(data, FEED_BUCKET_OFFSETS.newestObservationSlot),
-    sourceActivitySlotMin: readU64(data, FEED_BUCKET_OFFSETS.sourceActivitySlotMin),
-    openPriceX64: readU128(data, FEED_BUCKET_OFFSETS.openPriceX64),
-    closePriceX64: readU128(data, FEED_BUCKET_OFFSETS.closePriceX64),
-    twapPriceX64: readU128(data, FEED_BUCKET_OFFSETS.twapPriceX64),
-    minPriceX64: readU128(data, FEED_BUCKET_OFFSETS.minPriceX64),
-    maxPriceX64: readU128(data, FEED_BUCKET_OFFSETS.maxPriceX64),
-    sumPriceX64: readU128(data, FEED_BUCKET_OFFSETS.sumPriceX64),
-    sumWeight: readU128(data, FEED_BUCKET_OFFSETS.sumWeight),
-    depthTo50BpsMin: readU128(data, FEED_BUCKET_OFFSETS.depthTo50BpsMin),
-    liquidityMin: readU128(data, FEED_BUCKET_OFFSETS.liquidityMin),
-    confidenceMaxBps: readU16(data, FEED_BUCKET_OFFSETS.confidenceMaxBps),
-    spreadMaxBps: readU16(data, FEED_BUCKET_OFFSETS.spreadMaxBps),
-    maxDispersionBps: readU16(data, FEED_BUCKET_OFFSETS.maxDispersionBps),
-    revision: readU64(data, FEED_BUCKET_OFFSETS.revision),
-    sourceSetRevision: readU64(data, FEED_BUCKET_OFFSETS.sourceSetRevision),
-    sourceMask: readU64(data, FEED_BUCKET_OFFSETS.sourceMask),
-    sourceBucketUpdateCountSum: readU64(data, FEED_BUCKET_OFFSETS.sourceBucketUpdateCountSum),
-    selectedPlanHash: bytes32(data, FEED_BUCKET_OFFSETS.selectedPlanHash),
-    correlationMaskHash: bytes32(data, FEED_BUCKET_OFFSETS.correlationMaskHash),
-    aggregationHash: bytes32(data, FEED_BUCKET_OFFSETS.aggregationHash),
-    bump: data[FEED_BUCKET_OFFSETS.bump],
-    attackerSetEconLossFloorNative: readU128(
-      data,
-      FEED_BUCKET_OFFSETS.attackerSetEconLossFloorNative,
-    ),
-    attackerSetCapitalRequiredFloorNative: readU128(
-      data,
-      FEED_BUCKET_OFFSETS.attackerSetCapitalRequiredFloorNative,
-    ),
-    attackerSetWeightBps: readU16(
-      data,
-      FEED_BUCKET_OFFSETS.attackerSetWeightBps,
-    ),
-    attackerSetSourceCount: data[FEED_BUCKET_OFFSETS.attackerSetSourceCount],
-    effectiveSourceCount: data[FEED_BUCKET_OFFSETS.effectiveSourceCount],
-    capModelFlags: readU16(data, FEED_BUCKET_OFFSETS.capModelFlags),
-    econLossBandBps: readU16(data, FEED_BUCKET_OFFSETS.econLossBandBps),
-    attackerSourceMask: readU64(data, FEED_BUCKET_OFFSETS.attackerSourceMask),
-    sourceTableCount,
-    sourceCapEntries: decodeSourceCapEntriesV2(
-      data,
-      FEED_BUCKET_OFFSETS.sourceTable,
-      sourceTableCount,
-    ),
-  };
-
-  validateEnum(header.status, TwapStatus.Paused);
-  const zero = new Uint8Array(32);
-  const bucketEndSlot = header.bucketStartSlot + BigInt(header.bucketSpanSlots);
-  if (
-    header.sourceCount === 0 ||
-    header.sourceCount > MAX_TWAP_AGGREGATION_SOURCES ||
-    header.bucketSpanSlots === 0 ||
-    header.coverageRatioBps > 10_000 ||
-    header.firstObservationSlot < header.bucketStartSlot ||
-    header.newestObservationSlot < header.firstObservationSlot ||
-    header.newestObservationSlot >= bucketEndSlot ||
-    header.sourceActivitySlotMin > header.newestObservationSlot ||
-    header.openPriceX64 === 0n ||
-    header.closePriceX64 === 0n ||
-    header.twapPriceX64 === 0n ||
-    header.minPriceX64 === 0n ||
-    header.maxPriceX64 === 0n ||
-    header.minPriceX64 > header.maxPriceX64 ||
-    header.sumPriceX64 === 0n ||
-    header.sumWeight === 0n ||
-    header.depthTo50BpsMin === 0n ||
-    header.liquidityMin === 0n ||
-    header.confidenceMaxBps > 10_000 ||
-    header.spreadMaxBps > 10_000 ||
-    header.maxDispersionBps > 10_000 ||
-    header.revision === 0n ||
-    header.sourceSetRevision === 0n ||
-    header.sourceMask === 0n ||
-    bitCountU64(header.sourceMask) < header.sourceCount ||
-    header.sourceBucketUpdateCountSum === 0n ||
-    eqBytes(header.selectedPlanHash, zero) ||
-    eqBytes(header.correlationMaskHash, zero) ||
-    eqBytes(header.aggregationHash, zero) ||
-    header.attackerSetEconLossFloorNative === 0n ||
-    header.attackerSetCapitalRequiredFloorNative === 0n ||
-    header.attackerSetWeightBps < CAP_MODEL_ATTACKER_WEIGHT_THRESHOLD_BPS ||
-    header.attackerSetWeightBps > 10_000 ||
-    header.attackerSetSourceCount === 0 ||
-    header.attackerSetSourceCount > CAP_MODEL_MAX_SOURCES ||
-    header.effectiveSourceCount === 0 ||
-    header.effectiveSourceCount > CAP_MODEL_MAX_SOURCES ||
-    header.attackerSetSourceCount > header.effectiveSourceCount ||
-    header.econLossBandBps !== CAP_MODEL_ECON_LOSS_BAND_BPS ||
-    header.attackerSourceMask === 0n ||
-    header.sourceTableCount === 0 ||
-    header.sourceTableCount > CAP_MODEL_MAX_SOURCES ||
-    !validCapModelSourceTable(header)
-  ) {
-    throw new Error("InvalidFeedBucket");
-  }
-  return header;
-}
-
-export function verifyFeedObservationBucketHeader(
-  bucket: FeedObservationBucketHeader,
-  expectedFeedId: Uint8Array,
-  expectedTwapVersion: number,
-  expectedBucketSpanSlots: number,
-  expectedBucketStartSlot: bigint,
-  expectedPlanHash: Uint8Array,
-  expectedCorrelationMaskHash: Uint8Array,
-): void {
-  if (
-    !eqBytes(bucket.feedId, expectedFeedId) ||
-    bucket.twapVersion !== expectedTwapVersion ||
-    bucket.bucketSpanSlots !== expectedBucketSpanSlots ||
-    bucket.bucketStartSlot !== expectedBucketStartSlot
-  ) {
-    throw new Error("InvalidFeedBucket");
-  }
-  if (bucket.status !== TwapStatus.Active) throw new Error("FeedBucketNotActive");
-  if (
-    !eqBytes(bucket.selectedPlanHash, expectedPlanHash) ||
-    !eqBytes(bucket.correlationMaskHash, expectedCorrelationMaskHash)
-  ) {
-    throw new Error("InvalidPlan");
   }
 }
 
@@ -1822,18 +1438,12 @@ export function verifySnapshotHeader(
   if (header.confidenceBps > policy.maxConfidenceBps) throw new Error("ConfidenceTooWide");
   if (header.dispersionBps > policy.maxDispersionBps) throw new Error("DispersionTooWide");
   if (header.riskTier === RiskTier.TierA) {
-    const anchored =
-      (header.anchorProvider === AnchorProvider.ExternalPrimary ||
-        header.anchorProvider === AnchorProvider.ExternalSecondary ||
-        header.anchorProvider === AnchorProvider.Custom) &&
-      header.anchorStatus === AnchorStatus.Ok &&
-      eqBytes(header.anchorPolicyHash, policy.expectedAnchorPolicyHash);
     const nativeException =
       header.anchorProvider === AnchorProvider.NativeOnlyException &&
       (policy.flags & VerifyFlags.AllowNativeException) !== 0 &&
       eqBytes(header.nativeExceptionHash, policy.expectedNativeExceptionHash) &&
       !eqBytes(policy.expectedNativeExceptionHash, new Uint8Array(32));
-    if (!anchored && !nativeException) throw new Error("AnchorNotOk");
+    if (!nativeException) throw new Error("AnchorNotOk");
   }
   const verifiedMaxRecommendedNotional =
     capV2VerifiedMaxRecommendedNotional(header);

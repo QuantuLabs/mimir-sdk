@@ -30,9 +30,6 @@ export interface EvaluateTierAAnchorPolicyArgs {
 export type TierAAnchorPolicyFailureCode =
   | "FeedMismatch"
   | "AnchorProviderInvalid"
-  | "ProviderProgramMissing"
-  | "ProviderFeedMissing"
-  | "PublisherCountTooLow"
   | "NativeExceptionNotAllowed"
   | "NativeExceptionMismatch";
 
@@ -159,14 +156,6 @@ function u64le(value: bigint): Buffer {
   return out;
 }
 
-function isAnchoredProvider(provider: number): boolean {
-  return (
-    provider === AnchorProvider.ExternalPrimary ||
-    provider === AnchorProvider.ExternalSecondary ||
-    provider === AnchorProvider.Custom
-  );
-}
-
 export function computeTierAAnchorPolicyHash(
   policy: TierAAnchorPolicy,
 ): Buffer {
@@ -200,21 +189,7 @@ export function evaluateTierAAnchorPolicy(
     assertBytes32(args.expectedFeedId, "Expected32Bytes");
     failures.push({ code: "FeedMismatch" });
   }
-  if (isAnchoredProvider(policy.anchorProvider)) {
-    if (isZeroBytes(policy.providerProgramId)) {
-      failures.push({ code: "ProviderProgramMissing" });
-    }
-    if (isZeroBytes(policy.providerFeedHash)) {
-      failures.push({ code: "ProviderFeedMissing" });
-    }
-    if (policy.minPublisherCount === 0) {
-      failures.push({
-        code: "PublisherCountTooLow",
-        actual: 0,
-        required: 1,
-      });
-    }
-  } else if (policy.anchorProvider === AnchorProvider.NativeOnlyException) {
+  if (policy.anchorProvider === AnchorProvider.NativeOnlyException) {
     if (args.allowNativeOnlyException !== true) {
       failures.push({ code: "NativeExceptionNotAllowed" });
     }
@@ -237,7 +212,7 @@ export function evaluateTierAAnchorPolicy(
     failures.push({
       code: "AnchorProviderInvalid",
       actual: policy.anchorProvider,
-      required: "ExternalPrimary|ExternalSecondary|Custom|NativeOnlyException",
+      required: "NativeOnlyException",
     });
   }
   return {

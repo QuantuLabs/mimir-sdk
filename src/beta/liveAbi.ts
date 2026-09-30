@@ -1,5 +1,5 @@
 import type { Address } from "@solana/kit";
-import { decodeMimirBrowserSourceRingV1, decodeMimirBrowserSourceRingDammOnlyBTailV1,
+import { decodeMimirBrowserSourceRingV1,
   decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
 import { deriveMimirBetaPda, mimirBetaHashv } from "./abi.js";
 import { addressBytes, bytesEqual, isZeroBytes, utf8 } from "./bytes.js";
@@ -131,11 +131,6 @@ export function decodeMimirBetaLiveSource(data: Uint8Array) {
 
 export function decodeMimirBetaLiveRing(data: Uint8Array) {
   return decodeMimirBrowserSourceRingV1(data);
-}
-
-/** Structural tail decoding only; owner/PDA/context/Clock/freshness/quality/caps remain caller checks. */
-export function decodeMimirBetaLiveRingDammOnlyBTailV1(data: Uint8Array) {
-  return decodeMimirBrowserSourceRingDammOnlyBTailV1(data);
 }
 
 export function decodeMimirBetaLiveSourceTemporalModuleV1(data: Uint8Array, ring: ReturnType<typeof decodeMimirBetaLiveRing>) {

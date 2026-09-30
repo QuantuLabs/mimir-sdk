@@ -36,21 +36,9 @@ function assertU16(value: number, name: string): void {
   }
 }
 
-function assertU64(value: bigint, name: string): void {
-  if (value < 0n || value > (1n << 64n) - 1n) {
-    throw new Error(name);
-  }
-}
-
 function u16Le(value: number): Buffer {
   const out = Buffer.alloc(2);
   out.writeUInt16LE(value, 0);
-  return out;
-}
-
-function u64Le(value: bigint): Buffer {
-  const out = Buffer.alloc(8);
-  out.writeBigUInt64LE(value, 0);
   return out;
 }
 
@@ -167,23 +155,6 @@ export function findGovernanceActionPda(
   );
 }
 
-export function findOracleAdmissionPda(
-  feedId: Uint8Array,
-  oracleParityReportHash: Uint8Array,
-  programId = CANONICAL_MIMIR_PROGRAM_ID,
-): [PublicKey, number] {
-  assertFeedId(feedId);
-  if (oracleParityReportHash.length !== 32) throw new Error("Expected32Bytes");
-  return findProgramAddressCached(
-    [
-      Buffer.from("oracle_admission"),
-      Buffer.from(feedId),
-      Buffer.from(oracleParityReportHash),
-    ],
-    programId,
-  );
-}
-
 export function findSourcingPlanPda(
   feedId: Uint8Array,
   planId: number,
@@ -293,56 +264,5 @@ export function findMeteoraDlmmObservationStatePda(
   return findProgramAddressCached(
     [Buffer.from("oracle"), pool.toBuffer()],
     METEORA_DLMM_PROGRAM_ID,
-  );
-}
-
-export function findSourceBucketPda(
-  feedId: Uint8Array,
-  sourceIndex: number,
-  ringVersion: number,
-  bucketSpanSlots: number,
-  bucketStartSlot: bigint,
-  programId = CANONICAL_MIMIR_PROGRAM_ID,
-): [PublicKey, number] {
-  assertFeedId(feedId);
-  assertSourceIndex(sourceIndex);
-  assertU16(ringVersion, "InvalidRingVersion");
-  assertU16(bucketSpanSlots, "InvalidBucketSpanSlots");
-  if (bucketSpanSlots === 0) throw new Error("InvalidBucketSpanSlots");
-  assertU64(bucketStartSlot, "InvalidBucketStartSlot");
-  return findProgramAddressCached(
-    [
-      Buffer.from("source_bucket"),
-      Buffer.from(feedId),
-      Buffer.from([sourceIndex]),
-      u16Le(ringVersion),
-      u16Le(bucketSpanSlots),
-      u64Le(bucketStartSlot),
-    ],
-    programId,
-  );
-}
-
-export function findFeedBucketPda(
-  feedId: Uint8Array,
-  twapVersion: number,
-  bucketSpanSlots: number,
-  bucketStartSlot: bigint,
-  programId = CANONICAL_MIMIR_PROGRAM_ID,
-): [PublicKey, number] {
-  assertFeedId(feedId);
-  assertU16(twapVersion, "InvalidTwapVersion");
-  assertU16(bucketSpanSlots, "InvalidBucketSpanSlots");
-  if (bucketSpanSlots === 0) throw new Error("InvalidBucketSpanSlots");
-  assertU64(bucketStartSlot, "InvalidBucketStartSlot");
-  return findProgramAddressCached(
-    [
-      Buffer.from("feed_bucket"),
-      Buffer.from(feedId),
-      u16Le(twapVersion),
-      u16Le(bucketSpanSlots),
-      u64Le(bucketStartSlot),
-    ],
-    programId,
   );
 }

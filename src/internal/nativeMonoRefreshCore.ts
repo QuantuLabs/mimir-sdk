@@ -658,12 +658,6 @@ export function decodeMimirBrowserCpmmQuietTemporalModuleV2(
   };
 }
 
-export function decodeMimirBrowserSourceRingDammOnlyBTailV1(input: Uint8Array): DammOnlyBIntervalTailV1 | null {
-  if (input.byteLength === SOURCE_RING_V1_HEADER_LEN) return null;
-  const emptyRing = { newestSlot: U64_MAX } as SourceObservationRingV1Header;
-  return decodeMimirBrowserSourceTemporalModuleV1(input, emptyRing).dammOnlyBTail;
-}
-
 
 export const MIMIR_NATIVE_CLOCK_ADDRESS = "SysvarC1ock11111111111111111111111111111111" as Address;
 export function readMimirMonoPreviousRevisions(snapshot: Uint8Array, twap: Uint8Array) {
@@ -1541,12 +1535,7 @@ const QuoteStatus = {
 } as const;
 const AnchorProvider = {
   None: 0,
-  ExternalPrimary: 1,
-  ExternalSecondary: 2,
-  Custom: 3,
   NativeOnlyException: 4,
-  Pyth: 1,
-  Switchboard: 2,
 } as const;
 const AnchorStatus = {
   Ok: 0,

@@ -44,7 +44,6 @@ export interface MimirBetaInstruction {
 
 export type MimirBetaOwnershipVerificationStatus =
   | "verified"
-  | "legacy-v0-unlinked"
   | "not-found"
   | "unverified";
 

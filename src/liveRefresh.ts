@@ -99,7 +99,6 @@ import { canonicalJson } from "./beta/bytes.js";
 import { MimirBetaError } from "./beta/errors.js";
 import { parseMimirProgramError } from "./errors.js";
 import {
-  createRefreshCpmmNativeTwapSourceAndFeedTwapInstruction,
   createRefreshFeedTwapFromRingsAndSnapshotInstruction,
   createRefreshClassicAtomicLiteSnapshotV1Instruction,
   createRefreshClassicMixedBoundedSnapshotV1Instruction,
