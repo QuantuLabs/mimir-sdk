@@ -1927,14 +1927,12 @@ export async function buildMimirLiveRefreshPlan(
   if (args.registryVersion !== 0) {
     throw new Error("UnsupportedMimirLiveRegistryVersion");
   }
-  const snapshotVerifierConfigData = Buffer.from(configAccount.data.subarray(0, FEED_CONFIG_HEADER_LEN));
-  snapshotVerifierConfigData.writeUInt16LE(0, 8); snapshotVerifierConfigData.writeUInt16LE(FEED_CONFIG_HEADER_LEN, 10);
   verifyFeedSnapshotAccount({
     snapshot: feedSnapshotPda,
     owner: snapshotAccount.owner,
     data: snapshotAccount.data,
     policy: snapshotPolicy,
-    feedConfig: { pubkey: feedConfigPda, owner: configAccount.owner, data: snapshotVerifierConfigData },
+    feedConfig: { pubkey: feedConfigPda, owner: configAccount.owner, data: configAccount.data },
     registry: { pubkey: oracleRegistryPda, owner: registryAccount.owner, data: registryAccount.data },
     sourcingPlan: { pubkey: sourcingPlanPda, owner: planAccount.owner, data: planAccount.data },
     feedTwap: { pubkey: feedTwapPda, owner: twapAccount.owner, data: twapAccount.data },

@@ -2329,7 +2329,7 @@ export function decodeLifecycleFeedConfigHeader(
   const legacy = Uint8Array.from(data.subarray(0, FEED_CONFIG_HEADER_LEN));
   view(legacy).setUint16(CONFIG_OFFSETS.version, VERSION_V0, true);
   view(legacy).setUint16(CONFIG_OFFSETS.headerLen, FEED_CONFIG_HEADER_LEN, true);
-  const header = decodeFeedConfigHeader(legacy);
+  const header = decodeFeedConfigPrefix(legacy);
   const identityAsset = bytes32(data, FEED_CONFIG_IDENTITY_ASSET_OFFSET);
   if (isZeroBytes(identityAsset)) {
     throw new Error("InvalidLifecycleFeedConfig");
@@ -2338,6 +2338,10 @@ export function decodeLifecycleFeedConfigHeader(
 }
 
 export function decodeFeedConfigHeader(input: Uint8Array): FeedConfigHeader {
+  return decodeLifecycleFeedConfigHeader(input);
+}
+
+function decodeFeedConfigPrefix(input: Uint8Array): FeedConfigHeader {
   const data = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
   if (data.length < FEED_CONFIG_HEADER_LEN) {
     throw new Error("InvalidAccountData");

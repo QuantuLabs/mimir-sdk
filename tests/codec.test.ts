@@ -3,7 +3,7 @@ import {
   createHash,
   sign as signMessage,
   } from "node:crypto";
-import { decodeMimirBrowserCompositeSnapshotHeader } from "../src/internal/nativeMonoRefreshCore.js";
+import { decodeMimirBrowserCompositeSnapshotHeader, decodeMimirBrowserSourceRingFields } from "../src/internal/nativeMonoRefreshCore.js";
 import { createMimirBetaReconciliationSemanticHash } from "../src/beta/reconciliation.js";
 import { bytesAddress } from "../src/beta/bytes.js";
 import { sourceAdapterSupportsVersion as betaSourceAdapterSupportsVersion } from "../src/beta/types.js";
@@ -2054,7 +2054,7 @@ assert.throws(
   () => normalizedCpmmPriceX64(1n, 1n, 6, 6, 99),
   /InvalidSourceConfig/,
 );
-const nativeTwapFeedConfig = decodeFeedConfigHeader(buildTestFeedConfigHeader());
+const nativeTwapFeedConfig = decodeFeedConfigHeader(toTestFeedConfigV1(buildTestFeedConfigHeader()));
 const nativeTwapSourceConfig = decodeSourceConfigHeader(
   buildTestCpmmSourceConfigHeader(),
 );
@@ -2290,7 +2290,7 @@ assert.throws(
   /InvalidRaydiumCpmmObservationState/,
 );
 
-const nativeDlmmFeedConfig = decodeFeedConfigHeader(buildTestFeedConfigHeader());
+const nativeDlmmFeedConfig = decodeFeedConfigHeader(toTestFeedConfigV1(buildTestFeedConfigHeader()));
 const nativeDlmmSourceConfig = decodeSourceConfigHeader(buildTestMeteoraDlmmSourceConfigHeader());
 const nativeDlmmPoolAddress = new PublicKey(nativeDlmmSourceConfig.poolOrMarket);
 const canonicalNativeDlmmObservationStatePda = PublicKey.findProgramAddressSync(
@@ -2464,7 +2464,7 @@ const bundleSourceRingData = currentRing(
   },
 );
 const bundleSnapshotHeader = decodeFeedSnapshotHeader(bundleSnapshotData);
-const bundleFeedConfigHeader = decodeFeedConfigHeader(bundleFeedConfigData);
+const bundleFeedConfigHeader = decodeFeedConfigHeader(toTestFeedConfigV1(bundleFeedConfigData));
 const bundleTwapHeader = decodeFeedTwapStateHeader(bundleTwapData);
 const bundlePlanHeader = decodeSourcingPlanHeader(bundlePlanData);
 const bundleSourceConfigHeader = decodeSourceConfigHeader(
@@ -2827,26 +2827,26 @@ assert.throws(
     }),
   /UnexpectedSnapshotRevision/,
 );
-const feedConfigHeader = decodeFeedConfigHeader(buildTestFeedConfigHeader());
+const feedConfigHeader = decodeFeedConfigHeader(toTestFeedConfigV1(buildTestFeedConfigHeader()));
 assert.throws(
   () =>
-    decodeFeedConfigHeader(
+    decodeFeedConfigHeader(toTestFeedConfigV1(
       buildTestFeedConfigHeader((data) => {
         Buffer.alloc(32).copy(data, CONFIG_OFFSETS.baseMint);
       }),
-    ),
+    )),
   /InvalidFeedConfig/,
 );
 assert.throws(
   () =>
-    decodeFeedConfigHeader(
+    decodeFeedConfigHeader(toTestFeedConfigV1(
       buildTestFeedConfigHeader((data) => {
         Buffer.from(data.subarray(CONFIG_OFFSETS.baseMint, CONFIG_OFFSETS.baseMint + 32)).copy(
           data,
           CONFIG_OFFSETS.quoteMint,
         );
       }),
-    ),
+    )),
   /InvalidFeedConfig/,
 );
 verifyFeedConfigForSnapshot(
@@ -2857,11 +2857,11 @@ verifyFeedConfigForSnapshot(
 assert.throws(
   () =>
     verifyFeedConfigForSnapshot(
-      decodeFeedConfigHeader(
+      decodeFeedConfigHeader(toTestFeedConfigV1(
         buildTestFeedConfigHeader((data) => {
           Buffer.alloc(32, 88).copy(data, CONFIG_OFFSETS.anchorPolicyHash);
         }),
-      ),
+      )),
       header,
       defaultTestSnapshotPolicy(),
     ),
@@ -3860,7 +3860,7 @@ const pausedFeedConfig = buildTestFeedConfigHeader((data) => {
 assert.throws(
   () =>
     verifyFeedConfigForSnapshot(
-      decodeFeedConfigHeader(pausedFeedConfig),
+      decodeFeedConfigHeader(toTestFeedConfigV1(pausedFeedConfig)),
       header,
       defaultTestSnapshotPolicy(),
     ),
@@ -4025,6 +4025,22 @@ assert.throws(() => decodeSourceObservationRingHeader(buildTestSourceObservation
 }
 assert.throws(() => decodeLifecycleFeedConfigHeader(buildTestFeedConfigHeader()), /InvalidLifecycleFeedConfig/);
 assert.deepEqual(decodeLifecycleFeedConfigHeader(toTestFeedConfigV1(buildTestFeedConfigHeader())).identityAsset, new Uint8Array(32).fill(44));
+const currentSpotRing = decodeSourceObservationRingHeader(currentRing());
+verifySourceObservationRingHeader(currentSpotRing, TEST_FEED_ID, 0, CURRENT_RING_VERSION, TEST_PLAN_HASH, TEST_CLOCK_SLOT, 5);
+const retiredRing0 = decodeMimirBrowserSourceRingFields(buildTestSourceObservationRingHeader());
+assert.throws(
+  () => verifySourceObservationRingHeader(retiredRing0, retiredRing0.feedId, retiredRing0.sourceIndex, retiredRing0.ringVersion, retiredRing0.selectedPlanHash, retiredRing0.newestSlot + 1n, 100),
+  /InvalidSourceRing/,
+);
+assert.throws(
+  () => verifySourceObservationRingHeader({ ...currentSpotRing, observationKind: ObservationKind.Bucket }, TEST_FEED_ID, 0, CURRENT_RING_VERSION, TEST_PLAN_HASH, TEST_CLOCK_SLOT, 5),
+  /InvalidSourceRing/,
+);
+assert.throws(
+  () => verifySourceObservationRingHeader(currentSpotRing, TEST_FEED_ID, 0, 0, TEST_PLAN_HASH, TEST_CLOCK_SLOT, 5),
+  /InvalidSourceRing/,
+);
+assert.throws(() => decodeFeedConfigHeader(buildTestFeedConfigHeader()), /InvalidLifecycleFeedConfig/);
 const pausedSourceRing = { ...decodeSourceObservationRingHeader(currentRing()), status: SourceStatus.Paused };
 assert.throws(
   () =>
@@ -4230,9 +4246,20 @@ verifyFeedSnapshotAccount({
   feedConfig: {
     pubkey: feedConfig,
     owner: MIMIR_PROGRAM_ID,
-    data: buildTestFeedConfigHeader(),
+    data: toTestFeedConfigV1(buildTestFeedConfigHeader()),
   },
 });
+assert.throws(
+  () =>
+    verifyFeedSnapshotAccount({
+      snapshot,
+      owner: MIMIR_PROGRAM_ID,
+      data: buildTestSnapshotHeader(),
+      policy: livePolicy,
+      feedConfig: { pubkey: feedConfig, owner: MIMIR_PROGRAM_ID, data: buildTestFeedConfigHeader() },
+    }),
+  /InvalidLifecycleFeedConfig/,
+);
 const registryPolicy = {
   ...livePolicy,
   flags: livePolicy.flags | VerifyFlags.RequireLiveRegistry,
@@ -4245,7 +4272,7 @@ verifyFeedSnapshotAccount({
   feedConfig: {
     pubkey: feedConfig,
     owner: MIMIR_PROGRAM_ID,
-    data: buildTestFeedConfigHeader(),
+    data: toTestFeedConfigV1(buildTestFeedConfigHeader()),
   },
   registry: {
     pubkey: registry,
@@ -4265,7 +4292,7 @@ verifyFeedSnapshotAccount({
   feedConfig: {
     pubkey: feedConfig,
     owner: MIMIR_PROGRAM_ID,
-    data: buildTestFeedConfigHeader(),
+    data: toTestFeedConfigV1(buildTestFeedConfigHeader()),
   },
   registry: {
     pubkey: registry,
@@ -4288,7 +4315,7 @@ assert.throws(
       feedConfig: {
         pubkey: feedConfig,
         owner: MIMIR_PROGRAM_ID,
-        data: buildTestFeedConfigHeader(),
+        data: toTestFeedConfigV1(buildTestFeedConfigHeader()),
       },
       registry: {
         pubkey: registry,
@@ -4326,7 +4353,7 @@ verifyFeedSnapshotAccount({
   feedConfig: {
     pubkey: feedConfig,
     owner: MIMIR_PROGRAM_ID,
-    data: buildTestFeedConfigHeader(),
+    data: toTestFeedConfigV1(buildTestFeedConfigHeader()),
   },
   registry: {
     pubkey: registry,
@@ -4359,7 +4386,7 @@ const verifyTestConfidenceBounds = (
     data.writeUInt16LE(confidenceBps, OFFSETS.confidenceBps);
   }),
   policy: twapPolicy,
-  feedConfig: { pubkey: feedConfig, owner: MIMIR_PROGRAM_ID, data: buildTestFeedConfigHeader() },
+  feedConfig: { pubkey: feedConfig, owner: MIMIR_PROGRAM_ID, data: toTestFeedConfigV1(buildTestFeedConfigHeader()) },
   registry: { pubkey: registry, owner: MIMIR_PROGRAM_ID, data: buildTestOracleRegistryHeader() },
   sourcingPlan: { pubkey: sourcingPlan, owner: MIMIR_PROGRAM_ID, data: buildTestSourcingPlanHeader() },
   feedTwap: { pubkey: feedTwap, owner: MIMIR_PROGRAM_ID, data: buildTestFeedTwapStateHeader((data) => {
@@ -4386,7 +4413,7 @@ assert.throws(
       feedConfig: {
         pubkey: feedConfig,
         owner: MIMIR_PROGRAM_ID,
-        data: buildTestFeedConfigHeader(),
+        data: toTestFeedConfigV1(buildTestFeedConfigHeader()),
       },
       registry: {
         pubkey: registry,
@@ -4418,7 +4445,7 @@ assert.throws(
       feedConfig: {
         pubkey: feedConfig,
         owner: MIMIR_PROGRAM_ID,
-        data: buildTestFeedConfigHeader(),
+        data: toTestFeedConfigV1(buildTestFeedConfigHeader()),
       },
       registry: {
         pubkey: registry,
@@ -4520,7 +4547,7 @@ assert.throws(
       feedConfig: {
         pubkey: feedConfig,
         owner: MIMIR_PROGRAM_ID,
-        data: buildTestFeedConfigHeader(),
+        data: toTestFeedConfigV1(buildTestFeedConfigHeader()),
       },
     }),
   /MissingRegistry/,
@@ -4535,7 +4562,7 @@ assert.throws(
       feedConfig: {
         pubkey: feedConfig,
         owner: MIMIR_PROGRAM_ID,
-        data: buildTestFeedConfigHeader(),
+        data: toTestFeedConfigV1(buildTestFeedConfigHeader()),
       },
       registry: {
         pubkey: registry,
@@ -4555,7 +4582,7 @@ assert.throws(
       feedConfig: {
         pubkey: feedConfig,
         owner: MIMIR_PROGRAM_ID,
-        data: buildTestFeedConfigHeader(),
+        data: toTestFeedConfigV1(buildTestFeedConfigHeader()),
       },
       registry: {
         pubkey: registry,
@@ -4610,7 +4637,7 @@ assert.throws(
       feedConfig: {
         pubkey: feedConfig,
         owner: MIMIR_PROGRAM_ID,
-        data: buildTestFeedConfigHeader(),
+        data: toTestFeedConfigV1(buildTestFeedConfigHeader()),
       },
       registry: {
         pubkey: registry,
@@ -6817,7 +6844,7 @@ assert.throws(
 
 
 const createdConfigHeader = buildTestCreatedFeedConfigHeader();
-const decodedCreatedConfig = decodeFeedConfigHeader(createdConfigHeader);
+const decodedCreatedConfig = decodeFeedConfigHeader(toTestFeedConfigV1(createdConfigHeader));
 assert.equal(decodedCreatedConfig.riskTier, RiskTier.TierA);
 assert.equal(decodedCreatedConfig.lifecycleState, FeedLifecycleState.Created);
 assert.equal(decodedCreatedConfig.feedConfigRevision, 1n);

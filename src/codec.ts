@@ -1278,22 +1278,20 @@ export function verifySourceObservationRingHeader(
   if (
     !eqBytes(ring.feedId, expectedFeedId) ||
     ring.sourceIndex !== expectedSourceIndex ||
-    ring.ringVersion !== expectedRingVersion
+    expectedRingVersion !== 1 ||
+    ring.ringVersion !== 1 ||
+    !("completedEndSlot" in ring) ||
+    ring.observationKind !== ObservationKind.Spot
   ) {
     throw new Error("InvalidSourceRing");
   }
   if (ring.status !== SourceStatus.Active) throw new Error("SourceRingNotActive");
   if (!eqBytes(ring.selectedPlanHash, expectedPlanHash)) throw new Error("InvalidPlan");
-  const nativeV1 = "completedEndSlot" in ring;
-  if (nativeV1 && ring.windowFlags !== 3) throw new Error("InvalidSourceRing");
-  const activitySlot = nativeV1 ? ring.completedEndSlot : ring.lastActivitySlot;
-  if (ring.newestSlot > clockSlot || activitySlot > clockSlot) {
+  if (ring.windowFlags !== 3) throw new Error("InvalidSourceRing");
+  if (ring.newestSlot > clockSlot || ring.completedEndSlot > clockSlot) {
     throw new Error("StaleSourceActivity");
   }
-  if (
-    (!nativeV1 && clockSlot - ring.newestSlot > BigInt(maxObservationAgeSlots)) ||
-    clockSlot - activitySlot > BigInt(maxObservationAgeSlots)
-  ) {
+  if (clockSlot - ring.completedEndSlot > BigInt(maxObservationAgeSlots)) {
     throw new Error("StaleSourceActivity");
   }
 }
