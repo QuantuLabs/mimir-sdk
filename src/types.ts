@@ -200,6 +200,7 @@ export interface CompositeFeedConfigHeader {
   configRevision: bigint;
   adminConfigRevisionAtCreation: bigint;
   bump: number;
+  ticker: string | null;
   components: readonly CompositeComponentConfig[];
 }
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   createHash,
   sign as signMessage,
@@ -8012,3 +8013,34 @@ assert.equal(upsertSourceConfig.data.length, 385);
 assert.equal(upsertSourceConfig.keys.length, 3);
 assert.equal(upsertSourceConfig.keys[0].isSigner, true);
 assert.equal(upsertSourceConfig.keys[1].isWritable, true);
+
+{
+  const localnet = JSON.parse(readFileSync(new URL("./fixtures/localnet-composite-accounts.json", import.meta.url), "utf8")) as
+    Record<string, { address: string; owner: string; dataBase64: string }>;
+  const account = (name: string) => ({ pubkey: new PublicKey(localnet[name]!.address), owner: new PublicKey(localnet[name]!.owner),
+    data: new Uint8Array(Buffer.from(localnet[name]!.dataBase64, "base64")) });
+  const localnetProgramId = account("N003_composite_config").owner;
+  for (const [name, ticker] of [["N003_composite_config", "N003"], ["N1_composite_config", "N1"], ["N189B04_composite_config", "N189B04"]] as const) {
+    const config = account(name);
+    assert.equal(config.data[12], 1);
+    assert.equal(decodeCompositeFeedConfigHeader(config.data, localnetProgramId).ticker, ticker);
+  }
+  const config = account("N003_composite_config");
+  const snapshot = account("N003_composite_snapshot");
+  const verified = verifyCompositeSnapshotAccount({ snapshot: snapshot.pubkey, owner: snapshot.owner, data: snapshot.data,
+    clockSlot: 451_988_102n + 100n, config, programId: localnetProgramId });
+  assert.equal(verified.snapshotSlot, 451_988_102n);
+  assert.throws(() => verifyCompositeSnapshotAccount({ snapshot: snapshot.pubkey, owner: snapshot.owner, data: snapshot.data,
+    clockSlot: verified.validUntilSlot + 1n, config, programId: localnetProgramId }), /StaleCompositeSnapshot/);
+  const unknownFlag = config.data.slice();
+  unknownFlag[12] = 3;
+  assert.throws(() => decodeCompositeFeedConfigHeader(unknownFlag, localnetProgramId), /InvalidCompositeFeed/);
+  const clearedWithTicker = config.data.slice();
+  clearedWithTicker[12] = 0;
+  assert.throws(() => decodeCompositeFeedConfigHeader(clearedWithTicker, localnetProgramId), /InvalidCompositeFeed/);
+  clearedWithTicker.fill(0, 185, 192);
+  assert.equal(decodeCompositeFeedConfigHeader(clearedWithTicker, localnetProgramId).ticker, null);
+  const badTicker = config.data.slice();
+  badTicker[186] = 0x61;
+  assert.throws(() => decodeCompositeFeedConfigHeader(badTicker, localnetProgramId), /InvalidCompositeFeed/);
+}

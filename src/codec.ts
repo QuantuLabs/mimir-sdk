@@ -83,6 +83,7 @@ import {
 } from "./pda.js";
 import { normalizedCpmmNativeTwapPriceX64 } from "./math.js";
 import { RaydiumCpmmNativeTwapWindowWarmingError } from "./errors.js";
+import { decodeMimirBetaTicker, MIMIR_BETA_PRIMARY_TICKER_PRESENT } from "./beta/abi.js";
 import { PublicKey } from "@solana/web3.js";
 import type {
   AdminConfigHeader,
@@ -436,7 +437,21 @@ export function decodeCompositeFeedConfigHeader(
   if (isZeroBytes(raw.subarray(COMPOSITE_FEED_CONFIG_HEADER_LEN))) {
     throw new Error("InvalidCompositeFeed");
   }
+  const flags = readU32(raw, COMPOSITE_CONFIG_OFFSETS.flags);
+  const tickerBytes = raw.subarray(COMPOSITE_CONFIG_OFFSETS.bump + 1, COMPOSITE_CONFIG_OFFSETS.solConversionSourceConfig);
+  let ticker: string | null = null;
+  if (flags === MIMIR_BETA_PRIMARY_TICKER_PRESENT) {
+    try {
+      ticker = decodeMimirBetaTicker(tickerBytes);
+    } catch {
+      throw new Error("InvalidCompositeFeed");
+    }
+  } else if (flags !== 0 || !isZeroBytes(tickerBytes)) {
+    throw new Error("InvalidCompositeFeed");
+  }
   const data = Buffer.from(raw.subarray(0, COMPOSITE_FEED_CONFIG_HEADER_LEN));
+  data.writeUInt32LE(0, COMPOSITE_CONFIG_OFFSETS.flags);
+  data.fill(0, COMPOSITE_CONFIG_OFFSETS.bump + 1, COMPOSITE_CONFIG_OFFSETS.solConversionSourceConfig);
   data.writeUInt16LE(VERSION_V0, COMPOSITE_CONFIG_OFFSETS.version);
   data.writeUInt16LE(COMPOSITE_FEED_CONFIG_HEADER_LEN, COMPOSITE_CONFIG_OFFSETS.headerLen);
   if (
@@ -546,6 +561,7 @@ export function decodeCompositeFeedConfigHeader(
       COMPOSITE_CONFIG_OFFSETS.adminConfigRevisionAtCreation,
     ),
     bump: data[COMPOSITE_CONFIG_OFFSETS.bump],
+    ticker,
     components,
   };
 
