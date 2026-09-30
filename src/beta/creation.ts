@@ -382,7 +382,7 @@ async function loadGlobalContext(args: {
         expectedDecimals: token2022Account.data[44]! });
     } catch (error) {
       if (isToken2022ClmmAccountError(error)) betaError("ACCOUNT_MALFORMED", error.message, token2022Account.address);
-      if (isToken2022ClmmPolicyError(error)) betaError("POOL_INELIGIBLE", error.message, token2022Account.address);
+      if (isToken2022ClmmPolicyError(error)) betaError(error.code, error.message, token2022Account.address);
       throw error;
     }
     const token2022Mint: MimirBetaSplMintContext = { address: token2022Account.address, decimals: parsed.decimals,
@@ -413,7 +413,7 @@ async function loadGlobalContext(args: {
         expectedDecimals: token2022Account.data[44]! });
     } catch (error) {
       if (isToken2022ClmmAccountError(error)) betaError("ACCOUNT_MALFORMED", error.message, token2022Account.address);
-      if (isToken2022ClmmPolicyError(error)) betaError("POOL_INELIGIBLE", error.message, token2022Account.address);
+      if (isToken2022ClmmPolicyError(error)) betaError(error.code, error.message, token2022Account.address);
       throw error;
     }
     const token2022Mint: MimirBetaSplMintContext = { address: token2022Account.address, decimals: parsed.decimals,
@@ -447,7 +447,7 @@ async function loadGlobalContext(args: {
           expectedDecimals: baseAccount.data[44]! });
       } catch (error) {
         if (isToken2022ClmmAccountError(error)) betaError("ACCOUNT_MALFORMED", error.message, baseAccount.address);
-        if (isToken2022ClmmPolicyError(error)) betaError("POOL_INELIGIBLE", error.message, baseAccount.address);
+        if (isToken2022ClmmPolicyError(error)) betaError(error.code, error.message, baseAccount.address);
         throw error;
       }
       token2022Mint = { address: baseAccount.address, decimals: parsed.decimals,

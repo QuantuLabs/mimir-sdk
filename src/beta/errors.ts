@@ -29,7 +29,9 @@ export type MimirBetaErrorCode =
   | "COLLATERAL_REQUIRED"
   | "SIMULATION_FAILED"
   | "PROGRAM_ABI_MISMATCH"
-  | "TRANSACTION_MALFORMED";
+  | "TRANSACTION_MALFORMED"
+  | "TOKEN_PROGRAM_PAIR_UNSUPPORTED"
+  | "TOKEN_2022_POLICY_UNSUPPORTED";
 
 export class MimirBetaError extends Error {
   constructor(
@@ -102,4 +104,10 @@ export function betaError(
   address?: string,
 ): never {
   throw new MimirBetaError(code, message, address);
+}
+
+export function explainMimirBetaTokenRefusal(code: string | null | undefined): string | null {
+  return code === "TOKEN_PROGRAM_PAIR_UNSUPPORTED" || code === "TOKEN_2022_POLICY_UNSUPPORTED"
+    ? "This pool's token settings aren't supported for pricing. Choose another pool."
+    : null;
 }

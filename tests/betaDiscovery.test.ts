@@ -10,6 +10,7 @@ import {
 } from "../src/beta/discovery.js";
 import { MIMIR_BETA_TOKEN_2022_PROGRAM_ID, mimirBetaCapturePoolCoreLayout, mimirBetaCaptureScanDescriptors, type MimirBetaCapturedAccount } from "../src/beta/capture.js";
 import { decodeMimirBetaCaptureCandidate } from "../src/beta/capture.js";
+import { explainMimirBetaTokenRefusal } from "../src/beta/errors.js";
 import { addressBytes, canonicalJson } from "../src/beta/bytes.js";
 import type { MimirBetaSourceFamily } from "../src/beta/types.js";
 import { cloneBetaCaptureFixture, fixtureAddress, makeBetaCaptureFixture, type BetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
@@ -192,6 +193,23 @@ for (const pool of v1Mainnet.recommendedPools) {
   assert.match(pool.token2022PolicyHash!, /^[0-9a-f]{64}$/);
   assert.deepEqual(pool.creation.staticAccounts.map((account) => account.role), ["base-vault", "quote-vault", "pool", "amm-config", "token2022-mint"]);
 }
+const mixedBaseMint = fixtureAddress(181); const mixedQuoteMint = fixtureAddress(182);
+const mixedFixtures = await Promise.all([
+  makeBetaCaptureFixture("raydium-clmm", { seed: 461, baseMint: mixedBaseMint, quoteMint: mixedQuoteMint }),
+  makeBetaCaptureFixture("orca-whirlpool", { seed: 462, baseMint: mixedBaseMint, quoteMint: mixedQuoteMint }),
+]).then((fixtures) => fixtures.map((fixture) => token2022BaseFixture(fixture)));
+const mixedState: LoaderState = { contextSlot: 12n, calls: 0, requests: [] };
+const mixedResult = await createInjectedPoolDiscovery(providerConfig(mixedFixtures, mixedState, async () => ({ slot: 12n, unixTimestamp: 20n })))
+  .searchSpotPools({ baseMint: mixedBaseMint, quoteMint: mixedQuoteMint, query: "", maxPools: 2 });
+const mixedRefused = mixedResult.pools.find((pool) => pool.eligibility === "ineligible") as { family: string; exclusionCode: string };
+assert.equal(mixedResult.pools.length, 2);
+assert.equal(mixedRefused.family, "orca-whirlpool");
+assert.equal(mixedRefused.exclusionCode, "TOKEN_PROGRAM_PAIR_UNSUPPORTED");
+assert.equal(explainMimirBetaTokenRefusal(mixedRefused.exclusionCode), "This pool's token settings aren't supported for pricing. Choose another pool.");
+assert.equal(explainMimirBetaTokenRefusal("ACCOUNT_OWNER_MISMATCH"), null);
+assert.equal(mixedResult.recommendedPools.length, 1);
+assert.equal(mixedResult.recommendedPools[0]!.family, "raydium-clmm");
+assert.equal(mixedResult.recommendedPools[0]!.adapterVersion, 1);
 const structuralV1 = (pool: (typeof v1Mainnet.recommendedPools)[number]) => {
   const { evidenceHash: _evidenceHash, observedSlot: _observedSlot, validThroughSlot: _validThroughSlot, ...identity } = pool;
   return identity;

@@ -9,6 +9,7 @@ export {
 export {
   MimirBetaError,
   MimirBetaCollateralRequiredError,
+  explainMimirBetaTokenRefusal,
   type MimirBetaCollateralFundingFacts,
   type MimirBetaFundingCosts,
   type MimirBetaErrorCode,

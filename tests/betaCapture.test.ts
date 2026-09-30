@@ -1374,13 +1374,13 @@ await assert.rejects(() => revalidateMimirBetaCaptureCandidate({
 const dlmmHookValue = new Uint8Array(64); dlmmHookValue[32] = 1;
 await assert.rejects(() => decodeMimirBetaCaptureCandidate(dlmmToken2022Input(true,
   putExtension(dlmmScaledMintRow, 1, 14, dlmmHookValue))),
-(error) => (error as { code?: string }).code === "POOL_INELIGIBLE");
+(error) => (error as { code?: string }).code === "TOKEN_2022_POLICY_UNSUPPORTED");
 const dlmmFrozenVault = pumpImmutableOwnerVault(
   dlmmV1Fixture.input.accounts.find((row) => row.address === dlmmV1Fixture.input.expectedPlan.baseVault)!,
 );
 dlmmFrozenVault[108] = 2;
 await assert.rejects(() => decodeMimirBetaCaptureCandidate(dlmmToken2022Input(true, undefined, dlmmFrozenVault)),
-(error) => (error as { code?: string }).code === "POOL_INELIGIBLE");
+(error) => (error as { code?: string }).code === "TOKEN_2022_POLICY_UNSUPPORTED");
 const pumpToken2022Input = (mintData: Uint8Array, vaultData: Uint8Array, quoteOwner: Address = MIMIR_BETA_SPL_TOKEN_PROGRAM_ID): MimirBetaCaptureCandidateInput => ({
   ...pump.input, accounts: pump.input.accounts.map((row) => row.address === pump.input.pair.baseMint
     ? { ...row, owner: MIMIR_BETA_TOKEN_2022_PROGRAM_ID, data: mintData }
@@ -1402,19 +1402,19 @@ const vaultOnlyPump = await decodeMimirBetaCaptureCandidate(pumpToken2022Input(p
 assert.equal(vaultOnlyPump.adapterVersion, 1); assert.equal(vaultOnlyPump.token2022Mint, pump.input.pair.baseMint);
 await assert.rejects(() => decodeMimirBetaCaptureCandidate(pumpToken2022Input(
   pumpMetadataMint(pump.input.pair.baseMint, pumpMintRow, fixtureAddress(233)), pumpImmutableOwnerVault(pumpVaultRow))),
-(error) => (error as { code?: string }).code === "POOL_INELIGIBLE");
+(error) => (error as { code?: string }).code === "TOKEN_2022_POLICY_UNSUPPORTED");
 await assert.rejects(() => decodeMimirBetaCaptureCandidate(pumpToken2022Input(
   putExtensions(pumpMintRow, 1, [[18, new Uint8Array(64)], [19, new Uint8Array(166)], [12, new Uint8Array(32)]]), pumpImmutableOwnerVault(pumpVaultRow))),
-(error) => (error as { code?: string }).code === "POOL_INELIGIBLE");
+(error) => (error as { code?: string }).code === "TOKEN_2022_POLICY_UNSUPPORTED");
 await assert.rejects(() => decodeMimirBetaCaptureCandidate(pumpToken2022Input(
   pumpMetadataMint(pump.input.pair.baseMint, pumpMintRow), (() => { const data = pumpImmutableOwnerVault(pumpVaultRow); data.set(addressBytes(fixtureAddress(232)), 32); return data; })())),
-(error) => (error as { code?: string }).code === "POOL_INELIGIBLE");
+(error) => (error as { code?: string }).code === "TOKEN_2022_POLICY_UNSUPPORTED");
 await assert.rejects(() => decodeMimirBetaCaptureCandidate(pumpToken2022Input(
   pumpMetadataMint(pump.input.pair.baseMint, pumpMintRow), pumpImmutableOwnerVault(pumpVaultRow), MIMIR_BETA_TOKEN_2022_PROGRAM_ID)),
-(error) => (error as { code?: string }).code === "POOL_INELIGIBLE");
+(error) => (error as { code?: string }).code === "TOKEN_PROGRAM_PAIR_UNSUPPORTED");
 const inversePumpPair = { baseMint: pump.input.pair.quoteMint, quoteMint: pump.input.pair.baseMint };
 await assert.rejects(() => decodeMimirBetaCaptureCandidate({ ...metadataPumpInput, pair: inversePumpPair,
-  expectedPlan: planFor(pump, inversePumpPair) }), (error) => (error as { code?: string }).code === "POOL_INELIGIBLE");
+  expectedPlan: planFor(pump, inversePumpPair) }), (error) => (error as { code?: string }).code === "TOKEN_PROGRAM_PAIR_UNSUPPORTED");
 const token2022PolicyInput = (mintData: Uint8Array, vaultData: Uint8Array): MimirBetaCaptureCandidateInput => {
   const selectedMint = clmmV1Fixture.input.pair.baseMint;
   const selectedVault = clmmV1Fixture.input.expectedPlan.baseVault;
@@ -1441,30 +1441,40 @@ const pausedInput = token2022PolicyInput(
   clmmV1Fixture.input.accounts.find((row) => row.address === clmmV1Fixture.input.expectedPlan.baseVault)!.data,
 );
 await assert.rejects(() => decodeMimirBetaCaptureCandidate(pausedInput),
-  (error) => (error as { code?: string; message?: string }).code === "POOL_INELIGIBLE" && (error as { message?: string }).message?.includes("TOKEN_2022_POLICY_UNSUPPORTED") === true);
+  (error) => (error as { code?: string }).code === "TOKEN_2022_POLICY_UNSUPPORTED");
 const activeHookValue = new Uint8Array(64); activeHookValue[32] = 1;
 const activeHookInput = token2022PolicyInput(
   putExtension(clmmV1Fixture.input.accounts.find((row) => row.address === clmmV1Fixture.input.pair.baseMint)!, 1, 14, activeHookValue),
   clmmV1Fixture.input.accounts.find((row) => row.address === clmmV1Fixture.input.expectedPlan.baseVault)!.data,
 );
 await assert.rejects(() => decodeMimirBetaCaptureCandidate(activeHookInput),
-  (error) => (error as { code?: string; message?: string }).code === "POOL_INELIGIBLE" && (error as { message?: string }).message?.includes("TOKEN_2022_POLICY_UNSUPPORTED") === true);
+  (error) => (error as { code?: string }).code === "TOKEN_2022_POLICY_UNSUPPORTED");
 for (const rejectedVaultType of [5, 2]) {
   const rejectedVaultInput = token2022PolicyInput(
     scaledMint(clmmV1Fixture.input.accounts.find((row) => row.address === clmmV1Fixture.input.pair.baseMint)!),
     putExtension(clmmV1Fixture.input.accounts.find((row) => row.address === clmmV1Fixture.input.expectedPlan.baseVault)!, 2, rejectedVaultType, new Uint8Array()),
   );
   await assert.rejects(() => decodeMimirBetaCaptureCandidate(rejectedVaultInput),
-    (error) => (error as { code?: string; message?: string }).code === "POOL_INELIGIBLE" && (error as { message?: string }).message?.includes("TOKEN_2022_POLICY_UNSUPPORTED") === true);
+    (error) => (error as { code?: string }).code === "TOKEN_2022_POLICY_UNSUPPORTED");
 }
 const unsupportedCaptureInput = withToken2022Side(true, (row) => {
   const data = new Uint8Array(170); data.set(row.data); data[165] = 1; new DataView(data.buffer).setUint16(166, 99, true);
   return { ...row, owner: MIMIR_BETA_TOKEN_2022_PROGRAM_ID, data };
 });
 await assert.rejects(() => decodeMimirBetaCaptureCandidate(unsupportedCaptureInput),
-  (error) => (error as { code?: string; message?: string }).code === "POOL_INELIGIBLE" && (error as { message?: string }).message?.includes("TOKEN_2022_POLICY_UNSUPPORTED") === true);
+  (error) => (error as { code?: string }).code === "TOKEN_2022_POLICY_UNSUPPORTED");
 const malformedCaptureInput = withToken2022Side(true, (row) => ({ ...row, owner: MIMIR_BETA_TOKEN_2022_PROGRAM_ID, executable: true }));
 await assert.rejects(() => decodeMimirBetaCaptureCandidate(malformedCaptureInput),
   (error) => (error as { code?: string }).code === "ACCOUNT_MALFORMED");
+
+for (const [family, seed] of [["orca-whirlpool", 1501], ["raydium-cpmm", 1502], ["raydium-amm-v4", 1503], ["meteora-damm-v2", 1504]] as const) {
+  const legacyOnly = await makeBetaCaptureFixture(family, { seed });
+  const withMintOwner = (owner: Address) => ({ ...legacyOnly.input, accounts: legacyOnly.input.accounts.map((row) =>
+    row.address === legacyOnly.input.pair.quoteMint ? { ...row, owner } : row) });
+  await assert.rejects(() => decodeMimirBetaCaptureCandidate(withMintOwner(MIMIR_BETA_TOKEN_2022_PROGRAM_ID)),
+    (error) => (error as { code?: string }).code === "TOKEN_PROGRAM_PAIR_UNSUPPORTED");
+  await assert.rejects(() => decodeMimirBetaCaptureCandidate(withMintOwner(fixtureAddress(249))),
+    (error) => (error as { code?: string }).code === "ACCOUNT_OWNER_MISMATCH");
+}
 
 console.log("beta capture tests passed");

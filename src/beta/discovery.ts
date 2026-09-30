@@ -1120,13 +1120,9 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
         const creation = buildMimirBetaPoolCreationBinding(candidate);
         return Object.freeze({ candidate, creation, plan });
       } catch (error) {
-        if (!(error instanceof MimirBetaError) || error.code !== "POOL_INELIGIBLE") throw error;
-        const exclusionCode = error.message.includes("TOKEN_PROGRAM_PAIR_UNSUPPORTED")
-          ? "TOKEN_PROGRAM_PAIR_UNSUPPORTED" as const
-          : error.message.includes("TOKEN_2022_POLICY_UNSUPPORTED")
-            ? "TOKEN_2022_POLICY_UNSUPPORTED" as const
-            : null;
-        if (exclusionCode === null) throw error;
+        if (!(error instanceof MimirBetaError) ||
+          (error.code !== "TOKEN_PROGRAM_PAIR_UNSUPPORTED" && error.code !== "TOKEN_2022_POLICY_UNSUPPORTED")) throw error;
+        const exclusionCode = error.code;
         return Object.freeze({ ineligible: Object.freeze({
           eligibility: "ineligible" as const,
           family: descriptor.family,

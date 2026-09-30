@@ -1087,7 +1087,7 @@ function decodePumpSwap(
   const sourceQuoteMintAccount = requiredAccount(roles, "quote-mint");
   const token2022Base = sourceBaseMintAccount.owner === MIMIR_BETA_TOKEN_2022_PROGRAM_ID;
   if (sourceQuoteMintAccount.owner === MIMIR_BETA_TOKEN_2022_PROGRAM_ID || (token2022Base && !baseIsA)) {
-    fail("PumpSwap Token-2022 mint must be the direct source base", pool);
+    betaError("TOKEN_PROGRAM_PAIR_UNSUPPORTED", "PumpSwap Token-2022 mint must be the direct source base", pool);
   }
   const sourceBaseVault = requiredAccount(roles, "base-vault");
   const extendedToken2022 = token2022Base && (sourceBaseMintAccount.data.length !== 82 || sourceBaseVault.data.length !== 165);
@@ -1095,7 +1095,7 @@ function decodePumpSwap(
     try { return run(); }
     catch (error) {
       if (isToken2022ClmmAccountError(error)) betaError("ACCOUNT_MALFORMED", error.message, pool);
-      if (isToken2022ClmmPolicyError(error)) fail(`${error.code}:${error.message}`, pool);
+      if (isToken2022ClmmPolicyError(error)) betaError(error.code, error.message, pool);
       throw error;
     }
   };
@@ -1306,7 +1306,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     try { return run(); }
     catch (error) {
       if (isToken2022ClmmAccountError(error)) betaError("ACCOUNT_MALFORMED", error.message, pool);
-      if (isToken2022ClmmPolicyError(error)) fail(`${error.code}:${error.message}`, pool);
+      if (isToken2022ClmmPolicyError(error)) betaError(error.code, error.message, pool);
       throw error;
     }
   };
@@ -1332,6 +1332,12 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
         expectedDecimals: quoteMintAccount.data[44]! })).decimals
       : decodeMint(quoteMintAccount, quoteMint);
   } else {
+    for (const [role, expected] of [["base-mint", baseMint], ["quote-mint", quoteMint]] as const) {
+      const account = requiredAccount(roles, role);
+      if (account.address === expected && !account.executable && account.owner === MIMIR_BETA_TOKEN_2022_PROGRAM_ID) {
+        betaError("TOKEN_PROGRAM_PAIR_UNSUPPORTED", `${descriptor.family} does not support Token-2022 mints`, pool);
+      }
+    }
     baseDecimals = decodeMint(requiredAccount(roles, "base-mint"), baseMint);
     quoteDecimals = decodeMint(requiredAccount(roles, "quote-mint"), quoteMint);
   }
@@ -1417,7 +1423,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
         const selectedVaultAccount = classification.token2022Mint === baseMint
           ? requiredAccount(roles, "base-vault")
           : requiredAccount(roles, "quote-vault");
-        if (selectedMintAccount.data.length <= 82) fail("TOKEN_2022_POLICY_UNSUPPORTED: DLMM V1 requires an extended mint", pool);
+        if (selectedMintAccount.data.length <= 82) betaError("TOKEN_2022_POLICY_UNSUPPORTED", "DLMM V1 requires an extended mint", pool);
         token2022PolicyHash = await computeToken2022ClmmPolicyHash({ mint: selectedMintAccount, vault: selectedVaultAccount });
       }
       const decoded = await decodeMeteoraDlmm(roles, pool, data, baseIsA, baseDecimals, quoteDecimals); authority = decoded.authority;

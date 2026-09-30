@@ -1508,7 +1508,7 @@ await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", 
 }), code("ACCOUNT_OWNER_MISMATCH"));
 await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), {
   creationBoundary: { source: "clmm-v1", token2022Side: "base", malformedTlv: true },
-}), code("POOL_INELIGIBLE"));
+}), code("TOKEN_2022_POLICY_UNSUPPORTED"));
 
 const fusedSimulationCapture = { addresses: [] as Address[],
   accounts: [] as Array<{ owner: Address; executable: boolean; lamports: bigint; data: Uint8Array } | null> };
