@@ -1,15 +1,14 @@
 {
   "schema": "mimir-core-wasm-build-v1",
   "source": {
-    "baseCommit": "fe5f99bceea835c32735ccf3dd28840a01ce1bd1",
-    "baseTree": "e66eedd68d95b5d81384b464c9fdfc714fbdd7f5",
-    "dirty": true,
-    "unionManifestSha256": "3250145fe4857bce467e0c4ffb8a6c6b84abf4a92b40a5831d016dedf76bf6c8",
-    "unionTrackedDiffSha256": "488189081ecc0e405463a1d4a5b33483e7f1a273294638541b8bf57776ee9a71",
+    "baseCommit": "1bacb6f17d62a60440788e615bced7c9d859b5b8",
+    "baseTree": "d3904f7be52c2b73b27effcd479ddb9cd26a9cd0",
+    "dirty": false,
+    "unionTrackedDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "inputs": [
       {
         "path": "Cargo.lock",
-        "sha": "8ec9cff029edd856f574c7499b4f2ff1e5c7c4130d604bf59d649d60f329033f"
+        "sha": "56793aa01d5495b6a86c8140d272ecf3dc7615c8228726456665efc785adb4d7"
       },
       {
         "path": "Cargo.toml",
@@ -29,15 +28,15 @@
       },
       {
         "path": "crates/mimir-oracle-core/src/composite.rs",
-        "sha": "2280af17bb1b42235179834c73613969fd7b4ea3894530036ada688e2235be0b"
+        "sha": "39211e322e17c942236ffde60fa4c5f0b2bcd1ee71d0402e479764d0d28640ba"
       },
       {
         "path": "crates/mimir-oracle-core/src/constants.rs",
-        "sha": "6a229fbe1cc537725b8ecb62031d756ec12b0004972ba036b8f50d9cea29d002"
+        "sha": "83127d2314f4b4ddcdd7bd3800383688e5972ac8aae4cfcaa143fe0a246aee8c"
       },
       {
         "path": "crates/mimir-oracle-core/src/engine.rs",
-        "sha": "c4ebe4f2529f53de7d3e40cfd45b73121682eb00f7e35b477b3cf6639cbed0c2"
+        "sha": "ebe9dbb128ca85329934acef2583b100e95910e5b2a899ae0b405df1038ba75c"
       },
       {
         "path": "crates/mimir-oracle-core/src/error.rs",
@@ -61,7 +60,7 @@
       },
       {
         "path": "crates/mimir-oracle-core/src/state.rs",
-        "sha": "0c810fda38c5996d3bed8aa0e919398e435514c60c155a65ae30c2c3402f0df4"
+        "sha": "ca61656d87b20a530e7f521e5d72a226dcf785a7128741b8004221551f48c762"
       },
       {
         "path": "crates/mimir-oracle-core/src/token2022_clmm.rs",
@@ -83,17 +82,47 @@
     "codegenUnits": 1
   },
   "artifact": {
-    "sha256": "b77536afabd412ba758abe7c44d87b813bdcaef7993c2f5434853484130b34ae",
-    "size": 172398,
+    "sha256": "b3cac69d1d0f238be9ec25c24a2ea96900c65be0c55a67195b15169e416f5123",
+    "size": 173083,
     "glueSha256": "ff306d4e3b92ff84c7f2d9ac1b43e168fded07417df616965b70116f6229a413"
+  },
+  "canonicalSbf": {
+    "sourceCommit": "6c884bd09d870812c0c5e567c0b6844780e5cef8",
+    "sourceTree": "178702372c6a861b0922c0ec7f136954f7b9bff4",
+    "sha256": "f61c59d99e92d3258a47f99651e7c614b4780d13d751135b84f8213a0f84d163",
+    "size": 988888,
+    "engineeringManifestSha256": "c6dd175e2548836eb5f77011219c7471958e9c95e5f82bb8291bccdfb19ac455",
+    "coreCratesIdenticalToWasmSource": true,
+    "identityPaths": [
+      "crates/",
+      "Cargo.lock",
+      "Cargo.toml"
+    ]
   },
   "validation": {
     "imports": [],
     "existingAbiCompatible": true,
-    "existingObserverTests": {
-      "passed": 21,
-      "failed": 0,
-      "logSha256": "5366f249446af9c70292629a262b079daa5a62ad037e0a98d59aff9a6c8535b3"
+    "wasmBuildAndEquivalence": {
+      "harness": "mimir-shadow-equivalence-harness --require-core --require-wasm",
+      "vectors": 11,
+      "rustCore": 7,
+      "wasm": 11,
+      "readback": 4,
+      "sbf": 0,
+      "coreTests": [
+        "native_bounded_ring_refused_by_scalar_twap",
+        "mixed_bounded_fixed_e_majority_common_support_and_caps"
+      ],
+      "logs": [
+        {
+          "path": "N269/logs/core-wasm-build.log",
+          "sha256": "237307e428a7b775d2c1623ba8ed55ab09ecba4562da1ee2b5d6b020f976f8bd"
+        },
+        {
+          "path": "N269/logs/r2-core-wasm-equivalence.log",
+          "sha256": "714f069f1f10c1a6ce23aa1b37a232715ce67672f4922c53c4e0ed23348e7432"
+        }
+      ]
     },
     "nativeOrUiAcceptance": false
   }

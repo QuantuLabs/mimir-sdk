@@ -123,6 +123,10 @@ test("Composite WASM matches the core parity table", () => {
     confidence_bps: 35, spread_bps: 55, capacity: "1000000", cost: "500000",
     snapshot_slot: "100", activity_slot: "100", uses_sol_conversion: true,
   };
+  const one = run({ ...input, components: [direct], conversion: null });
+  assert.equal(one.status, "ok");
+  assert.equal(one.composite?.component_count, 1);
+  assert.equal(one.composite?.price_x64, directOutput.contribution_x64);
   const two = run(input);
   assert.deepEqual(two, {
     status: "ok", error_code: null, composite: {
@@ -151,7 +155,7 @@ test("Composite WASM matches the core parity table", () => {
   });
 
   const rejected: Array<[string, unknown, string]> = [
-    ["N=1", { ...input, components: [direct], conversion: null }, "INVALID_PLAN"],
+    ["N=0", { ...input, components: [], conversion: null }, "INVALID_PLAN"],
     ["N=6", { ...input, components: Array(6).fill(direct), conversion: null }, "INVALID_PLAN"],
     ["zero quantity", { ...input, components: [{ ...direct, quantity_x64: "0" }, direct], conversion: null }, "INVALID_PLAN"],
     ["maximum quantity overflow", { ...input, components: [{ ...direct, price_x64: ((1n << 128n) - 1n).toString(), quantity_x64: ((1n << 128n) - 1n).toString() }, direct], conversion: null }, "ARITHMETIC_OVERFLOW"],

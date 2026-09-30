@@ -186,7 +186,7 @@ function validateCompositeDefinition(value: MimirShadowVerifiedCompositeDefiniti
   const identity = canonicalKey(value.identityAsset).toBytes();
   if (identity.every((byte) => byte === 0)) throw new Error("UNVERIFIED_COMPOSITE_DISPLAY_NAME");
   canonicalKey(value.compositeFeedId); canonicalKey(value.compositeConfig); canonicalKey(value.quoteMint);
-  if (typeof value.verifiedAtSlot !== "bigint" || value.verifiedAtSlot < 0n || value.verifiedAtSlot > ((1n << 64n) - 1n) || !Number.isInteger(value.priceExponent) || value.priceExponent < -2_147_483_648 || value.priceExponent > 2_147_483_647 || !Array.isArray(value.components) || value.components.length < 2 || value.components.length > 5) throw new Error("INVALID_COMPOSITE_DEFINITION");
+  if (typeof value.verifiedAtSlot !== "bigint" || value.verifiedAtSlot < 0n || value.verifiedAtSlot > ((1n << 64n) - 1n) || !Number.isInteger(value.priceExponent) || value.priceExponent < -2_147_483_648 || value.priceExponent > 2_147_483_647 || !Array.isArray(value.components) || value.components.length < 1 || value.components.length > 5) throw new Error("INVALID_COMPOSITE_DEFINITION");
   for (const field of ["maxSnapshotAgeSlots", "maxComponentSnapshotAgeSlots"] as const) {
     if (!Number.isInteger(value[field]) || value[field] < 1 || value[field] > 65_535) throw new Error("INVALID_COMPOSITE_DEFINITION");
   }

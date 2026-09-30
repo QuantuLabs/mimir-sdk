@@ -126,6 +126,9 @@ test("Composite cache orchestration is cohort-bound and uses configured sources"
   };
   const feeds = [left, right].map(({ sourceSet, snapshot }) => ({ sourceSet, snapshot }));
   const live = calculateMimirShadowCompositePrice({ composite, feeds, evaluatedAtUnixMs: fixture.expected.unixMs });
+  const one = calculateMimirShadowCompositePrice({ composite: { ...composite, components: composite.components.slice(0, 1) }, feeds: feeds.slice(0, 1), evaluatedAtUnixMs: fixture.expected.unixMs });
+  assert.equal(one.status, "live");
+  if (one.status === "live") assert.equal(one.componentCount, 1);
   assert.equal(live.status, "live");
   if (live.status === "live") {
     assert.equal(live.displayName, "Verified basket"); assert.equal(live.projectionMode, "current-source");

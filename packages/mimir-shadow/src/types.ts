@@ -241,7 +241,7 @@ export interface MimirShadowCompositeLiveResult {
   readonly dispersionBps: number;
   readonly maxRecommendedNotional: bigint;
   readonly manipulationCostFloor: bigint;
-  readonly componentCount: 2 | 3 | 4 | 5;
+  readonly componentCount: 1 | 2 | 3 | 4 | 5;
   readonly components: readonly MimirShadowCompositeComponentResult[];
   readonly computedSlot: bigint;
   readonly computedAtUnixMs: number;

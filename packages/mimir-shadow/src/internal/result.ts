@@ -169,7 +169,7 @@ export type ValidatedCompositeCoreResult =
       oldestSnapshotSlot: bigint;
       oldestActivitySlot: bigint;
       validUntilSlot: bigint;
-      componentCount: 2 | 3 | 4 | 5;
+      componentCount: 1 | 2 | 3 | 4 | 5;
       components: readonly Readonly<{
         priceX64: bigint;
         contributionX64: bigint;
@@ -207,7 +207,7 @@ export function validateCompositeCoreResultJson(rawJson: string, expected: Reado
   const oldestSnapshotSlot = decimal(composite.oldest_snapshot_slot, 64, true);
   const oldestActivitySlot = decimal(composite.oldest_activity_slot, 64);
   const validUntilSlot = decimal(composite.valid_until_slot, 64);
-  const componentCount = integer(composite.component_count, 2, 5) as 2 | 3 | 4 | 5;
+  const componentCount = integer(composite.component_count, 1, 5) as 1 | 2 | 3 | 4 | 5;
   if (componentCount !== expected.componentCount || !Array.isArray(composite.components) || composite.components.length !== componentCount || expected.components.length !== componentCount) throw new Error("NONCANONICAL_COMPOSITE_COMPONENT_COUNT");
   const components = composite.components.map((raw, index) => {
     if (raw == null || typeof raw !== "object" || Array.isArray(raw)) throw new Error("NONCANONICAL_COMPOSITE_COMPONENT");

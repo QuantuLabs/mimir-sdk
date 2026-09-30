@@ -34,9 +34,9 @@ const temp = await mkdtemp(path.join(os.tmpdir(), "mimir-shadow-pack-"));
 try {
   run("tar", ["-xzf", tarPath, "-C", temp]);
   const wasm = await readFile(path.join(temp, "package/vendor/mimir-oracle-core/mimir_oracle_core_bg.wasm"));
-  if (wasm.length !== 172398 || createHash("sha256").update(wasm).digest("hex") !== "b77536afabd412ba758abe7c44d87b813bdcaef7993c2f5434853484130b34ae") throw new Error("Packed WASM mismatch");
+  if (wasm.length !== 173083 || createHash("sha256").update(wasm).digest("hex") !== "b3cac69d1d0f238be9ec25c24a2ea96900c65be0c55a67195b15169e416f5123") throw new Error("Packed WASM mismatch");
   const wasmBuild = await readFile(path.join(temp, "package/vendor/mimir-oracle-core/wasm-build.json"));
-  if (createHash("sha256").update(wasmBuild).digest("hex") !== "e8328227c0d8933c09cf4d85c74a5e1bfbfab60b7d8081143c549b7a286cf770") throw new Error("Packed WASM provenance mismatch");
+  if (createHash("sha256").update(wasmBuild).digest("hex") !== "003288fb9020cbda021714e49d55f42b668ade7e64a97353396e910aede422ea") throw new Error("Packed WASM provenance mismatch");
   const walk = async (dir) => (await Promise.all((await readdir(dir, { withFileTypes: true })).map(async (entry) => entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)]))).flat();
   for (const file of await walk(path.join(temp, "package"))) {
     if (/\.wasm$/.test(file)) continue;
