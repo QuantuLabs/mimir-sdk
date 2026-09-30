@@ -4,7 +4,9 @@ import { createHash } from "node:crypto";
 import { decodeRefreshClassicMixedBoundedSnapshotV1Data } from "../instructions.js";
 import type { FeedConfigHeader, SourceConfigHeader, SourceObservationRingV1Header, SourcingPlanHeader,
   MimirMixedBoundedProofV1 } from "../types.js";
-import { computeRaydiumClmmNativeTwapObservationFingerprint, computeRaydiumCpmmNativeTwapObservationFingerprint,
+import { ORCA_WHIRLPOOLS_CONFIG_MAINNET } from "../constants.js";
+import { computeRaydiumClmmNativeTwapObservationFingerprint, computeRaydiumCpmmNativeBoundedFingerprint,
+  verifyOrcaExecutableGeneration, mimirOrcaMarkerQuietInterval,
   decodeMimirBrowserDammReserveTemporalModuleV3, dlmmMonoFingerprint, decodeMimirBrowserSourceTemporalModuleV1, decodeMimirBrowserCpmmQuietTemporalModuleV2,
   verifyDammExecutableGeneration, verifyCpmmExecutableGeneration, deriveMimirMixedClmmSample } from "./nativeMonoRefreshCore.js";
 
@@ -113,9 +115,21 @@ export function projectMimirMixedBoundedV1(input: {
   for (const row of input.sources) {
     const { config: source, ring, proof } = row;
     if (proof.kind === 0) { if (row.quiet) fail(); continue; }
+    if ((proof.kind as number) > 7) fail();
     let startUnixTs: bigint, endUnixTs: bigint, supportEndSlot = ring.completedEndSlot,
       lower = ring.completedPriceX64, upper = lower;
-    if (proof.kind === 4 || proof.kind === 5 || proof.kind === 6) {
+    if (proof.kind === 7) {
+      const quiet = row.quiet ?? fail();
+      const portable = (shell: Shell) => ({ ...shell, address: address(shell.address.toBase58()), owner: address(shell.owner.toBase58()) });
+      if (source.adapterType !== 0 || source.adapterVersion !== 0 || ring.windowFlags !== 1 ||
+          ring.newestSlot !== clock.slot || ring.completedEndSlot !== clock.slot || quiet.module.executable ||
+          !quiet.module.owner.equals(quiet.sourceProgram.address) || !equal(source.programId, quiet.sourceProgram.address.toBytes()) ||
+          !equal(quiet.module.address.toBytes(), source.poolOrMarket) ||
+          !verifyOrcaExecutableGeneration(portable(quiet.sourceProgram), portable(quiet.sourceProgramData))) fail();
+      const interval = mimirOrcaMarkerQuietInterval(quiet.module.data, ORCA_WHIRLPOOLS_CONFIG_MAINNET.toBytes(), clock.unixTs);
+      if (!interval.ready) fail("MixedBoundedWarming");
+      startUnixTs = interval.startUnixTs; endUnixTs = clock.unixTs; supportEndSlot = clock.slot;
+    } else if (proof.kind === 4 || proof.kind === 5 || proof.kind === 6) {
       const quiet = row.quiet ?? fail();
       const version = proof.kind === 6 ? 3 : proof.kind === 4 ? 1 : 2;
       const modulePda = PublicKey.findProgramAddressSync([Buffer.from("source_temporal"), Buffer.from(source.feedId),
@@ -147,7 +161,7 @@ export function projectMimirMixedBoundedV1(input: {
       if ((deviation * 10000n + ring.completedPriceX64 - 1n) / ring.completedPriceX64 > BigInt(feed.maxConfidenceBps)) fail("ConfidenceTooWide");
       supportEndSlot = endSlot;
     } else {
-      if (row.quiet || ring.windowFlags !== 3 || ring.lastPriceX64 !== ring.completedPriceX64 ||
+      if (row.quiet || ring.windowFlags !== (proof.kind === 2 ? 7 : 3) || ring.lastPriceX64 !== ring.completedPriceX64 ||
           ring.completedEndSlot !== ring.newestSlot || source.adapterType !== proof.kind ||
           (source.adapterVersion !== 0 && source.adapterVersion !== 1) ||
           (proof.kind === 2 ? source.adapterVersion !== 0 : Boolean(proof.token2022) !== (source.adapterVersion === 1))) fail();
@@ -167,10 +181,11 @@ export function projectMimirMixedBoundedV1(input: {
             selectedMultiplierQ64: binding.selectedMultiplierQ64 } } : {}) });
         startUnixTs = proof.oldTimestamp; endUnixTs = sample.endTimestamp;
       } else if (proof.kind === 2) {
-        fingerprint = computeRaydiumCpmmNativeTwapObservationFingerprint({ observationState: proof.oraclePubkey,
-          oldTimestamp: proof.oldTimestamp, newTimestamp: proof.newTimestamp,
-          oldCumulativeToken0PriceX32: proof.selectedOldCumulative, newCumulativeToken0PriceX32: proof.selectedNewCumulative,
-          oldCumulativeToken1PriceX32: 0n, newCumulativeToken1PriceX32: 0n, useToken0Price: true });
+        fingerprint = computeRaydiumCpmmNativeBoundedFingerprint(proof.oraclePubkey, { startTimestamp: proof.oldTimestamp,
+          endTimestamp: proof.newTimestamp, startCumulativeX32: proof.selectedOldCumulative, endCumulativeX32: proof.selectedNewCumulative,
+          lowerX64: proof.lowerX64, upperX64: proof.upperX64, centerX64: 0n });
+        if (proof.lowerX64 <= 0n || proof.lowerX64 > ring.completedPriceX64 || ring.completedPriceX64 > proof.upperX64) fail();
+        lower = proof.lowerX64; upper = proof.upperX64;
         startUnixTs = proof.oldTimestamp; endUnixTs = proof.newTimestamp;
       } else {
         fingerprint = dlmmMonoFingerprint(address(new PublicKey(proof.oraclePubkey).toBase58()), address(row.sourceConfig.toBase58()),
@@ -223,16 +238,17 @@ export function projectMimirMixedBoundedV1(input: {
     capTable, attackerWeightBps, attackerMask, econLossFloorNative, capitalRequiredFloorNative };
 }
 
-/** Parent's exact length-delimited provenance preimage, distinct from mono proof domains. */
+/** Parent's exact length-delimited provenance preimage; kind-7 tails contribute u32LE(653)||Whirlpool bytes. */
 export function mixedBoundedProvenanceV1(ix83: TransactionInstruction, snapshot: Uint8Array,
   sources: readonly Readonly<{ config: Uint8Array; ring: Uint8Array }>[] , modules: readonly Uint8Array[]): Uint8Array {
   const wire = decodeRefreshClassicMixedBoundedSnapshotV1Data(ix83.data);
-  const quiet = wire.proofs.filter(proof => proof.kind === 4 || proof.kind === 5 || proof.kind === 6);
+  const quiet = wire.proofs.filter(proof => proof.kind >= 4);
   if (snapshot.length !== 512 || ix83.data[0] !== 83 || ix83.keys.length > 255 || sources.some(row => row.config.length !== 384 || row.ring.length !== 544) ||
       sources.length !== wire.sourceCount || modules.length !== quiet.length || ix83.keys.length !== 5 + sources.length * 2 + modules.length * 3 ||
-      modules.some((data, index) => data.length !== (quiet[index]!.kind === 6 ? 320 : quiet[index]!.kind === 4 ? 256 : 192))) fail();
+      modules.some((data, index) => data.length !== [256, 192, 320, 653][quiet[index]!.kind - 4])) fail();
   const length = Buffer.alloc(4); length.writeUInt32LE(ix83.data.length);
   return createHash("sha256").update(Buffer.concat([Buffer.from("MIMIR_MIXED_BOUNDED_PROOF_V1", "ascii"), length, ix83.data,
     Buffer.from([ix83.keys.length]), ...ix83.keys.map(meta => meta.pubkey.toBuffer()), Buffer.from(snapshot),
-    ...sources.flatMap(row => [Buffer.from(row.config), Buffer.from(row.ring)]), ...modules.map(data => Buffer.from(data))])).digest();
+    ...sources.flatMap(row => [Buffer.from(row.config), Buffer.from(row.ring)]),
+    ...modules.map((data, index) => quiet[index]!.kind === 7 ? Buffer.concat([Buffer.from([0x8d, 0x02, 0, 0]), Buffer.from(data)]) : Buffer.from(data))])).digest();
 }

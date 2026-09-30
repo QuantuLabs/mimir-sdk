@@ -29,6 +29,8 @@ const METEORA_DAMM_V2_PROGRAM = address("cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn
 const METEORA_DAMM_V2_PROGRAMDATA = address("AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH");
 const RAYDIUM_CPMM_PROGRAM = address("CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C");
 const RAYDIUM_CPMM_PROGRAMDATA = address("DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU");
+const ORCA_WHIRLPOOL_PROGRAM = address("whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc");
+const ORCA_WHIRLPOOL_PROGRAMDATA = address("CtXfPzz36dH5Ws4UYKZvrQ1Xqzn42ecDW6y8NKuiN8nD");
 const UPGRADEABLE_LOADER = address("BPFLoaderUpgradeab1e11111111111111111111111");
 const SYSTEM_PROGRAM = address("11111111111111111111111111111111");
 const i64Le = (value: number): Uint8Array => {
@@ -317,6 +319,10 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     return { module, reserveModule, version: cpmm ? 2 : 1, sourceProgram: cpmm ? RAYDIUM_CPMM_PROGRAM : METEORA_DAMM_V2_PROGRAM,
       sourceProgramData: cpmm ? RAYDIUM_CPMM_PROGRAMDATA : METEORA_DAMM_V2_PROGRAMDATA };
   })) : pools.map(() => undefined);
+  // Kind-7 marker tail roles; optional so an absent generation leaves the source UNKNOWN.
+  const mixedMarker = pools.map(pool => proofRequirement === "mixed-bounded-v1" && pool.creation.adapterType === 0 &&
+    pool.creation.adapterVersion === 0 ? { sourceProgram: ORCA_WHIRLPOOL_PROGRAM, sourceProgramData: ORCA_WHIRLPOOL_PROGRAMDATA } : undefined);
+  const mixedMarkerAddresses = mixedMarker.some(Boolean) ? [ORCA_WHIRLPOOL_PROGRAM, ORCA_WHIRLPOOL_PROGRAMDATA] : [];
   const mixedTemporalAddresses = mixedTemporalCandidates.flatMap(entry => entry ? [entry.module[0], ...(entry.reserveModule ? [entry.reserveModule[0]] : []), entry.sourceProgram, entry.sourceProgramData] : []);
   const staticAddresses = pools.flatMap((pool) => pool.creation.staticAccounts.map((entry) => entry.address));
   const physicalAddresses = [...new Set([...staticAddresses, first.baseMint, first.quoteMint])];
@@ -339,7 +345,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     ...mixedTemporalCandidates.flatMap(entry => entry ? [entry.sourceProgram, entry.sourceProgramData] : []),
     ...(proofRequirement === "mixed-bounded-v1" ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])]);
   const dynamicAddressSet = new Set(dynamicAddresses);
-  const optionalAddressSet = new Set(temporalModulePda === undefined ? [] : [temporalModulePda[0]]);
+  const optionalAddressSet = new Set([...(temporalModulePda === undefined ? [] : [temporalModulePda[0]]), ...mixedMarkerAddresses]);
   mixedTemporalCandidates.forEach(entry => { if (entry) { optionalAddressSet.add(entry.module[0]);
     if (entry.reserveModule) optionalAddressSet.add(entry.reserveModule[0]); } });
   const addresses = [...new Set<Address>([canonical.registry[0], pdas.feed[0], pdas.sourcingPlan[0],
@@ -348,7 +354,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     ...observations.filter((entry): entry is Address => entry !== null), ...dynamicAddresses,
     ...(temporalModulePda === undefined ? [] : [temporalModulePda[0],
       ...(cpmmQuietTemporalRequested ? [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] :
-        [METEORA_DAMM_V2_PROGRAM, METEORA_DAMM_V2_PROGRAMDATA])]), ...mixedTemporalAddresses,
+        [METEORA_DAMM_V2_PROGRAM, METEORA_DAMM_V2_PROGRAMDATA])]), ...mixedTemporalAddresses, ...mixedMarkerAddresses,
     ...(proofRequirement === "mixed-bounded-v1" ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])])];
   const coherent = await readMimirBetaAccountCohort(dependencies.rpc, addresses, commitment, revalidated.slot);
   const rows = new Map<Address, MimirBetaAccount>();
@@ -488,7 +494,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     return { ...entry, version, module: version === 3 ? entry.reserveModule : entry.module };
   });
   return { feedId, pdas, canonical, registry, feed, plan, coherentSlot: coherent.slot, rows, sourcePdas, artifacts, sourceStates,
-    pools, adapterAccounts, temporalModulePda, mixedTemporal };
+    pools, adapterAccounts, temporalModulePda, mixedTemporal, mixedMarker };
 }
 
 async function prepareMimirBetaLiveRefreshInternal(

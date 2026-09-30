@@ -693,11 +693,14 @@ export type MimirMixedBoundedProofV1 =
   | Readonly<{ kind: 4 }>
   | Readonly<{ kind: 5 }>
   | Readonly<{ kind: 6 }>
+  /** Orca Whirlpool marker-quiet interval; tail [Whirlpool, Orca program, Orca ProgramData]. */
+  | Readonly<{ kind: 7 }>
   | Readonly<{ kind: 1; oraclePubkey: Uint8Array; latestIndex: number;
       oldTimestamp: bigint; oldCumulative: bigint; latestTimestamp: bigint; latestCumulative: bigint;
       currentTick: number; token2022?: MimirMixedToken2022BindingV1 }>
+  /** Native-bounded V2: old/new timestamps and cumulatives are the fixed historical bracket; lower/upper are committed bounds. */
   | Readonly<{ kind: 2; oraclePubkey: Uint8Array; oldTimestamp: bigint; newTimestamp: bigint;
-      selectedOldCumulative: bigint; selectedNewCumulative: bigint }>
+      selectedOldCumulative: bigint; selectedNewCumulative: bigint; lowerX64: bigint; upperX64: bigint }>
   | Readonly<{ kind: 3; oraclePubkey: Uint8Array; oldTimestamp: bigint; newTimestamp: bigint;
       oldCumulativeBin: bigint; newCumulativeBin: bigint; token2022?: MimirMixedToken2022BindingV1 }>;
 

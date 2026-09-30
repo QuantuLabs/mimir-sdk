@@ -20,6 +20,10 @@ import {
   PLAN_HASH_SCHEME_MERKLE_V1,
   RAYDIUM_CPMM_OBSERVATION_STATE_LEN,
   RAYDIUM_CPMM_POOL_STATE_LEN,
+  RAYDIUM_CPMM_POOL_OFFSET_PROTOCOL_FEES_TOKEN_0,
+  RAYDIUM_CPMM_POOL_OFFSET_FUND_FEES_TOKEN_0,
+  RAYDIUM_CPMM_POOL_OFFSET_CREATOR_FEES_TOKEN_0,
+  ORCA_WHIRLPOOLS_CONFIG_MAINNET,
   CPMM_QUIET_TEMPORAL_MODULE_V2,
   SOURCE_CONFIG_HEADER_LEN,
   SourceDirection,
@@ -107,6 +111,7 @@ import {
   type SourceMembershipProofV1,
 } from "./instructions.js";
 import {
+  normalizedCpmmPriceX64,
   normalizedDirectQ64PriceX64,
   normalizedInverseQ64PriceX64,
   Q64,
@@ -159,8 +164,9 @@ import {
   decodeMimirBrowserCpmmQuietTemporalModuleV2,
   verifyCpmmExecutableGeneration,
   verifyDammExecutableGeneration,
+  verifyOrcaExecutableGeneration,
+  mimirOrcaMarkerQuietInterval,
   computeMimirCpmmQuietContextHash,
-  RaydiumCpmmNativeTwapWindowWarmingError,
   MimirNativeTwapUnavailableError,
   type MimirNativeTwapUnavailableReason,
 } from "./internal/nativeMonoRefreshCore.js";
@@ -3818,6 +3824,17 @@ async function buildExistingMultiSourcePlan(
       source.adapterType === 2 ? address(new PublicKey(readRaydiumCpmmPoolAmmConfig(poolAccount.data)).toBase58()) : undefined;
     const mint = source.adapterVersion === 1 ? source.adapterType === 1 ? prefixes[index]!.accounts[10]?.address : prefixes[index]!.accounts[9]?.address : undefined;
     const selectedVault = mint === pool.baseMint ? pool.baseVault : pool.quoteVault;
+    const spotPriceX64 = source.adapterType === 2 ? (() => {
+      const u64 = (data: Uint8Array, offset: number) => new DataView(data.buffer, data.byteOffset).getBigUint64(offset, true);
+      const fees = (token: 0 | 1) => [RAYDIUM_CPMM_POOL_OFFSET_PROTOCOL_FEES_TOKEN_0, RAYDIUM_CPMM_POOL_OFFSET_FUND_FEES_TOKEN_0,
+        RAYDIUM_CPMM_POOL_OFFSET_CREATOR_FEES_TOKEN_0].reduce((sum, offset) => sum + u64(poolAccount.data, offset + token * 8), 0n);
+      const token0IsBase = raydiumCpmmPoolToken0IsBaseForFeed(poolAccount.data, feedConfig, source);
+      const base = at(pool.baseVault).data, quote = at(pool.quoteVault).data;
+      if (base.length !== 165 || quote.length !== 165) invalid();
+      const baseReserve = u64(base, 64) - fees(token0IsBase ? 0 : 1), quoteReserve = u64(quote, 64) - fees(token0IsBase ? 1 : 0);
+      if (baseReserve <= 0n || quoteReserve <= 0n) invalid();
+      return normalizedCpmmPriceX64(baseReserve, quoteReserve, feedConfig.baseDecimals, feedConfig.quoteDecimals, source.direction);
+    })() : undefined;
     try { return verifyMimirNativeSourceObservation({ tag77: prefixes[index]!,
       accounts: { feedSnapshot: pdas.snapshot[0], feedConfig: pdas.feed[0], registry: canonical.registry[0], sourcingPlan: pdas.sourcingPlan[0],
         feedTwap: pdas.twap[0], sourceConfig: artifacts.artifacts[index]!.sourceConfig, sourceRing: artifacts.artifacts[index]!.sourceRing,
@@ -3829,7 +3846,7 @@ async function buildExistingMultiSourcePlan(
       ...(mint == null ? {} : { token2022MintAccount: at(mint), token2022SelectedVaultAccount: at(selectedVault) }) },
       { source, feed: feedConfig, planHash: sourcingPlan.planHash, clockUnixTimestamp: unixTs,
         expectedSource: artifacts.artifacts[index]!.sourceConfig,
-        expectedObservation }); }
+        expectedObservation, ...(spotPriceX64 === undefined ? {} : { spotPriceX64 }) }); }
     catch (error) {
       if (!(error instanceof MimirNativeTwapUnavailableError)) throw error;
       throw new MimirNativeObservationUnavailableError(Uint8Array.from(feedId), index, error.adapter, error.reason, error.timestamps);
@@ -3859,9 +3876,17 @@ async function buildExistingMultiSourcePlan(
         if (lastUpdate > now) invalid();
         if (now - lastUpdate > 60n) return true;
         try { nativeAt(index, before, now); return false; }
-        catch (error) { if (error instanceof RaydiumCpmmNativeTwapWindowWarmingError) return true; throw error; }
+        catch (error) { if (error instanceof MimirNativeObservationUnavailableError) return true; throw error; }
       })();
-      if (source.adapterType >= 1 && source.adapterType <= 3 && !quietNative) {
+      const marker = loaded.mixedMarker[index];
+      if (marker && rows.has(marker.sourceProgram) && rows.has(marker.sourceProgramData) &&
+          verifyOrcaExecutableGeneration(before(marker.sourceProgram), before(marker.sourceProgramData))) {
+        const whirlpool = before(pools[index]!.pool);
+        if (whirlpool.owner !== marker.sourceProgram || whirlpool.executable) invalid();
+        const interval = mimirOrcaMarkerQuietInterval(whirlpool.data, ORCA_WHIRLPOOLS_CONFIG_MAINNET.toBytes(), now);
+        if (interval.ready) proof = { kind: 7 };
+        else warming.push({ sourceIndex: index, committedAnchorUnixTs: interval.startUnixTs, readyAtUnixTs: interval.readyAtUnixTs });
+      } else if (source.adapterType >= 1 && source.adapterType <= 3 && !quietNative) {
         const native = nativeAt(index, before, now); proof = native.mixedOpening;
         for (const expiry of [native.selectionExpiresAtUnixTs, native.multiplierExpiresAtUnixTs]) {
           if (expiry !== null) validBeforeUnixTs = validBeforeUnixTs === null || expiry < validBeforeUnixTs ? expiry : validBeforeUnixTs;
@@ -3901,7 +3926,9 @@ async function buildExistingMultiSourcePlan(
     feedConfig: key(pdas.feed[0]), registry: key(canonical.registry[0]), sourcingPlan: key(pdas.sourcingPlan[0]), programId,
     sources: sourceAccounts.map((entry, index) => ({ sourceConfig: entry.sourceConfigPda, sourceRing: entry.sourceRingPda,
       ...([4, 5, 6].includes(proofs[index]!.kind) ? { quiet: { temporalModule: key(loaded.mixedTemporal[index]!.module[0]),
-        sourceProgram: key(loaded.mixedTemporal[index]!.sourceProgram), sourceProgramData: key(loaded.mixedTemporal[index]!.sourceProgramData) } } : {}) })),
+        sourceProgram: key(loaded.mixedTemporal[index]!.sourceProgram), sourceProgramData: key(loaded.mixedTemporal[index]!.sourceProgramData) } } :
+        proofs[index]!.kind === 7 ? { quiet: { temporalModule: key(pools[index]!.pool),
+          sourceProgram: key(loaded.mixedMarker[index]!.sourceProgram), sourceProgramData: key(loaded.mixedMarker[index]!.sourceProgramData) } } : {}) })),
     refresh: { feedId, maxObservationAgeSlots: args.policy.maxObservationAgeSlots,
       expectedPrevSnapshotRevision: snapshot.snapshotRevision, expectedNewSnapshotRevision: snapshot.snapshotRevision + 1n,
       sourceCount: sourceAccounts.length, expectedSourceSetRevision: sourceConfigs[0]!.sourceSetRevision,
@@ -4005,7 +4032,8 @@ async function buildExistingMultiSourcePlan(
     }
     const verified = nativeAt(index, after, clockState.unixTs);
     if (!bytesEqual(ring.lastObservationHash, verified.selectedFingerprint) ||
-        ((ring.windowFlags & 1) !== 0 && (ring.windowFlags !== 3 || ring.completedPriceX64 !== verified.nativePrice))) invalid();
+        ((ring.windowFlags & 1) !== 0 && (ring.windowFlags !== (source.adapterType === 2 ? 7 : 3) ||
+          ring.completedPriceX64 !== verified.nativePrice))) invalid();
   }
   if (mixed) {
     if (!bytesEqual(previousTwapData, after(pdas.twap[0]).data) ||
@@ -4034,7 +4062,10 @@ async function buildExistingMultiSourcePlan(
         proof: wire.proofs[index]!, ...([4, 5, 6].includes(wire.proofs[index]!.kind) ? { quiet: {
           module: portableShell(after(loaded.mixedTemporal[index]!.module[0])),
           sourceProgram: portableShell(after(loaded.mixedTemporal[index]!.sourceProgram)),
-          sourceProgramData: portableShell(after(loaded.mixedTemporal[index]!.sourceProgramData)) } } : {}) })) });
+          sourceProgramData: portableShell(after(loaded.mixedTemporal[index]!.sourceProgramData)) } } :
+          wire.proofs[index]!.kind === 7 ? { quiet: { module: portableShell(after(pools[index]!.pool)),
+            sourceProgram: portableShell(after(loaded.mixedMarker[index]!.sourceProgram)),
+            sourceProgramData: portableShell(after(loaded.mixedMarker[index]!.sourceProgramData)) } } : {}) })) });
     verifyMixedSnapshotBytes(after(pdas.snapshot[0]).data, projected, { feedId, feedConfig, sourcingPlan,
       feedConfigPda: key(pdas.feed[0]), sourceConfigs, postRings, clock: clockState, revision: snapshot.snapshotRevision + 1n,
       maxObservationAgeSlots: args.policy.maxObservationAgeSlots });
@@ -4045,7 +4076,8 @@ async function buildExistingMultiSourcePlan(
       fetchedSlot: simulated.simulation.contextSlot, clockSlot: clockState.slot, clockUnixTs: clockState.unixTs };
     const liveAfterSimulation = { ...liveBeforeBuild, snapshot: postSnapshot, sourceRings: postRings };
     const tail = materialize.keys.slice(5).map(meta => portableShell(after(address(meta.pubkey.toBase58()))));
-    const modules = wire.proofs.flatMap((proof, index) => [4, 5, 6].includes(proof.kind) ? [after(loaded.mixedTemporal[index]!.module[0]).data] : []);
+    const modules = wire.proofs.flatMap((proof, index) => [4, 5, 6].includes(proof.kind) ? [after(loaded.mixedTemporal[index]!.module[0]).data] :
+      proof.kind === 7 ? [after(pools[index]!.pool).data] : []);
     const provenance = mixedBoundedProvenanceV1(materialize, after(pdas.snapshot[0]).data,
       artifacts.artifacts.map(artifact => ({ config: after(artifact.sourceConfig).data, ring: after(artifact.sourceRing).data })), modules);
     const publicPlan = cloneAuthorityGraph<MimirMixedBoundedLiveRefreshPlanV1>({ semantics: "mixedBounded", profile, feedId,

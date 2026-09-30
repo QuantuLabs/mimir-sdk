@@ -57,7 +57,11 @@ const compositeSnapshot = (componentCount: number) => {
 // N98 fixed-E math exercises real existing native fingerprint openings, independently of public authority.
 {
   const { projectMimirMixedBoundedV1: project } = await import("../src/internal/mixedBoundedCore.js");
-  const { computeRaydiumCpmmNativeTwapObservationFingerprint: fingerprint } = await import("../src/internal/nativeMonoRefreshCore.js");
+  const { computeRaydiumCpmmNativeBoundedFingerprint: v2 } = await import("../src/internal/nativeMonoRefreshCore.js");
+  const fingerprint = (row: { observationState: Uint8Array; oldTimestamp: bigint; newTimestamp: bigint;
+    oldCumulativeToken0PriceX32: bigint; newCumulativeToken0PriceX32: bigint; price: bigint }) => v2(row.observationState, {
+    startTimestamp: row.oldTimestamp, endTimestamp: row.newTimestamp, startCumulativeX32: row.oldCumulativeToken0PriceX32,
+    endCumulativeX32: row.newCumulativeToken0PriceX32, lowerX64: row.price, upperX64: row.price, centerX64: 0n });
   const key = (value: number) => new PublicKey(new Uint8Array(32).fill(value));
   const feed = { maxConfidenceBps: 10000, maxDispersionBps: 10000, maxSourceActivityAgeSlots: 150,
     maxSnapshotAgeSlots: 150, minSourceCount: 3, minVenueCount: 3, minCorrelationGroupCount: 3 } as FeedConfigHeader;
@@ -66,14 +70,13 @@ const compositeSnapshot = (componentCount: number) => {
   const source = (sourceIndex: number, price: bigint, group: number, finite: boolean, loss: bigint) => {
     const oracle = key(20 + sourceIndex).toBytes();
     const proof = finite ? { kind: 2 as const, oraclePubkey: oracle, oldTimestamp: 100n, newTimestamp: 220n,
-      selectedOldCumulative: 0n, selectedNewCumulative: 120n } : { kind: 0 as const };
+      selectedOldCumulative: 0n, selectedNewCumulative: 120n, lowerX64: price, upperX64: price } : { kind: 0 as const };
     const hash = finite ? fingerprint({ observationState: oracle, oldTimestamp: 100n, newTimestamp: 220n,
-      oldCumulativeToken0PriceX32: 0n, newCumulativeToken0PriceX32: 120n,
-      oldCumulativeToken1PriceX32: 0n, newCumulativeToken1PriceX32: 0n, useToken0Price: true }) : key(40).toBytes();
+      oldCumulativeToken0PriceX32: 0n, newCumulativeToken0PriceX32: 120n, price }) : key(40).toBytes();
     return { sourceConfig: key(10 + sourceIndex), proof,
       config: { sourceIndex, adapterType: finite ? 2 : 0, adapterVersion: 0, maxSourceWeightBps: 10000,
         routeCorrelationGroup: group, venueGroup: group, sourceConfigRevision: 1n, sourceSetRevision: 1n } as SourceConfigHeader,
-      ring: { sourceIndex, newestSlot: 100n, completedEndSlot: 100n, completedActivitySlot: 0n, windowFlags: finite ? 3 : 1,
+      ring: { sourceIndex, newestSlot: 100n, completedEndSlot: 100n, completedActivitySlot: 0n, windowFlags: finite ? 7 : 1,
         lastPriceX64: price, completedPriceX64: price, sourceWeightBps: 10000, routeCorrelationGroup: group,
         sourceConfigRevision: 1n, sourceSetRevision: 1n, selectedPlanHash: plan.planHash, lastObservationHash: hash,
         completedMaxConfidenceBps: 0, completedMinEconLossFloorNative: loss, completedMinCapitalRequiredFloorNative: loss * 2n } as any };
@@ -98,7 +101,7 @@ const compositeSnapshot = (componentCount: number) => {
   const shortProof = short[2]!.proof as Extract<typeof sources[number]["proof"], { kind: 2 }>;
   shortProof.oldTimestamp = 101n;
   short[2]!.ring.lastObservationHash = fingerprint({ observationState: shortProof.oraclePubkey, oldTimestamp: 101n, newTimestamp: 220n,
-    oldCumulativeToken0PriceX32: 0n, newCumulativeToken0PriceX32: 120n, oldCumulativeToken1PriceX32: 0n, newCumulativeToken1PriceX32: 0n, useToken0Price: true });
+    oldCumulativeToken0PriceX32: 0n, newCumulativeToken0PriceX32: 120n, price: 100n });
   assert.throws(() => project({ ...input, sources: short }), /InvalidMixedFullSupport/);
 }
 for (let count = 1; count <= 5; count += 1) {

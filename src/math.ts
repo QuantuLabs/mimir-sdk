@@ -90,7 +90,7 @@ function gcdU128(left: bigint, right: bigint): bigint {
   return a === 0n ? 1n : a;
 }
 
-function pow10U128(decimals: number): bigint {
+export function pow10U128(decimals: number): bigint {
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
     throw new Error("InvalidExponent");
   }
@@ -101,7 +101,7 @@ function pow10U128(decimals: number): bigint {
   return value;
 }
 
-function ratioToX64(
+export function ratioToX64(
   numerator: bigint,
   numeratorScale: bigint,
   denominator: bigint,
