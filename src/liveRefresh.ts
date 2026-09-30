@@ -96,6 +96,7 @@ import {
 import { createInjectedPoolDiscovery, type MimirBetaEligiblePool, type MimirBetaInjectedPoolDiscovery,
   type MimirBetaPoolDiscovery } from "./beta/discovery.js";
 import { canonicalJson } from "./beta/bytes.js";
+import { MimirBetaError } from "./beta/errors.js";
 import { parseMimirProgramError } from "./errors.js";
 import {
   createRefreshCpmmNativeTwapSourceAndFeedTwapInstruction,
@@ -3916,7 +3917,12 @@ async function buildExistingMultiSourcePlan(
   const clockAddress = address(SYSVAR_CLOCK_ID.toBase58());
   const postAddresses = [...new Set([...rows.keys(), ...loaded.mixedTemporal.flatMap(entry => entry ? [entry.module[0]] : []), clockAddress])];
   const simulated = await cohort.simulate({ instructions: betaInstructions, minContextSlot: loaded.coherentSlot,
-    expectedProgram: dependencies.deployment.mimirProgramId, addresses: postAddresses });
+    expectedProgram: dependencies.deployment.mimirProgramId, addresses: postAddresses }).catch((error: unknown) => {
+    if (warming.length && error instanceof MimirBetaError && error.code === "SIMULATION_FAILED") {
+      throw new MimirMixedBoundedWarmingError(Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)));
+    }
+    throw error;
+  });
   const postRows = new Map(postAddresses.map((value, index) => [value, simulated.accounts[index]!]));
   const after = (value: Address) => postRows.get(value) ?? invalid();
   const mutable = new Set([pdas.snapshot[0], ...(mixed ? [] : [pdas.twap[0]]), clockAddress,
