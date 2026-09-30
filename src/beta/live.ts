@@ -284,7 +284,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
   }
   const minimum = inputPools.reduce((slot, pool) => pool.observedSlot > slot ? pool.observedSlot : slot, 0n);
   const revalidated = await dependencies.discovery.revalidateSelectedPools({ pools: inputPools, minContextSlot: minimum });
-  const pools = revalidated.freshPools;
+  let pools = revalidated.freshPools;
   if (pools.length !== inputPools.length) betaError("PLAN_STALE", "revalidated pool count changed");
   const first = pools[0]!;
   const feedId = await deriveMimirBetaClassicFeedId(first.baseMint, first.quoteMint);
@@ -371,12 +371,6 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     }
     rows.set(accountAddress, account);
   });
-  const adapterAccounts = await Promise.all(pools.map(async (pool, index) => [
-    ...await freshAdapterAccounts(pool, captureRows),
-    ...((nativeSourceSet || monoSourceIndex === index) && (pool.creation.adapterType === 1 || pool.creation.adapterType === 3)
-      ? [observations[index]!, ...(pool.creation.adapterType === 3 ? [METEORA_DLMM_PROGRAM, METEORA_DLMM_PROGRAMDATA] : [])]
-      : []),
-  ]));
   if (monoSourceIndex !== undefined && pools[monoSourceIndex]!.creation.adapterType === 3) {
     const selected = pools[monoSourceIndex]!; const observation = observations[monoSourceIndex]!;
     const pool = exactProgramAccount(rows.get(selected.pool), METEORA_DLMM_PROGRAM, 904, "DLMM pool");
@@ -433,24 +427,41 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     try { return decodeMimirBetaLiveSource(account.data); }
     catch { return betaError("PLAN_STALE", `source ${index} codec rejected state`); }
   });
-  const artifactPools = pools.map((pool, index) => {
-    const source = sourceHeaders[index]!;
-    if (pool.minLiquidityNative < source.minLiquidityNative || pool.minDepthTo50BpsNative < source.minDepthTo50BpsNative) {
-      betaError("PLAN_STALE", `source ${index} capacity fell below configured floor`);
+  const authoritativeSources = sourceHeaders.map((source) => ({ ...source,
+    adapterType: source.adapterType as MimirBetaCompactSourceArgs["adapterType"], direction: source.direction as MimirBetaCompactSourceArgs["direction"],
+    adapterVersion: source.adapterVersion as MimirBetaAdapterVersion, feedId, programId: bytesAddress(source.programId), poolOrMarket: bytesAddress(source.poolOrMarket),
+    baseVault: bytesAddress(source.baseVault), quoteVault: bytesAddress(source.quoteVault), tokenProgram: bytesAddress(source.tokenProgram),
+    vaultAuthority: bytesAddress(source.vaultAuthority) }));
+  const dlmmIndices = pools.flatMap((pool, index) => pool.creation.adapterType === 3 ? [index] : []);
+  const matches: { pools: MimirBetaEligiblePool[]; artifacts: Awaited<ReturnType<typeof buildMimirBetaClassicSourceArtifacts>> }[] = [];
+  for (let combo = 0; combo < 1 << dlmmIndices.length; combo++) {
+    const candidatePools = pools.map((pool, index) => {
+      const bit = dlmmIndices.indexOf(index);
+      return bit < 0 ? pool : { ...pool, creation: { ...pool.creation,
+        bindingVariant: (combo >> bit) & 1 ? "routeable" as const : "direct" as const } };
+    });
+    const artifactPools = candidatePools.map((pool, index) => {
+      const source = sourceHeaders[index]!;
+      if (pool.minLiquidityNative < source.minLiquidityNative || pool.minDepthTo50BpsNative < source.minDepthTo50BpsNative) {
+        betaError("PLAN_STALE", `source ${index} capacity fell below configured floor`);
+      }
+      return { ...pool, minLiquidityNative: source.minLiquidityNative, minDepthTo50BpsNative: source.minDepthTo50BpsNative };
+    });
+    const candidate = await buildMimirBetaClassicSourceArtifacts({ programId: program, feedId, baseMint: first.baseMint,
+      quoteMint: first.quoteMint, pools: artifactPools, physicalAccounts, authoritativeSources });
+    if (bytesEqual(candidate.sourceSetRoot, plan.sourceSetHash) && bytesEqual(candidate.staticAccountsRoot, plan.accountsHash) &&
+        candidate.adapterMask === plan.adapterMask && bytesEqual(feed.sourceSetHash, plan.sourceSetHash)) {
+      matches.push({ pools: candidatePools, artifacts: candidate });
     }
-    return { ...pool, minLiquidityNative: source.minLiquidityNative, minDepthTo50BpsNative: source.minDepthTo50BpsNative };
-  });
-  const artifacts = await buildMimirBetaClassicSourceArtifacts({ programId: program, feedId, baseMint: first.baseMint,
-    quoteMint: first.quoteMint, pools: artifactPools, physicalAccounts,
-    authoritativeSources: sourceHeaders.map((source) => ({ ...source,
-      adapterType: source.adapterType as MimirBetaCompactSourceArgs["adapterType"], direction: source.direction as MimirBetaCompactSourceArgs["direction"],
-      adapterVersion: source.adapterVersion as MimirBetaAdapterVersion, feedId, programId: bytesAddress(source.programId), poolOrMarket: bytesAddress(source.poolOrMarket),
-      baseVault: bytesAddress(source.baseVault), quoteVault: bytesAddress(source.quoteVault), tokenProgram: bytesAddress(source.tokenProgram),
-      vaultAuthority: bytesAddress(source.vaultAuthority) })) });
-  if (!bytesEqual(artifacts.sourceSetRoot, plan.sourceSetHash) || !bytesEqual(artifacts.staticAccountsRoot, plan.accountsHash) ||
-      artifacts.adapterMask !== plan.adapterMask || !bytesEqual(feed.sourceSetHash, plan.sourceSetHash)) {
-    betaError("PLAN_STALE", "live-refresh Merkle roots or adapter mask changed");
   }
+  if (matches.length !== 1) betaError("PLAN_STALE", "live-refresh Merkle roots or adapter mask changed");
+  pools = matches[0]!.pools; const artifacts = matches[0]!.artifacts;
+  const adapterAccounts = await Promise.all(pools.map(async (pool, index) => [
+    ...await freshAdapterAccounts(pool, captureRows),
+    ...((nativeSourceSet || monoSourceIndex === index) && (pool.creation.adapterType === 1 || pool.creation.adapterType === 3)
+      ? [observations[index]!, ...(pool.creation.adapterType === 3 ? [METEORA_DLMM_PROGRAM, METEORA_DLMM_PROGRAMDATA] : [])]
+      : []),
+  ]));
   const sourceStates = sourcePdas.map((entry, index) => {
     const ringAccount = exactProgramAccount(rows.get(entry.sourceRing[0]), program, 544, `source ring ${index}`);
     const source = sourceHeaders[index]!; let ring;
