@@ -516,7 +516,7 @@ export class MimirMixedBoundedWarmingError extends Error {
 export function mimirWarmingRemainingSeconds(error: MimirMixedBoundedWarmingError, chainUnixTs: bigint): bigint | null {
   let readyAt = 0n;
   for (const source of error.sources) {
-    if (source.readyAtUnixTs === null) return null;
+    if (source.committedAnchorUnixTs === null || source.readyAtUnixTs === null) return null;
     if (source.readyAtUnixTs > readyAt) readyAt = source.readyAtUnixTs;
   }
   return readyAt > chainUnixTs ? readyAt - chainUnixTs : 0n;

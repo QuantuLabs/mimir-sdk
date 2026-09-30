@@ -1048,6 +1048,8 @@ async function expectInitialRejected(
   assert.equal(mimirWarmingRemainingSeconds(warming([1_120n, 1_150n]), 1_100n), 50n);
   assert.equal(mimirWarmingRemainingSeconds(warming([1_120n]), 1_200n), 0n);
   assert.equal(mimirWarmingRemainingSeconds(warming([1_120n, null]), 1_100n), null);
+  assert.equal(mimirWarmingRemainingSeconds(new MimirMixedBoundedWarmingError(Uint8Array.from(TEST_FEED_ID),
+    [{ sourceIndex: 0, committedAnchorUnixTs: null, readyAtUnixTs: 1_120n }], []), 1_100n), null);
 }
 
 for (const sourceCount of [1, 5]) {
