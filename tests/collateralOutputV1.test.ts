@@ -15,7 +15,7 @@ import {
   verifyMimirFeedSnapshotV1,
 } from "../src/collateralOutputV1.js";
 
-import { buildTestFeedConfigHeader, buildTestSnapshotHeader, TEST_FEED_ID } from "../src/fixtures.js";
+import { buildTestFeedConfigHeader, buildTestSnapshotHeader, TEST_FEED_ID, toTestFeedConfigV1 } from "../src/fixtures.js";
 import { findFeedConfigPda, findFeedSnapshotPda } from "../src/pda.js";
 
 const key = (fill: number) => new PublicKey(Buffer.alloc(32, fill));
@@ -56,7 +56,9 @@ test("closed ordinary and output account shells authenticate owner, length, PDA,
   assert.equal(legacyOrdinaryPdas.config[1], 255);
   assert.equal(legacyOrdinaryPdas.snapshot[0].toBase58(), "DPWGX5rCkAJh7LSJ4bm8iJPUNbzgoAobaCb5zGMdduj7");
   assert.equal(legacyOrdinaryPdas.snapshot[1], 255);
-  const configData = buildTestFeedConfigHeader();
+  const legacyConfigData = buildTestFeedConfigHeader();
+  const configData = toTestFeedConfigV1(legacyConfigData);
+  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: legacyConfigData }));
   const snapshotData = buildTestSnapshotHeader((data) => {
     ordinaryConfigKey.toBuffer().copy(data, OFFSETS.feedConfig);
   });
@@ -65,10 +67,10 @@ test("closed ordinary and output account shells authenticate owner, length, PDA,
   assert.equal(ordinarySnapshot.configKey.toBase58(), ordinaryConfigKey.toBase58());
   assert.equal(ordinaryConfig.orientation, SourceDirection.QuotePerBase);
   const policyCommitment = computeMimirFeedPolicyCommitmentV1(key(25), ordinaryConfig).toString("hex");
-  assert.equal(policyCommitment, "a19f418f63de37c5ab5bb90071826f7b348464f06dc38bacd7a89a5932773d6d");
+  assert.equal(policyCommitment, "a21872c138314f9a828698508740d8a07ac27d4620eced4699de086db070160b");
   assert.notEqual(policyCommitment, "1cd0b13643518a315a9bc4a2e790a081d4068f8431e12a968e7e7b7e361696c6");
 
-  const configDataV1 = Buffer.concat([configData, hash(90)]);
+  const configDataV1 = Buffer.concat([legacyConfigData, hash(90)]);
   configDataV1.writeUInt16LE(1, CONFIG_OFFSETS.version);
   configDataV1.writeUInt16LE(FEED_CONFIG_V1_HEADER_LEN, CONFIG_OFFSETS.headerLen);
   configDataV1.writeUInt32LE(1, CONFIG_OFFSETS.flags);
@@ -122,7 +124,7 @@ test("closed ordinary and output account shells authenticate owner, length, PDA,
   assert.throws(() => verifyMimirFeedConfigV1({ address: legacyOrdinaryPdas.config[0], owner, executable: false, data: configData }));
   assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner: key(30), executable: false, data: configData }));
   assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: true, data: configData }));
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: configData.subarray(0, 319) }));
+  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: configData.subarray(0, 351) }));
   assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: Buffer.concat([configData, Buffer.from([0])]) }));
   assert.throws(() => verifyMimirFeedConfigV1({ address: key(29), owner, executable: false, data: configData }));
   const badOrdinaryBump = Buffer.from(configData); badOrdinaryBump[CONFIG_OFFSETS.bump] ^= 1;
@@ -142,10 +144,10 @@ test("closed ordinary and output account shells authenticate owner, length, PDA,
 test("public shell capture rejects the R93 three-yield address forge and all shell accessors", () => {
   const feedId = hash(90);
   const [address, bump] = deriveOrdinaryPdas(feedId).config;
-  const data = buildTestFeedConfigHeader((bytes) => {
+  const data = toTestFeedConfigV1(buildTestFeedConfigHeader((bytes) => {
     feedId.copy(bytes, CONFIG_OFFSETS.feedId);
     bytes[CONFIG_OFFSETS.bump] = bump;
-  });
+  }));
   const shell = { address, owner: CANONICAL_COLLATERAL_PROGRAM, executable: false, data };
   let reads = 0;
   let fact: unknown;
@@ -206,9 +208,9 @@ test("ordinary PDA helpers and shell verifiers ignore poisoned returned cache ob
     assert.equal(findFeedConfigPda(TEST_FEED_ID)[0].toBase58(), canonicalConfig.toBase58());
     assert.equal(findFeedSnapshotPda(TEST_FEED_ID)[0].toBase58(), canonicalSnapshot.toBase58());
 
-    const configData = buildTestFeedConfigHeader((data) => {
+    const configData = toTestFeedConfigV1(buildTestFeedConfigHeader((data) => {
       data[CONFIG_OFFSETS.bump] = canonicalBump;
-    });
+    }));
     const config = verifyMimirFeedConfigV1({
       address: canonicalConfig,
       owner: canonicalProgram,

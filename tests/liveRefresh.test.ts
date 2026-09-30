@@ -51,6 +51,8 @@ import {
   buildTestOracleRegistryHeader,
   buildTestSnapshotHeader,
   buildTestSourceObservationRingHeader,
+  toTestSourceRingV1,
+  toTestFeedConfigV1,
   buildTestSourcingPlanHeader,
   buildTestTag77AdapterAccounts,
   TEST_FEED_ID,
@@ -260,7 +262,7 @@ const sourcingPlanPda = findSourcingPlanPda(
 )[0];
 const feedTwapPda = findFeedTwapPda(TEST_FEED_ID, TEST_TWAP_VERSION)[0];
 const sourceConfigPda = findSourceConfigPda(TEST_FEED_ID, 0)[0];
-const sourceRingPda = findSourceRingPda(TEST_FEED_ID, 0, TEST_RING_VERSION)[0];
+const sourceRingPda = findSourceRingPda(TEST_FEED_ID, 0, 1)[0];
 const pool = new PublicKey(new Uint8Array(32).fill(21));
 const baseVault = new PublicKey(new Uint8Array(32).fill(22));
 const quoteVault = new PublicKey(new Uint8Array(32).fill(23));
@@ -292,11 +294,11 @@ const accounts = new Map<string, AccountInfo<Buffer>>([
       MIMIR_PROGRAM_ID,
     ),
   ],
-  [feedConfigPda.toBase58(), accountInfo(buildTestFeedConfigHeader((data) => {
+  [feedConfigPda.toBase58(), accountInfo(toTestFeedConfigV1(buildTestFeedConfigHeader((data) => {
     data[CONFIG_OFFSETS.minSourceCount] = 1;
     data[CONFIG_OFFSETS.minVenueCount] = 1;
     data[CONFIG_OFFSETS.minCorrelationGroupCount] = 1;
-  }), MIMIR_PROGRAM_ID)],
+  })), MIMIR_PROGRAM_ID)],
   [oracleRegistryPda.toBase58(), accountInfo(buildTestOracleRegistryHeader(), MIMIR_PROGRAM_ID)],
   [sourcingPlanPda.toBase58(), accountInfo(buildTestSourcingPlanHeader((data) => {
     data[PLAN_OFFSETS.minSources] = 1;
@@ -348,9 +350,9 @@ const accounts = new Map<string, AccountInfo<Buffer>>([
       MIMIR_PROGRAM_ID,
     ),
   ],
-  [sourceRingPda.toBase58(), accountInfo(buildTestSourceObservationRingHeader(0, (data) => {
+  [sourceRingPda.toBase58(), accountInfo(toTestSourceRingV1(buildTestSourceObservationRingHeader(0, (data) => {
     data[RING_OFFSETS.adapterType] = SourceAdapterType.RaydiumCpmm;
-  }), MIMIR_PROGRAM_ID)],
+  })), MIMIR_PROGRAM_ID)],
 ]);
 
 function cloneAccounts(): Map<string, AccountInfo<Buffer>> {
@@ -376,13 +378,13 @@ async function buildStalePriorPlan(args: {
     testAccounts.set(
       sourceRingPda.toBase58(),
       accountInfo(
-        buildTestSourceObservationRingHeader(0, (data) => {
+        toTestSourceRingV1(buildTestSourceObservationRingHeader(0, (data) => {
           const selectedSlot = args.staleSelectedAuthority ? TEST_SNAPSHOT_SLOT : clockSlot;
           data.writeBigUInt64LE(selectedSlot, RING_OFFSETS.newestSlot);
-          data.writeBigUInt64LE(selectedSlot, RING_OFFSETS.oldestSlot);
+          data.writeBigUInt64LE(selectedSlot - 4n, RING_OFFSETS.oldestSlot);
           data.writeBigUInt64LE(selectedSlot, RING_OFFSETS.lastActivitySlot);
           data[RING_OFFSETS.adapterType] = SourceAdapterType.RaydiumCpmm;
-        }),
+        })),
         MIMIR_PROGRAM_ID,
       ),
     );
@@ -436,7 +438,7 @@ async function buildStalePriorPlan(args: {
     sourcingPlanId: TEST_PLAN_ID,
     sourcingPlanVersion: TEST_PLAN_VERSION,
     twapVersion: TEST_TWAP_VERSION,
-    sourceRingVersion: TEST_RING_VERSION,
+    sourceRingVersion: 1,
     mode: args.mode,
     revisionBehavior: args.revisionBehavior,
     clock: { slot: clockSlot, unixTs: clockUnixTs },
@@ -477,7 +479,7 @@ const plan = await buildMimirLiveRefreshPlan({
   sourcingPlanId: TEST_PLAN_ID,
   sourcingPlanVersion: TEST_PLAN_VERSION,
   twapVersion: TEST_TWAP_VERSION,
-  sourceRingVersion: TEST_RING_VERSION,
+  sourceRingVersion: 1,
   mode: "rings-and-snapshot",
   policy: {
     maxObservationAgeSlots: 5,
@@ -516,7 +518,7 @@ await buildMimirLiveRefreshPlan({
   sourcingPlanId: TEST_PLAN_ID,
   sourcingPlanVersion: TEST_PLAN_VERSION,
   twapVersion: TEST_TWAP_VERSION,
-  sourceRingVersion: TEST_RING_VERSION,
+  sourceRingVersion: 1,
   mode: "rings-and-snapshot",
   commitment: "confirmed",
   clock: { slot: TEST_SNAPSHOT_SLOT, unixTs: BigInt(nowSec) },
@@ -527,6 +529,24 @@ assert.ok(ordinaryCommitments.length > 0);
 assert.ok(ordinaryCommitments.every((commitment) => commitment === "confirmed"));
 assert.equal(ordinaryGetSlotCalls, 0);
 assert.equal(ordinaryGetBlockTimeCalls, 0);
+
+for (const [pda, legacy, label] of [
+  [feedConfigPda, buildTestFeedConfigHeader(), "Core\\[1\\]"],
+  [sourceRingPda, buildTestSourceObservationRingHeader(0, (data) => { data[RING_OFFSETS.adapterType] = SourceAdapterType.RaydiumCpmm; }), "SourceRing\\[0\\]"],
+] as const) {
+  const legacyAccounts = cloneAccounts();
+  legacyAccounts.set(pda.toBase58(), accountInfo(legacy, MIMIR_PROGRAM_ID));
+  await assert.rejects(buildMimirLiveRefreshPlan({
+    connection: { async getMultipleAccountsInfo(pubkeys: readonly PublicKey[]) {
+      return pubkeys.map((pubkey) => legacyAccounts.get(pubkey.toBase58()) ?? null);
+    }, async getSlot() { return Number(TEST_SNAPSHOT_SLOT); }, async getBlockTime() { return nowSec; } },
+    payer: Keypair.generate().publicKey, feedId: TEST_FEED_ID, registryVersion: 0, sourcingPlanId: TEST_PLAN_ID,
+    sourcingPlanVersion: TEST_PLAN_VERSION, twapVersion: TEST_TWAP_VERSION, sourceRingVersion: 1, mode: "rings-and-snapshot",
+    clock: { slot: TEST_SNAPSHOT_SLOT, unixTs: BigInt(nowSec) },
+    policy: { maxObservationAgeSlots: 5, maxSnapshotAgeSlots: 5, minSourceCount: 1,
+      priceExponent: TEST_PRICE_EXPONENT, nativeWindowSecs: 120n, maxNativeLastUpdateAgeSecs: 300n },
+  }), new RegExp(`${label}.*length mismatch`));
+}
 
 const originalFeed = Buffer.from(plan.feedId);
 const originalProgram = plan.instructions[0]!.programId.toBase58();
@@ -834,9 +854,10 @@ assert.doesNotMatch(instructionlessDammWarmup.message, /commit/i);
 
 function initialFixture(sourceCount: number, nativeAdapterType?: number,
   sourceOverrides?: (index: number, data: Buffer) => void, identityAsset?: PublicKey) {
+  const adapterType = nativeAdapterType ?? SourceAdapterType.RaydiumCpmm;
   const sourceConfigs = Array.from({ length: sourceCount }, (_, index) =>
     buildTestSourceConfigHeader(index, (data) => {
-      if (nativeAdapterType !== undefined) data[SOURCE_OFFSETS.adapterType] = nativeAdapterType;
+      data[SOURCE_OFFSETS.adapterType] = adapterType;
       sourceOverrides?.(index, data);
     }),
   );
@@ -851,12 +872,7 @@ function initialFixture(sourceCount: number, nativeAdapterType?: number,
     root.copy(data, CONFIG_OFFSETS.sourceSetHash);
     sourcingPlanPda.toBuffer().copy(data, CONFIG_OFFSETS.defaultSourcingPlan);
   });
-  const config = identityAsset ? Buffer.concat([configV0, identityAsset.toBuffer()]) : configV0;
-  if (identityAsset) {
-    config.writeUInt16LE(1, CONFIG_OFFSETS.version);
-    config.writeUInt16LE(FEED_CONFIG_V1_HEADER_LEN, CONFIG_OFFSETS.headerLen);
-    identityAsset.toBuffer().copy(config, FEED_CONFIG_IDENTITY_ASSET_OFFSET);
-  }
+  const config = toTestFeedConfigV1(configV0, identityAsset?.toBuffer());
   const planData = buildTestSourcingPlanHeader((data) => {
     data[PLAN_OFFSETS.minSources] = sourceCount;
     data[PLAN_OFFSETS.minVenues] = sourceCount;
@@ -865,9 +881,7 @@ function initialFixture(sourceCount: number, nativeAdapterType?: number,
     data[PLAN_OFFSETS.hashSchemeVersion] = PLAN_HASH_SCHEME_MERKLE_V1;
     data.writeUInt16LE(PLAN_CANONICAL_RING_VERSION_MERKLE_V1, PLAN_OFFSETS.ringVersion);
     data[PLAN_OFFSETS.accountsBindingVersion] = PLAN_ACCOUNTS_BINDING_STATIC_V1;
-    if (nativeAdapterType !== undefined) {
-      data.writeBigUInt64LE(1n << BigInt(nativeAdapterType), PLAN_OFFSETS.adapterMask);
-    }
+    data.writeBigUInt64LE(1n << BigInt(adapterType), PLAN_OFFSETS.adapterMask);
   });
   const decoded = decodeSourcingPlanHeader(planData);
   const planHash = computeLifecycleSourcingPlanHash({
@@ -934,7 +948,7 @@ function initialFixture(sourceCount: number, nativeAdapterType?: number,
       data.writeUInt16LE(sourceConfigData.readUInt16LE(SOURCE_OFFSETS.routeCorrelationGroup), RING_OFFSETS.routeCorrelationGroup);
       return data;
     }
-    return buildTestSourceObservationRingHeader(index, (data) => {
+    return toTestSourceRingV1(buildTestSourceObservationRingHeader(index, (data) => {
       data.writeUInt16LE(PLAN_CANONICAL_RING_VERSION_MERKLE_V1, RING_OFFSETS.ringVersion);
       data[RING_OFFSETS.bump] = findSourceRingPda(
         TEST_FEED_ID,
@@ -948,16 +962,14 @@ function initialFixture(sourceCount: number, nativeAdapterType?: number,
       data.writeUInt16LE(sourceConfigData.readUInt16LE(SOURCE_OFFSETS.maxSourceWeightBps), RING_OFFSETS.sourceWeightBps);
       data.writeUInt16LE(sourceConfigData.readUInt16LE(SOURCE_OFFSETS.routeCorrelationGroup), RING_OFFSETS.routeCorrelationGroup);
       planHash.copy(data, RING_OFFSETS.selectedPlanHash);
-    });
+    }));
   });
   const initialAccounts = new Map<string, AccountInfo<Buffer>>([
     [feedSnapshotPda.toBase58(), accountInfo(snapshot, MIMIR_PROGRAM_ID)],
     [feedConfigPda.toBase58(), accountInfo(config, MIMIR_PROGRAM_ID)],
     [oracleRegistryPda.toBase58(), accountInfo(buildTestOracleRegistryHeader((data) => {
-      if (nativeAdapterType !== undefined) {
-        data.writeBigUInt64LE(1n << BigInt(nativeAdapterType), REGISTRY_OFFSETS.supportedAdapterMask);
-        data[REGISTRY_OFFSETS.adapterVersionMasks + nativeAdapterType * 2] = 1;
-      }
+      data.writeBigUInt64LE(1n << BigInt(adapterType), REGISTRY_OFFSETS.supportedAdapterMask);
+      data[REGISTRY_OFFSETS.adapterVersionMasks + adapterType * 2] = 1;
     }), MIMIR_PROGRAM_ID)],
     [sourcingPlanPda.toBase58(), accountInfo(planData, MIMIR_PROGRAM_ID)],
     [feedTwapPda.toBase58(), accountInfo(twap, MIMIR_PROGRAM_ID)],

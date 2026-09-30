@@ -528,7 +528,7 @@ function decodeMimirBrowserSourceRingV1WithDammTail(input: Uint8Array): {
     ring.completedMinLiquidityNative === 0n && ring.completedMinEconLossFloorNative === 0n &&
     ring.completedMinCapitalRequiredFloorNative === 0n && ring.completedMaxConfidenceBps === 0 &&
     ring.completedMaxSpreadBps === 0 && ring.completedCapModelFlags === 0;
-  if (ring.ringVersion !== 1 || ring.status !== SourceStatus.Active || !adapterIsValid || ring.observationKind > ObservationKind.Bucket ||
+  if (ring.ringVersion !== 1 || ring.status !== SourceStatus.Active || !adapterIsValid || ring.observationKind !== ObservationKind.Spot ||
       ring.sourceIndex > MAX_SOURCE_INDEX || ring.sampleCount === 0 || ring.capacity === 0 || ring.sampleCount > ring.capacity ||
       ring.oldestSlot > ring.newestSlot || ring.lastActivitySlot > ring.newestSlot || ring.lastPriceX64 === 0n ||
       ring.lastConfidenceBps > 10_000 || ring.lastSpreadBps > 10_000 || ring.lastDepthTo50BpsNative === 0n ||
@@ -2319,14 +2319,10 @@ export function decodeLifecycleFeedConfigHeader(
 ): LifecycleFeedConfigHeader {
   const data = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
   const version = data.length >= 12 ? readU16(data, CONFIG_OFFSETS.version) : -1;
-  const expectedLength = version === VERSION_V0
-    ? FEED_CONFIG_HEADER_LEN
-    : version === VERSION_V1
-      ? FEED_CONFIG_V1_HEADER_LEN
-      : -1;
   if (
-    data.length !== expectedLength ||
-    readU16(data, CONFIG_OFFSETS.headerLen) !== expectedLength
+    version !== VERSION_V1 ||
+    data.length !== FEED_CONFIG_V1_HEADER_LEN ||
+    readU16(data, CONFIG_OFFSETS.headerLen) !== FEED_CONFIG_V1_HEADER_LEN
   ) {
     throw new Error("InvalidLifecycleFeedConfig");
   }
@@ -2334,10 +2330,8 @@ export function decodeLifecycleFeedConfigHeader(
   view(legacy).setUint16(CONFIG_OFFSETS.version, VERSION_V0, true);
   view(legacy).setUint16(CONFIG_OFFSETS.headerLen, FEED_CONFIG_HEADER_LEN, true);
   const header = decodeFeedConfigHeader(legacy);
-  const identityAsset = version === VERSION_V1
-    ? bytes32(data, FEED_CONFIG_IDENTITY_ASSET_OFFSET)
-    : null;
-  if (identityAsset && isZeroBytes(identityAsset)) {
+  const identityAsset = bytes32(data, FEED_CONFIG_IDENTITY_ASSET_OFFSET);
+  if (isZeroBytes(identityAsset)) {
     throw new Error("InvalidLifecycleFeedConfig");
   }
   return { ...header, identityAsset };

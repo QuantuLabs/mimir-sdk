@@ -8,7 +8,7 @@ export function decodeMixedBoundedSnapshotV1(input: Uint8Array) {
   if (snapshot.snapshotSource !== 5) throw new Error("InvalidMixedBoundedSnapshot");
   return { ...snapshot, snapshotSource: 5 as const };
 }
-import { decodeMimirBrowserSourceRingFields, decodeMimirBrowserSourceRingV1,
+import { decodeMimirBrowserSourceRingV1,
   decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceTemporalModuleV1, decodeMimirBrowserCpmmQuietTemporalModuleV2 } from "./internal/nativeMonoRefreshCore.js";
 export { SOURCE_RING_DAMM_ONLYB_V1, SOURCE_TEMPORAL_MODULE_V1 } from "./internal/nativeMonoRefreshCore.js";
 import { createHash } from "node:crypto";
@@ -26,6 +26,7 @@ import {
   FEED_FEE_VAULT_HEADER_LEN,
   COMPOSITE_COMPONENT_CONFIG_LEN,
   COMPOSITE_FEED_CONFIG_HEADER_LEN,
+  COMPOSITE_FEED_CONFIG_V1_HEADER_LEN,
   CAP_MODEL_ECON_LOSS_BAND_BPS,
   CAP_MODEL_SOURCE_ENTRY_LEN,
   CAP_MODEL_VERSION_V2,
@@ -422,10 +423,22 @@ export function decodeCompositeFeedConfigHeader(
   input: Uint8Array,
   programId = CANONICAL_MIMIR_PROGRAM_ID,
 ): CompositeFeedConfigHeader {
-  const data = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
-  if (data.length < COMPOSITE_FEED_CONFIG_HEADER_LEN) {
+  const raw = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+  if (raw.length !== COMPOSITE_FEED_CONFIG_V1_HEADER_LEN) {
     throw new Error("InvalidAccountData");
   }
+  if (readU16(raw, COMPOSITE_CONFIG_OFFSETS.version) !== VERSION_V1) {
+    throw new Error("UnsupportedVersion");
+  }
+  if (readU16(raw, COMPOSITE_CONFIG_OFFSETS.headerLen) !== COMPOSITE_FEED_CONFIG_V1_HEADER_LEN) {
+    throw new Error("InvalidHeaderLength");
+  }
+  if (isZeroBytes(raw.subarray(COMPOSITE_FEED_CONFIG_HEADER_LEN))) {
+    throw new Error("InvalidCompositeFeed");
+  }
+  const data = Buffer.from(raw.subarray(0, COMPOSITE_FEED_CONFIG_HEADER_LEN));
+  data.writeUInt16LE(VERSION_V0, COMPOSITE_CONFIG_OFFSETS.version);
+  data.writeUInt16LE(COMPOSITE_FEED_CONFIG_HEADER_LEN, COMPOSITE_CONFIG_OFFSETS.headerLen);
   if (
     !eqBytes(
       data.subarray(
@@ -1238,59 +1251,7 @@ export function computeRaydiumCpmmNativeTwapPriceX64ForFeed(params: {
 
 
 export function decodeSourceObservationRingHeader(input: Uint8Array): SourceObservationRingHeader {
-  const data = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
-  if (data.length !== SOURCE_RING_HEADER_LEN) {
-    throw new Error("InvalidAccountData");
-  }
-  if (!eqBytes(data.subarray(RING_OFFSETS.magic, RING_OFFSETS.magic + 8), SOURCE_RING_MAGIC)) {
-    throw new Error("InvalidMagic");
-  }
-  if (readU16(data, RING_OFFSETS.version) !== VERSION_V0) {
-    throw new Error("UnsupportedVersion");
-  }
-  if (readU16(data, RING_OFFSETS.headerLen) !== SOURCE_RING_HEADER_LEN) {
-    throw new Error("InvalidHeaderLength");
-  }
-
-  const header = decodeMimirBrowserSourceRingFields(data);
-
-  validateEnum(header.status, SourceStatus.Paused);
-  if (!isKnownSourceAdapterType(header.adapterType)) throw new Error("InvalidEnum");
-  validateEnum(header.observationKind, ObservationKind.Bucket);
-  const zero = new Uint8Array(32);
-  if (
-    header.sourceIndex > MAX_SOURCE_INDEX ||
-    header.sampleCount === 0 ||
-    header.capacity === 0 ||
-    header.sampleCount > header.capacity ||
-    header.head >= header.capacity ||
-    header.oldestSlot > header.newestSlot ||
-    header.lastActivitySlot > header.newestSlot ||
-    header.lastPriceX64 === 0n ||
-    header.lastConfidenceBps > 10_000 ||
-    header.lastSpreadBps > 10_000 ||
-    header.lastDepthTo50BpsNative === 0n ||
-    header.lastLiquidityNative === 0n ||
-    header.cumulativePriceX64 === 0n ||
-    header.cumulativeSlotDelta === 0n ||
-    header.sourceConfigRevision === 0n ||
-    header.sourceSetRevision === 0n ||
-    eqBytes(header.lastObservationHash, zero) ||
-    eqBytes(header.sourceConfig, zero) ||
-    eqBytes(header.poolOrMarket, zero) ||
-    eqBytes(header.selectedPlanHash, zero) ||
-    header.lastEconLossFloorNative === 0n ||
-    header.lastCapitalRequiredFloorNative === 0n ||
-    header.lastFeeRatePpm === 0n ||
-    header.lastFeeRatePpm > 1_000_000n ||
-    header.econLossBandBps !== CAP_MODEL_ECON_LOSS_BAND_BPS ||
-    header.sourceWeightBps === 0 ||
-    header.sourceWeightBps > 10_000 ||
-    header.feeSource > FEE_SOURCE_DLMM_PAIR
-  ) {
-    throw new Error("InvalidSourceRing");
-  }
-  return header;
+  return decodeMimirBrowserSourceRingV1(input);
 }
 
 export function decodeSourceObservationRingV1Header(input: Uint8Array): SourceObservationRingV1Header {

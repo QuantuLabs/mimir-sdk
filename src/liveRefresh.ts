@@ -23,7 +23,6 @@ import {
   CPMM_QUIET_TEMPORAL_MODULE_V2,
   SOURCE_CONFIG_HEADER_LEN,
   SourceDirection,
-  SOURCE_RING_HEADER_LEN,
   RING_OFFSETS,
   SOURCE_RING_V1_HEADER_LEN,
   SOURCE_TEMPORAL_MODULE_V1_LEN,
@@ -1183,7 +1182,7 @@ async function buildMimirInitialSourceSetRefreshPlan(
   ]);
   const [snapshotInfo, configInfo, registryInfo, planInfo, twapInfo] = coreInfos;
   const snapshotAccount = requireExactAccount("FeedSnapshot", feedSnapshotPda, snapshotInfo, programId, [FEED_SNAPSHOT_MIN_HEADER_LEN]);
-  const configAccount = requireExactAccount("FeedConfig", feedConfigPda, configInfo, programId, [FEED_CONFIG_HEADER_LEN, FEED_CONFIG_V1_HEADER_LEN]);
+  const configAccount = requireExactAccount("FeedConfig", feedConfigPda, configInfo, programId, [FEED_CONFIG_V1_HEADER_LEN]);
   const registryAccount = requireExactAccount("OracleRegistry", oracleRegistryPda, registryInfo, programId, [ORACLE_REGISTRY_HEADER_LEN]);
   const planAccount = requireExactAccount("SourcingPlan", sourcingPlanPda, planInfo, programId, [SOURCING_PLAN_HEADER_LEN]);
   const twapAccount = requireExactAccount("FeedTwap", feedTwapPda, twapInfo, programId, [FEED_TWAP_HEADER_LEN]);
@@ -1252,7 +1251,7 @@ async function buildMimirInitialSourceSetRefreshPlan(
       throw new Error("MimirInitialRefreshSourcePdaMismatch");
     }
     const configInfo = requireExactAccount(`SourceConfig[${index}]`, source.sourceConfigPda, sourceInfos[index * 2] ?? null, programId, [SOURCE_CONFIG_HEADER_LEN]);
-    const ringInfo = requireExactAccount(`SourceRing[${index}]`, source.sourceRingPda, sourceInfos[index * 2 + 1] ?? null, programId, [SOURCE_RING_HEADER_LEN, 544]);
+    const ringInfo = requireExactAccount(`SourceRing[${index}]`, source.sourceRingPda, sourceInfos[index * 2 + 1] ?? null, programId, [544]);
     const sourceConfig = decodeSourceConfigHeader(configInfo.data);
     const sourceRing = ringInfo.data.length === 544
       ? decodeMimirBrowserSourceRingV1(ringInfo.data)
@@ -1393,7 +1392,7 @@ async function buildMimirNativeAdapterSpotRefreshPlan(
     loadClock(args.connection, args.clock),
   ]);
   const snapshotAccount = requireExactAccount("FeedSnapshot", feedSnapshotPda, infos[0] ?? null, programId, [FEED_SNAPSHOT_MIN_HEADER_LEN]);
-  const configAccount = requireExactAccount("FeedConfig", feedConfigPda, infos[1] ?? null, programId, [FEED_CONFIG_HEADER_LEN, FEED_CONFIG_V1_HEADER_LEN]);
+  const configAccount = requireExactAccount("FeedConfig", feedConfigPda, infos[1] ?? null, programId, [FEED_CONFIG_V1_HEADER_LEN]);
   const registryAccount = requireExactAccount("OracleRegistry", oracleRegistryPda, infos[2] ?? null, programId, [ORACLE_REGISTRY_HEADER_LEN]);
   const planAccount = requireExactAccount("SourcingPlan", sourcingPlanPda, infos[3] ?? null, programId, [SOURCING_PLAN_HEADER_LEN]);
   const twapAccount = requireExactAccount("FeedTwap", feedTwapPda, infos[4] ?? null, programId, [FEED_TWAP_HEADER_LEN]);
@@ -1699,7 +1698,7 @@ export async function buildMimirLiveRefreshPlan(
   );
   const coreLengths = [
     FEED_SNAPSHOT_MIN_HEADER_LEN,
-    [FEED_CONFIG_HEADER_LEN, FEED_CONFIG_V1_HEADER_LEN],
+    [FEED_CONFIG_V1_HEADER_LEN],
     ORACLE_REGISTRY_HEADER_LEN,
     SOURCING_PLAN_HEADER_LEN,
     FEED_TWAP_HEADER_LEN,
@@ -1710,7 +1709,7 @@ export async function buildMimirLiveRefreshPlan(
   const [snapshotInfo, configInfo, registryInfo, planInfo, twapInfo] = coreInfos;
   const snapshotAccount = requireAccount("FeedSnapshot", feedSnapshotPda, snapshotInfo, programId, FEED_SNAPSHOT_MIN_HEADER_LEN);
   const configAccount = requireAccount("FeedConfig", feedConfigPda, configInfo, programId,
-    [FEED_CONFIG_HEADER_LEN, FEED_CONFIG_V1_HEADER_LEN]);
+    [FEED_CONFIG_V1_HEADER_LEN]);
   const registryAccount = requireAccount("OracleRegistry", oracleRegistryPda, registryInfo, programId, ORACLE_REGISTRY_HEADER_LEN);
   const planAccount = requireAccount("SourcingPlan", sourcingPlanPda, planInfo, programId, SOURCING_PLAN_HEADER_LEN);
   const twapAccount = requireAccount("FeedTwap", feedTwapPda, twapInfo, programId, FEED_TWAP_HEADER_LEN);
@@ -1788,7 +1787,7 @@ export async function buildMimirLiveRefreshPlan(
       isConfig ? source.sourceConfigPda : source.sourceRingPda,
       info,
       programId,
-      isConfig ? SOURCE_CONFIG_HEADER_LEN : [SOURCE_RING_HEADER_LEN, 544],
+      isConfig ? SOURCE_CONFIG_HEADER_LEN : [544],
     );
   });
   const clock = await clockPromise;
@@ -1826,7 +1825,7 @@ export async function buildMimirLiveRefreshPlan(
       source.sourceRingPda,
       sourceInfos[index * 2 + 1] ?? null,
       programId,
-      [SOURCE_RING_HEADER_LEN, 544],
+      [544],
     );
     const sourceConfig = decodeSourceConfigHeader(sourceConfigInfo.data);
     const sourceRingV1 = sourceRingInfo.data.length === 544
@@ -1928,11 +1927,8 @@ export async function buildMimirLiveRefreshPlan(
   if (args.registryVersion !== 0) {
     throw new Error("UnsupportedMimirLiveRegistryVersion");
   }
-  const snapshotVerifierConfigData = configAccount.data.length === FEED_CONFIG_V1_HEADER_LEN ? (() => {
-    const data = Buffer.from(configAccount.data.subarray(0, FEED_CONFIG_HEADER_LEN));
-    data.writeUInt16LE(0, 8); data.writeUInt16LE(FEED_CONFIG_HEADER_LEN, 10);
-    return data;
-  })() : configAccount.data;
+  const snapshotVerifierConfigData = Buffer.from(configAccount.data.subarray(0, FEED_CONFIG_HEADER_LEN));
+  snapshotVerifierConfigData.writeUInt16LE(0, 8); snapshotVerifierConfigData.writeUInt16LE(FEED_CONFIG_HEADER_LEN, 10);
   verifyFeedSnapshotAccount({
     snapshot: feedSnapshotPda,
     owner: snapshotAccount.owner,
@@ -3466,7 +3462,7 @@ async function deriveExistingFeedPlanArgs(
     }
   }
   const feedAccount = requireAccount("FeedConfig", feedKey, feedInfo, profile.programId,
-    [FEED_CONFIG_HEADER_LEN, FEED_CONFIG_V1_HEADER_LEN]);
+    [FEED_CONFIG_V1_HEADER_LEN]);
   const feed = decodeLifecycleFeedConfigHeader(feedAccount.data);
   const planKey = new PublicKey(feed.defaultSourcingPlan);
   const planAccount = requireAccount("SourcingPlan", planKey,

@@ -5,7 +5,6 @@ import {
 } from "@solana/web3.js";
 import {
   CONFIG_OFFSETS,
-  FEED_CONFIG_HEADER_LEN,
   FEED_CONFIG_V1_HEADER_LEN,
   FEED_SNAPSHOT_MIN_HEADER_LEN,
 } from "./constants.js";
@@ -259,15 +258,13 @@ export interface AuthenticatedMimirFeedSnapshotV1 extends AuthenticatedAccountFa
 export function verifyMimirFeedConfigV1(
   shell: MimirAccountShell,
 ): AuthenticatedMimirFeedConfigV1 {
-  const capturedShell = captureShell(shell, [FEED_CONFIG_HEADER_LEN, FEED_CONFIG_V1_HEADER_LEN], "MimirFeedConfigV1");
+  const capturedShell = captureShell(shell, FEED_CONFIG_V1_HEADER_LEN, "MimirFeedConfigV1");
   const data = capturedShell.data;
   const decoded = decodeLifecycleFeedConfigHeader(data);
   const version = data.readUInt16LE(CONFIG_OFFSETS.version);
   const reservedError = "InvalidMimirFeedConfigV1Reserved";
   assertReservedZero(data, [[123, 124], [134, 136]], reservedError);
-  if (version === 0) {
-    assertReservedZero(data, [[CONFIG_OFFSETS.flags, 16], [313, 320]], reservedError);
-  } else if (version === 1) {
+  if (version === 1) {
     const flags = data.readUInt32LE(CONFIG_OFFSETS.flags);
     if (flags === 0) assertReservedZero(data, [[313, 320]], reservedError);
     else if (flags === 1) decodeMimirBetaTicker(data.subarray(313, 320));
@@ -359,8 +356,7 @@ function computeAuthenticatedFeedPolicyCommitmentV1(
   authenticatedConfig: AuthenticatedMimirFeedConfigV1,
 ): Buffer {
   if (!(registry instanceof PublicKey) ||
-    (authenticatedConfig.data.length !== FEED_CONFIG_HEADER_LEN &&
-      authenticatedConfig.data.length !== FEED_CONFIG_V1_HEADER_LEN)) {
+    authenticatedConfig.data.length !== FEED_CONFIG_V1_HEADER_LEN) {
     fail("InvalidMimirFeedPolicyCommitmentV1Input");
   }
   return createHash("sha256")

@@ -8,6 +8,8 @@ import {
   CAP_MODEL_VERSION_V2,
   CONFIG_OFFSETS,
   FEED_CONFIG_HEADER_LEN,
+  FEED_CONFIG_V1_HEADER_LEN,
+  FEED_CONFIG_IDENTITY_ASSET_OFFSET,
   FEED_CONFIG_MAGIC,
   FEED_RESERVATION_HEADER_LEN,
   FEED_RESERVATION_MAGIC,
@@ -53,6 +55,7 @@ import {
   SOURCE_CONFIG_MAGIC,
   SOURCE_OFFSETS,
   SOURCE_RING_HEADER_LEN,
+  SOURCE_RING_V1_HEADER_LEN,
   SOURCE_RING_MAGIC,
   SourceAdapterType,
   SourceDirection,
@@ -302,6 +305,15 @@ export function buildTestCreatedFeedConfigHeader(overrides?: (data: Buffer) => v
   writeU64(data, CONFIG_OFFSETS.registryEpoch, 1n);
   data[CONFIG_OFFSETS.bump] = feedConfigPda[1];
   overrides?.(data);
+  return data;
+}
+
+export function toTestFeedConfigV1(prefix: Buffer, identityAsset: Buffer = Buffer.alloc(32, 44)): Buffer {
+  const data = Buffer.alloc(FEED_CONFIG_V1_HEADER_LEN);
+  prefix.copy(data, 0, 0, FEED_CONFIG_HEADER_LEN);
+  data.writeUInt16LE(1, CONFIG_OFFSETS.version);
+  data.writeUInt16LE(FEED_CONFIG_V1_HEADER_LEN, CONFIG_OFFSETS.headerLen);
+  identityAsset.copy(data, FEED_CONFIG_IDENTITY_ASSET_OFFSET);
   return data;
 }
 
@@ -677,6 +689,28 @@ export function buildTestSourceObservationRingHeader(
   data.writeUInt16LE(0, RING_OFFSETS.capModelFlags);
   data[RING_OFFSETS.feeSource] = 1;
   overrides?.(data);
+  return data;
+}
+
+export function toTestSourceRingV1(prefix: Buffer): Buffer {
+  const data = Buffer.alloc(SOURCE_RING_V1_HEADER_LEN);
+  prefix.copy(data, 0, 0, SOURCE_RING_HEADER_LEN);
+  data.writeUInt16LE(SOURCE_RING_V1_HEADER_LEN, RING_OFFSETS.headerLen);
+  data.writeUInt16LE(1, RING_OFFSETS.ringVersion);
+  data.writeUInt16LE(300, RING_OFFSETS.capacity);
+  data.writeUInt16LE(0, RING_OFFSETS.head);
+  data[RING_OFFSETS.observationKind] = ObservationKind.Spot;
+  data[RING_OFFSETS.bump] = findSourceRingPda(data.subarray(RING_OFFSETS.feedId, RING_OFFSETS.feedId + 32), data[RING_OFFSETS.sourceIndex], 1)[1];
+  for (const offset of [RING_OFFSETS.activeMinDepthTo50BpsNative, RING_OFFSETS.activeMinLiquidityNative,
+    RING_OFFSETS.activeMinEconLossFloorNative, RING_OFFSETS.activeMinCapitalRequiredFloorNative]) writeU128(data, offset, 1n);
+  const adapter = data[RING_OFFSETS.adapterType];
+  const authenticated = adapter === SourceAdapterType.RaydiumCpmm || adapter === SourceAdapterType.MeteoraDlmm ||
+    adapter === SourceAdapterType.RaydiumClmm;
+  data[RING_OFFSETS.windowFlags] = authenticated ? 3 : 1;
+  writeU64(data, RING_OFFSETS.completedEndSlot, data.readBigUInt64LE(RING_OFFSETS.newestSlot));
+  writeU128(data, RING_OFFSETS.completedPriceX64, TEST_TWAP_PRICE_X64);
+  for (const offset of [RING_OFFSETS.completedMinDepthTo50BpsNative, RING_OFFSETS.completedMinLiquidityNative,
+    RING_OFFSETS.completedMinEconLossFloorNative, RING_OFFSETS.completedMinCapitalRequiredFloorNative]) writeU128(data, offset, 1n);
   return data;
 }
 

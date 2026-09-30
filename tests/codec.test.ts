@@ -228,6 +228,7 @@ import {
   decodeSourceConfigHeader,
   
   decodeSourceObservationRingHeader,
+  decodeLifecycleFeedConfigHeader,
   decodeSourcingPlanHeader,
   decodeFeedSnapshotHeader,
   ADMIN_CONFIG_HEADER_LEN,
@@ -450,6 +451,12 @@ import {
   
 } from "../src/index.js";
 
+const CURRENT_RING_VERSION = 1;
+const currentRing = (sourceIndex = 0, overrides?: (data: Buffer) => void) =>
+  toTestSourceRingV1(buildTestSourceObservationRingHeader(sourceIndex, (data) => {
+    data[RING_OFFSETS.adapterType] = SourceAdapterType.RaydiumCpmm;
+    overrides?.(data);
+  }));
 const OLD_DEVNET_PROGRAM_ID = new PublicKey(
   "GqGbSz8rncAyJRpDgJ1RN7vBvkaAi3dXRF4xNQfFuMVe",
 );
@@ -489,6 +496,8 @@ import {
   buildTestSourceConfigHeader,
   
   buildTestSourceObservationRingHeader,
+  toTestSourceRingV1,
+  toTestFeedConfigV1,
   buildTestSourcingPlanHeader,
   buildTestSnapshotHeader,
   defaultTestRefreshTwapPolicy,
@@ -2448,7 +2457,7 @@ const bundleFeedConfigData = buildTestFeedConfigHeader();
 const bundleTwapData = buildTestFeedTwapStateHeader();
 const bundlePlanData = buildTestSourcingPlanHeader();
 const bundleSourceConfigData = buildTestCpmmSourceConfigHeader(bundleSourceIndex);
-const bundleSourceRingData = buildTestSourceObservationRingHeader(
+const bundleSourceRingData = currentRing(
   bundleSourceIndex,
   (data) => {
     data[RING_OFFSETS.adapterType] = SourceAdapterType.RaydiumCpmm;
@@ -2478,7 +2487,7 @@ const bundleAccounts = {
   sourceRing: findSourceRingPda(
     TEST_FEED_ID,
     bundleSourceIndex,
-    TEST_RING_VERSION,
+    CURRENT_RING_VERSION,
   )[0],
   baseVault: new PublicKey(bundleSourceConfigHeader.baseVault),
   quoteVault: new PublicKey(bundleSourceConfigHeader.quoteVault),
@@ -3349,13 +3358,13 @@ const sourceConfigHeader = decodeSourceConfigHeader(
 );
 verifySourceConfigHeader(sourceConfigHeader, TEST_FEED_ID, 0);
 const sourceRingHeader = decodeSourceObservationRingHeader(
-  buildTestSourceObservationRingHeader(),
+  currentRing(),
 );
 verifySourceObservationRingHeader(
   sourceRingHeader,
   TEST_FEED_ID,
   0,
-  TEST_RING_VERSION,
+  CURRENT_RING_VERSION,
   TEST_PLAN_HASH,
   TEST_CLOCK_SLOT,
   5,
@@ -4009,16 +4018,21 @@ assert.throws(
   /InvalidTwapState/,
 );
 
-const pausedSourceRing = buildTestSourceObservationRingHeader(0, (data) => {
-  data[RING_OFFSETS.status] = SourceStatus.Paused;
-});
+assert.throws(() => decodeSourceObservationRingHeader(buildTestSourceObservationRingHeader()), /InvalidAccountData/);
+{
+  const bucket = currentRing(); bucket[RING_OFFSETS.observationKind] = ObservationKind.Bucket;
+  assert.throws(() => decodeSourceObservationRingHeader(bucket), /InvalidSourceRing/);
+}
+assert.throws(() => decodeLifecycleFeedConfigHeader(buildTestFeedConfigHeader()), /InvalidLifecycleFeedConfig/);
+assert.deepEqual(decodeLifecycleFeedConfigHeader(toTestFeedConfigV1(buildTestFeedConfigHeader())).identityAsset, new Uint8Array(32).fill(44));
+const pausedSourceRing = { ...decodeSourceObservationRingHeader(currentRing()), status: SourceStatus.Paused };
 assert.throws(
   () =>
     verifySourceObservationRingHeader(
-      decodeSourceObservationRingHeader(pausedSourceRing),
+      pausedSourceRing,
       TEST_FEED_ID,
       0,
-      TEST_RING_VERSION,
+      CURRENT_RING_VERSION,
       TEST_PLAN_HASH,
       TEST_CLOCK_SLOT,
       5,
@@ -4026,7 +4040,7 @@ assert.throws(
   /SourceRingNotActive/,
 );
 
-const zeroSourceRingSamples = buildTestSourceObservationRingHeader(
+const zeroSourceRingSamples = currentRing(
   0,
   (data) => {
     data.writeUInt16LE(0, RING_OFFSETS.sampleCount);
@@ -4037,7 +4051,7 @@ assert.throws(
   /InvalidSourceRing/,
 );
 
-const zeroSourceRingPrice = buildTestSourceObservationRingHeader(0, (data) => {
+const zeroSourceRingPrice = currentRing(0, (data) => {
   data.writeBigUInt64LE(0n, RING_OFFSETS.lastPriceX64);
   data.writeBigUInt64LE(0n, RING_OFFSETS.lastPriceX64 + 8);
 });
@@ -4046,7 +4060,8 @@ assert.throws(
   /InvalidSourceRing/,
 );
 
-const futureSourceRing = buildTestSourceObservationRingHeader(0, (data) => {
+const futureSourceRing = currentRing(0, (data) => {
+  data.writeBigUInt64LE(TEST_CLOCK_SLOT - 3n, RING_OFFSETS.oldestSlot);
   data.writeBigUInt64LE(TEST_CLOCK_SLOT + 1n, RING_OFFSETS.newestSlot);
   data.writeBigUInt64LE(TEST_CLOCK_SLOT + 1n, RING_OFFSETS.lastActivitySlot);
 });
@@ -4056,7 +4071,7 @@ assert.throws(
       decodeSourceObservationRingHeader(futureSourceRing),
       TEST_FEED_ID,
       0,
-      TEST_RING_VERSION,
+      CURRENT_RING_VERSION,
       TEST_PLAN_HASH,
       TEST_CLOCK_SLOT,
       5,
@@ -4443,22 +4458,22 @@ const twapAccountHeader = verifyFeedTwapStateAccount({
 });
 assert.equal(twapAccountHeader.twapVersion, TEST_TWAP_VERSION);
 const sourceRingAccountHeader = verifySourceObservationRingAccount({
-  sourceRing,
+  sourceRing: findSourceRingPda(TEST_FEED_ID, 0, CURRENT_RING_VERSION)[0],
   owner: MIMIR_PROGRAM_ID,
-  data: buildTestSourceObservationRingHeader(),
+  data: currentRing(),
   expectedFeedId: TEST_FEED_ID,
   expectedSourceIndex: 0,
-  expectedRingVersion: TEST_RING_VERSION,
+  expectedRingVersion: CURRENT_RING_VERSION,
   expectedPlanHash: TEST_PLAN_HASH,
   clockSlot: TEST_CLOCK_SLOT,
   maxObservationAgeSlots: 5,
   sourceConfig: {
     pubkey: sourceConfig,
     owner: MIMIR_PROGRAM_ID,
-    data: buildTestSourceConfigHeader(),
+    data: buildTestCpmmSourceConfigHeader(),
   },
 });
-assert.equal(sourceRingAccountHeader.ringVersion, TEST_RING_VERSION);
+assert.equal(sourceRingAccountHeader.ringVersion, CURRENT_RING_VERSION);
 assert.throws(
   () =>
     verifySourceConfigAccount({
@@ -4475,10 +4490,10 @@ assert.throws(
     verifySourceObservationRingAccount({
       sourceRing: Keypair.generate().publicKey,
       owner: MIMIR_PROGRAM_ID,
-      data: buildTestSourceObservationRingHeader(),
+      data: currentRing(),
       expectedFeedId: TEST_FEED_ID,
       expectedSourceIndex: 0,
-      expectedRingVersion: TEST_RING_VERSION,
+      expectedRingVersion: CURRENT_RING_VERSION,
       expectedPlanHash: TEST_PLAN_HASH,
       clockSlot: TEST_CLOCK_SLOT,
       maxObservationAgeSlots: 5,
@@ -7151,8 +7166,21 @@ assert.equal(
     .equals(COMPOSITE_FEED_CONFIG_MAGIC),
   true,
 );
+const toCompositeV1 = (prefix: Buffer) => {
+  const data = Buffer.alloc(656, 44);
+  prefix.copy(data);
+  data.writeUInt16LE(1, COMPOSITE_CONFIG_OFFSETS.version);
+  data.writeUInt16LE(656, COMPOSITE_CONFIG_OFFSETS.headerLen);
+  return data;
+};
+assert.throws(() => decodeCompositeFeedConfigHeader(compositeHeader), /InvalidAccountData/);
+assert.throws(() => decodeCompositeFeedConfigHeader(toCompositeV1(compositeHeader).fill(0, 624)), /InvalidCompositeFeed/);
+assert.throws(() => {
+  const v0 = toCompositeV1(compositeHeader); v0.writeUInt16LE(0, COMPOSITE_CONFIG_OFFSETS.version);
+  decodeCompositeFeedConfigHeader(v0);
+}, /UnsupportedVersion/);
 const decodedCompositeConfig =
-  decodeCompositeFeedConfigHeader(compositeHeader);
+  decodeCompositeFeedConfigHeader(toCompositeV1(compositeHeader));
 assert.equal(
   Buffer.from(decodedCompositeConfig.compositeFeedId).equals(compositeFeedId),
   true,
@@ -7165,7 +7193,7 @@ const oneComponentCompositeHeader = encodeCompositeFeedConfigHeader(
   oneComponentCompositeConfigArgs,
 );
 const decodedOneComponentCompositeConfig = decodeCompositeFeedConfigHeader(
-  oneComponentCompositeHeader,
+  toCompositeV1(oneComponentCompositeHeader),
 );
 assert.equal(decodedOneComponentCompositeConfig.componentCount, 1);
 assert.equal(
@@ -7178,7 +7206,7 @@ assert.throws(
   () => {
     const invalid = Buffer.from(compositeHeader);
     invalid[COMPOSITE_CONFIG_OFFSETS.routeabilityCap] = RouteabilityStatus.Disabled;
-    decodeCompositeFeedConfigHeader(invalid);
+    decodeCompositeFeedConfigHeader(toCompositeV1(invalid));
   },
   /InvalidCompositeFeed/,
 );
@@ -7357,10 +7385,10 @@ const [canonicalCompositeSolSourceRing] = findSourceRingPda(
   1,
 );
 const decodedCompositeConfigWithSolConversion = decodeCompositeFeedConfigHeader(
-  encodeCompositeFeedConfigHeader({
+  toCompositeV1(encodeCompositeFeedConfigHeader({
     ...compositeConfigArgs,
     solConversionSourceConfig: canonicalCompositeSolSourceConfig.toBytes(),
-  }),
+  })),
 );
 const compositeFeedIdWithSolConversion = Buffer.from(
   decodedCompositeConfigWithSolConversion.compositeFeedId,
@@ -7667,7 +7695,7 @@ const verifiedCompositeSnapshot = verifyCompositeSnapshotAccount({
   config: {
     pubkey: compositeFeedConfig,
     owner: MIMIR_PROGRAM_ID,
-    data: compositeHeader,
+    data: toCompositeV1(compositeHeader),
   },
 });
 assert.equal(verifiedCompositeSnapshot.snapshotRevision, 1n);
@@ -7696,7 +7724,7 @@ assert.throws(
       config: {
         pubkey: compositeFeedConfig,
         owner: MIMIR_PROGRAM_ID,
-        data: compositeHeader,
+        data: toCompositeV1(compositeHeader),
       },
     });
   },
@@ -7730,7 +7758,7 @@ assert.throws(
       config: {
         pubkey: compositeFeedConfig,
         owner: MIMIR_PROGRAM_ID,
-        data: compositeHeader,
+        data: toCompositeV1(compositeHeader),
       },
     });
   },
@@ -7773,7 +7801,7 @@ assert.throws(
       config: {
         pubkey: compositeFeedConfig,
         owner: MIMIR_PROGRAM_ID,
-        data: compositeHeader,
+        data: toCompositeV1(compositeHeader),
       },
     });
   },

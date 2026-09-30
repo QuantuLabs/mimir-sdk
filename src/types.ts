@@ -326,7 +326,7 @@ export interface LifecycleSourcingPlanHeader extends SourcingPlanHeader {
 }
 
 export interface LifecycleFeedConfigHeader extends FeedConfigHeader {
-  identityAsset: Bytes32 | null;
+  identityAsset: Bytes32;
 }
 
 export interface LifecycleFeedTwapSentinel {
