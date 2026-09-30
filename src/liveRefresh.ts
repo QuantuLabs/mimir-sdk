@@ -520,6 +520,15 @@ export class MimirMixedBoundedWarmingError extends Error {
   }
 }
 
+/** A CPMM source's native observation is not in the state the program accepts for an ordinary refresh (its latest entry must equal last_update). */
+export class MimirCpmmNativeObservationUnavailableError extends Error {
+  readonly code = "MimirCpmmNativeObservationUnavailable";
+  constructor(readonly sourceIndex: number, readonly observationState: string,
+    readonly lastUpdateTimestamp: bigint, readonly latestEntryTimestamp: bigint) {
+    super(`Mimir CPMM source ${sourceIndex} native observation is not refreshable (last update ${lastUpdateTimestamp}, latest entry ${latestEntryTimestamp}); wait for the pool's next observation update.`);
+  }
+}
+
 export class MimirMixedBoundedPreparationExpiredError extends Error {
   readonly code = "MimirMixedBoundedPreparationExpired";
   constructor(readonly validBeforeUnixTs: bigint) { super("Refresh mixed preparation before requesting a signature."); }
@@ -3762,6 +3771,14 @@ async function buildExistingMultiSourcePlan(
       selectedPlanHash: sourcingPlan.planHash, bump: loaded.sourcePdas[index]!.sourceRing[1],
       sourceWeightBps: source.maxSourceWeightBps, routeCorrelationGroup: source.routeCorrelationGroup,
     }) : decodeMimirBrowserSourceRingV1(data);
+  });
+  if (!mixed) sourceConfigs.forEach((source, index) => {
+    if (source.adapterType !== SourceAdapterType.RaydiumCpmm) return;
+    const observation = loaded.adapterAccounts[index]!.at(-1)!, data = before(observation).data;
+    const view = new DataView(data.buffer, data.byteOffset);
+    if (data.length !== 4_075 || view.getUint16(9, true) >= 100) invalid();
+    const lastUpdate = view.getBigUint64(4043, true), latest = view.getBigUint64(43 + view.getUint16(9, true) * 40, true);
+    if (lastUpdate === 0n || latest !== lastUpdate) throw new MimirCpmmNativeObservationUnavailableError(index, observation, lastUpdate, latest);
   });
   if (sourceConfigs.some((source, index) => source.sourceIndex !== configuredSources[index]!.sourceIndex ||
       source.sourceConfigRevision !== configuredSources[index]!.sourceConfigRevision ||

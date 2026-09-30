@@ -110,7 +110,7 @@ delete (globalThis as { structuredClone?: typeof structuredClone }).structuredCl
 assert.equal("structuredClone" in globalThis, false);
 const { buildMimirExistingFeedLiveRefreshEnvelope, buildMimirNativeMonoPoolLiveRefreshPlan,
   buildMimirNativeCpmmLiveRefreshPlanFromPreloaded, buildMimirLiveRefreshPlan,
-  captureAuthenticatedMimirLiveRefreshPlan, MimirMixedBoundedWarmingError, MimirCpmmQuietIntervalUnavailableError } = await import("../src/liveRefresh.js");
+  captureAuthenticatedMimirLiveRefreshPlan, MimirMixedBoundedWarmingError, MimirCpmmQuietIntervalUnavailableError, MimirCpmmNativeObservationUnavailableError } = await import("../src/liveRefresh.js");
 import type { BuildMimirNativeCpmmLiveRefreshPlanFromPreloadedArgs, MimirCpmmQuietSpotSnapshotRefreshPlanV2,
   MimirTwapLiveRefreshPlan } from "../src/liveRefresh.js";
 
@@ -1681,7 +1681,7 @@ await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection, com
 // N79 F1–F4: complete public-envelope fixtures use real discovery, compilation and post-state verification.
 async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boolean; quorum?: number;
   mixed?: boolean; bounded?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
-  simulationErr?: boolean; corruptOwner?: boolean; corruptRoot?: boolean; staleSource?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean } = {}) {
+  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; corruptOwner?: boolean; corruptRoot?: boolean; staleSource?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean } = {}) {
   const contextSlot = options.reserveV3 ? 446192692n : BigInt(capture.contextSlot);
   const dammIndex = options.reserveV3 === 1 ? 0 : 2;
   const temporalIndices = options.reserveV3 === 1 ? [0] : [2, 3];
@@ -1934,7 +1934,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
       } else {
         const oracle = pool.creation.observationState!, row = rows.get(oracle)!;
         const oracleData = Buffer.from(row.data); oracleData.fill(0, 43, 4043); oracleData.writeUInt16LE(0, 9); oracleData.writeBigUInt64LE(now - 1000n, 43);
-        oracleData.writeBigUInt64LE(now - 1000n, 4043); rows.set(oracle, { ...row, data: oracleData });
+        oracleData.writeBigUInt64LE(options.ordinaryCpmmSplit ? now - 998n : now - 1000n, 4043); rows.set(oracle, { ...row, data: oracleData });
         for (const [offset, unix, slot] of [[64, start, contextSlot - 500n], [112, end, contextSlot - 1n]] as const) {
           v.setBigUint64(offset, slot, true); v.setBigInt64(offset + 8, unix, true); v.setBigUint64(offset + 16, now - 1000n, true);
           for (const delta of [24, 32, 40]) v.setBigUint64(offset + delta, 1n, true);
@@ -2060,7 +2060,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
   if (options.changed) { const changed=Uint8Array.from(twapData); changed[TWAP_OFFSETS.maxConfidenceBps]^=1; post.set(first.pdas.twap[0],{...post.get(first.pdas.twap[0])!,data:changed}); }
   if (options.corruptOwner) post.set(artifacts.artifacts[1]!.sourceConfig,{...post.get(artifacts.artifacts[1]!.sourceConfig)!,owner:payer});
   if (options.corruptRoot) { const changed=Uint8Array.from(post.get(first.pdas.sourcingPlan[0])!.data); changed[PLAN_OFFSETS.sourceSetHash]^=1; post.set(first.pdas.sourcingPlan[0],{...post.get(first.pdas.sourcingPlan[0])!,data:changed}); }
-  const feeds: Array<{ feedId: Uint8Array; proofRequirement?: "mixed-bounded-v1" }> = [{feedId:addressBytes(feedId), ...(options.bounded ? { proofRequirement: "mixed-bounded-v1" as const } : {})}];
+  const feeds: Array<{ feedId: Uint8Array; proofRequirement?: "mixed-bounded-v1" }> = [{feedId:addressBytes(feedId), ...(options.bounded && !options.ordinaryCpmmSplit ? { proofRequirement: "mixed-bounded-v1" as const } : {})}];
   if(options.mixed) { for(const [key,row] of pre) if(!rows.has(key)) rows.set(key,row); for(let index=0;index<postAddresses.length;index++){const row=account(index);if(!post.has(row.address))post.set(row.address,row);} feeds.push({feedId:decodeSourceConfigHeader(account(15).data).feedId}); }
   if(options.missingPool) rows.delete(pools[0].pool);
   const web=(key:PublicKey)=>rows.has(address(key.toBase58()))?web3(rows.get(address(key.toBase58()))!):null;
@@ -2211,6 +2211,11 @@ for (const reserveV3 of [1, 4] as const) {
     return true;
   });
 }
+await assert.rejects(correctedMultiEnvelope({ bounded: true, ordinaryCpmmSplit: true }), (error: unknown) => {
+  assert.ok(error instanceof MimirCpmmNativeObservationUnavailableError);
+  assert.equal(error.sourceIndex, 3); assert.equal(error.lastUpdateTimestamp - error.latestEntryTimestamp, 2n);
+  return true;
+});
 await assert.rejects(correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1150n, executed: 1151n },
   boundedNegative: "warming", simulationErr: true }), (error: unknown) => {
   assert.ok(error instanceof MimirMixedBoundedWarmingError);
