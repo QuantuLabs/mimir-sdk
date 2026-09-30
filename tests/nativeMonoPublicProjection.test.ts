@@ -1685,7 +1685,7 @@ await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection, com
 // N79 F1–F4: complete public-envelope fixtures use real discovery, compilation and post-state verification.
 async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boolean; quorum?: number;
   mixed?: boolean; bounded?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
-  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFlags7?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; staleSource?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean } = {}) {
+  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; staleSource?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean } = {}) {
   const contextSlot = options.reserveV3 ? 446192692n : BigInt(capture.contextSlot);
   const dammIndex = options.reserveV3 === 1 ? 0 : 2;
   const temporalIndices = options.reserveV3 === 1 ? [0] : [2, 3];
@@ -1941,10 +1941,16 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
         oracleData.writeBigUInt64LE(options.ordinaryCpmmSplit ? now - 998n : now - 1000n, 4043);
         if (options.freshCpmm) {
           oracleData.writeUInt16LE(2, 9);
-          for (const [slot, t, c] of [[0, now - 121n, 0n], [1, now - 120n, 1n << 32n], [2, now, 121n << 32n]] as const) {
+          // Per-second cumulative rate whose native TWAP equals the cohort price, so the bracket stays coherent with spot.
+          const { raydiumCpmmNativeBoundedScales } = await import("../src/internal/nativeMonoRefreshCore.js");
+          const scales = raydiumCpmmNativeBoundedScales(decodeLifecycleFeedConfigHeader(feedData), source.direction);
+          const rate = first.priceX64 * scales.denominatorScale / (scales.numeratorScale << 32n);
+          for (const [slot, t, c] of [[0, now - 121n, 0n], [1, now - 120n, rate], [2, now, 121n * rate]] as const) {
             oracleData.writeBigUInt64LE(t, 43 + slot * 40); oracleData.writeBigUInt64LE(c, 51 + slot * 40); oracleData.writeBigUInt64LE(0n, 59 + slot * 40);
           }
           oracleData.writeBigUInt64LE(now, 4043);
+          const vault = rows.get(pool.baseVault)!, vaultData = Buffer.from(vault.data);
+          vaultData.writeBigUInt64LE(vaultData.readBigUInt64LE(64) * 3n / 2n, 64); rows.set(pool.baseVault, { ...vault, data: vaultData });
         }
         rows.set(oracle, { ...row, data: oracleData });
         for (const [offset, unix, slot] of [[64, start, contextSlot - 500n], [112, end, contextSlot - 1n]] as const) {
@@ -2035,6 +2041,10 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
       writeU128(data, OFFSETS.maxRecommendedNotional, 2n * 10000n / 50n / BigInt(safety));
       view.setUint16(OFFSETS.capModelFlags, rings[0]!.completedCapModelFlags, true);
     }
+    if (options.freshCpmm) { // Native CPMM bracket [P, deltaHi/span] widens the effective upper median.
+      writeU128(data, OFFSETS.priceUpperX64, 18600466945285431842134n);
+      view.setUint16(OFFSETS.confidenceBps, 84, true); view.setUint16(OFFSETS.dispersionBps, 41, true);
+    }
     if (options.boundedNegative === "price") data[OFFSETS.priceX64] ^= 1;
     if (options.boundedNegative === "cap") data[OFFSETS.maxRecommendedNotional] ^= 1;
     if (options.boundedNegative === "cas") writeU64(data, OFFSETS.snapshotRevision, 3n);
@@ -2073,11 +2083,26 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
   if (options.changed) { const changed=Uint8Array.from(twapData); changed[TWAP_OFFSETS.maxConfidenceBps]^=1; post.set(first.pdas.twap[0],{...post.get(first.pdas.twap[0])!,data:changed}); }
   if (options.corruptOwner) post.set(artifacts.artifacts[1]!.sourceConfig,{...post.get(artifacts.artifacts[1]!.sourceConfig)!,owner:payer});
   if (options.corruptRoot) { const changed=Uint8Array.from(post.get(first.pdas.sourcingPlan[0])!.data); changed[PLAN_OFFSETS.sourceSetHash]^=1; post.set(first.pdas.sourcingPlan[0],{...post.get(first.pdas.sourcingPlan[0])!,data:changed}); }
-  const feeds: Array<{ feedId: Uint8Array; proofRequirement?: "mixed-bounded-v1" }> = [{feedId:addressBytes(feedId), ...(options.bounded && !options.ordinaryCpmmSplit ? { proofRequirement: "mixed-bounded-v1" as const } : {})}];
+  const feeds: Array<{ feedId: Uint8Array; proofRequirement?: "mixed-bounded-v1" }> = [{feedId:addressBytes(feedId), ...(options.bounded && !options.ordinaryCpmmSplit && !options.scalarFresh ? { proofRequirement: "mixed-bounded-v1" as const } : {})}];
   if(options.mixed) { for(const [key,row] of pre) if(!rows.has(key)) rows.set(key,row); for(let index=0;index<postAddresses.length;index++){const row=account(index);if(!post.has(row.address))post.set(row.address,row);} feeds.push({feedId:decodeSourceConfigHeader(account(15).data).feedId}); }
   if(options.missingPool) rows.delete(pools[0].pool);
-  if (options.scalarFlags7) { const row = post.get(artifacts.artifacts[0]!.sourceRing)!, data = Uint8Array.from(row.data);
-    data[RING_OFFSETS.windowFlags] = 7; data[RING_OFFSETS.adapterType] = 2; post.set(artifacts.artifacts[0]!.sourceRing, { ...row, data }); }
+  // Native kind-2 producer poststate: flags 7 (V2 bounded) ring for the fresh CPMM bracket (fixture spot equals the cohort price).
+  const freshCpmmPostRing = async () => {
+    const { computeRaydiumCpmmNativeBoundedFingerprint, extractRaydiumCpmmNativeBoundedSample, raydiumCpmmNativeBoundedScales } =
+      await import("../src/internal/nativeMonoRefreshCore.js");
+    const feed = decodeLifecycleFeedConfigHeader(feedData), source = decodeSourceConfigHeader(rows.get(artifacts.artifacts[3]!.sourceConfig)!.data);
+    const token0IsBase = raydiumCpmmPoolToken0IsBaseForFeed(post.get(pools[3]!.pool)!.data, feed, source);
+    const oracle = pools[3]!.creation.observationState!;
+    const sample = extractRaydiumCpmmNativeBoundedSample({ observationState: post.get(oracle)!.data,
+      useToken0Price: token0IsBase === (source.direction === SourceDirection.QuotePerBase),
+      ...raydiumCpmmNativeBoundedScales(feed, source.direction), spotPriceX64: first.priceX64,
+      currentTimestamp: new DataView(first.clockData.buffer).getBigInt64(32, true) });
+    const ringAddress = artifacts.artifacts[3]!.sourceRing, row = post.get(ringAddress)!, data = Buffer.from(row.data);
+    data[RING_OFFSETS.windowFlags] = 7;
+    data.set(computeRaydiumCpmmNativeBoundedFingerprint(addressBytes(oracle), sample), RING_OFFSETS.lastObservationHash);
+    writeU128(data, RING_OFFSETS.completedPriceX64, sample.centerX64); writeU128(data, RING_OFFSETS.lastPriceX64, sample.centerX64);
+    post.set(ringAddress, { ...row, data });
+  };
   const web=(key:PublicKey)=>rows.has(address(key.toBase58()))?web3(rows.get(address(key.toBase58()))!):null;
   let simulations=0, blockhashes=0;
   const connection={ getAccountInfo:async(key:PublicKey)=>web(key), getMultipleAccountsInfo:async(keys:PublicKey[])=>keys.map(web),
@@ -2085,8 +2110,8 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     getAccountInfoAndContext:async(key:PublicKey)=>({context:{slot:Number(contextSlot-1n)},value:web(key)}),
     getSlot:async()=>Number(contextSlot-1n),getBlockTime:async()=>Number(new DataView(first.clockData.buffer).getBigInt64(32,true)),
     getLatestBlockhash:async()=>{blockhashes++;return {blockhash,lastValidBlockHeight:1000000000};},
-    _rpcRequest:async(_method:string,args:any[])=>{simulations++;options.onSimulate?.(args[0]);return {result:{context:{slot:Number(contextSlot)},value:{err:options.simulationErr?{InstructionError:[4,{Custom:15}]}:null,logs:[],unitsConsumed:300000,
-      accounts:args[1].accounts.addresses.map((key:Address)=>rpcValue(post.get(key)!))}}};}};
+    _rpcRequest:async(_method:string,args:any[])=>{simulations++;options.onSimulate?.(args[0]);if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Number(contextSlot)},value:{err:options.simulationErr?{InstructionError:[4,{Custom:15}]}:null,logs:[],unitsConsumed:300000,
+      accounts:args[1].accounts.addresses.map((key:Address)=>post.has(key)?rpcValue(post.get(key)!):null)}}};}};
   const envelope=await buildMimirExistingFeedLiveRefreshEnvelope({connection:connection as any,
     profile:resolveMimirProgramProfile({cluster:"localnet",programId:new PublicKey(programId)}),payer:new PublicKey(payer),feeds});
   assert.equal(simulations,1);assert.equal(blockhashes,1);
@@ -2102,7 +2127,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
       : [{ sourceIndex: 0, weightBps: 3334 }, { sourceIndex: 2, weightBps: 3333 }, { sourceIndex: 3, weightBps: 3333 }]);
     assert.equal(plan.mixedBounded.qualifiedWeightBps, options.reserveV3 === 1 || options.clmmClock?.token2022 ? 10000 : options.clmmClock ? 6667 : 6666);
     assert.equal(plan.mixedBounded.qualifiedMask, options.reserveV3 === 1 || options.clmmClock?.token2022 ? 1n : options.clmmClock ? 5n : 12n);
-    assert.deepEqual(plan.mixedBounded.sourceKinds, options.reserveV3 === 1 ? [6] : options.reserveV3 === 4 ? [0, 0, 6, 5] : options.clmmClock?.token2022 ? [1, 1, 1] : options.clmmClock ? [1, 0, 4, 5] : [0, 0, 4, 5]);
+    assert.deepEqual(plan.mixedBounded.sourceKinds, options.reserveV3 === 1 ? [6] : options.reserveV3 === 4 ? [0, 0, 6, 5] : options.clmmClock?.token2022 ? [1, 1, 1] : options.clmmClock ? [1, 0, 4, 5] : options.freshCpmm ? [0, 0, 4, 2] : [0, 0, 4, 5]);
     if (options.clmmClock) {
       const { decodeRefreshClassicMixedBoundedSnapshotV1Data } = await import("../src/instructions.js");
       const ix = plan.instructions.at(-1)!;
@@ -2259,8 +2284,12 @@ console.log("mixed warming with a native opening: failed 83 simulation maps to r
   assert.equal(quiet.kinds[3], 5); assert.equal(quiet.counts[3], 15);
   for (const freshCpmm of ["module", "absent"] as const) {
     const fresh = await prefixCounts({ bounded: true, freshCpmm });
+    assert.equal(fresh.failure, undefined);
     assert.deepEqual(fresh.tags, [77, 77, 77, 77, 83]); assert.equal(fresh.kinds[3], 2); assert.equal(fresh.counts[3], 12);
   }
 }
-await assert.rejects(correctedMultiEnvelope({ scalarFlags7: true }), /InvalidMimirMultiSourceRefreshCohort/);
+// Scalar refresh over the same cohort: the CPMM ring (adapter 2) is the only NATIVE_BOUNDED post-ring, with a valid V2 opening.
+// Without the scalar guard this cohort fails later with InvalidMimirNativeSourceObservation instead.
+await assert.rejects(correctedMultiEnvelope({ bounded: true, freshCpmm: "module", scalarFresh: true, historicalTwap: true }),
+  /InvalidMimirMultiSourceRefreshCohort/);
 console.log("CPMM prefix layout follows the selected proof (kind2 12 / kind5 15 accounts); scalar refuses NATIVE_BOUNDED post-rings");

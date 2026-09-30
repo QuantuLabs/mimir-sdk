@@ -3797,6 +3797,7 @@ async function buildExistingMultiSourcePlan(
       sourceSetSiblings: artifact.sourceRootProof, accountsSiblings: artifact.accountRootProof });
   };
   const prefixes = await Promise.all(pools.map((_, sourceIndex) => buildPrefix(sourceIndex, true)));
+  const nativePrefixes = new Set<number>();
   const sourceAccounts = artifacts.artifacts.map((artifact, sourceIndex) => ({ sourceIndex,
     sourceConfigPda: key(artifact.sourceConfig), sourceRingPda: key(artifact.sourceRing) }));
   function nativeAt(index: number, at: typeof before, unixTs: bigint) {
@@ -3919,7 +3920,10 @@ async function buildExistingMultiSourcePlan(
       proofs.push(proof);
     }
     for (let index = 0; index < pools.length; index++) {
-      if (sourceConfigs[index]!.adapterType === 2 && loaded.mixedTemporal[index] && proofs[index]!.kind === 2) prefixes[index] = await buildPrefix(index, false);
+      if (sourceConfigs[index]!.adapterType === 2 && loaded.mixedTemporal[index] && proofs[index]!.kind === 2) {
+        prefixes[index] = await buildPrefix(index, false);
+        nativePrefixes.add(index);
+      }
     }
     if (validBeforeUnixTs !== null && now + 5n >= validBeforeUnixTs) throw new MimirMixedBoundedPreparationExpiredError(validBeforeUnixTs);
     if (warming.length && proofs.every(proof => proof.kind === 0)) {
@@ -3949,7 +3953,8 @@ async function buildExistingMultiSourcePlan(
     accounts: materialize.keys.map(meta => ({ address: address(meta.pubkey.toBase58()), isSigner: meta.isSigner, isWritable: meta.isWritable })) };
   const betaInstructions = [...prefixes, tag60];
   const clockAddress = address(SYSVAR_CLOCK_ID.toBase58());
-  const postAddresses = [...new Set([...rows.keys(), ...loaded.mixedTemporal.flatMap(entry => entry ? [entry.module[0]] : []), clockAddress])];
+  const postAddresses = [...new Set([...rows.keys(),
+    ...loaded.mixedTemporal.flatMap((entry, index) => entry && !nativePrefixes.has(index) ? [entry.module[0]] : []), clockAddress])];
   const simulated = await cohort.simulate({ instructions: betaInstructions, minContextSlot: loaded.coherentSlot,
     expectedProgram: dependencies.deployment.mimirProgramId, addresses: postAddresses }).catch((error: unknown) => {
     if (warming.length && error instanceof MimirBetaError && error.code === "SIMULATION_FAILED") {
