@@ -196,7 +196,6 @@ export interface MimirExpectedRevisionTuple {
 }
 
 export interface MimirBridgeTuple {
-  acceptedRuntimeRevision: bigint;
   acceptedMimirTwapRevision: bigint;
   acceptedMimirSnapshotRevision: bigint;
   acceptedOracleSlot: bigint;
@@ -265,16 +264,6 @@ export interface MimirLiveRefreshPlanArgs {
   mode: MimirLiveRefreshMode;
   revisionBehavior?: MimirLiveRefreshRevisionBehavior;
   policy: MimirLiveRefreshPolicy;
-  coladaBridgeContext?: {
-    currentRuntimeRevision: bigint;
-    runtimeAlreadyAccepted?: {
-      twapRevision: bigint;
-      snapshotRevision: bigint;
-      snapshotSlot: bigint;
-      snapshotPrice: bigint;
-      snapshotPublishTime: bigint;
-    };
-  };
   commitment?: Commitment;
   clock?: { slot: bigint; unixTs: bigint };
   nativeAdapterRefresh?: {
@@ -604,7 +593,6 @@ export interface MimirNativeMonoPoolRefreshDescriptor {
 
 export interface BuildMimirNativeMonoPoolLiveRefreshPlanArgs
   extends PrepareMimirBetaMonoPoolRefreshArgs {
-  readonly coladaBridgeContext?: MimirLiveRefreshPlanArgs["coladaBridgeContext"];
   readonly proofRequirement?: "damm-onlyb-interval-v1" | "cpmm-quiet-interval-v2";
 }
 
@@ -706,10 +694,6 @@ export interface BuildMimirNativeCpmmLiveRefreshPlanFromPreloadedArgs {
   readonly clock: { readonly slot: bigint; readonly unixTs: bigint };
   readonly maxObservationAgeSlots: number;
   readonly maxTwapAgeSlots: number;
-  readonly runtimeRevision: bigint;
-  readonly runtimeAlreadyAccepted?: NonNullable<
-    MimirLiveRefreshPlanArgs["coladaBridgeContext"]
-  >["runtimeAlreadyAccepted"];
   readonly cohort: MimirNativeCpmmPreloadedCohort;
 }
 
@@ -719,10 +703,6 @@ interface BuildMimirNativeMonoPoolLiveRefreshPlanFromEvidenceArgs {
   readonly clock: { readonly slot: bigint; readonly unixTs: bigint };
   readonly maxObservationAgeSlots: number;
   readonly maxTwapAgeSlots: number;
-  readonly runtimeRevision: bigint;
-  readonly runtimeAlreadyAccepted?: NonNullable<
-    MimirLiveRefreshPlanArgs["coladaBridgeContext"]
-  >["runtimeAlreadyAccepted"];
   readonly profile: MimirProgramProfile;
 }
 
@@ -1098,7 +1078,6 @@ function bridgeFromExpected(args: {
   snapshot: FeedSnapshotHeader;
   clock: { slot: bigint; unixTs: bigint };
   policy: MimirLiveRefreshPolicy;
-  runtime?: MimirLiveRefreshPlanArgs["coladaBridgeContext"];
   acceptedPrice: bigint;
 }): MimirBridgeTuple {
   const acceptedTwap = args.expected.expectedNewTwapRevision;
@@ -1107,19 +1086,7 @@ function bridgeFromExpected(args: {
     args.behavior === "current" ? args.snapshot.snapshotSlot : args.clock.slot;
   const acceptedPublishTime =
     args.behavior === "current" ? args.snapshot.snapshotUnixTs : args.clock.unixTs;
-  const currentRuntimeRevision = args.runtime?.currentRuntimeRevision ?? 0n;
-  const alreadyAccepted = args.runtime?.runtimeAlreadyAccepted;
-  const runtimeAlreadyAccepted =
-    alreadyAccepted &&
-    alreadyAccepted.twapRevision === acceptedTwap &&
-    alreadyAccepted.snapshotRevision === acceptedSnapshot &&
-    alreadyAccepted.snapshotSlot === acceptedSlot &&
-    alreadyAccepted.snapshotPrice === args.acceptedPrice &&
-    alreadyAccepted.snapshotPublishTime === acceptedPublishTime;
   return {
-    acceptedRuntimeRevision: runtimeAlreadyAccepted
-      ? currentRuntimeRevision
-      : currentRuntimeRevision + 1n,
     acceptedMimirTwapRevision: acceptedTwap,
     acceptedMimirSnapshotRevision: acceptedSnapshot,
     acceptedOracleSlot: acceptedSlot,
@@ -1665,14 +1632,6 @@ export async function buildMimirLiveRefreshPlan(
     ...(args.clock === undefined ? {} : { clock: { ...args.clock } }),
     ...(args.nativeAdapterRefresh === undefined ? {} : { nativeAdapterRefresh: cloneAuthorityGraph(args.nativeAdapterRefresh) }),
     ...(args.initialSourceIndices === undefined ? {} : { initialSourceIndices: [...args.initialSourceIndices] }),
-    ...(args.coladaBridgeContext === undefined ? {} : {
-      coladaBridgeContext: {
-        currentRuntimeRevision: args.coladaBridgeContext.currentRuntimeRevision,
-        ...(args.coladaBridgeContext.runtimeAlreadyAccepted === undefined ? {} : {
-          runtimeAlreadyAccepted: { ...args.coladaBridgeContext.runtimeAlreadyAccepted },
-        }),
-      },
-    }),
   };
   args = capturedArgs;
   if (args.mode === "native-adapter") return buildMimirNativeAdapterSpotRefreshPlan(args);
@@ -2030,7 +1989,6 @@ export async function buildMimirLiveRefreshPlan(
     snapshot,
     clock,
     policy: args.policy,
-    runtime: args.coladaBridgeContext,
     acceptedPrice,
   });
   const validUntilSlot =
@@ -2137,8 +2095,6 @@ async function buildMimirNativeMonoPoolLiveRefreshPlanFromPreparation(
       clock: { slot: clockView.getBigUint64(0, true), unixTs: clockView.getBigInt64(32, true) },
       maxObservationAgeSlots: args.maxObservationAgeSlots,
       maxTwapAgeSlots: args.maxTwapAgeSlots,
-      runtimeRevision: args.coladaBridgeContext?.currentRuntimeRevision ?? 0n,
-      runtimeAlreadyAccepted: args.coladaBridgeContext?.runtimeAlreadyAccepted,
       profile: resolveMimirProgramProfile({
         cluster: dependencies.deployment.cluster === "mainnet-beta" ? "mainnet" : dependencies.deployment.cluster,
         programId: new PublicKey(preparation.evidence.programId),
@@ -2153,8 +2109,6 @@ async function buildMimirNativeMonoPoolLiveRefreshPlanFromPreparation(
       clock: { slot: clockView.getBigUint64(0, true), unixTs: clockView.getBigInt64(32, true) },
       maxObservationAgeSlots: args.maxObservationAgeSlots,
       maxTwapAgeSlots: args.maxTwapAgeSlots,
-      runtimeRevision: args.coladaBridgeContext?.currentRuntimeRevision ?? 0n,
-      runtimeAlreadyAccepted: args.coladaBridgeContext?.runtimeAlreadyAccepted,
       profile: resolveMimirProgramProfile({
         cluster: dependencies.deployment.cluster === "mainnet-beta" ? "mainnet" : dependencies.deployment.cluster,
         programId: new PublicKey(preparation.evidence.programId),
@@ -2168,8 +2122,6 @@ async function buildMimirNativeMonoPoolLiveRefreshPlanFromPreparation(
     clock: { slot: clockView.getBigUint64(0, true), unixTs: clockView.getBigInt64(32, true) },
     maxObservationAgeSlots: args.maxObservationAgeSlots,
     maxTwapAgeSlots: args.maxTwapAgeSlots,
-    runtimeRevision: args.coladaBridgeContext?.currentRuntimeRevision ?? 0n,
-    runtimeAlreadyAccepted: args.coladaBridgeContext?.runtimeAlreadyAccepted,
     profile: resolveMimirProgramProfile({
       cluster: dependencies.deployment.cluster === "mainnet-beta" ? "mainnet" : dependencies.deployment.cluster,
       programId: new PublicKey(preparation.evidence.programId),
@@ -2184,8 +2136,6 @@ function buildMimirSpotIntervalLiveRefreshPlanFromEvidence(args: {
   readonly clock: { readonly slot: bigint; readonly unixTs: bigint };
   readonly maxObservationAgeSlots: number;
   readonly maxTwapAgeSlots: number;
-  readonly runtimeRevision: bigint;
-  readonly runtimeAlreadyAccepted?: NonNullable<MimirLiveRefreshPlanArgs["coladaBridgeContext"]>["runtimeAlreadyAccepted"];
   readonly profile: MimirProgramProfile;
 }): MimirDammOnlyBSpotSnapshotRefreshPlan | MimirCpmmQuietSpotSnapshotRefreshPlanV2 {
   const evidence = args.cohort;
@@ -2195,7 +2145,7 @@ function buildMimirSpotIntervalLiveRefreshPlanFromEvidence(args: {
   if (!args.profile.programId.equals(programId) || !args.payer.equals(payer) || evidence.instructions.length !== 2 ||
       !Number.isInteger(args.maxObservationAgeSlots) || args.maxObservationAgeSlots <= 0 || args.maxObservationAgeSlots > 0xffff ||
       !Number.isInteger(args.maxTwapAgeSlots) || args.maxTwapAgeSlots <= 0 || args.maxTwapAgeSlots > 0xffff ||
-      args.clock.slot !== evidence.simulationContextSlot || args.clock.unixTs < 0n || args.runtimeRevision < 0n ||
+      args.clock.slot !== evidence.simulationContextSlot || args.clock.unixTs < 0n ||
       evidence.clock.address !== SYSVAR_CLOCK_ID.toBase58() || evidence.clock.owner !== "Sysvar1111111111111111111111111111111111111" ||
       evidence.clock.executable || evidence.clock.data.length !== 40) {
     throw new Error("InvalidMimirMonoPoolRefreshReadBundle");
@@ -2383,9 +2333,7 @@ function buildMimirSpotIntervalLiveRefreshPlanFromEvidence(args: {
   const policy = { maxObservationAgeSlots: args.maxObservationAgeSlots, maxSnapshotAgeSlots: args.maxTwapAgeSlots,
     minSourceCount: 1, priceExponent: sourcingPlan.priceExponent };
   const bridge = bridgeFromExpected({ behavior: "current", expected: bridgeExpected, snapshot: postSnapshot, clock: args.clock,
-    policy, runtime: { currentRuntimeRevision: args.runtimeRevision, ...(args.runtimeAlreadyAccepted === undefined ? {} : {
-      runtimeAlreadyAccepted: args.runtimeAlreadyAccepted,
-    }) }, acceptedPrice });
+    policy, acceptedPrice });
   const sourceAccounts = [{ sourceIndex: verified.sourceIndex, sourceConfigPda: key(evidence.accounts.sourceConfig),
     sourceRingPda: key(verified.sourceRing) }];
   const interval: MimirDammOnlyBIntervalProjectionV1 | MimirCpmmQuietIntervalProjectionV2 = isCpmmQuiet
@@ -2852,7 +2800,6 @@ export async function buildMimirNativeCpmmLiveRefreshPlanFromPreloaded(
       typeof args.contextSlot !== "bigint" || args.contextSlot < 0n ||
       typeof args.clock.slot !== "bigint" || args.clock.slot !== args.contextSlot ||
       typeof args.clock.unixTs !== "bigint" || args.clock.unixTs < 0n ||
-      typeof args.runtimeRevision !== "bigint" || args.runtimeRevision < 0n ||
       !(payer instanceof PublicKey) || !(expectedCpmmProgramId instanceof PublicKey) || !profile ||
       !(profile.programId instanceof PublicKey)) invalid();
   let canonicalProfile!: MimirProgramProfile;
@@ -3182,8 +3129,7 @@ export async function buildMimirNativeCpmmLiveRefreshPlanFromPreloaded(
   const policy: MimirLiveRefreshPolicy = { maxObservationAgeSlots: strictObservationAge, maxSnapshotAgeSlots: strictTwapAge,
     minSourceCount: 1, priceExponent: sourcingPlan.priceExponent };
   const bridge = bridgeFromExpected({ behavior: snapshotNoop ? "current" : "advance", expected: actualExpected, snapshot: currentSnapshot,
-    clock: args.clock, policy, runtime: { currentRuntimeRevision: args.runtimeRevision,
-      ...(args.runtimeAlreadyAccepted === undefined ? {} : { runtimeAlreadyAccepted: args.runtimeAlreadyAccepted }) }, acceptedPrice });
+    clock: args.clock, policy, acceptedPrice });
   const sourceActivitySlot = ringNoop ? sourceRing.completedEndSlot : args.clock.slot;
   const nativeDescriptor: MimirNativeMonoPoolRefreshDescriptor = {
     adapterType: 2, sourceIndex: sourceConfig.sourceIndex, sourceRing: core.sourceRing.address,
@@ -3222,7 +3168,6 @@ function buildMimirNativeMonoPoolLiveRefreshPlanFromEvidence(
   const { cohort: evidence } = args;
   if (!Number.isInteger(args.maxObservationAgeSlots) || args.maxObservationAgeSlots <= 0 || args.maxObservationAgeSlots > 0xffff ||
       !Number.isInteger(args.maxTwapAgeSlots) || args.maxTwapAgeSlots <= 0 || args.maxTwapAgeSlots > 0xffff ||
-      typeof args.runtimeRevision !== "bigint" || args.runtimeRevision < 0n ||
       typeof args.clock.slot !== "bigint" || args.clock.slot < 0n ||
       typeof args.clock.unixTs !== "bigint" || args.clock.unixTs < 0n ||
       !args.payer.equals(new PublicKey(evidence.payer))) {
@@ -3351,9 +3296,7 @@ function buildMimirNativeMonoPoolLiveRefreshPlanFromEvidence(
   const bridge = bridgeFromExpected({ behavior: "current", expected: actualExpected, snapshot: postSnapshot, clock: clockState,
     policy: { maxObservationAgeSlots: args.maxObservationAgeSlots, maxSnapshotAgeSlots: args.maxTwapAgeSlots,
       minSourceCount: 1, priceExponent: sourcingPlan.priceExponent },
-    runtime: { currentRuntimeRevision: args.runtimeRevision, ...(args.runtimeAlreadyAccepted === undefined ? {} : {
-      runtimeAlreadyAccepted: args.runtimeAlreadyAccepted,
-    }) }, acceptedPrice });
+    acceptedPrice });
   const publicPlan = cloneAuthorityGraph<MimirTwapLiveRefreshPlan>({
     profile, feedId,
     accounts: { feedSnapshotPda: key(evidence.accounts.feedSnapshot), feedConfigPda: key(evidence.accounts.feedConfig),
@@ -3393,7 +3336,6 @@ export interface BuildMimirExistingFeedLiveRefreshEnvelopeArgs {
   readonly commitment?: "confirmed" | "finalized";
   readonly feeds: readonly Readonly<{
     feedId: Uint8Array;
-    coladaBridgeContext?: MimirLiveRefreshPlanArgs["coladaBridgeContext"];
     proofRequirement?: "damm-onlyb-interval-v1" | "cpmm-quiet-interval-v2" | "mixed-bounded-v1";
   }>[];
 }
@@ -3569,7 +3511,6 @@ async function deriveExistingFeedPlanArgs(
       minCorrelationGroupCount: feed.minCorrelationGroupCount,
       priceExponent: feed.priceExponent,
     },
-    coladaBridgeContext: input.coladaBridgeContext,
     commitment,
   }, nativeSource, multiSources };
 }
@@ -4067,7 +4008,7 @@ async function buildExistingMultiSourcePlan(
       liveBeforeBuild, liveAfterSimulation, expected, instructions,
       instructionRoles: [...prefixes.map(() => "source-ring-refresh"), "mixed-bounded-snapshot"],
       bridge: bridgeFromExpected({ behavior: "current", expected, snapshot: postSnapshot, clock: clockState, policy: args.policy,
-        runtime: args.coladaBridgeContext, acceptedPrice: deriveMimirOracleSnapshotPriceFromX64({ priceX64: projected.priceX64,
+        acceptedPrice: deriveMimirOracleSnapshotPriceFromX64({ priceX64: projected.priceX64,
           priceExponent: feedConfig.priceExponent, expectedPriceExponent: sourcingPlan.priceExponent }) }),
       proof: { mode: "mixedBounded", revisionBehavior: "advance", mimirRefreshInstructionOffset: 0, mimirReadInstructionOffset: prefixes.length,
         proofDescriptor: "complete-source-set+mixed-bounded-v1", validUntilSlot: projected.validUntilSlot, validBeforeUnixTs,
@@ -4262,7 +4203,7 @@ async function buildExistingMultiSourcePlan(
     liveBeforeBuild, liveAfterSimulation, expected, instructions,
     instructionRoles: [...prefixes.map(() => "source-ring-refresh"), "rings-and-snapshot"],
     bridge: bridgeFromExpected({ behavior: "current", expected, snapshot: postSnapshot, clock: clockState, policy: args.policy,
-      runtime: args.coladaBridgeContext, acceptedPrice: deriveMimirOracleSnapshotPriceFromX64({ priceX64: postSnapshot.priceX64,
+      acceptedPrice: deriveMimirOracleSnapshotPriceFromX64({ priceX64: postSnapshot.priceX64,
         priceExponent: postSnapshot.priceExponent, expectedPriceExponent: sourcingPlan.priceExponent }) }),
     proof: { mode: "rings-and-snapshot", revisionBehavior: "advance", mimirRefreshInstructionOffset: 0,
       mimirReadInstructionOffset: prefixes.length, proofDescriptor: "complete-source-set+rings-and-snapshot",
@@ -4289,7 +4230,7 @@ Promise<MimirExistingFeedLiveRefreshEnvelope["clock"]> {
 
 export function buildMimirExistingFeedLiveRefreshEnvelope(
   args: Omit<BuildMimirExistingFeedLiveRefreshEnvelopeArgs, "feeds"> & {
-    readonly feeds: readonly Readonly<{ feedId: Uint8Array; coladaBridgeContext?: MimirLiveRefreshPlanArgs["coladaBridgeContext"];
+    readonly feeds: readonly Readonly<{ feedId: Uint8Array;
       proofRequirement?: undefined }>[];
   },
 ): Promise<MimirExistingFeedLiveRefreshEnvelope<MimirTwapLiveRefreshPlan>>;
@@ -4337,7 +4278,6 @@ export async function buildMimirExistingFeedLiveRefreshEnvelope(
     const policy = planArgs[index]!.policy;
     return { payer: address(args.payer.toBase58()), pool,
       maxObservationAgeSlots: policy.maxObservationAgeSlots, maxTwapAgeSlots: policy.maxSnapshotAgeSlots,
-      coladaBridgeContext: args.feeds[index]!.coladaBridgeContext,
       ...(args.feeds[index]!.proofRequirement === undefined ? {} : {
         proofRequirement: args.feeds[index]!.proofRequirement as BuildMimirNativeMonoPoolLiveRefreshPlanArgs["proofRequirement"],
       }) };

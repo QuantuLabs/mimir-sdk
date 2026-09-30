@@ -577,7 +577,7 @@ function capturedCpmmPreloaded(base: 0 | 10, revisionState: "previous" | "curren
     profile: resolveMimirProgramProfile({ cluster: "localnet", programId }),
     payer: new PublicKey(payer), expectedCpmmProgramId: new PublicKey(account(base + 7).owner),
     contextSlot, clock: { slot: contextSlot, unixTs: new DataView(clockData.buffer).getBigInt64(32, true) },
-    maxObservationAgeSlots: 150, maxTwapAgeSlots: 16, runtimeRevision: 41n,
+    maxObservationAgeSlots: 150, maxTwapAgeSlots: 16,
     cohort: {
       feedSnapshot: snapshot, feedConfig: value(base + 3), registry: value(base + 6),
       sourcingPlan: value(base + 4), feedTwap: twap, sourceConfig: value(base + 5),
@@ -702,7 +702,7 @@ assert.deepEqual(pureProjected.instructions.map((instruction) => ({
   keys: instruction.keys.map((meta) => [meta.pubkey.toBase58(), meta.isSigner, meta.isWritable]),
 })));
 assert.equal(captureAuthenticatedMimirLiveRefreshPlan(pureProjected).payer?.equals(new PublicKey(payer)), true);
-assert.equal(pureProjected.bridge.acceptedRuntimeRevision, 42n);
+assert.equal("acceptedRuntimeRevision" in pureProjected.bridge, false);
 assert.deepEqual(pureProjected.proof.actualPostRevisions, { twapRevision: 16n, snapshotRevision: 16n });
 assert.equal(pureProjected.bridge.acceptedMimirTwapRevision, 16n);
 assert.equal(pureProjected.bridge.acceptedMimirSnapshotRevision, 16n);
