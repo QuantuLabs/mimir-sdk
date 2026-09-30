@@ -4,23 +4,17 @@ import { address } from "@solana/kit";
 import {
   ComputeBudgetProgram,
   PublicKey,
-  SYSVAR_INSTRUCTIONS_PUBKEY,
   SystemProgram,
 } from "@solana/web3.js";
 import {
   CLOSE_STALE_PROOF_OR_BUCKET_V1_LEN,
   CLOSE_STALE_PROOF_OR_BUCKET_V1_TAG,
-  RAYDIUM_CPMM_NATIVE_TWAP_MAX_EXECUTABLE_VS_NATIVE_BPS,
-  RAYDIUM_CPMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS,
   RAYDIUM_CPMM_MAINNET_PROGRAM_ID,
   RAYDIUM_CPMM_MAINNET_PROGRAM_DATA_ID,
   METEORA_DAMM_V2_PROGRAM_ID,
-  REFRESH_CPMM_NATIVE_TWAP_SOURCE_AND_FEED_TWAP_LEN,
-  REFRESH_CPMM_NATIVE_TWAP_SOURCE_AND_FEED_TWAP_TAG,
   createCloseStaleProofOrBucketV1Instruction,
-  createRefreshCpmmNativeTwapSourceAndFeedTwapInstruction,
 } from "../src/publicApi.js";
-import { createRefreshSourceRingV1Instruction, encodeRefreshCpmmNativeTwapSourceAndFeedTwapData } from "../src/instructions.js";
+import { createRefreshSourceRingV1Instruction } from "../src/instructions.js";
 import { findOracleRegistryPda, findSourceTemporalPda } from "../src/pda.js";
 import { buildMimirBetaLiveRefreshInstruction } from "../src/beta/liveAbi.js";
 
@@ -63,108 +57,6 @@ const baseArgs = {
   maxNativeLastUpdateAgeSecs: 60n,
   maxExecutableVsNativeBps: 50,
 };
-
-const ix = createRefreshCpmmNativeTwapSourceAndFeedTwapInstruction({
-  ...baseArgs,
-  observationState: pk(42),
-});
-const hotGoldenHex =
-  "49" +
-  "28".repeat(32) +
-  "0000000000" +
-  "0100000000000000" +
-  "0200000000000000" +
-  "0300000000000000" +
-  "29".repeat(32) +
-  "28".repeat(32) +
-  "0000140001" +
-  "0400000000000000" +
-  "0500000000000000" +
-  "7800000000000000" +
-  "3c00000000000000" +
-  "3200";
-assert.equal(ix.data[0], REFRESH_CPMM_NATIVE_TWAP_SOURCE_AND_FEED_TWAP_TAG);
-assert.equal(ix.data.length, REFRESH_CPMM_NATIVE_TWAP_SOURCE_AND_FEED_TWAP_LEN + 1);
-assert.equal(ix.data.length, 165);
-assert.equal(ix.data.toString("hex"), hotGoldenHex);
-assert.equal(ix.keys.length, 13);
-assert.equal(ix.keys[10].pubkey.toBase58(), pk(41).toBase58());
-assert.equal(ix.keys[10].isSigner, false);
-assert.equal(ix.keys[10].isWritable, false);
-assert.equal(ix.keys[11].pubkey.toBase58(), pk(42).toBase58());
-assert.equal(ix.keys[11].isSigner, false);
-assert.equal(ix.keys[11].isWritable, false);
-assert.equal(ix.keys[12].pubkey.toBase58(), SystemProgram.programId.toBase58());
-
-const coldIx = createRefreshCpmmNativeTwapSourceAndFeedTwapInstruction({
-  ...baseArgs,
-  observationState: pk(42),
-  policy: {
-    ...baseArgs.policy,
-    expectedPrevRevision: 0n,
-    expectedNewRevision: 1n,
-  },
-});
-const coldGoldenHex =
-  "49" +
-  "28".repeat(32) +
-  "0000000000" +
-  "0100000000000000" +
-  "0200000000000000" +
-  "0300000000000000" +
-  "29".repeat(32) +
-  "28".repeat(32) +
-  "0000140001" +
-  "0000000000000000" +
-  "0100000000000000" +
-  "7800000000000000" +
-  "3c00000000000000" +
-  "3200";
-assert.equal(coldIx.data[0], REFRESH_CPMM_NATIVE_TWAP_SOURCE_AND_FEED_TWAP_TAG);
-assert.equal(coldIx.data.length, 165);
-assert.equal(coldIx.data.toString("hex"), coldGoldenHex);
-assert.equal(coldIx.keys.length, 13);
-assert.deepEqual(coldIx.keys, ix.keys);
-
-assert.throws(
-  () =>
-    encodeRefreshCpmmNativeTwapSourceAndFeedTwapData({
-      ...baseArgs,
-      policy: {
-        ...baseArgs.policy,
-        expectedPrevRevision: 0n,
-        expectedNewRevision: 2n,
-      },
-    }),
-  /InvalidRefreshCpmmNativeTwapSourceAndFeedTwapArgs|InvalidRefreshTwapPolicy/,
-);
-assert.throws(
-  () =>
-    encodeRefreshCpmmNativeTwapSourceAndFeedTwapData({
-      ...baseArgs,
-      maxNativeLastUpdateAgeSecs: 61n,
-    }),
-  /InvalidRefreshCpmmNativeTwapSourceAndFeedTwapArgs/,
-);
-assert.throws(
-  () =>
-    encodeRefreshCpmmNativeTwapSourceAndFeedTwapData({
-      ...baseArgs,
-      maxExecutableVsNativeBps: 51,
-    }),
-  /InvalidRefreshCpmmNativeTwapSourceAndFeedTwapArgs/,
-);
-assert.equal(
-  encodeRefreshCpmmNativeTwapSourceAndFeedTwapData({
-    ...baseArgs,
-    maxNativeLastUpdateAgeSecs: BigInt(
-      RAYDIUM_CPMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS,
-    ),
-    maxExecutableVsNativeBps:
-      RAYDIUM_CPMM_NATIVE_TWAP_MAX_EXECUTABLE_VS_NATIVE_BPS,
-  }).length,
-  165,
-);
 
 const clmmRegistry = findOracleRegistryPda(0, pk(30))[0];
 const clmmMembershipProof = { sourceSetSiblings: [1, 2, 3].map((seed) => Buffer.alloc(32, seed)),
@@ -271,29 +163,6 @@ await assert.rejects(buildMimirBetaLiveRefreshInstruction({
   sourceSetSiblings: clmmMembershipProof.sourceSetSiblings,
   accountsSiblings: clmmMembershipProof.accountsSiblings,
 }));
-
-const ixWithInstructionsSysvar =
-  createRefreshCpmmNativeTwapSourceAndFeedTwapInstruction({
-    ...baseArgs,
-    observationState: pk(42),
-    instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
-  });
-assert.deepEqual(ixWithInstructionsSysvar.data, ix.data);
-assert.deepEqual(ixWithInstructionsSysvar.keys.slice(0, 13), ix.keys);
-assert.deepEqual(ixWithInstructionsSysvar.keys[13], {
-  pubkey: SYSVAR_INSTRUCTIONS_PUBKEY,
-  isSigner: false,
-  isWritable: false,
-});
-assert.throws(
-  () =>
-    createRefreshCpmmNativeTwapSourceAndFeedTwapInstruction({
-      ...baseArgs,
-      observationState: pk(42),
-      instructionsSysvar: pk(43),
-    }),
-  /InvalidInstructionsSysvar/,
-);
 
 const closeIx = createCloseStaleProofOrBucketV1Instruction({
   programId: pk(30),

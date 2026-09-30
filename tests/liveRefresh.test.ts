@@ -46,7 +46,6 @@ import {
 import {
   buildTestCpmmSourceConfigHeader,
   buildTestSourceConfigHeader,
-  buildTestFeedObservationBucketHeader,
   buildTestFeedConfigHeader,
   buildTestFeedTwapStateHeader,
   buildTestOracleRegistryHeader,

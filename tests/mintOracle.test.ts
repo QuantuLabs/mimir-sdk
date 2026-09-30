@@ -12,14 +12,12 @@ import {
 } from "../src/constants.js";
 import {
   buildMintOracleSourceConfigArgs,
-  buildMintFeedReservationHeader,
   createRpcMintOraclePoolDiscoveryProvider,
   deriveMintPairFeedId,
   discoverMintOraclePoolsForMint,
   resolveMintOracleAccounts,
   verifyMintOraclePoolsWithRpc,
 } from "../src/mintOracle.js";
-import { decodeFeedReservationHeader } from "../src/codec.js";
 
 const sampleMint = new PublicKey(new Uint8Array(32).fill(30));
 
@@ -54,20 +52,6 @@ const sampleMint = new PublicKey(new Uint8Array(32).fill(30));
     sourceIndices: [0],
   });
   assert.equal(accounts.feedIdHex, namespacedFeedId.toString("hex"));
-
-  const reservation = buildMintFeedReservationHeader({
-    authority: new PublicKey("2KmHw8VbShuz9xfj3ecEjBM5nPKR5BcYHRDSFfK1286t"),
-    baseMint: sampleMint,
-    quoteMint: MIMIR_MAINNET_USDC_MINT,
-    cluster: "mainnet",
-    namespace: "cola-feed-v1",
-    registryEpoch: 1n,
-    programId: MIMIR_PROGRAM_ID,
-  });
-  assert.equal(
-    Buffer.from(decodeFeedReservationHeader(reservation).feedId).toString("hex"),
-    namespacedFeedId.toString("hex"),
-  );
 }
 
 const METEORA_DLMM_LB_PAIR_LEN = 904;

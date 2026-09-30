@@ -17,7 +17,7 @@ import {
   encodeMimirBetaSourceAppendData,
   mimirBetaHashv,
   parseMimirBetaIntegerQuantityX64,
-  decodeMimirBetaLiveRingDammOnlyBTailV1,
+  decodeMimirBetaLiveSourceTemporalModuleV1,
   MimirBetaError,
   type MimirBetaClassicInitArgs,
   type MimirBetaEligiblePool,
@@ -59,8 +59,8 @@ const dammRing = (extended: boolean) => {
   }
   return data;
 };
-assert.equal(decodeMimirBetaLiveRingDammOnlyBTailV1(dammRing(false)), null);
-assert.equal(decodeMimirBetaLiveRingDammOnlyBTailV1(dammRing(true))?.kind, "damm-onlyb-interval-v1");
+const emptyRing = { newestSlot: (1n << 64n) - 1n } as Parameters<typeof decodeMimirBetaLiveSourceTemporalModuleV1>[1];
+assert.equal(decodeMimirBetaLiveSourceTemporalModuleV1(dammRing(true), emptyRing).dammOnlyBTail?.kind, "damm-onlyb-interval-v1");
 
 const init: MimirBetaClassicInitArgs = {
   baseMint: addr(1), quoteMint: addr(2), sourceSetRoot: raw(3), staticAccountsRoot: raw(4),

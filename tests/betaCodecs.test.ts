@@ -45,7 +45,7 @@ function compositeN2(): Uint8Array {
 }
 
 const classicV0 = classic();
-assert.equal(decodeMimirClassicConfig(classicV0).identityAsset, null);
+assert.throws(() => decodeMimirClassicConfig(classicV0), /wrong version\/header\/length tuple/);
 const classicV1 = encodeMimirClassicV1(classicV0, asset, "ABC123");
 assert.equal(classicV1.length, 352);
 assert.equal(decodeMimirClassicConfig(classicV1).identityAsset, asset);
@@ -53,7 +53,7 @@ assert.equal(decodeMimirClassicConfig(classicV1).ticker, "ABC123");
 assert.deepEqual(encodeMimirClassicV1(decodeMimirClassicConfig(classicV1).rawV0, asset, "ABC123"), classicV1);
 
 const compositeV0 = composite();
-assert.equal(decodeMimirCompositeConfig(compositeV0).components.length, 1);
+assert.throws(() => decodeMimirCompositeConfig(compositeV0), /wrong version\/header\/length tuple/);
 const compositeV1 = encodeMimirCompositeV1(compositeV0, asset, "INDEX");
 assert.equal(decodeMimirCompositeConfig(compositeV1).identityAsset, asset);
 assert.equal(decodeMimirCompositeConfig(compositeV1).ticker, "INDEX");

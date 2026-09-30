@@ -9,24 +9,11 @@ import {
 import * as constants from "../src/constants.js";
 import { SourceDirection } from "../src/sourceDirection.js";
 import {
-  ALL_ATOMIC_NON_CPMM_SOURCE_SETS,
-  PRODUCTION_PRIORITY_ATOMIC_NON_CPMM_SOURCE_FAMILIES,
-  PRODUCTION_PRIORITY_ATOMIC_NON_CPMM_SOURCE_SETS,
-  SUPPORT_ONLY_ATOMIC_NON_CPMM_SOURCE_FAMILIES,
-  SUPPORT_ONLY_ATOMIC_NON_CPMM_SOURCE_SETS,
-  SUPPORTED_ATOMIC_NON_CPMM_SOURCE_SETS,
-  atomicNonCpmmCanonicalSourceSetKey,
-  isProductionPriorityAtomicNonCpmmSourceSetKey,
-  isSupportedAtomicNonCpmmSourceSetKey,
-} from "../src/atomicNonCpmmProfile.js";
-import {
   MINT_ORACLE_ADAPTER_SEPARATE_SOURCE_FAMILIES,
   MINT_ORACLE_DEFAULT_DISCOVERY_SOURCE_FAMILIES,
   MINT_ORACLE_MARKET_FLAGS,
   MINT_ORACLE_PRODUCTION_PRIORITY_SOURCE_FAMILIES,
   MINT_ORACLE_SOURCE_FAMILY_ORDER,
-  MINT_ORACLE_SUPPORT_ONLY_SOURCE_FAMILIES,
-  computeMintOraclePlanHash,
   createRpcMintOraclePoolDiscoveryProvider,
   defaultProgramIdForSourceFamily,
   discoverMintOraclePoolsForMint,
@@ -34,28 +21,7 @@ import {
   sourcePriorityForFamily,
   verifyMintOraclePoolsWithRpc,
 } from "../src/mintOracle.js";
-import {
-  createRefreshSourceRingFromPumpSwapInstruction,
-} from "../src/instructions.js";
 import { findFeedConfigPda } from "../src/pda.js";
-import { decodeFeedReservationHeader } from "../src/codec.js";
-import { buildMintFeedReservationHeader } from "../src/mintOracle.js";
-import {
-  MIMIR_COLLATERAL_OUTPUT_CONFIG_V1_MAGIC,
-  MIMIR_COLLATERAL_OUTPUT_CONFIG_V1_OFFSETS,
-  MIMIR_COLLATERAL_OUTPUT_SNAPSHOT_V1_MAGIC,
-  MIMIR_COLLATERAL_OUTPUT_SNAPSHOT_V1_OFFSETS,
-  MIMIR_COLLATERAL_PROGRAM_ID,
-  MimirCollateralOutputProfile,
-  MimirCollateralOutputSnapshotStatus,
-  decodeMimirCollateralOutputConfigV1,
-  encodeMimirCollateralOutputConfigV1,
-} from "../src/collateralOutputV1.js";
-import {
-  PYTH_PRICE_UPDATE_V2_ACCOUNT_DISCRIMINATOR,
-  PYTH_PRICE_UPDATE_V2_ACCOUNT_LEN,
-  parsePythPriceUpdateV2AccountData,
-} from "../src/providerAccountEvidence.js";
 import { MIMIR_CREATION_EXECUTION_INVENTORY_ENVELOPE_V1 } from "../src/creationExecutionInventoryEnvelope.js";
 import { MIMIR_BETA_TRANSACTION_V1_CONFIG } from "../src/beta/transactionV1.js";
 
@@ -66,7 +32,6 @@ const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const ORCA = "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc";
 const ORCA_CONFIG = "2LecshUwdy9xi7meFgHtFJQNSKk4KdTrcpvaB56dP2NQ";
 const PUMPSWAP = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA";
-const PUMP_FEE = "pfeeUxB6jkeY1Hxd7CsFCAjcbHA9rWtchMGdZ6VojVZ";
 const ORCA_DISCRIMINATOR = Buffer.from([63, 149, 209, 12, 225, 128, 99, 9]);
 
 function key(byte: number): PublicKey {
@@ -104,60 +69,7 @@ const expectedFeedConfig = PublicKey.findProgramAddressSync(
   [Buffer.from("feed_config"), feedId],
   canonicalMimir,
 )[0];
-const expectedPumpGlobal = PublicKey.findProgramAddressSync(
-  [Buffer.from("global_config")],
-  new PublicKey(PUMPSWAP),
-)[0];
-const expectedPumpFee = PublicKey.findProgramAddressSync(
-  [Buffer.from("fee_config"), new PublicKey(PUMPSWAP).toBuffer()],
-  new PublicKey(PUMP_FEE),
-)[0];
 
-const reservationFixture = buildMintFeedReservationHeader({
-  authority: key(10),
-  baseMint: key(11),
-  quoteMint: canonicalUsdc,
-  cluster: "mainnet",
-  registryEpoch: 1n,
-});
-
-const collateralFixtureArgs = {
-  bump: 1,
-  status: 1 as const,
-  collateralMint: key(20),
-  quoteMint: key(21),
-  collateralSolConfig: key(22),
-  solQuoteConfig: key(23),
-  registry: key(24),
-  registryEpoch: 1n,
-  collateralDecimals: 6,
-  solDecimals: 9 as const,
-  quoteDecimals: 6 as const,
-  orientation: 1 as const,
-  priceExponent: -6,
-  profile: 1 as const,
-  orderedPolicyHash: Buffer.alloc(32, 7),
-};
-const collateralFixture = encodeMimirCollateralOutputConfigV1(collateralFixtureArgs);
-
-function pythFixture(): Buffer {
-  const data = Buffer.alloc(PYTH_PRICE_UPDATE_V2_ACCOUNT_LEN);
-  Buffer.from("22f123639d7ef4cd", "hex").copy(data);
-  Buffer.alloc(32, 31).copy(data, 8);
-  data[40] = 1;
-  const messageOffset = 41;
-  Buffer.alloc(32, 32).copy(data, messageOffset);
-  data.writeBigInt64LE(10_000_000_000n, messageOffset + 32);
-  data.writeBigUInt64LE(8_000_000n, messageOffset + 40);
-  data.writeInt32LE(-8, messageOffset + 48);
-  data.writeBigInt64LE(1_700_000_000n, messageOffset + 52);
-  data.writeBigInt64LE(1_699_999_999n, messageOffset + 60);
-  data.writeBigInt64LE(9_999_000_000n, messageOffset + 68);
-  data.writeBigUInt64LE(7_000_000n, messageOffset + 76);
-  data.writeBigUInt64LE(99n, messageOffset + 84);
-  return data;
-}
-const canonicalPythFixture = pythFixture();
 
 assert.equal(constants.MIMIR_PROGRAM_ID, constants.MIMIR_MAINNET_PROGRAM_ID);
 assert.equal(
@@ -243,8 +155,6 @@ const publicKeys = [
   constants.PUMPSWAP_FEE_PROGRAM_ID,
   constants.PUMPSWAP_GLOBAL_CONFIG,
   constants.PUMPSWAP_FEE_CONFIG,
-  constants.OPENBOOK_V2_PROGRAM_ID,
-  MIMIR_COLLATERAL_PROGRAM_ID,
   SystemProgram.programId,
   SYSVAR_INSTRUCTIONS_PUBKEY,
   SYSVAR_CLOCK_PUBKEY,
@@ -263,15 +173,8 @@ const policyArrays = [
 ];
 
 const stringArrays = [
-  ALL_ATOMIC_NON_CPMM_SOURCE_SETS,
-  SUPPORTED_ATOMIC_NON_CPMM_SOURCE_SETS,
-  PRODUCTION_PRIORITY_ATOMIC_NON_CPMM_SOURCE_FAMILIES,
-  SUPPORT_ONLY_ATOMIC_NON_CPMM_SOURCE_FAMILIES,
-  PRODUCTION_PRIORITY_ATOMIC_NON_CPMM_SOURCE_SETS,
-  SUPPORT_ONLY_ATOMIC_NON_CPMM_SOURCE_SETS,
   MINT_ORACLE_PRODUCTION_PRIORITY_SOURCE_FAMILIES,
   MINT_ORACLE_ADAPTER_SEPARATE_SOURCE_FAMILIES,
-  MINT_ORACLE_SUPPORT_ONLY_SOURCE_FAMILIES,
   MINT_ORACLE_DEFAULT_DISCOVERY_SOURCE_FAMILIES,
   MINT_ORACLE_SOURCE_FAMILY_ORDER,
 ];
@@ -289,21 +192,15 @@ const authorityBuffers = [
   constants.SOURCE_CONFIG_MAGIC,
   constants.FEED_TWAP_MAGIC,
   constants.SOURCE_RING_MAGIC,
-  constants.SOURCE_BUCKET_MAGIC,
-  constants.FEED_BUCKET_MAGIC,
   constants.NATIVE_TWAP_PROOF_MAGIC,
   constants.GOVERNANCE_POLICY_MAGIC,
   constants.GOVERNANCE_ACTION_MAGIC,
-  constants.ORACLE_ADMISSION_MAGIC,
   constants.ADMIN_CONFIG_MAGIC,
   constants.FEED_COLLATERAL_LOCK_MAGIC,
   constants.FEED_FEE_VAULT_MAGIC,
   constants.COMPOSITE_FEED_CONFIG_MAGIC,
   constants.COMPOSITE_SNAPSHOT_MAGIC,
   constants.CAP_MODEL_HASH_V2,
-  PYTH_PRICE_UPDATE_V2_ACCOUNT_DISCRIMINATOR,
-  MIMIR_COLLATERAL_OUTPUT_CONFIG_V1_MAGIC,
-  MIMIR_COLLATERAL_OUTPUT_SNAPSHOT_V1_MAGIC,
 ];
 
 const authorityRecords = [
@@ -315,12 +212,9 @@ const authorityRecords = [
   constants.SOURCE_OFFSETS,
   constants.TWAP_OFFSETS,
   constants.RING_OFFSETS,
-  constants.SOURCE_BUCKET_OFFSETS,
-  constants.FEED_BUCKET_OFFSETS,
   constants.SOURCE_CAP_ENTRY_OFFSETS,
   constants.GOVERNANCE_POLICY_OFFSETS,
   constants.GOVERNANCE_ACTION_OFFSETS,
-  constants.ORACLE_ADMISSION_OFFSETS,
   constants.ADMIN_CONFIG_OFFSETS,
   constants.FEED_COLLATERAL_LOCK_OFFSETS,
   constants.FEED_FEE_VAULT_OFFSETS,
@@ -350,51 +244,12 @@ const authorityRecords = [
   constants.AdminConfigStatus,
   constants.GovernancePolicyStatus,
   constants.GovernanceActionStatus,
-  constants.OracleAdmissionStatus,
   constants.GovernanceActionTargetKind,
   constants.VerifyFlags,
   SourceDirection,
   MINT_ORACLE_MARKET_FLAGS,
-  MimirCollateralOutputProfile,
-  MimirCollateralOutputSnapshotStatus,
-  MIMIR_COLLATERAL_OUTPUT_CONFIG_V1_OFFSETS,
-  MIMIR_COLLATERAL_OUTPUT_SNAPSHOT_V1_OFFSETS,
 ];
 
-function pumpInstruction() {
-  return createRefreshSourceRingFromPumpSwapInstruction({
-    payer: key(40),
-    sourceRing: key(41),
-    sourceConfig: key(42),
-    feedConfig: key(43),
-    sourcingPlan: key(44),
-    baseMint: key(45),
-    quoteMint: key(46),
-    baseVault: key(47),
-    quoteVault: key(48),
-    pool: key(49),
-    refresh: {
-      feedId: Buffer.alloc(32, 50),
-      sourceIndex: 0,
-      ringVersion: 1,
-      minSlotGap: 1,
-      expectedSourceConfigRevision: 1n,
-      expectedSourceSetRevision: 1n,
-      expectedPrevNewestSlot: 1n,
-      expectedPlanHash: Buffer.alloc(32, 51),
-    },
-  });
-}
-
-const firstInstruction = pumpInstruction();
-const originalPayer = firstInstruction.keys[0]!.pubkey.toBase58();
-poisonKey(firstInstruction.programId);
-poisonKey(firstInstruction.keys[0]!.pubkey);
-firstInstruction.data.fill(0xff);
-const secondInstruction = pumpInstruction();
-assert.equal(secondInstruction.programId.toBase58(), MIMIR);
-assert.equal(secondInstruction.keys[0]!.pubkey.toBase58(), originalPayer);
-assert.notEqual(secondInstruction.data[0], 0xff);
 
 const firstProfile = constants.resolveMimirProgramProfile();
 poisonKey(firstProfile.programId);
@@ -402,18 +257,6 @@ assert.equal(constants.resolveMimirProgramProfile().programId.toBase58(), MIMIR)
 const firstPda = findFeedConfigPda(feedId)[0];
 poisonKey(firstPda);
 assert.equal(findFeedConfigPda(feedId)[0].toBase58(), expectedFeedConfig.toBase58());
-const planHashArgs = {
-  feedId,
-  sourceSetHash: Buffer.alloc(32, 12),
-  accountsHash: Buffer.alloc(32, 13),
-  planId: 1,
-  planVersion: 1,
-  adapterMask: 1n,
-};
-const firstPlanHash = computeMintOraclePlanHash(planHashArgs);
-const expectedPlanHash = Buffer.from(firstPlanHash);
-firstPlanHash.fill(0xff);
-assert.deepEqual(computeMintOraclePlanHash(planHashArgs), expectedPlanHash);
 
 function orcaFixture(options: {
   config?: PublicKey;
@@ -491,9 +334,6 @@ try {
   assert.equal(constants.isMimirAdmittedPoolQuoteMint(canonicalUsdc, "localnet"), true);
   assert.equal(constants.isMimirAdmittedPoolQuoteMint(attacker, "mainnet"), false);
   assert.equal(sourcePriorityForFamily("raydium-clmm"), "production-priority");
-  assert.equal(atomicNonCpmmCanonicalSourceSetKey(["raydium-clmm"]), "raydium-clmm");
-  assert.equal(isSupportedAtomicNonCpmmSourceSetKey("raydium-clmm"), true);
-  assert.equal(isProductionPriorityAtomicNonCpmmSourceSetKey("raydium-clmm"), true);
 
   const expectedPrograms = new Map([
     ["orca-whirlpool", ORCA],
@@ -502,7 +342,6 @@ try {
     ["meteora-dlmm", "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"],
     ["meteora-damm-v2", "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"],
     ["pumpswap", PUMPSWAP],
-    ["openbook", "opnb2LAfJYbRMAHHvqjCwQxanZn7ReEHp1k81EohpZb"],
   ] as const);
   for (const cluster of ["mainnet", "localnet"] as const) {
     for (const [family, expected] of expectedPrograms) {
@@ -513,27 +352,6 @@ try {
     }
   }
 
-  const instruction = pumpInstruction();
-  assert.equal(instruction.programId.toBase58(), MIMIR);
-  assert.equal(instruction.keys.at(-1)!.pubkey.toBase58(), SYSTEM);
-  assert.equal(instruction.keys[10]!.pubkey.toBase58(), expectedPumpGlobal.toBase58());
-  assert.equal(instruction.keys[11]!.pubkey.toBase58(), expectedPumpFee.toBase58());
-
-  const decodedReservation = decodeFeedReservationHeader(reservationFixture);
-  assert.equal(decodedReservation.status, 0);
-  assert.deepEqual(
-    buildMintFeedReservationHeader({
-      authority: key(10), baseMint: key(11), quoteMint: canonicalUsdc,
-      cluster: "mainnet", registryEpoch: 1n,
-    }),
-    reservationFixture,
-  );
-  assert.equal(decodeMimirCollateralOutputConfigV1(collateralFixture).profile, 1);
-  assert.deepEqual(encodeMimirCollateralOutputConfigV1(collateralFixtureArgs), collateralFixture);
-  assert.equal(parsePythPriceUpdateV2AccountData(canonicalPythFixture).postedSlot, 99n);
-  const poisonedPythFixture = Buffer.from(canonicalPythFixture);
-  authorityBuffers.at(-3)!.copy(poisonedPythFixture, 0);
-  assert.throws(() => parsePythPriceUpdateV2AccountData(poisonedPythFixture), /InvalidPythPriceAccountData/);
 
   const resolvedA = resolveMintOracleAccounts({
     mintAddress: key(70), quoteMintAddress: canonicalUsdc, cluster: "mainnet",

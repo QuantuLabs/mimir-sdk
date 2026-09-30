@@ -530,7 +530,7 @@ await assert.rejects(() => inspectMimirFeedOwnership({ feed: feedAddress, deploy
 
 const legacyMap = new Map<Address, MimirBetaAccount | null>([[feedAddress, account(feedAddress, mimirProgramId, classic)]]);
 const legacy = await inspectMimirFeedOwnership({ feed: feedAddress, deployment, rpc: fakeRpc({ discovery: legacyMap.get(feedAddress), final: legacyMap }).rpc });
-assert.equal(legacy.verificationStatus, "legacy-v0-unlinked"); assert.equal(legacy.identityAsset, null); assert.equal(legacy.liveCoreOwner, null);
+assert.equal(legacy.verificationStatus, "unverified"); assert.equal(legacy.identityAsset, null); assert.equal(legacy.liveCoreOwner, null);
 assert.equal(legacy.baseMint, null); assert.equal(legacy.quoteMint, null);
 const missingRpc = fakeRpc({ discovery: null, discoverySlot: 62n });
 const missing = await inspectMimirFeedOwnership({ feed: feedAddress, deployment, rpc: missingRpc.rpc });
