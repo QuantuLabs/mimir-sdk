@@ -4,7 +4,8 @@ import { createInjectedPoolDiscovery } from "../src/beta/discovery.js";
 import { mimirBetaCapturePoolCoreLayout, mimirBetaCaptureScanDescriptors, type MimirBetaCapturedAccount } from "../src/beta/capture.js";
 import { base64, fromBase64 } from "../src/beta/bytes.js";
 import { MimirBetaError, MimirBetaSimulationError, MimirBetaStalePreparationError } from "../src/beta/errors.js";
-import { proveMimirBetaPreparationDrift, simulateExactPostAccounts } from "../src/beta/live.js";
+import { proveMimirBetaPreparationDrift, runMimirBetaRefreshEvidenceCohort, simulateExactPostAccounts } from "../src/beta/live.js";
+import { MimirMixedBoundedWarmingError } from "../src/liveRefresh.js";
 import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
 import type { MimirBetaAccount } from "../src/beta/types.js";
 import { fixtureAddress, makeBetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
@@ -137,5 +138,31 @@ for (let round = 0; round < 20_000; round += 1) {
 const large = Uint8Array.from({ length: 200_003 }, (_, index) => (index * 31) & 255);
 assert.equal(base64(large), oldBase64(large)); inputs.push(base64(large));
 for (const input of inputs) assert.deepEqual(newFromBase64(input), oldFromBase64(input), JSON.stringify(input.slice(0, 64)));
+
+{
+  const program = fixtureAddress(41), payer = fixtureAddress(42);
+  const cohortRun = (failedIndex: number, warmingConverter: boolean) => {
+    const rpc = {
+      getLatestBlockhash: () => ({ send: async () => ({ value: { blockhash: fixtureAddress(43), lastValidBlockHeight: 9n } }) }),
+      simulateTransaction: () => ({ send: async () => ({ context: { slot: 105 }, value: {
+        err: { InstructionError: [failedIndex, { Custom: 15 }] }, logs: [], accounts: null } }) }),
+    };
+    const ix = (tag: number) => ({ programAddress: program, data: Uint8Array.of(tag), accounts: [] });
+    const feeds = [{ feedId: 1, instructions: [ix(77), ix(77), ix(60)] }, { feedId: 2, instructions: [ix(77), ix(83)] }];
+    return runMimirBetaRefreshEvidenceCohort({ rpc } as never, payer, feeds.map((feed) => async (cohort) => {
+      await cohort.simulate({ instructions: feed.instructions, minContextSlot: 100n, expectedProgram: program, addresses: [] })
+        .catch((error: unknown) => {
+          assert.ok(error instanceof MimirBetaSimulationError && error.instructionIndex === failedIndex);
+          if (feed.feedId === 2 && warmingConverter) {
+            throw new MimirMixedBoundedWarmingError(Uint8Array.of(2), [{ sourceIndex: 0, committedAnchorUnixTs: null, readyAtUnixTs: null }], []);
+          }
+          throw Object.assign(new Error(`feed ${feed.feedId} failed`), { feedId: feed.feedId });
+        });
+    }));
+  };
+  await assert.rejects(cohortRun(4, true), (error) => error instanceof MimirMixedBoundedWarmingError && error.feedId[0] === 2);
+  await assert.rejects(cohortRun(1, true), (error) => (error as { feedId?: number }).feedId === 1);
+  await assert.rejects(cohortRun(3, false), (error) => (error as { feedId?: number }).feedId === 2);
+}
 
 console.log("beta preparation drift tests passed");

@@ -867,6 +867,7 @@ export async function runMimirBetaRefreshEvidenceCohort<T>(
   }> = new Array(preparations.length);
   let running = false;
   let failure: unknown = null;
+  let owner: number | null = null;
   const run = async () => {
     if (running || requests.filter(Boolean).length !== preparations.length) return;
     running = true;
@@ -891,6 +892,11 @@ export async function runMimirBetaRefreshEvidenceCohort<T>(
         outsideSimulation: new Set(request.addresses.filter((entry) => simulated.outsideSimulation.has(entry))) }));
     } catch (error) {
       failure = error;
+      if (error instanceof MimirBetaSimulationError && error.instructionIndex !== null) {
+        let end = 0;
+        owner = requests.findIndex((request) => error.instructionIndex! < (end += request.instructions.length));
+        if (owner < 0) owner = null;
+      }
       waiters.forEach((waiter) => waiter.reject(error));
     }
   };
@@ -906,10 +912,15 @@ export async function runMimirBetaRefreshEvidenceCohort<T>(
       return promise;
     },
   });
-  return Promise.all(preparations.map((prepare, index) => Promise.resolve().then(() => prepare(forIndex(index)))
+  const settled = await Promise.allSettled(preparations.map((prepare, index) => Promise.resolve().then(() => prepare(forIndex(index)))
     .catch(error => {
-      failure = error;
-      waiters.forEach(waiter => waiter.reject(error));
+      if (failure === null) failure = error;
+      waiters.forEach(waiter => waiter?.reject(error));
       throw error;
     })));
+  const owned = owner === null ? undefined : settled[owner];
+  if (owned?.status === "rejected") throw owned.reason;
+  const rejected = settled.find((result) => result.status === "rejected");
+  if (rejected) throw rejected.reason;
+  return settled.map((result) => (result as PromiseFulfilledResult<T>).value);
 }

@@ -1771,7 +1771,7 @@ await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection, com
 // N79 F1–F4: complete public-envelope fixtures use real discovery, compilation and post-state verification.
 async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boolean; quorum?: number;
   mixed?: boolean; bounded?: boolean; unmatchedRoot?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
-  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean } = {}) {
+  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; idleDlmm?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean } = {}) {
   const contextSlot = options.reserveV3 ? 446192692n : BigInt(capture.contextSlot);
   const dammIndex = options.reserveV3 === 1 ? 0 : 2;
   const temporalIndices = options.reserveV3 === 1 ? [0] : [2, 3];
@@ -1883,6 +1883,13 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
   if (options.unmatchedRoot) planData[PLAN_OFFSETS.accountsHash] ^= 1;
   const planHash = computeLifecycleSourcingPlanHash({ ...decodeSourcingPlanHeader(planData), hashSchemeVersion: 1, ringVersion: 1, accountsBindingVersion: 1 });
   planData.set(planHash, PLAN_OFFSETS.planHash);
+  if (options.idleDlmm) {
+    const [oracle] = await deriveMimirBetaPda({ programId: pools[1].programId, seed: "oracle", values: [addressBytes(pools[1].pool)] });
+    const row = rows.get(oracle)!, data = Buffer.from(row.data);
+    const shift = data.readBigUInt64LE(120) - new DataView(first.clockData.buffer).getBigInt64(32, true) + 61n;
+    for (const offset of [48, 56, 80, 88, 112, 120]) data.writeBigUInt64LE(data.readBigUInt64LE(offset) - shift, offset);
+    rows.set(oracle, { ...row, data });
+  }
   const put = (key: Address, data: Uint8Array) => rows.set(key, { address: key, owner: programId, executable: false, data: Uint8Array.from(data) });
   put(first.pdas.feed[0], feedData); put(first.pdas.sourcingPlan[0], planData);
   const dlmmFingerprint = async (pool: any, sourceConfig: Address) => {
@@ -1945,7 +1952,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
           sourceConfigRevision: config.sourceConfigRevision, sourceSetRevision: config.sourceSetRevision,
           adapterVersion: config.adapterVersion, sample, ...(binding ? { token2022Binding: binding } : {}) }), RING_OFFSETS.lastObservationHash);
       }
-      if (options.dlmm && (index === 1 || options.dlmm.v1)) {
+      if (options.dlmm && (index === 1 || options.dlmm.v1) && !options.idleDlmm) {
         ringData[RING_OFFSETS.windowFlags] = 3;
         ringData.set(await dlmmFingerprint(part.pool, artifact.sourceConfig), RING_OFFSETS.lastObservationHash);
       }
@@ -2235,7 +2242,7 @@ assert.ok(args[1].accounts.addresses.includes(address("SysvarC1ock11111111111111
   const envelope=await buildMimirExistingFeedLiveRefreshEnvelope({connection:connection as any,
     profile:resolveMimirProgramProfile({cluster:"localnet",programId:new PublicKey(programId)}),payer:new PublicKey(payer),feeds});
   assert.equal(simulations,1);assert.equal(blockhashes,1);assert.ok(!postReads.includes(address("SysvarC1ock11111111111111111111111111111111")));
-  if (options.dlmm) {
+  if (options.dlmm && !options.idleDlmm) {
     const pool = pools[1]!, ix = envelope.plans[0]!.instructions[1]!, keys = ix.keys.map(meta => address(meta.pubkey.toBase58()));
     const [oracle] = await deriveMimirBetaPda({ programId: pool.programId, seed: "oracle", values: [addressBytes(pool.pool)] });
     assert.equal(pool.creation.adapterType, 3); assert.equal(pool.creation.adapterVersion, options.dlmm.v1 ? 1 : 0);
@@ -2270,7 +2277,7 @@ assert.ok(args[1].accounts.addresses.includes(address("SysvarC1ock11111111111111
       : [{ sourceIndex: 0, weightBps: 3334 }, { sourceIndex: 2, weightBps: 3333 }, { sourceIndex: 3, weightBps: 3333 }]);
     assert.equal(plan.mixedBounded.qualifiedWeightBps, options.reserveV3 === 1 || options.clmmClock?.token2022 || options.dlmm?.v1 ? 10000 : options.clmmClock ? 6667 : 6666);
     assert.equal(plan.mixedBounded.qualifiedMask, options.reserveV3 === 1 || options.clmmClock?.token2022 || options.dlmm?.v1 ? 1n : options.clmmClock ? 5n : 12n);
-    assert.deepEqual(plan.mixedBounded.sourceKinds, options.dlmm?.v1 ? [3, 3, 3] : options.dlmm ? [0, 3, 4, 5] : options.reserveV3 === 1 ? [6] : options.reserveV3 === 4 ? [0, 0, 6, 5] : options.clmmClock?.token2022 ? [1, 1, 1] : options.clmmClock ? [1, 0, 4, 5] : options.freshCpmm ? [0, 0, 4, 2] : [0, 0, 4, 5]);
+    assert.deepEqual(plan.mixedBounded.sourceKinds, options.dlmm?.v1 ? [3, 3, 3] : options.idleDlmm ? [0, 0, 4, 5] : options.dlmm ? [0, 3, 4, 5] : options.reserveV3 === 1 ? [6] : options.reserveV3 === 4 ? [0, 0, 6, 5] : options.clmmClock?.token2022 ? [1, 1, 1] : options.clmmClock ? [1, 0, 4, 5] : options.freshCpmm ? [0, 0, 4, 2] : [0, 0, 4, 5]);
     if (options.clmmClock) {
       const { decodeRefreshClassicMixedBoundedSnapshotV1Data } = await import("../src/instructions.js");
       const ix = plan.instructions.at(-1)!;
@@ -2412,6 +2419,16 @@ await assert.rejects(correctedMultiEnvelope({ bounded: true, clmmClock: { prepar
   assert.ok(error.refreshOnlyInstructions.every(ix => ix.data[0] === 77));
   return true;
 });
+{
+  const dlmm = { routeable: false, v1: false };
+  const { MimirBetaSimulationError } = await import("../src/beta/errors.js");
+  const idle = await correctedMultiEnvelope({ bounded: true, dlmm, idleDlmm: true });
+  assert.equal(idle.plans[0]!.instructions[1]!.keys.length, 11);
+  await assert.rejects(correctedMultiEnvelope({ bounded: true, dlmm, idleDlmm: true, simulationErr: true }),
+    (error: unknown) => error instanceof MimirBetaSimulationError && error.customCode === 15 && error.instructionIndex === 4);
+  await assert.rejects(correctedMultiEnvelope({ bounded: true, dlmm: { routeable: false, v1: true }, idleDlmm: true }), /stale-oracle/);
+}
+console.log("idle DLMM V0 falls back to authenticated spot77/kind0; insufficient support stays a typed simulation refusal");
 console.log("mixed warming with a native opening: failed 83 simulation maps to refresh-only warming error");
 
 // Fresh native CPMM selects kind 2 with the 12-account tag77 prefix; quiet CPMM keeps kind 5 with 15 accounts.

@@ -536,6 +536,11 @@ export class MimirNativeObservationUnavailableError extends Error {
   }
 }
 
+function idleDlmmSpot(source: { adapterType: number; adapterVersion: number }, error?: unknown) {
+  return source.adapterType === 3 && source.adapterVersion === 0 && (error === undefined ||
+    error instanceof MimirNativeObservationUnavailableError && error.reason === "stale-oracle");
+}
+
 /** The feed id names a composite feed; refresh it with the composite (tag65) builder, not the classic existing-feed envelope. */
 export class MimirExistingFeedIsCompositeError extends Error {
   readonly code = "MimirExistingFeedIsComposite";
@@ -3784,13 +3789,13 @@ async function buildExistingMultiSourcePlan(
     expectedPrevSnapshotRevision: snapshot.snapshotRevision, expectedNewSnapshotRevision: snapshot.snapshotRevision + 1n,
   } : deriveMimirLiveExpectedRevisions({ twapRevision: twap.revision,
     snapshotRevision: snapshot.snapshotRevision, behavior: "advance" });
-  const buildPrefix = (sourceIndex: number, temporalRoles: boolean) => {
+  const buildPrefix = (sourceIndex: number, temporalRoles: boolean, spot = false) => {
     const pool = pools[sourceIndex]!, artifact = artifacts.artifacts[sourceIndex]!, state = sourceStates[sourceIndex]!;
     return buildMimirBetaLiveRefreshInstruction({ programId: dependencies.deployment.mimirProgramId,
       payer: address(args.payer!.toBase58()), sourceRing: artifact.sourceRing, sourceConfig: artifact.sourceConfig,
       feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0], registry: canonical.registry[0],
       adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion,
-      adapterAccounts: loaded.adapterAccounts[sourceIndex]!,
+      adapterAccounts: spot ? loaded.adapterAccounts[sourceIndex]!.slice(0, -3) : loaded.adapterAccounts[sourceIndex]!,
       ...(temporalRoles && loaded.mixedTemporal[sourceIndex] ? { sourceTemporalRoles: {
         module: loaded.mixedTemporal[sourceIndex]!.module[0], sourceProgram: loaded.mixedTemporal[sourceIndex]!.sourceProgram,
         sourceProgramData: loaded.mixedTemporal[sourceIndex]!.sourceProgramData } } : {}),
@@ -3893,7 +3898,15 @@ async function buildExistingMultiSourcePlan(
         if (interval.ready) proof = { kind: 7 };
         else warming.push({ sourceIndex: index, committedAnchorUnixTs: interval.startUnixTs, readyAtUnixTs: interval.readyAtUnixTs });
       } else if (source.adapterType >= 1 && source.adapterType <= 3 && !quietNative) {
-        const native = nativeAt(index, before, now); proof = native.mixedOpening;
+        let native: ReturnType<typeof nativeAt>;
+        try { native = nativeAt(index, before, now); }
+        catch (error) {
+          if (!idleDlmmSpot(source, error)) throw error;
+          prefixes[index] = await buildPrefix(index, false, true);
+          proofs.push(proof);
+          continue;
+        }
+        proof = native.mixedOpening;
         for (const expiry of [native.selectionExpiresAtUnixTs, native.multiplierExpiresAtUnixTs]) {
           if (expiry !== null) validBeforeUnixTs = validBeforeUnixTs === null || expiry < validBeforeUnixTs ? expiry : validBeforeUnixTs;
         }
@@ -4006,7 +4019,7 @@ async function buildExistingMultiSourcePlan(
       if (ring.windowFlags !== 1) invalid();
       continue;
     }
-    if (mixed && proofs[index]!.kind === 0 && loaded.mixedTemporal[index] && ring.windowFlags === 1) {
+    if (mixed && proofs[index]!.kind === 0 && (loaded.mixedTemporal[index] || idleDlmmSpot(source)) && ring.windowFlags === 1) {
       // UNKNOWN carries only the successfully executed normal77 point/cost, never quiet duration.
       continue;
     }
