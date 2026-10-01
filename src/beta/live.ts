@@ -10,7 +10,7 @@ import {
 } from "./abi.js";
 import { addressBytes, base64, bytesAddress, bytesEqual, canonicalJson, domainHash, fromBase64, hex, sha256, utf8 } from "./bytes.js";
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
-import { decodeMimirBetaCaptureCandidate, mimirBetaCaptureScanDescriptors } from "./capture.js";
+import { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan, mimirBetaCaptureScanDescriptors } from "./capture.js";
 import { decodeMimirBetaRegistryContext } from "./context.js";
 import type { MimirBetaEligiblePool, MimirBetaPoolDiscovery } from "./discovery.js";
 import { betaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaStalePreparationError } from "./errors.js";
@@ -398,7 +398,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     ...(onlyBTemporalRequested ? [METEORA_DAMM_V2_PROGRAM, METEORA_DAMM_V2_PROGRAMDATA] : []),
     ...(cpmmQuietTemporalRequested ? [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] : []),
     ...mixedTemporalCandidates.flatMap(entry => entry ? [entry.sourceProgram, entry.sourceProgramData] : []),
-    ...(proofRequirement === "mixed-bounded-v1" ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])]);
+    ...(proofRequirement === "mixed-bounded-v1" || dynamicAddresses.length > 0 ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])]);
   const dynamicAddressSet = new Set(dynamicAddresses);
   const optionalAddressSet = new Set([...(temporalModulePda === undefined ? [] : [temporalModulePda[0]]), ...mixedMarkerAddresses]);
   mixedTemporalCandidates.forEach(entry => { if (entry) { optionalAddressSet.add(entry.module[0]);
@@ -410,7 +410,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     ...(temporalModulePda === undefined ? [] : [temporalModulePda[0],
       ...(cpmmQuietTemporalRequested ? [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] :
         [METEORA_DAMM_V2_PROGRAM, METEORA_DAMM_V2_PROGRAMDATA])]), ...mixedTemporalAddresses, ...mixedMarkerAddresses,
-    ...(proofRequirement === "mixed-bounded-v1" ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])])];
+    ...(proofRequirement === "mixed-bounded-v1" || dynamicAddresses.length > 0 ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])])];
   const coherent = await readMimirBetaAccountCohort(dependencies.rpc, addresses, commitment, revalidated.slot);
   const rows = new Map<Address, MimirBetaAccount>();
   const captureRows = new Map<Address, MimirBetaAccount | null>();
@@ -425,6 +425,33 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     }
     rows.set(accountAddress, account);
   });
+  if (dynamicAddresses.length > 0) {
+    const clock = rows.get(MIMIR_NATIVE_CLOCK_ADDRESS);
+    const clockView = clock && clock.data.length === 40 ? new DataView(clock.data.buffer, clock.data.byteOffset, 40) : null;
+    if (!clock || !clockView || clock.owner !== "Sysvar1111111111111111111111111111111111111" || clock.executable ||
+        clockView.getBigUint64(0, true) !== coherent.slot || clockView.getBigInt64(32, true) < 0n) {
+      betaError("RPC_CONTEXT_MISMATCH", "live-refresh cohort Clock is not authentic");
+    }
+    const context = { observedSlot: coherent.slot, observedUnixTimestamp: clockView.getBigInt64(32, true) };
+    pools = pools.map((pool) => {
+      if (pool.creation.adapterType !== 0 && pool.creation.adapterType !== 1 && pool.creation.adapterType !== 3) return pool;
+      const descriptors = mimirBetaCaptureScanDescriptors().filter((entry) =>
+        entry.descriptorId === pool.descriptorId && entry.descriptorHash === pool.descriptorHash);
+      if (descriptors.length !== 1) betaError("PLAN_STALE", "live-refresh capture descriptor is no longer exact", pool.pool);
+      const primary = rows.get(pool.pool) ?? betaError("PLAN_STALE", "live-refresh pool is missing", pool.pool);
+      const readPlan = deriveMimirBetaCaptureReadPlan({ descriptor: descriptors[0]!, primary,
+        pair: { baseMint: pool.baseMint, quoteMint: pool.quoteMint }, context });
+      const closure = (plan: typeof readPlan) => canonicalJson({ all: [...plan.allAddresses],
+        auxiliary: plan.auxiliary.map((node) => [node.address, node.role, node.index]) } as never);
+      if (closure(readPlan) !== closure(pool.readPlan)) {
+        if (coherent.slot <= pool.readPlan.context.observedSlot || readPlan.primaryDataSha256 === pool.readPlan.primaryDataSha256) betaError("PLAN_STALE", "live-refresh capture closure changed", pool.pool);
+        throw new MimirBetaStalePreparationError({ reason: "source-drift", address: pool.pool,
+          observedSlot: pool.readPlan.context.observedSlot, currentSlot: coherent.slot,
+          observedUnixTimestamp: pool.readPlan.context.observedUnixTimestamp, currentUnixTimestamp: context.observedUnixTimestamp });
+      }
+      return { ...pool, readPlan };
+    });
+  }
   if (monoSourceIndex !== undefined && pools[monoSourceIndex]!.creation.adapterType === 3) {
     const selected = pools[monoSourceIndex]!; const observation = observations[monoSourceIndex]!;
     const pool = exactProgramAccount(rows.get(selected.pool), METEORA_DLMM_PROGRAM, 904, "DLMM pool");

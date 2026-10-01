@@ -1238,6 +1238,9 @@ async function syntheticDlmmPlan(noop = false, ringRead = false, family: "meteor
   add(registry, programId, registryData);
   if (!isClmm) add(oracle, pool.programId, oracleData);
   for (const value of fixtureAccounts) add(value.address, value.owner, value.data, value.executable);
+  const discoveryClock = Uint8Array.from(clockData); writeU64(discoveryClock, 0, contextSlot - 1n);
+  new DataView(discoveryClock.buffer).setBigInt64(32, readPlan.context.observedUnixTimestamp, true);
+  add(address("SysvarC1ock11111111111111111111111111111111"), address("Sysvar1111111111111111111111111111111111111"), discoveryClock);
   const post = new Map(rows);
   post.set(pdas.snapshot[0], { ...rows.get(pdas.snapshot[0])!, data: snapshotData });
   post.set(pdas.twap[0], { ...rows.get(pdas.twap[0])!, data: twapData });

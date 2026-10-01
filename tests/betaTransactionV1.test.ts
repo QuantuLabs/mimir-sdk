@@ -4,7 +4,7 @@ import { getAddressFromPublicKey, type Address } from "@solana/addresses";
 import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
 import { PublicKey, SystemProgram } from "@solana/web3.js";
 import { addressBytes, base64, bytesAddress } from "../src/beta/bytes.js";
-import { MimirBetaError } from "../src/beta/errors.js";
+import { MimirBetaError, MimirBetaStalePreparationError } from "../src/beta/errors.js";
 import {
   MIMIR_BETA_TRANSACTION_V1_CONFIG,
   compileMimirBetaTransactionV1,
@@ -386,6 +386,9 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
       fixture.creation.observationState === account.address || pool.readPlan.allAddresses.includes(account.address)) {
     add(account.address, account.owner, account.executable, account.data);
   }
+  const clockData = new Uint8Array(40); new DataView(clockData.buffer).setBigUint64(0, 200n, true);
+  new DataView(clockData.buffer).setBigInt64(32, pool.readPlan.context.observedUnixTimestamp, true);
+  add("SysvarC1ock11111111111111111111111111111111" as Address, "Sysvar1111111111111111111111111111111111111" as Address, false, clockData);
   const rpcAccount = (row: { owner: Address; executable: boolean; data: Uint8Array }) => ({ owner: row.owner, executable: row.executable, lamports: 1, data: [base64(row.data), "base64"] });
   const pending = <T>(value: T) => ({ send: async () => value });
   let blockhashCalls = 0; let simulationCalls = 0;
@@ -445,7 +448,20 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
     const dynamicOffset = rule.kind === "meteora-dlmm" ? rule.activeIdOffset : rule.kind === "orca-whirlpool" || rule.kind === "raydium-clmm" ? rule.tickOffset : 0;
     const changedView = new DataView(changedPool.buffer); changedView.setInt32(dynamicOffset, changedView.getInt32(dynamicOffset, true) + 1_000, true);
     accountRows.set(pool.pool, { ...poolRow, data: changedPool });
-    try { await assert.rejects(prepare, code("CAPTURE_PLAN_MISMATCH")); } finally { accountRows.set(pool.pool, poolRow); }
+    try { await assert.rejects(prepare, (error: unknown) => error instanceof MimirBetaStalePreparationError &&
+      error.reason === "source-drift" && error.address === pool.pool && error.observedSlot === pool.readPlan.context.observedSlot &&
+      error.currentSlot === 200n && error.observedUnixTimestamp === pool.readPlan.context.observedUnixTimestamp); }
+    finally { accountRows.set(pool.pool, poolRow); }
+    const clockKey = "SysvarC1ock11111111111111111111111111111111" as Address; const clockRow = accountRows.get(clockKey)!;
+    const withClock = async (row: typeof clockRow, check: Parameters<typeof assert.rejects>[1]) => {
+      accountRows.set(clockKey, row); try { await assert.rejects(prepare, check); } finally { accountRows.set(clockKey, clockRow); }
+    };
+    await withClock({ ...clockRow, owner: addr(242) }, code("RPC_CONTEXT_MISMATCH"));
+    await withClock({ ...clockRow, data: clockRow.data.subarray(0, 39) }, code("RPC_CONTEXT_MISMATCH"));
+    const wrongSlot = Uint8Array.from(clockRow.data); new DataView(wrongSlot.buffer).setBigUint64(0, 199n, true);
+    await withClock({ ...clockRow, data: wrongSlot }, code("RPC_CONTEXT_MISMATCH"));
+    const negative = Uint8Array.from(clockRow.data); new DataView(negative.buffer).setBigInt64(32, -1n, true);
+    await withClock({ ...clockRow, data: negative }, code("RPC_CONTEXT_MISMATCH"));
   }
   if (family === "raydium-cpmm") {
     const observationAddress = pool.creation.observationState!; const observation = accountRows.get(observationAddress)!;
