@@ -1800,7 +1800,7 @@ await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection, com
 // N79 F1–F4: complete public-envelope fixtures use real discovery, compilation and post-state verification.
 async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boolean; quorum?: number;
   mixed?: boolean; bounded?: boolean; unmatchedRoot?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
-  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; idleDlmm?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean; execution?: boolean; nativeWrite?: boolean } = {}) {
+  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; idleDlmm?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean; execution?: boolean; nativeWrite?: boolean; execution54?: boolean; codecRefusal?: boolean } = {}) {
   const contextSlot = options.reserveV3 ? 446192692n : BigInt(capture.contextSlot);
   const dammIndex = options.reserveV3 === 1 ? 0 : 2;
   const temporalIndices = options.reserveV3 === 1 ? [0] : [2, 3];
@@ -2260,14 +2260,31 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     return web3({address:address(key.toBase58()),owner:address("Sysvar1111111111111111111111111111111111111"),executable:false,data});};
   let simulations=0, blockhashes=0; const postReads: Address[] = [], wires: string[] = [];
   const connection={ getAccountInfo:async(key:PublicKey)=>web(key), getMultipleAccountsInfo:async(keys:PublicKey[])=>keys.map(web),
-    getMultipleAccountsInfoAndContext:async(keys:PublicKey[],config:any)=>{if(config?.minContextSlot===Number(contextSlot)){postReads.push(...keys.map(key=>address(key.toBase58())));
+    getMultipleAccountsInfoAndContext:async(keys:PublicKey[],config:any)=>{
+      if (options.execution54 && simulations >= 2) {
+        return {context:{slot:Number(contextSlot+1n)},value:keys.map(key=>{
+          const entry=address(key.toBase58()), row=post.get(entry)??rows.get(entry);
+          if(!row)return null;
+          if(entry!==address("SysvarC1ock11111111111111111111111111111111"))return web3(row);
+          const data=Uint8Array.from(row.data);new DataView(data.buffer).setBigUint64(0,contextSlot+1n,true);
+          return web3({...row,data});
+        })};
+      }
+      if(config?.minContextSlot===Number(contextSlot)){postReads.push(...keys.map(key=>address(key.toBase58())));
       return {context:{slot:Number(contextSlot)},value:keys.map(key=>post.has(address(key.toBase58()))?web3(post.get(address(key.toBase58()))!):null)};}
       return {context:{slot:Number(contextSlot-1n)},value:keys.map(webPre)};},
     getAccountInfoAndContext:async(key:PublicKey)=>({context:{slot:Number(contextSlot-1n)},value:webPre(key)}),
     getSlot:async()=>Number(contextSlot-1n),getBlockTime:async()=>Number(new DataView(first.clockData.buffer).getBigInt64(32,true)),
     getLatestBlockhash:async()=>{blockhashes++;return {blockhash,lastValidBlockHeight:1000000000};},
     _rpcRequest:async(_method:string,args:any[])=>{simulations++;wires.push(args[0]);const messageKeys=getCompiledTransactionMessageDecoder().decode(Buffer.from(args[0],"base64")).staticAccounts;
-assert.ok(args[1].accounts.addresses.includes(address("SysvarC1ock11111111111111111111111111111111")));assert.ok(args[1].accounts.addresses.length<=messageKeys.length);options.onSimulate?.(args[0]);if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Number(contextSlot)},value:{err:options.simulationErr?{InstructionError:[4,{Custom:15}]}:null,logs:[],unitsConsumed:300000,
+assert.ok(args[1].accounts.addresses.includes(address("SysvarC1ock11111111111111111111111111111111")));assert.ok(args[1].accounts.addresses.length<=messageKeys.length);options.onSimulate?.(args[0]);
+const decodedIx=getCompiledTransactionMessageDecoder().decode(Buffer.from(args[0],"base64"));
+const lastIx=decodedIx.version===1?decodedIx.instructionPayloads.length-1:-1;
+if((options.execution54 && simulations===2) || (options.codecRefusal && lastIx>=0 && (decodedIx as any).instructionPayloads[lastIx].instructionData[0]===83)) {
+ const code=options.execution54?54:1;
+ return {result:{context:{slot:Number(contextSlot)},value:{err:{InstructionError:[lastIx,{Custom:code}]},logs:[`Program ${programId} invoke [1]`,`Program ${programId} failed: custom program error: 0x${code.toString(16)}`],accounts:[]}}};
+}
+if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Number(contextSlot)},value:{err:options.simulationErr?{InstructionError:[4,{Custom:15}]}:null,logs:[],unitsConsumed:300000,
       accounts:args[1].accounts.addresses.map((key:Address)=>post.has(key)?rpcValue(post.get(key)!):null)}}};}};
   const envelope=await buildMimirExistingFeedLiveRefreshEnvelope({connection:connection as any,
     profile:resolveMimirProgramProfile({cluster:"localnet",programId:new PublicKey(programId)}),payer:new PublicKey(payer),feeds});
@@ -2447,6 +2464,17 @@ await correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1150n, exec
 await assert.rejects(correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1150n, executed: 1151n, token2022: true }, nativeWrite: true }),
   (error: any) => error?.details?.reason === "source-drift" || /source-drift/.test(String(error?.message)));
 await assert.rejects(correctedMultiEnvelope({ execution: true }), (error: any) => error?.code === "MimirExecutionOpeningUnsupported" && error.details.stage === "request");
+{
+  const { MimirBetaSimulationError } = await import("../src/beta/errors.js");
+  const n54 = { bounded: true, clmmClock: { prepared: 1150n, executed: 1151n, token2022: true }, nativeWrite: true, execution54: true } as const;
+  await assert.rejects(correctedMultiEnvelope({ ...n54, execution: true }),
+    (error: unknown) => error instanceof MimirBetaSimulationError && error.customCode === 54 && error.logs.length === 2);
+  await assert.rejects(correctedMultiEnvelope(n54), (error: any) => error?.code === "PREPARATION_STALE" && error.reason === "source-drift" && error.retryable === true);
+  await assert.rejects(correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1136n, executed: 1137n }, execution: true, codecRefusal: true }),
+    (error: any) => error?.code === "MimirExecutionOpeningUnsupported" && error.details.stage === "simulation" &&
+      error.details.reason === "publisher-rejected-execution-encoding" && error.details.programId !== undefined &&
+      error.cause instanceof MimirBetaSimulationError && error.cause.customCode === 1);
+}
 console.log("N429 execution-opening CLMM: flagged empty 83 entries, tag77-bound producer tails, consumer-only preparedTail, no witness lease");
 console.log("N110 public canonical CLMM static70/119 shifted Clock, selection/multiplier lifetime and binding negatives, historical-TWAP/mixed-to-native passed (offline poststate verifier)");
 

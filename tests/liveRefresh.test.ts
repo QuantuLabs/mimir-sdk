@@ -371,6 +371,7 @@ async function buildStalePriorPlan(args: {
   staleSelectedAuthority?: boolean;
   futureSnapshotSlot?: boolean;
   futureSnapshotTime?: boolean;
+  nativeOpeningMode?: string;
 }) {
   const testAccounts = cloneAccounts();
   const clockSlot = 200n;
@@ -422,6 +423,7 @@ async function buildStalePriorPlan(args: {
     );
   }
   return buildMimirLiveRefreshPlan({
+    ...(args.nativeOpeningMode === undefined ? {} : { nativeOpeningMode: args.nativeOpeningMode as "prepared" }),
     connection: {
       async getMultipleAccountsInfo(pubkeys: readonly PublicKey[]) {
         return pubkeys.map((pubkey) => testAccounts.get(pubkey.toBase58()) ?? null);
@@ -601,6 +603,10 @@ assert.deepEqual(advanced.expected, {
   expectedPrevSnapshotRevision: 1n,
   expectedNewSnapshotRevision: 2n,
 });
+assert.deepEqual((await buildStalePriorPlan({ mode, revisionBehavior: "advance", nativeOpeningMode: "prepared" })).instructionRoles, ["rings-and-snapshot"]);
+for (const [nativeOpeningMode, reason] of [["execution", "requires-mixed-bounded-envelope"], ["bogus", "unknown-mode"]] as const)
+  await assert.rejects(buildStalePriorPlan({ mode, revisionBehavior: "advance", nativeOpeningMode }),
+    (error: any) => error?.code === "MimirExecutionOpeningUnsupported" && error.details.stage === "request" && error.details.reason === reason);
 await assert.rejects(
   buildStalePriorPlan({ mode, revisionBehavior: "current" }),
   /StaleSnapshot|StaleSourceActivity/,

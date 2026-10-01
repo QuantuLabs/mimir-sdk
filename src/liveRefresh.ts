@@ -1686,6 +1686,12 @@ export function buildMimirLiveRefreshPlan(
 export async function buildMimirLiveRefreshPlan(
   args: MimirLiveRefreshPlanArgs,
 ): Promise<MimirLiveRefreshPlan | MimirInitialSourceSetRefreshPlan> {
+  if (args.nativeOpeningMode === "execution") {
+    throw new MimirExecutionOpeningUnsupportedError({ stage: "request", reason: "requires-mixed-bounded-envelope" });
+  }
+  if (args.nativeOpeningMode !== undefined && args.nativeOpeningMode !== "prepared") {
+    throw new MimirExecutionOpeningUnsupportedError({ stage: "request", reason: "unknown-mode" });
+  }
   const inputConnection = args.connection;
   const capturedConnection = {
     getMultipleAccountsInfo: inputConnection.getMultipleAccountsInfo.bind(inputConnection),
@@ -4054,14 +4060,23 @@ async function buildExistingMultiSourcePlan(
     return simulateExactPostAccounts(rpc, transaction.serializedTransaction, loaded.coherentSlot,
       dependencies.deployment.mimirProgramId, postAddresses, commitment);
   };
+  const executionRefusal = (error: unknown) => {
+    if (!execution || !(error instanceof MimirBetaSimulationError) || error.programId !== dependencies.deployment.mimirProgramId) return;
+    if (error.customCode === 54) throw error;
+    if (error.customCode === 1 && error.instructionIndex === prefixes.length) {
+      throw new MimirExecutionOpeningUnsupportedError({ stage: "simulation", reason: "publisher-rejected-execution-encoding",
+        feedId: Uint8Array.from(feedId), programId }, { cause: error });
+    }
+  };
   const failed = (error: unknown): never => {
+    executionRefusal(error);
     if (warming.length && error instanceof MimirBetaError && error.code === "SIMULATION_FAILED") {
       throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)), mixedNow);
     }
     throw error;
   };
-  const drift = (instructions: MimirBetaInstruction[]) => (error: unknown) => proveMimirBetaPreparationDrift(rpc, rows,
-    loaded.coherentSlot, dependencies.deployment.mimirProgramId, commitment, error, instructions).catch(failed);
+  const drift = (instructions: MimirBetaInstruction[]) => (error: unknown) => (executionRefusal(error), proveMimirBetaPreparationDrift(rpc, rows,
+    loaded.coherentSlot, dependencies.deployment.mimirProgramId, commitment, error, instructions).catch(failed));
   const mutable = new Set([pdas.snapshot[0], ...(mixed ? [] : [pdas.twap[0]]), clockAddress,
     ...artifacts.artifacts.map(artifact => artifact.sourceRing), ...loaded.mixedTemporal.flatMap(entry => entry ? [entry.module[0]] : [])]);
   const authenticate = (simulated: Awaited<ReturnType<typeof simulateOwn>>, inside: readonly Address[]) => {
@@ -4099,6 +4114,7 @@ async function buildExistingMultiSourcePlan(
   if (mixed && proofs.filter(proof => proof.kind !== 0).length >= 2) {
     const full = await simulateOwn(betaInstructions).then(() => null, (error: unknown) => error);
     if (full !== null) {
+      executionRefusal(full);
       if (!(full instanceof MimirBetaSimulationError) || full.programId !== dependencies.deployment.mimirProgramId ||
           full.instructionIndex !== prefixes.length || full.rejection === null) return drift(betaInstructions)(full);
       const partial = await simulateOwn(prefixes).catch(drift(prefixes));

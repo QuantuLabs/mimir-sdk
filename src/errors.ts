@@ -311,7 +311,8 @@ export type MimirExecutionOpeningUnsupportedStage = "request" | "construction" |
 export class MimirExecutionOpeningUnsupportedError extends Error {
   readonly code = "MimirExecutionOpeningUnsupported";
   constructor(readonly details: Readonly<{ stage: MimirExecutionOpeningUnsupportedStage; reason: string;
-    feedId?: Uint8Array; sourceIndex?: number; adapterType?: number; adapterVersion?: number; programId?: PublicKey }>) {
-    super(`Mimir execution-opening mode is unsupported (${details.stage}: ${details.reason}).`);
+    feedId?: Uint8Array; sourceIndex?: number; adapterType?: number; adapterVersion?: number; programId?: PublicKey }>,
+    options?: ErrorOptions) {
+    super(`Mimir execution-opening mode is unsupported (${details.stage}: ${details.reason}).`, options);
   }
 }
