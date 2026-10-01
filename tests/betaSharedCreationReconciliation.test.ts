@@ -84,4 +84,37 @@ for (const name of ["qa2", "qa3"]) {
   } }), /postcondition|SDK codec rejected/);
 }
 
+const creatorOf = (lane: Lane) => lane.receipt.reviewedStep.step.expectedWrites.find((write: any) => write.proof.kind === "spl-token-burn-checked")!.proof as any;
+const sameWalletLater = (name: string) => {
+  const burn = creatorOf(fixture[name]!);
+  return { accounts: (address: string, entry: any, data: Buffer) => {
+    if (address === burn.sourceTokenAccount) data.writeBigUInt64LE(data.readBigUInt64LE(64) - burnPerCreation, 64);
+    if (address === burn.authority) entry.lamports -= 30_000_000;
+  } } satisfies Tamper;
+};
+const sameWalletEarlier = (transaction: any) => {
+  for (const balances of [transaction.meta.preTokenBalances, transaction.meta.postTokenBalances]) {
+    const entry = balances.find((balance: any) => balance.mint === mint);
+    entry.uiTokenAmount.amount = (BigInt(entry.uiTokenAmount.amount) + burnPerCreation).toString();
+  }
+};
+for (const name of ["qa2", "qa3"]) {
+  assert.equal((await observe(name, sameWalletLater(name))).state, "finalized", `${name} then same-wallet creation`);
+  assert.equal((await observe(name, { transaction: sameWalletEarlier })).state, "finalized", `same-wallet creation then ${name}`);
+  assert.equal((await observe(name, { ...sameWalletLater(name), transaction: sameWalletEarlier })).state, "finalized", `${name} between same-wallet creations`);
+}
+await assert.rejects(() => observe("qa2", { transaction: (transaction) => {
+  const entry = transaction.meta.postTokenBalances.find((balance: any) => balance.mint === mint);
+  entry.uiTokenAmount.amount = (BigInt(entry.uiTokenAmount.amount) - 1n).toString();
+} }), /aggregate BurnChecked token amount delta/);
+await assert.rejects(() => observe("qa2", { accounts: (address, _entry, data) => {
+  if (address === creatorOf(fixture.qa2!).sourceTokenAccount) data[0] ^= 1;
+} }), /shared burn source layout|BurnChecked coherent source/);
+await assert.rejects(() => observe("qa2", { accounts: (address, _entry, data) => {
+  if (address === creatorOf(fixture.qa2!).sourceTokenAccount) data[32] ^= 1;
+} }), /shared burn source layout|BurnChecked coherent source/);
+await assert.rejects(() => observe("qa2", { accounts: (address, entry) => {
+  if (address === creatorOf(fixture.qa2!).sourceTokenAccount) entry.owner = "11111111111111111111111111111111";
+} }), /shared account owner\/layout/);
+
 console.log("beta shared creation reconciliation tests passed");

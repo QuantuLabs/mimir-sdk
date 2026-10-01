@@ -538,18 +538,26 @@ async function verifyAccountPostcondition(
     executable: account.executable, lamports: account.lamports, length: account.data.length, observedHash }));
 }
 
-function sharedAccountRole(write: MimirBetaExpectedWrite, writes: readonly MimirBetaExpectedWrite[]): "core-collection" | "burn-mint" | null {
+type SharedAccountRole = "core-collection" | "burn-mint" | "burn-source";
+
+function isBurnAuthority(address: Address, writes: readonly MimirBetaExpectedWrite[]): boolean {
+  return writes.some((entry) => entry.proof.kind === "spl-token-burn-checked" && entry.proof.authority === address);
+}
+
+function sharedAccountRole(write: MimirBetaExpectedWrite, writes: readonly MimirBetaExpectedWrite[]): SharedAccountRole | null {
   const proof = write.proof;
   if (proof.kind !== "account" || proof.transition !== "write" || !proof.after.exists) return null;
   if (proof.after.data.kind === "sdk-codec" && proof.after.data.codec === "mpl-core-collection-v1") return "core-collection";
   const owner = proof.after.owner;
+  if (writes.some((entry) => entry.proof.kind === "spl-token-burn-checked" && entry.proof.sourceTokenAccount === write.address &&
+    entry.proof.tokenProgram === owner)) return "burn-source";
   return writes.some((entry) => entry.proof.kind === "spl-token-burn-checked" && entry.proof.mint === write.address &&
     entry.proof.tokenProgram === owner) ? "burn-mint" : null;
 }
 
 async function verifySharedAccountEffect(
   write: MimirBetaExpectedWrite,
-  role: "core-collection" | "burn-mint",
+  role: SharedAccountRole,
   writes: readonly MimirBetaExpectedWrite[],
   account: MimirBetaAccount | null,
   parsed: ParsedV1Transaction,
@@ -570,6 +578,12 @@ async function verifySharedAccountEffect(
     if (assets.length === 0 || creates.length !== assets.length || assets.some((asset) =>
       creates.filter((instruction) => resolved[instruction.accountIndexes[0]!] === asset.address).length !== 1)) {
       conflict("Core asset creation into shared collection is missing or ambiguous", write.address);
+    }
+  } else if (role === "burn-source") {
+    const decoded = decodeMimirBetaSplTokenAccount(account, after.owner);
+    if (writes.some((entry) => entry.proof.kind === "spl-token-burn-checked" && entry.proof.sourceTokenAccount === write.address &&
+      (entry.proof.mint !== decoded.mint || entry.proof.authority !== decoded.owner))) {
+      conflict("shared burn source layout mismatch", write.address);
     }
   } else {
     const burns = writes.filter((entry) => entry.proof.kind === "spl-token-burn-checked" && entry.proof.mint === write.address);
@@ -689,7 +703,7 @@ async function verifySuccess(
       const keyIndex = resolved.indexOf(write.address);
       if (keyIndex < 0 || programDeltaExpectations.has(keyIndex)) conflict("lamport expectation address is absent, duplicated, or conflicting", write.address);
       const coherentPost = accounts.get(write.address) ?? null;
-      if (coherentPost === null || coherentPost.lamports !== transaction.meta.postBalances[keyIndex]) {
+      if (coherentPost === null || !isBurnAuthority(write.address, writes) && coherentPost.lamports !== transaction.meta.postBalances[keyIndex]) {
         conflict("lamport expectation differs from coherent post-read", write.address);
       }
       programDeltaExpectations.set(keyIndex, proof.programDeltaLamports);
@@ -711,7 +725,7 @@ async function verifySuccess(
         if (!source || !mint) conflict("BurnChecked coherent source/mint post-read missing", write.address);
         const decodedSource = decodeMimirBetaSplTokenAccount(source, proof.tokenProgram);
         const decodedMint = decodeMimirBetaSplMint(mint, proof.tokenProgram);
-        if (decodedSource.mint !== proof.mint || decodedSource.owner !== proof.authority || decodedSource.amount !== after.amountRaw ||
+        if (decodedSource.mint !== proof.mint || decodedSource.owner !== proof.authority ||
           decodedMint.decimals !== proof.decimals) conflict("BurnChecked coherent source/mint post-state mismatch", write.address);
         consumedTokenKeys.add(key);
       }
