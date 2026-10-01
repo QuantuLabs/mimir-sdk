@@ -413,9 +413,9 @@ const compositeSnapshot = (programId: Address, config: Address, configData: Uint
   putU64(data, 80, 1n); putU64(data, 88, 1n); putU64(data, 96, 1n); data[104] = 0; data[105] = 4; data[106] = 0;
   data[107] = 4; data[108] = 0; data[109] = count; data[110] = 0; putU64(data, 112, slot); putU64(data, 120, slot + 20n);
   putU64(data, 136, slot); putU64(data, 144, 0n); putU64(data, 152, 1n); putU128(data, 168, 1n);
-  putU128(data, 184, 1n); putU128(data, 200, 1n); data.fill(1, 248, 312); data[313] = 1;
+  putU128(data, 184, 1n); putU128(data, 200, 1n); data.fill(1, 248, 312); data.set(configData.subarray(128, 160), 248); data[313] = 1;
   for (let index = 0; index < count; index += 1) { const offset = 320 + index * COMPOSITE_SNAPSHOT_COMPONENT_LEN;
-    data.fill(index + 1, offset, offset + 32); putU64(data, offset + 32, 1n); putU64(data, offset + 40, slot);
+    data.set(configData.subarray(224 + index * 80, 256 + index * 80), offset); putU64(data, offset + 32, 1n); putU64(data, offset + 40, slot);
     putU128(data, offset + 48, 1n); putU128(data, offset + 64, 1n); }
   return data;
 };
@@ -2888,8 +2888,12 @@ await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), {
   configuredStateReceipt: configureReceipt, receipts: [recoveredActivationReceipt], observations: [fabricatedFinalizedObservation],
   slot: compositeFinalizedSlot, maxComponentSnapshotAgeSlots: 150,
 }), code("RECONCILIATION_CONFLICT"), "caller-supplied finalized observations cannot authorize a present root");
+const recoveryConfigData = configureReceipt.reviewedStep.review.instructions.map((instruction) => fromBase64(instruction.dataBase64))
+  .find((data) => data[0] === 81)!.subarray(1, 657);
 const finalizedActivation = finalizedActivationRpc(configuredRecovery.next!, recoveredActivationReceipt,
-  configuredRecoverySimulation, compositeFinalizedSlot, compositeSimulationUnixTs);
+  { addresses: [...configuredRecoverySimulation.addresses, configuredRecovery.next!.review.feed],
+    accounts: [...configuredRecoverySimulation.accounts, { owner: configuredRecovery.next!.review.programId, executable: false, lamports: 1n, data: recoveryConfigData }] },
+  compositeFinalizedSlot, compositeSimulationUnixTs);
 const verifiedFinalRecovery = await creationFixture(1, [creator], "composite", addr(9), {
   successfulCompositeActivation: true, sentinelOrdinary: true, configuredRecovery: true, configuredRootPresent: true,
   configuredStateReceipt: configureReceipt, receipts: [recoveredActivationReceipt], slot: compositeFinalizedSlot,
@@ -2999,13 +3003,20 @@ const stagedFinalTransaction = decodeMimirBetaFinalizedTransactionResponse(rootR
   },
 });
 assert.ok(stagedFinalTransaction);
-const stagedFinalProofAddresses = [...stagedFinalProofs.keys()];
+const stagedFinalConfig = finalAfter180Slots.next!.review.feed;
+const stagedFinalProofAddresses = [...stagedFinalProofs.keys(), stagedFinalConfig];
 const stagedFinalPostAccounts = stagedFinalProofAddresses.map((address) => {
+  if (address === stagedFinalConfig) {
+    return { address, owner: finalAfter180Slots.next!.review.programId, executable: false, lamports: 1n, data: recoveryConfigData };
+  }
   const captureIndex = stagedFinalSimulationCapture.addresses.indexOf(address);
   const account = stagedFinalSimulationCapture.accounts[captureIndex];
   assert.ok(account, `missing staged-final simulation account ${address}`);
   return { address, ...account, lamports: stagedFinalPostBalances[stagedFinalMessage.staticAccounts.indexOf(address)]! };
 });
+await assert.rejects(() => verifyMimirBetaFinalizedReceiptEvidence({ receipt: rootReceipt,
+  preparedStep: finalAfter180Slots.next!, transaction: stagedFinalTransaction!, postAccounts: { slot: compositeSimulationSlot + 180n,
+    addresses: stagedFinalProofAddresses.slice(0, -1), value: stagedFinalPostAccounts.slice(0, -1) } }), /address-bound/);
 const stagedFinalVerified = await verifyMimirBetaFinalizedReceiptEvidence({ receipt: rootReceipt,
   preparedStep: finalAfter180Slots.next!, transaction: stagedFinalTransaction!,
   postAccounts: { slot: compositeSimulationSlot + 180n, addresses: stagedFinalProofAddresses, value: stagedFinalPostAccounts } });

@@ -18,7 +18,8 @@ import { decodeMimirClassicConfig, decodeMimirCompositeConfig, decodeMimirTicker
 import { decodeFeedSnapshotHeader, decodeFeedTwapStateHeader, decodeLifecycleFeedSnapshotSentinel, decodeLifecycleFeedTwapSentinel,
   decodeMimirBrowserCompositeSnapshotHeader, decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceRingFields,
   decodeMimirBrowserSourceRingV1, decodeMimirBrowserSourceRingV1Sentinel, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
-import { deriveMimirBetaFeedPdas, deriveMimirBetaPda, deriveMimirBetaTickerPda } from "./abi.js";
+import { computeMimirBetaCompositeComponentSetHash, deriveMimirBetaCompositeFeedId, deriveMimirBetaFeedPdas, deriveMimirBetaPda,
+  deriveMimirBetaTickerPda } from "./abi.js";
 import { decodeMimirBetaSplMint, decodeMimirBetaSplTokenAccount } from "./context.js";
 import { assertMimirBetaCompositeFeeVaultBinding } from "./revenue.js";
 import { betaError } from "./errors.js";
@@ -391,6 +392,12 @@ function proofAddresses(writes: readonly MimirBetaExpectedWrite[]): readonly Add
   return addresses;
 }
 
+function successReadAddresses(addresses: readonly Address[], reviewedStep: MimirBetaReviewedStepLineage): readonly Address[] {
+  const { review } = reviewedStep;
+  return review.kind === "composite" && !addresses.includes(review.feed) && reviewedProgramInstructions(reviewedStep)
+    .some(({ keys, data }) => data[0] === 65 && keys.includes(review.feed)) ? [...addresses, review.feed] : addresses;
+}
+
 function assertPostAccountOrder(addresses: readonly Address[], post: MimirBetaContext<readonly (MimirBetaAccount | null)[]>, slot: bigint): void {
   if (post.slot < slot || post.value.length !== addresses.length || !post.addresses || !sameAddresses(post.addresses, addresses)) {
     conflict("post-account context is regressed, incomplete, or not address-bound");
@@ -551,7 +558,7 @@ function accountMagic(account: MimirBetaAccount): string {
   return String.fromCharCode(...account.data.subarray(0, 8));
 }
 
-type RefreshableRole = Readonly<{ kind: "feed" } | { kind: "temporal"; version: number; ring: Address } |
+export type RefreshableRole = Readonly<{ kind: "feed" } | { kind: "temporal"; version: number; ring: Address } |
   { kind: "proof"; ring: Address; observation: Address }>;
 
 async function refreshableAccountRole(
@@ -615,7 +622,7 @@ function reviewedPlanHashes(instructions: readonly ReviewedInstruction[], accoun
   return out;
 }
 
-async function assertRefreshableIdentity(
+export async function assertRefreshableIdentity(
   address: Address,
   account: MimirBetaAccount,
   role: RefreshableRole,
@@ -646,14 +653,26 @@ async function assertRefreshableIdentity(
   };
   const reviewedComposite = async (configAddress: Address) => {
     const config = accounts.get(configAddress);
+    const review = reviewedStep.review;
     if (config) {
       const decoded = decodeMimirCompositeConfig(config.data);
-      return { feedId: decoded.feedId, identityAsset: decoded.identityAsset, components: decoded.components,
-        componentSetHash: config.data.subarray(128, 160) };
+      const view = new DataView(config.data.buffer, config.data.byteOffset, config.data.byteLength);
+      const conversion = config.data.subarray(192, 224);
+      const identity = { creator: decoded.creator, quoteMint: decoded.quoteMint, priceExponent: view.getInt32(112, true),
+        solConversionSourceConfig: isZeroBytes(conversion) ? undefined : bytesAddress(conversion),
+        components: decoded.components.map(({ feed, sourceConfig, quantityX64 }) => ({ feedId: feed, sourceConfig, quantityX64 })) };
+      const componentSetHash = config.data.subarray(128, 160);
+      const [canonical, bump] = await derive("composite_feed_config", [addressBytes(decoded.feedId)]);
+      if (config.owner !== programId || config.executable || decoded.version !== 1 || canonical !== configAddress || config.data[184] !== bump ||
+        review.kind === "composite" && review.feed === configAddress &&
+          (decoded.feedId !== review.feedId || decoded.identityAsset !== review.identityAsset) ||
+        !bytesEqual(await computeMimirBetaCompositeComponentSetHash(identity), componentSetHash) ||
+        await deriveMimirBetaCompositeFeedId(identity) !== decoded.feedId) conflict("Composite config differs from reviewed identity", configAddress);
+      return { feedId: decoded.feedId, identityAsset: decoded.identityAsset, components: decoded.components, componentSetHash,
+        configRevision: view.getBigUint64(168, true) };
     }
-    const review = reviewedStep.review;
     if (review.kind !== "composite" || review.feed !== configAddress) return conflict("Composite config is not the reviewed config", address);
-    return { feedId: review.feedId, identityAsset: review.identityAsset, components: null, componentSetHash: null };
+    return { feedId: review.feedId, identityAsset: review.identityAsset, components: null, componentSetHash: null, configRevision: null };
   };
   const ringFor = (ringAddress: Address) => {
     const ring = accounts.get(ringAddress);
@@ -671,13 +690,17 @@ async function assertRefreshableIdentity(
     const ring = ringFor(role.ring);
     const proof = new DataView(data.buffer, data.byteOffset, data.byteLength);
     const [, bump] = await derive("native_twap_proof", [ring.feedId, Uint8Array.of(0, 0), Uint8Array.of(ring.sourceIndex), addressBytes(role.observation)]);
-    if (data.length !== 384 || magic !== "MIMIRNTP" || proof.getUint16(8, true) !== 0 || proof.getUint16(10, true) !== 384) {
+    const flags = data.length === 384 ? proof.getUint16(12, true) : -1;
+    if (data.length !== 384 || magic !== "MIMIRNTP" || proof.getUint16(8, true) !== 0 || proof.getUint16(10, true) !== 384 ||
+      data[14] !== 1 || !isZeroBytes(data.subarray(53, 56)) || !(flags === 4 && data[15] === 0 || flags === 0 && data[15] === 2 &&
+        isZeroBytes(data.subarray(56, 72)) && isZeroBytes(data.subarray(88, 224)) && isZeroBytes(data.subarray(352, 384)) &&
+        proof.getBigUint64(72, true) === ring.sourceConfigRevision && proof.getBigUint64(80, true) === ring.sourceSetRevision)) {
       conflict("native TWAP proof header is invalid", address);
     }
     bind(bytesEqual(data.subarray(16, 48), ring.feedId) && proof.getUint16(48, true) === 0 && data[50] === ring.sourceIndex &&
       data[51] === ring.adapterType && data[52] === bump && bytesEqual(data.subarray(256, 288), ring.sourceConfig) &&
       bytesEqual(data.subarray(288, 320), ring.poolOrMarket) && bytesEqual(data.subarray(320, 352), addressBytes(role.observation)) &&
-      (isZeroBytes(data.subarray(224, 256)) || bytesEqual(data.subarray(224, 256), ring.selectedPlanHash)), "native proof");
+      bytesEqual(data.subarray(224, 256), ring.selectedPlanHash), "native proof");
     bind(own.some(({ keys: ixKeys }) => ixKeys.includes(role.ring) && ixKeys.includes(role.observation)), "native proof role");
     return;
   }
@@ -731,10 +754,11 @@ async function assertRefreshableIdentity(
       bind(new DataView(ix.buffer, ix.byteOffset, ix.byteLength).getBigUint64(33, true) === snapshot.configRevision &&
         ix[57] === snapshot.componentCount, "Composite root instruction");
     }
-    bind(bytesEqual(snapshot.compositeConfig, addressBytes(configAddress)) && composite.feedId === bytesAddress(snapshot.compositeFeedId) &&
-      (composite.componentSetHash === null || bytesEqual(snapshot.componentSetHash, composite.componentSetHash)) &&
-      (composite.components === null || snapshot.components.length === composite.components.length &&
-        snapshot.components.every((component, index) => composite.components![index]!.feed === bytesAddress(component.feedId))), "Composite root");
+    const components = composite.components;
+    bind(components !== null && composite.componentSetHash !== null && snapshot.configRevision === composite.configRevision &&
+      bytesEqual(snapshot.compositeConfig, addressBytes(configAddress)) && composite.feedId === bytesAddress(snapshot.compositeFeedId) &&
+      bytesEqual(snapshot.componentSetHash, composite.componentSetHash) && snapshot.components.length === components.length &&
+      snapshot.components.every((component, index) => components[index]!.feed === bytesAddress(component.feedId)), "Composite root");
   } else {
     conflict("refreshable account role is unknown", address);
   }
@@ -1021,14 +1045,16 @@ export async function verifyMimirBetaFinalizedReceiptEvidence(args: {
     const index = resolved.indexOf(address);
     if (index < 0 || !resolvedWritable(parsed, index)) conflict("expected write address is absent or readonly", address);
   }
-  assertPostAccountOrder(addresses, args.postAccounts, transaction.slot);
   if (transaction.meta.err === null) {
-    const writes = await verifySuccess(reviewedStep.step.expectedWrites, addresses, args.postAccounts, parsed, transaction, resolved, reviewedStep);
+    const readAddresses = successReadAddresses(addresses, reviewedStep);
+    assertPostAccountOrder(readAddresses, args.postAccounts, transaction.slot);
+    const writes = await verifySuccess(reviewedStep.step.expectedWrites, readAddresses, args.postAccounts, parsed, transaction, resolved, reviewedStep);
     const evidenceHash = await domainHash("MIMIR_BETA_FINALIZED_EVIDENCE_V1\0", canonicalJson({ signature: receipt.signature,
       slot: transaction.slot, accountContextSlot: args.postAccounts.slot, messageHash, writes } as never));
     return { state: "finalized", stepId: receipt.stepId, signature: receipt.signature, observedSlot: transaction.slot,
       accountContextSlot: args.postAccounts.slot, messageHash, evidenceHash, writes };
   }
+  assertPostAccountOrder(addresses, args.postAccounts, transaction.slot);
   const rollback = await verifyFailureRollback(reviewedStep.step.expectedWrites, addresses, args.postAccounts, transaction, resolved);
   const errorHash = await domainHash("MIMIR_BETA_TRANSACTION_ERROR_V1\0", transaction.meta.err);
   const evidenceHash = await domainHash("MIMIR_BETA_FAILED_EVIDENCE_V1\0", canonicalJson({ signature: receipt.signature,
@@ -1050,7 +1076,8 @@ export async function observeMimirBetaReceipt(args: {
     maxSupportedTransactionVersion: 1,
   }).send());
   const verify = async (transaction: MimirBetaFinalizedTransactionEvidence) => {
-    const addresses = proofAddresses(reviewedStep.step.expectedWrites);
+    const proofs = proofAddresses(reviewedStep.step.expectedWrites);
+    const addresses = transaction.meta.err === null ? successReadAddresses(proofs, reviewedStep) : proofs;
     const postAccounts = await new FinalizedRpcReader(args.rpc).accounts(addresses, transaction.slot);
     return verifyMimirBetaFinalizedReceiptEvidence({ receipt: args.receipt, preparedStep: args.preparedStep, transaction, postAccounts });
   };
