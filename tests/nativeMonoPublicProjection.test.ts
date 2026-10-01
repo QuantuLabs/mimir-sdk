@@ -2323,7 +2323,7 @@ assert.ok(args[1].accounts.addresses.includes(address("SysvarC1ock11111111111111
         assert.deepEqual(tails.map(row => row.sourceIndex), wire.proofs.flatMap((proof, index) => "openingMode" in proof ? [index] : []));
         assert.deepEqual(ix.keys.slice(consumerWidth).map(meta => meta.pubkey.toBase58()), tails.flatMap(row => row.accounts.map(value => value.toBase58())));
         for (const row of tails) {
-          const tag77 = plan.instructions[row.sourceIndex]!.keys;
+          const tag77: readonly { pubkey: PublicKey }[] = plan.instructions[row.sourceIndex]!.keys;
           assert.deepEqual(row.accounts.map(value => value.toBase58()), (row.adapterVersion ? [8, 14, 10] : [8, 13]).map(position => tag77[position]!.pubkey.toBase58()));
         }
         assert.ok(ix.keys.slice(consumerWidth).every(meta => !meta.isSigner && !meta.isWritable));
