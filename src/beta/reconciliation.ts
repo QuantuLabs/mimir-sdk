@@ -538,6 +538,50 @@ async function verifyAccountPostcondition(
     executable: account.executable, lamports: account.lamports, length: account.data.length, observedHash }));
 }
 
+function sharedAccountRole(write: MimirBetaExpectedWrite, writes: readonly MimirBetaExpectedWrite[]): "core-collection" | "burn-mint" | null {
+  const proof = write.proof;
+  if (proof.kind !== "account" || proof.transition !== "write" || !proof.after.exists) return null;
+  if (proof.after.data.kind === "sdk-codec" && proof.after.data.codec === "mpl-core-collection-v1") return "core-collection";
+  const owner = proof.after.owner;
+  return writes.some((entry) => entry.proof.kind === "spl-token-burn-checked" && entry.proof.mint === write.address &&
+    entry.proof.tokenProgram === owner) ? "burn-mint" : null;
+}
+
+async function verifySharedAccountEffect(
+  write: MimirBetaExpectedWrite,
+  role: "core-collection" | "burn-mint",
+  writes: readonly MimirBetaExpectedWrite[],
+  account: MimirBetaAccount | null,
+  parsed: ParsedV1Transaction,
+  transaction: MimirBetaFinalizedTransactionEvidence,
+  resolved: readonly Address[],
+): Promise<string> {
+  const proof = write.proof as Extract<MimirBetaExpectedWrite["proof"], { kind: "account" }>;
+  const after = proof.after as Extract<MimirBetaAccountPostcondition, { exists: true }>;
+  if (account === null || account.owner !== after.owner || account.executable || account.data.length !== after.data.length) {
+    conflict("shared account owner/layout postcondition mismatch", write.address);
+  }
+  if (role === "core-collection") {
+    const assets = writes.filter((entry) => entry.proof.kind === "account" && entry.proof.transition === "create" &&
+      entry.proof.after.exists && entry.proof.after.data.kind === "sdk-codec" && entry.proof.after.data.codec === "mpl-core-asset-v1");
+    const creates = [...parsed.instructions, ...transaction.meta.innerInstructions.flatMap((group) => group.instructions)]
+      .filter((instruction) => resolved[instruction.programIdIndex] === after.owner && instruction.data[0] === 20 &&
+        instruction.accountIndexes.length >= 2 && resolved[instruction.accountIndexes[1]!] === write.address);
+    if (assets.length === 0 || creates.length !== assets.length || assets.some((asset) =>
+      creates.filter((instruction) => resolved[instruction.accountIndexes[0]!] === asset.address).length !== 1)) {
+      conflict("Core asset creation into shared collection is missing or ambiguous", write.address);
+    }
+  } else {
+    const burns = writes.filter((entry) => entry.proof.kind === "spl-token-burn-checked" && entry.proof.mint === write.address);
+    const decoded = decodeMimirBetaSplMint(account, after.owner);
+    if (burns.some((entry) => entry.proof.kind === "spl-token-burn-checked" && entry.proof.decimals !== decoded.decimals)) {
+      conflict("shared burn mint layout mismatch", write.address);
+    }
+  }
+  return domainHash("MIMIR_BETA_SHARED_ACCOUNT_EVIDENCE_V1\0", canonicalJson({ address: write.address, role, owner: account.owner,
+    length: account.data.length }));
+}
+
 function tokenKey(balance: MimirBetaTokenBalanceEvidence): string {
   return `${balance.accountIndex}:${balance.mint}:${balance.owner ?? ""}:${balance.programId}:${balance.decimals}`;
 }
@@ -622,8 +666,11 @@ async function verifySuccess(
     const proof = write.proof;
     let evidenceHash: string;
     if (proof.kind === "account") {
-      evidenceHash = await verifyAccountPostcondition(write.address, proof.after, accounts.get(write.address) ?? null,
-        transaction.slot, post.slot, transaction.blockTime);
+      const sharedRole = sharedAccountRole(write, writes);
+      evidenceHash = sharedRole
+        ? await verifySharedAccountEffect(write, sharedRole, writes, accounts.get(write.address) ?? null, parsed, transaction, resolved)
+        : await verifyAccountPostcondition(write.address, proof.after, accounts.get(write.address) ?? null,
+          transaction.slot, post.slot, transaction.blockTime);
       const keyIndex = resolved.indexOf(write.address);
       if (keyIndex < 0 || transaction.meta.preBalances[keyIndex] !== proof.before.lamports) {
         conflict("account transition pre-lamports differ from reviewed baseline", write.address);

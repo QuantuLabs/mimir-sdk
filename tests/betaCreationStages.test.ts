@@ -1915,6 +1915,10 @@ const onePoolBurn = fusedBurn[0]!.proof;
 if (onePoolBurn.kind !== "spl-token-burn-checked") throw new Error("expected fused BurnChecked proof");
 const onePoolBurnData = new Uint8Array(10); onePoolBurnData[0] = 15;
 putU64(onePoolBurnData, 1, onePoolBurn.amountRaw); onePoolBurnData[9] = onePoolBurn.decimals;
+const onePoolCoreProofs = ["mpl-core-asset-v1", "mpl-core-collection-v1"].map((codec) => [...onePoolAccountProofs].find(([, proof]) =>
+  proof.after.exists && proof.after.data.kind === "sdk-codec" && proof.after.data.codec === codec)!);
+const onePoolCoreAccounts = onePoolCoreProofs.map(([address]) => onePoolMessage.staticAccounts.indexOf(address));
+const onePoolCoreProgramIndex = onePoolMessage.staticAccounts.indexOf((onePoolCoreProofs[0]![1].after as { owner: Address }).owner);
 const onePoolFinalized = decodeMimirBetaFinalizedTransactionResponse(onePoolReceipt.signature, {
   slot: Number(compositeFinalizedSlot), blockTime: Number(compositeFinalizedBlockTime), version: 1,
   transaction: [base64(onePoolSignedBytes), "base64"], meta: {
@@ -1929,7 +1933,8 @@ const onePoolFinalized = decodeMimirBetaFinalizedTransactionResponse(onePoolRece
       instructions: [{ programIdIndex: onePoolMessage.staticAccounts.indexOf(onePoolBurn.tokenProgram),
         accounts: [onePoolMessage.staticAccounts.indexOf(onePoolBurn.sourceTokenAccount),
           onePoolMessage.staticAccounts.indexOf(onePoolBurn.mint), onePoolMessage.staticAccounts.indexOf(onePoolBurn.authority)],
-        data: bs58.encode(onePoolBurnData) }] }],
+        data: bs58.encode(onePoolBurnData) }] }, { index: 0, instructions: [{ programIdIndex: onePoolCoreProgramIndex,
+        accounts: onePoolCoreAccounts, data: bs58.encode(Uint8Array.of(20)) }] }],
   },
 });
 assert.ok(onePoolFinalized);
