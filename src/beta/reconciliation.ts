@@ -1,5 +1,6 @@
 import type { Address } from "@solana/kit";
 import bs58 from "bs58";
+import { Key } from "@metaplex-foundation/mpl-core";
 import {
   bytesEqual,
   addressBytes,
@@ -566,7 +567,8 @@ async function verifySharedAccountEffect(
 ): Promise<string> {
   const proof = write.proof as Extract<MimirBetaExpectedWrite["proof"], { kind: "account" }>;
   const after = proof.after as Extract<MimirBetaAccountPostcondition, { exists: true }>;
-  if (account === null || account.owner !== after.owner || account.executable || account.data.length !== after.data.length) {
+  if (account === null || account.owner !== after.owner || account.executable || account.data.length !== after.data.length ||
+    role === "core-collection" && account.data[0] !== Key.CollectionV1) {
     conflict("shared account owner/layout postcondition mismatch", write.address);
   }
   if (role === "core-collection") {

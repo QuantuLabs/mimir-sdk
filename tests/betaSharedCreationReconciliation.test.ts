@@ -75,6 +75,9 @@ await assert.rejects(() => observe("qa2", { accounts: (address, _entry, data) =>
   if (address === collection) return Buffer.concat([data, Buffer.of(0)]);
 } }), /shared account owner\/layout/);
 await assert.rejects(() => observe("qa2", { accounts: (address, _entry, data) => {
+  if (address === collection) data[0] = 1;
+} }), /shared account owner\/layout/);
+await assert.rejects(() => observe("qa2", { accounts: (address, _entry, data) => {
   if (address === mint) data[44] = 6;
 } }), /shared burn mint layout/);
 for (const name of ["qa2", "qa3"]) {

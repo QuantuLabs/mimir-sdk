@@ -427,6 +427,10 @@ const collateralLockData = (creationSlot = proposalCreationSlot, creationUnixTs 
 const rpcValue = (account: { owner: Address; executable: boolean; lamports: bigint; data: Uint8Array } | null) => account === null ? null : ({
   owner: account.owner, executable: account.executable, lamports: account.lamports, data: [base64(account.data), "base64"],
 });
+const coreCollectionData = (updateAuthority: Address) => {
+  const u32 = (value: number) => { const out = new Uint8Array(4); new DataView(out.buffer).setUint32(0, value, true); return out; };
+  return concatBytes(Uint8Array.of(5), addressBytes(updateAuthority), u32(0), u32(0), u32(0), u32(0));
+};
 const coreAssetData = (owner: Address, collection: Address) => {
   const sized = (value: Uint8Array) => {
     const length = new Uint8Array(4); new DataView(length.buffer).setUint32(0, value.length, true);
@@ -667,7 +671,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     add(addr(2), tokenProgramId, mint()); add(addr(6), tokenProgramId, mint());
     add(rootQuoteMint, tokenProgramId, mint());
   }
-  add(deployment.physicalCollection, deployment.mplCoreProgramId, Uint8Array.of(1));
+  add(deployment.physicalCollection, deployment.mplCoreProgramId, Uint8Array.from(coreCollectionData(deployment.agentRegistryProgramId)));
   add(addr(44), MIMIR_BETA_SYSTEM_PROGRAM_ID);
   add(collateralMint, tokenProgramId, mint());
   if (!resume.collateralAccountMissing) {
@@ -836,7 +840,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     }
     if (index === 1 || index === 2) {
       return { owner: deployment.mplCoreProgramId, executable: false, lamports: index === 1 ? 1n : 10n,
-        data: new Uint8Array(33).fill(index + 1) };
+        data: index === 2 ? Uint8Array.from(coreCollectionData(deployment.agentRegistryProgramId)) : new Uint8Array(33).fill(index + 1) };
     }
     if (kind === "composite") {
       if (address === addr(44)) return { owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, executable: false,
