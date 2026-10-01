@@ -4063,7 +4063,7 @@ async function buildExistingMultiSourcePlan(
   const executionRefusal = (error: unknown) => {
     if (!execution || !(error instanceof MimirBetaSimulationError) || error.programId !== dependencies.deployment.mimirProgramId) return;
     if (error.customCode === 54) throw error;
-    if (error.customCode === 1 && error.instructionIndex === prefixes.length) {
+    if (error.customCode === 1 && error.instructionIndex === prefixes.length && proofs.some(isExecutionProof)) {
       throw new MimirExecutionOpeningUnsupportedError({ stage: "simulation", reason: "publisher-rejected-execution-encoding",
         feedId: Uint8Array.from(feedId), programId }, { cause: error });
     }

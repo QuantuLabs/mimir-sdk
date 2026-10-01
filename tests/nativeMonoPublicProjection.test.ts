@@ -2474,6 +2474,8 @@ await assert.rejects(correctedMultiEnvelope({ execution: true }), (error: any) =
     (error: any) => error?.code === "MimirExecutionOpeningUnsupported" && error.details.stage === "simulation" &&
       error.details.reason === "publisher-rejected-execution-encoding" && error.details.programId !== undefined &&
       error.cause instanceof MimirBetaSimulationError && error.cause.customCode === 1);
+  await assert.rejects(correctedMultiEnvelope({ bounded: true, execution: true, codecRefusal: true }),
+    (error: unknown) => error instanceof MimirBetaSimulationError && error.code === "SIMULATION_FAILED" && error.customCode === 1);
 }
 console.log("N429 execution-opening CLMM: flagged empty 83 entries, tag77-bound producer tails, consumer-only preparedTail, no witness lease");
 console.log("N110 public canonical CLMM static70/119 shifted Clock, selection/multiplier lifetime and binding negatives, historical-TWAP/mixed-to-native passed (offline poststate verifier)");
