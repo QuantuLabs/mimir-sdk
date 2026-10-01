@@ -1377,7 +1377,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   const revalidated = await dependencies.discovery.revalidateSelectedPools({ pools: args.pools, minContextSlot: minEvidenceSlot,
     maxConfidenceBps: args.policy.maxConfidenceBps });
   const committed = (args.receipts ?? []).length > 0 || assemblyMode !== false && assemblyMode.preserveInputPools;
-  const selectedPools = committed ? revalidated.pools : revalidated.freshPools;
+  const selectedPools = committed || args.preserveDraftPoolEvidence === true ? revalidated.pools : revalidated.freshPools;
   const draftPools = committed || args.preserveDraftPoolEvidence === true ? revalidated.pools : revalidated.freshPools;
   const feedId = await deriveMimirBetaClassicFeedId(args.baseMint, args.quoteMint);
   const [tickerPda] = await deriveMimirBetaTickerPda(dependencies.deployment.mimirProgramId, args.ticker);

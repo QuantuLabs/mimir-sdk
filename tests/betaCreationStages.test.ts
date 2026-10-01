@@ -535,6 +535,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     pools?: readonly unknown[];
     slot?: bigint;
     freshEvidenceSlot?: bigint;
+    freshFloorDrift?: boolean;
     action?: Readonly<{ status: number; effectiveSlot: bigint; expiresSlot: bigint }>;
     supportedAdapterMask?: bigint;
     supportedAdapterVersionMasks?: readonly number[];
@@ -1075,7 +1076,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         const slot = resume.freshEvidenceSlot ?? resume.slot ?? 5n;
         resume.revalidationCalls?.slots?.push(slot);
         return { slot: resume.slot ?? 5n, pools, freshPools: pools.map((pool) => ({ ...pool,
-          minLiquidityNative: (pool.minLiquidityNative as bigint) + 1n,
+          minLiquidityNative: (pool.minLiquidityNative as bigint) + (resume.freshFloorDrift ? slot : 1n),
+          ...(resume.freshFloorDrift ? { minDepthTo50BpsNative: (pool.minDepthTo50BpsNative as bigint) - slot } : {}),
           evidenceHash: slot.toString(16).padStart(64, "0"), observedSlot: slot, validThroughSlot: slot + 5n,
           readPlan: { ...(pool.readPlan as object), planHash: (slot + 1n).toString(16).padStart(64, "0"),
             context: { observedSlot: slot, observedUnixTimestamp: 1_789_158_000n + slot } } })) };
@@ -1760,6 +1762,15 @@ for (let count = 1; count <= 5; count += 1) {
   assert.deepEqual(renewed.next!.review.instructions, prior.next!.review.instructions);
   assert.deepEqual(renewed.next!.step.expectedWrites, prior.next!.step.expectedWrites);
 }
+const floorDriftPrior = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+  pools: renewalPools.slice(0, 2), freshEvidenceSlot: 20n, freshFloorDrift: true, preserveDraftPoolEvidence: true,
+});
+const floorDriftRenewed = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+  pools: renewalPools.slice(0, 2), freshEvidenceSlot: 21n, freshFloorDrift: true, preserveDraftPoolEvidence: true,
+});
+assert.equal(floorDriftRenewed.draftHash, floorDriftPrior.draftHash);
+assert.deepEqual(floorDriftRenewed.next!.review.instructions, floorDriftPrior.next!.review.instructions);
+assert.deepEqual(floorDriftRenewed.selectedPools, renewalPools.slice(0, 2));
 const defaultRenewalPrior = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
   pools: renewalPools.slice(0, 2), freshEvidenceSlot: 20n,
 });
