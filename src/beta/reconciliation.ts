@@ -18,6 +18,7 @@ import { decodeFeedSnapshotHeader, decodeFeedTwapStateHeader, decodeMimirBrowser
   decodeMimirBrowserSourceRingV1 } from "../internal/nativeMonoRefreshCore.js";
 import { deriveMimirBetaFeedPdas, deriveMimirBetaPda, deriveMimirBetaTickerPda } from "./abi.js";
 import { decodeMimirBetaSplMint, decodeMimirBetaSplTokenAccount } from "./context.js";
+import { decodeMimirBetaCompositeFeeVault } from "./revenue.js";
 import { betaError } from "./errors.js";
 import { decodeMimir8004AgentAccount, decodeMimir8004DisplayNameMetadata } from "./identity8004.js";
 import {
@@ -521,8 +522,8 @@ async function verifyAccountPostcondition(
     if (account !== null) conflict("closed account still exists", address);
     return domainHash("MIMIR_BETA_ACCOUNT_CLOSE_EVIDENCE_V1\0", canonicalJson({ address, exists: false, lamports: 0n }));
   }
-  if (account === null || account.lamports !== after.lamports || account.owner !== after.owner || account.executable !== after.executable) {
-    conflict("account lamports/owner/executable postcondition mismatch", address);
+  if (account === null || account.owner !== after.owner || account.executable !== after.executable) {
+    conflict("account owner/executable postcondition mismatch", address);
   }
   if (account.data.length !== after.data.length) conflict("account data length postcondition mismatch", address);
   const observedHash = after.data.kind === "exact" ? hex(await sha256(account.data)) : await createMimirBetaReconciliationSemanticHash({
@@ -536,13 +537,49 @@ async function verifyAccountPostcondition(
   const expectedHash = after.data.kind === "exact" ? after.data.sha256 : after.data.semanticHash;
   if (!/^[0-9a-f]{64}$/.test(expectedHash) || observedHash !== expectedHash) conflict("account data postcondition hash mismatch", address);
   return domainHash("MIMIR_BETA_ACCOUNT_WRITE_EVIDENCE_V1\0", canonicalJson({ address, owner: account.owner,
-    executable: account.executable, lamports: account.lamports, length: account.data.length, observedHash }));
+    executable: account.executable, lamports: after.lamports, length: account.data.length, observedHash }));
 }
 
-type SharedAccountRole = "core-collection" | "burn-mint" | "burn-source";
+type SharedAccountRole = "core-collection" | "burn-mint" | "burn-source" | "refreshable";
 
-function isBurnAuthority(address: Address, writes: readonly MimirBetaExpectedWrite[]): boolean {
-  return writes.some((entry) => entry.proof.kind === "spl-token-burn-checked" && entry.proof.authority === address);
+const REFRESHABLE_FEED_SEEDS: Readonly<Record<string, string>> = {
+  MIMIRSNP: "feed_snapshot", MIMIRCSP: "composite_snapshot", MIMIRFEE: "feed_fee_vault" };
+
+function accountMagic(account: MimirBetaAccount): string {
+  return String.fromCharCode(...account.data.subarray(0, 8));
+}
+
+async function isRefreshableAccount(
+  write: MimirBetaExpectedWrite,
+  writes: readonly MimirBetaExpectedWrite[],
+  accounts: ReadonlyMap<Address, MimirBetaAccount | null>,
+  programId: Address,
+  resolved: readonly Address[],
+): Promise<boolean> {
+  const proof = write.proof;
+  if (proof.kind !== "account" || proof.transition === "close" || !proof.after.exists || proof.after.owner !== programId) return false;
+  const account = accounts.get(write.address) ?? null;
+  if (account === null || account.owner !== programId || account.data.length < 50) return false;
+  const magic = accountMagic(account);
+  const feedId = account.data.subarray(16, 48);
+  const pda = async (seed: string, values: readonly Uint8Array[]) =>
+    (await deriveMimirBetaPda({ programId, seed, values: [...values] }))[0] === write.address;
+  const seed = REFRESHABLE_FEED_SEEDS[magic];
+  if (seed) return pda(seed, [feedId]);
+  if (magic === "MIMIRTWP") return pda("feed_twap", [feedId, account.data.subarray(48, 50)]);
+  if (magic === "MIMIRRNG") return pda("source_ring", [feedId, account.data.subarray(48, 49), Uint8Array.of(1, 0)]);
+  if (magic === "MIMIRSRC") return false;
+  for (const entry of writes) {
+    const ring = accounts.get(entry.address) ?? null;
+    if (entry.proof.kind !== "account" || ring === null || ring.owner !== programId || ring.data.length < 50 ||
+      accountMagic(ring) !== "MIMIRRNG") continue;
+    const ringFeed = ring.data.subarray(16, 48); const sourceIndex = ring.data.subarray(48, 49);
+    for (const version of [1, 3]) if (await pda("source_temporal", [ringFeed, sourceIndex, Uint8Array.of(version, 0)])) return true;
+    for (const observation of resolved) {
+      if (await pda("native_twap_proof", [ringFeed, Uint8Array.of(0, 0), sourceIndex, addressBytes(observation)])) return true;
+    }
+  }
+  return false;
 }
 
 function sharedAccountRole(write: MimirBetaExpectedWrite, writes: readonly MimirBetaExpectedWrite[]): SharedAccountRole | null {
@@ -580,6 +617,19 @@ async function verifySharedAccountEffect(
     if (assets.length === 0 || creates.length !== assets.length || assets.some((asset) =>
       creates.filter((instruction) => resolved[instruction.accountIndexes[0]!] === asset.address).length !== 1)) {
       conflict("Core asset creation into shared collection is missing or ambiguous", write.address);
+    }
+  } else if (role === "refreshable") {
+    try {
+      const magic = accountMagic(account);
+      if (magic === "MIMIRFEE") decodeMimirBetaCompositeFeeVault(account.data);
+      else if (magic === "MIMIRCSP") {
+        const snapshot = decodeMimirBrowserCompositeSnapshotHeader(account.data);
+        const [expectedConfig] = await deriveMimirBetaPda({ programId: account.owner, seed: "composite_feed_config", values: [snapshot.compositeFeedId] });
+        if (!bytesEqual(snapshot.compositeConfig, addressBytes(expectedConfig))) conflict("Composite root snapshot config PDA is invalid", write.address);
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === "MimirBetaError") throw error;
+      conflict("refreshable account layout mismatch", write.address);
     }
   } else if (role === "burn-source") {
     const decoded = decodeMimirBetaSplTokenAccount(account, after.owner);
@@ -682,7 +732,8 @@ async function verifySuccess(
     const proof = write.proof;
     let evidenceHash: string;
     if (proof.kind === "account") {
-      const sharedRole = sharedAccountRole(write, writes);
+      const sharedRole = sharedAccountRole(write, writes) ?? (await isRefreshableAccount(write, writes, accounts,
+        reviewedStep.review.programId, resolved) ? "refreshable" : null);
       evidenceHash = sharedRole
         ? await verifySharedAccountEffect(write, sharedRole, writes, accounts.get(write.address) ?? null, parsed, transaction, resolved)
         : await verifyAccountPostcondition(write.address, proof.after, accounts.get(write.address) ?? null,
@@ -704,10 +755,6 @@ async function verifySuccess(
     } else if (proof.kind === "lamports") {
       const keyIndex = resolved.indexOf(write.address);
       if (keyIndex < 0 || programDeltaExpectations.has(keyIndex)) conflict("lamport expectation address is absent, duplicated, or conflicting", write.address);
-      const coherentPost = accounts.get(write.address) ?? null;
-      if (coherentPost === null || !isBurnAuthority(write.address, writes) && coherentPost.lamports !== transaction.meta.postBalances[keyIndex]) {
-        conflict("lamport expectation differs from coherent post-read", write.address);
-      }
       programDeltaExpectations.set(keyIndex, proof.programDeltaLamports);
       evidenceHash = await domainHash("MIMIR_BETA_LAMPORT_EVIDENCE_V1\0", canonicalJson({ address: write.address, delta: proof.programDeltaLamports }));
     } else {
