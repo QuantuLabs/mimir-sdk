@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import type { Address } from "@solana/kit";
+import { createInjectedPoolDiscovery } from "../src/beta/discovery.js";
+import { mimirBetaCapturePoolCoreLayout, mimirBetaCaptureScanDescriptors, type MimirBetaCapturedAccount } from "../src/beta/capture.js";
+import { base64, fromBase64 } from "../src/beta/bytes.js";
+import { MimirBetaError, MimirBetaSimulationError, MimirBetaStalePreparationError } from "../src/beta/errors.js";
+import { proveMimirBetaPreparationDrift, simulateExactPostAccounts } from "../src/beta/live.js";
+import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
+import type { MimirBetaAccount } from "../src/beta/types.js";
+import { fixtureAddress, makeBetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
+
+const CLOCK = "SysvarC1ock11111111111111111111111111111111" as Address;
+const SYSVAR = "Sysvar1111111111111111111111111111111111111" as Address;
+
+function clockData(slot: bigint, unixTimestamp: bigint): Uint8Array {
+  const data = new Uint8Array(40); const view = new DataView(data.buffer);
+  view.setBigUint64(0, slot, true); view.setBigInt64(32, unixTimestamp, true);
+  return data;
+}
+
+const fixture = await makeBetaCaptureFixture("raydium-clmm", { seed: 611 });
+const observation = fixture.fixtureAccounts.find((row) => row.fixtureRole === "clmm-observation")!;
+const observationData = observation.data.slice(); const observationView = new DataView(observationData.buffer);
+observationData[8] = 1; observationView.setUint16(17, 1, true); observationView.setUint32(51 + 44, 1_790_864_806, true);
+const rows = new Map<Address, MimirBetaCapturedAccount>(fixture.input.accounts.map((row) =>
+  [row.address, { address: row.address, owner: row.owner, executable: row.executable, data: row.address === observation.address ? observationData : row.data }]));
+
+function discovery(clock: () => MimirBetaCapturedAccount, contextSlot: () => bigint, primary?: () => MimirBetaCapturedAccount) {
+  return createInjectedPoolDiscovery({
+    cluster: "mainnet-beta", evidenceTtlSlots: 5n, maxScanResultsPerFamily: 5,
+    sources: [{
+      layouts: mimirBetaCaptureScanDescriptors().filter((descriptor) => descriptor.family === "raydium-clmm").map(mimirBetaCapturePoolCoreLayout),
+      loadProgram: async () => ({ executable: true }),
+      scan: async () => [fixture.poolAccount],
+    }],
+    getContext: async () => ({ slot: 452_269_811n, unixTimestamp: 1_790_864_779n }),
+    loadCapturePlanAccounts: async (request) => {
+      const addresses = [...new Set(request.plans.flatMap((plan) => [...plan.addresses]))];
+      const primaryRow = primary?.();
+      return { contextSlot: contextSlot(), accounts: addresses.map((entry) => entry === CLOCK ? clock() :
+        entry === fixture.poolAccount.address && primaryRow ? primaryRow : rows.get(entry)!) };
+    },
+  });
+}
+const pair = { baseMint: fixture.input.pair.baseMint, quoteMint: fixture.input.pair.quoteMint, query: "", maxPools: 1 as const };
+
+const replay = await discovery(() => ({ address: CLOCK, owner: SYSVAR, executable: false, data: clockData(452_269_930n, 1_790_864_822n) }),
+  () => 452_269_930n).searchSpotPools(pair);
+assert.equal(replay.recommendedPools.length, 1);
+assert.equal(replay.recommendedPools[0]!.readPlan.context.observedUnixTimestamp, 1_790_864_822n);
+assert.equal(replay.recommendedPools[0]!.readPlan.context.observedSlot, 452_269_930n);
+
+await assert.rejects(() => discovery(() => ({ address: CLOCK, owner: SYSVAR, executable: false, data: clockData(452_269_930n, 1_790_864_805n) }),
+  () => 452_269_930n).searchSpotPools(pair), /InvalidRaydiumClmmObservationState/);
+observationView.setUint32(51 + 44, 0, true); observationView.setBigInt64(51 + 44 + 4, 1n, true);
+await assert.rejects(() => discovery(() => ({ address: CLOCK, owner: SYSVAR, executable: false, data: clockData(452_269_930n, 1_790_864_822n) }),
+  () => 452_269_930n).searchSpotPools(pair), /InvalidRaydiumClmmObservationState/);
+observationView.setUint32(51 + 44, 1_790_864_806, true); observationView.setBigInt64(51 + 44 + 4, 0n, true);
+
+for (const clock of [
+  { address: CLOCK, owner: fixtureAddress(9), executable: false, data: clockData(452_269_930n, 1_790_864_822n) },
+  { address: CLOCK, owner: SYSVAR, executable: false, data: clockData(452_269_929n, 1_790_864_822n) },
+  { address: CLOCK, owner: SYSVAR, executable: false, data: clockData(452_269_930n, 1_790_864_822n).subarray(0, 39) },
+]) {
+  await assert.rejects(() => discovery(() => clock, () => 452_269_930n).searchSpotPools(pair),
+    (error) => error instanceof MimirBetaError && error.code === "RPC_CONTEXT_MISMATCH");
+}
+
+const selected = replay.recommendedPools[0]!;
+let drifted = false; let driftSlot = 452_269_940n;
+const driftDiscovery = discovery(() => ({ address: CLOCK, owner: SYSVAR, executable: false, data: clockData(driftSlot, 1_790_864_830n) }),
+  () => driftSlot, () => {
+    const pool = rows.get(fixture.poolAccount.address)!;
+    if (!drifted) { drifted = true; return pool; }
+    const data = pool.data.slice(); new DataView(data.buffer).setInt32(269, new DataView(data.buffer).getInt32(269, true) + 600_000, true);
+    driftSlot += 1n; return { ...pool, data };
+  });
+await assert.rejects(() => driftDiscovery.revalidateSelectedPools({ pools: [selected], minContextSlot: 452_269_811n }),
+  (error) => error instanceof MimirBetaStalePreparationError && error.retryable && error.reason === "source-drift" &&
+    error.address === selected.pool && error.currentSlot === error.observedSlot + 1n);
+
+const program = fixtureAddress(77); const payer = fixtureAddress(78); const pool = fixtureAddress(79);
+const transaction = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: fixtureAddress(80), lastValidBlockHeight: 10n,
+  instructions: [{ programAddress: program, accounts: [{ address: pool, isSigner: false, isWritable: false }], data: Uint8Array.of(83) }] });
+const logs = [`Program ${program} invoke [1]`, `Program ${program} failed: custom program error: 0x36`];
+const before = new Map<Address, MimirBetaAccount>([[pool, { address: pool, owner: fixtureAddress(81), executable: false, lamports: 1n, data: Uint8Array.of(1, 2) }],
+  [CLOCK, { address: CLOCK, owner: SYSVAR, executable: false, lamports: 1n, data: clockData(100n, 1_000n) }]]);
+const rpcAccount = (account: MimirBetaAccount) => ({ owner: account.owner, executable: false, lamports: Number(account.lamports), data: [base64(account.data), "base64"] });
+function rpc(currentSlot: bigint, poolData: Uint8Array) {
+  return {
+    simulateTransaction: () => ({ send: async () => ({ context: { slot: 105 }, value: { err: { InstructionError: [0, { Custom: 54 }] }, logs, accounts: null } }) }),
+    getMultipleAccounts: (addresses: readonly Address[]) => ({ send: async () => ({ context: { slot: currentSlot }, value: addresses.map((entry) =>
+      entry === CLOCK ? rpcAccount({ ...before.get(CLOCK)!, data: clockData(currentSlot, 1_040n) }) : rpcAccount({ ...before.get(pool)!, data: poolData })) }) }),
+  } as never;
+}
+const simulate = (client: never) => simulateExactPostAccounts(client, transaction.serializedTransaction, 100n, program, [pool], "confirmed")
+  .catch((error: unknown) => proveMimirBetaPreparationDrift(client, before, 100n, program, "confirmed", error));
+
+await assert.rejects(() => simulate(rpc(106n, Uint8Array.of(1, 3))), (error) => error instanceof MimirBetaStalePreparationError &&
+  error.code === "PREPARATION_STALE" && error.reason === "source-drift" && error.address === pool && error.observedSlot === 100n &&
+  error.currentSlot === 106n && error.observedUnixTimestamp === 1_000n && error.currentUnixTimestamp === 1_040n);
+for (const client of [rpc(106n, Uint8Array.of(1, 2)), rpc(100n, Uint8Array.of(1, 3))]) {
+  await assert.rejects(() => simulate(client), (error) => error instanceof MimirBetaSimulationError && !(error instanceof MimirBetaStalePreparationError) &&
+    error.customCode === 54 && error.instructionIndex === 0 && error.programId === program && error.logs.length === 2);
+}
+
+function oldBase64(value: Uint8Array): string {
+  let binary = "";
+  for (let offset = 0; offset < value.length; offset += 0x8000) binary += String.fromCharCode(...value.subarray(offset, offset + 0x8000));
+  return globalThis.btoa(binary);
+}
+function oldFromBase64(value: string): Uint8Array | null {
+  let binary: string;
+  try { binary = globalThis.atob(value); } catch { return null; }
+  const out = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  return oldBase64(out) === value ? out : null;
+}
+function newFromBase64(value: string): Uint8Array | null {
+  try { return fromBase64(value); } catch (error) { assert(error instanceof MimirBetaError && error.code === "INVALID_ARGUMENT"); return null; }
+}
+let seed = 0x9e3779b9;
+const random = (limit: number) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % limit; };
+const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-_ \n\t.éĀ";
+const inputs = ["", "=", "==", "===", "====", "A", "AA", "AA=", "AA==", "AB==", "AAA=", "AAB=", "A===", "AA=A", "=AAA", "AAAA====", " AAAA", "AAAA\n", "AA==AAAA"];
+for (let round = 0; round < 20_000; round += 1) {
+  const bytes = Uint8Array.from({ length: random(40) }, () => random(256));
+  const encoded = base64(bytes);
+  assert.equal(encoded, oldBase64(bytes));
+  inputs.push(encoded);
+  if (encoded.length > 0) {
+    const chars = [...encoded]; chars[random(chars.length)] = alphabet[random(alphabet.length)]!; inputs.push(chars.join(""));
+    inputs.push(encoded.slice(0, random(encoded.length)));
+    inputs.push(encoded.replace(/=+$/, ""));
+  }
+  inputs.push(Array.from({ length: random(13) }, () => alphabet[random(alphabet.length)]).join(""));
+}
+const large = Uint8Array.from({ length: 200_003 }, (_, index) => (index * 31) & 255);
+assert.equal(base64(large), oldBase64(large)); inputs.push(base64(large));
+for (const input of inputs) assert.deepEqual(newFromBase64(input), oldFromBase64(input), JSON.stringify(input.slice(0, 64)));
+
+console.log("beta preparation drift tests passed");

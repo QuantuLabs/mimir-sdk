@@ -23,9 +23,8 @@ export function concatBytes(...parts: readonly Uint8Array[]): Uint8Array {
 
 export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let index = 0; index < a.length; index += 1) diff |= a[index]! ^ b[index]!;
-  return diff === 0;
+  for (let index = 0; index < a.length; index += 1) if (a[index] !== b[index]) return false;
+  return true;
 }
 
 export function isZeroBytes(value: Uint8Array): boolean {
@@ -49,23 +48,54 @@ export function fromHex(value: string): Uint8Array {
   return out;
 }
 
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64_PAIRS: string[] = [];
+for (let index = 0; index < 4096; index += 1) BASE64_PAIRS.push(BASE64_ALPHABET[index >> 6]! + BASE64_ALPHABET[index & 63]!);
+const BASE64_VALUES = new Int16Array(128).fill(-1);
+for (let index = 0; index < 64; index += 1) BASE64_VALUES[BASE64_ALPHABET.charCodeAt(index)] = index;
+
 export function base64(value: Uint8Array): string {
-  let binary = "";
-  for (let offset = 0; offset < value.length; offset += 0x8000) {
-    binary += String.fromCharCode(...value.subarray(offset, offset + 0x8000));
+  let out = "";
+  const whole = value.length - value.length % 3;
+  for (let index = 0; index < whole; index += 3) {
+    const triple = value[index]! << 16 | value[index + 1]! << 8 | value[index + 2]!;
+    out += BASE64_PAIRS[triple >> 12]! + BASE64_PAIRS[triple & 4095]!;
   }
-  return globalThis.btoa(binary);
+  if (value.length - whole === 1) out += BASE64_PAIRS[value[whole]! << 4]! + "==";
+  else if (value.length - whole === 2) {
+    const pair = value[whole]! << 8 | value[whole + 1]!;
+    out += BASE64_PAIRS[pair >> 4]! + BASE64_ALPHABET[(pair & 15) << 2]! + "=";
+  }
+  return out;
+}
+
+function base64Value(value: string, index: number): number {
+  const code = value.charCodeAt(index);
+  const decoded = code < 128 ? BASE64_VALUES[code]! : -1;
+  if (decoded < 0) betaError("INVALID_ARGUMENT", "invalid base64");
+  return decoded;
 }
 
 export function fromBase64(value: string): Uint8Array {
-  let binary: string;
-  try {
-    binary = globalThis.atob(value);
-  } catch {
-    return betaError("INVALID_ARGUMENT", "invalid base64");
+  if (value.length % 4 !== 0) betaError("INVALID_ARGUMENT", "invalid base64");
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  const out = new Uint8Array(value.length / 4 * 3 - padding);
+  const whole = value.length - (padding === 0 ? 0 : 4);
+  let offset = 0;
+  for (let index = 0; index < whole; index += 4) {
+    const quantum = base64Value(value, index) << 18 | base64Value(value, index + 1) << 12 |
+      base64Value(value, index + 2) << 6 | base64Value(value, index + 3);
+    out[offset] = quantum >> 16; out[offset + 1] = quantum >> 8; out[offset + 2] = quantum; offset += 3;
   }
-  const out = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-  if (base64(out) !== value) betaError("INVALID_ARGUMENT", "non-canonical base64");
+  if (padding === 2) {
+    const quantum = base64Value(value, whole) << 6 | base64Value(value, whole + 1);
+    if ((quantum & 15) !== 0) betaError("INVALID_ARGUMENT", "non-canonical base64");
+    out[offset] = quantum >> 4;
+  } else if (padding === 1) {
+    const quantum = base64Value(value, whole) << 12 | base64Value(value, whole + 1) << 6 | base64Value(value, whole + 2);
+    if ((quantum & 3) !== 0) betaError("INVALID_ARGUMENT", "non-canonical base64");
+    out[offset] = quantum >> 10; out[offset + 1] = quantum >> 2;
+  }
   return out;
 }
 

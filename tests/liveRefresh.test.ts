@@ -989,6 +989,11 @@ function initialFixture(sourceCount: number, nativeAdapterType?: number,
       },
       async getSlot() { return 102; },
       async getBlockTime() { return 1_700_000_000; },
+      async getAccountInfoAndContext() {
+        const data = Buffer.alloc(40); data.writeBigUInt64LE(102n, 0); data.writeBigInt64LE(1_700_000_000n, 32);
+        return { context: { slot: 102 }, value: { owner: new PublicKey("Sysvar1111111111111111111111111111111111111"),
+          executable: false, lamports: 1, data } };
+      },
     },
   };
 }

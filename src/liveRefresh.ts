@@ -3600,10 +3600,13 @@ async function discoverExactExistingPool(
       },
     }],
     getContext: async () => {
-      const slot = await connection.getSlot(commitment);
-      const unixTimestamp = await connection.getBlockTime(slot);
-      if (unixTimestamp === null || unixTimestamp < 0) throw new Error("MimirFinalizedBlockTimeUnavailable");
-      return canonicalJson({ slot: BigInt(slot), unixTimestamp: BigInt(unixTimestamp) });
+      const response = await connection.getAccountInfoAndContext(SYSVAR_CLOCK_ID, { commitment });
+      const clock = response.value;
+      if (!clock || clock.executable || !clock.owner.equals(CLOCK_SYSVAR_OWNER) || clock.data.length !== 40) throw new Error("MimirClockAccountInvalid");
+      const view = new DataView(clock.data.buffer, clock.data.byteOffset, clock.data.byteLength);
+      const slot = view.getBigUint64(0, true); const unixTimestamp = view.getBigInt64(32, true);
+      if (slot !== BigInt(response.context.slot) || unixTimestamp < 0n) throw new Error("MimirClockAccountInvalid");
+      return canonicalJson({ slot, unixTimestamp });
     },
     loadCapturePlanAccounts: async ({ minContextSlot, plans }) => {
       const keys = [...new Set(plans.flatMap((entry) => [...entry.addresses]))];

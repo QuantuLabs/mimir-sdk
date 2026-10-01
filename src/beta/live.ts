@@ -13,7 +13,7 @@ import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.j
 import { decodeMimirBetaCaptureCandidate, mimirBetaCaptureScanDescriptors } from "./capture.js";
 import { decodeMimirBetaRegistryContext } from "./context.js";
 import type { MimirBetaEligiblePool, MimirBetaPoolDiscovery } from "./discovery.js";
-import { betaError } from "./errors.js";
+import { betaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaStalePreparationError } from "./errors.js";
 import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaLiveRefreshInstruction,
   buildMimirBetaMonoPoolTwapInstruction, decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan,
   decodeMimirBetaLiveRing, decodeMimirBetaLiveSource } from "./liveAbi.js";
@@ -156,6 +156,9 @@ async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minCon
   const record = response as Record<string, unknown>; const context = record.context as Record<string, unknown> | undefined;
   const value = record.value as Record<string, unknown> | undefined; const rawSlot = context?.slot;
   const contextSlot = typeof rawSlot === "bigint" ? rawSlot : typeof rawSlot === "number" && Number.isSafeInteger(rawSlot) ? BigInt(rawSlot) : -1n;
+  if (value && contextSlot >= minContextSlot && value.err !== null && value.err !== undefined) {
+    throw new MimirBetaSimulationError(mimirBetaSimulationFailure(value.err, value.logs, expectedProgram));
+  }
   if (!value || contextSlot < minContextSlot || value.err !== null) betaError("SIMULATION_FAILED", "exact live-refresh simulation failed");
   const logs = Array.isArray(value.logs) && value.logs.every((entry) => typeof entry === "string") ? value.logs as string[] : [];
   let returnDataHash: string | null = null;
@@ -172,6 +175,24 @@ async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minCon
       betaError("SIMULATION_FAILED", "live-refresh simulation units malformed");
   return { status: "succeeded", contextSlot, unitsConsumed,
     logsHash: hex(await sha256(utf8(canonicalJson(logs as never)))), returnDataHash, error: null };
+}
+
+export async function proveMimirBetaPreparationDrift(rpc: MimirBetaPlanningRpc, rows: ReadonlyMap<Address, MimirBetaAccount>,
+  observedSlot: bigint, mimirProgram: Address, commitment: "confirmed" | "finalized", failure: unknown): Promise<never> {
+  if (!(failure instanceof MimirBetaSimulationError)) throw failure;
+  const addresses = [...rows.keys()].filter((entry) => entry !== MIMIR_NATIVE_CLOCK_ADDRESS);
+  const current = await readMimirBetaAccountCohort(rpc, [...addresses, MIMIR_NATIVE_CLOCK_ADDRESS], commitment, observedSlot);
+  if (current.slot <= observedSlot) throw failure;
+  const unixTimestamp = (account: MimirBetaAccount | null | undefined) => account && account.data.length === 40
+    ? new DataView(account.data.buffer, account.data.byteOffset, 40).getBigInt64(32, true) : null;
+  const changed = addresses.findIndex((entry, index) => {
+    const before = rows.get(entry)!; const after = current.value[index];
+    return !after || after.owner !== before.owner || after.lamports !== before.lamports || !bytesEqual(after.data, before.data);
+  });
+  if (changed < 0) throw failure;
+  throw new MimirBetaStalePreparationError({ reason: rows.get(addresses[changed]!)!.owner === mimirProgram ? "context-drift" : "source-drift",
+    address: addresses[changed]!, observedSlot, currentSlot: current.slot,
+    observedUnixTimestamp: unixTimestamp(rows.get(MIMIR_NATIVE_CLOCK_ADDRESS)), currentUnixTimestamp: unixTimestamp(current.value.at(-1)) });
 }
 
 export async function simulateExactPostAccounts(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minContextSlot: bigint,
@@ -193,6 +214,9 @@ export async function simulateExactPostAccounts(rpc: MimirBetaPlanningRpc, wire:
   const record = response as Record<string, unknown>; const context = record.context as Record<string, unknown> | undefined;
   const value = record.value as Record<string, unknown> | undefined; const rawSlot = context?.slot;
   const contextSlot = typeof rawSlot === "bigint" ? rawSlot : typeof rawSlot === "number" && Number.isSafeInteger(rawSlot) ? BigInt(rawSlot) : -1n;
+  if (value && contextSlot >= minContextSlot && value.err !== null && value.err !== undefined) {
+    throw new MimirBetaSimulationError(mimirBetaSimulationFailure(value.err, value.logs, expectedProgram));
+  }
   if (!value || contextSlot < minContextSlot || value.err !== null || !Array.isArray(value.accounts) || value.accounts.length !== simulatedAddresses.length) {
     betaError("SIMULATION_FAILED", "exact mono simulation or post-accounts failed");
   }
@@ -631,9 +655,10 @@ async function prepareMimirBetaLiveRefreshInternal(
       targetArtifact.sourceConfig, canonical.registry[0], selected.pool, ...(selectedObservation ? [selectedObservation] : []), MIMIR_NATIVE_CLOCK_ADDRESS,
       ...(token2022MintAddress === null ? [] : [token2022MintAddress, token2022VaultAddress!]),
       ...(temporalModuleAddress === undefined ? [] : [temporalModuleAddress, temporalSourceProgram, temporalSourceProgramData])] as const;
-    const simulated = cohort
-      ? await cohort.simulate({ instructions, minContextSlot: loaded.coherentSlot, expectedProgram: program, addresses: postAddresses })
-      : await simulateExactPostAccounts(dependencies.rpc, transaction!.serializedTransaction, loaded.coherentSlot, program, postAddresses, commitment);
+    const simulated = await (cohort
+      ? cohort.simulate({ instructions, minContextSlot: loaded.coherentSlot, expectedProgram: program, addresses: postAddresses })
+      : simulateExactPostAccounts(dependencies.rpc, transaction!.serializedTransaction, loaded.coherentSlot, program, postAddresses, commitment))
+      .catch((error: unknown) => proveMimirBetaPreparationDrift(dependencies.rpc, rows, loaded.coherentSlot, program, commitment, error));
     if (cohort) transaction = (simulated as Awaited<ReturnType<MimirBetaMonoSimulationCohort["simulate"]>>).transaction;
     simulation = simulated.simulation;
     if ([pdas.snapshot[0], pdas.twap[0], targetArtifact.sourceRing, ...(temporalModuleAddress === undefined ? [] : [temporalModuleAddress])]
@@ -775,7 +800,8 @@ async function prepareMimirBetaLiveRefreshInternal(
         }) });
     }
     catch (error) { betaError("SIMULATION_FAILED", `mono simulation proof cohort mismatch: ${error instanceof Error ? error.message : "unknown"}`); }
-  } else simulation = await simulateExact(dependencies.rpc, transaction!.serializedTransaction, loaded.coherentSlot, program, commitment);
+  } else simulation = await simulateExact(dependencies.rpc, transaction!.serializedTransaction, loaded.coherentSlot, program, commitment)
+    .catch((error: unknown) => proveMimirBetaPreparationDrift(dependencies.rpc, rows, loaded.coherentSlot, program, commitment, error));
   const evidenceHash = await domainHash("MIMIR_BETA_LIVE_REFRESH_V1\0", canonicalJson({ contextSlot: loaded.coherentSlot,
     poolEvidence: pools.map((pool) => pool.evidenceHash), sourceIndex: args.sourceIndex, planHash: hex(plan.planHash),
     messageHash: transaction!.messageHash } as never));

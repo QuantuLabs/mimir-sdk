@@ -31,7 +31,8 @@ export type MimirBetaErrorCode =
   | "PROGRAM_ABI_MISMATCH"
   | "TRANSACTION_MALFORMED"
   | "TOKEN_PROGRAM_PAIR_UNSUPPORTED"
-  | "TOKEN_2022_POLICY_UNSUPPORTED";
+  | "TOKEN_2022_POLICY_UNSUPPORTED"
+  | "PREPARATION_STALE";
 
 export class MimirBetaError extends Error {
   constructor(
@@ -166,6 +167,36 @@ export function mimirBetaSimulationFailure(err: unknown, logs: unknown, mimirPro
   const rejection = customCode !== null && failed === mimirProgramId && originCode !== undefined && Number(originCode) === customCode
     ? PROGRAM_REJECTIONS[customCode] ?? null : null;
   return { instructionIndex: index, customCode, programId: failed, rejection, logs: bounded };
+}
+
+export interface MimirBetaStalePreparationFacts {
+  readonly reason: "context-drift" | "source-drift";
+  readonly address: string;
+  readonly observedSlot: bigint;
+  readonly currentSlot: bigint;
+  readonly observedUnixTimestamp: bigint | null;
+  readonly currentUnixTimestamp: bigint | null;
+}
+
+export class MimirBetaStalePreparationError extends MimirBetaError implements MimirBetaStalePreparationFacts {
+  readonly retryable = true as const;
+  readonly reason: MimirBetaStalePreparationFacts["reason"];
+  declare readonly address: string;
+  readonly observedSlot: bigint;
+  readonly currentSlot: bigint;
+  readonly observedUnixTimestamp: bigint | null;
+  readonly currentUnixTimestamp: bigint | null;
+
+  constructor(facts: MimirBetaStalePreparationFacts) {
+    super("PREPARATION_STALE", `${facts.reason} between slot ${facts.observedSlot} and ${facts.currentSlot}`, facts.address);
+    this.name = "MimirBetaStalePreparationError";
+    this.reason = facts.reason;
+    this.observedSlot = facts.observedSlot;
+    this.currentSlot = facts.currentSlot;
+    this.observedUnixTimestamp = facts.observedUnixTimestamp;
+    this.currentUnixTimestamp = facts.currentUnixTimestamp;
+    Object.freeze(this);
+  }
 }
 
 export function betaError(

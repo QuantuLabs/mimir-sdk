@@ -20,6 +20,7 @@ interface LoaderState {
   calls: number;
   requests: Parameters<MimirBetaCapturePlanAccountLoader["loadCapturePlanAccounts"]>[0][];
   currentRows?: ReadonlyMap<Address, MimirBetaCapturedAccount>;
+  clockUnixTimestamp?: bigint;
   transform?: (rows: readonly MimirBetaCapturedAccount[], request: Parameters<MimirBetaCapturePlanAccountLoader["loadCapturePlanAccounts"]>[0]) => readonly MimirBetaCapturedAccount[];
 }
 
@@ -33,6 +34,13 @@ function sourceFromFixtures(fixtures: readonly BetaCaptureFixture[], scanCounter
   };
 }
 
+const CLOCK = "SysvarC1ock11111111111111111111111111111111" as Address;
+function clockRow(slot: bigint, unixTimestamp: bigint): MimirBetaCapturedAccount {
+  const data = new Uint8Array(40); const view = new DataView(data.buffer);
+  view.setBigUint64(0, slot, true); view.setBigInt64(32, unixTimestamp, true);
+  return { address: CLOCK, owner: "Sysvar1111111111111111111111111111111111111" as Address, executable: false, data };
+}
+
 function accountLoader(fixtures: readonly BetaCaptureFixture[], state: LoaderState): MimirBetaCapturePlanAccountLoader["loadCapturePlanAccounts"] {
   const byAddress = new Map<Address, MimirBetaCapturedAccount>();
   for (const row of fixtures.flatMap((fixture) => [...fixture.input.accounts])) {
@@ -42,7 +50,8 @@ function accountLoader(fixtures: readonly BetaCaptureFixture[], state: LoaderSta
   return async (request) => {
     state.calls += 1; state.requests.push(request);
     const requested = [...new Set(request.plans.flatMap((plan) => [...plan.addresses]))];
-    const rows = requested.map((address) => state.currentRows?.get(address) ?? byAddress.get(address) ?? assert.fail(`unknown requested address ${address}`));
+    const rows = requested.map((address) => address === CLOCK ? clockRow(state.contextSlot, state.clockUnixTimestamp ?? 20n) :
+      state.currentRows?.get(address) ?? byAddress.get(address) ?? assert.fail(`unknown requested address ${address}`));
     return { contextSlot: state.contextSlot, accounts: state.transform?.(rows, request) ?? rows };
   };
 }
@@ -85,7 +94,7 @@ assert.equal(result.observedSlot, 12n); assert.equal(result.recommendedPools.len
 for (const request of state.requests[0]!.plans) {
   const expected = fixtures.find((fixture) => fixture.input.expectedPlan.planHash === request.planHash)!.input.expectedPlan;
   assert.equal(request.descriptorId, expected.descriptorId); assert.equal(request.descriptorHash, expected.descriptorHash);
-  assert.deepEqual(request.addresses, expected.allAddresses); assert.deepEqual(request.nodes, expected.auxiliary);
+  assert.deepEqual(request.addresses, [...expected.allAddresses, CLOCK]); assert.deepEqual(request.nodes, expected.auxiliary);
   assert.deepEqual(Object.keys(request).sort(), ["addresses", "descriptorHash", "descriptorId", "nodes", "planHash"]);
 }
 for (const pool of result.recommendedPools) {
@@ -301,7 +310,7 @@ const scansBefore = scanCounters.map((counter) => counter.count); const callsBef
 const revalidated = await provider.revalidateSelectedPools({ pools: result.recommendedPools, minContextSlot: 13n });
 assert.equal(revalidated.slot, 14n); assert.equal(state.calls, callsBefore + 2);
 assert.deepEqual(scanCounters.map((counter) => counter.count), scansBefore);
-assert.deepEqual(state.requests.at(-2)!.plans.map((plan) => plan.addresses), result.recommendedPools.map((pool) => [pool.pool]));
+assert.deepEqual(state.requests.at(-2)!.plans.map((plan) => plan.addresses), result.recommendedPools.map((pool) => [pool.pool, CLOCK]));
 assert(state.requests.at(-2)!.plans.every((plan) => plan.nodes.length === 0));
 assert.deepEqual(state.requests.at(-1)!.plans.map((plan) => plan.planHash), revalidated.freshPools!.map((pool) => pool.readPlan.planHash));
 assert.deepEqual(revalidated.pools, result.recommendedPools);
@@ -565,7 +574,7 @@ const snapshottedSearch = await pendingSearch;
 assert.deepEqual({ baseMint: snapshottedSearch.baseMint, quoteMint: snapshottedSearch.quoteMint, query: snapshottedSearch.query,
   maxPools: snapshottedSearch.maxPools }, { baseMint, quoteMint, query: "", maxPools: 1 });
 assert.equal(searchArgState.calls, 1);
-assert.deepEqual(searchArgState.requests[0]!.plans.map((plan) => plan.planHash), [selected.readPlan.planHash]);
+assert.deepEqual(snapshottedSearch.recommendedPools.map((pool) => pool.readPlan.planHash), [selected.readPlan.planHash]);
 const stableSearch = await searchArgProvider.searchSpotPools({ baseMint, quoteMint, query: "", maxPools: 1 });
 assert.equal(stableSearch.searchHash, snapshottedSearch.searchHash);
 assert.equal(searchArgState.calls, 2);

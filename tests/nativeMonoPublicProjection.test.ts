@@ -1447,6 +1447,12 @@ for (const base of [0, 10] as const) {
     pre.set(value.address, { ...value, data });
   }
 }
+const preBankRow = (key: Address, rows: ReadonlyMap<Address, ReturnType<typeof account>> = pre) => {
+  const row = rows.get(key);
+  if (!row || key !== "SysvarC1ock11111111111111111111111111111111") return row;
+  const data = Uint8Array.from(row.data); new DataView(data.buffer).setBigUint64(0, contextSlot - 1n, true);
+  return { ...row, data };
+};
 const tokenAccount = (mint: Uint8Array, authority: Uint8Array) => {
   const data = Buffer.alloc(165); Buffer.from(mint).copy(data, 0); Buffer.from(authority).copy(data, 32);
   data.writeBigUInt64LE((1n << 64n) - 1n, 64); data[108] = 1;
@@ -1493,8 +1499,8 @@ const connection = {
   getAccountInfoAndContext: async (key: PublicKey, config: any) => {
     rpcTrace?.push({ method: "getAccountInfoAndContext", commitment: config.commitment, minContextSlot: config.minContextSlot,
       addresses: [key.toBase58()] });
-    return { context: { slot: Number(contextSlot - 1n) },
-      value: pre.has(address(key.toBase58())) ? web3(pre.get(address(key.toBase58()))!) : null };
+    const row = preBankRow(address(key.toBase58()));
+    return { context: { slot: Number(contextSlot - 1n) }, value: row ? web3(row) : null };
   },
   getMultipleAccountsInfoAndContext: async (keys: PublicKey[], config: any) => {
     if (config.minContextSlot === Number(contextSlot)) {
@@ -1503,7 +1509,7 @@ const connection = {
     rpcTrace?.push({ method: "getMultipleAccountsInfoAndContext", commitment: config.commitment, minContextSlot: config.minContextSlot,
       addresses: keys.map((key) => key.toBase58()) });
     return { context: { slot: Number(contextSlot - 1n) },
-      value: keys.map((key) => pre.has(address(key.toBase58())) ? web3(pre.get(address(key.toBase58()))!) : null) };
+      value: keys.map((key) => { const row = preBankRow(address(key.toBase58())); return row ? web3(row) : null; }) };
   },
   getSlot: async (commitment: unknown) => {
     rpcTrace?.push({ method: "getSlot", commitment }); return Number(contextSlot - 1n);
@@ -1549,6 +1555,8 @@ function mixedSentinelState(mutate?: (rows: typeof pre, twap: Uint8Array) => voi
 function mixedSentinelConnection(state: ReturnType<typeof mixedSentinelState>, malformedPost = false) {
   const fromRows = (key: PublicKey) => state.rows.has(address(key.toBase58()))
     ? web3(state.rows.get(address(key.toBase58()))!) : null;
+  const preBank = (key: PublicKey) => key.toBase58() === "SysvarC1ock11111111111111111111111111111111" && state.rows.has(address(key.toBase58()))
+    ? web3(preBankRow(address(key.toBase58()), state.rows as never)!) : fromRows(key);
   return { ...connection,
     getAccountInfo: async (key: PublicKey, commitment: unknown) => {
       rpcTrace?.push({ method: "getAccountInfo", commitment }); return fromRows(key);
@@ -1558,14 +1566,14 @@ function mixedSentinelConnection(state: ReturnType<typeof mixedSentinelState>, m
     },
     getAccountInfoAndContext: async (key: PublicKey, config: any) => {
       rpcTrace?.push({ method: "getAccountInfoAndContext", commitment: config.commitment, minContextSlot: config.minContextSlot });
-      return { context: { slot: Number(contextSlot - 1n) }, value: fromRows(key) };
+      return { context: { slot: Number(contextSlot - 1n) }, value: preBank(key) };
     },
     getMultipleAccountsInfoAndContext: async (keys: PublicKey[], config: any) => {
       if (config.minContextSlot === Number(contextSlot)) {
         return { context: { slot: Number(contextSlot) }, value: keys.map((key) => web3(account(postAddresses.indexOf(address(key.toBase58()))))) };
       }
       rpcTrace?.push({ method: "getMultipleAccountsInfoAndContext", commitment: config.commitment, minContextSlot: config.minContextSlot });
-      return { context: { slot: Number(contextSlot - 1n) }, value: keys.map(fromRows) };
+      return { context: { slot: Number(contextSlot - 1n) }, value: keys.map(preBank) };
     },
     _rpcRequest: async (_method: string, args: any[]) => {
       rpcTrace?.push({ method: "simulateTransaction", commitment: args[1].commitment, minContextSlot: args[1].minContextSlot });
@@ -2210,12 +2218,15 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     post.set(ringAddress, { ...row, data });
   };
   const web=(key:PublicKey)=>rows.has(address(key.toBase58()))?web3(rows.get(address(key.toBase58()))!):null;
+  const webPre=(key:PublicKey)=>{if(key.toBase58()!=="SysvarC1ock11111111111111111111111111111111")return web(key);
+    const data=Uint8Array.from(rows.get(address(key.toBase58()))?.data??first.clockData);new DataView(data.buffer).setBigUint64(0,contextSlot-1n,true);
+    return web3({address:address(key.toBase58()),owner:address("Sysvar1111111111111111111111111111111111111"),executable:false,data});};
   let simulations=0, blockhashes=0; const postReads: Address[] = [];
   const connection={ getAccountInfo:async(key:PublicKey)=>web(key), getMultipleAccountsInfo:async(keys:PublicKey[])=>keys.map(web),
     getMultipleAccountsInfoAndContext:async(keys:PublicKey[],config:any)=>{if(config?.minContextSlot===Number(contextSlot)){postReads.push(...keys.map(key=>address(key.toBase58())));
       return {context:{slot:Number(contextSlot)},value:keys.map(key=>post.has(address(key.toBase58()))?web3(post.get(address(key.toBase58()))!):null)};}
-      return {context:{slot:Number(contextSlot-1n)},value:keys.map(web)};},
-    getAccountInfoAndContext:async(key:PublicKey)=>({context:{slot:Number(contextSlot-1n)},value:web(key)}),
+      return {context:{slot:Number(contextSlot-1n)},value:keys.map(webPre)};},
+    getAccountInfoAndContext:async(key:PublicKey)=>({context:{slot:Number(contextSlot-1n)},value:webPre(key)}),
     getSlot:async()=>Number(contextSlot-1n),getBlockTime:async()=>Number(new DataView(first.clockData.buffer).getBigInt64(32,true)),
     getLatestBlockhash:async()=>{blockhashes++;return {blockhash,lastValidBlockHeight:1000000000};},
     _rpcRequest:async(_method:string,args:any[])=>{simulations++;const messageKeys=getCompiledTransactionMessageDecoder().decode(Buffer.from(args[0],"base64")).staticAccounts;

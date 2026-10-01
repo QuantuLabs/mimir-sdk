@@ -1,7 +1,7 @@
 import type { Address } from "@solana/kit";
 import { addressBytes, bytesAddress, canonicalJson, domainHash, fromBase64, isZeroBytes } from "./bytes.js";
 import type { MimirBetaCluster } from "./deployment.js";
-import { betaError, MimirBetaError } from "./errors.js";
+import { betaError, MimirBetaError, MimirBetaStalePreparationError } from "./errors.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAdapterType, type MimirBetaAdapterVersion, type MimirBetaCount, type MimirBetaSourceFamily } from "./types.js";
 import {
   type PoolCoreAccount,
@@ -22,6 +22,9 @@ import {
   type MimirBetaCaptureScanDescriptor,
 } from "./capture.js";
 import { MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "./capture.js";
+
+const CLOCK_SYSVAR = "SysvarC1ock11111111111111111111111111111111" as Address;
+const SYSVAR_OWNER = "Sysvar1111111111111111111111111111111111111" as Address;
 
 export interface MimirBetaPoolDiscoverySource {
   /** Exact complete exported descriptor set for one family (CPMM has two allocations). */
@@ -1046,9 +1049,10 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
     throw error;
   }
 
-  async function loadPlanAccounts(requestPlans: readonly LoaderPlan[], minimumContextSlot: bigint): Promise<Readonly<{
-    contextSlot: bigint; accounts: ReadonlyMap<Address, MimirBetaCapturedAccount>;
+  async function loadPlanAccounts(planInputs: readonly LoaderPlan[], minimumContextSlot: bigint): Promise<Readonly<{
+    contextSlot: bigint; unixTimestamp: bigint; accounts: ReadonlyMap<Address, MimirBetaCapturedAccount>;
   }>> {
+    const requestPlans = planInputs.map((plan) => Object.freeze({ ...plan, addresses: Object.freeze([...plan.addresses, CLOCK_SYSVAR]) }));
     const requested = new Set<Address>(requestPlans.flatMap((plan) => [...plan.addresses]));
     const loadedResponse = await receiver.loadCapturePlanAccounts.call(receiver, Object.freeze({
       minContextSlot: minimumContextSlot, plans: Object.freeze(requestPlans),
@@ -1090,7 +1094,29 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
     if (accounts.size !== requested.size || [...requested].some((value) => !accounts.has(value))) {
       betaError("CAPTURE_PLAN_MISMATCH", "capture loader returned an incomplete or extra address set");
     }
-    return { contextSlot: loaded.contextSlot, accounts };
+    const clock = accounts.get(CLOCK_SYSVAR)!;
+    const clockView = new DataView(clock.data.buffer, clock.data.byteOffset, clock.data.byteLength);
+    if (clock.owner !== SYSVAR_OWNER || clock.executable || clock.data.length !== 40 ||
+        clockView.getBigUint64(0, true) !== loaded.contextSlot || clockView.getBigInt64(32, true) < 0n) {
+      betaError("RPC_CONTEXT_MISMATCH", "capture cohort Clock is not authentic for the context slot", CLOCK_SYSVAR);
+    }
+    accounts.delete(CLOCK_SYSVAR);
+    return { contextSlot: loaded.contextSlot, unixTimestamp: clockView.getBigInt64(32, true), accounts };
+  }
+
+  function rebindPlan(entry: PlannedEntry, loaded: Readonly<{ contextSlot: bigint; unixTimestamp: bigint;
+    accounts: ReadonlyMap<Address, MimirBetaCapturedAccount> }>): MimirBetaCaptureReadPlan {
+    const frozen = entry.plan;
+    const plan = deriveMimirBetaCaptureReadPlan({ descriptor: entry.descriptor, primary: loaded.accounts.get(frozen.pool)!,
+      pair: { baseMint: frozen.baseMint, quoteMint: frozen.quoteMint },
+      context: { observedSlot: loaded.contextSlot, observedUnixTimestamp: loaded.unixTimestamp } });
+    if (canonicalJson(plan.allAddresses as never) !== canonicalJson(frozen.allAddresses as never)) {
+      if (loaded.contextSlot <= frozen.context.observedSlot) betaError("CAPTURE_PLAN_MISMATCH", "capture closure changed within one context", frozen.pool);
+      throw new MimirBetaStalePreparationError({ reason: "source-drift", address: frozen.pool,
+        observedSlot: frozen.context.observedSlot, currentSlot: loaded.contextSlot,
+        observedUnixTimestamp: frozen.context.observedUnixTimestamp, currentUnixTimestamp: loaded.unixTimestamp });
+    }
+    return plan;
   }
 
   async function resolveCapacities(
@@ -1110,8 +1136,11 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
       }))),
     }));
     const loaded = await loadPlanAccounts(requestPlans, minimumContextSlot);
-    const candidates = await Promise.all(entries.map(async ({ descriptor, plan }) => {
+    const candidates = await Promise.all(entries.map(async (entry) => {
+      const { descriptor } = entry;
+      let plan = entry.plan;
       try {
+        plan = rebindPlan(entry, loaded);
         const planAccounts = plan.allAddresses.map((address) => loaded.accounts.get(address)!);
         const candidate = await decodeMimirBetaCaptureCandidate({ descriptor, pair: { baseMint: plan.baseMint, quoteMint: plan.quoteMint },
           context: plan.context, expectedPlan: plan, accounts: planAccounts });
@@ -1135,6 +1164,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
         const creation = buildMimirBetaPoolCreationBinding(candidate);
         return Object.freeze({ candidate, creation, plan });
       } catch (error) {
+        if (error instanceof MimirBetaStalePreparationError) throw error;
         if (!searchConfidenceAsIneligible && !(error instanceof MimirBetaError &&
           (error.code === "TOKEN_PROGRAM_PAIR_UNSUPPORTED" || error.code === "TOKEN_2022_POLICY_UNSUPPORTED"))) throw error;
         const exclusionCode = searchRefusalCode(error);
@@ -1229,7 +1259,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
       })), requestedMinimum);
       const currentEntries = entries.map(({ source, descriptor }, index) => Object.freeze({ source, descriptor,
         plan: deriveMimirBetaCaptureReadPlan({ descriptor, primary: primaries.accounts.get(snapshot.pools[index]!.pool)!, pair,
-          context: { observedSlot: primaries.contextSlot, observedUnixTimestamp: minimum.unixTimestamp } }),
+          context: { observedSlot: primaries.contextSlot, observedUnixTimestamp: primaries.unixTimestamp } }),
       }));
       const resolved = await resolveCapacities(currentEntries, primaries.contextSlot, snapshot.maxConfidenceBps);
       const freshPools: MimirBetaEligiblePool[] = [];
