@@ -3972,8 +3972,11 @@ async function buildExistingMultiSourcePlan(
     const module = loaded.mixedTemporal.some(entry => entry?.module[0] === value);
     if ((post.owner !== previous.owner && !(module && previous.owner === SYSTEM_ACCOUNT_OWNER.toBase58() && previous.data.length === 0 &&
           post.owner === programId.toBase58())) || post.executable !== previous.executable ||
-        (!mutable.has(value) && !bytesEqual(post.data, previous.data))) invalid();
+        (!mutable.has(value) && !simulated.outsideSimulation.has(value) && !bytesEqual(post.data, previous.data))) invalid();
   }
+  if ([pdas.snapshot[0], ...(mixed ? [] : [pdas.twap[0]]), ...artifacts.artifacts.map(artifact => artifact.sourceRing),
+    ...loaded.mixedTemporal.flatMap((entry, index) => entry && !nativePrefixes.has(index) ? [entry.module[0]] : [])]
+    .some(value => simulated.outsideSimulation.has(value))) invalid();
   const clockAccount = after(clockAddress);
   if (clockAccount.owner !== "Sysvar1111111111111111111111111111111111111" || clockAccount.executable || clockAccount.data.length !== 40) invalid();
   const clockView = new DataView(clockAccount.data.buffer, clockAccount.data.byteOffset);

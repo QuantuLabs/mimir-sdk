@@ -124,7 +124,7 @@ export interface MimirBetaMonoSimulationCohort {
     minContextSlot: bigint;
     expectedProgram: Address;
     addresses: readonly Address[];
-  }>): Promise<{ simulation: MimirBetaSimulationFacts; accounts: readonly MimirBetaAccount[]; transaction: Awaited<ReturnType<typeof compileMimirBetaTransactionV1>> }>;
+  }>): Promise<{ simulation: MimirBetaSimulationFacts; accounts: readonly MimirBetaAccount[]; outsideSimulation: ReadonlySet<Address>; transaction: Awaited<ReturnType<typeof compileMimirBetaTransactionV1>> }>;
 }
 
 function cloneMonoAccount(account: MimirBetaAccount): MimirBetaAccount {
@@ -176,14 +176,17 @@ async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minCon
 
 export async function simulateExactPostAccounts(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minContextSlot: bigint,
   expectedProgram: Address, addresses: readonly Address[], commitment: "confirmed" | "finalized"):
-  Promise<{ simulation: MimirBetaSimulationFacts; accounts: readonly MimirBetaAccount[] }> {
+  Promise<{ simulation: MimirBetaSimulationFacts; accounts: readonly MimirBetaAccount[]; outsideSimulation: ReadonlySet<Address> }> {
   const staticAccounts = getCompiledTransactionMessageDecoder().decode(wire).staticAccounts;
   const messageKeys = new Set<Address>([...staticAccounts, MIMIR_NATIVE_CLOCK_ADDRESS]);
-  const simulatedAddresses = [...new Set(addresses.filter((entry) => messageKeys.has(entry)))];
-  if (simulatedAddresses.length > staticAccounts.length) {
+  const unique = [...new Set(addresses)];
+  const required = unique.filter((entry) => messageKeys.has(entry));
+  if (required.length > staticAccounts.length) {
     betaError("SIMULATION_FAILED", "simulation post-account request exceeds message account-key count");
   }
-  const readAddresses = addresses.filter((entry) => !messageKeys.has(entry));
+  const optional = unique.filter((entry) => !messageKeys.has(entry));
+  const simulatedAddresses = [...required, ...optional.slice(0, staticAccounts.length - required.length)];
+  const readAddresses = optional.slice(staticAccounts.length - required.length);
   const response = await rpc.simulateTransaction(base64(wire), { commitment, encoding: "base64", sigVerify: false,
     replaceRecentBlockhash: false, minContextSlot, accounts: { addresses: simulatedAddresses, encoding: "base64" } }).send();
   if (!response || typeof response !== "object") betaError("SIMULATION_FAILED", "mono simulation response malformed");
@@ -215,7 +218,8 @@ export async function simulateExactPostAccounts(rpc: MimirBetaPlanningRpc, wire:
     typeof units === "number" && Number.isSafeInteger(units) && units >= 0 ? BigInt(units) :
       betaError("SIMULATION_FAILED", "mono simulation units malformed");
   return { simulation: { status: "succeeded", contextSlot, unitsConsumed,
-    logsHash: hex(await sha256(utf8(canonicalJson(logs as never)))), returnDataHash, error: null }, accounts };
+    logsHash: hex(await sha256(utf8(canonicalJson(logs as never)))), returnDataHash, error: null }, accounts,
+    outsideSimulation: new Set(readAddresses) };
 }
 
 function exactProgramAccount(account: MimirBetaAccount | null | undefined,
@@ -632,6 +636,8 @@ async function prepareMimirBetaLiveRefreshInternal(
       : await simulateExactPostAccounts(dependencies.rpc, transaction!.serializedTransaction, loaded.coherentSlot, program, postAddresses, commitment);
     if (cohort) transaction = (simulated as Awaited<ReturnType<MimirBetaMonoSimulationCohort["simulate"]>>).transaction;
     simulation = simulated.simulation;
+    if ([pdas.snapshot[0], pdas.twap[0], targetArtifact.sourceRing, ...(temporalModuleAddress === undefined ? [] : [temporalModuleAddress])]
+      .some((entry) => simulated.outsideSimulation.has(entry))) betaError("SIMULATION_FAILED", "mono simulation omitted a post-proof account");
     const simulatedByAddress = new Map(postAddresses.map((entry, index) => [entry, simulated.accounts[index]!]));
     const postSnapshot = simulatedByAddress.get(pdas.snapshot[0]);
     const postTwap = simulatedByAddress.get(pdas.twap[0]);
@@ -830,7 +836,7 @@ export async function runMimirBetaRefreshEvidenceCohort<T>(
   type Request = Parameters<MimirBetaMonoSimulationCohort["simulate"]>[0];
   const requests: Request[] = new Array(preparations.length);
   const waiters: Array<{
-    resolve(value: { simulation: MimirBetaSimulationFacts; accounts: readonly MimirBetaAccount[]; transaction: Awaited<ReturnType<typeof compileMimirBetaTransactionV1>> }): void;
+    resolve(value: { simulation: MimirBetaSimulationFacts; accounts: readonly MimirBetaAccount[]; outsideSimulation: ReadonlySet<Address>; transaction: Awaited<ReturnType<typeof compileMimirBetaTransactionV1>> }): void;
     reject(error: unknown): void;
   }> = new Array(preparations.length);
   let running = false;
@@ -855,7 +861,8 @@ export async function runMimirBetaRefreshEvidenceCohort<T>(
         minContextSlot, requests[0]!.expectedProgram, addresses, commitment);
       const byAddress = new Map(addresses.map((entry, index) => [entry, simulated.accounts[index]!]));
       requests.forEach((request, index) => waiters[index]!.resolve({ simulation: simulated.simulation,
-        transaction, accounts: request.addresses.map((entry) => byAddress.get(entry)!) }));
+        transaction, accounts: request.addresses.map((entry) => byAddress.get(entry)!),
+        outsideSimulation: new Set(request.addresses.filter((entry) => simulated.outsideSimulation.has(entry))) }));
     } catch (error) {
       failure = error;
       waiters.forEach((waiter) => waiter.reject(error));
@@ -866,7 +873,7 @@ export async function runMimirBetaRefreshEvidenceCohort<T>(
     simulate(request) {
       if (failure !== null) return Promise.reject(failure);
       requests[index] = request;
-      const promise = new Promise<{ simulation: MimirBetaSimulationFacts; accounts: readonly MimirBetaAccount[]; transaction: Awaited<ReturnType<typeof compileMimirBetaTransactionV1>> }>((resolve, reject) => {
+      const promise = new Promise<{ simulation: MimirBetaSimulationFacts; accounts: readonly MimirBetaAccount[]; outsideSimulation: ReadonlySet<Address>; transaction: Awaited<ReturnType<typeof compileMimirBetaTransactionV1>> }>((resolve, reject) => {
         waiters[index] = { resolve, reject };
       });
       void run();

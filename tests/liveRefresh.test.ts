@@ -1627,5 +1627,53 @@ assert.equal(contextHash.toString("hex"), "430a336185176cc74a7c44baa744d0737d322
   await assert.rejects(simulateExactPostAccounts(rpc, wireFor([payer]), 5n, program as never,
     [payer, MIMIR_NATIVE_CLOCK_ADDRESS] as never, "confirmed"), /exceeds message account-key count/);
   assert.equal(requested.length, 1);
+  const extra = "SysvarRent111111111111111111111111111111111";
+  const reads: string[][] = [];
+  const overflowRpc = { simulateTransaction: (rpc as { simulateTransaction: unknown }).simulateTransaction,
+    getMultipleAccounts: (addresses: string[], config: { minContextSlot: bigint }) => ({ send: async () => {
+      reads.push(addresses);
+      assert.equal(config.minContextSlot, 9n);
+      return { context: { slot: 12 }, value: addresses.map(() => rpcAccount) };
+    } }) } as never;
+  const overflow = await simulateExactPostAccounts(overflowRpc, wireFor([payer, program]), 5n, program as never,
+    [extra, payer, MIMIR_NATIVE_CLOCK_ADDRESS] as never, "confirmed");
+  assert.deepEqual(requested.at(-1), [payer, MIMIR_NATIVE_CLOCK_ADDRESS]);
+  assert.deepEqual(reads, [[extra]]);
+  assert.deepEqual([...overflow.outsideSimulation], [extra]);
+  assert.deepEqual(overflow.accounts.map((account) => account.address), [extra, payer, MIMIR_NATIVE_CLOCK_ADDRESS]);
+}
+{
+  const { readFileSync } = await import("node:fs");
+  const { simulateExactPostAccounts } = await import("../src/beta/live.js");
+  const c09 = JSON.parse(readFileSync(new URL("./fixtures/c09-post-accounts.json", import.meta.url), "utf8")) as {
+    wire: string; minContextSlot: number; simulationSlot: number; postAddresses: string[];
+    usdcMint: { lamports: number; owner: string; executable: boolean; rentEpoch: number; data: [string, string] } };
+  const wire = Uint8Array.from(Buffer.from(c09.wire, "base64"));
+  const usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+  const filler = { lamports: 1, owner: "11111111111111111111111111111111", executable: false, rentEpoch: 0, data: ["AQ==", "base64"] };
+  const run = async (mintDrift: boolean) => {
+    const requests: string[][] = [];
+    const rpc = { simulateTransaction: (encoded: string, config: { accounts: { addresses: string[] } }) => ({ send: async () => {
+      assert.equal(encoded, c09.wire);
+      requests.push(config.accounts.addresses);
+      return { context: { slot: c09.simulationSlot }, value: { err: null, logs: [],
+        accounts: config.accounts.addresses.map((entry) => entry === usdc ? c09.usdcMint : filler) } };
+    } }), getMultipleAccounts: (addresses: string[]) => ({ send: async () => {
+      assert.ok(!addresses.includes("SysvarC1ock11111111111111111111111111111111"));
+      const mint = Buffer.from(c09.usdcMint.data[0], "base64");
+      if (mintDrift) mint.writeBigUInt64LE(mint.readBigUInt64LE(36) + 1n, 36);
+      return { context: { slot: c09.simulationSlot + 3 }, value: addresses.map((entry) =>
+        entry === usdc ? { ...c09.usdcMint, data: [mint.toString("base64"), "base64"] } : filler) };
+    } }) } as never;
+    const result = await simulateExactPostAccounts(rpc, wire, BigInt(c09.minContextSlot), "TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r" as never,
+      c09.postAddresses as never, "confirmed");
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0]!.length, 19);
+    assert.deepEqual(new Set(requests[0]), new Set(c09.postAddresses));
+    assert.equal(result.outsideSimulation.size, 0);
+    assert.equal(result.simulation.contextSlot, BigInt(c09.simulationSlot));
+    return Buffer.from(result.accounts[c09.postAddresses.indexOf(usdc)]!.data).toString("hex");
+  };
+  assert.equal(await run(true), await run(false));
 }
 process.stdout.write("liveRefresh tests passed\n");
