@@ -239,6 +239,14 @@ function u64(data: Uint8Array, offset: number): bigint {
   return new DataView(data.buffer, data.byteOffset + offset, 8).getBigUint64(0, true);
 }
 
+export function assertMimirBetaCompositeFeeVaultBinding(data: Uint8Array,
+  composite: Readonly<{ feedId: Address; identityAsset: Address | null }>, config: Address, vaultPda: readonly [Address, number]) {
+  const vault = decodeMimirBetaCompositeFeeVault(data);
+  if (vault.feed !== composite.feedId || vault.compositeConfig !== config || vault.identityAsset !== composite.identityAsset ||
+    vault.bump !== vaultPda[1]) betaError("PDA_MISMATCH", "Composite fee vault binding mismatch", vaultPda[0]);
+  return vault;
+}
+
 export function decodeMimirBetaCompositeFeeVault(data: Uint8Array): Readonly<{
   feed: Address;
   compositeConfig: Address;
@@ -305,9 +313,7 @@ export async function inspectMimirBetaCompositeRevenue(args: Readonly<{
   const composite = decodeMimirCompositeConfig(feedAccount.data);
   if (composite.version !== 1 || composite.feedId !== first.feedId || composite.identityAsset !== first.identityAsset ||
     composite.bump !== configPda[1]) betaError("RPC_CONTEXT_MISMATCH", "Composite identity changed during revenue read");
-  const vault = decodeMimirBetaCompositeFeeVault(vaultAccount.data);
-  if (vault.feed !== composite.feedId || vault.compositeConfig !== feed || vault.identityAsset !== composite.identityAsset ||
-    vault.bump !== vaultPda[1]) betaError("PDA_MISMATCH", "Composite fee vault binding mismatch", vaultPda[0]);
+  const vault = assertMimirBetaCompositeFeeVaultBinding(vaultAccount.data, composite, feed, vaultPda);
   const asset = decodeMimirBetaCoreAsset(assetAccount, deployment, composite.identityAsset);
   if (asset.collection !== deployment.physicalCollection) betaError("IDENTITY_UNVERIFIED", "Composite Core collection mismatch");
   const claimable = vault.ownerGenerated - vault.ownerClaimed;

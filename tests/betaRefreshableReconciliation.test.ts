@@ -84,9 +84,12 @@ const refreshClassic: Tamper = { accounts: (address, entry, data) => {
   if (address === classicSnapshot) {
     data.writeBigUInt64LE(2n, 96);
     data.writeBigUInt64LE(data.readBigUInt64LE(116) + 40n, 116);
+    data.writeBigUInt64LE(data.readBigUInt64LE(124) + 40n, 124);
   }
-  if (address === classicRing) { data[53] ^= 1; data.writeBigUInt64LE(data.readBigUInt64LE(64) + 40n, 64); entry.lamports += 1; }
-  if (address === classicTwap) data[50] ^= 1;
+  if (address === classicRing) {
+    for (const offset of [64, 72]) data.writeBigUInt64LE(data.readBigUInt64LE(offset) + 40n, offset);
+    entry.lamports += 1;
+  }
 } };
 assert.equal((await observeClassic(refreshClassic)).state, "finalized", "third-party Classic refresh before reconciliation");
 
@@ -124,5 +127,35 @@ await assert.rejects(() => observeComposite({ transaction: (transaction) => {
   assert.ok(treasuryIndex > 0 && recipientIndex > 0);
   transaction.meta.postBalances[treasuryIndex] += 1_000; transaction.meta.postBalances[recipientIndex] -= 1_000;
 } }), /lamport delta/);
+
+const byMagic = (magic: string, mutate: (data: Buffer) => void): Tamper => ({ accounts: (_address, _entry, data) => {
+  if (data.subarray(0, 8).toString() === magic) mutate(data);
+} });
+const adversarial: readonly [string, "classic" | "composite", string, (data: Buffer) => void][] = [
+  ["snapshot-unsupported-version", "classic", "MIMIRSNP", (data) => data.writeUInt16LE(65535, 8)],
+  ["snapshot-bad-header-length", "classic", "MIMIRSNP", (data) => data.writeUInt16LE(1, 10)],
+  ["twap-unsupported-version", "classic", "MIMIRTWP", (data) => data.writeUInt16LE(65535, 8)],
+  ["twap-bad-header-length", "classic", "MIMIRTWP", (data) => data.writeUInt16LE(1, 10)],
+  ["ring-unsupported-version", "classic", "MIMIRRNG", (data) => data.writeUInt16LE(65535, 8)],
+  ["ring-bad-header-length", "classic", "MIMIRRNG", (data) => data.writeUInt16LE(1, 10)],
+  ["snapshot-foreign-config", "classic", "MIMIRSNP", (data) => data.fill(7, 48, 80)],
+  ["snapshot-foreign-plan", "classic", "MIMIRSNP", (data) => { data[262] ^= 1; }],
+  ["twap-foreign-plan", "classic", "MIMIRTWP", (data) => { data[192] ^= 1; }],
+  ["ring-foreign-source-config", "classic", "MIMIRRNG", (data) => data.fill(7, 216, 248)],
+  ["ring-foreign-pool", "classic", "MIMIRRNG", (data) => data.fill(7, 248, 280)],
+  ["ring-foreign-plan", "classic", "MIMIRRNG", (data) => { data[280] ^= 1; }],
+  ["ring-unusable-payload", "classic", "MIMIRRNG", (data) => data.fill(0, 50)],
+  ["fee-vault-foreign-config", "composite", "MIMIRFEE", (data) => data.fill(7, 48, 80)],
+  ["fee-vault-foreign-asset", "composite", "MIMIRFEE", (data) => data.fill(7, 80, 112)],
+  ["fee-vault-wrong-bump", "composite", "MIMIRFEE", (data) => { data[153] ^= 1; }],
+  ["composite-root-foreign-component-set", "composite", "MIMIRCSP", (data) => { data[248] ^= 1; }],
+  ["composite-root-foreign-component", "composite", "MIMIRCSP", (data) => data.fill(7, 320, 352)],
+  ["composite-ring-foreign-plan", "composite", "MIMIRRNG", (data) => { data[280] ^= 1; }],
+  ["composite-ring-unsupported-version", "composite", "MIMIRRNG", (data) => data.writeUInt16LE(65535, 8)],
+];
+for (const [label, fixture, magic, mutate] of adversarial) {
+  await assert.rejects(() => fixture === "classic" ? observeClassic(byMagic(magic, mutate)) : observeComposite(byMagic(magic, mutate)),
+    /RECONCILIATION_CONFLICT|PDA_MISMATCH|ACCOUNT_MALFORMED/, label);
+}
 
 console.log("beta refreshable reconciliation tests passed");
