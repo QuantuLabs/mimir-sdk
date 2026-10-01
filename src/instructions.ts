@@ -643,8 +643,34 @@ export interface RefreshClassicMixedBoundedSnapshotV1Args extends RefreshClassic
   proofs: readonly MimirMixedBoundedProofV1[];
 }
 
+export const MIXED_EXECUTION_OPENING_FLAG = 0x80;
+
+const isExecutionProof = (proof: MimirMixedBoundedProofV1) => "openingMode" in proof && proof.openingMode === "execution";
+
+/** Producer tail width for an execution-native source, or null when the family/version has no execution form. */
+export function mixedExecutionNativeTailWidth(kind: number, adapterVersion: number): number | null {
+  if (adapterVersion !== 0 && adapterVersion !== 1) return null;
+  if (kind === 1) return 2 + adapterVersion;
+  if (kind === 2) return adapterVersion === 0 ? 4 : null;
+  return kind === 3 ? 4 + adapterVersion : null;
+}
+
+/** Zero-based tag77 meta positions bound to the execution tail, in tail order; null when the meta count is not a native closure. */
+export function mixedExecutionNativeTag77Positions(kind: number, adapterVersion: number, tag77MetaCount: number): readonly number[] | null {
+  if (kind === 1) return adapterVersion === 0 && tag77MetaCount === 15 ? [8, 13] : adapterVersion === 1 && tag77MetaCount === 16 ? [8, 14, 10] : null;
+  if (kind === 2) return adapterVersion === 0 && tag77MetaCount === 12 ? [8, 10, 6, 7] : null;
+  if (kind !== 3 || (adapterVersion !== 0 && adapterVersion !== 1)) return null;
+  const b = tag77MetaCount - 13 - adapterVersion;
+  if (b !== 1 && b !== 3) return null;
+  return adapterVersion === 0 ? [8, 9 + b, 10 + b, 11 + b] : [8, 10 + b, 11 + b, 12 + b, 9];
+}
+
 function encodeMixedProof(proof: MimirMixedBoundedProofV1): Buffer {
   if (proof.kind === 0 || proof.kind === 4 || proof.kind === 5 || proof.kind === 6 || proof.kind === 7) return Buffer.alloc(0);
+  if (isExecutionProof(proof)) {
+    if (Object.keys(proof).some(key => key !== "kind" && key !== "openingMode")) throw new Error("InvalidMixedBoundedProof");
+    return Buffer.alloc(0);
+  }
   const native = proof as Extract<MimirMixedBoundedProofV1, { oraclePubkey: Uint8Array }>;
   const binding = "token2022" in native ? native.token2022 : undefined;
   if (native.kind === 2 && binding) throw new Error("InvalidMixedBoundedProof");
@@ -680,10 +706,15 @@ function encodeMixedProof(proof: MimirMixedBoundedProofV1): Buffer {
 export function encodeRefreshClassicMixedBoundedSnapshotV1Data(args: RefreshClassicMixedBoundedSnapshotV1Args): Buffer {
   const header = encodeRefreshClassicAtomicLiteSnapshotV1Data(args); header[0] = 83;
   if (args.proofs.length !== args.sourceCount) throw new Error("InvalidMixedBoundedProofCount");
+  const natives = args.proofs.filter(proof => proof.kind >= 1 && proof.kind <= 3);
+  if (natives.some(proof => isExecutionProof(proof) !== isExecutionProof(natives[0]!))) throw new Error("InvalidMixedBoundedNativeOpeningMode");
   return Buffer.concat([header, ...args.proofs.map(proof => {
-    if (![0, 1, 2, 3, 4, 5, 6, 7].includes(proof.kind)) throw new Error("InvalidMixedBoundedProofKind");
+    if (![0, 1, 2, 3, 4, 5, 6, 7].includes(proof.kind) || ("openingMode" in proof && proof.openingMode !== undefined &&
+        (proof.kind < 1 || proof.kind > 3 || (proof.openingMode !== "execution" && proof.openingMode !== "prepared"))))
+      throw new Error("InvalidMixedBoundedProofKind");
     const payload = encodeMixedProof(proof), entry = Buffer.alloc(3);
-    entry[0] = proof.kind; entry.writeUInt16LE(payload.length, 1); return Buffer.concat([entry, payload]);
+    entry[0] = isExecutionProof(proof) ? MIXED_EXECUTION_OPENING_FLAG | proof.kind : proof.kind;
+    entry.writeUInt16LE(payload.length, 1); return Buffer.concat([entry, payload]);
   })]);
 }
 
@@ -700,6 +731,10 @@ export function decodeRefreshClassicMixedBoundedSnapshotV1Data(input: Uint8Array
   for (let index = 0; index < header.sourceCount; index++) {
     if (offset + 3 > data.length) invalid();
     const kind = data[offset]!, length = data.readUInt16LE(offset + 1); offset += 3;
+    if (kind >= 0x81 && kind <= 0x83) {
+      if (length !== 0) invalid();
+      proofs.push({ kind: (kind & 0x7f) as 1 | 2 | 3, openingMode: "execution" }); continue;
+    }
     if (offset + length > data.length || ![0, 1, 2, 3, 4, 5, 6, 7].includes(kind) ||
         (kind === 0 || kind >= 4 ? length !== 0 : kind === 1 ? ![70, 119].includes(length) :
           kind === 2 ? length !== 112 : ![80, 129].includes(length))) invalid();
@@ -732,6 +767,8 @@ export function decodeRefreshClassicMixedBoundedSnapshotV1Data(input: Uint8Array
     encodeMixedProof(proof); proofs.push(proof);
   }
   if (offset !== data.length) invalid();
+  const natives = proofs.filter(proof => proof.kind >= 1 && proof.kind <= 3);
+  if (natives.some(proof => isExecutionProof(proof) !== isExecutionProof(natives[0]!))) invalid();
   return { ...header, proofs };
 }
 
@@ -739,18 +776,25 @@ export function createRefreshClassicMixedBoundedSnapshotV1Instruction(args: {
   snapshot: PublicKey; feedConfig: PublicKey; registry: PublicKey; sourcingPlan: PublicKey;
   sources: readonly Readonly<{ sourceConfig: PublicKey; sourceRing: PublicKey;
     /** Kind 7: temporalModule is the read-only Whirlpool account. */
-    quiet?: Readonly<{ temporalModule: PublicKey; sourceProgram: PublicKey; sourceProgramData: PublicKey }> }>[];
+    quiet?: Readonly<{ temporalModule: PublicKey; sourceProgram: PublicKey; sourceProgramData: PublicKey }>;
+    /** Execution-native producer tail in exact §3.2 role order; adapterVersion is the authenticated SourceConfig version. */
+    executionNative?: Readonly<{ adapterVersion: number; accounts: readonly PublicKey[] }> }>[];
   refresh: RefreshClassicMixedBoundedSnapshotV1Args; programId?: PublicKey;
 }): TransactionInstruction {
-  if (args.sources.length !== args.refresh.sourceCount || args.sources.some((source, index) =>
-      Boolean(source.quiet) !== [4, 5, 6, 7].includes(args.refresh.proofs[index]?.kind ?? -1)))
-    throw new Error("InvalidMixedBoundedAccountVector");
+  if (args.sources.length !== args.refresh.sourceCount || args.sources.some((source, index) => {
+    const proof = args.refresh.proofs[index];
+    if (!proof || Boolean(source.quiet) !== [4, 5, 6, 7].includes(proof.kind)) return true;
+    if (!isExecutionProof(proof)) return Boolean(source.executionNative);
+    const tail = source.executionNative, width = tail && mixedExecutionNativeTailWidth(proof.kind, tail.adapterVersion);
+    return !tail || width === null || tail.accounts.length !== width;
+  })) throw new Error("InvalidMixedBoundedAccountVector");
   const read = (pubkey: PublicKey) => ({ pubkey, isSigner: false, isWritable: false });
   return new TransactionInstruction({ programId: args.programId ?? CANONICAL_MIMIR_PROGRAM_ID,
     keys: [{ pubkey: args.snapshot, isSigner: false, isWritable: true }, read(args.feedConfig), read(args.registry), read(args.sourcingPlan),
       read(new PublicKey("Sysvar1nstructions1111111111111111111111111")),
       ...args.sources.flatMap(source => [read(source.sourceConfig), read(source.sourceRing)]),
-      ...args.sources.flatMap(source => source.quiet ? [read(source.quiet.temporalModule), read(source.quiet.sourceProgram), read(source.quiet.sourceProgramData)] : [])],
+      ...args.sources.flatMap(source => source.quiet ? [read(source.quiet.temporalModule), read(source.quiet.sourceProgram), read(source.quiet.sourceProgramData)] : []),
+      ...args.sources.flatMap(source => source.executionNative ? source.executionNative.accounts.map(read) : [])],
     data: encodeRefreshClassicMixedBoundedSnapshotV1Data(args.refresh) });
 }
 

@@ -696,14 +696,18 @@ export type MimirMixedBoundedProofV1 =
   | Readonly<{ kind: 6 }>
   /** Orca Whirlpool marker-quiet interval; tail [Whirlpool, Orca program, Orca ProgramData]. */
   | Readonly<{ kind: 7 }>
-  | Readonly<{ kind: 1; oraclePubkey: Uint8Array; latestIndex: number;
+  /** Execution-opening native proof: wire kind 0x80|kind, empty payload; the program selects the witness at execution. */
+  | Readonly<{ kind: 1 | 2 | 3; openingMode: "execution" }>
+  | Readonly<{ kind: 1; openingMode?: "prepared"; oraclePubkey: Uint8Array; latestIndex: number;
       oldTimestamp: bigint; oldCumulative: bigint; latestTimestamp: bigint; latestCumulative: bigint;
       currentTick: number; token2022?: MimirMixedToken2022BindingV1 }>
   /** Native-bounded V2: old/new timestamps and cumulatives are the fixed historical bracket; lower/upper are committed bounds. */
-  | Readonly<{ kind: 2; oraclePubkey: Uint8Array; oldTimestamp: bigint; newTimestamp: bigint;
+  | Readonly<{ kind: 2; openingMode?: "prepared"; oraclePubkey: Uint8Array; oldTimestamp: bigint; newTimestamp: bigint;
       selectedOldCumulative: bigint; selectedNewCumulative: bigint; lowerX64: bigint; upperX64: bigint }>
-  | Readonly<{ kind: 3; oraclePubkey: Uint8Array; oldTimestamp: bigint; newTimestamp: bigint;
+  | Readonly<{ kind: 3; openingMode?: "prepared"; oraclePubkey: Uint8Array; oldTimestamp: bigint; newTimestamp: bigint;
       oldCumulativeBin: bigint; newCumulativeBin: bigint; token2022?: MimirMixedToken2022BindingV1 }>;
+
+export type MimirMixedNativeOpeningMode = "prepared" | "execution";
 
 export interface MimirMixedToken2022BindingV1 {
   readonly selectedMint: Uint8Array;

@@ -291,14 +291,27 @@ export function isRetryableMimirRevisionDrift(error: unknown): boolean {
   return parsed?.code === 58 || parsed?.code === 59;
 }
 
-export function isRetryableMimirHotStateDrift(error: unknown): boolean {
+/** Execution-opening Custom54 is a runtime binding failure, never an automatic preparation-drift retry. */
+export function isRetryableMimirHotStateDrift(error: unknown,
+  options: Readonly<{ nativeOpeningMode?: "prepared" | "execution" }> = {}): boolean {
   const parsed = parseMimirProgramError(error);
   return (
     parsed?.code === 15 ||
     parsed?.code === 50 ||
-    parsed?.code === 54 ||
+    (parsed?.code === 54 && options.nativeOpeningMode !== "execution") ||
     parsed?.code === 56 ||
     parsed?.code === 58 ||
     parsed?.code === 59
   );
+}
+
+export type MimirExecutionOpeningUnsupportedStage = "request" | "construction" | "simulation";
+
+/** The requested execution-opening mode cannot be executed by this feed, source closure or deployment cohort. */
+export class MimirExecutionOpeningUnsupportedError extends Error {
+  readonly code = "MimirExecutionOpeningUnsupported";
+  constructor(readonly details: Readonly<{ stage: MimirExecutionOpeningUnsupportedStage; reason: string;
+    feedId?: Uint8Array; sourceIndex?: number; adapterType?: number; adapterVersion?: number; programId?: PublicKey }>) {
+    super(`Mimir execution-opening mode is unsupported (${details.stage}: ${details.reason}).`);
+  }
 }

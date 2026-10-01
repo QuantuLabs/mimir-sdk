@@ -993,14 +993,14 @@ export function verifyMimirNativeSourceObservation(input: Pick<MimirMonoRefreshC
     expectedSource: Address; expectedObservation: Address;
     /** CPMM only: net-reserve spot the tag77 prefix observes; bounds are widened to enclose it. */
     spotPriceX64?: bigint }): { nativePrice: bigint; selectedFingerprint: Uint8Array;
-      mixedOpening: MimirMixedBoundedProofV1; selectionExpiresAtUnixTs: bigint | null;
+      mixedOpening: Exclude<MimirMixedBoundedProofV1, { openingMode: "execution" }>; selectionExpiresAtUnixTs: bigint | null;
       multiplierExpiresAtUnixTs: bigint | null } {
   const fail = (): never => { throw new Error("InvalidMimirNativeSourceObservation"); };
   const { tag77, accounts, pool, observation, pdas } = input;
   const { source, feed, planHash, clockUnixTimestamp, expectedSource, expectedObservation } = context;
   const nativeProgram = bytesAddress(source.programId), poolAddress = bytesAddress(source.poolOrMarket);
   if (!observation || ![1, 2, 3].includes(source.adapterType)) fail();
-    let nativePrice: bigint; let selectedFingerprint: Uint8Array; let mixedOpening: MimirMixedBoundedProofV1;
+    let nativePrice: bigint; let selectedFingerprint: Uint8Array; let mixedOpening: Exclude<MimirMixedBoundedProofV1, { openingMode: "execution" }>;
     let selectionExpiresAtUnixTs: bigint | null = null;
     if (source.adapterType === SourceAdapterType.RaydiumCpmm) {
       if (![12, 15].includes(tag77.accounts.length) || pool.data.length !== 637 || observation!.data.length !== 4_075 ||

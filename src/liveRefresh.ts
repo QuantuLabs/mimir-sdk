@@ -103,11 +103,12 @@ import { createInjectedPoolDiscovery, type MimirBetaEligiblePool, type MimirBeta
   type MimirBetaPoolDiscovery } from "./beta/discovery.js";
 import { canonicalJson } from "./beta/bytes.js";
 import { MimirBetaError, MimirBetaSimulationError, MimirBetaStalePreparationError } from "./beta/errors.js";
-import { parseMimirProgramError } from "./errors.js";
+import { parseMimirProgramError, MimirExecutionOpeningUnsupportedError } from "./errors.js";
 import {
   createRefreshFeedTwapFromRingsAndSnapshotInstruction,
   createRefreshClassicAtomicLiteSnapshotV1Instruction,
   createRefreshClassicMixedBoundedSnapshotV1Instruction,
+  mixedExecutionNativeTag77Positions,
   decodeRefreshClassicMixedBoundedSnapshotV1Data,
   createRefreshSourceRingV1Instruction,
   type SourceMembershipProofV1,
@@ -154,7 +155,7 @@ import type {
   MimirMixedBoundedProofV1,
 } from "./types.js";
 import { projectMimirMixedBoundedV1, mixedBoundedProvenanceV1, selectMimirMixedBoundedProofSubsetV1, MimirMixedBoundedNoProofSubsetError,
-  type MimirMixedBoundedProjectionV1 } from "./internal/mixedBoundedCore.js";
+  type MimirMixedBoundedProjectionV1, type MimirMixedSupportV1, type MimirMixedNativeOpeningV1 } from "./internal/mixedBoundedCore.js";
 import {
   computeRaydiumCpmmNativeTwapObservationFingerprint,
   decodeMimirBrowserSourceRingV1,
@@ -285,6 +286,8 @@ export interface MimirLiveRefreshPlanArgs {
     membershipProof: SourceMembershipProofV1;
   };
   readonly initialSourceIndices?: readonly number[];
+  /** Mixed feeds only; defaults to "prepared". "execution" lets tag83 select native witnesses at execution. */
+  readonly nativeOpeningMode?: "prepared" | "execution";
 }
 
 export interface MimirInitialHotState {
@@ -511,7 +514,12 @@ export interface MimirMixedBoundedLiveRefreshPlanV1 extends Omit<MimirTwapLiveRe
     actualPostRevisions: Readonly<{ twapRevision: bigint; snapshotRevision: bigint }> }>;
   readonly mixedBounded: MimirMixedBoundedProjectionV1 & Readonly<{
     provenance: Uint8Array; sourceKinds: readonly MimirMixedBoundedProofV1["kind"][];
+    /** Consumer source/ring pairs and quiet triples only; never execution samples. */
     preparedTail: readonly MimirNativeCpmmPreloadedAccount[];
+    nativeOpeningMode: "prepared" | "execution";
+    /** Producer accounts appended after the quiet block, per execution-native source in source order. */
+    executionNativeTail: readonly Readonly<{ sourceIndex: number; kind: 1 | 2 | 3; adapterVersion: number;
+      accounts: readonly PublicKey[] }>[];
   }>;
 }
 
@@ -3412,6 +3420,7 @@ export interface BuildMimirExistingFeedLiveRefreshEnvelopeArgs {
   readonly feeds: readonly Readonly<{
     feedId: Uint8Array;
     proofRequirement?: "damm-onlyb-interval-v1" | "cpmm-quiet-interval-v2" | "mixed-bounded-v1";
+    nativeOpeningMode?: "prepared" | "execution";
   }>[];
 }
 
@@ -3733,7 +3742,10 @@ export function captureAuthenticatedMimirMixedBoundedPlanForSigning(plan: MimirM
       slot > authority.proof.validUntilSlot || authority.proof.validBeforeUnixTs !== null && unixTs + 5n >= authority.proof.validBeforeUnixTs) {
     throw new MimirMixedBoundedPreparationExpiredError(authority.proof.validBeforeUnixTs ?? unixTs);
   }
-  if (authority.mixedBounded.supports.some(support => unixTs < support.endUnixTs || unixTs - support.endUnixTs > 60n)) {
+  const executionNative = (support: MimirMixedSupportV1) => authority.mixedBounded.nativeOpeningMode === "execution" &&
+    support.kind >= 1 && support.kind <= 3;
+  if (authority.mixedBounded.supports.some(support => !executionNative(support) &&
+      (unixTs < support.endUnixTs || unixTs - support.endUnixTs > 60n))) {
     throw new MimirMixedBoundedPreparationExpiredError(unixTs);
   }
   return authority;
@@ -3769,6 +3781,10 @@ async function buildExistingMultiSourcePlan(
   const loaded = await loadMimirBetaExistingLiveFeed(dependencies, discovered.map(entry => entry.pool),
     undefined, true, commitment, mixed ? "mixed-bounded-v1" : undefined, true);
   const invalid = (): never => { throw new Error("InvalidMimirMultiSourceRefreshCohort"); };
+  if (args.nativeOpeningMode === "execution" && !mixed) {
+    throw new MimirExecutionOpeningUnsupportedError({ stage: "request", reason: "not-mixed-bounded", feedId: Uint8Array.from(feedId) });
+  }
+  const execution = mixed && args.nativeOpeningMode === "execution";
   if (!feedId.equals(Buffer.from(new PublicKey(loaded.feedId).toBytes())) ||
       loaded.plan.planId !== args.sourcingPlanId || loaded.plan.planVersion !== args.sourcingPlanVersion ||
       loaded.plan.ringVersion !== args.sourceRingVersion || args.twapVersion !== 0) invalid();
@@ -3952,8 +3968,8 @@ async function buildExistingMultiSourcePlan(
           proofs.push(proof);
           continue;
         }
-        proof = native.mixedOpening;
-        for (const expiry of [native.selectionExpiresAtUnixTs, native.multiplierExpiresAtUnixTs]) {
+        proof = execution && native.mixedOpening.kind !== 0 ? { kind: native.mixedOpening.kind as 1 | 2 | 3, openingMode: "execution" } : native.mixedOpening;
+        if (!execution) for (const expiry of [native.selectionExpiresAtUnixTs, native.multiplierExpiresAtUnixTs]) {
           if (expiry !== null) validBeforeUnixTs = validBeforeUnixTs === null || expiry < validBeforeUnixTs ? expiry : validBeforeUnixTs;
         }
       } else if (temporal && (source.adapterType === 7 || quietNative)) {
@@ -3991,13 +4007,25 @@ async function buildExistingMultiSourcePlan(
       throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)), mixedNow);
     }
   }
+  const isExecutionProof = (proof: MimirMixedBoundedProofV1 | undefined) => proof !== undefined && "openingMode" in proof && proof.openingMode === "execution";
+  const executionTail = (index: number) => {
+    const source = sourceConfigs[index]!, accounts = prefixes[index]!.accounts;
+    const positions = mixedExecutionNativeTag77Positions(proofs[index]!.kind, source.adapterVersion, accounts.length) ??
+      (() => { throw new MimirExecutionOpeningUnsupportedError({ stage: "construction", reason: "non-native-tag77-closure",
+        feedId: Uint8Array.from(feedId), sourceIndex: index, adapterType: source.adapterType, adapterVersion: source.adapterVersion, programId }); })();
+    return positions.map(position => key(accounts[position]!.address));
+  };
+  const executionClosure = () => new Set(proofs.flatMap((proof, index) => isExecutionProof(proof) ? [
+    ...executionTail(index).filter((_, role) => proof.kind !== 3 || (role !== 2 && role !== 3)).map(value => address(value.toBase58())),
+    ...(sourceConfigs[index]!.adapterVersion === 1 ? [pools[index]!.baseVault, pools[index]!.quoteVault] : [])] : []));
   const buildMaterialize = () => mixed ? createRefreshClassicMixedBoundedSnapshotV1Instruction({ snapshot: key(pdas.snapshot[0]),
     feedConfig: key(pdas.feed[0]), registry: key(canonical.registry[0]), sourcingPlan: key(pdas.sourcingPlan[0]), programId,
     sources: sourceAccounts.map((entry, index) => ({ sourceConfig: entry.sourceConfigPda, sourceRing: entry.sourceRingPda,
       ...([4, 5, 6].includes(proofs[index]!.kind) ? { quiet: { temporalModule: key(loaded.mixedTemporal[index]!.module[0]),
         sourceProgram: key(loaded.mixedTemporal[index]!.sourceProgram), sourceProgramData: key(loaded.mixedTemporal[index]!.sourceProgramData) } } :
         proofs[index]!.kind === 7 ? { quiet: { temporalModule: key(pools[index]!.pool),
-          sourceProgram: key(loaded.mixedMarker[index]!.sourceProgram), sourceProgramData: key(loaded.mixedMarker[index]!.sourceProgramData) } } : {}) })),
+          sourceProgram: key(loaded.mixedMarker[index]!.sourceProgram), sourceProgramData: key(loaded.mixedMarker[index]!.sourceProgramData) } } : {}),
+      ...(isExecutionProof(proofs[index]!) ? { executionNative: { adapterVersion: sourceConfigs[index]!.adapterVersion, accounts: executionTail(index) } } : {}) })),
     refresh: { feedId, maxObservationAgeSlots: args.policy.maxObservationAgeSlots,
       expectedPrevSnapshotRevision: snapshot.snapshotRevision, expectedNewSnapshotRevision: snapshot.snapshotRevision + 1n,
       sourceCount: sourceAccounts.length, expectedSourceSetRevision: sourceConfigs[0]!.sourceSetRevision,
@@ -4046,12 +4074,14 @@ async function buildExistingMultiSourcePlan(
     if (clockState.slot !== simulated.simulation.contextSlot || clockState.unixTs < 0n) invalid();
     if (mixed) mixedNow = clockState.unixTs;
     let moved: Address | null = null;
+    const closure = execution ? executionClosure() : new Set<Address>();
+    if ([...closure].some(value => simulated.outsideSimulation.has(value) || !postRows.has(value))) invalid();
     for (const [value, previous] of rows) {
       const post = after(value);
       const module = loaded.mixedTemporal.some(entry => entry?.module[0] === value);
       if ((post.owner !== previous.owner && !(module && previous.owner === SYSTEM_ACCOUNT_OWNER.toBase58() && previous.data.length === 0 &&
             post.owner === programId.toBase58())) || post.executable !== previous.executable) invalid();
-      if (mutable.has(value) || simulated.outsideSimulation.has(value) || bytesEqual(post.data, previous.data)) continue;
+      if (mutable.has(value) || closure.has(value) || simulated.outsideSimulation.has(value) || bytesEqual(post.data, previous.data)) continue;
       if (previous.owner === programId.toBase58() || post.data.length !== previous.data.length) invalid();
       moved ??= value;
     }
@@ -4079,6 +4109,7 @@ async function buildExistingMultiSourcePlan(
           maxObservationAgeSlots: args.policy.maxObservationAgeSlots,
           sources: sourceConfigs.map((config, index) => ({ config, sourceConfig: sourceAccounts[index]!.sourceConfigPda, proof: proofs[index]!,
             ring: decodeMimirBrowserSourceRingV1(at(artifacts.artifacts[index]!.sourceRing).data),
+            ...(isExecutionProof(proofs[index]!) ? { executionOpening: nativeAt(index, at, prefixClock.unixTs).mixedOpening } : {}),
             ...([4, 5, 6].includes(proofs[index]!.kind) ? { quiet: { module: portableShell(at(loaded.mixedTemporal[index]!.module[0])),
               sourceProgram: portableShell(at(loaded.mixedTemporal[index]!.sourceProgram)),
               sourceProgramData: portableShell(at(loaded.mixedTemporal[index]!.sourceProgramData)) } } :
@@ -4087,6 +4118,7 @@ async function buildExistingMultiSourcePlan(
                 sourceProgramData: portableShell(at(loaded.mixedMarker[index]!.sourceProgramData)) } } : {}) })) });
       } catch (cause) { return failed(cause instanceof MimirMixedBoundedNoProofSubsetError && !warming.length ? cause : full); }
       if (selection.proofs.every((proof, index) => proof === proofs[index])) return failed(full);
+      selection.proofs.forEach((proof, index) => { if (isExecutionProof(proof) && proof !== proofs[index]) invalid(); });
       proofs.splice(0, proofs.length, ...selection.proofs);
       materialize = buildMaterialize();
       betaInstructions = [...prefixes, tag60Of(materialize)];
@@ -4099,6 +4131,7 @@ async function buildExistingMultiSourcePlan(
   // Mixed never reads the retained account as active scalar authority; byte equality is checked below.
   const postTwap = mixed ? twap as FeedTwapStateHeader : decodeFeedTwapStateHeader(after(pdas.twap[0]).data);
   const postRings = artifacts.artifacts.map(artifact => decodeMimirBrowserSourceRingV1(after(artifact.sourceRing).data));
+  const executionOpenings: (MimirMixedNativeOpeningV1 | undefined)[] = [];
   if (!mixed && postRings.some(ring => (ring.windowFlags & 4) !== 0)) invalid();
   for (let index = 0; index < pools.length; index += 1) {
     const pool = pools[index]!, source = sourceConfigs[index]!, ring = postRings[index]!, oldRing = sourceRings[index]!;
@@ -4160,6 +4193,10 @@ async function buildExistingMultiSourcePlan(
       continue;
     }
     const verified = nativeAt(index, after, clockState.unixTs);
+    if (isExecutionProof(proofs[index]!)) {
+      if (verified.mixedOpening.kind !== proofs[index]!.kind) invalid();
+      executionOpenings[index] = verified.mixedOpening;
+    }
     if (mixed && proofs[index]!.kind === 2 && verified.mixedOpening.kind === 2 && clockState.unixTs - verified.mixedOpening.oldTimestamp < MIXED_SUPPORT_MIN_AGE_SECS) {
       notReady(index, verified.mixedOpening.oldTimestamp);
     }
@@ -4191,7 +4228,7 @@ async function buildExistingMultiSourcePlan(
     const projected = projectMimirMixedBoundedV1({ feed: feedConfig, plan: sourcingPlan, programId, clock: clockState,
       maxObservationAgeSlots: args.policy.maxObservationAgeSlots,
       sources: sourceConfigs.map((config, index) => ({ config, ring: postRings[index]!, sourceConfig: sourceAccounts[index]!.sourceConfigPda,
-        proof: wire.proofs[index]!, ...([4, 5, 6].includes(wire.proofs[index]!.kind) ? { quiet: {
+        proof: wire.proofs[index]!, ...(executionOpenings[index] ? { executionOpening: executionOpenings[index] } : {}), ...([4, 5, 6].includes(wire.proofs[index]!.kind) ? { quiet: {
           module: portableShell(after(loaded.mixedTemporal[index]!.module[0])),
           sourceProgram: portableShell(after(loaded.mixedTemporal[index]!.sourceProgram)),
           sourceProgramData: portableShell(after(loaded.mixedTemporal[index]!.sourceProgramData)) } } :
@@ -4207,11 +4244,17 @@ async function buildExistingMultiSourcePlan(
     const liveBeforeBuild = { snapshot, feedConfig, registry, sourcingPlan, twap, sourceConfigs, sourceRings,
       fetchedSlot: simulated.simulation.contextSlot, clockSlot: clockState.slot, clockUnixTs: clockState.unixTs };
     const liveAfterSimulation = { ...liveBeforeBuild, snapshot: postSnapshot, sourceRings: postRings };
-    const tail = materialize.keys.slice(5).map(meta => portableShell(after(address(meta.pubkey.toBase58()))));
+    const consumerWidth = 5 + sourceAccounts.length * 2 + wire.proofs.filter(proof => proof.kind >= 4).length * 3;
+    const tail = materialize.keys.slice(5, consumerWidth).map(meta => portableShell(after(address(meta.pubkey.toBase58()))));
+    const executionNativeTail = wire.proofs.flatMap((proof, index) => isExecutionProof(proof) ? [{ sourceIndex: index,
+      kind: proof.kind as 1 | 2 | 3, adapterVersion: sourceConfigs[index]!.adapterVersion, accounts: executionTail(index) }] : []);
+    if (materialize.keys.length !== consumerWidth + executionNativeTail.reduce((sum, row) => sum + row.accounts.length, 0) ||
+        executionNativeTail.flatMap(row => row.accounts).some((value, offset) => !value.equals(materialize.keys[consumerWidth + offset]!.pubkey))) invalid();
     const modules = wire.proofs.flatMap((proof, index) => [4, 5, 6].includes(proof.kind) ? [after(loaded.mixedTemporal[index]!.module[0]).data] :
       proof.kind === 7 ? [after(pools[index]!.pool).data] : []);
     const provenance = mixedBoundedProvenanceV1(materialize, after(pdas.snapshot[0]).data,
-      artifacts.artifacts.map(artifact => ({ config: after(artifact.sourceConfig).data, ring: after(artifact.sourceRing).data })), modules);
+      artifacts.artifacts.map(artifact => ({ config: after(artifact.sourceConfig).data, ring: after(artifact.sourceRing).data })), modules,
+      executionNativeTail.map(row => row.adapterVersion));
     const publicPlan = cloneAuthorityGraph<MimirMixedBoundedLiveRefreshPlanV1>({ semantics: "mixedBounded", profile, feedId,
       accounts: { feedSnapshotPda: key(pdas.snapshot[0]), feedConfigPda: key(pdas.feed[0]), oracleRegistryPda: key(canonical.registry[0]),
         sourcingPlanPda: key(pdas.sourcingPlan[0]), feedTwapPda: key(pdas.twap[0]), sourceAccounts },
@@ -4223,7 +4266,8 @@ async function buildExistingMultiSourcePlan(
       proof: { mode: "mixedBounded", revisionBehavior: "advance", mimirRefreshInstructionOffset: 0, mimirReadInstructionOffset: prefixes.length,
         proofDescriptor: "complete-source-set+mixed-bounded-v1", validUntilSlot: projected.validUntilSlot, validBeforeUnixTs,
         sourceActivitySlot: 0n, actualPostRevisions: { twapRevision: twap.revision, snapshotRevision: postSnapshot.snapshotRevision } },
-      mixedBounded: { ...projected, provenance, sourceKinds: wire.proofs.map(proof => proof.kind), preparedTail: tail } });
+      mixedBounded: { ...projected, provenance, sourceKinds: wire.proofs.map(proof => proof.kind), preparedTail: tail,
+        nativeOpeningMode: execution ? "execution" : "prepared", executionNativeTail } });
     liveRefreshPlanAuthorities.set(publicPlan, cloneAuthorityGraph<AuthenticatedMimirMixedBoundedLiveRefreshPlanV1>({ ...publicPlan,
       authorityVersion: MIMIR_LIVE_REFRESH_AUTHORITY_VERSION, payer: args.payer!,
       builderVersions: { registryVersion: args.registryVersion, sourcingPlanId: sourcingPlan.planId,
@@ -4455,6 +4499,14 @@ export async function buildMimirExistingFeedLiveRefreshEnvelope(
   if (!Array.isArray(args.feeds) || args.feeds.length < 1 || args.feeds.length > 3) {
     throw new Error("MimirExistingFeedEnvelopeRequires1To3Feeds");
   }
+  for (const feed of args.feeds) {
+    if (feed.nativeOpeningMode !== undefined && feed.nativeOpeningMode !== "prepared" && feed.nativeOpeningMode !== "execution") {
+      throw new MimirExecutionOpeningUnsupportedError({ stage: "request", reason: "unknown-mode", feedId: Uint8Array.from(feed.feedId) });
+    }
+    if (feed.nativeOpeningMode === "execution" && feed.proofRequirement !== "mixed-bounded-v1") {
+      throw new MimirExecutionOpeningUnsupportedError({ stage: "request", reason: "not-mixed-bounded", feedId: Uint8Array.from(feed.feedId) });
+    }
+  }
   const ids = args.feeds.map((feed) => Buffer.from(feed.feedId).toString("hex"));
   if (new Set(ids).size !== ids.length) throw new Error("MimirExistingFeedEnvelopeRequiresUniqueFeeds");
   const derived = await Promise.all(args.feeds.map((feed) =>
@@ -4501,7 +4553,8 @@ export async function buildMimirExistingFeedLiveRefreshEnvelope(
       if (offset !== undefined) return [async (cohort: MimirBetaMonoSimulationCohort) => ({ index,
         mono: await prepareMimirBetaMonoPoolRefreshEvidence(dependencies, nativeArgs[offset]!, cohort, commitment), multi: null })];
       if (entry.multiSources.length) return [async (cohort: MimirBetaMonoSimulationCohort) => ({ index, mono: null,
-        multi: await buildExistingMultiSourcePlan(entry.args, entry.multiSources, cohort, entry.mixed) })];
+        multi: await buildExistingMultiSourcePlan(args.feeds[index]!.nativeOpeningMode === undefined ? entry.args :
+          { ...entry.args, nativeOpeningMode: args.feeds[index]!.nativeOpeningMode }, entry.multiSources, cohort, entry.mixed) })];
       return [];
     });
   const results = cohortPreparations.length === 0 ? [] : await runMimirBetaRefreshEvidenceCohort(

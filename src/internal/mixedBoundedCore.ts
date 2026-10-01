@@ -1,7 +1,7 @@
 import { address } from "@solana/kit";
 import { PublicKey, type TransactionInstruction } from "@solana/web3.js";
 import { createHash } from "node:crypto";
-import { decodeRefreshClassicMixedBoundedSnapshotV1Data } from "../instructions.js";
+import { decodeRefreshClassicMixedBoundedSnapshotV1Data, mixedExecutionNativeTailWidth } from "../instructions.js";
 import type { FeedConfigHeader, SourceConfigHeader, SourceObservationRingV1Header, SourcingPlanHeader,
   MimirMixedBoundedProofV1 } from "../types.js";
 import { ORCA_WHIRLPOOLS_CONFIG_MAINNET } from "../constants.js";
@@ -10,6 +10,7 @@ import { computeRaydiumClmmNativeTwapObservationFingerprint, computeRaydiumCpmmN
   decodeMimirBrowserDammReserveTemporalModuleV3, dlmmMonoFingerprint, decodeMimirBrowserSourceTemporalModuleV1, decodeMimirBrowserCpmmQuietTemporalModuleV2,
   verifyDammExecutableGeneration, verifyCpmmExecutableGeneration, deriveMimirMixedClmmSample } from "./nativeMonoRefreshCore.js";
 
+export type MimirMixedNativeOpeningV1 = Exclude<MimirMixedBoundedProofV1, { openingMode: "execution" }>;
 const fail = (message = "InvalidMixedBoundedProof"): never => { throw new Error(message); };
 const equal = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b));
 type Endpoint = bigint | null; // null is +infinity; never an arithmetic operand.
@@ -58,6 +59,8 @@ export function projectMimirMixedBoundedV1(input: {
   publicationUnixTs?: bigint;
   sources: readonly Readonly<{ config: SourceConfigHeader; ring: SourceObservationRingV1Header;
     sourceConfig: PublicKey; proof: MimirMixedBoundedProofV1;
+    /** Execution proofs only: opening rederived from the same authenticated simulation cohort; never serialized. */
+    executionOpening?: MimirMixedNativeOpeningV1;
     quiet?: Readonly<{ module: Shell; sourceProgram: Shell; sourceProgramData: Shell }> }>[];
 }): MimirMixedBoundedProjectionV1 {
   const { feed, plan, clock } = input;
@@ -113,7 +116,12 @@ export function projectMimirMixedBoundedV1(input: {
   const bounds = new Map<number, { lower: bigint; upper: bigint }>();
   // Every declared proof is checked, including configured rows filtered out of E.
   for (const row of input.sources) {
-    const { config: source, ring, proof } = row;
+    const { config: source, ring } = row;
+    const execution = "openingMode" in row.proof && row.proof.openingMode === "execution";
+    const proof = (execution ? row.executionOpening ?? fail("MimirExecutionNativeEvidenceMissing") : row.proof) as
+      Exclude<MimirMixedBoundedProofV1, { openingMode: "execution" }>;
+    if (execution && (proof.kind !== row.proof.kind ||
+        ring.newestSlot !== clock.slot || ring.completedEndSlot !== clock.slot)) fail("InvalidMixedNativeOpening");
     if (proof.kind === 0) { if (row.quiet) fail(); continue; }
     if ((proof.kind as number) > 7) fail();
     let startUnixTs: bigint, endUnixTs: bigint, supportEndSlot = ring.completedEndSlot,
@@ -170,7 +178,7 @@ export function projectMimirMixedBoundedV1(input: {
           binding.selectedMultiplierQ64 < 1n << 32n || binding.selectedMultiplierQ64 > 1n << 96n)) fail();
       let fingerprint: Uint8Array;
       if (proof.kind === 1) {
-        const publication = input.publicationUnixTs ?? clock.unixTs;
+        const publication = execution ? clock.unixTs : input.publicationUnixTs ?? clock.unixTs;
         if (publication < 0n || publication > clock.unixTs) fail();
         const sample = deriveMimirMixedClmmSample(proof, publication);
         fingerprint = computeRaydiumClmmNativeTwapObservationFingerprint({ observationState: proof.oraclePubkey,
@@ -270,11 +278,17 @@ export function selectMimirMixedBoundedProofSubsetV1(input: Parameters<typeof pr
 
 /** Parent's exact length-delimited provenance preimage; kind-7 tails contribute u32LE(653)||Whirlpool bytes. */
 export function mixedBoundedProvenanceV1(ix83: TransactionInstruction, snapshot: Uint8Array,
-  sources: readonly Readonly<{ config: Uint8Array; ring: Uint8Array }>[] , modules: readonly Uint8Array[]): Uint8Array {
+  sources: readonly Readonly<{ config: Uint8Array; ring: Uint8Array }>[] , modules: readonly Uint8Array[],
+  /** One authenticated SourceConfig adapter version per execution-native proof, in source order. */
+  executionAdapterVersions: readonly number[] = []): Uint8Array {
   const wire = decodeRefreshClassicMixedBoundedSnapshotV1Data(ix83.data);
   const quiet = wire.proofs.filter(proof => proof.kind >= 4);
+  const execution = wire.proofs.filter(proof => "openingMode" in proof && proof.openingMode === "execution");
+  if (execution.length !== executionAdapterVersions.length) fail();
+  const nativeWidth = execution.reduce((sum, proof, index) =>
+    sum + (mixedExecutionNativeTailWidth(proof.kind, executionAdapterVersions[index]!) ?? fail()), 0);
   if (snapshot.length !== 512 || ix83.data[0] !== 83 || ix83.keys.length > 255 || sources.some(row => row.config.length !== 384 || row.ring.length !== 544) ||
-      sources.length !== wire.sourceCount || modules.length !== quiet.length || ix83.keys.length !== 5 + sources.length * 2 + modules.length * 3 ||
+      sources.length !== wire.sourceCount || modules.length !== quiet.length || ix83.keys.length !== 5 + sources.length * 2 + modules.length * 3 + nativeWidth ||
       modules.some((data, index) => data.length !== [256, 192, 320, 653][quiet[index]!.kind - 4])) fail();
   const length = Buffer.alloc(4); length.writeUInt32LE(ix83.data.length);
   return createHash("sha256").update(Buffer.concat([Buffer.from("MIMIR_MIXED_BOUNDED_PROOF_V1", "ascii"), length, ix83.data,
