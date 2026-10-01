@@ -453,9 +453,13 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
       error.currentSlot === 200n && error.observedUnixTimestamp === pool.readPlan.context.observedUnixTimestamp); }
     finally { accountRows.set(pool.pool, poolRow); }
     const clockKey = "SysvarC1ock11111111111111111111111111111111" as Address; const clockRow = accountRows.get(clockKey)!;
-    const withClock = async (row: typeof clockRow, check: Parameters<typeof assert.rejects>[1]) => {
-      accountRows.set(clockKey, row); try { await assert.rejects(prepare, check); } finally { accountRows.set(clockKey, clockRow); }
+    const withClock = async (row: typeof clockRow | null, check: Parameters<typeof assert.rejects>[1]) => {
+      if (row) accountRows.set(clockKey, row); else accountRows.delete(clockKey);
+      try { await assert.rejects(prepare, check); } finally { accountRows.set(clockKey, clockRow); }
     };
+    const beforeClockSimulation = simulationCalls;
+    await withClock(null, code("RPC_CONTEXT_MISMATCH"));
+    assert.equal(simulationCalls, beforeClockSimulation);
     await withClock({ ...clockRow, owner: addr(242) }, code("RPC_CONTEXT_MISMATCH"));
     await withClock({ ...clockRow, data: clockRow.data.subarray(0, 39) }, code("RPC_CONTEXT_MISMATCH"));
     const wrongSlot = Uint8Array.from(clockRow.data); new DataView(wrongSlot.buffer).setBigUint64(0, 199n, true);

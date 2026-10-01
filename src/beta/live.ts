@@ -418,6 +418,9 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     const accountAddress = addresses[index]!;
     captureRows.set(accountAddress, account);
     if (!account) {
+      if (accountAddress === MIMIR_NATIVE_CLOCK_ADDRESS) {
+        betaError("RPC_CONTEXT_MISMATCH", "live-refresh cohort Clock is missing", accountAddress);
+      }
       if ((!dynamicAddressSet.has(accountAddress) && !optionalAddressSet.has(accountAddress)) || requiredAddresses.has(accountAddress)) {
         betaError("PLAN_STALE", "live-refresh account is missing", accountAddress);
       }
