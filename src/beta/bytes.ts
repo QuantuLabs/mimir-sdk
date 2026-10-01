@@ -51,7 +51,7 @@ export function fromHex(value: string): Uint8Array {
 const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const BASE64_PAIRS: string[] = [];
 for (let index = 0; index < 4096; index += 1) BASE64_PAIRS.push(BASE64_ALPHABET[index >> 6]! + BASE64_ALPHABET[index & 63]!);
-const BASE64_VALUES = new Int16Array(128).fill(-1);
+const BASE64_VALUES = new Int16Array(65536).fill(-1);
 for (let index = 0; index < 64; index += 1) BASE64_VALUES[BASE64_ALPHABET.charCodeAt(index)] = index;
 
 export function base64(value: Uint8Array): string {
@@ -70,8 +70,7 @@ export function base64(value: Uint8Array): string {
 }
 
 function base64Value(value: string, index: number): number {
-  const code = value.charCodeAt(index);
-  const decoded = code < 128 ? BASE64_VALUES[code]! : -1;
+  const decoded = BASE64_VALUES[value.charCodeAt(index)]!;
   if (decoded < 0) betaError("INVALID_ARGUMENT", "invalid base64");
   return decoded;
 }
@@ -83,8 +82,10 @@ export function fromBase64(value: string): Uint8Array {
   const whole = value.length - (padding === 0 ? 0 : 4);
   let offset = 0;
   for (let index = 0; index < whole; index += 4) {
-    const quantum = base64Value(value, index) << 18 | base64Value(value, index + 1) << 12 |
-      base64Value(value, index + 2) << 6 | base64Value(value, index + 3);
+    const v0 = BASE64_VALUES[value.charCodeAt(index)]!, v1 = BASE64_VALUES[value.charCodeAt(index + 1)]!;
+    const v2 = BASE64_VALUES[value.charCodeAt(index + 2)]!, v3 = BASE64_VALUES[value.charCodeAt(index + 3)]!;
+    if ((v0 | v1 | v2 | v3) < 0) betaError("INVALID_ARGUMENT", "invalid base64");
+    const quantum = v0 << 18 | v1 << 12 | v2 << 6 | v3;
     out[offset] = quantum >> 16; out[offset + 1] = quantum >> 8; out[offset + 2] = quantum; offset += 3;
   }
   if (padding === 2) {
