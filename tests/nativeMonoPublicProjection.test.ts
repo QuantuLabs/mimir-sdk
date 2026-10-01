@@ -533,7 +533,7 @@ async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
       getAccountInfo: (requested: Address) => pending({ context: { slot: Number(contextSlot - 1n) },
         value: pre.has(requested) ? rpcValue(pre.get(requested)!) : null }),
       getMultipleAccounts: (requested: Address[], config: { minContextSlot?: bigint }) => config.minContextSlot === contextSlot
-        ? pending({ context: { slot: Number(contextSlot) }, value: requested.map((entry) => rpcValue(account(postAddresses.indexOf(entry)))) })
+        ? pending({ context: { slot: Number(contextSlot) }, value: requested.map((entry) => rpcValue(postAddresses.includes(entry) ? account(postAddresses.indexOf(entry)) : pre.get(entry)!)) })
         : pending({ context: { slot: Number(contextSlot - 1n) },
           value: requested.map((entry) => pre.has(entry) ? rpcValue(pre.get(entry)!) : null) }),
       getLatestBlockhash: () => pending({ value: { blockhash, lastValidBlockHeight: 1_000_000_000 } }),
@@ -2060,7 +2060,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
       v.setUint16(4, index === dammIndex ? options.reserveV3 ? 3 : 1 : 2, true); v.setUint16(6, data.length, true); v.setBigUint64(8, contextSlot - 1n, true);
       v.setUint16(16, index === dammIndex ? options.reserveV3 ? 3 : 1 : 2, true); v.setUint16(18, index === dammIndex ? 5 : 7, true); v.setBigInt64(56, now, true);
       const end = now - (options.boundedNegative === "stale61" ? 61n : 0n);
-      const start = (options.clmmClock && end <= 1150n ? 1135n : end) - (options.boundedNegative === "span119" ? 119n : 120n);
+      const start = (options.clmmClock && end <= 1150n ? 1135n : end) - (options.boundedNegative === "span119" ? 194n : 196n);
       if (index === dammIndex) {
         v.setBigUint64(64, contextSlot - 500n, true); v.setBigInt64(72, start, true); writeU128(data, 80, 1n << 64n); writeU128(data, 120, 1n);
         writeU128(data, 208, first.priceX64); writeU128(data, 224, first.priceX64);
@@ -2087,7 +2087,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
           const { raydiumCpmmNativeBoundedScales } = await import("../src/internal/nativeMonoRefreshCore.js");
           const scales = raydiumCpmmNativeBoundedScales(decodeLifecycleFeedConfigHeader(feedData), source.direction);
           const rate = first.priceX64 * scales.denominatorScale / (scales.numeratorScale << 32n);
-          for (const [slot, t, c] of [[0, now - 121n, 0n], [1, now - 120n, rate], [2, now, 121n * rate]] as const) {
+          for (const [slot, t, c] of [[0, now - 196n, 0n], [1, now - 195n, rate], [2, now, 196n * rate]] as const) {
             oracleData.writeBigUInt64LE(t, 43 + slot * 40); oracleData.writeBigUInt64LE(c, 51 + slot * 40); oracleData.writeBigUInt64LE(0n, 59 + slot * 40);
           }
           oracleData.writeBigUInt64LE(now, 4043);
@@ -2189,8 +2189,8 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
       view.setUint16(OFFSETS.capModelFlags, rings[0]!.completedCapModelFlags, true);
     }
     if (options.freshCpmm) { // Native CPMM bracket [P, deltaHi/span] widens the effective upper median.
-      writeU128(data, OFFSETS.priceUpperX64, 18600466945285431842134n);
-      view.setUint16(OFFSETS.confidenceBps, 84, true); view.setUint16(OFFSETS.dispersionBps, 41, true);
+      writeU128(data, OFFSETS.priceUpperX64, 18541342765562003792083n);
+      view.setUint16(OFFSETS.confidenceBps, 52, true); view.setUint16(OFFSETS.dispersionBps, 25, true);
     }
     if (options.boundedNegative === "price") data[OFFSETS.priceX64] ^= 1;
     if (options.boundedNegative === "cap") data[OFFSETS.maxRecommendedNotional] ^= 1;
@@ -2428,7 +2428,7 @@ for (const reserveV3 of [1, 4] as const) {
   await assert.rejects(correctedMultiEnvelope({ bounded: true, reserveV3, boundedNegative: "warming" }), (error: unknown) => {
     assert.ok(error instanceof MimirMixedBoundedWarmingError);
     const source = error.sources.find(row => row.sourceIndex === (reserveV3 === 1 ? 0 : 2))!;
-    assert.equal(source.readyAtUnixTs! - source.committedAnchorUnixTs!, 120n);
+    assert.equal(source.readyAtUnixTs! - source.committedAnchorUnixTs!, 195n);
     assert.ok(source.committedAnchorUnixTs !== null); assert.equal(error.refreshOnlyInstructions.length, reserveV3);
     return true;
   });

@@ -3464,9 +3464,9 @@ function createConnectionPlanningRpc(connection: Connection): MimirBetaPlanningR
     },
     getMultipleAccounts(keys, config) {
       return { send: async () => {
-        const value = config as { commitment?: Commitment; minContextSlot?: bigint };
+        const value = config as { commitment?: Commitment; minContextSlot?: bigint; dataSlice?: { offset: number; length: number } };
         const response = await connection.getMultipleAccountsInfoAndContext(keys.map((key) => new PublicKey(key)), {
-          commitment: value.commitment, minContextSlot: safeRpcSlot(value.minContextSlot),
+          commitment: value.commitment, minContextSlot: safeRpcSlot(value.minContextSlot), dataSlice: value.dataSlice,
         });
         return { context: { slot: response.context.slot }, value: response.value.map(web3AccountRpcValue) };
       } };

@@ -301,18 +301,35 @@ export class FinalizedRpcReader {
 }
 
 /** @internal Explicit-commitment coherent reader for unsigned preparation only. */
-export async function readMimirBetaAccountCohort(rpc: MimirBetaFinalizedRpc, addresses: readonly Address[],
-  commitment: "confirmed" | "finalized", minContextSlot?: bigint): Promise<MimirBetaContext<readonly (MimirBetaAccount | null)[]>> {
-  if (new Set(addresses).size !== addresses.length) betaError("INVALID_ARGUMENT", "duplicate coherent-read address");
+/** Pinned source ProgramData accounts: refresh preparation reads only the 45-byte header (deploy slot and upgrade authority). */
+export const MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA: ReadonlySet<Address> = new Set([
+  "DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU", "AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH",
+  "CtXfPzz36dH5Ws4UYKZvrQ1Xqzn42ecDW6y8NKuiN8nD", "HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu",
+] as Address[]);
+
+async function readMultiple(rpc: MimirBetaFinalizedRpc, addresses: readonly Address[], commitment: "confirmed" | "finalized",
+  minContextSlot: bigint | undefined, headerOnly: boolean): Promise<{ slot: bigint; value: (MimirBetaAccount | null)[] }> {
   const response = contextRecord(await rpc.getMultipleAccounts(addresses, {
     commitment, encoding: "base64", ...(minContextSlot === undefined ? {} : { minContextSlot }),
+    ...(headerOnly ? { dataSlice: { offset: 0, length: 45 } } : {}),
   }).send());
   if (minContextSlot !== undefined && response.slot < minContextSlot) betaError("RPC_CONTEXT_MISMATCH", "context regressed");
   if (!Array.isArray(response.value) || response.value.length !== addresses.length) {
     betaError("RPC_CONTEXT_MISMATCH", "incomplete coherent read");
   }
-  return { slot: response.slot, value: response.value.map((account, index) => decodeMimirBetaRpcAccount(addresses[index]!, account)),
-    addresses: [...addresses] };
+  return { slot: response.slot, value: response.value.map((account, index) => decodeMimirBetaRpcAccount(addresses[index]!, account)) };
+}
+
+export async function readMimirBetaAccountCohort(rpc: MimirBetaFinalizedRpc, addresses: readonly Address[],
+  commitment: "confirmed" | "finalized", minContextSlot?: bigint): Promise<MimirBetaContext<readonly (MimirBetaAccount | null)[]>> {
+  if (new Set(addresses).size !== addresses.length) betaError("INVALID_ARGUMENT", "duplicate coherent-read address");
+  const headers = addresses.filter((entry) => MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry));
+  const full = addresses.filter((entry) => !MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry));
+  const main = full.length || !headers.length ? await readMultiple(rpc, full, commitment, minContextSlot, false) : null;
+  const header = headers.length ? await readMultiple(rpc, headers, commitment, main?.slot ?? minContextSlot, true) : null;
+  const byAddress = new Map<Address, MimirBetaAccount | null>([...full.map((entry, index) => [entry, main!.value[index]!] as const),
+    ...headers.map((entry, index) => [entry, header!.value[index]!] as const)]);
+  return { slot: main?.slot ?? header!.slot, value: addresses.map((entry) => byAddress.get(entry)!), addresses: [...addresses] };
 }
 
 export function requireSameContext<T>(reads: readonly MimirBetaContext<T>[]): bigint {

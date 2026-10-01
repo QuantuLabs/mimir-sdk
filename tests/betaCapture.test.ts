@@ -1093,6 +1093,15 @@ const relationMutation = async (mutate: (program: MimirBetaAccount, programData:
   const programDataRow = fixture.accounts.find((row) => row.address === expected.programData)!;
   mutate(program, programDataRow, expected);
 });
+{
+  const headerOnly = structuredClone(aggregateFixture);
+  const expected = headerOnly.preGma.programs[0]!;
+  const row = headerOnly.accounts.find((entry) => entry.address === expected.programData)! as { data: Uint8Array };
+  row.data = row.data.slice(0, 45);
+  await revalidateMimirBetaCapture(headerOnly);
+  new DataView(row.data.buffer).setBigUint64(4, 999_999_999n, true);
+  await assert.rejects(() => revalidateMimirBetaCapture(headerOnly));
+}
 await relationMutation((program) => { (program as { owner: string }).owner = aggregateAddress(230); });
 await relationMutation((program) => { (program as { executable: boolean }).executable = false; });
 await relationMutation((program) => { program.data[0] ^= 1; });

@@ -17,7 +17,7 @@ import { betaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirB
 import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaLiveRefreshInstruction,
   buildMimirBetaMonoPoolTwapInstruction, decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan,
   decodeMimirBetaLiveRing, decodeMimirBetaLiveSource } from "./liveAbi.js";
-import { decodeMimirBetaCaptureRpcAccount, decodeMimirBetaRpcAccount, readMimirBetaAccountCohort } from "./rpc.js";
+import { decodeMimirBetaCaptureRpcAccount, decodeMimirBetaRpcAccount, readMimirBetaAccountCohort, MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA } from "./rpc.js";
 import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAccount, type MimirBetaAdapterType, type MimirBetaAdapterVersion, type MimirBetaInstruction, type MimirBetaSourceFamily } from "./types.js";
@@ -211,14 +211,15 @@ export async function simulateExactPostAccounts(rpc: MimirBetaPlanningRpc, wire:
   Promise<{ simulation: MimirBetaSimulationFacts; accounts: readonly MimirBetaAccount[]; outsideSimulation: ReadonlySet<Address> }> {
   const staticAccounts = getCompiledTransactionMessageDecoder().decode(wire).staticAccounts;
   const messageKeys = new Set<Address>([...staticAccounts, MIMIR_NATIVE_CLOCK_ADDRESS]);
-  const unique = [...new Set(addresses)];
+  const unique = [...new Set(addresses)].filter((entry) => !MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry));
   const required = unique.filter((entry) => messageKeys.has(entry));
   if (required.length > staticAccounts.length) {
     betaError("SIMULATION_FAILED", "simulation post-account request exceeds message account-key count");
   }
   const optional = unique.filter((entry) => !messageKeys.has(entry));
   const simulatedAddresses = [...required, ...optional.slice(0, staticAccounts.length - required.length)];
-  const readAddresses = optional.slice(staticAccounts.length - required.length);
+  const readAddresses = [...optional.slice(staticAccounts.length - required.length),
+    ...new Set(addresses.filter((entry) => MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry)))];
   const response = await rpc.simulateTransaction(base64(wire), { commitment, encoding: "base64", sigVerify: false,
     replaceRecentBlockhash: false, minContextSlot, accounts: { addresses: simulatedAddresses, encoding: "base64" } }).send();
   if (!response || typeof response !== "object") betaError("SIMULATION_FAILED", "mono simulation response malformed");

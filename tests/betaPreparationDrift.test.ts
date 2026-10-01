@@ -8,6 +8,7 @@ import { proveMimirBetaPreparationDrift, runMimirBetaRefreshEvidenceCohort, simu
 import { getMimirWarmingRecovery, MimirDammOnlyBIntervalUnavailableError, MimirMixedBoundedWarmingError } from "../src/liveRefresh.js";
 import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
 import type { MimirBetaAccount } from "../src/beta/types.js";
+import { readMimirBetaAccountCohort } from "../src/beta/rpc.js";
 import { fixtureAddress, makeBetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
 
 const CLOCK = "SysvarC1ock11111111111111111111111111111111" as Address;
@@ -182,3 +183,17 @@ for (const input of inputs) assert.deepEqual(newFromBase64(input), oldFromBase64
 }
 
 console.log("beta preparation drift tests passed");
+
+{
+  const calls: { addresses: readonly Address[]; config: Record<string, unknown> }[] = [];
+  const programData = "DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU" as Address, other = fixtureAddress(90);
+  const rpc = { getMultipleAccounts: (addresses: readonly Address[], config: Record<string, unknown>) => ({ send: async () => {
+    calls.push({ addresses, config });
+    return { context: { slot: 10n }, value: addresses.map(() => ({ owner: other, executable: false, lamports: 1n,
+      data: [base64(new Uint8Array(config.dataSlice ? 45 : 7)), "base64"] })) };
+  } }) };
+  const read = await readMimirBetaAccountCohort(rpc as never, [programData, other], "confirmed", 5n);
+  assert.deepEqual(read.value.map((entry) => entry!.data.length), [45, 7]);
+  assert.deepEqual(calls.map((call) => [call.addresses, call.config.dataSlice ?? null, call.config.minContextSlot]),
+    [[[other], null, 5n], [[programData], { offset: 0, length: 45 }, 10n]]);
+}

@@ -1664,6 +1664,7 @@ assert.equal(contextHash.toString("hex"), "430a336185176cc74a7c44baa744d0737d322
 {
   const { readFileSync } = await import("node:fs");
   const { simulateExactPostAccounts } = await import("../src/beta/live.js");
+  const { MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA } = await import("../src/beta/rpc.js");
   const c09 = JSON.parse(readFileSync(new URL("./fixtures/c09-post-accounts.json", import.meta.url), "utf8")) as {
     wire: string; minContextSlot: number; simulationSlot: number; postAddresses: string[];
     usdcMint: { lamports: number; owner: string; executable: boolean; rentEpoch: number; data: [string, string] } };
@@ -1687,9 +1688,10 @@ assert.equal(contextHash.toString("hex"), "430a336185176cc74a7c44baa744d0737d322
     const result = await simulateExactPostAccounts(rpc, wire, BigInt(c09.minContextSlot), "TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r" as never,
       c09.postAddresses as never, "confirmed");
     assert.equal(requests.length, 1);
-    assert.equal(requests[0]!.length, 19);
-    assert.deepEqual(new Set(requests[0]), new Set(c09.postAddresses));
-    assert.equal(result.outsideSimulation.size, 0);
+    const header = c09.postAddresses.filter((entry) => MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry as never));
+    assert.equal(header.length, 1);
+    assert.deepEqual(new Set(requests[0]), new Set(c09.postAddresses.filter((entry) => !header.includes(entry))));
+    assert.deepEqual([...result.outsideSimulation], header);
     assert.equal(result.simulation.contextSlot, BigInt(c09.simulationSlot));
     return Buffer.from(result.accounts[c09.postAddresses.indexOf(usdc)]!.data).toString("hex");
   };

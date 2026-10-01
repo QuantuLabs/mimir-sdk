@@ -1717,14 +1717,20 @@ export async function revalidateMimirBetaCapture(
     const programRow = rows.get(program); const programDataRow = rows.get(programData);
     if (!programRow || !programDataRow) betaError("CAPTURE_PLAN_MISMATCH", "program relation row is missing", program);
     const decoded = decodeUpgradeableProgramRelation(programRow, programDataRow);
-    const elfHash = hex(await sha256(decoded.elfBytes));
+    const elfKey = `${decoded.programDataAddress}:${new DataView(programDataRow.data.buffer, programDataRow.data.byteOffset).getBigUint64(4, true)}`;
+    let elf = decoded.elfBytes.length ? undefined : PROGRAM_DATA_ELF.get(elfKey);
+    if (!elf) {
+      if (!decoded.elfBytes.length) betaError("ACCOUNT_MALFORMED", "header-only ProgramData has no known ELF digest", programData);
+      elf = Object.freeze({ length: decoded.elfBytes.length, sha256: hex(await sha256(decoded.elfBytes)) });
+      if (!PROGRAM_DATA_ELF.has(elfKey)) PROGRAM_DATA_ELF.set(elfKey, elf);
+    }
     const actual: MimirBetaCaptureProgramRelation = {
       program,
       programData: decoded.programDataAddress,
       loader: MIMIR_BETA_UPGRADEABLE_LOADER_PROGRAM_ID,
       programDataElfOffset: 45,
-      programDataElfLength: decoded.elfBytes.length,
-      programDataElfSha256: elfHash,
+      programDataElfLength: elf.length,
+      programDataElfSha256: elf.sha256,
       roles: [role],
     };
     requireCanonicalEqual(actual, expectedRelation, "program relation changed");
@@ -1817,6 +1823,13 @@ export interface MimirBetaUpgradeableAccount {
   readonly data: Uint8Array;
 }
 
+const PROGRAM_DATA_ELF = new Map<string, Readonly<{ length: number; sha256: string }>>([
+  ["DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU:445763504", { length: 793_824, sha256: "36537be95ba356056fa38b2847d928078c68bf6cd79b875c140e157e6452cc71" }],
+  ["AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH:445230614", { length: 2_174_352, sha256: "4d5b920baebc090f89b2e8796a3452ed067c9667a143058c96a312f2c1e6848b" }],
+  ["CtXfPzz36dH5Ws4UYKZvrQ1Xqzn42ecDW6y8NKuiN8nD:440170207", { length: 10_485_715, sha256: "610b1e394973bd1b86de8afc983524bd21dea177e87bfae75ec289d4c350f9ae" }],
+  ["HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu:423977638", { length: 2_229_776, sha256: "d296c6771cec945601027613ca637c1be6721044c5859009d41c453477844c1f" }],
+]);
+
 export function decodeUpgradeableProgramRelation(
   program: MimirBetaUpgradeableAccount,
   programData: MimirBetaUpgradeableAccount,
@@ -1830,7 +1843,7 @@ export function decodeUpgradeableProgramRelation(
     ? !isZeroBytes(programData.data.subarray(13, 45))
     : authorityOption === 0 && isZeroBytes(programData.data.subarray(13, 45));
   if (programData.address !== embedded || programData.owner !== MIMIR_BETA_UPGRADEABLE_LOADER_PROGRAM_ID || programData.executable ||
-      programData.data.length <= 45 || u32(programData.data, 0) !== 3 || !canonicalOption) {
+      programData.data.length < 45 || u32(programData.data, 0) !== 3 || !canonicalOption) {
     betaError("ACCOUNT_MALFORMED", "invalid upgradeable ProgramData relation", programData.address);
   }
   return Object.freeze({ programDataAddress: embedded, elfBytes: programData.data.slice(45) });
