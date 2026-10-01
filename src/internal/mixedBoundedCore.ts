@@ -238,6 +238,36 @@ export function projectMimirMixedBoundedV1(input: {
     capTable, attackerWeightBps, attackerMask, econLossFloorNative, capitalRequiredFloorNative };
 }
 
+export class MimirMixedBoundedNoProofSubsetError extends Error {
+  readonly code = "MimirMixedBoundedNoProofSubset";
+  constructor(readonly causes: readonly string[]) {
+    super("No Mimir mixed bounded proof subset reaches more than 5000 bps with at least 120 s common support.");
+  }
+}
+
+/** Demotes surplus proofs to kind 0; prefers most qualified weight, then longest common support, then most retained proofs. */
+export function selectMimirMixedBoundedProofSubsetV1(input: Parameters<typeof projectMimirMixedBoundedV1>[0]):
+    Readonly<{ proofs: MimirMixedBoundedProofV1[]; projection: MimirMixedBoundedProjectionV1 }> {
+  const candidates = input.sources.flatMap((row, index) => row.proof.kind === 0 ? [] : [index]);
+  let best: { proofs: MimirMixedBoundedProofV1[]; projection: MimirMixedBoundedProjectionV1; span: bigint } | null = null;
+  const causes = new Set<string>();
+  for (let mask = (1 << candidates.length) - 1; mask > 0; mask--) {
+    const keep = new Set(candidates.filter((_, bit) => mask & 1 << bit));
+    const sources = input.sources.map((row, index) => keep.has(index) || row.proof.kind === 0 ? row :
+      { config: row.config, ring: row.ring, sourceConfig: row.sourceConfig, proof: { kind: 0 as const } });
+    let projection: MimirMixedBoundedProjectionV1;
+    try { projection = projectMimirMixedBoundedV1({ ...input, sources }); }
+    catch (error) { causes.add(error instanceof Error ? error.message : String(error)); continue; }
+    const span = projection.commonSupport.endUnixTs - projection.commonSupport.startUnixTs;
+    if (!best || projection.qualifiedWeightBps > best.projection.qualifiedWeightBps ||
+        projection.qualifiedWeightBps === best.projection.qualifiedWeightBps && span > best.span) {
+      best = { proofs: sources.map(row => row.proof), projection, span };
+    }
+  }
+  if (!best) throw new MimirMixedBoundedNoProofSubsetError([...causes]);
+  return { proofs: best.proofs, projection: best.projection };
+}
+
 /** Parent's exact length-delimited provenance preimage; kind-7 tails contribute u32LE(653)||Whirlpool bytes. */
 export function mixedBoundedProvenanceV1(ix83: TransactionInstruction, snapshot: Uint8Array,
   sources: readonly Readonly<{ config: Uint8Array; ring: Uint8Array }>[] , modules: readonly Uint8Array[]): Uint8Array {

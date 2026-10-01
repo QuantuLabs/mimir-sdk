@@ -150,7 +150,7 @@ import type {
   SourcingPlanHeader,
   MimirMixedBoundedProofV1,
 } from "./types.js";
-import { projectMimirMixedBoundedV1, mixedBoundedProvenanceV1,
+import { projectMimirMixedBoundedV1, mixedBoundedProvenanceV1, selectMimirMixedBoundedProofSubsetV1, MimirMixedBoundedNoProofSubsetError,
   type MimirMixedBoundedProjectionV1 } from "./internal/mixedBoundedCore.js";
 import {
   computeRaydiumCpmmNativeTwapObservationFingerprint,
@@ -507,6 +507,8 @@ export interface MimirMixedBoundedLiveRefreshPlanV1 extends Omit<MimirTwapLiveRe
     preparedTail: readonly MimirNativeCpmmPreloadedAccount[];
   }>;
 }
+
+export { MimirMixedBoundedNoProofSubsetError } from "./internal/mixedBoundedCore.js";
 
 /** No simulated anchor grants committed warmup. Submit these ordinary refreshes, then prepare again using chain time. */
 export class MimirMixedBoundedWarmingError extends Error {
@@ -3947,7 +3949,7 @@ async function buildExistingMultiSourcePlan(
       throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)));
     }
   }
-  const materialize = mixed ? createRefreshClassicMixedBoundedSnapshotV1Instruction({ snapshot: key(pdas.snapshot[0]),
+  const buildMaterialize = () => mixed ? createRefreshClassicMixedBoundedSnapshotV1Instruction({ snapshot: key(pdas.snapshot[0]),
     feedConfig: key(pdas.feed[0]), registry: key(canonical.registry[0]), sourcingPlan: key(pdas.sourcingPlan[0]), programId,
     sources: sourceAccounts.map((entry, index) => ({ sourceConfig: entry.sourceConfigPda, sourceRing: entry.sourceRingPda,
       ...([4, 5, 6].includes(proofs[index]!.kind) ? { quiet: { temporalModule: key(loaded.mixedTemporal[index]!.module[0]),
@@ -3966,18 +3968,47 @@ async function buildExistingMultiSourcePlan(
       expectedPrevRevision: expected.expectedPrevTwapRevision, expectedNewRevision: expected.expectedNewTwapRevision },
       maxTwapAgeSlots: args.policy.maxSnapshotAgeSlots, expectedPrevSnapshotRevision: expected.expectedPrevSnapshotRevision,
       expectedNewSnapshotRevision: expected.expectedNewSnapshotRevision, sourceCount: sourceAccounts.length } });
-  const tag60: MimirBetaInstruction = { programAddress: address(programId.toBase58()), data: Uint8Array.from(materialize.data),
-    accounts: materialize.keys.map(meta => ({ address: address(meta.pubkey.toBase58()), isSigner: meta.isSigner, isWritable: meta.isWritable })) };
-  const betaInstructions = [...prefixes, tag60];
+  let materialize = buildMaterialize();
+  const tag60Of = (ix: TransactionInstruction): MimirBetaInstruction => ({ programAddress: address(programId.toBase58()), data: Uint8Array.from(ix.data),
+    accounts: ix.keys.map(meta => ({ address: address(meta.pubkey.toBase58()), isSigner: meta.isSigner, isWritable: meta.isWritable })) });
+  let betaInstructions = [...prefixes, tag60Of(materialize)];
   const clockAddress = address(SYSVAR_CLOCK_ID.toBase58());
   const postAddresses = [...new Set([...rows.keys(),
     ...loaded.mixedTemporal.flatMap((entry, index) => entry && !nativePrefixes.has(index) ? [entry.module[0]] : []), clockAddress])];
-  const simulated = await cohort.simulate({ instructions: betaInstructions, minContextSlot: loaded.coherentSlot,
-    expectedProgram: dependencies.deployment.mimirProgramId, addresses: postAddresses }).catch((error: unknown) => {
+  const simulate = (instructions: MimirBetaInstruction[]) => cohort.simulate({ instructions, minContextSlot: loaded.coherentSlot,
+    expectedProgram: dependencies.deployment.mimirProgramId, addresses: postAddresses });
+  const failed = (error: unknown): never => {
     if (warming.length && error instanceof MimirBetaError && error.code === "SIMULATION_FAILED") {
       throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)));
     }
     throw error;
+  };
+  const simulated = await simulate(betaInstructions).catch(async (error: unknown) => {
+    if (!mixed || !(error instanceof MimirBetaError && error.code === "SIMULATION_FAILED") ||
+        proofs.filter(proof => proof.kind !== 0).length < 2) return failed(error);
+    const partial = await simulate(prefixes).catch(failed);
+    const partialRows = new Map(postAddresses.map((value, index) => [value, partial.accounts[index]!]));
+    const at = (value: Address) => partialRows.get(value) ?? invalid();
+    const clockView = new DataView(at(clockAddress).data.buffer, at(clockAddress).data.byteOffset);
+    let selection: ReturnType<typeof selectMimirMixedBoundedProofSubsetV1>;
+    try {
+      selection = selectMimirMixedBoundedProofSubsetV1({ feed: feedConfig, plan: sourcingPlan, programId,
+        clock: { slot: clockView.getBigUint64(0, true), unixTs: clockView.getBigInt64(32, true) },
+        maxObservationAgeSlots: args.policy.maxObservationAgeSlots,
+        sources: sourceConfigs.map((config, index) => ({ config, sourceConfig: sourceAccounts[index]!.sourceConfigPda, proof: proofs[index]!,
+          ring: decodeMimirBrowserSourceRingV1(at(artifacts.artifacts[index]!.sourceRing).data),
+          ...([4, 5, 6].includes(proofs[index]!.kind) ? { quiet: { module: portableShell(at(loaded.mixedTemporal[index]!.module[0])),
+            sourceProgram: portableShell(at(loaded.mixedTemporal[index]!.sourceProgram)),
+            sourceProgramData: portableShell(at(loaded.mixedTemporal[index]!.sourceProgramData)) } } :
+            proofs[index]!.kind === 7 ? { quiet: { module: portableShell(at(pools[index]!.pool)),
+              sourceProgram: portableShell(at(loaded.mixedMarker[index]!.sourceProgram)),
+              sourceProgramData: portableShell(at(loaded.mixedMarker[index]!.sourceProgramData)) } } : {}) })) });
+    } catch (cause) { return failed(cause instanceof MimirMixedBoundedNoProofSubsetError && !warming.length ? cause : error); }
+    if (selection.proofs.every((proof, index) => proof === proofs[index])) return failed(error);
+    proofs.splice(0, proofs.length, ...selection.proofs);
+    materialize = buildMaterialize();
+    betaInstructions = [...prefixes, tag60Of(materialize)];
+    return simulate(betaInstructions).catch(failed);
   });
   const postRows = new Map(postAddresses.map((value, index) => [value, simulated.accounts[index]!]));
   const after = (value: Address) => postRows.get(value) ?? invalid();

@@ -4,7 +4,8 @@ import { PublicKey } from "@solana/web3.js";
 import { ORCA_WHIRLPOOLS_CONFIG_MAINNET, RING_OFFSETS } from "../src/constants.js";
 import { buildTestSourceObservationRingHeader } from "../src/fixtures.js";
 import { createRefreshClassicMixedBoundedSnapshotV1Instruction } from "../src/instructions.js";
-import { mixedBoundedProvenanceV1, projectMimirMixedBoundedV1 } from "../src/internal/mixedBoundedCore.js";
+import { MimirMixedBoundedNoProofSubsetError, mixedBoundedProvenanceV1, projectMimirMixedBoundedV1,
+  selectMimirMixedBoundedProofSubsetV1 } from "../src/internal/mixedBoundedCore.js";
 import { ACCEPTED_ORCA_DEPLOYMENT_UNIX, MimirNativeTwapUnavailableError, computeRaydiumCpmmNativeBoundedFingerprint,
   decodeMimirBrowserSourceRingV1, extractRaydiumCpmmNativeBoundedSample, mimirOrcaMarkerQuietInterval } from "../src/internal/nativeMonoRefreshCore.js";
 import type { FeedConfigHeader, SourceConfigHeader } from "../src/types.js";
@@ -223,6 +224,25 @@ const bounded = (data: Uint8Array, now: bigint, spot = Q64, useToken0Price = tru
   assert.deepEqual(Buffer.from(mixedBoundedProvenanceV1(ix, snapshot, rows, [pool])), expected);
   assert.throws(() => mixedBoundedProvenanceV1(ix, snapshot, rows, [pool.subarray(0, 652)]));
   assert.throws(() => mixedBoundedProvenanceV1(ix, snapshot, rows, []));
+
+  const cpmm = (sourceIndex: number, start: bigint, end: bigint) => {
+    const proof = { ...cpmmProof, oraclePubkey: key(30 + sourceIndex).toBytes(), oldTimestamp: start, newTimestamp: end };
+    return row(sourceIndex, 2, 7, proof, {}, computeRaydiumCpmmNativeBoundedFingerprint(proof.oraclePubkey, { startTimestamp: start,
+      endTimestamp: end, startCumulativeX32: 5n, endCumulativeX32: 9n, lowerX64: 99n, upperX64: 103n, centerX64: 0n }));
+  };
+  const mixed = (a: [bigint, bigint], b: [bigint, bigint], q7 = quiet()) => ({ ...input,
+    sources: [cpmm(0, ...a), cpmm(1, ...b), { ...row(2, 0, 1, { kind: 7 }, { programId: orca.toBytes(), poolOrMarket: whirlpoolKey.toBytes() }), quiet: q7 }] });
+  const c03 = mixed([now - 280n, now - 9n], [now - 125n, now - 5n]);
+  assert.throws(() => projectMimirMixedBoundedV1(c03), /MixedBoundedCommonSupportTooShort/);
+  const chosen = selectMimirMixedBoundedProofSubsetV1(c03);
+  assert.deepEqual(chosen.proofs.map(proof => proof.kind), [2, 0, 7], "C03 demotes only the short-support source to spot");
+  assert.deepEqual([chosen.projection.qualifiedWeightBps, chosen.projection.commonSupport.endUnixTs - chosen.projection.commonSupport.startUnixTs,
+    chosen.projection.selectedSourceIndices], [6667, 271n, [0, 1, 2]]);
+  const overlap = selectMimirMixedBoundedProofSubsetV1(mixed([now - 200n, now - 10n], [now - 200n, now - 10n]));
+  assert.deepEqual([overlap.proofs.map(proof => proof.kind), overlap.projection.qualifiedWeightBps], [[2, 2, 7], 10000]);
+  assert.throws(() => selectMimirMixedBoundedProofSubsetV1(mixed([now - 280n, now - 9n], [now - 125n, now - 5n], quiet(now - 100n))),
+    (error: unknown) => error instanceof MimirMixedBoundedNoProofSubsetError && error.code === "MimirMixedBoundedNoProofSubset" &&
+      error.causes.includes("MixedBoundedCommonSupportTooShort"));
 }
 
 console.log("r2 parity tests passed");
