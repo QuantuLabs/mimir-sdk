@@ -115,7 +115,7 @@ delete (globalThis as { structuredClone?: typeof structuredClone }).structuredCl
 assert.equal("structuredClone" in globalThis, false);
 const { buildMimirExistingFeedLiveRefreshEnvelope, buildMimirNativeMonoPoolLiveRefreshPlan,
   buildMimirNativeCpmmLiveRefreshPlanFromPreloaded, buildMimirLiveRefreshPlan,
-  captureAuthenticatedMimirLiveRefreshPlan, MimirMixedBoundedWarmingError, MimirCpmmQuietIntervalUnavailableError, MimirCpmmNativeObservationUnavailableError } = await import("../src/liveRefresh.js");
+  captureAuthenticatedMimirLiveRefreshPlan, MimirMixedBoundedWarmingError, MimirCpmmQuietIntervalUnavailableError, MimirDammOnlyBIntervalUnavailableError, getMimirWarmingRecovery, MimirCpmmNativeObservationUnavailableError } = await import("../src/liveRefresh.js");
 import type { BuildMimirNativeCpmmLiveRefreshPlanFromPreloadedArgs, MimirCpmmQuietSpotSnapshotRefreshPlanV2,
   MimirTwapLiveRefreshPlan } from "../src/liveRefresh.js";
 
@@ -701,12 +701,30 @@ await assert.rejects(buildMimirNativeMonoPoolLiveRefreshPlan({} as any, {
   pool: { creation: { adapterType: 2 } }, payer: "11111111111111111111111111111111",
   maxObservationAgeSlots: 150, maxTwapAgeSlots: 16, proofRequirement: "unknown" as any,
 } as any), /MimirMonoPoolProofRequirementUnsupported/);
-const cpmmWarming = new MimirCpmmQuietIntervalUnavailableError({ reason: "warming", remainingWarmupSeconds: 1n,
+const cpmmWarming = new MimirCpmmQuietIntervalUnavailableError({ feedId: Uint8Array.of(7), reason: "warming", remainingWarmupSeconds: 1n,
   refreshOnlyInstructions: [new TransactionInstruction({ programId: new PublicKey(Buffer.alloc(32, 30)),
     keys: [], data: Buffer.from([77]) })] });
 assert.equal(cpmmWarming.reason, "warming");
 assert.equal(cpmmWarming.remainingWarmupSeconds, 1n);
 assert.equal(cpmmWarming.refreshOnlyInstructions[0]!.data[0], 77);
+{
+  const recovery = getMimirWarmingRecovery(cpmmWarming)!;
+  assert.equal(cpmmWarming.code, "MimirCpmmQuietIntervalUnavailable");
+  assert.deepEqual([...recovery.feedId], [7]);
+  assert.equal(recovery.remainingWarmupSeconds, 1n);
+  assert.equal(recovery.refreshOnlyInstructions[0]!.data[0], 77);
+  const damm = new MimirDammOnlyBIntervalUnavailableError({ feedId: Uint8Array.of(8), reason: "warming", remainingWarmupSeconds: 3n });
+  assert.equal(damm.code, "MimirDammOnlyBIntervalUnavailable");
+  assert.deepEqual({ ...getMimirWarmingRecovery(damm)!, feedId: [...getMimirWarmingRecovery(damm)!.feedId] },
+    { feedId: [8], reason: "warming", refreshOnlyInstructions: [], remainingWarmupSeconds: 3n });
+  const mixed = getMimirWarmingRecovery(new MimirMixedBoundedWarmingError(Uint8Array.of(9), [], cpmmWarming.refreshOnlyInstructions))!;
+  assert.deepEqual([...mixed.feedId], [9]);
+  assert.equal(mixed.remainingWarmupSeconds, null);
+  assert.equal(mixed.refreshOnlyInstructions.length, 1);
+  assert.equal(getMimirWarmingRecovery(new MimirDammOnlyBIntervalUnavailableError({ feedId: Uint8Array.of(8), reason: "unavailable" })), null);
+  assert.equal(getMimirWarmingRecovery(new MimirCpmmQuietIntervalUnavailableError({ feedId: Uint8Array.of(7), reason: "stale" })), null);
+  assert.equal(getMimirWarmingRecovery(new Error("x")), null);
+}
 assert.throws(() => captureAuthenticatedMimirLiveRefreshPlan({
   proof: { mode: "cpmm-quiet-interval-v2" },
 } as any), /UnauthenticatedMimirLiveRefreshPlan/);

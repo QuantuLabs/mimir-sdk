@@ -440,11 +440,13 @@ export interface MimirCpmmQuietIntervalProjectionV2 {
 export type MimirCpmmQuietIntervalUnavailableReason = MimirDammOnlyBIntervalUnavailableReason;
 
 export class MimirCpmmQuietIntervalUnavailableError extends Error {
+  readonly code = "MimirCpmmQuietIntervalUnavailable";
+  readonly feedId: Uint8Array;
   readonly reason: MimirCpmmQuietIntervalUnavailableReason;
   readonly remainingWarmupSeconds: bigint | null;
   readonly refreshOnlyInstructions: readonly TransactionInstruction[];
 
-  constructor(args: { reason: MimirCpmmQuietIntervalUnavailableReason;
+  constructor(args: { feedId: Uint8Array; reason: MimirCpmmQuietIntervalUnavailableReason;
     remainingWarmupSeconds?: bigint | null; refreshOnlyInstructions?: readonly TransactionInstruction[] }) {
     const remaining = args.remainingWarmupSeconds ?? null;
     const hasRefreshOnly = (args.refreshOnlyInstructions?.length ?? 0) > 0;
@@ -456,6 +458,7 @@ export class MimirCpmmQuietIntervalUnavailableError extends Error {
           : "No refresh-only recovery instruction is available.";
     super(`Mimir CPMM quiet interval unavailable (${args.reason}). ${recovery}`);
     this.name = "MimirCpmmQuietIntervalUnavailableError";
+    this.feedId = Uint8Array.from(args.feedId);
     this.reason = args.reason;
     this.remainingWarmupSeconds = remaining;
     this.refreshOnlyInstructions = Object.freeze([...(args.refreshOnlyInstructions ?? [])]);
@@ -532,6 +535,26 @@ export function mimirWarmingRemainingSeconds(error: MimirMixedBoundedWarmingErro
   return readyAt > chainUnixTs ? readyAt - chainUnixTs : 0n;
 }
 
+export interface MimirWarmingRecovery {
+  readonly feedId: Uint8Array;
+  readonly reason: "warming";
+  readonly refreshOnlyInstructions: readonly TransactionInstruction[];
+  readonly remainingWarmupSeconds: bigint | null;
+}
+
+/** Warming recovery for any Mimir warming error; null for every other error. Mixed warming has null remainingWarmupSeconds: use mimirWarmingRemainingSeconds. */
+export function getMimirWarmingRecovery(error: unknown): MimirWarmingRecovery | null {
+  if (error instanceof MimirMixedBoundedWarmingError) {
+    return { feedId: error.feedId, reason: "warming", refreshOnlyInstructions: error.refreshOnlyInstructions, remainingWarmupSeconds: null };
+  }
+  if ((error instanceof MimirDammOnlyBIntervalUnavailableError || error instanceof MimirCpmmQuietIntervalUnavailableError) &&
+      error.reason === "warming") {
+    return { feedId: error.feedId, reason: "warming", refreshOnlyInstructions: error.refreshOnlyInstructions,
+      remainingWarmupSeconds: error.remainingWarmupSeconds };
+  }
+  return null;
+}
+
 /** A DLMM or CLMM source's native oracle history cannot yield a TWAP sample the program accepts at this clock. */
 export class MimirNativeObservationUnavailableError extends Error {
   readonly code = "MimirNativeObservationUnavailable";
@@ -603,11 +626,13 @@ export type MimirDammOnlyBIntervalUnavailableReason =
   | "warming" | "stale" | "too-wide" | "unsupported" | "invalid-witness" | "unavailable";
 
 export class MimirDammOnlyBIntervalUnavailableError extends Error {
+  readonly code = "MimirDammOnlyBIntervalUnavailable";
+  readonly feedId: Uint8Array;
   readonly reason: MimirDammOnlyBIntervalUnavailableReason;
   readonly remainingWarmupSeconds: bigint | null;
   readonly refreshOnlyInstructions: readonly TransactionInstruction[];
 
-  constructor(args: { reason: MimirDammOnlyBIntervalUnavailableReason;
+  constructor(args: { feedId: Uint8Array; reason: MimirDammOnlyBIntervalUnavailableReason;
     remainingWarmupSeconds?: bigint | null; refreshOnlyInstructions?: readonly TransactionInstruction[] }) {
     const remaining = args.remainingWarmupSeconds ?? null;
     const hasRefreshOnly = (args.refreshOnlyInstructions?.length ?? 0) > 0;
@@ -619,6 +644,7 @@ export class MimirDammOnlyBIntervalUnavailableError extends Error {
           : "No refresh-only recovery instruction is available.";
     super(`Mimir DAMM OnlyB interval unavailable (${args.reason}). ${recovery}`);
     this.name = "MimirDammOnlyBIntervalUnavailableError";
+    this.feedId = Uint8Array.from(args.feedId);
     this.reason = args.reason;
     this.remainingWarmupSeconds = remaining;
     this.refreshOnlyInstructions = Object.freeze([...(args.refreshOnlyInstructions ?? [])]);
@@ -2262,9 +2288,9 @@ function buildMimirSpotIntervalLiveRefreshPlanFromEvidence(args: {
     withRecovery = true): never => {
     const safeRefresh = withRecovery && sourceRingChanged && (!isCpmmQuiet || verified.temporalModuleCurrent);
     const recoveryInstructions = safeRefresh ? refreshOnlyInstructions : [];
-    if (isCpmmQuiet) throw new MimirCpmmQuietIntervalUnavailableError({ reason, remainingWarmupSeconds,
+    if (isCpmmQuiet) throw new MimirCpmmQuietIntervalUnavailableError({ feedId, reason, remainingWarmupSeconds,
       refreshOnlyInstructions: recoveryInstructions });
-    throw new MimirDammOnlyBIntervalUnavailableError({ reason, remainingWarmupSeconds,
+    throw new MimirDammOnlyBIntervalUnavailableError({ feedId, reason, remainingWarmupSeconds,
       refreshOnlyInstructions: recoveryInstructions });
   };
   let qualifiedPublication: Readonly<{ lowerX64: bigint; upperX64: bigint; startSlot: bigint; startUnixTs: bigint;
@@ -3538,8 +3564,8 @@ async function deriveExistingFeedPlanArgs(
         await connection.getAccountInfo(registryKey, commitment), profile.programId, ORACLE_REGISTRY_HEADER_LEN);
       const registry = decodeOracleRegistryHeader(registryAccount.data);
       if (registry.status !== RegistryStatus.Active || !registrySupportsAdapterVersion(registry, source.adapterType, source.adapterVersion)) {
-        if (cpmmQuietRequested) throw new MimirCpmmQuietIntervalUnavailableError({ reason: "unsupported" });
-        throw new MimirDammOnlyBIntervalUnavailableError({ reason: "unsupported" });
+        if (cpmmQuietRequested) throw new MimirCpmmQuietIntervalUnavailableError({ feedId, reason: "unsupported" });
+        throw new MimirDammOnlyBIntervalUnavailableError({ feedId, reason: "unsupported" });
       }
     }
     if (source.adapterType === SourceAdapterType.RaydiumClmm || source.adapterType === SourceAdapterType.RaydiumCpmm ||

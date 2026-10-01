@@ -67,6 +67,10 @@ documented in [`docs/BETA_QUICKSTART.md`](./docs/BETA_QUICKSTART.md).
 
 The production SDK path is v0 + ALT only.
 
+## Warming recovery
+
+`getMimirWarmingRecovery(error)` returns `{ feedId, reason: "warming", refreshOnlyInstructions, remainingWarmupSeconds }` for mixed-bounded, DAMM OnlyB and CPMM quiet warming errors, and `null` for every other error (including `unavailable` and `stale`). For mixed-bounded warming `remainingWarmupSeconds` is `null`; compute it with `mimirWarmingRemainingSeconds(error, chainUnixTs)`.
+
 ## Localnet verification
 
 Use the active `localnet:*` commands in `package.json`. Every localnet fixture

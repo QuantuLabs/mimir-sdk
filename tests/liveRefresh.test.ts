@@ -837,18 +837,18 @@ assert.equal(invalidatedDammSpotRefresh.proof.mode, "rings-and-snapshot");
 const damm544Refresh = await buildRecurringRingRefresh(SourceAdapterType.MeteoraDammV2);
 assert.equal(damm544Refresh.proof.mode, "rings-and-snapshot");
 assert.equal(damm544Refresh.instructions[0]!.keys[6]!.pubkey.equals(dammV1RingPda), true);
-const committedDammWarmup = new MimirDammOnlyBIntervalUnavailableError({
+const committedDammWarmup = new MimirDammOnlyBIntervalUnavailableError({ feedId: Uint8Array.of(7),
   reason: "warming", remainingWarmupSeconds: 45n,
 });
 assert.equal(committedDammWarmup.refreshOnlyInstructions.length, 0);
 assert.match(committedDammWarmup.message, /Wait 45 chain seconds, then refetch/);
 assert.doesNotMatch(committedDammWarmup.message, /commit/i);
-const simulatedDammWarmup = new MimirDammOnlyBIntervalUnavailableError({
+const simulatedDammWarmup = new MimirDammOnlyBIntervalUnavailableError({ feedId: Uint8Array.of(7),
   reason: "warming", refreshOnlyInstructions: [damm544Refresh.instructions[0]!],
 });
 assert.equal(simulatedDammWarmup.refreshOnlyInstructions.length, 1);
 assert.match(simulatedDammWarmup.message, /anchor exists only in this simulation; commit the refresh, then refetch/);
-const instructionlessDammWarmup = new MimirDammOnlyBIntervalUnavailableError({ reason: "warming" });
+const instructionlessDammWarmup = new MimirDammOnlyBIntervalUnavailableError({ feedId: Uint8Array.of(7), reason: "warming" });
 assert.equal(instructionlessDammWarmup.refreshOnlyInstructions.length, 0);
 assert.doesNotMatch(instructionlessDammWarmup.message, /commit/i);
 

@@ -5,7 +5,7 @@ import { mimirBetaCapturePoolCoreLayout, mimirBetaCaptureScanDescriptors, type M
 import { base64, fromBase64 } from "../src/beta/bytes.js";
 import { MimirBetaError, MimirBetaSimulationError, MimirBetaStalePreparationError } from "../src/beta/errors.js";
 import { proveMimirBetaPreparationDrift, runMimirBetaRefreshEvidenceCohort, simulateExactPostAccounts } from "../src/beta/live.js";
-import { MimirMixedBoundedWarmingError } from "../src/liveRefresh.js";
+import { getMimirWarmingRecovery, MimirDammOnlyBIntervalUnavailableError, MimirMixedBoundedWarmingError } from "../src/liveRefresh.js";
 import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
 import type { MimirBetaAccount } from "../src/beta/types.js";
 import { fixtureAddress, makeBetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
@@ -152,7 +152,7 @@ for (const input of inputs) assert.deepEqual(newFromBase64(input), oldFromBase64
 
 {
   const program = fixtureAddress(41), payer = fixtureAddress(42);
-  const cohortRun = (failedIndex: number, warmingConverter: boolean) => {
+  const cohortRun = (failedIndex: number, warmingConverter: boolean | "damm") => {
     const rpc = {
       getLatestBlockhash: () => ({ send: async () => ({ value: { blockhash: fixtureAddress(43), lastValidBlockHeight: 9n } }) }),
       simulateTransaction: () => ({ send: async () => ({ context: { slot: 105 }, value: {
@@ -164,6 +164,9 @@ for (const input of inputs) assert.deepEqual(newFromBase64(input), oldFromBase64
       await cohort.simulate({ instructions: feed.instructions, minContextSlot: 100n, expectedProgram: program, addresses: [] })
         .catch((error: unknown) => {
           assert.ok(error instanceof MimirBetaSimulationError && error.instructionIndex === failedIndex);
+          if (feed.feedId === 2 && warmingConverter === "damm") {
+            throw new MimirDammOnlyBIntervalUnavailableError({ feedId: Uint8Array.of(2), reason: "warming", remainingWarmupSeconds: 5n });
+          }
           if (feed.feedId === 2 && warmingConverter) {
             throw new MimirMixedBoundedWarmingError(Uint8Array.of(2), [{ sourceIndex: 0, committedAnchorUnixTs: null, readyAtUnixTs: null }], []);
           }
@@ -172,6 +175,8 @@ for (const input of inputs) assert.deepEqual(newFromBase64(input), oldFromBase64
     }));
   };
   await assert.rejects(cohortRun(4, true), (error) => error instanceof MimirMixedBoundedWarmingError && error.feedId[0] === 2);
+  await assert.rejects(cohortRun(4, "damm"), (error) => getMimirWarmingRecovery(error)?.feedId[0] === 2 &&
+    getMimirWarmingRecovery(error)?.remainingWarmupSeconds === 5n);
   await assert.rejects(cohortRun(1, true), (error) => (error as { feedId?: number }).feedId === 1);
   await assert.rejects(cohortRun(3, false), (error) => (error as { feedId?: number }).feedId === 2);
 }
