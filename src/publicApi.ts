@@ -40,10 +40,13 @@ export {
   createRefreshClassicMixedBoundedSnapshotV1Instruction,
   encodeRefreshClassicMixedBoundedSnapshotV1Data,
   decodeRefreshClassicMixedBoundedSnapshotV1Data,
+  mixedExecutionNativeTag77Positions,
+  mixedExecutionNativeTailWidth,
+  MIXED_EXECUTION_OPENING_FLAG,
 } from "./instructions.js";
 export type { RefreshClassicAtomicLiteSnapshotV1Args } from "./instructions.js";
 export type { RefreshClassicMixedBoundedSnapshotV1Args } from "./instructions.js";
-export type { MimirMixedBoundedProofV1, MimirMixedToken2022BindingV1 } from "./types.js";
+export type { MimirMixedBoundedProofV1, MimirMixedToken2022BindingV1, MimirMixedNativeOpeningMode } from "./types.js";
 export type { MimirMixedBoundedProjectionV1, MimirMixedSupportV1 } from "./internal/mixedBoundedCore.js";
 
 export type {
