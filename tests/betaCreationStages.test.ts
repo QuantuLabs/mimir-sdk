@@ -32,7 +32,7 @@ import {
   MIMIR_BETA_SYSTEM_PROGRAM_ID,
 } from "../src/beta/deployment.js";
 import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "../src/beta/capture.js";
-import { MimirBetaCollateralRequiredError, MimirBetaError } from "../src/beta/errors.js";
+import { MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError } from "../src/beta/errors.js";
 import { decodeMimirCompositeConfig } from "../src/beta/codecs.js";
 import type { MimirBetaEligiblePool } from "../src/beta/discovery.js";
 import { createMimir8004IdentityAdapter } from "../src/beta/identity8004.js";
@@ -547,6 +547,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     simulatedRingLength?: 544 | 784 | 785;
     simulatedRingAdapterType?: number;
     malformedSimulatedRingTail?: true;
+    simulationErr?: unknown;
     activationProposalPost?: Readonly<{
       address: Address;
       account: { owner: Address; executable: boolean; lamports: bigint; data: Uint8Array };
@@ -1037,6 +1038,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         resume.simulationCapture.addresses = [...config.accounts.addresses];
         resume.simulationCapture.accounts = simulatedAccounts;
       }
+      if (resume.simulationErr) return pending({ context: { slot: Number(resume.slot ?? 5n) }, value: { err: resume.simulationErr,
+        logs: [`Program ${mimirProgramId} invoke [1]`, `Program ${mimirProgramId} failed: custom program error: 0x21`], accounts: null } });
       return pending({ context: { slot: Number(resume.slot ?? 5n) }, value: { err: null, logs: [], unitsConsumed: 1, returnData: null,
         accounts: simulatedAccounts.map(rpcValue) } });
     },
@@ -1525,6 +1528,11 @@ await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", 
 await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), { simulatedRingLength: 784,
   simulatedRingAdapterType: 6 }));
 await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), { simulatedRingLength: 785 }), code("SIMULATION_FAILED"));
+await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), {
+  simulationErr: { InstructionError: [8, { Custom: 33 }] },
+}), (error: unknown) => error instanceof MimirBetaSimulationError && error.code === "SIMULATION_FAILED" &&
+  error.rejection === "DISPERSION_TOO_WIDE" && error.customCode === 33 && error.instructionIndex === 8 &&
+  error.programId === addr(10) && error.logs.length === 2);
 const onePoolClassic = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
   simulationCapture: fusedSimulationCapture, simulatedRingLength: 544,
 });

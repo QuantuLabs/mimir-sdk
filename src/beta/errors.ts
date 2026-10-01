@@ -98,6 +98,72 @@ export class MimirBetaCollateralRequiredError extends MimirBetaError implements 
   }
 }
 
+export type MimirBetaProgramRejectionCode =
+  | "STALE_SNAPSHOT"
+  | "STALE_SOURCE_ACTIVITY"
+  | "QUOTE_NOT_OK"
+  | "ANCHOR_NOT_OK"
+  | "INSUFFICIENT_SOURCE_COUNT"
+  | "INSUFFICIENT_VENUE_COUNT"
+  | "INSUFFICIENT_CORRELATION_GROUP_COUNT"
+  | "INSUFFICIENT_COVERAGE"
+  | "CONFIDENCE_TOO_WIDE"
+  | "DISPERSION_TOO_WIDE";
+
+const PROGRAM_REJECTIONS: Readonly<Record<number, MimirBetaProgramRejectionCode>> = {
+  14: "STALE_SNAPSHOT",
+  15: "STALE_SOURCE_ACTIVITY",
+  16: "QUOTE_NOT_OK",
+  17: "ANCHOR_NOT_OK",
+  28: "INSUFFICIENT_SOURCE_COUNT",
+  29: "INSUFFICIENT_VENUE_COUNT",
+  30: "INSUFFICIENT_CORRELATION_GROUP_COUNT",
+  31: "INSUFFICIENT_COVERAGE",
+  32: "CONFIDENCE_TOO_WIDE",
+  33: "DISPERSION_TOO_WIDE",
+};
+
+export interface MimirBetaSimulationFailure {
+  readonly instructionIndex: number | null;
+  readonly customCode: number | null;
+  readonly programId: string | null;
+  readonly rejection: MimirBetaProgramRejectionCode | null;
+  readonly logs: readonly string[];
+}
+
+export class MimirBetaSimulationError extends MimirBetaError implements MimirBetaSimulationFailure {
+  readonly instructionIndex: number | null;
+  readonly customCode: number | null;
+  readonly programId: string | null;
+  readonly rejection: MimirBetaProgramRejectionCode | null;
+  readonly logs: readonly string[];
+
+  constructor(failure: MimirBetaSimulationFailure) {
+    super("SIMULATION_FAILED", failure.rejection
+      ? `exact unsigned transaction simulation rejected: ${failure.rejection}`
+      : "exact unsigned transaction simulation failed", failure.programId ?? undefined);
+    this.name = "MimirBetaSimulationError";
+    this.instructionIndex = failure.instructionIndex;
+    this.customCode = failure.customCode;
+    this.programId = failure.programId;
+    this.rejection = failure.rejection;
+    this.logs = Object.freeze([...failure.logs]);
+    Object.freeze(this);
+  }
+}
+
+export function mimirBetaSimulationFailure(err: unknown, logs: unknown, mimirProgramId: string): MimirBetaSimulationFailure {
+  const lines = Array.isArray(logs) ? logs.filter((log): log is string => typeof log === "string") : [];
+  const bounded = lines.slice(-32).map((log) => log.slice(0, 512));
+  const tuple = err && typeof err === "object" ? (err as Record<string, unknown>).InstructionError : undefined;
+  const index = Array.isArray(tuple) && Number.isSafeInteger(tuple[0]) ? tuple[0] as number : null;
+  const detail = Array.isArray(tuple) && tuple[1] && typeof tuple[1] === "object" ? (tuple[1] as Record<string, unknown>).Custom : undefined;
+  const customCode = typeof detail === "number" && Number.isSafeInteger(detail) ? detail : null;
+  const failed = [...lines].reverse().map((log) => /^Program (\S+) failed: /.exec(log)?.[1]).find(Boolean) ?? null;
+  const rejection = customCode !== null && failed === mimirProgramId ? PROGRAM_REJECTIONS[customCode] ?? null : null;
+  return { instructionIndex: index, customCode, programId: failed, rejection, logs: bounded };
+}
+
 export function betaError(
   code: MimirBetaErrorCode,
   message: string,

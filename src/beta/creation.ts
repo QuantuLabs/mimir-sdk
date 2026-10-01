@@ -52,7 +52,7 @@ import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } fro
 import { isToken2022ClmmAccountError, isToken2022ClmmPolicyError, parseToken2022ClmmMint, parseToken2022PumpSwapMetadataMint } from "../token2022Clmm.js";
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
-import { betaError, MimirBetaCollateralRequiredError, MimirBetaError, type MimirBetaFundingCosts } from "./errors.js";
+import { betaError, MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaFundingCosts } from "./errors.js";
 import {
   decodeMimir8004AgentAccount,
   decodeMimir8004DisplayNameMetadata,
@@ -613,7 +613,7 @@ function parseBlockhash(value: unknown): { blockhash: string; lastValidBlockHeig
 }
 
 async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minContextSlot: bigint,
-  addresses: readonly Address[]) {
+  addresses: readonly Address[], mimirProgramId: Address) {
   const response = await rpc.simulateTransaction(base64(wire), {
     commitment: "finalized", encoding: "base64", sigVerify: false, replaceRecentBlockhash: false, minContextSlot,
     accounts: { addresses, encoding: "base64" },
@@ -622,6 +622,9 @@ async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minCon
   const record = response as Record<string, unknown>; const context = record.context as Record<string, unknown> | undefined;
   const value = record.value as Record<string, unknown> | undefined; const slotValue = context?.slot;
   const slot = typeof slotValue === "bigint" ? slotValue : typeof slotValue === "number" && Number.isSafeInteger(slotValue) ? BigInt(slotValue) : -1n;
+  if (value && slot >= minContextSlot && value.err !== null && value.err !== undefined) {
+    throw new MimirBetaSimulationError(mimirBetaSimulationFailure(value.err, value.logs, mimirProgramId));
+  }
   if (!value || slot < minContextSlot || value.err !== null) betaError("SIMULATION_FAILED", "exact unsigned transaction simulation failed");
   const logs = Array.isArray(value.logs) && value.logs.every((log) => typeof log === "string") ? value.logs as string[] : [];
   const logsHash = hex(await sha256(utf8(canonicalJson(logs as never))));
@@ -1093,7 +1096,7 @@ async function prepareReview(args: {
     }
     burnTotals.set(spec.address, total);
   }
-  const simulated = await simulateExact(args.dependencies.rpc, transaction.serializedTransaction, before.slot, addresses);
+  const simulated = await simulateExact(args.dependencies.rpc, transaction.serializedTransaction, before.slot, addresses, args.dependencies.deployment.mimirProgramId);
   for (const address of args.transientAddresses ?? []) {
     const index = addresses.indexOf(address);
     if (before.value[index] !== null || !isAbsentPostAccount(simulated.accounts[index]!)) {
@@ -1261,7 +1264,7 @@ async function estimateFundingCosts(args: {
     if (!collection || collection.owner !== deployment.mplCoreProgramId || collection.executable) {
       betaError("ACCOUNT_OWNER_MISMATCH", "identity probe collection state is invalid", deployment.physicalCollection);
     }
-    const simulated = await simulateExact(rpc, transaction.serializedTransaction, before.slot, addresses);
+    const simulated = await simulateExact(rpc, transaction.serializedTransaction, before.slot, addresses, deployment.mimirProgramId);
     observedSlot = simulated.facts.contextSlot;
     const after = new Map(addresses.map((value, index) => [value, simulated.accounts[index] ?? null]));
     for (const [value, account] of after) if (account) u64(account.lamports, "identity probe post-balance");

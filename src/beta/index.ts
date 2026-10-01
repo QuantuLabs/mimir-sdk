@@ -9,7 +9,11 @@ export {
 export {
   MimirBetaError,
   MimirBetaCollateralRequiredError,
+  MimirBetaSimulationError,
   explainMimirBetaTokenRefusal,
+  mimirBetaSimulationFailure,
+  type MimirBetaProgramRejectionCode,
+  type MimirBetaSimulationFailure,
   type MimirBetaCollateralFundingFacts,
   type MimirBetaFundingCosts,
   type MimirBetaErrorCode,
