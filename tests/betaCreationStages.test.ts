@@ -32,7 +32,7 @@ import {
   MIMIR_BETA_SYSTEM_PROGRAM_ID,
 } from "../src/beta/deployment.js";
 import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "../src/beta/capture.js";
-import { MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError } from "../src/beta/errors.js";
+import { MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure } from "../src/beta/errors.js";
 import { decodeMimirCompositeConfig } from "../src/beta/codecs.js";
 import type { MimirBetaEligiblePool } from "../src/beta/discovery.js";
 import { createMimir8004IdentityAdapter } from "../src/beta/identity8004.js";
@@ -1535,6 +1535,28 @@ await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", 
 }), (error: unknown) => error instanceof MimirBetaSimulationError && error.code === "SIMULATION_FAILED" &&
   error.rejection === "DISPERSION_TOO_WIDE" && error.customCode === 33 && error.instructionIndex === 8 &&
   error.programId === addr(10) && error.logs.length === 2);
+{
+  const mimir = "TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r", token = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+  const err = { InstructionError: [4, { Custom: 14 }] };
+  const direct = mimirBetaSimulationFailure(err, [`Program ${mimir} invoke [1]`,
+    `Program ${mimir} failed: custom program error: 0xe`], mimir);
+  assert.equal(direct.programId, mimir);
+  assert.equal(direct.rejection, "STALE_SNAPSHOT");
+  const propagated = new MimirBetaSimulationError(mimirBetaSimulationFailure(err, [`Program ${mimir} invoke [1]`,
+    `Program ${token} invoke [2]`, `Program ${token} failed: custom program error: 0xe`,
+    `Program ${mimir} consumed 1000 of 1400000 compute units`, `Program ${mimir} failed: custom program error: 0xe`], mimir));
+  assert.equal(propagated.programId, token);
+  assert.equal(propagated.rejection, null);
+  assert.equal(propagated.instructionIndex, 4);
+  assert.equal(propagated.customCode, 14);
+  assert.equal(propagated.message, "SIMULATION_FAILED:exact unsigned transaction simulation failed");
+  assert.equal(propagated.logs.length, 5);
+  assert.ok(Object.isFrozen(propagated));
+  const earlier = mimirBetaSimulationFailure(err, [`Program ${token} invoke [1]`, `Program ${token} failed: custom program error: 0xe`,
+    `Program ${mimir} invoke [1]`, `Program ${mimir} failed: custom program error: 0xe`], mimir);
+  assert.equal(earlier.rejection, "STALE_SNAPSHOT");
+  assert.equal(mimirBetaSimulationFailure(err, [], mimir).rejection, null);
+}
 const onePoolClassic = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
   simulationCapture: fusedSimulationCapture, simulatedRingLength: 544,
 });
