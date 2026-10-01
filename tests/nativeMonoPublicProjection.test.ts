@@ -30,6 +30,7 @@ import { decodeLifecycleFeedSnapshotSentinel, decodeLifecycleFeedTwapSentinel,
   parseRaydiumClmmNativeTwapObservationState,
   selectRaydiumClmmNativeTwapObservationSample, computeRaydiumClmmNativeTwapObservationFingerprint,
   computeMeteoraDlmmNativeTwapPriceX64, extractMeteoraDlmmNativeTwapSample,
+  MimirNativeTwapUnavailableError,
 } from "../src/internal/nativeMonoRefreshCore.js";
 import { extractRaydiumClmmNativeTwapObservationSample, computeRaydiumClmmNativeTwapPriceX64,
   readRaydiumClmmPoolCurrentTick } from "../src/publicApi.js";
@@ -140,51 +141,51 @@ import type { BuildMimirNativeCpmmLiveRefreshPlanFromPreloadedArgs, MimirCpmmQui
   assert.equal(selectRaydiumClmmNativeTwapObservationSample({ state: anchor, currentTick: 0, nowTimestamp: 0n }), null);
   const { deriveMimirMixedClmmSample, raydiumClmmSelectionExpiresAtUnixTs } = await import("../src/internal/nativeMonoRefreshCore.js");
   const staticProof = { kind: 1 as const, oraclePubkey: oraclePool, latestIndex: 1, oldTimestamp: 1000n,
-    oldCumulative: 0n, latestTimestamp: 1135n, latestCumulative: 135n, currentTick: 1 };
-  const selectionOracle = oracle(1, [[0, 1000, 0n], [1, 1135, 135n]]);
-  for (const [prepared, executed] of [[1136n, 1137n], [1150n, 1151n]] as const) {
+    oldCumulative: 0n, latestTimestamp: 1210n, latestCumulative: 210n, currentTick: 1 };
+  const selectionOracle = oracle(1, [[0, 1000, 0n], [1, 1210, 210n]]);
+  for (const [prepared, executed] of [[1211n, 1212n], [1225n, 1226n]] as const) {
     const state = parse(selectionOracle, prepared);
     const selected = selectRaydiumClmmNativeTwapObservationSample({ state, currentTick: 1, nowTimestamp: executed })!;
     assert.deepEqual(deriveMimirMixedClmmSample(staticProof, executed), selected);
-    assert.equal(raydiumClmmSelectionExpiresAtUnixTs(state, selected), 1255n);
+    assert.equal(raydiumClmmSelectionExpiresAtUnixTs(state, selected), 1405n);
   }
-  assert.equal(selectRaydiumClmmNativeTwapObservationSample({ state: parse(selectionOracle, 1255n), currentTick: 1,
-    nowTimestamp: 1255n })!.oldTimestamp, 1135n);
-  assert.notDeepEqual(deriveMimirMixedClmmSample(staticProof, 1255n), selectRaydiumClmmNativeTwapObservationSample({
-    state: parse(selectionOracle, 1255n), currentTick: 1, nowTimestamp: 1255n }));
+  assert.equal(selectRaydiumClmmNativeTwapObservationSample({ state: parse(selectionOracle, 1405n), currentTick: 1,
+    nowTimestamp: 1405n })!.oldTimestamp, 1210n);
+  assert.notDeepEqual(deriveMimirMixedClmmSample(staticProof, 1405n), selectRaydiumClmmNativeTwapObservationSample({
+    state: parse(selectionOracle, 1405n), currentTick: 1, nowTimestamp: 1405n }));
 
   const wrapped = parse(oracle(0, [[98, 1_000, -10n], [99, 1_017, 7n], [0, 1_034, 24n]]), 1_034n);
   assert.deepEqual(wrapped.observations.map(({ index }) => index), [0, 99, 98]);
 
-  const firstEver = oracle(1, [[0, 1_000, -10n], [1, 1_119, 100n]]);
-  for (const age of [0, 14, 15, 60, 61, 119, 120, 135]) {
-    const sample = selectRaydiumClmmNativeTwapObservationSample({ state: parse(firstEver, BigInt(1_119 + age)),
-      currentTick: 2, nowTimestamp: BigInt(1_119 + age) });
+  const firstEver = oracle(1, [[0, 1_000, -10n], [1, 1_194, 100n]]);
+  for (const age of [0, 14, 15, 60, 61, 119, 120, 194, 195, 210]) {
+    const sample = selectRaydiumClmmNativeTwapObservationSample({ state: parse(firstEver, BigInt(1_194 + age)),
+      currentTick: 2, nowTimestamp: BigInt(1_194 + age) });
     assert.equal(sample !== null, age >= 15, `sparse maturity at age ${age}`);
-    if (sample) assert.equal(sample.span, age < 120 ? 119n + BigInt(age) : BigInt(age));
+    if (sample) assert.equal(sample.span, age < 195 ? 194n + BigInt(age) : BigInt(age));
   }
-  for (let now = 1_120n; now < 1_134n; now += 1n) {
+  for (let now = 1_195n; now < 1_209n; now += 1n) {
     assert.equal(selectRaydiumClmmNativeTwapObservationSample({ state: parse(firstEver, now), currentTick: 2, nowTimestamp: now }), null,
       `first-ever anchor must remain immature at ${now}`);
   }
   const mature = extractRaydiumClmmNativeTwapObservationSample({ observationState: firstEver, expectedPoolState: oraclePool,
-    currentTick: 2, nowTimestamp: 1_134n });
+    currentTick: 2, nowTimestamp: 1_209n });
   const publicSample: RaydiumClmmNativeTwapObservationSample = mature;
-  assert.equal(publicSample.span, 134n);
+  assert.equal(publicSample.span, 209n);
   assert.deepEqual([mature.oldTimestamp, mature.oldCumulativeTick, mature.latestTimestamp, mature.latestCumulativeTick,
     mature.derivedBranch, mature.endTimestamp, mature.endCumulativeTick, mature.delta, mature.span],
-  [1_000n, -10n, 1_119n, 100n, 1, 1_134n, 130n, 140n, 134n]);
+  [1_000n, -10n, 1_194n, 100n, 1, 1_209n, 130n, 140n, 209n]);
 
   const wrappedCumulative = BigInt.asIntN(64, ((1n << 63n) - 1n) - 50n + 120n);
   const cumulativeWrap = extractRaydiumClmmNativeTwapObservationSample({
-    observationState: oracle(1, [[0, 1_000, (1n << 63n) - 1n - 50n], [1, 1_120, wrappedCumulative]]),
-    expectedPoolState: oraclePool, currentTick: 0, nowTimestamp: 1_120n,
+    observationState: oracle(1, [[0, 1_000, (1n << 63n) - 1n - 50n], [1, 1_195, wrappedCumulative]]),
+    expectedPoolState: oraclePool, currentTick: 0, nowTimestamp: 1_195n,
   });
   assert.equal(cumulativeWrap.delta, 120n);
 
   const negativeFraction = extractRaydiumClmmNativeTwapObservationSample({
-    observationState: oracle(1, [[0, 1_000, 0n], [1, 1_120, -1n]]), expectedPoolState: oraclePool,
-    currentTick: 0, nowTimestamp: 1_120n,
+    observationState: oracle(1, [[0, 1_000, 0n], [1, 1_195, -1n]]), expectedPoolState: oraclePool,
+    currentTick: 0, nowTimestamp: 1_195n,
   });
   const mint0 = Uint8Array.from({ length: 32 }, () => 51), mint1 = Uint8Array.from({ length: 32 }, () => 52);
   const baseVault = Uint8Array.from({ length: 32 }, () => 53), quoteVault = Uint8Array.from({ length: 32 }, () => 54);
@@ -205,10 +206,10 @@ import type { BuildMimirNativeCpmmLiveRefreshPlanFromPreloadedArgs, MimirCpmmQui
   assert.throws(() => readRaydiumClmmPoolCurrentTick(poolState), /InvalidRaydiumClmmTick/);
   new DataView(poolState.buffer).setInt32(269, 0, true);
   assert.equal(computeRaydiumClmmNativeTwapPriceX64({ poolStateData: poolState, sourceConfig: source,
-    feedConfig: feed, sample: negativeFraction }), 18_446_728_702_197_791n);
+    feedConfig: feed, sample: negativeFraction }), 18_446_734_614_316_183n);
   assert.equal(computeRaydiumClmmNativeTwapPriceX64({ poolStateData: poolState, sourceConfig: {
     ...source, direction: SourceDirection.BasePerQuote,
-  }, feedConfig: feed, sample: negativeFraction }), 18_446_759_445_234_121n);
+  }, feedConfig: feed, sample: negativeFraction }), 18_446_753_533_107_770n);
 
   const sharedSample = { oldTimestamp: 1_000n, oldCumulativeTick: -10n, latestIndex: 7,
     latestTimestamp: 1_119n, latestCumulativeTick: 100n, currentTick: 2, nowTimestamp: 1_134n,
@@ -231,7 +232,14 @@ import type { BuildMimirNativeCpmmLiveRefreshPlanFromPreloadedArgs, MimirCpmmQui
     oracle(1, [[0, 1_000, 0n], [1, 1_015, 10_000_000n]]),
   ];
   for (const data of malformed) assert.throws(() => parse(data, 2_000n));
-  assert.throws(() => parse(firstEver, 1_118n));
+  assert.throws(() => parse(firstEver, 1_193n));
+  const n402 = selectRaydiumClmmNativeTwapObservationSample({ state: parse(oracle(2, [[0, 1_790_867_639, 0n], [1, 1_790_867_700, 0n],
+    [2, 1_790_867_855, 0n]]), 1_790_867_855n), currentTick: 0, nowTimestamp: 1_790_867_855n })!;
+  assert.equal(n402.oldTimestamp, 1_790_867_639n);
+  assert.ok(1_790_867_851n - n402.oldTimestamp >= 135n);
+  assert.throws(() => extractRaydiumClmmNativeTwapObservationSample({ observationState: oracle(1, [[0, 1_000, 0n], [1, 1_194, 0n]]),
+    expectedPoolState: oraclePool, currentTick: 0, nowTimestamp: 1_194n }),
+  (error: unknown) => error instanceof MimirNativeTwapUnavailableError && error.reason === "history-too-short");
   assert.throws(() => parse(firstEver.subarray(0, 4_482), 2_000n));
   assert.throws(() => parseRaydiumClmmNativeTwapObservationState({
     observationState: firstEver, expectedPoolState: new Uint8Array(32).fill(99), currentTimestamp: 2_000n,
@@ -1073,7 +1081,7 @@ async function syntheticDlmmPlan(noop = false, ringRead = false, family: "meteor
     fixtureAccounts[oracleIndex] = { ...fixtureAccounts[oracleIndex]!, address: oracle };
   }
   if (!isClmm) poolRow.data.set(addressBytes(oracle), 552);
-  const oldTimestamp = newTimestamp - (isClmm ? 120n : 240n);
+  const oldTimestamp = newTimestamp - (isClmm ? 195n : 240n);
   const readPlan = deriveMimirBetaCaptureReadPlan({ descriptor: fixture.input.descriptor, primary: poolRow,
     pair: fixture.input.pair, context: { observedSlot: contextSlot - 1n, observedUnixTimestamp: isClmm ? newTimestamp : 1n } });
   const candidate = await decodeMimirBetaCaptureCandidate({ ...fixture.input, context: readPlan.context, expectedPlan: readPlan,
@@ -1429,8 +1437,8 @@ assert.equal(clmmEconomicBase.nativePriceX64, clmmBeta.nativePriceX64 / 2n);
 assert.equal(clmmEconomicQuote.nativePriceX64, clmmBeta.nativePriceX64 * 2n);
 const clmmEconomicAtCap = await syntheticDlmmPlan(false, false, "raydium-clmm", false, "base", false, false, false, 2, 6_000n);
 assert.ok(clmmEconomicAtCap.nativePriceX64 > clmmEconomicBase.nativePriceX64);
-await syntheticDlmmPlan(false, false, "raydium-clmm", false, "base", false, false, false, 2, 6_120n);
-await assert.rejects(() => syntheticDlmmPlan(false, false, "raydium-clmm", false, "base", false, false, false, 2, -6_120n),
+await syntheticDlmmPlan(false, false, "raydium-clmm", false, "base", false, false, false, 2, 9_945n);
+await assert.rejects(() => syntheticDlmmPlan(false, false, "raydium-clmm", false, "base", false, false, false, 2, -9_945n),
   /RaydiumClmmNativeSpotDeviationTooWide/);
 await assert.rejects(() => syntheticDlmmPlan(false, false, "raydium-clmm", false, "base", false, false, true, 2),
   /mono simulation proof cohort mismatch/);
@@ -1829,7 +1837,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     const oracle = bytesAddress(poolData.subarray(201, 233));
     const row = part.rows.get(oracle)!, data = Uint8Array.from(row.data);
     const view = new DataView(data.buffer);
-    data.fill(0, 51); view.setUint16(17, 1, true); view.setUint32(51, 1000, true); view.setUint32(95, 1135, true);
+    data.fill(0, 51); view.setUint16(17, 1, true); view.setUint32(51, 925, true); view.setUint32(95, 1135, true);
     part.rows.set(oracle, { ...row, data });
     if (options.clmmClock.token2022) {
       const mint = part.rows.get(part.pool.baseMint)!, mintData = Uint8Array.from(mint.data), v = new DataView(mintData.buffer);
@@ -2283,10 +2291,10 @@ assert.ok(args[1].accounts.addresses.includes(address("SysvarC1ock11111111111111
       const ix = plan.instructions.at(-1)!;
       assert.equal(ix.data.readUInt16LE(93), options.clmmClock.token2022 ? 119 : 70);
       const wire = decodeRefreshClassicMixedBoundedSnapshotV1Data(ix.data);
-      assert.equal((wire.proofs[0] as any).oldTimestamp, 1000n);
-      assert.equal(plan.proof.validBeforeUnixTs, options.clmmClock.token2022 ? options.clmmClock.expiry ?? 1253n : 1255n);
+      assert.equal((wire.proofs[0] as any).oldTimestamp, 925n);
+      assert.equal(plan.proof.validBeforeUnixTs, options.clmmClock.token2022 ? options.clmmClock.expiry ?? 1253n : 1330n);
       assert.equal(plan.liveAfterSimulation.clockUnixTs, options.clmmClock.executed);
-      assert.deepEqual(plan.mixedBounded.supports[0], { sourceIndex: 0, kind: 1, startUnixTs: 1000n,
+      assert.deepEqual(plan.mixedBounded.supports[0], { sourceIndex: 0, kind: 1, startUnixTs: 925n,
         endUnixTs: options.clmmClock.executed <= 1150n ? 1135n : options.clmmClock.executed, endSlot: contextSlot });
     }
     if (options.reserveV3 === 1) {
@@ -2380,8 +2388,8 @@ for (const [prepared, executed] of [[1136n, 1137n], [1150n, 1151n]] as const) {
   await correctedMultiEnvelope({ bounded: true, clmmClock: { prepared, executed } });
   await correctedMultiEnvelope({ bounded: true, clmmClock: { prepared, executed, token2022: true } });
 }
-await correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1248n, executed: 1249n }, historicalTwap: true });
-await assert.rejects(correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1248n, executed: 1255n } }), /InvalidMixedNativeOpening/);
+await correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1323n, executed: 1324n }, historicalTwap: true });
+await assert.rejects(correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1323n, executed: 1330n } }), /InvalidMixedNativeOpening/);
 await correctedMultiEnvelope({ mixedPredecessor: true });
 await correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1150n, executed: 1151n, token2022: true, expiry: 1170n } });
 for (const wrongBinding of ["mint", "base", "multiplier"] as const)

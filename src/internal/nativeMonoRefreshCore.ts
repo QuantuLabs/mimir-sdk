@@ -61,6 +61,7 @@ const RAYDIUM_CLMM_OBSERVATION_STRIDE = 44;
 export const RAYDIUM_CLMM_NATIVE_TWAP_MIN_WINDOW_SECS = 120n;
 const RAYDIUM_CLMM_NATIVE_TWAP_MIN_WRITE_GAP_SECS = 15n;
 export const RAYDIUM_CLMM_NATIVE_TWAP_MAX_AGE_SECS = 60n;
+const RAYDIUM_CLMM_NATIVE_TWAP_SELECTION_LOOKBACK_SECS = 195n;
 const I64_MIN = -(1n << 63n);
 const I64_MAX = (1n << 63n) - 1n;
 const U32_MAX = (1n << 32n) - 1n;
@@ -3067,7 +3068,7 @@ export function raydiumClmmSelectionExpiresAtUnixTs(state: RaydiumClmmNativeTwap
   if (index < 0) throw new Error("InvalidRaydiumClmmFingerprintInput");
   if (index === 0) return null;
   const branch = sample.latestTimestamp + RAYDIUM_CLMM_NATIVE_TWAP_MIN_WRITE_GAP_SECS;
-  const selection = state.observations[index - 1]!.timestamp + RAYDIUM_CLMM_NATIVE_TWAP_MIN_WINDOW_SECS;
+  const selection = state.observations[index - 1]!.timestamp + RAYDIUM_CLMM_NATIVE_TWAP_SELECTION_LOOKBACK_SECS;
   return branch > selection ? branch : selection;
 }
 
@@ -3158,7 +3159,7 @@ export function parseRaydiumClmmNativeTwapObservationState(params: {
   return { initialized, observationIndex, observations };
 }
 
-/** Returns null only for a structurally valid ring that has not retained a 120-second real span. */
+/** Returns null only for a structurally valid ring that has not retained a 195-second real span. */
 export function selectRaydiumClmmNativeTwapObservationSample(params: {
   state: RaydiumClmmNativeTwapObservationState;
   currentTick: number;
@@ -3178,7 +3179,7 @@ export function selectRaydiumClmmNativeTwapObservationSample(params: {
   const endCumulativeTick = derivedBranch === 1
     ? BigInt.asIntN(64, latest.cumulativeTick + BigInt(params.currentTick) * age)
     : latest.cumulativeTick;
-  const targetTimestamp = endTimestamp - RAYDIUM_CLMM_NATIVE_TWAP_MIN_WINDOW_SECS;
+  const targetTimestamp = endTimestamp - RAYDIUM_CLMM_NATIVE_TWAP_SELECTION_LOOKBACK_SECS;
   const old = params.state.observations.find((row) => row.timestamp <= targetTimestamp);
   if (!old) return null;
   const span = endTimestamp - old.timestamp;
