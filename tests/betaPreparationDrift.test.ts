@@ -83,27 +83,38 @@ await assert.rejects(() => driftDiscovery.revalidateSelectedPools({ pools: [sele
 const program = fixtureAddress(77); const payer = fixtureAddress(78); const pool = fixtureAddress(79);
 const transaction = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: fixtureAddress(80), lastValidBlockHeight: 10n,
   instructions: [{ programAddress: program, accounts: [{ address: pool, isSigner: false, isWritable: false }], data: Uint8Array.of(83) }] });
-const logs = [`Program ${program} invoke [1]`, `Program ${program} failed: custom program error: 0x36`];
 const before = new Map<Address, MimirBetaAccount>([[pool, { address: pool, owner: fixtureAddress(81), executable: false, lamports: 1n, data: Uint8Array.of(1, 2) }],
   [CLOCK, { address: CLOCK, owner: SYSVAR, executable: false, lamports: 1n, data: clockData(100n, 1_000n) }]]);
 const rpcAccount = (account: MimirBetaAccount) => ({ owner: account.owner, executable: false, lamports: Number(account.lamports), data: [base64(account.data), "base64"] });
-function rpc(currentSlot: bigint, poolData: Uint8Array) {
+const ix = [{ programAddress: program, accounts: [{ address: pool, isSigner: false, isWritable: false }], data: Uint8Array.of(83) }];
+function rpc(currentSlot: bigint, poolData: Uint8Array, code = 54, failedProgram: Address = program,
+  clock: MimirBetaAccount = { ...before.get(CLOCK)!, data: clockData(currentSlot, 1_040n) }) {
   return {
-    simulateTransaction: () => ({ send: async () => ({ context: { slot: 105 }, value: { err: { InstructionError: [0, { Custom: 54 }] }, logs, accounts: null } }) }),
+    simulateTransaction: () => ({ send: async () => ({ context: { slot: 105 }, value: { err: { InstructionError: [0, { Custom: code }] },
+      logs: [`Program ${failedProgram} invoke [1]`, `Program ${failedProgram} failed: custom program error: 0x${code.toString(16)}`], accounts: null } }) }),
     getMultipleAccounts: (addresses: readonly Address[]) => ({ send: async () => ({ context: { slot: currentSlot }, value: addresses.map((entry) =>
-      entry === CLOCK ? rpcAccount({ ...before.get(CLOCK)!, data: clockData(currentSlot, 1_040n) }) : rpcAccount({ ...before.get(pool)!, data: poolData })) }) }),
+      entry === CLOCK ? { ...rpcAccount(clock), executable: clock.executable } : rpcAccount({ ...before.get(pool)!, data: poolData })) }) }),
   } as never;
 }
 const simulate = (client: never) => simulateExactPostAccounts(client, transaction.serializedTransaction, 100n, program, [pool], "confirmed")
-  .catch((error: unknown) => proveMimirBetaPreparationDrift(client, before, 100n, program, "confirmed", error));
+  .catch((error: unknown) => proveMimirBetaPreparationDrift(client, before, 100n, program, "confirmed", error, ix));
 
 await assert.rejects(() => simulate(rpc(106n, Uint8Array.of(1, 3))), (error) => error instanceof MimirBetaStalePreparationError &&
   error.code === "PREPARATION_STALE" && error.reason === "source-drift" && error.address === pool && error.observedSlot === 100n &&
   error.currentSlot === 106n && error.observedUnixTimestamp === 1_000n && error.currentUnixTimestamp === 1_040n);
-for (const client of [rpc(106n, Uint8Array.of(1, 2)), rpc(100n, Uint8Array.of(1, 3))]) {
+for (const client of [rpc(106n, Uint8Array.of(1, 2)), rpc(100n, Uint8Array.of(1, 3)), rpc(106n, Uint8Array.of(1, 3, 4))]) {
   await assert.rejects(() => simulate(client), (error) => error instanceof MimirBetaSimulationError && !(error instanceof MimirBetaStalePreparationError) &&
     error.customCode === 54 && error.instructionIndex === 0 && error.programId === program && error.logs.length === 2);
 }
+for (const [code, failedProgram] of [[99_999, program], [1, fixtureAddress(82)]] as const) {
+  await assert.rejects(() => simulate(rpc(106n, Uint8Array.of(1, 3), code, failedProgram)), (error) =>
+    error instanceof MimirBetaSimulationError && error.code === "SIMULATION_FAILED" && error.customCode === code && error.programId === failedProgram);
+}
+await assert.rejects(() => simulate(rpc(106n, Uint8Array.of(1, 3), 54, program,
+  { address: CLOCK, owner: fixtureAddress(83), executable: true, lamports: 1n, data: clockData(999n, 4_000n) })),
+  (error) => error instanceof MimirBetaError && error.code === "RPC_CONTEXT_MISMATCH");
+await assert.rejects(() => simulate(rpc(106n, Uint8Array.of(1, 3), 54, program, { ...before.get(CLOCK)!, data: clockData(105n, 1_040n) })),
+  (error) => error instanceof MimirBetaError && error.code === "RPC_CONTEXT_MISMATCH");
 
 function oldBase64(value: Uint8Array): string {
   let binary = "";

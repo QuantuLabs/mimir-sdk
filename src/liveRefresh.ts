@@ -81,7 +81,10 @@ import {
   type MimirBetaMonoPoolPreparationEvidence,
   type MimirBetaMonoPoolPreparationInternal,
   type PrepareMimirBetaMonoPoolRefreshArgs,
+  proveMimirBetaPreparationDrift,
+  simulateExactPostAccounts,
 } from "./beta/live.js";
+import { compileMimirBetaTransactionV1 } from "./beta/transactionV1.js";
 import type { MimirBetaPlanningRpc } from "./beta/client.js";
 import { buildMimirBetaLiveRefreshInstruction } from "./beta/liveAbi.js";
 import type { MimirBetaInstruction } from "./beta/types.js";
@@ -99,7 +102,7 @@ import {
 import { createInjectedPoolDiscovery, type MimirBetaEligiblePool, type MimirBetaInjectedPoolDiscovery,
   type MimirBetaPoolDiscovery } from "./beta/discovery.js";
 import { canonicalJson } from "./beta/bytes.js";
-import { MimirBetaError } from "./beta/errors.js";
+import { MimirBetaError, MimirBetaSimulationError, MimirBetaStalePreparationError } from "./beta/errors.js";
 import { parseMimirProgramError } from "./errors.js";
 import {
   createRefreshFeedTwapFromRingsAndSnapshotInstruction,
@@ -3977,58 +3980,81 @@ async function buildExistingMultiSourcePlan(
     ...loaded.mixedTemporal.flatMap((entry, index) => entry && !nativePrefixes.has(index) ? [entry.module[0]] : []), clockAddress])];
   const simulate = (instructions: MimirBetaInstruction[]) => cohort.simulate({ instructions, minContextSlot: loaded.coherentSlot,
     expectedProgram: dependencies.deployment.mimirProgramId, addresses: postAddresses });
+  const simulateOwn = async (instructions: MimirBetaInstruction[]) => {
+    const lifetime = await cohort.blockhash;
+    const transaction = await compileMimirBetaTransactionV1({ feePayer: address(args.payer!.toBase58()),
+      recentBlockhash: lifetime.blockhash, lastValidBlockHeight: lifetime.lastValidBlockHeight, instructions });
+    return simulateExactPostAccounts(rpc, transaction.serializedTransaction, loaded.coherentSlot,
+      dependencies.deployment.mimirProgramId, postAddresses, commitment);
+  };
   const failed = (error: unknown): never => {
     if (warming.length && error instanceof MimirBetaError && error.code === "SIMULATION_FAILED") {
       throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)));
     }
     throw error;
   };
-  const simulated = await simulate(betaInstructions).catch(async (error: unknown) => {
-    if (!mixed || !(error instanceof MimirBetaError && error.code === "SIMULATION_FAILED") ||
-        proofs.filter(proof => proof.kind !== 0).length < 2) return failed(error);
-    const partial = await simulate(prefixes).catch(failed);
-    const partialRows = new Map(postAddresses.map((value, index) => [value, partial.accounts[index]!]));
-    const at = (value: Address) => partialRows.get(value) ?? invalid();
-    const clockView = new DataView(at(clockAddress).data.buffer, at(clockAddress).data.byteOffset);
-    let selection: ReturnType<typeof selectMimirMixedBoundedProofSubsetV1>;
-    try {
-      selection = selectMimirMixedBoundedProofSubsetV1({ feed: feedConfig, plan: sourcingPlan, programId,
-        clock: { slot: clockView.getBigUint64(0, true), unixTs: clockView.getBigInt64(32, true) },
-        maxObservationAgeSlots: args.policy.maxObservationAgeSlots,
-        sources: sourceConfigs.map((config, index) => ({ config, sourceConfig: sourceAccounts[index]!.sourceConfigPda, proof: proofs[index]!,
-          ring: decodeMimirBrowserSourceRingV1(at(artifacts.artifacts[index]!.sourceRing).data),
-          ...([4, 5, 6].includes(proofs[index]!.kind) ? { quiet: { module: portableShell(at(loaded.mixedTemporal[index]!.module[0])),
-            sourceProgram: portableShell(at(loaded.mixedTemporal[index]!.sourceProgram)),
-            sourceProgramData: portableShell(at(loaded.mixedTemporal[index]!.sourceProgramData)) } } :
-            proofs[index]!.kind === 7 ? { quiet: { module: portableShell(at(pools[index]!.pool)),
-              sourceProgram: portableShell(at(loaded.mixedMarker[index]!.sourceProgram)),
-              sourceProgramData: portableShell(at(loaded.mixedMarker[index]!.sourceProgramData)) } } : {}) })) });
-    } catch (cause) { return failed(cause instanceof MimirMixedBoundedNoProofSubsetError && !warming.length ? cause : error); }
-    if (selection.proofs.every((proof, index) => proof === proofs[index])) return failed(error);
-    proofs.splice(0, proofs.length, ...selection.proofs);
-    materialize = buildMaterialize();
-    betaInstructions = [...prefixes, tag60Of(materialize)];
-    return simulate(betaInstructions).catch(failed);
-  });
-  const postRows = new Map(postAddresses.map((value, index) => [value, simulated.accounts[index]!]));
-  const after = (value: Address) => postRows.get(value) ?? invalid();
+  const drift = (instructions: MimirBetaInstruction[]) => (error: unknown) => proveMimirBetaPreparationDrift(rpc, rows,
+    loaded.coherentSlot, dependencies.deployment.mimirProgramId, commitment, error, instructions).catch(failed);
   const mutable = new Set([pdas.snapshot[0], ...(mixed ? [] : [pdas.twap[0]]), clockAddress,
     ...artifacts.artifacts.map(artifact => artifact.sourceRing), ...loaded.mixedTemporal.flatMap(entry => entry ? [entry.module[0]] : [])]);
-  for (const [value, previous] of rows) {
-    const post = after(value);
-    const module = loaded.mixedTemporal.some(entry => entry?.module[0] === value);
-    if ((post.owner !== previous.owner && !(module && previous.owner === SYSTEM_ACCOUNT_OWNER.toBase58() && previous.data.length === 0 &&
-          post.owner === programId.toBase58())) || post.executable !== previous.executable ||
-        (!mutable.has(value) && !simulated.outsideSimulation.has(value) && !bytesEqual(post.data, previous.data))) invalid();
+  const authenticate = (simulated: Awaited<ReturnType<typeof simulateOwn>>, inside: readonly Address[]) => {
+    const postRows = new Map(postAddresses.map((value, index) => [value, simulated.accounts[index]!]));
+    const after = (value: Address) => postRows.get(value) ?? invalid();
+    const clockAccount = after(clockAddress);
+    if (clockAccount.owner !== CLOCK_SYSVAR_OWNER.toBase58() || clockAccount.executable || clockAccount.data.length !== 40) invalid();
+    const clockView = new DataView(clockAccount.data.buffer, clockAccount.data.byteOffset);
+    const clockState = { slot: clockView.getBigUint64(0, true), unixTs: clockView.getBigInt64(32, true) };
+    if (clockState.slot !== simulated.simulation.contextSlot || clockState.unixTs < 0n) invalid();
+    let moved: Address | null = null;
+    for (const [value, previous] of rows) {
+      const post = after(value);
+      const module = loaded.mixedTemporal.some(entry => entry?.module[0] === value);
+      if ((post.owner !== previous.owner && !(module && previous.owner === SYSTEM_ACCOUNT_OWNER.toBase58() && previous.data.length === 0 &&
+            post.owner === programId.toBase58())) || post.executable !== previous.executable) invalid();
+      if (mutable.has(value) || simulated.outsideSimulation.has(value) || bytesEqual(post.data, previous.data)) continue;
+      if (previous.owner === programId.toBase58() || post.data.length !== previous.data.length) invalid();
+      moved ??= value;
+    }
+    if (inside.some(value => simulated.outsideSimulation.has(value))) invalid();
+    if (moved !== null) {
+      const observed = rows.get(clockAddress);
+      throw new MimirBetaStalePreparationError({ reason: "source-drift", address: moved, observedSlot: loaded.coherentSlot,
+        currentSlot: clockState.slot, currentUnixTimestamp: clockState.unixTs,
+        observedUnixTimestamp: observed && observed.data.length === 40
+          ? new DataView(observed.data.buffer, observed.data.byteOffset).getBigInt64(32, true) : null });
+    }
+    return { after, clockAccount, clockState };
+  };
+  const modulesInside = loaded.mixedTemporal.flatMap((entry, index) => entry && !nativePrefixes.has(index) ? [entry.module[0]] : []);
+  if (mixed && proofs.filter(proof => proof.kind !== 0).length >= 2) {
+    const full = await simulateOwn(betaInstructions).then(() => null, (error: unknown) => error);
+    if (full !== null) {
+      if (!(full instanceof MimirBetaSimulationError) || full.programId !== dependencies.deployment.mimirProgramId ||
+          full.instructionIndex !== prefixes.length || full.rejection === null) return drift(betaInstructions)(full);
+      const partial = await simulateOwn(prefixes).catch(drift(prefixes));
+      const { after: at, clockState: prefixClock } = authenticate(partial, [...artifacts.artifacts.map(artifact => artifact.sourceRing), ...modulesInside]);
+      let selection: ReturnType<typeof selectMimirMixedBoundedProofSubsetV1>;
+      try {
+        selection = selectMimirMixedBoundedProofSubsetV1({ feed: feedConfig, plan: sourcingPlan, programId, clock: prefixClock,
+          maxObservationAgeSlots: args.policy.maxObservationAgeSlots,
+          sources: sourceConfigs.map((config, index) => ({ config, sourceConfig: sourceAccounts[index]!.sourceConfigPda, proof: proofs[index]!,
+            ring: decodeMimirBrowserSourceRingV1(at(artifacts.artifacts[index]!.sourceRing).data),
+            ...([4, 5, 6].includes(proofs[index]!.kind) ? { quiet: { module: portableShell(at(loaded.mixedTemporal[index]!.module[0])),
+              sourceProgram: portableShell(at(loaded.mixedTemporal[index]!.sourceProgram)),
+              sourceProgramData: portableShell(at(loaded.mixedTemporal[index]!.sourceProgramData)) } } :
+              proofs[index]!.kind === 7 ? { quiet: { module: portableShell(at(pools[index]!.pool)),
+                sourceProgram: portableShell(at(loaded.mixedMarker[index]!.sourceProgram)),
+                sourceProgramData: portableShell(at(loaded.mixedMarker[index]!.sourceProgramData)) } } : {}) })) });
+      } catch (cause) { return failed(cause instanceof MimirMixedBoundedNoProofSubsetError && !warming.length ? cause : full); }
+      if (selection.proofs.every((proof, index) => proof === proofs[index])) return failed(full);
+      proofs.splice(0, proofs.length, ...selection.proofs);
+      materialize = buildMaterialize();
+      betaInstructions = [...prefixes, tag60Of(materialize)];
+    }
   }
-  if ([pdas.snapshot[0], ...(mixed ? [] : [pdas.twap[0]]), ...artifacts.artifacts.map(artifact => artifact.sourceRing),
-    ...loaded.mixedTemporal.flatMap((entry, index) => entry && !nativePrefixes.has(index) ? [entry.module[0]] : [])]
-    .some(value => simulated.outsideSimulation.has(value))) invalid();
-  const clockAccount = after(clockAddress);
-  if (clockAccount.owner !== "Sysvar1111111111111111111111111111111111111" || clockAccount.executable || clockAccount.data.length !== 40) invalid();
-  const clockView = new DataView(clockAccount.data.buffer, clockAccount.data.byteOffset);
-  const clockState = { slot: clockView.getBigUint64(0, true), unixTs: clockView.getBigInt64(32, true) };
-  if (clockState.slot !== simulated.simulation.contextSlot || clockState.unixTs < 0n) invalid();
+  const simulated = await simulate(betaInstructions).catch(drift(betaInstructions));
+  if ([pdas.snapshot[0], ...(mixed ? [] : [pdas.twap[0]])].some(value => simulated.outsideSimulation.has(value))) invalid();
+  const { after, clockAccount, clockState } = authenticate(simulated, [...artifacts.artifacts.map(artifact => artifact.sourceRing), ...modulesInside]);
   const postSnapshot = decodeFeedSnapshotHeader(after(pdas.snapshot[0]).data);
   // Mixed never reads the retained account as active scalar authority; byte equality is checked below.
   const postTwap = mixed ? twap as FeedTwapStateHeader : decodeFeedTwapStateHeader(after(pdas.twap[0]).data);

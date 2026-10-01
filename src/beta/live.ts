@@ -178,21 +178,32 @@ async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minCon
 }
 
 export async function proveMimirBetaPreparationDrift(rpc: MimirBetaPlanningRpc, rows: ReadonlyMap<Address, MimirBetaAccount>,
-  observedSlot: bigint, mimirProgram: Address, commitment: "confirmed" | "finalized", failure: unknown): Promise<never> {
-  if (!(failure instanceof MimirBetaSimulationError)) throw failure;
-  const addresses = [...rows.keys()].filter((entry) => entry !== MIMIR_NATIVE_CLOCK_ADDRESS);
+  observedSlot: bigint, mimirProgram: Address, commitment: "confirmed" | "finalized", failure: unknown,
+  instructions: readonly MimirBetaInstruction[]): Promise<never> {
+  if (!(failure instanceof MimirBetaSimulationError) || failure.programId !== mimirProgram ||
+      (failure.customCode !== 54 && failure.customCode !== 56)) throw failure;
+  const relevant = new Set(instructions.filter((instruction) => instruction.programAddress === mimirProgram)
+    .flatMap((instruction) => instruction.accounts.map((meta) => meta.address)));
+  const addresses = [...rows.keys()].filter((entry) => entry !== MIMIR_NATIVE_CLOCK_ADDRESS && relevant.has(entry) &&
+    (rows.get(entry)!.owner === mimirProgram) === (failure.customCode === 56));
   const current = await readMimirBetaAccountCohort(rpc, [...addresses, MIMIR_NATIVE_CLOCK_ADDRESS], commitment, observedSlot);
+  const clock = current.value.at(-1);
+  const clockView = clock && clock.data.length === 40 ? new DataView(clock.data.buffer, clock.data.byteOffset, 40) : null;
+  if (!clock || !clockView || clock.owner !== "Sysvar1111111111111111111111111111111111111" || clock.executable ||
+      clockView.getBigUint64(0, true) !== current.slot || clockView.getBigInt64(32, true) < 0n) {
+    betaError("RPC_CONTEXT_MISMATCH", "drift reread Clock is not authentic");
+  }
   if (current.slot <= observedSlot) throw failure;
   const unixTimestamp = (account: MimirBetaAccount | null | undefined) => account && account.data.length === 40
     ? new DataView(account.data.buffer, account.data.byteOffset, 40).getBigInt64(32, true) : null;
-  const changed = addresses.findIndex((entry, index) => {
-    const before = rows.get(entry)!; const after = current.value[index];
-    return !after || after.owner !== before.owner || after.lamports !== before.lamports || !bytesEqual(after.data, before.data);
-  });
-  if (changed < 0) throw failure;
-  throw new MimirBetaStalePreparationError({ reason: rows.get(addresses[changed]!)!.owner === mimirProgram ? "context-drift" : "source-drift",
+  const changed = addresses.findIndex((entry, index) => !bytesEqual(current.value[index]?.data ?? rows.get(entry)!.data, rows.get(entry)!.data));
+  if (changed < 0 || addresses.some((entry, index) => {
+    const before = rows.get(entry)!, after = current.value[index];
+    return !after || after.owner !== before.owner || after.executable !== before.executable || after.data.length !== before.data.length;
+  })) throw failure;
+  throw new MimirBetaStalePreparationError({ reason: failure.customCode === 56 ? "context-drift" : "source-drift",
     address: addresses[changed]!, observedSlot, currentSlot: current.slot,
-    observedUnixTimestamp: unixTimestamp(rows.get(MIMIR_NATIVE_CLOCK_ADDRESS)), currentUnixTimestamp: unixTimestamp(current.value.at(-1)) });
+    observedUnixTimestamp: unixTimestamp(rows.get(MIMIR_NATIVE_CLOCK_ADDRESS)), currentUnixTimestamp: clockView.getBigInt64(32, true) });
 }
 
 export async function simulateExactPostAccounts(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minContextSlot: bigint,
@@ -658,7 +669,7 @@ async function prepareMimirBetaLiveRefreshInternal(
     const simulated = await (cohort
       ? cohort.simulate({ instructions, minContextSlot: loaded.coherentSlot, expectedProgram: program, addresses: postAddresses })
       : simulateExactPostAccounts(dependencies.rpc, transaction!.serializedTransaction, loaded.coherentSlot, program, postAddresses, commitment))
-      .catch((error: unknown) => proveMimirBetaPreparationDrift(dependencies.rpc, rows, loaded.coherentSlot, program, commitment, error));
+      .catch((error: unknown) => proveMimirBetaPreparationDrift(dependencies.rpc, rows, loaded.coherentSlot, program, commitment, error, instructions));
     if (cohort) transaction = (simulated as Awaited<ReturnType<MimirBetaMonoSimulationCohort["simulate"]>>).transaction;
     simulation = simulated.simulation;
     if ([pdas.snapshot[0], pdas.twap[0], targetArtifact.sourceRing, ...(temporalModuleAddress === undefined ? [] : [temporalModuleAddress])]
@@ -801,7 +812,7 @@ async function prepareMimirBetaLiveRefreshInternal(
     }
     catch (error) { betaError("SIMULATION_FAILED", `mono simulation proof cohort mismatch: ${error instanceof Error ? error.message : "unknown"}`); }
   } else simulation = await simulateExact(dependencies.rpc, transaction!.serializedTransaction, loaded.coherentSlot, program, commitment)
-    .catch((error: unknown) => proveMimirBetaPreparationDrift(dependencies.rpc, rows, loaded.coherentSlot, program, commitment, error));
+    .catch((error: unknown) => proveMimirBetaPreparationDrift(dependencies.rpc, rows, loaded.coherentSlot, program, commitment, error, instructions));
   const evidenceHash = await domainHash("MIMIR_BETA_LIVE_REFRESH_V1\0", canonicalJson({ contextSlot: loaded.coherentSlot,
     poolEvidence: pools.map((pool) => pool.evidenceHash), sourceIndex: args.sourceIndex, planHash: hex(plan.planHash),
     messageHash: transaction!.messageHash } as never));

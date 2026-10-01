@@ -2228,7 +2228,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
   const webPre=(key:PublicKey)=>{if(key.toBase58()!=="SysvarC1ock11111111111111111111111111111111")return web(key);
     const data=Uint8Array.from(rows.get(address(key.toBase58()))?.data??first.clockData);new DataView(data.buffer).setBigUint64(0,contextSlot-1n,true);
     return web3({address:address(key.toBase58()),owner:address("Sysvar1111111111111111111111111111111111111"),executable:false,data});};
-  let simulations=0, blockhashes=0; const postReads: Address[] = [];
+  let simulations=0, blockhashes=0; const postReads: Address[] = [], wires: string[] = [];
   const connection={ getAccountInfo:async(key:PublicKey)=>web(key), getMultipleAccountsInfo:async(keys:PublicKey[])=>keys.map(web),
     getMultipleAccountsInfoAndContext:async(keys:PublicKey[],config:any)=>{if(config?.minContextSlot===Number(contextSlot)){postReads.push(...keys.map(key=>address(key.toBase58())));
       return {context:{slot:Number(contextSlot)},value:keys.map(key=>post.has(address(key.toBase58()))?web3(post.get(address(key.toBase58()))!):null)};}
@@ -2236,12 +2236,12 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     getAccountInfoAndContext:async(key:PublicKey)=>({context:{slot:Number(contextSlot-1n)},value:webPre(key)}),
     getSlot:async()=>Number(contextSlot-1n),getBlockTime:async()=>Number(new DataView(first.clockData.buffer).getBigInt64(32,true)),
     getLatestBlockhash:async()=>{blockhashes++;return {blockhash,lastValidBlockHeight:1000000000};},
-    _rpcRequest:async(_method:string,args:any[])=>{simulations++;const messageKeys=getCompiledTransactionMessageDecoder().decode(Buffer.from(args[0],"base64")).staticAccounts;
+    _rpcRequest:async(_method:string,args:any[])=>{simulations++;wires.push(args[0]);const messageKeys=getCompiledTransactionMessageDecoder().decode(Buffer.from(args[0],"base64")).staticAccounts;
 assert.ok(args[1].accounts.addresses.includes(address("SysvarC1ock11111111111111111111111111111111")));assert.ok(args[1].accounts.addresses.length<=messageKeys.length);options.onSimulate?.(args[0]);if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Number(contextSlot)},value:{err:options.simulationErr?{InstructionError:[4,{Custom:15}]}:null,logs:[],unitsConsumed:300000,
       accounts:args[1].accounts.addresses.map((key:Address)=>post.has(key)?rpcValue(post.get(key)!):null)}}};}};
   const envelope=await buildMimirExistingFeedLiveRefreshEnvelope({connection:connection as any,
     profile:resolveMimirProgramProfile({cluster:"localnet",programId:new PublicKey(programId)}),payer:new PublicKey(payer),feeds});
-  assert.equal(simulations,1);assert.equal(blockhashes,1);assert.ok(!postReads.includes(address("SysvarC1ock11111111111111111111111111111111")));
+  assert.ok(simulations===1||simulations===2&&new Set(wires).size===1);assert.equal(blockhashes,1);assert.ok(!postReads.includes(address("SysvarC1ock11111111111111111111111111111111")));
   if (options.dlmm && !options.idleDlmm) {
     const pool = pools[1]!, ix = envelope.plans[0]!.instructions[1]!, keys = ix.keys.map(meta => address(meta.pubkey.toBase58()));
     const [oracle] = await deriveMimirBetaPda({ programId: pool.programId, seed: "oracle", values: [addressBytes(pool.pool)] });
