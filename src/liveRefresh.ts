@@ -168,6 +168,7 @@ import {
   verifyDammExecutableGeneration,
   verifyOrcaExecutableGeneration,
   mimirOrcaMarkerQuietInterval,
+  RAYDIUM_CLMM_NATIVE_TWAP_SELECTION_LOOKBACK_SECS as MIXED_SUPPORT_MIN_AGE_SECS,
   computeMimirCpmmQuietContextHash,
   MimirNativeTwapUnavailableError,
   type MimirNativeTwapUnavailableReason,
@@ -520,7 +521,7 @@ export { MimirMixedBoundedNoProofSubsetError } from "./internal/mixedBoundedCore
 export class MimirMixedBoundedWarmingError extends Error {
   readonly code = "MimirMixedBoundedWarming";
   constructor(readonly feedId: Uint8Array, readonly sources: readonly Readonly<{ sourceIndex: number; committedAnchorUnixTs: bigint | null;
-    readyAtUnixTs: bigint | null }>[], readonly refreshOnlyInstructions: readonly TransactionInstruction[]) {
+    readyAtUnixTs: bigint | null }>[], readonly refreshOnlyInstructions: readonly TransactionInstruction[], readonly chainUnixTs?: bigint) {
     super("Mimir mixed bounded support is warming; commit the ordinary anchor refresh and wait for chain time before preparing again.");
   }
 }
@@ -542,10 +543,11 @@ export interface MimirWarmingRecovery {
   readonly remainingWarmupSeconds: bigint | null;
 }
 
-/** Warming recovery for any Mimir warming error; null for every other error. Mixed warming has null remainingWarmupSeconds: use mimirWarmingRemainingSeconds. */
+/** Warming recovery for any Mimir warming error; null for every other error. */
 export function getMimirWarmingRecovery(error: unknown): MimirWarmingRecovery | null {
   if (error instanceof MimirMixedBoundedWarmingError) {
-    return { feedId: error.feedId, reason: "warming", refreshOnlyInstructions: error.refreshOnlyInstructions, remainingWarmupSeconds: null };
+    return { feedId: error.feedId, reason: "warming", refreshOnlyInstructions: error.refreshOnlyInstructions,
+      remainingWarmupSeconds: error.chainUnixTs === undefined ? null : mimirWarmingRemainingSeconds(error, error.chainUnixTs) };
   }
   if ((error instanceof MimirDammOnlyBIntervalUnavailableError || error instanceof MimirCpmmQuietIntervalUnavailableError) &&
       error.reason === "warming") {
@@ -3901,10 +3903,16 @@ async function buildExistingMultiSourcePlan(
   let validBeforeUnixTs: bigint | null = null;
   const proofs: MimirMixedBoundedProofV1[] = [];
   const warming: MimirMixedBoundedWarmingError["sources"][number][] = [];
+  let mixedNow: bigint | undefined;
+  const notReady = (sourceIndex: number, startUnixTs: bigint) => {
+    warming.push({ sourceIndex, committedAnchorUnixTs: startUnixTs, readyAtUnixTs: startUnixTs + MIXED_SUPPORT_MIN_AGE_SECS });
+    throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)), mixedNow);
+  };
   if (mixed) {
     const clock = before(address(SYSVAR_CLOCK_ID.toBase58()));
     if (clock.owner !== CLOCK_SYSVAR_OWNER.toBase58() || clock.executable || clock.data.length !== 40) invalid();
     const now = new DataView(clock.data.buffer, clock.data.byteOffset).getBigInt64(32, true);
+    mixedNow = now;
     const slot = new DataView(clock.data.buffer, clock.data.byteOffset).getBigUint64(0, true);
     if (now < 0n || slot > loaded.coherentSlot) invalid();
     for (let index = 0; index < pools.length; index++) {
@@ -3926,14 +3934,21 @@ async function buildExistingMultiSourcePlan(
         const whirlpool = before(pools[index]!.pool);
         if (whirlpool.owner !== marker.sourceProgram || whirlpool.executable) invalid();
         const interval = mimirOrcaMarkerQuietInterval(whirlpool.data, ORCA_WHIRLPOOLS_CONFIG_MAINNET.toBytes(), now);
-        if (interval.ready) proof = { kind: 7 };
-        else warming.push({ sourceIndex: index, committedAnchorUnixTs: interval.startUnixTs, readyAtUnixTs: interval.readyAtUnixTs });
+        if (interval.ready && now - interval.startUnixTs >= MIXED_SUPPORT_MIN_AGE_SECS) proof = { kind: 7 };
+        else warming.push({ sourceIndex: index, committedAnchorUnixTs: interval.startUnixTs,
+          readyAtUnixTs: interval.startUnixTs + MIXED_SUPPORT_MIN_AGE_SECS });
       } else if (source.adapterType >= 1 && source.adapterType <= 3 && !quietNative) {
         let native: ReturnType<typeof nativeAt>;
         try { native = nativeAt(index, before, now); }
         catch (error) {
           if (!idleDlmmSpot(source, error)) throw error;
           prefixes[index] = await buildPrefix(index, false, true);
+          proofs.push(proof);
+          continue;
+        }
+        if (native.mixedOpening.kind === 2 && now - native.mixedOpening.oldTimestamp < MIXED_SUPPORT_MIN_AGE_SECS) {
+          warming.push({ sourceIndex: index, committedAnchorUnixTs: native.mixedOpening.oldTimestamp,
+            readyAtUnixTs: native.mixedOpening.oldTimestamp + MIXED_SUPPORT_MIN_AGE_SECS });
           proofs.push(proof);
           continue;
         }
@@ -3944,7 +3959,7 @@ async function buildExistingMultiSourcePlan(
       } else if (temporal && (source.adapterType === 7 || quietNative)) {
         const module = rows.get(temporal.module[0]);
         const ring = sourceRings[index]!;
-        let anchor: bigint | null = null, qualified = false;
+        let anchor: bigint | null = null;
         if (module && module.data.length > 0) {
           if (module.owner !== dependencies.deployment.mimirProgramId || module.executable) invalid();
           if (!("windowFlags" in ring)) invalid();
@@ -3955,15 +3970,13 @@ async function buildExistingMultiSourcePlan(
             if (temporal.version === 3 && (tail.lastObservationUnixTs > now || tail.anchor.slot > slot ||
                 tail.anchor.unixTs > now || tail.anchor.slot < 445230614n)) invalid();
             anchor = tail.anchor.unixTs;
-            qualified = !tail.invalidated && tail.publication !== null;
           } else {
             const decoded = decodeMimirBrowserCpmmQuietTemporalModuleV2(module.data, ring as SourceObservationRingV1Header);
-            anchor = decoded.anchorA.unixTs; qualified = !decoded.invalidated && decoded.anchorB !== null && decoded.qLowerX64 > 0n;
+            anchor = decoded.anchorA.unixTs;
           }
         }
-        // A prospective B/Q may qualify once a real committed A has aged; simulated A never does.
-        if (qualified || anchor !== null && now - anchor >= 120n) proof = { kind: source.adapterType === 7 ? temporal.version === 3 ? 6 : 4 : 5 };
-        else warming.push({ sourceIndex: index, committedAnchorUnixTs: anchor, readyAtUnixTs: anchor === null ? null : anchor + 120n });
+        if (anchor !== null && now - anchor >= MIXED_SUPPORT_MIN_AGE_SECS) proof = { kind: source.adapterType === 7 ? temporal.version === 3 ? 6 : 4 : 5 };
+        else warming.push({ sourceIndex: index, committedAnchorUnixTs: anchor, readyAtUnixTs: anchor === null ? null : anchor + MIXED_SUPPORT_MIN_AGE_SECS });
       }
       proofs.push(proof);
     }
@@ -3975,7 +3988,7 @@ async function buildExistingMultiSourcePlan(
     }
     if (validBeforeUnixTs !== null && now + 5n >= validBeforeUnixTs) throw new MimirMixedBoundedPreparationExpiredError(validBeforeUnixTs);
     if (warming.length && proofs.every(proof => proof.kind === 0)) {
-      throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)));
+      throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)), mixedNow);
     }
   }
   const buildMaterialize = () => mixed ? createRefreshClassicMixedBoundedSnapshotV1Instruction({ snapshot: key(pdas.snapshot[0]),
@@ -4015,7 +4028,7 @@ async function buildExistingMultiSourcePlan(
   };
   const failed = (error: unknown): never => {
     if (warming.length && error instanceof MimirBetaError && error.code === "SIMULATION_FAILED") {
-      throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)));
+      throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)), mixedNow);
     }
     throw error;
   };
@@ -4031,6 +4044,7 @@ async function buildExistingMultiSourcePlan(
     const clockView = new DataView(clockAccount.data.buffer, clockAccount.data.byteOffset);
     const clockState = { slot: clockView.getBigUint64(0, true), unixTs: clockView.getBigInt64(32, true) };
     if (clockState.slot !== simulated.simulation.contextSlot || clockState.unixTs < 0n) invalid();
+    if (mixed) mixedNow = clockState.unixTs;
     let moved: Address | null = null;
     for (const [value, previous] of rows) {
       const post = after(value);
@@ -4122,6 +4136,7 @@ async function buildExistingMultiSourcePlan(
           decodeMimirBrowserSourceTemporalModuleV1(module.data, ring);
         const tail = "dammReserveTail" in decoded ? decoded.dammReserveTail : decoded.dammOnlyBTail;
         if (!bytesEqual(context, tail.contextHash)) invalid();
+        if (clockState.unixTs - tail.anchor.unixTs < MIXED_SUPPORT_MIN_AGE_SECS) notReady(index, tail.anchor.unixTs);
         if ("dammReserveTail" in decoded) {
           // Authenticate the current principal witness; interval enclosure remains producer-owned.
           const liquidity = u128(360), sqrt = u128(456), min = u128(424), max = u128(440), permanent = u128(552);
@@ -4140,10 +4155,14 @@ async function buildExistingMultiSourcePlan(
           sourceProgramData: temporal.sourceProgramData, token0IsBase: raydiumCpmmPoolToken0IsBaseForFeed(poolData, feedConfig, source) });
         const decoded = decodeMimirBrowserCpmmQuietTemporalModuleV2(module.data, ring);
         if (!bytesEqual(context, decoded.contextHash)) invalid();
+        if (clockState.unixTs - decoded.anchorA.unixTs < MIXED_SUPPORT_MIN_AGE_SECS) notReady(index, decoded.anchorA.unixTs);
       }
       continue;
     }
     const verified = nativeAt(index, after, clockState.unixTs);
+    if (mixed && proofs[index]!.kind === 2 && verified.mixedOpening.kind === 2 && clockState.unixTs - verified.mixedOpening.oldTimestamp < MIXED_SUPPORT_MIN_AGE_SECS) {
+      notReady(index, verified.mixedOpening.oldTimestamp);
+    }
     if (!bytesEqual(ring.lastObservationHash, verified.selectedFingerprint) ||
         ((ring.windowFlags & 1) !== 0 && (ring.windowFlags !== (source.adapterType === 2 ? 7 : 3) ||
           ring.completedPriceX64 !== verified.nativePrice))) invalid();

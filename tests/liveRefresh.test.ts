@@ -73,9 +73,10 @@ import {
   MimirExistingFeedIsCompositeError,
   MimirMixedBoundedWarmingError,
   mimirWarmingRemainingSeconds,
+  getMimirWarmingRecovery,
 } from "../src/liveRefresh.js";
 import { findCompositeFeedConfigPda } from "../src/pda.js";
-import { decodeMimirBrowserSourceTemporalModuleV1 } from "../src/internal/nativeMonoRefreshCore.js";
+import { decodeMimirBrowserSourceTemporalModuleV1, RAYDIUM_CLMM_NATIVE_TWAP_SELECTION_LOOKBACK_SECS } from "../src/internal/nativeMonoRefreshCore.js";
 import { verifyMimirMonoPoolRefreshCore } from "../src/internal/nativeMonoRefreshCore.js";
 import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaLiveRefreshInstruction } from "../src/beta/liveAbi.js";
 import { SourceDirection } from "../src/sourceDirection.js";
@@ -1067,6 +1068,19 @@ async function expectInitialRejected(
   assert.equal(mimirWarmingRemainingSeconds(warming([1_120n, null]), 1_100n), null);
   assert.equal(mimirWarmingRemainingSeconds(new MimirMixedBoundedWarmingError(Uint8Array.from(TEST_FEED_ID),
     [{ sourceIndex: 0, committedAnchorUnixTs: null, readyAtUnixTs: 1_120n }], []), 1_100n), null);
+}
+
+{
+  const T = 1_700_000_000n;
+  const starts = [T - 195n, T - 300n, T - 120n];
+  const waiting = starts.flatMap((start, sourceIndex) => T - start >= RAYDIUM_CLMM_NATIVE_TWAP_SELECTION_LOOKBACK_SECS ? [] :
+    [{ sourceIndex, committedAnchorUnixTs: start, readyAtUnixTs: start + RAYDIUM_CLMM_NATIVE_TWAP_SELECTION_LOOKBACK_SECS }]);
+  assert.deepEqual(waiting.map(source => source.sourceIndex), [2]);
+  const error = new MimirMixedBoundedWarmingError(Uint8Array.from(TEST_FEED_ID), waiting, [], T);
+  assert.equal(getMimirWarmingRecovery(error)?.remainingWarmupSeconds, 75n);
+  assert.equal(getMimirWarmingRecovery(new MimirMixedBoundedWarmingError(Uint8Array.from(TEST_FEED_ID), waiting, [], T + 75n))
+    ?.remainingWarmupSeconds, 0n);
+  assert.equal(getMimirWarmingRecovery(new MimirMixedBoundedWarmingError(Uint8Array.from(TEST_FEED_ID), waiting, []))?.remainingWarmupSeconds, null);
 }
 
 for (const sourceCount of [1, 5]) {
