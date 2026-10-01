@@ -159,9 +159,12 @@ export function mimirBetaSimulationFailure(err: unknown, logs: unknown, mimirPro
   const index = Array.isArray(tuple) && Number.isSafeInteger(tuple[0]) ? tuple[0] as number : null;
   const detail = Array.isArray(tuple) && tuple[1] && typeof tuple[1] === "object" ? (tuple[1] as Record<string, unknown>).Custom : undefined;
   const customCode = typeof detail === "number" && Number.isSafeInteger(detail) ? detail : null;
-  const start = lines.map((log) => /^Program \S+ invoke \[1\]$/.test(log)).lastIndexOf(true);
-  const failed = lines.slice(Math.max(start, 0)).map((log) => /^Program (\S+) failed: /.exec(log)?.[1]).find(Boolean) ?? null;
-  const rejection = customCode !== null && failed === mimirProgramId ? PROGRAM_REJECTIONS[customCode] ?? null : null;
+  const start = lines.map((log) => /^Program \S+ invoke \[\d+\]$/.test(log)).lastIndexOf(true);
+  const failure = lines.slice(Math.max(start, 0)).map((log) => /^Program (\S+) failed: (.+)$/.exec(log)).find(Boolean) ?? null;
+  const failed = failure?.[1] ?? null;
+  const originCode = /^custom program error: (0x[0-9a-f]+|\d+)$/i.exec(failure?.[2] ?? "")?.[1];
+  const rejection = customCode !== null && failed === mimirProgramId && originCode !== undefined && Number(originCode) === customCode
+    ? PROGRAM_REJECTIONS[customCode] ?? null : null;
   return { instructionIndex: index, customCode, programId: failed, rejection, logs: bounded };
 }
 

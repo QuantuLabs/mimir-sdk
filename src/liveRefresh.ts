@@ -4050,7 +4050,7 @@ async function buildExistingMultiSourcePlan(
           ring.completedPriceX64 !== verified.nativePrice))) invalid();
   }
   if (mixed) {
-    if (!bytesEqual(previousTwapData, after(pdas.twap[0]).data) ||
+    if ((!simulated.outsideSimulation.has(pdas.twap[0]) && !bytesEqual(previousTwapData, after(pdas.twap[0]).data)) ||
         !bytesEqual(computeLifecycleSourcingPlanHash(sourcingPlan), sourcingPlan.planHash) ||
         !bytesEqual(computeLifecycleSourceSetRoot(feedId, sourceConfigs), sourcingPlan.sourceSetHash) ||
         !bytesEqual(feedConfig.anchorPolicyHash, sourcingPlan.anchorPolicyHash) ||

@@ -1557,6 +1557,32 @@ await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", 
   assert.equal(earlier.rejection, "STALE_SNAPSHOT");
   assert.equal(mimirBetaSimulationFailure(err, [], mimir).rejection, null);
 }
+{
+  const mimir = "TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r", token = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+  const outer = "6Ckm2BrnXxsSjyG5b17kQQRjoECVrts92RKXVGT8XeqS";
+  const fail = (program: string, code: number) => `Program ${program} failed: custom program error: 0x${code.toString(16)}`;
+  const cases: Array<[number, string[], string | null, string | null]> = [
+    [14, [`Program ${mimir} invoke [1]`, fail(mimir, 14)], mimir, "STALE_SNAPSHOT"],
+    [14, [`Program ${token} invoke [1]`, fail(token, 14)], token, null],
+    [14, [`Program ${mimir} invoke [1]`, `Program ${token} invoke [2]`, fail(token, 14), fail(mimir, 14)], token, null],
+    [14, [`Program ${outer} invoke [1]`, `Program ${token} invoke [2]`, fail(token, 14), `Program ${outer} success`,
+      `Program ${mimir} invoke [1]`, fail(mimir, 14)], mimir, "STALE_SNAPSHOT"],
+    [14, [`Program ${outer} invoke [1]`, `Program ${token} invoke [2]`, fail(token, 14), `Program ${outer} success`,
+      `Program ${mimir} invoke [1]`], null, null],
+    [14, [], null, null],
+    [15, [`Program ${mimir} invoke [1]`, fail(mimir, 14)], mimir, null],
+    [15, [`Program ${outer} invoke [1]`, `Program ${mimir} invoke [2]`, fail(mimir, 14), `Program ${token} invoke [2]`,
+      fail(token, 15), fail(outer, 15)], token, null],
+  ];
+  for (const [code, logs, programId, rejection] of cases) {
+    const error = new MimirBetaSimulationError(mimirBetaSimulationFailure({ InstructionError: [4, { Custom: code }] }, logs, mimir));
+    assert.equal(error.programId, programId);
+    assert.equal(error.rejection, rejection);
+    assert.equal(error.instructionIndex, 4);
+    assert.equal(error.customCode, code);
+    assert.ok(Object.isFrozen(error));
+  }
+}
 const onePoolClassic = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
   simulationCapture: fusedSimulationCapture, simulatedRingLength: 544,
 });
