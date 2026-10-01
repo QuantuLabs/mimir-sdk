@@ -1605,4 +1605,27 @@ assert.equal(contextHash.toString("hex"), "430a336185176cc74a7c44baa744d0737d322
   assert.equal(sourceData.length, 384);
   assert.equal(evidence.feedConfigAccount.data.length, 352);
 }
+{
+  const { getCompiledTransactionMessageEncoder } = await import("@solana/transaction-messages");
+  const { simulateExactPostAccounts } = await import("../src/beta/live.js");
+  const { MIMIR_NATIVE_CLOCK_ADDRESS } = await import("../src/internal/nativeMonoRefreshCore.js");
+  const payer = "11111111111111111111111111111112", program = "11111111111111111111111111111111";
+  const wireFor = (staticAccounts: string[]) => getCompiledTransactionMessageEncoder().encode({ version: 0,
+    header: { numSignerAccounts: 1, numReadonlySignerAccounts: 0, numReadonlyNonSignerAccounts: staticAccounts.length - 1 },
+    staticAccounts, lifetimeToken: program, instructions: [] } as never) as Uint8Array;
+  const rpcAccount = { lamports: 1, owner: program, executable: false, rentEpoch: 0, data: ["AQ==", "base64"] };
+  const requested: unknown[] = [];
+  const rpc = { simulateTransaction: (_wire: string, config: { accounts: { addresses: string[] } }) => ({ send: async () => {
+    requested.push(config.accounts.addresses);
+    return { context: { slot: 9 }, value: { err: null, logs: [], accounts: config.accounts.addresses.map(() => rpcAccount) } };
+  } }), getMultipleAccounts: () => { throw new Error("Clock must not be read outside the simulation"); } } as never;
+  const result = await simulateExactPostAccounts(rpc, wireFor([payer, program]), 5n, program as never,
+    [payer, MIMIR_NATIVE_CLOCK_ADDRESS] as never, "confirmed");
+  assert.deepEqual(requested, [[payer, MIMIR_NATIVE_CLOCK_ADDRESS]]);
+  assert.equal(result.accounts[1]!.address, MIMIR_NATIVE_CLOCK_ADDRESS);
+  assert.equal(result.simulation.contextSlot, 9n);
+  await assert.rejects(simulateExactPostAccounts(rpc, wireFor([payer]), 5n, program as never,
+    [payer, MIMIR_NATIVE_CLOCK_ADDRESS] as never, "confirmed"), /exceeds message account-key count/);
+  assert.equal(requested.length, 1);
+}
 process.stdout.write("liveRefresh tests passed\n");

@@ -2219,11 +2219,11 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     getSlot:async()=>Number(contextSlot-1n),getBlockTime:async()=>Number(new DataView(first.clockData.buffer).getBigInt64(32,true)),
     getLatestBlockhash:async()=>{blockhashes++;return {blockhash,lastValidBlockHeight:1000000000};},
     _rpcRequest:async(_method:string,args:any[])=>{simulations++;const messageKeys=getCompiledTransactionMessageDecoder().decode(Buffer.from(args[0],"base64")).staticAccounts;
-      assert.ok(args[1].accounts.addresses.every((key:Address)=>messageKeys.includes(key)));options.onSimulate?.(args[0]);if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Number(contextSlot)},value:{err:options.simulationErr?{InstructionError:[4,{Custom:15}]}:null,logs:[],unitsConsumed:300000,
+      assert.ok(args[1].accounts.addresses.every((key:Address)=>messageKeys.includes(key)||key===address("SysvarC1ock11111111111111111111111111111111")));assert.ok(args[1].accounts.addresses.includes(address("SysvarC1ock11111111111111111111111111111111")));assert.ok(args[1].accounts.addresses.length<=messageKeys.length);options.onSimulate?.(args[0]);if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Number(contextSlot)},value:{err:options.simulationErr?{InstructionError:[4,{Custom:15}]}:null,logs:[],unitsConsumed:300000,
       accounts:args[1].accounts.addresses.map((key:Address)=>post.has(key)?rpcValue(post.get(key)!):null)}}};}};
   const envelope=await buildMimirExistingFeedLiveRefreshEnvelope({connection:connection as any,
     profile:resolveMimirProgramProfile({cluster:"localnet",programId:new PublicKey(programId)}),payer:new PublicKey(payer),feeds});
-  assert.equal(simulations,1);assert.equal(blockhashes,1);assert.ok(postReads.includes(address("SysvarC1ock11111111111111111111111111111111")));
+  assert.equal(simulations,1);assert.equal(blockhashes,1);assert.ok(!postReads.includes(address("SysvarC1ock11111111111111111111111111111111")));
   if (options.dlmm) {
     const pool = pools[1]!, ix = envelope.plans[0]!.instructions[1]!, keys = ix.keys.map(meta => address(meta.pubkey.toBase58()));
     const [oracle] = await deriveMimirBetaPda({ programId: pool.programId, seed: "oracle", values: [addressBytes(pool.pool)] });

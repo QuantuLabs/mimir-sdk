@@ -177,8 +177,12 @@ async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minCon
 export async function simulateExactPostAccounts(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minContextSlot: bigint,
   expectedProgram: Address, addresses: readonly Address[], commitment: "confirmed" | "finalized"):
   Promise<{ simulation: MimirBetaSimulationFacts; accounts: readonly MimirBetaAccount[] }> {
-  const messageKeys = new Set(getCompiledTransactionMessageDecoder().decode(wire).staticAccounts);
-  const simulatedAddresses = addresses.filter((entry) => messageKeys.has(entry));
+  const staticAccounts = getCompiledTransactionMessageDecoder().decode(wire).staticAccounts;
+  const messageKeys = new Set<Address>([...staticAccounts, MIMIR_NATIVE_CLOCK_ADDRESS]);
+  const simulatedAddresses = [...new Set(addresses.filter((entry) => messageKeys.has(entry)))];
+  if (simulatedAddresses.length > staticAccounts.length) {
+    betaError("SIMULATION_FAILED", "simulation post-account request exceeds message account-key count");
+  }
   const readAddresses = addresses.filter((entry) => !messageKeys.has(entry));
   const response = await rpc.simulateTransaction(base64(wire), { commitment, encoding: "base64", sigVerify: false,
     replaceRecentBlockhash: false, minContextSlot, accounts: { addresses: simulatedAddresses, encoding: "base64" } }).send();
