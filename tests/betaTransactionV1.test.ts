@@ -338,7 +338,7 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
     quoteMint: pool.quoteMint, pools: [pool, pool, pool, pool, pool], physicalAccounts: facts });
   assert.deepEqual(fiveSourceArtifacts.artifacts.map(({ source }) => source.maxSourceWeightBps), [2_000, 2_000, 2_000, 2_000, 2_000]);
   const registryData = buildTestOracleRegistryHeader((data) => {
-    writeU64(data, 80, 0xdfn); data[105] = registryBump;
+    data.fill(0, 48, 80); writeU64(data, 80, 0xdfn); data[105] = registryBump;
     for (const adapter of [0, 1, 2, 3, 4, 6, 7]) new DataView(data.buffer).setUint16(106 + adapter * 2, 1, true);
   });
   const feedData = new Uint8Array(352); feedData.set(buildTestFeedConfigHeader());

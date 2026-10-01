@@ -398,7 +398,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
   const registryAccount = exactProgramAccount(rows.get(canonical.registry[0]), program, 128, "registry");
   const registry = await decodeMimirBetaRegistryContext(canonical.registry[0], registryAccount.data);
   if (registry.bump !== canonical.registry[1] || registry.status !== 0 || registry.registryEpoch === 0n ||
-      registry.authority === registry.emergencyAuthority || registry.supportedAdapterMask === 0n ||
+      registry.emergencyAuthority !== null || registry.supportedAdapterMask === 0n ||
       (registry.supportedAdapterMask & ~0xdfn) !== 0n || registry.minFeedConfigVersion > 1 ||
       registry.supportedAdapterVersionMasks.some((versions, adapter) => {
         const enabled = (registry.supportedAdapterMask & (1n << BigInt(adapter))) !== 0n;

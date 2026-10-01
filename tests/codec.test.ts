@@ -9,7 +9,8 @@ import { createMimirBetaReconciliationSemanticHash } from "../src/beta/reconcili
 import { bytesAddress } from "../src/beta/bytes.js";
 import { sourceAdapterSupportsVersion as betaSourceAdapterSupportsVersion } from "../src/beta/types.js";
 import { ObservationKind, sourceAdapterSupportsVersion as sharedSourceAdapterSupportsVersion } from "../src/constants.js";
-import { findSourceTemporalPda } from "../src/pda.js";
+import { findProtocolTreasuryPda, findSourceTemporalPda } from "../src/pda.js";
+import { createWithdrawProtocolTreasuryV1Instruction, encodeWithdrawProtocolTreasuryV1Data } from "../src/instructions.js";
 import { readRaydiumClmmPoolObservationKey, METEORA_DLMM_PROGRAMDATA_ADDRESS, ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX } from "../src/codec.js";
 import { decodeCpmmQuietTemporalModuleV2,  decodeSourceObservationRingV1Header, decodeSourceTemporalModuleV1, SOURCE_RING_DAMM_ONLYB_V1 } from "../src/codec.js";
 import { decodeMimirBetaLiveRing } from "../src/beta/liveAbi.js";
@@ -8091,4 +8092,34 @@ assert.equal(upsertSourceConfig.keys[1].isWritable, true);
   const badTicker = config.data.slice();
   badTicker[186] = 0x61;
   assert.throws(() => decodeCompositeFeedConfigHeader(badTicker, localnetProgramId), /InvalidCompositeFeed/);
+}
+
+{
+  const treasuryProgram = new PublicKey("TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r");
+  const [treasury, treasuryBump] = findProtocolTreasuryPda(treasuryProgram);
+  assert.equal(treasury.toBase58(), "761WAwLBaWC5WSNmp8HrpBsMAhc8B3E2ke3zFAUKbYRZ");
+  assert.equal(treasuryBump, 253);
+  assert.deepEqual([...encodeWithdrawProtocolTreasuryV1Data(0x0102030405060708n)], [84, 8, 7, 6, 5, 4, 3, 2, 1]);
+  assert.throws(() => encodeWithdrawProtocolTreasuryV1Data(0n), /InvalidWithdrawAmount/);
+  assert.throws(() => encodeWithdrawProtocolTreasuryV1Data(1n << 64n), /InvalidWithdrawAmount/);
+  const governance = new PublicKey(Buffer.alloc(32, 21));
+  const adminConfig = findAdminConfigPda(1, treasuryProgram)[0];
+  const withdraw = createWithdrawProtocolTreasuryV1Instruction({
+    governanceAuthority: governance, adminConfig, protocolTreasury: treasury, amountLamports: 5n, programId: treasuryProgram,
+  });
+  assert.ok(withdraw.programId.equals(treasuryProgram));
+  assert.deepEqual([...withdraw.data], [84, 5, 0, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(withdraw.keys.map(({ pubkey, isSigner, isWritable }) => [pubkey.toBase58(), isSigner, isWritable]), [
+    [governance.toBase58(), true, true],
+    [adminConfig.toBase58(), false, false],
+    [treasury.toBase58(), false, true],
+    ["11111111111111111111111111111111", false, false],
+  ]);
+  assert.throws(() => createWithdrawProtocolTreasuryV1Instruction({
+    governanceAuthority: governance, adminConfig, protocolTreasury: governance, amountLamports: 5n, programId: treasuryProgram,
+  }), /InvalidProtocolTreasuryAddress/);
+  const zeroEmergency = decodeOracleRegistryHeader(buildTestOracleRegistryHeader((data) => {
+    data.fill(0, REGISTRY_OFFSETS.emergencyAuthority, REGISTRY_OFFSETS.emergencyAuthority + 32);
+  }));
+  assert.ok(Buffer.from(zeroEmergency.emergencyAuthority).equals(Buffer.alloc(32)));
 }

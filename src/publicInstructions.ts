@@ -8,6 +8,8 @@ export {
   encodeRefreshFeedTwapFromRingsAndSnapshotData,
   createRefreshFeedTwapFromRingsAndSnapshotInstruction,
   createUpsertAdminConfigV1Instruction,
+  encodeWithdrawProtocolTreasuryV1Data,
+  createWithdrawProtocolTreasuryV1Instruction,
   encodeReclaimFeedReservationData,
   reclaimFeedReservationInstruction,
   encodeClaimRefreshFeesV1Data,

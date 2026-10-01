@@ -252,12 +252,16 @@ const contextSlot = BigInt(capture.contextSlot);
 const payer = address("3Lk3Yan6ftm7tQXMQVdmumnzYZtPcpckNU37gsWaLX1Y");
 const blockhash = capture.blockhash as string;
 
-const account = (index: number) => ({
-  address: postAddresses[index]!,
-  owner: address(postAccounts[index]!.owner),
-  executable: postAccounts[index]!.executable,
-  data: Uint8Array.from(Buffer.from(postAccounts[index]!.data[0], "base64")),
-});
+const account = (index: number) => {
+  const data = Uint8Array.from(Buffer.from(postAccounts[index]!.data[0], "base64"));
+  if (Buffer.from(data.subarray(0, 8)).toString() === "MIMIRREG") data.fill(0, 48, 80);
+  return {
+    address: postAddresses[index]!,
+    owner: address(postAccounts[index]!.owner),
+    executable: postAccounts[index]!.executable,
+    data,
+  };
+};
 const structuralClmmAuthRing = Uint8Array.from(account(2).data);
 structuralClmmAuthRing[RING_OFFSETS.adapterType] = 1;
 const decodedClmmAuthRing = decodeMimirBrowserSourceRingV1(structuralClmmAuthRing);

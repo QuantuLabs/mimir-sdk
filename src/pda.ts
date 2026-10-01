@@ -1,6 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 import {
   MAX_SOURCE_INDEX,
+  PROTOCOL_TREASURY_SEED,
 } from "./constants.js";
 import { freshCanonicalAuthority } from "./internal/canonicalAuthority.js";
 
@@ -119,6 +120,15 @@ export function findOracleRegistryPda(
 ): [PublicKey, number] {
   return findProgramAddressCached(
     [Buffer.from("mimir_registry"), u16Le(registryVersion)],
+    programId,
+  );
+}
+
+export function findProtocolTreasuryPda(
+  programId = CANONICAL_MIMIR_PROGRAM_ID,
+): [PublicKey, number] {
+  return findProgramAddressCached(
+    [Buffer.from(PROTOCOL_TREASURY_SEED), u16Le(1)],
     programId,
   );
 }

@@ -610,7 +610,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   const pdas = await deriveMimirBetaCanonicalPdas(mimirProgramId);
   const [tickerPda, tickerBump] = await deriveMimirBetaTickerPda(mimirProgramId, common.ticker);
   const registry = new Uint8Array(128); registry.set(utf8("MIMIRREG")); putU16(registry, 10, 128);
-  registry.set(addressBytes(addr(40)), 16); registry.set(addressBytes(addr(41)), 48); putU64(registry, 80, resume.supportedAdapterMask ?? 0xdfn);
+  registry.set(addressBytes(addr(40)), 16); putU64(registry, 80, resume.supportedAdapterMask ?? 0xdfn);
   resume.supportedAdapterVersionMasks?.forEach((versions, adapter) => putU16(registry, 106 + adapter * 2, versions));
   if (resume.creationBoundary?.source === "clmm-v1") putU16(registry, 108, resume.creationBoundary.registryVersionMask ?? 3);
   if (resume.creationBoundary?.source === "pumpswap-v1") putU16(registry, 106 + 6 * 2, resume.creationBoundary.registryVersionMask ?? 3);
@@ -1258,7 +1258,11 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   }
   if (resume.nativeConverter) {
     discoveryPools.push(resume.nativeConverter.pool);
-    for (const account of resume.nativeConverter.before) add(account.address, account.owner, Uint8Array.from(account.data), account.executable);
+    for (const account of resume.nativeConverter.before) {
+      const data = Uint8Array.from(account.data);
+      if (account.address === pdas.registry[0]) data.fill(0, 48, 80);
+      add(account.address, account.owner, data, account.executable);
+    }
     solConversionSourceConfig = resume.nativeConverter.sourceConfig;
   }
   if (resume.useCanonicalSolConversion) {

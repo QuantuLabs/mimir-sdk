@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { bytesAddress } from "../src/beta/bytes.js";
+import { assertMimirBetaActiveCreationContext, decodeMimirBetaRegistryContext } from "../src/beta/context.js";
+import { MimirBetaError } from "../src/beta/errors.js";
 import {
   decodeMimirClassicConfig,
   decodeMimirCompositeConfig,
@@ -121,5 +123,24 @@ assert.throws(() => computeMimirBetaTickerTariff(base, "A"));
 assert.throws(() => computeMimirBetaTickerTariff((1n << 64n) - 1n, "AB"));
 assert.throws(() => computeMimirBetaTickerTariff(3n, "ABCD"));
 assert.throws(() => computeMimirBetaTickerTariff(6n, "ABCDE"));
+
+{
+  const registryData = new Uint8Array(128);
+  registryData.set(new TextEncoder().encode("MIMIRREG"));
+  const view = new DataView(registryData.buffer);
+  view.setUint16(10, 128, true);
+  registryData.set(key(1), 16);
+  view.setBigUint64(80, 1n, true); view.setUint16(88, 1, true); view.setBigUint64(96, 1n, true);
+  view.setUint16(106, 1, true);
+  const registry = await decodeMimirBetaRegistryContext(bytesAddress(key(7)), registryData);
+  assert.equal(registry.emergencyAuthority, null);
+  const admin = { status: 1 } as Parameters<typeof assertMimirBetaActiveCreationContext>[0]["admin"];
+  assert.doesNotThrow(() => assertMimirBetaActiveCreationContext({ registry, admin }));
+  registryData.set(key(2), 48);
+  const stale = await decodeMimirBetaRegistryContext(bytesAddress(key(7)), registryData);
+  assert.equal(stale.emergencyAuthority, bytesAddress(key(2)));
+  assert.throws(() => assertMimirBetaActiveCreationContext({ registry: stale, admin }),
+    (error: unknown) => error instanceof MimirBetaError && error.code === "PLAN_STALE");
+}
 
 console.log("beta codecs tests passed");

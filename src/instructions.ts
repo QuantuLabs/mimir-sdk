@@ -10,6 +10,8 @@ import {
   APPROVE_GOVERNANCE_ACTION_TAG,
   CLAIM_REFRESH_FEES_V1_LEN,
   CLAIM_REFRESH_FEES_V1_TAG,
+  WITHDRAW_PROTOCOL_TREASURY_V1_TAG,
+  WITHDRAW_PROTOCOL_TREASURY_V1_LEN,
   CLOSE_STALE_PROOF_OR_BUCKET_V1_LEN,
   CLOSE_STALE_PROOF_OR_BUCKET_V1_TAG,
   COMPOSITE_COMPONENT_CONFIG_LEN,
@@ -55,6 +57,7 @@ import {
   findCompositeFeedConfigPda,
   findCompositeSnapshotPda,
   findAdminConfigPda,
+  findProtocolTreasuryPda,
   findFeedFeeVaultPda,
   findFeedSnapshotPda,
   findOracleRegistryPda,
@@ -930,6 +933,42 @@ export function createUpsertAdminConfigV1Instruction(args: {
       Buffer.from([UPSERT_ADMIN_CONFIG_V1_TAG]),
       Buffer.from(args.adminConfigHeader),
     ]),
+  });
+}
+
+export function encodeWithdrawProtocolTreasuryV1Data(amountLamports: bigint): Buffer {
+  if (amountLamports <= 0n || amountLamports > 0xffff_ffff_ffff_ffffn) {
+    throw new Error("InvalidWithdrawAmount");
+  }
+  const out = Buffer.alloc(1 + WITHDRAW_PROTOCOL_TREASURY_V1_LEN);
+  out[0] = WITHDRAW_PROTOCOL_TREASURY_V1_TAG;
+  out.writeBigUInt64LE(amountLamports, 1);
+  return out;
+}
+
+export function createWithdrawProtocolTreasuryV1Instruction(args: {
+  governanceAuthority: PublicKey;
+  adminConfig: PublicKey;
+  protocolTreasury: PublicKey;
+  amountLamports: bigint;
+  programId?: PublicKey;
+}): TransactionInstruction {
+  const programId = args.programId ?? CANONICAL_MIMIR_PROGRAM_ID;
+  if (!args.adminConfig.equals(findAdminConfigPda(1, programId)[0])) {
+    throw new Error("InvalidAdminConfigAddress");
+  }
+  if (!args.protocolTreasury.equals(findProtocolTreasuryPda(programId)[0])) {
+    throw new Error("InvalidProtocolTreasuryAddress");
+  }
+  return new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: args.governanceAuthority, isSigner: true, isWritable: true },
+      { pubkey: args.adminConfig, isSigner: false, isWritable: false },
+      { pubkey: args.protocolTreasury, isSigner: false, isWritable: true },
+      { pubkey: SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false },
+    ],
+    data: encodeWithdrawProtocolTreasuryV1Data(args.amountLamports),
   });
 }
 

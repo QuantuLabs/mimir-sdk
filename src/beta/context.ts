@@ -9,7 +9,8 @@ const ADMIN_MAGIC = utf8("MIMIRCFG");
 export interface MimirBetaRegistryContext {
   readonly address: Address;
   readonly authority: Address;
-  readonly emergencyAuthority: Address;
+  /** @deprecated Reserved; zero on current mainnet registries. */
+  readonly emergencyAuthority: Address | null;
   readonly supportedAdapterMask: bigint;
   readonly supportedAdapterVersionMasks: readonly number[];
   readonly minFeedConfigVersion: number;
@@ -76,7 +77,7 @@ export async function decodeMimirBetaRegistryContext(address: Address, data: Uin
   return {
     address,
     authority: addressAt(data, 16, "registry authority")!,
-    emergencyAuthority: addressAt(data, 48, "registry emergency authority")!,
+    emergencyAuthority: addressAt(data, 48, "registry emergency authority", true),
     supportedAdapterMask: u64(data, 80),
     supportedAdapterVersionMasks,
     minFeedConfigVersion: u16(data, 88),
@@ -147,7 +148,7 @@ export function assertMimirBetaActiveCreationContext(args: {
 }): void {
   if (args.registry.status !== 0 || args.registry.supportedAdapterMask === 0n ||
     (args.registry.supportedAdapterMask & ~0xdfn) !== 0n || args.registry.minFeedConfigVersion > 1 ||
-    args.registry.registryEpoch === 0n || args.registry.authority === args.registry.emergencyAuthority) {
+    args.registry.registryEpoch === 0n || args.registry.emergencyAuthority !== null) {
     betaError("PLAN_STALE", "registry not active for current beta lifecycle");
   }
   for (let adapter = 0; adapter < args.registry.supportedAdapterVersionMasks.length; adapter += 1) {
@@ -159,7 +160,7 @@ export function assertMimirBetaActiveCreationContext(args: {
       betaError("PLAN_STALE", "registry adapter version policy invalid");
     }
   }
-  if (args.admin.status !== 1) betaError("PLAN_STALE", "admin paused");
+  if (args.admin.status !== 1) betaError("PLAN_STALE", "admin config inactive");
 }
 
 export function assertMimirBetaSourceAdapterVersions(args: {
