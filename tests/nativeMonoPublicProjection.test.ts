@@ -1,3 +1,4 @@
+import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -523,8 +524,10 @@ async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
     rpc: {
       getAccountInfo: (requested: Address) => pending({ context: { slot: Number(contextSlot - 1n) },
         value: pre.has(requested) ? rpcValue(pre.get(requested)!) : null }),
-      getMultipleAccounts: (requested: Address[]) => pending({ context: { slot: Number(contextSlot - 1n) },
-        value: requested.map((entry) => pre.has(entry) ? rpcValue(pre.get(entry)!) : null) }),
+      getMultipleAccounts: (requested: Address[], config: { minContextSlot?: bigint }) => config.minContextSlot === contextSlot
+        ? pending({ context: { slot: Number(contextSlot) }, value: requested.map((entry) => rpcValue(account(postAddresses.indexOf(entry)))) })
+        : pending({ context: { slot: Number(contextSlot - 1n) },
+          value: requested.map((entry) => pre.has(entry) ? rpcValue(pre.get(entry)!) : null) }),
       getLatestBlockhash: () => pending({ value: { blockhash, lastValidBlockHeight: 1_000_000_000 } }),
       simulateTransaction: (_wire: string, config: { accounts: { addresses: Address[] } }) => pending({
         context: { slot: Number(contextSlot) }, value: { err: null, logs: [], unitsConsumed: 291_288,
@@ -1225,7 +1228,9 @@ async function syntheticDlmmPlan(noop = false, ringRead = false, family: "meteor
   }
   const rpc = {
     getAccountInfo: (key: Address) => pending({ context: { slot: Number(contextSlot - 1n) }, value: rows.has(key) ? rpcValue(rows.get(key)!) : null }),
-    getMultipleAccounts: (keys: Address[]) => pending({ context: { slot: Number(contextSlot - 1n) }, value: keys.map((key) => rows.has(key) ? rpcValue(rows.get(key)!) : null) }),
+    getMultipleAccounts: (keys: Address[], config: { minContextSlot?: bigint }) => config.minContextSlot === contextSlot
+      ? pending({ context: { slot: Number(contextSlot) }, value: keys.map((key) => rpcValue(post.get(key)!)) })
+      : pending({ context: { slot: Number(contextSlot - 1n) }, value: keys.map((key) => rows.has(key) ? rpcValue(rows.get(key)!) : null) }),
     getLatestBlockhash: () => pending({ value: { blockhash, lastValidBlockHeight: 1_000_000_000 } }),
     simulateTransaction: (_wire: string, config: { accounts: { addresses: Address[] } }) => pending({ context: { slot: Number(contextSlot) },
       value: { err: null, logs: [], unitsConsumed: 291_288, accounts: config.accounts.addresses.map((key) => rpcValue(post.get(key)!)) } }),
@@ -1492,6 +1497,9 @@ const connection = {
       value: pre.has(address(key.toBase58())) ? web3(pre.get(address(key.toBase58()))!) : null };
   },
   getMultipleAccountsInfoAndContext: async (keys: PublicKey[], config: any) => {
+    if (config.minContextSlot === Number(contextSlot)) {
+      return { context: { slot: Number(contextSlot) }, value: keys.map((key) => web3(account(postAddresses.indexOf(address(key.toBase58()))))) };
+    }
     rpcTrace?.push({ method: "getMultipleAccountsInfoAndContext", commitment: config.commitment, minContextSlot: config.minContextSlot,
       addresses: keys.map((key) => key.toBase58()) });
     return { context: { slot: Number(contextSlot - 1n) },
@@ -1553,6 +1561,9 @@ function mixedSentinelConnection(state: ReturnType<typeof mixedSentinelState>, m
       return { context: { slot: Number(contextSlot - 1n) }, value: fromRows(key) };
     },
     getMultipleAccountsInfoAndContext: async (keys: PublicKey[], config: any) => {
+      if (config.minContextSlot === Number(contextSlot)) {
+        return { context: { slot: Number(contextSlot) }, value: keys.map((key) => web3(account(postAddresses.indexOf(address(key.toBase58()))))) };
+      }
       rpcTrace?.push({ method: "getMultipleAccountsInfoAndContext", commitment: config.commitment, minContextSlot: config.minContextSlot });
       return { context: { slot: Number(contextSlot - 1n) }, value: keys.map(fromRows) };
     },
@@ -2199,17 +2210,20 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     post.set(ringAddress, { ...row, data });
   };
   const web=(key:PublicKey)=>rows.has(address(key.toBase58()))?web3(rows.get(address(key.toBase58()))!):null;
-  let simulations=0, blockhashes=0;
+  let simulations=0, blockhashes=0; const postReads: Address[] = [];
   const connection={ getAccountInfo:async(key:PublicKey)=>web(key), getMultipleAccountsInfo:async(keys:PublicKey[])=>keys.map(web),
-    getMultipleAccountsInfoAndContext:async(keys:PublicKey[])=>({context:{slot:Number(contextSlot-1n)},value:keys.map(web)}),
+    getMultipleAccountsInfoAndContext:async(keys:PublicKey[],config:any)=>{if(config?.minContextSlot===Number(contextSlot)){postReads.push(...keys.map(key=>address(key.toBase58())));
+      return {context:{slot:Number(contextSlot)},value:keys.map(key=>post.has(address(key.toBase58()))?web3(post.get(address(key.toBase58()))!):null)};}
+      return {context:{slot:Number(contextSlot-1n)},value:keys.map(web)};},
     getAccountInfoAndContext:async(key:PublicKey)=>({context:{slot:Number(contextSlot-1n)},value:web(key)}),
     getSlot:async()=>Number(contextSlot-1n),getBlockTime:async()=>Number(new DataView(first.clockData.buffer).getBigInt64(32,true)),
     getLatestBlockhash:async()=>{blockhashes++;return {blockhash,lastValidBlockHeight:1000000000};},
-    _rpcRequest:async(_method:string,args:any[])=>{simulations++;options.onSimulate?.(args[0]);if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Number(contextSlot)},value:{err:options.simulationErr?{InstructionError:[4,{Custom:15}]}:null,logs:[],unitsConsumed:300000,
+    _rpcRequest:async(_method:string,args:any[])=>{simulations++;const messageKeys=getCompiledTransactionMessageDecoder().decode(Buffer.from(args[0],"base64")).staticAccounts;
+      assert.ok(args[1].accounts.addresses.every((key:Address)=>messageKeys.includes(key)));options.onSimulate?.(args[0]);if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Number(contextSlot)},value:{err:options.simulationErr?{InstructionError:[4,{Custom:15}]}:null,logs:[],unitsConsumed:300000,
       accounts:args[1].accounts.addresses.map((key:Address)=>post.has(key)?rpcValue(post.get(key)!):null)}}};}};
   const envelope=await buildMimirExistingFeedLiveRefreshEnvelope({connection:connection as any,
     profile:resolveMimirProgramProfile({cluster:"localnet",programId:new PublicKey(programId)}),payer:new PublicKey(payer),feeds});
-  assert.equal(simulations,1);assert.equal(blockhashes,1);
+  assert.equal(simulations,1);assert.equal(blockhashes,1);assert.ok(postReads.includes(address("SysvarC1ock11111111111111111111111111111111")));
   if (options.dlmm) {
     const pool = pools[1]!, ix = envelope.plans[0]!.instructions[1]!, keys = ix.keys.map(meta => address(meta.pubkey.toBase58()));
     const [oracle] = await deriveMimirBetaPda({ programId: pool.programId, seed: "oracle", values: [addressBytes(pool.pool)] });

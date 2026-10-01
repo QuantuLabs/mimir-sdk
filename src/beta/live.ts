@@ -18,6 +18,7 @@ import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaLiveR
   buildMimirBetaMonoPoolTwapInstruction, decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan,
   decodeMimirBetaLiveRing, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { decodeMimirBetaCaptureRpcAccount, decodeMimirBetaRpcAccount, readMimirBetaAccountCohort } from "./rpc.js";
+import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAccount, type MimirBetaAdapterType, type MimirBetaAdapterVersion, type MimirBetaInstruction, type MimirBetaSourceFamily } from "./types.js";
 import type { MimirBetaSimulationFacts, MimirBetaUnsignedTransaction } from "./review.js";
@@ -176,17 +177,26 @@ async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minCon
 export async function simulateExactPostAccounts(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minContextSlot: bigint,
   expectedProgram: Address, addresses: readonly Address[], commitment: "confirmed" | "finalized"):
   Promise<{ simulation: MimirBetaSimulationFacts; accounts: readonly MimirBetaAccount[] }> {
+  const messageKeys = new Set(getCompiledTransactionMessageDecoder().decode(wire).staticAccounts);
+  const simulatedAddresses = addresses.filter((entry) => messageKeys.has(entry));
+  const readAddresses = addresses.filter((entry) => !messageKeys.has(entry));
   const response = await rpc.simulateTransaction(base64(wire), { commitment, encoding: "base64", sigVerify: false,
-    replaceRecentBlockhash: false, minContextSlot, accounts: { addresses, encoding: "base64" } }).send();
+    replaceRecentBlockhash: false, minContextSlot, accounts: { addresses: simulatedAddresses, encoding: "base64" } }).send();
   if (!response || typeof response !== "object") betaError("SIMULATION_FAILED", "mono simulation response malformed");
   const record = response as Record<string, unknown>; const context = record.context as Record<string, unknown> | undefined;
   const value = record.value as Record<string, unknown> | undefined; const rawSlot = context?.slot;
   const contextSlot = typeof rawSlot === "bigint" ? rawSlot : typeof rawSlot === "number" && Number.isSafeInteger(rawSlot) ? BigInt(rawSlot) : -1n;
-  if (!value || contextSlot < minContextSlot || value.err !== null || !Array.isArray(value.accounts) || value.accounts.length !== addresses.length) {
+  if (!value || contextSlot < minContextSlot || value.err !== null || !Array.isArray(value.accounts) || value.accounts.length !== simulatedAddresses.length) {
     betaError("SIMULATION_FAILED", "exact mono simulation or post-accounts failed");
   }
-  const accounts = value.accounts.map((raw, index) => decodeMimirBetaRpcAccount(addresses[index]!, raw) ??
-    betaError("SIMULATION_FAILED", "mono simulation omitted a post-account", addresses[index]));
+  const byAddress = new Map<Address, MimirBetaAccount | null>(simulatedAddresses.map((entry, index) =>
+    [entry, decodeMimirBetaRpcAccount(entry, (value.accounts as unknown[])[index])]));
+  if (readAddresses.length) {
+    const read = await readMimirBetaAccountCohort(rpc, readAddresses, commitment, contextSlot);
+    readAddresses.forEach((entry, index) => byAddress.set(entry, read.value[index]!));
+  }
+  const accounts = addresses.map((entry) => byAddress.get(entry) ??
+    betaError("SIMULATION_FAILED", "mono simulation omitted a post-account", entry));
   const logs = Array.isArray(value.logs) && value.logs.every((entry) => typeof entry === "string") ? value.logs as string[] : [];
   let returnDataHash: string | null = null;
   if (value.returnData !== null && value.returnData !== undefined) {
