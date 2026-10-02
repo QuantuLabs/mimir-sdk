@@ -1429,6 +1429,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   const minEvidenceSlot = args.pools.reduce((slot, pool) => pool.observedSlot > slot ? pool.observedSlot : slot, 0n);
   const revalidated = await dependencies.discovery.revalidateSelectedPools({ pools: args.pools, minContextSlot: minEvidenceSlot,
     maxConfidenceBps: args.policy.maxConfidenceBps });
+  const boosted = revalidated.freshPools.find((pool) => (pool.boostVaultLamports ?? 0n) > 0n);
+  if (boosted) betaError("PUMPSWAP_BOOST_PENDING", "PumpSwap boost vault holds funds; retry after the boost is spent", boosted.pool);
   const committed = (args.receipts ?? []).length > 0 || assemblyMode !== false && assemblyMode.preserveInputPools;
   const selectedPools = committed || args.preserveDraftPoolEvidence === true ? revalidated.pools : revalidated.freshPools;
   const draftPools = committed || args.preserveDraftPoolEvidence === true ? revalidated.pools : revalidated.freshPools;

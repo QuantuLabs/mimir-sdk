@@ -23,7 +23,7 @@ import {
   type MimirBetaCaptureReadPlan,
   type MimirBetaCaptureScanDescriptor,
 } from "./capture.js";
-import { MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "./capture.js";
+import { MIMIR_BETA_TOKEN_2022_PROGRAM_ID, deriveMimirBetaPumpSwapBoostVault } from "./capture.js";
 
 const CLOCK_SYSVAR = "SysvarC1ock11111111111111111111111111111111" as Address;
 const SYSVAR_OWNER = "Sysvar1111111111111111111111111111111111111" as Address;
@@ -109,6 +109,8 @@ export interface MimirBetaEligiblePool {
   readonly creation: MimirBetaPoolCreationBinding;
   /** Zero-fee AMM-v4/PumpSwap: the source ring is point-only, so readiness comes from tag 83 kind 9 after warming. */
   readonly pointOnly?: true;
+  readonly boostVaultLamports?: bigint;
+  readonly maxBoostDriftBps?: bigint;
 }
 
 export interface MimirBetaIneligiblePool {
@@ -709,7 +711,8 @@ function decodeEligiblePools(parsed: unknown): Readonly<{ pools: readonly MimirB
     const pool = raw as Record<string, unknown>;
     pool.adapterVersion = decodeUintNumber(pool.adapterVersion, "selected pool adapterVersion");
     pool.token2022Mint = pool.token2022Mint === null ? null : canonicalAddress(pool.token2022Mint, "selected pool Token-2022 mint");
-    for (const key of ["minDepthTo50BpsNative", "minLiquidityNative", "observedSlot", "validThroughSlot"]) pool[key] = decodeUintBigint(pool[key], `selected pool ${key}`);
+    for (const key of ["minDepthTo50BpsNative", "minLiquidityNative", "observedSlot", "validThroughSlot",
+      ...("boostVaultLamports" in pool ? ["boostVaultLamports", "maxBoostDriftBps"] : [])]) pool[key] = decodeUintBigint(pool[key], `selected pool ${key}`);
     exactKeys(pool.readPlan, PLAN_KEYS, "selected read plan");
     const plan = pool.readPlan as Record<string, unknown>;
     exactKeys(plan.context, ["observedSlot", "observedUnixTimestamp"], "selected read plan context");
@@ -766,8 +769,9 @@ function snapshotContext(input: unknown): Readonly<{ slot: bigint; unixTimestamp
 const ELIGIBLE_KEYS = ["adapterVersion", "baseMint", "baseVault", "canonicalMint0", "canonicalMint1", "canonicalPairKey", "creation", "descriptorHash",
   "descriptorId", "direction", "eligibility", "evidenceHash", "family", "minDepthTo50BpsNative", "minLiquidityNative", "observedSlot",
   "pool", "programId", "quoteMint", "quoteVault", "readPlan", "token2022Mint", "token2022PolicyHash", "validThroughSlot"] as const;
-const eligibleKeys = (pool: unknown): readonly string[] =>
-  pool && typeof pool === "object" && "pointOnly" in pool ? [...ELIGIBLE_KEYS, "pointOnly"] : ELIGIBLE_KEYS;
+const eligibleKeys = (pool: unknown): readonly string[] => [...ELIGIBLE_KEYS,
+  ...(pool && typeof pool === "object" && "pointOnly" in pool ? ["pointOnly"] : []),
+  ...(pool && typeof pool === "object" && "boostVaultLamports" in pool ? ["boostVaultLamports", "maxBoostDriftBps"] : [])];
 const PLAN_KEYS = ["allAddresses", "auxiliary", "baseMint", "baseVault", "canonicalMint0", "canonicalMint1", "canonicalPairKey", "context",
   "descriptorHash", "descriptorId", "direction", "family", "planHash", "pool", "primaryDataSha256", "program", "quoteMint", "quoteVault", "schema"] as const;
 const CREATION_KEYS = ["adapterType", "adapterVersion", "bindingVariant", "bridgeOrWrapperGroup", "liquidityOwnerGroup",
@@ -1010,6 +1014,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
     source: AdmittedDiscoverySource;
     descriptor: MimirBetaCaptureScanDescriptor;
     plan: MimirBetaCaptureReadPlan;
+    boostVault?: Address;
   }>;
 
   type LoaderPlan = Readonly<{
@@ -1042,7 +1047,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
         const plan = deriveMimirBetaCaptureReadPlan({ descriptor,
           primary: { address: account.address as Address, owner: account.owner as Address, executable: false, data: account.data },
           pair, context: { observedSlot: minimum.slot, observedUnixTimestamp: minimum.unixTimestamp } });
-        planned.push(Object.freeze({ source, descriptor, plan }));
+        planned.push(Object.freeze({ source, descriptor, plan, ...boostVaultOf(descriptor, account) }));
       } catch (error) {
         const exclusionCode = searchRefusalCode(error);
         ineligible.push(Object.freeze({ eligibility: "ineligible" as const, family: descriptor.family, programId: descriptor.programId,
@@ -1058,7 +1063,13 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
     throw error;
   }
 
-  async function loadPlanAccounts(planInputs: readonly LoaderPlan[], minimumContextSlot: bigint): Promise<Readonly<{
+  function boostVaultOf(descriptor: MimirBetaCaptureScanDescriptor, primary: Readonly<{ address: string; data: Uint8Array }>): Readonly<{ boostVault?: Address }> {
+    return descriptor.family === "pumpswap"
+      ? { boostVault: deriveMimirBetaPumpSwapBoostVault(primary.address as Address, bytesAddress(primary.data.subarray(75, 107))) } : {};
+  }
+
+  async function loadPlanAccounts(planInputs: readonly LoaderPlan[], minimumContextSlot: bigint,
+    optional: ReadonlySet<Address> = new Set()): Promise<Readonly<{
     contextSlot: bigint; unixTimestamp: bigint; accounts: ReadonlyMap<Address, MimirBetaCapturedAccount>;
   }>> {
     const requestPlans = planInputs.map((plan) => Object.freeze({ ...plan, addresses: Object.freeze([...plan.addresses, CLOCK_SYSVAR]) }));
@@ -1100,7 +1111,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
       accounts.set(row.address, Object.freeze({ address: bytesAddress(addressBytes(row.address)), owner: bytesAddress(addressBytes(row.owner)),
         executable: row.executable, data: row.data }));
     }
-    if (accounts.size !== requested.size || [...requested].some((value) => !accounts.has(value))) {
+    if ([...requested].some((value) => !accounts.has(value) && !optional.has(value))) {
       betaError("CAPTURE_PLAN_MISMATCH", "capture loader returned an incomplete or extra address set");
     }
     const clock = accounts.get(CLOCK_SYSVAR)!;
@@ -1138,13 +1149,14 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
   } | {
     ineligible: MimirBetaIneligiblePool; plan: MimirBetaCaptureReadPlan;
   }>[] }>> {
-    const requestPlans = entries.map(({ plan }) => Object.freeze({
+    const boostVaults = new Set(entries.flatMap((entry) => entry.boostVault ? [entry.boostVault] : []));
+    const requestPlans = entries.map(({ plan, boostVault }) => Object.freeze({
       planHash: plan.planHash, descriptorId: plan.descriptorId, descriptorHash: plan.descriptorHash,
-      addresses: Object.freeze([...plan.allAddresses]), nodes: Object.freeze(plan.auxiliary.map((node) => Object.freeze({
+      addresses: Object.freeze([...plan.allAddresses, ...(boostVault ? [boostVault] : [])]), nodes: Object.freeze(plan.auxiliary.map((node) => Object.freeze({
         ...node, derivedFrom: Object.freeze([...node.derivedFrom]),
       }))),
     }));
-    const loaded = await loadPlanAccounts(requestPlans, minimumContextSlot);
+    const loaded = await loadPlanAccounts(requestPlans, minimumContextSlot, boostVaults);
     const candidates = await Promise.all(entries.map(async (entry) => {
       const { descriptor } = entry;
       let plan = entry.plan;
@@ -1152,7 +1164,8 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
         plan = rebindPlan(entry, loaded);
         const planAccounts = plan.allAddresses.map((address) => loaded.accounts.get(address)!);
         const candidate = await decodeMimirBetaCaptureCandidate({ descriptor, pair: { baseMint: plan.baseMint, quoteMint: plan.quoteMint },
-          context: plan.context, expectedPlan: plan, accounts: planAccounts });
+          context: plan.context, expectedPlan: plan, accounts: planAccounts,
+          ...(entry.boostVault ? { pumpSwapBoostVault: loaded.accounts.get(entry.boostVault) ?? null } : {}) });
         if (maxConfidenceBps !== undefined && descriptor.planRule.kind === "meteora-dlmm") {
           const primary = planAccounts.find((row) => row.address === plan.pool)!;
           const binStep = new DataView(primary.data.buffer, primary.data.byteOffset, primary.data.byteLength)
@@ -1233,6 +1246,8 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
           observedSlot: resolved.contextSlot, validThroughSlot, creation,
           evidenceHash: await evidenceHash({ cluster, candidate, creation, observedSlot: resolved.contextSlot, validThroughSlot }),
           ...(candidate.pointOnly ? { pointOnly: true as const } : {}),
+          ...(candidate.boostVaultLamports !== undefined
+            ? { boostVaultLamports: candidate.boostVaultLamports, maxBoostDriftBps: candidate.maxBoostDriftBps! } : {}),
         };
       }))).filter((pool) => query.length === 0 || `${pool.family} ${pool.programId} ${pool.pool}`.toLowerCase().includes(query));
       const ineligiblePools = [...planIneligible, ...resolved.candidates.filter((entry): entry is Extract<typeof entry, { ineligible: MimirBetaIneligiblePool }> => "ineligible" in entry)
@@ -1268,6 +1283,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
         addresses: Object.freeze([plan.pool]), nodes: Object.freeze([]),
       })), requestedMinimum);
       const currentEntries = entries.map(({ source, descriptor }, index) => Object.freeze({ source, descriptor,
+        ...boostVaultOf(descriptor, primaries.accounts.get(snapshot.pools[index]!.pool)!),
         plan: deriveMimirBetaCaptureReadPlan({ descriptor, primary: primaries.accounts.get(snapshot.pools[index]!.pool)!, pair,
           context: { observedSlot: primaries.contextSlot, observedUnixTimestamp: primaries.unixTimestamp } }),
       }));
@@ -1291,6 +1307,8 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
           observedSlot: resolved.contextSlot, validThroughSlot, creation,
           evidenceHash: await evidenceHash({ cluster, candidate, creation, observedSlot: resolved.contextSlot, validThroughSlot }),
           ...(candidate.pointOnly ? { pointOnly: true as const } : {}),
+          ...(candidate.boostVaultLamports !== undefined
+            ? { boostVaultLamports: candidate.boostVaultLamports, maxBoostDriftBps: candidate.maxBoostDriftBps! } : {}),
         };
         const stable = (pool: MimirBetaEligiblePool) => ({
           eligibility: pool.eligibility, family: pool.family, programId: pool.programId, pool: pool.pool,

@@ -32,7 +32,8 @@ export type MimirBetaErrorCode =
   | "TRANSACTION_MALFORMED"
   | "TOKEN_PROGRAM_PAIR_UNSUPPORTED"
   | "TOKEN_2022_POLICY_UNSUPPORTED"
-  | "PREPARATION_STALE";
+  | "PREPARATION_STALE"
+  | "PUMPSWAP_BOOST_PENDING";
 
 export class MimirBetaError extends Error {
   constructor(

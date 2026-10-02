@@ -250,6 +250,20 @@ await assert.rejects(() => prepareMimirBetaCompositeFeed(forbiddenDependencies a
   error.message.includes("quantity X64"));
 assert.equal(dependencyAccesses, 0);
 
+{
+  const boostedPool = { family: "pumpswap", pool: addr(13), observedSlot: 5n };
+  let rpcAccesses = 0;
+  const boostDependencies = new Proxy({}, { get(_, key) {
+    if (key === "discovery") return { revalidateSelectedPools: async ({ pools }: { pools: unknown[] }) =>
+      ({ slot: 5n, pools, freshPools: [{ ...boostedPool, boostVaultLamports: 1n, maxBoostDriftBps: 1n }] }) };
+    rpcAccesses += 1; throw new Error("dependency accessed");
+  } });
+  await assert.rejects(() => prepareMimirBetaSimpleFeed(boostDependencies as never, {
+    ...common, baseMint: addr(6), pools: [boostedPool] as never, policy: classicPolicy,
+  }), (error: unknown) => error instanceof MimirBetaError && error.code === "PUMPSWAP_BOOST_PENDING" && error.address === addr(13));
+  assert.equal(rpcAccesses, 0, "a funded PumpSwap boost vault refuses creation before any RPC or transaction");
+}
+
 const identityAdapter = createMimir8004IdentityAdapter({
   cluster: "localnet", mimirProgramId: addr(10), agentRegistryProgramId: addr(11),
   mplCoreProgramId: MIMIR_BETA_MPL_CORE_PROGRAM_ID, systemProgramId: MIMIR_BETA_SYSTEM_PROGRAM_ID,

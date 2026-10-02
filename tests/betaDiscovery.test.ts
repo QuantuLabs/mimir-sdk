@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { PublicKey } from "@solana/web3.js";
 import type { Address } from "@solana/kit";
 import {
   buildMimirBetaPoolCreationBinding,
@@ -8,10 +9,10 @@ import {
   type MimirBetaCapturePlanAccountLoader,
   type MimirBetaPoolDiscoverySource,
 } from "../src/beta/discovery.js";
-import { MIMIR_BETA_TOKEN_2022_PROGRAM_ID, mimirBetaCapturePoolCoreLayout, mimirBetaCaptureScanDescriptors, type MimirBetaCapturedAccount } from "../src/beta/capture.js";
+import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID, deriveMimirBetaPumpSwapBoostVault, mimirBetaCapturePoolCoreLayout, mimirBetaCaptureScanDescriptors, type MimirBetaCapturedAccount } from "../src/beta/capture.js";
 import { decodeMimirBetaCaptureCandidate } from "../src/beta/capture.js";
 import { explainMimirBetaTokenRefusal } from "../src/beta/errors.js";
-import { addressBytes, canonicalJson } from "../src/beta/bytes.js";
+import { addressBytes, bytesAddress, canonicalJson } from "../src/beta/bytes.js";
 import type { MimirBetaSourceFamily } from "../src/beta/types.js";
 import { cloneBetaCaptureFixture, fixtureAddress, makeBetaCaptureFixture, type BetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
 
@@ -50,8 +51,8 @@ function accountLoader(fixtures: readonly BetaCaptureFixture[], state: LoaderSta
   return async (request) => {
     state.calls += 1; state.requests.push(request);
     const requested = [...new Set(request.plans.flatMap((plan) => [...plan.addresses]))];
-    const rows = requested.map((address) => address === CLOCK ? clockRow(state.contextSlot, state.clockUnixTimestamp ?? 20n) :
-      state.currentRows?.get(address) ?? byAddress.get(address) ?? assert.fail(`unknown requested address ${address}`));
+    const rows = requested.flatMap((address) => address === CLOCK ? [clockRow(state.contextSlot, state.clockUnixTimestamp ?? 20n)] :
+      [state.currentRows?.get(address) ?? byAddress.get(address) ?? []].flat());
     return { contextSlot: state.contextSlot, accounts: state.transform?.(rows, request) ?? rows };
   };
 }
@@ -286,6 +287,22 @@ assert.deepEqual(mixedAmm.creation.staticAccounts.map((entry) => entry.role),
   ["base-vault", "quote-vault", "pool", "open-orders", "market", "market-program"]);
 assert.deepEqual(mixedPump.creation.staticAccounts.map((entry) => entry.role),
   ["base-mint", "quote-mint", "base-vault", "quote-vault", "pool", "global-config", "fee-config"]);
+{
+  const pumpPool = nativeFixtures[1]!.fixtureAccounts.find((row) => row.fixtureRole === "pool")!;
+  const rawQuote = bytesAddress(pumpPool.data.subarray(75, 107));
+  const boostVault = deriveMimirBetaPumpSwapBoostVault(mixedPump.pool, rawQuote);
+  assert(allState.requests[0]!.plans.some((plan) => plan.addresses.includes(boostVault)), "boost vault rides the batched capture read");
+  assert.deepEqual([mixedPump.boostVaultLamports, mixedPump.maxBoostDriftBps], [0n, 0n], "an absent boost vault discloses zero");
+  const vaultData = new Uint8Array(165); vaultData.set(addressBytes(rawQuote), 0);
+  vaultData.set(PublicKey.findProgramAddressSync([Buffer.from("boost_vault"), addressBytes(mixedPump.pool)],
+    new PublicKey(mixedPump.programId))[0].toBytes(), 32);
+  vaultData[108] = 1; new DataView(vaultData.buffer).setBigUint64(64, 7n, true);
+  allState.currentRows = new Map([[boostVault, { address: boostVault, owner: MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, executable: false, data: vaultData }]]);
+  const boosted = await allProvider.revalidateSelectedPools({ pools: [mixedPump], minContextSlot: 10n });
+  assert.equal(boosted.freshPools[0]!.boostVaultLamports, 7n);
+  assert(boosted.freshPools[0]!.maxBoostDriftBps! > 0n);
+  allState.currentRows = undefined;
+}
 
 for (const [poolOffset, globalOffset] of [[243, 417], [244, 642]] as const) {
   const modeFixture = cloneBetaCaptureFixture(nativeFixtures[1]!);

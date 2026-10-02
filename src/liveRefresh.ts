@@ -3745,11 +3745,9 @@ export async function discoverExactExistingPool(
       const response = await connection.getMultipleAccountsInfoAndContext(keys.map((key) => new PublicKey(key)), {
         commitment, minContextSlot: safeRpcSlot(minContextSlot),
       });
-      return canonicalJson({ contextSlot: BigInt(response.context.slot), accounts: response.value.map((account, index) => {
-        if (!account) throw new Error(`MimirCaptureAccountMissing:${keys[index]}`);
-        return { address: keys[index]!, owner: address(account.owner.toBase58()), executable: account.executable,
-          data: Uint8Array.from(account.data) };
-      }) } as never);
+      return canonicalJson({ contextSlot: BigInt(response.context.slot), accounts: response.value.flatMap((account, index) =>
+        account ? [{ address: keys[index]!, owner: address(account.owner.toBase58()), executable: account.executable,
+          data: Uint8Array.from(account.data) }] : []) } as never);
     },
   });
   const result = await discovery.searchSpotPools(canonicalJson({ baseMint: address(new PublicKey(source.baseMint).toBase58()),
