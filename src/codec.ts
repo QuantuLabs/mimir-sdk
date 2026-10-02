@@ -1339,6 +1339,10 @@ export function verifyFeedTwapStateHeader(
   }
 }
 
+export function assertPlainSnapshotSource(header: FeedSnapshotHeader): void {
+  if (header.snapshotSource === 5 || header.snapshotSource === 6) throw new Error("InvalidSnapshotSource");
+}
+
 export function verifySnapshotHeader(
   header: FeedSnapshotHeader,
   policy: SnapshotPolicy,
@@ -1347,6 +1351,7 @@ export function verifySnapshotHeader(
     programId?: PublicKey;
   },
 ): void {
+  assertPlainSnapshotSource(header);
   if (
     policy.expectedTwapRevision !== 0n &&
     (policy.flags & VerifyFlags.RequireLiveTwapState) === 0

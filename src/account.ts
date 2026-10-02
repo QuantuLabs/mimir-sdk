@@ -16,6 +16,7 @@ import {
   verifySourceConfigHeader,
   verifySourceObservationRingHeader,
   verifySourcingPlanForSnapshot,
+  assertPlainSnapshotSource,
   verifySnapshotHeader,
   decodeCompositeFeedConfigHeader,
   decodeCompositeSnapshotHeader,
@@ -133,7 +134,7 @@ export function verifyFeedSnapshotAccount(args: {
   if (!args.owner.equals(programId)) throw new Error("InvalidAccountOwner");
 
   const header = decodeFeedSnapshotHeader(args.data);
-  if (header.snapshotSource === 5 || header.snapshotSource === 6) throw new Error("InvalidSnapshotSource");
+  assertPlainSnapshotSource(header);
   if ((args.policy.flags & VerifyFlags.RequireCanonicalSnapshot) !== 0) {
     const expectedSnapshot = findFeedSnapshotPda(args.policy.expectedFeedId, programId)[0];
     if (!args.snapshot.equals(expectedSnapshot)) throw new Error("InvalidSnapshotAddress");

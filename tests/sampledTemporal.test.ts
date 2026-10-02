@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { decodeFeedSnapshotHeader } from "../src/internal/nativeMonoRefreshCore.js";
 import { verifyFeedSnapshotAccount } from "../src/account.js";
+import { decodeFeedSnapshotHeader as decodeCodecSnapshotHeader, verifySnapshotHeader } from "../src/codec.js";
 import * as api from "../src/internal/sampledTemporalCore.js";
 import { runSampledTemporalVectorParity } from "./sampledTemporalVectors.mjs";
 
@@ -68,7 +69,7 @@ assert.deepEqual(record, state!.close);
 console.log("sampled temporal builders/readiness ok");
 
 import { RING_OFFSETS } from "../src/constants.js";
-import { buildTestSourceObservationRingHeader } from "../src/fixtures.js";
+import { buildTestSnapshotHeader, buildTestSourceObservationRingHeader, defaultTestSnapshotPolicy } from "../src/fixtures.js";
 import { projectMimirMixedBoundedV1 } from "../src/internal/mixedBoundedCore.js";
 import { computeRaydiumClmmNativeTwapObservationFingerprint, decodeMimirBrowserSourceRingV1,
   deriveMimirMixedClmmSample } from "../src/internal/nativeMonoRefreshCore.js";
@@ -182,5 +183,15 @@ for (const fixture of JSON.parse(readFileSync(new URL("./fixtures/n536/captured_
   assert.throws(() => decodeFeedSnapshotHeader(anchored), /InvalidSampledSource6Snapshot/, fixture.id);
   assert.throws(() => verifyFeedSnapshotAccount({ snapshot: pk(171), owner: pk(171), programId: pk(171), data: snapshot,
     policy: {} as any }), /InvalidSnapshotSource/, fixture.id);
+  assert.throws(() => verifySnapshotHeader(decodeFeedSnapshotHeader(snapshot) as any, {} as any), /InvalidSnapshotSource/, fixture.id);
+}
+{
+  const data = buildTestSnapshotHeader((bytes) => {
+    bytes[107] = 5; bytes.fill(0, 156, 188); bytes.writeUInt16LE(10000, 255);
+    bytes.writeBigUInt64LE(bytes.readBigUInt64LE(116), 140); bytes.writeBigUInt64LE(bytes.readBigUInt64LE(116), 148);
+  });
+  const policy = { ...defaultTestSnapshotPolicy(), maxSourceActivityAgeSlots: 65535 };
+  assert.equal(decodeCodecSnapshotHeader(data).snapshotSource, 5);
+  assert.throws(() => verifySnapshotHeader(decodeCodecSnapshotHeader(data), policy), /InvalidSnapshotSource/);
 }
 console.log("source6 snapshot decodes as predecessor; plain verify rejects it");
