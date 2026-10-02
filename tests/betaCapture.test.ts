@@ -573,6 +573,13 @@ const ammZeroFee = await decodeMimirBetaCaptureCandidate(replaceRow(ammV4, ammV4
   const data = row.data.slice(); new DataView(data.buffer).setBigUint64(144, 0n, true); return { ...row, data };
 }));
 assert.equal(ammZeroFee.pointOnly, true);
+for (const [numerator, pointOnly] of [[1n, true], [5000n, undefined]] as const) {
+  const candidate = await decodeMimirBetaCaptureCandidate(replaceRow(ammV4, ammV4.input.expectedPlan.pool, (row) => {
+    const data = row.data.slice(); const view = new DataView(data.buffer);
+    view.setBigUint64(144, numerator, true); view.setBigUint64(152, 2_000_000n, true); return { ...row, data };
+  }));
+  assert.equal(candidate.pointOnly, pointOnly);
+}
 assert.notEqual(ammZeroFee.capacityHash, ammPositive.capacityHash);
 const ammProgram = ammV4.fixtureAccounts.find((row) => row.fixtureRole === "market-program")!;
 const ammAdministrativeOwner = "GThUX1Atko4tqhN2NaiTazWSeFWMuiUvfFnyJyUghFMJ" as Address;

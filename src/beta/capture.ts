@@ -1041,7 +1041,7 @@ function decodeRaydiumAmmV4(
   const poolBase = poolBaseGross - basePnl; const poolQuote = poolQuoteGross - quotePnl;
   const baseReserve = baseIsA ? poolBase : poolQuote; const quoteReserve = baseIsA ? poolQuote : poolBase;
   return { authority: vaultAuthority, baseReserve, quoteReserve,
-    depth: cpmmZeroFeeImmediateUnwindBounds(baseReserve, quoteReserve, 50).capitalRequiredFloor, pointOnly: feeNumerator === 0n };
+    depth: cpmmZeroFeeImmediateUnwindBounds(baseReserve, quoteReserve, 50).capitalRequiredFloor, pointOnly: feeNumerator * 1_000_000n / feeDenominator === 0n };
 }
 
 type PumpFees = Readonly<{ lp: bigint; protocol: bigint; creator: bigint }>;
