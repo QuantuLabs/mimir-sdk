@@ -1486,7 +1486,7 @@ for (const pointOnly of [true, false]) {
     creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pools: [pool], simulatedPointOnlyRing: pointOnly });
   const stored = (value: bigint) => { const bytes = Buffer.alloc(16); bytes.writeBigUInt64LE(value);
     return prepared.next!.transaction.instructions.some((instruction) => Buffer.from(instruction.data).includes(bytes)); };
-  assert.deepEqual([stored(500n), stored(900n)], pointOnly ? [true, false] : [false, true]);
+  assert.deepEqual([stored(500n), stored(900n)], [true, false]);
 }
 assert.deepEqual([zeroFeePrepared.readiness?.status, zeroFeePrepared.readiness?.requiredCount,
   zeroFeePrepared.readiness?.requiredSpanSeconds], ["warming", 13, 120n]);
@@ -1518,6 +1518,14 @@ for (const [side, pool] of [["base", dlmmV1Pool], ["quote", dlmmV1QuotePool]] as
   assert.equal(mono.selectedPools?.[0]!.creation.adapterType, 3);
   assert.equal(mono.selectedPools?.[0]!.creation.token2022Mint, side === "base" ? addr(6) : addr(2));
   assert.ok(mono.plan.steps.length > 0, `prepared DLMM V1 mono with Token-2022 on ${side}`);
+}
+{
+  const prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+    creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, supportedAdapterVersionMasks: [0, 0, 0, 3],
+    pools: [{ ...dlmmV1Pool, minDepthTo50BpsNative: 1_001n }] });
+  const stored = (value: bigint) => { const bytes = Buffer.alloc(16); bytes.writeBigUInt64LE(value);
+    return prepared.next!.transaction.instructions.some((instruction) => Buffer.from(instruction.data).includes(bytes)); };
+  assert.deepEqual([stored(500n), stored(900n)], [false, true]);
 }
 const mixedV1Boundary = { creationBoundary: { source: "pumpswap-v1" as const, token2022Side: "base" as const },
   supportedAdapterVersionMasks: [0, 0, 0, 3] };
