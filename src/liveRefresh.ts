@@ -4086,7 +4086,7 @@ async function buildExistingMultiSourcePlan(
     accounts: ix.keys.map(meta => ({ address: address(meta.pubkey.toBase58()), isSigner: meta.isSigner, isWritable: meta.isWritable })) });
   let betaInstructions = [...prefixes, tag60Of(materialize)];
   const clockAddress = address(SYSVAR_CLOCK_ID.toBase58());
-  const postAddresses = [...new Set([...[...rows.keys()].filter(value => value !== MIMIR_EXECUTABLE_GENERATION_PINS.dlmm[1]),
+  const postAddresses = [...new Set([...rows.keys(),
     ...loaded.mixedTemporal.flatMap((entry, index) => entry && !nativePrefixes.has(index) ? [entry.module[0]] : []), clockAddress])];
   const simulate = (instructions: MimirBetaInstruction[]) => cohort.simulate({ instructions, minContextSlot: loaded.coherentSlot,
     expectedProgram: dependencies.deployment.mimirProgramId, addresses: postAddresses });
@@ -4158,7 +4158,6 @@ async function buildExistingMultiSourcePlan(
     if ([...nativeData].some(value => !covered.has(value) && !observations.has(value))) invalid();
     if ([...closure].some(value => simulated.outsideSimulation.has(value) || !postRows.has(value))) invalid();
     for (const [value, previous] of rows) {
-      if (value === MIMIR_EXECUTABLE_GENERATION_PINS.dlmm[1]) continue;
       const post = after(value);
       const module = loaded.mixedTemporal.some(entry => entry?.module[0] === value);
       if ((post.owner !== previous.owner && !(module && previous.owner === SYSTEM_ACCOUNT_OWNER.toBase58() && previous.data.length === 0 &&
