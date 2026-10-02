@@ -3529,10 +3529,10 @@ async function deriveExistingFeedPlanArgs(
   const feedId = Buffer.from(input.feedId);
   if (feedId.length !== 32) throw new Error("MimirFeedIdMustBe32Bytes");
   const feedKey = findFeedConfigPda(feedId, profile.programId)[0];
-  const feedInfo = await connection.getAccountInfo(feedKey, commitment);
+  const compositeKey = findCompositeFeedConfigPda(feedId, profile.programId)[0];
+  const configuredKeys = Array.from({ length: 5 }, (_, index) => findSourceConfigPda(feedId, index, profile.programId)[0]);
+  const [feedInfo, composite, ...configuredInfos] = await connection.getMultipleAccountsInfo([feedKey, compositeKey, ...configuredKeys], commitment);
   if (feedInfo === null) {
-    const compositeKey = findCompositeFeedConfigPda(feedId, profile.programId)[0];
-    const composite = await connection.getAccountInfo(compositeKey, commitment);
     if (composite !== null && composite.owner.equals(profile.programId)) {
       throw new MimirExistingFeedIsCompositeError(Uint8Array.from(feedId), compositeKey,
         findCompositeSnapshotPda(feedId, profile.programId)[0]);
@@ -3559,8 +3559,6 @@ async function deriveExistingFeedPlanArgs(
     : decodeFeedTwapStateHeader(twapAccount.data);
   let nativeSource: SourceConfigHeader | null = null, mixed = input.proofRequirement === "mixed-bounded-v1";
   const multiSources: SourceConfigHeader[] = [];
-  const configuredKeys = Array.from({ length: 5 }, (_, index) => findSourceConfigPda(feedId, index, profile.programId)[0]);
-  const configuredInfos = await connection.getMultipleAccountsInfo(configuredKeys, commitment);
   const configured = configuredInfos.flatMap((account, index) => {
     if (account === null) return [];
     const source = decodeSourceConfigHeader(requireExactAccount("SourceConfig", configuredKeys[index]!, account,
@@ -3630,11 +3628,25 @@ async function deriveExistingFeedPlanArgs(
   }, nativeSource, multiSources, mixed };
 }
 
+function clockContextOf(clock: AccountInfo<Buffer> | null, contextSlot: number): string {
+  if (!clock || clock.executable || !clock.owner.equals(CLOCK_SYSVAR_OWNER) || clock.data.length !== 40) throw new Error("MimirClockAccountInvalid");
+  const view = new DataView(clock.data.buffer, clock.data.byteOffset, clock.data.byteLength);
+  const slot = view.getBigUint64(0, true); const unixTimestamp = view.getBigInt64(32, true);
+  if (slot !== BigInt(contextSlot) || unixTimestamp < 0n) throw new Error("MimirClockAccountInvalid");
+  return canonicalJson({ slot, unixTimestamp });
+}
+
+async function clockContext(connection: Connection, commitment: "confirmed" | "finalized"): Promise<string> {
+  const response = await connection.getAccountInfoAndContext(SYSVAR_CLOCK_ID, { commitment });
+  return clockContextOf(response.value, response.context.slot);
+}
+
 async function discoverExactExistingPool(
   connection: Connection,
   profile: MimirProgramProfile,
   source: SourceConfigHeader,
   commitment: "confirmed" | "finalized",
+  batch?: Readonly<{ accounts: ReadonlyMap<string, AccountInfo<Buffer> | null>; context: string; fresh: () => Promise<string> }>,
 ): Promise<Readonly<{ pool: MimirBetaEligiblePool; discovery: MimirBetaInjectedPoolDiscovery }>> {
   if (source.adapterType !== SourceAdapterType.OrcaWhirlpool && source.adapterType !== SourceAdapterType.RaydiumClmm && source.adapterType !== SourceAdapterType.RaydiumCpmm &&
       source.adapterType !== SourceAdapterType.MeteoraDlmm && source.adapterType !== SourceAdapterType.MeteoraDammV2) {
@@ -3649,10 +3661,11 @@ async function discoverExactExistingPool(
   const serializedLayouts = canonicalJson(descriptors.map(mimirBetaCapturePoolCoreLayout).map((layout) =>
     Object.fromEntries(Object.entries(layout).filter(([, value]) => value !== undefined))) as never);
   const accountAt = async (key: PublicKey) => {
-    const account = await connection.getAccountInfo(key, commitment);
+    const account = batch ? batch.accounts.get(key.toBase58()) ?? null : await connection.getAccountInfo(key, commitment);
     if (!account) throw new Error(`MimirExistingPoolAccountMissing:${key.toBase58()}`);
     return account;
   };
+  let first = batch?.context;
   const discovery = createInjectedPoolDiscovery({
     cluster: profile.cluster === "mainnet" ? "mainnet-beta" : profile.cluster,
     evidenceTtlSlots: 32n,
@@ -3667,13 +3680,10 @@ async function discoverExactExistingPool(
       },
     }],
     getContext: async () => {
-      const response = await connection.getAccountInfoAndContext(SYSVAR_CLOCK_ID, { commitment });
-      const clock = response.value;
-      if (!clock || clock.executable || !clock.owner.equals(CLOCK_SYSVAR_OWNER) || clock.data.length !== 40) throw new Error("MimirClockAccountInvalid");
-      const view = new DataView(clock.data.buffer, clock.data.byteOffset, clock.data.byteLength);
-      const slot = view.getBigUint64(0, true); const unixTimestamp = view.getBigInt64(32, true);
-      if (slot !== BigInt(response.context.slot) || unixTimestamp < 0n) throw new Error("MimirClockAccountInvalid");
-      return canonicalJson({ slot, unixTimestamp });
+      if (!batch) return clockContext(connection, commitment);
+      const context = first ?? await batch.fresh();
+      first = undefined;
+      return context;
     },
     loadCapturePlanAccounts: async ({ minContextSlot, plans }) => {
       const keys = [...new Set(plans.flatMap((entry) => [...entry.addresses]))];
@@ -3786,8 +3796,15 @@ async function buildExistingMultiSourcePlan(
   const profile = resolvedProfile(args), programId = profile.programId;
   const commitment = args.commitment as "confirmed" | "finalized";
   const feedId = Buffer.from(args.feedId);
+  const connection = args.connection as Connection;
+  const batchKeys = [...new Set(configuredSources.flatMap(source => [new PublicKey(source.programId).toBase58(),
+    new PublicKey(source.poolOrMarket).toBase58()]))];
+  const batchRead = await connection.getMultipleAccountsInfoAndContext([...batchKeys, SYSVAR_CLOCK_ID.toBase58()].map(value => new PublicKey(value)), { commitment });
+  let fresh: Promise<string> | undefined;
+  const batch = { accounts: new Map(batchKeys.map((value, index) => [value, batchRead.value[index]!])),
+    context: clockContextOf(batchRead.value[batchKeys.length]!, batchRead.context.slot), fresh: () => fresh ??= clockContext(connection, commitment) };
   const discovered = await Promise.all(configuredSources.map(source =>
-    discoverExactExistingPool(args.connection as Connection, profile, source, commitment)));
+    discoverExactExistingPool(connection, profile, source, commitment, batch)));
   const rpc = createConnectionPlanningRpc(args.connection as Connection);
   const discovery: MimirBetaPoolDiscovery = {
     listPoolSources: async () => { throw new Error("MimirExistingFeedDiscoveryIsExactOnly"); },

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { address } from "@solana/addresses";
-import { Keypair, PublicKey, type AccountInfo } from "@solana/web3.js";
+import { Keypair, PublicKey, SYSVAR_CLOCK_PUBKEY, type AccountInfo } from "@solana/web3.js";
 import {
   CAP_MODEL_ECON_LOSS_BAND_BPS,
   CAP_MODEL_SOURCE_ENTRY_LEN,
@@ -994,6 +994,11 @@ function initialFixture(sourceCount: number, nativeAdapterType?: number,
         requests.push([...pubkeys]);
         return pubkeys.map((pubkey) => initialAccounts.get(pubkey.toBase58()) ?? null);
       },
+      async getMultipleAccountsInfoAndContext(pubkeys: readonly PublicKey[]) {
+        requests.push([...pubkeys]);
+        const clock = (await this.getAccountInfoAndContext()).value;
+        return { context: { slot: 102 }, value: pubkeys.map((pubkey) => pubkey.equals(SYSVAR_CLOCK_PUBKEY) ? clock : initialAccounts.get(pubkey.toBase58()) ?? null) };
+      },
       async getSlot() { return 102; },
       async getBlockTime() { return 1_700_000_000; },
       async getAccountInfoAndContext() {
@@ -1056,8 +1061,8 @@ async function expectInitialRejected(
 {
   const profile = resolveMimirProgramProfile();
   const compositeKey = findCompositeFeedConfigPda(TEST_FEED_ID, profile.programId)[0];
-  const connection = { async getAccountInfo(pubkey: PublicKey) {
-    return pubkey.equals(compositeKey) ? { owner: profile.programId, executable: false, lamports: 1, data: Buffer.alloc(0) } : null;
+  const connection = { async getMultipleAccountsInfo(pubkeys: readonly PublicKey[]) {
+    return pubkeys.map(pubkey => pubkey.equals(compositeKey) ? { owner: profile.programId, executable: false, lamports: 1, data: Buffer.alloc(0) } : null);
   } };
   await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection: connection as any, profile,
     payer: Keypair.generate().publicKey, feeds: [{ feedId: TEST_FEED_ID }] }), (error: unknown) =>
