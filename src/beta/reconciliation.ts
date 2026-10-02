@@ -538,9 +538,15 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
       const preRing = evidence.preRingHex === null ? null : fromHex(evidence.preRingHex);
       if (evidence.temporalMode === "current-point") {
         const prior = preModule === null || preModule[16] !== 10 ? null : decodeMimirCurrentPointModule(preModule);
+        const existingRingSlot = preRing === null ? undefined : new DataView(preRing.buffer, preRing.byteOffset, 544).getBigUint64(64, true);
+        if (preModule !== null && prior === null &&
+            decodeMimirSampledTemporalModule(preModule, mimirSampledClosureFromRing(preModule, preRing!), limits).close.slot !== existingRingSlot) {
+          conflict("MTP4 prior sampled module does not match its ring head", address);
+        }
         const replay = applyMimirCurrentPointObservation(prior, { record: { slot: moduleSlot, unixTs: view.getBigInt64(160, true),
           priceX64: u128(88), fingerprint: ring.data.slice(184, 216) }, observedDepthNative: u128(112), observedLiquidityNative: u128(128) },
-        data.slice(24, 56), { sourceConfig: data.slice(64, 96), planHash: data.slice(96, 128), sourceDepthFloor: 1n, sourceMinLiquidity: 0n });
+        data.slice(24, 56), { sourceConfig: data.slice(64, 96), planHash: data.slice(96, 128), sourceDepthFloor: 1n, sourceMinLiquidity: 0n,
+          ...(existingRingSlot === undefined ? {} : { existingRingSlot }) });
         if (!bytesEqual(encodeMimirCurrentPointModule(replay.state), data)) conflict("MTP4 point module differs from the reviewed transition replay", address);
       } else {
       const previous = preModule === null ? null : decodeMimirSampledTemporalModule(preModule, mimirSampledClosureFromRing(preModule, preRing!), limits);

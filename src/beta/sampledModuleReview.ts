@@ -12,11 +12,11 @@ import { decodeMimirCurrentPointModule, MIMIR_CURRENT_POINT_MODULE, type MimirCu
 
 /** Typed point transitions: identical no-op, same-context advance (sequence+1, no clock regression) or authorized context reset (sequence 1). */
 export function mimirCurrentPointTransitionValid(pre: MimirCurrentPointState, post: MimirCurrentPointState): boolean {
-  if (!bytesEqual(pre.sourceConfig, post.sourceConfig)) return false;
+  if (!bytesEqual(pre.sourceConfig, post.sourceConfig) || post.record.slot < pre.record.slot) return false;
   if (!bytesEqual(pre.context, post.context)) return post.sequence === 1n;
-  if (pre.sequence === post.sequence) return pre.record.slot === post.record.slot && pre.record.unixTs === post.record.unixTs &&
+  const identical = pre.record.slot === post.record.slot && pre.record.unixTs === post.record.unixTs &&
     pre.record.priceX64 === post.record.priceX64 && bytesEqual(pre.record.fingerprint, post.record.fingerprint);
-  return post.sequence === pre.sequence + 1n && post.record.slot >= pre.record.slot && post.record.unixTs >= pre.record.unixTs;
+  return identical ? post.sequence === pre.sequence : post.sequence === pre.sequence + 1n && post.record.unixTs >= pre.record.unixTs;
 }
 
 export async function sampledModuleSpecs(args: Readonly<{ specified: readonly Address[]; addresses: readonly Address[];

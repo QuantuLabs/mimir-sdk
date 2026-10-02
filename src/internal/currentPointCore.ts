@@ -85,6 +85,7 @@ export function encodeMimirCurrentPointModule(state: MimirCurrentPointState): Ui
   const o = MIMIR_CURRENT_POINT_MODULE, r = state.record, out = new Uint8Array(o.length);
   check(state.sourceConfig.length === 32 && state.planHash.length === 32, "INVALID_CONTEXT");
   check(state.sequence > 0n && state.sequence < 1n << 64n, "INVALID_SEQUENCE");
+  check(state.context.length === 32 && [state.context, state.sourceConfig, state.planHash, r.fingerprint].every(id => id.some(Boolean)), "INVALID_IDENTITY");
   out.set(utf8(o.magic)); putUint(out, 4, 4n, 2); putUint(out, 6, 1280n, 2); putUint(out, 8, r.slot, 8);
   putUint(out, 16, 10n, 2); putUint(out, 18, 5n, 2); out.set([16, 1, 1, 2], 20);
   out.set(state.context, 24); putUint(out, 56, r.unixTs, 8); out.set(state.sourceConfig, 64); out.set(state.planHash, 96);
@@ -127,15 +128,19 @@ export function projectMimirCurrentPointReadiness(state: MimirCurrentPointState,
 export function applyMimirCurrentPointObservation(previous: MimirCurrentPointState | null, input: Readonly<{
   record: MimirCurrentPointRecord; observedDepthNative: bigint; observedLiquidityNative: bigint }>, context: Uint8Array, options: Readonly<{
   sourceConfig: Uint8Array; planHash: Uint8Array; sourceDepthFloor: bigint; sourceMinLiquidity: bigint; expectedPrevSlot?: bigint;
+  existingRingSlot?: bigint;
 }>): Readonly<{ state: MimirCurrentPointState; action: MimirCurrentPointTransitionAction }> {
   encodeMimirCurrentPointRecord(input.record);
   check(context.length === 32, "INVALID_CONTEXT");
   check(options.sourceDepthFloor > 0n && input.observedDepthNative >= options.sourceDepthFloor, "SOURCE_DEPTH_FLOOR");
   check(input.observedLiquidityNative >= options.sourceMinLiquidity, "SOURCE_DEPTH_FLOOR");
+  const head = options.existingRingSlot ?? previous?.record.slot ?? 0n;
+  check(previous === null || head === previous.record.slot, "RING_MODULE_HEAD_MISMATCH");
+  check(input.record.slot >= head, "CLOCK_REGRESSION");
+  check((options.expectedPrevSlot ?? 0n) === 0n || options.expectedPrevSlot === head, "STALE_CAS");
   const sameContext = previous !== null && equal(previous.context, context);
   if (previous && sameContext) {
-    check(input.record.slot >= previous.record.slot && input.record.unixTs >= previous.record.unixTs, "CLOCK_REGRESSION");
-    check((options.expectedPrevSlot ?? 0n) === 0n || options.expectedPrevSlot === previous.record.slot, "STALE_CAS");
+    check(input.record.unixTs >= previous.record.unixTs, "CLOCK_REGRESSION");
     if (equal(encodeMimirCurrentPointRecord(input.record), encodeMimirCurrentPointRecord(previous.record))) return { state: previous, action: "NOOP" };
   }
   const sequence = sameContext ? previous!.sequence + 1n : 1n;

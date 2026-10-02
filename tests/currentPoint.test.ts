@@ -106,3 +106,19 @@ assert.equal(decodeFeedSnapshotHeader(nativeSnapshot).capModelVersion, 2);
 const v0Snapshot = nativeSnapshot.slice(); v0Snapshot[420] = 0;
 assert.throws(() => api.decodeMimirCurrentPointSource7Snapshot(v0Snapshot), /InvalidCurrentPointSource7Snapshot/);
 assert.throws(() => decodeFeedSnapshotHeader(v0Snapshot));
+const nativePoint = api.decodeMimirCurrentPointModule(n618("point-module.bin"));
+const zeroed = new Uint8Array(32);
+for (const patch of [{ context: zeroed }, { sourceConfig: zeroed }, { planHash: zeroed }, { record: { ...nativePoint.record, fingerprint: zeroed } }])
+  assert.throws(() => api.encodeMimirCurrentPointModule({ ...nativePoint, ...patch }), /INVALID_IDENTITY/);
+const otherCtx = new Uint8Array(32).fill(0xee), sameObs = { observedDepthNative: 1n << 100n, observedLiquidityNative: 1n << 100n };
+const pointOpts = { sourceConfig: nativePoint.sourceConfig, planHash: nativePoint.planHash, sourceDepthFloor: 1n, sourceMinLiquidity: 0n };
+const later = { ...nativePoint.record, slot: nativePoint.record.slot + 1n, unixTs: nativePoint.record.unixTs + 1n };
+assert.throws(() => api.applyMimirCurrentPointObservation(nativePoint, { record: later, ...sameObs }, otherCtx, { ...pointOpts, expectedPrevSlot: 999n }), /STALE_CAS/);
+assert.throws(() => api.applyMimirCurrentPointObservation(nativePoint, { record: { ...later, slot: nativePoint.record.slot - 1n }, ...sameObs }, otherCtx, pointOpts), /CLOCK_REGRESSION/);
+assert.throws(() => api.applyMimirCurrentPointObservation(null, { record: { ...later, slot: 5n }, ...sameObs }, otherCtx, { ...pointOpts, existingRingSlot: 6n }), /CLOCK_REGRESSION/);
+assert.equal(api.applyMimirCurrentPointObservation(nativePoint, { record: later, ...sameObs }, otherCtx, pointOpts).action, "CONTEXT_RESET");
+assert.equal(mimirCurrentPointTransitionValid(nativePoint, { ...nativePoint, sequence: nativePoint.sequence + 1n }), false);
+assert.equal(mimirCurrentPointTransitionValid(nativePoint, { ...nativePoint, context: otherCtx, sequence: 1n,
+  record: { ...nativePoint.record, slot: nativePoint.record.slot - 1n } }), false);
+assert.equal(mimirCurrentPointTransitionValid(nativePoint, { ...nativePoint, sequence: nativePoint.sequence + 1n,
+  record: { ...nativePoint.record, priceX64: nativePoint.record.priceX64 + 1n } }), true);
