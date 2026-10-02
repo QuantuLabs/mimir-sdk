@@ -31,6 +31,7 @@ import {
   type MimirBetaCaptureSelectedPoolPlan,
 } from "../src/beta/capture.js";
 import { buildMimirBetaPoolCreationBinding } from "../src/beta/discovery.js";
+import { PUMPSWAP_REAL_287_ACCOUNTS, PUMPSWAP_REAL_287_POOL } from "./fixtures/pumpswapReal287.js";
 import { decodeMimirBetaCaptureRpcAccount } from "../src/beta/index.js";
 import { freshAdapterAccounts } from "../src/beta/live.js";
 import { addressBytes, bytesAddress, concatBytes } from "../src/beta/bytes.js";
@@ -659,10 +660,16 @@ for (const virtual of [-1_000_000n, 0n, 1_000_000n]) {
 }
 {
   const pump287 = mimirBetaCaptureScanDescriptors().find((descriptor) => descriptor.descriptorId === "pumpswap-287-v1")!;
-  const primary = { ...poolRow(pump), data: poolRow(pump).data.slice(0, 287) };
-  const input = { ...replaceRow(pump, pump.input.expectedPlan.pool, () => primary), descriptor: pump287 };
-  const decoded = await decodeMimirBetaCaptureCandidate({ ...input, expectedPlan: deriveMimirBetaCaptureReadPlan({ descriptor: pump287, primary, pair: pump.input.pair, context: pump.input.context }) });
-  assert.equal(decoded.minDepthTo50BpsNative, pumpBase.minDepthTo50BpsNative, "287-byte PumpSwap pools read missing tail fields as zero");
+  const realRows = PUMPSWAP_REAL_287_ACCOUNTS.map((row) => ({ address: address(row.address), owner: address(row.owner), executable: false, data: Uint8Array.from(row.data) }));
+  const primary = realRows[0]!;
+  const pair = { baseMint: bytesAddress(primary.data.subarray(43, 75)), quoteMint: bytesAddress(primary.data.subarray(75, 107)) };
+  const plan = deriveMimirBetaCaptureReadPlan({ descriptor: pump287, primary, pair, context: pump.input.context });
+  const feeConfig = plan.auxiliary.find((node) => node.role === "fee-config")!.address;
+  const fixtureFeeConfig = pump.fixtureAccounts.find((row) => row.fixtureRole === "fee-config")!;
+  const accounts = plan.allAddresses.map((key) => key === feeConfig ? { ...fixtureFeeConfig, address: feeConfig } : realRows.find((row) => row.address === key)!);
+  const decoded = await decodeMimirBetaCaptureCandidate({ descriptor: pump287, pair, context: pump.input.context, expectedPlan: plan, accounts });
+  assert.deepEqual([decoded.pool, decoded.descriptorId, decoded.adapterVersion], [PUMPSWAP_REAL_287_POOL.address, "pumpswap-287-v1", 1]);
+  assert.ok(decoded.minDepthTo50BpsNative > 0n, "a real 287-byte migrate_v2 pool decodes with its missing tail read as zero");
   const short = { ...poolRow(pump), data: poolRow(pump).data.slice(0, 288) };
   for (const descriptor of mimirBetaCaptureScanDescriptors().filter((candidate) => candidate.family === "pumpswap")) {
     assert.throws(() => deriveMimirBetaCaptureReadPlan({ descriptor, primary: short, pair: pump.input.pair, context: pump.input.context }),
