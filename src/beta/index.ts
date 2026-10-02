@@ -67,6 +67,7 @@ export * from "./transactionV1.js";
 export { SOURCE_RING_DAMM_ONLYB_V1, SOURCE_TEMPORAL_MODULE_V1 } from "../internal/nativeMonoRefreshCore.js";
 export { decodeMimirBetaLiveSourceTemporalModuleV1 } from "./liveAbi.js";
 export * from "../internal/sampledTemporalCore.js";
+export * from "../internal/currentPointCore.js";
 export type { DammOnlyBAnchorV1, DammOnlyBIntervalTailV1 } from "../types.js";
 export {
   type MimirBetaAccount,
