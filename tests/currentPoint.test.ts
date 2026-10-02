@@ -56,3 +56,18 @@ assert.equal(compact(4, "current-point")[34], 0x81);
 assert.equal(compact(4)[34], 1);
 assert.equal(compact(4, "current-point").length, 295);
 assert.throws(() => compact(2, "current-point"));
+
+import { buildMimirBetaComputeUnitLimitInstruction, buildMimirBetaSampledSnapshotInstruction, mimirCurrentPointComputeUnitLimit } from "../src/beta/liveAbi.js";
+const sys = "11111111111111111111111111111111" as never;
+const publish = (temporalMode?: api.MimirTemporalMode) => buildMimirBetaSampledSnapshotInstruction({ programId: "Mimir11111111111111111111111111111111111111" as never,
+  snapshot: sys, feedConfig: sys, registry: sys, sourcingPlan: sys,
+  sources: [{ sourceConfig: sys, sourceRing: sys, sourceIndex: 0, adapterType: 4, ...(temporalMode ? { temporalMode } : {}) }],
+  feedId: new Uint8Array(32).fill(1), maxObservationAgeSlots: 10, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
+  expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32).fill(2) });
+const point83 = await publish("current-point");
+assert.equal(point83.data.length, 95); assert.equal(point83.data[0], 83); assert.equal(point83.data[92], 10);
+await assert.rejects(publish());
+assert.equal(mimirCurrentPointComputeUnitLimit(1), 880_000);
+assert.equal(mimirCurrentPointComputeUnitLimit(5), 1_400_000);
+assert.deepEqual([...buildMimirBetaComputeUnitLimitInstruction(880_000).data], [2, 0x80, 0x6d, 0x0d, 0]);
+console.log("current point: publication kind 10 + compute budget ok");

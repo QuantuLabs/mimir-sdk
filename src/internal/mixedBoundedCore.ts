@@ -11,6 +11,7 @@ import { computeRaydiumClmmNativeTwapObservationFingerprint, computeRaydiumCpmmN
   verifyDammExecutableGeneration, verifyCpmmExecutableGeneration, deriveMimirMixedClmmSample } from "./nativeMonoRefreshCore.js";
 import { MIMIR_SAMPLED_SOURCE_ADAPTERS, decodeMimirSampledTemporalModule, projectMimirSampledHistory, summarizeMimirSampledState,
   verifyMimirSampledExecutableGeneration, mimirSampledQualityLimits, type MimirSampledState } from "./sampledTemporalCore.js";
+import { decodeMimirCurrentPointModule } from "./currentPointCore.js";
 
 export type MimirMixedNativeOpeningV1 = Exclude<MimirMixedBoundedProofV1, { openingMode: "execution" }>;
 const fail = (message = "InvalidMixedBoundedProof"): never => { throw new Error(message); };
@@ -38,6 +39,8 @@ export interface MimirMixedBoundedProjectionV1 {
   readonly econLossFloorNative: bigint; readonly capitalRequiredFloorNative: bigint;
   /** Source6 only: minimum depth floor across qualified effective representatives (kind 9 SourceConfig floor, native completed depth). */
   readonly sampledDepthFloorNative: bigint | null;
+  /** Source7 only: F* = minimum committed SourceConfig depth floor over the full configured cohort. */
+  readonly pointFloorBudgetNative: bigint | null;
 }
 
 function median(entries: readonly { sourceIndex: number; weightBps: number; value: Endpoint }[], up = false): Endpoint {
@@ -70,13 +73,14 @@ export function projectMimirMixedBoundedV1(input: {
   const { feed, plan, clock } = input;
   if (!input.sources.length || input.sources.length > 5 || clock.unixTs < 0n) fail();
   const age = BigInt(Math.min(input.maxObservationAgeSlots, feed.maxSourceActivityAgeSlots, plan.maxSourceActivityAgeSlots));
-  const keys = (row: typeof input.sources[number]) => row.proof.kind === 9 || row.ring.pointOnly ? [0n, 0n] :
+  const keys = (row: typeof input.sources[number]) => row.proof.kind === 9 || row.proof.kind === 10 || row.ring.pointOnly ? [0n, 0n] :
     [row.ring.completedMinEconLossFloorNative, row.ring.completedMinCapitalRequiredFloorNative];
   const cheaper = (a: typeof input.sources[number], b: typeof input.sources[number]) => {
     const [aLoss, aCapital] = keys(a), [bLoss, bCapital] = keys(b);
     return aLoss! < bLoss! || aLoss === bLoss && (aCapital! < bCapital! || aCapital === bCapital && a.config.sourceIndex < b.config.sourceIndex);
   };
-  const source6 = input.sources.some(row => row.proof.kind === 9);
+  const point = input.sources.some(row => row.proof.kind === 10 || row.config.temporalMode === "current-point");
+  const source6 = point || input.sources.some(row => row.proof.kind === 9);
   const normalize = (rows: typeof input.sources) => {
     const groups = new Map<number, typeof input.sources[number]>();
     for (const row of rows) {
@@ -119,9 +123,10 @@ export function projectMimirMixedBoundedV1(input: {
       Exclude<MimirMixedBoundedProofV1, { openingMode: "execution" }>;
     if (execution && (proof.kind !== row.proof.kind ||
         ring.newestSlot !== clock.slot || ring.completedEndSlot !== clock.slot)) fail("InvalidMixedNativeOpening");
-    if (ring.pointOnly && proof.kind !== 0 && proof.kind !== 9) fail();
+    if (ring.pointOnly && proof.kind !== 0 && proof.kind !== 9 && proof.kind !== 10) fail();
+    if ((source.temporalMode === "current-point") !== (proof.kind === 10) && proof.kind !== 0 || source.temporalMode === "current-point" && proof.kind === 0) fail();
     if (proof.kind === 0) { if (row.quiet) fail(); continue; }
-    if ((proof.kind as number) > 7 && proof.kind !== 9) fail();
+    if ((proof.kind as number) > 7 && proof.kind !== 9 && proof.kind !== 10) fail();
     let startUnixTs: bigint, endUnixTs: bigint, supportEndSlot = ring.completedEndSlot,
       lower = ring.completedPriceX64, upper = lower;
     if (proof.kind === 7) {
@@ -135,6 +140,21 @@ export function projectMimirMixedBoundedV1(input: {
       const interval = mimirOrcaMarkerQuietInterval(quiet.module.data, ORCA_WHIRLPOOLS_CONFIG_MAINNET.toBytes(), clock.unixTs);
       if (!interval.ready) fail("MixedBoundedWarming");
       startUnixTs = interval.startUnixTs; endUnixTs = clock.unixTs; supportEndSlot = clock.slot;
+    } else if (proof.kind === 10) {
+      const quiet = row.quiet ?? fail();
+      const adapter = source.adapterType === 4 || source.adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[source.adapterType] : fail();
+      const modulePda = PublicKey.findProgramAddressSync([Buffer.from("source_temporal"), Buffer.from(source.feedId),
+        Buffer.from([source.sourceIndex]), Buffer.from([4, 0])], input.programId)[0];
+      if (ring.windowFlags !== 1 || !quiet.module.address.equals(modulePda) || !quiet.module.owner.equals(input.programId) ||
+          quiet.module.executable || !equal(source.programId, quiet.sourceProgram.address.toBytes()) ||
+          !verifyMimirSampledExecutableGeneration(adapter, { ...quiet.sourceProgram, address: quiet.sourceProgram.address.toBase58() },
+            { ...quiet.sourceProgramData, address: quiet.sourceProgramData.address.toBase58() })) fail();
+      const state = decodeMimirCurrentPointModule(quiet.module.data);
+      if (state.record.slot !== clock.slot || state.record.unixTs !== clock.unixTs || ring.newestSlot !== clock.slot ||
+          ring.completedEndSlot !== clock.slot || state.record.priceX64 !== ring.lastPriceX64 ||
+          !equal(state.record.fingerprint, ring.lastObservationHash)) fail("MixedBoundedPointNotCurrent");
+      startUnixTs = endUnixTs = clock.unixTs; supportEndSlot = clock.slot;
+      lower = state.record.priceX64; upper = state.record.priceX64 + 1n;
     } else if (proof.kind === 9) {
       const quiet = row.quiet ?? fail();
       const adapter = source.adapterType === 4 || source.adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[source.adapterType] : fail();
@@ -245,10 +265,11 @@ export function projectMimirMixedBoundedV1(input: {
   const fullSupports = qualified.map(row => supports.get(row.sourceIndex)!);
   const startUnixTs = fullSupports.reduce((value, row) => row.startUnixTs > value ? row.startUnixTs : value, 0n);
   const endUnixTs = fullSupports.reduce((value, row) => row.endUnixTs < value ? row.endUnixTs : value, fullSupports[0]!.endUnixTs);
-  if (endUnixTs - startUnixTs < 120n) fail("MixedBoundedCommonSupportTooShort");
+  if (!point && endUnixTs - startUnixTs < 120n) fail("MixedBoundedCommonSupportTooShort");
   const points = new Map<number, bigint>(), confidences = new Map<number, bigint>();
   for (const [sourceIndex, state] of sampled) {
     if (!qualified.some(row => row.sourceIndex === sourceIndex)) continue;
+    if (point) { points.set(sourceIndex, full.get(sourceIndex)!.meanX64); continue; }
     const clipped = projectMimirSampledHistory(state.records, state.close, { startUnixTs, endUnixTs, depthFloor: state.depthFloor });
     if (clipped.actualRecords < 13) fail("MixedBoundedWarming");
     if (clipped.closeDeviationBps > BigInt(state.closeLimitBps) || clipped.observedBandBps > BigInt(state.bandLimitBps)) fail("ConfidenceTooWide");
@@ -284,7 +305,9 @@ export function projectMimirMixedBoundedV1(input: {
     if (selected) { attackerWeightBps += row.weightBps; attackerMask |= 1n << BigInt(row.sourceIndex); econLossFloorNative += loss; capitalRequiredFloorNative += capital; }
     return { sourceIndex: row.sourceIndex, weightBps: row.weightBps, selected, econLossFloorNative: loss, capitalRequiredFloorNative: capital };
   });
-  const sampledDepthFloorNative = !source6 ? null : qualified.reduce<bigint | null>((floor, row) => {
+  const pointFloorBudgetNative = !point ? null : input.sources.reduce((floor, row) =>
+    row.config.minDepthTo50BpsNative < floor ? row.config.minDepthTo50BpsNative : floor, input.sources[0]!.config.minDepthTo50BpsNative);
+  const sampledDepthFloorNative = !source6 || point ? null : qualified.reduce<bigint | null>((floor, row) => {
     const depth = sampled.get(row.sourceIndex)?.depthFloor ?? row.row.ring.completedMinDepthTo50BpsNative;
     return floor === null || depth < floor ? depth : floor;
   }, null) ?? 0n;
@@ -297,7 +320,8 @@ export function projectMimirMixedBoundedV1(input: {
     effectiveSources: effective.map(({ sourceIndex, weightBps }) => ({ sourceIndex, weightBps })),
     qualifiedMask: qualified.reduce((mask, row) => mask | 1n << BigInt(row.sourceIndex), 0n), qualifiedWeightBps,
     supports: fullSupports, commonSupport: { startUnixTs, endUnixTs }, priceX64, lowerX64, upperX64, confidenceBps, dispersionBps,
-    capTable, attackerWeightBps, attackerMask, econLossFloorNative, capitalRequiredFloorNative, sampledDepthFloorNative };
+    capTable, attackerWeightBps, attackerMask, econLossFloorNative, capitalRequiredFloorNative, sampledDepthFloorNative,
+    pointFloorBudgetNative };
 }
 
 export class MimirMixedBoundedNoProofSubsetError extends Error {
