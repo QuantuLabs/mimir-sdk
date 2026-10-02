@@ -3477,6 +3477,17 @@ export interface MimirExistingFeedLiveRefreshEnvelope<TPlan extends MimirLiveRef
   }>;
 }
 
+/** Prepares the [tag 77 refresh + tag 83 kind 9] publish bundle; throws MimirMixedBoundedWarmingError with refresh-only instructions until ready. */
+export async function prepareMimirSampledPublish(args: Omit<BuildMimirExistingFeedLiveRefreshEnvelopeArgs, "feeds" | "commitment"> &
+  Readonly<{ feedId: Uint8Array }>): Promise<MimirMixedBoundedLiveRefreshPlanV1> {
+  const { feedId, ...rest } = args;
+  const plan = (await buildMimirExistingFeedLiveRefreshEnvelope({ ...rest, commitment: "confirmed",
+    feeds: [{ feedId, proofRequirement: "mixed-bounded-v1" }] })).plans[0] as MimirMixedBoundedLiveRefreshPlanV1;
+  if (!("mixedBounded" in plan) || plan.mixedBounded.sampledDepthFloorNative === null ||
+      !plan.mixedBounded.sourceKinds.includes(9)) throw new Error("MimirSampledPublishRequiresReadyKind9");
+  return plan;
+}
+
 function instrumentEnvelopeConnection(connection: Connection, signal: AbortSignal | undefined) {
   const counts = { rpcCalls: 0, simulations: 0, accountsRead: 0, simulatedPostAccounts: 0 };
   const raw = connection as Connection & { _rpcRequest(method: string, args: readonly unknown[]): Promise<unknown> };
