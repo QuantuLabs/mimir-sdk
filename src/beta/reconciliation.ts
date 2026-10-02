@@ -549,7 +549,7 @@ async function verifyAccountPostcondition(
     executable: account.executable, lamports: after.lamports, length: account.data.length, observedHash }));
 }
 
-type SharedAccountRole = "core-collection" | "burn-mint" | "burn-source" | "refreshable";
+export type SharedAccountRole = "core-collection" | "burn-mint" | "burn-source" | "refreshable";
 
 const REFRESHABLE_FEED_SEEDS: Readonly<Record<string, string>> = {
   MIMIRSNP: "feed_snapshot", MIMIRCSP: "composite_snapshot", MIMIRFEE: "feed_fee_vault" };
@@ -764,7 +764,7 @@ export async function assertRefreshableIdentity(
   }
 }
 
-function sharedAccountRole(write: MimirBetaExpectedWrite, writes: readonly MimirBetaExpectedWrite[]): SharedAccountRole | null {
+export function sharedAccountRole(write: MimirBetaExpectedWrite, writes: readonly MimirBetaExpectedWrite[]): SharedAccountRole | null {
   const proof = write.proof;
   if (proof.kind !== "account" || proof.transition !== "write" || !proof.after.exists) return null;
   if (proof.after.data.kind === "sdk-codec" && proof.after.data.codec === "mpl-core-collection-v1") return "core-collection";

@@ -185,6 +185,15 @@ export interface MimirBetaPreparedStep {
   readonly review: MimirBetaCreationReviewV1;
   readonly canonicalReviewJson: string;
   readonly reviewHash: string;
+  readonly renewalWitnesses?: readonly MimirBetaRenewalWitness[];
+}
+
+export interface MimirBetaRenewalWitness {
+  readonly address: Address;
+  readonly role: "core-collection" | "burn-mint";
+  readonly beforeStableSha256: string;
+  readonly afterStableSha256: string;
+  readonly effect: string;
 }
 
 export interface MimirBetaSignerSignature {

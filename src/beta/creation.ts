@@ -51,7 +51,7 @@ import {
 import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "./capture.js";
 import { isToken2022ClmmAccountError, isToken2022ClmmPolicyError, parseToken2022ClmmMint, parseToken2022PumpSwapMetadataMint } from "../token2022Clmm.js";
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
-import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
+import { MIMIR_BETA_SYSTEM_PROGRAM_ID, type MimirBetaDeployment } from "./deployment.js";
 import { betaError, MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaFundingCosts } from "./errors.js";
 import {
   decodeMimir8004AgentAccount,
@@ -83,6 +83,7 @@ import {
   type MimirBetaPreparedCreation,
   type MimirBetaPreparedConfiguredCompositeActivation,
   type MimirBetaPreparedStep,
+  type MimirBetaRenewalWitness,
   type MimirBetaReviewedStepLineage,
   type MimirBetaReconciliationCodec,
   type MimirBetaStageReceipt,
@@ -95,10 +96,11 @@ import {
   createMimirBetaReconciliationSemanticHash,
   fingerprintMimirBetaAccount,
   observeMimirBetaReceipt,
+  sharedAccountRole,
 } from "./reconciliation.js";
 import { decodeMimirBetaCaptureRpcAccount, decodeMimirBetaRpcAccount, FinalizedRpcReader } from "./rpc.js";
 import type { MimirBetaReconciliationRpc } from "./rpc.js";
-import { decodeMimirBetaCoreAsset, decodeMimirBetaCoreCollection } from "./mplCore.js";
+import { collectionBaseEnd, decodeMimirBetaCoreAsset, decodeMimirBetaCoreCollection } from "./mplCore.js";
 import { decodeMimirBetaCompositeFeeVault } from "./revenue.js";
 import type { MimirBetaAccount, MimirBetaInstruction } from "./types.js";
 import type { MimirBetaEligiblePool, MimirBetaPoolCreationBinding, MimirBetaPoolDiscovery } from "./discovery.js";
@@ -1125,7 +1127,46 @@ async function prepareReview(args: {
     packet: transaction.packet, simulation: simulated.facts, warnings: [],
   };
   const hashes = await createReviewHash(review);
-  return { step, transaction, review, ...hashes };
+  const renewalWitnesses = await createMimirBetaRenewalWitnesses(expectedWrites,
+    new Map(addresses.map((address, index) => [address, before.value[index] ?? null])),
+    new Map(addresses.map((address, index) => [address, after[index] ?? null])), args.dependencies.deployment);
+  return { step, transaction, review, ...hashes, renewalWitnesses };
+}
+
+export async function createMimirBetaRenewalWitnesses(
+  writes: readonly MimirBetaExpectedWrite[],
+  before: ReadonlyMap<Address, MimirBetaAccount | null>,
+  after: ReadonlyMap<Address, MimirBetaAccount | null>,
+  deployment: MimirBetaDeployment,
+): Promise<readonly MimirBetaRenewalWitness[]> {
+  const witnesses: MimirBetaRenewalWitness[] = [];
+  for (const write of writes) {
+    const role = sharedAccountRole(write, writes);
+    if (role !== "core-collection" && role !== "burn-mint") continue;
+    const pre = before.get(write.address); const post = after.get(write.address);
+    if (!pre || !post) betaError("SIMULATION_FAILED", "shared account state missing", write.address);
+    const stable = (account: MimirBetaAccount, offset: number, length: number) => {
+      const data = Uint8Array.from(account.data); data.fill(0, offset, offset + length);
+      return sha256(utf8(canonicalJson({ owner: account.owner, executable: account.executable, data: hex(data) })));
+    };
+    let effect: string; let offset: number; let length: number;
+    if (role === "core-collection") {
+      const decodedPre = decodeMimirBetaCoreCollection(pre, deployment);
+      const decodedPost = decodeMimirBetaCoreCollection(post, deployment);
+      offset = collectionBaseEnd(post.data) - 8; length = 8;
+      if (collectionBaseEnd(pre.data) - 8 !== offset) betaError("SIMULATION_FAILED", "shared collection layout changed", write.address);
+      effect = canonicalJson({ numMinted: decodedPost.numMinted - decodedPre.numMinted,
+        currentSize: decodedPost.currentSize - decodedPre.currentSize });
+    } else {
+      const decodedPre = decodeMimirBetaSplMint(pre, post.owner);
+      const decodedPost = decodeMimirBetaSplMint(post, post.owner);
+      offset = 36; length = 8;
+      effect = canonicalJson({ supply: (decodedPost.supply - decodedPre.supply).toString() });
+    }
+    witnesses.push({ address: write.address, role, beforeStableSha256: hex(await stable(pre, offset, length)),
+      afterStableSha256: hex(await stable(post, offset, length)), effect });
+  }
+  return witnesses;
 }
 
 function assertRetryReviewBinding(args: {

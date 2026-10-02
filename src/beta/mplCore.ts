@@ -76,7 +76,7 @@ function assetBaseEnd(data: Uint8Array): number {
   return offset;
 }
 
-function collectionBaseEnd(data: Uint8Array): number {
+export function collectionBaseEnd(data: Uint8Array): number {
   if (data.length < 33) betaError("ACCOUNT_MALFORMED", "Core collection is truncated");
   let offset = sizedStringEnd(data, 33, "Core collection name");
   offset = sizedStringEnd(data, offset, "Core collection URI");
