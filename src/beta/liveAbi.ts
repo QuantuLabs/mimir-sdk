@@ -3,7 +3,7 @@ import { decodeMimirBrowserSourceRingV1,
   decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
 import { MIMIR_SAMPLED_SOURCE_ADAPTERS, type MimirSampledReadinessStatus } from "../internal/sampledTemporalCore.js";
 import { deriveMimirBetaPda, mimirBetaHashv } from "./abi.js";
-import { mimirTemporalModeFromSourceFlags } from "../internal/currentPointCore.js";
+import { MIMIR_CURRENT_POINT_PROOF_KIND, mimirTemporalModeFromSourceFlags, type MimirTemporalMode } from "../internal/currentPointCore.js";
 import { addressBytes, bytesEqual, isZeroBytes, utf8 } from "./bytes.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { betaError } from "./errors.js";
@@ -181,11 +181,16 @@ export function buildMimirBetaClassicAtomicLiteSnapshotInstruction(args: Readonl
 
 export async function buildMimirBetaSampledSnapshotInstruction(args: Readonly<{
   programId: Address; snapshot: Address; feedConfig: Address; registry: Address; sourcingPlan: Address;
-  sources: readonly Readonly<{ sourceConfig: Address; sourceRing: Address; sourceIndex: number; adapterType: MimirBetaAdapterType }>[];
+  sources: readonly Readonly<{ sourceConfig: Address; sourceRing: Address; sourceIndex: number; adapterType: MimirBetaAdapterType;
+    temporalMode?: MimirTemporalMode }>[];
   feedId: Uint8Array; maxObservationAgeSlots: number; previousSnapshotRevision: bigint; nextSnapshotRevision: bigint;
-  expectedSourceSetRevision: bigint; expectedPlanHash: Uint8Array; readiness: Readonly<{ status: MimirSampledReadinessStatus }>;
+  expectedSourceSetRevision: bigint; expectedPlanHash: Uint8Array;
+  /** Required for sampled-interval sources; current-point sources are ready after their same-transaction tag-77. */
+  readiness?: Readonly<{ status: MimirSampledReadinessStatus }>;
 }>): Promise<MimirBetaInstruction> {
-  if (args.readiness.status !== "ready") betaError("PLAN_STALE", "sampled source history is not ready for tag-83 kind-9 publication");
+  if (args.sources.some((source) => source.temporalMode !== "current-point") && args.readiness?.status !== "ready") {
+    betaError("PLAN_STALE", "sampled source history is not ready for tag-83 kind-9 publication");
+  }
   const tails = await Promise.all(args.sources.map(async (source) => {
     const sampled = source.adapterType === 4 || source.adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[source.adapterType] : null;
     if (!sampled || !Number.isInteger(source.sourceIndex) || source.sourceIndex < 0 || source.sourceIndex > 4) {
@@ -198,10 +203,28 @@ export async function buildMimirBetaSampledSnapshotInstruction(args: Readonly<{
   const base = buildMimirBetaClassicAtomicLiteSnapshotInstruction(args);
   const data = new Uint8Array(base.data.length + 3 * args.sources.length);
   data.set(base.data); data[0] = 83;
-  for (let index = 0; index < args.sources.length; index += 1) data[base.data.length + 3 * index] = 9;
+  for (let index = 0; index < args.sources.length; index += 1) {
+    data[base.data.length + 3 * index] = args.sources[index]!.temporalMode === "current-point" ? MIMIR_CURRENT_POINT_PROOF_KIND : 9;
+  }
   const read = (address: Address) => ({ address, isSigner: false, isWritable: false });
   return { programAddress: args.programId, accounts: [...base.accounts.slice(0, 4), read(SYSVAR_INSTRUCTIONS_ID),
     ...base.accounts.slice(4), ...tails.flat().map(read)], data };
+}
+
+export const MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID = "ComputeBudget111111111111111111111111111111" as Address;
+/** Measured r6: point tag-77 246-336k CU, mono [77+83] 750-763k CU; ~15% margin, never the 1.4M blanket for mono. */
+export const MIMIR_CURRENT_POINT_COMPUTE_UNITS = Object.freeze({ base: 490_000, perSource: 390_000, max: 1_400_000 } as const);
+
+export function mimirCurrentPointComputeUnitLimit(sourceCount: number): number {
+  if (!Number.isInteger(sourceCount) || sourceCount < 1 || sourceCount > 5) betaError("PROGRAM_ABI_MISMATCH", "point source count must be 1..5");
+  const c = MIMIR_CURRENT_POINT_COMPUTE_UNITS;
+  return Math.min(c.max, c.base + c.perSource * sourceCount);
+}
+
+export function buildMimirBetaComputeUnitLimitInstruction(units: number): MimirBetaInstruction {
+  if (!Number.isInteger(units) || units < 1 || units > MIMIR_CURRENT_POINT_COMPUTE_UNITS.max) betaError("INVALID_ARGUMENT", "compute unit limit invalid");
+  const data = new Uint8Array(5); data[0] = 2; new DataView(data.buffer).setUint32(1, units, true);
+  return { programAddress: MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID, accounts: [], data };
 }
 
 export function buildMimirBetaCompositeSnapshotV1Instruction(args: Readonly<{

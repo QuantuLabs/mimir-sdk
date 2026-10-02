@@ -8,6 +8,16 @@ import { FinalizedRpcReader } from "./rpc.js";
 import type { MimirBetaPlanningRpc } from "./client.js";
 import { decodeMimirSampledTemporalModule, MIMIR_SAMPLED_TEMPORAL_MODULE_V4,
   mimirSampledClosureFromRing, mimirSampledQualityLimits } from "../internal/sampledTemporalCore.js";
+import { decodeMimirCurrentPointModule, MIMIR_CURRENT_POINT_MODULE, type MimirCurrentPointState } from "../internal/currentPointCore.js";
+
+/** Typed point transitions: identical no-op, same-context advance (sequence+1, no clock regression) or authorized context reset (sequence 1). */
+export function mimirCurrentPointTransitionValid(pre: MimirCurrentPointState, post: MimirCurrentPointState): boolean {
+  if (!bytesEqual(pre.sourceConfig, post.sourceConfig)) return false;
+  if (!bytesEqual(pre.context, post.context)) return post.sequence === 1n;
+  if (pre.sequence === post.sequence) return pre.record.slot === post.record.slot && pre.record.unixTs === post.record.unixTs &&
+    pre.record.priceX64 === post.record.priceX64 && bytesEqual(pre.record.fingerprint, post.record.fingerprint);
+  return post.sequence === pre.sequence + 1n && post.record.slot >= pre.record.slot && post.record.unixTs >= pre.record.unixTs;
+}
 
 export async function sampledModuleSpecs(args: Readonly<{ specified: readonly Address[]; addresses: readonly Address[];
   writableAddresses: readonly Address[]; before: readonly (MimirBetaAccount | null)[]; after: readonly (MimirBetaAccount | null)[];
@@ -61,7 +71,17 @@ export async function sampledModuleSpecs(args: Readonly<{ specified: readonly Ad
     const u16 = (data: Uint8Array, at: number) => data[at]! | (data[at + 1]! << 8);
     const limits = mimirSampledQualityLimits({ maxConfidenceBps: u16(feed.data, 126), maxDispersionBps: u16(feed.data, 128) },
       { maxDispersionBps: u16(plan.data, 58) });
-    try { decodeMimirSampledTemporalModule(post.data, mimirSampledClosureFromRing(post.data, ring.data), limits); } catch {
+    const point = post.data[16] === MIMIR_CURRENT_POINT_MODULE.kind;
+    try {
+      if (point) {
+        const state = decodeMimirCurrentPointModule(post.data);
+        const ringView = new DataView(ring.data.buffer, ring.data.byteOffset, ring.data.byteLength);
+        if (ringView.getBigUint64(64, true) !== state.record.slot ||
+          (ringView.getBigUint64(88, true) | (ringView.getBigUint64(96, true) << 64n)) !== state.record.priceX64 ||
+          !bytesEqual(ring.data.subarray(184, 216), state.record.fingerprint) || (pre !== null && pre.data[16] === MIMIR_CURRENT_POINT_MODULE.kind &&
+            !mimirCurrentPointTransitionValid(decodeMimirCurrentPointModule(pre.data), state))) throw new Error("InvalidPointTransition");
+      } else decodeMimirSampledTemporalModule(post.data, mimirSampledClosureFromRing(post.data, ring.data), limits);
+    } catch {
       betaError("SIMULATION_FAILED", "MTP4 module post-state fails codec validation", address);
     }
     const preRing = args.before[args.addresses.indexOf(ring.address)] ?? null;
@@ -70,9 +90,9 @@ export async function sampledModuleSpecs(args: Readonly<{ specified: readonly Ad
       betaError("SIMULATION_FAILED", "MTP4 module rent not paid by the transaction payer", address);
     }
     specs.push({ kind: "account", address, transition: pre === null ? "create" : "write", ownerAfter: args.programId, dataLengthAfter: o.length,
-      description: pre === null ? "create MTP4 sampled temporal module" : "advance MTP4 sampled temporal module", codec: "sampled-temporal-v4",
+      description: `${pre === null ? "create" : "advance"} MTP4 ${point ? "current-point" : "sampled temporal"} module`, codec: "sampled-temporal-v4",
       sampledTransition: { ring: ring.address, preModuleHex: pre === null ? null : hex(pre.data),
-        preRingHex: preRing === null ? null : hex(preRing.data), ...limits } });
+        preRingHex: preRing === null ? null : hex(preRing.data), ...limits, ...(point ? { temporalMode: "current-point" as const } : {}) } });
   }
   return specs;
 }

@@ -75,7 +75,7 @@ export type MimirBetaAccountPostcondition =
     };
 
 export type MimirBetaSampledTransitionEvidence = Readonly<{ ring: Address; preModuleHex: string | null; preRingHex: string | null;
-  bandLimitBps: number; closeLimitBps: number }>;
+  bandLimitBps: number; closeLimitBps: number; temporalMode?: "current-point" }>;
 
 export type MimirBetaExpectedWriteProof =
   | { readonly kind: "account"; readonly transition: "create" | "write" | "close"; readonly before: MimirBetaAccountFingerprint; readonly after: MimirBetaAccountPostcondition }

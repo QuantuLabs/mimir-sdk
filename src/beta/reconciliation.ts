@@ -38,6 +38,8 @@ import {
 } from "./review.js";
 import { applyMimirSampledObservation, decodeMimirSampledTemporalModule, encodeMimirSampledTemporalModule,
   mimirSampledClosureFromRing } from "../internal/sampledTemporalCore.js";
+import { applyMimirCurrentPointObservation, decodeMimirCurrentPointModule, decodeMimirCurrentPointSource7Snapshot,
+  encodeMimirCurrentPointModule, MIMIR_CURRENT_POINT_SNAPSHOT_SOURCE_KIND } from "../internal/currentPointCore.js";
 import {
   decodeMimirBetaFinalizedTransactionResponse,
   decodeMimirBetaBlockhashValidityResponse,
@@ -476,7 +478,13 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
       semanticData.fill(0, 544, account.data.length);
     } else if (codec === "feed-snapshot-v0") {
       const snapshot = decodeFeedSnapshotHeader(account.data);
-      if (snapshot.status !== 0 || snapshot.snapshotSource !== 1 || snapshot.quoteStatus !== 0 || snapshot.snapshotRevision === 0n ||
+      if (snapshot.snapshotSource === MIMIR_CURRENT_POINT_SNAPSHOT_SOURCE_KIND) {
+        try { decodeMimirCurrentPointSource7Snapshot(account.data); } catch { conflict("snapshot is not a current-point source-7 row", address); }
+        if (snapshot.status !== 0 || snapshot.snapshotRevision === 0n || snapshot.snapshotSlot !== args.transactionSlot ||
+          snapshot.snapshotSlot > accountContextSlot || snapshot.validUntilSlot < snapshot.snapshotSlot || snapshot.twapShortEndSlot !== 0n ||
+          snapshot.twapMediumEndSlot !== 0n || snapshot.twapLongEndSlot !== 0n || snapshot.sourceCount < 1 || snapshot.sourceCount > 5 ||
+          snapshot.sourceMask === 0n) conflict("snapshot is not finalized current-point state", address);
+      } else if (snapshot.status !== 0 || snapshot.snapshotSource !== 1 || snapshot.quoteStatus !== 0 || snapshot.snapshotRevision === 0n ||
         snapshot.snapshotSlot < args.transactionSlot || snapshot.snapshotSlot > accountContextSlot ||
         snapshot.validUntilSlot < snapshot.snapshotSlot || snapshot.spotSlot === 0n ||
         snapshot.spotSlot > snapshot.snapshotSlot || snapshot.oldestSourceObservedSlot !== snapshot.spotSlot ||
@@ -528,12 +536,20 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
       const limits = { bandLimitBps: evidence.bandLimitBps, closeLimitBps: evidence.closeLimitBps };
       const preModule = evidence.preModuleHex === null ? null : fromHex(evidence.preModuleHex);
       const preRing = evidence.preRingHex === null ? null : fromHex(evidence.preRingHex);
+      if (evidence.temporalMode === "current-point") {
+        const prior = preModule === null || preModule[16] !== 10 ? null : decodeMimirCurrentPointModule(preModule);
+        const replay = applyMimirCurrentPointObservation(prior, { record: { slot: moduleSlot, unixTs: view.getBigInt64(160, true),
+          priceX64: u128(88), fingerprint: ring.data.slice(184, 216) }, observedDepthNative: u128(112), observedLiquidityNative: u128(128) },
+        data.slice(24, 56), { sourceConfig: data.slice(64, 96), planHash: data.slice(96, 128), sourceDepthFloor: 1n, sourceMinLiquidity: 0n });
+        if (!bytesEqual(encodeMimirCurrentPointModule(replay.state), data)) conflict("MTP4 point module differs from the reviewed transition replay", address);
+      } else {
       const previous = preModule === null ? null : decodeMimirSampledTemporalModule(preModule, mimirSampledClosureFromRing(preModule, preRing!), limits);
       const replay = applyMimirSampledObservation(previous, { record: { slot: moduleSlot, unixTs: view.getBigInt64(160, true),
         priceX64: u128(88), observationHash: ring.data.slice(184, 216) }, observedDepthNative: u128(112) }, data.slice(24, 56),
         { sourceConfig: data.slice(64, 96), planHash: data.slice(96, 128), ...limits, minSlotGap: BigInt(ringView.getUint16(60, true)),
           ...(preRing === null ? {} : { existingRingSlot: new DataView(preRing.buffer, preRing.byteOffset, 544).getBigUint64(64, true) }) });
       if (!bytesEqual(encodeMimirSampledTemporalModule(replay.state), data)) conflict("MTP4 module differs from the reviewed transition replay", address);
+      }
       semanticData = Uint8Array.from([...data.subarray(24, 56), ...data.subarray(64, 128), ...await sha256(preModule ?? new Uint8Array()),
         ...await sha256(preRing ?? new Uint8Array()), ...addressBytes(evidence.ring), evidence.bandLimitBps & 255, evidence.bandLimitBps >> 8,
         evidence.closeLimitBps & 255, evidence.closeLimitBps >> 8]);

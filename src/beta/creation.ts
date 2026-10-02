@@ -64,6 +64,7 @@ import {
 } from "./identity8004.js";
 import { decodeMimirClassicConfig, decodeMimirCompositeConfig, decodeMimirTickerClaim } from "./codecs.js";
 import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaCompositeSnapshotV1Instruction, buildMimirBetaLiveRefreshInstruction,
+  buildMimirBetaSampledSnapshotInstruction,
   decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeLifecycleFeedSnapshotSentinel, decodeMimirBrowserSourceRingV1,
   decodeMimirBrowserSourceRingV1Sentinel } from "../internal/nativeMonoRefreshCore.js";
@@ -108,6 +109,7 @@ import type { MimirBetaEligiblePool, MimirBetaPoolCreationBinding, MimirBetaPool
 import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, prepareMimirBetaMonoPoolRefreshEvidence } from "./live.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
 import { initialMimirSampledReadiness } from "../internal/sampledTemporalCore.js";
+import { mimirCurrentPointAdmitted, type MimirTemporalMode } from "../internal/currentPointCore.js";
 import { sampledModuleSpecs } from "./sampledModuleReview.js";
 
 const U64_MAX = (1n << 64n) - 1n;
@@ -154,6 +156,8 @@ export interface PrepareSimpleFeedArgs extends MimirBetaResumeInput {
   readonly identity: MimirBetaIdentityDraft;
   readonly creatorCollateralTokenAccount: Address;
   readonly policy: MimirBetaClassicPolicy;
+  /** Explicit point profile for AMMv4/PumpSwap sources; other families keep their current behavior. */
+  readonly temporalMode?: MimirTemporalMode;
 }
 
 export interface MimirBetaCompositeComponentInput {
@@ -1452,13 +1456,20 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     return { address, owner: account.owner, executable: account.executable };
   });
   const pdas = await deriveMimirBetaFeedPdas({ programId: dependencies.deployment.mimirProgramId, feedId });
+  if (args.temporalMode !== undefined && args.temporalMode !== "current-point" && args.temporalMode !== "sampled-interval") {
+    betaError("INVALID_ARGUMENT", "temporalMode invalid");
+  }
+  const pointSource = (pool: MimirBetaEligiblePool) => args.temporalMode === "current-point" &&
+    mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion);
   const configuredPools = selectedPools.map((pool) => ({ ...pool,
-    minLiquidityNative: conservativeMintOracleSourceConfigFloor(pool.minLiquidityNative),
+    minLiquidityNative: pointSource(pool) ? 1n : conservativeMintOracleSourceConfigFloor(pool.minLiquidityNative),
     minDepthTo50BpsNative: pool.creation.adapterType === 4 || pool.creation.adapterType === 6
       ? (pool.minDepthTo50BpsNative / 2n > 0n ? pool.minDepthTo50BpsNative / 2n : 1n)
       : conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative) }));
   const sourceArtifacts = await buildMimirBetaClassicSourceArtifacts({ programId: dependencies.deployment.mimirProgramId,
-    feedId, baseMint: args.baseMint, quoteMint: args.quoteMint, pools: configuredPools, physicalAccounts: facts });
+    feedId, baseMint: args.baseMint, quoteMint: args.quoteMint, pools: configuredPools, physicalAccounts: facts,
+    ...(args.temporalMode ? { temporalMode: args.temporalMode } : {}) });
+  const pointMode = sourceArtifacts.artifacts.some((artifact) => artifact.source.temporalMode === "current-point");
   const planHash = await computeMimirBetaClassicPlanHash({ feedId, profile: args.policy.profile, riskTier: args.policy.riskTier,
     minSources: selectedPools.length, minVenues: sourceArtifacts.lifecycleGroupCount,
     minCorrelationGroups: sourceArtifacts.lifecycleGroupCount,
@@ -1550,13 +1561,22 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       registry: context.registry.address, adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion,
       adapterAccounts: artifact.source.adapterType === 2 ? adapterAccounts.slice(0, 4) : adapterAccounts,
       refresh: { feedId: addressBytes(feedId), sourceIndex: artifact.source.sourceIndex,
-        ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n,
+        ringVersion: 1, minSlotGap: artifact.source.temporalMode === "current-point" ? 0 : 1, expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n,
         expectedPrevNewestSlot: previousNewestSlots[index] ?? betaError("PROGRAM_ABI_MISMATCH", "missing source ring CAS slot"), expectedPlanHash: planHash }, sourceSetSiblings: artifact.sourceRootProof,
       accountsSiblings: artifact.accountRootProof,
     });
   }));
   const readyInstructions = await buildReadyInstructions();
-  const buildReadySnapshotInstruction = (previousRevision = 0n) => buildMimirBetaClassicAtomicLiteSnapshotInstruction({
+  const pointSnapshotInstruction = pointMode ? await buildMimirBetaSampledSnapshotInstruction({
+    programId: dependencies.deployment.mimirProgramId, snapshot: pdas.snapshot[0], feedConfig: pdas.feed[0],
+    registry: context.registry.address, sourcingPlan: pdas.sourcingPlan[0],
+    sources: sourceArtifacts.artifacts.map((artifact) => ({ sourceConfig: artifact.sourceConfig, sourceRing: artifact.sourceRing,
+      sourceIndex: artifact.source.sourceIndex, adapterType: artifact.source.adapterType,
+      ...(artifact.source.temporalMode ? { temporalMode: artifact.source.temporalMode } : {}) })),
+    feedId: addressBytes(feedId), maxObservationAgeSlots: args.policy.maxSourceActivityAgeSlots,
+    previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: planHash,
+  }) : null;
+  const buildReadySnapshotInstruction = (previousRevision = 0n) => pointSnapshotInstruction ?? buildMimirBetaClassicAtomicLiteSnapshotInstruction({
     programId: dependencies.deployment.mimirProgramId, snapshot: pdas.snapshot[0], feedConfig: pdas.feed[0],
     registry: context.registry.address, sourcingPlan: pdas.sourcingPlan[0],
     sources: sourceArtifacts.artifacts.map((artifact) => ({ sourceConfig: artifact.sourceConfig, sourceRing: artifact.sourceRing })),
@@ -1564,7 +1584,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     previousSnapshotRevision: previousRevision, nextSnapshotRevision: previousRevision + 1n, expectedSourceSetRevision: 1n, expectedPlanHash: planHash,
   });
   const readySnapshotInstruction = buildReadySnapshotInstruction();
-  const sampledWarming = assemblyMode === false && selectedPools.some((pool) => pool.pointOnly === true &&
+  const sampledWarming = assemblyMode === false && !pointMode && selectedPools.some((pool) => pool.pointOnly === true &&
     (pool.creation.adapterType === 4 || pool.creation.adapterType === 6));
   const readySnapshotInstructions = sampledWarming ? [] : [readySnapshotInstruction];
   const warming = sampledWarming ? { snapshot: "warming" as const, readiness: initialMimirSampledReadiness() } : {};

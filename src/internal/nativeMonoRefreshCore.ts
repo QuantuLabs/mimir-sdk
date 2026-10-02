@@ -2,7 +2,8 @@ import type { Address } from "@solana/kit";
 import { sha256 } from "@noble/hashes/sha256";
 import { canonicalAddress, freshNumberRecord } from "./canonicalAuthority.js";
 import { decodeMimirSampledSource6Snapshot } from "./sampledTemporalCore.js";
-import { mimirTemporalModeFromSourceFlags, type MimirTemporalMode } from "./currentPointCore.js";
+import { decodeMimirCurrentPointSource7Snapshot, MIMIR_CURRENT_POINT_SNAPSHOT_SOURCE_KIND, mimirTemporalModeFromSourceFlags,
+  type MimirTemporalMode } from "./currentPointCore.js";
 import { SourceDirection } from "../sourceDirection.js";
 import type { MimirBetaInstruction } from "../beta/types.js";
 import type {
@@ -2032,6 +2033,20 @@ export function decodeFeedSnapshotHeader(input: Uint8Array): FeedSnapshotHeader 
         header.dispersionBps > 10_000 || header.priceX64 > M01_PRICE_MAX_X64 ||         header.sourceMask >> 5n !== 0n || bitCountU64(header.sourceMask) !== header.sourceCount ||
         header.validUntilSlot < header.snapshotSlot || header.snapshotRevision === 0n) {
       throw new Error("InvalidSampledSource6Snapshot");
+    }
+    return header;
+  }
+  if (header.snapshotSource === MIMIR_CURRENT_POINT_SNAPSHOT_SOURCE_KIND) {
+    decodeMimirCurrentPointSource7Snapshot(data);
+    if (data.length !== FEED_SNAPSHOT_MIN_HEADER_LEN || header.spotSlot !== header.oldestSourceObservedSlot ||
+        header.oldestSourceObservedSlot === 0n || data.subarray(12, 16).some(Boolean) || data.subarray(110, 116).some(Boolean) ||
+        header.quoteStatus !== 0 || header.anchorProvider !== 0 || header.anchorStatus !== 1 || data.subarray(336, 356).some(Boolean) ||
+        header.twapShortEndSlot !== 0n || header.twapMediumEndSlot !== 0n || header.twapLongEndSlot !== 0n ||
+        header.sourceCount === 0 || header.sourceCount > MAX_TWAP_AGGREGATION_SOURCES || header.coverageRatioBps === 0 ||
+        header.coverageRatioBps > 10_000 || header.effectiveSourceCount > header.sourceCount || header.dispersionBps > 10_000 ||
+        header.priceX64 > M01_PRICE_MAX_X64 || header.sourceMask >> 5n !== 0n || bitCountU64(header.sourceMask) !== header.sourceCount ||
+        header.validUntilSlot < header.snapshotSlot || header.snapshotRevision === 0n) {
+      throw new Error("InvalidCurrentPointSource7Snapshot");
     }
     return header;
   }
