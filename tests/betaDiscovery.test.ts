@@ -290,7 +290,7 @@ assert.deepEqual(mixedPump.creation.staticAccounts.map((entry) => entry.role),
 {
   const pumpPool = nativeFixtures[1]!.fixtureAccounts.find((row) => row.fixtureRole === "pool")!;
   const rawQuote = bytesAddress(pumpPool.data.subarray(75, 107));
-  const boostVault = deriveMimirBetaPumpSwapBoostVault(mixedPump.pool, rawQuote);
+  const boostVault = deriveMimirBetaPumpSwapBoostVault(mixedPump.pool, rawQuote, MIMIR_BETA_SPL_TOKEN_PROGRAM_ID);
   assert(allState.requests[0]!.plans.some((plan) => plan.addresses.includes(boostVault)), "boost vault rides the batched capture read");
   assert.deepEqual([mixedPump.boostVaultLamports, mixedPump.maxBoostDriftBps], [0n, 0n], "an absent boost vault discloses zero");
   const vaultData = new Uint8Array(165); vaultData.set(addressBytes(rawQuote), 0);

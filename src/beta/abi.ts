@@ -851,7 +851,8 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
     }
     preliminary.push({ source, sourceConfig, sourceRing, nativeProof, staticAccounts: pool.creation.staticAccounts.map((account) => account.address),
       boostVault: pool.creation.adapterType === 6
-        ? deriveMimirBetaPumpSwapBoostVault(pool.creation.staticAccounts[4]!.address, pool.creation.staticAccounts[1]!.address) : null });
+        ? deriveMimirBetaPumpSwapBoostVault(pool.creation.staticAccounts[4]!.address, pool.creation.staticAccounts[1]!.address,
+          pool.creation.token2022Mint === pool.creation.staticAccounts[1]!.address ? MIMIR_BETA_TOKEN_2022_PROGRAM_ID : MIMIR_BETA_SPL_TOKEN_PROGRAM_ID) : null });
     adapterMask |= 1n << BigInt(pool.creation.adapterType);
   }
   const [sourceSetRoot, staticAccountsRoot] = await Promise.all([merkleRoot(1, semanticLeaves), merkleRoot(2, staticLeaves)]);

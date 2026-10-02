@@ -23,7 +23,7 @@ import {
   type MimirBetaCaptureReadPlan,
   type MimirBetaCaptureScanDescriptor,
 } from "./capture.js";
-import { MIMIR_BETA_TOKEN_2022_PROGRAM_ID, deriveMimirBetaPumpSwapBoostVault } from "./capture.js";
+import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID, deriveMimirBetaPumpSwapBoostVault } from "./capture.js";
 
 const CLOCK_SYSVAR = "SysvarC1ock11111111111111111111111111111111" as Address;
 const SYSVAR_OWNER = "Sysvar1111111111111111111111111111111111111" as Address;
@@ -1014,7 +1014,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
     source: AdmittedDiscoverySource;
     descriptor: MimirBetaCaptureScanDescriptor;
     plan: MimirBetaCaptureReadPlan;
-    boostVault?: Address;
+    boostVault?: Readonly<{ quoteMint: Address; spl: Address; token2022: Address }>;
   }>;
 
   type LoaderPlan = Readonly<{
@@ -1063,9 +1063,11 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
     throw error;
   }
 
-  function boostVaultOf(descriptor: MimirBetaCaptureScanDescriptor, primary: Readonly<{ address: string; data: Uint8Array }>): Readonly<{ boostVault?: Address }> {
-    return descriptor.family === "pumpswap"
-      ? { boostVault: deriveMimirBetaPumpSwapBoostVault(primary.address as Address, bytesAddress(primary.data.subarray(75, 107))) } : {};
+  function boostVaultOf(descriptor: MimirBetaCaptureScanDescriptor, primary: Readonly<{ address: string; data: Uint8Array }>): Readonly<{ boostVault?: Readonly<{ quoteMint: Address; spl: Address; token2022: Address }> }> {
+    if (descriptor.family !== "pumpswap") return {};
+    const pool = primary.address as Address, quoteMint = bytesAddress(primary.data.subarray(75, 107));
+    return { boostVault: Object.freeze({ quoteMint, spl: deriveMimirBetaPumpSwapBoostVault(pool, quoteMint, MIMIR_BETA_SPL_TOKEN_PROGRAM_ID),
+      token2022: deriveMimirBetaPumpSwapBoostVault(pool, quoteMint, MIMIR_BETA_TOKEN_2022_PROGRAM_ID) }) };
   }
 
   async function loadPlanAccounts(planInputs: readonly LoaderPlan[], minimumContextSlot: bigint,
@@ -1149,10 +1151,10 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
   } | {
     ineligible: MimirBetaIneligiblePool; plan: MimirBetaCaptureReadPlan;
   }>[] }>> {
-    const boostVaults = new Set(entries.flatMap((entry) => entry.boostVault ? [entry.boostVault] : []));
+    const boostVaults = new Set(entries.flatMap((entry) => entry.boostVault ? [entry.boostVault.spl, entry.boostVault.token2022] : []));
     const requestPlans = entries.map(({ plan, boostVault }) => Object.freeze({
       planHash: plan.planHash, descriptorId: plan.descriptorId, descriptorHash: plan.descriptorHash,
-      addresses: Object.freeze([...plan.allAddresses, ...(boostVault ? [boostVault] : [])]), nodes: Object.freeze(plan.auxiliary.map((node) => Object.freeze({
+      addresses: Object.freeze([...plan.allAddresses, ...(boostVault ? [boostVault.spl, boostVault.token2022] : [])]), nodes: Object.freeze(plan.auxiliary.map((node) => Object.freeze({
         ...node, derivedFrom: Object.freeze([...node.derivedFrom]),
       }))),
     }));
@@ -1165,7 +1167,8 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
         const planAccounts = plan.allAddresses.map((address) => loaded.accounts.get(address)!);
         const candidate = await decodeMimirBetaCaptureCandidate({ descriptor, pair: { baseMint: plan.baseMint, quoteMint: plan.quoteMint },
           context: plan.context, expectedPlan: plan, accounts: planAccounts,
-          ...(entry.boostVault ? { pumpSwapBoostVault: loaded.accounts.get(entry.boostVault) ?? null } : {}) });
+          ...(entry.boostVault ? { pumpSwapBoostVault: loaded.accounts.get(
+            loaded.accounts.get(entry.boostVault.quoteMint)?.owner === MIMIR_BETA_TOKEN_2022_PROGRAM_ID ? entry.boostVault.token2022 : entry.boostVault.spl) ?? null } : {}) });
         if (maxConfidenceBps !== undefined && descriptor.planRule.kind === "meteora-dlmm") {
           const primary = planAccounts.find((row) => row.address === plan.pool)!;
           const binStep = new DataView(primary.data.buffer, primary.data.byteOffset, primary.data.byteLength)

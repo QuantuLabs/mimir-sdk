@@ -1106,7 +1106,7 @@ function decodePumpSwap(
   roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean,
 ): Readonly<{ authority: Address; tokenProgram: Address; baseDecimals: number; quoteDecimals: number;
   baseReserve: bigint; quoteReserve: bigint; depth: bigint; adapterVersion: MimirBetaAdapterVersion; token2022Mint: Address | null;
-  pointOnly: boolean; effectiveQuote: bigint }> {
+  pointOnly: boolean; effectiveQuote: bigint; quoteTokenProgram: Address }> {
   const program = PROGRAMS.pumpswap; const poolBaseMint = key(data, 43); const poolQuoteMint = key(data, 75);
   const baseMintAccount = requiredAccount(roles, baseIsA ? "base-mint" : "quote-mint");
   const quoteMintAccount = requiredAccount(roles, baseIsA ? "quote-mint" : "base-mint");
@@ -1209,23 +1209,24 @@ function decodePumpSwap(
   const quoteReserve = baseIsA ? spendableQuote : poolBaseReserve;
   return { authority: pool, tokenProgram: baseIsA ? poolBase.program : poolQuote.program,
     baseDecimals: baseIsA ? poolBase.decimals : poolQuote.decimals, quoteDecimals: baseIsA ? poolQuote.decimals : poolBase.decimals,
-    baseReserve, quoteReserve, ...pointDepth(baseReserve, quoteReserve, aggregatePpm), adapterVersion, token2022Mint, effectiveQuote };
+    baseReserve, quoteReserve, ...pointDepth(baseReserve, quoteReserve, aggregatePpm), adapterVersion, token2022Mint, effectiveQuote,
+    quoteTokenProgram: poolQuote.program };
 }
 
-export function deriveMimirBetaPumpSwapBoostVault(pool: Address, quoteMint: Address): Address {
+export function deriveMimirBetaPumpSwapBoostVault(pool: Address, quoteMint: Address, quoteTokenProgram: Address): Address {
   const owner = derivePdaSync(PROGRAMS.pumpswap, [utf8("boost_vault"), addressBytes(pool)]);
   return derivePdaSync(address(canonicalAddress("SPL_ASSOCIATED_TOKEN")),
-    [addressBytes(owner), addressBytes(MIMIR_BETA_SPL_TOKEN_PROGRAM_ID), addressBytes(quoteMint)]);
+    [addressBytes(owner), addressBytes(quoteTokenProgram), addressBytes(quoteMint)]);
 }
 
-function pumpSwapBoostDisclosure(vault: MimirBetaCapturedAccount | null, pool: Address, quoteMint: Address, effectiveQuote: bigint,
-): Readonly<{ boostVaultLamports: bigint; maxBoostDriftBps: bigint }> {
-  const expected = deriveMimirBetaPumpSwapBoostVault(pool, quoteMint);
+function pumpSwapBoostDisclosure(vault: MimirBetaCapturedAccount | null, pool: Address, quoteMint: Address, quoteTokenProgram: Address,
+  effectiveQuote: bigint): Readonly<{ boostVaultLamports: bigint; maxBoostDriftBps: bigint }> {
+  const expected = deriveMimirBetaPumpSwapBoostVault(pool, quoteMint, quoteTokenProgram);
   let amount = 0n;
   if (vault !== null) {
     if (vault.address !== expected) betaError("PDA_MISMATCH", "PumpSwap boost vault address mismatch", vault.address);
     const data = vault.data;
-    if (vault.owner !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID || vault.executable || data.length !== 165 || key(data, 0) !== quoteMint || key(data, 32) !== derivePdaSync(PROGRAMS.pumpswap, [utf8("boost_vault"), addressBytes(pool)])) {
+    if (vault.owner !== quoteTokenProgram || vault.executable || data.length !== 165 || key(data, 0) !== quoteMint || key(data, 32) !== derivePdaSync(PROGRAMS.pumpswap, [utf8("boost_vault"), addressBytes(pool)])) {
       fail("PumpSwap boost vault token account is invalid", expected);
     }
     amount = u64(data, 64);
@@ -1454,7 +1455,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
       baseDecimals = decoded.baseDecimals; quoteDecimals = decoded.quoteDecimals; depth = decoded.depth;
       adapterVersion = decoded.adapterVersion; token2022Mint = decoded.token2022Mint;
       reserveOverride = [decoded.baseReserve, decoded.quoteReserve]; pointOnly = decoded.pointOnly;
-      if (input.pumpSwapBoostVault !== undefined) boost = pumpSwapBoostDisclosure(input.pumpSwapBoostVault, pool, key(data, 75), decoded.effectiveQuote);
+      if (input.pumpSwapBoostVault !== undefined) boost = pumpSwapBoostDisclosure(input.pumpSwapBoostVault, pool, key(data, 75), decoded.quoteTokenProgram, decoded.effectiveQuote);
       break;
     }
     case "meteora-dlmm": {

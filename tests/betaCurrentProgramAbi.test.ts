@@ -5,7 +5,7 @@ import {
   buildMimirBetaPoolCreationBinding,
   buildMimirBetaSourceAppendInstruction,
   assertMimirBetaStateTuple,
-  decodeMimirBetaCaptureCandidate, deriveMimirBetaPumpSwapBoostVault,
+  decodeMimirBetaCaptureCandidate, deriveMimirBetaPumpSwapBoostVault, MIMIR_BETA_SPL_TOKEN_PROGRAM_ID,
   deriveMimirBetaClassicFeedId,
   deriveMimirBetaProposalHash,
   encodeMimirBetaProposalSnapshot,
@@ -338,6 +338,6 @@ const pumpFacts = pumpCreation.staticAccounts.map(({ address }) => {
 });
 const pumpArtifact = (await buildMimirBetaClassicSourceArtifacts({ programId: addr(9), feedId: await deriveMimirBetaClassicFeedId(pumpPool.baseMint, pumpPool.quoteMint),
   baseMint: pumpPool.baseMint, quoteMint: pumpPool.quoteMint, pools: [pumpPool], physicalAccounts: pumpFacts })).artifacts[0]!;
-assert.equal(pumpArtifact.boostVault, deriveMimirBetaPumpSwapBoostVault(pumpCandidate.pool, pumpCandidate.quoteMint));
+assert.equal(pumpArtifact.boostVault, deriveMimirBetaPumpSwapBoostVault(pumpCandidate.pool, pumpCandidate.quoteMint, MIMIR_BETA_SPL_TOKEN_PROGRAM_ID));
 assert.equal(pumpCreation.staticAccounts[4]!.address, pumpCandidate.pool);
 console.log("current program ABI: PumpSwap admission boost vault ok");

@@ -677,13 +677,19 @@ for (const virtual of [-1_000_000n, 0n, 1_000_000n]) {
   }
 }
 {
-  assert.equal(deriveMimirBetaPumpSwapBoostVault(address("4EKog93LDJpfFmmr12gnw2j8aynbZad9Qkcfu7jUaCnJ"), address("So11111111111111111111111111111111111111112")),
-    "2LA8xsyHeHCnVRP5AExYi2msHXtZvZvjmDWDdp1669ht");
+  assert.equal(deriveMimirBetaPumpSwapBoostVault(address("4EKog93LDJpfFmmr12gnw2j8aynbZad9Qkcfu7jUaCnJ"), address("So11111111111111111111111111111111111111112"),
+    MIMIR_BETA_SPL_TOKEN_PROGRAM_ID), "2LA8xsyHeHCnVRP5AExYi2msHXtZvZvjmDWDdp1669ht");
+  const t22Pool = address("4EKog93LDJpfFmmr12gnw2j8aynbZad9Qkcfu7jUaCnJ"), t22Mint = address("2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo");
+  const boostOwner = PublicKey.findProgramAddressSync([Buffer.from("boost_vault"), addressBytes(t22Pool)], new PublicKey("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"))[0];
+  const t22Vault = deriveMimirBetaPumpSwapBoostVault(t22Pool, t22Mint, MIMIR_BETA_TOKEN_2022_PROGRAM_ID);
+  assert.equal(t22Vault, PublicKey.findProgramAddressSync([boostOwner.toBytes(), addressBytes(MIMIR_BETA_TOKEN_2022_PROGRAM_ID), addressBytes(t22Mint)],
+    new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"))[0].toBase58());
+  assert.notEqual(t22Vault, deriveMimirBetaPumpSwapBoostVault(t22Pool, t22Mint, MIMIR_BETA_SPL_TOKEN_PROGRAM_ID));
   assert.equal(pumpBase.boostVaultLamports, undefined);
   const noVault = await decodeMimirBetaCaptureCandidate({ ...pump.input, pumpSwapBoostVault: null });
   assert.deepEqual([noVault.boostVaultLamports, noVault.maxBoostDriftBps, noVault.capacityHash], [0n, 0n, pumpBase.capacityHash]);
   const poolData = poolRow(pump).data, poolQuoteMint = bytesAddress(poolData.subarray(75, 107));
-  const vaultAddress = deriveMimirBetaPumpSwapBoostVault(pump.input.expectedPlan.pool, poolQuoteMint);
+  const vaultAddress = deriveMimirBetaPumpSwapBoostVault(pump.input.expectedPlan.pool, poolQuoteMint, MIMIR_BETA_SPL_TOKEN_PROGRAM_ID);
   const vaultData = new Uint8Array(165); vaultData.set(addressBytes(poolQuoteMint), 0);
   vaultData.set(PublicKey.findProgramAddressSync([Buffer.from("boost_vault"), addressBytes(pump.input.expectedPlan.pool)],
     new PublicKey("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"))[0].toBytes(), 32);
