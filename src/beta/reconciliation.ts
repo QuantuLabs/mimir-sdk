@@ -507,6 +507,24 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
         semanticData = Uint8Array.from(account.data);
         semanticData.fill(0, 120, 136);
       }
+    } else if (codec === "sampled-temporal-v4") {
+      const data = account.data, view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+      const count = data[21]!, next = data[22]!, moduleSlot = view.getBigUint64(8, true);
+      if (data.length !== 1280 || String.fromCharCode(...data.subarray(0, 4)) !== "MTP4" || view.getUint16(4, true) !== 4 ||
+        view.getUint16(6, true) !== 1280 || view.getUint16(16, true) !== 9 || data[20] !== 16 || data[23] !== 1 ||
+        count < 1 || count > 16 || next >= 16 || (count < 16 && next !== count) || view.getBigUint64(152, true) !== moduleSlot ||
+        moduleSlot < args.transactionSlot || moduleSlot > accountContextSlot ||
+        (args.blockTime !== null && moduleSlot === args.transactionSlot && view.getBigInt64(160, true) !== args.blockTime) ||
+        data.subarray(256 + 64 * count).some(Boolean)) conflict("MTP4 module is not consistent with the finalized transaction", address);
+      const records = Array.from({ length: count }, (_, i) => data.subarray(256 + 64 * ((next - count + i + 16) % 16), 256 + 64 * ((next - count + i + 16) % 16) + 64));
+      const newest = new DataView(records.at(-1)!.buffer, records.at(-1)!.byteOffset, 64);
+      if (newest.getBigUint64(0, true) > moduleSlot || records.slice(0, -1).some(row => new DataView(row.buffer, row.byteOffset, 64).getBigUint64(0, true) >= moduleSlot) ||
+        (args.blockTime !== null && newest.getBigUint64(0, true) === args.transactionSlot && newest.getBigInt64(8, true) !== args.blockTime)) {
+        conflict("MTP4 records are not consistent with the finalized transaction", address);
+      }
+      const preexisting = records.filter(row => new DataView(row.buffer, row.byteOffset, 64).getBigUint64(0, true) < moduleSlot);
+      semanticData = Uint8Array.from([...data.subarray(0, 8), ...data.subarray(16, 18), data[20]!, data[23]!, ...data.subarray(24, 56),
+        ...data.subarray(64, 128), ...preexisting.flatMap(row => [...row])]);
     } else if (codec === "ticker-claim-v1") {
       decodeMimirTickerClaim(account.data);
     } else {

@@ -10,7 +10,7 @@ import { decodeMimirSampledTemporalModule, MIMIR_SAMPLED_TEMPORAL_MODULE_V4,
 export async function sampledModuleSpecs(args: Readonly<{ specified: readonly Address[]; addresses: readonly Address[];
   writableAddresses: readonly Address[]; before: readonly (MimirBetaAccount | null)[]; after: readonly (MimirBetaAccount | null)[];
   payer: Address; programId: Address; rpc: MimirBetaPlanningRpc }>): Promise<readonly Readonly<{ kind: "account"; address: Address; transition: "create" | "write";
-  ownerAfter: Address; dataLengthAfter: number; description: string }>[]> {
+  ownerAfter: Address; dataLengthAfter: number; description: string; codec: "sampled-temporal-v4" }>[]> {
   const o = MIMIR_SAMPLED_TEMPORAL_MODULE_V4;
   const specified = new Set(args.specified);
   const rings = args.addresses.flatMap((address, index) => {
@@ -18,7 +18,8 @@ export async function sampledModuleSpecs(args: Readonly<{ specified: readonly Ad
     return ring && ring.owner === args.programId && ring.data.length === 544 &&
       bytesEqual(ring.data.subarray(0, 8), utf8("MIMIRRNG")) ? [ring] : [];
   });
-  const specs: { kind: "account"; address: Address; transition: "create" | "write"; ownerAfter: Address; dataLengthAfter: number; description: string }[] = [];
+  const specs: { kind: "account"; address: Address; transition: "create" | "write"; ownerAfter: Address; dataLengthAfter: number; description: string;
+    codec: "sampled-temporal-v4" }[] = [];
   for (const address of args.writableAddresses) {
     if (specified.has(address)) continue;
     let ring: MimirBetaAccount | undefined;
@@ -48,7 +49,7 @@ export async function sampledModuleSpecs(args: Readonly<{ specified: readonly Ad
       betaError("SIMULATION_FAILED", "MTP4 module rent not paid by the transaction payer", address);
     }
     specs.push({ kind: "account", address, transition: pre === null ? "create" : "write", ownerAfter: args.programId, dataLengthAfter: o.length,
-      description: pre === null ? "create MTP4 sampled temporal module" : "advance MTP4 sampled temporal module" });
+      description: pre === null ? "create MTP4 sampled temporal module" : "advance MTP4 sampled temporal module", codec: "sampled-temporal-v4" });
   }
   return specs;
 }

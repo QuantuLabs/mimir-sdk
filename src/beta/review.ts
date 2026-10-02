@@ -58,7 +58,8 @@ export type MimirBetaReconciliationCodec =
   | "feed-snapshot-v0"
   | "feed-twap-sentinel-v0"
   | "composite-snapshot-v1"
-  | "mimir-exact-layout-v1";
+  | "mimir-exact-layout-v1"
+  | "sampled-temporal-v4";
 
 export type MimirBetaAccountPostcondition =
   | { readonly exists: false; readonly lamports: 0n }

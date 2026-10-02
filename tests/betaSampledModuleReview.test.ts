@@ -3,6 +3,7 @@ import { getAddressDecoder, type Address } from "@solana/kit";
 import { deriveMimirBetaPda } from "../src/beta/abi.js";
 import { sampledModuleSpecs } from "../src/beta/sampledModuleReview.js";
 import type { MimirBetaAccount } from "../src/beta/types.js";
+import { createMimirBetaReconciliationSemanticHash } from "../src/beta/reconciliation.js";
 import { applyMimirSampledObservation, encodeMimirSampledTemporalModule } from "../src/internal/sampledTemporalCore.js";
 
 const key = (byte: number) => getAddressDecoder().decode(new Uint8Array(32).fill(byte));
@@ -15,7 +16,7 @@ const [moduleAddress] = await deriveMimirBetaPda({ programId, seed: "source_temp
 const record = (slot: bigint, unixTs: bigint) => ({ slot, unixTs, priceX64: 1n << 64n, observationHash: new Uint8Array(32).fill(7) });
 const options = { sourceConfig: new Uint8Array(32).fill(3), planHash: new Uint8Array(32).fill(4) };
 const first = applyMimirSampledObservation(null, { record: record(100n, 1_000n), observedDepthNative: 10n }, new Uint8Array(32).fill(5), options).state;
-const second = applyMimirSampledObservation(first, { record: record(200n, 1_020n), observedDepthNative: 10n }, new Uint8Array(32).fill(5), options).state;
+const second = applyMimirSampledObservation(first, { record: record(200n, 1_012n), observedDepthNative: 10n }, new Uint8Array(32).fill(5), options).state;
 const ring = (slot: bigint) => {
   const data = new Uint8Array(544); data.set(new TextEncoder().encode("MIMIRRNG")); data.set(feedId, 16); data[48] = 2;
   new DataView(data.buffer).setBigUint64(64, slot, true); data.set(new Uint8Array(16).fill(0), 88);
@@ -46,4 +47,16 @@ const corrupt = Uint8Array.from(advanced); corrupt[0] = 0;
 await assert.rejects(run(module(created), module(corrupt), 200n), /codec/);
 assert.deepEqual(await sampledModuleSpecs({ specified: [], addresses: [payer], writableAddresses: [payer],
   before: [payerAccount(1n)], after: [payerAccount(1n)], payer, programId, rpc }), []);
+const landed = applyMimirSampledObservation(first, { record: record(230n, 1_013n), observedDepthNative: 10n }, new Uint8Array(32).fill(5), options).state;
+const hash = (data: Uint8Array, transactionSlot: bigint, blockTime: bigint | null, accountContextSlot = transactionSlot) =>
+  createMimirBetaReconciliationSemanticHash({ codec: "sampled-temporal-v4", address: moduleAddress, account: module(data), transactionSlot, accountContextSlot, blockTime });
+const simulatedHash = await hash(advanced, 200n, null);
+assert.equal(await hash(encodeMimirSampledTemporalModule(landed), 230n, 1_013n, 240n), simulatedHash);
+assert.equal(await hash(created, 100n, null), await hash(encodeMimirSampledTemporalModule(applyMimirSampledObservation(null,
+  { record: record(130n, 1_007n), observedDepthNative: 10n }, new Uint8Array(32).fill(5), options).state), 130n, 1_007n));
+await assert.rejects(hash(encodeMimirSampledTemporalModule(landed), 230n, 1_014n), /finalized transaction/);
+await assert.rejects(hash(encodeMimirSampledTemporalModule(landed), 231n, 1_013n), /finalized transaction/);
+const rewritten = applyMimirSampledObservation(applyMimirSampledObservation(null, { record: record(101n, 1_001n), observedDepthNative: 10n },
+  new Uint8Array(32).fill(5), options).state, { record: record(230n, 1_013n), observedDepthNative: 10n }, new Uint8Array(32).fill(5), options).state;
+assert.notEqual(await hash(encodeMimirSampledTemporalModule(rewritten), 230n, 1_013n), simulatedHash);
 console.log("sampled module review: ok");
