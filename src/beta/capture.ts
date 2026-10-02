@@ -239,6 +239,7 @@ export interface MimirBetaCaptureCandidate {
   readonly pointOnly?: true;
   readonly boostVaultLamports?: bigint;
   readonly maxBoostDriftBps?: bigint;
+  readonly pumpSwapBaseIsA?: boolean;
 }
 
 export interface MimirBetaCaptureCohortPair {
@@ -1403,7 +1404,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
   let token2022Mint: Address | null = null;
   let token2022PolicyHash: string | null = null;
   let reserveOverride: readonly [bigint, bigint] | null = null; let pointOnly = false;
-  let boost: Readonly<{ boostVaultLamports: bigint; maxBoostDriftBps: bigint }> | null = null;
+  let boost: Readonly<{ boostVaultLamports: bigint; maxBoostDriftBps: bigint; pumpSwapBaseIsA: boolean }> | null = null;
   let rangeRawQuotePerBaseX64: bigint | null = null;
   switch (descriptor.family) {
     case "orca-whirlpool": {
@@ -1460,7 +1461,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
       baseDecimals = decoded.baseDecimals; quoteDecimals = decoded.quoteDecimals; depth = decoded.depth;
       adapterVersion = decoded.adapterVersion; token2022Mint = decoded.token2022Mint;
       reserveOverride = [decoded.baseReserve, decoded.quoteReserve]; pointOnly = decoded.pointOnly;
-      if (input.pumpSwapBoostVault !== undefined) boost = pumpSwapBoostDisclosure(input.pumpSwapBoostVault, pool, key(data, 75), decoded.quoteTokenProgram, decoded.effectiveQuote);
+      if (input.pumpSwapBoostVault !== undefined) boost = { ...pumpSwapBoostDisclosure(input.pumpSwapBoostVault, pool, key(data, 75), decoded.quoteTokenProgram, decoded.effectiveQuote), pumpSwapBaseIsA: baseIsA };
       break;
     }
     case "meteora-dlmm": {

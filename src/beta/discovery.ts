@@ -111,6 +111,7 @@ export interface MimirBetaEligiblePool {
   readonly pointOnly?: true;
   readonly boostVaultLamports?: bigint;
   readonly maxBoostDriftBps?: bigint;
+  readonly pumpSwapBaseIsA?: boolean;
 }
 
 export interface MimirBetaIneligiblePool {
@@ -713,6 +714,7 @@ function decodeEligiblePools(parsed: unknown): Readonly<{ pools: readonly MimirB
     pool.token2022Mint = pool.token2022Mint === null ? null : canonicalAddress(pool.token2022Mint, "selected pool Token-2022 mint");
     for (const key of ["minDepthTo50BpsNative", "minLiquidityNative", "observedSlot", "validThroughSlot",
       ...("boostVaultLamports" in pool ? ["boostVaultLamports", "maxBoostDriftBps"] : [])]) pool[key] = decodeUintBigint(pool[key], `selected pool ${key}`);
+    if ("pumpSwapBaseIsA" in pool && typeof pool.pumpSwapBaseIsA !== "boolean") betaError("INVALID_ARGUMENT", "selected pool pumpSwapBaseIsA must be boolean");
     exactKeys(pool.readPlan, PLAN_KEYS, "selected read plan");
     const plan = pool.readPlan as Record<string, unknown>;
     exactKeys(plan.context, ["observedSlot", "observedUnixTimestamp"], "selected read plan context");
@@ -771,7 +773,7 @@ const ELIGIBLE_KEYS = ["adapterVersion", "baseMint", "baseVault", "canonicalMint
   "pool", "programId", "quoteMint", "quoteVault", "readPlan", "token2022Mint", "token2022PolicyHash", "validThroughSlot"] as const;
 const eligibleKeys = (pool: unknown): readonly string[] => [...ELIGIBLE_KEYS,
   ...(pool && typeof pool === "object" && "pointOnly" in pool ? ["pointOnly"] : []),
-  ...(pool && typeof pool === "object" && "boostVaultLamports" in pool ? ["boostVaultLamports", "maxBoostDriftBps"] : [])];
+  ...(pool && typeof pool === "object" && "boostVaultLamports" in pool ? ["boostVaultLamports", "maxBoostDriftBps", "pumpSwapBaseIsA"] : [])];
 const PLAN_KEYS = ["allAddresses", "auxiliary", "baseMint", "baseVault", "canonicalMint0", "canonicalMint1", "canonicalPairKey", "context",
   "descriptorHash", "descriptorId", "direction", "family", "planHash", "pool", "primaryDataSha256", "program", "quoteMint", "quoteVault", "schema"] as const;
 const CREATION_KEYS = ["adapterType", "adapterVersion", "bindingVariant", "bridgeOrWrapperGroup", "liquidityOwnerGroup",
@@ -1250,7 +1252,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
           evidenceHash: await evidenceHash({ cluster, candidate, creation, observedSlot: resolved.contextSlot, validThroughSlot }),
           ...(candidate.pointOnly ? { pointOnly: true as const } : {}),
           ...(candidate.boostVaultLamports !== undefined
-            ? { boostVaultLamports: candidate.boostVaultLamports, maxBoostDriftBps: candidate.maxBoostDriftBps! } : {}),
+            ? { boostVaultLamports: candidate.boostVaultLamports, maxBoostDriftBps: candidate.maxBoostDriftBps!, pumpSwapBaseIsA: candidate.pumpSwapBaseIsA! } : {}),
         };
       }))).filter((pool) => query.length === 0 || `${pool.family} ${pool.programId} ${pool.pool}`.toLowerCase().includes(query));
       const ineligiblePools = [...planIneligible, ...resolved.candidates.filter((entry): entry is Extract<typeof entry, { ineligible: MimirBetaIneligiblePool }> => "ineligible" in entry)
@@ -1311,7 +1313,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
           evidenceHash: await evidenceHash({ cluster, candidate, creation, observedSlot: resolved.contextSlot, validThroughSlot }),
           ...(candidate.pointOnly ? { pointOnly: true as const } : {}),
           ...(candidate.boostVaultLamports !== undefined
-            ? { boostVaultLamports: candidate.boostVaultLamports, maxBoostDriftBps: candidate.maxBoostDriftBps! } : {}),
+            ? { boostVaultLamports: candidate.boostVaultLamports, maxBoostDriftBps: candidate.maxBoostDriftBps!, pumpSwapBaseIsA: candidate.pumpSwapBaseIsA! } : {}),
         };
         const stable = (pool: MimirBetaEligiblePool) => ({
           eligibility: pool.eligibility, family: pool.family, programId: pool.programId, pool: pool.pool,
