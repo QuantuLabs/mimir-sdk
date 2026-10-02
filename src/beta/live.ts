@@ -865,7 +865,9 @@ async function prepareMimirBetaLiveRefreshInternal(
 
 export function prepareMimirBetaLiveRefresh(dependencies: MimirBetaLiveDependencies,
   args: PrepareMimirBetaLiveRefreshArgs): Promise<MimirBetaPreparedLiveRefresh> {
-  return prepareMimirBetaLiveRefreshInternal(dependencies, args).then(({ prepared }) => prepared);
+  const adapterType = args?.pools?.[args.sourceIndex]?.creation?.adapterType;
+  return prepareMimirBetaLiveRefreshInternal(dependencies, args, undefined, undefined,
+    adapterType === 4 || adapterType === 6 ? "confirmed" : "finalized").then(({ prepared }) => prepared);
 }
 
 export function prepareMimirBetaMonoPoolRefresh(dependencies: MimirBetaLiveDependencies,

@@ -398,9 +398,10 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
   const rpcAccount = (row: { owner: Address; executable: boolean; data: Uint8Array }) => ({ owner: row.owner, executable: row.executable, lamports: 1, data: [base64(row.data), "base64"] });
   const pending = <T>(value: T) => ({ send: async () => value });
   let blockhashCalls = 0; let simulationCalls = 0;
+  const sampledFamily = family === "raydium-amm-v4" || family === "pumpswap";
   const liveRpc: MimirBetaPlanningRpc = {
     getAccountInfo: (key) => pending({ context: { slot: 200 }, value: accountRows.has(key) ? rpcAccount(accountRows.get(key)!) : null }),
-    getMultipleAccounts: (keys) => pending({ context: { slot: 200 }, value: keys.map((key) => accountRows.has(key) ? rpcAccount(accountRows.get(key)!) : null) }),
+    getMultipleAccounts: (keys, config) => pending({ context: { slot: sampledFamily && (config as { commitment?: string } | undefined)?.commitment === "finalized" ? 100 : 200 }, value: keys.map((key) => accountRows.has(key) ? rpcAccount(accountRows.get(key)!) : null) }),
     getLatestBlockhash: () => { blockhashCalls += 1; return pending({ value: { blockhash: base.recentBlockhash, lastValidBlockHeight: 250 } }); },
     simulateTransaction: () => { simulationCalls += 1; return pending({ context: { slot: 200 }, value: { err: null, logs: [], unitsConsumed: 1 } }); },
   };
@@ -417,6 +418,7 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
     physicalCollection: addr(183), collectionPointer: "c1:bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", tokenProgramId: addr(184) },
     rpc: liveRpc, discovery }, { payer: addr(172), pools: [stalePool], sourceIndex: 0, minSlotGap: 1 });
   const prepared = await prepare();
+  if (sampledFamily) assert.equal((await prepare()).adapterType, pool.creation.adapterType);
   assert.equal(prepared.adapterType, pool.creation.adapterType);
   const adapterCounts = { 0: 7, 1: 7, 2: 5, 3: 4, 4: 6, 6: 7 } as const;
   assert.equal(prepared.transaction.instructions[0]!.accounts.length, (pool.creation.adapterType === 4 || pool.creation.adapterType === 6 ? 10 : 7) +
