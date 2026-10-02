@@ -168,6 +168,7 @@ import {
   verifyCpmmExecutableGeneration,
   verifyDammExecutableGeneration,
   verifyOrcaExecutableGeneration,
+  MIMIR_EXECUTABLE_GENERATION_PINS,
   mimirOrcaMarkerQuietInterval,
   RAYDIUM_CLMM_NATIVE_TWAP_SELECTION_LOOKBACK_SECS as MIXED_SUPPORT_MIN_AGE_SECS,
   computeMimirCpmmQuietContextHash,
@@ -858,10 +859,22 @@ export type AuthenticatedMimirLiveRefreshPlanV1 =
   | AuthenticatedMimirCpmmQuietSpotSnapshotRefreshPlanV2
   | AuthenticatedMimirMixedBoundedLiveRefreshPlanV1;
 
+export type MimirSourceApprovalIdentityV1 = Readonly<{
+  sourceIndex: number;
+  adapterType: number;
+  adapterVersion: number;
+  inputs: readonly (readonly [role: string, address: PublicKey, owner: PublicKey, executable: boolean])[];
+  temporalPolicies: readonly (readonly [proofFamily: "damm-temporal" | "cpmm-quiet", version: number, modulePda: PublicKey])[];
+  generationPolicies: readonly (readonly [program: PublicKey, programData: PublicKey, pinnedDeploymentSlot: bigint,
+    pinnedUpgradeAuthorityRule: "canonical-option", pinnedElfDigestOrNull: null,
+    observedGeneration: readonly [deploymentSlot: bigint, upgradeAuthorityOrNull: PublicKey | null] | null])[];
+}>;
+
 export interface AuthenticatedMimirMixedBoundedLiveRefreshPlanV1 extends MimirMixedBoundedLiveRefreshPlanV1 {
   readonly authorityVersion: typeof MIMIR_LIVE_REFRESH_AUTHORITY_VERSION;
   readonly builderVersions: AuthenticatedMimirTwapLiveRefreshPlanV1["builderVersions"];
   readonly payer: PublicKey;
+  readonly sourceApprovalIdentities: readonly MimirSourceApprovalIdentityV1[];
 }
 
 type PrivateMimirLiveRefreshAuthorityV1 = AuthenticatedMimirLiveRefreshPlanV1;
@@ -3738,6 +3751,12 @@ function verifyMixedSnapshotBytes(data: Uint8Array, projection: MimirMixedBounde
 export function captureAuthenticatedMimirMixedBoundedPlanForSigning(plan: MimirMixedBoundedLiveRefreshPlanV1,
   currentClock: MimirNativeCpmmPreloadedAccount): AuthenticatedMimirMixedBoundedLiveRefreshPlanV1 {
   const authority = captureAuthenticatedMimirLiveRefreshPlan(plan);
+  const identities = authority.sourceApprovalIdentities;
+  if (!Array.isArray(identities) || identities.length !== authority.accounts.sourceAccounts.length ||
+      identities.some((row, index) => row?.sourceIndex !== authority.accounts.sourceAccounts[index]!.sourceIndex ||
+        !Array.isArray(row.inputs) || !Array.isArray(row.temporalPolicies) || !Array.isArray(row.generationPolicies))) {
+    throw new Error("MissingMimirSourceApprovalIdentities");
+  }
   if (authority.proof.mode !== "mixedBounded" || !currentClock.address.equals(SYSVAR_CLOCK_ID) ||
       !currentClock.owner.equals(CLOCK_SYSVAR_OWNER) || currentClock.executable || currentClock.data.length !== 40) {
     throw new Error("InvalidMimirMixedSigningClock");
@@ -4301,8 +4320,30 @@ async function buildExistingMultiSourcePlan(
         sourceActivitySlot: 0n, actualPostRevisions: { twapRevision: twap.revision, snapshotRevision: postSnapshot.snapshotRevision } },
       mixedBounded: { ...projected, provenance, sourceKinds: wire.proofs.map(proof => proof.kind), preparedTail: tail,
         nativeOpeningMode: execution ? "execution" : "prepared", executionNativeTail } });
+    const shell = (role: string, value: Address) => { const row = before(value);
+      return [role, key(value), key(row.owner), row.executable] as const; };
+    const generation = (pin: readonly [Address, Address, bigint], valid: boolean) => {
+      const data = valid ? before(pin[1]).data : undefined;
+      return [key(pin[0]), key(pin[1]), pin[2], "canonical-option", null, data ? [new DataView(data.buffer, data.byteOffset).getBigUint64(4, true),
+        data[12] === 1 ? new PublicKey(data.subarray(13, 45)) : null] as const : null] as const;
+    };
+    const sourceApprovalIdentities = sourceConfigs.map((source, index) => {
+      const pool = pools[index]!, adapter = loaded.adapterAccounts[index]!, temporal = loaded.mixedTemporal[index], marker = loaded.mixedMarker[index];
+      const tailRoles = source.adapterType === 3 ? ["observation", "source-program", "source-program-data"] :
+        source.adapterType === 1 || source.adapterType === 2 ? ["observation"] : [];
+      const tail = tailRoles.length ? adapter.slice(-tailRoles.length) : [];
+      const orcaValid = !!marker && rows.has(marker.sourceProgram) && rows.has(marker.sourceProgramData) &&
+        verifyOrcaExecutableGeneration(before(marker.sourceProgram), before(marker.sourceProgramData));
+      return { sourceIndex: source.sourceIndex, adapterType: source.adapterType, adapterVersion: source.adapterVersion,
+        inputs: [shell("source-config", artifacts.artifacts[index]!.sourceConfig), shell("source-ring", artifacts.artifacts[index]!.sourceRing),
+          ...pool.creation.staticAccounts.map(entry => shell(entry.role, entry.address)),
+          ...tail.flatMap((value, offset) => rows.has(value) ? [shell(tailRoles[offset]!, value)] : [])],
+        temporalPolicies: temporal ? [[source.adapterType === 2 ? "cpmm-quiet" : "damm-temporal", temporal.version, key(temporal.module[0])] as const] : [],
+        generationPolicies: temporal ? [generation(MIMIR_EXECUTABLE_GENERATION_PINS[source.adapterType === 2 ? "cpmm" : "damm"], true)] :
+          marker ? [generation(MIMIR_EXECUTABLE_GENERATION_PINS.orca, orcaValid)] : [] };
+    });
     liveRefreshPlanAuthorities.set(publicPlan, cloneAuthorityGraph<AuthenticatedMimirMixedBoundedLiveRefreshPlanV1>({ ...publicPlan,
-      authorityVersion: MIMIR_LIVE_REFRESH_AUTHORITY_VERSION, payer: args.payer!,
+      authorityVersion: MIMIR_LIVE_REFRESH_AUTHORITY_VERSION, payer: args.payer!, sourceApprovalIdentities,
       builderVersions: { registryVersion: args.registryVersion, sourcingPlanId: sourcingPlan.planId,
         sourcingPlanVersion: sourcingPlan.planVersion, twapVersion: args.twapVersion, sourceRingVersion: sourcingPlan.ringVersion } }));
     return { plan: publicPlan, clock: { address: key(clockAddress), owner: key(clockAccount.owner), executable: false,

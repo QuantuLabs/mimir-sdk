@@ -1508,6 +1508,7 @@ const web3 = (value: ReturnType<typeof account>) => ({ owner: new PublicKey(valu
   lamports: 1, rentEpoch: 0, data: Buffer.from(value.data) });
 type RpcTrace = { method: string; commitment: unknown; minContextSlot?: number; addresses?: string[] };
 let rpcTrace: RpcTrace[] | null = null;
+let lastSourceApprovalIdentities: any;
 let ordinaryDerivationSource: Address | null = null;
 const connection = {
   getAccountInfo: async (key: PublicKey, commitment: unknown) => {
@@ -1800,7 +1801,7 @@ await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection, com
 // N79 F1–F4: complete public-envelope fixtures use real discovery, compilation and post-state verification.
 async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boolean; quorum?: number;
   mixed?: boolean; bounded?: boolean; unmatchedRoot?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
-  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; idleDlmm?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean; execution?: boolean; nativeWrite?: boolean; nativeWriteAll?: boolean; nativeOwner?: boolean; execution54?: boolean; codecRefusal?: boolean } = {}) {
+  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; idleDlmm?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean; execution?: boolean; nativeWrite?: boolean; nativeWriteAll?: boolean; nativeOwner?: boolean; cpmmUpgradeAuthority?: boolean; execution54?: boolean; codecRefusal?: boolean } = {}) {
   const contextSlot = options.reserveV3 ? 446192692n : BigInt(capture.contextSlot);
   const dammIndex = options.reserveV3 === 1 ? 0 : 2;
   const temporalIndices = options.reserveV3 === 1 ? [0] : [2, 3];
@@ -2229,6 +2230,10 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
       writeU64(data, 0, contextSlot - 1n); post.set(clock, { ...row, data });
     }
   }
+  if (options.cpmmUpgradeAuthority) for (const map of [rows, post]) {
+    const key = address("DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU"), row = map.get(key);
+    if (row) { const data = Uint8Array.from(row.data); data[12] = 1; data.fill(7, 13, 45); map.set(key, { ...row, data }); }
+  }
   if (options.nativeWrite) { const row = post.get(pools[0]!.pool)!, data = Uint8Array.from(row.data); data[data.length - 1] ^= 1; post.set(pools[0]!.pool, { ...row, data }); }
   if (options.nativeWriteAll) for (const value of new Set(pools.flatMap(pool => [pool.pool, pool.baseVault, pool.quoteVault]))) {
     const row = post.get(value); if (!row?.data.length) continue; const data = Uint8Array.from(row.data); data[data.length - 1] ^= 1; post.set(value, { ...row, data });
@@ -2380,7 +2385,25 @@ if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Num
     assert.deepEqual(plan.liveAfterSimulation.twap, plan.liveBeforeBuild.twap);
     assert.equal(captureAuthenticatedMimirLiveRefreshPlan(plan).proof.mode, "mixedBounded");
     const { captureAuthenticatedMimirMixedBoundedPlanForSigning } = await import("../src/liveRefresh.js");
-    assert.equal(captureAuthenticatedMimirMixedBoundedPlanForSigning(plan, envelope.clock).proof.mode, "mixedBounded");
+    const signed = captureAuthenticatedMimirMixedBoundedPlanForSigning(plan, envelope.clock);
+    assert.equal(signed.proof.mode, "mixedBounded");
+    const identities = signed.sourceApprovalIdentities;
+    assert.deepEqual(identities.map(row => row.sourceIndex), plan.accounts.sourceAccounts.map(row => row.sourceIndex));
+    assert.deepEqual(identities.map(row => row.sourceIndex), identities.map((_, index) => index));
+    for (const row of identities) {
+      assert.deepEqual(row.inputs.slice(0, 2).map(input => input[0]), ["source-config", "source-ring"]);
+      assert.ok(row.inputs.length > 2 && row.inputs.every(input => input.length === 4));
+      if (row.adapterType === 2 || row.adapterType === 7)
+        assert.equal(row.temporalPolicies.length, 1);
+      else assert.equal(row.temporalPolicies.length, 0);
+      if (row.adapterType === 2 || row.adapterType === 7 || row.adapterType === 0 && row.adapterVersion === 0) {
+        assert.equal(row.generationPolicies.length, 1);
+        assert.equal(row.generationPolicies[0]![3], "canonical-option");
+      } else assert.equal(row.generationPolicies.length, 0);
+    }
+    if (plan.mixedBounded.sourceKinds.includes(7))
+      assert.ok(identities.some(row => row.generationPolicies[0]?.[5] !== null));
+    lastSourceApprovalIdentities = identities;
     if (options.clmmClock?.token2022 && options.clmmClock.expiry === 1170n) {
       const beforeExpiry = Uint8Array.from(envelope.clock.data), v = new DataView(beforeExpiry.buffer);
       v.setBigInt64(32, 1164n, true);
@@ -2465,6 +2488,22 @@ for (const clmmClock of [{ prepared: 1136n, executed: 1137n }, { prepared: 1150n
   { prepared: 1150n, executed: 1151n, token2022: true, expiry: 1170n }])
   await correctedMultiEnvelope({ bounded: true, clmmClock, execution: true });
 await correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1150n, executed: 1151n, token2022: true }, execution: true, nativeWrite: true });
+{
+  const identities = async (options: Parameters<typeof correctedMultiEnvelope>[0]) => {
+    await correctedMultiEnvelope(options); return lastSourceApprovalIdentities as any[]; };
+  const execution3 = { bounded: true, clmmClock: { prepared: 1150n, executed: 1151n, token2022: true }, execution: true } as const;
+  const three = await identities(execution3);
+  assert.equal(three.length, 3);
+  assert.deepEqual(await identities({ ...execution3, nativeWrite: true }), three);
+  const four = await identities({ bounded: true });
+  assert.deepEqual(four.map(row => row.adapterType), [0, 0, 7, 2]);
+  assert.deepEqual(await identities({ bounded: true, clmmClock: { prepared: 1136n, executed: 1137n } }),
+    await identities({ bounded: true, clmmClock: { prepared: 1150n, executed: 1151n } }));
+  const upgraded = await identities({ bounded: true, cpmmUpgradeAuthority: true });
+  assert.notDeepEqual(upgraded, four);
+  assert.deepEqual(upgraded.map(row => row.inputs), four.map(row => row.inputs));
+  console.log("N455 source approval identities: 3/4-source complete+ordered, native-byte stable, generation-sensitive");
+}
 await assert.rejects(correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1150n, executed: 1151n, token2022: true }, nativeWrite: true }),
   (error: any) => error?.details?.reason === "source-drift" || /source-drift/.test(String(error?.message)));
 {
