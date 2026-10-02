@@ -3,6 +3,7 @@ import { decodeMimirBrowserSourceRingV1,
   decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
 import { MIMIR_SAMPLED_SOURCE_ADAPTERS, type MimirSampledReadinessStatus } from "../internal/sampledTemporalCore.js";
 import { deriveMimirBetaPda, mimirBetaHashv } from "./abi.js";
+import { mimirTemporalModeFromSourceFlags } from "../internal/currentPointCore.js";
 import { addressBytes, bytesEqual, isZeroBytes, utf8 } from "./bytes.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { betaError } from "./errors.js";
@@ -122,14 +123,15 @@ export function decodeMimirBetaLiveSource(data: Uint8Array) {
     poolOrMarket: bytes(data, SOURCE.poolOrMarket), baseVault: bytes(data, SOURCE.baseVault), quoteVault: bytes(data, SOURCE.quoteVault),
     baseMint: bytes(data, SOURCE.baseMint), quoteMint: bytes(data, SOURCE.quoteMint), tokenProgram: bytes(data, SOURCE.tokenProgram),
     vaultAuthority: bytes(data, SOURCE.vaultAuthority), sourceConfigRevision: u64(data, SOURCE.sourceConfigRevision),
-    sourceSetRevision: u64(data, SOURCE.sourceSetRevision), bump: data[SOURCE.bump]! };
+    sourceSetRevision: u64(data, SOURCE.sourceSetRevision), bump: data[SOURCE.bump]!, flags: view(data).getUint32(12, true) };
+  const temporalMode = mimirTemporalModeFromSourceFlags(decoded.flags, decoded.adapterType, decoded.adapterVersion);
   if (!knownAdapter(decoded.adapterType) || !sourceAdapterSupportsVersion(decoded.adapterType, decoded.adapterVersion) || decoded.status > 2 || decoded.direction > 1 || decoded.sourceIndex > 63 ||
       decoded.maxSourceWeightBps === 0 || decoded.maxSourceWeightBps > 10_000 || decoded.minLiquidityNative === 0n ||
       decoded.minDepthTo50BpsNative === 0n || isZeroBytes(decoded.programId) || isZeroBytes(decoded.poolOrMarket) ||
       isZeroBytes(decoded.baseMint) || isZeroBytes(decoded.quoteMint) || bytesEqual(decoded.baseMint, decoded.quoteMint)) {
     throw new Error("InvalidSourceConfig");
   }
-  return decoded;
+  return { ...decoded, temporalMode };
 }
 
 export function decodeMimirBetaLiveRing(data: Uint8Array) {

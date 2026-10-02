@@ -411,6 +411,8 @@ export interface SourceConfigHeader {
   sourceConfigRevision: bigint;
   sourceSetRevision: bigint;
   bump: number;
+  flags: number;
+  temporalMode: "sampled-interval" | "current-point";
 }
 
 export interface CompactSourceConfigArgs {

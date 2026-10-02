@@ -2,6 +2,7 @@ import type { Address } from "@solana/kit";
 import { sha256 } from "@noble/hashes/sha256";
 import { canonicalAddress, freshNumberRecord } from "./canonicalAuthority.js";
 import { decodeMimirSampledSource6Snapshot } from "./sampledTemporalCore.js";
+import { mimirTemporalModeFromSourceFlags, type MimirTemporalMode } from "./currentPointCore.js";
 import { SourceDirection } from "../sourceDirection.js";
 import type { MimirBetaInstruction } from "../beta/types.js";
 import type {
@@ -2643,9 +2644,12 @@ export function decodeSourceConfigHeader(input: Uint8Array): SourceConfigHeader 
     sourceConfigRevision: readU64(data, SOURCE_OFFSETS.sourceConfigRevision),
     sourceSetRevision: readU64(data, SOURCE_OFFSETS.sourceSetRevision),
     bump: data[SOURCE_OFFSETS.bump],
+    flags: readU32(data, SOURCE_OFFSETS.flags),
+    temporalMode: "sampled-interval" as MimirTemporalMode,
   };
 
   if (!isKnownSourceAdapterType(header.adapterType)) throw new Error("InvalidEnum");
+  header.temporalMode = mimirTemporalModeFromSourceFlags(header.flags, header.adapterType, header.adapterVersion);
   validateEnum(header.status, SourceStatus.Paused);
   validateEnum(header.direction, SourceDirection.QuotePerBase);
   if (header.sourceIndex > MAX_SOURCE_INDEX) throw new Error("InvalidSourceConfig");

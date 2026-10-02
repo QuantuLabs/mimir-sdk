@@ -27,3 +27,32 @@ assert.equal(api.mimirCurrentPointCaps({ floorNative: 1_000_000_000n, quoteDecim
 assert.throws(() => api.mimirCurrentPointCaps({ floorNative: 1n, quoteDecimals: 9 }));
 assert.equal(api.mimirCurrentPointFloorBudget([9n, 3n, 7n]), 3n);
 console.log(`current point: ${checks} vector checks`);
+
+import { decodeMimirBetaLiveSource } from "../src/beta/liveAbi.js";
+import { encodeMimirBetaCompactSource } from "../src/beta/abi.js";
+import { decodeSourceConfigHeader } from "../src/internal/nativeMonoRefreshCore.js";
+const sourceAccount = (adapterType: number, adapterVersion: number, flags: number) => {
+  const d = new Uint8Array(384), v = new DataView(d.buffer);
+  d.set(new TextEncoder().encode("MIMIRSRC")); v.setUint16(10, 384, true); v.setUint32(12, flags, true);
+  d.fill(1, 16, 48); d[49] = adapterType; d[51] = 1; v.setUint16(52, adapterVersion, true); v.setUint16(70, 10_000, true);
+  d[72] = 1; d[88] = 1; d.fill(2, 104, 168); d.fill(3, 232, 264); d.fill(4, 264, 296);
+  return d;
+};
+assert.equal(decodeMimirBetaLiveSource(sourceAccount(4, 0, 1)).temporalMode, "current-point");
+assert.equal(decodeMimirBetaLiveSource(sourceAccount(6, 1, 1)).temporalMode, "current-point");
+assert.equal(decodeMimirBetaLiveSource(sourceAccount(4, 0, 0)).temporalMode, "sampled-interval");
+assert.equal(decodeSourceConfigHeader(sourceAccount(6, 0, 1)).temporalMode, "current-point");
+for (const [t, ver, f] of [[2, 0, 1], [4, 0, 2], [6, 0, 0x80]] as const) {
+  assert.throws(() => decodeMimirBetaLiveSource(sourceAccount(t, ver, f)));
+  assert.throws(() => decodeSourceConfigHeader(sourceAccount(t, ver, f)));
+}
+const key = "11111111111111111111111111111112" as never;
+const compact = (adapterType: 2 | 4, temporalMode?: api.MimirTemporalMode) => encodeMimirBetaCompactSource({ feedId: key, sourceIndex: 0,
+  adapterType, direction: 1, adapterVersion: 0, venueGroup: 0, operatorGroup: 0, liquidityOwnerGroup: 0, routeCorrelationGroup: 0,
+  quoteAssetGroup: 0, bridgeOrWrapperGroup: 0, oracleSourceClass: 0, upgradeAuthorityGroup: 0, maxSourceWeightBps: 10_000,
+  minLiquidityNative: 1n, minDepthTo50BpsNative: 1n, programId: key, poolOrMarket: key, baseVault: key, quoteVault: key,
+  tokenProgram: key, vaultAuthority: key, sourceConfigRevision: 1n, sourceSetRevision: 1n, temporalMode });
+assert.equal(compact(4, "current-point")[34], 0x81);
+assert.equal(compact(4)[34], 1);
+assert.equal(compact(4, "current-point").length, 295);
+assert.throws(() => compact(2, "current-point"));

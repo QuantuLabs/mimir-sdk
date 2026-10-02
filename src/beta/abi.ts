@@ -13,6 +13,7 @@ import { sourceAdapterSupportsVersion, type MimirBetaAdapterType, type MimirBeta
 import type { MimirBetaEligiblePool } from "./discovery.js";
 import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "./capture.js";
 import { freshNumberRecord } from "../internal/canonicalAuthority.js";
+import { computeMimirCurrentPointSourceLeaf, mimirCurrentPointAdmitted, packMimirCompactDirection, type MimirTemporalMode } from "../internal/currentPointCore.js";
 
 const SourceDirection = freshNumberRecord("SourceDirection");
 
@@ -449,12 +450,15 @@ export interface MimirBetaCompactSourceArgs {
   readonly vaultAuthority: Address;
   readonly sourceConfigRevision: bigint;
   readonly sourceSetRevision: bigint;
+  readonly temporalMode?: MimirTemporalMode;
 }
 
 export function encodeMimirBetaCompactSource(args: MimirBetaCompactSourceArgs): Uint8Array {
   integer(args.sourceIndex, 4, "source index");
   if (![0, 1, 2, 3, 4, 6, 7].includes(args.adapterType) || (args.direction !== 0 && args.direction !== 1) ||
-      !sourceAdapterSupportsVersion(args.adapterType, args.adapterVersion)) {
+      !sourceAdapterSupportsVersion(args.adapterType, args.adapterVersion) ||
+      (args.temporalMode === "current-point" && !mimirCurrentPointAdmitted(args.adapterType, args.adapterVersion)) ||
+      (args.temporalMode !== undefined && args.temporalMode !== "current-point" && args.temporalMode !== "sampled-interval")) {
     betaError("INVALID_ARGUMENT", "source adapter fields invalid");
   }
   const groups = [args.venueGroup, args.operatorGroup, args.liquidityOwnerGroup, args.routeCorrelationGroup,
@@ -468,7 +472,7 @@ export function encodeMimirBetaCompactSource(args: MimirBetaCompactSourceArgs): 
   const out = new Uint8Array(295);
   let offset = 0;
   offset = put(out, offset, addressBytes(args.feedId)); out[offset++] = args.sourceIndex; out[offset++] = args.adapterType;
-  out[offset++] = args.direction; offset = putU16(out, offset, args.adapterVersion);
+  out[offset++] = packMimirCompactDirection(args.direction, args.temporalMode); offset = putU16(out, offset, args.adapterVersion);
   for (const value of groups) offset = putU16(out, offset, value);
   offset = putU128(out, offset, args.minLiquidityNative); offset = putU128(out, offset, args.minDepthTo50BpsNative);
   for (const value of [args.programId, args.poolOrMarket, args.baseVault, args.quoteVault, args.tokenProgram, args.vaultAuthority]) {
@@ -695,6 +699,7 @@ async function sourceSemanticLeaf(args: {
   offset = putU64(material, offset, source.sourceConfigRevision); offset = putU64(material, offset, source.sourceSetRevision);
   material[offset++] = args.bump;
   if (offset !== material.length) betaError("PROGRAM_ABI_MISMATCH", "source semantic leaf length mismatch");
+  if (source.temporalMode === "current-point") return computeMimirCurrentPointSourceLeaf(material);
   return mimirBetaHashv([utf8("MIMIR_SOURCE_CONFIG_LEAF_V1"), material]);
 }
 
@@ -768,6 +773,8 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
   /** @internal Exact decoded on-chain headers when reconstructing an existing source set. */
   readonly authoritativeSources?: readonly MimirBetaCompactSourceArgs[];
   readonly twapVersion?: number;
+  /** Applies to AMMv4/PumpSwap sources only; other families keep sampled-interval. */
+  readonly temporalMode?: MimirTemporalMode;
 }): Promise<Readonly<{
   sourceSetRoot: Uint8Array;
   staticAccountsRoot: Uint8Array;
@@ -829,6 +836,8 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
       programId: pool.programId, poolOrMarket: pool.pool, baseVault: pool.baseVault, quoteVault: pool.quoteVault,
       tokenProgram: pool.creation.tokenProgramId, vaultAuthority: pool.creation.vaultAuthority,
       sourceConfigRevision: 1n, sourceSetRevision: 1n,
+      ...(args.temporalMode === "current-point" && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion)
+        ? { temporalMode: "current-point" as const } : {}),
     };
     const semanticLeaf = await sourceSemanticLeaf({ source, baseMint: args.baseMint, quoteMint: args.quoteMint, bump });
     const staticFacts = pool.creation.staticAccounts.map((account) => facts.get(account.address) ?? betaError("CREATION_CONTEXT_REQUIRED", "static account fact missing", account.address));
