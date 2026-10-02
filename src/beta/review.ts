@@ -1,3 +1,4 @@
+import type { MimirSampledReadiness } from "../internal/sampledTemporalCore.js";
 import type { Address } from "@solana/kit";
 import { bytesEqual, canonicalJson, concatBytes, domainHash, fromBase64, base64, hex, sha256, utf8 } from "./bytes.js";
 import { sha256 as sha256Sync } from "@noble/hashes/sha2.js";
@@ -515,6 +516,9 @@ export interface MimirBetaPreparedCreation {
   readonly plan: MimirBetaUnsignedPlan;
   readonly reconciliation: MimirBetaCreationReconciliation;
   readonly next: MimirBetaPreparedStep | null;
+  /** Present only for zero-fee AMM-v4/PumpSwap feeds: activation omits tag 82; publish with tag 83 kind 9 once ready. */
+  readonly snapshot?: "warming";
+  readonly readiness?: MimirSampledReadiness;
 }
 
 export interface MimirBetaPreparedConfiguredCompositeActivation extends MimirBetaPreparedCreation {

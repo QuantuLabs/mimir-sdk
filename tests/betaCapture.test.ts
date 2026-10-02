@@ -567,6 +567,13 @@ for (const family of ["raydium-amm-v4", "pumpswap"] as const) {
 }
 
 const ammV4 = await makeBetaCaptureFixture("raydium-amm-v4", { seed: 34 });
+const ammPositive = await decodeMimirBetaCaptureCandidate(ammV4.input);
+assert.equal(ammPositive.pointOnly, undefined);
+const ammZeroFee = await decodeMimirBetaCaptureCandidate(replaceRow(ammV4, ammV4.input.expectedPlan.pool, (row) => {
+  const data = row.data.slice(); new DataView(data.buffer).setBigUint64(144, 0n, true); return { ...row, data };
+}));
+assert.equal(ammZeroFee.pointOnly, true);
+assert.notEqual(ammZeroFee.capacityHash, ammPositive.capacityHash);
 const ammProgram = ammV4.fixtureAccounts.find((row) => row.fixtureRole === "market-program")!;
 const ammAdministrativeOwner = "GThUX1Atko4tqhN2NaiTazWSeFWMuiUvfFnyJyUghFMJ" as Address;
 await rejects(replaceRow(ammV4, ammProgram.address, (row) => ({ ...row, executable: false })), ["ACCOUNT_MALFORMED"]);
@@ -654,11 +661,11 @@ const currentUsdc = await currentPumpInput({
   regular: [{ threshold: 0n, fees: [0n, 0n, 0n] }],
   stable: [{ threshold: 10n, fees: [10n, 0n, 0n] }],
 });
-await decodeMimirBetaCaptureCandidate(currentUsdc);
-await rejects(await currentPumpInput({
+assert.equal((await decodeMimirBetaCaptureCandidate(currentUsdc)).pointOnly, undefined);
+assert.equal((await decodeMimirBetaCaptureCandidate(await currentPumpInput({
   quoteMint: address(MIMIR_MAINNET_USDC_MINT.toBase58()),
   regular: [{ threshold: 0n, fees: [0n, 0n, 0n] }],
-}));
+}))).pointOnly, true);
 await decodeMimirBetaCaptureCandidate(await currentPumpInput({
   regular: [{ threshold: 0n, fees: [0n, 0n, 0n] }],
   stable: [{ threshold: 10n, fees: [0n, 0n, 0n] }],

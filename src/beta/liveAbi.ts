@@ -1,12 +1,14 @@
 import type { Address } from "@solana/kit";
 import { decodeMimirBrowserSourceRingV1,
   decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
-import { MIMIR_SAMPLED_SOURCE_ADAPTERS } from "../internal/sampledTemporalCore.js";
+import { MIMIR_SAMPLED_SOURCE_ADAPTERS, type MimirSampledReadinessStatus } from "../internal/sampledTemporalCore.js";
 import { deriveMimirBetaPda, mimirBetaHashv } from "./abi.js";
 import { addressBytes, bytesEqual, isZeroBytes, utf8 } from "./bytes.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { betaError } from "./errors.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAdapterType, type MimirBetaAdapterVersion, type MimirBetaInstruction } from "./types.js";
+
+const SYSVAR_INSTRUCTIONS_ID = "Sysvar1nstructions1111111111111111111111111" as Address;
 
 const U64_MAX = (1n << 64n) - 1n;
 const M01_PRICE_MAX_X64 = ((1n << 128n) - 1n) / 300n;
@@ -173,6 +175,31 @@ export function buildMimirBetaClassicAtomicLiteSnapshotInstruction(args: Readonl
       { address: sourceConfig, isSigner: false, isWritable: false }, { address: sourceRing, isSigner: false, isWritable: false },
     ]),
   ], data };
+}
+
+export async function buildMimirBetaSampledSnapshotInstruction(args: Readonly<{
+  programId: Address; snapshot: Address; feedConfig: Address; registry: Address; sourcingPlan: Address;
+  sources: readonly Readonly<{ sourceConfig: Address; sourceRing: Address; sourceIndex: number; adapterType: MimirBetaAdapterType }>[];
+  feedId: Uint8Array; maxObservationAgeSlots: number; previousSnapshotRevision: bigint; nextSnapshotRevision: bigint;
+  expectedSourceSetRevision: bigint; expectedPlanHash: Uint8Array; readiness: Readonly<{ status: MimirSampledReadinessStatus }>;
+}>): Promise<MimirBetaInstruction> {
+  if (args.readiness.status !== "ready") betaError("PLAN_STALE", "sampled source history is not ready for tag-83 kind-9 publication");
+  const tails = await Promise.all(args.sources.map(async (source) => {
+    const sampled = source.adapterType === 4 || source.adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[source.adapterType] : null;
+    if (!sampled || !Number.isInteger(source.sourceIndex) || source.sourceIndex < 0 || source.sourceIndex > 4) {
+      return betaError("PROGRAM_ABI_MISMATCH", "tag-83 kind-9 requires AMM-v4/PumpSwap sources");
+    }
+    const [module] = await deriveMimirBetaPda({ programId: args.programId, seed: "source_temporal",
+      values: [args.feedId, Uint8Array.of(source.sourceIndex), Uint8Array.of(4, 0)] });
+    return [module, sampled.program as Address, sampled.programData as Address];
+  }));
+  const base = buildMimirBetaClassicAtomicLiteSnapshotInstruction(args);
+  const data = new Uint8Array(base.data.length + 3 * args.sources.length);
+  data.set(base.data); data[0] = 83;
+  for (let index = 0; index < args.sources.length; index += 1) data[base.data.length + 3 * index] = 9;
+  const read = (address: Address) => ({ address, isSigner: false, isWritable: false });
+  return { programAddress: args.programId, accounts: [...base.accounts.slice(0, 4), read(SYSVAR_INSTRUCTIONS_ID),
+    ...base.accounts.slice(4), ...tails.flat().map(read)], data };
 }
 
 export function buildMimirBetaCompositeSnapshotV1Instruction(args: Readonly<{

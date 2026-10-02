@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaSampledSnapshotInstruction } from "../src/beta/liveAbi.js";
+import { decodeRefreshClassicMixedBoundedSnapshotV1Data } from "../src/instructions.js";
 import fs from "node:fs";
 import { webcrypto } from "node:crypto";
 import { address, getProgramDerivedAddress, type Address } from "@solana/kit";
@@ -1457,6 +1459,23 @@ assert.equal(pumpswapV1Prepared.next!.step.expectedWrites.find((write) => write.
 assert.deepEqual(pumpswapV1Prepared.selectedPools?.[0]!.creation.staticAccounts.map((entry) => entry.role),
   ["base-mint", "quote-mint", "base-vault", "quote-vault", "pool", "global-config", "fee-config"]);
 assert.ok(pumpswapV1Prepared.plan.steps.length > 0, "prepared PumpSwap V1 Simple feed with bound metadata base");
+const tags = (prepared: typeof pumpswapV1Prepared) => prepared.next!.transaction.instructions
+  .filter((instruction) => instruction.programAddress === prepared.plan.programId).map((instruction) => instruction.data[0]);
+assert.ok(tags(pumpswapV1Prepared).includes(82), "positive-fee PumpSwap activation fuses tag 82");
+assert.equal(pumpswapV1Prepared.snapshot, undefined);
+const pumpswapV1Repeat = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+  creationBoundary: { source: "pumpswap-v1", token2022Side: "base" },
+});
+assert.equal(pumpswapV1Repeat.next!.transaction.messageHash, pumpswapV1Prepared.next!.transaction.messageHash);
+const zeroFeePrepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+  creationBoundary: { source: "pumpswap-v1", token2022Side: "base" },
+  pools: [{ ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true }],
+});
+assert.ok(!tags(zeroFeePrepared).includes(82), "zero-fee PumpSwap activation omits tag 82");
+assert.ok(tags(zeroFeePrepared).includes(77), "zero-fee PumpSwap activation still writes its point-only ring");
+assert.equal(zeroFeePrepared.snapshot, "warming");
+assert.deepEqual([zeroFeePrepared.readiness?.status, zeroFeePrepared.readiness?.requiredCount,
+  zeroFeePrepared.readiness?.requiredSpanSeconds], ["warming", 13, 120n]);
 const dlmmV1Pool: MimirBetaEligiblePool = {
   ...pumpswapV1Prepared.selectedPools![0]!, family: "meteora-dlmm", programId: address(String(METEORA_DLMM_PROGRAM_ID)),
   pool: addr(50), descriptorId: "fixture-dlmm-v1", descriptorHash: "d".repeat(64),
@@ -3202,5 +3221,25 @@ await assert.rejects(() => verifyExactLock(collateralLockData(compositeFinalized
 const driftedCompositeLock = collateralLockData(compositeFinalizedSlot, compositeFinalizedBlockTime);
 driftedCompositeLock[159] ^= 1;
 await assert.rejects(() => verifyExactLock(driftedCompositeLock), /account data postcondition hash mismatch/);
+
+const sampledArgs = { programId: addr(1), snapshot: addr(60), feedConfig: addr(61), registry: addr(62), sourcingPlan: addr(63),
+  sources: [{ sourceConfig: addr(64), sourceRing: addr(65), sourceIndex: 0, adapterType: 6 as const },
+    { sourceConfig: addr(66), sourceRing: addr(67), sourceIndex: 1, adapterType: 4 as const }],
+  feedId: new Uint8Array(32).fill(7), maxObservationAgeSlots: 150, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
+  expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32).fill(9) };
+await assert.rejects(() => buildMimirBetaSampledSnapshotInstruction({ ...sampledArgs, readiness: { status: "warming" } }), code("PLAN_STALE"));
+await assert.rejects(() => buildMimirBetaSampledSnapshotInstruction({ ...sampledArgs, readiness: { status: "ready" },
+  sources: [{ ...sampledArgs.sources[0]!, adapterType: 7 as never }] }), code("PROGRAM_ABI_MISMATCH"));
+const sampledPublish = await buildMimirBetaSampledSnapshotInstruction({ ...sampledArgs, readiness: { status: "ready" } });
+const sampledDecoded = decodeRefreshClassicMixedBoundedSnapshotV1Data(sampledPublish.data);
+assert.deepEqual(sampledDecoded.proofs, [{ kind: 9 }, { kind: 9 }]);
+assert.equal(sampledDecoded.sourceCount, 2);
+assert.deepEqual(sampledPublish.data.subarray(1, 92), buildMimirBetaClassicAtomicLiteSnapshotInstruction(sampledArgs).data.subarray(1));
+assert.equal(sampledPublish.accounts.length, 4 + 1 + 4 + 6);
+assert.equal(sampledPublish.accounts[4]!.address, "Sysvar1nstructions1111111111111111111111111");
+assert.deepEqual(sampledPublish.accounts.slice(9).map((account) => account.address).filter((_, index) => index % 3 !== 0),
+  ["pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA", "6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc",
+    "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8", "A7ZG7ByDi8DpzT9Ab7CiXhvgYTJQmaDPJkMDoPitaCQV"]);
+assert.ok(sampledPublish.accounts.every((account, index) => account.isWritable === (index === 0) && !account.isSigner));
 
 console.log("beta creation-stage tests passed");

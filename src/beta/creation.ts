@@ -106,6 +106,7 @@ import type { MimirBetaAccount, MimirBetaInstruction } from "./types.js";
 import type { MimirBetaEligiblePool, MimirBetaPoolCreationBinding, MimirBetaPoolDiscovery } from "./discovery.js";
 import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, prepareMimirBetaMonoPoolRefreshEvidence } from "./live.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
+import { initialMimirSampledReadiness } from "../internal/sampledTemporalCore.js";
 
 const U64_MAX = (1n << 64n) - 1n;
 const U128_MAX = (1n << 128n) - 1n;
@@ -1554,12 +1555,16 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     previousSnapshotRevision: previousRevision, nextSnapshotRevision: previousRevision + 1n, expectedSourceSetRevision: 1n, expectedPlanHash: planHash,
   });
   const readySnapshotInstruction = buildReadySnapshotInstruction();
-  const activationOutputSpecs = (ready = true): readonly ExpectedTransitionSpec[] => [
+  const sampledWarming = assemblyMode === false && selectedPools.some((pool) => pool.pointOnly === true &&
+    (pool.creation.adapterType === 4 || pool.creation.adapterType === 6));
+  const readySnapshotInstructions = sampledWarming ? [] : [readySnapshotInstruction];
+  const warming = sampledWarming ? { snapshot: "warming" as const, readiness: initialMimirSampledReadiness() } : {};
+  const activationOutputSpecs = (ready = true, snapshotReady = ready && !sampledWarming): readonly ExpectedTransitionSpec[] => [
     accountTransition(pdas.feed[0], "create", dependencies.deployment.mimirProgramId, 352, "create immutable-identity classic feed", "classic-feed-v1"),
     accountTransition(pdas.sourcingPlan[0], "create", dependencies.deployment.mimirProgramId, 320, "create canonical sourcing plan"),
     accountTransition(pdas.twap[0], "create", dependencies.deployment.mimirProgramId, 640, "create awaiting-refresh TWAP sentinel", "feed-twap-sentinel-v0"),
     accountTransition(pdas.snapshot[0], "create", dependencies.deployment.mimirProgramId, 512,
-      ready ? "create ready Atomic-Lite snapshot" : "create awaiting-refresh snapshot sentinel", ready ? "feed-snapshot-v0" : undefined),
+      snapshotReady ? "create ready Atomic-Lite snapshot" : "create awaiting-refresh snapshot sentinel", snapshotReady ? "feed-snapshot-v0" : undefined),
     accountTransition(pdas.collateralLock[0], "create", dependencies.deployment.mimirProgramId, 160, "create collateral lock",
       "mimir-exact-layout-v1"),
     assemblyMode !== false
@@ -1590,11 +1595,11 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   if (assemblyMode === false) {
     try {
       await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: "11111111111111111111111111111111",
-        lastValidBlockHeight: 0n, instructions: [...activationCoreInstructions, ...readyInstructions, readySnapshotInstruction] });
+        lastValidBlockHeight: 0n, instructions: [...activationCoreInstructions, ...readyInstructions, ...readySnapshotInstructions] });
     } catch (error) {
       if (!(error instanceof MimirBetaError) || error.code !== "TRANSACTION_TOO_LARGE") throw error;
       await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: "11111111111111111111111111111111",
-        lastValidBlockHeight: 0n, instructions: [...readyInstructions, readySnapshotInstruction] });
+        lastValidBlockHeight: 0n, instructions: [...readyInstructions, ...readySnapshotInstructions] });
       readinessFused = false;
     }
   }
@@ -1624,7 +1629,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   const reconciliation = reconcileStepReceipts({ draftHash: draft.draftHash, steps, receipts: args.receipts ?? [],
     observations: args.observations ?? [], observedSlot: context.slot });
   const step = steps.find((candidate) => candidate.stepId === reconciliation.nextStepId) ?? null;
-  if (!step || reconciliation.action !== "review-next-step" && reconciliation.action !== "retry-once") return preparedBase({ draft, selectedPools: draftPools, plan, reconciliation, next: null });
+  if (!step || reconciliation.action !== "review-next-step" && reconciliation.action !== "retry-once") return { ...preparedBase({ draft, selectedPools: draftPools, plan, reconciliation, next: null }), ...warming };
   const selectClassicStep = (candidate: MimirBetaPlanStep): FundingStepSelection & { readonly transientAddresses: readonly Address[] } => {
     let instructions: readonly MimirBetaInstruction[];
     let specs: readonly ExpectedTransitionSpec[];
@@ -1639,12 +1644,12 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       608 + selectedPools.length * 392, `append canonical source ${index}`)];
     } else if (candidate.stepId === "classic:activate") {
     if (selectedPools.length === 1) {
-      instructions = readinessFused ? [...activationCoreInstructions, ...readyInstructions, readySnapshotInstruction] : activationCoreInstructions;
+      instructions = readinessFused ? [...activationCoreInstructions, ...readyInstructions, ...readySnapshotInstructions] : activationCoreInstructions;
       specs = [...identityTransitionSpecs(dependencies, agent, args.identity.asset), ...collateralSpecs(4),
         ...activationOutputSpecs(readinessFused)];
       transientAddresses = [proposal];
     } else {
-      instructions = readinessFused ? [...activationCoreInstructions, ...readyInstructions, readySnapshotInstruction] : activationCoreInstructions;
+      instructions = readinessFused ? [...activationCoreInstructions, ...readyInstructions, ...readySnapshotInstructions] : activationCoreInstructions;
       specs = activationSpecs(2, readinessFused);
     }
     } else if (candidate.stepId.startsWith("classic:source-initialize:")) {
@@ -1653,12 +1658,12 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     specs = [sourceRingTransition(artifact.sourceRing, "write", dependencies.deployment.mimirProgramId, artifact.source.adapterType,
       `initialize ready source ring ${index}`)];
     } else if (candidate.stepId === "classic:ready") {
-    instructions = [...readyInstructions, readySnapshotInstruction];
+    instructions = [...readyInstructions, ...readySnapshotInstructions];
     specs = [...sourceArtifacts.artifacts.map((artifact) => sourceRingTransition(artifact.sourceRing, "write",
       dependencies.deployment.mimirProgramId, artifact.source.adapterType,
       `refresh ready source ring ${artifact.source.sourceIndex}`)),
-      accountTransition(pdas.snapshot[0], "write", dependencies.deployment.mimirProgramId, 512,
-        "write ready Atomic-Lite snapshot", "feed-snapshot-v0")];
+      ...sampledWarming ? [] : [accountTransition(pdas.snapshot[0], "write", dependencies.deployment.mimirProgramId, 512,
+        "write ready Atomic-Lite snapshot", "feed-snapshot-v0")]];
     } else betaError("PROGRAM_ABI_MISMATCH", "unknown classic beta step");
     return { instructions, specs, transientAddresses,
       ...(transientAddresses.length ? { rentSpecs: proposalSpecs } : {}),
@@ -1696,7 +1701,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     transientAddresses, target });
   assertRetryReviewBinding({ action: reconciliation.action, receipts: args.receipts ?? [], next });
   const reviewedPlan = { ...plan, steps: plan.steps.map((candidate) => candidate.stepId === next.step.stepId ? next.step : candidate) };
-  return preparedBase({ draft, selectedPools: draftPools, plan: reviewedPlan, reconciliation, next });
+  return { ...preparedBase({ draft, selectedPools: draftPools, plan: reviewedPlan, reconciliation, next }), ...warming };
 }
 
 export async function prepareMimirBetaSimpleFeed(dependencies: CreationDependencies,

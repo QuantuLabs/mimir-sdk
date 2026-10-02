@@ -105,6 +105,8 @@ export interface MimirBetaEligiblePool {
   readonly validThroughSlot: bigint;
   readonly evidenceHash: string;
   readonly creation: MimirBetaPoolCreationBinding;
+  /** Zero-fee AMM-v4/PumpSwap: the source ring is point-only, so readiness comes from tag 83 kind 9 after warming. */
+  readonly pointOnly?: true;
 }
 
 export interface MimirBetaIneligiblePool {
@@ -701,7 +703,7 @@ function decodeEligiblePools(parsed: unknown): Readonly<{ pools: readonly MimirB
   args.minContextSlot = decodeUintBigint(args.minContextSlot, "minimum context slot");
   if (hasMaxConfidenceBps) args.maxConfidenceBps = decodeUintNumber(args.maxConfidenceBps, "maxConfidenceBps");
   for (const raw of args.pools) {
-    exactKeys(raw, ELIGIBLE_KEYS, "selected pool");
+    exactKeys(raw, eligibleKeys(raw), "selected pool");
     const pool = raw as Record<string, unknown>;
     pool.adapterVersion = decodeUintNumber(pool.adapterVersion, "selected pool adapterVersion");
     pool.token2022Mint = pool.token2022Mint === null ? null : canonicalAddress(pool.token2022Mint, "selected pool Token-2022 mint");
@@ -762,6 +764,8 @@ function snapshotContext(input: unknown): Readonly<{ slot: bigint; unixTimestamp
 const ELIGIBLE_KEYS = ["adapterVersion", "baseMint", "baseVault", "canonicalMint0", "canonicalMint1", "canonicalPairKey", "creation", "descriptorHash",
   "descriptorId", "direction", "eligibility", "evidenceHash", "family", "minDepthTo50BpsNative", "minLiquidityNative", "observedSlot",
   "pool", "programId", "quoteMint", "quoteVault", "readPlan", "token2022Mint", "token2022PolicyHash", "validThroughSlot"] as const;
+const eligibleKeys = (pool: unknown): readonly string[] =>
+  pool && typeof pool === "object" && "pointOnly" in pool ? [...ELIGIBLE_KEYS, "pointOnly"] : ELIGIBLE_KEYS;
 const PLAN_KEYS = ["allAddresses", "auxiliary", "baseMint", "baseVault", "canonicalMint0", "canonicalMint1", "canonicalPairKey", "context",
   "descriptorHash", "descriptorId", "direction", "family", "planHash", "pool", "primaryDataSha256", "program", "quoteMint", "quoteVault", "schema"] as const;
 const CREATION_KEYS = ["adapterType", "adapterVersion", "bindingVariant", "bridgeOrWrapperGroup", "liquidityOwnerGroup",
@@ -811,7 +815,10 @@ function validateRevalidationSnapshot(args: Readonly<{ pools: readonly MimirBeta
   }
   for (const pool of args.pools as readonly MimirBetaEligiblePool[]) {
     if (!pool || typeof pool !== "object") betaError("INVALID_ARGUMENT", "selected pool shape invalid");
-    exactKeys(pool, ELIGIBLE_KEYS, "selected pool");
+    exactKeys(pool, eligibleKeys(pool), "selected pool");
+    if ("pointOnly" in pool && (pool.pointOnly !== true || (FAMILY[pool.family]?.adapterType !== 4 && FAMILY[pool.family]?.adapterType !== 6))) {
+      betaError("INVALID_ARGUMENT", "selected pool pointOnly invalid");
+    }
     if (pool.eligibility !== "eligible" || !FAMILY[pool.family] || pool.direction !== "quote-per-base" ||
         !sourceAdapterSupportsVersion(FAMILY[pool.family].adapterType, pool.adapterVersion) ||
         (pool.token2022Mint !== null && canonicalAddress(pool.token2022Mint, "selected pool Token-2022 mint") !== pool.token2022Mint) ||
@@ -1223,6 +1230,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
           minLiquidityNative: candidate.minLiquidityNative, minDepthTo50BpsNative: candidate.minDepthTo50BpsNative,
           observedSlot: resolved.contextSlot, validThroughSlot, creation,
           evidenceHash: await evidenceHash({ cluster, candidate, creation, observedSlot: resolved.contextSlot, validThroughSlot }),
+          ...(candidate.pointOnly ? { pointOnly: true as const } : {}),
         };
       }))).filter((pool) => query.length === 0 || `${pool.family} ${pool.programId} ${pool.pool}`.toLowerCase().includes(query));
       const ineligiblePools = [...planIneligible, ...resolved.candidates.filter((entry): entry is Extract<typeof entry, { ineligible: MimirBetaIneligiblePool }> => "ineligible" in entry)
@@ -1280,6 +1288,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
           minLiquidityNative: candidate.minLiquidityNative, minDepthTo50BpsNative: candidate.minDepthTo50BpsNative,
           observedSlot: resolved.contextSlot, validThroughSlot, creation,
           evidenceHash: await evidenceHash({ cluster, candidate, creation, observedSlot: resolved.contextSlot, validThroughSlot }),
+          ...(candidate.pointOnly ? { pointOnly: true as const } : {}),
         };
         const stable = (pool: MimirBetaEligiblePool) => ({
           eligibility: pool.eligibility, family: pool.family, programId: pool.programId, pool: pool.pool,
@@ -1288,6 +1297,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
           direction: pool.direction, baseMint: pool.baseMint, quoteMint: pool.quoteMint,
           baseVault: pool.baseVault, quoteVault: pool.quoteVault, adapterVersion: pool.adapterVersion,
           token2022Mint: pool.token2022Mint, token2022PolicyHash: pool.token2022PolicyHash, creation: pool.creation,
+          pointOnly: pool.pointOnly === true,
           readPlan: {
             schema: pool.readPlan.schema, family: pool.readPlan.family, program: pool.readPlan.program, pool: pool.readPlan.pool,
             descriptorId: pool.readPlan.descriptorId, descriptorHash: pool.readPlan.descriptorHash,

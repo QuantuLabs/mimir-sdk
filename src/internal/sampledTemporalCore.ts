@@ -266,6 +266,14 @@ export function projectMimirSampledReadiness(state: MimirSampledState, clockUnix
     depthFloorQuoteNative: state.depthFloor };
 }
 
+/** Projection before the first accepted record: a kind-9 feed activates warming and publishes via tag 83 once ready. */
+export function initialMimirSampledReadiness(): MimirSampledReadiness {
+  const o = MIMIR_SAMPLED_TEMPORAL_MODULE_V4;
+  return { status: "warming", acceptedCount: 0, requiredCount: o.minimumRecords, spanSeconds: 0n,
+    requiredSpanSeconds: o.minimumSpanSeconds, nextEligibleUnixTs: 0n, secondsUntilNextEligible: 0n,
+    observationsRemaining: o.minimumRecords, spanSecondsRemaining: o.minimumSpanSeconds, depthFloorQuoteNative: 0n };
+}
+
 export interface MimirSampledDexRole { readonly ordinal: number; readonly key: Uint8Array }
 export function computeMimirSampledContextHash(input: Readonly<{
   mimirProgram: Uint8Array; sourceConfig: Uint8Array; sourceConfigData: Uint8Array; feedConfig: Uint8Array; feedConfigData: Uint8Array;
