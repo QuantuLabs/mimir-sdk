@@ -555,6 +555,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     simulatedRingLength?: 544 | 784 | 785;
     simulatedRingAdapterType?: number;
     simulatedPointOnlyRing?: boolean;
+    temporalMode?: "current-point";
     malformedSimulatedRingTail?: true;
     simulationErr?: unknown;
     activationProposalPost?: Readonly<{
@@ -1117,6 +1118,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       ] } : {} };
     return prepareMimirBetaSimpleFeed(dependencies as never, { ...common, authority: creator, identity: { ...common.identity, asset },
       baseMint: addr(6), pools: (resume.pools ?? [pool]) as never, policy: classicPolicy,
+      ...(resume.temporalMode ? { temporalMode: resume.temporalMode } : {}),
       receipts: resume.receipts, observations: resume.observations,
       preserveDraftPoolEvidence: resume.preserveDraftPoolEvidence,
       creatorCollateralTokenAccount: collateralTokenAccount, allowCollateralFunding: resume.allowCollateralFunding,
@@ -1490,6 +1492,19 @@ for (const pointOnly of [true, false]) {
 }
 assert.deepEqual([zeroFeePrepared.readiness?.status, zeroFeePrepared.readiness?.requiredCount,
   zeroFeePrepared.readiness?.requiredSpanSeconds], ["warming", 13, 120n]);
+const pointPrepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+  creationBoundary: { source: "pumpswap-v1", token2022Side: "base" },
+  pools: [{ ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true }], simulatedPointOnlyRing: true, temporalMode: "current-point",
+});
+assert.equal(pointPrepared.snapshot, undefined, "point creation has no warm-up stage");
+assert.equal(pointPrepared.readiness, undefined);
+assert.ok(!pointPrepared.plan.steps.some((step) => step.stepId === "classic:ready"), "point readiness is fused into activation");
+const pointIxs = pointPrepared.next!.transaction.instructions.filter((instruction) => instruction.programAddress === pointPrepared.plan.programId);
+const point83 = pointIxs.find((instruction) => instruction.data[0] === 83)!;
+assert.ok(pointIxs.some((instruction) => instruction.data[0] === 77 && instruction.data[36] === 0 && instruction.data[37] === 0), "point tag 77 uses minSlotGap 0");
+assert.deepEqual([point83.data.length, point83.data[92]], [95, 10], "point creation publishes tag 83 kind 10");
+assert.ok(pointIxs.some((instruction) => instruction.data[0] === 78 && instruction.data[1] === 1 && instruction.data[2 + 34] === 0x81),
+  "compact source carries the point bit");
 const dlmmV1Pool: MimirBetaEligiblePool = {
   ...pumpswapV1Prepared.selectedPools![0]!, family: "meteora-dlmm", programId: address(String(METEORA_DLMM_PROGRAM_ID)),
   pool: addr(50), descriptorId: "fixture-dlmm-v1", descriptorHash: "d".repeat(64),

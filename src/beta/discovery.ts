@@ -1,3 +1,5 @@
+import { MIMIR_CURRENT_POINT_RECOMMENDED_POSITION_USDC6, mimirCurrentPointAdmitted, mimirCurrentPointCaps, mimirCurrentPointFloorBudget,
+  type MimirCurrentPointCaps } from "../internal/currentPointCore.js";
 import type { Address } from "@solana/kit";
 import { addressBytes, bytesAddress, canonicalJson, domainHash, fromBase64, isZeroBytes } from "./bytes.js";
 import type { MimirBetaCluster } from "./deployment.js";
@@ -1329,4 +1331,33 @@ export function validateSelectedPools(pools: readonly MimirBetaPool[], currentSl
         evidence.has(pool.evidenceHash)) betaError("DUPLICATE_POOL", "duplicate selected pool or vault", pool.pool);
     addresses.add(pool.pool); vaults.add(pool.baseVault); vaults.add(pool.quoteVault); evidence.add(pool.evidenceHash);
   }
+}
+
+export interface MimirBetaCurrentPointProfileAssessment {
+  readonly admitted: boolean;
+  readonly sourceFloorsNative: readonly bigint[];
+  readonly floorBudgetNative: bigint | null;
+  readonly caps: MimirCurrentPointCaps | null;
+  readonly readiness: "ready-after-first-publication" | "not-admitted";
+  readonly recommended: boolean;
+  readonly dust: boolean;
+  readonly disclosure: string | null;
+}
+
+/** Point profile estimate: F = max(1, D50/2) per AMMv4/PumpSwap source, F* = min over the cohort; never from off-chain liquidity. */
+export function assessMimirBetaCurrentPointProfile(pools: readonly MimirBetaEligiblePool[], quote: Readonly<{
+  quoteDecimals: number; quoteToUsdcLowerX64?: bigint }>): MimirBetaCurrentPointProfileAssessment {
+  const admitted = pools.length > 0 && pools.length <= 5 &&
+    pools.every((pool) => mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion));
+  if (!admitted) return { admitted, sourceFloorsNative: [], floorBudgetNative: null, caps: null, readiness: "not-admitted",
+    recommended: false, dust: false, disclosure: "current-point profile requires AMMv4 or PumpSwap sources" };
+  const sourceFloorsNative = pools.map((pool) => pool.minDepthTo50BpsNative / 2n > 0n ? pool.minDepthTo50BpsNative / 2n : 1n);
+  const floorBudgetNative = mimirCurrentPointFloorBudget(sourceFloorsNative);
+  const caps = mimirCurrentPointCaps({ floorNative: floorBudgetNative, ...quote });
+  const recommended = caps.positionUsdc6 >= MIMIR_CURRENT_POINT_RECOMMENDED_POSITION_USDC6;
+  const dust = caps.positionUsdc6 === 0n;
+  return { admitted, sourceFloorsNative, floorBudgetNative, caps, readiness: "ready-after-first-publication", recommended, dust,
+    disclosure: recommended ? null : dust
+      ? `dust feed: position cap 0 USDC6 (F* ${caps.floorUsdc6} USDC6); price can publish but no position can open`
+      : `position cap ${caps.positionUsdc6} USDC6 below recommended ${MIMIR_CURRENT_POINT_RECOMMENDED_POSITION_USDC6} USDC6 (shared cap ${caps.sharedUsdc6})` };
 }

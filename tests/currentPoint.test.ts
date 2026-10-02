@@ -71,3 +71,23 @@ assert.equal(mimirCurrentPointComputeUnitLimit(1), 880_000);
 assert.equal(mimirCurrentPointComputeUnitLimit(5), 1_400_000);
 assert.deepEqual([...buildMimirBetaComputeUnitLimitInstruction(880_000).data], [2, 0x80, 0x6d, 0x0d, 0]);
 console.log("current point: publication kind 10 + compute budget ok");
+
+import { assessMimirBetaCurrentPointProfile } from "../src/beta/discovery.js";
+const pool = (adapterType: number, d50: bigint) => ({ minDepthTo50BpsNative: d50, creation: { adapterType, adapterVersion: 0 } }) as never;
+const dust = assessMimirBetaCurrentPointProfile([pool(4, 15n)], { quoteDecimals: 6 });
+assert.equal(dust.dust, true); assert.equal(dust.recommended, false); assert.match(dust.disclosure!, /dust feed/);
+assert.equal(dust.readiness, "ready-after-first-publication");
+const ok = assessMimirBetaCurrentPointProfile([pool(4, 20_000_000n), pool(6, 40_000_000n)], { quoteDecimals: 6 });
+assert.equal(ok.floorBudgetNative, 10_000_000n); assert.equal(ok.caps!.positionUsdc6, 1_000_000n); assert.equal(ok.recommended, true);
+assert.equal(assessMimirBetaCurrentPointProfile([pool(2, 1n)], { quoteDecimals: 6 }).admitted, false);
+console.log("current point: discovery dust disclosure ok");
+
+import { mimirCurrentPointTransitionValid } from "../src/beta/sampledModuleReview.js";
+assert.equal(mimirCurrentPointTransitionValid(a.state, a.state), true);
+assert.equal(mimirCurrentPointTransitionValid(a.state, b.state), true);
+assert.equal(mimirCurrentPointTransitionValid(b.state, c.state), true);
+assert.equal(mimirCurrentPointTransitionValid(b.state, a.state), false);
+assert.equal(mimirCurrentPointTransitionValid(a.state, { ...b.state, sequence: 3n }), false);
+assert.equal(mimirCurrentPointTransitionValid(a.state, { ...a.state, record: rec(10n, 9n) }), false);
+assert.throws(() => api.decodeMimirCurrentPointModule(new Uint8Array(1280)));
+console.log("current point: module review transitions ok");
