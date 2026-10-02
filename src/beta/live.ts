@@ -8,6 +8,7 @@ import {
   type MimirBetaCompactSourceArgs,
   type MimirBetaPhysicalAccountFact,
 } from "./abi.js";
+import { MIMIR_SAMPLED_SOURCE_ADAPTERS } from "../internal/sampledTemporalCore.js";
 import { addressBytes, base64, bytesAddress, bytesEqual, canonicalJson, domainHash, fromBase64, hex, sha256, utf8 } from "./bytes.js";
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
 import { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan, mimirBetaCaptureScanDescriptors } from "./capture.js";
@@ -366,6 +367,12 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
   const mixedTemporalCandidates = proofRequirement === "mixed-bounded-v1" ? await Promise.all(pools.map(async (pool, index) => {
     if (pool.creation.adapterType === 7 && pool.creation.adapterVersion !== 0)
       betaError("PROGRAM_ABI_MISMATCH", "DAMM temporal proof requires classic SPL adapterV0", pool.pool);
+    if ((pool.creation.adapterType === 4 || pool.creation.adapterType === 6) && (pool.creation.adapterVersion === 0 || pool.creation.adapterType === 6)) {
+      const sampled = MIMIR_SAMPLED_SOURCE_ADAPTERS[pool.creation.adapterType];
+      return { module: await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId, seed: "source_temporal",
+        values: [addressBytes(feedId), Uint8Array.of(index), Uint8Array.of(4, 0)] }), reserveModule: undefined, version: 4,
+        sourceProgram: sampled.program as Address, sourceProgramData: sampled.programData as Address };
+    }
     if (pool.creation.adapterVersion !== 0 || (pool.creation.adapterType !== 2 && pool.creation.adapterType !== 7)) return undefined;
     const cpmm = pool.creation.adapterType === 2;
     const module = await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId, seed: "source_temporal",

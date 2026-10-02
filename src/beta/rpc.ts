@@ -305,6 +305,7 @@ export class FinalizedRpcReader {
 export const MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA: ReadonlySet<Address> = new Set([
   "DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU", "AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH",
   "CtXfPzz36dH5Ws4UYKZvrQ1Xqzn42ecDW6y8NKuiN8nD", "HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu",
+  "A7ZG7ByDi8DpzT9Ab7CiXhvgYTJQmaDPJkMDoPitaCQV", "6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc",
 ] as Address[]);
 
 async function readMultiple(rpc: MimirBetaFinalizedRpc, addresses: readonly Address[], commitment: "confirmed" | "finalized",

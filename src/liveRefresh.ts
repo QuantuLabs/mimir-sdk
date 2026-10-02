@@ -526,12 +526,15 @@ export interface MimirMixedBoundedLiveRefreshPlanV1 extends Omit<MimirTwapLiveRe
 }
 
 export { MimirMixedBoundedNoProofSubsetError } from "./internal/mixedBoundedCore.js";
+import { decodeMimirSampledTemporalModule, mimirSampledClosureFromRing, projectMimirSampledReadiness, initialMimirSampledReadiness,
+  verifyMimirSampledExecutableGeneration, computeMimirSampledIntervalProvenance, MIMIR_SAMPLED_SOURCE_ADAPTERS, MIMIR_SAMPLED_INTERVAL_MODEL_HASH,
+  type MimirSampledReadiness } from "./internal/sampledTemporalCore.js";
 
 /** No simulated anchor grants committed warmup. Submit these ordinary refreshes, then prepare again using chain time. */
 export class MimirMixedBoundedWarmingError extends Error {
   readonly code = "MimirMixedBoundedWarming";
   constructor(readonly feedId: Uint8Array, readonly sources: readonly Readonly<{ sourceIndex: number; committedAnchorUnixTs: bigint | null;
-    readyAtUnixTs: bigint | null }>[], readonly refreshOnlyInstructions: readonly TransactionInstruction[], readonly chainUnixTs?: bigint) {
+    readyAtUnixTs: bigint | null; sampled?: MimirSampledReadiness }>[], readonly refreshOnlyInstructions: readonly TransactionInstruction[], readonly chainUnixTs?: bigint) {
     super("Mimir mixed bounded support is warming; commit the ordinary anchor refresh and wait for chain time before preparing again.");
   }
 }
@@ -574,6 +577,15 @@ export class MimirNativeObservationUnavailableError extends Error {
     readonly reason: MimirNativeTwapUnavailableReason, readonly timestamps: MimirNativeTwapUnavailableError["timestamps"]) {
     super(`Mimir ${adapter} source ${sourceIndex} native TWAP unavailable (${reason}).`);
   }
+}
+
+function sampledPin(adapterType: number): readonly [Address, Address, bigint] {
+  const adapter = MIMIR_SAMPLED_SOURCE_ADAPTERS[adapterType as 4 | 6];
+  return [adapter.program as Address, adapter.programData as Address, adapter.deploymentSlot];
+}
+function sampledGeneration(adapterType: number, at: (value: Address) => { address: string; executable: boolean; data: Uint8Array }) {
+  const adapter = adapterType === 4 || adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[adapterType] : null;
+  return adapter !== null && verifyMimirSampledExecutableGeneration(adapter, at(adapter.program as Address), at(adapter.programData as Address));
 }
 
 function idleDlmmSpot(source: { adapterType: number; adapterVersion: number }, error?: unknown) {
@@ -865,7 +877,7 @@ export type MimirSourceApprovalIdentityV1 = Readonly<{
   adapterType: number;
   adapterVersion: number;
   inputs: readonly (readonly [role: string, address: PublicKey, owner: PublicKey, executable: boolean])[];
-  temporalPolicies: readonly (readonly [proofFamily: "damm-temporal" | "cpmm-quiet", version: number, modulePda: PublicKey])[];
+  temporalPolicies: readonly (readonly [proofFamily: "damm-temporal" | "cpmm-quiet" | "sampled", version: number, modulePda: PublicKey])[];
   generationPolicies: readonly (readonly [program: PublicKey, programData: PublicKey, pinnedDeploymentSlot: bigint,
     pinnedUpgradeAuthorityRule: "canonical-option", pinnedElfDigestOrNull: null,
     observedGeneration: readonly [deploymentSlot: bigint, upgradeAuthorityOrNull: PublicKey | null] | null])[];
@@ -3748,7 +3760,8 @@ function verifyMixedSnapshotBytes(data: Uint8Array, projection: MimirMixedBounde
     selected.length >= 4 && venueCount >= 3 && correlationGroupCount >= 3 && projection.confidenceBps <= 100 &&
       projection.dispersionBps <= 100 && feed.nativeExceptionHash.some(Boolean) ? 3 : selected.length >= 3 && venueCount >= 2 && correlationGroupCount >= 2 &&
       projection.confidenceBps <= 250 && projection.dispersionBps <= 250 ? 2 : 1);
-  if (riskTier === 3 && !feed.nativeExceptionHash.some(Boolean)) throw new Error("InvalidMimirMixedAnchorPolicy");
+  const source6 = projection.sampledDepthFloorNative !== null;
+  if (!source6 && riskTier === 3 && !feed.nativeExceptionHash.some(Boolean)) throw new Error("InvalidMimirMixedAnchorPolicy");
   const safety = riskTier === 3 ? 6 : riskTier === 2 ? 8 : 10;
   const age = Math.min(input.maxObservationAgeSlots, feed.maxSourceActivityAgeSlots, plan.maxSourceActivityAgeSlots);
   const expected = Buffer.alloc(512); expected.set(Buffer.from("MIMIRSNP")); expected.writeUInt16LE(512, OFFSETS.headerLen);
@@ -3760,8 +3773,8 @@ function verifyMixedSnapshotBytes(data: Uint8Array, projection: MimirMixedBounde
     u64(offset, value & ((1n << 64n) - 1n)); u64(offset + 8, value >> 64n); };
   bytes(OFFSETS.feedId, input.feedId); bytes(OFFSETS.feedConfig, input.feedConfigPda.toBytes());
   u64(OFFSETS.registryEpoch, feed.registryEpoch); u64(OFFSETS.feedConfigRevision, feed.feedConfigRevision);
-  u64(OFFSETS.snapshotRevision, input.revision); u8(OFFSETS.routeabilityStatus, riskTier); u8(OFFSETS.riskTier, riskTier);
-  u8(OFFSETS.snapshotSource, 5); u8(OFFSETS.freshnessProfile, age <= 1 ? 1 : age <= 2 ? 2 : 3); u8(OFFSETS.planProfile, plan.profile);
+  u64(OFFSETS.snapshotRevision, input.revision); u8(OFFSETS.routeabilityStatus, source6 ? 4 : riskTier); u8(OFFSETS.riskTier, source6 ? 0 : riskTier);
+  u8(OFFSETS.snapshotSource, source6 ? 6 : 5); u8(OFFSETS.freshnessProfile, age <= 1 ? 1 : age <= 2 ? 2 : 3); u8(OFFSETS.planProfile, plan.profile);
   u64(OFFSETS.snapshotSlot, clock.slot); u64(OFFSETS.validUntilSlot, projection.validUntilSlot);
   expected.writeBigInt64LE(clock.unixTs, OFFSETS.snapshotUnixTs);
   const spotSlot = selected.reduce((slot, row) => row.ring.completedEndSlot < slot ? row.ring.completedEndSlot : slot, selected[0]!.ring.completedEndSlot);
@@ -3774,6 +3787,12 @@ function verifyMixedSnapshotBytes(data: Uint8Array, projection: MimirMixedBounde
   u16(OFFSETS.coverageRatioBps, 10000); u16(OFFSETS.sourcingPlanId, plan.planId); u16(OFFSETS.sourcingPlanVersion, plan.planVersion);
   bytes(OFFSETS.sourcingPlanHash, plan.planHash);
   u64(OFFSETS.sourceMask, selected.reduce((mask, row) => mask | 1n << BigInt(row.source.sourceIndex), 0n));
+  if (source6) {
+    u8(OFFSETS.anchorStatus, 1); bytes(OFFSETS.anchorPolicyHash, feed.anchorPolicyHash); bytes(OFFSETS.nativeExceptionHash, feed.nativeExceptionHash);
+    u8(OFFSETS.effectiveSourceCount, projection.effectiveSources.length); bytes(OFFSETS.capModelHash, MIMIR_SAMPLED_INTERVAL_MODEL_HASH);
+    if (!bytesEqual(data, expected)) throw new Error("InvalidMimirMixedSnapshot");
+    return;
+  }
   u128(OFFSETS.maxRecommendedNotional, projection.capitalRequiredFloorNative * 10000n / 50n / BigInt(safety));
   u128(OFFSETS.manipulationCostFloor, projection.econLossFloorNative); u8(OFFSETS.anchorProvider, riskTier === 3 ? 4 : 0);
   u8(OFFSETS.anchorStatus, riskTier === 3 ? 0 : 1); bytes(OFFSETS.anchorPolicyHash, feed.anchorPolicyHash);
@@ -4005,8 +4024,9 @@ async function buildExistingMultiSourcePlan(
     if (now < 0n || slot > loaded.coherentSlot) invalid();
     for (let index = 0; index < pools.length; index++) {
       const source = sourceConfigs[index]!, temporal = loaded.mixedTemporal[index];
-      if (temporal && !(source.adapterType === 7 ? verifyDammExecutableGeneration : verifyCpmmExecutableGeneration)(
-          before(temporal.sourceProgram), before(temporal.sourceProgramData))) invalid();
+      if (temporal && !(temporal.version === 4 ? sampledGeneration(source.adapterType, before) :
+          (source.adapterType === 7 ? verifyDammExecutableGeneration : verifyCpmmExecutableGeneration)(
+          before(temporal.sourceProgram), before(temporal.sourceProgramData)))) invalid();
       let proof: MimirMixedBoundedProofV1 = { kind: 0 };
       const quietNative = source.adapterType === 2 && temporal && (() => {
         const observation = before(loaded.adapterAccounts[index]!.at(-1)!);
@@ -4043,6 +4063,24 @@ async function buildExistingMultiSourcePlan(
         proof = execution && native.mixedOpening.kind !== 0 ? { kind: native.mixedOpening.kind as 1 | 2 | 3, openingMode: "execution" } : native.mixedOpening;
         if (!execution) for (const expiry of [native.selectionExpiresAtUnixTs, native.multiplierExpiresAtUnixTs]) {
           if (expiry !== null) validBeforeUnixTs = validBeforeUnixTs === null || expiry < validBeforeUnixTs ? expiry : validBeforeUnixTs;
+        }
+      } else if (temporal && temporal.version === 4) {
+        const module = rows.get(temporal.module[0]);
+        let readiness = initialMimirSampledReadiness(), anchor: bigint | null = null;
+        if (module && module.data.length > 0) {
+          if (module.owner !== dependencies.deployment.mimirProgramId || module.executable) invalid();
+          const state = decodeMimirSampledTemporalModule(module.data,
+            mimirSampledClosureFromRing(module.data, before(artifacts.artifacts[index]!.sourceRing).data), { depthFloor: source.minDepthTo50BpsNative });
+          readiness = projectMimirSampledReadiness(state, now);
+          if (readiness.status !== "history-reset-required") anchor = state.records[0]!.unixTs;
+        }
+        if (readiness.status === "ready") proof = { kind: 9 };
+        else {
+          const paced = readiness.nextEligibleUnixTs > now ? readiness.nextEligibleUnixTs : now;
+          const byCount = readiness.observationsRemaining === 0 ? now : paced + 10n * BigInt(readiness.observationsRemaining - 1);
+          const bySpan = anchor === null ? now + readiness.spanSecondsRemaining : anchor + readiness.requiredSpanSeconds;
+          warming.push({ sourceIndex: index, committedAnchorUnixTs: anchor, readyAtUnixTs: anchor === null ? null : byCount > bySpan ? byCount : bySpan,
+            sampled: readiness });
         }
       } else if (temporal && (source.adapterType === 7 || quietNative)) {
         const module = rows.get(temporal.module[0]);
@@ -4093,7 +4131,7 @@ async function buildExistingMultiSourcePlan(
   const buildMaterialize = () => mixed ? createRefreshClassicMixedBoundedSnapshotV1Instruction({ snapshot: key(pdas.snapshot[0]),
     feedConfig: key(pdas.feed[0]), registry: key(canonical.registry[0]), sourcingPlan: key(pdas.sourcingPlan[0]), programId,
     sources: sourceAccounts.map((entry, index) => ({ sourceConfig: entry.sourceConfigPda, sourceRing: entry.sourceRingPda,
-      ...([4, 5, 6].includes(proofs[index]!.kind) ? { quiet: { temporalModule: key(loaded.mixedTemporal[index]!.module[0]),
+      ...([4, 5, 6, 9].includes(proofs[index]!.kind) ? { quiet: { temporalModule: key(loaded.mixedTemporal[index]!.module[0]),
         sourceProgram: key(loaded.mixedTemporal[index]!.sourceProgram), sourceProgramData: key(loaded.mixedTemporal[index]!.sourceProgramData) } } :
         proofs[index]!.kind === 7 ? { quiet: { temporalModule: key(pools[index]!.pool),
           sourceProgram: key(loaded.mixedMarker[index]!.sourceProgram), sourceProgramData: key(loaded.mixedMarker[index]!.sourceProgramData) } } : {}),
@@ -4222,7 +4260,7 @@ async function buildExistingMultiSourcePlan(
           sources: sourceConfigs.map((config, index) => ({ config, sourceConfig: sourceAccounts[index]!.sourceConfigPda, proof: proofs[index]!,
             ring: decodeMimirBrowserSourceRingV1(at(artifacts.artifacts[index]!.sourceRing).data),
             ...(isExecutionProof(proofs[index]!) ? { executionOpening: nativeAt(index, at, prefixClock.unixTs).mixedOpening } : {}),
-            ...([4, 5, 6].includes(proofs[index]!.kind) ? { quiet: { module: portableShell(at(loaded.mixedTemporal[index]!.module[0])),
+            ...([4, 5, 6, 9].includes(proofs[index]!.kind) ? { quiet: { module: portableShell(at(loaded.mixedTemporal[index]!.module[0])),
               sourceProgram: portableShell(at(loaded.mixedTemporal[index]!.sourceProgram)),
               sourceProgramData: portableShell(at(loaded.mixedTemporal[index]!.sourceProgramData)) } } :
               proofs[index]!.kind === 7 ? { quiet: { module: portableShell(at(pools[index]!.pool)),
@@ -4266,6 +4304,10 @@ async function buildExistingMultiSourcePlan(
     }
     if (mixed && proofs[index]!.kind === 0 && (loaded.mixedTemporal[index] || idleDlmmSpot(source)) && ring.windowFlags === 1) {
       // UNKNOWN carries only the successfully executed normal77 point/cost, never quiet duration.
+      continue;
+    }
+    if (mixed && proofs[index]!.kind === 9) {
+      if (ring.windowFlags !== 1 || ring.completedEndSlot !== ring.newestSlot || !sampledGeneration(source.adapterType, after)) invalid();
       continue;
     }
     if (mixed && [4, 5, 6].includes(proofs[index]!.kind)) {
@@ -4344,7 +4386,7 @@ async function buildExistingMultiSourcePlan(
     const projected = projectMimirMixedBoundedV1({ feed: feedConfig, plan: sourcingPlan, programId, clock: clockState,
       maxObservationAgeSlots: args.policy.maxObservationAgeSlots,
       sources: sourceConfigs.map((config, index) => ({ config, ring: postRings[index]!, sourceConfig: sourceAccounts[index]!.sourceConfigPda,
-        proof: wire.proofs[index]!, ...(executionOpenings[index] ? { executionOpening: executionOpenings[index] } : {}), ...([4, 5, 6].includes(wire.proofs[index]!.kind) ? { quiet: {
+        proof: wire.proofs[index]!, ...(executionOpenings[index] ? { executionOpening: executionOpenings[index] } : {}), ...([4, 5, 6, 9].includes(wire.proofs[index]!.kind) ? { quiet: {
           module: portableShell(after(loaded.mixedTemporal[index]!.module[0])),
           sourceProgram: portableShell(after(loaded.mixedTemporal[index]!.sourceProgram)),
           sourceProgramData: portableShell(after(loaded.mixedTemporal[index]!.sourceProgramData)) } } :
@@ -4368,9 +4410,15 @@ async function buildExistingMultiSourcePlan(
         executionNativeTail.flatMap(row => row.accounts).some((value, offset) => !value.equals(materialize.keys[consumerWidth + offset]!.pubkey))) invalid();
     const modules = wire.proofs.flatMap((proof, index) => [4, 5, 6].includes(proof.kind) ? [after(loaded.mixedTemporal[index]!.module[0]).data] :
       proof.kind === 7 ? [after(pools[index]!.pool).data] : []);
-    const provenance = mixedBoundedProvenanceV1(materialize, after(pdas.snapshot[0]).data,
-      artifacts.artifacts.map(artifact => ({ config: after(artifact.sourceConfig).data, ring: after(artifact.sourceRing).data })), modules,
-      executionNativeTail.map(row => row.adapterVersion));
+    const provenance = projected.sampledDepthFloorNative !== null ? computeMimirSampledIntervalProvenance({ tag83Data: materialize.data,
+      publisherKeys: materialize.keys.map(meta => meta.pubkey.toBytes()), snapshot: after(pdas.snapshot[0]).data,
+      sources: artifacts.artifacts.map((artifact, index) => ({ sourceIndex: index, wireKind: wire.proofs[index]!.kind,
+        sourceConfigData: after(artifact.sourceConfig).data, ringData: after(artifact.sourceRing).data })),
+      triples: wire.proofs.flatMap((proof, index) => proof.kind >= 4 ? [{ sourceIndex: index, wireKind: proof.kind,
+        data: proof.kind === 7 ? after(pools[index]!.pool).data : after(loaded.mixedTemporal[index]!.module[0]).data }] : []) }).hash :
+      mixedBoundedProvenanceV1(materialize, after(pdas.snapshot[0]).data,
+        artifacts.artifacts.map(artifact => ({ config: after(artifact.sourceConfig).data, ring: after(artifact.sourceRing).data })), modules,
+        executionNativeTail.map(row => row.adapterVersion));
     const publicPlan = cloneAuthorityGraph<MimirMixedBoundedLiveRefreshPlanV1>({ semantics: "mixedBounded", profile, feedId,
       accounts: { feedSnapshotPda: key(pdas.snapshot[0]), feedConfigPda: key(pdas.feed[0]), oracleRegistryPda: key(canonical.registry[0]),
         sourcingPlanPda: key(pdas.sourcingPlan[0]), feedTwapPda: key(pdas.twap[0]), sourceAccounts },
@@ -4402,8 +4450,9 @@ async function buildExistingMultiSourcePlan(
         inputs: [shell("source-config", artifacts.artifacts[index]!.sourceConfig), shell("source-ring", artifacts.artifacts[index]!.sourceRing),
           ...pool.creation.staticAccounts.map(entry => shell(entry.role, entry.address)),
           ...tail.flatMap((value, offset) => rows.has(value) ? [shell(tailRoles[offset]!, value)] : [])],
-        temporalPolicies: temporal ? [[source.adapterType === 2 ? "cpmm-quiet" : "damm-temporal", temporal.version, key(temporal.module[0])] as const] : [],
-        generationPolicies: temporal ? [generation(MIMIR_EXECUTABLE_GENERATION_PINS[source.adapterType === 2 ? "cpmm" : "damm"], true)] :
+        temporalPolicies: temporal ? [[temporal.version === 4 ? "sampled" : source.adapterType === 2 ? "cpmm-quiet" : "damm-temporal", temporal.version, key(temporal.module[0])] as const] : [],
+        generationPolicies: temporal ? [generation(temporal.version === 4 ? sampledPin(source.adapterType) :
+          MIMIR_EXECUTABLE_GENERATION_PINS[source.adapterType === 2 ? "cpmm" : "damm"], true)] :
           marker ? [generation(MIMIR_EXECUTABLE_GENERATION_PINS.orca, orcaValid)] :
           source.adapterType === 3 ? [generation(MIMIR_EXECUTABLE_GENERATION_PINS.dlmm, verifyDlmmExecutableGeneration(
             before(MIMIR_EXECUTABLE_GENERATION_PINS.dlmm[0]), before(MIMIR_EXECUTABLE_GENERATION_PINS.dlmm[1])) || invalid())] : [] };
