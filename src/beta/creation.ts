@@ -86,6 +86,7 @@ import {
   type MimirBetaRenewalWitness,
   type MimirBetaReviewedStepLineage,
   type MimirBetaReconciliationCodec,
+  type MimirBetaSampledTransitionEvidence,
   type MimirBetaStageReceipt,
   type MimirBetaStepId,
   type MimirBetaUnsignedPlan,
@@ -222,6 +223,7 @@ type ExpectedTransitionSpec =
       dataLengthAfter: ExpectedAccountDataLength;
       description: string;
       codec?: MimirBetaReconciliationCodec;
+      sampledTransition?: MimirBetaSampledTransitionEvidence;
     }>
   | Readonly<{
       kind: "spl-token-burn-checked";
@@ -788,7 +790,9 @@ async function buildExpectedWrites(args: {
         codec: spec.codec,
         length: post.data.length,
         semanticHash: await createMimirBetaReconciliationSemanticHash({ codec: spec.codec, address: spec.address,
-          account: post, transactionSlot: args.simulationSlot, blockTime: null }),
+          account: post, transactionSlot: args.simulationSlot, blockTime: null,
+          ...(spec.sampledTransition ? { sampledTransition: spec.sampledTransition, sampledRing: after.get(spec.sampledTransition.ring) ?? null } : {}) }),
+        ...(spec.sampledTransition ? { sampledTransition: spec.sampledTransition } : {}),
       } : {
         kind: "exact" as const,
         length: post.data.length,

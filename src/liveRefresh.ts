@@ -528,7 +528,7 @@ export interface MimirMixedBoundedLiveRefreshPlanV1 extends Omit<MimirTwapLiveRe
 export { MimirMixedBoundedNoProofSubsetError } from "./internal/mixedBoundedCore.js";
 import { decodeMimirSampledTemporalModule, mimirSampledClosureFromRing, projectMimirSampledReadiness, initialMimirSampledReadiness,
   verifyMimirSampledExecutableGeneration, computeMimirSampledIntervalProvenance, MIMIR_SAMPLED_SOURCE_ADAPTERS, MIMIR_SAMPLED_INTERVAL_MODEL_HASH,
-  type MimirSampledReadiness } from "./internal/sampledTemporalCore.js";
+  mimirSampledQualityLimits, type MimirSampledReadiness } from "./internal/sampledTemporalCore.js";
 
 /** No simulated anchor grants committed warmup. Submit these ordinary refreshes, then prepare again using chain time. */
 export class MimirMixedBoundedWarmingError extends Error {
@@ -4081,7 +4081,8 @@ async function buildExistingMultiSourcePlan(
         if (module && module.data.length > 0) {
           if (module.owner !== dependencies.deployment.mimirProgramId || module.executable) invalid();
           const state = decodeMimirSampledTemporalModule(module.data,
-            mimirSampledClosureFromRing(module.data, before(artifacts.artifacts[index]!.sourceRing).data), { depthFloor: source.minDepthTo50BpsNative });
+            mimirSampledClosureFromRing(module.data, before(artifacts.artifacts[index]!.sourceRing).data), { depthFloor: source.minDepthTo50BpsNative,
+            ...mimirSampledQualityLimits(feedConfig, sourcingPlan) });
           readiness = projectMimirSampledReadiness(state, now);
           if (readiness.status !== "history-reset-required") anchor = state.records[0]!.unixTs;
         }

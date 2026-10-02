@@ -8,6 +8,7 @@ import {
   canonicalJson,
   domainHash,
   fromBase64,
+  fromHex,
   hex,
   isZeroBytes,
   sha256,
@@ -32,8 +33,11 @@ import {
   type MimirBetaProvenObservation,
   type MimirBetaReconciliationCodec,
   type MimirBetaReviewedStepLineage,
+  type MimirBetaSampledTransitionEvidence,
   type MimirBetaStageReceipt,
 } from "./review.js";
+import { applyMimirSampledObservation, decodeMimirSampledTemporalModule, encodeMimirSampledTemporalModule,
+  mimirSampledClosureFromRing } from "../internal/sampledTemporalCore.js";
 import {
   decodeMimirBetaFinalizedTransactionResponse,
   decodeMimirBetaBlockhashValidityResponse,
@@ -414,6 +418,8 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
   readonly transactionSlot: bigint;
   readonly accountContextSlot?: bigint;
   readonly blockTime: bigint | null;
+  readonly sampledTransition?: MimirBetaSampledTransitionEvidence;
+  readonly sampledRing?: MimirBetaAccount | null;
 }): Promise<string> {
   const { codec, address, account } = args;
   const accountContextSlot = args.accountContextSlot ?? args.transactionSlot;
@@ -508,23 +514,28 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
         semanticData.fill(0, 120, 136);
       }
     } else if (codec === "sampled-temporal-v4") {
+      const evidence = args.sampledTransition, ring = args.sampledRing;
+      if (!evidence || !ring || ring.address !== evidence.ring || ring.data.length !== 544) conflict("MTP4 transition evidence is missing", address);
       const data = account.data, view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-      const count = data[21]!, next = data[22]!, moduleSlot = view.getBigUint64(8, true);
-      if (data.length !== 1280 || String.fromCharCode(...data.subarray(0, 4)) !== "MTP4" || view.getUint16(4, true) !== 4 ||
-        view.getUint16(6, true) !== 1280 || view.getUint16(16, true) !== 9 || data[20] !== 16 || data[23] !== 1 ||
-        count < 1 || count > 16 || next >= 16 || (count < 16 && next !== count) || view.getBigUint64(152, true) !== moduleSlot ||
-        moduleSlot < args.transactionSlot || moduleSlot > accountContextSlot ||
-        (args.blockTime !== null && moduleSlot === args.transactionSlot && view.getBigInt64(160, true) !== args.blockTime) ||
-        data.subarray(256 + 64 * count).some(Boolean)) conflict("MTP4 module is not consistent with the finalized transaction", address);
-      const records = Array.from({ length: count }, (_, i) => data.subarray(256 + 64 * ((next - count + i + 16) % 16), 256 + 64 * ((next - count + i + 16) % 16) + 64));
-      const newest = new DataView(records.at(-1)!.buffer, records.at(-1)!.byteOffset, 64);
-      if (newest.getBigUint64(0, true) > moduleSlot || records.slice(0, -1).some(row => new DataView(row.buffer, row.byteOffset, 64).getBigUint64(0, true) >= moduleSlot) ||
-        (args.blockTime !== null && newest.getBigUint64(0, true) === args.transactionSlot && newest.getBigInt64(8, true) !== args.blockTime)) {
-        conflict("MTP4 records are not consistent with the finalized transaction", address);
+      const ringView = new DataView(ring.data.buffer, ring.data.byteOffset, ring.data.byteLength);
+      const u128 = (at: number) => ringView.getBigUint64(at, true) | (ringView.getBigUint64(at + 8, true) << 64n);
+      const moduleSlot = data.length === 1280 ? view.getBigUint64(152, true) : 0n;
+      if (data.length !== 1280 || moduleSlot !== args.transactionSlot || moduleSlot > accountContextSlot ||
+        (args.blockTime !== null && view.getBigInt64(160, true) !== args.blockTime)) {
+        conflict("MTP4 module is not consistent with the finalized transaction", address);
       }
-      const preexisting = records.filter(row => new DataView(row.buffer, row.byteOffset, 64).getBigUint64(0, true) < moduleSlot);
-      semanticData = Uint8Array.from([...data.subarray(0, 8), ...data.subarray(16, 18), data[20]!, data[23]!, ...data.subarray(24, 56),
-        ...data.subarray(64, 128), ...preexisting.flatMap(row => [...row])]);
+      const limits = { bandLimitBps: evidence.bandLimitBps, closeLimitBps: evidence.closeLimitBps };
+      const preModule = evidence.preModuleHex === null ? null : fromHex(evidence.preModuleHex);
+      const preRing = evidence.preRingHex === null ? null : fromHex(evidence.preRingHex);
+      const previous = preModule === null ? null : decodeMimirSampledTemporalModule(preModule, mimirSampledClosureFromRing(preModule, preRing!), limits);
+      const replay = applyMimirSampledObservation(previous, { record: { slot: moduleSlot, unixTs: view.getBigInt64(160, true),
+        priceX64: u128(88), observationHash: ring.data.slice(184, 216) }, observedDepthNative: u128(112) }, data.slice(24, 56),
+        { sourceConfig: data.slice(64, 96), planHash: data.slice(96, 128), ...limits, minSlotGap: BigInt(ringView.getUint16(60, true)),
+          ...(preRing === null ? {} : { existingRingSlot: new DataView(preRing.buffer, preRing.byteOffset, 544).getBigUint64(64, true) }) });
+      if (!bytesEqual(encodeMimirSampledTemporalModule(replay.state), data)) conflict("MTP4 module differs from the reviewed transition replay", address);
+      semanticData = Uint8Array.from([...data.subarray(24, 56), ...data.subarray(64, 128), ...await sha256(preModule ?? new Uint8Array()),
+        ...await sha256(preRing ?? new Uint8Array()), ...addressBytes(evidence.ring), evidence.bandLimitBps & 255, evidence.bandLimitBps >> 8,
+        evidence.closeLimitBps & 255, evidence.closeLimitBps >> 8]);
     } else if (codec === "ticker-claim-v1") {
       decodeMimirTickerClaim(account.data);
     } else {
@@ -544,6 +555,7 @@ async function verifyAccountPostcondition(
   transactionSlot: bigint,
   accountContextSlot: bigint,
   blockTime: bigint | null,
+  accounts: ReadonlyMap<Address, MimirBetaAccount | null>,
 ): Promise<string> {
   if (!after.exists) {
     if (account !== null) conflict("closed account still exists", address);
@@ -560,6 +572,8 @@ async function verifyAccountPostcondition(
     transactionSlot,
     accountContextSlot,
     blockTime,
+    ...(after.data.sampledTransition ? { sampledTransition: after.data.sampledTransition,
+      sampledRing: accounts.get(after.data.sampledTransition.ring) ?? null } : {}),
   });
   const expectedHash = after.data.kind === "exact" ? after.data.sha256 : after.data.semanticHash;
   if (!/^[0-9a-f]{64}$/.test(expectedHash) || observedHash !== expectedHash) conflict("account data postcondition hash mismatch", address);
@@ -936,7 +950,7 @@ async function verifySuccess(
         ? await verifySharedAccountEffect(write, sharedRole, writes, accounts.get(write.address) ?? null, parsed, transaction, resolved,
           refreshable ?? undefined, accounts, reviewedStep)
         : await verifyAccountPostcondition(write.address, proof.after, accounts.get(write.address) ?? null,
-          transaction.slot, post.slot, transaction.blockTime);
+          transaction.slot, post.slot, transaction.blockTime, accounts);
       const keyIndex = resolved.indexOf(write.address);
       if (keyIndex < 0 || transaction.meta.preBalances[keyIndex] !== proof.before.lamports) {
         conflict("account transition pre-lamports differ from reviewed baseline", write.address);

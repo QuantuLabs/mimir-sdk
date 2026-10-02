@@ -175,6 +175,12 @@ export function decodeMimirSampledTemporalModule(raw: Uint8Array, close: MimirSa
   return state;
 }
 
+export function mimirSampledQualityLimits(feed: Readonly<{ maxConfidenceBps: number; maxDispersionBps: number }>,
+  plan: Readonly<{ maxDispersionBps: number }>): Readonly<{ bandLimitBps: number; closeLimitBps: number }> {
+  const limit = (cap: number) => Math.min(cap, feed.maxConfidenceBps, feed.maxDispersionBps, plan.maxDispersionBps);
+  return { bandLimitBps: limit(MIMIR_SAMPLED_TEMPORAL_MODULE_V4.maxBandBps), closeLimitBps: limit(MIMIR_SAMPLED_TEMPORAL_MODULE_V4.maxCloseDeviationBps) };
+}
+
 /** Closure record: slot/unix from module 152/160, price/fingerprint from ring 88/184; ring newest slot must equal module 8. */
 export function mimirSampledClosureFromRing(module: Uint8Array, ring: Uint8Array): MimirSampledRecord {
   check(module.length === 1280 && ring.length === 544 && readUint(ring, 64, 8) === readUint(module, 8, 8), "INVALID_CLOSURE");

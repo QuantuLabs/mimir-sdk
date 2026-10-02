@@ -70,8 +70,12 @@ export type MimirBetaAccountPostcondition =
       readonly executable: boolean;
       readonly data:
         | { readonly kind: "exact"; readonly length: number; readonly sha256: string }
-        | { readonly kind: "sdk-codec"; readonly codec: MimirBetaReconciliationCodec; readonly length: number; readonly semanticHash: string };
+        | { readonly kind: "sdk-codec"; readonly codec: MimirBetaReconciliationCodec; readonly length: number; readonly semanticHash: string;
+            readonly sampledTransition?: MimirBetaSampledTransitionEvidence };
     };
+
+export type MimirBetaSampledTransitionEvidence = Readonly<{ ring: Address; preModuleHex: string | null; preRingHex: string | null;
+  bandLimitBps: number; closeLimitBps: number }>;
 
 export type MimirBetaExpectedWriteProof =
   | { readonly kind: "account"; readonly transition: "create" | "write" | "close"; readonly before: MimirBetaAccountFingerprint; readonly after: MimirBetaAccountPostcondition }

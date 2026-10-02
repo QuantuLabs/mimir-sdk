@@ -10,7 +10,7 @@ import { computeRaydiumClmmNativeTwapObservationFingerprint, computeRaydiumCpmmN
   decodeMimirBrowserDammReserveTemporalModuleV3, dlmmMonoFingerprint, decodeMimirBrowserSourceTemporalModuleV1, decodeMimirBrowserCpmmQuietTemporalModuleV2,
   verifyDammExecutableGeneration, verifyCpmmExecutableGeneration, deriveMimirMixedClmmSample } from "./nativeMonoRefreshCore.js";
 import { MIMIR_SAMPLED_SOURCE_ADAPTERS, decodeMimirSampledTemporalModule, projectMimirSampledHistory, summarizeMimirSampledState,
-  verifyMimirSampledExecutableGeneration, type MimirSampledState } from "./sampledTemporalCore.js";
+  verifyMimirSampledExecutableGeneration, mimirSampledQualityLimits, type MimirSampledState } from "./sampledTemporalCore.js";
 
 export type MimirMixedNativeOpeningV1 = Exclude<MimirMixedBoundedProofV1, { openingMode: "execution" }>;
 const fail = (message = "InvalidMixedBoundedProof"): never => { throw new Error(message); };
@@ -146,9 +146,8 @@ export function projectMimirMixedBoundedV1(input: {
           !equal(source.programId, quiet.sourceProgram.address.toBytes()) ||
           !verifyMimirSampledExecutableGeneration(adapter, { ...quiet.sourceProgram, address: quiet.sourceProgram.address.toBase58() },
             { ...quiet.sourceProgramData, address: quiet.sourceProgramData.address.toBase58() })) fail();
-      const limit = (cap: number) => Math.min(cap, feed.maxConfidenceBps, feed.maxDispersionBps, plan.maxDispersionBps);
       const state = decodeMimirSampledTemporalModule(data, { slot: view.getBigUint64(152, true), unixTs: view.getBigInt64(160, true),
-        priceX64: ring.lastPriceX64, observationHash: ring.lastObservationHash }, { bandLimitBps: limit(100), closeLimitBps: limit(50),
+        priceX64: ring.lastPriceX64, observationHash: ring.lastObservationHash }, { ...mimirSampledQualityLimits(feed, plan),
         depthFloor: source.minDepthTo50BpsNative });
       const summary = summarizeMimirSampledState(state);
       if (!summary.ready) fail("MixedBoundedWarming");
