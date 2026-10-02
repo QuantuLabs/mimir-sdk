@@ -9,6 +9,8 @@ import { computeRaydiumClmmNativeTwapObservationFingerprint, computeRaydiumCpmmN
   verifyOrcaExecutableGeneration, mimirOrcaMarkerQuietInterval,
   decodeMimirBrowserDammReserveTemporalModuleV3, dlmmMonoFingerprint, decodeMimirBrowserSourceTemporalModuleV1, decodeMimirBrowserCpmmQuietTemporalModuleV2,
   verifyDammExecutableGeneration, verifyCpmmExecutableGeneration, deriveMimirMixedClmmSample } from "./nativeMonoRefreshCore.js";
+import { MIMIR_SAMPLED_SOURCE_ADAPTERS, decodeMimirSampledTemporalModule, projectMimirSampledHistory, summarizeMimirSampledState,
+  verifyMimirSampledExecutableGeneration, type MimirSampledState } from "./sampledTemporalCore.js";
 
 export type MimirMixedNativeOpeningV1 = Exclude<MimirMixedBoundedProofV1, { openingMode: "execution" }>;
 const fail = (message = "InvalidMixedBoundedProof"): never => { throw new Error(message); };
@@ -114,6 +116,7 @@ export function projectMimirMixedBoundedV1(input: {
   const effective = normalize(selected);
   const supports = new Map<number, MimirMixedSupportV1>();
   const bounds = new Map<number, { lower: bigint; upper: bigint }>();
+  const sampled = new Map<number, MimirSampledState>();
   // Every declared proof is checked, including configured rows filtered out of E.
   for (const row of input.sources) {
     const { config: source, ring } = row;
@@ -123,7 +126,7 @@ export function projectMimirMixedBoundedV1(input: {
     if (execution && (proof.kind !== row.proof.kind ||
         ring.newestSlot !== clock.slot || ring.completedEndSlot !== clock.slot)) fail("InvalidMixedNativeOpening");
     if (proof.kind === 0) { if (row.quiet) fail(); continue; }
-    if ((proof.kind as number) > 7) fail();
+    if ((proof.kind as number) > 7 && proof.kind !== 9) fail();
     let startUnixTs: bigint, endUnixTs: bigint, supportEndSlot = ring.completedEndSlot,
       lower = ring.completedPriceX64, upper = lower;
     if (proof.kind === 7) {
@@ -137,6 +140,27 @@ export function projectMimirMixedBoundedV1(input: {
       const interval = mimirOrcaMarkerQuietInterval(quiet.module.data, ORCA_WHIRLPOOLS_CONFIG_MAINNET.toBytes(), clock.unixTs);
       if (!interval.ready) fail("MixedBoundedWarming");
       startUnixTs = interval.startUnixTs; endUnixTs = clock.unixTs; supportEndSlot = clock.slot;
+    } else if (proof.kind === 9) {
+      const quiet = row.quiet ?? fail();
+      const adapter = source.adapterType === 4 || source.adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[source.adapterType] : fail();
+      const modulePda = PublicKey.findProgramAddressSync([Buffer.from("source_temporal"), Buffer.from(source.feedId),
+        Buffer.from([source.sourceIndex]), Buffer.from([4, 0])], input.programId)[0];
+      const data = quiet.module.data, view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+      if (ring.windowFlags !== 1 || !quiet.module.address.equals(modulePda) || !quiet.module.owner.equals(input.programId) ||
+          quiet.module.executable || data.length !== 1280 || view.getBigUint64(8, true) !== ring.newestSlot ||
+          !equal(source.programId, quiet.sourceProgram.address.toBytes()) ||
+          !verifyMimirSampledExecutableGeneration(adapter, { ...quiet.sourceProgram, address: quiet.sourceProgram.address.toBase58() },
+            { ...quiet.sourceProgramData, address: quiet.sourceProgramData.address.toBase58() })) fail();
+      const limit = (cap: number) => Math.min(cap, feed.maxConfidenceBps, feed.maxDispersionBps, plan.maxDispersionBps);
+      const state = decodeMimirSampledTemporalModule(data, { slot: view.getBigUint64(152, true), unixTs: view.getBigInt64(160, true),
+        priceX64: ring.lastPriceX64, observationHash: ring.lastObservationHash }, { bandLimitBps: limit(100), closeLimitBps: limit(50),
+        depthFloor: source.minDepthTo50BpsNative });
+      const summary = summarizeMimirSampledState(state);
+      if (!summary.ready) fail("MixedBoundedWarming");
+      if (state.close.slot > clock.slot || clock.slot - state.close.slot > age) fail();
+      sampled.set(source.sourceIndex, state);
+      startUnixTs = summary.startUnixTs; endUnixTs = summary.endUnixTs; supportEndSlot = state.close.slot;
+      lower = summary.lowerX64; upper = summary.upperX64;
     } else if (proof.kind === 4 || proof.kind === 5 || proof.kind === 6) {
       const quiet = row.quiet ?? fail();
       const version = proof.kind === 6 ? 3 : proof.kind === 4 ? 1 : 2;
@@ -216,7 +240,14 @@ export function projectMimirMixedBoundedV1(input: {
   const startUnixTs = fullSupports.reduce((value, row) => row.startUnixTs > value ? row.startUnixTs : value, 0n);
   const endUnixTs = fullSupports.reduce((value, row) => row.endUnixTs < value ? row.endUnixTs : value, fullSupports[0]!.endUnixTs);
   if (endUnixTs - startUnixTs < 120n) fail("MixedBoundedCommonSupportTooShort");
-  const priceX64 = median(effective.map(row => ({ ...row, value: row.row.ring.completedPriceX64 }))) ?? fail();
+  const points = new Map<number, bigint>();
+  for (const [sourceIndex, state] of sampled) {
+    if (!qualified.some(row => row.sourceIndex === sourceIndex)) continue;
+    const clipped = projectMimirSampledHistory(state.records, state.close, { startUnixTs, endUnixTs, depthFloor: state.depthFloor });
+    if (clipped.actualRecords < 13) fail("MixedBoundedWarming");
+    points.set(sourceIndex, clipped.meanX64); bounds.set(sourceIndex, { lower: clipped.lowerX64, upper: clipped.upperX64 });
+  }
+  const priceX64 = median(effective.map(row => ({ ...row, value: points.get(row.sourceIndex) ?? row.row.ring.completedPriceX64 }))) ?? fail();
   const lowerX64 = median(effective.map(row => ({ ...row, value: bounds.get(row.sourceIndex)?.lower ?? 0n }))) ?? fail();
   const upperX64 = median(effective.map(row => ({ ...row, value: bounds.get(row.sourceIndex)?.upper ?? null }))) ?? fail();
   if (lowerX64 <= 0n || lowerX64 > priceX64 || priceX64 > upperX64) fail();

@@ -229,7 +229,7 @@ export function findSourceTemporalPda(
 ): [PublicKey, number] {
   assertFeedId(feedId);
   assertSourceIndex(sourceIndex);
-  if (moduleVersion !== 1 && moduleVersion !== 2 && moduleVersion !== 3) throw new Error("UnsupportedSourceTemporalModuleVersion");
+  if (moduleVersion !== 1 && moduleVersion !== 2 && moduleVersion !== 3 && moduleVersion !== 4) throw new Error("UnsupportedSourceTemporalModuleVersion");
   return findProgramAddressCached(
     [Buffer.from("source_temporal"), Buffer.from(feedId), Buffer.from([sourceIndex]), u16Le(moduleVersion)],
     programId,

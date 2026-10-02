@@ -1,6 +1,7 @@
 import type { Address } from "@solana/kit";
 import { decodeMimirBrowserSourceRingV1,
   decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
+import { MIMIR_SAMPLED_SOURCE_ADAPTERS } from "../internal/sampledTemporalCore.js";
 import { deriveMimirBetaPda, mimirBetaHashv } from "./abi.js";
 import { addressBytes, bytesEqual, isZeroBytes, utf8 } from "./bytes.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
@@ -291,7 +292,20 @@ export async function buildMimirBetaLiveRefreshInstruction(args: Readonly<{
           roles.sourceProgramData]).size !== 15)) {
       betaError("PROGRAM_ABI_MISMATCH", "invalid CPMM temporal account vector");
     }
-    if (args.adapterType !== 7 && args.adapterType !== 2) {
+    if (args.adapterType === 4 || args.adapterType === 6) {
+      const sampled = MIMIR_SAMPLED_SOURCE_ADAPTERS[args.adapterType];
+      const [module] = await deriveMimirBetaPda({ programId: args.programId, seed: "source_temporal",
+        values: [args.refresh.feedId, Uint8Array.of(args.refresh.sourceIndex), Uint8Array.of(4, 0)] });
+      const systemOpenOrders = args.adapterType === 4 && args.adapterAccounts[3] === MIMIR_BETA_SYSTEM_PROGRAM_ID;
+      if (args.adapterAccounts.length !== sampled.adapterAccounts || roles.module !== module ||
+          roles.sourceProgram !== sampled.program || roles.sourceProgramData !== sampled.programData ||
+          new Set([args.payer, args.sourceRing, args.sourceConfig, args.feedConfig, args.sourcingPlan, args.registry,
+            ...args.adapterAccounts, MIMIR_BETA_SYSTEM_PROGRAM_ID, roles.module, roles.sourceProgram,
+            roles.sourceProgramData]).size !== sampled.tag77Accounts - (systemOpenOrders ? 1 : 0)) {
+        betaError("PROGRAM_ABI_MISMATCH", "invalid sampled temporal account vector");
+      }
+    }
+    if (![2, 4, 6, 7].includes(args.adapterType)) {
       betaError("PROGRAM_ABI_MISMATCH", "invalid source temporal account tail");
     }
   }
@@ -327,7 +341,7 @@ export async function buildMimirBetaLiveRefreshInstruction(args: Readonly<{
     { address: args.sourceConfig, isSigner: false, isWritable: false }, { address: args.feedConfig, isSigner: false, isWritable: false },
     { address: args.sourcingPlan, isSigner: false, isWritable: false }, { address: args.registry, isSigner: false, isWritable: false },
     ...args.adapterAccounts.map((address) => ({ address, isSigner: false, isWritable: false })),
-    ...(args.sourceTemporalRoles !== undefined && args.adapterType === 2
+    ...(args.sourceTemporalRoles !== undefined && args.adapterType !== 7
       ? [{ address: MIMIR_BETA_SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false }] : []),
     ...(args.sourceTemporalRoles === undefined ? [] : [
       { address: args.sourceTemporalRoles.module, isSigner: false, isWritable: true },

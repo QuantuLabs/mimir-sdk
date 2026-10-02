@@ -211,7 +211,8 @@ assert.deepEqual(
   assert.deepEqual([...k7.subarray(92)], [7, 0, 0, 6, 0, 0, 5, 0, 0]);
   assert.deepEqual(decode(k7).proofs, [{ kind: 7 }, { kind: 6 }, { kind: 5 }]);
   assert.throws(() => decode(Buffer.from(k7).fill(1, 93, 94)), /InvalidMixedBoundedInstructionData/);
-  for (const kind of [8, 9, 10, 11]) {
+  assert.deepEqual(decode(Buffer.from(k7).fill(9, 92, 93)).proofs, [{ kind: 9 }, { kind: 6 }, { kind: 5 }]);
+  for (const kind of [8, 10, 11]) {
     assert.throws(() => decode(Buffer.from(k7).fill(kind, 92, 93)), /InvalidMixedBoundedInstructionData/, `kind ${kind}`);
     assert.throws(() => encode({ ...base, proofs: [{ kind } as never, { kind: 6 }, { kind: 5 }] }), /InvalidMixedBoundedProofKind/);
   }

@@ -3605,7 +3605,11 @@ assert.ok(v3Pda.equals(PublicKey.findProgramAddressSync(
   [Buffer.from("source_temporal"), temporalFeedId, Buffer.from([2]), Buffer.from([3, 0])],
   MIMIR_PROGRAM_ID,
 )[0]));
-assert.throws(() => findSourceTemporalPda(temporalFeedId, 2, 4), /UnsupportedSourceTemporalModuleVersion/);
+assert.ok(findSourceTemporalPda(temporalFeedId, 2, 4)[0].equals(PublicKey.findProgramAddressSync(
+  [Buffer.from("source_temporal"), temporalFeedId, Buffer.from([2]), Buffer.from([4, 0])],
+  MIMIR_PROGRAM_ID,
+)[0]));
+assert.throws(() => findSourceTemporalPda(temporalFeedId, 2, 5), /UnsupportedSourceTemporalModuleVersion/);
 const twapHeader = decodeFeedTwapStateHeader(buildTestFeedTwapStateHeader());
 assert.equal(twapHeader.maxConfidenceBps, 15);
 assert.equal(twapHeader.maxDispersionBps, 8);

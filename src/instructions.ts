@@ -63,6 +63,7 @@ import {
   findOracleRegistryPda,
   findSourceTemporalPda,
 } from "./pda.js";
+import { MIMIR_SAMPLED_SOURCE_ADAPTERS } from "./internal/sampledTemporalCore.js";
 import type {
   ClaimRefreshFeesV1Args,
   CompositeFeedConfigHeader,
@@ -666,7 +667,7 @@ export function mixedExecutionNativeTag77Positions(kind: number, adapterVersion:
 }
 
 function encodeMixedProof(proof: MimirMixedBoundedProofV1): Buffer {
-  if (proof.kind === 0 || proof.kind === 4 || proof.kind === 5 || proof.kind === 6 || proof.kind === 7) return Buffer.alloc(0);
+  if (proof.kind === 0 || proof.kind === 4 || proof.kind === 5 || proof.kind === 6 || proof.kind === 7 || proof.kind === 9) return Buffer.alloc(0);
   if (isExecutionProof(proof)) {
     if (Object.keys(proof).some(key => key !== "kind" && key !== "openingMode")) throw new Error("InvalidMixedBoundedProof");
     return Buffer.alloc(0);
@@ -709,7 +710,7 @@ export function encodeRefreshClassicMixedBoundedSnapshotV1Data(args: RefreshClas
   const natives = args.proofs.filter(proof => proof.kind >= 1 && proof.kind <= 3);
   if (natives.some(proof => isExecutionProof(proof) !== isExecutionProof(natives[0]!))) throw new Error("InvalidMixedBoundedNativeOpeningMode");
   return Buffer.concat([header, ...args.proofs.map(proof => {
-    if (![0, 1, 2, 3, 4, 5, 6, 7].includes(proof.kind) || ("openingMode" in proof && proof.openingMode !== undefined &&
+    if (![0, 1, 2, 3, 4, 5, 6, 7, 9].includes(proof.kind) || ("openingMode" in proof && proof.openingMode !== undefined &&
         (proof.kind < 1 || proof.kind > 3 || (proof.openingMode !== "execution" && proof.openingMode !== "prepared"))))
       throw new Error("InvalidMixedBoundedProofKind");
     const payload = encodeMixedProof(proof), entry = Buffer.alloc(3);
@@ -735,11 +736,11 @@ export function decodeRefreshClassicMixedBoundedSnapshotV1Data(input: Uint8Array
       if (length !== 0) invalid();
       proofs.push({ kind: (kind & 0x7f) as 1 | 2 | 3, openingMode: "execution" }); continue;
     }
-    if (offset + length > data.length || ![0, 1, 2, 3, 4, 5, 6, 7].includes(kind) ||
+    if (offset + length > data.length || ![0, 1, 2, 3, 4, 5, 6, 7, 9].includes(kind) ||
         (kind === 0 || kind >= 4 ? length !== 0 : kind === 1 ? ![70, 119].includes(length) :
           kind === 2 ? length !== 112 : ![80, 129].includes(length))) invalid();
     const payload = data.subarray(offset, offset + length); offset += length;
-    if (kind === 0 || kind >= 4) { proofs.push({ kind: kind as 0 | 4 | 5 | 6 | 7 }); continue; }
+    if (kind === 0 || kind >= 4) { proofs.push({ kind: kind as 0 | 4 | 5 | 6 | 7 | 9 }); continue; }
     let cursor = 32;
     const u64 = () => { const value = payload.readBigUInt64LE(cursor); cursor += 8; return value; };
     const i64 = () => { const value = payload.readBigInt64LE(cursor); cursor += 8; return value; };
@@ -783,7 +784,7 @@ export function createRefreshClassicMixedBoundedSnapshotV1Instruction(args: {
 }): TransactionInstruction {
   if (args.sources.length !== args.refresh.sourceCount || args.sources.some((source, index) => {
     const proof = args.refresh.proofs[index];
-    if (!proof || Boolean(source.quiet) !== [4, 5, 6, 7].includes(proof.kind)) return true;
+    if (!proof || Boolean(source.quiet) !== [4, 5, 6, 7, 9].includes(proof.kind)) return true;
     if (!isExecutionProof(proof)) return Boolean(source.executionNative);
     const tail = source.executionNative, width = tail && mixedExecutionNativeTailWidth(proof.kind, tail.adapterVersion);
     return !tail || width === null || tail.accounts.length !== width;
@@ -906,6 +907,17 @@ export function createRefreshSourceRingV1Instruction(args: {
           new Set(outerRoles.map((key) => key.toBase58())).size !== 15) {
         throw new Error("InvalidSourceTemporalAccountVector");
       }
+    } else if (args.adapterType === SourceAdapterType.RaydiumAmmV4 || args.adapterType === SourceAdapterType.PumpSwap) {
+      const sampled = MIMIR_SAMPLED_SOURCE_ADAPTERS[args.adapterType];
+      const [canonicalModule] = findSourceTemporalPda(args.refresh.feedId, args.refresh.sourceIndex, 4, programId);
+      const outerRoles = [args.payer, args.sourceRing, args.sourceConfig, args.feedConfig, args.sourcingPlan,
+        args.registry, ...args.adapterAccounts, SYSTEM_PROGRAM_ID, roles.module, roles.sourceProgram, roles.sourceProgramData];
+      const systemOpenOrders = args.adapterType === SourceAdapterType.RaydiumAmmV4 && args.adapterAccounts[3]?.equals(SYSTEM_PROGRAM_ID);
+      if (args.adapterAccounts.length !== sampled.adapterAccounts || !roles.module.equals(canonicalModule) ||
+          roles.sourceProgram.toBase58() !== sampled.program || roles.sourceProgramData.toBase58() !== sampled.programData ||
+          new Set(outerRoles.map((key) => key.toBase58())).size !== sampled.tag77Accounts - (systemOpenOrders ? 1 : 0)) {
+        throw new Error("InvalidSourceTemporalAccountVector");
+      }
     } else {
       throw new Error("InvalidSourceTemporalAccountVector");
     }
@@ -926,7 +938,7 @@ export function createRefreshSourceRingV1Instruction(args: {
         isSigner: false,
         isWritable: false,
       })),
-      ...(args.sourceTemporalRoles !== undefined && args.adapterType === SourceAdapterType.RaydiumCpmm
+      ...(args.sourceTemporalRoles !== undefined && args.adapterType !== SourceAdapterType.MeteoraDammV2
         ? [{ pubkey: SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false }] : []),
       ...(args.sourceTemporalRoles === undefined ? [] : [
         { pubkey: args.sourceTemporalRoles.module, isSigner: false, isWritable: true },

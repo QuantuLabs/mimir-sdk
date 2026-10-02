@@ -696,6 +696,8 @@ export type MimirMixedBoundedProofV1 =
   | Readonly<{ kind: 6 }>
   /** Orca Whirlpool marker-quiet interval; tail [Whirlpool, Orca program, Orca ProgramData]. */
   | Readonly<{ kind: 7 }>
+  /** Generic sampled interval (MTP4); tail [MTP4, DEX program, ProgramData]; snapshot source 6. */
+  | Readonly<{ kind: 9 }>
   /** Execution-opening native proof: wire kind 0x80|kind, empty payload; the program selects the witness at execution. */
   | Readonly<{ kind: 1 | 2 | 3; openingMode: "execution" }>
   | Readonly<{ kind: 1; openingMode?: "prepared"; oraclePubkey: Uint8Array; latestIndex: number;
