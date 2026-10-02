@@ -40,7 +40,7 @@ export interface MimirMixedBoundedProjectionV1 {
   readonly sampledDepthFloorNative: bigint | null;
 }
 
-function median(entries: readonly { sourceIndex: number; weightBps: number; value: Endpoint }[]): Endpoint {
+function median(entries: readonly { sourceIndex: number; weightBps: number; value: Endpoint }[], up = false): Endpoint {
   const sorted = [...entries].sort((a, b) => a.value === b.value ? a.sourceIndex - b.sourceIndex :
     a.value === null ? 1 : b.value === null ? -1 : a.value < b.value ? -1 : 1);
   let cumulative = 0;
@@ -49,7 +49,7 @@ function median(entries: readonly { sourceIndex: number; weightBps: number; valu
     if (cumulative >= 5000) {
       if (cumulative !== 5000) return row.value;
       const next = sorted[index + 1] ?? fail();
-      return row.value === null || next.value === null ? null : row.value + (next.value - row.value) / 2n;
+      return row.value === null || next.value === null ? null : row.value + (next.value - row.value + (up ? 1n : 0n)) / 2n;
     }
   }
   return fail();
@@ -70,11 +70,13 @@ export function projectMimirMixedBoundedV1(input: {
   const { feed, plan, clock } = input;
   if (!input.sources.length || input.sources.length > 5 || clock.unixTs < 0n) fail();
   const age = BigInt(Math.min(input.maxObservationAgeSlots, feed.maxSourceActivityAgeSlots, plan.maxSourceActivityAgeSlots));
-  const cheaper = (a: typeof input.sources[number], b: typeof input.sources[number]) =>
-    a.ring.completedMinEconLossFloorNative < b.ring.completedMinEconLossFloorNative ||
-    a.ring.completedMinEconLossFloorNative === b.ring.completedMinEconLossFloorNative &&
-      (a.ring.completedMinCapitalRequiredFloorNative < b.ring.completedMinCapitalRequiredFloorNative ||
-        a.ring.completedMinCapitalRequiredFloorNative === b.ring.completedMinCapitalRequiredFloorNative && a.config.sourceIndex < b.config.sourceIndex);
+  const keys = (row: typeof input.sources[number]) => row.proof.kind === 9 || row.ring.pointOnly ? [0n, 0n] :
+    [row.ring.completedMinEconLossFloorNative, row.ring.completedMinCapitalRequiredFloorNative];
+  const cheaper = (a: typeof input.sources[number], b: typeof input.sources[number]) => {
+    const [aLoss, aCapital] = keys(a), [bLoss, bCapital] = keys(b);
+    return aLoss! < bLoss! || aLoss === bLoss && (aCapital! < bCapital! || aCapital === bCapital && a.config.sourceIndex < b.config.sourceIndex);
+  };
+  const source6 = input.sources.some(row => row.proof.kind === 9);
   const normalize = (rows: typeof input.sources) => {
     const groups = new Map<number, typeof input.sources[number]>();
     for (const row of rows) {
@@ -92,11 +94,11 @@ export function projectMimirMixedBoundedV1(input: {
     if (weights.some(row => row.weightBps <= 0)) fail();
     return weights.sort((a, b) => a.sourceIndex - b.sourceIndex);
   };
-  const dispersion = (value: bigint, center: bigint) => {
+  const dispersion = (value: bigint, center: bigint, outward = false) => {
     if (center <= 0n) return fail();
     const product = (value > center ? value - center : center - value) * 10000n;
     if (product >= 1n << 128n) fail();
-    return product / center;
+    return (product + (outward ? center - 1n : 0n)) / center;
   };
   input.sources.forEach(({ config, ring }, index) => {
     if (config.sourceIndex !== index || ring.sourceIndex !== index || ring.newestSlot > clock.slot ||
@@ -105,20 +107,10 @@ export function projectMimirMixedBoundedV1(input: {
         ring.sourceConfigRevision !== config.sourceConfigRevision || ring.sourceSetRevision !== config.sourceSetRevision ||
         !equal(ring.selectedPlanHash, plan.planHash)) fail();
   });
-  const eligible = input.sources.filter(({ ring }) => (ring.windowFlags & 1) !== 0 &&
-    clock.slot - ring.completedEndSlot <= age &&
-    (ring.completedActivitySlot === 0n || clock.slot - ring.completedActivitySlot <= age));
-  if (eligible.length < plan.minSources) fail("StaleSourceActivity");
-  const preliminary = median(normalize(eligible).map(row => ({ ...row, value: row.row.ring.completedPriceX64 }))) ?? fail();
-  const selected = eligible.filter(row => dispersion(row.ring.completedPriceX64, preliminary) <= BigInt(plan.maxDispersionBps));
-  if (selected.length < plan.minSources || selected.length < feed.minSourceCount ||
-      new Set(selected.map(row => row.config.venueGroup).filter(group => group !== 0xffff)).size < Math.max(plan.minVenues, feed.minVenueCount) ||
-      new Set(selected.map(row => row.config.routeCorrelationGroup).filter(group => group !== 0xffff)).size < Math.max(plan.minCorrelationGroups, feed.minCorrelationGroupCount))
-    fail("InsufficientSourceCount");
-  const effective = normalize(selected);
   const supports = new Map<number, MimirMixedSupportV1>();
   const bounds = new Map<number, { lower: bigint; upper: bigint }>();
   const sampled = new Map<number, MimirSampledState>();
+  const full = new Map<number, ReturnType<typeof summarizeMimirSampledState>>();
   // Every declared proof is checked, including configured rows filtered out of E.
   for (const row of input.sources) {
     const { config: source, ring } = row;
@@ -161,7 +153,7 @@ export function projectMimirMixedBoundedV1(input: {
       const summary = summarizeMimirSampledState(state);
       if (!summary.ready) fail("MixedBoundedWarming");
       if (state.close.slot > clock.slot || clock.slot - state.close.slot > age) fail();
-      sampled.set(source.sourceIndex, state);
+      sampled.set(source.sourceIndex, state); full.set(source.sourceIndex, summary);
       startUnixTs = summary.startUnixTs; endUnixTs = summary.endUnixTs; supportEndSlot = state.close.slot;
       lower = summary.lowerX64; upper = summary.upperX64;
     } else if (proof.kind === 4 || proof.kind === 5 || proof.kind === 6) {
@@ -236,6 +228,18 @@ export function projectMimirMixedBoundedV1(input: {
     supports.set(source.sourceIndex, { sourceIndex: source.sourceIndex, kind: proof.kind, startUnixTs, endUnixTs, endSlot: supportEndSlot });
     bounds.set(source.sourceIndex, { lower, upper });
   }
+  const eligible = input.sources.filter(({ ring }) => (ring.windowFlags & 1) !== 0 &&
+    clock.slot - ring.completedEndSlot <= age &&
+    (ring.completedActivitySlot === 0n || clock.slot - ring.completedActivitySlot <= age));
+  if (eligible.length < plan.minSources) fail("StaleSourceActivity");
+  const typed = (row: typeof input.sources[number]) => full.get(row.config.sourceIndex)?.meanX64 ?? row.ring.completedPriceX64;
+  const preliminary = median(normalize(eligible).map(row => ({ ...row, value: typed(row.row) }))) ?? fail();
+  const selected = eligible.filter(row => dispersion(typed(row), preliminary) <= BigInt(plan.maxDispersionBps));
+  if (selected.length < plan.minSources || selected.length < feed.minSourceCount ||
+      new Set(selected.map(row => row.config.venueGroup).filter(group => group !== 0xffff)).size < Math.max(plan.minVenues, feed.minVenueCount) ||
+      new Set(selected.map(row => row.config.routeCorrelationGroup).filter(group => group !== 0xffff)).size < Math.max(plan.minCorrelationGroups, feed.minCorrelationGroupCount))
+    fail("InsufficientSourceCount");
+  const effective = normalize(selected);
   const qualified = effective.filter(row => supports.has(row.sourceIndex));
   const qualifiedWeightBps = qualified.reduce((sum, row) => sum + row.weightBps, 0);
   if (qualifiedWeightBps <= 5000) fail("MixedBoundedInsufficientFiniteWeight");
@@ -243,24 +247,34 @@ export function projectMimirMixedBoundedV1(input: {
   const startUnixTs = fullSupports.reduce((value, row) => row.startUnixTs > value ? row.startUnixTs : value, 0n);
   const endUnixTs = fullSupports.reduce((value, row) => row.endUnixTs < value ? row.endUnixTs : value, fullSupports[0]!.endUnixTs);
   if (endUnixTs - startUnixTs < 120n) fail("MixedBoundedCommonSupportTooShort");
-  const points = new Map<number, bigint>();
+  const points = new Map<number, bigint>(), confidences = new Map<number, bigint>();
   for (const [sourceIndex, state] of sampled) {
     if (!qualified.some(row => row.sourceIndex === sourceIndex)) continue;
     const clipped = projectMimirSampledHistory(state.records, state.close, { startUnixTs, endUnixTs, depthFloor: state.depthFloor });
     if (clipped.actualRecords < 13) fail("MixedBoundedWarming");
+    const fullConfidence = full.get(sourceIndex)!.confidenceBps;
+    confidences.set(sourceIndex, clipped.confidenceBps > fullConfidence ? clipped.confidenceBps : fullConfidence);
     points.set(sourceIndex, clipped.meanX64); bounds.set(sourceIndex, { lower: clipped.lowerX64, upper: clipped.upperX64 });
   }
-  const priceX64 = median(effective.map(row => ({ ...row, value: points.get(row.sourceIndex) ?? row.row.ring.completedPriceX64 }))) ?? fail();
+  const priceX64 = median(effective.map(row => ({ ...row, value: points.get(row.sourceIndex) ?? typed(row.row) }))) ?? fail();
   const lowerX64 = median(effective.map(row => ({ ...row, value: bounds.get(row.sourceIndex)?.lower ?? 0n }))) ?? fail();
-  const upperX64 = median(effective.map(row => ({ ...row, value: bounds.get(row.sourceIndex)?.upper ?? null }))) ?? fail();
+  const upperX64 = median(effective.map(row => ({ ...row, value: bounds.get(row.sourceIndex)?.upper ?? null })), source6) ?? fail();
   if (lowerX64 <= 0n || lowerX64 > priceX64 || priceX64 > upperX64) fail();
   const deviation = priceX64 - lowerX64 > upperX64 - priceX64 ? priceX64 - lowerX64 : upperX64 - priceX64;
   const width = (deviation * 10000n + priceX64 - 1n) / priceX64;
-  const confidenceBps = Math.max(...selected.map(row => row.ring.completedMaxConfidenceBps), Number(width));
-  const dispersionBps = Number(effective.reduce((value, row) => {
+  const confidenceBps = source6 ? Math.max(1, Number(width), ...selected.map(row =>
+      Number(confidences.get(row.config.sourceIndex) ?? BigInt(row.ring.completedMaxConfidenceBps)))) :
+    Math.max(...selected.map(row => row.ring.completedMaxConfidenceBps), Number(width));
+  const dispersionBps = source6 ? Number(selected.reduce((value, row) => {
+    const current = dispersion(points.get(row.config.sourceIndex) ?? typed(row), priceX64, true); return current > value ? current : value;
+  }, 0n)) : Number(effective.reduce((value, row) => {
     const current = dispersion(row.row.ring.completedPriceX64, priceX64); return current > value ? current : value;
   }, 0n));
   if (confidenceBps > feed.maxConfidenceBps || dispersionBps > Math.min(feed.maxDispersionBps, plan.maxDispersionBps)) fail("ConfidenceTooWide");
+  if (source6) {
+    const limit = BigInt(Math.min(100, feed.maxConfidenceBps, feed.maxDispersionBps, plan.maxDispersionBps));
+    if ((upperX64 - lowerX64) * 10000n > limit * priceX64 || BigInt(confidenceBps) > limit || BigInt(dispersionBps) > limit) fail("ConfidenceTooWide");
+  }
   const capOrder = [...effective].sort((a, b) => cheaper(a.row, b.row) ? -1 : cheaper(b.row, a.row) ? 1 : 0);
   let attackerWeightBps = 0, attackerMask = 0n, econLossFloorNative = 0n, capitalRequiredFloorNative = 0n;
   const capTable = capOrder.map(row => {
@@ -269,7 +283,6 @@ export function projectMimirMixedBoundedV1(input: {
     if (selected) { attackerWeightBps += row.weightBps; attackerMask |= 1n << BigInt(row.sourceIndex); econLossFloorNative += loss; capitalRequiredFloorNative += capital; }
     return { sourceIndex: row.sourceIndex, weightBps: row.weightBps, selected, econLossFloorNative: loss, capitalRequiredFloorNative: capital };
   });
-  const source6 = input.sources.some(row => row.proof.kind === 9);
   const sampledDepthFloorNative = !source6 ? null : qualified.reduce<bigint | null>((floor, row) => {
     const depth = sampled.get(row.sourceIndex)?.depthFloor ?? row.row.ring.completedMinDepthTo50BpsNative;
     return floor === null || depth < floor ? depth : floor;
