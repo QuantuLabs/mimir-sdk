@@ -1,6 +1,7 @@
 import type { Address } from "@solana/kit";
 import { decodeMimirBrowserSourceRingV1,
   decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
+import { mixedExecutionNativeTag77Positions } from "../internal/mixedExecutionTail.js";
 import { MIMIR_SAMPLED_SOURCE_ADAPTERS, type MimirSampledReadinessStatus } from "../internal/sampledTemporalCore.js";
 import { deriveMimirBetaPda, mimirBetaHashv } from "./abi.js";
 import { MIMIR_CURRENT_POINT_PROOF_KIND, mimirTemporalModeFromSourceFlags, type MimirTemporalMode } from "../internal/currentPointCore.js";
@@ -209,6 +210,38 @@ export async function buildMimirBetaSampledSnapshotInstruction(args: Readonly<{
   const read = (address: Address) => ({ address, isSigner: false, isWritable: false });
   return { programAddress: args.programId, accounts: [...base.accounts.slice(0, 4), read(SYSVAR_INSTRUCTIONS_ID),
     ...base.accounts.slice(4), ...tails.flat().map(read)], data };
+}
+
+/** Same-transaction tag-83 for a mixed cohort: kind 10 for point sources, execution-native openings bound to each source's tag-77, kind 0 otherwise. */
+export async function buildMimirBetaMixedPointSnapshotInstruction(args: Readonly<{
+  programId: Address; snapshot: Address; feedConfig: Address; registry: Address; sourcingPlan: Address;
+  sources: readonly Readonly<{ sourceConfig: Address; sourceRing: Address; sourceIndex: number; adapterType: MimirBetaAdapterType;
+    adapterVersion: MimirBetaAdapterVersion; temporalMode?: MimirTemporalMode; refresh: MimirBetaInstruction }>[];
+  feedId: Uint8Array; maxObservationAgeSlots: number; previousSnapshotRevision: bigint; nextSnapshotRevision: bigint;
+  expectedSourceSetRevision: bigint; expectedPlanHash: Uint8Array;
+}>): Promise<MimirBetaInstruction> {
+  const base = buildMimirBetaClassicAtomicLiteSnapshotInstruction(args);
+  const entries: number[] = [], quiet: Address[] = [], tails: Address[] = [];
+  for (const source of args.sources) {
+    if (source.temporalMode === "current-point") {
+      const sampled = source.adapterType === 4 || source.adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[source.adapterType] : null;
+      if (!sampled) return betaError("PROGRAM_ABI_MISMATCH", "kind-10 requires an AMM-v4/PumpSwap source");
+      const [module] = await deriveMimirBetaPda({ programId: args.programId, seed: "source_temporal",
+        values: [args.feedId, Uint8Array.of(source.sourceIndex), Uint8Array.of(4, 0)] });
+      entries.push(MIMIR_CURRENT_POINT_PROOF_KIND); quiet.push(module, sampled.program as Address, sampled.programData as Address);
+      continue;
+    }
+    const positions = source.adapterType >= 1 && source.adapterType <= 3 ?
+      mixedExecutionNativeTag77Positions(source.adapterType, source.adapterVersion, source.refresh.accounts.length) : null;
+    entries.push(positions ? 0x80 | source.adapterType : 0);
+    if (positions) tails.push(...positions.map((position) => source.refresh.accounts[position]!.address));
+  }
+  const data = new Uint8Array(base.data.length + 3 * entries.length);
+  data.set(base.data); data[0] = 83;
+  entries.forEach((entry, index) => { data[base.data.length + 3 * index] = entry; });
+  const read = (address: Address) => ({ address, isSigner: false, isWritable: false });
+  return { programAddress: args.programId, accounts: [...base.accounts.slice(0, 4), read(SYSVAR_INSTRUCTIONS_ID),
+    ...base.accounts.slice(4), ...quiet.map(read), ...tails.map(read)], data };
 }
 
 export const MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID = "ComputeBudget111111111111111111111111111111" as Address;

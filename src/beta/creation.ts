@@ -63,7 +63,7 @@ import {
   type Mimir8004IdentityAdapter,
 } from "./identity8004.js";
 import { decodeMimirClassicConfig, decodeMimirCompositeConfig, decodeMimirTickerClaim } from "./codecs.js";
-import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaCompositeSnapshotV1Instruction, buildMimirBetaLiveRefreshInstruction,
+import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaCompositeSnapshotV1Instruction, buildMimirBetaLiveRefreshInstruction, buildMimirBetaMixedPointSnapshotInstruction,
   buildMimirBetaSampledSnapshotInstruction,
   decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeLifecycleFeedSnapshotSentinel, decodeMimirBrowserSourceRingV1,
@@ -1567,7 +1567,16 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     });
   }));
   const readyInstructions = await buildReadyInstructions();
-  const pointSnapshotInstruction = pointMode ? await buildMimirBetaSampledSnapshotInstruction({
+  const sampledOnly = sourceArtifacts.artifacts.every((artifact) => artifact.source.adapterType === 4 || artifact.source.adapterType === 6);
+  const pointSnapshotInstruction = !pointMode ? null : !sampledOnly ? await buildMimirBetaMixedPointSnapshotInstruction({
+    programId: dependencies.deployment.mimirProgramId, snapshot: pdas.snapshot[0], feedConfig: pdas.feed[0],
+    registry: context.registry.address, sourcingPlan: pdas.sourcingPlan[0],
+    sources: sourceArtifacts.artifacts.map((artifact, index) => ({ sourceConfig: artifact.sourceConfig, sourceRing: artifact.sourceRing,
+      sourceIndex: artifact.source.sourceIndex, adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion,
+      refresh: readyInstructions[index]!, ...(artifact.source.temporalMode ? { temporalMode: artifact.source.temporalMode } : {}) })),
+    feedId: addressBytes(feedId), maxObservationAgeSlots: args.policy.maxSourceActivityAgeSlots,
+    previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: planHash,
+  }) : await buildMimirBetaSampledSnapshotInstruction({
     programId: dependencies.deployment.mimirProgramId, snapshot: pdas.snapshot[0], feedConfig: pdas.feed[0],
     registry: context.registry.address, sourcingPlan: pdas.sourcingPlan[0],
     sources: sourceArtifacts.artifacts.map((artifact) => ({ sourceConfig: artifact.sourceConfig, sourceRing: artifact.sourceRing,
@@ -1575,7 +1584,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       ...(artifact.source.temporalMode ? { temporalMode: artifact.source.temporalMode } : {}) })),
     feedId: addressBytes(feedId), maxObservationAgeSlots: args.policy.maxSourceActivityAgeSlots,
     previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: planHash,
-  }) : null;
+  });
   const buildReadySnapshotInstruction = (previousRevision = 0n) => pointSnapshotInstruction ?? buildMimirBetaClassicAtomicLiteSnapshotInstruction({
     programId: dependencies.deployment.mimirProgramId, snapshot: pdas.snapshot[0], feedConfig: pdas.feed[0],
     registry: context.registry.address, sourcingPlan: pdas.sourcingPlan[0],

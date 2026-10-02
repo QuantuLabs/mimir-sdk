@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaSampledSnapshotInstruction } from "../src/beta/liveAbi.js";
+import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaSampledSnapshotInstruction, buildMimirBetaMixedPointSnapshotInstruction } from "../src/beta/liveAbi.js";
 import { decodeRefreshClassicMixedBoundedSnapshotV1Data } from "../src/instructions.js";
 import fs from "node:fs";
 import { webcrypto } from "node:crypto";
@@ -1549,6 +1549,22 @@ const mixedV1Prepared = await creationFixture(1, [governanceAuthority], "classic
 });
 assert.deepEqual(mixedV1Prepared.selectedPools?.map((pool) => pool.creation.adapterType), [6, 3]);
 assert.ok(mixedV1Prepared.plan.steps.length > 0, "prepared mixed PumpSwap V1 + DLMM V1 with bound metadata base");
+{
+  const point = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+    ...mixedV1Boundary, pools: [{ ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true }, dlmmV1Pool], simulatedPointOnlyRing: true,
+    temporalMode: "current-point" });
+  assert.ok(point.plan.steps.some((step) => step.stepId === "classic:activate"), "mixed point cohort prepares activation");
+  const refresh = (n: number) => ({ programAddress: addr(9), data: new Uint8Array(1), accounts: Array.from({ length: n }, (_, k) => ({ address: addr(100 + k), isSigner: false, isWritable: false })) });
+  const row = (index: number, adapterType: 3 | 6, metas: number, point = false) => ({ sourceConfig: addr(60 + index), sourceRing: addr(70 + index),
+    sourceIndex: index, adapterType, adapterVersion: 1 as const, refresh: refresh(metas), ...(point ? { temporalMode: "current-point" as const } : {}) });
+  const tag83 = await buildMimirBetaMixedPointSnapshotInstruction({ programId: addr(9), snapshot: addr(80), feedConfig: addr(81), registry: addr(82),
+    sourcingPlan: addr(83), feedId: new Uint8Array(32).fill(1), maxObservationAgeSlots: 150, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
+    expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32).fill(2),
+    sources: [row(0, 6, 12, true), row(1, 3, 15)] });
+  assert.deepEqual([tag83.data[0], tag83.data[92], tag83.data[95]], [83, 10, 0x83]);
+  assert.equal(tag83.accounts.length, 5 + 2 * 2 + 3 + 5);
+  assert.deepEqual(tag83.accounts.slice(-5).map((meta) => meta.address), [8, 11, 12, 13, 9].map((k) => addr(100 + k)));
+}
 const missingDlmmMintBinding: MimirBetaEligiblePool = { ...dlmmV1Pool,
   creation: { ...dlmmV1Pool.creation, staticAccounts: dlmmV1Pool.creation.staticAccounts.slice(0, -1) } };
 await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), {
