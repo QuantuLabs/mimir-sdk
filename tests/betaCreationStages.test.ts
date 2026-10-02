@@ -255,7 +255,7 @@ assert.equal(dependencyAccesses, 0);
   let rpcAccesses = 0;
   const boostDependencies = new Proxy({}, { get(_, key) {
     if (key === "discovery") return { revalidateSelectedPools: async ({ pools }: { pools: unknown[] }) =>
-      ({ slot: 5n, pools, freshPools: [{ ...boostedPool, boostVaultLamports: 1n, maxBoostDriftBps: 1n }] }) };
+      ({ slot: 5n, pools, freshPools: [{ ...boostedPool, boostVaultLamports: 11_060_000_000n, maxBoostDriftBps: 50n }] }) };
     rpcAccesses += 1; throw new Error("dependency accessed");
   } });
   await assert.rejects(() => prepareMimirBetaSimpleFeed(boostDependencies as never, {

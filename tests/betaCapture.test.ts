@@ -701,6 +701,18 @@ for (const virtual of [-1_000_000n, 0n, 1_000_000n]) {
   const boosted = await decodeMimirBetaCaptureCandidate({ ...pump.input, pumpSwapBoostVault: vault });
   assert.deepEqual([boosted.boostVaultLamports, boosted.maxBoostDriftBps], [quoteAmount, 30_000n], "a vault equal to Q_eff discloses (1+1)^2-1");
   await assert.rejects(() => decodeMimirBetaCaptureCandidate({ ...pump.input, pumpSwapBoostVault: { ...vault, address: fixtureAddress(7) } }));
+  const bareLamports = await decodeMimirBetaCaptureCandidate({ ...pump.input,
+    pumpSwapBoostVault: { address: vaultAddress, owner: address("11111111111111111111111111111111"), executable: false, data: new Uint8Array() } });
+  assert.deepEqual([bareLamports.boostVaultLamports, bareLamports.maxBoostDriftBps], [0n, 0n], "a system-owned vault without data is unfunded");
+  const withAmount = (amount: bigint) => { const data = vaultData.slice(); new DataView(data.buffer).setBigUint64(64, amount, true); return { ...vault, data }; };
+  const grief = await decodeMimirBetaCaptureCandidate({ ...pump.input, pumpSwapBoostVault: withAmount(1n) });
+  assert.deepEqual([grief.boostVaultLamports, grief.maxBoostDriftBps! < 50n], [1n, true], "a 1-lamport grief vault stays under the drift limit");
+  const poolView = new DataView(poolData.buffer, poolData.byteOffset);
+  const effectiveQuote = quoteAmount + (poolView.getBigInt64(253, true) << 64n) + poolView.getBigUint64(245, true);
+  const funded = await decodeMimirBetaCaptureCandidate({ ...pump.input, pumpSwapBoostVault: withAmount(11_060_000_000n) });
+  assert.equal(funded.maxBoostDriftBps! >= 50n, 11_060_000_000n * (2n * effectiveQuote + 11_060_000_000n) * 10_000n >= 50n * effectiveQuote * effectiveQuote,
+    "an 11.06 SOL vault matches the program drift formula");
+  assert(funded.maxBoostDriftBps! >= 50n, "an 11.06 SOL vault is refused");
 }
 const pumpGlobal = pump.fixtureAccounts.find((row) => row.fixtureRole === "global-config")!;
 for (const offset of [243, 244]) {

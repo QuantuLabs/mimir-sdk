@@ -1214,25 +1214,30 @@ function decodePumpSwap(
 }
 
 export function deriveMimirBetaPumpSwapBoostVault(pool: Address, quoteMint: Address, quoteTokenProgram: Address): Address {
+  return pumpSwapBoostVaultAndOwner(pool, quoteMint, quoteTokenProgram).vault;
+}
+
+function pumpSwapBoostVaultAndOwner(pool: Address, quoteMint: Address, quoteTokenProgram: Address): Readonly<{ vault: Address; owner: Address }> {
   const owner = derivePdaSync(PROGRAMS.pumpswap, [utf8("boost_vault"), addressBytes(pool)]);
-  return derivePdaSync(address(canonicalAddress("SPL_ASSOCIATED_TOKEN")),
-    [addressBytes(owner), addressBytes(quoteTokenProgram), addressBytes(quoteMint)]);
+  return { owner, vault: derivePdaSync(address(canonicalAddress("SPL_ASSOCIATED_TOKEN")),
+    [addressBytes(owner), addressBytes(quoteTokenProgram), addressBytes(quoteMint)]) };
 }
 
 function pumpSwapBoostDisclosure(vault: MimirBetaCapturedAccount | null, pool: Address, quoteMint: Address, quoteTokenProgram: Address,
   effectiveQuote: bigint): Readonly<{ boostVaultLamports: bigint; maxBoostDriftBps: bigint }> {
-  const expected = deriveMimirBetaPumpSwapBoostVault(pool, quoteMint, quoteTokenProgram);
+  const expected = pumpSwapBoostVaultAndOwner(pool, quoteMint, quoteTokenProgram);
   let amount = 0n;
   if (vault !== null) {
-    if (vault.address !== expected) betaError("PDA_MISMATCH", "PumpSwap boost vault address mismatch", vault.address);
+    if (vault.address !== expected.vault) betaError("PDA_MISMATCH", "PumpSwap boost vault address mismatch", vault.address);
     const data = vault.data;
-    if (vault.owner !== quoteTokenProgram || vault.executable || data.length !== 165 || key(data, 0) !== quoteMint || key(data, 32) !== derivePdaSync(PROGRAMS.pumpswap, [utf8("boost_vault"), addressBytes(pool)])) {
-      fail("PumpSwap boost vault token account is invalid", expected);
+    if (vault.owner !== SYSTEM_PROGRAM_ID || data.length !== 0) {
+      if (vault.owner !== quoteTokenProgram || vault.executable || data.length !== 165 || key(data, 0) !== quoteMint || key(data, 32) !== expected.owner) {
+        fail("PumpSwap boost vault token account is invalid", expected.vault);
+      }
+      amount = u64(data, 64);
     }
-    amount = u64(data, 64);
   }
-  const grown = effectiveQuote + amount, denominator = effectiveQuote * effectiveQuote;
-  return { boostVaultLamports: amount, maxBoostDriftBps: ((grown * grown - denominator) * 10_000n + denominator - 1n) / denominator };
+  return { boostVaultLamports: amount, maxBoostDriftBps: amount * (2n * effectiveQuote + amount) * 10_000n / (effectiveQuote * effectiveQuote) };
 }
 
 function baseNativeToQuoteNative(amount: bigint, normalizedPrice: bigint, baseDecimals: number, quoteDecimals: number): bigint {

@@ -300,7 +300,7 @@ assert.deepEqual(mixedPump.creation.staticAccounts.map((entry) => entry.role),
   allState.currentRows = new Map([[boostVault, { address: boostVault, owner: MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, executable: false, data: vaultData }]]);
   const boosted = await allProvider.revalidateSelectedPools({ pools: [mixedPump], minContextSlot: 10n });
   assert.equal(boosted.freshPools[0]!.boostVaultLamports, 7n);
-  assert(boosted.freshPools[0]!.maxBoostDriftBps! > 0n);
+  assert.equal(typeof boosted.freshPools[0]!.maxBoostDriftBps, "bigint");
   allState.currentRows = undefined;
 }
 

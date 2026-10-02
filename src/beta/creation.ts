@@ -117,6 +117,7 @@ const U128_MAX = (1n << 128n) - 1n;
 const COMPOSITE_ACTIVATION_OWNER_FEE_LAMPORTS = 8_000_000n;
 const COMPOSITE_ACTIVATION_TREASURY_FEE_LAMPORTS = 7_000_000n;
 const COMPOSITE_ACTIVATION_CREATION_FEE_LAMPORTS = 10_000_000n;
+const MIMIR_BETA_PUMPSWAP_BOOST_MAX_DRIFT_BPS = 50n;
 const SPL_ASSOCIATED_TOKEN_PROGRAM_ID = address(canonicalAddress("SPL_ASSOCIATED_TOKEN"));
 
 export const MIMIR_BETA_AGENT_URI_MAX_UTF8_BYTES = 54;
@@ -1432,8 +1433,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   const minEvidenceSlot = args.pools.reduce((slot, pool) => pool.observedSlot > slot ? pool.observedSlot : slot, 0n);
   const revalidated = await dependencies.discovery.revalidateSelectedPools({ pools: args.pools, minContextSlot: minEvidenceSlot,
     maxConfidenceBps: args.policy.maxConfidenceBps });
-  const boosted = revalidated.freshPools.find((pool) => (pool.boostVaultLamports ?? 0n) > 0n);
-  if (boosted) betaError("PUMPSWAP_BOOST_PENDING", "PumpSwap boost vault holds funds; retry after the boost is spent", boosted.pool);
+  const boosted = revalidated.freshPools.find((pool) => (pool.maxBoostDriftBps ?? 0n) >= MIMIR_BETA_PUMPSWAP_BOOST_MAX_DRIFT_BPS);
+  if (boosted) betaError("PUMPSWAP_BOOST_PENDING", "PumpSwap boost vault drift reaches the program limit; retry after the boost is spent", boosted.pool);
   const committed = (args.receipts ?? []).length > 0 || assemblyMode !== false && assemblyMode.preserveInputPools;
   const selectedPools = committed || args.preserveDraftPoolEvidence === true ? revalidated.pools : revalidated.freshPools;
   const draftPools = committed || args.preserveDraftPoolEvidence === true ? revalidated.pools : revalidated.freshPools;
