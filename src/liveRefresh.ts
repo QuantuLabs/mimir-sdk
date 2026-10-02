@@ -3693,20 +3693,18 @@ async function clockContext(connection: Connection, commitment: "confirmed" | "f
   return clockContextOf(response.value, response.context.slot);
 }
 
-async function discoverExactExistingPool(
+export async function discoverExactExistingPool(
   connection: Connection,
   profile: MimirProgramProfile,
   source: SourceConfigHeader,
   commitment: "confirmed" | "finalized",
   batch?: Readonly<{ accounts: ReadonlyMap<string, AccountInfo<Buffer> | null>; context: string; fresh: () => Promise<string> }>,
 ): Promise<Readonly<{ pool: MimirBetaEligiblePool; discovery: MimirBetaInjectedPoolDiscovery }>> {
-  if (source.adapterType !== SourceAdapterType.OrcaWhirlpool && source.adapterType !== SourceAdapterType.RaydiumClmm && source.adapterType !== SourceAdapterType.RaydiumCpmm &&
-      source.adapterType !== SourceAdapterType.MeteoraDlmm && source.adapterType !== SourceAdapterType.MeteoraDammV2) {
-    throw new Error("MimirExistingNativeFeedRequiresOneAuthenticatedSource");
-  }
-  const family = source.adapterType === SourceAdapterType.OrcaWhirlpool ? "orca-whirlpool" : source.adapterType === SourceAdapterType.RaydiumClmm ? "raydium-clmm" :
-    source.adapterType === SourceAdapterType.RaydiumCpmm ? "raydium-cpmm" :
-      source.adapterType === SourceAdapterType.MeteoraDlmm ? "meteora-dlmm" : "meteora-damm-v2";
+  const family = ({ [SourceAdapterType.OrcaWhirlpool]: "orca-whirlpool", [SourceAdapterType.RaydiumClmm]: "raydium-clmm",
+    [SourceAdapterType.RaydiumCpmm]: "raydium-cpmm", [SourceAdapterType.MeteoraDlmm]: "meteora-dlmm",
+    [SourceAdapterType.MeteoraDammV2]: "meteora-damm-v2", [SourceAdapterType.RaydiumAmmV4]: "raydium-amm-v4",
+    [SourceAdapterType.PumpSwap]: "pumpswap" } as Partial<Record<number, string>>)[source.adapterType];
+  if (!family) throw new Error("MimirExistingNativeFeedRequiresOneAuthenticatedSource");
   const pool = new PublicKey(source.poolOrMarket);
   const program = new PublicKey(source.programId);
   const descriptors = mimirBetaCaptureScanDescriptors().filter((entry) => entry.family === family);
