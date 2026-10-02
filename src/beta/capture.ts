@@ -198,6 +198,7 @@ export interface MimirBetaCaptureCandidateInput {
   readonly context: Readonly<{ observedSlot: bigint; observedUnixTimestamp: bigint }>;
   readonly expectedPlan: MimirBetaCaptureReadPlan;
   readonly accounts: readonly MimirBetaCapturedAccount[];
+  readonly pumpSwapBoostVault?: MimirBetaCapturedAccount | null;
 }
 
 export interface MimirBetaCaptureEvidenceAccount {
@@ -236,6 +237,8 @@ export interface MimirBetaCaptureCandidate {
   readonly capacityEvidence: readonly MimirBetaCaptureEvidenceAccount[];
   readonly capacityHash: string;
   readonly pointOnly?: true;
+  readonly boostVaultLamports?: bigint;
+  readonly maxBoostDriftBps?: bigint;
 }
 
 export interface MimirBetaCaptureCohortPair {
@@ -1103,7 +1106,7 @@ function decodePumpSwap(
   roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean,
 ): Readonly<{ authority: Address; tokenProgram: Address; baseDecimals: number; quoteDecimals: number;
   baseReserve: bigint; quoteReserve: bigint; depth: bigint; adapterVersion: MimirBetaAdapterVersion; token2022Mint: Address | null;
-  pointOnly: boolean }> {
+  pointOnly: boolean; effectiveQuote: bigint }> {
   const program = PROGRAMS.pumpswap; const poolBaseMint = key(data, 43); const poolQuoteMint = key(data, 75);
   const baseMintAccount = requiredAccount(roles, baseIsA ? "base-mint" : "quote-mint");
   const quoteMintAccount = requiredAccount(roles, baseIsA ? "quote-mint" : "base-mint");
@@ -1206,7 +1209,29 @@ function decodePumpSwap(
   const quoteReserve = baseIsA ? spendableQuote : poolBaseReserve;
   return { authority: pool, tokenProgram: baseIsA ? poolBase.program : poolQuote.program,
     baseDecimals: baseIsA ? poolBase.decimals : poolQuote.decimals, quoteDecimals: baseIsA ? poolQuote.decimals : poolBase.decimals,
-    baseReserve, quoteReserve, ...pointDepth(baseReserve, quoteReserve, aggregatePpm), adapterVersion, token2022Mint };
+    baseReserve, quoteReserve, ...pointDepth(baseReserve, quoteReserve, aggregatePpm), adapterVersion, token2022Mint, effectiveQuote };
+}
+
+export function deriveMimirBetaPumpSwapBoostVault(pool: Address, quoteMint: Address): Address {
+  const owner = derivePdaSync(PROGRAMS.pumpswap, [utf8("boost_vault"), addressBytes(pool)]);
+  return derivePdaSync(address(canonicalAddress("SPL_ASSOCIATED_TOKEN")),
+    [addressBytes(owner), addressBytes(MIMIR_BETA_SPL_TOKEN_PROGRAM_ID), addressBytes(quoteMint)]);
+}
+
+function pumpSwapBoostDisclosure(vault: MimirBetaCapturedAccount | null, pool: Address, quoteMint: Address, effectiveQuote: bigint,
+): Readonly<{ boostVaultLamports: bigint; maxBoostDriftBps: bigint }> {
+  const expected = deriveMimirBetaPumpSwapBoostVault(pool, quoteMint);
+  let amount = 0n;
+  if (vault !== null) {
+    if (vault.address !== expected) betaError("PDA_MISMATCH", "PumpSwap boost vault address mismatch", vault.address);
+    const data = vault.data;
+    if (vault.owner !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID || vault.executable || data.length !== 165 || key(data, 0) !== quoteMint || key(data, 32) !== derivePdaSync(PROGRAMS.pumpswap, [utf8("boost_vault"), addressBytes(pool)])) {
+      fail("PumpSwap boost vault token account is invalid", expected);
+    }
+    amount = u64(data, 64);
+  }
+  const grown = effectiveQuote + amount, denominator = effectiveQuote * effectiveQuote;
+  return { boostVaultLamports: amount, maxBoostDriftBps: ((grown * grown - denominator) * 10_000n + denominator - 1n) / denominator };
 }
 
 function baseNativeToQuoteNative(amount: bigint, normalizedPrice: bigint, baseDecimals: number, quoteDecimals: number): bigint {
@@ -1372,6 +1397,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
   let token2022Mint: Address | null = null;
   let token2022PolicyHash: string | null = null;
   let reserveOverride: readonly [bigint, bigint] | null = null; let pointOnly = false;
+  let boost: Readonly<{ boostVaultLamports: bigint; maxBoostDriftBps: bigint }> | null = null;
   let rangeRawQuotePerBaseX64: bigint | null = null;
   switch (descriptor.family) {
     case "orca-whirlpool": {
@@ -1427,7 +1453,9 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
       const decoded = decodePumpSwap(roles, pool, data, baseIsA); authority = decoded.authority; tokenProgramId = decoded.tokenProgram;
       baseDecimals = decoded.baseDecimals; quoteDecimals = decoded.quoteDecimals; depth = decoded.depth;
       adapterVersion = decoded.adapterVersion; token2022Mint = decoded.token2022Mint;
-      reserveOverride = [decoded.baseReserve, decoded.quoteReserve]; pointOnly = decoded.pointOnly; break;
+      reserveOverride = [decoded.baseReserve, decoded.quoteReserve]; pointOnly = decoded.pointOnly;
+      if (input.pumpSwapBoostVault !== undefined) boost = pumpSwapBoostDisclosure(input.pumpSwapBoostVault, pool, key(data, 75), decoded.effectiveQuote);
+      break;
     }
     case "meteora-dlmm": {
       const baseMintAccount = requiredAccount(roles, "base-mint");
@@ -1493,7 +1521,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     tokenProgramId, vaultAuthority: authority, familyConfig, observationState,
     minLiquidityNative, minDepthTo50BpsNative: depth,
     capacityEvidence: Object.freeze(evidence.map((row) => Object.freeze({ ...row }))), capacityHash,
-    ...(pointOnly ? { pointOnly: true as const } : {}),
+    ...(pointOnly ? { pointOnly: true as const } : {}), ...(boost ?? {}),
   });
 }
 

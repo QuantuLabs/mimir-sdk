@@ -8,6 +8,7 @@ import { option, publicKey as publicKeySerializer, string, u32, u64 } from "@met
 import {
   MIMIR_BETA_ORCA_WHIRLPOOLS_CONFIG_MAINNET,
   MIMIR_BETA_SPL_TOKEN_PROGRAM_ID,
+  deriveMimirBetaPumpSwapBoostVault,
   MIMIR_BETA_TOKEN_2022_PROGRAM_ID,
   MIMIR_BETA_UPGRADEABLE_LOADER_PROGRAM_ID,
   assertUnambiguousMimirBetaCaptureCandidates,
@@ -667,6 +668,26 @@ for (const virtual of [-1_000_000n, 0n, 1_000_000n]) {
     assert.throws(() => deriveMimirBetaCaptureReadPlan({ descriptor, primary: short, pair: pump.input.pair, context: pump.input.context }),
       (error) => (error as { code?: string }).code === "UNKNOWN_CAPTURE_ALLOCATION");
   }
+}
+{
+  assert.equal(deriveMimirBetaPumpSwapBoostVault(address("4EKog93LDJpfFmmr12gnw2j8aynbZad9Qkcfu7jUaCnJ"), address("So11111111111111111111111111111111111111112")),
+    "2LA8xsyHeHCnVRP5AExYi2msHXtZvZvjmDWDdp1669ht");
+  assert.equal(pumpBase.boostVaultLamports, undefined);
+  const noVault = await decodeMimirBetaCaptureCandidate({ ...pump.input, pumpSwapBoostVault: null });
+  assert.deepEqual([noVault.boostVaultLamports, noVault.maxBoostDriftBps, noVault.capacityHash], [0n, 0n, pumpBase.capacityHash]);
+  const poolData = poolRow(pump).data, poolQuoteMint = bytesAddress(poolData.subarray(75, 107));
+  const vaultAddress = deriveMimirBetaPumpSwapBoostVault(pump.input.expectedPlan.pool, poolQuoteMint);
+  const vaultData = new Uint8Array(165); vaultData.set(addressBytes(poolQuoteMint), 0);
+  vaultData.set(PublicKey.findProgramAddressSync([Buffer.from("boost_vault"), addressBytes(pump.input.expectedPlan.pool)],
+    new PublicKey("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"))[0].toBytes(), 32);
+  vaultData[108] = 1;
+  const quoteRow = pump.input.accounts.find((row) => row.data.length === 165 && bytesAddress(row.data.subarray(0, 32)) === poolQuoteMint)!;
+  const quoteAmount = new DataView(quoteRow.data.buffer, quoteRow.data.byteOffset).getBigUint64(64, true);
+  new DataView(vaultData.buffer).setBigUint64(64, quoteAmount, true);
+  const vault = { address: vaultAddress, owner: MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, executable: false, data: vaultData };
+  const boosted = await decodeMimirBetaCaptureCandidate({ ...pump.input, pumpSwapBoostVault: vault });
+  assert.deepEqual([boosted.boostVaultLamports, boosted.maxBoostDriftBps], [quoteAmount, 30_000n], "a vault equal to Q_eff discloses (1+1)^2-1");
+  await assert.rejects(() => decodeMimirBetaCaptureCandidate({ ...pump.input, pumpSwapBoostVault: { ...vault, address: fixtureAddress(7) } }));
 }
 const pumpGlobal = pump.fixtureAccounts.find((row) => row.fixtureRole === "global-config")!;
 for (const offset of [243, 244]) {
