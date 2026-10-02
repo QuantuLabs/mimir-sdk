@@ -1531,7 +1531,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   ];
   const appendInstruction = (artifact: MimirBetaClassicSourceArtifact) => buildMimirBetaSourceAppendInstruction({
     programId: dependencies.deployment.mimirProgramId,
-    accounts: [instructionAccount(proposal, false, true), ...artifact.staticAccounts.map((address) => instructionAccount(address))],
+    accounts: [instructionAccount(proposal, false, true), ...artifact.staticAccounts.map((address) => instructionAccount(address)),
+      ...(artifact.boostVault ? [instructionAccount(artifact.boostVault)] : [])],
     source: artifact.source, sourceRootProof: artifact.sourceRootProof, accountRootProof: artifact.accountRootProof,
   });
   const activationInstruction = () => {
@@ -1540,6 +1541,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       ...(artifact.nativeProof ? [instructionAccount(artifact.nativeProof, false, true),
         instructionAccount(selectedPools[artifact.source.sourceIndex]!.creation.observationState!)] : []),
       ...artifact.staticAccounts.map((address) => instructionAccount(address)),
+      ...(artifact.boostVault ? [instructionAccount(artifact.boostVault)] : []),
     ]);
     return buildMimirBetaIdentityActivationInstruction({ programId: dependencies.deployment.mimirProgramId,
       accounts: [instructionAccount(args.authority, true, true), instructionAccount(proposal, false, true),

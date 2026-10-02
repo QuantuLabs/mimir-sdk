@@ -5,7 +5,7 @@ import {
   buildMimirBetaPoolCreationBinding,
   buildMimirBetaSourceAppendInstruction,
   assertMimirBetaStateTuple,
-  decodeMimirBetaCaptureCandidate,
+  decodeMimirBetaCaptureCandidate, deriveMimirBetaPumpSwapBoostVault,
   deriveMimirBetaClassicFeedId,
   deriveMimirBetaProposalHash,
   encodeMimirBetaProposalSnapshot,
@@ -321,3 +321,23 @@ for (const invalid of ["", "0", "+1", "-1", "01", "1.0", "1e2", "184467440737095
 }
 
 console.log("betaCurrentProgramAbi.test.ts passed");
+
+assert.equal(clmmV1Artifact.boostVault, null);
+const pumpFixture = await makeBetaCaptureFixture("pumpswap", { seed: 178, baseMint: addr(23), quoteMint: addr(24) });
+const pumpCandidate = await decodeMimirBetaCaptureCandidate(pumpFixture.input);
+const pumpCreation = buildMimirBetaPoolCreationBinding(pumpCandidate);
+const pumpPool: MimirBetaEligiblePool = { ...clmmV1Pool, family: "pumpswap", programId: pumpCandidate.programId, pool: pumpCandidate.pool,
+  descriptorId: pumpCandidate.descriptorId, descriptorHash: pumpCandidate.descriptorHash, readPlan: pumpFixture.input.expectedPlan,
+  canonicalMint0: pumpCandidate.canonicalMint0, canonicalMint1: pumpCandidate.canonicalMint1, canonicalPairKey: pumpCandidate.canonicalPairKey,
+  baseMint: pumpCandidate.baseMint, quoteMint: pumpCandidate.quoteMint, baseVault: pumpCandidate.baseVault, quoteVault: pumpCandidate.quoteVault,
+  adapterVersion: pumpCandidate.adapterVersion, token2022Mint: pumpCandidate.token2022Mint, token2022PolicyHash: pumpCandidate.token2022PolicyHash,
+  minLiquidityNative: pumpCandidate.minLiquidityNative, minDepthTo50BpsNative: pumpCandidate.minDepthTo50BpsNative, creation: pumpCreation };
+const pumpFacts = pumpCreation.staticAccounts.map(({ address }) => {
+  const account = pumpFixture.input.accounts.find((row) => row.address === address)!;
+  return { address, owner: account.owner, executable: account.executable };
+});
+const pumpArtifact = (await buildMimirBetaClassicSourceArtifacts({ programId: addr(9), feedId: await deriveMimirBetaClassicFeedId(pumpPool.baseMint, pumpPool.quoteMint),
+  baseMint: pumpPool.baseMint, quoteMint: pumpPool.quoteMint, pools: [pumpPool], physicalAccounts: pumpFacts })).artifacts[0]!;
+assert.equal(pumpArtifact.boostVault, deriveMimirBetaPumpSwapBoostVault(pumpCandidate.pool, pumpCandidate.quoteMint));
+assert.equal(pumpCreation.staticAccounts[4]!.address, pumpCandidate.pool);
+console.log("current program ABI: PumpSwap admission boost vault ok");

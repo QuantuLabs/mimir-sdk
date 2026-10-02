@@ -11,7 +11,7 @@ import {
 import { betaError } from "./errors.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAdapterType, type MimirBetaAdapterVersion, type MimirBetaInstruction, type MimirBetaInstructionAccount } from "./types.js";
 import type { MimirBetaEligiblePool } from "./discovery.js";
-import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "./capture.js";
+import { deriveMimirBetaPumpSwapBoostVault, MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "./capture.js";
 import { freshNumberRecord } from "../internal/canonicalAuthority.js";
 import { computeMimirCurrentPointSourceLeaf, mimirCurrentPointAdmitted, packMimirCompactDirection, type MimirTemporalMode } from "../internal/currentPointCore.js";
 
@@ -662,6 +662,7 @@ export interface MimirBetaClassicSourceArtifact {
   readonly sourceRootProof: readonly Uint8Array[];
   readonly accountRootProof: readonly Uint8Array[];
   readonly staticAccounts: readonly Address[];
+  readonly boostVault: Address | null;
 }
 
 async function physicalAccountHash(position: number, account: MimirBetaPhysicalAccountFact): Promise<Uint8Array> {
@@ -848,7 +849,9 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
       if (!pool.creation.observationState) betaError("PROGRAM_ABI_MISMATCH", "CPMM observation missing");
       [nativeProof] = await deriveMimirBetaPda({ programId: args.programId, seed: "native_twap_proof", values: [addressBytes(args.feedId), Uint8Array.of(args.twapVersion ?? 0, 0), Uint8Array.of(index), addressBytes(pool.creation.observationState)] });
     }
-    preliminary.push({ source, sourceConfig, sourceRing, nativeProof, staticAccounts: pool.creation.staticAccounts.map((account) => account.address) });
+    preliminary.push({ source, sourceConfig, sourceRing, nativeProof, staticAccounts: pool.creation.staticAccounts.map((account) => account.address),
+      boostVault: pool.creation.adapterType === 6
+        ? deriveMimirBetaPumpSwapBoostVault(pool.creation.staticAccounts[4]!.address, pool.creation.staticAccounts[1]!.address) : null });
     adapterMask |= 1n << BigInt(pool.creation.adapterType);
   }
   const [sourceSetRoot, staticAccountsRoot] = await Promise.all([merkleRoot(1, semanticLeaves), merkleRoot(2, staticLeaves)]);
