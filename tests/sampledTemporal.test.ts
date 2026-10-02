@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as api from "../src/internal/sampledTemporalCore.js";
 import { runSampledTemporalVectorParity } from "./sampledTemporalVectors.mjs";
 
@@ -97,6 +98,7 @@ const pointOnlyRing = (adapterType: number, flag = 1) => {
   view.setBigUint64(RING_OFFSETS.lastActivitySlot, 100n, true); view.setBigUint64(RING_OFFSETS.cumulativeSlotDelta, 0n, true);
   data.fill(0, RING_OFFSETS.cumulativePriceX64, RING_OFFSETS.cumulativePriceX64 + 16);
   data.fill(0, RING_OFFSETS.lastEconLossFloorNative, RING_OFFSETS.lastFeeRatePpm + 8);
+  view.setUint16(RING_OFFSETS.econLossBandBps, 0, true);
   data[RING_OFFSETS.windowFlags] = 1; view.setBigUint64(448, 100n, true);
   for (const offset of [464, 480, 496]) view.setBigUint64(offset, 1n, true);
   return data;
@@ -107,7 +109,17 @@ for (const [adapterType, flag] of [[2, 1], [4, 0], [4, 2]]) {
   assert.throws(() => decodeMimirBrowserSourceRingV1(pointOnlyRing(adapterType!, flag)), /InvalidSourceRing/, `${adapterType}/${flag}`);
 }
 const positiveFee = pointOnlyRing(4); new DataView(positiveFee.buffer).setBigUint64(RING_OFFSETS.lastFeeRatePpm, 2500n, true);
-assert.throws(() => decodeMimirBrowserSourceRingV1(positiveFee), /InvalidSourceRing/);
+assert.equal(decodeMimirBrowserSourceRingV1(positiveFee).lastFeeRatePpm, 2500n);
+const band50 = pointOnlyRing(4); new DataView(band50.buffer).setUint16(RING_OFFSETS.econLossBandBps, 50, true);
+assert.throws(() => decodeMimirBrowserSourceRingV1(band50), /InvalidSourceRing/);
+const economicPointOnly = pointOnlyRing(4); new DataView(economicPointOnly.buffer).setBigUint64(RING_OFFSETS.lastEconLossFloorNative, 1n, true);
+assert.throws(() => decodeMimirBrowserSourceRingV1(economicPointOnly), /InvalidSourceRing/);
+for (const fixture of JSON.parse(readFileSync(new URL("./fixtures/n536/captured_abi.json", import.meta.url), "utf8"))) {
+  const ring = Uint8Array.from(Buffer.from(fixture.ring_point_only_hex, "hex"));
+  assert.equal(decodeMimirBrowserSourceRingV1(ring).pointOnly, true, fixture.id);
+  const ordinary = ring.slice(); ordinary[12] = 0;
+  assert.throws(() => decodeMimirBrowserSourceRingV1(ordinary), /InvalidSourceRing/, fixture.id);
+}
 const authenticated = pointOnlyRing(6); authenticated[RING_OFFSETS.windowFlags] = 3;
 assert.throws(() => decodeMimirBrowserSourceRingV1(authenticated), /InvalidSourceRing/);
 

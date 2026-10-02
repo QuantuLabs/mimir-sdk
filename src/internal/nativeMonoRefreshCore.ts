@@ -546,10 +546,10 @@ function decodeMimirBrowserSourceRingV1WithDammTail(input: Uint8Array): {
       ring.lastLiquidityNative === 0n || ring.sourceConfigRevision === 0n || ring.sourceSetRevision === 0n ||
       eqBytes(ring.lastObservationHash, new Uint8Array(32)) || eqBytes(ring.sourceConfig, new Uint8Array(32)) ||
       eqBytes(ring.poolOrMarket, new Uint8Array(32)) || eqBytes(ring.selectedPlanHash, new Uint8Array(32)) ||
-      economic(ring.lastEconLossFloorNative) || economic(ring.lastCapitalRequiredFloorNative) || economic(ring.lastFeeRatePpm) ||
-      ring.lastFeeRatePpm > 1_000_000n || ring.econLossBandBps !== CAP_MODEL_ECON_LOSS_BAND_BPS ||
+      economic(ring.lastEconLossFloorNative) || economic(ring.lastCapitalRequiredFloorNative) || (!pointOnly && ring.lastFeeRatePpm === 0n) ||
+      ring.lastFeeRatePpm > 1_000_000n || ring.econLossBandBps !== (pointOnly ? 0 : CAP_MODEL_ECON_LOSS_BAND_BPS) ||
       ring.sourceWeightBps === 0 || ring.sourceWeightBps > 10_000 || ring.feeSource > FEE_SOURCE_DLMM_PAIR ||
-      data.subarray(pointOnly ? 16 : 12, RING_OFFSETS.feedId).some(Boolean) || (pointOnly && (ring.windowFlags & ~1) !== 0) || data.subarray(RING_OFFSETS.minSlotGap + 2, RING_OFFSETS.newestSlot).some(Boolean) ||
+      data.subarray(pointOnly ? 16 : 12, RING_OFFSETS.feedId).some(Boolean) || (pointOnly && (ring.windowFlags !== 1 || ring.sampleCount !== 1 || ring.cumulativeSlotDelta !== 0n || ring.completedEndSlot !== ring.newestSlot)) || data.subarray(RING_OFFSETS.minSlotGap + 2, RING_OFFSETS.newestSlot).some(Boolean) ||
       data.subarray(RING_OFFSETS.lastSpreadBps + 2, RING_OFFSETS.lastDepthTo50BpsNative).some(Boolean) ||
       data.subarray(RING_OFFSETS.bump + 1, RING_OFFSETS.lastEconLossFloorNative).some(Boolean) ||
       ring.capacity !== 300 || ring.head !== 0 ||
