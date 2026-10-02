@@ -1801,7 +1801,7 @@ await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection, com
 // N79 F1–F4: complete public-envelope fixtures use real discovery, compilation and post-state verification.
 async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boolean; quorum?: number;
   mixed?: boolean; bounded?: boolean; unmatchedRoot?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
-  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; idleDlmm?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean; execution?: boolean; nativeWrite?: boolean; nativeWriteAll?: boolean; nativeOwner?: boolean; nativeVault?: 0 | 32; cpmmUpgradeAuthority?: boolean; execution54?: boolean; codecRefusal?: boolean } = {}) {
+  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; idleDlmm?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean; execution?: boolean; nativeWrite?: boolean; nativeWriteAll?: boolean; nativeOwner?: boolean; nativeVault?: 0 | 32; cpmmUpgradeAuthority?: boolean; dlmmUpgradeAuthority?: "before" | "all"; execution54?: boolean; codecRefusal?: boolean } = {}) {
   const contextSlot = options.reserveV3 ? 446192692n : BigInt(capture.contextSlot);
   const dammIndex = options.reserveV3 === 1 ? 0 : 2;
   const temporalIndices = options.reserveV3 === 1 ? [0] : [2, 3];
@@ -2241,6 +2241,11 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     const key = address("DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU"), row = map.get(key);
     if (row) { const data = Uint8Array.from(row.data); data[12] = 1; data.fill(7, 13, 45); map.set(key, { ...row, data }); }
   }
+  if (options.dlmmUpgradeAuthority) for (const map of options.dlmmUpgradeAuthority === "all" ? [rows, post] : [rows]) {
+    const key = address("HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu"), row = map.get(key)!;
+    const data = Uint8Array.from(row.data); data.fill(7, 13, 45);
+    map.set(key, { ...row, data });
+  }
   if (options.nativeWrite) { const row = post.get(pools[0]!.pool)!, data = Uint8Array.from(row.data); data[data.length - 1] ^= 1; post.set(pools[0]!.pool, { ...row, data }); }
   if (options.nativeWriteAll) for (const value of new Set(pools.flatMap(pool => [pool.pool, pool.baseVault, pool.quoteVault]))) {
     const row = post.get(value); if (!row?.data.length) continue; const data = Uint8Array.from(row.data); data[data.length - 1] ^= 1; post.set(value, { ...row, data });
@@ -2629,6 +2634,14 @@ for (const routeable of [false, true]) {
     assert.equal(row.accounts[2].toBase58(), "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
   }
   console.log("N271 DLMM V1 mixed-bounded PASS variant=" + (routeable ? "ROUTEABLE" : "DIRECT"));
+}
+// N462-F1: initial-only ProgramData authority forgery rejects; coherent generation changes remain valid.
+{
+  const dlmm = { bounded: true, dlmm: { routeable: false, v1: true }, execution: true } as const;
+  await assert.rejects(correctedMultiEnvelope({ ...dlmm, dlmmUpgradeAuthority: "before" }), /InvalidMimirMultiSourceRefreshCohort/);
+  await correctedMultiEnvelope({ ...dlmm, dlmmUpgradeAuthority: "all" });
+  assert.equal(lastSourceApprovalIdentities[0]!.generationPolicies[0]![5]![1]?.toBase58(), new PublicKey(new Uint8Array(32).fill(7)).toBase58());
+  console.log("N462-F1 initial-only authority forgery rejected; coherent DLMM authority change captured");
 }
 await assert.rejects(correctedMultiEnvelope({ bounded: true, dlmm: { routeable: true, v1: true, v0Domain: true } }), /InvalidMimirMultiSourceRefreshCohort/);
 await assert.rejects(correctedMultiEnvelope({ bounded: true, corruptRoot: true, dlmm: { routeable: true, v1: true } }), /InvalidMimirMultiSourceRefreshCohort/);
