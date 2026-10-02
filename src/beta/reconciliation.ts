@@ -546,7 +546,9 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
         const replay = applyMimirCurrentPointObservation(prior, { record: { slot: moduleSlot, unixTs: view.getBigInt64(160, true),
           priceX64: u128(88), fingerprint: ring.data.slice(184, 216) }, observedDepthNative: u128(112), observedLiquidityNative: u128(128) },
         data.slice(24, 56), { sourceConfig: data.slice(64, 96), planHash: data.slice(96, 128), sourceDepthFloor: 1n, sourceMinLiquidity: 0n,
-          ...(existingRingSlot === undefined ? {} : { existingRingSlot }) });
+          ...(existingRingSlot === undefined ? {} : { existingRingSlot }),
+          ...(preRing === null ? {} : { existingRingPriceX64: new DataView(preRing.buffer, preRing.byteOffset, 544).getBigUint64(88, true) |
+            (new DataView(preRing.buffer, preRing.byteOffset, 544).getBigUint64(96, true) << 64n), existingRingFingerprint: preRing.slice(184, 216) }) });
         if (!bytesEqual(encodeMimirCurrentPointModule(replay.state), data)) conflict("MTP4 point module differs from the reviewed transition replay", address);
       } else {
       const previous = preModule === null ? null : decodeMimirSampledTemporalModule(preModule, mimirSampledClosureFromRing(preModule, preRing!), limits);

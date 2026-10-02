@@ -117,6 +117,13 @@ assert.throws(() => api.applyMimirCurrentPointObservation(nativePoint, { record:
 assert.throws(() => api.applyMimirCurrentPointObservation(nativePoint, { record: { ...later, slot: nativePoint.record.slot - 1n }, ...sameObs }, otherCtx, pointOpts), /CLOCK_REGRESSION/);
 assert.throws(() => api.applyMimirCurrentPointObservation(null, { record: { ...later, slot: 5n }, ...sameObs }, otherCtx, { ...pointOpts, existingRingSlot: 6n }), /CLOCK_REGRESSION/);
 assert.equal(api.applyMimirCurrentPointObservation(nativePoint, { record: later, ...sameObs }, otherCtx, pointOpts).action, "CONTEXT_RESET");
+const ringPrice = new DataView(nativeRing.buffer, nativeRing.byteOffset).getBigUint64(88, true) | (new DataView(nativeRing.buffer, nativeRing.byteOffset).getBigUint64(96, true) << 64n);
+const ringMatch = { existingRingSlot: nativePoint.record.slot, existingRingPriceX64: ringPrice, existingRingFingerprint: nativeRing.slice(184, 216) };
+for (const ctx of [nativePoint.context, otherCtx]) {
+  assert.ok(api.applyMimirCurrentPointObservation(nativePoint, { record: later, ...sameObs }, ctx, { ...pointOpts, ...ringMatch }));
+  assert.throws(() => api.applyMimirCurrentPointObservation(nativePoint, { record: later, ...sameObs }, ctx, { ...pointOpts, ...ringMatch, existingRingPriceX64: ringPrice + 1n }), /RING_MODULE_HEAD_MISMATCH/);
+  assert.throws(() => api.applyMimirCurrentPointObservation(nativePoint, { record: later, ...sameObs }, ctx, { ...pointOpts, ...ringMatch, existingRingFingerprint: zeroed }), /RING_MODULE_HEAD_MISMATCH/);
+}
 assert.equal(mimirCurrentPointTransitionValid(nativePoint, { ...nativePoint, sequence: nativePoint.sequence + 1n }), false);
 assert.equal(mimirCurrentPointTransitionValid(nativePoint, { ...nativePoint, context: otherCtx, sequence: 1n,
   record: { ...nativePoint.record, slot: nativePoint.record.slot - 1n } }), false);

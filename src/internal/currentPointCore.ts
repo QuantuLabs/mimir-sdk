@@ -128,7 +128,7 @@ export function projectMimirCurrentPointReadiness(state: MimirCurrentPointState,
 export function applyMimirCurrentPointObservation(previous: MimirCurrentPointState | null, input: Readonly<{
   record: MimirCurrentPointRecord; observedDepthNative: bigint; observedLiquidityNative: bigint }>, context: Uint8Array, options: Readonly<{
   sourceConfig: Uint8Array; planHash: Uint8Array; sourceDepthFloor: bigint; sourceMinLiquidity: bigint; expectedPrevSlot?: bigint;
-  existingRingSlot?: bigint;
+  existingRingSlot?: bigint; existingRingPriceX64?: bigint; existingRingFingerprint?: Uint8Array;
 }>): Readonly<{ state: MimirCurrentPointState; action: MimirCurrentPointTransitionAction }> {
   encodeMimirCurrentPointRecord(input.record);
   check(context.length === 32, "INVALID_CONTEXT");
@@ -136,6 +136,8 @@ export function applyMimirCurrentPointObservation(previous: MimirCurrentPointSta
   check(input.observedLiquidityNative >= options.sourceMinLiquidity, "SOURCE_DEPTH_FLOOR");
   const head = options.existingRingSlot ?? previous?.record.slot ?? 0n;
   check(previous === null || head === previous.record.slot, "RING_MODULE_HEAD_MISMATCH");
+  check(previous === null || ((options.existingRingPriceX64 ?? previous.record.priceX64) === previous.record.priceX64 &&
+    equal(options.existingRingFingerprint ?? previous.record.fingerprint, previous.record.fingerprint)), "RING_MODULE_HEAD_MISMATCH");
   check(input.record.slot >= head, "CLOCK_REGRESSION");
   check((options.expectedPrevSlot ?? 0n) === 0n || options.expectedPrevSlot === head, "STALE_CAS");
   const sameContext = previous !== null && equal(previous.context, context);
