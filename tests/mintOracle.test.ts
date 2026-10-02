@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { PublicKey, type AccountInfo } from "@solana/web3.js";
 import {
   METEORA_DLMM_PROGRAM_ID,
+  PUMPSWAP_PROGRAM_ID,
   MIMIR_MAINNET_USDC_MINT,
   MIMIR_PROGRAM_ID,
   ORCA_WHIRLPOOLS_CONFIG_MAINNET,
@@ -18,6 +19,7 @@ import {
   resolveMintOracleAccounts,
   verifyMintOraclePoolsWithRpc,
 } from "../src/mintOracle.js";
+import { PUMPSWAP_REAL_287_POOL } from "./fixtures/pumpswapReal287.js";
 
 const sampleMint = new PublicKey(new Uint8Array(32).fill(30));
 
@@ -675,6 +677,41 @@ for (const token2022Base of [true, false]) {
       pools: [tickless],
     }), /RaydiumClmmV1RequiresRouteableTickArrays/);
   }
+}
+
+{
+  const real = PUMPSWAP_REAL_287_POOL;
+  const baseMint = new PublicKey(real.data.subarray(43, 75));
+  const quoteMint = new PublicKey(real.data.subarray(75, 107));
+  const scannedSizes: number[] = [];
+  const hydrated: string[] = [];
+  const connection = {
+    async getSlot() { return 7; },
+    async getProgramAccounts(programId: PublicKey, config: unknown) {
+      assert.equal(programId.equals(PUMPSWAP_PROGRAM_ID), true);
+      const filters = (config as { filters: Array<{ dataSize?: number; memcmp?: { offset: number; bytes: string } }> }).filters;
+      const dataSize = filters[0]!.dataSize!;
+      scannedSizes.push(dataSize);
+      assert.deepEqual(filters.slice(1).map((filter) => [filter.memcmp!.offset, filter.memcmp!.bytes]),
+        [[43, baseMint.toBase58()], [75, quoteMint.toBase58()]]);
+      return dataSize === real.data.length
+        ? [{ pubkey: new PublicKey(real.address), account: { data: Buffer.from(real.data), owner: PUMPSWAP_PROGRAM_ID, executable: false, lamports: 2_888_400 } }]
+        : [];
+    },
+    async getAccountInfo() { return null; },
+    async getMultipleAccountsInfo(pubkeys: readonly PublicKey[]) {
+      hydrated.push(...pubkeys.map((pubkey) => pubkey.toBase58()));
+      return pubkeys.map(() => null);
+    },
+  } as unknown as Parameters<typeof createRpcMintOraclePoolDiscoveryProvider>[0]["connection"];
+  await createRpcMintOraclePoolDiscoveryProvider({ connection }).discoverMintOraclePools({
+    mintAddress: baseMint, quoteMintAddress: quoteMint, cluster: "mainnet", families: ["pumpswap"],
+  } as never);
+  assert.deepEqual(scannedSizes, [300, 301, 287], "PumpSwap scan queries every pool layout once, base-oriented");
+  assert.deepEqual(hydrated, [
+    new PublicKey(real.data.subarray(139, 171)).toBase58(),
+    new PublicKey(real.data.subarray(171, 203)).toBase58(),
+  ], "the real 287-byte migrate_v2 pool passes the scan filters");
 }
 
 process.stdout.write("mintOracle tests passed\n");

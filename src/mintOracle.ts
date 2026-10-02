@@ -2430,6 +2430,7 @@ async function scanMintOraclePoolFamily(args: {
       [args.baseMint, args.quoteMint],
       [args.quoteMint, args.baseMint],
     ] as const) {
+      if (args.family === "pumpswap" && mintA !== args.baseMint) continue;
       const accounts = await args.connection.getProgramAccounts(config.programId, {
         filters: [
           { dataSize: config.dataSize },
@@ -2501,6 +2502,21 @@ async function scanMintOraclePoolFamily(args: {
             programId: config.programId,
             activeBinArray: activeBinArray.pubkey,
             activeBinArrayInfo: activeBinArray.account,
+          });
+        } else if (args.family === "pumpswap") {
+          if (
+            !pumpSwapPoolDataIsEligible(account.account.data) ||
+            !pumpSwapPoolAddressIsCanonical(account.account.data, account.pubkey)
+          ) {
+            continue;
+          }
+          addCandidate({
+            family: args.family,
+            poolOrMarket: account.pubkey,
+            poolInfoData: account.account.data,
+            baseVault: ordered.baseVault,
+            quoteVault: ordered.quoteVault,
+            programId: config.programId,
           });
         } else if (args.family === "meteora-damm-v2") {
           if (!meteoraDammV2PoolIsOpen(account.account.data)) continue;
@@ -2608,6 +2624,16 @@ async function scanMintOraclePoolFamily(args: {
       });
       break;
     case "pumpswap":
+      for (const dataSize of PUMPSWAP_POOL_ACCOUNT_LENS) {
+        await scanPairOffsets({
+          programId: PUMPSWAP_PROGRAM_ID,
+          dataSize,
+          mintAOffset: PUMPSWAP_POOL_OFFSET_BASE_MINT,
+          mintBOffset: PUMPSWAP_POOL_OFFSET_QUOTE_MINT,
+          vaultAOffset: PUMPSWAP_POOL_OFFSET_BASE_VAULT,
+          vaultBOffset: PUMPSWAP_POOL_OFFSET_QUOTE_VAULT,
+        });
+      }
       break;
   }
   const out = await hydrateMintOraclePoolCandidates({
@@ -3080,9 +3106,7 @@ export function createRpcMintOraclePoolDiscoveryProvider(
   return {
     async discoverMintOraclePools(args): Promise<readonly MintOracleDiscoveredPool[]> {
       requireMintOracleCluster(args.cluster);
-      const families = args.families.filter(
-        (family) => family !== "pumpswap",
-      );
+      const families = args.families;
       const currentUnixTimestamp =
         config.currentUnixTimestamp ?? Math.floor(Date.now() / 1_000);
       const currentSlot =
