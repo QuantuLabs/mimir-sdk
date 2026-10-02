@@ -3442,6 +3442,17 @@ export interface BuildMimirExistingFeedLiveRefreshEnvelopeArgs {
     proofRequirement?: "damm-onlyb-interval-v1" | "cpmm-quiet-interval-v2" | "mixed-bounded-v1";
     nativeOpeningMode?: "prepared" | "execution";
   }>[];
+  readonly signal?: AbortSignal;
+  readonly onDiagnostics?: (diagnostics: MimirExistingFeedLiveRefreshDiagnostics) => void;
+}
+
+export interface MimirExistingFeedLiveRefreshDiagnostics {
+  readonly refreshDeadline: Readonly<{ validUntilSlot: bigint; validBeforeUnixTs: bigint | null }>;
+  readonly stageMs: Readonly<{ derive: number; discover: number; cohort: number; plans: number; total: number }>;
+  readonly rpcCalls: number;
+  readonly simulations: number;
+  readonly accountsRead: number;
+  readonly simulatedPostAccounts: number;
 }
 
 export interface MimirExistingFeedLiveRefreshEnvelope<TPlan extends MimirLiveRefreshPlan = MimirLiveRefreshPlan> {
@@ -3452,6 +3463,24 @@ export interface MimirExistingFeedLiveRefreshEnvelope<TPlan extends MimirLiveRef
     executable: false;
     data: Uint8Array;
   }>;
+}
+
+function instrumentEnvelopeConnection(connection: Connection, signal: AbortSignal | undefined) {
+  const counts = { rpcCalls: 0, simulations: 0, accountsRead: 0, simulatedPostAccounts: 0 };
+  const raw = connection as Connection & { _rpcRequest(method: string, args: readonly unknown[]): Promise<unknown> };
+  const instrumented = Object.create(connection) as typeof raw;
+  instrumented._rpcRequest = (method, params) => {
+    signal?.throwIfAborted();
+    counts.rpcCalls += 1;
+    if (method === "getMultipleAccounts") counts.accountsRead += (params[0] as readonly unknown[]).length;
+    else if (method === "getAccountInfo") counts.accountsRead += 1;
+    else if (method === "simulateTransaction") {
+      counts.simulations += 1;
+      counts.simulatedPostAccounts += (params[1] as { accounts?: { addresses?: readonly unknown[] } } | undefined)?.accounts?.addresses?.length ?? 0;
+    }
+    return raw._rpcRequest(method, params);
+  };
+  return { connection: instrumented as Connection, counts };
 }
 
 function web3AccountRpcValue(account: AccountInfo<Buffer> | null): unknown {
@@ -4088,8 +4117,6 @@ async function buildExistingMultiSourcePlan(
   const clockAddress = address(SYSVAR_CLOCK_ID.toBase58());
   const postAddresses = [...new Set([...rows.keys(),
     ...loaded.mixedTemporal.flatMap((entry, index) => entry && !nativePrefixes.has(index) ? [entry.module[0]] : []), clockAddress])];
-  const simulate = (instructions: MimirBetaInstruction[]) => cohort.simulate({ instructions, minContextSlot: loaded.coherentSlot,
-    expectedProgram: dependencies.deployment.mimirProgramId, addresses: postAddresses });
   const simulateOwn = async (instructions: MimirBetaInstruction[]) => {
     const lifetime = await cohort.blockhash;
     const transaction = await compileMimirBetaTransactionV1({ feePayer: address(args.payer!.toBase58()),
@@ -4179,12 +4206,13 @@ async function buildExistingMultiSourcePlan(
     return { after, clockAccount, clockState };
   };
   const modulesInside = loaded.mixedTemporal.flatMap((entry, index) => entry && !nativePrefixes.has(index) ? [entry.module[0]] : []);
-  if (mixed && proofs.filter(proof => proof.kind !== 0).length >= 2) {
-    const full = await simulateOwn(betaInstructions).then(() => null, (error: unknown) => error);
-    if (full !== null) {
+  let revision: unknown = null;
+  const revise = async (full: MimirBetaSimulationError) => {
+    try {
       executionRefusal(full);
-      if (!(full instanceof MimirBetaSimulationError) || full.programId !== dependencies.deployment.mimirProgramId ||
-          full.instructionIndex !== prefixes.length || full.rejection === null) return drift(betaInstructions)(full);
+      if (!mixed || proofs.filter(proof => proof.kind !== 0).length < 2) return null;
+      if (full.programId !== dependencies.deployment.mimirProgramId ||
+          full.instructionIndex !== prefixes.length || full.rejection === null) return await drift(betaInstructions)(full);
       const partial = await simulateOwn(prefixes).catch(drift(prefixes));
       const { after: at, clockState: prefixClock } = await authenticate(partial, [...artifacts.artifacts.map(artifact => artifact.sourceRing), ...modulesInside]);
       let selection: ReturnType<typeof selectMimirMixedBoundedProofSubsetV1>;
@@ -4206,9 +4234,12 @@ async function buildExistingMultiSourcePlan(
       proofs.splice(0, proofs.length, ...selection.proofs);
       materialize = buildMaterialize();
       betaInstructions = [...prefixes, tag60Of(materialize)];
-    }
-  }
-  const simulated = await simulate(betaInstructions).catch(drift(betaInstructions));
+      return betaInstructions;
+    } catch (error) { throw (revision = error); }
+  };
+  const simulated = await cohort.simulate({ instructions: betaInstructions, minContextSlot: loaded.coherentSlot,
+    expectedProgram: dependencies.deployment.mimirProgramId, addresses: postAddresses, revise })
+    .catch(error => error === revision ? Promise.reject(error) : drift(betaInstructions)(error));
   if ([pdas.snapshot[0], ...(mixed ? [] : [pdas.twap[0]])].some(value => simulated.outsideSimulation.has(value))) invalid();
   const { after, clockAccount, clockState } = await authenticate(simulated, [...artifacts.artifacts.map(artifact => artifact.sourceRing), ...modulesInside]);
   const postSnapshot = decodeFeedSnapshotHeader(after(pdas.snapshot[0]).data);
@@ -4604,6 +4635,16 @@ export async function buildMimirExistingFeedLiveRefreshEnvelope(
 ): Promise<MimirExistingFeedLiveRefreshEnvelope> {
   const commitment = args.commitment ?? "finalized";
   if (commitment !== "confirmed" && commitment !== "finalized") throw new Error("MimirCommitmentUnsupported");
+  args.signal?.throwIfAborted();
+  const started = Date.now();
+  const stage = { derive: 0, discover: 0, cohort: 0, plans: 0, total: 0 };
+  let mark = started;
+  const lap = (name: keyof typeof stage) => {
+    const now = Date.now(); stage[name] = now - mark; mark = now;
+    args.signal?.throwIfAborted();
+  };
+  const { connection, counts } = instrumentEnvelopeConnection(args.connection, args.signal);
+  args = { ...args, connection };
   if (!Array.isArray(args.feeds) || args.feeds.length < 1 || args.feeds.length > 3) {
     throw new Error("MimirExistingFeedEnvelopeRequires1To3Feeds");
   }
@@ -4619,10 +4660,12 @@ export async function buildMimirExistingFeedLiveRefreshEnvelope(
   if (new Set(ids).size !== ids.length) throw new Error("MimirExistingFeedEnvelopeRequiresUniqueFeeds");
   const derived = await Promise.all(args.feeds.map((feed) =>
     deriveExistingFeedPlanArgs(args.connection, args.profile, args.payer, feed, commitment)));
+  lap("derive");
   const planArgs = derived.map((entry) => entry.args);
   const nativeIndexes = derived.flatMap((entry, index) => entry.nativeSource ? [index] : []);
   const discovered = await Promise.all(nativeIndexes.map((index) =>
     discoverExactExistingPool(args.connection, args.profile, derived[index]!.nativeSource!, commitment)));
+  lap("discover");
   const pools = discovered.map((entry) => entry.pool);
   const rpc = createConnectionPlanningRpc(args.connection);
   const discoveries = new Map(discovered.map((entry) => [entry.pool.pool, entry]));
@@ -4667,6 +4710,7 @@ export async function buildMimirExistingFeedLiveRefreshEnvelope(
     });
   const results = cohortPreparations.length === 0 ? [] : await runMimirBetaRefreshEvidenceCohort(
     dependencies, address(args.payer.toBase58()), cohortPreparations, commitment);
+  lap("cohort");
   const preparations = nativeIndexes.map(index => results.find(result => result.index === index)!.mono!);
   const multiPreparations = derived.map((_, index) => results.find(result => result.index === index)?.multi ?? null);
   const multiClock = multiPreparations.find(entry => entry !== null)?.clock;
@@ -4700,5 +4744,13 @@ export async function buildMimirExistingFeedLiveRefreshEnvelope(
         plan.liveBeforeBuild.clockUnixTs !== clockState.unixTs) throw new Error("MimirExistingFeedEnvelopeIdentityMismatch");
     return plan;
   });
+  lap("plans");
+  stage.total = mark - started;
+  const proofs = plans.map(plan => plan.proof as { validUntilSlot: bigint; validBeforeUnixTs?: bigint | null });
+  const before = proofs.flatMap(proof => proof.validBeforeUnixTs == null ? [] : [proof.validBeforeUnixTs]);
+  const diagnostics = Object.freeze({ ...counts, stageMs: Object.freeze(stage), refreshDeadline: Object.freeze({
+    validUntilSlot: proofs.reduce((min, proof) => proof.validUntilSlot < min ? proof.validUntilSlot : min, proofs[0]!.validUntilSlot),
+    validBeforeUnixTs: before.length ? before.reduce((min, value) => value < min ? value : min) : null }) });
+  args.onDiagnostics?.(diagnostics);
   return Object.freeze({ plans: Object.freeze(plans), clock });
 }

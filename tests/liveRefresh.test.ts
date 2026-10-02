@@ -1709,3 +1709,14 @@ assert.equal(contextHash.toString("hex"), "430a336185176cc74a7c44baa744d0737d322
   assert.equal(await run(true), await run(false));
 }
 process.stdout.write("liveRefresh tests passed\n");
+
+{
+  const { buildMimirExistingFeedLiveRefreshEnvelope } = await import("../src/liveRefresh.js");
+  const { PublicKey: Key } = await import("@solana/web3.js");
+  let calls = 0;
+  const controller = new AbortController(); controller.abort();
+  await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection: { _rpcRequest: async () => { calls += 1; } } as never,
+    profile: { cluster: "localnet", programId: Key.default } as never, payer: Key.default, signal: controller.signal,
+    feeds: [{ feedId: new Uint8Array(32) }] }), (error: unknown) => (error as Error).name === "AbortError");
+  assert.equal(calls, 0);
+}

@@ -616,13 +616,23 @@ function isEd25519CurvePoint(encoded: Uint8Array): boolean {
   return mod(root * root) === x2;
 }
 
+const derivedPdas = new Map<string, readonly [Address, number]>();
+
 function derivePdaSyncWithBump(programId: Address, seeds: readonly Uint8Array[]): readonly [Address, number] {
   if (seeds.length > 16 || seeds.some((seed) => !(seed instanceof Uint8Array) || seed.length > 32)) {
     betaError("INCOMPLETE_CAPTURE_DESCRIPTOR", "capture PDA seeds are invalid");
   }
+  const key = JSON.stringify([programId, seeds.map(hex)]);
+  const known = derivedPdas.get(key);
+  if (known) return known;
   for (let bump = 255; bump >= 0; bump -= 1) {
     const digest = sha256Sync(concatBytes(...seeds.map((seed) => seed.slice()), Uint8Array.of(bump), addressBytes(programId), PDA_MARKER));
-    if (!isEd25519CurvePoint(digest)) return [bytesAddress(digest), bump];
+    if (!isEd25519CurvePoint(digest)) {
+      if (derivedPdas.size >= 4096) derivedPdas.clear();
+      const result = Object.freeze([bytesAddress(digest), bump] as const);
+      derivedPdas.set(key, result);
+      return result;
+    }
   }
   return betaError("INCOMPLETE_CAPTURE_DESCRIPTOR", "capture PDA has no viable bump");
 }

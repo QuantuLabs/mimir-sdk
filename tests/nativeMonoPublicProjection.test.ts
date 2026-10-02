@@ -2283,7 +2283,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
   let simulations=0, blockhashes=0; const postReads: Address[] = [], wires: string[] = [];
   const connection={ getAccountInfo:async(key:PublicKey)=>web(key), getMultipleAccountsInfo:async(keys:PublicKey[])=>keys.map(web),
     getMultipleAccountsInfoAndContext:async(keys:PublicKey[],config:any)=>{
-      if (options.execution54 && simulations >= 2) {
+      if (options.execution54 && simulations >= 1) {
         return {context:{slot:Number(contextSlot+1n)},value:keys.map(key=>{
           const entry=address(key.toBase58()), row=post.get(entry)??rows.get(entry);
           if(!row)return null;
@@ -2302,7 +2302,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
 assert.ok(args[1].accounts.addresses.includes(address("SysvarC1ock11111111111111111111111111111111")));assert.ok(args[1].accounts.addresses.length<=messageKeys.length);options.onSimulate?.(args[0]);
 const decodedIx=getCompiledTransactionMessageDecoder().decode(Buffer.from(args[0],"base64"));
 const lastIx=decodedIx.version===1?decodedIx.instructionPayloads.length-1:-1;
-if((options.execution54 && simulations===2) || (options.codecRefusal && lastIx>=0 && (decodedIx as any).instructionPayloads[lastIx].instructionData[0]===83)) {
+if((options.execution54 && simulations===1) || (options.codecRefusal && lastIx>=0 && (decodedIx as any).instructionPayloads[lastIx].instructionData[0]===83)) {
  const code=options.execution54?54:1;
  return {result:{context:{slot:Number(contextSlot)},value:{err:{InstructionError:[lastIx,{Custom:code}]},logs:[`Program ${programId} invoke [1]`,`Program ${programId} failed: custom program error: 0x${code.toString(16)}`],accounts:[]}}};
 }

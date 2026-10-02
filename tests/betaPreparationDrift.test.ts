@@ -182,6 +182,37 @@ for (const input of inputs) assert.deepEqual(newFromBase64(input), oldFromBase64
   await assert.rejects(cohortRun(3, false), (error) => (error as { feedId?: number }).feedId === 2);
 }
 
+{
+  const program = fixtureAddress(41), payer = fixtureAddress(42);
+  const ix = (tag: number) => ({ programAddress: program, data: Uint8Array.of(tag), accounts: [] });
+  const revisedRun = (revise: (failure: MimirBetaSimulationError) => Promise<readonly ReturnType<typeof ix>[] | null>) => {
+    const wires: string[] = [];
+    const rpc = {
+      getLatestBlockhash: () => ({ send: async () => ({ value: { blockhash: fixtureAddress(43), lastValidBlockHeight: 9n } }) }),
+      simulateTransaction: (wire: string) => ({ send: async () => (wires.push(wire), { context: { slot: 105 }, value: wires.length === 1
+        ? { err: { InstructionError: [4, { Custom: 15 }] }, logs: [], accounts: null }
+        : { err: null, logs: [], accounts: [{ owner: SYSVAR, executable: false, lamports: 1, data: [base64(clockData(105n, 9n)), "base64"] }] } }) }),
+    };
+    const run = runMimirBetaRefreshEvidenceCohort({ rpc } as never, payer, [[ix(77), ix(60)], [ix(77), ix(77), ix(60)]].map((instructions, feed) =>
+      (cohort) => cohort.simulate({ instructions, minContextSlot: 100n, expectedProgram: program, addresses: [CLOCK],
+        ...(feed === 1 ? { revise } : {}) })));
+    return { run, wires };
+  };
+  const seen: (number | null)[] = [];
+  const ok = revisedRun(async (failure) => { seen.push(failure.instructionIndex); return [ix(77), ix(61)]; });
+  const results = await ok.run;
+  assert.deepEqual(seen, [2]);
+  assert.equal(ok.wires.length, 2);
+  assert.ok(results.every((result) => result.simulation.contextSlot === 105n && result.transaction === results[0]!.transaction));
+  assert.deepEqual(fromBase64(ok.wires[1]!).includes(61), true);
+  const refused = revisedRun(async () => { throw Object.assign(new Error("revise refused"), { feedId: 2 }); });
+  await assert.rejects(refused.run, (error) => (error as { feedId?: number }).feedId === 2);
+  assert.equal(refused.wires.length, 1);
+  const declined = revisedRun(async () => null);
+  await assert.rejects(declined.run, (error) => error instanceof MimirBetaSimulationError && error.instructionIndex === 4);
+  assert.equal(declined.wires.length, 1);
+}
+
 console.log("beta preparation drift tests passed");
 
 {

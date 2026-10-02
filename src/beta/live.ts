@@ -124,6 +124,7 @@ export interface MimirBetaMonoSimulationCohort {
     minContextSlot: bigint;
     expectedProgram: Address;
     addresses: readonly Address[];
+    revise?(failure: MimirBetaSimulationError): Promise<readonly MimirBetaInstruction[] | null>;
   }>): Promise<{ simulation: MimirBetaSimulationFacts; accounts: readonly MimirBetaAccount[]; outsideSimulation: ReadonlySet<Address>; transaction: Awaited<ReturnType<typeof compileMimirBetaTransactionV1>> }>;
 }
 
@@ -912,7 +913,8 @@ export async function runMimirBetaRefreshEvidenceCohort<T>(
   let running = false;
   let failure: unknown = null;
   let owner: number | null = null;
-  const run = async () => {
+  const revised = new Set<number>();
+  const run = async (): Promise<void> => {
     if (running || requests.filter(Boolean).length !== preparations.length) return;
     running = true;
     try {
@@ -935,13 +937,28 @@ export async function runMimirBetaRefreshEvidenceCohort<T>(
         transaction, accounts: request.addresses.map((entry) => byAddress.get(entry)!),
         outsideSimulation: new Set(request.addresses.filter((entry) => simulated.outsideSimulation.has(entry))) }));
     } catch (error) {
-      failure = error;
+      let reason = error;
       if (error instanceof MimirBetaSimulationError && error.instructionIndex !== null) {
         let end = 0;
         owner = requests.findIndex((request) => error.instructionIndex! < (end += request.instructions.length));
         if (owner < 0) owner = null;
+        const request = owner === null ? undefined : requests[owner];
+        if (request?.revise && !revised.has(owner!)) {
+          revised.add(owner!);
+          try {
+            const instructions = await request.revise(new MimirBetaSimulationError({ ...error,
+              instructionIndex: error.instructionIndex - (end - request.instructions.length) }));
+            if (instructions !== null) {
+              requests[owner!] = { ...request, instructions };
+              owner = null;
+              running = false;
+              return run();
+            }
+          } catch (cause) { reason = cause; }
+        }
       }
-      waiters.forEach((waiter) => waiter.reject(error));
+      failure = reason;
+      waiters.forEach((waiter) => waiter.reject(reason));
     }
   };
   const forIndex = (index: number): MimirBetaMonoSimulationCohort => ({

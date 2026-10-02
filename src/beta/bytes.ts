@@ -8,8 +8,19 @@ const addressDecoder = getAddressDecoder();
 
 export const utf8 = (value: string): Uint8Array => utf8Encoder.encode(value);
 export const decodeUtf8 = (value: Uint8Array): string => utf8Decoder.decode(value);
-export const addressBytes = (value: Address): Uint8Array => Uint8Array.from(addressEncoder.encode(value));
-export const bytesAddress = (value: Uint8Array): Address => addressDecoder.decode(value);
+const encodedAddresses = new Map<string, Uint8Array>();
+const decodedAddresses = new Map<string, Address>();
+function remember<K, V>(cache: Map<K, V>, key: K, value: V): V {
+  if (cache.size >= 8192) cache.clear();
+  cache.set(key, value);
+  return value;
+}
+export const addressBytes = (value: Address): Uint8Array =>
+  Uint8Array.from(encodedAddresses.get(value) ?? remember(encodedAddresses, value, Uint8Array.from(addressEncoder.encode(value))));
+export const bytesAddress = (value: Uint8Array): Address => {
+  const key = String.fromCharCode(...value);
+  return decodedAddresses.get(key) ?? remember(decodedAddresses, key, addressDecoder.decode(value));
+};
 
 export function concatBytes(...parts: readonly Uint8Array[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
