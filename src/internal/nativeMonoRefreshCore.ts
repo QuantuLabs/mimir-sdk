@@ -1,6 +1,7 @@
 import type { Address } from "@solana/kit";
 import { sha256 } from "@noble/hashes/sha256";
 import { canonicalAddress, freshNumberRecord } from "./canonicalAuthority.js";
+import { decodeMimirSampledSource6Snapshot } from "./sampledTemporalCore.js";
 import { SourceDirection } from "../sourceDirection.js";
 import type { MimirBetaInstruction } from "../beta/types.js";
 import type {
@@ -736,6 +737,7 @@ const SnapshotSource = {
   Emergency: 3,
   Composite: 4,
   MixedBounded: 5,
+  Sampled: 6,
 } as const;
 const FeedLifecycleState = {
   Created: 0,
@@ -2002,6 +2004,21 @@ export function decodeFeedSnapshotHeader(input: Uint8Array): FeedSnapshotHeader 
     capModelHash: bytes32(data, OFFSETS.capModelHash),
   };
 
+  if (header.snapshotSource === SnapshotSource.Sampled) {
+    decodeMimirSampledSource6Snapshot(data);
+    if (data.length !== FEED_SNAPSHOT_MIN_HEADER_LEN || header.spotSlot !== header.oldestSourceObservedSlot ||
+        header.oldestSourceObservedSlot === 0n || data.subarray(110, 116).some(Boolean) || header.coverageRatioBps !== 10000 ||
+        header.quoteStatus !== 0 || header.anchorProvider !== 0 || header.anchorStatus !== 1 || data.subarray(336, 356).some(Boolean) ||
+        header.freshnessProfile > FreshnessProfile.AnchorChecked || header.planProfile > PlanProfile.Deep ||
+        header.sourceCount === 0 || header.sourceCount > MAX_TWAP_AGGREGATION_SOURCES || header.venueCount === 0 ||
+        header.venueCount > header.sourceCount || header.correlationGroupCount === 0 || header.correlationGroupCount > header.sourceCount ||
+        header.effectiveSourceCount > header.sourceCount || header.confidenceBps === 0 || header.confidenceBps > 10_000 ||
+        header.dispersionBps > 10_000 || header.priceX64 > M01_PRICE_MAX_X64 ||         header.sourceMask >> 5n !== 0n || bitCountU64(header.sourceMask) !== header.sourceCount ||
+        header.validUntilSlot < header.snapshotSlot || header.snapshotRevision === 0n) {
+      throw new Error("InvalidSampledSource6Snapshot");
+    }
+    return header;
+  }
   validateEnum(header.status, SnapshotStatus.Halted);
   validateEnum(header.routeabilityStatus, RouteabilityStatus.Disabled);
   validateEnum(header.riskTier, RiskTier.TierA);

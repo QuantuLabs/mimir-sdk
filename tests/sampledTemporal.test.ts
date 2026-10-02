@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { decodeFeedSnapshotHeader } from "../src/internal/nativeMonoRefreshCore.js";
+import { verifyFeedSnapshotAccount } from "../src/account.js";
 import * as api from "../src/internal/sampledTemporalCore.js";
 import { runSampledTemporalVectorParity } from "./sampledTemporalVectors.mjs";
 
@@ -170,3 +172,15 @@ assert.throws(() => decodeMimirBrowserSourceRingV1(authenticated), /InvalidSourc
   assert.equal(api.projectMimirSampledReadiness(history!, now - 20n).status, "ready");
 }
 console.log("sampled mixed CLMM+AMMv4 / zero-fee readiness ok");
+
+for (const fixture of JSON.parse(readFileSync(new URL("./fixtures/n536/captured_abi.json", import.meta.url), "utf8"))) {
+  const snapshot = Uint8Array.from(Buffer.from(fixture.source6_snapshot_hex, "hex"));
+  assert.equal(decodeFeedSnapshotHeader(snapshot).snapshotSource, 6, fixture.id);
+  const economic = snapshot.slice(); economic[440] = 1;
+  assert.throws(() => decodeFeedSnapshotHeader(economic), /InvalidSampledSource6Snapshot/, fixture.id);
+  const anchored = snapshot.slice(); anchored[334] = 1;
+  assert.throws(() => decodeFeedSnapshotHeader(anchored), /InvalidSampledSource6Snapshot/, fixture.id);
+  assert.throws(() => verifyFeedSnapshotAccount({ snapshot: pk(171), owner: pk(171), programId: pk(171), data: snapshot,
+    policy: {} as any }), /InvalidSnapshotSource/, fixture.id);
+}
+console.log("source6 snapshot decodes as predecessor; plain verify rejects it");

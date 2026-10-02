@@ -82,7 +82,7 @@ const RECORDS = {
   SnapshotStatus: { Fresh: 0, Degraded: 1, Stale: 2, Halted: 3 },
   RouteabilityStatus: { Unrated: 0, TierC: 1, TierB: 2, TierA: 3, SafetyOnly: 4, Disabled: 5 },
   RiskTier: { Unrated: 0, TierC: 1, TierB: 2, TierA: 3 },
-  SnapshotSource: { Keeper: 0, AtomicLite: 1, Deep: 2, Emergency: 3, Composite: 4, MixedBounded: 5 },
+  SnapshotSource: { Keeper: 0, AtomicLite: 1, Deep: 2, Emergency: 3, Composite: 4, MixedBounded: 5, Sampled: 6 },
   FreshnessProfile: { Hot0: 0, Hot1: 1, Fast2: 2, Safe5: 3, PreviousSlotOnly: 4, AnchorChecked: 5 },
   PlanProfile: { Snapshot: 0, AtomicLite3: 1, AtomicLite4: 2, AtomicLite5: 3, Deep: 4 },
   QuoteStatus: { Ok: 0, Depeg: 1, Unknown: 2 },

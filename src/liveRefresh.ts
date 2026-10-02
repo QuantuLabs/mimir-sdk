@@ -4335,7 +4335,8 @@ async function buildExistingMultiSourcePlan(
         !bytesEqual(twap.feedId, feedId) || !bytesEqual(twap.selectedPlanHash, sourcingPlan.planHash) ||
         twap.twapVersion !== args.twapVersion || twap.bump !== pdas.twap[1])) invalid();
     if (snapshot.snapshotRevision > 0n && snapshot.snapshotSource !== SnapshotSource.AtomicLite &&
-        snapshot.snapshotSource !== SnapshotSource.Deep && snapshot.snapshotSource !== SnapshotSource.MixedBounded) invalid();
+        snapshot.snapshotSource !== SnapshotSource.Deep && snapshot.snapshotSource !== SnapshotSource.MixedBounded &&
+        snapshot.snapshotSource !== SnapshotSource.Sampled) invalid();
     const wire = decodeRefreshClassicMixedBoundedSnapshotV1Data(materialize.data);
     if (wire.sourceCount !== sourceConfigs.length || !bytesEqual(wire.feedId, feedId) ||
         wire.expectedPrevSnapshotRevision !== snapshot.snapshotRevision || wire.expectedNewSnapshotRevision !== snapshot.snapshotRevision + 1n ||
