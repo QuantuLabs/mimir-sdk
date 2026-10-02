@@ -1063,6 +1063,8 @@ function lifecycleSourceLeaf(source: SourceConfigHeader): Buffer {
   }
   material[offset++] = source.bump;
   if (offset !== material.length) throw new Error("InvalidLifecycleSourceSet");
+  if (source.flags === 1) return hashv([Buffer.from("MIMIR_SOURCE_CONFIG_POINT_V1", "ascii"), material, Buffer.from([1, 0, 0, 0])]);
+  if (source.flags !== 0) throw new Error("InvalidLifecycleSourceSet");
   return hashv([Buffer.from("MIMIR_SOURCE_CONFIG_LEAF_V1", "ascii"), material]);
 }
 

@@ -132,3 +132,12 @@ assert.equal(mimirCurrentPointTransitionValid(nativePoint, { ...nativePoint, seq
 import { assertPlainSnapshotSource, verifySnapshotHeader } from "../src/codec.js";
 assert.throws(() => assertPlainSnapshotSource(decodeFeedSnapshotHeader(nativeSnapshot)), /InvalidSnapshotSource/);
 assert.throws(() => verifySnapshotHeader(decodeFeedSnapshotHeader(nativeSnapshot), {} as any), /InvalidSnapshotSource/);
+
+import { computeLifecycleSourceSetRoot } from "../src/codec.js";
+const liveRoot = JSON.parse(readFileSync(new URL("./fixtures/currentPointSourceSetRoot.json", import.meta.url), "utf8"));
+const pointSource = decodeSourceConfigHeader(Buffer.from(liveRoot.sourceConfig, "hex"));
+assert.equal(pointSource.flags, 1);
+assert.equal(computeLifecycleSourceSetRoot(Buffer.from(liveRoot.feedId, "hex"), [pointSource]).toString("hex"), liveRoot.sourceSetHash);
+assert.notEqual(computeLifecycleSourceSetRoot(Buffer.from(liveRoot.feedId, "hex"), [{ ...pointSource, flags: 0 }]).toString("hex"), liveRoot.sourceSetHash);
+assert.throws(() => computeLifecycleSourceSetRoot(Buffer.from(liveRoot.feedId, "hex"), [{ ...pointSource, flags: 2 }]));
+console.log("current point: live r7 point source-set root ok");
