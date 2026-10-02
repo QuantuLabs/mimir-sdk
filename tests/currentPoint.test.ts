@@ -122,3 +122,6 @@ assert.equal(mimirCurrentPointTransitionValid(nativePoint, { ...nativePoint, con
   record: { ...nativePoint.record, slot: nativePoint.record.slot - 1n } }), false);
 assert.equal(mimirCurrentPointTransitionValid(nativePoint, { ...nativePoint, sequence: nativePoint.sequence + 1n,
   record: { ...nativePoint.record, priceX64: nativePoint.record.priceX64 + 1n } }), true);
+import { assertPlainSnapshotSource, verifySnapshotHeader } from "../src/codec.js";
+assert.throws(() => assertPlainSnapshotSource(decodeFeedSnapshotHeader(nativeSnapshot)), /InvalidSnapshotSource/);
+assert.throws(() => verifySnapshotHeader(decodeFeedSnapshotHeader(nativeSnapshot), {} as any), /InvalidSnapshotSource/);

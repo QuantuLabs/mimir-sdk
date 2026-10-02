@@ -1340,7 +1340,7 @@ export function verifyFeedTwapStateHeader(
 }
 
 export function assertPlainSnapshotSource(header: FeedSnapshotHeader): void {
-  if (header.snapshotSource === 5 || header.snapshotSource === 6) throw new Error("InvalidSnapshotSource");
+  if (header.snapshotSource === 5 || header.snapshotSource === 6 || header.snapshotSource === 7) throw new Error("InvalidSnapshotSource");
 }
 
 export function verifySnapshotHeader(
