@@ -251,6 +251,7 @@ export function projectMimirMixedBoundedV1(input: {
     if (!qualified.some(row => row.sourceIndex === sourceIndex)) continue;
     const clipped = projectMimirSampledHistory(state.records, state.close, { startUnixTs, endUnixTs, depthFloor: state.depthFloor });
     if (clipped.actualRecords < 13) fail("MixedBoundedWarming");
+    if (clipped.closeDeviationBps > BigInt(state.closeLimitBps) || clipped.observedBandBps > BigInt(state.bandLimitBps)) fail("ConfidenceTooWide");
     const fullConfidence = full.get(sourceIndex)!.confidenceBps;
     confidences.set(sourceIndex, clipped.confidenceBps > fullConfidence ? clipped.confidenceBps : fullConfidence);
     points.set(sourceIndex, clipped.meanX64); bounds.set(sourceIndex, { lower: clipped.lowerX64, upper: clipped.upperX64 });
@@ -262,7 +263,8 @@ export function projectMimirMixedBoundedV1(input: {
   const deviation = priceX64 - lowerX64 > upperX64 - priceX64 ? priceX64 - lowerX64 : upperX64 - priceX64;
   const width = (deviation * 10000n + priceX64 - 1n) / priceX64;
   const confidenceBps = source6 ? Math.max(1, Number(width), ...selected.map(row =>
-      Number(confidences.get(row.config.sourceIndex) ?? BigInt(row.ring.completedMaxConfidenceBps)))) :
+      Number(confidences.get(row.config.sourceIndex) ?? full.get(row.config.sourceIndex)?.confidenceBps ??
+        BigInt(row.ring.completedMaxConfidenceBps)))) :
     Math.max(...selected.map(row => row.ring.completedMaxConfidenceBps), Number(width));
   const dispersionBps = source6 ? Number(selected.reduce((value, row) => {
     const current = dispersion(points.get(row.config.sourceIndex) ?? typed(row), priceX64, true); return current > value ? current : value;

@@ -65,4 +65,21 @@ const times = Array.from({length: 13}, (_, k) => 1000n + BigInt(k * 10));
   assert.equal(full.ready, true); assert.equal(full.confidenceBps, 84n);
   assert.ok(output.confidenceBps >= 84);
 }
-console.log("source6 mixed parity: upper ceil, kind9 ordering, full-support confidence ok");
+{
+  const fullTimes = Array.from({ length: 16 }, (_, k) => 1000n + BigInt(k * 10));
+  const a = stateFor(0, fullTimes, fullTimes.map((_, k) => k >= 3 && k < 10 ? P + P * 90n / 10000n : P));
+  const b = stateFor(1, fullTimes.slice(3), fullTimes.slice(3).map(() => P));
+  assert.equal(summarizeMimirSampledState(a).ready, true);
+  assert.equal(projectMimirSampledHistory(a.records, a.close, { startUnixTs: 1030n, endUnixTs: 1150n }).closeDeviationBps, 53n);
+  assert.throws(() => project([sourceFor(0, a), sourceFor(1, b)], 1150n), /ConfidenceTooWide/);
+}
+{
+  const fullTimes = Array.from({ length: 16 }, (_, k) => 1000n + BigInt(k * 10)), shortTimes = fullTimes.slice(3);
+  const a = stateFor(0, shortTimes, shortTimes.map(() => P));
+  const b = stateFor(1, fullTimes, fullTimes.map((_, k) => k === 0 ? P + P * 90n / 10000n : P));
+  const c = stateFor(2, shortTimes, shortTimes.map(() => P));
+  const output = project([sourceFor(0, a, 0), sourceFor(1, b, 0), sourceFor(2, c, 1)], 1150n);
+  assert.deepEqual(output.effectiveSources.map(row => row.sourceIndex), [0, 2]);
+  assert.equal(output.confidenceBps, 84);
+}
+console.log("source6 mixed parity: upper ceil, kind9 ordering, full-support confidence, clipped quality ok");
