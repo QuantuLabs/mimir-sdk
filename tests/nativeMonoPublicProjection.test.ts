@@ -1801,7 +1801,7 @@ await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection, com
 // N79 F1–F4: complete public-envelope fixtures use real discovery, compilation and post-state verification.
 async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boolean; quorum?: number;
   mixed?: boolean; bounded?: boolean; unmatchedRoot?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
-  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; idleDlmm?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean; execution?: boolean; nativeWrite?: boolean; nativeWriteAll?: boolean; nativeOwner?: boolean; cpmmUpgradeAuthority?: boolean; execution54?: boolean; codecRefusal?: boolean } = {}) {
+  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; idleDlmm?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean; execution?: boolean; nativeWrite?: boolean; nativeWriteAll?: boolean; nativeOwner?: boolean; nativeVault?: 0 | 32; cpmmUpgradeAuthority?: boolean; execution54?: boolean; codecRefusal?: boolean } = {}) {
   const contextSlot = options.reserveV3 ? 446192692n : BigInt(capture.contextSlot);
   const dammIndex = options.reserveV3 === 1 ? 0 : 2;
   const temporalIndices = options.reserveV3 === 1 ? [0] : [2, 3];
@@ -2041,6 +2041,13 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
   }
   if (options.expired) writeU64(snapshotData,OFFSETS.validUntilSlot,contextSlot-1n);
   put(first.pdas.twap[0],twapData); put(first.pdas.snapshot[0],snapshotData);
+  if (pools.some(pool => pool.creation.adapterType === 3)) {
+    const loader = address("BPFLoaderUpgradeab1e11111111111111111111111"), programData = address("HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu");
+    const program = Buffer.alloc(36); program.writeUInt32LE(2); program.set(addressBytes(programData), 4);
+    const generation = Buffer.alloc(45, 9); generation.writeUInt32LE(3); generation.writeBigUInt64LE(423977638n, 4); generation[12] = 1;
+    rows.set(address("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"), { address: address("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"), owner: loader, executable: true, data: program });
+    rows.set(programData, { address: programData, owner: loader, executable: false, data: generation });
+  }
   if (options.bounded && !options.clmmClock?.token2022 && !options.dlmm?.v1) {
     const { computeMimirCpmmQuietContextHash, SOURCE_TEMPORAL_MODULE_V1 } = await import("../src/internal/nativeMonoRefreshCore.js");
     const now = new DataView(first.clockData.buffer).getBigInt64(32, true);
@@ -2238,6 +2245,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
   if (options.nativeWriteAll) for (const value of new Set(pools.flatMap(pool => [pool.pool, pool.baseVault, pool.quoteVault]))) {
     const row = post.get(value); if (!row?.data.length) continue; const data = Uint8Array.from(row.data); data[data.length - 1] ^= 1; post.set(value, { ...row, data });
   }
+  if (options.nativeVault !== undefined) { const row = post.get(pools[1]!.baseVault)!, data = Uint8Array.from(row.data); data.fill(7, options.nativeVault, options.nativeVault + 32); post.set(pools[1]!.baseVault, { ...row, data }); }
   if (options.nativeOwner) post.set(pools[0]!.baseVault, { ...post.get(pools[0]!.baseVault)!, owner: payer });
   if (options.changedSnapshot) { const changed=Uint8Array.from(snapshotData); changed[OFFSETS.confidenceBps]^=1; post.set(first.pdas.snapshot[0],{...post.get(first.pdas.snapshot[0])!,data:changed}); }
   if (options.changed) { const changed=Uint8Array.from(twapData); changed[TWAP_OFFSETS.maxConfidenceBps]^=1; post.set(first.pdas.twap[0],{...post.get(first.pdas.twap[0])!,data:changed}); }
@@ -2396,10 +2404,15 @@ if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Num
       if (row.adapterType === 2 || row.adapterType === 7)
         assert.equal(row.temporalPolicies.length, 1);
       else assert.equal(row.temporalPolicies.length, 0);
-      if (row.adapterType === 2 || row.adapterType === 7 || row.adapterType === 0 && row.adapterVersion === 0) {
+      if (row.adapterType === 2 || row.adapterType === 7 || row.adapterType === 3 || row.adapterType === 0 && row.adapterVersion === 0) {
         assert.equal(row.generationPolicies.length, 1);
         assert.equal(row.generationPolicies[0]![3], "canonical-option");
       } else assert.equal(row.generationPolicies.length, 0);
+    }
+    for (const row of identities.filter(row => row.adapterType === 3)) {
+      assert.deepEqual(row.generationPolicies[0]!.slice(0, 3).map(String), ["LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", "HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu", "423977638"]);
+      assert.equal(row.generationPolicies[0]![5]?.[0], 423977638n);
+      assert.ok(row.inputs.some(input => input[0] === "source-program-data"));
     }
     if (plan.mixedBounded.sourceKinds.includes(7))
       assert.ok(identities.some(row => row.generationPolicies[0]?.[5] !== null));
@@ -2488,6 +2501,8 @@ for (const clmmClock of [{ prepared: 1136n, executed: 1137n }, { prepared: 1150n
   { prepared: 1150n, executed: 1151n, token2022: true, expiry: 1170n }])
   await correctedMultiEnvelope({ bounded: true, clmmClock, execution: true });
 await correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1150n, executed: 1151n, token2022: true }, execution: true, nativeWrite: true });
+for (const nativeVault of [0, 32] as const) await assert.rejects(correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1136n, executed: 1137n }, execution: true, nativeVault }),
+  /InvalidMimirMultiSourceRefreshCohort/);
 {
   const identities = async (options: Parameters<typeof correctedMultiEnvelope>[0]) => {
     await correctedMultiEnvelope(options); return lastSourceApprovalIdentities as any[]; };

@@ -378,6 +378,8 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
   const mixedMarker = pools.map(pool => proofRequirement === "mixed-bounded-v1" && pool.creation.adapterType === 0 &&
     pool.creation.adapterVersion === 0 ? { sourceProgram: ORCA_WHIRLPOOL_PROGRAM, sourceProgramData: ORCA_WHIRLPOOL_PROGRAMDATA } : undefined);
   const mixedMarkerAddresses = mixedMarker.some(Boolean) ? [ORCA_WHIRLPOOL_PROGRAM, ORCA_WHIRLPOOL_PROGRAMDATA] : [];
+  const mixedDlmmAddresses = proofRequirement === "mixed-bounded-v1" && pools.some(pool => pool.creation.adapterType === 3)
+    ? [METEORA_DLMM_PROGRAM, METEORA_DLMM_PROGRAMDATA] : [];
   const mixedTemporalAddresses = mixedTemporalCandidates.flatMap(entry => entry ? [entry.module[0], ...(entry.reserveModule ? [entry.reserveModule[0]] : []), entry.sourceProgram, entry.sourceProgramData] : []);
   const staticAddresses = pools.flatMap((pool) => pool.creation.staticAccounts.map((entry) => entry.address));
   const physicalAddresses = [...new Set([...staticAddresses, first.baseMint, first.quoteMint])];
@@ -397,7 +399,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     ...observations.filter((entry): entry is Address => entry !== null),
     ...(onlyBTemporalRequested ? [METEORA_DAMM_V2_PROGRAM, METEORA_DAMM_V2_PROGRAMDATA] : []),
     ...(cpmmQuietTemporalRequested ? [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] : []),
-    ...mixedTemporalCandidates.flatMap(entry => entry ? [entry.sourceProgram, entry.sourceProgramData] : []),
+    ...mixedTemporalCandidates.flatMap(entry => entry ? [entry.sourceProgram, entry.sourceProgramData] : []), ...mixedDlmmAddresses,
     ...(proofRequirement === "mixed-bounded-v1" || dynamicAddresses.length > 0 ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])]);
   const dynamicAddressSet = new Set(dynamicAddresses);
   const optionalAddressSet = new Set([...(temporalModulePda === undefined ? [] : [temporalModulePda[0]]), ...mixedMarkerAddresses]);
@@ -409,7 +411,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     ...observations.filter((entry): entry is Address => entry !== null), ...dynamicAddresses,
     ...(temporalModulePda === undefined ? [] : [temporalModulePda[0],
       ...(cpmmQuietTemporalRequested ? [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] :
-        [METEORA_DAMM_V2_PROGRAM, METEORA_DAMM_V2_PROGRAMDATA])]), ...mixedTemporalAddresses, ...mixedMarkerAddresses,
+        [METEORA_DAMM_V2_PROGRAM, METEORA_DAMM_V2_PROGRAMDATA])]), ...mixedTemporalAddresses, ...mixedMarkerAddresses, ...mixedDlmmAddresses,
     ...(proofRequirement === "mixed-bounded-v1" || dynamicAddresses.length > 0 ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])])];
   const coherent = await readMimirBetaAccountCohort(dependencies.rpc, addresses, commitment, revalidated.slot);
   const rows = new Map<Address, MimirBetaAccount>();

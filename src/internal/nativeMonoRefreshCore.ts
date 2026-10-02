@@ -844,6 +844,7 @@ export const MIMIR_EXECUTABLE_GENERATION_PINS = {
   damm: [DAMM_PROGRAM_ADDRESS, DAMM_PROGRAMDATA_ADDRESS, ACCEPTED_DAMM_DEPLOYMENT_SLOT],
   cpmm: [CPMM_PROGRAM_ADDRESS, CPMM_PROGRAMDATA_ADDRESS, ACCEPTED_CPMM_DEPLOYMENT_SLOT],
   orca: [ORCA_PROGRAM_ADDRESS, ORCA_PROGRAMDATA_ADDRESS, ACCEPTED_ORCA_DEPLOYMENT_SLOT],
+  dlmm: [METEORA_DLMM_PROGRAM, METEORA_DLMM_PROGRAMDATA_ADDRESS, 423977638n],
 } as const;
 export const ORCA_WHIRLPOOL_ACCOUNT_LEN = 653;
 const ORCA_WHIRLPOOL_DISCRIMINATOR = Uint8Array.from([0x3f, 0x95, 0xd1, 0x0c, 0xe1, 0x80, 0x63, 0x09]);
@@ -869,6 +870,10 @@ export function verifyDammExecutableGeneration(program: MonoGenerationAccount, p
 export function verifyOrcaExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount): boolean {
   return verifyExecutableGeneration(program, programData, ORCA_PROGRAM_ADDRESS, ORCA_PROGRAMDATA_ADDRESS,
     ACCEPTED_ORCA_DEPLOYMENT_SLOT);
+}
+
+export function verifyDlmmExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount): boolean {
+  return verifyExecutableGeneration(program, programData, ...MIMIR_EXECUTABLE_GENERATION_PINS.dlmm);
 }
 
 /** Kind-7 marker-quiet interval: start = max(M + 1, D + 1); ready once now - start >= 120. */

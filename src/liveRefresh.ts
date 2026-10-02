@@ -167,6 +167,7 @@ import {
   decodeMimirBrowserCpmmQuietTemporalModuleV2,
   verifyCpmmExecutableGeneration,
   verifyDammExecutableGeneration,
+  verifyDlmmExecutableGeneration,
   verifyOrcaExecutableGeneration,
   MIMIR_EXECUTABLE_GENERATION_PINS,
   mimirOrcaMarkerQuietInterval,
@@ -4068,7 +4069,7 @@ async function buildExistingMultiSourcePlan(
     accounts: ix.keys.map(meta => ({ address: address(meta.pubkey.toBase58()), isSigner: meta.isSigner, isWritable: meta.isWritable })) });
   let betaInstructions = [...prefixes, tag60Of(materialize)];
   const clockAddress = address(SYSVAR_CLOCK_ID.toBase58());
-  const postAddresses = [...new Set([...rows.keys(),
+  const postAddresses = [...new Set([...[...rows.keys()].filter(value => value !== MIMIR_EXECUTABLE_GENERATION_PINS.dlmm[1]),
     ...loaded.mixedTemporal.flatMap((entry, index) => entry && !nativePrefixes.has(index) ? [entry.module[0]] : []), clockAddress])];
   const simulate = (instructions: MimirBetaInstruction[]) => cohort.simulate({ instructions, minContextSlot: loaded.coherentSlot,
     expectedProgram: dependencies.deployment.mimirProgramId, addresses: postAddresses });
@@ -4098,7 +4099,16 @@ async function buildExistingMultiSourcePlan(
     loaded.coherentSlot, dependencies.deployment.mimirProgramId, commitment, error, instructions).catch(failed));
   const mutable = new Set([pdas.snapshot[0], ...(mixed ? [] : [pdas.twap[0]]), clockAddress,
     ...artifacts.artifacts.map(artifact => artifact.sourceRing), ...loaded.mixedTemporal.flatMap(entry => entry ? [entry.module[0]] : [])]);
-  const authenticate = (simulated: Awaited<ReturnType<typeof simulateOwn>>, inside: readonly Address[]) => {
+  const captureIdentity = async (pool: (typeof pools)[number], plan: (typeof pools)[number]["readPlan"], at: typeof before) => {
+    const descriptor = mimirBetaCaptureScanDescriptors().find(entry =>
+      entry.descriptorId === pool.descriptorId && entry.descriptorHash === pool.descriptorHash) ?? invalid();
+    const candidate = await decodeMimirBetaCaptureCandidate({ descriptor, pair: { baseMint: pool.baseMint, quoteMint: pool.quoteMint },
+      context: plan.context, expectedPlan: plan, accounts: plan.allAddresses.map(value => at(value)) }).catch(invalid);
+    return JSON.stringify([candidate.programId, candidate.pool, candidate.baseMint, candidate.quoteMint, candidate.baseVault,
+      candidate.quoteVault, candidate.adapterVersion, candidate.token2022Mint, candidate.token2022PolicyHash, candidate.tokenProgramId,
+      candidate.vaultAuthority, candidate.familyConfig, candidate.observationState]);
+  };
+  const authenticate = async (simulated: Awaited<ReturnType<typeof simulateOwn>>, inside: readonly Address[]) => {
     const postRows = new Map(postAddresses.map((value, index) => [value, simulated.accounts[index]!]));
     const after = (value: Address) => postRows.get(value) ?? invalid();
     const clockAccount = after(clockAddress);
@@ -4113,8 +4123,10 @@ async function buildExistingMultiSourcePlan(
       rows.has(value) && !generation.has(value) && rows.get(value)!.owner !== programId.toBase58()) : []);
     const consumed = new Set(prefixes.flatMap(ix => ix.accounts.map(meta => meta.address)));
     const closure = execution ? new Set([...executionClosure(), ...[...nativeData].filter(value => consumed.has(value))]) : new Set<Address>();
+    const covered = new Set<Address>();
+    const observations = new Set(loaded.adapterAccounts.map((accounts, index) =>
+      address(accounts.at(sourceConfigs[index]!.adapterType === 3 ? -3 : -1)!.toString())));
     if (execution) for (const pool of pools) {
-      if (![0, 1, 3].includes(pool.creation.adapterType)) continue;
       const descriptor = mimirBetaCaptureScanDescriptors().find(entry =>
         entry.descriptorId === pool.descriptorId && entry.descriptorHash === pool.descriptorHash) ?? invalid();
       const plan = deriveMimirBetaCaptureReadPlan({ descriptor, primary: after(pool.pool),
@@ -4122,10 +4134,14 @@ async function buildExistingMultiSourcePlan(
         context: { observedSlot: clockState.slot, observedUnixTimestamp: clockState.unixTs } });
       const identity = (entry: typeof plan) => JSON.stringify([entry.program, entry.pool, entry.baseMint, entry.quoteMint, entry.baseVault,
         entry.quoteVault, entry.allAddresses, entry.auxiliary.map(node => [node.address, node.role, node.index])]);
-      if (identity(plan) !== identity(pool.readPlan)) invalid();
+      if ([0, 1, 3].includes(pool.creation.adapterType) && identity(plan) !== identity(pool.readPlan)) invalid();
+      if (await captureIdentity(pool, plan, after) !== await captureIdentity(pool, plan, before)) invalid();
+      plan.allAddresses.forEach(value => covered.add(value));
     }
+    if ([...nativeData].some(value => !covered.has(value) && !observations.has(value))) invalid();
     if ([...closure].some(value => simulated.outsideSimulation.has(value) || !postRows.has(value))) invalid();
     for (const [value, previous] of rows) {
+      if (value === MIMIR_EXECUTABLE_GENERATION_PINS.dlmm[1]) continue;
       const post = after(value);
       const module = loaded.mixedTemporal.some(entry => entry?.module[0] === value);
       if ((post.owner !== previous.owner && !(module && previous.owner === SYSTEM_ACCOUNT_OWNER.toBase58() && previous.data.length === 0 &&
@@ -4154,7 +4170,7 @@ async function buildExistingMultiSourcePlan(
       if (!(full instanceof MimirBetaSimulationError) || full.programId !== dependencies.deployment.mimirProgramId ||
           full.instructionIndex !== prefixes.length || full.rejection === null) return drift(betaInstructions)(full);
       const partial = await simulateOwn(prefixes).catch(drift(prefixes));
-      const { after: at, clockState: prefixClock } = authenticate(partial, [...artifacts.artifacts.map(artifact => artifact.sourceRing), ...modulesInside]);
+      const { after: at, clockState: prefixClock } = await authenticate(partial, [...artifacts.artifacts.map(artifact => artifact.sourceRing), ...modulesInside]);
       let selection: ReturnType<typeof selectMimirMixedBoundedProofSubsetV1>;
       try {
         selection = selectMimirMixedBoundedProofSubsetV1({ feed: feedConfig, plan: sourcingPlan, programId, clock: prefixClock,
@@ -4178,7 +4194,7 @@ async function buildExistingMultiSourcePlan(
   }
   const simulated = await simulate(betaInstructions).catch(drift(betaInstructions));
   if ([pdas.snapshot[0], ...(mixed ? [] : [pdas.twap[0]])].some(value => simulated.outsideSimulation.has(value))) invalid();
-  const { after, clockAccount, clockState } = authenticate(simulated, [...artifacts.artifacts.map(artifact => artifact.sourceRing), ...modulesInside]);
+  const { after, clockAccount, clockState } = await authenticate(simulated, [...artifacts.artifacts.map(artifact => artifact.sourceRing), ...modulesInside]);
   const postSnapshot = decodeFeedSnapshotHeader(after(pdas.snapshot[0]).data);
   // Mixed never reads the retained account as active scalar authority; byte equality is checked below.
   const postTwap = mixed ? twap as FeedTwapStateHeader : decodeFeedTwapStateHeader(after(pdas.twap[0]).data);
@@ -4340,7 +4356,9 @@ async function buildExistingMultiSourcePlan(
           ...tail.flatMap((value, offset) => rows.has(value) ? [shell(tailRoles[offset]!, value)] : [])],
         temporalPolicies: temporal ? [[source.adapterType === 2 ? "cpmm-quiet" : "damm-temporal", temporal.version, key(temporal.module[0])] as const] : [],
         generationPolicies: temporal ? [generation(MIMIR_EXECUTABLE_GENERATION_PINS[source.adapterType === 2 ? "cpmm" : "damm"], true)] :
-          marker ? [generation(MIMIR_EXECUTABLE_GENERATION_PINS.orca, orcaValid)] : [] };
+          marker ? [generation(MIMIR_EXECUTABLE_GENERATION_PINS.orca, orcaValid)] :
+          source.adapterType === 3 ? [generation(MIMIR_EXECUTABLE_GENERATION_PINS.dlmm, verifyDlmmExecutableGeneration(
+            before(MIMIR_EXECUTABLE_GENERATION_PINS.dlmm[0]), before(MIMIR_EXECUTABLE_GENERATION_PINS.dlmm[1])) || invalid())] : [] };
     });
     liveRefreshPlanAuthorities.set(publicPlan, cloneAuthorityGraph<AuthenticatedMimirMixedBoundedLiveRefreshPlanV1>({ ...publicPlan,
       authorityVersion: MIMIR_LIVE_REFRESH_AUTHORITY_VERSION, payer: args.payer!, sourceApprovalIdentities,
