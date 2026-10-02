@@ -82,4 +82,22 @@ const times = Array.from({length: 13}, (_, k) => 1000n + BigInt(k * 10));
   assert.deepEqual(output.effectiveSources.map(row => row.sourceIndex), [0, 2]);
   assert.equal(output.confidenceBps, 84);
 }
+{
+  const { encodeMimirCurrentPointModule } = await import('../src/internal/currentPointCore.js');
+  const pointSource = (index: number): ReturnType<typeof sourceFor> => {
+    const base = sourceFor(index, stateFor(index, times, times.map(() => P)));
+    const record = { slot: 112n, unixTs: 1120n, priceX64: P, fingerprint: new Uint8Array(32).fill(5) };
+    return { ...base, proof: { kind: 10 as const }, config: { ...base.config, temporalMode: 'current-point', minDepthTo50BpsNative: 7n, minLiquidityNative: 1n },
+      ring: { ...base.ring, newestSlot: 112n, completedEndSlot: 112n, minSlotGap: 0, pointOnly: true, lastPriceX64: P, completedPriceX64: P,
+        lastObservationHash: record.fingerprint, lastDepthTo50BpsNative: 7n, lastLiquidityNative: 1n },
+      quiet: { ...base.quiet, module: { ...base.quiet.module, data: encodeMimirCurrentPointModule({ context: new Uint8Array(32).fill(4),
+        sourceConfig: pk(10 + index).toBytes(), planHash, sequence: 1n, record }) } } } as any;
+  };
+  const output = project([pointSource(0), pointSource(1)], 1120n);
+  assert.equal(output.priceX64, P);
+  for (const ring of [{ minSlotGap: 1 }, { lastDepthTo50BpsNative: 6n }, { lastLiquidityNative: 0n }]) {
+    const bad = pointSource(0); assert.throws(() => project([{ ...bad, ring: { ...bad.ring, ...ring } }, pointSource(1)], 1120n), /MixedBoundedPointNotCurrent/);
+  }
+  const foreign = pointSource(0); assert.throws(() => project([{ ...foreign, sourceConfig: pk(77) }, pointSource(1)], 1120n), /MixedBoundedPointNotCurrent/);
+}
 console.log("source6 mixed parity: upper ceil, kind9 ordering, full-support confidence, clipped quality ok");

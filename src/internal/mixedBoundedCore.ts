@@ -150,7 +150,9 @@ export function projectMimirMixedBoundedV1(input: {
           !verifyMimirSampledExecutableGeneration(adapter, { ...quiet.sourceProgram, address: quiet.sourceProgram.address.toBase58() },
             { ...quiet.sourceProgramData, address: quiet.sourceProgramData.address.toBase58() })) fail();
       const state = decodeMimirCurrentPointModule(quiet.module.data);
-      if (state.record.slot !== clock.slot || state.record.unixTs !== clock.unixTs || ring.newestSlot !== clock.slot ||
+      if (!equal(state.sourceConfig, row.sourceConfig.toBytes()) || !equal(state.planHash, plan.planHash) || ring.minSlotGap !== 0 ||
+          ring.lastDepthTo50BpsNative < source.minDepthTo50BpsNative || ring.lastLiquidityNative < source.minLiquidityNative ||
+          state.record.slot !== clock.slot || state.record.unixTs !== clock.unixTs || ring.newestSlot !== clock.slot ||
           ring.completedEndSlot !== clock.slot || state.record.priceX64 !== ring.lastPriceX64 ||
           !equal(state.record.fingerprint, ring.lastObservationHash)) fail("MixedBoundedPointNotCurrent");
       startUnixTs = endUnixTs = clock.unixTs; supportEndSlot = clock.slot;
@@ -242,7 +244,7 @@ export function projectMimirMixedBoundedV1(input: {
       }
       if (!equal(fingerprint, ring.lastObservationHash)) fail("InvalidMixedNativeOpening");
     }
-    if (startUnixTs < 0n || endUnixTs - startUnixTs < 120n || endUnixTs > clock.unixTs || clock.unixTs - endUnixTs > 60n ||
+    if (startUnixTs < 0n || (proof.kind !== 10 && endUnixTs - startUnixTs < 120n) || endUnixTs > clock.unixTs || clock.unixTs - endUnixTs > 60n ||
         lower <= 0n || upper < lower || upper >= 1n << 128n) fail("InvalidMixedFullSupport");
     supports.set(source.sourceIndex, { sourceIndex: source.sourceIndex, kind: proof.kind, startUnixTs, endUnixTs, endSlot: supportEndSlot });
     bounds.set(source.sourceIndex, { lower, upper });
