@@ -526,6 +526,8 @@ export interface SourceObservationRingHeader {
 
 export interface SourceObservationRingV1Header extends SourceObservationRingHeader {
   windowFlags: number;
+  /** Zero-fee point-only ring (flag 1 @12): economic fields are zero; only sampled kind 9 consumes it. */
+  pointOnly?: true;
   activeMaxConfidenceBps: number;
   activeMaxSpreadBps: number;
   activeCapModelFlags: number;

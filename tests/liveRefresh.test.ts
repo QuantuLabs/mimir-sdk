@@ -665,7 +665,7 @@ for (const adapterType of [0, 1, 2, 3, 4, 6, 7]) {
   });
   assert.equal(instruction.keys[5]!.pubkey.equals(oracleRegistryPda), true);
   assert.deepEqual(
-    instruction.keys.slice(6, -1).map((meta) => meta.pubkey.toBase58()),
+    instruction.keys.slice(6, adapterType === 4 || adapterType === 6 ? -4 : -1).map((meta) => meta.pubkey.toBase58()),
     adapterAccounts.map((pubkey) => pubkey.toBase58()),
   );
 }
@@ -754,7 +754,7 @@ for (const adapterType of [SourceAdapterType.RaydiumAmmV4, SourceAdapterType.Pum
   assert.equal(refresh.data.readUInt16LE(36), 1);
   assert.equal(refresh.keys[5]!.pubkey.equals(oracleRegistryPda), true);
   assert.deepEqual(
-    refresh.keys.slice(6, -1).map((meta) => meta.pubkey.toBase58()),
+    refresh.keys.slice(6, -4).map((meta) => meta.pubkey.toBase58()),
     originalAdapterAccounts,
   );
   assert.deepEqual(refresh.data.subarray(-originalProof.length), originalProof);
@@ -789,8 +789,8 @@ for (const adapterType of [SourceAdapterType.RaydiumAmmV4, SourceAdapterType.Pum
       accounts: transaction.packet.accountCount,
     },
     adapterType === SourceAdapterType.RaydiumAmmV4
-      ? { message: 935, transaction: 999, accounts: 15 }
-      : { message: 968, transaction: 1_032, accounts: 16 },
+      ? { message: 1_034, transaction: 1_098, accounts: 18 }
+      : { message: 1_067, transaction: 1_131, accounts: 19 },
   );
 }
 

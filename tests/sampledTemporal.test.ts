@@ -63,3 +63,98 @@ assert.equal(api.projectMimirSampledReadiness(state!, 1056n).status, "history-re
 const record = api.decodeMimirSampledRecord(api.encodeMimirSampledRecord(state!.close));
 assert.deepEqual(record, state!.close);
 console.log("sampled temporal builders/readiness ok");
+
+import { RING_OFFSETS } from "../src/constants.js";
+import { buildTestSourceObservationRingHeader } from "../src/fixtures.js";
+import { projectMimirMixedBoundedV1 } from "../src/internal/mixedBoundedCore.js";
+import { computeRaydiumClmmNativeTwapObservationFingerprint, decodeMimirBrowserSourceRingV1,
+  deriveMimirMixedClmmSample } from "../src/internal/nativeMonoRefreshCore.js";
+
+for (const adapterType of [4, 6] as const) {
+  const adapter = api.MIMIR_SAMPLED_SOURCE_ADAPTERS[adapterType];
+  const adapterAccounts = Array.from({ length: adapter.adapterAccounts }, (_, i) => pk(20 + i));
+  const args = { payer: pk(90), sourceRing: pk(91), sourceConfig: pk(92), feedConfig: pk(93), sourcingPlan: pk(94), registry,
+    adapterType, adapterVersion: 0, adapterAccounts, refresh, membershipProof, programId };
+  const ix = createRefreshSourceRingV1Instruction(args);
+  assert.equal(ix.keys.length, adapter.tag77Accounts);
+  assert.deepEqual(ix.keys.slice(-3).map(k => k.pubkey.toBase58()), [module.toBase58(), adapter.program, adapter.programData]);
+  const kit = (key: PublicKey) => address(key.toBase58());
+  const beta = await buildMimirBetaLiveRefreshInstruction({ programId: kit(programId), payer: kit(pk(90)), sourceRing: kit(pk(91)),
+    sourceConfig: kit(pk(92)), feedConfig: kit(pk(93)), sourcingPlan: kit(pk(94)), registry: kit(registry), adapterType, adapterVersion: 0,
+    adapterAccounts: adapterAccounts.map(kit), refresh, sourceSetSiblings: membershipProof.sourceSetSiblings, accountsSiblings: membershipProof.accountsSiblings });
+  assert.deepEqual(beta.accounts.map(a => [a.address, a.isSigner, a.isWritable]), ix.keys.map(k => [k.pubkey.toBase58(), k.isSigner, k.isWritable]));
+}
+console.log("sampled builders always emit the generic tail");
+
+const Q64 = 1n << 64n;
+const pointOnlyRing = (adapterType: number, flag = 1) => {
+  const data = new Uint8Array(544); data.set(buildTestSourceObservationRingHeader());
+  const view = new DataView(data.buffer); view.setUint16(10, 544, true); view.setUint32(12, flag, true);
+  view.setUint16(RING_OFFSETS.ringVersion, 1, true); data[RING_OFFSETS.adapterType] = adapterType; data[RING_OFFSETS.observationKind] = 0;
+  view.setUint16(RING_OFFSETS.sampleCount, 1, true); view.setUint16(RING_OFFSETS.capacity, 300, true);
+  view.setUint16(RING_OFFSETS.head, 0, true); view.setUint16(RING_OFFSETS.minSlotGap, 1, true);
+  view.setBigUint64(RING_OFFSETS.oldestSlot, 100n, true); view.setBigUint64(RING_OFFSETS.newestSlot, 100n, true);
+  view.setBigUint64(RING_OFFSETS.lastActivitySlot, 100n, true); view.setBigUint64(RING_OFFSETS.cumulativeSlotDelta, 0n, true);
+  data.fill(0, RING_OFFSETS.cumulativePriceX64, RING_OFFSETS.cumulativePriceX64 + 16);
+  data.fill(0, RING_OFFSETS.lastEconLossFloorNative, RING_OFFSETS.lastFeeRatePpm + 8);
+  data[RING_OFFSETS.windowFlags] = 1; view.setBigUint64(448, 100n, true);
+  for (const offset of [464, 480, 496]) view.setBigUint64(offset, 1n, true);
+  return data;
+};
+assert.equal(decodeMimirBrowserSourceRingV1(pointOnlyRing(4)).pointOnly, true);
+assert.equal(decodeMimirBrowserSourceRingV1(pointOnlyRing(6)).pointOnly, true);
+for (const [adapterType, flag] of [[2, 1], [4, 0], [4, 2]]) {
+  assert.throws(() => decodeMimirBrowserSourceRingV1(pointOnlyRing(adapterType!, flag)), /InvalidSourceRing/, `${adapterType}/${flag}`);
+}
+const positiveFee = pointOnlyRing(4); new DataView(positiveFee.buffer).setBigUint64(RING_OFFSETS.lastFeeRatePpm, 2500n, true);
+assert.throws(() => decodeMimirBrowserSourceRingV1(positiveFee), /InvalidSourceRing/);
+const authenticated = pointOnlyRing(6); authenticated[RING_OFFSETS.windowFlags] = 3;
+assert.throws(() => decodeMimirBrowserSourceRingV1(authenticated), /InvalidSourceRing/);
+
+{
+  const now = 2_000_000n, slot = 1000n, ammv4 = api.MIMIR_SAMPLED_SOURCE_ADAPTERS[4];
+  const loader = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+  const planHash = new Uint8Array(32).fill(9), context = new Uint8Array(32).fill(4), observationHash = new Uint8Array(32).fill(7);
+  const mixedProgram = pk(99), feedId = new Uint8Array(32).fill(1);
+  let history: api.MimirSampledState | null = null;
+  for (let i = 0; i < 14; i++) history = api.applyMimirSampledObservation(history, { record: { slot: 900n + BigInt(i),
+    unixTs: now - 150n + 10n * BigInt(i), priceX64: Q64, observationHash }, observedDepthNative: 10n }, context,
+    { sourceConfig: pk(10).toBytes(), planHash, sourceDepthFloor: 7n }).state;
+  const close = history!.close;
+  const feed = { maxConfidenceBps: 10000, maxDispersionBps: 10000, maxSourceActivityAgeSlots: 150, maxSnapshotAgeSlots: 150,
+    minSourceCount: 2, minVenueCount: 2, minCorrelationGroupCount: 2 } as any;
+  const plan = { planHash, maxSourceActivityAgeSlots: 150, maxDispersionBps: 10000, minSources: 2, minVenues: 2, minCorrelationGroups: 2 } as any;
+  const clmmProof = { kind: 1 as const, oraclePubkey: pk(21).toBytes(), latestIndex: 2, oldTimestamp: now - 300n, oldCumulative: 0n,
+    latestTimestamp: now - 5n, latestCumulative: 0n, currentTick: 0 };
+  const config = (sourceIndex: number, adapterType: number, extra: object = {}) => ({ sourceIndex, adapterType, adapterVersion: 0, feedId,
+    maxSourceWeightBps: 10000, routeCorrelationGroup: sourceIndex, venueGroup: sourceIndex, sourceConfigRevision: 1n, sourceSetRevision: 1n,
+    poolOrMarket: pk(50 + sourceIndex).toBytes(), ...extra }) as any;
+  const clmmConfig = config(1, 1);
+  const clmmHash = computeRaydiumClmmNativeTwapObservationFingerprint({ observationState: clmmProof.oraclePubkey, sourceConfig: pk(11).toBytes(),
+    pool: clmmConfig.poolOrMarket, selectedPlanHash: planHash, sourceConfigRevision: 1n, sourceSetRevision: 1n, adapterVersion: 0,
+    sample: deriveMimirMixedClmmSample(clmmProof, now) });
+  const ring = (sourceIndex: number, newestSlot: bigint, windowFlags: number, hash: Uint8Array, extra: object = {}) => ({ sourceIndex,
+    newestSlot, completedEndSlot: newestSlot, completedActivitySlot: 0n, windowFlags, lastPriceX64: Q64, completedPriceX64: Q64,
+    sourceWeightBps: 10000, routeCorrelationGroup: sourceIndex, sourceConfigRevision: 1n, sourceSetRevision: 1n, selectedPlanHash: planHash,
+    lastObservationHash: hash, completedMaxConfidenceBps: 0, completedMinDepthTo50BpsNative: 50n, ...extra }) as any;
+  const [modulePda] = findSourceTemporalPda(feedId, 0, 4, mixedProgram);
+  const programData = new Uint8Array(45); programData[0] = 3; new DataView(programData.buffer).setBigUint64(4, ammv4.deploymentSlot, true);
+  const quiet = { module: { address: modulePda, owner: mixedProgram, executable: false, data: api.encodeMimirSampledTemporalModule(history!) },
+    sourceProgram: { address: new PublicKey(ammv4.program), owner: loader, executable: true,
+      data: Uint8Array.from([2, 0, 0, 0, ...new PublicKey(ammv4.programData).toBytes()]) },
+    sourceProgramData: { address: new PublicKey(ammv4.programData), owner: loader, executable: false, data: programData } };
+  const ammRing = ring(0, close.slot, 1, observationHash, { pointOnly: true, completedMinEconLossFloorNative: 0n, completedMinCapitalRequiredFloorNative: 0n });
+  const sources = (ammProof: any = { kind: 9 }) => [
+    { sourceConfig: pk(10), proof: ammProof, quiet, config: config(0, 4, { programId: new PublicKey(ammv4.program).toBytes(), minDepthTo50BpsNative: 7n }), ring: ammRing },
+    { sourceConfig: pk(11), proof: clmmProof, config: clmmConfig,
+      ring: ring(1, slot, 3, clmmHash, { completedMinEconLossFloorNative: 1n, completedMinCapitalRequiredFloorNative: 2n }) }];
+  const input = { feed, plan, programId: mixedProgram, clock: { slot, unixTs: now }, maxObservationAgeSlots: 150, sources: sources() };
+  const projected = projectMimirMixedBoundedV1(input);
+  assert.equal(projected.qualifiedMask, 3n);
+  assert.deepEqual(projected.supports.map(row => row.kind), [9, 1]);
+  assert.deepEqual([projected.priceX64, projected.sampledDepthFloorNative], [Q64, 7n]);
+  assert.deepEqual([projected.econLossFloorNative, projected.capitalRequiredFloorNative, projected.attackerWeightBps], [0n, 0n, 0]);
+  assert.throws(() => projectMimirMixedBoundedV1({ ...input, sources: sources(clmmProof) }), "point-only ring rejects native proofs");
+  assert.equal(api.projectMimirSampledReadiness(history!, now - 20n).status, "ready");
+}
+console.log("sampled mixed CLMM+AMMv4 / zero-fee readiness ok");

@@ -522,6 +522,8 @@ function decodeMimirBrowserSourceRingV1WithDammTail(input: Uint8Array): {
     }
     return { ring, dammOnlyBTail: null };
   }
+  const pointOnly = readU32(data, 12) === 1 && (ring.adapterType === 4 || ring.adapterType === 6);
+  const economic = (value: bigint) => pointOnly ? value !== 0n : value === 0n;
   const ready = (ring.windowFlags & 1) !== 0;
   const authenticated = (ring.windowFlags & 2) !== 0;
   const authenticatedAdapterAllowed = ring.adapterType === SourceAdapterType.RaydiumCpmm ||
@@ -544,10 +546,10 @@ function decodeMimirBrowserSourceRingV1WithDammTail(input: Uint8Array): {
       ring.lastLiquidityNative === 0n || ring.sourceConfigRevision === 0n || ring.sourceSetRevision === 0n ||
       eqBytes(ring.lastObservationHash, new Uint8Array(32)) || eqBytes(ring.sourceConfig, new Uint8Array(32)) ||
       eqBytes(ring.poolOrMarket, new Uint8Array(32)) || eqBytes(ring.selectedPlanHash, new Uint8Array(32)) ||
-      ring.lastEconLossFloorNative === 0n || ring.lastCapitalRequiredFloorNative === 0n || ring.lastFeeRatePpm === 0n ||
+      economic(ring.lastEconLossFloorNative) || economic(ring.lastCapitalRequiredFloorNative) || economic(ring.lastFeeRatePpm) ||
       ring.lastFeeRatePpm > 1_000_000n || ring.econLossBandBps !== CAP_MODEL_ECON_LOSS_BAND_BPS ||
       ring.sourceWeightBps === 0 || ring.sourceWeightBps > 10_000 || ring.feeSource > FEE_SOURCE_DLMM_PAIR ||
-      data.subarray(12, RING_OFFSETS.feedId).some(Boolean) || data.subarray(RING_OFFSETS.minSlotGap + 2, RING_OFFSETS.newestSlot).some(Boolean) ||
+      data.subarray(pointOnly ? 16 : 12, RING_OFFSETS.feedId).some(Boolean) || (pointOnly && (ring.windowFlags & ~1) !== 0) || data.subarray(RING_OFFSETS.minSlotGap + 2, RING_OFFSETS.newestSlot).some(Boolean) ||
       data.subarray(RING_OFFSETS.lastSpreadBps + 2, RING_OFFSETS.lastDepthTo50BpsNative).some(Boolean) ||
       data.subarray(RING_OFFSETS.bump + 1, RING_OFFSETS.lastEconLossFloorNative).some(Boolean) ||
       ring.capacity !== 300 || ring.head !== 0 ||
@@ -560,14 +562,14 @@ function decodeMimirBrowserSourceRingV1WithDammTail(input: Uint8Array): {
       data.subarray(RING_OFFSETS.v1Reserved, RING_OFFSETS.activeMinDepthTo50BpsNative).some(Boolean) ||
       (activeEmpty ? (!activeZero || ring.sampleCount !== 1) :
         (ring.cumulativePriceX64 === 0n || ring.activeMinDepthTo50BpsNative === 0n || ring.activeMinLiquidityNative === 0n ||
-         ring.activeMinEconLossFloorNative === 0n || ring.activeMinCapitalRequiredFloorNative === 0n || ring.sampleCount < 2)) ||
+         economic(ring.activeMinEconLossFloorNative) || economic(ring.activeMinCapitalRequiredFloorNative) || ring.sampleCount < 2)) ||
       (!ready && !completedZero) || (ready && (ring.completedEndSlot === 0n || ring.completedEndSlot > ring.newestSlot ||
         ring.completedActivitySlot !== 0n || ring.completedPriceX64 === 0n || ring.completedPriceX64 > M01_PRICE_MAX_X64 ||
         ring.completedMinDepthTo50BpsNative === 0n || ring.completedMinLiquidityNative === 0n ||
-        ring.completedMinEconLossFloorNative === 0n || ring.completedMinCapitalRequiredFloorNative === 0n))) {
+        economic(ring.completedMinEconLossFloorNative) || economic(ring.completedMinCapitalRequiredFloorNative)))) {
     throw new Error("InvalidSourceRing");
   }
-  return { ring, dammOnlyBTail: null };
+  return { ring: pointOnly ? { ...ring, pointOnly: true as const } : ring, dammOnlyBTail: null };
 }
 
 export function decodeMimirBrowserSourceRingV1(input: Uint8Array): SourceObservationRingV1Header {

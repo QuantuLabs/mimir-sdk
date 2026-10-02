@@ -872,6 +872,11 @@ export function createRefreshSourceRingV1Instruction(args: {
   if (!sourceAdapterSupportsVersion(args.adapterType, adapterVersion)) {
     throw new Error("UnsupportedSourceAdapterType");
   }
+  if (!args.sourceTemporalRoles && (args.adapterType === SourceAdapterType.RaydiumAmmV4 || args.adapterType === SourceAdapterType.PumpSwap)) {
+    const sampled = MIMIR_SAMPLED_SOURCE_ADAPTERS[args.adapterType];
+    args = { ...args, sourceTemporalRoles: { module: findSourceTemporalPda(args.refresh.feedId, args.refresh.sourceIndex, 4, programId)[0],
+      sourceProgram: new PublicKey(sampled.program), sourceProgramData: new PublicKey(sampled.programData) } };
+  }
   const allowedCounts = tag77AdapterAccountCounts(args.adapterType, adapterVersion);
   if (!allowedCounts?.includes(args.adapterAccounts.length)) {
     throw new Error("InvalidRefreshSourceRingV1AccountVector");

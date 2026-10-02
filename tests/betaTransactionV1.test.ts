@@ -1,3 +1,4 @@
+import { MIMIR_SAMPLED_SOURCE_ADAPTERS } from "../src/internal/sampledTemporalCore.js";
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import { getAddressFromPublicKey, type Address } from "@solana/addresses";
@@ -154,6 +155,11 @@ for (const [adapterType, acceptedCounts, rejectedCounts] of tag77Cases) {
     assert.deepEqual(betaIx.data, Uint8Array.from(ix.data));
     assert.deepEqual(betaIx.accounts, ix.keys.map((meta) => ({ address: bytesAddress(meta.pubkey.toBytes()),
       isSigner: meta.isSigner, isWritable: meta.isWritable })));
+    if (adapterType === 4 || adapterType === 6) {
+      assert.equal(ix.keys.length, 10 + adapterCount);
+      assert.equal(ix.keys.at(-1)!.pubkey.toBase58(), MIMIR_SAMPLED_SOURCE_ADAPTERS[adapterType].programData);
+      continue;
+    }
     assert.equal(ix.keys.length, 7 + adapterCount);
     assert.deepEqual(ix.keys.slice(0, 6).map((meta) => meta.pubkey.toBytes()), tag77Prefix.map((key) => key.toBytes()));
     assert.equal(ix.keys[5]!.pubkey.toBase58(), registry.toBase58());
@@ -413,7 +419,8 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
   const prepared = await prepare();
   assert.equal(prepared.adapterType, pool.creation.adapterType);
   const adapterCounts = { 0: 7, 1: 7, 2: 5, 3: 4, 4: 6, 6: 7 } as const;
-  assert.equal(prepared.transaction.instructions[0]!.accounts.length, 7 + adapterCounts[pool.creation.adapterType as keyof typeof adapterCounts]);
+  assert.equal(prepared.transaction.instructions[0]!.accounts.length, (pool.creation.adapterType === 4 || pool.creation.adapterType === 6 ? 10 : 7) +
+    adapterCounts[pool.creation.adapterType as keyof typeof adapterCounts]);
   if (dynamic) assert.deepEqual(prepared.transaction.instructions[0]!.accounts.slice(6, -1).map(({ address }) => address).slice(-adapterCounts[pool.creation.adapterType as 0 | 1 | 3] + pool.creation.staticAccounts.length),
     pool.creation.adapterType === 3
       ? [pool.readPlan.auxiliary.find((node) => node.role === "depth-bin-array" && node.index === "0")!.address]

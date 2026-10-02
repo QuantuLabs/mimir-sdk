@@ -253,6 +253,12 @@ export async function buildMimirBetaLiveRefreshInstruction(args: Readonly<{
 }>): Promise<MimirBetaInstruction> {
   const adapterVersion = args.adapterVersion;
   if (!sourceAdapterSupportsVersion(args.adapterType, adapterVersion)) betaError("PROGRAM_ABI_MISMATCH", "unsupported source adapter version");
+  if (!args.sourceTemporalRoles && (args.adapterType === 4 || args.adapterType === 6)) {
+    const sampled = MIMIR_SAMPLED_SOURCE_ADAPTERS[args.adapterType];
+    const [module] = await deriveMimirBetaPda({ programId: args.programId, seed: "source_temporal",
+      values: [args.refresh.feedId, Uint8Array.of(args.refresh.sourceIndex), Uint8Array.of(4, 0)] });
+    args = { ...args, sourceTemporalRoles: { module, sourceProgram: sampled.program as Address, sourceProgramData: sampled.programData as Address } };
+  }
   const counts: Readonly<Partial<Record<MimirBetaAdapterType, readonly number[]>>> = {
     0: [4, 7], 1: [4, 7], 2: [4, 5], 3: [4, 6, 7, 9], 4: [6], 6: [7], 7: [3],
   };
