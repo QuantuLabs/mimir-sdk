@@ -183,7 +183,7 @@ export function decodeMimirCurrentPointSource7Snapshot(data: Uint8Array): Readon
 }> {
   const zero = (at: number, n: number) => data.subarray(at, at + n).every(x => x === 0);
   if (data.length !== 512 || !equal(data.subarray(0, 8), utf8("MIMIRSNP")) || data[107] !== 7 || data[104] !== 0 || data[105] !== 4 ||
-      data[106] !== 0 || data[429] === 0 || !zero(156, 32) || !zero(302, 32) || !zero(420, 9) || !zero(430, 26) || !zero(504, 8) ||
+      data[106] !== 0 || data[429] === 0 || !zero(156, 32) || !zero(302, 32) || data[420] !== 2 || !zero(421, 8) || !zero(430, 26) || !zero(504, 8) ||
       !equal(data.subarray(472, 504), MIMIR_CURRENT_POINT_MODEL_HASH)) throw new Error("InvalidCurrentPointSource7Snapshot");
   const priceX64 = readUint(data, 200, 16), lowerX64 = readUint(data, 216, 16), upperX64 = readUint(data, 232, 16);
   if (lowerX64 <= 0n || lowerX64 > priceX64 || priceX64 > upperX64) throw new Error("InvalidCurrentPointSource7Snapshot");

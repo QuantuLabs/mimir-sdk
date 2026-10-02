@@ -3806,7 +3806,7 @@ function verifyMixedSnapshotBytes(data: Uint8Array, projection: MimirMixedBounde
     u8(OFFSETS.anchorStatus, 1); bytes(OFFSETS.anchorPolicyHash, feed.anchorPolicyHash); bytes(OFFSETS.nativeExceptionHash, feed.nativeExceptionHash);
     u8(OFFSETS.effectiveSourceCount, projection.effectiveSources.length);
     bytes(OFFSETS.capModelHash, point ? MIMIR_CURRENT_POINT_MODEL_HASH : MIMIR_SAMPLED_INTERVAL_MODEL_HASH);
-    if (point) u128(OFFSETS.attackerSetCapitalRequiredFloorNative, projection.pointFloorBudgetNative!);
+    if (point) { u16(OFFSETS.capModelVersion, 2); u128(OFFSETS.attackerSetCapitalRequiredFloorNative, projection.pointFloorBudgetNative!); }
     if (!bytesEqual(data, expected)) throw new Error("InvalidMimirMixedSnapshot");
     return;
   }
