@@ -1,4 +1,5 @@
 import { sha256 } from "@noble/hashes/sha256";
+import { address, getAddressEncoder } from "@solana/kit";
 
 export const MIMIR_SAMPLED_TEMPORAL_MODULE_V4 = Object.freeze({
   magic: "MTP4", moduleVersion: 4, length: 1280, kind: 9, capacity: 16, policy: 1, recordLen: 64, recordsOffset: 256,
@@ -237,7 +238,7 @@ export function verifyMimirSampledExecutableGeneration(adapter: Readonly<{ progr
   return program.address === adapter.program && program.executable && program.data.length === 36 && readUint(program.data, 0, 4) === 2n &&
     programData.address === adapter.programData && !programData.executable && programData.data.length >= 45 &&
     readUint(programData.data, 0, 4) === 3n && readUint(programData.data, 4, 8) === adapter.deploymentSlot &&
-    equal(program.data.subarray(4, 36), base58Decode(adapter.programData));
+    equal(program.data.subarray(4, 36), getAddressEncoder().encode(address(adapter.programData)) as Uint8Array);
 }
 
 export type MimirSampledReadinessStatus = "ready" | "warming" | "quality-hold" | "history-reset-required";
@@ -335,14 +336,6 @@ export function decodeMimirSampledSource6Snapshot(data: Uint8Array): Readonly<{
     effectiveSourceCount: data[429]! };
 }
 
-function base58Decode(value: string) {
-  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-  let n = 0n;
-  for (const char of value) n = n * 58n + BigInt(alphabet.indexOf(char));
-  const out = new Uint8Array(32);
-  for (let i = 31; i >= 0; i--) { out[i] = Number(n & 0xffn); n >>= 8n; }
-  return out;
-}
 function orderedRoles<T extends MimirSampledDexRole>(roles: readonly T[]): readonly T[] {
   check(roles.every((role, index) => Number.isInteger(role.ordinal) && role.ordinal >= 6 && role.ordinal <= 255 &&
     (index === 0 || role.ordinal > roles[index - 1]!.ordinal)), "INVALID_CONTEXT");
