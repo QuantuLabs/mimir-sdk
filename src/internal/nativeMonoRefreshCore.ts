@@ -557,7 +557,7 @@ function decodeMimirBrowserSourceRingV1WithDammTail(input: Uint8Array): {
       data.subarray(RING_OFFSETS.lastSpreadBps + 2, RING_OFFSETS.lastDepthTo50BpsNative).some(Boolean) ||
       data.subarray(RING_OFFSETS.bump + 1, RING_OFFSETS.lastEconLossFloorNative).some(Boolean) ||
       ring.capacity !== 300 || ring.head !== 0 ||
-      ring.minSlotGap !== 1 || ring.sampleCount > 300 || activeEnd > U64_MAX || activeEnd !== ring.newestSlot ||
+      (pointOnly ? ring.minSlotGap > 1 : ring.minSlotGap !== 1) || ring.sampleCount > 300 || activeEnd > U64_MAX || activeEnd !== ring.newestSlot ||
       ring.cumulativeSlotDelta >= 300n || ring.lastPriceX64 > M01_PRICE_MAX_X64 || ring.capModelFlags !== 0 ||
       (ring.windowFlags & ~7) !== 0 || (authenticated && (!ready || !authenticatedAdapterAllowed)) ||
       ((ring.windowFlags & 4) !== 0 && (!authenticated || ring.adapterType !== SourceAdapterType.RaydiumCpmm)) ||

@@ -91,3 +91,11 @@ assert.equal(mimirCurrentPointTransitionValid(a.state, { ...b.state, sequence: 3
 assert.equal(mimirCurrentPointTransitionValid(a.state, { ...a.state, record: rec(10n, 9n) }), false);
 assert.throws(() => api.decodeMimirCurrentPointModule(new Uint8Array(1280)));
 console.log("current point: module review transitions ok");
+
+import { readFileSync } from "node:fs";
+import { decodeSourceObservationRingV1Header } from "../src/codec.js";
+const n618 = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/n618/${name}`, import.meta.url)));
+const nativeRing = n618("point-ring.bin");
+assert.equal(decodeSourceObservationRingV1Header(nativeRing).minSlotGap, 0);
+const gap2Ring = nativeRing.slice(); new DataView(gap2Ring.buffer).setUint16(60, 2, true);
+assert.throws(() => decodeSourceObservationRingV1Header(gap2Ring), /InvalidSourceRing/);
