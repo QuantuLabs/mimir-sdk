@@ -586,6 +586,14 @@ const ammTradeFeeOnly = await decodeMimirBetaCaptureCandidate(replaceRow(ammV4, 
 }));
 assert.equal(ammTradeFeeOnly.pointOnly, true);
 assert.notEqual(ammZeroFee.capacityHash, ammPositive.capacityHash);
+const ammDust = await makeBetaCaptureFixture("raydium-amm-v4", { seed: 34, baseAmount: 1_000_000n, quoteAmount: 1_000_000n, baseDecimals: 6, quoteDecimals: 6 });
+const ammDustOnePpm = await decodeMimirBetaCaptureCandidate(replaceRow(ammDust, ammDust.input.expectedPlan.pool, (row) => {
+  const data = row.data.slice(); const view = new DataView(data.buffer);
+  view.setBigUint64(144, 25n, true); view.setBigUint64(152, 10_000n, true); view.setBigUint64(176, 1n, true); view.setBigUint64(184, 1_000_000n, true);
+  return { ...row, data };
+}));
+assert.equal(ammDustOnePpm.minDepthTo50BpsNative, 2496n);
+assert.equal(ammDustOnePpm.pointOnly, true);
 const ammProgram = ammV4.fixtureAccounts.find((row) => row.fixtureRole === "market-program")!;
 const ammAdministrativeOwner = "GThUX1Atko4tqhN2NaiTazWSeFWMuiUvfFnyJyUghFMJ" as Address;
 await rejects(replaceRow(ammV4, ammProgram.address, (row) => ({ ...row, executable: false })), ["ACCOUNT_MALFORMED"]);

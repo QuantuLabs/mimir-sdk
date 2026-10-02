@@ -1041,7 +1041,13 @@ function decodeRaydiumAmmV4(
   const poolBase = poolBaseGross - basePnl; const poolQuote = poolQuoteGross - quotePnl;
   const baseReserve = baseIsA ? poolBase : poolQuote; const quoteReserve = baseIsA ? poolQuote : poolBase;
   return { authority: vaultAuthority, baseReserve, quoteReserve,
-    depth: cpmmZeroFeeImmediateUnwindBounds(baseReserve, quoteReserve, 50).capitalRequiredFloor, pointOnly: feeNumerator * 1_000_000n / feeDenominator === 0n };
+    ...pointDepth(baseReserve, quoteReserve, feeNumerator * 1_000_000n / feeDenominator) };
+}
+
+function pointDepth(baseReserve: bigint, quoteReserve: bigint, feePpm: bigint): Readonly<{ depth: bigint; pointOnly: boolean }> {
+  const depth = cpmmZeroFeeImmediateUnwindBounds(baseReserve, quoteReserve, 50).capitalRequiredFloor;
+  const feeProduct = depth * feePpm;
+  return { depth, pointOnly: depth === 0n || feeProduct > U128_MAX || feeProduct / 1_000_000n === 0n };
 }
 
 type PumpFees = Readonly<{ lp: bigint; protocol: bigint; creator: bigint }>;
@@ -1192,8 +1198,7 @@ function decodePumpSwap(
   const quoteReserve = baseIsA ? poolQuoteReserve : poolBaseReserve;
   return { authority: pool, tokenProgram: baseIsA ? poolBase.program : poolQuote.program,
     baseDecimals: baseIsA ? poolBase.decimals : poolQuote.decimals, quoteDecimals: baseIsA ? poolQuote.decimals : poolBase.decimals,
-    baseReserve, quoteReserve, depth: cpmmZeroFeeImmediateUnwindBounds(baseReserve, quoteReserve, 50).capitalRequiredFloor,
-    adapterVersion, token2022Mint, pointOnly: aggregatePpm === 0n };
+    baseReserve, quoteReserve, ...pointDepth(baseReserve, quoteReserve, aggregatePpm), adapterVersion, token2022Mint };
 }
 
 function baseNativeToQuoteNative(amount: bigint, normalizedPrice: bigint, baseDecimals: number, quoteDecimals: number): bigint {
