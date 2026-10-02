@@ -468,8 +468,9 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
       if (ring.observationKind !== 0 || ring.sampleCount !== 1 || ring.windowFlags !== 1 || ring.lastActivitySlot !== 0n ||
         ring.completedActivitySlot !== 0n || ring.completedEndSlot === 0n || ring.completedEndSlot > accountContextSlot ||
         ring.completedPriceX64 === 0n || ring.completedMinDepthTo50BpsNative === 0n ||
-        ring.completedMinLiquidityNative === 0n || ring.completedMinEconLossFloorNative === 0n ||
-        ring.completedMinCapitalRequiredFloorNative === 0n) conflict("source ring is not finalized Atomic-Lite SPOT input", address);
+        ring.completedMinLiquidityNative === 0n ||
+        (ring.completedMinEconLossFloorNative === 0n) !== (ring.pointOnly === true) ||
+        (ring.completedMinCapitalRequiredFloorNative === 0n) !== (ring.pointOnly === true)) conflict("source ring is not finalized Atomic-Lite SPOT input", address);
       semanticData = Uint8Array.from(account.data);
       semanticData.fill(0, 64, 168); semanticData.fill(0, 184, 216); semanticData.fill(0, 320, 362); semanticData.fill(0, 366, 544);
       semanticData.fill(0, 544, account.data.length);

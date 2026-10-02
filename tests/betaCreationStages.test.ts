@@ -388,6 +388,11 @@ const atomicRing = (slot: bigint) => {
   for (const offset of [464, 480, 496, 512, 528]) putU128(data, offset, 1n);
   return data;
 };
+const pointOnlyAtomicRing = (slot: bigint) => {
+  const data = atomicRing(slot); new DataView(data.buffer).setUint32(12, 1, true); data[52] = 6; putU16(data, 104, 1); putU16(data, 106, 0);
+  data.fill(0, 320, 352); putU16(data, 360, 0); data[368] = 2; putU16(data, 376, 1); data.fill(0, 512, 544);
+  return data;
+};
 const extendedDammRing = (prefix: Uint8Array, slot: bigint, adapterType = 7, malformed = false) => {
   const data = new Uint8Array(784); data.set(prefix.subarray(0, 544));
   data[8] = 1; putU16(data, 10, 784); data[RING_OFFSETS.adapterType] = adapterType;
@@ -549,6 +554,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     simulationWire?: { value: string | null };
     simulatedRingLength?: 544 | 784 | 785;
     simulatedRingAdapterType?: number;
+    simulatedPointOnlyRing?: boolean;
     malformedSimulatedRingTail?: true;
     simulationErr?: unknown;
     activationProposalPost?: Readonly<{
@@ -910,7 +916,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
           resume.simulatedRingAdapterType ?? 7, resume.malformedSimulatedRingTail));
         else if (resume.simulatedRingLength === 785) {
           const ring = atomicRing(slot); ring[8] = 1; putU16(ring, 10, 785); data.set(ring);
-        } else data.set(atomicRing(slot));
+        } else data.set(resume.simulatedPointOnlyRing ? pointOnlyAtomicRing(slot) : atomicRing(slot));
       }
       return { owner: mimirProgramId, executable: false, lamports: 1n, data };
     }
@@ -1469,7 +1475,7 @@ const pumpswapV1Repeat = await creationFixture(1, [governanceAuthority], "classi
 assert.equal(pumpswapV1Repeat.next!.transaction.messageHash, pumpswapV1Prepared.next!.transaction.messageHash);
 const zeroFeePrepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
   creationBoundary: { source: "pumpswap-v1", token2022Side: "base" },
-  pools: [{ ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true }],
+  pools: [{ ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true }], simulatedPointOnlyRing: true,
 });
 assert.ok(!tags(zeroFeePrepared).includes(82), "zero-fee PumpSwap activation omits tag 82");
 assert.ok(tags(zeroFeePrepared).includes(77), "zero-fee PumpSwap activation still writes its point-only ring");
