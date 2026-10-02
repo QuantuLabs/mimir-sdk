@@ -1498,11 +1498,9 @@ const pointPrepared = await creationFixture(1, [governanceAuthority], "classic",
 });
 assert.equal(pointPrepared.snapshot, undefined, "point creation has no warm-up stage");
 assert.equal(pointPrepared.readiness, undefined);
-assert.ok(!pointPrepared.plan.steps.some((step) => step.stepId === "classic:ready"), "point readiness is fused into activation");
+assert.deepEqual(pointPrepared.plan.steps.map((step) => step.stepId).slice(-2), ["classic:activate", "classic:ready"], "point [77,83] runs after activation");
 const pointIxs = pointPrepared.next!.transaction.instructions.filter((instruction) => instruction.programAddress === pointPrepared.plan.programId);
-const point83 = pointIxs.find((instruction) => instruction.data[0] === 83)!;
-assert.ok(pointIxs.some((instruction) => instruction.data[0] === 77 && instruction.data[36] === 0 && instruction.data[37] === 0), "point tag 77 uses minSlotGap 0");
-assert.deepEqual([point83.data.length, point83.data[92]], [95, 10], "point creation publishes tag 83 kind 10");
+assert.ok(!pointIxs.some((instruction) => instruction.data[0] === 77 || instruction.data[0] === 83), "activation keeps point publication out of its writable-config transaction");
 assert.ok(pointIxs.some((instruction) => instruction.data[0] === 78 && instruction.data[1] === 1 && instruction.data[2 + 34] === 0x81),
   "compact source carries the point bit");
 const dlmmV1Pool: MimirBetaEligiblePool = {

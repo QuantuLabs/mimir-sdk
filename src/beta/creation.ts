@@ -1629,8 +1629,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   const activationCoreInstructions = selectedPools.length === 1
     ? [...await identityInstructions(dependencies, args.identity, args.authority), proposalInstruction(), appendInstruction(sourceArtifacts.artifacts[0]!), activationInstruction()]
     : [...await identityInstructions(dependencies, args.identity, args.authority), activationInstruction()];
-  let readinessFused = true;
-  if (assemblyMode === false) {
+  let readinessFused = !pointMode;
+  if (assemblyMode === false && !pointMode) {
     try {
       await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: "11111111111111111111111111111111",
         lastValidBlockHeight: 0n, instructions: [...activationCoreInstructions, ...readyInstructions, ...readySnapshotInstructions] });
