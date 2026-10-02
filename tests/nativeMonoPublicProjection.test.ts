@@ -1800,7 +1800,7 @@ await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection, com
 // N79 F1–F4: complete public-envelope fixtures use real discovery, compilation and post-state verification.
 async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boolean; quorum?: number;
   mixed?: boolean; bounded?: boolean; unmatchedRoot?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
-  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; idleDlmm?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean; execution?: boolean; nativeWrite?: boolean; execution54?: boolean; codecRefusal?: boolean } = {}) {
+  simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; idleDlmm?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean; execution?: boolean; nativeWrite?: boolean; nativeWriteAll?: boolean; nativeOwner?: boolean; execution54?: boolean; codecRefusal?: boolean } = {}) {
   const contextSlot = options.reserveV3 ? 446192692n : BigInt(capture.contextSlot);
   const dammIndex = options.reserveV3 === 1 ? 0 : 2;
   const temporalIndices = options.reserveV3 === 1 ? [0] : [2, 3];
@@ -2230,6 +2230,10 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     }
   }
   if (options.nativeWrite) { const row = post.get(pools[0]!.pool)!, data = Uint8Array.from(row.data); data[data.length - 1] ^= 1; post.set(pools[0]!.pool, { ...row, data }); }
+  if (options.nativeWriteAll) for (const value of new Set(pools.flatMap(pool => [pool.pool, pool.baseVault, pool.quoteVault]))) {
+    const row = post.get(value); if (!row?.data.length) continue; const data = Uint8Array.from(row.data); data[data.length - 1] ^= 1; post.set(value, { ...row, data });
+  }
+  if (options.nativeOwner) post.set(pools[0]!.baseVault, { ...post.get(pools[0]!.baseVault)!, owner: payer });
   if (options.changedSnapshot) { const changed=Uint8Array.from(snapshotData); changed[OFFSETS.confidenceBps]^=1; post.set(first.pdas.snapshot[0],{...post.get(first.pdas.snapshot[0])!,data:changed}); }
   if (options.changed) { const changed=Uint8Array.from(twapData); changed[TWAP_OFFSETS.maxConfidenceBps]^=1; post.set(first.pdas.twap[0],{...post.get(first.pdas.twap[0])!,data:changed}); }
   if (options.corruptOwner) post.set(artifacts.artifacts[1]!.sourceConfig,{...post.get(artifacts.artifacts[1]!.sourceConfig)!,owner:payer});
@@ -2463,6 +2467,12 @@ for (const clmmClock of [{ prepared: 1136n, executed: 1137n }, { prepared: 1150n
 await correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1150n, executed: 1151n, token2022: true }, execution: true, nativeWrite: true });
 await assert.rejects(correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1150n, executed: 1151n, token2022: true }, nativeWrite: true }),
   (error: any) => error?.details?.reason === "source-drift" || /source-drift/.test(String(error?.message)));
+{
+  const all = { bounded: true, clmmClock: { prepared: 1150n, executed: 1151n, token2022: true }, nativeWriteAll: true } as const;
+  await correctedMultiEnvelope({ ...all, execution: true });
+  await assert.rejects(correctedMultiEnvelope(all), (error: any) => error?.reason === "source-drift" || error?.details?.reason === "source-drift");
+  await assert.rejects(correctedMultiEnvelope({ ...all, execution: true, nativeOwner: true }), /InvalidMimirMultiSourceRefreshCohort/);
+}
 await assert.rejects(correctedMultiEnvelope({ execution: true }), (error: any) => error?.code === "MimirExecutionOpeningUnsupported" && error.details.stage === "request");
 {
   const { MimirBetaSimulationError } = await import("../src/beta/errors.js");

@@ -4089,14 +4089,31 @@ async function buildExistingMultiSourcePlan(
     if (clockState.slot !== simulated.simulation.contextSlot || clockState.unixTs < 0n) invalid();
     if (mixed) mixedNow = clockState.unixTs;
     let moved: Address | null = null;
-    const closure = execution ? executionClosure() : new Set<Address>();
+    const generation = new Set([...rows].filter(([, row]) => row.executable || row.owner === UPGRADEABLE_LOADER_ID.toBase58()).map(([value]) => value));
+    const nativeData = new Set(execution ? loaded.adapterAccounts.flat().map(value => address(value.toString())).filter(value =>
+      rows.has(value) && !generation.has(value) && rows.get(value)!.owner !== programId.toBase58()) : []);
+    const consumed = new Set(prefixes.flatMap(ix => ix.accounts.map(meta => meta.address)));
+    const closure = execution ? new Set([...executionClosure(), ...[...nativeData].filter(value => consumed.has(value))]) : new Set<Address>();
+    if (execution) for (const pool of pools) {
+      if (![0, 1, 3].includes(pool.creation.adapterType)) continue;
+      const descriptor = mimirBetaCaptureScanDescriptors().find(entry =>
+        entry.descriptorId === pool.descriptorId && entry.descriptorHash === pool.descriptorHash) ?? invalid();
+      const plan = deriveMimirBetaCaptureReadPlan({ descriptor, primary: after(pool.pool),
+        pair: { baseMint: pool.baseMint, quoteMint: pool.quoteMint },
+        context: { observedSlot: clockState.slot, observedUnixTimestamp: clockState.unixTs } });
+      const identity = (entry: typeof plan) => JSON.stringify([entry.program, entry.pool, entry.baseMint, entry.quoteMint, entry.baseVault,
+        entry.quoteVault, entry.allAddresses, entry.auxiliary.map(node => [node.address, node.role, node.index])]);
+      if (identity(plan) !== identity(pool.readPlan)) invalid();
+    }
     if ([...closure].some(value => simulated.outsideSimulation.has(value) || !postRows.has(value))) invalid();
     for (const [value, previous] of rows) {
       const post = after(value);
       const module = loaded.mixedTemporal.some(entry => entry?.module[0] === value);
       if ((post.owner !== previous.owner && !(module && previous.owner === SYSTEM_ACCOUNT_OWNER.toBase58() && previous.data.length === 0 &&
             post.owner === programId.toBase58())) || post.executable !== previous.executable) invalid();
-      if (mutable.has(value) || closure.has(value) || simulated.outsideSimulation.has(value) || bytesEqual(post.data, previous.data)) continue;
+      if (execution && !mutable.has(value) && ((generation.has(value) || previous.owner === programId.toBase58()) &&
+          !bytesEqual(post.data, previous.data) || nativeData.has(value) && post.data.length !== previous.data.length)) invalid();
+      if (mutable.has(value) || nativeData.has(value) || closure.has(value) || simulated.outsideSimulation.has(value) || bytesEqual(post.data, previous.data)) continue;
       if (previous.owner === programId.toBase58() || post.data.length !== previous.data.length) invalid();
       moved ??= value;
     }
