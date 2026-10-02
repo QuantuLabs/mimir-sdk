@@ -2140,6 +2140,17 @@ assert.equal(reloadedOnePool.next, null, "a successful fused transaction is not 
 await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), {
   pools: onePoolClassic.selectedPools!, assignedTickerConfig: onePoolClassic.plan.feed,
 }), /ticker PDA is already assigned or malformed/);
+const slotTickDraft = await creationFixture(1, [governanceAuthority], "classic", addr(9), { freshEvidenceSlot: 6n });
+const slotTickReceipt = await signedStageReceipt(slotTickDraft.next!);
+await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), {
+  receipts: [slotTickReceipt], preserveDraftPoolEvidence: true, freshEvidenceSlot: 7n,
+}), (error: unknown) => error instanceof MimirBetaError && error.code === "RECEIPT_MISMATCH" &&
+  error.message.includes("resume with the prepared selectedPools"));
+const slotTickResume = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+  pools: slotTickDraft.selectedPools!, receipts: [slotTickReceipt], preserveDraftPoolEvidence: true, freshEvidenceSlot: 7n,
+});
+assert.equal(slotTickResume.draftHash, slotTickDraft.draftHash, "resume after a finalized-slot tick keeps the receipt draft");
+assert.equal(slotTickResume.reconciliation.action, "await-finality");
 const occupiedProbe = await creationFixture(1, [governanceAuthority], "classic", addr(9), { pools: onePoolClassic.selectedPools! });
 const occupiedProposal = JSON.parse(occupiedProbe.canonicalDraftJson).proposal as Address;
 await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), {

@@ -317,10 +317,18 @@ const observation = await observeMimirBetaReceipt({
 
 prepared = await client.prepareSimpleFeed({
   ...sameDraftInputs,
+  pools: draftPools,
   receipts: [...receipts, receipt],
   observations: [...observations, observation],
 });
 ```
+
+`draftPools` is the `selectedPools` of the preparation whose step produced the
+first receipt; persist it with that receipt. Without receipts, a preparation
+re-observes the selected pools at the current finalized slot and binds that
+evidence into the draft, so the original search result rebuilds a different
+draft as soon as that slot has advanced and every receipt is rejected with
+`RECEIPT_MISMATCH`.
 
 The receipt carries only the immutable public reviewed step/review lineage, not
 message or transaction bytes. After a reload, the collector authenticates that

@@ -590,7 +590,10 @@ async function hydrateReviewedSteps(args: {
       target?.displayNameInstruction && instruction.programAddress === target.displayNameInstruction.programAddress &&
       canonicalJson(instruction.accounts as never) === canonicalJson(target.displayNameInstruction.accounts as never) &&
       bytesEqual(fromBase64(instruction.dataBase64), target.displayNameInstruction.data));
-    if (!base || !target || receipt.draftHash !== args.draftHash || lineage.review.draftHash !== args.draftHash ||
+    if (receipt.draftHash !== args.draftHash || lineage.review.draftHash !== args.draftHash) {
+      betaError("RECEIPT_MISMATCH", "receipt is bound to another draft; resume with the prepared selectedPools and unchanged draft inputs");
+    }
+    if (!base || !target ||
       lineage.review.kind !== target.kind || lineage.review.feedId !== target.feedId || lineage.review.feed !== target.feed ||
       lineage.review.identityAsset !== target.identityAsset || lineage.review.ticker !== target.ticker ||
       lineage.review.displayName !== target.displayName ||
