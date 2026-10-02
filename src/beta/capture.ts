@@ -1170,6 +1170,8 @@ function decodePumpSwap(
   canonicalBool(data, 269, "Pump pool creator fee editable", pool);
   const effectiveQuote = poolQuoteReserve + i128(data, 245);
   if (poolBaseReserve === 0n || poolQuoteReserve === 0n || effectiveQuote <= 0n || effectiveQuote > U128_MAX) fail("Pump effective/real reserve is invalid", pool);
+  const spendableQuote = poolQuoteReserve - u64(data, 271) - u64(data, 279);
+  if (spendableQuote <= 0n) fail("Pump retained fees exhaust the real quote reserve", pool);
   const marketCapNumerator = effectiveQuote * (isMayhemMode ? 1_000_000_000_000_000n : poolBase.supply);
   if (marketCapNumerator > U256_MAX) fail("Pump market-cap arithmetic overflow", pool);
   const marketCap = marketCapNumerator / poolBaseReserve;
@@ -1194,8 +1196,8 @@ function decodePumpSwap(
     creator: isZeroBytes(addressBytes(coinCreator)) ? 0n : selectedCreator }, "Pump effective", pool);
   const aggregatePpm = (effectiveFees.lp + effectiveFees.protocol + effectiveFees.creator) * 100n;
   if (aggregatePpm > 1_000_000n) fail("Pump aggregate fee is out of range", pool);
-  const baseReserve = baseIsA ? poolBaseReserve : poolQuoteReserve;
-  const quoteReserve = baseIsA ? poolQuoteReserve : poolBaseReserve;
+  const baseReserve = baseIsA ? poolBaseReserve : spendableQuote;
+  const quoteReserve = baseIsA ? spendableQuote : poolBaseReserve;
   return { authority: pool, tokenProgram: baseIsA ? poolBase.program : poolQuote.program,
     baseDecimals: baseIsA ? poolBase.decimals : poolQuote.decimals, quoteDecimals: baseIsA ? poolQuote.decimals : poolBase.decimals,
     baseReserve, quoteReserve, ...pointDepth(baseReserve, quoteReserve, aggregatePpm), adapterVersion, token2022Mint };
@@ -1843,7 +1845,7 @@ export interface MimirBetaUpgradeableAccount {
 }
 
 const PROGRAM_DATA_ELF = new Map<string, Readonly<{ length: number; sha256: string }>>([
-  ["DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU:445763504", { length: 793_824, sha256: "36537be95ba356056fa38b2847d928078c68bf6cd79b875c140e157e6452cc71" }],
+  ["DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU:452376460", { length: 793_824, sha256: "b6dbea8cefc2e7d490775ce6115e34a2ba480c0853c359e0bb4043b9381ef09a" }],
   ["AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH:445230614", { length: 2_174_352, sha256: "4d5b920baebc090f89b2e8796a3452ed067c9667a143058c96a312f2c1e6848b" }],
   ["CtXfPzz36dH5Ws4UYKZvrQ1Xqzn42ecDW6y8NKuiN8nD:440170207", { length: 10_485_715, sha256: "610b1e394973bd1b86de8afc983524bd21dea177e87bfae75ec289d4c350f9ae" }],
   ["HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu:423977638", { length: 2_229_776, sha256: "d296c6771cec945601027613ca637c1be6721044c5859009d41c453477844c1f" }],

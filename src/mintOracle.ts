@@ -144,6 +144,8 @@ const PUMPSWAP_POOL_OFFSET_LP_SUPPLY = 203;
 const PUMPSWAP_POOL_OFFSET_MAYHEM_MODE = 243;
 const PUMPSWAP_POOL_OFFSET_CASHBACK = 244;
 const PUMPSWAP_POOL_OFFSET_VIRTUAL_QUOTE_RESERVES = 245;
+const PUMPSWAP_POOL_OFFSET_PENDING_PROTOCOL_FEES = 271;
+const PUMPSWAP_POOL_OFFSET_PENDING_CREATOR_FEES = 279;
 const ORCA_WHIRLPOOL_ACCOUNT_LEN = 653;
 const ORCA_WHIRLPOOL_DISCRIMINATOR = Buffer.from([63, 149, 209, 12, 225, 128, 99, 9]);
 const ORCA_WHIRLPOOL_OFFSET_CONFIG = 8;
@@ -1888,7 +1890,8 @@ function pumpSwapPoolDataIsEligible(data: Buffer): boolean {
     readU64LE(data, PUMPSWAP_POOL_OFFSET_LP_SUPPLY) > 0n &&
     data[PUMPSWAP_POOL_OFFSET_MAYHEM_MODE] === 0 &&
     data[PUMPSWAP_POOL_OFFSET_CASHBACK] === 0 &&
-    data.subarray(tailStart).every((byte) => byte === 0)
+    data.subarray(tailStart, PUMPSWAP_POOL_OFFSET_PENDING_PROTOCOL_FEES).every((byte) => byte === 0) &&
+    data.subarray(PUMPSWAP_POOL_OFFSET_PENDING_CREATOR_FEES + 8).every((byte) => byte === 0)
   );
 }
 
@@ -2094,6 +2097,13 @@ async function preciseMintOraclePoolLiquidityEvidence(args: {
   minLiquidityNative: bigint;
   minDepthTo50BpsNative: bigint;
 }> {
+  if (args.pool.family === "pumpswap") {
+    const quoteAmount = args.quoteAmount -
+      readU64LE(args.poolInfoData, PUMPSWAP_POOL_OFFSET_PENDING_PROTOCOL_FEES) -
+      readU64LE(args.poolInfoData, PUMPSWAP_POOL_OFFSET_PENDING_CREATOR_FEES);
+    if (quoteAmount <= 0n) return { minLiquidityNative: 0n, minDepthTo50BpsNative: 0n };
+    args = { ...args, quoteAmount };
+  }
   const reserveLiquidity = minVaultLiquidityNative(args.baseAmount, args.quoteAmount);
   if (args.pool.family === "meteora-damm-v2") {
     const baseVault = toPublicKey(args.pool.baseVault, "BaseVault");

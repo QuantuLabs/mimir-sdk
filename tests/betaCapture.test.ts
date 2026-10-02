@@ -648,6 +648,14 @@ for (const virtual of [-1_000_000n, 0n, 1_000_000n]) {
   const decoded = await decodeMimirBetaCaptureCandidate(changed);
   assert.equal(decoded.minLiquidityNative, pumpBase.minLiquidityNative); assert.equal(decoded.minDepthTo50BpsNative, pumpBase.minDepthTo50BpsNative);
 }
+{
+  const withPending = (protocol: bigint, creator: bigint) => replaceRow(pump, pump.input.expectedPlan.pool, (row) => {
+    const data = row.data.slice(); new DataView(data.buffer).setBigUint64(271, protocol, true); new DataView(data.buffer).setBigUint64(279, creator, true); return { ...row, data };
+  });
+  const pending = await decodeMimirBetaCaptureCandidate(withPending(1_000n, 2_000n));
+  assert.ok(pending.minDepthTo50BpsNative <= pumpBase.minDepthTo50BpsNative, "pending Pump fees are not executable depth");
+  await rejects(withPending(1n << 62n, 1n << 62n), ["POOL_INELIGIBLE"]);
+}
 const pumpGlobal = pump.fixtureAccounts.find((row) => row.fixtureRole === "global-config")!;
 for (const offset of [243, 244]) {
   const primary = { ...poolRow(pump), data: poolRow(pump).data.slice() }; primary.data[offset] = 2;

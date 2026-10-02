@@ -333,7 +333,7 @@ async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
     assert.equal(asAddress(source.programId), cpmmProgram);
     const loaderProgramData = Buffer.alloc(45);
     loaderProgramData.writeUInt32LE(3, 0);
-    loaderProgramData.writeBigUInt64LE(quietScenario === "wrong-generation" ? 445763503n : 445763504n, 4);
+    loaderProgramData.writeBigUInt64LE(quietScenario === "wrong-generation" ? 452376459n : 452376460n, 4);
     const loaderProgram = Buffer.alloc(36);
     loaderProgram.writeUInt32LE(2, 0);
     new PublicKey(cpmmProgramData).toBuffer().copy(loaderProgram, 4);
@@ -2060,7 +2060,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
       const module = bytesAddress(findSourceTemporalPda(source.feedId, index, index === dammIndex ? options.reserveV3 ? 3 : 1 : 2, new PublicKey(programId))[0].toBytes());
       const programData = address(index === dammIndex ? "AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH" : "DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU");
       const program = Buffer.alloc(36); program.writeUInt32LE(2); program.set(addressBytes(programData), 4);
-      const generation = Buffer.alloc(45); generation.writeUInt32LE(3); generation.writeBigUInt64LE(index === dammIndex ? 445230614n : 445763504n, 4);
+      const generation = Buffer.alloc(45); generation.writeUInt32LE(3); generation.writeBigUInt64LE(index === dammIndex ? 445230614n : 452376460n, 4);
       if (options.boundedNegative === "generation" && index === dammIndex) generation[4] ^= 1;
       const loader = address("BPFLoaderUpgradeab1e11111111111111111111111");
       rows.set(pool.programId, { address: pool.programId, owner: loader, executable: true, data: program });
