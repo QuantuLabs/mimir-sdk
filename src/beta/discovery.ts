@@ -626,7 +626,7 @@ function decodeBytes(value: unknown, label: string, maxBytes: number): Uint8Arra
 
 function decodeLayouts(input: string): readonly PoolCoreLayout[] {
   const parsed = parseSerialized(input, "discovery source layouts", 16_384, {
-    maxDepth: 3, maxObjects: 9, maxProperties: 50, maxArrayLength: 2, maxArrayItems: 4,
+    maxDepth: 3, maxObjects: 13, maxProperties: 75, maxArrayLength: 3, maxArrayItems: 6,
     maxByteLength: 0, maxTotalBytes: 0, maxTotalStringChars: 12_288,
   });
   if (!Array.isArray(parsed)) betaError("INVALID_ARGUMENT", "discovery source layouts shape invalid");
@@ -903,8 +903,8 @@ function canonicalLayoutsForFamily(family: MimirBetaSourceFamily): readonly Pool
   const expected = mimirBetaCaptureScanDescriptors().filter((descriptor) => descriptor.family === family)
     .map(mimirBetaCapturePoolCoreLayout).sort((left, right) => left.accountSize - right.accountSize);
   return deepFreeze(parsedSnapshot(expected, "canonical discovery source layouts", {
-    maxDepth: 3, maxObjects: 9, maxProperties: 50, maxArrayLength: 2, maxArrayItems: 4,
-    maxByteLength: 8, maxTotalBytes: 16,
+    maxDepth: 3, maxObjects: 13, maxProperties: 75, maxArrayLength: 3, maxArrayItems: 6,
+    maxByteLength: 8, maxTotalBytes: 24,
   }) as readonly PoolCoreLayout[]);
 }
 
@@ -932,8 +932,8 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
   const sources = sourceInputs.map((untrusted): AdmittedDiscoverySource => {
     const sourceValues = dataRecord(untrusted, ["layouts", "loadProgram", "scan"], "discovery source");
     const layoutsInput = typeof sourceValues.layouts === "string" ? decodeLayouts(sourceValues.layouts) : strictSnapshot(sourceValues.layouts, "discovery source layouts", {
-      maxDepth: 3, maxObjects: 9, maxProperties: 50, maxArrayLength: 2, maxArrayItems: 4,
-      maxByteLength: 8, maxTotalBytes: 16,
+      maxDepth: 3, maxObjects: 13, maxProperties: 75, maxArrayLength: 3, maxArrayItems: 6,
+      maxByteLength: 8, maxTotalBytes: 24,
     }) as readonly PoolCoreLayout[];
     const loadProgram = sourceValues.loadProgram as MimirBetaPoolDiscoverySource["loadProgram"];
     const scan = sourceValues.scan as MimirBetaPoolDiscoverySource["scan"];
