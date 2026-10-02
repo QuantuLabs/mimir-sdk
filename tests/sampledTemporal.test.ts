@@ -103,7 +103,11 @@ const pointOnlyRing = (adapterType: number, flag = 1) => {
   data.fill(0, RING_OFFSETS.lastEconLossFloorNative, RING_OFFSETS.lastFeeRatePpm + 8);
   view.setUint16(RING_OFFSETS.econLossBandBps, 0, true);
   data[RING_OFFSETS.windowFlags] = 1; view.setBigUint64(448, 100n, true);
-  for (const offset of [464, 480, 496]) view.setBigUint64(offset, 1n, true);
+  view.setBigUint64(RING_OFFSETS.lastActivitySlot, 0n, true); view.setUint16(RING_OFFSETS.lastConfidenceBps, 1, true);
+  view.setUint16(RING_OFFSETS.lastSpreadBps, 0, true); data.fill(0, RING_OFFSETS.capModelFlags, 448);
+  data[RING_OFFSETS.feeSource] = 2; data[RING_OFFSETS.windowFlags] = 1; view.setUint16(RING_OFFSETS.completedMaxConfidenceBps, 1, true);
+  data.fill(0, 456, 544); data.copyWithin(464, RING_OFFSETS.lastPriceX64, RING_OFFSETS.lastPriceX64 + 16);
+  data.copyWithin(480, RING_OFFSETS.lastDepthTo50BpsNative, RING_OFFSETS.lastDepthTo50BpsNative + 32);
   return data;
 };
 assert.equal(decodeMimirBrowserSourceRingV1(pointOnlyRing(4)).pointOnly, true);
@@ -122,6 +126,12 @@ for (const fixture of JSON.parse(readFileSync(new URL("./fixtures/n536/captured_
   assert.equal(decodeMimirBrowserSourceRingV1(ring).pointOnly, true, fixture.id);
   const ordinary = ring.slice(); ordinary[12] = 0;
   assert.throws(() => decodeMimirBrowserSourceRingV1(ordinary), /InvalidSourceRing/, fixture.id);
+  const activity = ring.slice(); new DataView(activity.buffer).setBigUint64(80, 1n, true);
+  assert.throws(() => decodeMimirBrowserSourceRingV1(activity), /InvalidSourceRing/, fixture.id);
+  const confidence = ring.slice(); new DataView(confidence.buffer).setUint16(104, 2, true);
+  assert.throws(() => decodeMimirBrowserSourceRingV1(confidence), /InvalidSourceRing/, fixture.id);
+  const completedConfidence = ring.slice(); new DataView(completedConfidence.buffer).setUint16(RING_OFFSETS.completedMaxConfidenceBps, 2, true);
+  assert.throws(() => decodeMimirBrowserSourceRingV1(completedConfidence), /InvalidSourceRing/, fixture.id);
 }
 const authenticated = pointOnlyRing(6); authenticated[RING_OFFSETS.windowFlags] = 3;
 assert.throws(() => decodeMimirBrowserSourceRingV1(authenticated), /InvalidSourceRing/);
@@ -179,6 +189,8 @@ for (const fixture of JSON.parse(readFileSync(new URL("./fixtures/n536/captured_
   assert.equal(decodeFeedSnapshotHeader(snapshot).snapshotSource, 6, fixture.id);
   const economic = snapshot.slice(); economic[440] = 1;
   assert.throws(() => decodeFeedSnapshotHeader(economic), /InvalidSampledSource6Snapshot/, fixture.id);
+  const flagged = snapshot.slice(); flagged[12] = 1;
+  assert.throws(() => decodeFeedSnapshotHeader(flagged), /InvalidSampledSource6Snapshot/, fixture.id);
   const anchored = snapshot.slice(); anchored[334] = 1;
   assert.throws(() => decodeFeedSnapshotHeader(anchored), /InvalidSampledSource6Snapshot/, fixture.id);
   assert.throws(() => verifyFeedSnapshotAccount({ snapshot: pk(171), owner: pk(171), programId: pk(171), data: snapshot,

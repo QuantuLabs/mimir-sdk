@@ -31,6 +31,7 @@ const FeedCollateralLockStatus = freshNumberRecord("FeedCollateralLockStatus");
 const MAX_SOURCE_INDEX = 63;
 const CAP_MODEL_ECON_LOSS_BAND_BPS = 50;
 const FEE_SOURCE_DLMM_PAIR = 3;
+const FEE_SOURCE_POOL_INLINE = 2;
 const U64_MAX = (1n << 64n) - 1n;
 const M01_PRICE_MAX_X64 = ((1n << 128n) - 1n) / 300n;
 const SourceStatus = { Active: 0, Paused: 2 } as const;
@@ -570,7 +571,21 @@ function decodeMimirBrowserSourceRingV1WithDammTail(input: Uint8Array): {
         economic(ring.completedMinEconLossFloorNative) || economic(ring.completedMinCapitalRequiredFloorNative)))) {
     throw new Error("InvalidSourceRing");
   }
+  if (pointOnly && !eqBytes(canonicalPointOnlyRing(data), data)) throw new Error("InvalidSourceRing");
   return { ring: pointOnly ? { ...ring, pointOnly: true as const } : ring, dammOnlyBTail: null };
+}
+
+function canonicalPointOnlyRing(data: Uint8Array): Uint8Array {
+  const o = RING_OFFSETS; const out = new Uint8Array(SOURCE_RING_V1_HEADER_LEN); const view = new DataView(out.buffer);
+  const copy = (at: number, len: number, to = at) => out.set(data.subarray(at, at + len), to);
+  copy(0, 12); view.setUint32(o.flags, 1, true); copy(o.feedId, 32); copy(o.sourceIndex, 1); view.setUint16(o.ringVersion, 1, true);
+  copy(o.adapterType, 1); view.setUint16(o.sampleCount, 1, true); view.setUint16(o.capacity, 300, true); copy(o.minSlotGap, 2);
+  copy(o.newestSlot, 8); copy(o.newestSlot, 8, o.oldestSlot); copy(o.lastPriceX64, 16); view.setUint16(o.lastConfidenceBps, 1, true);
+  copy(o.lastDepthTo50BpsNative, 32); copy(o.sourceConfigRevision, 16); copy(o.lastObservationHash, 32 * 4); copy(o.bump, 1);
+  copy(o.lastFeeRatePpm, 8); copy(o.sourceWeightBps, 4); out[o.feeSource] = FEE_SOURCE_POOL_INLINE; out[o.windowFlags] = 1;
+  view.setUint16(o.completedMaxConfidenceBps, 1, true); copy(o.newestSlot, 8, o.completedEndSlot);
+  copy(o.lastPriceX64, 16, o.completedPriceX64); copy(o.lastDepthTo50BpsNative, 32, o.completedMinDepthTo50BpsNative);
+  return out;
 }
 
 export function decodeMimirBrowserSourceRingV1(input: Uint8Array): SourceObservationRingV1Header {
@@ -2007,7 +2022,7 @@ export function decodeFeedSnapshotHeader(input: Uint8Array): FeedSnapshotHeader 
   if (header.snapshotSource === SnapshotSource.Sampled) {
     decodeMimirSampledSource6Snapshot(data);
     if (data.length !== FEED_SNAPSHOT_MIN_HEADER_LEN || header.spotSlot !== header.oldestSourceObservedSlot ||
-        header.oldestSourceObservedSlot === 0n || data.subarray(110, 116).some(Boolean) || header.coverageRatioBps !== 10000 ||
+        header.oldestSourceObservedSlot === 0n || data.subarray(12, 16).some(Boolean) || data.subarray(110, 116).some(Boolean) || header.coverageRatioBps !== 10000 ||
         header.quoteStatus !== 0 || header.anchorProvider !== 0 || header.anchorStatus !== 1 || data.subarray(336, 356).some(Boolean) ||
         header.freshnessProfile > FreshnessProfile.AnchorChecked || header.planProfile > PlanProfile.Deep ||
         header.sourceCount === 0 || header.sourceCount > MAX_TWAP_AGGREGATION_SOURCES || header.venueCount === 0 ||
