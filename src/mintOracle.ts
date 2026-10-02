@@ -130,7 +130,7 @@ const SPL_MINT_ACCOUNT_LEN = 82;
 const SPL_MINT_OFFSET_DECIMALS = 44;
 const SPL_MINT_OFFSET_IS_INITIALIZED = 45;
 const SPL_MINT_OFFSET_SUPPLY = 36;
-const PUMPSWAP_POOL_ACCOUNT_LENS = [300, 301] as const;
+const PUMPSWAP_POOL_ACCOUNT_LENS = [300, 301, 287] as const;
 const PUMPSWAP_POOL_DISCRIMINATOR = Buffer.from("f19a6d0411b16dbc", "hex");
 const PUMPSWAP_POOL_OFFSET_BUMP = 8;
 const PUMPSWAP_POOL_OFFSET_INDEX = 9;
@@ -1883,7 +1883,7 @@ function isStrictPumpSwapBaseMint(
 function pumpSwapPoolDataIsEligible(data: Buffer): boolean {
   const tailStart = PUMPSWAP_POOL_OFFSET_VIRTUAL_QUOTE_RESERVES + 16;
   return (
-    PUMPSWAP_POOL_ACCOUNT_LENS.includes(data.length as 300 | 301) &&
+    PUMPSWAP_POOL_ACCOUNT_LENS.includes(data.length as 300 | 301 | 287) &&
     data.subarray(0, PUMPSWAP_POOL_DISCRIMINATOR.length).equals(
       PUMPSWAP_POOL_DISCRIMINATOR,
     ) &&

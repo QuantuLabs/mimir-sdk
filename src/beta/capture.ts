@@ -376,6 +376,12 @@ const DESCRIPTOR_SOURCES: readonly DescriptorSource[] = [
     planRule: { kind: "pumpswap" }, maxAuxiliaryAccounts: 6, maxResults: 5,
   },
   {
+    descriptorId: "pumpswap-287-v1", family: "pumpswap", programId: PROGRAMS.pumpswap, allocationSize: 287,
+    discriminatorOffset: 0, discriminator: Uint8Array.of(241, 154, 109, 4, 17, 177, 109, 188),
+    mintAOffset: 43, mintBOffset: 75, vaultAOffset: 139, vaultBOffset: 171,
+    planRule: { kind: "pumpswap" }, maxAuxiliaryAccounts: 6, maxResults: 5,
+  },
+  {
     descriptorId: "raydium-amm-v4-752-v1", family: "raydium-amm-v4", programId: PROGRAMS["raydium-amm-v4"], allocationSize: 752,
     discriminatorOffset: 0, discriminator: null, mintAOffset: 400, mintBOffset: 432, vaultAOffset: 336, vaultBOffset: 368,
     status: { offset: 0, acceptedU64: [1n, 6n] }, activation: { offset: 224 },

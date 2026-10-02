@@ -80,7 +80,8 @@ export async function makeBetaCaptureFixture(
 ): Promise<BetaCaptureFixture> {
   const seed = options.seed ?? 10;
   const descriptor = mimirBetaCaptureScanDescriptors().find((candidate) => candidate.family === family &&
-    (family !== "raydium-cpmm" || candidate.allocationSize === (options.cpmmAllocation ?? 637)))!;
+    (family !== "raydium-cpmm" || candidate.allocationSize === (options.cpmmAllocation ?? 637)) &&
+    (family !== "pumpswap" || candidate.allocationSize === 300))!;
   const programId = descriptor.programId; let pool = fixtureAddress(seed);
   const baseMint = options.baseMint ?? fixtureAddress(180); const quoteMint = options.quoteMint ?? fixtureAddress(220);
   const baseVault = fixtureAddress(seed + 40); const quoteVault = fixtureAddress(seed + 80);

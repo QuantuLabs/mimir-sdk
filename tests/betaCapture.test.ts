@@ -196,10 +196,10 @@ function floorProofInput(
 }
 
 const descriptors = mimirBetaCaptureScanDescriptors();
-assert.equal(descriptors.length, 8);
+assert.equal(descriptors.length, 9);
 assert.equal(new Set(descriptors.map((descriptor) => descriptor.family)).size, 7);
-assert.equal(new Set(descriptors.map((descriptor) => descriptor.descriptorId)).size, 8);
-assert.equal(new Set(descriptors.map((descriptor) => descriptor.descriptorHash)).size, 8);
+assert.equal(new Set(descriptors.map((descriptor) => descriptor.descriptorId)).size, 9);
+assert.equal(new Set(descriptors.map((descriptor) => descriptor.descriptorHash)).size, 9);
 assert(descriptors.every((descriptor) => descriptor.descriptorHash.length === 64 && descriptor.maxResults === 5 &&
   descriptor.maxAuxiliaryAccounts <= (descriptor.family === "raydium-clmm" ? 9 : 8)));
 assert.deepEqual(descriptors.filter((descriptor) => descriptor.family === "raydium-cpmm").map((descriptor) => descriptor.allocationSize), [637]);
@@ -655,6 +655,18 @@ for (const virtual of [-1_000_000n, 0n, 1_000_000n]) {
   const pending = await decodeMimirBetaCaptureCandidate(withPending(1_000n, 2_000n));
   assert.ok(pending.minDepthTo50BpsNative <= pumpBase.minDepthTo50BpsNative, "pending Pump fees are not executable depth");
   await rejects(withPending(1n << 62n, 1n << 62n), ["POOL_INELIGIBLE"]);
+}
+{
+  const pump287 = mimirBetaCaptureScanDescriptors().find((descriptor) => descriptor.descriptorId === "pumpswap-287-v1")!;
+  const primary = { ...poolRow(pump), data: poolRow(pump).data.slice(0, 287) };
+  const input = { ...replaceRow(pump, pump.input.expectedPlan.pool, () => primary), descriptor: pump287 };
+  const decoded = await decodeMimirBetaCaptureCandidate({ ...input, expectedPlan: deriveMimirBetaCaptureReadPlan({ descriptor: pump287, primary, pair: pump.input.pair, context: pump.input.context }) });
+  assert.equal(decoded.minDepthTo50BpsNative, pumpBase.minDepthTo50BpsNative, "287-byte PumpSwap pools read missing tail fields as zero");
+  const short = { ...poolRow(pump), data: poolRow(pump).data.slice(0, 288) };
+  for (const descriptor of mimirBetaCaptureScanDescriptors().filter((candidate) => candidate.family === "pumpswap")) {
+    assert.throws(() => deriveMimirBetaCaptureReadPlan({ descriptor, primary: short, pair: pump.input.pair, context: pump.input.context }),
+      (error) => (error as { code?: string }).code === "UNKNOWN_CAPTURE_ALLOCATION");
+  }
 }
 const pumpGlobal = pump.fixtureAccounts.find((row) => row.fixtureRole === "global-config")!;
 for (const offset of [243, 244]) {
