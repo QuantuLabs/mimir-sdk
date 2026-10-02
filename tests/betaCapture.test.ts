@@ -570,16 +570,21 @@ const ammV4 = await makeBetaCaptureFixture("raydium-amm-v4", { seed: 34 });
 const ammPositive = await decodeMimirBetaCaptureCandidate(ammV4.input);
 assert.equal(ammPositive.pointOnly, undefined);
 const ammZeroFee = await decodeMimirBetaCaptureCandidate(replaceRow(ammV4, ammV4.input.expectedPlan.pool, (row) => {
-  const data = row.data.slice(); new DataView(data.buffer).setBigUint64(144, 0n, true); return { ...row, data };
+  const data = row.data.slice(); new DataView(data.buffer).setBigUint64(176, 0n, true); return { ...row, data };
 }));
 assert.equal(ammZeroFee.pointOnly, true);
 for (const [numerator, pointOnly] of [[1n, true], [5000n, undefined]] as const) {
   const candidate = await decodeMimirBetaCaptureCandidate(replaceRow(ammV4, ammV4.input.expectedPlan.pool, (row) => {
     const data = row.data.slice(); const view = new DataView(data.buffer);
-    view.setBigUint64(144, numerator, true); view.setBigUint64(152, 2_000_000n, true); return { ...row, data };
+    view.setBigUint64(176, numerator, true); view.setBigUint64(184, 2_000_000n, true); return { ...row, data };
   }));
   assert.equal(candidate.pointOnly, pointOnly);
 }
+const ammTradeFeeOnly = await decodeMimirBetaCaptureCandidate(replaceRow(ammV4, ammV4.input.expectedPlan.pool, (row) => {
+  const data = row.data.slice(); const view = new DataView(data.buffer);
+  view.setBigUint64(144, 5000n, true); view.setBigUint64(152, 10_000n, true); view.setBigUint64(176, 0n, true); return { ...row, data };
+}));
+assert.equal(ammTradeFeeOnly.pointOnly, true);
 assert.notEqual(ammZeroFee.capacityHash, ammPositive.capacityHash);
 const ammProgram = ammV4.fixtureAccounts.find((row) => row.fixtureRole === "market-program")!;
 const ammAdministrativeOwner = "GThUX1Atko4tqhN2NaiTazWSeFWMuiUvfFnyJyUghFMJ" as Address;

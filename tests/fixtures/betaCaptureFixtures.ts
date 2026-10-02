@@ -141,7 +141,7 @@ export async function makeBetaCaptureFixture(
     adapterType = 4; bindingVariant = "direct";
     [authority] = await getProgramDerivedAddress({ programAddress: programId, seeds: [utf8("amm authority")] });
     putU64(data, 0, 1n); putU64(data, 32, BigInt(decimalsA)); putU64(data, 40, BigInt(decimalsB));
-    putU64(data, 144, 1n); putU64(data, 152, 1_000n); putU64(data, 224, 0n);
+    putU64(data, 144, 0n); putU64(data, 152, 1_000n); putU64(data, 176, 1n); putU64(data, 184, 1_000n); putU64(data, 224, 0n);
     putKey(data, 688, "GThUX1Atko4tqhN2NaiTazWSeFWMuiUvfFnyJyUghFMJ" as Address);
     const market = fixtureAddress(seed + 121); const marketProgram = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin" as Address;
     putKey(data, 496, bytesAddress(new Uint8Array(32))); putKey(data, 528, market); putKey(data, 560, marketProgram);

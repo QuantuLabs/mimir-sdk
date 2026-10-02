@@ -1006,7 +1006,7 @@ function decodeRaydiumAmmV4(
   if (poolBaseDecimals > 18n || poolQuoteDecimals > 18n ||
       Number(baseIsA ? poolBaseDecimals : poolQuoteDecimals) !== baseDecimals ||
       Number(baseIsA ? poolQuoteDecimals : poolBaseDecimals) !== quoteDecimals) fail("AMM-v4 mint decimals mismatch", pool);
-  const feeNumerator = u64(data, 144); const feeDenominator = u64(data, 152);
+  const feeNumerator = u64(data, 176); const feeDenominator = u64(data, 184);
   if (feeNumerator >= feeDenominator) fail("AMM-v4 trade fee is invalid", pool);
   if (key(data, 688) !== RAYDIUM_AMM_V4_ADMINISTRATIVE_OWNER) fail("AMM-v4 authority mismatch", pool);
   const marketProgram = key(data, 560); const market = key(data, 528); const rawOpenOrders = key(data, 496);
