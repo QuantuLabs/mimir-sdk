@@ -1454,7 +1454,9 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   const pdas = await deriveMimirBetaFeedPdas({ programId: dependencies.deployment.mimirProgramId, feedId });
   const configuredPools = selectedPools.map((pool) => ({ ...pool,
     minLiquidityNative: conservativeMintOracleSourceConfigFloor(pool.minLiquidityNative),
-    minDepthTo50BpsNative: conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative) }));
+    minDepthTo50BpsNative: pool.pointOnly === true && (pool.creation.adapterType === 4 || pool.creation.adapterType === 6)
+      ? (pool.minDepthTo50BpsNative / 2n > 0n ? pool.minDepthTo50BpsNative / 2n : 1n)
+      : conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative) }));
   const sourceArtifacts = await buildMimirBetaClassicSourceArtifacts({ programId: dependencies.deployment.mimirProgramId,
     feedId, baseMint: args.baseMint, quoteMint: args.quoteMint, pools: configuredPools, physicalAccounts: facts });
   const planHash = await computeMimirBetaClassicPlanHash({ feedId, profile: args.policy.profile, riskTier: args.policy.riskTier,

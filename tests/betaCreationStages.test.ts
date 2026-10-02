@@ -1480,6 +1480,14 @@ const zeroFeePrepared = await creationFixture(1, [governanceAuthority], "classic
 assert.ok(!tags(zeroFeePrepared).includes(82), "zero-fee PumpSwap activation omits tag 82");
 assert.ok(tags(zeroFeePrepared).includes(77), "zero-fee PumpSwap activation still writes its point-only ring");
 assert.equal(zeroFeePrepared.snapshot, "warming");
+for (const pointOnly of [true, false]) {
+  const depth = 1_001n, pool = { ...pumpswapV1Prepared.selectedPools![0]!, minDepthTo50BpsNative: depth, ...(pointOnly ? { pointOnly } : {}) };
+  const prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+    creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pools: [pool], simulatedPointOnlyRing: pointOnly });
+  const stored = (value: bigint) => { const bytes = Buffer.alloc(16); bytes.writeBigUInt64LE(value);
+    return prepared.next!.transaction.instructions.some((instruction) => Buffer.from(instruction.data).includes(bytes)); };
+  assert.deepEqual([stored(500n), stored(900n)], pointOnly ? [true, false] : [false, true]);
+}
 assert.deepEqual([zeroFeePrepared.readiness?.status, zeroFeePrepared.readiness?.requiredCount,
   zeroFeePrepared.readiness?.requiredSpanSeconds], ["warming", 13, 120n]);
 const dlmmV1Pool: MimirBetaEligiblePool = {
