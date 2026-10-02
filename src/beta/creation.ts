@@ -107,6 +107,7 @@ import type { MimirBetaEligiblePool, MimirBetaPoolCreationBinding, MimirBetaPool
 import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, prepareMimirBetaMonoPoolRefreshEvidence } from "./live.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
 import { initialMimirSampledReadiness } from "../internal/sampledTemporalCore.js";
+import { sampledModuleSpecs } from "./sampledModuleReview.js";
 
 const U64_MAX = (1n << 64n) - 1n;
 const U128_MAX = (1n << 128n) - 1n;
@@ -1108,7 +1109,9 @@ async function prepareReview(args: {
   }
   const transientAddresses = new Set(args.transientAddresses ?? []);
   const after = simulated.accounts.map((account, index) => transientAddresses.has(addresses[index]!) ? null : account);
-  const expectedWrites = await buildExpectedWrites({ specs: args.specs, before: before.value, after,
+  const moduleSpecs = await sampledModuleSpecs({ specified: specAddresses(args.specs), addresses, writableAddresses, before: before.value, after,
+    payer: args.plan.authority, programId: args.dependencies.deployment.mimirProgramId, rpc: args.dependencies.rpc });
+  const expectedWrites = await buildExpectedWrites({ specs: [...args.specs, ...moduleSpecs], before: before.value, after,
     addresses, writableAddresses, feePayer: args.plan.authority, simulationSlot: simulated.facts.contextSlot,
     deployment: args.dependencies.deployment, compositeFee: args.compositeFee,
     compositeActivationFee: args.compositeActivationFee });
