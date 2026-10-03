@@ -87,6 +87,9 @@ import {
 import { compileMimirBetaTransactionV1 } from "./beta/transactionV1.js";
 import type { MimirBetaPlanningRpc } from "./beta/client.js";
 import { buildMimirBetaComputeUnitLimitInstruction, buildMimirBetaLiveRefreshInstruction, mimirCurrentPointComputeUnitLimit } from "./beta/liveAbi.js";
+import { MimirSourceConditionedError, MIMIR_COND, predictMimirDegradedSnapshot, readMimirRingStamp, validateDegradedSnapshot, type MimirDegradedSnapshot } from "./liveness.js";
+import { classifyMimirSourceTokenConditions } from "./conditionedRefresh.js";
+import type { MimirConditionedNativeProofV1 } from "./instructions.js";
 import { applyFrontierBlock, frontierBindTag, frontierPrefixGrammarOk, frontierPublisherOk, predictF1Block } from "./frontier.js";
 import type { MimirBetaInstruction } from "./beta/types.js";
 import {
@@ -512,6 +515,21 @@ export interface MimirCpmmQuietSpotSnapshotRefreshPlanV2 {
 export type MimirLiveRefreshPlan = MimirTwapLiveRefreshPlan | MimirNativeAdapterSpotRefreshPlan |
   MimirDammOnlyBSpotSnapshotRefreshPlan | MimirCpmmQuietSpotSnapshotRefreshPlanV2 | MimirMixedBoundedLiveRefreshPlanV1;
 
+/** `[77…, 83]` whose simulated post-image is the exactly predicted DEGRADED snapshot; carries no FRESH bridge or capacity claim. */
+export interface MimirMixedDegradedRefreshPlanV1 {
+  readonly semantics: "mixedDegraded";
+  readonly profile: MimirProgramProfile;
+  readonly feedId: Uint8Array;
+  readonly instructions: readonly TransactionInstruction[];
+  readonly instructionRoles: readonly string[];
+  readonly liveBeforeBuild: Readonly<{ clockSlot: bigint; clockUnixTs: bigint; fetchedSlot: bigint }>;
+  readonly proof: Readonly<{ mode: "mixedDegraded"; validUntilSlot: bigint; validBeforeUnixTs: null;
+    sourceKinds: readonly number[]; postSnapshot: Uint8Array }>;
+  readonly degraded: MimirDegradedSnapshot;
+  /** Kind-5 warm-up published as NOT_READY: the anchors to wait on. */
+  readonly warming: readonly MimirMixedBoundedWarmingError["sources"][number][];
+}
+
 export interface MimirMixedBoundedLiveRefreshPlanV1 extends Omit<MimirTwapLiveRefreshPlan, "proof" | "liveAfterSimulation"> {
   readonly semantics: "mixedBounded";
   readonly liveAfterSimulation: Omit<MimirLiveHotState, "twap"> & { readonly twap: MimirLivePreRefreshState["twap"] };
@@ -565,6 +583,13 @@ export interface MimirWarmingRecovery {
 
 /** Warming recovery for any Mimir warming error; null for every other error. */
 export function getMimirWarmingRecovery(error: unknown): MimirWarmingRecovery | null {
+  const plan = error as MimirMixedDegradedRefreshPlanV1 | null;
+  if (plan?.semantics === "mixedDegraded" && plan.warming.length) {
+    const recovery = new MimirMixedBoundedWarmingError(plan.feedId, plan.warming,
+      plan.instructions.slice(0, plan.instructionRoles.indexOf("mixed-degraded-snapshot")), plan.liveBeforeBuild.clockUnixTs);
+    return { feedId: plan.feedId, reason: "warming", refreshOnlyInstructions: recovery.refreshOnlyInstructions,
+      remainingWarmupSeconds: mimirWarmingRemainingSeconds(recovery, plan.degraded.liveness.publicationUnix) };
+  }
   if (error instanceof MimirMixedBoundedWarmingError) {
     return { feedId: error.feedId, reason: "warming", refreshOnlyInstructions: error.refreshOnlyInstructions,
       remainingWarmupSeconds: error.chainUnixTs === undefined ? null : mimirWarmingRemainingSeconds(error, error.chainUnixTs) };
@@ -3490,7 +3515,7 @@ export interface MimirExistingFeedLiveRefreshDiagnostics {
   readonly simulatedPostAccounts: number;
 }
 
-export interface MimirExistingFeedLiveRefreshEnvelope<TPlan extends MimirLiveRefreshPlan = MimirLiveRefreshPlan> {
+export interface MimirExistingFeedLiveRefreshEnvelope<TPlan extends MimirLiveRefreshPlan | MimirMixedDegradedRefreshPlanV1 = MimirLiveRefreshPlan | MimirMixedDegradedRefreshPlanV1> {
   readonly plans: readonly TPlan[];
   readonly clock: Readonly<{
     address: PublicKey;
@@ -4054,6 +4079,7 @@ async function buildExistingMultiSourcePlan(
   const proofs: MimirMixedBoundedProofV1[] = [];
   const warming: MimirMixedBoundedWarmingError["sources"][number][] = [];
   let mixedNow: bigint | undefined;
+  let conditioned = 0, notReadySources = 0;
   const notReady = (sourceIndex: number, startUnixTs: bigint) => {
     warming.push({ sourceIndex, committedAnchorUnixTs: startUnixTs, readyAtUnixTs: startUnixTs + MIXED_SUPPORT_MIN_AGE_SECS });
     throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)), mixedNow);
@@ -4071,6 +4097,24 @@ async function buildExistingMultiSourcePlan(
           (source.adapterType === 7 ? verifyDammExecutableGeneration : verifyCpmmExecutableGeneration)(
           before(temporal.sourceProgram), before(temporal.sourceProgramData)))) invalid();
       let proof: MimirMixedBoundedProofV1 = { kind: 0 };
+      const configured = (): MimirMixedBoundedProofV1 => (temporal ? { kind: temporal.version === 4
+        ? source.temporalMode === "current-point" ? 10 : 9 : source.adapterType === 7 ? temporal.version === 3 ? 6 : 4 : 5 } :
+        loaded.mixedMarker[index] ? { kind: 7 } : source.adapterType >= 1 && source.adapterType <= 3
+          ? { kind: source.adapterType as 1 | 2 | 3, openingMode: "conditioned", withToken2022: source.adapterType !== 2 && source.adapterVersion === 1 } as
+            MimirConditionedNativeProofV1 as unknown as MimirMixedBoundedProofV1 : { kind: 0 });
+      const tokens = [pools[index]!.baseMint, pools[index]!.quoteMint, pools[index]!.baseVault, pools[index]!.quoteVault];
+      if (tokens.every(value => rows.has(value))) {
+        const [baseMint, quoteMint, baseVault, quoteVault] = tokens.map(value => ({ address: value, owner: before(value).owner, data: before(value).data }));
+        if (classifyMimirSourceTokenConditions({ baseMint: baseMint!, quoteMint: quoteMint!, baseVault: baseVault!, quoteVault: quoteVault!,
+          baseDecimals: feedConfig.baseDecimals, quoteDecimals: feedConfig.quoteDecimals, vaultAuthority: new PublicKey(source.vaultAuthority),
+          nowUnix: now }).conditions !== 0) {
+          conditioned |= 1 << index;
+          let real: MimirMixedBoundedProofV1 | null = null;
+          if (source.adapterType >= 1 && source.adapterType <= 3 && !temporal) try { real = nativeAt(index, before, now).mixedOpening; } catch { real = null; }
+          proofs.push(real && real.kind === source.adapterType ? real : configured());
+          continue;
+        }
+      }
       const quietNative = source.adapterType === 2 && temporal && (() => {
         const observation = before(loaded.adapterAccounts[index]!.at(-1)!);
         const lastUpdate = new DataView(observation.data.buffer, observation.data.byteOffset).getBigUint64(4043, true);
@@ -4092,6 +4136,11 @@ async function buildExistingMultiSourcePlan(
         let native: ReturnType<typeof nativeAt>;
         try { native = nativeAt(index, before, now); }
         catch (error) {
+          if (error instanceof MimirSourceConditionedError) {
+            conditioned |= 1 << index;
+            proofs.push(configured());
+            continue;
+          }
           if (!idleDlmmSpot(source, error)) throw error;
           prefixes[index] = await buildPrefix(index, false, true);
           proofs.push(proof);
@@ -4159,7 +4208,15 @@ async function buildExistingMultiSourcePlan(
       }
     }
     if (validBeforeUnixTs !== null && now + 5n >= validBeforeUnixTs) throw new MimirMixedBoundedPreparationExpiredError(validBeforeUnixTs);
-    if (warming.length && proofs.every(proof => proof.kind === 0)) {
+    if (!conditioned && warming.length && proofs.every(proof => proof.kind === 0)) {
+      for (const entry of warming) {
+        const temporal = loaded.mixedTemporal[entry.sourceIndex];
+        if (entry.committedAnchorUnixTs === null || sourceConfigs[entry.sourceIndex]!.adapterType !== 2 || !temporal || temporal.version === 4) continue;
+        (proofs as MimirMixedBoundedProofV1[])[entry.sourceIndex] = { kind: 5 };
+        notReadySources |= 1 << entry.sourceIndex;
+      }
+    }
+    if (!conditioned && !notReadySources && warming.length && proofs.every(proof => proof.kind === 0)) {
       throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)), mixedNow);
     }
   }
@@ -4326,6 +4383,29 @@ async function buildExistingMultiSourcePlan(
     .catch(error => error === revision ? Promise.reject(error) : drift(betaInstructions)(error));
   if ([pdas.snapshot[0], ...(mixed ? [] : [pdas.twap[0]])].some(value => simulated.outsideSimulation.has(value))) invalid();
   const { after, clockAccount, clockState } = await authenticate(simulated, [...artifacts.artifacts.map(artifact => artifact.sourceRing), ...modulesInside]);
+  if (mixed && after(pdas.snapshot[0]).data[OFFSETS.status] === 1) {
+    let cond = 0, mask = 0, stamped = 0;
+    artifacts.artifacts.forEach((artifact, index) => { const stamp = readMimirRingStamp(after(artifact.sourceRing).data);
+      if (stamp.cond !== 0) { cond |= stamp.cond; mask |= stamp.mask; stamped |= 1 << index; } });
+    if ((conditioned & ~stamped) !== 0) invalid();
+    if (stamped === 0) { if (notReadySources === 0) invalid(); cond = MIMIR_COND.NOT_READY; stamped = notReadySources; }
+    const kinds = proofs.map(proof => proof.kind);
+    const predicted = predictMimirDegradedSnapshot(before(pdas.snapshot[0]).data, { newRevision: snapshot.snapshotRevision + 1n,
+      minSources: sourcingPlan.minSources, sourceCount: artifacts.artifacts.length, snapshotSource: kinds.includes(10) ? 7 : kinds.includes(9) ? 6 : 5, clock: clockState,
+      conditionFlags: cond, powersMask: mask, conditionedSources: stamped });
+    if (!bytesEqual(after(pdas.snapshot[0]).data, predicted)) invalid();
+    const budget = kinds.includes(10) ? [buildMimirBetaComputeUnitLimitInstruction(mimirCurrentPointComputeUnitLimit(prefixes.length))] : [];
+    const degradedPlan: MimirMixedDegradedRefreshPlanV1 = Object.freeze({ semantics: "mixedDegraded", profile, feedId: Uint8Array.from(feedId),
+      instructions: Object.freeze([...budget, ...betaInstructions].map(toWeb3)),
+      instructionRoles: Object.freeze([...budget.map(() => "compute-unit-limit"), ...prefixes.map(() => "source-ring-refresh"), "mixed-degraded-snapshot"]),
+      liveBeforeBuild: Object.freeze({ clockSlot: clockState.slot, clockUnixTs: clockState.unixTs, fetchedSlot: simulated.simulation.contextSlot }),
+      proof: Object.freeze({ mode: "mixedDegraded", validUntilSlot: clockState.slot + BigInt(feedConfig.maxSnapshotAgeSlots), validBeforeUnixTs: null,
+        sourceKinds: Object.freeze(kinds), postSnapshot: Uint8Array.from(predicted) }),
+      degraded: validateDegradedSnapshot(predicted),
+      warming: Object.freeze(notReadySources && !(cond & ~MIMIR_COND.NOT_READY) ? warming.filter(entry => (notReadySources >> entry.sourceIndex) & 1) : []) });
+    return { plan: degradedPlan as unknown as MimirMixedBoundedLiveRefreshPlanV1, clock: { address: key(clockAddress), owner: key(clockAccount.owner),
+      executable: false, data: Uint8Array.from(clockAccount.data) } };
+  }
   const postSnapshot = decodeFeedSnapshotHeader(after(pdas.snapshot[0]).data);
   // Mixed never reads the retained account as active scalar authority; byte equality is checked below.
   const postTwap = mixed ? twap as FeedTwapStateHeader : decodeFeedTwapStateHeader(after(pdas.twap[0]).data);

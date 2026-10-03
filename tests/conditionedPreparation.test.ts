@@ -6,7 +6,8 @@ import {
   classifyClassicVault, classifyToken2022ClmmPair, classifyToken2022Mint, classifyToken2022Vault, parseToken2022ClmmMint,
   parseToken2022ClmmVault, token2022EconomicPriceTyped, type Token2022ClmmAccount,
 } from "../src/token2022Clmm.js";
-import { MIMIR_COND, MIMIR_POWER } from "../src/liveness.js";
+import { MIMIR_COND, MIMIR_POWER, predictMimirDegradedSnapshot } from "../src/liveness.js";
+import { getMimirWarmingRecovery } from "../src/liveRefresh.js";
 import { buildMimirConditionedRefreshBundle, classifyMimirSourceTokenConditions } from "../src/conditionedRefresh.js";
 import { decodeRefreshClassicMixedBoundedSnapshotV1Data } from "../src/instructions.js";
 import { decodeMimirBetaCaptureCandidate, MIMIR_BETA_TOKEN_2022_PROGRAM_ID, type MimirBetaCapturedAccount } from "../src/beta/capture.js";
@@ -173,4 +174,18 @@ const freshBase = bundle(vector("snap_src1_fresh"), [spot(MIMIR_COND.VAULT_FROZE
 assert.equal(freshBase.expectedNewSnapshotRevision, freshBase.expectedPrevSnapshotRevision + 1n);
 assert.throws(() => bundle(vector("snap_src1_fresh"), [spot(0)]), /MimirConditionedBundleRequiresCondition/);
 assert.throws(() => bundle(vector("cond_zero"), [spot(1)]));
+{
+  const target = vector("snap_src5_carried_over_src1"), t = new DataView(target.buffer);
+  const facts = (base: Uint8Array) => predictMimirDegradedSnapshot(base, { newRevision: t.getBigUint64(96, true), minSources: 1,
+    sourceCount: target[252]!, snapshotSource: 5, clock: { slot: t.getBigUint64(156, true), unixTs: t.getBigInt64(164, true) },
+    conditionFlags: t.getUint16(180, true), powersMask: t.getUint16(182, true), conditionedSources: target[186]! });
+  assert.deepEqual(facts(vector("snap_src1_fresh")), target);
+  assert.throws(() => predictMimirDegradedSnapshot(vector("snap_src1_fresh"), { newRevision: t.getBigUint64(96, true), minSources: 1,
+    sourceCount: target[252]! + 1, snapshotSource: 5, clock: { slot: 1n, unixTs: 1n }, conditionFlags: 1, powersMask: 0, conditionedSources: 1 }), /UnexpectedSnapshotRevision/);
+  const warming = [{ sourceIndex: 0, committedAnchorUnixTs: 100n, readyAtUnixTs: 220n }];
+  const recovery = getMimirWarmingRecovery({ semantics: "mixedDegraded", feedId: new Uint8Array(32), warming,
+    instructions: [{ data: Buffer.of(77) }, { data: Buffer.of(83) }], instructionRoles: ["source-ring-refresh", "mixed-degraded-snapshot"],
+    liveBeforeBuild: { clockUnixTs: 150n }, degraded: { liveness: { publicationUnix: 150n } } });
+  assert.equal(recovery?.remainingWarmupSeconds, 70n); assert.equal(recovery?.refreshOnlyInstructions.length, 1);
+}
 console.log("conditioned preparation tests passed");

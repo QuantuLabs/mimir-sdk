@@ -29,7 +29,9 @@ const envelope = await buildMimirExistingFeedLiveRefreshEnvelope({
   connection, profile, payer: payer.publicKey, commitment: "confirmed",
   feeds: [{ feedId, proofRequirement: "mixed-bounded-v1" }],
 });
-const plan = envelope.plans[0]!;
+const published = envelope.plans[0]!;
+if ("degraded" in published) throw new Error("RefreshPlanPublishedDegraded");
+const plan = published;
 const mimirTags = plan.instructions.filter((ix) => ix.programId.equals(profile.programId)).map((ix) => ix.data[0]);
 if (mimirTags.length === 0 || !mimirTags.includes(83) || mimirTags.some((tag) => tag !== 77 && tag !== 83)) {
   throw new Error(`UnexpectedRefreshTags:${mimirTags.join(",")}`);

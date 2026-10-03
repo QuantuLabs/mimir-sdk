@@ -1800,7 +1800,7 @@ await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection, com
 
 // N79 F1–F4: complete public-envelope fixtures use real discovery, compilation and post-state verification.
 let lastF1: any = null;
-async function correctedMultiEnvelope(options: { requireFrontierRecordEligible?: boolean; noop?: boolean; changed?: boolean; quorum?: number;
+async function correctedMultiEnvelope(options: { pausedProbe?: "degraded" | "fresh"; requireFrontierRecordEligible?: boolean; noop?: boolean; changed?: boolean; quorum?: number;
   mixed?: boolean; bounded?: boolean; unmatchedRoot?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
   simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; idleDlmm?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean; execution?: boolean; nativeWrite?: boolean; nativeWriteAll?: boolean; nativeOwner?: boolean; nativeVault?: 0 | 32; cpmmUpgradeAuthority?: boolean; dlmmUpgradeAuthority?: "before" | "all"; execution54?: boolean; codecRefusal?: boolean } = {}) {
   const contextSlot = options.reserveV3 ? 446192692n : BigInt(capture.contextSlot);
@@ -2260,6 +2260,39 @@ async function correctedMultiEnvelope(options: { requireFrontierRecordEligible?:
   const feeds: Array<{ feedId: Uint8Array; proofRequirement?: "mixed-bounded-v1"; nativeOpeningMode?: "execution"; requireFrontierRecordEligible?: boolean }> = [{feedId:addressBytes(feedId), ...(options.bounded && !options.ordinaryCpmmSplit && !options.scalarFresh ? { proofRequirement: "mixed-bounded-v1" as const } : {}), ...(options.execution ? { nativeOpeningMode: "execution" as const } : {}), ...(options.requireFrontierRecordEligible ? { requireFrontierRecordEligible: true } : {})}];
   if(options.mixed) { for(const [key,row] of pre) if(!rows.has(key)) rows.set(key,row); for(let index=0;index<postAddresses.length;index++){const row=account(index);if(!post.has(row.address))post.set(row.address,row);} feeds.push({feedId:decodeSourceConfigHeader(account(15).data).feedId}); }
   if(options.missingPool) rows.delete(pools[0].pool);
+  if (options.pausedProbe) {
+    // Paused Token-2022 mint plus PausableAccount on every selected vault; the program stamps each ring and publishes DEGRADED.
+    const mintAddress = pools[0]!.baseMint, mint = rows.get(mintAddress)!, data = new Uint8Array(mint.data.length + 37);
+    data.set(mint.data); const at = mint.data.length, mv = new DataView(data.buffer);
+    mv.setUint16(at, 26, true); mv.setUint16(at + 2, 33, true); data[at + 36] = 1;
+    rows.set(mintAddress, { ...mint, data }); post.set(mintAddress, { ...mint, data });
+    for (const selectedVault of new Set(pools.map(pool => pool.baseVault))) {
+      const vault = rows.get(selectedVault)!, vd = new Uint8Array(170); vd.set(vault.data.subarray(0, 165)); vd[165] = 2;
+      new DataView(vd.buffer).setUint16(166, 27, true);
+      rows.set(selectedVault, { ...vault, data: vd }); post.set(selectedVault, { ...vault, data: vd });
+    }
+    const { classifyMimirSourceTokenConditions } = await import("../src/conditionedRefresh.js");
+    const { predictMimirDegradedSnapshot } = await import("../src/liveness.js");
+    const feed = decodeLifecycleFeedConfigHeader(feedData), clock = post.get(address("SysvarC1ock11111111111111111111111111111111"))!.data;
+    let cond = 0, mask = 0;
+    artifacts.artifacts.forEach((artifact, index) => {
+      const pool = pools[index]!, source = decodeSourceConfigHeader(rows.get(artifact.sourceConfig)!.data);
+      const stamp = classifyMimirSourceTokenConditions({ baseMint: rows.get(pool.baseMint)!, quoteMint: rows.get(pool.quoteMint)!,
+        baseVault: rows.get(pool.baseVault)!, quoteVault: rows.get(pool.quoteVault)!, baseDecimals: feed.baseDecimals,
+        quoteDecimals: feed.quoteDecimals, vaultAuthority: new PublicKey(source.vaultAuthority), nowUnix: new DataView(clock.buffer, clock.byteOffset).getBigInt64(32, true) });
+      const ring = post.get(artifact.sourceRing)!, rd = Uint8Array.from(ring.data), rv = new DataView(rd.buffer);
+      rv.setUint16(108, stamp.conditions, true); rd[110] = 1; rv.setUint16(382, stamp.mask, true);
+      post.set(artifact.sourceRing, { ...ring, data: rd }); cond |= stamp.conditions; mask |= stamp.mask;
+    });
+    if (options.pausedProbe === "degraded") {
+      const pre = Uint8Array.from(rows.get(first.pdas.snapshot[0])!.data), view = new DataView(clock.buffer, clock.byteOffset);
+      pre[OFFSETS.sourceCount] = 3; writeU64(pre, OFFSETS.sourceMask, 7n); rows.set(first.pdas.snapshot[0], { ...rows.get(first.pdas.snapshot[0])!, data: pre });
+      post.set(first.pdas.snapshot[0], { ...post.get(first.pdas.snapshot[0])!, data: Uint8Array.from(predictMimirDegradedSnapshot(pre, {
+        newRevision: new DataView(pre.buffer, pre.byteOffset).getBigUint64(OFFSETS.snapshotRevision, true) + 1n, minSources: 3, sourceCount: 3, snapshotSource: 5,
+        clock: { slot: view.getBigUint64(0, true), unixTs: view.getBigInt64(32, true) }, conditionFlags: cond, powersMask: mask,
+        conditionedSources: (1 << artifacts.artifacts.length) - 1 })) });
+    }
+  }
   // Native kind-2 producer poststate: flags 7 (V2 bounded) ring for the fresh CPMM bracket (fixture spot equals the cohort price).
   const freshCpmmPostRing = async () => {
     const { computeRaydiumCpmmNativeBoundedFingerprint, extractRaydiumCpmmNativeBoundedSample, raydiumCpmmNativeBoundedScales } =
@@ -2324,7 +2357,8 @@ if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Num
     assert.deepEqual(block.kinds,wire.proofs.map(proof=>proof.kind)); assert.equal(block.wireAge,wire.maxObservationAgeSlots);
     lastF1=block; return rebuilt;
   });
-  assert.ok(simulations===1||simulations===2&&new Set(wires).size===1);assert.equal(blockhashes,1);assert.ok(!postReads.includes(address("SysvarC1ock11111111111111111111111111111111")));
+  assert.ok(simulations===1||simulations===2&&new Set(wires).size===1);
+  if (options.pausedProbe) return envelope;assert.equal(blockhashes,1);assert.ok(!postReads.includes(address("SysvarC1ock11111111111111111111111111111111")));
   if (options.dlmm && !options.idleDlmm) {
     const pool = pools[1]!, ix = envelope.plans[0]!.instructions[1]!, keys = ix.keys.map(meta => address(meta.pubkey.toBase58()));
     const [oracle] = await deriveMimirBetaPda({ programId: pool.programId, seed: "oracle", values: [addressBytes(pool.pool)] });
@@ -2471,14 +2505,14 @@ if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Num
     await assert.rejects(async () => captureAuthenticatedMimirLiveRefreshPlan({ ...plan }), /Unauthenticated/);
     return envelope;
   }
-  assert.equal(envelope.plans[0]!.accounts.sourceAccounts.length,3);
-  assert.deepEqual(envelope.plans[0]!.instructions.map(ix=>ix.data[0]),[77,77,77,60]);
   const scalar = envelope.plans[0] as MimirTwapLiveRefreshPlan;
+  assert.equal(scalar.accounts.sourceAccounts.length,3);
+  assert.deepEqual(scalar.instructions.map(ix=>ix.data[0]),[77,77,77,60]);
   assert.equal(scalar.liveAfterSimulation!.twap.sourceMask,3n);
   assert.deepEqual(scalar.proof.actualPostRevisions,{twapRevision:1n,snapshotRevision:2n});
   assert.equal(scalar.expected.expectedNewTwapRevision,1n);
-  assert.equal(envelope.plans[0]!.expected.expectedNewSnapshotRevision,2n);
-  assert.equal(envelope.plans[0]!.bridge!.acceptedMimirTwapRevision,1n);
+  assert.equal(scalar.expected.expectedNewSnapshotRevision,2n);
+  assert.equal(scalar.bridge!.acceptedMimirTwapRevision,1n);
   assert.ok(envelope.plans.every(plan=>plan.liveBeforeBuild.clockSlot===contextSlot));
   return envelope;
 }
@@ -2640,6 +2674,17 @@ console.log("CPMM prefix layout follows the selected proof (kind2 12 / kind5 15 
 
 for (const routeable of [false, true]) {
   await correctedMultiEnvelope({ bounded: true, dlmm: { routeable, v1: true } });
+  if (!routeable) {
+    const { MIMIR_COND } = await import("../src/liveness.js");
+    const conditioned = (await correctedMultiEnvelope({ bounded: true, dlmm: { routeable, v1: true }, pausedProbe: "degraded" })).plans[0] as any;
+    assert.equal(conditioned.semantics, "mixedDegraded"); assert.equal(conditioned.bridge, undefined);
+    assert.deepEqual(conditioned.instructions.map((ix: any) => ix.data[0]), [77, 77, 77, 83]);
+    assert.ok(conditioned.degraded.liveness.conditionFlags & MIMIR_COND.PAUSED); assert.equal(conditioned.degraded.liveness.conditionedSources, 7);
+    assert.equal(conditioned.degraded.liveness.priceState, 1); assert.equal(conditioned.degraded.form, "carried");
+    assert.deepEqual(conditioned.proof.sourceKinds, [3, 3, 3]);
+    await assert.rejects(correctedMultiEnvelope({ bounded: true, dlmm: { routeable, v1: true }, pausedProbe: "fresh" }));
+    console.log("D-02 canonical conditioned DLMM-V1 preparation returns [77,77,77,83] with the predicted DEGRADED post-image; a FRESH post-image is refused");
+  }
   const execution = await correctedMultiEnvelope({ bounded: true, dlmm: { routeable, v1: true }, execution: true });
   const plan = execution.plans[0] as any, ix = plan.instructions.at(-1)!;
   assert.deepEqual([...ix.data.subarray(92)], [0x83, 0, 0, 0x83, 0, 0, 0x83, 0, 0]);

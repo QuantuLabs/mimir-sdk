@@ -148,3 +148,30 @@ export class MimirSourceConditionedError extends Error {
     super(`Mimir source is conditioned (0x${conditions.toString(16)}); prepare a conditioned [77, 83] bundle.`);
   }
 }
+
+/** The program's DEGRADED writer: the predecessor snapshot with the liveness block, cleared capacity and the predecessor's degraded-since. */
+export function predictMimirDegradedSnapshot(pre: Uint8Array, args: {
+  readonly newRevision: bigint; readonly minSources: number; readonly sourceCount: number; readonly snapshotSource: 5 | 6 | 7;
+  readonly clock: Readonly<{ slot: bigint; unixTs: bigint }>;
+  readonly conditionFlags: number; readonly powersMask: number; readonly conditionedSources: number;
+}): Uint8Array {
+  if (pre.length !== 512) throw new Error("InvalidMimirSnapshot");
+  const out = pre.slice(), view = new DataView(out.buffer);
+  const sentinel = args.newRevision === 1n, degraded = !sentinel && out[104] === 1;
+  if (sentinel) out[252] = args.minSources;
+  else if (!(out[107] === args.snapshotSource || (args.snapshotSource === 5 && out[107] === 1)) || out[252] !== args.sourceCount) {
+    throw new Error("UnexpectedSnapshotRevision");
+  }
+  const since = degraded ? view.getBigUint64(172, true) : args.clock.slot;
+  const noPrice = sentinel || (degraded && out[185] === MIMIR_PRICE_STATE.NO_PRICE);
+  view.setBigUint64(96, args.newRevision, true);
+  out[104] = 1; out[105] = 5; out[107] = args.snapshotSource;
+  view.setBigUint64(156, args.clock.slot, true); view.setBigInt64(164, args.clock.unixTs, true); view.setBigUint64(172, since, true);
+  view.setUint16(180, args.conditionFlags, true); view.setUint16(182, args.powersMask, true);
+  out[184] = 1;
+  out[185] = noPrice || (args.conditionFlags & MIMIR_NO_PRICE_CLASS) !== 0 ? MIMIR_PRICE_STATE.NO_PRICE : MIMIR_PRICE_STATE.WITH_PRICE;
+  out[186] = args.conditionedSources; out[187] = 0;
+  out.fill(0, 302, 334); out.fill(0, 440, 472);
+  validateDegradedSnapshot(out);
+  return out;
+}
