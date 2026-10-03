@@ -589,6 +589,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     compositeCreateClassicPool?: unknown;
     occupiedCompositeClassic?: true;
     compositeCreateClassicIndex?: number;
+    compositeCreateClassicVariant?: number;
     compositeCreateClassicPools?: readonly unknown[];
     displayName?: string;
     componentCount?: 0 | 1 | 2 | 4 | 5;
@@ -1321,11 +1322,12 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   if (resume.reverseComponents) components.reverse();
   if (resume.compositeCreateClassicPool) {
     const pool = resume.compositeCreateClassicPool as MimirBetaEligiblePool;
-    const feedId = await deriveMimirBetaClassicFeedId(pool.baseMint, pool.quoteMint);
+    const feedId = await deriveMimirBetaClassicFeedId(pool.baseMint, pool.quoteMint, resume.compositeCreateClassicVariant ?? 0);
     const [sourceConfig] = await deriveMimirBetaPda({ programId: mimirProgramId, seed: "source_config",
       values: [addressBytes(feedId), Uint8Array.of(0)] });
     components[resume.compositeCreateClassicIndex ?? (resume.existingSentinelPools ? 1 : 0)] = { feedId, sourceConfig, quantityX64: 1n, createClassic: { baseMint: pool.baseMint,
-      ticker: "CHILD", pool, identity: { ...common.identity, asset: addr(50) }, policy: classicPolicy } };
+      ticker: "CHILD", pool, identity: { ...common.identity, asset: addr(50) }, policy: classicPolicy,
+      ...(resume.compositeCreateClassicVariant !== undefined ? { variant: resume.compositeCreateClassicVariant } : {}) } };
     if (resume.useFreshClassicConversion) solConversionSourceConfig = sourceConfig;
     if (resume.occupiedCompositeClassic) {
       const existing = await addExistingClassic([pool], { ready: true });
@@ -1820,6 +1822,14 @@ assert.ok(occupiedComponentPreflight instanceof MimirBetaCollateralRequiredError
 assert.equal(occupiedComponentPreflight.requiredAmountRaw, 2n * classicCollateralTariff,
   "only the missing Classic activation and Composite root are charged; occupied component is excluded");
 assert.deepEqual(occupiedComponentPreflightCalls, { blockhash: 0, simulation: 0 });
+const inlineVariant = async (variant?: number) => creationFixture(1, [creator], "composite", addr(9), {
+  componentCount: 2, compositeCreateClassicPool: liveCapacityPool, allowCollateralFunding: true, collateralAccountMissing: true,
+  ...(variant !== undefined ? { compositeCreateClassicVariant: variant } : {}) }).catch((error: unknown) => error as MimirBetaCollateralRequiredError);
+const [inlineV0, inlineExplicitV0, inlineV7] = await Promise.all([inlineVariant(), inlineVariant(0), inlineVariant(7)]);
+assert.ok(inlineV7 instanceof MimirBetaCollateralRequiredError, String(inlineV7));
+assert.equal(inlineExplicitV0.draftHash, inlineV0.draftHash, "explicit v0 inline Classic keeps legacy draft bytes");
+assert.notEqual(inlineV7.draftHash, inlineV0.draftHash, "nonzero inline Classic variant is committed");
+assert.equal(inlineV7.selectedPools?.length, 1);
 const existingCompositeCostCapture = { rentSizes: [] as number[], feeMessages: [] as string[] };
 const existingCompositeCost = await creationFixture(1, [creator], "composite", addr(9), {
   componentCount: 2, allowCollateralFunding: true, estimateFundingCosts: true, collateralBalanceRaw: 0n,

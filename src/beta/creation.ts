@@ -176,6 +176,8 @@ export interface MimirBetaCompositeComponentInput {
     pool: MimirBetaEligiblePool;
     identity: MimirBetaIdentityDraft;
     policy: MimirBetaClassicPolicy;
+    /** Numeric feed variant; omitted means 0. */
+    variant?: number;
   }>;
 }
 
@@ -1401,6 +1403,7 @@ function tickerTransition(context: GlobalContext, tickerPda: Address, dependenci
 
 interface OnePoolClassicAssembly {
   readonly currentPoint: boolean;
+  readonly resolvedVariant: number;
   readonly selectedPools: readonly MimirBetaEligiblePool[];
   readonly contextSlot: bigint;
   readonly feedId: Address;
@@ -1457,7 +1460,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   if (!Number.isInteger(variant) || variant < 0 || variant > 0xffff) betaError("INVALID_ARGUMENT", "feed variant is out of range");
   const feedId = await deriveMimirBetaClassicFeedId(args.baseMint, args.quoteMint, variant);
   if (args.feedId !== undefined && args.feedId !== feedId) betaError("INVALID_ARGUMENT", "frozen feed id does not match the variant");
-  if (typeof args.variant === "number" && variant !== 0 && receiptCount === 0 && await isMimirBetaVariantOccupied({ ...occupancy, variant })) {
+  if (typeof args.variant === "number" && variant !== 0 && receiptCount === 0 && !(assemblyMode && assemblyMode.preserveInputPools) && await isMimirBetaVariantOccupied({ ...occupancy, variant })) {
     betaError("VARIANT_TAKEN", "feed variant is already activated", feedId);
   }
   const [tickerPda] = await deriveMimirBetaTickerPda(dependencies.deployment.mimirProgramId, args.ticker);
@@ -1751,7 +1754,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     }
     instructions = [...activationCoreInstructions, ...readyInstructions, readySnapshotInstruction];
     specs = [...identityTransitionSpecs(dependencies, agent, args.identity.asset), ...collateralSpecs(4), ...activationOutputSpecs(true)];
-    return { selectedPools: draftPools, contextSlot: context.slot, feedId, feed: pdas.feed[0], sourceConfig: sourceArtifacts.artifacts[0]!.sourceConfig,
+    return { selectedPools: draftPools, resolvedVariant: variant, contextSlot: context.slot, feedId, feed: pdas.feed[0], sourceConfig: sourceArtifacts.artifacts[0]!.sourceConfig,
       sourceRing: sourceArtifacts.artifacts[0]!.sourceRing, buildReadyInstructions, currentPoint: pointMode,
       tickerPda, ticker: args.ticker, identity: args.identity,
       canonicalDraftJson: draft.canonicalDraftJson, draftHash: draft.draftHash, instructions, specs,
@@ -2061,9 +2064,10 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
   const inputAssemblies: Array<{ componentIndex: number; assembly: OnePoolClassicAssembly }> = [];
   const assemblies: Array<{ componentIndex: number; assembly: OnePoolClassicAssembly }> = [];
   for (const { component, componentIndex, create } of missingInputs) {
+    if (create.variant !== undefined && typeof create.variant !== "number") betaError("INVALID_ARGUMENT", "inline Classic variant must be numeric");
     const assembly = await prepareMimirBetaSimpleFeedInternal(dependencies, {
       authority: args.authority, baseMint: create.baseMint, quoteMint: create.pool.quoteMint, ticker: create.ticker,
-      pools: [create.pool], identity: create.identity,
+      pools: [create.pool], identity: create.identity, variant: create.variant ?? 0, feedId: component.feedId,
       creatorCollateralTokenAccount: args.creatorCollateralTokenAccount, policy: create.policy,
       preserveDraftPoolEvidence: args.preserveDraftPoolEvidence, allowCollateralFunding: args.allowCollateralFunding,
     }, { preserveInputPools: (args.receipts ?? []).length > 0 });
@@ -2231,7 +2235,10 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
   const selectedPools = inputAssemblies.length === 0 ? null : inputAssemblies.flatMap(({ assembly }) => assembly.selectedPools);
   const normalizedComponents = args.components.map((component, index) => {
     const assembly = inputAssemblyByIndex.get(index);
-    return assembly ? { ...component, createClassic: { ...component.createClassic!, pool: assembly.selectedPools[0]! } } : component;
+    if (!assembly) return component;
+    const { variant: _variant, ...create } = component.createClassic!;
+    return { ...component, createClassic: { ...create, pool: assembly.selectedPools[0]!,
+      ...(assembly.resolvedVariant !== 0 ? { variant: assembly.resolvedVariant } : {}) } };
   });
   const componentCommitments = args.components.map((component, index) => {
     const assembly = assemblyByIndex.get(index);
@@ -2732,7 +2739,8 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
       })()
       : undefined;
     throwCollateralFundingRequired({ context, authority: args.authority, tokenAccount: args.creatorCollateralTokenAccount,
-      draftHash: draft.draftHash, requiredAmountRaw: collateralRequired, ...(fundingCosts ? { fundingCosts } : {}) });
+      draftHash: draft.draftHash, requiredAmountRaw: collateralRequired, ...(fundingCosts ? { fundingCosts } : {}),
+      ...(selectedPools ? { selectedPools } : {}) });
   }
   if (!args.allowCollateralFunding && context.collateralAccount!.amount < collateralRequired) {
     betaError("SIMULATION_FAILED", "creator balance cannot cover activation burns for all remaining feeds", args.creatorCollateralTokenAccount);
