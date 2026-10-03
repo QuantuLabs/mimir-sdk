@@ -4581,6 +4581,7 @@ async function buildExistingMultiSourcePlan(
           rows: artifacts.artifacts.map((artifact, index) => { const support = supports.get(index);
             return { kind: kinds[index]!, sourceConfigData: after(artifact.sourceConfig).data, ringData: after(artifact.sourceRing).data,
               ...([4, 5, 6, 9].includes(kinds[index]!) ? { moduleData: after(loaded.mixedTemporal[index]!.module[0]).data } : {}),
+              ...(kinds[index] === 9 ? { programData: after(loaded.mixedTemporal[index]!.sourceProgramData).data } : {}),
               window: support ? [support.startUnixTs, support.endUnixTs] as const : [0n, 0n] as const }; }),
           spotSlot, clockSlot: clockState.slot, now: clockState.unixTs,
           bindTag: frontierBindTag(after(pdas.feed[0]).data, after(pdas.sourcingPlan[0]).data), wireAge: wire.maxObservationAgeSlots,

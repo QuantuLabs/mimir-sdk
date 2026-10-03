@@ -268,7 +268,7 @@ const absDiff = (a: bigint, b: bigint) => (a > b ? a - b : b - a);
 const satSub = (a: bigint, b: bigint) => (a > b ? a - b : 0n);
 
 export interface MimirF1Row {
-  kind: number; sourceConfigData: Uint8Array; ringData: Uint8Array; moduleData?: Uint8Array; window: readonly [bigint, bigint] | null;
+  kind: number; sourceConfigData: Uint8Array; ringData: Uint8Array; moduleData?: Uint8Array; programData?: Uint8Array; window: readonly [bigint, bigint] | null;
 }
 
 /** Tag-83 F1 post-image prediction, as the program's writer computes it from the accounts it reads. */
@@ -276,10 +276,12 @@ export function predictF1Block(args: {
   rows: readonly MimirF1Row[]; mask: bigint; spotSlot: bigint; clockSlot: bigint; now: bigint; bindTag: Uint8Array; wireAge: number;
   sampled: boolean; grammarOk: readonly boolean[]; publisherOk: boolean;
 }): { block: Uint8Array; floor: bigint; rows: MimirFrontierRow[] } {
-  let oldestSlot = args.spotSlot, oldestUnix: bigint | null = null, quiet = 0n, band = 0n, close = 0n;
+  let oldestSlot = args.spotSlot, oldestUnix: bigint | null = null, quiet = 0n, band = 0n, close = 0n, recordForm = true;
   const rows = args.rows.map((r, i): MimirFrontierRow => {
     const ring = r.ringData, src = r.sourceConfigData, kind = r.kind;
     const pointOnly = u32(ring, 12) === 1;
+    if (kind === 9 || kind === 10) recordForm &&= pointOnly && zero(ring, 320, 352) && ring[369] === 1
+      && u128(ring, 112) >= u128(src, 88) && u128(ring, 128) >= u128(src, 72);
     const row: MimirFrontierRow = {
       index: i, kind, group: u16(src, 60), window: kind === 0 ? null : r.window,
       score: kind === 9 || kind === 10 || pointOnly ? [0n, 0n, i] : [u128(ring, 512), u128(ring, 528), i],
@@ -300,6 +302,9 @@ export function predictF1Block(args: {
       if (q > quiet) quiet = q;
     } else if (kind === 9) {
       if (!m) throw new Error("MissingMimirFrontierModule");
+      const pd = r.programData;
+      if (!pd || pd.length < 13) throw new Error("MissingMimirFrontierProgramData");
+      recordForm &&= pd.length >= 45 && pd[12]! <= 1 && !zero(pd, 13, 45) === (pd[12] === 1);
       const mean = u128(m, 168), lower = u128(m, 184), upper = u128(m, 200);
       const b = ceilBps(satSub(upper, lower), mean), c = ceilBps(absDiff(u128(ring, 88), mean), mean);
       if (b > band) band = b;
@@ -312,7 +317,7 @@ export function predictF1Block(args: {
   });
   const { support, floor } = frontierSupportAndFloor(rows, args.mask, args.sampled);
   if (!support || args.clockSlot < oldestSlot || args.clockSlot - oldestSlot > 0xffffn) throw new Error("InvalidMimirFrontierFacts");
-  const eligible = args.publisherOk && args.grammarOk.every(Boolean) && (!args.sampled || frontierSelectedClipOk(rows, args.mask));
+  const eligible = recordForm && args.publisherOk && args.grammarOk.every(Boolean) && (!args.sampled || frontierSelectedClipOk(rows, args.mask));
   let timeLag = 0;
   if (oldestUnix !== null) {
     const lag: bigint = args.now - oldestUnix;

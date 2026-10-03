@@ -174,3 +174,44 @@ const o1Slot = new DataView(o1.buffer).getBigUint64(140, true), o1Unix = new Dat
 assert.ok(admitOnlyB(o1, wit, { maxAge: 150, maxSourceAge: 10n }, o1Slot, o1Unix));
 assert.ok(!admitOnlyB(o1, Uint8Array.from(wit, (x, i) => (i === 130 ? 1 : x)), { maxAge: 150, maxSourceAge: 10n }, o1Slot, o1Unix));
 console.log(`frontier vectors ${vectors.length}, equivalence ${JSON.stringify(stats)}`);
+
+{
+  const { decodeLifecycleFeedConfigHeader, decodeSourcingPlanHeader, decodeSourceConfigHeader } = await import("../src/codec.js");
+  const { decodeMimirBrowserSourceRingV1 } = await import("../src/internal/nativeMonoRefreshCore.js");
+  const { projectMimirMixedBoundedV1 } = await import("../src/internal/mixedBoundedCore.js");
+  const { decodeRefreshClassicMixedBoundedSnapshotV1Data } = await import("../src/instructions.js");
+  const { predictF1Block, frontierBindTag, frontierPublisherOk } = await import("../src/frontier.js");
+  for (const [name, eligible] of [["four_family_all_interval_control", 1], ["sampled_classic_certified_rings", 0],
+    ["NEG_pump_sampled9_generation_authority_tag", 0], ["NEG_pump_sampled9_generation_empty_authority", 0]] as const) {
+    const f = JSON.parse(readFileSync(new URL(`./fixtures/frontier/gelig/${name}.json`, import.meta.url), "utf8"));
+    const accounts = new Map<string, any>([...f.pre_accounts, ...f.post_accounts].map((x: any) => [x.address, { ...x, data: hex(x.dataHex) }]));
+    const ix = f.instructions.at(-1), wire = decodeRefreshClassicMixedBoundedSnapshotV1Data(hex(ix.dataHex));
+    const at = (i: number) => accounts.get(ix.keys[i].address);
+    const shell = (x: any) => ({ ...x, address: new PublicKey(x.address), owner: new PublicKey(x.owner) });
+    let tail = 5 + 2 * wire.sourceCount;
+    const sources = wire.proofs.map((proof: any, i: number) => {
+      const quiet = [4, 5, 6, 7, 9, 10].includes(proof.kind) ? { module: shell(at(tail)), sourceProgram: shell(at(tail + 1)), sourceProgramData: shell(at(tail + 2)) } : undefined;
+      if (quiet) tail += 3;
+      return { config: decodeSourceConfigHeader(at(5 + 2 * i).data), ring: decodeMimirBrowserSourceRingV1(at(6 + 2 * i).data),
+        sourceConfig: new PublicKey(at(5 + 2 * i).address), proof, ...(quiet ? { quiet } : {}) };
+    });
+    const clock = { slot: BigInt(f.slot), unixTs: BigInt(f.now) };
+    const projected = projectMimirMixedBoundedV1({ feed: decodeLifecycleFeedConfigHeader(at(1).data), plan: decodeSourcingPlanHeader(at(3).data),
+      programId: new PublicKey(ix.programId), clock, maxObservationAgeSlots: wire.maxObservationAgeSlots, sources });
+    const supports = new Map(projected.declaredSupports.map(s => [s.sourceIndex, s]));
+    const shape = (i: any) => ({ data: hex(i.dataHex), keys: i.keys.map((k: any) => ({ pubkey: new PublicKey(k.address), isSigner: k.isSigner, isWritable: k.isWritable })) });
+    const snapshot = hex(f.snapshot_hex);
+    const predicted = predictF1Block({
+      rows: sources.map((s: any, i: number) => ({ kind: s.proof.kind, sourceConfigData: at(5 + 2 * i).data, ringData: at(6 + 2 * i).data,
+        ...([4, 5, 6, 9].includes(s.proof.kind) ? { moduleData: s.quiet.module.data } : {}),
+        ...(s.proof.kind === 9 ? { programData: s.quiet.sourceProgramData.data } : {}),
+        window: supports.has(i) ? [supports.get(i)!.startUnixTs, supports.get(i)!.endUnixTs] as const : [0n, 0n] as const })),
+      mask: projected.selectedSourceIndices.reduce((m, i) => m | 1n << BigInt(sources[i]!.config.sourceIndex), 0n),
+      spotSlot: Buffer.from(snapshot).readBigUInt64LE(140), clockSlot: clock.slot, now: clock.unixTs,
+      bindTag: frontierBindTag(at(1).data, at(3).data), wireAge: wire.maxObservationAgeSlots, sampled: projected.sampledDepthFloorNative !== null,
+      grammarOk: sources.map(() => true), publisherOk: frontierPublisherOk(shape(f.compiled_instructions.at(-1)), sources.map((s: any) => s.proof.kind)) });
+    assert.equal(predicted.block[30], eligible, name);
+    assert.deepEqual(predicted.block, snapshot.subarray(156, 188), name);
+    assert.equal(predicted.floor, BigInt(f.frontier.floor_native), name);
+  }
+}
