@@ -83,6 +83,7 @@ import { SourceDirection } from "../src/sourceDirection.js";
 import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
 import {
   createRefreshSourceRingV1Instruction,
+  decodeRefreshClassicMixedBoundedSnapshotV1Data,
 } from "../src/instructions.js";
 import {
   computeLifecycleSourceSetRoot,
@@ -207,7 +208,7 @@ function recurringNativeFixture(adapterType: number, mutateSnapshot?: (data: Buf
   return fixture;
 }
 
-async function buildRecurringNative(adapterType: number, mutateSnapshot?: (data: Buffer) => void) {
+async function buildRecurringNative(adapterType: number, mutateSnapshot?: (data: Buffer) => void, conditions?: number) {
   const fixture = recurringNativeFixture(adapterType, mutateSnapshot);
   return buildMimirLiveRefreshPlan({
     connection: fixture.connection,
@@ -222,6 +223,7 @@ async function buildRecurringNative(adapterType: number, mutateSnapshot?: (data:
     nativeAdapterRefresh: {
       adapterAccounts: buildTestTag77AdapterAccounts(adapterType),
       membershipProof,
+      ...(conditions === undefined ? {} : { conditions }),
     },
     policy: { maxObservationAgeSlots: 5, maxSnapshotAgeSlots: 5, minSourceCount: 1, priceExponent: TEST_PRICE_EXPONENT },
   });
@@ -1186,6 +1188,22 @@ await assert.rejects(
   }),
   /MimirLiveNativeAdapterSpotSnapshotMismatch/,
 );
+const conditionedNative = await buildRecurringNative(SourceAdapterType.PumpSwap, undefined, 2);
+assert.deepEqual(conditionedNative.instructions.map((ix) => ix.data[0]), [77, 83]);
+assert.deepEqual(conditionedNative.instructionRoles, ["native-pumpswap", "mixed-degraded-snapshot"]);
+assert.deepEqual(decodeRefreshClassicMixedBoundedSnapshotV1Data(conditionedNative.instructions[1]!.data).proofs, [{ kind: 0 }]);
+const degradeSnapshot = (data: Buffer) => {
+  data[OFFSETS.status] = 1; data[105] = 5; data[OFFSETS.snapshotSource] = 5;
+  data.writeBigUInt64LE(data.readBigUInt64LE(116), 156); data.writeBigInt64LE(BigInt(Number.MAX_SAFE_INTEGER), 164);
+  data.writeBigUInt64LE(data.readBigUInt64LE(116), 172); data.writeBigInt64LE(1n, 132);
+  data.writeUInt16LE(2, 180); data[184] = 1; data[185] = 1; data[186] = 1;
+  data.fill(0, 302, 334); data.fill(0, 440, 472);
+};
+const overDegraded = await buildRecurringNative(SourceAdapterType.PumpSwap, degradeSnapshot);
+assert.equal(overDegraded.liveBeforeBuild.snapshot.status, 1);
+assert.equal(overDegraded.instructions[1]!.data[0], 82);
+assert.equal(overDegraded.expected.expectedPrevSnapshotRevision, (overDegraded.liveBeforeBuild.snapshot as { snapshotRevision: bigint }).snapshotRevision);
+assert.equal((await buildRecurringNative(SourceAdapterType.PumpSwap, degradeSnapshot, 1)).instructions[1]!.data[0], 83);
 await assert.rejects(
   buildRecurringNative(SourceAdapterType.RaydiumAmmV4, (data) => { data[OFFSETS.snapshotSource] = 0; }),
   /MimirLiveNativeAdapterSpotWouldReplaceNonAtomicLiteSnapshot/,

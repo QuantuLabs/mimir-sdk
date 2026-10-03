@@ -36,6 +36,7 @@ import { decodeMimirBetaCaptureRpcAccount } from "../src/beta/index.js";
 import { freshAdapterAccounts } from "../src/beta/live.js";
 import { addressBytes, bytesAddress, concatBytes } from "../src/beta/bytes.js";
 import { classifyToken2022ClmmPair, isToken2022ClmmPolicyError } from "../src/token2022Clmm.js";
+import { MIMIR_COND } from "../src/liveness.js";
 import { Q64, meteoraDlmmPriceFromIdX64 } from "../src/math.js";
 import {
   MIMIR_BETA_MPL_CORE_PROGRAM_ID,
@@ -1481,8 +1482,7 @@ const dlmmFrozenVault = pumpImmutableOwnerVault(
   dlmmV1Fixture.input.accounts.find((row) => row.address === dlmmV1Fixture.input.expectedPlan.baseVault)!,
 );
 dlmmFrozenVault[108] = 2;
-await assert.rejects(() => decodeMimirBetaCaptureCandidate(dlmmToken2022Input(true, undefined, dlmmFrozenVault)),
-(error) => (error as { code?: string }).code === "TOKEN_2022_POLICY_UNSUPPORTED");
+assert.equal((await decodeMimirBetaCaptureCandidate(dlmmToken2022Input(true, undefined, dlmmFrozenVault))).conditions, MIMIR_COND.VAULT_FROZEN);
 const pumpToken2022Input = (mintData: Uint8Array, vaultData: Uint8Array, quoteOwner: Address = MIMIR_BETA_SPL_TOKEN_PROGRAM_ID): MimirBetaCaptureCandidateInput => ({
   ...pump.input, accounts: pump.input.accounts.map((row) => row.address === pump.input.pair.baseMint
     ? { ...row, owner: MIMIR_BETA_TOKEN_2022_PROGRAM_ID, data: mintData }
@@ -1502,9 +1502,9 @@ assert.equal(metadataPumpBinding.token2022Mint, pump.input.pair.baseMint);
 assert.throws(() => buildMimirBetaPoolCreationBinding({ ...metadataPump, adapterVersion: 0 }));
 const vaultOnlyPump = await decodeMimirBetaCaptureCandidate(pumpToken2022Input(pumpMintRow.data, pumpImmutableOwnerVault(pumpVaultRow)));
 assert.equal(vaultOnlyPump.adapterVersion, 1); assert.equal(vaultOnlyPump.token2022Mint, pump.input.pair.baseMint);
-await assert.rejects(() => decodeMimirBetaCaptureCandidate(pumpToken2022Input(
-  pumpMetadataMint(pump.input.pair.baseMint, pumpMintRow, fixtureAddress(233)), pumpImmutableOwnerVault(pumpVaultRow))),
-(error) => (error as { code?: string }).code === "TOKEN_2022_POLICY_UNSUPPORTED");
+assert.equal((await decodeMimirBetaCaptureCandidate(pumpToken2022Input(
+  pumpMetadataMint(pump.input.pair.baseMint, pumpMintRow, fixtureAddress(233)), pumpImmutableOwnerVault(pumpVaultRow)))).conditions,
+MIMIR_COND.TOKEN_PROFILE);
 await assert.rejects(() => decodeMimirBetaCaptureCandidate(pumpToken2022Input(
   putExtensions(pumpMintRow, 1, [[18, new Uint8Array(64)], [19, new Uint8Array(166)], [12, new Uint8Array(32)]]), pumpImmutableOwnerVault(pumpVaultRow))),
 (error) => (error as { code?: string }).code === "TOKEN_2022_POLICY_UNSUPPORTED");
