@@ -27,6 +27,10 @@ function temporalOf(forged: any) {
   return forged.reviewedStep.step.expectedWrites.find((write: any) => write.proof.after?.data?.codec === "sampled-temporal-v4");
 }
 
+function temporalModules(forged: any) {
+  return forged.reviewedStep.step.expectedWrites.filter((write: any) => write.proof.after?.data?.codec === "sampled-temporal-v4");
+}
+
 function temporalAccounts(forged: any) {
   const address = temporalOf(forged).address;
   return forged.reviewedStep.review.instructions.flatMap((instruction: any) =>
@@ -43,10 +47,21 @@ const mutations: Array<(forged: any) => void> = [
       if (data[0] === 77) { data[0] = 78; instruction.dataBase64 = data.toString("base64"); }
     }
   },
+  (forged) => { const [a, b] = temporalModules(forged); [a.address, b.address] = [b.address, a.address]; },
+  (forged) => {
+    const [a, b] = temporalModules(forged).map((write: any) => write.proof.after.data.sampledTransition);
+    [a.ring, b.ring] = [b.ring, a.ring];
+  },
+  (forged) => { delete temporalOf(forged).proof.after.data.sampledTransition; },
+  (forged) => { temporalOf(forged).proof.after.data.length = 1; temporalOf(forged).dataLengthAfter = 1; },
+  (forged) => { temporalOf(forged).proof.after.executable = true; },
+  (forged) => { delete temporalOf(forged).proof.after.data.sampledTransition.temporalMode; },
 ];
 for (const mutate of mutations) {
   const forged = structuredClone(receipt) as any;
   mutate(forged);
-  await assert.rejects(authenticateMimirBetaReviewedStep(await reseal(forged)));
+  const resealed = await reseal(forged);
+  assert.equal(resealed.signature, receipt.signature);
+  await assert.rejects(authenticateMimirBetaReviewedStep(resealed));
 }
 console.log("beta composite point activate receipt tests passed");

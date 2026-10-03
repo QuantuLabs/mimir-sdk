@@ -9,6 +9,7 @@ import { assertMimirBetaReviewedMessageV1 } from "./transactionV1.js";
 import type { MimirBetaCluster } from "./deployment.js";
 import type { MimirBetaEligiblePool } from "./discovery.js";
 import { betaError } from "./errors.js";
+import { derivePdaSync } from "./capture.js";
 import { validateMimirBetaDisplayName } from "./identity8004.js";
 import type {
   MimirBetaAccountFingerprint,
@@ -295,6 +296,29 @@ function validCodecInstruction(instruction: MimirBetaCreationReviewV1["instructi
     (tag !== 65 || expected.transition === "create");
 }
 
+function validCurrentPointModule(write: MimirBetaPlanStep["expectedWrites"][number], review: MimirBetaCreationReviewV1): boolean {
+  if (write.proof.kind !== "account" || !write.proof.after.exists) return false;
+  const after = write.proof.after; const data = after.data;
+  const evidence = data.kind === "sdk-codec" && data.codec === "sampled-temporal-v4" ? data.sampledTransition : undefined;
+  if (after.executable || data.length !== 1280 || evidence?.temporalMode !== "current-point") return false;
+  try {
+    const rootIndex = review.instructions.findIndex((instruction) => fromBase64(instruction.dataBase64)[0] === 65);
+    const root = review.instructions[rootIndex];
+    const rootData = root ? fromBase64(root.dataBase64) : new Uint8Array();
+    if (!root || root.programAddress !== review.programId || rootData.length !== 106) return false;
+    return review.instructions.slice(0, rootIndex).some((instruction) => {
+      const ixData = fromBase64(instruction.dataBase64);
+      const ring = instruction.accounts[1]; const module = instruction.accounts.at(-3); const config = instruction.accounts[2];
+      return instruction.programAddress === review.programId && ixData.length === 286 && ixData[0] === 77 &&
+        ring?.address === evidence.ring && ring.isWritable && !ring.isSigner &&
+        module?.address === write.address && module.isWritable && !module.isSigner &&
+        derivePdaSync(review.programId, [utf8("source_temporal"), ixData.subarray(1, 33), ixData.subarray(33, 34), Uint8Array.of(4, 0)]) === write.address &&
+        Array.from({ length: rootData[57]! }, (_, k) => k).some((k) =>
+          root.accounts[8 + 2 * k]?.address === evidence.ring && root.accounts[9 + 2 * k]?.address === config?.address);
+    });
+  } catch { return false; }
+}
+
 function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: MimirBetaCreationReviewV1): boolean {
   const burns = step.expectedWrites.flatMap((write) => write.proof.kind === "spl-token-burn-checked" ? [write.proof] : []);
   if (burns.length === 0) {
@@ -308,10 +332,7 @@ function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: Mimir
     const feeProofsValid = step.expectedWrites.every((write) => writes.some(({ address }) => address === write.address) ||
       write.proof.kind === "lamports" || write.proof.kind === "account" && write.proof.transition === "write" &&
       write.proof.after.exists && write.proof.after.owner === review.programId && (write.proof.after.data.length === 160 ||
-        write.proof.after.data.kind === "sdk-codec" && write.proof.after.data.codec === "sampled-temporal-v4" &&
-        review.instructions.some((instruction) => instruction.programAddress === review.programId &&
-          fromBase64(instruction.dataBase64)[0] === 77 && instruction.accounts.some((account) =>
-            account.address === write.address && account.isWritable && !account.isSigner))));
+        validCurrentPointModule(write, review)));
     const roots = writes.filter(({ codec }) => codec === "composite-snapshot-v1");
     if (!feeProofsValid || roots.length !== 1 || roots[0]!.transition !== "create" || writes.at(-1) !== roots[0]) return false;
     const native = nativeWriteCounts(writes);
