@@ -329,10 +329,15 @@ function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: Mimir
     const writes = compositeCodecWrites(step).filter(({ codec }) => codec === "source-ring-v1" || codec === "feed-snapshot-v0" ||
       codec === "native-mono-source-ring-v1" || codec === "native-mono-feed-twap-v0" ||
       codec === "native-mono-feed-snapshot-v0" || codec === "composite-snapshot-v1");
-    const feeProofsValid = step.expectedWrites.every((write) => writes.some(({ address }) => address === write.address) ||
-      write.proof.kind === "lamports" || write.proof.kind === "account" && write.proof.transition === "write" &&
-      write.proof.after.exists && write.proof.after.owner === review.programId && (write.proof.after.data.length === 160 ||
-        validCurrentPointModule(write, review)));
+    const feeProofsValid = step.expectedWrites.every((write) => {
+      const ownedWrite = write.proof.kind === "account" && write.proof.transition === "write" &&
+        write.proof.after.exists && write.proof.after.owner === review.programId;
+      if (write.proof.kind === "account" && write.proof.after.exists && write.proof.after.data.kind === "sdk-codec" &&
+        write.proof.after.data.codec === "sampled-temporal-v4") return ownedWrite && validCurrentPointModule(write, review);
+      return writes.some(({ address }) => address === write.address) || write.proof.kind === "lamports" ||
+        ownedWrite && write.proof.kind === "account" && write.proof.after.exists &&
+        (write.proof.after.data.length === 160 || validCurrentPointModule(write, review));
+    });
     const roots = writes.filter(({ codec }) => codec === "composite-snapshot-v1");
     if (!feeProofsValid || roots.length !== 1 || roots[0]!.transition !== "create" || writes.at(-1) !== roots[0]) return false;
     const native = nativeWriteCounts(writes);

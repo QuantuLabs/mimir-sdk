@@ -56,6 +56,14 @@ const mutations: Array<(forged: any) => void> = [
   (forged) => { temporalOf(forged).proof.after.data.length = 1; temporalOf(forged).dataLengthAfter = 1; },
   (forged) => { temporalOf(forged).proof.after.executable = true; },
   (forged) => { delete temporalOf(forged).proof.after.data.sampledTransition.temporalMode; },
+  (forged) => { temporalOf(forged).proof.after.data.length = 160; temporalOf(forged).dataLengthAfter = 160; },
+  (forged) => {
+    const [a, b] = temporalModules(forged); a.proof.after.data.length = 160; a.dataLengthAfter = 160;
+    a.proof.after.data.sampledTransition.ring = b.proof.after.data.sampledTransition.ring;
+  },
+  (forged) => {
+    temporalOf(forged).address = forged.reviewedStep.step.expectedWrites.find((write: any) => write.proof.after?.data?.codec === "source-ring-v1").address;
+  },
 ];
 for (const mutate of mutations) {
   const forged = structuredClone(receipt) as any;
