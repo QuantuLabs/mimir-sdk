@@ -286,6 +286,7 @@ export interface MimirLiveRefreshPlanArgs {
     sourceIndex?: number;
     adapterAccounts: readonly PublicKey[];
     membershipProof: SourceMembershipProofV1;
+    conditions?: number;
   };
   readonly initialSourceIndices?: readonly number[];
   /** Mixed feeds only; defaults to "prepared". "execution" lets tag83 select native witnesses at execution. */
@@ -368,7 +369,7 @@ export interface MimirNativeAdapterSpotRefreshPlan {
   readonly instructions: readonly [TransactionInstruction, TransactionInstruction];
   readonly instructionRoles: readonly [
     "native-raydium-amm-v4" | "native-pumpswap",
-    "atomic-lite-spot-snapshot",
+    "atomic-lite-spot-snapshot" | "mixed-degraded-snapshot",
   ];
   readonly bridge: null;
   readonly proof: Readonly<{
@@ -380,7 +381,9 @@ export interface MimirNativeAdapterSpotRefreshPlan {
     mimirSpotSnapshotInstructionOffset: 1;
     proofDescriptor:
       | "native-raydium-amm-v4+atomic-lite-spot-snapshot"
-      | "native-pumpswap+atomic-lite-spot-snapshot";
+      | "native-pumpswap+atomic-lite-spot-snapshot"
+      | "native-raydium-amm-v4+mixed-degraded-snapshot"
+      | "native-pumpswap+mixed-degraded-snapshot";
     validUntilSlot: bigint;
     spotObservationSlot: bigint;
   }>;
@@ -1564,7 +1567,17 @@ async function buildMimirNativeAdapterSpotRefreshPlan(
   if (args.initialSourceIndices === undefined && initialization === "initial-snapshot") {
     throw new Error("MimirLiveNativeAdapterSpotSentinelRequiresInitialSourceIndices");
   }
-  if (initialization === "existing-atomic-lite") {
+  const conditioned = (native.conditions ?? 0) !== 0;
+  if (initialization === "existing-atomic-lite" && snapshotHeader!.status === 1) {
+    const current = snapshotHeader!;
+    if (current.snapshotSource !== SnapshotSource.MixedBounded || current.feedConfigRevision !== feedConfig.feedConfigRevision ||
+        current.registryEpoch > registry.registryEpoch || !bytesEqual(current.feedId, feedId) ||
+        !new PublicKey(current.feedConfig).equals(feedConfigPda) || current.sourcingPlanId !== sourcingPlan.planId ||
+        current.sourcingPlanVersion !== sourcingPlan.planVersion || !bytesEqual(current.sourcingPlanHash, sourcingPlan.planHash) ||
+        current.liveness!.sourceCount !== 1 || current.liveness!.publicationSlot > clock.slot) {
+      throw new Error("MimirLiveNativeAdapterSpotSnapshotMismatch");
+    }
+  } else if (initialization === "existing-atomic-lite") {
     const current = snapshotHeader!;
     if (current.snapshotSource !== SnapshotSource.AtomicLite) {
       throw new Error("MimirLiveNativeAdapterSpotWouldReplaceNonAtomicLiteSnapshot");
@@ -1645,7 +1658,7 @@ async function buildMimirNativeAdapterSpotRefreshPlan(
     },
     membershipProof: native.membershipProof, programId,
   });
-  const second = createRefreshClassicAtomicLiteSnapshotV1Instruction({
+  const snapshotRefresh = {
     snapshot: feedSnapshotPda, feedConfig: feedConfigPda, registry: oracleRegistryPda,
     sourcingPlan: sourcingPlanPda,
     sources: [{ sourceConfig: sourceConfigPda, sourceRing: sourceRingPda }],
@@ -1657,10 +1670,14 @@ async function buildMimirNativeAdapterSpotRefreshPlan(
       expectedPlanHash: sourcingPlan.planHash,
     },
     programId,
-  });
+  };
+  const second = conditioned
+    ? createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...snapshotRefresh, refresh: { ...snapshotRefresh.refresh, proofs: [{ kind: 0 }] } })
+    : createRefreshClassicAtomicLiteSnapshotV1Instruction(snapshotRefresh);
   const firstRole = sourceConfig.adapterType === SourceAdapterType.RaydiumAmmV4
     ? "native-raydium-amm-v4" as const : "native-pumpswap" as const;
-  const proofDescriptor = `${firstRole}+atomic-lite-spot-snapshot` as
+  const secondRole = conditioned ? "mixed-degraded-snapshot" as const : "atomic-lite-spot-snapshot" as const;
+  const proofDescriptor = `${firstRole}+${secondRole}` as
     MimirNativeAdapterSpotRefreshPlan["proof"]["proofDescriptor"];
   const publicPlan = cloneAuthorityGraph<MimirNativeAdapterSpotRefreshPlan>({
     semantics: "spot-snapshot", initialization, profile, feedId,
@@ -1674,7 +1691,7 @@ async function buildMimirNativeAdapterSpotRefreshPlan(
       clockSlot: clock.slot, clockUnixTs: clock.unixTs,
     },
     expected, instructions: [first, second],
-    instructionRoles: [firstRole, "atomic-lite-spot-snapshot"], bridge: null,
+    instructionRoles: [firstRole, secondRole], bridge: null,
     proof: {
       mode: "native-adapter", observationKind: "spot", effectStatus: "planned",
       revisionBehavior: "advance", mimirRefreshInstructionOffset: 0,

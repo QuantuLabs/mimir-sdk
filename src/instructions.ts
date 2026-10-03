@@ -642,16 +642,26 @@ export function createRefreshClassicAtomicLiteSnapshotV1Instruction(args: {
   });
 }
 
+/** Conditioned (DEGRADED) bundle: zero payload of canonical length; only the program's conditioned branch accepts it. */
+export type MimirConditionedNativeProofV1 = Readonly<{ kind: 1 | 2 | 3; openingMode: "conditioned"; withToken2022: boolean }>;
+
 export interface RefreshClassicMixedBoundedSnapshotV1Args extends RefreshClassicAtomicLiteSnapshotV1Args {
-  proofs: readonly MimirMixedBoundedProofV1[];
+  proofs: readonly (MimirMixedBoundedProofV1 | MimirConditionedNativeProofV1)[];
 }
 
 export const MIXED_EXECUTION_OPENING_FLAG = 0x80;
 
-const isExecutionProof = (proof: MimirMixedBoundedProofV1) => "openingMode" in proof && proof.openingMode === "execution";
+const isExecutionProof = (proof: MimirMixedBoundedProofV1 | MimirConditionedNativeProofV1) => "openingMode" in proof && proof.openingMode === "execution";
 
-function encodeMixedProof(proof: MimirMixedBoundedProofV1): Buffer {
+const isConditionedProof = (proof: MimirMixedBoundedProofV1 | MimirConditionedNativeProofV1): proof is MimirConditionedNativeProofV1 => "openingMode" in proof && proof.openingMode === "conditioned";
+
+function encodeMixedProof(proof: MimirMixedBoundedProofV1 | MimirConditionedNativeProofV1): Buffer {
   if (proof.kind === 0 || proof.kind === 4 || proof.kind === 5 || proof.kind === 6 || proof.kind === 7 || proof.kind === 9 || proof.kind === 10) return Buffer.alloc(0);
+  if (isConditionedProof(proof)) {
+    const token2022 = proof.withToken2022;
+    if (typeof token2022 !== "boolean" || (proof.kind === 2 && token2022)) throw new Error("InvalidMixedBoundedProof");
+    return Buffer.alloc((proof.kind === 1 ? 70 : proof.kind === 2 ? 112 : 80) + (token2022 ? 49 : 0));
+  }
   if (isExecutionProof(proof)) {
     if (Object.keys(proof).some(key => key !== "kind" && key !== "openingMode")) throw new Error("InvalidMixedBoundedProof");
     return Buffer.alloc(0);
@@ -695,7 +705,7 @@ export function encodeRefreshClassicMixedBoundedSnapshotV1Data(args: RefreshClas
   if (natives.some(proof => isExecutionProof(proof) !== isExecutionProof(natives[0]!))) throw new Error("InvalidMixedBoundedNativeOpeningMode");
   return Buffer.concat([header, ...args.proofs.map(proof => {
     if (![0, 1, 2, 3, 4, 5, 6, 7, 9, 10].includes(proof.kind) || ("openingMode" in proof && proof.openingMode !== undefined &&
-        (proof.kind < 1 || proof.kind > 3 || (proof.openingMode !== "execution" && proof.openingMode !== "prepared"))))
+        (proof.kind < 1 || proof.kind > 3 || (proof.openingMode !== "execution" && proof.openingMode !== "prepared" && proof.openingMode !== "conditioned"))))
       throw new Error("InvalidMixedBoundedProofKind");
     const payload = encodeMixedProof(proof), entry = Buffer.alloc(3);
     entry[0] = isExecutionProof(proof) ? MIXED_EXECUTION_OPENING_FLAG | proof.kind : proof.kind;
@@ -704,7 +714,7 @@ export function encodeRefreshClassicMixedBoundedSnapshotV1Data(args: RefreshClas
 }
 
 /** Strict wire decoder. Adapter-version matching is checked against the authenticated source cohort. */
-export function decodeRefreshClassicMixedBoundedSnapshotV1Data(input: Uint8Array): RefreshClassicMixedBoundedSnapshotV1Args {
+export function decodeRefreshClassicMixedBoundedSnapshotV1Data(input: Uint8Array): RefreshClassicAtomicLiteSnapshotV1Args & { proofs: MimirMixedBoundedProofV1[] } {
   const data = Buffer.from(input);
   const invalid = (): never => { throw new Error("InvalidMixedBoundedInstructionData"); };
   if (data.length < 92 || data[0] !== 83) invalid();
