@@ -1691,7 +1691,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     ...(variant !== 0 ? { variant } : {}) };
   const reconciliation = reconcileStepReceipts({ draftHash: draft.draftHash, steps, receipts: args.receipts ?? [],
     observations: args.observations ?? [], observedSlot: context.slot });
-  if (variant !== 0 && receiptCount > 0 && reconciliation.steps.find(({ stepId }) => stepId === "classic:activate")?.state !== "finalized" &&
+  const activationState = reconciliation.steps.find(({ stepId }) => stepId === "classic:activate")?.state;
+  if (variant !== 0 && receiptCount > 0 && ["blocked", "reviewable", "failed", "expired"].includes(activationState ?? "reviewable") &&
       await isMimirBetaVariantOccupied({ ...occupancy, variant })) {
     betaError("VARIANT_TAKEN", "frozen feed variant was activated by another journey", feedId);
   }

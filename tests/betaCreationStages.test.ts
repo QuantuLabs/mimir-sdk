@@ -3340,6 +3340,16 @@ assert.ok(sampledPublish.accounts.every((account, index) => account.isWritable =
     (error: any) => error?.code === "INVALID_ARGUMENT" && /resolved before resume/.test(error.message));
   const drawn = await creationFixture(1, [governanceAuthority], "classic", addr(9), { variant: "new" });
   assert.ok(drawn.plan.variant! >= 1 && drawn.plan.feedId === await deriveMimirBetaClassicFeedId(addr(6), addr(2), drawn.plan.variant!));
+  const variantReceipt = await signedStageReceipt(v4242.next!);
+  assert.equal(variantReceipt.stepId, "classic:activate");
+  const resumeVariant = (observations: readonly never[]) => creationFixture(1, [governanceAuthority], "classic", addr(9), {
+    variant: 4242, frozenFeedId: expected, pools: v4242.selectedPools!, receipts: [variantReceipt], observations, preserveDraftPoolEvidence: true });
+  const ownPending = await resumeVariant([]);
+  assert.equal(ownPending.draftHash, v4242.draftHash, "own pending activation over initialized final PDAs is not VARIANT_TAKEN");
+  assert.equal(ownPending.reconciliation.action, "await-finality");
+  await assert.rejects(resumeVariant([{ state: "failed", stepId: variantReceipt.stepId, signature: variantReceipt.signature, observedSlot: 5n,
+    messageHash: variantReceipt.messageHash, rollback: "baseline-matched" } as never]),
+  (error: any) => error?.code === "VARIANT_TAKEN" && error.message.includes("another journey"));
 }
 
 console.log("beta creation-stage tests passed");
