@@ -1,4 +1,5 @@
 import { sha256 } from "@noble/hashes/sha256";
+import { validateFrontier } from "../frontier.js";
 import { address, getAddressEncoder } from "@solana/kit";
 
 export const MIMIR_SAMPLED_TEMPORAL_MODULE_V4 = Object.freeze({
@@ -334,13 +335,15 @@ export function decodeMimirSampledSource6Snapshot(data: Uint8Array): Readonly<{
 }> {
   const zero = (at: number, n: number) => data.subarray(at, at + n).every(x => x === 0);
   if (data.length !== 512 || !equal(data.subarray(0, 8), utf8("MIMIRSNP")) || data[107] !== 6 || data[104] !== 0 || data[105] !== 4 ||
-      data[106] !== 0 || data[429] === 0 || !zero(156, 32) || !zero(302, 32) || !zero(420, 9) || !zero(430, 42) || !zero(504, 8) ||
+      data[106] !== 0 || data[429] === 0 || !frontierOk(data) || !zero(302, 32) || !zero(420, 9) || !zero(430, 26) || !zero(504, 8) ||
       !equal(data.subarray(472, 504), MIMIR_SAMPLED_INTERVAL_MODEL_HASH)) throw new Error("InvalidSampledSource6Snapshot");
   const meanX64 = readUint(data, 200, 16), lowerX64 = readUint(data, 216, 16), upperX64 = readUint(data, 232, 16);
   if (lowerX64 <= 0n || lowerX64 > meanX64 || meanX64 > upperX64) throw new Error("InvalidSampledSource6Snapshot");
   return { meanX64, lowerX64, upperX64, confidenceBps: Number(readUint(data, 248, 2)), dispersionBps: Number(readUint(data, 250, 2)),
     effectiveSourceCount: data[429]! };
 }
+
+const frontierOk = (data: Uint8Array) => { try { validateFrontier(data); return true; } catch { return false; } };
 
 function orderedRoles<T extends MimirSampledDexRole>(roles: readonly T[]): readonly T[] {
   check(roles.every((role, index) => Number.isInteger(role.ordinal) && role.ordinal >= 6 && role.ordinal <= 255 &&

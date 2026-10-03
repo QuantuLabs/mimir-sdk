@@ -236,6 +236,11 @@ export function findSourceTemporalPda(
   );
 }
 
+export function findOnlyBWitnessPda(feedId: Uint8Array, programId = CANONICAL_MIMIR_PROGRAM_ID): [PublicKey, number] {
+  assertFeedId(feedId);
+  return findProgramAddressCached([Buffer.from("onlyb_witness"), Buffer.from(feedId)], programId);
+}
+
 export function findNativeTwapProofPda(
   feedId: Uint8Array,
   twapVersion: number,

@@ -52,7 +52,11 @@ export {
   mixedExecutionNativeTag77Positions,
   mixedExecutionNativeTailWidth,
   MIXED_EXECUTION_OPENING_FLAG,
+  createInitOnlyBWitnessV1Instruction,
+  createStrongOnlyBRefreshInstruction,
+  buildStrongOnlyBPublicationInstructions,
 } from "./instructions.js";
+export * from "./frontier.js";
 export type { RefreshClassicAtomicLiteSnapshotV1Args } from "./instructions.js";
 export type { RefreshClassicMixedBoundedSnapshotV1Args } from "./instructions.js";
 export type { MimirMixedBoundedProofV1, MimirMixedToken2022BindingV1, MimirMixedNativeOpeningMode } from "./types.js";

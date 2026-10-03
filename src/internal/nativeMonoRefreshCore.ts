@@ -1,5 +1,6 @@
 import type { Address } from "@solana/kit";
 import { sha256 } from "@noble/hashes/sha256";
+import { validateFrontier } from "../frontier.js";
 import { canonicalAddress, freshNumberRecord } from "./canonicalAuthority.js";
 import { decodeMimirSampledSource6Snapshot } from "./sampledTemporalCore.js";
 import { decodeMimirCurrentPointSource7Snapshot, MIMIR_CURRENT_POINT_SNAPSHOT_SOURCE_KIND, mimirTemporalModeFromSourceFlags,
@@ -2034,6 +2035,10 @@ export function decodeFeedSnapshotHeader(input: Uint8Array): FeedSnapshotHeader 
     capModelHash: bytes32(data, OFFSETS.capModelHash),
   };
 
+  if (header.status === SnapshotStatus.Fresh && [1, 5, 6, 7].includes(header.snapshotSource!) && (data[184] === 0x81 || data[184] === 0x82)) {
+    validateFrontier(data.subarray(0, FEED_SNAPSHOT_MIN_HEADER_LEN));
+    header.oldestSourceActivitySlot = 0n; header.twapShortEndSlot = 0n; header.twapMediumEndSlot = 0n; header.twapLongEndSlot = 0n;
+  }
   if (header.status === SnapshotStatus.Degraded) {
     if (data.length !== FEED_SNAPSHOT_MIN_HEADER_LEN) throw new Error("InvalidDegradedSnapshot");
     const { liveness, lastUsable } = validateDegradedSnapshot(data);

@@ -64,6 +64,8 @@ import {
   findFeedSnapshotPda,
   findOracleRegistryPda,
   findSourceTemporalPda,
+  findOnlyBWitnessPda,
+  findFeedConfigPda,
 } from "./pda.js";
 import { MIMIR_SAMPLED_SOURCE_ADAPTERS } from "./internal/sampledTemporalCore.js";
 import type {
@@ -640,6 +642,62 @@ export function createRefreshClassicAtomicLiteSnapshotV1Instruction(args: {
     ],
     data: encodeRefreshClassicAtomicLiteSnapshotV1Data(args.refresh),
   });
+}
+
+export function createInitOnlyBWitnessV1Instruction(args: {
+  payer: PublicKey;
+  feedId: Uint8Array;
+  programId?: PublicKey;
+}): TransactionInstruction {
+  if (args.feedId.length !== 32 || isZero32(args.feedId)) throw new Error("InvalidInitOnlyBWitnessV1Args");
+  const programId = args.programId ?? CANONICAL_MIMIR_PROGRAM_ID;
+  return new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: args.payer, isSigner: true, isWritable: true },
+      { pubkey: findOnlyBWitnessPda(args.feedId, programId)[0], isSigner: false, isWritable: true },
+      { pubkey: findFeedConfigPda(args.feedId, programId)[0], isSigner: false, isWritable: false },
+      { pubkey: SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.concat([Buffer.of(85), Buffer.from(args.feedId)]),
+  });
+}
+
+/** Strong OnlyB tag 82: the single-source legacy vector plus module R (find-derived, read-only) and witness W (writable). */
+export function createStrongOnlyBRefreshInstruction(args: {
+  snapshot: PublicKey;
+  feedConfig: PublicKey;
+  registry: PublicKey;
+  sourcingPlan: PublicKey;
+  sourceConfig: PublicKey;
+  sourceRing: PublicKey;
+  sourceIndex: number;
+  refresh: RefreshClassicAtomicLiteSnapshotV1Args;
+  programId?: PublicKey;
+}): TransactionInstruction {
+  if (args.refresh.sourceCount !== 1) throw new Error("InvalidStrongOnlyBRefreshAccountVector");
+  const programId = args.programId ?? CANONICAL_MIMIR_PROGRAM_ID;
+  const legacy = createRefreshClassicAtomicLiteSnapshotV1Instruction({ ...args, sources: [args], programId });
+  legacy.keys.push(
+    { pubkey: findSourceTemporalPda(args.refresh.feedId, args.sourceIndex, 1, programId)[0], isSigner: false, isWritable: false },
+    { pubkey: findOnlyBWitnessPda(args.refresh.feedId, programId)[0], isSigner: false, isWritable: true },
+  );
+  return legacy;
+}
+
+/** `[85?, 77, 82-strong]`: `InitOnlyBWitnessV1` is prepended when the witness account is absent. */
+export function buildStrongOnlyBPublicationInstructions(args: {
+  payer: PublicKey;
+  tag77: TransactionInstruction;
+  tag82: Parameters<typeof createStrongOnlyBRefreshInstruction>[0];
+  witnessExists: boolean;
+}): TransactionInstruction[] {
+  const strong = createStrongOnlyBRefreshInstruction(args.tag82);
+  return [
+    ...(args.witnessExists ? [] : [createInitOnlyBWitnessV1Instruction({ payer: args.payer, feedId: args.tag82.refresh.feedId, programId: args.tag82.programId })]),
+    args.tag77,
+    strong,
+  ];
 }
 
 /** Conditioned (DEGRADED) bundle: zero payload of canonical length; only the program's conditioned branch accepts it. */
