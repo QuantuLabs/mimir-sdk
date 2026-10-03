@@ -1696,6 +1696,9 @@ assert.equal(absentCollateral.accountMissing, true);
 assert.equal(absentCollateral.observedSlot, 5n);
 assert.match(absentCollateral.draftHash, /^[0-9a-f]{64}$/);
 assert.ok(Object.isFrozen(absentCollateral));
+assert.equal(absentCollateral.resolvedVariant, 0);
+assert.equal(absentCollateral.feedId, await deriveMimirBetaClassicFeedId(absentCollateral.selectedPools![0]!.baseMint, absentCollateral.selectedPools![0]!.quoteMint, 0));
+assert.ok(Object.isFrozen(absentCollateral.selectedPools) && Object.isFrozen(absentCollateral.selectedPools![0]));
 assert.deepEqual(absentCollateralCalls, { blockhash: 0, simulation: 0 }, "missing ATA preflight stops before blockhash and simulation");
 const lowCollateralCalls = { blockhash: 0, simulation: 0 };
 const lowCollateral = await creationFixture(1, [creator], "classic", addr(9), {

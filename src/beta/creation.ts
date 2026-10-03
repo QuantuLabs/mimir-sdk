@@ -509,6 +509,9 @@ function throwCollateralFundingRequired(args: {
   readonly draftHash: string;
   readonly requiredAmountRaw: bigint;
   readonly fundingCosts?: MimirBetaFundingCosts;
+  readonly resolvedVariant?: number;
+  readonly feedId?: Address;
+  readonly selectedPools?: readonly MimirBetaEligiblePool[];
 }): never {
   if (args.requiredAmountRaw < 0n || args.requiredAmountRaw > U64_MAX) {
     betaError("INVALID_ARGUMENT", "remaining activation tariffs overflow u64");
@@ -531,6 +534,9 @@ function throwCollateralFundingRequired(args: {
     observedSlot: args.context.slot,
     draftHash: args.draftHash,
     ...(args.fundingCosts ? { fundingCosts: args.fundingCosts } : {}),
+    ...(args.resolvedVariant !== undefined ? { resolvedVariant: args.resolvedVariant } : {}),
+    ...(args.feedId !== undefined ? { feedId: args.feedId } : {}),
+    ...(args.selectedPools !== undefined ? { selectedPools: args.selectedPools } : {}),
   });
 }
 
@@ -1697,7 +1703,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     betaError("VARIANT_TAKEN", "frozen feed variant was activated by another journey", feedId);
   }
   const step = steps.find((candidate) => candidate.stepId === reconciliation.nextStepId) ?? null;
-  if (!step || reconciliation.action !== "review-next-step" && reconciliation.action !== "retry-once") return { ...preparedBase({ draft, selectedPools: draftPools, plan, reconciliation, next: null }), ...warming };
+  if (!step || reconciliation.action !== "review-next-step" && reconciliation.action !== "retry-once") return { ...preparedBase({ draft, selectedPools: draftPools, plan, reconciliation, next: null }), ...warming, resolvedVariant: variant, feedId };
   const selectClassicStep = (candidate: MimirBetaPlanStep): FundingStepSelection & { readonly transientAddresses: readonly Address[] } => {
     let instructions: readonly MimirBetaInstruction[];
     let specs: readonly ExpectedTransitionSpec[];
@@ -1762,14 +1768,15 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
           ...(context.collateralAccount === null ? { externallyCreatedCollateralAccount: args.creatorCollateralTokenAccount } : {}) })
         : undefined;
       throwCollateralFundingRequired({ context, authority: args.authority, tokenAccount: args.creatorCollateralTokenAccount,
-        draftHash: draft.draftHash, requiredAmountRaw, ...(fundingCosts ? { fundingCosts } : {}) });
+        draftHash: draft.draftHash, requiredAmountRaw, ...(fundingCosts ? { fundingCosts } : {}),
+        resolvedVariant: variant, feedId, selectedPools: draftPools });
     }
   }
   const next = await prepareReview({ dependencies, contextSlot: context.slot, draftHash: draft.draftHash, plan, step, instructions, specs,
     transientAddresses, target });
   assertRetryReviewBinding({ action: reconciliation.action, receipts: args.receipts ?? [], next });
   const reviewedPlan = { ...plan, steps: plan.steps.map((candidate) => candidate.stepId === next.step.stepId ? next.step : candidate) };
-  return { ...preparedBase({ draft, selectedPools: draftPools, plan: reviewedPlan, reconciliation, next }), ...warming };
+  return { ...preparedBase({ draft, selectedPools: draftPools, plan: reviewedPlan, reconciliation, next }), ...warming, resolvedVariant: variant, feedId };
 }
 
 export async function prepareMimirBetaSimpleFeed(dependencies: CreationDependencies,

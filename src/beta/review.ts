@@ -555,6 +555,8 @@ export interface MimirBetaPreparedCreation {
   /** Present only for zero-fee AMM-v4/PumpSwap feeds: activation omits tag 82; publish with tag 83 kind 9 once ready. */
   readonly snapshot?: "warming";
   readonly readiness?: MimirSampledReadiness;
+  readonly resolvedVariant?: number;
+  readonly feedId?: Address;
 }
 
 export interface MimirBetaPreparedConfiguredCompositeActivation extends MimirBetaPreparedCreation {

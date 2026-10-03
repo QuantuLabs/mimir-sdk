@@ -1,4 +1,5 @@
 import type { Address } from "@solana/kit";
+import type { MimirBetaEligiblePool } from "./discovery.js";
 
 export type MimirBetaErrorCode =
   | "INVALID_ARGUMENT"
@@ -60,6 +61,9 @@ export interface MimirBetaCollateralFundingFacts {
   readonly observedSlot: bigint;
   readonly draftHash: string;
   readonly fundingCosts?: MimirBetaFundingCosts;
+  readonly resolvedVariant?: number;
+  readonly feedId?: Address;
+  readonly selectedPools?: readonly MimirBetaEligiblePool[];
 }
 
 export interface MimirBetaFundingCosts {
@@ -83,6 +87,9 @@ export class MimirBetaCollateralRequiredError extends MimirBetaError implements 
   readonly observedSlot: bigint;
   readonly draftHash: string;
   readonly fundingCosts?: MimirBetaFundingCosts;
+  readonly resolvedVariant?: number;
+  readonly feedId?: Address;
+  readonly selectedPools?: readonly MimirBetaEligiblePool[];
 
   constructor(facts: MimirBetaCollateralFundingFacts) {
     super("COLLATERAL_REQUIRED", "creator collateral balance cannot cover remaining activation burns", facts.tokenAccount);
@@ -98,8 +105,18 @@ export class MimirBetaCollateralRequiredError extends MimirBetaError implements 
     this.observedSlot = facts.observedSlot;
     this.draftHash = facts.draftHash;
     if (facts.fundingCosts) this.fundingCosts = Object.freeze({ ...facts.fundingCosts });
+    if (facts.resolvedVariant !== undefined) this.resolvedVariant = facts.resolvedVariant;
+    if (facts.feedId !== undefined) this.feedId = facts.feedId;
+    if (facts.selectedPools !== undefined) this.selectedPools = frozenCopy(facts.selectedPools);
     Object.freeze(this);
   }
+}
+
+function frozenCopy<T>(value: T): T {
+  if (typeof value !== "object" || value === null) return value;
+  if (ArrayBuffer.isView(value)) return (value as unknown as Uint8Array).slice() as T;
+  const copy = (Array.isArray(value) ? value.map(frozenCopy) : Object.fromEntries(Object.entries(value).map(([k, v]) => [k, frozenCopy(v)]))) as T;
+  return Object.freeze(copy);
 }
 
 export type MimirBetaProgramRejectionCode =
