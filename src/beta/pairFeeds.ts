@@ -1,5 +1,7 @@
 import type { Address } from "@solana/kit";
-import { deriveMimirBetaClassicFeedId, deriveMimirBetaFeedPdas } from "./abi.js";
+import { deriveMimirBetaClassicFeedId, deriveMimirBetaFeedPdas, deriveMimirBetaPda, recoverMimirBetaFeedVariant } from "./abi.js";
+import { addressBytes, base64, bytesAddress, utf8 } from "./bytes.js";
+import { decodeMimirClassicConfig } from "./codecs.js";
 import { betaError } from "./errors.js";
 import { readMimirBetaAccountCohort, type MimirBetaFinalizedRpc } from "./rpc.js";
 import type { MimirBetaAccount } from "./types.js";
@@ -58,4 +60,111 @@ export async function findFreeMimirBetaFeedVariant(args: {
   if (free.length === 0) betaError("VARIANT_UNAVAILABLE", "every drawn feed variant is occupied");
   if (free[0] === 0) return 0;
   return (args.preferProposalFree && free.find(args.preferProposalFree)) ?? free[0]!;
+}
+
+export interface MimirBetaPairFeed {
+  readonly feedId: Address;
+  readonly feedConfig: Address;
+  readonly variant: number;
+  readonly ticker: string | null;
+  readonly lifecycleState: number;
+  readonly riskTier: number;
+  readonly minSourceCount: number;
+  readonly minVenueCount: number;
+  readonly minCorrelationGroupCount: number;
+}
+
+/** Indexer `/internal/feeds` rows; only `feedConfig` and the pair are used, every row is re-authenticated on chain. */
+export interface MimirBetaIndexerFeedRow {
+  readonly feedConfig: string;
+  readonly baseMint: string;
+  readonly quoteMint: string;
+  readonly pairKey?: string;
+}
+
+/** Minimal `getProgramAccounts` surface (Kit shape, base64 encoding). */
+export interface MimirBetaProgramAccountsRpc {
+  getProgramAccounts(programId: Address, config: object): { send(): Promise<unknown> };
+}
+
+const memcmp = (offset: number, bytes: Uint8Array) => ({ memcmp: { offset: BigInt(offset), bytes: base64(bytes), encoding: "base64" } });
+
+async function programAccountAddresses(rpc: MimirBetaProgramAccountsRpc, programId: Address, filters: readonly object[]): Promise<Address[]> {
+  const rows = await rpc.getProgramAccounts(programId, { commitment: "finalized", encoding: "base64", dataSlice: { offset: 0, length: 0 }, filters }).send();
+  const list = Array.isArray(rows) ? rows : (rows as { value?: unknown }).value;
+  if (!Array.isArray(list)) betaError("RPC_CONTEXT_MISMATCH", "getProgramAccounts returned no list");
+  return list.map((row: { pubkey: Address }) => row.pubkey);
+}
+
+/** Fetches the indexer catalogue rows of one pair from `GET {url}/internal/feeds`. */
+export async function fetchMimirBetaIndexerPairFeeds(args: {
+  readonly url: string; readonly baseMint: Address; readonly quoteMint: Address; readonly fetch?: typeof globalThis.fetch;
+}): Promise<readonly MimirBetaIndexerFeedRow[]> {
+  const response = await (args.fetch ?? globalThis.fetch)(`${args.url.replace(/\/$/, "")}/internal/feeds`);
+  const body = await response.json() as { success?: boolean; data?: MimirBetaIndexerFeedRow[] };
+  if (!response.ok || body.success !== true || !Array.isArray(body.data)) betaError("RPC_CONTEXT_MISMATCH", "indexer feed catalogue unavailable");
+  return body.data.filter((row) => row.baseMint === args.baseMint && row.quoteMint === args.quoteMint);
+}
+
+/**
+ * Every authenticated classic feed of `(baseMint, quoteMint)`, ordered by SPEC 5.2. Candidates come from the indexer rows when given,
+ * else from getProgramAccounts; each is re-read, owner- and PDA-checked, decoded, and its variant recovered.
+ */
+export async function listMimirBetaPairFeeds(args: {
+  readonly rpc: MimirBetaFinalizedRpc & Partial<MimirBetaProgramAccountsRpc>; readonly programId: Address;
+  readonly baseMint: Address; readonly quoteMint: Address; readonly indexerFeeds?: readonly MimirBetaIndexerFeedRow[];
+}): Promise<readonly MimirBetaPairFeed[]> {
+  let candidates: Address[];
+  if (args.indexerFeeds) {
+    candidates = args.indexerFeeds.filter((row) => row.baseMint === args.baseMint && row.quoteMint === args.quoteMint).map((row) => row.feedConfig as Address);
+  } else {
+    if (!args.rpc.getProgramAccounts) betaError("INVALID_ARGUMENT", "pair feed listing needs an indexer or getProgramAccounts");
+    const pair = [memcmp(0, utf8("MIMIRCFG")), memcmp(48, addressBytes(args.baseMint)), memcmp(80, addressBytes(args.quoteMint))];
+    candidates = (await Promise.all([352, 320].map((dataSize) =>
+      programAccountAddresses(args.rpc as MimirBetaProgramAccountsRpc, args.programId, [{ dataSize: BigInt(dataSize) }, ...pair])))).flat();
+  }
+  candidates = [...new Set(candidates)];
+  if (candidates.length === 0) return [];
+  const read = await readMimirBetaAccountCohort(args.rpc, candidates, "finalized");
+  const feeds: MimirBetaPairFeed[] = [];
+  for (const [index, account] of read.value.entries()) {
+    if (!account || account.owner !== args.programId) continue;
+    let config;
+    try { config = decodeMimirClassicConfig(account.data, true); } catch { continue; }
+    if (config.baseMint !== args.baseMint || config.quoteMint !== args.quoteMint) continue;
+    const [pda] = await deriveMimirBetaPda({ programId: args.programId, seed: "feed_config", values: [addressBytes(config.feedId)] });
+    const variant = pda === candidates[index] ? recoverMimirBetaFeedVariant(args.baseMint, args.quoteMint, config.feedId) : null;
+    if (variant === null) continue;
+    const d = account.data;
+    feeds.push({ feedId: config.feedId, feedConfig: pda, variant, ticker: config.ticker, lifecycleState: d[117]!, riskTier: d[116]!,
+      minSourceCount: d[120]!, minVenueCount: d[121]!, minCorrelationGroupCount: d[122]! });
+  }
+  const bytes = (feed: MimirBetaPairFeed) => addressBytes(feed.feedId);
+  return feeds.sort((a, b) => Number(b.lifecycleState === ACTIVE) - Number(a.lifecycleState === ACTIVE) || b.riskTier - a.riskTier ||
+    b.minSourceCount - a.minSourceCount || b.minVenueCount - a.minVenueCount || b.minCorrelationGroupCount - a.minCorrelationGroupCount ||
+    Number(b.variant === 0) - Number(a.variant === 0) || compare(bytes(a), bytes(b)));
+}
+
+/** Source configs bound to `pool` (gPA `dataSize 384`, `MIMIRSRC`, `memcmp(136, pool)`), owner- and PDA-checked. */
+export async function findMimirBetaFeedsByPool(args: {
+  readonly rpc: MimirBetaFinalizedRpc & MimirBetaProgramAccountsRpc; readonly programId: Address; readonly pool: Address;
+}): Promise<readonly { readonly feedId: Address; readonly sourceConfig: Address; readonly sourceIndex: number }[]> {
+  const addresses = [...new Set(await programAccountAddresses(args.rpc, args.programId,
+    [{ dataSize: 384n }, memcmp(0, utf8("MIMIRSRC")), memcmp(136, addressBytes(args.pool))]))];
+  if (addresses.length === 0) return [];
+  const read = await readMimirBetaAccountCohort(args.rpc, addresses, "finalized");
+  const out = [];
+  for (const [index, account] of read.value.entries()) {
+    if (!account || account.owner !== args.programId || account.data.length !== 384) continue;
+    const feedId = bytesAddress(account.data.subarray(16, 48)); const sourceIndex = account.data[48]!;
+    const [pda] = await deriveMimirBetaPda({ programId: args.programId, seed: "source_config", values: [addressBytes(feedId), Uint8Array.of(sourceIndex)] });
+    if (pda === addresses[index] && bytesAddress(account.data.subarray(136, 168)) === args.pool) out.push({ feedId, sourceConfig: pda, sourceIndex });
+  }
+  return out;
+}
+
+const ACTIVE = 3;
+function compare(a: Uint8Array, b: Uint8Array): number {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i]! - b[i]!;
+  return 0;
 }

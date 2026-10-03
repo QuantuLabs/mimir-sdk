@@ -53,8 +53,8 @@ export interface MimirClassicConfig {
   readonly ticker: string | null;
 }
 
-export function decodeMimirClassicConfig(data: Uint8Array): MimirClassicConfig {
-  return decodeClassicConfig(data, false);
+export function decodeMimirClassicConfig(data: Uint8Array, allowV0 = false): MimirClassicConfig {
+  return decodeClassicConfig(data, allowV0);
 }
 
 function decodeClassicConfig(data: Uint8Array, allowV0: boolean): MimirClassicConfig {

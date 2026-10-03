@@ -6,7 +6,9 @@ import {
   MIMIR_BETA_PROPOSAL_OFFSETS, assertMimirBetaStateTuple, deriveMimirBetaClassicFeedId, deriveMimirBetaFeedPdas,
   encodeMimirBetaIdentityProposalData, readMimirBetaProposalVariant, recoverMimirBetaFeedVariant,
 } from "../src/beta/abi.js";
-import { findFreeMimirBetaFeedVariant, isMimirBetaVariantOccupied, deriveMimirBetaVariantFinalPdas } from "../src/beta/pairFeeds.js";
+import { findFreeMimirBetaFeedVariant, isMimirBetaVariantOccupied, deriveMimirBetaVariantFinalPdas, listMimirBetaPairFeeds,
+  findMimirBetaFeedsByPool, fetchMimirBetaIndexerPairFeeds } from "../src/beta/pairFeeds.js";
+import { deriveMimirBetaPda } from "../src/beta/abi.js";
 import { TEST_FEED_ID, buildTestFeedId } from "../src/fixtures.js";
 import { canonicalMintPairFeedId, deriveMintPairFeedId, recoverMintPairFeedVariant } from "../src/mintOracle.js";
 
@@ -93,4 +95,60 @@ await assert.rejects(findFreeMimirBetaFeedVariant({ rpc: rpcWith(() => acct(prog
 assert.equal(await findFreeMimirBetaFeedVariant({ rpc: rpcWith(() => null), ...pair, allowV0: false, indexerOccupied: [1, 2], randomU16: seq([1, 2, 3]) }), 3);
 assert.deepEqual(buildTestFeedId(), TEST_FEED_ID);
 assert.equal(recoverMintPairFeedVariant(new PublicKey(Buffer.alloc(32, 10)), usdc, buildTestFeedId(4242)), 4242);
+
+// Realistic program-owned accounts: classic feed configs at their PDAs and a source config bound to a pool.
+const classicConfig = (feedId: Address, version: 0 | 1, riskTier: number, minSources: number) => {
+  const d = new Uint8Array(version === 1 ? 352 : 320); const view = new DataView(d.buffer);
+  d.set(Buffer.from("MIMIRCFG")); view.setUint16(8, version, true); view.setUint16(10, d.length, true);
+  d.set(new PublicKey(feedId).toBytes(), 16); d.set(sol.toBytes(), 48); d.set(usdc.toBytes(), 80);
+  d[116] = riskTier; d[117] = 3; d[118] = 9; d[119] = 6; d[120] = minSources; d[121] = 1; d[122] = 1; d[312] = 255;
+  if (version === 1) d.fill(9, 320, 352);
+  return d;
+};
+const accounts = new Map<Address, { owner: string; data: Uint8Array }>();
+const ids = new Map<number, Address>();
+for (const [variant, version, tier, minSources] of [[0, 0, 1, 1], [7, 1, 3, 1], [4242, 1, 3, 2]] as const) {
+  const feedId = await deriveMimirBetaClassicFeedId(pair.baseMint, pair.quoteMint, variant); ids.set(variant, feedId);
+  accounts.set((await deriveMimirBetaFeedPdas({ programId, feedId })).feed[0], { owner: programId, data: classicConfig(feedId, version, tier, minSources) });
+}
+const spoofAt = b58(new Uint8Array(32).fill(77)), foreignOwner = b58(new Uint8Array(32).fill(78));
+accounts.set(spoofAt, { owner: programId, data: classicConfig(ids.get(7)!, 1, 3, 9) });
+const foreignFeed = await deriveMimirBetaClassicFeedId(pair.baseMint, pair.quoteMint, 99);
+const foreignPda = (await deriveMimirBetaFeedPdas({ programId, feedId: foreignFeed })).feed[0];
+accounts.set(foreignPda, { owner: foreignOwner, data: classicConfig(foreignFeed, 1, 3, 9) });
+const pool = b58(new Uint8Array(32).fill(55));
+const [sourcePda] = await deriveMimirBetaPda({ programId, seed: "source_config", values: [new PublicKey(ids.get(7)!).toBytes(), Uint8Array.of(0)] });
+{ const d = new Uint8Array(384); d.set(Buffer.from("MIMIRSRC")); d.set(new PublicKey(ids.get(7)!).toBytes(), 16); d.set(new PublicKey(pool).toBytes(), 136);
+  accounts.set(sourcePda, { owner: programId, data: d }); accounts.set(b58(new Uint8Array(32).fill(79)), { owner: programId, data: d }); }
+const gpaCalls: any[] = [];
+const realRpc = {
+  getMultipleAccounts: (addresses: readonly Address[]) => ({ send: async () => ({ context: { slot: 10n }, value: addresses.map((a) => {
+    const entry = accounts.get(a);
+    return entry ? { owner: entry.owner, executable: false, lamports: 1n, data: [Buffer.from(entry.data).toString("base64"), "base64"] } : null;
+  }) }) }),
+  getProgramAccounts: (_program: Address, config: any) => ({ send: async () => {
+    gpaCalls.push(config);
+    const size = Number(config.filters[0].dataSize);
+    return [...accounts.entries()].filter(([, entry]) => entry.data.length === size).map(([pubkey]) => ({ pubkey }));
+  } }),
+} as never;
+const listed = await listMimirBetaPairFeeds({ rpc: realRpc, ...pair });
+assert.deepEqual(listed.map((feed) => feed.variant), [4242, 7, 0], "SPEC 5.2 order; spoofed address and foreign owner dropped");
+assert.deepEqual(gpaCalls.map((c) => Number(c.filters[0].dataSize)), [352, 320]);
+assert.deepEqual(gpaCalls[0].filters.slice(1).map((f: any) => Number(f.memcmp.offset)), [0, 48, 80]);
+const rows = [...accounts.keys()].map((feedConfig) => ({ feedConfig, baseMint: pair.baseMint, quoteMint: pair.quoteMint }));
+const fetched = await fetchMimirBetaIndexerPairFeeds({ url: "http://indexer/", ...pair,
+  fetch: (async (url: string) => { assert.equal(url, "http://indexer/internal/feeds");
+    return { ok: true, json: async () => ({ success: true, data: [...rows, { feedConfig: spoofAt, baseMint: pair.quoteMint, quoteMint: pair.baseMint }] }) }; }) as never });
+assert.equal(fetched.length, rows.length);
+gpaCalls.length = 0;
+assert.deepEqual(await listMimirBetaPairFeeds({ rpc: realRpc, ...pair, indexerFeeds: fetched }), listed);
+assert.equal(gpaCalls.length, 0, "indexer path issues no getProgramAccounts");
+assert.deepEqual(await findMimirBetaFeedsByPool({ rpc: realRpc, programId, pool }), [{ feedId: ids.get(7)!, sourceConfig: sourcePda, sourceIndex: 0 }]);
+assert.equal(await isMimirBetaVariantOccupied({ rpc: realRpc, ...pair, variant: 4242 }), true);
+assert.equal(await isMimirBetaVariantOccupied({ rpc: realRpc, ...pair, variant: 99 }), true, "foreign-owned final PDA still occupies");
+assert.equal(await isMimirBetaVariantOccupied({ rpc: realRpc, ...pair, variant: 8 }), false);
+assert.equal(await findFreeMimirBetaFeedVariant({ rpc: realRpc, ...pair, allowV0: true, randomU16: seq([7, 4242, 99, 8, 9, 10, 11, 12]) }), 8);
+assert.equal(await findFreeMimirBetaFeedVariant({ rpc: realRpc, ...pair, allowV0: false, indexerOccupied: listed.map((f) => f.variant),
+  randomU16: seq([7, 4242, 5]) }), 5);
 console.log("multi-feed variant tests passed");
