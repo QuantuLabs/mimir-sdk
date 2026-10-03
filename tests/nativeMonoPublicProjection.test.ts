@@ -2150,7 +2150,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
     const sentinel=new Uint8Array(640); sentinel.set(new TextEncoder().encode("MIMIRTWP")); const view=new DataView(sentinel.buffer);
     view.setUint16(10,640,true); sentinel.set(addressBytes(feedId),16); sentinel[TWAP_OFFSETS.status]=2; sentinel.set(planHash,TWAP_OFFSETS.selectedPlanHash);
     writeU64(sentinel,TWAP_OFFSETS.sourceSetRevision,1n); sentinel[TWAP_OFFSETS.bump]=twapData[TWAP_OFFSETS.bump]; if (!options.historicalTwap) put(first.pdas.twap[0],sentinel);
-    const atomic=Uint8Array.from(snapshotData); writeU64(atomic,OFFSETS.snapshotRevision,1n); atomic[OFFSETS.snapshotSource]=SnapshotSource.AtomicLite; put(first.pdas.snapshot[0],atomic);
+    const atomic=Uint8Array.from(snapshotData); writeU64(atomic,OFFSETS.snapshotRevision,1n); atomic[OFFSETS.snapshotSource]=SnapshotSource.AtomicLite; for (const offset of [OFFSETS.oldestSourceActivitySlot, OFFSETS.twapShortEndSlot, OFFSETS.twapMediumEndSlot, OFFSETS.twapLongEndSlot]) writeU64(atomic, offset, 0n); put(first.pdas.snapshot[0],atomic);
   }
   if (options.mixedPredecessor) {
     const row = rows.get(first.pdas.snapshot[0])!, data = Uint8Array.from(row.data);

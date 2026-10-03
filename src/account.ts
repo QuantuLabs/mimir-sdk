@@ -232,10 +232,10 @@ export function verifyFeedSnapshotAccount(args: {
     const expectedPriceLowerX64 = twapHeader.twapShortX64 - confidenceDelta;
     const expectedPriceUpperX64 = twapHeader.twapShortX64 + confidenceDelta;
     if (
-      header.twapShortEndSlot !== twapHeader.shortEndSlot ||
-      header.twapMediumEndSlot !== twapHeader.mediumEndSlot ||
-      header.twapLongEndSlot !== twapHeader.longEndSlot ||
-      header.oldestSourceActivitySlot !== twapHeader.sourceActivitySlotMin ||
+      (![1, 5, 6, 7].includes(header.snapshotSource) && (header.twapShortEndSlot !== twapHeader.shortEndSlot ||
+        header.twapMediumEndSlot !== twapHeader.mediumEndSlot ||
+        header.twapLongEndSlot !== twapHeader.longEndSlot ||
+        header.oldestSourceActivitySlot !== twapHeader.sourceActivitySlotMin)) ||
       header.priceX64 !== twapHeader.twapShortX64 ||
       expectedPriceLowerX64 <= 0n ||
       expectedPriceUpperX64 > (1n << 128n) - 1n ||

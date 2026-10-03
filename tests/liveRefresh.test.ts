@@ -121,23 +121,16 @@ function recurringNativeFixture(adapterType: number, mutateSnapshot?: (data: Buf
     data.writeBigUInt64LE(TEST_SNAPSHOT_SLOT, OFFSETS.spotSlot);
     data.writeBigUInt64LE(TEST_SNAPSHOT_SLOT, OFFSETS.oldestSourceObservedSlot);
     const onlyB = adapterType === SourceAdapterType.MeteoraDammV2;
+    data.writeBigUInt64LE(0n, OFFSETS.oldestSourceActivitySlot);
+    for (const offset of [OFFSETS.twapShortEndSlot, OFFSETS.twapMediumEndSlot, OFFSETS.twapLongEndSlot]) {
+      data.writeBigUInt64LE(0n, offset);
+    }
     if (onlyB) {
-      if (atomicLiteOnlyB) {
-        data.writeBigUInt64LE(0n, OFFSETS.oldestSourceActivitySlot);
-        for (const offset of [OFFSETS.twapShortEndSlot, OFFSETS.twapMediumEndSlot, OFFSETS.twapLongEndSlot]) {
-          data.writeBigUInt64LE(0n, offset);
-        }
-      }
       const priceX64 = data.readBigUInt64LE(OFFSETS.priceX64) |
         (data.readBigUInt64LE(OFFSETS.priceX64 + 8) << 64n);
       const confidenceDelta = (priceX64 * 15n + 9_999n) / 10_000n;
       writeU128(data, OFFSETS.priceLowerX64, priceX64 - confidenceDelta);
       writeU128(data, OFFSETS.priceUpperX64, priceX64 + confidenceDelta);
-    } else {
-      data.writeBigUInt64LE(0n, OFFSETS.oldestSourceActivitySlot);
-      for (const offset of [OFFSETS.twapShortEndSlot, OFFSETS.twapMediumEndSlot, OFFSETS.twapLongEndSlot]) {
-        data.writeBigUInt64LE(0n, offset);
-      }
     }
     data[OFFSETS.sourceCount] = 1;
     data[OFFSETS.venueCount] = 1;

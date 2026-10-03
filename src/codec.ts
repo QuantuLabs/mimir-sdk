@@ -1400,8 +1400,10 @@ export function verifySnapshotHeader(
   if (policy.clockSlot - header.snapshotSlot > BigInt(policy.maxSnapshotAgeSlots)) {
     throw new Error("StaleSnapshot");
   }
-  if (header.oldestSourceActivitySlot > policy.clockSlot) throw new Error("StaleSourceActivity");
+  const activityClock = ![1, 5, 6, 7].includes(header.snapshotSource);
+  if (activityClock && header.oldestSourceActivitySlot > policy.clockSlot) throw new Error("StaleSourceActivity");
   if (
+    activityClock &&
     policy.clockSlot - header.oldestSourceActivitySlot >
     BigInt(policy.maxSourceActivityAgeSlots)
   ) {
@@ -1472,10 +1474,11 @@ export function verifyFeedConfigForSnapshot(
   if (policy.clockSlot - snapshot.snapshotSlot > BigInt(feedConfig.maxSnapshotAgeSlots)) {
     throw new Error("StaleSnapshot");
   }
-  if (snapshot.oldestSourceActivitySlot > policy.clockSlot) {
+  if (![1, 5, 6, 7].includes(snapshot.snapshotSource) && snapshot.oldestSourceActivitySlot > policy.clockSlot) {
     throw new Error("StaleSourceActivity");
   }
   if (
+    ![1, 5, 6, 7].includes(snapshot.snapshotSource) &&
     policy.clockSlot - snapshot.oldestSourceActivitySlot >
     BigInt(feedConfig.maxSourceActivityAgeSlots)
   ) {
@@ -1531,10 +1534,11 @@ export function verifySourcingPlanForSnapshot(
     throw new Error("InsufficientCorrelationGroupCount");
   }
   if (snapshot.dispersionBps > plan.maxDispersionBps) throw new Error("DispersionTooWide");
-  if (snapshot.oldestSourceActivitySlot > policy.clockSlot) {
+  if (![1, 5, 6, 7].includes(snapshot.snapshotSource) && snapshot.oldestSourceActivitySlot > policy.clockSlot) {
     throw new Error("StaleSourceActivity");
   }
   if (
+    ![1, 5, 6, 7].includes(snapshot.snapshotSource) &&
     policy.clockSlot - snapshot.oldestSourceActivitySlot >
     BigInt(plan.maxSourceActivityAgeSlots)
   ) {

@@ -2035,14 +2035,24 @@ export function decodeFeedSnapshotHeader(input: Uint8Array): FeedSnapshotHeader 
     capModelHash: bytes32(data, OFFSETS.capModelHash),
   };
 
-  if (header.status === SnapshotStatus.Fresh && [1, 5, 6, 7].includes(header.snapshotSource!) && (data[184] === 0x81 || data[184] === 0x82)) {
+  validateEnum(header.status, SnapshotStatus.Halted);
+  validateEnum(header.routeabilityStatus, RouteabilityStatus.Disabled);
+  validateEnum(header.riskTier, RiskTier.TierA);
+  if (![SnapshotSource.MixedBounded, SnapshotSource.Sampled, MIMIR_CURRENT_POINT_SNAPSHOT_SOURCE_KIND].includes(header.snapshotSource)) {
+    validateEnum(header.snapshotSource, SnapshotSource.Emergency);
+  }
+  validateEnum(header.freshnessProfile, FreshnessProfile.AnchorChecked);
+  validateEnum(header.planProfile, PlanProfile.Deep);
+  validateEnum(header.quoteStatus, QuoteStatus.Unknown);
+  validateEnum(header.anchorProvider, AnchorProvider.NativeOnlyException);
+  validateEnum(header.anchorStatus, AnchorStatus.InvalidVerification);
+  if (header.status === SnapshotStatus.Fresh && [1, 5, 6].includes(header.snapshotSource)) {
     validateFrontier(data.subarray(0, FEED_SNAPSHOT_MIN_HEADER_LEN));
-    header.oldestSourceActivitySlot = 0n; header.twapShortEndSlot = 0n; header.twapMediumEndSlot = 0n; header.twapLongEndSlot = 0n;
   }
   if (header.status === SnapshotStatus.Degraded) {
     if (data.length !== FEED_SNAPSHOT_MIN_HEADER_LEN) throw new Error("InvalidDegradedSnapshot");
     const { liveness, lastUsable } = validateDegradedSnapshot(data);
-    return { ...header, liveness, lastUsable };
+    return { ...withoutBlockClocks(header), liveness, lastUsable };
   }
   if (header.snapshotSource === SnapshotSource.Sampled) {
     decodeMimirSampledSource6Snapshot(data);
@@ -2053,11 +2063,11 @@ export function decodeFeedSnapshotHeader(input: Uint8Array): FeedSnapshotHeader 
         header.sourceCount === 0 || header.sourceCount > MAX_TWAP_AGGREGATION_SOURCES || header.venueCount === 0 ||
         header.venueCount > header.sourceCount || header.correlationGroupCount === 0 || header.correlationGroupCount > header.sourceCount ||
         header.effectiveSourceCount > header.sourceCount || header.confidenceBps === 0 || header.confidenceBps > 10_000 ||
-        header.dispersionBps > 10_000 || header.priceX64 > M01_PRICE_MAX_X64 ||         header.sourceMask >> 5n !== 0n || bitCountU64(header.sourceMask) !== header.sourceCount ||
+        header.dispersionBps > 10_000 || header.priceX64 > M01_PRICE_MAX_X64 || header.sourceMask >> 5n !== 0n ||
         header.validUntilSlot < header.snapshotSlot || header.snapshotRevision === 0n) {
       throw new Error("InvalidSampledSource6Snapshot");
     }
-    return header;
+    return withoutBlockClocks(header);
   }
   if (header.snapshotSource === MIMIR_CURRENT_POINT_SNAPSHOT_SOURCE_KIND) {
     decodeMimirCurrentPointSource7Snapshot(data);
@@ -2071,23 +2081,13 @@ export function decodeFeedSnapshotHeader(input: Uint8Array): FeedSnapshotHeader 
         header.validUntilSlot < header.snapshotSlot || header.snapshotRevision === 0n) {
       throw new Error("InvalidCurrentPointSource7Snapshot");
     }
-    return header;
+    return withoutBlockClocks(header);
   }
-  validateEnum(header.status, SnapshotStatus.Halted);
-  validateEnum(header.routeabilityStatus, RouteabilityStatus.Disabled);
-  validateEnum(header.riskTier, RiskTier.TierA);
-  if (header.snapshotSource !== SnapshotSource.MixedBounded) validateEnum(header.snapshotSource, SnapshotSource.Emergency);
-  else if (data.length !== FEED_SNAPSHOT_MIN_HEADER_LEN || header.status !== SnapshotStatus.Fresh ||
-      header.oldestSourceActivitySlot !== 0n || header.twapShortEndSlot !== 0n ||
-      header.twapMediumEndSlot !== 0n || header.twapLongEndSlot !== 0n || header.coverageRatioBps !== 10000 ||
-      header.priceLowerX64 <= 0n || header.priceLowerX64 > header.priceX64 || header.priceX64 > header.priceUpperX64) {
+  if (header.snapshotSource === SnapshotSource.MixedBounded && (data.length !== FEED_SNAPSHOT_MIN_HEADER_LEN || header.status !== SnapshotStatus.Fresh ||
+      header.coverageRatioBps !== 10000 ||
+      header.priceLowerX64 <= 0n || header.priceLowerX64 > header.priceX64 || header.priceX64 > header.priceUpperX64)) {
     throw new Error("InvalidMixedBoundedSnapshot");
   }
-  validateEnum(header.freshnessProfile, FreshnessProfile.AnchorChecked);
-  validateEnum(header.planProfile, PlanProfile.Deep);
-  validateEnum(header.quoteStatus, QuoteStatus.Unknown);
-  validateEnum(header.anchorProvider, AnchorProvider.NativeOnlyException);
-  validateEnum(header.anchorStatus, AnchorStatus.InvalidVerification);
   if (
     header.sourceCount === 0 ||
     header.sourceCount > MAX_TWAP_AGGREGATION_SOURCES ||
@@ -2120,7 +2120,13 @@ export function decodeFeedSnapshotHeader(input: Uint8Array): FeedSnapshotHeader 
     throw new Error("InvalidSnapshot");
   }
 
-  return header;
+  return withoutBlockClocks(header);
+}
+
+function withoutBlockClocks<T extends FeedSnapshotHeader>(header: T): T {
+  return [1, 5, 6, 7].includes(header.snapshotSource)
+    ? { ...header, oldestSourceActivitySlot: 0n, twapShortEndSlot: 0n, twapMediumEndSlot: 0n, twapLongEndSlot: 0n }
+    : header;
 }
 
 export function validateEnum(value: number, maxInclusive: number): void {
