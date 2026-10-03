@@ -1,6 +1,9 @@
+import type { MimirLastUsable, MimirRingStamp, MimirSnapshotLiveness } from "./liveness.js";
 export type Bytes32 = Uint8Array;
 
 export interface FeedSnapshotHeader {
+  liveness?: MimirSnapshotLiveness;
+  lastUsable?: MimirLastUsable | null;
   feedId: Bytes32;
   feedConfig: Bytes32;
   registryEpoch: bigint;
@@ -491,6 +494,7 @@ export interface SourceCapEntryV2 {
 }
 
 export interface SourceObservationRingHeader {
+  stamp?: MimirRingStamp;
   feedId: Bytes32;
   sourceIndex: number;
   status: number;

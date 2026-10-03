@@ -23,6 +23,7 @@ import type { DammReserveTemporalModuleV3, CpmmQuietTemporalAnchorV2, CpmmQuietT
 import type { MimirMixedBoundedProofV1 } from "../types.js";
 import { Q64, squareQ64ToX64, ratioToX64, pow10U128 } from "../math.js";
 import { parseToken2022ClmmMint, parseToken2022ClmmVault, type Token2022ClmmAccount } from "../token2022Clmm.js";
+import { readMimirRingStamp, validateDegradedSnapshot, withoutMimirRingStamp } from "../liveness.js";
 const SOURCE_RING_V1_HEADER_LEN = 544;
 const SOURCE_RING_MAGIC = utf8("MIMIRRNG");
 const VERSION_V0 = 0;
@@ -482,7 +483,9 @@ function decodeMimirBrowserSourceRingV1WithDammTail(input: Uint8Array): {
   ring: SourceObservationRingV1Header;
   dammOnlyBTail: DammOnlyBIntervalTailV1 | null;
 } {
-  const data = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  const stamped = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  const stamp = stamped.length === SOURCE_RING_V1_HEADER_LEN ? readMimirRingStamp(stamped) : undefined;
+  const data = stamp ? withoutMimirRingStamp(stamped) : stamped;
   const legacy = data.length === SOURCE_RING_V1_HEADER_LEN &&
     eqBytes(data.subarray(RING_OFFSETS.magic, RING_OFFSETS.magic + 8), SOURCE_RING_MAGIC) &&
     readU16(data, RING_OFFSETS.version) === VERSION_V0 &&
@@ -493,6 +496,7 @@ function decodeMimirBrowserSourceRingV1WithDammTail(input: Uint8Array): {
   const common = decodeMimirBrowserSourceRingFields(data);
   const ring: SourceObservationRingV1Header = {
     ...common,
+    stamp,
     windowFlags: data[RING_OFFSETS.windowFlags],
     activeMaxConfidenceBps: readU16(data, RING_OFFSETS.activeMaxConfidenceBps),
     activeMaxSpreadBps: readU16(data, RING_OFFSETS.activeMaxSpreadBps),
@@ -719,6 +723,7 @@ export function decodeMimirBrowserSourceRingV1Sentinel(input: Uint8Array, expect
   selectedPlanHash: Uint8Array; bump: number; sourceWeightBps: number; routeCorrelationGroup: number;
 }): SourceObservationRingHeader {
   if (input.length !== SOURCE_RING_V1_HEADER_LEN) throw new Error("InvalidSourceRing");
+  const stamp = readMimirRingStamp(input);
   const canonical = new Uint8Array(SOURCE_RING_V1_HEADER_LEN), canonicalView = view(canonical);
   canonical.set(SOURCE_RING_MAGIC, RING_OFFSETS.magic);
   canonicalView.setUint16(RING_OFFSETS.version, VERSION_V0, true);
@@ -737,8 +742,8 @@ export function decodeMimirBrowserSourceRingV1Sentinel(input: Uint8Array, expect
   canonical[RING_OFFSETS.bump] = expected.bump;
   canonicalView.setUint16(RING_OFFSETS.sourceWeightBps, expected.sourceWeightBps, true);
   canonicalView.setUint16(RING_OFFSETS.routeCorrelationGroup, expected.routeCorrelationGroup, true);
-  if (!eqBytes(input, canonical)) throw new Error("InvalidSourceRing");
-  return decodeMimirBrowserSourceRingFields(input);
+  if (!eqBytes(withoutMimirRingStamp(input), canonical)) throw new Error("InvalidSourceRing");
+  return { ...decodeMimirBrowserSourceRingFields(input), stamp };
 }
 const MIMIR_NATIVE_SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
 const SnapshotStatus = {
@@ -2021,6 +2026,11 @@ export function decodeFeedSnapshotHeader(input: Uint8Array): FeedSnapshotHeader 
     capModelHash: bytes32(data, OFFSETS.capModelHash),
   };
 
+  if (header.status === SnapshotStatus.Degraded) {
+    if (data.length !== FEED_SNAPSHOT_MIN_HEADER_LEN) throw new Error("InvalidDegradedSnapshot");
+    const { liveness, lastUsable } = validateDegradedSnapshot(data);
+    return { ...header, liveness, lastUsable };
+  }
   if (header.snapshotSource === SnapshotSource.Sampled) {
     decodeMimirSampledSource6Snapshot(data);
     if (data.length !== FEED_SNAPSHOT_MIN_HEADER_LEN || header.spotSlot !== header.oldestSourceObservedSlot ||
