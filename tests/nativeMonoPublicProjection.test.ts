@@ -1799,7 +1799,8 @@ await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection, com
 
 
 // N79 F1–F4: complete public-envelope fixtures use real discovery, compilation and post-state verification.
-async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boolean; quorum?: number;
+let lastF1: any = null;
+async function correctedMultiEnvelope(options: { requireFrontierRecordEligible?: boolean; noop?: boolean; changed?: boolean; quorum?: number;
   mixed?: boolean; bounded?: boolean; unmatchedRoot?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
   simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; idleDlmm?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean; execution?: boolean; nativeWrite?: boolean; nativeWriteAll?: boolean; nativeOwner?: boolean; nativeVault?: 0 | 32; cpmmUpgradeAuthority?: boolean; dlmmUpgradeAuthority?: "before" | "all"; execution54?: boolean; codecRefusal?: boolean } = {}) {
   const contextSlot = options.reserveV3 ? 446192692n : BigInt(capture.contextSlot);
@@ -2256,7 +2257,7 @@ async function correctedMultiEnvelope(options: { noop?: boolean; changed?: boole
   if (options.changed) { const changed=Uint8Array.from(twapData); changed[TWAP_OFFSETS.maxConfidenceBps]^=1; post.set(first.pdas.twap[0],{...post.get(first.pdas.twap[0])!,data:changed}); }
   if (options.corruptOwner) post.set(artifacts.artifacts[1]!.sourceConfig,{...post.get(artifacts.artifacts[1]!.sourceConfig)!,owner:payer});
   if (options.corruptRoot) { const changed=Uint8Array.from(post.get(first.pdas.sourcingPlan[0])!.data); changed[PLAN_OFFSETS.sourceSetHash]^=1; post.set(first.pdas.sourcingPlan[0],{...post.get(first.pdas.sourcingPlan[0])!,data:changed}); }
-  const feeds: Array<{ feedId: Uint8Array; proofRequirement?: "mixed-bounded-v1"; nativeOpeningMode?: "execution" }> = [{feedId:addressBytes(feedId), ...(options.bounded && !options.ordinaryCpmmSplit && !options.scalarFresh ? { proofRequirement: "mixed-bounded-v1" as const } : {}), ...(options.execution ? { nativeOpeningMode: "execution" as const } : {})}];
+  const feeds: Array<{ feedId: Uint8Array; proofRequirement?: "mixed-bounded-v1"; nativeOpeningMode?: "execution"; requireFrontierRecordEligible?: boolean }> = [{feedId:addressBytes(feedId), ...(options.bounded && !options.ordinaryCpmmSplit && !options.scalarFresh ? { proofRequirement: "mixed-bounded-v1" as const } : {}), ...(options.execution ? { nativeOpeningMode: "execution" as const } : {}), ...(options.requireFrontierRecordEligible ? { requireFrontierRecordEligible: true } : {})}];
   if(options.mixed) { for(const [key,row] of pre) if(!rows.has(key)) rows.set(key,row); for(let index=0;index<postAddresses.length;index++){const row=account(index);if(!post.has(row.address))post.set(row.address,row);} feeds.push({feedId:decodeSourceConfigHeader(account(15).data).feedId}); }
   if(options.missingPool) rows.delete(pools[0].pool);
   // Native kind-2 producer poststate: flags 7 (V2 bounded) ring for the fresh CPMM bracket (fixture spot equals the cohort price).
@@ -2308,8 +2309,21 @@ if((options.execution54 && simulations===1) || (options.codecRefusal && lastIx>=
 }
 if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Number(contextSlot)},value:{err:options.simulationErr?{InstructionError:[4,{Custom:15}]}:null,logs:[],unitsConsumed:300000,
       accounts:args[1].accounts.addresses.map((key:Address)=>post.has(key)?rpcValue(post.get(key)!):null)}}};}};
-  const envelope=await buildMimirExistingFeedLiveRefreshEnvelope({connection:connection as any,
+  const build=()=>buildMimirExistingFeedLiveRefreshEnvelope({connection:connection as any,
     profile:resolveMimirProgramProfile({cluster:"localnet",programId:new PublicKey(programId)}),payer:new PublicKey(payer),feeds});
+  // Program model: the tag-83 writer publishes the F1 block (and the source-6 floor); adopt only those bytes from the SDK prediction.
+  const envelope=await build().catch(async (error: any) => {
+    const row=post.get(first.pdas.snapshot[0]); if(!error?.expected||!row||!options.bounded)throw error;
+    const data=Uint8Array.from(row.data); data.set(error.expected.subarray(156,188),156); if(data[OFFSETS.snapshotSource]===6)data.set(error.expected.subarray(456,472),456);
+    const { decodePublicationBlock, frontierBindTag } = await import("../src/frontier.js");
+    const block=decodePublicationBlock(data) as any;
+    assert.equal(block.kind,"f1"); assert.deepEqual([...block.bindTag],[...frontierBindTag(feedData,planData)]);
+    post.set(first.pdas.snapshot[0],{...row,data}); simulations=0; blockhashes=0; wires.length=0;
+    const rebuilt=await build(); const { decodeRefreshClassicMixedBoundedSnapshotV1Data } = await import("../src/instructions.js");
+    const wire=decodeRefreshClassicMixedBoundedSnapshotV1Data(rebuilt.plans[0]!.instructions.at(-1)!.data);
+    assert.deepEqual(block.kinds,wire.proofs.map(proof=>proof.kind)); assert.equal(block.wireAge,wire.maxObservationAgeSlots);
+    lastF1=block; return rebuilt;
+  });
   assert.ok(simulations===1||simulations===2&&new Set(wires).size===1);assert.equal(blockhashes,1);assert.ok(!postReads.includes(address("SysvarC1ock11111111111111111111111111111111")));
   if (options.dlmm && !options.idleDlmm) {
     const pool = pools[1]!, ix = envelope.plans[0]!.instructions[1]!, keys = ix.keys.map(meta => address(meta.pubkey.toBase58()));
@@ -2487,6 +2501,8 @@ await assert.rejects(correctedMultiEnvelope({ corruptRoot: true, dlmm: { routeab
 dlmmThreeBinFixture = false; dlmmUnitScaledMint = false;
 console.log("existing-feed DLMM direct/routeable x V0/V1 x ordinary/mixed-bounded resolved through discovery; V0-domain and root negatives");
 await correctedMultiEnvelope({ bounded: true });
+assert.equal(lastF1.recordEligible, true);
+await correctedMultiEnvelope({ bounded: true, requireFrontierRecordEligible: true });
 for (const boundedNegative of ["context", "generation", "module", "clock", "price", "cap", "cas", "stale61", "span119", "warming"] as const)
   await assert.rejects(correctedMultiEnvelope({ bounded: true, boundedNegative }));
 console.log("N103 real public N77+83 verifier/WeakMap: quiet DAMM+CPMM finite6666, unchanged TWAP; 10 negatives (offline account poststate; native/UI unproved)");

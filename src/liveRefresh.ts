@@ -87,6 +87,7 @@ import {
 import { compileMimirBetaTransactionV1 } from "./beta/transactionV1.js";
 import type { MimirBetaPlanningRpc } from "./beta/client.js";
 import { buildMimirBetaComputeUnitLimitInstruction, buildMimirBetaLiveRefreshInstruction, mimirCurrentPointComputeUnitLimit } from "./beta/liveAbi.js";
+import { applyFrontierBlock, frontierBindTag, frontierPrefixGrammarOk, frontierPublisherOk, predictF1Block } from "./frontier.js";
 import type { MimirBetaInstruction } from "./beta/types.js";
 import {
   buildMimirBetaClassicSourceArtifacts,
@@ -280,6 +281,8 @@ export interface MimirLiveRefreshPlanArgs {
   mode: MimirLiveRefreshMode;
   revisionBehavior?: MimirLiveRefreshRevisionBehavior;
   policy: MimirLiveRefreshPolicy;
+  /** Mixed publications: refuse a plan whose predicted F1 record bit (@186) is not set. */
+  requireFrontierRecordEligible?: boolean;
   commitment?: Commitment;
   clock?: { slot: bigint; unixTs: bigint };
   nativeAdapterRefresh?: {
@@ -3471,6 +3474,8 @@ export interface BuildMimirExistingFeedLiveRefreshEnvelopeArgs {
     feedId: Uint8Array;
     proofRequirement?: "damm-onlyb-interval-v1" | "cpmm-quiet-interval-v2" | "mixed-bounded-v1";
     nativeOpeningMode?: "prepared" | "execution";
+    /** Mixed feeds: refuse a plan whose predicted F1 record bit (@186) is not set. */
+    requireFrontierRecordEligible?: boolean;
   }>[];
   readonly signal?: AbortSignal;
   readonly onDiagnostics?: (diagnostics: MimirExistingFeedLiveRefreshDiagnostics) => void;
@@ -3779,6 +3784,7 @@ function verifyMixedSnapshotBytes(data: Uint8Array, projection: MimirMixedBounde
   feedId: Uint8Array; feedConfig: FeedConfigHeader; sourcingPlan: SourcingPlanHeader; feedConfigPda: PublicKey;
   sourceConfigs: readonly SourceConfigHeader[]; postRings: readonly SourceObservationRingV1Header[];
   clock: { slot: bigint; unixTs: bigint }; revision: bigint; maxObservationAgeSlots: number;
+  frontier?: (spotSlot: bigint) => { block: Uint8Array; floor: bigint };
 }): void {
   const { feedConfig: feed, sourcingPlan: plan, clock } = input;
   const selected = projection.selectedSourceIndices.map(index => ({ source: input.sourceConfigs[index]!, ring: input.postRings[index]! }));
@@ -3822,7 +3828,9 @@ function verifyMixedSnapshotBytes(data: Uint8Array, projection: MimirMixedBounde
     u8(OFFSETS.effectiveSourceCount, projection.effectiveSources.length);
     bytes(OFFSETS.capModelHash, point ? MIMIR_CURRENT_POINT_MODEL_HASH : MIMIR_SAMPLED_INTERVAL_MODEL_HASH);
     if (point) { u16(OFFSETS.capModelVersion, 2); u128(OFFSETS.attackerSetCapitalRequiredFloorNative, projection.pointFloorBudgetNative!); }
-    if (!bytesEqual(data, expected)) throw new Error("InvalidMimirMixedSnapshot");
+    const frontier = point ? null : input.frontier?.(spotSlot);
+    const predicted = frontier ? applyFrontierBlock(expected, frontier.block, frontier.floor) : expected;
+    if (!bytesEqual(data, predicted)) throw Object.assign(new Error("InvalidMimirMixedSnapshot"), { expected: predicted });
     return;
   }
   u128(OFFSETS.maxRecommendedNotional, projection.capitalRequiredFloorNative * 10000n / 50n / BigInt(safety));
@@ -3835,7 +3843,9 @@ function verifyMixedSnapshotBytes(data: Uint8Array, projection: MimirMixedBounde
   u8(OFFSETS.effectiveSourceCount, projection.effectiveSources.length); u16(OFFSETS.capTierSafetyFactor, safety);
   u64(OFFSETS.attackerSourceMask, projection.attackerMask); u128(OFFSETS.attackerSetEconLossFloorNative, projection.econLossFloorNative);
   u128(OFFSETS.attackerSetCapitalRequiredFloorNative, projection.capitalRequiredFloorNative); bytes(OFFSETS.capModelHash, CAP_MODEL_HASH_V2);
-  if (!bytesEqual(data, expected)) throw new Error("InvalidMimirMixedSnapshot");
+  const frontier = input.frontier?.(spotSlot);
+  const predicted = frontier ? applyFrontierBlock(expected, frontier.block) : expected;
+  if (!bytesEqual(data, predicted)) throw Object.assign(new Error("InvalidMimirMixedSnapshot"), { expected: predicted });
 }
 
 /** Call immediately before a wallet prompt; expiry returns retry evidence and never signs. */
@@ -4429,12 +4439,35 @@ async function buildExistingMultiSourcePlan(
           wire.proofs[index]!.kind === 7 ? { quiet: { module: portableShell(after(pools[index]!.pool)),
             sourceProgram: portableShell(after(loaded.mixedMarker[index]!.sourceProgram)),
             sourceProgramData: portableShell(after(loaded.mixedMarker[index]!.sourceProgramData)) } } : {}) })) });
-    verifyMixedSnapshotBytes(after(pdas.snapshot[0]).data, projected, { feedId, feedConfig, sourcingPlan,
-      feedConfigPda: key(pdas.feed[0]), sourceConfigs, postRings, clock: clockState, revision: snapshot.snapshotRevision + 1n,
-      maxObservationAgeSlots: args.policy.maxObservationAgeSlots });
-    if (validBeforeUnixTs !== null && clockState.unixTs + 5n >= validBeforeUnixTs) throw new MimirMixedBoundedPreparationExpiredError(validBeforeUnixTs);
     const pointBudget = wire.proofs.some(proof => proof.kind === 10)
       ? [buildMimirBetaComputeUnitLimitInstruction(mimirCurrentPointComputeUnitLimit(prefixes.length))] : [];
+    const compiled = [...pointBudget, ...betaInstructions];
+    const writable = new Set(compiled.flatMap(ix => ix.accounts.filter(meta => meta.isWritable).map(meta => meta.address)));
+    const signers = new Set([args.payer!.toBase58(), ...compiled.flatMap(ix => ix.accounts.filter(meta => meta.isSigner).map(meta => meta.address))]);
+    const shape = (ix: MimirBetaInstruction) => ({ data: ix.data, keys: ix.accounts.map(meta => ({ pubkey: { toBase58: () => meta.address },
+      isSigner: signers.has(meta.address), isWritable: writable.has(meta.address) })) });
+    const kinds = wire.proofs.map(proof => proof.kind);
+    let frontierEligible: boolean | null = null;
+    verifyMixedSnapshotBytes(after(pdas.snapshot[0]).data, projected, { feedId, feedConfig, sourcingPlan,
+      feedConfigPda: key(pdas.feed[0]), sourceConfigs, postRings, clock: clockState, revision: snapshot.snapshotRevision + 1n,
+      maxObservationAgeSlots: args.policy.maxObservationAgeSlots, frontier: spotSlot => {
+        const supports = new Map(projected.declaredSupports.map(support => [support.sourceIndex, support]));
+        const predicted = predictF1Block({ mask: projected.selectedSourceIndices.reduce((mask, index) => mask | 1n << BigInt(sourceConfigs[index]!.sourceIndex), 0n),
+          rows: artifacts.artifacts.map((artifact, index) => { const support = supports.get(index);
+            return { kind: kinds[index]!, sourceConfigData: after(artifact.sourceConfig).data, ringData: after(artifact.sourceRing).data,
+              ...([4, 5, 6, 9].includes(kinds[index]!) ? { moduleData: after(loaded.mixedTemporal[index]!.module[0]).data } : {}),
+              window: support ? [support.startUnixTs, support.endUnixTs] as const : [0n, 0n] as const }; }),
+          spotSlot, clockSlot: clockState.slot, now: clockState.unixTs,
+          bindTag: frontierBindTag(after(pdas.feed[0]).data, after(pdas.sourcingPlan[0]).data), wireAge: wire.maxObservationAgeSlots,
+          sampled: projected.sampledDepthFloorNative !== null,
+          grammarOk: prefixes.map((_, index) => frontierPrefixGrammarOk(shape(betaInstructions[index]!), after(artifacts.artifacts[index]!.sourceRing).data,
+            sourceConfigs[index]!.adapterType === SourceAdapterType.PumpSwap, kinds[index]!)),
+          publisherOk: frontierPublisherOk(shape(betaInstructions.at(-1)!), kinds) });
+        frontierEligible = predicted.block[30] === 1;
+        return predicted;
+      } });
+    if (args.requireFrontierRecordEligible && frontierEligible !== true) throw new Error("MimirFrontierRecordIneligible");
+    if (validBeforeUnixTs !== null && clockState.unixTs + 5n >= validBeforeUnixTs) throw new MimirMixedBoundedPreparationExpiredError(validBeforeUnixTs);
     const instructions = [...pointBudget, ...betaInstructions].map(toWeb3);
     expected = { ...expected, expectedNewTwapRevision: twap.revision, expectedNewSnapshotRevision: postSnapshot.snapshotRevision };
     const liveBeforeBuild = { snapshot, feedConfig, registry, sourcingPlan, twap, sourceConfigs, sourceRings,
@@ -4794,8 +4827,9 @@ export async function buildMimirExistingFeedLiveRefreshEnvelope(
       if (offset !== undefined) return [async (cohort: MimirBetaMonoSimulationCohort) => ({ index,
         mono: await prepareMimirBetaMonoPoolRefreshEvidence(dependencies, nativeArgs[offset]!, cohort, commitment), multi: null })];
       if (entry.multiSources.length) return [async (cohort: MimirBetaMonoSimulationCohort) => ({ index, mono: null,
-        multi: await buildExistingMultiSourcePlan(args.feeds[index]!.nativeOpeningMode === undefined ? entry.args :
-          { ...entry.args, nativeOpeningMode: args.feeds[index]!.nativeOpeningMode }, entry.multiSources, cohort, entry.mixed) })];
+        multi: await buildExistingMultiSourcePlan({ ...entry.args,
+          ...(args.feeds[index]!.nativeOpeningMode === undefined ? {} : { nativeOpeningMode: args.feeds[index]!.nativeOpeningMode }),
+          ...(args.feeds[index]!.requireFrontierRecordEligible ? { requireFrontierRecordEligible: true } : {}) }, entry.multiSources, cohort, entry.mixed) })];
       return [];
     });
   const results = cohortPreparations.length === 0 ? [] : await runMimirBetaRefreshEvidenceCohort(

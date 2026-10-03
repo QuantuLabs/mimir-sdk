@@ -30,6 +30,8 @@ export interface MimirMixedBoundedProjectionV1 {
   readonly effectiveSources: readonly Readonly<{ sourceIndex: number; weightBps: number }>[];
   readonly qualifiedMask: bigint; readonly qualifiedWeightBps: number;
   readonly supports: readonly MimirMixedSupportV1[];
+  /** Every declared nonzero-kind proof window, including rows outside the qualified set. */
+  readonly declaredSupports: readonly MimirMixedSupportV1[];
   readonly commonSupport: Readonly<{ startUnixTs: bigint; endUnixTs: bigint }>;
   readonly priceX64: bigint; readonly lowerX64: bigint; readonly upperX64: bigint;
   readonly confidenceBps: number; readonly dispersionBps: number;
@@ -321,7 +323,7 @@ export function projectMimirMixedBoundedV1(input: {
   return { kind: "mixedBounded", selectedSourceIndices: selected.map(row => row.config.sourceIndex), validUntilSlot,
     effectiveSources: effective.map(({ sourceIndex, weightBps }) => ({ sourceIndex, weightBps })),
     qualifiedMask: qualified.reduce((mask, row) => mask | 1n << BigInt(row.sourceIndex), 0n), qualifiedWeightBps,
-    supports: fullSupports, commonSupport: { startUnixTs, endUnixTs }, priceX64, lowerX64, upperX64, confidenceBps, dispersionBps,
+    supports: fullSupports, declaredSupports: [...supports.values()], commonSupport: { startUnixTs, endUnixTs }, priceX64, lowerX64, upperX64, confidenceBps, dispersionBps,
     capTable, attackerWeightBps, attackerMask, econLossFloorNative, capitalRequiredFloorNative, sampledDepthFloorNative,
     pointFloorBudgetNative };
 }
