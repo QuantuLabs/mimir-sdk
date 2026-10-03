@@ -13,6 +13,7 @@ import {
   encodeMimirBetaCompositeV1Config,
   encodeMimirBetaIdentityActivationData,
   encodeMimirBetaIdentityCompositeData,
+  encodeMimirBetaCompositeComponentMetadataCacheData,
   encodeMimirBetaIdentityProposalData,
   encodeMimirBetaSourceAppendData,
   mimirBetaHashv,
@@ -237,6 +238,21 @@ const composite = encodeMimirBetaIdentityCompositeData(config);
 assert.equal(composite.length, 657);
 assert.equal(composite[0], 81);
 assert.deepEqual(composite.subarray(1), config);
+{
+  const converted = config.slice(); converted.fill(9, 192, 224);
+  const tailed = encodeMimirBetaIdentityCompositeData(converted, [0, 4242, 4242]);
+  assert.deepEqual([...tailed.subarray(657)], [0x01, 0x00, 0x00, 0x92, 0x10, 0x92, 0x10]);
+  assert.deepEqual(tailed.subarray(0, 657), encodeMimirBetaIdentityCompositeData(converted));
+  assert.deepEqual(encodeMimirBetaIdentityCompositeData(converted, [0, 0, 0]), encodeMimirBetaIdentityCompositeData(converted));
+  assert.throws(() => encodeMimirBetaIdentityCompositeData(converted, [0, 4242]), (error) => error instanceof MimirBetaError && error.code === "PROGRAM_ABI_MISMATCH");
+  assert.throws(() => encodeMimirBetaIdentityCompositeData(config, [0, 4242, 4242]), (error) => error instanceof MimirBetaError && error.code === "PROGRAM_ABI_MISMATCH");
+  const cacheFeed = addr(1);
+  const cache = encodeMimirBetaCompositeComponentMetadataCacheData(cacheFeed, 1n);
+  assert.deepEqual([cache.length, cache[0], ...cache.subarray(33)], [41, 71, 1, 0, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual([...encodeMimirBetaCompositeComponentMetadataCacheData(cacheFeed, 1n, 4242).subarray(41)], [0x92, 0x10]);
+  assert.deepEqual(encodeMimirBetaCompositeComponentMetadataCacheData(cacheFeed, 1n, 0), cache);
+  assert.throws(() => encodeMimirBetaCompositeComponentMetadataCacheData(cacheFeed, 0n), MimirBetaError);
+}
 const oneComponentConfig = config.slice();
 oneComponentConfig[119] = 1;
 oneComponentConfig.fill(0, 304, 384);

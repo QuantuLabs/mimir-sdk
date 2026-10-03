@@ -512,7 +512,8 @@ export function encodeMimirBetaIdentityActivationData(ticker: string): Uint8Arra
   return concatBytes(Uint8Array.of(80), encodeMimirBetaTicker(ticker));
 }
 
-export function encodeMimirBetaIdentityCompositeData(canonicalConfig: Uint8Array): Uint8Array {
+/** Tag 81 with optional variant hints: one per component then the conversion; the tail is omitted when every hint is zero. */
+export function encodeMimirBetaIdentityCompositeData(canonicalConfig: Uint8Array, hints: readonly number[] = []): Uint8Array {
   if (!(canonicalConfig instanceof Uint8Array) || canonicalConfig.length !== 656) {
     betaError("PROGRAM_ABI_MISMATCH", "canonical composite V1 config tuple invalid");
   }
@@ -547,7 +548,13 @@ export function encodeMimirBetaIdentityCompositeData(canonicalConfig: Uint8Array
   }
   const out = concatBytes(Uint8Array.of(81), canonicalConfig);
   if (out.length !== MIMIR_BETA_IDENTITY_COMPOSITE_DATA_LENGTH) betaError("PROGRAM_ABI_MISMATCH", "tag 81 length mismatch");
-  return out;
+  if (hints.every((hint) => hint === 0)) return out;
+  if (hints.length !== componentCount + (isZeroBytes(canonicalConfig.subarray(192, 224)) ? 0 : 1)) {
+    betaError("PROGRAM_ABI_MISMATCH", "tag 81 hint count mismatch");
+  }
+  const tail = new Uint8Array(1 + hints.length * 2); tail[0] = 1;
+  hints.forEach((hint, index) => { integer(hint, 0xffff, "variant hint"); tail[1 + index * 2] = hint & 0xff; tail[2 + index * 2] = hint >> 8; });
+  return concatBytes(out, tail);
 }
 
 export const MIMIR_BETA_PROPOSAL_OFFSETS = Object.freeze({ identityAsset: [464, 496] as const, variant: 496, reservedTail: [498, 512] as const });
@@ -648,6 +655,7 @@ export function buildMimirBetaIdentityCompositeInstruction(args: {
   readonly accounts: readonly MimirBetaInstructionAccount[];
   readonly canonicalConfig: Uint8Array;
   readonly componentSourceCount: number;
+  readonly variantHints?: readonly number[];
 }): MimirBetaInstruction {
   integer(args.componentSourceCount, 6, "composite source count");
   const componentCount = args.canonicalConfig[119]!;
@@ -663,7 +671,17 @@ export function buildMimirBetaIdentityCompositeInstruction(args: {
   if (ticker.isSigner || !ticker.isWritable || args.accounts.some((account, index) => index !== tickerIndex && account.address === ticker.address)) {
     betaError("PROGRAM_ABI_MISMATCH", "tag 81 ticker account role or alias mismatch");
   }
-  return instruction(args.programId, args.accounts, encodeMimirBetaIdentityCompositeData(args.canonicalConfig));
+  return instruction(args.programId, args.accounts, encodeMimirBetaIdentityCompositeData(args.canonicalConfig, args.variantHints));
+}
+
+/** Tag 71: composite feed id, expected config revision, and the conversion variant appended only when nonzero. */
+export function encodeMimirBetaCompositeComponentMetadataCacheData(compositeFeedId: Address, expectedConfigRevision: bigint, conversionVariant = 0): Uint8Array {
+  integer(conversionVariant, 0xffff, "conversion variant");
+  if (expectedConfigRevision <= 0n) betaError("PROGRAM_ABI_MISMATCH", "tag 71 config revision must be nonzero");
+  const out = new Uint8Array(conversionVariant === 0 ? 41 : 43); const view = new DataView(out.buffer);
+  out[0] = 71; out.set(addressBytes(compositeFeedId), 1); view.setBigUint64(33, expectedConfigRevision, true);
+  if (conversionVariant !== 0) view.setUint16(41, conversionVariant, true);
+  return out;
 }
 
 export function sameMimirBetaBytes(left: Uint8Array, right: Uint8Array): boolean {
