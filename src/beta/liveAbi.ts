@@ -3,9 +3,9 @@ import { decodeMimirBrowserSourceRingV1,
   decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
 import { mixedExecutionNativeTag77Positions } from "../internal/mixedExecutionTail.js";
 import { MIMIR_SAMPLED_SOURCE_ADAPTERS, type MimirSampledReadinessStatus } from "../internal/sampledTemporalCore.js";
-import { deriveMimirBetaPda, mimirBetaHashv } from "./abi.js";
+import { deriveMimirBetaClassicFeedId, deriveMimirBetaFeedPdas, deriveMimirBetaPda, mimirBetaHashv } from "./abi.js";
 import { MIMIR_CURRENT_POINT_PROOF_KIND, mimirTemporalModeFromSourceFlags, type MimirTemporalMode } from "../internal/currentPointCore.js";
-import { addressBytes, bytesEqual, isZeroBytes, utf8 } from "./bytes.js";
+import { addressBytes, bytesAddress, bytesEqual, isZeroBytes, utf8 } from "./bytes.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { betaError } from "./errors.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAdapterType, type MimirBetaAdapterVersion, type MimirBetaInstruction } from "./types.js";
@@ -303,6 +303,49 @@ export function buildMimirBetaCompositeSnapshotV1Instruction(args: Readonly<{
     ] : []),
     ...(args.currentPointComponents ? [{ address: SYSVAR_INSTRUCTIONS_ID, isSigner: false, isWritable: false }] : []),
   ], data };
+}
+
+export function decodeMimirBetaCompositeMetadataCache(data: Uint8Array) {
+  header(data, 568, "MIMIRCMC", 0, 568);
+  const count = data[120]!;
+  if (view(data).getUint32(12, true) !== 0 || count < 1 || count > 5 || !isZeroBytes(data.subarray(124, 128))) throw new Error("InvalidCompositeMetadataCache");
+  const components = [];
+  for (let index = 0; index < 5; index += 1) {
+    const entry = data.subarray(128 + index * 88, 216 + index * 88);
+    if (index >= count) { if (!isZeroBytes(entry)) throw new Error("InvalidCompositeMetadataCache"); continue; }
+    const component = { sourceIndex: entry[0]!, adapterType: entry[1]!, poolOrMarket: bytesAddress(entry.subarray(8, 40)),
+      quoteMint: bytesAddress(entry.subarray(40, 72)), sourceConfigRevision: u64(entry, 72), sourceSetRevision: u64(entry, 80) };
+    if (component.sourceIndex > 63 || !knownAdapter(component.adapterType) || !isZeroBytes(entry.subarray(2, 8)) ||
+        isZeroBytes(entry.subarray(8, 40)) || isZeroBytes(entry.subarray(40, 72)) ||
+        component.sourceConfigRevision === 0n || component.sourceSetRevision === 0n) throw new Error("InvalidCompositeMetadataCache");
+    components.push(component);
+  }
+  const cache = { compositeFeedId: bytes(data, 16), compositeConfig: bytesAddress(data.subarray(48, 80)),
+    componentSetHash: bytes(data, 80), configRevision: u64(data, 112), componentCount: count, bump: data[121]!,
+    conversionVariant: u16(data, 122), components };
+  if (isZeroBytes(cache.compositeFeedId) || isZeroBytes(data.subarray(48, 80)) || isZeroBytes(cache.componentSetHash) || cache.configRevision === 0n) {
+    throw new Error("InvalidCompositeMetadataCache");
+  }
+  return cache;
+}
+
+/** Tag 72: tag-65 arguments; accounts are the tag-65 prefix, the metadata cache, one source ring per component, and the conversion snapshot derived from the cache variant. */
+export async function buildMimirBetaCachedCompositeSnapshotV1Instruction(args: Readonly<Omit<Parameters<typeof buildMimirBetaCompositeSnapshotV1Instruction>[0], "solConversion"> & {
+  metadataCache: Address; cache: ReturnType<typeof decodeMimirBetaCompositeMetadataCache>;
+  solConversion?: Readonly<{ solMint: Address; quoteMint: Address }>;
+}>): Promise<MimirBetaInstruction> {
+  if (!bytesEqual(args.cache.compositeFeedId, args.compositeFeedId) || args.cache.compositeConfig !== args.compositeConfig ||
+      args.cache.configRevision !== args.expectedConfigRevision || args.cache.componentCount !== args.components.length) {
+    betaError("PROGRAM_ABI_MISMATCH", "tag 72 metadata cache does not match the composite refresh");
+  }
+  const snapshot = args.solConversion ? (await deriveMimirBetaFeedPdas({ programId: args.programId,
+    feedId: await deriveMimirBetaClassicFeedId(args.solConversion.solMint, args.solConversion.quoteMint, args.cache.conversionVariant) })).snapshot[0] : null;
+  const base = buildMimirBetaCompositeSnapshotV1Instruction({ ...args, solConversion: undefined });
+  const data = Uint8Array.from(base.data); data[0] = 72;
+  const read = (address: Address) => ({ address, isSigner: false, isWritable: false });
+  return { programAddress: args.programId, data, accounts: [...base.accounts.slice(0, 8), read(args.metadataCache),
+    ...args.components.map(({ sourceRing }) => read(sourceRing)), ...(snapshot ? [read(snapshot)] : []),
+    ...(args.currentPointComponents ? [read(SYSVAR_INSTRUCTIONS_ID)] : [])] };
 }
 
 export function buildMimirBetaMonoPoolTwapInstruction(args: Readonly<{
