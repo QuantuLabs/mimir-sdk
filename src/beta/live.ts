@@ -21,6 +21,7 @@ import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaLiveR
 import { decodeMimirBetaCaptureRpcAccount, decodeMimirBetaRpcAccount, readMimirBetaAccountCohort, MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA } from "./rpc.js";
 import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
+import { initOnlyBWitness, predictStrongOnlyBPostImage } from "../frontier.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAccount, type MimirBetaAdapterType, type MimirBetaAdapterVersion, type MimirBetaInstruction, type MimirBetaSourceFamily } from "./types.js";
 import type { MimirBetaSimulationFacts, MimirBetaUnsignedTransaction } from "./review.js";
 import { MIMIR_NATIVE_CLOCK_ADDRESS, readMimirMonoPreviousRevisions, verifyMimirMonoPoolRefreshCore,
@@ -59,6 +60,8 @@ export interface PrepareMimirBetaMonoPoolRefreshArgs {
   readonly maxTwapAgeSlots: number;
   readonly proofRequirement?: "damm-onlyb-interval-v1" | "cpmm-quiet-interval-v2";
   readonly feedId?: Address;
+  /** DAMM OnlyB only: publish through strong tag 82 (module R + witness W), initializing the witness when absent. */
+  readonly strongOnlyB?: boolean;
 }
 
 export interface MimirBetaPreparedLiveRefresh {
@@ -104,6 +107,9 @@ export interface MimirBetaMonoPoolPreparationEvidence {
     readonly sourceTemporalModule?: MimirBetaAccount;
   }>;
   readonly temporalGeneration?: Readonly<{ sourceProgram: MimirBetaAccount; sourceProgramData: MimirBetaAccount }>;
+  /** Strong tag 82: `instructions[1]` carries module R and witness W; `post.snapshot` carries the O1 block. */
+  readonly strongOnlyB?: Readonly<{ witnessInit: MimirBetaInstruction | null; previousWitness: MimirBetaAccount | null;
+    witness: MimirBetaAccount }>;
   readonly feedConfig: MimirBetaAccount;
   readonly sourcingPlan: MimirBetaAccount;
   readonly sourceConfig: MimirBetaAccount;
@@ -336,7 +342,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
   inputPools: readonly MimirBetaEligiblePool[], monoSourceIndex?: number, includeSnapshot = false,
   commitment: "confirmed" | "finalized" = "finalized",
   proofRequirement?: PrepareMimirBetaMonoPoolRefreshArgs["proofRequirement"] | "mixed-bounded-v1", nativeSourceSet = false,
-  explicitFeedId?: Address) {
+  explicitFeedId?: Address, strongOnlyB = false) {
   if (!Array.isArray(inputPools) || inputPools.length < 1 || inputPools.length > 5 ||
       monoSourceIndex !== undefined && (!Number.isSafeInteger(monoSourceIndex) || monoSourceIndex < 0 || monoSourceIndex >= inputPools.length)) {
     betaError("INVALID_ARGUMENT", "existing live-feed pool bounds are invalid");
@@ -413,7 +419,11 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     ...mixedTemporalCandidates.flatMap(entry => entry ? [entry.sourceProgram, entry.sourceProgramData] : []), ...mixedDlmmAddresses,
     ...(proofRequirement === "mixed-bounded-v1" || dynamicAddresses.length > 0 ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])]);
   const dynamicAddressSet = new Set(dynamicAddresses);
-  const optionalAddressSet = new Set([...(temporalModulePda === undefined ? [] : [temporalModulePda[0]]), ...mixedMarkerAddresses]);
+  const witnessPda = strongOnlyB && onlyBTemporalRequested
+    ? await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId, seed: "onlyb_witness", values: [addressBytes(feedId)] })
+    : undefined;
+  const optionalAddressSet = new Set([...(temporalModulePda === undefined ? [] : [temporalModulePda[0]]), ...mixedMarkerAddresses,
+    ...(witnessPda === undefined ? [] : [witnessPda[0]])]);
   mixedTemporalCandidates.forEach(entry => { if (entry) { optionalAddressSet.add(entry.module[0]);
     if (entry.reserveModule) optionalAddressSet.add(entry.reserveModule[0]); } });
   const addresses = [...new Set<Address>([canonical.registry[0], pdas.feed[0], pdas.sourcingPlan[0],
@@ -422,7 +432,8 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     ...observations.filter((entry): entry is Address => entry !== null), ...dynamicAddresses,
     ...(temporalModulePda === undefined ? [] : [temporalModulePda[0],
       ...(cpmmQuietTemporalRequested ? [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] :
-        [METEORA_DAMM_V2_PROGRAM, METEORA_DAMM_V2_PROGRAMDATA])]), ...mixedTemporalAddresses, ...mixedMarkerAddresses, ...mixedDlmmAddresses,
+        [METEORA_DAMM_V2_PROGRAM, METEORA_DAMM_V2_PROGRAMDATA])]), ...(witnessPda === undefined ? [] : [witnessPda[0]]),
+    ...mixedTemporalAddresses, ...mixedMarkerAddresses, ...mixedDlmmAddresses,
     ...(proofRequirement === "mixed-bounded-v1" || dynamicAddresses.length > 0 ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])])];
   const coherent = await readMimirBetaAccountCohort(dependencies.rpc, addresses, commitment, revalidated.slot);
   const rows = new Map<Address, MimirBetaAccount>();
@@ -604,15 +615,39 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     const version = selectMimirDammTemporalVersion(account.data);
     return { ...entry, version, module: version === 3 ? entry.reserveModule : entry.module };
   });
-  return { feedId, pdas, canonical, registry, feed, plan, coherentSlot: coherent.slot, rows, sourcePdas, artifacts, sourceStates,
+  return { feedId, pdas, canonical, registry, feed, plan, coherentSlot: coherent.slot, rows, sourcePdas, artifacts, sourceStates, witnessPda,
     pools, adapterAccounts, temporalModulePda, mixedTemporal, mixedMarker };
+}
+
+/** @internal Checks a strong tag-82 post-image exactly (O1 block and witness) and returns the legacy view the mono core verifies. */
+export function unwrapMimirStrongOnlyB(args: { programId: Address; tag82: MimirBetaInstruction; module: Address; witnessPda: readonly [Address, number];
+  postSnapshot: MimirBetaAccount; feedConfig: Uint8Array; sourcingPlan: Uint8Array; sourceConfig: Uint8Array; moduleData: Uint8Array;
+  wireAge: number; previousWitness: MimirBetaAccount | null; witness: MimirBetaAccount }): { tag82: MimirBetaInstruction; postSnapshot: MimirBetaAccount } {
+  const [module, witness] = args.tag82.accounts.slice(6);
+  if (args.tag82.accounts.length !== 8 || module?.address !== args.module || module.isWritable || module.isSigner ||
+      witness?.address !== args.witnessPda[0] || !witness.isWritable || witness.isSigner || args.witness.address !== args.witnessPda[0] ||
+      args.witness.owner !== args.programId || args.witness.executable ||
+      (args.previousWitness !== null && (args.previousWitness.owner !== args.programId || args.previousWitness.executable))) {
+    betaError("SIMULATION_FAILED", "strong OnlyB account vector mismatch");
+  }
+  const legacy = Uint8Array.from(args.postSnapshot.data); legacy.fill(0, 156, 188);
+  let predicted: ReturnType<typeof predictStrongOnlyBPostImage>;
+  try {
+    predicted = predictStrongOnlyBPostImage({ legacySnapshot: legacy, feedConfig: args.feedConfig, sourcingPlan: args.sourcingPlan,
+      sourceConfig: args.sourceConfig, module: args.moduleData, wireAge: args.wireAge,
+      witness: args.previousWitness?.data ?? initOnlyBWitness(args.witnessPda[1]) });
+  } catch { return betaError("SIMULATION_FAILED", "strong OnlyB post-image is not predictable"); }
+  if (!bytesEqual(predicted.snapshot, args.postSnapshot.data) || !bytesEqual(predicted.witness, args.witness.data)) {
+    betaError("SIMULATION_FAILED", "strong OnlyB post-image mismatch");
+  }
+  return { tag82: { ...args.tag82, accounts: args.tag82.accounts.slice(0, 6) }, postSnapshot: { ...args.postSnapshot, data: legacy } };
 }
 
 async function prepareMimirBetaLiveRefreshInternal(
   dependencies: MimirBetaLiveDependencies,
   args: PrepareMimirBetaLiveRefreshArgs,
   mono?: Readonly<{ maxObservationAgeSlots: number; maxTwapAgeSlots: number;
-    proofRequirement?: PrepareMimirBetaMonoPoolRefreshArgs["proofRequirement"] }>,
+    proofRequirement?: PrepareMimirBetaMonoPoolRefreshArgs["proofRequirement"]; strongOnlyB?: boolean }>,
   cohort?: MimirBetaMonoSimulationCohort,
   commitment: "confirmed" | "finalized" = "finalized",
 ): Promise<Readonly<{ prepared: MimirBetaPreparedLiveRefresh; evidence: MimirBetaMonoPoolPreparationEvidence | null }>> {
@@ -633,7 +668,7 @@ async function prepareMimirBetaLiveRefreshInternal(
     betaError("INVALID_ARGUMENT", "mono refresh bounds are invalid");
   }
   const loaded = await loadMimirBetaExistingLiveFeed(dependencies, args.pools, mono ? args.sourceIndex : undefined,
-    false, commitment, mono?.proofRequirement, false, args.feedId);
+    false, commitment, mono?.proofRequirement, false, args.feedId, mono?.strongOnlyB === true);
   const { pools, feedId, pdas, canonical, rows, sourcePdas, artifacts, sourceStates, plan } = loaded;
   const selected = pools[args.sourceIndex]!;
   if (mono && selected.creation.adapterType !== 1 && selected.creation.adapterType !== 2 && selected.creation.adapterType !== 3 &&
@@ -683,10 +718,23 @@ async function prepareMimirBetaLiveRefreshInternal(
         maxTwapAgeSlots: mono.maxTwapAgeSlots, previousSnapshotRevision: snapshotRevision, nextSnapshotRevision: snapshotRevision + 1n }));
     }
   }
+  let witnessInit: MimirBetaInstruction | null = null;
+  if (mono?.strongOnlyB) {
+    if (selected.creation.adapterType !== MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE || !loaded.witnessPda || !loaded.temporalModulePda) {
+      betaError("INVALID_ARGUMENT", "strong OnlyB requires one DAMM-v2 OnlyB source");
+    }
+    const tag82 = instructions[1]!;
+    instructions[1] = { ...tag82, accounts: [...tag82.accounts, { address: loaded.temporalModulePda[0], isSigner: false, isWritable: false },
+      { address: loaded.witnessPda[0], isSigner: false, isWritable: true }] };
+    if (!rows.has(loaded.witnessPda[0])) witnessInit = { programAddress: program, data: Uint8Array.of(85, ...addressBytes(feedId)), accounts: [
+      { address: payer, isSigner: true, isWritable: true }, { address: loaded.witnessPda[0], isSigner: false, isWritable: true },
+      { address: pdas.feed[0], isSigner: false, isWritable: false }, { address: SYSTEM_PROGRAM, isSigner: false, isWritable: false }] };
+  }
+  const executed = [...(witnessInit ? [witnessInit] : []), ...instructions];
   const blockhash = cohort ? await cohort.blockhash :
     parseBlockhash(await dependencies.rpc.getLatestBlockhash({ commitment }).send());
   let transaction = cohort ? null : await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: blockhash.blockhash,
-    lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions });
+    lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions: executed });
   if (transaction && (transaction.requiredSigners.length !== 1 || transaction.requiredSigners[0] !== payer)) {
     betaError("PROGRAM_ABI_MISMATCH", "live refresh must have exactly one payer signer");
   }
@@ -709,11 +757,12 @@ async function prepareMimirBetaLiveRefreshInternal(
     const postAddresses = [pdas.snapshot[0], pdas.twap[0], targetArtifact.sourceRing, pdas.feed[0], pdas.sourcingPlan[0],
       targetArtifact.sourceConfig, canonical.registry[0], selected.pool, ...(selectedObservation ? [selectedObservation] : []), MIMIR_NATIVE_CLOCK_ADDRESS,
       ...(token2022MintAddress === null ? [] : [token2022MintAddress, token2022VaultAddress!]),
-      ...(temporalModuleAddress === undefined ? [] : [temporalModuleAddress, temporalSourceProgram, temporalSourceProgramData])] as const;
+      ...(temporalModuleAddress === undefined ? [] : [temporalModuleAddress, temporalSourceProgram, temporalSourceProgramData]),
+      ...(mono.strongOnlyB ? [loaded.witnessPda![0]] : [])] as const;
     const simulated = await (cohort
-      ? cohort.simulate({ instructions, minContextSlot: loaded.coherentSlot, expectedProgram: program, addresses: postAddresses })
+      ? cohort.simulate({ instructions: executed, minContextSlot: loaded.coherentSlot, expectedProgram: program, addresses: postAddresses })
       : simulateExactPostAccounts(dependencies.rpc, transaction!.serializedTransaction, loaded.coherentSlot, program, postAddresses, commitment))
-      .catch((error: unknown) => proveMimirBetaPreparationDrift(dependencies.rpc, rows, loaded.coherentSlot, program, commitment, error, instructions));
+      .catch((error: unknown) => proveMimirBetaPreparationDrift(dependencies.rpc, rows, loaded.coherentSlot, program, commitment, error, executed));
     if (cohort) transaction = (simulated as Awaited<ReturnType<MimirBetaMonoSimulationCohort["simulate"]>>).transaction;
     simulation = simulated.simulation;
     if ([pdas.snapshot[0], pdas.twap[0], targetArtifact.sourceRing, ...(temporalModuleAddress === undefined ? [] : [temporalModuleAddress])]
@@ -778,12 +827,17 @@ async function prepareMimirBetaLiveRefreshInternal(
           values: [proofSource.poolOrMarket, i64Le(index)] })),
       ]);
       const proofClmmTickPdas = proofBinPdas.splice(0, clmmTickStarts.length);
+      const strong = mono.strongOnlyB ? unwrapMimirStrongOnlyB({ programId: program, tag82: instructions[1]!, module: temporalModuleAddress!,
+        witnessPda: loaded.witnessPda!, postSnapshot: postSnapshot!, feedConfig: simulatedFeed!.data, sourcingPlan: simulatedPlan!.data,
+        sourceConfig: simulatedSource!.data, moduleData: postTemporalModule!.data, wireAge: mono.maxObservationAgeSlots,
+        previousWitness: rows.get(loaded.witnessPda![0]) ?? null, witness: simulatedByAddress.get(loaded.witnessPda![0]) ??
+          betaError("SIMULATION_FAILED", "strong OnlyB witness missing from simulation") }) : null;
       verifyMimirMonoPoolRefreshCore({
         programId: program, payer, feedId: addressBytes(feedId), twapVersion: 0,
         simulationContextSlot: simulated.simulation.contextSlot,
         tag77: instructions[0]!,
         ...(selected.creation.adapterType === MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE
-          ? { proofMode: "damm-onlyb-interval-v1" as const, tag82: instructions[1]!, temporalGeneration: {
+          ? { proofMode: "damm-onlyb-interval-v1" as const, tag82: strong?.tag82 ?? instructions[1]!, temporalGeneration: {
             sourceProgram: sourceProgramGeneration!, sourceProgramData: sourceProgramDataGeneration!,
           } }
           : mono.proofRequirement === "cpmm-quiet-interval-v2"
@@ -803,7 +857,7 @@ async function prepareMimirBetaLiveRefreshInternal(
           ...(selectedObservation === undefined ? {} : { observationState: selectedObservation }) },
         previous: { snapshot: previousSnapshot!, twap: previousTwap!, sourceRing: rows.get(targetArtifact.sourceRing)!,
           ...(previousTemporalModule === undefined ? {} : { sourceTemporalModule: previousTemporalModule }) },
-        post: { snapshot: postSnapshot!, twap: postTwap!, sourceRing: postRing!,
+        post: { snapshot: strong?.postSnapshot ?? postSnapshot!, twap: postTwap!, sourceRing: postRing!,
           ...(postTemporalModule === undefined ? {} : { sourceTemporalModule: postTemporalModule }) },
         feedConfigAccount: simulatedFeed!, planAccount: simulatedPlan!, sourceAccount: simulatedSource!,
         registryAccount: simulatedRegistry!, pool: simulatedPool!,
@@ -839,6 +893,9 @@ async function prepareMimirBetaLiveRefreshInternal(
           ...(selected.creation.adapterType === 3 ? { dlmmBinArrays: Object.freeze([...selectedDynamic]) } : {}) }),
         previous: cloneState(previousSnapshot!, previousTwap!, rows.get(targetArtifact.sourceRing)!, previousTemporalModule),
         post: cloneState(postSnapshot!, postTwap!, postRing!, postTemporalModule),
+        ...(mono.strongOnlyB ? { strongOnlyB: Object.freeze({ witnessInit: witnessInit && cloneMonoInstruction(witnessInit),
+          previousWitness: rows.has(loaded.witnessPda![0]) ? cloneMonoAccount(rows.get(loaded.witnessPda![0])!) : null,
+          witness: cloneMonoAccount(simulatedByAddress.get(loaded.witnessPda![0])!) }) } : {}),
         ...(temporalModuleAddress === undefined ? {} : { temporalGeneration: {
           sourceProgram: cloneMonoAccount(selected.creation.adapterType === 2
             ? simulatedTemporalProgram! : sourceProgramGeneration!),
@@ -856,7 +913,7 @@ async function prepareMimirBetaLiveRefreshInternal(
     }
     catch (error) { betaError("SIMULATION_FAILED", `mono simulation proof cohort mismatch: ${error instanceof Error ? error.message : "unknown"}`); }
   } else simulation = await simulateExact(dependencies.rpc, transaction!.serializedTransaction, loaded.coherentSlot, program, commitment)
-    .catch((error: unknown) => proveMimirBetaPreparationDrift(dependencies.rpc, rows, loaded.coherentSlot, program, commitment, error, instructions));
+    .catch((error: unknown) => proveMimirBetaPreparationDrift(dependencies.rpc, rows, loaded.coherentSlot, program, commitment, error, executed));
   const evidenceHash = await domainHash("MIMIR_BETA_LIVE_REFRESH_V1\0", canonicalJson({ contextSlot: loaded.coherentSlot,
     poolEvidence: pools.map((pool) => pool.evidenceHash), sourceIndex: args.sourceIndex, planHash: hex(plan.planHash),
     messageHash: transaction!.messageHash } as never));
@@ -885,7 +942,7 @@ export async function prepareMimirBetaMonoPoolRefreshEvidence(dependencies: Mimi
   const result = await prepareMimirBetaLiveRefreshInternal(dependencies,
     { payer: args.payer, pools: [args.pool], sourceIndex: 0, minSlotGap: 1, feedId: args.feedId },
     { maxObservationAgeSlots: args.maxObservationAgeSlots, maxTwapAgeSlots: args.maxTwapAgeSlots,
-      proofRequirement: args.proofRequirement }, cohort, commitment);
+      proofRequirement: args.proofRequirement, ...(args.strongOnlyB ? { strongOnlyB: true } : {}) }, cohort, commitment);
   if (!result.evidence) betaError("SIMULATION_FAILED", "mono preparation omitted authenticated evidence");
   return Object.freeze({ prepared: result.prepared, evidence: result.evidence });
 }

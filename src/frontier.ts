@@ -358,3 +358,20 @@ export function admitOnlyB(s: Uint8Array, witness: Uint8Array, limits: Omit<Mimi
   const timeOk = (t: bigint) => t > 0n && now - t >= 0n && now - t <= 60n;
   return timeOk(w.lastRefresh) && timeOk(w.qTime) && w.qSlot !== 0n && nowSlot >= w.qSlot && nowSlot - w.qSlot <= limits.maxSourceAge;
 }
+
+/** Strong tag-82 post-image: the legacy atomic-lite snapshot plus the O1 block, and the witness written from module R and the source. */
+export function predictStrongOnlyBPostImage(args: {
+  legacySnapshot: Uint8Array; feedConfig: Uint8Array; sourcingPlan: Uint8Array; sourceConfig: Uint8Array; module: Uint8Array;
+  wireAge: number; witness: Uint8Array;
+}): { snapshot: Uint8Array; witness: Uint8Array } {
+  const snapshot = Uint8Array.from(args.legacySnapshot);
+  if (!zero(snapshot, 156, 188)) throw new Error("InvalidMimirStrongOnlyBSnapshot");
+  snapshot.set(encodeO1Block(frontierBindTag(args.feedConfig, args.sourcingPlan), args.wireAge), 156);
+  validateFrontier(snapshot);
+  const t = args.module.subarray(16), src = args.sourceConfig;
+  const witness = writeOnlyBWitness(Uint8Array.from(args.witness), { sourceIndex: src[48]!, snapshotRevision: u64(snapshot, 96),
+    qLow: u128(t, 192), qHigh: u128(t, 208), qSlot: u64(t, 224), qTime: i64(t, 232), lastRefresh: i64(t, 40),
+    tokenProgram: src.slice(296, 328), configRevision: u64(src, 360), setRevision: u64(src, 368) });
+  validateOnlyBWitness(witness, snapshot);
+  return { snapshot, witness };
+}

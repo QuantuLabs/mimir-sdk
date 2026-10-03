@@ -1522,6 +1522,32 @@ await assert.rejects(buildMimirLiveRefreshPlan({
       temporalModule: pda(sourceTemporalModulePda, findSourceTemporalPda(TEST_FEED_ID, 0, 1)[1]) },
   };
   const verified = verifyMimirMonoPoolRefreshCore(evidence);
+  {
+    const { unwrapMimirStrongOnlyB } = await import("../src/beta/live.js");
+    const { predictStrongOnlyBPostImage, initOnlyBWitness } = await import("../src/frontier.js");
+    const { findOnlyBWitnessPda } = await import("../src/pda.js");
+    const [witnessPda, bump] = findOnlyBWitnessPda(TEST_FEED_ID);
+    const strongTag82 = { ...tag82, accounts: [...tag82.accounts, { address: addressOf(sourceTemporalModulePda), isSigner: false, isWritable: false },
+      { address: addressOf(witnessPda), isSigner: false, isWritable: true }] };
+    const feedData = before.accounts.get(feedConfigPda.toBase58())!.data;
+    const expected = predictStrongOnlyBPostImage({ legacySnapshot: snapshot, feedConfig: feedData, sourcingPlan: planData,
+      sourceConfig: sourceData, module: sourceTemporalModule, wireAge: 5, witness: initOnlyBWitness(bump) });
+    assert.equal(expected.snapshot[184], 0x82);
+    const account = (key: PublicKey, data: Uint8Array) => ({ address: addressOf(key), owner: programAddress, executable: false, lamports: 1n, data }) as any;
+    const strongArgs = { programId: programAddress, tag82: strongTag82, module: addressOf(sourceTemporalModulePda),
+      witnessPda: [addressOf(witnessPda), bump] as const, postSnapshot: account(feedSnapshotPda, expected.snapshot), feedConfig: feedData,
+      sourcingPlan: planData, sourceConfig: sourceData, moduleData: sourceTemporalModule, wireAge: 5, previousWitness: null,
+      witness: account(witnessPda, expected.witness) };
+    const unwrapped = unwrapMimirStrongOnlyB(strongArgs);
+    assert.deepEqual(Buffer.from(unwrapped.postSnapshot.data), Buffer.from(snapshot));
+    verifyMimirMonoPoolRefreshCore({ ...evidence, tag82: unwrapped.tag82,
+      post: { ...evidence.post, snapshot: ownerAccount(Buffer.from(unwrapped.postSnapshot.data)) } });
+    const tampered = expected.witness.slice(); tampered[30]! ^= 1;
+    assert.throws(() => unwrapMimirStrongOnlyB({ ...strongArgs, witness: account(witnessPda, tampered) }), /post-image mismatch/);
+    const wrongAge = expected.snapshot.slice(); wrongAge[172]! ^= 1;
+    assert.throws(() => unwrapMimirStrongOnlyB({ ...strongArgs, postSnapshot: account(feedSnapshotPda, wrongAge) }), /post-image mismatch/);
+    assert.throws(() => unwrapMimirStrongOnlyB({ ...strongArgs, tag82 }), /account vector/);
+  }
   assert.deepEqual([verified.previousTwapRevision, verified.nextTwapRevision, verified.actualTwapRevision,
     verified.previousSnapshotRevision, verified.nextSnapshotRevision, verified.actualSnapshotRevision],
   [0n, 0n, 0n, 0n, 1n, 1n]);
