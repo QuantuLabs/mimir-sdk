@@ -4241,7 +4241,7 @@ async function buildExistingMultiSourcePlan(
       }
     }
     if (validBeforeUnixTs !== null && now + 5n >= validBeforeUnixTs) throw new MimirMixedBoundedPreparationExpiredError(validBeforeUnixTs);
-    if (!conditioned && warming.length && proofs.every(proof => proof.kind === 0)) {
+    if (!conditioned && warming.length) {
       for (const entry of warming) {
         const temporal = loaded.mixedTemporal[entry.sourceIndex];
         if (entry.committedAnchorUnixTs === null || sourceConfigs[entry.sourceIndex]!.adapterType !== 2 || !temporal || temporal.version === 4) continue;
