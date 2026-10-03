@@ -7,6 +7,7 @@ import {
   encodeMimirBetaIdentityProposalData, readMimirBetaProposalVariant, recoverMimirBetaFeedVariant,
 } from "../src/beta/abi.js";
 import { findFreeMimirBetaFeedVariant, isMimirBetaVariantOccupied, deriveMimirBetaVariantFinalPdas } from "../src/beta/pairFeeds.js";
+import { TEST_FEED_ID, buildTestFeedId } from "../src/fixtures.js";
 import { canonicalMintPairFeedId, deriveMintPairFeedId, recoverMintPairFeedVariant } from "../src/mintOracle.js";
 
 type V = { variant: number; preimage_hex: string; feed_id_hex: string; r8_program: string; feed_config: string; feed_snapshot: string;
@@ -90,4 +91,6 @@ assert.equal(await findFreeMimirBetaFeedVariant({ rpc: rpcWith(() => null), ...p
 await assert.rejects(findFreeMimirBetaFeedVariant({ rpc: rpcWith(() => acct(programId, 1)), ...pair, allowV0: false, randomU16: seq([3, 4, 5, 6, 7, 8, 9, 10]) }),
   (e: any) => e?.code === "VARIANT_UNAVAILABLE");
 assert.equal(await findFreeMimirBetaFeedVariant({ rpc: rpcWith(() => null), ...pair, allowV0: false, indexerOccupied: [1, 2], randomU16: seq([1, 2, 3]) }), 3);
+assert.deepEqual(buildTestFeedId(), TEST_FEED_ID);
+assert.equal(recoverMintPairFeedVariant(new PublicKey(Buffer.alloc(32, 10)), usdc, buildTestFeedId(4242)), 4242);
 console.log("multi-feed variant tests passed");

@@ -81,18 +81,16 @@ import {
   findSourceRingPda,
   findSourcingPlanPda,
 } from "./pda.js";
+import { canonicalMintPairFeedId } from "./mintOracle.js";
 import type { RefreshTwapPolicy, SnapshotPolicy } from "./types.js";
 
 const TEST_BASE_MINT = Buffer.alloc(32, 10);
 const TEST_QUOTE_MINT = MIMIR_MAINNET_USDC_MINT.toBuffer();
-export const TEST_FEED_ID = (() => {
-  const hasher = createHash("sha256");
-  hasher.update(Buffer.from("MIMIR_MINT_PAIR_FEED_ID_V1", "ascii"));
-  hasher.update(Buffer.from([0]));
-  hasher.update(TEST_BASE_MINT);
-  hasher.update(TEST_QUOTE_MINT);
-  return hasher.digest();
-})();
+/** Test pair feed id; `variant` 0 keeps the legacy `TEST_FEED_ID`. */
+export function buildTestFeedId(variant = 0): Buffer {
+  return canonicalMintPairFeedId(new PublicKey(TEST_BASE_MINT), new PublicKey(TEST_QUOTE_MINT), variant);
+}
+export const TEST_FEED_ID = buildTestFeedId();
 export const TEST_PLAN_HASH = Buffer.alloc(32, 2);
 export const TEST_ANCHOR_POLICY_HASH = Buffer.alloc(32, 3);
 export const TEST_NATIVE_EXCEPTION_HASH = Buffer.alloc(32, 4);
