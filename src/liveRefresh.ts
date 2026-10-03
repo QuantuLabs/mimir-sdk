@@ -116,6 +116,7 @@ import {
   mixedExecutionNativeTag77Positions,
   decodeRefreshClassicMixedBoundedSnapshotV1Data,
   createRefreshSourceRingV1Instruction,
+  createInitOnlyBWitnessV1Instruction,
   type SourceMembershipProofV1,
 } from "./instructions.js";
 import {
@@ -411,9 +412,11 @@ export interface MimirDammOnlyBSpotSnapshotRefreshPlan {
     expectedPrevSnapshotRevision: bigint;
     expectedNewSnapshotRevision: bigint;
   }>;
-  readonly instructions: readonly [TransactionInstruction, TransactionInstruction];
-  readonly instructionRoles: readonly ["damm-onlyb-interval-v1", "atomic-lite-spot-snapshot"];
-  /** Strong tag 82 (`instructions[1]` carries module R and witness W); submit `witnessInit` first when non-null. */
+  readonly instructions: readonly [TransactionInstruction, TransactionInstruction] |
+    readonly [TransactionInstruction, TransactionInstruction, TransactionInstruction];
+  readonly instructionRoles: readonly ["damm-onlyb-interval-v1", "atomic-lite-spot-snapshot"] |
+    readonly ["init-onlyb-witness-v1", "damm-onlyb-interval-v1", "atomic-lite-spot-snapshot"];
+  /** Strong tag 82 carries module R and witness W; a non-null `witnessInit` is already `instructions[0]`. */
   readonly strongOnlyB?: Readonly<{ witnessInit: TransactionInstruction | null }>;
   readonly bridge: MimirBridgeTuple;
   readonly proof: Readonly<{
@@ -421,8 +424,8 @@ export interface MimirDammOnlyBSpotSnapshotRefreshPlan {
     observationKind: "spot";
     effectStatus: "simulated";
     revisionBehavior: "advance";
-    mimirRefreshInstructionOffset: 0;
-    mimirSpotSnapshotInstructionOffset: 1;
+    mimirRefreshInstructionOffset: 0 | 1;
+    mimirSpotSnapshotInstructionOffset: 1 | 2;
     proofDescriptor: "damm-onlyb-interval-v1+atomic-lite-spot-snapshot";
     validUntilSlot: bigint;
     spotObservationSlot: bigint;
@@ -2294,7 +2297,8 @@ async function buildMimirNativeMonoPoolLiveRefreshPlanFromPreparation(
   });
 }
 
-function buildMimirSpotIntervalLiveRefreshPlanFromEvidence(args: {
+/** @internal Authenticated DAMM OnlyB / CPMM quiet plan from an exact mono preparation cohort. */
+export function buildMimirSpotIntervalLiveRefreshPlanFromEvidence(args: {
   readonly proofRequirement: "damm-onlyb-interval-v1" | "cpmm-quiet-interval-v2";
   readonly cohort: MimirBetaMonoPoolPreparationEvidence;
   readonly payer: PublicKey;
@@ -2337,6 +2341,17 @@ function buildMimirSpotIntervalLiveRefreshPlanFromEvidence(args: {
     ...(sourceConfig.adapterType === SourceAdapterType.RaydiumCpmm ? { observation: portablePda(
       findRaydiumCpmmObservationStatePda(new PublicKey(sourceConfig.poolOrMarket), new PublicKey(sourceConfig.programId))) } : {}),
   };
+  if (evidence.strongOnlyB) {
+    const init = evidence.strongOnlyB.witnessInit;
+    const want = createInitOnlyBWitnessV1Instruction({ payer, feedId, programId });
+    if ((init === null) !== (evidence.strongOnlyB.previousWitness !== null) || (init !== null && (
+      init.programAddress !== want.programId.toBase58() || !Buffer.from(init.data).equals(want.data) ||
+      init.accounts.length !== want.keys.length || init.accounts.some((account, index) =>
+        account.address !== want.keys[index]!.pubkey.toBase58() || account.isSigner !== want.keys[index]!.isSigner ||
+        account.isWritable !== want.keys[index]!.isWritable)))) {
+      throw new Error("InvalidMimirMonoPoolRefreshReadBundle");
+    }
+  }
   const strong = evidence.strongOnlyB ? unwrapMimirStrongOnlyB({ programId: portableAddress(programId), tag82: evidence.instructions[1]!,
     module: portableAddress(findSourceTemporalPda(feedId, sourceConfig.sourceIndex, 1, programId)[0]),
     witnessPda: portablePda(findOnlyBWitnessPda(feedId, programId)), postSnapshot: evidence.post.snapshot,
@@ -2571,11 +2586,17 @@ function buildMimirSpotIntervalLiveRefreshPlanFromEvidence(args: {
     return publicPlan;
   }
   const dammInterval = interval as MimirDammOnlyBIntervalProjectionV1;
+  const witnessInit = evidence.strongOnlyB?.witnessInit ? toInstruction(evidence.strongOnlyB.witnessInit) : null;
   const publicPlan = cloneAuthorityGraph<MimirDammOnlyBSpotSnapshotRefreshPlan>({
-    ...commonPlan, instructionRoles: ["damm-onlyb-interval-v1", "atomic-lite-spot-snapshot"],
-    ...(evidence.strongOnlyB ? { strongOnlyB: { witnessInit: evidence.strongOnlyB.witnessInit && toInstruction(evidence.strongOnlyB.witnessInit) } } : {}),
+    ...commonPlan,
+    ...(witnessInit ? {
+      instructions: [witnessInit, ...instructions] as const,
+      instructionRoles: ["init-onlyb-witness-v1", "damm-onlyb-interval-v1", "atomic-lite-spot-snapshot"] as const,
+    } : { instructionRoles: ["damm-onlyb-interval-v1", "atomic-lite-spot-snapshot"] as const }),
+    ...(evidence.strongOnlyB ? { strongOnlyB: { witnessInit } } : {}),
     proof: { mode: "damm-onlyb-interval-v1", observationKind: "spot", effectStatus: "simulated",
-      revisionBehavior: "advance", mimirRefreshInstructionOffset: 0, mimirSpotSnapshotInstructionOffset: 1,
+      revisionBehavior: "advance", mimirRefreshInstructionOffset: witnessInit ? 1 : 0,
+      mimirSpotSnapshotInstructionOffset: witnessInit ? 2 : 1,
       proofDescriptor: "damm-onlyb-interval-v1+atomic-lite-spot-snapshot", validUntilSlot: postSnapshot.validUntilSlot,
       spotObservationSlot: postSnapshot.spotSlot,
       actualPostRevisions: { twapRevision: verified.actualTwapRevision, snapshotRevision: verified.actualSnapshotRevision } },
@@ -2586,7 +2607,7 @@ function buildMimirSpotIntervalLiveRefreshPlanFromEvidence(args: {
     builderVersions: { registryVersion: 0, sourcingPlanId: sourcingPlan.planId,
       sourcingPlanVersion: sourcingPlan.planVersion, twapVersion: evidence.twapVersion, sourceRingVersion: 1 },
     accounts: publicPlan.accounts, liveBeforeBuild: publicPlan.liveBeforeBuild, liveAfterSimulation: publicPlan.liveAfterSimulation,
-    expected, instructions, instructionRoles: publicPlan.instructionRoles, proof: publicPlan.proof,
+    expected, instructions: publicPlan.instructions, instructionRoles: publicPlan.instructionRoles, proof: publicPlan.proof,
     ...(publicPlan.strongOnlyB ? { strongOnlyB: publicPlan.strongOnlyB } : {}),
     payer, bridge, interval: dammInterval,
   });

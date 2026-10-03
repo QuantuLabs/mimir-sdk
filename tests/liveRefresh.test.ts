@@ -1521,6 +1521,58 @@ await assert.rejects(buildMimirLiveRefreshPlan({
       ring: pda(onlyBRingPda, findSourceRingPda(TEST_FEED_ID, 0, 1)[1]),
       temporalModule: pda(sourceTemporalModulePda, findSourceTemporalPda(TEST_FEED_ID, 0, 1)[1]) },
   };
+  {
+    const { buildMimirSpotIntervalLiveRefreshPlanFromEvidence } = await import("../src/liveRefresh.js");
+    const { findOnlyBWitnessPda } = await import("../src/pda.js");
+    const { predictStrongOnlyBPostImage, initOnlyBWitness } = await import("../src/frontier.js");
+    const { createInitOnlyBWitnessV1Instruction } = await import("../src/instructions.js");
+    const feedConfigData = before.accounts.get(feedConfigPda.toBase58())!.data;
+    const [witness, witnessBump] = findOnlyBWitnessPda(TEST_FEED_ID, MIMIR_PROGRAM_ID);
+    const strong = predictStrongOnlyBPostImage({ legacySnapshot: snapshot, feedConfig: feedConfigData, sourcingPlan: planData,
+      sourceConfig: sourceData, module: sourceTemporalModule, wireAge: 5, witness: initOnlyBWitness(witnessBump) });
+    const row = (key: PublicKey, data: Uint8Array, owner = MIMIR_PROGRAM_ID) =>
+      ({ address: addressOf(key), owner: addressOf(owner), executable: false, data });
+    const witnessInit = createInitOnlyBWitnessV1Instruction({ payer: new PublicKey(payer), feedId: TEST_FEED_ID, programId: MIMIR_PROGRAM_ID });
+    const ix85 = { programAddress: programAddress, data: Uint8Array.from(witnessInit.data), accounts: witnessInit.keys.map((k) =>
+      ({ address: addressOf(k.pubkey), isSigner: k.isSigner, isWritable: k.isWritable })) };
+    const strongTag82 = { ...tag82, accounts: [...tag82.accounts, { address: addressOf(sourceTemporalModulePda), isSigner: false, isWritable: false },
+      { address: addressOf(witness), isSigner: false, isWritable: true }] };
+    const cohort = (previousWitness: ReturnType<typeof row> | null, init: typeof ix85 | null): any => ({
+      ...evidence, sourceSetSiblings: siblings.sourceSetSiblings, accountsSiblings: siblings.accountsSiblings,
+      instructions: [tag77, strongTag82],
+      clock: row(SYSVAR_CLOCK_PUBKEY, clockData, new PublicKey("Sysvar1111111111111111111111111111111111111")),
+      feedConfig: row(feedConfigPda, feedConfigData), sourcingPlan: row(sourcingPlanPda, planData),
+      sourceConfig: row(sourceConfigPda, sourceData), registry: row(oracleRegistryPda, evidence.registryAccount.data),
+      previous: { ...evidence.previous, snapshot: row(feedSnapshotPda, evidence.previous.snapshot.data),
+        twap: row(feedTwapPda, evidence.previous.twap.data), sourceRing: row(onlyBRingPda, evidence.previous.sourceRing.data) },
+      post: { ...evidence.post, snapshot: row(feedSnapshotPda, strong.snapshot), twap: row(feedTwapPda, twap),
+        sourceRing: row(onlyBRingPda, sourceRing), sourceTemporalModule: row(sourceTemporalModulePda, sourceTemporalModule) },
+      strongOnlyB: { witnessInit: init, previousWitness, witness: row(witness, strong.witness) },
+    });
+    const plan = (c: any) => buildMimirSpotIntervalLiveRefreshPlanFromEvidence({ proofRequirement: "damm-onlyb-interval-v1",
+      cohort: c, payer: new PublicKey(payer), clock: { slot: clockSlot, unixTs: clockUnixTs }, maxObservationAgeSlots: 5,
+      maxTwapAgeSlots: 5, profile: resolveMimirProgramProfile({ cluster: "localnet", programId: MIMIR_PROGRAM_ID }) });
+    const cold = plan(cohort(null, ix85));
+    const coldAuthority = captureAuthenticatedMimirLiveRefreshPlan(cold);
+    for (const view of [cold, coldAuthority]) {
+      assert.deepEqual(view.instructions.map((ix) => ix.data[0]), [85, 77, 82]);
+      assert.deepEqual(view.instructionRoles, ["init-onlyb-witness-v1", "damm-onlyb-interval-v1", "atomic-lite-spot-snapshot"]);
+      assert.equal(view.proof.mimirRefreshInstructionOffset, 1);
+      assert.equal((view.proof as any).mimirSpotSnapshotInstructionOffset, 2);
+      assert.ok(view.instructions[0]!.keys.every((k, i) => k.pubkey.equals(witnessInit.keys[i]!.pubkey) &&
+        k.isSigner === witnessInit.keys[i]!.isSigner && k.isWritable === witnessInit.keys[i]!.isWritable));
+    }
+    const warm = plan(cohort(row(witness, initOnlyBWitness(witnessBump)), null));
+    const warmAuthority = captureAuthenticatedMimirLiveRefreshPlan(warm);
+    for (const view of [warm, warmAuthority]) {
+      assert.deepEqual(view.instructions.map((ix) => ix.data[0]), [77, 82]);
+      assert.deepEqual(view.instructionRoles, ["damm-onlyb-interval-v1", "atomic-lite-spot-snapshot"]);
+      assert.equal(view.proof.mimirRefreshInstructionOffset, 0);
+    }
+    assert.throws(() => plan(cohort(null, null)), /InvalidMimirMonoPoolRefreshReadBundle/);
+    assert.throws(() => plan(cohort(null, { ...ix85, accounts: ix85.accounts.map((a, i) => i === 0 ? { ...a, isWritable: false } : a) })),
+      /InvalidMimirMonoPoolRefreshReadBundle/);
+  }
   const verified = verifyMimirMonoPoolRefreshCore(evidence);
   {
     const { unwrapMimirStrongOnlyB } = await import("../src/beta/live.js");
