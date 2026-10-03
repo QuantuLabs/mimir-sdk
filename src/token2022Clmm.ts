@@ -69,6 +69,8 @@ export interface Token2022ClmmPairClassification {
   readonly quoteDecimals: number;
   readonly baseAmount: bigint;
   readonly quoteAmount: bigint;
+  readonly conditions: number;
+  readonly mask: number;
 }
 
 function reject(message: string, code: "TOKEN_2022_POLICY_UNSUPPORTED" | "TOKEN_PROGRAM_PAIR_UNSUPPORTED" = "TOKEN_2022_POLICY_UNSUPPORTED"): never {
@@ -283,16 +285,6 @@ function parseClassicMint(account: Token2022ClmmAccount, expectedMint: Address, 
   return data[44]!;
 }
 
-function parseClassicVault(account: Token2022ClmmAccount, expectedVault: Address, expectedMint: Address, expectedAuthority: Address): bigint {
-  const data = ensureAccount(account, expectedVault, SPL_TOKEN_PROGRAM_ID, [TOKEN_ACCOUNT_BASE_LEN], "classic vault", malformed);
-  const nativeTag = u32(data, 109);
-  if (!sameBytes(key(data, 0), addressBytes(expectedMint)) || !sameBytes(key(data, 32), addressBytes(expectedAuthority)) || u32(data, 72) !== 0 || data[108] !== 1 ||
-      (nativeTag !== 0 && !(nativeTag === 1 && expectedMint === SPL_NATIVE_MINT)) || u64(data, 121) !== 0n || u32(data, 129) !== 0) malformed("classic vault policy is invalid");
-  const amount = u64(data, 64);
-  if (amount === 0n) malformed("zero classic vault reserve");
-  return amount;
-}
-
 export function parseToken2022ClmmMint(args: { readonly account: Token2022ClmmAccount; readonly expectedMint: Address; readonly expectedDecimals: number }): { readonly decimals: number; readonly policy: Readonly<{ pausable: boolean; transferHookDisabled: boolean }> } {
   const data = ensureAccount(args.account, args.expectedMint, TOKEN_2022_PROGRAM_ID, [MINT_BASE_LEN, ...Array.from({ length: MAX_MINT_LEN - 165 }, (_, index) => 166 + index)], "Token-2022 mint", malformed);
   if (data[45] !== 1 || data[44] !== args.expectedDecimals || args.expectedDecimals > 18) reject("Token-2022 mint policy is invalid");
@@ -339,6 +331,7 @@ export function classifyToken2022ClmmPair(args: {
   readonly authority: Address;
   readonly baseDecimals: number;
   readonly quoteDecimals: number;
+  readonly nowUnix?: bigint;
 }): Token2022ClmmPairClassification {
   const baseMintOwner = canonical(args.baseMintAccount.owner);
   const quoteMintOwner = canonical(args.quoteMintAccount.owner);
@@ -347,42 +340,35 @@ export function classifyToken2022ClmmPair(args: {
   const baseToken2022 = baseMintOwner === TOKEN_2022_PROGRAM_ID;
   const quoteToken2022 = quoteMintOwner === TOKEN_2022_PROGRAM_ID;
   if ((!baseClassic && !baseToken2022) || (!quoteClassic && !quoteToken2022) || (baseToken2022 && quoteToken2022)) reject("CLMM token-program pair is unsupported", "TOKEN_PROGRAM_PAIR_UNSUPPORTED");
-  if (baseClassic && quoteClassic) {
-    const baseDecimals = parseClassicMint(args.baseMintAccount, args.baseMint, args.baseDecimals);
-    const quoteDecimals = parseClassicMint(args.quoteMintAccount, args.quoteMint, args.quoteDecimals);
-    return {
-      adapterVersion: 0,
-      tokenProgramId: SPL_TOKEN_PROGRAM_ID,
-      token2022Mint: null,
-      baseDecimals,
-      quoteDecimals,
-      baseAmount: parseClassicVault(args.baseVaultAccount, args.baseVaultAccount.address, args.baseMint, args.authority),
-      quoteAmount: parseClassicVault(args.quoteVaultAccount, args.quoteVaultAccount.address, args.quoteMint, args.authority),
-    };
-  }
-  if (baseToken2022) {
-    const base = parseToken2022ClmmMint({ account: args.baseMintAccount, expectedMint: args.baseMint, expectedDecimals: args.baseDecimals });
-    const quoteDecimals = parseClassicMint(args.quoteMintAccount, args.quoteMint, args.quoteDecimals);
-    return {
-      adapterVersion: 1,
-      tokenProgramId: TOKEN_2022_PROGRAM_ID,
-      token2022Mint: args.baseMint,
-      baseDecimals: base.decimals,
-      quoteDecimals,
-      baseAmount: parseToken2022ClmmVault({ account: args.baseVaultAccount, expectedVault: args.baseVaultAccount.address, expectedMint: args.baseMint, expectedAuthority: args.authority, mintPolicy: base.policy }).amount,
-      quoteAmount: parseClassicVault(args.quoteVaultAccount, args.quoteVaultAccount.address, args.quoteMint, args.authority),
-    };
-  }
-  const quote = parseToken2022ClmmMint({ account: args.quoteMintAccount, expectedMint: args.quoteMint, expectedDecimals: args.quoteDecimals });
-  const baseDecimals = parseClassicMint(args.baseMintAccount, args.baseMint, args.baseDecimals);
+  const nowUnix = args.nowUnix ?? BigInt(Math.floor(Date.now() / 1000));
+  let conditions = 0;
+  let mask = 0;
+  const side = (mint: Address, mintAccount: Token2022ClmmAccount, vaultAccount: Token2022ClmmAccount, decimals: number) => {
+    if (mintAccount === (baseToken2022 ? args.baseMintAccount : quoteToken2022 ? args.quoteMintAccount : null)) {
+      const parsed = classifyToken2022Mint({ account: mintAccount, expectedMint: mint, expectedDecimals: decimals, nowUnix });
+      const vault = classifyToken2022Vault({ account: vaultAccount, expectedVault: vaultAccount.address, expectedMint: mint, expectedAuthority: args.authority, mintPolicy: parsed.policy });
+      conditions |= parsed.conditions | vault.conditions;
+      mask |= parsed.mask;
+      return { decimals: parsed.decimals, amount: vault.amount };
+    }
+    const parsedDecimals = parseClassicMint(mintAccount, mint, decimals);
+    const vault = classifyClassicVault({ account: vaultAccount, expectedVault: vaultAccount.address, expectedMint: mint, expectedAuthority: args.authority });
+    conditions |= vault.conditions;
+    return { decimals: parsedDecimals, amount: vault.amount };
+  };
+  const base = side(args.baseMint, args.baseMintAccount, args.baseVaultAccount, args.baseDecimals);
+  const quote = side(args.quoteMint, args.quoteMintAccount, args.quoteVaultAccount, args.quoteDecimals);
+  const token2022 = baseToken2022 || quoteToken2022;
   return {
-    adapterVersion: 1,
-    tokenProgramId: TOKEN_2022_PROGRAM_ID,
-    token2022Mint: args.quoteMint,
-    baseDecimals,
+    adapterVersion: token2022 ? 1 : 0,
+    tokenProgramId: token2022 ? TOKEN_2022_PROGRAM_ID : SPL_TOKEN_PROGRAM_ID,
+    token2022Mint: baseToken2022 ? args.baseMint : quoteToken2022 ? args.quoteMint : null,
+    baseDecimals: base.decimals,
     quoteDecimals: quote.decimals,
-    baseAmount: parseClassicVault(args.baseVaultAccount, args.baseVaultAccount.address, args.baseMint, args.authority),
-    quoteAmount: parseToken2022ClmmVault({ account: args.quoteVaultAccount, expectedVault: args.quoteVaultAccount.address, expectedMint: args.quoteMint, expectedAuthority: args.authority, mintPolicy: quote.policy }).amount,
+    baseAmount: base.amount,
+    quoteAmount: quote.amount,
+    conditions,
+    mask,
   };
 }
 
@@ -420,7 +406,7 @@ export interface MimirVaultClass {
 
 function classifyMultiplierBits(bits: bigint): bigint | null {
   const exponent = Number((bits >> 52n) & 0x7ffn);
-  if ((bits >> 63n) !== 0n || exponent === 0 || exponent === 0x7ff) malformed("scaled UI amount multiplier is not normalized");
+  if ((bits >> 63n) !== 0n || exponent === 0 || exponent === 0x7ff) reject("scaled UI amount multiplier is not normalized");
   if (bits < (991n << 52n) || bits > (1055n << 52n)) return null;
   return validateFiniteScaledQ64(bits);
 }
@@ -448,11 +434,11 @@ function classifyTlv(data: Uint8Array, start: number, maxCount: number): Map<num
   const rows = new Map<number, Uint8Array>();
   let offset = start;
   while (offset < data.length) {
-    if (offset + 4 > data.length) malformed("extension header is truncated");
+    if (offset + 4 > data.length) reject("extension header is truncated");
     const type = data[offset]! | (data[offset + 1]! << 8);
     const length = data[offset + 2]! | (data[offset + 3]! << 8);
     offset += 4;
-    if (offset + length > data.length || rows.has(type) || rows.size >= maxCount) malformed("extension table is malformed");
+    if (offset + length > data.length || rows.has(type) || rows.size >= maxCount) reject("extension table is malformed");
     rows.set(type, data.slice(offset, offset + length));
     offset += length;
   }
@@ -463,13 +449,13 @@ export function classifyToken2022Mint(args: { readonly account: Token2022ClmmAcc
   const data = args.account.data;
   if (canonical(args.account.address) !== canonical(args.expectedMint) || canonical(args.account.owner) !== TOKEN_2022_PROGRAM_ID ||
       args.account.executable === true || (data.length !== MINT_BASE_LEN && data.length < 166)) malformed("Token-2022 mint envelope is invalid");
-  if (args.expectedDecimals > 18 || data[44] !== args.expectedDecimals || data[45] !== 1) malformed("Token-2022 mint policy is invalid");
+  if (args.expectedDecimals > 18 || data[44] !== args.expectedDecimals || data[45] !== 1) reject("Token-2022 mint policy is invalid");
   const mint = addressBytes(args.expectedMint);
   let conditions = 0;
   let mask = (u32(data, 0) === 1 ? MIMIR_POWER.MINT_AUTHORITY : 0) | (u32(data, 46) === 1 ? MIMIR_POWER.FREEZE_AUTHORITY : 0);
   const oversize = data.length > MAX_MINT_LEN;
   if (oversize) conditions |= MIMIR_COND.TOKEN_PROFILE;
-  if (data.length !== MINT_BASE_LEN && (data.slice(MINT_BASE_LEN, 165).some((byte) => byte !== 0) || data[165] !== 1)) malformed("mint extension envelope is invalid");
+  if (data.length !== MINT_BASE_LEN && (data.slice(MINT_BASE_LEN, 165).some((byte) => byte !== 0) || data[165] !== 1)) reject("mint extension envelope is invalid");
   const rows = data.length === MINT_BASE_LEN ? new Map<number, Uint8Array>() : classifyTlv(data, 166, MAX_MINT_EXTENSIONS);
   let pointer: Uint8Array | null = null;
   let metadata = false;
@@ -478,20 +464,20 @@ export function classifyToken2022Mint(args: { readonly account: Token2022ClmmAcc
   for (const [type, p] of rows) {
     switch (type) {
       case EXT_METADATA_POINTER:
-        if (p.length !== 64) malformed("metadata pointer is invalid");
+        if (p.length !== 64) reject("metadata pointer is invalid");
         pointer = p.slice(32, 64);
         if (!allZero(pointer) && !sameBytes(pointer, mint)) conditions |= MIMIR_COND.TOKEN_PROFILE;
         break;
       case EXT_PERMANENT_DELEGATE:
-        if (p.length !== 32) malformed("permanent delegate extension is invalid");
+        if (p.length !== 32) reject("permanent delegate extension is invalid");
         mask |= MIMIR_POWER.PERMANENT_DELEGATE;
         break;
       case EXT_DEFAULT_ACCOUNT_STATE:
-        if (p.length !== 1 || (p[0] !== 1 && p[0] !== 2)) malformed("default account state is invalid");
+        if (p.length !== 1 || (p[0] !== 1 && p[0] !== 2)) reject("default account state is invalid");
         if (p[0] === 2) { conditions |= MIMIR_COND.TOKEN_PROFILE; mask |= MIMIR_POWER.DEFAULT_FROZEN; }
         break;
       case EXT_SCALED_UI_AMOUNT: {
-        if (p.length !== 56 || i64(p, 40) < 0n) malformed("scaled UI amount extension is invalid");
+        if (p.length !== 56 || i64(p, 40) < 0n) reject("scaled UI amount extension is invalid");
         const current = classifyMultiplierBits(u64(p, 32));
         const next = classifyMultiplierBits(u64(p, 48));
         const [selected, other] = args.nowUnix >= i64(p, 40) ? [next, current] : [current, next];
@@ -501,41 +487,48 @@ export function classifyToken2022Mint(args: { readonly account: Token2022ClmmAcc
         break;
       }
       case EXT_PAUSABLE_CONFIG:
-        if (p.length !== 33 || (p[32] !== 0 && p[32] !== 1)) malformed("pausable config extension is invalid");
+        if (p.length !== 33 || (p[32] !== 0 && p[32] !== 1)) reject("pausable config extension is invalid");
         if (p[32] === 1) conditions |= MIMIR_COND.PAUSED;
         pausable = true;
         mask |= MIMIR_POWER.PAUSABLE;
         break;
       case EXT_CONFIDENTIAL_TRANSFER_MINT:
-        if (p.length !== 65) malformed("confidential transfer mint extension is invalid");
+        if (p.length !== 65) reject("confidential transfer mint extension is invalid");
         mask |= MIMIR_POWER.CONFIDENTIAL_MINT;
         break;
       case EXT_TRANSFER_HOOK:
-        if (p.length !== 64) malformed("transfer hook extension is invalid");
+        if (p.length !== 64) reject("transfer hook extension is invalid");
         if (!allZero(p.slice(0, 32))) mask |= MIMIR_POWER.HOOK_AUTHORITY;
         if (!allZero(p.slice(32, 64))) conditions |= MIMIR_COND.HOOK_ACTIVE;
         transferHook = true;
         break;
       case EXT_TOKEN_METADATA:
-        if (p.length < 64 || !sameBytes(p.slice(32, 64), mint) || (!oversize && !metadataWellFormed(p.slice(64)))) malformed("token metadata is invalid");
+        if (p.length < 64 || !sameBytes(p.slice(32, 64), mint) || (!oversize && !metadataWellFormed(p.slice(64)))) reject("token metadata is invalid");
         metadata = true;
         break;
       default:
-        malformed(`unsupported Token-2022 mint extension ${type}`);
+        reject(`unsupported Token-2022 mint extension ${type}`);
     }
   }
   if (metadata) {
-    if (pointer === null) malformed("token metadata requires a metadata pointer");
+    if (pointer === null) reject("token metadata requires a metadata pointer");
     if (!sameBytes(pointer, mint)) conditions |= MIMIR_COND.TOKEN_PROFILE;
   }
   return { decimals: data[44]!, conditions, mask, policy: { pausable, transferHook } };
 }
 
+export function classifyToken2022PumpSwapMetadataMint(args: { readonly account: Token2022ClmmAccount; readonly expectedMint: Address; readonly expectedDecimals: number; readonly nowUnix: bigint }): Token2022MintClass {
+  const parsed = classifyToken2022Mint(args);
+  const rows = args.account.data.length === MINT_BASE_LEN ? new Map<number, Uint8Array>() : classifyTlv(args.account.data, 166, MAX_MINT_EXTENSIONS);
+  if (rows.size !== 2 || !rows.has(EXT_METADATA_POINTER) || !rows.has(EXT_TOKEN_METADATA)) reject("PumpSwap Token-2022 mint must contain only metadata extensions");
+  return parsed;
+}
+
 export function classifyToken2022Vault(args: { readonly account: Token2022ClmmAccount; readonly expectedVault: Address; readonly expectedMint: Address; readonly expectedAuthority: Address; readonly mintPolicy: Readonly<{ pausable: boolean; transferHook: boolean }> }): MimirVaultClass {
   const data = ensureAccount(args.account, args.expectedVault, TOKEN_2022_PROGRAM_ID, [TOKEN_ACCOUNT_BASE_LEN, ...Array.from({ length: MAX_TOKEN_ACCOUNT_LEN - 165 }, (_, index) => 166 + index)], "Token-2022 vault", malformed);
   if (!sameBytes(key(data, 0), addressBytes(args.expectedMint)) || !sameBytes(key(data, 32), addressBytes(args.expectedAuthority)) || u32(data, 72) !== 0 ||
-      u32(data, 109) !== 0 || u64(data, 121) !== 0n || u32(data, 129) !== 0 || (data[108] !== 1 && data[108] !== 2)) malformed("Token-2022 vault policy is invalid");
-  if (data.length !== TOKEN_ACCOUNT_BASE_LEN && data[165] !== 2) malformed("vault extension envelope is invalid");
+      u32(data, 109) !== 0 || u64(data, 121) !== 0n || u32(data, 129) !== 0 || (data[108] !== 1 && data[108] !== 2)) reject("Token-2022 vault policy is invalid");
+  if (data.length !== TOKEN_ACCOUNT_BASE_LEN && data[165] !== 2) reject("vault extension envelope is invalid");
   const rows = data.length === TOKEN_ACCOUNT_BASE_LEN ? new Map<number, Uint8Array>() : classifyTlv(data, 166, MAX_TOKEN_ACCOUNT_EXTENSIONS);
   let pausable = false;
   let transferHook = false;
@@ -543,9 +536,9 @@ export function classifyToken2022Vault(args: { readonly account: Token2022ClmmAc
     if (type === EXT_IMMUTABLE_OWNER && p.length === 0) continue;
     if (type === EXT_PAUSABLE_ACCOUNT && p.length === 0 && args.mintPolicy.pausable) pausable = true;
     else if (type === EXT_TRANSFER_HOOK_ACCOUNT && p.length === 1 && p[0] === 0 && args.mintPolicy.transferHook) transferHook = true;
-    else malformed(`unsupported Token-2022 vault extension ${type}`);
+    else reject(`unsupported Token-2022 vault extension ${type}`);
   }
-  if ((args.mintPolicy.pausable && !pausable) || (args.mintPolicy.transferHook && !transferHook)) malformed("vault extensions do not match mint policy");
+  if ((args.mintPolicy.pausable && !pausable) || (args.mintPolicy.transferHook && !transferHook)) reject("vault extensions do not match mint policy");
   return { amount: u64(data, 64), conditions: data[108] === 2 ? MIMIR_COND.VAULT_FROZEN : 0 };
 }
 
@@ -560,7 +553,7 @@ export function classifyClassicVault(args: { readonly account: Token2022ClmmAcco
 }
 
 export function token2022EconomicPriceTyped(raw: bigint, quoteQ64: bigint, baseQ64: bigint): bigint | null {
-  if (baseQ64 === 0n) malformed("base multiplier is zero");
+  if (baseQ64 === 0n) reject("base multiplier is zero");
   const product = raw * quoteQ64;
   if (product >> 256n !== 0n) return null;
   let quotient = product / baseQ64;

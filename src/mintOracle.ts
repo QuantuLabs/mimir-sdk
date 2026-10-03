@@ -66,6 +66,7 @@ import {
   parseToken2022PumpSwapVault,
   type Token2022ClmmAccount,
 } from "./token2022Clmm.js";
+import { MIMIR_COND } from "./liveness.js";
 
 const PUBLIC_AUTHORITY = freshCanonicalAuthority(PublicKey);
 const PRIVATE_AUTHORITY = freshCanonicalAuthority(PublicKey);
@@ -303,6 +304,8 @@ export interface MintOracleDiscoveredPool {
   vaultAuthority?: PublicKeyInput;
   baseDecimals?: number;
   quoteDecimals?: number;
+  /** Mimir condition word observed at discovery; conditioned issuers are listed, never filtered. */
+  conditions?: number;
   sourceIndex?: number;
   direction?: number;
   venueGroup?: number;
@@ -1397,7 +1400,7 @@ function isStrictSplTokenVault(
     tokenMint != null &&
     tokenMint.equals(mint) &&
     readU32LE(account.data, SPL_TOKEN_ACCOUNT_OFFSET_DELEGATE_TAG) === 0 &&
-    account.data[SPL_TOKEN_ACCOUNT_OFFSET_STATE] === 1 &&
+    (account.data[SPL_TOKEN_ACCOUNT_OFFSET_STATE] === 1 || account.data[SPL_TOKEN_ACCOUNT_OFFSET_STATE] === 2) &&
     (isNativeTag === 0 || (isNativeTag === 1 && mint.equals(SOL_MINT))) &&
     readU64LE(account.data, SPL_TOKEN_ACCOUNT_OFFSET_DELEGATED_AMOUNT) === 0n &&
     readU32LE(account.data, SPL_TOKEN_ACCOUNT_OFFSET_CLOSE_AUTHORITY_TAG) === 0 &&
@@ -1506,6 +1509,7 @@ interface MintOracleVaultEvidence {
   token2022Mint?: PublicKey | null;
   baseDecimals?: number;
   quoteDecimals?: number;
+  conditions?: number;
 }
 
 function decodeVaultEvidence(
@@ -1531,6 +1535,7 @@ function decodeVaultEvidence(
     vaultAuthority: baseOwner,
     adapterVersion: 0,
     token2022Mint: null,
+    conditions: baseInfo!.data[SPL_TOKEN_ACCOUNT_OFFSET_STATE] === 2 || quoteInfo!.data[SPL_TOKEN_ACCOUNT_OFFSET_STATE] === 2 ? MIMIR_COND.VAULT_FROZEN : 0,
   };
 }
 
@@ -1573,9 +1578,10 @@ function decodeRaydiumClmmVaultEvidence(
       token2022Mint: classification.token2022Mint ? new PublicKey(classification.token2022Mint) : null,
       baseDecimals: classification.baseDecimals,
       quoteDecimals: classification.quoteDecimals,
+      conditions: classification.conditions,
     };
   } catch (error) {
-    if (isToken2022ClmmPolicyError(error)) return null;
+    if (isToken2022ClmmAccountError(error) || isToken2022ClmmPolicyError(error)) return null;
     throw error;
   }
 }
@@ -1634,6 +1640,7 @@ function decodeMeteoraDlmmVaultEvidence(
       token2022Mint: new PublicKey(classification.token2022Mint),
       baseDecimals: classification.baseDecimals,
       quoteDecimals: classification.quoteDecimals,
+      conditions: classification.conditions,
     };
   } catch (error) {
     if (isToken2022ClmmAccountError(error) || isToken2022ClmmPolicyError(error)) return null;
@@ -2330,8 +2337,10 @@ async function hydrateMintOraclePoolCandidates(args: {
       baseAmount: vaults.baseAmount,
       quoteAmount: vaults.quoteAmount,
     });
-    if (minDepthTo50BpsNative === 0n || minLiquidityNative === 0n) continue;
+    const conditions = vaults.conditions ?? 0;
+    if (conditions === 0 && (minDepthTo50BpsNative === 0n || minLiquidityNative === 0n)) continue;
     out.push(tagRpcMintOracleDiscoveryEvidence({
+      ...(conditions === 0 ? {} : { conditions }),
       family: candidate.family,
       poolOrMarket: candidate.poolOrMarket,
       baseVault: candidate.baseVault,
@@ -3064,11 +3073,12 @@ export async function verifyMintOraclePoolsWithRpc(
       baseAmount: vaults.baseAmount,
       quoteAmount: vaults.quoteAmount,
     });
-    if (minLiquidityNative === 0n || discoveredMinDepthTo50BpsNative === 0n) {
+    if ((vaults.conditions ?? 0) === 0 && (minLiquidityNative === 0n || discoveredMinDepthTo50BpsNative === 0n)) {
       throw new Error("UnverifiedMintOraclePoolGraph");
     }
     verified.push(tagRpcMintOracleDiscoveryEvidence({
       ...pool,
+      ...((vaults.conditions ?? 0) === 0 ? {} : { conditions: vaults.conditions }),
       poolOrMarket: context.poolOrMarket,
       baseVault: context.baseVault,
       quoteVault: context.quoteVault,
