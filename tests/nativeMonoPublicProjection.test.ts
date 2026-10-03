@@ -1800,7 +1800,7 @@ await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection, com
 
 // N79 F1–F4: complete public-envelope fixtures use real discovery, compilation and post-state verification.
 let lastF1: any = null;
-async function correctedMultiEnvelope(options: { kind5NotReady?: boolean; cpmmWarming?: boolean; economicEmptyBin?: boolean; pausedProbe?: "degraded" | "fresh"; requireFrontierRecordEligible?: boolean; noop?: boolean; changed?: boolean; quorum?: number;
+async function correctedMultiEnvelope(options: { kind5NotReady?: boolean; cpmmWarming?: boolean; cpmmReadySpan?: bigint; economicEmptyBin?: boolean; pausedProbe?: "degraded" | "fresh"; requireFrontierRecordEligible?: boolean; noop?: boolean; changed?: boolean; quorum?: number;
   mixed?: boolean; bounded?: boolean; unmatchedRoot?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
   simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; idleDlmm?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean; execution?: boolean; nativeWrite?: boolean; nativeWriteAll?: boolean; nativeOwner?: boolean; nativeVault?: 0 | 32; cpmmUpgradeAuthority?: boolean; dlmmUpgradeAuthority?: "before" | "all"; execution54?: boolean; codecRefusal?: boolean } = {}) {
   const contextSlot = options.reserveV3 ? 446192692n : BigInt(capture.contextSlot);
@@ -2132,6 +2132,7 @@ async function correctedMultiEnvelope(options: { kind5NotReady?: boolean; cpmmWa
       if (options.boundedNegative === "warming" || (options.cpmmWarming && index !== dammIndex)) {
         v.setUint16(18, 1, true); data.fill(0, index === dammIndex ? 136 : 112); v.setBigInt64(72, now - 119n, true);
       }
+      if (options.cpmmReadySpan !== undefined && index !== dammIndex) v.setBigInt64(72, end - options.cpmmReadySpan, true);
       if (!(options.freshCpmm === "absent" && index !== dammIndex)) put(module, data);
     }
   }
@@ -2400,7 +2401,7 @@ if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Num
     lastF1=block; return rebuilt;
   });
   assert.ok(simulations===1||simulations===2&&new Set(wires).size===1);
-  if (options.pausedProbe || options.economicEmptyBin || options.kind5NotReady || options.cpmmWarming) return envelope;assert.equal(blockhashes,1);assert.ok(!postReads.includes(address("SysvarC1ock11111111111111111111111111111111")));
+  if (options.pausedProbe || options.economicEmptyBin || options.kind5NotReady || options.cpmmWarming || options.cpmmReadySpan !== undefined) return envelope;assert.equal(blockhashes,1);assert.ok(!postReads.includes(address("SysvarC1ock11111111111111111111111111111111")));
   if (options.dlmm && !options.idleDlmm) {
     const pool = pools[1]!, ix = envelope.plans[0]!.instructions[1]!, keys = ix.keys.map(meta => address(meta.pubkey.toBase58()));
     const [oracle] = await deriveMimirBetaPda({ programId: pool.programId, seed: "oracle", values: [addressBytes(pool.pool)] });
@@ -2732,10 +2733,17 @@ await assert.rejects(correctedMultiEnvelope({ bounded: true, freshCpmm: "module"
   assert.deepEqual(plan.proof.sourceKinds, [1, 0, 4, 5]);
   assert.equal(plan.degraded.liveness.conditionFlags, 256); assert.equal(plan.degraded.liveness.conditionedSources, 8);
   assert.deepEqual(plan.warming.map((entry: any) => entry.sourceIndex), [3]);
-  assert.equal(plan.warming[0].readyAtUnixTs - plan.warming[0].committedAnchorUnixTs, 195n);
+  assert.equal(plan.warming[0].readyAtUnixTs - plan.warming[0].committedAnchorUnixTs, 120n); assert.equal(plan.warming[0].readyAtUnixTs, 1152n);
   assert.ok(getMimirWarmingRecovery(plan)!.refreshOnlyInstructions.every((ix) => ix.data[0] === 77));
   console.log("r9 partial warm-up: ready sources plus a kind-5 warming CPMM return the NotReady DEGRADED plan");
 }
+for (const span of [120n, 195n]) {
+  const plan = (await correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1150n, executed: 1151n }, cpmmReadySpan: span })).plans[0] as any;
+  assert.equal(plan.semantics, "mixedBounded");
+}
+await assert.rejects(correctedMultiEnvelope({ bounded: true, clmmClock: { prepared: 1150n, executed: 1151n }, cpmmReadySpan: 119n }),
+  /InvalidSourceTemporalModule/);
+console.log("kind-5 readiness follows the 120 s module duration: 119 refused, 120/195 ready plan mixedBounded");
 console.log("CPMM prefix layout follows the selected proof (kind2 12 / kind5 15 accounts); scalar refuses NATIVE_BOUNDED post-rings");
 
 // Existing-feed all-DLMM-V1 mixed-bounded: DIRECT/ROUTEABLE committed roots, V0-domain/root negatives, zero-match refusal before simulation.

@@ -4113,8 +4113,8 @@ async function buildExistingMultiSourcePlan(
   const warming: MimirMixedBoundedWarmingError["sources"][number][] = [];
   let mixedNow: bigint | undefined;
   let conditioned = 0, notReadySources = 0;
-  const notReady = (sourceIndex: number, startUnixTs: bigint) => {
-    warming.push({ sourceIndex, committedAnchorUnixTs: startUnixTs, readyAtUnixTs: startUnixTs + MIXED_SUPPORT_MIN_AGE_SECS });
+  const notReady = (sourceIndex: number, startUnixTs: bigint, requiredSecs = MIXED_SUPPORT_MIN_AGE_SECS) => {
+    warming.push({ sourceIndex, committedAnchorUnixTs: startUnixTs, readyAtUnixTs: startUnixTs + requiredSecs });
     throw new MimirMixedBoundedWarmingError(Uint8Array.from(feedId), Object.freeze(warming), Object.freeze(prefixes.map(toWeb3)), mixedNow);
   };
   if (mixed) {
@@ -4229,8 +4229,9 @@ async function buildExistingMultiSourcePlan(
             anchor = decoded.anchorA.unixTs;
           }
         }
-        if (anchor !== null && now - anchor >= MIXED_SUPPORT_MIN_AGE_SECS) proof = { kind: source.adapterType === 7 ? temporal.version === 3 ? 6 : 4 : 5 };
-        else warming.push({ sourceIndex: index, committedAnchorUnixTs: anchor, readyAtUnixTs: anchor === null ? null : anchor + MIXED_SUPPORT_MIN_AGE_SECS });
+        const requiredSecs = source.adapterType === 7 ? MIXED_SUPPORT_MIN_AGE_SECS : CPMM_QUIET_TEMPORAL_MODULE_V2.requiredSecs;
+        if (anchor !== null && now - anchor >= requiredSecs) proof = { kind: source.adapterType === 7 ? temporal.version === 3 ? 6 : 4 : 5 };
+        else warming.push({ sourceIndex: index, committedAnchorUnixTs: anchor, readyAtUnixTs: anchor === null ? null : anchor + requiredSecs });
       }
       proofs.push(proof);
     }
@@ -4516,7 +4517,8 @@ async function buildExistingMultiSourcePlan(
           sourceProgramData: temporal.sourceProgramData, token0IsBase: raydiumCpmmPoolToken0IsBaseForFeed(poolData, feedConfig, source) });
         const decoded = decodeMimirBrowserCpmmQuietTemporalModuleV2(module.data, ring);
         if (!bytesEqual(context, decoded.contextHash)) invalid();
-        if (clockState.unixTs - decoded.anchorA.unixTs < MIXED_SUPPORT_MIN_AGE_SECS) notReady(index, decoded.anchorA.unixTs);
+        if (clockState.unixTs - decoded.anchorA.unixTs < CPMM_QUIET_TEMPORAL_MODULE_V2.requiredSecs)
+          notReady(index, decoded.anchorA.unixTs, CPMM_QUIET_TEMPORAL_MODULE_V2.requiredSecs);
       }
       continue;
     }
