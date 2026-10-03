@@ -215,3 +215,16 @@ console.log(`frontier vectors ${vectors.length}, equivalence ${JSON.stringify(st
     assert.equal(predicted.floor, BigInt(f.frontier.floor_native), name);
   }
 }
+
+{
+  const { frontierWireKind, encodeF1Block } = await import("../src/frontier.js");
+  const { decodeRefreshClassicMixedBoundedSnapshotV1Data } = await import("../src/instructions.js");
+  const f = JSON.parse(readFileSync(new URL("./fixtures/frontier/gelig/four_family_all_interval_control.json", import.meta.url), "utf8"));
+  const data = hex(f.instructions.at(-1).dataHex), wire = decodeRefreshClassicMixedBoundedSnapshotV1Data(data);
+  assert.deepEqual(wire.proofs.map(frontierWireKind), wire.proofs.map((p: any) => p.kind));
+  assert.equal(frontierWireKind({ kind: 1, openingMode: "execution" }), 0x81);
+  assert.equal(frontierWireKind({ kind: 3, openingMode: "execution" }), 0x83);
+  assert.equal(frontierWireKind({ kind: 1, openingMode: "conditioned" }), 1);
+  const facts = { support: [0, 0] as const, bindTag: new Uint8Array(8), wireAge: 1, slotLag: 0, quietBps: 0, timeLag: 0, band: 0, close: 0, eligible: true };
+  assert.equal(encodeF1Block({ ...facts, kinds: [frontierWireKind({ kind: 1, openingMode: "execution" }), 5] })[25], 0x5b);
+}

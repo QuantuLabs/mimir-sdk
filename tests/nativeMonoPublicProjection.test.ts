@@ -2391,13 +2391,13 @@ if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Num
   const envelope=await build().catch(async (error: any) => {
     const row=post.get(first.pdas.snapshot[0]); if(!error?.expected||!row||!options.bounded)throw error;
     const data=Uint8Array.from(row.data); data.set(error.expected.subarray(156,188),156); if(data[OFFSETS.snapshotSource]===6)data.set(error.expected.subarray(456,472),456);
-    const { decodePublicationBlock, frontierBindTag } = await import("../src/frontier.js");
+    const { decodePublicationBlock, frontierBindTag, frontierWireKind } = await import("../src/frontier.js");
     const block=decodePublicationBlock(data) as any;
     assert.equal(block.kind,"f1"); assert.deepEqual([...block.bindTag],[...frontierBindTag(feedData,planData)]);
     post.set(first.pdas.snapshot[0],{...row,data}); simulations=0; blockhashes=0; wires.length=0;
     const rebuilt=await build(); const { decodeRefreshClassicMixedBoundedSnapshotV1Data } = await import("../src/instructions.js");
     const wire=decodeRefreshClassicMixedBoundedSnapshotV1Data(rebuilt.plans[0]!.instructions.at(-1)!.data);
-    assert.deepEqual(block.kinds,wire.proofs.map(proof=>proof.kind)); assert.equal(block.wireAge,wire.maxObservationAgeSlots);
+    assert.deepEqual(block.kinds,wire.proofs.map(frontierWireKind)); assert.equal(block.wireAge,wire.maxObservationAgeSlots);
     lastF1=block; return rebuilt;
   });
   assert.ok(simulations===1||simulations===2&&new Set(wires).size===1);

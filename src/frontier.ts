@@ -271,6 +271,10 @@ export interface MimirF1Row {
   kind: number; sourceConfigData: Uint8Array; ringData: Uint8Array; moduleData?: Uint8Array; programData?: Uint8Array; window: readonly [bigint, bigint] | null;
 }
 
+export function frontierWireKind(proof: { kind: number; openingMode?: string }): number {
+  return proof.openingMode === "execution" ? 0x80 | proof.kind : proof.kind;
+}
+
 /** Tag-83 F1 post-image prediction, as the program's writer computes it from the accounts it reads. */
 export function predictF1Block(args: {
   rows: readonly MimirF1Row[]; mask: bigint; spotSlot: bigint; clockSlot: bigint; now: bigint; bindTag: Uint8Array; wireAge: number;

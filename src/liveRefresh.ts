@@ -91,7 +91,7 @@ import { buildMimirBetaComputeUnitLimitInstruction, buildMimirBetaLiveRefreshIns
 import { MimirSourceConditionedError, MIMIR_COND, predictMimirDegradedSnapshot, readMimirRingStamp, validateDegradedSnapshot, type MimirDegradedSnapshot } from "./liveness.js";
 import { classifyMimirSourceTokenConditions } from "./conditionedRefresh.js";
 import type { MimirConditionedNativeProofV1 } from "./instructions.js";
-import { applyFrontierBlock, frontierBindTag, frontierPrefixGrammarOk, frontierPublisherOk, predictF1Block } from "./frontier.js";
+import { applyFrontierBlock, frontierBindTag, frontierPrefixGrammarOk, frontierPublisherOk, frontierWireKind, predictF1Block } from "./frontier.js";
 import type { MimirBetaInstruction } from "./beta/types.js";
 import {
   buildMimirBetaClassicSourceArtifacts,
@@ -4581,7 +4581,7 @@ async function buildExistingMultiSourcePlan(
         const supports = new Map(projected.declaredSupports.map(support => [support.sourceIndex, support]));
         const predicted = predictF1Block({ mask: projected.selectedSourceIndices.reduce((mask, index) => mask | 1n << BigInt(sourceConfigs[index]!.sourceIndex), 0n),
           rows: artifacts.artifacts.map((artifact, index) => { const support = supports.get(index);
-            return { kind: kinds[index]!, sourceConfigData: after(artifact.sourceConfig).data, ringData: after(artifact.sourceRing).data,
+            return { kind: frontierWireKind(wire.proofs[index]!), sourceConfigData: after(artifact.sourceConfig).data, ringData: after(artifact.sourceRing).data,
               ...([4, 5, 6, 9].includes(kinds[index]!) ? { moduleData: after(loaded.mixedTemporal[index]!.module[0]).data } : {}),
               ...(kinds[index] === 9 ? { programData: after(loaded.mixedTemporal[index]!.sourceProgramData).data } : {}),
               window: support ? [support.startUnixTs, support.endUnixTs] as const : [0n, 0n] as const }; }),
