@@ -45,9 +45,8 @@ export async function findFreeMimirBetaFeedVariant(args: {
     for (;;) { const v = random() & 0xffff; if (v !== 0 && !exclude.has(v)) return v; }
   };
   const candidates = [...(args.allowV0 ? [0] : [])];
-  if (args.indexerOccupied) {
-    const occupied = new Set(args.indexerOccupied);
-    if (!(args.allowV0 && !occupied.has(0))) candidates.length = 0;
+  const occupied = new Set((args.indexerOccupied ?? []).filter((v) => Number.isInteger(v) && v >= 1 && v <= 0xffff));
+  if (args.indexerOccupied && occupied.size < 0xffff) {
     candidates.push(draw(occupied));
   } else {
     const seen = new Set<number>();

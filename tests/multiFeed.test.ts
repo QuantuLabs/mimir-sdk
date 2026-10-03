@@ -93,6 +93,13 @@ assert.equal(await findFreeMimirBetaFeedVariant({ rpc: rpcWith(() => null), ...p
 await assert.rejects(findFreeMimirBetaFeedVariant({ rpc: rpcWith(() => acct(programId, 1)), ...pair, allowV0: false, randomU16: seq([3, 4, 5, 6, 7, 8, 9, 10]) }),
   (e: any) => e?.code === "VARIANT_UNAVAILABLE");
 assert.equal(await findFreeMimirBetaFeedVariant({ rpc: rpcWith(() => null), ...pair, allowV0: false, indexerOccupied: [1, 2], randomU16: seq([1, 2, 3]) }), 3);
+assert.equal(await findFreeMimirBetaFeedVariant({ rpc: rpcWith(() => null), ...pair, allowV0: true, indexerOccupied: [0], randomU16: seq([7]) }), 0,
+  "a stale indexer v0 row never replaces the authoritative v0 check");
+assert.equal(await findFreeMimirBetaFeedVariant({ rpc: rpcWith(() => null), ...pair, allowV0: true,
+  indexerOccupied: Array.from({ length: 65535 }, (_, v) => v), randomU16: seq([65535]) }), 0, "saturated advisory set still checks v0");
+assert.equal(await findFreeMimirBetaFeedVariant({ rpc: rpcWith(() => null), ...pair, allowV0: false,
+  indexerOccupied: Array.from({ length: 65536 }, (_, v) => v), randomU16: seq([5, 6, 7, 8, 9, 10, 11, 12]) }), 5,
+  "an exhausted advisory complement falls back to the authoritative draw");
 assert.deepEqual(buildTestFeedId(), TEST_FEED_ID);
 assert.equal(recoverMintPairFeedVariant(new PublicKey(Buffer.alloc(32, 10)), usdc, buildTestFeedId(4242)), 4242);
 
