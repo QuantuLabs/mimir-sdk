@@ -32,7 +32,13 @@ export {
   RAYDIUM_CLMM_NATIVE_TWAP_MIN_WINDOW_SECS,
 } from "./internal/nativeMonoRefreshCore.js";
 export type { RaydiumClmmNativeTwapObservationSample } from "./internal/nativeMonoRefreshCore.js";
-export type { Token2022ClmmAccount } from "./token2022Clmm.js";
+export type { Token2022ClmmAccount, Token2022MintClass, MimirVaultClass } from "./token2022Clmm.js";
+export { classifyToken2022Mint, classifyToken2022Vault, classifyClassicVault, token2022EconomicPriceTyped } from "./token2022Clmm.js";
+export {
+  MIMIR_COND, MIMIR_POWER, MIMIR_V1_COND_MASK, MIMIR_NO_PRICE_CLASS, MIMIR_V1_POWERS_MASK, MIMIR_PRICE_STATE,
+  readMimirRingStamp, validateDegradedSnapshot,
+} from "./liveness.js";
+export type { MimirRingStamp, MimirSnapshotLiveness, MimirLastUsable, MimirDegradedSnapshot } from "./liveness.js";
 
 export {
   createRefreshClassicAtomicLiteSnapshotV1Instruction,

@@ -86,6 +86,9 @@ export {
   type MimirBetaWriteEvidence,
 } from "./types.js";
 export {
+  classifyClassicVault,
+  classifyToken2022Mint,
+  classifyToken2022Vault,
   parseToken2022PumpSwapMetadataMint,
   parseToken2022PumpSwapVault,
 } from "../token2022Clmm.js";

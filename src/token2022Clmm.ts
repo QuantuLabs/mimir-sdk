@@ -1,5 +1,6 @@
 import { address, type Address } from "@solana/kit";
 import { addressBytes, canonicalJson, domainHash } from "./beta/bytes.js";
+import { MIMIR_COND, MIMIR_POWER } from "./liveness.js";
 
 const SPL_TOKEN_PROGRAM_ID = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const TOKEN_2022_PROGRAM_ID = address("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
@@ -403,4 +404,169 @@ export async function computeToken2022ClmmPolicyHash(args: {
       closeAuthorityTag: vault.slice(129, 133), extensionEnvelope: vault.slice(165),
     },
   }));
+}
+
+export interface Token2022MintClass {
+  readonly decimals: number;
+  readonly conditions: number;
+  readonly mask: number;
+  readonly policy: Readonly<{ pausable: boolean; transferHook: boolean }>;
+}
+
+export interface MimirVaultClass {
+  readonly amount: bigint;
+  readonly conditions: number;
+}
+
+function classifyMultiplierBits(bits: bigint): bigint | null {
+  const exponent = Number((bits >> 52n) & 0x7ffn);
+  if ((bits >> 63n) !== 0n || exponent === 0 || exponent === 0x7ff) malformed("scaled UI amount multiplier is not normalized");
+  if (bits < (991n << 52n) || bits > (1055n << 52n)) return null;
+  return validateFiniteScaledQ64(bits);
+}
+
+function metadataWellFormed(value: Uint8Array): boolean {
+  try {
+    let offset = 0;
+    const skip = (): void => {
+      const length = u32(value, offset);
+      offset += 4;
+      if (offset + length > value.length) reject("token metadata string is truncated");
+      offset += length;
+    };
+    skip(); skip(); skip();
+    const count = u32(value, offset);
+    offset += 4;
+    for (let index = 0; index < count; index += 1) { skip(); skip(); }
+    return offset === value.length;
+  } catch {
+    return false;
+  }
+}
+
+function classifyTlv(data: Uint8Array, start: number, maxCount: number): Map<number, Uint8Array> {
+  const rows = new Map<number, Uint8Array>();
+  let offset = start;
+  while (offset < data.length) {
+    if (offset + 4 > data.length) malformed("extension header is truncated");
+    const type = data[offset]! | (data[offset + 1]! << 8);
+    const length = data[offset + 2]! | (data[offset + 3]! << 8);
+    offset += 4;
+    if (offset + length > data.length || rows.has(type) || rows.size >= maxCount) malformed("extension table is malformed");
+    rows.set(type, data.slice(offset, offset + length));
+    offset += length;
+  }
+  return rows;
+}
+
+export function classifyToken2022Mint(args: { readonly account: Token2022ClmmAccount; readonly expectedMint: Address; readonly expectedDecimals: number; readonly nowUnix: bigint }): Token2022MintClass {
+  const data = args.account.data;
+  if (canonical(args.account.address) !== canonical(args.expectedMint) || canonical(args.account.owner) !== TOKEN_2022_PROGRAM_ID ||
+      args.account.executable === true || (data.length !== MINT_BASE_LEN && data.length < 166)) malformed("Token-2022 mint envelope is invalid");
+  if (args.expectedDecimals > 18 || data[44] !== args.expectedDecimals || data[45] !== 1) malformed("Token-2022 mint policy is invalid");
+  const mint = addressBytes(args.expectedMint);
+  let conditions = 0;
+  let mask = (u32(data, 0) === 1 ? MIMIR_POWER.MINT_AUTHORITY : 0) | (u32(data, 46) === 1 ? MIMIR_POWER.FREEZE_AUTHORITY : 0);
+  const oversize = data.length > MAX_MINT_LEN;
+  if (oversize) conditions |= MIMIR_COND.TOKEN_PROFILE;
+  if (data.length !== MINT_BASE_LEN && (data.slice(MINT_BASE_LEN, 165).some((byte) => byte !== 0) || data[165] !== 1)) malformed("mint extension envelope is invalid");
+  const rows = data.length === MINT_BASE_LEN ? new Map<number, Uint8Array>() : classifyTlv(data, 166, MAX_MINT_EXTENSIONS);
+  let pointer: Uint8Array | null = null;
+  let metadata = false;
+  let pausable = false;
+  let transferHook = false;
+  for (const [type, p] of rows) {
+    switch (type) {
+      case EXT_METADATA_POINTER:
+        if (p.length !== 64) malformed("metadata pointer is invalid");
+        pointer = p.slice(32, 64);
+        if (!allZero(pointer) && !sameBytes(pointer, mint)) conditions |= MIMIR_COND.TOKEN_PROFILE;
+        break;
+      case EXT_PERMANENT_DELEGATE:
+        if (p.length !== 32) malformed("permanent delegate extension is invalid");
+        mask |= MIMIR_POWER.PERMANENT_DELEGATE;
+        break;
+      case EXT_DEFAULT_ACCOUNT_STATE:
+        if (p.length !== 1 || (p[0] !== 1 && p[0] !== 2)) malformed("default account state is invalid");
+        if (p[0] === 2) { conditions |= MIMIR_COND.TOKEN_PROFILE; mask |= MIMIR_POWER.DEFAULT_FROZEN; }
+        break;
+      case EXT_SCALED_UI_AMOUNT: {
+        if (p.length !== 56 || i64(p, 40) < 0n) malformed("scaled UI amount extension is invalid");
+        const current = classifyMultiplierBits(u64(p, 32));
+        const next = classifyMultiplierBits(u64(p, 48));
+        const [selected, other] = args.nowUnix >= i64(p, 40) ? [next, current] : [current, next];
+        if (selected === null) conditions |= MIMIR_COND.SCALE_UNREPRESENTABLE;
+        else if (other === null) conditions |= MIMIR_COND.TOKEN_PROFILE;
+        mask |= MIMIR_POWER.SCALED_UI;
+        break;
+      }
+      case EXT_PAUSABLE_CONFIG:
+        if (p.length !== 33 || (p[32] !== 0 && p[32] !== 1)) malformed("pausable config extension is invalid");
+        if (p[32] === 1) conditions |= MIMIR_COND.PAUSED;
+        pausable = true;
+        mask |= MIMIR_POWER.PAUSABLE;
+        break;
+      case EXT_CONFIDENTIAL_TRANSFER_MINT:
+        if (p.length !== 65) malformed("confidential transfer mint extension is invalid");
+        mask |= MIMIR_POWER.CONFIDENTIAL_MINT;
+        break;
+      case EXT_TRANSFER_HOOK:
+        if (p.length !== 64) malformed("transfer hook extension is invalid");
+        if (!allZero(p.slice(0, 32))) mask |= MIMIR_POWER.HOOK_AUTHORITY;
+        if (!allZero(p.slice(32, 64))) conditions |= MIMIR_COND.HOOK_ACTIVE;
+        transferHook = true;
+        break;
+      case EXT_TOKEN_METADATA:
+        if (p.length < 64 || !sameBytes(p.slice(32, 64), mint) || (!oversize && !metadataWellFormed(p.slice(64)))) malformed("token metadata is invalid");
+        metadata = true;
+        break;
+      default:
+        malformed(`unsupported Token-2022 mint extension ${type}`);
+    }
+  }
+  if (metadata) {
+    if (pointer === null) malformed("token metadata requires a metadata pointer");
+    if (!sameBytes(pointer, mint)) conditions |= MIMIR_COND.TOKEN_PROFILE;
+  }
+  return { decimals: data[44]!, conditions, mask, policy: { pausable, transferHook } };
+}
+
+export function classifyToken2022Vault(args: { readonly account: Token2022ClmmAccount; readonly expectedVault: Address; readonly expectedMint: Address; readonly expectedAuthority: Address; readonly mintPolicy: Readonly<{ pausable: boolean; transferHook: boolean }> }): MimirVaultClass {
+  const data = ensureAccount(args.account, args.expectedVault, TOKEN_2022_PROGRAM_ID, [TOKEN_ACCOUNT_BASE_LEN, ...Array.from({ length: MAX_TOKEN_ACCOUNT_LEN - 165 }, (_, index) => 166 + index)], "Token-2022 vault", malformed);
+  if (!sameBytes(key(data, 0), addressBytes(args.expectedMint)) || !sameBytes(key(data, 32), addressBytes(args.expectedAuthority)) || u32(data, 72) !== 0 ||
+      u32(data, 109) !== 0 || u64(data, 121) !== 0n || u32(data, 129) !== 0 || (data[108] !== 1 && data[108] !== 2)) malformed("Token-2022 vault policy is invalid");
+  if (data.length !== TOKEN_ACCOUNT_BASE_LEN && data[165] !== 2) malformed("vault extension envelope is invalid");
+  const rows = data.length === TOKEN_ACCOUNT_BASE_LEN ? new Map<number, Uint8Array>() : classifyTlv(data, 166, MAX_TOKEN_ACCOUNT_EXTENSIONS);
+  let pausable = false;
+  let transferHook = false;
+  for (const [type, p] of rows) {
+    if (type === EXT_IMMUTABLE_OWNER && p.length === 0) continue;
+    if (type === EXT_PAUSABLE_ACCOUNT && p.length === 0 && args.mintPolicy.pausable) pausable = true;
+    else if (type === EXT_TRANSFER_HOOK_ACCOUNT && p.length === 1 && p[0] === 0 && args.mintPolicy.transferHook) transferHook = true;
+    else malformed(`unsupported Token-2022 vault extension ${type}`);
+  }
+  if ((args.mintPolicy.pausable && !pausable) || (args.mintPolicy.transferHook && !transferHook)) malformed("vault extensions do not match mint policy");
+  return { amount: u64(data, 64), conditions: data[108] === 2 ? MIMIR_COND.VAULT_FROZEN : 0 };
+}
+
+export function classifyClassicVault(args: { readonly account: Token2022ClmmAccount; readonly expectedVault: Address; readonly expectedMint: Address; readonly expectedAuthority: Address }): MimirVaultClass {
+  const data = ensureAccount(args.account, args.expectedVault, SPL_TOKEN_PROGRAM_ID, [TOKEN_ACCOUNT_BASE_LEN], "classic vault", malformed);
+  const nativeTag = u32(data, 109);
+  if ((data[108] !== 1 && data[108] !== 2) || !sameBytes(key(data, 0), addressBytes(args.expectedMint)) || !sameBytes(key(data, 32), addressBytes(args.expectedAuthority)) ||
+      u32(data, 72) !== 0 || (nativeTag !== 0 && !(nativeTag === 1 && canonical(args.expectedMint) === SPL_NATIVE_MINT)) || u64(data, 121) !== 0n || u32(data, 129) !== 0) {
+    malformed("classic vault policy is invalid");
+  }
+  return { amount: u64(data, 64), conditions: data[108] === 2 ? MIMIR_COND.VAULT_FROZEN : 0 };
+}
+
+export function token2022EconomicPriceTyped(raw: bigint, quoteQ64: bigint, baseQ64: bigint): bigint | null {
+  if (baseQ64 === 0n) malformed("base multiplier is zero");
+  const product = raw * quoteQ64;
+  if (product >> 256n !== 0n) return null;
+  let quotient = product / baseQ64;
+  const remainder = product % baseQ64;
+  const half = baseQ64 / 2n;
+  if (remainder > half || (remainder === half && (baseQ64 & 1n) === 0n && (quotient & 1n) === 1n)) quotient += 1n;
+  if (quotient >> 128n !== 0n || (raw !== 0n && quotient === 0n)) return null;
+  return quotient;
 }
