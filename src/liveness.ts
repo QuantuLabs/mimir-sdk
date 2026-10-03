@@ -141,3 +141,10 @@ export function validateDegradedSnapshot(input: Uint8Array): MimirDegradedSnapsh
   return { form: "carried", liveness, lastUsable: { slot: le(s, 116, 8), unix: i64(s, 132), observed: le(s, 140, 8),
     priceX64: le(s, 200, 16), lowerX64: le(s, 216, 16), upperX64: le(s, 232, 16) } };
 }
+
+export class MimirSourceConditionedError extends Error {
+  readonly code = "MimirSourceConditioned";
+  constructor(readonly conditions: number, readonly mask: number) {
+    super(`Mimir source is conditioned (0x${conditions.toString(16)}); prepare a conditioned [77, 83] bundle.`);
+  }
+}

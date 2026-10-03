@@ -22,8 +22,8 @@ import type { DammOnlyBAnchorV1, DammOnlyBIntervalTailV1, SourceObservationRingH
 import type { DammReserveTemporalModuleV3, CpmmQuietTemporalAnchorV2, CpmmQuietTemporalModuleV2 } from "../types.js";
 import type { MimirMixedBoundedProofV1 } from "../types.js";
 import { Q64, squareQ64ToX64, ratioToX64, pow10U128 } from "../math.js";
-import { parseToken2022ClmmMint, parseToken2022ClmmVault, type Token2022ClmmAccount } from "../token2022Clmm.js";
-import { readMimirRingStamp, validateDegradedSnapshot, withoutMimirRingStamp } from "../liveness.js";
+import { classifyToken2022Mint, classifyToken2022Vault, type Token2022ClmmAccount } from "../token2022Clmm.js";
+import { MimirSourceConditionedError, readMimirRingStamp, validateDegradedSnapshot, withoutMimirRingStamp } from "../liveness.js";
 const SOURCE_RING_V1_HEADER_LEN = 544;
 const SOURCE_RING_MAGIC = utf8("MIMIRRNG");
 const VERSION_V0 = 0;
@@ -182,6 +182,16 @@ export function extractMeteoraDlmmNativeTwapSample(params: {
  * Computes a DLMM TWAP from bytes and canonical decoded feed/source headers.
  * The caller authenticates account owners, PDAs, coherent input accounts, and sample freshness; this result alone does not prove actionability.
  */
+function requireUnconditionedToken2022(mint: Token2022ClmmAccount, vault: Token2022ClmmAccount, expectedVault: Address,
+  decimals: number, authority: Address, nowUnix: bigint): void {
+  const mintClass = classifyToken2022Mint({ account: mint, expectedMint: mint.address, expectedDecimals: decimals, nowUnix });
+  const vaultClass = classifyToken2022Vault({ account: vault, expectedVault, expectedMint: mint.address,
+    expectedAuthority: authority, mintPolicy: mintClass.policy });
+  const conditions = mintClass.conditions | vaultClass.conditions;
+  if (conditions !== 0) throw new MimirSourceConditionedError(conditions, mintClass.mask);
+  if (vaultClass.amount === 0n) throw new Error("InvalidToken2022VaultReserve");
+}
+
 export function computeMeteoraDlmmNativeTwapPriceX64(params: {
   poolStateData: Uint8Array;
   sourceConfig: SourceConfigHeader;
@@ -226,9 +236,7 @@ export function computeMeteoraDlmmNativeTwapPriceX64(params: {
     if (mint.owner !== TOKEN_2022_PROGRAM || vault.address !== expectedVault || vault.owner !== TOKEN_2022_PROGRAM) {
       throw new Error("InvalidMeteoraDlmmToken2022Binding");
     }
-    const mintPolicy = parseToken2022ClmmMint({ account: mint, expectedMint: mint.address, expectedDecimals: decimals });
-    parseToken2022ClmmVault({ account: vault, expectedVault, expectedMint: mint.address,
-      expectedAuthority: bytesAddress(source.vaultAuthority), mintPolicy: mintPolicy.policy });
+    requireUnconditionedToken2022(mint, vault, expectedVault, decimals, bytesAddress(source.vaultAuthority), params.nowTimestamp);
     economicBinding = { selectedBase, multiplierQ64: token2022ScaledUiMultiplierQ64(mint.data, params.nowTimestamp) };
   } else if (source.adapterVersion !== VERSION_V0 || params.token2022MintAccount !== undefined ||
       params.token2022SelectedVaultAccount !== undefined) {
@@ -3405,9 +3413,7 @@ export function computeRaydiumClmmNativeTwapPriceX64(params: {
     if (!eqBytes(source.tokenProgram, addressBytes(mint.owner)) || !eqBytes(source.tokenProgram, addressBytes(vault.owner))) {
       throw new Error("InvalidRaydiumClmmToken2022Binding");
     }
-    const mintPolicy = parseToken2022ClmmMint({ account: mint, expectedMint: mint.address, expectedDecimals: selectedDecimals });
-    parseToken2022ClmmVault({ account: vault, expectedVault: bytesAddress(selectedVault), expectedMint: mint.address,
-      expectedAuthority: bytesAddress(source.vaultAuthority), mintPolicy: mintPolicy.policy });
+    requireUnconditionedToken2022(mint, vault, bytesAddress(selectedVault), selectedDecimals, bytesAddress(source.vaultAuthority), params.nowTimestamp);
     const multiplier = token2022ScaledUiMultiplierQ64(mint.data, params.nowTimestamp);
     nativePrice = token2022EconomicPriceX64(rawNativePrice, isSelectedBase, multiplier);
     spotPrice = token2022EconomicPriceX64(normalizedSpotPrice, isSelectedBase, multiplier);
