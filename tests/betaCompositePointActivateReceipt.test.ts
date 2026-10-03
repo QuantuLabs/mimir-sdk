@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  authenticateMimirBetaReviewedStep,
+  createExpectedWritesHash,
+  createReviewHash,
+  createStepIntentHash,
+  type MimirBetaStageReceipt,
+} from "../src/beta/review.js";
+
+const receipt = JSON.parse(readFileSync(new URL("./fixtures/compositePointActivateReceipt.json", import.meta.url), "utf8")) as MimirBetaStageReceipt;
+assert.equal((await authenticateMimirBetaReviewedStep(receipt)).reviewHash, receipt.reviewHash);
+
+async function reseal(forged: any) {
+  forged.reviewedStep.review.expectedWrites = forged.reviewedStep.step.expectedWrites;
+  forged.expectedWritesHash = await createExpectedWritesHash(forged.reviewedStep.step.expectedWrites);
+  forged.reviewedStep.review.expectedWritesHash = forged.expectedWritesHash;
+  forged.stepIntentHash = await createStepIntentHash({ draftHash: forged.draftHash, step: forged.reviewedStep.step, expectedWritesHash: forged.expectedWritesHash });
+  forged.reviewedStep.review.stepIntentHash = forged.stepIntentHash;
+  const { canonicalReviewJson, reviewHash } = await createReviewHash(forged.reviewedStep.review);
+  Object.assign(forged.reviewedStep, { canonicalReviewJson, reviewHash });
+  forged.reviewHash = reviewHash;
+  return forged;
+}
+
+function temporalOf(forged: any) {
+  return forged.reviewedStep.step.expectedWrites.find((write: any) => write.proof.after?.data?.codec === "sampled-temporal-v4");
+}
+
+function temporalAccounts(forged: any) {
+  const address = temporalOf(forged).address;
+  return forged.reviewedStep.review.instructions.flatMap((instruction: any) =>
+    instruction.accounts.filter((account: any) => account.address === address));
+}
+
+const mutations: Array<(forged: any) => void> = [
+  (forged) => { temporalOf(forged).address = "11111111111111111111111111111111"; },
+  (forged) => { for (const account of temporalAccounts(forged)) account.isSigner = true; },
+  (forged) => { for (const account of temporalAccounts(forged)) account.isWritable = false; },
+  (forged) => {
+    for (const instruction of forged.reviewedStep.review.instructions) {
+      const data = Buffer.from(instruction.dataBase64, "base64");
+      if (data[0] === 77) { data[0] = 78; instruction.dataBase64 = data.toString("base64"); }
+    }
+  },
+];
+for (const mutate of mutations) {
+  const forged = structuredClone(receipt) as any;
+  mutate(forged);
+  await assert.rejects(authenticateMimirBetaReviewedStep(await reseal(forged)));
+}
+console.log("beta composite point activate receipt tests passed");
