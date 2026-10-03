@@ -109,9 +109,6 @@ export interface MimirBetaEligiblePool {
   readonly creation: MimirBetaPoolCreationBinding;
   /** Zero-fee AMM-v4/PumpSwap: the source ring is point-only, so readiness comes from tag 83 kind 9 after warming. */
   readonly pointOnly?: true;
-  /** Mimir condition word and issuer powers observed at capture; present only when nonzero. */
-  readonly conditions?: number;
-  readonly powersMask?: number;
   readonly boostVaultLamports?: bigint;
   readonly maxBoostDriftBps?: bigint;
   readonly pumpSwapBaseIsA?: boolean;
@@ -1251,7 +1248,6 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
           observedSlot: resolved.contextSlot, validThroughSlot, creation,
           evidenceHash: await evidenceHash({ cluster, candidate, creation, observedSlot: resolved.contextSlot, validThroughSlot }),
           ...(candidate.pointOnly ? { pointOnly: true as const } : {}),
-          ...(candidate.conditions ? { conditions: candidate.conditions } : {}), ...(candidate.powersMask ? { powersMask: candidate.powersMask } : {}),
           ...(candidate.boostVaultLamports !== undefined
             ? { boostVaultLamports: candidate.boostVaultLamports, maxBoostDriftBps: candidate.maxBoostDriftBps!, pumpSwapBaseIsA: candidate.pumpSwapBaseIsA! } : {}),
         };
