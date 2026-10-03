@@ -33,7 +33,9 @@ export type MimirBetaErrorCode =
   | "TOKEN_PROGRAM_PAIR_UNSUPPORTED"
   | "TOKEN_2022_POLICY_UNSUPPORTED"
   | "PREPARATION_STALE"
-  | "PUMPSWAP_BOOST_PENDING";
+  | "PUMPSWAP_BOOST_PENDING"
+  | "VARIANT_UNAVAILABLE"
+  | "VARIANT_TAKEN";
 
 export class MimirBetaError extends Error {
   constructor(

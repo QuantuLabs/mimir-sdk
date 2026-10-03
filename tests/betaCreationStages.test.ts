@@ -570,6 +570,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     simulatedRingAdapterType?: number;
     simulatedPointOnlyRing?: boolean;
     temporalMode?: "current-point";
+    variant?: number | "new";
+    frozenFeedId?: Address;
     malformedSimulatedRingTail?: true;
     simulationErr?: unknown;
     activationProposalPost?: Readonly<{
@@ -1133,6 +1135,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     return prepareMimirBetaSimpleFeed(dependencies as never, { ...common, authority: creator, identity: { ...common.identity, asset },
       baseMint: addr(6), pools: (resume.pools ?? [pool]) as never, policy: classicPolicy,
       ...(resume.temporalMode ? { temporalMode: resume.temporalMode } : {}),
+      ...(resume.variant === undefined ? {} : { variant: resume.variant }),
+      ...(resume.frozenFeedId === undefined ? {} : { feedId: resume.frozenFeedId }),
       receipts: resume.receipts, observations: resume.observations,
       preserveDraftPoolEvidence: resume.preserveDraftPoolEvidence,
       creatorCollateralTokenAccount: collateralTokenAccount, allowCollateralFunding: resume.allowCollateralFunding,
@@ -3317,5 +3321,25 @@ assert.deepEqual(sampledPublish.accounts.slice(9).map((account) => account.addre
   ["pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA", "6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc",
     "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8", "A7ZG7ByDi8DpzT9Ab7CiXhvgYTJQmaDPJkMDoPitaCQV"]);
 assert.ok(sampledPublish.accounts.every((account, index) => account.isWritable === (index === 0) && !account.isSigner));
+
+{
+  const { deriveMimirBetaClassicFeedId } = await import("../src/beta/abi.js");
+  const v0 = await creationFixture(1, [governanceAuthority], "classic", addr(9));
+  const v4242 = await creationFixture(1, [governanceAuthority], "classic", addr(9), { variant: 4242 });
+  const expected = await deriveMimirBetaClassicFeedId(addr(6), addr(2), 4242);
+  assert.equal(v4242.plan.feedId, expected);
+  assert.equal(v4242.plan.variant, 4242);
+  assert.equal(v0.plan.variant, undefined);
+  assert.ok(!v0.canonicalDraftJson.includes("\"variant\":") && v4242.canonicalDraftJson.includes("\"variant\":\"4242\""));
+  assert.notEqual(v0.draftHash, v4242.draftHash);
+  const frozen = await creationFixture(1, [governanceAuthority], "classic", addr(9), { variant: 4242, frozenFeedId: expected });
+  assert.equal(frozen.draftHash, v4242.draftHash);
+  await assert.rejects(creationFixture(1, [governanceAuthority], "classic", addr(9), { variant: 4242, frozenFeedId: v0.plan.feedId }),
+    (error: any) => error?.code === "INVALID_ARGUMENT");
+  await assert.rejects(creationFixture(1, [governanceAuthority], "classic", addr(9), { variant: "new", receipts: [{} as never] }),
+    (error: any) => error?.code === "INVALID_ARGUMENT" && /resolved before resume/.test(error.message));
+  const drawn = await creationFixture(1, [governanceAuthority], "classic", addr(9), { variant: "new" });
+  assert.ok(drawn.plan.variant! >= 1 && drawn.plan.feedId === await deriveMimirBetaClassicFeedId(addr(6), addr(2), drawn.plan.variant!));
+}
 
 console.log("beta creation-stage tests passed");

@@ -1,3 +1,4 @@
+import { findFreeMimirBetaFeedVariant, isMimirBetaVariantOccupied } from "./pairFeeds.js";
 import { address, getProgramDerivedAddress, type Address } from "@solana/kit";
 import {
   addressBytes,
@@ -159,6 +160,10 @@ export interface PrepareSimpleFeedArgs extends MimirBetaResumeInput {
   readonly policy: MimirBetaClassicPolicy;
   /** Explicit point profile for AMMv4/PumpSwap sources; other families keep their current behavior. */
   readonly temporalMode?: MimirTemporalMode;
+  /** Feed variant: omitted means 0; `"new"` draws a free variant and is accepted only before any receipt. */
+  readonly variant?: number | "new";
+  /** Frozen id from a prior preparation; must equal the variant's derivation. */
+  readonly feedId?: Address;
 }
 
 export interface MimirBetaCompositeComponentInput {
@@ -1439,7 +1444,16 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   const committed = (args.receipts ?? []).length > 0 || assemblyMode !== false && assemblyMode.preserveInputPools;
   const selectedPools = committed || args.preserveDraftPoolEvidence === true ? revalidated.pools : revalidated.freshPools;
   const draftPools = committed || args.preserveDraftPoolEvidence === true ? revalidated.pools : revalidated.freshPools;
-  const feedId = await deriveMimirBetaClassicFeedId(args.baseMint, args.quoteMint);
+  const receiptCount = (args.receipts ?? []).length;
+  if (args.variant === "new" && receiptCount > 0) betaError("INVALID_ARGUMENT", "variant must be resolved before resume");
+  const occupancy = { rpc: dependencies.rpc, programId: dependencies.deployment.mimirProgramId, baseMint: args.baseMint, quoteMint: args.quoteMint };
+  const variant = args.variant === "new" ? await findFreeMimirBetaFeedVariant({ ...occupancy, allowV0: false }) : args.variant ?? 0;
+  if (!Number.isInteger(variant) || variant < 0 || variant > 0xffff) betaError("INVALID_ARGUMENT", "feed variant is out of range");
+  const feedId = await deriveMimirBetaClassicFeedId(args.baseMint, args.quoteMint, variant);
+  if (args.feedId !== undefined && args.feedId !== feedId) betaError("INVALID_ARGUMENT", "frozen feed id does not match the variant");
+  if (typeof args.variant === "number" && variant !== 0 && receiptCount === 0 && await isMimirBetaVariantOccupied({ ...occupancy, variant })) {
+    betaError("VARIANT_TAKEN", "feed variant is already activated", feedId);
+  }
   const [tickerPda] = await deriveMimirBetaTickerPda(dependencies.deployment.mimirProgramId, args.ticker);
   const staticAddresses = [tickerPda, ...selectedPools.flatMap((pool) => [...pool.creation.staticAccounts.map((account) => account.address),
     ...(pool.creation.observationState ? [pool.creation.observationState] : []),
@@ -1518,7 +1532,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     accounts: [instructionAccount(args.authority, true, true), instructionAccount(context.registry.address), instructionAccount(context.admin.address),
       instructionAccount(args.baseMint), instructionAccount(args.quoteMint), instructionAccount(proposal, false, true),
       instructionAccount(dependencies.deployment.systemProgramId)],
-    init, identityAsset: args.identity.asset });
+    init, identityAsset: args.identity.asset, variant });
   const collateralSpecs = (outerInstructionIndex: number): readonly ExpectedTransitionSpec[] => [
     accountTransition(args.creatorCollateralTokenAccount, "write", dependencies.deployment.tokenProgramId, 165,
       "debit the exact collateral amount from the creator token account"),
@@ -1664,7 +1678,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     identity: args.identity, collateralTokenAccount: args.creatorCollateralTokenAccount, policy: args.policy,
     registry: { address: context.registry.address, stateHash: context.registry.stateHash, epoch: context.registry.registryEpoch },
     admin: { address: context.admin.address, stateHash: context.admin.stateHash, revision: context.admin.configRevision },
-    proposalSnapshot: snapshot, feedId, feed: pdas.feed[0], proposal, planHash, configByteHash: await sha256(initBytes), steps: draftSteps };
+    proposalSnapshot: snapshot, feedId, feed: pdas.feed[0], proposal, planHash, configByteHash: await sha256(initBytes), steps: draftSteps,
+    ...(variant !== 0 ? { variant } : {}) };
   const draft = await createDraftHash(draftPayload);
   const target: ReviewTarget = { kind: "classic", feedId, feed: pdas.feed[0], identityAsset: args.identity.asset,
     ticker: args.ticker, displayName: null, displayNameInstruction: null };
@@ -1672,9 +1687,14 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     targets: new Map(draftSteps.map((step) => [step.stepId, target])) });
   const plan: MimirBetaUnsignedPlan = { schema: "mimir-beta-unsigned-plan", version: 1, kind: "classic", draftHash: draft.draftHash,
     cluster: dependencies.deployment.cluster, programId: dependencies.deployment.mimirProgramId, authority: args.authority,
-    feedId, feed: pdas.feed[0], identityAsset: args.identity.asset, ticker: args.ticker, displayName: null, steps };
+    feedId, feed: pdas.feed[0], identityAsset: args.identity.asset, ticker: args.ticker, displayName: null, steps,
+    ...(variant !== 0 ? { variant } : {}) };
   const reconciliation = reconcileStepReceipts({ draftHash: draft.draftHash, steps, receipts: args.receipts ?? [],
     observations: args.observations ?? [], observedSlot: context.slot });
+  if (variant !== 0 && receiptCount > 0 && reconciliation.steps.find(({ stepId }) => stepId === "classic:activate")?.state !== "finalized" &&
+      await isMimirBetaVariantOccupied({ ...occupancy, variant })) {
+    betaError("VARIANT_TAKEN", "frozen feed variant was activated by another journey", feedId);
+  }
   const step = steps.find((candidate) => candidate.stepId === reconciliation.nextStepId) ?? null;
   if (!step || reconciliation.action !== "review-next-step" && reconciliation.action !== "retry-once") return { ...preparedBase({ draft, selectedPools: draftPools, plan, reconciliation, next: null }), ...warming };
   const selectClassicStep = (candidate: MimirBetaPlanStep): FundingStepSelection & { readonly transientAddresses: readonly Address[] } => {
@@ -1812,7 +1832,7 @@ async function resolveExistingSource(dependencies: CreationDependencies, sourceC
   if (new Set(selected.map((pool) => `${pool.programId}:${pool.pool}:${pool.baseMint}:${pool.quoteMint}:${pool.creation.adapterType}`)).size !== selected.length) {
     betaError("PLAN_STALE", "existing source set contains duplicate discovered identities", sourceConfig);
   }
-  const loaded = await loadMimirBetaExistingLiveFeed(dependencies, selected, undefined, true);
+  const loaded = await loadMimirBetaExistingLiveFeed(dependencies, selected, undefined, true, undefined, undefined, false, feedId);
   if (loaded.coherentSlot < sourceRead.slot || loaded.feedId !== feedId || loaded.sourcePdas[initial.sourceIndex]?.sourceConfig[0] !== sourceConfig) {
     betaError("PLAN_STALE", "existing source closure drifted during authoritative reload", sourceConfig);
   }
@@ -1913,7 +1933,7 @@ async function existingFeedReadiness(dependencies: CreationDependencies, payer: 
         "existing native TWAP snapshot is stale and no supported history-preserving refresh is available", loaded.pdas.snapshot[0]);
       const { evidence } = await prepareMimirBetaMonoPoolRefreshEvidence(dependencies, { payer, pool,
         maxObservationAgeSlots: loaded.feed.maxSourceActivityAgeSlots,
-        maxTwapAgeSlots: requirements.maxComponentSnapshotAgeSlots });
+        maxTwapAgeSlots: requirements.maxComponentSnapshotAgeSlots, feedId: loaded.feedId });
       const ring = loaded.sourcePdas[0]!.sourceRing[0];
       if (evidence.programId !== program || evidence.payer !== payer || !bytesEqual(evidence.feedId, addressBytes(loaded.feedId)) ||
         evidence.accounts.feedConfig !== loaded.pdas.feed[0] || evidence.accounts.sourcingPlan !== loaded.pdas.sourcingPlan[0] ||

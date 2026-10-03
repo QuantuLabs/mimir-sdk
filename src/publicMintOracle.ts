@@ -6,6 +6,8 @@ export {
   MINT_ORACLE_MARKET_FLAGS,
   deriveMintPairFeedId,
   deriveMintPairFeedIdHex,
+  canonicalMintPairFeedId,
+  recoverMintPairFeedVariant,
   resolveMintOracleAccounts,
   defaultProgramIdForSourceFamily,
   sourcePriorityForFamily,

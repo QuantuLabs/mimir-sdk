@@ -248,6 +248,7 @@ export interface DeriveMintPairFeedIdArgs {
   cluster: MintOracleCluster;
   namespace?: string;
   allowPoolQuoteMint?: boolean;
+  variant?: number;
 }
 
 export interface ResolveMintOracleAccountsArgs
@@ -1182,6 +1183,10 @@ export function deriveMintPairFeedId(
     assertAdmittedMintOracleClassicFeedQuoteMint(quoteMint, args.cluster);
   }
   const namespace = args.namespace?.trim();
+  const variant = args.variant ?? 0;
+  if (!Number.isInteger(variant) || variant < 0 || variant > 0xffff) throw new Error("InvalidMintOracleVariant");
+  if (variant !== 0 && namespace != null && namespace.length > 0) throw new Error("MintOracleVariantWithNamespace");
+  if (variant !== 0) return canonicalMintPairFeedId(baseMint, quoteMint, variant);
   const hasher = createHash("sha256");
   hasher.update(
     Buffer.from(
@@ -1199,6 +1204,29 @@ export function deriveMintPairFeedId(
   hasher.update(baseMint.toBuffer());
   hasher.update(quoteMint.toBuffer());
   return hasher.digest();
+}
+
+export function canonicalMintPairFeedId(baseMint: PublicKey, quoteMint: PublicKey, variant = 0): Buffer {
+  const hasher = createHash("sha256");
+  hasher.update(Buffer.from("MIMIR_MINT_PAIR_FEED_ID_V1", "ascii"));
+  if (variant === 0) {
+    hasher.update(Buffer.from([0]));
+  } else {
+    const form = Buffer.alloc(3);
+    form[0] = 1;
+    form.writeUInt16LE(variant, 1);
+    hasher.update(form);
+  }
+  hasher.update(baseMint.toBuffer());
+  hasher.update(quoteMint.toBuffer());
+  return hasher.digest();
+}
+
+export function recoverMintPairFeedVariant(baseMint: PublicKey, quoteMint: PublicKey, feedId: Uint8Array): number | null {
+  for (let variant = 0; variant <= 0xffff; variant++) {
+    if (sameBytes(canonicalMintPairFeedId(baseMint, quoteMint, variant), feedId)) return variant;
+  }
+  return null;
 }
 
 export function deriveMintPairFeedIdHex(
@@ -1221,12 +1249,13 @@ export function resolveMintOracleAccounts(
   } else {
     assertAdmittedMintOracleClassicFeedQuoteMint(quoteMint, args.cluster);
   }
-  const feedId = deriveMintPairFeedId({
+  const feedId = args.feedId ? Buffer.from(bytes32(args.feedId, "FeedId")) : deriveMintPairFeedId({
     mintAddress: baseMint,
     quoteMintAddress: quoteMint,
     cluster: args.cluster,
     namespace: args.namespace,
     allowPoolQuoteMint: args.allowPoolQuoteMint,
+    variant: args.variant,
   });
   if (args.sourceIndices == null) {
     throw new Error("MissingMintOracleSourceIndices");
@@ -3546,7 +3575,8 @@ export async function discoverMintOracleUsdQuotePoolsForMint(
     !sameBytes(
       bytes32(args.canonicalSolQuoteFeedId, "CanonicalSolQuoteFeedId"),
       expectedCanonicalSolQuoteFeedId,
-    )
+    ) &&
+    recoverMintPairFeedVariant(solMint, usdcMint, bytes32(args.canonicalSolQuoteFeedId, "CanonicalSolQuoteFeedId")) === null
   ) {
     throw new Error("InvalidCanonicalSolQuoteFeedId");
   }

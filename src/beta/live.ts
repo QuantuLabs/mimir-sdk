@@ -49,6 +49,7 @@ export interface PrepareMimirBetaLiveRefreshArgs {
   readonly pools: readonly MimirBetaEligiblePool[];
   readonly sourceIndex: number;
   readonly minSlotGap: number;
+  readonly feedId?: Address;
 }
 
 export interface PrepareMimirBetaMonoPoolRefreshArgs {
@@ -57,6 +58,7 @@ export interface PrepareMimirBetaMonoPoolRefreshArgs {
   readonly maxObservationAgeSlots: number;
   readonly maxTwapAgeSlots: number;
   readonly proofRequirement?: "damm-onlyb-interval-v1" | "cpmm-quiet-interval-v2";
+  readonly feedId?: Address;
 }
 
 export interface MimirBetaPreparedLiveRefresh {
@@ -333,7 +335,8 @@ export async function freshAdapterAccounts(pool: MimirBetaEligiblePool,
 export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveDependencies,
   inputPools: readonly MimirBetaEligiblePool[], monoSourceIndex?: number, includeSnapshot = false,
   commitment: "confirmed" | "finalized" = "finalized",
-  proofRequirement?: PrepareMimirBetaMonoPoolRefreshArgs["proofRequirement"] | "mixed-bounded-v1", nativeSourceSet = false) {
+  proofRequirement?: PrepareMimirBetaMonoPoolRefreshArgs["proofRequirement"] | "mixed-bounded-v1", nativeSourceSet = false,
+  explicitFeedId?: Address) {
   if (!Array.isArray(inputPools) || inputPools.length < 1 || inputPools.length > 5 ||
       monoSourceIndex !== undefined && (!Number.isSafeInteger(monoSourceIndex) || monoSourceIndex < 0 || monoSourceIndex >= inputPools.length)) {
     betaError("INVALID_ARGUMENT", "existing live-feed pool bounds are invalid");
@@ -343,7 +346,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
   let pools = revalidated.freshPools;
   if (pools.length !== inputPools.length) betaError("PLAN_STALE", "revalidated pool count changed");
   const first = pools[0]!;
-  const feedId = await deriveMimirBetaClassicFeedId(first.baseMint, first.quoteMint);
+  const feedId = explicitFeedId ?? await deriveMimirBetaClassicFeedId(first.baseMint, first.quoteMint);
   const pdas = await deriveMimirBetaFeedPdas({ programId: dependencies.deployment.mimirProgramId, feedId });
   const canonical = await deriveMimirBetaCanonicalPdas(dependencies.deployment.mimirProgramId);
   const sourcePdas = await Promise.all(pools.map(async (_, index) => ({
@@ -630,7 +633,7 @@ async function prepareMimirBetaLiveRefreshInternal(
     betaError("INVALID_ARGUMENT", "mono refresh bounds are invalid");
   }
   const loaded = await loadMimirBetaExistingLiveFeed(dependencies, args.pools, mono ? args.sourceIndex : undefined,
-    false, commitment, mono?.proofRequirement);
+    false, commitment, mono?.proofRequirement, false, args.feedId);
   const { pools, feedId, pdas, canonical, rows, sourcePdas, artifacts, sourceStates, plan } = loaded;
   const selected = pools[args.sourceIndex]!;
   if (mono && selected.creation.adapterType !== 1 && selected.creation.adapterType !== 2 && selected.creation.adapterType !== 3 &&
@@ -880,7 +883,7 @@ export async function prepareMimirBetaMonoPoolRefreshEvidence(dependencies: Mimi
   args: PrepareMimirBetaMonoPoolRefreshArgs, cohort?: MimirBetaMonoSimulationCohort,
   commitment: "confirmed" | "finalized" = "finalized"): Promise<MimirBetaMonoPoolPreparationInternal> {
   const result = await prepareMimirBetaLiveRefreshInternal(dependencies,
-    { payer: args.payer, pools: [args.pool], sourceIndex: 0, minSlotGap: 1 },
+    { payer: args.payer, pools: [args.pool], sourceIndex: 0, minSlotGap: 1, feedId: args.feedId },
     { maxObservationAgeSlots: args.maxObservationAgeSlots, maxTwapAgeSlots: args.maxTwapAgeSlots,
       proofRequirement: args.proofRequirement }, cohort, commitment);
   if (!result.evidence) betaError("SIMULATION_FAILED", "mono preparation omitted authenticated evidence");

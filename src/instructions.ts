@@ -135,10 +135,10 @@ export interface BuildCompositeSumOfPricesConfigArgs
   components: readonly CompositeSumOfPricesComponentInput[];
 }
 
-function deriveCanonicalMintPairFeedId(baseMint: PublicKey, quoteMint: PublicKey): Buffer {
+function deriveCanonicalMintPairFeedId(baseMint: PublicKey, quoteMint: PublicKey, variant = 0): Buffer {
   const hasher = createHash("sha256");
   hasher.update(Buffer.from("MIMIR_MINT_PAIR_FEED_ID_V1", "ascii"));
-  hasher.update(Buffer.from([0]));
+  hasher.update(variant === 0 ? Buffer.from([0]) : Buffer.from([1, variant & 0xff, variant >> 8]));
   hasher.update(baseMint.toBuffer());
   hasher.update(quoteMint.toBuffer());
   return hasher.digest();
@@ -1548,6 +1548,7 @@ export function createRefreshCompositeSnapshotV1Instruction(args: {
   solUsdConversion?: {
     sourceConfig?: PublicKey;
     snapshot: PublicKey;
+    feedId?: Uint8Array;
   };
   systemProgram?: PublicKey;
   programId?: PublicKey;
@@ -1602,7 +1603,7 @@ export function createRefreshCompositeSnapshotV1Instruction(args: {
     );
     const solSourceConfig =
       args.solUsdConversion.sourceConfig ?? expectedSolSourceConfig;
-    const solFeedId = deriveCanonicalMintPairFeedId(
+    const solFeedId = args.solUsdConversion.feedId ?? deriveCanonicalMintPairFeedId(
       MIMIR_SOL_MINT,
       new PublicKey(args.config.quoteMint),
     );

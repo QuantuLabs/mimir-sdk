@@ -3902,7 +3902,7 @@ async function buildExistingMultiSourcePlan(
   const dependencies = { deployment: { cluster: profile.cluster === "mainnet" ? "mainnet-beta" : profile.cluster,
     mimirProgramId: address(programId.toBase58()) }, rpc, discovery } as MimirBetaLiveDependencies;
   const loaded = await loadMimirBetaExistingLiveFeed(dependencies, discovered.map(entry => entry.pool),
-    undefined, true, commitment, mixed ? "mixed-bounded-v1" : undefined, true);
+    undefined, true, commitment, mixed ? "mixed-bounded-v1" : undefined, true, address(new PublicKey(feedId).toBase58()));
   const invalid = (): never => { throw new Error("InvalidMimirMultiSourceRefreshCohort"); };
   if (args.nativeOpeningMode === "execution" && !mixed) {
     throw new MimirExecutionOpeningUnsupportedError({ stage: "request", reason: "not-mixed-bounded", feedId: Uint8Array.from(feedId) });
@@ -4779,7 +4779,7 @@ export async function buildMimirExistingFeedLiveRefreshEnvelope(
   const nativeArgs = pools.map((pool, offset): BuildMimirNativeMonoPoolLiveRefreshPlanArgs => {
     const index = nativeIndexes[offset]!;
     const policy = planArgs[index]!.policy;
-    return { payer: address(args.payer.toBase58()), pool,
+    return { payer: address(args.payer.toBase58()), pool, feedId: address(new PublicKey(args.feeds[index]!.feedId).toBase58()),
       maxObservationAgeSlots: policy.maxObservationAgeSlots, maxTwapAgeSlots: policy.maxSnapshotAgeSlots,
       ...(args.feeds[index]!.proofRequirement === undefined ? {} : {
         proofRequirement: args.feeds[index]!.proofRequirement as BuildMimirNativeMonoPoolLiveRefreshPlanArgs["proofRequirement"],

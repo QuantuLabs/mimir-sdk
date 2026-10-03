@@ -54,6 +54,7 @@ export {
   type MimirBetaReconciliationRpc,
 } from "./rpc.js";
 export * from "./abi.js";
+export * from "./pairFeeds.js";
 export * from "./context.js";
 export * from "./client.js";
 export * from "./capture.js";

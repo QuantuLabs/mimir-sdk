@@ -1,4 +1,5 @@
 import { getProgramDerivedAddress, type Address } from "@solana/kit";
+import { sha256 as sha256Sync } from "@noble/hashes/sha256";
 import {
   addressBytes,
   bytesAddress,
@@ -144,11 +145,21 @@ export async function mimirBetaHashv(parts: readonly Uint8Array[]): Promise<Uint
   return sha256(concatBytes(...parts));
 }
 
-export async function deriveMimirBetaClassicFeedId(baseMint: Address, quoteMint: Address): Promise<Address> {
+function classicFeedIdBytes(base: Uint8Array, quote: Uint8Array, variant: number): Uint8Array {
+  return sha256Sync(concatBytes(utf8("MIMIR_MINT_PAIR_FEED_ID_V1"),
+    variant === 0 ? Uint8Array.of(0) : Uint8Array.of(1, variant & 0xff, variant >> 8), base, quote));
+}
+
+export async function deriveMimirBetaClassicFeedId(baseMint: Address, quoteMint: Address, variant = 0): Promise<Address> {
   if (baseMint === quoteMint) betaError("INVALID_ARGUMENT", "classic mint pair aliases");
-  return bytesAddress(await mimirBetaHashv([
-    utf8("MIMIR_MINT_PAIR_FEED_ID_V1"), Uint8Array.of(0), addressBytes(baseMint), addressBytes(quoteMint),
-  ]));
+  integer(variant, 0xffff, "feed variant");
+  return bytesAddress(classicFeedIdBytes(addressBytes(baseMint), addressBytes(quoteMint), variant));
+}
+
+export function recoverMimirBetaFeedVariant(baseMint: Address, quoteMint: Address, feedId: Address): number | null {
+  const base = addressBytes(baseMint), quote = addressBytes(quoteMint), id = addressBytes(feedId);
+  for (let variant = 0; variant <= 0xffff; variant++) if (bytesEqual(classicFeedIdBytes(base, quote, variant), id)) return variant;
+  return null;
 }
 
 export async function deriveMimirBetaPda(args: {
@@ -417,9 +428,11 @@ export function encodeMimirBetaClassicInitArgs(args: MimirBetaClassicInitArgs): 
   return out;
 }
 
-export function encodeMimirBetaIdentityProposalData(args: MimirBetaClassicInitArgs, identityAsset: Address): Uint8Array {
+export function encodeMimirBetaIdentityProposalData(args: MimirBetaClassicInitArgs, identityAsset: Address, variant = 0): Uint8Array {
   const asset = addressBytes(identityAsset);
   if (isZeroBytes(asset)) betaError("INVALID_ARGUMENT", "identity asset is zero");
+  integer(variant, 0xffff, "feed variant");
+  if (variant !== 0) return concatBytes(Uint8Array.of(78, 3), encodeMimirBetaClassicInitArgs(args), asset, Uint8Array.of(variant & 0xff, variant >> 8));
   const out = concatBytes(Uint8Array.of(78, 2), encodeMimirBetaClassicInitArgs(args), asset);
   if (out.length !== MIMIR_BETA_IDENTITY_PROPOSAL_DATA_LENGTH) betaError("PROGRAM_ABI_MISMATCH", "tag 78 mode 2 length mismatch");
   return out;
@@ -537,6 +550,12 @@ export function encodeMimirBetaIdentityCompositeData(canonicalConfig: Uint8Array
   return out;
 }
 
+export const MIMIR_BETA_PROPOSAL_OFFSETS = Object.freeze({ identityAsset: [464, 496] as const, variant: 496, reservedTail: [498, 512] as const });
+
+export function readMimirBetaProposalVariant(data: Uint8Array): number {
+  return data[MIMIR_BETA_PROPOSAL_OFFSETS.variant]! | (data[MIMIR_BETA_PROPOSAL_OFFSETS.variant + 1]! << 8);
+}
+
 export function assertMimirBetaStateTuple(args: {
   readonly kind: "classic" | "composite" | "proposal";
   readonly data: Uint8Array;
@@ -569,8 +588,10 @@ export function assertMimirBetaStateTuple(args: {
     integer(sourceCount, 5, "proposal source count");
     if (sourceCount === 0) betaError("PROGRAM_ABI_MISMATCH", "proposal source count out of range");
     const expected = 608 + sourceCount * 392;
-    if (data.length !== expected || header !== 608 || (version === 0 && !isZeroBytes(data.subarray(464, 496))) ||
-      (version === 1 && isZeroBytes(data.subarray(464, 496))) || !isZeroBytes(data.subarray(496, 512)) ||
+    const [assetStart, assetEnd] = MIMIR_BETA_PROPOSAL_OFFSETS.identityAsset, [tailStart, tailEnd] = MIMIR_BETA_PROPOSAL_OFFSETS.reservedTail;
+    if (data.length !== expected || header !== 608 || (version === 0 && !isZeroBytes(data.subarray(assetStart, assetEnd))) ||
+      (version === 1 && isZeroBytes(data.subarray(assetStart, assetEnd))) || !isZeroBytes(data.subarray(tailStart, tailEnd)) ||
+      (version === 0 && view.getUint16(MIMIR_BETA_PROPOSAL_OFFSETS.variant, true) !== 0) ||
       [512, 520, 528, 536].some((offset) => view.getBigUint64(offset, true) === 0n) ||
       isZeroBytes(data.subarray(544, 576)) || isZeroBytes(data.subarray(576, 608))) {
       betaError("PROGRAM_ABI_MISMATCH", "proposal state tuple invalid");
@@ -589,9 +610,10 @@ export function buildMimirBetaIdentityProposalInstruction(args: {
   readonly accounts: readonly MimirBetaInstructionAccount[];
   readonly init: MimirBetaClassicInitArgs;
   readonly identityAsset: Address;
+  readonly variant?: number;
 }): MimirBetaInstruction {
   if (args.accounts.length !== 7) betaError("PROGRAM_ABI_MISMATCH", "tag 78 mode 2 requires the classic 7-account prefix");
-  return instruction(args.programId, args.accounts, encodeMimirBetaIdentityProposalData(args.init, args.identityAsset));
+  return instruction(args.programId, args.accounts, encodeMimirBetaIdentityProposalData(args.init, args.identityAsset, args.variant));
 }
 
 export function buildMimirBetaSourceAppendInstruction(args: {

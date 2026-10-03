@@ -115,6 +115,7 @@ export interface MimirBetaUnsignedPlan {
   readonly ticker: string;
   readonly displayName: string | null;
   readonly steps: readonly MimirBetaPlanStep[];
+  readonly variant?: number;
 }
 
 export interface MimirBetaPacketProfile {
