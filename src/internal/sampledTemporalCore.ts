@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { validateFrontier } from "../frontier.js";
+import { validateDegradedSnapshot, type MimirDegradedSnapshot } from "../liveness.js";
 import { address, getAddressEncoder } from "@solana/kit";
 
 export const MIMIR_SAMPLED_TEMPORAL_MODULE_V4 = Object.freeze({
@@ -329,17 +330,18 @@ export function computeMimirSampledIntervalProvenance(input: Readonly<{
   return { preimage, hash: sha256(preimage) };
 }
 
-/** Structural source6 snapshot check: model hash, SafetyOnly/Unrated tiers and zero certified economics. */
-export function decodeMimirSampledSource6Snapshot(data: Uint8Array): Readonly<{
+/** Structural source6 snapshot check: model hash, SafetyOnly/Unrated tiers and zero certified economics. DEGRADED rows return liveness metadata only. */
+export function decodeMimirSampledSource6Snapshot(data: Uint8Array): Readonly<{ status: "fresh";
   meanX64: bigint; lowerX64: bigint; upperX64: bigint; confidenceBps: number; dispersionBps: number; effectiveSourceCount: number;
-}> {
+}> | Readonly<{ status: "degraded" } & MimirDegradedSnapshot> {
+  if (data.length === 512 && data[104] === 1 && data[107] === 6) return { status: "degraded", ...validateDegradedSnapshot(data) };
   const zero = (at: number, n: number) => data.subarray(at, at + n).every(x => x === 0);
   if (data.length !== 512 || !equal(data.subarray(0, 8), utf8("MIMIRSNP")) || data[107] !== 6 || data[104] !== 0 || data[105] !== 4 ||
       data[106] !== 0 || data[429] === 0 || !frontierOk(data) || !zero(302, 32) || !zero(420, 9) || !zero(430, 26) || !zero(504, 8) ||
       !equal(data.subarray(472, 504), MIMIR_SAMPLED_INTERVAL_MODEL_HASH)) throw new Error("InvalidSampledSource6Snapshot");
   const meanX64 = readUint(data, 200, 16), lowerX64 = readUint(data, 216, 16), upperX64 = readUint(data, 232, 16);
   if (lowerX64 <= 0n || lowerX64 > meanX64 || meanX64 > upperX64) throw new Error("InvalidSampledSource6Snapshot");
-  return { meanX64, lowerX64, upperX64, confidenceBps: Number(readUint(data, 248, 2)), dispersionBps: Number(readUint(data, 250, 2)),
+  return { status: "fresh", meanX64, lowerX64, upperX64, confidenceBps: Number(readUint(data, 248, 2)), dispersionBps: Number(readUint(data, 250, 2)),
     effectiveSourceCount: data[429]! };
 }
 

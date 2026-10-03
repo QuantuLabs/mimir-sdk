@@ -1,4 +1,5 @@
 import { sha256 } from "@noble/hashes/sha256";
+import { validateDegradedSnapshot, type MimirDegradedSnapshot } from "../liveness.js";
 import { computeMimirSampledContextHash, computeMimirSampledIntervalProvenance, computeMimirSampledObservationHash,
   MimirSampledTemporalError, type MimirSampledDexRole } from "./sampledTemporalCore.js";
 
@@ -184,17 +185,18 @@ export function computeMimirCurrentPointProvenance(input: Parameters<typeof comp
   return { preimage, hash: sha256(preimage) };
 }
 
-/** Structural source-7 snapshot check; source-6/certified readers must reject this row. */
-export function decodeMimirCurrentPointSource7Snapshot(data: Uint8Array): Readonly<{
+/** Structural source-7 snapshot check; source-6/certified readers must reject this row. DEGRADED rows return liveness metadata only. */
+export function decodeMimirCurrentPointSource7Snapshot(data: Uint8Array): Readonly<{ status: "fresh";
   priceX64: bigint; lowerX64: bigint; upperX64: bigint; dispersionBps: number; effectiveSourceCount: number; floorBudgetNative: bigint;
-}> {
+}> | Readonly<{ status: "degraded" } & MimirDegradedSnapshot> {
+  if (data.length === 512 && data[104] === 1 && data[107] === 7) return { status: "degraded", ...validateDegradedSnapshot(data) };
   const zero = (at: number, n: number) => data.subarray(at, at + n).every(x => x === 0);
   if (data.length !== 512 || !equal(data.subarray(0, 8), utf8("MIMIRSNP")) || data[107] !== 7 || data[104] !== 0 || data[105] !== 4 ||
       data[106] !== 0 || data[429] === 0 || !zero(156, 32) || !zero(302, 32) || data[420] !== 2 || !zero(421, 8) || !zero(430, 26) || !zero(504, 8) ||
       !equal(data.subarray(472, 504), MIMIR_CURRENT_POINT_MODEL_HASH)) throw new Error("InvalidCurrentPointSource7Snapshot");
   const priceX64 = readUint(data, 200, 16), lowerX64 = readUint(data, 216, 16), upperX64 = readUint(data, 232, 16);
   if (lowerX64 <= 0n || lowerX64 > priceX64 || priceX64 > upperX64) throw new Error("InvalidCurrentPointSource7Snapshot");
-  return { priceX64, lowerX64, upperX64, dispersionBps: Number(readUint(data, 250, 2)), effectiveSourceCount: data[429]!,
+  return { status: "fresh", priceX64, lowerX64, upperX64, dispersionBps: Number(readUint(data, 250, 2)), effectiveSourceCount: data[429]!,
     floorBudgetNative: readUint(data, 456, 16) };
 }
 

@@ -101,7 +101,8 @@ const gap2Ring = nativeRing.slice(); new DataView(gap2Ring.buffer).setUint16(60,
 assert.throws(() => decodeSourceObservationRingV1Header(gap2Ring), /InvalidSourceRing/);
 import { decodeFeedSnapshotHeader } from "../src/codec.js";
 const nativeSnapshot = n618("point-snapshot.bin");
-assert.equal(api.decodeMimirCurrentPointSource7Snapshot(nativeSnapshot).floorBudgetNative, 400n);
+const nativeDecoded = api.decodeMimirCurrentPointSource7Snapshot(nativeSnapshot);
+assert.equal(nativeDecoded.status === "fresh" && nativeDecoded.floorBudgetNative, 400n);
 assert.equal(decodeFeedSnapshotHeader(nativeSnapshot).capModelVersion, 2);
 const v0Snapshot = nativeSnapshot.slice(); v0Snapshot[420] = 0;
 assert.throws(() => api.decodeMimirCurrentPointSource7Snapshot(v0Snapshot), /InvalidCurrentPointSource7Snapshot/);

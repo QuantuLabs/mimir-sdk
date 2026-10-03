@@ -57,8 +57,9 @@ for (const [name, v] of Object.entries(file.vectors)) {
     assert.deepEqual(header.lastUsable, degraded.lastUsable, name);
     assert.equal(degraded.liveness.conditionFlags, u16(data, 180), name);
     assert.equal(degraded.form, data.subarray(116, 124).every((x) => x === 0) ? "cold" : "carried", name);
-    assert.throws(() => decodeMimirCurrentPointSource7Snapshot(data), name);
-    assert.throws(() => decodeMimirSampledSource6Snapshot(data), name);
+    const specialized = data[107] === 7 ? decodeMimirCurrentPointSource7Snapshot(data) : data[107] === 6 ? decodeMimirSampledSource6Snapshot(data) : undefined;
+    if (specialized) assert.deepEqual(specialized, { status: "degraded", ...degraded }, name);
+    assert.equal(header.oldestSourceActivitySlot | header.twapShortEndSlot | header.twapMediumEndSlot | header.twapLongEndSlot, 0n, name);
     const frontier = data.slice();
     frontier[184] = 0x81;
     assert.throws(() => validateDegradedSnapshot(frontier), /InvalidDegradedSnapshot/, name);
