@@ -139,6 +139,14 @@ const realRpc = {
     return [...accounts.entries()].filter(([, entry]) => entry.data.length === size).map(([pubkey]) => ({ pubkey }));
   } }),
 } as never;
+const lowerVariant = await (async () => { for (let v = 31; ; v++) { const id = await deriveMimirBetaClassicFeedId(pair.baseMint, pair.quoteMint, v);
+  if (Buffer.compare(new PublicKey(id).toBuffer(), new PublicKey(ids.get(7)!).toBuffer()) < 0) return { v, id }; } })();
+const lowerPda = (await deriveMimirBetaFeedPdas({ programId, feedId: lowerVariant.id })).feed[0];
+accounts.set(lowerPda, { owner: programId, data: classicConfig(lowerVariant.id, 1, 3, 1) });
+const ranked = await listMimirBetaPairFeeds({ rpc: realRpc, ...pair });
+assert.deepEqual(ranked.map((feed) => feed.variant), [4242, 7, lowerVariant.v, 0], "configured source count breaks the min-source tie before feed id");
+assert.deepEqual([ranked[1]!.configuredSourceCount, ranked[1]!.pools, ranked[2]!.configuredSourceCount, ranked[1]!.publication], [1, [pool], 0, null]);
+accounts.delete(lowerPda); gpaCalls.length = 0;
 const listed = await listMimirBetaPairFeeds({ rpc: realRpc, ...pair });
 assert.deepEqual(listed.map((feed) => feed.variant), [4242, 7, 0], "SPEC 5.2 order; spoofed address and foreign owner dropped");
 assert.deepEqual(gpaCalls.map((c) => Number(c.filters[0].dataSize)), [352, 320]);
