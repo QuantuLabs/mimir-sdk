@@ -1800,7 +1800,7 @@ await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection, com
 
 // N79 F1–F4: complete public-envelope fixtures use real discovery, compilation and post-state verification.
 let lastF1: any = null;
-async function correctedMultiEnvelope(options: { economicEmptyBin?: boolean; pausedProbe?: "degraded" | "fresh"; requireFrontierRecordEligible?: boolean; noop?: boolean; changed?: boolean; quorum?: number;
+async function correctedMultiEnvelope(options: { kind5NotReady?: boolean; economicEmptyBin?: boolean; pausedProbe?: "degraded" | "fresh"; requireFrontierRecordEligible?: boolean; noop?: boolean; changed?: boolean; quorum?: number;
   mixed?: boolean; bounded?: boolean; unmatchedRoot?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
   simulationErr?: boolean; ordinaryCpmmSplit?: boolean; freshCpmm?: "module" | "absent"; scalarFresh?: boolean; onSimulate?: (wire: string) => void; corruptOwner?: boolean; corruptRoot?: boolean; dlmm?: { routeable: boolean; v1: boolean; v0Domain?: boolean }; staleSource?: boolean; idleDlmm?: boolean; changedSnapshot?: boolean; missingPool?: boolean; expired?: boolean; execution?: boolean; nativeWrite?: boolean; nativeWriteAll?: boolean; nativeOwner?: boolean; nativeVault?: 0 | 32; cpmmUpgradeAuthority?: boolean; dlmmUpgradeAuthority?: "before" | "all"; execution54?: boolean; codecRefusal?: boolean } = {}) {
   const contextSlot = options.reserveV3 ? 446192692n : BigInt(capture.contextSlot);
@@ -2305,6 +2305,26 @@ async function correctedMultiEnvelope(options: { economicEmptyBin?: boolean; pau
         conditionedSources: (1 << artifacts.artifacts.length) - 1 })) });
     }
   }
+  if (options.kind5NotReady) {
+    // Authentic transition: a swap is already >60s old, so native history selects quiet kind 5;
+    // old ready module still binds the prior native observation. The next tag77 resets A.
+    const now = new DataView(first.clockData.buffer).getBigInt64(32, true);
+    const oracle = pools[3]!.creation.observationState!, row = rows.get(oracle)!;
+    const changed = Buffer.from(row.data); changed.writeBigUInt64LE(now - 100n, 4043);
+    rows.set(oracle, {...row, data:changed}); post.set(oracle,{...row,data:changed});
+    const moduleKey = bytesAddress(findSourceTemporalPda(addressBytes(feedId), 3, 2, new PublicKey(programId))[0].toBytes());
+    const mrow = rows.get(moduleKey)!, module = Buffer.from(mrow.data);
+    module.writeBigUInt64LE(contextSlot,8); module.writeUInt16LE(1,18); module.writeBigInt64LE(now,56);
+    module.fill(0,64); module.writeBigUInt64LE(contextSlot,64); module.writeBigInt64LE(now,72); module.writeBigUInt64LE(now-100n,80);
+    for(const offset of [88,96,104])module.writeBigUInt64LE(1n,offset);
+    post.set(moduleKey,{...mrow,data:module});
+    const pre=Uint8Array.from(rows.get(first.pdas.snapshot[0])!.data); pre[OFFSETS.sourceCount]=4; writeU64(pre,OFFSETS.sourceMask,15n);
+    rows.set(first.pdas.snapshot[0],{...rows.get(first.pdas.snapshot[0])!,data:pre});
+    const {predictMimirDegradedSnapshot}=await import('../src/liveness.js');
+    const pred=predictMimirDegradedSnapshot(pre,{newRevision:new DataView(pre.buffer).getBigUint64(OFFSETS.snapshotRevision,true)+1n,minSources:3,sourceCount:4,snapshotSource:5,
+      clock:{slot:contextSlot,unixTs:now},conditionFlags:256,powersMask:0,conditionedSources:8});
+    post.set(first.pdas.snapshot[0],{...post.get(first.pdas.snapshot[0])!,data:Uint8Array.from(pred)});
+  }
   // Native kind-2 producer poststate: flags 7 (V2 bounded) ring for the fresh CPMM bracket (fixture spot equals the cohort price).
   const freshCpmmPostRing = async () => {
     const { computeRaydiumCpmmNativeBoundedFingerprint, extractRaydiumCpmmNativeBoundedSample, raydiumCpmmNativeBoundedScales } =
@@ -2370,7 +2390,7 @@ if(options.freshCpmm)await freshCpmmPostRing();return {result:{context:{slot:Num
     lastF1=block; return rebuilt;
   });
   assert.ok(simulations===1||simulations===2&&new Set(wires).size===1);
-  if (options.pausedProbe || options.economicEmptyBin) return envelope;assert.equal(blockhashes,1);assert.ok(!postReads.includes(address("SysvarC1ock11111111111111111111111111111111")));
+  if (options.pausedProbe || options.economicEmptyBin || options.kind5NotReady) return envelope;assert.equal(blockhashes,1);assert.ok(!postReads.includes(address("SysvarC1ock11111111111111111111111111111111")));
   if (options.dlmm && !options.idleDlmm) {
     const pool = pools[1]!, ix = envelope.plans[0]!.instructions[1]!, keys = ix.keys.map(meta => address(meta.pubkey.toBase58()));
     const [oracle] = await deriveMimirBetaPda({ programId: pool.programId, seed: "oracle", values: [addressBytes(pool.pool)] });
@@ -2680,6 +2700,22 @@ console.log("mixed warming with a native opening: failed 83 simulation maps to r
 // Without the scalar guard this cohort fails later with InvalidMimirNativeSourceObservation instead.
 await assert.rejects(correctedMultiEnvelope({ bounded: true, freshCpmm: "module", scalarFresh: true, historicalTwap: true }),
   /InvalidMimirMultiSourceRefreshCohort/);
+{
+  const tags: number[][] = [];
+  const plan = (await correctedMultiEnvelope({ bounded: true, kind5NotReady: true, onSimulate: (wire) => {
+    const message = getCompiledTransactionMessageDecoder().decode(Buffer.from(wire, "base64")) as any;
+    tags.push(message.instructionPayloads.map((ix: any) => ix.instructionData[0]));
+  } })).plans[0] as any;
+  assert.equal(plan.semantics, "mixedDegraded");
+  assert.deepEqual(tags.at(-1)!.filter((tag) => tag === 77 || tag === 83), [77, 77, 77, 77, 83]);
+  assert.equal(plan.degraded.liveness.conditionFlags, 256); assert.equal(plan.degraded.liveness.conditionedSources, 8);
+  assert.equal(plan.degraded.liveness.powersMask, 0);
+  assert.deepEqual(plan.warming.map((entry: any) => entry.sourceIndex), [3]);
+  assert.equal(plan.warming[0].readyAtUnixTs - plan.warming[0].committedAnchorUnixTs, 120n);
+  const recovery = getMimirWarmingRecovery(plan)!;
+  assert.equal(recovery.reason, "warming"); assert.ok(recovery.refreshOnlyInstructions.every((ix) => ix.data[0] === 77));
+  console.log("D-02 kind-5 prefix reset: typed NotReady DEGRADED bundle authenticated from the post-simulation module");
+}
 console.log("CPMM prefix layout follows the selected proof (kind2 12 / kind5 15 accounts); scalar refuses NATIVE_BOUNDED post-rings");
 
 // Existing-feed all-DLMM-V1 mixed-bounded: DIRECT/ROUTEABLE committed roots, V0-domain/root negatives, zero-match refusal before simulation.

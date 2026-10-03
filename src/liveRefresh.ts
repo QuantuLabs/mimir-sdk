@@ -4421,7 +4421,19 @@ async function buildExistingMultiSourcePlan(
     artifacts.artifacts.forEach((artifact, index) => { const stamp = readMimirRingStamp(after(artifact.sourceRing).data);
       if (stamp.cond !== 0) { cond |= stamp.cond; mask |= stamp.mask; stamped |= 1 << index; } });
     if ((conditioned & ~stamped) !== 0) invalid();
-    if (stamped === 0) { if (notReadySources === 0) invalid(); cond = MIMIR_COND.NOT_READY; stamped = notReadySources; }
+    if (stamped === 0) {
+      proofs.forEach((proof, index) => {
+        if (proof.kind !== 5 || (notReadySources >> index) & 1) return;
+        const module = decodeMimirBrowserCpmmQuietTemporalModuleV2(after(loaded.mixedTemporal[index]!.module[0]).data,
+          decodeMimirBrowserSourceRingV1(after(artifacts.artifacts[index]!.sourceRing).data));
+        if (!module.invalidated && module.anchorB !== null && module.qLowerX64 !== 0n) return;
+        notReadySources |= 1 << index;
+        warming.push({ sourceIndex: index, committedAnchorUnixTs: module.anchorA.unixTs,
+          readyAtUnixTs: module.anchorA.unixTs + CPMM_QUIET_TEMPORAL_MODULE_V2.requiredSecs });
+      });
+      if (notReadySources === 0) invalid();
+      cond = MIMIR_COND.NOT_READY; stamped = notReadySources;
+    }
     const kinds = proofs.map(proof => proof.kind);
     const predicted = predictMimirDegradedSnapshot(before(pdas.snapshot[0]).data, { newRevision: snapshot.snapshotRevision + 1n,
       minSources: sourcingPlan.minSources, sourceCount: artifacts.artifacts.length, snapshotSource: kinds.includes(10) ? 7 : kinds.includes(9) ? 6 : 5, clock: clockState,
