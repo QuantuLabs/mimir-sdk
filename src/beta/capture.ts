@@ -652,7 +652,7 @@ function derivePdaSyncWithBump(programId: Address, seeds: readonly Uint8Array[])
   return betaError("INCOMPLETE_CAPTURE_DESCRIPTOR", "capture PDA has no viable bump");
 }
 
-function derivePdaSync(programId: Address, seeds: readonly Uint8Array[]): Address {
+export function derivePdaSync(programId: Address, seeds: readonly Uint8Array[]): Address {
   return derivePdaSyncWithBump(programId, seeds)[0];
 }
 
