@@ -1149,7 +1149,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     stepId === "composite:existing-ready" || stepId.startsWith("composite:existing-ready:")
   ).flatMap(({ reviewedStep }) => reviewedStep.step.expectedWrites.map(({ address }) => address)));
   const addExistingClassic = async (pools: readonly MimirBetaEligiblePool[], options: Readonly<{
-    stale?: true; headerMismatch?: true; ready?: true; nativeReady?: true; nativeStale?: true; authenticated?: true;
+    stale?: true; headerMismatch?: true; ready?: true; nativeReady?: true; nativeStale?: true; authenticated?: true; variant?: number;
   }> = {}) => {
     discoveryPools.push(...pools.filter((pool) => !discoveryPools.includes(pool)));
     for (const pool of pools) {
@@ -1161,7 +1161,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
           mintAddress ? vault(mintAddress, pool.creation.vaultAuthority) : Uint8Array.of(1), binding.role === "market-program");
       }
     }
-    const feedId = await deriveMimirBetaClassicFeedId(pools[0]!.baseMint, pools[0]!.quoteMint);
+    const feedId = await deriveMimirBetaClassicFeedId(pools[0]!.baseMint, pools[0]!.quoteMint, options.variant ?? 0);
     const feedPdas = await deriveMimirBetaFeedPdas({ programId: mimirProgramId, feedId });
     const facts = [...new Map(pools.flatMap((pool) => pool.creation.staticAccounts.map(({ address }) => {
       const account = accounts.get(address)!; return [address, { address, owner: account.owner, executable: account.executable }] as const;
@@ -1330,7 +1330,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       ...(resume.compositeCreateClassicVariant !== undefined ? { variant: resume.compositeCreateClassicVariant } : {}) } };
     if (resume.useFreshClassicConversion) solConversionSourceConfig = sourceConfig;
     if (resume.occupiedCompositeClassic) {
-      const existing = await addExistingClassic([pool], { ready: true });
+      const existing = await addExistingClassic([pool], { ready: true, variant: resume.compositeCreateClassicVariant ?? 0 });
       assert.equal(existing.sourceConfig, sourceConfig);
       const feedPdas = await deriveMimirBetaFeedPdas({ programId: mimirProgramId, feedId });
       const feedData = accounts.get(feedPdas.feed[0])!.data;
@@ -2469,6 +2469,14 @@ const resumedTag81 = decodeMimirInstructions(base64(resumedOccupiedSolQuote.next
   .find(({ data }) => data[0] === 81)!;
 assert.equal(decodeMimirCompositeConfig(resumedTag81.data.subarray(1, 657)).quoteMint, addr(2),
   "Composite root keeps its USDC quote");
+const resumedVariantTag81 = decodeMimirInstructions(base64((await creationFixture(1, [creator], "composite", addr(9), { componentCount: 2,
+  successfulCompositeActivation: true, compositeCreateClassicPool: solQuotedChildPool, useCanonicalSolConversion: true,
+  occupiedCompositeClassic: true, compositeCreateClassicVariant: 7 })).next!.transaction.serializedTransaction)).find(({ data }) => data[0] === 81)!;
+assert.equal(resumedVariantTag81.data.length, 657 + 1 + 3 * 2, "nonzero inline component emits the tag-81 hint tail");
+assert.deepEqual([0, 1, 2].map((index) => resumedVariantTag81.data[658 + 2 * index]! | resumedVariantTag81.data[659 + 2 * index]! << 8).sort(),
+  [0, 0, 7], "hints carry the inline v7 component, the existing v0 component and the v0 converter");
+assert.equal(decodeMimirInstructions(base64(resumedOccupiedSolQuote.next!.transaction.serializedTransaction))
+  .find(({ data }) => data[0] === 81)!.data.length, 657, "all-v0 closure keeps the legacy tag-81 form");
 const converterFeedId = await deriveMimirBetaClassicFeedId(nativeSolMint, addr(2));
 const [converterSourceConfig] = await deriveMimirBetaPda({ programId: addr(10), seed: "source_config",
   values: [addressBytes(converterFeedId), Uint8Array.of(0)] });

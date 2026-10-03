@@ -15,6 +15,7 @@ import {
   buildMimirBetaClassicSourceArtifacts,
   buildMimirBetaIdentityActivationInstruction,
   buildMimirBetaIdentityCompositeInstruction,
+  recoverMimirBetaFeedVariant,
   buildMimirBetaIdentityProposalInstruction,
   buildMimirBetaSourceAppendInstruction,
   canonicalizeMimirBetaCompositeComponents,
@@ -1460,7 +1461,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   if (!Number.isInteger(variant) || variant < 0 || variant > 0xffff) betaError("INVALID_ARGUMENT", "feed variant is out of range");
   const feedId = await deriveMimirBetaClassicFeedId(args.baseMint, args.quoteMint, variant);
   if (args.feedId !== undefined && args.feedId !== feedId) betaError("INVALID_ARGUMENT", "frozen feed id does not match the variant");
-  if (typeof args.variant === "number" && variant !== 0 && receiptCount === 0 && !(assemblyMode && assemblyMode.preserveInputPools) && await isMimirBetaVariantOccupied({ ...occupancy, variant })) {
+  if (typeof args.variant === "number" && variant !== 0 && receiptCount === 0 && assemblyMode === false && await isMimirBetaVariantOccupied({ ...occupancy, variant })) {
     betaError("VARIANT_TAKEN", "feed variant is already activated", feedId);
   }
   const [tickerPda] = await deriveMimirBetaTickerPda(dependencies.deployment.mimirProgramId, args.ticker);
@@ -2094,10 +2095,11 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
             feed.quoteMint !== create.pool.quoteMint || feed.identityAsset !== create.identity.asset || feed.ticker !== create.ticker ||
             !bytesEqual(source.feedId, addressBytes(assembly.feedId)) || source.sourceIndex !== 0 ||
             claim.config !== assembly.feed || claim.bump !== tickerBump) {
+            if (assembly.resolvedVariant !== 0) betaError("VARIANT_TAKEN", "inline Classic variant is activated by another identity", assembly.feedId);
             betaError("RECONCILIATION_CONFLICT", "occupied Classic tuple differs from the requested canonical activation", assembly.feed);
           }
         } catch (error) {
-          if (error instanceof MimirBetaError && error.code === "RECONCILIATION_CONFLICT") throw error;
+          if (error instanceof MimirBetaError && (error.code === "RECONCILIATION_CONFLICT" || error.code === "VARIANT_TAKEN")) throw error;
           betaError("RECONCILIATION_CONFLICT", "occupied Classic tuple is malformed", assembly.feed);
         }
         continue;
@@ -2261,8 +2263,30 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
     betaError("CREATION_CONTEXT_REQUIRED", "collateral mint missing for current program ABI");
   const componentSources = [...canonicalComponents.map((component) => component.sourceConfig),
     ...(args.solConversionSourceConfig ? [args.solConversionSourceConfig] : [])];
+  const closureIdentity = (sourceConfig: Address) => {
+    const assembly = inputAssemblies.find(({ assembly }) => assembly.sourceConfig === sourceConfig)?.assembly;
+    if (assembly) {
+      const { create } = missingInputs.find(({ component }) => component.sourceConfig === sourceConfig)!;
+      return { pair: `${create.baseMint}:${create.pool.quoteMint}`, feedId: assembly.feedId, variant: assembly.resolvedVariant };
+    }
+    const resolved = resolvedBySource.get(sourceConfig) ?? betaError("CREATION_CONTEXT_REQUIRED", "component closure missing", sourceConfig);
+    const feedAccount = resolved.loaded.rows.get(resolved.loaded.pdas.feed[0]) ??
+      betaError("CREATION_CONTEXT_REQUIRED", "component Classic feed missing", resolved.loaded.pdas.feed[0]);
+    const feed = decodeMimirBetaLiveFeed(feedAccount.data);
+    const baseMint = bytesAddress(feed.baseMint), quoteMint = bytesAddress(feed.quoteMint);
+    const variant = recoverMimirBetaFeedVariant(baseMint, quoteMint, resolved.loaded.feedId) ??
+      betaError("ACCOUNT_MALFORMED", "component feed identity is not a recoverable Classic variant", sourceConfig);
+    return { pair: `${baseMint}:${quoteMint}`, feedId: resolved.loaded.feedId, variant };
+  };
+  const componentIdentities = canonicalComponents.map((component) => closureIdentity(component.sourceConfig));
+  distinct(componentIdentities.map(({ pair }) => pair), "component mint pairs");
+  const converterIdentity = args.solConversionSourceConfig ? closureIdentity(args.solConversionSourceConfig) : null;
+  if (converterIdentity && componentIdentities.some(({ pair, feedId }) => pair === converterIdentity.pair && feedId !== converterIdentity.feedId)) {
+    betaError("INVALID_ARGUMENT", "SOL/quote component must use the selected converter feed", args.solConversionSourceConfig);
+  }
   const activation = buildMimirBetaIdentityCompositeInstruction({ programId: dependencies.deployment.mimirProgramId,
     componentSourceCount: componentSources.length, canonicalConfig: encoded.config,
+    variantHints: [...componentIdentities, ...(converterIdentity ? [converterIdentity] : [])].map(({ variant }) => variant),
     accounts: [instructionAccount(args.authority, true, true), instructionAccount(args.authority, true), instructionAccount(context.registry.address),
       instructionAccount(encoded.configAddress, false, true), instructionAccount(context.admin.address), instructionAccount(feeVault, false, true),
       instructionAccount(dependencies.deployment.systemProgramId),
