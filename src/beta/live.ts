@@ -13,7 +13,8 @@ import { addressBytes, base64, bytesAddress, bytesEqual, canonicalJson, domainHa
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
 import { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan, mimirBetaCaptureScanDescriptors } from "./capture.js";
 import { decodeMimirBetaRegistryContext } from "./context.js";
-import type { MimirBetaEligiblePool, MimirBetaPoolDiscovery } from "./discovery.js";
+import { mimirBetaEligiblePoolConditions, type MimirBetaEligiblePool, type MimirBetaPoolDiscovery } from "./discovery.js";
+import { MIMIR_COND } from "../liveness.js";
 import { betaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaStalePreparationError } from "./errors.js";
 import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaLiveRefreshInstruction,
   buildMimirBetaMonoPoolTwapInstruction, decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan,
@@ -350,6 +351,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
   const minimum = inputPools.reduce((slot, pool) => pool.observedSlot > slot ? pool.observedSlot : slot, 0n);
   const revalidated = await dependencies.discovery.revalidateSelectedPools({ pools: inputPools, minContextSlot: minimum });
   let pools = revalidated.freshPools;
+  const capturedConditions = pools.map(mimirBetaEligiblePoolConditions);
   if (pools.length !== inputPools.length) betaError("PLAN_STALE", "revalidated pool count changed");
   const first = pools[0]!;
   const feedId = explicitFeedId ?? await deriveMimirBetaClassicFeedId(first.baseMint, first.quoteMint);
@@ -550,7 +552,8 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     });
     const artifactPools = candidatePools.map((pool, index) => {
       const source = sourceHeaders[index]!;
-      if (pool.minLiquidityNative < source.minLiquidityNative || pool.minDepthTo50BpsNative < source.minDepthTo50BpsNative) {
+      if ((capturedConditions[index]! & MIMIR_COND.DEPTH_BELOW_FLOOR) === 0 &&
+          (pool.minLiquidityNative < source.minLiquidityNative || pool.minDepthTo50BpsNative < source.minDepthTo50BpsNative)) {
         betaError("PLAN_STALE", `source ${index} capacity fell below configured floor`);
       }
       return { ...pool, minLiquidityNative: source.minLiquidityNative, minDepthTo50BpsNative: source.minDepthTo50BpsNative };

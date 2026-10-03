@@ -1190,9 +1190,10 @@ function decodePumpSwap(
   const poolCreatorFee = u64(data, 261);
   canonicalBool(data, 269, "Pump pool creator fee editable", pool);
   const effectiveQuote = poolQuoteReserve + i128(data, 245);
-  if (poolBaseReserve === 0n || poolQuoteReserve === 0n || effectiveQuote <= 0n || effectiveQuote > U128_MAX) fail("Pump effective/real reserve is invalid", pool);
+  if (poolBaseReserve === 0n || effectiveQuote <= 0n || effectiveQuote > U128_MAX) fail("Pump effective/real reserve is invalid", pool);
   const spendableQuote = poolQuoteReserve - u64(data, 271) - u64(data, 279);
-  if (spendableQuote <= 0n) fail("Pump retained fees exhaust the real quote reserve", pool);
+  if (poolQuoteReserve === 0n ? spendableQuote < 0n : spendableQuote <= 0n) fail("Pump retained fees exhaust the real quote reserve", pool);
+  if (poolQuoteReserve === 0n) conditions |= MIMIR_COND.DEPTH_BELOW_FLOOR;
   const marketCapNumerator = effectiveQuote * (isMayhemMode ? 1_000_000_000_000_000n : poolBase.supply);
   if (marketCapNumerator > U256_MAX) fail("Pump market-cap arithmetic overflow", pool);
   const marketCap = marketCapNumerator / poolBaseReserve;
@@ -1221,7 +1222,8 @@ function decodePumpSwap(
   const quoteReserve = baseIsA ? spendableQuote : poolBaseReserve;
   return { authority: pool, tokenProgram: baseIsA ? poolBase.program : poolQuote.program,
     baseDecimals: baseIsA ? poolBase.decimals : poolQuote.decimals, quoteDecimals: baseIsA ? poolQuote.decimals : poolBase.decimals,
-    baseReserve, quoteReserve, ...pointDepth(baseReserve, quoteReserve, aggregatePpm), adapterVersion, token2022Mint, effectiveQuote,
+    baseReserve, quoteReserve, ...(poolQuoteReserve === 0n ? { depth: 0n, pointOnly: true } : pointDepth(baseReserve, quoteReserve, aggregatePpm)),
+    adapterVersion, token2022Mint, effectiveQuote,
     quoteTokenProgram: poolQuote.program, conditions, powersMask };
 }
 
@@ -1260,7 +1262,7 @@ function baseNativeToQuoteNative(amount: bigint, normalizedPrice: bigint, baseDe
 async function decodeMeteoraDlmm(
   roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean,
   baseDecimals: number, quoteDecimals: number,
-): Promise<{ authority: Address; depth: bigint; rawQuotePerBaseX64: bigint }> {
+): Promise<{ authority: Address; depth: bigint; rawQuotePerBaseX64: bigint; conditions: number }> {
   const program = PROGRAMS["meteora-dlmm"]; const active = i32(data, 76); const step = u16(data, 80);
   if (step <= 0 || step > 400) fail("invalid DLMM bin step", pool);
   const target = Math.ceil(50 / step); const checkedLower = checkedTick(active - target); const checkedUpper = checkedTick(active + target);
@@ -1282,7 +1284,7 @@ async function decodeMeteoraDlmm(
     return { x: u64(array, offset), y: u64(array, offset + 8), price: u128(array, offset + 16) };
   };
   const rawPrice = meteoraDlmmPriceFromIdX64(active, step); const activeBin = bin(active);
-  if (activeBin.x === 0n && activeBin.y === 0n) fail("empty active DLMM bin", pool);
+  const conditions = activeBin.x === 0n && activeBin.y === 0n ? MIMIR_COND.DEPTH_BELOW_FLOOR : 0;
   if (activeBin.price !== 0n && activeBin.price !== rawPrice) fail("DLMM active price mismatch", pool);
   let x = 0n; let y = 0n;
   for (let id = lower; id <= active; id += 1) y = assertU128(y + bin(id).y);
@@ -1292,8 +1294,8 @@ async function decodeMeteoraDlmm(
     : normalizedInverseQ64PriceX64(rawPrice, baseDecimals, quoteDecimals);
   const yQuote = baseIsA ? y : baseNativeToQuoteNative(y, normalized, baseDecimals, quoteDecimals);
   const xQuote = baseIsA ? baseNativeToQuoteNative(x, normalized, baseDecimals, quoteDecimals) : x;
-  const depth = min(xQuote, yQuote); if (depth <= 0n) fail("zero DLMM depth", pool);
-  return { authority: pool, depth, rawQuotePerBaseX64: rawQuotePerBaseX64(rawPrice, baseIsA) };
+  const depth = min(xQuote, yQuote); if (depth <= 0n && conditions === 0) fail("zero DLMM depth", pool);
+  return { authority: pool, depth, rawQuotePerBaseX64: rawQuotePerBaseX64(rawPrice, baseIsA), conditions };
 }
 
 function cpAmmDepth(data: Uint8Array, baseIsA: boolean): bigint {
@@ -1504,7 +1506,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
         token2022PolicyHash = await computeToken2022ClmmPolicyHash({ mint: selectedMintAccount, vault: selectedVaultAccount });
       }
       const decoded = await decodeMeteoraDlmm(roles, pool, data, baseIsA, baseDecimals, quoteDecimals); authority = decoded.authority;
-      depth = decoded.depth; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64; break;
+      depth = decoded.depth; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64; conditions |= decoded.conditions; break;
     }
     case "meteora-damm-v2": {
       const [derived] = await getProgramDerivedAddress({ programAddress: programId, seeds: [utf8("pool_authority")] });
@@ -1525,6 +1527,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     ? descriptor.family === "meteora-damm-v2" ? min(depth, min(baseReserve, quoteReserve)) : min(baseReserve, quoteReserve)
     : min(depth, min(quoteReserve, assertU128((baseReserve * rangeRawQuotePerBaseX64) / Q64)));
   for (const role of ["base-vault", "quote-vault"] as const) if (requiredAccount(roles, role).data[108] === 2) conditions |= MIMIR_COND.VAULT_FROZEN;
+  if (descriptor.family === "raydium-cpmm" && depth <= 0n) conditions |= MIMIR_COND.DEPTH_BELOW_FLOOR;
   if (conditions === 0 && (minLiquidityNative <= 0n || depth <= 0n)) fail("zero capacity metric", pool);
   if (roles.size !== actualPlan.allAddresses.length) {
     fail("unexpected capacity closure role", pool);

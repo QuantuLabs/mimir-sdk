@@ -114,6 +114,12 @@ export interface MimirBetaEligiblePool {
   readonly pumpSwapBaseIsA?: boolean;
 }
 
+const eligiblePoolConditions = new WeakMap<MimirBetaEligiblePool, number>();
+/** @internal Mimir condition word observed by the authenticated capture that produced this eligible pool. */
+export function mimirBetaEligiblePoolConditions(pool: MimirBetaEligiblePool): number {
+  return eligiblePoolConditions.get(pool) ?? 0;
+}
+
 export interface MimirBetaIneligiblePool {
   readonly eligibility: "ineligible";
   readonly family: MimirBetaSourceFamily;
@@ -1333,6 +1339,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
         if (canonicalJson(stable(prior) as never) !== canonicalJson(stable(fresh) as never)) {
           betaError("POOL_STALE", "selected pool stable projection changed", prior.pool);
         }
+        if (candidate.conditions) eligiblePoolConditions.set(fresh, candidate.conditions);
         freshPools.push(Object.freeze(fresh));
       }
       return { slot: resolved.contextSlot, pools: snapshot.pools, freshPools: Object.freeze(freshPools) };
