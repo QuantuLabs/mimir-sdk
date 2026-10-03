@@ -267,6 +267,7 @@ export function buildMimirBetaCompositeSnapshotV1Instruction(args: Readonly<{
   compositeFeedId: Uint8Array; expectedConfigRevision: bigint; previousSnapshotRevision: bigint;
   nextSnapshotRevision: bigint; maxRefreshFeeLamports: bigint;
   solConversion?: Readonly<{ sourceConfig: Address; snapshot: Address }>;
+  currentPointComponents?: boolean;
 }>): MimirBetaInstruction {
   const count = args.components.length;
   if (args.compositeFeedId.length !== 32 || isZeroBytes(args.compositeFeedId) || count < 1 || count > 5 ||
@@ -300,6 +301,7 @@ export function buildMimirBetaCompositeSnapshotV1Instruction(args: Readonly<{
       { address: args.solConversion.sourceConfig, isSigner: false, isWritable: false },
       { address: args.solConversion.snapshot, isSigner: false, isWritable: false },
     ] : []),
+    ...(args.currentPointComponents ? [{ address: SYSVAR_INSTRUCTIONS_ID, isSigner: false, isWritable: false }] : []),
   ], data };
 }
 

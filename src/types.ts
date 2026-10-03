@@ -213,6 +213,8 @@ export interface CompositeSnapshotComponent {
 }
 
 export interface CompositeSnapshotHeader {
+  /** 1 marks an uncertified point-derived basket; absent/0 is the legacy form. */
+  flags?: number;
   compositeFeedId: Bytes32;
   compositeConfig: Bytes32;
   registryEpoch: bigint;

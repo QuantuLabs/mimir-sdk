@@ -2143,7 +2143,8 @@ export function decodeMimirBrowserCompositeSnapshotHeader(input: Uint8Array): Co
   if (!eqBytes(data.subarray(COMPOSITE_SNAPSHOT_OFFSETS.magic, COMPOSITE_SNAPSHOT_OFFSETS.magic + 8), COMPOSITE_SNAPSHOT_MAGIC)) throw new Error("InvalidMagic");
   if (readU16(data, COMPOSITE_SNAPSHOT_OFFSETS.version) !== VERSION_V0) throw new Error("UnsupportedVersion");
   if (readU16(data, COMPOSITE_SNAPSHOT_OFFSETS.headerLen) !== COMPOSITE_SNAPSHOT_HEADER_LEN) throw new Error("InvalidHeaderLength");
-  if (view(data).getUint32(COMPOSITE_SNAPSHOT_OFFSETS.flags, true) !== 0) throw new Error("InvalidCompositeSnapshot");
+  const flags = view(data).getUint32(COMPOSITE_SNAPSHOT_OFFSETS.flags, true);
+  if (flags !== 0 && flags !== 1) throw new Error("InvalidCompositeSnapshot");
   const componentCount = data[COMPOSITE_SNAPSHOT_OFFSETS.componentCount]!;
   if (componentCount < MIN_COMPOSITE_COMPONENTS || componentCount > MAX_COMPOSITE_COMPONENTS) throw new Error("InvalidCompositeSnapshot");
   const components = [];
@@ -2164,6 +2165,7 @@ export function decodeMimirBrowserCompositeSnapshotHeader(input: Uint8Array): Co
     if (!isZeroBytes(data.subarray(offset, offset + COMPOSITE_SNAPSHOT_COMPONENT_LEN))) throw new Error("InvalidAccountData");
   }
   const header: CompositeSnapshotHeader = {
+    flags,
     compositeFeedId: bytes32(data, COMPOSITE_SNAPSHOT_OFFSETS.feedId), compositeConfig: bytes32(data, COMPOSITE_SNAPSHOT_OFFSETS.compositeConfig),
     registryEpoch: readU64(data, COMPOSITE_SNAPSHOT_OFFSETS.registryEpoch), configRevision: readU64(data, COMPOSITE_SNAPSHOT_OFFSETS.configRevision),
     snapshotRevision: readU64(data, COMPOSITE_SNAPSHOT_OFFSETS.snapshotRevision), status: data[COMPOSITE_SNAPSHOT_OFFSETS.status]!,
@@ -2194,6 +2196,8 @@ export function decodeMimirBrowserCompositeSnapshotHeader(input: Uint8Array): Co
       header.priceLowerX64 > header.priceX64 || header.priceX64 > header.priceUpperX64 || header.confidenceBps > 10_000 ||
       header.dispersionBps > 10_000 || header.snapshotSource !== SnapshotSource.Composite || header.anchorProvider !== AnchorProvider.None ||
       header.anchorStatus !== AnchorStatus.Missing) throw new Error("InvalidCompositeSnapshot");
+  if (flags === 1 && (header.maxRecommendedNotional !== 0n || header.manipulationCostFloor !== 0n ||
+    header.oldestComponentActivitySlot !== 0n)) throw new Error("InvalidCompositeSnapshot");
   return header;
 }
 

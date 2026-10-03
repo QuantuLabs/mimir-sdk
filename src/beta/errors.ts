@@ -101,6 +101,9 @@ export class MimirBetaCollateralRequiredError extends MimirBetaError implements 
 }
 
 export type MimirBetaProgramRejectionCode =
+  | "INVALID_PLAN"
+  | "INVALID_SOURCE_CONFIG"
+  | "INVALID_SOURCE_RING"
   | "STALE_SNAPSHOT"
   | "STALE_SOURCE_ACTIVITY"
   | "QUOTE_NOT_OK"
@@ -113,6 +116,9 @@ export type MimirBetaProgramRejectionCode =
   | "DISPERSION_TOO_WIDE";
 
 const PROGRAM_REJECTIONS: Readonly<Record<number, MimirBetaProgramRejectionCode>> = {
+  10: "INVALID_PLAN",
+  46: "INVALID_SOURCE_CONFIG",
+  54: "INVALID_SOURCE_RING",
   14: "STALE_SNAPSHOT",
   15: "STALE_SOURCE_ACTIVITY",
   16: "QUOTE_NOT_OK",

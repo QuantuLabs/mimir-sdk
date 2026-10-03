@@ -1389,6 +1389,7 @@ function tickerTransition(context: GlobalContext, tickerPda: Address, dependenci
 }
 
 interface OnePoolClassicAssembly {
+  readonly currentPoint: boolean;
   readonly selectedPools: readonly MimirBetaEligiblePool[];
   readonly contextSlot: bigint;
   readonly feedId: Address;
@@ -1724,7 +1725,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     instructions = [...activationCoreInstructions, ...readyInstructions, readySnapshotInstruction];
     specs = [...identityTransitionSpecs(dependencies, agent, args.identity.asset), ...collateralSpecs(4), ...activationOutputSpecs(true)];
     return { selectedPools: draftPools, contextSlot: context.slot, feedId, feed: pdas.feed[0], sourceConfig: sourceArtifacts.artifacts[0]!.sourceConfig,
-      sourceRing: sourceArtifacts.artifacts[0]!.sourceRing, buildReadyInstructions,
+      sourceRing: sourceArtifacts.artifacts[0]!.sourceRing, buildReadyInstructions, currentPoint: pointMode,
       tickerPda, ticker: args.ticker, identity: args.identity,
       canonicalDraftJson: draft.canonicalDraftJson, draftHash: draft.draftHash, instructions, specs,
       proposalSpecs, transientAddresses };
@@ -1842,7 +1843,8 @@ async function existingFeedReadiness(dependencies: CreationDependencies, payer: 
     adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion,
     adapterAccounts: artifact.source.adapterType === 2 && (loaded.sourceStates[index]!.ring.windowFlags & 2) === 0
       ? loaded.adapterAccounts[index]!.slice(0, 4) : loaded.adapterAccounts[index]!,
-    refresh: { feedId: addressBytes(loaded.feedId), sourceIndex: index, ringVersion: loaded.plan.ringVersion, minSlotGap: 1,
+    refresh: { feedId: addressBytes(loaded.feedId), sourceIndex: index, ringVersion: loaded.plan.ringVersion,
+      minSlotGap: loaded.sourceStates[index]!.source.temporalMode === "current-point" ? 0 : 1,
       expectedSourceConfigRevision: loaded.sourceStates[index]!.source.sourceConfigRevision,
       expectedSourceSetRevision: loaded.sourceStates[index]!.source.sourceSetRevision,
       expectedPrevNewestSlot: loaded.sourceStates[index]!.ring.newestSlot, expectedPlanHash: loaded.plan.planHash },
@@ -2110,12 +2112,13 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
   }
   const componentPairs = canonicalComponents.map((component) => {
     const assembly = inputAssemblies.find(({ assembly }) => assembly.sourceConfig === component.sourceConfig)?.assembly;
-    if (assembly) return { sourceConfig: component.sourceConfig, sourceRing: assembly.sourceRing };
+    if (assembly) return { sourceConfig: component.sourceConfig, sourceRing: assembly.sourceRing, currentPoint: assembly.currentPoint };
     const resolved = resolvedBySource.get(component.sourceConfig) ?? betaError("CREATION_CONTEXT_REQUIRED", "existing component closure missing", component.sourceConfig);
     if (resolved.loaded.feedId !== component.feedId) {
       betaError("ACCOUNT_MALFORMED", "component source config feed binding mismatch", component.sourceConfig);
     }
-    return { sourceConfig: component.sourceConfig, sourceRing: resolved.sourceRing };
+    return { sourceConfig: component.sourceConfig, sourceRing: resolved.sourceRing,
+      currentPoint: decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data).temporalMode === "current-point" };
   });
   const payoutSources = await Promise.all(canonicalComponents.map(async (component) => {
     const assembly = assemblies.find(({ assembly }) => assembly.sourceConfig === component.sourceConfig)?.assembly;
@@ -2268,6 +2271,7 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
     feeVault, treasury: context.admin.feeTreasury, components: componentPairs, compositeFeedId: addressBytes(encoded.feedId),
     expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
     maxRefreshFeeLamports: context.admin.compositeRefreshFeeLamports, solConversion,
+    currentPointComponents: componentPairs.some((component) => component.currentPoint),
   });
   const finalActivationInstructions = [...await identityInstructions(dependencies, args.identity, args.authority), displayNameInstruction, activation];
   const reviewedConfigure = authenticatedReceipts.find(({ step }) => step.stepId === "composite:configure");
