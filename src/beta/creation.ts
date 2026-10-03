@@ -49,7 +49,7 @@ import {
   type MimirBetaSplTokenAccountContext,
 } from "./context.js";
 import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "./capture.js";
-import { isToken2022ClmmAccountError, isToken2022ClmmPolicyError, parseToken2022ClmmMint, parseToken2022PumpSwapMetadataMint } from "../token2022Clmm.js";
+import { classifyToken2022Mint, classifyToken2022PumpSwapMetadataMint, isToken2022ClmmAccountError, isToken2022ClmmPolicyError } from "../token2022Clmm.js";
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID, type MimirBetaDeployment } from "./deployment.js";
 import { betaError, MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaFundingCosts } from "./errors.js";
@@ -387,10 +387,10 @@ async function loadGlobalContext(args: {
       betaError("ACCOUNT_OWNER_MISMATCH", "CLMM V1 feed requires its bound Token-2022 mint and one classic SPL mint");
     }
     const token2022Account = baseIsToken2022 ? baseAccount : quoteAccount;
-    let parsed: ReturnType<typeof parseToken2022ClmmMint>;
+    let parsed: ReturnType<typeof classifyToken2022Mint>;
     try {
-      parsed = parseToken2022ClmmMint({ account: token2022Account, expectedMint: token2022MintAddress,
-        expectedDecimals: token2022Account.data[44]! });
+      parsed = classifyToken2022Mint({ account: token2022Account, expectedMint: token2022MintAddress,
+        expectedDecimals: token2022Account.data[44]!, nowUnix: 0n });
     } catch (error) {
       if (isToken2022ClmmAccountError(error)) betaError("ACCOUNT_MALFORMED", error.message, token2022Account.address);
       if (isToken2022ClmmPolicyError(error)) betaError(error.code, error.message, token2022Account.address);
@@ -418,10 +418,10 @@ async function loadGlobalContext(args: {
     }
     const token2022Account = token2022MintAddress === baseAccount.address ? baseAccount : quoteAccount;
     if (token2022Account.data.length <= 82) betaError("PLAN_STALE", "DLMM V1 requires an extended Token-2022 mint", token2022Account.address);
-    let parsed: ReturnType<typeof parseToken2022ClmmMint>;
+    let parsed: ReturnType<typeof classifyToken2022Mint>;
     try {
-      parsed = parseToken2022ClmmMint({ account: token2022Account, expectedMint: token2022MintAddress,
-        expectedDecimals: token2022Account.data[44]! });
+      parsed = classifyToken2022Mint({ account: token2022Account, expectedMint: token2022MintAddress,
+        expectedDecimals: token2022Account.data[44]!, nowUnix: 0n });
     } catch (error) {
       if (isToken2022ClmmAccountError(error)) betaError("ACCOUNT_MALFORMED", error.message, token2022Account.address);
       if (isToken2022ClmmPolicyError(error)) betaError(error.code, error.message, token2022Account.address);
@@ -452,10 +452,10 @@ async function loadGlobalContext(args: {
     if (baseAccount.data.length === 82) {
       token2022Mint = decodeMimirBetaSplMint(baseAccount, MIMIR_BETA_TOKEN_2022_PROGRAM_ID);
     } else {
-      let parsed: ReturnType<typeof parseToken2022PumpSwapMetadataMint>;
+      let parsed: ReturnType<typeof classifyToken2022PumpSwapMetadataMint>;
       try {
-        parsed = parseToken2022PumpSwapMetadataMint({ account: baseAccount, expectedMint: baseAccount.address,
-          expectedDecimals: baseAccount.data[44]! });
+        parsed = classifyToken2022PumpSwapMetadataMint({ account: baseAccount, expectedMint: baseAccount.address,
+          expectedDecimals: baseAccount.data[44]!, nowUnix: 0n });
       } catch (error) {
         if (isToken2022ClmmAccountError(error)) betaError("ACCOUNT_MALFORMED", error.message, baseAccount.address);
         if (isToken2022ClmmPolicyError(error)) betaError(error.code, error.message, baseAccount.address);
