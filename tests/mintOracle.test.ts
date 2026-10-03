@@ -44,6 +44,8 @@ const sampleMint = new PublicKey(new Uint8Array(32).fill(30));
     quoteMintAddress: MIMIR_MAINNET_USDC_MINT,
     cluster: "mainnet",
   }).toString("hex"));
+  assert.throws(() => deriveMintPairFeedId({ mintAddress: sampleMint, quoteMintAddress: MIMIR_MAINNET_USDC_MINT, cluster: "mainnet",
+    namespace: "cola-feed-v1", variant: 0 }), /MintOracleVariantWithNamespace/);
 
   const accounts = resolveMintOracleAccounts({
     mintAddress: sampleMint,

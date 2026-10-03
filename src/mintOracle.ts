@@ -1185,7 +1185,7 @@ export function deriveMintPairFeedId(
   const namespace = args.namespace?.trim();
   const variant = args.variant ?? 0;
   if (!Number.isInteger(variant) || variant < 0 || variant > 0xffff) throw new Error("InvalidMintOracleVariant");
-  if (variant !== 0 && namespace != null && namespace.length > 0) throw new Error("MintOracleVariantWithNamespace");
+  if (args.variant !== undefined && namespace != null && namespace.length > 0) throw new Error("MintOracleVariantWithNamespace");
   if (variant !== 0) return canonicalMintPairFeedId(baseMint, quoteMint, variant);
   const hasher = createHash("sha256");
   hasher.update(
