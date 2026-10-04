@@ -997,7 +997,7 @@ function assertCompositeAtomicPreReadInstructions(
     validPairs.add(`${ringMeta.pubkey.toBase58()}:${configMeta.pubkey.toBase58()}`);
   }
   const seenPairs = new Set<string>();
-  const pendingSolConversionPairs = new Map<string, string>();
+  const pendingSolConversionPairs = new Map<string, { pair: string; data: Uint8Array }>();
   let sawSolConversionRefresh = false;
   for (const refreshInstruction of preReadInstructions.slice(0, -1)) {
     const tag = refreshInstruction.data[0];
@@ -1051,7 +1051,7 @@ function assertCompositeAtomicPreReadInstructions(
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
       let matchedSolSourceConfig = false;
-      const publicationPairs = new Set<string>();
+      const publicationPairs = new Map<string, number>();
       for (let index = 0; index < sourceCount; index += 1) {
         const sourceConfigMeta = fusedSolConversionRefresh
           ? refreshInstruction.keys[pairStart + index]
@@ -1072,21 +1072,26 @@ function assertCompositeAtomicPreReadInstructions(
         if (samePubkey(sourceConfigMeta.pubkey, solConversionSourceConfigMeta.pubkey)) {
           matchedSolSourceConfig = true;
         }
-        publicationPairs.add(
+        publicationPairs.set(
           fusedSolConversionRefresh
             ? sourceRingMeta.pubkey.toBase58()
             : `${sourceRingMeta.pubkey.toBase58()}:${sourceConfigMeta.pubkey.toBase58()}`,
+          index,
         );
       }
       if (!matchedSolSourceConfig) {
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
-      for (const [ring, pair] of pendingSolConversionPairs) {
+      const publicationData = refreshInstruction.data;
+      for (const [ring, { pair, data }] of pendingSolConversionPairs) {
         if (
           fusedSolConversionRefresh
             ? !publicationPairs.has(ring) ||
               pair !== `${ring}:${solConversionSourceConfigMeta.pubkey.toBase58()}`
-            : !publicationPairs.has(pair)
+            : publicationPairs.get(pair) !== data[33] ||
+              !sameBytes(data.subarray(1, 33), publicationData.subarray(1, 33)) ||
+              !sameBytes(data.subarray(46, 54), publicationData.subarray(52, 60)) ||
+              !sameBytes(data.subarray(62, 94), publicationData.subarray(60, 92))
         ) {
           throw new Error("InvalidMimirAtomicRefreshInstruction");
         }
@@ -1140,7 +1145,7 @@ function assertCompositeAtomicPreReadInstructions(
       if (pendingSolConversionPairs.has(ringKey)) {
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
-      pendingSolConversionPairs.set(ringKey, pairKey);
+      pendingSolConversionPairs.set(ringKey, { pair: pairKey, data: refreshInstruction.data });
       continue;
     }
     throw new Error("InvalidMimirAtomicRefreshInstruction");

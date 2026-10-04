@@ -7482,7 +7482,7 @@ const [compositeSnapshotWithSolConversion] = findCompositeSnapshotPda(
   compositeFeedIdWithSolConversion,
 );
 const r5Payer = payer.publicKey;
-const r5Tag77 = (ring: PublicKey, config: PublicKey) =>
+const r5Tag77 = (ring: PublicKey, config: PublicKey, data?: Buffer) =>
   new TransactionInstruction({
     programId: refreshComposite.programId,
     keys: [
@@ -7496,10 +7496,12 @@ const r5Tag77 = (ring: PublicKey, config: PublicKey) =>
       })),
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
     ],
-    data: Buffer.concat([
-      Buffer.from([REFRESH_SOURCE_RING_V1_TAG]),
-      Buffer.alloc(REFRESH_SOURCE_RING_V1_LEN),
-    ]),
+    data:
+      data ??
+      Buffer.concat([
+        Buffer.from([REFRESH_SOURCE_RING_V1_TAG]),
+        Buffer.alloc(REFRESH_SOURCE_RING_V1_LEN),
+      ]),
   });
 const r5Read = (
   preReadInstructions: TransactionInstruction[],
@@ -7622,9 +7624,22 @@ const r5Tag83 = createRefreshClassicMixedBoundedSnapshotV1Instruction({
   sources: r5SolSources,
   refresh: { ...r5SolHeader, proofs: [{ kind: 0 }, { kind: 0 }] },
 });
+const r5SolTag77Data = (
+  sourceIndex: number,
+  overrides: { feedId?: Buffer; expectedSourceSetRevision?: bigint } = {},
+) => {
+  const data = Buffer.alloc(1 + REFRESH_SOURCE_RING_V1_LEN);
+  data[0] = REFRESH_SOURCE_RING_V1_TAG;
+  (overrides.feedId ?? Buffer.from(canonicalCompositeSolQuoteFeedId)).copy(data, 1);
+  data[33] = sourceIndex;
+  data.writeBigUInt64LE(1n, 38);
+  data.writeBigUInt64LE(overrides.expectedSourceSetRevision ?? r5SolHeader.expectedSourceSetRevision, 46);
+  r5SolHeader.expectedPlanHash.copy(data, 62);
+  return data;
+};
 const r5SolPre = [
-  r5Tag77(canonicalCompositeSolSourceRing, canonicalCompositeSolSourceConfig),
-  r5Tag77(r5SolSecondRing, r5SolSecondConfig),
+  r5Tag77(canonicalCompositeSolSourceRing, canonicalCompositeSolSourceConfig, r5SolTag77Data(0)),
+  r5Tag77(r5SolSecondRing, r5SolSecondConfig, r5SolTag77Data(1)),
 ];
 for (const publication of [r5Tag82, r5Tag83]) {
   for (const currentPointComponents of [undefined, true]) {
@@ -7649,6 +7664,21 @@ for (const publication of [r5Tag82, r5Tag83]) {
       ),
     /InvalidMimirAtomicRefreshInstruction/,
   );
+  for (const badData of [
+    r5SolTag77Data(1, { feedId: Buffer.alloc(32, 7) }),
+    r5SolTag77Data(0),
+    r5SolTag77Data(1, { expectedSourceSetRevision: 0n }),
+  ]) {
+    assert.throws(
+      () =>
+        r5Read(
+          [r5SolPre[0]!, r5Tag77(r5SolSecondRing, r5SolSecondConfig, badData), publication, ...r5Components, r5SolRefresh()],
+          compositeSnapshotWithSolConversion,
+          compositeFeedConfigWithSolConversion,
+        ),
+      /InvalidMimirAtomicRefreshInstruction/,
+    );
+  }
 }
 assert.equal(
   r5Read([r5SolRefresh()], compositeSnapshotWithSolConversion, compositeFeedConfigWithSolConversion).length,
