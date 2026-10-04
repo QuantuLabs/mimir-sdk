@@ -931,25 +931,37 @@ function isMixedBoundedTail(
 ): boolean {
   const { proofs } = decodeRefreshClassicMixedBoundedSnapshotV1Data(instruction.data);
   const pairsEnd = 5 + proofs.length * 2;
-  let quietEnd = pairsEnd;
-  let end = pairsEnd;
+  const quietKeys: PublicKey[] = [];
+  const nativeKeys: PublicKey[] = [];
   for (const [index, proof] of proofs.entries()) {
+    const refresh = sourceRefreshes[index]!;
+    const metaCount = refresh.keys.length;
     if ([4, 5, 6, 7, 9, 10].includes(proof.kind)) {
-      quietEnd += 3;
-      end += 3;
+      const moduleOffset =
+        proof.kind === 4 || proof.kind === 6
+          ? metaCount === 13 ? 9 : null
+          : proof.kind === 5
+            ? metaCount === 15 ? 12 : null
+            : proof.kind === 9 || proof.kind === 10
+              ? metaCount === 16 ? 13 : metaCount === 17 ? 14 : null
+              : null;
+      if (moduleOffset == null) return false;
+      quietKeys.push(...refresh.keys.slice(moduleOffset, moduleOffset + 3).map((meta) => meta.pubkey));
     } else if ("openingMode" in proof && proof.openingMode === "execution") {
-      const metaCount = sourceRefreshes[index]!.keys.length;
       const positions =
         mixedExecutionNativeTag77Positions(proof.kind, 0, metaCount) ??
         mixedExecutionNativeTag77Positions(proof.kind, 1, metaCount);
       if (positions == null) return false;
-      end += positions.length;
+      nativeKeys.push(...positions.map((position) => refresh.keys[position]!.pubkey));
     }
   }
+  const quietEnd = pairsEnd + quietKeys.length;
+  const tailKeys = [...quietKeys, ...nativeKeys];
   return (
-    instruction.keys.length === end &&
+    instruction.keys.length === pairsEnd + tailKeys.length &&
     instruction.keys.slice(pairsEnd).every(
       (meta, offset) =>
+        meta.pubkey.equals(tailKeys[offset]!) &&
         !meta.isSigner &&
         (!meta.isWritable || (pairsEnd + offset < quietEnd && offset % 3 === 0)),
     )
@@ -1180,7 +1192,22 @@ function assertCompositeAtomicPreReadInstructions(
       }
       if (
         !fusedSolConversionRefresh &&
-        (pendingSolConversionPairs.size !== sourceCount ||
+        (preReadInstructions.slice(position - sourceCount, position).some((sourceRefresh, index) => {
+          const ringMeta = sourceRefresh.keys[1];
+          const configMeta = sourceRefresh.keys[2];
+          return (
+            sourceRefresh.data[0] !== REFRESH_SOURCE_RING_V1_TAG ||
+            sourceRefresh.data.length !== 1 + REFRESH_SOURCE_RING_V1_LEN ||
+            sourceRefresh.data[33] !== index ||
+            ringMeta == null ||
+            configMeta == null ||
+            publicationPairs.get(`${ringMeta.pubkey.toBase58()}:${configMeta.pubkey.toBase58()}`) !== index ||
+            !sameBytes(sourceRefresh.data.subarray(1, 33), publicationData.subarray(1, 33)) ||
+            !sameBytes(sourceRefresh.data.subarray(46, 54), publicationData.subarray(52, 60)) ||
+            !sameBytes(sourceRefresh.data.subarray(62, 94), publicationData.subarray(60, 92))
+          );
+        }) ||
+          position < sourceCount ||
           (tag === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG &&
             !isMixedBoundedTail(refreshInstruction, preReadInstructions.slice(position - sourceCount, position))))
       ) {

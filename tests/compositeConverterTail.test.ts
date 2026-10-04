@@ -56,7 +56,12 @@ const native83 = I.createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...pu
   sources: publicationArgs.sources.map((source, index) => index === 0
     ? { ...source, executionNative: { adapterVersion: 0, accounts: [pk(66), pk(67), pk(68), pk(69)] } } : source),
   refresh: { ...header, proofs: [{ kind: 2, openingMode: "execution" }, { kind: 0 }] } as never });
-const nativeUpdates = [raw77(converterRings[0]!, converterConfigs[0]!, 0, 12), updates[1]!];
+const withKeys = (ix: TransactionInstruction, keys: Record<number, PublicKey>) =>
+  copyIx(ix, ix.keys.map((m, n) => (keys[n] ? { ...m, pubkey: keys[n]! } : m)));
+const quietUpdates = [withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, 13), { 9: pk(62), 10: pk(63), 11: pk(64) }), updates[1]!];
+const nativePositions = I.mixedExecutionNativeTag77Positions(2, 0, 12)!;
+const nativeUpdates = [withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, 12),
+  Object.fromEntries(nativePositions.map((position, n) => [position, pk(66 + n)]))), updates[1]!];
 
 for (const pub of [tag82, tag83]) {
   ok(`tag${pub.data[0]} canonical`, recipe(pub));
@@ -64,16 +69,19 @@ for (const pub of [tag82, tag83]) {
   bad(`tag${pub.data[0]} empty prefix`, recipe(pub, []));
   bad(`tag${pub.data[0]} component substituted for first prefix`, [componentUpdates[0]!, updates[1]!, pub, componentUpdates[1]!, tag65()]);
 }
-ok("tag83 kind4 quiet tail", recipe(quiet83));
-ok("tag83 kind4 quiet module writable promotion", recipe(flip(quiet83, 9, "isWritable")));
+ok("tag83 kind4 quiet tail", recipe(quiet83, quietUpdates));
+ok("tag83 kind4 quiet module writable promotion", recipe(flip(quiet83, 9, "isWritable"), quietUpdates));
 ok("tag83 execution-native tail", recipe(native83, nativeUpdates));
 bad("tag83 execution-native tail short", recipe(copyIx(native83, native83.keys.slice(0, -1)), nativeUpdates));
 bad("tag83 execution-native tail writable", recipe(flip(native83, 11, "isWritable"), nativeUpdates));
 bad("tag83 arbitrary extra tail", recipe(copyIx(tag83, [...tag83.keys, { pubkey: pk(61), isSigner: false, isWritable: false }])));
 bad("tag83 signer extra tail", recipe(copyIx(tag83, [...tag83.keys, { pubkey: pk(61), isSigner: true, isWritable: false }])));
-bad("tag83 kind4 quiet tail missing", recipe(copyIx(quiet83, quiet83.keys.slice(0, 9))));
-for (const index of [9, 10, 11]) bad(`tag83 kind4 quiet tail ${index} signer`, recipe(flip(quiet83, index, "isSigner")));
-for (const index of [10, 11]) bad(`tag83 kind4 quiet tail ${index} writable`, recipe(flip(quiet83, index, "isWritable")));
+bad("tag83 kind4 quiet tail missing", recipe(copyIx(quiet83, quiet83.keys.slice(0, 9)), quietUpdates));
+for (const index of [9, 10, 11]) bad(`tag83 kind4 quiet tail ${index} signer`, recipe(flip(quiet83, index, "isSigner"), quietUpdates));
+for (const index of [10, 11]) bad(`tag83 kind4 quiet tail ${index} writable`, recipe(flip(quiet83, index, "isWritable"), quietUpdates));
+bad("tag83 kind4 quiet module wrong key", recipe(withKeys(quiet83, { 9: pk(65) }), quietUpdates));
+bad("tag83 execution-native tail wrong key", recipe(withKeys(native83, { 9: pk(65) }), nativeUpdates));
+bad("tag83 execution-native tail swapped", recipe(withKeys(native83, { 9: native83.keys[10]!.pubkey, 10: native83.keys[9]!.pubkey }), nativeUpdates));
 
 const strong = I.createStrongOnlyBRefreshInstruction({ ...publicationArgs, sourceConfig: converterConfigs[0]!, sourceRing: converterRings[0]!,
   sourceIndex: 0, refresh: { ...header, sourceCount: 1 } } as never);
@@ -81,4 +89,12 @@ const strongRecipe = (ix: TransactionInstruction) => [updates[0]!, ix, ...compon
 ok("strong OnlyB canonical", strongRecipe(strong));
 bad("strong OnlyB wrong module", strongRecipe(copyIx(strong, strong.keys.map((m, n) => (n === 6 ? { ...m, pubkey: pk(65) } : m)))));
 bad("strong OnlyB wrong witness", strongRecipe(copyIx(strong, strong.keys.map((m, n) => (n === 7 ? { ...m, pubkey: pk(65) } : m)))));
+const aliasConfig = { ...config, components: [{ feedId: convFeed, sourceConfig: converterConfigs[0]!.toBytes() }, config.components[1]!] };
+const alias65 = I.createRefreshCompositeSnapshotV1Instruction({ payer, registry, adminConfig, treasury: pk(51), config: aliasConfig, refresh,
+  componentSourceRings: [converterRings[0]!, componentRings[1]!], solUsdConversion: { snapshot: converterSnapshot, feedId: convFeed }, programId: program } as never);
+for (const pub of [tag82, tag83]) {
+  ok(`tag${pub.data[0]} component shares converter source`, [...updates, pub, componentUpdates[1]!, alias65]);
+  bad(`tag${pub.data[0]} shared source missing prefix`, [updates[1]!, pub, componentUpdates[1]!, alias65]);
+}
+ok("strong OnlyB component shares converter source", [updates[0]!, strong, componentUpdates[1]!, alias65]);
 console.log("composite converter tail tests passed");
