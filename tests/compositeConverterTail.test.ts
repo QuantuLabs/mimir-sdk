@@ -58,7 +58,7 @@ const native83 = I.createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...pu
   refresh: { ...header, proofs: [{ kind: 2, openingMode: "execution" }, { kind: 0 }] } as never });
 const withKeys = (ix: TransactionInstruction, keys: Record<number, PublicKey>) =>
   copyIx(ix, ix.keys.map((m, n) => (keys[n] ? { ...m, pubkey: keys[n]! } : m)));
-const quietUpdates = [withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, 13), { 9: pk(62), 10: pk(63), 11: pk(64) }), updates[1]!];
+const quietUpdates = [flip(withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, 13), { 9: pk(62), 10: pk(63), 11: pk(64) }), 9, "isWritable"), updates[1]!];
 const nativePositions = I.mixedExecutionNativeTag77Positions(2, 0, 12)!;
 const nativeUpdates = [withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, 12),
   Object.fromEntries(nativePositions.map((position, n) => [position, pk(66 + n)]))), updates[1]!];
@@ -88,12 +88,16 @@ const marker83 = I.createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...pu
   sources: publicationArgs.sources.map((source, index) => index === 0
     ? { ...source, quiet: { temporalModule: pk(62), sourceProgram: orca, sourceProgramData: orcaData } } : source),
   refresh: { ...header, proofs: [{ kind: 7 }, { kind: 0 }] } });
-for (const metaCount of [11, 14]) {
-  const markerUpdates = [withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, metaCount), { 8: pk(62) }), updates[1]!];
-  ok(`tag83 kind7 marker tail ${metaCount}`, recipe(marker83, markerUpdates));
-  bad(`tag83 kind7 pool writable ${metaCount}`, recipe(flip(marker83, 9, "isWritable"), markerUpdates));
-}
 const markerUpdates = [withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, 14), { 8: pk(62) }), updates[1]!];
+ok("tag83 kind7 marker tail 14", recipe(marker83, markerUpdates));
+bad("tag83 kind7 pool writable", recipe(flip(marker83, 9, "isWritable"), markerUpdates));
+bad("tag83 kind7 prefix 11 accounts", recipe(marker83, [withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, 11), { 8: pk(62) }), updates[1]!]));
+for (const flag of ["isSigner", "isWritable"] as const) {
+  bad(`tag83 kind7 prefix pool ${flag}`, recipe(marker83, [flip(markerUpdates[0]!, 8, flag), updates[1]!]));
+  for (const pub of [tag82, tag83]) bad(`tag${pub.data[0]} prefix adapter ${flag}`, recipe(pub, [flip(updates[0]!, 6, flag), updates[1]!]));
+}
+bad("tag83 kind4 prefix module read-only", recipe(quiet83, [flip(quietUpdates[0]!, 9, "isWritable"), updates[1]!]));
+bad("tag83 kind4 prefix program writable", recipe(quiet83, [flip(quietUpdates[0]!, 10, "isWritable"), updates[1]!]));
 const point65 = I.createRefreshCompositeSnapshotV1Instruction({ payer, registry, adminConfig, treasury: pk(51), config, refresh,
   componentSourceRings: componentRings, solUsdConversion: { snapshot: converterSnapshot, feedId: convFeed }, currentPointComponents: true, programId: program } as never);
 ok("tag83 kind7 marker tail point/sysvar", [...markerUpdates, marker83, ...componentUpdates, point65]);

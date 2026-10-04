@@ -928,6 +928,42 @@ function isStrictMixedBoundedData(data: Uint8Array): boolean {
   }
 }
 
+const QUIET_TAG77_SHAPES: Readonly<Record<number, readonly (readonly [number, number])[]>> = {
+  4: [[13, 9]],
+  5: [[15, 12]],
+  6: [[13, 9]],
+  7: [[14, -1]],
+  9: [[16, 13], [17, 14]],
+  10: [[16, 13], [17, 14]],
+};
+
+function quietTag77ModuleOffset(kind: number, metaCount: number): number | null {
+  return QUIET_TAG77_SHAPES[kind]?.find(([count]) => count === metaCount)?.[1] ?? null;
+}
+
+function hasConverterTag77Roles(refresh: TransactionInstruction, writableModule: number): boolean {
+  return refresh.keys.every((meta, index) =>
+    index === 0
+      ? meta.isSigner && meta.isWritable
+      : !meta.isSigner && meta.isWritable === (index === 1 || index === writableModule),
+  );
+}
+
+function converterTag77RolesOk(
+  publication: TransactionInstruction,
+  sourceRefreshes: readonly TransactionInstruction[],
+): boolean {
+  const proofs =
+    publication.data[0] === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG
+      ? decodeRefreshClassicMixedBoundedSnapshotV1Data(publication.data).proofs
+      : [];
+  return sourceRefreshes.every((refresh, index) => {
+    const kind = proofs[index]?.kind ?? 0;
+    const moduleOffset = [4, 5, 6, 9, 10].includes(kind) ? quietTag77ModuleOffset(kind, refresh.keys.length) : null;
+    return hasConverterTag77Roles(refresh, moduleOffset ?? -1);
+  });
+}
+
 function isMixedBoundedTail(
   instruction: TransactionInstruction,
   sourceRefreshes: readonly TransactionInstruction[],
@@ -941,21 +977,13 @@ function isMixedBoundedTail(
     const refresh = sourceRefreshes[index]!;
     const metaCount = refresh.keys.length;
     if ([4, 5, 6, 7, 9, 10].includes(proof.kind)) {
+      const moduleOffset = quietTag77ModuleOffset(proof.kind, metaCount);
+      if (moduleOffset == null) return false;
       if (proof.kind === 7) {
-        if (metaCount !== 11 && metaCount !== 14) return false;
         quietKeys.push(refresh.keys[8]!.pubkey, ORCA_WHIRLPOOL_PROGRAM_ID, ORCA_WHIRLPOOL_PROGRAMDATA_ID);
         readOnlyQuiet.add(quietKeys.length - 3);
         continue;
       }
-      const moduleOffset =
-        proof.kind === 4 || proof.kind === 6
-          ? metaCount === 13 ? 9 : null
-          : proof.kind === 5
-            ? metaCount === 15 ? 12 : null
-            : proof.kind === 9 || proof.kind === 10
-              ? metaCount === 16 ? 13 : metaCount === 17 ? 14 : null
-              : null;
-      if (moduleOffset == null) return false;
       quietKeys.push(...refresh.keys.slice(moduleOffset, moduleOffset + 3).map((meta) => meta.pubkey));
     } else if ("openingMode" in proof && proof.openingMode === "execution") {
       const positions =
@@ -1218,6 +1246,7 @@ function assertCompositeAtomicPreReadInstructions(
           );
         }) ||
           position < sourceCount ||
+          !converterTag77RolesOk(refreshInstruction, preReadInstructions.slice(position - sourceCount, position)) ||
           (tag === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG &&
             !isMixedBoundedTail(refreshInstruction, preReadInstructions.slice(position - sourceCount, position))))
       ) {
