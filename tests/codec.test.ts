@@ -477,6 +477,8 @@ const OLD_DEVNET_COLA_MINT = new PublicKey(
 );
 import {
   
+  createStrongOnlyBRefreshInstruction,
+  decodeRefreshClassicMixedBoundedSnapshotV1Data,
   createVerifySnapshotInstruction,
   
 } from "../src/instructions.js";
@@ -7679,6 +7681,84 @@ for (const publication of [r5Tag82, r5Tag83]) {
       /InvalidMimirAtomicRefreshInstruction/,
     );
   }
+}
+const r5SolRead = (pre: TransactionInstruction[]) =>
+  r5Read(pre, compositeSnapshotWithSolConversion, compositeFeedConfigWithSolConversion);
+const r5Rejects = (pre: TransactionInstruction[]) =>
+  assert.throws(() => r5SolRead(pre), /InvalidMimirAtomicRefreshInstruction/);
+const r5Tag83HeaderOnly = new TransactionInstruction({
+  programId: r5Tag83.programId,
+  keys: r5Tag83.keys,
+  data: Buffer.from(r5Tag83.data.subarray(0, 92)),
+});
+assert.throws(() => decodeRefreshClassicMixedBoundedSnapshotV1Data(r5Tag83HeaderOnly.data));
+r5Rejects([...r5SolPre, r5Tag83HeaderOnly, ...r5Components, r5SolRefresh()]);
+for (const publication of [r5Tag82, r5Tag83]) {
+  r5Rejects([r5SolPre[1]!, r5SolPre[0]!, publication, ...r5Components, r5SolRefresh()]);
+  r5Rejects([...r5SolPre, r5Components[0]!, publication, r5Components[1]!, r5SolRefresh()]);
+  for (const index of [1, 2, 3]) {
+    for (const flag of ["isSigner", "isWritable"] as const) {
+      const keys = publication.keys.map((meta) => ({ ...meta }));
+      keys[index]![flag] = true;
+      r5Rejects([
+        ...r5SolPre,
+        new TransactionInstruction({ programId: publication.programId, keys, data: publication.data }),
+        ...r5Components,
+        r5SolRefresh(),
+      ]);
+    }
+  }
+}
+const r5StrongOnlyB = createStrongOnlyBRefreshInstruction({
+  snapshot: r5SolSnapshot,
+  feedConfig: testPublicKey(339),
+  registry,
+  sourcingPlan: testPublicKey(340),
+  sourceConfig: canonicalCompositeSolSourceConfig,
+  sourceRing: canonicalCompositeSolSourceRing,
+  sourceIndex: 0,
+  refresh: { ...r5SolHeader, sourceCount: 1 },
+});
+assert.equal(r5StrongOnlyB.keys.length, 8);
+assert.equal(
+  r5SolRead([r5SolPre[0]!, r5StrongOnlyB, ...r5Components, r5SolRefresh()]).length,
+  6,
+);
+for (const mutate of [
+  (keys: TransactionInstruction["keys"]) => { keys[6]!.isWritable = true; },
+  (keys: TransactionInstruction["keys"]) => { keys[7]!.isWritable = false; },
+  (keys: TransactionInstruction["keys"]) => { keys[7]!.isSigner = true; },
+  (keys: TransactionInstruction["keys"]) => { keys[7]!.pubkey = testPublicKey(342); },
+  (keys: TransactionInstruction["keys"]) => { keys.push({ pubkey: testPublicKey(343), isSigner: false, isWritable: false }); },
+  (keys: TransactionInstruction["keys"]) => { keys.pop(); },
+]) {
+  const keys = r5StrongOnlyB.keys.map((meta) => ({ ...meta }));
+  mutate(keys);
+  r5Rejects([
+    r5SolPre[0]!,
+    new TransactionInstruction({ programId: r5StrongOnlyB.programId, keys, data: r5StrongOnlyB.data }),
+    ...r5Components,
+    r5SolRefresh(),
+  ]);
+}
+const r5ReadWithoutConfig = (tag65: TransactionInstruction) =>
+  createMimirCompositeRefreshReadConsumerInstructions({
+    compositeSnapshot,
+    consumerInstruction: new TransactionInstruction({
+      programId: testPublicKey(242),
+      keys: [{ pubkey: compositeSnapshot, isSigner: false, isWritable: false }],
+      data: Buffer.from([7]),
+    }),
+    preReadInstructions: [...r5Components, tag65],
+  });
+assert.equal(r5ReadWithoutConfig(refreshComposite).length, 4);
+for (const flag of ["isSigner", "isWritable"] as const) {
+  const keys = refreshComposite.keys.map((meta) => ({ ...meta }));
+  keys[2]![flag] = true;
+  assert.throws(
+    () => r5ReadWithoutConfig(new TransactionInstruction({ programId: refreshComposite.programId, keys, data: refreshComposite.data })),
+    /InvalidMimirAtomicRefreshInstruction/,
+  );
 }
 assert.equal(
   r5Read([r5SolRefresh()], compositeSnapshotWithSolConversion, compositeFeedConfigWithSolConversion).length,

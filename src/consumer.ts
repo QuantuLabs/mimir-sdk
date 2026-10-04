@@ -41,6 +41,7 @@ import {
   findNativeTwapProofPda,
   findOracleRegistryPda,
   findMeteoraDlmmObservationStatePda,
+  findOnlyBWitnessPda,
   findRaydiumCpmmObservationStatePda,
   findSourceConfigPda,
   findSourceRingPda,
@@ -48,6 +49,7 @@ import {
 } from "./pda.js";
 import {
   createVerifySnapshotInstruction,
+  decodeRefreshClassicMixedBoundedSnapshotV1Data,
 } from "./instructions.js";
 import {
   verifyFeedSnapshotAccount,
@@ -912,6 +914,37 @@ function assertSnapshotAtomicPreReadInstructions(
   throw new Error("InvalidMimirAtomicRefreshInstruction");
 }
 
+function isStrictMixedBoundedData(data: Uint8Array): boolean {
+  try {
+    decodeRefreshClassicMixedBoundedSnapshotV1Data(data);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isStrongOnlyBTail(
+  instruction: TransactionInstruction,
+  sourceCount: number,
+  programId: PublicKey,
+): boolean {
+  const moduleMeta = instruction.keys[6];
+  const witnessMeta = instruction.keys[7];
+  return (
+    sourceCount === 1 &&
+    instruction.keys.length === 8 &&
+    moduleMeta != null &&
+    !moduleMeta.isSigner &&
+    !moduleMeta.isWritable &&
+    witnessMeta != null &&
+    !witnessMeta.isSigner &&
+    witnessMeta.isWritable &&
+    witnessMeta.pubkey.equals(
+      findOnlyBWitnessPda(instruction.data.subarray(1, 33), programId)[0],
+    )
+  );
+}
+
 function assertCompositeAtomicPreReadInstructions(
   preReadInstructions: readonly TransactionInstruction[],
   args: MimirCompositeConsumerAccounts,
@@ -933,6 +966,7 @@ function assertCompositeAtomicPreReadInstructions(
   assertInstructionMeta(instruction, 1, args.compositeSnapshot, true);
   assertInstructionMeta(instruction, 2, args.compositeConfig, false);
   const prefix = 8;
+  const compositeConfigMeta = instruction.keys[2];
   const componentCount = instruction.data[1 + 32 + 8 + 8 + 8];
   const lastMeta = instruction.keys[instruction.keys.length - 1];
   const keyCount =
@@ -953,6 +987,9 @@ function assertCompositeAtomicPreReadInstructions(
     payerMeta == null ||
     !payerMeta.isSigner ||
     !payerMeta.isWritable ||
+    compositeConfigMeta == null ||
+    compositeConfigMeta.isSigner ||
+    compositeConfigMeta.isWritable ||
     [3, 4].some((index) => {
       const meta = instruction.keys[index]!;
       return meta.isSigner || meta.isWritable;
@@ -997,9 +1034,9 @@ function assertCompositeAtomicPreReadInstructions(
     validPairs.add(`${ringMeta.pubkey.toBase58()}:${configMeta.pubkey.toBase58()}`);
   }
   const seenPairs = new Set<string>();
-  const pendingSolConversionPairs = new Map<string, { pair: string; data: Uint8Array }>();
+  const pendingSolConversionPairs = new Map<string, { pair: string; data: Uint8Array; position: number }>();
   let sawSolConversionRefresh = false;
-  for (const refreshInstruction of preReadInstructions.slice(0, -1)) {
+  for (const [position, refreshInstruction] of preReadInstructions.slice(0, -1).entries()) {
     const tag = refreshInstruction.data[0];
     const singleSourceRefresh =
       tag === REFRESH_SOURCE_RING_V1_TAG &&
@@ -1012,7 +1049,7 @@ function assertCompositeAtomicPreReadInstructions(
       (tag === REFRESH_CLASSIC_ATOMIC_LITE_SNAPSHOT_TAG &&
         refreshInstruction.data.length === 92) ||
       (tag === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG &&
-        refreshInstruction.data.length >= 92);
+        isStrictMixedBoundedData(refreshInstruction.data));
     if (fusedSolConversionRefresh || solConversionPublication) {
       if (
         solConversionSourceConfigMeta == null ||
@@ -1026,7 +1063,11 @@ function assertCompositeAtomicPreReadInstructions(
         snapshotMeta == null ||
         !snapshotMeta.isWritable ||
         snapshotMeta.isSigner ||
-        !samePubkey(snapshotMeta.pubkey, solConversionSnapshotMeta.pubkey)
+        !samePubkey(snapshotMeta.pubkey, solConversionSnapshotMeta.pubkey) ||
+        [1, 2, 3].some((index) => {
+          const meta = refreshInstruction.keys[index];
+          return meta == null || meta.isSigner || meta.isWritable;
+        })
       ) {
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
@@ -1041,7 +1082,8 @@ function assertCompositeAtomicPreReadInstructions(
         sourceCount > 5 ||
         refreshInstruction.keys.length < pairStart + sourceCount * 2 ||
         (tag === REFRESH_CLASSIC_ATOMIC_LITE_SNAPSHOT_TAG &&
-          refreshInstruction.keys.length !== pairStart + sourceCount * 2) ||
+          refreshInstruction.keys.length !== pairStart + sourceCount * 2 &&
+          !isStrongOnlyBTail(refreshInstruction, sourceCount, programId)) ||
         (tag === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG &&
           (sysvarMeta == null ||
             !sysvarMeta.pubkey.equals(SYSVAR_INSTRUCTIONS_ID) ||
@@ -1083,12 +1125,13 @@ function assertCompositeAtomicPreReadInstructions(
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
       const publicationData = refreshInstruction.data;
-      for (const [ring, { pair, data }] of pendingSolConversionPairs) {
+      for (const [ring, { pair, data, position: pendingPosition }] of pendingSolConversionPairs) {
         if (
           fusedSolConversionRefresh
             ? !publicationPairs.has(ring) ||
               pair !== `${ring}:${solConversionSourceConfigMeta.pubkey.toBase58()}`
             : publicationPairs.get(pair) !== data[33] ||
+              pendingPosition !== position - sourceCount + data[33]! ||
               !sameBytes(data.subarray(1, 33), publicationData.subarray(1, 33)) ||
               !sameBytes(data.subarray(46, 54), publicationData.subarray(52, 60)) ||
               !sameBytes(data.subarray(62, 94), publicationData.subarray(60, 92))
@@ -1145,7 +1188,7 @@ function assertCompositeAtomicPreReadInstructions(
       if (pendingSolConversionPairs.has(ringKey)) {
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
-      pendingSolConversionPairs.set(ringKey, { pair: pairKey, data: refreshInstruction.data });
+      pendingSolConversionPairs.set(ringKey, { pair: pairKey, data: refreshInstruction.data, position });
       continue;
     }
     throw new Error("InvalidMimirAtomicRefreshInstruction");
