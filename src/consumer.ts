@@ -11,7 +11,6 @@ import {
   FEED_CONFIG_HEADER_LEN,
   FEED_SNAPSHOT_MIN_HEADER_LEN,
   FEED_TWAP_HEADER_LEN,
-  MIMIR_MAINNET_PROGRAM_ID,
   ORACLE_REGISTRY_HEADER_LEN,
   RAYDIUM_CLMM_MAINNET_PROGRAM_ID,
   RAYDIUM_CLMM_POOL_STATE_LEN,
@@ -1056,7 +1055,7 @@ function rebuildConverterTag77(
   const sourceRing = tryDerive(
     () => findSourceRingPda(decoded.refresh.feedId, decoded.refresh.sourceIndex, decoded.refresh.ringVersion, programId)[0],
   );
-  const mainnetPlan = programId.equals(MIMIR_MAINNET_PROGRAM_ID)
+  const mainnetPlan = programId.equals(freshPublicKey("MIMIR", PublicKey))
     ? tryDerive(() => findSourcingPlanPda(decoded.refresh.feedId, 0, 0, programId)[0])
     : sourcingPlan;
   if (

@@ -7,7 +7,7 @@ import * as K from "../src/constants.js";
 
 const pk = (n: number) => new PublicKey(new Uint8Array(32).fill(n));
 const feed = Buffer.alloc(32, 31), convFeed = Buffer.alloc(32, 32);
-const program = K.MIMIR_MAINNET_PROGRAM_ID;
+const program = new PublicKey(K.MIMIR_MAINNET_PROGRAM_ID.toBytes());
 const componentFeeds = [Buffer.alloc(32, 71), Buffer.alloc(32, 72)];
 const payer = pk(42), componentConfigs = componentFeeds.map((f) => P.findSourceConfigPda(f, 0, program)[0]), componentRings = componentFeeds.map((f) => P.findSourceRingPda(f, 0, 1, program)[0]);
 const converterConfigs = [0, 1].map((n) => P.findSourceConfigPda(convFeed, n, program)[0]), converterRings = [0, 1].map((n) => P.findSourceRingPda(convFeed, n, 1, program)[0]);
@@ -209,5 +209,8 @@ const swappedRings = updates.map((u, n) => withKeys(u, { 1: converterRings[1 - n
 const swappedArgs = { ...publicationArgs, sources: publicationArgs.sources.map((source, n) => ({ ...source, sourceRing: converterRings[1 - n]! })) };
 bad("tag82 converter rings swapped", recipe(I.createRefreshClassicAtomicLiteSnapshotV1Instruction(swappedArgs), swappedRings));
 bad("tag83 converter rings swapped", recipe(I.createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...swappedArgs, refresh: { ...header, proofs: [{ kind: 0 }, { kind: 0 }] } }), swappedRings));
-for (const pub of [tag82, tag83]) bad(`tag${pub.data[0]} converter plan co-bound to clock`, recipe(withKeys(pub, { 3: clock }), updates.map((u) => withKeys(u, { 4: clock }))));
+export function assertConverterPlanCoBoundToClockRejected(): void {
+  for (const pub of [tag82, tag83]) bad(`tag${pub.data[0]} converter plan co-bound to clock`, recipe(withKeys(pub, { 3: clock }), updates.map((u) => withKeys(u, { 4: clock }))));
+}
+assertConverterPlanCoBoundToClockRejected();
 console.log("composite converter tail tests passed");
