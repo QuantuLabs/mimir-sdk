@@ -35,7 +35,11 @@ import {
   freshPublicKey,
 } from "./internal/canonicalAuthority.js";
 import {
+  findAdminConfigPda,
+  findCompositeFeedConfigPda,
+  findCompositeSnapshotPda,
   findFeedConfigPda,
+  findFeedFeeVaultPda,
   findFeedSnapshotPda,
   findFeedTwapPda,
   findNativeTwapProofPda,
@@ -1022,6 +1026,14 @@ function decodePublicationHeader(data: Uint8Array) {
   };
 }
 
+function tryDerive(derive: () => PublicKey): PublicKey | null {
+  try {
+    return derive();
+  } catch {
+    return null;
+  }
+}
+
 function tryBuild(build: () => TransactionInstruction): TransactionInstruction | null {
   try {
     return build();
@@ -1033,11 +1045,14 @@ function tryBuild(build: () => TransactionInstruction): TransactionInstruction |
 function rebuildConverterTag77(
   refresh: TransactionInstruction,
   proof: MimirMixedBoundedProofV1 | undefined,
-  publication: TransactionInstruction,
+  sourcingPlan: PublicKey,
   programId: PublicKey,
 ): ConverterSourceShape | null {
   const keys = refresh.keys.map((meta) => meta.pubkey);
   const decoded = decodeRefreshSourceRingV1(refresh.data);
+  const feedConfig = tryDerive(() => findFeedConfigPda(decoded.refresh.feedId, programId)[0]);
+  const sourceConfig = tryDerive(() => findSourceConfigPda(decoded.refresh.feedId, decoded.refresh.sourceIndex, programId)[0]);
+  if (feedConfig == null || sourceConfig == null || !keys[2]?.equals(sourceConfig)) return null;
   const kind = proof?.kind ?? 0;
   const executionOpening = proof != null && "openingMode" in proof && proof.openingMode === "execution";
   const oraclePubkey = proof != null && "oraclePubkey" in proof ? proof.oraclePubkey : null;
@@ -1072,9 +1087,9 @@ function rebuildConverterTag77(
           payer: keys[0]!,
           sourceRing: keys[1]!,
           sourceConfig: keys[2]!,
-          feedConfig: publication.keys[1]!.pubkey,
-          sourcingPlan: publication.keys[3]!.pubkey,
-          registry: publication.keys[2]!.pubkey,
+          feedConfig,
+          sourcingPlan,
+          registry: findOracleRegistryPda(0, programId)[0],
           adapterType: candidate.adapterType,
           adapterVersion: candidate.adapterVersion,
           adapterAccounts: keys.slice(6, 6 + adapterCount),
@@ -1108,9 +1123,10 @@ function rebuildConverterTag77(
  * Rebuilds each converter tag-77 prefix and the tag-82/83 publication with the SDK's canonical
  * builders from parameters carried by the bundle, then requires exact program id, data, key order
  * and signer/writable flags; tag-83 quiet modules other than the kind-7 Whirlpool may be promoted
- * to writable. Prefix feed-config, sourcing-plan and registry are bound to publication keys 1, 3, 2.
- * Adapter-account identities that depend on on-chain state (for example SourceConfig-bound pool
- * vaults) are enforced on-chain, not here.
+ * to writable. Snapshot, feed-config, source-config, registry and source-temporal PDAs are derived
+ * from wire feed ids; prefix sourcing plans are bound to publication key 3. Sourcing-plan and
+ * source-ring versions and adapter-account identities that depend on on-chain state (for example
+ * SourceConfig-bound pool vaults) are enforced on-chain, not here.
  */
 function converterPublicationMatchesBuilders(
   publication: TransactionInstruction,
@@ -1121,14 +1137,18 @@ function converterPublicationMatchesBuilders(
   const decoded = mixed ? decodeRefreshClassicMixedBoundedSnapshotV1Data(publication.data) : null;
   const sources: ConverterSourceShape[] = [];
   for (const [index, refresh] of sourceRefreshes.entries()) {
-    const source = rebuildConverterTag77(refresh, decoded?.proofs[index], publication, programId);
+    const source = rebuildConverterTag77(refresh, decoded?.proofs[index], publication.keys[3]!.pubkey, programId);
     if (source == null) return false;
     sources.push(source);
   }
+  const feedId = publication.data.subarray(1, 33);
+  const snapshot = tryDerive(() => findFeedSnapshotPda(feedId, programId)[0]);
+  const feedConfig = tryDerive(() => findFeedConfigPda(feedId, programId)[0]);
+  if (snapshot == null || feedConfig == null) return false;
   const accounts = {
-    snapshot: publication.keys[0]!.pubkey,
-    feedConfig: publication.keys[1]!.pubkey,
-    registry: publication.keys[2]!.pubkey,
+    snapshot,
+    feedConfig,
+    registry: findOracleRegistryPda(0, programId)[0],
     sourcingPlan: publication.keys[3]!.pubkey,
     programId,
   };
@@ -1180,6 +1200,22 @@ function assertCompositeAtomicPreReadInstructions(
   }
   assertInstructionMeta(instruction, 1, args.compositeSnapshot, true);
   assertInstructionMeta(instruction, 2, args.compositeConfig, false);
+  const compositeFeedId = instruction.data.subarray(1, 33);
+  const derivedRoles = [
+    () => findCompositeSnapshotPda(compositeFeedId, programId)[0],
+    () => findCompositeFeedConfigPda(compositeFeedId, programId)[0],
+    () => findOracleRegistryPda(0, programId)[0],
+    () => findAdminConfigPda(1, programId)[0],
+    () => findFeedFeeVaultPda(compositeFeedId, programId)[0],
+  ];
+  if (
+    derivedRoles.some((derive, index) => {
+      const meta = instruction.keys[index + 1];
+      return meta == null || !tryDerive(derive)?.equals(meta.pubkey);
+    })
+  ) {
+    throw new Error("InvalidMimirAtomicRefreshInstruction");
+  }
   const prefix = 8;
   const compositeConfigMeta = instruction.keys[2];
   const componentCount = instruction.data[1 + 32 + 8 + 8 + 8];
@@ -1403,12 +1439,9 @@ function assertCompositeAtomicPreReadInstructions(
       }
       const pairKey = `${ringMeta.pubkey.toBase58()}:${configMeta.pubkey.toBase58()}`;
       if (validPairs.has(pairKey)) {
-        const systemProgramMeta = refreshInstruction.keys[refreshInstruction.keys.length - 1]!;
         if (
           seenPairs.has(pairKey) ||
-          !systemProgramMeta.pubkey.equals(SYSTEM_PROGRAM_ID) ||
-          systemProgramMeta.isSigner ||
-          systemProgramMeta.isWritable
+          rebuildConverterTag77(refreshInstruction, undefined, refreshInstruction.keys[4]!.pubkey, programId) == null
         ) {
           throw new Error("InvalidMimirAtomicRefreshInstruction");
         }
