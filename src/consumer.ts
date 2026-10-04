@@ -41,7 +41,6 @@ import {
   findNativeTwapProofPda,
   findOracleRegistryPda,
   findMeteoraDlmmObservationStatePda,
-  findOnlyBWitnessPda,
   findRaydiumCpmmObservationStatePda,
   findSourceConfigPda,
   findSourceRingPda,
@@ -49,6 +48,10 @@ import {
   findSourcingPlanPda,
 } from "./pda.js";
 import {
+  createRefreshClassicAtomicLiteSnapshotV1Instruction,
+  createRefreshClassicMixedBoundedSnapshotV1Instruction,
+  createRefreshSourceRingV1Instruction,
+  createStrongOnlyBRefreshInstruction,
   createVerifySnapshotInstruction,
   decodeRefreshClassicMixedBoundedSnapshotV1Data,
   mixedExecutionNativeTag77Positions,
@@ -97,6 +100,7 @@ import type {
   FeedConfigHeader,
   FeedSnapshotHeader,
   FeedTwapStateHeader,
+  MimirMixedBoundedProofV1,
   SnapshotPolicy,
   SourceConfigHeader,
   SourceObservationRingHeader,
@@ -928,109 +932,231 @@ function isStrictMixedBoundedData(data: Uint8Array): boolean {
   }
 }
 
-const QUIET_TAG77_SHAPES: Readonly<Record<number, readonly (readonly [number, number])[]>> = {
-  4: [[13, 9]],
-  5: [[15, 12]],
-  6: [[13, 9]],
-  7: [[14, -1]],
-  9: [[16, 13], [17, 14]],
-  10: [[16, 13], [17, 14]],
+type ConverterTag77Candidate = Readonly<{
+  adapterType: number;
+  adapterVersion: number;
+  temporalModuleVersion?: number;
+  adapterAccounts?: number;
+}>;
+
+const NATIVE_AND_QUIET_TAG77_CANDIDATES: Readonly<Record<number, readonly ConverterTag77Candidate[]>> = {
+  1: [{ adapterType: 1, adapterVersion: 0 }, { adapterType: 1, adapterVersion: 1 }],
+  2: [{ adapterType: 2, adapterVersion: 0 }],
+  3: [{ adapterType: 3, adapterVersion: 0 }, { adapterType: 3, adapterVersion: 1 }],
+  4: [{ adapterType: 7, adapterVersion: 0, temporalModuleVersion: 1 }],
+  5: [{ adapterType: 2, adapterVersion: 0, temporalModuleVersion: 2 }],
+  6: [{ adapterType: 7, adapterVersion: 0, temporalModuleVersion: 3 }],
+  7: [{ adapterType: 0, adapterVersion: 0, adapterAccounts: 7 }],
+  9: [{ adapterType: 4, adapterVersion: 0 }, { adapterType: 6, adapterVersion: 0 }],
+  10: [{ adapterType: 4, adapterVersion: 0 }, { adapterType: 6, adapterVersion: 0 }],
 };
+const CONVERTER_TAG77_CANDIDATES: Readonly<Record<number, readonly ConverterTag77Candidate[]>> = {
+  ...NATIVE_AND_QUIET_TAG77_CANDIDATES,
+  0: [
+    ...[0, 1, 2, 3, 4, 6, 7].flatMap((adapterType) =>
+      [0, 1].map((adapterVersion) => ({ adapterType, adapterVersion }))),
+    ...NATIVE_AND_QUIET_TAG77_CANDIDATES[4]!,
+    ...NATIVE_AND_QUIET_TAG77_CANDIDATES[6]!,
+    ...NATIVE_AND_QUIET_TAG77_CANDIDATES[5]!,
+  ],
+};
+type ConverterSourceShape = Readonly<{
+  sourceConfig: PublicKey;
+  sourceRing: PublicKey;
+  sourceIndex: number;
+  quiet?: Readonly<{ temporalModule: PublicKey; sourceProgram: PublicKey; sourceProgramData: PublicKey }>;
+  executionNative?: Readonly<{ adapterVersion: number; accounts: readonly PublicKey[] }>;
+}>;
 
-function quietTag77ModuleOffset(kind: number, metaCount: number): number | null {
-  return QUIET_TAG77_SHAPES[kind]?.find(([count]) => count === metaCount)?.[1] ?? null;
-}
-
-function hasConverterTag77Roles(refresh: TransactionInstruction, writableModule: number): boolean {
-  return refresh.keys.every((meta, index) =>
-    index === 0
-      ? meta.isSigner && meta.isWritable
-      : !meta.isSigner && meta.isWritable === (index === 1 || index === writableModule),
+function sameInstructionShape(
+  actual: TransactionInstruction,
+  expected: TransactionInstruction,
+  promotable: ReadonlySet<number> = new Set(),
+): boolean {
+  return (
+    actual.programId.equals(expected.programId) &&
+    sameBytes(actual.data, expected.data) &&
+    actual.keys.length === expected.keys.length &&
+    actual.keys.every((meta, index) => {
+      const want = expected.keys[index]!;
+      return (
+        meta.pubkey.equals(want.pubkey) &&
+        meta.isSigner === want.isSigner &&
+        (meta.isWritable === want.isWritable || (promotable.has(index) && meta.isWritable))
+      );
+    })
   );
 }
 
-function converterTag77RolesOk(
+function decodeRefreshSourceRingV1(data: Uint8Array) {
+  const bytes = Buffer.from(data);
+  const sibling = (index: number) => bytes.subarray(94 + index * 32, 126 + index * 32);
+  return {
+    refresh: {
+      feedId: bytes.subarray(1, 33),
+      sourceIndex: bytes[33]!,
+      ringVersion: bytes.readUInt16LE(34),
+      minSlotGap: bytes.readUInt16LE(36),
+      expectedSourceConfigRevision: bytes.readBigUInt64LE(38),
+      expectedSourceSetRevision: bytes.readBigUInt64LE(46),
+      expectedPrevNewestSlot: bytes.readBigUInt64LE(54),
+      expectedPlanHash: bytes.subarray(62, 94),
+    },
+    membershipProof: {
+      sourceSetSiblings: [0, 1, 2].map(sibling),
+      accountsSiblings: [3, 4, 5].map(sibling),
+    },
+  };
+}
+
+function decodePublicationHeader(data: Uint8Array) {
+  const bytes = Buffer.from(data);
+  return {
+    feedId: bytes.subarray(1, 33),
+    maxObservationAgeSlots: bytes.readUInt16LE(33),
+    expectedPrevSnapshotRevision: bytes.readBigUInt64LE(35),
+    expectedNewSnapshotRevision: bytes.readBigUInt64LE(43),
+    sourceCount: bytes[51]!,
+    expectedSourceSetRevision: bytes.readBigUInt64LE(52),
+    expectedPlanHash: bytes.subarray(60, 92),
+  };
+}
+
+function tryBuild(build: () => TransactionInstruction): TransactionInstruction | null {
+  try {
+    return build();
+  } catch {
+    return null;
+  }
+}
+
+function rebuildConverterTag77(
+  refresh: TransactionInstruction,
+  proof: MimirMixedBoundedProofV1 | undefined,
+  publication: TransactionInstruction,
+  programId: PublicKey,
+): ConverterSourceShape | null {
+  const keys = refresh.keys.map((meta) => meta.pubkey);
+  const decoded = decodeRefreshSourceRingV1(refresh.data);
+  const kind = proof?.kind ?? 0;
+  const executionOpening = proof != null && "openingMode" in proof && proof.openingMode === "execution";
+  const oraclePubkey = proof != null && "oraclePubkey" in proof ? proof.oraclePubkey : null;
+  for (const candidate of CONVERTER_TAG77_CANDIDATES[kind] ?? []) {
+    const nativePositions =
+      kind >= 1 && kind <= 3
+        ? mixedExecutionNativeTag77Positions(kind, candidate.adapterVersion, keys.length)
+        : null;
+    if (
+      (kind >= 1 && kind <= 3 && nativePositions == null) ||
+      (oraclePubkey != null && !sameBytes(keys[nativePositions![1]!]!.toBytes(), oraclePubkey))
+    ) {
+      continue;
+    }
+    const moduleVersion = candidate.temporalModuleVersion;
+    const sampled = candidate.adapterType === 4 || candidate.adapterType === 6;
+    const adapterCount = keys.length - 7 - (moduleVersion != null || sampled ? 3 : 0);
+    if (candidate.adapterAccounts != null && candidate.adapterAccounts !== adapterCount) continue;
+    const temporalStart = moduleVersion === 2 ? 7 + adapterCount : 6 + adapterCount;
+    const sourceTemporalRoles =
+      moduleVersion == null
+        ? undefined
+        : {
+            module: findSourceTemporalPda(decoded.refresh.feedId, decoded.refresh.sourceIndex, moduleVersion, programId)[0],
+            sourceProgram: keys[temporalStart + 1]!,
+            sourceProgramData: keys[temporalStart + 2]!,
+          };
+    const expected =
+      adapterCount >= 0 &&
+      tryBuild(() =>
+        createRefreshSourceRingV1Instruction({
+          payer: keys[0]!,
+          sourceRing: keys[1]!,
+          sourceConfig: keys[2]!,
+          feedConfig: publication.keys[1]!.pubkey,
+          sourcingPlan: publication.keys[3]!.pubkey,
+          registry: publication.keys[2]!.pubkey,
+          adapterType: candidate.adapterType,
+          adapterVersion: candidate.adapterVersion,
+          adapterAccounts: keys.slice(6, 6 + adapterCount),
+          sourceTemporalRoles,
+          ...decoded,
+          programId,
+        }),
+      );
+    if (!expected || !sameInstructionShape(refresh, expected)) continue;
+    const temporal = expected.keys.findIndex((meta, index) => index > 1 && meta.isWritable);
+    return {
+      sourceConfig: keys[2]!,
+      sourceRing: keys[1]!,
+      sourceIndex: decoded.refresh.sourceIndex,
+      quiet:
+        kind === 7
+          ? { temporalModule: keys[8]!, sourceProgram: ORCA_WHIRLPOOL_PROGRAM_ID, sourceProgramData: ORCA_WHIRLPOOL_PROGRAMDATA_ID }
+          : kind >= 4 && temporal > 0
+            ? { temporalModule: keys[temporal]!, sourceProgram: keys[temporal + 1]!, sourceProgramData: keys[temporal + 2]! }
+            : undefined,
+      executionNative:
+        executionOpening && nativePositions != null
+          ? { adapterVersion: candidate.adapterVersion, accounts: nativePositions.map((position) => keys[position]!) }
+          : undefined,
+    };
+  }
+  return null;
+}
+
+/**
+ * Rebuilds each converter tag-77 prefix and the tag-82/83 publication with the SDK's canonical
+ * builders from parameters carried by the bundle, then requires exact program id, data, key order
+ * and signer/writable flags; tag-83 quiet modules other than the kind-7 Whirlpool may be promoted
+ * to writable. Prefix feed-config, sourcing-plan and registry are bound to publication keys 1, 3, 2.
+ * Adapter-account identities that depend on on-chain state (for example SourceConfig-bound pool
+ * vaults) are enforced on-chain, not here.
+ */
+function converterPublicationMatchesBuilders(
   publication: TransactionInstruction,
   sourceRefreshes: readonly TransactionInstruction[],
-): boolean {
-  const proofs =
-    publication.data[0] === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG
-      ? decodeRefreshClassicMixedBoundedSnapshotV1Data(publication.data).proofs
-      : [];
-  return sourceRefreshes.every((refresh, index) => {
-    const kind = proofs[index]?.kind ?? 0;
-    const moduleOffset = [4, 5, 6, 9, 10].includes(kind) ? quietTag77ModuleOffset(kind, refresh.keys.length) : null;
-    return hasConverterTag77Roles(refresh, moduleOffset ?? -1);
-  });
-}
-
-function isMixedBoundedTail(
-  instruction: TransactionInstruction,
-  sourceRefreshes: readonly TransactionInstruction[],
-): boolean {
-  const { proofs } = decodeRefreshClassicMixedBoundedSnapshotV1Data(instruction.data);
-  const pairsEnd = 5 + proofs.length * 2;
-  const quietKeys: PublicKey[] = [];
-  const nativeKeys: PublicKey[] = [];
-  const readOnlyQuiet = new Set<number>();
-  for (const [index, proof] of proofs.entries()) {
-    const refresh = sourceRefreshes[index]!;
-    const metaCount = refresh.keys.length;
-    if ([4, 5, 6, 7, 9, 10].includes(proof.kind)) {
-      const moduleOffset = quietTag77ModuleOffset(proof.kind, metaCount);
-      if (moduleOffset == null) return false;
-      if (proof.kind === 7) {
-        quietKeys.push(refresh.keys[8]!.pubkey, ORCA_WHIRLPOOL_PROGRAM_ID, ORCA_WHIRLPOOL_PROGRAMDATA_ID);
-        readOnlyQuiet.add(quietKeys.length - 3);
-        continue;
-      }
-      quietKeys.push(...refresh.keys.slice(moduleOffset, moduleOffset + 3).map((meta) => meta.pubkey));
-    } else if ("openingMode" in proof && proof.openingMode === "execution") {
-      const positions =
-        mixedExecutionNativeTag77Positions(proof.kind, 0, metaCount) ??
-        mixedExecutionNativeTag77Positions(proof.kind, 1, metaCount);
-      if (positions == null) return false;
-      nativeKeys.push(...positions.map((position) => refresh.keys[position]!.pubkey));
-    }
-  }
-  const quietEnd = pairsEnd + quietKeys.length;
-  const tailKeys = [...quietKeys, ...nativeKeys];
-  return (
-    instruction.keys.length === pairsEnd + tailKeys.length &&
-    instruction.keys.slice(pairsEnd).every(
-      (meta, offset) =>
-        meta.pubkey.equals(tailKeys[offset]!) &&
-        !meta.isSigner &&
-        (!meta.isWritable || (pairsEnd + offset < quietEnd && offset % 3 === 0 && !readOnlyQuiet.has(offset))),
-    )
-  );
-}
-
-function isStrongOnlyBTail(
-  instruction: TransactionInstruction,
-  sourceCount: number,
-  sourceRefresh: TransactionInstruction | undefined,
   programId: PublicKey,
 ): boolean {
-  const moduleMeta = instruction.keys[6];
-  const witnessMeta = instruction.keys[7];
-  const sourceIndex = sourceRefresh?.data[0] === REFRESH_SOURCE_RING_V1_TAG ? sourceRefresh.data[33] : undefined;
+  const mixed = publication.data[0] === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG;
+  const decoded = mixed ? decodeRefreshClassicMixedBoundedSnapshotV1Data(publication.data) : null;
+  const sources: ConverterSourceShape[] = [];
+  for (const [index, refresh] of sourceRefreshes.entries()) {
+    const source = rebuildConverterTag77(refresh, decoded?.proofs[index], publication, programId);
+    if (source == null) return false;
+    sources.push(source);
+  }
+  const accounts = {
+    snapshot: publication.keys[0]!.pubkey,
+    feedConfig: publication.keys[1]!.pubkey,
+    registry: publication.keys[2]!.pubkey,
+    sourcingPlan: publication.keys[3]!.pubkey,
+    programId,
+  };
+  if (decoded != null) {
+    const expected = tryBuild(() =>
+      createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...accounts, sources, refresh: decoded }),
+    );
+    const pairsEnd = 5 + sources.length * 2;
+    const promotable = new Set<number>();
+    let quietOffset = pairsEnd;
+    for (const [index, source] of sources.entries()) {
+      if (source.quiet == null) continue;
+      if (decoded.proofs[index]!.kind !== 7) promotable.add(quietOffset);
+      quietOffset += 3;
+    }
+    return expected != null && sameInstructionShape(publication, expected, promotable);
+  }
+  const refresh = decodePublicationHeader(publication.data);
+  const lite = tryBuild(() =>
+    createRefreshClassicAtomicLiteSnapshotV1Instruction({ ...accounts, sources, refresh }),
+  );
+  const strong =
+    sources.length === 1
+      ? tryBuild(() => createStrongOnlyBRefreshInstruction({ ...accounts, ...sources[0]!, refresh }))
+      : null;
   return (
-    sourceCount === 1 &&
-    instruction.keys.length === 8 &&
-    sourceIndex != null &&
-    moduleMeta != null &&
-    !moduleMeta.isSigner &&
-    !moduleMeta.isWritable &&
-    moduleMeta.pubkey.equals(
-      findSourceTemporalPda(instruction.data.subarray(1, 33), sourceIndex, 1, programId)[0],
-    ) &&
-    witnessMeta != null &&
-    !witnessMeta.isSigner &&
-    witnessMeta.isWritable &&
-    witnessMeta.pubkey.equals(
-      findOnlyBWitnessPda(instruction.data.subarray(1, 33), programId)[0],
-    )
+    (lite != null && sameInstructionShape(publication, lite)) ||
+    (strong != null && sameInstructionShape(publication, strong))
   );
 }
 
@@ -1170,9 +1296,6 @@ function assertCompositeAtomicPreReadInstructions(
         sourceCount === 0 ||
         sourceCount > 5 ||
         refreshInstruction.keys.length < pairStart + sourceCount * 2 ||
-        (tag === REFRESH_CLASSIC_ATOMIC_LITE_SNAPSHOT_TAG &&
-          refreshInstruction.keys.length !== pairStart + sourceCount * 2 &&
-          !isStrongOnlyBTail(refreshInstruction, sourceCount, preReadInstructions[position - 1], programId)) ||
         (tag === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG &&
           (sysvarMeta == null ||
             !sysvarMeta.pubkey.equals(SYSVAR_INSTRUCTIONS_ID) ||
@@ -1246,9 +1369,11 @@ function assertCompositeAtomicPreReadInstructions(
           );
         }) ||
           position < sourceCount ||
-          !converterTag77RolesOk(refreshInstruction, preReadInstructions.slice(position - sourceCount, position)) ||
-          (tag === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG &&
-            !isMixedBoundedTail(refreshInstruction, preReadInstructions.slice(position - sourceCount, position))))
+          !converterPublicationMatchesBuilders(
+            refreshInstruction,
+            preReadInstructions.slice(position - sourceCount, position),
+            programId,
+          ))
       ) {
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
@@ -1257,17 +1382,7 @@ function assertCompositeAtomicPreReadInstructions(
       continue;
     }
     const payerMeta = refreshInstruction.keys[0];
-    const systemProgramMeta =
-      refreshInstruction.keys[refreshInstruction.keys.length - 1];
-    if (
-      payerMeta == null ||
-      !payerMeta.isSigner ||
-      !payerMeta.isWritable ||
-      systemProgramMeta == null ||
-      !systemProgramMeta.pubkey.equals(SYSTEM_PROGRAM_ID) ||
-      systemProgramMeta.isSigner ||
-      systemProgramMeta.isWritable
-    ) {
+    if (payerMeta == null || !payerMeta.isSigner || !payerMeta.isWritable) {
       throw new Error("InvalidMimirAtomicRefreshInstruction");
     }
     if (singleSourceRefresh) {
@@ -1288,7 +1403,13 @@ function assertCompositeAtomicPreReadInstructions(
       }
       const pairKey = `${ringMeta.pubkey.toBase58()}:${configMeta.pubkey.toBase58()}`;
       if (validPairs.has(pairKey)) {
-        if (seenPairs.has(pairKey)) {
+        const systemProgramMeta = refreshInstruction.keys[refreshInstruction.keys.length - 1]!;
+        if (
+          seenPairs.has(pairKey) ||
+          !systemProgramMeta.pubkey.equals(SYSTEM_PROGRAM_ID) ||
+          systemProgramMeta.isSigner ||
+          systemProgramMeta.isWritable
+        ) {
           throw new Error("InvalidMimirAtomicRefreshInstruction");
         }
         seenPairs.add(pairKey);

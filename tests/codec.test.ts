@@ -7491,11 +7491,9 @@ const r5Tag77 = (ring: PublicKey, config: PublicKey, data?: Buffer) =>
       { pubkey: r5Payer, isSigner: true, isWritable: true },
       { pubkey: ring, isSigner: false, isWritable: true },
       { pubkey: config, isSigner: false, isWritable: false },
-      ...Array.from({ length: 5 }, (_, index) => ({
-        pubkey: testPublicKey(330 + index),
-        isSigner: false,
-        isWritable: false,
-      })),
+      ...[testPublicKey(339), testPublicKey(340), registry, ...Array.from({ length: 4 }, (_, index) => testPublicKey(330 + index))].map(
+        (pubkey) => ({ pubkey, isSigner: false, isWritable: false }),
+      ),
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
     ],
     data:

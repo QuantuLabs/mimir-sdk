@@ -33,7 +33,19 @@ const raw77 = (ring: PublicKey, source: PublicKey, index: number, metaCount = 9)
     ...Array.from({ length: metaCount - 4 }, (_, n) => ({ pubkey: pk(100 + n), isSigner: false, isWritable: false })),
     { pubkey: SystemProgram.programId, isSigner: false, isWritable: false }] });
 };
-const updates = converterRings.map((r, n) => raw77(r, converterConfigs[n]!, n));
+const damm = K.METEORA_DAMM_V2_PROGRAM_ID, dammData = new PublicKey("AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH");
+const cpmm = new PublicKey("CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"), cpmmData = new PublicKey("DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU");
+const c77 = (index: number, adapterType: number, adapterAccounts: PublicKey[], temporal?: { version: number; program: PublicKey; programData: PublicKey }) => {
+  return I.createRefreshSourceRingV1Instruction({ payer, sourceRing: converterRings[index]!, sourceConfig: converterConfigs[index]!,
+    feedConfig: publicationArgs.feedConfig, sourcingPlan: publicationArgs.sourcingPlan, registry, adapterType, adapterVersion: 0, adapterAccounts,
+    sourceTemporalRoles: temporal && { module: P.findSourceTemporalPda(convFeed, index, temporal.version, program)[0], sourceProgram: temporal.program, sourceProgramData: temporal.programData },
+    refresh: { feedId: convFeed, sourceIndex: index, ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n,
+      expectedPrevNewestSlot: 0n, expectedPlanHash: header.expectedPlanHash },
+    membershipProof: { sourceSetSiblings: [0, 1, 2].map(() => Buffer.alloc(32)), accountsSiblings: [0, 1, 2].map(() => Buffer.alloc(32)) },
+    programId: program });
+};
+const accounts = (start: number, count: number) => Array.from({ length: count }, (_, n) => pk(start + n));
+const updates = [c77(0, 0, accounts(100, 4)), c77(1, 0, accounts(110, 4))];
 const componentUpdates = componentRings.map((r, n) => raw77(r, componentConfigs[n]!, n));
 const consumer = new TransactionInstruction({ programId: pk(59), data: Buffer.from([1]), keys: [
   { pubkey: snapshot, isSigner: false, isWritable: false }, { pubkey: configAddress, isSigner: false, isWritable: false }] });
@@ -48,20 +60,19 @@ const bad = (label: string, ixs: TransactionInstruction[]) => assert.throws(() =
 
 const tag82 = I.createRefreshClassicAtomicLiteSnapshotV1Instruction(publicationArgs);
 const tag83 = I.createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...publicationArgs, refresh: { ...header, proofs: [{ kind: 0 }, { kind: 0 }] } });
+const withKeys = (ix: TransactionInstruction, keys: Record<number, PublicKey>) =>
+  copyIx(ix, ix.keys.map((m, n) => (keys[n] ? { ...m, pubkey: keys[n]! } : m)));
+const quietUpdates = [c77(0, 7, accounts(120, 3), { version: 1, program: damm, programData: dammData }), updates[1]!];
+const nativeUpdates = [c77(0, 2, [pk(68), pk(69), pk(66), pk(130), pk(67)]), updates[1]!];
 const quiet83 = I.createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...publicationArgs,
   sources: publicationArgs.sources.map((source, index) => index === 0
-    ? { ...source, quiet: { temporalModule: pk(62), sourceProgram: pk(63), sourceProgramData: pk(64) } } : source),
+    ? { ...source, quiet: { temporalModule: quietUpdates[0]!.keys[9]!.pubkey, sourceProgram: damm, sourceProgramData: dammData } } : source),
   refresh: { ...header, proofs: [{ kind: 4 }, { kind: 0 }] } });
 const native83 = I.createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...publicationArgs,
   sources: publicationArgs.sources.map((source, index) => index === 0
     ? { ...source, executionNative: { adapterVersion: 0, accounts: [pk(66), pk(67), pk(68), pk(69)] } } : source),
   refresh: { ...header, proofs: [{ kind: 2, openingMode: "execution" }, { kind: 0 }] } as never });
-const withKeys = (ix: TransactionInstruction, keys: Record<number, PublicKey>) =>
-  copyIx(ix, ix.keys.map((m, n) => (keys[n] ? { ...m, pubkey: keys[n]! } : m)));
-const quietUpdates = [flip(withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, 13), { 9: pk(62), 10: pk(63), 11: pk(64) }), 9, "isWritable"), updates[1]!];
-const nativePositions = I.mixedExecutionNativeTag77Positions(2, 0, 12)!;
-const nativeUpdates = [withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, 12),
-  Object.fromEntries(nativePositions.map((position, n) => [position, pk(66 + n)]))), updates[1]!];
+
 
 for (const pub of [tag82, tag83]) {
   ok(`tag${pub.data[0]} canonical`, recipe(pub));
@@ -88,10 +99,10 @@ const marker83 = I.createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...pu
   sources: publicationArgs.sources.map((source, index) => index === 0
     ? { ...source, quiet: { temporalModule: pk(62), sourceProgram: orca, sourceProgramData: orcaData } } : source),
   refresh: { ...header, proofs: [{ kind: 7 }, { kind: 0 }] } });
-const markerUpdates = [withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, 14), { 8: pk(62) }), updates[1]!];
+const markerUpdates = [c77(0, 0, [pk(140), pk(141), pk(62), pk(143), pk(144), pk(145), pk(146)]), updates[1]!];
 ok("tag83 kind7 marker tail 14", recipe(marker83, markerUpdates));
 bad("tag83 kind7 pool writable", recipe(flip(marker83, 9, "isWritable"), markerUpdates));
-bad("tag83 kind7 prefix 11 accounts", recipe(marker83, [withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, 11), { 8: pk(62) }), updates[1]!]));
+bad("tag83 kind7 prefix 11 accounts", recipe(marker83, [c77(0, 0, [pk(140), pk(141), pk(62), pk(143)]), updates[1]!]));
 for (const flag of ["isSigner", "isWritable"] as const) {
   bad(`tag83 kind7 prefix pool ${flag}`, recipe(marker83, [flip(markerUpdates[0]!, 8, flag), updates[1]!]));
   for (const pub of [tag82, tag83]) bad(`tag${pub.data[0]} prefix adapter ${flag}`, recipe(pub, [flip(updates[0]!, 6, flag), updates[1]!]));
@@ -107,7 +118,7 @@ bad("tag83 kind7 wrong program data", recipe(withKeys(marker83, { 11: pk(65) }),
 bad("tag83 kind7 program swapped", recipe(withKeys(marker83, { 10: orcaData, 11: orca }), markerUpdates));
 for (const index of [9, 10, 11]) bad(`tag83 kind7 tail ${index} signer`, recipe(flip(marker83, index, "isSigner"), markerUpdates));
 bad("tag83 kind7 tail missing", recipe(copyIx(marker83, marker83.keys.slice(0, 9)), markerUpdates));
-bad("tag83 kind7 prefix 13 accounts", recipe(marker83, [withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, 13), { 8: pk(62) }), updates[1]!]));
+bad("tag83 kind7 prefix 13 accounts", recipe(marker83, [copyIx(markerUpdates[0]!, markerUpdates[0]!.keys.filter((_, n) => n !== 12)), updates[1]!]));
 
 const strong = I.createStrongOnlyBRefreshInstruction({ ...publicationArgs, sourceConfig: converterConfigs[0]!, sourceRing: converterRings[0]!,
   sourceIndex: 0, refresh: { ...header, sourceCount: 1 } } as never);
@@ -123,4 +134,30 @@ for (const pub of [tag82, tag83]) {
   bad(`tag${pub.data[0]} shared source missing prefix`, [updates[1]!, pub, componentUpdates[1]!, alias65]);
 }
 ok("strong OnlyB component shares converter source", [updates[0]!, strong, componentUpdates[1]!, alias65]);
+
+const clock = new PublicKey("SysvarC1ock11111111111111111111111111111111");
+for (const pub of [tag82, tag83]) {
+  for (const index of [3, 4, 5]) bad(`tag${pub.data[0]} prefix header ${index} not bound`, recipe(pub, [withKeys(updates[0]!, { [index]: clock }), updates[1]!]));
+}
+const quietSource = (prefix: TransactionInstruction, module: number, kind: number) => I.createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...publicationArgs,
+  sources: publicationArgs.sources.map((source, index) => index === 0
+    ? { ...source, quiet: { temporalModule: prefix.keys[module]!.pubkey, sourceProgram: prefix.keys[module + 1]!.pubkey, sourceProgramData: prefix.keys[module + 2]!.pubkey } } : source),
+  refresh: { ...header, proofs: [{ kind }, { kind: 0 }] } as never });
+const cpmm5 = c77(0, 2, accounts(150, 5), { version: 2, program: cpmm, programData: cpmmData });
+ok("tag83 kind5 cpmm quiet", recipe(quietSource(cpmm5, 12, 5), [cpmm5, updates[1]!]));
+for (const kind of [9, 10]) {
+  const amm = c77(0, 4, accounts(160, 6)), pump = c77(0, 6, accounts(170, 7));
+  ok(`tag83 kind${kind} amm16`, recipe(quietSource(amm, 13, kind), [amm, updates[1]!]));
+  ok(`tag83 kind${kind} pump17`, recipe(quietSource(pump, 14, kind), [pump, updates[1]!]));
+  bad(`tag83 kind${kind} amm16 system moved`, recipe(quietSource(amm, 13, kind), [copyIx(amm, [...amm.keys.slice(0, 12), ...amm.keys.slice(13), amm.keys[12]!]), updates[1]!]));
+}
+ok("tag82 temporal prefix", recipe(tag82, quietUpdates));
+ok("strong OnlyB temporal prefix", strongRecipe(strong).map((ix, n) => (n === 0 ? quietUpdates[0]! : ix)));
+const serializedCpmm = (oracle: PublicKey) => I.createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...publicationArgs, refresh: { ...header, proofs: [{ kind: 2,
+  oraclePubkey: oracle.toBytes(), oldTimestamp: 1n, newTimestamp: 2n, selectedOldCumulative: 1n, selectedNewCumulative: 2n, lowerX64: 1n, upperX64: 2n }, { kind: 0 }] } as never });
+const serialized83 = serializedCpmm(pk(67));
+ok("tag83 serialized cpmm 12", recipe(serialized83, nativeUpdates));
+bad("tag83 serialized cpmm oracle not bound", recipe(serializedCpmm(pk(70)), nativeUpdates));
+const nativePrefix = nativeUpdates[0]!;
+bad("tag83 serialized cpmm 13", recipe(serialized83, [copyIx(nativePrefix, [...nativePrefix.keys.slice(0, -1), { pubkey: clock, isSigner: false, isWritable: false }, nativePrefix.keys.at(-1)!]), updates[1]!]));
 console.log("composite converter tail tests passed");
