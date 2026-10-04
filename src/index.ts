@@ -22,3 +22,4 @@ export * from "./v0Alt.js";
 export * from "./creationExecutionInventoryEnvelope.js";
 export * from "./collateralOutputV1.js";
 export { selectMimirDammTemporalVersion } from "./internal/nativeMonoRefreshCore.js";
+export { MIMIR_ONLYB_WITNESS_LEN } from "./frontier.js";

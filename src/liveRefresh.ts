@@ -633,6 +633,15 @@ function idleDlmmSpot(source: { adapterType: number; adapterVersion: number }, e
 }
 
 /** The feed id names a composite feed; refresh it with the composite (tag65) builder, not the classic existing-feed envelope. */
+export class MimirStrongOnlyBUnsupportedError extends Error {
+  readonly feedId: Uint8Array;
+  constructor(feedId: Uint8Array) {
+    super("MimirStrongOnlyBRequiresSingleDammOnlyBFeed");
+    this.name = "MimirStrongOnlyBUnsupportedError";
+    this.feedId = Uint8Array.from(feedId);
+  }
+}
+
 export class MimirExistingFeedIsCompositeError extends Error {
   readonly code = "MimirExistingFeedIsComposite";
   constructor(readonly feedId: Uint8Array, readonly compositeConfig: PublicKey, readonly compositeSnapshot: PublicKey) {
@@ -3534,6 +3543,7 @@ export interface BuildMimirExistingFeedLiveRefreshEnvelopeArgs {
     nativeOpeningMode?: "prepared" | "execution";
     /** Mixed feeds: refuse a plan whose predicted F1 record bit (@186) is not set. */
     requireFrontierRecordEligible?: boolean;
+    strongOnlyB?: boolean;
   }>[];
   readonly signal?: AbortSignal;
   readonly onDiagnostics?: (diagnostics: MimirExistingFeedLiveRefreshDiagnostics) => void;
@@ -4906,6 +4916,7 @@ export async function buildMimirExistingFeedLiveRefreshEnvelope(
     if (feed.nativeOpeningMode === "execution" && feed.proofRequirement !== "mixed-bounded-v1") {
       throw new MimirExecutionOpeningUnsupportedError({ stage: "request", reason: "not-mixed-bounded", feedId: Uint8Array.from(feed.feedId) });
     }
+    if (feed.strongOnlyB && feed.proofRequirement !== "damm-onlyb-interval-v1") throw new MimirStrongOnlyBUnsupportedError(feed.feedId);
   }
   const ids = args.feeds.map((feed) => Buffer.from(feed.feedId).toString("hex"));
   if (new Set(ids).size !== ids.length) throw new Error("MimirExistingFeedEnvelopeRequiresUniqueFeeds");
@@ -4944,7 +4955,7 @@ export async function buildMimirExistingFeedLiveRefreshEnvelope(
       maxObservationAgeSlots: policy.maxObservationAgeSlots, maxTwapAgeSlots: policy.maxSnapshotAgeSlots,
       ...(args.feeds[index]!.proofRequirement === undefined ? {} : {
         proofRequirement: args.feeds[index]!.proofRequirement as BuildMimirNativeMonoPoolLiveRefreshPlanArgs["proofRequirement"],
-      }) };
+      }), ...(args.feeds[index]!.strongOnlyB ? { strongOnlyB: true } : {}) };
   });
   const nativeOffset = new Map(nativeIndexes.map((index, offset) => [index, offset]));
   const cohortPreparations = derived.flatMap<(cohort: MimirBetaMonoSimulationCohort) => Promise<{

@@ -1052,6 +1052,28 @@ async function expectInitialRejected(
     (error: Error) => !/InvalidTwapState/.test(error.message) && /MimirExistingPoolAccountMissing/.test(error.message));
 }
 
+{
+  const { MimirStrongOnlyBUnsupportedError } = await import("../src/liveRefresh.js");
+  const refused = (error: unknown) => error instanceof MimirStrongOnlyBUnsupportedError &&
+    Buffer.from(error.feedId).equals(Buffer.from(TEST_FEED_ID));
+  let calls = 0;
+  await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection: { _rpcRequest: async () => { calls += 1; } } as never,
+    profile: resolveMimirProgramProfile(), payer: Keypair.generate().publicKey,
+    feeds: [{ feedId: TEST_FEED_ID, proofRequirement: "cpmm-quiet-interval-v2", strongOnlyB: true }] }), refused);
+  await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection: { _rpcRequest: async () => { calls += 1; } } as never,
+    profile: resolveMimirProgramProfile(), payer: Keypair.generate().publicKey, feeds: [{ feedId: TEST_FEED_ID, strongOnlyB: true }] }), refused);
+  assert.equal(calls, 0);
+  for (const sources of [[1, SourceAdapterType.RaydiumCpmm], [2, SourceAdapterType.MeteoraDammV2]] as const) {
+    const fixture = initialFixture(sources[0], sources[1]);
+    const connection = { ...fixture.connection,
+      async getAccountInfo(pubkey: PublicKey) { return fixture.accounts.get(pubkey.toBase58()) ?? null; } };
+    await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection: connection as any,
+      profile: resolveMimirProgramProfile(), payer: Keypair.generate().publicKey,
+      feeds: [{ feedId: TEST_FEED_ID, proofRequirement: "damm-onlyb-interval-v1", strongOnlyB: true }] }),
+      /MimirDammOnlyBIntervalRequirementNeedsSingleDammV2Source/);
+  }
+}
+
 // Composite feed ids are recognized instead of failing on the missing classic FeedConfig PDA.
 {
   const profile = resolveMimirProgramProfile();
