@@ -916,6 +916,9 @@ function assertSnapshotAtomicPreReadInstructions(
   throw new Error("InvalidMimirAtomicRefreshInstruction");
 }
 
+const ORCA_WHIRLPOOL_PROGRAM_ID = new PublicKey("whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc");
+const ORCA_WHIRLPOOL_PROGRAMDATA_ID = new PublicKey("CtXfPzz36dH5Ws4UYKZvrQ1Xqzn42ecDW6y8NKuiN8nD");
+
 function isStrictMixedBoundedData(data: Uint8Array): boolean {
   try {
     decodeRefreshClassicMixedBoundedSnapshotV1Data(data);
@@ -933,10 +936,17 @@ function isMixedBoundedTail(
   const pairsEnd = 5 + proofs.length * 2;
   const quietKeys: PublicKey[] = [];
   const nativeKeys: PublicKey[] = [];
+  const readOnlyQuiet = new Set<number>();
   for (const [index, proof] of proofs.entries()) {
     const refresh = sourceRefreshes[index]!;
     const metaCount = refresh.keys.length;
     if ([4, 5, 6, 7, 9, 10].includes(proof.kind)) {
+      if (proof.kind === 7) {
+        if (metaCount !== 11 && metaCount !== 14) return false;
+        quietKeys.push(refresh.keys[8]!.pubkey, ORCA_WHIRLPOOL_PROGRAM_ID, ORCA_WHIRLPOOL_PROGRAMDATA_ID);
+        readOnlyQuiet.add(quietKeys.length - 3);
+        continue;
+      }
       const moduleOffset =
         proof.kind === 4 || proof.kind === 6
           ? metaCount === 13 ? 9 : null
@@ -963,7 +973,7 @@ function isMixedBoundedTail(
       (meta, offset) =>
         meta.pubkey.equals(tailKeys[offset]!) &&
         !meta.isSigner &&
-        (!meta.isWritable || (pairsEnd + offset < quietEnd && offset % 3 === 0)),
+        (!meta.isWritable || (pairsEnd + offset < quietEnd && offset % 3 === 0 && !readOnlyQuiet.has(offset))),
     )
   );
 }

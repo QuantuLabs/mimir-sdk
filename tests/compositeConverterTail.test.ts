@@ -83,6 +83,28 @@ bad("tag83 kind4 quiet module wrong key", recipe(withKeys(quiet83, { 9: pk(65) }
 bad("tag83 execution-native tail wrong key", recipe(withKeys(native83, { 9: pk(65) }), nativeUpdates));
 bad("tag83 execution-native tail swapped", recipe(withKeys(native83, { 9: native83.keys[10]!.pubkey, 10: native83.keys[9]!.pubkey }), nativeUpdates));
 
+const orca = new PublicKey("whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc"), orcaData = new PublicKey("CtXfPzz36dH5Ws4UYKZvrQ1Xqzn42ecDW6y8NKuiN8nD");
+const marker83 = I.createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...publicationArgs,
+  sources: publicationArgs.sources.map((source, index) => index === 0
+    ? { ...source, quiet: { temporalModule: pk(62), sourceProgram: orca, sourceProgramData: orcaData } } : source),
+  refresh: { ...header, proofs: [{ kind: 7 }, { kind: 0 }] } });
+for (const metaCount of [11, 14]) {
+  const markerUpdates = [withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, metaCount), { 8: pk(62) }), updates[1]!];
+  ok(`tag83 kind7 marker tail ${metaCount}`, recipe(marker83, markerUpdates));
+  bad(`tag83 kind7 pool writable ${metaCount}`, recipe(flip(marker83, 9, "isWritable"), markerUpdates));
+}
+const markerUpdates = [withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, 14), { 8: pk(62) }), updates[1]!];
+const point65 = I.createRefreshCompositeSnapshotV1Instruction({ payer, registry, adminConfig, treasury: pk(51), config, refresh,
+  componentSourceRings: componentRings, solUsdConversion: { snapshot: converterSnapshot, feedId: convFeed }, currentPointComponents: true, programId: program } as never);
+ok("tag83 kind7 marker tail point/sysvar", [...markerUpdates, marker83, ...componentUpdates, point65]);
+bad("tag83 kind7 wrong pool", recipe(withKeys(marker83, { 9: pk(65) }), markerUpdates));
+bad("tag83 kind7 wrong program", recipe(withKeys(marker83, { 10: pk(65) }), markerUpdates));
+bad("tag83 kind7 wrong program data", recipe(withKeys(marker83, { 11: pk(65) }), markerUpdates));
+bad("tag83 kind7 program swapped", recipe(withKeys(marker83, { 10: orcaData, 11: orca }), markerUpdates));
+for (const index of [9, 10, 11]) bad(`tag83 kind7 tail ${index} signer`, recipe(flip(marker83, index, "isSigner"), markerUpdates));
+bad("tag83 kind7 tail missing", recipe(copyIx(marker83, marker83.keys.slice(0, 9)), markerUpdates));
+bad("tag83 kind7 prefix 13 accounts", recipe(marker83, [withKeys(raw77(converterRings[0]!, converterConfigs[0]!, 0, 13), { 8: pk(62) }), updates[1]!]));
+
 const strong = I.createStrongOnlyBRefreshInstruction({ ...publicationArgs, sourceConfig: converterConfigs[0]!, sourceRing: converterRings[0]!,
   sourceIndex: 0, refresh: { ...header, sourceCount: 1 } } as never);
 const strongRecipe = (ix: TransactionInstruction) => [updates[0]!, ix, ...componentUpdates, tag65()];
