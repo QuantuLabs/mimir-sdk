@@ -9,8 +9,8 @@ const pk = (n: number) => new PublicKey(new Uint8Array(32).fill(n));
 const feed = Buffer.alloc(32, 31), convFeed = Buffer.alloc(32, 32);
 const program = K.MIMIR_MAINNET_PROGRAM_ID;
 const componentFeeds = [Buffer.alloc(32, 71), Buffer.alloc(32, 72)];
-const payer = pk(42), componentConfigs = componentFeeds.map((f) => P.findSourceConfigPda(f, 0, program)[0]), componentRings = [pk(45), pk(46)];
-const converterConfigs = [0, 1].map((n) => P.findSourceConfigPda(convFeed, n, program)[0]), converterRings = [pk(49), pk(50)];
+const payer = pk(42), componentConfigs = componentFeeds.map((f) => P.findSourceConfigPda(f, 0, program)[0]), componentRings = componentFeeds.map((f) => P.findSourceRingPda(f, 0, 1, program)[0]);
+const converterConfigs = [0, 1].map((n) => P.findSourceConfigPda(convFeed, n, program)[0]), converterRings = [0, 1].map((n) => P.findSourceRingPda(convFeed, n, 1, program)[0]);
 const [registry] = P.findOracleRegistryPda(0, program), [adminConfig] = P.findAdminConfigPda(1, program);
 const [snapshot] = P.findCompositeSnapshotPda(feed, program), [configAddress] = P.findCompositeFeedConfigPda(feed, program);
 const [converterSnapshot] = P.findFeedSnapshotPda(convFeed, program);
@@ -23,7 +23,7 @@ const tag65 = () => I.createRefreshCompositeSnapshotV1Instruction({ payer, regis
   componentSourceRings: componentRings, solUsdConversion: { snapshot: converterSnapshot, feedId: convFeed }, programId: program } as never);
 const header = { feedId: convFeed, maxObservationAgeSlots: 10, expectedPrevSnapshotRevision: 1n, expectedNewSnapshotRevision: 2n,
   sourceCount: 2, expectedSourceSetRevision: 1n, expectedPlanHash: Buffer.alloc(32, 9) };
-const publicationArgs = { snapshot: converterSnapshot, feedConfig: P.findFeedConfigPda(convFeed, program)[0], registry, sourcingPlan: pk(53),
+const publicationArgs = { snapshot: converterSnapshot, feedConfig: P.findFeedConfigPda(convFeed, program)[0], registry, sourcingPlan: P.findSourcingPlanPda(convFeed, 0, 0, program)[0],
   sources: converterConfigs.map((k, n) => ({ sourceConfig: k, sourceRing: converterRings[n]! })), refresh: header, programId: program };
 const damm = K.METEORA_DAMM_V2_PROGRAM_ID, dammData = new PublicKey("AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH");
 const cpmm = new PublicKey("CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"), cpmmData = new PublicKey("DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU");
@@ -41,7 +41,7 @@ const b77 = (feedId: Buffer, index: number, sourceRing: PublicKey, sourcingPlan:
 };
 const accounts = (start: number, count: number) => Array.from({ length: count }, (_, n) => pk(start + n));
 const updates = [c77(0, 0, accounts(100, 4)), c77(1, 0, accounts(110, 4))];
-const componentUpdates = componentRings.map((r, n) => b77(componentFeeds[n]!, 0, r, pk(54), 0, accounts(180 + n * 4, 4)));
+const componentUpdates = componentRings.map((r, n) => b77(componentFeeds[n]!, 0, r, P.findSourcingPlanPda(componentFeeds[n]!, 0, 0, program)[0], 0, accounts(180 + n * 4, 4)));
 const consumer = new TransactionInstruction({ programId: pk(59), data: Buffer.from([1]), keys: [
   { pubkey: snapshot, isSigner: false, isWritable: false }, { pubkey: configAddress, isSigner: false, isWritable: false }] });
 const read = (preReadInstructions: TransactionInstruction[]) => C.createMimirCompositeRefreshReadConsumerInstructions({
@@ -157,9 +157,9 @@ const nativePrefix = nativeUpdates[0]!;
 bad("tag83 serialized cpmm 13", recipe(serialized83, [copyIx(nativePrefix, [...nativePrefix.keys.slice(0, -1), { pubkey: clock, isSigner: false, isWritable: false }, nativePrefix.keys.at(-1)!]), updates[1]!]));
 
 const componentShapes = (n: number) => ({
-  amm16: b77(componentFeeds[n]!, 0, componentRings[n]!, pk(54), 4, accounts(190, 6)),
-  pump17: b77(componentFeeds[n]!, 0, componentRings[n]!, pk(54), 6, accounts(200, 7)),
-  cpmm15: b77(componentFeeds[n]!, 0, componentRings[n]!, pk(54), 2, accounts(210, 5), { version: 2, program: cpmm, programData: cpmmData }),
+  amm16: b77(componentFeeds[n]!, 0, componentRings[n]!, P.findSourcingPlanPda(componentFeeds[n]!, 0, 0, program)[0], 4, accounts(190, 6)),
+  pump17: b77(componentFeeds[n]!, 0, componentRings[n]!, P.findSourcingPlanPda(componentFeeds[n]!, 0, 0, program)[0], 6, accounts(200, 7)),
+  cpmm15: b77(componentFeeds[n]!, 0, componentRings[n]!, P.findSourcingPlanPda(componentFeeds[n]!, 0, 0, program)[0], 2, accounts(210, 5), { version: 2, program: cpmm, programData: cpmmData }),
 });
 for (const tail of [tag65(), point65]) {
   const label = tail === point65 ? "point/sysvar" : "ordinary";
@@ -190,4 +190,24 @@ for (const pub of [tag82, tag83]) {
   bad(`tag${pub.data[0]} prefix wrong source config`, recipe(withKeys(pub, { 4: clock }), [withKeys(updates[0]!, { 2: clock }), updates[1]!]));
 }
 for (const index of [1, 2, 3, 4, 5]) bad(`tag65 underived key ${index}`, recipe(tag83).map((ix, n, all) => (n === all.length - 1 ? withKeys(ix, { [index]: clock }) : ix)));
+const fused72 = I.createRefreshFeedTwapFromRingsAndSnapshotInstruction({ snapshot: converterSnapshot, feedConfig: publicationArgs.feedConfig, registry,
+  sourcingPlan: publicationArgs.sourcingPlan, feedTwap: P.findFeedTwapPda(convFeed, 0, program)[0], sourceConfigs: converterConfigs, sourceRings: converterRings,
+  refresh: { twapPolicy: { expectedFeedId: convFeed, twapVersion: 0, maxObservationAgeSlots: 10, minSourceCount: 2, expectedPrevRevision: 1n, expectedNewRevision: 2n },
+    maxTwapAgeSlots: 10, expectedPrevSnapshotRevision: 0n, expectedNewSnapshotRevision: 1n, sourceCount: 2 }, programId: program });
+for (const tail of [tag65(), point65]) {
+  const label = tail === point65 ? "point/sysvar" : "ordinary";
+  ok(`fused72 prefix ${label}`, [updates[0]!, fused72, ...componentUpdates, tail]);
+  bad(`fused72 nine-meta prefix ${label}`, [copyIx(updates[0]!, updates[0]!.keys.slice(0, 9)), fused72, ...componentUpdates, tail]);
+  bad(`fused72 prefix wrong feed config ${label}`, [withKeys(updates[0]!, { 3: clock }), fused72, ...componentUpdates, tail]);
+  bad(`component rings swapped ${label}`, [...updates, tag83, ...[b77(componentFeeds[0]!, 0, componentRings[1]!, componentUpdates[0]!.keys[4]!.pubkey, 0, accounts(180, 4)),
+    b77(componentFeeds[1]!, 0, componentRings[0]!, componentUpdates[1]!.keys[4]!.pubkey, 0, accounts(184, 4))],
+    I.createRefreshCompositeSnapshotV1Instruction({ payer, registry, adminConfig, treasury: pk(51), config, refresh, componentSourceRings: [componentRings[1]!, componentRings[0]!],
+      solUsdConversion: { snapshot: converterSnapshot, feedId: convFeed }, currentPointComponents: tail === point65, programId: program } as never)]);
+  bad(`component plans co-bound to clock ${label}`, [...updates, tag83, ...componentUpdates.map((u) => withKeys(u, { 4: clock })), tail]);
+}
+const swappedRings = updates.map((u, n) => withKeys(u, { 1: converterRings[1 - n]! }));
+const swappedArgs = { ...publicationArgs, sources: publicationArgs.sources.map((source, n) => ({ ...source, sourceRing: converterRings[1 - n]! })) };
+bad("tag82 converter rings swapped", recipe(I.createRefreshClassicAtomicLiteSnapshotV1Instruction(swappedArgs), swappedRings));
+bad("tag83 converter rings swapped", recipe(I.createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...swappedArgs, refresh: { ...header, proofs: [{ kind: 0 }, { kind: 0 }] } }), swappedRings));
+for (const pub of [tag82, tag83]) bad(`tag${pub.data[0]} converter plan co-bound to clock`, recipe(withKeys(pub, { 3: clock }), updates.map((u) => withKeys(u, { 4: clock }))));
 console.log("composite converter tail tests passed");

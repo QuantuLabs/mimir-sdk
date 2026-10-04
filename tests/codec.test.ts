@@ -7491,6 +7491,7 @@ const r5FeedConfig = (data?: Buffer) =>
 const r5ComponentData = (feedId: Buffer) => {
   const data = Buffer.concat([Buffer.from([REFRESH_SOURCE_RING_V1_TAG]), Buffer.alloc(REFRESH_SOURCE_RING_V1_LEN)]);
   feedId.copy(data, 1);
+  data.writeUInt16LE(1, 34);
   data.writeBigUInt64LE(1n, 38);
   data.writeBigUInt64LE(1n, 46);
   return data;
@@ -7502,7 +7503,7 @@ const r5Tag77 = (ring: PublicKey, config: PublicKey, data?: Buffer) =>
       { pubkey: r5Payer, isSigner: true, isWritable: true },
       { pubkey: ring, isSigner: false, isWritable: true },
       { pubkey: config, isSigner: false, isWritable: false },
-      ...[r5FeedConfig(data), testPublicKey(340), registry, ...Array.from({ length: 4 }, (_, index) => testPublicKey(330 + index))].map(
+      ...[r5FeedConfig(data), data ? findSourcingPlanPda(data.subarray(1, 33), 0, 0)[0] : testPublicKey(340), registry, ...Array.from({ length: 4 }, (_, index) => testPublicKey(330 + index))].map(
         (pubkey) => ({ pubkey, isSigner: false, isWritable: false }),
       ),
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
@@ -7593,7 +7594,7 @@ assert.throws(
 );
 const [r5SolSnapshot] = findFeedSnapshotPda(canonicalCompositeSolQuoteFeedId);
 const [r5SolSecondConfig] = findSourceConfigPda(canonicalCompositeSolQuoteFeedId, 1);
-const r5SolSecondRing = testPublicKey(338);
+const [r5SolSecondRing] = findSourceRingPda(canonicalCompositeSolQuoteFeedId, 1, 1);
 const r5SolRefresh = (currentPointComponents?: boolean) =>
   createRefreshCompositeSnapshotV1Instruction({
     payer: r5Payer,
@@ -7623,7 +7624,7 @@ const r5Tag82 = createRefreshClassicAtomicLiteSnapshotV1Instruction({
   snapshot: r5SolSnapshot,
   feedConfig: findFeedConfigPda(canonicalCompositeSolQuoteFeedId)[0],
   registry,
-  sourcingPlan: testPublicKey(340),
+  sourcingPlan: findSourcingPlanPda(canonicalCompositeSolQuoteFeedId, 0, 0)[0],
   sources: r5SolSources,
   refresh: r5SolHeader,
 });
@@ -7631,7 +7632,7 @@ const r5Tag83 = createRefreshClassicMixedBoundedSnapshotV1Instruction({
   snapshot: r5SolSnapshot,
   feedConfig: findFeedConfigPda(canonicalCompositeSolQuoteFeedId)[0],
   registry,
-  sourcingPlan: testPublicKey(340),
+  sourcingPlan: findSourcingPlanPda(canonicalCompositeSolQuoteFeedId, 0, 0)[0],
   sources: r5SolSources,
   refresh: { ...r5SolHeader, proofs: [{ kind: 0 }, { kind: 0 }] },
 });
@@ -7643,6 +7644,7 @@ const r5SolTag77Data = (
   data[0] = REFRESH_SOURCE_RING_V1_TAG;
   (overrides.feedId ?? Buffer.from(canonicalCompositeSolQuoteFeedId)).copy(data, 1);
   data[33] = sourceIndex;
+  data.writeUInt16LE(1, 34);
   data.writeBigUInt64LE(1n, 38);
   data.writeBigUInt64LE(overrides.expectedSourceSetRevision ?? r5SolHeader.expectedSourceSetRevision, 46);
   r5SolHeader.expectedPlanHash.copy(data, 62);
@@ -7722,7 +7724,7 @@ const r5StrongOnlyB = createStrongOnlyBRefreshInstruction({
   snapshot: r5SolSnapshot,
   feedConfig: findFeedConfigPda(canonicalCompositeSolQuoteFeedId)[0],
   registry,
-  sourcingPlan: testPublicKey(340),
+  sourcingPlan: findSourcingPlanPda(canonicalCompositeSolQuoteFeedId, 0, 0)[0],
   sourceConfig: canonicalCompositeSolSourceConfig,
   sourceRing: canonicalCompositeSolSourceRing,
   sourceIndex: 0,

@@ -11,6 +11,7 @@ import {
   FEED_CONFIG_HEADER_LEN,
   FEED_SNAPSHOT_MIN_HEADER_LEN,
   FEED_TWAP_HEADER_LEN,
+  MIMIR_MAINNET_PROGRAM_ID,
   ORACLE_REGISTRY_HEADER_LEN,
   RAYDIUM_CLMM_MAINNET_PROGRAM_ID,
   RAYDIUM_CLMM_POOL_STATE_LEN,
@@ -1052,7 +1053,23 @@ function rebuildConverterTag77(
   const decoded = decodeRefreshSourceRingV1(refresh.data);
   const feedConfig = tryDerive(() => findFeedConfigPda(decoded.refresh.feedId, programId)[0]);
   const sourceConfig = tryDerive(() => findSourceConfigPda(decoded.refresh.feedId, decoded.refresh.sourceIndex, programId)[0]);
-  if (feedConfig == null || sourceConfig == null || !keys[2]?.equals(sourceConfig)) return null;
+  const sourceRing = tryDerive(
+    () => findSourceRingPda(decoded.refresh.feedId, decoded.refresh.sourceIndex, decoded.refresh.ringVersion, programId)[0],
+  );
+  const mainnetPlan = programId.equals(MIMIR_MAINNET_PROGRAM_ID)
+    ? tryDerive(() => findSourcingPlanPda(decoded.refresh.feedId, 0, 0, programId)[0])
+    : sourcingPlan;
+  if (
+    feedConfig == null ||
+    sourceConfig == null ||
+    sourceRing == null ||
+    mainnetPlan == null ||
+    !keys[2]?.equals(sourceConfig) ||
+    !keys[1]?.equals(sourceRing) ||
+    !sourcingPlan.equals(mainnetPlan)
+  ) {
+    return null;
+  }
   const kind = proof?.kind ?? 0;
   const executionOpening = proof != null && "openingMode" in proof && proof.openingMode === "execution";
   const oraclePubkey = proof != null && "oraclePubkey" in proof ? proof.oraclePubkey : null;
@@ -1124,9 +1141,10 @@ function rebuildConverterTag77(
  * builders from parameters carried by the bundle, then requires exact program id, data, key order
  * and signer/writable flags; tag-83 quiet modules other than the kind-7 Whirlpool may be promoted
  * to writable. Snapshot, feed-config, source-config, registry and source-temporal PDAs are derived
- * from wire feed ids; prefix sourcing plans are bound to publication key 3. Sourcing-plan and
- * source-ring versions and adapter-account identities that depend on on-chain state (for example
- * SourceConfig-bound pool vaults) are enforced on-chain, not here.
+ * from wire feed ids, source rings from the wire feed id, source index and ring version, and on the
+ * mainnet program the sourcing plan is the plan-0/version-0 PDA; prefix sourcing plans are bound to
+ * publication key 3. Sourcing-plan identities on other programs and adapter-account identities that
+ * depend on on-chain state (for example SourceConfig-bound pool vaults) are enforced on-chain, not here.
  */
 function converterPublicationMatchesBuilders(
   publication: TransactionInstruction,
@@ -1452,7 +1470,10 @@ function assertCompositeAtomicPreReadInstructions(
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
       const ringKey = ringMeta.pubkey.toBase58();
-      if (pendingSolConversionPairs.has(ringKey)) {
+      if (
+        pendingSolConversionPairs.has(ringKey) ||
+        rebuildConverterTag77(refreshInstruction, undefined, refreshInstruction.keys[4]!.pubkey, programId) == null
+      ) {
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
       pendingSolConversionPairs.set(ringKey, { pair: pairKey, data: refreshInstruction.data, position });
