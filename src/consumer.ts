@@ -45,11 +45,13 @@ import {
   findRaydiumCpmmObservationStatePda,
   findSourceConfigPda,
   findSourceRingPda,
+  findSourceTemporalPda,
   findSourcingPlanPda,
 } from "./pda.js";
 import {
   createVerifySnapshotInstruction,
   decodeRefreshClassicMixedBoundedSnapshotV1Data,
+  mixedExecutionNativeTag77Positions,
 } from "./instructions.js";
 import {
   verifyFeedSnapshotAccount,
@@ -923,19 +925,56 @@ function isStrictMixedBoundedData(data: Uint8Array): boolean {
   }
 }
 
+function isMixedBoundedTail(
+  instruction: TransactionInstruction,
+  sourceRefreshes: readonly TransactionInstruction[],
+): boolean {
+  const { proofs } = decodeRefreshClassicMixedBoundedSnapshotV1Data(instruction.data);
+  const pairsEnd = 5 + proofs.length * 2;
+  let quietEnd = pairsEnd;
+  let end = pairsEnd;
+  for (const [index, proof] of proofs.entries()) {
+    if ([4, 5, 6, 7, 9, 10].includes(proof.kind)) {
+      quietEnd += 3;
+      end += 3;
+    } else if ("openingMode" in proof && proof.openingMode === "execution") {
+      const metaCount = sourceRefreshes[index]!.keys.length;
+      const positions =
+        mixedExecutionNativeTag77Positions(proof.kind, 0, metaCount) ??
+        mixedExecutionNativeTag77Positions(proof.kind, 1, metaCount);
+      if (positions == null) return false;
+      end += positions.length;
+    }
+  }
+  return (
+    instruction.keys.length === end &&
+    instruction.keys.slice(pairsEnd).every(
+      (meta, offset) =>
+        !meta.isSigner &&
+        (!meta.isWritable || (pairsEnd + offset < quietEnd && offset % 3 === 0)),
+    )
+  );
+}
+
 function isStrongOnlyBTail(
   instruction: TransactionInstruction,
   sourceCount: number,
+  sourceRefresh: TransactionInstruction | undefined,
   programId: PublicKey,
 ): boolean {
   const moduleMeta = instruction.keys[6];
   const witnessMeta = instruction.keys[7];
+  const sourceIndex = sourceRefresh?.data[0] === REFRESH_SOURCE_RING_V1_TAG ? sourceRefresh.data[33] : undefined;
   return (
     sourceCount === 1 &&
     instruction.keys.length === 8 &&
+    sourceIndex != null &&
     moduleMeta != null &&
     !moduleMeta.isSigner &&
     !moduleMeta.isWritable &&
+    moduleMeta.pubkey.equals(
+      findSourceTemporalPda(instruction.data.subarray(1, 33), sourceIndex, 1, programId)[0],
+    ) &&
     witnessMeta != null &&
     !witnessMeta.isSigner &&
     witnessMeta.isWritable &&
@@ -1083,7 +1122,7 @@ function assertCompositeAtomicPreReadInstructions(
         refreshInstruction.keys.length < pairStart + sourceCount * 2 ||
         (tag === REFRESH_CLASSIC_ATOMIC_LITE_SNAPSHOT_TAG &&
           refreshInstruction.keys.length !== pairStart + sourceCount * 2 &&
-          !isStrongOnlyBTail(refreshInstruction, sourceCount, programId)) ||
+          !isStrongOnlyBTail(refreshInstruction, sourceCount, preReadInstructions[position - 1], programId)) ||
         (tag === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG &&
           (sysvarMeta == null ||
             !sysvarMeta.pubkey.equals(SYSVAR_INSTRUCTIONS_ID) ||
@@ -1138,6 +1177,14 @@ function assertCompositeAtomicPreReadInstructions(
         ) {
           throw new Error("InvalidMimirAtomicRefreshInstruction");
         }
+      }
+      if (
+        !fusedSolConversionRefresh &&
+        (pendingSolConversionPairs.size !== sourceCount ||
+          (tag === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG &&
+            !isMixedBoundedTail(refreshInstruction, preReadInstructions.slice(position - sourceCount, position))))
+      ) {
+        throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
       pendingSolConversionPairs.clear();
       sawSolConversionRefresh = true;
