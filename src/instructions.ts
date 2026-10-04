@@ -1551,6 +1551,8 @@ export function createRefreshCompositeSnapshotV1Instruction(args: {
     feedId?: Uint8Array;
   };
   systemProgram?: PublicKey;
+  /** Required when any component is a current-point source: appends the Instructions sysvar last. */
+  currentPointComponents?: boolean;
   programId?: PublicKey;
 }): TransactionInstruction {
   const programId = args.programId ?? CANONICAL_MIMIR_PROGRAM_ID;
@@ -1660,6 +1662,13 @@ export function createRefreshCompositeSnapshotV1Instruction(args: {
     });
     keys.push({
       pubkey: args.solUsdConversion.snapshot,
+      isSigner: false,
+      isWritable: false,
+    });
+  }
+  if (args.currentPointComponents === true) {
+    keys.push({
+      pubkey: new PublicKey("Sysvar1nstructions1111111111111111111111111"),
       isSigner: false,
       isWritable: false,
     });

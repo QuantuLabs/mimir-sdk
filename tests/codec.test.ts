@@ -10,7 +10,8 @@ import { bytesAddress } from "../src/beta/bytes.js";
 import { sourceAdapterSupportsVersion as betaSourceAdapterSupportsVersion } from "../src/beta/types.js";
 import { ObservationKind, sourceAdapterSupportsVersion as sharedSourceAdapterSupportsVersion } from "../src/constants.js";
 import { findProtocolTreasuryPda, findSourceTemporalPda } from "../src/pda.js";
-import { createWithdrawProtocolTreasuryV1Instruction, encodeWithdrawProtocolTreasuryV1Data } from "../src/instructions.js";
+import { createWithdrawProtocolTreasuryV1Instruction, encodeWithdrawProtocolTreasuryV1Data, createRefreshClassicAtomicLiteSnapshotV1Instruction, createRefreshClassicMixedBoundedSnapshotV1Instruction } from "../src/instructions.js";
+import { REFRESH_SOURCE_RING_V1_TAG, REFRESH_SOURCE_RING_V1_LEN } from "../src/constants.js";
 import { readRaydiumClmmPoolObservationKey, METEORA_DLMM_PROGRAMDATA_ADDRESS, ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX } from "../src/codec.js";
 import { decodeCpmmQuietTemporalModuleV2,  decodeSourceObservationRingV1Header, decodeSourceTemporalModuleV1, SOURCE_RING_DAMM_ONLYB_V1 } from "../src/codec.js";
 import { decodeMimirBetaLiveRing } from "../src/beta/liveAbi.js";
@@ -7479,6 +7480,179 @@ const [compositeFeedConfigWithSolConversion] = findCompositeFeedConfigPda(
 );
 const [compositeSnapshotWithSolConversion] = findCompositeSnapshotPda(
   compositeFeedIdWithSolConversion,
+);
+const r5Payer = payer.publicKey;
+const r5Tag77 = (ring: PublicKey, config: PublicKey) =>
+  new TransactionInstruction({
+    programId: refreshComposite.programId,
+    keys: [
+      { pubkey: r5Payer, isSigner: true, isWritable: true },
+      { pubkey: ring, isSigner: false, isWritable: true },
+      { pubkey: config, isSigner: false, isWritable: false },
+      ...Array.from({ length: 5 }, (_, index) => ({
+        pubkey: testPublicKey(330 + index),
+        isSigner: false,
+        isWritable: false,
+      })),
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.concat([
+      Buffer.from([REFRESH_SOURCE_RING_V1_TAG]),
+      Buffer.alloc(REFRESH_SOURCE_RING_V1_LEN),
+    ]),
+  });
+const r5Read = (
+  preReadInstructions: TransactionInstruction[],
+  snapshot = compositeSnapshot,
+  config = compositeFeedConfig,
+) =>
+  createMimirCompositeRefreshReadConsumerInstructions({
+    compositeSnapshot: snapshot,
+    compositeConfig: config,
+    consumerInstruction: new TransactionInstruction({
+      programId: testPublicKey(242),
+      keys: [
+        { pubkey: snapshot, isSigner: false, isWritable: false },
+        { pubkey: config, isSigner: false, isWritable: false },
+      ],
+      data: Buffer.from([7]),
+    }),
+    preReadInstructions,
+  });
+const r5Components = [
+  r5Tag77(componentSourceRingA, compositeComponentSourceConfigA),
+  r5Tag77(componentSourceRingB, compositeComponentSourceConfigB),
+];
+assert.equal(r5Read([...r5Components, refreshComposite]).length, 4);
+const r5PointRefresh = createRefreshCompositeSnapshotV1Instruction({
+  payer: r5Payer,
+  registry,
+  adminConfig,
+  treasury: testPublicKey(270),
+  config: decodedCompositeConfig,
+  refresh: compositeRefreshArgs,
+  componentSourceRings: [componentSourceRingA, componentSourceRingB],
+  currentPointComponents: true,
+});
+assert.equal(r5PointRefresh.keys.length, 13);
+assert.equal(r5PointRefresh.keys[12].pubkey.equals(SYSVAR_INSTRUCTIONS_PUBKEY), true);
+assert.equal(r5PointRefresh.keys[12].isWritable || r5PointRefresh.keys[12].isSigner, false);
+assert.equal(r5Read([...r5Components, r5PointRefresh]).length, 4);
+const r5ObsoleteFivePrefix = new TransactionInstruction({
+  programId: refreshComposite.programId,
+  keys: [
+    ...refreshComposite.keys.slice(0, 5),
+    ...refreshComposite.keys.slice(8),
+  ],
+  data: refreshComposite.data,
+});
+assert.throws(
+  () => r5Read([...r5Components, r5ObsoleteFivePrefix]),
+  /InvalidMimirAtomicRefreshInstruction/,
+);
+assert.throws(
+  () => r5Read([r5ObsoleteFivePrefix]),
+  /InvalidMimirAtomicRefreshInstruction/,
+);
+assert.throws(
+  () =>
+    r5Read([
+      ...r5Components,
+      new TransactionInstruction({
+        programId: refreshComposite.programId,
+        keys: [...refreshComposite.keys, { pubkey: testPublicKey(336), isSigner: false, isWritable: false }],
+        data: refreshComposite.data,
+      }),
+    ]),
+  /InvalidMimirAtomicRefreshInstruction/,
+);
+assert.throws(
+  () => r5Read([r5Components[0]!, r5Components[0]!, refreshComposite]),
+  /InvalidMimirAtomicRefreshInstruction/,
+);
+assert.throws(
+  () =>
+    r5Read([
+      r5Tag77(componentSourceRingA, compositeComponentSourceConfigB),
+      refreshComposite,
+    ]),
+  /InvalidMimirAtomicRefreshInstruction/,
+);
+const [r5SolSnapshot] = findFeedSnapshotPda(canonicalCompositeSolQuoteFeedId);
+const r5SolSecondConfig = testPublicKey(337);
+const r5SolSecondRing = testPublicKey(338);
+const r5SolRefresh = (currentPointComponents?: boolean) =>
+  createRefreshCompositeSnapshotV1Instruction({
+    payer: r5Payer,
+    registry,
+    adminConfig,
+    treasury: testPublicKey(270),
+    config: decodedCompositeConfigWithSolConversion,
+    refresh: { ...compositeRefreshArgs, compositeFeedId: compositeFeedIdWithSolConversion },
+    componentSourceRings: [componentSourceRingA, componentSourceRingB],
+    solUsdConversion: { snapshot: r5SolSnapshot, feedId: canonicalCompositeSolQuoteFeedId },
+    currentPointComponents,
+  });
+const r5SolSources = [
+  { sourceConfig: canonicalCompositeSolSourceConfig, sourceRing: canonicalCompositeSolSourceRing },
+  { sourceConfig: r5SolSecondConfig, sourceRing: r5SolSecondRing },
+];
+const r5SolHeader = {
+  feedId: canonicalCompositeSolQuoteFeedId,
+  maxObservationAgeSlots: 10,
+  expectedPrevSnapshotRevision: 1n,
+  expectedNewSnapshotRevision: 2n,
+  sourceCount: 2,
+  expectedSourceSetRevision: 1n,
+  expectedPlanHash: Buffer.alloc(32, 9),
+};
+const r5Tag82 = createRefreshClassicAtomicLiteSnapshotV1Instruction({
+  snapshot: r5SolSnapshot,
+  feedConfig: testPublicKey(339),
+  registry,
+  sourcingPlan: testPublicKey(340),
+  sources: r5SolSources,
+  refresh: r5SolHeader,
+});
+const r5Tag83 = createRefreshClassicMixedBoundedSnapshotV1Instruction({
+  snapshot: r5SolSnapshot,
+  feedConfig: testPublicKey(339),
+  registry,
+  sourcingPlan: testPublicKey(340),
+  sources: r5SolSources,
+  refresh: { ...r5SolHeader, proofs: [{ kind: 0 }, { kind: 0 }] },
+});
+const r5SolPre = [
+  r5Tag77(canonicalCompositeSolSourceRing, canonicalCompositeSolSourceConfig),
+  r5Tag77(r5SolSecondRing, r5SolSecondConfig),
+];
+for (const publication of [r5Tag82, r5Tag83]) {
+  for (const currentPointComponents of [undefined, true]) {
+    const tag65 = r5SolRefresh(currentPointComponents);
+    assert.equal(tag65.keys.length, currentPointComponents ? 15 : 14);
+    assert.equal(tag65.keys[13].pubkey.equals(r5SolSnapshot), true);
+    assert.equal(
+      r5Read(
+        [...r5SolPre, publication, ...r5Components, tag65],
+        compositeSnapshotWithSolConversion,
+        compositeFeedConfigWithSolConversion,
+      ).length,
+      7,
+    );
+  }
+  assert.throws(
+    () =>
+      r5Read(
+        [r5Tag77(testPublicKey(341), r5SolSecondConfig), publication, ...r5Components, r5SolRefresh()],
+        compositeSnapshotWithSolConversion,
+        compositeFeedConfigWithSolConversion,
+      ),
+    /InvalidMimirAtomicRefreshInstruction/,
+  );
+}
+assert.equal(
+  r5Read([r5SolRefresh()], compositeSnapshotWithSolConversion, compositeFeedConfigWithSolConversion).length,
+  2,
 );
 const alternateCompositeProgramId = testPublicKey(243);
 const [alternateCompositeSnapshot] = findCompositeSnapshotPda(

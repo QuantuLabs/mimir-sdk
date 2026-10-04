@@ -86,6 +86,9 @@ const {
   VerifyFlags,
   SYSTEM_PROGRAM_ID,
 } = freshCanonicalAuthority(PublicKey);
+const SYSVAR_INSTRUCTIONS_ID = new PublicKey("Sysvar1nstructions1111111111111111111111111");
+const REFRESH_CLASSIC_ATOMIC_LITE_SNAPSHOT_TAG = 82;
+const REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG = 83;
 import type {
   FeedConfigHeader,
   FeedSnapshotHeader,
@@ -929,28 +932,48 @@ function assertCompositeAtomicPreReadInstructions(
   }
   assertInstructionMeta(instruction, 1, args.compositeSnapshot, true);
   assertInstructionMeta(instruction, 2, args.compositeConfig, false);
-  if (preReadInstructions.length === 1) {
-    return;
-  }
+  const prefix = 8;
   const componentCount = instruction.data[1 + 32 + 8 + 8 + 8];
+  const lastMeta = instruction.keys[instruction.keys.length - 1];
+  const keyCount =
+    lastMeta != null &&
+    lastMeta.pubkey.equals(SYSVAR_INSTRUCTIONS_ID) &&
+    !lastMeta.isSigner &&
+    !lastMeta.isWritable
+      ? instruction.keys.length - 1
+      : instruction.keys.length;
+  const payerMeta = instruction.keys[0];
+  const systemProgramMeta = instruction.keys[7];
   if (
     componentCount == null ||
-    componentCount === 0 ||
-    instruction.keys.length < 5 + componentCount * 2
+    componentCount < 1 ||
+    componentCount > 5 ||
+    (keyCount !== prefix + componentCount * 2 &&
+      keyCount !== prefix + componentCount * 2 + 2) ||
+    payerMeta == null ||
+    !payerMeta.isSigner ||
+    !payerMeta.isWritable ||
+    [3, 4].some((index) => {
+      const meta = instruction.keys[index]!;
+      return meta.isSigner || meta.isWritable;
+    }) ||
+    [5, 6].some((index) => {
+      const meta = instruction.keys[index]!;
+      return meta.isSigner || !meta.isWritable;
+    }) ||
+    systemProgramMeta == null ||
+    !systemProgramMeta.pubkey.equals(SYSTEM_PROGRAM_ID) ||
+    systemProgramMeta.isSigner ||
+    systemProgramMeta.isWritable
   ) {
     throw new Error("InvalidMimirAtomicRefreshInstruction");
   }
+  const conversionStart = prefix + componentCount * 2;
   const solConversionSourceConfigMeta =
-    instruction.keys.length === 5 + componentCount * 2 + 2
-      ? instruction.keys[5 + componentCount * 2]
-      : null;
+    keyCount === conversionStart + 2 ? instruction.keys[conversionStart] : null;
   const solConversionSnapshotMeta =
-    instruction.keys.length === 5 + componentCount * 2 + 2
-      ? instruction.keys[5 + componentCount * 2 + 1]
-      : null;
+    keyCount === conversionStart + 2 ? instruction.keys[conversionStart + 1] : null;
   if (
-    (solConversionSourceConfigMeta == null) !==
-      (solConversionSnapshotMeta == null) ||
     (solConversionSourceConfigMeta != null &&
       (solConversionSourceConfigMeta.isSigner ||
         solConversionSourceConfigMeta.isWritable)) ||
@@ -960,8 +983,8 @@ function assertCompositeAtomicPreReadInstructions(
   }
   const validPairs = new Set<string>();
   for (let index = 0; index < componentCount; index += 1) {
-    const ringMeta = instruction.keys[5 + index * 2];
-    const configMeta = instruction.keys[5 + index * 2 + 1];
+    const ringMeta = instruction.keys[prefix + index * 2];
+    const configMeta = instruction.keys[prefix + index * 2 + 1];
     if (
       ringMeta == null ||
       configMeta == null ||
@@ -974,7 +997,7 @@ function assertCompositeAtomicPreReadInstructions(
     validPairs.add(`${ringMeta.pubkey.toBase58()}:${configMeta.pubkey.toBase58()}`);
   }
   const seenPairs = new Set<string>();
-  const pendingSolConversionRings = new Set<string>();
+  const pendingSolConversionPairs = new Map<string, string>();
   let sawSolConversionRefresh = false;
   for (const refreshInstruction of preReadInstructions.slice(0, -1)) {
     const tag = refreshInstruction.data[0];
@@ -985,15 +1008,17 @@ function assertCompositeAtomicPreReadInstructions(
       tag === REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG &&
       refreshInstruction.data.length ===
         1 + REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_LEN;
-    if (fusedSolConversionRefresh) {
+    const solConversionPublication =
+      (tag === REFRESH_CLASSIC_ATOMIC_LITE_SNAPSHOT_TAG &&
+        refreshInstruction.data.length === 92) ||
+      (tag === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG &&
+        refreshInstruction.data.length >= 92);
+    if (fusedSolConversionRefresh || solConversionPublication) {
       if (
         solConversionSourceConfigMeta == null ||
         solConversionSnapshotMeta == null ||
         sawSolConversionRefresh
       ) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      if (refreshInstruction.keys.length < 7) {
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
       const snapshotMeta = refreshInstruction.keys[0];
@@ -1005,21 +1030,35 @@ function assertCompositeAtomicPreReadInstructions(
       ) {
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
-      const sourceCount = refreshInstruction.data[1 + REFRESH_TWAP_POLICY_LEN + 18];
+      const sourceCount = fusedSolConversionRefresh
+        ? refreshInstruction.data[1 + REFRESH_TWAP_POLICY_LEN + 18]
+        : refreshInstruction.data[51];
+      const sysvarMeta = refreshInstruction.keys[4];
+      const pairStart = tag === REFRESH_CLASSIC_ATOMIC_LITE_SNAPSHOT_TAG ? 4 : 5;
       if (
         sourceCount == null ||
         sourceCount === 0 ||
-        refreshInstruction.keys.length < 5 + sourceCount * 2
+        sourceCount > 5 ||
+        refreshInstruction.keys.length < pairStart + sourceCount * 2 ||
+        (tag === REFRESH_CLASSIC_ATOMIC_LITE_SNAPSHOT_TAG &&
+          refreshInstruction.keys.length !== pairStart + sourceCount * 2) ||
+        (tag === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG &&
+          (sysvarMeta == null ||
+            !sysvarMeta.pubkey.equals(SYSVAR_INSTRUCTIONS_ID) ||
+            sysvarMeta.isSigner ||
+            sysvarMeta.isWritable))
       ) {
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
-      const sourceConfigStart = 5;
-      const sourceRingStart = sourceConfigStart + sourceCount;
       let matchedSolSourceConfig = false;
-      const fusedSourceRings = new Set<string>();
+      const publicationPairs = new Set<string>();
       for (let index = 0; index < sourceCount; index += 1) {
-        const sourceConfigMeta = refreshInstruction.keys[sourceConfigStart + index];
-        const sourceRingMeta = refreshInstruction.keys[sourceRingStart + index];
+        const sourceConfigMeta = fusedSolConversionRefresh
+          ? refreshInstruction.keys[pairStart + index]
+          : refreshInstruction.keys[pairStart + index * 2];
+        const sourceRingMeta = fusedSolConversionRefresh
+          ? refreshInstruction.keys[pairStart + sourceCount + index]
+          : refreshInstruction.keys[pairStart + index * 2 + 1];
         if (
           sourceConfigMeta == null ||
           sourceRingMeta == null ||
@@ -1033,17 +1072,26 @@ function assertCompositeAtomicPreReadInstructions(
         if (samePubkey(sourceConfigMeta.pubkey, solConversionSourceConfigMeta.pubkey)) {
           matchedSolSourceConfig = true;
         }
-        fusedSourceRings.add(sourceRingMeta.pubkey.toBase58());
+        publicationPairs.add(
+          fusedSolConversionRefresh
+            ? sourceRingMeta.pubkey.toBase58()
+            : `${sourceRingMeta.pubkey.toBase58()}:${sourceConfigMeta.pubkey.toBase58()}`,
+        );
       }
       if (!matchedSolSourceConfig) {
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
-      for (const ring of pendingSolConversionRings) {
-        if (!fusedSourceRings.has(ring)) {
+      for (const [ring, pair] of pendingSolConversionPairs) {
+        if (
+          fusedSolConversionRefresh
+            ? !publicationPairs.has(ring) ||
+              pair !== `${ring}:${solConversionSourceConfigMeta.pubkey.toBase58()}`
+            : !publicationPairs.has(pair)
+        ) {
           throw new Error("InvalidMimirAtomicRefreshInstruction");
         }
       }
-      pendingSolConversionRings.clear();
+      pendingSolConversionPairs.clear();
       sawSolConversionRefresh = true;
       continue;
     }
@@ -1085,23 +1133,19 @@ function assertCompositeAtomicPreReadInstructions(
         seenPairs.add(pairKey);
         continue;
       }
-      if (
-        solConversionSourceConfigMeta == null ||
-        sawSolConversionRefresh ||
-        !samePubkey(configMeta.pubkey, solConversionSourceConfigMeta.pubkey)
-      ) {
+      if (solConversionSourceConfigMeta == null || sawSolConversionRefresh) {
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
       const ringKey = ringMeta.pubkey.toBase58();
-      if (pendingSolConversionRings.has(ringKey)) {
+      if (pendingSolConversionPairs.has(ringKey)) {
         throw new Error("InvalidMimirAtomicRefreshInstruction");
       }
-      pendingSolConversionRings.add(ringKey);
+      pendingSolConversionPairs.set(ringKey, pairKey);
       continue;
     }
     throw new Error("InvalidMimirAtomicRefreshInstruction");
   }
-  if (pendingSolConversionRings.size > 0) {
+  if (pendingSolConversionPairs.size > 0) {
     throw new Error("InvalidMimirAtomicRefreshInstruction");
   }
 }
