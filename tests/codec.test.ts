@@ -8411,3 +8411,4 @@ assert.equal(upsertSourceConfig.keys[1].isWritable, true);
   }));
   assert.ok(Buffer.from(zeroEmergency.emergencyAuthority).equals(Buffer.alloc(32)));
 }
+import "./compositeConverterTail.test.js";
