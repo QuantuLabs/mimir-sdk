@@ -1,5 +1,6 @@
 import type { Address } from "@solana/kit";
 import { base64, fromBase64 } from "./bytes.js";
+import { mimirBetaRpcAccountBytes } from "./rpc.js";
 import { betaError } from "./errors.js";
 import type { MimirBetaPlanningRpc } from "./client.js";
 import {
@@ -533,9 +534,9 @@ export interface AssessMimirRefreshArgs extends PlanMimirRefreshArgs {
 async function storedReadiness(args: AssessMimirRefreshArgs, k: number): Promise<MimirRefreshReadiness | null> {
   const publication = await args.buildRefreshGroup.publication!(args.target);
   const read = await args.rpc!.getMultipleAccounts([publication.check.account, publication.check.config, "SysvarC1ock11111111111111111111111111111111" as Address],
-    { commitment: "confirmed", encoding: "base64" }).send() as { value: readonly ({ owner: string; data: readonly [string, string] } | null)[] };
+    { commitment: "confirmed", encoding: "base64" }).send() as { value: readonly ({ owner: string; data: unknown } | null)[] };
   if (read.value.slice(0, 2).some((x) => x?.owner !== args.programId)) return null;
-  const [snap, config, clock] = read.value.map((x) => x ? fromBase64(x.data[0]) : null);
+  const [snap, config, clock] = read.value.map((x) => x ? mimirBetaRpcAccountBytes(x.data) ?? fromBase64(String((x.data as unknown[])[0])) : null);
   if (!snap || !config || !clock || clock.length < 8) return null;
   const verdict = verifyMimirPublicationForConsumer({ data: snap, config, check: publication.check, clockSlot: u64(clock, 0), maxPublicationAgeSlots: k,
     expected: publication.expected, ...(args.consumer.readerPolicy ? { readerPolicy: args.consumer.readerPolicy } : {}),

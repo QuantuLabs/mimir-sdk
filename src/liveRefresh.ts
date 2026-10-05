@@ -3604,7 +3604,7 @@ function instrumentEnvelopeConnection(connection: Connection, signal: AbortSigna
 
 function web3AccountRpcValue(account: AccountInfo<Buffer> | null): unknown {
   return account === null ? null : {
-    data: [Buffer.from(account.data).toString("base64"), "base64"],
+    data: new Uint8Array(account.data.buffer, account.data.byteOffset, account.data.byteLength),
     executable: account.executable,
     lamports: account.lamports,
     owner: account.owner.toBase58(),

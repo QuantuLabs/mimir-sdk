@@ -244,9 +244,8 @@ export function decodeMimirBetaRpcAccount(accountAddress: Address, value: unknow
   if (!value || typeof value !== "object") betaError("ACCOUNT_MALFORMED", "RPC account shape invalid");
   const record = value as Record<string, unknown>;
   const data = record.data;
-  if (!Array.isArray(data) || data.length !== 2 || data[1] !== "base64" || typeof data[0] !== "string") {
-    betaError("ACCOUNT_MALFORMED", "RPC account data is not base64");
-  }
+  const bytes = mimirBetaRpcAccountBytes(data);
+  if (bytes === undefined) betaError("ACCOUNT_MALFORMED", "RPC account data is not base64");
   if (typeof record.owner !== "string" || typeof record.executable !== "boolean") {
     betaError("ACCOUNT_MALFORMED", "RPC owner/executable invalid");
   }
@@ -258,8 +257,14 @@ export function decodeMimirBetaRpcAccount(accountAddress: Address, value: unknow
     owner,
     executable: record.executable,
     lamports: bigintValue(record.lamports, "lamports"),
-    data: fromBase64(data[0]),
+    data: bytes,
   };
+}
+
+export function mimirBetaRpcAccountBytes(data: unknown): Uint8Array | undefined {
+  if (data instanceof Uint8Array) return data;
+  if (!Array.isArray(data) || data.length !== 2 || data[1] !== "base64" || typeof data[0] !== "string") return undefined;
+  return fromBase64(data[0]);
 }
 
 export function decodeMimirBetaCaptureRpcAccount(address: Address, value: unknown): MimirBetaAccount {
