@@ -90,7 +90,9 @@ export interface MimirRefreshGroup {
   readonly publish: MimirRefreshUnit;
   readonly check: Omit<MimirPublishCheck, "maxAgeSlots">;
   /** From the feed/composite config: max_snapshot_age_slots, and for composites max_component_snapshot_age_slots. */
-  readonly ageLimits?: Readonly<{ maxSnapshotAgeSlots: number; maxComponentSnapshotAgeSlots?: number }>;
+  readonly ageLimits?: Readonly<{ maxSnapshotAgeSlots: number; maxComponentSnapshotAgeSlots?: number; maxSourceActivityAgeSlots?: number }>;
+  /** Set by a builder whose preflight already proves the publication cannot pass now. */
+  readonly notReady?: MimirRefreshNotReady;
 }
 
 export type MimirRefreshGroupBuilder = (target: MimirRefreshTarget) => Promise<MimirRefreshGroup>;
@@ -248,4 +250,180 @@ export async function planMimirRefresh(args: PlanMimirRefreshArgs): Promise<Mimi
   }
   return { mode: "split", estimate: consumerAlone,
     ...split(await partitionMimirRefreshUnits(all, (u) => est.fit(u), limits.cu), [cb, ...args.consumer.instructions], consumerAlone, false) };
+}
+
+const u64 = (data: Uint8Array, offset: number): bigint => new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(offset, true);
+const minBig = (...values: bigint[]): bigint => values.reduce((a, b) => (b < a ? b : a));
+
+/** Age limits that bound a stored publication's residual headroom (§5): feed/CFC M, activity T, consumer Mc. */
+export interface MimirPublicationAgeLimits {
+  readonly maxSnapshotAgeSlots?: number;
+  readonly maxSourceActivityAgeSlots?: number;
+  readonly consumerMaxSnapshotAgeSlots?: number;
+}
+
+/**
+ * Largest K the actual stored publication still supports: source 2 `min(V−p, M, Mc, A+T−p)` (A = oldest activity @156);
+ * source 5/6/7 and composite CSP `V−p` (their V already folds proof, component and converter lag). Negative = unusable.
+ */
+export function mimirPublicationHeadroomSlots(data: Uint8Array, check: Omit<MimirPublishCheck, "maxAgeSlots">, limits: MimirPublicationAgeLimits = {}): bigint {
+  const p = u64(data, check.slotOffset), v = u64(data, check.validUntilSlotOffset);
+  const terms = [v - p];
+  if (limits.consumerMaxSnapshotAgeSlots !== undefined) terms.push(BigInt(limits.consumerMaxSnapshotAgeSlots));
+  if (check.kind === "classic-snapshot" && check.snapshotSourceOffset !== undefined && data[check.snapshotSourceOffset] === 2) {
+    if (limits.maxSnapshotAgeSlots !== undefined) terms.push(BigInt(limits.maxSnapshotAgeSlots));
+    const a = u64(data, 156);
+    if (limits.maxSourceActivityAgeSlots !== undefined && a > 0n) terms.push(a + BigInt(limits.maxSourceActivityAgeSlots) - p);
+  }
+  return minBig(...terms);
+}
+
+export type MimirPublicationVerdict =
+  | { readonly ok: true; readonly publicationSlot: bigint; readonly validUntilSlot: bigint; readonly ageSlots: bigint; readonly lastUsableSlot: bigint }
+  | { readonly ok: false; readonly reason: "NOT_FRESH" | "WRONG_SOURCE" | "WRONG_CAP_MODEL" | "WRONG_REVISION" | "WRONG_BINDING" | "TOO_OLD" | "EXPIRED" | "FUTURE" };
+
+/**
+ * The checks a consumer's on-chain reader must enforce on a stored publication: FRESH status, snapshot type/source, revision,
+ * plan/config binding, `c−p ≤ K` and `c ≤ V`. Mimir's generic VerifySnapshot rejects source 5/6/7 at any K, so consumers of
+ * those publications need their explicit mixed reader.
+ */
+export function verifyMimirPublicationForConsumer(args: Readonly<{
+  data: Uint8Array; check: Omit<MimirPublishCheck, "maxAgeSlots">; clockSlot: bigint; maxPublicationAgeSlots: number;
+  expected?: Readonly<{ minRevision?: bigint; revision?: bigint; bindings?: readonly Readonly<{ offset: number; bytes: Uint8Array }>[] }>;
+}>): MimirPublicationVerdict {
+  const { data, check, clockSlot: c } = args;
+  if (data[check.statusOffset] !== check.expectedStatus) return { ok: false, reason: "NOT_FRESH" };
+  if (check.expectedSnapshotSource !== undefined && data[check.snapshotSourceOffset!] !== check.expectedSnapshotSource) return { ok: false, reason: "WRONG_SOURCE" };
+  if (check.expectedCapModelVersion !== undefined && data[check.capModelVersionOffset!] !== check.expectedCapModelVersion) return { ok: false, reason: "WRONG_CAP_MODEL" };
+  const revision = u64(data, check.revisionOffset), e = args.expected ?? {};
+  if ((e.revision !== undefined && revision !== e.revision) || (e.minRevision !== undefined && revision < e.minRevision)) return { ok: false, reason: "WRONG_REVISION" };
+  if (e.bindings?.some((b) => b.bytes.some((x, i) => data[b.offset + i] !== x))) return { ok: false, reason: "WRONG_BINDING" };
+  const p = u64(data, check.slotOffset), v = u64(data, check.validUntilSlotOffset);
+  if (c < p) return { ok: false, reason: "FUTURE" };
+  if (c - p > BigInt(args.maxPublicationAgeSlots)) return { ok: false, reason: "TOO_OLD" };
+  if (c > v) return { ok: false, reason: "EXPIRED" };
+  return { ok: true, publicationSlot: p, validUntilSlot: v, ageSlots: c - p, lastUsableSlot: minBig(v, p + BigInt(args.maxPublicationAgeSlots)) };
+}
+
+/** After a confirmed prep: reread the actual publication and refuse K beyond its residual headroom. */
+export function assertMimirPublicationSupportsK(data: Uint8Array, check: Omit<MimirPublishCheck, "maxAgeSlots">, k: number,
+  limits: MimirPublicationAgeLimits = {}): bigint {
+  const headroom = mimirPublicationHeadroomSlots(data, check, limits);
+  if (BigInt(k) > headroom) betaError("PUBLICATION_AGE_UNSUPPORTED", `K=${k} exceeds the actual publication headroom ${headroom}`);
+  return headroom;
+}
+
+export type MimirRefreshReadiness =
+  | { readonly state: "ready"; readonly publication: MimirPublishCheck; readonly publicationSlot: bigint; readonly lastUsableSlot: bigint }
+  | { readonly state: "needs-full-refresh"; readonly plan: MimirRefreshPlan; readonly publication: MimirPublishCheck;
+      readonly expectedSnapshotSource: number | "composite" }
+  | { readonly state: "needs-spaced-refreshes"; readonly count: number; readonly countIsLowerBound: boolean;
+      readonly minSpacingSlots: number; readonly minSpacingSeconds: number; readonly maxSpacingSeconds?: number; readonly bucketSeconds?: number;
+      readonly minSupportSeconds: number; readonly nextEligibleUnixTs?: bigint;
+      readonly refreshOnlyStage: readonly MimirBetaInstruction[] }
+  | { readonly state: "not-ready"; readonly reason: string; readonly retryAfter: { readonly slot?: bigint; readonly unixTs?: bigint } | null;
+      readonly dependency?: "dex-activity" | "unchanged-marker" | "external-state"; readonly sourceIndex?: number;
+      readonly evidence: Readonly<Record<string, unknown>> };
+
+export type MimirRefreshNotReady = Extract<MimirRefreshReadiness, { state: "not-ready" | "needs-spaced-refreshes" }>;
+
+/** Kind-9 sampled projection → spaced refreshes (chain seconds, accepted records); quality hold is not a timing problem. */
+export function mimirSampledRefreshReadiness(sampled: Readonly<{ status: string; observationsRemaining: number; spanSecondsRemaining: bigint;
+  nextEligibleUnixTs: bigint }>, refreshOnlyStage: readonly MimirBetaInstruction[], minSlotGap = 1): MimirRefreshNotReady | null {
+  if (sampled.status === "ready") return null;
+  if (sampled.status === "quality-hold") return { state: "not-ready", reason: "sampled-quality-hold", retryAfter: null, dependency: "dex-activity", evidence: { ...sampled } };
+  return { state: "needs-spaced-refreshes", count: sampled.observationsRemaining, countIsLowerBound: true, minSpacingSlots: minSlotGap,
+    minSpacingSeconds: 8, maxSpacingSeconds: 15, bucketSeconds: 10, minSupportSeconds: Number(sampled.spanSecondsRemaining),
+    ...(sampled.status === "history-reset-required" ? {} : { nextEligibleUnixTs: sampled.nextEligibleUnixTs }), refreshOnlyStage };
+}
+
+/**
+ * Classic cohort qualification by reader contract: a duration publication needs strictly more than half the weight on
+ * native-duration-ready sources (ring flag bit 1). A Whirlpool marker matures 120 s after `marker+1` when unchanged.
+ */
+export function classifyMimirClassicCohort(sources: readonly Readonly<{ weightBps: number; ringFlags: number | undefined;
+  whirlpoolMarkerUnixTs?: bigint }>[]): MimirRefreshNotReady | null {
+  const total = sources.reduce((s, x) => s + x.weightBps, 0);
+  const qualified = sources.reduce((s, x) => s + (x.ringFlags !== undefined && (x.ringFlags & 2) !== 0 ? x.weightBps : 0), 0);
+  if (sources.length < 2 || qualified * 2 > total) return null;
+  const pending = sources.findIndex((x) => x.whirlpoolMarkerUnixTs !== undefined && ((x.ringFlags ?? 0) & 2) === 0);
+  const marker = pending >= 0 ? sources[pending]!.whirlpoolMarkerUnixTs! : undefined;
+  return { state: "not-ready", reason: "qualified-weight-not-majority", retryAfter: marker !== undefined ? { unixTs: marker + 121n } : null,
+    dependency: marker !== undefined ? "unchanged-marker" : "dex-activity", ...(pending >= 0 ? { sourceIndex: pending } : {}),
+    evidence: { qualifiedWeightBps: qualified, totalWeightBps: total, ringFlags: sources.map((x) => x.ringFlags) } };
+}
+
+/** Semantic simulation verdict of the publish cohort: exact instruction index (consumer-relative) and Custom code. */
+async function simulateVerdict(args: PlanMimirRefreshArgs, instructions: readonly MimirBetaInstruction[]): Promise<MimirRefreshNotReady | null> {
+  const rpc = args.rpc!;
+  const latest = await rpc.getLatestBlockhash({ commitment: "confirmed" }).send() as { value?: { blockhash?: string; lastValidBlockHeight?: bigint | number } };
+  const tx = await compileMimirBetaTransactionV1({ feePayer: args.payer, recentBlockhash: String(latest.value?.blockhash),
+    lastValidBlockHeight: BigInt(latest.value?.lastValidBlockHeight ?? 0), instructions: [buildMimirBetaComputeUnitLimitInstruction(MIMIR_REFRESH_MAX_COMPUTE_UNITS), ...instructions] });
+  let b64 = ""; for (const byte of tx.serializedTransaction) b64 += String.fromCharCode(byte);
+  const sim = await rpc.simulateTransaction(btoa(b64), { commitment: "confirmed", encoding: "base64", sigVerify: false, replaceRecentBlockhash: false })
+    .send() as { value?: { err?: unknown; logs?: readonly string[] } };
+  const err = sim.value?.err;
+  if (err === null || err === undefined) return null;
+  const ie = (err as { InstructionError?: [number, unknown] }).InstructionError;
+  const custom = ie && typeof ie[1] === "object" && ie[1] !== null ? (ie[1] as { Custom?: number }).Custom : undefined;
+  return { state: "not-ready", reason: custom !== undefined ? `custom-${custom}` : "simulation-failed", retryAfter: null, dependency: "external-state",
+    evidence: { err, ...(ie ? { instructionIndex: ie[0] - 1, tag: instructions[ie[0] - 1]?.data[0] } : {}), ...(custom !== undefined ? { customCode: custom } : {}),
+      logs: sim.value?.logs?.slice(-8) ?? [] } };
+}
+
+/** Builder failures that are readiness facts, not bugs: warming (spaced refreshes) or a typed interval/history refusal. */
+export function mimirReadinessFromBuildError(error: unknown, warming: { refreshOnlyInstructions: readonly MimirBetaInstruction[];
+  remainingWarmupSeconds: bigint | null; sampled?: Parameters<typeof mimirSampledRefreshReadiness>[0] } | null): MimirRefreshNotReady | null {
+  if (warming) {
+    if (warming.sampled) return mimirSampledRefreshReadiness(warming.sampled, warming.refreshOnlyInstructions);
+    return { state: "needs-spaced-refreshes", count: 1, countIsLowerBound: warming.remainingWarmupSeconds === null, minSpacingSlots: 1,
+      minSpacingSeconds: Number(warming.remainingWarmupSeconds ?? 120n), minSupportSeconds: 120, refreshOnlyStage: warming.refreshOnlyInstructions };
+  }
+  const e = error as { code?: string; reason?: string; sourceIndex?: number } | null;
+  if (e?.code === "MimirNativeObservationUnavailable") return { state: "not-ready", reason: `native-${e.reason}`, retryAfter: null, dependency: "dex-activity",
+    ...(e.sourceIndex !== undefined ? { sourceIndex: e.sourceIndex } : {}), evidence: { code: e.code } };
+  if (e?.code === "MimirDammOnlyBIntervalUnavailable" || e?.code === "MimirCpmmQuietIntervalUnavailable") return { state: "not-ready",
+    reason: `${e.code === "MimirDammOnlyBIntervalUnavailable" ? "damm" : "cpmm-quiet"}-${e.reason}`, retryAfter: null,
+    dependency: e.reason === "stale" ? "dex-activity" : "external-state", evidence: { code: e.code } };
+  return null;
+}
+
+export interface AssessMimirRefreshArgs extends PlanMimirRefreshArgs {
+  /** Maps a builder error to its warming recovery (e.g. `getMimirWarmingRecovery`); defaults to none. */
+  readonly warmingRecovery?: (error: unknown) => Parameters<typeof mimirReadinessFromBuildError>[1];
+}
+
+/**
+ * Outer readiness decision around the packet plan: `ready` when the stored publication is FRESH with at least K slots of
+ * actual headroom; else build the group, keep any semantic simulation verdict as `not-ready`, and return the packet plan.
+ */
+export async function assessMimirRefresh(args: AssessMimirRefreshArgs): Promise<MimirRefreshReadiness> {
+  assertConsumer(args.consumer);
+  const k = args.consumer.maxPublicationAgeSlots ?? 0;
+  let group: MimirRefreshGroup;
+  try { group = await args.buildRefreshGroup(args.target); } catch (error) {
+    const classified = mimirReadinessFromBuildError(error, args.warmingRecovery?.(error) ?? null);
+    if (classified) return classified;
+    throw error;
+  }
+  if (group.notReady) return group.notReady;
+  const publication = { ...group.check, maxAgeSlots: k };
+  if (args.rpc && k > 0) {
+    const read = await args.rpc.getMultipleAccounts([group.check.account, "SysvarC1ock11111111111111111111111111111111" as Address],
+      { commitment: "confirmed", encoding: "base64" }).send() as { value: readonly ({ data: readonly [string, string] } | null)[] };
+    const [snap, clock] = read.value.map((x) => x ? Uint8Array.from(atob(x.data[0]), (ch) => ch.charCodeAt(0)) : null);
+    if (snap && clock) {
+      const verdict = verifyMimirPublicationForConsumer({ data: snap, check: group.check, clockSlot: u64(clock, 0), maxPublicationAgeSlots: k });
+      if (verdict.ok && mimirPublicationHeadroomSlots(snap, group.check, group.ageLimits ?? {}) >= BigInt(k)) {
+        return { state: "ready", publication, publicationSlot: verdict.publicationSlot, lastUsableSlot: verdict.lastUsableSlot };
+      }
+    }
+  }
+  if (args.rpc) {
+    const verdict = await simulateVerdict(args, [...group.updates, group.publish].flatMap((u) => u.instructions));
+    if (verdict) return verdict;
+  }
+  const plan = await planMimirRefresh({ ...args, buildRefreshGroup: async () => group });
+  return { state: "needs-full-refresh", plan, publication: plan.publish,
+    expectedSnapshotSource: group.check.kind === "composite-csp" ? "composite" : group.check.expectedSnapshotSource ?? 0 };
 }

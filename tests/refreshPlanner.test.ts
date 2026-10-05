@@ -194,3 +194,90 @@ console.log("refreshPlanner tests passed");
   assert.equal(q.execution.ordering, "confirmed-prep"); assert.equal(q.publish.maxAgeSlots, 0); assert.equal(q.componentAgeBudgetLeftSlots, 2);
   await rejects(plan(composite, { ...consumer(keys(20), 1200), maxPublicationAgeSlots: 7 }), "PUBLICATION_AGE_UNSUPPORTED");
 }
+
+// Readiness (§7 a–f).
+{
+  const { assessMimirRefresh, classifyMimirClassicCohort, mimirSampledRefreshReadiness, mimirReadinessFromBuildError,
+    mimirPublicationHeadroomSlots, assertMimirPublicationSupportsK, verifyMimirPublicationForConsumer } = await import("../src/beta/refreshPlanner.js");
+  const { initialMimirSampledReadiness } = await import("../src/internal/sampledTemporalCore.js");
+  const rpc = (err: unknown, accounts: readonly (Uint8Array | null)[] = [null, null]) => ({
+    getLatestBlockhash: () => ({ send: async () => ({ value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1n } }) }),
+    simulateTransaction: () => ({ send: async () => ({ value: { err, unitsConsumed: 1000n, logs: [] } }) }),
+    getMultipleAccounts: () => ({ send: async () => ({ value: accounts.map((a) => a ? { data: [Buffer.from(a).toString("base64"), "base64"] } : null) }) }),
+  }) as never;
+  const ccheck = { ...check, kind: "composite-csp", slotOffset: 112, validUntilSlotOffset: 120, expectedSnapshotSource: undefined, snapshotSourceOffset: undefined } as const;
+  const composite: MimirRefreshGroup = { updates: keys(3).map(() => unit([ix(77, keys(10))])), publish: unit([ix(65, keys(12))], 150_000), check: ccheck,
+    ageLimits: { maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150 } };
+  const assess = (group: MimirRefreshGroup, r?: unknown, k = 0) => assessMimirRefresh({ programId: program, payer, target: { kind: "composite", compositeConfig: key() },
+    consumer: { ...consumer(keys(8)), maxPublicationAgeSlots: k }, buildRefreshGroup: async () => group, ...(r ? { rpc: r as never } : {}) });
+
+  // (a) cold spot 65: components + 65 only, no classic 60/83, full refresh.
+  const a = await assess(composite, rpc(null), 10);
+  assert.equal(a.state, "needs-full-refresh");
+  if (a.state !== "needs-full-refresh") throw new Error("unreachable");
+  assert.equal(a.expectedSnapshotSource, "composite");
+  assert.ok([...composite.updates, composite.publish].flatMap((u) => u.instructions).every((i) => i.data[0] !== 60 && i.data[0] !== 83));
+
+  // (b) a semantic simulation verdict (e.g. 65 rejecting a flags7 component) stays not-ready; CU fallback cannot erase it.
+  const b = await assess(composite, rpc({ InstructionError: [4, { Custom: 15 }] }));
+  assert.equal(b.state, "not-ready");
+  if (b.state !== "not-ready") throw new Error("unreachable");
+  assert.equal(b.evidence.instructionIndex, 3); assert.equal(b.evidence.tag, 65); assert.equal(b.evidence.customCode, 15);
+
+  // (c) JTO2-like DLMM + Whirlpool 50/50: not-ready with the marker maturity deadline; majority-qualified or mono cohorts pass.
+  const c = classifyMimirClassicCohort([{ weightBps: 5000, ringFlags: 3 }, { weightBps: 5000, ringFlags: 1, whirlpoolMarkerUnixTs: 1791187711n }]);
+  assert.equal(c?.state, "not-ready");
+  if (c?.state !== "not-ready") throw new Error("unreachable");
+  assert.equal(c.dependency, "unchanged-marker"); assert.equal(c.retryAfter?.unixTs, 1791187832n); assert.equal(c.sourceIndex, 1);
+  assert.equal(classifyMimirClassicCohort([{ weightBps: 6000, ringFlags: 3 }, { weightBps: 4000, ringFlags: 1 }]), null);
+  assert.equal(classifyMimirClassicCohort([{ weightBps: 10000, ringFlags: 3 }]), null);
+  assert.equal((await assess({ ...composite, notReady: c })).state, "not-ready");
+
+  // (d) kind 9: accepted-record count, chain-second spacing/bucket/max gap and span.
+  const d = mimirSampledRefreshReadiness(initialMimirSampledReadiness(), [ix(77, keys(4))]);
+  assert.equal(d?.state, "needs-spaced-refreshes");
+  if (d?.state !== "needs-spaced-refreshes") throw new Error("unreachable");
+  assert.deepEqual([d.count, d.countIsLowerBound, d.minSpacingSeconds, d.bucketSeconds, d.maxSpacingSeconds, d.minSupportSeconds], [13, true, 8, 10, 15, 120]);
+  assert.equal(mimirSampledRefreshReadiness({ ...initialMimirSampledReadiness(), status: "quality-hold" }, [])?.state, "not-ready");
+  assert.equal(mimirSampledRefreshReadiness({ ...initialMimirSampledReadiness(), status: "ready" }, []), null);
+
+  // (e) quiet anchor without a committed anchor and DAMM sticky invalidation stay explicit.
+  const e1 = mimirReadinessFromBuildError(new Error("w"), { refreshOnlyInstructions: [ix(77, [])], remainingWarmupSeconds: null });
+  assert.equal(e1?.state, "needs-spaced-refreshes"); assert.equal(e1?.state === "needs-spaced-refreshes" && e1.countIsLowerBound, true);
+  const e2 = mimirReadinessFromBuildError(Object.assign(new Error("d"), { code: "MimirDammOnlyBIntervalUnavailable", reason: "invalid-witness" }), null);
+  assert.equal(e2?.state === "not-ready" && e2.reason, "damm-invalid-witness"); assert.equal(e2?.state === "not-ready" && e2.dependency, "external-state");
+  assert.equal(mimirReadinessFromBuildError(new Error("other"), null), null);
+  await assert.rejects(assessMimirRefresh({ programId: program, payer, target: { kind: "classic", feedConfig: key() }, consumer: consumer(keys(2)),
+    buildRefreshGroup: async () => { throw new Error("boom"); } }), /boom/);
+
+  // (f) residual budget from the actual publication.
+  const snap = (src: number, p: bigint, v: bigint, a = 0n, status = 0) => {
+    const data = new Uint8Array(512); const dv = new DataView(data.buffer);
+    dv.setBigUint64(96, 7n, true); data[104] = status; data[107] = src; dv.setBigUint64(116, p, true); dv.setBigUint64(124, v, true); dv.setBigUint64(156, a, true);
+    return data;
+  };
+  const c2 = { ...check, expectedSnapshotSource: 2 } as const;
+  assert.equal(mimirPublicationHeadroomSlots(snap(2, 1000n, 1150n, 1000n), c2, { maxSnapshotAgeSlots: 150, maxSourceActivityAgeSlots: 150 }), 150n);
+  assert.equal(mimirPublicationHeadroomSlots(snap(2, 1000n, 1150n, 900n), c2, { maxSnapshotAgeSlots: 150, maxSourceActivityAgeSlots: 150 }), 50n);
+  assert.equal(mimirPublicationHeadroomSlots(snap(2, 1000n, 1150n, 1000n), c2, { maxSnapshotAgeSlots: 150, consumerMaxSnapshotAgeSlots: 20 }), 20n);
+  assert.equal(mimirPublicationHeadroomSlots(snap(5, 1000n, 1030n, 1n), check, { maxSnapshotAgeSlots: 150, maxSourceActivityAgeSlots: 1 }), 30n);
+  const csp = new Uint8Array(512); new DataView(csp.buffer).setBigUint64(112, 1000n, true); new DataView(csp.buffer).setBigUint64(120, 1005n, true);
+  assert.equal(mimirPublicationHeadroomSlots(csp, ccheck), 5n);
+  assert.throws(() => assertMimirPublicationSupportsK(csp, ccheck, 6), /PUBLICATION_AGE_UNSUPPORTED/);
+  assert.equal(assertMimirPublicationSupportsK(snap(2, 1000n, 1150n, 900n), c2, 50, { maxSourceActivityAgeSlots: 150 }), 50n);
+  assert.throws(() => assertMimirPublicationSupportsK(snap(2, 1000n, 1150n, 900n), c2, 51, { maxSourceActivityAgeSlots: 150 }), /PUBLICATION_AGE_UNSUPPORTED/);
+  const v = (data: Uint8Array, clockSlot: bigint, k: number, expected?: object) => verifyMimirPublicationForConsumer({ data, check: c2, clockSlot, maxPublicationAgeSlots: k, ...(expected ? { expected } : {}) });
+  assert.deepEqual(v(snap(2, 1000n, 1150n), 1010n, 10), { ok: true, publicationSlot: 1000n, validUntilSlot: 1150n, ageSlots: 10n, lastUsableSlot: 1010n });
+  assert.equal(v(snap(2, 1000n, 1150n), 1011n, 10).ok, false);
+  assert.deepEqual(v(snap(2, 1000n, 1005n), 1006n, 10), { ok: false, reason: "EXPIRED" });
+  assert.deepEqual(v(snap(2, 1000n, 1150n, 0n, 1), 1000n, 10), { ok: false, reason: "NOT_FRESH" });
+  assert.deepEqual(v(snap(5, 1000n, 1150n), 1000n, 10), { ok: false, reason: "WRONG_SOURCE" });
+  assert.deepEqual(v(snap(2, 1000n, 1150n), 1000n, 10, { revision: 8n }), { ok: false, reason: "WRONG_REVISION" });
+
+  // Ready: stored FRESH publication with K slots of actual headroom; insufficient headroom falls through to a full refresh.
+  const clock = new Uint8Array(40); new DataView(clock.buffer).setBigUint64(0, 1002n, true);
+  const ready = await assess(composite, rpc(null, [csp, clock]), 3);
+  assert.equal(ready.state, "ready"); assert.equal(ready.state === "ready" && ready.lastUsableSlot, 1003n);
+  assert.equal((await assess(composite, rpc(null, [csp, clock]), 6)).state, "needs-full-refresh");
+  console.log("refreshPlanner readiness tests passed");
+}

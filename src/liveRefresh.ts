@@ -74,6 +74,7 @@ import {
 } from "./codec.js";
 import {
   loadMimirBetaExistingLiveFeed,
+  prepareMimirBetaLiveRefresh,
   prepareMimirBetaMonoPoolRefreshEvidence,
   unwrapMimirStrongOnlyB,
   runMimirBetaRefreshEvidenceCohort,
@@ -3943,6 +3944,41 @@ export function captureAuthenticatedMimirMixedBoundedPlanForSigning(plan: MimirM
     throw new MimirMixedBoundedPreparationExpiredError(unixTs);
   }
   return authority;
+}
+
+/** Spot-form tag 77s for one source of an existing feed (a composite component); no classic publication is built or simulated. */
+export async function buildMimirExistingSourceSpotRefreshInstructions(args: Readonly<{ connection: Connection; profile: MimirProgramProfile;
+  payer: PublicKey; feedId: Uint8Array; sourceIndex: number; commitment?: "confirmed" | "finalized" }>): Promise<readonly MimirBetaInstruction[]> {
+  const { connection, profile } = args; const commitment = args.commitment ?? "confirmed";
+  const feedId = Buffer.from(args.feedId);
+  const keys = Array.from({ length: 5 }, (_, index) => findSourceConfigPda(feedId, index, profile.programId)[0]);
+  const infos = await connection.getMultipleAccountsInfo(keys, commitment);
+  const sources = infos.flatMap((account, index) => {
+    if (account === null) return [];
+    const source = decodeSourceConfigHeader(requireExactAccount("SourceConfig", keys[index]!, account, profile.programId, [SOURCE_CONFIG_HEADER_LEN]).data);
+    verifySourceConfigHeader(source, feedId, index);
+    return [source];
+  });
+  if (!sources[args.sourceIndex] || sources.some((source, index) => source.sourceIndex !== index)) throw new Error("MimirExistingFeedConfiguredSourceSetMismatch");
+  const discovered = await Promise.all(sources.map((source) => discoverExactExistingPool(connection, profile, source, commitment)));
+  const discovery: MimirBetaPoolDiscovery = {
+    listPoolSources: async () => { throw new Error("MimirExistingFeedDiscoveryIsExactOnly"); },
+    searchSpotPools: async () => { throw new Error("MimirExistingFeedDiscoveryIsExactOnly"); },
+    revalidateSelectedPools: async ({ pools, minContextSlot }) => {
+      const results = await Promise.all(pools.map((pool, index) => {
+        const entry = discovered[index];
+        if (!entry || entry.pool !== pool) throw new Error("MimirExistingPoolAuthorityMismatch");
+        return entry.discovery.revalidateSelectedPools(canonicalJson({ pools: [pool], minContextSlot } as never));
+      }));
+      return { slot: results.reduce((slot, result) => result.slot > slot ? result.slot : slot, 0n), pools, freshPools: results.map((result) => result.freshPools[0]!) };
+    },
+  };
+  const programId = address(profile.programId.toBase58());
+  const prepared = await prepareMimirBetaLiveRefresh({ deployment: { cluster: profile.cluster === "mainnet" ? "mainnet-beta" : profile.cluster,
+    mimirProgramId: programId }, rpc: createConnectionPlanningRpc(connection), discovery } as MimirBetaLiveDependencies,
+  { payer: address(args.payer.toBase58()), pools: discovered.map((entry) => entry.pool), sourceIndex: args.sourceIndex, minSlotGap: 1,
+    feedId: address(new PublicKey(feedId).toBase58()) });
+  return prepared.transaction.instructions.filter((ix) => ix.programAddress === programId && ix.data[0] === 77);
 }
 
 async function buildExistingMultiSourcePlan(
