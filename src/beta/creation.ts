@@ -54,6 +54,7 @@ import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } fro
 import { classifyToken2022Mint, classifyToken2022PumpSwapMetadataMint, isToken2022ClmmAccountError, isToken2022ClmmPolicyError } from "../token2022Clmm.js";
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID, type MimirBetaDeployment } from "./deployment.js";
+import { decodeMimirOneCharAllowance, deriveMimirOneCharAllowancePda, MIMIR_ONE_CHAR_ALLOWANCE_LEN, resolveMimirOneCharAllowance, type MimirOneCharAllowance } from "./oneChar.js";
 import { betaError, MimirBetaCollateralRequiredError, MimirBetaConversionUnavailableError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaFundingCosts } from "./errors.js";
 import {
   decodeMimir8004AgentAccount,
@@ -224,6 +225,26 @@ interface GlobalContext {
   readonly baseMint: MimirBetaSplMintContext | null;
   readonly collateralAccount: MimirBetaSplTokenAccountContext | null;
   readonly collateralMint: MimirBetaSplMintContext | null;
+  readonly oneCharAllowance: (MimirOneCharAllowance & { readonly address: Address; readonly exists: boolean }) | null;
+}
+
+const ONE_CHAR_SPEND_DESCRIPTION = "consume one-character ticker allowance";
+
+function isOneCharTicker(ticker: string): boolean {
+  return canonicalizeMimirBetaTicker(ticker).length === 1;
+}
+
+function requireOneCharAllowance(context: GlobalContext, required: number): Address {
+  const allowance = context.oneCharAllowance ?? betaError("CREATION_CONTEXT_REQUIRED", "one-character allowance context missing");
+  if (allowance.remaining < BigInt(required)) {
+    betaError("ONE_CHAR_ALLOWANCE_REQUIRED", `one-character ticker requires ${required} allowance, wallet has ${allowance.remaining}`,
+      allowance.address);
+  }
+  return allowance.address;
+}
+
+function oneCharAllowanceTransition(allowance: Address, programId: Address): ExpectedTransitionSpec {
+  return accountTransition(allowance, "write", programId, MIMIR_ONE_CHAR_ALLOWANCE_LEN, ONE_CHAR_SPEND_DESCRIPTION);
 }
 
 type ExpectedAccountDataLength = number | readonly number[] | null;
@@ -279,9 +300,6 @@ function validateCommonInput(args: PrepareSimpleFeedArgs | PrepareCompositeFeedA
     betaError("INVALID_ARGUMENT",
       `agent URI must be canonical and at most ${MIMIR_BETA_AGENT_URI_MAX_UTF8_BYTES} UTF-8 bytes`);
   }
-  if (canonicalizeMimirBetaTicker(args.ticker).length === 1) {
-    betaError("INVALID_ARGUMENT", "one-character tickers are reserved for claims");
-  }
   encodeMimirBetaTicker(args.ticker);
 }
 
@@ -327,6 +345,8 @@ async function loadGlobalContext(args: {
   readonly selectedSourceBindings?: readonly MimirBetaPoolCreationBinding[];
   readonly collateralAccount: Address;
   readonly allowCollateralFunding?: boolean;
+  readonly oneCharTickers?: boolean;
+  readonly collateralOptional?: boolean;
   readonly extraAddresses: readonly Address[];
 }): Promise<GlobalContext> {
   const { deployment, rpc } = args.dependencies;
@@ -337,7 +357,8 @@ async function loadGlobalContext(args: {
   const firstAdminAccount = first.value[1];
   if (!firstAdminAccount) betaError("CREATION_CONTEXT_REQUIRED", "admin config missing");
   const firstAdmin = await decodeMimirBetaAdminContext(pdas.admin[0], firstAdminAccount.data);
-  const addresses = uniqueAddresses([
+  const oneCharPda = args.oneCharTickers ? await deriveMimirOneCharAllowancePda(deployment.mimirProgramId, args.authority) : null;
+  const addresses = uniqueAddresses([...(oneCharPda ? [oneCharPda[0]] : []),
     ...firstAddresses, deployment.mimirProgramId, deployment.tokenProgramId, deployment.systemProgramId,
     args.quoteMint, ...(args.baseMint ? [args.baseMint] : []), args.collateralAccount,
     ...(firstAdmin.collateralMint ? [firstAdmin.collateralMint] : []), ...args.extraAddresses,
@@ -373,7 +394,7 @@ async function loadGlobalContext(args: {
     if (!program.executable) betaError("ACCOUNT_OWNER_MISMATCH", "program account not executable", programId);
   }
   const quoteAccount = map.get(args.quoteMint); const collateral = map.get(args.collateralAccount);
-  if (!quoteAccount || (!collateral && !args.allowCollateralFunding)) {
+  if (!quoteAccount || (!collateral && !args.allowCollateralFunding && !args.collateralOptional)) {
     betaError("CREATION_CONTEXT_REQUIRED", "mint or collateral token account missing");
   }
   const baseAccount = args.baseMint ? map.get(args.baseMint) ?? betaError("CREATION_CONTEXT_REQUIRED", "base mint missing") : null;
@@ -487,7 +508,7 @@ async function loadGlobalContext(args: {
     collateralMint = decodeMimirBetaSplMint(collateralMintAccount, deployment.tokenProgramId);
   }
   const collateralAccount = collateral ? decodeMimirBetaSplTokenAccount(collateral, deployment.tokenProgramId) : null;
-  if (!collateralAccount && args.allowCollateralFunding) {
+  if (!collateralAccount && args.allowCollateralFunding && !args.collateralOptional) {
     const collateralMintAddress = admin.collateralMint ?? betaError("CREATION_CONTEXT_REQUIRED", "admin collateral mint missing");
     const [canonicalTokenAccount] = await getProgramDerivedAddress({
       programAddress: SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
@@ -503,7 +524,10 @@ async function loadGlobalContext(args: {
     (admin.collateralMint === null || collateralAccount.mint !== admin.collateralMint)))) {
     betaError("ACCOUNT_MALFORMED", "creator collateral token account does not satisfy admin policy", args.collateralAccount);
   }
-  return { slot: coherent.slot, registry, admin, accounts: map, captureAccounts, quoteMint, baseMint, collateralAccount, collateralMint };
+  const oneCharAllowance = oneCharPda ? { address: oneCharPda[0], ...resolveMimirOneCharAllowance(map.get(oneCharPda[0]) ?? null,
+    deployment.mimirProgramId, oneCharPda[0], oneCharPda[1]) } : null;
+  return { slot: coherent.slot, registry, admin, accounts: map, captureAccounts, quoteMint, baseMint, collateralAccount, collateralMint,
+    oneCharAllowance };
 }
 
 function throwCollateralFundingRequired(args: {
@@ -727,7 +751,18 @@ async function buildExpectedWrites(args: {
   });
   const burns = specs.filter((spec): spec is Extract<ExpectedTransitionSpec, { kind: "spl-token-burn-checked" }> =>
     spec.kind === "spl-token-burn-checked");
-  if (burns.length > 1) {
+  const oneCharSpends = args.specs.filter((spec) => spec.kind === "account" && spec.description === ONE_CHAR_SPEND_DESCRIPTION);
+  if (oneCharSpends.length > 0) {
+    const address = oneCharSpends[0]!.address;
+    const pre = before.get(address); const post = after.get(address);
+    if (oneCharSpends.some((spec) => spec.address !== address) || !pre || !post) {
+      betaError("SIMULATION_FAILED", "one-character allowance state missing", address);
+    }
+    if (decodeMimirOneCharAllowance(pre.data).remaining - decodeMimirOneCharAllowance(post.data).remaining !== BigInt(oneCharSpends.length)) {
+      betaError("SIMULATION_FAILED", "one-character allowance simulation delta mismatch", address);
+    }
+  }
+  if (burns.length + oneCharSpends.length > 1) {
     const groups = new Map<string, { proof: typeof burns[number]; total: bigint }>();
     for (const burn of burns) {
       const key = canonicalJson({ tokenProgram: burn.tokenProgram, sourceTokenAccount: burn.address, mint: burn.mint,
@@ -758,7 +793,7 @@ async function buildExpectedWrites(args: {
     }
     const assets = specs.filter((spec) => spec.kind === "account" && spec.transition === "create" && spec.codec === "mpl-core-asset-v1");
     const collections = specs.filter((spec) => spec.kind === "account" && spec.transition === "write" && spec.codec === "mpl-core-collection-v1");
-    if (assets.length !== burns.length || collections.length !== 1) {
+    if (assets.length !== burns.length + oneCharSpends.length || collections.length !== 1) {
       betaError("PROGRAM_ABI_MISMATCH", "aggregate activation Core proof count mismatch");
     }
     const collection = collections[0]!;
@@ -766,7 +801,7 @@ async function buildExpectedWrites(args: {
     if (!preCollection || !postCollection) betaError("SIMULATION_FAILED", "aggregate collection state missing", collection.address);
     const decodedPre = decodeMimirBetaCoreCollection(preCollection, args.deployment);
     const decodedPost = decodeMimirBetaCoreCollection(postCollection, args.deployment);
-    const count = burns.length;
+    const count = assets.length;
     if (decodedPre.numMinted > 0xffff_ffff - count || decodedPre.currentSize > 0xffff_ffff - count ||
       decodedPost.numMinted !== decodedPre.numMinted + count || decodedPost.currentSize !== decodedPre.currentSize + count) {
       betaError("SIMULATION_FAILED", "aggregate collection counter delta mismatch", collection.address);
@@ -1469,7 +1504,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   const context = await loadGlobalContext({ dependencies, minContextSlot: revalidated.slot, authority: args.authority,
     baseMint: args.baseMint, quoteMint: args.quoteMint, selectedSourceBindings: selectedPools.map((pool) => pool.creation),
     collateralAccount: args.creatorCollateralTokenAccount, allowCollateralFunding: args.allowCollateralFunding,
-    extraAddresses: staticAddresses });
+    oneCharTickers: isOneCharTicker(args.ticker), collateralOptional: isOneCharTicker(args.ticker), extraAddresses: staticAddresses });
   const staticRoles = new Map<Address, Set<string>>();
   for (const pool of selectedPools) for (const binding of pool.creation.staticAccounts) {
     const roles = staticRoles.get(binding.address) ?? new Set<string>(); roles.add(binding.role); staticRoles.set(binding.address, roles);
@@ -1540,7 +1575,10 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       instructionAccount(args.baseMint), instructionAccount(args.quoteMint), instructionAccount(proposal, false, true),
       instructionAccount(dependencies.deployment.systemProgramId)],
     init, identityAsset: args.identity.asset, variant });
-  const collateralSpecs = (outerInstructionIndex: number): readonly ExpectedTransitionSpec[] => [
+  const oneCharFunding = isOneCharTicker(args.ticker) ? context.oneCharAllowance?.address ??
+    betaError("CREATION_CONTEXT_REQUIRED", "one-character allowance context missing") : null;
+  const collateralSpecs = (outerInstructionIndex: number): readonly ExpectedTransitionSpec[] => oneCharFunding
+    ? [oneCharAllowanceTransition(oneCharFunding, dependencies.deployment.mimirProgramId)] : [
     accountTransition(args.creatorCollateralTokenAccount, "write", dependencies.deployment.tokenProgramId, 165,
       "debit the exact collateral amount from the creator token account"),
     accountTransition(collateralMint, "write", dependencies.deployment.tokenProgramId, 82,
@@ -1575,7 +1613,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
         instructionAccount(pdas.sourcingPlan[0], false, true), instructionAccount(pdas.twap[0], false, true),
         instructionAccount(pdas.snapshot[0], false, true), instructionAccount(pdas.collateralLock[0], false, true),
         instructionAccount(dependencies.deployment.systemProgramId),
-        instructionAccount(args.creatorCollateralTokenAccount, false, true), instructionAccount(collateralMint, false, true),
+        instructionAccount(oneCharFunding ?? args.creatorCollateralTokenAccount, false, true), instructionAccount(collateralMint, false, true),
         instructionAccount(dependencies.deployment.tokenProgramId), ...sourceAccounts,
         instructionAccount(tickerPda, false, true),
         instructionAccount(agent, false, true), instructionAccount(root),
@@ -1758,8 +1796,10 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       canonicalDraftJson: draft.canonicalDraftJson, draftHash: draft.draftHash, instructions, specs,
       proposalSpecs, transientAddresses };
   }
-  if (args.allowCollateralFunding) {
-    const requiredAmountRaw = steps.slice(step.ordinal).some((candidate) => candidate.stepId === "classic:activate")
+  const activationRemaining = steps.slice(step.ordinal).some((candidate) => candidate.stepId === "classic:activate");
+  if (oneCharFunding && activationRemaining) requireOneCharAllowance(context, 1);
+  if (args.allowCollateralFunding && !oneCharFunding) {
+    const requiredAmountRaw = activationRemaining
       ? computeMimirBetaTickerTariff(context.admin.collateralAmountRaw, args.ticker) : 0n;
     if ((context.collateralAccount?.amount ?? 0n) < requiredAmountRaw) {
       const fundingCosts = args.estimateFundingCosts && requiredAmountRaw > 0n
@@ -2119,7 +2159,11 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
   const context = await loadGlobalContext({ dependencies, minContextSlot: contextSlot, authority: args.authority,
     quoteMint: args.quoteMint, collateralAccount: args.creatorCollateralTokenAccount,
     allowCollateralFunding: args.allowCollateralFunding,
+    oneCharTickers: [args.ticker, ...missingInputs.map(({ create }) => create.ticker)].some(isOneCharTicker),
+    collateralOptional: [args.ticker, ...missingInputs.map(({ create }) => create.ticker)].every(isOneCharTicker),
     extraAddresses: [...referenced, tickerPda, ...classicTickerPdas] });
+  const rootOneCharFunding = isOneCharTicker(args.ticker) ? context.oneCharAllowance?.address ??
+    betaError("CREATION_CONTEXT_REQUIRED", "one-character allowance context missing") : null;
   const missingSources = new Set(assemblies.map(({ assembly }) => assembly.sourceConfig));
   for (const address of referenced) {
     if (missingSources.has(address)) continue;
@@ -2294,7 +2338,7 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
       instructionAccount(encoded.configAddress, false, true), instructionAccount(context.admin.address), instructionAccount(feeVault, false, true),
       instructionAccount(dependencies.deployment.systemProgramId),
       ...componentSources.map((address) => instructionAccount(address, false, missingSources.has(address))),
-      instructionAccount(collateralLock, false, true), instructionAccount(args.creatorCollateralTokenAccount, false, true),
+      instructionAccount(collateralLock, false, true), instructionAccount(rootOneCharFunding ?? args.creatorCollateralTokenAccount, false, true),
       instructionAccount(compositeCollateralMint, false, true), instructionAccount(dependencies.deployment.tokenProgramId),
       instructionAccount(tickerPda, false, true), instructionAccount(agent, false, true), instructionAccount(root),
       instructionAccount(dependencies.deployment.physicalCollection, false, true), instructionAccount(args.identity.asset, true, true),
@@ -2642,6 +2686,19 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
   const prefixReadinessSpecs = prefixAssemblies.map(({ assembly }) => sourceRingTransition(assembly.sourceRing, "write",
     dependencies.deployment.mimirProgramId, assembly.selectedPools[0]!.creation.adapterType,
     "refresh prefix component ring before Composite root"));
+  const rootFundingSpecs = (outerInstructionIndex: number): readonly ExpectedTransitionSpec[] => rootOneCharFunding
+    ? [oneCharAllowanceTransition(rootOneCharFunding, dependencies.deployment.mimirProgramId)] : [
+      accountTransition(args.creatorCollateralTokenAccount, "write", dependencies.deployment.tokenProgramId, 165,
+        "debit the exact collateral amount from the creator token account"),
+      accountTransition(compositeCollateralMint, "write", dependencies.deployment.tokenProgramId, 82,
+        "decrease the exact collateral mint supply"),
+      burnChecked({ address: args.creatorCollateralTokenAccount, tokenProgram: dependencies.deployment.tokenProgramId,
+        mint: compositeCollateralMint, authority: args.authority,
+        amountRaw: computeMimirBetaTickerTariff(context.admin.collateralAmountRaw, args.ticker),
+        decimals: decodeMimirBetaSplMint(context.accounts.get(compositeCollateralMint) ?? betaError("CREATION_CONTEXT_REQUIRED", "collateral mint missing"),
+          dependencies.deployment.tokenProgramId).decimals,
+        outerInstructionIndex, description: "burn configured creation collateral with SPL Token BurnChecked" }),
+    ];
   const selectCompositeStep = async (candidate: MimirBetaPlanStep, forFundingEstimate = false): Promise<FundingStepSelection & {
     readonly transientAddresses: readonly Address[]; readonly target: ReviewTarget;
   }> => {
@@ -2675,16 +2732,7 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
         accountTransition(compositeSnapshot, "create", dependencies.deployment.mimirProgramId, 720,
           "create ready Composite root snapshot", "composite-snapshot-v1"),
         tickerTransition(context, tickerPda, dependencies),
-        accountTransition(args.creatorCollateralTokenAccount, "write", dependencies.deployment.tokenProgramId, 165,
-          "debit the exact collateral amount from the creator token account"),
-        accountTransition(compositeCollateralMint, "write", dependencies.deployment.tokenProgramId, 82,
-          "decrease the exact collateral mint supply"),
-        burnChecked({ address: args.creatorCollateralTokenAccount, tokenProgram: dependencies.deployment.tokenProgramId,
-          mint: compositeCollateralMint, authority: args.authority,
-          amountRaw: computeMimirBetaTickerTariff(context.admin.collateralAmountRaw, args.ticker),
-          decimals: decodeMimirBetaSplMint(context.accounts.get(compositeCollateralMint) ?? betaError("CREATION_CONTEXT_REQUIRED", "collateral mint missing"),
-            dependencies.deployment.tokenProgramId).decimals,
-          outerInstructionIndex: finalAssemblies.length * 7 + 3, description: "burn configured creation collateral with SPL Token BurnChecked" }),
+        ...rootFundingSpecs(finalAssemblies.length * 7 + 3),
       ];
       return { instructions, specs, transientAddresses: finalAssemblies.flatMap(({ assembly }) => assembly.transientAddresses),
         rentSpecs: finalAssemblies.flatMap(({ assembly }) => assembly.transientAddresses.length ? assembly.proposalSpecs : []),
@@ -2701,16 +2749,7 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
       accountTransition(feeVault, "create", dependencies.deployment.mimirProgramId, 160, "create composite fee vault"),
       accountTransition(collateralLock, "create", dependencies.deployment.mimirProgramId, 160, "create composite collateral lock", "mimir-exact-layout-v1"),
       tickerTransition(context, tickerPda, dependencies),
-      accountTransition(args.creatorCollateralTokenAccount, "write", dependencies.deployment.tokenProgramId, 165,
-        "debit the exact collateral amount from the creator token account"),
-      accountTransition(compositeCollateralMint, "write", dependencies.deployment.tokenProgramId, 82,
-        "decrease the exact collateral mint supply"),
-      burnChecked({ address: args.creatorCollateralTokenAccount, tokenProgram: dependencies.deployment.tokenProgramId,
-        mint: compositeCollateralMint, authority: args.authority,
-        amountRaw: computeMimirBetaTickerTariff(context.admin.collateralAmountRaw, args.ticker),
-        decimals: decodeMimirBetaSplMint(context.accounts.get(compositeCollateralMint) ?? betaError("CREATION_CONTEXT_REQUIRED", "collateral mint missing"),
-          dependencies.deployment.tokenProgramId).decimals,
-        outerInstructionIndex: 3, description: "burn configured creation collateral with SPL Token BurnChecked" }),
+      ...rootFundingSpecs(3),
     ];
     return { instructions, specs, transientAddresses: [], identities: [args.identity], target: finalTarget };
   } else if (isCompositeReadinessStep(candidate.stepId)) {
@@ -2732,7 +2771,7 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
   };
   const selectedStep = await selectCompositeStep(step);
   const { instructions, specs, transientAddresses, target } = selectedStep;
-  let collateralRequired = 0n;
+  let collateralRequired = 0n; let oneCharRequired = 0;
   for (const candidate of steps.slice(step.ordinal)) {
     if (isCompositeReadinessStep(candidate.stepId)) continue;
     const tickers = candidate.stepId === "composite:configure" ? [args.ticker]
@@ -2742,11 +2781,13 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
           candidate.stepId === `composite:classic-activate:${componentIndex}`)?.assembly.ticker ??
         betaError("PROGRAM_ABI_MISMATCH", "remaining Classic activation component missing")];
     for (const ticker of tickers) {
+      if (isOneCharTicker(ticker)) oneCharRequired += 1;
       const tariff = computeMimirBetaTickerTariff(context.admin.collateralAmountRaw, ticker);
       if (collateralRequired > U64_MAX - tariff) betaError("INVALID_ARGUMENT", "remaining activation tariffs overflow u64");
       collateralRequired += tariff;
     }
   }
+  if (oneCharRequired > 0) requireOneCharAllowance(context, oneCharRequired);
   if (args.allowCollateralFunding && (context.collateralAccount?.amount ?? 0n) < collateralRequired) {
     const fundingCosts = args.estimateFundingCosts && collateralRequired > 0n
       ? await (async () => {
@@ -2770,7 +2811,7 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
       draftHash: draft.draftHash, requiredAmountRaw: collateralRequired, ...(fundingCosts ? { fundingCosts } : {}),
       ...(selectedPools ? { selectedPools } : {}) });
   }
-  if (!args.allowCollateralFunding && context.collateralAccount!.amount < collateralRequired) {
+  if (!args.allowCollateralFunding && (context.collateralAccount?.amount ?? 0n) < collateralRequired) {
     betaError("SIMULATION_FAILED", "creator balance cannot cover activation burns for all remaining feeds", args.creatorCollateralTokenAccount);
   }
   const next = await prepareReview({ dependencies, contextSlot: activationContextSlot, draftHash: draft.draftHash, plan, step, instructions, specs,

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.1
+
+### One-character ticker allowance
+
+- `deriveMimirOneCharAllowancePda`, `decodeMimirOneCharAllowance` and `getMimirOneCharAllowance(rpc, wallet, { programId })`
+  read the 26-byte `[b"one-char", wallet]` allowance; an absent account reads as count 0 at revision 0.
+- `buildMimirSetOneCharAllowanceInstruction` encodes governance tag 86 (wallet, expected revision, new count).
+- `scripts/grant-one-char.ts --wallet <addr> --count <n> --keypair <path> --program <id> --rpc <url>` simulates by default
+  and sends only with `--send` (`npm run grant:one-char`).
+- Beta Classic and Composite creation accept 1-character tickers: the allowance PDA takes the creator collateral slot,
+  no COLA burn or COLA token account is required, and a zero allowance fails with `ONE_CHAR_ALLOWANCE_REQUIRED`.
+- `computeMimirBetaTickerTariff` returns 0 for 1-character tickers.
+- Review and simulation checks count activations from created identities, not BurnChecked proofs, so the burn count
+  can be lower than the activation count. Lengths 2–7 are unchanged.
+
 ## 0.3.0 (breaking)
 
 ### Renamed public symbols (no aliases)

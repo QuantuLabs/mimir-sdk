@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaSampledSnapshotInstruction, buildMimirBetaMixedPointSnapshotInstruction } from "../src/beta/liveAbi.js";
 import { decodeRefreshClassicMixedBoundedSnapshotV1Data } from "../src/instructions.js";
 import fs from "node:fs";
+import { deriveMimirOneCharAllowancePda } from "../src/beta/oneChar.js";
 import { webcrypto } from "node:crypto";
 import { address, getProgramDerivedAddress, type Address } from "@solana/kit";
 import { getAddressFromPublicKey } from "@solana/addresses";
@@ -622,6 +623,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     solQuotedComponent?: true;
     occupiedProposalAddress?: Address;
     assignedTickerConfig?: Address;
+    ticker?: string;
+    oneCharAllowanceRemaining?: bigint;
     simulationAccountOverrides?: ReadonlyMap<Address, { owner: Address; executable: boolean; lamports: bigint; data: Uint8Array }>;
     feeTreasuryPostLamports?: bigint;
     feeVaultPostLamports?: bigint;
@@ -643,7 +646,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     physicalCollection: addr(12), collectionPointer: "c1:bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     tokenProgramId };
   const pdas = await deriveMimirBetaCanonicalPdas(mimirProgramId);
-  const [tickerPda, tickerBump] = await deriveMimirBetaTickerPda(mimirProgramId, common.ticker);
+  const [tickerPda, tickerBump] = await deriveMimirBetaTickerPda(mimirProgramId, resume.ticker ?? common.ticker);
   const registry = new Uint8Array(128); registry.set(utf8("MIMIRREG")); putU16(registry, 10, 128);
   registry.set(addressBytes(addr(40)), 16); putU64(registry, 80, resume.supportedAdapterMask ?? 0xdfn);
   resume.supportedAdapterVersionMasks?.forEach((versions, adapter) => putU16(registry, 106 + adapter * 2, versions));
@@ -705,6 +708,10 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   add(deployment.physicalCollection, deployment.mplCoreProgramId, Uint8Array.from(coreCollectionData(deployment.agentRegistryProgramId)));
   add(addr(44), MIMIR_BETA_SYSTEM_PROGRAM_ID);
   add(collateralMint, tokenProgramId, mint());
+  const [oneCharAllowance, oneCharAllowanceBump] = await deriveMimirOneCharAllowancePda(mimirProgramId, creator);
+  if (resume.oneCharAllowanceRemaining !== undefined) {
+    add(oneCharAllowance, mimirProgramId, oneCharAllowanceData(oneCharAllowanceBump, resume.oneCharAllowanceRemaining, 1n));
+  }
   if (!resume.collateralAccountMissing) {
     add(collateralTokenAccount, resume.collateralTokenProgramOwner ?? tokenProgramId, collateral);
   }
@@ -912,6 +919,11 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     return accounts.get(address) ?? null;
   };
   const fusedClassicPost = (address: Address, index: number, addresses: readonly Address[]) => {
+    if (resume.oneCharAllowanceRemaining !== undefined) {
+      if (address === oneCharAllowance) return { owner: mimirProgramId, executable: false, lamports: 1n,
+        data: oneCharAllowanceData(oneCharAllowanceBump, resume.oneCharAllowanceRemaining - 1n, 2n) };
+      if (index > 3) index += 1;
+    }
     if (index < 3) return activationPost(address, index, null, addresses);
     if (index === 3 || index === 4) {
       const account = accounts.get(address); if (!account) return null;
@@ -1129,7 +1141,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         { role: "tick-array-active", index: null, derivedFrom: [], address: addr(37) },
         { role: "tick-array-upper", index: null, derivedFrom: [], address: addr(38) },
       ] } : {} };
-    return prepareMimirBetaSimpleFeed(dependencies as never, { ...common, authority: creator, identity: { ...common.identity, asset },
+    return prepareMimirBetaSimpleFeed(dependencies as never, { ...common, ...(resume.ticker ? { ticker: resume.ticker } : {}), authority: creator, identity: { ...common.identity, asset },
       baseMint: addr(6), pools: (resume.pools ?? [pool]) as never, policy: classicPolicy,
       ...(resume.temporalMode ? { temporalMode: resume.temporalMode } : {}),
       ...(resume.variant === undefined ? {} : { variant: resume.variant }),
@@ -1405,7 +1417,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     getSignatureStatuses: () => pending({ context: { slot: Number(resume.slot ?? 5n) }, value: [null] }),
     isBlockhashValid: () => pending({ context: { slot: Number(resume.slot ?? 5n) }, value: true }),
   };
-  const compositeArgs = { ...common, ticker: resume.recoveryIntent?.ticker ?? common.ticker, quoteMint: rootQuoteMint,
+  const compositeArgs = { ...common, ticker: resume.recoveryIntent?.ticker ?? resume.ticker ?? common.ticker, quoteMint: rootQuoteMint,
     authority: creator, identity: { ...common.identity, asset: recoveryIdentity },
     creatorCollateralTokenAccount: collateralTokenAccount,
     displayName: resume.displayName ?? common.displayName,
@@ -1711,6 +1723,26 @@ assert.deepEqual(lowCollateralCalls, { blockhash: 0, simulation: 0 });
 await assert.rejects(async () => creationFixture(1, [creator], "classic", addr(9), {
   estimateFundingCosts: true,
 }), code("INVALID_ARGUMENT"), "cost estimation requires explicit SOL-only funding opt-in");
+await assert.rejects(async () => creationFixture(1, [creator], "classic", addr(9), { ticker: "q" }),
+  code("ONE_CHAR_ALLOWANCE_REQUIRED"), "absent allowance PDA is a zero count");
+await assert.rejects(async () => creationFixture(1, [creator], "classic", addr(9), { ticker: "Q", oneCharAllowanceRemaining: 0n,
+  collateralAccountMissing: true }), code("ONE_CHAR_ALLOWANCE_REQUIRED"));
+await assert.rejects(async () => creationFixture(1, [creator], "composite", addr(9), { ticker: "Q" }),
+  code("ONE_CHAR_ALLOWANCE_REQUIRED"), "composite root ticker requires an allowance");
+const oneChar = await creationFixture(1, [creator], "classic", addr(9), { ticker: "Q", oneCharAllowanceRemaining: 1n,
+  collateralAccountMissing: true });
+const [oneCharAllowancePda] = await deriveMimirOneCharAllowancePda(addr(10), creator);
+const oneCharActivation = oneChar.next!.review.instructions.find((instruction) => fromBase64(instruction.dataBase64)[0] === 80)!;
+assert.equal(oneCharActivation.accounts[9]!.address, oneCharAllowancePda);
+assert.equal(oneCharActivation.accounts[9]!.isWritable, true);
+assert.equal(oneChar.next!.step.expectedWrites.some((write) => write.effect === "token-burn"), false);
+assert.equal(oneChar.next!.step.expectedWrites.some((write) => write.address === addr(4)), false);
+assert.ok(oneChar.next!.step.expectedWrites.some((write) => write.address === oneCharAllowancePda && write.effect === "write" &&
+  write.dataLengthAfter === 26 && write.discriminatorHex === "4d494d4952314348"));
+function oneCharAllowanceData(bump: number, remaining: bigint, revision: bigint) {
+  const data = new Uint8Array(26); data.set(utf8("MIMIR1CH")); data[8] = 1; data[9] = bump;
+  putU64(data, 10, remaining); putU64(data, 18, revision); return data;
+}
 async function identityProbePoststate(assets: readonly Address[], payerBalance = 30_000_000n) {
   const accounts = new Map<Address, { owner: Address; executable: boolean; lamports: bigint; data: Uint8Array }>();
   const identityTotal = 9_044_640n * BigInt(assets.length);

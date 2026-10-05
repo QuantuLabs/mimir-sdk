@@ -210,8 +210,14 @@ export interface MimirBetaSignerSignature {
   readonly signature: Uint8Array;
 }
 
+function activationAssets(step: MimirBetaPlanStep): Address[] {
+  return step.expectedWrites.flatMap((write) => write.proof.kind === "account" &&
+    write.proof.transition === "create" && write.proof.after.exists && write.proof.after.data.kind === "sdk-codec" &&
+    write.proof.after.data.codec === "mpl-core-asset-v1" ? [write.address] : []);
+}
+
 function compositeActivationCount(step: MimirBetaPlanStep): number {
-  return step.expectedWrites.filter((write) => write.proof.kind === "spl-token-burn-checked").length;
+  return step.stepId === "composite:activate" ? activationAssets(step).length : 0;
 }
 
 type CompositeCodecWrite = { readonly address: Address; readonly codec: string; readonly transition: "create" | "write" | "close" };
@@ -323,7 +329,8 @@ function validCurrentPointModule(write: MimirBetaPlanStep["expectedWrites"][numb
 
 function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: MimirBetaCreationReviewV1): boolean {
   const burns = step.expectedWrites.flatMap((write) => write.proof.kind === "spl-token-burn-checked" ? [write.proof] : []);
-  if (burns.length === 0) {
+  const assets = activationAssets(step);
+  if (assets.length === 0) {
     const hasConfiguredPrerequisite = step.prerequisiteStepIds.length === 0 ||
       step.prerequisiteStepIds.at(-1) === "composite:configure";
     if (step.requiredSigners.length !== 1 || step.requiredSigners[0] !== review.authority ||
@@ -365,13 +372,19 @@ function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: Mimir
       return instructionIndex === review.instructions.length;
     } catch { return false; }
   }
-  const missingCount = burns.length - 1;
+  const missingCount = assets.length - 1;
   const burnIndexes = [...Array.from({ length: missingCount }, (_, index) => 7 * index + 4), 7 * missingCount + 3];
-  const first = burns[0]!;
-  if (!burns.every((burn, index) => burn.outerInstructionIndex === burnIndexes[index] &&
-    burn.tokenProgram === first.tokenProgram && burn.sourceTokenAccount === first.sourceTokenAccount && burn.mint === first.mint &&
-    burn.authority === first.authority && burn.decimals === first.decimals) ||
-    first.authority !== review.authority || review.instructions.length !== terminalInstructionCount(step)) return false;
+  const first = burns[0];
+  const oneCharSpends = step.expectedWrites.filter((write) => write.proof.kind === "account" && write.proof.transition === "write" &&
+    write.proof.after.exists && write.proof.after.owner === review.programId && write.proof.after.data.length === 26 &&
+    write.discriminatorHex === "4d494d4952314348");
+  if (burns.length + Math.min(oneCharSpends.length, 1) > assets.length || oneCharSpends.length > 1 ||
+    (oneCharSpends.length === 0 && burns.length !== assets.length) ||
+    new Set(burns.map((burn) => burn.outerInstructionIndex)).size !== burns.length ||
+    !burns.every((burn) => burnIndexes.includes(burn.outerInstructionIndex) &&
+    burn.tokenProgram === first!.tokenProgram && burn.sourceTokenAccount === first!.sourceTokenAccount && burn.mint === first!.mint &&
+    burn.authority === first!.authority && burn.decimals === first!.decimals) ||
+    (first && first.authority !== review.authority) || review.instructions.length !== terminalInstructionCount(step)) return false;
   try {
     if (burnIndexes.some((outerIndex, index) => {
       const instruction = review.instructions[outerIndex];
@@ -379,11 +392,8 @@ function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: Mimir
         fromBase64(instruction.dataBase64)[0] !== (index < missingCount ? 80 : 81);
     })) return false;
   } catch { return false; }
-  const assets = step.expectedWrites.flatMap((write) => write.proof.kind === "account" &&
-    write.proof.transition === "create" && write.proof.after.exists && write.proof.after.data.kind === "sdk-codec" &&
-    write.proof.after.data.codec === "mpl-core-asset-v1" ? [write.address] : []);
   const expectedAssets = review.requiredSigners.slice(1);
-  return assets.length === burns.length && new Set(assets).size === assets.length &&
+  return new Set(assets).size === assets.length &&
     expectedAssets.length === assets.length && new Set(expectedAssets).size === expectedAssets.length &&
     assets.every((asset) => expectedAssets.includes(asset)) && burnIndexes.every((outerIndex, index) => {
       const instruction = review.instructions[outerIndex]!;

@@ -58,7 +58,7 @@ export function canonicalizeMimirBetaTicker(ticker: string): string {
 /** Returns the checked activation tariff for a canonicalizable ticker. */
 export function computeMimirBetaTickerTariff(baseAmountRaw: bigint, ticker: string): bigint {
   const length = canonicalizeMimirBetaTicker(ticker).length;
-  if (length === 1) betaError("INVALID_ARGUMENT", "one-character tickers are reserved");
+  if (length === 1) return 0n;
   if (typeof baseAmountRaw !== "bigint" || baseAmountRaw < 0n || baseAmountRaw > U64_MAX) {
     betaError("INVALID_ARGUMENT", "ticker tariff base must fit u64");
   }

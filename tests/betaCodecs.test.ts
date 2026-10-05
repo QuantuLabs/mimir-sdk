@@ -119,7 +119,7 @@ for (const [ticker, expected] of [["AB", 750_000_000_000_000n], ["ABC", 150_000_
   ["ABCDEFG", 10_000_000_000_000n]] as const) {
   assert.equal(computeMimirBetaTickerTariff(base, ticker), expected);
 }
-assert.throws(() => computeMimirBetaTickerTariff(base, "A"));
+assert.equal(computeMimirBetaTickerTariff(base, "A"), 0n);
 assert.throws(() => computeMimirBetaTickerTariff((1n << 64n) - 1n, "AB"));
 assert.throws(() => computeMimirBetaTickerTariff(3n, "ABCD"));
 assert.throws(() => computeMimirBetaTickerTariff(6n, "ABCDE"));
