@@ -2936,17 +2936,27 @@ assert.throws(
     ),
   /FeedConfigPolicyMismatch/,
 );
+verifyFeedConfigForSnapshot(
+  feedConfigHeader,
+  decodeFeedSnapshotHeader(
+    buildTestSnapshotHeader((data) => {
+      data[OFFSETS.riskTier] = RiskTier.TierB;
+    }),
+  ),
+  defaultTestSnapshotPolicy(),
+);
+const tierBFeedConfigHeader = { ...feedConfigHeader, riskTier: RiskTier.TierB };
+verifyFeedConfigForSnapshot(
+  tierBFeedConfigHeader,
+  decodeFeedSnapshotHeader(
+    buildTestSnapshotHeader((data) => {
+      data[OFFSETS.riskTier] = RiskTier.TierC;
+    }),
+  ),
+  defaultTestSnapshotPolicy(),
+);
 assert.throws(
-  () =>
-    verifyFeedConfigForSnapshot(
-      feedConfigHeader,
-      decodeFeedSnapshotHeader(
-        buildTestSnapshotHeader((data) => {
-          data[OFFSETS.riskTier] = RiskTier.TierB;
-        }),
-      ),
-      defaultTestSnapshotPolicy(),
-    ),
+  () => verifyFeedConfigForSnapshot(tierBFeedConfigHeader, header, defaultTestSnapshotPolicy()),
   /InvalidRouteability/,
 );
 const registryHeader = decodeOracleRegistryHeader(
@@ -3967,15 +3977,22 @@ assert.throws(
   ),
   /SourcingPlanNotActive/,
 );
+verifySourcingPlanForSnapshot(
+  sourcingPlanHeader,
+  decodeFeedSnapshotHeader(
+    buildTestSnapshotHeader((data) => {
+      data[OFFSETS.riskTier] = RiskTier.TierB;
+    }),
+  ),
+  defaultTestSnapshotPolicy(),
+  feedConfigHeader,
+  registryHeader,
+);
 assert.throws(
   () =>
     verifySourcingPlanForSnapshot(
-      sourcingPlanHeader,
-      decodeFeedSnapshotHeader(
-        buildTestSnapshotHeader((data) => {
-          data[OFFSETS.riskTier] = RiskTier.TierB;
-        }),
-      ),
+      { ...sourcingPlanHeader, riskTier: RiskTier.TierB },
+      header,
       defaultTestSnapshotPolicy(),
       feedConfigHeader,
       registryHeader,

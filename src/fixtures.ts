@@ -217,8 +217,9 @@ export function buildTestSnapshotHeader(overrides?: (data: Buffer) => void): Buf
   writeU64(data, OFFSETS.priceMantissa, TEST_TWAP_PRICE_MANTISSA);
   data.writeInt32LE(TEST_PRICE_EXPONENT, OFFSETS.priceExponent);
   writeU128(data, OFFSETS.priceX64, TEST_TWAP_PRICE_X64);
-  writeU128(data, OFFSETS.priceLowerX64, TEST_TWAP_PRICE_X64);
-  writeU128(data, OFFSETS.priceUpperX64, TEST_TWAP_PRICE_X64);
+  const delta = (TEST_TWAP_PRICE_X64 * 15n + 9_999n) / 10_000n;
+  writeU128(data, OFFSETS.priceLowerX64, TEST_TWAP_PRICE_X64 - delta);
+  writeU128(data, OFFSETS.priceUpperX64, TEST_TWAP_PRICE_X64 + delta);
   data.writeUInt16LE(15, OFFSETS.confidenceBps);
   data.writeUInt16LE(8, OFFSETS.dispersionBps);
   data[OFFSETS.sourceCount] = 4;

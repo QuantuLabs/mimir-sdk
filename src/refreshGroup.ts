@@ -60,8 +60,8 @@ export function mimirRefreshWarmingRecovery(error: unknown) {
   const quiet = sources.some((s) => !s.sampled) && recovery.remainingWarmupSeconds !== null ? [recovery.remainingWarmupSeconds] : [];
   const max = <T extends number | bigint>(xs: T[]) => xs.reduce((a, b) => b > a ? b : a);
   return { refreshOnlyInstructions: recovery.refreshOnlyInstructions.map(betaInstruction), remainingWarmupSeconds: recovery.remainingWarmupSeconds,
-    ...(sampled.length ? { sampled: { status: sampled.some((x) => x.status === "history-reset-required") ? "history-reset-required" :
-      sampled.some((x) => x.status === "quality-hold") ? "quality-hold" : "warming",
+    ...(sampled.length ? { sampled: { status: sampled.some((x) => x.status === "quality-hold") ? "quality-hold" :
+      sampled.some((x) => x.status === "history-reset-required") ? "history-reset-required" : "warming",
       observationsRemaining: max(sampled.map((x) => x.observationsRemaining)), spanSecondsRemaining: max([...sampled.map((x) => x.spanSecondsRemaining), ...quiet]),
       nextEligibleUnixTs: max(sampled.map((x) => x.nextEligibleUnixTs)) } } : {}) };
 }
@@ -69,7 +69,7 @@ export function mimirRefreshWarmingRecovery(error: unknown) {
 /** Whether a stored SOL converter publication passes tag 65 (source 0/2, publication and activity within L) for `minSlots` more slots. */
 export function mimirConverterReusable(a: { data: Uint8Array; config: Uint8Array; snapshot: Address; feedConfig: Address; clockSlot: bigint;
   componentLimit: number; minSlots: number }): boolean {
-  if (![0, 2].includes(a.data[107]!)) return false;
+  if (![0, 2].includes(a.data[107]!) || new DataView(a.data.buffer, a.data.byteOffset).getBigUint64(156, true) === 0n) return false;
   const verdict = verifyMimirPublicationForConsumer({ data: a.data, config: a.config,
     check: { account: a.snapshot, kind: "classic-snapshot", slotOffset: 116, revisionOffset: 96, statusOffset: 104, expectedStatus: 0,
       validUntilSlotOffset: 124, config: a.feedConfig },

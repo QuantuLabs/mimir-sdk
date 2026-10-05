@@ -1358,7 +1358,7 @@ export function verifySourcingPlanForSnapshot(
     throw new Error("InvalidPlan");
   }
   if (plan.priceExponent !== snapshot.priceExponent) throw new Error("InvalidExponent");
-  if (snapshot.riskTier < plan.riskTier) throw new Error("InvalidRouteability");
+  if (snapshot.riskTier > plan.riskTier) throw new Error("InvalidRouteability");
   if (snapshot.sourceCount < plan.minSources) throw new Error("InsufficientSourceCount");
   if (snapshot.venueCount < plan.minVenues) throw new Error("InsufficientVenueCount");
   if (snapshot.correlationGroupCount < plan.minCorrelationGroups) {

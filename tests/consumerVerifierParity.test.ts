@@ -97,6 +97,36 @@ const verify = (data: Uint8Array, cfg = config(), readerPolicy: MimirConsumerRea
   console.log("ready-first selected plan tests passed");
 }
 
+// Risk tier is a cap; mixed reader; stored interval; converter activity.
+{
+  const tierC = snapshot(); tierC[106] = 1;
+  const tierBConfig = config(); tierBConfig[116] = 2;
+  assert.equal(canonical(() => verifyFeedConfigForSnapshot(decodeLifecycleFeedConfigHeader(tierBConfig), decodeFeedSnapshotHeader(tierC), policy)), "accepted");
+  assert.equal(verifyMimirPublicationForConsumer({ data: tierC, config: tierBConfig, check: check as never, clockSlot: 101n, maxPublicationAgeSlots: 5, expected }).ok, true);
+  const tierA = verify(snapshot(), tierBConfig);
+  assert.equal(!tierA.ok && "error" in tierA && tierA.error, "InvalidRouteability");
+  const bounds = snapshot(); u128(bounds, 216, dv(bounds).getBigUint64(200, true) / 2n);
+  const boundsVerdict = verify(bounds);
+  assert.equal(!boundsVerdict.ok && "error" in boundsVerdict && boundsVerdict.error, "InvalidAccountData");
+  const { readFileSync } = await import("node:fs");
+  const point = new Uint8Array(readFileSync(new URL("./fixtures/n618/point-snapshot.bin", import.meta.url))), h = decodeFeedSnapshotHeader(point), pointCfg = config();
+  pointCfg.set(h.feedId, 16); pointCfg[116] = h.riskTier; pointCfg[120] = h.sourceCount; pointCfg[121] = h.venueCount; pointCfg[122] = h.correlationGroupCount;
+  u16(pointCfg, 124, 0); pointCfg.set(h.anchorPolicyHash, 232); pointCfg.set(h.nativeExceptionHash, 264);
+  const pointArgs = { data: point, config: pointCfg, check: { ...check, expectedSnapshotSource: 7 } as never, clockSlot: h.snapshotSlot, maxPublicationAgeSlots: 0 };
+  const mixed = { expectedRouteabilityStatus: 4, maxConfidenceBps: 10_000, maxDispersionBps: 10_000, notional: 0n };
+  assert.equal(verifyMimirPublicationForConsumer({ ...pointArgs, readerPolicy: { ...mixed, reader: "mixed" } }).ok, true);
+  const floor = verifyMimirPublicationForConsumer({ ...pointArgs, readerPolicy: { ...mixed, reader: "mixed", notional: 401n } });
+  assert.equal(!floor.ok && "error" in floor && floor.error, "NotionalTooLarge");
+  const generic = verifyMimirPublicationForConsumer({ ...pointArgs, readerPolicy: mixed });
+  assert.equal(!generic.ok && "error" in generic && generic.error, "InvalidSnapshotSource");
+  const { mimirConverterReusable } = await import("../src/refreshGroup.js");
+  const converter = snapshot(); u64(converter, 156, 0n); u64(converter, 124, 300n);
+  const converterCfg = config(); u16(converterCfg, 130, 200); u16(converterCfg, 132, 200);
+  assert.equal(mimirConverterReusable({ data: converter, config: converterCfg, snapshot: check.account as never, feedConfig: check.config as never,
+    clockSlot: 101n, componentLimit: 200, minSlots: 16 }), false);
+  console.log("tier cap, mixed reader, interval and converter activity tests passed");
+}
+
 // Joint warming keeps a blocking quality hold and the quiet deadline.
 {
   const feedId = new Uint8Array(32).fill(9), cold = initialMimirSampledReadiness();
@@ -105,6 +135,10 @@ const verify = (data: Uint8Array, cfg = config(), readerPolicy: MimirConsumerRea
     { sourceIndex: 0, committedAnchorUnixTs: null, readyAtUnixTs: null, sampled: held },
     { sourceIndex: 1, committedAnchorUnixTs: null, readyAtUnixTs: null, sampled: cold }], [], 1000n));
   assert.equal(held2?.sampled?.status, "quality-hold");
+  const heldReset = mimirRefreshWarmingRecovery(new MimirMixedBoundedWarmingError(feedId, [
+    { sourceIndex: 0, committedAnchorUnixTs: null, readyAtUnixTs: null, sampled: held },
+    { sourceIndex: 1, committedAnchorUnixTs: null, readyAtUnixTs: null, sampled: { ...cold, status: "history-reset-required" as const } }], [], 1000n));
+  assert.equal(heldReset?.sampled?.status, "quality-hold");
   const almost = { ...cold, status: "warming" as const, acceptedCount: 12, observationsRemaining: 1, spanSeconds: 110n, spanSecondsRemaining: 10n, nextEligibleUnixTs: 1008n };
   const quiet = mimirRefreshWarmingRecovery(new MimirMixedBoundedWarmingError(feedId, [
     { sourceIndex: 0, committedAnchorUnixTs: 940n, readyAtUnixTs: 1060n },
@@ -156,8 +190,8 @@ const verify = (data: Uint8Array, cfg = config(), readerPolicy: MimirConsumerRea
   const cfgCanon = (cfg: Uint8Array) => canonical(() => decodeCompositeFeedConfigHeader(cfg));
   const capped = (cfg: Uint8Array, h: ReturnType<typeof decodeMimirBrowserCompositeSnapshotHeader>, r: MimirConsumerReaderPolicy) =>
     canonical(() => { const c = decodeCompositeFeedConfigHeader(cfg);
-      if (h.confidenceBps > c.maxComponentConfidenceBps || h.confidenceBps > r.maxConfidenceBps) throw new Error("ConfidenceTooWide");
-      if (h.dispersionBps > c.maxComponentDispersionBps || h.dispersionBps > r.maxDispersionBps) throw new Error("DispersionTooWide");
+      if (h.confidenceBps > r.maxConfidenceBps) throw new Error("ConfidenceTooWide");
+      if (h.dispersionBps > r.maxDispersionBps) throw new Error("DispersionTooWide");
       if (r.notional > h.componentMinCapitalFloor) throw new Error("NotionalTooLarge"); });
   const base = csp();
   assert.equal(program(base), "accepted");
@@ -178,8 +212,6 @@ const verify = (data: Uint8Array, cfg = config(), readerPolicy: MimirConsumerRea
     ["converter", sdk(base, converter), cfgCanon(converter)],
     ["age L (components)", sdk(base, cfc(), 108n), program(base, cfc(), 108n)],
     ["age M (CSP)", sdk(csp((b) => u64(b, 120, 200n)), cfc(), 109n), program(csp((b) => u64(b, 120, 200n)), cfc(), 109n)],
-    ["config confidence", sdk(quality(164, 101)), capped(cfc(), decodeMimirBrowserCompositeSnapshotHeader(quality(164, 101)), creader)],
-    ["config dispersion", sdk(quality(166, 151)), capped(cfc(), decodeMimirBrowserCompositeSnapshotHeader(quality(166, 151)), creader)],
     ["consumer confidence", sdk(base, cfc(), 104n, { ...creader, maxConfidenceBps: 99 }), capped(cfc(), decodeMimirBrowserCompositeSnapshotHeader(base), { ...creader, maxConfidenceBps: 99 })],
     ["notional", sdk(base, cfc(), 104n, { ...creader, notional: 1_001n }), capped(cfc(), decodeMimirBrowserCompositeSnapshotHeader(base), { ...creader, notional: 1_001n })],
   ];
@@ -187,5 +219,8 @@ const verify = (data: Uint8Array, cfg = config(), readerPolicy: MimirConsumerRea
     assert.notEqual(reason, "accepted", name);
     assert.equal(verdict.ok, false, name);
   }
+  const widened = csp((b) => { u16(b, 164, 190); u16(b, 166, 290); });
+  assert.equal(program(widened), "accepted");
+  assert.equal(sdk(widened).ok, true, "converter-widened interval beyond per-component caps");
   console.log("composite consumer verifier parity tests passed");
 }

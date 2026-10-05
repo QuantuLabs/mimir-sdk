@@ -14,7 +14,8 @@ import {
 } from "./transactionV1.js";
 import type { MimirBetaInstruction } from "./types.js";
 import { decodeFeedSnapshotHeader, decodeLifecycleFeedConfigHeader, decodeMimirBrowserCompositeSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
-import { assertPlainSnapshotSource, verifyFeedConfigForSnapshot, verifySnapshotHeaderPolicy } from "../internal/snapshotPolicyCore.js";
+import { validateFrontier } from "../frontier.js";
+import { verifyFeedConfigForSnapshot, verifySnapshotHeaderPolicy } from "../internal/snapshotPolicyCore.js";
 import { decodeMimirCompositeConfig } from "./codecs.js";
 import { sha256 } from "@noble/hashes/sha256";
 import type { FeedSnapshotHeader, SnapshotPolicy } from "../types.js";
@@ -314,7 +315,6 @@ export function mimirPublicationHeadroomSlots(data: Uint8Array, check: Omit<Mimi
 
 /** Mimir's reader predicates for a decoded classic snapshot; identity, revision and age are checked by the caller. */
 function readerCheck(header: FeedSnapshotHeader, r: MimirConsumerReaderPolicy, clockSlot: bigint): void {
-  if ((r.reader ?? "generic") === "generic") assertPlainSnapshotSource(header);
   verifySnapshotHeaderPolicy(header, {
     expectedFeedId: header.feedId, expectedPlanHash: header.sourcingPlanHash, expectedAnchorPolicyHash: header.anchorPolicyHash,
     expectedNativeExceptionHash: r.expectedNativeExceptionHash ?? new Uint8Array(32), expectedPriceExponent: header.priceExponent,
@@ -323,7 +323,15 @@ function readerCheck(header: FeedSnapshotHeader, r: MimirConsumerReaderPolicy, c
     minCoverageRatioBps: r.minCoverageRatioBps ?? 0, maxConfidenceBps: r.maxConfidenceBps, maxDispersionBps: r.maxDispersionBps,
     notional: r.notional, expectedSnapshotRevision: header.snapshotRevision, expectedTwapRevision: 0n,
     expectedRouteabilityStatus: r.expectedRouteabilityStatus, flags: (r.flags ?? 0) & 0b111,
-  });
+  }, undefined, r.reader === "mixed");
+}
+
+/** Mimir's snapshot reader requires a plain source's stored interval to equal price ∓ ceil(price·confidence/10_000). */
+function confidenceBoundsCheck(h: FeedSnapshotHeader): void {
+  if ([5, 6, 7].includes(h.snapshotSource)) return;
+  const delta = (h.priceX64 * BigInt(h.confidenceBps) + 9_999n) / 10_000n;
+  if (h.priceX64 === 0n || h.confidenceBps > 10_000 || h.priceX64 <= delta || h.priceX64 + delta >= 1n << 128n ||
+      h.priceLowerX64 !== h.priceX64 - delta || h.priceUpperX64 !== h.priceX64 + delta) throw new Error("InvalidAccountData");
 }
 
 const u128 = (data: Uint8Array, offset: number): bigint => u64(data, offset) | (u64(data, offset + 8) << 64n);
@@ -346,8 +354,6 @@ function compositeFeedCheck(header: ReturnType<typeof decodeMimirBrowserComposit
     snapItems.push(k.feedId, le(k.snapshotRevision, 8), le(k.snapshotSlot, 8), le(k.priceX64, 16), le(k.contributionX64, 16));
   });
   if (sum !== header.priceX64 || !same(hashv(snapItems), 0, header.componentSnapshotHash)) throw new Error("InvalidCompositeSnapshot");
-  if (header.confidenceBps > view(config).getUint16(124, true)) throw new Error("ConfidenceTooWide");
-  if (header.dispersionBps > view(config).getUint16(126, true)) throw new Error("DispersionTooWide");
 }
 
 /** Typed bindings a stored publication must carry: feed id, config revision, exponent and (classic) one of the feed's plan hashes. */
@@ -398,8 +404,14 @@ export function verifyMimirPublicationForConsumer(args: Readonly<{
       const feed = decodeMimirBetaLiveFeed(config), lifecycle = decodeLifecycleFeedConfigHeader(config), header = decodeFeedSnapshotHeader(data);
       cfg = { lifecycleOk: feed.lifecycleState === 3, revision: feed.feedConfigRevision, epoch: feed.registryEpoch, exponent: feed.priceExponent,
         maxSnapshotAgeSlots: feed.maxSnapshotAgeSlots, maxSourceActivityAgeSlots: feed.maxSourceActivityAgeSlots };
-      feedCheck = () => verifyFeedConfigForSnapshot(lifecycle, header, { expectedFeedId: lifecycle.feedId, clockSlot: c } as SnapshotPolicy);
-      if (args.readerPolicy) readerPolicyCheck = () => readerCheck(header, args.readerPolicy!, c);
+      feedCheck = () => {
+        confidenceBoundsCheck(header);
+        verifyFeedConfigForSnapshot(lifecycle, header, { expectedFeedId: lifecycle.feedId, clockSlot: c } as SnapshotPolicy);
+      };
+      if (args.readerPolicy) readerPolicyCheck = () => {
+        if (args.readerPolicy!.reader === "mixed") validateFrontier(data);
+        readerCheck(header, args.readerPolicy!, c);
+      };
     }
   } catch { return fail("MALFORMED"); }
   if (!same(data, 16, config, 16)) return fail("CONFIG_MISMATCH");

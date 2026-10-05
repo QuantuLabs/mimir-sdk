@@ -70,8 +70,9 @@ export function verifySnapshotHeaderPolicy(
   header: FeedSnapshotHeader,
   policy: SnapshotPolicy,
   verifyAddress?: () => void,
+  allowMixed = false,
 ): void {
-  assertPlainSnapshotSource(header);
+  if (!allowMixed) assertPlainSnapshotSource(header);
   if (
     policy.expectedTwapRevision !== 0n &&
     (policy.flags & VerifyFlags.RequireLiveTwapState) === 0
@@ -139,8 +140,9 @@ export function verifySnapshotHeaderPolicy(
       !eqBytes(policy.expectedNativeExceptionHash, new Uint8Array(32));
     if (!nativeException) throw new Error("AnchorNotOk");
   }
-  const verifiedBandCapitalNotional =
-    capV2VerifiedBandCapitalNotional(header);
+  const verifiedBandCapitalNotional = allowMixed && [5, 6, 7].includes(header.snapshotSource)
+    ? header.attackerSetCapitalRequiredFloorNative
+    : capV2VerifiedBandCapitalNotional(header);
   if (policy.notional > verifiedBandCapitalNotional) {
     throw new Error("NotionalTooLarge");
   }
@@ -164,7 +166,7 @@ export function verifyFeedConfigForSnapshot(
     throw new Error("RegistryEpochMismatch");
   }
   if (feedConfig.priceExponent !== snapshot.priceExponent) throw new Error("InvalidExponent");
-  if (snapshot.riskTier < feedConfig.riskTier) throw new Error("InvalidRouteability");
+  if (snapshot.riskTier > feedConfig.riskTier) throw new Error("InvalidRouteability");
   if (snapshot.sourceCount < feedConfig.minSourceCount) throw new Error("InsufficientSourceCount");
   if (snapshot.venueCount < feedConfig.minVenueCount) throw new Error("InsufficientVenueCount");
   if (snapshot.correlationGroupCount < feedConfig.minCorrelationGroupCount) {
