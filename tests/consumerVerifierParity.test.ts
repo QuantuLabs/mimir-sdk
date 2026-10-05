@@ -113,3 +113,79 @@ const verify = (data: Uint8Array, cfg = config(), readerPolicy: MimirConsumerRea
   assert.equal(quiet?.sampled?.spanSecondsRemaining, 60n);
   console.log("joint warming recovery tests passed");
 }
+
+// Composite (CSP/CFC) verifier mirrors the canonical composite reader, one rejection per predicate.
+{
+  const { computeCompositeComponentSetHash, deriveCompositeFeedId, encodeCompositeFeedConfigHeader } = await import("../src/instructions.js");
+  const { findCompositeFeedConfigPda, findCompositeSnapshotPda, findSourceConfigPda } = await import("../src/pda.js");
+  const { computeCompositeComponentSnapshotHash, decodeCompositeFeedConfigHeader } = await import("../src/codec.js");
+  const { verifyCompositeSnapshotAccount } = await import("../src/account.js");
+  const { decodeMimirBrowserCompositeSnapshotHeader } = await import("../src/internal/nativeMonoRefreshCore.js");
+  const { MIMIR_PROGRAM_ID: CANONICAL_MIMIR_PROGRAM_ID, MIMIR_MAINNET_USDC_MINT, RouteabilityStatus, RiskTier, SnapshotSource, FreshnessProfile, QuoteStatus,
+    AnchorProvider, AnchorStatus } = await import("../src/constants.js");
+  const Q64 = 1n << 64n;
+  const feeds = [Buffer.alloc(32, 11), Buffer.alloc(32, 12)];
+  const components = feeds.map((feedId, i) => ({ feedId, sourceConfig: findSourceConfigPda(feedId, 0)[0].toBytes(), quantityX64: Q64 * BigInt(i + 1) }));
+  const args = { creator: new Uint8Array(32).fill(3), quoteMint: MIMIR_MAINNET_USDC_MINT.toBytes(), cluster: "localnet" as const, priceExponent: -6,
+    maxSnapshotAgeSlots: 8, maxComponentSnapshotAgeSlots: 8, maxComponentConfidenceBps: 100, maxComponentDispersionBps: 150, registryEpoch: 1n,
+    configRevision: 1n, adminConfigRevisionAtCreation: 9n, refreshFeeLamports: 1_000n, components };
+  const feedId = deriveCompositeFeedId(args), [cfgKey] = findCompositeFeedConfigPda(feedId), [snapKey] = findCompositeSnapshotPda(feedId);
+  const cfc = () => { const b = new Uint8Array(656).fill(44); b.set(encodeCompositeFeedConfigHeader(args)); u16(b, 8, 1); u16(b, 10, 656); return b; };
+  const csp = (mut: (b: Uint8Array) => void = () => {}) => {
+    const b = new Uint8Array(720); b.set(Buffer.from("MIMIRCSP")); u16(b, 10, 720);
+    b.set(feedId, 16); b.set(cfgKey.toBytes(), 48); u64(b, 80, 1n); u64(b, 88, 1n); u64(b, 96, 1n);
+    b[105] = RouteabilityStatus.SafetyOnly; b[106] = RiskTier.Unrated; b[107] = SnapshotSource.Composite; b[108] = FreshnessProfile.Hot0; b[109] = 2;
+    b[110] = QuoteStatus.Ok; u64(b, 112, 100n); u64(b, 120, 108n); u64(b, 136, 99n); u64(b, 144, 98n);
+    u64(b, 152, 3_000_000n); dv(b).setInt32(160, -6, true); u16(b, 164, 100); u16(b, 166, 150);
+    u128(b, 168, Q64 * 3n); u128(b, 184, Q64 * 2n); u128(b, 200, Q64 * 4n); u128(b, 216, 1_000n); u128(b, 232, 2_000n);
+    b.set(computeCompositeComponentSetHash(args), 248); b[312] = AnchorProvider.None; b[313] = AnchorStatus.Missing;
+    components.forEach((k, i) => { const o = 320 + i * 80; b.set(k.feedId, o); u64(b, o + 32, BigInt(i + 2)); u64(b, o + 40, BigInt(99 + i)); u128(b, o + 48, Q64); u128(b, o + 64, k.quantityX64); });
+    const parts = components.map((k, i) => ({ feedId: k.feedId, snapshotRevision: BigInt(i + 2), snapshotSlot: BigInt(99 + i), priceX64: Q64, contributionX64: k.quantityX64 }));
+    b.set(computeCompositeComponentSnapshotHash({ componentCount: 2, components: parts }), 280);
+    mut(b);
+    return b;
+  };
+  const ccheck = { account: snapKey.toBase58(), config: cfgKey.toBase58(), kind: "composite-csp", slotOffset: 112, revisionOffset: 96, statusOffset: 104,
+    expectedStatus: 0, validUntilSlotOffset: 120, snapshotSourceOffset: 107, expectedSnapshotSource: 4 } as const;
+  const creader: MimirConsumerReaderPolicy = { expectedRouteabilityStatus: 4, maxConfidenceBps: 10_000, maxDispersionBps: 10_000, notional: 0n };
+  const sdk = (data: Uint8Array, cfg = cfc(), clockSlot = 104n, readerPolicy = creader) =>
+    verifyMimirPublicationForConsumer({ data, config: cfg, check: ccheck as never, clockSlot, maxPublicationAgeSlots: 64, readerPolicy });
+  const program = (data: Uint8Array, cfg = cfc(), clockSlot = 104n) => canonical(() => verifyCompositeSnapshotAccount({ snapshot: snapKey,
+    owner: CANONICAL_MIMIR_PROGRAM_ID, data, clockSlot, maxSnapshotAgeSlots: 8,
+    config: { pubkey: cfgKey, owner: CANONICAL_MIMIR_PROGRAM_ID, data: cfg } }));
+  const cfgCanon = (cfg: Uint8Array) => canonical(() => decodeCompositeFeedConfigHeader(cfg));
+  const capped = (cfg: Uint8Array, h: ReturnType<typeof decodeMimirBrowserCompositeSnapshotHeader>, r: MimirConsumerReaderPolicy) =>
+    canonical(() => { const c = decodeCompositeFeedConfigHeader(cfg);
+      if (h.confidenceBps > c.maxComponentConfidenceBps || h.confidenceBps > r.maxConfidenceBps) throw new Error("ConfidenceTooWide");
+      if (h.dispersionBps > c.maxComponentDispersionBps || h.dispersionBps > r.maxDispersionBps) throw new Error("DispersionTooWide");
+      if (r.notional > h.componentMinCapitalFloor) throw new Error("NotionalTooLarge"); });
+  const base = csp();
+  assert.equal(program(base), "accepted");
+  assert.equal(sdk(base).ok, true);
+  const cfgWith = (o: number, v: number) => { const b = cfc(); b[o] = v; return b; };
+  const quality = (field: number, v: number) => csp((b) => u16(b, field, v));
+  const contribution = csp((b) => { u128(b, 320 + 64, Q64 + 1n); u128(b, 168, Q64 * 3n + 1n); u128(b, 200, Q64 * 5n);
+    b.set(computeCompositeComponentSnapshotHash(decodeMimirBrowserCompositeSnapshotHeader(b)), 280); });
+  const converter = cfc(); converter.fill(9, 192, 224);
+  const cases: [string, ReturnType<typeof sdk>, string][] = [
+    ["CFC routeability cap", sdk(base, cfgWith(117, 3)), cfgCanon(cfgWith(117, 3))],
+    ["CFC risk tier", sdk(base, cfgWith(118, 1)), cfgCanon(cfgWith(118, 1))],
+    ["CSP risk tier", sdk(csp((b) => { b[106] = 1; }) ), canonical(() => decodeMimirBrowserCompositeSnapshotHeader(csp((b) => { b[106] = 1; })))],
+    ["CSP routeability", sdk(csp((b) => { b[105] = 3; })), canonical(() => decodeMimirBrowserCompositeSnapshotHeader(csp((b) => { b[105] = 3; })))],
+    ["source 4", sdk(csp((b) => { b[107] = 2; })), canonical(() => decodeMimirBrowserCompositeSnapshotHeader(csp((b) => { b[107] = 2; })))],
+    ["component-set hash", sdk(csp((b) => { b[248]! ^= 1; })), program(csp((b) => { b[248]! ^= 1; }))],
+    ["component contribution", sdk(contribution), program(contribution)],
+    ["converter", sdk(base, converter), cfgCanon(converter)],
+    ["age L (components)", sdk(base, cfc(), 108n), program(base, cfc(), 108n)],
+    ["age M (CSP)", sdk(csp((b) => u64(b, 120, 200n)), cfc(), 109n), program(csp((b) => u64(b, 120, 200n)), cfc(), 109n)],
+    ["config confidence", sdk(quality(164, 101)), capped(cfc(), decodeMimirBrowserCompositeSnapshotHeader(quality(164, 101)), creader)],
+    ["config dispersion", sdk(quality(166, 151)), capped(cfc(), decodeMimirBrowserCompositeSnapshotHeader(quality(166, 151)), creader)],
+    ["consumer confidence", sdk(base, cfc(), 104n, { ...creader, maxConfidenceBps: 99 }), capped(cfc(), decodeMimirBrowserCompositeSnapshotHeader(base), { ...creader, maxConfidenceBps: 99 })],
+    ["notional", sdk(base, cfc(), 104n, { ...creader, notional: 1_001n }), capped(cfc(), decodeMimirBrowserCompositeSnapshotHeader(base), { ...creader, notional: 1_001n })],
+  ];
+  for (const [name, verdict, reason] of cases) {
+    assert.notEqual(reason, "accepted", name);
+    assert.equal(verdict.ok, false, name);
+  }
+  console.log("composite consumer verifier parity tests passed");
+}

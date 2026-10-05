@@ -16,6 +16,7 @@ import type { MimirBetaInstruction } from "./types.js";
 import { decodeFeedSnapshotHeader, decodeLifecycleFeedConfigHeader, decodeMimirBrowserCompositeSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
 import { assertPlainSnapshotSource, verifyFeedConfigForSnapshot, verifySnapshotHeaderPolicy } from "../internal/snapshotPolicyCore.js";
 import { decodeMimirCompositeConfig } from "./codecs.js";
+import { sha256 } from "@noble/hashes/sha256";
 import type { FeedSnapshotHeader, SnapshotPolicy } from "../types.js";
 
 export {
@@ -325,6 +326,30 @@ function readerCheck(header: FeedSnapshotHeader, r: MimirConsumerReaderPolicy, c
   });
 }
 
+const u128 = (data: Uint8Array, offset: number): bigint => u64(data, offset) | (u64(data, offset + 8) << 64n);
+const le = (value: bigint, bytes: number) => { const out = new Uint8Array(bytes); for (let i = 0; i < bytes; i++) out[i] = Number((value >> BigInt(8 * i)) & 0xffn); return out; };
+const hashv = (items: readonly Uint8Array[]) => { const h = sha256.create(); for (const item of items) h.update(item); return h.digest(); };
+const ascii = (text: string) => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
+
+/** Composite config ↔ CSP predicates of Mimir's composite reader (component set incl. converter, components, quality caps). */
+function compositeFeedCheck(header: ReturnType<typeof decodeMimirBrowserCompositeSnapshotHeader>, config: Uint8Array, clockSlot: bigint): void {
+  const count = config[119]!, setItems: Uint8Array[] = [ascii("MIMIR_COMPOSITE_COMPONENTS_V1"), config.subarray(80, 112), Uint8Array.of(count), config.subarray(192, 224)];
+  for (let i = 0; i < count; i++) setItems.push(config.subarray(224 + i * 80, 304 + i * 80));
+  if (!same(hashv(setItems), 0, config, 128) || !same(header.componentSetHash, 0, config, 128)) throw new Error("FeedConfigPolicyMismatch");
+  if (header.componentCount !== count) throw new Error("InvalidCompositeSnapshot");
+  const snapItems: Uint8Array[] = [ascii("MIMIR_COMPOSITE_SNAPSHOT_COMPONENTS_V1")];
+  let sum = 0n;
+  header.components.forEach((k, i) => {
+    if (!same(k.feedId, 0, config, 224 + i * 80) || k.contributionX64 !== (k.priceX64 * u128(config, 288 + i * 80)) >> 64n || k.snapshotSlot > clockSlot)
+      throw new Error("InvalidCompositeSnapshot");
+    sum += k.contributionX64;
+    snapItems.push(k.feedId, le(k.snapshotRevision, 8), le(k.snapshotSlot, 8), le(k.priceX64, 16), le(k.contributionX64, 16));
+  });
+  if (sum !== header.priceX64 || !same(hashv(snapItems), 0, header.componentSnapshotHash)) throw new Error("InvalidCompositeSnapshot");
+  if (header.confidenceBps > view(config).getUint16(124, true)) throw new Error("ConfidenceTooWide");
+  if (header.dispersionBps > view(config).getUint16(126, true)) throw new Error("DispersionTooWide");
+}
+
 /** Typed bindings a stored publication must carry: feed id, config revision, exponent and (classic) one of the feed's plan hashes. */
 export interface MimirPublicationBinding {
   readonly minRevision?: bigint; readonly revision?: bigint; readonly feedId?: Uint8Array; readonly configRevision?: bigint;
@@ -361,10 +386,11 @@ export function verifyMimirPublicationForConsumer(args: Readonly<{
       const header = decodeMimirBrowserCompositeSnapshotHeader(data);
       cfg = { lifecycleOk: true, revision: u64(config, 168), epoch: u64(config, 160), exponent: view(config).getInt32(112, true),
         maxSnapshotAgeSlots: view(config).getUint16(120, true) };
-      feedCheck = () => { if (!same(header.componentSetHash, 0, config, 128)) throw new Error("FeedConfigPolicyMismatch"); };
+      feedCheck = () => compositeFeedCheck(header, config, c);
       const r = args.readerPolicy;
       if (r) readerPolicyCheck = () => {
         if (header.routeabilityStatus !== r.expectedRouteabilityStatus) throw new Error("InvalidRouteability");
+        if (r.notional > header.componentMinCapitalFloor) throw new Error("NotionalTooLarge");
         if (header.confidenceBps > r.maxConfidenceBps) throw new Error("ConfidenceTooWide");
         if (header.dispersionBps > r.maxDispersionBps) throw new Error("DispersionTooWide");
       };
@@ -399,11 +425,12 @@ export function verifyMimirPublicationForConsumer(args: Readonly<{
     const t = Math.min(cfg.maxSourceActivityAgeSlots!, args.consumerMaxSourceActivityAgeSlots ?? Infinity), a = u64(data, 156);
     if (c < a || c - a > BigInt(t)) return fail("STALE_ACTIVITY");
     lastUsable = minBig(lastUsable, a + BigInt(t));
-  } else if (composite && args.consumerMaxSourceActivityAgeSlots !== undefined) {
-    const a = u64(data, 144);
-    if (a !== 0n) {
-      if (c < a || c - a > BigInt(args.consumerMaxSourceActivityAgeSlots)) return fail("STALE_ACTIVITY");
-      lastUsable = minBig(lastUsable, a + BigInt(args.consumerMaxSourceActivityAgeSlots));
+  } else if (composite) {
+    const l = view(config).getUint16(122, true);
+    for (const [a, t] of [[u64(data, 136), l], [u64(data, 144), Math.min(l, args.consumerMaxSourceActivityAgeSlots ?? Infinity)]] as const) {
+      if (a === 0n) continue;
+      if (c < a || c - a > BigInt(t)) return fail("STALE_ACTIVITY");
+      lastUsable = minBig(lastUsable, a + BigInt(t));
     }
   }
   for (const [reason, run] of [["FEED_POLICY", feedCheck], ["READER_POLICY", readerPolicyCheck]] as const) {
