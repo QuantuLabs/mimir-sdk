@@ -247,6 +247,8 @@ export async function buildMimirBetaMixedPointSnapshotInstruction(args: Readonly
 export const MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID = "ComputeBudget111111111111111111111111111111" as Address;
 /** Measured r6: point tag-77 246-336k CU, mono [77+83] 750-763k CU; ~15% margin, never the 1.4M blanket for mono. */
 export const MIMIR_CURRENT_POINT_COMPUTE_UNITS = Object.freeze({ base: 490_000, perSource: 390_000, max: 1_400_000 } as const);
+/** Measured tag-65 composite publication: 71,730 CU at 5 components; ~2x margin, tag 65 only. */
+export const MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS = 150_000;
 
 export function mimirCurrentPointComputeUnitLimit(sourceCount: number): number {
   if (!Number.isInteger(sourceCount) || sourceCount < 1 || sourceCount > 5) betaError("PROGRAM_ABI_MISMATCH", "point source count must be 1..5");

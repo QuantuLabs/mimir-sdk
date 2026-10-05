@@ -132,6 +132,7 @@ export interface MimirBetaPacketProfile {
 export interface MimirBetaTransactionV1Config {
   readonly computeUnitLimit: 1_400_000;
   readonly loadedAccountsDataSizeLimit: 67_108_864;
+  readonly priorityFeeLamports?: bigint;
 }
 
 export interface MimirBetaSimulationFacts {

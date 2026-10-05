@@ -1,6 +1,10 @@
-import { address, type Address } from "@solana/kit";
+import type { Address } from "@solana/kit";
 import { betaError } from "./errors.js";
 import type { MimirBetaPlanningRpc } from "./client.js";
+import {
+  buildMimirBetaComputeUnitLimitInstruction,
+  MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID,
+} from "./liveAbi.js";
 import {
   compileMimirBetaTransactionV1,
   MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS,
@@ -8,16 +12,19 @@ import {
 } from "./transactionV1.js";
 import type { MimirBetaInstruction } from "./types.js";
 
+export {
+  buildMimirBetaComputeUnitLimitInstruction as mimirComputeUnitLimitInstruction,
+  MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID as MIMIR_REFRESH_COMPUTE_BUDGET_PROGRAM_ID,
+};
+
 export type MimirRefreshTarget =
   | { readonly kind: "classic"; readonly feedConfig: Address }
   | { readonly kind: "composite"; readonly compositeConfig: Address };
 
-export interface MimirConsumerFootprint {
-  readonly accounts: readonly Address[];
-  readonly instructionCount: number;
-  readonly instructionDataBytes: number;
+/** The consumer's actual instructions (program ids included) and its conservative CU cost. */
+export interface MimirConsumer {
+  readonly instructions: readonly MimirBetaInstruction[];
   readonly computeUnits: number;
-  readonly signers: number;
 }
 
 export interface MimirTxEstimate { readonly accounts: number; readonly bytes: number; readonly computeUnits: number }
@@ -29,6 +36,9 @@ export interface MimirPublishCheck {
   readonly revisionOffset: number;
   readonly statusOffset: number;
   readonly expectedStatus: number;
+  readonly validUntilSlotOffset: number;
+  readonly snapshotSourceOffset?: number;
+  readonly expectedSnapshotSource?: number;
   readonly capModelVersionOffset?: number;
   readonly expectedCapModelVersion?: number;
   readonly alsoRead?: readonly Address[];
@@ -36,16 +46,42 @@ export interface MimirPublishCheck {
 
 export interface MimirRefreshTransaction { readonly instructions: readonly MimirBetaInstruction[]; readonly estimate: MimirTxEstimate }
 
+/**
+ * Split plans must execute `orderedBundle` in order within one slot (e.g. an ordered bundle).
+ * A miss invalidates the consumer bytes: replan and rebuild; never resend the old consumer.
+ */
+export interface MimirRefreshExecution {
+  readonly requiresOrderedSameSlot: true;
+  readonly onMiss: "replan";
+  readonly orderedBundle: readonly (readonly MimirBetaInstruction[])[];
+}
+
+interface MimirSplitPlanFields {
+  readonly refreshTransactions: readonly MimirRefreshTransaction[];
+  readonly publish: MimirPublishCheck;
+  readonly execution: MimirRefreshExecution;
+  /** Set when `consumerPriorityFeeLamports` is given: a TxV1 prep fee whose fee/(1+CU) strictly exceeds the consumer's. */
+  readonly prepPriorityFeeLamports?: bigint;
+}
+
 export type MimirRefreshPlan =
   | { readonly mode: "inline"; readonly instructions: readonly MimirBetaInstruction[]; readonly estimate: MimirTxEstimate; readonly publish: MimirPublishCheck }
-  | { readonly mode: "split-publish-in-consumer"; readonly refreshTransactions: readonly MimirRefreshTransaction[];
-    readonly consumerPrefix: readonly MimirBetaInstruction[]; readonly estimate: MimirTxEstimate; readonly publish: MimirPublishCheck }
-  | { readonly mode: "split"; readonly refreshTransactions: readonly MimirRefreshTransaction[]; readonly publish: MimirPublishCheck };
+  | ({ readonly mode: "split-publish-in-consumer"; readonly consumerPrefix: readonly MimirBetaInstruction[]; readonly estimate: MimirTxEstimate } & MimirSplitPlanFields)
+  | ({ readonly mode: "split"; readonly estimate: MimirTxEstimate } & MimirSplitPlanFields);
 
-/** A feed's refresh group: ordered update units (each kept atomic in one tx) and the final publish/aggregate instructions. */
+/** Instructions that must share one transaction, with a conservative CU bound when one is known. */
+export interface MimirRefreshUnit {
+  readonly instructions: readonly MimirBetaInstruction[];
+  readonly computeUnitBound?: number;
+}
+
+/**
+ * A feed's refresh group. `updates` may move to prep txs; `publish` is one atomic unit (classic: every
+ * update + converter + publish; composite: current-point updates + tag 65) that is never split.
+ */
 export interface MimirRefreshGroup {
-  readonly updates: readonly (readonly MimirBetaInstruction[])[];
-  readonly publish: readonly MimirBetaInstruction[];
+  readonly updates: readonly MimirRefreshUnit[];
+  readonly publish: MimirRefreshUnit;
   readonly check: MimirPublishCheck;
 }
 
@@ -55,134 +91,128 @@ export interface PlanMimirRefreshArgs {
   readonly programId: Address;
   readonly payer: Address;
   readonly target: MimirRefreshTarget;
-  readonly consumer: MimirConsumerFootprint;
+  readonly consumer: MimirConsumer;
   readonly buildRefreshGroup: MimirRefreshGroupBuilder;
-  /** When present, refresh CU is simulated; otherwise `MIMIR_REFRESH_DEFAULT_CU_PER_INSTRUCTION` per instruction. */
+  /** When present, refresh CU is simulated; otherwise (or on failure) unit bounds are used, and missing bounds refuse. */
   readonly rpc?: MimirBetaPlanningRpc;
   readonly limits?: Readonly<{ maxAccounts?: number; maxTransactionBytes?: number; maxComputeUnits?: number }>;
+  readonly consumerPriorityFeeLamports?: bigint;
 }
 
-export const MIMIR_REFRESH_COMPUTE_BUDGET_PROGRAM_ID = address("ComputeBudget111111111111111111111111111111");
 export const MIMIR_REFRESH_MAX_COMPUTE_UNITS = 1_400_000;
-export const MIMIR_REFRESH_DEFAULT_CU_PER_INSTRUCTION = 150_000;
 const DUMMY_BLOCKHASH = "11111111111111111111111111111111";
 
-export function mimirComputeUnitLimitInstruction(units: number): MimirBetaInstruction {
-  const data = new Uint8Array(5); data[0] = 2; new DataView(data.buffer).setUint32(1, units, true);
-  return { programAddress: MIMIR_REFRESH_COMPUTE_BUDGET_PROGRAM_ID, accounts: [], data };
-}
-
-function keysOf(payer: Address, instructions: readonly MimirBetaInstruction[]): Set<Address> {
-  const keys = new Set<Address>([payer]);
-  for (const ix of instructions) { keys.add(ix.programAddress); for (const a of ix.accounts) keys.add(a.address); }
-  return keys;
-}
-
-async function serializedBytes(payer: Address, instructions: readonly MimirBetaInstruction[]): Promise<number | null> {
-  try {
-    const tx = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: DUMMY_BLOCKHASH, lastValidBlockHeight: 0n, instructions });
-    return tx.serializedTransaction.length;
-  } catch { return null; }
-}
-
-/** Consumer bytes: its data, 32 per key the refresh does not already carry, one index byte per account, ~3 framing bytes per instruction, 64 per extra signer. */
-function consumerExtraBytes(consumer: MimirConsumerFootprint, refreshKeys: ReadonlySet<Address>): number {
-  const fresh = new Set(consumer.accounts.filter((a) => !refreshKeys.has(a))).size;
-  return consumer.instructionDataBytes + 32 * fresh + consumer.accounts.length + 3 * consumer.instructionCount + 64 * Math.max(0, consumer.signers - 1);
-}
-
-function assertFootprint(consumer: MimirConsumerFootprint): void {
-  const ok = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
-  if (!consumer || !Array.isArray(consumer.accounts) || !ok(consumer.instructionCount) || !ok(consumer.instructionDataBytes) ||
-      !ok(consumer.computeUnits) || !ok(consumer.signers)) betaError("INVALID_ARGUMENT", "consumer footprint is malformed");
+function assertConsumer(consumer: MimirConsumer): void {
+  if (!consumer || !Array.isArray(consumer.instructions) || !consumer.instructions.length ||
+      !Number.isSafeInteger(consumer.computeUnits) || consumer.computeUnits < 0) betaError("INVALID_ARGUMENT", "consumer is malformed");
 }
 
 interface Limits { readonly accounts: number; readonly bytes: number; readonly cu: number }
 
 class Estimator {
-  private readonly cache = new Map<string, number>();
+  private readonly cache = new Map<string, number | null>();
   constructor(private readonly args: PlanMimirRefreshArgs, private readonly limits: Limits) {}
 
-  async refreshUnits(instructions: readonly MimirBetaInstruction[]): Promise<number> {
-    const fallback = instructions.length * MIMIR_REFRESH_DEFAULT_CU_PER_INSTRUCTION;
-    const rpc = this.args.rpc; if (!rpc) return fallback;
+  private async simulate(instructions: readonly MimirBetaInstruction[]): Promise<number | null> {
+    const rpc = this.args.rpc; if (!rpc) return null;
     const key = instructions.map((ix) => ix.programAddress + ix.accounts.map((a) => a.address).join() + Array.from(ix.data).join()).join("|");
-    const known = this.cache.get(key); if (known !== undefined) return known;
-    let units = fallback;
+    if (this.cache.has(key)) return this.cache.get(key)!;
+    let units: number | null = null;
     try {
       const latest = await rpc.getLatestBlockhash({ commitment: "confirmed" }).send() as { value?: { blockhash?: string; lastValidBlockHeight?: bigint | number } };
       const tx = await compileMimirBetaTransactionV1({ feePayer: this.args.payer, recentBlockhash: String(latest.value?.blockhash),
-        lastValidBlockHeight: BigInt(latest.value?.lastValidBlockHeight ?? 0), instructions: [mimirComputeUnitLimitInstruction(this.limits.cu), ...instructions] });
+        lastValidBlockHeight: BigInt(latest.value?.lastValidBlockHeight ?? 0), instructions: [buildMimirBetaComputeUnitLimitInstruction(this.limits.cu), ...instructions] });
       let b64 = ""; for (const byte of tx.serializedTransaction) b64 += String.fromCharCode(byte);
       const sim = await rpc.simulateTransaction(btoa(b64), { commitment: "confirmed", encoding: "base64", sigVerify: false, replaceRecentBlockhash: false })
         .send() as { value?: { err?: unknown; unitsConsumed?: bigint | number } };
       if (sim.value && sim.value.err === null && sim.value.unitsConsumed !== undefined) units = Number(sim.value.unitsConsumed);
-    } catch { /* fall back to the documented constant */ }
+    } catch { /* bounds below */ }
     this.cache.set(key, units);
     return units;
   }
 
-  /** Estimate a tx made of `instructions` plus an optional consumer; null when it does not fit. */
-  async fit(instructions: readonly MimirBetaInstruction[], consumer?: MimirConsumerFootprint): Promise<MimirTxEstimate | null> {
-    const body = instructions.filter((ix) => ix.programAddress !== MIMIR_REFRESH_COMPUTE_BUDGET_PROGRAM_ID);
-    const full = [mimirComputeUnitLimitInstruction(this.limits.cu), ...body];
-    const keys = keysOf(this.args.payer, full);
-    for (const a of consumer?.accounts ?? []) keys.add(a);
-    if (keys.size > this.limits.accounts) return null;
-    const refreshBytes = await serializedBytes(this.args.payer, full); if (refreshBytes === null) return null;
-    const bytes = refreshBytes + (consumer ? consumerExtraBytes(consumer, keysOf(this.args.payer, full)) : 0);
-    if (bytes > this.limits.bytes) return null;
-    const computeUnits = (body.length ? await this.refreshUnits(body) : 0) + (consumer?.computeUnits ?? 0);
+  async refreshUnits(units: readonly MimirRefreshUnit[]): Promise<number> {
+    if (!units.length) return 0;
+    const simulated = await this.simulate(units.flatMap((u) => u.instructions)); if (simulated !== null) return simulated;
+    if (units.some((u) => u.computeUnitBound === undefined)) betaError("SIMULATION_FAILED", "refresh CU unknown: no successful simulation and no conservative bound");
+    return units.reduce((sum, u) => sum + u.computeUnitBound!, 0);
+  }
+
+  /** Exact compiled estimate of `units` followed by the consumer's instructions; null when it does not fit. */
+  async fit(units: readonly MimirRefreshUnit[], consumer?: MimirConsumer): Promise<MimirTxEstimate | null> {
+    const instructions = [buildMimirBetaComputeUnitLimitInstruction(this.limits.cu), ...units.flatMap((u) => u.instructions), ...(consumer?.instructions ?? [])];
+    let packet;
+    try {
+      packet = (await compileMimirBetaTransactionV1({ feePayer: this.args.payer, recentBlockhash: DUMMY_BLOCKHASH, lastValidBlockHeight: 0n,
+        instructions, ...(this.args.consumerPriorityFeeLamports !== undefined ? { priorityFeeLamports: 0n } : {}) })).packet;
+    } catch { return null; }
+    if (packet.accountCount > this.limits.accounts || packet.serializedTransactionBytes > this.limits.bytes) return null;
+    const computeUnits = await this.refreshUnits(units) + (consumer?.computeUnits ?? 0);
     if (computeUnits > this.limits.cu) return null;
-    return { accounts: keys.size, bytes, computeUnits };
+    return { accounts: packet.accountCount, bytes: packet.serializedTransactionBytes, computeUnits };
   }
 }
 
 /** Partition atomic units, in order, into the fewest consecutive txs that each fit the limits. */
-export async function partitionMimirRefreshUnits(units: readonly (readonly MimirBetaInstruction[])[],
-  fit: (instructions: readonly MimirBetaInstruction[]) => Promise<MimirTxEstimate | null>,
+export async function partitionMimirRefreshUnits(units: readonly MimirRefreshUnit[],
+  fit: (units: readonly MimirRefreshUnit[]) => Promise<MimirTxEstimate | null>,
   computeUnitLimit = MIMIR_REFRESH_MAX_COMPUTE_UNITS): Promise<MimirRefreshTransaction[]> {
-  const cb = mimirComputeUnitLimitInstruction(computeUnitLimit);
+  const cb = buildMimirBetaComputeUnitLimitInstruction(computeUnitLimit);
   const out: MimirRefreshTransaction[] = [];
-  let current: MimirBetaInstruction[] = []; let estimate: MimirTxEstimate | null = null;
+  const close = (group: readonly MimirRefreshUnit[], estimate: MimirTxEstimate) =>
+    out.push({ instructions: [cb, ...group.flatMap((u) => u.instructions)], estimate });
+  let current: MimirRefreshUnit[] = []; let estimate: MimirTxEstimate | null = null;
   for (const unit of units) {
-    const next = [...current, ...unit]; const nextEstimate = await fit(next);
+    const next = [...current, unit]; const nextEstimate = await fit(next);
     if (nextEstimate) { current = next; estimate = nextEstimate; continue; }
-    if (!current.length) betaError("TRANSACTION_TOO_LARGE", "a Mimir refresh unit does not fit one transaction");
-    out.push({ instructions: [cb, ...current], estimate: estimate! });
-    const alone = await fit(unit);
-    if (!alone) betaError("TRANSACTION_TOO_LARGE", "a Mimir refresh unit does not fit one transaction");
-    current = [...unit]; estimate = alone;
+    if (current.length) close(current, estimate!);
+    const alone = await fit([unit]);
+    if (!alone) betaError("TRANSACTION_TOO_LARGE", "an atomic Mimir refresh unit does not fit one transaction");
+    current = [unit]; estimate = alone;
   }
-  if (current.length) out.push({ instructions: [cb, ...current], estimate: estimate! });
+  if (current.length) close(current, estimate!);
   return out;
 }
 
-/** Plan a Mimir refresh with a consumer action: one atomic tx when it fits, else same-slot prep tx(s) then the consumer tx (K=0). */
+/**
+ * Plan a Mimir refresh with a consumer action: `inline` when everything fits one tx; else for composites
+ * `split-publish-in-consumer`; else `split` (whole publish unit in prep, consumer reads at K=0); else refuse.
+ */
 export async function planMimirRefresh(args: PlanMimirRefreshArgs): Promise<MimirRefreshPlan> {
-  assertFootprint(args.consumer);
+  assertConsumer(args.consumer);
   const limits: Limits = {
     accounts: Math.min(args.limits?.maxAccounts ?? MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS, MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS),
     bytes: Math.min(args.limits?.maxTransactionBytes ?? MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES),
     cu: Math.min(args.limits?.maxComputeUnits ?? MIMIR_REFRESH_MAX_COMPUTE_UNITS, MIMIR_REFRESH_MAX_COMPUTE_UNITS),
   };
+  const est = new Estimator(args, limits);
+  const consumerAlone = await est.fit([], args.consumer);
+  if (!consumerAlone) betaError("TRANSACTION_TOO_LARGE", "the consumer alone does not fit one transaction");
   const group = await args.buildRefreshGroup(args.target);
-  for (const ix of [...group.updates.flat(), ...group.publish]) {
+  for (const ix of [...group.updates, group.publish].flatMap((u) => u.instructions)) {
     if (ix.programAddress !== args.programId) betaError("PROGRAM_ABI_MISMATCH", "refresh group instruction targets another program");
   }
-  if (!group.publish.length) betaError("INVALID_ARGUMENT", "refresh group has no publish instruction");
-  const est = new Estimator(args, limits);
-  const refresh = [...group.updates.flat(), ...group.publish];
-  const cb = mimirComputeUnitLimitInstruction(limits.cu);
+  if (!group.publish.instructions.length) betaError("INVALID_ARGUMENT", "refresh group has no publish instruction");
+  const all = [...group.updates, group.publish];
+  const cb = buildMimirBetaComputeUnitLimitInstruction(limits.cu);
 
-  const inline = await est.fit(refresh, args.consumer);
-  if (inline) return { mode: "inline", instructions: [cb, ...refresh], estimate: inline, publish: group.check };
+  const inline = await est.fit(all, args.consumer);
+  if (inline) return { mode: "inline", instructions: [cb, ...all.flatMap((u) => u.instructions), ...args.consumer.instructions], estimate: inline, publish: group.check };
 
-  const consumerWithPublish = await est.fit(group.publish, args.consumer);
-  if (consumerWithPublish && group.updates.length) {
-    return { mode: "split-publish-in-consumer", refreshTransactions: await partitionMimirRefreshUnits(group.updates, (i) => est.fit(i), limits.cu),
-      consumerPrefix: [cb, ...group.publish], estimate: consumerWithPublish, publish: group.check };
+  const split = (refreshTransactions: MimirRefreshTransaction[], consumerTx: readonly MimirBetaInstruction[], consumerEstimate: MimirTxEstimate): MimirSplitPlanFields => {
+    const fee = args.consumerPriorityFeeLamports;
+    const maxPrepCu = Math.max(...refreshTransactions.map((t) => t.estimate.computeUnits));
+    return { refreshTransactions, publish: group.check,
+      execution: { requiresOrderedSameSlot: true, onMiss: "replan", orderedBundle: [...refreshTransactions.map((t) => t.instructions), consumerTx] },
+      ...(fee !== undefined ? { prepPriorityFeeLamports: fee * BigInt(1 + maxPrepCu) / BigInt(1 + consumerEstimate.computeUnits) + 1n } : {}) };
+  };
+
+  const consumerWithPublish = group.updates.length ? await est.fit([group.publish], args.consumer) : null;
+  if (consumerWithPublish) {
+    const consumerPrefix = [cb, ...group.publish.instructions];
+    return { mode: "split-publish-in-consumer", consumerPrefix, estimate: consumerWithPublish,
+      ...split(await partitionMimirRefreshUnits(group.updates, (u) => est.fit(u), limits.cu), [...consumerPrefix, ...args.consumer.instructions], consumerWithPublish) };
   }
-  return { mode: "split", refreshTransactions: await partitionMimirRefreshUnits([...group.updates, group.publish], (i) => est.fit(i), limits.cu),
-    publish: group.check };
+  return { mode: "split", estimate: consumerAlone,
+    ...split(await partitionMimirRefreshUnits(all, (u) => est.fit(u), limits.cu), [cb, ...args.consumer.instructions], consumerAlone) };
 }

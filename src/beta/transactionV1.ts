@@ -181,6 +181,8 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
   recentBlockhash: string;
   lastValidBlockHeight: bigint;
   instructions: readonly MimirBetaInstruction[];
+  /** TxV1 message-config priority fee; ComputeBudget price instructions do not set it. */
+  priorityFeeLamports?: bigint;
 }>): Promise<MimirBetaUnsignedTransaction> {
   if (!Array.isArray(args.instructions) || args.instructions.length === 0) {
     betaError("INVALID_ARGUMENT", "unsigned step has no instructions");
@@ -199,6 +201,9 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
   if (typeof args.lastValidBlockHeight !== "bigint" || args.lastValidBlockHeight < 0n) {
     betaError("INVALID_ARGUMENT", "last valid block height is invalid");
   }
+  const fee = args.priorityFeeLamports;
+  if (fee !== undefined && (typeof fee !== "bigint" || fee < 0n || fee >= 1n << 64n)) betaError("INVALID_ARGUMENT", "priority fee is invalid");
+  const config: MimirBetaTransactionV1Config = fee === undefined ? MIMIR_BETA_TRANSACTION_V1_CONFIG : { ...MIMIR_BETA_TRANSACTION_V1_CONFIG, priorityFeeLamports: fee };
   let message: V1Message;
   try {
     message = {
@@ -206,7 +211,7 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
       feePayer: { address: address(args.feePayer) },
       lifetimeConstraint: { blockhash: blockhash(args.recentBlockhash), lastValidBlockHeight: args.lastValidBlockHeight },
       instructions: args.instructions.map(kitInstruction),
-      config: MIMIR_BETA_TRANSACTION_V1_CONFIG,
+      config,
     };
   } catch { return betaError("INVALID_ARGUMENT", "Transaction v1 input is malformed"); }
   let transaction: Transaction;
@@ -233,7 +238,7 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
     accountCount: compiled.numStaticAccounts,
     instructionCount: compiled.numInstructions,
     signatureCount: requiredSigners.length,
-    config: MIMIR_BETA_TRANSACTION_V1_CONFIG,
+    config,
     fitsPacketLimit: true,
   };
   return {
@@ -246,7 +251,7 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
     serializedMessage,
     serializedTransaction,
     messageHash: hex(await sha256(serializedMessage)),
-    config: MIMIR_BETA_TRANSACTION_V1_CONFIG,
+    config,
     packet,
   };
 }
