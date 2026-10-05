@@ -34,7 +34,7 @@ import {
   MIMIR_BETA_SYSTEM_PROGRAM_ID,
 } from "../src/beta/deployment.js";
 import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "../src/beta/capture.js";
-import { MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure } from "../src/beta/errors.js";
+import { MimirBetaCollateralRequiredError, MimirBetaConversionUnavailableError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure } from "../src/beta/errors.js";
 import { decodeMimirCompositeConfig } from "../src/beta/codecs.js";
 import type { MimirBetaEligiblePool } from "../src/beta/discovery.js";
 import { createMimir8004IdentityAdapter } from "../src/beta/identity8004.js";
@@ -469,7 +469,7 @@ const nativeProjectionCapture = JSON.parse(fs.readFileSync(
   new URL("./fixtures/nativeMonoPublicProjectionCapture.json", import.meta.url), "utf8")) as {
     contextSlot: number; addresses: Address[]; accounts: Array<{ owner: Address; executable: boolean; data: [string, "base64"] }>;
   };
-const offlineNativeConverter = (history: "valid" | "invalid" | "unavailable" = "valid"): OfflineNativeConverter => {
+const offlineNativeConverter = (history: "valid" | "invalid" | "unavailable" = "valid", fresh = false): OfflineNativeConverter => {
   const contextSlot = BigInt(nativeProjectionCapture.contextSlot);
   const captured = nativeProjectionCapture.addresses.slice(0, 10).map((key, index): OfflineNativeAccount => ({
     address: key, owner: nativeProjectionCapture.accounts[index]!.owner,
@@ -481,7 +481,7 @@ const offlineNativeConverter = (history: "valid" | "invalid" | "unavailable" = "
   const previousSnapshot = Uint8Array.from(captured[0]!.data);
   const previousTwap = Uint8Array.from(captured[1]!.data);
   const previousRing = Uint8Array.from(captured[2]!.data);
-  const staleSlot = contextSlot - 200n;
+  const staleSlot = fresh ? contextSlot - 1n : contextSlot - 200n;
   const snapshotView = new DataView(previousSnapshot.buffer, previousSnapshot.byteOffset);
   const twapView = new DataView(previousTwap.buffer, previousTwap.byteOffset);
   const previousNewestSlot = contextSlot - 1n;
@@ -608,6 +608,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     useCanonicalSolConversion?: true;
     nativeDeepConversion?: true;
     staleNativeDeepConversion?: true;
+    mixedConversion?: true;
     sentinelOrdinary?: true;
     stagedPrefixInvalid?: "malformed" | "future";
     stagedReadinessInvalid?: "malformed" | "future" | "binding";
@@ -1149,7 +1150,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     stepId === "composite:existing-ready" || stepId.startsWith("composite:existing-ready:")
   ).flatMap(({ reviewedStep }) => reviewedStep.step.expectedWrites.map(({ address }) => address)));
   const addExistingClassic = async (pools: readonly MimirBetaEligiblePool[], options: Readonly<{
-    stale?: true; headerMismatch?: true; ready?: true; nativeReady?: true; nativeStale?: true; authenticated?: true; variant?: number;
+    stale?: true; headerMismatch?: true; ready?: true; nativeReady?: true; nativeStale?: true; mixed?: true; authenticated?: true; variant?: number;
   }> = {}) => {
     discoveryPools.push(...pools.filter((pool) => !discoveryPools.includes(pool)));
     for (const pool of pools) {
@@ -1256,6 +1257,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     snapshot[OFFSETS.routeabilityStatus] = snapshotStale || snapshotReady ? 0 : 5;
     snapshot[OFFSETS.riskTier] = 1; new DataView(snapshot.buffer).setInt32(OFFSETS.priceExponent, -8, true);
     if (snapshotStale) putU64(snapshot, OFFSETS.validUntilSlot, 2n);
+    if (options.mixed) snapshot[OFFSETS.snapshotSource] = 5;
     if (options.nativeReady || options.nativeStale) {
       snapshot[OFFSETS.snapshotSource] = 2;
       putU64(snapshot, OFFSETS.oldestSourceActivitySlot, options.nativeStale ? 1n : resume.slot ?? compositeSimulationSlot);
@@ -1306,7 +1308,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   if (resume.useCanonicalSolConversion) {
     const pool = directPool(5, "So11111111111111111111111111111111111111112" as Address); defaultDirectPools.push(pool);
     const conversion = await addExistingClassic([pool],
-      resume.nativeDeepConversion ? { nativeReady: true } : resume.staleNativeDeepConversion ? { nativeStale: true } : { ready: true });
+      resume.nativeDeepConversion ? { nativeReady: true } : resume.staleNativeDeepConversion ? { nativeStale: true } : resume.mixedConversion ? { ready: true, mixed: true } : { ready: true });
     solConversionSourceConfig = conversion.sourceConfig;
   }
   assert.equal(new Set(defaultDirectPools.flatMap((pool) => [pool.pool, pool.baseVault, pool.quoteVault, pool.baseMint])).size,
@@ -2315,16 +2317,18 @@ assert.equal(reorderedComposite.next!.review.instructions.some((instruction) => 
   "configuration never stages time-sensitive readiness");
 assert.deepEqual(reorderedComposite.plan.steps.map((step) => step.stepId), ["composite:configure", "composite:activate"]);
 assert.equal(reorderedComposite.next!.step.stepId, "composite:configure");
-const freshDeepConverter = await creationFixture(1, [creator], "composite", addr(9), {
+await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), {
   successfulCompositeActivation: true, useCanonicalSolConversion: true, nativeDeepConversion: true,
-});
-assert.equal(freshDeepConverter.next!.review.instructions.some((instruction) => [77, 82].includes(fromBase64(instruction.dataBase64)[0]!)), false);
-assert.equal(freshDeepConverter.next!.review.instructions.some((instruction) => fromBase64(instruction.dataBase64)[0] === 60), false,
-  "fresh same-quote Composite keeps its existing readiness instructions");
+}), (error: unknown) => error instanceof MimirBetaConversionUnavailableError && error.code === "CREATION_CONTEXT_REQUIRED" &&
+  error.reason === "unsupported");
 await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), {
   successfulCompositeActivation: true, useCanonicalSolConversion: true, staleNativeDeepConversion: true,
-}), (error: unknown) => error instanceof MimirBetaError && error.code === "CREATION_CONTEXT_REQUIRED" &&
+}), (error: unknown) => error instanceof MimirBetaConversionUnavailableError && error.reason === "not-ready" &&
   error.message.includes("history-preserving refresh"));
+await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), {
+  successfulCompositeActivation: true, useCanonicalSolConversion: true, mixedConversion: true,
+}), (error: unknown) => error instanceof MimirBetaConversionUnavailableError && error.code === "CREATION_CONTEXT_REQUIRED" &&
+  error.reason === "unsupported");
 const validNativeConverter = offlineNativeConverter();
 const nativeCompositePoststate: NonNullable<Parameters<typeof creationFixture>[4]>["simulationCapture"] = { addresses: [], accounts: [] };
 const refreshedNativeComposite = await creationFixture(1, [creator], "composite", addr(9), {
@@ -2358,7 +2362,25 @@ const nativeTag60 = nativeInstructions.findIndex(({ dataBase64, accounts }) => f
 const nativeRoot65 = nativeInstructions.findIndex(({ dataBase64 }) => fromBase64(dataBase64)[0] === 65);
 assert.ok(nativeTag77 >= 0 && nativeTag60 > nativeTag77,
   `authenticated native tag77+60 are composed in order; step=${refreshedNativeCompositeRoot.next!.step.stepId}, tags=${nativeTags}`);
-assert.ok(nativeRoot65 > nativeTag60, "native refresh precedes the Composite root tag65");
+assert.equal(nativeRoot65, nativeTag60 + 1, "native refresh is assembled immediately before the Composite root tag65");
+assert.equal(nativeTag60, nativeTag77 + 1);
+const freshNativeConverter = offlineNativeConverter("valid", true);
+const freshNativeConfigure = await creationFixture(1, [creator], "composite", addr(9), {
+  successfulCompositeActivation: true, componentCount: 4, solQuotedComponent: true,
+  nativeConverter: freshNativeConverter, slot: freshNativeConverter.contextSlot, simulationCapture: { addresses: [], accounts: [] },
+});
+const freshNativeReceipt = await signedStageReceipt(freshNativeConfigure.next!);
+const freshNativeRoot = await creationFixture(1, [creator], "composite", addr(9), {
+  successfulCompositeActivation: true, componentCount: 4, solQuotedComponent: true,
+  nativeConverter: freshNativeConverter, slot: freshNativeConverter.contextSlot, simulationCapture: { addresses: [], accounts: [] },
+  receipts: [freshNativeReceipt], observations: [{ state: "finalized" as const, stepId: freshNativeReceipt.stepId,
+    signature: freshNativeReceipt.signature, observedSlot: compositeFinalizedSlot, accountContextSlot: compositeFinalizedSlot,
+    messageHash: freshNativeReceipt.messageHash, evidenceHash: "e".repeat(64),
+    writes: freshNativeReceipt.reviewedStep.step.expectedWrites.map((write, index) => ({ index, address: write.address,
+      kind: write.proof.kind, evidenceHash: "f".repeat(64) })) }],
+});
+const freshNativeTags = freshNativeRoot.next!.review.instructions.map(({ dataBase64 }) => fromBase64(dataBase64)[0]);
+assert.deepEqual(freshNativeTags.slice(-3), [77, 60, 65], "a fresh native converter is still refreshed right before tag65");
 for (const [address, length] of [[nativeRing, 544], [nativeTwap, 640], [nativeSnapshot, 512]] as const) {
   const write = refreshedNativeCompositeRoot.next!.step.expectedWrites.find((entry) => entry.address === address);
   assert.equal(write?.effect, "write");
@@ -2672,162 +2694,8 @@ const mixedN5Components: MimirBetaCompositeComponentInput[] = [];
 const mixedN5Resume: NonNullable<Parameters<typeof creationFixture>[4]> = { successfulCompositeActivation: true,
   existingSentinelPools: mixedN5ConverterPools, useExistingSentinelConversion: true, solQuotedComponent: true,
   maxComponentSnapshotAgeSlots: 150, componentInputCapture: mixedN5Components };
-const mixedN5 = await creationFixture(1, [creator], "composite", addr(9), mixedN5Resume);
-assert.equal(mixedN5Components.length, 5, "fixture has five Composite components");
-const mixedN5ConverterFeed = await deriveMimirBetaClassicFeedId(nativeSolMint, addr(2));
-const mixedN5SolQuotedFeed = await deriveMimirBetaClassicFeedId(addr(168), nativeSolMint);
-assert.ok(mixedN5Components.some(({ feedId }) => feedId === mixedN5ConverterFeed));
-assert.ok(mixedN5Components.some(({ feedId }) => feedId === mixedN5SolQuotedFeed));
-const mixedN5UsdcFeeds = await Promise.all([112, 142, 100].map((mint) =>
-  deriveMimirBetaClassicFeedId(addr(mint), addr(2))));
-for (const feedId of [mixedN5ConverterFeed, ...mixedN5UsdcFeeds]) {
-  assert.ok(mixedN5Components.some((component) => component.feedId === feedId));
-}
-assert.deepEqual(mixedN5.plan.steps.map(({ stepId }) => stepId), ["composite:existing-ready", "composite:activate"]);
-assert.equal(mixedN5.next!.step.stepId, "composite:existing-ready");
-const mixedN5Draft = mixedN5.draftHash;
-const mixedN5Topology = JSON.parse(mixedN5.canonicalDraftJson).topology;
-assert.equal(mixedN5Topology.existingReadinessStep, true);
-assert.ok(Number(mixedN5Topology.existingReadinessPrefixBundleCount) > 0,
-  "the deterministic readiness partition is committed in the canonical draft");
-const mixedN5PrefixTags = mixedN5.next!.review.instructions.map(({ dataBase64 }) => fromBase64(dataBase64)[0]);
-assert.deepEqual(mixedN5PrefixTags.slice(0, 6), [77, 77, 77, 77, 77, 82],
-  "the five-source SOL converter refresh and snapshot remain one ordered bundle");
-assert.ok(mixedN5PrefixTags.length > 6);
-assert.ok(mixedN5.next!.transaction.packet.fitsPacketLimit);
-assert.ok(mixedN5.next!.transaction.packet.accountCount <= 64);
-assert.ok(mixedN5.next!.transaction.packet.serializedMessageBytes <= 4096);
-assert.equal(mixedN5.next!.step.expectedWrites.filter(({ proof }) => proof.kind === "spl-token-burn-checked").length, 0,
-  "readiness prefix owns no collateral burn");
-const mixedN5ConverterPdas = await deriveMimirBetaFeedPdas({ programId: addr(10), feedId: mixedN5ConverterFeed });
-const mixedN5ConverterRings = await Promise.all(Array.from({ length: 5 }, async (_, index) =>
-  (await deriveMimirBetaPda({ programId: addr(10), seed: "source_ring", values: [addressBytes(mixedN5ConverterFeed),
-    Uint8Array.of(index), Uint8Array.of(1, 0)] }))[0]));
-const mixedN5PrefixAccountWrites = new Set(mixedN5.next!.step.expectedWrites.filter(({ proof }) => proof.kind === "account")
-  .map(({ address }) => address));
-for (const address of [...mixedN5ConverterRings, mixedN5ConverterPdas.snapshot[0]]) {
-  assert.ok(mixedN5PrefixAccountWrites.has(address), `converter prefix expected write includes ${address}`);
-}
-const mixedN5SentinelRingWrite = mixedN5.next!.step.expectedWrites.find(({ address }) => address === mixedN5ConverterRings[0])!;
-assert.equal(mixedN5SentinelRingWrite.proof.kind === "account" && mixedN5SentinelRingWrite.proof.before.exists
-  ? mixedN5SentinelRingWrite.proof.before.dataLength : null, 544, "staged source-ring sentinel remains exactly 544 bytes");
-assert.equal(mixedN5SentinelRingWrite.dataLengthAfter, 544, "ordinary staged prefix refresh preserves the observed 544-byte ring");
-const mixedN5OrdinaryRings = await Promise.all(mixedN5Components.filter(({ feedId }) => feedId !== mixedN5ConverterFeed)
-  .map(async ({ feedId }) => (await deriveMimirBetaPda({ programId: addr(10), seed: "source_ring", values: [addressBytes(feedId),
-    Uint8Array.of(0), Uint8Array.of(1, 0)] }))[0]));
-const mixedN5PrefixOrdinaryRings = mixedN5OrdinaryRings.filter((address) => mixedN5PrefixAccountWrites.has(address));
-assert.equal(mixedN5PrefixOrdinaryRings.length, 1, "prefix expected writes include one complete ordinary-feed bundle");
-const mixedN5Damm = await creationFixture(1, [creator], "composite", addr(9), {
-  ...mixedN5Resume, componentInputCapture: undefined, existingAtomicStale: true,
-});
-assert.equal(mixedN5Damm.next!.step.stepId, "composite:existing-ready");
-const mixedN5DammWrite = mixedN5Damm.next!.step.expectedWrites.find(({ address }) => address === mixedN5ConverterRings[0])!;
-assert.equal(mixedN5DammWrite.dataLengthAfter, 544);
-assert.equal(mixedN5DammWrite.proof.kind === "account" && mixedN5DammWrite.proof.before.exists
-  ? mixedN5DammWrite.proof.before.dataLength : null, 544, "prefix refresh fully decodes the existing 544-byte component ring");
-assert.equal(mixedN5DammWrite.proof.kind === "account" && mixedN5DammWrite.proof.after.exists
-  ? mixedN5DammWrite.proof.after.data.length : null, 544);
-assert.ok(mixedN5Damm.next!.review.instructions.some(({ dataBase64, accounts }) =>
-  fromBase64(dataBase64)[0] === 77 && accounts.some(({ address }) => address === mixedN5ConverterRings[0])),
-"544-byte prefix refresh remains bound to the component ring PDA");
-const mixedN5RentEstimate = async (ringLamports: bigint, rentSizes: number[]) => creationFixture(1, [creator], "composite", addr(9), {
-  ...mixedN5Resume, componentInputCapture: undefined, existingAtomicStale: true,
-  existingDammRingAddress: mixedN5ConverterRings[0], existingDammRingLamports: ringLamports,
-  allowCollateralFunding: true, estimateFundingCosts: true,
-  collateralBalanceRaw: 0n, fundingPayerLamports: 40_000_000n,
-  simulationAccountOverrides: await identityProbePoststate([asset]),
-  fundingCostCapture: { rentSizes, feeMessages: [] },
-}).catch((error: unknown) => error);
-const mixedN5RentSizesAtZero: number[] = [];
-const mixedN5RentSizesAtTen: number[] = [];
-const mixedN5RentAtZero = await mixedN5RentEstimate(0n, mixedN5RentSizesAtZero);
-const mixedN5RentAtTen = await mixedN5RentEstimate(10n, mixedN5RentSizesAtTen);
-assert.ok(mixedN5RentAtZero instanceof MimirBetaCollateralRequiredError);
-assert.ok(mixedN5RentAtTen instanceof MimirBetaCollateralRequiredError);
-assert.ok(mixedN5RentSizesAtZero.includes(544));
-assert.ok(mixedN5RentSizesAtTen.includes(544));
-assert.ok(mixedN5RentAtZero.fundingCosts!.accountRentLamports > mixedN5RentAtTen.fundingCosts!.accountRentLamports);
-assert.equal(mixedN5RentAtZero.fundingCosts!.accountRentLamports - mixedN5RentAtTen.fundingCosts!.accountRentLamports,
-  10n, "maximum 544-byte rent estimate subtracts the current component-ring balance");
-
-const mixedN5PrefixReceipt = await signedStageReceipt(mixedN5.next!);
-const mixedN5Observe = (receipt: MimirBetaStageReceipt, slot: bigint, marker: string) => ({
-  state: "finalized" as const, stepId: receipt.stepId, signature: receipt.signature, observedSlot: slot,
-  accountContextSlot: slot, messageHash: receipt.messageHash, evidenceHash: marker.repeat(64),
-  writes: receipt.reviewedStep.step.expectedWrites.map((write, index) => ({ index, address: write.address,
-    kind: write.proof.kind, evidenceHash: (index + 1).toString(16).padStart(64, "0") })),
-});
-const mixedN5Pending = await creationFixture(1, [creator], "composite", addr(9), {
-  ...mixedN5Resume, componentInputCapture: undefined, receipts: [mixedN5PrefixReceipt],
-  observations: [{ state: "pending", stepId: mixedN5PrefixReceipt.stepId, signature: mixedN5PrefixReceipt.signature }],
-});
-assert.equal(mixedN5Pending.draftHash, mixedN5Draft);
-assert.equal(mixedN5Pending.reconciliation.action, "await-finality");
-assert.equal(mixedN5Pending.next, null);
-const mixedN5Fresh = await creationFixture(1, [creator], "composite", addr(9), {
-  ...mixedN5Resume, componentInputCapture: undefined, slot: 6n, existingReadySlot: 5n,
-  receipts: [mixedN5PrefixReceipt], observations: [mixedN5Observe(mixedN5PrefixReceipt, 6n, "a")],
-});
-assert.equal(mixedN5Fresh.draftHash, mixedN5Draft);
-assert.equal(mixedN5Fresh.next!.step.stepId, "composite:activate", "fresh finalized prefix resumes directly to activation");
-assert.ok(mixedN5Fresh.next!.transaction.packet.fitsPacketLimit);
-assert.ok(mixedN5Fresh.next!.transaction.packet.accountCount <= 64);
-assert.ok(mixedN5Fresh.next!.transaction.packet.serializedMessageBytes <= 4096);
-assert.equal(mixedN5Fresh.next!.review.instructions.filter(({ dataBase64 }) => fromBase64(dataBase64)[0] === 77).length, 3,
-  "the final packet refreshes its complete suffix");
-assert.equal(mixedN5Fresh.next!.review.instructions.filter(({ dataBase64 }) => fromBase64(dataBase64)[0] === 82).length, 0,
-  "the finalized converter snapshot is not repeated in the final packet");
-const mixedN5FinalAccountWrites = new Set(mixedN5Fresh.next!.step.expectedWrites.filter(({ proof }) => proof.kind === "account")
-  .map(({ address }) => address));
-assert.equal(mixedN5OrdinaryRings.filter((address) => mixedN5FinalAccountWrites.has(address)).length, 3,
-  "the three suffix expected writes belong to the final packet");
-assert.equal(mixedN5OrdinaryRings.some((address) => mixedN5FinalAccountWrites.has(address) &&
-  mixedN5PrefixAccountWrites.has(address)), false, "prefix and final readiness write scopes do not overlap");
-assert.equal(mixedN5Fresh.next!.step.expectedWrites.filter(({ proof }) => proof.kind === "spl-token-burn-checked").length, 1,
-  "the final atomic activation owns the collateral burn exactly once");
-assert.deepEqual(mixedN5Fresh.next!.review.instructions.map(({ dataBase64 }) => fromBase64(dataBase64)[0])
-  .filter((tag) => [177, 14, 236, 81].includes(tag!)), [177, 14, 236, 81],
-  "identity, display name, and Composite creation remain together in the final packet");
-const mixedN5OwnerFee = mixedN5Fresh.next!.step.expectedWrites.find(({ address, proof }) => address === addr(95) && proof.kind === "lamports");
-assert.equal(mixedN5OwnerFee?.proof.kind === "lamports" ? mixedN5OwnerFee.proof.programDeltaLamports : null, 40_000_000n,
-  "all five component owner fees are paid by the final packet");
-const mixedN5TreasuryFee = mixedN5Fresh.next!.step.expectedWrites.find(({ address, proof }) => address === addr(44) && proof.kind === "lamports");
-assert.equal(mixedN5TreasuryFee?.proof.kind === "lamports" ? mixedN5TreasuryFee.proof.programDeltaLamports : null, 45_000_200n,
-  "five component fees and the single root refresh fee are paid by the final packet");
-
-const mixedN5Stale = await creationFixture(1, [creator], "composite", addr(9), {
-  ...mixedN5Resume, componentInputCapture: undefined, slot: 156n, existingReadySlot: 5n,
-  receipts: [mixedN5PrefixReceipt], observations: [mixedN5Observe(mixedN5PrefixReceipt, 6n, "b")],
-});
-assert.equal(mixedN5Stale.draftHash, mixedN5Draft);
-assert.equal(mixedN5Stale.next!.step.stepId, "composite:existing-ready:1",
-  "only an authenticated stale staged prefix admits one numbered renewal");
-assert.ok(mixedN5Stale.next!.transaction.packet.fitsPacketLimit);
-assert.equal(mixedN5Stale.next!.step.expectedWrites.filter(({ proof }) => proof.kind === "spl-token-burn-checked").length, 0);
-const mixedN5RenewalReceipt = await signedStageReceipt(mixedN5Stale.next!);
-const mixedN5Renewed = await creationFixture(1, [creator], "composite", addr(9), {
-  ...mixedN5Resume, componentInputCapture: undefined, slot: 157n, existingReadySlot: 156n,
-  receipts: [mixedN5PrefixReceipt, mixedN5RenewalReceipt],
-  observations: [mixedN5Observe(mixedN5PrefixReceipt, 6n, "c"), mixedN5Observe(mixedN5RenewalReceipt, 156n, "d")],
-});
-assert.equal(mixedN5Renewed.draftHash, mixedN5Draft);
-assert.equal(mixedN5Renewed.next!.step.stepId, "composite:activate",
-  "a finalized fresh renewal resumes to activation without another renewal loop");
-
-for (const invalid of ["malformed", "future", "binding"] as const) {
-  await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), {
-    ...mixedN5Resume, componentInputCapture: undefined, slot: 156n, existingReadySlot: invalid === "future" ? 156n : 5n,
-    stagedReadinessInvalid: invalid, receipts: [mixedN5PrefixReceipt],
-    observations: [mixedN5Observe(mixedN5PrefixReceipt, 6n, "e")],
-  }), (error: unknown) => error instanceof Error, `invalid ${invalid} finalized prefix must fail closed`);
-}
-const mixedN5TamperedReceipt = { ...mixedN5PrefixReceipt, reviewedStep: { ...mixedN5PrefixReceipt.reviewedStep,
-  step: { ...mixedN5PrefixReceipt.reviewedStep.step,
-    expectedWrites: mixedN5PrefixReceipt.reviewedStep.step.expectedWrites.slice(0, -1) } } };
-await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), {
-  ...mixedN5Resume, componentInputCapture: undefined, receipts: [mixedN5TamperedReceipt],
-  observations: [mixedN5Observe(mixedN5PrefixReceipt, 6n, "f")],
-}), code("RECEIPT_MISMATCH"), "tampering with the authenticated readiness partition is rejected");
+await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), mixedN5Resume), code("TRANSACTION_TOO_LARGE"),
+  "a converter that cannot fit beside the root publication is never staged into an earlier readiness transaction");
 
 const mixedFiveComponents: MimirBetaCompositeComponentInput[] = [];
 const mixedFiveTransferredOwner = addr(98);

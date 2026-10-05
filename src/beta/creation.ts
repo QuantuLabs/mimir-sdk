@@ -54,7 +54,7 @@ import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } fro
 import { classifyToken2022Mint, classifyToken2022PumpSwapMetadataMint, isToken2022ClmmAccountError, isToken2022ClmmPolicyError } from "../token2022Clmm.js";
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID, type MimirBetaDeployment } from "./deployment.js";
-import { betaError, MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaFundingCosts } from "./errors.js";
+import { betaError, MimirBetaCollateralRequiredError, MimirBetaConversionUnavailableError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaFundingCosts } from "./errors.js";
 import {
   decodeMimir8004AgentAccount,
   decodeMimir8004DisplayNameMetadata,
@@ -1937,12 +1937,14 @@ async function existingFeedReadiness(dependencies: CreationDependencies, payer: 
     const nativeSnapshotFresh = ringsFresh && snapshotValid && snapshot.oldestSourceActivitySlot > 0n &&
       snapshot.oldestSourceActivitySlot <= snapshot.snapshotSlot &&
       loaded.coherentSlot - snapshot.oldestSourceActivitySlot <= BigInt(loaded.feed.maxSourceActivityAgeSlots);
-    if (!nativeSnapshotFresh || requirements.ordinarySourceIndices.size > 0) {
+    {
       const pool = loaded.pools[0];
       if (loaded.pools.length !== 1 || loaded.sourceStates.length !== 1 || !pool ||
         ![1, 2, 3].includes(pool.creation.adapterType) ||
-        [...requirements.ordinarySourceIndices].some((index) => index !== 0)) betaError("CREATION_CONTEXT_REQUIRED",
-        "existing native TWAP snapshot is stale and no supported history-preserving refresh is available", loaded.pdas.snapshot[0]);
+        [...requirements.ordinarySourceIndices].some((index) => index !== 0)) {
+        throw new MimirBetaConversionUnavailableError(loaded.pdas.snapshot[0], nativeSnapshotFresh ? "unsupported" : "not-ready",
+          "existing native TWAP converter has no supported history-preserving refresh");
+      }
       const { evidence } = await prepareMimirBetaMonoPoolRefreshEvidence(dependencies, { payer, pool,
         maxObservationAgeSlots: loaded.feed.maxSourceActivityAgeSlots,
         maxTwapAgeSlots: requirements.maxComponentSnapshotAgeSlots, feedId: loaded.feedId });
@@ -1966,6 +1968,10 @@ async function existingFeedReadiness(dependencies: CreationDependencies, payer: 
         accountTransition(evidence.accounts.feedSnapshot, "write", program, 512, "refresh existing native mono snapshot before Composite root", "native-mono-feed-snapshot-v0"),
       ] };
     }
+  }
+  if (requirements.converterSnapshotRequired && snapshot.snapshotSource === 5) {
+    throw new MimirBetaConversionUnavailableError(loaded.pdas.snapshot[0], "unsupported",
+      "mixed conversion feeds cannot be refreshed during Composite creation");
   }
   if (requirements.converterSnapshotRequired && snapshot.snapshotSource !== 1 && snapshot.snapshotSource !== 2) {
     betaError("CREATION_CONTEXT_REQUIRED", "existing Atomic-Lite component prestate is malformed", loaded.pdas.snapshot[0]);
@@ -2218,9 +2224,9 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
       maxComponentSnapshotAgeSlots: args.policy.maxComponentSnapshotAgeSlots })));
   const readinessBundles = [...readinessRequirements].map(([loaded, requirement], index) => ({ loaded, requirement,
     instructions: existingReadiness[index]!.instructions, specs: existingReadiness[index]!.specs }))
-    .filter(({ instructions }) => instructions.length > 0);
-  const readinessPartitionBundles = [...readinessBundles].sort((left, right) =>
-    Number(right.requirement.converterSnapshotRequired) - Number(left.requirement.converterSnapshotRequired));
+    .filter(({ instructions }) => instructions.length > 0)
+    .sort((left, right) => Number(left.requirement.converterSnapshotRequired) - Number(right.requirement.converterSnapshotRequired));
+  const readinessPartitionBundles = readinessBundles;
   const existingInitializationInstructions = readinessBundles.flatMap((entry) => entry.instructions);
   const existingInitializationSpecs = readinessBundles.flatMap((entry) => entry.specs);
   const encoded = await encodeMimirBetaCompositeV1Config({ programId: dependencies.deployment.mimirProgramId,
@@ -2348,6 +2354,7 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
       }
       if (included === addresses.size && addresses.size > 0) {
         if (suffixStarted) betaError("RECEIPT_MISMATCH", "readiness receipt skips an earlier feed bundle");
+        if (bundle.requirement.converterSnapshotRequired) betaError("RECEIPT_MISMATCH", "readiness receipt published the conversion feed early");
         count += 1;
       } else suffixStarted = true;
     }
