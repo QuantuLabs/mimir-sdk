@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { PublicKey } from "@solana/web3.js";
+import { assessMimirRefresh, verifyMimirPublicationForConsumer, type MimirConsumerReaderPolicy } from "../src/beta/refreshPlanner.js";
+import { decodeMimirBetaLivePlan } from "../src/beta/liveAbi.js";
+import { mimirBetaHashv } from "../src/beta/abi.js";
+import { buildTestFeedConfigHeader, buildTestSnapshotHeader, buildTestSourcingPlanHeader, defaultTestSnapshotPolicy, TEST_FEED_ID, TEST_PLAN_HASH } from "../src/fixtures.js";
+import { decodeFeedSnapshotHeader, decodeLifecycleFeedConfigHeader, verifyFeedConfigForSnapshot, verifySnapshotHeader } from "../src/codec.js";
+import { createMimirRefreshGroupBuilder, mimirRefreshWarmingRecovery } from "../src/refreshGroup.js";
+import { MimirMixedBoundedWarmingError } from "../src/liveRefresh.js";
+import { initialMimirSampledReadiness } from "../src/internal/sampledTemporalCore.js";
+
+const dv = (b: Uint8Array) => new DataView(b.buffer, b.byteOffset, b.byteLength);
+const u64 = (b: Uint8Array, o: number, v: bigint) => dv(b).setBigUint64(o, v, true);
+const u16 = (b: Uint8Array, o: number, v: number) => dv(b).setUint16(o, v, true);
+const u128 = (b: Uint8Array, o: number, v: bigint) => { u64(b, o, v & ((1n << 64n) - 1n)); u64(b, o + 8, v >> 64n); };
+const config = () => { const b = new Uint8Array(352); b.set(buildTestFeedConfigHeader()); u16(b, 8, 1); u16(b, 10, 352); b.fill(8, 320, 352); return b; };
+const snapshot = () => {
+  const b = new Uint8Array(buildTestSnapshotHeader()); b[107] = 2;
+  const price = dv(b).getBigUint64(200, true);
+  u128(b, 216, price * 9985n / 10000n); u128(b, 232, (price * 10015n + 9999n) / 10000n); return b;
+};
+const canonical = (fn: () => void) => { try { fn(); return "accepted"; } catch (e) { return (e as Error).message; } };
+const policy = defaultTestSnapshotPolicy();
+const reader: MimirConsumerReaderPolicy = { expectedRouteabilityStatus: policy.expectedRouteabilityStatus, maxConfidenceBps: policy.maxConfidenceBps,
+  maxDispersionBps: policy.maxDispersionBps, notional: policy.notional, minSourceCount: policy.minSourceCount, minVenueCount: policy.minVenueCount,
+  minCorrelationGroupCount: policy.minCorrelationGroupCount, minCoverageRatioBps: policy.minCoverageRatioBps, flags: policy.flags,
+  expectedNativeExceptionHash: policy.expectedNativeExceptionHash };
+const check = { account: "11111111111111111111111111111111", config: "11111111111111111111111111111112", kind: "classic-snapshot", slotOffset: 116,
+  revisionOffset: 96, statusOffset: 104, expectedStatus: 0, validUntilSlotOffset: 124, snapshotSourceOffset: 107, expectedSnapshotSource: 2,
+  capModelVersionOffset: 420, expectedCapModelVersion: 2 } as const;
+const expected = { feedId: TEST_FEED_ID, configRevision: 1n, priceExponent: -8, planHash: TEST_PLAN_HASH, revision: 1n };
+const verify = (data: Uint8Array, cfg = config(), readerPolicy: MimirConsumerReaderPolicy = reader) =>
+  verifyMimirPublicationForConsumer({ data, config: cfg, check: check as never, clockSlot: 101n, maxPublicationAgeSlots: 5, expected, readerPolicy });
+
+// Consumer verifier mirrors the canonical feed-config and reader predicates.
+{
+  const base = snapshot();
+  assert.equal(verify(base).ok, true);
+  const tight = config(); u16(tight, 126, 10);
+  const route = snapshot(); route[105] = 1;
+  const anchor = snapshot(); anchor[356]! ^= 1;
+  const cases: [string, ReturnType<typeof verify>, string][] = [
+    ["feed confidence", verify(base, tight), canonical(() => verifyFeedConfigForSnapshot(decodeLifecycleFeedConfigHeader(tight), decodeFeedSnapshotHeader(base), policy))],
+    ["consumer confidence", verify(base, config(), { ...reader, maxConfidenceBps: 10 }), canonical(() => verifySnapshotHeader(decodeFeedSnapshotHeader(base), { ...policy, maxConfidenceBps: 10 }))],
+    ["consumer notional", verify(base, config(), { ...reader, notional: 500001n }), canonical(() => verifySnapshotHeader(decodeFeedSnapshotHeader(base), { ...policy, notional: 500001n }))],
+    ["routeability", verify(route), canonical(() => verifySnapshotHeader(decodeFeedSnapshotHeader(route), policy))],
+    ["anchor policy", verify(anchor), canonical(() => verifyFeedConfigForSnapshot(decodeLifecycleFeedConfigHeader(config()), decodeFeedSnapshotHeader(anchor), policy))],
+  ];
+  for (const [name, sdk, reason] of cases) {
+    assert.notEqual(reason, "accepted", name);
+    assert.equal(sdk.ok, false, name);
+    if (!sdk.ok) assert.equal("error" in sdk && sdk.error, reason, name);
+  }
+  const program = "11111111111111111111111111111113", clock = new Uint8Array(40); u64(clock, 0, 101n);
+  let builds = 0;
+  const builder = Object.assign(async () => { builds++; throw new Error("not-ready"); },
+    { publication: async () => ({ check, ageLimits: { maxSnapshotAgeSlots: 5, maxSourceActivityAgeSlots: 5 }, expected }) });
+  const rpc = { getMultipleAccounts: () => ({ send: async () => ({ value: [base, tight, clock].map((data) => ({ owner: program,
+    data: [Buffer.from(data).toString("base64"), "base64"] })) }) }) };
+  await assert.rejects(assessMimirRefresh({ programId: program as never, payer: program as never, target: { kind: "classic", feedConfig: check.config as never },
+    consumer: { instructions: [{ programAddress: "11111111111111111111111111111114" as never, accounts: [], data: Uint8Array.of(1) }], computeUnits: 1,
+      maxPublicationAgeSlots: 4, readerPolicy: reader }, buildRefreshGroup: builder as never, rpc: rpc as never }), /not-ready/);
+  assert.equal(builds, 1);
+  console.log("consumer verifier parity tests passed");
+}
+
+// Ready-first authenticates the selected plan; an unused paused fallback does not veto it.
+{
+  const program = PublicKey.unique(), payer = PublicKey.unique();
+  const pda = (s: string, ...v: (Uint8Array | number[])[]) => PublicKey.findProgramAddressSync([Buffer.from(s), ...v.map((x) => Buffer.from(x))], program)[0];
+  const feed = pda("feed_config", TEST_FEED_ID), primary = pda("sourcing_plan", TEST_FEED_ID, [1, 0], [1, 0]), fallback = pda("sourcing_plan", TEST_FEED_ID, [2, 0], [1, 0]);
+  const plan = async (id: number, status: number) => {
+    const b = Buffer.from(buildTestSourcingPlanHeader()); b.writeUInt16LE(id, 48); b[53] = status; b[301] = 1; b.writeUInt16LE(1, 302); b[304] = 1;
+    const parts = [[301, 302], [302, 304], [304, 305], [16, 48], [48, 50], [50, 52], [52, 53], [54, 58], [58, 60], [60, 62], [64, 68], [68, 100], [100, 132],
+      [132, 164], [164, 196], [228, 260], [260, 292], [292, 300]].map(([a, z]) => b.subarray(a, z));
+    b.set(await mimirBetaHashv([Buffer.from("MIMIR_MINT_ORACLE_PLAN_V3"), ...parts]), 196); return b;
+  };
+  const live = await plan(1, 0), paused = await plan(2, 3), planHash = (await decodeMimirBetaLivePlan(live)).planHash;
+  const cfg = config(); cfg.set(primary.toBytes(), 168); cfg.set(fallback.toBytes(), 200);
+  const snap = snapshot(); snap.set(feed.toBytes(), 48); snap.set(planHash, 262);
+  const rows = new Map([[feed.toBase58(), cfg], [primary.toBase58(), live], [fallback.toBase58(), paused]]);
+  const connection = { getAccountInfo: async (k: PublicKey) => rows.has(k.toBase58()) ? { owner: program, data: Buffer.from(rows.get(k.toBase58())!), executable: false } : null };
+  const builder = createMimirRefreshGroupBuilder({ connection: connection as never, profile: { cluster: "localnet", name: "custom", programId: program } as never,
+    payer: payer.toBase58() as never });
+  const clock = new Uint8Array(40); u64(clock, 0, 101n);
+  const rpc = { getMultipleAccounts: () => ({ send: async () => ({ value: [snap, cfg, clock].map((data) => ({ owner: program.toBase58(),
+    data: [Buffer.from(data).toString("base64"), "base64"] })) }) }) };
+  const consumer = { instructions: [{ programAddress: PublicKey.unique().toBase58() as never, accounts: [], data: Uint8Array.of(1) }], computeUnits: 1, maxPublicationAgeSlots: 4 };
+  const ready = await assessMimirRefresh({ programId: program.toBase58() as never, payer: payer.toBase58() as never,
+    target: { kind: "classic", feedConfig: feed.toBase58() as never }, consumer, buildRefreshGroup: builder, rpc: rpc as never });
+  assert.equal(ready.state, "ready");
+  const pausedSnap = snapshot(); pausedSnap.set(feed.toBytes(), 48); pausedSnap.set((await plan(2, 3)).subarray(196, 228), 262);
+  const publication = await builder.publication!({ kind: "classic", feedConfig: feed.toBase58() as never });
+  const wrong = verifyMimirPublicationForConsumer({ data: pausedSnap, config: cfg, check: publication.check, clockSlot: 101n, maxPublicationAgeSlots: 4,
+    expected: publication.expected });
+  assert.deepEqual(wrong, { ok: false, reason: "WRONG_BINDING" });
+  console.log("ready-first selected plan tests passed");
+}
+
+// Joint warming keeps a blocking quality hold and the quiet deadline.
+{
+  const feedId = new Uint8Array(32).fill(9), cold = initialMimirSampledReadiness();
+  const held = { ...cold, status: "quality-hold" as const, observationsRemaining: 0, spanSecondsRemaining: 0n };
+  const held2 = mimirRefreshWarmingRecovery(new MimirMixedBoundedWarmingError(feedId, [
+    { sourceIndex: 0, committedAnchorUnixTs: null, readyAtUnixTs: null, sampled: held },
+    { sourceIndex: 1, committedAnchorUnixTs: null, readyAtUnixTs: null, sampled: cold }], [], 1000n));
+  assert.equal(held2?.sampled?.status, "quality-hold");
+  const almost = { ...cold, status: "warming" as const, acceptedCount: 12, observationsRemaining: 1, spanSeconds: 110n, spanSecondsRemaining: 10n, nextEligibleUnixTs: 1008n };
+  const quiet = mimirRefreshWarmingRecovery(new MimirMixedBoundedWarmingError(feedId, [
+    { sourceIndex: 0, committedAnchorUnixTs: 940n, readyAtUnixTs: 1060n },
+    { sourceIndex: 1, committedAnchorUnixTs: 890n, readyAtUnixTs: 1010n, sampled: almost }], [], 1000n));
+  assert.equal(quiet?.remainingWarmupSeconds, 60n);
+  assert.equal(quiet?.sampled?.spanSecondsRemaining, 60n);
+  console.log("joint warming recovery tests passed");
+}

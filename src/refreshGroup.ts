@@ -51,16 +51,18 @@ function betaInstruction(ix: TransactionInstruction): MimirBetaInstruction {
     accounts: ix.keys.map((k) => ({ address: address(k.pubkey.toBase58()), isSigner: k.isSigner, isWritable: k.isWritable })) };
 }
 
-/** Warming recovery in the beta instruction shape; sampled sources fold into one projection (most records, span and latest eligibility). */
+/** Warming recovery in the beta instruction shape; the joint cohort folds into one projection: any quality hold blocks, quiet deadlines bound the span. */
 export function mimirRefreshWarmingRecovery(error: unknown) {
   const recovery = getMimirWarmingRecovery(error);
   if (!recovery) return null;
-  const sampled = error instanceof MimirMixedBoundedWarmingError ? error.sources.flatMap((s) => s.sampled ? [s.sampled] : []) : [];
+  const sources = error instanceof MimirMixedBoundedWarmingError ? error.sources : [];
+  const sampled = sources.flatMap((s) => s.sampled ? [s.sampled] : []);
+  const quiet = sources.some((s) => !s.sampled) && recovery.remainingWarmupSeconds !== null ? [recovery.remainingWarmupSeconds] : [];
   const max = <T extends number | bigint>(xs: T[]) => xs.reduce((a, b) => b > a ? b : a);
   return { refreshOnlyInstructions: recovery.refreshOnlyInstructions.map(betaInstruction), remainingWarmupSeconds: recovery.remainingWarmupSeconds,
     ...(sampled.length ? { sampled: { status: sampled.some((x) => x.status === "history-reset-required") ? "history-reset-required" :
-      sampled.every((x) => x.status === "quality-hold") ? "quality-hold" : "warming",
-      observationsRemaining: max(sampled.map((x) => x.observationsRemaining)), spanSecondsRemaining: max(sampled.map((x) => x.spanSecondsRemaining)),
+      sampled.some((x) => x.status === "quality-hold") ? "quality-hold" : "warming",
+      observationsRemaining: max(sampled.map((x) => x.observationsRemaining)), spanSecondsRemaining: max([...sampled.map((x) => x.spanSecondsRemaining), ...quiet]),
       nextEligibleUnixTs: max(sampled.map((x) => x.nextEligibleUnixTs)) } } : {}) };
 }
 
@@ -134,8 +136,9 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const feedId = cfg.slice(16, 48);
     if (!pda("feed_config", feedId).equals(new PublicKey(feedConfig))) throw new Error("MimirFeedConfigMismatch");
     const feed = decodeMimirBetaLiveFeed(cfg);
-    const planHash = await Promise.all([feed.defaultSourcingPlan, feed.fallbackSourcingPlan].filter((k) => k.some((b) => b !== 0))
-      .map(async (k) => (await decodeMimirBetaLivePlan(await read(new PublicKey(k)))).planHash));
+    const planHash = (await Promise.all([feed.defaultSourcingPlan, feed.fallbackSourcingPlan].filter((k) => k.some((b) => b !== 0))
+      .map(async (k) => { try { return (await decodeMimirBetaLivePlan(await read(new PublicKey(k)))).planHash; } catch { return null; } })))
+      .filter((h): h is NonNullable<typeof h> => h !== null);
     return { feedId, expected: { feedId, configRevision: feed.feedConfigRevision, priceExponent: feed.priceExponent, planHash }, check: { account: address(pda("feed_snapshot", feedId).toBase58()), kind: "classic-snapshot" as const, slotOffset: 116,
       revisionOffset: 96, statusOffset: 104, expectedStatus: 0, validUntilSlotOffset: 124, snapshotSourceOffset: 107,
       capModelVersionOffset: 420, expectedCapModelVersion: 2, config: feedConfig },

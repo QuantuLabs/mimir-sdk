@@ -3789,6 +3789,22 @@ async function clockContext(connection: Connection, commitment: "confirmed" | "f
   return clockContextOf(response.value, response.context.slot);
 }
 
+/** Discovery that only revalidates the exact pools already bound to the feed's sources, index by index. */
+function exactExistingPoolDiscovery(discovered: readonly Awaited<ReturnType<typeof discoverExactExistingPool>>[]): MimirBetaPoolDiscovery {
+  return {
+    listPoolSources: async () => { throw new Error("MimirExistingFeedDiscoveryIsExactOnly"); },
+    searchSpotPools: async () => { throw new Error("MimirExistingFeedDiscoveryIsExactOnly"); },
+    revalidateSelectedPools: async ({ pools, minContextSlot }) => {
+      const results = await Promise.all(pools.map((pool, index) => {
+        const entry = discovered[index];
+        if (!entry || entry.pool !== pool) throw new Error("MimirExistingPoolAuthorityMismatch");
+        return entry.discovery.revalidateSelectedPools(canonicalJson({ pools: [pool], minContextSlot } as never));
+      }));
+      return { slot: results.reduce((slot, result) => result.slot > slot ? result.slot : slot, 0n), pools, freshPools: results.map((result) => result.freshPools[0]!) };
+    },
+  };
+}
+
 export async function discoverExactExistingPool(
   connection: Connection,
   profile: MimirProgramProfile,
@@ -3966,18 +3982,7 @@ export async function buildMimirExistingSourceSpotRefreshInstructions(args: Read
   });
   if (!sources[args.sourceIndex] || sources.some((source, index) => source.sourceIndex !== index)) throw new Error("MimirExistingFeedConfiguredSourceSetMismatch");
   const discovered = await Promise.all(sources.map((source) => discoverExactExistingPool(connection, profile, source, commitment)));
-  const discovery: MimirBetaPoolDiscovery = {
-    listPoolSources: async () => { throw new Error("MimirExistingFeedDiscoveryIsExactOnly"); },
-    searchSpotPools: async () => { throw new Error("MimirExistingFeedDiscoveryIsExactOnly"); },
-    revalidateSelectedPools: async ({ pools, minContextSlot }) => {
-      const results = await Promise.all(pools.map((pool, index) => {
-        const entry = discovered[index];
-        if (!entry || entry.pool !== pool) throw new Error("MimirExistingPoolAuthorityMismatch");
-        return entry.discovery.revalidateSelectedPools(canonicalJson({ pools: [pool], minContextSlot } as never));
-      }));
-      return { slot: results.reduce((slot, result) => result.slot > slot ? result.slot : slot, 0n), pools, freshPools: results.map((result) => result.freshPools[0]!) };
-    },
-  };
+  const discovery = exactExistingPoolDiscovery(discovered);
   const programId = address(profile.programId.toBase58());
   const dependencies = { deployment: { cluster: profile.cluster === "mainnet" ? "mainnet-beta" : profile.cluster,
     mimirProgramId: programId }, rpc: createConnectionPlanningRpc(connection), discovery } as MimirBetaLiveDependencies;
@@ -4021,19 +4026,7 @@ async function buildExistingMultiSourcePlan(
   const discovered = await Promise.all(configuredSources.map(source =>
     discoverExactExistingPool(connection, profile, source, commitment, batch)));
   const rpc = createConnectionPlanningRpc(args.connection as Connection);
-  const discovery: MimirBetaPoolDiscovery = {
-    listPoolSources: async () => { throw new Error("MimirExistingFeedDiscoveryIsExactOnly"); },
-    searchSpotPools: async () => { throw new Error("MimirExistingFeedDiscoveryIsExactOnly"); },
-    revalidateSelectedPools: async ({ pools, minContextSlot }) => {
-      const results = await Promise.all(pools.map((pool, index) => {
-        const entry = discovered[index];
-        if (!entry || entry.pool !== pool) throw new Error("MimirExistingPoolAuthorityMismatch");
-        return entry.discovery.revalidateSelectedPools(canonicalJson({ pools: [pool], minContextSlot } as never));
-      }));
-      return { slot: results.reduce((slot, result) => result.slot > slot ? result.slot : slot, 0n),
-        pools, freshPools: results.map(result => result.freshPools[0]!) };
-    },
-  };
+  const discovery = exactExistingPoolDiscovery(discovered);
   const dependencies = { deployment: { cluster: profile.cluster === "mainnet" ? "mainnet-beta" : profile.cluster,
     mimirProgramId: address(programId.toBase58()) }, rpc, discovery } as MimirBetaLiveDependencies;
   const loaded = await loadMimirBetaExistingLiveFeed(dependencies, discovered.map(entry => entry.pool),

@@ -13,7 +13,10 @@ import {
   MIMIR_BETA_TRANSACTION_V1_MAX_BYTES,
 } from "./transactionV1.js";
 import type { MimirBetaInstruction } from "./types.js";
-import { decodeFeedSnapshotHeader, decodeMimirBrowserCompositeSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
+import { decodeFeedSnapshotHeader, decodeLifecycleFeedConfigHeader, decodeMimirBrowserCompositeSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
+import { assertPlainSnapshotSource, verifyFeedConfigForSnapshot, verifySnapshotHeaderPolicy } from "../internal/snapshotPolicyCore.js";
+import { decodeMimirCompositeConfig } from "./codecs.js";
+import type { FeedSnapshotHeader, SnapshotPolicy } from "../types.js";
 
 export {
   buildMimirBetaComputeUnitLimitInstruction as mimirComputeUnitLimitInstruction,
@@ -32,6 +35,27 @@ export interface MimirConsumer {
   readonly maxPublicationAgeSlots?: number;
   /** The consumer's own source-activity bound, applied on chain with the feed's. */
   readonly maxSourceActivityAgeSlots?: number;
+  /** The consumer's on-chain reader policy; stored readiness applies it before `ready`. */
+  readonly readerPolicy?: MimirConsumerReaderPolicy;
+}
+
+/**
+ * Inputs of Mimir's reader beyond identity, revision and age: routeability, risk tier, counts, quality, notional vs the
+ * stored cap, quote and anchor flags. `reader: "generic"` (default) is VerifySnapshot, which rejects sources 5/6/7.
+ */
+export interface MimirConsumerReaderPolicy {
+  readonly reader?: "generic" | "mixed";
+  readonly expectedRouteabilityStatus: number;
+  readonly maxConfidenceBps: number;
+  readonly maxDispersionBps: number;
+  readonly notional: bigint;
+  readonly minSourceCount?: number;
+  readonly minVenueCount?: number;
+  readonly minCorrelationGroupCount?: number;
+  readonly minCoverageRatioBps?: number;
+  /** `VerifyFlags` bits (AllowDepegQuote, AllowNativeException, RequireTierA). */
+  readonly flags?: number;
+  readonly expectedNativeExceptionHash?: Uint8Array;
 }
 
 export interface MimirTxEstimate { readonly accounts: number; readonly bytes: number; readonly computeUnits: number }
@@ -287,6 +311,20 @@ export function mimirPublicationHeadroomSlots(data: Uint8Array, check: Omit<Mimi
   return minBig(...terms);
 }
 
+/** Mimir's reader predicates for a decoded classic snapshot; identity, revision and age are checked by the caller. */
+function readerCheck(header: FeedSnapshotHeader, r: MimirConsumerReaderPolicy, clockSlot: bigint): void {
+  if ((r.reader ?? "generic") === "generic") assertPlainSnapshotSource(header);
+  verifySnapshotHeaderPolicy(header, {
+    expectedFeedId: header.feedId, expectedPlanHash: header.sourcingPlanHash, expectedAnchorPolicyHash: header.anchorPolicyHash,
+    expectedNativeExceptionHash: r.expectedNativeExceptionHash ?? new Uint8Array(32), expectedPriceExponent: header.priceExponent,
+    clockSlot, maxSnapshotAgeSlots: Number.MAX_SAFE_INTEGER, maxSourceActivityAgeSlots: Number.MAX_SAFE_INTEGER,
+    minSourceCount: r.minSourceCount ?? 0, minVenueCount: r.minVenueCount ?? 0, minCorrelationGroupCount: r.minCorrelationGroupCount ?? 0,
+    minCoverageRatioBps: r.minCoverageRatioBps ?? 0, maxConfidenceBps: r.maxConfidenceBps, maxDispersionBps: r.maxDispersionBps,
+    notional: r.notional, expectedSnapshotRevision: header.snapshotRevision, expectedTwapRevision: 0n,
+    expectedRouteabilityStatus: r.expectedRouteabilityStatus, flags: (r.flags ?? 0) & 0b111,
+  });
+}
+
 /** Typed bindings a stored publication must carry: feed id, config revision, exponent and (classic) one of the feed's plan hashes. */
 export interface MimirPublicationBinding {
   readonly minRevision?: bigint; readonly revision?: bigint; readonly feedId?: Uint8Array; readonly configRevision?: bigint;
@@ -296,7 +334,8 @@ export interface MimirPublicationBinding {
 export type MimirPublicationVerdict =
   | { readonly ok: true; readonly publicationSlot: bigint; readonly validUntilSlot: bigint; readonly ageSlots: bigint; readonly lastUsableSlot: bigint }
   | { readonly ok: false; readonly reason: "MALFORMED" | "NOT_FRESH" | "WRONG_SOURCE" | "WRONG_CAP_MODEL" | "WRONG_REVISION" | "WRONG_BINDING" |
-      "CONFIG_MISMATCH" | "QUOTE_NOT_OK" | "STALE_ACTIVITY" | "TOO_OLD" | "EXPIRED" | "FUTURE" };
+      "CONFIG_MISMATCH" | "QUOTE_NOT_OK" | "STALE_ACTIVITY" | "TOO_OLD" | "EXPIRED" | "FUTURE" }
+  | { readonly ok: false; readonly reason: "FEED_POLICY" | "READER_POLICY"; readonly error: string };
 
 /**
  * The checks a consumer's on-chain reader enforces on a stored publication against its config: FRESH status, snapshot
@@ -308,21 +347,33 @@ export function verifyMimirPublicationForConsumer(args: Readonly<{
   data: Uint8Array; config: Uint8Array; check: Omit<MimirPublishCheck, "maxAgeSlots">; clockSlot: bigint; maxPublicationAgeSlots: number;
   consumerMaxSourceActivityAgeSlots?: number;
   expected?: MimirPublicationBinding;
+  readerPolicy?: MimirConsumerReaderPolicy;
 }>): MimirPublicationVerdict {
-  const fail = (reason: Extract<MimirPublicationVerdict, { ok: false }>["reason"]) => ({ ok: false, reason }) as const;
+  const fail = (reason: Exclude<Extract<MimirPublicationVerdict, { ok: false }>["reason"], "FEED_POLICY" | "READER_POLICY">) => ({ ok: false, reason }) as const;
   const { data, config, check, clockSlot: c } = args;
   const composite = check.kind === "composite-csp";
   try { if (composite) decodeMimirBrowserCompositeSnapshotHeader(data); else decodeFeedSnapshotHeader(data); } catch { return fail("MALFORMED"); }
   let cfg: { lifecycleOk: boolean; revision: bigint; epoch: bigint; exponent: number; maxSnapshotAgeSlots: number; maxSourceActivityAgeSlots?: number };
+  let feedCheck: () => void, readerPolicyCheck: () => void = () => {};
   try {
     if (composite) {
-      if (config.length < 224) return fail("MALFORMED");
-      cfg = { lifecycleOk: config[116] === 1, revision: u64(config, 168), epoch: u64(config, 160), exponent: view(config).getInt32(112, true),
+      decodeMimirCompositeConfig(config);
+      const header = decodeMimirBrowserCompositeSnapshotHeader(data);
+      cfg = { lifecycleOk: true, revision: u64(config, 168), epoch: u64(config, 160), exponent: view(config).getInt32(112, true),
         maxSnapshotAgeSlots: view(config).getUint16(120, true) };
+      feedCheck = () => { if (!same(header.componentSetHash, 0, config, 128)) throw new Error("FeedConfigPolicyMismatch"); };
+      const r = args.readerPolicy;
+      if (r) readerPolicyCheck = () => {
+        if (header.routeabilityStatus !== r.expectedRouteabilityStatus) throw new Error("InvalidRouteability");
+        if (header.confidenceBps > r.maxConfidenceBps) throw new Error("ConfidenceTooWide");
+        if (header.dispersionBps > r.maxDispersionBps) throw new Error("DispersionTooWide");
+      };
     } else {
-      const feed = decodeMimirBetaLiveFeed(config);
+      const feed = decodeMimirBetaLiveFeed(config), lifecycle = decodeLifecycleFeedConfigHeader(config), header = decodeFeedSnapshotHeader(data);
       cfg = { lifecycleOk: feed.lifecycleState === 3, revision: feed.feedConfigRevision, epoch: feed.registryEpoch, exponent: feed.priceExponent,
         maxSnapshotAgeSlots: feed.maxSnapshotAgeSlots, maxSourceActivityAgeSlots: feed.maxSourceActivityAgeSlots };
+      feedCheck = () => verifyFeedConfigForSnapshot(lifecycle, header, { expectedFeedId: lifecycle.feedId, clockSlot: c } as SnapshotPolicy);
+      if (args.readerPolicy) readerPolicyCheck = () => readerCheck(header, args.readerPolicy!, c);
     }
   } catch { return fail("MALFORMED"); }
   if (!same(data, 16, config, 16)) return fail("CONFIG_MISMATCH");
@@ -354,6 +405,9 @@ export function verifyMimirPublicationForConsumer(args: Readonly<{
       if (c < a || c - a > BigInt(args.consumerMaxSourceActivityAgeSlots)) return fail("STALE_ACTIVITY");
       lastUsable = minBig(lastUsable, a + BigInt(args.consumerMaxSourceActivityAgeSlots));
     }
+  }
+  for (const [reason, run] of [["FEED_POLICY", feedCheck], ["READER_POLICY", readerPolicyCheck]] as const) {
+    try { run(); } catch (error) { return { ok: false, reason, error: String((error as Error)?.message) }; }
   }
   return { ok: true, publicationSlot: p, validUntilSlot: v, ageSlots: c - p, lastUsableSlot: lastUsable };
 }
@@ -445,7 +499,7 @@ async function storedReadiness(args: AssessMimirRefreshArgs, k: number): Promise
   const [snap, config, clock] = read.value.map((x) => x ? fromBase64(x.data[0]) : null);
   if (!snap || !config || !clock || clock.length < 8) return null;
   const verdict = verifyMimirPublicationForConsumer({ data: snap, config, check: publication.check, clockSlot: u64(clock, 0), maxPublicationAgeSlots: k,
-    expected: publication.expected,
+    expected: publication.expected, ...(args.consumer.readerPolicy ? { readerPolicy: args.consumer.readerPolicy } : {}),
     ...(args.consumer.maxSourceActivityAgeSlots !== undefined ? { consumerMaxSourceActivityAgeSlots: args.consumer.maxSourceActivityAgeSlots } : {}) });
   if (!verdict.ok || mimirPublicationHeadroomSlots(snap, publication.check, { ...publication.ageLimits,
     ...(args.consumer.maxSourceActivityAgeSlots !== undefined ? { consumerMaxSourceActivityAgeSlots: args.consumer.maxSourceActivityAgeSlots } : {}) }) < BigInt(k)) return null;

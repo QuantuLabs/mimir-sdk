@@ -203,7 +203,7 @@ console.log("refreshPlanner tests passed");
 {
   const { assessMimirRefresh, mimirSampledRefreshReadiness, mimirReadinessFromBuildError,
     mimirPublicationHeadroomSlots, assertMimirPublicationSupportsK, verifyMimirPublicationForConsumer } = await import("../src/beta/refreshPlanner.js");
-  const { buildTestSnapshotHeader } = await import("../src/fixtures.js");
+  const { buildTestSnapshotHeader, buildTestFeedConfigHeader } = await import("../src/fixtures.js");
   const { initialMimirSampledReadiness } = await import("../src/internal/sampledTemporalCore.js");
   const rpc = (err: unknown, accounts: readonly (Uint8Array | null)[] = [null, null, null]) => ({
     getLatestBlockhash: () => ({ send: async () => ({ value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1n } }) }),
@@ -264,7 +264,7 @@ console.log("refreshPlanner tests passed");
   const feedId = new Uint8Array(32).fill(9);
   const feedConfig = (lifecycle = 3, revision = 3n) => {
     const data = new Uint8Array(352); const dv = new DataView(data.buffer);
-    data.set(Buffer.from("MIMIRCFG")); dv.setUint16(8, 1, true); dv.setUint16(10, 352, true); data.set(feedId, 16); data.fill(1, 48, 80); data.fill(2, 80, 112);
+    data.set(buildTestFeedConfigHeader()); dv.setUint16(8, 1, true); dv.setUint16(10, 352, true); data.set(feedId, 16); data.fill(1, 48, 80); data.fill(2, 80, 112);
     dv.setInt32(112, -8, true); data[117] = lifecycle; dv.setUint16(130, 150, true); dv.setUint16(132, 150, true);
     dv.setBigUint64(296, revision, true); dv.setBigUint64(304, 5n, true); data.fill(3, 320, 352);
     return data;
@@ -274,6 +274,8 @@ console.log("refreshPlanner tests passed");
     data.set(feedId, 16); dv.setBigUint64(80, 5n, true); dv.setBigUint64(88, 3n, true); dv.setInt32(196, -8, true); dv.setUint16(420, 2, true);
     dv.setBigUint64(96, 7n, true); data[104] = status; data[107] = src; dv.setBigUint64(116, p, true); dv.setBigUint64(124, v, true); dv.setBigUint64(156, a, true);
     data[257] = quote;
+    const price = dv.getBigUint64(200, true);
+    dv.setBigUint64(216, price * 9985n / 10000n, true); dv.setBigUint64(232, (price * 10015n + 9999n) / 10000n, true);
     return data;
   };
   const c2 = { ...check, expectedSnapshotSource: 2, capModelVersionOffset: 420, expectedCapModelVersion: 2 } as const;
@@ -292,8 +294,15 @@ console.log("refreshPlanner tests passed");
     dv.setBigUint64(112, p, true); dv.setBigUint64(120, v, true); dv.setBigUint64(144, p, true); dv.setInt32(160, -6, true);
     return data;
   };
-  const ccfg = new Uint8Array(1024); { const dv = new DataView(ccfg.buffer); ccfg.set(feedId, 16); dv.setInt32(112, -6, true); ccfg[116] = 1;
-    dv.setUint16(120, 150, true); dv.setBigUint64(160, 5n, true); dv.setBigUint64(168, 2n, true); }
+  const ccfg = await (async () => {
+    const out = new Uint8Array(624), dv = new DataView(out.buffer);
+    out.set(Buffer.from("MIMIRCFC")); dv.setUint16(10, 624, true); out.set(feedId, 16); out.fill(3, 48, 80); out.fill(4, 80, 112);
+    dv.setInt32(112, -6, true); out[116] = 1; out[117] = 4; out[119] = 1; dv.setUint16(120, 150, true); dv.setUint16(122, 1, true);
+    out.fill(1, 128, 160); dv.setBigUint64(160, 5n, true); dv.setBigUint64(168, 2n, true); dv.setBigUint64(176, 1n, true);
+    out.fill(5, 224, 288); dv.setBigUint64(288, 1n, true);
+    const { encodeMimirCompositeV1 } = await import("../src/beta/codecs.js");
+    return encodeMimirCompositeV1(out, key(), "INDEX");
+  })();
   assert.equal(mimirPublicationHeadroomSlots(csp(), ccheck), 5n);
   assert.throws(() => assertMimirPublicationSupportsK(csp(), ccheck, 6), /PUBLICATION_AGE_UNSUPPORTED/);
   assert.equal(assertMimirPublicationSupportsK(snap(2, 1000n, 1150n, 900n), c2, 50, { maxSourceActivityAgeSlots: 150 }), 50n);
