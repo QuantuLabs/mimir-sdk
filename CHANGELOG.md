@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (breaking)
+## 0.3.0 (breaking)
 
 ### Renamed public symbols (no aliases)
 
@@ -47,3 +47,10 @@ Wire bytes, account offsets and the hash domain value are unchanged.
   checks activity, quote status, config lifecycle/revision/registry epoch and optional feed id/exponent/plan hash, and never throws.
   `bindings` is replaced by `expected.feedId`/`priceExponent`/`planHash`.
 - `needs-full-refresh` carries only `plan`. `assessMimirRefresh` reports `ready` from the stored publication before building.
+- `verifyMimirPublicationForConsumer` decodes the publication with the canonical snapshot/CSP schema decoder (magic, version,
+  header length) and accepts `expected.configRevision` and a list of plan hashes. `MimirRefreshGroupBuilder.publication` must
+  return `expected` with `feedId` and `configRevision`; readiness refuses publications or configs not owned by `programId`.
+- `MimirRefreshGroupBuilder.warmingRecovery` (set by `createMimirRefreshGroupBuilder`) classifies sampled warming as
+  `needs-spaced-refreshes` by default.
+- Composite CPMM components publish a spot-only tag 77 (no native observation account).
+- Rent-exempt amounts are read from the Rent sysvar.

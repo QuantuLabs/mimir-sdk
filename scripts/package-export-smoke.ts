@@ -213,6 +213,18 @@ for (const exportName of forbiddenFunctionExports) {
 
 for (const [format, rootSdk] of [["ESM", sdk], ["CJS", cjsSdk]] as const) {
   for (const exportName of [
+    "MANIPULATION_COST_VECTOR_HASH_DOMAIN",
+    "evaluateManipulationCostVector",
+    "computeManipulationCostVectorHash",
+    "normalizeManipulationCostVectorValue",
+    "stringifyManipulationCostVectorReport",
+  ]) {
+    if (exportName in rootSdk) throw new Error(`${format} removed export is present: ${exportName}`);
+  }
+}
+
+for (const [format, rootSdk] of [["ESM", sdk], ["CJS", cjsSdk]] as const) {
+  for (const exportName of [
     "encodeCreateCompositeFeedConfigV1Data",
     "createCompositeFeedConfigV1Instruction",
     "INIT_FEED_TWAP_FROM_RINGS_TAG",
