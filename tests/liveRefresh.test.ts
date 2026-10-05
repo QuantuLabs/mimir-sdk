@@ -140,8 +140,8 @@ function recurringNativeFixture(adapterType: number, mutateSnapshot?: (data: Buf
       const safetyFactor = data[OFFSETS.riskTier] === 3 ? 6 : data[OFFSETS.riskTier] === 2 ? 8 : 10;
       writeU128(data, OFFSETS.attackerSetEconLossFloorNative, 250_000n);
       writeU128(data, OFFSETS.attackerSetCapitalRequiredFloorNative, 6_000n);
-      writeU128(data, OFFSETS.manipulationCostFloor, 250_000n);
-      writeU128(data, OFFSETS.maxRecommendedNotional,
+      writeU128(data, OFFSETS.attackerSetFeeLossFloorMirror, 250_000n);
+      writeU128(data, OFFSETS.bandCapitalNotional,
         6_000n * 10_000n / BigInt(CAP_MODEL_ECON_LOSS_BAND_BPS) / BigInt(safetyFactor));
       data[OFFSETS.attackerSetSourceCount] = 1;
       data[OFFSETS.effectiveSourceCount] = 1;
@@ -277,10 +277,10 @@ const accounts = new Map<string, AccountInfo<Buffer>>([
         data[OFFSETS.correlationGroupCount] = 1;
         writeU128(data, OFFSETS.attackerSetEconLossFloorNative, 250_000n);
         writeU128(data, OFFSETS.attackerSetCapitalRequiredFloorNative, 6_000n);
-        writeU128(data, OFFSETS.manipulationCostFloor, 250_000n);
+        writeU128(data, OFFSETS.attackerSetFeeLossFloorMirror, 250_000n);
         writeU128(
           data,
-          OFFSETS.maxRecommendedNotional,
+          OFFSETS.bandCapitalNotional,
           6_000n * 10_000n / BigInt(CAP_MODEL_ECON_LOSS_BAND_BPS) / 6n,
         );
         data[OFFSETS.attackerSetSourceCount] = 1;
@@ -397,10 +397,10 @@ async function buildStalePriorPlan(args: {
           data[OFFSETS.correlationGroupCount] = 1;
           writeU128(data, OFFSETS.attackerSetEconLossFloorNative, 250_000n);
           writeU128(data, OFFSETS.attackerSetCapitalRequiredFloorNative, 6_000n);
-          writeU128(data, OFFSETS.manipulationCostFloor, 250_000n);
+          writeU128(data, OFFSETS.attackerSetFeeLossFloorMirror, 250_000n);
           writeU128(
             data,
-            OFFSETS.maxRecommendedNotional,
+            OFFSETS.bandCapitalNotional,
             6_000n * 10_000n / BigInt(CAP_MODEL_ECON_LOSS_BAND_BPS) / 6n,
           );
           data[OFFSETS.attackerSetSourceCount] = 1;

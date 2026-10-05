@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 
 const U128_MAX = (1n << 128n) - 1n;
 
-export const MANIPULATION_COST_VECTOR_HASH_DOMAIN =
+export const FEE_LOSS_VECTOR_HASH_DOMAIN =
   "MIMIR_MANIPULATION_COST_VECTOR_V1";
 
-export interface ManipulationCostVectorSource {
+export interface FeeLossVectorSource {
   sourceId: string;
   adapterType: number;
   fixtureHash?: string | null;
@@ -19,8 +19,8 @@ export interface ManipulationCostVectorSource {
   productionPriorityBlockingReasons?: readonly string[];
 }
 
-export interface EvaluateManipulationCostVectorArgs {
-  sources: readonly ManipulationCostVectorSource[];
+export interface EvaluateFeeLossVectorArgs {
+  sources: readonly FeeLossVectorSource[];
   acceptedNotional: bigint;
   manipulationSafetyFactor?: number;
   minSourceCount?: number;
@@ -32,7 +32,7 @@ export interface EvaluateManipulationCostVectorArgs {
   requireProductionPrioritySources?: boolean;
 }
 
-export type ManipulationCostVectorFailureCode =
+export type FeeLossVectorFailureCode =
   | "SourceCountTooLow"
   | "WeightSumMismatch"
   | "SourceWeightTooHigh"
@@ -44,24 +44,24 @@ export type ManipulationCostVectorFailureCode =
   | "SourceNotProductionPriority"
   | "DuplicateFixtureHash";
 
-export interface ManipulationCostVectorFailure {
-  code: ManipulationCostVectorFailureCode;
+export interface FeeLossVectorFailure {
+  code: FeeLossVectorFailureCode;
   sourceId?: string;
   group?: number;
   actual?: bigint | number | string;
   required?: bigint | number | string;
 }
 
-export interface ManipulationCostGroupSummary {
+export interface FeeLossGroupSummary {
   group: number;
   weightBps: number;
   sourceCount: number;
   weightedEconomicLossFloor: bigint;
 }
 
-export interface ManipulationCostVectorEvaluation {
+export interface FeeLossVectorEvaluation {
   eligible: boolean;
-  failures: ManipulationCostVectorFailure[];
+  failures: FeeLossVectorFailure[];
   sourceCount: number;
   totalWeightBps: number;
   venueGroupCount: number;
@@ -70,24 +70,24 @@ export interface ManipulationCostVectorEvaluation {
   economicLossFloorMin: bigint;
   weightedEconomicLossFloor: bigint;
   requiredEconomicLossFloor: bigint;
-  correlationGroups: ManipulationCostGroupSummary[];
+  correlationGroups: FeeLossGroupSummary[];
 }
 
 function assertU128(value: bigint): void {
   if (typeof value !== "bigint" || value < 0n || value > U128_MAX) {
-    throw new Error("InvalidManipulationCostVector");
+    throw new Error("InvalidFeeLossVector");
   }
 }
 
 function assertBps(value: number): void {
   if (!Number.isInteger(value) || value <= 0 || value > 10_000) {
-    throw new Error("InvalidManipulationCostVector");
+    throw new Error("InvalidFeeLossVector");
   }
 }
 
 function assertGroup(value: number): void {
   if (!Number.isInteger(value) || value < 0 || value > 65_535) {
-    throw new Error("InvalidManipulationCostVector");
+    throw new Error("InvalidFeeLossVector");
   }
 }
 
@@ -98,45 +98,45 @@ function assertSourceId(value: string): void {
     value.length > 128 ||
     !/^[\x20-\x7e]+$/.test(value)
   ) {
-    throw new Error("InvalidManipulationCostVector");
+    throw new Error("InvalidFeeLossVector");
   }
 }
 
 function normalizeSha256Hex(value: string | null | undefined): string | null {
   if (value == null) return null;
   if (!/^[0-9a-f]{64}$/.test(value)) {
-    throw new Error("InvalidManipulationCostVector");
+    throw new Error("InvalidFeeLossVector");
   }
   return value;
 }
 
-function normalizeManipulationCostVectorValue(value: unknown): unknown {
+function normalizeFeeLossVectorValue(value: unknown): unknown {
   if (typeof value === "bigint") return value.toString();
   if (value instanceof Uint8Array) return Buffer.from(value).toString("hex");
   if (Array.isArray(value)) {
-    return value.map((entry) => normalizeManipulationCostVectorValue(entry));
+    return value.map((entry) => normalizeFeeLossVectorValue(entry));
   }
   if (value != null && typeof value === "object") {
     const source = value as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(source).sort()) {
-      out[key] = normalizeManipulationCostVectorValue(source[key]);
+      out[key] = normalizeFeeLossVectorValue(source[key]);
     }
     return out;
   }
   return value;
 }
 
-export function stringifyManipulationCostVectorReport(report: unknown): string {
-  return `${JSON.stringify(normalizeManipulationCostVectorValue(report), null, 2)}\n`;
+export function stringifyFeeLossVectorReport(report: unknown): string {
+  return `${JSON.stringify(normalizeFeeLossVectorValue(report), null, 2)}\n`;
 }
 
-export function computeManipulationCostVectorHash(value: unknown): string {
+export function computeFeeLossVectorHash(value: unknown): string {
   const hasher = createHash("sha256");
-  hasher.update(MANIPULATION_COST_VECTOR_HASH_DOMAIN, "ascii");
+  hasher.update(FEE_LOSS_VECTOR_HASH_DOMAIN, "ascii");
   hasher.update(Buffer.from([0]));
   hasher.update(
-    JSON.stringify(normalizeManipulationCostVectorValue(value)),
+    JSON.stringify(normalizeFeeLossVectorValue(value)),
     "utf8",
   );
   return hasher.digest("hex");
@@ -148,11 +148,11 @@ function weightedFloor(value: bigint, weightBps: number): bigint {
   return (value * BigInt(weightBps)) / 10_000n;
 }
 
-export function evaluateManipulationCostVector(
-  args: EvaluateManipulationCostVectorArgs,
-): ManipulationCostVectorEvaluation {
+export function evaluateFeeLossVector(
+  args: EvaluateFeeLossVectorArgs,
+): FeeLossVectorEvaluation {
   if (!Array.isArray(args.sources) || args.sources.length === 0) {
-    throw new Error("InvalidManipulationCostVector");
+    throw new Error("InvalidFeeLossVector");
   }
   assertU128(args.acceptedNotional);
   const manipulationSafetyFactor = args.manipulationSafetyFactor ?? 10;
@@ -160,11 +160,11 @@ export function evaluateManipulationCostVector(
     !Number.isInteger(manipulationSafetyFactor) ||
     manipulationSafetyFactor <= 0
   ) {
-    throw new Error("InvalidManipulationCostVector");
+    throw new Error("InvalidFeeLossVector");
   }
   const minSourceCount = args.minSourceCount ?? 4;
   if (!Number.isInteger(minSourceCount) || minSourceCount <= 0) {
-    throw new Error("InvalidManipulationCostVector");
+    throw new Error("InvalidFeeLossVector");
   }
   const minVenueGroupCount = args.minVenueGroupCount ?? 3;
   const minCorrelationGroupCount = args.minCorrelationGroupCount ?? 3;
@@ -174,7 +174,7 @@ export function evaluateManipulationCostVector(
     !Number.isInteger(minCorrelationGroupCount) ||
     minCorrelationGroupCount <= 0
   ) {
-    throw new Error("InvalidManipulationCostVector");
+    throw new Error("InvalidFeeLossVector");
   }
   const maxSingleSourceWeightBps = args.maxSingleSourceWeightBps ?? 3_500;
   const maxCorrelationGroupWeightBps =
@@ -185,7 +185,7 @@ export function evaluateManipulationCostVector(
     args.acceptedNotional * BigInt(manipulationSafetyFactor);
   assertU128(requiredEconomicLossFloor);
 
-  const failures: ManipulationCostVectorFailure[] = [];
+  const failures: FeeLossVectorFailure[] = [];
   const seenSources = new Set<string>();
   const seenFixtureHashes = new Map<string, string>();
   const venueGroups = new Set<number>();
@@ -200,7 +200,7 @@ export function evaluateManipulationCostVector(
   for (const source of args.sources) {
     assertSourceId(source.sourceId);
     if (seenSources.has(source.sourceId)) {
-      throw new Error("InvalidManipulationCostVector");
+      throw new Error("InvalidFeeLossVector");
     }
     seenSources.add(source.sourceId);
     if (
@@ -208,7 +208,7 @@ export function evaluateManipulationCostVector(
       source.adapterType < 0 ||
       source.adapterType > 255
     ) {
-      throw new Error("InvalidManipulationCostVector");
+      throw new Error("InvalidFeeLossVector");
     }
     const fixtureHash = normalizeSha256Hex(source.fixtureHash);
     if (fixtureHash != null) {
@@ -233,17 +233,17 @@ export function evaluateManipulationCostVector(
       source.executableOnchainAdapter != null &&
       typeof source.executableOnchainAdapter !== "boolean"
     ) {
-      throw new Error("InvalidManipulationCostVector");
+      throw new Error("InvalidFeeLossVector");
     }
     if (
       source.productionPriorityEligible != null &&
       typeof source.productionPriorityEligible !== "boolean"
     ) {
-      throw new Error("InvalidManipulationCostVector");
+      throw new Error("InvalidFeeLossVector");
     }
     if (source.productionPriorityBlockingReasons != null) {
       if (!Array.isArray(source.productionPriorityBlockingReasons)) {
-        throw new Error("InvalidManipulationCostVector");
+        throw new Error("InvalidFeeLossVector");
       }
       for (const reason of source.productionPriorityBlockingReasons) {
         assertSourceId(reason);

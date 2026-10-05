@@ -248,8 +248,8 @@ export interface AuthenticatedMimirFeedSnapshotV1 extends AuthenticatedAccountFa
   venueCount: number;
   correlationGroupCount: number;
   quoteStatus: number;
-  maxRecommendedNotional: bigint;
-  manipulationCostFloor: bigint;
+  bandCapitalNotional: bigint;
+  attackerSetFeeLossFloorMirror: bigint;
   attackerSetEconLossFloorNative: bigint;
   attackerSetCapitalRequiredFloorNative: bigint;
   config: AuthenticatedMimirFeedConfigV1;
@@ -335,8 +335,8 @@ export function verifyMimirFeedSnapshotV1(
     venueCount: decoded.venueCount,
     correlationGroupCount: decoded.correlationGroupCount,
     quoteStatus: decoded.quoteStatus,
-    maxRecommendedNotional: decoded.maxRecommendedNotional,
-    manipulationCostFloor: decoded.manipulationCostFloor,
+    bandCapitalNotional: decoded.bandCapitalNotional,
+    attackerSetFeeLossFloorMirror: decoded.attackerSetFeeLossFloorMirror,
     attackerSetEconLossFloorNative: decoded.attackerSetEconLossFloorNative,
     attackerSetCapitalRequiredFloorNative: decoded.attackerSetCapitalRequiredFloorNative,
     config,

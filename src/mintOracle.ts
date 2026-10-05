@@ -227,7 +227,7 @@ interface RpcMintOracleMarketEvidence {
   spreadBps?: number;
   confidenceBps?: number;
   liquidityAgeSlots?: bigint;
-  manipulationCostFloorNative?: bigint;
+  feeLossFloorNative?: bigint;
   retainedObservationCount?: number;
   lastObservationSlot?: bigint;
 }
@@ -328,7 +328,7 @@ export interface MintOracleDiscoveredPool {
   spreadBps?: number;
   confidenceBps?: number;
   liquidityAgeSlots?: bigint;
-  manipulationCostFloorNative?: bigint;
+  feeLossFloorNative?: bigint;
   retainedObservationCount?: number;
   lastObservationSlot?: bigint;
   label?: string;
@@ -460,7 +460,7 @@ export interface MintOracleLongTailPolicy {
   minLiquidityUsd?: number;
   minDepthTo50BpsUsd?: number;
   minLiquidityAgeSlots?: bigint;
-  minManipulationCostFloorNative?: bigint;
+  minFeeLossFloorNative?: bigint;
   minRetainedObservationCount?: number;
   maxDominantSourceWeightBps?: number;
   maxSpreadBps?: number;
@@ -475,7 +475,7 @@ export interface MintOracleLongTailMetrics {
   liquidityUsdMin: number | null;
   depthTo50BpsUsdMin: number | null;
   liquidityAgeSlotsMin: bigint | null;
-  manipulationCostFloorNativeMin: bigint | null;
+  feeLossFloorNativeMin: bigint | null;
   retainedObservationCountMin: number | null;
   dominantSourceWeightBps: number;
   spreadBpsMax: number | null;
@@ -717,7 +717,7 @@ function tagRpcMintOracleDiscoveryEvidence<T extends MintOracleDiscoveredPool>(
     spreadBps: snapshot.spreadBps,
     confidenceBps: snapshot.confidenceBps,
     liquidityAgeSlots: snapshot.liquidityAgeSlots,
-    manipulationCostFloorNative: snapshot.manipulationCostFloorNative,
+    feeLossFloorNative: snapshot.feeLossFloorNative,
     retainedObservationCount: snapshot.retainedObservationCount,
     lastObservationSlot: snapshot.lastObservationSlot,
   });
@@ -1005,8 +1005,8 @@ export function evaluateMintOracleLongTailPools(args: {
   const liquidityAgeSlotsMin = minDefinedBigInt(
     marketEvidence.map((evidence) => evidence.liquidityAgeSlots),
   );
-  const manipulationCostFloorNativeMin = minDefinedBigInt(
-    marketEvidence.map((evidence) => evidence.manipulationCostFloorNative),
+  const feeLossFloorNativeMin = minDefinedBigInt(
+    marketEvidence.map((evidence) => evidence.feeLossFloorNative),
   );
   const retainedObservationCountMin = minDefinedNumber(
     marketEvidence.map((evidence) => evidence.retainedObservationCount),
@@ -1030,7 +1030,7 @@ export function evaluateMintOracleLongTailPools(args: {
     liquidityUsdMin,
     depthTo50BpsUsdMin,
     liquidityAgeSlotsMin,
-    manipulationCostFloorNativeMin,
+    feeLossFloorNativeMin,
     retainedObservationCountMin,
     dominantSourceWeightBps,
     spreadBpsMax,
@@ -1100,11 +1100,11 @@ export function evaluateMintOracleLongTailPools(args: {
     flag("BOOTSTRAP_LIQUIDITY");
   }
   if (
-    manipulationCostFloorNativeMin === null ||
-    (policy.minManipulationCostFloorNative !== undefined &&
-      manipulationCostFloorNativeMin < policy.minManipulationCostFloorNative)
+    feeLossFloorNativeMin === null ||
+    (policy.minFeeLossFloorNative !== undefined &&
+      feeLossFloorNativeMin < policy.minFeeLossFloorNative)
   ) {
-    flag("MANIPULATION_COST_LOW", "manipulation-cost floor is missing or below policy");
+    flag("FEE_LOSS_FLOOR_LOW", "manipulation-cost floor is missing or below policy");
   }
   if (
     policy.maxDominantSourceWeightBps !== undefined &&
@@ -1139,7 +1139,7 @@ export function evaluateMintOracleLongTailPools(args: {
     sourceCount > 0 &&
     !flagNames.includes("UNKNOWN_VENUE_COUNT") &&
     !flagNames.includes("UNKNOWN_DEPTH") &&
-    !flagNames.includes("MANIPULATION_COST_LOW");
+    !flagNames.includes("FEE_LOSS_FLOOR_LOW");
 
   return {
     marketFlags,
@@ -3467,7 +3467,7 @@ function selectedPoolScore(selection: SelectedMintOraclePools): number {
   );
   const manipulationScore = positiveBigIntMetricScore(
     minDefinedBigInt(
-      routeEvidence.map((evidence) => evidence.manipulationCostFloorNative),
+      routeEvidence.map((evidence) => evidence.feeLossFloorNative),
     ),
     8,
   );

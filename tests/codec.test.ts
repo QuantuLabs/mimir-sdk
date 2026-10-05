@@ -108,11 +108,11 @@ import {
   computeRouteableDepthTraversalHash,
   computeRouteableDepthTraversalSetHash,
   computeRouteableDepthRangeEvidenceHash,
-  computeManipulationCostVectorHash,
+  computeFeeLossVectorHash,
   evaluateRouteableDepthEvidence,
-  evaluateManipulationCostVector,
+  evaluateFeeLossVector,
   stringifyRouteableDepthRangeEvidenceReport,
-  stringifyManipulationCostVectorReport,
+  stringifyFeeLossVectorReport,
   
   
   CONFIG_OFFSETS,
@@ -309,7 +309,7 @@ import {
   ROUTEABLE_DEPTH_RANGE_EVIDENCE_HASH_DOMAIN,
   ROUTEABLE_DEPTH_TRAVERSAL_HASH_DOMAIN,
   ROUTEABLE_DEPTH_TRAVERSAL_SET_HASH_DOMAIN,
-  MANIPULATION_COST_VECTOR_HASH_DOMAIN,
+  FEE_LOSS_VECTOR_HASH_DOMAIN,
   MINT_ORACLE_MARKET_FLAGS,
   
   
@@ -951,7 +951,7 @@ const mintOracleLongTailEvaluation = evaluateMintOracleLongTailPools({
       liquidityUsd: 2_500,
       depthTo50BpsUsd: 300,
       liquidityAgeSlots: 12n,
-      manipulationCostFloorNative: 90n,
+      feeLossFloorNative: 90n,
       retainedObservationCount: 2,
       maxSourceWeightBps: 10_000,
       spreadBps: 180,
@@ -965,7 +965,7 @@ const mintOracleLongTailEvaluation = evaluateMintOracleLongTailPools({
     minLiquidityUsd: 50_000,
     minDepthTo50BpsUsd: 10_000,
     minLiquidityAgeSlots: 1_000n,
-    minManipulationCostFloorNative: 10_000n,
+    minFeeLossFloorNative: 10_000n,
     minRetainedObservationCount: 16,
     maxDominantSourceWeightBps: 6_000,
     maxSpreadBps: 100,
@@ -994,7 +994,7 @@ assert.equal(
 );
 assert.equal(
   (mintOracleLongTailEvaluation.marketFlags &
-    MINT_ORACLE_MARKET_FLAGS.MANIPULATION_COST_LOW) !==
+    MINT_ORACLE_MARKET_FLAGS.FEE_LOSS_FLOOR_LOW) !==
     0,
   true,
 );
@@ -1321,7 +1321,7 @@ const selectedMintOracleLongTailPools = selectMintOraclePools({
   longTailPolicy: {
     minSourceCount: 3,
     minVenueCount: 3,
-    minManipulationCostFloorNative: 1n,
+    minFeeLossFloorNative: 1n,
   },
 });
 assert.ok(selectedMintOracleLongTailPools.longTailEvaluation);
@@ -2740,15 +2740,15 @@ assert.throws(
   /InvalidCapModel/,
 );
 
-const inconsistentManipulationCostFloor = decodeFeedSnapshotHeader(
+const inconsistentAttackerSetFeeLossFloorMirror = decodeFeedSnapshotHeader(
   buildTestSnapshotHeader((data) => {
-    writeTestU128(data, OFFSETS.manipulationCostFloor, 600_001n);
+    writeTestU128(data, OFFSETS.attackerSetFeeLossFloorMirror, 600_001n);
   }),
 );
 assert.throws(
   () =>
     verifySnapshotHeader(
-      inconsistentManipulationCostFloor,
+      inconsistentAttackerSetFeeLossFloorMirror,
       defaultTestSnapshotPolicy(),
     ),
   /InvalidCapModel/,
@@ -2756,14 +2756,14 @@ assert.throws(
 
 const roundedCapitalDerivedCap = decodeFeedSnapshotHeader(
   buildTestSnapshotHeader((data) => {
-    writeTestU128(data, OFFSETS.manipulationCostFloor, 600_001n);
+    writeTestU128(data, OFFSETS.attackerSetFeeLossFloorMirror, 600_001n);
     writeTestU128(data, OFFSETS.attackerSetEconLossFloorNative, 600_001n);
     writeTestU128(data, OFFSETS.attackerSetCapitalRequiredFloorNative, 15_001n);
-    writeTestU128(data, OFFSETS.maxRecommendedNotional, 500_033n);
+    writeTestU128(data, OFFSETS.bandCapitalNotional, 500_033n);
   }),
 );
 assert.equal(
-  roundedCapitalDerivedCap.manipulationCostFloor,
+  roundedCapitalDerivedCap.attackerSetFeeLossFloorMirror,
   roundedCapitalDerivedCap.attackerSetEconLossFloorNative,
 );
 verifySnapshotHeader(roundedCapitalDerivedCap, {
@@ -2780,7 +2780,7 @@ assert.throws(
             OFFSETS.attackerSetCapitalRequiredFloorNative,
             15_001n,
           );
-          writeTestU128(data, OFFSETS.maxRecommendedNotional, 500_032n);
+          writeTestU128(data, OFFSETS.bandCapitalNotional, 500_032n);
         }),
       ),
       defaultTestSnapshotPolicy(),
@@ -2801,7 +2801,7 @@ verifySnapshotHeader(
       );
       writeTestU128(
         data,
-        OFFSETS.maxRecommendedNotional,
+        OFFSETS.bandCapitalNotional,
         maxNonOverflowDerivedNotional,
       );
     }),
@@ -2813,7 +2813,7 @@ assert.throws(
     verifySnapshotHeader(
       decodeFeedSnapshotHeader(
         buildTestSnapshotHeader((data) => {
-          writeTestU128(data, OFFSETS.maxRecommendedNotional, 500_001n);
+          writeTestU128(data, OFFSETS.bandCapitalNotional, 500_001n);
         }),
       ),
       defaultTestSnapshotPolicy(),
@@ -2832,7 +2832,7 @@ assert.throws(
           );
           writeTestU128(
             data,
-            OFFSETS.maxRecommendedNotional,
+            OFFSETS.bandCapitalNotional,
             testU128Max,
           );
         }),
@@ -5137,7 +5137,7 @@ const tierAStructuredAnchorPolicy = {
 const tierAStructuredAnchorPolicyHash = computeTierAAnchorPolicyHash(
   tierAStructuredAnchorPolicy,
 );
-const manipulationCostVectorSources = [
+const feeLossVectorSources = [
   {
     sourceId: "orca-whirlpool-tick-array-v1",
     adapterType: SourceAdapterType.OrcaWhirlpool,
@@ -5196,8 +5196,8 @@ const manipulationCostVectorSources = [
     ],
   },
 ];
-const passingManipulationCostVector = evaluateManipulationCostVector({
-  sources: manipulationCostVectorSources,
+const passingFeeLossVector = evaluateFeeLossVector({
+  sources: feeLossVectorSources,
   acceptedNotional: 10_000n,
   manipulationSafetyFactor: 10,
   minSourceCount: 4,
@@ -5207,21 +5207,21 @@ const passingManipulationCostVector = evaluateManipulationCostVector({
   maxCorrelationGroupWeightBps: 2_500,
 });
 assert.equal(
-  MANIPULATION_COST_VECTOR_HASH_DOMAIN,
+  FEE_LOSS_VECTOR_HASH_DOMAIN,
   "MIMIR_MANIPULATION_COST_VECTOR_V1",
 );
-assert.equal(passingManipulationCostVector.eligible, true);
-assert.equal(passingManipulationCostVector.failures.length, 0);
-assert.equal(passingManipulationCostVector.sourceCount, 4);
-assert.equal(passingManipulationCostVector.totalWeightBps, 10_000);
-assert.equal(passingManipulationCostVector.venueGroupCount, 4);
-assert.equal(passingManipulationCostVector.correlationGroupCount, 4);
-assert.equal(passingManipulationCostVector.capitalRequiredFloorMin, 120_000n);
-assert.equal(passingManipulationCostVector.economicLossFloorMin, 120_000n);
-assert.equal(passingManipulationCostVector.weightedEconomicLossFloor, 135_000n);
-assert.equal(passingManipulationCostVector.requiredEconomicLossFloor, 100_000n);
+assert.equal(passingFeeLossVector.eligible, true);
+assert.equal(passingFeeLossVector.failures.length, 0);
+assert.equal(passingFeeLossVector.sourceCount, 4);
+assert.equal(passingFeeLossVector.totalWeightBps, 10_000);
+assert.equal(passingFeeLossVector.venueGroupCount, 4);
+assert.equal(passingFeeLossVector.correlationGroupCount, 4);
+assert.equal(passingFeeLossVector.capitalRequiredFloorMin, 120_000n);
+assert.equal(passingFeeLossVector.economicLossFloorMin, 120_000n);
+assert.equal(passingFeeLossVector.weightedEconomicLossFloor, 135_000n);
+assert.equal(passingFeeLossVector.requiredEconomicLossFloor, 100_000n);
 assert.deepEqual(
-  passingManipulationCostVector.correlationGroups.map((group) => [
+  passingFeeLossVector.correlationGroups.map((group) => [
     group.group,
     group.weightBps,
     group.weightedEconomicLossFloor,
@@ -5233,42 +5233,42 @@ assert.deepEqual(
     [4, 2_500, 37_500n],
   ],
 );
-const manipulationCostVectorHash = computeManipulationCostVectorHash({
-  sources: manipulationCostVectorSources,
+const feeLossVectorHash = computeFeeLossVectorHash({
+  sources: feeLossVectorSources,
   acceptedNotional: 10_000n,
-  evaluation: passingManipulationCostVector,
+  evaluation: passingFeeLossVector,
 });
-const manipulationCostVectorReportRoundTripPayload = {
-  sources: manipulationCostVectorSources,
+const feeLossVectorReportRoundTripPayload = {
+  sources: feeLossVectorSources,
   acceptedNotional: 10_000n,
-  evaluation: passingManipulationCostVector,
+  evaluation: passingFeeLossVector,
 };
-const parsedManipulationCostVectorReport = JSON.parse(
-  stringifyManipulationCostVectorReport({
-    vectorHash: computeManipulationCostVectorHash(
-      manipulationCostVectorReportRoundTripPayload,
+const parsedFeeLossVectorReport = JSON.parse(
+  stringifyFeeLossVectorReport({
+    vectorHash: computeFeeLossVectorHash(
+      feeLossVectorReportRoundTripPayload,
     ),
-    payload: manipulationCostVectorReportRoundTripPayload,
+    payload: feeLossVectorReportRoundTripPayload,
   }),
 ) as {
   vectorHash: string;
   payload: unknown;
 };
-assert.match(manipulationCostVectorHash, /^[0-9a-f]{64}$/);
+assert.match(feeLossVectorHash, /^[0-9a-f]{64}$/);
 assert.equal(
-  manipulationCostVectorHash,
-  computeManipulationCostVectorHash({
-    evaluation: passingManipulationCostVector,
+  feeLossVectorHash,
+  computeFeeLossVectorHash({
+    evaluation: passingFeeLossVector,
     acceptedNotional: 10_000n,
-    sources: manipulationCostVectorSources,
+    sources: feeLossVectorSources,
   }),
 );
 assert.equal(
-  parsedManipulationCostVectorReport.vectorHash,
-  computeManipulationCostVectorHash(parsedManipulationCostVectorReport.payload),
+  parsedFeeLossVectorReport.vectorHash,
+  computeFeeLossVectorHash(parsedFeeLossVectorReport.payload),
 );
-const sourceOverweightManipulationCostVector = evaluateManipulationCostVector({
-  sources: manipulationCostVectorSources.map((source, index) => ({
+const sourceOverweightFeeLossVector = evaluateFeeLossVector({
+  sources: feeLossVectorSources.map((source, index) => ({
     ...source,
     weightBps: index === 0 ? 4_000 : 2_000,
   })),
@@ -5276,15 +5276,15 @@ const sourceOverweightManipulationCostVector = evaluateManipulationCostVector({
   maxSingleSourceWeightBps: 2_500,
   maxCorrelationGroupWeightBps: 5_000,
 });
-assert.equal(sourceOverweightManipulationCostVector.eligible, false);
+assert.equal(sourceOverweightFeeLossVector.eligible, false);
 assert.deepEqual(
-  sourceOverweightManipulationCostVector.failures.map(
+  sourceOverweightFeeLossVector.failures.map(
     (failure) => failure.code,
   ),
   ["SourceWeightTooHigh"],
 );
-const correlatedManipulationCostVector = evaluateManipulationCostVector({
-  sources: manipulationCostVectorSources.map((source, index) => ({
+const correlatedFeeLossVector = evaluateFeeLossVector({
+  sources: feeLossVectorSources.map((source, index) => ({
     ...source,
     correlationGroup: index <= 1 ? 1 : index + 1,
   })),
@@ -5292,29 +5292,29 @@ const correlatedManipulationCostVector = evaluateManipulationCostVector({
   minCorrelationGroupCount: 3,
   maxCorrelationGroupWeightBps: 2_500,
 });
-assert.equal(correlatedManipulationCostVector.eligible, false);
+assert.equal(correlatedFeeLossVector.eligible, false);
 assert.deepEqual(
-  correlatedManipulationCostVector.failures.map((failure) => failure.code),
+  correlatedFeeLossVector.failures.map((failure) => failure.code),
   ["CorrelationGroupWeightTooHigh"],
 );
-const lowLossManipulationCostVector = evaluateManipulationCostVector({
-  sources: manipulationCostVectorSources.map((source) => ({
+const lowLossFeeLossVector = evaluateFeeLossVector({
+  sources: feeLossVectorSources.map((source) => ({
     ...source,
     economicLossFloor: 10_000n,
   })),
   acceptedNotional: 10_000n,
   manipulationSafetyFactor: 10,
 });
-assert.equal(lowLossManipulationCostVector.eligible, false);
+assert.equal(lowLossFeeLossVector.eligible, false);
 assert.deepEqual(
-  lowLossManipulationCostVector.failures.map((failure) => failure.code),
+  lowLossFeeLossVector.failures.map((failure) => failure.code),
   ["WeightedEconomicLossTooLow"],
 );
-const missingExecutableManipulationCostVector = evaluateManipulationCostVector({
-  sources: manipulationCostVectorSources.map((source, index) => ({
+const missingExecutableFeeLossVector = evaluateFeeLossVector({
+  sources: feeLossVectorSources.map((source, index) => ({
     ...source,
     executableOnchainAdapter:
-      index === manipulationCostVectorSources.length - 1
+      index === feeLossVectorSources.length - 1
         ? false
         : source.executableOnchainAdapter,
   })),
@@ -5322,47 +5322,47 @@ const missingExecutableManipulationCostVector = evaluateManipulationCostVector({
   requireExecutableOnchainAdapters: true,
 });
 assert.deepEqual(
-  missingExecutableManipulationCostVector.failures.map(
+  missingExecutableFeeLossVector.failures.map(
     (failure) => failure.code,
   ),
   ["AdapterNotExecutable"],
 );
-const supportOnlyManipulationCostVector = evaluateManipulationCostVector({
-  sources: manipulationCostVectorSources,
+const supportOnlyFeeLossVector = evaluateFeeLossVector({
+  sources: feeLossVectorSources,
   acceptedNotional: 10_000n,
   requireProductionPrioritySources: true,
 });
 assert.deepEqual(
-  supportOnlyManipulationCostVector.failures.map((failure) => failure.code),
+  supportOnlyFeeLossVector.failures.map((failure) => failure.code),
   ["SourceNotProductionPriority"],
 );
-const duplicateFixtureManipulationCostVector = evaluateManipulationCostVector({
-  sources: manipulationCostVectorSources.map((source, index) => ({
+const duplicateFixtureFeeLossVector = evaluateFeeLossVector({
+  sources: feeLossVectorSources.map((source, index) => ({
     ...source,
     fixtureHash:
       index === 1
-        ? manipulationCostVectorSources[0].fixtureHash
+        ? feeLossVectorSources[0].fixtureHash
         : source.fixtureHash,
   })),
   acceptedNotional: 10_000n,
 });
-assert.equal(duplicateFixtureManipulationCostVector.eligible, false);
+assert.equal(duplicateFixtureFeeLossVector.eligible, false);
 assert.deepEqual(
-  duplicateFixtureManipulationCostVector.failures.map((failure) => failure.code),
+  duplicateFixtureFeeLossVector.failures.map((failure) => failure.code),
   ["DuplicateFixtureHash"],
 );
 assert.throws(
   () =>
-    evaluateManipulationCostVector({
+    evaluateFeeLossVector({
       sources: [
-        manipulationCostVectorSources[0],
-        manipulationCostVectorSources[0],
-        manipulationCostVectorSources[1],
-        manipulationCostVectorSources[2],
+        feeLossVectorSources[0],
+        feeLossVectorSources[0],
+        feeLossVectorSources[1],
+        feeLossVectorSources[2],
       ],
       acceptedNotional: 10_000n,
     }),
-  /InvalidManipulationCostVector/,
+  /InvalidFeeLossVector/,
 );
 const passingAnchorPolicy = evaluateTierAAnchorPolicy({
   policy: tierAStructuredAnchorPolicy,
@@ -7954,8 +7954,8 @@ compositeSnapshotHeader.writeUInt16LE(150, COMPOSITE_SNAPSHOT_OFFSETS.dispersion
 writeTestU128(compositeSnapshotHeader, COMPOSITE_SNAPSHOT_OFFSETS.priceX64, Q64 * 3n);
 writeTestU128(compositeSnapshotHeader, COMPOSITE_SNAPSHOT_OFFSETS.priceLowerX64, Q64 * 2n);
 writeTestU128(compositeSnapshotHeader, COMPOSITE_SNAPSHOT_OFFSETS.priceUpperX64, Q64 * 4n);
-writeTestU128(compositeSnapshotHeader, COMPOSITE_SNAPSHOT_OFFSETS.maxRecommendedNotional, 1_000n);
-writeTestU128(compositeSnapshotHeader, COMPOSITE_SNAPSHOT_OFFSETS.manipulationCostFloor, 2_000n);
+writeTestU128(compositeSnapshotHeader, COMPOSITE_SNAPSHOT_OFFSETS.componentMinCapitalFloor, 1_000n);
+writeTestU128(compositeSnapshotHeader, COMPOSITE_SNAPSHOT_OFFSETS.componentMinFeeLossFloor, 2_000n);
 compositeComponentSetHash.copy(
   compositeSnapshotHeader,
   COMPOSITE_SNAPSHOT_OFFSETS.componentSetHash,

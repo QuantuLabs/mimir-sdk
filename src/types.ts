@@ -40,8 +40,8 @@ export interface FeedSnapshotHeader {
   sourcingPlanVersion: number;
   sourcingPlanHash: Bytes32;
   sourceMask: bigint;
-  maxRecommendedNotional: bigint;
-  manipulationCostFloor: bigint;
+  bandCapitalNotional: bigint;
+  attackerSetFeeLossFloorMirror: bigint;
   anchorProvider: number;
   anchorStatus: number;
   anchorPolicyHash: Bytes32;
@@ -242,8 +242,8 @@ export interface CompositeSnapshotHeader {
   priceX64: bigint;
   priceLowerX64: bigint;
   priceUpperX64: bigint;
-  maxRecommendedNotional: bigint;
-  manipulationCostFloor: bigint;
+  componentMinCapitalFloor: bigint;
+  componentMinFeeLossFloor: bigint;
   componentSetHash: Bytes32;
   componentSnapshotHash: Bytes32;
   anchorProvider: number;
@@ -462,8 +462,8 @@ export interface FeedTwapStateHeader {
   sourceActivitySlotMin: bigint;
   sourceMask: bigint;
   unknownActivitySourceMask: bigint;
-  minDepthTo50BpsWindow: bigint;
-  manipulationCostFloorWindow: bigint;
+  sanityMinDepthTo50BpsWindow: bigint;
+  sanityFeeLossFloorWindow: bigint;
   selectedPlanHash: Bytes32;
   correlationMaskHash: Bytes32;
   revision: bigint;

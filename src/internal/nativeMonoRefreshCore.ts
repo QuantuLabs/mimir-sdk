@@ -1373,7 +1373,7 @@ export function verifyMimirMonoPoolRefreshCore(input: MimirMonoRefreshCoreInput)
           eqBytes(twap.selectedPlanHash, planHash) && eqBytes(twap.correlationMaskHash, plan.sourceSetHash) &&
           twap.sourceSetRevision === source.sourceSetRevision;
       const expectedSafetyFactor = snapshot.riskTier === 3 ? 6 : snapshot.riskTier === 2 ? 8 : snapshot.riskTier === 1 ? 10 : 0;
-      const maxRecommendedNotional = ring.completedMinCapitalRequiredFloorNative * 10_000n /
+      const bandCapitalNotional = ring.completedMinCapitalRequiredFloorNative * 10_000n /
         BigInt(snapshot.econLossBandBps) / BigInt(snapshot.capTierSafetyFactor);
       const intervalModuleTimeInvalid = cpmmQuiet
         ? postCpmmQuietModule !== null && postCpmmQuietModule.lastRefreshUnixTs > clockUnixTimestamp
@@ -1437,8 +1437,8 @@ export function verifyMimirMonoPoolRefreshCore(input: MimirMonoRefreshCoreInput)
           snapshot.priceX64 !== ring.completedPriceX64 || snapshot.priceLowerX64 === 0n ||
           snapshot.priceLowerX64 > snapshot.priceX64 || snapshot.priceUpperX64 < snapshot.priceX64 ||
           snapshot.confidenceBps > feed.maxConfidenceBps || snapshot.dispersionBps > feed.maxDispersionBps ||
-          snapshot.manipulationCostFloor !== ring.completedMinEconLossFloorNative ||
-          snapshot.maxRecommendedNotional !== maxRecommendedNotional || snapshot.capModelFlags !== ring.completedCapModelFlags ||
+          snapshot.attackerSetFeeLossFloorMirror !== ring.completedMinEconLossFloorNative ||
+          snapshot.bandCapitalNotional !== bandCapitalNotional || snapshot.capModelFlags !== ring.completedCapModelFlags ||
           snapshot.capModelVersion !== 2 || snapshot.econLossBandBps !== ring.econLossBandBps ||
           snapshot.attackerSetWeightBps !== 10_000 || snapshot.attackerSetSourceCount !== 1 ||
           snapshot.effectiveSourceCount !== 1 || snapshot.attackerSetEconLossFloorNative !== ring.completedMinEconLossFloorNative ||
@@ -1522,15 +1522,15 @@ export function verifyMimirMonoPoolRefreshCore(input: MimirMonoRefreshCoreInput)
     const sourceCap = nativeTwap.sourceCapEntries[0];
     const manipulationFloor = ring.completedMinDepthTo50BpsNative < ring.completedMinLiquidityNative
       ? ring.completedMinDepthTo50BpsNative : ring.completedMinLiquidityNative;
-    const maxRecommendedNotional = (ring.completedMinCapitalRequiredFloorNative * 10_000n) /
+    const bandCapitalNotional = (ring.completedMinCapitalRequiredFloorNative * 10_000n) /
       BigInt(snapshot.econLossBandBps) / BigInt(snapshot.capTierSafetyFactor);
     const expectedSafetyFactor = snapshot.riskTier === 3 ? 6 : snapshot.riskTier === 2 ? 8 : snapshot.riskTier === 1 ? 10 : 0;
     if (!eqBytes(selectedFingerprint, ring.lastObservationHash) || nativePrice !== ring.completedPriceX64 ||
         nativeTwap.sourceMask !== mask || nativeTwap.attackerSourceMask !== mask || nativeTwap.coverageRatioBps !== 10_000 ||
         nativeTwap.shortEndSlot !== ring.completedEndSlot || nativeTwap.mediumEndSlot !== ring.completedEndSlot || nativeTwap.longEndSlot !== ring.completedEndSlot ||
         nativeTwap.twapShortX64 !== ring.completedPriceX64 || nativeTwap.twapMediumX64 !== ring.completedPriceX64 || nativeTwap.twapLongX64 !== ring.completedPriceX64 ||
-        nativeTwap.minDepthTo50BpsWindow !== ring.completedMinDepthTo50BpsNative ||
-        nativeTwap.manipulationCostFloorWindow !== manipulationFloor || nativeTwap.sourceActivitySlotMin !== ring.completedEndSlot ||
+        nativeTwap.sanityMinDepthTo50BpsWindow !== ring.completedMinDepthTo50BpsNative ||
+        nativeTwap.sanityFeeLossFloorWindow !== manipulationFloor || nativeTwap.sourceActivitySlotMin !== ring.completedEndSlot ||
         nativeTwap.attackerSetEconLossFloorWindowNative !== ring.completedMinEconLossFloorNative ||
         nativeTwap.attackerSetCapitalRequiredFloorWindowNative !== ring.completedMinCapitalRequiredFloorNative ||
         nativeTwap.attackerSetWeightBps !== 10_000 || nativeTwap.attackerSetSourceCount !== 1 || nativeTwap.effectiveSourceCount !== 1 ||
@@ -1544,8 +1544,8 @@ export function verifyMimirMonoPoolRefreshCore(input: MimirMonoRefreshCoreInput)
         snapshot.sourceCount !== 1 || snapshot.venueCount !== 1 || snapshot.correlationGroupCount !== 1 || snapshot.sourceMask !== mask ||
         snapshot.attackerSourceMask !== mask || snapshot.coverageRatioBps !== 10_000 || snapshot.priceX64 !== ring.completedPriceX64 ||
         snapshot.twapShortEndSlot !== ring.completedEndSlot || snapshot.twapMediumEndSlot !== ring.completedEndSlot ||
-        snapshot.twapLongEndSlot !== ring.completedEndSlot || snapshot.manipulationCostFloor !== ring.completedMinEconLossFloorNative ||
-        snapshot.maxRecommendedNotional !== maxRecommendedNotional || snapshot.capModelFlags !== nativeTwap.capModelFlags ||
+        snapshot.twapLongEndSlot !== ring.completedEndSlot || snapshot.attackerSetFeeLossFloorMirror !== ring.completedMinEconLossFloorNative ||
+        snapshot.bandCapitalNotional !== bandCapitalNotional || snapshot.capModelFlags !== nativeTwap.capModelFlags ||
         expectedSafetyFactor === 0 || snapshot.capTierSafetyFactor !== expectedSafetyFactor || snapshot.riskTier !== feed.riskTier ||
         snapshot.riskTier !== plan.riskTier || snapshot.planProfile !== plan.profile || snapshot.priceExponent !== feed.priceExponent ||
         snapshot.freshnessProfile !== nativeTwap.freshnessProfile || snapshot.confidenceBps !== nativeTwap.maxConfidenceBps ||
@@ -1604,8 +1604,8 @@ const OFFSETS = {
   sourcingPlanVersion: 260,
   sourcingPlanHash: 262,
   sourceMask: 294,
-  maxRecommendedNotional: 302,
-  manipulationCostFloor: 318,
+  bandCapitalNotional: 302,
+  attackerSetFeeLossFloorMirror: 318,
   anchorProvider: 334,
   anchorStatus: 335,
   anchorConfidenceBps: 352,
@@ -1683,8 +1683,8 @@ const COMPOSITE_SNAPSHOT_OFFSETS = {
   componentCount: 109, quoteStatus: 110, snapshotSlot: 112, validUntilSlot: 120,
   snapshotUnixTs: 128, oldestComponentSnapshotSlot: 136, oldestComponentActivitySlot: 144,
   priceMantissa: 152, priceExponent: 160, confidenceBps: 164, dispersionBps: 166,
-  priceX64: 168, priceLowerX64: 184, priceUpperX64: 200, maxRecommendedNotional: 216,
-  manipulationCostFloor: 232, componentSetHash: 248, componentSnapshotHash: 280,
+  priceX64: 168, priceLowerX64: 184, priceUpperX64: 200, componentMinCapitalFloor: 216,
+  componentMinFeeLossFloor: 232, componentSetHash: 248, componentSnapshotHash: 280,
   anchorProvider: 312, anchorStatus: 313, components: 320,
 } as const;
 const COMPOSITE_SNAPSHOT_COMPONENT_OFFSETS = {
@@ -1715,8 +1715,8 @@ const TWAP_OFFSETS = {
   sourceActivitySlotMin: 136,
   sourceMask: 144,
   unknownActivitySourceMask: 152,
-  minDepthTo50BpsWindow: 160,
-  manipulationCostFloorWindow: 176,
+  sanityMinDepthTo50BpsWindow: 160,
+  sanityFeeLossFloorWindow: 176,
   selectedPlanHash: 192,
   correlationMaskHash: 224,
   revision: 256,
@@ -2010,8 +2010,8 @@ export function decodeFeedSnapshotHeader(input: Uint8Array): FeedSnapshotHeader 
     sourcingPlanVersion: readU16(data, OFFSETS.sourcingPlanVersion),
     sourcingPlanHash: bytes32(data, OFFSETS.sourcingPlanHash),
     sourceMask: readU64(data, OFFSETS.sourceMask),
-    maxRecommendedNotional: readU128(data, OFFSETS.maxRecommendedNotional),
-    manipulationCostFloor: readU128(data, OFFSETS.manipulationCostFloor),
+    bandCapitalNotional: readU128(data, OFFSETS.bandCapitalNotional),
+    attackerSetFeeLossFloorMirror: readU128(data, OFFSETS.attackerSetFeeLossFloorMirror),
     anchorProvider: data[OFFSETS.anchorProvider],
     anchorStatus: data[OFFSETS.anchorStatus],
     anchorPolicyHash: bytes32(data, OFFSETS.anchorPolicyHash),
@@ -2207,8 +2207,8 @@ export function decodeMimirBrowserCompositeSnapshotHeader(input: Uint8Array): Co
     priceMantissa: readU64(data, COMPOSITE_SNAPSHOT_OFFSETS.priceMantissa), priceExponent: view(data).getInt32(COMPOSITE_SNAPSHOT_OFFSETS.priceExponent, true),
     confidenceBps: readU16(data, COMPOSITE_SNAPSHOT_OFFSETS.confidenceBps), dispersionBps: readU16(data, COMPOSITE_SNAPSHOT_OFFSETS.dispersionBps),
     priceX64: readU128(data, COMPOSITE_SNAPSHOT_OFFSETS.priceX64), priceLowerX64: readU128(data, COMPOSITE_SNAPSHOT_OFFSETS.priceLowerX64),
-    priceUpperX64: readU128(data, COMPOSITE_SNAPSHOT_OFFSETS.priceUpperX64), maxRecommendedNotional: readU128(data, COMPOSITE_SNAPSHOT_OFFSETS.maxRecommendedNotional),
-    manipulationCostFloor: readU128(data, COMPOSITE_SNAPSHOT_OFFSETS.manipulationCostFloor), componentSetHash: bytes32(data, COMPOSITE_SNAPSHOT_OFFSETS.componentSetHash),
+    priceUpperX64: readU128(data, COMPOSITE_SNAPSHOT_OFFSETS.priceUpperX64), componentMinCapitalFloor: readU128(data, COMPOSITE_SNAPSHOT_OFFSETS.componentMinCapitalFloor),
+    componentMinFeeLossFloor: readU128(data, COMPOSITE_SNAPSHOT_OFFSETS.componentMinFeeLossFloor), componentSetHash: bytes32(data, COMPOSITE_SNAPSHOT_OFFSETS.componentSetHash),
     componentSnapshotHash: bytes32(data, COMPOSITE_SNAPSHOT_OFFSETS.componentSnapshotHash), anchorProvider: data[COMPOSITE_SNAPSHOT_OFFSETS.anchorProvider]!,
     anchorStatus: data[COMPOSITE_SNAPSHOT_OFFSETS.anchorStatus]!, components,
   };
@@ -2225,7 +2225,7 @@ export function decodeMimirBrowserCompositeSnapshotHeader(input: Uint8Array): Co
       header.priceLowerX64 > header.priceX64 || header.priceX64 > header.priceUpperX64 || header.confidenceBps > 10_000 ||
       header.dispersionBps > 10_000 || header.snapshotSource !== SnapshotSource.Composite || header.anchorProvider !== AnchorProvider.None ||
       header.anchorStatus !== AnchorStatus.Missing) throw new Error("InvalidCompositeSnapshot");
-  if (flags === 1 && (header.maxRecommendedNotional !== 0n || header.manipulationCostFloor !== 0n ||
+  if (flags === 1 && (header.componentMinCapitalFloor !== 0n || header.componentMinFeeLossFloor !== 0n ||
     header.oldestComponentActivitySlot !== 0n)) throw new Error("InvalidCompositeSnapshot");
   return header;
 }
@@ -2275,8 +2275,8 @@ export function decodeFeedTwapStateHeader(input: Uint8Array): FeedTwapStateHeade
     sourceActivitySlotMin: readU64(data, TWAP_OFFSETS.sourceActivitySlotMin),
     sourceMask: readU64(data, TWAP_OFFSETS.sourceMask),
     unknownActivitySourceMask: readU64(data, TWAP_OFFSETS.unknownActivitySourceMask),
-    minDepthTo50BpsWindow: readU128(data, TWAP_OFFSETS.minDepthTo50BpsWindow),
-    manipulationCostFloorWindow: readU128(data, TWAP_OFFSETS.manipulationCostFloorWindow),
+    sanityMinDepthTo50BpsWindow: readU128(data, TWAP_OFFSETS.sanityMinDepthTo50BpsWindow),
+    sanityFeeLossFloorWindow: readU128(data, TWAP_OFFSETS.sanityFeeLossFloorWindow),
     selectedPlanHash: bytes32(data, TWAP_OFFSETS.selectedPlanHash),
     correlationMaskHash: bytes32(data, TWAP_OFFSETS.correlationMaskHash),
     revision: readU64(data, TWAP_OFFSETS.revision),
@@ -2318,8 +2318,8 @@ export function decodeFeedTwapStateHeader(input: Uint8Array): FeedTwapStateHeade
     header.twapShortX64 === 0n ||
     header.twapMediumX64 === 0n ||
     header.twapLongX64 === 0n ||
-    header.minDepthTo50BpsWindow === 0n ||
-    header.manipulationCostFloorWindow === 0n ||
+    header.sanityMinDepthTo50BpsWindow === 0n ||
+    header.sanityFeeLossFloorWindow === 0n ||
     eqBytes(header.selectedPlanHash, zero) ||
     eqBytes(header.correlationMaskHash, zero)
   ) {

@@ -12,7 +12,7 @@ export * from "./dlmmSourceFloorProof.js";
 export * from "./routeableDepth.js";
 export * from "./routeableDepthAccountAcquisition.js";
 export * from "./routeableDepthTraversal.js";
-export * from "./manipulationCost.js";
+export * from "./feeLossVector.js";
 export * from "./anchorPolicy.js";
 export * from "./governanceActionLifecycle.js";
 export * from "./publicMintOracle.js";

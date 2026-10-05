@@ -218,7 +218,7 @@ function capV2SafetyFactorForRiskTier(riskTier: number): number {
   }
 }
 
-function capV2VerifiedMaxRecommendedNotional(
+function capV2VerifiedBandCapitalNotional(
   header: FeedSnapshotHeader,
 ): bigint {
   const expectedSafetyFactor = capV2SafetyFactorForRiskTier(header.riskTier);
@@ -226,7 +226,7 @@ function capV2VerifiedMaxRecommendedNotional(
     header.capModelVersion !== CAP_MODEL_VERSION_V2 ||
     header.attackerSetEconLossFloorNative === 0n ||
     header.attackerSetCapitalRequiredFloorNative === 0n ||
-    header.manipulationCostFloor !== header.attackerSetEconLossFloorNative ||
+    header.attackerSetFeeLossFloorMirror !== header.attackerSetEconLossFloorNative ||
     header.econLossBandBps !== CAP_MODEL_ECON_LOSS_BAND_BPS ||
     header.capTierSafetyFactor !== expectedSafetyFactor ||
     !eqBytes(header.capModelHash, CAP_MODEL_HASH_V2)
@@ -240,10 +240,10 @@ function capV2VerifiedMaxRecommendedNotional(
     (header.attackerSetCapitalRequiredFloorNative * 10_000n) /
     BigInt(header.econLossBandBps) /
     BigInt(header.capTierSafetyFactor);
-  if (header.maxRecommendedNotional !== derived) {
+  if (header.bandCapitalNotional !== derived) {
     throw new Error("InvalidCapModel");
   }
-  return header.maxRecommendedNotional;
+  return header.bandCapitalNotional;
 }
 
 function isZeroBytes(value: Uint8Array): boolean {
@@ -1430,9 +1430,9 @@ export function verifySnapshotHeader(
       !eqBytes(policy.expectedNativeExceptionHash, new Uint8Array(32));
     if (!nativeException) throw new Error("AnchorNotOk");
   }
-  const verifiedMaxRecommendedNotional =
-    capV2VerifiedMaxRecommendedNotional(header);
-  if (policy.notional > verifiedMaxRecommendedNotional) {
+  const verifiedBandCapitalNotional =
+    capV2VerifiedBandCapitalNotional(header);
+  if (policy.notional > verifiedBandCapitalNotional) {
     throw new Error("NotionalTooLarge");
   }
 }

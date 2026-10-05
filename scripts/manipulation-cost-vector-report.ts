@@ -1,12 +1,12 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
-  computeManipulationCostVectorHash,
-  evaluateManipulationCostVector,
-  MANIPULATION_COST_VECTOR_HASH_DOMAIN,
+  computeFeeLossVectorHash,
+  evaluateFeeLossVector,
+  FEE_LOSS_VECTOR_HASH_DOMAIN,
   SourceAdapterType,
-  stringifyManipulationCostVectorReport,
-  type ManipulationCostVectorSource,
+  stringifyFeeLossVectorReport,
+  type FeeLossVectorSource,
 } from "../src/index.js";
 
 const REPORT_PATH =
@@ -99,7 +99,7 @@ async function main(): Promise<void> {
       return [entry.fixtureId, entry.fixtureHash] as const;
     }),
   );
-  const sources: ManipulationCostVectorSource[] = fixtureReport.fixtures.map(
+  const sources: FeeLossVectorSource[] = fixtureReport.fixtures.map(
     (fixture) => {
       const config = fixtureSourceConfig(fixture.fixtureId);
       const fixtureHash = fixtureHashes.get(fixture.fixtureId);
@@ -128,7 +128,7 @@ async function main(): Promise<void> {
       };
     },
   );
-  const evaluation = evaluateManipulationCostVector({
+  const evaluation = evaluateFeeLossVector({
     sources,
     acceptedNotional: ACCEPTED_NOTIONAL,
     manipulationSafetyFactor: MANIPULATION_SAFETY_FACTOR,
@@ -159,7 +159,7 @@ async function main(): Promise<void> {
     },
     evaluation,
   };
-  const vectorHash = computeManipulationCostVectorHash(vectorPayload);
+  const vectorHash = computeFeeLossVectorHash(vectorPayload);
   const report = {
     schema: "mimir-manipulation-cost-vector-report-v1",
     mode: "offline-adapter-fixture-vector",
@@ -171,7 +171,7 @@ async function main(): Promise<void> {
       note:
         "Offline SDK manipulation-cost vector only; no live traversal, provider parser, CPI, signature, transaction, or on-chain admission path.",
     },
-    hashDomain: MANIPULATION_COST_VECTOR_HASH_DOMAIN,
+    hashDomain: FEE_LOSS_VECTOR_HASH_DOMAIN,
     vectorHash,
     payload: vectorPayload,
     remainingGates: [
@@ -183,7 +183,7 @@ async function main(): Promise<void> {
   };
 
   await mkdir(path.dirname(REPORT_PATH), { recursive: true });
-  await writeFile(REPORT_PATH, stringifyManipulationCostVectorReport(report));
+  await writeFile(REPORT_PATH, stringifyFeeLossVectorReport(report));
   console.log(`manipulation cost vector report: ${REPORT_PATH}`);
   console.log(`vector hash: ${vectorHash}`);
   console.log(`manipulation vector eligible: ${evaluation.eligible}`);

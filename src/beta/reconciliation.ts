@@ -197,13 +197,13 @@ export async function assertMimirBetaNativeRefreshTrios(args: {
     const manipulationFloor = ring.completedMinDepthTo50BpsNative < ring.completedMinLiquidityNative
       ? ring.completedMinDepthTo50BpsNative : ring.completedMinLiquidityNative;
     const safetyFactor = snapshot.riskTier === 3 ? 6 : snapshot.riskTier === 2 ? 8 : snapshot.riskTier === 1 ? 10 : 0;
-    const maxRecommendedNotional = ring.completedMinCapitalRequiredFloorNative * 10_000n /
+    const bandCapitalNotional = ring.completedMinCapitalRequiredFloorNative * 10_000n /
       BigInt(snapshot.econLossBandBps) / BigInt(snapshot.capTierSafetyFactor);
     if (twap.sourceMask !== mask || twap.attackerSourceMask !== mask || twap.shortEndSlot !== ring.completedEndSlot ||
         twap.mediumEndSlot !== ring.completedEndSlot || twap.longEndSlot !== ring.completedEndSlot ||
         twap.twapShortX64 !== ring.completedPriceX64 || twap.twapMediumX64 !== ring.completedPriceX64 ||
-        twap.twapLongX64 !== ring.completedPriceX64 || twap.minDepthTo50BpsWindow !== ring.completedMinDepthTo50BpsNative ||
-        twap.manipulationCostFloorWindow !== manipulationFloor || twap.sourceActivitySlotMin !== ring.completedEndSlot ||
+        twap.twapLongX64 !== ring.completedPriceX64 || twap.sanityMinDepthTo50BpsWindow !== ring.completedMinDepthTo50BpsNative ||
+        twap.sanityFeeLossFloorWindow !== manipulationFloor || twap.sourceActivitySlotMin !== ring.completedEndSlot ||
         twap.attackerSetEconLossFloorWindowNative !== ring.completedMinEconLossFloorNative ||
         twap.attackerSetCapitalRequiredFloorWindowNative !== ring.completedMinCapitalRequiredFloorNative ||
         twap.capModelFlags !== ring.completedCapModelFlags || twap.sourceTableCount !== 1 ||
@@ -215,7 +215,7 @@ export async function assertMimirBetaNativeRefreshTrios(args: {
         snapshot.attackerSourceMask !== mask || snapshot.priceX64 !== ring.completedPriceX64 ||
         snapshot.twapShortEndSlot !== ring.completedEndSlot || snapshot.twapMediumEndSlot !== ring.completedEndSlot ||
         snapshot.twapLongEndSlot !== ring.completedEndSlot || snapshot.oldestSourceActivitySlot !== ring.completedEndSlot ||
-        snapshot.manipulationCostFloor !== ring.completedMinEconLossFloorNative || snapshot.maxRecommendedNotional !== maxRecommendedNotional ||
+        snapshot.attackerSetFeeLossFloorMirror !== ring.completedMinEconLossFloorNative || snapshot.bandCapitalNotional !== bandCapitalNotional ||
         snapshot.capModelFlags !== twap.capModelFlags || safetyFactor === 0 || snapshot.capTierSafetyFactor !== safetyFactor ||
         snapshot.freshnessProfile !== twap.freshnessProfile || snapshot.confidenceBps !== twap.maxConfidenceBps ||
         snapshot.dispersionBps !== twap.maxDispersionBps || snapshot.attackerSetWeightBps !== twap.attackerSetWeightBps ||

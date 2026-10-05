@@ -99,8 +99,8 @@ The existing `FeedTwapStateHeader` already carries:
 - `sourceActivitySlotMin`
 - `sourceMask`
 - `unknownActivitySourceMask`
-- `minDepthTo50BpsWindow`
-- `manipulationCostFloorWindow`
+- `sanityMinDepthTo50BpsWindow`
+- `sanityFeeLossFloorWindow`
 - `selectedPlanHash`
 - `correlationMaskHash`
 - `revision`
@@ -216,7 +216,7 @@ bit 16 UNKNOWN_VENUE_COUNT
 bit 17 LONG_TAIL
 bit 18 BOOTSTRAP_LIQUIDITY
 bit 19 DOMINANT_SOURCE
-bit 20 MANIPULATION_COST_LOW
+bit 20 FEE_LOSS_FLOOR_LOW
 ```
 
 Flags are set from already available metrics and thresholds in the sourcing
@@ -237,7 +237,7 @@ feed. They add stricter policy thresholds and flags:
 - `BOOTSTRAP_LIQUIDITY` while liquidity age or retained observations are below
   the mature-feed threshold.
 - `DOMINANT_SOURCE` when one pool/venue drives too much of the usable signal.
-- `MANIPULATION_COST_LOW` when depth or cost-to-move is below the policy floor.
+- `FEE_LOSS_FLOOR_LOW` when depth or cost-to-move is below the policy floor.
 - `ANCHOR_MISSING` when no external or governance-bound anchor exists.
 
 The feed should still output price, TWAP, freshness, depth, dispersion,

@@ -361,7 +361,7 @@ async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
     };
     const safetyFactor = feed.riskTier === 3 ? 6 : feed.riskTier === 2 ? 8 : feed.riskTier === 1 ? 10 : 0;
     assert.ok(safetyFactor > 0 && ring.econLossBandBps > 0);
-    const maxRecommendedNotional = ring.completedMinCapitalRequiredFloorNative * 10_000n /
+    const bandCapitalNotional = ring.completedMinCapitalRequiredFloorNative * 10_000n /
       BigInt(ring.econLossBandBps) / BigInt(safetyFactor);
     const spotX64 = ring.completedPriceX64;
     quietPostSnapshotData[OFFSETS.status] = SnapshotStatus.Fresh;
@@ -387,8 +387,8 @@ async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
     setU128(quietPostSnapshotData, OFFSETS.priceUpperX64, spotX64);
     snapshotView.setInt32(OFFSETS.priceExponent, feed.priceExponent, true);
     snapshotView.setBigUint64(OFFSETS.sourceMask, 1n, true);
-    setU128(quietPostSnapshotData, OFFSETS.maxRecommendedNotional, maxRecommendedNotional);
-    setU128(quietPostSnapshotData, OFFSETS.manipulationCostFloor, ring.completedMinEconLossFloorNative);
+    setU128(quietPostSnapshotData, OFFSETS.bandCapitalNotional, bandCapitalNotional);
+    setU128(quietPostSnapshotData, OFFSETS.attackerSetFeeLossFloorMirror, ring.completedMinEconLossFloorNative);
     snapshotView.setUint16(OFFSETS.capModelVersion, 2, true);
     snapshotView.setUint16(OFFSETS.capModelFlags, ring.completedCapModelFlags, true);
     snapshotView.setUint16(OFFSETS.econLossBandBps, ring.econLossBandBps, true);
@@ -2176,8 +2176,8 @@ async function correctedMultiEnvelope(options: { kind5NotReady?: boolean; cpmmWa
     const age = BigInt(Math.min(feed.maxSourceActivityAgeSlots, plan.maxSourceActivityAgeSlots));
     writeU64(data, OFFSETS.validUntilSlot, contextSlot + BigInt(feed.maxSnapshotAgeSlots) < (contextSlot - (options.clmmClock?.token2022 || options.dlmm?.v1 ? 0n : 1n)) + age ? contextSlot + BigInt(feed.maxSnapshotAgeSlots) : (contextSlot - (options.clmmClock?.token2022 || options.dlmm?.v1 ? 0n : 1n)) + age);
     for (const offset of [OFFSETS.priceX64, OFFSETS.priceLowerX64, OFFSETS.priceUpperX64]) writeU128(data, offset, first.priceX64);
-    writeU128(data, OFFSETS.manipulationCostFloor, 3n); writeU128(data, OFFSETS.attackerSetEconLossFloorNative, 3n);
-    writeU128(data, OFFSETS.attackerSetCapitalRequiredFloorNative, 6n); writeU128(data, OFFSETS.maxRecommendedNotional, 6n * 10000n / 50n / BigInt(safety));
+    writeU128(data, OFFSETS.attackerSetFeeLossFloorMirror, 3n); writeU128(data, OFFSETS.attackerSetEconLossFloorNative, 3n);
+    writeU128(data, OFFSETS.attackerSetCapitalRequiredFloorNative, 6n); writeU128(data, OFFSETS.bandCapitalNotional, 6n * 10000n / 50n / BigInt(safety));
     view.setUint16(OFFSETS.attackerSetWeightBps, 6667, true); data[OFFSETS.attackerSetSourceCount] = 2; data[OFFSETS.effectiveSourceCount] = 3;
     view.setUint16(OFFSETS.capTierSafetyFactor, safety, true); writeU64(data, OFFSETS.attackerSourceMask, 5n);
     view.setUint16(OFFSETS.capModelFlags, rings[0]!.completedCapModelFlags | (rings[2]?.completedCapModelFlags ?? 0) | (rings[options.clmmClock ? 1 : 3]?.completedCapModelFlags ?? 0), true);
@@ -2187,8 +2187,8 @@ async function correctedMultiEnvelope(options: { kind5NotReady?: boolean; cpmmWa
       data[OFFSETS.sourceCount] = 3; data[OFFSETS.venueCount] = 1; data[OFFSETS.correlationGroupCount] = 1;
       writeU64(data, OFFSETS.sourceMask, 7n); writeU64(data, OFFSETS.attackerSourceMask, 1n);
       view.setUint16(OFFSETS.attackerSetWeightBps, 10000, true); data[OFFSETS.attackerSetSourceCount] = 1; data[OFFSETS.effectiveSourceCount] = 1;
-      writeU128(data, OFFSETS.manipulationCostFloor, 1n); writeU128(data, OFFSETS.attackerSetEconLossFloorNative, 1n);
-      writeU128(data, OFFSETS.attackerSetCapitalRequiredFloorNative, 2n); writeU128(data, OFFSETS.maxRecommendedNotional, 40n);
+      writeU128(data, OFFSETS.attackerSetFeeLossFloorMirror, 1n); writeU128(data, OFFSETS.attackerSetEconLossFloorNative, 1n);
+      writeU128(data, OFFSETS.attackerSetCapitalRequiredFloorNative, 2n); writeU128(data, OFFSETS.bandCapitalNotional, 40n);
       view.setUint16(OFFSETS.capModelFlags, rings[0]!.completedCapModelFlags | rings[1]!.completedCapModelFlags, true);
     }
     if (options.reserveV3 === 1) {
@@ -2196,9 +2196,9 @@ async function correctedMultiEnvelope(options: { kind5NotReady?: boolean; cpmmWa
       data[OFFSETS.attackerSetSourceCount] = 1; data[OFFSETS.effectiveSourceCount] = 1;
       writeU64(data, OFFSETS.sourceMask, 1n); writeU64(data, OFFSETS.attackerSourceMask, 1n);
       view.setUint16(OFFSETS.attackerSetWeightBps, 10000, true);
-      for (const offset of [OFFSETS.manipulationCostFloor, OFFSETS.attackerSetEconLossFloorNative]) writeU128(data, offset, 1n);
+      for (const offset of [OFFSETS.attackerSetFeeLossFloorMirror, OFFSETS.attackerSetEconLossFloorNative]) writeU128(data, offset, 1n);
       writeU128(data, OFFSETS.attackerSetCapitalRequiredFloorNative, 2n);
-      writeU128(data, OFFSETS.maxRecommendedNotional, 2n * 10000n / 50n / BigInt(safety));
+      writeU128(data, OFFSETS.bandCapitalNotional, 2n * 10000n / 50n / BigInt(safety));
       view.setUint16(OFFSETS.capModelFlags, rings[0]!.completedCapModelFlags, true);
     }
     if (options.freshCpmm) { // Native CPMM bracket [P, deltaHi/span] widens the effective upper median.
@@ -2206,7 +2206,7 @@ async function correctedMultiEnvelope(options: { kind5NotReady?: boolean; cpmmWa
       view.setUint16(OFFSETS.confidenceBps, 52, true); view.setUint16(OFFSETS.dispersionBps, 25, true);
     }
     if (options.boundedNegative === "price") data[OFFSETS.priceX64] ^= 1;
-    if (options.boundedNegative === "cap") data[OFFSETS.maxRecommendedNotional] ^= 1;
+    if (options.boundedNegative === "cap") data[OFFSETS.bandCapitalNotional] ^= 1;
     if (options.boundedNegative === "cas") writeU64(data, OFFSETS.snapshotRevision, 3n);
     post.set(first.pdas.snapshot[0], { ...post.get(first.pdas.snapshot[0])!, data });
     post.set(first.pdas.twap[0], rows.get(first.pdas.twap[0])!);

@@ -3249,8 +3249,8 @@ export async function buildMimirNativeCpmmLiveRefreshPlanFromPreloaded(
     currentTwap.shortEndSlot === sourceRing.completedEndSlot && currentTwap.mediumEndSlot === sourceRing.completedEndSlot &&
     currentTwap.longEndSlot === sourceRing.completedEndSlot && currentTwap.twapShortX64 === sourceRing.completedPriceX64 &&
     currentTwap.twapMediumX64 === sourceRing.completedPriceX64 && currentTwap.twapLongX64 === sourceRing.completedPriceX64 &&
-    currentTwap.minDepthTo50BpsWindow === sourceRing.completedMinDepthTo50BpsNative &&
-    currentTwap.manipulationCostFloorWindow === manipulationFloor && currentTwap.sourceActivitySlotMin === sourceRing.completedEndSlot &&
+    currentTwap.sanityMinDepthTo50BpsWindow === sourceRing.completedMinDepthTo50BpsNative &&
+    currentTwap.sanityFeeLossFloorWindow === manipulationFloor && currentTwap.sourceActivitySlotMin === sourceRing.completedEndSlot &&
     currentTwap.attackerSetEconLossFloorWindowNative === sourceRing.completedMinEconLossFloorNative &&
     currentTwap.attackerSetCapitalRequiredFloorWindowNative === sourceRing.completedMinCapitalRequiredFloorNative &&
     currentTwap.sourceActivitySlotMin === expectedTwapSourceActivitySlot &&
@@ -3273,7 +3273,7 @@ export async function buildMimirNativeCpmmLiveRefreshPlanFromPreloaded(
   const expectedAnchorProvider = expectedRiskTier === RiskTier.TierA ? AnchorProvider.NativeOnlyException : AnchorProvider.None;
   const expectedAnchorStatus = expectedRiskTier === RiskTier.TierA ? AnchorStatus.Ok : AnchorStatus.Missing;
   const expectedSafetyFactor = expectedRiskTier === RiskTier.TierA ? 6 : expectedRiskTier === RiskTier.TierB ? 8 : 10;
-  const maxRecommendedNotional = (sourceRing.completedMinCapitalRequiredFloorNative * 10_000n) /
+  const bandCapitalNotional = (sourceRing.completedMinCapitalRequiredFloorNative * 10_000n) /
     BigInt(sourceRing.econLossBandBps) / BigInt(expectedSafetyFactor);
   const snapshotNoop = twapNoop && currentSnapshot.status === 0 &&
     currentSnapshot.snapshotSource === SnapshotSource.Deep &&
@@ -3286,8 +3286,8 @@ export async function buildMimirNativeCpmmLiveRefreshPlanFromPreloaded(
     currentSnapshot.priceX64 === sourceRing.completedPriceX64 && currentSnapshot.priceLowerX64 === expectedPriceLowerX64 &&
     currentSnapshot.priceUpperX64 === expectedPriceUpperX64 && currentSnapshot.twapShortEndSlot === sourceRing.completedEndSlot &&
     currentSnapshot.twapMediumEndSlot === sourceRing.completedEndSlot && currentSnapshot.twapLongEndSlot === sourceRing.completedEndSlot &&
-    currentSnapshot.manipulationCostFloor === sourceRing.completedMinEconLossFloorNative &&
-    currentSnapshot.maxRecommendedNotional === maxRecommendedNotional && currentSnapshot.capModelVersion === CAP_MODEL_VERSION_V2 &&
+    currentSnapshot.attackerSetFeeLossFloorMirror === sourceRing.completedMinEconLossFloorNative &&
+    currentSnapshot.bandCapitalNotional === bandCapitalNotional && currentSnapshot.capModelVersion === CAP_MODEL_VERSION_V2 &&
     currentSnapshot.capModelFlags === currentTwap!.capModelFlags &&
     bytesEqual(currentSnapshot.capModelHash, CAP_MODEL_HASH_V2) && currentSnapshot.capTierSafetyFactor === expectedSafetyFactor &&
     currentSnapshot.planProfile === sourcingPlan.profile && currentSnapshot.priceExponent === feedConfig.priceExponent &&
@@ -3901,8 +3901,8 @@ function verifyMixedSnapshotBytes(data: Uint8Array, projection: MimirMixedBounde
     if (!bytesEqual(data, predicted)) throw Object.assign(new Error("InvalidMimirMixedSnapshot"), { expected: predicted });
     return;
   }
-  u128(OFFSETS.maxRecommendedNotional, projection.capitalRequiredFloorNative * 10000n / 50n / BigInt(safety));
-  u128(OFFSETS.manipulationCostFloor, projection.econLossFloorNative); u8(OFFSETS.anchorProvider, riskTier === 3 ? 4 : 0);
+  u128(OFFSETS.bandCapitalNotional, projection.capitalRequiredFloorNative * 10000n / 50n / BigInt(safety));
+  u128(OFFSETS.attackerSetFeeLossFloorMirror, projection.econLossFloorNative); u8(OFFSETS.anchorProvider, riskTier === 3 ? 4 : 0);
   u8(OFFSETS.anchorStatus, riskTier === 3 ? 0 : 1); bytes(OFFSETS.anchorPolicyHash, feed.anchorPolicyHash);
   bytes(OFFSETS.nativeExceptionHash, feed.nativeExceptionHash); u16(OFFSETS.capModelVersion, 2);
   u16(OFFSETS.capModelFlags, projection.effectiveSources.reduce((flags, row) => flags | input.postRings[row.sourceIndex]!.completedCapModelFlags, 0));
@@ -4768,7 +4768,7 @@ async function buildExistingMultiSourcePlan(
       postSnapshot.attackerSourceMask !== attackerMask || postSnapshot.attackerSetWeightBps !== attackerWeight ||
       postSnapshot.attackerSetSourceCount !== attackerCount || postSnapshot.effectiveSourceCount !== effective.length ||
       postSnapshot.attackerSetEconLossFloorNative !== loss || postSnapshot.attackerSetCapitalRequiredFloorNative !== capital ||
-      postSnapshot.manipulationCostFloor !== loss) invalid();
+      postSnapshot.attackerSetFeeLossFloorMirror !== loss) invalid();
   // Authenticate the deciding median against the verified source rings; spot never grants duration.
   const deciding = postTwap.sourceCapEntries.map(cap => ({ cap, ring: postRings[cap.sourceIndex] ?? invalid() }))
     .sort((a, b) => a.ring.completedPriceX64 < b.ring.completedPriceX64 ? -1 : a.ring.completedPriceX64 > b.ring.completedPriceX64 ? 1 : a.cap.sourceIndex - b.cap.sourceIndex);
@@ -4822,7 +4822,7 @@ async function buildExistingMultiSourcePlan(
       clockState.slot - activitySlot > BigInt(feedConfig.maxSourceActivityAgeSlots) ||
       clockState.slot - activitySlot > BigInt(sourcingPlan.maxSourceActivityAgeSlots) ||
       postTwap.freshnessProfile !== freshnessProfile || postSnapshot.freshnessProfile !== freshnessProfile ||
-      postTwap.minDepthTo50BpsWindow !== minDepth || postTwap.manipulationCostFloorWindow !== (minDepth < minLiquidity ? minDepth : minLiquidity) ||
+      postTwap.sanityMinDepthTo50BpsWindow !== minDepth || postTwap.sanityFeeLossFloorWindow !== (minDepth < minLiquidity ? minDepth : minLiquidity) ||
       postTwap.sourceSetRevision !== minRevision || postTwap.capModelFlags !== capFlags || postSnapshot.capModelFlags !== capFlags ||
       postTwap.econLossBandBps !== 50 || postSnapshot.econLossBandBps !== 50 ||
       postTwap.maxDispersionBps !== Number(maxDispersion) || postSnapshot.dispersionBps !== Number(maxDispersion) ||
@@ -4842,7 +4842,7 @@ async function buildExistingMultiSourcePlan(
       postSnapshot.twapShortEndSlot !== minSlot || postSnapshot.twapMediumEndSlot !== minSlot || postSnapshot.twapLongEndSlot !== minSlot ||
       postSnapshot.priceLowerX64 !== median! - delta || postSnapshot.priceUpperX64 !== median! + delta ||
       postSnapshot.capTierSafetyFactor !== safetyFactor || postSnapshot.econLossBandBps === 0 ||
-      postSnapshot.maxRecommendedNotional !== capital * 10_000n / BigInt(postSnapshot.econLossBandBps) / BigInt(safetyFactor) ||
+      postSnapshot.bandCapitalNotional !== capital * 10_000n / BigInt(postSnapshot.econLossBandBps) / BigInt(safetyFactor) ||
       !bytesEqual(postSnapshot.anchorPolicyHash, feedConfig.anchorPolicyHash) ||
       !bytesEqual(postSnapshot.nativeExceptionHash, feedConfig.nativeExceptionHash)) invalid();
   expected = { ...expected, expectedNewTwapRevision: postTwap.revision, expectedNewSnapshotRevision: postSnapshot.snapshotRevision };

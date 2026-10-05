@@ -80,7 +80,7 @@ export interface MimirBetaPairFeed {
   readonly adapterTypes: readonly number[];
   readonly planProfile: number | null;
   /** Latest decoded publication (any status: FRESH, DEGRADED, HALTED); null when never published or unreadable. */
-  readonly publication: Readonly<{ status: number; snapshotSource: number; snapshotSlot: bigint; validUntilSlot: bigint; maxRecommendedNotional: bigint }> | null;
+  readonly publication: Readonly<{ status: number; snapshotSource: number; snapshotSlot: bigint; validUntilSlot: bigint; bandCapitalNotional: bigint }> | null;
 }
 
 /** Indexer `/internal/feeds` rows; only `feedConfig` and the pair are used, every row is re-authenticated on chain. */
@@ -168,7 +168,7 @@ export async function listMimirBetaPairFeeds(args: {
       if (owned(snapshot)) {
         const header = decodeFeedSnapshotHeader(snapshot.data);
         if (compare(header.feedId, id) === 0 && header.snapshotRevision > 0n) publication = { status: header.status, snapshotSource: header.snapshotSource, snapshotSlot: header.snapshotSlot,
-          validUntilSlot: header.validUntilSlot, maxRecommendedNotional: header.maxRecommendedNotional };
+          validUntilSlot: header.validUntilSlot, bandCapitalNotional: header.bandCapitalNotional };
       }
     } catch { publication = null; }
     return { ...feed, configuredSourceCount: configured.length, pools: configured.map((source) => bytesAddress(source!.data.subarray(136, 168))),
