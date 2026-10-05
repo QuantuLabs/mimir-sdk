@@ -16,6 +16,7 @@ export * from "./routeableDepthTraversal.js";
 export * from "./manipulationCost.js";
 export * from "./anchorPolicy.js";
 export * from "./liveRefresh.js";
+export * from "./refreshGroup.js";
 export * from "./governanceActionLifecycle.js";
 export * from "./mintOracle.js";
 export * from "./v0Alt.js";

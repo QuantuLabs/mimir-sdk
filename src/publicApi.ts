@@ -18,6 +18,7 @@ export * from "./governanceActionLifecycle.js";
 export * from "./publicMintOracle.js";
 export * from "./v0Alt.js";
 export * from "./liveRefresh.js";
+export * from "./refreshGroup.js";
 export * from "./creationExecutionInventoryEnvelope.js";
 export * from "./collateralOutputV1.js";
 export { prepareMimirBetaMonoPoolRefresh } from "./beta/live.js";
