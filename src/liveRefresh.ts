@@ -3974,10 +3974,24 @@ export async function buildMimirExistingSourceSpotRefreshInstructions(args: Read
     },
   };
   const programId = address(profile.programId.toBase58());
-  const prepared = await prepareMimirBetaLiveRefresh({ deployment: { cluster: profile.cluster === "mainnet" ? "mainnet-beta" : profile.cluster,
-    mimirProgramId: programId }, rpc: createConnectionPlanningRpc(connection), discovery } as MimirBetaLiveDependencies,
-  { payer: address(args.payer.toBase58()), pools: discovered.map((entry) => entry.pool), sourceIndex: args.sourceIndex, minSlotGap: 1,
-    feedId: address(new PublicKey(feedId).toBase58()) }, commitment);
+  const dependencies = { deployment: { cluster: profile.cluster === "mainnet" ? "mainnet-beta" : profile.cluster,
+    mimirProgramId: programId }, rpc: createConnectionPlanningRpc(connection), discovery } as MimirBetaLiveDependencies;
+  const pools = discovered.map((entry) => entry.pool), feedAddress = address(new PublicKey(feedId).toBase58());
+  if (sources[args.sourceIndex]!.temporalMode === "current-point") {
+    const loaded = await loadMimirBetaExistingLiveFeed(dependencies, pools, undefined, false, commitment, "mixed-bounded-v1", false, feedAddress);
+    const i = args.sourceIndex, artifact = loaded.artifacts.artifacts[i]!, state = loaded.sourceStates[i]!, temporal = loaded.mixedTemporal[i];
+    if (!temporal) throw new Error("MimirCurrentPointTemporalModuleMissing");
+    return [await buildMimirBetaLiveRefreshInstruction({ programId, payer: address(args.payer.toBase58()), sourceRing: artifact.sourceRing,
+      sourceConfig: artifact.sourceConfig, feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0], registry: loaded.canonical.registry[0],
+      adapterType: pools[i]!.creation.adapterType, adapterVersion: pools[i]!.creation.adapterVersion, adapterAccounts: loaded.adapterAccounts[i]!,
+      sourceTemporalRoles: { module: temporal.module[0], sourceProgram: temporal.sourceProgram, sourceProgramData: temporal.sourceProgramData },
+      refresh: { feedId, sourceIndex: i, ringVersion: loaded.plan.ringVersion, minSlotGap: 0,
+        expectedSourceConfigRevision: state.source.sourceConfigRevision, expectedSourceSetRevision: state.source.sourceSetRevision,
+        expectedPrevNewestSlot: state.ring.newestSlot, expectedPlanHash: loaded.plan.planHash },
+      sourceSetSiblings: artifact.sourceRootProof, accountsSiblings: artifact.accountRootProof })];
+  }
+  const prepared = await prepareMimirBetaLiveRefresh(dependencies,
+  { payer: address(args.payer.toBase58()), pools, sourceIndex: args.sourceIndex, minSlotGap: 1, feedId: feedAddress }, commitment);
   return prepared.transaction.instructions.filter((ix) => ix.programAddress === programId && ix.data[0] === 77);
 }
 
