@@ -3,7 +3,8 @@ import { address, type Address } from "@solana/kit";
 import { decodeAdminConfigHeader, decodeCompositeFeedConfigHeader } from "./codec.js";
 import type { MimirProgramProfile } from "./constants.js";
 import { decodeSourceConfigHeader } from "./internal/nativeMonoRefreshCore.js";
-import { buildMimirExistingFeedLiveRefreshEnvelope, buildMimirExistingSourceSpotRefreshInstructions } from "./liveRefresh.js";
+import { buildMimirExistingFeedLiveRefreshEnvelope, buildMimirExistingSourceSpotRefreshInstructions, getMimirWarmingRecovery,
+  MimirMixedBoundedWarmingError } from "./liveRefresh.js";
 import { buildMimirBetaCompositeSnapshotV1Instruction, decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource, MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS,
   MIMIR_CURRENT_POINT_COMPUTE_UNITS } from "./beta/liveAbi.js";
 import { verifyMimirPublicationForConsumer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget,
@@ -48,6 +49,19 @@ const COMPUTE_BUDGET = ComputeBudgetProgram.programId.toBase58();
 function betaInstruction(ix: TransactionInstruction): MimirBetaInstruction {
   return { programAddress: address(ix.programId.toBase58()), data: Uint8Array.from(ix.data),
     accounts: ix.keys.map((k) => ({ address: address(k.pubkey.toBase58()), isSigner: k.isSigner, isWritable: k.isWritable })) };
+}
+
+/** Warming recovery in the beta instruction shape; sampled sources fold into one projection (most records, span and latest eligibility). */
+export function mimirRefreshWarmingRecovery(error: unknown) {
+  const recovery = getMimirWarmingRecovery(error);
+  if (!recovery) return null;
+  const sampled = error instanceof MimirMixedBoundedWarmingError ? error.sources.flatMap((s) => s.sampled ? [s.sampled] : []) : [];
+  const max = <T extends number | bigint>(xs: T[]) => xs.reduce((a, b) => b > a ? b : a);
+  return { refreshOnlyInstructions: recovery.refreshOnlyInstructions.map(betaInstruction), remainingWarmupSeconds: recovery.remainingWarmupSeconds,
+    ...(sampled.length ? { sampled: { status: sampled.some((x) => x.status === "history-reset-required") ? "history-reset-required" :
+      sampled.every((x) => x.status === "quality-hold") ? "quality-hold" : "warming",
+      observationsRemaining: max(sampled.map((x) => x.observationsRemaining)), spanSecondsRemaining: max(sampled.map((x) => x.spanSecondsRemaining)),
+      nextEligibleUnixTs: max(sampled.map((x) => x.nextEligibleUnixTs)) } } : {}) };
 }
 
 export interface CreateMimirRefreshGroupBuilderArgs {
@@ -183,6 +197,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
   }
 
   return Object.assign((target: MimirRefreshTarget) => target.kind === "classic" ? classic(target.feedConfig) : composite(target.compositeConfig), {
+    warmingRecovery: mimirRefreshWarmingRecovery,
     publication: async (target: MimirRefreshTarget) => {
       const { check, ageLimits, expected } = target.kind === "classic" ? await classicCheck(target.feedConfig) : await compositeCheck(target.compositeConfig);
       return { check, ageLimits, expected };

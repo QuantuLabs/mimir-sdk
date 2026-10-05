@@ -371,3 +371,22 @@ console.log("refreshPlanner tests passed");
   assert.ok(!ix77.accounts.some((a) => a.address === fixture.creation.observationState));
   console.log("composite CPMM spot producer tests passed");
 }
+
+// Default sampled warming: a cold kind-9 source → 13 spaced, accepted records with refresh-only stage in the beta shape.
+{
+  const { assessMimirRefresh } = await import("../src/beta/refreshPlanner.js");
+  const { MimirMixedBoundedWarmingError } = await import("../src/liveRefresh.js");
+  const { mimirRefreshWarmingRecovery } = await import("../src/refreshGroup.js");
+  const { initialMimirSampledReadiness } = await import("../src/internal/sampledTemporalCore.js");
+  const { TransactionInstruction } = await import("@solana/web3.js");
+  const prefix = new TransactionInstruction({ programId: new PublicKey(program), keys: [{ pubkey: new PublicKey(payer), isSigner: true, isWritable: true }],
+    data: Buffer.from([77, 1]) });
+  const cold = new MimirMixedBoundedWarmingError(new Uint8Array(32).fill(9),
+    [{ sourceIndex: 1, committedAnchorUnixTs: null, readyAtUnixTs: null, sampled: initialMimirSampledReadiness() }], [prefix], 1000n);
+  const builder = Object.assign(async () => { throw cold; }, { warmingRecovery: mimirRefreshWarmingRecovery });
+  const r = await assessMimirRefresh({ programId: program, payer, target: { kind: "classic", feedConfig: key() }, consumer: consumer(keys(2)), buildRefreshGroup: builder });
+  if (r.state !== "needs-spaced-refreshes") throw new Error(`unexpected ${r.state}`);
+  assert.deepEqual([r.count, r.minSpacingSeconds, r.bucketSeconds, r.maxSpacingSeconds, r.minSupportSeconds], [13, 8, 10, 15, 120]);
+  assert.deepEqual(r.refreshOnlyStage, [{ programAddress: program, data: Uint8Array.of(77, 1), accounts: [{ address: payer, isSigner: true, isWritable: true }] }]);
+  console.log("sampled warming readiness tests passed");
+}

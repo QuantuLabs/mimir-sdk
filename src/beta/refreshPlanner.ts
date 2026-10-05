@@ -102,6 +102,8 @@ export interface MimirRefreshGroup {
 
 /** Builds a target's refresh group; `publication` resolves its check from PDAs alone so readiness can skip the build. */
 export type MimirRefreshGroupBuilder = ((target: MimirRefreshTarget) => Promise<MimirRefreshGroup>) & {
+  /** Maps the builder's own warming error to its recovery (beta instructions, per-source sampled projection). */
+  readonly warmingRecovery?: (error: unknown) => Parameters<typeof mimirReadinessFromBuildError>[1];
   readonly publication?: (target: MimirRefreshTarget) => Promise<Pick<MimirRefreshGroup, "check" | "ageLimits"> & { expected: MimirPublicationBinding & { feedId: Uint8Array; configRevision: bigint } }>;
 };
 
@@ -457,7 +459,7 @@ export async function assessMimirRefresh(args: AssessMimirRefreshArgs): Promise<
   }
   let group: MimirRefreshGroup;
   try { group = await args.buildRefreshGroup(args.target); } catch (error) {
-    const classified = mimirReadinessFromBuildError(error, args.warmingRecovery?.(error) ?? null);
+    const classified = mimirReadinessFromBuildError(error, (args.warmingRecovery ?? args.buildRefreshGroup.warmingRecovery)?.(error) ?? null);
     if (classified) return classified;
     throw error;
   }
