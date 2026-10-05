@@ -3947,6 +3947,11 @@ export function captureAuthenticatedMimirMixedBoundedPlanForSigning(plan: MimirM
 }
 
 /** Spot-form tag 77s for one source of an existing feed (a composite component); no classic publication is built or simulated. */
+/** @internal Composite component 77 tail: CPMM spot-only components carry no native observation (no flags 7, which tag 65 rejects). */
+export function compositeSpotAdapterAccounts(pool: MimirBetaEligiblePool, loaded: readonly Address[], point: boolean): readonly Address[] {
+  return point ? loaded : pool.creation.staticAccounts.map((entry) => entry.address);
+}
+
 export async function buildMimirExistingSourceSpotRefreshInstructions(args: Readonly<{ connection: Connection; profile: MimirProgramProfile;
   payer: PublicKey; feedId: Uint8Array; sourceIndex: number; commitment?: "confirmed" | "finalized" }>): Promise<readonly MimirBetaInstruction[]> {
   const { connection, profile } = args; const commitment = args.commitment ?? "confirmed";
@@ -3977,15 +3982,17 @@ export async function buildMimirExistingSourceSpotRefreshInstructions(args: Read
   const dependencies = { deployment: { cluster: profile.cluster === "mainnet" ? "mainnet-beta" : profile.cluster,
     mimirProgramId: programId }, rpc: createConnectionPlanningRpc(connection), discovery } as MimirBetaLiveDependencies;
   const pools = discovered.map((entry) => entry.pool), feedAddress = address(new PublicKey(feedId).toBase58());
-  if (sources[args.sourceIndex]!.temporalMode === "current-point") {
+  const point = sources[args.sourceIndex]!.temporalMode === "current-point";
+  if (point || pools[args.sourceIndex]!.creation.adapterType === 2) {
     const loaded = await loadMimirBetaExistingLiveFeed(dependencies, pools, undefined, false, commitment, "mixed-bounded-v1", false, feedAddress);
     const i = args.sourceIndex, artifact = loaded.artifacts.artifacts[i]!, state = loaded.sourceStates[i]!, temporal = loaded.mixedTemporal[i];
-    if (!temporal) throw new Error("MimirCurrentPointTemporalModuleMissing");
+    if (point && !temporal) throw new Error("MimirCurrentPointTemporalModuleMissing");
     return [await buildMimirBetaLiveRefreshInstruction({ programId, payer: address(args.payer.toBase58()), sourceRing: artifact.sourceRing,
       sourceConfig: artifact.sourceConfig, feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0], registry: loaded.canonical.registry[0],
-      adapterType: pools[i]!.creation.adapterType, adapterVersion: pools[i]!.creation.adapterVersion, adapterAccounts: loaded.adapterAccounts[i]!,
-      sourceTemporalRoles: { module: temporal.module[0], sourceProgram: temporal.sourceProgram, sourceProgramData: temporal.sourceProgramData },
-      refresh: { feedId, sourceIndex: i, ringVersion: loaded.plan.ringVersion, minSlotGap: 0,
+      adapterType: pools[i]!.creation.adapterType, adapterVersion: pools[i]!.creation.adapterVersion,
+      adapterAccounts: compositeSpotAdapterAccounts(pools[i]!, loaded.adapterAccounts[i]!, point),
+      ...(point ? { sourceTemporalRoles: { module: temporal!.module[0], sourceProgram: temporal!.sourceProgram, sourceProgramData: temporal!.sourceProgramData } } : {}),
+      refresh: { feedId, sourceIndex: i, ringVersion: loaded.plan.ringVersion, minSlotGap: point ? 0 : 1,
         expectedSourceConfigRevision: state.source.sourceConfigRevision, expectedSourceSetRevision: state.source.sourceSetRevision,
         expectedPrevNewestSlot: state.ring.newestSlot, expectedPlanHash: loaded.plan.planHash },
       sourceSetSiblings: artifact.sourceRootProof, accountsSiblings: artifact.accountRootProof })];

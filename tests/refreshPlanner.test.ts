@@ -346,3 +346,28 @@ console.log("refreshPlanner tests passed");
   assert.equal((await assess(composite, rpc(null, [otherFeed, ccfg, clock]), 3)).state, "needs-full-refresh");
   console.log("refreshPlanner readiness tests passed");
 }
+
+// Composite CPMM component: spot-only 77 without the native observation (no flags 7, rejected by tag 65).
+{
+  const { makeBetaCaptureFixture } = await import("./fixtures/betaCaptureFixtures.js");
+  const { decodeMimirBetaCaptureCandidate } = await import("../src/beta/capture.js");
+  const { freshAdapterAccounts } = await import("../src/beta/live.js");
+  const { compositeSpotAdapterAccounts } = await import("../src/liveRefresh.js");
+  const { buildMimirBetaLiveRefreshInstruction } = await import("../src/beta/liveAbi.js");
+  const fixture = await makeBetaCaptureFixture("raydium-cpmm", { seed: 11 });
+  const candidate = await decodeMimirBetaCaptureCandidate(fixture.input);
+  const pool = { creation: fixture.creation, programId: candidate.programId, pool: candidate.pool } as never;
+  const native = await freshAdapterAccounts(pool, new Map(fixture.fixtureAccounts.map((x) => [x.address, x])) as never);
+  const spot = compositeSpotAdapterAccounts(pool, native, false);
+  assert.equal(native.at(-1), fixture.creation.observationState);
+  assert.equal(spot.length, 4); assert.ok(!spot.includes(fixture.creation.observationState!));
+  assert.equal(compositeSpotAdapterAccounts(pool, native, true), native);
+  const feedId = new Uint8Array(32).fill(9);
+  const [registry] = await (await import("../src/beta/abi.js")).deriveMimirBetaPda({ programId: program, seed: "mimir_registry", values: [Uint8Array.of(0, 0)] });
+  const ix77 = await buildMimirBetaLiveRefreshInstruction({ programId: program, payer, sourceRing: key(), sourceConfig: key(), feedConfig: key(), sourcingPlan: key(),
+    registry, adapterType: 2, adapterVersion: 0, adapterAccounts: spot, sourceSetSiblings: [0, 1, 2].map(() => new Uint8Array(32)),
+    accountsSiblings: [0, 1, 2].map(() => new Uint8Array(32)), refresh: { feedId, sourceIndex: 0, ringVersion: 1, minSlotGap: 1,
+      expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n, expectedPrevNewestSlot: 0n, expectedPlanHash: new Uint8Array(32) } });
+  assert.ok(!ix77.accounts.some((a) => a.address === fixture.creation.observationState));
+  console.log("composite CPMM spot producer tests passed");
+}
