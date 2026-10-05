@@ -350,8 +350,10 @@ export function verifyMimirPublicationForConsumer(args: Readonly<{
     lastUsable = minBig(lastUsable, a + BigInt(t));
   } else if (composite && args.consumerMaxSourceActivityAgeSlots !== undefined) {
     const a = u64(data, 144);
-    if (c < a || c - a > BigInt(args.consumerMaxSourceActivityAgeSlots)) return fail("STALE_ACTIVITY");
-    lastUsable = minBig(lastUsable, a + BigInt(args.consumerMaxSourceActivityAgeSlots));
+    if (a !== 0n) {
+      if (c < a || c - a > BigInt(args.consumerMaxSourceActivityAgeSlots)) return fail("STALE_ACTIVITY");
+      lastUsable = minBig(lastUsable, a + BigInt(args.consumerMaxSourceActivityAgeSlots));
+    }
   }
   return { ok: true, publicationSlot: p, validUntilSlot: v, ageSlots: c - p, lastUsableSlot: lastUsable };
 }
@@ -398,13 +400,15 @@ async function simulateVerdict(args: PlanMimirRefreshArgs, instructions: readonl
   const sim = await simulateRaw(args.rpc!, args.payer, MIMIR_REFRESH_MAX_COMPUTE_UNITS, instructions);
   const err = sim?.err;
   if (err === null || err === undefined) return null;
-  const ie = (err as { InstructionError?: [number, unknown] }).InstructionError;
-  if (ie?.[1] === "ComputationalBudgetExceeded" || JSON.stringify(err).includes("ComputationalBudgetExceeded")) return null;
-  const custom = ie && typeof ie[1] === "object" && ie[1] !== null ? (ie[1] as { Custom?: number }).Custom : undefined;
+  const ie = (err as { InstructionError?: [number | bigint, unknown] }).InstructionError;
+  if (err === "ComputationalBudgetExceeded" || ie?.[1] === "ComputationalBudgetExceeded") return null;
+  const code = ie && typeof ie[1] === "object" && ie[1] !== null ? (ie[1] as { Custom?: number | bigint }).Custom : undefined;
+  const custom = code === undefined ? undefined : Number(code);
+  const index = ie ? Number(ie[0]) : 0;
   const reason = custom === 15 ? "stale-source-activity" : custom !== undefined ? `custom-${custom}` : "simulation-failed";
   const dependency = custom === 15 ? "dex-activity" : custom !== undefined && MIMIR_REPLAN_CUSTOM_CODES.has(custom) ? "replan" : "external-state";
   return { state: "not-ready", reason, retryAfter: null, dependency,
-    evidence: { err, ...(ie ? { instructionIndex: ie[0] - 1, tag: instructions[ie[0] - 1]?.data[0] } : {}), ...(custom !== undefined ? { customCode: custom } : {}),
+    evidence: { err, ...(ie ? { instructionIndex: index - 1, tag: instructions[index - 1]?.data[0] } : {}), ...(custom !== undefined ? { customCode: custom } : {}),
       logs: sim?.logs?.slice(-8) ?? [] } };
 }
 
@@ -416,7 +420,9 @@ export function mimirReadinessFromBuildError(error: unknown, warming: { refreshO
     return { state: "needs-spaced-refreshes", count: 1, countIsLowerBound: warming.remainingWarmupSeconds === null, minSpacingSlots: 1,
       minSpacingSeconds: Number(warming.remainingWarmupSeconds ?? 120n), minSupportSeconds: 120, refreshOnlyStage: warming.refreshOnlyInstructions };
   }
-  const e = error as { code?: string; reason?: string; sourceIndex?: number } | null;
+  const e = error as { code?: string; reason?: string; sourceIndex?: number; semantics?: string } | null;
+  if (e?.semantics === "mixedDegraded") return { state: "not-ready", reason: "mixed-degraded", retryAfter: null, dependency: "external-state",
+    evidence: { semantics: e.semantics } };
   if (e?.code === "MimirNativeObservationUnavailable") return { state: "not-ready", reason: `native-${e.reason}`, retryAfter: null, dependency: "dex-activity",
     ...(e.sourceIndex !== undefined ? { sourceIndex: e.sourceIndex } : {}), evidence: { code: e.code } };
   if (e?.code === "MimirDammOnlyBIntervalUnavailable" || e?.code === "MimirCpmmQuietIntervalUnavailable") return { state: "not-ready",

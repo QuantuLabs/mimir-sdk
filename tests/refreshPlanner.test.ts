@@ -344,6 +344,37 @@ console.log("refreshPlanner tests passed");
   snapOwner = program;
   const otherFeed = csp(); otherFeed.fill(8, 16, 48);
   assert.equal((await assess(composite, rpc(null, [otherFeed, ccfg, clock]), 3)).state, "needs-full-refresh");
+  // Kit RPC upcasts the instruction index and Custom code to bigint.
+  const big = await assess(composite, rpc({ InstructionError: [4n, { Custom: 15n }] }));
+  if (big.state !== "not-ready") throw new Error(`unexpected ${big.state}`);
+  assert.deepEqual([big.reason, big.evidence.instructionIndex, big.evidence.tag, big.evidence.customCode], ["stale-source-activity", 3, 65, 15]);
+  assert.equal((await assess(composite, rpc({ InstructionError: [2n, "ComputationalBudgetExceeded"] }))).state, "needs-full-refresh");
+
+  // A mixedDegraded plan is never a full refresh: warming → spaced refreshes, a condition stamp → not-ready.
+  const { mimirRefreshWarmingRecovery, mimirConverterReusable } = await import("../src/refreshGroup.js");
+  const { TransactionInstruction } = await import("@solana/web3.js");
+  const refreshIx = new TransactionInstruction({ programId: new PublicKey(program), keys: [], data: Buffer.from([77]) });
+  const degraded = (warming: object[]) => ({ semantics: "mixedDegraded", feedId, instructions: [refreshIx, refreshIx],
+    instructionRoles: ["source-ring-refresh", "mixed-degraded-snapshot"], liveBeforeBuild: { clockUnixTs: 1000n },
+    degraded: { liveness: { publicationUnix: 1000n } }, warming });
+  const throwing = (plan: object) => Object.assign(async () => { throw plan; }, { warmingRecovery: mimirRefreshWarmingRecovery });
+  const assessThrow = (plan: object) => assessMimirRefresh({ programId: program, payer, target: { kind: "classic", feedConfig: key() },
+    consumer: consumer(keys(2)), buildRefreshGroup: throwing(plan) });
+  assert.equal((await assessThrow(degraded([{ sourceIndex: 0, committedAnchorUnixTs: 990n, readyAtUnixTs: 1100n }]))).state, "needs-spaced-refreshes");
+  const stamped = await assessThrow(degraded([]));
+  assert.equal(stamped.state === "not-ready" && stamped.reason, "mixed-degraded");
+
+  // Converter reuse mirrors tag 65: activity within L (not the feed's T) and source 0/2 only.
+  const reusable = (data: Uint8Array) => mimirConverterReusable({ data, config: feedConfig(), snapshot: key(), feedConfig: key(), clockSlot: 1000n,
+    componentLimit: 60, minSlots: 16 });
+  assert.equal(reusable(snap(2, 1000n, 1150n, 1000n)), true);
+  assert.equal(reusable(snap(2, 1000n, 1150n, 950n)), false);
+  assert.equal(reusable(snap(5, 1000n, 1150n, 0n)), false);
+
+  // A zero-activity CSP is not stale when the consumer bounds activity.
+  const zeroAct = csp(); dvSet(zeroAct, 144, 0n);
+  assert.equal(verifyMimirPublicationForConsumer({ data: zeroAct, config: ccfg, check: ccheck, clockSlot: 1002n, maxPublicationAgeSlots: 3,
+    consumerMaxSourceActivityAgeSlots: 10 }).ok, true);
   console.log("refreshPlanner readiness tests passed");
 }
 

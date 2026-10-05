@@ -64,6 +64,17 @@ export function mimirRefreshWarmingRecovery(error: unknown) {
       nextEligibleUnixTs: max(sampled.map((x) => x.nextEligibleUnixTs)) } } : {}) };
 }
 
+/** Whether a stored SOL converter publication passes tag 65 (source 0/2, publication and activity within L) for `minSlots` more slots. */
+export function mimirConverterReusable(a: { data: Uint8Array; config: Uint8Array; snapshot: Address; feedConfig: Address; clockSlot: bigint;
+  componentLimit: number; minSlots: number }): boolean {
+  if (![0, 2].includes(a.data[107]!)) return false;
+  const verdict = verifyMimirPublicationForConsumer({ data: a.data, config: a.config,
+    check: { account: a.snapshot, kind: "classic-snapshot", slotOffset: 116, revisionOffset: 96, statusOffset: 104, expectedStatus: 0,
+      validUntilSlotOffset: 124, config: a.feedConfig },
+    clockSlot: a.clockSlot, maxPublicationAgeSlots: a.componentLimit, consumerMaxSourceActivityAgeSlots: a.componentLimit });
+  return verdict.ok && verdict.lastUsableSlot - verdict.publicationSlot - verdict.ageSlots >= BigInt(a.minSlots);
+}
+
 export interface CreateMimirRefreshGroupBuilderArgs {
   readonly connection: Connection;
   readonly profile: MimirProgramProfile;
@@ -107,7 +118,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const envelope = await buildMimirExistingFeedLiveRefreshEnvelope({ connection, profile, payer, commitment,
       feeds: [{ feedId, ...(pr ? { proofRequirement: pr } : {}), ...(pr === "damm-onlyb-interval-v1" ? { strongOnlyB: true } : {}) }] });
     const plan = envelope.plans[0]! as { instructions: readonly TransactionInstruction[]; mixedBounded?: { sourceKinds: readonly number[] };
-      proof?: { sourceKinds?: readonly number[] } };
+      proof?: { sourceKinds?: readonly number[] }; semantics?: string };
+    if (plan.semantics === "mixedDegraded") throw plan;
     const budget = plan.instructions.find((ix) => ix.programId.toBase58() === COMPUTE_BUDGET && ix.data[0] === 2);
     const instructions = plan.instructions.filter((ix) => ix.programId.toBase58() !== COMPUTE_BUDGET).map(betaInstruction);
     const kinds = plan.mixedBounded?.sourceKinds ?? plan.proof?.sourceKinds ?? [];
@@ -140,15 +152,12 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       ageLimits: { maxSnapshotAgeSlots: cfg.maxSnapshotAgeSlots, maxComponentSnapshotAgeSlots: cfg.maxComponentSnapshotAgeSlots } };
   }
 
-  /** Whether the stored converter publication stays usable for `converterReuseMinSlots` more slots at the component age limit. */
   async function converterReusable(feedConfig: PublicKey, snapshot: PublicKey, componentLimit: number) {
     const rows = await connection.getMultipleAccountsInfo([snapshot, feedConfig, new PublicKey("SysvarC1ock11111111111111111111111111111111")], commitment);
     if (rows.slice(0, 2).some((r) => !r?.owner.equals(program)) || !rows[2]) return false;
-    const verdict = verifyMimirPublicationForConsumer({ data: Uint8Array.from(rows[0]!.data), config: Uint8Array.from(rows[1]!.data),
-      check: { account: address(snapshot.toBase58()), kind: "classic-snapshot", slotOffset: 116, revisionOffset: 96, statusOffset: 104, expectedStatus: 0,
-        validUntilSlotOffset: 124, config: address(feedConfig.toBase58()) },
-      clockSlot: Buffer.from(rows[2].data).readBigUInt64LE(0), maxPublicationAgeSlots: componentLimit });
-    return verdict.ok && verdict.lastUsableSlot - verdict.publicationSlot - verdict.ageSlots >= BigInt(args.converterReuseMinSlots ?? 16);
+    return mimirConverterReusable({ data: Uint8Array.from(rows[0]!.data), config: Uint8Array.from(rows[1]!.data), snapshot: address(snapshot.toBase58()),
+      feedConfig: address(feedConfig.toBase58()), clockSlot: Buffer.from(rows[2].data).readBigUInt64LE(0), componentLimit,
+      minSlots: args.converterReuseMinSlots ?? 16 });
   }
 
   async function classic(feedConfig: Address): Promise<MimirRefreshGroup> {
