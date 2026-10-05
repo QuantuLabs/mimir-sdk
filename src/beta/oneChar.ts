@@ -40,7 +40,7 @@ export function decodeMimirOneCharAllowance(data: Uint8Array): MimirOneCharAllow
   return { bump: data[9]!, remaining: view.getBigUint64(10, true), revision };
 }
 
-/** Reads the finalized allowance; an absent account is a zero allowance at revision 0. */
+/** Reads the finalized allowance; an absent or empty System-owned account is a zero allowance at revision 0. */
 export async function getMimirOneCharAllowance(rpc: MimirBetaFinalizedRpc, wallet: Address,
   options: { readonly programId: Address; readonly minContextSlot?: bigint }): Promise<MimirOneCharAllowanceState> {
   const [address, bump] = await deriveMimirOneCharAllowancePda(options.programId, wallet);
@@ -48,9 +48,11 @@ export async function getMimirOneCharAllowance(rpc: MimirBetaFinalizedRpc, walle
   return { address, slot: read.slot, ...resolveMimirOneCharAllowance(read.value, options.programId, address, bump) };
 }
 
-export function resolveMimirOneCharAllowance(account: { readonly owner: Address; readonly data: Uint8Array } | null,
+export function resolveMimirOneCharAllowance(account: { readonly owner: Address; readonly executable: boolean; readonly data: Uint8Array } | null,
   programId: Address, address: Address, bump: number): MimirOneCharAllowance & { readonly exists: boolean } {
-  if (!account) return { exists: false, bump, remaining: 0n, revision: 0n };
+  if (!account || (account.owner === MIMIR_BETA_SYSTEM_PROGRAM_ID && !account.executable && account.data.length === 0)) {
+    return { exists: false, bump, remaining: 0n, revision: 0n };
+  }
   if (account.owner !== programId) betaError("ACCOUNT_OWNER_MISMATCH", "one-character allowance owner mismatch", address);
   const decoded = decodeMimirOneCharAllowance(account.data);
   if (decoded.bump !== bump) betaError("PDA_MISMATCH", "one-character allowance bump mismatch", address);

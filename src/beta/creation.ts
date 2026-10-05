@@ -89,6 +89,7 @@ import {
   type MimirBetaPreparedStep,
   type MimirBetaRenewalWitness,
   type MimirBetaReviewedStepLineage,
+  type MimirBetaOneCharTransitionEvidence,
   type MimirBetaReconciliationCodec,
   type MimirBetaSampledTransitionEvidence,
   type MimirBetaStageReceipt,
@@ -234,17 +235,16 @@ function isOneCharTicker(ticker: string): boolean {
   return canonicalizeMimirBetaTicker(ticker).length === 1;
 }
 
-function requireOneCharAllowance(context: GlobalContext, required: number): Address {
+function requireOneCharAllowance(context: GlobalContext, required: number): void {
   const allowance = context.oneCharAllowance ?? betaError("CREATION_CONTEXT_REQUIRED", "one-character allowance context missing");
   if (allowance.remaining < BigInt(required)) {
     betaError("ONE_CHAR_ALLOWANCE_REQUIRED", `one-character ticker requires ${required} allowance, wallet has ${allowance.remaining}`,
       allowance.address);
   }
-  return allowance.address;
 }
 
 function oneCharAllowanceTransition(allowance: Address, programId: Address): ExpectedTransitionSpec {
-  return accountTransition(allowance, "write", programId, MIMIR_ONE_CHAR_ALLOWANCE_LEN, ONE_CHAR_SPEND_DESCRIPTION);
+  return accountTransition(allowance, "write", programId, MIMIR_ONE_CHAR_ALLOWANCE_LEN, ONE_CHAR_SPEND_DESCRIPTION, "one-char-allowance-v1");
 }
 
 type ExpectedAccountDataLength = number | readonly number[] | null;
@@ -758,7 +758,10 @@ async function buildExpectedWrites(args: {
     if (oneCharSpends.some((spec) => spec.address !== address) || !pre || !post) {
       betaError("SIMULATION_FAILED", "one-character allowance state missing", address);
     }
-    if (decodeMimirOneCharAllowance(pre.data).remaining - decodeMimirOneCharAllowance(post.data).remaining !== BigInt(oneCharSpends.length)) {
+    const preAllowance = decodeMimirOneCharAllowance(pre.data); const postAllowance = decodeMimirOneCharAllowance(post.data);
+    const spent = BigInt(oneCharSpends.length);
+    if (preAllowance.remaining - postAllowance.remaining !== spent || postAllowance.revision - preAllowance.revision !== spent ||
+      postAllowance.bump !== preAllowance.bump) {
       betaError("SIMULATION_FAILED", "one-character allowance simulation delta mismatch", address);
     }
   }
@@ -843,15 +846,19 @@ async function buildExpectedWrites(args: {
       lamports: post.lamports,
       owner: post.owner,
       executable: post.executable,
-      data: spec.codec ? {
+      data: spec.codec ? await (async (codec: MimirBetaReconciliationCodec, oneCharTransition?: MimirBetaOneCharTransitionEvidence) => ({
         kind: "sdk-codec" as const,
-        codec: spec.codec,
+        codec,
         length: post.data.length,
-        semanticHash: await createMimirBetaReconciliationSemanticHash({ codec: spec.codec, address: spec.address,
+        semanticHash: await createMimirBetaReconciliationSemanticHash({ codec, address: spec.address,
           account: post, transactionSlot: args.simulationSlot, blockTime: null,
-          ...(spec.sampledTransition ? { sampledTransition: spec.sampledTransition, sampledRing: after.get(spec.sampledTransition.ring) ?? null } : {}) }),
+          ...(spec.sampledTransition ? { sampledTransition: spec.sampledTransition, sampledRing: after.get(spec.sampledTransition.ring) ?? null } : {}),
+          ...(oneCharTransition ? { oneCharTransition } : {}) }),
         ...(spec.sampledTransition ? { sampledTransition: spec.sampledTransition } : {}),
-      } : {
+        ...(oneCharTransition ? { oneCharTransition } : {}),
+      }))(spec.codec, spec.codec === "one-char-allowance-v1" ? { consumed: args.specs.filter((entry) => entry.kind === "account" &&
+        entry.address === spec.address && entry.codec === "one-char-allowance-v1").length,
+        revisionAfter: decodeMimirOneCharAllowance(post.data).revision.toString() } : undefined) : {
         kind: "exact" as const,
         length: post.data.length,
         sha256: hex(await sha256(post.data)),
@@ -1208,7 +1215,7 @@ export async function createMimirBetaRenewalWitnesses(
   const witnesses: MimirBetaRenewalWitness[] = [];
   for (const write of writes) {
     const role = sharedAccountRole(write, writes);
-    if (role !== "core-collection" && role !== "burn-mint") continue;
+    if (role !== "core-collection" && role !== "burn-mint" && role !== "one-char-allowance") continue;
     const pre = before.get(write.address); const post = after.get(write.address);
     if (!pre || !post) betaError("SIMULATION_FAILED", "shared account state missing", write.address);
     const stable = (account: MimirBetaAccount, offset: number, length: number) => {
@@ -1223,6 +1230,11 @@ export async function createMimirBetaRenewalWitnesses(
       if (collectionBaseEnd(pre.data) - 8 !== offset) betaError("SIMULATION_FAILED", "shared collection layout changed", write.address);
       effect = canonicalJson({ numMinted: decodedPost.numMinted - decodedPre.numMinted,
         currentSize: decodedPost.currentSize - decodedPre.currentSize });
+    } else if (role === "one-char-allowance") {
+      const decodedPre = decodeMimirOneCharAllowance(pre.data); const decodedPost = decodeMimirOneCharAllowance(post.data);
+      offset = 10; length = 16;
+      effect = canonicalJson({ remaining: (decodedPost.remaining - decodedPre.remaining).toString(),
+        revision: (decodedPost.revision - decodedPre.revision).toString() });
     } else {
       const decodedPre = decodeMimirBetaSplMint(pre, post.owner);
       const decodedPost = decodeMimirBetaSplMint(post, post.owner);

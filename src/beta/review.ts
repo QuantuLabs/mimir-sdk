@@ -60,7 +60,8 @@ export type MimirBetaReconciliationCodec =
   | "feed-twap-sentinel-v0"
   | "composite-snapshot-v1"
   | "mimir-exact-layout-v1"
-  | "sampled-temporal-v4";
+  | "sampled-temporal-v4"
+  | "one-char-allowance-v1";
 
 export type MimirBetaAccountPostcondition =
   | { readonly exists: false; readonly lamports: 0n }
@@ -72,8 +73,10 @@ export type MimirBetaAccountPostcondition =
       readonly data:
         | { readonly kind: "exact"; readonly length: number; readonly sha256: string }
         | { readonly kind: "sdk-codec"; readonly codec: MimirBetaReconciliationCodec; readonly length: number; readonly semanticHash: string;
-            readonly sampledTransition?: MimirBetaSampledTransitionEvidence };
+            readonly sampledTransition?: MimirBetaSampledTransitionEvidence; readonly oneCharTransition?: MimirBetaOneCharTransitionEvidence };
     };
+
+export type MimirBetaOneCharTransitionEvidence = Readonly<{ consumed: number; revisionAfter: string }>;
 
 export type MimirBetaSampledTransitionEvidence = Readonly<{ ring: Address; preModuleHex: string | null; preRingHex: string | null;
   bandLimitBps: number; closeLimitBps: number; temporalMode?: "current-point" }>;
@@ -199,7 +202,7 @@ export interface MimirBetaPreparedStep {
 
 export interface MimirBetaRenewalWitness {
   readonly address: Address;
-  readonly role: "core-collection" | "burn-mint";
+  readonly role: "core-collection" | "burn-mint" | "one-char-allowance";
   readonly beforeStableSha256: string;
   readonly afterStableSha256: string;
   readonly effect: string;
@@ -378,7 +381,7 @@ function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: Mimir
   const oneCharSpends = step.expectedWrites.filter((write) => write.proof.kind === "account" && write.proof.transition === "write" &&
     write.proof.after.exists && write.proof.after.owner === review.programId && write.proof.after.data.length === 26 &&
     write.discriminatorHex === "4d494d4952314348");
-  if (burns.length + Math.min(oneCharSpends.length, 1) > assets.length || oneCharSpends.length > 1 ||
+  if (burns.length + oneCharSpends.length > assets.length || oneCharSpends.length > 1 ||
     (oneCharSpends.length === 0 && burns.length !== assets.length) ||
     new Set(burns.map((burn) => burn.outerInstructionIndex)).size !== burns.length ||
     !burns.every((burn) => burnIndexes.includes(burn.outerInstructionIndex) &&

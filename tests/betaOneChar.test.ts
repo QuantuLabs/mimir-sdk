@@ -8,6 +8,11 @@ import {
   MIMIR_BETA_SYSTEM_PROGRAM_ID,
 } from "../src/beta/index.js";
 import { addressBytes, base64 } from "../src/beta/bytes.js";
+import { createMimirBetaReconciliationSemanticHash, sharedAccountRole, verifySharedAccountEffect } from "../src/beta/reconciliation.js";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const programId = address("8oo4J9tBB3Hna1jRQ3rWvJjojqM5DYTDJo5cejUuJy3C");
 const wallet = address("AToMNmthLzvTy3D2kz2obFmbVCsTCmYpDw1ptWUJdeU8");
@@ -52,8 +57,8 @@ await assert.rejects(buildMimirSetOneCharAllowanceInstruction({ programId, gover
 await assert.rejects(buildMimirSetOneCharAllowanceInstruction({ programId, governance, adminConfig, wallet,
   expectedRevision: 1n << 64n, remaining: 1n }), /INVALID_ARGUMENT/);
 
-function rpcWith(account: { owner: Address; data: Uint8Array } | null) {
-  const value = account ? { owner: account.owner, executable: false, lamports: 1n, rentEpoch: 0n, space: BigInt(account.data.length),
+function rpcWith(account: { owner: Address; data: Uint8Array; executable?: boolean } | null) {
+  const value = account ? { owner: account.owner, executable: account.executable ?? false, lamports: 1n, rentEpoch: 0n, space: BigInt(account.data.length),
     data: [base64(account.data), "base64"] } : null;
   const pending = { send: async () => ({ context: { slot: 9n }, value }) };
   return { getAccountInfo: () => pending, getMultipleAccounts: () => pending };
@@ -66,5 +71,68 @@ await assert.rejects(getMimirOneCharAllowance(rpcWith({ owner: governance, data:
   /ACCOUNT_OWNER_MISMATCH/);
 await assert.rejects(getMimirOneCharAllowance(rpcWith({ owner: programId, data: allowanceBytes(bump ^ 1, 2n, 4n) }), wallet, { programId }),
   /PDA_MISMATCH/);
+assert.deepEqual(await getMimirOneCharAllowance(rpcWith({ owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, data: new Uint8Array() }), wallet, { programId }),
+  { address: pda, slot: 9n, exists: false, bump, remaining: 0n, revision: 0n });
+await assert.rejects(getMimirOneCharAllowance(rpcWith({ owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, data: Uint8Array.of(0) }), wallet, { programId }),
+  /ACCOUNT_OWNER_MISMATCH/);
+await assert.rejects(getMimirOneCharAllowance(rpcWith({ owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, data: new Uint8Array(), executable: true }), wallet,
+  { programId }), /ACCOUNT_OWNER_MISMATCH/);
+await assert.rejects(getMimirOneCharAllowance(rpcWith({ owner: programId, data: new Uint8Array() }), wallet, { programId }), /ACCOUNT_MALFORMED/);
+
+const asset = address("SysvarC1ock11111111111111111111111111111111");
+const reviewedPost = { address: pda, owner: programId, executable: false, lamports: 1n, data: allowanceBytes(bump, 1n, 2n) };
+const oneCharTransition = { consumed: 1, revisionAfter: "2" };
+const allowanceWrite = { address: pda, effect: "write", ownerAfter: programId, dataLengthAfter: 26, discriminatorHex: "4d494d4952314348",
+  description: "consume one-character ticker allowance", proof: { kind: "account", transition: "write",
+    before: { exists: true, owner: programId, executable: false, lamports: 1n, dataLength: 26, dataSha256: "00".repeat(32) },
+    after: { exists: true, owner: programId, executable: false, lamports: 1n, data: { kind: "sdk-codec", codec: "one-char-allowance-v1",
+      length: 26, oneCharTransition, semanticHash: await createMimirBetaReconciliationSemanticHash({ codec: "one-char-allowance-v1",
+        address: pda, account: reviewedPost, transactionSlot: 10n, blockTime: null, oneCharTransition }) } } } } as never;
+const assetWrite = { address: asset, proof: { kind: "account", transition: "create",
+  after: { exists: true, data: { kind: "sdk-codec", codec: "mpl-core-asset-v1" } } } } as never;
+const writes = [allowanceWrite, assetWrite];
+assert.equal(sharedAccountRole(allowanceWrite, writes), "one-char-allowance");
+const parsed = (consumers = 1) => ({ signatures: [], messageBytes: new Uint8Array(), requiredSignatureCount: 1, readonlySignedCount: 0,
+  readonlyUnsignedCount: 1, staticAccountKeys: [wallet, pda, programId],
+  instructions: Array.from({ length: consumers }, () => ({ programIdIndex: 2, accountIndexes: [0, 1], data: Uint8Array.of(80) })) });
+const verifyAllowance = (current: Uint8Array, options: { authority?: Address; consumers?: number; resolved?: Address[];
+  write?: unknown } = {}) => verifySharedAccountEffect((options.write ?? allowanceWrite) as never, "one-char-allowance", writes,
+  { address: pda, owner: programId, executable: false, lamports: 1n, data: current }, parsed(options.consumers) as never, { slot: 10n } as never,
+  options.resolved ?? [wallet, pda, programId], undefined, new Map(),
+  { review: { programId, authority: options.authority ?? wallet } } as never);
+await verifyAllowance(allowanceBytes(bump, 1n, 2n));
+await verifyAllowance(allowanceBytes(bump, 0n, 3n));
+await verifyAllowance(allowanceBytes(bump, 9n, 4n));
+await assert.rejects(verifyAllowance(allowanceBytes(bump, 1n, 2n), { authority: governance }), /identity mismatch/);
+await assert.rejects(verifyAllowance(allowanceBytes(bump, 1n, 2n), { resolved: [wallet, adminConfig, programId] }), /identity mismatch/);
+await assert.rejects(verifyAllowance(allowanceBytes(bump, 1n, 2n), { consumers: 2 }), /consumption count mismatch/);
+await assert.rejects(verifyAllowance(allowanceBytes(bump, 1n, 1n)), /transition evidence invalid/);
+await assert.rejects(verifyAllowance(allowanceBytes(bump, 1n, 2n), { write: { ...(allowanceWrite as object), proof: {
+  ...(allowanceWrite as any).proof, after: { ...(allowanceWrite as any).proof.after, data: { ...(allowanceWrite as any).proof.after.data,
+    oneCharTransition: { consumed: 2, revisionAfter: "2" } } } } } }), /identity mismatch/);
+await assert.rejects(verifyAllowance(allowanceBytes(bump, 1n, 2n), { write: { ...(allowanceWrite as object), proof: {
+  ...(allowanceWrite as any).proof, after: { ...(allowanceWrite as any).proof.after, data: { ...(allowanceWrite as any).proof.after.data,
+    oneCharTransition: { consumed: 1, revisionAfter: "1" } } } } } }), /identity mismatch/);
+
+const scratch = mkdtempSync(join(tmpdir(), "grant-one-char-"));
+try {
+  for (const [name, body] of [["malformed.json", "[1,2,secretbytes-7f3a"], ["invalid.json", "[11,22,33,44]"]] as const) {
+    const file = join(scratch, name); writeFileSync(file, body);
+    let stdout = ""; let stderr = "";
+    try {
+      execFileSync(process.execPath, ["--import", "tsx", "scripts/grant-one-char.ts", "--wallet", wallet, "--count", "1",
+        "--program", programId, "--rpc", "http://127.0.0.1:1", "--keypair", file], { encoding: "utf8", stdio: "pipe" });
+      assert.fail("grant script accepted an unusable key file");
+    } catch (error: any) {
+      stdout = String(error.stdout ?? ""); stderr = String(error.stderr ?? "");
+      assert.equal(error.status, 1);
+    }
+    assert.equal(stdout, "");
+    assert.equal(stderr.trim(), "governance keypair file could not be loaded");
+    for (const fragment of body.match(/[a-z0-9]{2,}/g) ?? []) assert.equal(`${stdout}${stderr}`.includes(fragment), false);
+  }
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}
 
 console.log("betaOneChar ok");

@@ -29,7 +29,14 @@ if (!/^[0-9]+$/.test(countText)) throw new Error("--count must be an unsigned in
 const remaining = BigInt(countText);
 const programId = address(required("program", values.program ?? process.env.MIMIR_PROGRAM_ID));
 const rpcUrl = required("rpc", values.rpc ?? process.env.SOLANA_RPC_URL);
-const governance = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(required("keypair", values.keypair), "utf8"))));
+const keypairPath = required("keypair", values.keypair);
+let governance: Keypair;
+try {
+  governance = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(keypairPath, "utf8"))));
+} catch {
+  console.error("governance keypair file could not be loaded");
+  process.exit(1);
+}
 
 const current = await getMimirOneCharAllowance(createSolanaRpc(rpcUrl), wallet, { programId });
 const { admin } = await deriveMimirBetaCanonicalPdas(programId);

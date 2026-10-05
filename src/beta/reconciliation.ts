@@ -24,6 +24,7 @@ import { computeMimirBetaCompositeComponentSetHash, deriveMimirBetaCompositeFeed
 import { decodeMimirBetaSplMint, decodeMimirBetaSplTokenAccount } from "./context.js";
 import { assertMimirBetaCompositeFeeVaultBinding } from "./revenue.js";
 import { betaError } from "./errors.js";
+import { decodeMimirOneCharAllowance, deriveMimirOneCharAllowancePda } from "./oneChar.js";
 import { decodeMimir8004AgentAccount, decodeMimir8004DisplayNameMetadata } from "./identity8004.js";
 import {
   authenticateMimirBetaReviewedStep,
@@ -33,6 +34,7 @@ import {
   type MimirBetaProvenObservation,
   type MimirBetaReconciliationCodec,
   type MimirBetaReviewedStepLineage,
+  type MimirBetaOneCharTransitionEvidence,
   type MimirBetaSampledTransitionEvidence,
   type MimirBetaStageReceipt,
 } from "./review.js";
@@ -422,6 +424,7 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
   readonly blockTime: bigint | null;
   readonly sampledTransition?: MimirBetaSampledTransitionEvidence;
   readonly sampledRing?: MimirBetaAccount | null;
+  readonly oneCharTransition?: MimirBetaOneCharTransitionEvidence;
 }): Promise<string> {
   const { codec, address, account } = args;
   const accountContextSlot = args.accountContextSlot ?? args.transactionSlot;
@@ -563,6 +566,15 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
         evidence.closeLimitBps & 255, evidence.closeLimitBps >> 8]);
     } else if (codec === "ticker-claim-v1") {
       decodeMimirTickerClaim(account.data);
+    } else if (codec === "one-char-allowance-v1") {
+      const evidence = args.oneCharTransition;
+      const decoded = decodeMimirOneCharAllowance(account.data);
+      if (!evidence || !Number.isSafeInteger(evidence.consumed) || evidence.consumed < 1 ||
+        !/^[1-9][0-9]{0,19}$/.test(evidence.revisionAfter) || decoded.revision < BigInt(evidence.revisionAfter)) {
+        conflict("one-character allowance transition evidence invalid", address);
+      }
+      semanticData = Uint8Array.of(decoded.bump);
+      runtimeContract = { consumed: BigInt(evidence.consumed), revisionAfter: BigInt(evidence.revisionAfter) };
     } else {
       betaError("PROGRAM_ABI_MISMATCH", "unknown reconciliation codec", address);
     }
@@ -606,7 +618,7 @@ async function verifyAccountPostcondition(
     executable: account.executable, lamports: after.lamports, length: account.data.length, observedHash }));
 }
 
-export type SharedAccountRole = "core-collection" | "burn-mint" | "burn-source" | "refreshable";
+export type SharedAccountRole = "core-collection" | "burn-mint" | "burn-source" | "refreshable" | "one-char-allowance";
 
 const REFRESHABLE_FEED_SEEDS: Readonly<Record<string, string>> = {
   MIMIRSNP: "feed_snapshot", MIMIRCSP: "composite_snapshot", MIMIRFEE: "feed_fee_vault" };
@@ -825,6 +837,7 @@ export function sharedAccountRole(write: MimirBetaExpectedWrite, writes: readonl
   const proof = write.proof;
   if (proof.kind !== "account" || proof.transition !== "write" || !proof.after.exists) return null;
   if (proof.after.data.kind === "sdk-codec" && proof.after.data.codec === "mpl-core-collection-v1") return "core-collection";
+  if (proof.after.data.kind === "sdk-codec" && proof.after.data.codec === "one-char-allowance-v1") return "one-char-allowance";
   const owner = proof.after.owner;
   if (writes.some((entry) => entry.proof.kind === "spl-token-burn-checked" && entry.proof.sourceTokenAccount === write.address &&
     entry.proof.tokenProgram === owner)) return "burn-source";
@@ -832,7 +845,7 @@ export function sharedAccountRole(write: MimirBetaExpectedWrite, writes: readonl
     entry.proof.tokenProgram === owner) ? "burn-mint" : null;
 }
 
-async function verifySharedAccountEffect(
+export async function verifySharedAccountEffect(
   write: MimirBetaExpectedWrite,
   role: SharedAccountRole,
   writes: readonly MimirBetaExpectedWrite[],
@@ -859,6 +872,25 @@ async function verifySharedAccountEffect(
     if (assets.length === 0 || creates.length !== assets.length || assets.some((asset) =>
       creates.filter((instruction) => resolved[instruction.accountIndexes[0]!] === asset.address).length !== 1)) {
       conflict("Core asset creation into shared collection is missing or ambiguous", write.address);
+    }
+  } else if (role === "one-char-allowance") {
+    const data = after.data as Extract<typeof after.data, { kind: "sdk-codec" }>;
+    const programId = reviewedStep!.review.programId;
+    const [pda, bump] = await deriveMimirOneCharAllowancePda(programId, reviewedStep!.review.authority);
+    const index = resolved.indexOf(write.address);
+    if (after.owner !== programId || pda !== write.address || account.data[9] !== bump || index < 0 || !resolvedWritable(parsed, index) ||
+      await createMimirBetaReconciliationSemanticHash({ codec: "one-char-allowance-v1", address: write.address, account,
+        transactionSlot: transaction.slot, blockTime: null, ...(data.oneCharTransition ? { oneCharTransition: data.oneCharTransition } : {}) }) !==
+        data.semanticHash) {
+      conflict("one-character allowance identity mismatch", write.address);
+    }
+    const consumed = parsed.instructions.filter((instruction) => resolved[instruction.programIdIndex] === programId &&
+      instruction.accountIndexes.includes(index)).length;
+    const assets = writes.filter((entry) => entry.proof.kind === "account" && entry.proof.transition === "create" &&
+      entry.proof.after.exists && entry.proof.after.data.kind === "sdk-codec" && entry.proof.after.data.codec === "mpl-core-asset-v1").length;
+    const burns = writes.filter((entry) => entry.proof.kind === "spl-token-burn-checked").length;
+    if (consumed !== data.oneCharTransition!.consumed || consumed !== assets - burns) {
+      conflict("one-character allowance consumption count mismatch", write.address);
     }
   } else if (role === "refreshable") {
     try {
