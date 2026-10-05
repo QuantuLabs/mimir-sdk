@@ -78,6 +78,8 @@ await assert.rejects(getMimirOneCharAllowance(rpcWith({ owner: MIMIR_BETA_SYSTEM
 await assert.rejects(getMimirOneCharAllowance(rpcWith({ owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, data: new Uint8Array(), executable: true }), wallet,
   { programId }), /ACCOUNT_OWNER_MISMATCH/);
 await assert.rejects(getMimirOneCharAllowance(rpcWith({ owner: programId, data: new Uint8Array() }), wallet, { programId }), /ACCOUNT_MALFORMED/);
+await assert.rejects(getMimirOneCharAllowance(rpcWith({ owner: programId, data: allowanceBytes(bump, 1n, 1n), executable: true }), wallet,
+  { programId }), /ACCOUNT_OWNER_MISMATCH/);
 
 const asset = address("SysvarC1ock11111111111111111111111111111111");
 const reviewedPost = { address: pda, owner: programId, executable: false, lamports: 1n, data: allowanceBytes(bump, 1n, 2n) };
@@ -107,12 +109,16 @@ await assert.rejects(verifyAllowance(allowanceBytes(bump, 1n, 2n), { authority: 
 await assert.rejects(verifyAllowance(allowanceBytes(bump, 1n, 2n), { resolved: [wallet, adminConfig, programId] }), /identity mismatch/);
 await assert.rejects(verifyAllowance(allowanceBytes(bump, 1n, 2n), { consumers: 2 }), /consumption count mismatch/);
 await assert.rejects(verifyAllowance(allowanceBytes(bump, 1n, 1n)), /transition evidence invalid/);
-await assert.rejects(verifyAllowance(allowanceBytes(bump, 1n, 2n), { write: { ...(allowanceWrite as object), proof: {
+await assert.rejects(verifyAllowance(allowanceBytes(bump, 1n, 3n), { write: { ...(allowanceWrite as object), proof: {
   ...(allowanceWrite as any).proof, after: { ...(allowanceWrite as any).proof.after, data: { ...(allowanceWrite as any).proof.after.data,
     oneCharTransition: { consumed: 2, revisionAfter: "2" } } } } } }), /identity mismatch/);
-await assert.rejects(verifyAllowance(allowanceBytes(bump, 1n, 2n), { write: { ...(allowanceWrite as object), proof: {
-  ...(allowanceWrite as any).proof, after: { ...(allowanceWrite as any).proof.after, data: { ...(allowanceWrite as any).proof.after.data,
-    oneCharTransition: { consumed: 1, revisionAfter: "1" } } } } } }), /identity mismatch/);
+const advisory = { consumed: 1, revisionAfter: "1" };
+const resealed = { ...(allowanceWrite as any).proof.after.data, oneCharTransition: advisory,
+  semanticHash: await createMimirBetaReconciliationSemanticHash({ codec: "one-char-allowance-v1", address: pda, account: reviewedPost,
+    transactionSlot: 10n, blockTime: null, oneCharTransition: advisory }) };
+assert.equal(resealed.semanticHash, (allowanceWrite as any).proof.after.data.semanticHash);
+await verifyAllowance(allowanceBytes(bump, 0n, 3n), { write: { ...(allowanceWrite as object), proof: {
+  ...(allowanceWrite as any).proof, after: { ...(allowanceWrite as any).proof.after, data: resealed } } } });
 
 const scratch = mkdtempSync(join(tmpdir(), "grant-one-char-"));
 try {

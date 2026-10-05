@@ -76,7 +76,8 @@ export type MimirBetaAccountPostcondition =
             readonly sampledTransition?: MimirBetaSampledTransitionEvidence; readonly oneCharTransition?: MimirBetaOneCharTransitionEvidence };
     };
 
-export type MimirBetaOneCharTransitionEvidence = Readonly<{ consumed: number; revisionAfter: string }>;
+/** `consumed` is authenticated against the executed transaction; `revisionAfter` is advisory and never authenticated. */
+export type MimirBetaOneCharTransitionEvidence = Readonly<{ consumed: number; revisionAfter?: string }>;
 
 export type MimirBetaSampledTransitionEvidence = Readonly<{ ring: Address; preModuleHex: string | null; preRingHex: string | null;
   bandLimitBps: number; closeLimitBps: number; temporalMode?: "current-point" }>;

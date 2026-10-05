@@ -14,6 +14,10 @@
 - `computeMimirBetaTickerTariff` returns 0 for 1-character tickers.
 - Review and simulation checks count activations from created identities, not BurnChecked proofs, so the burn count
   can be lower than the activation count. Lengths 2–7 are unchanged.
+- One-character receipts authenticate the executed effect; historical revision values are not authenticated.
+  Verification checks the finalized successful wallet-signed transaction, canonical PDA and bump, executed consumption K
+  at tags 80/81, and a current revision of at least 1 + K. `oneCharTransition.revisionAfter` is advisory metadata.
+- `getMimirOneCharAllowance` rejects an executable program-owned allowance account.
 
 ## 0.3.0 (breaking)
 

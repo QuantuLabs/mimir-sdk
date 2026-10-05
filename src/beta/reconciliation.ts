@@ -570,11 +570,11 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
       const evidence = args.oneCharTransition;
       const decoded = decodeMimirOneCharAllowance(account.data);
       if (!evidence || !Number.isSafeInteger(evidence.consumed) || evidence.consumed < 1 ||
-        !/^[1-9][0-9]{0,19}$/.test(evidence.revisionAfter) || decoded.revision < BigInt(evidence.revisionAfter)) {
+        decoded.revision < 1n + BigInt(evidence.consumed)) {
         conflict("one-character allowance transition evidence invalid", address);
       }
       semanticData = Uint8Array.of(decoded.bump);
-      runtimeContract = { consumed: BigInt(evidence.consumed), revisionAfter: BigInt(evidence.revisionAfter) };
+      runtimeContract = { consumed: BigInt(evidence.consumed) };
     } else {
       betaError("PROGRAM_ABI_MISMATCH", "unknown reconciliation codec", address);
     }

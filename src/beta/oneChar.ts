@@ -53,7 +53,7 @@ export function resolveMimirOneCharAllowance(account: { readonly owner: Address;
   if (!account || (account.owner === MIMIR_BETA_SYSTEM_PROGRAM_ID && !account.executable && account.data.length === 0)) {
     return { exists: false, bump, remaining: 0n, revision: 0n };
   }
-  if (account.owner !== programId) betaError("ACCOUNT_OWNER_MISMATCH", "one-character allowance owner mismatch", address);
+  if (account.owner !== programId || account.executable) betaError("ACCOUNT_OWNER_MISMATCH", "one-character allowance owner mismatch", address);
   const decoded = decodeMimirOneCharAllowance(account.data);
   if (decoded.bump !== bump) betaError("PDA_MISMATCH", "one-character allowance bump mismatch", address);
   return { exists: true, ...decoded };

@@ -856,8 +856,7 @@ async function buildExpectedWrites(args: {
           ...(oneCharTransition ? { oneCharTransition } : {}) }),
         ...(spec.sampledTransition ? { sampledTransition: spec.sampledTransition } : {}),
         ...(oneCharTransition ? { oneCharTransition } : {}),
-      }))(spec.codec, spec.codec === "one-char-allowance-v1" ? { consumed: args.specs.filter((entry) => entry.kind === "account" &&
-        entry.address === spec.address && entry.codec === "one-char-allowance-v1").length,
+      }))(spec.codec, spec.codec === "one-char-allowance-v1" ? { consumed: oneCharSpends.length,
         revisionAfter: decodeMimirOneCharAllowance(post.data).revision.toString() } : undefined) : {
         kind: "exact" as const,
         length: post.data.length,
