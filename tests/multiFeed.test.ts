@@ -145,7 +145,7 @@ const lowerPda = (await deriveMimirBetaFeedPdas({ programId, feedId: lowerVarian
 accounts.set(lowerPda, { owner: programId, data: classicConfig(lowerVariant.id, 1, 3, 1) });
 const ranked = await listMimirBetaPairFeeds({ rpc: realRpc, ...pair });
 assert.deepEqual(ranked.map((feed) => feed.variant), [4242, 7, lowerVariant.v, 0], "configured source count breaks the min-source tie before feed id");
-assert.deepEqual([ranked[1]!.configuredSourceCount, ranked[1]!.pools, ranked[2]!.configuredSourceCount, ranked[1]!.publication], [1, [pool], 0, null]);
+assert.deepEqual([ranked[1]!.configuredSourceCount, ranked[1]!.pools, ranked[2]!.configuredSourceCount, ranked[1]!.publication, ranked[1]!.adapterTypes], [1, [pool], 0, null, [-1]]);
 accounts.delete(lowerPda); gpaCalls.length = 0;
 const listed = await listMimirBetaPairFeeds({ rpc: realRpc, ...pair });
 assert.deepEqual(listed.map((feed) => feed.variant), [4242, 7, 0], "SPEC 5.2 order; spoofed address and foreign owner dropped");

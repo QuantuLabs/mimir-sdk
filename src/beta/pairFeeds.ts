@@ -3,7 +3,7 @@ import { deriveMimirBetaClassicFeedId, deriveMimirBetaFeedPdas, deriveMimirBetaP
 import { addressBytes, base64, bytesAddress, utf8 } from "./bytes.js";
 import { decodeMimirClassicConfig } from "./codecs.js";
 import { betaError } from "./errors.js";
-import { decodeMimirBetaLivePlan } from "./liveAbi.js";
+import { decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { decodeFeedSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
 import { readMimirBetaAccountCohort, type MimirBetaFinalizedRpc } from "./rpc.js";
 import type { MimirBetaAccount } from "./types.js";
@@ -76,9 +76,11 @@ export interface MimirBetaPairFeed {
   /** Source configs present at indices 0..4 of the authenticated closure. */
   readonly configuredSourceCount: number;
   readonly pools: readonly Address[];
+  /** Adapter type of each configured source, aligned with `pools`; -1 when the source codec rejects it. */
+  readonly adapterTypes: readonly number[];
   readonly planProfile: number | null;
   /** Latest decoded publication (any status: FRESH, DEGRADED, HALTED); null when never published or unreadable. */
-  readonly publication: Readonly<{ status: number; snapshotSlot: bigint; validUntilSlot: bigint; maxRecommendedNotional: bigint }> | null;
+  readonly publication: Readonly<{ status: number; snapshotSource: number; snapshotSlot: bigint; validUntilSlot: bigint; maxRecommendedNotional: bigint }> | null;
 }
 
 /** Indexer `/internal/feeds` rows; only `feedConfig` and the pair are used, every row is re-authenticated on chain. */
@@ -133,7 +135,7 @@ export async function listMimirBetaPairFeeds(args: {
   candidates = [...new Set(candidates)];
   if (candidates.length === 0) return [];
   const read = await readMimirBetaAccountCohort(args.rpc, candidates, "finalized");
-  const feeds: Omit<MimirBetaPairFeed, "configuredSourceCount" | "pools" | "planProfile" | "publication">[] = [];
+  const feeds: Omit<MimirBetaPairFeed, "configuredSourceCount" | "pools" | "adapterTypes" | "planProfile" | "publication">[] = [];
   for (const [index, account] of read.value.entries()) {
     if (!account || account.owner !== args.programId) continue;
     let config;
@@ -165,11 +167,12 @@ export async function listMimirBetaPairFeeds(args: {
     try {
       if (owned(snapshot)) {
         const header = decodeFeedSnapshotHeader(snapshot.data);
-        if (compare(header.feedId, id) === 0 && header.snapshotRevision > 0n) publication = { status: header.status, snapshotSlot: header.snapshotSlot,
+        if (compare(header.feedId, id) === 0 && header.snapshotRevision > 0n) publication = { status: header.status, snapshotSource: header.snapshotSource, snapshotSlot: header.snapshotSlot,
           validUntilSlot: header.validUntilSlot, maxRecommendedNotional: header.maxRecommendedNotional };
       }
     } catch { publication = null; }
     return { ...feed, configuredSourceCount: configured.length, pools: configured.map((source) => bytesAddress(source!.data.subarray(136, 168))),
+      adapterTypes: configured.map((source) => { try { return decodeMimirBetaLiveSource(source!.data).adapterType; } catch { return -1; } }),
       planProfile, publication };
   }));
   const bytes = (feed: MimirBetaPairFeed) => addressBytes(feed.feedId);
