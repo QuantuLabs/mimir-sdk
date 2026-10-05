@@ -5,6 +5,7 @@ import { deriveMimirBetaPda } from "./abi.js";
 import type { MimirBetaAccount } from "./types.js";
 import type { MimirBetaSampledTransitionEvidence } from "./review.js";
 import { FinalizedRpcReader } from "./rpc.js";
+import { getMimirRentExemptLamports } from "./rent.js";
 import type { MimirBetaPlanningRpc } from "./client.js";
 import { decodeMimirSampledTemporalModule, MIMIR_SAMPLED_TEMPORAL_MODULE_V4,
   mimirSampledClosureFromRing, mimirSampledQualityLimits } from "../internal/sampledTemporalCore.js";
@@ -52,9 +53,7 @@ export async function sampledModuleSpecs(args: Readonly<{ specified: readonly Ad
       betaError("PROGRAM_ABI_MISMATCH", "MTP4 module post-state differs from current ABI", address);
     }
     if (pre === null) {
-      if (!args.rpc.getMinimumBalanceForRentExemption) betaError("PROGRAM_ABI_MISMATCH", "rent exemption RPC unavailable", address);
-      const rent = await args.rpc.getMinimumBalanceForRentExemption(BigInt(o.length), { commitment: "finalized" }).send();
-      if (BigInt(rent as bigint | number) !== post.lamports) betaError("SIMULATION_FAILED", "MTP4 module create lamports differ from rent", address);
+      if (await getMimirRentExemptLamports(args.rpc, o.length) !== post.lamports) betaError("SIMULATION_FAILED", "MTP4 module create lamports differ from rent", address);
     } else if (pre.owner !== args.programId || pre.executable || pre.data.length !== o.length || pre.lamports !== post.lamports) {
       betaError("PROGRAM_ABI_MISMATCH", "MTP4 module transition is not data-only", address);
     }

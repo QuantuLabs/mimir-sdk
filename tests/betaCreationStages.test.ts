@@ -34,6 +34,8 @@ import {
   MIMIR_BETA_SYSTEM_PROGRAM_ID,
 } from "../src/beta/deployment.js";
 import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "../src/beta/capture.js";
+import { MIMIR_RENT_SYSVAR } from "../src/beta/rent.js";
+const testRentSysvar = (() => { const data = new Uint8Array(17); const view = new DataView(data.buffer); view.setBigUint64(0, 100n, true); view.setFloat64(8, 1, true); return data; })();
 import { MimirBetaCollateralRequiredError, MimirBetaConversionUnavailableError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure } from "../src/beta/errors.js";
 import { decodeMimirCompositeConfig } from "../src/beta/codecs.js";
 import type { MimirBetaEligiblePool } from "../src/beta/discovery.js";
@@ -563,8 +565,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     preparationCalls?: { blockhash: number; simulation: number };
     fundingPayerLamports?: bigint;
     fundingCollateralLamports?: bigint;
-    fundingCostCapture?: { rentSizes: number[]; feeMessages: string[]; blockhashCalls?: number };
-    fundingCostRpc?: Readonly<{ missingFee?: true; missingRent?: true; feeValues?: readonly unknown[]; rentValues?: readonly unknown[] }>;
+    fundingCostCapture?: { rentReads: number; feeMessages: string[]; blockhashCalls?: number };
+    fundingCostRpc?: Readonly<{ missingFee?: true; feeValues?: readonly unknown[] }>;
     simulationWire?: { value: string | null };
     simulatedRingLength?: 544 | 784 | 785;
     simulatedRingAdapterType?: number;
@@ -949,7 +951,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         (address === resume.occupiedProposalAddress ? { owner: mimirProgramId, executable: false, lamports: 1n, data: new Uint8Array(1000) } :
         (preparingActivation && address === resume.activationProposalPost?.address ? resumedAccount(address) :
           kind === "classic" && resume.receipts?.length && !preparingActivation && address !== tickerPda ? resumedAccount(address) : null)))) }),
-    getAccountInfo: (address: Address) => pending({ context: { slot: Number(resume.slot ?? 5n) },
+    getAccountInfo: (address: Address) => address === MIMIR_RENT_SYSVAR ? (resume.fundingCostCapture && (resume.fundingCostCapture.rentReads += 1),
+      pending({ context: { slot: Number(resume.slot ?? 5n) }, value: rpcValue({ owner: addr(0), executable: false, lamports: 1n, data: testRentSysvar }) }))
+      : pending({ context: { slot: Number(resume.slot ?? 5n) },
       value: rpcValue(resume.collateralAccountMissing && address === collateralTokenAccount ? null :
         (resume.configuredRecovery ? configuredAccount(address) ?? accounts.get(address) : accounts.get(address) ?? configuredAccount(address)) ??
         (kind === "classic" && resume.receipts?.length && address !== tickerPda ? resumedAccount(address) : null)) }),
@@ -1079,15 +1083,6 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         ? fundingCostRpc.feeValues[index] : BigInt(12_345 + index * 1_007);
       return pending({ context: { slot: Number(resume.slot ?? 5n) },
         value });
-    } }),
-    ...(fundingCostRpc?.missingRent ? {} : { getMinimumBalanceForRentExemption: (size: bigint) => {
-      const capture = resume.fundingCostCapture;
-      const index = capture?.rentSizes.length ?? 0;
-      assert.equal(typeof size, "bigint", "rent RPC uses Kit's u64 bigint boundary");
-      capture?.rentSizes.push(Number(size));
-      const value = fundingCostRpc?.rentValues && index < fundingCostRpc.rentValues.length
-        ? fundingCostRpc.rentValues[index] : 1_000_000n + size * 100n;
-      return pending(value);
     } }),
   };
   const discoveryPools: MimirBetaEligiblePool[] = [...(resume.existingSentinelPools ?? [])];
@@ -1731,7 +1726,7 @@ async function identityProbePoststate(assets: readonly Address[], payerBalance =
   }
   return accounts;
 }
-const onePoolCostCapture = { rentSizes: [] as number[], feeMessages: [] as string[] };
+const onePoolCostCapture = { rentReads: 0, feeMessages: [] as string[] };
 const onePoolCostOverrides = await identityProbePoststate([asset]);
 const onePoolCost = await creationFixture(1, [creator], "classic", addr(9), {
   allowCollateralFunding: true, estimateFundingCosts: true, collateralBalanceRaw: 0n,
@@ -1748,11 +1743,10 @@ assert.equal(onePoolCost.fundingCosts?.totalLamports,
 assert.equal(onePoolCost.fundingCosts?.observedSlot, 5n);
 assert.ok(Object.isFrozen(onePoolCost.fundingCosts));
 assert.ok(onePoolCost.fundingCosts!.accountRentLamports > 0n);
-assert.ok(onePoolCostCapture.rentSizes.includes(1_000), "fused Classic reserves transient proposal rent");
-assert.equal(new Set(onePoolCostCapture.rentSizes).size, onePoolCostCapture.rentSizes.length,
-  "rent is requested once per unique allocation size");
+assert.ok(onePoolCost.fundingCosts!.accountRentLamports >= 1_128n * 100n, "fused Classic reserves transient proposal rent");
+assert.equal(onePoolCostCapture.rentReads, 1, "rent sysvar is read once per estimate");
 assert.equal(onePoolCostCapture.feeMessages.length, 1);
-const missingOnePoolCostCapture = { rentSizes: [] as number[], feeMessages: [] as string[] };
+const missingOnePoolCostCapture = { rentReads: 0, feeMessages: [] as string[] };
 const missingOnePoolCost = await creationFixture(1, [creator], "classic", addr(9), {
   allowCollateralFunding: true, estimateFundingCosts: true, collateralAccountMissing: true, collateralBalanceRaw: 0n,
   fundingPayerLamports: 30_000_000n, simulationAccountOverrides: await identityProbePoststate([asset]),
@@ -1832,7 +1826,7 @@ assert.ok(inlineV7 instanceof MimirBetaCollateralRequiredError, String(inlineV7)
 assert.equal(inlineExplicitV0.draftHash, inlineV0.draftHash, "explicit v0 inline Classic keeps legacy draft bytes");
 assert.notEqual(inlineV7.draftHash, inlineV0.draftHash, "nonzero inline Classic variant is committed");
 assert.equal(inlineV7.selectedPools?.length, 1);
-const existingCompositeCostCapture = { rentSizes: [] as number[], feeMessages: [] as string[] };
+const existingCompositeCostCapture = { rentReads: 0, feeMessages: [] as string[] };
 const existingCompositeCost = await creationFixture(1, [creator], "composite", addr(9), {
   componentCount: 2, allowCollateralFunding: true, estimateFundingCosts: true, collateralBalanceRaw: 0n,
   fundingPayerLamports: 30_000_000n, fundingCollateralLamports: 1_016_500n,
@@ -1844,7 +1838,7 @@ assert.equal(existingCompositeCost.fundingCosts?.identityLamports, 9_044_640n,
   "already existing component identities are excluded from the remaining identity probe");
 assert.equal(existingCompositeCost.fundingCosts?.protocolFeeLamports, 40_001_000n,
   "N2 pays 8m to each current owner, 7m/component plus 10m to Treasury, and one 1k root refresh");
-assert.ok(existingCompositeCostCapture.rentSizes.includes(332), "Composite display-name metadata rent has one accounting owner");
+assert.ok(existingCompositeCost.fundingCosts!.accountRentLamports >= 460n * 100n, "Composite display-name metadata rent has one accounting owner");
 const missingExistingCompositeCost = await creationFixture(1, [creator], "composite", addr(9), {
   componentCount: 2, allowCollateralFunding: true, estimateFundingCosts: true, collateralAccountMissing: true,
   collateralBalanceRaw: 0n, fundingPayerLamports: 30_000_000n,
@@ -1858,7 +1852,7 @@ assert.equal(missingExistingCompositeCost.fundingCosts!.accountRentLamports,
   existingCompositeCost.fundingCosts!.accountRentLamports, "preceding swap owns canonical COLA ATA rent");
 assert.equal(missingExistingCompositeCost.fundingCosts!.totalLamports, existingCompositeCost.fundingCosts!.totalLamports,
   "remaining Composite reserve matches the otherwise identical empty ATA");
-const missingCompositeCostCapture = { rentSizes: [] as number[], feeMessages: [] as string[], blockhashCalls: 0 };
+const missingCompositeCostCapture = { rentReads: 0, feeMessages: [] as string[], blockhashCalls: 0 };
 const missingCompositeCost = await creationFixture(1, [creator], "composite", addr(9), {
   componentCount: 2, compositeCreateClassicPool: liveCapacityPool,
   allowCollateralFunding: true, estimateFundingCosts: true, collateralBalanceRaw: 0n,
@@ -1871,7 +1865,7 @@ assert.equal(missingCompositeCost.fundingCosts?.identityLamports, 2n * 9_044_640
   "both remaining Composite and missing Classic identities are simulated together");
 assert.equal(missingCompositeCost.fundingCosts?.protocolFeeLamports, 32_001_000n,
   "N2 activation pays the one existing owner, Treasury, and one root refresh; same-journey Classic has no exemption");
-assert.ok(missingCompositeCostCapture.rentSizes.includes(1_000), "missing Classic reserves transient proposal rent");
+assert.ok(missingCompositeCost.fundingCosts!.accountRentLamports >= 1_128n * 100n, "missing Classic reserves transient proposal rent");
 assert.equal(missingCompositeCostCapture.blockhashCalls, 1, "identity probe and step fee messages share one finalized blockhash");
 const renewalPools = Array.from({ length: 5 }, (_, index): MimirBetaEligiblePool => ({
   ...liveCapacityPool, pool: addr(70 + index), baseVault: addr(80 + index), quoteVault: addr(90 + index),
@@ -1885,7 +1879,7 @@ const renewalPools = Array.from({ length: 5 }, (_, index): MimirBetaEligiblePool
     { role: "pool", address: addr(70 + index) },
   ] },
 }));
-const fivePoolCostCapture = { rentSizes: [] as number[], feeMessages: [] as string[] };
+const fivePoolCostCapture = { rentReads: 0, feeMessages: [] as string[] };
 const fivePoolCostFees = Array.from({ length: 12 }, (_, index) => BigInt(20_001 + index * 113));
 const fivePoolCost = await creationFixture(1, [creator], "classic", addr(9), {
   pools: renewalPools, allowCollateralFunding: true, estimateFundingCosts: true, collateralBalanceRaw: 0n,
@@ -1893,7 +1887,7 @@ const fivePoolCost = await creationFixture(1, [creator], "classic", addr(9), {
   fundingCostCapture: fivePoolCostCapture, fundingCostRpc: { feeValues: fivePoolCostFees },
 }).catch((error: unknown) => error);
 assert.ok(fivePoolCost instanceof MimirBetaCollateralRequiredError);
-assert.ok(fivePoolCostCapture.rentSizes.includes(2_568), "five-pool Classic reserves its proposal allocation");
+assert.ok(fivePoolCost.fundingCosts!.accountRentLamports >= 2_696n * 100n, "five-pool Classic reserves its proposal allocation");
 assert.ok(fivePoolCostCapture.feeMessages.length > 1, "remaining five-pool packets are quoted independently");
 assert.equal(fivePoolCost.fundingCosts?.networkFeeLamports,
   fivePoolCostFees.slice(0, fivePoolCostCapture.feeMessages.length).reduce((sum, fee) => sum + fee, 0n));

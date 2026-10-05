@@ -11,7 +11,9 @@ const key = (byte: number) => getAddressDecoder().decode(new Uint8Array(32).fill
 const programId = key(171), other = key(0), payer = key(90), ringAddress = key(91);
 const feedId = new Uint8Array(32).fill(1);
 const rent = 9_799_680n;
-const rpc = { getMinimumBalanceForRentExemption: (size: bigint) => ({ send: async () => (assert.equal(size, 1280n), rent) }) } as never;
+const rentData = new Uint8Array(17); new DataView(rentData.buffer).setBigUint64(0, 6_960n, true); new DataView(rentData.buffer).setFloat64(8, 1, true);
+const rpc = { getAccountInfo: (address: Address) => ({ send: async () => (assert.equal(address, "SysvarRent111111111111111111111111111111111"),
+  { context: { slot: 1n }, value: { data: [Buffer.from(rentData).toString("base64"), "base64"] } }) }) } as never;
 const [moduleAddress] = await deriveMimirBetaPda({ programId, seed: "source_temporal", values: [feedId, Uint8Array.of(2), Uint8Array.of(4, 0)] });
 
 const record = (slot: bigint, unixTs: bigint) => ({ slot, unixTs, priceX64: 1n << 64n, observationHash: new Uint8Array(32).fill(7) });

@@ -113,6 +113,7 @@ import { canonicalAddress } from "../internal/canonicalAuthority.js";
 import { initialMimirSampledReadiness } from "../internal/sampledTemporalCore.js";
 import { mimirCurrentPointAdmitted, type MimirTemporalMode } from "../internal/currentPointCore.js";
 import { sampledModuleSpecs } from "./sampledModuleReview.js";
+import { computeMimirRentExemptLamports, readMimirRentSysvar } from "./rent.js";
 
 const U64_MAX = (1n << 64n) - 1n;
 const U128_MAX = (1n << 128n) - 1n;
@@ -1245,7 +1246,7 @@ async function estimateFundingCosts(args: {
   readonly protocolFeeLamports?: bigint;
 }): Promise<MimirBetaFundingCosts> {
   const { rpc, deployment, identity } = args.dependencies;
-  if (!rpc.getFeeForMessage || !rpc.getMinimumBalanceForRentExemption) {
+  if (!rpc.getFeeForMessage) {
     betaError("CREATION_CONTEXT_REQUIRED", "funding cost RPC methods are unavailable");
   }
   const u64 = (value: unknown, label: string, positive = false): bigint => {
@@ -1301,14 +1302,10 @@ async function estimateFundingCosts(args: {
   }
   const initialLamports = new Map<Address, bigint>(checkedAddresses.map((value, index) => [value,
     beforeRead!.value[index] ? u64(beforeRead!.value[index]!.lamports, "account balance") : 0n]));
-  const rentBySize = new Map<number, bigint>();
+  const rentSysvar = await readMimirRentSysvar(rpc);
   let accountRentLamports = 0n;
   for (const [value, size] of requiredSizes) {
-    let rent = rentBySize.get(size);
-    if (rent === undefined) {
-      rent = u64(await rpc.getMinimumBalanceForRentExemption(BigInt(size), { commitment: "finalized" }).send(), "rent exemption", true);
-      rentBySize.set(size, rent);
-    }
+    const rent = computeMimirRentExemptLamports(rentSysvar, size);
     const balance = initialLamports.get(value) ?? 0n;
     accountRentLamports = add(accountRentLamports, rent > balance ? rent - balance : 0n, "account rent reserve");
   }
