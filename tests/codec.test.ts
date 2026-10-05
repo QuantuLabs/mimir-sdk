@@ -875,8 +875,8 @@ const mixedNonCpmmThreeSourceRisk = evaluateMintOracleProgramRiskTier({
   nativeTierAExceptionHash: TEST_NATIVE_EXCEPTION_HASH,
 });
 assert.equal(mixedNonCpmmThreeSourceRisk.routeableAtomicPath, "orca-meteora-raydium-clmm");
-assert.equal(mixedNonCpmmThreeSourceRisk.maxRefreshRiskTier, RiskTier.TierA);
-assert.equal(mixedNonCpmmThreeSourceRisk.creationRiskTier, RiskTier.TierA);
+assert.equal(mixedNonCpmmThreeSourceRisk.maxRefreshRiskTier, RiskTier.TierB);
+assert.equal(mixedNonCpmmThreeSourceRisk.creationRiskTier, RiskTier.TierB);
 assert.equal(mixedNonCpmmThreeSourceRisk.warnings.length, 0);
 const mixedNonCpmmTwoSourceRisk = evaluateMintOracleProgramRiskTier({
   pools: [
@@ -903,8 +903,8 @@ const mixedNonCpmmTwoSourceRisk = evaluateMintOracleProgramRiskTier({
   anchorPolicyHash: TEST_ANCHOR_POLICY_HASH,
 });
 assert.equal(mixedNonCpmmTwoSourceRisk.routeableAtomicPath, "orca-raydium-clmm");
-assert.equal(mixedNonCpmmTwoSourceRisk.maxRefreshRiskTier, RiskTier.TierB);
-assert.equal(mixedNonCpmmTwoSourceRisk.creationRiskTier, RiskTier.TierB);
+assert.equal(mixedNonCpmmTwoSourceRisk.maxRefreshRiskTier, RiskTier.TierC);
+assert.equal(mixedNonCpmmTwoSourceRisk.creationRiskTier, RiskTier.TierC);
 const allMeteoraRetainedRingRisk = evaluateMintOracleProgramRiskTier({
   pools: [
     {
@@ -935,10 +935,26 @@ const allMeteoraRetainedRingRisk = evaluateMintOracleProgramRiskTier({
   nativeTierAExceptionHash: TEST_NATIVE_EXCEPTION_HASH,
 });
 assert.equal(allMeteoraRetainedRingRisk.routeableAtomicPath, "retained-rings");
-assert.equal(allMeteoraRetainedRingRisk.maxRefreshRiskTier, RiskTier.TierA);
-assert.equal(allMeteoraRetainedRingRisk.creationRiskTier, RiskTier.TierA);
-assert.equal(allMeteoraRetainedRingRisk.venueCount, 2);
-assert.equal(allMeteoraRetainedRingRisk.correlationGroupCount, 2);
+assert.equal(allMeteoraRetainedRingRisk.maxRefreshRiskTier, RiskTier.TierC);
+assert.equal(allMeteoraRetainedRingRisk.creationRiskTier, RiskTier.TierC);
+assert.equal(allMeteoraRetainedRingRisk.venueCount, 1);
+assert.equal(allMeteoraRetainedRingRisk.correlationGroupCount, 1);
+{
+  const pool = (family: "raydium-clmm" | "raydium-cpmm" | "orca-whirlpool" | "meteora-dlmm", i: number, venueGroup?: number, routeCorrelationGroup?: number) => ({
+    family, poolOrMarket: testPublicKey(200 + i * 4), baseVault: testPublicKey(201 + i * 4), quoteVault: testPublicKey(202 + i * 4),
+    vaultAuthority: testPublicKey(203 + i * 4), whirlpoolsConfig: testPublicKey(199), activeBinArray: testPublicKey(198), sourceIndex: i,
+    ...(venueGroup !== undefined ? { venueGroup } : {}), ...(routeCorrelationGroup !== undefined ? { routeCorrelationGroup } : {}) });
+  const tier = (pools: ReturnType<typeof pool>[]) => evaluateMintOracleProgramRiskTier({ pools,
+    anchorPolicyHash: TEST_ANCHOR_POLICY_HASH, nativeTierAExceptionHash: TEST_NATIVE_EXCEPTION_HASH });
+  const raydiumPair = tier([pool("raydium-clmm", 0), pool("raydium-cpmm", 1)]);
+  assert.deepEqual([raydiumPair.venueCount, raydiumPair.correlationGroupCount, raydiumPair.maxRefreshRiskTier], [1, 1, RiskTier.TierC]);
+  const twoOperators = tier([pool("raydium-clmm", 0, 0, 0), pool("raydium-clmm", 1, 0, 1), pool("orca-whirlpool", 2, 1, 2)]);
+  assert.deepEqual([twoOperators.venueCount, twoOperators.correlationGroupCount, twoOperators.maxRefreshRiskTier], [2, 3, RiskTier.TierB]);
+  const threeOfFour = tier([pool("raydium-clmm", 0, 0, 0), pool("raydium-clmm", 1, 0, 1), pool("orca-whirlpool", 2, 1, 2), pool("meteora-dlmm", 3, 2, 3)]);
+  assert.deepEqual([threeOfFour.venueCount, threeOfFour.correlationGroupCount, threeOfFour.maxRefreshRiskTier], [3, 4, RiskTier.TierA]);
+  const unknownRoutes = tier([pool("raydium-clmm", 0, 0, 0xffff), pool("orca-whirlpool", 1, 1, 0xffff), pool("meteora-dlmm", 2, 2, 0xffff), pool("raydium-cpmm", 3, 0, 0xffff)]);
+  assert.deepEqual([unknownRoutes.correlationGroupCount, unknownRoutes.maxRefreshRiskTier], [0, RiskTier.TierC]);
+}
 const mintOracleLongTailEvaluation = evaluateMintOracleLongTailPools({
   pools: [
     {

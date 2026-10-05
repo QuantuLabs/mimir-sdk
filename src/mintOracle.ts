@@ -578,6 +578,15 @@ function poolRouteCorrelationGroup(pool: MintOracleDiscoveredPool): number {
   return pool.routeCorrelationGroup ?? familyOrderIndex(pool.family) + 1;
 }
 
+const OPERATOR_DOMAIN: Record<MintOracleSourceFamily, number> = {
+  "orca-whirlpool": 0, "raydium-clmm": 1, "raydium-cpmm": 1, "meteora-dlmm": 2, "meteora-damm-v2": 2, pumpswap: 3,
+};
+
+/** Known unique groups (65535 = unknown, never counted; 0 is a valid group), defaulting to the source's operator domain. */
+function knownOperatorGroups(pools: readonly MintOracleDiscoveredPool[], pick: (pool: MintOracleDiscoveredPool) => number | undefined): number {
+  return new Set(pools.map((pool) => pick(pool) ?? OPERATOR_DOMAIN[pool.family]).filter((group) => group !== 0xffff)).size;
+}
+
 function isExecutableRetainedRingFamily(family: MintOracleSourceFamily): boolean {
   return family !== "pumpswap";
 }
@@ -3188,12 +3197,8 @@ export function evaluateMintOracleProgramRiskTier(args: {
   const families = pools.map((pool) => pool.family);
   const familyKey = families.join(",");
   const sourceCount = pools.length;
-  const venueCount = new Set(
-    pools.map((pool) => poolVenueGroup(pool)),
-  ).size;
-  const correlationGroupCount = new Set(
-    pools.map((pool) => poolRouteCorrelationGroup(pool)),
-  ).size;
+  const venueCount = knownOperatorGroups(pools, (pool) => pool.venueGroup);
+  const correlationGroupCount = knownOperatorGroups(pools, (pool) => pool.routeCorrelationGroup);
   const warnings: string[] = [];
   let routeableAtomicPath: MintOracleProgramRiskTierEvaluation["routeableAtomicPath"] =
     "unsupported";
@@ -3244,41 +3249,16 @@ export function evaluateMintOracleProgramRiskTier(args: {
     warnings.push("selected source set has no current fused program account-hash path");
   }
 
-  if (families.every((family) => family === "raydium-cpmm")) {
-    if (
-      sourceCount >= 4 &&
-      venueCount >= 2 &&
-      correlationGroupCount >= 2
-    ) {
-      maxRefreshRiskTier = RiskTier.TierA;
-    } else if (
-      sourceCount >= 2 &&
-      venueCount >= 2 &&
-      correlationGroupCount >= 2
-    ) {
-      maxRefreshRiskTier = RiskTier.TierB;
-    }
-  } else if (routeableAtomicPath === "orca-meteora-raydium-clmm") {
-    if (venueCount >= 2 && correlationGroupCount >= 2) {
-      maxRefreshRiskTier = RiskTier.TierA;
-    }
-  } else if (routeableAtomicPath === "retained-rings") {
-    if (sourceCount >= 3 && venueCount >= 2 && correlationGroupCount >= 2) {
-      maxRefreshRiskTier = RiskTier.TierA;
-    } else if (sourceCount >= 2 && venueCount >= 2 && correlationGroupCount >= 2) {
-      maxRefreshRiskTier = RiskTier.TierB;
-    }
-  } else if (routeableAtomicPath !== "unsupported" && sourceCount >= 2) {
-    if (venueCount >= 2 && correlationGroupCount >= 2) {
-      maxRefreshRiskTier = RiskTier.TierB;
-    }
+  if (routeableAtomicPath !== "unsupported") {
+    if (sourceCount >= 4 && venueCount >= 3 && correlationGroupCount >= 3) maxRefreshRiskTier = RiskTier.TierA;
+    else if (sourceCount >= 3 && venueCount >= 2 && correlationGroupCount >= 2) maxRefreshRiskTier = RiskTier.TierB;
   }
   if (
     routeableAtomicPath === "retained-rings" &&
     maxRefreshRiskTier === RiskTier.TierC
   ) {
     warnings.push(
-      "retained-ring source sets need at least two venues and two route-correlation groups to escape TierC",
+      "retained-ring source sets need at least three sources, two venues and two route-correlation groups to escape TierC",
     );
   }
   if (maxRefreshRiskTier === RiskTier.TierA) {
