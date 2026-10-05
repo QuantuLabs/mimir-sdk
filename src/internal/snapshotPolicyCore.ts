@@ -25,6 +25,14 @@ export function assertPlainSnapshotSource(header: Pick<FeedSnapshotHeader, "snap
   if (header.snapshotSource === 5 || header.snapshotSource === 6 || header.snapshotSource === 7) throw new Error("InvalidSnapshotSource");
 }
 
+/** Mimir's snapshot reader requires a plain source's stored interval to equal price ∓ ceil(price·confidence/10_000). */
+export function verifySnapshotConfidenceBounds(h: FeedSnapshotHeader): void {
+  if ([5, 6, 7].includes(h.snapshotSource)) return;
+  const delta = (h.priceX64 * BigInt(h.confidenceBps) + 9_999n) / 10_000n;
+  if (h.priceX64 === 0n || h.confidenceBps > 10_000 || h.priceX64 <= delta || h.priceX64 + delta >= 1n << 128n ||
+      h.priceLowerX64 !== h.priceX64 - delta || h.priceUpperX64 !== h.priceX64 + delta) throw new Error("InvalidAccountData");
+}
+
 function capV2SafetyFactorForRiskTier(riskTier: number): number {
   switch (riskTier) {
     case RiskTier.TierA:
@@ -73,6 +81,7 @@ export function verifySnapshotHeaderPolicy(
   allowMixed = false,
 ): void {
   if (!allowMixed) assertPlainSnapshotSource(header);
+  verifySnapshotConfidenceBounds(header);
   if (
     policy.expectedTwapRevision !== 0n &&
     (policy.flags & VerifyFlags.RequireLiveTwapState) === 0

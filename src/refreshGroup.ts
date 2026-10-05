@@ -139,9 +139,11 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const planHash = (await Promise.all([feed.defaultSourcingPlan, feed.fallbackSourcingPlan].filter((k) => k.some((b) => b !== 0))
       .map(async (k) => { try { return (await decodeMimirBetaLivePlan(await read(new PublicKey(k)))).planHash; } catch { return null; } })))
       .filter((h): h is NonNullable<typeof h> => h !== null);
-    return { feedId, expected: { feedId, configRevision: feed.feedConfigRevision, priceExponent: feed.priceExponent, planHash }, check: { account: address(pda("feed_snapshot", feedId).toBase58()), kind: "classic-snapshot" as const, slotOffset: 116,
+    const snapshot = pda("feed_snapshot", feedId);
+    const source = await read(snapshot).then((d) => d[107], () => undefined);
+    return { feedId, expected: { feedId, configRevision: feed.feedConfigRevision, priceExponent: feed.priceExponent, planHash }, check: { account: address(snapshot.toBase58()), kind: "classic-snapshot" as const, slotOffset: 116,
       revisionOffset: 96, statusOffset: 104, expectedStatus: 0, validUntilSlotOffset: 124, snapshotSourceOffset: 107,
-      capModelVersionOffset: 420, expectedCapModelVersion: 2, config: feedConfig },
+      capModelVersionOffset: 420, expectedCapModelVersion: source === 6 ? 0 : 2, config: feedConfig },
       ageLimits: { maxSnapshotAgeSlots: feed.maxSnapshotAgeSlots, maxSourceActivityAgeSlots: feed.maxSourceActivityAgeSlots } };
   }
 

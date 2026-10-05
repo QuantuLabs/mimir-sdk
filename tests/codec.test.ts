@@ -3915,6 +3915,9 @@ assert.throws(
 
 const wideConfidence = buildTestSnapshotHeader((data) => {
   data.writeUInt16LE(51, OFFSETS.confidenceBps);
+  const delta = (TEST_TWAP_PRICE_X64 * 51n + 9_999n) / 10_000n;
+  writeTestU128(data, OFFSETS.priceLowerX64, TEST_TWAP_PRICE_X64 - delta);
+  writeTestU128(data, OFFSETS.priceUpperX64, TEST_TWAP_PRICE_X64 + delta);
 });
 assert.throws(
   () =>

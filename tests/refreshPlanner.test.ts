@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import { address, type Address } from "@solana/kit";
+import { address, getAddressEncoder, getProgramDerivedAddress, type Address } from "@solana/kit";
 import { PublicKey } from "@solana/web3.js";
 import {
   MIMIR_REFRESH_COMPUTE_BUDGET_PROGRAM_ID,
@@ -213,7 +213,8 @@ console.log("refreshPlanner tests passed");
       data: [Buffer.from(a).toString("base64"), "base64"] } : null) }) }),
   }) as never;
   let snapOwner: Address = program;
-  const ccheck = { ...check, kind: "composite-csp", slotOffset: 112, validUntilSlotOffset: 120, expectedSnapshotSource: 4 } as const;
+  const [cfgPda, cfgBump] = await getProgramDerivedAddress({ programAddress: program, seeds: [Buffer.from("composite_feed_config"), new Uint8Array(32).fill(9)] });
+  const ccheck = { ...check, kind: "composite-csp", slotOffset: 112, validUntilSlotOffset: 120, expectedSnapshotSource: 4, config: cfgPda } as const;
   const composite: MimirRefreshGroup = { updates: keys(3).map(() => unit([ix(77, keys(10))])), publish: unit([ix(65, keys(12))], 150_000), check: ccheck,
     ageLimits: { maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150 } };
   let builds = 0;
@@ -287,7 +288,7 @@ console.log("refreshPlanner tests passed");
   assert.equal(mimirPublicationHeadroomSlots(snap(5, 1000n, 1030n, 1n), check, { maxSnapshotAgeSlots: 150, maxSourceActivityAgeSlots: 1 }), 30n);
   const csp = (p = 1000n, v = 1005n, quote = 0, source = 4) => {
     const data = new Uint8Array(720); const dv = new DataView(data.buffer);
-    data.set(Buffer.from("MIMIRCSP")); dv.setUint16(10, 720, true); data.fill(2, 48, 80);
+    data.set(Buffer.from("MIMIRCSP")); dv.setUint16(10, 720, true); data.set(getAddressEncoder().encode(cfgPda), 48);
     for (const o of [136, 152, 168, 184, 200]) dv.setBigUint64(o, 1n, true);
     data[105] = 4; data[109] = 1; data.set(ccfg.subarray(128, 160), 248); data[313] = 1;
     data.fill(4, 320, 352); for (const o of [352, 360, 368, 384]) dv.setBigUint64(o, 1n, true);
@@ -300,7 +301,7 @@ console.log("refreshPlanner tests passed");
     const out = new Uint8Array(624), dv = new DataView(out.buffer);
     out.set(Buffer.from("MIMIRCFC")); dv.setUint16(10, 624, true); out.set(feedId, 16); out.fill(3, 48, 80); out.fill(4, 80, 112);
     dv.setInt32(112, -6, true); out[116] = 1; out[117] = 4; out[119] = 1; dv.setUint16(120, 150, true); dv.setUint16(122, 150, true);
-    dv.setBigUint64(160, 5n, true); dv.setBigUint64(168, 2n, true); dv.setBigUint64(176, 1n, true);
+    dv.setBigUint64(160, 5n, true); dv.setBigUint64(168, 2n, true); dv.setBigUint64(176, 1n, true); out[184] = cfgBump;
     out.fill(4, 224, 256); out.fill(5, 256, 288); dv.setBigUint64(296, 1n, true);
     out.set(createHash("sha256").update("MIMIR_COMPOSITE_COMPONENTS_V1").update(out.subarray(80, 112)).update(Uint8Array.of(1)).update(out.subarray(192, 304)).digest(), 128);
     const { encodeMimirCompositeV1 } = await import("../src/beta/codecs.js");
@@ -336,7 +337,9 @@ console.log("refreshPlanner tests passed");
   assert.deepEqual(v(snap(2, 1000n, 1150n), 1000n, 10, { configRevision: 4n }), { ok: false, reason: "WRONG_BINDING" });
   assert.equal(v(snap(2, 1000n, 1150n), 1000n, 10, { planHash: [new Uint8Array(32).fill(1), snap(2, 1n, 1n).slice(262, 294)] }).ok, true);
   assert.deepEqual(v(snap(2, 1000n, 1150n), 1000n, 10, undefined, new Uint8Array(40)), { ok: false, reason: "MALFORMED" });
-  const vc = (data: Uint8Array, config = ccfg) => verifyMimirPublicationForConsumer({ data, config, check: ccheck, clockSlot: 1002n, maxPublicationAgeSlots: 3 });
+  const vc = (data: Uint8Array, config = ccfg) => verifyMimirPublicationForConsumer({ data, config, check: ccheck, clockSlot: 1002n, maxPublicationAgeSlots: 3, programId: program });
+  assert.deepEqual(verifyMimirPublicationForConsumer({ data: csp(), config: ccfg, check: ccheck, clockSlot: 1002n, maxPublicationAgeSlots: 3 }),
+    { ok: false, reason: "FEED_POLICY", error: "MissingProgramId" });
   assert.equal(vc(csp()).ok, true);
   assert.deepEqual(vc(csp(1000n, 1005n, 1)), { ok: false, reason: "QUOTE_NOT_OK" });
   assert.equal(vc(csp(1000n, 1005n, 0, 2)).ok, false);
@@ -386,7 +389,7 @@ console.log("refreshPlanner tests passed");
   // A zero-activity CSP is not stale when the consumer bounds activity.
   const zeroAct = csp(); dvSet(zeroAct, 144, 0n);
   assert.equal(verifyMimirPublicationForConsumer({ data: zeroAct, config: ccfg, check: ccheck, clockSlot: 1002n, maxPublicationAgeSlots: 3,
-    consumerMaxSourceActivityAgeSlots: 10 }).ok, true);
+    consumerMaxSourceActivityAgeSlots: 10, programId: program }).ok, true);
   console.log("refreshPlanner readiness tests passed");
 }
 

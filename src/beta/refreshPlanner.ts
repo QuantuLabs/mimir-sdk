@@ -1,5 +1,5 @@
 import type { Address } from "@solana/kit";
-import { base64, fromBase64 } from "./bytes.js";
+import { addressBytes, base64, fromBase64 } from "./bytes.js";
 import { mimirBetaRpcAccountBytes } from "./rpc.js";
 import { betaError } from "./errors.js";
 import type { MimirBetaPlanningRpc } from "./client.js";
@@ -15,8 +15,10 @@ import {
 } from "./transactionV1.js";
 import type { MimirBetaInstruction } from "./types.js";
 import { decodeFeedSnapshotHeader, decodeLifecycleFeedConfigHeader, decodeMimirBrowserCompositeSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
-import { validateFrontier } from "../frontier.js";
-import { verifyFeedConfigForSnapshot, verifySnapshotHeaderPolicy } from "../internal/snapshotPolicyCore.js";
+import { admitFrontier, validateFrontier } from "../frontier.js";
+import { decodeMimirSampledSource6Snapshot } from "../internal/sampledTemporalCore.js";
+import { decodeMimirCurrentPointSource7Snapshot } from "../internal/currentPointCore.js";
+import { verifyFeedConfigForSnapshot, verifySnapshotConfidenceBounds, verifySnapshotHeaderPolicy } from "../internal/snapshotPolicyCore.js";
 import { decodeMimirCompositeConfig } from "./codecs.js";
 import { sha256 } from "@noble/hashes/sha256";
 import type { FeedSnapshotHeader, SnapshotPolicy } from "../types.js";
@@ -59,6 +61,9 @@ export interface MimirConsumerReaderPolicy {
   /** `VerifyFlags` bits (AllowDepegQuote, AllowNativeException, RequireTierA). */
   readonly flags?: number;
   readonly expectedNativeExceptionHash?: Uint8Array;
+  /** Mixed reader, sources 5/6: the consumer's stored-record wire-age and source-slot age limits. */
+  readonly frontierMaxAge?: number;
+  readonly frontierMaxSourceAgeSlots?: bigint;
 }
 
 export interface MimirTxEstimate { readonly accounts: number; readonly bytes: number; readonly computeUnits: number }
@@ -327,14 +332,6 @@ function readerCheck(header: FeedSnapshotHeader, r: MimirConsumerReaderPolicy, c
   }, undefined, r.reader === "mixed");
 }
 
-/** Mimir's snapshot reader requires a plain source's stored interval to equal price ∓ ceil(price·confidence/10_000). */
-function confidenceBoundsCheck(h: FeedSnapshotHeader): void {
-  if ([5, 6, 7].includes(h.snapshotSource)) return;
-  const delta = (h.priceX64 * BigInt(h.confidenceBps) + 9_999n) / 10_000n;
-  if (h.priceX64 === 0n || h.confidenceBps > 10_000 || h.priceX64 <= delta || h.priceX64 + delta >= 1n << 128n ||
-      h.priceLowerX64 !== h.priceX64 - delta || h.priceUpperX64 !== h.priceX64 + delta) throw new Error("InvalidAccountData");
-}
-
 const u128 = (data: Uint8Array, offset: number): bigint => u64(data, offset) | (u64(data, offset + 8) << 64n);
 const le = (value: bigint, bytes: number) => { const out = new Uint8Array(bytes); for (let i = 0; i < bytes; i++) out[i] = Number((value >> BigInt(8 * i)) & 0xffn); return out; };
 const hashv = (items: readonly Uint8Array[]) => { const h = sha256.create(); for (const item of items) h.update(item); return h.digest(); };
@@ -378,6 +375,10 @@ export type MimirPublicationVerdict =
 export function verifyMimirPublicationForConsumer(args: Readonly<{
   data: Uint8Array; config: Uint8Array; check: Omit<MimirPublishCheck, "maxAgeSlots">; clockSlot: bigint; maxPublicationAgeSlots: number;
   consumerMaxSourceActivityAgeSlots?: number;
+  /** Authenticated Clock unix timestamp; the mixed reader needs it for sources 5/6. */
+  clockUnixTimestamp?: bigint;
+  /** Mimir program id; composite publications authenticate their config PDA bump against it. */
+  programId?: Address;
   expected?: MimirPublicationBinding;
   readerPolicy?: MimirConsumerReaderPolicy;
 }>): MimirPublicationVerdict {
@@ -393,7 +394,14 @@ export function verifyMimirPublicationForConsumer(args: Readonly<{
       const header = decodeMimirBrowserCompositeSnapshotHeader(data);
       cfg = { lifecycleOk: true, revision: u64(config, 168), epoch: u64(config, 160), exponent: view(config).getInt32(112, true),
         maxSnapshotAgeSlots: view(config).getUint16(120, true) };
-      feedCheck = () => compositeFeedCheck(header, config, c);
+      feedCheck = () => {
+        const expectedConfig = addressBytes(check.config);
+        if (!args.programId) throw new Error("MissingProgramId");
+        if (!same(data, 48, expectedConfig)) throw new Error("InvalidCompositeSnapshot");
+        if (!same(hashv([ascii("composite_feed_config"), config.subarray(16, 48), config.subarray(184, 185), addressBytes(args.programId),
+          ascii("ProgramDerivedAddress")]), 0, expectedConfig)) throw new Error("InvalidCompositeFeed");
+        compositeFeedCheck(header, config, c);
+      };
       const r = args.readerPolicy;
       if (r) readerPolicyCheck = () => {
         if (header.routeabilityStatus !== r.expectedRouteabilityStatus) throw new Error("InvalidRouteability");
@@ -406,12 +414,22 @@ export function verifyMimirPublicationForConsumer(args: Readonly<{
       cfg = { lifecycleOk: feed.lifecycleState === 3, revision: feed.feedConfigRevision, epoch: feed.registryEpoch, exponent: feed.priceExponent,
         maxSnapshotAgeSlots: feed.maxSnapshotAgeSlots, maxSourceActivityAgeSlots: feed.maxSourceActivityAgeSlots };
       feedCheck = () => {
-        confidenceBoundsCheck(header);
+        verifySnapshotConfidenceBounds(header);
         verifyFeedConfigForSnapshot(lifecycle, header, { expectedFeedId: lifecycle.feedId, clockSlot: c } as SnapshotPolicy);
       };
       if (args.readerPolicy) readerPolicyCheck = () => {
-        if (args.readerPolicy!.reader === "mixed") validateFrontier(data);
-        readerCheck(header, args.readerPolicy!, c);
+        const r = args.readerPolicy!;
+        if (r.reader === "mixed") {
+          validateFrontier(data);
+          if (header.snapshotSource === 5 || header.snapshotSource === 6) {
+            if (args.clockUnixTimestamp === undefined || r.frontierMaxAge === undefined || r.frontierMaxSourceAgeSlots === undefined) throw new Error("MissingFrontierPolicy");
+            if (!admitFrontier(data, { maxAge: r.frontierMaxAge, maxSourceAge: r.frontierMaxSourceAgeSlots, maxConfidenceBps: r.maxConfidenceBps }, c, args.clockUnixTimestamp))
+              throw new Error("FrontierNotAdmitted");
+          }
+          if (header.snapshotSource === 6 && decodeMimirSampledSource6Snapshot(data).status !== "fresh") throw new Error("InvalidSampledSource6Snapshot");
+          if (header.snapshotSource === 7 && decodeMimirCurrentPointSource7Snapshot(data).status !== "fresh") throw new Error("InvalidCurrentPointSource7Snapshot");
+        }
+        readerCheck(header, r, c);
       };
     }
   } catch { return fail("MALFORMED"); }
@@ -537,8 +555,9 @@ async function storedReadiness(args: AssessMimirRefreshArgs, k: number): Promise
     { commitment: "confirmed", encoding: "base64" }).send() as { value: readonly ({ owner: string; data: unknown } | null)[] };
   if (read.value.slice(0, 2).some((x) => x?.owner !== args.programId)) return null;
   const [snap, config, clock] = read.value.map((x) => x ? mimirBetaRpcAccountBytes(x.data) ?? fromBase64(String((x.data as unknown[])[0])) : null);
-  if (!snap || !config || !clock || clock.length < 8) return null;
+  if (!snap || !config || !clock || clock.length < 40) return null;
   const verdict = verifyMimirPublicationForConsumer({ data: snap, config, check: publication.check, clockSlot: u64(clock, 0), maxPublicationAgeSlots: k,
+    clockUnixTimestamp: view(clock).getBigInt64(32, true), programId: args.programId,
     expected: publication.expected, ...(args.consumer.readerPolicy ? { readerPolicy: args.consumer.readerPolicy } : {}),
     ...(args.consumer.maxSourceActivityAgeSlots !== undefined ? { consumerMaxSourceActivityAgeSlots: args.consumer.maxSourceActivityAgeSlots } : {}) });
   if (!verdict.ok || mimirPublicationHeadroomSlots(snap, publication.check, { ...publication.ageLimits,

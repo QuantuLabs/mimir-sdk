@@ -183,7 +183,8 @@ const verify = (data: Uint8Array, cfg = config(), readerPolicy: MimirConsumerRea
     expectedStatus: 0, validUntilSlotOffset: 120, snapshotSourceOffset: 107, expectedSnapshotSource: 4 } as const;
   const creader: MimirConsumerReaderPolicy = { expectedRouteabilityStatus: 4, maxConfidenceBps: 10_000, maxDispersionBps: 10_000, notional: 0n };
   const sdk = (data: Uint8Array, cfg = cfc(), clockSlot = 104n, readerPolicy = creader) =>
-    verifyMimirPublicationForConsumer({ data, config: cfg, check: ccheck as never, clockSlot, maxPublicationAgeSlots: 64, readerPolicy });
+    verifyMimirPublicationForConsumer({ data, config: cfg, check: ccheck as never, clockSlot, maxPublicationAgeSlots: 64, readerPolicy,
+      programId: CANONICAL_MIMIR_PROGRAM_ID.toBase58() as never });
   const program = (data: Uint8Array, cfg = cfc(), clockSlot = 104n) => canonical(() => verifyCompositeSnapshotAccount({ snapshot: snapKey,
     owner: CANONICAL_MIMIR_PROGRAM_ID, data, clockSlot, maxSnapshotAgeSlots: 8,
     config: { pubkey: cfgKey, owner: CANONICAL_MIMIR_PROGRAM_ID, data: cfg } }));
@@ -196,6 +197,12 @@ const verify = (data: Uint8Array, cfg = config(), readerPolicy: MimirConsumerRea
   const base = csp();
   assert.equal(program(base), "accepted");
   assert.equal(sdk(base).ok, true);
+  const wrongEmbedded = csp((b) => b.fill(9, 48, 80));
+  assert.notEqual(program(wrongEmbedded), "accepted");
+  assert.deepEqual(sdk(wrongEmbedded), { ok: false, reason: "FEED_POLICY", error: "InvalidCompositeSnapshot" });
+  const wrongBump = cfc(); wrongBump[184] ^= 1;
+  assert.equal(cfgCanon(wrongBump), "InvalidCompositeFeed");
+  assert.deepEqual(sdk(base, wrongBump), { ok: false, reason: "FEED_POLICY", error: "InvalidCompositeFeed" });
   const cfgWith = (o: number, v: number) => { const b = cfc(); b[o] = v; return b; };
   const quality = (field: number, v: number) => csp((b) => u16(b, field, v));
   const contribution = csp((b) => { u128(b, 320 + 64, Q64 + 1n); u128(b, 168, Q64 * 3n + 1n); u128(b, 200, Q64 * 5n);
