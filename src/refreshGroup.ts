@@ -4,7 +4,7 @@ import { decodeAdminConfigHeader, decodeCompositeFeedConfigHeader } from "./code
 import type { MimirProgramProfile } from "./constants.js";
 import { decodeSourceConfigHeader } from "./internal/nativeMonoRefreshCore.js";
 import { buildMimirExistingFeedLiveRefreshEnvelope, buildMimirExistingSourceSpotRefreshInstructions } from "./liveRefresh.js";
-import { buildMimirBetaCompositeSnapshotV1Instruction, decodeMimirBetaLiveFeed, decodeMimirBetaLiveSource, MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS,
+import { buildMimirBetaCompositeSnapshotV1Instruction, decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource, MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS,
   MIMIR_CURRENT_POINT_COMPUTE_UNITS } from "./beta/liveAbi.js";
 import { verifyMimirPublicationForConsumer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget,
   type MimirRefreshUnit } from "./beta/refreshPlanner.js";
@@ -108,7 +108,9 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const feedId = cfg.slice(16, 48);
     if (!pda("feed_config", feedId).equals(new PublicKey(feedConfig))) throw new Error("MimirFeedConfigMismatch");
     const feed = decodeMimirBetaLiveFeed(cfg);
-    return { feedId, check: { account: address(pda("feed_snapshot", feedId).toBase58()), kind: "classic-snapshot" as const, slotOffset: 116,
+    const planHash = await Promise.all([feed.defaultSourcingPlan, feed.fallbackSourcingPlan].filter((k) => k.some((b) => b !== 0))
+      .map(async (k) => (await decodeMimirBetaLivePlan(await read(new PublicKey(k)))).planHash));
+    return { feedId, expected: { feedId, configRevision: feed.feedConfigRevision, priceExponent: feed.priceExponent, planHash }, check: { account: address(pda("feed_snapshot", feedId).toBase58()), kind: "classic-snapshot" as const, slotOffset: 116,
       revisionOffset: 96, statusOffset: 104, expectedStatus: 0, validUntilSlotOffset: 124, snapshotSourceOffset: 107,
       capModelVersionOffset: 420, expectedCapModelVersion: 2, config: feedConfig },
       ageLimits: { maxSnapshotAgeSlots: feed.maxSnapshotAgeSlots, maxSourceActivityAgeSlots: feed.maxSourceActivityAgeSlots } };
@@ -119,7 +121,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const cid = Uint8Array.from(cfg.compositeFeedId);
     if (!pda("composite_feed_config", cid).equals(new PublicKey(compositeConfig))) throw new Error("MimirCompositeConfigMismatch");
     const csnap = pda("composite_snapshot", cid);
-    return { cfg, cid, csnap, check: { account: address(csnap.toBase58()), kind: "composite-csp" as const, slotOffset: 112, revisionOffset: 96,
+    return { cfg, cid, csnap, expected: { feedId: cid, configRevision: cfg.configRevision, priceExponent: cfg.priceExponent }, check: { account: address(csnap.toBase58()), kind: "composite-csp" as const, slotOffset: 112, revisionOffset: 96,
       statusOffset: 104, expectedStatus: 0, validUntilSlotOffset: 120, snapshotSourceOffset: 107, expectedSnapshotSource: 4, config: compositeConfig },
       ageLimits: { maxSnapshotAgeSlots: cfg.maxSnapshotAgeSlots, maxComponentSnapshotAgeSlots: cfg.maxComponentSnapshotAgeSlots } };
   }
@@ -182,7 +184,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
 
   return Object.assign((target: MimirRefreshTarget) => target.kind === "classic" ? classic(target.feedConfig) : composite(target.compositeConfig), {
     publication: async (target: MimirRefreshTarget) => {
-      const { check, ageLimits } = target.kind === "classic" ? await classicCheck(target.feedConfig) : await compositeCheck(target.compositeConfig);
-      return { check, ageLimits };
+      const { check, ageLimits, expected } = target.kind === "classic" ? await classicCheck(target.feedConfig) : await compositeCheck(target.compositeConfig);
+      return { check, ageLimits, expected };
     } });
 }

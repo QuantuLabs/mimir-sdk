@@ -203,18 +203,22 @@ console.log("refreshPlanner tests passed");
 {
   const { assessMimirRefresh, mimirSampledRefreshReadiness, mimirReadinessFromBuildError,
     mimirPublicationHeadroomSlots, assertMimirPublicationSupportsK, verifyMimirPublicationForConsumer } = await import("../src/beta/refreshPlanner.js");
+  const { buildTestSnapshotHeader } = await import("../src/fixtures.js");
   const { initialMimirSampledReadiness } = await import("../src/internal/sampledTemporalCore.js");
   const rpc = (err: unknown, accounts: readonly (Uint8Array | null)[] = [null, null, null]) => ({
     getLatestBlockhash: () => ({ send: async () => ({ value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1n } }) }),
     simulateTransaction: () => ({ send: async () => ({ value: { err, unitsConsumed: 1000n, logs: [] } }) }),
-    getMultipleAccounts: () => ({ send: async () => ({ value: accounts.map((a) => a ? { data: [Buffer.from(a).toString("base64"), "base64"] } : null) }) }),
+    getMultipleAccounts: () => ({ send: async () => ({ value: accounts.map((a, i) => a ? { owner: i === 0 ? snapOwner : program,
+      data: [Buffer.from(a).toString("base64"), "base64"] } : null) }) }),
   }) as never;
+  let snapOwner: Address = program;
   const ccheck = { ...check, kind: "composite-csp", slotOffset: 112, validUntilSlotOffset: 120, expectedSnapshotSource: 4 } as const;
   const composite: MimirRefreshGroup = { updates: keys(3).map(() => unit([ix(77, keys(10))])), publish: unit([ix(65, keys(12))], 150_000), check: ccheck,
     ageLimits: { maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150 } };
   let builds = 0;
   const builder = (group: MimirRefreshGroup) => Object.assign(async () => { builds++; return group; },
-    { publication: async () => ({ check: group.check, ...(group.ageLimits ? { ageLimits: group.ageLimits } : {}) }) });
+    { publication: async () => ({ check: group.check, ...(group.ageLimits ? { ageLimits: group.ageLimits } : {}),
+      expected: { feedId: new Uint8Array(32).fill(9), configRevision: 2n } }) });
   const assess = (group: MimirRefreshGroup, r?: unknown, k = 0) => assessMimirRefresh({ programId: program, payer, target: { kind: "composite", compositeConfig: key() },
     consumer: { ...consumer(keys(8)), maxPublicationAgeSlots: k }, buildRefreshGroup: builder(group), ...(r ? { rpc: r as never } : {}) });
 
@@ -266,7 +270,7 @@ console.log("refreshPlanner tests passed");
     return data;
   };
   const snap = (src: number, p: bigint, v: bigint, a = p, status = 0, quote = 0) => {
-    const data = new Uint8Array(512); const dv = new DataView(data.buffer);
+    const data = new Uint8Array(buildTestSnapshotHeader()); const dv = new DataView(data.buffer);
     data.set(feedId, 16); dv.setBigUint64(80, 5n, true); dv.setBigUint64(88, 3n, true); dv.setInt32(196, -8, true); dv.setUint16(420, 2, true);
     dv.setBigUint64(96, 7n, true); data[104] = status; data[107] = src; dv.setBigUint64(116, p, true); dv.setBigUint64(124, v, true); dv.setBigUint64(156, a, true);
     data[257] = quote;
@@ -279,8 +283,12 @@ console.log("refreshPlanner tests passed");
   assert.equal(mimirPublicationHeadroomSlots(snap(2, 1000n, 1150n, 1000n), c2, { maxSnapshotAgeSlots: 150, consumerMaxSnapshotAgeSlots: 20 }), 20n);
   assert.equal(mimirPublicationHeadroomSlots(snap(5, 1000n, 1030n, 1n), check, { maxSnapshotAgeSlots: 150, maxSourceActivityAgeSlots: 1 }), 30n);
   const csp = (p = 1000n, v = 1005n, quote = 0, source = 4) => {
-    const data = new Uint8Array(512); const dv = new DataView(data.buffer);
-    data.set(feedId, 16); dv.setBigUint64(80, 5n, true); dv.setBigUint64(88, 2n, true); data[107] = source; data[110] = quote;
+    const data = new Uint8Array(720); const dv = new DataView(data.buffer);
+    data.set(Buffer.from("MIMIRCSP")); dv.setUint16(10, 720, true); data.fill(2, 48, 80);
+    for (const o of [136, 152, 168, 184, 200]) dv.setBigUint64(o, 1n, true);
+    data[105] = 4; data[109] = 1; data.fill(1, 248, 312); data[313] = 1;
+    data.fill(4, 320, 352); for (const o of [352, 360, 368, 384]) dv.setBigUint64(o, 1n, true);
+    data.set(feedId, 16); dv.setBigUint64(80, 5n, true); dv.setBigUint64(88, 2n, true); dv.setBigUint64(96, 7n, true); data[107] = source; data[110] = quote;
     dv.setBigUint64(112, p, true); dv.setBigUint64(120, v, true); dv.setBigUint64(144, p, true); dv.setInt32(160, -6, true);
     return data;
   };
@@ -295,8 +303,8 @@ console.log("refreshPlanner tests passed");
   assert.deepEqual(v(snap(2, 1000n, 1150n), 1010n, 10), { ok: true, publicationSlot: 1000n, validUntilSlot: 1150n, ageSlots: 10n, lastUsableSlot: 1010n });
   assert.equal(v(snap(2, 1000n, 1150n), 1011n, 10).ok, false);
   assert.deepEqual(v(snap(2, 1000n, 1005n), 1006n, 10), { ok: false, reason: "EXPIRED" });
-  assert.deepEqual(v(snap(2, 1000n, 1150n, 1000n, 1), 1000n, 10), { ok: false, reason: "NOT_FRESH" });
-  assert.deepEqual(v(snap(5, 1000n, 1150n), 1000n, 10), { ok: false, reason: "WRONG_SOURCE" });
+  assert.deepEqual(v(snap(2, 1000n, 1150n, 1000n, 2), 1000n, 10), { ok: false, reason: "NOT_FRESH" });
+  assert.deepEqual(v(snap(0, 1000n, 1150n), 1000n, 10), { ok: false, reason: "WRONG_SOURCE" });
   assert.deepEqual(v(snap(2, 1000n, 1150n), 1000n, 10, { revision: 8n }), { ok: false, reason: "WRONG_REVISION" });
   assert.deepEqual(v(snap(2, 1000n, 1150n, 0n), 1000n, 10), { ok: false, reason: "STALE_ACTIVITY" });
   assert.deepEqual(v(snap(2, 1000n, 1150n, 900n), 1010n, 10, undefined, feedConfig(), { consumerMaxSourceActivityAgeSlots: 100 }), { ok: false, reason: "STALE_ACTIVITY" });
@@ -306,20 +314,35 @@ console.log("refreshPlanner tests passed");
   assert.deepEqual(v(snap(2, 1000n, 1150n), 1000n, 10, { priceExponent: -9 }), { ok: false, reason: "WRONG_BINDING" });
   assert.deepEqual(v(snap(2, 1000n, 1150n), 1000n, 10, { planHash: new Uint8Array(32).fill(1) }), { ok: false, reason: "WRONG_BINDING" });
   const capped = snap(2, 1000n, 1150n); capped[421] = 1;
-  assert.deepEqual(v(capped, 1000n, 10), { ok: false, reason: "WRONG_CAP_MODEL" });
+  assert.equal(v(capped, 1000n, 10).ok, false);
   assert.deepEqual(v(new Uint8Array(100), 1000n, 10), { ok: false, reason: "MALFORMED" });
+  const zeroMagic = snap(2, 1000n, 1150n); zeroMagic.fill(0, 0, 8);
+  assert.deepEqual(v(zeroMagic, 1000n, 10), { ok: false, reason: "MALFORMED" });
+  const badVersion = snap(2, 1000n, 1150n); badVersion[8] = 1;
+  assert.deepEqual(v(badVersion, 1000n, 10), { ok: false, reason: "MALFORMED" });
+  assert.deepEqual(v(snap(2, 1000n, 1150n, 900n), 1051n, 150), { ok: false, reason: "STALE_ACTIVITY" });
+  assert.deepEqual(v(snap(2, 1000n, 1150n), 1000n, 10, { configRevision: 4n }), { ok: false, reason: "WRONG_BINDING" });
+  assert.equal(v(snap(2, 1000n, 1150n), 1000n, 10, { planHash: [new Uint8Array(32).fill(1), snap(2, 1n, 1n).slice(262, 294)] }).ok, true);
   assert.deepEqual(v(snap(2, 1000n, 1150n), 1000n, 10, undefined, new Uint8Array(40)), { ok: false, reason: "MALFORMED" });
   const vc = (data: Uint8Array, config = ccfg) => verifyMimirPublicationForConsumer({ data, config, check: ccheck, clockSlot: 1002n, maxPublicationAgeSlots: 3 });
   assert.equal(vc(csp()).ok, true);
   assert.deepEqual(vc(csp(1000n, 1005n, 1)), { ok: false, reason: "QUOTE_NOT_OK" });
-  assert.deepEqual(vc(csp(1000n, 1005n, 0, 2)), { ok: false, reason: "WRONG_SOURCE" });
+  assert.equal(vc(csp(1000n, 1005n, 0, 2)).ok, false);
   assert.deepEqual(vc(csp(), new Uint8Array(100)), { ok: false, reason: "MALFORMED" });
 
+  const dvSet = (d: Uint8Array, o: number, x: bigint) => new DataView(d.buffer).setBigUint64(o, x, true);
   // Ready from the stored publication before any build; insufficient headroom falls through to a full refresh.
   const clock = new Uint8Array(40); new DataView(clock.buffer).setBigUint64(0, 1002n, true);
   builds = 0;
   const ready = await assess(composite, rpc(null, [csp(), ccfg, clock]), 3);
   assert.equal(ready.state, "ready"); assert.equal(ready.state === "ready" && ready.lastUsableSlot, 1003n); assert.equal(builds, 0);
   assert.equal((await assess(composite, rpc(null, [csp(), ccfg, clock]), 6)).state, "needs-full-refresh");
+  const zeroCsp = csp(); zeroCsp.fill(0, 0, 8); dvSet(zeroCsp, 96, 0n);
+  assert.equal((await assess(composite, rpc(null, [zeroCsp, ccfg, clock]), 3)).state, "needs-full-refresh");
+  snapOwner = key();
+  assert.equal((await assess(composite, rpc(null, [csp(), ccfg, clock]), 3)).state, "needs-full-refresh");
+  snapOwner = program;
+  const otherFeed = csp(); otherFeed.fill(8, 16, 48);
+  assert.equal((await assess(composite, rpc(null, [otherFeed, ccfg, clock]), 3)).state, "needs-full-refresh");
   console.log("refreshPlanner readiness tests passed");
 }

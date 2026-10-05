@@ -13,6 +13,7 @@ import {
   MIMIR_BETA_TRANSACTION_V1_MAX_BYTES,
 } from "./transactionV1.js";
 import type { MimirBetaInstruction } from "./types.js";
+import { decodeFeedSnapshotHeader, decodeMimirBrowserCompositeSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
 
 export {
   buildMimirBetaComputeUnitLimitInstruction as mimirComputeUnitLimitInstruction,
@@ -101,7 +102,7 @@ export interface MimirRefreshGroup {
 
 /** Builds a target's refresh group; `publication` resolves its check from PDAs alone so readiness can skip the build. */
 export type MimirRefreshGroupBuilder = ((target: MimirRefreshTarget) => Promise<MimirRefreshGroup>) & {
-  readonly publication?: (target: MimirRefreshTarget) => Promise<Pick<MimirRefreshGroup, "check" | "ageLimits">>;
+  readonly publication?: (target: MimirRefreshTarget) => Promise<Pick<MimirRefreshGroup, "check" | "ageLimits"> & { expected: MimirPublicationBinding & { feedId: Uint8Array; configRevision: bigint } }>;
 };
 
 export interface PlanMimirRefreshArgs {
@@ -284,6 +285,12 @@ export function mimirPublicationHeadroomSlots(data: Uint8Array, check: Omit<Mimi
   return minBig(...terms);
 }
 
+/** Typed bindings a stored publication must carry: feed id, config revision, exponent and (classic) one of the feed's plan hashes. */
+export interface MimirPublicationBinding {
+  readonly minRevision?: bigint; readonly revision?: bigint; readonly feedId?: Uint8Array; readonly configRevision?: bigint;
+  readonly priceExponent?: number; readonly planHash?: Uint8Array | readonly Uint8Array[];
+}
+
 export type MimirPublicationVerdict =
   | { readonly ok: true; readonly publicationSlot: bigint; readonly validUntilSlot: bigint; readonly ageSlots: bigint; readonly lastUsableSlot: bigint }
   | { readonly ok: false; readonly reason: "MALFORMED" | "NOT_FRESH" | "WRONG_SOURCE" | "WRONG_CAP_MODEL" | "WRONG_REVISION" | "WRONG_BINDING" |
@@ -298,12 +305,12 @@ export type MimirPublicationVerdict =
 export function verifyMimirPublicationForConsumer(args: Readonly<{
   data: Uint8Array; config: Uint8Array; check: Omit<MimirPublishCheck, "maxAgeSlots">; clockSlot: bigint; maxPublicationAgeSlots: number;
   consumerMaxSourceActivityAgeSlots?: number;
-  expected?: Readonly<{ minRevision?: bigint; revision?: bigint; feedId?: Uint8Array; priceExponent?: number; planHash?: Uint8Array }>;
+  expected?: MimirPublicationBinding;
 }>): MimirPublicationVerdict {
   const fail = (reason: Extract<MimirPublicationVerdict, { ok: false }>["reason"]) => ({ ok: false, reason }) as const;
   const { data, config, check, clockSlot: c } = args;
   const composite = check.kind === "composite-csp";
-  if (data.length < (composite ? 320 : 512)) return fail("MALFORMED");
+  try { if (composite) decodeMimirBrowserCompositeSnapshotHeader(data); else decodeFeedSnapshotHeader(data); } catch { return fail("MALFORMED"); }
   let cfg: { lifecycleOk: boolean; revision: bigint; epoch: bigint; exponent: number; maxSnapshotAgeSlots: number; maxSourceActivityAgeSlots?: number };
   try {
     if (composite) {
@@ -323,8 +330,10 @@ export function verifyMimirPublicationForConsumer(args: Readonly<{
   const revision = u64(data, check.revisionOffset), e = args.expected ?? {};
   if ((e.revision !== undefined && revision !== e.revision) || (e.minRevision !== undefined && revision < e.minRevision)) return fail("WRONG_REVISION");
   const exponent = view(data).getInt32(composite ? 160 : 196, true);
+  const plans = e.planHash === undefined ? undefined : e.planHash instanceof Uint8Array ? [e.planHash] : e.planHash;
   if ((e.feedId && !same(data, 16, e.feedId)) || (e.priceExponent !== undefined && exponent !== e.priceExponent) ||
-      (e.planHash && (composite || !same(data, 262, e.planHash)))) return fail("WRONG_BINDING");
+      (e.configRevision !== undefined && u64(data, 88) !== e.configRevision) ||
+      (plans && (composite || !plans.some((h) => same(data, 262, h))))) return fail("WRONG_BINDING");
   if (!cfg.lifecycleOk || u64(data, 88) !== cfg.revision || u64(data, 80) !== cfg.epoch || exponent !== cfg.exponent) return fail("CONFIG_MISMATCH");
   if (data[composite ? 110 : 257] !== 0) return fail("QUOTE_NOT_OK");
   const p = u64(data, check.slotOffset), v = u64(data, check.validUntilSlotOffset);
@@ -423,10 +432,12 @@ export interface AssessMimirRefreshArgs extends PlanMimirRefreshArgs {
 async function storedReadiness(args: AssessMimirRefreshArgs, k: number): Promise<MimirRefreshReadiness | null> {
   const publication = await args.buildRefreshGroup.publication!(args.target);
   const read = await args.rpc!.getMultipleAccounts([publication.check.account, publication.check.config, "SysvarC1ock11111111111111111111111111111111" as Address],
-    { commitment: "confirmed", encoding: "base64" }).send() as { value: readonly ({ data: readonly [string, string] } | null)[] };
+    { commitment: "confirmed", encoding: "base64" }).send() as { value: readonly ({ owner: string; data: readonly [string, string] } | null)[] };
+  if (read.value.slice(0, 2).some((x) => x?.owner !== args.programId)) return null;
   const [snap, config, clock] = read.value.map((x) => x ? fromBase64(x.data[0]) : null);
   if (!snap || !config || !clock || clock.length < 8) return null;
   const verdict = verifyMimirPublicationForConsumer({ data: snap, config, check: publication.check, clockSlot: u64(clock, 0), maxPublicationAgeSlots: k,
+    expected: publication.expected,
     ...(args.consumer.maxSourceActivityAgeSlots !== undefined ? { consumerMaxSourceActivityAgeSlots: args.consumer.maxSourceActivityAgeSlots } : {}) });
   if (!verdict.ok || mimirPublicationHeadroomSlots(snap, publication.check, { ...publication.ageLimits,
     ...(args.consumer.maxSourceActivityAgeSlots !== undefined ? { consumerMaxSourceActivityAgeSlots: args.consumer.maxSourceActivityAgeSlots } : {}) }) < BigInt(k)) return null;
