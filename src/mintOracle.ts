@@ -237,7 +237,9 @@ const rpcMintOracleDiscoveryEvidence = new WeakMap<
   RpcMintOracleMarketEvidence
 >();
 
-export const MINT_ORACLE_MARKET_FLAGS = PUBLIC_AUTHORITY.MINT_ORACLE_MARKET_FLAGS;
+export const MINT_ORACLE_MARKET_FLAGS: typeof PUBLIC_AUTHORITY.MINT_ORACLE_MARKET_FLAGS = Object.freeze(Object.defineProperty(
+  { ...PUBLIC_AUTHORITY.MINT_ORACLE_MARKET_FLAGS }, "MANIPULATION_COST_LOW", {
+    enumerable: false, get() { throw new Error("MintOracleRemovedName MANIPULATION_COST_LOW: use FEE_LOSS_FLOOR_LOW"); } }));
 
 export type MintOracleMarketFlagName = keyof typeof MINT_ORACLE_MARKET_FLAGS;
 
@@ -978,6 +980,9 @@ export function evaluateMintOracleLongTailPools(args: {
   hasAnchor?: boolean;
 }): MintOracleLongTailEvaluation {
   const policy = args.policy ?? {};
+  if (Object.hasOwn(policy, "minManipulationCostFloorNative")) {
+    throw new Error("MintOracleRemovedName minManipulationCostFloorNative: use minFeeLossFloorNative");
+  }
   const evidencePools = args.pools.filter((pool) =>
     hasRpcMintOracleDiscoveryEvidence(pool),
   );

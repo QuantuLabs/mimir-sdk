@@ -716,4 +716,12 @@ for (const token2022Base of [true, false]) {
   ], "the real 287-byte migrate_v2 pool passes the scan filters");
 }
 
+{
+  const { MINT_ORACLE_MARKET_FLAGS, evaluateMintOracleLongTailPools } = await import("../src/mintOracle.js");
+  assert.throws(() => (MINT_ORACLE_MARKET_FLAGS as Record<string, number>).MANIPULATION_COST_LOW, /MintOracleRemovedName/);
+  assert.ok(MINT_ORACLE_MARKET_FLAGS.FEE_LOSS_FLOOR_LOW > 0);
+  assert.ok(!Object.keys(MINT_ORACLE_MARKET_FLAGS).includes("MANIPULATION_COST_LOW"));
+  assert.throws(() => evaluateMintOracleLongTailPools({ pools: [], policy: { minManipulationCostFloorNative: 1n } as never }), /MintOracleRemovedName/);
+}
+
 process.stdout.write("mintOracle tests passed\n");
