@@ -6,7 +6,7 @@ import { decodeSourceConfigHeader } from "./internal/nativeMonoRefreshCore.js";
 import { buildMimirExistingFeedLiveRefreshEnvelope, buildMimirExistingSourceSpotRefreshInstructions } from "./liveRefresh.js";
 import { buildMimirBetaCompositeSnapshotV1Instruction, decodeMimirBetaLiveFeed, decodeMimirBetaLiveSource, MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS,
   MIMIR_CURRENT_POINT_COMPUTE_UNITS } from "./beta/liveAbi.js";
-import { classifyMimirClassicCohort, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshNotReady, type MimirRefreshTarget,
+import { verifyMimirPublicationForConsumer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget,
   type MimirRefreshUnit } from "./beta/refreshPlanner.js";
 import type { MimirBetaInstruction } from "./beta/types.js";
 
@@ -55,6 +55,8 @@ export interface CreateMimirRefreshGroupBuilderArgs {
   readonly profile: MimirProgramProfile;
   readonly payer: Address;
   readonly commitment?: "confirmed" | "finalized";
+  /** A stored SOL converter publication is reused when it stays usable this many slots; else it is republished. Default 16. */
+  readonly converterReuseMinSlots?: number;
 }
 
 /** Node refresh-group builder for `planMimirRefresh`, reusing the existing-feed live refresh envelope and the tag-65 composite builder. */
@@ -64,10 +66,11 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
   const program = new PublicKey(profile.programId);
   const payer = new PublicKey(args.payer);
   const pda = (...seeds: (string | Uint8Array | number[])[]) =>
-    PublicKey.findProgramAddressSync(seeds.map((s) => typeof s === "string" ? Buffer.from(s) : Buffer.from(s)), program)[0];
+    PublicKey.findProgramAddressSync(seeds.map((s) => Buffer.from(s as Uint8Array)), program)[0];
   const read = async (key: PublicKey) => {
     const info = await connection.getAccountInfo(key, commitment);
     if (!info) throw new Error(`MimirAccountMissing ${key.toBase58()}`);
+    if (!info.owner.equals(program)) throw new Error(`MimirAccountOwnerMismatch ${key.toBase58()}`);
     return Uint8Array.from(info.data);
   };
 
@@ -79,24 +82,14 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const snap = Uint8Array.from(rows[0].data);
     const present = rows.slice(1, 6).flatMap((s, index) => s ? [{ s, index, h: decodeSourceConfigHeader(Uint8Array.from(s.data)) }] : []);
     const ringFlags = present.map(({ index }) => { const r = rows[7 + index]?.data; return r && r.length > 369 && r[48] === index ? r[369] : undefined; });
-    let notReady: MimirRefreshNotReady | null = null;
-    if (present.length > 1 && present.every(({ h }) => [0, 1, 2, 3].includes(h.adapterType))) {
-      const pools = await connection.getMultipleAccountsInfo(present.map(({ h }) => new PublicKey(h.poolOrMarket)), commitment);
-      notReady = classifyMimirClassicCohort(present.map(({ h }, i) => {
-        const pool = pools[i]?.data;
-        return { weightBps: h.maxSourceWeightBps, ringFlags: ringFlags[i],
-          ...(h.adapterType === 0 && pool && pool.length >= 269 ? { whirlpoolMarkerUnixTs: pool.readBigUInt64LE(261) } : {}) };
-      }));
-    }
-    return { notReady, requirement: selectMimirClassicProofRequirement({
+    return selectMimirClassicProofRequirement({
       snapshotRevision: new DataView(snap.buffer).getBigUint64(96, true), snapshotSource: snap[107]!,
-      adapters: present.map(({ h }) => h.adapterType), ringFlags, cpmmQuiet: !!rows[6]?.data.length }) };
+      adapters: present.map(({ h }) => h.adapterType), ringFlags, cpmmQuiet: !!rows[6]?.data.length });
   }
 
   /** The feed's full atomic refresh unit; its CU bound is the envelope's own compute-unit limit, when it sets one. */
-  async function classicUnit(feedId: Uint8Array): Promise<MimirRefreshUnit & { snapshotSource?: number; notReady?: MimirRefreshNotReady }> {
-    const { requirement: pr, notReady } = await proofRequirement(feedId);
-    if (notReady) return { instructions: [], notReady };
+  async function classicUnit(feedId: Uint8Array): Promise<MimirRefreshUnit & { snapshotSource?: number }> {
+    const pr = await proofRequirement(feedId);
     const envelope = await buildMimirExistingFeedLiveRefreshEnvelope({ connection, profile, payer, commitment,
       feeds: [{ feedId, ...(pr ? { proofRequirement: pr } : {}), ...(pr === "damm-onlyb-interval-v1" ? { strongOnlyB: true } : {}) }] });
     const plan = envelope.plans[0]! as { instructions: readonly TransactionInstruction[]; mixedBounded?: { sourceKinds: readonly number[] };
@@ -105,29 +98,51 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const instructions = plan.instructions.filter((ix) => ix.programId.toBase58() !== COMPUTE_BUDGET).map(betaInstruction);
     const kinds = plan.mixedBounded?.sourceKinds ?? plan.proof?.sourceKinds ?? [];
     const tag = instructions.at(-1)?.data[0];
-    const snapshotSource = tag === 60 ? 2 : tag === 83 ? (kinds.includes(10) ? 7 : kinds.includes(9) ? 6 : 5) : undefined;
+    const snapshotSource = tag === 60 ? 2 : tag === 82 ? 1 : tag === 83 ? (kinds.includes(10) ? 7 : kinds.includes(9) ? 6 : 5) : undefined;
     return { instructions, ...(budget ? { computeUnitBound: Buffer.from(budget.data).readUInt32LE(1) } : {}),
       ...(snapshotSource !== undefined ? { snapshotSource } : {}) };
   }
 
-  async function classic(feedConfig: Address): Promise<MimirRefreshGroup> {
+  async function classicCheck(feedConfig: Address) {
     const cfg = await read(new PublicKey(feedConfig));
     const feedId = cfg.slice(16, 48);
     if (!pda("feed_config", feedId).equals(new PublicKey(feedConfig))) throw new Error("MimirFeedConfigMismatch");
-    const { snapshotSource, notReady, ...publish } = await classicUnit(feedId);
     const feed = decodeMimirBetaLiveFeed(cfg);
-    return { updates: [], publish, ...(notReady ? { notReady } : {}), check: {
-      account: address(pda("feed_snapshot", feedId).toBase58()), kind: "classic-snapshot", slotOffset: 116, revisionOffset: 96,
-      statusOffset: 104, expectedStatus: 0, validUntilSlotOffset: 124, snapshotSourceOffset: 107,
-      ...(snapshotSource !== undefined ? { expectedSnapshotSource: snapshotSource } : {}),
-      capModelVersionOffset: 420, expectedCapModelVersion: 2, alsoRead: [feedConfig] },
+    return { feedId, check: { account: address(pda("feed_snapshot", feedId).toBase58()), kind: "classic-snapshot" as const, slotOffset: 116,
+      revisionOffset: 96, statusOffset: 104, expectedStatus: 0, validUntilSlotOffset: 124, snapshotSourceOffset: 107,
+      capModelVersionOffset: 420, expectedCapModelVersion: 2, config: feedConfig },
       ageLimits: { maxSnapshotAgeSlots: feed.maxSnapshotAgeSlots, maxSourceActivityAgeSlots: feed.maxSourceActivityAgeSlots } };
   }
 
-  async function composite(compositeConfig: Address): Promise<MimirRefreshGroup> {
-    const cfg = decodeCompositeFeedConfigHeader(await read(new PublicKey(compositeConfig)));
+  async function compositeCheck(compositeConfig: Address) {
+    const cfg = decodeCompositeFeedConfigHeader(await read(new PublicKey(compositeConfig)), program);
     const cid = Uint8Array.from(cfg.compositeFeedId);
+    if (!pda("composite_feed_config", cid).equals(new PublicKey(compositeConfig))) throw new Error("MimirCompositeConfigMismatch");
     const csnap = pda("composite_snapshot", cid);
+    return { cfg, cid, csnap, check: { account: address(csnap.toBase58()), kind: "composite-csp" as const, slotOffset: 112, revisionOffset: 96,
+      statusOffset: 104, expectedStatus: 0, validUntilSlotOffset: 120, snapshotSourceOffset: 107, expectedSnapshotSource: 4, config: compositeConfig },
+      ageLimits: { maxSnapshotAgeSlots: cfg.maxSnapshotAgeSlots, maxComponentSnapshotAgeSlots: cfg.maxComponentSnapshotAgeSlots } };
+  }
+
+  /** Whether the stored converter publication stays usable for `converterReuseMinSlots` more slots at the component age limit. */
+  async function converterReusable(feedConfig: PublicKey, snapshot: PublicKey, componentLimit: number) {
+    const rows = await connection.getMultipleAccountsInfo([snapshot, feedConfig, new PublicKey("SysvarC1ock11111111111111111111111111111111")], commitment);
+    if (rows.slice(0, 2).some((r) => !r?.owner.equals(program)) || !rows[2]) return false;
+    const verdict = verifyMimirPublicationForConsumer({ data: Uint8Array.from(rows[0]!.data), config: Uint8Array.from(rows[1]!.data),
+      check: { account: address(snapshot.toBase58()), kind: "classic-snapshot", slotOffset: 116, revisionOffset: 96, statusOffset: 104, expectedStatus: 0,
+        validUntilSlotOffset: 124, config: address(feedConfig.toBase58()) },
+      clockSlot: Buffer.from(rows[2].data).readBigUInt64LE(0), maxPublicationAgeSlots: componentLimit });
+    return verdict.ok && verdict.lastUsableSlot - verdict.publicationSlot - verdict.ageSlots >= BigInt(args.converterReuseMinSlots ?? 16);
+  }
+
+  async function classic(feedConfig: Address): Promise<MimirRefreshGroup> {
+    const { feedId, check, ageLimits } = await classicCheck(feedConfig);
+    const { snapshotSource, ...publish } = await classicUnit(feedId);
+    return { updates: [], publish, check: { ...check, ...(snapshotSource !== undefined ? { expectedSnapshotSource: snapshotSource } : {}) }, ageLimits };
+  }
+
+  async function composite(compositeConfig: Address): Promise<MimirRefreshGroup> {
+    const { cfg, cid, csnap, check, ageLimits } = await compositeCheck(compositeConfig);
     const prev = new DataView((await read(csnap)).buffer).getBigUint64(96, true);
     const adminKey = pda("admin_config", [1, 0]);
     const admin = decodeAdminConfigHeader(await read(adminKey));
@@ -147,11 +162,12 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     if (cfg.solConversionSourceConfig.some((b) => b !== 0)) {
       const sc = new PublicKey(cfg.solConversionSourceConfig);
       const fid = (await read(sc)).slice(16, 48);
-      solConversion = { sourceConfig: address(sc.toBase58()), snapshot: address(pda("feed_snapshot", fid).toBase58()) };
-      const { snapshotSource: _, notReady, ...converter } = await classicUnit(fid);
-      if (notReady) return { updates: [], publish: { instructions: [] }, notReady, check: { account: address(csnap.toBase58()), kind: "composite-csp",
-        slotOffset: 112, revisionOffset: 96, statusOffset: 104, expectedStatus: 0, validUntilSlotOffset: 120 } };
-      updates.push(converter);
+      const snapshot = pda("feed_snapshot", fid);
+      solConversion = { sourceConfig: address(sc.toBase58()), snapshot: address(snapshot.toBase58()) };
+      if (!await converterReusable(pda("feed_config", fid), snapshot, cfg.maxComponentSnapshotAgeSlots)) {
+        const { snapshotSource: _, ...converter } = await classicUnit(fid);
+        updates.push(converter);
+      }
     }
     const root = buildMimirBetaCompositeSnapshotV1Instruction({ programId: address(program.toBase58()), payer: args.payer,
       compositeSnapshot: address(csnap.toBase58()), compositeConfig, registry: address(pda("mimir_registry", [0, 0]).toBase58()),
@@ -161,11 +177,12 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       maxRefreshFeeLamports: admin.compositeRefreshFeeLamports, ...(solConversion ? { solConversion } : {}),
       currentPointComponents: components.some((c) => c.point) });
     return { updates, publish: { instructions: [...pointUpdates, root],
-      computeUnitBound: MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS + pointUpdates.length * MIMIR_CURRENT_POINT_COMPUTE_UNITS.perSource }, check: {
-      account: address(csnap.toBase58()), kind: "composite-csp", slotOffset: 112, revisionOffset: 96, statusOffset: 104,
-      expectedStatus: 0, validUntilSlotOffset: 120, alsoRead: [compositeConfig] },
-      ageLimits: { maxSnapshotAgeSlots: cfg.maxSnapshotAgeSlots, maxComponentSnapshotAgeSlots: cfg.maxComponentSnapshotAgeSlots } };
+      computeUnitBound: MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS + pointUpdates.length * MIMIR_CURRENT_POINT_COMPUTE_UNITS.perSource }, check, ageLimits };
   }
 
-  return (target: MimirRefreshTarget) => target.kind === "classic" ? classic(target.feedConfig) : composite(target.compositeConfig);
+  return Object.assign((target: MimirRefreshTarget) => target.kind === "classic" ? classic(target.feedConfig) : composite(target.compositeConfig), {
+    publication: async (target: MimirRefreshTarget) => {
+      const { check, ageLimits } = target.kind === "classic" ? await classicCheck(target.feedConfig) : await compositeCheck(target.compositeConfig);
+      return { check, ageLimits };
+    } });
 }

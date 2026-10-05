@@ -3,6 +3,8 @@ import { address, type Address } from "@solana/kit";
 import { PublicKey } from "@solana/web3.js";
 import {
   MIMIR_REFRESH_COMPUTE_BUDGET_PROGRAM_ID,
+  MIMIR_REFRESH_MAX_COMPUTE_UNITS,
+  mimirComputeUnitLimitInstruction,
   planMimirRefresh,
   type MimirConsumer,
   type MimirRefreshGroup,
@@ -24,29 +26,28 @@ const ix = (tag: number, accounts: readonly Address[], dataBytes = 64, programAd
 };
 const keys = (n: number) => Array.from({ length: n }, key);
 const check = { account: key(), kind: "classic-snapshot", slotOffset: 116, revisionOffset: 96, statusOffset: 104, expectedStatus: 0,
-  validUntilSlotOffset: 124, snapshotSourceOffset: 107, expectedSnapshotSource: 5 } as const;
+  validUntilSlotOffset: 124, snapshotSourceOffset: 107, expectedSnapshotSource: 5, config: key() } as const;
 const unit = (instructions: MimirBetaInstruction[], computeUnitBound = 100_000): MimirRefreshUnit => ({ instructions, computeUnitBound });
 const consumer = (accounts: readonly Address[], dataBytes = 600, computeUnits = 300_000, extra: MimirBetaInstruction[] = []): MimirConsumer =>
   ({ instructions: [ix(1, accounts, dataBytes, consumerProgram), ...extra], computeUnits });
-const plan = (group: MimirRefreshGroup, c: MimirConsumer, more: { consumerPriorityFeeLamports?: bigint } = {}) => planMimirRefresh({ programId: program, payer,
+const plan = (group: MimirRefreshGroup, c: MimirConsumer, more: { priorityFee?: boolean } = {}) => planMimirRefresh({ programId: program, payer,
   target: { kind: "classic", feedConfig: key() }, consumer: c, buildRefreshGroup: async () => group, ...more });
 const tags = (list: readonly MimirBetaInstruction[]) => list.filter((i) => i.programAddress !== MIMIR_REFRESH_COMPUTE_BUDGET_PROGRAM_ID).map((i) => i.data[0]);
 const bytes = async (instructions: readonly MimirBetaInstruction[], priorityFeeLamports?: bigint) =>
   (await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n, instructions,
     ...(priorityFeeLamports !== undefined ? { priorityFeeLamports } : {}) })).serializedTransaction.length;
 const rejects = (p: Promise<unknown>, code: string) => assert.rejects(p, (e: Error) => e.message.startsWith(code + ":"));
-/** Every tx of a split plan compiles under the caps, and the consumer tx is last. */
+const kc = (c: MimirConsumer, k = 4): MimirConsumer => ({ ...c, maxPublicationAgeSlots: k });
+const ages = { maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 6 };
+/** Every tx of a split plan compiles under the caps; prep txs confirm in order before the consumer. */
 async function assertBundle(p: MimirRefreshPlan, c: MimirConsumer) {
   if (p.mode === "inline") { assert.equal(await bytes(p.instructions), p.estimate.bytes); return; }
-  const fee = p.prepPriorityFeeLamports !== undefined ? 0n : undefined;
-  assert.equal(p.execution.onMiss, "replan"); assert.equal(p.consumerMustAcceptAgeSlots, 0); assert.equal(p.publish.maxAgeSlots, 0);
-  if (p.execution.ordering !== "ordered-same-slot") throw new Error("expected ordered-same-slot at K=0");
-  assert.equal(p.execution.orderedBundle.length, p.refreshTransactions.length + 1);
-  for (const [i, t] of p.refreshTransactions.entries()) {
-    assert.deepEqual(p.execution.orderedBundle[i], t.instructions); assert.equal(await bytes(t.instructions, fee), t.estimate.bytes);
-  }
-  const last = p.execution.orderedBundle.at(-1)!;
-  assert.deepEqual(last.slice(-c.instructions.length), c.instructions); assert.equal(await bytes(last, fee), p.estimate.bytes);
+  assert.equal(p.execution.ordering, "confirmed-prep"); assert.equal(p.execution.prepSequence, "in-order-each-confirmed"); assert.equal(p.execution.onMiss, "replan");
+  for (const t of p.refreshTransactions) assert.equal(await bytes(t.instructions), t.estimate.bytes);
+  const consumerTx = p.mode === "split-publish-in-consumer" ? [...p.consumerPrefix, ...c.instructions] : [mimirComputeUnitLimitInstruction(MIMIR_REFRESH_MAX_COMPUTE_UNITS), ...c.instructions];
+  assert.equal(await bytes(consumerTx), p.estimate.bytes);
+  if (p.mode === "split-publish-in-consumer") { assert.equal(p.publish.maxAgeSlots, 0); assert.equal(p.execution.maxPublicationAgeSlots, 0); }
+  else assert.equal(p.publish.maxAgeSlots, p.execution.maxPublicationAgeSlots);
 }
 
 // (b) NativeTwap mono [77,60] with a small consumer: inline, consumer last, exact bytes.
@@ -62,23 +63,24 @@ async function assertBundle(p: MimirRefreshPlan, c: MimirConsumer) {
 
 // Exact bytes: 4096 is inline, 4097 is not (the 4-byte header / per-occurrence index case).
 {
-  const group = { updates: [], publish: unit([ix(77, keys(10), 1500), ix(60, keys(4))]), check };
+  const group = { updates: [], publish: unit([ix(77, keys(10), 1500), ix(60, keys(4))]), check, ageLimits: ages };
   const shared = keys(6);
   const probe = await plan(group, consumer(shared, 600));
   const base = probe.mode === "inline" ? probe.estimate.bytes : 0;
   const atLimit = consumer(shared, 600 + 4096 - base);
   const p = await plan(group, atLimit);
   assert.equal(p.mode, "inline"); assert.equal(p.mode === "inline" && p.estimate.bytes, 4096);
-  const over = consumer(shared, 601 + 4096 - base);
+  const over = kc(consumer(shared, 601 + 4096 - base));
   const q = await plan(group, over);
   assert.equal(q.mode, "split"); await assertBundle(q, over);
 }
 
-// Classic: the publish unit is atomic. Over limits it moves whole into prep (split, K=0); never split across txs.
+// Classic: the publish unit is atomic. Over limits it moves whole into prep (split, K ≥ 1); never split across txs. K = 0 refuses.
 {
   const publish = [...keys(5).map(() => ix(77, keys(9))), ix(83, keys(14))];
-  const c = consumer(keys(28), 1400);
-  const p = await plan({ updates: [], publish: unit(publish, 500_000), check }, c);
+  const c = kc(consumer(keys(28), 1400));
+  await rejects(plan({ updates: [], publish: unit(publish, 500_000), check, ageLimits: ages }, consumer(keys(28), 1400)), "PUBLICATION_AGE_UNSUPPORTED");
+  const p = await plan({ updates: [], publish: unit(publish, 500_000), check, ageLimits: ages }, c);
   assert.equal(p.mode, "split");
   if (p.mode !== "split") throw new Error("unreachable");
   assert.equal(p.refreshTransactions.length, 1);
@@ -90,10 +92,10 @@ async function assertBundle(p: MimirRefreshPlan, c: MimirConsumer) {
 {
   const feed = keys(6); const sol = keys(4);
   const publish = [...keys(5).map(() => ix(77, [...feed, ...keys(5)], 120)), ix(77, [...sol, ...keys(5)], 120), ix(60, sol), ix(83, [...feed, ...keys(5)], 160)];
-  const c = consumer(keys(28), 1400);
+  const c = kc(consumer(keys(28), 1400));
   const distinct = new Set([payer, program, ...publish.flatMap((i) => i.accounts.map((a) => a.address))]).size + 1;
   const unitBytes = await bytes([ix(2, [], 5, MIMIR_REFRESH_COMPUTE_BUDGET_PROGRAM_ID), ...publish]).catch(() => null);
-  const p = plan({ updates: [], publish: unit(publish, 1_000_000), check }, c);
+  const p = plan({ updates: [], publish: unit(publish, 1_000_000), check, ageLimits: ages }, c);
   if (unitBytes !== null) {
     const r = await p; assert.equal(r.mode, "split"); await assertBundle(r, c);
   } else await rejects(p, "TRANSACTION_TOO_LARGE");
@@ -102,8 +104,8 @@ async function assertBundle(p: MimirRefreshPlan, c: MimirConsumer) {
 
 // Point refresh bound + 1M-CU consumer: never inline; the unit goes to prep.
 {
-  const c = consumer(keys(4), 200, 1_000_000);
-  const p = await plan({ updates: [], publish: unit([ix(77, keys(8)), ix(83, keys(10))], 880_000), check }, c);
+  const c = kc(consumer(keys(4), 200, 1_000_000));
+  const p = await plan({ updates: [], publish: unit([ix(77, keys(8)), ix(83, keys(10))], 880_000), check, ageLimits: ages }, c);
   assert.equal(p.mode, "split");
   if (p.mode !== "split") throw new Error("unreachable");
   assert.equal(p.refreshTransactions[0]!.estimate.computeUnits, 880_000);
@@ -120,18 +122,19 @@ await rejects(plan({ updates: [], publish: unit([ix(60, [])]), check },
   { instructions: Array.from({ length: 64 }, () => ix(1, [], 8, consumerProgram)), computeUnits: 1 }), "TRANSACTION_TOO_LARGE");
 await rejects(plan({ updates: [], publish: unit([ix(60, [])]), check }, consumer(keys(2), 8, 1_400_001)), "TRANSACTION_TOO_LARGE");
 
-// (c) Composite, 5 components: [77×5] in prep, [65] in the consumer tx; prep fee strictly outranks the consumer's.
+// (c) Composite, 5 components: [77×5] in prep, [65] in the consumer tx at K = 0, bounded by L; unknown L refuses.
 {
   const updates = keys(5).map(() => unit([ix(77, keys(14))]));
   const c = consumer(keys(28), 600);
-  const p = await plan({ updates, publish: unit([ix(65, keys(12))], 150_000), check }, c, { consumerPriorityFeeLamports: 10_000n });
+  const p = await plan({ updates, publish: unit([ix(65, keys(12))], 150_000), check, ageLimits: ages }, c);
   assert.equal(p.mode, "split-publish-in-consumer");
   if (p.mode !== "split-publish-in-consumer") throw new Error("unreachable");
-  assert.deepEqual(tags(p.consumerPrefix), [65]);
+  assert.deepEqual(tags(p.consumerPrefix), [65]); assert.equal(p.execution.maxPrepToConsumerSlots, 6);
   assert.deepEqual(p.refreshTransactions.flatMap((t) => t.instructions.filter((i) => i.programAddress === program)), updates.flatMap((u) => u.instructions));
   await assertBundle(p, c);
-  const fee = p.prepPriorityFeeLamports!;
-  for (const t of p.refreshTransactions) assert.ok(fee * BigInt(1 + p.estimate.computeUnits) > 10_000n * BigInt(1 + t.estimate.computeUnits));
+  await rejects(plan({ updates, publish: unit([ix(65, keys(12))], 150_000), check }, c), "PUBLICATION_AGE_UNSUPPORTED");
+  const priced = await plan({ updates, publish: unit([ix(65, keys(12))], 150_000), check, ageLimits: ages }, c, { priorityFee: true });
+  assert.ok(priced.estimate.bytes > p.estimate.bytes);
 }
 
 // Composite with a current-point component: its 77 stays with 65 in the consumer tx.
@@ -139,7 +142,7 @@ await rejects(plan({ updates: [], publish: unit([ix(60, [])]), check }, consumer
   const updates = keys(4).map(() => unit([ix(77, keys(14))]));
   const point = ix(77, keys(6));
   const c = consumer(keys(20), 300);
-  const p = await plan({ updates, publish: unit([point, ix(65, keys(12))], 540_000), check }, c);
+  const p = await plan({ updates, publish: unit([point, ix(65, keys(12))], 540_000), check, ageLimits: ages }, c);
   assert.equal(p.mode, "split-publish-in-consumer");
   if (p.mode !== "split-publish-in-consumer") throw new Error("unreachable");
   assert.deepEqual(tags(p.consumerPrefix), [77, 65]); assert.equal(p.consumerPrefix[1], point);
@@ -149,7 +152,7 @@ await rejects(plan({ updates: [], publish: unit([ix(60, [])]), check }, consumer
 // Converter unit (77+60) is never split across txs.
 {
   const units = [unit([ix(77, keys(30))]), unit([ix(77, keys(20)), ix(60, keys(8))]), unit([ix(77, keys(25))])];
-  const p = await plan({ updates: units, publish: unit([ix(65, keys(10))]), check }, consumer(keys(28)));
+  const p = await plan({ updates: units, publish: unit([ix(65, keys(10))]), check, ageLimits: ages }, consumer(keys(28)));
   if (p.mode !== "split-publish-in-consumer") throw new Error(`unexpected ${p.mode}`);
   const parts = p.refreshTransactions.map((t) => t.instructions.filter((i) => i.programAddress === program));
   const owner = parts.findIndex((x) => x.includes(units[1]!.instructions[1]!));
@@ -175,63 +178,66 @@ console.log("refreshPlanner tests passed");
 // Confirmed-prep with K: classic split bounded by max_snapshot_age_slots; composite bounded by the component age limit.
 {
   const publish = [...keys(5).map(() => ix(77, keys(9))), ix(83, keys(14))];
-  const kc = (k: number): MimirConsumer => ({ ...consumer(keys(28), 1400), maxPublicationAgeSlots: k });
+  const kcl = (k: number): MimirConsumer => kc(consumer(keys(28), 1400), k);
   const classic: MimirRefreshGroup = { updates: [], publish: unit(publish, 500_000), check, ageLimits: { maxSnapshotAgeSlots: 8 } };
-  const p = await plan(classic, kc(4));
+  const p = await plan(classic, kcl(4));
   assert.equal(p.mode, "split");
-  assert.deepEqual(p.execution, { ordering: "confirmed-prep", prepCommitment: "confirmed", maxPublicationAgeSlots: 4, onMiss: "replan" });
-  assert.equal(p.consumerMustAcceptAgeSlots, 4); assert.equal(p.publish.maxAgeSlots, 4); assert.equal(p.componentAgeBudgetLeftSlots, undefined);
-  assert.equal((await plan(classic, kc(8))).mode, "split");
-  await rejects(plan(classic, kc(9)), "PUBLICATION_AGE_UNSUPPORTED");
-  await rejects(plan({ ...classic, ageLimits: undefined }, kc(1)), "PUBLICATION_AGE_UNSUPPORTED");
-  await rejects(plan(classic, kc(-1)), "INVALID_ARGUMENT");
+  assert.deepEqual(p.execution, { ordering: "confirmed-prep", prepCommitment: "confirmed", prepSequence: "in-order-each-confirmed", maxPublicationAgeSlots: 4, onMiss: "replan" });
+  assert.equal(p.publish.maxAgeSlots, 4);
+  assert.equal((await plan(classic, kcl(8))).mode, "split");
+  await rejects(plan(classic, kcl(9)), "PUBLICATION_AGE_UNSUPPORTED");
+  await rejects(plan({ ...classic, ageLimits: undefined }, kcl(1)), "PUBLICATION_AGE_UNSUPPORTED");
+  await rejects(plan(classic, kcl(-1)), "INVALID_ARGUMENT");
 
   const ccheck = { ...check, kind: "composite-csp" } as const;
   const composite: MimirRefreshGroup = { updates: keys(5).map(() => unit([ix(77, keys(14))])), publish: unit([ix(65, keys(12))], 150_000), check: ccheck,
     ageLimits: { maxSnapshotAgeSlots: 2, maxComponentSnapshotAgeSlots: 6 } };
-  const q = await plan(composite, { ...consumer(keys(20), 1200), maxPublicationAgeSlots: 4 });
-  assert.equal(q.mode, "split-publish-in-consumer");
-  assert.equal(q.execution.ordering, "confirmed-prep"); assert.equal(q.publish.maxAgeSlots, 0); assert.equal(q.componentAgeBudgetLeftSlots, 2);
-  await rejects(plan(composite, { ...consumer(keys(20), 1200), maxPublicationAgeSlots: 7 }), "PUBLICATION_AGE_UNSUPPORTED");
+  for (const k of [0, 4, 7]) {
+    const q = await plan(composite, { ...consumer(keys(20), 1200), maxPublicationAgeSlots: k });
+    assert.equal(q.mode, "split-publish-in-consumer");
+    assert.equal(q.publish.maxAgeSlots, 0); assert.equal(q.execution.maxPublicationAgeSlots, 0); assert.equal(q.execution.maxPrepToConsumerSlots, 6);
+  }
 }
 
 // Readiness (§7 a–f).
 {
-  const { assessMimirRefresh, classifyMimirClassicCohort, mimirSampledRefreshReadiness, mimirReadinessFromBuildError,
+  const { assessMimirRefresh, mimirSampledRefreshReadiness, mimirReadinessFromBuildError,
     mimirPublicationHeadroomSlots, assertMimirPublicationSupportsK, verifyMimirPublicationForConsumer } = await import("../src/beta/refreshPlanner.js");
   const { initialMimirSampledReadiness } = await import("../src/internal/sampledTemporalCore.js");
-  const rpc = (err: unknown, accounts: readonly (Uint8Array | null)[] = [null, null]) => ({
+  const rpc = (err: unknown, accounts: readonly (Uint8Array | null)[] = [null, null, null]) => ({
     getLatestBlockhash: () => ({ send: async () => ({ value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1n } }) }),
     simulateTransaction: () => ({ send: async () => ({ value: { err, unitsConsumed: 1000n, logs: [] } }) }),
     getMultipleAccounts: () => ({ send: async () => ({ value: accounts.map((a) => a ? { data: [Buffer.from(a).toString("base64"), "base64"] } : null) }) }),
   }) as never;
-  const ccheck = { ...check, kind: "composite-csp", slotOffset: 112, validUntilSlotOffset: 120, expectedSnapshotSource: undefined, snapshotSourceOffset: undefined } as const;
+  const ccheck = { ...check, kind: "composite-csp", slotOffset: 112, validUntilSlotOffset: 120, expectedSnapshotSource: 4 } as const;
   const composite: MimirRefreshGroup = { updates: keys(3).map(() => unit([ix(77, keys(10))])), publish: unit([ix(65, keys(12))], 150_000), check: ccheck,
     ageLimits: { maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150 } };
+  let builds = 0;
+  const builder = (group: MimirRefreshGroup) => Object.assign(async () => { builds++; return group; },
+    { publication: async () => ({ check: group.check, ...(group.ageLimits ? { ageLimits: group.ageLimits } : {}) }) });
   const assess = (group: MimirRefreshGroup, r?: unknown, k = 0) => assessMimirRefresh({ programId: program, payer, target: { kind: "composite", compositeConfig: key() },
-    consumer: { ...consumer(keys(8)), maxPublicationAgeSlots: k }, buildRefreshGroup: async () => group, ...(r ? { rpc: r as never } : {}) });
+    consumer: { ...consumer(keys(8)), maxPublicationAgeSlots: k }, buildRefreshGroup: builder(group), ...(r ? { rpc: r as never } : {}) });
 
   // (a) cold spot 65: components + 65 only, no classic 60/83, full refresh.
   const a = await assess(composite, rpc(null), 10);
   assert.equal(a.state, "needs-full-refresh");
-  if (a.state !== "needs-full-refresh") throw new Error("unreachable");
-  assert.equal(a.expectedSnapshotSource, "composite");
   assert.ok([...composite.updates, composite.publish].flatMap((u) => u.instructions).every((i) => i.data[0] !== 60 && i.data[0] !== 83));
 
-  // (b) a semantic simulation verdict (e.g. 65 rejecting a flags7 component) stays not-ready; CU fallback cannot erase it.
+  // (b) simulation verdicts: Custom 15 is typed activity; revision races replan; CU overflow and oversize groups give no verdict.
   const b = await assess(composite, rpc({ InstructionError: [4, { Custom: 15 }] }));
   assert.equal(b.state, "not-ready");
   if (b.state !== "not-ready") throw new Error("unreachable");
-  assert.equal(b.evidence.instructionIndex, 3); assert.equal(b.evidence.tag, 65); assert.equal(b.evidence.customCode, 15);
-
-  // (c) JTO2-like DLMM + Whirlpool 50/50: not-ready with the marker maturity deadline; majority-qualified or mono cohorts pass.
-  const c = classifyMimirClassicCohort([{ weightBps: 5000, ringFlags: 3 }, { weightBps: 5000, ringFlags: 1, whirlpoolMarkerUnixTs: 1791187711n }]);
-  assert.equal(c?.state, "not-ready");
-  if (c?.state !== "not-ready") throw new Error("unreachable");
-  assert.equal(c.dependency, "unchanged-marker"); assert.equal(c.retryAfter?.unixTs, 1791187832n); assert.equal(c.sourceIndex, 1);
-  assert.equal(classifyMimirClassicCohort([{ weightBps: 6000, ringFlags: 3 }, { weightBps: 4000, ringFlags: 1 }]), null);
-  assert.equal(classifyMimirClassicCohort([{ weightBps: 10000, ringFlags: 3 }]), null);
-  assert.equal((await assess({ ...composite, notReady: c })).state, "not-ready");
+  assert.equal(b.evidence.instructionIndex, 3); assert.equal(b.evidence.tag, 65); assert.equal(b.reason, "stale-source-activity"); assert.equal(b.dependency, "dex-activity");
+  const race = await assess(composite, rpc({ InstructionError: [4, { Custom: 58 }] }));
+  assert.equal(race.state === "not-ready" && race.dependency, "replan");
+  assert.equal((await assess(composite, rpc({ InstructionError: [2, "ComputationalBudgetExceeded"] }))).state, "needs-full-refresh");
+  const oversize: MimirRefreshGroup = { ...composite, updates: keys(5).map(() => unit([ix(77, keys(20))])),
+    ageLimits: { maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 6 } };
+  const o = await assess(oversize, rpc({ InstructionError: [1, { Custom: 3 }] }));
+  assert.equal(o.state, "needs-full-refresh");
+  if (o.state !== "needs-full-refresh") throw new Error("unreachable");
+  if (o.plan.mode !== "split-publish-in-consumer") throw new Error(`unexpected ${o.plan.mode}`);
+  assert.ok(o.plan.refreshTransactions.length > 1);
 
   // (d) kind 9: accepted-record count, chain-second spacing/bucket/max gap and span.
   const d = mimirSampledRefreshReadiness(initialMimirSampledReadiness(), [ix(77, keys(4))]);
@@ -250,34 +256,70 @@ console.log("refreshPlanner tests passed");
   await assert.rejects(assessMimirRefresh({ programId: program, payer, target: { kind: "classic", feedConfig: key() }, consumer: consumer(keys(2)),
     buildRefreshGroup: async () => { throw new Error("boom"); } }), /boom/);
 
-  // (f) residual budget from the actual publication.
-  const snap = (src: number, p: bigint, v: bigint, a = 0n, status = 0) => {
-    const data = new Uint8Array(512); const dv = new DataView(data.buffer);
-    dv.setBigUint64(96, 7n, true); data[104] = status; data[107] = src; dv.setBigUint64(116, p, true); dv.setBigUint64(124, v, true); dv.setBigUint64(156, a, true);
+  // (f) residual budget and the consumer verifier against the actual publication and its config.
+  const feedId = new Uint8Array(32).fill(9);
+  const feedConfig = (lifecycle = 3, revision = 3n) => {
+    const data = new Uint8Array(352); const dv = new DataView(data.buffer);
+    data.set(Buffer.from("MIMIRCFG")); dv.setUint16(8, 1, true); dv.setUint16(10, 352, true); data.set(feedId, 16); data.fill(1, 48, 80); data.fill(2, 80, 112);
+    dv.setInt32(112, -8, true); data[117] = lifecycle; dv.setUint16(130, 150, true); dv.setUint16(132, 150, true);
+    dv.setBigUint64(296, revision, true); dv.setBigUint64(304, 5n, true); data.fill(3, 320, 352);
     return data;
   };
-  const c2 = { ...check, expectedSnapshotSource: 2 } as const;
+  const snap = (src: number, p: bigint, v: bigint, a = p, status = 0, quote = 0) => {
+    const data = new Uint8Array(512); const dv = new DataView(data.buffer);
+    data.set(feedId, 16); dv.setBigUint64(80, 5n, true); dv.setBigUint64(88, 3n, true); dv.setInt32(196, -8, true); dv.setUint16(420, 2, true);
+    dv.setBigUint64(96, 7n, true); data[104] = status; data[107] = src; dv.setBigUint64(116, p, true); dv.setBigUint64(124, v, true); dv.setBigUint64(156, a, true);
+    data[257] = quote;
+    return data;
+  };
+  const c2 = { ...check, expectedSnapshotSource: 2, capModelVersionOffset: 420, expectedCapModelVersion: 2 } as const;
   assert.equal(mimirPublicationHeadroomSlots(snap(2, 1000n, 1150n, 1000n), c2, { maxSnapshotAgeSlots: 150, maxSourceActivityAgeSlots: 150 }), 150n);
   assert.equal(mimirPublicationHeadroomSlots(snap(2, 1000n, 1150n, 900n), c2, { maxSnapshotAgeSlots: 150, maxSourceActivityAgeSlots: 150 }), 50n);
+  assert.equal(mimirPublicationHeadroomSlots(snap(2, 1000n, 1150n, 900n), c2, { maxSourceActivityAgeSlots: 150, consumerMaxSourceActivityAgeSlots: 120 }), 20n);
   assert.equal(mimirPublicationHeadroomSlots(snap(2, 1000n, 1150n, 1000n), c2, { maxSnapshotAgeSlots: 150, consumerMaxSnapshotAgeSlots: 20 }), 20n);
   assert.equal(mimirPublicationHeadroomSlots(snap(5, 1000n, 1030n, 1n), check, { maxSnapshotAgeSlots: 150, maxSourceActivityAgeSlots: 1 }), 30n);
-  const csp = new Uint8Array(512); new DataView(csp.buffer).setBigUint64(112, 1000n, true); new DataView(csp.buffer).setBigUint64(120, 1005n, true);
-  assert.equal(mimirPublicationHeadroomSlots(csp, ccheck), 5n);
-  assert.throws(() => assertMimirPublicationSupportsK(csp, ccheck, 6), /PUBLICATION_AGE_UNSUPPORTED/);
+  const csp = (p = 1000n, v = 1005n, quote = 0, source = 4) => {
+    const data = new Uint8Array(512); const dv = new DataView(data.buffer);
+    data.set(feedId, 16); dv.setBigUint64(80, 5n, true); dv.setBigUint64(88, 2n, true); data[107] = source; data[110] = quote;
+    dv.setBigUint64(112, p, true); dv.setBigUint64(120, v, true); dv.setBigUint64(144, p, true); dv.setInt32(160, -6, true);
+    return data;
+  };
+  const ccfg = new Uint8Array(1024); { const dv = new DataView(ccfg.buffer); ccfg.set(feedId, 16); dv.setInt32(112, -6, true); ccfg[116] = 1;
+    dv.setUint16(120, 150, true); dv.setBigUint64(160, 5n, true); dv.setBigUint64(168, 2n, true); }
+  assert.equal(mimirPublicationHeadroomSlots(csp(), ccheck), 5n);
+  assert.throws(() => assertMimirPublicationSupportsK(csp(), ccheck, 6), /PUBLICATION_AGE_UNSUPPORTED/);
   assert.equal(assertMimirPublicationSupportsK(snap(2, 1000n, 1150n, 900n), c2, 50, { maxSourceActivityAgeSlots: 150 }), 50n);
   assert.throws(() => assertMimirPublicationSupportsK(snap(2, 1000n, 1150n, 900n), c2, 51, { maxSourceActivityAgeSlots: 150 }), /PUBLICATION_AGE_UNSUPPORTED/);
-  const v = (data: Uint8Array, clockSlot: bigint, k: number, expected?: object) => verifyMimirPublicationForConsumer({ data, check: c2, clockSlot, maxPublicationAgeSlots: k, ...(expected ? { expected } : {}) });
+  const v = (data: Uint8Array, clockSlot: bigint, k: number, expected?: object, config = feedConfig(), more: object = {}) =>
+    verifyMimirPublicationForConsumer({ data, config, check: c2, clockSlot, maxPublicationAgeSlots: k, ...(expected ? { expected } : {}), ...more });
   assert.deepEqual(v(snap(2, 1000n, 1150n), 1010n, 10), { ok: true, publicationSlot: 1000n, validUntilSlot: 1150n, ageSlots: 10n, lastUsableSlot: 1010n });
   assert.equal(v(snap(2, 1000n, 1150n), 1011n, 10).ok, false);
   assert.deepEqual(v(snap(2, 1000n, 1005n), 1006n, 10), { ok: false, reason: "EXPIRED" });
-  assert.deepEqual(v(snap(2, 1000n, 1150n, 0n, 1), 1000n, 10), { ok: false, reason: "NOT_FRESH" });
+  assert.deepEqual(v(snap(2, 1000n, 1150n, 1000n, 1), 1000n, 10), { ok: false, reason: "NOT_FRESH" });
   assert.deepEqual(v(snap(5, 1000n, 1150n), 1000n, 10), { ok: false, reason: "WRONG_SOURCE" });
   assert.deepEqual(v(snap(2, 1000n, 1150n), 1000n, 10, { revision: 8n }), { ok: false, reason: "WRONG_REVISION" });
+  assert.deepEqual(v(snap(2, 1000n, 1150n, 0n), 1000n, 10), { ok: false, reason: "STALE_ACTIVITY" });
+  assert.deepEqual(v(snap(2, 1000n, 1150n, 900n), 1010n, 10, undefined, feedConfig(), { consumerMaxSourceActivityAgeSlots: 100 }), { ok: false, reason: "STALE_ACTIVITY" });
+  assert.deepEqual(v(snap(2, 1000n, 1150n, 1000n, 0, 1), 1000n, 10), { ok: false, reason: "QUOTE_NOT_OK" });
+  assert.deepEqual(v(snap(2, 1000n, 1150n), 1000n, 10, undefined, feedConfig(2)), { ok: false, reason: "CONFIG_MISMATCH" });
+  assert.deepEqual(v(snap(2, 1000n, 1150n), 1000n, 10, undefined, feedConfig(3, 4n)), { ok: false, reason: "CONFIG_MISMATCH" });
+  assert.deepEqual(v(snap(2, 1000n, 1150n), 1000n, 10, { priceExponent: -9 }), { ok: false, reason: "WRONG_BINDING" });
+  assert.deepEqual(v(snap(2, 1000n, 1150n), 1000n, 10, { planHash: new Uint8Array(32).fill(1) }), { ok: false, reason: "WRONG_BINDING" });
+  const capped = snap(2, 1000n, 1150n); capped[421] = 1;
+  assert.deepEqual(v(capped, 1000n, 10), { ok: false, reason: "WRONG_CAP_MODEL" });
+  assert.deepEqual(v(new Uint8Array(100), 1000n, 10), { ok: false, reason: "MALFORMED" });
+  assert.deepEqual(v(snap(2, 1000n, 1150n), 1000n, 10, undefined, new Uint8Array(40)), { ok: false, reason: "MALFORMED" });
+  const vc = (data: Uint8Array, config = ccfg) => verifyMimirPublicationForConsumer({ data, config, check: ccheck, clockSlot: 1002n, maxPublicationAgeSlots: 3 });
+  assert.equal(vc(csp()).ok, true);
+  assert.deepEqual(vc(csp(1000n, 1005n, 1)), { ok: false, reason: "QUOTE_NOT_OK" });
+  assert.deepEqual(vc(csp(1000n, 1005n, 0, 2)), { ok: false, reason: "WRONG_SOURCE" });
+  assert.deepEqual(vc(csp(), new Uint8Array(100)), { ok: false, reason: "MALFORMED" });
 
-  // Ready: stored FRESH publication with K slots of actual headroom; insufficient headroom falls through to a full refresh.
+  // Ready from the stored publication before any build; insufficient headroom falls through to a full refresh.
   const clock = new Uint8Array(40); new DataView(clock.buffer).setBigUint64(0, 1002n, true);
-  const ready = await assess(composite, rpc(null, [csp, clock]), 3);
-  assert.equal(ready.state, "ready"); assert.equal(ready.state === "ready" && ready.lastUsableSlot, 1003n);
-  assert.equal((await assess(composite, rpc(null, [csp, clock]), 6)).state, "needs-full-refresh");
+  builds = 0;
+  const ready = await assess(composite, rpc(null, [csp(), ccfg, clock]), 3);
+  assert.equal(ready.state, "ready"); assert.equal(ready.state === "ready" && ready.lastUsableSlot, 1003n); assert.equal(builds, 0);
+  assert.equal((await assess(composite, rpc(null, [csp(), ccfg, clock]), 6)).state, "needs-full-refresh");
   console.log("refreshPlanner readiness tests passed");
 }
