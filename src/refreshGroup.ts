@@ -168,7 +168,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
   async function classic(feedConfig: Address): Promise<MimirRefreshGroup> {
     const { feedId, check, ageLimits } = await classicCheck(feedConfig);
     const { snapshotSource, ...publish } = await classicUnit(feedId);
-    return { updates: [], publish, check: { ...check, ...(snapshotSource !== undefined ? { expectedSnapshotSource: snapshotSource } : {}) }, ageLimits };
+    return { updates: [], publish, check: { ...check, ...(snapshotSource !== undefined ? { expectedSnapshotSource: snapshotSource, expectedCapModelVersion: snapshotSource === 6 ? 0 : 2 } : {}) }, ageLimits };
   }
 
   async function composite(compositeConfig: Address): Promise<MimirRefreshGroup> {

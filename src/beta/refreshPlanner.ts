@@ -16,8 +16,6 @@ import {
 import type { MimirBetaInstruction } from "./types.js";
 import { decodeFeedSnapshotHeader, decodeLifecycleFeedConfigHeader, decodeMimirBrowserCompositeSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
 import { admitFrontier, validateFrontier } from "../frontier.js";
-import { decodeMimirSampledSource6Snapshot } from "../internal/sampledTemporalCore.js";
-import { decodeMimirCurrentPointSource7Snapshot } from "../internal/currentPointCore.js";
 import { verifyFeedConfigForSnapshot, verifySnapshotConfidenceBounds, verifySnapshotHeaderPolicy } from "../internal/snapshotPolicyCore.js";
 import { decodeMimirCompositeConfig } from "./codecs.js";
 import { sha256 } from "@noble/hashes/sha256";
@@ -426,8 +424,6 @@ export function verifyMimirPublicationForConsumer(args: Readonly<{
             if (!admitFrontier(data, { maxAge: r.frontierMaxAge, maxSourceAge: r.frontierMaxSourceAgeSlots, maxConfidenceBps: r.maxConfidenceBps }, c, args.clockUnixTimestamp))
               throw new Error("FrontierNotAdmitted");
           }
-          if (header.snapshotSource === 6 && decodeMimirSampledSource6Snapshot(data).status !== "fresh") throw new Error("InvalidSampledSource6Snapshot");
-          if (header.snapshotSource === 7 && decodeMimirCurrentPointSource7Snapshot(data).status !== "fresh") throw new Error("InvalidCurrentPointSource7Snapshot");
         }
         readerCheck(header, r, c);
       };
