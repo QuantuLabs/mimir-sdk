@@ -39,7 +39,8 @@ const rejects = (p: Promise<unknown>, code: string) => assert.rejects(p, (e: Err
 async function assertBundle(p: MimirRefreshPlan, c: MimirConsumer) {
   if (p.mode === "inline") { assert.equal(await bytes(p.instructions), p.estimate.bytes); return; }
   const fee = p.prepPriorityFeeLamports !== undefined ? 0n : undefined;
-  assert.equal(p.execution.requiresOrderedSameSlot, true); assert.equal(p.execution.onMiss, "replan");
+  assert.equal(p.execution.onMiss, "replan"); assert.equal(p.consumerMustAcceptAgeSlots, 0); assert.equal(p.publish.maxAgeSlots, 0);
+  if (p.execution.ordering !== "ordered-same-slot") throw new Error("expected ordered-same-slot at K=0");
   assert.equal(p.execution.orderedBundle.length, p.refreshTransactions.length + 1);
   for (const [i, t] of p.refreshTransactions.entries()) {
     assert.deepEqual(p.execution.orderedBundle[i], t.instructions); assert.equal(await bytes(t.instructions, fee), t.estimate.bytes);
@@ -170,3 +171,26 @@ assert.throws(() => selectMimirClassicProofRequirement({ ...facts, adapters: [0]
 assert.throws(() => selectMimirClassicProofRequirement({ ...facts, snapshotSource: 9 }));
 
 console.log("refreshPlanner tests passed");
+
+// Confirmed-prep with K: classic split bounded by max_snapshot_age_slots; composite bounded by the component age limit.
+{
+  const publish = [...keys(5).map(() => ix(77, keys(9))), ix(83, keys(14))];
+  const kc = (k: number): MimirConsumer => ({ ...consumer(keys(28), 1400), maxPublicationAgeSlots: k });
+  const classic: MimirRefreshGroup = { updates: [], publish: unit(publish, 500_000), check, ageLimits: { maxSnapshotAgeSlots: 8 } };
+  const p = await plan(classic, kc(4));
+  assert.equal(p.mode, "split");
+  assert.deepEqual(p.execution, { ordering: "confirmed-prep", prepCommitment: "confirmed", maxPublicationAgeSlots: 4, onMiss: "replan" });
+  assert.equal(p.consumerMustAcceptAgeSlots, 4); assert.equal(p.publish.maxAgeSlots, 4); assert.equal(p.componentAgeBudgetLeftSlots, undefined);
+  assert.equal((await plan(classic, kc(8))).mode, "split");
+  await rejects(plan(classic, kc(9)), "PUBLICATION_AGE_UNSUPPORTED");
+  await rejects(plan({ ...classic, ageLimits: undefined }, kc(1)), "PUBLICATION_AGE_UNSUPPORTED");
+  await rejects(plan(classic, kc(-1)), "INVALID_ARGUMENT");
+
+  const ccheck = { ...check, kind: "composite-csp" } as const;
+  const composite: MimirRefreshGroup = { updates: keys(5).map(() => unit([ix(77, keys(14))])), publish: unit([ix(65, keys(12))], 150_000), check: ccheck,
+    ageLimits: { maxSnapshotAgeSlots: 2, maxComponentSnapshotAgeSlots: 6 } };
+  const q = await plan(composite, { ...consumer(keys(20), 1200), maxPublicationAgeSlots: 4 });
+  assert.equal(q.mode, "split-publish-in-consumer");
+  assert.equal(q.execution.ordering, "confirmed-prep"); assert.equal(q.publish.maxAgeSlots, 0); assert.equal(q.componentAgeBudgetLeftSlots, 2);
+  await rejects(plan(composite, { ...consumer(keys(20), 1200), maxPublicationAgeSlots: 7 }), "PUBLICATION_AGE_UNSUPPORTED");
+}

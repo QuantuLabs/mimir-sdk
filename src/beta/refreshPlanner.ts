@@ -25,6 +25,8 @@ export type MimirRefreshTarget =
 export interface MimirConsumer {
   readonly instructions: readonly MimirBetaInstruction[];
   readonly computeUnits: number;
+  /** K: the oldest publication (Clock − slot) the consumer accepts on chain. Default 0. */
+  readonly maxPublicationAgeSlots?: number;
 }
 
 export interface MimirTxEstimate { readonly accounts: number; readonly bytes: number; readonly computeUnits: number }
@@ -37,6 +39,8 @@ export interface MimirPublishCheck {
   readonly statusOffset: number;
   readonly expectedStatus: number;
   readonly validUntilSlotOffset: number;
+  /** The consumer requires Clock − slot ≤ maxAgeSlots and valid_until ≥ Clock. */
+  readonly maxAgeSlots: number;
   readonly snapshotSourceOffset?: number;
   readonly expectedSnapshotSource?: number;
   readonly capModelVersionOffset?: number;
@@ -47,19 +51,21 @@ export interface MimirPublishCheck {
 export interface MimirRefreshTransaction { readonly instructions: readonly MimirBetaInstruction[]; readonly estimate: MimirTxEstimate }
 
 /**
- * Split plans must execute `orderedBundle` in order within one slot (e.g. an ordered bundle).
+ * `confirmed-prep` (K > 0): send the refresh txs, wait for `confirmed`, then send the consumer; it accepts a
+ * publication at most K slots old. `ordered-same-slot` (K = 0 only): `orderedBundle` must land in order within one slot.
  * A miss invalidates the consumer bytes: replan and rebuild; never resend the old consumer.
  */
-export interface MimirRefreshExecution {
-  readonly requiresOrderedSameSlot: true;
-  readonly onMiss: "replan";
-  readonly orderedBundle: readonly (readonly MimirBetaInstruction[])[];
-}
+export type MimirRefreshExecution =
+  | { readonly ordering: "confirmed-prep"; readonly prepCommitment: "confirmed"; readonly maxPublicationAgeSlots: number; readonly onMiss: "replan" }
+  | { readonly ordering: "ordered-same-slot"; readonly onMiss: "replan"; readonly orderedBundle: readonly (readonly MimirBetaInstruction[])[] };
 
 interface MimirSplitPlanFields {
   readonly refreshTransactions: readonly MimirRefreshTransaction[];
   readonly publish: MimirPublishCheck;
   readonly execution: MimirRefreshExecution;
+  readonly consumerMustAcceptAgeSlots: number;
+  /** Composites: slots left in the component age limit once the consumer lands K slots after prep. */
+  readonly componentAgeBudgetLeftSlots?: number;
   /** Set when `consumerPriorityFeeLamports` is given: a TxV1 prep fee whose fee/(1+CU) strictly exceeds the consumer's. */
   readonly prepPriorityFeeLamports?: bigint;
 }
@@ -82,7 +88,9 @@ export interface MimirRefreshUnit {
 export interface MimirRefreshGroup {
   readonly updates: readonly MimirRefreshUnit[];
   readonly publish: MimirRefreshUnit;
-  readonly check: MimirPublishCheck;
+  readonly check: Omit<MimirPublishCheck, "maxAgeSlots">;
+  /** From the feed/composite config: max_snapshot_age_slots, and for composites max_component_snapshot_age_slots. */
+  readonly ageLimits?: Readonly<{ maxSnapshotAgeSlots: number; maxComponentSnapshotAgeSlots?: number }>;
 }
 
 export type MimirRefreshGroupBuilder = (target: MimirRefreshTarget) => Promise<MimirRefreshGroup>;
@@ -104,7 +112,8 @@ const DUMMY_BLOCKHASH = "11111111111111111111111111111111";
 
 function assertConsumer(consumer: MimirConsumer): void {
   if (!consumer || !Array.isArray(consumer.instructions) || !consumer.instructions.length ||
-      !Number.isSafeInteger(consumer.computeUnits) || consumer.computeUnits < 0) betaError("INVALID_ARGUMENT", "consumer is malformed");
+      !Number.isSafeInteger(consumer.computeUnits) || consumer.computeUnits < 0 ||
+      (consumer.maxPublicationAgeSlots !== undefined && (!Number.isSafeInteger(consumer.maxPublicationAgeSlots) || consumer.maxPublicationAgeSlots < 0))) betaError("INVALID_ARGUMENT", "consumer is malformed");
 }
 
 interface Limits { readonly accounts: number; readonly bytes: number; readonly cu: number }
@@ -176,7 +185,8 @@ export async function partitionMimirRefreshUnits(units: readonly MimirRefreshUni
 
 /**
  * Plan a Mimir refresh with a consumer action: `inline` when everything fits one tx; else for composites
- * `split-publish-in-consumer`; else `split` (whole publish unit in prep, consumer reads at K=0); else refuse.
+ * `split-publish-in-consumer`; else `split` (whole publish unit in prep). Split plans use `confirmed-prep` with
+ * K = `consumer.maxPublicationAgeSlots`, refused when K exceeds what the feed's age limits keep valid.
  */
 export async function planMimirRefresh(args: PlanMimirRefreshArgs): Promise<MimirRefreshPlan> {
   assertConsumer(args.consumer);
@@ -196,14 +206,37 @@ export async function planMimirRefresh(args: PlanMimirRefreshArgs): Promise<Mimi
   const all = [...group.updates, group.publish];
   const cb = buildMimirBetaComputeUnitLimitInstruction(limits.cu);
 
-  const inline = await est.fit(all, args.consumer);
-  if (inline) return { mode: "inline", instructions: [cb, ...all.flatMap((u) => u.instructions), ...args.consumer.instructions], estimate: inline, publish: group.check };
+  const k = args.consumer.maxPublicationAgeSlots ?? 0;
 
-  const split = (refreshTransactions: MimirRefreshTransaction[], consumerTx: readonly MimirBetaInstruction[], consumerEstimate: MimirTxEstimate): MimirSplitPlanFields => {
+  const inline = await est.fit(all, args.consumer);
+  if (inline) return { mode: "inline", instructions: [cb, ...all.flatMap((u) => u.instructions), ...args.consumer.instructions], estimate: inline,
+    publish: { ...group.check, maxAgeSlots: 0 } };
+
+  const composite = group.check.kind === "composite-csp";
+  const componentLimit = (): number => {
+    const limit = group.ageLimits?.maxComponentSnapshotAgeSlots;
+    if (limit === undefined) betaError("PUBLICATION_AGE_UNSUPPORTED", "composite component age limit is unknown");
+    if (k > limit) betaError("PUBLICATION_AGE_UNSUPPORTED", `K=${k} exceeds the composite component age limit ${limit}`);
+    return limit;
+  };
+  const split = (refreshTransactions: MimirRefreshTransaction[], consumerTx: readonly MimirBetaInstruction[], consumerEstimate: MimirTxEstimate,
+    publishedInConsumer: boolean): MimirSplitPlanFields => {
+    let componentAgeBudgetLeftSlots: number | undefined;
+    if (k > 0) {
+      if (!publishedInConsumer) {
+        const limit = group.ageLimits?.maxSnapshotAgeSlots;
+        if (limit === undefined) betaError("PUBLICATION_AGE_UNSUPPORTED", "snapshot age limit is unknown");
+        if (k > limit) betaError("PUBLICATION_AGE_UNSUPPORTED", `K=${k} exceeds max_snapshot_age_slots ${limit}`);
+      }
+      if (composite) componentAgeBudgetLeftSlots = componentLimit() - k;
+    }
     const fee = args.consumerPriorityFeeLamports;
     const maxPrepCu = Math.max(...refreshTransactions.map((t) => t.estimate.computeUnits));
-    return { refreshTransactions, publish: group.check,
-      execution: { requiresOrderedSameSlot: true, onMiss: "replan", orderedBundle: [...refreshTransactions.map((t) => t.instructions), consumerTx] },
+    return { refreshTransactions, publish: { ...group.check, maxAgeSlots: publishedInConsumer ? 0 : k },
+      execution: k > 0 ? { ordering: "confirmed-prep", prepCommitment: "confirmed", maxPublicationAgeSlots: k, onMiss: "replan" }
+        : { ordering: "ordered-same-slot", onMiss: "replan", orderedBundle: [...refreshTransactions.map((t) => t.instructions), consumerTx] },
+      consumerMustAcceptAgeSlots: k,
+      ...(componentAgeBudgetLeftSlots !== undefined ? { componentAgeBudgetLeftSlots } : {}),
       ...(fee !== undefined ? { prepPriorityFeeLamports: fee * BigInt(1 + maxPrepCu) / BigInt(1 + consumerEstimate.computeUnits) + 1n } : {}) };
   };
 
@@ -211,8 +244,8 @@ export async function planMimirRefresh(args: PlanMimirRefreshArgs): Promise<Mimi
   if (consumerWithPublish) {
     const consumerPrefix = [cb, ...group.publish.instructions];
     return { mode: "split-publish-in-consumer", consumerPrefix, estimate: consumerWithPublish,
-      ...split(await partitionMimirRefreshUnits(group.updates, (u) => est.fit(u), limits.cu), [...consumerPrefix, ...args.consumer.instructions], consumerWithPublish) };
+      ...split(await partitionMimirRefreshUnits(group.updates, (u) => est.fit(u), limits.cu), [...consumerPrefix, ...args.consumer.instructions], consumerWithPublish, true) };
   }
   return { mode: "split", estimate: consumerAlone,
-    ...split(await partitionMimirRefreshUnits(all, (u) => est.fit(u), limits.cu), [cb, ...args.consumer.instructions], consumerAlone) };
+    ...split(await partitionMimirRefreshUnits(all, (u) => est.fit(u), limits.cu), [cb, ...args.consumer.instructions], consumerAlone, false) };
 }

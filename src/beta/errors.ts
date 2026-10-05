@@ -36,7 +36,8 @@ export type MimirBetaErrorCode =
   | "PREPARATION_STALE"
   | "PUMPSWAP_BOOST_PENDING"
   | "VARIANT_UNAVAILABLE"
-  | "VARIANT_TAKEN";
+  | "VARIANT_TAKEN"
+  | "PUBLICATION_AGE_UNSUPPORTED";
 
 export class MimirBetaError extends Error {
   constructor(

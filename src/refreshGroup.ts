@@ -4,7 +4,7 @@ import { decodeAdminConfigHeader, decodeCompositeFeedConfigHeader } from "./code
 import type { MimirProgramProfile } from "./constants.js";
 import { decodeSourceConfigHeader } from "./internal/nativeMonoRefreshCore.js";
 import { buildMimirExistingFeedLiveRefreshEnvelope } from "./liveRefresh.js";
-import { buildMimirBetaCompositeSnapshotV1Instruction, decodeMimirBetaLiveSource, MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS,
+import { buildMimirBetaCompositeSnapshotV1Instruction, decodeMimirBetaLiveFeed, decodeMimirBetaLiveSource, MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS,
   MIMIR_CURRENT_POINT_COMPUTE_UNITS } from "./beta/liveAbi.js";
 import type { MimirRefreshGroup, MimirRefreshGroupBuilder, MimirRefreshTarget, MimirRefreshUnit } from "./beta/refreshPlanner.js";
 import type { MimirBetaInstruction } from "./beta/types.js";
@@ -102,14 +102,16 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
   }
 
   async function classic(feedConfig: Address): Promise<MimirRefreshGroup> {
-    const feedId = (await read(new PublicKey(feedConfig))).slice(16, 48);
+    const cfg = await read(new PublicKey(feedConfig));
+    const feedId = cfg.slice(16, 48);
     if (!pda("feed_config", feedId).equals(new PublicKey(feedConfig))) throw new Error("MimirFeedConfigMismatch");
     const { snapshotSource, ...publish } = await classicUnit(feedId);
     return { updates: [], publish, check: {
       account: address(pda("feed_snapshot", feedId).toBase58()), kind: "classic-snapshot", slotOffset: 116, revisionOffset: 96,
       statusOffset: 104, expectedStatus: 0, validUntilSlotOffset: 124, snapshotSourceOffset: 107,
       ...(snapshotSource !== undefined ? { expectedSnapshotSource: snapshotSource } : {}),
-      capModelVersionOffset: 420, expectedCapModelVersion: 2, alsoRead: [feedConfig] } };
+      capModelVersionOffset: 420, expectedCapModelVersion: 2, alsoRead: [feedConfig] },
+      ageLimits: { maxSnapshotAgeSlots: decodeMimirBetaLiveFeed(cfg).maxSnapshotAgeSlots } };
   }
 
   async function composite(compositeConfig: Address): Promise<MimirRefreshGroup> {
@@ -148,7 +150,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     return { updates, publish: { instructions: [...pointUpdates, root],
       computeUnitBound: MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS + pointUpdates.length * MIMIR_CURRENT_POINT_COMPUTE_UNITS.perSource }, check: {
       account: address(csnap.toBase58()), kind: "composite-csp", slotOffset: 112, revisionOffset: 96, statusOffset: 104,
-      expectedStatus: 0, validUntilSlotOffset: 120, alsoRead: [compositeConfig] } };
+      expectedStatus: 0, validUntilSlotOffset: 120, alsoRead: [compositeConfig] },
+      ageLimits: { maxSnapshotAgeSlots: cfg.maxSnapshotAgeSlots, maxComponentSnapshotAgeSlots: cfg.maxComponentSnapshotAgeSlots } };
   }
 
   return (target: MimirRefreshTarget) => target.kind === "classic" ? classic(target.feedConfig) : composite(target.compositeConfig);
