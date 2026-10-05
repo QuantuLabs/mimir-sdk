@@ -3977,7 +3977,7 @@ export async function buildMimirExistingSourceSpotRefreshInstructions(args: Read
   const prepared = await prepareMimirBetaLiveRefresh({ deployment: { cluster: profile.cluster === "mainnet" ? "mainnet-beta" : profile.cluster,
     mimirProgramId: programId }, rpc: createConnectionPlanningRpc(connection), discovery } as MimirBetaLiveDependencies,
   { payer: address(args.payer.toBase58()), pools: discovered.map((entry) => entry.pool), sourceIndex: args.sourceIndex, minSlotGap: 1,
-    feedId: address(new PublicKey(feedId).toBase58()) });
+    feedId: address(new PublicKey(feedId).toBase58()) }, commitment);
   return prepared.transaction.instructions.filter((ix) => ix.programAddress === programId && ix.data[0] === 77);
 }
 

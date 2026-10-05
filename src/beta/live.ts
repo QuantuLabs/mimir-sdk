@@ -927,10 +927,10 @@ async function prepareMimirBetaLiveRefreshInternal(
 }
 
 export function prepareMimirBetaLiveRefresh(dependencies: MimirBetaLiveDependencies,
-  args: PrepareMimirBetaLiveRefreshArgs): Promise<MimirBetaPreparedLiveRefresh> {
+  args: PrepareMimirBetaLiveRefreshArgs, commitment?: "confirmed" | "finalized"): Promise<MimirBetaPreparedLiveRefresh> {
   const adapterType = args?.pools?.[args.sourceIndex]?.creation?.adapterType;
   return prepareMimirBetaLiveRefreshInternal(dependencies, args, undefined, undefined,
-    adapterType === 4 || adapterType === 6 ? "confirmed" : "finalized").then(({ prepared }) => prepared);
+    commitment ?? (adapterType === 4 || adapterType === 6 ? "confirmed" : "finalized")).then(({ prepared }) => prepared);
 }
 
 export function prepareMimirBetaMonoPoolRefresh(dependencies: MimirBetaLiveDependencies,
