@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { getMultipleAccountsInfoChunked } from "./chunkedAccounts.js";
 import { address } from "@solana/kit";
 import {
   PublicKey,
@@ -1708,7 +1709,7 @@ async function fetchVaultEvidenceBatch(
 ): Promise<readonly ReturnType<typeof decodeVaultEvidence>[]> {
   if (vaults.length === 0) return [];
   const [infos, mintInfos] = await Promise.all([
-    connection.getMultipleAccountsInfo(vaults.flatMap((vault) => [vault.baseVault, vault.quoteVault])),
+    getMultipleAccountsInfoChunked(connection, vaults.flatMap((vault) => [vault.baseVault, vault.quoteVault])),
     vaults.some((vault) => {
       const family = vault.pool?.family ?? vault.family;
       return family === "raydium-clmm" || family === "meteora-dlmm";
@@ -2332,7 +2333,7 @@ async function hydrateMintOraclePoolCandidates(args: {
     ),
     meteoraCandidates.length === 0
       ? Promise.resolve([])
-      : args.connection.getMultipleAccountsInfo(
+      : getMultipleAccountsInfoChunked(args.connection,
           meteoraCandidates.map(({ candidate }) =>
             toPublicKey(candidate.activeBinArray!, "ActiveBinArray"),
           ),
@@ -2909,7 +2910,7 @@ export async function verifyMintOraclePoolsWithRpc(
       quoteVault,
     };
   });
-  const poolInfos = await args.connection.getMultipleAccountsInfo(
+  const poolInfos = await getMultipleAccountsInfoChunked(args.connection,
     poolContexts.map((context) => context.poolOrMarket),
   );
   const activeBinArrayLookups: {

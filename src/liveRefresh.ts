@@ -1,3 +1,4 @@
+import { getMultipleAccountsInfoAndContextChunked } from "./chunkedAccounts.js";
 import {
   type AccountInfo,
   type Commitment,
@@ -3849,7 +3850,7 @@ export async function discoverExactExistingPool(
     },
     loadCapturePlanAccounts: async ({ minContextSlot, plans }) => {
       const keys = [...new Set(plans.flatMap((entry) => [...entry.addresses]))];
-      const response = await connection.getMultipleAccountsInfoAndContext(keys.map((key) => new PublicKey(key)), {
+      const response = await getMultipleAccountsInfoAndContextChunked(connection, keys.map((key) => new PublicKey(key)), {
         commitment, minContextSlot: safeRpcSlot(minContextSlot),
       });
       return canonicalJson({ contextSlot: BigInt(response.context.slot), accounts: response.value.flatMap((account, index) =>

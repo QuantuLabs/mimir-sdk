@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.4
+
+- Multi-account reads are chunked at 100 addresses. Coherent cohort reads floor later chunks at the first chunk's
+  context slot and return the highest slot; pair-feed listing no longer fails on pairs with more than 14 feeds.
+- Unbounded web3 reads (mint-oracle vault/pool/bin-array batches, routeable depth acquisition, capture-plan loads)
+  use the same chunking.
+
 ## 0.3.3
 
 - Classic creation checks variant 0 occupancy on a fresh journey (variant omitted or `0`) and throws `VARIANT_TAKEN`

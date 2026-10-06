@@ -1,3 +1,4 @@
+import { readMimirBetaAccountCohort } from "../src/beta/rpc.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { address, type Address } from "@solana/kit";
@@ -166,4 +167,30 @@ assert.equal(await isMimirBetaVariantOccupied({ rpc: realRpc, ...pair, variant: 
 assert.equal(await findFreeMimirBetaFeedVariant({ rpc: realRpc, ...pair, allowV0: true, randomU16: seq([7, 4242, 99, 8, 9, 10, 11, 12]) }), 8);
 assert.equal(await findFreeMimirBetaFeedVariant({ rpc: realRpc, ...pair, allowV0: false, indexerOccupied: listed.map((f) => f.variant),
   randomU16: seq([7, 4242, 5]) }), 5);
+{ // Cohort reads chunk at 100 addresses, later chunks floored at the first chunk's slot.
+  const calls: { n: number; min?: bigint }[] = [];
+  const chunkRpc = (fail = false) => ({ getMultipleAccounts: (addrs: readonly Address[], config: any) => ({ send: async () => {
+    if (addrs.length > 100) throw new Error("Too many inputs provided; max 100");
+    calls.push({ n: addrs.length, min: config.minContextSlot });
+    if (fail && calls.length === 2) throw new Error("rpc down");
+    return { context: { slot: 20n + BigInt(calls.length) }, value: addrs.map(() => null) }; } }) }) as never;
+  const addrs = (n: number) => Array.from({ length: n }, (_, i) => b58(new Uint8Array(32).fill(0).map((_, j) => j < 2 ? (i >> (8 * j)) & 255 : 200)));
+  const r105 = await readMimirBetaAccountCohort(chunkRpc(), addrs(105), "finalized");
+  assert.deepEqual(calls, [{ n: 100, min: undefined }, { n: 5, min: 21n }]); assert.equal(r105.slot, 22n); assert.equal(r105.value.length, 105);
+  calls.length = 0; await readMimirBetaAccountCohort(chunkRpc(), addrs(100), "finalized"); assert.deepEqual(calls.map((c) => c.n), [100]);
+  calls.length = 0; await assert.rejects(readMimirBetaAccountCohort(chunkRpc(true), addrs(105), "finalized"), /rpc down/);
+  const regress = { getMultipleAccounts: (a: readonly Address[]) => ({ send: async () => ({ context: { slot: a.length === 100 ? 30n : 29n }, value: a.map(() => null) }) }) } as never;
+  await assert.rejects(readMimirBetaAccountCohort(regress, addrs(105), "finalized"));
+  // 15 feeds on one pair -> 105-address closure under an RPC enforcing max 100.
+  const many = new Map<Address, { owner: string; data: Uint8Array }>();
+  for (let v = 1; v <= 15; v++) { const feedId = await deriveMimirBetaClassicFeedId(pair.baseMint, pair.quoteMint, v);
+    many.set((await deriveMimirBetaFeedPdas({ programId, feedId })).feed[0], { owner: programId, data: classicConfig(feedId, 1, 3, 1) }); }
+  const capped = { getMultipleAccounts: (a: readonly Address[]) => ({ send: async () => {
+      if (a.length > 100) throw new Error("Too many inputs provided; max 100");
+      return { context: { slot: 10n }, value: a.map((x) => { const e = many.get(x);
+        return e ? { owner: e.owner, executable: false, lamports: 1n, data: [Buffer.from(e.data).toString("base64"), "base64"] } : null; }) }; } }),
+    getProgramAccounts: (_p: Address, config: any) => ({ send: async () => [...many.entries()]
+      .filter(([, e]) => e.data.length === Number(config.filters[0].dataSize)).map(([pubkey]) => ({ pubkey })) }) } as never;
+  assert.equal((await listMimirBetaPairFeeds({ rpc: capped, ...pair })).length, 15);
+}
 console.log("multi-feed variant tests passed");
