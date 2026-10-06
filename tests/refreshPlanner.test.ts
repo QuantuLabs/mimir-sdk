@@ -167,13 +167,13 @@ await rejects(plan({ updates: [], publish: unit([{ ...ix(60, []), programAddress
 const facts = { snapshotRevision: 5n, snapshotSource: 1, adapters: [1, 2], ringFlags: [0, 0], cpmmQuiet: false };
 assert.equal(selectMimirClassicProofRequirement(facts), "mixed-bounded-v1");
 assert.equal(selectMimirClassicProofRequirement({ ...facts, adapters: [7], ringFlags: [0] }), "damm-onlyb-interval-v1");
-for (const cpmmQuiet of [true, false]) assert.equal(selectMimirClassicProofRequirement({ ...facts, adapters: [2], ringFlags: [0], cpmmQuiet }), "cpmm-quiet-interval-v2");
+for (const cpmmQuiet of [true, false]) assert.equal(selectMimirClassicProofRequirement({ ...facts, adapters: [2], ringFlags: [0], cpmmQuiet }), "mixed-bounded-v1");
 assert.equal(selectMimirClassicProofRequirement({ ...facts, adapters: [1], ringFlags: [0] }), undefined);
 assert.equal(selectMimirClassicProofRequirement({ ...facts, adapters: [4, 6], ringFlags: [0, 0] }), undefined);
 assert.equal(selectMimirClassicProofRequirement({ ...facts, snapshotRevision: 0n, snapshotSource: 0, adapters: [0], ringFlags: [0] }), "mixed-bounded-v1");
 const expected: Record<number, readonly [unknown, unknown, unknown]> = {
   0: ["mixed-bounded-v1", "mixed-bounded-v1", "mixed-bounded-v1"], 1: [undefined, undefined, "mixed-bounded-v1"],
-  2: ["cpmm-quiet-interval-v2", "cpmm-quiet-interval-v2", "mixed-bounded-v1"], 3: [undefined, undefined, "mixed-bounded-v1"],
+  2: ["mixed-bounded-v1", "mixed-bounded-v1", "mixed-bounded-v1"], 3: [undefined, undefined, "mixed-bounded-v1"],
   4: ["mixed-bounded-v1", "mixed-bounded-v1", "mixed-bounded-v1"], 6: ["mixed-bounded-v1", "mixed-bounded-v1", "mixed-bounded-v1"],
   7: ["damm-onlyb-interval-v1", "damm-onlyb-interval-v1", "mixed-bounded-v1"],
 };

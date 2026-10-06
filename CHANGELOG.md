@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.14
+
+- A single Raydium CPMM classic feed selects `mixed-bounded-v1`. The mixed planner publishes through native tag 77 +
+  tag 83 kind 2 while the pool's observation history qualifies, and through quiet kind 5 otherwise. When neither
+  qualifies, it returns typed warming. It never emits tag 60.
+- The mixed CPMM quiet-context hash uses the cluster's CPMM deployment slot, so devnet quiet modules verify.
+- Recorded rdv replay tests cover JUPRA busy (kind 2), quiet (kind 5) and warming.
+
 ## 0.3.13
 
 - End-to-end strong OnlyB warm-up tests through `planMimirRefresh` on the recorded devnet DAMM v2 state with its

@@ -964,7 +964,7 @@ export function verifyCpmmExecutableGeneration(program: MonoGenerationAccount, p
 /** Same source-context preimage as the normal CPMM quiet writer. */
 export function computeMimirCpmmQuietContextHash(input: { sourceConfig: Address; source: SourceConfigHeader;
   feed: FeedConfigHeader; planHash: Uint8Array; ammConfig: Address; oracle: Address;
-  sourceProgram: Address; sourceProgramData: Address; token0IsBase: boolean }): Uint8Array {
+  sourceProgram: Address; sourceProgramData: Address; token0IsBase: boolean; cluster?: MimirGenerationCluster }): Uint8Array {
   const { source, feed } = input;
   const u64 = (value: bigint) => { const data = new Uint8Array(8); view(data).setBigUint64(0, value, true); return data; };
   const version = new Uint8Array(2); view(version).setUint16(0, source.adapterVersion, true);
@@ -973,7 +973,7 @@ export function computeMimirCpmmQuietContextHash(input: { sourceConfig: Address;
     feed.sourceSetHash, u64(feed.feedConfigRevision), u64(feed.registryEpoch), input.planHash,
     source.programId, source.poolOrMarket, source.baseVault, source.quoteVault, source.poolOrMarket,
     addressBytes(input.ammConfig), addressBytes(input.oracle), addressBytes(input.sourceProgram), addressBytes(input.sourceProgramData),
-    u64(ACCEPTED_CPMM_DEPLOYMENT_SLOT), source.baseMint, source.quoteMint, source.tokenProgram,
+    u64(mimirExecutableGenerationPins(input.cluster).cpmm[2]), source.baseMint, source.quoteMint, source.tokenProgram,
     Uint8Array.of(feed.baseDecimals, feed.quoteDecimals, source.direction), version, Uint8Array.of(Number(input.token0IsBase))));
 }
 

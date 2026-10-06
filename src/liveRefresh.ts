@@ -4584,7 +4584,8 @@ async function buildExistingMultiSourcePlan(
         const context = computeMimirCpmmQuietContextHash({ sourceConfig: artifacts.artifacts[index]!.sourceConfig, source,
           feed: feedConfig, planHash: sourcingPlan.planHash, ammConfig: address(new PublicKey(readRaydiumCpmmPoolAmmConfig(poolData)).toBase58()),
           oracle: loaded.adapterAccounts[index]!.at(-1)!, sourceProgram: temporal.sourceProgram,
-          sourceProgramData: temporal.sourceProgramData, token0IsBase: raydiumCpmmPoolToken0IsBaseForFeed(poolData, feedConfig, source) });
+          sourceProgramData: temporal.sourceProgramData, token0IsBase: raydiumCpmmPoolToken0IsBaseForFeed(poolData, feedConfig, source),
+          cluster: loaded.generationCluster });
         const decoded = decodeMimirBrowserCpmmQuietTemporalModuleV2(module.data, ring);
         if (!bytesEqual(context, decoded.contextHash)) invalid();
         if (clockState.unixTs - decoded.anchorA.unixTs < CPMM_QUIET_TEMPORAL_MODULE_V2.requiredSecs)

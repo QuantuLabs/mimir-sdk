@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { resolveMimirProgramProfile } from "../src/constants.js";
 import { selectMimirClassicProofRequirement } from "../src/refreshGroup.js";
-import { buildMimirExistingFeedLiveRefreshEnvelope, captureAuthenticatedMimirLiveRefreshPlan, MimirDammOnlyBIntervalUnavailableError } from "../src/liveRefresh.js";
+import { buildMimirExistingFeedLiveRefreshEnvelope, captureAuthenticatedMimirLiveRefreshPlan, MimirDammOnlyBIntervalUnavailableError,
+  MimirMixedBoundedWarmingError } from "../src/liveRefresh.js";
 import { mimirExecutableGenerationPins } from "../src/internal/nativeMonoRefreshCore.js";
 
 // Raw JSON-RPC recorded on rdv (localnet mirror of devnet, devnet-profile program) for JUPRA, a single Raydium CPMM feed.
@@ -30,7 +31,7 @@ function replayConnection(fixture: Fixture) {
 }
 
 const build = (cluster: "devnet" | "mainnet", fixture = load("rdv-devnet-cpmm-quiet-jupra.json"),
-  feed: { proofRequirement: "cpmm-quiet-interval-v2" | "damm-onlyb-interval-v1"; strongOnlyB?: true } = { proofRequirement: "cpmm-quiet-interval-v2" }) => {
+  feed: { proofRequirement: "cpmm-quiet-interval-v2" | "damm-onlyb-interval-v1" | "mixed-bounded-v1"; strongOnlyB?: true } = { proofRequirement: "cpmm-quiet-interval-v2" }) => {
   const replay = replayConnection(fixture);
   const envelope = buildMimirExistingFeedLiveRefreshEnvelope({ connection: replay.connection,
     profile: resolveMimirProgramProfile({ cluster, programId: new PublicKey(fixture.programId) }),
@@ -39,10 +40,37 @@ const build = (cluster: "devnet" | "mainnet", fixture = load("rdv-devnet-cpmm-qu
   return { envelope, requests: replay.requests };
 };
 
-// A single CPMM feed publishes only through the quiet interval, whether or not its temporal module exists yet.
+// A single CPMM feed selects the mixed envelope, whether or not its quiet module exists yet.
 for (const cpmmQuiet of [false, true]) {
   assert.equal(selectMimirClassicProofRequirement({ snapshotRevision: 1n, snapshotSource: 1, adapters: [2], ringFlags: [1], cpmmQuiet }),
-    "cpmm-quiet-interval-v2");
+    "mixed-bounded-v1");
+}
+
+// Mixed JUPRA on rdv: busy pool -> native tag 77 (observation form) + tag 83 kind 2; quiet pool -> temporal tag 77 + tag 83 kind 5.
+const mixed = { proofRequirement: "mixed-bounded-v1" } as const;
+for (const [name, kind, accounts] of [["rdv-devnet-cpmm-mixed-native-jupra.json", 2, 12], ["rdv-devnet-cpmm-mixed-quiet-jupra.json", 5, 15]] as const) {
+  const plan = (await build("devnet", load(name), mixed).envelope).plans[0]! as unknown as {
+    instructions: readonly { data: Uint8Array; keys: readonly unknown[] }[]; proof: { mode: string } };
+  assert.equal(plan.proof.mode, "mixedBounded", name);
+  assert.deepEqual(plan.instructions.map((instruction) => instruction.data[0]), [77, 83], name);
+  assert.equal(plan.instructions[0]!.keys.length, accounts, name);
+  assert.equal(plan.instructions[1]!.data[92], kind, name);
+}
+
+// Neither proof ready (stale native history, no quiet anchor): typed warming with the refresh-only tag 77, no tag 60.
+{
+  const quiet = load("rdv-devnet-cpmm-mixed-quiet-jupra.json");
+  const module = PublicKey.findProgramAddressSync([Buffer.from("source_temporal"), Buffer.from(quiet.feedId, "hex"), Buffer.of(0), Buffer.of(2, 0)],
+    new PublicKey(quiet.programId))[0].toBase58();
+  for (const call of quiet.calls) {
+    const keys = call.args[0];
+    if (call.method !== "getMultipleAccounts" || !Array.isArray(keys)) continue;
+    keys.forEach((key, index) => { if (key === module) (call.response as { result: { value: unknown[] } }).result.value[index] = null; });
+  }
+  const error = await build("devnet", quiet, mixed).envelope.then(() => null, (value: unknown) => value);
+  assert(error instanceof MimirMixedBoundedWarmingError, String(error));
+  assert.deepEqual(error.sources.map((source) => source.committedAnchorUnixTs), [null]);
+  assert.deepEqual(error.refreshOnlyInstructions.map((instruction) => instruction.data[0]), [77]);
 }
 
 {

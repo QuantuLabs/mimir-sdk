@@ -36,7 +36,7 @@ export function selectMimirClassicProofRequirement(facts: MimirClassicPublicatio
   const single = adapters.length === 1 ? adapters[0] : undefined;
   if ((rev > 0n && src === 1) || (rev === 0n && src === 0 && single !== undefined)) {
     if (single === 7) return "damm-onlyb-interval-v1";
-    if (single === 2) return "cpmm-quiet-interval-v2";
+    if (single === 2) return "mixed-bounded-v1";
     if (single === 1 || single === 3) return undefined;
     if (rev === 0n || [0, 4, 6].includes(single!)) return "mixed-bounded-v1";
   }
