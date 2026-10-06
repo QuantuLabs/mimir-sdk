@@ -27,7 +27,7 @@ export interface MimirClassicPublicationFacts {
 
 /** Proof requirement the program expects for the next publication of a classic feed. */
 export function selectMimirClassicProofRequirement(facts: MimirClassicPublicationFacts): MimirClassicProofRequirement | undefined {
-  const { snapshotRevision: rev, snapshotSource: src, adapters, ringFlags, cpmmQuiet } = facts;
+  const { snapshotRevision: rev, snapshotSource: src, adapters, ringFlags } = facts;
   if (rev > 0n && src === 1 && adapters.length > 1 && adapters.every((x) => [1, 2, 3].includes(x))) return "mixed-bounded-v1";
   if (rev > 0n && src === 1 && adapters.length > 1 && !adapters.includes(7) && ringFlags.length === adapters.length &&
       ringFlags.every((f) => f !== undefined)) {
@@ -36,7 +36,7 @@ export function selectMimirClassicProofRequirement(facts: MimirClassicPublicatio
   const single = adapters.length === 1 ? adapters[0] : undefined;
   if ((rev > 0n && src === 1) || (rev === 0n && src === 0 && single !== undefined)) {
     if (single === 7) return "damm-onlyb-interval-v1";
-    if (single === 2) return cpmmQuiet ? "cpmm-quiet-interval-v2" : undefined;
+    if (single === 2) return "cpmm-quiet-interval-v2";
     if (single === 1 || single === 3) return undefined;
     if (rev === 0n || [0, 4, 6].includes(single!)) return "mixed-bounded-v1";
   }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.12
+
+- A single Raydium CPMM classic feed always selects `cpmm-quiet-interval-v2`, including before its temporal module
+  exists (the first tag 77 creates it). The tag-60 pairing could not publish: tag 77 with the CPMM observation writes a
+  native-bounded ring that tag 60 refuses (`INVALID_SOURCE_RING`), and the spot form has no authenticated activity.
+- Devnet replay tests from recorded devnet-profile JSON-RPC: CPMM quiet plan (devnet pair only, header-only ProgramData)
+  and cold DAMM v2 strong OnlyB typed warming (tag 77 only, no simulation).
+
 ## 0.3.11
 
 - Plan session: with `prefetchedAccounts`, every live fallback read carries `minContextSlot = max(caller, supplied floor)`;
