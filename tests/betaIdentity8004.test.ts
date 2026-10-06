@@ -122,7 +122,7 @@ assert.throws(() => validateMimirBetaDeployment({ ...deployment, physicalCollect
 for (const cluster of ["localnet", "mainnet-beta"] as const) {
   assert.equal(validateMimirBetaDeployment({ ...deployment, cluster }).cluster, cluster);
 }
-assert.throws(() => validateMimirBetaDeployment({ ...deployment, cluster: "devnet" as never }));
+assert.throws(() => validateMimirBetaDeployment({ ...deployment, cluster: "testnet" as never }));
 assert.throws(() => validateMimirBetaDeployment({ ...deployment, cluster: undefined as never }));
 
 console.log("beta 8004 identity and pinned-IDL tests passed");

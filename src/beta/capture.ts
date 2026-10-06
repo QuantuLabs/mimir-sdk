@@ -27,6 +27,8 @@ import {
   utf8,
 } from "./bytes.js";
 import { betaError } from "./errors.js";
+import { MIMIR_BETA_CLUSTER_TABLES } from "./cluster.js";
+import type { MimirBetaCluster } from "./deployment.js";
 import {
   validateMimirBetaDeployment,
   type MimirBetaDeployment,
@@ -80,18 +82,8 @@ const SERUM_V3_PROGRAM_ID = address("9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFi
 const OPENBOOK_V3_PROGRAM_ID = address("srmqPvymJeFKQ4zGQed1GFppgkRHL9kaELCbyksJtPX");
 const PUMP_PROGRAM_ID = address("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
 const PUMP_FEE_PROGRAM_ID = address("pfeeUxB6jkeY1Hxd7CsFCAjcbHA9rWtchMGdZ6VojVZ");
-export const MIMIR_BETA_ORCA_WHIRLPOOLS_CONFIG_MAINNET = address(
-  "2LecshUwdy9xi7meFgHtFJQNSKk4KdTrcpvaB56dP2NQ",
-);
-const PROGRAMS: Readonly<Record<MimirBetaSourceFamily, Address>> = Object.freeze({
-  "orca-whirlpool": address("whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc"),
-  "meteora-dlmm": address("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"),
-  "meteora-damm-v2": address("cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"),
-  "raydium-clmm": address("CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK"),
-  "raydium-cpmm": address("CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"),
-  "raydium-amm-v4": address("675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8"),
-  "pumpswap": address("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"),
-});
+export const MIMIR_BETA_ORCA_WHIRLPOOLS_CONFIG_MAINNET = MIMIR_BETA_CLUSTER_TABLES["mainnet-beta"].orcaWhirlpoolsConfig;
+const PROGRAMS = MIMIR_BETA_CLUSTER_TABLES["mainnet-beta"].venuePrograms as Readonly<Record<MimirBetaSourceFamily, Address>>;
 
 const POOL_DISCRIMINATOR = Uint8Array.of(247, 237, 227, 245, 215, 195, 222, 70);
 const AMM_CONFIG_DISCRIMINATOR = Uint8Array.of(218, 244, 33, 104, 203, 203, 43, 111);
@@ -134,7 +126,7 @@ export interface MimirBetaCaptureReadNode {
 }
 
 type CapturePlanRule =
-  | Readonly<{ kind: "orca-whirlpool"; configOffset: 8; tickOffset: 81; tickSpacingOffset: 41; tickArraySize: 88 }>
+  | Readonly<{ kind: "orca-whirlpool"; configOffset: 8; tickOffset: 81; tickSpacingOffset: 41; tickArraySize: 88; whirlpoolsConfig?: Address }>
   | Readonly<{ kind: "raydium-clmm"; configOffset: 9; observationOffset: 201; tickOffset: 269; tickSpacingOffset: 235; tickArraySize: 60 }>
   | Readonly<{ kind: "raydium-cpmm"; configOffset: 8; observationOffset: 296 }>
   | Readonly<{ kind: "raydium-amm-v4"; openOrdersOffset: 496; marketOffset: 528; marketProgramOffset: 560 }>
@@ -340,7 +332,10 @@ function frozenStatus(status: NonNullable<MimirBetaCaptureScanDescriptor["status
     ...(status.acceptedU64 ? { acceptedU64: Object.freeze([...status.acceptedU64]) } : {}) });
 }
 
-const DESCRIPTOR_SOURCES: readonly DescriptorSource[] = [
+function descriptorSources(cluster: MimirBetaCluster): DescriptorSource[] {
+  const table = MIMIR_BETA_CLUSTER_TABLES[cluster]; const PROGRAMS = table.venuePrograms as Readonly<Record<MimirBetaSourceFamily, Address>>;
+  const orcaConfig = cluster === "devnet" ? { whirlpoolsConfig: table.orcaWhirlpoolsConfig } : {};
+  return ([
   {
     descriptorId: "meteora-damm-v2-1112-v1", family: "meteora-damm-v2", programId: PROGRAMS["meteora-damm-v2"], allocationSize: 1_112,
     discriminatorOffset: 0, discriminator: Uint8Array.of(241, 154, 109, 4, 17, 177, 109, 188),
@@ -361,7 +356,7 @@ const DESCRIPTOR_SOURCES: readonly DescriptorSource[] = [
     descriptorId: "orca-whirlpool-653-v1", family: "orca-whirlpool", programId: PROGRAMS["orca-whirlpool"], allocationSize: 653,
     discriminatorOffset: 0, discriminator: Uint8Array.of(63, 149, 209, 12, 225, 128, 99, 9),
     mintAOffset: 101, mintBOffset: 181, vaultAOffset: 133, vaultBOffset: 213,
-    planRule: { kind: "orca-whirlpool", configOffset: 8, tickOffset: 81, tickSpacingOffset: 41, tickArraySize: 88 }, maxAuxiliaryAccounts: 8, maxResults: 5,
+    planRule: { kind: "orca-whirlpool", configOffset: 8, tickOffset: 81, tickSpacingOffset: 41, tickArraySize: 88, ...orcaConfig }, maxAuxiliaryAccounts: 8, maxResults: 5,
   },
   {
     descriptorId: "raydium-clmm-1544-v1", family: "raydium-clmm", programId: PROGRAMS["raydium-clmm"], allocationSize: 1_544,
@@ -402,9 +397,10 @@ const DESCRIPTOR_SOURCES: readonly DescriptorSource[] = [
     status: { offset: 329, enabled: 0, disabledMask: 4 },
     activation: { offset: 373 }, planRule: { kind: "raydium-cpmm", configOffset: 8, observationOffset: 296 }, maxAuxiliaryAccounts: 6, maxResults: 5,
   },
-] satisfies DescriptorSource[];
+] satisfies DescriptorSource[]).filter((source) => table.venuePrograms[source.family] !== null);
+}
 
-const DESCRIPTORS: readonly MimirBetaCaptureScanDescriptor[] = Object.freeze(DESCRIPTOR_SOURCES.map((source) => Object.freeze({
+const clusterDescriptors = (cluster: MimirBetaCluster): readonly MimirBetaCaptureScanDescriptor[] => Object.freeze(descriptorSources(cluster).map((source) => Object.freeze({
   ...source,
   descriptorHash: syncDomainHash("MIMIR_BETA_CAPTURE_DESCRIPTOR_V1\0", canonicalJson(descriptorPayload(source) as never)),
   discriminator: source.discriminator?.slice() ?? null,
@@ -412,9 +408,16 @@ const DESCRIPTORS: readonly MimirBetaCaptureScanDescriptor[] = Object.freeze(DES
   ...(source.activation ? { activation: Object.freeze({ ...source.activation }) } : {}),
   planRule: Object.freeze({ ...source.planRule }),
 })).sort((left, right) => compareAscii(left.descriptorId, right.descriptorId)));
+const DESCRIPTORS = clusterDescriptors("mainnet-beta");
+const DEVNET_DESCRIPTORS = clusterDescriptors("devnet");
 
-export function mimirBetaCaptureScanDescriptors(): readonly MimirBetaCaptureScanDescriptor[] {
-  return DESCRIPTORS.map((descriptor) => Object.freeze({
+/** Every exported descriptor across clusters; descriptor hashes are cluster-exact. */
+export function mimirBetaAllCaptureScanDescriptors(): readonly MimirBetaCaptureScanDescriptor[] {
+  return [...mimirBetaCaptureScanDescriptors("mainnet-beta"), ...mimirBetaCaptureScanDescriptors("devnet")];
+}
+
+export function mimirBetaCaptureScanDescriptors(cluster: MimirBetaCluster = "mainnet-beta"): readonly MimirBetaCaptureScanDescriptor[] {
+  return (cluster === "devnet" ? DEVNET_DESCRIPTORS : DESCRIPTORS).map((descriptor) => Object.freeze({
     ...descriptor,
     discriminator: descriptor.discriminator?.slice() ?? null,
     ...(descriptor.status ? { status: frozenStatus(descriptor.status) } : {}),
@@ -498,7 +501,7 @@ function descriptorForInput(input: MimirBetaCaptureScanDescriptor): MimirBetaCap
   let serialized: string;
   try { serialized = canonicalJson(input as never); }
   catch { return betaError("UNKNOWN_CAPTURE_DESCRIPTOR", "capture descriptor shape is not canonical"); }
-  const matches = DESCRIPTORS.filter((entry) => entry.descriptorId === input.descriptorId && entry.descriptorHash === input.descriptorHash &&
+  const matches = [...DESCRIPTORS, ...DEVNET_DESCRIPTORS].filter((entry) => entry.descriptorId === input.descriptorId && entry.descriptorHash === input.descriptorHash &&
     canonicalJson(entry as never) === serialized);
   if (matches.length !== 1) betaError("UNKNOWN_CAPTURE_DESCRIPTOR", "capture descriptor is not one exact exported descriptor");
   return matches[0]!;
@@ -722,7 +725,7 @@ export function deriveMimirBetaCaptureReadPlan(input: Readonly<{
   if (rule.kind === "orca-whirlpool" || rule.kind === "raydium-clmm") {
     const config = key(data, rule.configOffset);
     if (isZeroBytes(addressBytes(config)) || [pool, mintA, mintB, vaultA, vaultB].includes(config)) fail("invalid direct config address", pool);
-    if (rule.kind === "orca-whirlpool" && config !== MIMIR_BETA_ORCA_WHIRLPOOLS_CONFIG_MAINNET) {
+    if (rule.kind === "orca-whirlpool" && config !== (rule.whirlpoolsConfig ?? MIMIR_BETA_ORCA_WHIRLPOOLS_CONFIG_MAINNET)) {
       fail("unsupported Orca Whirlpools config", pool);
     }
     const spacing = u16(data, rule.tickSpacingOffset); const tick = i32(data, rule.tickOffset);
@@ -906,9 +909,9 @@ function dynamicOrcaLiquidityNet(data: Uint8Array, start: number, spacing: numbe
 }
 
 async function decodeOrca(
-  roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean,
+  program: Address, roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean,
 ): Promise<{ authority: Address; config: Address; depth: bigint; rawQuotePerBaseX64: bigint }> {
-  const program = PROGRAMS["orca-whirlpool"];
+  
   const config = key(data, 8);
   if (isZeroBytes(addressBytes(config))) fail("invalid Orca config address", pool);
   const configData = requireEnvelope(requiredAccount(roles, "family-config"), config, program, 108);
@@ -945,9 +948,9 @@ async function decodeOrca(
 }
 
 async function decodeRaydiumClmm(
-  roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean, now: bigint,
+  program: Address, roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean, now: bigint,
 ): Promise<{ authority: Address; config: Address; depth: bigint; rawQuotePerBaseX64: bigint }> {
-  const program = PROGRAMS["raydium-clmm"]; const config = key(data, 9);
+   const config = key(data, 9);
   const configData = requireEnvelope(requiredAccount(roles, "family-config"), config, program, 117);
   requireDiscriminator(configData, AMM_CONFIG_DISCRIMINATOR, config);
   const observation = key(data, 201);
@@ -988,9 +991,9 @@ async function decodeRaydiumClmm(
 }
 
 async function decodeRaydiumCpmm(
-  roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean,
+  program: Address, roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean,
 ): Promise<{ authority: Address; config: Address; observation: Address; baseFees: bigint; quoteFees: bigint; depth(base: bigint, quote: bigint): bigint }> {
-  const program = PROGRAMS["raydium-cpmm"]; const config = key(data, 8); const observation = key(data, 296);
+   const config = key(data, 8); const observation = key(data, 296);
   if (key(data, 232) !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID || key(data, 264) !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID) fail("unsupported CPMM token program", pool);
   const configData = requireEnvelope(requiredAccount(roles, "family-config"), config, program, 236);
   requireDiscriminator(configData, AMM_CONFIG_DISCRIMINATOR, config);
@@ -1422,12 +1425,12 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
   let conditions = 0; let powersMask = 0;
   switch (descriptor.family) {
     case "orca-whirlpool": {
-      const decoded = await decodeOrca(roles, pool, data, baseIsA); authority = decoded.authority; familyConfig = decoded.config;
+      const decoded = await decodeOrca(descriptor.programId, roles, pool, data, baseIsA); authority = decoded.authority; familyConfig = decoded.config;
       depth = decoded.depth; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64; break;
     }
     case "raydium-clmm": {
       if (data[baseIsA ? 233 : 234] !== baseDecimals || data[baseIsA ? 234 : 233] !== quoteDecimals) fail("CLMM mint decimals mismatch", pool);
-      const decoded = await decodeRaydiumClmm(roles, pool, data, baseIsA, input.context.observedUnixTimestamp); authority = decoded.authority; familyConfig = decoded.config;
+      const decoded = await decodeRaydiumClmm(descriptor.programId, roles, pool, data, baseIsA, input.context.observedUnixTimestamp); authority = decoded.authority; familyConfig = decoded.config;
       depth = decoded.depth; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64;
       const baseMintAccount = requiredAccount(roles, "base-mint");
       const quoteMintAccount = requiredAccount(roles, "quote-mint");
@@ -1464,7 +1467,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     }
     case "raydium-cpmm": {
       if (data[baseIsA ? 331 : 332] !== baseDecimals || data[baseIsA ? 332 : 331] !== quoteDecimals) fail("CPMM mint decimals mismatch", pool);
-      const decoded = await decodeRaydiumCpmm(roles, pool, data, baseIsA); authority = decoded.authority; familyConfig = decoded.config;
+      const decoded = await decodeRaydiumCpmm(descriptor.programId, roles, pool, data, baseIsA); authority = decoded.authority; familyConfig = decoded.config;
       observationState = decoded.observation; baseFees = decoded.baseFees; quoteFees = decoded.quoteFees; depth = 0n; break;
     }
     case "raydium-amm-v4": {

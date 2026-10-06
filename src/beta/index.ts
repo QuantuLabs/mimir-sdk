@@ -7,6 +7,13 @@ export {
   type MimirBetaDeployment,
 } from "./deployment.js";
 export {
+  MIMIR_BETA_CLUSTER_TABLES,
+  MIMIR_BETA_DEVNET_CUSDC_V2,
+  mimirBetaClusterTable,
+  mimirBetaVenueProgram,
+  type MimirBetaClusterTable,
+} from "./cluster.js";
+export {
   MimirBetaError,
   MimirBetaCollateralRequiredError,
   MimirBetaConversionUnavailableError,

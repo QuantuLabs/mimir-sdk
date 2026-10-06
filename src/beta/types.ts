@@ -48,7 +48,7 @@ export type MimirBetaOwnershipVerificationStatus =
   | "unverified";
 
 export interface MimirBetaFeedOwnership {
-  readonly cluster: "localnet" | "mainnet-beta";
+  readonly cluster: "localnet" | "devnet" | "mainnet-beta";
   readonly feed: Address;
   readonly feedKind: "classic" | "composite" | null;
   readonly immutableCreator: Address | null;

@@ -42,7 +42,7 @@ export const MIMIR_STABLECOIN_AUTHORITY_BYPASS_MINTS =
   PUBLIC_AUTHORITY.MIMIR_STABLECOIN_AUTHORITY_BYPASS_MINTS;
 export const MIMIR_OPERATOR_CONTROLLED_AUTHORITY_MINTS =
   PUBLIC_AUTHORITY.MIMIR_OPERATOR_CONTROLLED_AUTHORITY_MINTS;
-export type MimirCluster = "mainnet" | "localnet";
+export type MimirCluster = "mainnet" | "localnet" | "devnet";
 export type MimirProgramProfileName = "mainnet" | "custom";
 export interface MimirProgramProfile {
   cluster: MimirCluster;
@@ -68,7 +68,7 @@ export function resolveMimirProgramProfile(
   args: ResolveMimirProgramProfileArgs = {},
 ): MimirProgramProfile {
   const cluster = args.cluster ?? "mainnet";
-  if (cluster !== "mainnet" && cluster !== "localnet") {
+  if (cluster !== "mainnet" && cluster !== "localnet" && cluster !== "devnet") {
     throw new Error("InvalidMimirCluster");
   }
   if (args.programId) {
@@ -85,6 +85,16 @@ export function resolveMimirProgramProfile(
   };
 }
 
+const MIMIR_DEVNET_CLASSIC_FEED_QUOTE_MINTS: readonly PublicKey[] = Object.freeze([
+  new PublicKey("DRStb6fqmiX4zssMU1mEJEXRpoKcDDtsXuENAKeJ1wTQ"),
+  new PublicKey("5W1Mg5LYmczXTGAqjSoTeMi7tXUQx3bfXsLr1MKvV1Tk"),
+]);
+const MIMIR_DEVNET_ADMITTED_QUOTE_MINTS: readonly PublicKey[] = Object.freeze([
+  new PublicKey("So11111111111111111111111111111111111111112"),
+  ...MIMIR_DEVNET_CLASSIC_FEED_QUOTE_MINTS,
+]);
+const MIMIR_DEVNET_COLA_MINT = new PublicKey("ADb8dPPZK2LU3BVyuEfwGbQ1FujEAtRDxdhaTreLV9ij");
+
 function admittedQuoteMintsForCluster(
   cluster: MimirCluster,
 ): readonly PublicKey[] {
@@ -92,6 +102,8 @@ function admittedQuoteMintsForCluster(
     case "mainnet":
     case "localnet":
       return PRIVATE_AUTHORITY.MIMIR_MAINNET_ADMITTED_QUOTE_MINTS;
+    case "devnet":
+      return MIMIR_DEVNET_ADMITTED_QUOTE_MINTS;
     default:
       throw new Error("InvalidMimirCluster");
   }
@@ -104,6 +116,8 @@ function classicFeedQuoteMintsForCluster(
     case "mainnet":
     case "localnet":
       return PRIVATE_AUTHORITY.MIMIR_MAINNET_CLASSIC_FEED_QUOTE_MINTS;
+    case "devnet":
+      return MIMIR_DEVNET_CLASSIC_FEED_QUOTE_MINTS;
     default:
       throw new Error("InvalidMimirCluster");
   }
@@ -143,6 +157,8 @@ export function isMimirAdmittedFeedCreationCollateralMint(
     case "mainnet":
     case "localnet":
       return mint.equals(PRIVATE_AUTHORITY.MIMIR_MAINNET_COLA_MINT);
+    case "devnet":
+      return mint.equals(MIMIR_DEVNET_COLA_MINT);
     default:
       throw new Error("InvalidMimirCluster");
   }

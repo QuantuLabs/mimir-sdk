@@ -3,7 +3,7 @@ import { MPL_CORE_PROGRAM_ID } from "@metaplex-foundation/mpl-core";
 import { utf8 } from "./bytes.js";
 import { betaError } from "./errors.js";
 
-export type MimirBetaCluster = "localnet" | "mainnet-beta";
+export type MimirBetaCluster = "localnet" | "devnet" | "mainnet-beta";
 
 export interface MimirBetaDeployment {
   readonly cluster: MimirBetaCluster;
@@ -38,7 +38,7 @@ export function validateMimirBetaCollectionPointer(value: string): string {
 }
 
 export function validateMimirBetaDeployment(input: MimirBetaDeployment): MimirBetaDeployment {
-  if (!input || !(["localnet", "mainnet-beta"] as const).includes(input.cluster)) {
+  if (!input || !(["localnet", "devnet", "mainnet-beta"] as const).includes(input.cluster)) {
     betaError("INVALID_ARGUMENT", "unsupported beta cluster");
   }
   const deployment: MimirBetaDeployment = {

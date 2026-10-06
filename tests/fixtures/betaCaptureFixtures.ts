@@ -64,6 +64,7 @@ export interface BetaCaptureFixtureOptions {
   readonly tickSpacing?: number;
   readonly activeId?: number;
   readonly binStep?: number;
+  readonly cluster?: "mainnet-beta" | "devnet";
 }
 
 export interface BetaCaptureFixture {
@@ -79,7 +80,7 @@ export async function makeBetaCaptureFixture(
   options: BetaCaptureFixtureOptions = {},
 ): Promise<BetaCaptureFixture> {
   const seed = options.seed ?? 10;
-  const descriptor = mimirBetaCaptureScanDescriptors().find((candidate) => candidate.family === family &&
+  const descriptor = mimirBetaCaptureScanDescriptors(options.cluster).find((candidate) => candidate.family === family &&
     (family !== "raydium-cpmm" || candidate.allocationSize === (options.cpmmAllocation ?? 637)) &&
     (family !== "pumpswap" || candidate.allocationSize === 300))!;
   const programId = descriptor.programId; let pool = fixtureAddress(seed);
@@ -98,7 +99,7 @@ export async function makeBetaCaptureFixture(
   let adapterType: MimirBetaAdapterType; let bindingVariant: "direct" | "routeable";
 
   if (family === "orca-whirlpool") {
-    adapterType = 0; bindingVariant = "routeable"; config = MIMIR_BETA_ORCA_WHIRLPOOLS_CONFIG_MAINNET; putKey(data, 8, config);
+    adapterType = 0; bindingVariant = "routeable"; config = (descriptor.planRule.kind === "orca-whirlpool" ? descriptor.planRule.whirlpoolsConfig : undefined) ?? MIMIR_BETA_ORCA_WHIRLPOOLS_CONFIG_MAINNET; putKey(data, 8, config);
     const spacing = options.tickSpacing ?? 1; const current = options.currentTick ?? 0;
     putU16(data, 41, spacing); putU128(data, 49, options.curveLiquidity ?? 1_000_000_000_000n); putU128(data, 65, Q64); putI32(data, 81, current);
     const configData = new Uint8Array(108); configData.set([157, 20, 49, 224, 217, 87, 193, 254]);
