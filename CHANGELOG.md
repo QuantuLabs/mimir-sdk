@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.3
+
+- Classic creation checks variant 0 occupancy on a fresh journey (variant omitted or `0`) and throws `VARIANT_TAKEN`
+  before simulation instead of failing with program error Custom 3.
+
 ## 0.3.2
 
 - `selectMimirClassicProofRequirement` returns `mixed-bounded-v1` for a single Orca Whirlpool (0), Raydium AMM v4 (4) or

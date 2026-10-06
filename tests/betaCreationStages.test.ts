@@ -3255,6 +3255,19 @@ assert.ok(sampledPublish.accounts.every((account, index) => account.isWritable =
     (error: any) => error?.code === "INVALID_ARGUMENT" && /resolved before resume/.test(error.message));
   const drawn = await creationFixture(1, [governanceAuthority], "classic", addr(9), { variant: "new" });
   assert.ok(drawn.plan.variant! >= 1 && drawn.plan.feedId === await deriveMimirBetaClassicFeedId(addr(6), addr(2), drawn.plan.variant!));
+  const { deriveMimirBetaVariantFinalPdas } = await import("../src/beta/pairFeeds.js");
+  const v0Final = (await deriveMimirBetaVariantFinalPdas(addr(10), addr(6), addr(2), 0))[0]!;
+  const v0Calls = { blockhash: 0, simulation: 0 };
+  await assert.rejects(creationFixture(1, [governanceAuthority], "classic", addr(9), { occupiedProposalAddress: v0Final, preparationCalls: v0Calls }),
+    (error: any) => error?.code === "VARIANT_TAKEN");
+  assert.equal(v0Calls.simulation, 0);
+  await assert.rejects(creationFixture(1, [governanceAuthority], "classic", addr(9), { variant: 0, occupiedProposalAddress: v0Final }),
+    (error: any) => error?.code === "VARIANT_TAKEN");
+  const v4242Final = (await deriveMimirBetaVariantFinalPdas(addr(10), addr(6), addr(2), 4242))[0]!;
+  await assert.rejects(creationFixture(1, [governanceAuthority], "classic", addr(9), { variant: 4242, occupiedProposalAddress: v4242Final }),
+    (error: any) => error?.code === "VARIANT_TAKEN");
+  const drawnPastV0 = await creationFixture(1, [governanceAuthority], "classic", addr(9), { variant: "new", occupiedProposalAddress: v0Final });
+  assert.ok(drawnPastV0.plan.variant! >= 1);
   const variantReceipt = await signedStageReceipt(v4242.next!);
   assert.equal(variantReceipt.stepId, "classic:activate");
   const resumeVariant = (observations: readonly never[]) => creationFixture(1, [governanceAuthority], "classic", addr(9), {

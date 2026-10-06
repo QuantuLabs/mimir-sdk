@@ -1504,7 +1504,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   if (!Number.isInteger(variant) || variant < 0 || variant > 0xffff) betaError("INVALID_ARGUMENT", "feed variant is out of range");
   const feedId = await deriveMimirBetaClassicFeedId(args.baseMint, args.quoteMint, variant);
   if (args.feedId !== undefined && args.feedId !== feedId) betaError("INVALID_ARGUMENT", "frozen feed id does not match the variant");
-  if (typeof args.variant === "number" && variant !== 0 && receiptCount === 0 && assemblyMode === false && await isMimirBetaVariantOccupied({ ...occupancy, variant })) {
+  if (args.variant !== "new" && receiptCount === 0 && assemblyMode === false && await isMimirBetaVariantOccupied({ ...occupancy, variant })) {
     betaError("VARIANT_TAKEN", "feed variant is already activated", feedId);
   }
   const [tickerPda] = await deriveMimirBetaTickerPda(dependencies.deployment.mimirProgramId, args.ticker);
