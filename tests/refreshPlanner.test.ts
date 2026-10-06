@@ -171,7 +171,23 @@ assert.equal(selectMimirClassicProofRequirement({ ...facts, adapters: [2], ringF
 assert.equal(selectMimirClassicProofRequirement({ ...facts, adapters: [1], ringFlags: [0] }), undefined);
 assert.equal(selectMimirClassicProofRequirement({ ...facts, adapters: [4, 6], ringFlags: [0, 0] }), undefined);
 assert.equal(selectMimirClassicProofRequirement({ ...facts, snapshotRevision: 0n, snapshotSource: 0, adapters: [0], ringFlags: [0] }), "mixed-bounded-v1");
-assert.throws(() => selectMimirClassicProofRequirement({ ...facts, adapters: [0], ringFlags: [0] }));
+const expected: Record<number, readonly [unknown, unknown, unknown]> = {
+  0: ["mixed-bounded-v1", "mixed-bounded-v1", "mixed-bounded-v1"], 1: [undefined, undefined, "mixed-bounded-v1"],
+  2: [undefined, undefined, "mixed-bounded-v1"], 3: [undefined, undefined, "mixed-bounded-v1"],
+  4: ["mixed-bounded-v1", "mixed-bounded-v1", "mixed-bounded-v1"], 6: ["mixed-bounded-v1", "mixed-bounded-v1", "mixed-bounded-v1"],
+  7: ["damm-onlyb-interval-v1", "damm-onlyb-interval-v1", "mixed-bounded-v1"],
+};
+for (const [adapter, [created, first, mixed]] of Object.entries(expected)) {
+  const one = { ...facts, adapters: [Number(adapter)], ringFlags: [0] };
+  assert.equal(selectMimirClassicProofRequirement({ ...one, snapshotRevision: 0n, snapshotSource: 0 }), created, `${adapter} rev0`);
+  assert.equal(selectMimirClassicProofRequirement({ ...one, snapshotRevision: 1n }), first, `${adapter} rev1 src1`);
+  for (const src of [5, 6, 7]) assert.equal(selectMimirClassicProofRequirement({ ...one, snapshotSource: src }), mixed, `${adapter} src${src}`);
+}
+assert.equal(selectMimirClassicProofRequirement({ ...facts, snapshotRevision: 0n, snapshotSource: 0, adapters: [0, 4], ringFlags: [0, 0] }), "mixed-bounded-v1");
+assert.equal(selectMimirClassicProofRequirement({ ...facts, adapters: [0, 2], ringFlags: [0, 4] }), "mixed-bounded-v1");
+assert.throws(() => selectMimirClassicProofRequirement({ ...facts, adapters: [5], ringFlags: [0] }), /MimirUnknownPublicationFamily/);
+assert.throws(() => selectMimirClassicProofRequirement({ ...facts, adapters: [0, 7], ringFlags: [0, 0] }), /MimirUnknownPublicationFamily/);
+assert.throws(() => selectMimirClassicProofRequirement({ ...facts, snapshotRevision: 0n, snapshotSource: 1, adapters: [0], ringFlags: [0] }), /MimirUnknownPublicationFamily/);
 assert.throws(() => selectMimirClassicProofRequirement({ ...facts, snapshotSource: 9 }));
 
 console.log("refreshPlanner tests passed");

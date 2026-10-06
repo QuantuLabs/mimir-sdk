@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2
+
+- `selectMimirClassicProofRequirement` returns `mixed-bounded-v1` for a single Orca Whirlpool (0), Raydium AMM v4 (4) or
+  PumpSwap (6) source at revision > 0 with snapshot source 1, the state right after creation. `planMimirRefresh` no longer
+  throws `MimirUnknownPublicationFamily` for these feeds.
+
 ## 0.3.1
 
 ### One-character ticker allowance

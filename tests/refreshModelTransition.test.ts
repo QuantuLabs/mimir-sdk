@@ -18,9 +18,10 @@ const pda = (seed: string, ...values: (Uint8Array | number[])[]) =>
   PublicKey.findProgramAddressSync([Buffer.from(seed), ...values.map((v) => Buffer.from(v))], program)[0];
 
 const liveUrl = new URL("../src/liveRefresh.ts", import.meta.url), live = await import(liveUrl.href);
-let plannedKinds = [10, 10];
-mock.module(liveUrl.href, { namedExports: { ...live, buildMimirExistingFeedLiveRefreshEnvelope: async () =>
-  ({ plans: [{ instructions: [{ programId: program, keys: [], data: Buffer.from([83]) }], mixedBounded: { sourceKinds: plannedKinds } }] }) } });
+let plannedKinds = [10, 10], requested: unknown;
+mock.module(liveUrl.href, { namedExports: { ...live, buildMimirExistingFeedLiveRefreshEnvelope: async (a: { feeds: { proofRequirement?: string }[] }) =>
+  (requested = a.feeds[0]!.proofRequirement,
+  ({ plans: [{ instructions: [{ programId: program, keys: [], data: Buffer.from([83]) }], mixedBounded: { sourceKinds: plannedKinds } }] })) } });
 const { createMimirRefreshGroupBuilder } = await import("../src/refreshGroup.js");
 
 const vectors = JSON.parse(readFileSync(new URL("./fixtures/frontier/VECTORS.json", import.meta.url), "utf8")) as { name: string; snapshot_hex: string }[];
@@ -74,6 +75,16 @@ const target = { kind: "classic", feedConfig: feed.toBase58() as Address } as co
   const r = verifyMimirPublicationForConsumer({ data, config: cfg, check: group.check, clockSlot: h.snapshotSlot, maxPublicationAgeSlots: 0,
     readerPolicy, clockUnixTimestamp: dv(data).getBigInt64(132, true) });
   assert.equal(r.ok, true, JSON.stringify(r, (_, v) => typeof v === "bigint" ? v.toString() : v));
+}
+
+// Single Orca source right after creation (revision 1, source 1) plans a mixed-bounded publish.
+{
+  const created = new Uint8Array(accounts.get(snapKey.toBase58())!); u64(created, 96, 1n); created[104] = 0; created[107] = 1;
+  accounts.set(snapKey.toBase58(), created); accounts.delete(pda("source_config", h.feedId, [1]).toBase58());
+  plannedKinds = [9];
+  const group = await real(target);
+  assert.equal(requested, "mixed-bounded-v1");
+  assert.equal(group.check.expectedSnapshotSource, 6);
 }
 
 mock.restoreAll();
