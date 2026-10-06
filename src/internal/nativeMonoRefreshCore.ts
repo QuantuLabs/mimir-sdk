@@ -105,7 +105,7 @@ export interface MeteoraDlmmNativeTwapSample {
   newCumulativeBin: bigint;
 }
 
-export type MimirNativeTwapUnavailableReason = "stale-oracle" | "interval-too-sparse" | "history-too-short";
+export type MimirNativeTwapUnavailableReason = "stale-oracle" | "interval-too-sparse" | "history-too-short" | "missing-oracle";
 
 export class MimirNativeTwapUnavailableError extends Error {
   constructor(readonly adapter: "meteora-dlmm" | "raydium-clmm" | "raydium-cpmm", readonly reason: MimirNativeTwapUnavailableReason,
@@ -113,6 +113,14 @@ export class MimirNativeTwapUnavailableError extends Error {
     message: string) {
     super(message);
     this.name = "MimirNativeTwapUnavailableError";
+  }
+}
+
+export class MimirNativeObservationUnavailableError extends Error {
+  readonly code = "MimirNativeObservationUnavailable";
+  constructor(readonly feedId: Uint8Array, readonly sourceIndex: number, readonly adapter: MimirNativeTwapUnavailableError["adapter"],
+    readonly reason: MimirNativeTwapUnavailableReason, readonly timestamps: MimirNativeTwapUnavailableError["timestamps"]) {
+    super(`Mimir ${adapter} source ${sourceIndex} native TWAP unavailable (${reason}).`);
   }
 }
 

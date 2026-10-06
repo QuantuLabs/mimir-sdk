@@ -26,7 +26,9 @@ import { initOnlyBWitness, predictStrongOnlyBPostImage } from "../frontier.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAccount, type MimirBetaAdapterType, type MimirBetaAdapterVersion, type MimirBetaInstruction, type MimirBetaSourceFamily } from "./types.js";
 import type { MimirBetaSimulationFacts, MimirBetaUnsignedTransaction } from "./review.js";
 import { MIMIR_NATIVE_CLOCK_ADDRESS, readMimirMonoPreviousRevisions, verifyMimirMonoPoolRefreshCore,
-  selectMimirDammTemporalVersion, decodeSourcingPlanHeader, decodeSourceConfigHeader, MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE } from "../internal/nativeMonoRefreshCore.js";
+  selectMimirDammTemporalVersion, decodeSourcingPlanHeader, decodeSourceConfigHeader, MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE,
+  decodeMimirBrowserSourceRingV1, decodeMimirBrowserSourceTemporalModuleV1, SOURCE_TEMPORAL_MODULE_V1,
+  MimirNativeObservationUnavailableError } from "../internal/nativeMonoRefreshCore.js";
 
 const METEORA_DLMM_PROGRAM = address("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
 const METEORA_DLMM_PROGRAMDATA = address("HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu");
@@ -436,8 +438,15 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
       ...(cpmmQuietTemporalRequested ? [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] :
         [METEORA_DAMM_V2_PROGRAM, METEORA_DAMM_V2_PROGRAMDATA])]), ...(witnessPda === undefined ? [] : [witnessPda[0]]),
     ...mixedTemporalAddresses, ...mixedMarkerAddresses, ...mixedDlmmAddresses,
-    ...(proofRequirement === "mixed-bounded-v1" || dynamicAddresses.length > 0 ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])])];
+    ...(proofRequirement === "mixed-bounded-v1" || dynamicAddresses.length > 0 || witnessPda !== undefined ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])])];
   const coherent = await readMimirBetaAccountCohort(dependencies.rpc, addresses, commitment, revalidated.slot);
+  for (const [index, pool] of pools.entries()) {
+    const oracle = observations[index];
+    if (pool.creation.adapterType === 3 && oracle && !coherent.value[addresses.indexOf(oracle)]) {
+      throw new MimirNativeObservationUnavailableError(addressBytes(feedId), index, "meteora-dlmm", "missing-oracle",
+        { latestUnixTs: null, olderUnixTs: null, currentUnixTs: null });
+    }
+  }
   const rows = new Map<Address, MimirBetaAccount>();
   const captureRows = new Map<Address, MimirBetaAccount | null>();
   coherent.value.forEach((account, index) => {
@@ -622,6 +631,25 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     pools, adapterAccounts, temporalModulePda, mixedTemporal, mixedMarker };
 }
 
+/** @internal Cold strong OnlyB: tag 77 cannot yet yield a qualifying interval; liveRefresh exposes it as typed warming. */
+export class MimirBetaDammOnlyBWarming extends Error {
+  constructor(readonly feedId: Uint8Array, readonly remainingWarmupSeconds: bigint | null,
+    readonly refreshOnlyInstructions: readonly MimirBetaInstruction[]) {
+    super("Mimir DAMM OnlyB interval warming");
+  }
+}
+
+/** @internal Warmup left before tag 77 can publish a qualifying OnlyB interval; null once it can. */
+export function mimirDammOnlyBColdWarming(prior: Pick<ReturnType<typeof decodeMimirBrowserSourceTemporalModuleV1>["dammOnlyBTail"], "anchor" | "pendingAnchor" | "publication"> | null,
+  clockUnixTs: bigint): { remainingWarmupSeconds: bigint | null } | null {
+  if (prior?.publication) return null;
+  const anchor = prior?.pendingAnchor ?? prior?.anchor ?? null;
+  if (!anchor) return { remainingWarmupSeconds: null };
+  const elapsed = clockUnixTs - anchor.unixTs;
+  return elapsed < SOURCE_TEMPORAL_MODULE_V1.minimumSpanSeconds
+    ? { remainingWarmupSeconds: SOURCE_TEMPORAL_MODULE_V1.minimumSpanSeconds - elapsed } : null;
+}
+
 /** @internal Checks a strong tag-82 post-image exactly (O1 block and witness) and returns the legacy view the mono core verifies. */
 export function unwrapMimirStrongOnlyB(args: { programId: Address; tag82: MimirBetaInstruction; module: Address; witnessPda: readonly [Address, number];
   postSnapshot: MimirBetaAccount; feedConfig: Uint8Array; sourcingPlan: Uint8Array; sourceConfig: Uint8Array; moduleData: Uint8Array;
@@ -726,6 +754,14 @@ async function prepareMimirBetaLiveRefreshInternal(
     if (selected.creation.adapterType !== MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE || !loaded.witnessPda || !loaded.temporalModulePda) {
       betaError("INVALID_ARGUMENT", "strong OnlyB requires one DAMM-v2 OnlyB source");
     }
+    const temporal = rows.get(loaded.temporalModulePda[0]);
+    const prior = temporal ? decodeMimirBrowserSourceTemporalModuleV1(temporal.data,
+      decodeMimirBrowserSourceRingV1(rows.get(targetArtifact.sourceRing)!.data)).dammOnlyBTail : null;
+    const clock = rows.get(MIMIR_NATIVE_CLOCK_ADDRESS);
+    if (!clock || clock.data.length !== 40) betaError("RPC_CONTEXT_MISMATCH", "live-refresh cohort Clock is not authentic");
+    const warming = mimirDammOnlyBColdWarming(prior, new DataView(clock!.data.buffer, clock!.data.byteOffset, 40).getBigInt64(32, true));
+    if (warming) throw new MimirBetaDammOnlyBWarming(addressBytes(feedId), warming.remainingWarmupSeconds,
+      warming.remainingWarmupSeconds === null ? [instruction] : []);
     const tag82 = instructions[1]!;
     instructions[1] = { ...tag82, accounts: [...tag82.accounts, { address: loaded.temporalModulePda[0], isSigner: false, isWritable: false },
       { address: loaded.witnessPda[0], isSigner: false, isWritable: true }] };
