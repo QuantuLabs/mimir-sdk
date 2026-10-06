@@ -410,10 +410,12 @@ const clusterDescriptors = (cluster: MimirBetaCluster): readonly MimirBetaCaptur
 })).sort((left, right) => compareAscii(left.descriptorId, right.descriptorId)));
 const DESCRIPTORS = clusterDescriptors("mainnet-beta");
 const DEVNET_DESCRIPTORS = clusterDescriptors("devnet");
+const ALL_DESCRIPTORS = [...DESCRIPTORS, ...DEVNET_DESCRIPTORS.filter((entry) => !DESCRIPTORS.some((main) => main.descriptorHash === entry.descriptorHash))];
 
 /** Every exported descriptor across clusters; descriptor hashes are cluster-exact. */
 export function mimirBetaAllCaptureScanDescriptors(): readonly MimirBetaCaptureScanDescriptor[] {
-  return [...mimirBetaCaptureScanDescriptors("mainnet-beta"), ...mimirBetaCaptureScanDescriptors("devnet")];
+  const mainnet = mimirBetaCaptureScanDescriptors("mainnet-beta"); const hashes = new Set(mainnet.map((entry) => entry.descriptorHash));
+  return [...mainnet, ...mimirBetaCaptureScanDescriptors("devnet").filter((entry) => !hashes.has(entry.descriptorHash))];
 }
 
 export function mimirBetaCaptureScanDescriptors(cluster: MimirBetaCluster = "mainnet-beta"): readonly MimirBetaCaptureScanDescriptor[] {
@@ -501,7 +503,7 @@ function descriptorForInput(input: MimirBetaCaptureScanDescriptor): MimirBetaCap
   let serialized: string;
   try { serialized = canonicalJson(input as never); }
   catch { return betaError("UNKNOWN_CAPTURE_DESCRIPTOR", "capture descriptor shape is not canonical"); }
-  const matches = [...DESCRIPTORS, ...DEVNET_DESCRIPTORS].filter((entry) => entry.descriptorId === input.descriptorId && entry.descriptorHash === input.descriptorHash &&
+  const matches = ALL_DESCRIPTORS.filter((entry) => entry.descriptorId === input.descriptorId && entry.descriptorHash === input.descriptorHash &&
     canonicalJson(entry as never) === serialized);
   if (matches.length !== 1) betaError("UNKNOWN_CAPTURE_DESCRIPTOR", "capture descriptor is not one exact exported descriptor");
   return matches[0]!;

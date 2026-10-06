@@ -35,8 +35,8 @@ const MAINNET: MimirBetaClusterTable = Object.freeze({
 const DEVNET: MimirBetaClusterTable = Object.freeze({
   venuePrograms: Object.freeze({
     "orca-whirlpool": address("whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc"),
-    "meteora-dlmm": null,
-    "meteora-damm-v2": null,
+    "meteora-dlmm": address("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"),
+    "meteora-damm-v2": address("cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"),
     "raydium-clmm": address("DRayAUgENGQBKVaX8owNhgzkEDyoHTGVEGHVJT1E9pfH"),
     "raydium-cpmm": address("DRaycpLY18LhpbydsBWbVJtxpNv9oXPgjRSfpF2bWpYb"),
     "raydium-amm-v4": null,
@@ -44,7 +44,7 @@ const DEVNET: MimirBetaClusterTable = Object.freeze({
   }),
   orcaWhirlpoolsConfig: address("FcrweFY1G9HJAHG5inkGB6pKg1HZ6x9UC2WioAfWrGkR"),
   raydiumCpmmPoolStateLength: 637,
-  twapMinCoverageBps: 1_000,
+  twapMinCoverageBps: 9_000,
   quoteMints: Object.freeze([SOL_MINT, address("DRStb6fqmiX4zssMU1mEJEXRpoKcDDtsXuENAKeJ1wTQ"),
     address("5W1Mg5LYmczXTGAqjSoTeMi7tXUQx3bfXsLr1MKvV1Tk")]),
   classicQuoteMints: Object.freeze([address("DRStb6fqmiX4zssMU1mEJEXRpoKcDDtsXuENAKeJ1wTQ"),

@@ -5,9 +5,9 @@ import { createHash } from "node:crypto";
 import { decodeRefreshClassicMixedBoundedSnapshotV1Data, mixedExecutionNativeTailWidth } from "../instructions.js";
 import type { FeedConfigHeader, SourceConfigHeader, SourceObservationRingV1Header, SourcingPlanHeader,
   MimirMixedBoundedProofV1 } from "../types.js";
-import { ORCA_WHIRLPOOLS_CONFIG_MAINNET } from "../constants.js";
 import { computeRaydiumClmmNativeTwapObservationFingerprint, computeRaydiumCpmmNativeBoundedFingerprint,
-  verifyOrcaExecutableGeneration, mimirOrcaMarkerQuietInterval,
+  verifyOrcaExecutableGeneration, mimirOrcaMarkerQuietInterval, mimirExecutableGenerationPins, mimirOrcaWhirlpoolsConfigAddress,
+  mimirVenueDeploymentUnix, type MimirGenerationCluster,
   decodeMimirBrowserDammReserveTemporalModuleV3, dlmmMonoFingerprint, decodeMimirBrowserSourceTemporalModuleV1, decodeMimirBrowserCpmmQuietTemporalModuleV2,
   verifyDammExecutableGeneration, verifyCpmmExecutableGeneration, deriveMimirMixedClmmSample } from "./nativeMonoRefreshCore.js";
 import { MIMIR_SAMPLED_SOURCE_ADAPTERS, decodeMimirSampledTemporalModule, projectMimirSampledHistory, summarizeMimirSampledState,
@@ -65,6 +65,7 @@ function median(entries: readonly { sourceIndex: number; weightBps: number; valu
 export function projectMimirMixedBoundedV1(input: {
   feed: FeedConfigHeader; plan: SourcingPlanHeader; programId: PublicKey; clock: { slot: bigint; unixTs: bigint };
   maxObservationAgeSlots: number;
+  cluster?: MimirGenerationCluster;
   /** Retained openings use authenticated publication time; current Clock still checks every freshness bound. */
   publicationUnixTs?: bigint;
   sources: readonly Readonly<{ config: SourceConfigHeader; ring: SourceObservationRingV1Header;
@@ -139,8 +140,9 @@ export function projectMimirMixedBoundedV1(input: {
           ring.newestSlot !== clock.slot || ring.completedEndSlot !== clock.slot || quiet.module.executable ||
           !quiet.module.owner.equals(quiet.sourceProgram.address) || !equal(source.programId, quiet.sourceProgram.address.toBytes()) ||
           !equal(quiet.module.address.toBytes(), source.poolOrMarket) ||
-          !verifyOrcaExecutableGeneration(portable(quiet.sourceProgram), portable(quiet.sourceProgramData))) fail();
-      const interval = mimirOrcaMarkerQuietInterval(quiet.module.data, ORCA_WHIRLPOOLS_CONFIG_MAINNET.toBytes(), clock.unixTs);
+          !verifyOrcaExecutableGeneration(portable(quiet.sourceProgram), portable(quiet.sourceProgramData), input.cluster)) fail();
+      const interval = mimirOrcaMarkerQuietInterval(quiet.module.data, new PublicKey(mimirOrcaWhirlpoolsConfigAddress(input.cluster)).toBytes(),
+        clock.unixTs, mimirVenueDeploymentUnix(input.cluster).orca);
       if (!interval.ready) fail("MixedBoundedWarming");
       startUnixTs = interval.startUnixTs; endUnixTs = clock.unixTs; supportEndSlot = clock.slot;
     } else if (proof.kind === 10) {
@@ -188,13 +190,14 @@ export function projectMimirMixedBoundedV1(input: {
       const portable = (shell: Shell) => ({ ...shell, address: address(shell.address.toBase58()), owner: address(shell.owner.toBase58()) });
       if (source.adapterVersion !== 0 || source.adapterType !== (proof.kind === 5 ? 2 : 7) || ring.windowFlags !== 1 ||
           !quiet.module.address.equals(modulePda) || !quiet.module.owner.equals(input.programId) || quiet.module.executable ||
-          !(proof.kind === 5 ? verifyCpmmExecutableGeneration : verifyDammExecutableGeneration)(portable(quiet.sourceProgram), portable(quiet.sourceProgramData))) fail();
+          !(proof.kind === 5 ? verifyCpmmExecutableGeneration : verifyDammExecutableGeneration)(portable(quiet.sourceProgram), portable(quiet.sourceProgramData), input.cluster)) fail();
       let endSlot: bigint, refreshedUnix: bigint;
       if (proof.kind === 4 || proof.kind === 6) {
         const module = proof.kind === 6 ? decodeMimirBrowserDammReserveTemporalModuleV3(quiet.module.data, ring) :
           decodeMimirBrowserSourceTemporalModuleV1(quiet.module.data, ring);
         const tail = "dammReserveTail" in module ? module.dammReserveTail : module.dammOnlyBTail;
-        if (proof.kind === 6 && (tail.anchor.slot < 445230614n || tail.pendingAnchor !== null && tail.pendingAnchor.slot < 445230614n)) fail();
+        const dammSlot = mimirExecutableGenerationPins(input.cluster).damm[2];
+        if (proof.kind === 6 && (tail.anchor.slot < dammSlot || tail.pendingAnchor !== null && tail.pendingAnchor.slot < dammSlot)) fail();
         const publication = tail.publication ?? fail("MixedBoundedWarming");
         if (module.lastModuleRefreshSlot !== ring.newestSlot || tail.invalidated || source.direction !== 1) fail();
         startUnixTs = tail.anchor.unixTs; endUnixTs = publication.endUnixTs; endSlot = publication.endSlot;

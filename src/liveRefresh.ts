@@ -26,7 +26,6 @@ import {
   RAYDIUM_CPMM_POOL_OFFSET_PROTOCOL_FEES_TOKEN_0,
   RAYDIUM_CPMM_POOL_OFFSET_FUND_FEES_TOKEN_0,
   RAYDIUM_CPMM_POOL_OFFSET_CREATOR_FEES_TOKEN_0,
-  ORCA_WHIRLPOOLS_CONFIG_MAINNET,
   CPMM_QUIET_TEMPORAL_MODULE_V2,
   SOURCE_CONFIG_HEADER_LEN,
   SourceDirection,
@@ -180,7 +179,7 @@ import {
   verifyDammExecutableGeneration,
   verifyDlmmExecutableGeneration,
   verifyOrcaExecutableGeneration,
-  MIMIR_EXECUTABLE_GENERATION_PINS,
+  mimirExecutableGenerationPins, mimirOrcaWhirlpoolsConfigAddress, mimirVenueDeploymentUnix, type MimirGenerationCluster,
   mimirOrcaMarkerQuietInterval,
   RAYDIUM_CLMM_NATIVE_TWAP_SELECTION_LOOKBACK_SECS as MIXED_SUPPORT_MIN_AGE_SECS,
   computeMimirCpmmQuietContextHash,
@@ -2373,7 +2372,7 @@ export function buildMimirSpotIntervalLiveRefreshPlanFromEvidence(args: {
     previousWitness: evidence.strongOnlyB.previousWitness, witness: evidence.strongOnlyB.witness }) : null;
   const baseCoreInput = {
     programId: portableAddress(programId), payer: portableAddress(payer), feedId, twapVersion: evidence.twapVersion,
-    simulationContextSlot: evidence.simulationContextSlot,
+    simulationContextSlot: evidence.simulationContextSlot, cluster: args.profile.cluster,
     tag77: evidence.instructions[0]!, tag82: strong?.tag82 ?? evidence.instructions[1]!,
     expectedSiblings: [...evidence.sourceSetSiblings, ...evidence.accountsSiblings],
     accounts: evidence.accounts,
@@ -2669,6 +2668,7 @@ function storedReadContextHash(args: {
   sqrtMax: bigint;
   poolData: Uint8Array;
   moduleVersion?: 1 | 3;
+  cluster?: MimirGenerationCluster;
 }): Buffer {
   const source = args.source;
   return createHash("sha256").update(Buffer.concat([
@@ -2681,7 +2681,7 @@ function storedReadContextHash(args: {
     Buffer.from([args.poolData[484]!, args.poolData[486]!, args.poolData[48]!, args.poolData[50]!]),
     storedReadU64(args.feedConfig.feedConfigRevision), storedReadU64(args.feedConfig.registryEpoch),
     Buffer.from(args.selectedPlanHash), storedReadU64(source.sourceConfigRevision), storedReadU64(source.sourceSetRevision),
-    storedReadU64(445230614n), Buffer.from([args.moduleVersion ?? SOURCE_TEMPORAL_POLICY_VERSION]),
+    storedReadU64(mimirExecutableGenerationPins(args.cluster).damm[2]), Buffer.from([args.moduleVersion ?? SOURCE_TEMPORAL_POLICY_VERSION]),
     ...(args.moduleVersion === 3 ? [Buffer.from([1]), storedReadU16(0)] : []),
   ])).digest();
 }
@@ -2781,7 +2781,7 @@ export async function inspectMimirDammOnlyBStoredReadV1(
     new DataView(sourceProgramDataAccount.data.buffer, sourceProgramDataAccount.data.byteOffset,
       sourceProgramDataAccount.data.byteLength).getUint32(0, true) === 3 &&
     new DataView(sourceProgramDataAccount.data.buffer, sourceProgramDataAccount.data.byteOffset,
-      sourceProgramDataAccount.data.byteLength).getBigUint64(4, true) === 445230614n &&
+      sourceProgramDataAccount.data.byteLength).getBigUint64(4, true) === mimirExecutableGenerationPins(profile.cluster).damm[2] &&
     sourceProgramDataAccount.data[12]! <= 1 &&
     (sourceProgramDataAccount.data[12] !== 0 || sourceProgramDataAccount.data.subarray(13, 45).every((byte) => byte === 0)) &&
     (sourceProgramDataAccount.data[12] !== 1 || sourceProgramDataAccount.data.subarray(13, 45).some(Boolean));
@@ -2923,7 +2923,7 @@ export async function inspectMimirDammOnlyBStoredReadV1(
     deriveMimirOracleSnapshotPriceFromX64({ priceX64, priceExponent: feedConfig.priceExponent,
       expectedPriceExponent: sourcingPlan.priceExponent });
     currentContextHash = storedReadContextHash({ source: sourceConfig, feedConfig,
-      selectedPlanHash: sourcingPlan.planHash, sqrtMin: readU128At(424), sqrtMax: readU128At(440), poolData: pool.data });
+      selectedPlanHash: sourcingPlan.planHash, sqrtMin: readU128At(424), sqrtMax: readU128At(440), poolData: pool.data, cluster: profile.cluster });
     spot = Object.freeze({ kind: "pool-spot", priceX64, observedSlot: clockSlot, observedUnixTs: clockUnixTs });
   }
 
@@ -3823,6 +3823,7 @@ export async function discoverExactExistingPool(
   const pool = new PublicKey(source.poolOrMarket);
   const program = new PublicKey(source.programId);
   const descriptors = mimirBetaCaptureScanDescriptors(profile.cluster === "mainnet" ? "mainnet-beta" : profile.cluster).filter((entry) => entry.family === family);
+  if (descriptors.length === 0) throw new Error(`MimirSourceFamilyUnavailableOnCluster:${family}:${profile.cluster}`);
   const serializedLayouts = canonicalJson(descriptors.map(mimirBetaCapturePoolCoreLayout).map((layout) =>
     Object.fromEntries(Object.entries(layout).filter(([, value]) => value !== undefined))) as never);
   const accountAt = async (key: PublicKey) => {
@@ -4150,7 +4151,7 @@ async function buildExistingMultiSourcePlan(
       if (baseReserve <= 0n || quoteReserve <= 0n) invalid();
       return normalizedCpmmPriceX64(baseReserve, quoteReserve, feedConfig.baseDecimals, feedConfig.quoteDecimals, source.direction);
     })() : undefined;
-    try { return verifyMimirNativeSourceObservation({ tag77: prefixes[index]!,
+    try { return verifyMimirNativeSourceObservation({ tag77: prefixes[index]!, cluster: profile.cluster,
       accounts: { feedSnapshot: pdas.snapshot[0], feedConfig: pdas.feed[0], registry: canonical.registry[0], sourcingPlan: pdas.sourcingPlan[0],
         feedTwap: pdas.twap[0], sourceConfig: artifacts.artifacts[index]!.sourceConfig, sourceRing: artifacts.artifacts[index]!.sourceRing,
         baseVault: pool.baseVault, quoteVault: pool.quoteVault, poolOrMarket: pool.pool, observationState: observation,
@@ -4191,7 +4192,7 @@ async function buildExistingMultiSourcePlan(
       const source = sourceConfigs[index]!, temporal = loaded.mixedTemporal[index];
       if (temporal && !(temporal.version === 4 ? sampledGeneration(source.adapterType, before) :
           (source.adapterType === 7 ? verifyDammExecutableGeneration : verifyCpmmExecutableGeneration)(
-          before(temporal.sourceProgram), before(temporal.sourceProgramData)))) invalid();
+          before(temporal.sourceProgram), before(temporal.sourceProgramData), profile.cluster))) invalid();
       let proof: MimirMixedBoundedProofV1 = { kind: 0 };
       const configured = (): MimirMixedBoundedProofV1 => (temporal ? { kind: temporal.version === 4
         ? source.temporalMode === "current-point" ? 10 : 9 : source.adapterType === 7 ? temporal.version === 3 ? 6 : 4 : 5 } :
@@ -4221,10 +4222,11 @@ async function buildExistingMultiSourcePlan(
       })();
       const marker = loaded.mixedMarker[index];
       if (marker && rows.has(marker.sourceProgram) && rows.has(marker.sourceProgramData) &&
-          verifyOrcaExecutableGeneration(before(marker.sourceProgram), before(marker.sourceProgramData))) {
+          verifyOrcaExecutableGeneration(before(marker.sourceProgram), before(marker.sourceProgramData), profile.cluster)) {
         const whirlpool = before(pools[index]!.pool);
         if (whirlpool.owner !== marker.sourceProgram || whirlpool.executable) invalid();
-        const interval = mimirOrcaMarkerQuietInterval(whirlpool.data, ORCA_WHIRLPOOLS_CONFIG_MAINNET.toBytes(), now);
+        const interval = mimirOrcaMarkerQuietInterval(whirlpool.data, new PublicKey(mimirOrcaWhirlpoolsConfigAddress(profile.cluster)).toBytes(), now,
+          mimirVenueDeploymentUnix(profile.cluster).orca);
         if (interval.ready && now - interval.startUnixTs >= MIXED_SUPPORT_MIN_AGE_SECS) proof = { kind: 7 };
         else warming.push({ sourceIndex: index, committedAnchorUnixTs: interval.startUnixTs,
           readyAtUnixTs: interval.startUnixTs + MIXED_SUPPORT_MIN_AGE_SECS });
@@ -4285,7 +4287,7 @@ async function buildExistingMultiSourcePlan(
               decodeMimirBrowserSourceTemporalModuleV1(module.data, ring as SourceObservationRingV1Header);
             const tail = "dammReserveTail" in decoded ? decoded.dammReserveTail : decoded.dammOnlyBTail;
             if (temporal.version === 3 && (tail.lastObservationUnixTs > now || tail.anchor.slot > slot ||
-                tail.anchor.unixTs > now || tail.anchor.slot < 445230614n)) invalid();
+                tail.anchor.unixTs > now || tail.anchor.slot < mimirExecutableGenerationPins(profile.cluster).damm[2])) invalid();
             anchor = tail.anchor.unixTs;
           } else {
             const decoded = decodeMimirBrowserCpmmQuietTemporalModuleV2(module.data, ring as SourceObservationRingV1Header);
@@ -4455,7 +4457,7 @@ async function buildExistingMultiSourcePlan(
       const { after: at, clockState: prefixClock } = await authenticate(partial, [...artifacts.artifacts.map(artifact => artifact.sourceRing), ...modulesInside]);
       let selection: ReturnType<typeof selectMimirMixedBoundedProofSubsetV1>;
       try {
-        selection = selectMimirMixedBoundedProofSubsetV1({ feed: feedConfig, plan: sourcingPlan, programId, clock: prefixClock,
+        selection = selectMimirMixedBoundedProofSubsetV1({ feed: feedConfig, plan: sourcingPlan, programId, clock: prefixClock, cluster: profile.cluster,
           maxObservationAgeSlots: args.policy.maxObservationAgeSlots,
           sources: sourceConfigs.map((config, index) => ({ config, sourceConfig: sourceAccounts[index]!.sourceConfigPda, proof: proofs[index]!,
             ring: decodeMimirBrowserSourceRingV1(at(artifacts.artifacts[index]!.sourceRing).data),
@@ -4550,12 +4552,12 @@ async function buildExistingMultiSourcePlan(
       const temporal = loaded.mixedTemporal[index]!;
       const module = after(temporal.module[0]);
       const generation = { sourceProgram: after(temporal.sourceProgram), sourceProgramData: after(temporal.sourceProgramData) };
-      if (!(source.adapterType === 7 ? verifyDammExecutableGeneration : verifyCpmmExecutableGeneration)(generation.sourceProgram, generation.sourceProgramData)) invalid();
+      if (!(source.adapterType === 7 ? verifyDammExecutableGeneration : verifyCpmmExecutableGeneration)(generation.sourceProgram, generation.sourceProgramData, profile.cluster)) invalid();
       if (source.adapterType === 7) {
         const data = after(pool.pool).data, v = new DataView(data.buffer, data.byteOffset);
         const u128 = (offset: number) => v.getBigUint64(offset, true) | v.getBigUint64(offset + 8, true) << 64n;
         const context = storedReadContextHash({ source, feedConfig, selectedPlanHash: sourcingPlan.planHash,
-          sqrtMin: u128(424), sqrtMax: u128(440), poolData: data, moduleVersion: temporal.version === 3 ? 3 : 1 });
+          sqrtMin: u128(424), sqrtMax: u128(440), poolData: data, moduleVersion: temporal.version === 3 ? 3 : 1, cluster: profile.cluster });
         if (selectMimirDammTemporalVersion(data) !== temporal.version) invalid();
         const decoded = temporal.version === 3 ? decodeMimirBrowserDammReserveTemporalModuleV3(module.data, ring) :
           decodeMimirBrowserSourceTemporalModuleV1(module.data, ring);
@@ -4619,7 +4621,7 @@ async function buildExistingMultiSourcePlan(
     if (wire.sourceCount !== sourceConfigs.length || !bytesEqual(wire.feedId, feedId) ||
         wire.expectedPrevSnapshotRevision !== snapshot.snapshotRevision || wire.expectedNewSnapshotRevision !== snapshot.snapshotRevision + 1n ||
         wire.expectedSourceSetRevision !== sourceConfigs[0]!.sourceSetRevision || !bytesEqual(wire.expectedPlanHash, sourcingPlan.planHash)) invalid();
-    const projected = projectMimirMixedBoundedV1({ feed: feedConfig, plan: sourcingPlan, programId, clock: clockState,
+    const projected = projectMimirMixedBoundedV1({ feed: feedConfig, plan: sourcingPlan, programId, clock: clockState, cluster: profile.cluster,
       maxObservationAgeSlots: args.policy.maxObservationAgeSlots,
       sources: sourceConfigs.map((config, index) => ({ config, ring: postRings[index]!, sourceConfig: sourceAccounts[index]!.sourceConfigPda,
         proof: wire.proofs[index]!, ...(executionOpenings[index] ? { executionOpening: executionOpenings[index] } : {}), ...([4, 5, 6, 9, 10].includes(wire.proofs[index]!.kind) ? { quiet: {
@@ -4703,23 +4705,24 @@ async function buildExistingMultiSourcePlan(
       return [key(pin[0]), key(pin[1]), pin[2], "canonical-option", null, data ? [new DataView(data.buffer, data.byteOffset).getBigUint64(4, true),
         data[12] === 1 ? new PublicKey(data.subarray(13, 45)) : null] as const : null] as const;
     };
+    const pins = mimirExecutableGenerationPins(profile.cluster);
     const sourceApprovalIdentities = sourceConfigs.map((source, index) => {
       const pool = pools[index]!, adapter = loaded.adapterAccounts[index]!, temporal = loaded.mixedTemporal[index], marker = loaded.mixedMarker[index];
       const tailRoles = source.adapterType === 3 ? ["observation", "source-program", "source-program-data"] :
         source.adapterType === 1 || source.adapterType === 2 ? ["observation"] : [];
       const tail = tailRoles.length ? adapter.slice(-tailRoles.length) : [];
       const orcaValid = !!marker && rows.has(marker.sourceProgram) && rows.has(marker.sourceProgramData) &&
-        verifyOrcaExecutableGeneration(before(marker.sourceProgram), before(marker.sourceProgramData));
+        verifyOrcaExecutableGeneration(before(marker.sourceProgram), before(marker.sourceProgramData), profile.cluster);
       return { sourceIndex: source.sourceIndex, adapterType: source.adapterType, adapterVersion: source.adapterVersion,
         inputs: [shell("source-config", artifacts.artifacts[index]!.sourceConfig), shell("source-ring", artifacts.artifacts[index]!.sourceRing),
           ...pool.creation.staticAccounts.map(entry => shell(entry.role, entry.address)),
           ...tail.flatMap((value, offset) => rows.has(value) ? [shell(tailRoles[offset]!, value)] : [])],
         temporalPolicies: temporal ? [[temporal.version === 4 ? "sampled" : source.adapterType === 2 ? "cpmm-quiet" : "damm-temporal", temporal.version, key(temporal.module[0])] as const] : [],
         generationPolicies: temporal ? [generation(temporal.version === 4 ? sampledPin(source.adapterType) :
-          MIMIR_EXECUTABLE_GENERATION_PINS[source.adapterType === 2 ? "cpmm" : "damm"], true)] :
-          marker ? [generation(MIMIR_EXECUTABLE_GENERATION_PINS.orca, orcaValid)] :
-          source.adapterType === 3 ? [generation(MIMIR_EXECUTABLE_GENERATION_PINS.dlmm, verifyDlmmExecutableGeneration(
-            before(MIMIR_EXECUTABLE_GENERATION_PINS.dlmm[0]), before(MIMIR_EXECUTABLE_GENERATION_PINS.dlmm[1])) || invalid())] : [] };
+          pins[source.adapterType === 2 ? "cpmm" : "damm"], true)] :
+          marker ? [generation(pins.orca, orcaValid)] :
+          source.adapterType === 3 ? [generation(pins.dlmm, verifyDlmmExecutableGeneration(
+            before(pins.dlmm[0]), before(pins.dlmm[1]), profile.cluster) || invalid())] : [] };
     });
     liveRefreshPlanAuthorities.set(publicPlan, cloneAuthorityGraph<AuthenticatedMimirMixedBoundedLiveRefreshPlanV1>({ ...publicPlan,
       authorityVersion: MIMIR_LIVE_REFRESH_AUTHORITY_VERSION, payer: args.payer!, sourceApprovalIdentities,

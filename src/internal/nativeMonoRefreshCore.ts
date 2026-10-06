@@ -46,6 +46,7 @@ const METEORA_DLMM_PROGRAM = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo" as Ad
 export const METEORA_DLMM_PROGRAMDATA_ADDRESS = "HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu" as Address;
 const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" as Address;
 const RAYDIUM_CLMM_PROGRAM = canonicalAddress("RAYDIUM_CLMM") as Address;
+const RAYDIUM_CLMM_DEVNET_PROGRAM = "DRayAUgENGQBKVaX8owNhgzkEDyoHTGVEGHVJT1E9pfH" as Address;
 const RAYDIUM_CLMM_MAX_TICK = 443_636;
 const RAYDIUM_CLMM_POOL_OBSERVATION_OFFSET = 201;
 const RAYDIUM_CLMM_POOL_MINT0_OFFSET = 73;
@@ -120,9 +121,11 @@ export class MimirNativeTwapUnavailableError extends Error {
 export function extractMeteoraDlmmNativeTwapSample(params: {
   oracleData: Uint8Array;
   currentTimestamp?: bigint;
+  cluster?: MimirGenerationCluster;
 }): MeteoraDlmmNativeTwapSample {
   const data = new Uint8Array(params.oracleData.buffer, params.oracleData.byteOffset, params.oracleData.byteLength);
   const currentTimestamp = params.currentTimestamp;
+  const deploymentUnix = mimirVenueDeploymentUnix(params.cluster).dlmm;
   if (data.length < METEORA_DLMM_ORACLE_HEADER_LEN ||
       !eqBytes(data.subarray(0, 8), METEORA_DLMM_ORACLE_DISCRIMINATOR) ||
       (currentTimestamp !== undefined && (typeof currentTimestamp !== "bigint" || currentTimestamp < 0n || currentTimestamp > U64_MAX))) {
@@ -167,7 +170,7 @@ export function extractMeteoraDlmmNativeTwapSample(params: {
     if (newerCreated <= old.updated) throw new Error("InvalidTwapState");
     if (newerCreated - old.updated > METEORA_DLMM_NATIVE_MAX_CREATION_GAP_SECS_BIGINT) throw unavailable("interval-too-sparse", old.updated);
     if (latest.updated - old.updated >= METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS_BIGINT) {
-      if (old.updated <= ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX) throw unavailable("history-too-short", old.updated);
+      if (old.updated <= deploymentUnix) throw unavailable("history-too-short", old.updated);
       const delta = latest.cumulative - old.cumulative;
       if (delta < -(1n << 127n) || delta > (1n << 127n) - 1n) throw new Error("ArithmeticOverflow");
       return { oldTimestamp: old.updated, newTimestamp: latest.updated,
@@ -804,6 +807,7 @@ type MonoState = { snapshot: MonoAccount; twap: MonoAccount; sourceRing: MonoAcc
 type MonoPda = readonly [Address, number];
 interface MimirMonoRefreshCoreCommonInput {
   programId: Address; payer: Address; feedId: Uint8Array; twapVersion: number; simulationContextSlot: bigint;
+  cluster?: MimirGenerationCluster;
   tag77: MimirBetaInstruction; expectedSiblings: readonly Uint8Array[];
   accounts: Record<"feedSnapshot" | "feedConfig" | "registry" | "sourcingPlan" | "feedTwap" |
     "sourceConfig" | "sourceRing" | "baseVault" | "quoteVault" | "poolOrMarket", Address> & {
@@ -875,12 +879,32 @@ const ORCA_PROGRAM_ADDRESS = "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc" as Ad
 const ORCA_PROGRAMDATA_ADDRESS = "CtXfPzz36dH5Ws4UYKZvrQ1Xqzn42ecDW6y8NKuiN8nD" as Address;
 const ACCEPTED_ORCA_DEPLOYMENT_SLOT = 440170207n;
 export const ACCEPTED_ORCA_DEPLOYMENT_UNIX = 1787102934n;
-export const MIMIR_EXECUTABLE_GENERATION_PINS = {
+export const MIMIR_EXECUTABLE_GENERATION_PINS: Readonly<Record<"damm" | "cpmm" | "orca" | "dlmm", readonly [Address, Address, bigint]>> = {
   damm: [DAMM_PROGRAM_ADDRESS, DAMM_PROGRAMDATA_ADDRESS, ACCEPTED_DAMM_DEPLOYMENT_SLOT],
   cpmm: [CPMM_PROGRAM_ADDRESS, CPMM_PROGRAMDATA_ADDRESS, ACCEPTED_CPMM_DEPLOYMENT_SLOT],
   orca: [ORCA_PROGRAM_ADDRESS, ORCA_PROGRAMDATA_ADDRESS, ACCEPTED_ORCA_DEPLOYMENT_SLOT],
   dlmm: [METEORA_DLMM_PROGRAM, METEORA_DLMM_PROGRAMDATA_ADDRESS, 423977638n],
 } as const;
+const MIMIR_DEVNET_EXECUTABLE_GENERATION_PINS = {
+  damm: [DAMM_PROGRAM_ADDRESS, DAMM_PROGRAMDATA_ADDRESS, 503166267n],
+  cpmm: ["DRaycpLY18LhpbydsBWbVJtxpNv9oXPgjRSfpF2bWpYb" as Address, "3KvTa2fYhMxMZNfHho5oX34yLQLwRauoU2JScBkugvXF" as Address, 498629438n],
+  orca: [ORCA_PROGRAM_ADDRESS, ORCA_PROGRAMDATA_ADDRESS, 439560432n],
+  dlmm: [METEORA_DLMM_PROGRAM, METEORA_DLMM_PROGRAMDATA_ADDRESS, 466305525n],
+} as const;
+export type MimirGenerationCluster = "mainnet" | "localnet" | "devnet";
+/** Venue executable-generation pins the program checks on this cluster: [program, ProgramData, deployment slot]. */
+export function mimirExecutableGenerationPins(cluster: MimirGenerationCluster = "mainnet"): typeof MIMIR_EXECUTABLE_GENERATION_PINS {
+  return cluster === "devnet" ? MIMIR_DEVNET_EXECUTABLE_GENERATION_PINS : MIMIR_EXECUTABLE_GENERATION_PINS;
+}
+/** Orca WhirlpoolsConfig the program admits on this cluster. */
+export function mimirOrcaWhirlpoolsConfigAddress(cluster: MimirGenerationCluster = "mainnet"): Address {
+  return (cluster === "devnet" ? "FcrweFY1G9HJAHG5inkGB6pKg1HZ6x9UC2WioAfWrGkR" : canonicalAddress("ORCA_WHIRLPOOLS_CONFIG")) as Address;
+}
+/** Venue deployment unix times the program checks on this cluster. */
+export function mimirVenueDeploymentUnix(cluster: MimirGenerationCluster = "mainnet"): Readonly<{ orca: bigint; dlmm: bigint }> {
+  return cluster === "devnet" ? { orca: 1770107735n, dlmm: 1780277719n }
+    : { orca: ACCEPTED_ORCA_DEPLOYMENT_UNIX, dlmm: ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX };
+}
 export const ORCA_WHIRLPOOL_ACCOUNT_LEN = 653;
 const ORCA_WHIRLPOOL_DISCRIMINATOR = Uint8Array.from([0x3f, 0x95, 0xd1, 0x0c, 0xe1, 0x80, 0x63, 0x09]);
 const ORCA_WHIRLPOOL_MARKER_OFFSET = 261;
@@ -897,18 +921,19 @@ function verifyExecutableGeneration(program: MonoGenerationAccount, programData:
   return true;
 }
 
-export function verifyDammExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount): boolean {
-  return verifyExecutableGeneration(program, programData, DAMM_PROGRAM_ADDRESS, DAMM_PROGRAMDATA_ADDRESS,
-    ACCEPTED_DAMM_DEPLOYMENT_SLOT);
+export function verifyDammExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount,
+  cluster: MimirGenerationCluster = "mainnet"): boolean {
+  return verifyExecutableGeneration(program, programData, ...mimirExecutableGenerationPins(cluster).damm);
 }
 
-export function verifyOrcaExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount): boolean {
-  return verifyExecutableGeneration(program, programData, ORCA_PROGRAM_ADDRESS, ORCA_PROGRAMDATA_ADDRESS,
-    ACCEPTED_ORCA_DEPLOYMENT_SLOT);
+export function verifyOrcaExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount,
+  cluster: MimirGenerationCluster = "mainnet"): boolean {
+  return verifyExecutableGeneration(program, programData, ...mimirExecutableGenerationPins(cluster).orca);
 }
 
-export function verifyDlmmExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount): boolean {
-  return verifyExecutableGeneration(program, programData, ...MIMIR_EXECUTABLE_GENERATION_PINS.dlmm);
+export function verifyDlmmExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount,
+  cluster: MimirGenerationCluster = "mainnet"): boolean {
+  return verifyExecutableGeneration(program, programData, ...mimirExecutableGenerationPins(cluster).dlmm);
 }
 
 /** Kind-7 marker-quiet interval: start = max(M + 1, D + 1); ready once now - start >= 120. */
@@ -923,9 +948,9 @@ export function mimirOrcaMarkerQuietInterval(whirlpoolData: Uint8Array, official
     ready: markerUnixTs < nowUnixTs && nowUnixTs - startUnixTs >= 120n };
 }
 
-export function verifyCpmmExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount): boolean {
-  return verifyExecutableGeneration(program, programData, CPMM_PROGRAM_ADDRESS, CPMM_PROGRAMDATA_ADDRESS,
-    ACCEPTED_CPMM_DEPLOYMENT_SLOT);
+export function verifyCpmmExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount,
+  cluster: MimirGenerationCluster = "mainnet"): boolean {
+  return verifyExecutableGeneration(program, programData, ...mimirExecutableGenerationPins(cluster).cpmm);
 }
 
 /** Same source-context preimage as the normal CPMM quiet writer. */
@@ -1033,7 +1058,7 @@ export function dlmmMonoFingerprint(oracle: Address, sourceConfig: Address, pool
 // Internal adapters derive canonical account identities from their owned cohort.
 /** @internal Source-native price/provenance check shared by mono and complete-set preparation. */
 export function verifyMimirNativeSourceObservation(input: Pick<MimirMonoRefreshCoreCommonInput,
-  "tag77" | "accounts" | "pool" | "observation" | "pdas" | "token2022MintAccount" | "token2022SelectedVaultAccount">,
+  "tag77" | "accounts" | "pool" | "observation" | "pdas" | "token2022MintAccount" | "token2022SelectedVaultAccount" | "cluster">,
   context: { source: SourceConfigHeader; feed: FeedConfigHeader; planHash: Uint8Array; clockUnixTimestamp: bigint;
     expectedSource: Address; expectedObservation: Address;
     /** CPMM only: net-reserve spot the tag77 prefix observes; bounds are widened to enclose it. */
@@ -1045,6 +1070,7 @@ export function verifyMimirNativeSourceObservation(input: Pick<MimirMonoRefreshC
   const { source, feed, planHash, clockUnixTimestamp, expectedSource, expectedObservation } = context;
   const nativeProgram = bytesAddress(source.programId), poolAddress = bytesAddress(source.poolOrMarket);
   if (!observation || ![1, 2, 3].includes(source.adapterType)) fail();
+  const clmmProgram = input.cluster === "devnet" ? RAYDIUM_CLMM_DEVNET_PROGRAM : RAYDIUM_CLMM_PROGRAM;
     let nativePrice: bigint; let selectedFingerprint: Uint8Array; let mixedOpening: Exclude<MimirMixedBoundedProofV1, { openingMode: "execution" }>;
     let selectionExpiresAtUnixTs: bigint | null = null;
     if (source.adapterType === SourceAdapterType.RaydiumCpmm) {
@@ -1081,8 +1107,8 @@ export function verifyMimirNativeSourceObservation(input: Pick<MimirMonoRefreshC
     } else if (source.adapterType === SourceAdapterType.RaydiumClmm) {
       const tickArrays = pdas.clmmTickArrays;
       if (!tickArrays || tickArrays.length !== 3 || tag77.accounts.length !== (source.adapterVersion === 0 ? 15 : 16) ||
-          pool.data.length !== 1_544 || nativeProgram !== RAYDIUM_CLMM_PROGRAM || pool.owner !== RAYDIUM_CLMM_PROGRAM ||
-          observation!.owner !== RAYDIUM_CLMM_PROGRAM || accounts.observationState !== expectedObservation ||
+          pool.data.length !== 1_544 || nativeProgram !== clmmProgram || pool.owner !== clmmProgram ||
+          observation!.owner !== clmmProgram || accounts.observationState !== expectedObservation ||
           isZeroBytes(addressBytes(expectedObservation!)) ||
           accounts.ammConfig === undefined || bytesAddress(bytes32(pool.data, 9)) !== accounts.ammConfig ||
           bytesAddress(bytes32(pool.data, RAYDIUM_CLMM_POOL_OBSERVATION_OFFSET)) !== accounts.observationState ||
@@ -1091,7 +1117,7 @@ export function verifyMimirNativeSourceObservation(input: Pick<MimirMonoRefreshC
       const sample = extractRaydiumClmmNativeTwapObservationSample({ observationState: observation!.data,
         expectedPoolState: addressBytes(poolAddress), currentTick, nowTimestamp: clockUnixTimestamp });
       if (source.adapterVersion === 1 && input.token2022MintAccount?.address !== tag77.accounts[10]?.address) fail();
-      nativePrice = computeRaydiumClmmNativeTwapPriceX64({ poolStateData: pool.data, sourceConfig: source, feedConfig: feed, sample,
+      nativePrice = computeRaydiumClmmNativeTwapPriceX64({ poolStateData: pool.data, sourceConfig: source, feedConfig: feed, sample, cluster: input.cluster,
         nowTimestamp: clockUnixTimestamp, ...(source.adapterVersion === 1 ? {
           token2022MintAccount: input.token2022MintAccount, token2022SelectedVaultAccount: input.token2022SelectedVaultAccount,
         } : {}) });
@@ -1126,7 +1152,7 @@ export function verifyMimirNativeSourceObservation(input: Pick<MimirMonoRefreshC
           accounts.observationState !== expectedObservation ||
           bytesAddress(readMeteoraDlmmPoolObservationKey(pool.data)) !== expectedObservation ||
           bins.some((address, index) => address !== binPdas[index]![0])) fail();
-      const sample = extractMeteoraDlmmNativeTwapSample({ oracleData: observation!.data, currentTimestamp: clockUnixTimestamp });
+      const sample = extractMeteoraDlmmNativeTwapSample({ oracleData: observation!.data, currentTimestamp: clockUnixTimestamp, cluster: input.cluster });
       nativePrice = computeMeteoraDlmmNativeTwapPriceX64({ poolStateData: pool.data, sourceConfig: source, feedConfig: feed, sample,
         nowTimestamp: clockUnixTimestamp, ...(source.adapterVersion === 1 ? { token2022MintAccount: input.token2022MintAccount,
           token2022SelectedVaultAccount: input.token2022SelectedVaultAccount } : {}) });
@@ -1217,11 +1243,10 @@ export function verifyMimirMonoPoolRefreshCore(input: MimirMonoRefreshCoreInput)
       const generation = input.temporalGeneration;
       const sourceProgram = generation?.sourceProgram;
       const sourceProgramData = generation?.sourceProgramData;
-      const expectedProgram = cpmmQuiet ? CPMM_PROGRAM_ADDRESS : DAMM_PROGRAM_ADDRESS;
-      const expectedProgramData = cpmmQuiet ? CPMM_PROGRAMDATA_ADDRESS : DAMM_PROGRAMDATA_ADDRESS;
+      const [expectedProgram, expectedProgramData] = mimirExecutableGenerationPins(input.cluster)[cpmmQuiet ? "cpmm" : "damm"];
       const generationValid = sourceProgram && sourceProgramData && (cpmmQuiet
-        ? verifyCpmmExecutableGeneration(sourceProgram, sourceProgramData)
-        : verifyDammExecutableGeneration(sourceProgram, sourceProgramData));
+        ? verifyCpmmExecutableGeneration(sourceProgram, sourceProgramData, input.cluster)
+        : verifyDammExecutableGeneration(sourceProgram, sourceProgramData, input.cluster));
       const expectedModuleLength = cpmmQuiet ? CPMM_QUIET_TEMPORAL_MODULE_V2.headerLen : SOURCE_TEMPORAL_MODULE_V1.headerLen;
       if (!temporalPda || !moduleAddress || moduleAddress !== temporalPda ||
           accounts.sourceProgram !== expectedProgram || accounts.sourceProgramData !== expectedProgramData ||
@@ -1379,7 +1404,7 @@ export function verifyMimirMonoPoolRefreshCore(input: MimirMonoRefreshCoreInput)
         ? postCpmmQuietModule !== null && postCpmmQuietModule.lastRefreshUnixTs > clockUnixTimestamp
         : postTemporal !== null && postTemporal.dammOnlyBTail.lastObservationUnixTs > clockUnixTimestamp;
       if (cpmmQuiet) raydiumCpmmPoolToken0IsBaseForFeed(pool.data, feed, source);
-      if (cpmmQuiet && (source.adapterVersion !== 0 || nativeProgram !== CPMM_PROGRAM_ADDRESS ||
+      if (cpmmQuiet && (source.adapterVersion !== 0 || nativeProgram !== mimirExecutableGenerationPins(input.cluster).cpmm[0] ||
           pool.data.length !== 637 || observation?.data.length !== 4_075 || observation.owner !== nativeProgram ||
           accounts.ammConfig === undefined || accounts.observationState !== expectedObservation ||
           bytesAddress(readRaydiumCpmmPoolAmmConfig(pool.data)) !== accounts.ammConfig ||
@@ -3376,12 +3401,13 @@ export function computeRaydiumClmmNativeTwapPriceX64(params: {
   token2022MintAccount?: Token2022ClmmAccount;
   token2022SelectedVaultAccount?: Token2022ClmmAccount;
   nowTimestamp?: bigint;
+  cluster?: MimirGenerationCluster;
 }): bigint {
   const data = new Uint8Array(params.poolStateData.buffer, params.poolStateData.byteOffset, params.poolStateData.byteLength);
   const { sourceConfig: source, feedConfig: feed, sample } = params;
   if (data.length !== 1_544 || !eqBytes(data.subarray(0, 8), RAYDIUM_CPMM_POOL_STATE_DISCRIMINATOR) ||
       source.adapterType !== SourceAdapterType.RaydiumClmm || !Number.isInteger(source.adapterVersion) ||
-      source.adapterVersion < 0 || source.adapterVersion > 1 || !eqBytes(source.programId, addressBytes(RAYDIUM_CLMM_PROGRAM)) ||
+      source.adapterVersion < 0 || source.adapterVersion > 1 || !eqBytes(source.programId, addressBytes(params.cluster === "devnet" ? RAYDIUM_CLMM_DEVNET_PROGRAM : RAYDIUM_CLMM_PROGRAM)) ||
       source.direction < 0 || source.direction > 1 || !eqBytes(feed.feedId, source.feedId) ||
       !eqBytes(feed.baseMint, source.baseMint) || !eqBytes(feed.quoteMint, source.quoteMint)) {
     throw new Error("InvalidRaydiumClmmSourceConfig");

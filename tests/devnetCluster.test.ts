@@ -7,9 +7,12 @@ import { decodeMimirBetaCaptureCandidate, mimirBetaCapturePoolCoreLayout, mimirB
 import { MIMIR_BETA_CLUSTER_TABLES, MIMIR_BETA_DEVNET_CUSDC_V2, mimirBetaVenueProgram } from "../src/beta/cluster.js";
 import { MIMIR_BETA_MPL_CORE_PROGRAM_ID, MIMIR_BETA_SYSTEM_PROGRAM_ID, validateMimirBetaDeployment } from "../src/beta/deployment.js";
 import { freshAdapterAccounts } from "../src/beta/live.js";
+import { discoverExactExistingPool } from "../src/liveRefresh.js";
 import { addressBytes, bytesAddress } from "../src/beta/bytes.js";
-import { isMimirAdmittedFeedCreationCollateralMint, isMimirAdmittedQuoteMint, isMimirClassicFeedQuoteMint,
+import { isMimirAdmittedFeedCreationCollateralMint, isMimirAdmittedQuoteMint, isMimirClassicFeedQuoteMint, SourceAdapterType,
   resolveMimirProgramProfile } from "../src/constants.js";
+import { mimirExecutableGenerationPins, mimirOrcaWhirlpoolsConfigAddress, mimirVenueDeploymentUnix, verifyCpmmExecutableGeneration,
+  verifyDammExecutableGeneration, verifyDlmmExecutableGeneration, verifyOrcaExecutableGeneration } from "../src/internal/nativeMonoRefreshCore.js";
 import { fixtureAddress, makeBetaCaptureFixture, type BetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
 
 const DEVNET_MIMIR = "4kxKWPhWUZMj1x2D2BaCBW9BfeBZ6po4WagfzkUCsAt4" as Address;
@@ -36,21 +39,23 @@ assert(isMimirAdmittedFeedCreationCollateralMint(new PublicKey("ADb8dPPZK2LU3BVy
 assert.equal(mimirBetaVenueProgram("devnet", "raydium-cpmm"), "DRaycpLY18LhpbydsBWbVJtxpNv9oXPgjRSfpF2bWpYb");
 assert.equal(mimirBetaVenueProgram("devnet", "raydium-clmm"), "DRayAUgENGQBKVaX8owNhgzkEDyoHTGVEGHVJT1E9pfH");
 assert.equal(mimirBetaVenueProgram("devnet", "orca-whirlpool"), "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc");
-for (const family of ["meteora-dlmm", "meteora-damm-v2", "raydium-amm-v4", "pumpswap"] as const) {
-  assert.equal(mimirBetaVenueProgram("devnet", family), null);
-}
+assert.equal(mimirBetaVenueProgram("devnet", "meteora-dlmm"), "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
+assert.equal(mimirBetaVenueProgram("devnet", "meteora-damm-v2"), "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG");
+for (const family of ["raydium-amm-v4", "pumpswap"] as const) assert.equal(mimirBetaVenueProgram("devnet", family), null);
 assert.equal(mimirBetaVenueProgram("mainnet-beta", "raydium-cpmm"), "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C");
 assert.equal(MIMIR_BETA_CLUSTER_TABLES.devnet.orcaWhirlpoolsConfig, "FcrweFY1G9HJAHG5inkGB6pKg1HZ6x9UC2WioAfWrGkR");
-assert.equal(MIMIR_BETA_CLUSTER_TABLES.devnet.twapMinCoverageBps, 1_000);
+assert.equal(MIMIR_BETA_CLUSTER_TABLES.devnet.twapMinCoverageBps, 9_000);
 assert.equal(MIMIR_BETA_CLUSTER_TABLES["mainnet-beta"].twapMinCoverageBps, 9_000);
 assert.equal(MIMIR_BETA_CLUSTER_TABLES.devnet.raydiumCpmmPoolStateLength, 637);
 const devnetDescriptors = mimirBetaCaptureScanDescriptors("devnet");
 const mainnetDescriptors = mimirBetaCaptureScanDescriptors();
-assert.deepEqual(new Set(devnetDescriptors.map((entry) => entry.family)), new Set(["orca-whirlpool", "raydium-clmm", "raydium-cpmm"]));
+assert.deepEqual(new Set(devnetDescriptors.map((entry) => entry.family)),
+  new Set(["meteora-damm-v2", "meteora-dlmm", "orca-whirlpool", "raydium-clmm", "raydium-cpmm"]));
 assert.deepEqual(mimirBetaCaptureScanDescriptors("localnet"), mainnetDescriptors);
 assert.deepEqual(mimirBetaCaptureScanDescriptors("mainnet-beta"), mainnetDescriptors);
 const devnetHashes = new Set(devnetDescriptors.map((entry) => entry.descriptorHash));
-assert(mainnetDescriptors.every((entry) => !devnetHashes.has(entry.descriptorHash)));
+assert.deepEqual(mainnetDescriptors.filter((entry) => devnetHashes.has(entry.descriptorHash)).map((entry) => entry.family).sort(),
+  ["meteora-damm-v2", "meteora-dlmm"]);
 assert.equal(devnetDescriptors.find((entry) => entry.family === "raydium-cpmm")!.allocationSize, 637);
 
 // Devnet discovery: CPMM with a cUSDC v2 quote, an Orca feed, and a K=2 cohort.
@@ -90,6 +95,10 @@ const orcaOnly = await createInjectedPoolDiscovery(config("devnet", [orca])).sea
 assert.equal(orcaOnly.recommendedPools.length, 1);
 const orcaPool = orcaOnly.recommendedPools[0]! as MimirBetaEligiblePool;
 assert(orcaPool.readPlan.auxiliary.some((node) => node.role === "whirlpools-config" && node.address === "FcrweFY1G9HJAHG5inkGB6pKg1HZ6x9UC2WioAfWrGkR"));
+const dlmm = await makeBetaCaptureFixture("meteora-dlmm", { cluster: "devnet", seed: 81, baseMint, quoteMint: MIMIR_BETA_DEVNET_CUSDC_V2 });
+const dlmmOnly = await createInjectedPoolDiscovery(config("devnet", [dlmm])).searchSpotPools(pair);
+assert.deepEqual(dlmmOnly.recommendedPools.map((pool) => [pool.family, pool.programId]),
+  [["meteora-dlmm", "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"]]);
 const composite = await createInjectedPoolDiscovery(config("devnet", [cpmm, orca])).searchSpotPools(pair);
 assert.deepEqual(composite.recommendedPools.map((pool) => pool.family).sort(), ["orca-whirlpool", "raydium-cpmm"]);
 
@@ -104,6 +113,12 @@ assert.throws(() => createInjectedPoolDiscovery(config("mainnet-beta", [cpmm], "
 assert.throws(() => createInjectedPoolDiscovery(config("devnet", [cpmm], "mainnet-beta")), /complete exact exported family descriptor set/);
 const mainnetAmm = await makeBetaCaptureFixture("raydium-amm-v4", { seed: 71 });
 assert.throws(() => createInjectedPoolDiscovery(config("devnet", [mainnetAmm], "mainnet-beta")), /complete exact exported family descriptor set/);
+const mainnetPump = await makeBetaCaptureFixture("pumpswap", { seed: 72 });
+assert.throws(() => createInjectedPoolDiscovery(config("devnet", [mainnetPump], "mainnet-beta")), /complete exact exported family descriptor set/);
+const devnetProfile = resolveMimirProgramProfile({ cluster: "devnet" } as never);
+for (const adapterType of [SourceAdapterType.RaydiumAmmV4, SourceAdapterType.PumpSwap])
+  await assert.rejects(() => discoverExactExistingPool({} as never, devnetProfile, { adapterType, poolOrMarket: PublicKey.default.toBase58(),
+    programId: PublicKey.default.toBase58() } as never, "confirmed"), /MimirSourceFamilyUnavailableOnCluster/);
 await assert.rejects(() => createInjectedPoolDiscovery(config("devnet", [{ ...cpmm,
   poolAccount: { ...cpmm.poolAccount, owner: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C" as Address } }])).searchSpotPools(pair),
   /UNKNOWN_CAPTURE_ALLOCATION/);
@@ -112,5 +127,30 @@ await assert.rejects(() => decodeMimirBetaCaptureCandidate({ ...orca.input,
   accounts: orca.input.accounts.map((row, index) => index === 0 ? { ...row, data: mainnetConfigData } : row) }));
 const devnetOrcaOnMainnet = mainnetDescriptors.find((entry) => entry.family === "orca-whirlpool")!;
 await assert.rejects(() => decodeMimirBetaCaptureCandidate({ ...orca.input, descriptor: devnetOrcaOnMainnet }));
+
+// Venue executable-generation pins: devnet pins on devnet, mainnet pins elsewhere.
+const generationShells = (pin: readonly [string, string, bigint]) => {
+  const program = new Uint8Array(36); program[0] = 2; program.set(addressBytes(pin[1] as Address), 4);
+  const data = new Uint8Array(45); data[0] = 3; new DataView(data.buffer).setBigUint64(4, pin[2], true);
+  const loader = "BPFLoaderUpgradeab1e11111111111111111111111" as Address;
+  return [{ address: pin[0] as Address, owner: loader, executable: true, data: program },
+    { address: pin[1] as Address, owner: loader, executable: false, data }] as const;
+};
+const devnetPins = mimirExecutableGenerationPins("devnet"), mainnetPins = mimirExecutableGenerationPins("mainnet");
+assert.deepEqual(devnetPins.cpmm, ["DRaycpLY18LhpbydsBWbVJtxpNv9oXPgjRSfpF2bWpYb", "3KvTa2fYhMxMZNfHho5oX34yLQLwRauoU2JScBkugvXF", 498_629_438n]);
+assert.deepEqual(devnetPins.orca, ["whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc", "CtXfPzz36dH5Ws4UYKZvrQ1Xqzn42ecDW6y8NKuiN8nD", 439_560_432n]);
+assert.deepEqual(devnetPins.dlmm, ["LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", "HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu", 466_305_525n]);
+assert.deepEqual(devnetPins.damm, ["cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG", "AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH", 503_166_267n]);
+assert.equal(mimirExecutableGenerationPins("localnet"), mainnetPins);
+assert.deepEqual(mimirVenueDeploymentUnix("devnet"), { orca: 1_770_107_735n, dlmm: 1_780_277_719n });
+assert.deepEqual(mimirVenueDeploymentUnix("mainnet"), { orca: 1_787_102_934n, dlmm: 1_780_470_187n });
+assert.equal(mimirOrcaWhirlpoolsConfigAddress("devnet"), "FcrweFY1G9HJAHG5inkGB6pKg1HZ6x9UC2WioAfWrGkR");
+assert.equal(mimirOrcaWhirlpoolsConfigAddress("mainnet"), MIMIR_BETA_ORCA_WHIRLPOOLS_CONFIG_MAINNET);
+for (const [verify, key] of [[verifyCpmmExecutableGeneration, "cpmm"], [verifyOrcaExecutableGeneration, "orca"],
+  [verifyDlmmExecutableGeneration, "dlmm"], [verifyDammExecutableGeneration, "damm"]] as const) {
+  const devnet = generationShells(devnetPins[key]), mainnet = generationShells(mainnetPins[key]);
+  assert(verify(...devnet, "devnet") && verify(...mainnet) && verify(...mainnet, "localnet"));
+  assert(!verify(...devnet) && !verify(...devnet, "localnet") && !verify(...mainnet, "devnet"));
+}
 
 console.log("devnet cluster tests passed");

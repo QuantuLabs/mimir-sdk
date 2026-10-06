@@ -388,6 +388,7 @@ async function loadGlobalContext(args: {
     assertMimirBetaSourceAdapterVersions({ registry, sources: args.selectedSourceBindings });
   }
   assertMimirBetaActiveCreationContext({ registry, admin });
+  if (deployment.cluster === "devnet" && !admin.collateralRequired) betaError("ACCOUNT_MALFORMED", "admin collateral is required on devnet", admin.address);
   for (const programId of [deployment.mimirProgramId, deployment.tokenProgramId, deployment.systemProgramId]) {
     const program = map.get(programId);
     if (!program) betaError("CREATION_CONTEXT_REQUIRED", "executable program account missing", programId);

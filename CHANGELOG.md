@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.9
+
+- Includes the 0.3.8 planning work: plan-session prefetch, one blockhash per plan, memoized PDAs, concurrent composite
+  components, and the optional `MimirPlanningReuse` API (`recentBlockhash`, `prefetchedAccounts`).
+- Devnet cluster. `MimirCluster`/`MimirBetaCluster` accept `"devnet"`, with the table the devnet program build checks:
+  CPMM `DRaycpLY…` and CLMM `DRayAUgE…`; Orca, DLMM and DAMM v2 on their mainnet program ids; Orca WhirlpoolsConfig
+  `FcrweFY1…`; quotes SOL and cUSDC v2/v1 (classic: cUSDC v2/v1); collateral COLA `ADb8…`; retained-bucket TWAP minimum
+  coverage 9,000 bps. Raydium AMM v4 and PumpSwap fail closed on devnet in discovery, creation and refresh
+  (`MimirSourceFamilyUnavailableOnCluster`).
+- Venue executable-generation pins and deployment times are per cluster (`mimirExecutableGenerationPins`,
+  `mimirVenueDeploymentUnix`): devnet CPMM ProgramData `3KvTa2…` at slot 498,629,438, Orca slot 439,560,432 / unix
+  1,770,107,735, DLMM slot 466,305,525 / unix 1,780,277,719, DAMM v2 slot 503,166,267. Devnet proofs verify against
+  these and fail closed against mainnet pins, and the reverse.
+- Devnet creation contexts refuse an admin config with `collateral_required = 0`, as the program does.
+- Mainnet and localnet are unchanged: same descriptors, plans and instruction hashes as 0.3.8.
+
 ## 0.3.8
 
 - Planning makes fewer RPC round trips with the same instructions. `createMimirRefreshGroupBuilder` and

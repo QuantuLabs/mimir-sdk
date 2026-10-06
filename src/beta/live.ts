@@ -837,6 +837,7 @@ async function prepareMimirBetaLiveRefreshInternal(
           betaError("SIMULATION_FAILED", "strong OnlyB witness missing from simulation") }) : null;
       verifyMimirMonoPoolRefreshCore({
         programId: program, payer, feedId: addressBytes(feedId), twapVersion: 0,
+        cluster: dependencies.deployment.cluster === "mainnet-beta" ? "mainnet" : dependencies.deployment.cluster,
         simulationContextSlot: simulated.simulation.contextSlot,
         tag77: instructions[0]!,
         ...(selected.creation.adapterType === MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE
