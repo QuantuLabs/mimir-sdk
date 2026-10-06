@@ -1370,7 +1370,7 @@ export function encodeCompositeFeedConfigHeader(
   assertPriceExponent(args.priceExponent, "InvalidCompositeFeedConfig");
   const quoteMint = new PublicKey(args.quoteMint);
   const cluster = args.cluster;
-  if (cluster !== "mainnet" && cluster !== "localnet") {
+  if (cluster !== "mainnet" && cluster !== "localnet" && cluster !== "devnet") {
     throw new Error("MissingCompositeCluster");
   }
   if (!isMimirAdmittedQuoteMint(quoteMint, cluster)) {

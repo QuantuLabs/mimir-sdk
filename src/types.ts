@@ -255,7 +255,7 @@ export interface CreateCompositeFeedConfigV1Args {
   creator: Bytes32;
   quoteMint: Bytes32;
   solConversionSourceConfig?: Bytes32;
-  cluster: "mainnet" | "localnet";
+  cluster: "mainnet" | "localnet" | "devnet";
   priceExponent: number;
   maxSnapshotAgeSlots: number;
   maxComponentSnapshotAgeSlots: number;

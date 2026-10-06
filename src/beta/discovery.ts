@@ -181,8 +181,8 @@ const FAMILY = {
   "meteora-damm-v2": { adapterType: 7, priority: "production-priority", variants: ["direct"], creationVariant: "direct", group: 3, roles: ["base-vault", "quote-vault", "pool"] },
 } as const;
 
-async function layoutHash(family: MimirBetaSourceFamily): Promise<string> {
-  const payload = mimirBetaCaptureScanDescriptors()
+async function layoutHash(family: MimirBetaSourceFamily, cluster: MimirBetaCluster): Promise<string> {
+  const payload = mimirBetaCaptureScanDescriptors(cluster)
     .filter((descriptor) => descriptor.family === family)
     .map((descriptor) => Object.fromEntries(Object.entries(descriptor).filter(([, value]) => value !== undefined)));
   return domainHash("MIMIR_BETA_POOL_LAYOUT_V1\0", canonicalJson(payload as never));
@@ -330,7 +330,7 @@ async function evidenceHash(args: {
 }): Promise<string> {
   const identity = {
     cluster: args.cluster,
-    layoutHash: await layoutHash(args.candidate.family),
+    layoutHash: await layoutHash(args.candidate.family, args.cluster),
     family: args.candidate.family,
     descriptorId: args.candidate.descriptorId,
     descriptorHash: args.candidate.descriptorHash,
@@ -911,8 +911,8 @@ type AdmittedDiscoverySource = Readonly<{
   scan: MimirBetaPoolDiscoverySource["scan"];
 }>;
 
-function canonicalLayoutsForFamily(family: MimirBetaSourceFamily): readonly PoolCoreLayout[] {
-  const expected = mimirBetaCaptureScanDescriptors().filter((descriptor) => descriptor.family === family)
+function canonicalLayoutsForFamily(family: MimirBetaSourceFamily, cluster: MimirBetaCluster): readonly PoolCoreLayout[] {
+  const expected = mimirBetaCaptureScanDescriptors(cluster).filter((descriptor) => descriptor.family === family)
     .map(mimirBetaCapturePoolCoreLayout).sort((left, right) => left.accountSize - right.accountSize);
   return deepFreeze(parsedSnapshot(expected, "canonical discovery source layouts", {
     maxDepth: 3, maxObjects: 13, maxProperties: 75, maxArrayLength: 3, maxArrayItems: 6,
@@ -933,13 +933,13 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
   const sourceInputs = denseArrayValues(configValues.sources, "discovery sources");
   const getContext = configValues.getContext as CreateInjectedPoolDiscoveryConfig["getContext"];
   const loadCapturePlanAccounts = configValues.loadCapturePlanAccounts as CreateInjectedPoolDiscoveryConfig["loadCapturePlanAccounts"];
-  if (!(cluster === "localnet" || cluster === "mainnet-beta") || typeof evidenceTtlSlots !== "bigint" ||
+  if (!(cluster === "localnet" || cluster === "devnet" || cluster === "mainnet-beta") || typeof evidenceTtlSlots !== "bigint" ||
     evidenceTtlSlots < 0n || !Array.isArray(sourceInputs) || Object.getPrototypeOf(sourceInputs) !== Array.prototype ||
     sourceInputs.length < 1 || sourceInputs.length > 7 || typeof getContext !== "function" || typeof loadCapturePlanAccounts !== "function" ||
     !Number.isSafeInteger(maxScanResultsPerFamily) || maxScanResultsPerFamily < 1) {
     betaError("INVALID_ARGUMENT", "discovery bounds invalid");
   }
-  const descriptors = mimirBetaCaptureScanDescriptors();
+  const descriptors = mimirBetaCaptureScanDescriptors(cluster);
   const families = new Set<MimirBetaSourceFamily>();
   const sources = sourceInputs.map((untrusted): AdmittedDiscoverySource => {
     const sourceValues = dataRecord(untrusted, ["layouts", "loadProgram", "scan"], "discovery source");
@@ -965,7 +965,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
       betaError("INVALID_ARGUMENT", "discovery source must use the complete exact exported family descriptor set");
     }
     families.add(family);
-    return Object.freeze({ layouts: canonicalLayoutsForFamily(family), loadProgram, scan });
+    return Object.freeze({ layouts: canonicalLayoutsForFamily(family, cluster), loadProgram, scan });
   });
   Object.freeze(sources);
   const receiver = Object.freeze({ cluster, evidenceTtlSlots, maxScanResultsPerFamily,
@@ -1222,7 +1222,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
           adapterType: spec.adapterType,
           priority: spec.priority,
           programId: layout.programId as Address,
-          layoutHash: await layoutHash(layout.family),
+          layoutHash: await layoutHash(layout.family, cluster),
           supportedBindingVariants: spec.variants,
         };
       }));

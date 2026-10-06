@@ -11,7 +11,7 @@ import {
 import { MIMIR_SAMPLED_SOURCE_ADAPTERS } from "../internal/sampledTemporalCore.js";
 import { addressBytes, base64, bytesAddress, bytesEqual, canonicalJson, domainHash, fromBase64, hex, sha256, utf8 } from "./bytes.js";
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
-import { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan, mimirBetaCaptureScanDescriptors } from "./capture.js";
+import { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan, mimirBetaAllCaptureScanDescriptors } from "./capture.js";
 import { decodeMimirBetaRegistryContext } from "./context.js";
 import { mimirBetaEligiblePoolConditions, type MimirBetaEligiblePool, type MimirBetaPoolDiscovery } from "./discovery.js";
 import { MIMIR_COND } from "../liveness.js";
@@ -292,7 +292,7 @@ export async function freshDynamicAccounts(pool: MimirBetaEligiblePool, rows: Re
     return account;
   });
   if (!captureAlreadyRevalidated || captureRows.some((account) => account === null)) {
-    const descriptors = mimirBetaCaptureScanDescriptors().filter((entry) =>
+    const descriptors = mimirBetaAllCaptureScanDescriptors().filter((entry) =>
       entry.descriptorId === pool.descriptorId && entry.descriptorHash === pool.descriptorHash);
     if (descriptors.length !== 1) betaError("PLAN_STALE", "live-refresh capture descriptor is no longer exact", pool.pool);
     await decodeMimirBetaCaptureCandidate({ descriptor: descriptors[0]!, pair: { baseMint: pool.baseMint, quoteMint: pool.quoteMint },
@@ -464,7 +464,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     const context = { observedSlot: coherent.slot, observedUnixTimestamp: clockView.getBigInt64(32, true) };
     pools = pools.map((pool) => {
       if (pool.creation.adapterType !== 0 && pool.creation.adapterType !== 1 && pool.creation.adapterType !== 3) return pool;
-      const descriptors = mimirBetaCaptureScanDescriptors().filter((entry) =>
+      const descriptors = mimirBetaAllCaptureScanDescriptors().filter((entry) =>
         entry.descriptorId === pool.descriptorId && entry.descriptorHash === pool.descriptorHash);
       if (descriptors.length !== 1) betaError("PLAN_STALE", "live-refresh capture descriptor is no longer exact", pool.pool);
       const primary = rows.get(pool.pool) ?? betaError("PLAN_STALE", "live-refresh pool is missing", pool.pool);

@@ -104,7 +104,7 @@ import {
   decodeMimirBetaCaptureCandidate,
   deriveMimirBetaCaptureReadPlan,
   mimirBetaCapturePoolCoreLayout,
-  mimirBetaCaptureScanDescriptors,
+  mimirBetaCaptureScanDescriptors, mimirBetaAllCaptureScanDescriptors,
 } from "./beta/capture.js";
 import { createInjectedPoolDiscovery, type MimirBetaEligiblePool, type MimirBetaInjectedPoolDiscovery,
   type MimirBetaPoolDiscovery } from "./beta/discovery.js";
@@ -3820,7 +3820,7 @@ export async function discoverExactExistingPool(
   if (!family) throw new Error("MimirExistingNativeFeedRequiresOneAuthenticatedSource");
   const pool = new PublicKey(source.poolOrMarket);
   const program = new PublicKey(source.programId);
-  const descriptors = mimirBetaCaptureScanDescriptors().filter((entry) => entry.family === family);
+  const descriptors = mimirBetaCaptureScanDescriptors(profile.cluster === "mainnet" ? "mainnet-beta" : profile.cluster).filter((entry) => entry.family === family);
   const serializedLayouts = canonicalJson(descriptors.map(mimirBetaCapturePoolCoreLayout).map((layout) =>
     Object.fromEntries(Object.entries(layout).filter(([, value]) => value !== undefined))) as never);
   const accountAt = async (key: PublicKey) => {
@@ -4380,7 +4380,7 @@ async function buildExistingMultiSourcePlan(
   const mutable = new Set([pdas.snapshot[0], ...(mixed ? [] : [pdas.twap[0]]), clockAddress,
     ...artifacts.artifacts.map(artifact => artifact.sourceRing), ...loaded.mixedTemporal.flatMap(entry => entry ? [entry.module[0]] : [])]);
   const captureIdentity = async (pool: (typeof pools)[number], plan: (typeof pools)[number]["readPlan"], at: typeof before) => {
-    const descriptor = mimirBetaCaptureScanDescriptors().find(entry =>
+    const descriptor = mimirBetaAllCaptureScanDescriptors().find(entry =>
       entry.descriptorId === pool.descriptorId && entry.descriptorHash === pool.descriptorHash) ?? invalid();
     const candidate = await decodeMimirBetaCaptureCandidate({ descriptor, pair: { baseMint: pool.baseMint, quoteMint: pool.quoteMint },
       context: plan.context, expectedPlan: plan, accounts: plan.allAddresses.map(value => at(value)) }).catch(invalid);
@@ -4407,7 +4407,7 @@ async function buildExistingMultiSourcePlan(
     const observations = new Set(loaded.adapterAccounts.map((accounts, index) =>
       address(accounts.at(sourceConfigs[index]!.adapterType === 3 ? -3 : -1)!.toString())));
     if (execution) for (const pool of pools) {
-      const descriptor = mimirBetaCaptureScanDescriptors().find(entry =>
+      const descriptor = mimirBetaAllCaptureScanDescriptors().find(entry =>
         entry.descriptorId === pool.descriptorId && entry.descriptorHash === pool.descriptorHash) ?? invalid();
       const plan = deriveMimirBetaCaptureReadPlan({ descriptor, primary: after(pool.pool),
         pair: { baseMint: pool.baseMint, quoteMint: pool.quoteMint },

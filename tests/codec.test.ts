@@ -2612,7 +2612,7 @@ assert.equal(
   resolveMimirProgramProfile({ cluster: "localnet", programId: OLD_LEGACY_PROGRAM_ID }).name,
   "custom",
 );
-assert.throws(() => resolveMimirProgramProfile({ cluster: "devnet" as never }));
+assert.throws(() => resolveMimirProgramProfile({ cluster: "testnet" as never }));
 for (const oldProgramId of [OLD_DEVNET_PROGRAM_ID, OLD_LEGACY_PROGRAM_ID]) {
   const oldProgramError = Object.assign(new Error("custom program error: 0x3a"), {
     logs: [`Program ${oldProgramId.toBase58()} failed: custom program error: 0x3a`],
