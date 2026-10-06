@@ -452,3 +452,60 @@ console.log("refreshPlanner tests passed");
   assert.deepEqual(r.refreshOnlyStage, [{ programAddress: program, data: Uint8Array.of(77, 1), accounts: [{ address: payer, isSigner: true, isWritable: true }] }]);
   console.log("sampled warming readiness tests passed");
 }
+
+// Planning reuse: one blockhash per plan, the caller's blockhash is used.
+{
+  const calls = { blockhash: 0, simulate: 0 };
+  const rpc = {
+    getLatestBlockhash: () => ({ send: async () => { calls.blockhash++; return { value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1n } }; } }),
+    simulateTransaction: () => ({ send: async () => { calls.simulate++; return { value: { err: null, unitsConsumed: 1000n, logs: [] } }; } }),
+  } as never;
+  const composite: MimirRefreshGroup = { updates: keys(5).map(() => unit([ix(77, keys(14))])), publish: unit([ix(65, keys(12))], 150_000),
+    check: { ...check, kind: "composite-csp" }, ageLimits: { maxSnapshotAgeSlots: 2, maxComponentSnapshotAgeSlots: 6 } };
+  const seen: unknown[] = [];
+  const builder = async (_: unknown, reuse?: unknown) => { seen.push(reuse); return composite; };
+  const args = { programId: program, payer, target: { kind: "composite", compositeConfig: key() }, consumer: consumer(keys(20), 1200), buildRefreshGroup: builder } as const;
+  const withRpc = await planMimirRefresh({ ...args, rpc });
+  assert.equal(calls.blockhash, 1);
+  const bounded = await planMimirRefresh(args);
+  if (withRpc.mode !== "split-publish-in-consumer" || bounded.mode !== "split-publish-in-consumer") throw new Error("unexpected mode");
+  assert.deepEqual([withRpc.consumerPrefix, withRpc.refreshTransactions.map((t) => t.instructions)], [bounded.consumerPrefix, bounded.refreshTransactions.map((t) => t.instructions)]);
+  const recentBlockhash = { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 9n };
+  await planMimirRefresh({ ...args, rpc, recentBlockhash });
+  assert.equal(calls.blockhash, 1);
+  assert.deepEqual(seen, [undefined, undefined, { recentBlockhash }]);
+  console.log("planning reuse tests passed");
+}
+
+// Plan session: learned program-owned accounts are served from one coherent read; sysvars and foreign accounts stay live.
+{
+  const { mimirPlanSession } = await import("../src/planSession.js");
+  const owner = new PublicKey(program), foreign = PublicKey.unique(), cfg = PublicKey.unique(), pool = PublicKey.unique();
+  const clock = new PublicKey("SysvarC1ock11111111111111111111111111111111");
+  const reads: string[] = [];
+  const info = (k: PublicKey) => ({ data: Buffer.from([k.toBytes()[0]!]), owner: k.equals(pool) ? foreign : owner, executable: false, lamports: 1 });
+  const connection = {
+    getAccountInfoAndContext: async (k: PublicKey) => { reads.push("one:" + k.toBase58()); return { context: { slot: 5 }, value: info(k) }; },
+    getAccountInfo: async function (this: { getAccountInfoAndContext(k: PublicKey): Promise<{ value: unknown }> }, k: PublicKey) { return (await this.getAccountInfoAndContext(k)).value; },
+    getMultipleAccountsInfoAndContext: async (ks: PublicKey[]) => { reads.push("many:" + ks.length); return { context: { slot: 6 }, value: ks.map(info) }; },
+    getLatestBlockhash: async () => { reads.push("blockhash"); return { blockhash: "h", lastValidBlockHeight: 1 }; },
+  } as never;
+  const run = async () => {
+    const s = mimirPlanSession(connection, { programId: owner, commitment: "confirmed", key: "t" });
+    assert.equal(mimirPlanSession(s, { programId: owner, commitment: "confirmed", key: "other" }), s);
+    for (const k of [cfg, pool, clock, cfg]) assert.deepEqual((await s.getAccountInfo(k, "confirmed"))!.data, info(k).data);
+    await s.getLatestBlockhash("confirmed"); await s.getLatestBlockhash("confirmed");
+  };
+  await run();
+  assert.deepEqual(reads.splice(0), ["one:" + cfg.toBase58(), "one:" + pool.toBase58(), "one:" + clock.toBase58(), "one:" + cfg.toBase58(), "blockhash"]);
+  await run();
+  assert.deepEqual(reads.splice(0), ["many:1", "one:" + pool.toBase58(), "one:" + clock.toBase58(), "blockhash"]);
+  const s = mimirPlanSession(connection, { programId: owner, commitment: "confirmed", key: "u", recentBlockhash: { blockhash: "x", lastValidBlockHeight: 2n },
+    prefetchedAccounts: new Map([[cfg.toBase58(), { data: Uint8Array.of(7), slot: 9n, owner: program }], [pool.toBase58(), { data: Uint8Array.of(8), slot: 8n, owner: program }]]) });
+  assert.deepEqual((await s.getAccountInfo(cfg, "confirmed"))!.data, Buffer.from([7]));
+  assert.equal((await s.getAccountInfoAndContext(cfg, { commitment: "confirmed", minContextSlot: 10 })).context.slot, 5);
+  assert.deepEqual((await s.getAccountInfo(pool, "confirmed"))!.data, info(pool).data);
+  assert.equal((await s.getLatestBlockhash("confirmed")).blockhash, "x");
+  assert.deepEqual(reads.splice(0), ["one:" + cfg.toBase58(), "one:" + pool.toBase58()]);
+  console.log("plan session tests passed");
+}

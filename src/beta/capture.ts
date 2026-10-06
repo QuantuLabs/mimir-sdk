@@ -1,8 +1,8 @@
 import {
   address,
-  getProgramDerivedAddress,
   type Address,
 } from "@solana/kit";
+import { getProgramDerivedAddressCached } from "./pdaMemo.js";
 import { sha256 as sha256Sync } from "@noble/hashes/sha256";
 import {
   Q64,
@@ -815,7 +815,7 @@ export function deriveMimirBetaCaptureReadPlan(input: Readonly<{
 }
 
 async function requirePda(programId: Address, seeds: readonly Uint8Array[], expected: Address): Promise<void> {
-  const [derived] = await getProgramDerivedAddress({ programAddress: programId, seeds: [...seeds] });
+  const [derived] = await getProgramDerivedAddressCached(programId, seeds);
   if (derived !== expected) betaError("PDA_MISMATCH", "capacity account PDA mismatch", expected);
 }
 
@@ -998,7 +998,7 @@ async function decodeRaydiumCpmm(
   requireDiscriminator(observationData, Uint8Array.of(122, 174, 197, 53, 129, 9, 165, 132), observation);
   if (observationData[8] === 0 || key(observationData, 11) !== pool) fail("invalid CPMM observation state", observation);
   await requirePda(program, [utf8("observation"), addressBytes(pool)], observation);
-  const [authority] = await getProgramDerivedAddress({ programAddress: program, seeds: [utf8("vault_and_lp_mint_auth_seed")] });
+  const [authority] = await getProgramDerivedAddressCached(program, [utf8("vault_and_lp_mint_auth_seed")]);
   const feeTotal = (offsets: readonly number[]): bigint => {
     const total = offsets.reduce((sum, offset) => sum + u64(data, offset), 0n);
     if (total > U64_MAX) fail("CPMM fee counter overflow", pool); return total;
@@ -1509,7 +1509,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
       depth = decoded.depth; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64; conditions |= decoded.conditions; break;
     }
     case "meteora-damm-v2": {
-      const [derived] = await getProgramDerivedAddress({ programAddress: programId, seeds: [utf8("pool_authority")] });
+      const [derived] = await getProgramDerivedAddressCached(programId, [utf8("pool_authority")]);
       if (derived !== DAMM_V2_AUTHORITY) fail("DAMM-v2 authority constant mismatch", pool);
       authority = derived; depth = cpAmmDepth(data, baseIsA); break;
     }

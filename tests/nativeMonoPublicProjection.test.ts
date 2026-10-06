@@ -56,7 +56,7 @@ const compositeSnapshot = (componentCount: number) => {
   return data;
 };
 
-// N98 fixed-E math exercises real existing native fingerprint openings, independently of public authority.
+// Fixed-E math exercises real existing native fingerprint openings, independently of public authority.
 {
   const { projectMimirMixedBoundedV1: project } = await import("../src/internal/mixedBoundedCore.js");
   const { computeRaydiumCpmmNativeBoundedFingerprint: v2 } = await import("../src/internal/nativeMonoRefreshCore.js");
@@ -1539,7 +1539,9 @@ const connection = {
     rpcTrace?.push({ method: "getMultipleAccountsInfoAndContext", commitment: config.commitment, minContextSlot: config.minContextSlot,
       addresses: keys.map((key) => key.toBase58()) });
     return { context: { slot: Number(contextSlot - 1n) },
-      value: keys.map((key) => { const row = preBankRow(address(key.toBase58())); return row ? web3(row) : null; }) };
+      value: keys.map((key) => { const row = preBankRow(address(key.toBase58())); if (!row) return null;
+        if (row.address !== ordinaryDerivationSource) return web3(row);
+        const data = Uint8Array.from(row.data); data[SOURCE_OFFSETS.adapterType] = 0; return web3({ ...row, data }); }) };
   },
   getSlot: async (commitment: unknown) => {
     rpcTrace?.push({ method: "getSlot", commitment }); return Number(contextSlot - 1n);
@@ -1798,7 +1800,7 @@ await assert.rejects(buildMimirExistingFeedLiveRefreshEnvelope({ connection, com
   /MimirCommitmentUnsupported/);
 
 
-// N79 F1–F4: complete public-envelope fixtures use real discovery, compilation and post-state verification.
+// Complete public-envelope fixtures use real discovery, compilation and post-state verification.
 let lastF1: any = null;
 async function correctedMultiEnvelope(options: { kind5NotReady?: boolean; cpmmWarming?: boolean; cpmmReadySpan?: bigint; economicEmptyBin?: boolean; pausedProbe?: "degraded" | "fresh"; requireFrontierRecordEligible?: boolean; noop?: boolean; changed?: boolean; quorum?: number;
   mixed?: boolean; bounded?: boolean; unmatchedRoot?: boolean; reserveV3?: 1 | 4; v3Negative?: "db" | "dbDecrease" | "version" | "mode" | "layout" | "compounding" | "anchorGeneration"; clmmClock?: { prepared: bigint; executed: bigint; token2022?: boolean; expiry?: bigint; wrongBinding?: "mint" | "base" | "multiplier" }; historicalTwap?: boolean; mixedPredecessor?: boolean; boundedNegative?: "context" | "generation" | "module" | "clock" | "price" | "cap" | "cas" | "stale61" | "span119" | "warming";
@@ -2777,13 +2779,13 @@ for (const routeable of [false, true]) {
   }
   console.log("N271 DLMM V1 mixed-bounded PASS variant=" + (routeable ? "ROUTEABLE" : "DIRECT"));
 }
-// N462-F1: initial-only ProgramData authority forgery rejects; coherent generation changes remain valid.
+// Initial-only ProgramData authority forgery rejects; coherent generation changes remain valid.
 {
   const dlmm = { bounded: true, dlmm: { routeable: false, v1: true }, execution: true } as const;
   await assert.rejects(correctedMultiEnvelope({ ...dlmm, dlmmUpgradeAuthority: "before" }), /InvalidMimirMultiSourceRefreshCohort/);
   await correctedMultiEnvelope({ ...dlmm, dlmmUpgradeAuthority: "all" });
   assert.equal(lastSourceApprovalIdentities[0]!.generationPolicies[0]![5]![1]?.toBase58(), new PublicKey(new Uint8Array(32).fill(7)).toBase58());
-  console.log("N462-F1 initial-only authority forgery rejected; coherent DLMM authority change captured");
+  console.log("initial-only authority forgery rejected; coherent DLMM authority change captured");
 }
 await assert.rejects(correctedMultiEnvelope({ bounded: true, dlmm: { routeable: true, v1: true, v0Domain: true } }), /InvalidMimirMultiSourceRefreshCohort/);
 await assert.rejects(correctedMultiEnvelope({ bounded: true, corruptRoot: true, dlmm: { routeable: true, v1: true } }), /InvalidMimirMultiSourceRefreshCohort/);

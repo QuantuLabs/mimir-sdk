@@ -1,0 +1,106 @@
+import { PublicKey, type AccountInfo, type BlockhashWithExpiryBlockHeight, type Commitment, type Connection } from "@solana/web3.js";
+import { getMultipleAccountsInfoAndContextChunked } from "./chunkedAccounts.js";
+import type { MimirPlanningReuse, MimirPrefetchedAccount } from "./beta/refreshPlanner.js";
+
+export type { MimirPlanningReuse, MimirPrefetchedAccount };
+
+type Served = { slot: number; info: AccountInfo<Buffer> | null };
+type SessionConnection = Connection & { readonly [SESSION]: true };
+
+const SESSION = Symbol("mimirPlanSession");
+const learned = new Map<string, Set<string>>();
+const SYSVAR_PREFIX = "Sysvar";
+
+function remember(key: string, address: string): void {
+  let set = learned.get(key);
+  if (!set) {
+    if (learned.size >= 256) learned.clear();
+    set = new Set();
+    learned.set(key, set);
+  }
+  set.add(address);
+}
+
+function copy(info: AccountInfo<Buffer> | null): AccountInfo<Buffer> | null {
+  return info && { ...info, data: Buffer.from(info.data) };
+}
+
+function prefetchedInfo(entry: MimirPrefetchedAccount): AccountInfo<Buffer> {
+  return { data: Buffer.from(entry.data), owner: new PublicKey(entry.owner), executable: entry.executable ?? false,
+    lamports: Number(entry.lamports ?? 0) };
+}
+
+function plainCommitment(config: unknown, commitment: Commitment): boolean {
+  if (config === undefined || config === commitment) return true;
+  if (!config || typeof config !== "object") return false;
+  const { commitment: value, minContextSlot, ...rest } = config as { commitment?: Commitment; minContextSlot?: number };
+  return value === commitment && Object.keys(rest).length === 0 && (minContextSlot === undefined || typeof minContextSlot === "number");
+}
+
+/**
+ * A per-plan view of `connection`: program-owned and executable accounts this target read last time are fetched in one
+ * coherent read and served to single-account reads; one blockhash serves every simulation. Sysvars and other accounts stay live.
+ */
+export function mimirPlanSession(connection: Connection, args: Readonly<{ programId: PublicKey; commitment: Commitment; key: string }> & MimirPlanningReuse): Connection {
+  if ((connection as Partial<SessionConnection>)[SESSION]) return connection;
+  const program = args.programId.toBase58();
+  const learnKey = `${program}|${args.commitment}|${args.key}`;
+  const base = connection;
+  const served = new Map<string, Served>();
+  const provided = args.prefetchedAccounts ? [...args.prefetchedAccounts] : [];
+  const floor = provided.reduce((max, [, entry]) => entry.slot > max ? entry.slot : max, -1n);
+  for (const [address, entry] of provided) {
+    if (entry.slot === floor && !address.startsWith(SYSVAR_PREFIX)) served.set(address, { slot: Number(entry.slot), info: prefetchedInfo(entry) });
+  }
+  let ready: Promise<void> | null = null;
+  const prefetch = () => ready ??= (async () => {
+    const keys = [...learned.get(learnKey) ?? []].filter((address) => !served.has(address));
+    if (!keys.length) return;
+    try {
+      const response = await getMultipleAccountsInfoAndContextChunked(base, keys.map((address) => new PublicKey(address)),
+        { commitment: args.commitment, ...(floor >= 0n ? { minContextSlot: Number(floor) } : {}) });
+      keys.forEach((address, index) => served.set(address, { slot: response.context.slot, info: response.value[index] ?? null }));
+    } catch { /* live reads below */ }
+  })();
+  void prefetch();
+  const eligible = (address: string, info: AccountInfo<Buffer> | null) =>
+    !!info && !address.startsWith(SYSVAR_PREFIX) && (info.executable || info.owner.toBase58() === program);
+  let blockhash: Promise<BlockhashWithExpiryBlockHeight> | null = args.recentBlockhash ? Promise.resolve({
+    blockhash: args.recentBlockhash.blockhash, lastValidBlockHeight: Number(args.recentBlockhash.lastValidBlockHeight) }) : null;
+
+  const session = Object.create(connection) as Connection & Record<PropertyKey, unknown>;
+  Object.defineProperty(session, SESSION, { value: true });
+  session.getAccountInfo = async function (this: Connection, key: PublicKey, config?: Parameters<Connection["getAccountInfo"]>[1]) {
+    const address = key?.toBase58() ?? "";
+    if (address && plainCommitment(config, args.commitment) && !address.startsWith(SYSVAR_PREFIX)) {
+      await prefetch();
+      const hit = served.get(address);
+      const min = typeof config === "object" ? config.minContextSlot : undefined;
+      if (hit && (min === undefined || hit.slot >= min)) return copy(hit.info);
+    }
+    const info = await base.getAccountInfo.call(this, key, config);
+    if (eligible(address, info)) remember(learnKey, address);
+    return info;
+  } as Connection["getAccountInfo"];
+  session.getAccountInfoAndContext = async function (this: Connection, key: PublicKey, config?: Parameters<Connection["getAccountInfoAndContext"]>[1]) {
+    const address = key?.toBase58() ?? "";
+    if (address && plainCommitment(config, args.commitment) && !address.startsWith(SYSVAR_PREFIX)) {
+      await prefetch();
+      const hit = served.get(address);
+      const min = typeof config === "object" ? config.minContextSlot : undefined;
+      if (hit && (min === undefined || hit.slot >= min)) return { context: { slot: hit.slot }, value: copy(hit.info) };
+    }
+    const response = await base.getAccountInfoAndContext.call(this, key, config);
+    if (eligible(address, response.value)) remember(learnKey, address);
+    return response;
+  } as Connection["getAccountInfoAndContext"];
+  session.getLatestBlockhash = function (this: Connection, config?: Parameters<Connection["getLatestBlockhash"]>[0]) {
+    if (config !== undefined && config !== args.commitment && !(typeof config === "object" && plainCommitment(config, args.commitment))) {
+      return base.getLatestBlockhash.call(this, config);
+    }
+    const pending = blockhash ??= base.getLatestBlockhash.call(this, config);
+    pending.catch(() => { if (blockhash === pending) blockhash = null; });
+    return pending.then((value) => ({ ...value }));
+  } as Connection["getLatestBlockhash"];
+  return session;
+}

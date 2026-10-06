@@ -1,4 +1,5 @@
 import { address } from "@solana/kit";
+import { findProgramAddressCached } from "../pda.js";
 import { PublicKey, type TransactionInstruction } from "@solana/web3.js";
 import { createHash } from "node:crypto";
 import { decodeRefreshClassicMixedBoundedSnapshotV1Data, mixedExecutionNativeTailWidth } from "../instructions.js";
@@ -145,7 +146,7 @@ export function projectMimirMixedBoundedV1(input: {
     } else if (proof.kind === 10) {
       const quiet = row.quiet ?? fail();
       const adapter = source.adapterType === 4 || source.adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[source.adapterType] : fail();
-      const modulePda = PublicKey.findProgramAddressSync([Buffer.from("source_temporal"), Buffer.from(source.feedId),
+      const modulePda = findProgramAddressCached([Buffer.from("source_temporal"), Buffer.from(source.feedId),
         Buffer.from([source.sourceIndex]), Buffer.from([4, 0])], input.programId)[0];
       if (ring.windowFlags !== 1 || !quiet.module.address.equals(modulePda) || !quiet.module.owner.equals(input.programId) ||
           quiet.module.executable || !equal(source.programId, quiet.sourceProgram.address.toBytes()) ||
@@ -162,7 +163,7 @@ export function projectMimirMixedBoundedV1(input: {
     } else if (proof.kind === 9) {
       const quiet = row.quiet ?? fail();
       const adapter = source.adapterType === 4 || source.adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[source.adapterType] : fail();
-      const modulePda = PublicKey.findProgramAddressSync([Buffer.from("source_temporal"), Buffer.from(source.feedId),
+      const modulePda = findProgramAddressCached([Buffer.from("source_temporal"), Buffer.from(source.feedId),
         Buffer.from([source.sourceIndex]), Buffer.from([4, 0])], input.programId)[0];
       const data = quiet.module.data, view = new DataView(data.buffer, data.byteOffset, data.byteLength);
       if (ring.windowFlags !== 1 || !quiet.module.address.equals(modulePda) || !quiet.module.owner.equals(input.programId) ||
@@ -182,7 +183,7 @@ export function projectMimirMixedBoundedV1(input: {
     } else if (proof.kind === 4 || proof.kind === 5 || proof.kind === 6) {
       const quiet = row.quiet ?? fail();
       const version = proof.kind === 6 ? 3 : proof.kind === 4 ? 1 : 2;
-      const modulePda = PublicKey.findProgramAddressSync([Buffer.from("source_temporal"), Buffer.from(source.feedId),
+      const modulePda = findProgramAddressCached([Buffer.from("source_temporal"), Buffer.from(source.feedId),
         Buffer.from([source.sourceIndex]), Buffer.from([version, 0])], input.programId)[0];
       const portable = (shell: Shell) => ({ ...shell, address: address(shell.address.toBase58()), owner: address(shell.owner.toBase58()) });
       if (source.adapterVersion !== 0 || source.adapterType !== (proof.kind === 5 ? 2 : 7) || ring.windowFlags !== 1 ||

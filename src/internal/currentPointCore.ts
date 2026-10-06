@@ -153,7 +153,7 @@ export function applyMimirCurrentPointObservation(previous: MimirCurrentPointSta
   return { state, action: !previous ? "INITIALIZE" : sameContext ? "ADVANCE" : "CONTEXT_RESET" };
 }
 
-/** N536 context serialization with the point domain and policy byte 2. */
+/** Context serialization with the point domain and policy byte 2. */
 export function computeMimirCurrentPointContextHash(input: Parameters<typeof computeMimirSampledContextHash>[0]): Readonly<{ preimage: Uint8Array; hash: Uint8Array }> {
   const sampled = computeMimirSampledContextHash(input).preimage;
   const body = sampled.slice(utf8("MIMIR_SAMPLED_CONTEXT_V1").length);

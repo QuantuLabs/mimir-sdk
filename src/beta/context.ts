@@ -1,4 +1,5 @@
-import { getProgramDerivedAddress, type Address } from "@solana/kit";
+import type { Address } from "@solana/kit";
+import { getProgramDerivedAddressCached } from "./pdaMemo.js";
 import { addressBytes, bytesAddress, bytesEqual, hex, isZeroBytes, sha256, utf8 } from "./bytes.js";
 import { betaError } from "./errors.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAccount } from "./types.js";
@@ -128,10 +129,7 @@ export async function verifyMimirBetaContextPda(args: {
   readonly seedValues: readonly Uint8Array[];
   readonly bump: number;
 }): Promise<void> {
-  const [expected, bump] = await getProgramDerivedAddress({
-    programAddress: args.programId,
-    seeds: [utf8(args.seed), ...args.seedValues],
-  });
+  const [expected, bump] = await getProgramDerivedAddressCached(args.programId, [utf8(args.seed), ...args.seedValues]);
   if (expected !== args.address || bump !== args.bump) betaError("PDA_MISMATCH", `${args.seed} PDA or bump mismatch`, args.address);
 }
 

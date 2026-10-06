@@ -49,7 +49,7 @@ function pdaSeedKey(seed: Uint8Array): string {
   return Buffer.from(seed.buffer, seed.byteOffset, seed.byteLength).toString("hex");
 }
 
-function findProgramAddressCached(
+export function findProgramAddressCached(
   seeds: readonly Uint8Array[],
   programId: PublicKey,
 ): [PublicKey, number] {
@@ -57,6 +57,7 @@ function findProgramAddressCached(
   const cached = pdaCache.get(key);
   if (cached) return [new PublicKey(cached[0].toBytes()), cached[1]];
   const derived = PublicKey.findProgramAddressSync([...seeds], programId);
+  if (pdaCache.size >= 4096) pdaCache.clear();
   pdaCache.set(key, [new PublicKey(derived[0].toBytes()), derived[1]]);
   return [derived[0], derived[1]];
 }

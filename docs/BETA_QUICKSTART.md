@@ -7,8 +7,6 @@ import {
   createMimir8004IdentityAdapter,
   createMimirBetaClient,
   createMimirBetaStageReceipt,
-  partiallySignMimirBetaTransactionV1,
-  verifyMimirBetaWalletSignedTransactionV1,
   MIMIR_BETA_AGENT_URI_MAX_UTF8_BYTES,
   assertMimirBetaFusedSignedTransaction,
   observeMimirBetaReceipt,

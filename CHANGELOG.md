@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.8
+
+- Planning makes fewer RPC round trips with the same instructions. `createMimirRefreshGroupBuilder` and
+  `buildMimirExistingFeedLiveRefreshEnvelope` run each build on a plan session: Mimir-owned and executable accounts a
+  target read on its previous plan are fetched in one coherent `getMultipleAccounts` and served to single-account reads
+  (sysvars and other accounts stay live); one blockhash serves every simulation of the plan.
+- `planMimirRefresh` fetches one blockhash per plan, shared by its simulations, and hands the caller's reuse to the builder.
+- Composite builds prepare components and the SOL converter concurrently.
+- PDA derivations are memoized by program and seeds (`getProgramDerivedAddress` in beta, `findProgramAddressSync` in the
+  live refresh paths).
+- New optional `MimirPlanningReuse` (`recentBlockhash`, `prefetchedAccounts`) on `planMimirRefresh`,
+  `assessMimirRefresh`, the refresh group builder and `buildMimirExistingFeedLiveRefreshEnvelope`. Prefetched entries
+  carry `{ data, slot, owner }`; only entries at the newest slot given are used, and a read with a higher
+  `minContextSlot` goes to the RPC.
+
 ## 0.3.7
 
 - Feed variant recovery is memoized per `(baseMint, quoteMint, feedId)`, including misses. New

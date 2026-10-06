@@ -51,8 +51,8 @@ memory-only key only for that immediate partial-sign call; it never persists a
 key, sends, or selects an RPC endpoint.
 
 ```bash
-NO_DNA=1 npm install
-NO_DNA=1 npm run check
+npm install
+npm run check
 ```
 
 ## Supported identities
@@ -65,7 +65,8 @@ documented in [`docs/BETA_QUICKSTART.md`](./docs/BETA_QUICKSTART.md).
 
 ## Transaction Policy
 
-The production SDK path is v0 + ALT only.
+The legacy root v0 helpers compile v0 transactions with address lookup tables. The beta
+path compiles Transaction v1 without lookup tables (see [`docs/BETA_QUICKSTART.md`](./docs/BETA_QUICKSTART.md)).
 
 ## Warming recovery
 

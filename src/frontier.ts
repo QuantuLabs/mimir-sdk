@@ -344,7 +344,7 @@ export function applyFrontierBlock(snapshot: Uint8Array, block: Uint8Array, floo
 
 export interface MimirFrontierLimits { maxAge: number; maxSourceAge: bigint; maxConfidenceBps: number }
 
-/** C-F2/C-F6 mirror: an eligible F1 publication admitted as Colada's stored mixed record at `nowSlot`/`now`. */
+/** An eligible F1 publication admitted as Colada's stored mixed record at `nowSlot`/`now`. */
 export function admitFrontier(s: Uint8Array, limits: MimirFrontierLimits, nowSlot: bigint, now: bigint): boolean {
   const block = decodePublicationBlock(s);
   if (block.kind !== "f1" || !block.recordEligible || block.wireAge === 0 || block.wireAge > limits.maxAge) return false;

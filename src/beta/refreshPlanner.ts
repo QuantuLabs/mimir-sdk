@@ -130,14 +130,29 @@ export interface MimirRefreshGroup {
   readonly ageLimits?: Readonly<{ maxSnapshotAgeSlots: number; maxComponentSnapshotAgeSlots?: number; maxSourceActivityAgeSlots?: number }>;
 }
 
+/** An account the caller already read at `slot`; entries older than the newest slot given are ignored. */
+export interface MimirPrefetchedAccount {
+  readonly data: Uint8Array;
+  readonly slot: bigint;
+  readonly owner: Address;
+  readonly executable?: boolean;
+  readonly lamports?: bigint | number;
+}
+
+/** Optional planning inputs a caller can share with Mimir so one read set and one blockhash serve plan and trade. */
+export interface MimirPlanningReuse {
+  readonly recentBlockhash?: Readonly<{ blockhash: string; lastValidBlockHeight: bigint | number }>;
+  readonly prefetchedAccounts?: ReadonlyMap<string, MimirPrefetchedAccount>;
+}
+
 /** Builds a target's refresh group; `publication` resolves its check from PDAs alone so readiness can skip the build. */
-export type MimirRefreshGroupBuilder = ((target: MimirRefreshTarget) => Promise<MimirRefreshGroup>) & {
+export type MimirRefreshGroupBuilder = ((target: MimirRefreshTarget, reuse?: MimirPlanningReuse) => Promise<MimirRefreshGroup>) & {
   /** Maps the builder's own warming error to its recovery (beta instructions, per-source sampled projection). */
   readonly warmingRecovery?: (error: unknown) => Parameters<typeof mimirReadinessFromBuildError>[1];
   readonly publication?: (target: MimirRefreshTarget) => Promise<Pick<MimirRefreshGroup, "check" | "ageLimits"> & { expected: MimirPublicationBinding & { feedId: Uint8Array; configRevision: bigint } }>;
 };
 
-export interface PlanMimirRefreshArgs {
+export interface PlanMimirRefreshArgs extends MimirPlanningReuse {
   readonly programId: Address;
   readonly payer: Address;
   readonly target: MimirRefreshTarget;
@@ -151,6 +166,12 @@ export interface PlanMimirRefreshArgs {
 }
 
 export const MIMIR_REFRESH_MAX_COMPUTE_UNITS = 1_400_000;
+
+/** The caller's reuse handed to the builder. */
+function planningReuse(args: PlanMimirRefreshArgs): MimirPlanningReuse | undefined {
+  if (!args.recentBlockhash && !args.prefetchedAccounts) return undefined;
+  return { ...(args.recentBlockhash ? { recentBlockhash: args.recentBlockhash } : {}), ...(args.prefetchedAccounts ? { prefetchedAccounts: args.prefetchedAccounts } : {}) };
+}
 const DUMMY_BLOCKHASH = "11111111111111111111111111111111";
 
 function assertConsumer(consumer: MimirConsumer): void {
@@ -162,14 +183,27 @@ function assertConsumer(consumer: MimirConsumer): void {
 }
 
 type Simulation = { err?: unknown; unitsConsumed?: bigint | number; logs?: readonly string[] };
+type Blockhash = Readonly<{ blockhash: string; lastValidBlockHeight: bigint | number }>;
+
+/** One blockhash per plan: the caller's, else the first confirmed one fetched. */
+function planBlockhash(args: PlanMimirRefreshArgs): () => Promise<Blockhash> {
+  let pending: Promise<Blockhash> | null = args.recentBlockhash ? Promise.resolve(args.recentBlockhash) : null;
+  return () => {
+    const current = pending ??= Promise.resolve().then(() => args.rpc!.getLatestBlockhash({ commitment: "confirmed" }).send())
+      .then((latest) => { const v = (latest as { value?: Partial<Blockhash> }).value; return { blockhash: String(v?.blockhash), lastValidBlockHeight: v?.lastValidBlockHeight ?? 0 }; });
+    current.catch(() => { if (pending === current) pending = null; });
+    return current;
+  };
+}
 
 /** Simulates `[CU limit, ...instructions]`; null when the instructions do not compile as one tx. */
-async function simulateRaw(rpc: MimirBetaPlanningRpc, payer: Address, cu: number, instructions: readonly MimirBetaInstruction[]): Promise<Simulation | null> {
-  const latest = await rpc.getLatestBlockhash({ commitment: "confirmed" }).send() as { value?: { blockhash?: string; lastValidBlockHeight?: bigint | number } };
+async function simulateRaw(rpc: MimirBetaPlanningRpc, payer: Address, cu: number, instructions: readonly MimirBetaInstruction[],
+  blockhash: () => Promise<Blockhash>): Promise<Simulation | null> {
+  const latest = await blockhash();
   let tx;
   try {
-    tx = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: String(latest.value?.blockhash),
-      lastValidBlockHeight: BigInt(latest.value?.lastValidBlockHeight ?? 0), instructions: [buildMimirBetaComputeUnitLimitInstruction(cu), ...instructions] });
+    tx = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: latest.blockhash,
+      lastValidBlockHeight: BigInt(latest.lastValidBlockHeight), instructions: [buildMimirBetaComputeUnitLimitInstruction(cu), ...instructions] });
   } catch { return null; }
   const sim = await rpc.simulateTransaction(base64(tx.serializedTransaction), { commitment: "confirmed", encoding: "base64", sigVerify: false,
     replaceRecentBlockhash: false }).send() as { value?: Simulation };
@@ -180,7 +214,7 @@ interface Limits { readonly accounts: number; readonly bytes: number; readonly c
 
 class Estimator {
   private readonly cache = new Map<string, number | null>();
-  constructor(private readonly args: PlanMimirRefreshArgs, private readonly limits: Limits) {}
+  constructor(private readonly args: PlanMimirRefreshArgs, private readonly limits: Limits, readonly blockhash = planBlockhash(args)) {}
 
   private async simulate(instructions: readonly MimirBetaInstruction[]): Promise<number | null> {
     const rpc = this.args.rpc; if (!rpc) return null;
@@ -188,7 +222,7 @@ class Estimator {
     if (this.cache.has(key)) return this.cache.get(key)!;
     let units: number | null = null;
     try {
-      const sim = await simulateRaw(rpc, this.args.payer, this.limits.cu, instructions);
+      const sim = await simulateRaw(rpc, this.args.payer, this.limits.cu, instructions, this.blockhash);
       if (sim && sim.err === null && sim.unitsConsumed !== undefined) units = Number(sim.unitsConsumed);
     } catch { /* bounds below */ }
     this.cache.set(key, units);
@@ -253,7 +287,8 @@ export async function planMimirRefresh(args: PlanMimirRefreshArgs): Promise<Mimi
   const est = new Estimator(args, limits);
   const consumerAlone = await est.fit([], args.consumer);
   if (!consumerAlone) betaError("TRANSACTION_TOO_LARGE", "the consumer alone does not fit one transaction");
-  const group = await args.buildRefreshGroup(args.target);
+  if (args.rpc) est.blockhash().catch(() => {});
+  const group = await args.buildRefreshGroup(args.target, planningReuse(args));
   for (const ix of [...group.updates, group.publish].flatMap((u) => u.instructions)) {
     if (ix.programAddress !== args.programId) betaError("PROGRAM_ABI_MISMATCH", "refresh group instruction targets another program");
   }
@@ -504,8 +539,9 @@ const MIMIR_REPLAN_CUSTOM_CODES = new Set([36, 37, 50, 54, 56, 58, 59]);
  * Semantic simulation verdict of the whole refresh: exact instruction index and Custom code. No verdict when the
  * group does not fit one tx (bytes, accounts or CU): those groups are judged by the split plan alone.
  */
-async function simulateVerdict(args: PlanMimirRefreshArgs, instructions: readonly MimirBetaInstruction[]): Promise<MimirRefreshNotReady | null> {
-  const sim = await simulateRaw(args.rpc!, args.payer, MIMIR_REFRESH_MAX_COMPUTE_UNITS, instructions);
+async function simulateVerdict(args: PlanMimirRefreshArgs, instructions: readonly MimirBetaInstruction[],
+  blockhash: () => Promise<Blockhash>): Promise<MimirRefreshNotReady | null> {
+  const sim = await simulateRaw(args.rpc!, args.payer, MIMIR_REFRESH_MAX_COMPUTE_UNITS, instructions, blockhash);
   const err = sim?.err;
   if (err === null || err === undefined) return null;
   const ie = (err as { InstructionError?: [number | bigint, unknown] }).InstructionError;
@@ -572,15 +608,18 @@ export async function assessMimirRefresh(args: AssessMimirRefreshArgs): Promise<
     const ready = await storedReadiness(args, k);
     if (ready) return ready;
   }
+  const blockhash = planBlockhash(args);
   let group: MimirRefreshGroup;
-  try { group = await args.buildRefreshGroup(args.target); } catch (error) {
+  if (args.rpc) blockhash().catch(() => {});
+  try { group = await args.buildRefreshGroup(args.target, planningReuse(args)); } catch (error) {
     const classified = mimirReadinessFromBuildError(error, (args.warmingRecovery ?? args.buildRefreshGroup.warmingRecovery)?.(error) ?? null);
     if (classified) return classified;
     throw error;
   }
   if (args.rpc) {
-    const verdict = await simulateVerdict(args, [...group.updates, group.publish].flatMap((u) => u.instructions));
+    const verdict = await simulateVerdict(args, [...group.updates, group.publish].flatMap((u) => u.instructions), blockhash);
     if (verdict) return verdict;
   }
-  return { state: "needs-full-refresh", plan: await planMimirRefresh({ ...args, buildRefreshGroup: async () => group }) };
+  const recentBlockhash = args.recentBlockhash ?? (args.rpc ? await blockhash().catch(() => undefined) : undefined);
+  return { state: "needs-full-refresh", plan: await planMimirRefresh({ ...args, ...(recentBlockhash ? { recentBlockhash } : {}), buildRefreshGroup: async () => group }) };
 }

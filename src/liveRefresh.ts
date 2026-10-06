@@ -1,4 +1,6 @@
 import { getMultipleAccountsInfoAndContextChunked } from "./chunkedAccounts.js";
+import { findProgramAddressCached } from "./pda.js";
+import { mimirPlanSession, type MimirPlanningReuse } from "./planSession.js";
 import {
   type AccountInfo,
   type Commitment,
@@ -3534,7 +3536,7 @@ function buildMimirNativeMonoPoolLiveRefreshPlanFromEvidence(
   return publicPlan;
 }
 
-export interface BuildMimirExistingFeedLiveRefreshEnvelopeArgs {
+export interface BuildMimirExistingFeedLiveRefreshEnvelopeArgs extends MimirPlanningReuse {
   readonly connection: Connection;
   readonly profile: MimirProgramProfile;
   readonly payer: PublicKey;
@@ -4118,7 +4120,7 @@ async function buildExistingMultiSourcePlan(
     const poolAccount = at(pool.pool), dataView = new DataView(poolAccount.data.buffer, poolAccount.data.byteOffset);
     const nativeProgram = key(pool.programId);
     const nativePda = (seed: string, value: Buffer) => {
-      const [pda, bump] = PublicKey.findProgramAddressSync([Buffer.from(seed), Buffer.from(source.poolOrMarket), value], nativeProgram);
+      const [pda, bump] = findProgramAddressCached([Buffer.from(seed), Buffer.from(source.poolOrMarket), value], nativeProgram);
       return [address(pda.toBase58()), bump] as const;
     };
     const clmmTickArrays = source.adapterType === 1 ? (() => {
@@ -4132,7 +4134,7 @@ async function buildExistingMultiSourcePlan(
       });
     })() : undefined;
     const expectedObservation = source.adapterType === 1 ? address(new PublicKey(poolAccount.data.subarray(201, 233)).toBase58()) :
-      address(PublicKey.findProgramAddressSync([Buffer.from(source.adapterType === 2 ? "observation" : "oracle"), Buffer.from(source.poolOrMarket)], nativeProgram)[0].toBase58());
+      address(findProgramAddressCached([Buffer.from(source.adapterType === 2 ? "observation" : "oracle"), Buffer.from(source.poolOrMarket)], nativeProgram)[0].toBase58());
     const ammConfig = source.adapterType === 1 ? address(new PublicKey(poolAccount.data.subarray(9, 41)).toBase58()) :
       source.adapterType === 2 ? address(new PublicKey(readRaydiumCpmmPoolAmmConfig(poolAccount.data)).toBase58()) : undefined;
     const mint = source.adapterVersion === 1 ? source.adapterType === 1 ? prefixes[index]!.accounts[10]?.address : prefixes[index]!.accounts[9]?.address : undefined;
@@ -4955,7 +4957,10 @@ export async function buildMimirExistingFeedLiveRefreshEnvelope(
     const now = Date.now(); stage[name] = now - mark; mark = now;
     args.signal?.throwIfAborted();
   };
-  const { connection, counts } = instrumentEnvelopeConnection(args.connection, args.signal);
+  const { connection, counts } = instrumentEnvelopeConnection(mimirPlanSession(args.connection, { programId: args.profile.programId, commitment,
+    key: `envelope:${Array.isArray(args.feeds) ? args.feeds.map((feed) => Buffer.from(feed.feedId).toString("hex")).join(",") : ""}`,
+    ...(args.recentBlockhash ? { recentBlockhash: args.recentBlockhash } : {}),
+    ...(args.prefetchedAccounts ? { prefetchedAccounts: args.prefetchedAccounts } : {}) }), args.signal);
   args = { ...args, connection };
   if (!Array.isArray(args.feeds) || args.feeds.length < 1 || args.feeds.length > 3) {
     throw new Error("MimirExistingFeedEnvelopeRequires1To3Feeds");

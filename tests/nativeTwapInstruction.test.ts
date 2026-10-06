@@ -188,7 +188,7 @@ assert.deepEqual(
     { pubkey: pk(54).toBase58(), isSigner: false, isWritable: true },
   ],
 );
-// N98 tag83 is length-delimited and uses a distinct instruction/sysvar account boundary.
+// Tag83 is length-delimited and uses a distinct instruction/sysvar account boundary.
 {
   const { encodeRefreshClassicMixedBoundedSnapshotV1Data: encode, decodeRefreshClassicMixedBoundedSnapshotV1Data: decode,
     createRefreshClassicMixedBoundedSnapshotV1Instruction: build, encodeRefreshClassicAtomicLiteSnapshotV1Data: oldEncode } =

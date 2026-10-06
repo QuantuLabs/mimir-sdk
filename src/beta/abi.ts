@@ -1,4 +1,5 @@
-import { getProgramDerivedAddress, type Address } from "@solana/kit";
+import type { Address } from "@solana/kit";
+import { getProgramDerivedAddressCached } from "./pdaMemo.js";
 import { sha256 as sha256Sync } from "@noble/hashes/sha256";
 import {
   addressBytes,
@@ -204,10 +205,7 @@ export async function deriveMimirBetaPda(args: {
   readonly seed: string;
   readonly values?: readonly Uint8Array[];
 }): Promise<readonly [Address, number]> {
-  return getProgramDerivedAddress({
-    programAddress: args.programId,
-    seeds: [utf8(args.seed), ...(args.values ?? [])],
-  });
+  return getProgramDerivedAddressCached(args.programId, [utf8(args.seed), ...(args.values ?? [])]);
 }
 
 export async function deriveMimirBetaTickerPda(programId: Address, ticker: string): Promise<readonly [Address, number]> {
