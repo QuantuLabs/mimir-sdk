@@ -1,6 +1,8 @@
 import type { AccountInfo, Commitment, Connection, GetMultipleAccountsConfig, PublicKey } from "@solana/web3.js";
+import { betaError } from "./beta/errors.js";
 
 export const MAX_MULTIPLE_ACCOUNTS = 100;
+export const MAX_COHORT_ATTEMPTS = 4;
 
 export function chunkAddresses<T>(keys: readonly T[], size = MAX_MULTIPLE_ACCOUNTS): T[][] {
   const out: T[][] = [];
@@ -8,26 +10,49 @@ export function chunkAddresses<T>(keys: readonly T[], size = MAX_MULTIPLE_ACCOUN
   return out.length ? out : [[]];
 }
 
+export function requireChunkLength<T>(value: unknown, chunk: readonly unknown[]): T[] {
+  if (!Array.isArray(value) || value.length !== chunk.length) betaError("RPC_CONTEXT_MISMATCH", "incomplete coherent read");
+  return value as T[];
+}
+
+/** Reads every chunk concurrently at a shared floor; accepts only a cohort where all chunks report one slot. */
+export async function readCoherentChunks<K, V>(keys: readonly K[], minContextSlot: bigint | undefined,
+  read: (chunk: K[], minContextSlot: bigint | undefined) => Promise<{ slot: bigint; value: unknown }>): Promise<{ slot: bigint; value: V[] }> {
+  let floor = minContextSlot;
+  for (let attempt = 0; attempt < MAX_COHORT_ATTEMPTS; attempt++) {
+    const chunks = chunkAddresses(keys);
+    const responses = await Promise.all(chunks.map((chunk) => read(chunk, floor)));
+    let max = responses[0]!.slot;
+    for (const [index, response] of responses.entries()) {
+      if (floor !== undefined && response.slot < floor) betaError("RPC_CONTEXT_MISMATCH", "context regressed");
+      requireChunkLength(response.value, chunks[index]!);
+      if (response.slot > max) max = response.slot;
+    }
+    if (responses.every((response) => response.slot === max)) {
+      return { slot: max, value: responses.flatMap((response) => response.value as V[]) };
+    }
+    floor = max;
+  }
+  betaError("RPC_CONTEXT_MISMATCH", "chunked read contexts did not converge");
+}
+
 export async function getMultipleAccountsInfoChunked<A = AccountInfo<Buffer>, C = Commitment | GetMultipleAccountsConfig>(
   connection: { getMultipleAccountsInfo(keys: PublicKey[], config?: C): Promise<(A | null)[]> },
   keys: readonly PublicKey[], config?: C): Promise<(A | null)[]> {
   if (keys.length <= MAX_MULTIPLE_ACCOUNTS) return connection.getMultipleAccountsInfo([...keys], config);
   const out: (A | null)[] = [];
-  for (const chunk of chunkAddresses(keys)) out.push(...await connection.getMultipleAccountsInfo(chunk, config));
+  for (const chunk of chunkAddresses(keys)) out.push(...requireChunkLength<A | null>(await connection.getMultipleAccountsInfo(chunk, config), chunk));
   return out;
 }
 
 export async function getMultipleAccountsInfoAndContextChunked(connection: Pick<Connection, "getMultipleAccountsInfoAndContext">,
   keys: readonly PublicKey[], config: GetMultipleAccountsConfig): Promise<{ context: { slot: number }; value: (AccountInfo<Buffer> | null)[] }> {
-  let first: number | undefined, slot = 0;
-  const value: (AccountInfo<Buffer> | null)[] = [];
-  for (const chunk of chunkAddresses(keys)) {
-    const minContextSlot = first === undefined ? config.minContextSlot : Math.max(first, config.minContextSlot ?? 0);
-    const response = await connection.getMultipleAccountsInfoAndContext(chunk, { ...config, minContextSlot });
-    if (minContextSlot !== undefined && response.context.slot < minContextSlot) throw new Error("MimirRpcContextRegressed");
-    first ??= response.context.slot;
-    slot = Math.max(slot, response.context.slot);
-    value.push(...response.value);
-  }
-  return { context: { slot }, value };
+  if (keys.length <= MAX_MULTIPLE_ACCOUNTS) return connection.getMultipleAccountsInfoAndContext([...keys], config);
+  const result = await readCoherentChunks<PublicKey, AccountInfo<Buffer> | null>(keys,
+    config.minContextSlot === undefined ? undefined : BigInt(config.minContextSlot), async (chunk, floor) => {
+      const response = await connection.getMultipleAccountsInfoAndContext(chunk,
+        { ...config, ...(floor === undefined ? {} : { minContextSlot: Number(floor) }) });
+      return { slot: BigInt(response.context.slot), value: response.value };
+    });
+  return { context: { slot: Number(result.slot) }, value: result.value };
 }

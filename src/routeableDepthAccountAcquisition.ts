@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { getMultipleAccountsInfoChunked } from "./chunkedAccounts.js";
 import { PublicKey, type Commitment } from "@solana/web3.js";
 
 export const ROUTEABLE_DEPTH_ACCOUNT_DATA_HASH_DOMAIN =
@@ -210,7 +209,7 @@ export async function fetchRouteableDepthAccountBundle(
     seenKeys.add(key);
   }
 
-  const accounts = await getMultipleAccountsInfoChunked(args.connection,
+  const accounts = await args.connection.getMultipleAccountsInfo(
     args.requests.map((request) => request.publicKey),
     args.commitment,
   );

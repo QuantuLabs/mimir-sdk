@@ -1,11 +1,19 @@
 # Changelog
 
+## 0.3.5
+
+- Chunked cohort reads (more than 100 addresses) fetch every chunk concurrently at one `minContextSlot` floor and accept
+  only when all chunks report the same context slot, retrying with the floor raised to the highest slot seen (4 attempts),
+  then `RPC_CONTEXT_MISMATCH`. The returned slot is that single exact slot; mixed-slot results are no longer labelled
+  with the maximum slot.
+- Generic chunk helpers fail closed with `RPC_CONTEXT_MISMATCH` when a chunk response length differs from its request.
+- Routeable depth acquisition keeps its single native read (requests are already capped at 64).
+
 ## 0.3.4
 
 - Multi-account reads are chunked at 100 addresses. Coherent cohort reads floor later chunks at the first chunk's
   context slot and return the highest slot; pair-feed listing no longer fails on pairs with more than 14 feeds.
-- Unbounded web3 reads (mint-oracle vault/pool/bin-array batches, routeable depth acquisition, capture-plan loads)
-  use the same chunking.
+- Unbounded web3 reads (mint-oracle vault/pool/bin-array batches, capture-plan loads) use the same chunking.
 
 ## 0.3.3
 

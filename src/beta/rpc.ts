@@ -1,5 +1,5 @@
 import { address, type Address } from "@solana/kit";
-import { chunkAddresses } from "../chunkedAccounts.js";
+import { readCoherentChunks } from "../chunkedAccounts.js";
 import bs58 from "bs58";
 import { bytesEqual, canonicalJson, fromBase64 } from "./bytes.js";
 import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
@@ -316,23 +316,11 @@ export const MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA: ReadonlySet<Address> = new Set
 
 async function readMultiple(rpc: MimirBetaFinalizedRpc, addresses: readonly Address[], commitment: "confirmed" | "finalized",
   minContextSlot: bigint | undefined, headerOnly: boolean): Promise<{ slot: bigint; value: (MimirBetaAccount | null)[] }> {
-  let first: bigint | undefined, slot: bigint | undefined;
-  const value: (MimirBetaAccount | null)[] = [];
-  for (const chunk of chunkAddresses(addresses)) {
-    const floor = first ?? minContextSlot;
-    const response = contextRecord(await rpc.getMultipleAccounts(chunk, {
-      commitment, encoding: "base64", ...(floor === undefined ? {} : { minContextSlot: floor }),
-      ...(headerOnly ? { dataSlice: { offset: 0, length: 45 } } : {}),
-    }).send());
-    if (floor !== undefined && response.slot < floor) betaError("RPC_CONTEXT_MISMATCH", "context regressed");
-    if (!Array.isArray(response.value) || response.value.length !== chunk.length) {
-      betaError("RPC_CONTEXT_MISMATCH", "incomplete coherent read");
-    }
-    first ??= response.slot;
-    slot = slot === undefined || response.slot > slot ? response.slot : slot;
-    value.push(...response.value.map((account, index) => decodeMimirBetaRpcAccount(chunk[index]!, account)));
-  }
-  return { slot: slot!, value };
+  const read = await readCoherentChunks<Address, unknown>(addresses, minContextSlot, async (chunk, floor) => contextRecord(await rpc.getMultipleAccounts(chunk, {
+    commitment, encoding: "base64", ...(floor === undefined ? {} : { minContextSlot: floor }),
+    ...(headerOnly ? { dataSlice: { offset: 0, length: 45 } } : {}),
+  }).send()));
+  return { slot: read.slot, value: read.value.map((account, index) => decodeMimirBetaRpcAccount(addresses[index]!, account)) };
 }
 
 export async function readMimirBetaAccountCohort(rpc: MimirBetaFinalizedRpc, addresses: readonly Address[],

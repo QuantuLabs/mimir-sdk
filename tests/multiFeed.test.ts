@@ -1,4 +1,5 @@
 import { readMimirBetaAccountCohort } from "../src/beta/rpc.js";
+import { getMultipleAccountsInfoAndContextChunked, getMultipleAccountsInfoChunked } from "../src/chunkedAccounts.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { address, type Address } from "@solana/kit";
@@ -173,14 +174,42 @@ assert.equal(await findFreeMimirBetaFeedVariant({ rpc: realRpc, ...pair, allowV0
     if (addrs.length > 100) throw new Error("Too many inputs provided; max 100");
     calls.push({ n: addrs.length, min: config.minContextSlot });
     if (fail && calls.length === 2) throw new Error("rpc down");
-    return { context: { slot: 20n + BigInt(calls.length) }, value: addrs.map(() => null) }; } }) }) as never;
+    return { context: { slot: 20n }, value: addrs.map(() => null) }; } }) }) as never;
   const addrs = (n: number) => Array.from({ length: n }, (_, i) => b58(new Uint8Array(32).fill(0).map((_, j) => j < 2 ? (i >> (8 * j)) & 255 : 200)));
   const r105 = await readMimirBetaAccountCohort(chunkRpc(), addrs(105), "finalized");
-  assert.deepEqual(calls, [{ n: 100, min: undefined }, { n: 5, min: 21n }]); assert.equal(r105.slot, 22n); assert.equal(r105.value.length, 105);
+  assert.equal(calls.length, 2); assert.equal(r105.value.length, 105);
   calls.length = 0; await readMimirBetaAccountCohort(chunkRpc(), addrs(100), "finalized"); assert.deepEqual(calls.map((c) => c.n), [100]);
   calls.length = 0; await assert.rejects(readMimirBetaAccountCohort(chunkRpc(true), addrs(105), "finalized"), /rpc down/);
+  const slotRpc = (slots: (n: number, min?: bigint) => bigint, log: { n: number; min?: bigint }[] = [], short = false) => ({
+    getMultipleAccounts: (a: readonly Address[], config: any) => ({ send: async () => {
+      log.push({ n: a.length, min: config.minContextSlot });
+      return { context: { slot: slots(a.length, config.minContextSlot) }, value: (short && a.length === 5 ? a.slice(1) : a).map(() => null) }; } }) }) as never;
+  const log: { n: number; min?: bigint }[] = [];
+  const aligned = await readMimirBetaAccountCohort(slotRpc((n, min) => min ?? (n === 100 ? 21n : 22n), log), addrs(105), "finalized");
+  assert.equal(aligned.slot, 22n); assert.deepEqual(log, [{ n: 100, min: undefined }, { n: 5, min: undefined }, { n: 100, min: 22n }, { n: 5, min: 22n }]);
+  log.length = 0; assert.equal((await readMimirBetaAccountCohort(slotRpc(() => 40n, log), addrs(105), "finalized", 7n)).slot, 40n);
+  assert.deepEqual(log.map((c) => c.min), [7n, 7n]);
+  log.length = 0;
+  await assert.rejects(readMimirBetaAccountCohort(slotRpc((n, min) => (min ?? 50n) + (n === 100 ? 0n : 1n), log), addrs(105), "finalized"),
+    (e: any) => e.code === "RPC_CONTEXT_MISMATCH"); assert.equal(log.length, 8);
+  await assert.rejects(readMimirBetaAccountCohort(slotRpc(() => 9n, [], true), addrs(105), "finalized"), (e: any) => e.code === "RPC_CONTEXT_MISMATCH");
   const regress = { getMultipleAccounts: (a: readonly Address[]) => ({ send: async () => ({ context: { slot: a.length === 100 ? 30n : 29n }, value: a.map(() => null) }) }) } as never;
-  await assert.rejects(readMimirBetaAccountCohort(regress, addrs(105), "finalized"));
+  await assert.rejects(readMimirBetaAccountCohort(regress, addrs(105), "finalized"), (e: any) => e.code === "RPC_CONTEXT_MISMATCH");
+  // Generic web3 helpers: identity/order, coherent slot, short chunk.
+  const keys = Array.from({ length: 205 }, (_, i) => ({ i }) as never as PublicKey);
+  const web3Calls: number[] = [];
+  const conn = (slotOf: (first: number) => number, short = false) => ({
+    getMultipleAccountsInfo: async (k: any[]) => { web3Calls.push(k.length); return (short && k.length === 5 ? k.slice(1) : k).map((x) => ({ id: x.i })); },
+    getMultipleAccountsInfoAndContext: async (k: any[], c: any) => ({ context: { slot: c.minContextSlot ?? slotOf(k[0].i) },
+      value: (short && k.length === 5 ? k.slice(1) : k).map((x: any) => ({ id: x.i })) }) }) as any;
+  assert.deepEqual((await getMultipleAccountsInfoChunked(conn(() => 0), keys)).map((x: any) => x.id), keys.map((_, i) => i));
+  assert.deepEqual(web3Calls, [100, 100, 5]);
+  web3Calls.length = 0; await getMultipleAccountsInfoChunked(conn(() => 0), keys.slice(0, 100)); assert.deepEqual(web3Calls, [100]);
+  await assert.rejects(getMultipleAccountsInfoChunked(conn(() => 0, true), keys), (e: any) => e.code === "RPC_CONTEXT_MISMATCH");
+  const ctx = await getMultipleAccountsInfoAndContextChunked(conn((i) => 60 + i), keys, { commitment: "confirmed" });
+  assert.equal(ctx.context.slot, 260); assert.deepEqual(ctx.value.map((x: any) => x.id), keys.map((_, i) => i));
+  await assert.rejects(getMultipleAccountsInfoAndContextChunked(conn(() => 1, true), keys, { commitment: "confirmed" }),
+    (e: any) => e.code === "RPC_CONTEXT_MISMATCH");
   // 15 feeds on one pair -> 105-address closure under an RPC enforcing max 100.
   const many = new Map<Address, { owner: string; data: Uint8Array }>();
   for (let v = 1; v <= 15; v++) { const feedId = await deriveMimirBetaClassicFeedId(pair.baseMint, pair.quoteMint, v);
