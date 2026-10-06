@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.11
+
+- Plan session: with `prefetchedAccounts`, every live fallback read carries `minContextSlot = max(caller, supplied floor)`;
+  contextual and learned-batch responses below the floor are rejected and never cached.
+- Devnet CPMM temporal planning resolves the CPMM program/ProgramData pair (`DRaycpLY…` / `3KvTa2…`) from the deployment
+  cluster's executable-generation pin. Both tag-77 builders take an optional `cluster` and accept only that cluster's
+  pair; `3KvTa2…` is read header-only.
+- DAMM v2 strong OnlyB: the planning Clock is authenticated (owner, executable, 40-byte layout, slot, time) before the
+  warmup decision; an inauthentic Clock fails with `RPC_CONTEXT_MISMATCH` before simulation.
+- Instructions for already-valid mainnet plans are unchanged.
+
 ## 0.3.10
 
 - Includes 0.3.9. Planner readiness is typed where it previously surfaced a custom 54 or `PLAN_STALE`.

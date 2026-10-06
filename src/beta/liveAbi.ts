@@ -2,6 +2,7 @@ import type { Address } from "@solana/kit";
 import { decodeMimirBrowserSourceRingV1,
   decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
 import { mixedExecutionNativeTag77Positions } from "../internal/mixedExecutionTail.js";
+import { mimirExecutableGenerationPins, type MimirGenerationCluster } from "../internal/nativeMonoRefreshCore.js";
 import { MIMIR_SAMPLED_SOURCE_ADAPTERS, type MimirSampledReadinessStatus } from "../internal/sampledTemporalCore.js";
 import { deriveMimirBetaClassicFeedId, deriveMimirBetaFeedPdas, deriveMimirBetaPda, mimirBetaHashv } from "./abi.js";
 import { MIMIR_CURRENT_POINT_PROOF_KIND, mimirTemporalModeFromSourceFlags, type MimirTemporalMode } from "../internal/currentPointCore.js";
@@ -381,7 +382,7 @@ export async function buildMimirBetaLiveRefreshInstruction(args: Readonly<{
   programId: Address; payer: Address; sourceRing: Address; sourceConfig: Address; feedConfig: Address; sourcingPlan: Address;
   registry: Address; adapterType: MimirBetaAdapterType; adapterVersion: MimirBetaAdapterVersion; adapterAccounts: readonly Address[]; refresh: MimirBetaLiveRefreshVector;
   sourceTemporalRoles?: Readonly<{ module: Address; sourceProgram: Address; sourceProgramData: Address }>;
-  sourceSetSiblings: readonly Uint8Array[]; accountsSiblings: readonly Uint8Array[];
+  sourceSetSiblings: readonly Uint8Array[]; accountsSiblings: readonly Uint8Array[]; cluster?: MimirGenerationCluster;
 }>): Promise<MimirBetaInstruction> {
   const adapterVersion = args.adapterVersion;
   if (!sourceAdapterSupportsVersion(args.adapterType, adapterVersion)) betaError("PROGRAM_ABI_MISMATCH", "unsupported source adapter version");
@@ -423,8 +424,8 @@ export async function buildMimirBetaLiveRefreshInstruction(args: Readonly<{
       betaError("PROGRAM_ABI_MISMATCH", "invalid DAMM temporal account tail");
     }
     if (args.adapterType === 2 && (adapterVersion !== 0 || args.adapterAccounts.length !== 5 ||
-        roles.sourceProgram !== "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C" ||
-        roles.sourceProgramData !== "DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU" ||
+        roles.sourceProgram !== mimirExecutableGenerationPins(args.cluster).cpmm[0] ||
+        roles.sourceProgramData !== mimirExecutableGenerationPins(args.cluster).cpmm[1] ||
         new Set([args.payer, args.sourceRing, args.sourceConfig, args.feedConfig, args.sourcingPlan, args.registry,
           ...args.adapterAccounts, MIMIR_BETA_SYSTEM_PROGRAM_ID, roles.module, roles.sourceProgram,
           roles.sourceProgramData]).size !== 15)) {

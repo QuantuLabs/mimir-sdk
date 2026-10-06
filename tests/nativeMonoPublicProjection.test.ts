@@ -24,6 +24,7 @@ import { buildTestMeteoraDlmmSourceConfigHeader, buildTestRaydiumClmmSourceConfi
 import { findFeedTwapPda, findSourceTemporalPda } from "../src/pda.js";
 import { verifyMimirMonoPoolRefreshReadBundle } from "../src/consumer.js";
 import { prepareMimirBetaMonoPoolRefreshEvidence } from "../src/beta/live.js";
+import { mimirExecutableGenerationPins } from "../src/internal/nativeMonoRefreshCore.js";
 import { decodeLifecycleFeedSnapshotSentinel, decodeLifecycleFeedTwapSentinel,
   decodeMimirBrowserCompositeSnapshotHeader, decodeMimirBrowserSourceRingV1, decodeMimirBrowserSourceRingV1Sentinel,
   decodeMimirBrowserCpmmQuietTemporalModuleV2, raydiumCpmmPoolToken0IsBaseForFeed,
@@ -290,8 +291,10 @@ type CpmmVariant = "advance" | "noop" | "twap-noop-snapshot-advance" | "changed-
   "first-noop" | "wrong-owner" | "wrong-prior-revision" | "mismatch";
 type CpmmQuietScenario = "first-use" | "warming-119s" | "ready-799s" | "wrong-generation" | "wrong-context" | "bad-q";
 
+const cpmmClusterTrace: { addresses: Address[]; dataSlice?: unknown }[] = [];
 async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
-  proofRequirement?: "cpmm-quiet-interval-v2", quietScenario: CpmmQuietScenario = "first-use") {
+  proofRequirement?: "cpmm-quiet-interval-v2", quietScenario: CpmmQuietScenario = "first-use",
+  cluster: "localnet" | "mainnet-beta" | "devnet" = "localnet", pinCluster: "mainnet" | "devnet" = cluster === "devnet" ? "devnet" : "mainnet") {
   const pre = new Map(postAddresses.map((key, index) => [key, account(index)]));
   const source = decodeSourceConfigHeader(account(base + 5).data);
   assert.equal(source.adapterType, 2, "the public capture row must really be CPMM");
@@ -319,8 +322,7 @@ async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
     pre.set(poolAddress, poolForSimulation);
   }
   if (quietModule) assert.equal(raydiumCpmmPoolToken0IsBaseForFeed(poolForSimulation.data, feed, source), base === 0);
-  const cpmmProgram = address(RAYDIUM_CPMM_MAINNET_PROGRAM_ID.toBase58());
-  const cpmmProgramData = address(RAYDIUM_CPMM_MAINNET_PROGRAM_DATA_ID.toBase58());
+  const [cpmmProgram, cpmmProgramData, cpmmDeploySlot] = mimirExecutableGenerationPins(pinCluster).cpmm;
   const upgradeableLoader = address("BPFLoaderUpgradeab1e11111111111111111111111");
   const temporalModule = quietModule
     ? address(findSourceTemporalPda(source.feedId, source.sourceIndex, 2, new PublicKey(programId))[0].toBase58())
@@ -330,10 +332,10 @@ async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
   let quietPostSnapshotData: Uint8Array | undefined;
   let quietPostTwapData: Uint8Array | undefined;
   if (quietModule) {
-    assert.equal(asAddress(source.programId), cpmmProgram);
+    assert.equal(asAddress(source.programId), address(RAYDIUM_CPMM_MAINNET_PROGRAM_ID.toBase58()));
     const loaderProgramData = Buffer.alloc(45);
     loaderProgramData.writeUInt32LE(3, 0);
-    loaderProgramData.writeBigUInt64LE(quietScenario === "wrong-generation" ? 452376459n : 452376460n, 4);
+    loaderProgramData.writeBigUInt64LE(quietScenario === "wrong-generation" ? cpmmDeploySlot - 1n : cpmmDeploySlot, 4);
     const loaderProgram = Buffer.alloc(36);
     loaderProgram.writeUInt32LE(2, 0);
     new PublicKey(cpmmProgramData).toBuffer().copy(loaderProgram, 4);
@@ -527,12 +529,13 @@ async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
       oracleSourceClass: source.oracleSourceClass, upgradeAuthorityGroup: source.upgradeAuthorityGroup },
   } as unknown as MimirBetaEligiblePool;
   const dependencies = {
-    deployment: { cluster: "localnet", mimirProgramId: programId },
+    deployment: { cluster, mimirProgramId: programId },
     discovery: { revalidateSelectedPools: async () => ({ slot: contextSlot - 1n, pools: [pool], freshPools: [pool] }) },
     rpc: {
       getAccountInfo: (requested: Address) => pending({ context: { slot: Number(contextSlot - 1n) },
         value: pre.has(requested) ? rpcValue(pre.get(requested)!) : null }),
-      getMultipleAccounts: (requested: Address[], config: { minContextSlot?: bigint }) => config.minContextSlot === contextSlot
+      getMultipleAccounts: (requested: Address[], config: { minContextSlot?: bigint; dataSlice?: unknown }) => (cpmmClusterTrace.push({ addresses: [...requested], dataSlice: config.dataSlice }),
+        config.minContextSlot === contextSlot)
         ? pending({ context: { slot: Number(contextSlot) }, value: requested.map((entry) => rpcValue(postAddresses.includes(entry) ? account(postAddresses.indexOf(entry)) : pre.get(entry)!)) })
         : pending({ context: { slot: Number(contextSlot - 1n) },
           value: requested.map((entry) => pre.has(entry) ? rpcValue(pre.get(entry)!) : null) }),
@@ -794,6 +797,25 @@ await assert.rejects(capturedCpmmPlan(0, "advance", "cpmm-quiet-interval-v2", "w
   (error: unknown) => error instanceof MimirCpmmQuietIntervalUnavailableError && error.reason === "invalid-witness");
 await assert.rejects(capturedCpmmPlan(0, "advance", "cpmm-quiet-interval-v2", "bad-q"),
   /InvalidMimirMonoPoolRefreshReadBundle/);
+
+// CPMM temporal roles follow the deployment cluster's executable-generation pin, read header-only; the other cluster's pair fails closed.
+for (const cluster of ["devnet", "mainnet-beta", "localnet"] as const) {
+  const [own, other] = cluster === "devnet" ? [mimirExecutableGenerationPins("devnet").cpmm, mimirExecutableGenerationPins("mainnet").cpmm]
+    : [mimirExecutableGenerationPins("mainnet").cpmm, mimirExecutableGenerationPins("devnet").cpmm];
+  cpmmClusterTrace.length = 0;
+  // The captured source config binds the mainnet CPMM program, so on devnet the final verifier refuses it after a successful build.
+  const built = capturedCpmmPlan(0, "advance", "cpmm-quiet-interval-v2", "ready-799s", cluster);
+  const plan = cluster === "devnet" ? await assert.rejects(built, /SIMULATION_FAILED.*InvalidMimirMonoPoolRefreshReadBundle/) as undefined
+    : await built as unknown as MimirCpmmQuietSpotSnapshotRefreshPlanV2;
+  const requested = cpmmClusterTrace.flatMap((entry) => entry.addresses);
+  assert(requested.includes(own[0]) && requested.includes(own[1]) && !requested.includes(other[0]) && !requested.includes(other[1]));
+  assert(cpmmClusterTrace.filter((entry) => entry.addresses.includes(own[1]))
+    .every((entry) => JSON.stringify(entry.dataSlice) === JSON.stringify({ offset: 0, length: 45 })));
+  const tag77 = plan ? plan.instructions[0]!.keys.map((key) => key.pubkey.toBase58()) : [...own];
+  assert(tag77.includes(own[0]) && tag77.includes(own[1]) && !tag77.includes(other[0]) && !tag77.includes(other[1]));
+  await assert.rejects(capturedCpmmPlan(0, "advance", "cpmm-quiet-interval-v2", "ready-799s", cluster,
+    cluster === "devnet" ? "mainnet" : "devnet"), /PLAN_STALE|PROGRAM_ABI_MISMATCH|InvalidMimirMonoPoolRefreshReadBundle/);
+}
 
 const atomicLiteToTwap = new Uint8Array(640);
 const atomicLiteToTwapView = new DataView(atomicLiteToTwap.buffer);
@@ -2811,6 +2833,46 @@ console.log("N271 no authenticated variant: PLAN_STALE before simulation, no fal
   assert.deepEqual(mimirDammOnlyBColdWarming({ anchor: anchor(900n), pendingAnchor: anchor(1_000n), publication: null }, 1_060n), { remainingWarmupSeconds: 60n });
   assert.equal(mimirDammOnlyBColdWarming({ anchor: anchor(1_000n), pendingAnchor: null, publication: {} as any }, 1_001n), null);
   console.log("N1047 cold strong OnlyB: warming before tag 82, remaining warmup, ready at 120 s PASS");
+}
+
+// Strong OnlyB authenticates the planning Clock (owner, executable, layout, slot, time) before any warmup decision or simulation.
+{
+  const programId = account(5).owner, slot = 1_000n, sysvar = "Sysvar1111111111111111111111111111111111111" as Address;
+  const CLOCK_ADDRESS = "SysvarC1ock11111111111111111111111111111111" as Address;
+  const addr = (byte: number) => bytesAddress(Uint8Array.from({ length: 32 }, (_, index) => index === 0 ? byte : 1));
+  const clockData = (clockSlot: bigint, unix: bigint, length = 40) => {
+    const data = new Uint8Array(length); const view = new DataView(data.buffer);
+    if (length >= 40) { view.setBigUint64(0, clockSlot, true); view.setBigInt64(32, unix, true); }
+    return data;
+  };
+  const cases: [string, ReturnType<typeof account> | null][] = [
+    ["owner", { address: CLOCK_ADDRESS, owner: programId, executable: false, data: clockData(slot, 1_120n) }],
+    ["executable", { address: CLOCK_ADDRESS, owner: sysvar, executable: true, data: clockData(slot, 1_120n) }],
+    ["slot", { address: CLOCK_ADDRESS, owner: sysvar, executable: false, data: clockData(slot - 1n, 1_120n) }],
+    ["negative", { address: CLOCK_ADDRESS, owner: sysvar, executable: false, data: clockData(slot, -1n) }],
+    ["length", { address: CLOCK_ADDRESS, owner: sysvar, executable: false, data: clockData(slot, 1_120n, 41) }],
+    ["authentic", { address: CLOCK_ADDRESS, owner: sysvar, executable: false, data: clockData(slot, 1_120n) }],
+  ];
+  const pool = { pool: addr(201), baseMint: addr(202), quoteMint: addr(203), baseVault: addr(204), quoteVault: addr(205),
+    observedSlot: slot - 1n, readPlan: { allAddresses: [], auxiliary: [] },
+    creation: { adapterType: 7, adapterVersion: 0, staticAccounts: [{ role: "pool", address: addr(201) }] } } as unknown as MimirBetaEligiblePool;
+  for (const [name, clock] of cases) {
+    let simulations = 0;
+    const rpc = {
+      getMultipleAccounts: (keys: Address[]) => pending({ context: { slot: Number(slot) }, value: keys.map((key) => rpcValue(key === CLOCK_ADDRESS ? clock!
+        : { address: key, owner: programId, executable: false, data: new Uint8Array(64) })) }),
+      getLatestBlockhash: () => pending({ value: { blockhash, lastValidBlockHeight: 1_000_000_000 } }),
+      simulateTransaction: () => { simulations++; throw new Error("must not simulate"); },
+    };
+    const error = await prepareMimirBetaMonoPoolRefreshEvidence({ deployment: { cluster: "localnet", mimirProgramId: programId },
+      discovery: { revalidateSelectedPools: async () => ({ slot: slot - 1n, pools: [pool], freshPools: [pool] }) }, rpc } as any,
+    { payer, pool, maxObservationAgeSlots: 150, maxTwapAgeSlots: 16, proofRequirement: "damm-onlyb-interval-v1", strongOnlyB: true })
+      .then(() => null, (value: unknown) => value as Error);
+    assert.equal(simulations, 0);
+    if (name === "authentic") assert.doesNotMatch(String(error), /RPC_CONTEXT_MISMATCH/);
+    else assert.match(String(error), /RPC_CONTEXT_MISMATCH:live-refresh cohort Clock is not authentic/, name);
+  }
+  console.log("N1062 strong OnlyB Clock: wrong owner/executable/slot/time/length fail closed before simulation PASS");
 }
 
 {

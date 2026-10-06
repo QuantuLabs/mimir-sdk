@@ -503,9 +503,44 @@ console.log("refreshPlanner tests passed");
   const s = mimirPlanSession(connection, { programId: owner, commitment: "confirmed", key: "u", recentBlockhash: { blockhash: "x", lastValidBlockHeight: 2n },
     prefetchedAccounts: new Map([[cfg.toBase58(), { data: Uint8Array.of(7), slot: 9n, owner: program }], [pool.toBase58(), { data: Uint8Array.of(8), slot: 8n, owner: program }]]) });
   assert.deepEqual((await s.getAccountInfo(cfg, "confirmed"))!.data, Buffer.from([7]));
-  assert.equal((await s.getAccountInfoAndContext(cfg, { commitment: "confirmed", minContextSlot: 10 })).context.slot, 5);
-  assert.deepEqual((await s.getAccountInfo(pool, "confirmed"))!.data, info(pool).data);
+  await assert.rejects(s.getAccountInfoAndContext(cfg, { commitment: "confirmed", minContextSlot: 10 }), /BelowFloor/);
+  await assert.rejects(s.getAccountInfo(pool, "confirmed"), /BelowFloor/);
   assert.equal((await s.getLatestBlockhash("confirmed")).blockhash, "x");
   assert.deepEqual(reads.splice(0), ["one:" + cfg.toBase58(), "one:" + pool.toBase58()]);
   console.log("plan session tests passed");
+}
+
+// Plan session floor: every fallback carries max(caller, supplied floor); below-floor contextual and learned-batch reads are rejected.
+{
+  const { mimirPlanSession } = await import("../src/planSession.js");
+  const owner = new PublicKey(program), a = PublicKey.unique(), b = PublicKey.unique(), c = PublicKey.unique();
+  let slot = 8, batchSlot = 8, batches = 0;
+  const configs: unknown[] = [];
+  const info = (k: PublicKey) => ({ data: Buffer.from([k.toBytes()[0]!]), owner, executable: false, lamports: 1 });
+  const connection = {
+    getAccountInfoAndContext: async (k: PublicKey, config: unknown) => { configs.push(config); return { context: { slot }, value: info(k) }; },
+    getAccountInfo: async (k: PublicKey, config: unknown) => { configs.push(config); return info(k); },
+    getMultipleAccountsInfoAndContext: async (ks: PublicKey[], config: unknown) => { batches++; configs.push(config); return { context: { slot: batchSlot }, value: ks.map(info) }; },
+  } as never;
+  const prefetchedAccounts = new Map([[a.toBase58(), { data: Uint8Array.of(7), slot: 9n, owner: program }]]);
+  const make = (key: string) => mimirPlanSession(connection, { programId: owner, commitment: "confirmed", key, prefetchedAccounts });
+  let s = make("floor");
+  await s.getAccountInfo(b, "confirmed");
+  await assert.rejects(s.getAccountInfoAndContext(c, "confirmed"), /BelowFloor/);
+  await assert.rejects(s.getAccountInfoAndContext(c, { commitment: "confirmed", minContextSlot: 3 }), /BelowFloor/);
+  assert.deepEqual(configs.splice(0), [{ commitment: "confirmed", minContextSlot: 9 }, { commitment: "confirmed", minContextSlot: 9 },
+    { commitment: "confirmed", minContextSlot: 9 }]);
+  slot = 9;
+  assert.equal((await s.getAccountInfoAndContext(c, "confirmed")).context.slot, 9);
+  configs.splice(0);
+  s = make("floor");
+  assert.equal((await s.getAccountInfoAndContext(c, "confirmed")).context.slot, 9);
+  assert.equal(batches, 1);
+  assert.deepEqual(configs.splice(0), [{ commitment: "confirmed", minContextSlot: 9 }, { commitment: "confirmed", minContextSlot: 9 }]);
+  batchSlot = 9; slot = 10;
+  s = make("floor");
+  assert.equal((await s.getAccountInfoAndContext(c, "confirmed")).context.slot, 9);
+  assert.equal(batches, 2);
+  assert.equal(configs.splice(0).length, 1);
+  console.log("plan session floor tests passed");
 }

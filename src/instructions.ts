@@ -67,6 +67,7 @@ import {
   findOnlyBWitnessPda,
   findFeedConfigPda,
 } from "./pda.js";
+import { mimirExecutableGenerationPins, type MimirGenerationCluster } from "./internal/nativeMonoRefreshCore.js";
 import { MIMIR_SAMPLED_SOURCE_ADAPTERS } from "./internal/sampledTemporalCore.js";
 import type {
   ClaimRefreshFeesV1Args,
@@ -915,6 +916,7 @@ export function createRefreshSourceRingV1Instruction(args: {
   /** Canonical adapter roles only; the SDK appends the System program. */
   adapterAccounts: readonly PublicKey[];
   sourceTemporalRoles?: Readonly<{ module: PublicKey; sourceProgram: PublicKey; sourceProgramData: PublicKey }>;
+  cluster?: MimirGenerationCluster;
   refresh: RefreshSourceRingFromCpmmArgs;
   membershipProof: SourceMembershipProofV1;
   programId?: PublicKey;
@@ -959,8 +961,8 @@ export function createRefreshSourceRingV1Instruction(args: {
         args.registry, ...args.adapterAccounts, SYSTEM_PROGRAM_ID, roles.module, roles.sourceProgram,
         roles.sourceProgramData];
       if (args.adapterAccounts.length !== 5 || !roles.module.equals(canonicalModule) ||
-          roles.sourceProgram.toBase58() !== "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C" ||
-          roles.sourceProgramData.toBase58() !== "DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU" ||
+          roles.sourceProgram.toBase58() !== mimirExecutableGenerationPins(args.cluster).cpmm[0] ||
+          roles.sourceProgramData.toBase58() !== mimirExecutableGenerationPins(args.cluster).cpmm[1] ||
           new Set(outerRoles.map((key) => key.toBase58())).size !== 15) {
         throw new Error("InvalidSourceTemporalAccountVector");
       }

@@ -153,4 +153,37 @@ for (const [verify, key] of [[verifyCpmmExecutableGeneration, "cpmm"], [verifyOr
   assert(!verify(...devnet) && !verify(...devnet, "localnet") && !verify(...mainnet, "devnet"));
 }
 
+// CPMM temporal builders validate the deployment cluster's pair only.
+{
+  const { buildMimirBetaLiveRefreshInstruction } = await import("../src/beta/liveAbi.js");
+  const { createRefreshSourceRingV1Instruction } = await import("../src/instructions.js");
+  const { findSourceTemporalPda, findOracleRegistryPda } = await import("../src/pda.js");
+  const { deriveMimirBetaCanonicalPdas } = await import("../src/beta/abi.js");
+  const feedId = new Uint8Array(32).fill(3), programId = DEVNET_MIMIR;
+  const proof = [1, 2, 3].map((byte) => new Uint8Array(32).fill(byte));
+  const registry = (await deriveMimirBetaCanonicalPdas(DEVNET_MIMIR)).registry[0];
+  const module = findSourceTemporalPda(feedId, 0, 2, new PublicKey(programId))[0];
+  const refresh = { feedId, sourceIndex: 0, ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n,
+    expectedPrevNewestSlot: 0n, expectedPlanHash: new Uint8Array(32) };
+  const roles = (pair: readonly [string, string, bigint]) => ({ module: module.toBase58() as Address, sourceProgram: pair[0] as Address, sourceProgramData: pair[1] as Address });
+  const beta = (cluster: "devnet" | "mainnet" | "localnet", pair: readonly [string, string, bigint]) => buildMimirBetaLiveRefreshInstruction({
+    programId, payer: addr(1), sourceRing: addr(2), sourceConfig: addr(3), feedConfig: addr(4), sourcingPlan: addr(5), registry,
+    adapterType: 2, adapterVersion: 0, adapterAccounts: [addr(10), addr(11), addr(12), addr(13), addr(14)], refresh, cluster,
+    sourceTemporalRoles: roles(pair), sourceSetSiblings: proof, accountsSiblings: proof });
+  const legacy = (cluster: "devnet" | "mainnet" | "localnet", pair: readonly [string, string, bigint]) => createRefreshSourceRingV1Instruction({
+    payer: new PublicKey(addr(1)), sourceRing: new PublicKey(addr(2)), sourceConfig: new PublicKey(addr(3)), feedConfig: new PublicKey(addr(4)),
+    sourcingPlan: new PublicKey(addr(5)), registry: findOracleRegistryPda(0, new PublicKey(programId))[0], adapterType: SourceAdapterType.RaydiumCpmm, adapterVersion: 0,
+    adapterAccounts: [10, 11, 12, 13, 14].map((byte) => new PublicKey(addr(byte))), refresh, cluster, programId: new PublicKey(programId),
+    sourceTemporalRoles: { module, sourceProgram: new PublicKey(pair[0]), sourceProgramData: new PublicKey(pair[1]) },
+    membershipProof: { sourceSetSiblings: proof, accountsSiblings: proof } } as never);
+  for (const cluster of ["devnet", "mainnet", "localnet"] as const) {
+    const own = mimirExecutableGenerationPins(cluster).cpmm, other = cluster === "devnet" ? mainnetPins.cpmm : devnetPins.cpmm;
+    const ix = await beta(cluster, own);
+    assert(ix.accounts.some((entry) => entry.address === own[0]) && ix.accounts.some((entry) => entry.address === own[1]));
+    await assert.rejects(beta(cluster, other), /invalid CPMM temporal account vector/);
+    assert(legacy(cluster, own).keys.some((entry) => entry.pubkey.toBase58() === own[1]));
+    assert.throws(() => legacy(cluster, other), /InvalidSourceTemporalAccountVector/);
+  }
+}
+
 console.log("devnet cluster tests passed");

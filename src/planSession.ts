@@ -59,10 +59,17 @@ export function mimirPlanSession(connection: Connection, args: Readonly<{ progra
     try {
       const response = await getMultipleAccountsInfoAndContextChunked(base, keys.map((address) => new PublicKey(address)),
         { commitment: args.commitment, ...(floor >= 0n ? { minContextSlot: Number(floor) } : {}) });
+      if (floor >= 0n && response.context.slot < Number(floor)) return;
       keys.forEach((address, index) => served.set(address, { slot: response.context.slot, info: response.value[index] ?? null }));
     } catch { /* live reads below */ }
   })();
   void prefetch();
+  const floored = <C extends Commitment | { minContextSlot?: number } | undefined>(address: string, config: C): C => {
+    if (floor < 0n || address.startsWith(SYSVAR_PREFIX)) return config;
+    const object = typeof config === "object" ? config : { commitment: config ?? args.commitment, minContextSlot: undefined };
+    const min = Math.max(object.minContextSlot ?? 0, Number(floor));
+    return { ...object, minContextSlot: min } as C;
+  };
   const eligible = (address: string, info: AccountInfo<Buffer> | null) =>
     !!info && !address.startsWith(SYSVAR_PREFIX) && (info.executable || info.owner.toBase58() === program);
   let blockhash: Promise<BlockhashWithExpiryBlockHeight> | null = args.recentBlockhash ? Promise.resolve({
@@ -78,7 +85,7 @@ export function mimirPlanSession(connection: Connection, args: Readonly<{ progra
       const min = typeof config === "object" ? config.minContextSlot : undefined;
       if (hit && (min === undefined || hit.slot >= min)) return copy(hit.info);
     }
-    const info = await base.getAccountInfo.call(this, key, config);
+    const info = await base.getAccountInfo.call(this, key, floored(address, config));
     if (eligible(address, info)) remember(learnKey, address);
     return info;
   } as Connection["getAccountInfo"];
@@ -90,7 +97,10 @@ export function mimirPlanSession(connection: Connection, args: Readonly<{ progra
       const min = typeof config === "object" ? config.minContextSlot : undefined;
       if (hit && (min === undefined || hit.slot >= min)) return { context: { slot: hit.slot }, value: copy(hit.info) };
     }
-    const response = await base.getAccountInfoAndContext.call(this, key, config);
+    const live = floored(address, config);
+    const response = await base.getAccountInfoAndContext.call(this, key, live);
+    const min = typeof live === "object" ? live.minContextSlot : undefined;
+    if (min !== undefined && response.context.slot < min) throw new Error("MimirPlanSessionContextBelowFloor");
     if (eligible(address, response.value)) remember(learnKey, address);
     return response;
   } as Connection["getAccountInfoAndContext"];

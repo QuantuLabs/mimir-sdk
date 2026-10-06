@@ -4004,7 +4004,7 @@ export async function buildMimirExistingSourceSpotRefreshInstructions(args: Read
     return [await buildMimirBetaLiveRefreshInstruction({ programId, payer: address(args.payer.toBase58()), sourceRing: artifact.sourceRing,
       sourceConfig: artifact.sourceConfig, feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0], registry: loaded.canonical.registry[0],
       adapterType: pools[i]!.creation.adapterType, adapterVersion: pools[i]!.creation.adapterVersion,
-      adapterAccounts: compositeSpotAdapterAccounts(pools[i]!, loaded.adapterAccounts[i]!, point),
+      adapterAccounts: compositeSpotAdapterAccounts(pools[i]!, loaded.adapterAccounts[i]!, point), cluster: loaded.generationCluster,
       ...(point ? { sourceTemporalRoles: { module: temporal!.module[0], sourceProgram: temporal!.sourceProgram, sourceProgramData: temporal!.sourceProgramData } } : {}),
       refresh: { feedId, sourceIndex: i, ringVersion: loaded.plan.ringVersion, minSlotGap: point ? 0 : 1,
         expectedSourceConfigRevision: state.source.sourceConfigRevision, expectedSourceSetRevision: state.source.sourceSetRevision,
@@ -4104,7 +4104,7 @@ async function buildExistingMultiSourcePlan(
       payer: address(args.payer!.toBase58()), sourceRing: artifact.sourceRing, sourceConfig: artifact.sourceConfig,
       feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0], registry: canonical.registry[0],
       adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion,
-      adapterAccounts: spot ? loaded.adapterAccounts[sourceIndex]!.slice(0, -3) : loaded.adapterAccounts[sourceIndex]!,
+      adapterAccounts: spot ? loaded.adapterAccounts[sourceIndex]!.slice(0, -3) : loaded.adapterAccounts[sourceIndex]!, cluster: loaded.generationCluster,
       ...(temporalRoles && loaded.mixedTemporal[sourceIndex] ? { sourceTemporalRoles: {
         module: loaded.mixedTemporal[sourceIndex]!.module[0], sourceProgram: loaded.mixedTemporal[sourceIndex]!.sourceProgram,
         sourceProgramData: loaded.mixedTemporal[sourceIndex]!.sourceProgramData } } : {}),

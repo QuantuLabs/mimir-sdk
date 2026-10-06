@@ -28,14 +28,12 @@ import type { MimirBetaSimulationFacts, MimirBetaUnsignedTransaction } from "./r
 import { MIMIR_NATIVE_CLOCK_ADDRESS, readMimirMonoPreviousRevisions, verifyMimirMonoPoolRefreshCore,
   selectMimirDammTemporalVersion, decodeSourcingPlanHeader, decodeSourceConfigHeader, MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE,
   decodeMimirBrowserSourceRingV1, decodeMimirBrowserSourceTemporalModuleV1, SOURCE_TEMPORAL_MODULE_V1,
-  MimirNativeObservationUnavailableError } from "../internal/nativeMonoRefreshCore.js";
+  MimirNativeObservationUnavailableError, mimirExecutableGenerationPins, type MimirGenerationCluster } from "../internal/nativeMonoRefreshCore.js";
 
 const METEORA_DLMM_PROGRAM = address("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
 const METEORA_DLMM_PROGRAMDATA = address("HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu");
 const METEORA_DAMM_V2_PROGRAM = address("cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG");
 const METEORA_DAMM_V2_PROGRAMDATA = address("AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH");
-const RAYDIUM_CPMM_PROGRAM = address("CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C");
-const RAYDIUM_CPMM_PROGRAMDATA = address("DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU");
 const ORCA_WHIRLPOOL_PROGRAM = address("whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc");
 const ORCA_WHIRLPOOL_PROGRAMDATA = address("CtXfPzz36dH5Ws4UYKZvrQ1Xqzn42ecDW6y8NKuiN8nD");
 const UPGRADEABLE_LOADER = address("BPFLoaderUpgradeab1e11111111111111111111111");
@@ -365,6 +363,8 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     sourceRing: await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId,
       seed: "source_ring", values: [addressBytes(feedId), Uint8Array.of(index), Uint8Array.of(1, 0)] }),
   })));
+  const generationCluster: MimirGenerationCluster = dependencies.deployment.cluster === "mainnet-beta" ? "mainnet" : dependencies.deployment.cluster;
+  const [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] = mimirExecutableGenerationPins(generationCluster).cpmm;
   const onlyBTemporalRequested = monoSourceIndex !== undefined &&
     pools[monoSourceIndex]!.creation.adapterType === MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE;
   const cpmmQuietTemporalRequested = proofRequirement === "cpmm-quiet-interval-v2" && monoSourceIndex !== undefined &&
@@ -463,7 +463,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     }
     rows.set(accountAddress, account);
   });
-  if (dynamicAddresses.length > 0) {
+  if (dynamicAddresses.length > 0 || witnessPda !== undefined) {
     const clock = rows.get(MIMIR_NATIVE_CLOCK_ADDRESS);
     const clockView = clock && clock.data.length === 40 ? new DataView(clock.data.buffer, clock.data.byteOffset, 40) : null;
     if (!clock || !clockView || clock.owner !== "Sysvar1111111111111111111111111111111111111" || clock.executable ||
@@ -628,7 +628,8 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     return { ...entry, version, module: version === 3 ? entry.reserveModule : entry.module };
   });
   return { feedId, pdas, canonical, registry, feed, plan, coherentSlot: coherent.slot, rows, sourcePdas, artifacts, sourceStates, witnessPda,
-    pools, adapterAccounts, temporalModulePda, mixedTemporal, mixedMarker };
+    pools, adapterAccounts, temporalModulePda, mixedTemporal, mixedMarker, generationCluster,
+    cpmmPins: [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] as const };
 }
 
 /** @internal Cold strong OnlyB: tag 77 cannot yet yield a qualifying interval; liveRefresh exposes it as typed warming. */
@@ -707,6 +708,7 @@ async function prepareMimirBetaLiveRefreshInternal(
     betaError("INVALID_ARGUMENT", "mono refresh requires one supported native or DAMM-v2 pool");
   }
   const program = dependencies.deployment.mimirProgramId;
+  const [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] = loaded.cpmmPins;
   const targetArtifact = artifacts.artifacts[args.sourceIndex]!; const targetState = sourceStates[args.sourceIndex]!;
   let instruction: MimirBetaInstruction;
   try {
@@ -715,7 +717,7 @@ async function prepareMimirBetaLiveRefreshInternal(
       feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0], registry: canonical.registry[0],
       adapterType: selected.creation.adapterType,
       adapterVersion: selected.creation.adapterVersion,
-      adapterAccounts: loaded.adapterAccounts[args.sourceIndex]!,
+      adapterAccounts: loaded.adapterAccounts[args.sourceIndex]!, cluster: loaded.generationCluster,
       ...(loaded.temporalModulePda === undefined ? {} : { sourceTemporalRoles: {
         module: loaded.temporalModulePda[0],
         sourceProgram: selected.creation.adapterType === 2 ? RAYDIUM_CPMM_PROGRAM : METEORA_DAMM_V2_PROGRAM,
