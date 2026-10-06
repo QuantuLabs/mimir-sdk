@@ -78,6 +78,7 @@ import {
   loadMimirBetaExistingLiveFeed,
   prepareMimirBetaLiveRefresh,
   prepareMimirBetaMonoPoolRefreshEvidence,
+  MimirBetaDammOnlyBWarming,
   unwrapMimirStrongOnlyB,
   runMimirBetaRefreshEvidenceCohort,
   type MimirBetaMonoSimulationCohort,
@@ -184,7 +185,7 @@ import {
   RAYDIUM_CLMM_NATIVE_TWAP_SELECTION_LOOKBACK_SECS as MIXED_SUPPORT_MIN_AGE_SECS,
   computeMimirCpmmQuietContextHash,
   MimirNativeTwapUnavailableError,
-  type MimirNativeTwapUnavailableReason,
+  MimirNativeObservationUnavailableError,
 } from "./internal/nativeMonoRefreshCore.js";
 
 const {
@@ -613,12 +614,16 @@ export function getMimirWarmingRecovery(error: unknown): MimirWarmingRecovery | 
 }
 
 /** A DLMM or CLMM source's native oracle history cannot yield a TWAP sample the program accepts at this clock. */
-export class MimirNativeObservationUnavailableError extends Error {
-  readonly code = "MimirNativeObservationUnavailable";
-  constructor(readonly feedId: Uint8Array, readonly sourceIndex: number, readonly adapter: MimirNativeTwapUnavailableError["adapter"],
-    readonly reason: MimirNativeTwapUnavailableReason, readonly timestamps: MimirNativeTwapUnavailableError["timestamps"]) {
-    super(`Mimir ${adapter} source ${sourceIndex} native TWAP unavailable (${reason}).`);
-  }
+export { MimirNativeObservationUnavailableError };
+function dammWarming<T>(prepared: Promise<T>): Promise<T> {
+  return prepared.catch((error: unknown) => {
+    if (!(error instanceof MimirBetaDammOnlyBWarming)) throw error;
+    throw new MimirDammOnlyBIntervalUnavailableError({ feedId: error.feedId, reason: "warming",
+      remainingWarmupSeconds: error.remainingWarmupSeconds, refreshOnlyInstructions: error.refreshOnlyInstructions.map(instruction =>
+        new TransactionInstruction({ programId: new PublicKey(instruction.programAddress), data: Buffer.from(instruction.data),
+          keys: instruction.accounts.map(account => ({ pubkey: new PublicKey(account.address), isSigner: account.isSigner,
+            isWritable: account.isWritable })) })) });
+  });
 }
 
 function sampledPin(adapterType: number): readonly [Address, Address, bigint] {
@@ -2256,7 +2261,7 @@ export async function buildMimirNativeMonoPoolLiveRefreshPlan(
     throw new Error("MimirCpmmQuietIntervalRequirementNeedsSingleCpmmSource");
   }
   return buildMimirNativeMonoPoolLiveRefreshPlanFromPreparation(
-    dependencies, args, await prepareMimirBetaMonoPoolRefreshEvidence(dependencies, args));
+    dependencies, args, await dammWarming(prepareMimirBetaMonoPoolRefreshEvidence(dependencies, args)));
 }
 
 async function buildMimirNativeMonoPoolLiveRefreshPlanFromPreparation(
@@ -5023,7 +5028,7 @@ export async function buildMimirExistingFeedLiveRefreshEnvelope(
     }>>((entry, index) => {
       const offset = nativeOffset.get(index);
       if (offset !== undefined) return [async (cohort: MimirBetaMonoSimulationCohort) => ({ index,
-        mono: await prepareMimirBetaMonoPoolRefreshEvidence(dependencies, nativeArgs[offset]!, cohort, commitment), multi: null })];
+        mono: await dammWarming(prepareMimirBetaMonoPoolRefreshEvidence(dependencies, nativeArgs[offset]!, cohort, commitment)), multi: null })];
       if (entry.multiSources.length) return [async (cohort: MimirBetaMonoSimulationCohort) => ({ index, mono: null,
         multi: await buildExistingMultiSourcePlan({ ...entry.args,
           ...(args.feeds[index]!.nativeOpeningMode === undefined ? {} : { nativeOpeningMode: args.feeds[index]!.nativeOpeningMode }),

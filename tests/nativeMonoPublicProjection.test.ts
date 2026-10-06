@@ -2800,3 +2800,40 @@ await assert.rejects(correctedMultiEnvelope({ bounded: true, unmatchedRoot: true
 });
 assert.equal(zeroMatchSimulations, 0);
 console.log("N271 no authenticated variant: PLAN_STALE before simulation, no fallback PASS");
+
+{
+  const { mimirDammOnlyBColdWarming } = await import("../src/beta/live.js");
+  const anchor = (unixTs: bigint) => ({ slot: 1n, unixTs, sqrtPrice: 1n, lpBCumulative: 0n, protocolBCumulative: 0n, permanentK: 1n });
+  assert.deepEqual(mimirDammOnlyBColdWarming(null, 1_000n), { remainingWarmupSeconds: null });
+  assert.deepEqual(mimirDammOnlyBColdWarming({ anchor: anchor(1_000n), pendingAnchor: null, publication: null }, 1_000n), { remainingWarmupSeconds: 120n });
+  assert.deepEqual(mimirDammOnlyBColdWarming({ anchor: anchor(1_000n), pendingAnchor: null, publication: null }, 1_119n), { remainingWarmupSeconds: 1n });
+  assert.equal(mimirDammOnlyBColdWarming({ anchor: anchor(1_000n), pendingAnchor: null, publication: null }, 1_120n), null);
+  assert.deepEqual(mimirDammOnlyBColdWarming({ anchor: anchor(900n), pendingAnchor: anchor(1_000n), publication: null }, 1_060n), { remainingWarmupSeconds: 60n });
+  assert.equal(mimirDammOnlyBColdWarming({ anchor: anchor(1_000n), pendingAnchor: null, publication: {} as any }, 1_001n), null);
+  console.log("N1047 cold strong OnlyB: warming before tag 82, remaining warmup, ready at 120 s PASS");
+}
+
+{
+  const { mimirReadinessFromBuildError } = await import("../src/beta/refreshPlanner.js");
+  const { MimirNativeObservationUnavailableError } = await import("../src/liveRefresh.js");
+  let captured: any;
+  await syntheticDlmmPlan(false, false, "meteora-dlmm", false, null, false, false, false, 1, 0n, 61, (value) => { captured = value; });
+  const { rows, pool } = captured;
+  const [oracle] = await deriveMimirBetaPda({ programId: rows.get(pool.pool).owner, seed: "oracle", values: [addressBytes(pool.pool)] });
+  assert.ok(rows.delete(oracle));
+  const rpc = {
+    getAccountInfo: (key: Address) => pending({ context: { slot: Number(contextSlot - 1n) }, value: rows.has(key) ? rpcValue(rows.get(key)!) : null }),
+    getMultipleAccounts: (keys: Address[]) => pending({ context: { slot: Number(contextSlot - 1n) },
+      value: keys.map((key) => rows.has(key) ? rpcValue(rows.get(key)!) : null) }),
+    getLatestBlockhash: () => pending({ value: { blockhash, lastValidBlockHeight: 1_000_000_000 } }),
+    simulateTransaction: () => { throw new Error("missing oracle must not simulate"); },
+  };
+  const error = await buildMimirNativeMonoPoolLiveRefreshPlan({ deployment: { cluster: "localnet", mimirProgramId: account(5).owner },
+    discovery: { revalidateSelectedPools: async () => ({ slot: contextSlot - 1n, pools: [pool], freshPools: [pool] }) }, rpc } as any,
+  { payer, pool, maxObservationAgeSlots: 150, maxTwapAgeSlots: 16 }).then(() => null, (value: unknown) => value);
+  assert.ok(error instanceof MimirNativeObservationUnavailableError, String(error));
+  assert.equal(error.reason, "missing-oracle"); assert.equal(error.adapter, "meteora-dlmm"); assert.equal(error.sourceIndex, 0);
+  assert.deepEqual(mimirReadinessFromBuildError(error, null), { state: "not-ready", reason: "native-missing-oracle", retryAfter: null,
+    dependency: "dex-activity", sourceIndex: 0, evidence: { code: "MimirNativeObservationUnavailable" } });
+  console.log("N1047 missing DLMM oracle: typed missing-oracle / dex-activity, not PLAN_STALE PASS");
+}
