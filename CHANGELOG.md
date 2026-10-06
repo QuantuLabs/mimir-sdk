@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.13
+
+- End-to-end strong OnlyB warm-up tests through `planMimirRefresh` on the recorded devnet DAMM v2 state with its
+  authenticated Clock: no anchor gives typed warming with tag 77 only; an anchor 119 s old gives
+  `remainingWarmupSeconds = 1` without tag 82; at 120 s tag 85+77+82 is simulated and verifies to an authenticated plan.
+  None of the warming cases simulates.
+
 ## 0.3.12
 
 - A single Raydium CPMM classic feed always selects `cpmm-quiet-interval-v2`, including before its temporal module
