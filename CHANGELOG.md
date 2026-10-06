@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.6
+
+- `readMimirBetaAccountCohort` reads ordinary accounts and pinned ProgramData headers (45-byte `dataSlice`) concurrently
+  at one floor and accepts only when every partition reports the same context slot (4 attempts, then
+  `RPC_CONTEXT_MISMATCH`); the returned slot is that exact slot.
+
 ## 0.3.5
 
 - Chunked cohort reads (more than 100 addresses) fetch every chunk concurrently at one `minContextSlot` floor and accept

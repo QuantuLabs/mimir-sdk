@@ -226,5 +226,28 @@ console.log("beta preparation drift tests passed");
   const read = await readMimirBetaAccountCohort(rpc as never, [programData, other], "confirmed", 5n);
   assert.deepEqual(read.value.map((entry) => entry!.data.length), [45, 7]);
   assert.deepEqual(calls.map((call) => [call.addresses, call.config.dataSlice ?? null, call.config.minContextSlot]),
-    [[[other], null, 5n], [[programData], { offset: 0, length: 45 }, 10n]]);
+    [[[other], null, 5n], [[programData], { offset: 0, length: 45 }, 5n]]);
+  assert.equal(read.slot, 10n);
+}
+
+{
+  const programData = "DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU" as Address, clock = "SysvarC1ock11111111111111111111111111111111" as Address;
+  const cohort = (slotFor: (header: boolean, floor: bigint | undefined) => bigint) => {
+    const calls: [boolean, bigint | undefined][] = [];
+    const rpc = { getMultipleAccounts: (addresses: readonly Address[], config: Record<string, unknown>) => ({ send: async () => {
+      const header = Boolean(config.dataSlice), floor = config.minContextSlot as bigint | undefined;
+      calls.push([header, floor]);
+      return { context: { slot: slotFor(header, floor) }, value: addresses.map(() => ({ owner: clock, executable: false, lamports: 1n,
+        data: [base64(new Uint8Array(header ? 45 : 40)), "base64"] })) };
+    } }) };
+    return { calls, read: readMimirBetaAccountCohort(rpc as never, [programData, clock], "confirmed", 5n) };
+  };
+  const aligned = cohort((header, floor) => header ? 11n : floor === 11n ? 11n : 10n);
+  const read = await aligned.read;
+  assert.equal(read.slot, 11n);
+  assert.deepEqual(read.value.map((entry) => entry!.data.length), [45, 40]);
+  assert.deepEqual(aligned.calls, [[false, 5n], [true, 5n], [false, 11n], [true, 11n]]);
+  const diverging = cohort((header, floor) => (floor ?? 0n) + (header ? 1n : 0n));
+  await assert.rejects(diverging.read, (error) => (error as { code?: string }).code === "RPC_CONTEXT_MISMATCH");
+  assert.equal(diverging.calls.length, 8);
 }

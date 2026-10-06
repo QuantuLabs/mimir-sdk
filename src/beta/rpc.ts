@@ -1,5 +1,5 @@
 import { address, type Address } from "@solana/kit";
-import { readCoherentChunks } from "../chunkedAccounts.js";
+import { readCoherentPartitions } from "../chunkedAccounts.js";
 import bs58 from "bs58";
 import { bytesEqual, canonicalJson, fromBase64 } from "./bytes.js";
 import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
@@ -314,25 +314,20 @@ export const MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA: ReadonlySet<Address> = new Set
   "A7ZG7ByDi8DpzT9Ab7CiXhvgYTJQmaDPJkMDoPitaCQV", "6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc",
 ] as Address[]);
 
-async function readMultiple(rpc: MimirBetaFinalizedRpc, addresses: readonly Address[], commitment: "confirmed" | "finalized",
-  minContextSlot: bigint | undefined, headerOnly: boolean): Promise<{ slot: bigint; value: (MimirBetaAccount | null)[] }> {
-  const read = await readCoherentChunks<Address, unknown>(addresses, minContextSlot, async (chunk, floor) => contextRecord(await rpc.getMultipleAccounts(chunk, {
-    commitment, encoding: "base64", ...(floor === undefined ? {} : { minContextSlot: floor }),
-    ...(headerOnly ? { dataSlice: { offset: 0, length: 45 } } : {}),
-  }).send()));
-  return { slot: read.slot, value: read.value.map((account, index) => decodeMimirBetaRpcAccount(addresses[index]!, account)) };
-}
-
 export async function readMimirBetaAccountCohort(rpc: MimirBetaFinalizedRpc, addresses: readonly Address[],
   commitment: "confirmed" | "finalized", minContextSlot?: bigint): Promise<MimirBetaContext<readonly (MimirBetaAccount | null)[]>> {
   if (new Set(addresses).size !== addresses.length) betaError("INVALID_ARGUMENT", "duplicate coherent-read address");
   const headers = addresses.filter((entry) => MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry));
   const full = addresses.filter((entry) => !MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry));
-  const main = full.length || !headers.length ? await readMultiple(rpc, full, commitment, minContextSlot, false) : null;
-  const header = headers.length ? await readMultiple(rpc, headers, commitment, main?.slot ?? minContextSlot, true) : null;
-  const byAddress = new Map<Address, MimirBetaAccount | null>([...full.map((entry, index) => [entry, main!.value[index]!] as const),
-    ...headers.map((entry, index) => [entry, header!.value[index]!] as const)]);
-  return { slot: main?.slot ?? header!.slot, value: addresses.map((entry) => byAddress.get(entry)!), addresses: [...addresses] };
+  const read = await readCoherentPartitions<Address, unknown>([full, headers], minContextSlot, async (chunk, floor, partition) =>
+    contextRecord(await rpc.getMultipleAccounts(chunk, {
+      commitment, encoding: "base64", ...(floor === undefined ? {} : { minContextSlot: floor }),
+      ...(partition === 1 ? { dataSlice: { offset: 0, length: 45 } } : {}),
+    }).send()));
+  const byAddress = new Map<Address, MimirBetaAccount | null>([
+    ...full.map((entry, index) => [entry, decodeMimirBetaRpcAccount(entry, read.value[0]![index])] as const),
+    ...headers.map((entry, index) => [entry, decodeMimirBetaRpcAccount(entry, read.value[1]![index])] as const)]);
+  return { slot: read.slot, value: addresses.map((entry) => byAddress.get(entry)!), addresses: [...addresses] };
 }
 
 export function requireSameContext<T>(reads: readonly MimirBetaContext<T>[]): bigint {

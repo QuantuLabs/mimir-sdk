@@ -18,18 +18,29 @@ export function requireChunkLength<T>(value: unknown, chunk: readonly unknown[])
 /** Reads every chunk concurrently at a shared floor; accepts only a cohort where all chunks report one slot. */
 export async function readCoherentChunks<K, V>(keys: readonly K[], minContextSlot: bigint | undefined,
   read: (chunk: K[], minContextSlot: bigint | undefined) => Promise<{ slot: bigint; value: unknown }>): Promise<{ slot: bigint; value: V[] }> {
+  const result = await readCoherentPartitions<K, V>([keys], minContextSlot, (chunk, floor) => read(chunk, floor));
+  return { slot: result.slot, value: result.value[0]! };
+}
+
+/** Reads every chunk of every non-empty partition concurrently at a shared floor; accepts only one exact slot across all of them. */
+export async function readCoherentPartitions<K, V>(partitions: readonly (readonly K[])[], minContextSlot: bigint | undefined,
+  read: (chunk: K[], minContextSlot: bigint | undefined, partition: number) => Promise<{ slot: bigint; value: unknown }>): Promise<{ slot: bigint; value: V[][] }> {
+  const active = partitions.map((keys, index) => ({ keys, index })).filter(({ keys }) => keys.length > 0);
+  const plan = (active.length ? active : partitions.slice(0, 1).map((keys) => ({ keys, index: 0 })))
+    .flatMap(({ keys, index }) => chunkAddresses(keys).map((chunk) => ({ chunk, index })));
   let floor = minContextSlot;
   for (let attempt = 0; attempt < MAX_COHORT_ATTEMPTS; attempt++) {
-    const chunks = chunkAddresses(keys);
-    const responses = await Promise.all(chunks.map((chunk) => read(chunk, floor)));
+    const responses = await Promise.all(plan.map(({ chunk, index }) => read(chunk, floor, index)));
     let max = responses[0]!.slot;
     for (const [index, response] of responses.entries()) {
       if (floor !== undefined && response.slot < floor) betaError("RPC_CONTEXT_MISMATCH", "context regressed");
-      requireChunkLength(response.value, chunks[index]!);
+      requireChunkLength(response.value, plan[index]!.chunk);
       if (response.slot > max) max = response.slot;
     }
     if (responses.every((response) => response.slot === max)) {
-      return { slot: max, value: responses.flatMap((response) => response.value as V[]) };
+      const value: V[][] = partitions.map(() => []);
+      responses.forEach((response, index) => value[plan[index]!.index]!.push(...(response.value as V[])));
+      return { slot: max, value };
     }
     floor = max;
   }
