@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.10
+
+- Includes 0.3.9. Planner readiness is typed where it previously surfaced a custom 54 or `PLAN_STALE`.
+- DAMM v2 strong OnlyB: a cold or warming interval throws `MimirDammOnlyBIntervalUnavailableError`
+  (`code: "MimirDammOnlyBIntervalUnavailable"`, `reason: "warming"`, `feedId`, `remainingWarmupSeconds`,
+  `refreshOnlyInstructions`) before tag 82 is simulated. With no anchor, `refreshOnlyInstructions` holds tag 77.
+- Meteora DLMM: a missing canonical oracle throws `MimirNativeObservationUnavailableError`
+  (`code: "MimirNativeObservationUnavailable"`, `adapter: "meteora-dlmm"`, `reason: "missing-oracle"`, `feedId`,
+  `sourceIndex`), which maps to not-ready `native-missing-oracle`, dependency `dex-activity`.
+- Instructions for already-valid plans are unchanged.
+
 ## 0.3.9
 
 - Includes the 0.3.8 planning work: plan-session prefetch, one blockhash per plan, memoized PDAs, concurrent composite
