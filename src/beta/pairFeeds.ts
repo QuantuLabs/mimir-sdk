@@ -1,5 +1,5 @@
 import type { Address } from "@solana/kit";
-import { deriveMimirBetaClassicFeedId, deriveMimirBetaFeedPdas, deriveMimirBetaPda, recoverMimirBetaFeedVariant } from "./abi.js";
+import { deriveMimirBetaClassicFeedId, deriveMimirBetaFeedPdas, deriveMimirBetaPda, recoverMimirBetaFeedVariantAsync } from "./abi.js";
 import { addressBytes, base64, bytesAddress, utf8 } from "./bytes.js";
 import { decodeMimirClassicConfig } from "./codecs.js";
 import { betaError } from "./errors.js";
@@ -142,7 +142,7 @@ export async function listMimirBetaPairFeeds(args: {
     try { config = decodeMimirClassicConfig(account.data, true); } catch { continue; }
     if (config.baseMint !== args.baseMint || config.quoteMint !== args.quoteMint) continue;
     const [pda] = await deriveMimirBetaPda({ programId: args.programId, seed: "feed_config", values: [addressBytes(config.feedId)] });
-    const variant = pda === candidates[index] ? recoverMimirBetaFeedVariant(args.baseMint, args.quoteMint, config.feedId) : null;
+    const variant = pda === candidates[index] ? await recoverMimirBetaFeedVariantAsync(args.baseMint, args.quoteMint, config.feedId) : null;
     if (variant === null) continue;
     const d = account.data;
     feeds.push({ feedId: config.feedId, feedConfig: pda, variant, ticker: config.ticker, lifecycleState: d[117]!, riskTier: d[116]!,

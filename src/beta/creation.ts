@@ -15,7 +15,7 @@ import {
   buildMimirBetaClassicSourceArtifacts,
   buildMimirBetaIdentityActivationInstruction,
   buildMimirBetaIdentityCompositeInstruction,
-  recoverMimirBetaFeedVariant,
+  recoverMimirBetaFeedVariantAsync,
   buildMimirBetaIdentityProposalInstruction,
   buildMimirBetaSourceAppendInstruction,
   canonicalizeMimirBetaCompositeComponents,
@@ -2321,7 +2321,7 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
     betaError("CREATION_CONTEXT_REQUIRED", "collateral mint missing for current program ABI");
   const componentSources = [...canonicalComponents.map((component) => component.sourceConfig),
     ...(args.solConversionSourceConfig ? [args.solConversionSourceConfig] : [])];
-  const closureIdentity = (sourceConfig: Address) => {
+  const closureIdentity = async (sourceConfig: Address) => {
     const assembly = inputAssemblies.find(({ assembly }) => assembly.sourceConfig === sourceConfig)?.assembly;
     if (assembly) {
       const { create } = missingInputs.find(({ component }) => component.sourceConfig === sourceConfig)!;
@@ -2332,13 +2332,13 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
       betaError("CREATION_CONTEXT_REQUIRED", "component Classic feed missing", resolved.loaded.pdas.feed[0]);
     const feed = decodeMimirBetaLiveFeed(feedAccount.data);
     const baseMint = bytesAddress(feed.baseMint), quoteMint = bytesAddress(feed.quoteMint);
-    const variant = recoverMimirBetaFeedVariant(baseMint, quoteMint, resolved.loaded.feedId) ??
+    const variant = await recoverMimirBetaFeedVariantAsync(baseMint, quoteMint, resolved.loaded.feedId) ??
       betaError("ACCOUNT_MALFORMED", "component feed identity is not a recoverable Classic variant", sourceConfig);
     return { pair: `${baseMint}:${quoteMint}`, feedId: resolved.loaded.feedId, variant };
   };
-  const componentIdentities = canonicalComponents.map((component) => closureIdentity(component.sourceConfig));
+  const componentIdentities = await Promise.all(canonicalComponents.map((component) => closureIdentity(component.sourceConfig)));
   distinct(componentIdentities.map(({ pair }) => pair), "component mint pairs");
-  const converterIdentity = args.solConversionSourceConfig ? closureIdentity(args.solConversionSourceConfig) : null;
+  const converterIdentity = args.solConversionSourceConfig ? await closureIdentity(args.solConversionSourceConfig) : null;
   if (converterIdentity && componentIdentities.some(({ pair, feedId }) => pair === converterIdentity.pair && feedId !== converterIdentity.feedId)) {
     betaError("INVALID_ARGUMENT", "SOL/quote component must use the selected converter feed", args.solConversionSourceConfig);
   }

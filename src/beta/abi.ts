@@ -156,10 +156,47 @@ export async function deriveMimirBetaClassicFeedId(baseMint: Address, quoteMint:
   return bytesAddress(classicFeedIdBytes(addressBytes(baseMint), addressBytes(quoteMint), variant));
 }
 
+const variantMemo = new Map<string, number | null>();
+const variantInFlight = new Map<string, Promise<number | null>>();
+let variantQueue: Promise<unknown> = Promise.resolve();
+
 export function recoverMimirBetaFeedVariant(baseMint: Address, quoteMint: Address, feedId: Address): number | null {
+  const key = `${baseMint}:${quoteMint}:${feedId}`;
+  const memo = variantMemo.get(key);
+  if (memo !== undefined) return memo;
   const base = addressBytes(baseMint), quote = addressBytes(quoteMint), id = addressBytes(feedId);
-  for (let variant = 0; variant <= 0xffff; variant++) if (bytesEqual(classicFeedIdBytes(base, quote, variant), id)) return variant;
-  return null;
+  let found: number | null = null;
+  for (let variant = 0; variant <= 0xffff; variant++) if (bytesEqual(classicFeedIdBytes(base, quote, variant), id)) { found = variant; break; }
+  variantMemo.set(key, found);
+  return found;
+}
+
+/** Memoized `recoverMimirBetaFeedVariant` that yields to the event loop about every 8 ms or 2,048 candidates. */
+export function recoverMimirBetaFeedVariantAsync(baseMint: Address, quoteMint: Address, feedId: Address): Promise<number | null> {
+  const key = `${baseMint}:${quoteMint}:${feedId}`;
+  const memo = variantMemo.get(key);
+  if (memo !== undefined) return Promise.resolve(memo);
+  const pending = variantInFlight.get(key);
+  if (pending) return pending;
+  const search = variantQueue.then(async () => {
+    const memoNow = variantMemo.get(key);
+    if (memoNow !== undefined) return memoNow;
+    const base = addressBytes(baseMint), quote = addressBytes(quoteMint), id = addressBytes(feedId);
+    let found: number | null = null;
+    let sliceStart = Date.now();
+    for (let variant = 0; variant <= 0xffff; variant++) {
+      if (bytesEqual(classicFeedIdBytes(base, quote, variant), id)) { found = variant; break; }
+      if ((variant & 0x7ff) === 0x7ff || Date.now() - sliceStart >= 8) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        sliceStart = Date.now();
+      }
+    }
+    variantMemo.set(key, found);
+    return found;
+  }).finally(() => variantInFlight.delete(key));
+  variantQueue = search.catch(() => undefined);
+  variantInFlight.set(key, search);
+  return search;
 }
 
 export async function deriveMimirBetaPda(args: {

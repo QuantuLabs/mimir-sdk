@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.7
+
+- Feed variant recovery is memoized per `(baseMint, quoteMint, feedId)`, including misses. New
+  `recoverMimirBetaFeedVariantAsync` runs one search at a time, yields to the event loop about every 8 ms or 2,048
+  candidates and shares in-flight searches per key; `listMimirBetaPairFeeds` and composite preparation use it.
+
 ## 0.3.6
 
 - `readMimirBetaAccountCohort` reads ordinary accounts and pinned ProgramData headers (45-byte `dataSlice`) concurrently
