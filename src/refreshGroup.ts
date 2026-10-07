@@ -5,9 +5,10 @@ import type { MimirProgramProfile } from "./constants.js";
 import { findProgramAddressCached } from "./pda.js";
 import { mimirPlanSession, type MimirPlanningReuse } from "./planSession.js";
 import { decodeSourceConfigHeader } from "./internal/nativeMonoRefreshCore.js";
-import { buildMimirExistingFeedLiveRefreshEnvelope, getMimirWarmingRecovery,
+import { buildMimirExistingFeedLiveRefreshEnvelope, buildMimirExistingSourceSpotRefreshInstructions, getMimirWarmingRecovery,
   MimirMixedBoundedWarmingError } from "./liveRefresh.js";
-import { buildMimirBetaCompositeSnapshotV1Instruction, decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS } from "./beta/liveAbi.js";
+import { buildMimirBetaCompositeSnapshotV1Instruction, decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource,
+  MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS, MIMIR_CURRENT_POINT_COMPUTE_UNITS } from "./beta/liveAbi.js";
 import { verifyMimirPublicationForConsumer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget,
   type MimirRefreshUnit } from "./beta/refreshPlanner.js";
 import type { MimirBetaInstruction } from "./beta/types.js";
@@ -178,31 +179,47 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const prev = new DataView((await read(csnap)).buffer).getBigUint64(96, true);
     const adminKey = pda("admin_config", [1, 0]);
     const admin = decodeAdminConfigHeader(await read(adminKey));
-    const components = cfg.components.map((c) => ({ sourceConfig: address(new PublicKey(c.sourceConfig).toBase58()),
-      snapshot: address(pda("feed_snapshot", c.feedId).toBase58()) }));
+    const components = await Promise.all(cfg.components.map(async (c) => {
+      const sc = new PublicKey(c.sourceConfig); const d = await read(sc); const index = d[48]!;
+      const ring = pda("source_ring", c.feedId, [index], [1, 0]);
+      const r = (await connection.getAccountInfo(ring, commitment))?.data;
+      const bounded = !!r && r.length > 369 && r[48] === index && (r[369]! & 4) !== 0;
+      return { sourceConfig: address(sc.toBase58()), input: address((bounded ? pda("feed_snapshot", c.feedId) : ring).toBase58()),
+        bounded, point: !bounded && decodeMimirBetaLiveSource(d).temporalMode === "current-point", sourceIndex: index };
+    }));
     const updates: MimirRefreshUnit[] = [];
+    const pointUpdates: MimirBetaInstruction[] = [];
     const conversion = async () => {
       if (!cfg.solConversionSourceConfig.some((b) => b !== 0)) return undefined;
       const sc = new PublicKey(cfg.solConversionSourceConfig);
       const fid = (await read(sc)).slice(16, 48);
       const snapshot = pda("feed_snapshot", fid);
       const reusable = await converterReusable(pda("feed_config", fid), snapshot, cfg.maxComponentSnapshotAgeSlots);
-      const alias = cfg.components.some((c) => Buffer.from(c.feedId).equals(Buffer.from(fid)));
+      const alias = cfg.components.some((c, i) => components[i]!.bounded && Buffer.from(c.feedId).equals(Buffer.from(fid)));
       const converter = reusable || alias ? undefined : (({ snapshotSource: _, ...unit }) => unit)(await classicUnit(fid));
       return { solConversion: { sourceConfig: address(sc.toBase58()), snapshot: address(snapshot.toBase58()) }, converter };
     };
-    const [componentUnits, converted] = await Promise.all([Promise.all(cfg.components.map((c) =>
-      classicUnit(Uint8Array.from(c.feedId)).then(({ snapshotSource: _, ...unit }) => unit))), conversion()]);
-    updates.push(...componentUnits);
+    const [componentUnits, converted] = await Promise.all([Promise.all(cfg.components.map(async (c, i) => {
+      const feedId = Uint8Array.from(c.feedId);
+      if (components[i]!.bounded) return (({ snapshotSource: _, ...unit }) => unit)(await classicUnit(feedId));
+      const instructions = await buildMimirExistingSourceSpotRefreshInstructions({ connection, profile, payer, commitment,
+        feedId, sourceIndex: components[i]!.sourceIndex });
+      return { instructions, computeUnitBound: instructions.length * MIMIR_CURRENT_POINT_COMPUTE_UNITS.perSource };
+    })), conversion()]);
+    for (const [i, unit] of componentUnits.entries()) {
+      if (components[i]!.point) pointUpdates.push(...unit.instructions); else if (unit.instructions.length) updates.push(unit);
+    }
     const solConversion = converted?.solConversion;
     if (converted?.converter) updates.push(converted.converter);
     const root = buildMimirBetaCompositeSnapshotV1Instruction({ programId: address(program.toBase58()), payer: args.payer,
       compositeSnapshot: address(csnap.toBase58()), compositeConfig, registry: address(pda("mimir_registry", [0, 0]).toBase58()),
       adminConfig: address(adminKey.toBase58()), feeVault: address(pda("feed_fee_vault", cid).toBase58()),
-      treasury: address(new PublicKey(admin.feeTreasury).toBase58()), components, compositeFeedId: cid,
+      treasury: address(new PublicKey(admin.feeTreasury).toBase58()), components: components.map(({ input, sourceConfig }) => ({ input, sourceConfig })), compositeFeedId: cid,
       expectedConfigRevision: cfg.configRevision, previousSnapshotRevision: prev, nextSnapshotRevision: prev + 1n,
-      maxRefreshFeeLamports: admin.compositeRefreshFeeLamports, ...(solConversion ? { solConversion } : {}) });
-    return { updates, publish: { instructions: [root], computeUnitBound: MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS }, check, ageLimits };
+      maxRefreshFeeLamports: admin.compositeRefreshFeeLamports, ...(solConversion ? { solConversion } : {}),
+      currentPointComponents: components.some((c) => c.point) });
+    return { updates, publish: { instructions: [...pointUpdates, root],
+      computeUnitBound: MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS + pointUpdates.length * MIMIR_CURRENT_POINT_COMPUTE_UNITS.perSource }, check, ageLimits };
   }
 
   return { classic, composite, classicCheck, compositeCheck };

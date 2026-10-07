@@ -2205,12 +2205,14 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
   }
   const componentPairs = await Promise.all(canonicalComponents.map(async (component) => {
     const assembly = inputAssemblies.find(({ assembly }) => assembly.sourceConfig === component.sourceConfig)?.assembly;
-    if (!assembly) {
-      const resolved = resolvedBySource.get(component.sourceConfig) ?? betaError("CREATION_CONTEXT_REQUIRED", "existing component closure missing", component.sourceConfig);
-      if (resolved.loaded.feedId !== component.feedId) betaError("ACCOUNT_MALFORMED", "component source config feed binding mismatch", component.sourceConfig);
-    }
-    return { sourceConfig: component.sourceConfig, snapshot: (await deriveMimirBetaFeedPdas({
-      programId: dependencies.deployment.mimirProgramId, feedId: assembly?.feedId ?? component.feedId })).snapshot[0] };
+    if (assembly) return { sourceConfig: component.sourceConfig, input: assembly.sourceRing, currentPoint: assembly.currentPoint };
+    const resolved = resolvedBySource.get(component.sourceConfig) ?? betaError("CREATION_CONTEXT_REQUIRED", "existing component closure missing", component.sourceConfig);
+    if (resolved.loaded.feedId !== component.feedId) betaError("ACCOUNT_MALFORMED", "component source config feed binding mismatch", component.sourceConfig);
+    const source = decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data);
+    const ring = resolved.loaded.sourceStates.find((state) => state.source.sourceIndex === source.sourceIndex)?.ring;
+    if (ring && (ring.windowFlags & 4) !== 0) return { sourceConfig: component.sourceConfig, currentPoint: false,
+      input: (await deriveMimirBetaFeedPdas({ programId: dependencies.deployment.mimirProgramId, feedId: component.feedId })).snapshot[0] };
+    return { sourceConfig: component.sourceConfig, input: resolved.sourceRing, currentPoint: source.temporalMode === "current-point" };
   }));
   const payoutSources = await Promise.all(canonicalComponents.map(async (component) => {
     const assembly = assemblies.find(({ assembly }) => assembly.sourceConfig === component.sourceConfig)?.assembly;
@@ -2388,6 +2390,7 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
     feeVault, treasury: context.admin.feeTreasury, components: componentPairs, compositeFeedId: addressBytes(encoded.feedId),
     expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
     maxRefreshFeeLamports: context.admin.compositeRefreshFeeLamports, solConversion,
+    currentPointComponents: componentPairs.some((component) => component.currentPoint),
   });
   const finalActivationInstructions = [...await identityInstructions(dependencies, args.identity, args.authority), displayNameInstruction, activation];
   const reviewedConfigure = authenticatedReceipts.find(({ step }) => step.stepId === "composite:configure");
