@@ -544,7 +544,7 @@ const offlineNativeConverter = (history: "valid" | "invalid" | "unavailable" = "
 
 async function creationFixture(threshold: 1 | 2, signers: readonly Address[], kind: "classic" | "composite",
   thirdSigner: Address | null = addr(9), resume: Readonly<{
-    classicPublication?: (feedId: Uint8Array) => Promise<import("../src/beta/refreshPlanner.js").MimirClassicPublicationUnit>;
+    classicPublication?: (feedId: Uint8Array, payer: Address) => Promise<import("../src/beta/refreshPlanner.js").MimirClassicPublicationUnit>;
     receipts?: readonly MimirBetaStageReceipt[];
     observations?: readonly import("../src/beta/review.js").ReconciliationObservation[];
     preserveDraftPoolEvidence?: boolean;
@@ -3299,8 +3299,8 @@ assert.ok(commitmentsOf("getMultipleAccounts").includes("confirmed"));
   const cpmmPdas = await deriveMimirBetaFeedPdas({ programId: addr(10), feedId: existingCpmmFeedId });
   const [cpmmRing] = await deriveMimirBetaPda({ programId: addr(10), seed: "source_ring",
     values: [addressBytes(existingCpmmFeedId), Uint8Array.of(0), Uint8Array.of(1, 0)] });
-  const planned = (source: number, lastTag: number) => async (feedId: Uint8Array) => {
-    plannedCalls.push(bytesAddress(feedId));
+  const planned = (source: number, lastTag: number) => async (feedId: Uint8Array, payer?: Address) => {
+    plannedCalls.push(bytesAddress(feedId)); if (payer !== undefined) assert.equal(payer, creator, "classic publication is paid by the creation authority");
     const ix = (tag: number, accounts: readonly Address[]) => ({ programAddress: addr(10),
       accounts: accounts.map((address) => ({ address, isSigner: false, isWritable: true })), data: Uint8Array.of(tag) });
     return { instructions: [ix(77, [creator, cpmmRing]), ix(lastTag, [cpmmPdas.snapshot[0]])], snapshotSource: source };

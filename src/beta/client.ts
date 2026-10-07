@@ -71,8 +71,8 @@ export interface CreateMimirBetaClientArgs {
   readonly rpc: MimirBetaPlanningRpc;
   readonly discovery: MimirBetaPoolDiscovery;
   readonly identity: Mimir8004IdentityAdapter;
-  /** Planned classic publication (e.g. `createMimirRefreshGroupBuilder(...).classicPublication`); bounded CPMM components then enter tag 65 by FeedSnapshot. */
-  readonly classicPublication?: (feedId: Uint8Array) => Promise<MimirClassicPublicationUnit>;
+  /** Planned classic publication paid by `payer` (e.g. `createMimirRefreshGroupBuilder({ ..., payer }).classicPublication`); bounded CPMM components then enter tag 65 by FeedSnapshot. */
+  readonly classicPublication?: (feedId: Uint8Array, payer: Address) => Promise<MimirClassicPublicationUnit>;
 }
 
 export interface MimirBetaClient {

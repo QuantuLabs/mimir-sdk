@@ -215,7 +215,7 @@ interface CreationDependencies {
   readonly rpc: MimirBetaPlanningRpc;
   readonly discovery: MimirBetaPoolDiscovery;
   readonly identity: Mimir8004IdentityAdapter;
-  readonly classicPublication?: (feedId: Uint8Array) => Promise<MimirClassicPublicationUnit>;
+  readonly classicPublication?: (feedId: Uint8Array, payer: Address) => Promise<MimirClassicPublicationUnit>;
 }
 
 interface GlobalContext {
@@ -2211,7 +2211,7 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
       const resolved = resolvedBySource.get(component.sourceConfig);
       const source = resolved && decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data);
       if (!resolved || !source || source.temporalMode === "current-point" || source.adapterType !== 2) continue;
-      const planned = await dependencies.classicPublication(addressBytes(resolved.loaded.feedId));
+      const planned = await dependencies.classicPublication(addressBytes(resolved.loaded.feedId), args.authority);
       if (mimirBoundedComponentUnit(planned)) boundedUnits.set(component.sourceConfig, planned);
     }
   }
