@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.15
+
+- `verifyMimirFeedConfigV1` takes an optional trusted Mimir program ID from the consumer's deployment config
+  (default: the canonical program). Owner checks, config/snapshot PDA derivation and the feed policy commitment all
+  use that value, bound to the authenticated config fact. Accounts owned by any other program fail closed. With no
+  override, results are identical to 0.3.14.
+
 ## 0.3.14
 
 - A single Raydium CPMM classic feed selects `mixed-bounded-v1`. The mixed planner publishes through native tag 77 +

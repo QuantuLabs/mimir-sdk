@@ -285,3 +285,20 @@ test("canonical collateral Q64 normalizer preserves the accepted exponent bounds
   assert.throws(() => normalizeMimirCollateralPriceX64(oneX64, 0.5), /InvalidMimirCollateralNormalizedPrice/);
   assert.throws(() => normalizeMimirCollateralPriceX64(0n, 0), /InvalidMimirCollateralNormalizedPrice/);
 });
+
+test("rdv deployment program 4kxKWPh binds owner, PDAs and commitment; untrusted owners fail closed", () => {
+  const program = new PublicKey("4kxKWPhWUZMj1x2D2BaCBW9BfeBZ6po4WagfzkUCsAt4");
+  const pdas = deriveOrdinaryPdas(TEST_FEED_ID, program);
+  const data = toTestFeedConfigV1(buildTestFeedConfigHeader(bytes => { bytes[CONFIG_OFFSETS.bump] = pdas.config[1]; }));
+  const shell = { address: pdas.config[0], owner: program, executable: false, data };
+  const config = verifyMimirFeedConfigV1(shell, program);
+  const snapshotData = buildTestSnapshotHeader(bytes => pdas.config[0].toBuffer().copy(bytes, OFFSETS.feedConfig));
+  assert.doesNotThrow(() => verifyMimirFeedSnapshotV1({ address: pdas.snapshot[0], owner: program, executable: false, data: snapshotData }, config));
+  const registry = key(25);
+  assert.deepEqual(computeMimirFeedPolicyCommitmentV1(registry, config), createHash("sha256").update("MIMIR_FEED_POLICY_COMMITMENT_V1\0", "ascii")
+    .update(program.toBuffer()).update(registry.toBuffer()).update(pdas.config[0].toBuffer()).update(data).digest());
+  const untrusted = key(77);
+  assert.throws(() => verifyMimirFeedConfigV1({ ...shell, owner: untrusted }, program), /InvalidMimirFeedConfigV1Shell/);
+  assert.throws(() => verifyMimirFeedConfigV1(shell), /InvalidMimirFeedConfigV1Shell/);
+  assert.throws(() => verifyMimirFeedSnapshotV1({ address: pdas.snapshot[0], owner: untrusted, executable: false, data: snapshotData }, config), /InvalidMimirFeedSnapshotV1Shell/);
+});
