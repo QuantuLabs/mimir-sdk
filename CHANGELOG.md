@@ -10,6 +10,11 @@
 - Every Transaction v1 compiled by `compileMimirBetaTransactionV1` carries `priorityFeeLamports` of at least
   `MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS` (14,000 = 10,000 µlamports/CU at 1,400,000 CU); a larger
   caller fee is kept. Review/reconciliation envelopes accept this priced config (and the legacy unpriced one).
+- Mixed-bounded plans open every Raydium CPMM kind 2 proof in execution mode (`0x82` + live CPMM tail); the
+  serialized kind 2 opening is rejected on chain.
+- Tag 65 component pairs are `[component FeedSnapshot, SourceConfig]` (conversion tail unchanged; tag 72 keeps
+  rings). The refresh-group builder publishes each component through its own tag 77→83 unit before tag 65, and
+  skips the separate converter publication when the conversion feed is itself a component.
 
 ## 0.3.17
 

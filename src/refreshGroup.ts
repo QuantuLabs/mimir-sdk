@@ -187,7 +187,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       const fid = (await read(sc)).slice(16, 48);
       const snapshot = pda("feed_snapshot", fid);
       const reusable = await converterReusable(pda("feed_config", fid), snapshot, cfg.maxComponentSnapshotAgeSlots);
-      const converter = reusable ? undefined : (({ snapshotSource: _, ...unit }) => unit)(await classicUnit(fid));
+      const alias = cfg.components.some((c) => Buffer.from(c.feedId).equals(Buffer.from(fid)));
+      const converter = reusable || alias ? undefined : (({ snapshotSource: _, ...unit }) => unit)(await classicUnit(fid));
       return { solConversion: { sourceConfig: address(sc.toBase58()), snapshot: address(snapshot.toBase58()) }, converter };
     };
     const [componentUnits, converted] = await Promise.all([Promise.all(cfg.components.map((c) =>

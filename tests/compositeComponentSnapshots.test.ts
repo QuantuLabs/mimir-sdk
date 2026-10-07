@@ -85,5 +85,14 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
     [2, 1].flatMap((f) => [b58(pda("feed_snapshot", id(f))), b58(pda("source_config", id(f), [0]))]));
 }
 
+// SOL/USDC alias component: its own publication serves the conversion; no second converter unit.
+{
+  components = [1, 9]; conversion = true;
+  const group = await builder(target);
+  assert.equal(group.updates.length, 2);
+  assert.deepEqual(group.publish.instructions[0]!.accounts.slice(8).map((a) => a.address).slice(-2),
+    [b58(pda("source_config", id(9), [0])), b58(pda("feed_snapshot", id(9)))]);
+}
+
 mock.restoreAll();
 console.log("composite component snapshot tests passed");
