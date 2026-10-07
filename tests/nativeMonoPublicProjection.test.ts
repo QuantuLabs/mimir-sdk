@@ -793,8 +793,17 @@ for (const base of [0, 10] as const) {
 
 await assert.rejects(capturedCpmmPlan(0, "advance", "cpmm-quiet-interval-v2", "wrong-generation"),
   /InvalidMimirMonoPoolRefreshReadBundle/);
-await assert.rejects(capturedCpmmPlan(0, "advance", "cpmm-quiet-interval-v2", "wrong-context"),
-  (error: unknown) => error instanceof MimirCpmmQuietIntervalUnavailableError && error.reason === "invalid-witness");
+await assert.rejects(capturedCpmmPlan(0, "advance", "cpmm-quiet-interval-v2", "wrong-context"), (error: unknown) => {
+  if (!(error instanceof MimirCpmmQuietIntervalUnavailableError) || error.reason !== "invalid-witness") return false;
+  assert.deepEqual(error.refreshOnlyInstructions.map((instruction) => instruction.data[0]), [77]);
+  const recovery = getMimirWarmingRecovery(error);
+  assert.equal(recovery?.reason, "warming");
+  assert.equal(recovery?.remainingWarmupSeconds, null);
+  assert.equal(recovery?.refreshOnlyInstructions[0], error.refreshOnlyInstructions[0]);
+  assert.equal(getMimirWarmingRecovery(new MimirCpmmQuietIntervalUnavailableError({ feedId: error.feedId, reason: "invalid-witness",
+    remainingWarmupSeconds: null, refreshOnlyInstructions: [] })), null);
+  return true;
+});
 await assert.rejects(capturedCpmmPlan(0, "advance", "cpmm-quiet-interval-v2", "bad-q"),
   /InvalidMimirMonoPoolRefreshReadBundle/);
 

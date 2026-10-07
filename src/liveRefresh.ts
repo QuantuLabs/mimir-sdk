@@ -605,6 +605,10 @@ export function getMimirWarmingRecovery(error: unknown): MimirWarmingRecovery | 
     return { feedId: error.feedId, reason: "warming", refreshOnlyInstructions: error.refreshOnlyInstructions,
       remainingWarmupSeconds: error.chainUnixTs === undefined ? null : mimirWarmingRemainingSeconds(error, error.chainUnixTs) };
   }
+  if (error instanceof MimirCpmmQuietIntervalUnavailableError && (error.reason === "invalid-witness" || error.reason === "stale")) {
+    return error.refreshOnlyInstructions.length ? { feedId: error.feedId, reason: "warming",
+      refreshOnlyInstructions: error.refreshOnlyInstructions, remainingWarmupSeconds: null } : null;
+  }
   if ((error instanceof MimirDammOnlyBIntervalUnavailableError || error instanceof MimirCpmmQuietIntervalUnavailableError) &&
       error.reason === "warming") {
     return { feedId: error.feedId, reason: "warming", refreshOnlyInstructions: error.refreshOnlyInstructions,
@@ -2416,7 +2420,7 @@ export function buildMimirSpotIntervalLiveRefreshPlanFromEvidence(args: {
   const priorCpmmModule = isCpmmQuiet && verified.proofClass === "cpmm-quiet-interval" ? verified.previousCpmmQuietModule : null;
   const unavailable = (reason: MimirDammOnlyBIntervalUnavailableReason, remainingWarmupSeconds: bigint | null = null,
     withRecovery = true): never => {
-    const safeRefresh = withRecovery && sourceRingChanged && (!isCpmmQuiet || verified.temporalModuleCurrent);
+    const safeRefresh = withRecovery && sourceRingChanged && (!isCpmmQuiet || verified.temporalModuleCurrent && cpmmModule !== null && !cpmmModule.invalidated);
     const recoveryInstructions = safeRefresh ? refreshOnlyInstructions : [];
     if (isCpmmQuiet) throw new MimirCpmmQuietIntervalUnavailableError({ feedId, reason, remainingWarmupSeconds,
       refreshOnlyInstructions: recoveryInstructions });
@@ -2432,7 +2436,7 @@ export function buildMimirSpotIntervalLiveRefreshPlanFromEvidence(args: {
     if (!cpmmModule || cpmmModule.invalidated || priorCpmmModule?.invalidated ||
         priorCpmmModule !== null && (!bytesEqual(priorCpmmModule.contextHash, cpmmModule.contextHash) ||
           !sameAnchor(priorCpmmModule.anchorA, cpmmModule.anchorA))) {
-      unavailable("invalid-witness", null, false);
+      unavailable("invalid-witness");
     }
     if (priorCpmmModule === null) {
       unavailable("warming", null);
