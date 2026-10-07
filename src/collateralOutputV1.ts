@@ -44,19 +44,19 @@ function assertOrdinaryFeedId(feedId: Uint8Array): void {
   throw new Error("InvalidFeedId");
 }
 
-function deriveMimirFeedConfigPda(feedId: Uint8Array): [PublicKey, number] {
+function deriveMimirFeedConfigPda(feedId: Uint8Array, programId: PublicKey): [PublicKey, number] {
   assertOrdinaryFeedId(feedId);
   return PublicKey.findProgramAddressSync(
     [Buffer.from("feed_config"), Buffer.from(feedId)],
-    canonicalMimirCollateralProgramId(),
+    programId,
   );
 }
 
-function deriveMimirFeedSnapshotPda(feedId: Uint8Array): [PublicKey, number] {
+function deriveMimirFeedSnapshotPda(feedId: Uint8Array, programId: PublicKey): [PublicKey, number] {
   assertOrdinaryFeedId(feedId);
   return PublicKey.findProgramAddressSync(
     [Buffer.from("feed_snapshot"), Buffer.from(feedId)],
-    canonicalMimirCollateralProgramId(),
+    programId,
   );
 }
 
@@ -64,6 +64,7 @@ const U64_MAX = (1n << 64n) - 1n;
 const ACCOUNT_FACT_BRAND: unique symbol = Symbol("MimirAuthenticatedAccountFactV1");
 const authenticatedAccountFacts = new WeakSet<object>();
 const accountFactAuthorities = new WeakMap<object, object>();
+const configProgramAuthorities = new WeakMap<object, PublicKey>();
 
 interface AuthenticatedAccountFactBrand {
   readonly [ACCOUNT_FACT_BRAND]: true;
@@ -173,7 +174,7 @@ function assertZero(data: Buffer, start: number, end: number, name: string): voi
   }
 }
 
-function captureShell(shell: MimirAccountShell, length: number | readonly [number, number], name: string): MimirAccountShell & { data: Buffer } {
+function captureShell(shell: MimirAccountShell, length: number | readonly [number, number], name: string, programId: PublicKey): MimirAccountShell & { data: Buffer } {
   const malformed = `Malformed${name}Shell`;
   const source = captureOwnDataRecord(shell, ["address", "owner", "executable", "data"], malformed);
   const capture = {
@@ -186,7 +187,7 @@ function captureShell(shell: MimirAccountShell, length: number | readonly [numbe
     ? capture.data.byteLength === length
     : length.includes(capture.data.byteLength);
   if (
-    !capture.owner.equals(canonicalMimirCollateralProgramId()) ||
+    !capture.owner.equals(programId) ||
     capture.executable !== false ||
     !validLength
   ) {
@@ -257,8 +258,10 @@ export interface AuthenticatedMimirFeedSnapshotV1 extends AuthenticatedAccountFa
 
 export function verifyMimirFeedConfigV1(
   shell: MimirAccountShell,
+  programId: PublicKey = canonicalMimirCollateralProgramId(),
 ): AuthenticatedMimirFeedConfigV1 {
-  const capturedShell = captureShell(shell, FEED_CONFIG_V1_HEADER_LEN, "MimirFeedConfigV1");
+  const program = capturePublicKey(programId, "InvalidMimirFeedConfigV1ProgramId");
+  const capturedShell = captureShell(shell, FEED_CONFIG_V1_HEADER_LEN, "MimirFeedConfigV1", program);
   const data = capturedShell.data;
   const decoded = decodeLifecycleFeedConfigHeader(data);
   const version = data.readUInt16LE(CONFIG_OFFSETS.version);
@@ -272,9 +275,9 @@ export function verifyMimirFeedConfigV1(
   } else {
     fail("InvalidMimirFeedConfigV1Version");
   }
-  const [address, bump] = deriveMimirFeedConfigPda(decoded.feedId);
+  const [address, bump] = deriveMimirFeedConfigPda(decoded.feedId, program);
   if (!capturedShell.address.equals(address) || decoded.bump !== bump) fail("InvalidMimirFeedConfigV1Pda");
-  return authenticatedAccountFact({
+  const fact: AuthenticatedMimirFeedConfigV1 = authenticatedAccountFact({
     kind: "FeedConfig",
     key: capturedShell.address,
     data,
@@ -291,18 +294,21 @@ export function verifyMimirFeedConfigV1(
     registryEpoch: decoded.registryEpoch,
     bump: decoded.bump,
   });
+  configProgramAuthorities.set(accountFactAuthorities.get(fact)!, program);
+  return fact;
 }
 
 export function verifyMimirFeedSnapshotV1(
   shell: MimirAccountShell,
   config: AuthenticatedMimirFeedConfigV1,
 ): AuthenticatedMimirFeedSnapshotV1 {
-  const capturedShell = captureShell(shell, FEED_SNAPSHOT_MIN_HEADER_LEN, "MimirFeedSnapshotV1");
   const authenticatedConfig = requireAuthenticatedAccountFact(config, "MimirFeedConfigV1Fact");
+  const program = configProgramAuthorities.get(authenticatedConfig)!;
+  const capturedShell = captureShell(shell, FEED_SNAPSHOT_MIN_HEADER_LEN, "MimirFeedSnapshotV1", program);
   const data = capturedShell.data;
   assertReservedZero(data, [[12, 16], [110, 116], [336, 352], [504, 512]], "InvalidMimirFeedSnapshotV1Reserved");
   const decoded: FeedSnapshotHeader = decodeFeedSnapshotHeader(data);
-  const [address] = deriveMimirFeedSnapshotPda(decoded.feedId);
+  const [address] = deriveMimirFeedSnapshotPda(decoded.feedId, program);
   if (
     !capturedShell.address.equals(address) ||
     !same32(decoded.feedId, authenticatedConfig.feedId) ||
@@ -362,7 +368,7 @@ function computeAuthenticatedFeedPolicyCommitmentV1(
   return createHash("sha256")
     .update("MIMIR_FEED_POLICY_COMMITMENT_V1", "ascii")
     .update(Buffer.from([0]))
-    .update(canonicalMimirCollateralProgramId().toBuffer())
+    .update(configProgramAuthorities.get(authenticatedConfig)!.toBuffer())
     .update(registry.toBuffer())
     .update(authenticatedConfig.key.toBuffer())
     .update(authenticatedConfig.data)

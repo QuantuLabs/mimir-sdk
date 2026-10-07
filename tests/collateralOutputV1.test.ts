@@ -141,6 +141,35 @@ test("closed ordinary and output account shells authenticate owner, length, PDA,
 
 });
 
+test("trusted custom program binds config owner/PDA, snapshot and policy without mutable authority", () => {
+  const program = new PublicKey(LEGACY_COLLATERAL_PROGRAM.toBytes());
+  const pdas = deriveOrdinaryPdas(TEST_FEED_ID, program), canonical = deriveOrdinaryPdas(TEST_FEED_ID);
+  assert.equal(pdas.config[1], canonical.config[1]); // Identical config bytes in both hash domains.
+  const data = toTestFeedConfigV1(buildTestFeedConfigHeader());
+  const shell = { address: pdas.config[0], owner: program, executable: false, data };
+  const config = verifyMimirFeedConfigV1(shell, program);
+  const snapshotData = buildTestSnapshotHeader(bytes => pdas.config[0].toBuffer().copy(bytes, OFFSETS.feedConfig));
+  const snapshot = { address: pdas.snapshot[0], owner: new PublicKey(program.toBytes()), executable: false, data: snapshotData };
+  assert.doesNotThrow(() => verifyMimirFeedSnapshotV1(snapshot, config));
+  assert.throws(() => verifyMimirFeedConfigV1(shell), /InvalidMimirFeedConfigV1Shell/);
+  assert.throws(() => verifyMimirFeedConfigV1({ ...shell, owner: CANONICAL_COLLATERAL_PROGRAM }, program), /InvalidMimirFeedConfigV1Shell/);
+  assert.throws(() => verifyMimirFeedConfigV1({ ...shell, address: canonical.config[0] }, program), /InvalidMimirFeedConfigV1Pda/);
+  assert.throws(() => verifyMimirFeedSnapshotV1({ ...snapshot, owner: CANONICAL_COLLATERAL_PROGRAM }, config), /InvalidMimirFeedSnapshotV1Shell/);
+  assert.throws(() => verifyMimirFeedSnapshotV1({ ...snapshot, address: canonical.snapshot[0] }, config), /InvalidMimirFeedSnapshotV1Binding/);
+  assert.throws(() => verifyMimirFeedConfigV1(shell, { toBytes: () => new Uint8Array(31) } as never), /ProgramId/);
+  const registry = key(25), commitment = computeMimirFeedPolicyCommitmentV1(registry, config);
+  const expected = createHash("sha256").update("MIMIR_FEED_POLICY_COMMITMENT_V1\0", "ascii")
+    .update(program.toBuffer()).update(registry.toBuffer()).update(pdas.config[0].toBuffer()).update(data).digest();
+  assert.deepEqual(commitment, expected);
+  const canonicalConfig = verifyMimirFeedConfigV1({ ...shell, address: canonical.config[0], owner: CANONICAL_COLLATERAL_PROGRAM });
+  assert.deepEqual(canonicalConfig.data, config.data);
+  assert.notDeepEqual(computeMimirFeedPolicyCommitmentV1(registry, canonicalConfig), commitment);
+  (program as PublicKey & { _bn: unknown })._bn = (key(31) as PublicKey & { _bn: unknown })._bn;
+  (config.key as PublicKey & { _bn: unknown })._bn = (key(30) as PublicKey & { _bn: unknown })._bn;
+  assert.deepEqual(computeMimirFeedPolicyCommitmentV1(registry, config), commitment);
+  assert.doesNotThrow(() => verifyMimirFeedSnapshotV1(snapshot, config));
+});
+
 test("public shell capture rejects the R93 three-yield address forge and all shell accessors", () => {
   const feedId = hash(90);
   const [address, bump] = deriveOrdinaryPdas(feedId).config;
@@ -256,4 +285,3 @@ test("canonical collateral Q64 normalizer preserves the accepted exponent bounds
   assert.throws(() => normalizeMimirCollateralPriceX64(oneX64, 0.5), /InvalidMimirCollateralNormalizedPrice/);
   assert.throws(() => normalizeMimirCollateralPriceX64(0n, 0), /InvalidMimirCollateralNormalizedPrice/);
 });
-
