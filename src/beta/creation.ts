@@ -2206,18 +2206,22 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
     }
   }
   const boundedUnits = new Map<Address, MimirClassicPublicationUnit>();
-  if (dependencies.classicPublication) {
-    for (const component of canonicalComponents) {
-      const resolved = resolvedBySource.get(component.sourceConfig);
-      const source = resolved && decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data);
-      if (!resolved || !source || source.temporalMode === "current-point" || source.adapterType !== 2) continue;
-      const planned = await dependencies.classicPublication(addressBytes(resolved.loaded.feedId), args.authority);
-      if (mimirBoundedComponentUnit(planned)) boundedUnits.set(component.sourceConfig, planned);
+  for (const component of canonicalComponents) {
+    const resolved = resolvedBySource.get(component.sourceConfig);
+    const source = resolved && decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data);
+    if (!resolved || !source || source.temporalMode === "current-point" || source.adapterType !== 2) continue;
+    if (!dependencies.classicPublication) {
+      if (inputAssemblies.some(({ assembly }) => assembly.sourceConfig === component.sourceConfig)) {
+        betaError("CREATION_CONTEXT_REQUIRED", "existing inline Classic component classification requires the publication planner", component.sourceConfig);
+      }
+      continue;
     }
+    const planned = await dependencies.classicPublication(addressBytes(resolved.loaded.feedId), args.authority);
+    if (mimirBoundedComponentUnit(planned)) boundedUnits.set(component.sourceConfig, planned);
   }
   const componentPairs = await Promise.all(canonicalComponents.map(async (component) => {
     const assembly = inputAssemblies.find(({ assembly }) => assembly.sourceConfig === component.sourceConfig)?.assembly;
-    if (assembly) return { sourceConfig: component.sourceConfig, input: assembly.sourceRing, currentPoint: assembly.currentPoint };
+    if (assembly && !boundedUnits.has(component.sourceConfig)) return { sourceConfig: component.sourceConfig, input: assembly.sourceRing, currentPoint: assembly.currentPoint };
     const resolved = resolvedBySource.get(component.sourceConfig) ?? betaError("CREATION_CONTEXT_REQUIRED", "existing component closure missing", component.sourceConfig);
     if (resolved.loaded.feedId !== component.feedId) betaError("ACCOUNT_MALFORMED", "component source config feed binding mismatch", component.sourceConfig);
     const source = decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data);
