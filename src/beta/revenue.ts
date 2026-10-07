@@ -566,7 +566,7 @@ export async function reconcileMimirBetaCompositeRevenueClaim(args: Readonly<{
     return verify(transaction);
   }
   const validity = decodeMimirBetaBlockhashValidityResponse(await isBlockhashValid(authenticatedMessage.blockhash,
-    { commitment: "finalized" }).send());
+    { commitment: "confirmed" }).send());
   if (validity.valid) return Object.freeze({ state: "pending", signature: receipt.signature });
   const status2 = decodeMimirBetaSignatureStatusResponse(await getSignatureStatuses([receipt.signature],
     { searchTransactionHistory: true }).send());

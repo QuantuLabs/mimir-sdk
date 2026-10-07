@@ -1180,7 +1180,7 @@ export async function observeMimirBetaReceipt(args: {
     if (!transaction) conflict("finalized signature status has no finalized transaction body");
     return verify(transaction);
   }
-  const validity = decodeMimirBetaBlockhashValidityResponse(await isBlockhashValid(message.blockhash, { commitment: "finalized" }).send());
+  const validity = decodeMimirBetaBlockhashValidityResponse(await isBlockhashValid(message.blockhash, { commitment: "confirmed" }).send());
   if (validity.valid) return { state: "pending", stepId: args.receipt.stepId, signature: args.receipt.signature };
   const status2 = decodeMimirBetaSignatureStatusResponse(await getSignatureStatuses([args.receipt.signature], { searchTransactionHistory: true }).send());
   if (status2.slot < validity.slot || status2.slot < status1.slot) betaError("RPC_CONTEXT_MISMATCH", "post-invalidity signature status context regressed");

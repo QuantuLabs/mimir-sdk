@@ -267,7 +267,7 @@ assert.deepEqual(await reconcileMimirBetaCompositeRevenueClaim({ deployment, rec
   rpc: { ...planningRpc, getTransaction: () => ({ send: async () => null }),
     getSignatureStatuses: () => ({ send: async () => ({ context: { slot: 60 }, value: [null] }) }),
     isBlockhashValid: (_blockhash: string, config: { commitment: string }) => ({ send: async () => {
-      assert.equal(config.commitment, "finalized"); return { context: { slot: 60 }, value: true }; } }) } }),
+      assert.equal(config.commitment, "confirmed"); return { context: { slot: 60 }, value: true }; } }) } }),
 { state: "pending", signature: claimSignature });
 const cloneReceipt = () => JSON.parse(JSON.stringify(receipt)) as Record<string, unknown>;
 for (const mutate of [
@@ -370,6 +370,14 @@ for (const confirmationStatus of ["processed", "confirmed"] as const) {
   assert.equal((await reconcileMimirBetaCompositeRevenueClaim({ deployment, receipt, rpc: postInvalidRpc.rpc })).state, "pending");
   assert.deepEqual(postInvalidRpc.calls, ["transaction", "status", `validity:${claimMessage.lifetimeToken}`, "status"]);
 }
+const claimLagCommitments: string[] = [];
+assert.deepEqual(await reconcileMimirBetaCompositeRevenueClaim({ deployment, receipt: persistedReceipt, rpc: {
+  ...claimReconciliationRpc().rpc,
+  isBlockhashValid: (_blockhash: string, config: { commitment: string }) => ({ send: async () => {
+    claimLagCommitments.push(config.commitment);
+    return config.commitment === "finalized" ? { context: { slot: 40 }, value: false } : { context: { slot: 61 }, value: true };
+  } }) } }), { state: "pending", signature: claimSignature });
+assert.deepEqual(claimLagCommitments, ["confirmed"]);
 const expiredRpc = claimReconciliationRpc();
 const expired = await reconcileMimirBetaCompositeRevenueClaim({ deployment, receipt: persistedReceipt, rpc: expiredRpc.rpc });
 assert.deepEqual(expiredRpc.calls,

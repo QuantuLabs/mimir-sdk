@@ -151,8 +151,8 @@ const expiryRpc = {
     const slot = expiryCalls.filter((entry) => entry === "status").length === 1 ? 120 : 121;
     return { send: async () => ({ context: { slot }, value: [null] }) };
   },
-  isBlockhashValid(blockhash: string, config: { commitment: "finalized" }) {
-    assert.equal(blockhash, transaction.recentBlockhash); assert.deepEqual(config, { commitment: "finalized" }); expiryCalls.push("validity");
+  isBlockhashValid(blockhash: string, config: { commitment: "confirmed" }) {
+    assert.equal(blockhash, transaction.recentBlockhash); assert.deepEqual(config, { commitment: "confirmed" }); expiryCalls.push("validity");
     return { send: async () => ({ context: { slot: 110 }, value: false }) };
   },
   getFirstAvailableBlock() { expiryCalls.push("firstAvailableBlock"); return { send: async () => 10n }; },
@@ -212,6 +212,18 @@ const pendingValid = await observeMimirBetaReceipt({ rpc: {
   isBlockhashValid() { return { send: async () => ({ context: { slot: 110 }, value: true }) }; },
 }, receipt });
 assert.equal(pendingValid.state, "pending");
+const lagValidityCommitments: string[] = [];
+const finalizedLag = await observeMimirBetaReceipt({ rpc: {
+  ...expiryRpc,
+  getTransaction() { return { send: async () => null }; },
+  getSignatureStatuses() { return { send: async () => ({ context: { slot: 120 }, value: [null] }) }; },
+  isBlockhashValid(_blockhash: string, config: { commitment: string }) {
+    lagValidityCommitments.push(config.commitment);
+    return { send: async () => config.commitment === "finalized" ? { context: { slot: 80 }, value: false } : { context: { slot: 110 }, value: true } };
+  },
+}, receipt });
+assert.equal(finalizedLag.state, "pending", "blockhash unknown to the finalized bank but valid at confirmed stays pending");
+assert.deepEqual(lagValidityCommitments, ["confirmed"]);
 
 for (const confirmations of [-1n, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "1", undefined]) {
   assert.throws(() => decodeMimirBetaSignatureStatusResponse({ context: { slot: 120n }, value: [{
