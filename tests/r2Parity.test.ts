@@ -31,136 +31,155 @@ function observation(latest: number, entries: readonly (readonly [number, bigint
 const bounded = (data: Uint8Array, now: bigint, spot = Q64, useToken0Price = true) => extractRaydiumCpmmNativeBoundedSample({
   observationState: data, expectedPoolState: POOL, useToken0Price, numeratorScale: 1n, denominatorScale: 1n, spotPriceX64: spot, currentTimestamp: now });
 
-// Exact rounding: newest eligible start 1001, T=120, D=120*2^32 -> L=Q64, U=floor(Q64*(D+T)/(T*2^32))+1.
-{
-  const sample = bounded(observation(2, [[0, 1000n, 0n], [1, 1001n, 15n * q], [2, 1121n, 135n * q]], 1121n), 1121n);
-  assert.equal(sample.upperX64, Q64 + q + 1n);
-  assert.equal(sample.lowerX64, Q64);
-  assert.equal(sample.centerX64, Q64 + (q + 1n) / 2n);
-  assert.deepEqual([sample.startTimestamp, sample.endTimestamp, sample.startCumulativeX32, sample.endCumulativeX32], [1001n, 1121n, 15n * q, 135n * q]);
+const MASK = (1n << 128n) - 1n;
+const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
+// Reference envelope (scales 1): L = floor(D*2^32/T), U = ceil((D+T-14)*2^32/(T-14)).
+const envelope = (d: bigint, span: bigint) => {
+  const lower = (d << 32n) / span, upper = ceilDiv((d + span - 14n) << 32n, span - 14n);
+  return { lower, upper, center: lower + (upper - lower) / 2n };
+};
+// Raydium in-place simulator: per-second Q64 prices, swaps at the given seconds, new entry when t - created >= 15.
+function simulate(start: bigint, prices: (t: bigint) => bigint, swaps: readonly bigint[]) {
+  const all: [bigint, bigint][] = [[start, 0n]], lastWrite = new Map<bigint, bigint>([[start, start]]);
+  let cumulative = 0n, last = start, created = start;
+  for (const t of swaps) {
+    for (let u = last + 1n; u <= t; u++) cumulative = (cumulative + (prices(u) >> 32n)) & MASK;
+    if (t - created < 15n) all[all.length - 1] = [created, cumulative];
+    else { created = t; all.push([t, cumulative]); }
+    lastWrite.set(created, t); last = t;
+  }
+  const kept = all.slice(-100), first = all.length - kept.length;
+  const entries = kept.map(([t, c], i) => [(first + i) % 100, t, c] as [number, bigint, bigint]);
+  const index = entries[entries.length - 1]![0];
+  return { data: observation(index, entries, last), entries, lastWrite, last, index };
 }
 
-// Program edge-case vectors (native_cpmm_bounded_edge_cases_fail_closed).
+// In-place endpoint matrix, constant price Q64: selected delta 0, 7, 14; T = 200.
+for (const delta of [0n, 7n, 14n]) {
+  const end = 10_000n, start = end - 200n, d = (200n - delta) * q;
+  const sample = bounded(observation(1, [[0, start, 5n * q], [1, end, 5n * q + d]], end), end);
+  const ref = envelope(d, 200n);
+  assert.deepEqual([sample.lowerX64, sample.upperX64, sample.centerX64], [ref.lower, ref.upper, ref.center], `delta ${delta}`);
+  assert.deepEqual([sample.startTimestamp, sample.effectiveStartTimestamp, sample.endTimestamp], [start, start + 14n, end]);
+  assert.ok(sample.lowerX64 <= Q64 && Q64 <= sample.upperX64, `delta ${delta} encloses truth`);
+  if (delta === 0n) assert.equal(sample.lowerX64, Q64, "delta 0 reaches the lower endpoint");
+  if (delta === 14n) assert.equal(sample.upperX64, Q64 + q, "delta 14 reaches the upper endpoint; exact division, no +1");
+  if (delta === 0n) assert.equal(sample.upperX64, ((d + 186n) << 32n) / 186n + 1n, "non-divisible upper rounds up once");
+}
+
+// Raw span boundaries: 133 rejects, 134 accepts (effective 120), 1800 accepts (effective 1786), 1801 rejects.
+for (const [span, accepted] of [[133n, false], [134n, true], [1800n, true], [1801n, false]] as const) {
+  const end = 10_000n, run = () => bounded(observation(1, [[0, end - span, 0n], [1, end, span * q]], end), end);
+  if (accepted) {
+    const sample = run();
+    assert.equal(sample.endTimestamp - sample.effectiveStartTimestamp!, span - 14n, `span ${span}`);
+  } else assert.throws(run, MimirNativeTwapUnavailableError, `span ${span}`);
+}
+
+// Bounded sparse history: hours-old entries only, nothing in [e-1800, e-134].
+assert.throws(() => bounded(observation(2, [[0, 1000n, 0n], [1, 20_000n, q], [2, 20_100n, 101n * q]], 20_100n), 20_100n),
+  MimirNativeTwapUnavailableError);
+
+// Ring invariants and freshness.
 {
-  const base = [[0, 1000n, 0n], [1, 1001n, q], [2, 1121n, 121n * q]] as const;
+  const base = [[0, 1000n, 0n], [1, 1001n, q], [2, 1150n, 150n * q]] as const;
   const ok = (entries: readonly (readonly [number, bigint, bigint])[], latest: number, u: bigint, now: bigint) =>
     bounded(observation(latest, entries, u), now);
-  const sample = ok(base, 2, 1121n, 1121n);
-  assert.deepEqual([sample.startTimestamp, sample.endTimestamp, sample.startCumulativeX32], [1001n, 1121n, q]);
-  assert.equal(ok([[0, 1000n, 0n], [1, 1001n, q], [2, 1120n, 120n * q]], 2, 1120n, 1120n).startTimestamp, 1000n);
-  assert.throws(() => ok([[0, 1001n, 0n], [1, 1120n, 119n * q]], 1, 1120n, 1120n), MimirNativeTwapUnavailableError);
-  for (const gap of [0n, 2n, 14n]) assert.doesNotThrow(() => ok(base, 2, 1121n + gap, 1121n + gap), `gap ${gap}`);
-  assert.throws(() => ok(base, 2, 1136n, 1136n), /InvalidTwapState/);
-  assert.doesNotThrow(() => ok(base, 2, 1121n, 1181n));
-  assert.throws(() => ok(base, 2, 1121n, 1182n), (error: unknown) => error instanceof MimirNativeTwapUnavailableError &&
+  for (let gap = 0n; gap <= 14n; gap++) assert.doesNotThrow(() => ok(base, 2, 1150n + gap, 1150n + gap), `latest lag ${gap}`);
+  assert.throws(() => ok(base, 2, 1165n, 1165n), /InvalidTwapState/);
+  assert.doesNotThrow(() => ok(base, 2, 1150n, 1210n));
+  assert.throws(() => ok(base, 2, 1150n, 1211n), (error: unknown) => error instanceof MimirNativeTwapUnavailableError &&
     error.adapter === "raydium-cpmm" && error.reason === "stale-oracle");
-  assert.throws(() => ok(base, 2, 1121n, 1120n));
-  assert.throws(() => ok(base, 2, 1121n, -1n));
-  assert.throws(() => ok(base, 2, 0n, 1121n));
+  assert.throws(() => ok(base, 2, 1150n, 1149n));
+  assert.throws(() => ok(base, 2, 1150n, -1n));
+  assert.throws(() => ok(base, 2, 0n, 1150n));
   assert.throws(() => ok([[0, 1000n, 0n]], 0, 1000n, 1000n));
-  assert.equal(ok([[0, 1000n, 0n], [1, 1200n, 200n * q]], 1, 1200n, 1200n).startTimestamp, 1000n);
-  assert.throws(() => ok([[0, 1000n, 0n], [2, 1001n, q], [3, 1121n, 121n * q]], 3, 1121n, 1121n), "internal hole");
-  assert.throws(() => ok([[0, 1000n, 0n], [1, 1002n, q], [2, 1001n, q], [3, 1121n, 121n * q]], 3, 1121n, 1121n));
-  assert.doesNotThrow(() => ok([[99, 1000n, 0n], [0, 1001n, q], [1, 1121n, 121n * q]], 1, 1121n, 1121n));
-  assert.throws(() => ok([[0, 1000n, 0n], [1, 1001n, q], [2, 1121n, 121n * q], [3, 900n, 0n]], 2, 1121n, 1121n));
-  assert.throws(() => ok([[0, 1000n, 0n], [1, 1001n, q], [2, 1121n, 121n * q], [3, 1122n, 0n]], 2, 1121n, 1121n), "future entry");
-  const dirty = observation(2, base, 1121n); dirty[43 + 50 * 40 + 8] = 1;
-  assert.throws(() => bounded(dirty, 1121n), /InvalidTwapState/, "zero-timestamp entry must be all zero");
-  const wrapped = ok([[0, 1000n, (1n << 128n) - q], [1, 1001n, 0n], [2, 1121n, 120n * q]], 2, 1121n, 1121n);
-  assert.deepEqual([wrapped.lowerX64, wrapped.upperX64], [sample.lowerX64, sample.upperX64]);
-  const far = (1n << 32n) + 1n;
-  assert.throws(() => ok([[0, 1n, 0n], [1, 2n, q], [2, far, q * 2n]], 2, far, far));
-  assert.throws(() => ok([[0, 1n, 0n], [1, 3n, q], [2, 4n, 2n * q], [3, far, 3n * q]], 3, far, far), MimirNativeTwapUnavailableError);
-  assert.throws(() => ok([[0, 1000n, 0n], [1, 1001n, q], [2, 1121n, q]], 2, 1121n, 1121n));
-  const independent = ok([[0, 1000n, 5n * q], [1, 1001n, q], [2, 1121n, 121n * q]], 2, 1121n, 1121n);
-  assert.deepEqual(independent, sample, "predecessor cumulative does not affect the sample");
-  assert.deepEqual(computeRaydiumCpmmNativeBoundedFingerprint(POOL, independent), computeRaydiumCpmmNativeBoundedFingerprint(POOL, sample));
-  const data = observation(2, base, 1121n);
-  const low = bounded(data, 1121n, Q64 / 2n);
-  assert.deepEqual([low.lowerX64, low.upperX64, low.centerX64], [Q64 / 2n, sample.upperX64, sample.centerX64]);
-  const high = bounded(data, 1121n, 3n * Q64);
-  assert.deepEqual([high.lowerX64, high.upperX64], [sample.lowerX64, 3n * Q64]);
-  assert.throws(() => bounded(data, 1121n, 0n));
-  assert.deepEqual(bounded(data, 1121n, Q64, false), bounded(observation(2, base.map(([i, t, c]) => [i, t, (c * 3n)] as const), 1121n), 1121n));
+  assert.throws(() => ok([[0, 1000n, 0n], [2, 1001n, q], [3, 1150n, 150n * q]], 3, 1150n, 1150n), "internal hole");
+  assert.throws(() => ok([[0, 1000n, 0n], [1, 1002n, q], [2, 1001n, q], [3, 1150n, 150n * q]], 3, 1150n, 1150n));
+  assert.doesNotThrow(() => ok([[99, 1000n, 0n], [0, 1001n, q], [1, 1150n, 150n * q]], 1, 1150n, 1150n));
+  assert.throws(() => ok([[0, 1000n, 0n], [1, 1001n, q], [2, 1150n, 150n * q], [3, 1151n, 0n]], 2, 1150n, 1150n), "future entry");
+  const dirty = observation(2, base, 1150n); dirty[43 + 50 * 40 + 8] = 1;
+  assert.throws(() => bounded(dirty, 1150n), /InvalidTwapState/, "zero-timestamp entry must be all zero");
+  const plain = ok([[0, 1001n, 0n], [1, 1150n, 149n * q]], 1, 1150n, 1150n);
+  const wrapped = ok([[0, 1001n, MASK - q + 1n], [1, 1150n, 148n * q]], 1, 1150n, 1150n);
+  assert.deepEqual([wrapped.lowerX64, wrapped.upperX64], [plain.lowerX64, plain.upperX64], "u128 cumulative wrap");
+  assert.throws(() => ok([[0, 1000n, q], [1, 1001n, q], [2, 1150n, q]], 2, 1150n, 1150n), /InvalidTwapState/, "zero delta on any candidate fails");
+  assert.throws(() => ok([[0, 1001n, 0n], [1, 1150n, MASK]], 1, 1150n, 1150n), /ArithmeticOverflow/);
+  assert.throws(() => bounded(observation(2, base, 1150n), 1150n, 0n));
+  assert.deepEqual(bounded(observation(2, base, 1150n), 1150n, Q64, false),
+    bounded(observation(2, base.map(([i, t, c]) => [i, t, c * 3n] as const), 1150n), 1150n));
 }
 
-// Constant-price history with Raydium's in-place newest entry: newest eligible start 1030, end 1150.
+// Selection objective: minimum exact R/M over all candidates, matched against a brute-force reference.
 {
-  const entries: [number, bigint, bigint][] = [];
-  let index = 0, created = 1000n, cumulative = 0n;
-  entries.push([0, 1000n, 0n]);
-  for (let now = 1001n; now <= 1150n; now++) {
-    cumulative += q;
-    if (now - created < 15n) entries[entries.length - 1] = [index, created, cumulative];
-    else { index++; created = now; entries.push([index, now, cumulative]); }
+  const end = 20_000n;
+  const prices = (t: bigint) => (t > end - 300n ? 2n * Q64 : Q64);
+  const swaps: bigint[] = []; for (let t = end - 1795n; t <= end; t += 15n) swaps.push(t);
+  const { data, entries, last } = simulate(end - 1800n, prices, swaps);
+  const pick = (spot: bigint) => {
+    let best: { start: bigint; r: bigint; h: bigint; m: bigint } | null = null;
+    const ce = entries[entries.length - 1]![2];
+    for (const [, t, c] of entries.slice(0, -1)) {
+      const span = last - t; if (span < 134n || span > 1800n) continue;
+      const { lower, upper, center } = envelope((ce - c) & MASK, span);
+      const h = upper - center > center - lower ? upper - center : center - lower;
+      const gap = spot > center ? spot - center : center - spot, r = gap > h ? gap : h;
+      if (!best || r * best.m < best.r * center || (r * best.m === best.r * center && h * best.m <= best.h * center)) best = { start: t, r, h, m: center };
+    }
+    return best!.start;
+  };
+  const starts = new Set<bigint>();
+  for (const spot of [Q64, 3n * Q64 / 2n, 2n * Q64, 5n * Q64 / 4n]) {
+    const sample = bounded(data, last, spot);
+    assert.equal(sample.startTimestamp, pick(spot), `spot ${spot}`);
+    starts.add(sample.startTimestamp);
   }
-  const sample = bounded(observation(index, entries, 1150n), 1150n);
-  assert.deepEqual([sample.startTimestamp, sample.endTimestamp], [1030n, 1150n]);
-  assert.equal(sample.startCumulativeX32, 44n * q, "start entry carries its last in-place cumulative");
+  assert.ok(starts.size >= 2, "different spots select different windows");
+  assert.equal(bounded(data, last, 2n * Q64).endTimestamp - bounded(data, last, 2n * Q64).startTimestamp < 400n, true, "spot at new price selects a short window");
 }
 
-// V3 fingerprint preimage: domain || oracle || start || end || C_j || C_u || L || U.
-{
-  const oracle = new Uint8Array(32).fill(31);
-  const sample = { startTimestamp: 1000n, endTimestamp: 1120n, startCumulativeX32: 10n, endCumulativeX32: 20n,
-    lowerX64: 24n * Q64, upperX64: 26n * Q64, centerX64: 0n };
-  const u64 = (v: bigint) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(v); return b; };
-  const u128 = (v: bigint) => Buffer.concat([u64(v & (Q64 - 1n)), u64(v >> 64n)]);
-  const expected = createHash("sha256").update(Buffer.concat([Buffer.from("MIMIR_RAYDIUM_CPMM_NATIVE_RING_V3"), oracle,
-    u64(1000n), u64(1120n), u128(10n), u128(20n), u128(24n * Q64), u128(26n * Q64)])).digest();
-  const v2 = createHash("sha256").update(Buffer.concat([Buffer.from("MIMIR_RAYDIUM_CPMM_NATIVE_RING_V2"), oracle,
-    u64(1000n), u64(1120n), u128(10n), u128(20n), u128(24n * Q64), u128(26n * Q64)])).digest();
-  assert.notDeepEqual(expected, v2);
-  assert.equal(expected.toString("hex"), GOLDEN_V3);
-  for (const mutated of [{ startTimestamp: 1001n }, { endTimestamp: 1121n }, { startCumulativeX32: 11n }, { endCumulativeX32: 21n },
-    { lowerX64: 24n * Q64 + 1n }, { upperX64: 26n * Q64 - 1n }]) {
-    assert.notDeepEqual(computeRaydiumCpmmNativeBoundedFingerprint(oracle, { ...sample, ...mutated }), new Uint8Array(expected));
-  }
-  assert.deepEqual(Buffer.from(computeRaydiumCpmmNativeBoundedFingerprint(oracle, sample)), expected);
-  assert.deepEqual(computeRaydiumCpmmNativeBoundedFingerprint(oracle, { ...sample, centerX64: 99n }), new Uint8Array(expected));
+// Busy and stable cadences: variable prices before/during/after in-place writes; truth over [tau_s, e] is enclosed.
+for (const step of [1n, 15n, 16n]) {
+  let seed = 7n + step;
+  const table = new Map<bigint, bigint>();
+  const prices = (t: bigint) => { if (!table.has(t)) { seed = (seed * 6364136223846793005n + 1442695040888963407n) & (Q64 - 1n); table.set(t, Q64 / 2n + seed); } return table.get(t)!; };
+  const swaps: bigint[] = []; for (let t = 1001n; t <= 2500n; t += step) swaps.push(t);
+  const { data, entries, lastWrite, last } = simulate(1000n, prices, swaps);
+  const sample = bounded(data, last, prices(last));
+  const tau = lastWrite.get(sample.startTimestamp)!;
+  assert.ok(tau - sample.startTimestamp <= 14n && last - sample.startTimestamp <= 1800n && last - sample.startTimestamp >= 134n);
+  let sum = 0n; for (let u = tau + 1n; u <= last; u++) sum += prices(u);
+  const truth = sum / (last - tau);
+  assert.ok(sample.lowerX64 <= truth && truth <= sample.upperX64, `step ${step}: L <= truth <= U`);
 }
 
-// Window boundaries: start span 119 rejects, 120 and 600 accept, 601 rejects.
+// Spot widening: below, inside, above; raw bounds and center unchanged, final bounds widen.
 {
-  for (const [span, accepted] of [[119n, false], [120n, true], [600n, true], [601n, false]] as const) {
-    const end = 10_000n, run = () => bounded(observation(1, [[0, end - span, 0n], [1, end, span * q]], end), end);
-    if (accepted) assert.equal(run().startTimestamp, end - span, `span ${span}`);
-    else assert.throws(run, MimirNativeTwapUnavailableError, `span ${span}`);
-  }
-  // Sparse ring: an hours-old entry, nothing in [end-600, end-120].
-  assert.throws(() => bounded(observation(2, [[0, 1000n, 0n], [1, 20_000n, q], [2, 20_100n, 101n * q]], 20_100n), 20_100n),
-    MimirNativeTwapUnavailableError);
-  // N1132 sample-2 newest eligible spans: four within 600 s, SD and NPC not ready.
-  for (const [asset, span, accepted] of [["USELESS", 199n, true], ["SD", 1312n, false], ["CYBERLEEK", 388n, true],
-    ["GO", 136n, true], ["IDLE", 449n, true], ["NPC", 886n, false]] as const) {
-    const end = 50_000n, run = () => bounded(observation(2, [[0, end - span - 30n, 0n], [1, end - span, 30n * q],
-      [2, end, (span + 30n) * q]], end), end);
-    if (accepted) assert.equal(run().startTimestamp, end - span, asset);
-    else assert.throws(run, MimirNativeTwapUnavailableError, asset);
-  }
+  const data = observation(1, [[0, 9_800n, 0n], [1, 10_000n, 200n * q]], 10_000n);
+  const inside = bounded(data, 10_000n, Q64 + 1n), low = bounded(data, 10_000n, 1n), high = bounded(data, 10_000n, 1n << 127n);
+  for (const s of [low, high]) assert.deepEqual([s.lowerX64, s.upperX64, s.centerX64], [inside.lowerX64, inside.upperX64, inside.centerX64]);
+  assert.deepEqual([inside.finalLowerX64, inside.finalUpperX64], [inside.lowerX64, inside.upperX64]);
+  assert.deepEqual([low.finalLowerX64, low.finalUpperX64, high.finalLowerX64, high.finalUpperX64],
+    [1n, inside.upperX64, inside.lowerX64, 1n << 127n]);
 }
 
-// Variable-price exactness: Q32-floored per-second prices integrate to D; L <= true TWAP <= U.
+// Stable 15-second single-swap cadence: first ready at raw 135; confidence floor 547 bps; cap thresholds 255/360/720.
 {
-  let seed = 7n;
-  const next = () => (seed = (seed * 6364136223846793005n + 1442695040888963407n) & (Q64 - 1n));
-  const entries: [number, bigint, bigint][] = [[0, 1000n, 0n]];
-  let truthNum = 0n, cumulative = 0n, index = 0;
-  for (let t = 1001n; t <= 1300n; t++) {
-    const real = Q64 / 2n + (next() % Q64);
-    cumulative += real >> 32n;
-    if (t > 1180n) truthNum += real;
-    if ((t - 1000n) % 30n === 0n) entries.push([++index, t, cumulative]);
+  const bps = (s: ReturnType<typeof bounded>) => ceilDiv(10_000n * (s.upperX64 - s.centerX64 > s.centerX64 - s.lowerX64 ?
+    s.upperX64 - s.centerX64 : s.centerX64 - s.lowerX64), s.centerX64);
+  const at = (span: bigint) => {
+    const swaps: bigint[] = []; for (let t = 1015n; t <= 1000n + span; t += 15n) swaps.push(t);
+    const { data, last } = simulate(1000n, () => Q64, swaps);
+    return bounded(data, last, Q64);
+  };
+  assert.throws(() => at(120n), MimirNativeTwapUnavailableError);
+  const first = at(135n);
+  assert.equal(first.endTimestamp - first.startTimestamp, 135n);
+  assert.equal(bps(first), 547n);
+  for (const [cap, span] of [[300n, 255n], [200n, 360n], [100n, 720n]] as const) {
+    assert.ok(bps(at(span)) <= cap, `cap ${cap} at ${span}`);
+    assert.ok(bps(at(span - 15n)) > cap, `cap ${cap} fails at ${span - 15n}`);
   }
-  const sample = bounded(observation(index, entries, 1300n), 1300n, 1n);
-  assert.equal(sample.startTimestamp, 1180n);
-  assert.ok(sample.lowerX64 === 1n, "spot below widens lower");
-  const native = bounded(observation(index, entries, 1300n), 1300n, 1n << 127n);
-  assert.ok(native.upperX64 === 1n << 127n, "spot above widens upper");
-  const exact = bounded(observation(index, entries, 1300n), 1300n, Q64);
-  const truth = truthNum / 120n;
-  assert.ok(exact.lowerX64 <= truth && truth <= exact.upperX64, "L <= truth <= U");
-  assert.equal(sample.centerX64, native.centerX64, "center independent of spot");
 }
 
 // NATIVE_BOUNDED ring flag: valid only with READY|AUTH on CPMM.
@@ -252,7 +271,7 @@ const bounded = (data: Uint8Array, now: bigint, spot = Q64, useToken0Price = tru
   const result = projectMimirMixedBoundedV1(input);
   assert.equal(result.qualifiedMask, 3n);
   assert.deepEqual(result.supports.map(row => [row.kind, row.startUnixTs, row.endUnixTs]),
-    [[7, now - 999n, now], [2, now - 200n, now - 10n]]);
+    [[7, now - 999n, now], [2, now - 186n, now - 10n]]);
   assert.deepEqual([result.lowerX64, result.upperX64], [99n, 103n], "kind-2 V2 committed bounds are used");
   assert.throws(() => projectMimirMixedBoundedV1({ ...input, sources: sources(quiet(now - 100n)) }), /MixedBoundedWarming/);
   assert.throws(() => projectMimirMixedBoundedV1({ ...input, sources: sources(quiet(undefined, programDataShell(440170208n))) }));
@@ -262,6 +281,13 @@ const bounded = (data: Uint8Array, now: bigint, spot = Q64, useToken0Price = tru
   assert.throws(() => projectMimirMixedBoundedV1({ ...input, sources: scalarRing }), "V1 flags refused for kind 2");
   const tampered = sources(); tampered[1] = { ...tampered[1]!, proof: { ...cpmmProof, upperX64: 104n } };
   assert.throws(() => projectMimirMixedBoundedV1({ ...input, sources: tampered }), /InvalidMixedNativeOpening/);
+  const offCenter = sources(); offCenter[1] = { ...offCenter[1]!, ring: { ...offCenter[1]!.ring, completedPriceX64: 102n, lastPriceX64: 102n } };
+  assert.throws(() => projectMimirMixedBoundedV1({ ...input, sources: offCenter }), "point must equal the exact midpoint");
+  for (const mutated of [{ oldTimestamp: now - 201n }, { newTimestamp: now - 9n }, { selectedOldCumulative: 6n }, { selectedNewCumulative: 10n },
+    { lowerX64: 98n }, { oraclePubkey: key(22).toBytes() }]) {
+    const bad = sources(); bad[1] = { ...bad[1]!, proof: { ...cpmmProof, ...mutated } };
+    assert.throws(() => projectMimirMixedBoundedV1({ ...input, sources: bad }), JSON.stringify(Object.keys(mutated)));
+  }
 
   const ix = createRefreshClassicMixedBoundedSnapshotV1Instruction({ snapshot: key(3), feedConfig: key(4), registry: key(5), sourcingPlan: key(6),
     sources: [{ sourceConfig: key(10), sourceRing: key(20), quiet: { temporalModule: whirlpoolKey, sourceProgram: orca, sourceProgramData: orcaData } },
@@ -287,19 +313,19 @@ const bounded = (data: Uint8Array, now: bigint, spot = Q64, useToken0Price = tru
   };
   const mixed = (a: [bigint, bigint], b: [bigint, bigint], q7 = quiet()) => ({ ...input,
     sources: [cpmm(0, ...a), cpmm(1, ...b), { ...row(2, 0, 1, { kind: 7 }, { programId: orca.toBytes(), poolOrMarket: whirlpoolKey.toBytes() }), quiet: q7 }] });
-  for (const [span, accepted] of [[119n, false], [120n, true], [600n, true], [601n, false]] as const) {
+  for (const [span, accepted] of [[133n, false], [134n, true], [1800n, true], [1801n, false]] as const) {
     const run = () => projectMimirMixedBoundedV1(mixed([now - 5n - span, now - 5n], [now - 5n - span, now - 5n]));
     if (accepted) assert.doesNotThrow(run, `opening span ${span}`); else assert.throws(run, /InvalidMixedFullSupport/, `opening span ${span}`);
   }
-  const c03 = mixed([now - 280n, now - 9n], [now - 125n, now - 5n]);
+  const c03 = mixed([now - 280n, now - 9n], [now - 139n, now - 5n]);
   assert.throws(() => projectMimirMixedBoundedV1(c03), /MixedBoundedCommonSupportTooShort/);
   const chosen = selectMimirMixedBoundedProofSubsetV1(c03);
   assert.deepEqual(chosen.proofs.map(proof => proof.kind), [2, 0, 7], "C03 demotes only the short-support source to spot");
   assert.deepEqual([chosen.projection.qualifiedWeightBps, chosen.projection.commonSupport.endUnixTs - chosen.projection.commonSupport.startUnixTs,
-    chosen.projection.selectedSourceIndices], [6667, 271n, [0, 1, 2]]);
+    chosen.projection.selectedSourceIndices], [6667, 257n, [0, 1, 2]]);
   const overlap = selectMimirMixedBoundedProofSubsetV1(mixed([now - 200n, now - 10n], [now - 200n, now - 10n]));
   assert.deepEqual([overlap.proofs.map(proof => proof.kind), overlap.projection.qualifiedWeightBps], [[2, 2, 7], 10000]);
-  assert.throws(() => selectMimirMixedBoundedProofSubsetV1(mixed([now - 280n, now - 9n], [now - 125n, now - 5n], quiet(now - 100n))),
+  assert.throws(() => selectMimirMixedBoundedProofSubsetV1(mixed([now - 280n, now - 9n], [now - 139n, now - 5n], quiet(now - 100n))),
     (error: unknown) => error instanceof MimirMixedBoundedNoProofSubsetError && error.code === "MimirMixedBoundedNoProofSubset" &&
       error.causes.includes("MixedBoundedCommonSupportTooShort"));
 }

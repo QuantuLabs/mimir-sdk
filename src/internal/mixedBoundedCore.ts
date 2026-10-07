@@ -238,9 +238,12 @@ export function projectMimirMixedBoundedV1(input: {
         fingerprint = computeRaydiumCpmmNativeBoundedFingerprint(proof.oraclePubkey, { startTimestamp: proof.oldTimestamp,
           endTimestamp: proof.newTimestamp, startCumulativeX32: proof.selectedOldCumulative, endCumulativeX32: proof.selectedNewCumulative,
           lowerX64: proof.lowerX64, upperX64: proof.upperX64, centerX64: 0n });
-        if (proof.lowerX64 <= 0n || proof.lowerX64 > ring.completedPriceX64 || ring.completedPriceX64 > proof.upperX64) fail();
+        const span = proof.newTimestamp - proof.oldTimestamp;
+        if (span < 134n || span > 1_800n) fail("InvalidMixedFullSupport");
+        if (proof.lowerX64 <= 0n || proof.upperX64 < proof.lowerX64 ||
+            ring.completedPriceX64 !== proof.lowerX64 + (proof.upperX64 - proof.lowerX64) / 2n) fail();
         lower = proof.lowerX64; upper = proof.upperX64;
-        startUnixTs = proof.oldTimestamp; endUnixTs = proof.newTimestamp;
+        startUnixTs = proof.oldTimestamp + 14n; endUnixTs = proof.newTimestamp;
       } else {
         fingerprint = dlmmMonoFingerprint(address(new PublicKey(proof.oraclePubkey).toBase58()), address(row.sourceConfig.toBase58()),
           address(new PublicKey(source.poolOrMarket).toBase58()), plan.planHash, proof.oldTimestamp, proof.newTimestamp,
@@ -250,7 +253,7 @@ export function projectMimirMixedBoundedV1(input: {
       }
       if (!equal(fingerprint, ring.lastObservationHash)) fail("InvalidMixedNativeOpening");
     }
-    if (startUnixTs < 0n || (proof.kind !== 10 && endUnixTs - startUnixTs < 120n) || (proof.kind === 2 && endUnixTs - startUnixTs > 600n) || endUnixTs > clock.unixTs || clock.unixTs - endUnixTs > 60n ||
+    if (startUnixTs < 0n || (proof.kind !== 10 && endUnixTs - startUnixTs < 120n) || endUnixTs > clock.unixTs || clock.unixTs - endUnixTs > 60n ||
         lower <= 0n || upper < lower || upper >= 1n << 128n) fail("InvalidMixedFullSupport");
     supports.set(source.sourceIndex, { sourceIndex: source.sourceIndex, kind: proof.kind, startUnixTs, endUnixTs, endSlot: supportEndSlot });
     bounds.set(source.sourceIndex, { lower, upper });

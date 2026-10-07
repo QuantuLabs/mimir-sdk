@@ -94,7 +94,7 @@ const legacyClmm = { kind: 1 as const, oraclePubkey: key(7).toBytes(), latestInd
       completedMinCapitalRequiredFloorNative: 2n, ...ring } as any, executionOpening: opening, ...extra });
   const input = (row: any) => ({ feed, plan, programId: key(99), clock: { slot, unixTs: now }, maxObservationAgeSlots: 150, sources: [row] });
   const projected = projectMimirMixedBoundedV1(input(source()));
-  assert.deepEqual([projected.lowerX64, projected.upperX64, projected.supports[0]!.startUnixTs], [99n, 103n, now - 300n]);
+  assert.deepEqual([projected.lowerX64, projected.upperX64, projected.supports[0]!.startUnixTs], [99n, 103n, now - 286n]);
   assert.throws(() => projectMimirMixedBoundedV1(input(source({}, { executionOpening: undefined }))), /MimirExecutionNativeEvidenceMissing/);
   assert.throws(() => projectMimirMixedBoundedV1(input(source({ newestSlot: slot - 1n, completedEndSlot: slot - 1n }))), /InvalidMixedNativeOpening/);
   assert.throws(() => projectMimirMixedBoundedV1(input(source({}, { executionOpening: { ...opening, upperX64: 104n } }))), /InvalidMixedNativeOpening/);

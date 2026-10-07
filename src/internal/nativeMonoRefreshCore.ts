@@ -66,6 +66,9 @@ const RAYDIUM_CLMM_OBSERVATIONS_OFFSET = 51;
 const RAYDIUM_CLMM_OBSERVATION_COUNT = 100;
 const RAYDIUM_CLMM_OBSERVATION_STRIDE = 44;
 export const RAYDIUM_CLMM_NATIVE_TWAP_MIN_WINDOW_SECS = 120n;
+export const RAYDIUM_CPMM_OBSERVATION_MAX_IN_PLACE_SECS = 14n;
+export const RAYDIUM_CPMM_NATIVE_TWAP_MIN_ENTRY_SPAN_SECS = 134n;
+export const RAYDIUM_CPMM_NATIVE_TWAP_MAX_ENTRY_SPAN_SECS = 1_800n;
 const RAYDIUM_CLMM_NATIVE_TWAP_MIN_WRITE_GAP_SECS = 15n;
 export const RAYDIUM_CLMM_NATIVE_TWAP_MAX_AGE_SECS = 60n;
 export const RAYDIUM_CLMM_NATIVE_TWAP_SELECTION_LOOKBACK_SECS = 195n;
@@ -1017,6 +1020,7 @@ export interface RaydiumCpmmNativeBoundedSample {
   readonly startTimestamp: bigint; readonly endTimestamp: bigint;
   readonly startCumulativeX32: bigint; readonly endCumulativeX32: bigint;
   readonly lowerX64: bigint; readonly upperX64: bigint; readonly centerX64: bigint;
+  readonly effectiveStartTimestamp?: bigint; readonly finalLowerX64?: bigint; readonly finalUpperX64?: bigint;
 }
 
 export function computeRaydiumCpmmNativeBoundedFingerprint(observationState: Uint8Array, sample: RaydiumCpmmNativeBoundedSample): Uint8Array {
@@ -3011,7 +3015,7 @@ export function extractRaydiumCpmmNativeTwapObservationSample(params: {
   };
 }
 
-/** Program-parity native-history bracket: newest eligible start entry within 600 s, end = actual last update, outward rounding. */
+/** Program-parity native-history bracket: minimum final-radius start in raw [134, 1800] s, sound in-place envelope, outward rounding. */
 export function extractRaydiumCpmmNativeBoundedSample(params: {
   observationState: Uint8Array; expectedPoolState?: Uint8Array; useToken0Price: boolean;
   numeratorScale: bigint; denominatorScale: bigint; spotPriceX64: bigint; currentTimestamp: bigint;
@@ -3040,7 +3044,7 @@ export function extractRaydiumCpmmNativeBoundedSample(params: {
     throw new MimirNativeTwapUnavailableError("raydium-cpmm", "stale-oracle", timestamps, "StaleSourceActivity");
   }
   let previousTimestamp = 0n;
-  let selected: { startOffset: number; startTimestamp: bigint } | null = null;
+  const candidates: { offset: number; timestamp: bigint }[] = [];
   for (let step = 1; step <= RAYDIUM_CPMM_OBSERVATION_STATE_OBSERVATION_COUNT; step++) {
     const index = (latestIndex + step) % RAYDIUM_CPMM_OBSERVATION_STATE_OBSERVATION_COUNT;
     const offset = raydiumCpmmObservationOffset(index);
@@ -3052,28 +3056,45 @@ export function extractRaydiumCpmmNativeBoundedSample(params: {
       continue;
     }
     if (timestamp <= previousTimestamp || timestamp > lastUpdate) throw new Error("InvalidTwapState");
-    if (index !== latestIndex && lastUpdate - timestamp >= 120n) selected = { startOffset: offset, startTimestamp: timestamp };
+    const span = lastUpdate - timestamp;
+    if (index !== latestIndex && span >= RAYDIUM_CPMM_NATIVE_TWAP_MIN_ENTRY_SPAN_SECS && span <= RAYDIUM_CPMM_NATIVE_TWAP_MAX_ENTRY_SPAN_SECS) {
+      candidates.push({ offset, timestamp });
+    }
     previousTimestamp = timestamp;
   }
-  if (selected === null || lastUpdate - selected.startTimestamp > 600n) {
+  if (candidates.length === 0) {
     throw new MimirNativeTwapUnavailableError("raydium-cpmm", "history-too-short", timestamps, "InvalidTwapState");
   }
-  const mask = (1n << 128n) - 1n;
-  const startCumulativeX32 = readU128(data, selected.startOffset + cumulativeOffset);
+  if (params.spotPriceX64 <= 0n) throw new Error("InvalidTwapState");
+  const mask = (1n << 128n) - 1n, spot = params.spotPriceX64;
   const endCumulativeX32 = readU128(data, latestOffset + cumulativeOffset);
-  const delta = (endCumulativeX32 - startCumulativeX32) & mask;
-  if (delta === 0n || params.spotPriceX64 <= 0n) throw new Error("InvalidTwapState");
-  const span = lastUpdate - selected.startTimestamp;
-  const denominator = span << 32n;
-  if (denominator > mask || delta + span > mask) throw new Error("ArithmeticOverflow");
-  const nativeLower = ratioToX64(delta, params.numeratorScale, denominator, params.denominatorScale);
-  const nativeUpper = ratioToX64(delta + span, params.numeratorScale, denominator, params.denominatorScale) + 1n;
-  if (nativeUpper > mask) throw new Error("ArithmeticOverflow");
-  if (nativeLower === 0n) throw new Error("InvalidTwapState");
-  return { startTimestamp: selected.startTimestamp, endTimestamp: lastUpdate, startCumulativeX32, endCumulativeX32,
-    lowerX64: nativeLower < params.spotPriceX64 ? nativeLower : params.spotPriceX64,
-    upperX64: nativeUpper > params.spotPriceX64 ? nativeUpper : params.spotPriceX64,
-    centerX64: nativeLower + (nativeUpper - nativeLower) / 2n };
+  let best: (RaydiumCpmmNativeBoundedSample & { radius: bigint; half: bigint }) | null = null;
+  for (const { offset, timestamp } of candidates) {
+    const startCumulativeX32 = readU128(data, offset + cumulativeOffset);
+    const delta = (endCumulativeX32 - startCumulativeX32) & mask;
+    if (delta === 0n) throw new Error("InvalidTwapState");
+    const span = lastUpdate - timestamp, minSpan = span - RAYDIUM_CPMM_OBSERVATION_MAX_IN_PLACE_SECS;
+    if (delta + minSpan > mask) throw new Error("ArithmeticOverflow");
+    const lowerX64 = ratioToX64(delta, params.numeratorScale, span << 32n, params.denominatorScale);
+    const upperFloor = ratioToX64(delta + minSpan, params.numeratorScale, minSpan << 32n, params.denominatorScale);
+    const upperX64 = upperFloor * (minSpan << 32n) * params.denominatorScale === (delta + minSpan) * params.numeratorScale << 64n
+      ? upperFloor : upperFloor + 1n;
+    if (upperX64 > mask) throw new Error("ArithmeticOverflow");
+    if (lowerX64 === 0n || upperX64 < lowerX64) throw new Error("InvalidTwapState");
+    const centerX64 = lowerX64 + (upperX64 - lowerX64) / 2n;
+    const half = upperX64 - centerX64 > centerX64 - lowerX64 ? upperX64 - centerX64 : centerX64 - lowerX64;
+    const gap = spot > centerX64 ? spot - centerX64 : centerX64 - spot;
+    const radius = gap > half ? gap : half;
+    if (best !== null) {
+      const score = radius * best.centerX64 - best.radius * centerX64;
+      if (score > 0n || (score === 0n && half * best.centerX64 > best.half * centerX64)) continue;
+    }
+    best = { startTimestamp: timestamp, effectiveStartTimestamp: timestamp + RAYDIUM_CPMM_OBSERVATION_MAX_IN_PLACE_SECS,
+      endTimestamp: lastUpdate, startCumulativeX32, endCumulativeX32, lowerX64, upperX64, centerX64, radius, half };
+  }
+  const { radius: _radius, half: _half, ...sample } = best!;
+  return { ...sample, finalLowerX64: sample.lowerX64 < spot ? sample.lowerX64 : spot,
+    finalUpperX64: sample.upperX64 > spot ? sample.upperX64 : spot };
 }
 
 /** Scale pair for the bounded extractor, mirroring the program's direction/decimal normalization. */

@@ -72,9 +72,9 @@ const compositeSnapshot = (componentCount: number) => {
     minSources: 3, minVenues: 3, minCorrelationGroups: 3 } as any;
   const source = (sourceIndex: number, price: bigint, group: number, finite: boolean, loss: bigint) => {
     const oracle = key(20 + sourceIndex).toBytes();
-    const proof = finite ? { kind: 2 as const, oraclePubkey: oracle, oldTimestamp: 100n, newTimestamp: 220n,
+    const proof = finite ? { kind: 2 as const, oraclePubkey: oracle, oldTimestamp: 86n, newTimestamp: 220n,
       selectedOldCumulative: 0n, selectedNewCumulative: 120n, lowerX64: price, upperX64: price } : { kind: 0 as const };
-    const hash = finite ? fingerprint({ observationState: oracle, oldTimestamp: 100n, newTimestamp: 220n,
+    const hash = finite ? fingerprint({ observationState: oracle, oldTimestamp: 86n, newTimestamp: 220n,
       oldCumulativeToken0PriceX32: 0n, newCumulativeToken0PriceX32: 120n, price }) : key(40).toBytes();
     return { sourceConfig: key(10 + sourceIndex), proof,
       config: { sourceIndex, adapterType: finite ? 2 : 0, adapterVersion: 0, maxSourceWeightBps: 10000,
@@ -102,8 +102,8 @@ const compositeSnapshot = (componentCount: number) => {
     plan: { ...plan, minSources: 2, minVenues: 2, minCorrelationGroups: 2 }, sources: half }), /InsufficientFiniteWeight/);
   const short = sources.map(row => ({ ...row, proof: { ...row.proof }, ring: { ...row.ring } }));
   const shortProof = short[2]!.proof as Extract<typeof sources[number]["proof"], { kind: 2 }>;
-  shortProof.oldTimestamp = 101n;
-  short[2]!.ring.lastObservationHash = fingerprint({ observationState: shortProof.oraclePubkey, oldTimestamp: 101n, newTimestamp: 220n,
+  shortProof.oldTimestamp = 87n;
+  short[2]!.ring.lastObservationHash = fingerprint({ observationState: shortProof.oraclePubkey, oldTimestamp: 87n, newTimestamp: 220n,
     oldCumulativeToken0PriceX32: 0n, newCumulativeToken0PriceX32: 120n, price: 100n });
   assert.throws(() => project({ ...input, sources: short }), /InvalidMixedFullSupport/);
 }
@@ -2123,7 +2123,7 @@ async function correctedMultiEnvelope(options: { kind5NotReady?: boolean; cpmmWa
           const { raydiumCpmmNativeBoundedScales } = await import("../src/internal/nativeMonoRefreshCore.js");
           const scales = raydiumCpmmNativeBoundedScales(decodeLifecycleFeedConfigHeader(feedData), source.direction);
           const rate = first.priceX64 * scales.denominatorScale / (scales.numeratorScale << 32n);
-          for (const [slot, t, c] of [[0, now - 196n, 0n], [1, now - 195n, rate], [2, now, 196n * rate]] as const) {
+          for (const [slot, t, c] of [[0, now - 1800n, 0n], [1, now - 1799n, rate], [2, now, 1800n * rate]] as const) {
             oracleData.writeBigUInt64LE(t, 43 + slot * 40); oracleData.writeBigUInt64LE(c, 51 + slot * 40); oracleData.writeBigUInt64LE(0n, 59 + slot * 40);
           }
           oracleData.writeBigUInt64LE(now, 4043);
@@ -2225,9 +2225,9 @@ async function correctedMultiEnvelope(options: { kind5NotReady?: boolean; cpmmWa
       writeU128(data, OFFSETS.bandCapitalNotional, 2n * 10000n / 50n / BigInt(safety));
       view.setUint16(OFFSETS.capModelFlags, rings[0]!.completedCapModelFlags, true);
     }
-    if (options.freshCpmm) { // Native CPMM bracket [P, (D+T)/T] widens the effective upper median.
-      writeU128(data, OFFSETS.priceUpperX64, 18446744078004518912001n);
-      view.setUint16(OFFSETS.confidenceBps, 1, true); view.setUint16(OFFSETS.dispersionBps, 0, true);
+    if (options.freshCpmm) { // Sound native CPMM envelope [D/T, (D+T-14)/(T-14)] widens the effective upper median.
+      writeU128(data, OFFSETS.priceUpperX64, 18591343415648378779091n);
+      view.setUint16(OFFSETS.confidenceBps, 79, true); view.setUint16(OFFSETS.dispersionBps, 39, true);
     }
     if (options.boundedNegative === "price") data[OFFSETS.priceX64] ^= 1;
     if (options.boundedNegative === "cap") data[OFFSETS.bandCapitalNotional] ^= 1;

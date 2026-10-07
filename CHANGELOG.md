@@ -2,10 +2,11 @@
 
 ## 0.3.18
 
-- Raydium CPMM native kind 2 mirrors the program's new window: start = newest non-latest entry at least 120 s before
-  `last_update`, rejected when none exists or the span exceeds 600 s; `L = floor(scale(D/T))`,
-  `U = floor(scale((D+T)/T)) + 1` with no predecessor; fingerprint domain `MIMIR_RAYDIUM_CPMM_NATIVE_RING_V3`.
-  The mixed opening rejects kind-2 spans above 600 s.
+- Raydium CPMM native kind 2 uses the sound in-place envelope: every non-latest entry with raw span `T` in
+  [134, 1800] s is a candidate; `L = floor(scale(D/T))`, `U = ceil(scale((D+T-14)/(T-14)))`, `M = L + (U-L)/2`;
+  selection minimizes `max(h, |S-M|)/M` exactly (ties: lower `h/M`, then newer start); proof start = `t_s + 14`.
+  Fingerprint domain `MIMIR_RAYDIUM_CPMM_NATIVE_RING_V3` over raw `t_s, e, C_s, C_e, L, U`. The mixed opening
+  enforces raw span [134, 1800] s and `M` as the exact midpoint.
 
 ## 0.3.17
 
