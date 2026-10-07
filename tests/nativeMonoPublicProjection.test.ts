@@ -289,7 +289,10 @@ const pending = <T>(value: T) => ({ send: async () => value });
 type CpmmVariant = "advance" | "noop" | "twap-noop-snapshot-advance" | "changed-twap-noop" |
   "changed-snapshot-noop" | "twap-advance-snapshot-previous" | "arbitrary-twap" | "stale-noop" |
   "first-noop" | "wrong-owner" | "wrong-prior-revision" | "mismatch";
-type CpmmQuietScenario = "first-use" | "warming-119s" | "ready-799s" | "wrong-generation" | "wrong-context" | "bad-q";
+type CpmmQuietScenario = "first-use" | "warming-119s" | "ready-799s" | "wrong-generation" | "wrong-context" | "bad-q" |
+  "reanchor" | "reanchor-unchanged-ring" | "reanchor-absent" | "reanchor-invalidated" | "reanchor-noncurrent" | "reanchor-malformed" |
+  "reanchor-simfail" | "rewarm-0s" | "ready-120s" | "activity-reanchor" | "activity-invalidated";
+const quietCapture: { postModule?: Uint8Array; postRing?: Uint8Array; temporalModule?: Address; ring?: Address } = {};
 
 const cpmmClusterTrace: { addresses: Address[]; dataSlice?: unknown }[] = [];
 async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
@@ -410,13 +413,15 @@ async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
       .update(account(base + 5).data).update(quietPostRingData).update(quietPostSnapshotData)
       .update(selectedPool.data).update(observation.data).update(clockData).digest();
     const ready = quietScenario === "ready-799s" || quietScenario === "wrong-context" ||
-      quietScenario === "bad-q" || quietScenario === "wrong-generation";
-    const elapsed = quietScenario === "warming-119s" ? 119n : ready ? 799n : 0n;
-    const anchorA = { slot: ring.newestSlot - elapsed * 3n, unixTs: unixTs - elapsed,
+      quietScenario === "bad-q" || quietScenario === "wrong-generation" || quietScenario === "ready-120s";
+    const reanchor = quietScenario.startsWith("reanchor"), activity = quietScenario.startsWith("activity");
+    const elapsed = quietScenario === "warming-119s" ? 119n : quietScenario === "ready-120s" ? 120n : activity ? 60n
+      : ready || reanchor ? 799n : 0n;
+    const anchorA = { slot: ring.newestSlot - (elapsed ? elapsed * 3n : 1n), unixTs: unixTs - elapsed,
       nativeLastUpdate: unixTs - 1_000n, netX: 1n, netY: 1n, lpSupply: 1n };
     const anchorB = ready ? { ...anchorA, slot: ring.newestSlot, unixTs } : null;
     const encodeModule = (ringNewestSlot: bigint, lastRefreshUnixTs: bigint, context: Uint8Array,
-      includeB: typeof anchorB, invalidQ = false) => {
+      includeB: typeof anchorB, invalidQ = false, a = anchorA, extraFlags = 0) => {
       const data = Buffer.alloc(CPMM_QUIET_TEMPORAL_MODULE_V2.headerLen);
       const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
       data.set(Buffer.from(CPMM_QUIET_TEMPORAL_MODULE_V2.magic));
@@ -425,7 +430,7 @@ async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
       view.setBigUint64(CPMM_QUIET_TEMPORAL_MODULE_V2.ringNewestSlotOffset, ringNewestSlot, true);
       view.setUint16(CPMM_QUIET_TEMPORAL_MODULE_V2.kindOffset, CPMM_QUIET_TEMPORAL_MODULE_V2.kind, true);
       view.setUint16(CPMM_QUIET_TEMPORAL_MODULE_V2.flagsOffset, CPMM_QUIET_TEMPORAL_MODULE_V2.flagA |
-        (includeB ? CPMM_QUIET_TEMPORAL_MODULE_V2.flagB | CPMM_QUIET_TEMPORAL_MODULE_V2.flagQ : 0), true);
+        (includeB ? CPMM_QUIET_TEMPORAL_MODULE_V2.flagB | CPMM_QUIET_TEMPORAL_MODULE_V2.flagQ : 0) | extraFlags, true);
       data.set(context, CPMM_QUIET_TEMPORAL_MODULE_V2.contextHashOffset);
       view.setBigInt64(CPMM_QUIET_TEMPORAL_MODULE_V2.lastRefreshUnixTsOffset, lastRefreshUnixTs, true);
       const writeAnchor = (offset: number, anchor: typeof anchorA) => {
@@ -436,7 +441,7 @@ async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
         view.setBigUint64(offset + 32, anchor.netY, true);
         view.setBigUint64(offset + 40, anchor.lpSupply, true);
       };
-      writeAnchor(CPMM_QUIET_TEMPORAL_MODULE_V2.anchorAOffset, anchorA);
+      writeAnchor(CPMM_QUIET_TEMPORAL_MODULE_V2.anchorAOffset, a);
       if (includeB) {
         writeAnchor(CPMM_QUIET_TEMPORAL_MODULE_V2.anchorBOffset, includeB);
         setU128(data, CPMM_QUIET_TEMPORAL_MODULE_V2.qLowerX64Offset, spotX64);
@@ -449,9 +454,18 @@ async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
       postContextHash = Buffer.from(contextHash);
       postContextHash[0] ^= 1;
     }
-    const moduleData = encodeModule(ring.newestSlot, unixTs, postContextHash, anchorB,
-      quietScenario === "bad-q");
-    if (quietScenario !== "bad-q") {
+    if (reanchor) { postContextHash = Buffer.from(contextHash); postContextHash[0] ^= 1; }
+    const freshA = { ...anchorA, slot: quietScenario === "reanchor-noncurrent" ? ring.newestSlot - 1n : ring.newestSlot, unixTs };
+    const invalidatedFlag = quietScenario === "reanchor-invalidated" || quietScenario === "activity-invalidated"
+      ? CPMM_QUIET_TEMPORAL_MODULE_V2.flagInvalidated : 0;
+    let moduleData = reanchor || activity
+      ? encodeModule(quietScenario === "reanchor-noncurrent" ? ring.newestSlot - 1n : ring.newestSlot, unixTs, contextHash, null, false,
+        freshA, invalidatedFlag)
+      : encodeModule(ring.newestSlot, unixTs, postContextHash, anchorB, quietScenario === "bad-q");
+    if (quietScenario === "reanchor-absent") moduleData = Buffer.alloc(0);
+    if (quietScenario === "reanchor-malformed") moduleData = moduleData.subarray(1);
+    Object.assign(quietCapture, { postModule: moduleData, postRing: quietPostRingData, temporalModule, ring: account(base + 2).address });
+    if (quietScenario !== "bad-q" && !reanchor && !activity) {
       const decodedModule = decodeMimirBrowserCpmmQuietTemporalModuleV2(moduleData, ring);
       assert.equal(decodedModule.ringNewestSlot, ring.newestSlot);
       assert.equal(decodedModule.anchorB !== null, ready);
@@ -473,9 +487,10 @@ async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
       assert.equal(pre.has(temporalModule!), false, "first use starts without a previous temporal module");
     } else {
       pre.set(temporalModule!, { address: temporalModule!, owner: programId, executable: false,
-        data: encodeModule(priorNewestSlot, unixTs - 1n, contextHash, null) });
+        data: encodeModule(priorNewestSlot, unixTs - (elapsed ? 1n : 0n), reanchor ? postContextHash : contextHash, null) });
     }
-    pre.set(account(base + 2).address, { ...account(base + 2), data: priorRing });
+    pre.set(account(base + 2).address, { ...account(base + 2),
+      data: quietScenario === "reanchor-unchanged-ring" ? Uint8Array.from(quietPostRingData) : priorRing });
   }
   const ammConfig = base === 0
     ? address("D4FPEruKEHrG5TenZ2mpDGEfu1iUvTiqBxvpU8HLBvC2")
@@ -541,7 +556,8 @@ async function capturedCpmmPlan(base: 0 | 10, variant: CpmmVariant = "advance",
           value: requested.map((entry) => pre.has(entry) ? rpcValue(pre.get(entry)!) : null) }),
       getLatestBlockhash: () => pending({ value: { blockhash, lastValidBlockHeight: 1_000_000_000 } }),
       simulateTransaction: (_wire: string, config: { accounts: { addresses: Address[] } }) => pending({
-        context: { slot: Number(contextSlot) }, value: { err: null, logs: [], unitsConsumed: 291_288,
+        context: { slot: Number(contextSlot) }, value: { err: quietScenario === "reanchor-simfail" ? { InstructionError: [0, { Custom: 1 }] } : null,
+          logs: [], unitsConsumed: 291_288,
           accounts: config.accounts.addresses.map((entry) => {
             const index = postAddresses.indexOf(entry);
             let value = index < 0 ? extraSimulatedAccounts.get(entry) : account(index);
@@ -806,6 +822,65 @@ await assert.rejects(capturedCpmmPlan(0, "advance", "cpmm-quiet-interval-v2", "w
 });
 await assert.rejects(capturedCpmmPlan(0, "advance", "cpmm-quiet-interval-v2", "bad-q"),
   /InvalidMimirMonoPoolRefreshReadBundle/);
+
+// N1223 B2: a context/native-update mismatch re-anchors through the verified tag 77 alone.
+const quietRecovery = async (scenario: CpmmQuietScenario) => {
+  const error = await capturedCpmmPlan(0, "advance", "cpmm-quiet-interval-v2", scenario).then(() => null, (e: unknown) => e);
+  assert.ok(error, `${scenario}: must not plan a publication`);
+  return { error, recovery: getMimirWarmingRecovery(error) };
+};
+{
+  const { error, recovery } = await quietRecovery("reanchor");
+  assert.ok(error instanceof MimirCpmmQuietIntervalUnavailableError && error.reason === "invalid-witness", String(error));
+  assert.deepEqual(error.refreshOnlyInstructions.map((ix) => ix.data[0]), [77]);
+  const keys = error.refreshOnlyInstructions[0]!.keys.map((key) => key.pubkey.toBase58());
+  assert.ok(keys.includes(quietCapture.ring!) && keys.includes(quietCapture.temporalModule!), "B2: tag 77 writes the canonical ring and module");
+  assert.equal(recovery?.reason, "warming"); assert.equal(recovery?.remainingWarmupSeconds, null);
+  assert.equal(recovery?.refreshOnlyInstructions[0], error.refreshOnlyInstructions[0]);
+  const postRing = decodeMimirBrowserSourceRingV1(quietCapture.postRing!);
+  const predicted = decodeMimirBrowserCpmmQuietTemporalModuleV2(quietCapture.postModule!, postRing);
+  const clockData = account(9).data;
+  assert.equal(predicted.anchorA.unixTs, new DataView(clockData.buffer, clockData.byteOffset).getBigInt64(32, true), "B2: new anchor A");
+  assert.equal(predicted.anchorA.slot, postRing.newestSlot);
+  assert.equal(predicted.anchorB, null); assert.equal(predicted.qLowerX64, 0n); assert.equal(predicted.qUpperX64, 0n);
+  assert.equal(predicted.invalidated, false); assert.equal(predicted.ringNewestSlot, postRing.newestSlot);
+}
+// N1223 B3: after commit/refetch the anchor warms on chain time, then [77,82] publishes Fresh at 120 s.
+await assert.rejects(capturedCpmmPlan(0, "advance", "cpmm-quiet-interval-v2", "rewarm-0s"), (error: unknown) => {
+  assert.ok(error instanceof MimirCpmmQuietIntervalUnavailableError && error.reason === "warming", String(error));
+  assert.equal(error.remainingWarmupSeconds, 120n);
+  assert.equal(getMimirWarmingRecovery(error)?.remainingWarmupSeconds, 120n);
+  return true;
+});
+{
+  const plan = await capturedCpmmPlan(0, "advance", "cpmm-quiet-interval-v2", "ready-120s") as unknown as MimirCpmmQuietSpotSnapshotRefreshPlanV2;
+  assert.deepEqual(plan.instructions.map((ix) => ix.data[0]), [77, 82]);
+  assert.ok(plan.instructions[0]!.keys.some((key) => key.pubkey.toBase58() === quietCapture.ring));
+  assert.equal(plan.interval.anchorB.unixTs - plan.interval.anchorA.unixTs, 120n);
+  assert.equal(plan.liveAfterSimulation.snapshot.status, SnapshotStatus.Fresh);
+}
+// N1223 B4: unsafe invalid/stale states expose no recovery.
+for (const scenario of ["reanchor-unchanged-ring", "reanchor-absent", "reanchor-invalidated", "reanchor-noncurrent",
+  "reanchor-malformed", "reanchor-simfail"] as const) {
+  const { error, recovery } = await quietRecovery(scenario);
+  assert.equal(recovery, null, `${scenario}: no projected recovery`);
+  const typed = ["reanchor-unchanged-ring", "reanchor-invalidated", "reanchor-noncurrent"].includes(scenario);
+  assert.equal(error instanceof MimirCpmmQuietIntervalUnavailableError && error.reason === "invalid-witness" &&
+    error.refreshOnlyInstructions.length === 0, typed, `${scenario}: ${String(error)}`);
+  if (!typed) assert.match(String(error), /SIMULATION_FAILED/, scenario);
+}
+// N1223 B5: activity during warm-up re-anchors (fresh elapsed) or invalidates; it never publishes on the old elapsed time.
+{
+  const moved = await quietRecovery("activity-reanchor");
+  assert.ok(moved.error instanceof MimirCpmmQuietIntervalUnavailableError && moved.error.reason === "invalid-witness", String(moved.error));
+  assert.deepEqual(moved.error.refreshOnlyInstructions.map((ix) => ix.data[0]), [77]);
+  const postRing = decodeMimirBrowserSourceRingV1(quietCapture.postRing!);
+  const reAnchored = decodeMimirBrowserCpmmQuietTemporalModuleV2(quietCapture.postModule!, postRing);
+  assert.equal(reAnchored.anchorA.slot, postRing.newestSlot); assert.equal(reAnchored.anchorB, null);
+  const killed = await quietRecovery("activity-invalidated");
+  assert.ok(killed.error instanceof MimirCpmmQuietIntervalUnavailableError && killed.error.reason === "invalid-witness");
+  assert.equal(killed.recovery, null);
+}
 
 // CPMM temporal roles follow the deployment cluster's executable-generation pin, read header-only; the other cluster's pair fails closed.
 for (const cluster of ["devnet", "mainnet-beta", "localnet"] as const) {
