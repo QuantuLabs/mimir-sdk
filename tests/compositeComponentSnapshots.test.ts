@@ -26,15 +26,17 @@ mock.module(sourceUrl.href, { namedExports: { ...source, decodeSourceConfigHeade
 const abiUrl = new URL("../src/beta/liveAbi.ts", import.meta.url), abi = await import(abiUrl.href);
 mock.module(abiUrl.href, { namedExports: { ...abi,
   decodeMimirBetaLiveSource: (d: Uint8Array) => ({ temporalMode: pointSource.has(d[0]!) ? "current-point" : "sampled" }) } });
-const ringIx = (feed: number) => ({ programAddress: b58(program), accounts: [{ address: b58(pda("source_ring", id(feed), [0], [1, 0])), isSigner: false, isWritable: true }],
+const ringIx = (feed: number) => ({ programAddress: b58(program), accounts: [{ address: payer, isSigner: true, isWritable: true },
+  { address: b58(pda("source_ring", id(feed), [0], [1, 0])), isSigner: false, isWritable: true }],
   data: new Uint8Array(200).fill(77) });
 const liveUrl = new URL("../src/liveRefresh.ts", import.meta.url), live = await import(liveUrl.href);
 mock.module(liveUrl.href, { namedExports: { ...live,
   buildMimirExistingSourceSpotRefreshInstructions: async (a: { feedId: Uint8Array }) => { requests.push({ feed: a.feedId[0]!, proofRequirement: "spot" }); return [ringIx(a.feedId[0]!)]; },
   buildMimirExistingFeedLiveRefreshEnvelope: async (a: { feeds: { feedId: Uint8Array; proofRequirement?: string }[] }) => {
     const feed = a.feeds[0]!.feedId[0]!; requests.push({ feed, proofRequirement: a.feeds[0]!.proofRequirement });
-    const ix = (tag: number) => ({ programId: program, keys: [{ pubkey: pda("feed_snapshot", id(feed)), isSigner: false, isWritable: true }],
-      data: Buffer.alloc(400, tag) });
+    const ix = (tag: number) => ({ programId: program, keys: tag === 77
+      ? [{ pubkey: new PublicKey(payer), isSigner: true, isWritable: true }, { pubkey: pda("source_ring", id(feed), [0], [1, 0]), isSigner: false, isWritable: true }]
+      : [{ pubkey: pda("feed_snapshot", id(feed)), isSigner: false, isWritable: true }], data: Buffer.alloc(400, tag) });
     const mixed = a.feeds[0]!.proofRequirement === "mixed-bounded-v1" && !plannedOrdinary.has(feed);
     return { plans: [{ instructions: [ComputeBudgetProgram.setComputeUnitLimit({ units: 250_000 }), ix(77), ix(mixed ? 83 : 60)],
       ...(mixed ? { mixedBounded: { sourceKinds: [2] } } : {}) }] };
@@ -66,7 +68,7 @@ const SYSVAR_IX = "Sysvar1nstructions1111111111111111111111111";
   assert.deepEqual(group.updates.map((u) => u.instructions.map((i) => i.data[0])), [[77, 83], [77], [77, 83]]);
   assert.deepEqual(requests.map((r) => [r.feed, r.proofRequirement]).sort((a, b) => (a[0] as number) - (b[0] as number)), [[1, "mixed-bounded-v1"], [2, "spot"], [3, "spot"], [9, "mixed-bounded-v1"]]);
   assert.deepEqual(group.publish.instructions.map((i) => i.data[0]), [77, 65]);
-  assert.equal(group.publish.instructions[0]!.accounts[0]!.address, ring(3));
+  assert.equal(group.publish.instructions[0]!.accounts[1]!.address, ring(3));
   const tail = group.publish.instructions[1]!.accounts.slice(8).map((a) => a.address);
   assert.deepEqual(tail, [
     b58(pda("feed_snapshot", id(1))), b58(pda("source_config", id(1), [0])),
@@ -75,7 +77,7 @@ const SYSVAR_IX = "Sysvar1nstructions1111111111111111111111111";
   ]);
   assert.ok(group.publish.instructions[1]!.accounts.slice(8).every((a) => !a.isWritable && !a.isSigner));
   // Only the bounded CPMM (and the bounded converter) get a component snapshot publication.
-  assert.deepEqual(group.updates.filter((u) => u.instructions.at(-1)!.data[0] === 83).map((u) => u.instructions[0]!.accounts[0]!.address),
+  assert.deepEqual(group.updates.filter((u) => u.instructions.at(-1)!.data[0] === 83).map((u) => u.instructions.at(-1)!.accounts[0]!.address),
     [b58(pda("feed_snapshot", id(1))), b58(pda("feed_snapshot", id(9)))]);
 
   // Packet limits: the whole group fits one tx with a small consumer, else prep units split off and the current-point 77 stays with 65.
@@ -130,6 +132,30 @@ const setRing = (f: number, flags: number) => { const r = new Uint8Array(400); r
   assert.deepEqual(group.publish.instructions.map((i) => i.data[0]), [77, 65]);
   assert.deepEqual(group.publish.instructions[1]!.accounts.slice(8).map((a) => a.address),
     [ring(1), b58(pda("source_config", id(1), [0])), ring(3), b58(pda("source_config", id(3), [0])), SYSVAR_IX]);
+  plannedOrdinary.clear();
+}
+
+// Non-bounded SOL converter alias: the converter's [77,60] is the one writer of the shared ring; the component keeps its ring input.
+{
+  components = [2, 9]; conversion = true; plannedOrdinary.add(9); setRing(9, 3);
+  const group = await builder(target);
+  const writes = [...group.updates.flatMap((u) => u.instructions), ...group.publish.instructions].filter((i) => i.data[0] === 77).map((i) => i.accounts[1]!.address);
+  assert.deepEqual(group.updates.map((u) => u.instructions.map((i) => i.data[0])), [[77], [77, 60]]);
+  assert.deepEqual(writes, [ring(2), ring(9)], "each canonical ring is written once");
+  assert.deepEqual(group.publish.instructions[0]!.accounts.slice(8).map((a) => a.address),
+    [ring(2), b58(pda("source_config", id(2), [0])), ring(9), b58(pda("source_config", id(9), [0])),
+      b58(pda("source_config", id(9), [0])), b58(pda("feed_snapshot", id(9)))]);
+  // Current-point alias: the shared unit rides with tag 65.
+  pointSource.add(9);
+  const point = await builder(target);
+  assert.deepEqual(point.updates.map((u) => u.instructions.map((i) => i.data[0])), [[77]]);
+  assert.deepEqual(point.publish.instructions.map((i) => i.data[0]), [77, 60, 65]);
+  assert.equal(point.publish.instructions[0]!.accounts[1]!.address, ring(9));
+  assert.ok(point.publish.computeUnitBound >= 250_000);
+  pointSource.delete(9);
+  // Separate converter control: distinct rings keep both units.
+  components = [2]; const control = await builder(target);
+  assert.deepEqual(control.updates.map((u) => u.instructions.map((i) => i.data[0])), [[77], [77, 60]]);
   plannedOrdinary.clear();
 }
 

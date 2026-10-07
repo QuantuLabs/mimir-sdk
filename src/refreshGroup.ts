@@ -205,12 +205,28 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       return { solConversion: { sourceConfig: address(sc.toBase58()), snapshot: address(snapshot.toBase58()) }, converter };
     };
     const converted = await conversion();
+    const ringWrites = (unit: MimirRefreshUnit) => unit.instructions.flatMap((ix) => ix.data[0] === 77 ? [ix.accounts[1]!.address] : []);
+    const converterRings = new Set(converted?.converter ? ringWrites(converted.converter) : []);
+    if (converted?.converter && converterRings.size !== ringWrites(converted.converter).length) throw new Error("MimirAmbiguousRingWriters");
+    let pointConverter = false;
     const componentUnits = components.map((c) => c.unit);
     for (const [i, unit] of componentUnits.entries()) {
+      const rings = ringWrites(unit);
+      const shared = rings.filter((ring) => converterRings.has(ring)).length;
+      if (shared) {
+        if (shared !== rings.length || rings.length !== unit.instructions.length || ![60, 82, 83].includes(converted!.converter!.instructions.at(-1)?.data[0] ?? -1)) {
+          throw new Error("MimirAmbiguousRingWriters");
+        }
+        pointConverter ||= components[i]!.point;
+        continue;
+      }
       if (components[i]!.point) pointUpdates.push(...unit.instructions); else if (unit.instructions.length) updates.push(unit);
     }
     const solConversion = converted?.solConversion;
-    if (converted?.converter) updates.push(converted.converter);
+    const pointCu = pointUpdates.length * MIMIR_CURRENT_POINT_COMPUTE_UNITS.perSource +
+      (converted?.converter && pointConverter ? converted.converter.computeUnitBound ?? 0 : 0);
+    if (converted?.converter && pointConverter) pointUpdates.push(...converted.converter.instructions);
+    else if (converted?.converter) updates.push(converted.converter);
     const root = buildMimirBetaCompositeSnapshotV1Instruction({ programId: address(program.toBase58()), payer: args.payer,
       compositeSnapshot: address(csnap.toBase58()), compositeConfig, registry: address(pda("mimir_registry", [0, 0]).toBase58()),
       adminConfig: address(adminKey.toBase58()), feeVault: address(pda("feed_fee_vault", cid).toBase58()),
@@ -219,7 +235,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       maxRefreshFeeLamports: admin.compositeRefreshFeeLamports, ...(solConversion ? { solConversion } : {}),
       currentPointComponents: components.some((c) => c.point) });
     return { updates, publish: { instructions: [...pointUpdates, root],
-      computeUnitBound: MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS + pointUpdates.length * MIMIR_CURRENT_POINT_COMPUTE_UNITS.perSource }, check, ageLimits };
+      computeUnitBound: MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS + pointCu }, check, ageLimits };
   }
 
   return { classic, composite, classicCheck, compositeCheck, classicUnit };
