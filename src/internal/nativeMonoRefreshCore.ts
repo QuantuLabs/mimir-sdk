@@ -1027,7 +1027,7 @@ export function computeRaydiumCpmmNativeBoundedFingerprint(observationState: Uin
     if (value < 0n || value >= 1n << 128n) throw new Error("InvalidTwapState");
     data.setBigUint64(16 + index * 16, value & U64_MAX, true); data.setBigUint64(24 + index * 16, value >> 64n, true);
   });
-  return sha256(concatBytes(utf8("MIMIR_RAYDIUM_CPMM_NATIVE_RING_V2"), observationState, values));
+  return sha256(concatBytes(utf8("MIMIR_RAYDIUM_CPMM_NATIVE_RING_V3"), observationState, values));
 }
 
 export function computeRaydiumCpmmNativeTwapObservationFingerprint(params: {
@@ -3011,7 +3011,7 @@ export function extractRaydiumCpmmNativeTwapObservationSample(params: {
   };
 }
 
-/** Program-parity native-history bracket: fixed start entry with predecessor, end = actual last update, outward rounding. */
+/** Program-parity native-history bracket: newest eligible start entry within 600 s, end = actual last update, outward rounding. */
 export function extractRaydiumCpmmNativeBoundedSample(params: {
   observationState: Uint8Array; expectedPoolState?: Uint8Array; useToken0Price: boolean;
   numeratorScale: bigint; denominatorScale: bigint; spotPriceX64: bigint; currentTimestamp: bigint;
@@ -3039,8 +3039,8 @@ export function extractRaydiumCpmmNativeBoundedSample(params: {
   if (now - lastUpdate > 60n) {
     throw new MimirNativeTwapUnavailableError("raydium-cpmm", "stale-oracle", timestamps, "StaleSourceActivity");
   }
-  let previousTimestamp = 0n, previousOffset = 0;
-  let selected: { predecessorOffset: number; startOffset: number; startTimestamp: bigint } | null = null;
+  let previousTimestamp = 0n;
+  let selected: { startOffset: number; startTimestamp: bigint } | null = null;
   for (let step = 1; step <= RAYDIUM_CPMM_OBSERVATION_STATE_OBSERVATION_COUNT; step++) {
     const index = (latestIndex + step) % RAYDIUM_CPMM_OBSERVATION_STATE_OBSERVATION_COUNT;
     const offset = raydiumCpmmObservationOffset(index);
@@ -3052,27 +3052,22 @@ export function extractRaydiumCpmmNativeBoundedSample(params: {
       continue;
     }
     if (timestamp <= previousTimestamp || timestamp > lastUpdate) throw new Error("InvalidTwapState");
-    if (selected === null && previousTimestamp !== 0n && index !== latestIndex && lastUpdate - timestamp >= 120n &&
-        lastUpdate - previousTimestamp <= 0xffff_ffffn) {
-      selected = { predecessorOffset: previousOffset, startOffset: offset, startTimestamp: timestamp };
-    }
-    previousTimestamp = timestamp; previousOffset = offset;
+    if (index !== latestIndex && lastUpdate - timestamp >= 120n) selected = { startOffset: offset, startTimestamp: timestamp };
+    previousTimestamp = timestamp;
   }
-  if (selected === null) {
+  if (selected === null || lastUpdate - selected.startTimestamp > 600n) {
     throw new MimirNativeTwapUnavailableError("raydium-cpmm", "history-too-short", timestamps, "InvalidTwapState");
   }
   const mask = (1n << 128n) - 1n;
-  const predecessorCumulative = readU128(data, selected.predecessorOffset + cumulativeOffset);
   const startCumulativeX32 = readU128(data, selected.startOffset + cumulativeOffset);
   const endCumulativeX32 = readU128(data, latestOffset + cumulativeOffset);
-  const deltaLo = (endCumulativeX32 - startCumulativeX32) & mask;
-  const deltaHi = (endCumulativeX32 - predecessorCumulative) & mask;
-  if (deltaLo === 0n || deltaLo > deltaHi || params.spotPriceX64 <= 0n) throw new Error("InvalidTwapState");
+  const delta = (endCumulativeX32 - startCumulativeX32) & mask;
+  if (delta === 0n || params.spotPriceX64 <= 0n) throw new Error("InvalidTwapState");
   const span = lastUpdate - selected.startTimestamp;
   const denominator = span << 32n;
-  if (denominator > mask || deltaHi + span > mask) throw new Error("ArithmeticOverflow");
-  const nativeLower = ratioToX64(deltaLo, params.numeratorScale, denominator, params.denominatorScale);
-  const nativeUpper = ratioToX64(deltaHi + span, params.numeratorScale, denominator, params.denominatorScale) + 1n;
+  if (denominator > mask || delta + span > mask) throw new Error("ArithmeticOverflow");
+  const nativeLower = ratioToX64(delta, params.numeratorScale, denominator, params.denominatorScale);
+  const nativeUpper = ratioToX64(delta + span, params.numeratorScale, denominator, params.denominatorScale) + 1n;
   if (nativeUpper > mask) throw new Error("ArithmeticOverflow");
   if (nativeLower === 0n) throw new Error("InvalidTwapState");
   return { startTimestamp: selected.startTimestamp, endTimestamp: lastUpdate, startCumulativeX32, endCumulativeX32,

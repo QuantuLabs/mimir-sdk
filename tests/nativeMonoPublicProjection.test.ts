@@ -2225,9 +2225,9 @@ async function correctedMultiEnvelope(options: { kind5NotReady?: boolean; cpmmWa
       writeU128(data, OFFSETS.bandCapitalNotional, 2n * 10000n / 50n / BigInt(safety));
       view.setUint16(OFFSETS.capModelFlags, rings[0]!.completedCapModelFlags, true);
     }
-    if (options.freshCpmm) { // Native CPMM bracket [P, deltaHi/span] widens the effective upper median.
-      writeU128(data, OFFSETS.priceUpperX64, 18541342765562003792083n);
-      view.setUint16(OFFSETS.confidenceBps, 52, true); view.setUint16(OFFSETS.dispersionBps, 25, true);
+    if (options.freshCpmm) { // Native CPMM bracket [P, (D+T)/T] widens the effective upper median.
+      writeU128(data, OFFSETS.priceUpperX64, 18446744078004518912001n);
+      view.setUint16(OFFSETS.confidenceBps, 1, true); view.setUint16(OFFSETS.dispersionBps, 0, true);
     }
     if (options.boundedNegative === "price") data[OFFSETS.priceX64] ^= 1;
     if (options.boundedNegative === "cap") data[OFFSETS.bandCapitalNotional] ^= 1;
@@ -2360,7 +2360,7 @@ async function correctedMultiEnvelope(options: { kind5NotReady?: boolean; cpmmWa
       clock:{slot:contextSlot,unixTs:now},conditionFlags:256,powersMask:0,conditionedSources:8});
     post.set(first.pdas.snapshot[0],{...post.get(first.pdas.snapshot[0])!,data:Uint8Array.from(pred)});
   }
-  // Native kind-2 producer poststate: flags 7 (V2 bounded) ring for the fresh CPMM bracket (fixture spot equals the cohort price).
+  // Native kind-2 producer poststate: flags 7 (V3 bounded) ring for the fresh CPMM bracket (fixture spot equals the cohort price).
   const freshCpmmPostRing = async () => {
     const { computeRaydiumCpmmNativeBoundedFingerprint, extractRaydiumCpmmNativeBoundedSample, raydiumCpmmNativeBoundedScales } =
       await import("../src/internal/nativeMonoRefreshCore.js");

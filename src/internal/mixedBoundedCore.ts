@@ -250,7 +250,7 @@ export function projectMimirMixedBoundedV1(input: {
       }
       if (!equal(fingerprint, ring.lastObservationHash)) fail("InvalidMixedNativeOpening");
     }
-    if (startUnixTs < 0n || (proof.kind !== 10 && endUnixTs - startUnixTs < 120n) || endUnixTs > clock.unixTs || clock.unixTs - endUnixTs > 60n ||
+    if (startUnixTs < 0n || (proof.kind !== 10 && endUnixTs - startUnixTs < 120n) || (proof.kind === 2 && endUnixTs - startUnixTs > 600n) || endUnixTs > clock.unixTs || clock.unixTs - endUnixTs > 60n ||
         lower <= 0n || upper < lower || upper >= 1n << 128n) fail("InvalidMixedFullSupport");
     supports.set(source.sourceIndex, { sourceIndex: source.sourceIndex, kind: proof.kind, startUnixTs, endUnixTs, endSlot: supportEndSlot });
     bounds.set(source.sourceIndex, { lower, upper });

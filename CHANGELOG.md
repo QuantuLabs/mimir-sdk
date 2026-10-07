@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.18
+
+- Raydium CPMM native kind 2 mirrors the program's new window: start = newest non-latest entry at least 120 s before
+  `last_update`, rejected when none exists or the span exceeds 600 s; `L = floor(scale(D/T))`,
+  `U = floor(scale((D+T)/T)) + 1` with no predecessor; fingerprint domain `MIMIR_RAYDIUM_CPMM_NATIVE_RING_V3`.
+  The mixed opening rejects kind-2 spans above 600 s.
+
 ## 0.3.17
 
 - 0.3.17: re-release of 0.3.15 content (trusted program id for non-production deployments) under a new version.
