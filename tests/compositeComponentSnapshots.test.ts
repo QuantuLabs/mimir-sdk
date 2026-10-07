@@ -151,7 +151,7 @@ const setRing = (f: number, flags: number) => { const r = new Uint8Array(400); r
   assert.deepEqual(point.updates.map((u) => u.instructions.map((i) => i.data[0])), [[77]]);
   assert.deepEqual(point.publish.instructions.map((i) => i.data[0]), [77, 60, 65]);
   assert.equal(point.publish.instructions[0]!.accounts[1]!.address, ring(9));
-  assert.ok(point.publish.computeUnitBound >= 250_000);
+  assert.ok((point.publish.computeUnitBound ?? 0) >= 250_000);
   pointSource.delete(9);
   // Separate converter control: distinct rings keep both units.
   components = [2]; const control = await builder(target);
