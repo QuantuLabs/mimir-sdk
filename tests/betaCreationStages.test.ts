@@ -544,6 +544,7 @@ const offlineNativeConverter = (history: "valid" | "invalid" | "unavailable" = "
 
 async function creationFixture(threshold: 1 | 2, signers: readonly Address[], kind: "classic" | "composite",
   thirdSigner: Address | null = addr(9), resume: Readonly<{
+    classicPublication?: (feedId: Uint8Array) => Promise<import("../src/beta/refreshPlanner.js").MimirClassicPublicationUnit>;
     receipts?: readonly MimirBetaStageReceipt[];
     observations?: readonly import("../src/beta/review.js").ReconciliationObservation[];
     preserveDraftPoolEvidence?: boolean;
@@ -1104,7 +1105,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     } }),
   };
   const discoveryPools: MimirBetaEligiblePool[] = [...(resume.existingSentinelPools ?? [])];
-  const dependencies = { deployment, rpc, identity: identityAdapter,
+  const dependencies = { deployment, rpc, identity: identityAdapter, ...(resume.classicPublication ? { classicPublication: resume.classicPublication } : {}),
     discovery: {
       searchSpotPools: async ({ baseMint, quoteMint }: { baseMint: Address; quoteMint: Address }) => {
         const pools = resume.missingExistingDiscovery ? [] : discoveryPools.filter((pool) =>
@@ -3291,4 +3292,62 @@ assert.deepEqual(commitmentsOf("getLatestBlockhash"), ["confirmed"]);
 assert.deepEqual(commitmentsOf("simulateTransaction"), ["confirmed"]);
 assert.deepEqual(commitmentsOf("getFeeForMessage"), ["confirmed"]);
 assert.ok(commitmentsOf("getMultipleAccounts").includes("confirmed"));
+
+// Composite creation classifies each component's tag-65 input from its planned post-refresh publication.
+{
+  const plannedCalls: Address[] = [];
+  const cpmmPdas = await deriveMimirBetaFeedPdas({ programId: addr(10), feedId: existingCpmmFeedId });
+  const [cpmmRing] = await deriveMimirBetaPda({ programId: addr(10), seed: "source_ring",
+    values: [addressBytes(existingCpmmFeedId), Uint8Array.of(0), Uint8Array.of(1, 0)] });
+  const planned = (source: number, lastTag: number) => async (feedId: Uint8Array) => {
+    plannedCalls.push(bytesAddress(feedId));
+    const ix = (tag: number, accounts: readonly Address[]) => ({ programAddress: addr(10),
+      accounts: accounts.map((address) => ({ address, isSigner: false, isWritable: true })), data: Uint8Array.of(tag) });
+    return { instructions: [ix(77, [creator, cpmmRing]), ix(lastTag, [cpmmPdas.snapshot[0]])], snapshotSource: source };
+  };
+  const postRing = atomicRing(compositeSimulationSlot); postRing.set(addressBytes(existingCpmmFeedId), RING_OFFSETS.feedId);
+  const postSnapshot = Uint8Array.from(atomicSnapshot(compositeSimulationSlot, 1, existingCpmmFeedId)); postSnapshot[107] = 5;
+  const simulationAccountOverrides = new Map([[cpmmRing, postRing], [cpmmPdas.snapshot[0], postSnapshot]].map(([address, data]) =>
+    [address as Address, { owner: addr(10), executable: false, lamports: 10n, data: data as Uint8Array }]));
+  const hybrid = async (classicPublication: ReturnType<typeof planned> | undefined) => {
+    const base = { successfulCompositeActivation: true as const, componentCount: 4 as const, existingSentinelPools: [cpmmPool], simulationAccountOverrides,
+      ...(classicPublication ? { classicPublication } : {}) };
+    const first = await creationFixture(1, [creator], "composite", addr(9), base);
+    const receipt = first.next!.step.stepId === "composite:configure" ? await signedStageReceipt(first.next!) : null;
+    const root = !receipt ? first : await creationFixture(1, [creator], "composite", addr(9), { ...base, receipts: [receipt],
+      observations: [{ state: "finalized" as const, stepId: receipt.stepId, signature: receipt.signature, observedSlot: compositeFinalizedSlot,
+        accountContextSlot: compositeFinalizedSlot, messageHash: receipt.messageHash, evidenceHash: "e".repeat(64),
+        writes: receipt.reviewedStep.step.expectedWrites.map((write, index) => ({ index, address: write.address, kind: write.proof.kind,
+          evidenceHash: "f".repeat(64) })) }] });
+    assert.equal(root.next!.step.stepId, "composite:activate");
+    const instructions = root.next!.review.instructions;
+    const tags = instructions.map(({ dataBase64 }) => fromBase64(dataBase64)[0]);
+    const root65 = instructions.find(({ dataBase64 }) => fromBase64(dataBase64)[0] === 65)!;
+    return { root, tags, inputs: root65.accounts.map(({ address }) => address) };
+  };
+  const bounded = await hybrid(planned(5, 83));
+  assert.ok(plannedCalls.includes(existingCpmmFeedId), "the adapter-2 component is planned through classicPublication");
+  assert.ok(bounded.inputs.includes(cpmmPdas.snapshot[0]), "A1: tag 65 takes the bounded component's FeedSnapshot");
+  assert.ok(!bounded.inputs.includes(cpmmRing), "A1: the bounded component's ring is not a tag-65 input");
+  const at83 = bounded.tags.indexOf(83);
+  assert.ok(at83 > 0 && bounded.tags[at83 - 1] === 77 && bounded.tags.indexOf(65) > at83, `A1: [77,83] precede tag 65; tags=${bounded.tags}`);
+  assert.deepEqual(bounded.root.next!.step.expectedWrites.filter(({ address }) => address === cpmmRing || address === cpmmPdas.snapshot[0])
+    .map(({ proof }) => proof.kind === "account" && proof.after.exists && proof.after.data.kind === "sdk-codec" ? proof.after.data.codec : null),
+  ["bounded-source-ring-v1", "bounded-feed-snapshot-v5"], "A2: receipt state carries the bounded [77,83] writes");
+  const boundedReceipt = await signedStageReceipt(bounded.root.next!);
+  assert.equal(boundedReceipt.reviewedStep.step.stepId, "composite:activate", "A2: the hybrid activation review authenticates as a receipt");
+  const resumed = await creationFixture(1, [creator], "composite", addr(9), { successfulCompositeActivation: true, componentCount: 4,
+    existingSentinelPools: [cpmmPool], simulationAccountOverrides, classicPublication: planned(5, 83), receipts: [boundedReceipt] });
+  assert.ok(resumed.plan.steps.some(({ stepId }) => stepId === "composite:activate"), "A2: resume admits the hybrid activation receipt");
+  for (const [label, publication] of [["A3 source 1", planned(1, 82)], ["A6 source 6", planned(6, 83)], ["A6 not tag 83", planned(5, 82)]] as const) {
+    const ring = await hybrid(publication);
+    assert.ok(ring.inputs.includes(cpmmRing) && !ring.inputs.includes(cpmmPdas.snapshot[0]), `${label}: component stays a ring input`);
+    assert.ok(!ring.tags.includes(83), `${label}: no classic publication unit is scheduled`);
+  }
+  const legacy = await hybrid(undefined);
+  assert.ok(legacy.inputs.includes(cpmmRing), "A5: without a planner the existing ring vector is unchanged");
+  const foreign = async (feedId: Uint8Array) => ({ ...(await planned(5, 83)(feedId)),
+    instructions: [(await planned(5, 83)(feedId)).instructions[0]!, { programAddress: addr(10), accounts: [{ address: addr(199), isSigner: false, isWritable: true }], data: Uint8Array.of(83) }] });
+  await assert.rejects(() => hybrid(foreign), /PLAN_STALE/, "A6: a [77,83] unit not bound to this feed's snapshot fails closed");
+}
 console.log("beta creation-stage tests passed");

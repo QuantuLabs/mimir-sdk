@@ -9,7 +9,7 @@ import { buildMimirExistingFeedLiveRefreshEnvelope, buildMimirExistingSourceSpot
   MimirMixedBoundedWarmingError } from "./liveRefresh.js";
 import { buildMimirBetaCompositeSnapshotV1Instruction, decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource,
   MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS, MIMIR_CURRENT_POINT_COMPUTE_UNITS } from "./beta/liveAbi.js";
-import { verifyMimirPublicationForConsumer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget,
+import { mimirBoundedComponentUnit, verifyMimirPublicationForConsumer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget,
   type MimirRefreshUnit } from "./beta/refreshPlanner.js";
 import type { MimirBetaInstruction } from "./beta/types.js";
 
@@ -184,7 +184,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       const sc = new PublicKey(c.sourceConfig); const d = await read(sc); const index = d[48]!;
       const point = decodeMimirBetaLiveSource(d).temporalMode === "current-point";
       const planned = !point && decodeSourceConfigHeader(d).adapterType === 2 ? await classicUnit(feedId) : undefined;
-      const bounded = planned?.snapshotSource === 5 && planned.instructions.at(-1)?.data[0] === 83;
+      const bounded = mimirBoundedComponentUnit(planned);
       const unit = bounded ? (({ snapshotSource: _, ...u }) => u)(planned!) : await (async () => {
         const instructions = await buildMimirExistingSourceSpotRefreshInstructions({ connection, profile, payer, commitment, feedId, sourceIndex: index });
         return { instructions, computeUnitBound: instructions.length * MIMIR_CURRENT_POINT_COMPUTE_UNITS.perSource };
@@ -222,7 +222,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       computeUnitBound: MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS + pointUpdates.length * MIMIR_CURRENT_POINT_COMPUTE_UNITS.perSource }, check, ageLimits };
   }
 
-  return { classic, composite, classicCheck, compositeCheck };
+  return { classic, composite, classicCheck, compositeCheck, classicUnit };
   };
   const session = (target: MimirRefreshTarget, reuse?: MimirPlanningReuse) => forConnection(mimirPlanSession(args.connection,
     { programId: program, commitment, key: target.kind === "classic" ? `classic:${target.feedConfig}` : `composite:${target.compositeConfig}`, ...reuse }));
@@ -232,6 +232,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     return target.kind === "classic" ? s.classic(target.feedConfig) : s.composite(target.compositeConfig);
   }, {
     warmingRecovery: mimirRefreshWarmingRecovery,
+    classicPublication: (feedId: Uint8Array) => forConnection(mimirPlanSession(args.connection, { programId: program, commitment,
+      key: `classic-unit:${Buffer.from(feedId).toString("hex")}` })).classicUnit(feedId),
     publication: async (target: MimirRefreshTarget) => {
       const s = session(target);
       const { check, ageLimits, expected } = target.kind === "classic" ? await s.classicCheck(target.feedConfig) : await s.compositeCheck(target.compositeConfig);

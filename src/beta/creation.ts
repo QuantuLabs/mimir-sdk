@@ -1,3 +1,4 @@
+import { mimirBoundedComponentUnit, type MimirClassicPublicationUnit } from "./refreshPlanner.js";
 import { findFreeMimirBetaFeedVariant, isMimirBetaVariantOccupied } from "./pairFeeds.js";
 import { address, getProgramDerivedAddress, type Address } from "@solana/kit";
 import {
@@ -214,6 +215,7 @@ interface CreationDependencies {
   readonly rpc: MimirBetaPlanningRpc;
   readonly discovery: MimirBetaPoolDiscovery;
   readonly identity: Mimir8004IdentityAdapter;
+  readonly classicPublication?: (feedId: Uint8Array) => Promise<MimirClassicPublicationUnit>;
 }
 
 interface GlobalContext {
@@ -2203,13 +2205,24 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
       resolvedBySource.set(sourceConfig, { sourceConfig, sourceRing: entry.sourceRing[0], loaded });
     }
   }
+  const boundedUnits = new Map<Address, MimirClassicPublicationUnit>();
+  if (dependencies.classicPublication) {
+    for (const component of canonicalComponents) {
+      const resolved = resolvedBySource.get(component.sourceConfig);
+      const source = resolved && decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data);
+      if (!resolved || !source || source.temporalMode === "current-point" || source.adapterType !== 2) continue;
+      const planned = await dependencies.classicPublication(addressBytes(resolved.loaded.feedId));
+      if (mimirBoundedComponentUnit(planned)) boundedUnits.set(component.sourceConfig, planned);
+    }
+  }
   const componentPairs = await Promise.all(canonicalComponents.map(async (component) => {
     const assembly = inputAssemblies.find(({ assembly }) => assembly.sourceConfig === component.sourceConfig)?.assembly;
     if (assembly) return { sourceConfig: component.sourceConfig, input: assembly.sourceRing, currentPoint: assembly.currentPoint };
     const resolved = resolvedBySource.get(component.sourceConfig) ?? betaError("CREATION_CONTEXT_REQUIRED", "existing component closure missing", component.sourceConfig);
     if (resolved.loaded.feedId !== component.feedId) betaError("ACCOUNT_MALFORMED", "component source config feed binding mismatch", component.sourceConfig);
     const source = decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data);
-    return { sourceConfig: component.sourceConfig, input: resolved.sourceRing, currentPoint: source.temporalMode === "current-point" };
+    return { sourceConfig: component.sourceConfig, input: boundedUnits.has(component.sourceConfig) ? resolved.loaded.pdas.snapshot[0] : resolved.sourceRing,
+      currentPoint: source.temporalMode === "current-point" };
   }));
   const payoutSources = await Promise.all(canonicalComponents.map(async (component) => {
     const assembly = assemblies.find(({ assembly }) => assembly.sourceConfig === component.sourceConfig)?.assembly;
@@ -2257,7 +2270,7 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
   const readinessRequirements = new Map<ExistingLiveFeed, { ordinarySourceIndices: Set<number>; converterSnapshotRequired: boolean }>();
   for (const component of canonicalComponents) {
     const resolved = resolvedBySource.get(component.sourceConfig);
-    if (!resolved) continue;
+    if (!resolved || boundedUnits.has(component.sourceConfig)) continue;
     const requirement = readinessRequirements.get(resolved.loaded) ?? { ordinarySourceIndices: new Set<number>(), converterSnapshotRequired: false };
     requirement.ordinarySourceIndices.add(resolved.loaded.sourceStates.findIndex(({ source }) => source.sourceIndex ===
       decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data).sourceIndex));
@@ -2265,7 +2278,8 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
   }
   if (args.solConversionSourceConfig) {
     const conversion = resolvedBySource.get(args.solConversionSourceConfig);
-    if (conversion) {
+    const boundedAlias = conversion && [...boundedUnits.keys()].some((sourceConfig) => resolvedBySource.get(sourceConfig)!.loaded === conversion.loaded);
+    if (conversion && !boundedAlias) {
       const requirement = readinessRequirements.get(conversion.loaded) ?? { ordinarySourceIndices: new Set<number>(), converterSnapshotRequired: false };
       requirement.converterSnapshotRequired = true; readinessRequirements.set(conversion.loaded, requirement);
     }
@@ -2273,10 +2287,35 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
   const existingReadiness = await Promise.all([...readinessRequirements].map(([loaded, requirement]) =>
     existingFeedReadiness(dependencies, args.authority, loaded, { ...requirement,
       maxComponentSnapshotAgeSlots: args.policy.maxComponentSnapshotAgeSlots })));
-  const readinessBundles = [...readinessRequirements].map(([loaded, requirement], index) => ({ loaded, requirement,
-    instructions: existingReadiness[index]!.instructions, specs: existingReadiness[index]!.specs }))
+  const boundedBundles = [...boundedUnits].map(([sourceConfig, planned]) => {
+    const { loaded } = resolvedBySource.get(sourceConfig)!;
+    const index = decodeMimirBetaLiveSource(context.accounts.get(sourceConfig)!.data).sourceIndex;
+    const artifact = loaded.artifacts.artifacts[index] ?? betaError("ACCOUNT_MALFORMED", "bounded component is outside existing feed closure", sourceConfig);
+    const snapshotAccount = loaded.rows.get(loaded.pdas.snapshot[0]);
+    let fresh = false;
+    try {
+      const snapshot = snapshotAccount && decodeFeedSnapshotHeader(snapshotAccount.data);
+      fresh = !!snapshot && snapshot.snapshotSource === 5 && snapshot.status === 0 && snapshot.snapshotSlot > 0n &&
+        snapshot.snapshotSlot <= loaded.coherentSlot && loaded.coherentSlot - snapshot.snapshotSlot <= BigInt(args.policy.maxComponentSnapshotAgeSlots);
+    } catch { fresh = false; }
+    const tags = planned.instructions.map(({ data }) => data[0]);
+    if (tags.slice(0, -1).some((tag) => tag !== 77) || planned.instructions.some(({ programAddress }) => programAddress !== dependencies.deployment.mimirProgramId) ||
+      !planned.instructions.slice(0, -1).some(({ accounts }) => accounts[1]?.address === artifact.sourceRing) ||
+      planned.instructions.at(-1)!.accounts[0]?.address !== loaded.pdas.snapshot[0]) {
+      betaError("PLAN_STALE", "bounded component publication is not this feed's [77..,83] unit", sourceConfig);
+    }
+    return { loaded, requirement: { ordinarySourceIndices: new Set<number>(), converterSnapshotRequired: false }, bounded: { fresh },
+      instructions: [...planned.instructions], specs: [
+        ...planned.instructions.slice(0, -1).map(({ accounts }) => accountTransition(accounts[1]!.address, "write",
+          dependencies.deployment.mimirProgramId, 544, "refresh bounded component source ring before Composite root", "bounded-source-ring-v1")),
+        accountTransition(loaded.pdas.snapshot[0], "write", dependencies.deployment.mimirProgramId, 512,
+          "publish bounded component FeedSnapshot for Composite root", "bounded-feed-snapshot-v5")] as readonly ExpectedTransitionSpec[] };
+  });
+  const readinessBundles = [...[...readinessRequirements].map(([loaded, requirement], index) => ({ loaded, requirement, bounded: null,
+    instructions: existingReadiness[index]!.instructions, specs: existingReadiness[index]!.specs })), ...boundedBundles]
     .filter(({ instructions }) => instructions.length > 0)
-    .sort((left, right) => Number(left.requirement.converterSnapshotRequired) - Number(right.requirement.converterSnapshotRequired));
+    .sort((left, right) => (Number(left.requirement.converterSnapshotRequired) * 2 + Number(!!left.bounded)) -
+      (Number(right.requirement.converterSnapshotRequired) * 2 + Number(!!right.bounded)));
   const readinessPartitionBundles = readinessBundles;
   const existingInitializationInstructions = readinessBundles.flatMap((entry) => entry.instructions);
   const existingInitializationSpecs = readinessBundles.flatMap((entry) => entry.specs);
@@ -2399,7 +2438,7 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
     let count = 0; let suffixStarted = false;
     for (const bundle of readinessPartitionBundles) {
       const addresses = new Set(bundle.specs.map(({ address }) => address));
-      const included = [...addresses].filter((address) => writes.has(address)).length;
+      const included = bundle.bounded && !bundle.bounded.fresh ? 0 : [...addresses].filter((address) => writes.has(address)).length;
       if (included !== 0 && included !== addresses.size) {
         betaError("RECEIPT_MISMATCH", "readiness receipt contains only part of a feed bundle");
       }

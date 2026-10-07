@@ -149,6 +149,8 @@ export interface MimirPlanningReuse {
 export type MimirRefreshGroupBuilder = ((target: MimirRefreshTarget, reuse?: MimirPlanningReuse) => Promise<MimirRefreshGroup>) & {
   /** Maps the builder's own warming error to its recovery (beta instructions, per-source sampled projection). */
   readonly warmingRecovery?: (error: unknown) => Parameters<typeof mimirReadinessFromBuildError>[1];
+  /** The classic feed's planned publication unit, for composite creation's per-component input class. */
+  readonly classicPublication?: (feedId: Uint8Array) => Promise<MimirClassicPublicationUnit>;
   readonly publication?: (target: MimirRefreshTarget) => Promise<Pick<MimirRefreshGroup, "check" | "ageLimits"> & { expected: MimirPublicationBinding & { feedId: Uint8Array; configRevision: bigint } }>;
 };
 
@@ -622,4 +624,16 @@ export async function assessMimirRefresh(args: AssessMimirRefreshArgs): Promise<
   }
   const recentBlockhash = args.recentBlockhash ?? (args.rpc ? await blockhash().catch(() => undefined) : undefined);
   return { state: "needs-full-refresh", plan: await planMimirRefresh({ ...args, ...(recentBlockhash ? { recentBlockhash } : {}), buildRefreshGroup: async () => group }) };
+}
+
+/** Planned classic publication of a non-current-point CPMM component: the planner's unit and its predicted snapshot source. */
+export interface MimirClassicPublicationUnit {
+  readonly instructions: readonly MimirBetaInstruction[];
+  readonly computeUnitBound?: number;
+  readonly snapshotSource?: number;
+}
+
+/** Whether tag 65 takes this component's FeedSnapshot: its planned publication ends in tag 83 with source 5. */
+export function mimirBoundedComponentUnit(planned: MimirClassicPublicationUnit | undefined): boolean {
+  return planned?.snapshotSource === 5 && planned.instructions.at(-1)?.data[0] === 83;
 }

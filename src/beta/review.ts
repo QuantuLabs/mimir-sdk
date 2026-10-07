@@ -53,6 +53,8 @@ export type MimirBetaReconciliationCodec =
   | "ticker-claim-v1"
   | "source-config-v0"
   | "source-ring-v1"
+  | "bounded-source-ring-v1"
+  | "bounded-feed-snapshot-v5"
   | "native-mono-source-ring-v1"
   | "native-mono-feed-twap-v0"
   | "native-mono-feed-snapshot-v0"
@@ -241,19 +243,23 @@ function nativeWriteCounts(writes: readonly CompositeCodecWrite[]) {
   };
 }
 
+function boundedCodec(codec: string): boolean {
+  return codec === "bounded-source-ring-v1" || codec === "bounded-feed-snapshot-v5";
+}
+
 function compositeReadinessInstructionCount(step: MimirBetaPlanStep): number {
   const writes = compositeCodecWrites(step);
   const native = nativeWriteCounts(writes);
   if (native.ring !== native.twap || native.ring !== native.snapshot) return -1;
-  return writes.filter(({ codec }) => codec === "source-ring-v1" || codec === "feed-snapshot-v0").length + native.ring * 2;
+  return writes.filter(({ codec }) => codec === "source-ring-v1" || codec === "feed-snapshot-v0" || boundedCodec(codec)).length + native.ring * 2;
 }
 
 function terminalInstructionCount(step: MimirBetaPlanStep): number {
   const writes = compositeCodecWrites(step);
   const native = nativeWriteCounts(writes);
   if (native.ring !== native.twap || native.ring !== native.snapshot) return -1;
-  const readySources = writes.filter(({ codec }) => codec === "source-ring-v1").length;
-  const readySnapshot = writes.filter(({ codec }) => codec === "feed-snapshot-v0").length;
+  const readySources = writes.filter(({ codec }) => codec === "source-ring-v1" || codec === "bounded-source-ring-v1").length;
+  const readySnapshot = writes.filter(({ codec }) => codec === "feed-snapshot-v0" || codec === "bounded-feed-snapshot-v5").length;
   const nativePair = native.ring * 2;
   const compositeRoot = writes.some(({ codec }) => codec === "composite-snapshot-v1") ? 1 : 0;
   if (step.stepId === "composite:configure") return 4;
@@ -300,9 +306,9 @@ function validNativeRefreshPair(
 function validCodecInstruction(instruction: MimirBetaCreationReviewV1["instructions"][number],
   expected: CompositeCodecWrite, programId: Address): boolean {
   const tag = fromBase64(instruction.dataBase64)[0];
-  const target = instruction.accounts[tag === 77 ? 1 : tag === 82 ? 0 : tag === 65 ? 1 : -1];
-  const codec = tag === 77 ? "source-ring-v1" : tag === 82 ? "feed-snapshot-v0" :
-    tag === 65 ? "composite-snapshot-v1" : null;
+  const target = instruction.accounts[tag === 77 ? 1 : tag === 82 || tag === 83 ? 0 : tag === 65 ? 1 : -1];
+  const codec = tag === 77 ? (expected.codec === "bounded-source-ring-v1" ? expected.codec : "source-ring-v1") :
+    tag === 82 ? "feed-snapshot-v0" : tag === 83 ? "bounded-feed-snapshot-v5" : tag === 65 ? "composite-snapshot-v1" : null;
   return instruction.programAddress === programId && !!target?.isWritable && !target.isSigner &&
     target.address === expected.address && expected.codec === codec &&
     (tag !== 65 || expected.transition === "create");
@@ -339,7 +345,7 @@ function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: Mimir
       step.prerequisiteStepIds.at(-1) === "composite:configure";
     if (step.requiredSigners.length !== 1 || step.requiredSigners[0] !== review.authority ||
       !hasConfiguredPrerequisite || review.packet.signatureCount !== 1) return false;
-    const writes = compositeCodecWrites(step).filter(({ codec }) => codec === "source-ring-v1" || codec === "feed-snapshot-v0" ||
+    const writes = compositeCodecWrites(step).filter(({ codec }) => codec === "source-ring-v1" || codec === "feed-snapshot-v0" || boundedCodec(codec) ||
       codec === "native-mono-source-ring-v1" || codec === "native-mono-feed-twap-v0" ||
       codec === "native-mono-feed-snapshot-v0" || codec === "composite-snapshot-v1");
     const feeProofsValid = step.expectedWrites.every((write) => {
@@ -355,7 +361,7 @@ function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: Mimir
     if (!feeProofsValid || roots.length !== 1 || roots[0]!.transition !== "create" || writes.at(-1) !== roots[0]) return false;
     const native = nativeWriteCounts(writes);
     if (native.ring !== native.twap || native.ring !== native.snapshot ||
-      review.instructions.length !== writes.filter(({ codec }) => codec === "source-ring-v1" || codec === "feed-snapshot-v0" ||
+      review.instructions.length !== writes.filter(({ codec }) => codec === "source-ring-v1" || codec === "feed-snapshot-v0" || boundedCodec(codec) ||
         codec === "composite-snapshot-v1").length + native.ring * 2) return false;
     try {
       let writeIndex = 0; let instructionIndex = 0;

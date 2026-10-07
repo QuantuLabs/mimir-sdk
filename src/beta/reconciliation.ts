@@ -477,6 +477,25 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
       semanticData = Uint8Array.from(account.data);
       semanticData.fill(0, 64, 168); semanticData.fill(0, 184, 216); semanticData.fill(0, 320, 362); semanticData.fill(0, 366, 544);
       semanticData.fill(0, 544, account.data.length);
+    } else if (codec === "bounded-source-ring-v1") {
+      const ring = decodeMimirBrowserSourceRingV1(account.data);
+      if (ring.completedEndSlot === 0n || ring.completedEndSlot > accountContextSlot || ring.completedPriceX64 === 0n) {
+        conflict("source ring is not a completed bounded input", address);
+      }
+      semanticData = Uint8Array.from(account.data);
+      semanticData.fill(0, 64, 168); semanticData.fill(0, 184, 216); semanticData.fill(0, 320, 362); semanticData.fill(0, 366, 544);
+      semanticData.fill(0, 544, account.data.length);
+    } else if (codec === "bounded-feed-snapshot-v5") {
+      const snapshot = decodeFeedSnapshotHeader(account.data);
+      if (snapshot.status !== 0 || snapshot.snapshotSource !== 5 || snapshot.quoteStatus !== 0 || snapshot.snapshotRevision === 0n ||
+        snapshot.snapshotSlot < args.transactionSlot || snapshot.snapshotSlot > accountContextSlot ||
+        snapshot.validUntilSlot < snapshot.snapshotSlot || snapshot.priceX64 === 0n || snapshot.priceLowerX64 === 0n ||
+        snapshot.priceUpperX64 === 0n || snapshot.sourceCount < 1 || snapshot.sourceCount > 5 || snapshot.sourceMask === 0n) {
+        conflict("snapshot is not a finalized source-5 bounded publication", address);
+      }
+      semanticData = Uint8Array.from(account.data);
+      semanticData.fill(0, 116, 196); semanticData.fill(0, 200, 252); semanticData.fill(0, 302, 334);
+      semanticData.fill(0, 422, 472);
     } else if (codec === "feed-snapshot-v0") {
       const snapshot = decodeFeedSnapshotHeader(account.data);
       if (snapshot.snapshotSource === MIMIR_CURRENT_POINT_SNAPSHOT_SOURCE_KIND) {
