@@ -2719,7 +2719,8 @@ console.log("mixed warming with a native opening: failed 83 simulation maps to r
     if (message.version !== 1) throw new Error("expected Transaction v1");
     const ixs = message.instructionPayloads.map(ix => ({ accountKeyIndexes: ix.instructionAccountIndices, data: ix.instructionData }));
     return { failure, counts: ixs.map(ix => ix.accountKeyIndexes.length), tags: ixs.map(ix => ix.data[0]),
-      kinds: decodeRefreshClassicMixedBoundedSnapshotV1Data(Buffer.from(ixs.at(-1)!.data)).proofs.map(proof => proof.kind) };
+      kinds: decodeRefreshClassicMixedBoundedSnapshotV1Data(Buffer.from(ixs.at(-1)!.data)).proofs.map(proof => proof.kind),
+      proofs: decodeRefreshClassicMixedBoundedSnapshotV1Data(Buffer.from(ixs.at(-1)!.data)).proofs };
   };
   const { decodeRefreshClassicMixedBoundedSnapshotV1Data } = await import("../src/instructions.js");
   const quiet = await prefixCounts({ bounded: true });
@@ -2729,6 +2730,7 @@ console.log("mixed warming with a native opening: failed 83 simulation maps to r
     const fresh = await prefixCounts({ bounded: true, freshCpmm });
     assert.equal(fresh.failure, undefined);
     assert.deepEqual(fresh.tags, [77, 77, 77, 77, 83]); assert.equal(fresh.kinds[3], 2); assert.equal(fresh.counts[3], 12);
+    assert.deepEqual(fresh.proofs[3], { kind: 2, openingMode: "execution" }); assert.deepEqual(fresh.proofs.slice(0, 3).map(p => "openingMode" in p), [false, false, false]);
   }
 }
 // Scalar refresh over the same cohort: the CPMM ring (adapter 2) is the only NATIVE_BOUNDED post-ring, with a valid V2 opening.

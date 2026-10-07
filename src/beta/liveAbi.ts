@@ -266,7 +266,7 @@ export function buildMimirBetaComputeUnitLimitInstruction(units: number): MimirB
 export function buildMimirBetaCompositeSnapshotV1Instruction(args: Readonly<{
   programId: Address; payer: Address; compositeSnapshot: Address; compositeConfig: Address; registry: Address;
   adminConfig: Address; feeVault: Address; treasury: Address;
-  components: readonly Readonly<{ sourceRing: Address; sourceConfig: Address }>[];
+  components: readonly Readonly<{ snapshot: Address; sourceConfig: Address }>[];
   compositeFeedId: Uint8Array; expectedConfigRevision: bigint; previousSnapshotRevision: bigint;
   nextSnapshotRevision: bigint; maxRefreshFeeLamports: bigint;
   solConversion?: Readonly<{ sourceConfig: Address; snapshot: Address }>;
@@ -296,8 +296,8 @@ export function buildMimirBetaCompositeSnapshotV1Instruction(args: Readonly<{
     { address: args.feeVault, isSigner: false, isWritable: true },
     { address: args.treasury, isSigner: false, isWritable: true },
     { address: MIMIR_BETA_SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false },
-    ...args.components.flatMap(({ sourceRing, sourceConfig }) => [
-      { address: sourceRing, isSigner: false, isWritable: false },
+    ...args.components.flatMap(({ snapshot, sourceConfig }) => [
+      { address: snapshot, isSigner: false, isWritable: false },
       { address: sourceConfig, isSigner: false, isWritable: false },
     ]),
     ...(args.solConversion ? [
@@ -333,7 +333,8 @@ export function decodeMimirBetaCompositeMetadataCache(data: Uint8Array) {
 }
 
 /** Tag 72: tag-65 arguments; accounts are the tag-65 prefix, the metadata cache, one source ring per component, and the conversion snapshot derived from the cache variant. */
-export async function buildMimirBetaCachedCompositeSnapshotV1Instruction(args: Readonly<Omit<Parameters<typeof buildMimirBetaCompositeSnapshotV1Instruction>[0], "solConversion"> & {
+export async function buildMimirBetaCachedCompositeSnapshotV1Instruction(args: Readonly<Omit<Parameters<typeof buildMimirBetaCompositeSnapshotV1Instruction>[0], "solConversion" | "components"> & {
+  components: readonly Readonly<{ sourceRing: Address; sourceConfig: Address }>[];
   metadataCache: Address; cache: ReturnType<typeof decodeMimirBetaCompositeMetadataCache>;
   solConversion?: Readonly<{ solMint: Address; quoteMint: Address }>;
 }>): Promise<MimirBetaInstruction> {
@@ -343,7 +344,8 @@ export async function buildMimirBetaCachedCompositeSnapshotV1Instruction(args: R
   }
   const snapshot = args.solConversion ? (await deriveMimirBetaFeedPdas({ programId: args.programId,
     feedId: await deriveMimirBetaClassicFeedId(args.solConversion.solMint, args.solConversion.quoteMint, args.cache.conversionVariant) })).snapshot[0] : null;
-  const base = buildMimirBetaCompositeSnapshotV1Instruction({ ...args, solConversion: undefined });
+  const base = buildMimirBetaCompositeSnapshotV1Instruction({ ...args, solConversion: undefined,
+    components: args.components.map(({ sourceRing, sourceConfig }) => ({ snapshot: sourceRing, sourceConfig })) });
   const data = Uint8Array.from(base.data); data[0] = 72;
   const read = (address: Address) => ({ address, isSigner: false, isWritable: false });
   return { programAddress: args.programId, data, accounts: [...base.accounts.slice(0, 8), read(args.metadataCache),

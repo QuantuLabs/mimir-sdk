@@ -4044,7 +4044,7 @@ async function buildExistingMultiSourcePlan(
   if (args.nativeOpeningMode === "execution" && !mixed) {
     throw new MimirExecutionOpeningUnsupportedError({ stage: "request", reason: "not-mixed-bounded", feedId: Uint8Array.from(feedId) });
   }
-  const execution = mixed && args.nativeOpeningMode === "execution";
+  let execution = mixed && args.nativeOpeningMode === "execution";
   if (!feedId.equals(Buffer.from(new PublicKey(loaded.feedId).toBytes())) ||
       loaded.plan.planId !== args.sourcingPlanId || loaded.plan.planVersion !== args.sourcingPlanVersion ||
       loaded.plan.ringVersion !== args.sourceRingVersion || args.twapVersion !== 0) invalid();
@@ -4255,8 +4255,9 @@ async function buildExistingMultiSourcePlan(
           proofs.push(proof);
           continue;
         }
-        proof = execution && native.mixedOpening.kind !== 0 ? { kind: native.mixedOpening.kind as 1 | 2 | 3, openingMode: "execution" } : native.mixedOpening;
-        if (!execution) for (const expiry of [native.selectionExpiresAtUnixTs, native.multiplierExpiresAtUnixTs]) {
+        const executed = native.mixedOpening.kind !== 0 && (execution || native.mixedOpening.kind === 2);
+        proof = executed ? { kind: native.mixedOpening.kind as 1 | 2 | 3, openingMode: "execution" } : native.mixedOpening;
+        if (!executed) for (const expiry of [native.selectionExpiresAtUnixTs, native.multiplierExpiresAtUnixTs]) {
           if (expiry !== null) validBeforeUnixTs = validBeforeUnixTs === null || expiry < validBeforeUnixTs ? expiry : validBeforeUnixTs;
         }
       } else if (temporal && temporal.version === 4 && source.temporalMode === "current-point") {
@@ -4325,6 +4326,7 @@ async function buildExistingMultiSourcePlan(
     }
   }
   const isExecutionProof = (proof: MimirMixedBoundedProofV1 | undefined) => proof !== undefined && "openingMode" in proof && proof.openingMode === "execution";
+  execution ||= proofs.some(isExecutionProof);
   const executionTail = (index: number) => {
     const source = sourceConfigs[index]!, accounts = prefixes[index]!.accounts;
     const positions = mixedExecutionNativeTag77Positions(proofs[index]!.kind, source.adapterVersion, accounts.length) ??

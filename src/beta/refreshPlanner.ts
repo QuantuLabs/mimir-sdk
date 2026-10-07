@@ -120,7 +120,7 @@ export interface MimirRefreshUnit {
 
 /**
  * A feed's refresh group. `updates` may move to prep txs; `publish` is one atomic unit (classic: every
- * update + converter + publish; composite: current-point updates + tag 65) that is never split.
+ * update + converter + publish; composite: tag 65 over the component snapshots) that is never split.
  */
 export interface MimirRefreshGroup {
   readonly updates: readonly MimirRefreshUnit[];
