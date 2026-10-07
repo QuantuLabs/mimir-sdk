@@ -1149,7 +1149,7 @@ async function prepareReview(args: {
   readonly compositeActivationFee?: Readonly<{ treasury: Address; owners: readonly Address[];
     assets: readonly Readonly<{ address: Address; owner: Address }>[] }>;
 }): Promise<MimirBetaPreparedStep> {
-  const blockhash = parseBlockhash(await args.dependencies.rpc.getLatestBlockhash({ commitment: "finalized" }).send());
+  const blockhash = parseBlockhash(await args.dependencies.rpc.getLatestBlockhash({ commitment: "confirmed" }).send());
   const transaction = await compileMimirBetaTransactionV1({ feePayer: args.plan.authority, recentBlockhash: blockhash.blockhash,
     lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions: args.instructions,
   });
@@ -1357,7 +1357,7 @@ async function estimateFundingCosts(args: {
     accountRentLamports = add(accountRentLamports, rent > balance ? rent - balance : 0n, "account rent reserve");
   }
 
-  const blockhash = parseBlockhash(await rpc.getLatestBlockhash({ commitment: "finalized" }).send());
+  const blockhash = parseBlockhash(await rpc.getLatestBlockhash({ commitment: "confirmed" }).send());
   let identityLamports = 0n;
   if (uniqueIdentities.length > 0) {
     const instructions = (await Promise.all(uniqueIdentities.map((value) => identityInstructions(args.dependencies, value, args.authority)))).flat();

@@ -229,9 +229,9 @@ assert.equal(new DataView(claim.data.buffer).getBigUint64(41, true), 75n);
 const planningBase = fakeRpc({ discovery: compositeAccount, final: compositeAccounts });
 const planningRpc = {
   ...planningBase.rpc,
-  getLatestBlockhash: () => ({ send: async () => ({ value: {
+  getLatestBlockhash: (config: { commitment: string }) => ({ send: async () => { assert.equal(config.commitment, "confirmed"); return { value: {
     blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 99,
-  } }) }),
+  } }; } }),
   simulateTransaction: () => ({ send: async () => ({ context: { slot: 50 }, value: {
     err: null, logs: [], unitsConsumed: 1, returnData: null,
   } }) }),
@@ -264,7 +264,8 @@ assert.equal(authenticatedReceipt.review.claimAmountLamports, 75n);
 assert.deepEqual(await reconcileMimirBetaCompositeRevenueClaim({ deployment, receipt: persistedReceipt,
   rpc: { ...planningRpc, getTransaction: () => ({ send: async () => null }),
     getSignatureStatuses: () => ({ send: async () => ({ context: { slot: 60 }, value: [null] }) }),
-    isBlockhashValid: () => ({ send: async () => ({ context: { slot: 60 }, value: true }) }) } }),
+    isBlockhashValid: (_blockhash: string, config: { commitment: string }) => ({ send: async () => {
+      assert.equal(config.commitment, "finalized"); return { context: { slot: 60 }, value: true }; } }) } }),
 { state: "pending", signature: claimSignature });
 const cloneReceipt = () => JSON.parse(JSON.stringify(receipt)) as Record<string, unknown>;
 for (const mutate of [

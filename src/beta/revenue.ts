@@ -404,7 +404,7 @@ export async function prepareMimirBetaCompositeRevenueClaim(
   const revenue = await inspectMimirBetaCompositeRevenue({ ...args, deployment: dependencies.deployment, rpc: dependencies.rpc });
   if (revenue.currentOwner !== currentOwner) betaError("IDENTITY_UNVERIFIED", "Claim signer is not the current Core owner");
   const instruction = await buildMimirBetaCompositeRevenueClaimInstruction({ deployment: dependencies.deployment, revenue });
-  const blockhash = parseBlockhash(await dependencies.rpc.getLatestBlockhash({ commitment: "finalized" }).send());
+  const blockhash = parseBlockhash(await dependencies.rpc.getLatestBlockhash({ commitment: "confirmed" }).send());
   const transaction = await compileMimirBetaTransactionV1({ feePayer: currentOwner, recentBlockhash: blockhash.blockhash,
     lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions: [instruction] });
   if (transaction.requiredSigners.length !== 1 || transaction.requiredSigners[0] !== currentOwner ||

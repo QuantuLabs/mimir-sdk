@@ -74,6 +74,7 @@ import { canonicalAddress } from "../src/internal/canonicalAuthority.js";
 const rawAddr = (byte: number) => bytesAddress(Uint8Array.from({ length: 32 }, () => byte));
 const receiptPayerKeys = await webcrypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]) as CryptoKeyPair;
 const receiptPayer = await getAddressFromPublicKey(receiptPayerKeys.publicKey);
+const creationBlockhashCommitments: string[] = [];
 const addr = (byte: number) => byte === 1 ? receiptPayer : rawAddr(byte);
 const associatedTokenProgramId = address(canonicalAddress("SPL_ASSOCIATED_TOKEN"));
 const deriveAssociatedTokenAddress = async (owner: Address, tokenProgram: Address, mint: Address) =>
@@ -969,7 +970,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       value: rpcValue(resume.collateralAccountMissing && address === collateralTokenAccount ? null :
         (resume.configuredRecovery ? configuredAccount(address) ?? accounts.get(address) : accounts.get(address) ?? configuredAccount(address)) ??
         (kind === "classic" && resume.receipts?.length && address !== tickerPda ? resumedAccount(address) : null)) }),
-    getLatestBlockhash: () => {
+    getLatestBlockhash: (config: { commitment: string }) => {
+      const caller = new Error().stack ?? "";
+      if (/prepareReview|estimateFundingCosts/.test(caller)) { creationBlockhashCommitments.push(config.commitment); }
       if (resume.preparationCalls) resume.preparationCalls.blockhash += 1;
       if (resume.fundingCostCapture) resume.fundingCostCapture.blockhashCalls = (resume.fundingCostCapture.blockhashCalls ?? 0) + 1;
       return pending({ value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 99 } });
@@ -3280,4 +3283,6 @@ assert.ok(sampledPublish.accounts.every((account, index) => account.isWritable =
   (error: any) => error?.code === "VARIANT_TAKEN" && error.message.includes("another journey"));
 }
 
+assert.ok(creationBlockhashCommitments.length > 0);
+assert.deepEqual([...new Set(creationBlockhashCommitments)], ["confirmed"]);
 console.log("beta creation-stage tests passed");
