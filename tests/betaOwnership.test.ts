@@ -232,10 +232,12 @@ const planningRpc = {
   getLatestBlockhash: (config: { commitment: string }) => ({ send: async () => { assert.equal(config.commitment, "confirmed"); return { value: {
     blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 99,
   } }; } }),
-  simulateTransaction: () => ({ send: async () => ({ context: { slot: 50 }, value: {
+  simulateTransaction: (_wire: string, config: { commitment: string }) => ({ send: async () => (claimSimulationCommitments.push(config.commitment),
+    config.commitment !== "confirmed" ? { context: { slot: 50 }, value: { err: "BlockhashNotFound", logs: [] } } : { context: { slot: 50 }, value: {
     err: null, logs: [], unitsConsumed: 1, returnData: null,
   } }) }),
 };
+const claimSimulationCommitments: string[] = [];
 const preparedClaim = await prepareMimirBetaCompositeRevenueClaim({
   deployment: { ...deployment, tokenProgramId: addr(77) }, rpc: planningRpc,
 }, { feed: compositeAddress, currentOwner: liveOwner });
@@ -545,4 +547,6 @@ assert.throws(() => decodeMimirBetaCoreAsset(account(asset, addr(88), coreAssetD
 assert.throws(() => decodeMimirBetaCoreCollection(account(collection, addr(88), collectionData()), attackerDeployment));
 assert.throws(() => buildMimirBetaCoreTransferV1({ deployment: attackerDeployment, asset, authority: liveOwner, payer: liveOwner, newOwner: transferOwner }));
 
+assert.ok(claimSimulationCommitments.length > 0);
+assert.deepEqual([...new Set(claimSimulationCommitments)], ["confirmed"]);
 console.log("beta finalized ownership, official MPL Core, PDA, and transfer tests passed");

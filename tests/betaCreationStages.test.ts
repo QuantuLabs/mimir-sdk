@@ -75,6 +75,8 @@ const rawAddr = (byte: number) => bytesAddress(Uint8Array.from({ length: 32 }, (
 const receiptPayerKeys = await webcrypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]) as CryptoKeyPair;
 const receiptPayer = await getAddressFromPublicKey(receiptPayerKeys.publicKey);
 const creationBlockhashCommitments: string[] = [];
+const creationRpcCommitments: string[] = [];
+const creationCaller = () => /prepareReview|estimateFundingCosts/.test(new Error().stack ?? "");
 const addr = (byte: number) => byte === 1 ? receiptPayer : rawAddr(byte);
 const associatedTokenProgramId = address(canonicalAddress("SPL_ASSOCIATED_TOKEN"));
 const deriveAssociatedTokenAddress = async (owner: Address, tokenProgram: Address, mint: Address) =>
@@ -958,12 +960,12 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   };
   const fundingCostRpc = resume.fundingCostRpc;
   const rpc = {
-    getMultipleAccounts: (addresses: readonly Address[]) => pending({ context: { slot: Number(resume.slot ?? 5n) },
+    getMultipleAccounts: (addresses: readonly Address[], config: { commitment: string }) => (creationCaller() && creationRpcCommitments.push(config.commitment), pending({ context: { slot: Number(resume.slot ?? 5n) },
       value: addresses.map((address) => rpcValue(resume.collateralAccountMissing && address === collateralTokenAccount ? null :
         (resume.configuredRecovery ? configuredAccount(address) ?? accounts.get(address) : accounts.get(address) ?? configuredAccount(address)) ??
         (address === resume.occupiedProposalAddress ? { owner: mimirProgramId, executable: false, lamports: 1n, data: new Uint8Array(1000) } :
         (preparingActivation && address === resume.activationProposalPost?.address ? resumedAccount(address) :
-          kind === "classic" && resume.receipts?.length && !preparingActivation && address !== tickerPda ? resumedAccount(address) : null)))) }),
+          kind === "classic" && resume.receipts?.length && !preparingActivation && address !== tickerPda ? resumedAccount(address) : null)))) })),
     getAccountInfo: (address: Address) => address === MIMIR_RENT_SYSVAR ? (resume.fundingCostCapture && (resume.fundingCostCapture.rentReads += 1),
       pending({ context: { slot: Number(resume.slot ?? 5n) }, value: rpcValue({ owner: addr(0), executable: false, lamports: 1n, data: testRentSysvar }) }))
       : pending({ context: { slot: Number(resume.slot ?? 5n) },
@@ -977,7 +979,11 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       if (resume.fundingCostCapture) resume.fundingCostCapture.blockhashCalls = (resume.fundingCostCapture.blockhashCalls ?? 0) + 1;
       return pending({ value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 99 } });
     },
-    simulateTransaction: (wire: string, config: { accounts: { addresses: readonly Address[] } }) => {
+    simulateTransaction: (wire: string, config: { commitment: string; accounts: { addresses: readonly Address[] } }) => {
+      if (creationCaller()) {
+        creationRpcCommitments.push(config.commitment);
+        if (config.commitment !== "confirmed") return pending({ context: { slot: Number(resume.slot ?? 5n) }, value: { err: "BlockhashNotFound", logs: [], accounts: null } });
+      }
       if (resume.preparationCalls) resume.preparationCalls.simulation += 1;
       const decoded = kind === "composite" ? decodeMimirInstructions(wire, mimirProgramId) : [];
       const nativeProofSimulation = !!resume.nativeConverter && decoded.some(({ data }) => data[0] === 60) &&
@@ -1090,7 +1096,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       return pending({ context: { slot: Number(resume.slot ?? 5n) }, value: { err: null, logs: [], unitsConsumed: 1, returnData: null,
         accounts: simulatedAccounts.map(rpcValue) } });
     },
-    ...(fundingCostRpc?.missingFee ? {} : { getFeeForMessage: (message: string) => {
+    ...(fundingCostRpc?.missingFee ? {} : { getFeeForMessage: (message: string, config: { commitment: string }) => {
+      creationRpcCommitments.push(config.commitment);
+      if (config.commitment !== "confirmed") return pending({ context: { slot: Number(resume.slot ?? 5n) }, value: null });
       const capture = resume.fundingCostCapture;
       const index = capture?.feeMessages.length ?? 0;
       capture?.feeMessages.push(message);
@@ -1416,7 +1424,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   const defaultReconciliationRpc: Parameters<typeof observeMimirBetaReceipt>[0]["rpc"] = {
     getTransaction: () => pending(null),
     getAccountInfo: (address) => rpc.getAccountInfo(address),
-    getMultipleAccounts: (addresses) => rpc.getMultipleAccounts(addresses),
+    getMultipleAccounts: (addresses, config) => rpc.getMultipleAccounts(addresses, config as { commitment: string }),
     getSignatureStatuses: () => pending({ context: { slot: Number(resume.slot ?? 5n) }, value: [null] }),
     isBlockhashValid: () => pending({ context: { slot: Number(resume.slot ?? 5n) }, value: true }),
   };
@@ -3285,4 +3293,6 @@ assert.ok(sampledPublish.accounts.every((account, index) => account.isWritable =
 
 assert.ok(creationBlockhashCommitments.length > 0);
 assert.deepEqual([...new Set(creationBlockhashCommitments)], ["confirmed"]);
+assert.ok(creationRpcCommitments.length > 0);
+assert.deepEqual([...new Set(creationRpcCommitments)], ["confirmed"]);
 console.log("beta creation-stage tests passed");

@@ -54,7 +54,7 @@ export interface MimirBetaRpcPending<T = unknown> { send(): Promise<T>; }
 
 export interface MimirBetaPlanningRpc extends MimirBetaFinalizedRpc {
   getLatestBlockhash(config: Readonly<{ commitment: "confirmed" | "finalized" }>): MimirBetaRpcPending<unknown>;
-  getFeeForMessage?(messageBase64: string, config: Readonly<{ commitment: "finalized" }>): MimirBetaRpcPending<unknown>;
+  getFeeForMessage?(messageBase64: string, config: Readonly<{ commitment: "confirmed" | "finalized" }>): MimirBetaRpcPending<unknown>;
   simulateTransaction(wireTransactionBase64: string, config: Readonly<{
     commitment: "confirmed" | "finalized";
     encoding: "base64";

@@ -669,7 +669,7 @@ function parseBlockhash(value: unknown): { blockhash: string; lastValidBlockHeig
 async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minContextSlot: bigint,
   addresses: readonly Address[], mimirProgramId: Address) {
   const response = await rpc.simulateTransaction(base64(wire), {
-    commitment: "finalized", encoding: "base64", sigVerify: false, replaceRecentBlockhash: false, minContextSlot,
+    commitment: "confirmed", encoding: "base64", sigVerify: false, replaceRecentBlockhash: false, minContextSlot,
     accounts: { addresses, encoding: "base64" },
   }).send();
   if (!response || typeof response !== "object") betaError("SIMULATION_FAILED", "simulation response malformed");
@@ -1158,7 +1158,7 @@ async function prepareReview(args: {
     instruction.accounts.filter((account) => account.isWritable).map((account) => account.address))]);
   const addresses = uniqueAddresses([...specAddresses(args.specs), ...(args.transientAddresses ?? []), ...writableAddresses,
     ...(args.compositeActivationFee?.assets.map(({ address }) => address) ?? [])]);
-  const before = await new FinalizedRpcReader(args.dependencies.rpc).accounts(addresses, args.contextSlot);
+  const before = await new FinalizedRpcReader(args.dependencies.rpc, "confirmed").accounts(addresses, args.contextSlot);
   const burnTotals = new Map<Address, bigint>();
   for (const spec of args.specs) {
     if (spec.kind !== "spl-token-burn-checked") continue;
@@ -1317,7 +1317,7 @@ async function estimateFundingCosts(args: {
   const accountSpecs = specs.filter((spec): spec is Extract<ExpectedTransitionSpec, { kind: "account" }> => spec.kind === "account" &&
     !(spec.address === args.externallyCreatedCollateralAccount && spec.transition === "write"));
   const checkedAddresses = uniqueAddresses(accountSpecs.map(({ address }) => address).filter((value) => !identityAddresses.has(value)));
-  const reader = new FinalizedRpcReader(rpc);
+  const reader = new FinalizedRpcReader(rpc, "confirmed");
   const beforeRead = checkedAddresses.length ? await reader.accounts(checkedAddresses, args.minContextSlot) : null;
   let observedSlot = beforeRead?.slot ?? args.minContextSlot;
   const current = new Map<Address, { readonly owner: Address; readonly executable: boolean; readonly dataLength: number } | null>(
@@ -1410,7 +1410,7 @@ async function estimateFundingCosts(args: {
   for (const { instructions } of args.steps) {
     const transaction = await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: blockhash.blockhash,
       lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions });
-    const response = await rpc.getFeeForMessage(base64(transaction.serializedMessage), { commitment: "finalized" }).send();
+    const response = await rpc.getFeeForMessage(base64(transaction.serializedMessage), { commitment: "confirmed" }).send();
     if (!response || typeof response !== "object") betaError("RPC_CONTEXT_MISMATCH", "message fee response malformed");
     const record = response as Record<string, unknown>;
     const context = record.context && typeof record.context === "object" ? record.context as Record<string, unknown> : null;

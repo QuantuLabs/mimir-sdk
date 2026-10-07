@@ -369,7 +369,7 @@ function parseBlockhash(value: unknown): Readonly<{ blockhash: string; lastValid
 async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minContextSlot: bigint,
   expectedProgram: Address): Promise<MimirBetaSimulationFacts> {
   const response = await rpc.simulateTransaction(base64(wire), {
-    commitment: "finalized", encoding: "base64", sigVerify: false, replaceRecentBlockhash: false, minContextSlot,
+    commitment: "confirmed", encoding: "base64", sigVerify: false, replaceRecentBlockhash: false, minContextSlot,
   }).send();
   if (!response || typeof response !== "object") betaError("SIMULATION_FAILED", "Claim simulation response malformed");
   const record = response as Record<string, unknown>;

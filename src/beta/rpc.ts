@@ -28,7 +28,7 @@ export interface MimirBetaReconciliationRpc extends MimirBetaFinalizedRpc {
     encoding: "base64";
     maxSupportedTransactionVersion: 1;
   }>): Pending<unknown>;
-  isBlockhashValid?(blockhash: string, config: Readonly<{ commitment: "finalized" }>): Pending<unknown>;
+  isBlockhashValid?(blockhash: string, config: Readonly<{ commitment: "confirmed" | "finalized" }>): Pending<unknown>;
   getSignatureStatuses?(signatures: readonly [string], config: Readonly<{ searchTransactionHistory: true }>): Pending<unknown>;
   getFirstAvailableBlock?(): Pending<unknown>;
 }
@@ -289,11 +289,11 @@ function contextRecord(value: unknown): { slot: bigint; value: unknown } {
 }
 
 export class FinalizedRpcReader {
-  constructor(readonly rpc: MimirBetaFinalizedRpc) {}
+  constructor(readonly rpc: MimirBetaFinalizedRpc, readonly commitment: "confirmed" | "finalized" = "finalized") {}
 
   async account(address: Address, minContextSlot?: bigint): Promise<MimirBetaContext<MimirBetaAccount | null>> {
     const response = contextRecord(await this.rpc.getAccountInfo(address, {
-      commitment: "finalized",
+      commitment: this.commitment,
       encoding: "base64",
       ...(minContextSlot === undefined ? {} : { minContextSlot }),
     }).send());
@@ -302,7 +302,7 @@ export class FinalizedRpcReader {
   }
 
   async accounts(addresses: readonly Address[], minContextSlot?: bigint): Promise<MimirBetaContext<readonly (MimirBetaAccount | null)[]>> {
-    return readMimirBetaAccountCohort(this.rpc, addresses, "finalized", minContextSlot);
+    return readMimirBetaAccountCohort(this.rpc, addresses, this.commitment, minContextSlot);
   }
 }
 
