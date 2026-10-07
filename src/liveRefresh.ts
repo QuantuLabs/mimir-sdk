@@ -116,7 +116,7 @@ import { parseMimirProgramError, MimirExecutionOpeningUnsupportedError } from ".
 import {
   createRefreshFeedTwapFromRingsAndSnapshotInstruction,
   createRefreshClassicAtomicLiteSnapshotV1Instruction,
-  createRefreshClassicMixedBoundedSnapshotV1Instruction,
+  createRefreshClassicMixedBoundedSnapshotV1Instruction, uniformMixedNativeOpening,
   mixedExecutionNativeTag77Positions,
   decodeRefreshClassicMixedBoundedSnapshotV1Data,
   createRefreshSourceRingV1Instruction,
@@ -4326,6 +4326,7 @@ async function buildExistingMultiSourcePlan(
     }
   }
   const isExecutionProof = (proof: MimirMixedBoundedProofV1 | undefined) => proof !== undefined && "openingMode" in proof && proof.openingMode === "execution";
+  proofs.splice(0, proofs.length, ...uniformMixedNativeOpening(proofs));
   execution ||= proofs.some(isExecutionProof);
   const executionTail = (index: number) => {
     const source = sourceConfigs[index]!, accounts = prefixes[index]!.accounts;

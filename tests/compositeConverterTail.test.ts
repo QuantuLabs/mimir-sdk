@@ -148,13 +148,9 @@ for (const kind of [9, 10]) {
 }
 ok("tag82 temporal prefix", recipe(tag82, quietUpdates));
 ok("strong OnlyB temporal prefix", strongRecipe(strong).map((ix, n) => (n === 0 ? quietUpdates[0]! : ix)));
-const serializedCpmm = (oracle: PublicKey) => I.createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...publicationArgs, refresh: { ...header, proofs: [{ kind: 2,
-  oraclePubkey: oracle.toBytes(), oldTimestamp: 1n, newTimestamp: 2n, selectedOldCumulative: 1n, selectedNewCumulative: 2n, lowerX64: 1n, upperX64: 2n }, { kind: 0 }] } as never });
-const serialized83 = serializedCpmm(pk(67));
-ok("tag83 serialized cpmm 12", recipe(serialized83, nativeUpdates));
-bad("tag83 serialized cpmm oracle not bound", recipe(serializedCpmm(pk(70)), nativeUpdates));
-const nativePrefix = nativeUpdates[0]!;
-bad("tag83 serialized cpmm 13", recipe(serialized83, [copyIx(nativePrefix, [...nativePrefix.keys.slice(0, -1), { pubkey: clock, isSigner: false, isWritable: false }, nativePrefix.keys.at(-1)!]), updates[1]!]));
+assert.throws(() => I.createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...publicationArgs, refresh: { ...header, proofs: [{ kind: 2,
+  oraclePubkey: pk(67).toBytes(), oldTimestamp: 1n, newTimestamp: 2n, selectedOldCumulative: 1n, selectedNewCumulative: 2n, lowerX64: 1n, upperX64: 2n }, { kind: 0 }] } as never }),
+  I.MimirPreparedCpmmProofUnsupportedError);
 
 const componentShapes = (n: number) => ({
   amm16: b77(componentFeeds[n]!, 0, componentRings[n]!, P.findSourcingPlanPda(componentFeeds[n]!, 0, 0, program)[0], 4, accounts(190, 6)),

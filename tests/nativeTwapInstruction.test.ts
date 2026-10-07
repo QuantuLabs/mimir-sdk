@@ -14,7 +14,7 @@ import {
   METEORA_DAMM_V2_PROGRAM_ID,
   createCloseStaleProofOrBucketV1Instruction,
 } from "../src/publicApi.js";
-import { createRefreshSourceRingV1Instruction } from "../src/instructions.js";
+import { createRefreshSourceRingV1Instruction, MimirPreparedCpmmProofUnsupportedError } from "../src/instructions.js";
 import { findOracleRegistryPda, findSourceTemporalPda } from "../src/pda.js";
 import { buildMimirBetaLiveRefreshInstruction } from "../src/beta/liveAbi.js";
 
@@ -235,22 +235,12 @@ assert.deepEqual(
     selectedOldCumulative: (1n << 127n) + 1n, selectedNewCumulative: (1n << 127n) + 2n, lowerX64: 5n << 64n, upperX64: 6n << 64n };
   const dlmm = { kind: 3 as const, oraclePubkey: key(7).toBytes(), oldTimestamp: 1n, newTimestamp: 121n,
     oldCumulativeBin: -(1n << 100n), newCumulativeBin: 1n << 100n };
-  for (const proof of [clmm, cpmm, dlmm, { ...clmm, token2022: { selectedMint: key(8).toBytes(), selectedBase: true, selectedMultiplierQ64: 1n << 64n } },
+  assert.throws(() => encode({ ...base, sourceCount: 1, proofs: [cpmm] }), MimirPreparedCpmmProofUnsupportedError);
+  for (const proof of [clmm, dlmm, { ...clmm, token2022: { selectedMint: key(8).toBytes(), selectedBase: true, selectedMultiplierQ64: 1n << 64n } },
     { ...dlmm, token2022: { selectedMint: key(8).toBytes(), selectedBase: false, selectedMultiplierQ64: 1n << 64n } }]) {
     const vector = encode({ ...base, sourceCount: 1, proofs: [proof] });
     assert.deepEqual(encode(decode(vector)), vector);
-    assert.equal(vector.readUInt16LE(93), proof.kind === 1 ? ("token2022" in proof ? 119 : 70) : proof.kind === 2 ? 112 : "token2022" in proof ? 129 : 80);
-    if (proof.kind === 2) {
-      assert.equal(vector.readBigUInt64LE(95 + 80), 0n); assert.equal(vector.readBigUInt64LE(95 + 88), 5n);
-      assert.equal(vector.readBigUInt64LE(95 + 104), 6n);
-      for (const length of [80, 111, 113]) {
-        const bad = Buffer.concat([vector.subarray(0, 95), Buffer.alloc(length)]); bad.writeUInt16LE(length, 93);
-        bad.set(vector.subarray(95, 95 + Math.min(length, 112)), 95);
-        assert.throws(() => decode(bad), /InvalidMixedBoundedInstructionData/, `kind2 len ${length}`);
-      }
-      assert.throws(() => encode({ ...base, sourceCount: 1, proofs: [{ ...proof, lowerX64: 0n }] }), /InvalidMixedBoundedProof/);
-      assert.throws(() => encode({ ...base, sourceCount: 1, proofs: [{ ...proof, upperX64: 4n << 64n }] }), /InvalidMixedBoundedProof/);
-    }
+    assert.equal(vector.readUInt16LE(93), proof.kind === 1 ? ("token2022" in proof ? 119 : 70) : "token2022" in proof ? 129 : 80);
     if (proof.kind === 1) for (const oldLength of [111, 160]) {
       const old = Buffer.concat([vector.subarray(0, 95), Buffer.alloc(oldLength)]); old.writeUInt16LE(oldLength, 93);
       assert.throws(() => decode(old), /InvalidMixedBoundedInstructionData/);

@@ -710,7 +710,18 @@ export interface RefreshClassicMixedBoundedSnapshotV1Args extends RefreshClassic
 
 export const MIXED_EXECUTION_OPENING_FLAG = 0x80;
 
+/** Kind 2 (CPMM) opens only in execution mode; the program rejects a serialized kind-2 proof. */
+export class MimirPreparedCpmmProofUnsupportedError extends Error {
+  constructor() { super("MimirPreparedCpmmProofUnsupported"); this.name = "MimirPreparedCpmmProofUnsupportedError"; }
+}
+
 const isExecutionProof = (proof: MimirMixedBoundedProofV1 | MimirConditionedNativeProofV1) => "openingMode" in proof && proof.openingMode === "execution";
+
+/** A cohort with a CPMM (kind 2) native proof opens every prepared native proof in execution mode; otherwise proofs are unchanged. */
+export function uniformMixedNativeOpening(proofs: readonly MimirMixedBoundedProofV1[]): MimirMixedBoundedProofV1[] {
+  if (!proofs.some(proof => proof.kind === 2 && isExecutionProof(proof))) return [...proofs];
+  return proofs.map(proof => proof.kind >= 1 && proof.kind <= 3 && "oraclePubkey" in proof ? { kind: proof.kind, openingMode: "execution" } : proof);
+}
 
 const isConditionedProof = (proof: MimirMixedBoundedProofV1 | MimirConditionedNativeProofV1): proof is MimirConditionedNativeProofV1 => "openingMode" in proof && proof.openingMode === "conditioned";
 
@@ -726,14 +737,13 @@ function encodeMixedProof(proof: MimirMixedBoundedProofV1 | MimirConditionedNati
     return Buffer.alloc(0);
   }
   const native = proof as Extract<MimirMixedBoundedProofV1, { oraclePubkey: Uint8Array }>;
+  if (native.kind === 2) throw new MimirPreparedCpmmProofUnsupportedError();
   const binding = "token2022" in native ? native.token2022 : undefined;
-  if (native.kind === 2 && binding) throw new Error("InvalidMixedBoundedProof");
   if (native.oraclePubkey.length !== 32 || isZero32(native.oraclePubkey) ||
       binding && (binding.selectedMint.length !== 32 || isZero32(binding.selectedMint) ||
         typeof binding.selectedBase !== "boolean" || binding.selectedMultiplierQ64 < 1n << 32n ||
         binding.selectedMultiplierQ64 > 1n << 96n)) throw new Error("InvalidMixedBoundedProof");
-  if (native.kind === 2 && (native.lowerX64 <= 0n || native.upperX64 < native.lowerX64)) throw new Error("InvalidMixedBoundedProof");
-  const out = Buffer.alloc((native.kind === 1 ? 70 : native.kind === 2 ? 112 : 80) + (binding ? 49 : 0));
+  const out = Buffer.alloc((native.kind === 1 ? 70 : 80) + (binding ? 49 : 0));
   out.set(native.oraclePubkey); let offset = 32;
   const u64 = (value: bigint) => { out.writeBigUInt64LE(value, offset); offset += 8; };
   const i64 = (value: bigint) => { out.writeBigInt64LE(value, offset); offset += 8; };
@@ -747,11 +757,7 @@ function encodeMixedProof(proof: MimirMixedBoundedProofV1 | MimirConditionedNati
     u64(native.oldTimestamp); i64(native.oldCumulative); u64(native.latestTimestamp); i64(native.latestCumulative);
     out.writeInt32LE(native.currentTick, offset); offset += 4;
   } else {
-    u64(native.oldTimestamp); u64(native.newTimestamp);
-    if (native.kind === 2) {
-      int128(native.selectedOldCumulative); int128(native.selectedNewCumulative); int128(native.lowerX64); int128(native.upperX64);
-    }
-    else { int128(native.oldCumulativeBin, true); int128(native.newCumulativeBin, true); }
+    u64(native.oldTimestamp); u64(native.newTimestamp); int128(native.oldCumulativeBin, true); int128(native.newCumulativeBin, true);
   }
   if (binding) { out.set(binding.selectedMint, offset); offset += 32; out[offset++] = Number(binding.selectedBase); int128(binding.selectedMultiplierQ64); }
   return out;

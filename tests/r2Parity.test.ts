@@ -293,7 +293,7 @@ for (const step of [1n, 15n, 16n]) {
     sources: [{ sourceConfig: key(10), sourceRing: key(20), quiet: { temporalModule: whirlpoolKey, sourceProgram: orca, sourceProgramData: orcaData } },
       { sourceConfig: key(11), sourceRing: key(21) }, { sourceConfig: key(12), sourceRing: key(22) }],
     refresh: { feedId: key(1).toBytes(), maxObservationAgeSlots: 150, expectedPrevSnapshotRevision: 1n, expectedNewSnapshotRevision: 2n,
-      sourceCount: 3, expectedSourceSetRevision: 1n, expectedPlanHash: key(2).toBytes(), proofs: [{ kind: 7 }, cpmmProof, { kind: 0 }] } });
+      sourceCount: 3, expectedSourceSetRevision: 1n, expectedPlanHash: key(2).toBytes(), proofs: [{ kind: 7 }, { kind: 0 }, { kind: 0 }] } });
   assert.equal(ix.keys.length, 5 + 6 + 3);
   assert.ok(ix.keys.slice(11).every(meta => !meta.isWritable && !meta.isSigner));
   assert.ok(ix.keys[11]!.pubkey.equals(whirlpoolKey));

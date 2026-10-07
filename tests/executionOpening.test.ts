@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { PublicKey } from "@solana/web3.js";
 import { encodeRefreshClassicMixedBoundedSnapshotV1Data as encode, decodeRefreshClassicMixedBoundedSnapshotV1Data as decode,
   createRefreshClassicMixedBoundedSnapshotV1Instruction as build, mixedExecutionNativeTag77Positions as positions,
-  mixedExecutionNativeTailWidth as width } from "../src/instructions.js";
+  mixedExecutionNativeTailWidth as width, uniformMixedNativeOpening as uniform, MimirPreparedCpmmProofUnsupportedError } from "../src/instructions.js";
 import { projectMimirMixedBoundedV1, mixedBoundedProvenanceV1 } from "../src/internal/mixedBoundedCore.js";
 import { computeRaydiumCpmmNativeBoundedFingerprint } from "../src/internal/nativeMonoRefreshCore.js";
 import { isRetryableMimirHotStateDrift, MimirExecutionOpeningUnsupportedError } from "../src/errors.js";
@@ -34,6 +34,22 @@ const legacyClmm = { kind: 1 as const, oraclePubkey: key(7).toBytes(), latestInd
   assert.throws(() => decode(Buffer.concat([data, Buffer.from([0])])));
   assert.throws(() => encode({ ...base, sourceCount: 1, proofs: [{ ...exec(1), oraclePubkey: key(7).toBytes() } as never] }));
   assert.throws(() => encode({ ...base, sourceCount: 1, proofs: [{ kind: 4, openingMode: "execution" } as never] }));
+}
+
+// A CPMM native cohort opens every native proof in execution; without CPMM the prepared mode is kept; kind 2 never serializes.
+{
+  const legacyDlmm = { kind: 3 as const, oraclePubkey: key(8).toBytes(), oldTimestamp: 1n, newTimestamp: 121n, oldCumulativeBin: -1n, newCumulativeBin: 1n };
+  for (const proofs of [[exec(2), legacyClmm, { kind: 7 as const }], [legacyDlmm, exec(2), { kind: 0 as const }], [legacyClmm, legacyDlmm, exec(2)]]) {
+    const wire = encode({ ...base, proofs: uniform(proofs) });
+    assert.deepEqual(decode(wire).proofs.map(proof => "openingMode" in proof || proof.kind < 1 || proof.kind > 3), [true, true, true]);
+    assert.ok(decode(wire).proofs.some(proof => proof.kind === 2));
+  }
+  const prepared = [legacyClmm, legacyDlmm, { kind: 5 as const }];
+  assert.deepEqual(uniform(prepared), prepared);
+  assert.deepEqual([...encode({ ...base, proofs: uniform(prepared) }).subarray(92, 95)], [1, 70, 0]);
+  assert.throws(() => encode({ ...base, proofs: [exec(2), legacyClmm, { kind: 0 }] }), /InvalidMixedBoundedNativeOpeningMode/);
+  assert.throws(() => encode({ ...base, sourceCount: 1, proofs: [{ kind: 2, oraclePubkey: key(7).toBytes(), oldTimestamp: 1n, newTimestamp: 2n,
+    selectedOldCumulative: 1n, selectedNewCumulative: 2n, lowerX64: 1n, upperX64: 2n }] }), MimirPreparedCpmmProofUnsupportedError);
 }
 
 // Producer accounts: execution tails follow the quiet block in source order with the exact §3.2 tag77 positions.

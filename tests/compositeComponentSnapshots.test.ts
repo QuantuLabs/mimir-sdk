@@ -28,7 +28,9 @@ mock.module(liveUrl.href, { namedExports: { ...live,
     const feed = a.feeds[0]!.feedId[0]!; requests.push({ feed, proofRequirement: a.feeds[0]!.proofRequirement });
     const ix = (tag: number) => ({ programId: program, keys: [{ pubkey: pda("feed_snapshot", id(feed)), isSigner: false, isWritable: true }],
       data: Buffer.alloc(400, tag) });
-    return { plans: [{ instructions: [ComputeBudgetProgram.setComputeUnitLimit({ units: 250_000 }), ix(77), ix(83)], mixedBounded: { sourceKinds: [adapterOf[feed] === 2 ? 2 : 0] } }] };
+    const mixed = a.feeds[0]!.proofRequirement === "mixed-bounded-v1";
+    return { plans: [{ instructions: [ComputeBudgetProgram.setComputeUnitLimit({ units: 250_000 }), ix(77), ix(mixed ? 83 : 60)],
+      ...(mixed ? { mixedBounded: { sourceKinds: [2] } } : {}) }] };
   } } });
 const { createMimirRefreshGroupBuilder } = await import("../src/refreshGroup.js");
 const { planMimirRefresh } = await import("../src/beta/refreshPlanner.js");
@@ -47,12 +49,11 @@ const connection = { getAccountInfo: async (key: PublicKey) => info(key), getMul
 const builder = createMimirRefreshGroupBuilder({ connection: connection as never, profile: { cluster: "localnet", name: "custom", programId: program } as never, payer });
 const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_config", id(77))) } as const;
 
-// CPMM bounded + CLMM/DLMM scalar components with a CPMM conversion: each component publishes [77,83], then the conversion, then tag 65.
+// CPMM bounded + CLMM/DLMM scalar components with a CPMM conversion: CPMM publishes [77,83] in execution, CLMM/DLMM [77,60] (tag 65 accepts ATOMIC_LITE), then the conversion, then tag 65.
 {
   const group = await builder(target);
-  assert.deepEqual(group.updates.map((u) => u.instructions.map((i) => i.data[0])), [[77, 83], [77, 83], [77, 83], [77, 83]]);
-  assert.deepEqual(requests.map((r) => r.proofRequirement), [undefined, undefined, undefined, undefined].map((_, i) =>
-    [1, 9].includes(requests[i]!.feed) ? "mixed-bounded-v1" : undefined));
+  assert.deepEqual(group.updates.map((u) => u.instructions.map((i) => i.data[0])), [[77, 83], [77, 60], [77, 60], [77, 83]]);
+  assert.deepEqual(requests.map((r) => [r.feed, r.proofRequirement]), [[1, "mixed-bounded-v1"], [2, undefined], [3, undefined], [9, "mixed-bounded-v1"]]);
   assert.deepEqual(group.publish.instructions.map((i) => i.data[0]), [65]);
   const tail = group.publish.instructions[0]!.accounts.slice(8).map((a) => a.address);
   assert.deepEqual(tail, [
@@ -72,7 +73,7 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   assert.equal(split.mode, "split-publish-in-consumer");
   if (split.mode !== "split-publish-in-consumer") throw new Error("unreachable");
   assert.equal(split.execution.maxPrepToConsumerSlots, 20);
-  assert.deepEqual(split.refreshTransactions.flatMap((t) => t.instructions).map((i) => i.data[0]).filter((t) => t !== 2), [77, 83, 77, 83, 77, 83, 77, 83]);
+  assert.deepEqual(split.refreshTransactions.flatMap((t) => t.instructions).map((i) => i.data[0]).filter((t) => t !== 2), [77, 83, 77, 60, 77, 60, 77, 83]);
   assert.deepEqual(split.consumerPrefix.map((i) => i.data[0]).slice(1), [65]);
 }
 
