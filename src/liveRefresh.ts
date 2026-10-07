@@ -4959,7 +4959,7 @@ export function buildMimirExistingFeedLiveRefreshEnvelope(
 export async function buildMimirExistingFeedLiveRefreshEnvelope(
   args: BuildMimirExistingFeedLiveRefreshEnvelopeArgs,
 ): Promise<MimirExistingFeedLiveRefreshEnvelope> {
-  const commitment = args.commitment ?? "finalized";
+  const commitment = args.commitment ?? "confirmed";
   if (commitment !== "confirmed" && commitment !== "finalized") throw new Error("MimirCommitmentUnsupported");
   args.signal?.throwIfAborted();
   const started = Date.now();

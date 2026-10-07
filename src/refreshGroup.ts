@@ -180,12 +180,17 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const adminKey = pda("admin_config", [1, 0]);
     const admin = decodeAdminConfigHeader(await read(adminKey));
     const components = await Promise.all(cfg.components.map(async (c) => {
+      const feedId = Uint8Array.from(c.feedId);
       const sc = new PublicKey(c.sourceConfig); const d = await read(sc); const index = d[48]!;
-      const ring = pda("source_ring", c.feedId, [index], [1, 0]);
-      const r = (await connection.getAccountInfo(ring, commitment))?.data;
-      const bounded = !!r && r.length > 369 && r[48] === index && (r[369]! & 4) !== 0;
-      return { sourceConfig: address(sc.toBase58()), input: address((bounded ? pda("feed_snapshot", c.feedId) : ring).toBase58()),
-        bounded, point: !bounded && decodeMimirBetaLiveSource(d).temporalMode === "current-point", sourceIndex: index };
+      const point = decodeMimirBetaLiveSource(d).temporalMode === "current-point";
+      const planned = !point && decodeSourceConfigHeader(d).adapterType === 2 ? await classicUnit(feedId) : undefined;
+      const bounded = planned?.snapshotSource === 5 && planned.instructions.at(-1)?.data[0] === 83;
+      const unit = bounded ? (({ snapshotSource: _, ...u }) => u)(planned!) : await (async () => {
+        const instructions = await buildMimirExistingSourceSpotRefreshInstructions({ connection, profile, payer, commitment, feedId, sourceIndex: index });
+        return { instructions, computeUnitBound: instructions.length * MIMIR_CURRENT_POINT_COMPUTE_UNITS.perSource };
+      })();
+      return { sourceConfig: address(sc.toBase58()),
+        input: address((bounded ? pda("feed_snapshot", c.feedId) : pda("source_ring", c.feedId, [index], [1, 0])).toBase58()), bounded, point, unit };
     }));
     const updates: MimirRefreshUnit[] = [];
     const pointUpdates: MimirBetaInstruction[] = [];
@@ -199,13 +204,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       const converter = reusable || alias ? undefined : (({ snapshotSource: _, ...unit }) => unit)(await classicUnit(fid));
       return { solConversion: { sourceConfig: address(sc.toBase58()), snapshot: address(snapshot.toBase58()) }, converter };
     };
-    const [componentUnits, converted] = await Promise.all([Promise.all(cfg.components.map(async (c, i) => {
-      const feedId = Uint8Array.from(c.feedId);
-      if (components[i]!.bounded) return (({ snapshotSource: _, ...unit }) => unit)(await classicUnit(feedId));
-      const instructions = await buildMimirExistingSourceSpotRefreshInstructions({ connection, profile, payer, commitment,
-        feedId, sourceIndex: components[i]!.sourceIndex });
-      return { instructions, computeUnitBound: instructions.length * MIMIR_CURRENT_POINT_COMPUTE_UNITS.perSource };
-    })), conversion()]);
+    const converted = await conversion();
+    const componentUnits = components.map((c) => c.unit);
     for (const [i, unit] of componentUnits.entries()) {
       if (components[i]!.point) pointUpdates.push(...unit.instructions); else if (unit.instructions.length) updates.push(unit);
     }

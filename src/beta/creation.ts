@@ -2209,9 +2209,6 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
     const resolved = resolvedBySource.get(component.sourceConfig) ?? betaError("CREATION_CONTEXT_REQUIRED", "existing component closure missing", component.sourceConfig);
     if (resolved.loaded.feedId !== component.feedId) betaError("ACCOUNT_MALFORMED", "component source config feed binding mismatch", component.sourceConfig);
     const source = decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data);
-    const ring = resolved.loaded.sourceStates.find((state) => state.source.sourceIndex === source.sourceIndex)?.ring;
-    if (ring && (ring.windowFlags & 4) !== 0) return { sourceConfig: component.sourceConfig, currentPoint: false,
-      input: (await deriveMimirBetaFeedPdas({ programId: dependencies.deployment.mimirProgramId, feedId: component.feedId })).snapshot[0] };
     return { sourceConfig: component.sourceConfig, input: resolved.sourceRing, currentPoint: source.temporalMode === "current-point" };
   }));
   const payoutSources = await Promise.all(canonicalComponents.map(async (component) => {

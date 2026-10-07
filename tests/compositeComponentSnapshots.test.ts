@@ -11,7 +11,7 @@ const b58 = (k: PublicKey) => k.toBase58() as Address;
 
 // Component feeds: 1 = CPMM bounded, 2 = CLMM scalar, 3 = DLMM current-point; 9 = CPMM bounded SOL conversion. Boundedness is the ring flag only.
 const adapterOf: Record<number, number> = { 1: 2, 2: 1, 3: 3, 9: 2 };
-const boundedRing = new Set([1, 9]), pointSource = new Set([3]);
+const boundedRing = new Set([1, 9]), pointSource = new Set([3]), plannedOrdinary = new Set<number>();
 let components = [1, 2, 3], conversion = true;
 const requests: { feed: number; proofRequirement?: string }[] = [];
 
@@ -35,7 +35,7 @@ mock.module(liveUrl.href, { namedExports: { ...live,
     const feed = a.feeds[0]!.feedId[0]!; requests.push({ feed, proofRequirement: a.feeds[0]!.proofRequirement });
     const ix = (tag: number) => ({ programId: program, keys: [{ pubkey: pda("feed_snapshot", id(feed)), isSigner: false, isWritable: true }],
       data: Buffer.alloc(400, tag) });
-    const mixed = a.feeds[0]!.proofRequirement === "mixed-bounded-v1";
+    const mixed = a.feeds[0]!.proofRequirement === "mixed-bounded-v1" && !plannedOrdinary.has(feed);
     return { plans: [{ instructions: [ComputeBudgetProgram.setComputeUnitLimit({ units: 250_000 }), ix(77), ix(mixed ? 83 : 60)],
       ...(mixed ? { mixedBounded: { sourceKinds: [2] } } : {}) }] };
   } } });
@@ -111,6 +111,26 @@ const SYSVAR_IX = "Sysvar1nstructions1111111111111111111111111";
   assert.equal(group.updates.length, 2);
   assert.deepEqual(group.publish.instructions[0]!.accounts.slice(8).map((a) => a.address).slice(-2),
     [b58(pda("source_config", id(9), [0])), b58(pda("feed_snapshot", id(9)))]);
+}
+
+// The input class follows the planned post-refresh publication, not the pre-refresh ring flag.
+const setRing = (f: number, flags: number) => { const r = new Uint8Array(400); r[369] = flags; accounts.set(pda("source_ring", id(f), [0], [1, 0]).toBase58(), r); };
+{
+  components = [1, 3]; conversion = false; setRing(1, 3);
+  const group = await builder(target);
+  assert.deepEqual(group.updates.map((u) => u.instructions.map((i) => i.data[0])), [[77, 83]]);
+  assert.deepEqual(group.publish.instructions.map((i) => i.data[0]), [77, 65]);
+  assert.deepEqual(group.publish.instructions[1]!.accounts.slice(8).map((a) => a.address),
+    [b58(pda("feed_snapshot", id(1))), b58(pda("source_config", id(1), [0])), ring(3), b58(pda("source_config", id(3), [0])), SYSVAR_IX]);
+}
+{
+  components = [1, 3]; conversion = false; setRing(1, 7); plannedOrdinary.add(1);
+  const group = await builder(target);
+  assert.deepEqual(group.updates.map((u) => u.instructions.map((i) => i.data[0])), [[77]]);
+  assert.deepEqual(group.publish.instructions.map((i) => i.data[0]), [77, 65]);
+  assert.deepEqual(group.publish.instructions[1]!.accounts.slice(8).map((a) => a.address),
+    [ring(1), b58(pda("source_config", id(1), [0])), ring(3), b58(pda("source_config", id(3), [0])), SYSVAR_IX]);
+  plannedOrdinary.clear();
 }
 
 mock.restoreAll();

@@ -681,7 +681,7 @@ async function prepareMimirBetaLiveRefreshInternal(
   mono?: Readonly<{ maxObservationAgeSlots: number; maxTwapAgeSlots: number;
     proofRequirement?: PrepareMimirBetaMonoPoolRefreshArgs["proofRequirement"]; strongOnlyB?: boolean }>,
   cohort?: MimirBetaMonoSimulationCohort,
-  commitment: "confirmed" | "finalized" = "finalized",
+  commitment: "confirmed" | "finalized" = "confirmed",
 ): Promise<Readonly<{ prepared: MimirBetaPreparedLiveRefresh; evidence: MimirBetaMonoPoolPreparationEvidence | null }>> {
   if (mono?.proofRequirement !== undefined && mono.proofRequirement !== "damm-onlyb-interval-v1" &&
       mono.proofRequirement !== "cpmm-quiet-interval-v2") {
@@ -967,9 +967,8 @@ async function prepareMimirBetaLiveRefreshInternal(
 
 export function prepareMimirBetaLiveRefresh(dependencies: MimirBetaLiveDependencies,
   args: PrepareMimirBetaLiveRefreshArgs, commitment?: "confirmed" | "finalized"): Promise<MimirBetaPreparedLiveRefresh> {
-  const adapterType = args?.pools?.[args.sourceIndex]?.creation?.adapterType;
   return prepareMimirBetaLiveRefreshInternal(dependencies, args, undefined, undefined,
-    commitment ?? (adapterType === 4 || adapterType === 6 ? "confirmed" : "finalized")).then(({ prepared }) => prepared);
+    commitment ?? "confirmed").then(({ prepared }) => prepared);
 }
 
 export function prepareMimirBetaMonoPoolRefresh(dependencies: MimirBetaLiveDependencies,
@@ -980,7 +979,7 @@ export function prepareMimirBetaMonoPoolRefresh(dependencies: MimirBetaLiveDepen
 /** @internal Used by liveRefresh.ts; consumers should call buildMimirNativeMonoPoolLiveRefreshPlan. */
 export async function prepareMimirBetaMonoPoolRefreshEvidence(dependencies: MimirBetaLiveDependencies,
   args: PrepareMimirBetaMonoPoolRefreshArgs, cohort?: MimirBetaMonoSimulationCohort,
-  commitment: "confirmed" | "finalized" = "finalized"): Promise<MimirBetaMonoPoolPreparationInternal> {
+  commitment: "confirmed" | "finalized" = "confirmed"): Promise<MimirBetaMonoPoolPreparationInternal> {
   const result = await prepareMimirBetaLiveRefreshInternal(dependencies,
     { payer: args.payer, pools: [args.pool], sourceIndex: 0, minSlotGap: 1, feedId: args.feedId },
     { maxObservationAgeSlots: args.maxObservationAgeSlots, maxTwapAgeSlots: args.maxTwapAgeSlots,
@@ -993,7 +992,7 @@ export async function prepareMimirBetaMonoPoolRefreshEvidence(dependencies: Mimi
 export async function prepareMimirBetaMonoPoolRefreshEvidenceCohort(
   dependencies: MimirBetaLiveDependencies,
   args: readonly PrepareMimirBetaMonoPoolRefreshArgs[],
-  commitment: "confirmed" | "finalized" = "finalized",
+  commitment: "confirmed" | "finalized" = "confirmed",
 ): Promise<readonly MimirBetaMonoPoolPreparationInternal[]> {
   if (!Array.isArray(args) || args.length < 1 || args.length > 3) {
     betaError("INVALID_ARGUMENT", "mono refresh cohort must contain 1..3 feeds");
@@ -1010,7 +1009,7 @@ export async function prepareMimirBetaMonoPoolRefreshEvidenceCohort(
 export async function runMimirBetaRefreshEvidenceCohort<T>(
   dependencies: MimirBetaLiveDependencies, payer: Address,
   preparations: readonly ((cohort: MimirBetaMonoSimulationCohort) => Promise<T>)[],
-  commitment: "confirmed" | "finalized" = "finalized",
+  commitment: "confirmed" | "finalized" = "confirmed",
 ): Promise<readonly T[]> {
   if (preparations.length < 1 || preparations.length > 3) betaError("INVALID_ARGUMENT", "refresh cohort must contain 1..3 feeds");
   const blockhash = Promise.resolve().then(() => dependencies.rpc.getLatestBlockhash({ commitment }).send()).then(parseBlockhash);

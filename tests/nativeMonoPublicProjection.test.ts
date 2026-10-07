@@ -1710,7 +1710,7 @@ rpcTrace = [];
 const envelope = await buildMimirExistingFeedLiveRefreshEnvelope({ connection,
   profile: resolveMimirProgramProfile({ cluster: "localnet", programId: new PublicKey(account(5).owner) }),
   payer: new PublicKey(payer), feeds: [0, 10].map((base) => ({ feedId: decodeSourceConfigHeader(account(base + 5).data).feedId })) });
-const finalizedTrace = rpcTrace;
+const defaultTrace = rpcTrace;
 assert.deepEqual(envelope.plans.flatMap((plan) => plan.instructions.map((instruction) => instruction.data[0])), [77, 60, 77, 60]);
 assert.deepEqual(envelope.plans.map((plan) => plan.proof.sourceActivitySlot), [contextSlot, contextSlot]);
 assert.deepEqual(envelope.plans.map((plan) => plan.proof.actualPostRevisions), [
@@ -1719,13 +1719,15 @@ assert.deepEqual(envelope.plans.map((plan) => plan.proof.actualPostRevisions), [
   { twapRevision: envelope.plans[1]!.expected.expectedNewTwapRevision,
     snapshotRevision: envelope.plans[1]!.expected.expectedNewSnapshotRevision },
 ]);
-assert.ok(finalizedTrace.length > 0);
-assert.ok(finalizedTrace.every((entry) => entry.commitment === "finalized"));
-assert.equal(finalizedTrace.filter((entry) => entry.method === "simulateTransaction").length, 1);
+assert.ok(defaultTrace.length > 0);
+assert.ok(defaultTrace.every((entry) => entry.commitment === "confirmed"));
+assert.deepEqual([...new Set(defaultTrace.filter((entry) => ["getLatestBlockhash", "simulateTransaction"].includes(entry.method))
+  .map((entry) => `${entry.method}:${entry.commitment}`))].sort(), ["getLatestBlockhash:confirmed", "simulateTransaction:confirmed"]);
+assert.equal(defaultTrace.filter((entry) => entry.method === "simulateTransaction").length, 1);
 for (const base of [0, 10] as const) {
   const pool = bytesAddress(decodeSourceConfigHeader(account(base + 5).data).poolOrMarket);
-  assert.equal(finalizedTrace.filter((entry) => entry.method === "getAccountInfo" && entry.addresses?.includes(pool)).length, 1);
-  assert.equal(finalizedTrace.filter((entry) => entry.method === "getMultipleAccountsInfoAndContext" && entry.addresses?.includes(pool)).length, 4);
+  assert.equal(defaultTrace.filter((entry) => entry.method === "getAccountInfo" && entry.addresses?.includes(pool)).length, 1);
+  assert.equal(defaultTrace.filter((entry) => entry.method === "getMultipleAccountsInfoAndContext" && entry.addresses?.includes(pool)).length, 4);
 }
 const decodedClock = new DataView(envelope.clock.data.buffer, envelope.clock.data.byteOffset, envelope.clock.data.byteLength);
 assert.ok(envelope.plans.every((plan) => plan.liveBeforeBuild.clockSlot === decodedClock.getBigUint64(0, true) &&
