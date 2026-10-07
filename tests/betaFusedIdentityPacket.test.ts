@@ -61,9 +61,9 @@ function assertDecodedSemantics(transaction: Awaited<ReturnType<typeof compileMi
   const message = getCompiledTransactionMessageDecoder().decode(transaction.serializedMessage);
   assert.equal(message.version, 1);
   if (message.version !== 1) throw new Error("expected Transaction v1 message");
-  assert.equal(message.configMask, 12);
+  assert.equal(message.configMask, 15);
   assert.deepEqual(message.configValues, [
-    { kind: "u32", value: 1_400_000 }, { kind: "u32", value: 67_108_864 },
+    { kind: "u64", value: 14_000n }, { kind: "u32", value: 1_400_000 }, { kind: "u32", value: 67_108_864 },
   ]);
   assert.equal(message.numInstructions, instructionCount);
   assert.equal(message.header.numSignerAccounts, 2);
@@ -156,16 +156,16 @@ for (const count of [1, 2, 3, 4, 5] as const) {
 }
 const worstSimple = profiles.find((profile) => profile.kind === "classic" && profile.count === 5)!;
 const worstComposite = profiles.find((profile) => profile.kind === "composite" && profile.count === 5 && profile.conversion)!;
-assert.equal(worstSimple.serializedTransactionBytes, 2391); assert.equal(worstSimple.accountCount, 62);
+assert.equal(worstSimple.serializedTransactionBytes, 2399); assert.equal(worstSimple.accountCount, 62);
 // Composite fixtures share the synthetic address sequence with later Classic fixtures.
 assert.deepEqual(profiles.filter((profile) => profile.kind === "classic").map(({ count, messageHash, wireHash }) => ({ count, messageHash, wireHash })), [
-  { count: 1, messageHash: "f858edd0125f45fa1c6b6dea7d38974177687b8cad2201f137bf364c6c9c700a", wireHash: "ace9354d2fb3bbc7c11740574d5cf67f5985a9d8dd60882b73e67668a135a169" },
-  { count: 2, messageHash: "f26cbd20ecc6f6b3a08aa4facb5ec2e708674a16c797c2ed9efbf637279d7772", wireHash: "bcf2ce1d67e08bc198c87248e044a603330246afed2df7fa82901e34b9cb20ad" },
-  { count: 3, messageHash: "76d58176063cf6a7ba462227cb69e14e3ceea85aacbc1ca7f2a202105ac739fd", wireHash: "d990cf940c5da330c0aed59fbec2bd58dbcbd5f61a10e261f14cc03f5fafb2a2" },
-  { count: 4, messageHash: "c640b1357e740b2133d30727b799a6a7ec85ad7d4c1236f8d89d52ca6fb264bf", wireHash: "59ef4e21b86f6572335de2cdba1474617137a0a815cc9e852f89accc7745c826" },
-  { count: 5, messageHash: "b91755bacdc2e3abb6953246a10e4a30d188d87fdd5b18507474219c3f413529", wireHash: "360ce17e6baadb5d5c891bbfcc14d3d98fcfa4c424eb9ef1930290512cddde9b" },
+  { count: 1, messageHash: "680c4c3be435e3ac51cdd840318ed628526affa71fd1891800194e7b4b27aca2", wireHash: "6c1a635dcd9f737ac57347a9a3062434569b9f6cc5c0fbf341684faa3ca76944" },
+  { count: 2, messageHash: "d4bd12834e36f00194e5b471086166333acfa29facc8d9fe793ac12948d461d1", wireHash: "5d30516dc05e0070b2f6bb76b9173d40bfb1b0e7e7f6ee088ff99e3e2d30298f" },
+  { count: 3, messageHash: "2e6e01eb4f93243198dba8e1bf451ffd69d9007a05683f4e7fda318e1093f67c", wireHash: "d26389961184682292895db4763064a3ac4d9f824a96976aeda2a57fea9ce6ee" },
+  { count: 4, messageHash: "eec7f80316361c4bf381171fd416cea80dfbfa49ad9fd57d395a61771020ed7f", wireHash: "8fe959004d023b4f35a9794ede07a028fb246ee3deb6334026ece40dbf686319" },
+  { count: 5, messageHash: "985b10de3f03c8decfdc3b3a79ecf43631671e5b0c57a08cc623bfc8d21f15ee", wireHash: "08f07953e0ef19e090f9f28ee09f4250e5ac822876d9f7e137f2350512200da4" },
 ], "Classic fused bytes and hashes remain exact");
-assert.equal(worstComposite.serializedTransactionBytes, 2534); assert.equal(worstComposite.accountCount, 37);
+assert.equal(worstComposite.serializedTransactionBytes, 2542); assert.equal(worstComposite.accountCount, 37);
 assert.ok(profiles.every((profile) => profile.fitsPacketLimit && profile.serializedTransactionBytes <= 4096 && profile.accountCount <= 64 &&
   profile.instructionCount === (profile.kind === "composite" ? 4 : profile.count === 1 ? 5 : 3) && profile.signatureCount === 2));
 
@@ -251,4 +251,4 @@ assert.throws(() => buildMimirBetaIdentityCompositeInstruction({
   canonicalConfig: oneComponentConfig, componentSourceCount: 1,
 }), code("PROGRAM_ABI_MISMATCH"));
 
-console.log(JSON.stringify({ fusedIdentityTransactionV1Profiles: profiles }));
+console.log(JSON.stringify({ fusedIdentityTransactionV1Profiles: profiles }, (_, value) => typeof value === "bigint" ? value.toString() : value));

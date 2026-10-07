@@ -38,6 +38,15 @@ export interface MimirBetaParsedReviewedMessageV1 {
   readonly instructions: readonly Readonly<{ programIdIndex: number; accountIndexes: readonly number[]; data: Uint8Array }>[];
 }
 
+export function isMimirBetaTransactionV1ConfigEnvelope(message: Readonly<{ configMask: number; configValues: readonly Readonly<{ kind: string; value: unknown }>[] }>): boolean {
+  const priced = message.configMask === 15;
+  if (!priced && message.configMask !== 12) return false;
+  const [fee, cu, loaded] = priced ? message.configValues : [undefined, ...message.configValues];
+  return message.configValues.length === (priced ? 3 : 2) &&
+    (!priced || fee?.kind === "u64" && typeof fee.value === "bigint" && fee.value >= MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS) &&
+    cu?.kind === "u32" && cu.value === 1_400_000 && loaded?.kind === "u32" && loaded.value === 67_108_864;
+}
+
 function reviewedMessageError(code: MimirBetaErrorCode, message: string): never {
   return betaError(code, message);
 }
@@ -60,9 +69,7 @@ export function assertMimirBetaReviewedMessageV1(
   try { message = getCompiledTransactionMessageDecoder().decode(messageBytes); }
   catch { return reviewedMessageError(errorCode, "Transaction v1 message is malformed"); }
   if (!bytesEqual(new Uint8Array(getCompiledTransactionMessageEncoder().encode(message)), messageBytes) || message.version !== 1 ||
-    message.configMask !== 12 || message.configValues.length !== 2 ||
-    message.configValues[0]?.kind !== "u32" || message.configValues[0].value !== 1_400_000 ||
-    message.configValues[1]?.kind !== "u32" || message.configValues[1].value !== 67_108_864 ||
+    !isMimirBetaTransactionV1ConfigEnvelope(message) ||
     message.numStaticAccounts < 1 || message.numStaticAccounts > 64 || message.numInstructions > 64 ||
     message.header.numSignerAccounts < 1 || message.header.numSignerAccounts > 12) {
     return reviewedMessageError(errorCode, "Transaction v1 message config/count envelope is invalid");
@@ -125,6 +132,9 @@ export const MIMIR_BETA_TRANSACTION_V1_CONFIG: MimirBetaTransactionV1Config = Ob
   computeUnitLimit: 1_400_000,
   loadedAccountsDataSizeLimit: 67_108_864,
 } as const);
+export const MIMIR_BETA_TRANSACTION_V1_MIN_MICRO_LAMPORTS_PER_CU = 10_000n;
+export const MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS =
+  (BigInt(MIMIR_BETA_TRANSACTION_V1_CONFIG.computeUnitLimit) * MIMIR_BETA_TRANSACTION_V1_MIN_MICRO_LAMPORTS_PER_CU + 999_999n) / 1_000_000n;
 
 type V1Message = Extract<TransactionMessage, { version: 1 }> &
   TransactionMessageWithFeePayer & TransactionMessageWithBlockhashLifetime;
@@ -181,7 +191,7 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
   recentBlockhash: string;
   lastValidBlockHeight: bigint;
   instructions: readonly MimirBetaInstruction[];
-  /** TxV1 message-config priority fee; ComputeBudget price instructions do not set it. */
+  /** TxV1 message-config priority fee; raised to at least 10,000 µlamports per CU. */
   priorityFeeLamports?: bigint;
 }>): Promise<MimirBetaUnsignedTransaction> {
   if (!Array.isArray(args.instructions) || args.instructions.length === 0) {
@@ -203,7 +213,9 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
   }
   const fee = args.priorityFeeLamports;
   if (fee !== undefined && (typeof fee !== "bigint" || fee < 0n || fee >= 1n << 64n)) betaError("INVALID_ARGUMENT", "priority fee is invalid");
-  const config: MimirBetaTransactionV1Config = fee === undefined ? MIMIR_BETA_TRANSACTION_V1_CONFIG : { ...MIMIR_BETA_TRANSACTION_V1_CONFIG, priorityFeeLamports: fee };
+  const floor = MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS;
+  const config: MimirBetaTransactionV1Config = { ...MIMIR_BETA_TRANSACTION_V1_CONFIG,
+    priorityFeeLamports: fee === undefined || fee < floor ? floor : fee };
   let message: V1Message;
   try {
     message = {

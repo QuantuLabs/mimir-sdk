@@ -8,6 +8,7 @@ import { addressBytes, base64, bytesAddress } from "../src/beta/bytes.js";
 import { MimirBetaError, MimirBetaStalePreparationError } from "../src/beta/errors.js";
 import {
   MIMIR_BETA_TRANSACTION_V1_CONFIG,
+  MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS,
   compileMimirBetaTransactionV1,
   partiallySignMimirBetaTransactionV1,
   verifyMimirBetaWalletSignedTransactionV1,
@@ -58,7 +59,10 @@ assert.equal(transaction.serializedTransaction[0], 0x81);
 const compiledV1 = getCompiledTransactionMessageDecoder().decode(transaction.serializedMessage);
 assert.equal(compiledV1.version, 1);
 assert.equal(((compiledV1 as unknown as { addressTableLookups?: readonly unknown[] }).addressTableLookups?.length ?? 0), 0);
-assert.deepEqual(transaction.config, MIMIR_BETA_TRANSACTION_V1_CONFIG);
+const defaultConfig = { ...MIMIR_BETA_TRANSACTION_V1_CONFIG, priorityFeeLamports: 14_000n };
+assert.equal(MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS, 14_000n);
+assert.deepEqual(transaction.config, defaultConfig);
+assert.ok(transaction.config.priorityFeeLamports! * 1_000_000n / BigInt(transaction.config.computeUnitLimit) >= 10_000n);
 assert.deepEqual(transaction.requiredSigners, [wallet, asset]);
 assert.deepEqual(transaction.packet, {
   packetLimitBytes: 4096,
@@ -67,7 +71,7 @@ assert.deepEqual(transaction.packet, {
   accountCount: 3,
   instructionCount: 1,
   signatureCount: 2,
-  config: MIMIR_BETA_TRANSACTION_V1_CONFIG,
+  config: defaultConfig,
   fitsPacketLimit: true,
 });
 assert.equal(transaction.serializedTransaction.length, transaction.serializedMessage.length + 128);
@@ -105,6 +109,24 @@ const v0 = walletPartial.serializedTransaction.slice(); v0[0] = 0x80;
 await assert.rejects(() => verifyMimirBetaWalletSignedTransactionV1({
   transaction, walletAddress: wallet, walletSignedTransaction: v0, preservedSignatures: [assetPartial.signature],
 }), code("TRANSACTION_MALFORMED"));
+
+const feeU64 = (fee: bigint) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, fee, true); return b; };
+const findBytes = (hay: Uint8Array, needle: Uint8Array) => hay.findIndex((_, i) => needle.every((byte, j) => hay[i + j] === byte));
+const soloIx = [{ programAddress: program, accounts: [{ address: wallet, isSigner: true, isWritable: true }], data: Uint8Array.of(7) }];
+const soloBase = { feePayer: wallet, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 50n, instructions: soloIx };
+assert.equal((await compileMimirBetaTransactionV1({ ...soloBase, priorityFeeLamports: 0n })).config.priorityFeeLamports, 14_000n);
+assert.equal((await compileMimirBetaTransactionV1({ ...soloBase, priorityFeeLamports: 90_000n })).config.priorityFeeLamports, 90_000n);
+const solo = await compileMimirBetaTransactionV1(soloBase);
+const feeAt = findBytes(solo.serializedMessage, feeU64(14_000n));
+assert.ok(feeAt > 0);
+const soloSigned = await partiallySignMimirBetaTransactionV1({ transaction: solo, signerAddress: wallet, keyPair: walletKeyPair });
+assert.deepEqual((await verifyMimirBetaWalletSignedTransactionV1({ transaction: solo, walletAddress: wallet,
+  walletSignedTransaction: soloSigned.serializedTransaction, preservedSignatures: [] })).serializedTransaction, soloSigned.serializedTransaction);
+const rewrittenMessage = solo.serializedMessage.slice(); rewrittenMessage.set(feeU64(50_000n), feeAt);
+const rewritten = await partiallySignMimirBetaTransactionV1({ transaction: { ...solo, serializedMessage: rewrittenMessage,
+  serializedTransaction: Uint8Array.from([...rewrittenMessage, ...new Uint8Array(64)]) }, signerAddress: wallet, keyPair: walletKeyPair });
+await assert.rejects(() => verifyMimirBetaWalletSignedTransactionV1({ transaction: solo, walletAddress: wallet,
+  walletSignedTransaction: rewritten.serializedTransaction, preservedSignatures: [] }), code("RECEIPT_MISMATCH"));
 
 const base = { feePayer: wallet, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1n };
 await assert.rejects(() => compileMimirBetaTransactionV1({ ...base, instructions: Array.from({ length: 65 }, () => ({

@@ -49,7 +49,7 @@ import {
   FinalizedRpcReader,
   type MimirBetaReconciliationRpc,
 } from "./rpc.js";
-import { assertMimirBetaReviewedMessageV1 } from "./transactionV1.js";
+import { assertMimirBetaReviewedMessageV1, isMimirBetaTransactionV1ConfigEnvelope } from "./transactionV1.js";
 import type {
   MimirBetaAccount,
   MimirBetaAccountFingerprint,
@@ -237,9 +237,7 @@ function parseRawV1Transaction(bytes: Uint8Array): ParsedV1Transaction {
   if (!bytesEqual(new Uint8Array(getTransactionEncoder().encode(transaction)), bytes)) malformed("Transaction v1 bytes are non-canonical");
   const messageBytes = new Uint8Array(transaction.messageBytes);
   const message = getCompiledTransactionMessageDecoder().decode(messageBytes);
-  if (message.version !== 1 || message.configMask !== 12 || message.configValues.length !== 2 ||
-    message.configValues[0]?.kind !== "u32" || message.configValues[0].value !== 1_400_000 ||
-    message.configValues[1]?.kind !== "u32" || message.configValues[1].value !== 67_108_864 ||
+  if (message.version !== 1 || !isMimirBetaTransactionV1ConfigEnvelope(message) ||
     message.numStaticAccounts > 64 || message.numInstructions > 64 || message.header.numSignerAccounts < 1 ||
     message.header.numSignerAccounts > 12 || bytes.length !== messageBytes.length + message.header.numSignerAccounts * 64) {
     malformed("Transaction v1 config/count envelope is invalid");

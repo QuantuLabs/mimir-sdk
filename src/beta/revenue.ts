@@ -18,7 +18,7 @@ import {
   type MimirBetaFinalizedRpc,
   type MimirBetaReconciliationRpc,
 } from "./rpc.js";
-import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
+import { MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS, compileMimirBetaTransactionV1, isMimirBetaTransactionV1ConfigEnvelope } from "./transactionV1.js";
 import type { MimirBetaFinalizedTransactionEvidence, MimirBetaInstruction } from "./types.js";
 
 const FEE_VAULT_MAGIC = utf8("MIMIRFEE");
@@ -186,7 +186,9 @@ async function authenticateReview(input: unknown): Promise<MimirBetaCompositeRev
     packet.packetLimitBytes !== 4096 || packet.accountCount !== 5 || packet.instructionCount !== 1 || packet.signatureCount !== 1 ||
     packet.fitsPacketLimit !== true || typeof packet.serializedMessageBytes !== "number" || !Number.isSafeInteger(packet.serializedMessageBytes) ||
     typeof packet.serializedTransactionBytes !== "number" || packet.serializedTransactionBytes !== packet.serializedMessageBytes + 64 ||
-    !config || !exactKeys(config, ["computeUnitLimit", "loadedAccountsDataSizeLimit"]) || config.computeUnitLimit !== 1_400_000 ||
+    !config || !(exactKeys(config, ["computeUnitLimit", "loadedAccountsDataSizeLimit"]) ||
+      exactKeys(config, ["computeUnitLimit", "loadedAccountsDataSizeLimit", "priorityFeeLamports"]) &&
+      receiptBigint(config.priorityFeeLamports, "priority fee") >= MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS) || config.computeUnitLimit !== 1_400_000 ||
     config.loadedAccountsDataSizeLimit !== 67_108_864 || simulation.status !== "succeeded" || simulation.error !== null ||
     !/^[0-9a-f]{64}$/.test(String(simulation.logsHash)) ||
     !(simulation.returnDataHash === null || /^[0-9a-f]{64}$/.test(String(simulation.returnDataHash)))) {
@@ -218,9 +220,7 @@ async function authenticateClaimMessage(
     : index < resolved.length - header.numReadonlyNonSignerAccounts;
   if (hex(await sha256(messageBytes)) !== review.messageHash ||
     !(await verifySignature(await getPublicKeyFromAddress(review.currentOwner), signatureBytes(signature), messageBytes)) ||
-    message.configMask !== 12 || message.configValues.length !== 2 ||
-    message.configValues[0]?.kind !== "u32" || message.configValues[0].value !== 1_400_000 ||
-    message.configValues[1]?.kind !== "u32" || message.configValues[1].value !== 67_108_864 ||
+    !isMimirBetaTransactionV1ConfigEnvelope(message) ||
     message.numStaticAccounts !== 5 || message.numInstructions !== 1 ||
     header.numSignerAccounts !== 1 || header.numReadonlySignerAccounts !== 0 ||
     resolved.length !== 5 || new Set(resolved).size !== 5 || resolved[0] !== review.currentOwner ||

@@ -135,7 +135,7 @@ await rejects(plan({ updates: [], publish: unit([ix(60, [])]), check }, consumer
   await assertBundle(p, c);
   await rejects(plan({ updates, publish: unit([ix(65, keys(12))], 150_000), check }, c), "PUBLICATION_AGE_UNSUPPORTED");
   const priced = await plan({ updates, publish: unit([ix(65, keys(12))], 150_000), check, ageLimits: ages }, c, { priorityFee: true });
-  assert.ok(priced.estimate.bytes > p.estimate.bytes);
+  assert.equal(priced.estimate.bytes, p.estimate.bytes);
 }
 
 // Composite with a current-point component: its 77 stays with 65 in the consumer tx.

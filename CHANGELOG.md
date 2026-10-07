@@ -7,6 +7,9 @@
   selection minimizes `max(h, |S-M|)/M` exactly (ties: lower `h/M`, then newer start); proof start = `t_s + 14`.
   Fingerprint domain `MIMIR_RAYDIUM_CPMM_NATIVE_RING_V3` over raw `t_s, e, C_s, C_e, L, U`. The mixed opening
   enforces raw span [134, 1800] s and `M` as the exact midpoint.
+- Every Transaction v1 compiled by `compileMimirBetaTransactionV1` carries `priorityFeeLamports` of at least
+  `MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS` (14,000 = 10,000 µlamports/CU at 1,400,000 CU); a larger
+  caller fee is kept. Review/reconciliation envelopes accept this priced config (and the legacy unpriced one).
 
 ## 0.3.17
 

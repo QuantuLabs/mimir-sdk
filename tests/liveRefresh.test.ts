@@ -784,8 +784,8 @@ for (const adapterType of [SourceAdapterType.RaydiumAmmV4, SourceAdapterType.Pum
       accounts: transaction.packet.accountCount,
     },
     adapterType === SourceAdapterType.RaydiumAmmV4
-      ? { message: 1_034, transaction: 1_098, accounts: 18 }
-      : { message: 1_067, transaction: 1_131, accounts: 19 },
+      ? { message: 1_042, transaction: 1_106, accounts: 18 }
+      : { message: 1_075, transaction: 1_139, accounts: 19 },
   );
 }
 
