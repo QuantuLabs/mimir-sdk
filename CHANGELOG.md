@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.17
+
+- 0.3.17: re-release of 0.3.15 content (trusted program id for non-production deployments) under a new version.
+
 ## 0.3.15
 
 - `verifyMimirFeedConfigV1` takes an optional trusted Mimir program ID from the consumer's deployment config
