@@ -14,7 +14,8 @@ import { MIMIR_SAMPLED_SOURCE_ADAPTERS, decodeMimirSampledTemporalModule, projec
   verifyMimirSampledExecutableGeneration, mimirSampledQualityLimits, type MimirSampledState } from "./sampledTemporalCore.js";
 import { decodeMimirCurrentPointModule } from "./currentPointCore.js";
 
-export type MimirMixedNativeOpeningV1 = Exclude<MimirMixedBoundedProofV1, { openingMode: "execution" }>;
+export type MimirMixedNativeOpeningV1 = Exclude<MimirMixedBoundedProofV1, { openingMode: "execution" }> &
+  Readonly<{ finalLowerX64?: bigint; finalUpperX64?: bigint }>;
 const fail = (message = "InvalidMixedBoundedProof"): never => { throw new Error(message); };
 const equal = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b));
 type Endpoint = bigint | null; // null is +infinity; never an arithmetic operand.
@@ -124,7 +125,7 @@ export function projectMimirMixedBoundedV1(input: {
     const { config: source, ring } = row;
     const execution = "openingMode" in row.proof && row.proof.openingMode === "execution";
     const proof = (execution ? row.executionOpening ?? fail("MimirExecutionNativeEvidenceMissing") : row.proof) as
-      Exclude<MimirMixedBoundedProofV1, { openingMode: "execution" }>;
+      MimirMixedNativeOpeningV1;
     if (execution && (proof.kind !== row.proof.kind ||
         ring.newestSlot !== clock.slot || ring.completedEndSlot !== clock.slot)) fail("InvalidMixedNativeOpening");
     if (ring.pointOnly && proof.kind !== 0 && proof.kind !== 9 && proof.kind !== 10) fail();
@@ -243,6 +244,11 @@ export function projectMimirMixedBoundedV1(input: {
         if (proof.lowerX64 <= 0n || proof.upperX64 < proof.lowerX64 ||
             ring.completedPriceX64 !== proof.lowerX64 + (proof.upperX64 - proof.lowerX64) / 2n) fail();
         lower = proof.lowerX64; upper = proof.upperX64;
+        if (execution) {
+          lower = proof.finalLowerX64 ?? fail("MimirExecutionNativeEvidenceMissing");
+          upper = proof.finalUpperX64 ?? fail("MimirExecutionNativeEvidenceMissing");
+          if (lower > proof.lowerX64 || upper < proof.upperX64) fail("InvalidMixedNativeOpening");
+        }
         startUnixTs = proof.oldTimestamp + 14n; endUnixTs = proof.newTimestamp;
       } else {
         fingerprint = dlmmMonoFingerprint(address(new PublicKey(proof.oraclePubkey).toBase58()), address(row.sourceConfig.toBase58()),

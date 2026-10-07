@@ -1,3 +1,4 @@
+import type { MimirMixedNativeOpeningV1 } from "./mixedBoundedCore.js";
 import type { Address } from "@solana/kit";
 import { sha256 } from "@noble/hashes/sha256";
 import { validateFrontier } from "../frontier.js";
@@ -1075,7 +1076,7 @@ export function verifyMimirNativeSourceObservation(input: Pick<MimirMonoRefreshC
     expectedSource: Address; expectedObservation: Address;
     /** CPMM only: net-reserve spot the tag77 prefix observes; bounds are widened to enclose it. */
     spotPriceX64?: bigint }): { nativePrice: bigint; selectedFingerprint: Uint8Array;
-      mixedOpening: Exclude<MimirMixedBoundedProofV1, { openingMode: "execution" }>; selectionExpiresAtUnixTs: bigint | null;
+      mixedOpening: MimirMixedNativeOpeningV1; selectionExpiresAtUnixTs: bigint | null;
       multiplierExpiresAtUnixTs: bigint | null } {
   const fail = (): never => { throw new Error("InvalidMimirNativeSourceObservation"); };
   const { tag77, accounts, pool, observation, pdas } = input;
@@ -1083,7 +1084,7 @@ export function verifyMimirNativeSourceObservation(input: Pick<MimirMonoRefreshC
   const nativeProgram = bytesAddress(source.programId), poolAddress = bytesAddress(source.poolOrMarket);
   if (!observation || ![1, 2, 3].includes(source.adapterType)) fail();
   const clmmProgram = input.cluster === "devnet" ? RAYDIUM_CLMM_DEVNET_PROGRAM : RAYDIUM_CLMM_PROGRAM;
-    let nativePrice: bigint; let selectedFingerprint: Uint8Array; let mixedOpening: Exclude<MimirMixedBoundedProofV1, { openingMode: "execution" }>;
+    let nativePrice: bigint; let selectedFingerprint: Uint8Array; let mixedOpening: MimirMixedNativeOpeningV1;
     let selectionExpiresAtUnixTs: bigint | null = null;
     if (source.adapterType === SourceAdapterType.RaydiumCpmm) {
       if (![12, 15].includes(tag77.accounts.length) || pool.data.length !== 637 || observation!.data.length !== 4_075 ||
@@ -1115,7 +1116,7 @@ export function verifyMimirNativeSourceObservation(input: Pick<MimirMonoRefreshC
       selectedFingerprint = computeRaydiumCpmmNativeBoundedFingerprint(addressBytes(accounts.observationState!), sample);
       mixedOpening = { kind: 2, oraclePubkey: addressBytes(accounts.observationState!), oldTimestamp: sample.startTimestamp,
         newTimestamp: sample.endTimestamp, selectedOldCumulative: sample.startCumulativeX32, selectedNewCumulative: sample.endCumulativeX32,
-        lowerX64: sample.lowerX64, upperX64: sample.upperX64 };
+        lowerX64: sample.lowerX64, upperX64: sample.upperX64, finalLowerX64: sample.finalLowerX64, finalUpperX64: sample.finalUpperX64 };
     } else if (source.adapterType === SourceAdapterType.RaydiumClmm) {
       const tickArrays = pdas.clmmTickArrays;
       if (!tickArrays || tickArrays.length !== 3 || tag77.accounts.length !== (source.adapterVersion === 0 ? 15 : 16) ||

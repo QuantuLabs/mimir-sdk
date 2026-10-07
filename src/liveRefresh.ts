@@ -3874,7 +3874,8 @@ export async function discoverExactExistingPool(
 }
 
 /** Verify the complete canonical 512-byte publication, including zero scalar endpoints and reserved bytes. */
-function verifyMixedSnapshotBytes(data: Uint8Array, projection: MimirMixedBoundedProjectionV1, input: {
+/** @internal */
+export function verifyMixedSnapshotBytes(data: Uint8Array, projection: MimirMixedBoundedProjectionV1, input: {
   feedId: Uint8Array; feedConfig: FeedConfigHeader; sourcingPlan: SourcingPlanHeader; feedConfigPda: PublicKey;
   sourceConfigs: readonly SourceConfigHeader[]; postRings: readonly SourceObservationRingV1Header[];
   clock: { slot: bigint; unixTs: bigint }; revision: bigint; maxObservationAgeSlots: number;

@@ -5,6 +5,7 @@ import { encodeRefreshClassicMixedBoundedSnapshotV1Data as encode, decodeRefresh
   mixedExecutionNativeTailWidth as width, uniformMixedNativeOpening as uniform, MimirPreparedCpmmProofUnsupportedError } from "../src/instructions.js";
 import { projectMimirMixedBoundedV1, mixedBoundedProvenanceV1 } from "../src/internal/mixedBoundedCore.js";
 import { computeRaydiumCpmmNativeBoundedFingerprint } from "../src/internal/nativeMonoRefreshCore.js";
+import { verifyMixedSnapshotBytes } from "../src/liveRefresh.js";
 import { isRetryableMimirHotStateDrift, MimirExecutionOpeningUnsupportedError } from "../src/errors.js";
 import * as publicApi from "../src/publicApi.js";
 
@@ -98,7 +99,7 @@ const legacyClmm = { kind: 1 as const, oraclePubkey: key(7).toBytes(), latestInd
     minSourceCount: 1, minVenueCount: 1, minCorrelationGroupCount: 1 } as any;
   const plan = { planHash: key(9).toBytes(), maxSourceActivityAgeSlots: 150, maxDispersionBps: 10000, minSources: 1, minVenues: 1, minCorrelationGroups: 1 } as any;
   const opening = { kind: 2 as const, oraclePubkey: key(21).toBytes(), oldTimestamp: now - 300n, newTimestamp: now - 5n,
-    selectedOldCumulative: 5n, selectedNewCumulative: 9n, lowerX64: 99n, upperX64: 103n };
+    selectedOldCumulative: 5n, selectedNewCumulative: 9n, lowerX64: 99n, upperX64: 103n, finalLowerX64: 99n, finalUpperX64: 103n };
   const hash = computeRaydiumCpmmNativeBoundedFingerprint(opening.oraclePubkey, { startTimestamp: opening.oldTimestamp, endTimestamp: opening.newTimestamp,
     startCumulativeX32: 5n, endCumulativeX32: 9n, lowerX64: 99n, upperX64: 103n, centerX64: 0n });
   const source = (ring: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({ sourceConfig: key(10), proof: exec(2),
@@ -116,6 +117,58 @@ const legacyClmm = { kind: 1 as const, oraclePubkey: key(7).toBytes(), latestInd
   assert.throws(() => projectMimirMixedBoundedV1(input(source({}, { executionOpening: { ...opening, upperX64: 104n } }))), /InvalidMixedNativeOpening/);
   assert.throws(() => projectMimirMixedBoundedV1(input(source({}, { executionOpening: { ...legacyClmm } }))), /InvalidMixedNativeOpening/);
   assert.throws(() => projectMimirMixedBoundedV1(input(source({}, { executionOpening: exec(2) }))));
+}
+
+// CPMM execution parity: snapshot bounds and confidence use the live-spot-widened final bounds (program min/max with spot).
+{
+  const now = 1_791_403_842n, slot = 453_657_793n;
+  const rawLower = 2164565539966124798005n, rawUpper = 2204650091297501812487n, price = 2184607815631813305246n;
+  const feed = { maxConfidenceBps: 10000, maxDispersionBps: 10000, maxSourceActivityAgeSlots: 150, maxSnapshotAgeSlots: 150,
+    minSourceCount: 1, minVenueCount: 1, minCorrelationGroupCount: 1, riskTier: 1, priceExponent: -8, registryEpoch: 1n, feedConfigRevision: 1n,
+    nativeExceptionHash: new Uint8Array(32), anchorPolicyHash: new Uint8Array(32) } as any;
+  const plan = { planHash: key(9).toBytes(), maxSourceActivityAgeSlots: 150, maxDispersionBps: 10000, minSources: 1, minVenues: 1,
+    minCorrelationGroups: 1, riskTier: 1, profile: 1, planId: 1, planVersion: 1 } as any;
+  const raw = { kind: 2 as const, oraclePubkey: key(21).toBytes(), oldTimestamp: now - 300n, newTimestamp: now - 5n,
+    selectedOldCumulative: 5n, selectedNewCumulative: 9n, lowerX64: rawLower, upperX64: rawUpper };
+  const hash = computeRaydiumCpmmNativeBoundedFingerprint(raw.oraclePubkey, { startTimestamp: raw.oldTimestamp, endTimestamp: raw.newTimestamp,
+    startCumulativeX32: 5n, endCumulativeX32: 9n, lowerX64: rawLower, upperX64: rawUpper, centerX64: 0n });
+  const config = { sourceIndex: 0, adapterType: 2, adapterVersion: 0, maxSourceWeightBps: 10000, routeCorrelationGroup: 0, venueGroup: 0,
+    sourceConfigRevision: 1n, sourceSetRevision: 1n } as any;
+  const ring = { sourceIndex: 0, newestSlot: slot, completedEndSlot: slot, completedActivitySlot: 0n, windowFlags: 7, lastPriceX64: price,
+    completedPriceX64: price, sourceWeightBps: 10000, routeCorrelationGroup: 0, sourceConfigRevision: 1n, sourceSetRevision: 1n,
+    selectedPlanHash: plan.planHash, lastObservationHash: hash, completedMaxConfidenceBps: 0, completedMinEconLossFloorNative: 1n,
+    completedMinCapitalRequiredFloorNative: 2n, completedCapModelFlags: 0 } as any;
+  const project = (executionOpening: any) => projectMimirMixedBoundedV1({ feed, plan, programId: key(99), clock: { slot, unixTs: now },
+    maxObservationAgeSlots: 150, sources: [{ sourceConfig: key(10), proof: exec(2), config, ring, executionOpening }] } as any);
+  const verify = (data: Uint8Array, projection: any) => verifyMixedSnapshotBytes(data, projection, { feedId: key(1).toBytes(), feedConfig: feed,
+    sourcingPlan: plan, feedConfigPda: key(4), sourceConfigs: [config], postRings: [ring], clock: { slot, unixTs: now }, revision: 3n,
+    maxObservationAgeSlots: 150 });
+  const predicted = (projection: any) => { try { verify(new Uint8Array(512), projection); } catch (error: any) { return Buffer.from(error.expected); }
+    throw new Error("unreachable"); };
+  const u128 = (data: Buffer, offset: number) => data.readBigUInt64LE(offset) | data.readBigUInt64LE(offset + 8) << 64n;
+  // Independent program rule: final = [min(raw lower, spot), max(raw upper, spot)], confidence = ceil(max deviation / price).
+  const program = (spot: bigint) => {
+    const lower = spot < rawLower ? spot : rawLower, upper = spot > rawUpper ? spot : rawUpper;
+    const deviation = price - lower > upper - price ? price - lower : upper - price;
+    const base = predicted(project({ ...raw, finalLowerX64: rawLower, finalUpperX64: rawUpper }));
+    base.writeBigUInt64LE(lower & ((1n << 64n) - 1n), 216); base.writeBigUInt64LE(lower >> 64n, 224);
+    base.writeBigUInt64LE(upper & ((1n << 64n) - 1n), 232); base.writeBigUInt64LE(upper >> 64n, 240);
+    base.writeUInt16LE(Number((deviation * 10000n + price - 1n) / price), 248);
+    return { bytes: base, lower, upper };
+  };
+  // N1198 evidence: live spot below raw lower gives program lower 2145410249461487787504 and confidence 180.
+  for (const spot of [2145410249461487787504n, 2230000000000000000000n, price]) {
+    const expected = program(spot), projection = project({ ...raw, finalLowerX64: expected.lower, finalUpperX64: expected.upper });
+    assert.equal(predicted(projection).length, 512);
+    assert.deepEqual(predicted(projection), expected.bytes);
+    assert.doesNotThrow(() => verify(expected.bytes, projection));
+    assert.deepEqual([u128(expected.bytes, 216), u128(expected.bytes, 232)], [expected.lower, expected.upper]);
+    if (spot === 2145410249461487787504n) assert.equal(expected.bytes.readUInt16LE(248), 180);
+    if (spot !== price) assert.throws(() => verify(expected.bytes, project({ ...raw, finalLowerX64: rawLower, finalUpperX64: rawUpper })),
+      /InvalidMimirMixedSnapshot/, "raw-bound prediction stays fail-closed against the program snapshot");
+  }
+  assert.throws(() => project(raw), /MimirExecutionNativeEvidenceMissing/);
+  assert.throws(() => project({ ...raw, finalLowerX64: rawLower + 1n, finalUpperX64: rawUpper }), /InvalidMixedNativeOpening/);
 }
 
 // Typed errors: execution-mode Custom54 is never an automatic retry; legacy classification is unchanged.
