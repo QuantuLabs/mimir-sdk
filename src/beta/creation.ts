@@ -1,7 +1,7 @@
 import { admitMimirTxV1Packet, assertMimirAbi1Capable, mimirCompositeWitnessA2, verifyMimirCuEvidenceA2, type MimirCuEvidenceA2, mimirClassicCellSignature, mimirCompositeCellSignature, preflightMimirConsumerAdmissionV1, type MimirConsumerAdmissionInputsV1, type MimirAbi1Capability } from "./abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirCompositeExecutionAddress,
   mimirCompositeExecutionLayout, mimirFusedRecipeNeedsWarmup, mimirFusedRow, type MimirFusedRowSource } from "./compositeExecution.js";
-import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout,
+import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout, mimirClassicMinSources,
   mimirClassicRow } from "./classicExecution.js";
 import { findFreeMimirBetaFeedVariant, isMimirBetaVariantOccupied } from "./pairFeeds.js";
 import { address, getProgramDerivedAddress, type Address } from "@solana/kit";
@@ -1531,6 +1531,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   const classic = assemblyMode !== false ? null : await (async () => {
     const rows = rowSources.map((source) => mimirClassicRow({ ...source, role: "primary" }));
     const layout = mimirClassicExecutionLayout(rows.map(({ recipe }) => recipe), []);
+    mimirClassicMinSources(rows.map(({ recipe }) => recipe), selectedPools.length);
     const [execution] = await deriveMimirClassicExecutionAddress(dependencies.deployment.mimirProgramId, addressBytes(feedId));
     const mode = layout.descriptors.some(mimirFusedRecipeNeedsWarmup) ? "sample" as const : "publish" as const;
     const closure = buildMimirInitFusedClassicClosure({ programId: dependencies.deployment.mimirProgramId, payer: args.authority, execution,

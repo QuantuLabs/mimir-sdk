@@ -2,13 +2,16 @@
 
 ## 0.4.0-onetx.5
 
-Generic consumer admission (Mimir is consumer-agnostic) and A2 rulings R1, R2, R4, R5, R6.
+Generic consumer admission (Mimir is consumer-agnostic) and A2 rulings R1, R2, R4, R5, R6, R7, R8.
 
 - Consumer admission: `preflightMimirConsumerAdmissionV1` over a hash-pinned `mimir-consumer-budget-a2-v1` contract whose
   opaque `cases` and cells the consuming program supplies; `consumerAdmission` on prepared creations; `mimirCompositeWitnessA2`;
   manifest `consumerBudgets[]`. Consumer-named types, case lists and constants are removed; a test ratchets `src/` clean.
 - R1: quorum classic feeds (`min_sources < N`) schedule sample-only tag 89 until every primary ring is READY.
 - R2/R4/R5: all-zero proof = absent, else valid bit; native-bounded roles reject quiet/sampled bits; `support_start = 0` valid, end > start.
+- R7: `mimirClassicMinSources` (default `Q = N`); `Q < N` needs DLMM-native primaries, else `CLASSIC_QUORUM_UNSUPPORTED`; applied in classic creation.
+- R8 (replaces R3): converter EvidenceV1 is slot-coherent: flags 0, bytes [16,64) zero, floor > 0, `1 <= effective_Kc <= Kc <= S`,
+  primary's declared age, `0 <= publication_slot - converter_snapshot_slot <= 2`, `valid_until >= publication_slot`.
 - R6: one-tx classic creation `[identity, 78, 80, 90 BEGIN, 90 SEAL, 89]` unchanged.
 - An oversized `classic:ready` throws `MimirBetaPacketRefusalError` with its limiting roles.
 

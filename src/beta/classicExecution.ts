@@ -141,6 +141,19 @@ export async function deriveMimirClassicExecutionAddress(programId: Address, fee
   return deriveMimirBetaPda({ programId, seed: C.seed, values: [feedId32(feedId)] });
 }
 
+/**
+ * R7 creation admission: `1 <= Q <= N` (default `Q = N`, mixed-bounded publication). `Q < N` needs every primary row
+ * quorum-capable (READY windows carry AUTHENTICATED_DURATION without NATIVE_BOUNDED): today only DLMM native (adapter 3, v0/v1, mode 2).
+ */
+export function mimirClassicMinSources(primary: readonly Pick<MimirFusedRecipe, "adapterType" | "adapterVersion" | "mode">[],
+  minSources: number = primary.length): number {
+  if (!Number.isInteger(minSources) || minSources < 1 || minSources > primary.length) betaError("INVALID_ARGUMENT", "min_sources must be 1..N");
+  if (minSources < primary.length && !primary.every((r) => r.adapterType === 3 && (r.adapterVersion === 0 || r.adapterVersion === 1) && r.mode === 2)) {
+    betaError("CLASSIC_QUORUM_UNSUPPORTED", "min_sources < source_count requires every primary source recipe to emit AUTHENTICATED_DURATION without NATIVE_BOUNDED");
+  }
+  return minSources;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // §2.3 `ClassicPublicationProofV1` and `EvidenceV1`.
 

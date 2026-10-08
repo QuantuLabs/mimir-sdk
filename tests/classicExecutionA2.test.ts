@@ -7,7 +7,7 @@ import {
   MIMIR_CLASSIC_EXECUTION, MIMIR_DELETED_CLASSIC_TAGS, buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure,
   decodeMimirClassicExecution, decodeMimirClassicPublicationProof, decodeMimirFusedClassicData, deriveMimirClassicExecutionAddress,
   deriveMimirClassicRecipe, encodeMimirClassicPublicationProof, encodeMimirFusedClassicData, mimirClassicDefinitionDigest,
-  mimirClassicExecutionImmutableBytes, mimirClassicExecutionLayout, mimirClassicExecutionMutableRegions, mimirClassicRefreshMode,
+  mimirClassicExecutionImmutableBytes, mimirClassicExecutionLayout, mimirClassicExecutionMutableRegions, mimirClassicMinSources, mimirClassicRefreshMode,
   mimirConsumerClassicCellMetas, mimirFusedClassicRequest, orderMimirConsumerProducers, verifyMimirClassicDefinitionDigest,
   type MimirClassicEvidenceV1, type MimirClassicExecutionLayout,
 } from "../src/beta/classicExecution.js";
@@ -295,6 +295,18 @@ assert.deepEqual(seen, [1, 192, 4, 192], "only quiet/sampled rows are asked");
   assert.deepEqual(asked, [0, 544, 1, 544, 2, 544, 4, 544], "quorum: every primary row plus temporal converter rows");
   assert.equal(mimirClassicRefreshMode({ ...liveState, planImage }, () => true, live), "publish");
   planImage[55] = 3; assert.equal(mimirClassicRefreshMode({ ...liveState, planImage }, (r) => r !== 0, live), "publish", "min_sources == N is not quorum");
+}
+
+// R7: quorum creation admission.
+{
+  const dlmmNative = { adapterType: 3, adapterVersion: 1, mode: 2 as const };
+  const refusal = (() => { try { mimirClassicMinSources([cpmm, cpmm, cpmm], 2); } catch (e) { return e as { code: string; message: string; address?: string }; } })();
+  assert.deepEqual([refusal?.code, refusal?.message, refusal?.address], ["CLASSIC_QUORUM_UNSUPPORTED",
+    "CLASSIC_QUORUM_UNSUPPORTED:min_sources < source_count requires every primary source recipe to emit AUTHENTICATED_DURATION without NATIVE_BOUNDED", undefined]);
+  assert.equal(mimirClassicMinSources([dlmmNative, dlmmNative, { ...dlmmNative, adapterVersion: 0 }], 2), 2, "DLMM native N=3,Q=2 admitted");
+  throws(() => mimirClassicMinSources([dlmmNative, dlmmNative, cpmm], 2), /CLASSIC_QUORUM_UNSUPPORTED/);
+  assert.equal(mimirClassicMinSources([cpmm, cpmm, cpmm]), 3, "CPMM default Q = N (mixed-bounded, not quorum)");
+  throws(() => mimirClassicMinSources([cpmm], 0), /min_sources/); throws(() => mimirClassicMinSources([cpmm], 2), /min_sources/);
 }
 
 // §7 Consumer cell and producer order.
