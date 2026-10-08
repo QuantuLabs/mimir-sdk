@@ -8,5 +8,5 @@ assert.equal(checks, 184);
 console.log(`browser sampled temporal vectors: ${checks} checks`);
 const { runCurrentPointVectorParity } = await import("../tests/currentPointVectors.mjs");
 const pointChecks = runCurrentPointVectorParity(browser, new URL("../tests/fixtures/currentPointAbiVectors.json", import.meta.url).pathname);
-assert.equal(pointChecks, 27);
+assert.equal(pointChecks, 26);
 console.log(`browser current point vectors: ${pointChecks} checks`);

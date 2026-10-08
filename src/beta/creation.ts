@@ -127,6 +127,15 @@ const COMPOSITE_ACTIVATION_CREATION_FEE_LAMPORTS = 10_000_000n;
 const MIMIR_BETA_PUMPSWAP_BOOST_MAX_DRIFT_BPS = 50n;
 const SPL_ASSOCIATED_TOKEN_PROGRAM_ID = address(canonicalAddress("SPL_ASSOCIATED_TOKEN"));
 
+
+/** Typed refusal of a staged creation packet that does not fit one Transaction v1, with the roles that limit it. */
+export async function mimirBetaPacketRefusal(stage: MimirBetaPacketRefusalError["stage"], payer: Address,
+  instructions: readonly MimirBetaInstruction[], roles: Readonly<Record<string, readonly Address[]>>, error: Error): Promise<MimirBetaPacketRefusalError> {
+  const admission = await admitMimirTxV1Packet({ payer, instructions, cu: null, roles });
+  return new MimirBetaPacketRefusalError(stage, admission.limitingRoles, `staged ${stage.startsWith("classic") ? "Classic" : "Composite"} ${stage} ` +
+    `does not fit one Transaction v1 (${admission.keys} keys, ${admission.bytes ?? "?"} bytes): ${error.message}`);
+}
+
 export const MIMIR_BETA_AGENT_URI_MAX_UTF8_BYTES = 54;
 
 export interface MimirBetaIdentityDraft {
@@ -1577,8 +1586,14 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
         lastValidBlockHeight: 0n, instructions: [...activationCoreInstructions, ...readyInstructions, ...readySnapshotInstructions] });
     } catch (error) {
       if (!(error instanceof MimirBetaError) || error.code !== "TRANSACTION_TOO_LARGE") throw error;
-      await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: "11111111111111111111111111111111",
-        lastValidBlockHeight: 0n, instructions: [...readyInstructions, ...readySnapshotInstructions] });
+      const instructions = [...readyInstructions, ...readySnapshotInstructions];
+      try {
+        await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n, instructions });
+      } catch (readyError) {
+        if (!(readyError instanceof MimirBetaError) || readyError.code !== "TRANSACTION_TOO_LARGE") throw readyError;
+        throw await mimirBetaPacketRefusal("classic:ready", args.authority, instructions,
+          Object.fromEntries(rowSources.map((row, i) => [`source${i}`, row.adapterAccounts] as const)), readyError);
+      }
       readinessFused = false;
     }
   }
@@ -2142,10 +2157,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   const stagedProbe = async (stage: "composite:activate" | "composite:execution", instructions: readonly MimirBetaInstruction[]) => {
     try { return await probe(instructions); } catch (error) {
       if (!tooLarge(error)) throw error;
-      const admission = await admitMimirTxV1Packet({ payer: args.authority, instructions, cu: null,
-        roles: stage === "composite:activate" ? activationRoles : rowRoles });
-      throw new MimirBetaPacketRefusalError(stage, admission.limitingRoles, `staged Composite ${stage} does not fit one Transaction v1 ` +
-        `(${admission.keys} keys, ${admission.bytes ?? "?"} bytes): ${(error as Error).message}`);
+      throw await mimirBetaPacketRefusal(stage, args.authority, instructions, stage === "composite:activate" ? activationRoles : rowRoles, error as Error);
     }
   };
   let finalProbe; let staged = false;

@@ -28,6 +28,7 @@ const C = MIMIR_CLASSIC_EXECUTION;
 const ROW = { descriptor: 0, sourceConfig: 16, ring: 400 } as const;
 const CONV = { feedConfig: 0, plan: 352, twap: 672, snapshot: 1_312, rows: 1_824 } as const;
 const RING_NEWEST_SLOT = 64;
+const PLAN_MIN_SOURCES = 55;
 const U64_MAX = (1n << 64n) - 1n;
 
 const reject = (message: string): never => betaError("PROGRAM_ABI_MISMATCH", message);
@@ -171,7 +172,7 @@ function decodeEvidence(e: Uint8Array): MimirClassicEvidenceV1 {
   if (ev.point) {
     if (f !== 4 || !isZeroBytes(e.subarray(16, 64))) reject("InvalidClassicExecution: point evidence carries duration fields");
   } else if (ev.commonSupport) {
-    if ((ev.quiet && ev.sampled) || ev.supportStart <= 0n || ev.supportStart > ev.supportEnd || ev.supportEnd > u32) reject("InvalidClassicExecution: support interval");
+    if ((ev.quiet && ev.sampled) || ev.supportStart < 0n || ev.supportStart >= ev.supportEnd || ev.supportEnd > u32) reject("InvalidClassicExecution: support interval");
   } else if (f !== 0 || !isZeroBytes(e.subarray(16, 64))) reject("InvalidClassicExecution: spot evidence carries duration fields");
   if (!ev.quiet && !isZeroBytes(e.subarray(16, 42))) reject("InvalidClassicExecution: quiet fields without quiet bit");
   if (!ev.sampled && !isZeroBytes(e.subarray(42, 46))) reject("InvalidClassicExecution: sampled fields without sampled bit");
@@ -272,6 +273,10 @@ export function decodeMimirClassicExecution(data: Uint8Array) {
   }
   const proof = decodeMimirClassicPublicationProof(data.subarray(C.proofOffset, C.proofOffset + C.proofLength));
   if (proof && proof.converterPresent !== (s > 0)) reject("InvalidClassicExecution: proof converter flag");
+  // A role without a quiet/sampled (mode 3/4) row is native-bounded evidence: bit3 only, never quiet/sampled.
+  const kindOk = (ev: MimirClassicEvidenceV1, modes: readonly number[]) => !(ev.quiet || ev.sampled) || modes.some((m) => m === 3 || m === 4);
+  if (proof && (!kindOk(proof.primary, descriptors.slice(0, n).map((d) => d.mode)) ||
+      (proof.converter && !kindOk(proof.converter.evidence, descriptors.slice(n).map((d) => d.mode))))) reject("InvalidClassicExecution: evidence kind flags");
   if (proof && isZeroBytes(data.subarray(C.mirrorOffset, C.rowsOffset))) reject("InvalidClassicExecution: proof without mirror");
   const row = (r: number) => {
     const o = rowOffsets[r]!;
@@ -425,12 +430,16 @@ export function mimirFusedClassicRequest(a: Readonly<{
 
 /**
  * Sample-only scheduling: a temporal private row (quiet/interval or sampled) that is not yet mature forces `sample`;
- * spot/native/point rows publish on the first valid publish. `moduleReady` reads the row's private module bytes.
+ * spot/native/point rows publish on the first valid publish. A quorum feed (`plan.minSources < N`) is temporal as a whole:
+ * every primary row's ring must be READY before publishing. `ready` reads the row's private module and ring bytes.
  */
-export function mimirClassicRefreshMode(state: MimirClassicExecution, moduleReady: (row: number, module: Uint8Array) => boolean,
+export function mimirClassicRefreshMode(state: MimirClassicExecution, ready: (row: number, module: Uint8Array, ring: Uint8Array) => boolean,
   data: Uint8Array): MimirClassicRefreshMode {
-  const temporal = state.layout.descriptors.map((d, r) => [d, r] as const).filter(([d]) => d.mode === 3 || d.mode === 4);
-  return temporal.every(([d, r]) => moduleReady(r, data.subarray(d.moduleOffset, d.moduleOffset + d.moduleLength))) ? "publish" : "sample";
+  const minSources = state.planImage[PLAN_MIN_SOURCES]!;
+  const quorum = minSources > 0 && minSources < state.componentCount;
+  const temporal = state.layout.descriptors.map((d, r) => [d, r] as const).filter(([d, r]) => d.mode === 3 || d.mode === 4 || (quorum && r < state.componentCount));
+  return temporal.every(([d, r]) => ready(r, data.subarray(d.moduleOffset, d.moduleOffset + d.moduleLength),
+    data.subarray(state.layout.rowOffsets[r]! + ROW.ring, state.layout.rowOffsets[r]! + ROW.ring + C.ringLength))) ? "publish" : "sample";
 }
 
 /** §4.2 recurring metas: snapshot W, Registry R, execution W, primary then converter external vectors R, Instructions last iff required. */

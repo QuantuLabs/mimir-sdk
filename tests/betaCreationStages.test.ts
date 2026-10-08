@@ -2737,3 +2737,13 @@ assert.deepEqual(commitmentsOf("getFeeForMessage"), ["confirmed"]);
 assert.ok(commitmentsOf("getMultipleAccounts").includes("confirmed"));
 
 console.log("beta creation-stage tests passed");
+{
+  // An oversized classic:ready (tag 90 + 89) packet is refused with the typed error and its limiting roles, never a bare TRANSACTION_TOO_LARGE.
+  const { mimirBetaPacketRefusal } = await import("../src/beta/creation.js");
+  const { MimirBetaPacketRefusalError } = await import("../src/beta/errors.js");
+  const src = (i: number) => Array.from({ length: 14 }, (_, j) => addr(3_000 + 20 * i + j));
+  const ixs = [0, 1, 2, 3, 4].map((i) => ({ programAddress: addr(2_999), data: Uint8Array.of(89), accounts: src(i).map((address) => ({ address, isSigner: false, isWritable: false })) }));
+  const refusal = await mimirBetaPacketRefusal("classic:ready", creator, ixs, Object.fromEntries([0, 1, 2, 3, 4].map((i) => [`source${i}`, src(i)])), new Error("too large"));
+  assert.ok(refusal instanceof MimirBetaPacketRefusalError && refusal.code === "TRANSACTION_TOO_LARGE" && refusal.stage === "classic:ready");
+  assert.deepEqual(refusal.limitingRoles.map((r) => r.keys), [14, 14, 14, 14, 14]); assert.match(refusal.message, /Classic classic:ready .*72 keys/);
+}

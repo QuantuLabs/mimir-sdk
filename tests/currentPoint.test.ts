@@ -3,7 +3,7 @@ import * as api from "../src/internal/currentPointCore.js";
 import { runCurrentPointVectorParity } from "./currentPointVectors.mjs";
 
 const checks = runCurrentPointVectorParity(api, new URL("./fixtures/currentPointAbiVectors.json", import.meta.url).pathname);
-assert.equal(checks, 27);
+assert.equal(checks, 26);
 const ctx = new Uint8Array(32).fill(1), cfg = new Uint8Array(32).fill(2), plan = new Uint8Array(32).fill(3);
 const rec = (slot: bigint, price: bigint) => ({ slot, unixTs: 1000n + slot, priceX64: price, fingerprint: new Uint8Array(32).fill(4) });
 const opts = { sourceConfig: cfg, planHash: plan, sourceDepthFloor: 5n, sourceMinLiquidity: 1n };

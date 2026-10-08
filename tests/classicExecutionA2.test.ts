@@ -148,11 +148,27 @@ badProof((_, v) => v.setUint32(12, 1, true), /converter proof fields/);
 badProof((p) => { p[32 + 40] = 1; }, /point evidence/, point);
 badProof((p) => { p[32 + 7] = 0x09; p[32 + 42] = 1; }, /sampled fields/);
 throws(() => decodeMimirClassicPublicationProof(new Uint8Array(255)), /proof length/);
+// R2: all-zero = absent; any non-zero proof carries the valid bit. R5: support_start = 0 is valid; support needs end > start.
+assert.equal(decodeMimirClassicPublicationProof(new Uint8Array(256)), null);
+badProof((_, v) => v.setUint32(12, 0, true), /proof header/);
+assert.equal(decodeMimirClassicPublicationProof(encodeMimirClassicPublicationProof({ ...proof, primary: evidence({ supportStart: 0n }) }))!.primary.supportStart, 0n);
+badProof((_, v) => v.setBigInt64(32 + 48, 1_700_000_180n, true), /support interval/);
+badProof((_, v) => v.setBigInt64(32 + 48, -1n, true), /support interval/);
 {
   const d = Uint8Array.from(data); d.set(proofBytes, 128);
   throws(() => decodeMimirClassicExecution(d), /proof without mirror/);
   d.fill(1, 1_056, 1_568); assert.equal(decodeMimirClassicExecution(d).proof!.snapshotRevision, 11n);
   const n = Uint8Array.from(d); n.set(point, 128); throws(() => decodeMimirClassicExecution(n), /proof converter flag/);
+}
+{
+  // R4: a role with no quiet/sampled row is native-bounded evidence (bit3 only); quiet or sampled bits on it are rejected.
+  const nativeLayout = mimirClassicExecutionLayout([cpmm, quiet, amm], [nativeCpmm]);
+  const native = { ...evidence({ sampled: false, sampledBandBps: 0, sampledCloseDeviationBps: 0 }) };
+  const withProof = (conv: MimirClassicEvidenceV1) => { const d = image(nativeLayout); d.fill(1, 1_056, 1_568);
+    d.set(encodeMimirClassicPublicationProof({ ...proof, converter: { ...proof.converter, evidence: conv } }), 128); return d; };
+  assert.equal(decodeMimirClassicExecution(withProof(native)).proof!.converter!.evidence.commonSupport, true);
+  throws(() => decodeMimirClassicExecution(withProof(proof.converter.evidence)), /evidence kind flags/);
+  throws(() => decodeMimirClassicExecution(withProof(evidence())), /evidence kind flags/);
 }
 
 // Mutable regions tile exactly what tag 89 may write; the immutable image is invariant under them.
@@ -255,6 +271,15 @@ assert.equal(mimirClassicRefreshMode(liveState, () => true, live), "publish");
 const seen: number[] = [];
 assert.equal(mimirClassicRefreshMode(liveState, (r, m) => { seen.push(r, m.length); return r !== 4; }, live), "sample");
 assert.deepEqual(seen, [1, 192, 4, 192], "only quiet/sampled rows are asked");
+// R1: a quorum feed (min_sources < N) is temporal as a whole: every primary ring must be READY before publishing.
+{
+  const planImage = Uint8Array.from(liveState.planImage); planImage[55] = 2;
+  const asked: number[] = [];
+  assert.equal(mimirClassicRefreshMode({ ...liveState, planImage }, (r, _m, ring) => { asked.push(r, ring.length); return r !== 4; }, live), "sample");
+  assert.deepEqual(asked, [0, 544, 1, 544, 2, 544, 4, 544], "quorum: every primary row plus temporal converter rows");
+  assert.equal(mimirClassicRefreshMode({ ...liveState, planImage }, () => true, live), "publish");
+  planImage[55] = 3; assert.equal(mimirClassicRefreshMode({ ...liveState, planImage }, (r) => r !== 0, live), "publish", "min_sources == N is not quorum");
+}
 
 // §7 Consumer cell and producer order.
 assert.deepEqual(mimirConsumerClassicCellMetas({ snapshot: key(1), execution }), [

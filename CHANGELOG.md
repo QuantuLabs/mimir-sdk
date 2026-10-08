@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0-onetx.5
+
+Generic consumer admission (Mimir is consumer-agnostic) and A2 rulings R1, R2, R4, R5, R6.
+
+- Consumer admission: `preflightMimirConsumerAdmissionV1` over a hash-pinned `mimir-consumer-budget-a2-v1` contract whose
+  opaque `cases` and cells the consuming program supplies; `consumerAdmission` on prepared creations; `mimirCompositeWitnessA2`;
+  manifest `consumerBudgets[]`. Consumer-named types, case lists and constants are removed; a test ratchets `src/` clean.
+- R1: quorum classic feeds (`min_sources < N`) schedule sample-only tag 89 until every primary ring is READY.
+- R2/R4/R5: all-zero proof = absent, else valid bit; native-bounded roles reject quiet/sampled bits; `support_start = 0` valid, end > start.
+- R6: one-tx classic creation `[identity, 78, 80, 90 BEGIN, 90 SEAL, 89]` unchanged.
+- An oversized `classic:ready` throws `MimirBetaPacketRefusalError` with its limiting roles.
+
 ## 0.4.0-onetx.4
 
 A2 line (only SDK line going forward) with the N1379 fixes merged and N1380 findings 1, 3, 4, 5, 7, 8 (partial), 11 closed.
