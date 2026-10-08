@@ -16,10 +16,6 @@ export const MIMIR_CURRENT_POINT_READY = "CURRENT_POINT_READY" as const;
 export const MIMIR_CURRENT_POINT_POSITION_CAP_USDC6 = 250_000_000n;
 export const MIMIR_CURRENT_POINT_SHARED_CAP_USDC6 = 1_000_000_000n;
 export const MIMIR_CURRENT_POINT_RECOMMENDED_POSITION_USDC6 = 1_000_000n;
-export const COLADA_CURRENT_POINT_CAP_MODE = 3;
-export const COLADA_CURRENT_POINT_POLICY_HASH = sha256(concat([utf8("COLADA_CURRENT_POINT_FLOOR_BUDGET_V1"),
-  MIMIR_CURRENT_POINT_MODEL_HASH, u(1000n, 2), u(2500n, 2), u(250_000_000n, 16), u(1_000_000_000n, 16), Uint8Array.of(1)]));
-
 const check = (ok: boolean, code: ConstructorParameters<typeof MimirSampledTemporalError>[0]): void => {
   if (!ok) throw new MimirSampledTemporalError(code);
 };

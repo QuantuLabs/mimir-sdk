@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { COLADA_CASES_V1 as COLADA_CASES } from "../src/beta/abi1Release.js";
 import { classicExecutionImageFromSeal, compositeExecutionImageFromSeal } from "./fixtures/compositeExecutionImage.js";
 import fs from "node:fs";
 import { deriveMimirOneCharAllowancePda } from "../src/beta/oneChar.js";
@@ -2182,7 +2181,7 @@ for (const invalid of [
 }
 const classicCollateralLock = onePoolClassic.next!.step.expectedWrites.find((write) => write.description === "create collateral lock")!;
 {
-  const a = (onePoolClassic as { coladaAdmission?: import("../src/beta/abi1Release.js").ColadaCreationAdmissionA2 }).coladaAdmission!;
+  const a = (onePoolClassic as { consumerAdmission?: import("../src/beta/abi1Release.js").MimirConsumerAdmissionV1 }).consumerAdmission!;
   assert.match(a.cell, /^classic:N1S0:/); assert.equal(a.witness, null);
   assert.ok(a.initializer!.instructions >= 3 && a.freshCreation!.keys > 0 && !a.admitted && a.reasons.includes("UNKNOWN_CU"), "classic tag-90/89 creation carries the A2 admission");
 }
@@ -2500,12 +2499,12 @@ assert.equal(activatedDecoded.find(({ data }) => data[0] === 81)?.accounts.lengt
 assert.equal(activatedDecoded.find(({ data }) => data[0] === 88 && data[1] === 2)!.data.length, 36 + 301 * 2);
 assert.equal(activatedDecoded.at(-1)!.data.length, 106 + 8 * 2);
 {
-  const a = activatedComposite.coladaAdmission!;
-  assert.deepEqual([a.admitted, a.rejection, a.contractSha256, a.cases.length], [false, "UNKNOWN_CU", null, 4], "no A2 contract: fail closed");
+  const a = activatedComposite.consumerAdmission!;
+  assert.deepEqual([a.admitted, a.rejection, a.contractSha256, a.cases.length], [false, "UNKNOWN_CU", null, 0], "no consumer contract: fail closed");
   assert.match(a.cell, /^composite:N2S0:/);
   const init = a.initializer!;
   assert.ok(init.keys > 0 && init.freeKeys === 64 - init.keys && init.bytes! > 0 && init.instructions > 0 && init.rejection === "UNKNOWN_CU");
-  assert.deepEqual(a.limitingRoles, init.limitingRoles); assert.ok(a.limitingRoles.length > 0 && COLADA_CASES.includes(a.maxCase));
+  assert.deepEqual(a.limitingRoles, init.limitingRoles); assert.ok(a.limitingRoles.length > 0 && a.maxCase === null);
   // Initializer CU evidence is a successful simulation receipt over the exact compiled tag-88 packet; a caller number is not evidence.
   const { compileMimirBetaTransactionV1 } = await import("../src/beta/transactionV1.js");
   const initIxs = activatedComposite.next!.review.instructions.filter((ix) => fromBase64(ix.dataBase64)[0] === 88)
@@ -2514,11 +2513,11 @@ assert.equal(activatedDecoded.at(-1)!.data.length, 106 + 8 * 2);
     lastValidBlockHeight: 0n, instructions: initIxs });
   const simulation = { recentBlockhash: "11111111111111111111111111111111", serializedMessageBase64: base64(initMessage.serializedMessage), unitsConsumed: 60_000, err: null };
   const measured = await creationFixture(1, [creator], "composite", addr(9), { successfulCompositeActivation: true, componentCount: 2,
-    simulationCapture: activationFeeSimulation, extraDependencies: { coladaAdmission: { initializerCu: { simulation } } } });
-  assert.deepEqual([measured.coladaAdmission!.initializer!.rejection, measured.coladaAdmission!.initializer!.cu], [null, 60_000]);
+    simulationCapture: activationFeeSimulation, extraDependencies: { consumerAdmission: { initializerCu: { simulation } } } });
+  assert.deepEqual([measured.consumerAdmission!.initializer!.rejection, measured.consumerAdmission!.initializer!.cu], [null, 60_000]);
   const forged = await creationFixture(1, [creator], "composite", addr(9), { successfulCompositeActivation: true, componentCount: 2,
-    simulationCapture: activationFeeSimulation, extraDependencies: { coladaAdmission: { initializerCu: { simulation: { ...simulation, serializedMessageBase64: base64(new Uint8Array(8)) } } } } });
-  assert.deepEqual([forged.coladaAdmission!.initializer!.rejection, forged.coladaAdmission!.initializer!.cu], ["UNKNOWN_CU", null]);
+    simulationCapture: activationFeeSimulation, extraDependencies: { consumerAdmission: { initializerCu: { simulation: { ...simulation, serializedMessageBase64: base64(new Uint8Array(8)) } } } } });
+  assert.deepEqual([forged.consumerAdmission!.initializer!.rejection, forged.consumerAdmission!.initializer!.cu], ["UNKNOWN_CU", null]);
   assert.equal(a.witness, activatedComposite.next!.review.instructions.find((ix) => fromBase64(ix.dataBase64)[0] === 88 && fromBase64(ix.dataBase64)[1] === 2)!
     .accounts[5]!.address, "no converter: the five-role witness is component SourceConfig0 (first SEAL row)");
   assert.ok(a.freshCreation!.keys > 0 && a.freshCreation!.rejection === "UNKNOWN_CU" && a.reasons.includes("UNKNOWN_CU") && !a.admitted);

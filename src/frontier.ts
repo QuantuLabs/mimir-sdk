@@ -192,7 +192,7 @@ function groupBest(rows: readonly MimirFrontierRow[], mask: bigint, sampled: boo
   return present.filter(r => !sampled || !present.some(o => o.group === r.group && scoreLess(o.score, r.score)));
 }
 
-/** Colada's support meet and floor over the `@294` rows (sampled rows collapsed by Colada's score). */
+/** The consumer's support meet and floor over the `@294` rows (sampled rows collapsed by the consumer's score). */
 export function frontierSupportAndFloor(rows: readonly MimirFrontierRow[], mask: bigint, sampled: boolean): {
   support: readonly [number, number] | null; floor: bigint | null;
 } {
@@ -208,7 +208,7 @@ export function frontierSupportAndFloor(rows: readonly MimirFrontierRow[], mask:
   return { support, floor: sampled ? floor ?? 0n : null };
 }
 
-/** E-S: Colada's `common_clip(selected kind-9 rows, 120)`, an empty selection refused. */
+/** E-S: the consumer's `common_clip(selected kind-9 rows, 120)`, an empty selection refused. */
 export function frontierSelectedClipOk(rows: readonly MimirFrontierRow[], mask: bigint): boolean {
   const clip = groupBest(rows, mask, true).filter(r => r.kind === 9);
   if (clip.length === 0 || clip.some(r => !r.window)) return false;
@@ -338,7 +338,7 @@ export function applyFrontierBlock(snapshot: Uint8Array, block: Uint8Array, floo
 
 export interface MimirFrontierLimits { maxAge: number; maxSourceAge: bigint; maxConfidenceBps: number }
 
-/** An eligible F1 publication admitted as Colada's stored mixed record at `nowSlot`/`now`. */
+/** An eligible F1 publication admitted as the consumer's stored mixed record at `nowSlot`/`now`. */
 export function admitFrontier(s: Uint8Array, limits: MimirFrontierLimits, nowSlot: bigint, now: bigint): boolean {
   const block = decodePublicationBlock(s);
   if (block.kind !== "f1" || !block.recordEligible || block.wireAge === 0 || block.wireAge > limits.maxAge) return false;
@@ -352,7 +352,7 @@ export function admitFrontier(s: Uint8Array, limits: MimirFrontierLimits, nowSlo
   return true;
 }
 
-/** C-O3 mirror: O1 plus its witness admitted as Colada's stored OnlyB interval. */
+/** C-O3 mirror: O1 plus its witness admitted as the consumer's stored OnlyB interval. */
 export function admitOnlyB(s: Uint8Array, witness: Uint8Array, limits: Omit<MimirFrontierLimits, "maxConfidenceBps">, nowSlot: bigint, now: bigint): boolean {
   const block = decodePublicationBlock(s);
   if (block.kind !== "o1" || block.wireAge === 0 || block.wireAge > limits.maxAge) return false;

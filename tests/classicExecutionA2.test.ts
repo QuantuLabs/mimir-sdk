@@ -8,7 +8,7 @@ import {
   decodeMimirClassicExecution, decodeMimirClassicPublicationProof, decodeMimirFusedClassicData, deriveMimirClassicExecutionAddress,
   deriveMimirClassicRecipe, encodeMimirClassicPublicationProof, encodeMimirFusedClassicData, mimirClassicDefinitionDigest,
   mimirClassicExecutionImmutableBytes, mimirClassicExecutionLayout, mimirClassicExecutionMutableRegions, mimirClassicRefreshMode,
-  mimirColadaClassicCellMetas, mimirFusedClassicRequest, orderMimirColadaProducers, verifyMimirClassicDefinitionDigest,
+  mimirConsumerClassicCellMetas, mimirFusedClassicRequest, orderMimirConsumerProducers, verifyMimirClassicDefinitionDigest,
   type MimirClassicEvidenceV1, type MimirClassicExecutionLayout,
 } from "../src/beta/classicExecution.js";
 import { encodeMimirFusedDescriptor, mimirAdmittedRecipe, type MimirFusedRecipe } from "../src/beta/compositeExecution.js";
@@ -256,18 +256,18 @@ const seen: number[] = [];
 assert.equal(mimirClassicRefreshMode(liveState, (r, m) => { seen.push(r, m.length); return r !== 4; }, live), "sample");
 assert.deepEqual(seen, [1, 192, 4, 192], "only quiet/sampled rows are asked");
 
-// §7 Colada cell and producer order.
-assert.deepEqual(mimirColadaClassicCellMetas({ snapshot: key(1), execution }), [
+// §7 Consumer cell and producer order.
+assert.deepEqual(mimirConsumerClassicCellMetas({ snapshot: key(1), execution }), [
   { address: key(1), isSigner: false, isWritable: false }, { address: execution, isSigner: false, isWritable: false }]);
-assert.deepEqual(orderMimirColadaProducers({ ordinary: tag89 }), [tag89]);
-assert.deepEqual(orderMimirColadaProducers({ ordinary: tag89, collateral: tag89 }), [tag89], "identical cell: one shared producer");
+assert.deepEqual(orderMimirConsumerProducers({ ordinary: tag89 }), [tag89]);
+assert.deepEqual(orderMimirConsumerProducers({ ordinary: tag89, collateral: tag89 }), [tag89], "identical cell: one shared producer");
 const other = buildMimirFusedClassicInstruction({ programId: PROGRAM, snapshot: key(60), registry: key(3), execution: key(61), layout: noIx,
   primaryExternals: [ext(0, 4)], converterExternals: [], request: { ...publish, feedId: CONV_FEED, componentCount: 1, converterSourceCount: 0, ringNewestSlots: [0n] } });
-assert.deepEqual(orderMimirColadaProducers({ ordinary: tag89, collateral: other }), [other, tag89], "collateral -2, ordinary -1; shared readonly DEX roles admitted");
-throws(() => orderMimirColadaProducers({ ordinary: tag89, collateral: { ...tag89, data: encodeMimirFusedClassicData(sample) } }), /different CAS/);
-throws(() => orderMimirColadaProducers({ ordinary: tag89, collateral: { ...other, accounts: [other.accounts[0]!, other.accounts[1]!, { ...other.accounts[2]!, address: execution }, ...other.accounts.slice(3)] } }), /two writers/);
-throws(() => orderMimirColadaProducers({ ordinary: tag89, collateral: { ...other, accounts: [...other.accounts.slice(0, 3), { ...other.accounts[3]!, address: key(1) }, ...other.accounts.slice(4)] } }), /external aliases/);
-throws(() => orderMimirColadaProducers({ ordinary: { ...tag89, data: Uint8Array.of(83) } }), /tag 89 or 87/);
+assert.deepEqual(orderMimirConsumerProducers({ ordinary: tag89, collateral: other }), [other, tag89], "collateral -2, ordinary -1; shared readonly DEX roles admitted");
+throws(() => orderMimirConsumerProducers({ ordinary: tag89, collateral: { ...tag89, data: encodeMimirFusedClassicData(sample) } }), /different CAS/);
+throws(() => orderMimirConsumerProducers({ ordinary: tag89, collateral: { ...other, accounts: [other.accounts[0]!, other.accounts[1]!, { ...other.accounts[2]!, address: execution }, ...other.accounts.slice(3)] } }), /two writers/);
+throws(() => orderMimirConsumerProducers({ ordinary: tag89, collateral: { ...other, accounts: [...other.accounts.slice(0, 3), { ...other.accounts[3]!, address: key(1) }, ...other.accounts.slice(4)] } }), /external aliases/);
+throws(() => orderMimirConsumerProducers({ ordinary: { ...tag89, data: Uint8Array.of(83) } }), /tag 89 or 87/);
 
 // Golden vectors: pinned hash over canonical A2 byte vectors.
 const golden = hex(await sha256(new Uint8Array([...data, ...proofBytes, ...wire, ...init.flatMap((ix) => [...ix.data]), ...digest])));
@@ -287,4 +287,8 @@ const all = srcFiles(new URL("../src/", import.meta.url)).join("\n");
 for (const re of [/REFRESH_SOURCE_RING_V1_TAG/, /REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG/, /colada-mimir-budget-v1/, /\.data\[0\] === (59|60|77|82|83)\b/,
   /Uint8Array\.of\((59|60|77|82|83)\)/, /data\[(0|offset\+\+)\] = (59|60|77|82|83);/, /mimirFusedExternalsFromTag77|mimirFusedRowFromTag77|prepareMimirBetaLiveRefresh|unwrapMimirStrongOnlyB|predictStrongOnlyBPostImage/,
   /buildMimirBeta(LiveRefresh|ClassicAtomicLiteSnapshot|SampledSnapshot|MixedPointSnapshot|MonoPoolTwap)Instruction/]) assert.ok(!re.test(all), `deleted surface ${re}`);
+// Genericity ratchet: Mimir is a consumer-agnostic oracle; no consumer-specific name may appear anywhere under src/.
+const rawSrc = (dir: URL): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+  e.isDirectory() ? rawSrc(new URL(`${e.name}/`, dir)) : [`${e.name}\n${readFileSync(new URL(e.name, dir), "utf8")}`]);
+assert.deepEqual(rawSrc(new URL("../src/", import.meta.url)).filter((f) => /colada/i.test(f)).map((f) => f.split("\n")[0]), [], "src/ is consumer-agnostic");
 console.log("classicExecutionA2 ok", golden);

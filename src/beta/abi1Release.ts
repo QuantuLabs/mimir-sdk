@@ -11,7 +11,7 @@ import type { MimirBetaInstruction } from "./types.js";
 
 type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 
-/** Compact UTF-8 JSON with recursively sorted object keys: the hash preimage of the manifest and the Colada contract. */
+/** Compact UTF-8 JSON with recursively sorted object keys: the hash preimage of the manifest and of consumer budget contracts. */
 export function mimirSortedJson(value: unknown): string {
   const sort = (v: unknown): unknown => Array.isArray(v) ? v.map(sort)
     : v !== null && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort((v as Record<string, unknown>)[k])])) : v;
@@ -51,7 +51,8 @@ export interface MimirCapabilityManifestV1 {
   readonly state: Readonly<Record<string, Json>>;
   readonly limits: Readonly<{ staticKeys: number; targetMaxKeys: number; bytes: number; outerInstructions: number; cu: number; reallocGrowth: number }>;
   readonly recipes: readonly MimirRecipeCapabilityV1[];
-  readonly coladaBudget: Readonly<{ schema: "colada-mimir-real-builder-a2-v1"; sha256: string }>;
+  /** Hash-pinned consumer budget contracts this deployment was measured against (any consuming program). */
+  readonly consumerBudgets: readonly Readonly<{ schema: "mimir-consumer-budget-a2-v1"; sha256: string }>[];
   readonly bank: Readonly<{ runnerSha256: string; candidateElfSha256: string; cells: readonly MimirBankCellV1[] }>;
   readonly frameGate: Readonly<{ toolchain: string; passed: boolean; logSha256: string }>;
   readonly review: Readonly<{ daybreakMaxReportSha256: string; ponytailReportSha256: string }>;
@@ -91,12 +92,12 @@ export async function observeMimirAbi1Deployment(args: Readonly<{ programId: Add
 }
 
 /**
- * Fail-closed ABI-1 gate (§10): manifest hash, frozen tags/state/limits, deployment/ELF identity, Colada contract hash, frame gate,
+ * Fail-closed ABI-1 gate (§10): manifest hash, frozen tags/state/limits, deployment/ELF identity, consumer budget contract hash, frame gate,
  * and a measured exact-ELF cell for every requested recipe. Required before any tag 87/88 producer is returned for sending.
  */
 export async function verifyMimirAbi1Capability(args: Readonly<{
   manifest: MimirCapabilityManifestV1; expectedManifestSha256: string; observed: MimirAbi1DeploymentObservation;
-  coladaContractSha256?: string; recipes?: readonly MimirFusedRecipe[]; packet?: MimirCapabilityPacketV1;
+  consumerContractSha256?: string; recipes?: readonly MimirFusedRecipe[]; packet?: MimirCapabilityPacketV1;
 }>): Promise<MimirAbi1Capability> {
   const m = args.manifest;
   const manifestSha256 = await mimirSortedJsonSha256(m);
@@ -109,7 +110,7 @@ export async function verifyMimirAbi1Capability(args: Readonly<{
   if (m.clusterGenesisHash !== o.clusterGenesisHash || m.programId !== o.programId || m.programDataAddress !== o.programDataAddress ||
       m.deploymentSlot !== o.deploymentSlot || m.elfSha256 !== o.elfSha256 || m.bank.candidateElfSha256 !== m.elfSha256) mismatch("deployment/ELF");
   if (m.frameGate.passed !== true) mismatch("frame gate");
-  if (args.coladaContractSha256 !== undefined && m.coladaBudget.sha256 !== args.coladaContractSha256) mismatch("Colada budget contract hash");
+  if (args.consumerContractSha256 !== undefined && !m.consumerBudgets.some((b) => b.sha256 === args.consumerContractSha256)) mismatch("consumer budget contract hash");
   const capability = { manifest: m, manifestSha256, cells: new Map(m.bank.cells.map((c) => [c.id, c])) };
   if (args.recipes?.length) assertMimirAbi1RecipesCapable(capability, args.recipes, args.packet ?? { action: "publish", converterSourceCount: 0 });
   return capability;
@@ -186,19 +187,17 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// A2 §8.2 real-builder authority: TxV1 compile admission from the actual key union, and creation preflight over Colada's
-// hash-pinned real-builder contract. Until that contract records a measured exact-ELF cell, the action fails closed.
+// A2 §8.2 real-builder authority: TxV1 compile admission from the actual key union, and creation preflight over a consuming
+// program's hash-pinned budget contract. Case names are opaque consumer strings. Until the contract records a measured cell
+// for every case, the creation fails closed.
 
-export type ColadaCaseV1 = "Activate" | "Open" | "CloseFull" | "Liquidate";
-export const COLADA_CASES_V1: readonly ColadaCaseV1[] = Object.freeze(["Activate", "Open", "CloseFull", "Liquidate"]);
-
-export type ColadaAdmissionRejectionV1 =
+export type MimirConsumerAdmissionRejectionV1 =
   | "TRANSPORT_KEYS" | "TRANSPORT_BYTES" | "TRANSPORT_INSTRUCTIONS" | "TRANSPORT_SIGNATURES" | "TRANSPORT_CU" | "UNKNOWN_CU" | "UNSUPPORTED_CELL"
   | "SETUP_VIEW_MISSING" | "WITNESS_MISSING";
 
-export interface ColadaPacketCensusV1 {
+export interface MimirPacketCensusV1 {
   readonly keys: number; readonly freeKeys: number; readonly bytes: number | null; readonly instructions: number; readonly signatures: number;
-  readonly cu: number | null; readonly headroomTargetMet: boolean; readonly rejection: ColadaAdmissionRejectionV1 | null;
+  readonly cu: number | null; readonly headroomTargetMet: boolean; readonly rejection: MimirConsumerAdmissionRejectionV1 | null;
 }
 
 /**
@@ -229,10 +228,10 @@ export async function verifyMimirCuEvidenceA2(args: Readonly<{ capability?: Mimi
 export const mimirInstructionsSha256 = (instructions: readonly MimirBetaInstruction[]) => mimirSortedJsonSha256(instructions.map((ix) => ({
   program: ix.programAddress, accounts: ix.accounts.map((m) => [m.address, m.isSigner, m.isWritable]), data: hex(ix.data) })));
 
-async function census(payer: Address, instructions: readonly MimirBetaInstruction[], cu: number | null): Promise<ColadaPacketCensusV1> {
+async function census(payer: Address, instructions: readonly MimirBetaInstruction[], cu: number | null): Promise<MimirPacketCensusV1> {
   const keys = new Set<Address>([payer]); const signers = new Set<Address>([payer]);
   for (const ix of instructions) { keys.add(ix.programAddress); for (const m of ix.accounts) { keys.add(m.address); if (m.isSigner) signers.add(m.address); } }
-  let bytes: number | null = null; let compiledKeys = keys.size; let failure: ColadaAdmissionRejectionV1 | null = null;
+  let bytes: number | null = null; let compiledKeys = keys.size; let failure: MimirConsumerAdmissionRejectionV1 | null = null;
   try {
     const tx = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n, instructions });
     bytes = tx.packet.serializedTransactionBytes; compiledKeys = tx.packet.accountCount;
@@ -247,7 +246,7 @@ async function census(payer: Address, instructions: readonly MimirBetaInstructio
     signatures: signers.size, cu, headroomTargetMet: compiledKeys <= MIMIR_ABI1_LIMITS.targetMaxKeys, rejection: failure };
 }
 
-export interface MimirTxV1AdmissionV1 extends ColadaPacketCensusV1 {
+export interface MimirTxV1AdmissionV1 extends MimirPacketCensusV1 {
   readonly admitted: boolean;
   /** Owner target `keys <= 54`, reported separately from the hard 64-key limit. */
   readonly ownerTargetMet: boolean;
@@ -290,30 +289,34 @@ export async function admitMimirTxV1Packet(args: Readonly<{
   return { ...c, rejection, admitted: rejection === null, ownerTargetMet: c.keys <= MIMIR_ABI1_LIMITS.targetMaxKeys, limitingRoles, suggestedSourceCount };
 }
 
-/** One measured real-builder cell of Colada's A2 contract: a Colada action around a cell signature, compiled and banked. */
-export interface ColadaRealBuilderCellA2 {
-  readonly action: ColadaCaseV1; readonly cell: string; readonly keys: number; readonly bytes: number; readonly instructions: number;
+/** One measured real-builder cell of a consumer budget contract: an opaque consumer case around a Mimir cell signature, compiled and banked. */
+export interface MimirConsumerBudgetCellV1 {
+  readonly case: string; readonly cell: string; readonly keys: number; readonly bytes: number; readonly instructions: number;
   readonly signers: number; readonly cu: number | null; readonly status: "measured" | "open" | "KEY_LIMIT";
 }
-export interface ColadaRealBuilderPayloadA2 {
-  readonly schema: "colada-mimir-real-builder-a2-v1"; readonly cluster_genesis_hash: string; readonly mimir_program_id: string;
-  readonly wrapper_program_id: string; readonly matcher_program_id: string;
+export interface MimirConsumerBudgetPayloadV1 {
+  readonly schema: "mimir-consumer-budget-a2-v1"; readonly consumer: string; readonly cluster_genesis_hash: string; readonly mimir_program_id: string;
+  readonly consumer_program_ids: readonly string[];
   readonly limits: Readonly<{ keys: number; targetMaxKeys: number; bytes: number; instructions: number; cu: number }>;
-  readonly cells: readonly ColadaRealBuilderCellA2[];
+  /** The consumer's opaque case names; every one needs a measured in-limit cell for a cell signature to be admitted. */
+  readonly cases: readonly string[];
+  readonly cells: readonly MimirConsumerBudgetCellV1[];
 }
-/** `contract_sha256` is SHA-256 of the sorted-key compact JSON of `payload`. Published by Colada C2. */
-export interface ColadaRealBuilderContractA2 { readonly contract_sha256: string; readonly payload: ColadaRealBuilderPayloadA2 }
+/** `contract_sha256` is SHA-256 of the sorted-key compact JSON of `payload`. Published by the consuming program. */
+export interface MimirConsumerBudgetContractV1 { readonly contract_sha256: string; readonly payload: MimirConsumerBudgetPayloadV1 }
 
-export async function verifyColadaRealBuilderContractA2(contract: ColadaRealBuilderContractA2, pinnedSha256: string): Promise<string> {
+export async function verifyMimirConsumerBudgetContractV1(contract: MimirConsumerBudgetContractV1, pinnedSha256: string): Promise<string> {
   const actual = await mimirSortedJsonSha256(contract.payload);
-  if (contract.payload.schema !== "colada-mimir-real-builder-a2-v1" || contract.contract_sha256 !== actual || actual !== pinnedSha256 ||
+  const { cases, cells } = contract.payload;
+  if (contract.payload.schema !== "mimir-consumer-budget-a2-v1" || contract.contract_sha256 !== actual || actual !== pinnedSha256 ||
+      !cases?.length || new Set(cases).size !== cases.length || cells.some((c) => !cases.includes(c.case)) ||
       mimirSortedJson(contract.payload.limits) !== mimirSortedJson({ bytes: 4_096, cu: 1_400_000, instructions: 64, keys: 64, targetMaxKeys: 54 })) {
-    betaError("PROGRAM_ABI_MISMATCH", "Colada contract is not the hash-pinned colada-mimir-real-builder-a2-v1");
+    betaError("PROGRAM_ABI_MISMATCH", "consumer contract is not the hash-pinned mimir-consumer-budget-a2-v1");
   }
   return actual;
 }
 
-/** Canonical cell signature: classic `N/S` plus each row's adapter/version/mode/E, the key Colada's contract cells are banked under. */
+/** Canonical cell signature: classic `N/S` plus each row's adapter/version/mode/E, the key consumer contract cells are banked under. */
 export function mimirClassicCellSignature(descriptors: readonly Pick<MimirFusedRecipe, "adapterType" | "adapterVersion" | "mode" | "externalWidth">[], n: number): string {
   const row = (d: (typeof descriptors)[number]) => `${d.adapterType}.${d.adapterVersion}.m${d.mode}.E${d.externalWidth}`;
   return `classic:N${n}S${descriptors.length - n}:${descriptors.slice(0, n).map(row).join(",")}|${descriptors.slice(n).map(row).join(",")}`;
@@ -325,49 +328,49 @@ export function mimirCompositeCellSignature(descriptors: Parameters<typeof mimir
 }
 
 /** ABI-1 §3/§12.3 composite five-role witness: converter SourceConfig0 whenever a converter exists, else component SourceConfig0. */
-export function coladaCompositeWitnessA2(components: readonly Readonly<{ sourceConfig: Address }>[],
+export function mimirCompositeWitnessA2(components: readonly Readonly<{ sourceConfig: Address }>[],
   converter: readonly Readonly<{ sourceConfig: Address }>[]): Address {
   return (converter[0] ?? components[0] ?? betaError("INVALID_ARGUMENT", "composite has no component")).sourceConfig;
 }
 
-/** Colada A2 contract inputs for prepared creations; the SDK supplies the cell and initializer packet. */
-export interface ColadaCreationAdmissionInputsA2 {
-  readonly contract?: ColadaRealBuilderContractA2; readonly pinnedContractSha256?: string;
+/** Consumer budget contract inputs for prepared creations; the SDK supplies the cell and initializer packet. */
+export interface MimirConsumerAdmissionInputsV1 {
+  readonly contract?: MimirConsumerBudgetContractV1; readonly contractSha256?: string;
   /** Exact-packet CU evidence for the initializer and fresh-creation setup views; absent or unverifiable is `UNKNOWN_CU`. */
   readonly initializerCu?: MimirCuEvidenceA2; readonly freshCreationCu?: MimirCuEvidenceA2;
 }
 
-export interface ColadaCaseResultA2 extends ColadaPacketCensusV1 { readonly case: ColadaCaseV1; readonly ownerTargetMet: boolean }
-export interface ColadaCreationAdmissionA2 {
-  readonly admitted: boolean; readonly rejection: ColadaAdmissionRejectionV1 | null; readonly reasons: readonly ColadaAdmissionRejectionV1[];
-  readonly cases: readonly ColadaCaseResultA2[]; readonly initializer: MimirTxV1AdmissionV1 | null;
+export interface MimirConsumerCaseResultV1 extends MimirPacketCensusV1 { readonly case: string; readonly ownerTargetMet: boolean }
+export interface MimirConsumerAdmissionV1 {
+  readonly admitted: boolean; readonly rejection: MimirConsumerAdmissionRejectionV1 | null; readonly reasons: readonly MimirConsumerAdmissionRejectionV1[];
+  readonly cases: readonly MimirConsumerCaseResultV1[]; readonly initializer: MimirTxV1AdmissionV1 | null;
   readonly freshCreation: MimirTxV1AdmissionV1 | null; readonly ownerTargetMet: boolean;
   /** Composite five-role witness: converter SourceConfig0 when a converter exists, else component SourceConfig0. Null for classic cells. */
   readonly witness: Address | null;
   readonly contractSha256: string | null; readonly cell: string;
-  /** Heaviest Colada case (most keys) and the initializer's limiting roles. */
-  readonly maxCase: ColadaCaseV1; readonly limitingRoles: MimirTxV1AdmissionV1["limitingRoles"];
+  /** Heaviest consumer case (most keys; null without a verified contract) and the initializer's limiting roles. */
+  readonly maxCase: string | null; readonly limitingRoles: MimirTxV1AdmissionV1["limitingRoles"];
 }
 
 /**
- * `preflightColadaCreationA2`: every Colada action for the cell must be a measured, in-limit cell of the hash-pinned A2 real-builder
- * contract, and the tag-90 initializer must compile within TxV1 limits. Without a contract, or for an unbanked/open cell, it refuses.
+ * `preflightMimirConsumerAdmissionV1`: every consumer case for the cell must be a measured, in-limit cell of the hash-pinned consumer
+ * budget contract, and the tag-90 initializer must compile within TxV1 limits. Without a contract, or for an unbanked/open cell, it refuses.
  */
-export async function preflightColadaCreationA2(args: Readonly<{
-  contract?: ColadaRealBuilderContractA2; pinnedContractSha256?: string; cell: string;
+export async function preflightMimirConsumerAdmissionV1(args: Readonly<{
+  contract?: MimirConsumerBudgetContractV1; contractSha256?: string; cell: string;
   /** Applicable setup views: the execution initializer and the fresh-creation packet. Each one absent is a rejection. */
   initializer?: Readonly<{ payer: Address; instructions: readonly MimirBetaInstruction[]; cu: number | null }>;
   freshCreation?: Readonly<{ payer: Address; instructions: readonly MimirBetaInstruction[]; cu: number | null }>;
   witness?: Address;
-}>): Promise<ColadaCreationAdmissionA2> {
-  const contractSha256 = args.contract && args.pinnedContractSha256 ? await verifyColadaRealBuilderContractA2(args.contract, args.pinnedContractSha256) : null;
+}>): Promise<MimirConsumerAdmissionV1> {
+  const contractSha256 = args.contract && args.contractSha256 ? await verifyMimirConsumerBudgetContractV1(args.contract, args.contractSha256) : null;
   const L = MIMIR_ABI1_LIMITS;
-  const cases = COLADA_CASES_V1.map((name): ColadaCaseResultA2 => {
-    const cell = args.contract?.payload.cells.find((c) => c.action === name && c.cell === args.cell);
-    if (!contractSha256 || !cell) {
+  const cases = (contractSha256 ? args.contract!.payload.cases : []).map((name): MimirConsumerCaseResultV1 => {
+    const cell = args.contract!.payload.cells.find((c) => c.case === name && c.cell === args.cell);
+    if (!cell) {
       return { case: name, keys: 0, freeKeys: 0, bytes: null, instructions: 0, signatures: 0, cu: null, headroomTargetMet: false, ownerTargetMet: false, rejection: "UNKNOWN_CU" };
     }
-    const rejection: ColadaAdmissionRejectionV1 | null = cell.status === "KEY_LIMIT" || cell.keys > L.staticKeys ? "TRANSPORT_KEYS"
+    const rejection: MimirConsumerAdmissionRejectionV1 | null = cell.status === "KEY_LIMIT" || cell.keys > L.staticKeys ? "TRANSPORT_KEYS"
       : cell.bytes > L.bytes ? "TRANSPORT_BYTES" : cell.instructions > L.outerInstructions ? "TRANSPORT_INSTRUCTIONS"
       : cell.status !== "measured" || cell.cu === null ? "UNKNOWN_CU" : cell.cu > L.cu ? "TRANSPORT_CU" : null;
     return { case: name, keys: cell.keys, freeKeys: L.staticKeys - cell.keys, bytes: cell.bytes, instructions: cell.instructions, signatures: cell.signers,
@@ -376,10 +379,10 @@ export async function preflightColadaCreationA2(args: Readonly<{
   const initializer = args.initializer ? await admitMimirTxV1Packet(args.initializer) : null;
   const freshCreation = args.freshCreation ? await admitMimirTxV1Packet(args.freshCreation) : null;
   const composite = args.cell.startsWith("composite:");
-  const reasons = [...new Set([...cases.map((c) => c.rejection), initializer?.rejection ?? null, freshCreation?.rejection ?? null,
-    !initializer || !freshCreation ? "SETUP_VIEW_MISSING" as const : null, composite && !args.witness ? "WITNESS_MISSING" as const : null]
-    .filter((r): r is ColadaAdmissionRejectionV1 => r !== null))];
-  const maxCase = cases.reduce((a, b) => (b.keys > a.keys ? b : a)).case;
+  const reasons = [...new Set([!contractSha256 ? "UNKNOWN_CU" as const : null, ...cases.map((c) => c.rejection), initializer?.rejection ?? null,
+    freshCreation?.rejection ?? null, !initializer || !freshCreation ? "SETUP_VIEW_MISSING" as const : null, composite && !args.witness ? "WITNESS_MISSING" as const : null]
+    .filter((r): r is MimirConsumerAdmissionRejectionV1 => r !== null))];
+  const maxCase = cases.length ? cases.reduce((a, b) => (b.keys > a.keys ? b : a)).case : null;
   return { admitted: reasons.length === 0, rejection: reasons[0] ?? null, reasons, cases, initializer, freshCreation,
     witness: composite ? args.witness ?? null : null, cell: args.cell, maxCase,
     limitingRoles: initializer?.limitingRoles ?? [],

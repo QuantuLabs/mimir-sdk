@@ -1,4 +1,4 @@
-import type { ColadaCreationAdmissionA2 } from "./abi1Release.js";
+import type { MimirConsumerAdmissionV1 } from "./abi1Release.js";
 import type { MimirSampledReadiness } from "../internal/sampledTemporalCore.js";
 import type { Address } from "@solana/kit";
 import { bytesEqual, canonicalJson, concatBytes, domainHash, fromBase64, base64, hex, sha256, utf8 } from "./bytes.js";
@@ -495,8 +495,8 @@ export interface MimirBetaPreparedCreation {
   readonly resolvedVariant?: number;
   readonly feedId?: Address;
   readonly fusedComposite?: MimirBetaFusedCompositeCreation;
-  /** SDK compile admission against the hash-pinned Colada contract; render verbatim, never re-assemble packets. */
-  readonly coladaAdmission?: ColadaCreationAdmissionA2;
+  /** SDK compile admission against the hash-pinned consumer budget contract; render verbatim, never re-assemble packets. */
+  readonly consumerAdmission?: MimirConsumerAdmissionV1;
 }
 
 /** Fresh fused Composite creation: one transaction carries definitions/CFC, the complete tag-88 closure, and tag 87 when ready (or two when staged). */

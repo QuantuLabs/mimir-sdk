@@ -1,4 +1,4 @@
-import { admitMimirTxV1Packet, assertMimirAbi1Capable, coladaCompositeWitnessA2, verifyMimirCuEvidenceA2, type MimirCuEvidenceA2, mimirClassicCellSignature, mimirCompositeCellSignature, preflightColadaCreationA2, type ColadaCreationAdmissionInputsA2, type MimirAbi1Capability } from "./abi1Release.js";
+import { admitMimirTxV1Packet, assertMimirAbi1Capable, mimirCompositeWitnessA2, verifyMimirCuEvidenceA2, type MimirCuEvidenceA2, mimirClassicCellSignature, mimirCompositeCellSignature, preflightMimirConsumerAdmissionV1, type MimirConsumerAdmissionInputsV1, type MimirAbi1Capability } from "./abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirCompositeExecutionAddress,
   mimirCompositeExecutionLayout, mimirFusedRecipeNeedsWarmup, mimirFusedRow, type MimirFusedRowSource } from "./compositeExecution.js";
 import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout,
@@ -215,8 +215,8 @@ interface CreationDependencies {
   readonly identity: Mimir8004IdentityAdapter;
   /** Verified ABI-1 capability; required off localnet before any tag-87/88 producer is prepared. */
   readonly abi1Capability?: MimirAbi1Capability;
-  /** Colada A2 contract; every prepared fused Classic and Composite creation carries `coladaAdmission` (fails closed without it). */
-  readonly coladaAdmission?: ColadaCreationAdmissionInputsA2;
+  /** Consumer budget contract; every prepared fused Classic and Composite creation carries `consumerAdmission` (fails closed without it). */
+  readonly consumerAdmission?: MimirConsumerAdmissionInputsV1;
 }
 
 interface GlobalContext {
@@ -1635,8 +1635,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       : await classicFusedPointFits(dependencies, args.authority, [...activationCoreInstructions, ...readyInstructions, ...readySnapshotInstructions], context.slot);
   }
   const { draftSteps, draft } = await draftFor(readinessFused);
-  const admissionInputs = dependencies.coladaAdmission ?? {};
-  const classicAdmission = !classic ? {} : { coladaAdmission: await preflightColadaCreationA2({ ...admissionInputs,
+  const admissionInputs = dependencies.consumerAdmission ?? {};
+  const classicAdmission = !classic ? {} : { consumerAdmission: await preflightMimirConsumerAdmissionV1({ ...admissionInputs,
     cell: mimirClassicCellSignature(classic.layout.descriptors, classic.layout.componentCount),
     ...await (async () => {
       const init = [...readyInstructions, ...readySnapshotInstructions];
@@ -2157,10 +2157,10 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   const fusedComposite: MimirBetaFusedCompositeCreation = { execution, executionLength: layout.exactLength, growCount: layout.growCount,
     freshCreationAtomic: !temporalWarmupRequired && !staged, staged, temporalWarmupRequired, postSealSampleOnly,
     warmupPublication: temporalWarmupRequired ? { kind: "permissionless-tag87", compositeConfig: encoded.configAddress } : null };
-  const admissionInputs = dependencies.coladaAdmission ?? {};
-  const coladaAdmission = await preflightColadaCreationA2({ ...admissionInputs,
+  const admissionInputs = dependencies.consumerAdmission ?? {};
+  const consumerAdmission = await preflightMimirConsumerAdmissionV1({ ...admissionInputs,
     cell: mimirCompositeCellSignature(layout.descriptors, componentRows.length),
-    witness: coladaCompositeWitnessA2(componentRows, converterRows),
+    witness: mimirCompositeWitnessA2(componentRows, converterRows),
     ...await (async () => {
       const init = staged ? executionInstructions : initializer; const fresh = staged ? activationInstructions : freshInstructions;
       const cu = (action: "init" | "fresh-creation", instructions: readonly MimirBetaInstruction[], evidence?: MimirCuEvidenceA2) =>
@@ -2168,7 +2168,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
       return { initializer: { payer: args.authority, instructions: init, cu: await cu("init", init, admissionInputs.initializerCu) },
         freshCreation: { payer: args.authority, instructions: fresh, cu: await cu("fresh-creation", fresh, admissionInputs.freshCreationCu) } };
     })() });
-  const attached = { fusedComposite, coladaAdmission };
+  const attached = { fusedComposite, consumerAdmission };
   const draftSteps = stepsFromIds(args.authority, [{ id: "composite:activate", stage: "mimir-create",
     signers: finalProbe!.requiredSigners.slice(1), writes: [] },
     ...(staged ? [{ id: "composite:execution" as const, stage: "mimir-create" as const, signers: [], writes: [] }] : [])]);

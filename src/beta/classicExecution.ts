@@ -454,12 +454,12 @@ export function buildMimirFusedClassicInstruction(a: Readonly<{
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// §7 Colada cell and producer order.
+// §7 Consumer cell and producer order.
 
 export interface MimirClassicCell { readonly snapshot: Address; readonly execution: Address }
 
-/** Colada action metas for a live classic cell: `[snapshot, execution]`, both readonly/nonsigner. Width two, producer span one. */
-export function mimirColadaClassicCellMetas(cell: MimirClassicCell) {
+/** Consumer action metas for a live classic cell: `[snapshot, execution]`, both readonly/nonsigner. Width two, producer span one. */
+export function mimirConsumerClassicCellMetas(cell: MimirClassicCell) {
   if (cell.snapshot === cell.execution) return reject("InvalidInstruction: classic cell aliases");
   return [ro(cell.snapshot), ro(cell.execution)] as const;
 }
@@ -470,7 +470,7 @@ export function mimirColadaClassicCellMetas(cell: MimirClassicCell) {
  * emits exactly one tag-89 producer (identical feed/execution/CAS). No external role may alias any writable output, and
  * every external role is readonly/nonsigner everywhere.
  */
-export function orderMimirColadaProducers(a: Readonly<{ ordinary: MimirBetaInstruction; collateral?: MimirBetaInstruction }>): MimirBetaInstruction[] {
+export function orderMimirConsumerProducers(a: Readonly<{ ordinary: MimirBetaInstruction; collateral?: MimirBetaInstruction }>): MimirBetaInstruction[] {
   const { ordinary, collateral } = a;
   const kind = (ix: MimirBetaInstruction) => ix.data[0];
   if (kind(ordinary) !== MIMIR_FUSED_CLASSIC_TAG && kind(ordinary) !== 87) return reject("InvalidInstruction: ordinary producer must be tag 89 or 87");

@@ -10,7 +10,6 @@ export function runCurrentPointVectorParity(api, vectorsPath) {
   let checks = 0;
   const ok = (cond) => { assert.ok(cond); checks++; };
   ok(toHex(api.MIMIR_CURRENT_POINT_MODEL_HASH) === v.point_model_sha256);
-  ok(toHex(api.COLADA_CURRENT_POINT_POLICY_HASH) === v.colada_policy_sha256);
   const p = v.point, record = { slot: BigInt(p.slot), unixTs: BigInt(p.unix), priceX64: BigInt(p.price_x64), fingerprint: hex(p.fingerprint) };
   const state = { context: hex(p.context), sourceConfig: hex(p.source), planHash: hex(p.plan), sequence: BigInt(p.sequence), record };
   ok(toHex(api.computeMimirCurrentPointRecordDigest(state)) === p.record_digest);

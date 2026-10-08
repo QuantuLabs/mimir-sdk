@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Address } from "@solana/kit";
 import {
-  admitMimirTxV1Packet, coladaCompositeWitnessA2, mimirClassicCellSignature, mimirRecipeTupleKey, verifyMimirCuEvidenceA2, mimirCompositeCellSignature, mimirInstructionsSha256, mimirSortedJsonSha256, observeMimirAbi1Deployment, preflightColadaCreationA2,
-  prepareMimirStandalonePublication, verifyMimirAbi1Capability, type ColadaRealBuilderPayloadA2, type MimirCapabilityManifestV1,
+  admitMimirTxV1Packet, mimirCompositeWitnessA2, mimirClassicCellSignature, mimirRecipeTupleKey, verifyMimirCuEvidenceA2, mimirCompositeCellSignature, mimirInstructionsSha256, mimirSortedJsonSha256, observeMimirAbi1Deployment, preflightMimirConsumerAdmissionV1,
+  prepareMimirStandalonePublication, verifyMimirAbi1Capability, type MimirConsumerBudgetPayloadV1, type MimirCapabilityManifestV1,
 } from "../src/beta/abi1Release.js";
 import {
   buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirFusedRecipe, mimirCompositeExecutionLayout,
@@ -44,7 +44,7 @@ const manifestBase = (): MimirCapabilityManifestV1 => ({
   limits: { staticKeys: 64, targetMaxKeys: 54, bytes: 4096, outerInstructions: 64, cu: 1_400_000, reallocGrowth: 10_240 },
   recipes: [{ adapterType: 2, adapterVersion: 0, mode: 6, temporalKind: 0, externalWidth: 4, bindingWidth: 4, accountsBindingVersion: 1, bindingVariant: 0,
     clusterEnabled: true, exactElfCells: { init: "fused-phones-init", publish: "synthetic-n2-publish" } }],
-  coladaBudget: { schema: "colada-mimir-real-builder-a2-v1", sha256: "" },
+  consumerBudgets: [],
   bank: { runnerSha256: "1".repeat(64), candidateElfSha256: elfSha, cells: [
     { id: "fused-phones-init", fixtureSha256: PHONES_INIT_FIXTURE_SHA, action: "init", recipe: mimirRecipeTupleKey(cpmm), sourceCount: 3, converter: false,
       keys: 26, bytes: 1_973, instructions: 2, signers: 1, freeKeys: 38, cuBefore: null, cuAfter: 97_048, outputSha256: PHONES_POST_SEAL_SHA,
@@ -60,10 +60,11 @@ const manifestBase = (): MimirCapabilityManifestV1 => ({
   review: { daybreakMaxReportSha256: "9".repeat(64), ponytailReportSha256: "a".repeat(64) },
 });
 
-const PAYLOAD: ColadaRealBuilderPayloadA2 = { schema: "colada-mimir-real-builder-a2-v1", cluster_genesis_hash: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
-  mimir_program_id: PROGRAM, wrapper_program_id: key(950), matcher_program_id: key(951),
-  limits: { keys: 64, targetMaxKeys: 54, bytes: 4096, instructions: 64, cu: 1_400_000 }, cells: [] };
-const contractOf = async (payload: ColadaRealBuilderPayloadA2 = PAYLOAD) => {
+const CASES = ["Activate", "Open", "CloseFull", "Liquidate"] as const;
+const PAYLOAD: MimirConsumerBudgetPayloadV1 = { schema: "mimir-consumer-budget-a2-v1", consumer: "example-perps", cluster_genesis_hash: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+  mimir_program_id: PROGRAM, consumer_program_ids: [key(950), key(951)],
+  limits: { keys: 64, targetMaxKeys: 54, bytes: 4096, instructions: 64, cu: 1_400_000 }, cases: CASES, cells: [] };
+const contractOf = async (payload: MimirConsumerBudgetPayloadV1 = PAYLOAD) => {
   const sha = await mimirSortedJsonSha256(payload);
   return { contract: { contract_sha256: sha, payload }, sha };
 };
@@ -81,11 +82,11 @@ assert.deepEqual([observed.programDataAddress, observed.deploymentSlot, observed
 await throwsCode(observe(elf.length - 1 - [...elf].reverse().findIndex((b) => b !== 0)), /ELF length/);
 
 const { contract, sha: contractSha } = await contractOf();
-const manifest = { ...manifestBase(), coladaBudget: { ...manifestBase().coladaBudget, sha256: contractSha } };
+const manifest = { ...manifestBase(), consumerBudgets: [{ schema: "mimir-consumer-budget-a2-v1" as const, sha256: contractSha }] };
 const manifestSha = await mimirSortedJsonSha256(manifest);
 const verify = (m: MimirCapabilityManifestV1 = manifest, extra: Partial<Parameters<typeof verifyMimirAbi1Capability>[0]> = {}) =>
   verifyMimirAbi1Capability({ manifest: m, expectedManifestSha256: extra.expectedManifestSha256 ?? (m === manifest ? manifestSha : ""), observed,
-    coladaContractSha256: contractSha, recipes: [cpmm, cpmm, cpmm], packet: { action: "init", converterSourceCount: 0 }, ...extra });
+    consumerContractSha256: contractSha, recipes: [cpmm, cpmm, cpmm], packet: { action: "init", converterSourceCount: 0 }, ...extra });
 const capability = await verify();
 assert.equal(capability.manifestSha256, manifestSha);
 // Every identity/frozen-field mismatch fails closed.
@@ -123,7 +124,7 @@ await throwsCode(verify(manifest, { expectedManifestSha256: "0".repeat(64) }), /
   }
   assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, capability, recipes: [cpmm, cpmm], ...init }), /no measured init cell/);
 }
-await throwsCode(verify(manifest, { coladaContractSha256: "0".repeat(64) }), /Colada budget/);
+await throwsCode(verify(manifest, { consumerContractSha256: "0".repeat(64) }), /consumer budget/);
 
 // Exact Mimir producer: N2 CPMM tag 87, plus the tag-88 initializer for the same composite.
 const layout = mimirCompositeExecutionLayout([cpmm, cpmm], []);
@@ -168,36 +169,36 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
 {
   const cellId = mimirClassicCellSignature([cpmm, cpmm], 2);
   assert.equal(cellId, "classic:N2S0:2.0.m6.E4,2.0.m6.E4|");
-  const none = await preflightColadaCreationA2({ cell: cellId });
+  const none = await preflightMimirConsumerAdmissionV1({ cell: cellId });
   assert.deepEqual([none.admitted, none.rejection, none.contractSha256], [false, "UNKNOWN_CU", null]);
-  const unbanked = await preflightColadaCreationA2({ contract, pinnedContractSha256: contractSha, cell: cellId });
+  const unbanked = await preflightMimirConsumerAdmissionV1({ contract, contractSha256: contractSha, cell: cellId });
   assert.equal(unbanked.rejection, "UNKNOWN_CU");
   const cell = (action: "Activate" | "Open" | "CloseFull" | "Liquidate", over: object = {}) =>
-    ({ action, cell: cellId, keys: 50, bytes: 2_000, instructions: 8, signers: 2, cu: 400_000, status: "measured" as const, ...over });
+    ({ case: action, cell: cellId, keys: 50, bytes: 2_000, instructions: 8, signers: 2, cu: 400_000, status: "measured" as const, ...over });
   const banked = await contractOf({ ...PAYLOAD, cells: (["Activate", "Open", "CloseFull", "Liquidate"] as const).map((a) => cell(a)) });
   const views = { initializer: { payer: roles.payer, instructions: initializer, cu: 60_000 }, freshCreation: { payer: roles.payer, instructions: initializer, cu: 70_000 } };
-  const ok = await preflightColadaCreationA2({ contract: banked.contract, pinnedContractSha256: banked.sha, cell: cellId, ...views });
+  const ok = await preflightMimirConsumerAdmissionV1({ contract: banked.contract, contractSha256: banked.sha, cell: cellId, ...views });
   assert.deepEqual([ok.admitted, ok.ownerTargetMet, ok.contractSha256, ok.witness, ok.freshCreation!.cu], [true, true, banked.sha, null, 70_000]);
   // Each applicable setup view is mandatory; a composite cell also needs its five-role witness.
   for (const missing of ["initializer", "freshCreation"] as const) {
     const { [missing]: _, ...rest } = views;
-    assert.deepEqual((await preflightColadaCreationA2({ contract: banked.contract, pinnedContractSha256: banked.sha, cell: cellId, ...rest })).reasons, ["SETUP_VIEW_MISSING"]);
+    assert.deepEqual((await preflightMimirConsumerAdmissionV1({ contract: banked.contract, contractSha256: banked.sha, cell: cellId, ...rest })).reasons, ["SETUP_VIEW_MISSING"]);
   }
   const compositeCell = mimirCompositeCellSignature([cpmm, cpmm], 2);
   const compositeBanked = await contractOf({ ...PAYLOAD, cells: (["Activate", "Open", "CloseFull", "Liquidate"] as const).map((a) => ({ ...cell(a), cell: compositeCell })) });
-  const noWitness = await preflightColadaCreationA2({ contract: compositeBanked.contract, pinnedContractSha256: compositeBanked.sha, cell: compositeCell, ...views });
+  const noWitness = await preflightMimirConsumerAdmissionV1({ contract: compositeBanked.contract, contractSha256: compositeBanked.sha, cell: compositeCell, ...views });
   assert.deepEqual(noWitness.reasons, ["WITNESS_MISSING"]);
-  const withWitness = await preflightColadaCreationA2({ contract: compositeBanked.contract, pinnedContractSha256: compositeBanked.sha, cell: compositeCell,
+  const withWitness = await preflightMimirConsumerAdmissionV1({ contract: compositeBanked.contract, contractSha256: compositeBanked.sha, cell: compositeCell,
     ...views, witness: roles.witness });
   assert.deepEqual([withWitness.admitted, withWitness.witness], [true, roles.witness]);
   const [c0, c1, v0] = [key(200), key(201), key(300)].map((sourceConfig) => ({ sourceConfig }));
-  assert.equal(coladaCompositeWitnessA2([c0!, c1!], [v0!]), v0!.sourceConfig, "converter composite: converter SourceConfig0, never component0");
-  assert.equal(coladaCompositeWitnessA2([c0!, c1!], []), c0!.sourceConfig);
+  assert.equal(mimirCompositeWitnessA2([c0!, c1!], [v0!]), v0!.sourceConfig, "converter composite: converter SourceConfig0, never component0");
+  assert.equal(mimirCompositeWitnessA2([c0!, c1!], []), c0!.sourceConfig);
   const limited = await contractOf({ ...PAYLOAD, cells: [cell("Activate", { status: "KEY_LIMIT", cu: null, keys: 65 }), cell("Open", { keys: 55 }),
     cell("CloseFull", { status: "open", cu: null }), cell("Liquidate")] });
-  const no = await preflightColadaCreationA2({ contract: limited.contract, pinnedContractSha256: limited.sha, cell: cellId });
+  const no = await preflightMimirConsumerAdmissionV1({ contract: limited.contract, contractSha256: limited.sha, cell: cellId });
   assert.deepEqual(no.reasons, ["TRANSPORT_KEYS", "UNKNOWN_CU", "SETUP_VIEW_MISSING"]); assert.equal(no.ownerTargetMet, false);
-  await throwsCode(preflightColadaCreationA2({ contract: banked.contract, pinnedContractSha256: contractSha, cell: cellId }), /hash-pinned/);
+  await throwsCode(preflightMimirConsumerAdmissionV1({ contract: banked.contract, contractSha256: contractSha, cell: cellId }), /hash-pinned/);
 }
 
 // Exact-packet CU evidence: a simulation receipt over the exact compiled message, or a cell whose action, instruction hash and census match.
