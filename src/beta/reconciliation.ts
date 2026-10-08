@@ -304,8 +304,8 @@ function assertFinalizedMessageEnvelope(
 ): readonly Address[] {
   const loaded = transaction.meta.loadedAddresses;
   if (loaded.writable.length !== 0 || loaded.readonly.length !== 0) conflict("Transaction v1 cannot resolve loaded addresses");
-  const reviewed = assertMimirBetaReviewedMessageV1(parsed.messageBytes, reviewedStep, "RECONCILIATION_CONFLICT");
-  const resolved = [...reviewed.staticAccountKeys];
+  assertMimirBetaReviewedMessageV1(parsed.messageBytes, reviewedStep, "RECONCILIATION_CONFLICT");
+  const resolved = [...parsed.staticAccountKeys];
   if (!sameAddresses(resolved, transaction.resolvedAccountKeys) || new Set(resolved).size !== resolved.length) {
     conflict("resolved message account vector is inconsistent or duplicated");
   }

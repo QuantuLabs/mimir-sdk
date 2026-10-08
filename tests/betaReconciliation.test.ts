@@ -6,7 +6,7 @@ import { getAddressFromPublicKey } from "@solana/addresses";
 import { createSolanaRpcFromTransport, signature as kitSignature } from "@solana/kit";
 import { addressBytes, base64, bytesAddress, hex, sha256 } from "../src/beta/bytes.js";
 import { getCompiledTransactionMessageDecoder, getCompiledTransactionMessageEncoder } from "@solana/transaction-messages";
-import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
+import { assertMimirBetaReviewedMessageV1, compileMimirBetaTransactionV1, mimirBetaReviewedMessageOfWalletV1 } from "../src/beta/transactionV1.js";
 import {
   assertMimirBetaNativeRefreshTrios,
   fingerprintMimirBetaAccount,
@@ -158,32 +158,102 @@ const budgetData = (message: BudgetCompiled, index: number, ixData: Uint8Array):
   instructionPayloads: message.instructionPayloads.map((payload, at) => at === index ? { ...payload, instructionData: ixData } : payload) });
 const budgetConfig = (message: BudgetCompiled): BudgetCompiled => ({ ...message,
   configValues: message.configValues.map((value, at) => at === message.configValues.length - 2 ? { kind: "u32", value: 200_000 } : value) });
-const budgetCases: Array<[string, Uint8Array]> = [
-  ["CB disc-3 data", budgetRewrite((message) => budgetData(message, 1, Uint8Array.of(3, 9, 0, 0, 0, 0, 0, 0, 0)))],
-  ["CB disc-2 data", budgetRewrite((message) => budgetData(message, 0, Uint8Array.of(2, 0x20, 0xa1, 0x07, 0)))],
+const insertBudget = (message: BudgetCompiled, data: Uint8Array): BudgetCompiled => {
+  const present = message.staticAccounts.indexOf(computeBudget);
+  const staticAccounts = present >= 0 ? message.staticAccounts : [...message.staticAccounts, computeBudget];
+  return { ...message, staticAccounts, numStaticAccounts: staticAccounts.length, numInstructions: message.numInstructions + 1,
+    header: present >= 0 ? message.header : { ...message.header, numReadonlyNonSignerAccounts: message.header.numReadonlyNonSignerAccounts + 1 },
+    instructionHeaders: [{ programAccountIndex: staticAccounts.indexOf(computeBudget), numInstructionAccounts: 0, numInstructionDataBytes: data.length },
+      ...message.instructionHeaders], instructionPayloads: [{ instructionAccountIndices: [], instructionData: data }, ...message.instructionPayloads] };
+};
+const preparedOf = async (tx: typeof budgeted) => {
+  const base: MimirBetaCreationReviewV1 = { ...reviewBase, requiredSigners: tx.requiredSigners,
+    instructions: await Promise.all(tx.instructions.map(async (instruction) => ({ programAddress: instruction.programAddress,
+      accounts: instruction.accounts, dataBase64: base64(instruction.data), dataSha256: hex(await sha256(instruction.data)) }))),
+    messageHash: tx.messageHash, packet: tx.packet };
+  return { step, transaction: tx, review: base, ...await createReviewHash(base) };
+};
+const r4Hash = bs58.encode(Uint8Array.from({ length: 32 }, () => 4));
+const r4Program = { programAddress: programId, accounts: [{ address: stateAddress, isSigner: false, isWritable: true }], data: Uint8Array.of(7) };
+const r4Compile = (instructions: (typeof r4Program)[], priorityFeeLamports?: bigint) => compileMimirBetaTransactionV1({
+  feePayer: payer, recentBlockhash: r4Hash, lastValidBlockHeight: 50n, instructions, ...(priorityFeeLamports === undefined ? {} : { priorityFeeLamports }) });
+const cuReviewed = await r4Compile([{ programAddress: computeBudget, accounts: [], data: Uint8Array.of(2, 0x40, 0x0d, 0x03, 0) }, r4Program]);
+const cuPrepared = await preparedOf(cuReviewed);
+const pricedPrepared = await preparedOf(await r4Compile([r4Program], 20_000n));
+const reEncode = (bytes: Uint8Array, mutate: (message: BudgetCompiled) => BudgetCompiled) => new Uint8Array(getCompiledTransactionMessageEncoder().encode(
+  mutate(getCompiledTransactionMessageDecoder().decode(bytes) as BudgetCompiled)));
+const removedCbAndKey = reEncode((await r4Compile([r4Program], 7n)).serializedMessage, (message) => ({ ...message,
+  configValues: message.configValues.map((value, index) => index === 1 ? { kind: "u32", value: 200_000 } : value) as never }));
+const dropFirstIx = (message: BudgetCompiled): BudgetCompiled => ({ ...message, numInstructions: message.numInstructions - 1,
+  instructionHeaders: message.instructionHeaders.slice(1), instructionPayloads: message.instructionPayloads.slice(1) });
+const plainRewrite = (mutate: (message: BudgetCompiled) => BudgetCompiled) => new Uint8Array(getCompiledTransactionMessageEncoder().encode(
+  mutate(getCompiledTransactionMessageDecoder().decode(transaction.serializedMessage) as BudgetCompiled)));
+const cuPrice = Uint8Array.of(3, 9, 0, 0, 0, 0, 0, 0, 0);
+const cuLimit = Uint8Array.of(2, 0x20, 0xa1, 0x07, 0);
+const r5Reviewed = await r4Compile([r4Program, { programAddress: programId,
+  accounts: [{ address: bytesAddress(Uint8Array.from({ length: 32 }, () => 77)), isSigner: false, isWritable: false }], data: Uint8Array.of(9) } as never]);
+const r5Prepared = await preparedOf(r5Reviewed);
+const insertCbAt = (message: BudgetCompiled, data: Uint8Array, ixAt: number, keyAt: number): BudgetCompiled => {
+  const present = message.staticAccounts.indexOf(computeBudget);
+  const at = message.staticAccounts.length - message.header.numReadonlyNonSignerAccounts + keyAt;
+  const staticAccounts = present >= 0 ? message.staticAccounts : [...message.staticAccounts.slice(0, at), computeBudget, ...message.staticAccounts.slice(at)];
+  const remap = (index: number) => staticAccounts.indexOf(message.staticAccounts[index]!);
+  const headers = message.instructionHeaders.map((h) => ({ ...h, programAccountIndex: remap(h.programAccountIndex) }));
+  const payloads = message.instructionPayloads.map((p) => ({ ...p, instructionAccountIndices: p.instructionAccountIndices.map(remap) }));
+  headers.splice(ixAt, 0, { programAccountIndex: staticAccounts.indexOf(computeBudget), numInstructionAccounts: 0, numInstructionDataBytes: data.length });
+  payloads.splice(ixAt, 0, { instructionAccountIndices: [], instructionData: data });
+  return { ...message, staticAccounts, numStaticAccounts: staticAccounts.length, numInstructions: message.numInstructions + 1,
+    header: present >= 0 ? message.header : { ...message.header, numReadonlyNonSignerAccounts: message.header.numReadonlyNonSignerAccounts + 1 },
+    instructionHeaders: headers, instructionPayloads: payloads };
+};
+const budgetCases: Array<[string, Uint8Array, typeof budgetedPrepared]> = [
+  ["insert CB disc-3 + key", plainRewrite((message) => insertBudget(message, cuPrice)), preparedStep],
+  ["insert CB disc-2 + key", plainRewrite((message) => insertBudget(message, cuLimit)), preparedStep],
+  ["insert both CB + key + config", plainRewrite((message) => budgetConfig(insertBudget(insertBudget(message, cuPrice), cuLimit))), preparedStep],
+  ["insert CB into budgeted + data", budgetRewrite((message) => insertBudget(budgetData(message, 0, cuLimit), cuPrice)), budgetedPrepared],
+  ["CB disc-3 data", budgetRewrite((message) => budgetData(message, 1, Uint8Array.of(3, 9, 0, 0, 0, 0, 0, 0, 0))), budgetedPrepared],
+  ["CB disc-2 data", budgetRewrite((message) => budgetData(message, 0, Uint8Array.of(2, 0x20, 0xa1, 0x07, 0))), budgetedPrepared],
   ["config + CB data", budgetRewrite((message) => budgetConfig(budgetData(budgetData(message, 0, Uint8Array.of(2, 0x20, 0xa1, 0x07, 0)),
-    1, Uint8Array.of(3, 9, 0, 0, 0, 0, 0, 0, 0))))],
+    1, Uint8Array.of(3, 9, 0, 0, 0, 0, 0, 0, 0)))), budgetedPrepared],
+  ["remove CB disc-2 + key, config CU limit + fee", removedCbAndKey, cuPrepared],
+  ["remove CB disc-2, keep key", reEncode(cuReviewed.serializedMessage, dropFirstIx), cuPrepared],
+  ["remove CB disc-2, insert disc-3", reEncode(cuReviewed.serializedMessage, (message) => insertBudget(dropFirstIx(message), cuPrice)), cuPrepared],
+  ["insert CB between non-fee", reEncode(r5Reviewed.serializedMessage, (message) => insertCbAt(message, cuPrice, 1, 0)), r5Prepared],
+  ["CB key in readonly middle", reEncode(r5Reviewed.serializedMessage, (message) => insertCbAt(message, cuPrice, 0, 1)), r5Prepared],
+  ["two inserted disc-3", reEncode(r5Reviewed.serializedMessage, (message) => insertCbAt(insertCbAt(message, cuPrice, 2, 1), Uint8Array.of(3, 4, 0, 0, 0, 0, 0, 0, 0), 0, 0)), r5Prepared],
+  ["priced review, wallet changes fee", (await r4Compile([r4Program], 280_000n)).serializedMessage, pricedPrepared],
 ];
-for (const [label, budgetMessage] of budgetCases) {
-  assert.notDeepEqual(budgetMessage, budgeted.serializedMessage, label);
+for (const [label, budgetMessage, prepared] of budgetCases) {
+  assert.notDeepEqual(budgetMessage, prepared.transaction.serializedMessage, label);
   const sigBytes = new Uint8Array(await webcrypto.subtle.sign("Ed25519", payerKeys.privateKey, budgetMessage));
   const sig = bs58.encode(sigBytes);
-  const budgetReceipt = createMimirBetaStageReceipt({ preparedStep: budgetedPrepared, signature: sig, attempt: 1, retryOfSignature: null,
+  const budgetReceipt = createMimirBetaStageReceipt({ preparedStep: prepared, signature: sig, attempt: 1, retryOfSignature: null,
     signedMessage: budgetMessage });
   assert.equal(budgetReceipt.messageHash, hex(await sha256(budgetMessage)), label);
   await authenticateMimirBetaReviewedStep(budgetReceipt);
   const signed = Uint8Array.from([...budgetMessage, ...sigBytes]);
-  const count = budgeted.packet.accountCount;
+  const count = getCompiledTransactionMessageDecoder().decode(budgetMessage).staticAccounts.length;
   const preBalances: number[] = Array.from({ length: count }, (_, index) => index === 0 ? 100 : index === 1 ? 5 : 1);
   const postBalances = [...preBalances]; postBalances[0] = 99;
   const budgetFinalized = decodeMimirBetaFinalizedTransactionResponse(sig, { ...rawResponse(null),
     transaction: [base64(signed), "base64"], meta: { ...rawResponse(null).meta, preBalances, postBalances } });
   assert(budgetFinalized, label);
-  const budgetProven = await verifyMimirBetaFinalizedReceiptEvidence({ receipt: budgetReceipt, preparedStep: budgetedPrepared,
+  const budgetProven = await verifyMimirBetaFinalizedReceiptEvidence({ receipt: budgetReceipt, preparedStep: prepared,
     transaction: budgetFinalized, postAccounts: { slot: 11n, addresses: [stateAddress], value: [stateAccount] } });
   assert.equal(budgetProven.state, "finalized", label);
   assert.equal(budgetProven.messageHash, budgetReceipt.messageHash, label);
 }
+
+// Rejected: removing CB plus any non-fee byte, and a review whose recompiled bytes do not hash to messageHash.
+const removedCbNonFee = removedCbAndKey.slice(); removedCbNonFee[removedCbNonFee.length - 1] ^= 1;
+assert.throws(() => createMimirBetaStageReceipt({ preparedStep: cuPrepared, signature: walletSignature, attempt: 1, retryOfSignature: null,
+  signedMessage: removedCbNonFee }), (error: unknown) => (error as { code?: string }).code === "RECEIPT_MISMATCH");
+assert.throws(() => mimirBetaReviewedMessageOfWalletV1(removedCbAndKey, { ...cuPrepared.review, messageHash: "0".repeat(64) }),
+  /reconstructed message differs/);
+assert.throws(() => assertMimirBetaReviewedMessageV1(removedCbAndKey, { ...cuPrepared, review: { ...cuPrepared.review, messageHash: "0".repeat(64) } } as never),
+  (error: unknown) => (error as { code?: string }).code === "RECEIPT_MISMATCH");
+assert.throws(() => mimirBetaReviewedMessageOfWalletV1(removedCbAndKey, { ...cuPrepared.review, packet: pricedPrepared.review.packet }),
+  /reconstructed message differs/);
 
 const failedTransaction = decodeMimirBetaFinalizedTransactionResponse(signature, rawResponse({ InstructionError: [0, "Custom"] }));
 assert(failedTransaction);
@@ -677,7 +747,7 @@ const locallyReadonlyIdentityReview: MimirBetaCreationReviewV1 = {
 await assert.rejects(() => classicActivation.verify(new Map(), {
   receiptOnly: true,
   review: locallyReadonlyIdentityReview,
-}), /global account roles differ/, "raw global writable role must equal the reviewed transaction-wide union");
+}), /global account roles differ|reviewed-step authority invalid/, "raw global writable role must equal the reviewed transaction-wide union");
 
 const changedClassicWrites = classicActivation.writes.map((write) => write.address === classicFeed.address && write.proof.kind === "account" && write.proof.after.exists ? {
   ...write, proof: { ...write.proof, after: { ...write.proof.after, lamports: write.proof.after.lamports + 1n } },

@@ -12,6 +12,7 @@ import {
   MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS,
   compileMimirBetaTransactionV1,
   isMimirBetaFeeOnlyWalletRewriteV1,
+  mimirBetaReviewedMessageOfWalletV1,
   partiallySignMimirBetaTransactionV1,
   verifyMimirBetaWalletSignedTransactionV1,
 } from "../src/beta/transactionV1.js";
@@ -670,12 +671,37 @@ const withPriorityFee = await compileMimirBetaTransactionV1({
 });
 const ixData = (message: CompiledV1, index: number, data: Uint8Array): CompiledV1 => ({ ...message,
   instructionPayloads: message.instructionPayloads.map((payload, at) => at === index ? { ...payload, instructionData: data } : payload) });
+const insertIx = (message: CompiledV1, program: Address, data: Uint8Array, accounts: number[] = [], writable = false): CompiledV1 => {
+  const present = message.staticAccounts.indexOf(program);
+  const staticAccounts = present >= 0 ? message.staticAccounts : writable
+    ? [...message.staticAccounts.slice(0, message.staticAccounts.length - message.header.numReadonlyNonSignerAccounts), program,
+      ...message.staticAccounts.slice(message.staticAccounts.length - message.header.numReadonlyNonSignerAccounts)]
+    : [...message.staticAccounts, program];
+  const remap = (index: number) => staticAccounts.indexOf(message.staticAccounts[index]!);
+  return { ...message, staticAccounts, numStaticAccounts: staticAccounts.length, numInstructions: message.numInstructions + 1,
+    header: present >= 0 || writable ? message.header : { ...message.header, numReadonlyNonSignerAccounts: message.header.numReadonlyNonSignerAccounts + 1 },
+    instructionHeaders: [{ programAccountIndex: staticAccounts.indexOf(program), numInstructionAccounts: accounts.length, numInstructionDataBytes: data.length },
+      ...message.instructionHeaders.map((header) => ({ ...header, programAccountIndex: remap(header.programAccountIndex) }))],
+    instructionPayloads: [{ instructionAccountIndices: accounts, instructionData: data },
+      ...message.instructionPayloads.map((payload) => ({ ...payload, instructionAccountIndices: payload.instructionAccountIndices.map(remap) }))] };
+};
+const cuPrice = Uint8Array.of(3, 5, 0, 0, 0, 0, 0, 0, 0);
+const cuLimit = Uint8Array.of(2, 0x20, 0xa1, 0x07, 0);
 const accepted: Array<[string, typeof transaction, Uint8Array]> = [
   ["config priority fee", transaction, withPriorityFee.serializedMessage],
   ["config CU limit", transaction, rewrite(transaction.serializedMessage, (message) => ({ ...message,
     configValues: message.configValues.map((value, at) => at === message.configValues.length - 2 ? { kind: "u32", value: 200_000 } : value) }))],
   ["CB disc-3 data", budgeted, rewrite(budgeted.serializedMessage, (message) => ixData(message, 1, Uint8Array.of(3, 2, 0, 0, 0, 0, 0, 0, 0)))],
   ["CB disc-2 data", budgeted, rewrite(budgeted.serializedMessage, (message) => ixData(message, 0, Uint8Array.of(2, 0x20, 0xa1, 0x07, 0)))],
+  // Formerly rejected in r2: inserting account-free CB 2/3 instructions plus the readonly CB key is fee-only (Colada rule).
+  ["insert CB disc-3 + key", transaction, rewrite(transaction.serializedMessage, (message) => insertIx(message, computeBudget, cuPrice))],
+  ["insert CB disc-2 + key", transaction, rewrite(transaction.serializedMessage, (message) => insertIx(message, computeBudget, cuLimit))],
+  ["insert both CB + key", transaction, rewrite(transaction.serializedMessage, (message) => insertIx(insertIx(message, computeBudget, cuPrice), computeBudget, cuLimit))],
+  ["insert CB + config", transaction, rewrite(withPriorityFee.serializedMessage, (message) => insertIx(message, computeBudget, cuPrice))],
+  ["insert CB into budgeted + data", budgeted, rewrite(budgeted.serializedMessage, (message) => insertIx(ixData(message, 0, cuLimit), computeBudget, cuPrice))],
+  // Colada's view ignores fee-shaped CB instructions on both sides, so dropping one is also fee-only.
+  ["removed CB instruction", budgeted, rewrite(budgeted.serializedMessage, (message) => ({ ...message, numInstructions: message.numInstructions - 1,
+    instructionHeaders: message.instructionHeaders.slice(1), instructionPayloads: message.instructionPayloads.slice(1) }))],
 ];
 for (const [label, reviewed, walletMessage] of accepted) {
   assert.notDeepEqual(walletMessage, reviewed.serializedMessage, label);
@@ -690,7 +716,115 @@ for (const [label, reviewed, walletMessage] of accepted) {
   assert.equal(result.signatures.length, 2, label);
 }
 
+const multi = await compileMimirBetaTransactionV1({
+  feePayer: wallet, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 50n,
+  instructions: [
+    { programAddress: program, accounts: [
+      { address: wallet, isSigner: true, isWritable: true }, { address: asset, isSigner: true, isWritable: true },
+      { address: addr(11), isSigner: false, isWritable: false },
+    ], data: Uint8Array.of(7) },
+    { programAddress: program, accounts: [{ address: addr(14), isSigner: false, isWritable: false }], data: Uint8Array.of(9) },
+  ],
+});
+// Inserts an account-free CB instruction at instruction position `ixAt`, adding the CB key at readonly slot `keyAt` when absent.
+const insertCbAt = (message: CompiledV1, data: Uint8Array, ixAt: number, keyAt: number, role: "r" | "w" | "s" = "r"): CompiledV1 => {
+  const present = message.staticAccounts.indexOf(computeBudget);
+  const readonlyStart = message.staticAccounts.length - message.header.numReadonlyNonSignerAccounts;
+  const at = role === "s" ? 0 : role === "w" ? readonlyStart : readonlyStart + keyAt;
+  const staticAccounts = present >= 0 ? message.staticAccounts
+    : [...message.staticAccounts.slice(0, at), computeBudget, ...message.staticAccounts.slice(at)];
+  const remap = (index: number) => staticAccounts.indexOf(message.staticAccounts[index]!);
+  const header = present >= 0 ? message.header : role === "r"
+    ? { ...message.header, numReadonlyNonSignerAccounts: message.header.numReadonlyNonSignerAccounts + 1 }
+    : role === "s" ? { ...message.header, numSignerAccounts: message.header.numSignerAccounts + 1 } : message.header;
+  const headers = message.instructionHeaders.map((h) => ({ ...h, programAccountIndex: remap(h.programAccountIndex) }));
+  const payloads = message.instructionPayloads.map((p) => ({ ...p, instructionAccountIndices: p.instructionAccountIndices.map(remap) }));
+  headers.splice(ixAt, 0, { programAccountIndex: staticAccounts.indexOf(computeBudget), numInstructionAccounts: 0, numInstructionDataBytes: data.length });
+  payloads.splice(ixAt, 0, { instructionAccountIndices: [], instructionData: data });
+  return { ...message, staticAccounts, numStaticAccounts: staticAccounts.length, numInstructions: message.numInstructions + 1,
+    header, instructionHeaders: headers, instructionPayloads: payloads };
+};
+const multiRewrite = (mutate: (message: CompiledV1) => CompiledV1) => rewrite(multi.serializedMessage, mutate);
+const positional: Array<[string, Uint8Array]> = [
+  ["insert CB before non-fee", multiRewrite((m) => insertCbAt(m, cuPrice, 0, 1))],
+  ["insert CB between non-fee", multiRewrite((m) => insertCbAt(m, cuPrice, 1, 1))],
+  ["insert CB after non-fee", multiRewrite((m) => insertCbAt(m, cuPrice, 2, 1))],
+  ["CB key at readonly head", multiRewrite((m) => insertCbAt(m, cuPrice, 0, 0))],
+  ["CB key at readonly middle", multiRewrite((m) => insertCbAt(m, cuPrice, 0, 1))],
+  ["CB key at readonly tail", multiRewrite((m) => insertCbAt(m, cuPrice, 0, 3))],
+  ["two inserted disc-2", multiRewrite((m) => insertCbAt(insertCbAt(m, cuLimit, 0, 2), Uint8Array.of(2, 0x10, 0, 0, 0), 2, 0))],
+  ["two inserted disc-3", multiRewrite((m) => insertCbAt(insertCbAt(m, cuPrice, 1, 2), Uint8Array.of(3, 7, 0, 0, 0, 0, 0, 0, 0), 3, 0))],
+];
+for (const [label, walletMessage] of positional) {
+  assert.equal(isMimirBetaFeeOnlyWalletRewriteV1(multi.serializedMessage, walletMessage), true, label);
+  const assetPartialSig = await partiallySignMimirBetaTransactionV1({ transaction: multi, signerAddress: asset, keyPair: assetKeyPair });
+  const result = await verifyMimirBetaWalletSignedTransactionV1({ transaction: multi, walletAddress: wallet,
+    walletSignedTransaction: await walletOnly(walletMessage), preservedSignatures: [assetPartialSig.signature],
+    localSigners: [{ address: asset, keyPair: assetKeyPair }] });
+  assert.deepEqual(result.serializedMessage, walletMessage, label);
+}
+const keyIndex = (bytes: Uint8Array) => (getCompiledTransactionMessageDecoder().decode(bytes) as CompiledV1).staticAccounts.indexOf(computeBudget);
+assert.deepEqual(positional.slice(3, 6).map(([, bytes]) => keyIndex(bytes)), [2, 3, 5]);
+const multiRejected: Array<[string, Uint8Array]> = [
+  ["signer inserted CB key", multiRewrite((m) => insertCbAt(m, cuPrice, 0, 0, "s"))],
+  ["writable inserted CB key (multi)", multiRewrite((m) => insertCbAt(m, cuPrice, 0, 0, "w"))],
+  ["duplicate inserted CB keys", multiRewrite((m) => { const once = insertCbAt(m, cuPrice, 0, 0);
+    return { ...once, staticAccounts: [...once.staticAccounts, computeBudget], numStaticAccounts: once.numStaticAccounts + 1,
+      header: { ...once.header, numReadonlyNonSignerAccounts: once.header.numReadonlyNonSignerAccounts + 1 } }; })],
+  ["duplicate non-CB key", multiRewrite((m) => ({ ...m, staticAccounts: [...m.staticAccounts, addr(11)], numStaticAccounts: m.numStaticAccounts + 1,
+    header: { ...m.header, numReadonlyNonSignerAccounts: m.header.numReadonlyNonSignerAccounts + 1 } }))],
+];
+for (const [label, walletMessage] of multiRejected) {
+  assert.equal(isMimirBetaFeeOnlyWalletRewriteV1(multi.serializedMessage, walletMessage), false, label);
+  let walletSigned: Uint8Array;
+  try { walletSigned = await walletOnly(walletMessage); } catch { continue; }
+  await assert.rejects(() => verifyMimirBetaWalletSignedTransactionV1({ transaction: multi, walletAddress: wallet,
+    walletSignedTransaction: walletSigned, preservedSignatures: [], localSigners: [{ address: asset, keyPair: assetKeyPair }] }), label);
+}
+assert.throws(() => mimirBetaReviewedMessageOfWalletV1(multiRejected[2]![1], { requiredSigners: multi.requiredSigners,
+  instructions: [], packet: multi.packet, messageHash: multi.messageHash }), /Duplicate static account keys/);
+// Caps on the wallet message itself: a 64-account review plus one inserted CB key is 65 accounts.
+const wide = await compileMimirBetaTransactionV1({
+  feePayer: wallet, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 50n,
+  instructions: [{ programAddress: program, accounts: [
+    { address: wallet, isSigner: true, isWritable: true }, { address: asset, isSigner: true, isWritable: true },
+    ...Array.from({ length: 61 }, (_, index) => ({ address: addr(100 + index), isSigner: false, isWritable: false })),
+  ], data: Uint8Array.of(7) }],
+});
+assert.equal(wide.packet.accountCount, 64);
+const wide65 = rewrite(wide.serializedMessage, (m) => insertCbAt(m, cuPrice, 0, 0));
+assert.equal(isMimirBetaFeeOnlyWalletRewriteV1(wide.serializedMessage, wide65), false);
+await assert.rejects(async () => verifyMimirBetaWalletSignedTransactionV1({ transaction: wide, walletAddress: wallet,
+  walletSignedTransaction: await walletOnly(wide65), preservedSignatures: [], localSigners: [{ address: asset, keyPair: assetKeyPair }] }),
+code("TRANSACTION_TOO_LARGE"));
+const big = await compileMimirBetaTransactionV1({
+  feePayer: wallet, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 50n,
+  instructions: [{ programAddress: program, accounts: [
+    { address: wallet, isSigner: true, isWritable: true }, { address: asset, isSigner: true, isWritable: true }],
+  data: Uint8Array.from({ length: 3_700 }, () => 1) }],
+});
+const bigOver = Array.from({ length: 30 }).reduce<Uint8Array>((bytes) => rewrite(bytes, (m) => insertCbAt(m, cuPrice, 0, 0)), big.serializedMessage);
+assert.ok(big.serializedTransaction.length <= 4_096 && bigOver.length > 4_096, `${big.serializedTransaction.length} ${bigOver.length}`);
+assert.equal(isMimirBetaFeeOnlyWalletRewriteV1(big.serializedMessage, bigOver), false);
+await assert.rejects(async () => verifyMimirBetaWalletSignedTransactionV1({ transaction: big, walletAddress: wallet,
+  walletSignedTransaction: await walletOnly(bigOver), preservedSignatures: [], localSigners: [{ address: asset, keyPair: assetKeyPair }] }),
+code("TRANSACTION_TOO_LARGE"));
+// The same 30 insertions under the cap are fee-only, so only the size cap rejects them above.
+const bigUnder = Array.from({ length: 30 }).reduce<Uint8Array>((bytes) => rewrite(bytes, (m) => insertCbAt(m, cuPrice, 0, 0)), multi.serializedMessage);
+assert.equal(isMimirBetaFeeOnlyWalletRewriteV1(multi.serializedMessage, bigUnder), true);
+
 const budgetedMessage = budgeted.serializedMessage;
+const twoPrograms = await compileMimirBetaTransactionV1({
+  feePayer: wallet, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 50n,
+  instructions: [
+    { programAddress: computeBudget, accounts: [], data: Uint8Array.of(3, 1, 0, 0, 0, 0, 0, 0, 0) },
+    { programAddress: program, accounts: [
+      { address: wallet, isSigner: true, isWritable: true }, { address: asset, isSigner: true, isWritable: true },
+    ], data: Uint8Array.of(7) },
+    { programAddress: program, accounts: [{ address: addr(10), isSigner: false, isWritable: true }], data: Uint8Array.of(9) },
+  ],
+});
+const swap = <T>(items: readonly T[]) => [items[0]!, items[2]!, items[1]!];
 const rejected: Array<[string, Uint8Array]> = [
   ["blockhash", rewrite(budgetedMessage, (message) => ({ ...message, lifetimeToken: "22222222222222222222222222222222" as never }))],
   ["fee payer", rewrite(budgetedMessage, (message) => ({ ...message, staticAccounts: [addr(12), ...message.staticAccounts.slice(1)] }))],
@@ -708,21 +842,30 @@ const rejected: Array<[string, Uint8Array]> = [
     instructionHeaders: [...message.instructionHeaders, message.instructionHeaders[2]!],
     instructionPayloads: [...message.instructionPayloads, message.instructionPayloads[2]!] }))],
   ["removed instruction", rewrite(budgetedMessage, (message) => ({ ...message, numInstructions: message.numInstructions - 1,
-    instructionHeaders: message.instructionHeaders.slice(1), instructionPayloads: message.instructionPayloads.slice(1) }))],
+    instructionHeaders: message.instructionHeaders.slice(0, 2), instructionPayloads: message.instructionPayloads.slice(0, 2) }))],
+  ["inserted non-CB instruction", rewrite(budgetedMessage, (message) => insertIx(message, addr(11), cuPrice))],
+  ["inserted CB with accounts", rewrite(budgetedMessage, (message) => insertIx(message, computeBudget, cuPrice, [0]))],
+  ["inserted CB disc 0", rewrite(budgetedMessage, (message) => insertIx(message, computeBudget, Uint8Array.of(0, 1, 0, 0, 0)))],
+  ["inserted CB disc 1", rewrite(budgetedMessage, (message) => insertIx(message, computeBudget, Uint8Array.of(1, 1, 0, 0, 0)))],
+  ["inserted CB disc 4", rewrite(budgetedMessage, (message) => insertIx(message, computeBudget, Uint8Array.of(4, 1, 0, 0, 0)))],
+  ["inserted CB disc-3 short", rewrite(budgetedMessage, (message) => insertIx(message, computeBudget, Uint8Array.of(3, 1, 0, 0, 0)))],
+  ["inserted CB disc-2 long", rewrite(budgetedMessage, (message) => insertIx(message, computeBudget, Uint8Array.of(2, 5, 0, 0, 0, 0, 0, 0, 0)))],
+  ["extra non-CB key", rewrite(budgetedMessage, (message) => ({ ...message, staticAccounts: [...message.staticAccounts, addr(13)],
+    numStaticAccounts: message.numStaticAccounts + 1, header: { ...message.header, numReadonlyNonSignerAccounts: message.header.numReadonlyNonSignerAccounts + 1 } }))],
+  ["signer order", rewrite(budgetedMessage, (message) => {
+    const accounts = [...message.staticAccounts]; [accounts[0], accounts[1]] = [accounts[1]!, accounts[0]!];
+    return { ...message, staticAccounts: accounts };
+  })],
   ["CB with accounts", rewrite(budgetedMessage, (message) => ({ ...message, instructionPayloads: message.instructionPayloads.map((payload, at) =>
     at === 1 ? { ...payload, instructionAccountIndices: [0] } : payload) }))],
   ["CB disc 1", rewrite(budgetedMessage, (message) => ixData(message, 1, Uint8Array.of(1, 2, 0, 0, 0, 0, 0, 0, 0)))],
   ["CB disc 4", rewrite(budgetedMessage, (message) => ixData(message, 0, Uint8Array.of(4, 0x20, 0xa1, 0x07, 0)))],
-  ["new CB program key", await compileMimirBetaTransactionV1({ feePayer: wallet, recentBlockhash: "11111111111111111111111111111111",
-    lastValidBlockHeight: 50n, instructions: [
-      { programAddress: computeBudget, accounts: [], data: Uint8Array.of(3, 1, 0, 0, 0, 0, 0, 0, 0) },
-      { programAddress: program, accounts: [
-        { address: wallet, isSigner: true, isWritable: true }, { address: asset, isSigner: true, isWritable: true },
-      ], data: Uint8Array.of(7) }] }).then((built) => built.serializedMessage)],
-  ["instruction reorder", rewrite(budgetedMessage, (message) => ({ ...message,
-    instructionHeaders: [message.instructionHeaders[2]!, ...message.instructionHeaders.slice(0, 2)],
-    instructionPayloads: [message.instructionPayloads[2]!, ...message.instructionPayloads.slice(0, 2)] }))],
-  ["programAccountIndex", rewrite(budgetedMessage, (message) => ({ ...message, instructionHeaders: message.instructionHeaders.map((header, at) =>
+  ["writable inserted CB key", rewrite(transaction.serializedMessage, (message) => insertIx(message, computeBudget, cuPrice, [], true))],
+  ["inserted CB + reordered", rewrite(twoPrograms.serializedMessage, (message) => insertIx({ ...message,
+    instructionHeaders: swap(message.instructionHeaders), instructionPayloads: swap(message.instructionPayloads) }, computeBudget, cuLimit))],
+  ["instruction order", rewrite(twoPrograms.serializedMessage, (message) => ({ ...message,
+    instructionHeaders: swap(message.instructionHeaders), instructionPayloads: swap(message.instructionPayloads) }))],
+  ["program account index", rewrite(budgetedMessage, (message) => ({ ...message, instructionHeaders: message.instructionHeaders.map((header, at) =>
     at === 2 ? { ...header, programAccountIndex: message.staticAccounts.indexOf(addr(11)) } : header) }))],
   ["trailing bytes", Uint8Array.from([...budgetedMessage, 0])],
   ["non-canonical encoding", rewrite(budgetedMessage, (message) => ({ ...message, numInstructions: message.numInstructions + 1 }))],
@@ -732,7 +875,7 @@ const rejected: Array<[string, Uint8Array]> = [
     configValues: message.configValues.slice(0, -1) }))],
 ];
 for (const [label, walletMessage] of rejected) {
-  const reviewed = label === "new CB program key" ? transaction : budgeted;
+  const reviewed = label === "writable inserted CB key" ? transaction : label === "instruction order" || label === "inserted CB + reordered" ? twoPrograms : budgeted;
   assert.equal(isMimirBetaFeeOnlyWalletRewriteV1(reviewed.serializedMessage, walletMessage), false, label);
   let walletSigned: Uint8Array;
   try { walletSigned = await walletOnly(walletMessage); } catch { continue; }

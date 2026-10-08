@@ -16,6 +16,7 @@ import {
   partiallySignTransaction,
   type Transaction,
 } from "@solana/transactions";
+import { sha256 as sha256Sync } from "@noble/hashes/sha2.js";
 import bs58 from "bs58";
 import { bytesEqual, fromBase64, hex, sha256 } from "./bytes.js";
 import { betaError, type MimirBetaErrorCode } from "./errors.js";
@@ -66,7 +67,7 @@ export function assertMimirBetaReviewedMessageV1(
     return reviewedMessageError(errorCode, "message is not strict message-first Transaction v1 bytes");
   }
   let reviewedBytes: Uint8Array;
-  try { reviewedBytes = mimirBetaReviewedMessageOfWalletV1(messageBytes, reviewedStep.review.instructions, reviewedStep.review.packet.config); }
+  try { reviewedBytes = mimirBetaReviewedMessageOfWalletV1(messageBytes, reviewedStep.review); }
   catch { return reviewedMessageError(errorCode, "Transaction v1 message is malformed"); }
   if (!isMimirBetaFeeOnlyWalletRewriteV1(reviewedBytes, messageBytes)) return reviewedMessageError(errorCode, "wallet message is not a fee-only rewrite of the review");
   const message = decodeStrictV1Message(reviewedBytes);
@@ -140,13 +141,16 @@ function decodeStrictV1Message(messageBytes: Uint8Array): CompiledV1Message {
   if (!bytesEqual(new Uint8Array(getCompiledTransactionMessageEncoder().encode(message)), messageBytes)) {
     throw new Error("Transaction v1 message bytes are not canonical");
   }
+  if (new Set(message.staticAccounts).size !== message.staticAccounts.length) throw new Error("Duplicate static account keys");
+  assertCaps(message.staticAccounts.length, message.instructionHeaders.length, message.header.numSignerAccounts, messageBytes.length);
   return message;
 }
 
 /**
  * Accepts a wallet-returned message only when it equals the reviewed message except for the
- * TxV1 priority-fee/compute-unit-limit config and the data of existing ComputeBudget
- * SetComputeUnitLimit (2) / SetComputeUnitPrice (3) instructions.
+ * TxV1 priority-fee/compute-unit-limit config and account-free ComputeBudget
+ * SetComputeUnitLimit (2) / SetComputeUnitPrice (3) instructions, which may change or be inserted
+ * together with the ComputeBudget program key.
  */
 export function isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage: Uint8Array, walletMessage: Uint8Array): boolean {
   if (bytesEqual(reviewedMessage, walletMessage)) return true;
@@ -173,44 +177,44 @@ function feeIndependentMessageView(messageBytes: Uint8Array): string[] {
     `config:${message.configMask & ~WALLET_FEE_CONFIG_BITS}:${message.configValues.slice(
       message.configValues.length - [0b1000, 0b1_0000].filter((bit) => message.configMask & bit).length,
     ).map((value) => String(value.value)).join(",")}`,
-    ...message.staticAccounts.map((_, index) => `account:${accountKey(index)}`),
+    ...message.staticAccounts.flatMap((account, index) => account === COMPUTE_BUDGET_PROGRAM && accountKey(index).endsWith(":") ? [] : [`account:${accountKey(index)}`]),
   ];
   message.instructionHeaders.forEach((header, index) => {
     const program = accountKey(header.programAccountIndex);
     const payload = message.instructionPayloads[index]!;
     const data = payload.instructionData;
     if (program.startsWith(`${COMPUTE_BUDGET_PROGRAM}:`) && payload.instructionAccountIndices.length === 0 &&
-      ((data[0] === 2 && data.length === 5) || (data[0] === 3 && data.length === 9))) {
-      view.push(`instruction:${program}:budget:${data[0]}`);
-      return;
-    }
+      ((data[0] === 2 && data.length === 5) || (data[0] === 3 && data.length === 9))) return;
     view.push(`instruction:${program}:${payload.instructionAccountIndices.map(accountKey).join(",")}:${Array.from(data).join(",")}`);
   });
   return view;
 }
 
-/** Reviewed message bytes a fee-only wallet rewrite derives from: the Mimir reviewed config and ComputeBudget data restored. */
+/**
+ * Reviewed message bytes recompiled from the durable review (fee payer, instructions with roles, config) at the
+ * wallet's blockhash; fails closed unless they hash to the reviewed messageHash. The wallet key order is not used.
+ */
 export function mimirBetaReviewedMessageOfWalletV1(
   walletMessage: Uint8Array,
-  reviewedInstructions: readonly Readonly<{ dataBase64: string }>[],
-  reviewedConfig?: MimirBetaTransactionV1Config,
+  review: Readonly<{
+    requiredSigners: readonly Address[];
+    instructions: readonly Readonly<{ programAddress: Address; accounts: readonly Readonly<{ address: Address; isSigner: boolean; isWritable: boolean }>[]; dataBase64: string }>[];
+    packet: Readonly<{ config: MimirBetaTransactionV1Config }>;
+    messageHash: string;
+  }>,
 ): Uint8Array {
-  const fee = reviewedConfig?.priorityFeeLamports;
-  const message = decodeStrictV1Message(walletMessage);
-  return new Uint8Array(getCompiledTransactionMessageEncoder().encode({
-    ...message,
-    instructionPayloads: message.instructionPayloads.map((payload, index) => {
-      const data = payload.instructionData;
-      const reviewed = reviewedInstructions[index];
-      return message.staticAccounts[message.instructionHeaders[index]!.programAccountIndex] === COMPUTE_BUDGET_PROGRAM &&
-        payload.instructionAccountIndices.length === 0 && reviewed !== undefined &&
-        ((data[0] === 2 && data.length === 5) || (data[0] === 3 && data.length === 9))
-        ? { ...payload, instructionData: fromBase64(reviewed.dataBase64) } : payload;
-    }),
-    configMask: fee === undefined ? 12 : 15,
-    configValues: [...(fee === undefined ? [] : [{ kind: "u64", value: fee }]),
-      { kind: "u32", value: 1_400_000 }, { kind: "u32", value: 67_108_864 }],
-  } as CompiledV1Message));
+  const { lifetimeToken } = decodeStrictV1Message(walletMessage);
+  const fee = review.packet.config.priorityFeeLamports;
+  const message: V1Message = {
+    version: 1,
+    feePayer: { address: address(review.requiredSigners[0]!) },
+    lifetimeConstraint: { blockhash: blockhash(lifetimeToken), lastValidBlockHeight: 0n },
+    instructions: review.instructions.map((instruction) => kitInstruction({ ...instruction, data: fromBase64(instruction.dataBase64) } as MimirBetaInstruction)),
+    config: fee === undefined ? MIMIR_BETA_TRANSACTION_V1_CONFIG : { ...MIMIR_BETA_TRANSACTION_V1_CONFIG, priorityFeeLamports: BigInt(fee) },
+  };
+  const reviewed = new Uint8Array(compileTransaction(message).messageBytes);
+  if (hex(sha256Sync(reviewed)) !== review.messageHash) throw new Error("reconstructed message differs from reviewed messageHash");
+  return reviewed;
 }
 
 export const MIMIR_BETA_TRANSACTION_V1_FEATURE = address("txv1aq4pp281K9um3tnPgkfX8UqtFT6wcVW3hNezGLL");
@@ -413,6 +417,11 @@ export async function verifyMimirBetaWalletSignedTransactionV1(args: Readonly<{
   }
   let decoded = decodeCanonicalV1(args.walletSignedTransaction, "wallet result");
   const walletMessage = new Uint8Array(decoded.messageBytes);
+  let walletCompiled: CompiledV1Message;
+  try { walletCompiled = getCompiledTransactionMessageDecoder().decode(walletMessage) as CompiledV1Message; }
+  catch { return betaError("RECEIPT_MISMATCH", "wallet changed the reviewed Transaction v1 message"); }
+  assertCaps(walletCompiled.staticAccounts.length, walletCompiled.instructionHeaders.length,
+    walletCompiled.header.numSignerAccounts, args.walletSignedTransaction.length);
   if (!isMimirBetaFeeOnlyWalletRewriteV1(args.transaction.serializedMessage, walletMessage)) {
     betaError("RECEIPT_MISMATCH", "wallet changed the reviewed Transaction v1 message");
   }
@@ -449,8 +458,6 @@ export async function verifyMimirBetaWalletSignedTransactionV1(args: Readonly<{
   if (args.preservedSignatures.some((entry) => !evidence.some((proof) => proof.address === entry.address))) {
     betaError("RECEIPT_MISMATCH", "preserved signature evidence is incomplete");
   }
-  assertCaps(args.transaction.packet.accountCount, args.transaction.packet.instructionCount,
-    args.transaction.packet.signatureCount, args.walletSignedTransaction.length);
   return {
     serializedTransaction: new Uint8Array(getTransactionEncoder().encode(decoded)),
     serializedMessage: walletMessage,
