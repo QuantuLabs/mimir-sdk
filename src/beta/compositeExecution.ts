@@ -5,8 +5,7 @@ import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { betaError } from "./errors.js";
 import type { MimirBetaInstruction } from "./types.js";
 
-export const MIMIR_FUSED_COMPOSITE_TAG = 87;
-export const MIMIR_INIT_FUSED_COMPOSITE_TAG = 88;
+export { MIMIR_FUSED_COMPOSITE_TAG, MIMIR_INIT_FUSED_COMPOSITE_TAG } from "../constants.js";
 export const MIMIR_REMOVED_COMPOSITE_TAGS = Object.freeze([65, 66, 67, 68, 69, 70, 71, 72] as const);
 export const MIMIR_INSTRUCTIONS_SYSVAR_ID = "Sysvar1nstructions1111111111111111111111111" as Address;
 
@@ -375,4 +374,42 @@ export function mimirFusedExternalsFromTag77(ix: MimirBetaInstruction, cpmmCompo
     externals = [...adapter, rest[m + 1]!.address, rest[m + 2]!.address];
   }
   return cpmmComponent ? { externals: externals.slice(0, 4) } : { externals, ...(temporalModule ? { temporalModule } : {}) };
+}
+
+export interface MimirFusedRow {
+  readonly recipe: MimirFusedRecipe;
+  readonly witness: MimirInitSourceWitness;
+  readonly externals: readonly Address[];
+  readonly sourceConfig: Address;
+  readonly feedConfig: Address;
+  readonly sourcingPlan: Address;
+}
+
+/** One SEAL/tag-87 row from the source's canonical tag-77: witness body, admitted recipe, and fused external vector. */
+export async function mimirFusedRowFromTag77(a: Readonly<{
+  programId: Address; ix: MimirBetaInstruction; role: "component" | "converter"; adapterType: number; adapterVersion: number; currentPoint: boolean;
+}>): Promise<MimirFusedRow> {
+  const d = a.ix.data;
+  if (d[0] !== 77 || d.length !== 1 + 93 + 192) return reject("InvalidInstruction: not a tag-77 source refresh");
+  const v = dv(d); const sib = (i: number) => Uint8Array.from(d.subarray(94 + 32 * i, 126 + 32 * i));
+  const witness: MimirInitSourceWitness = { feedId: Uint8Array.from(d.subarray(1, 33)), sourceIndex: d[33]!, ringVersion: v.getUint16(34, true),
+    minSlotGap: v.getUint16(36, true), expectedSourceConfigRevision: v.getBigUint64(38, true), expectedSourceSetRevision: v.getBigUint64(46, true),
+    expectedPlanHash: Uint8Array.from(d.subarray(62, 94)), sourceSetSiblings: [0, 1, 2].map(sib), accountsSiblings: [3, 4, 5].map(sib) };
+  const { externals, temporalModule } = mimirFusedExternalsFromTag77(a.ix, a.role === "component" && a.adapterType === 2);
+  let temporalModuleVersion: number | undefined;
+  if (temporalModule) {
+    for (const version of [1, 2, 3, 4]) {
+      const [pda] = await deriveMimirBetaPda({ programId: a.programId, seed: "source_temporal", values: [witness.feedId, Uint8Array.of(witness.sourceIndex), Uint8Array.of(version, 0)] });
+      if (pda === temporalModule) temporalModuleVersion = version;
+    }
+    if (temporalModuleVersion === undefined) reject("UnsupportedCompositeExecutionRecipe: unknown temporal module");
+  }
+  const recipe = deriveMimirFusedRecipe({ role: a.role, adapterType: a.adapterType, adapterVersion: a.adapterVersion, externalWidth: externals.length,
+    ...(temporalModuleVersion !== undefined ? { temporalModuleVersion } : {}), currentPoint: a.currentPoint, minSlotGap: witness.minSlotGap, accountsBindingVersion: 1 });
+  return { recipe, witness, externals, sourceConfig: a.ix.accounts[2]!.address, feedConfig: a.ix.accounts[3]!.address, sourcingPlan: a.ix.accounts[4]!.address };
+}
+
+/** A recipe whose security window cannot mature in the creating slot: interval/sampled modes warm up before tag 87 publishes. */
+export function mimirFusedRecipeNeedsWarmup(recipe: MimirFusedRecipe): boolean {
+  return recipe.mode === 3 || recipe.mode === 4;
 }

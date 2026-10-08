@@ -7,9 +7,9 @@ import { mimirPlanSession, type MimirPlanningReuse } from "./planSession.js";
 import { decodeSourceConfigHeader } from "./internal/nativeMonoRefreshCore.js";
 import { buildMimirExistingFeedLiveRefreshEnvelope, buildMimirExistingSourceSpotRefreshInstructions, getMimirWarmingRecovery,
   MimirMixedBoundedWarmingError } from "./liveRefresh.js";
-import { buildMimirBetaCompositeSnapshotV1Instruction, decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource,
-  MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS, MIMIR_CURRENT_POINT_COMPUTE_UNITS } from "./beta/liveAbi.js";
-import { mimirBoundedComponentUnit, verifyMimirPublicationForConsumer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget,
+import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./beta/liveAbi.js";
+import { buildMimirFusedCompositeRefreshInstruction, decodeMimirCompositeExecution, mimirFusedExternalsFromTag77 } from "./beta/compositeExecution.js";
+import { verifyMimirPublicationForConsumer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget,
   type MimirRefreshUnit } from "./beta/refreshPlanner.js";
 import type { MimirBetaInstruction } from "./beta/types.js";
 
@@ -68,27 +68,14 @@ export function mimirRefreshWarmingRecovery(error: unknown) {
       nextEligibleUnixTs: max(sampled.map((x) => x.nextEligibleUnixTs)) } } : {}) };
 }
 
-/** Whether a stored SOL converter publication passes tag 65 (source 0/2, publication and activity within L) for `minSlots` more slots. */
-export function mimirConverterReusable(a: { data: Uint8Array; config: Uint8Array; snapshot: Address; feedConfig: Address; clockSlot: bigint;
-  componentLimit: number; minSlots: number }): boolean {
-  if (![0, 2].includes(a.data[107]!) || new DataView(a.data.buffer, a.data.byteOffset).getBigUint64(156, true) === 0n) return false;
-  const verdict = verifyMimirPublicationForConsumer({ data: a.data, config: a.config,
-    check: { account: a.snapshot, kind: "classic-snapshot", slotOffset: 116, revisionOffset: 96, statusOffset: 104, expectedStatus: 0,
-      validUntilSlotOffset: 124, config: a.feedConfig },
-    clockSlot: a.clockSlot, maxPublicationAgeSlots: a.componentLimit, consumerMaxSourceActivityAgeSlots: a.componentLimit });
-  return verdict.ok && verdict.lastUsableSlot - verdict.publicationSlot - verdict.ageSlots >= BigInt(a.minSlots);
-}
-
 export interface CreateMimirRefreshGroupBuilderArgs {
   readonly connection: Connection;
   readonly profile: MimirProgramProfile;
   readonly payer: Address;
   readonly commitment?: "confirmed" | "finalized";
-  /** A stored SOL converter publication is reused when it stays usable this many slots; else it is republished. Default 16. */
-  readonly converterReuseMinSlots?: number;
 }
 
-/** Node refresh-group builder for `planMimirRefresh`, reusing the existing-feed live refresh envelope and the tag-65 composite builder. */
+/** Node refresh-group builder for `planMimirRefresh`: the existing-feed live refresh envelope for classics, one tag-87 unit for composites. */
 export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuilderArgs): MimirRefreshGroupBuilder {
   const { profile } = args;
   const commitment = args.commitment ?? "confirmed";
@@ -161,82 +148,48 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       ageLimits: { maxSnapshotAgeSlots: cfg.maxSnapshotAgeSlots, maxComponentSnapshotAgeSlots: cfg.maxComponentSnapshotAgeSlots } };
   }
 
-  async function converterReusable(feedConfig: PublicKey, snapshot: PublicKey, componentLimit: number) {
-    const rows = await connection.getMultipleAccountsInfo([snapshot, feedConfig, new PublicKey("SysvarC1ock11111111111111111111111111111111")], commitment);
-    if (rows.slice(0, 2).some((r) => !r?.owner.equals(program)) || !rows[2]) return false;
-    return mimirConverterReusable({ data: Uint8Array.from(rows[0]!.data), config: Uint8Array.from(rows[1]!.data), snapshot: address(snapshot.toBase58()),
-      feedConfig: address(feedConfig.toBase58()), clockSlot: Buffer.from(rows[2].data).readBigUInt64LE(0), componentLimit,
-      minSlots: args.converterReuseMinSlots ?? 16 });
-  }
-
   async function classic(feedConfig: Address): Promise<MimirRefreshGroup> {
     const { feedId, check, ageLimits } = await classicCheck(feedConfig);
     const { snapshotSource, ...publish } = await classicUnit(feedId);
     return { updates: [], publish, check: { ...check, ...(snapshotSource !== undefined ? { expectedSnapshotSource: snapshotSource, expectedCapModelVersion: snapshotSource === 6 ? 0 : 2 } : {}) }, ageLimits };
   }
 
+  /** One indivisible tag-87 producer over the active execution PDA; its CU comes from simulation, never inferred. */
   async function composite(compositeConfig: Address): Promise<MimirRefreshGroup> {
     const { cfg, cid, csnap, check, ageLimits } = await compositeCheck(compositeConfig);
+    const execution = pda("composite_execution", cid);
+    const state = decodeMimirCompositeExecution(await read(execution));
+    if (!state.active || !Buffer.from(state.compositeFeedId).equals(Buffer.from(cid)) || state.cfc !== compositeConfig ||
+        state.cfcRevision !== cfg.configRevision || state.componentCount !== cfg.components.length) {
+      throw new Error("CompositeExecutionNotReady");
+    }
     const prev = new DataView((await read(csnap)).buffer).getBigUint64(96, true);
     const adminKey = pda("admin_config", [1, 0]);
     const admin = decodeAdminConfigHeader(await read(adminKey));
-    const components = await Promise.all(cfg.components.map(async (c) => {
-      const feedId = Uint8Array.from(c.feedId);
-      const sc = new PublicKey(c.sourceConfig); const d = await read(sc); const index = d[48]!;
-      const point = decodeMimirBetaLiveSource(d).temporalMode === "current-point";
-      const planned = !point && decodeSourceConfigHeader(d).adapterType === 2 ? await classicUnit(feedId) : undefined;
-      const bounded = mimirBoundedComponentUnit(planned);
-      const unit = bounded ? (({ snapshotSource: _, ...u }) => u)(planned!) : await (async () => {
-        const instructions = await buildMimirExistingSourceSpotRefreshInstructions({ connection, profile, payer, commitment, feedId, sourceIndex: index });
-        return { instructions, computeUnitBound: instructions.length * MIMIR_CURRENT_POINT_COMPUTE_UNITS.perSource };
-      })();
-      return { sourceConfig: address(sc.toBase58()),
-        input: address((bounded ? pda("feed_snapshot", c.feedId) : pda("source_ring", c.feedId, [index], [1, 0])).toBase58()), bounded, point, unit };
-    }));
-    const updates: MimirRefreshUnit[] = [];
-    const pointUpdates: MimirBetaInstruction[] = [];
-    const conversion = async () => {
-      if (!cfg.solConversionSourceConfig.some((b) => b !== 0)) return undefined;
-      const sc = new PublicKey(cfg.solConversionSourceConfig);
-      const fid = (await read(sc)).slice(16, 48);
-      const snapshot = pda("feed_snapshot", fid);
-      const reusable = await converterReusable(pda("feed_config", fid), snapshot, cfg.maxComponentSnapshotAgeSlots);
-      const alias = cfg.components.some((c, i) => components[i]!.bounded && Buffer.from(c.feedId).equals(Buffer.from(fid)));
-      const converter = reusable || alias ? undefined : (({ snapshotSource: _, ...unit }) => unit)(await classicUnit(fid));
-      return { solConversion: { sourceConfig: address(sc.toBase58()), snapshot: address(snapshot.toBase58()) }, converter };
+    const width = (externals: readonly Address[], expected: number) => {
+      if (externals.length !== expected) throw new Error("CompositeExecutionDefinitionMismatch");
+      return externals;
     };
-    const converted = await conversion();
-    const ringWrites = (unit: MimirRefreshUnit) => unit.instructions.flatMap((ix) => ix.data[0] === 77 ? [ix.accounts[1]!.address] : []);
-    const converterRings = new Set(converted?.converter ? ringWrites(converted.converter) : []);
-    if (converted?.converter && converterRings.size !== ringWrites(converted.converter).length) throw new Error("MimirAmbiguousRingWriters");
-    let pointConverter = false;
-    const componentUnits = components.map((c) => c.unit);
-    for (const [i, unit] of componentUnits.entries()) {
-      const rings = ringWrites(unit);
-      const shared = rings.filter((ring) => converterRings.has(ring)).length;
-      if (shared) {
-        if (shared !== rings.length || rings.length !== unit.instructions.length || ![60, 82, 83].includes(converted!.converter!.instructions.at(-1)?.data[0] ?? -1)) {
-          throw new Error("MimirAmbiguousRingWriters");
-        }
-        pointConverter ||= components[i]!.point;
-        continue;
-      }
-      if (components[i]!.point) pointUpdates.push(...unit.instructions); else if (unit.instructions.length) updates.push(unit);
-    }
-    const solConversion = converted?.solConversion;
-    const pointCu = pointUpdates.length * MIMIR_CURRENT_POINT_COMPUTE_UNITS.perSource +
-      (converted?.converter && pointConverter ? converted.converter.computeUnitBound ?? 0 : 0);
-    if (converted?.converter && pointConverter) pointUpdates.push(...converted.converter.instructions);
-    else if (converted?.converter) updates.push(converted.converter);
-    const root = buildMimirBetaCompositeSnapshotV1Instruction({ programId: address(program.toBase58()), payer: args.payer,
+    const componentExternals = await Promise.all(cfg.components.map(async (c, i) => {
+      const source = decodeMimirBetaLiveSource(await read(new PublicKey(c.sourceConfig)));
+      const [ix] = await buildMimirExistingSourceSpotRefreshInstructions({ connection, profile, payer, commitment, feedId: Uint8Array.from(c.feedId), sourceIndex: source.sourceIndex });
+      return width(mimirFusedExternalsFromTag77(ix!, source.adapterType === 2).externals, state.components[i]!.descriptor.externalWidth);
+    }));
+    const converterExternals = !state.converter ? [] : await (async () => {
+      const fid = (await read(new PublicKey(cfg.solConversionSourceConfig))).slice(16, 48);
+      const rows = (await classicUnit(fid)).instructions.filter((ix) => ix.data[0] === 77).sort((a, b) => a.data[33]! - b.data[33]!);
+      if (rows.length !== state.converter!.sources.length) throw new Error("CompositeExecutionDefinitionMismatch");
+      return rows.map((ix, j) => width(mimirFusedExternalsFromTag77(ix).externals, state.converter!.sources[j]!.descriptor.externalWidth));
+    })();
+    const root = buildMimirFusedCompositeRefreshInstruction({ programId: address(program.toBase58()), payer: args.payer,
       compositeSnapshot: address(csnap.toBase58()), compositeConfig, registry: address(pda("mimir_registry", [0, 0]).toBase58()),
       adminConfig: address(adminKey.toBase58()), feeVault: address(pda("feed_fee_vault", cid).toBase58()),
-      treasury: address(new PublicKey(admin.feeTreasury).toBase58()), components: components.map(({ input, sourceConfig }) => ({ input, sourceConfig })), compositeFeedId: cid,
-      expectedConfigRevision: cfg.configRevision, previousSnapshotRevision: prev, nextSnapshotRevision: prev + 1n,
-      maxRefreshFeeLamports: admin.compositeRefreshFeeLamports, ...(solConversion ? { solConversion } : {}),
-      currentPointComponents: components.some((c) => c.point) });
-    return { updates, publish: { instructions: [...pointUpdates, root],
-      computeUnitBound: MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS + pointCu }, check, ageLimits };
+      treasury: address(new PublicKey(admin.feeTreasury).toBase58()), execution: address(execution.toBase58()), layout: state.layout,
+      componentExternals, converterExternals, request: { compositeFeedId: cid, expectedConfigRevision: cfg.configRevision,
+        previousSnapshotRevision: prev, nextSnapshotRevision: prev + 1n, componentSourceConfigRevisions: state.components.map((c) => c.sourceConfigRevision),
+        maxRefreshFeeLamports: admin.compositeRefreshFeeLamports, componentRingNewestSlots: state.components.map((c) => c.ringNewestSlot),
+        converterRingNewestSlots: state.converter?.sources.map((c) => c.ringNewestSlot) ?? [] } });
+    return { updates: [], publish: { instructions: [root] }, check, ageLimits };
   }
 
   return { classic, composite, classicCheck, compositeCheck, classicUnit };

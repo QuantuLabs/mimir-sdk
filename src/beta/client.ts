@@ -17,13 +17,11 @@ import type {
 import type { Mimir8004IdentityAdapter } from "./identity8004.js";
 import {
   prepareMimirBetaCompositeFeed,
-  prepareMimirBetaConfiguredCompositeActivation,
   prepareMimirBetaSimpleFeed,
-  type PrepareConfiguredCompositeActivationArgs,
   type PrepareCompositeFeedArgs,
   type PrepareSimpleFeedArgs,
 } from "./creation.js";
-import type { MimirBetaPreparedConfiguredCompositeActivation, MimirBetaPreparedCreation } from "./review.js";
+import type { MimirBetaPreparedCreation } from "./review.js";
 import { inspectMimirFeedOwnership } from "./ownership.js";
 import { betaError } from "./errors.js";
 import { FinalizedRpcReader } from "./rpc.js";
@@ -80,7 +78,6 @@ export interface MimirBetaClient {
   searchSpotPools(args: Readonly<{ baseMint: Address; quoteMint: Address; query: string; maxPools: MimirBetaCount }>): Promise<MimirBetaPoolSearchResult>;
   prepareSimpleFeed(args: PrepareSimpleFeedArgs): Promise<MimirBetaPreparedCreation>;
   prepareCompositeFeed(args: PrepareCompositeFeedArgs): Promise<MimirBetaPreparedCreation>;
-  prepareConfiguredCompositeActivation(args: PrepareConfiguredCompositeActivationArgs): Promise<MimirBetaPreparedConfiguredCompositeActivation>;
   prepareLiveRefresh(args: PrepareMimirBetaLiveRefreshArgs): Promise<MimirBetaPreparedLiveRefresh>;
   inspectFeedOwnership(args: Readonly<{ feed: Address; minContextSlot?: bigint }>): Promise<MimirBetaFeedOwnership>;
   inspectCompositeRevenue(args: Readonly<{ feed: Address; minContextSlot?: bigint }>): Promise<MimirBetaCompositeRevenue>;
@@ -133,9 +130,6 @@ export function createMimirBetaClient(args: CreateMimirBetaClientArgs): MimirBet
     searchSpotPools: (input) => args.discovery.searchSpotPools(input),
     prepareSimpleFeed: async (input) => { await requireFeature(); return prepareMimirBetaSimpleFeed(dependencies, input); },
     prepareCompositeFeed: async (input) => { await requireFeature(); return prepareMimirBetaCompositeFeed(dependencies, input); },
-    prepareConfiguredCompositeActivation: async (input) => {
-      await requireFeature(); return prepareMimirBetaConfiguredCompositeActivation(dependencies, input);
-    },
     prepareLiveRefresh: async (input) => { await requireFeature(); return prepareMimirBetaLiveRefresh(dependencies, input); },
     inspectFeedOwnership: (input) => inspectMimirFeedOwnership({
       feed: input.feed,

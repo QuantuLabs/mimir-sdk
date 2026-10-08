@@ -56,7 +56,7 @@ assert.deepEqual(recipe(3, 0, 4), [1, 0, 3, false]); assert.deepEqual(recipe(3, 
 assert.deepEqual(recipe(3, 1, 5), [1, 0, 4, false]); assert.deepEqual(recipe(3, 1, 7), [0, 0, 4, false]); assert.deepEqual(recipe(3, 1, 8), [2, 0, 4, false]); assert.deepEqual(recipe(3, 1, 10), [2, 0, 4, false]);
 assert.deepEqual(recipe(7, 0, 3), [0, 0, 3, false]); assert.deepEqual(recipe(7, 0, 5, { temporalModuleVersion: 1 }), [3, 2, 3, false]); assert.deepEqual(recipe(7, 0, 5, { temporalModuleVersion: 3 }), [3, 3, 3, false]);
 assert.deepEqual(recipe(4, 0, 8, { temporalModuleVersion: 4 }), [4, 4, 6, false]); assert.deepEqual(recipe(6, 0, 9, { temporalModuleVersion: 4, currentPoint: true }), [5, 5, 7, true]);
-for (const bad of [[1, 0, 4], [0, 0, 4], [2, 0, 6], [3, 0, 5], [7, 0, 4]] as const) throwsAbi(() => recipe(...bad), /UnsupportedCompositeExecutionRecipe/);
+for (const bad of [[1, 0, 4], [0, 0, 4], [2, 0, 6], [3, 0, 5], [7, 0, 4]] as [number, number, number][]) throwsAbi(() => recipe(...bad), /UnsupportedCompositeExecutionRecipe/);
 throwsAbi(() => recipe(2, 0, 4, { accountsBindingVersion: 0 }), /static-v1/);
 throwsAbi(() => deriveMimirFusedRecipe({ role: "component", adapterType: 2, adapterVersion: 0, externalWidth: 5, minSlotGap: 1, accountsBindingVersion: 1 }), /Unsupported/);
 

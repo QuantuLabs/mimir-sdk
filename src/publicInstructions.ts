@@ -21,8 +21,6 @@ export {
   computeCompositeComponentSetHash,
   deriveCompositeFeedId,
   encodeCompositeFeedConfigHeader,
-  encodeRefreshCompositeSnapshotV1Data,
-  createRefreshCompositeSnapshotV1Instruction,
   encodeUpsertRegistryData,
   computeRegistryGovernanceActionHash,
   computeGovernancePolicyActionHash,

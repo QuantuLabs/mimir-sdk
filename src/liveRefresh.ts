@@ -644,7 +644,7 @@ function idleDlmmSpot(source: { adapterType: number; adapterVersion: number }, e
     error instanceof MimirNativeObservationUnavailableError && error.reason === "stale-oracle");
 }
 
-/** The feed id names a composite feed; refresh it with the composite (tag65) builder, not the classic existing-feed envelope. */
+/** The feed id names a composite feed; refresh it with the fused composite (tag-87) builder, not the classic existing-feed envelope. */
 export class MimirStrongOnlyBUnsupportedError extends Error {
   readonly feedId: Uint8Array;
   constructor(feedId: Uint8Array) {
@@ -3977,7 +3977,7 @@ export function captureAuthenticatedMimirMixedBoundedPlanForSigning(plan: MimirM
 }
 
 /** Spot-form tag 77s for one source of an existing feed (a composite component); no classic publication is built or simulated. */
-/** @internal Composite component 77 tail: CPMM spot-only components carry no native observation (no flags 7, which tag 65 rejects). */
+/** @internal Composite component 77 tail: CPMM spot-only components carry no native observation (no flags 7). */
 export function compositeSpotAdapterAccounts(pool: MimirBetaEligiblePool, loaded: readonly Address[], point: boolean): readonly Address[] {
   return point ? loaded : pool.creation.staticAccounts.map((entry) => entry.address);
 }

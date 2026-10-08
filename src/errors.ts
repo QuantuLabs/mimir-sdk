@@ -87,8 +87,12 @@ export const MIMIR_ERROR_NAMES: Readonly<Record<number, string>> = {
   79: "InvalidCompositeSnapshot",
   80: "NonMonotonicCompositeSnapshot",
   81: "InsufficientCompositeComponentCount",
-  82: "InvalidCompositeMetadataCache",
-  83: "CompositeMetadataCacheAlreadyExists",
+  89: "InvalidCompositeExecutionAddress",
+  90: "InvalidCompositeExecution",
+  91: "CompositeExecutionAlreadyExists",
+  92: "CompositeExecutionDefinitionMismatch",
+  93: "CompositeExecutionNotReady",
+  94: "UnsupportedCompositeExecutionRecipe",
 };
 
 export interface MimirProgramError {

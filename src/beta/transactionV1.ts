@@ -313,6 +313,31 @@ function signerAddresses(transaction: MimirBetaUnsignedTransaction): readonly Ad
   return compiled.staticAccounts.slice(0, compiled.header.numSignerAccounts);
 }
 
+/**
+ * D0: recognized ComputeBudget directives become TxV1 message config before hashing, caps, simulation, and review.
+ * Limit and loaded-data requests are bounded by the canonical config; a unit price becomes the config priority fee.
+ */
+export function normalizeMimirBetaComputeBudgetV1(instructions: readonly MimirBetaInstruction[]): Readonly<{
+  instructions: readonly MimirBetaInstruction[]; priorityFeeLamports?: bigint;
+}> {
+  let microLamportsPerCu: bigint | undefined;
+  const body = instructions.filter((ix) => {
+    if (ix.programAddress !== COMPUTE_BUDGET_PROGRAM) return true;
+    const d = ix.data; const v = new DataView(d.buffer, d.byteOffset, d.byteLength);
+    if (ix.accounts.length !== 0) return betaError("TRANSACTION_MALFORMED", "ComputeBudget directive carries accounts");
+    if ((d[0] === 2 || d[0] === 4) && d.length === 5) {
+      if (v.getUint32(1, true) > (d[0] === 2 ? MIMIR_BETA_TRANSACTION_V1_CONFIG.computeUnitLimit : MIMIR_BETA_TRANSACTION_V1_CONFIG.loadedAccountsDataSizeLimit)) {
+        betaError("INVALID_ARGUMENT", "ComputeBudget limit exceeds the Transaction v1 config");
+      }
+      return false;
+    }
+    if (d[0] === 3 && d.length === 9) { microLamportsPerCu = v.getBigUint64(1, true); return false; }
+    return betaError("TRANSACTION_MALFORMED", "unrecognized ComputeBudget directive has no Transaction v1 config");
+  });
+  return { instructions: body, ...(microLamportsPerCu !== undefined ? { priorityFeeLamports:
+    (BigInt(MIMIR_BETA_TRANSACTION_V1_CONFIG.computeUnitLimit) * microLamportsPerCu + 999_999n) / 1_000_000n } : {}) };
+}
+
 export async function compileMimirBetaTransactionV1(args: Readonly<{
   feePayer: Address;
   recentBlockhash: string;
@@ -324,6 +349,11 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
   if (!Array.isArray(args.instructions) || args.instructions.length === 0) {
     betaError("INVALID_ARGUMENT", "unsigned step has no instructions");
   }
+  const budget = normalizeMimirBetaComputeBudgetV1(args.instructions);
+  args = { ...args, instructions: budget.instructions,
+    ...(budget.priorityFeeLamports !== undefined && (args.priorityFeeLamports === undefined || budget.priorityFeeLamports > args.priorityFeeLamports)
+      ? { priorityFeeLamports: budget.priorityFeeLamports } : {}) };
+  if (args.instructions.length === 0) betaError("INVALID_ARGUMENT", "unsigned step has no instructions");
   if (args.instructions.length > MIMIR_BETA_TRANSACTION_V1_MAX_INSTRUCTIONS) failTooLarge("64 instructions");
   const accountAddresses = new Set<Address>([args.feePayer]);
   const signerAddresses = new Set<Address>([args.feePayer]);

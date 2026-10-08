@@ -1,4 +1,6 @@
-import { mimirBoundedComponentUnit, type MimirClassicPublicationUnit } from "./refreshPlanner.js";
+import type { MimirClassicPublicationUnit } from "./refreshPlanner.js";
+import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirCompositeExecutionAddress,
+  mimirCompositeExecutionLayout, mimirFusedRecipeNeedsWarmup, mimirFusedRowFromTag77 } from "./compositeExecution.js";
 import { findFreeMimirBetaFeedVariant, isMimirBetaVariantOccupied } from "./pairFeeds.js";
 import { address, getProgramDerivedAddress, type Address } from "@solana/kit";
 import {
@@ -67,7 +69,7 @@ import {
   type Mimir8004IdentityAdapter,
 } from "./identity8004.js";
 import { decodeMimirClassicConfig, decodeMimirCompositeConfig, decodeMimirTickerClaim } from "./codecs.js";
-import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaCompositeSnapshotV1Instruction, buildMimirBetaLiveRefreshInstruction, buildMimirBetaMixedPointSnapshotInstruction,
+import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaLiveRefreshInstruction, buildMimirBetaMixedPointSnapshotInstruction,
   buildMimirBetaSampledSnapshotInstruction,
   decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeLifecycleFeedSnapshotSentinel, decodeMimirBrowserSourceRingV1,
@@ -86,7 +88,7 @@ import {
   type MimirBetaExpectedWrite,
   type MimirBetaPlanStep,
   type MimirBetaPreparedCreation,
-  type MimirBetaPreparedConfiguredCompositeActivation,
+  type MimirBetaFusedCompositeCreation,
   type MimirBetaPreparedStep,
   type MimirBetaRenewalWitness,
   type MimirBetaReviewedStepLineage,
@@ -206,9 +208,6 @@ export interface PrepareCompositeFeedArgs extends MimirBetaResumeInput {
   readonly policy: MimirBetaCompositePolicy;
 }
 
-export interface PrepareConfiguredCompositeActivationArgs extends PrepareCompositeFeedArgs {
-  readonly reconciliationRpc: MimirBetaReconciliationRpc;
-}
 
 interface CreationDependencies {
   readonly deployment: MimirBetaFacadeDeployment;
@@ -1008,155 +1007,6 @@ function isAbsentPostAccount(account: MimirBetaAccount | null): boolean {
     account.data.length === 0 && !account.executable;
 }
 
-async function admitConfiguredComposite(args: {
-  readonly dependencies: CreationDependencies;
-  readonly input: PrepareCompositeFeedArgs;
-  readonly contextSlot: bigint;
-  readonly displayName: string;
-  readonly config: Awaited<ReturnType<typeof encodeMimirBetaCompositeV1Config>>;
-  readonly feeVault: Address;
-  readonly collateralLock: Address;
-  readonly snapshot: Address;
-  readonly tickerPda: Address;
-  readonly ticker: string;
-  readonly identityRoot: Address;
-  readonly identityAgent: Address;
-  readonly displayNameMetadata: Address;
-  readonly configureReceipts: readonly MimirBetaReviewedStepLineage[];
-  readonly expectedCollateralMint: Address;
-  readonly verifierWatermark: bigint;
-}): Promise<Readonly<{ slot: bigint; rootPresent: boolean }>> {
-  const { dependencies, input } = args;
-  const [identityRegistry] = await dependencies.identity.deriveRegistryConfig();
-  const addresses = uniqueAddresses([args.config.configAddress, args.feeVault, args.collateralLock, args.snapshot,
-    args.tickerPda, args.identityRoot, identityRegistry, args.identityAgent, args.displayNameMetadata,
-    dependencies.deployment.physicalCollection, input.identity.asset]);
-  const accountContext = await new FinalizedRpcReader(dependencies.rpc).accounts(addresses, args.contextSlot);
-  if (accountContext.slot < args.verifierWatermark) {
-    betaError("RPC_CONTEXT_MISMATCH", "configured account context predates verified activation evidence");
-  }
-  const byAddress = new Map(addresses.map((address, index) => [address, accountContext.value[index]!] as const));
-  const requireAccount = (address: Address, owner: Address, label: string): MimirBetaAccount => {
-    const account = byAddress.get(address) ?? null;
-    if (!account) betaError("ACCOUNT_NOT_FOUND", `${label} is missing`, address);
-    if (account.owner !== owner || account.executable) betaError("ACCOUNT_OWNER_MISMATCH", `${label} owner mismatch`, address);
-    return account;
-  };
-
-  const configAccount = requireAccount(args.config.configAddress, dependencies.deployment.mimirProgramId, "configured Composite");
-  const decoded = decodeMimirCompositeConfig(configAccount.data);
-  const configView = new DataView(configAccount.data.buffer, configAccount.data.byteOffset, configAccount.data.byteLength);
-  const revision = configAccount.data.length === 656 ? configView.getBigUint64(168, true) : 0n;
-  if (configAccount.data.length !== 656 || decoded.version !== 1 || decoded.identityAsset !== input.identity.asset || revision !== 1n) {
-    betaError("RECONCILIATION_CONFLICT", "configured Composite is not the expected immutable revision 1", args.config.configAddress);
-  }
-  const historicalConfig = await encodeMimirBetaCompositeV1Config({
-    programId: dependencies.deployment.mimirProgramId,
-    creator: input.authority,
-    quoteMint: input.quoteMint,
-    solConversionSourceConfig: input.solConversionSourceConfig,
-    priceExponent: input.policy.priceExponent,
-    maxSnapshotAgeSlots: input.policy.maxSnapshotAgeSlots,
-    maxComponentSnapshotAgeSlots: input.policy.maxComponentSnapshotAgeSlots,
-    maxComponentConfidenceBps: input.policy.maxComponentConfidenceBps,
-    maxComponentDispersionBps: input.policy.maxComponentDispersionBps,
-    registryEpoch: configView.getBigUint64(160, true),
-    configRevision: revision,
-    adminConfigRevisionAtCreation: configView.getBigUint64(176, true),
-    components: input.components,
-    identityAsset: input.identity.asset,
-    ticker: args.ticker,
-  });
-  if (historicalConfig.feedId !== args.config.feedId || historicalConfig.configAddress !== args.config.configAddress ||
-    !bytesEqual(configAccount.data, historicalConfig.config)) {
-    betaError("RECONCILIATION_CONFLICT", "configured Composite differs from caller intent", args.config.configAddress);
-  }
-
-  const rootAccount = requireAccount(args.identityRoot, dependencies.deployment.agentRegistryProgramId, "8004 root config");
-  const registryAccount = requireAccount(identityRegistry, dependencies.deployment.agentRegistryProgramId, "8004 registry config");
-  const agentAccount = requireAccount(args.identityAgent, dependencies.deployment.agentRegistryProgramId, "8004 agent account");
-  const identityRootConfig = decodeMimir8004RootConfig(rootAccount.data);
-  const registry = decodeMimir8004RegistryConfig(registryAccount.data);
-  const agent = decodeMimir8004AgentAccount(agentAccount.data);
-  await verifyMimir8004ConfigPdas({ adapter: dependencies.identity, rootAddress: args.identityRoot, root: identityRootConfig,
-    registryAddress: identityRegistry, registry });
-  const [, agentBump] = await dependencies.identity.deriveAgentAccount(input.identity.asset);
-  if (identityRootConfig.baseCollection !== dependencies.deployment.physicalCollection || registry.collection !== dependencies.deployment.physicalCollection ||
-    agent.bump !== agentBump || agent.asset !== input.identity.asset || agent.creator !== input.authority ||
-    agent.collection !== dependencies.deployment.physicalCollection || agent.atomEnabled || !agent.collectionPointerLocked ||
-    agent.collectionPointer !== dependencies.deployment.collectionPointer) {
-    betaError("IDENTITY_UNVERIFIED", "configured 8004 identity binding mismatch", args.identityAgent);
-  }
-  const collectionAccount = requireAccount(dependencies.deployment.physicalCollection, dependencies.deployment.mplCoreProgramId,
-    "Core collection");
-  const assetAccount = requireAccount(input.identity.asset, dependencies.deployment.mplCoreProgramId, "Core identity asset");
-  const collection = decodeMimirBetaCoreCollection(collectionAccount, dependencies.deployment);
-  const asset = decodeMimirBetaCoreAsset(assetAccount, dependencies.deployment, input.identity.asset);
-  if (collection.updateAuthority !== identityRegistry || asset.collection !== dependencies.deployment.physicalCollection ||
-    asset.liveOwner !== input.authority) betaError("IDENTITY_UNVERIFIED", "configured Core identity is not owned by the payer");
-  const metadataAccount = requireAccount(args.displayNameMetadata, dependencies.deployment.agentRegistryProgramId,
-    "immutable display-name metadata");
-  const metadata = decodeMimir8004DisplayNameMetadata(metadataAccount.data);
-  const [, metadataBump] = await dependencies.identity.deriveDisplayNameMetadata(input.identity.asset);
-  if (metadata.asset !== input.identity.asset || metadata.bump !== metadataBump || metadata.displayName !== args.displayName) {
-    betaError("IDENTITY_UNVERIFIED", "configured immutable display name differs from caller intent");
-  }
-
-  const [tickerAddress, tickerBump] = await deriveMimirBetaTickerPda(dependencies.deployment.mimirProgramId, args.ticker);
-  const tickerAccount = requireAccount(tickerAddress, dependencies.deployment.mimirProgramId, "Composite ticker claim");
-  const claim = decodeMimirTickerClaim(tickerAccount.data);
-  if (tickerAddress !== args.tickerPda || claim.config !== args.config.configAddress || claim.bump !== tickerBump) {
-    betaError("RECONCILIATION_CONFLICT", "Composite ticker claim does not point back to its config", tickerAddress);
-  }
-
-  const [feeVaultAddress, feeVaultBump] = await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId,
-    seed: "feed_fee_vault", values: [addressBytes(args.config.feedId)] });
-  const feeVaultAccount = requireAccount(feeVaultAddress, dependencies.deployment.mimirProgramId, "Composite fee vault");
-  const feeVault = decodeMimirBetaCompositeFeeVault(feeVaultAccount.data);
-  if (feeVaultAddress !== args.feeVault || feeVault.feed !== args.config.feedId || feeVault.compositeConfig !== args.config.configAddress ||
-    feeVault.identityAsset !== input.identity.asset || feeVault.bump !== feeVaultBump) {
-    betaError("PDA_MISMATCH", "Composite fee vault binding mismatch", feeVaultAddress);
-  }
-
-  const [lockAddress, lockBump] = await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId,
-    seed: "feed_collateral_lock", values: [addressBytes(args.config.feedId)] });
-  const lock = requireAccount(lockAddress, dependencies.deployment.mimirProgramId, "Composite collateral lock");
-  if (lockAddress !== args.collateralLock || lock.data.length !== 160) {
-    betaError("ACCOUNT_MALFORMED", "configured collateral lock is not canonical", lockAddress);
-  }
-  let lockHeader: ReturnType<typeof decodeFeedCollateralLockHeader>;
-  try { lockHeader = decodeFeedCollateralLockHeader(lock.data); }
-  catch { betaError("ACCOUNT_MALFORMED", "configured collateral lock is not canonical", lockAddress); }
-  const historicalAdminRevision = configView.getBigUint64(176, true);
-  if (lockHeader.feedId.length !== 32 || !bytesEqual(lockHeader.feedId, addressBytes(args.config.feedId)) ||
-    !bytesEqual(lockHeader.creator, addressBytes(input.authority)) ||
-    !bytesEqual(lockHeader.collateralMint, addressBytes(args.expectedCollateralMint)) ||
-    lockHeader.adminConfigRevisionAtCreation !== historicalAdminRevision || lockHeader.bump !== lockBump ||
-    lockHeader.createdSlot > accountContext.slot || lockHeader.createdUnixTs <= 0n) {
-    betaError("ACCOUNT_MALFORMED", "configured collateral lock is not canonical", lockAddress);
-  }
-
-  const rootSnapshotAccount = byAddress.get(args.snapshot) ?? null;
-  const presentRoot = !isAbsentPostAccount(rootSnapshotAccount);
-  if (presentRoot) {
-    if (!rootSnapshotAccount || rootSnapshotAccount.owner !== dependencies.deployment.mimirProgramId ||
-      rootSnapshotAccount.executable || rootSnapshotAccount.data.length !== 720) {
-      betaError("RECONCILIATION_CONFLICT", "Composite root snapshot exists with an invalid account shape", args.snapshot);
-    }
-  }
-
-  for (const receipt of args.configureReceipts) {
-    const tag81 = receipt.review.instructions.map(({ programAddress, dataBase64 }) => ({ programAddress, data: fromBase64(dataBase64) }))
-      .find(({ programAddress, data }) => programAddress === dependencies.deployment.mimirProgramId && data[0] === 81);
-    if (receipt.step.stepId !== "composite:configure" || receipt.review.kind !== "composite" ||
-      receipt.review.feedId !== args.config.feedId || receipt.review.feed !== args.config.configAddress ||
-      receipt.review.identityAsset !== input.identity.asset || receipt.review.ticker !== args.ticker ||
-      receipt.review.displayName !== args.displayName || !tag81 || !bytesEqual(tag81.data.subarray(1, 657), configAccount.data)) {
-      betaError("RECEIPT_MISMATCH", "authenticated configure receipt differs from configured account intent");
-    }
-  }
-  return { slot: accountContext.slot, rootPresent: presentRoot };
-}
 
 async function prepareReview(args: {
   readonly dependencies: CreationDependencies;
@@ -1940,163 +1790,25 @@ async function resolveExistingSource(dependencies: CreationDependencies, sourceC
   return { sourceConfig, sourceRing: loaded.sourcePdas[initial.sourceIndex]!.sourceRing[0], loaded };
 }
 
-async function existingFeedReadiness(dependencies: CreationDependencies, payer: Address, loaded: ExistingLiveFeed, requirements: {
-  readonly ordinarySourceIndices: ReadonlySet<number>;
-  readonly converterSnapshotRequired: boolean;
-  readonly maxComponentSnapshotAgeSlots: number;
-}) {
-  const program = dependencies.deployment.mimirProgramId;
-  const snapshotAccount = loaded.rows.get(loaded.pdas.snapshot[0]);
-  if (!snapshotAccount || snapshotAccount.owner !== program || snapshotAccount.executable || snapshotAccount.data.length !== 512) {
-    betaError("CREATION_CONTEXT_REQUIRED", "existing feed snapshot is missing", loaded.pdas.snapshot[0]);
-  }
-  const revisions = new Set(loaded.sourceStates.map(({ source }) => source.sourceSetRevision));
-  if (revisions.size !== 1) betaError("PLAN_STALE", "existing source-set revisions disagree", loaded.pdas.feed[0]);
-  if (loaded.sourceStates.some(({ source }) => source.sourceConfigRevision !== 1n || source.sourceSetRevision !== 1n)) {
-    betaError("PROGRAM_ABI_MISMATCH", "Composite V1 requires immutable source config and source-set revision 1", loaded.pdas.feed[0]);
-  }
-  const sourceSetRevision = loaded.sourceStates[0]!.source.sourceSetRevision;
-  const refreshes = (indices: readonly number[]) => Promise.all(indices.map((index) => {
-    const artifact = loaded.artifacts.artifacts[index] ?? betaError("ACCOUNT_MALFORMED", "required source is outside existing feed closure");
-    return buildMimirBetaLiveRefreshInstruction({
-    programId: program, payer, sourceRing: artifact.sourceRing, sourceConfig: artifact.sourceConfig,
+function existingSourceRefreshInstruction(dependencies: CreationDependencies, payer: Address, loaded: ExistingLiveFeed, index: number) {
+  const artifact = loaded.artifacts.artifacts[index] ?? betaError("ACCOUNT_MALFORMED", "required source is outside existing feed closure");
+  const state = loaded.sourceStates[index]!;
+  return buildMimirBetaLiveRefreshInstruction({
+    programId: dependencies.deployment.mimirProgramId, payer, sourceRing: artifact.sourceRing, sourceConfig: artifact.sourceConfig,
     feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0], registry: loaded.canonical.registry[0],
     adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion,
-    adapterAccounts: artifact.source.adapterType === 2 && (loaded.sourceStates[index]!.ring.windowFlags & 2) === 0
+    adapterAccounts: artifact.source.adapterType === 2 && (state.ring.windowFlags & 2) === 0
       ? loaded.adapterAccounts[index]!.slice(0, 4) : loaded.adapterAccounts[index]!,
     refresh: { feedId: addressBytes(loaded.feedId), sourceIndex: index, ringVersion: loaded.plan.ringVersion,
-      minSlotGap: loaded.sourceStates[index]!.source.temporalMode === "current-point" ? 0 : 1,
-      expectedSourceConfigRevision: loaded.sourceStates[index]!.source.sourceConfigRevision,
-      expectedSourceSetRevision: loaded.sourceStates[index]!.source.sourceSetRevision,
-      expectedPrevNewestSlot: loaded.sourceStates[index]!.ring.newestSlot, expectedPlanHash: loaded.plan.planHash },
+      minSlotGap: state.source.temporalMode === "current-point" ? 0 : 1,
+      expectedSourceConfigRevision: state.source.sourceConfigRevision, expectedSourceSetRevision: state.source.sourceSetRevision,
+      expectedPrevNewestSlot: state.ring.newestSlot, expectedPlanHash: loaded.plan.planHash },
     sourceSetSiblings: artifact.sourceRootProof, accountsSiblings: artifact.accountRootProof,
-  }); }));
-  const snapshotInstruction = (previousRevision: bigint) => buildMimirBetaClassicAtomicLiteSnapshotInstruction({
-    programId: program, snapshot: loaded.pdas.snapshot[0], feedConfig: loaded.pdas.feed[0], registry: loaded.canonical.registry[0],
-    sourcingPlan: loaded.pdas.sourcingPlan[0], sources: loaded.artifacts.artifacts.map((artifact) => ({
-      sourceConfig: artifact.sourceConfig, sourceRing: artifact.sourceRing })), feedId: addressBytes(loaded.feedId),
-    maxObservationAgeSlots: loaded.feed.maxSourceActivityAgeSlots, previousSnapshotRevision: previousRevision,
-    nextSnapshotRevision: previousRevision + 1n, expectedSourceSetRevision: sourceSetRevision, expectedPlanHash: loaded.plan.planHash,
   });
-  const specs = (indices: readonly number[], snapshot: boolean): readonly ExpectedTransitionSpec[] => [
-    ...indices.map((index) => sourceRingTransition(loaded.artifacts.artifacts[index]!.sourceRing, "write", program,
-      loaded.artifacts.artifacts[index]!.source.adapterType, "refresh existing component source ring before Composite root")),
-    ...(snapshot ? [accountTransition(loaded.pdas.snapshot[0], "write", program, 512,
-      "refresh existing component Atomic-Lite snapshot", "feed-snapshot-v0")] : []),
-  ];
-  const sentinel = loaded.sourceStates.every(({ ring }) => ring.status === 2);
-  if (loaded.sourceStates.some(({ ring }) => ring.status === 2) && !sentinel) {
-    betaError("ACCOUNT_MALFORMED", "existing lifecycle source rings mix sentinel and initialized state", loaded.pdas.feed[0]);
-  }
-  if (sentinel) {
-    try {
-      loaded.sourceStates.forEach(({ source }, index) => decodeMimirBrowserSourceRingV1Sentinel(
-        loaded.rows.get(loaded.sourcePdas[index]!.sourceRing[0])!.data, { feedId: source.feedId, sourceIndex: index,
-          adapterType: source.adapterType, sourceConfigRevision: source.sourceConfigRevision, sourceSetRevision: source.sourceSetRevision,
-          sourceConfig: addressBytes(loaded.sourcePdas[index]!.sourceConfig[0]), poolOrMarket: source.poolOrMarket,
-          selectedPlanHash: loaded.plan.planHash, bump: loaded.sourcePdas[index]!.sourceRing[1],
-          sourceWeightBps: source.maxSourceWeightBps, routeCorrelationGroup: source.routeCorrelationGroup }));
-      decodeLifecycleFeedSnapshotSentinel(snapshotAccount.data, { feedId: addressBytes(loaded.feedId), feedConfig: addressBytes(loaded.pdas.feed[0]),
-        registryEpoch: loaded.feed.registryEpoch, riskTier: loaded.plan.riskTier, planProfile: loaded.plan.profile,
-        priceExponent: loaded.plan.priceExponent, sourcingPlanId: loaded.plan.planId, sourcingPlanVersion: loaded.plan.planVersion,
-        sourcingPlanHash: loaded.plan.planHash, anchorPolicyHash: loaded.plan.anchorPolicyHash,
-        nativeExceptionHash: loaded.feed.nativeExceptionHash });
-    } catch { return betaError("ACCOUNT_MALFORMED", "existing lifecycle readiness sentinel is malformed", loaded.pdas.feed[0]); }
-    const required = new Set(requirements.ordinarySourceIndices);
-    if (requirements.converterSnapshotRequired) loaded.sourceStates.forEach((_, index) => required.add(index));
-    const indices = [...required].sort((a, b) => a - b);
-    return { instructions: [...await refreshes(indices), ...(requirements.converterSnapshotRequired ? [snapshotInstruction(0n)] : [])],
-      specs: specs(indices, requirements.converterSnapshotRequired) };
-  }
-  let snapshot;
-  try { snapshot = decodeFeedSnapshotHeader(snapshotAccount.data); }
-  catch { return betaError("ACCOUNT_MALFORMED", "existing feed snapshot codec rejected state", loaded.pdas.snapshot[0]); }
-  const ringFresh = (index: number, maxAge: number) => {
-    const ring = loaded.sourceStates[index]?.ring;
-    return !!ring && ring.status === 0 && (ring.windowFlags & 1) !== 0 && ring.completedEndSlot > 0n &&
-      ring.completedEndSlot <= loaded.coherentSlot && loaded.coherentSlot - ring.completedEndSlot <= BigInt(maxAge);
-  };
-  const snapshotValid = snapshot.status === 0 && snapshot.quoteStatus === 0 && snapshot.snapshotSlot <= loaded.coherentSlot &&
-    snapshot.snapshotSlot > 0n && loaded.coherentSlot - snapshot.snapshotSlot <= BigInt(requirements.maxComponentSnapshotAgeSlots) &&
-    snapshot.validUntilSlot >= loaded.coherentSlot && snapshot.priceX64 > 0n && snapshot.priceLowerX64 > 0n && snapshot.priceUpperX64 > 0n &&
-    bytesEqual(snapshot.feedId, addressBytes(loaded.feedId)) && bytesEqual(snapshot.feedConfig, addressBytes(loaded.pdas.feed[0])) &&
-    bytesEqual(snapshot.sourcingPlanHash, loaded.plan.planHash) && snapshot.feedConfigRevision === loaded.feed.feedConfigRevision;
-  if (requirements.converterSnapshotRequired && snapshot.snapshotSource === 2) {
-    const ringsFresh = loaded.sourceStates.every((_, index) => ringFresh(index, requirements.maxComponentSnapshotAgeSlots));
-    const nativeSnapshotFresh = ringsFresh && snapshotValid && snapshot.oldestSourceActivitySlot > 0n &&
-      snapshot.oldestSourceActivitySlot <= snapshot.snapshotSlot &&
-      loaded.coherentSlot - snapshot.oldestSourceActivitySlot <= BigInt(loaded.feed.maxSourceActivityAgeSlots);
-    {
-      const pool = loaded.pools[0];
-      if (loaded.pools.length !== 1 || loaded.sourceStates.length !== 1 || !pool ||
-        ![1, 2, 3].includes(pool.creation.adapterType) ||
-        [...requirements.ordinarySourceIndices].some((index) => index !== 0)) {
-        throw new MimirBetaConversionUnavailableError(loaded.pdas.snapshot[0], nativeSnapshotFresh ? "unsupported" : "not-ready",
-          "existing native TWAP converter has no supported history-preserving refresh");
-      }
-      const { evidence } = await prepareMimirBetaMonoPoolRefreshEvidence(dependencies, { payer, pool,
-        maxObservationAgeSlots: loaded.feed.maxSourceActivityAgeSlots,
-        maxTwapAgeSlots: requirements.maxComponentSnapshotAgeSlots, feedId: loaded.feedId });
-      const ring = loaded.sourcePdas[0]!.sourceRing[0];
-      if (evidence.programId !== program || evidence.payer !== payer || !bytesEqual(evidence.feedId, addressBytes(loaded.feedId)) ||
-        evidence.accounts.feedConfig !== loaded.pdas.feed[0] || evidence.accounts.sourcingPlan !== loaded.pdas.sourcingPlan[0] ||
-        evidence.accounts.sourceConfig !== loaded.sourcePdas[0]!.sourceConfig[0] || evidence.accounts.sourceRing !== ring ||
-        evidence.accounts.feedSnapshot !== loaded.pdas.snapshot[0] || evidence.accounts.feedTwap !== loaded.pdas.twap[0] ||
-        evidence.accounts.poolOrMarket !== pool.pool || evidence.instructions[0].data[0] !== 77 || evidence.instructions[1].data[0] !== 60 ||
-        evidence.previous.sourceRing.address !== ring || evidence.post.sourceRing.address !== ring ||
-        evidence.previous.snapshot.address !== loaded.pdas.snapshot[0] || evidence.post.snapshot.address !== loaded.pdas.snapshot[0] ||
-        evidence.previous.twap.address !== loaded.pdas.twap[0] || evidence.post.twap.address !== loaded.pdas.twap[0] ||
-        [evidence.previous.sourceRing, evidence.post.sourceRing].some((account) => account.owner !== program || account.data.length !== 544) ||
-        [evidence.previous.twap, evidence.post.twap].some((account) => account.owner !== program || account.data.length !== 640) ||
-        [evidence.previous.snapshot, evidence.post.snapshot].some((account) => account.owner !== program || account.data.length !== 512)) {
-        betaError("SIMULATION_FAILED", "authenticated native refresh evidence is not bound to the existing converter", loaded.pdas.snapshot[0]);
-      }
-      return { instructions: [...evidence.instructions], specs: [
-        accountTransition(ring, "write", program, 544, "refresh existing native mono source ring before Composite root", "native-mono-source-ring-v1"),
-        accountTransition(evidence.accounts.feedTwap, "write", program, 640, "refresh existing native mono TWAP before Composite root", "native-mono-feed-twap-v0"),
-        accountTransition(evidence.accounts.feedSnapshot, "write", program, 512, "refresh existing native mono snapshot before Composite root", "native-mono-feed-snapshot-v0"),
-      ] };
-    }
-  }
-  if (requirements.converterSnapshotRequired && snapshot.snapshotSource === 5) {
-    throw new MimirBetaConversionUnavailableError(loaded.pdas.snapshot[0], "unsupported",
-      "mixed conversion feeds cannot be refreshed during Composite creation");
-  }
-  if (requirements.converterSnapshotRequired && snapshot.snapshotSource !== 1 && snapshot.snapshotSource !== 2) {
-    betaError("CREATION_CONTEXT_REQUIRED", "existing Atomic-Lite component prestate is malformed", loaded.pdas.snapshot[0]);
-  }
-  if (requirements.converterSnapshotRequired && snapshot.snapshotSource === 1 &&
-    (snapshot.oldestSourceObservedSlot !== snapshot.spotSlot || snapshot.oldestSourceActivitySlot !== 0n ||
-      snapshot.twapShortEndSlot !== 0n || snapshot.twapMediumEndSlot !== 0n || snapshot.twapLongEndSlot !== 0n ||
-      snapshot.sourceCount !== loaded.sourceStates.length)) {
-    betaError("CREATION_CONTEXT_REQUIRED", "existing Atomic-Lite snapshot source semantics are malformed", loaded.pdas.snapshot[0]);
-  }
-  const required = new Set(requirements.ordinarySourceIndices);
-  if (requirements.converterSnapshotRequired && snapshot.snapshotSource === 1) {
-    loaded.sourceStates.forEach((_, index) => required.add(index));
-  }
-  const indices = [...required].sort((a, b) => a - b);
-  const refreshSnapshot = requirements.converterSnapshotRequired && snapshot.snapshotSource === 1;
-  return { instructions: [...await refreshes(indices), ...(refreshSnapshot ? [snapshotInstruction(snapshot.snapshotRevision)] : [])],
-    specs: specs(indices, refreshSnapshot) };
 }
 
-export function prepareMimirBetaCompositeFeed(dependencies: CreationDependencies, args: PrepareCompositeFeedArgs): Promise<MimirBetaPreparedCreation> {
-  return prepareMimirBetaCompositeFeedInternal(dependencies, args, false);
-}
 
-export function prepareMimirBetaConfiguredCompositeActivation(dependencies: CreationDependencies,
-  args: PrepareConfiguredCompositeActivationArgs): Promise<MimirBetaPreparedConfiguredCompositeActivation> {
-  const { reconciliationRpc, ...input } = args;
-  return prepareMimirBetaCompositeFeedInternal(dependencies, input, true, reconciliationRpc);
-}
-
-function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDependencies, args: PrepareCompositeFeedArgs,
-  configuredRecovery: false): Promise<MimirBetaPreparedCreation>;
-function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDependencies, args: PrepareCompositeFeedArgs,
-  configuredRecovery: true, reconciliationRpc: MimirBetaReconciliationRpc): Promise<MimirBetaPreparedConfiguredCompositeActivation>;
-async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDependencies, args: PrepareCompositeFeedArgs,
-  configuredRecovery: boolean, reconciliationRpc?: MimirBetaReconciliationRpc): Promise<MimirBetaPreparedCreation | MimirBetaPreparedConfiguredCompositeActivation> {
+export async function prepareMimirBetaCompositeFeed(dependencies: CreationDependencies, args: PrepareCompositeFeedArgs): Promise<MimirBetaPreparedCreation> {
   args = { ...args, ticker: canonicalizeMimirBetaTicker(args.ticker) };
   validateCommonInput(args); validateCompositePolicy(args.policy);
   if (args.quoteMint === "So11111111111111111111111111111111111111112" && args.solConversionSourceConfig) {
@@ -2128,32 +1840,7 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
   distinct([args.identity.asset, ...missingInputs.map(({ create }) => create.identity.asset)], "identity assets");
   distinct([args.ticker, ...missingInputs.map(({ create }) => create.ticker)], "tickers");
   distinct(missingInputs.map(({ create }) => create.baseMint), "Classic base mints");
-  const allAuthenticatedReceipts = await Promise.all((args.receipts ?? []).map(authenticateMimirBetaReviewedStep));
-  const configureReceiptLineages = allAuthenticatedReceipts.filter(({ step }) => step.stepId === "composite:configure");
-  if (configuredRecovery && !reconciliationRpc) {
-    betaError("CREATION_CONTEXT_REQUIRED", "configured activation reconciliation RPC is required");
-  }
-  const verifiedActivationObservations = configuredRecovery
-    ? await Promise.all((args.receipts ?? []).filter(({ stepId }) => stepId === "composite:activate").map((receipt) =>
-      observeMimirBetaReceipt({ rpc: reconciliationRpc ?? betaError("CREATION_CONTEXT_REQUIRED",
-        "configured activation reconciliation RPC is required"), receipt })))
-    : [];
-  const observations = configuredRecovery ? verifiedActivationObservations : args.observations ?? [];
-  const verifierWatermark = verifiedActivationObservations.reduce((latest, observation) => {
-    const observedSlot = "observedSlot" in observation ? observation.observedSlot : 0n;
-    const accountSlot = "accountContextSlot" in observation ? observation.accountContextSlot : 0n;
-    const evidenceSlot = observedSlot > accountSlot ? observedSlot : accountSlot;
-    return evidenceSlot > latest ? evidenceSlot : latest;
-  }, 0n);
-  if (configuredRecovery) {
-    args = { ...args,
-      receipts: (args.receipts ?? []).filter(({ stepId }) => stepId === "composite:activate"),
-      observations,
-    };
-  }
-  const authenticatedReceipts = configuredRecovery
-    ? allAuthenticatedReceipts.filter(({ step }) => step.stepId === "composite:activate")
-    : allAuthenticatedReceipts;
+  const authenticatedReceipts = await Promise.all((args.receipts ?? []).map(authenticateMimirBetaReviewedStep));
   const receiptCreatedAccounts = new Set(authenticatedReceipts
     .flatMap(({ step }) => step.expectedWrites.flatMap((write) =>
       write.proof.kind === "account" && write.proof.transition === "create" ? [write.address] : [])));
@@ -2243,29 +1930,6 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
       resolvedBySource.set(sourceConfig, { sourceConfig, sourceRing: entry.sourceRing[0], loaded });
     }
   }
-  const boundedUnits = new Map<Address, MimirClassicPublicationUnit>();
-  for (const component of canonicalComponents) {
-    const resolved = resolvedBySource.get(component.sourceConfig);
-    const source = resolved && decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data);
-    if (!resolved || !source || source.temporalMode === "current-point" || source.adapterType !== 2) continue;
-    if (!dependencies.classicPublication) {
-      if (inputAssemblies.some(({ assembly }) => assembly.sourceConfig === component.sourceConfig)) {
-        betaError("CREATION_CONTEXT_REQUIRED", "existing inline Classic component classification requires the publication planner", component.sourceConfig);
-      }
-      continue;
-    }
-    const planned = await dependencies.classicPublication(addressBytes(resolved.loaded.feedId), args.authority);
-    if (mimirBoundedComponentUnit(planned)) boundedUnits.set(component.sourceConfig, planned);
-  }
-  const componentPairs = await Promise.all(canonicalComponents.map(async (component) => {
-    const assembly = inputAssemblies.find(({ assembly }) => assembly.sourceConfig === component.sourceConfig)?.assembly;
-    if (assembly && !boundedUnits.has(component.sourceConfig)) return { sourceConfig: component.sourceConfig, input: assembly.sourceRing, currentPoint: assembly.currentPoint };
-    const resolved = resolvedBySource.get(component.sourceConfig) ?? betaError("CREATION_CONTEXT_REQUIRED", "existing component closure missing", component.sourceConfig);
-    if (resolved.loaded.feedId !== component.feedId) betaError("ACCOUNT_MALFORMED", "component source config feed binding mismatch", component.sourceConfig);
-    const source = decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data);
-    return { sourceConfig: component.sourceConfig, input: boundedUnits.has(component.sourceConfig) ? resolved.loaded.pdas.snapshot[0] : resolved.sourceRing,
-      currentPoint: source.temporalMode === "current-point" };
-  }));
   const payoutSources = await Promise.all(canonicalComponents.map(async (component) => {
     const assembly = assemblies.find(({ assembly }) => assembly.sourceConfig === component.sourceConfig)?.assembly;
     if (assembly) {
@@ -2309,69 +1973,47 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
     }
     return { feed: entry.feed, asset: entry.asset, owner: current.liveOwner };
   }));
-  const readinessRequirements = new Map<ExistingLiveFeed, { ordinarySourceIndices: Set<number>; converterSnapshotRequired: boolean }>();
-  for (const component of canonicalComponents) {
-    const resolved = resolvedBySource.get(component.sourceConfig);
-    if (!resolved || boundedUnits.has(component.sourceConfig)) continue;
-    const requirement = readinessRequirements.get(resolved.loaded) ?? { ordinarySourceIndices: new Set<number>(), converterSnapshotRequired: false };
-    requirement.ordinarySourceIndices.add(resolved.loaded.sourceStates.findIndex(({ source }) => source.sourceIndex ===
-      decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data).sourceIndex));
-    readinessRequirements.set(resolved.loaded, requirement);
-  }
-  if (args.solConversionSourceConfig) {
-    const conversion = resolvedBySource.get(args.solConversionSourceConfig);
-    const boundedAlias = conversion && [...boundedUnits.keys()].some((sourceConfig) => resolvedBySource.get(sourceConfig)!.loaded === conversion.loaded);
-    if (conversion && !boundedAlias) {
-      const requirement = readinessRequirements.get(conversion.loaded) ?? { ordinarySourceIndices: new Set<number>(), converterSnapshotRequired: false };
-      requirement.converterSnapshotRequired = true; readinessRequirements.set(conversion.loaded, requirement);
+  const program = dependencies.deployment.mimirProgramId;
+  const existingRow = (loaded: ExistingLiveFeed, index: number, role: "component" | "converter") => {
+    const artifact = loaded.artifacts.artifacts[index] ?? betaError("ACCOUNT_MALFORMED", "source is outside existing feed closure");
+    return existingSourceRefreshInstruction(dependencies, args.authority, loaded, index).then((ix) => mimirFusedRowFromTag77({ programId: program, ix, role,
+      adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion,
+      currentPoint: loaded.sourceStates[index]!.source.temporalMode === "current-point" }));
+  };
+  const assemblyRows = async (assembly: OnePoolClassicAssembly, role: "component" | "converter") => Promise.all((await assembly.buildReadyInstructions())
+    .map((ix, index) => mimirFusedRowFromTag77({ programId: program, ix, role, adapterType: assembly.selectedPools[index]!.creation.adapterType,
+      adapterVersion: assembly.selectedPools[index]!.creation.adapterVersion, currentPoint: assembly.currentPoint })));
+  const componentRows = await Promise.all(canonicalComponents.map(async (component) => {
+    const assembly = assemblies.find(({ assembly }) => assembly.sourceConfig === component.sourceConfig)?.assembly;
+    if (assembly) return (await assemblyRows(assembly, "component"))[0]!;
+    const resolved = resolvedBySource.get(component.sourceConfig) ?? betaError("CREATION_CONTEXT_REQUIRED", "existing component closure missing", component.sourceConfig);
+    if (resolved.loaded.feedId !== component.feedId) betaError("ACCOUNT_MALFORMED", "component source config feed binding mismatch", component.sourceConfig);
+    return existingRow(resolved.loaded, decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data).sourceIndex, "component");
+  }));
+  const converterRows = !args.solConversionSourceConfig ? [] : await (async () => {
+    const assembly = assemblies.find(({ assembly }) => assembly.sourceConfig === args.solConversionSourceConfig)?.assembly;
+    if (assembly) return assemblyRows(assembly, "converter");
+    const resolved = resolvedBySource.get(args.solConversionSourceConfig!) ??
+      betaError("CREATION_CONTEXT_REQUIRED", "SOL conversion source closure missing", args.solConversionSourceConfig);
+    if (resolved.loaded.artifacts.artifacts[0]?.sourceConfig !== args.solConversionSourceConfig) {
+      betaError("INVALID_ARGUMENT", "SOL conversion source must be the converter feed's SourceConfig0", args.solConversionSourceConfig);
     }
-  }
-  const existingReadiness = await Promise.all([...readinessRequirements].map(([loaded, requirement]) =>
-    existingFeedReadiness(dependencies, args.authority, loaded, { ...requirement,
-      maxComponentSnapshotAgeSlots: args.policy.maxComponentSnapshotAgeSlots })));
-  const boundedBundles = [...boundedUnits].map(([sourceConfig, planned]) => {
-    const { loaded } = resolvedBySource.get(sourceConfig)!;
-    const index = decodeMimirBetaLiveSource(context.accounts.get(sourceConfig)!.data).sourceIndex;
-    const artifact = loaded.artifacts.artifacts[index] ?? betaError("ACCOUNT_MALFORMED", "bounded component is outside existing feed closure", sourceConfig);
-    const snapshotAccount = loaded.rows.get(loaded.pdas.snapshot[0]);
-    let fresh = false;
-    try {
-      const snapshot = snapshotAccount && decodeFeedSnapshotHeader(snapshotAccount.data);
-      fresh = !!snapshot && snapshot.snapshotSource === 5 && snapshot.status === 0 && snapshot.snapshotSlot > 0n &&
-        snapshot.snapshotSlot <= loaded.coherentSlot && loaded.coherentSlot - snapshot.snapshotSlot <= BigInt(args.policy.maxComponentSnapshotAgeSlots);
-    } catch { fresh = false; }
-    const tags = planned.instructions.map(({ data }) => data[0]);
-    if (tags.slice(0, -1).some((tag) => tag !== 77) || planned.instructions.some(({ programAddress }) => programAddress !== dependencies.deployment.mimirProgramId) ||
-      !planned.instructions.slice(0, -1).some(({ accounts }) => accounts[1]?.address === artifact.sourceRing) ||
-      planned.instructions.at(-1)!.accounts[0]?.address !== loaded.pdas.snapshot[0]) {
-      betaError("PLAN_STALE", "bounded component publication is not this feed's [77..,83] unit", sourceConfig);
-    }
-    return { loaded, requirement: { ordinarySourceIndices: new Set<number>(), converterSnapshotRequired: false }, bounded: { fresh },
-      instructions: [...planned.instructions], specs: [
-        ...planned.instructions.slice(0, -1).map(({ accounts }) => accountTransition(accounts[1]!.address, "write",
-          dependencies.deployment.mimirProgramId, 544, "refresh bounded component source ring before Composite root", "bounded-source-ring-v1")),
-        accountTransition(loaded.pdas.snapshot[0], "write", dependencies.deployment.mimirProgramId, 512,
-          "publish bounded component FeedSnapshot for Composite root", "bounded-feed-snapshot-v5")] as readonly ExpectedTransitionSpec[] };
-  });
-  const readinessBundles = [...[...readinessRequirements].map(([loaded, requirement], index) => ({ loaded, requirement, bounded: null,
-    instructions: existingReadiness[index]!.instructions, specs: existingReadiness[index]!.specs })), ...boundedBundles]
-    .filter(({ instructions }) => instructions.length > 0)
-    .sort((left, right) => (Number(left.requirement.converterSnapshotRequired) * 2 + Number(!!left.bounded)) -
-      (Number(right.requirement.converterSnapshotRequired) * 2 + Number(!!right.bounded)));
-  const readinessPartitionBundles = readinessBundles;
-  const existingInitializationInstructions = readinessBundles.flatMap((entry) => entry.instructions);
-  const existingInitializationSpecs = readinessBundles.flatMap((entry) => entry.specs);
-  const encoded = await encodeMimirBetaCompositeV1Config({ programId: dependencies.deployment.mimirProgramId,
+    return Promise.all(resolved.loaded.sourceStates.map((_, index) => existingRow(resolved.loaded, index, "converter")));
+  })();
+  const layout = mimirCompositeExecutionLayout(componentRows.map(({ recipe }) => recipe), converterRows.map(({ recipe }) => recipe));
+  const encoded = await encodeMimirBetaCompositeV1Config({ programId: program,
     creator: args.authority, quoteMint: args.quoteMint, solConversionSourceConfig: args.solConversionSourceConfig,
     priceExponent: args.policy.priceExponent, maxSnapshotAgeSlots: args.policy.maxSnapshotAgeSlots,
     maxComponentSnapshotAgeSlots: args.policy.maxComponentSnapshotAgeSlots,
     maxComponentConfidenceBps: args.policy.maxComponentConfidenceBps, maxComponentDispersionBps: args.policy.maxComponentDispersionBps,
     registryEpoch: context.registry.registryEpoch, configRevision: 1n, adminConfigRevisionAtCreation: context.admin.configRevision,
     components: args.components, identityAsset: args.identity.asset, ticker: args.ticker });
-  const [feeVault] = await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId, seed: "feed_fee_vault", values: [addressBytes(encoded.feedId)] });
-  const [collateralLock] = await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId, seed: "feed_collateral_lock", values: [addressBytes(encoded.feedId)] });
-  const assemblyByIndex = new Map(assemblies.map((entry) => [entry.componentIndex, entry.assembly]));
+  const compositeFeedId = addressBytes(encoded.feedId);
+  const [feeVault] = await deriveMimirBetaPda({ programId: program, seed: "feed_fee_vault", values: [compositeFeedId] });
+  const [collateralLock] = await deriveMimirBetaPda({ programId: program, seed: "feed_collateral_lock", values: [compositeFeedId] });
+  const [execution] = await deriveMimirCompositeExecutionAddress(program, compositeFeedId);
   const inputAssemblyByIndex = new Map(inputAssemblies.map((entry) => [entry.componentIndex, entry.assembly]));
+  const assemblyByIndex = new Map(assemblies.map((entry) => [entry.componentIndex, entry.assembly]));
   const selectedPools = inputAssemblies.length === 0 ? null : inputAssemblies.flatMap(({ assembly }) => assembly.selectedPools);
   const normalizedComponents = args.components.map((component, index) => {
     const assembly = inputAssemblyByIndex.get(index);
@@ -2422,7 +2064,7 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
   if (converterIdentity && componentIdentities.some(({ pair, feedId }) => pair === converterIdentity.pair && feedId !== converterIdentity.feedId)) {
     betaError("INVALID_ARGUMENT", "SOL/quote component must use the selected converter feed", args.solConversionSourceConfig);
   }
-  const activation = buildMimirBetaIdentityCompositeInstruction({ programId: dependencies.deployment.mimirProgramId,
+  const activation = buildMimirBetaIdentityCompositeInstruction({ programId: program,
     componentSourceCount: componentSources.length, canonicalConfig: encoded.config,
     variantHints: [...componentIdentities, ...(converterIdentity ? [converterIdentity] : [])].map(({ variant }) => variant),
     accounts: [instructionAccount(args.authority, true, true), instructionAccount(args.authority, true), instructionAccount(context.registry.address),
@@ -2436,161 +2078,39 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
       instructionAccount(context.admin.feeTreasury, false, true),
       ...componentActivationAccounts.flatMap(({ feed, asset, owner }) => [instructionAccount(feed), instructionAccount(asset),
         instructionAccount(owner, false, true)])] });
-  const [compositeSnapshot] = await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId,
-    seed: "composite_snapshot", values: [addressBytes(encoded.feedId)] });
-  const configuredAdmission = configuredRecovery ? await admitConfiguredComposite({
-    dependencies, input: args, contextSlot: context.slot, displayName, config: encoded, feeVault, collateralLock,
-    snapshot: compositeSnapshot, tickerPda, ticker: args.ticker, identityRoot: root, identityAgent: agent,
-    displayNameMetadata, configureReceipts: configureReceiptLineages, expectedCollateralMint: compositeCollateralMint,
-    verifierWatermark,
-  }) : null;
-  const configuredAccountContextSlot = configuredAdmission?.slot ?? null;
-  const reconciliationObservedSlot = configuredAccountContextSlot ?? context.slot;
-  const activationContextSlot = [context.slot, payoutRead?.slot ?? 0n, configuredAccountContextSlot ?? 0n]
-    .reduce((latest, slot) => slot > latest ? slot : latest, 0n);
-  const attachRecoveryProvenance = (prepared: MimirBetaPreparedCreation) => configuredRecovery
-    ? { ...prepared, provenance: { source: "finalized-configured-accounts" as const,
-      configureTransactionStatus: "unknown" as const,
-      accountContextSlot: configuredAccountContextSlot ?? betaError("RPC_CONTEXT_MISMATCH", "configured account context missing") } }
-    : prepared;
-  let solConversion: Readonly<{ sourceConfig: Address; snapshot: Address }> | undefined;
-  if (args.solConversionSourceConfig) {
-    const conversion = resolvedBySource.get(args.solConversionSourceConfig);
-    const assembly = assemblies.find(({ assembly }) => assembly.sourceConfig === args.solConversionSourceConfig)?.assembly;
-    if (!conversion && !assembly) betaError("CREATION_CONTEXT_REQUIRED", "SOL conversion source closure missing", args.solConversionSourceConfig);
-    const snapshot = conversion?.loaded.pdas.snapshot[0] ?? (await deriveMimirBetaFeedPdas({
-      programId: dependencies.deployment.mimirProgramId, feedId: assembly!.feedId })).snapshot[0];
-    solConversion = { sourceConfig: args.solConversionSourceConfig, snapshot };
-  }
-  const rootRefresh = buildMimirBetaCompositeSnapshotV1Instruction({
-    programId: dependencies.deployment.mimirProgramId, payer: args.authority, compositeSnapshot,
-    compositeConfig: encoded.configAddress, registry: context.registry.address, adminConfig: context.admin.address,
-    feeVault, treasury: context.admin.feeTreasury, components: componentPairs, compositeFeedId: addressBytes(encoded.feedId),
-    expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
-    maxRefreshFeeLamports: context.admin.compositeRefreshFeeLamports, solConversion,
-    currentPointComponents: componentPairs.some((component) => component.currentPoint),
-  });
+  const [compositeSnapshot] = await deriveMimirBetaPda({ programId: program, seed: "composite_snapshot", values: [compositeFeedId] });
+  const initializer = buildMimirInitFusedCompositeClosure({ programId: program, payer: args.authority, execution,
+    compositeConfig: encoded.configAddress, registry: context.registry.address, compositeFeedId, layout,
+    witnesses: [...componentRows, ...converterRows].map(({ witness }) => witness),
+    components: componentRows.map(({ sourceConfig, feedConfig, sourcingPlan, externals }) => ({ sourceConfig, feedConfig, sourcingPlan, externals })),
+    ...(converterRows.length ? { converter: { feedConfig: converterRows[0]!.feedConfig, sourcingPlan: converterRows[0]!.sourcingPlan,
+      sources: converterRows.map(({ sourceConfig, externals }) => ({ sourceConfig, externals })) } } : {}) });
+  const temporalWarmupRequired = [...componentRows, ...converterRows].some(({ recipe }) => mimirFusedRecipeNeedsWarmup(recipe));
+  const firstPublication = buildMimirFusedCompositeRefreshInstruction({ programId: program, payer: args.authority, compositeSnapshot,
+    compositeConfig: encoded.configAddress, registry: context.registry.address, adminConfig: context.admin.address, feeVault,
+    treasury: context.admin.feeTreasury, execution, layout, componentExternals: componentRows.map(({ externals }) => externals),
+    converterExternals: converterRows.map(({ externals }) => externals), request: { compositeFeedId, expectedConfigRevision: 1n,
+      previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, componentSourceConfigRevisions: componentRows.map(() => 1n),
+      maxRefreshFeeLamports: context.admin.compositeRefreshFeeLamports, componentRingNewestSlots: componentRows.map(() => 0n),
+      converterRingNewestSlots: converterRows.map(() => 0n) } });
+  const publication = temporalWarmupRequired ? [] : [firstPublication];
   const finalActivationInstructions = [...await identityInstructions(dependencies, args.identity, args.authority), displayNameInstruction, activation];
-  const reviewedConfigure = authenticatedReceipts.find(({ step }) => step.stepId === "composite:configure");
-  const reviewedExistingReady = authenticatedReceipts.find(({ step }) => step.stepId === "composite:existing-ready");
-  const reviewedRoot = authenticatedReceipts.find(({ step }) => step.stepId === "composite:activate");
-  const hasExistingReadyReceipt = !!reviewedExistingReady;
-  const readinessPrefixFromReceipt = (receipt: NonNullable<typeof reviewedExistingReady>) => {
-    const writes = new Set(receipt.step.expectedWrites.map(({ address }) => address));
-    let count = 0; let suffixStarted = false;
-    for (const bundle of readinessPartitionBundles) {
-      const addresses = new Set(bundle.specs.map(({ address }) => address));
-      const included = bundle.bounded && !bundle.bounded.fresh ? 0 : [...addresses].filter((address) => writes.has(address)).length;
-      if (included !== 0 && included !== addresses.size) {
-        betaError("RECEIPT_MISMATCH", "readiness receipt contains only part of a feed bundle");
-      }
-      if (included === addresses.size && addresses.size > 0) {
-        if (suffixStarted) betaError("RECEIPT_MISMATCH", "readiness receipt skips an earlier feed bundle");
-        if (bundle.requirement.converterSnapshotRequired) betaError("RECEIPT_MISMATCH", "readiness receipt published the conversion feed early");
-        count += 1;
-      } else suffixStarted = true;
+  const freshInstructions = [...assemblies.flatMap(({ assembly }) => assembly.instructions), ...finalActivationInstructions, ...initializer, ...publication];
+  let finalProbe;
+  try {
+    finalProbe = await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: "11111111111111111111111111111111",
+      lastValidBlockHeight: 0n, instructions: freshInstructions });
+  } catch (error) {
+    if (error instanceof MimirBetaError && error.code === "TRANSACTION_TOO_LARGE") {
+      betaError("TRANSACTION_TOO_LARGE", `fresh Composite create + tag-88${temporalWarmupRequired ? "" : " + tag-87"} does not fit one Transaction v1; it is refused, not staged`);
     }
-    return count;
-  };
-  const numberedReadinessReceipts = authenticatedReceipts.filter(({ step }) =>
-    step.stepId !== "composite:existing-ready" && isCompositeReadinessStep(step.stepId));
-  let readinessPrefixBundleCount = reviewedExistingReady ? readinessPrefixFromReceipt(reviewedExistingReady) : 0;
-  const compileProbe = async (start: number, readiness: readonly MimirBetaInstruction[], prefixReadiness = true) => compileMimirBetaTransactionV1({ feePayer: args.authority,
-    recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n,
-    instructions: [...assemblies.slice(start).flatMap(({ assembly }) => assembly.instructions), ...finalActivationInstructions,
-      ...(prefixReadiness ? (await Promise.all(assemblies.slice(0, start).map(({ assembly }) => assembly.buildReadyInstructions()))).flat() : []),
-      ...readiness, rootRefresh] });
-  const fittingProbe = async (readiness: readonly MimirBetaInstruction[]) => {
-    let lastError: unknown;
-    for (let start = 0; start <= assemblies.length; start += 1) {
-      try { return { start, probe: await compileProbe(start, readiness) }; }
-      catch (error) {
-        if (!(error instanceof MimirBetaError) || error.code !== "TRANSACTION_TOO_LARGE") throw error;
-        lastError = error;
-      }
-    }
-    throw lastError;
-  };
-  let existingReadinessStep = hasExistingReadyReceipt;
-  let stagedPrefixReadiness = false;
-  let stagedConfiguration = configuredRecovery || !!reviewedConfigure;
-  let fitted;
-  if (configuredRecovery) {
-    if (assemblies.length !== 0) betaError("RECONCILIATION_CONFLICT", "configured Composite component sources are incomplete");
-    fitted = { start: 0, probe: await compileMimirBetaTransactionV1({ feePayer: args.authority,
-      recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n,
-      instructions: [...existingInitializationInstructions, rootRefresh] }) };
-  } else if (reviewedConfigure) {
-    fitted = { start: assemblies.length, probe: await compileMimirBetaTransactionV1({ feePayer: args.authority,
-      recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n,
-      instructions: [...(await Promise.all(assemblies.map(({ assembly }) => assembly.buildReadyInstructions()))).flat(),
-        ...existingInitializationInstructions, rootRefresh] }) };
-  } else if (reviewedExistingReady) {
-    const start = reviewedExistingReady.step.ordinal;
-    if (!Number.isSafeInteger(start) || start < 0 || start > assemblies.length) {
-      betaError("RECEIPT_MISMATCH", "reviewed readiness topology is outside the current Composite");
-    }
-    const suffix = readinessPartitionBundles.slice(readinessPrefixBundleCount).flatMap(({ instructions }) => instructions);
-    fitted = { start, probe: await compileProbe(start, suffix, false) };
-    stagedPrefixReadiness = start > 0;
-  } else if (reviewedRoot) {
-    const start = reviewedRoot.step.ordinal;
-    if (!Number.isSafeInteger(start) || start < 0 || start > assemblies.length) {
-      betaError("RECEIPT_MISMATCH", "reviewed root topology is outside the current Composite");
-    }
-    fitted = { start, probe: await compileProbe(start, existingInitializationInstructions) };
-  } else {
-    try { fitted = await fittingProbe(existingInitializationInstructions); }
-    catch (error) {
-      if (!(error instanceof MimirBetaError) || error.code !== "TRANSACTION_TOO_LARGE") throw error;
-      await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: "11111111111111111111111111111111",
-        lastValidBlockHeight: 0n, instructions: finalActivationInstructions });
-      const readiness = [...(await Promise.all(assemblies.map(({ assembly }) => assembly.buildReadyInstructions()))).flat(),
-        ...existingInitializationInstructions, rootRefresh];
-      try {
-        const probe = await compileMimirBetaTransactionV1({ feePayer: args.authority,
-          recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n, instructions: readiness });
-        fitted = { start: assemblies.length, probe };
-        stagedConfiguration = true;
-      } catch (fallbackError) {
-        if (!(fallbackError instanceof MimirBetaError) || fallbackError.code !== "TRANSACTION_TOO_LARGE" ||
-          assemblies.length > 0 || readinessPartitionBundles.length < 2) throw fallbackError;
-        for (let count = 1; count < readinessPartitionBundles.length; count += 1) {
-          const prefix = readinessPartitionBundles.slice(0, count).flatMap(({ instructions }) => instructions);
-          const suffix = readinessPartitionBundles.slice(count).flatMap(({ instructions }) => instructions);
-          try {
-            await compileMimirBetaTransactionV1({ feePayer: args.authority,
-              recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n,
-              instructions: prefix });
-            const probe = await compileProbe(0, suffix, false);
-            readinessPrefixBundleCount = count;
-            existingReadinessStep = true;
-            fitted = { start: 0, probe };
-            break;
-          } catch (partitionError) {
-            if (!(partitionError instanceof MimirBetaError) || partitionError.code !== "TRANSACTION_TOO_LARGE") throw partitionError;
-          }
-        }
-        if (!fitted) throw fallbackError;
-      }
-    }
+    throw error;
   }
-  const finalAssemblyStart = fitted.start;
-  const finalProbe = fitted.probe;
-  const prefixAssemblies = assemblies.slice(0, finalAssemblyStart);
-  const finalAssemblies = assemblies.slice(finalAssemblyStart);
-  const stepEntries: Array<{ id: MimirBetaStepId; stage: "mimir-create"; signers: readonly Address[];
-    writes: readonly MimirBetaExpectedWrite[] }> = await Promise.all(prefixAssemblies.map(async ({ componentIndex, assembly }) => ({
-    id: `composite:classic-activate:${componentIndex}` as MimirBetaStepId, stage: "mimir-create" as const,
-    signers: (await compileMimirBetaTransactionV1({ feePayer: args.authority,
-      recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n,
-      instructions: assembly.instructions })).requiredSigners.slice(1), writes: [],
-  })));
-  if (existingReadinessStep) stepEntries.push({ id: "composite:existing-ready", stage: "mimir-create", signers: [], writes: [] });
-  if (stagedConfiguration && !configuredRecovery) stepEntries.push({ id: "composite:configure", stage: "mimir-create",
-    signers: [args.identity.asset], writes: [] });
-  stepEntries.push({ id: "composite:activate", stage: "mimir-create", signers: finalProbe.requiredSigners.slice(1), writes: [] });
-  const draftSteps = stepsFromIds(args.authority, stepEntries);
+  const fusedComposite: MimirBetaFusedCompositeCreation = { execution, executionLength: layout.exactLength, growCount: layout.growCount,
+    freshCreationAtomic: !temporalWarmupRequired, temporalWarmupRequired,
+    warmupPublication: temporalWarmupRequired ? { kind: "permissionless-tag87", compositeConfig: encoded.configAddress } : null };
+  const draftSteps = stepsFromIds(args.authority, [{ id: "composite:activate", stage: "mimir-create",
+    signers: finalProbe.requiredSigners.slice(1), writes: [] }]);
   const draftPayload = { schema: "mimir-beta-draft", version: 1, kind: "composite", deployment: dependencies.deployment,
     authority: args.authority, ticker: args.ticker, displayName, quoteMint: args.quoteMint, components: normalizedComponents, solConversionSourceConfig: args.solConversionSourceConfig ?? null,
     identity: args.identity, collateralTokenAccount: args.creatorCollateralTokenAccount, policy: args.policy,
@@ -2599,186 +2119,23 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
     feedId: encoded.feedId, feed: encoded.configAddress, componentStatesHash,
     missingClassics: assemblies.map(({ componentIndex, assembly }) => ({ componentIndex,
       normalizedDefinitionAndArtifacts: JSON.parse(assembly.canonicalDraftJson), artifactCommitment: assembly.draftHash })),
-    configByteHash: await sha256(encoded.config), topology: { finalAssemblyStart, existingReadinessStep, stagedPrefixReadiness,
-      stagedConfiguration, ...(readinessPrefixBundleCount > 0 && readinessPrefixBundleCount < readinessPartitionBundles.length
-        ? { existingReadinessPrefixBundleCount: readinessPrefixBundleCount } : {}) }, steps: draftSteps };
+    configByteHash: await sha256(encoded.config), fused: { execution, executionLength: layout.exactLength, temporalWarmupRequired }, steps: draftSteps };
   const draft = await createDraftHash(draftPayload);
-  const readinessPlanBundles = readinessPrefixBundleCount > 0 ? readinessPartitionBundles : readinessBundles;
-  const readinessPrefixBundles = readinessPlanBundles.slice(0, readinessPrefixBundleCount);
-  const readinessSuffixBundles = readinessPlanBundles.slice(readinessPrefixBundleCount);
-  const readinessPrefixInstructions = readinessPrefixBundles.flatMap(({ instructions }) => instructions);
-  const readinessPrefixSpecs = readinessPrefixBundles.flatMap(({ specs }) => specs);
-  const readinessSuffixInstructions = readinessSuffixBundles.flatMap(({ instructions }) => instructions);
-  const readinessSuffixSpecs = readinessSuffixBundles.flatMap(({ specs }) => specs);
   const finalTarget: ReviewTarget = { kind: "composite", feedId: encoded.feedId, feed: encoded.configAddress,
     identityAsset: args.identity.asset, ticker: args.ticker, displayName, displayNameInstruction };
-  const targets = new Map<MimirBetaStepId, ReviewTarget>([["composite:activate",
-    stagedConfiguration ? { ...finalTarget, displayNameInstruction: null } : finalTarget]]);
-  if (stagedConfiguration && !configuredRecovery) targets.set("composite:configure", finalTarget);
-  if (existingReadinessStep) targets.set("composite:existing-ready", { ...finalTarget, displayNameInstruction: null });
-  for (const [prefixIndex, { componentIndex, assembly }] of prefixAssemblies.entries()) {
-    const stepId = `composite:classic-activate:${componentIndex}` as MimirBetaStepId;
-    targets.set(stepId, { kind: "classic", feedId: assembly.feedId, feed: assembly.feed, identityAsset: assembly.identity.asset,
-      ticker: assembly.ticker, displayName: null, displayNameInstruction: null });
-  }
-  const numberedIds = [...new Set((args.receipts ?? []).map(({ stepId }) => stepId).filter((stepId) =>
-    stepId !== "composite:existing-ready" && isCompositeReadinessStep(stepId)))].sort((left, right) => {
-      const a = BigInt(left.slice("composite:existing-ready:".length));
-      const b = BigInt(right.slice("composite:existing-ready:".length));
-      return a < b ? -1 : a > b ? 1 : 0;
-    });
-  if (numberedIds.length > 0 && !hasExistingReadyReceipt) betaError("RECEIPT_MISMATCH", "numbered readiness requires generation 0");
-  numberedIds.forEach((stepId, index) => {
-    if (BigInt(stepId.slice("composite:existing-ready:".length)) !== BigInt(index + 1)) {
-      betaError("RECEIPT_MISMATCH", "numbered readiness generations are not contiguous");
-    }
-    targets.set(stepId, { ...finalTarget, displayNameInstruction: null });
-  });
-  for (const receipt of numberedReadinessReceipts) {
-    if (readinessPrefixFromReceipt(receipt) !== readinessPrefixBundleCount) {
-      betaError("RECEIPT_MISMATCH", "numbered readiness receipt changed the committed feed partition");
-    }
-  }
-  const rootIndex = draftSteps.findIndex(({ stepId }) => stepId === "composite:activate");
-  const runtimeSteps = [...draftSteps.slice(0, rootIndex)];
-  for (const stepId of numberedIds) runtimeSteps.push({ stepId, stage: "mimir-create", ordinal: runtimeSteps.length,
-    prerequisiteStepIds: [runtimeSteps.at(-1)!.stepId], requiredSigners: [args.authority], expectedWrites: [] });
-  runtimeSteps.push({ ...draftSteps[rootIndex]!, ordinal: runtimeSteps.length,
-    prerequisiteStepIds: runtimeSteps.length === 0 ? [] : [runtimeSteps.at(-1)!.stepId] });
-  let steps = await hydrateReviewedSteps({ draftHash: draft.draftHash, steps: runtimeSteps, receipts: args.receipts ?? [], targets });
-  let reconciliation = reconcileStepReceipts({ draftHash: draft.draftHash, steps, receipts: args.receipts ?? [],
-    observations, observedSlot: reconciliationObservedSlot });
-  if (configuredAdmission) {
-    const activationState = reconciliation.steps.find(({ stepId }) => stepId === "composite:activate")?.state;
-    if (configuredAdmission.rootPresent !== (activationState === "finalized")) {
-      betaError("RECONCILIATION_CONFLICT", configuredAdmission.rootPresent
-        ? "existing Composite root requires a freshly verified matching finalized activation receipt"
-        : "finalized Composite activation receipt conflicts with an absent root", compositeSnapshot);
-    }
-  }
-  for (const stepId of numberedIds) {
-    const predecessor = steps.find(({ stepId: candidate }) => candidate === stepId)!.prerequisiteStepIds[0]!;
-    if (reconciliation.steps.find(({ stepId: candidate }) => candidate === predecessor)?.state !== "finalized") {
-      betaError("RECEIPT_MISMATCH", "numbered readiness predecessor is not finalized");
-    }
-  }
-  const renewalAdmission = hasExistingReadyReceipt && reconciliation.action === "review-next-step" &&
-    reconciliation.nextStepId === "composite:activate" && !(args.receipts ?? []).some(({ stepId }) => stepId === "composite:activate");
-  let stagedPrefixStale = false;
-  const readinessBundleStale = (bundle: typeof readinessBundles[number]) => {
-    const { loaded, requirement } = bundle;
-    const maxAge = BigInt(args.policy.maxComponentSnapshotAgeSlots);
-    const requiredRingIndices = requirement.converterSnapshotRequired
-      ? loaded.sourceStates.map((_, index) => index) : [...requirement.ordinarySourceIndices];
-    let stale = false;
-    for (const index of requiredRingIndices) {
-      const state = loaded.sourceStates[index]; const ring = state?.ring; const source = state?.source;
-      const sourceConfig = loaded.sourcePdas[index]?.sourceConfig[0];
-      if (!ring || !source || !sourceConfig || ring.status !== 0 || ring.observationKind !== 0 ||
-        (ring.windowFlags & 1) === 0 || ring.completedEndSlot === 0n || ring.completedEndSlot > loaded.coherentSlot ||
-        ring.sourceIndex !== index || !bytesEqual(ring.feedId, addressBytes(loaded.feedId)) ||
-        !bytesEqual(source.feedId, addressBytes(loaded.feedId)) || !bytesEqual(ring.sourceConfig, addressBytes(sourceConfig)) ||
-        !bytesEqual(ring.poolOrMarket, source.poolOrMarket) || !bytesEqual(ring.selectedPlanHash, loaded.plan.planHash) ||
-        ring.sourceConfigRevision !== source.sourceConfigRevision || ring.sourceSetRevision !== source.sourceSetRevision ||
-        ring.adapterType !== source.adapterType) {
-        betaError("CREATION_CONTEXT_REQUIRED", "finalized readiness prefix ring has invalid status or binding",
-          sourceConfig ?? loaded.pdas.feed[0]);
-      }
-      if (loaded.coherentSlot - ring.completedEndSlot > maxAge) stale = true;
-    }
-    if (!requirement.converterSnapshotRequired) return stale;
-    const snapshotAddress = loaded.pdas.snapshot[0]; const account = loaded.rows.get(snapshotAddress);
-    if (!account || account.owner !== dependencies.deployment.mimirProgramId || account.executable || account.data.length !== 512) {
-      betaError("CREATION_CONTEXT_REQUIRED", "finalized converter snapshot is missing or malformed", snapshotAddress);
-    }
-    let snapshot;
-    try { snapshot = decodeFeedSnapshotHeader(account.data); }
-    catch { return betaError("ACCOUNT_MALFORMED", "existing feed snapshot codec rejected state", snapshotAddress); }
-    if (snapshot.status !== 0 || snapshot.quoteStatus !== 0 || snapshot.snapshotSlot === 0n ||
-      snapshot.snapshotSlot > loaded.coherentSlot || snapshot.validUntilSlot < snapshot.snapshotSlot || snapshot.priceX64 <= 0n ||
-      snapshot.priceLowerX64 <= 0n || snapshot.priceUpperX64 <= 0n || !bytesEqual(snapshot.feedId, addressBytes(loaded.feedId)) ||
-      !bytesEqual(snapshot.feedConfig, addressBytes(loaded.pdas.feed[0])) || !bytesEqual(snapshot.sourcingPlanHash, loaded.plan.planHash) ||
-      snapshot.feedConfigRevision !== loaded.feed.feedConfigRevision) {
-      betaError("CREATION_CONTEXT_REQUIRED", "finalized converter snapshot has invalid status or binding", snapshotAddress);
-    }
-    if (snapshot.snapshotSource === 1) {
-      if (snapshot.oldestSourceObservedSlot !== snapshot.spotSlot || snapshot.oldestSourceActivitySlot !== 0n ||
-        snapshot.twapShortEndSlot !== 0n || snapshot.twapMediumEndSlot !== 0n || snapshot.twapLongEndSlot !== 0n ||
-        snapshot.sourceCount !== loaded.sourceStates.length) {
-        betaError("CREATION_CONTEXT_REQUIRED", "finalized Atomic-Lite snapshot semantics are malformed", snapshotAddress);
-      }
-    } else if (snapshot.snapshotSource === 2) {
-      if (snapshot.oldestSourceActivitySlot === 0n || snapshot.oldestSourceActivitySlot > snapshot.snapshotSlot ||
-        snapshot.oldestSourceActivitySlot > loaded.coherentSlot ||
-        loaded.coherentSlot - snapshot.oldestSourceActivitySlot > BigInt(loaded.feed.maxSourceActivityAgeSlots)) {
-        betaError("CREATION_CONTEXT_REQUIRED", "finalized native-duration converter exceeds its source-activity policy", snapshotAddress);
-      }
-    } else betaError("CREATION_CONTEXT_REQUIRED", "finalized converter snapshot source is invalid", snapshotAddress);
-    if (loaded.coherentSlot - snapshot.snapshotSlot > maxAge || snapshot.validUntilSlot < loaded.coherentSlot) stale = true;
-    return stale;
-  };
-  if (renewalAdmission) {
-    stagedPrefixStale = readinessPrefixBundles.some(readinessBundleStale);
-  }
-  if (stagedPrefixReadiness && renewalAdmission) {
-    const read = await new FinalizedRpcReader(dependencies.rpc).accounts(
-      prefixAssemblies.map(({ assembly }) => assembly.sourceRing), context.slot);
-    stagedPrefixStale = read.value.map((account, index) => {
-      if (!account || account.owner !== dependencies.deployment.mimirProgramId || account.executable) {
-        return betaError("CREATION_CONTEXT_REQUIRED", "prefix component source ring missing", prefixAssemblies[index]!.assembly.sourceRing);
-      }
-      let ring;
-      try { ring = decodeMimirBrowserSourceRingV1(account.data); }
-      catch { return betaError("ACCOUNT_MALFORMED", "prefix component source ring invalid", prefixAssemblies[index]!.assembly.sourceRing); }
-      if (ring.status !== 0 || ring.observationKind !== 0 || (ring.windowFlags & 1) === 0 ||
-        ring.completedEndSlot === 0n || ring.completedEndSlot > read.slot) {
-        return betaError("CREATION_CONTEXT_REQUIRED", "prefix component source ring is not finalized SPOT state",
-          prefixAssemblies[index]!.assembly.sourceRing);
-      }
-      return read.slot - ring.completedEndSlot > BigInt(args.policy.maxComponentSnapshotAgeSlots);
-    }).some(Boolean);
-  }
-  if (renewalAdmission && stagedPrefixStale) {
-    const generation = BigInt(numberedIds.length + 1);
-    const stepId = `composite:existing-ready:${generation}` as const;
-    const root = steps.at(-1)!;
-    const readiness: MimirBetaPlanStep = { stepId, stage: "mimir-create", ordinal: root.ordinal,
-      prerequisiteStepIds: root.prerequisiteStepIds, requiredSigners: [args.authority], expectedWrites: [] };
-    targets.set(stepId, { ...finalTarget, displayNameInstruction: null });
-    steps = [...steps.slice(0, -1), readiness, { ...root, ordinal: root.ordinal + 1, prerequisiteStepIds: [stepId] }];
-    reconciliation = reconcileStepReceipts({ draftHash: draft.draftHash, steps, receipts: args.receipts ?? [],
-      observations, observedSlot: reconciliationObservedSlot });
-  }
+  const targets = new Map<MimirBetaStepId, ReviewTarget>([["composite:activate", finalTarget]]);
+  const steps = await hydrateReviewedSteps({ draftHash: draft.draftHash, steps: draftSteps, receipts: args.receipts ?? [], targets });
+  const reconciliation = reconcileStepReceipts({ draftHash: draft.draftHash, steps, receipts: args.receipts ?? [],
+    observations: args.observations ?? [], observedSlot: context.slot });
   const plan: MimirBetaUnsignedPlan = { schema: "mimir-beta-unsigned-plan", version: 1, kind: "composite", draftHash: draft.draftHash,
-    cluster: dependencies.deployment.cluster, programId: dependencies.deployment.mimirProgramId, authority: args.authority,
+    cluster: dependencies.deployment.cluster, programId: program, authority: args.authority,
     feedId: encoded.feedId, feed: encoded.configAddress, identityAsset: args.identity.asset, ticker: args.ticker, displayName, steps };
   const step = steps.find((candidate) => candidate.stepId === reconciliation.nextStepId) ?? null;
   if (!step || reconciliation.action !== "review-next-step" && reconciliation.action !== "retry-once") {
-    return attachRecoveryProvenance(preparedBase({ draft, selectedPools, plan, reconciliation, next: null }));
+    return { ...preparedBase({ draft, selectedPools, plan, reconciliation, next: null }), fusedComposite };
   }
-  const buildPrefixRefreshes = async (forFundingEstimate = false) => {
-    const rows = prefixAssemblies.length === 0 ? [] : (await new FinalizedRpcReader(dependencies.rpc).accounts(
-      prefixAssemblies.map(({ assembly }) => assembly.sourceRing), context.slot)).value;
-    return (await Promise.all(prefixAssemblies.map(async ({ assembly }, index) => {
-      const account = rows[index];
-      if (!account) {
-        if (forFundingEstimate) return assembly.buildReadyInstructions();
-        betaError("CREATION_CONTEXT_REQUIRED", "prefix component source ring missing", assembly.sourceRing);
-      }
-      if (account.owner !== dependencies.deployment.mimirProgramId || account.executable) {
-        betaError("CREATION_CONTEXT_REQUIRED", "prefix component source ring missing", assembly.sourceRing);
-      }
-      let newestSlot: bigint;
-      try { newestSlot = decodeMimirBrowserSourceRingV1(account.data).newestSlot; }
-      catch { return betaError("ACCOUNT_MALFORMED", "prefix component source ring invalid", assembly.sourceRing); }
-      return assembly.buildReadyInstructions([newestSlot]);
-    }))).flat();
-  };
-  const prefixReadinessSpecs = prefixAssemblies.map(({ assembly }) => sourceRingTransition(assembly.sourceRing, "write",
-    dependencies.deployment.mimirProgramId, assembly.selectedPools[0]!.creation.adapterType,
-    "refresh prefix component ring before Composite root"));
   const rootFundingSpecs = (outerInstructionIndex: number): readonly ExpectedTransitionSpec[] => rootOneCharFunding
-    ? [oneCharAllowanceTransition(rootOneCharFunding, dependencies.deployment.mimirProgramId)] : [
+    ? [oneCharAllowanceTransition(rootOneCharFunding, program)] : [
       accountTransition(args.creatorCollateralTokenAccount, "write", dependencies.deployment.tokenProgramId, 165,
         "debit the exact collateral amount from the creator token account"),
       accountTransition(compositeCollateralMint, "write", dependencies.deployment.tokenProgramId, 82,
@@ -2790,113 +2147,46 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
           dependencies.deployment.tokenProgramId).decimals,
         outerInstructionIndex, description: "burn configured creation collateral with SPL Token BurnChecked" }),
     ];
-  const selectCompositeStep = async (candidate: MimirBetaPlanStep, forFundingEstimate = false): Promise<FundingStepSelection & {
-    readonly transientAddresses: readonly Address[]; readonly target: ReviewTarget;
-  }> => {
-  if (candidate.stepId === "composite:activate") {
-    if (stagedConfiguration) {
-      const instructions = [...await buildPrefixRefreshes(forFundingEstimate), ...readinessSuffixInstructions, rootRefresh];
-      const specs = [...prefixReadinessSpecs, ...readinessSuffixSpecs,
-        accountTransition(feeVault, "write", dependencies.deployment.mimirProgramId, 160, "credit configured composite fee vault"),
-        accountTransition(compositeSnapshot, "create", dependencies.deployment.mimirProgramId, 720,
-          "create ready Composite root snapshot", "composite-snapshot-v1")];
-      return { instructions, specs, transientAddresses: [], identities: [] , target: finalTarget };
-    } else {
-      tickerTransition(context, tickerPda, dependencies);
-      finalAssemblies.forEach(({ assembly }) => tickerTransition(context, assembly.tickerPda, dependencies));
-      const prefixRefreshes = stagedPrefixReadiness ? [] : await buildPrefixRefreshes(forFundingEstimate);
-      const instructions = [...finalAssemblies.flatMap(({ assembly }) => assembly.instructions), ...finalActivationInstructions,
-        ...prefixRefreshes, ...readinessSuffixInstructions, rootRefresh];
-      const classicSpecs = finalAssemblies.flatMap(({ assembly }, unitIndex) => assembly.specs.map((spec): ExpectedTransitionSpec =>
-        spec.kind === "spl-token-burn-checked" ? { ...spec, outerInstructionIndex: spec.outerInstructionIndex + unitIndex * 7 } : spec));
-      const specs = [
-        ...classicSpecs,
-        ...(stagedPrefixReadiness ? [] : prefixReadinessSpecs),
-        ...readinessSuffixSpecs,
-        ...identityTransitionSpecs(dependencies, agent, args.identity.asset),
-        accountTransition(displayNameMetadata, "create", dependencies.deployment.agentRegistryProgramId, 332,
-          "create immutable identity display name", "identity-display-name-v1"),
-        accountTransition(encoded.configAddress, "create", dependencies.deployment.mimirProgramId, 656,
-          "create immutable-identity composite feed", "composite-feed-v1"),
-        accountTransition(feeVault, "create", dependencies.deployment.mimirProgramId, 160, "create composite fee vault"),
-        accountTransition(collateralLock, "create", dependencies.deployment.mimirProgramId, 160, "create composite collateral lock", "mimir-exact-layout-v1"),
-        accountTransition(compositeSnapshot, "create", dependencies.deployment.mimirProgramId, 720,
-          "create ready Composite root snapshot", "composite-snapshot-v1"),
-        tickerTransition(context, tickerPda, dependencies),
-        ...rootFundingSpecs(finalAssemblies.length * 7 + 3),
-      ];
-      return { instructions, specs, transientAddresses: finalAssemblies.flatMap(({ assembly }) => assembly.transientAddresses),
-        rentSpecs: finalAssemblies.flatMap(({ assembly }) => assembly.transientAddresses.length ? assembly.proposalSpecs : []),
-        identities: [args.identity, ...finalAssemblies.map(({ assembly }) => assembly.identity)], target: finalTarget };
-    }
-  } else if (candidate.stepId === "composite:configure") {
-    const instructions = finalActivationInstructions;
-    const specs = [
-      ...identityTransitionSpecs(dependencies, agent, args.identity.asset),
-      accountTransition(displayNameMetadata, "create", dependencies.deployment.agentRegistryProgramId, 332,
-        "create immutable identity display name", "identity-display-name-v1"),
-      accountTransition(encoded.configAddress, "create", dependencies.deployment.mimirProgramId, 656,
-        "create immutable-identity composite feed", "composite-feed-v1"),
-      accountTransition(feeVault, "create", dependencies.deployment.mimirProgramId, 160, "create composite fee vault"),
-      accountTransition(collateralLock, "create", dependencies.deployment.mimirProgramId, 160, "create composite collateral lock", "mimir-exact-layout-v1"),
-      tickerTransition(context, tickerPda, dependencies),
-      ...rootFundingSpecs(3),
-    ];
-    return { instructions, specs, transientAddresses: [], identities: [args.identity], target: finalTarget };
-  } else if (isCompositeReadinessStep(candidate.stepId)) {
-    const instructions = [...(stagedPrefixReadiness ? await buildPrefixRefreshes(forFundingEstimate) : []), ...readinessPrefixInstructions];
-    const specs = [...(stagedPrefixReadiness ? prefixReadinessSpecs : []), ...readinessPrefixSpecs];
-    if (instructions.length === 0 || specs.length === 0) {
-      betaError("CREATION_CONTEXT_REQUIRED", "existing readiness receipt requires its finalized poststate");
-    }
-    return { instructions, specs, transientAddresses: [], identities: [], target: finalTarget };
-  } else if (candidate.stepId.startsWith("composite:classic-activate:")) {
-    const componentIndex = Number(candidate.stepId.slice(-1));
-    const assembly = prefixAssemblies.find((entry) => entry.componentIndex === componentIndex)?.assembly ??
-      betaError("PROGRAM_ABI_MISMATCH", "Classic activation component missing");
-    tickerTransition(context, assembly.tickerPda, dependencies);
-    return { instructions: assembly.instructions, specs: assembly.specs, transientAddresses: assembly.transientAddresses,
-      ...(assembly.transientAddresses.length ? { rentSpecs: assembly.proposalSpecs } : {}),
-      identities: [assembly.identity], target: targets.get(candidate.stepId)! };
-  } else betaError("PROGRAM_ABI_MISMATCH", "unknown composite beta step");
-  };
-  const selectedStep = await selectCompositeStep(step);
-  const { instructions, specs, transientAddresses, target } = selectedStep;
+  tickerTransition(context, tickerPda, dependencies);
+  assemblies.forEach(({ assembly }) => tickerTransition(context, assembly.tickerPda, dependencies));
+  const classicSpecs = assemblies.flatMap(({ assembly }, unitIndex) => assembly.specs.map((spec): ExpectedTransitionSpec =>
+    spec.kind === "spl-token-burn-checked" ? { ...spec, outerInstructionIndex: spec.outerInstructionIndex + unitIndex * 7 } : spec));
+  const specs: ExpectedTransitionSpec[] = [
+    ...classicSpecs,
+    ...identityTransitionSpecs(dependencies, agent, args.identity.asset),
+    accountTransition(displayNameMetadata, "create", dependencies.deployment.agentRegistryProgramId, 332,
+      "create immutable identity display name", "identity-display-name-v1"),
+    accountTransition(encoded.configAddress, "create", program, 656, "create immutable-identity composite feed", "composite-feed-v1"),
+    accountTransition(feeVault, "create", program, 160, "create composite fee vault"),
+    accountTransition(collateralLock, "create", program, 160, "create composite collateral lock", "mimir-exact-layout-v1"),
+    accountTransition(execution, "create", program, layout.exactLength, "create and seal the private fused composite execution state"),
+    ...(publication.length ? [accountTransition(compositeSnapshot, "create", program, 720,
+      "create ready Composite root snapshot", "composite-snapshot-v1")] : []),
+    tickerTransition(context, tickerPda, dependencies),
+    ...rootFundingSpecs(assemblies.length * 7 + 3),
+  ];
+  const tickers = [...assemblies.map(({ assembly }) => assembly.ticker), args.ticker];
   let collateralRequired = 0n; let oneCharRequired = 0;
-  for (const candidate of steps.slice(step.ordinal)) {
-    if (isCompositeReadinessStep(candidate.stepId)) continue;
-    const tickers = candidate.stepId === "composite:configure" ? [args.ticker]
-      : candidate.stepId === "composite:activate"
-      ? stagedConfiguration ? [] : [...finalAssemblies.map(({ assembly }) => assembly.ticker), args.ticker]
-      : [prefixAssemblies.find(({ componentIndex }) =>
-          candidate.stepId === `composite:classic-activate:${componentIndex}`)?.assembly.ticker ??
-        betaError("PROGRAM_ABI_MISMATCH", "remaining Classic activation component missing")];
-    for (const ticker of tickers) {
-      if (isOneCharTicker(ticker)) oneCharRequired += 1;
-      const tariff = computeMimirBetaTickerTariff(context.admin.collateralAmountRaw, ticker);
-      if (collateralRequired > U64_MAX - tariff) betaError("INVALID_ARGUMENT", "remaining activation tariffs overflow u64");
-      collateralRequired += tariff;
-    }
+  for (const ticker of tickers) {
+    if (isOneCharTicker(ticker)) oneCharRequired += 1;
+    const tariff = computeMimirBetaTickerTariff(context.admin.collateralAmountRaw, ticker);
+    if (collateralRequired > U64_MAX - tariff) betaError("INVALID_ARGUMENT", "remaining activation tariffs overflow u64");
+    collateralRequired += tariff;
   }
   if (oneCharRequired > 0) requireOneCharAllowance(context, oneCharRequired);
+  const transientAddresses = assemblies.flatMap(({ assembly }) => assembly.transientAddresses);
+  const rentSpecs = assemblies.flatMap(({ assembly }) => assembly.transientAddresses.length ? assembly.proposalSpecs : []);
+  const identities = [args.identity, ...assemblies.map(({ assembly }) => assembly.identity)];
+  const activationContextSlot = [context.slot, payoutRead?.slot ?? 0n].reduce((latest, slot) => slot > latest ? slot : latest, 0n);
   if (args.allowCollateralFunding && (context.collateralAccount?.amount ?? 0n) < collateralRequired) {
     const fundingCosts = args.estimateFundingCosts && collateralRequired > 0n
-      ? await (async () => {
-        const remaining = steps.slice(step.ordinal);
-        const selections = await Promise.all(remaining.map((candidate) => selectCompositeStep(candidate, true)));
-        const activationDue = (remaining.some(({ stepId }) => stepId === "composite:configure") ||
-          !stagedConfiguration && remaining.some(({ stepId }) => stepId === "composite:activate"))
-          ? componentActivationAccounts.reduce((total, entry) => total + (entry.owner === args.authority ? 0n : COMPOSITE_ACTIVATION_OWNER_FEE_LAMPORTS), 0n) +
-            (context.admin.feeTreasury === args.authority ? 0n :
-              COMPOSITE_ACTIVATION_TREASURY_FEE_LAMPORTS * BigInt(componentActivationAccounts.length) + COMPOSITE_ACTIVATION_CREATION_FEE_LAMPORTS)
-          : 0n;
-        const refreshDue = remaining.some(({ stepId }) => stepId === "composite:activate")
-          ? context.admin.compositeRefreshFeeLamports : 0n;
-        return estimateFundingCosts({ dependencies, authority: args.authority, minContextSlot: activationContextSlot,
-          steps: selections, identities: selections.flatMap(({ identities: selected }) => selected ?? []),
-          ...(context.collateralAccount === null ? { externallyCreatedCollateralAccount: args.creatorCollateralTokenAccount } : {}),
-          protocolFeeLamports: activationDue + refreshDue });
-      })()
+      ? await estimateFundingCosts({ dependencies, authority: args.authority, minContextSlot: activationContextSlot,
+        steps: [{ instructions: freshInstructions, specs, rentSpecs, identities }], identities,
+        ...(context.collateralAccount === null ? { externallyCreatedCollateralAccount: args.creatorCollateralTokenAccount } : {}),
+        protocolFeeLamports: componentActivationAccounts.reduce((total, entry) => total + (entry.owner === args.authority ? 0n : COMPOSITE_ACTIVATION_OWNER_FEE_LAMPORTS), 0n) +
+          (context.admin.feeTreasury === args.authority ? 0n :
+            COMPOSITE_ACTIVATION_TREASURY_FEE_LAMPORTS * BigInt(componentActivationAccounts.length) + COMPOSITE_ACTIVATION_CREATION_FEE_LAMPORTS) +
+          (publication.length ? context.admin.compositeRefreshFeeLamports : 0n) })
       : undefined;
     throwCollateralFundingRequired({ context, authority: args.authority, tokenAccount: args.creatorCollateralTokenAccount,
       draftHash: draft.draftHash, requiredAmountRaw: collateralRequired, ...(fundingCosts ? { fundingCosts } : {}),
@@ -2905,16 +2195,13 @@ async function prepareMimirBetaCompositeFeedInternal(dependencies: CreationDepen
   if (!args.allowCollateralFunding && (context.collateralAccount?.amount ?? 0n) < collateralRequired) {
     betaError("SIMULATION_FAILED", "creator balance cannot cover activation burns for all remaining feeds", args.creatorCollateralTokenAccount);
   }
-  const next = await prepareReview({ dependencies, contextSlot: activationContextSlot, draftHash: draft.draftHash, plan, step, instructions, specs,
-    transientAddresses, target,
-    ...(step.stepId === "composite:activate" ? { compositeFee: { feeVault, collateralLock,
-      treasury: context.admin.feeTreasury, total: context.admin.compositeRefreshFeeLamports,
-      ownerShareBps: context.admin.compositeOwnerShareBps } } : {}),
-    ...(step.stepId === "composite:configure" || step.stepId === "composite:activate" && !stagedConfiguration
-      ? { compositeActivationFee: { treasury: context.admin.feeTreasury,
-        owners: componentActivationAccounts.map(({ owner }) => owner),
-        assets: componentActivationAccounts.map(({ asset, owner }) => ({ address: asset, owner })) } } : {}) });
+  const next = await prepareReview({ dependencies, contextSlot: activationContextSlot, draftHash: draft.draftHash, plan, step,
+    instructions: freshInstructions, specs, transientAddresses, target: finalTarget,
+    ...(publication.length ? { compositeFee: { feeVault, collateralLock, treasury: context.admin.feeTreasury,
+      total: context.admin.compositeRefreshFeeLamports, ownerShareBps: context.admin.compositeOwnerShareBps } } : {}),
+    compositeActivationFee: { treasury: context.admin.feeTreasury, owners: componentActivationAccounts.map(({ owner }) => owner),
+      assets: componentActivationAccounts.map(({ asset, owner }) => ({ address: asset, owner })) } });
   assertRetryReviewBinding({ action: reconciliation.action, receipts: args.receipts ?? [], next });
   const reviewedPlan = { ...plan, steps: plan.steps.map((candidate) => candidate.stepId === next.step.stepId ? next.step : candidate) };
-  return attachRecoveryProvenance(preparedBase({ draft, selectedPools, plan: reviewedPlan, reconciliation, next }));
+  return { ...preparedBase({ draft, selectedPools, plan: reviewedPlan, reconciliation, next }), fusedComposite };
 }

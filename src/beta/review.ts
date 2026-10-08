@@ -585,15 +585,20 @@ export interface MimirBetaPreparedCreation {
   readonly readiness?: MimirSampledReadiness;
   readonly resolvedVariant?: number;
   readonly feedId?: Address;
+  readonly fusedComposite?: MimirBetaFusedCompositeCreation;
 }
 
-export interface MimirBetaPreparedConfiguredCompositeActivation extends MimirBetaPreparedCreation {
-  readonly provenance: Readonly<{
-    readonly source: "finalized-configured-accounts";
-    readonly configureTransactionStatus: "unknown";
-    readonly accountContextSlot: bigint;
-  }>;
+/** Fresh fused Composite creation: one transaction carries definitions/CFC, the complete tag-88 closure, and tag 87 when ready. */
+export interface MimirBetaFusedCompositeCreation {
+  readonly execution: Address;
+  readonly executionLength: number;
+  readonly growCount: number;
+  readonly freshCreationAtomic: boolean;
+  readonly temporalWarmupRequired: boolean;
+  /** Later permissionless tag-87 publication once the temporal window matures; null when the first tag 87 is in the creating transaction. */
+  readonly warmupPublication: Readonly<{ kind: "permissionless-tag87"; compositeConfig: Address }> | null;
 }
+
 
 const STEP_IDS = new Set<string>([
   "classic:proposal-init",

@@ -709,16 +709,6 @@ export function buildMimirBetaIdentityCompositeInstruction(args: {
   return instruction(args.programId, args.accounts, encodeMimirBetaIdentityCompositeData(args.canonicalConfig, args.variantHints));
 }
 
-/** Tag 71: composite feed id, expected config revision, and the conversion variant appended only when nonzero. */
-export function encodeMimirBetaCompositeComponentMetadataCacheData(compositeFeedId: Address, expectedConfigRevision: bigint, conversionVariant = 0): Uint8Array {
-  integer(conversionVariant, 0xffff, "conversion variant");
-  if (expectedConfigRevision <= 0n) betaError("PROGRAM_ABI_MISMATCH", "tag 71 config revision must be nonzero");
-  const out = new Uint8Array(conversionVariant === 0 ? 41 : 43); const view = new DataView(out.buffer);
-  out[0] = 71; out.set(addressBytes(compositeFeedId), 1); view.setBigUint64(33, expectedConfigRevision, true);
-  if (conversionVariant !== 0) view.setUint16(41, conversionVariant, true);
-  return out;
-}
-
 export function sameMimirBetaBytes(left: Uint8Array, right: Uint8Array): boolean {
   return bytesEqual(left, right);
 }

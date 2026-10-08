@@ -268,16 +268,6 @@ export interface CreateCompositeFeedConfigV1Args {
   components: readonly CompositeComponentConfig[];
 }
 
-export interface RefreshCompositeSnapshotV1Args {
-  compositeFeedId: Bytes32;
-  expectedConfigRevision: bigint;
-  expectedPrevSnapshotRevision: bigint;
-  expectedNewSnapshotRevision: bigint;
-  componentCount: number;
-  expectedComponentSourceConfigRevisions: readonly bigint[];
-  maxRefreshFeeLamports: bigint;
-}
-
 export interface CreateFeedConfigWithAdminV1Args {
   config: CompactCreateFeedConfigArgs;
   expectedAdminConfigRevision: bigint;

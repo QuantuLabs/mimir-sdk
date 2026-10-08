@@ -248,8 +248,6 @@ export async function buildMimirBetaMixedPointSnapshotInstruction(args: Readonly
 export const MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID = "ComputeBudget111111111111111111111111111111" as Address;
 /** Measured r6: point tag-77 246-336k CU, mono [77+83] 750-763k CU; ~15% margin, never the 1.4M blanket for mono. */
 export const MIMIR_CURRENT_POINT_COMPUTE_UNITS = Object.freeze({ base: 490_000, perSource: 390_000, max: 1_400_000 } as const);
-/** Measured tag-65 composite publication: 71,730 CU at 5 components; ~2x margin, tag 65 only. */
-export const MIMIR_COMPOSITE_SNAPSHOT_COMPUTE_UNITS = 150_000;
 
 export function mimirCurrentPointComputeUnitLimit(sourceCount: number): number {
   if (!Number.isInteger(sourceCount) || sourceCount < 1 || sourceCount > 5) betaError("PROGRAM_ABI_MISMATCH", "point source count must be 1..5");
@@ -261,96 +259,6 @@ export function buildMimirBetaComputeUnitLimitInstruction(units: number): MimirB
   if (!Number.isInteger(units) || units < 1 || units > MIMIR_CURRENT_POINT_COMPUTE_UNITS.max) betaError("INVALID_ARGUMENT", "compute unit limit invalid");
   const data = new Uint8Array(5); data[0] = 2; new DataView(data.buffer).setUint32(1, units, true);
   return { programAddress: MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID, accounts: [], data };
-}
-
-export function buildMimirBetaCompositeSnapshotV1Instruction(args: Readonly<{
-  programId: Address; payer: Address; compositeSnapshot: Address; compositeConfig: Address; registry: Address;
-  adminConfig: Address; feeVault: Address; treasury: Address;
-  components: readonly Readonly<{ input: Address; sourceConfig: Address }>[];
-  compositeFeedId: Uint8Array; expectedConfigRevision: bigint; previousSnapshotRevision: bigint;
-  nextSnapshotRevision: bigint; maxRefreshFeeLamports: bigint;
-  solConversion?: Readonly<{ sourceConfig: Address; snapshot: Address }>;
-  currentPointComponents?: boolean;
-}>): MimirBetaInstruction {
-  const count = args.components.length;
-  if (args.compositeFeedId.length !== 32 || isZeroBytes(args.compositeFeedId) || count < 1 || count > 5 ||
-      args.expectedConfigRevision <= 0n || args.expectedConfigRevision > U64_MAX ||
-      args.previousSnapshotRevision < 0n || args.nextSnapshotRevision !== args.previousSnapshotRevision + 1n ||
-      args.maxRefreshFeeLamports < 0n || args.maxRefreshFeeLamports > U64_MAX) {
-    betaError("PROGRAM_ABI_MISMATCH", "invalid tag-65 composite refresh vector");
-  }
-  const data = new Uint8Array(106); const dataView = new DataView(data.buffer); let offset = 0;
-  data[offset++] = 65; data.set(args.compositeFeedId, offset); offset += 32;
-  for (const value of [args.expectedConfigRevision, args.previousSnapshotRevision, args.nextSnapshotRevision]) {
-    dataView.setBigUint64(offset, value, true); offset += 8;
-  }
-  data[offset++] = count;
-  for (let index = 0; index < 5; index += 1) { dataView.setBigUint64(offset, index < count ? 1n : 0n, true); offset += 8; }
-  dataView.setBigUint64(offset, args.maxRefreshFeeLamports, true);
-  return { programAddress: args.programId, accounts: [
-    { address: args.payer, isSigner: true, isWritable: true },
-    { address: args.compositeSnapshot, isSigner: false, isWritable: true },
-    { address: args.compositeConfig, isSigner: false, isWritable: false },
-    { address: args.registry, isSigner: false, isWritable: false },
-    { address: args.adminConfig, isSigner: false, isWritable: false },
-    { address: args.feeVault, isSigner: false, isWritable: true },
-    { address: args.treasury, isSigner: false, isWritable: true },
-    { address: MIMIR_BETA_SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false },
-    ...args.components.flatMap(({ input, sourceConfig }) => [
-      { address: input, isSigner: false, isWritable: false },
-      { address: sourceConfig, isSigner: false, isWritable: false },
-    ]),
-    ...(args.solConversion ? [
-      { address: args.solConversion.sourceConfig, isSigner: false, isWritable: false },
-      { address: args.solConversion.snapshot, isSigner: false, isWritable: false },
-    ] : []),
-    ...(args.currentPointComponents ? [{ address: SYSVAR_INSTRUCTIONS_ID, isSigner: false, isWritable: false }] : []),
-  ], data };
-}
-
-export function decodeMimirBetaCompositeMetadataCache(data: Uint8Array) {
-  header(data, 568, "MIMIRCMC", 0, 568);
-  const count = data[120]!;
-  if (view(data).getUint32(12, true) !== 0 || count < 1 || count > 5 || !isZeroBytes(data.subarray(124, 128))) throw new Error("InvalidCompositeMetadataCache");
-  const components = [];
-  for (let index = 0; index < 5; index += 1) {
-    const entry = data.subarray(128 + index * 88, 216 + index * 88);
-    if (index >= count) { if (!isZeroBytes(entry)) throw new Error("InvalidCompositeMetadataCache"); continue; }
-    const component = { sourceIndex: entry[0]!, adapterType: entry[1]!, poolOrMarket: bytesAddress(entry.subarray(8, 40)),
-      quoteMint: bytesAddress(entry.subarray(40, 72)), sourceConfigRevision: u64(entry, 72), sourceSetRevision: u64(entry, 80) };
-    if (component.sourceIndex > 63 || !knownAdapter(component.adapterType) || !isZeroBytes(entry.subarray(2, 8)) ||
-        isZeroBytes(entry.subarray(8, 40)) || isZeroBytes(entry.subarray(40, 72)) ||
-        component.sourceConfigRevision === 0n || component.sourceSetRevision === 0n) throw new Error("InvalidCompositeMetadataCache");
-    components.push(component);
-  }
-  const cache = { compositeFeedId: bytes(data, 16), compositeConfig: bytesAddress(data.subarray(48, 80)),
-    componentSetHash: bytes(data, 80), configRevision: u64(data, 112), componentCount: count, bump: data[121]!,
-    conversionVariant: u16(data, 122), components };
-  if (isZeroBytes(cache.compositeFeedId) || isZeroBytes(data.subarray(48, 80)) || isZeroBytes(cache.componentSetHash) || cache.configRevision === 0n) {
-    throw new Error("InvalidCompositeMetadataCache");
-  }
-  return cache;
-}
-
-/** Tag 72: tag-65 arguments; accounts are the tag-65 prefix, the metadata cache, one source ring per component, and the conversion snapshot derived from the cache variant. */
-export async function buildMimirBetaCachedCompositeSnapshotV1Instruction(args: Readonly<Omit<Parameters<typeof buildMimirBetaCompositeSnapshotV1Instruction>[0], "solConversion" | "components"> & {
-  components: readonly Readonly<{ sourceRing: Address; sourceConfig: Address }>[];
-  metadataCache: Address; cache: ReturnType<typeof decodeMimirBetaCompositeMetadataCache>;
-  solConversion?: Readonly<{ solMint: Address; quoteMint: Address }>;
-}>): Promise<MimirBetaInstruction> {
-  if (!bytesEqual(args.cache.compositeFeedId, args.compositeFeedId) || args.cache.compositeConfig !== args.compositeConfig ||
-      args.cache.configRevision !== args.expectedConfigRevision || args.cache.componentCount !== args.components.length) {
-    betaError("PROGRAM_ABI_MISMATCH", "tag 72 metadata cache does not match the composite refresh");
-  }
-  const snapshot = args.solConversion ? (await deriveMimirBetaFeedPdas({ programId: args.programId,
-    feedId: await deriveMimirBetaClassicFeedId(args.solConversion.solMint, args.solConversion.quoteMint, args.cache.conversionVariant) })).snapshot[0] : null;
-  const base = buildMimirBetaCompositeSnapshotV1Instruction({ ...args, solConversion: undefined,
-    components: args.components.map(({ sourceRing, sourceConfig }) => ({ input: sourceRing, sourceConfig })) });
-  const data = Uint8Array.from(base.data); data[0] = 72;
-  const read = (address: Address) => ({ address, isSigner: false, isWritable: false });
-  return { programAddress: args.programId, data, accounts: [...base.accounts.slice(0, 8), read(args.metadataCache),
-    ...args.components.map(({ sourceRing }) => read(sourceRing)), ...(snapshot ? [read(snapshot)] : []),
-    ...(args.currentPointComponents ? [read(SYSVAR_INSTRUCTIONS_ID)] : [])] };
 }
 
 export function buildMimirBetaMonoPoolTwapInstruction(args: Readonly<{

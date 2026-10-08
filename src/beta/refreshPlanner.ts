@@ -88,16 +88,14 @@ export interface MimirRefreshTransaction { readonly instructions: readonly Mimir
 
 /**
  * Send `refreshTransactions` one at a time, in order, each confirmed before the next is sent; then send the consumer.
- * `split`: the consumer accepts a publication at most `maxPublicationAgeSlots` (K ≥ 1) old. `split-publish-in-consumer`:
- * the publication lands in the consumer tx (age 0), which must land within `maxPrepToConsumerSlots` (the component age
- * limit L) of the first prep. A miss invalidates the consumer bytes: replan and rebuild; never resend the old consumer.
+ * `split`: the consumer accepts a publication at most `maxPublicationAgeSlots` (K ≥ 1) old.
+ * A miss invalidates the consumer bytes: replan and rebuild; never resend the old consumer.
  */
 export interface MimirRefreshExecution {
   readonly ordering: "confirmed-prep";
   readonly prepCommitment: "confirmed";
   readonly prepSequence: "in-order-each-confirmed";
   readonly maxPublicationAgeSlots: number;
-  readonly maxPrepToConsumerSlots?: number;
   readonly onMiss: "replan";
 }
 
@@ -109,7 +107,6 @@ interface MimirSplitPlanFields {
 
 export type MimirRefreshPlan =
   | { readonly mode: "inline"; readonly instructions: readonly MimirBetaInstruction[]; readonly estimate: MimirTxEstimate; readonly publish: MimirPublishCheck }
-  | ({ readonly mode: "split-publish-in-consumer"; readonly consumerPrefix: readonly MimirBetaInstruction[]; readonly estimate: MimirTxEstimate } & MimirSplitPlanFields)
   | ({ readonly mode: "split"; readonly estimate: MimirTxEstimate } & MimirSplitPlanFields);
 
 /** Instructions that must share one transaction, with a conservative CU bound when one is known. */
@@ -120,7 +117,7 @@ export interface MimirRefreshUnit {
 
 /**
  * A feed's refresh group. `updates` may move to prep txs; `publish` is one atomic unit (classic: every
- * update + converter + publish; composite: current-point updates + tag 65) that is never split.
+ * update + converter + publish; composite: the one tag-87 producer) that is never split.
  */
 export interface MimirRefreshGroup {
   readonly updates: readonly MimirRefreshUnit[];
@@ -275,8 +272,7 @@ export async function partitionMimirRefreshUnits(units: readonly MimirRefreshUni
 }
 
 /**
- * Plan a Mimir refresh with a consumer action: `inline` when everything fits one tx; else for composites
- * `split-publish-in-consumer` bounded by the component age limit L; else `split` (whole publish unit in prep), which needs
+ * Plan a Mimir refresh with a consumer action: `inline` when everything fits one tx; else `split` (whole publish unit in prep), which needs
  * K = `consumer.maxPublicationAgeSlots` ≥ 1 within the feed's max_snapshot_age_slots.
  */
 export async function planMimirRefresh(args: PlanMimirRefreshArgs): Promise<MimirRefreshPlan> {
@@ -302,18 +298,10 @@ export async function planMimirRefresh(args: PlanMimirRefreshArgs): Promise<Mimi
   const inline = await est.fit(all, args.consumer);
   if (inline) return { mode: "inline", instructions: [cb, ...all.flatMap((u) => u.instructions), ...args.consumer.instructions], estimate: inline,
     publish: { ...group.check, maxAgeSlots: 0 } };
-  const execution = (maxPublicationAgeSlots: number, maxPrepToConsumerSlots?: number): MimirRefreshExecution => ({ ordering: "confirmed-prep",
+  const execution = (maxPublicationAgeSlots: number): MimirRefreshExecution => ({ ordering: "confirmed-prep",
     prepCommitment: "confirmed", prepSequence: "in-order-each-confirmed", maxPublicationAgeSlots,
-    ...(maxPrepToConsumerSlots !== undefined ? { maxPrepToConsumerSlots } : {}), onMiss: "replan" });
+    onMiss: "replan" });
 
-  const consumerWithPublish = group.updates.length ? await est.fit([group.publish], args.consumer) : null;
-  if (consumerWithPublish) {
-    const l = group.ageLimits?.maxComponentSnapshotAgeSlots;
-    if (l === undefined || l < 1) betaError("PUBLICATION_AGE_UNSUPPORTED", "composite component age limit is unknown or zero");
-    return { mode: "split-publish-in-consumer", consumerPrefix: [cb, ...group.publish.instructions], estimate: consumerWithPublish,
-      refreshTransactions: await partitionMimirRefreshUnits(group.updates, (u) => est.fit(u), limits.cu),
-      publish: { ...group.check, maxAgeSlots: 0 }, execution: execution(0, l) };
-  }
   if (k === 0) betaError("PUBLICATION_AGE_UNSUPPORTED", "split refresh needs a consumer accepting K ≥ 1 slots of publication age");
   const m = group.ageLimits?.maxSnapshotAgeSlots;
   if (m === undefined) betaError("PUBLICATION_AGE_UNSUPPORTED", "snapshot age limit is unknown");
@@ -635,8 +623,3 @@ export interface MimirClassicPublicationUnit {
   readonly frontierWireKinds?: readonly number[];
 }
 
-/** Whether tag 65 takes this component's FeedSnapshot: source 5 from tag 83 over exactly one execution-native CPMM row. */
-export function mimirBoundedComponentUnit(planned: MimirClassicPublicationUnit | undefined): boolean {
-  const kinds = planned?.frontierWireKinds;
-  return planned?.snapshotSource === 5 && planned.instructions.at(-1)?.data[0] === 83 && kinds?.length === 1 && kinds[0] === 0x82;
-}

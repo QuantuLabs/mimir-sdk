@@ -17,8 +17,7 @@ import {
   RAYDIUM_CPMM_POOL_STATE_LEN,
   RAYDIUM_CPMM_NATIVE_TWAP_MIN_WINDOW_SECS,
   RAYDIUM_CPMM_OBSERVATION_STATE_LEN,
-  REFRESH_COMPOSITE_SNAPSHOT_V1_LEN,
-  REFRESH_COMPOSITE_SNAPSHOT_V1_TAG,
+  MIMIR_FUSED_COMPOSITE_TAG,
   REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_LEN,
   REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG,
   REFRESH_SOURCE_RING_V1_LEN,
@@ -1208,279 +1207,48 @@ function assertCompositeAtomicPreReadInstructions(
   for (const instruction of preReadInstructions) {
     assertMimirInstruction(instruction, programId);
   }
+  for (const instruction of preReadInstructions.slice(0, -1)) {
+    const tag = instruction.data[0];
+    if (
+      !(tag === REFRESH_SOURCE_RING_V1_TAG && instruction.data.length === 1 + REFRESH_SOURCE_RING_V1_LEN) &&
+      !(tag === REFRESH_CLASSIC_ATOMIC_LITE_SNAPSHOT_TAG && instruction.data.length === 92) &&
+      !(tag === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG && isStrictMixedBoundedData(instruction.data))
+    ) {
+      throw new Error("InvalidMimirAtomicRefreshInstruction");
+    }
+  }
   const instruction = preReadInstructions[preReadInstructions.length - 1]!;
-  const isCompositeRefreshInstruction =
-    instruction.data[0] === REFRESH_COMPOSITE_SNAPSHOT_V1_TAG &&
-    instruction.data.length === 1 + REFRESH_COMPOSITE_SNAPSHOT_V1_LEN;
-  if (!isCompositeRefreshInstruction) {
+  const componentCount = instruction.data[57] ?? 0;
+  const rowCount = (instruction.data.length - 106) / 8;
+  if (
+    instruction.data[0] !== MIMIR_FUSED_COMPOSITE_TAG ||
+    componentCount < 1 ||
+    componentCount > 5 ||
+    !Number.isInteger(rowCount) ||
+    rowCount < componentCount ||
+    rowCount > componentCount + 5 ||
+    instruction.keys.length < 9
+  ) {
     throw new Error("InvalidMimirAtomicRefreshInstruction");
   }
   assertInstructionMeta(instruction, 1, args.compositeSnapshot, true);
   assertInstructionMeta(instruction, 2, args.compositeConfig, false);
   const compositeFeedId = instruction.data.subarray(1, 33);
-  const derivedRoles = [
-    () => findCompositeSnapshotPda(compositeFeedId, programId)[0],
-    () => findCompositeFeedConfigPda(compositeFeedId, programId)[0],
-    () => findOracleRegistryPda(0, programId)[0],
-    () => findAdminConfigPda(1, programId)[0],
-    () => findFeedFeeVaultPda(compositeFeedId, programId)[0],
+  const derived: readonly [number, () => PublicKey][] = [
+    [1, () => findCompositeSnapshotPda(compositeFeedId, programId)[0]],
+    [2, () => findCompositeFeedConfigPda(compositeFeedId, programId)[0]],
+    [3, () => findOracleRegistryPda(0, programId)[0]],
+    [4, () => findAdminConfigPda(1, programId)[0]],
+    [5, () => findFeedFeeVaultPda(compositeFeedId, programId)[0]],
+    [7, () => SYSTEM_PROGRAM_ID],
+    [8, () => PublicKey.findProgramAddressSync([Buffer.from("composite_execution"), compositeFeedId], programId)[0]],
   ];
+  const writable = [true, true, false, false, false, true, true, false, true];
   if (
-    derivedRoles.some((derive, index) => {
-      const meta = instruction.keys[index + 1];
-      return meta == null || !tryDerive(derive)?.equals(meta.pubkey);
-    })
+    derived.some(([index, derive]) => !tryDerive(derive)?.equals(instruction.keys[index]!.pubkey)) ||
+    instruction.keys.slice(0, 9).some((meta, index) => meta.isSigner !== (index === 0) || meta.isWritable !== writable[index]) ||
+    instruction.keys.slice(9).some((meta) => meta.isSigner || meta.isWritable)
   ) {
-    throw new Error("InvalidMimirAtomicRefreshInstruction");
-  }
-  const prefix = 8;
-  const compositeConfigMeta = instruction.keys[2];
-  const componentCount = instruction.data[1 + 32 + 8 + 8 + 8];
-  const lastMeta = instruction.keys[instruction.keys.length - 1];
-  const keyCount =
-    lastMeta != null &&
-    lastMeta.pubkey.equals(SYSVAR_INSTRUCTIONS_ID) &&
-    !lastMeta.isSigner &&
-    !lastMeta.isWritable
-      ? instruction.keys.length - 1
-      : instruction.keys.length;
-  const payerMeta = instruction.keys[0];
-  const systemProgramMeta = instruction.keys[7];
-  if (
-    componentCount == null ||
-    componentCount < 1 ||
-    componentCount > 5 ||
-    (keyCount !== prefix + componentCount * 2 &&
-      keyCount !== prefix + componentCount * 2 + 2) ||
-    payerMeta == null ||
-    !payerMeta.isSigner ||
-    !payerMeta.isWritable ||
-    compositeConfigMeta == null ||
-    compositeConfigMeta.isSigner ||
-    compositeConfigMeta.isWritable ||
-    [3, 4].some((index) => {
-      const meta = instruction.keys[index]!;
-      return meta.isSigner || meta.isWritable;
-    }) ||
-    [5, 6].some((index) => {
-      const meta = instruction.keys[index]!;
-      return meta.isSigner || !meta.isWritable;
-    }) ||
-    systemProgramMeta == null ||
-    !systemProgramMeta.pubkey.equals(SYSTEM_PROGRAM_ID) ||
-    systemProgramMeta.isSigner ||
-    systemProgramMeta.isWritable
-  ) {
-    throw new Error("InvalidMimirAtomicRefreshInstruction");
-  }
-  const conversionStart = prefix + componentCount * 2;
-  const solConversionSourceConfigMeta =
-    keyCount === conversionStart + 2 ? instruction.keys[conversionStart] : null;
-  const solConversionSnapshotMeta =
-    keyCount === conversionStart + 2 ? instruction.keys[conversionStart + 1] : null;
-  if (
-    (solConversionSourceConfigMeta != null &&
-      (solConversionSourceConfigMeta.isSigner ||
-        solConversionSourceConfigMeta.isWritable)) ||
-    (solConversionSnapshotMeta != null && solConversionSnapshotMeta.isSigner)
-  ) {
-    throw new Error("InvalidMimirAtomicRefreshInstruction");
-  }
-  const validPairs = new Set<string>();
-  for (let index = 0; index < componentCount; index += 1) {
-    const ringMeta = instruction.keys[prefix + index * 2];
-    const configMeta = instruction.keys[prefix + index * 2 + 1];
-    if (
-      ringMeta == null ||
-      configMeta == null ||
-      ringMeta.isSigner ||
-      configMeta.isSigner ||
-      configMeta.isWritable
-    ) {
-      throw new Error("InvalidMimirAtomicRefreshInstruction");
-    }
-    validPairs.add(`${ringMeta.pubkey.toBase58()}:${configMeta.pubkey.toBase58()}`);
-  }
-  const seenPairs = new Set<string>();
-  const pendingSolConversionPairs = new Map<string, { pair: string; data: Uint8Array; position: number }>();
-  let sawSolConversionRefresh = false;
-  for (const [position, refreshInstruction] of preReadInstructions.slice(0, -1).entries()) {
-    const tag = refreshInstruction.data[0];
-    const singleSourceRefresh =
-      tag === REFRESH_SOURCE_RING_V1_TAG &&
-      refreshInstruction.data.length === 1 + REFRESH_SOURCE_RING_V1_LEN;
-    const fusedSolConversionRefresh =
-      tag === REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG &&
-      refreshInstruction.data.length ===
-        1 + REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_LEN;
-    const solConversionPublication =
-      (tag === REFRESH_CLASSIC_ATOMIC_LITE_SNAPSHOT_TAG &&
-        refreshInstruction.data.length === 92) ||
-      (tag === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG &&
-        isStrictMixedBoundedData(refreshInstruction.data));
-    if (fusedSolConversionRefresh || solConversionPublication) {
-      if (
-        solConversionSourceConfigMeta == null ||
-        solConversionSnapshotMeta == null ||
-        sawSolConversionRefresh
-      ) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      const snapshotMeta = refreshInstruction.keys[0];
-      if (
-        snapshotMeta == null ||
-        !snapshotMeta.isWritable ||
-        snapshotMeta.isSigner ||
-        !samePubkey(snapshotMeta.pubkey, solConversionSnapshotMeta.pubkey) ||
-        [1, 2, 3].some((index) => {
-          const meta = refreshInstruction.keys[index];
-          return meta == null || meta.isSigner || meta.isWritable;
-        })
-      ) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      const sourceCount = fusedSolConversionRefresh
-        ? refreshInstruction.data[1 + REFRESH_TWAP_POLICY_LEN + 18]
-        : refreshInstruction.data[51];
-      const sysvarMeta = refreshInstruction.keys[4];
-      const pairStart = tag === REFRESH_CLASSIC_ATOMIC_LITE_SNAPSHOT_TAG ? 4 : 5;
-      if (
-        sourceCount == null ||
-        sourceCount === 0 ||
-        sourceCount > 5 ||
-        refreshInstruction.keys.length < pairStart + sourceCount * 2 ||
-        (tag === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG &&
-          (sysvarMeta == null ||
-            !sysvarMeta.pubkey.equals(SYSVAR_INSTRUCTIONS_ID) ||
-            sysvarMeta.isSigner ||
-            sysvarMeta.isWritable))
-      ) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      let matchedSolSourceConfig = false;
-      const publicationPairs = new Map<string, number>();
-      for (let index = 0; index < sourceCount; index += 1) {
-        const sourceConfigMeta = fusedSolConversionRefresh
-          ? refreshInstruction.keys[pairStart + index]
-          : refreshInstruction.keys[pairStart + index * 2];
-        const sourceRingMeta = fusedSolConversionRefresh
-          ? refreshInstruction.keys[pairStart + sourceCount + index]
-          : refreshInstruction.keys[pairStart + index * 2 + 1];
-        if (
-          sourceConfigMeta == null ||
-          sourceRingMeta == null ||
-          sourceConfigMeta.isSigner ||
-          sourceConfigMeta.isWritable ||
-          sourceRingMeta.isSigner ||
-          sourceRingMeta.isWritable
-        ) {
-          throw new Error("InvalidMimirAtomicRefreshInstruction");
-        }
-        if (samePubkey(sourceConfigMeta.pubkey, solConversionSourceConfigMeta.pubkey)) {
-          matchedSolSourceConfig = true;
-        }
-        publicationPairs.set(
-          fusedSolConversionRefresh
-            ? sourceRingMeta.pubkey.toBase58()
-            : `${sourceRingMeta.pubkey.toBase58()}:${sourceConfigMeta.pubkey.toBase58()}`,
-          index,
-        );
-      }
-      if (!matchedSolSourceConfig) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      const publicationData = refreshInstruction.data;
-      for (const [ring, { pair, data, position: pendingPosition }] of pendingSolConversionPairs) {
-        if (
-          fusedSolConversionRefresh
-            ? !publicationPairs.has(ring) ||
-              pair !== `${ring}:${solConversionSourceConfigMeta.pubkey.toBase58()}`
-            : publicationPairs.get(pair) !== data[33] ||
-              pendingPosition !== position - sourceCount + data[33]! ||
-              !sameBytes(data.subarray(1, 33), publicationData.subarray(1, 33)) ||
-              !sameBytes(data.subarray(46, 54), publicationData.subarray(52, 60)) ||
-              !sameBytes(data.subarray(62, 94), publicationData.subarray(60, 92))
-        ) {
-          throw new Error("InvalidMimirAtomicRefreshInstruction");
-        }
-      }
-      if (
-        !fusedSolConversionRefresh &&
-        (preReadInstructions.slice(position - sourceCount, position).some((sourceRefresh, index) => {
-          const ringMeta = sourceRefresh.keys[1];
-          const configMeta = sourceRefresh.keys[2];
-          return (
-            sourceRefresh.data[0] !== REFRESH_SOURCE_RING_V1_TAG ||
-            sourceRefresh.data.length !== 1 + REFRESH_SOURCE_RING_V1_LEN ||
-            sourceRefresh.data[33] !== index ||
-            ringMeta == null ||
-            configMeta == null ||
-            publicationPairs.get(`${ringMeta.pubkey.toBase58()}:${configMeta.pubkey.toBase58()}`) !== index ||
-            !sameBytes(sourceRefresh.data.subarray(1, 33), publicationData.subarray(1, 33)) ||
-            !sameBytes(sourceRefresh.data.subarray(46, 54), publicationData.subarray(52, 60)) ||
-            !sameBytes(sourceRefresh.data.subarray(62, 94), publicationData.subarray(60, 92))
-          );
-        }) ||
-          position < sourceCount ||
-          !converterPublicationMatchesBuilders(
-            refreshInstruction,
-            preReadInstructions.slice(position - sourceCount, position),
-            programId,
-          ))
-      ) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      pendingSolConversionPairs.clear();
-      sawSolConversionRefresh = true;
-      continue;
-    }
-    const payerMeta = refreshInstruction.keys[0];
-    if (payerMeta == null || !payerMeta.isSigner || !payerMeta.isWritable) {
-      throw new Error("InvalidMimirAtomicRefreshInstruction");
-    }
-    if (singleSourceRefresh) {
-      if (refreshInstruction.keys.length < 9) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      const ringMeta = refreshInstruction.keys[1];
-      const configMeta = refreshInstruction.keys[2];
-      if (
-        ringMeta == null ||
-        configMeta == null ||
-        !ringMeta.isWritable ||
-        ringMeta.isSigner ||
-        configMeta.isSigner ||
-        configMeta.isWritable
-      ) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      const pairKey = `${ringMeta.pubkey.toBase58()}:${configMeta.pubkey.toBase58()}`;
-      if (validPairs.has(pairKey)) {
-        if (
-          seenPairs.has(pairKey) ||
-          rebuildConverterTag77(refreshInstruction, undefined, refreshInstruction.keys[4]!.pubkey, programId) == null
-        ) {
-          throw new Error("InvalidMimirAtomicRefreshInstruction");
-        }
-        seenPairs.add(pairKey);
-        continue;
-      }
-      if (solConversionSourceConfigMeta == null || sawSolConversionRefresh) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      const ringKey = ringMeta.pubkey.toBase58();
-      if (
-        pendingSolConversionPairs.has(ringKey) ||
-        rebuildConverterTag77(refreshInstruction, undefined, refreshInstruction.keys[4]!.pubkey, programId) == null
-      ) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      pendingSolConversionPairs.set(ringKey, { pair: pairKey, data: refreshInstruction.data, position });
-      continue;
-    }
-    throw new Error("InvalidMimirAtomicRefreshInstruction");
-  }
-  if (pendingSolConversionPairs.size > 0) {
     throw new Error("InvalidMimirAtomicRefreshInstruction");
   }
 }
