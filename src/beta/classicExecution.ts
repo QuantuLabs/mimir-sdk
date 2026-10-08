@@ -1,0 +1,473 @@
+import type { Address } from "@solana/kit";
+import { decodeFeedConfigHeader, decodeSourcingPlanHeader } from "../internal/nativeMonoRefreshCore.js";
+import { deriveMimirBetaPda } from "./abi.js";
+import { addressBytes, bytesAddress, bytesEqual, concatBytes, isZeroBytes, sha256, utf8 } from "./bytes.js";
+import {
+  MIMIR_FUSED_TEMPORAL_MODULE_LENGTH, MIMIR_INSTRUCTIONS_SYSVAR_ID, buildMimirInitFusedClosure, checkVectors, decodeMimirFusedDescriptor,
+  deriveMimirFusedRecipe, encodeMimirFusedDescriptor, meta, ro,
+  type MimirFusedDescriptor, type MimirFusedRecipe, type MimirInitSourceWitness, type MimirMembershipRecord,
+} from "./compositeExecution.js";
+import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
+import { betaError } from "./errors.js";
+import type { MimirBetaInstruction } from "./types.js";
+
+/** A2 fused classic publication: tag 89 sample/publish, tag 90 BEGIN/GROW/SEAL. Tags 59/60/77/82/83 are deleted and never reused. */
+export const MIMIR_FUSED_CLASSIC_TAG = 89;
+export const MIMIR_INIT_FUSED_CLASSIC_TAG = 90;
+export const MIMIR_DELETED_CLASSIC_TAGS = Object.freeze([59, 60, 77, 82, 83] as const);
+
+export const MIMIR_CLASSIC_EXECUTION = Object.freeze({
+  seed: "classic_execution", magic: "MIMIRCLX", version: 1, headerLength: 384, proofOffset: 128, proofLength: 256, proofMagic: "MIMIRCPR",
+  evidenceLength: 80, feedConfigOffset: 384, planOffset: 736, mirrorOffset: 1_056, rowsOffset: 1_568, feedConfigLength: 352, planLength: 320,
+  snapshotLength: 512, rowLength: 944, sourceConfigLength: 384, ringLength: 544, converterFixedLength: 1_824, converterTwapLength: 640,
+  reallocGrowth: 10_240, digestDomain: "MIMIR_FUSED_CLASSIC_DEFINITION_V1",
+} as const);
+const C = MIMIR_CLASSIC_EXECUTION;
+const ROW = { descriptor: 0, sourceConfig: 16, ring: 400 } as const;
+const CONV = { feedConfig: 0, plan: 352, twap: 672, snapshot: 1_312, rows: 1_824 } as const;
+const RING_NEWEST_SLOT = 64;
+const U64_MAX = (1n << 64n) - 1n;
+
+const reject = (message: string): never => betaError("PROGRAM_ABI_MISMATCH", message);
+const isU = (value: number, max: number) => Number.isInteger(value) && value >= 0 && value <= max;
+const u64ok = (value: bigint) => typeof value === "bigint" && value >= 0n && value <= U64_MAX;
+const dv = (data: Uint8Array) => new DataView(data.buffer, data.byteOffset, data.byteLength);
+const le = (bytes: 2 | 4 | 8, value: number | bigint) => {
+  const out = new Uint8Array(bytes); const v = dv(out);
+  if (bytes === 2) v.setUint16(0, Number(value), true); else if (bytes === 4) v.setUint32(0, Number(value), true); else v.setBigUint64(0, BigInt(value), true);
+  return out;
+};
+const feedId32 = (id: Uint8Array, what = "feed id") =>
+  id instanceof Uint8Array && id.length === 32 && !isZeroBytes(id) ? id : reject(`InvalidInstruction: classic ${what}`);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// §5 recipes. One admitted table (the P1/A1 family matrix); classic only adds the primary/converter role rule.
+
+/**
+ * Admitted classic recipe. Primary rows take every §5 family/mode, including point mode 5. Converter rows must be
+ * duration-bearing (native bounded, quiet/interval, sampled): spot and point have no authenticated converter duration.
+ */
+export function deriveMimirClassicRecipe(args: Readonly<{
+  role: "primary" | "converter"; adapterType: number; adapterVersion: number; externalWidth: number;
+  temporalModuleVersion?: number; currentPoint?: boolean; minSlotGap: number;
+}>): MimirFusedRecipe {
+  const { role, ...rest } = args;
+  const recipe = deriveMimirFusedRecipe({ ...rest, role: "converter", accountsBindingVersion: 1 });
+  if (role === "converter" && ![2, 3, 4].includes(recipe.mode)) {
+    return reject(`UnsupportedClassicExecutionRecipe: converter row must be duration-bearing (mode ${recipe.mode})`);
+  }
+  return recipe;
+}
+
+const TEMPORAL_MODULE_VERSION: Readonly<Record<number, number | undefined>> = { 0: undefined, 1: 2, 2: 1, 3: 3, 4: 4, 5: 4 };
+
+/** A sealed descriptor must be exactly the admitted recipe for its own family/version/E/module/role. */
+export function assertMimirClassicDescriptorAdmitted(d: MimirFusedDescriptor, role: "primary" | "converter"): void {
+  const tm = TEMPORAL_MODULE_VERSION[d.temporalKind];
+  let r: MimirFusedRecipe | undefined;
+  try {
+    r = deriveMimirClassicRecipe({ role, adapterType: d.adapterType, adapterVersion: d.adapterVersion, externalWidth: d.externalWidth,
+      ...(tm !== undefined ? { temporalModuleVersion: tm } : {}), currentPoint: d.mode === 5, minSlotGap: d.minSlotGap });
+  } catch { r = undefined; }
+  if (!r || r.mode !== d.mode || r.temporalKind !== d.temporalKind || r.bindingWidth !== d.bindingWidth ||
+      r.requiresInstructionsSysvar !== d.requiresInstructionsSysvar || r.accountsBindingVersion !== d.accountsBindingVersion) {
+    reject(`InvalidClassicExecution: ${role} row recipe`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// §2 layout and geometry.
+
+export interface MimirClassicExecutionLayout {
+  readonly componentCount: number;
+  readonly converterSourceCount: number;
+  readonly rowOffsets: readonly number[];
+  readonly converterOffset: number | null;
+  readonly rowsEnd: number;
+  readonly membershipOffsets: readonly number[];
+  readonly modulesOffset: number;
+  readonly descriptors: readonly MimirFusedDescriptor[];
+  readonly exactLength: number;
+  readonly growCount: number;
+}
+
+/** Exact §2.4 layout from primary-then-converter recipes; assigns packed module offsets in row order. */
+export function mimirClassicExecutionLayout(primary: readonly MimirFusedRecipe[], converter: readonly MimirFusedRecipe[]): MimirClassicExecutionLayout {
+  const n = primary.length; const s = converter.length;
+  if (n < 1 || n > 5 || s > 5) return reject("InvalidClassicExecution: N must be 1..5 and S 0..5");
+  const rows = [...primary, ...converter];
+  for (const r of rows) if (!isU(r.bindingWidth, 7) || r.bindingWidth < 1 || r.accountsBindingVersion !== 1) reject("InvalidClassicExecution: binding width");
+  const converterOffset = s === 0 ? null : C.rowsOffset + C.rowLength * n;
+  const rowOffsets = [...Array.from({ length: n }, (_, i) => C.rowsOffset + C.rowLength * i),
+    ...Array.from({ length: s }, (_, j) => converterOffset! + CONV.rows + C.rowLength * j)];
+  const rowsEnd = converterOffset === null ? C.rowsOffset + C.rowLength * n : converterOffset + C.converterFixedLength + C.rowLength * s;
+  const membershipOffsets: number[] = []; let cursor = rowsEnd;
+  for (const r of rows) { membershipOffsets.push(cursor); cursor += 4 + 65 * r.bindingWidth; }
+  const modulesOffset = cursor;
+  const descriptors = rows.map((r) => {
+    const moduleLength = MIMIR_FUSED_TEMPORAL_MODULE_LENGTH[r.temporalKind];
+    const d = { ...r, moduleOffset: moduleLength ? cursor : 0, moduleLength };
+    cursor += moduleLength; return d;
+  });
+  return { componentCount: n, converterSourceCount: s, rowOffsets, converterOffset, rowsEnd, membershipOffsets, modulesOffset, descriptors,
+    exactLength: cursor, growCount: Math.ceil(cursor / C.reallocGrowth) - 1 };
+}
+
+/** Byte ranges tag 89 may write: proof, mirror, private rings, converter TWAP+snapshot, private modules. Everything else is sealed. */
+export function mimirClassicExecutionMutableRegions(layout: MimirClassicExecutionLayout): readonly (readonly [number, number])[] {
+  return [
+    [C.proofOffset, C.proofOffset + C.proofLength],
+    [C.mirrorOffset, C.mirrorOffset + C.snapshotLength],
+    ...layout.rowOffsets.map((o) => [o + ROW.ring, o + ROW.ring + C.ringLength] as const),
+    ...(layout.converterOffset === null ? [] : [[layout.converterOffset + CONV.twap, layout.converterOffset + CONV.rows] as const]),
+    ...layout.descriptors.filter((d) => d.moduleLength).map((d) => [d.moduleOffset, d.moduleOffset + d.moduleLength] as const),
+  ];
+}
+
+export async function deriveMimirClassicExecutionAddress(programId: Address, feedId: Uint8Array): Promise<readonly [Address, number]> {
+  return deriveMimirBetaPda({ programId, seed: C.seed, values: [feedId32(feedId)] });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// §2.3 `ClassicPublicationProofV1` and `EvidenceV1`.
+
+export interface MimirClassicEvidenceV1 {
+  readonly declaredWireAge: number; readonly configuredSourceCount: number; readonly publishedK: number; readonly effectiveK: number;
+  readonly venueCount: number; readonly correlationDomainCount: number;
+  readonly quiet: boolean; readonly sampled: boolean; readonly point: boolean; readonly commonSupport: boolean;
+  readonly minRingNewestSlot: bigint; readonly quietLastRefresh: bigint; readonly quietIntervalEnd: bigint; readonly quietIntervalEndSlot: bigint;
+  readonly quietWidthBps: number; readonly sampledBandBps: number; readonly sampledCloseDeviationBps: number;
+  readonly supportStart: bigint; readonly supportEnd: bigint; readonly nativeFloor: bigint;
+}
+export interface MimirClassicPublicationProofV1 {
+  readonly valid: boolean; readonly converterPresent: boolean; readonly snapshotRevision: bigint; readonly publicationSlot: bigint;
+  readonly primary: MimirClassicEvidenceV1;
+  readonly converter: Readonly<{ evidence: MimirClassicEvidenceV1; snapshotRevision: bigint; snapshotSlot: bigint; validUntilSlot: bigint; feedId: Uint8Array }> | null;
+}
+
+const U128_MAX = (1n << 128n) - 1n;
+function decodeEvidence(e: Uint8Array): MimirClassicEvidenceV1 {
+  const v = dv(e); const f = e[7]!;
+  const ev: MimirClassicEvidenceV1 = { declaredWireAge: v.getUint16(0, true), configuredSourceCount: e[2]!, publishedK: e[3]!, effectiveK: e[4]!,
+    venueCount: e[5]!, correlationDomainCount: e[6]!, quiet: (f & 1) !== 0, sampled: (f & 2) !== 0, point: (f & 4) !== 0, commonSupport: (f & 8) !== 0,
+    minRingNewestSlot: v.getBigUint64(8, true), quietLastRefresh: v.getBigInt64(16, true), quietIntervalEnd: v.getBigInt64(24, true),
+    quietIntervalEndSlot: v.getBigUint64(32, true), quietWidthBps: v.getUint16(40, true), sampledBandBps: v.getUint16(42, true),
+    sampledCloseDeviationBps: v.getUint16(44, true), supportStart: v.getBigInt64(48, true), supportEnd: v.getBigInt64(56, true),
+    nativeFloor: v.getBigUint64(64, true) | (v.getBigUint64(72, true) << 64n) };
+  if (f > 15 || e[46] !== 0 || e[47] !== 0) reject("InvalidClassicExecution: evidence reserved bits");
+  const u32 = 0xffff_ffffn;
+  if (ev.point) {
+    if (f !== 4 || !isZeroBytes(e.subarray(16, 64))) reject("InvalidClassicExecution: point evidence carries duration fields");
+  } else if (ev.commonSupport) {
+    if ((ev.quiet && ev.sampled) || ev.supportStart <= 0n || ev.supportStart > ev.supportEnd || ev.supportEnd > u32) reject("InvalidClassicExecution: support interval");
+  } else if (f !== 0 || !isZeroBytes(e.subarray(16, 64))) reject("InvalidClassicExecution: spot evidence carries duration fields");
+  if (!ev.quiet && !isZeroBytes(e.subarray(16, 42))) reject("InvalidClassicExecution: quiet fields without quiet bit");
+  if (!ev.sampled && !isZeroBytes(e.subarray(42, 46))) reject("InvalidClassicExecution: sampled fields without sampled bit");
+  return ev;
+}
+function encodeEvidence(ev: MimirClassicEvidenceV1): Uint8Array {
+  const out = new Uint8Array(C.evidenceLength); const v = dv(out);
+  if (!isU(ev.declaredWireAge, 0xffff) || !u64ok(ev.minRingNewestSlot) || ev.nativeFloor < 0n || ev.nativeFloor > U128_MAX) reject("InvalidClassicExecution: evidence field");
+  v.setUint16(0, ev.declaredWireAge, true);
+  out.set([ev.configuredSourceCount, ev.publishedK, ev.effectiveK, ev.venueCount, ev.correlationDomainCount,
+    (ev.quiet ? 1 : 0) | (ev.sampled ? 2 : 0) | (ev.point ? 4 : 0) | (ev.commonSupport ? 8 : 0)], 2);
+  v.setBigUint64(8, ev.minRingNewestSlot, true); v.setBigInt64(16, ev.quietLastRefresh, true); v.setBigInt64(24, ev.quietIntervalEnd, true);
+  v.setBigUint64(32, ev.quietIntervalEndSlot, true); v.setUint16(40, ev.quietWidthBps, true); v.setUint16(42, ev.sampledBandBps, true);
+  v.setUint16(44, ev.sampledCloseDeviationBps, true); v.setBigInt64(48, ev.supportStart, true); v.setBigInt64(56, ev.supportEnd, true);
+  v.setBigUint64(64, ev.nativeFloor & U64_MAX, true); v.setBigUint64(72, ev.nativeFloor >> 64n, true);
+  decodeEvidence(out);
+  return out;
+}
+
+/** Strict 256-byte proof decoder. An all-zero proof is the unpublished state and decodes to `null`. */
+export function decodeMimirClassicPublicationProof(p: Uint8Array): MimirClassicPublicationProofV1 | null {
+  if (p.length !== C.proofLength) return reject("InvalidClassicExecution: proof length");
+  if (isZeroBytes(p)) return null;
+  const v = dv(p); const flags = v.getUint32(12, true);
+  if (!bytesEqual(p.subarray(0, 8), utf8(C.proofMagic)) || v.getUint16(8, true) !== 1 || v.getUint16(10, true) !== C.proofLength ||
+      flags > 3 || (flags & 1) === 0 || !isZeroBytes(p.subarray(248, 256))) {
+    return reject("InvalidClassicExecution: proof header");
+  }
+  const converterPresent = (flags & 2) !== 0;
+  if (!converterPresent && !isZeroBytes(p.subarray(112, 248))) reject("InvalidClassicExecution: converter proof fields without converter");
+  const primary = decodeEvidence(p.subarray(32, 112));
+  const converter = converterPresent ? { evidence: decodeEvidence(p.subarray(112, 192)), snapshotRevision: v.getBigUint64(192, true),
+    snapshotSlot: v.getBigUint64(200, true), validUntilSlot: v.getBigUint64(208, true), feedId: Uint8Array.from(p.subarray(216, 248)) } : null;
+  if (converter && (isZeroBytes(converter.feedId) || converter.evidence.point || !converter.evidence.commonSupport)) reject("InvalidClassicExecution: converter evidence");
+  return { valid: true, converterPresent, snapshotRevision: v.getBigUint64(16, true), publicationSlot: v.getBigUint64(24, true), primary, converter };
+}
+
+export function encodeMimirClassicPublicationProof(p: MimirClassicPublicationProofV1): Uint8Array {
+  const out = new Uint8Array(C.proofLength); const v = dv(out);
+  if (!p.valid || p.converterPresent !== (p.converter !== null) || !u64ok(p.snapshotRevision) || !u64ok(p.publicationSlot)) reject("InvalidClassicExecution: proof");
+  out.set(utf8(C.proofMagic)); v.setUint16(8, 1, true); v.setUint16(10, C.proofLength, true); v.setUint32(12, 1 | (p.converterPresent ? 2 : 0), true);
+  v.setBigUint64(16, p.snapshotRevision, true); v.setBigUint64(24, p.publicationSlot, true); out.set(encodeEvidence(p.primary), 32);
+  if (p.converter) {
+    out.set(encodeEvidence(p.converter.evidence), 112); v.setBigUint64(192, p.converter.snapshotRevision, true);
+    v.setBigUint64(200, p.converter.snapshotSlot, true); v.setBigUint64(208, p.converter.validUntilSlot, true); out.set(feedId32(p.converter.feedId, "converter feed id"), 216);
+  }
+  decodeMimirClassicPublicationProof(out);
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// §2.2/§2.4 strict `ClassicExecutionV1` decoder.
+
+/** Strict decoder: magic, version, header length, exact length, geometry, flags, reserved bytes, descriptors, membership, digest, proof. */
+export function decodeMimirClassicExecution(data: Uint8Array) {
+  if (data.length < C.rowsOffset + C.rowLength || !bytesEqual(data.subarray(0, 8), utf8(C.magic))) return reject("InvalidClassicExecution: magic");
+  const v = dv(data);
+  const header = { version: v.getUint16(8, true), headerLength: v.getUint16(10, true), exactLength: v.getUint32(12, true),
+    feedId: Uint8Array.from(data.subarray(16, 48)), snapshot: bytesAddress(data.subarray(48, 80)), definitionDigest: Uint8Array.from(data.subarray(80, 112)),
+    sourceSetRevision: v.getBigUint64(112, true), componentCount: data[120]!, converterSourceCount: data[121]!, bump: data[122]!, status: data[123]!,
+    flags: v.getUint32(124, true) };
+  if (header.version !== 1) return reject("InvalidClassicExecution: version");
+  if (header.headerLength !== C.headerLength || header.exactLength !== data.length) return reject("InvalidClassicExecution: length");
+  const n = header.componentCount; const s = header.converterSourceCount;
+  if (n < 1 || n > 5 || s > 5 || header.status > 1 || header.flags !== (s > 0 ? 1 : 0) || isZeroBytes(header.feedId)) return reject("InvalidClassicExecution: header");
+  if (header.status === 1 && isZeroBytes(header.definitionDigest)) return reject("InvalidClassicExecution: definition digest");
+  const converterOffset = s === 0 ? null : C.rowsOffset + C.rowLength * n;
+  const rowOffsets = [...Array.from({ length: n }, (_, i) => C.rowsOffset + C.rowLength * i),
+    ...Array.from({ length: s }, (_, j) => converterOffset! + CONV.rows + C.rowLength * j)];
+  const rowsEnd = converterOffset === null ? C.rowsOffset + C.rowLength * n : converterOffset + C.converterFixedLength + C.rowLength * s;
+  if (data.length < rowsEnd) return reject("InvalidClassicExecution: geometry");
+  const descriptors = rowOffsets.map((o) => decodeMimirFusedDescriptor(data.subarray(o, o + 16)));
+  const layout = mimirClassicExecutionLayout(descriptors.slice(0, n), descriptors.slice(n));
+  if (layout.exactLength !== data.length || layout.descriptors.some((d, i) => d.moduleOffset !== descriptors[i]!.moduleOffset || d.moduleLength !== descriptors[i]!.moduleLength)) {
+    return reject("InvalidClassicExecution: geometry");
+  }
+  descriptors.forEach((d, r) => assertMimirClassicDescriptorAdmitted(d, r < n ? "primary" : "converter"));
+  const membership: MimirMembershipRecord[] = layout.membershipOffsets.map((o, r) => {
+    const k = data[o]!;
+    if (k !== descriptors[r]!.bindingWidth || data[o + 1] !== descriptors[r]!.accountsBindingVersion || data[o + 2]! > 1 || data[o + 3] !== 0) {
+      reject("InvalidClassicExecution: membership record");
+    }
+    const accounts = Array.from({ length: k }, (_, i) => {
+      const a = o + 4 + 65 * i;
+      if (data[a + 64]! > 1) reject("InvalidClassicExecution: executable bit");
+      return { address: bytesAddress(data.subarray(a, a + 32)), owner: bytesAddress(data.subarray(a + 32, a + 64)), executable: data[a + 64] === 1 };
+    });
+    return { bindingWidth: k, accountsBindingVersion: data[o + 1]!, bindingVariant: data[o + 2] as 0 | 1, accounts };
+  });
+  const proof = decodeMimirClassicPublicationProof(data.subarray(C.proofOffset, C.proofOffset + C.proofLength));
+  if (proof && proof.converterPresent !== (s > 0)) reject("InvalidClassicExecution: proof converter flag");
+  if (proof && isZeroBytes(data.subarray(C.mirrorOffset, C.rowsOffset))) reject("InvalidClassicExecution: proof without mirror");
+  const row = (r: number) => {
+    const o = rowOffsets[r]!;
+    return { descriptor: descriptors[r]!, sourceConfigImage: data.subarray(o + ROW.sourceConfig, o + ROW.ring),
+      ringNewestSlot: v.getBigUint64(o + ROW.ring + RING_NEWEST_SLOT, true), membership: membership[r]! };
+  };
+  return { ...header, active: header.status === 1, layout, proof,
+    feedConfigImage: data.subarray(C.feedConfigOffset, C.planOffset), planImage: data.subarray(C.planOffset, C.mirrorOffset),
+    mirror: data.subarray(C.mirrorOffset, C.rowsOffset),
+    primary: Array.from({ length: n }, (_, i) => row(i)),
+    converter: converterOffset === null ? null : {
+      feedConfigImage: data.subarray(converterOffset + CONV.feedConfig, converterOffset + CONV.plan),
+      planImage: data.subarray(converterOffset + CONV.plan, converterOffset + CONV.twap),
+      twap: data.subarray(converterOffset + CONV.twap, converterOffset + CONV.snapshot),
+      snapshot: data.subarray(converterOffset + CONV.snapshot, converterOffset + CONV.rows),
+      sources: Array.from({ length: s }, (_, j) => row(n + j)) } };
+}
+export type MimirClassicExecution = ReturnType<typeof decodeMimirClassicExecution>;
+
+/** Execution bytes with every tag-89-writable region zeroed: the sealed image. */
+export function mimirClassicExecutionImmutableBytes(data: Uint8Array): Uint8Array {
+  const state = decodeMimirClassicExecution(data);
+  const out = Uint8Array.from(data);
+  for (const [a, b] of mimirClassicExecutionMutableRegions(state.layout)) out.fill(0, a, b);
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// §2.4 definition digest.
+
+const u8 = (x: number) => Uint8Array.of(x);
+/**
+ * `definition_digest`: SHA-256 over the ordered parts (vector SHA-256 = SHA-256 of the concatenation). Integers are little-endian:
+ * lengths/offsets u32, region lengths u16, counts u8. Feed config / plan keys are the program-derived addresses.
+ */
+export async function mimirClassicDefinitionDigest(a: Readonly<{
+  programId: Address; execution: Address; state: MimirClassicExecution; feedConfig: Address; plan: Address;
+  converter?: Readonly<{ feedId: Uint8Array; feedConfig: Address; plan: Address }>;
+}>): Promise<Uint8Array> {
+  const st = a.state; const n = st.componentCount; const s = st.converterSourceCount;
+  if ((s > 0) !== (a.converter !== undefined)) return reject("ClassicExecutionDefinitionMismatch: converter identity");
+  const rowParts = (r: number) => {
+    const row = r < n ? st.primary[r]! : st.converter!.sources[r - n]!;
+    const m = row.membership;
+    return [encodeMimirFusedDescriptor(row.descriptor), row.sourceConfigImage,
+      concatBytes(u8(m.bindingWidth), u8(m.accountsBindingVersion), u8(m.bindingVariant), u8(0),
+        ...m.accounts.map((x) => concatBytes(addressBytes(x.address), addressBytes(x.owner), u8(x.executable ? 1 : 0))))];
+  };
+  const parts: Uint8Array[] = [utf8(C.digestDomain), addressBytes(a.programId), addressBytes(a.execution), le(4, st.exactLength),
+    st.feedId, addressBytes(st.snapshot), u8(n), u8(s), addressBytes(a.feedConfig), st.feedConfigImage, addressBytes(a.plan), st.planImage,
+    ...Array.from({ length: n }, (_, r) => rowParts(r)).flat()];
+  if (a.converter) {
+    parts.push(feedId32(a.converter.feedId, "converter feed id"), addressBytes(a.converter.feedConfig), st.converter!.feedConfigImage,
+      addressBytes(a.converter.plan), st.converter!.planImage, ...Array.from({ length: s }, (_, j) => rowParts(n + j)).flat());
+  }
+  st.layout.descriptors.forEach((d, r) => parts.push(le(4, st.layout.rowOffsets[r]! + ROW.ring), le(2, C.ringLength), le(4, d.moduleOffset), le(2, d.moduleLength)));
+  return sha256(concatBytes(...parts));
+}
+
+export async function verifyMimirClassicDefinitionDigest(a: Parameters<typeof mimirClassicDefinitionDigest>[0]): Promise<void> {
+  if (!bytesEqual(await mimirClassicDefinitionDigest(a), a.state.definitionDigest)) reject("ClassicExecutionDefinitionMismatch: definition digest");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// §3 tag 90 BEGIN/GROW/SEAL: the tag-88 closure planner with the classic account lists.
+
+export interface MimirInitClassicRowAccounts { readonly sourceConfig: Address; readonly externals: readonly Address[] }
+
+export function buildMimirInitFusedClassicClosure(a: Readonly<{
+  programId: Address; payer: Address; execution: Address; snapshot: Address; feedConfig: Address; sourcingPlan: Address; registry: Address;
+  feedId: Uint8Array; layout: MimirClassicExecutionLayout; witnesses: readonly MimirInitSourceWitness[];
+  primary: readonly MimirInitClassicRowAccounts[];
+  converter?: Readonly<{ feedConfig: Address; sourcingPlan: Address; sources: readonly MimirInitClassicRowAccounts[] }>;
+}>): MimirBetaInstruction[] {
+  const { layout } = a;
+  if (a.primary.length !== layout.componentCount || (a.converter?.sources.length ?? 0) !== layout.converterSourceCount) {
+    return reject("ClassicExecutionDefinitionMismatch: account rows");
+  }
+  const rows = [...a.primary, ...(a.converter?.sources ?? [])];
+  checkVectors(layout, rows.map((r) => r.externals));
+  return buildMimirInitFusedClosure({ tag: MIMIR_INIT_FUSED_CLASSIC_TAG, programId: a.programId, payer: a.payer, execution: a.execution,
+    feedId: a.feedId, layout, witnesses: a.witnesses, beginAccounts: [a.snapshot], beginWritable: [a.snapshot],
+    sealAccounts: [a.snapshot, a.feedConfig, a.sourcingPlan, a.registry, MIMIR_BETA_SYSTEM_PROGRAM_ID,
+      ...a.primary.flatMap((r) => [r.sourceConfig, ...r.externals]),
+      ...(a.converter ? [a.converter.feedConfig, a.converter.sourcingPlan, ...a.converter.sources.flatMap((r) => [r.sourceConfig, ...r.externals])] : [])] });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// §4 tag 89.
+
+export interface MimirFusedClassicRequest {
+  readonly feedId: Uint8Array;
+  readonly declaredMaxSnapshotAge: number;
+  readonly previousSnapshotRevision: bigint;
+  readonly nextSnapshotRevision: bigint;
+  readonly componentCount: number;
+  readonly sourceSetRevision: bigint;
+  readonly planHash: Uint8Array;
+  readonly converterSourceCount: number;
+  readonly feedConfigRevision: bigint;
+  /** Prior private-ring newest slots, primary then converter. */
+  readonly ringNewestSlots: readonly bigint[];
+}
+
+export function encodeMimirFusedClassicData(r: MimirFusedClassicRequest): Uint8Array {
+  const w = r.componentCount + r.converterSourceCount;
+  if (!isU(r.componentCount, 5) || r.componentCount < 1 || !isU(r.converterSourceCount, 5) || r.ringNewestSlots.length !== w ||
+      !isU(r.declaredMaxSnapshotAge, 0xffff) || r.declaredMaxSnapshotAge === 0 || !u64ok(r.previousSnapshotRevision) || !u64ok(r.nextSnapshotRevision) ||
+      (r.nextSnapshotRevision !== r.previousSnapshotRevision && r.nextSnapshotRevision !== r.previousSnapshotRevision + 1n) ||
+      !u64ok(r.sourceSetRevision) || !u64ok(r.feedConfigRevision) || !(r.planHash instanceof Uint8Array) || r.planHash.length !== 32 ||
+      r.ringNewestSlots.some((x) => !u64ok(x))) {
+    return reject("InvalidInstruction: tag-89 CAS request");
+  }
+  const out = concatBytes(u8(MIMIR_FUSED_CLASSIC_TAG), feedId32(r.feedId), le(2, r.declaredMaxSnapshotAge), le(8, r.previousSnapshotRevision),
+    le(8, r.nextSnapshotRevision), u8(r.componentCount), le(8, r.sourceSetRevision), r.planHash, u8(r.converterSourceCount), new Uint8Array(3),
+    le(8, r.feedConfigRevision), ...r.ringNewestSlots.map((x) => le(8, x)));
+  if (out.length !== 104 + 8 * w) return reject("InvalidInstruction: tag-89 length");
+  return out;
+}
+
+export function decodeMimirFusedClassicData(d: Uint8Array): MimirFusedClassicRequest {
+  if (d.length < 104 || d[0] !== MIMIR_FUSED_CLASSIC_TAG) return reject("InvalidInstruction: not tag 89");
+  const v = dv(d); const n = d[51]!; const s = d[92]!;
+  if (d.length !== 104 + 8 * (n + s) || !isZeroBytes(d.subarray(93, 96))) return reject("InvalidInstruction: tag-89 length/reserved");
+  const r: MimirFusedClassicRequest = { feedId: Uint8Array.from(d.subarray(1, 33)), declaredMaxSnapshotAge: v.getUint16(33, true),
+    previousSnapshotRevision: v.getBigUint64(35, true), nextSnapshotRevision: v.getBigUint64(43, true), componentCount: n,
+    sourceSetRevision: v.getBigUint64(52, true), planHash: Uint8Array.from(d.subarray(60, 92)), converterSourceCount: s,
+    feedConfigRevision: v.getBigUint64(96, true), ringNewestSlots: Array.from({ length: n + s }, (_, i) => v.getBigUint64(104 + 8 * i, true)) };
+  encodeMimirFusedClassicData(r);
+  return r;
+}
+
+export type MimirClassicRefreshMode = "sample" | "publish";
+
+/**
+ * Exact CAS from the decoded execution and current public snapshot revision. Sample-only keeps `new=previous=r`;
+ * publish is `new=previous+1`. There is no other relation.
+ */
+export function mimirFusedClassicRequest(a: Readonly<{
+  state: MimirClassicExecution; snapshotRevision: bigint; mode: MimirClassicRefreshMode; declaredMaxSnapshotAge: number;
+}>): MimirFusedClassicRequest {
+  const st = a.state;
+  if (!st.active) return reject("ClassicExecutionNotReady: execution is not active");
+  if (st.proof && st.proof.snapshotRevision !== a.snapshotRevision) reject("ClassicExecutionStale: proof revision differs from public snapshot");
+  const feed = decodeFeedConfigHeader(st.feedConfigImage); const plan = decodeSourcingPlanHeader(st.planImage);
+  return { feedId: st.feedId, declaredMaxSnapshotAge: a.declaredMaxSnapshotAge, previousSnapshotRevision: a.snapshotRevision,
+    nextSnapshotRevision: a.mode === "publish" ? a.snapshotRevision + 1n : a.snapshotRevision, componentCount: st.componentCount,
+    sourceSetRevision: st.sourceSetRevision, planHash: Uint8Array.from(plan.planHash), converterSourceCount: st.converterSourceCount,
+    feedConfigRevision: feed.feedConfigRevision, ringNewestSlots: [...st.primary, ...(st.converter?.sources ?? [])].map((r) => r.ringNewestSlot) };
+}
+
+/**
+ * Sample-only scheduling: a temporal private row (quiet/interval or sampled) that is not yet mature forces `sample`;
+ * spot/native/point rows publish on the first valid publish. `moduleReady` reads the row's private module bytes.
+ */
+export function mimirClassicRefreshMode(state: MimirClassicExecution, moduleReady: (row: number, module: Uint8Array) => boolean,
+  data: Uint8Array): MimirClassicRefreshMode {
+  const temporal = state.layout.descriptors.map((d, r) => [d, r] as const).filter(([d]) => d.mode === 3 || d.mode === 4);
+  return temporal.every(([d, r]) => moduleReady(r, data.subarray(d.moduleOffset, d.moduleOffset + d.moduleLength))) ? "publish" : "sample";
+}
+
+/** §4.2 recurring metas: snapshot W, Registry R, execution W, primary then converter external vectors R, Instructions last iff required. */
+export function buildMimirFusedClassicInstruction(a: Readonly<{
+  programId: Address; snapshot: Address; registry: Address; execution: Address; layout: MimirClassicExecutionLayout;
+  primaryExternals: readonly (readonly Address[])[]; converterExternals: readonly (readonly Address[])[]; request: MimirFusedClassicRequest;
+}>): MimirBetaInstruction {
+  const { layout, request } = a;
+  if (request.componentCount !== layout.componentCount || request.converterSourceCount !== layout.converterSourceCount) {
+    return reject("ClassicExecutionDefinitionMismatch: CAS width");
+  }
+  const externals = [...a.primaryExternals, ...a.converterExternals];
+  checkVectors(layout, externals);
+  if (a.snapshot === a.execution || externals.flat().some((x) => x === a.snapshot || x === a.execution || x === a.registry)) {
+    return reject("InvalidInstruction: tag-89 external aliases a Mimir role");
+  }
+  return { programAddress: a.programId, data: encodeMimirFusedClassicData(request), accounts: [
+    meta(a.snapshot, false, true), ro(a.registry), meta(a.execution, false, true), ...externals.flat().map(ro),
+    ...(layout.descriptors.some((d) => d.requiresInstructionsSysvar) ? [ro(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : []),
+  ] };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// §7 Colada cell and producer order.
+
+export interface MimirClassicCell { readonly snapshot: Address; readonly execution: Address }
+
+/** Colada action metas for a live classic cell: `[snapshot, execution]`, both readonly/nonsigner. Width two, producer span one. */
+export function mimirColadaClassicCellMetas(cell: MimirClassicCell) {
+  if (cell.snapshot === cell.execution) return reject("InvalidInstruction: classic cell aliases");
+  return [ro(cell.snapshot), ro(cell.execution)] as const;
+}
+
+/**
+ * Canonical producer order (§7.1) with the collateral = component admission rule (§7.3). Ordinary is the action's -1 producer,
+ * collateral its -2. Writable output pairs must be pairwise distinct, except an intentionally identical classic cell, which
+ * emits exactly one tag-89 producer (identical feed/execution/CAS). No external role may alias any writable output, and
+ * every external role is readonly/nonsigner everywhere.
+ */
+export function orderMimirColadaProducers(a: Readonly<{ ordinary: MimirBetaInstruction; collateral?: MimirBetaInstruction }>): MimirBetaInstruction[] {
+  const { ordinary, collateral } = a;
+  const kind = (ix: MimirBetaInstruction) => ix.data[0];
+  if (kind(ordinary) !== MIMIR_FUSED_CLASSIC_TAG && kind(ordinary) !== 87) return reject("InvalidInstruction: ordinary producer must be tag 89 or 87");
+  if (!collateral) return [ordinary];
+  if (kind(collateral) !== MIMIR_FUSED_CLASSIC_TAG) return reject("InvalidInstruction: collateral producer must be tag 89");
+  const writable = (ix: MimirBetaInstruction) => ix.accounts.filter((m) => m.isWritable).map((m) => m.address);
+  const sameCell = kind(ordinary) === MIMIR_FUSED_CLASSIC_TAG && writable(ordinary).every((x, i) => x === writable(collateral)[i]);
+  if (sameCell) {
+    if (ordinary.programAddress !== collateral.programAddress || !bytesEqual(ordinary.data, collateral.data) ||
+        ordinary.accounts.length !== collateral.accounts.length ||
+        ordinary.accounts.some((m, i) => m.address !== collateral.accounts[i]!.address || m.isWritable !== collateral.accounts[i]!.isWritable)) {
+      return reject("InvalidInstruction: identical classic cell with different CAS or metas");
+    }
+    return [ordinary];
+  }
+  const outputs = [...writable(collateral), ...writable(ordinary)];
+  if (new Set(outputs).size !== outputs.length) return reject("InvalidInstruction: two writers of one output");
+  const externals = (ix: MimirBetaInstruction) => ix.accounts.filter((m) => !m.isWritable && !m.isSigner).map((m) => m.address);
+  if ([...externals(collateral), ...externals(ordinary)].some((x) => outputs.includes(x))) return reject("InvalidInstruction: external aliases a writable output");
+  return [collateral, ordinary];
+}

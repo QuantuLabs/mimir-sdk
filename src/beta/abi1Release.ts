@@ -2,6 +2,7 @@ import type { Address } from "@solana/kit";
 import { base64, bytesAddress, hex, sha256, utf8 } from "./bytes.js";
 import { MIMIR_COMPOSITE_EXECUTION, MIMIR_FUSED_COMPOSITE_TAG, MIMIR_INIT_FUSED_COMPOSITE_TAG, MIMIR_REMOVED_COMPOSITE_TAGS,
   type MimirFusedRecipe } from "./compositeExecution.js";
+import { MIMIR_DELETED_CLASSIC_TAGS, MIMIR_FUSED_CLASSIC_TAG, MIMIR_INIT_FUSED_CLASSIC_TAG } from "./classicExecution.js";
 import { MimirBetaError, betaError } from "./errors.js";
 import type { MimirRefreshGroup, MimirRefreshTarget } from "./refreshPlanner.js";
 import type { MimirBetaUnsignedTransaction } from "./review.js";
@@ -31,16 +32,16 @@ export interface MimirRecipeCapabilityV1 {
 }
 /** `mimir-capability-manifest-v1` (§10). */
 export interface MimirCapabilityManifestV1 {
-  readonly schema: "mimir-capability-manifest-v1"; readonly abi: "ABI-1";
+  readonly schema: "mimir-capability-manifest-a2-v1"; readonly abi: "ABI-1+A2";
   readonly clusterGenesisHash: string; readonly programId: Address; readonly programDataAddress: Address; readonly deploymentSlot: number;
   readonly sourceCommit: string; readonly elfSha256: string; readonly elfLength: number;
   readonly sdkVersion: string; readonly sdkTarballSha256: string; readonly appCommit: string; readonly indexerCommit: string;
-  readonly tags: Readonly<Record<"classicSource" | "classicAtomic" | "classicMixed" | "fusedComposite" | "initFusedComposite", number>>;
+  readonly tags: Readonly<Record<"fusedClassic" | "initFusedClassic" | "fusedComposite" | "initFusedComposite", number>>;
   readonly removedTags: readonly number[];
   readonly state: Readonly<Record<string, Json>>;
   readonly limits: Readonly<{ staticKeys: number; targetMaxKeys: number; bytes: number; outerInstructions: number; cu: number; reallocGrowth: number }>;
   readonly recipes: readonly MimirRecipeCapabilityV1[];
-  readonly coladaBudget: Readonly<{ schema: string; profileVersion: number; sha256: string }>;
+  readonly coladaBudget: Readonly<{ schema: "colada-mimir-real-builder-a2-v1"; sha256: string }>;
   readonly bank: Readonly<{ runnerSha256: string; candidateElfSha256: string; cells: readonly MimirBankCellV1[] }>;
   readonly frameGate: Readonly<{ toolchain: string; passed: boolean; logSha256: string }>;
   readonly review: Readonly<{ daybreakMaxReportSha256: string; ponytailReportSha256: string }>;
@@ -49,8 +50,11 @@ export interface MimirCapabilityManifestV1 {
 export const MIMIR_ABI1_LIMITS = Object.freeze({ staticKeys: 64, targetMaxKeys: 54, bytes: 4_096, outerInstructions: 64, cu: 1_400_000, reallocGrowth: 10_240 });
 const STATE = Object.freeze({ cfcLength: 656, cspLength: 720, classicSnapshotLength: 512, executionMagic: "MIMIRCEF", executionVersion: 1,
   executionSeed: "composite_execution", headerLength: 128, componentRowLength: 1_616, converterFixedLength: 1_824, converterSourceRowLength: 944,
-  membershipRecordHeaderLength: 4, physicalIdentityLength: 65, maxBindingWidth: 8, transactionClosedInit: true, freshCfcSameTx: true, lazyInit: false });
-const TAGS = Object.freeze({ classicSource: 77, classicAtomic: 82, classicMixed: 83, fusedComposite: MIMIR_FUSED_COMPOSITE_TAG, initFusedComposite: MIMIR_INIT_FUSED_COMPOSITE_TAG });
+  membershipRecordHeaderLength: 4, physicalIdentityLength: 65, maxBindingWidth: 8, transactionClosedInit: true, freshCfcSameTx: true, lazyInit: false,
+  classicExecutionMagic: "MIMIRCLX", classicExecutionSeed: "classic_execution", classicHeaderLength: 384, classicProofLength: 256, classicRowLength: 944 });
+const TAGS = Object.freeze({ fusedClassic: MIMIR_FUSED_CLASSIC_TAG, initFusedClassic: MIMIR_INIT_FUSED_CLASSIC_TAG,
+  fusedComposite: MIMIR_FUSED_COMPOSITE_TAG, initFusedComposite: MIMIR_INIT_FUSED_COMPOSITE_TAG });
+const REMOVED_TAGS = Object.freeze([...MIMIR_DELETED_CLASSIC_TAGS, ...MIMIR_REMOVED_COMPOSITE_TAGS].sort((a, b) => a - b));
 
 export interface MimirAbi1DeploymentObservation {
   readonly clusterGenesisHash: string; readonly programId: Address; readonly programDataAddress: Address; readonly deploymentSlot: number;
@@ -87,8 +91,8 @@ export async function verifyMimirAbi1Capability(args: Readonly<{
   const m = args.manifest;
   const manifestSha256 = await mimirSortedJsonSha256(m);
   if (manifestSha256 !== args.expectedManifestSha256) mismatch("manifest hash");
-  if (m.schema !== "mimir-capability-manifest-v1" || m.abi !== "ABI-1") mismatch("schema");
-  if (mimirSortedJson(m.tags) !== mimirSortedJson(TAGS) || mimirSortedJson(m.removedTags) !== mimirSortedJson(MIMIR_REMOVED_COMPOSITE_TAGS)) mismatch("tags");
+  if (m.schema !== "mimir-capability-manifest-a2-v1" || m.abi !== "ABI-1+A2") mismatch("schema");
+  if (mimirSortedJson(m.tags) !== mimirSortedJson(TAGS) || mimirSortedJson(m.removedTags) !== mimirSortedJson(REMOVED_TAGS)) mismatch("tags");
   if (mimirSortedJson(m.state) !== mimirSortedJson(STATE) || mimirSortedJson(m.limits) !== mimirSortedJson(MIMIR_ABI1_LIMITS)) mismatch("state/limits");
   if (STATE.componentRowLength !== MIMIR_COMPOSITE_EXECUTION.componentRowLength) mismatch("SDK layout");
   const o = args.observed;
@@ -151,66 +155,19 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// §9 creation-time Colada admission over the hash-pinned `colada-mimir-budget-v1` contract published by Colada.
+// A2 §8.2 real-builder authority: TxV1 compile admission from the actual key union, and creation preflight over Colada's
+// hash-pinned real-builder contract. Until that contract records a measured exact-ELF cell, the action fails closed.
 
 export type ColadaCaseV1 = "Activate" | "Open" | "CloseFull" | "Liquidate";
 export const COLADA_CASES_V1: readonly ColadaCaseV1[] = Object.freeze(["Activate", "Open", "CloseFull", "Liquidate"]);
-export type ColadaConditionV1 = "collateral_leg" | "composite_converter" | "sampled_collateral" | "execution_native_tail" | "creator_fee_tail";
-const COLADA_CONDITIONS: readonly ColadaConditionV1[] = ["collateral_leg", "composite_converter", "sampled_collateral", "execution_native_tail", "creator_fee_tail"];
-/** Mimir roles named by the contract's `mimir_aliases`. */
-export type ColadaMimirRoleV1 = "CSP" | "CFC" | "Registry" | "Admin" | "witness";
-export interface ColadaBudgetMetaV1 { readonly role: string; readonly signer: boolean; readonly writable: boolean; readonly executable: boolean; readonly condition?: ColadaConditionV1 }
-export interface ColadaBudgetInstructionV1 {
-  readonly name: string; readonly program: string; readonly placement: "before_producer" | "after_producer";
-  readonly data_length: number; readonly data_prefix: readonly number[]; readonly metas: readonly ColadaBudgetMetaV1[];
-}
-export interface ColadaBudgetCaseV1 {
-  readonly name: ColadaCaseV1; readonly mimir_aliases: Readonly<{ payer: string }>; readonly signers: readonly string[];
-  readonly instructions: readonly ColadaBudgetInstructionV1[]; readonly roles: Readonly<Record<string, readonly string[]>>;
-  readonly cu: Readonly<{ bound: number | null; status: "measured" | "open"; evidence: string }>;
-}
-export interface ColadaBudgetPayloadV1 {
-  readonly schema: "colada-mimir-budget-v1"; readonly cluster_genesis_hash: string; readonly wrapper_program_id: string; readonly matcher_program_id: string;
-  readonly profile_version: string; readonly profile_sha256: string;
-  readonly limits: Readonly<{ keys: number; targetMaxKeys: number; bytes: number; instructions: number; cu: number }>;
-  readonly mimir_aliases: Readonly<Record<string, string>>; readonly program_roles: Readonly<Record<string, string>>; readonly mimir_program_id: string;
-  readonly csp_policy: Readonly<{ flags: number; snapshot_source: number; point_component: boolean; floor_nonzero: boolean;
-    producer_tags: readonly number[]; rejected_tags: readonly number[]; [key: string]: unknown }>;
-  readonly producer_admission: Readonly<Record<string, string>>; readonly refusals: Readonly<Record<string, string>>;
-  readonly placeholder_rule: string; readonly cases: readonly ColadaBudgetCaseV1[];
-}
-/** `ColadaMimirBudgetContractV1`: `contract_sha256` is SHA-256 of the sorted-key compact JSON of `payload`. */
-export interface ColadaMimirBudgetContractV1 { readonly contract_sha256: string; readonly payload: ColadaBudgetPayloadV1 }
-
-export async function verifyColadaMimirBudgetContractV1(contract: ColadaMimirBudgetContractV1, pinnedSha256: string): Promise<string> {
-  const actual = await mimirSortedJsonSha256(contract.payload);
-  const p = contract.payload;
-  if (p.schema !== "colada-mimir-budget-v1" || contract.contract_sha256 !== actual || actual !== pinnedSha256 ||
-      mimirSortedJson(p.limits) !== mimirSortedJson({ bytes: 4_096, cu: 1_400_000, instructions: 64, keys: 64, targetMaxKeys: 54 }) ||
-      p.cases.length !== COLADA_CASES_V1.length || COLADA_CASES_V1.some((c) => p.cases.filter(({ name }) => name === c).length !== 1)) {
-    betaError("PROGRAM_ABI_MISMATCH", "Colada budget contract is not the hash-pinned colada-mimir-budget-v1");
-  }
-  return actual;
-}
 
 export type ColadaAdmissionRejectionV1 =
-  | "TRANSPORT_KEYS" | "TRANSPORT_BYTES" | "TRANSPORT_INSTRUCTIONS" | "TRANSPORT_SIGNATURES" | "TRANSPORT_CU" | "UNKNOWN_CU"
-  | "UNSUPPORTED_CSP_SEMANTICS" | "CLASSIC_CONVERTER_UNAVAILABLE_ABI1" | "POINT_GENERATION_ADMISSION_FAILS_CLOSED"
-  | "POINT_READONLY_METADATA_CONFLICTS_WITH_ACTIVATION_WRITES" | "TEMPORAL_PACKET_DOES_NOT_FIT";
+  | "TRANSPORT_KEYS" | "TRANSPORT_BYTES" | "TRANSPORT_INSTRUCTIONS" | "TRANSPORT_SIGNATURES" | "TRANSPORT_CU" | "UNKNOWN_CU" | "UNSUPPORTED_CELL";
 
 export interface ColadaPacketCensusV1 {
   readonly keys: number; readonly freeKeys: number; readonly bytes: number | null; readonly instructions: number; readonly signatures: number;
   readonly cu: number | null; readonly headroomTargetMet: boolean; readonly rejection: ColadaAdmissionRejectionV1 | null;
 }
-
-/** A Mimir packet half: its instructions and its exact-ELF CU (a measured manifest cell, or a successful simulation). */
-export interface MimirAdmissionProducerV1 {
-  readonly instructions: readonly MimirBetaInstruction[];
-  readonly cu: Readonly<{ cellId: string } | { simulatedUnits: number }> | null;
-}
-
-/** Colada's placeholder rule: `sha256("colada-mimir-budget-v1|" + role)` as a distinct public key. */
-export const coladaMimirBudgetPlaceholderV1 = async (role: string) => bytesAddress(await sha256(utf8(`colada-mimir-budget-v1|${role}`)));
 
 async function census(payer: Address, instructions: readonly MimirBetaInstruction[], cu: number | null): Promise<ColadaPacketCensusV1> {
   const keys = new Set<Address>([payer]); const signers = new Set<Address>([payer]);
@@ -230,108 +187,108 @@ async function census(payer: Address, instructions: readonly MimirBetaInstructio
     signatures: signers.size, cu, headroomTargetMet: compiledKeys <= MIMIR_ABI1_LIMITS.targetMaxKeys, rejection: failure };
 }
 
-export interface ColadaCaseResultV1 extends ColadaPacketCensusV1 { readonly case: ColadaCaseV1 }
-
-export interface ColadaCreationAdmissionV1 {
+export interface MimirTxV1AdmissionV1 extends ColadaPacketCensusV1 {
   readonly admitted: boolean;
-  readonly rejection: ColadaAdmissionRejectionV1 | null;
-  readonly reasons: readonly ColadaAdmissionRejectionV1[];
-  readonly cases: readonly ColadaCaseResultV1[];
-  readonly maxCase: ColadaCaseV1 | null;
-  readonly keys: number; readonly freeKeys: number; readonly bytes: number | null; readonly instructions: number; readonly cu: number | null;
-  readonly headroomTargetMet: boolean;
-  readonly initializerPacket: ColadaPacketCensusV1 | null;
-  readonly freshCreationPacket: ColadaPacketCensusV1 | null;
-  readonly freshCreationAtomic: boolean;
-  readonly temporalWarmupRequired: boolean;
-  readonly manifestSha256: string; readonly contractSha256: string;
+  /** Owner target `keys <= 54`, reported separately from the hard 64-key limit. */
+  readonly ownerTargetMet: boolean;
+  /** Roles ranked by the distinct keys only they contribute to the union. */
+  readonly limitingRoles: readonly Readonly<{ role: string; keys: number }>[];
+  /** Largest leading source count whose key union fits 64 (`hard`) and 54 (`owner`); null when no sources were labelled. */
+  readonly suggestedSourceCount: Readonly<{ hard: number; owner: number }> | null;
 }
 
-const failRank = (c: ColadaPacketCensusV1) => (c.rejection ? 1 : 0);
-const heavier = (a: ColadaPacketCensusV1, b: ColadaPacketCensusV1) => {
-  const ka = [failRank(a), a.keys, a.bytes ?? Infinity, a.instructions, a.cu ?? Infinity];
-  const kb = [failRank(b), b.keys, b.bytes ?? Infinity, b.instructions, b.cu ?? Infinity];
-  for (let i = 0; i < ka.length; i += 1) if (ka[i] !== kb[i]) return ka[i]! > kb[i]!;
-  return false;
-};
+/**
+ * Compile admission of one real packet from its actual key union (§8.2). Hard refusal: >64 keys, >4,096 bytes, >64 instructions,
+ * >1.4M CU, unknown CU, or an unsupported cell. `roles` labels addresses for the limiting-role report (unlabelled keys are grouped
+ * by instruction); `sources` are the ordered per-source external keys used to suggest a source count. No family/token rules.
+ */
+export async function admitMimirTxV1Packet(args: Readonly<{
+  payer: Address; instructions: readonly MimirBetaInstruction[]; cu: number | null; unsupportedCell?: boolean;
+  roles?: Readonly<Record<string, readonly Address[]>>; sources?: readonly (readonly Address[])[];
+}>): Promise<MimirTxV1AdmissionV1> {
+  const c = await census(args.payer, args.instructions, args.cu);
+  const all = new Set<Address>([args.payer]);
+  const owners = new Map<Address, Set<string>>();
+  const own = (a: Address, role: string) => { all.add(a); (owners.get(a) ?? owners.set(a, new Set()).get(a)!).add(role); };
+  const labelled = new Map<Address, string>();
+  for (const [role, keys] of Object.entries(args.roles ?? {})) for (const a of keys) labelled.set(a, role);
+  args.instructions.forEach((ix, i) => [ix.programAddress, ...ix.accounts.map((m) => m.address)].forEach((a) => own(a, labelled.get(a) ?? `ix${i}`)));
+  const tally = new Map<string, number>();
+  for (const roles of owners.values()) if (roles.size === 1) { const [r] = roles; tally.set(r!, (tally.get(r!) ?? 0) + 1); }
+  const limitingRoles = [...tally].map(([role, keys]) => ({ role, keys })).sort((a, b) => b.keys - a.keys || a.role.localeCompare(b.role));
+  let suggestedSourceCount: MimirTxV1AdmissionV1["suggestedSourceCount"] = null;
+  if (args.sources?.length) {
+    const sourceKeys = new Set(args.sources.flat());
+    const fixed = [...all].filter((a) => !sourceKeys.has(a)).length;
+    const fit = (limit: number) => {
+      for (let n = args.sources!.length; n >= 0; n -= 1) if (fixed + new Set(args.sources!.slice(0, n).flat()).size <= limit) return n;
+      return 0;
+    };
+    suggestedSourceCount = { hard: fit(MIMIR_ABI1_LIMITS.staticKeys), owner: fit(MIMIR_ABI1_LIMITS.targetMaxKeys) };
+  }
+  const rejection = args.unsupportedCell ? "UNSUPPORTED_CELL" : c.rejection;
+  return { ...c, rejection, admitted: rejection === null, ownerTargetMet: c.keys <= MIMIR_ABI1_LIMITS.targetMaxKeys, limitingRoles, suggestedSourceCount };
+}
+
+/** One measured real-builder cell of Colada's A2 contract: a Colada action around a cell signature, compiled and banked. */
+export interface ColadaRealBuilderCellA2 {
+  readonly action: ColadaCaseV1; readonly cell: string; readonly keys: number; readonly bytes: number; readonly instructions: number;
+  readonly signers: number; readonly cu: number | null; readonly status: "measured" | "open" | "KEY_LIMIT";
+}
+export interface ColadaRealBuilderPayloadA2 {
+  readonly schema: "colada-mimir-real-builder-a2-v1"; readonly cluster_genesis_hash: string; readonly mimir_program_id: string;
+  readonly wrapper_program_id: string; readonly matcher_program_id: string;
+  readonly limits: Readonly<{ keys: number; targetMaxKeys: number; bytes: number; instructions: number; cu: number }>;
+  readonly cells: readonly ColadaRealBuilderCellA2[];
+}
+/** `contract_sha256` is SHA-256 of the sorted-key compact JSON of `payload`. Published by Colada C2. */
+export interface ColadaRealBuilderContractA2 { readonly contract_sha256: string; readonly payload: ColadaRealBuilderPayloadA2 }
+
+export async function verifyColadaRealBuilderContractA2(contract: ColadaRealBuilderContractA2, pinnedSha256: string): Promise<string> {
+  const actual = await mimirSortedJsonSha256(contract.payload);
+  if (contract.payload.schema !== "colada-mimir-real-builder-a2-v1" || contract.contract_sha256 !== actual || actual !== pinnedSha256 ||
+      mimirSortedJson(contract.payload.limits) !== mimirSortedJson({ bytes: 4_096, cu: 1_400_000, instructions: 64, keys: 64, targetMaxKeys: 54 })) {
+    betaError("PROGRAM_ABI_MISMATCH", "Colada contract is not the hash-pinned colada-mimir-real-builder-a2-v1");
+  }
+  return actual;
+}
+
+/** Canonical cell signature: classic `N/S` plus each row's adapter/version/mode/E, the key Colada's contract cells are banked under. */
+export function mimirClassicCellSignature(descriptors: readonly Pick<MimirFusedRecipe, "adapterType" | "adapterVersion" | "mode" | "externalWidth">[], n: number): string {
+  const row = (d: (typeof descriptors)[number]) => `${d.adapterType}.${d.adapterVersion}.m${d.mode}.E${d.externalWidth}`;
+  return `classic:N${n}S${descriptors.length - n}:${descriptors.slice(0, n).map(row).join(",")}|${descriptors.slice(n).map(row).join(",")}`;
+}
+
+export interface ColadaCaseResultA2 extends ColadaPacketCensusV1 { readonly case: ColadaCaseV1; readonly ownerTargetMet: boolean }
+export interface ColadaCreationAdmissionA2 {
+  readonly admitted: boolean; readonly rejection: ColadaAdmissionRejectionV1 | null; readonly reasons: readonly ColadaAdmissionRejectionV1[];
+  readonly cases: readonly ColadaCaseResultA2[]; readonly initializer: MimirTxV1AdmissionV1 | null; readonly ownerTargetMet: boolean;
+  readonly contractSha256: string | null;
+}
 
 /**
- * `preflightColadaCreationV1` (§9.2): instantiate every case of the hash-pinned Colada contract around the exact Mimir producer
- * (before/after placement, active conditions, explicit Mimir aliases, Colada's distinct placeholders), compile real static-key TxV1
- * packets, add exact-ELF producer CU to each case's measured Colada CU, and refuse overflow, unknown CU, unsupported CSP semantics,
- * or unavailable classic conversion. Also reports the tag-88 initializer and the fresh creation packet. No allowlist.
+ * `preflightColadaCreationA2`: every Colada action for the cell must be a measured, in-limit cell of the hash-pinned A2 real-builder
+ * contract, and the tag-90 initializer must compile within TxV1 limits. Without a contract, or for an unbanked/open cell, it refuses.
  */
-export async function preflightColadaCreationV1(args: Readonly<{
-  capability: MimirAbi1Capability;
-  contract: ColadaMimirBudgetContractV1; pinnedContractSha256: string;
-  /** Actual addresses of the Mimir roles named by `mimir_aliases`. */
-  mimirRoles: Readonly<Record<ColadaMimirRoleV1, Address>>;
-  /** Addresses fixed by the creation plan, by contract role (including each case's payer role); others are distinct placeholders. */
-  knownRoles?: Readonly<Record<string, Address>>;
-  conditions: readonly ColadaConditionV1[];
-  /** Recurring producer before each Colada case: tag 87 (+ classic collateral units owned by the caller), paid by the case payer. */
-  producer: (payer: Address) => Promise<MimirAdmissionProducerV1> | MimirAdmissionProducerV1;
-  initializer?: MimirAdmissionProducerV1 & Readonly<{ payer: Address }>;
-  freshCreation?: MimirAdmissionProducerV1 & Readonly<{ payer: Address; temporalWarmupRequired: boolean }>;
-  semantics: Readonly<{ cspFlags: number; snapshotSource: number; zeroFloor: boolean; pointSemantics: boolean;
-    /** Classic Colada feed whose quote needs a fresh USDC conversion: tag 83 has no converter input under ABI-1. */
-    classicConversionRequired: boolean; pointGenerationAdmitted?: boolean; pointReadonlyMetadataConflict?: boolean }>;
-}>): Promise<ColadaCreationAdmissionV1> {
-  const contractSha256 = await verifyColadaMimirBudgetContractV1(args.contract, args.pinnedContractSha256);
-  const p = args.contract.payload; const m = args.capability.manifest;
-  if (m.coladaBudget.sha256 !== contractSha256 || p.cluster_genesis_hash !== m.clusterGenesisHash || p.mimir_program_id !== m.programId) {
-    mismatch("Colada contract is not the manifest's");
-  }
-  if (new Set(args.conditions).size !== args.conditions.length || args.conditions.some((c) => !COLADA_CONDITIONS.includes(c))) {
-    betaError("INVALID_ARGUMENT", "unknown or duplicate Colada condition");
-  }
-  const cuOf = (producer: MimirAdmissionProducerV1 | undefined): number | null => {
-    if (!producer?.cu) return null;
-    if ("simulatedUnits" in producer.cu) return Number.isSafeInteger(producer.cu.simulatedUnits) && producer.cu.simulatedUnits > 0 ? producer.cu.simulatedUnits : null;
-    const cell = args.capability.cells.get(producer.cu.cellId);
-    return cell?.status === "measured" && cell.cuAfter !== null ? cell.cuAfter : null;
-  };
-  const reasons: ColadaAdmissionRejectionV1[] = [];
-  const s = args.semantics; const policy = p.csp_policy;
-  if (s.classicConversionRequired) reasons.push("CLASSIC_CONVERTER_UNAVAILABLE_ABI1");
-  if (s.pointSemantics && s.pointGenerationAdmitted === false) reasons.push("POINT_GENERATION_ADMISSION_FAILS_CLOSED");
-  if (s.pointSemantics && s.pointReadonlyMetadataConflict) reasons.push("POINT_READONLY_METADATA_CONFLICTS_WITH_ACTIVATION_WRITES");
-  const semanticsOk = s.cspFlags === policy.flags && s.snapshotSource === policy.snapshot_source && (!s.pointSemantics || policy.point_component) &&
-    (!s.zeroFloor || !policy.floor_nonzero);
-  const cases: ColadaCaseResultV1[] = [];
-  for (const name of COLADA_CASES_V1) {
-    const spec = p.cases.find((c) => c.name === name)!;
-    const resolve = async (role: string): Promise<Address> => {
-      const program = p.program_roles[role]; if (program !== undefined) return program as Address;
-      const alias = p.mimir_aliases[role]; if (alias !== undefined) return args.mimirRoles[alias as ColadaMimirRoleV1] ?? betaError("PROGRAM_ABI_MISMATCH", `undeclared Mimir alias ${alias}`);
-      return args.knownRoles?.[role] ?? coladaMimirBudgetPlaceholderV1(role);
-    };
-    const payer = await resolve(spec.mimir_aliases.payer);
-    const build = async (ix: ColadaBudgetInstructionV1): Promise<MimirBetaInstruction> => {
-      if (!Number.isSafeInteger(ix.data_length) || ix.data_length < ix.data_prefix.length) betaError("PROGRAM_ABI_MISMATCH", "Colada symbolic data length invalid");
-      const data = new Uint8Array(ix.data_length); data.set(ix.data_prefix);
-      const metas = ix.metas.filter((meta) => meta.condition === undefined || args.conditions.includes(meta.condition));
-      return { programAddress: await resolve(ix.program), data,
-        accounts: await Promise.all(metas.map(async (meta) => ({ address: await resolve(meta.role), isSigner: meta.signer, isWritable: meta.writable }))) };
-    };
-    const at = (placement: ColadaBudgetInstructionV1["placement"]) => Promise.all(spec.instructions.filter((ix) => ix.placement === placement).map(build));
-    const producer = await args.producer(payer);
-    const instructions = [...await at("before_producer"), ...producer.instructions, ...await at("after_producer")];
-    const producerCu = cuOf(producer);
-    const caseCu = spec.cu.status === "measured" && spec.cu.bound !== null && producerCu !== null ? producerCu + spec.cu.bound : null;
-    const counted = await census(payer, instructions, caseCu);
-    cases.push({ case: name, ...counted, rejection: counted.rejection ?? (semanticsOk ? null : "UNSUPPORTED_CSP_SEMANTICS") });
-  }
-  const max = cases.reduce((a, b) => (heavier(b, a) ? b : a));
-  const initializerPacket = args.initializer ? await census(args.initializer.payer, args.initializer.instructions, cuOf(args.initializer)) : null;
-  const fresh = args.freshCreation ? await census(args.freshCreation.payer, args.freshCreation.instructions, cuOf(args.freshCreation)) : null;
-  const temporalWarmupRequired = args.freshCreation?.temporalWarmupRequired ?? false;
-  for (const c of cases) if (c.rejection && !reasons.includes(c.rejection)) reasons.push(c.rejection);
-  if (initializerPacket?.rejection && !reasons.includes(initializerPacket.rejection)) reasons.push(initializerPacket.rejection);
-  if (fresh?.rejection) reasons.push(temporalWarmupRequired ? "TEMPORAL_PACKET_DOES_NOT_FIT" : fresh.rejection);
-  const rejection = reasons[0] ?? null;
-  return { admitted: rejection === null, rejection, reasons, cases, maxCase: max.case, keys: max.keys, freeKeys: max.freeKeys, bytes: max.bytes,
-    instructions: max.instructions, cu: max.cu, headroomTargetMet: max.headroomTargetMet, initializerPacket, freshCreationPacket: fresh,
-    freshCreationAtomic: !!fresh && !fresh.rejection && !temporalWarmupRequired, temporalWarmupRequired,
-    manifestSha256: args.capability.manifestSha256, contractSha256 };
+export async function preflightColadaCreationA2(args: Readonly<{
+  contract?: ColadaRealBuilderContractA2; pinnedContractSha256?: string; cell: string;
+  initializer?: Readonly<{ payer: Address; instructions: readonly MimirBetaInstruction[]; cu: number | null }>;
+}>): Promise<ColadaCreationAdmissionA2> {
+  const contractSha256 = args.contract && args.pinnedContractSha256 ? await verifyColadaRealBuilderContractA2(args.contract, args.pinnedContractSha256) : null;
+  const L = MIMIR_ABI1_LIMITS;
+  const cases = COLADA_CASES_V1.map((name): ColadaCaseResultA2 => {
+    const cell = args.contract?.payload.cells.find((c) => c.action === name && c.cell === args.cell);
+    if (!contractSha256 || !cell) {
+      return { case: name, keys: 0, freeKeys: 0, bytes: null, instructions: 0, signatures: 0, cu: null, headroomTargetMet: false, ownerTargetMet: false, rejection: "UNKNOWN_CU" };
+    }
+    const rejection: ColadaAdmissionRejectionV1 | null = cell.status === "KEY_LIMIT" || cell.keys > L.staticKeys ? "TRANSPORT_KEYS"
+      : cell.bytes > L.bytes ? "TRANSPORT_BYTES" : cell.instructions > L.outerInstructions ? "TRANSPORT_INSTRUCTIONS"
+      : cell.status !== "measured" || cell.cu === null ? "UNKNOWN_CU" : cell.cu > L.cu ? "TRANSPORT_CU" : null;
+    return { case: name, keys: cell.keys, freeKeys: L.staticKeys - cell.keys, bytes: cell.bytes, instructions: cell.instructions, signatures: cell.signers,
+      cu: cell.cu, headroomTargetMet: cell.keys <= L.targetMaxKeys, ownerTargetMet: cell.keys <= L.targetMaxKeys, rejection };
+  });
+  const initializer = args.initializer ? await admitMimirTxV1Packet(args.initializer) : null;
+  const reasons = [...new Set([...cases.map((c) => c.rejection), initializer?.rejection ?? null].filter((r): r is ColadaAdmissionRejectionV1 => r !== null))];
+  return { admitted: reasons.length === 0, rejection: reasons[0] ?? null, reasons, cases, initializer,
+    ownerTargetMet: cases.every((c) => c.ownerTargetMet) && (initializer?.ownerTargetMet ?? true), contractSha256 };
 }

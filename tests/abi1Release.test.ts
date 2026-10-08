@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Address } from "@solana/kit";
 import {
-  mimirSortedJsonSha256, observeMimirAbi1Deployment, preflightColadaCreationV1, prepareMimirStandalonePublication, verifyMimirAbi1Capability,
-  type ColadaBudgetPayloadV1, type ColadaMimirBudgetContractV1, type MimirCapabilityManifestV1,
+  admitMimirTxV1Packet, mimirClassicCellSignature, mimirSortedJsonSha256, observeMimirAbi1Deployment, preflightColadaCreationA2,
+  prepareMimirStandalonePublication, verifyMimirAbi1Capability, type ColadaRealBuilderPayloadA2, type MimirCapabilityManifestV1,
 } from "../src/beta/abi1Release.js";
 import {
   buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirFusedRecipe, mimirCompositeExecutionLayout,
@@ -20,18 +20,19 @@ const elfSha = hex(await sha256(elf));
 const cpmm = deriveMimirFusedRecipe({ role: "component", adapterType: 2, adapterVersion: 0, externalWidth: 4, minSlotGap: 1, accountsBindingVersion: 1 });
 
 const manifestBase = (): MimirCapabilityManifestV1 => ({
-  schema: "mimir-capability-manifest-v1", abi: "ABI-1", clusterGenesisHash: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", programId: PROGRAM,
+  schema: "mimir-capability-manifest-a2-v1", abi: "ABI-1+A2", clusterGenesisHash: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", programId: PROGRAM,
   programDataAddress: key(900), deploymentSlot: 1234, sourceCommit: "p2", elfSha256: elfSha, elfLength: elf.length, sdkVersion: "0.4.0-onetx.1",
   sdkTarballSha256: "0".repeat(64), appCommit: "app", indexerCommit: "c980c1d",
-  tags: { classicSource: 77, classicAtomic: 82, classicMixed: 83, fusedComposite: 87, initFusedComposite: 88 },
-  removedTags: [65, 66, 67, 68, 69, 70, 71, 72],
+  tags: { fusedClassic: 89, initFusedClassic: 90, fusedComposite: 87, initFusedComposite: 88 },
+  removedTags: [59, 60, 65, 66, 67, 68, 69, 70, 71, 72, 77, 82, 83],
   state: { cfcLength: 656, cspLength: 720, classicSnapshotLength: 512, executionMagic: "MIMIRCEF", executionVersion: 1, executionSeed: "composite_execution",
     headerLength: 128, componentRowLength: 1616, converterFixedLength: 1824, converterSourceRowLength: 944, membershipRecordHeaderLength: 4,
-    physicalIdentityLength: 65, maxBindingWidth: 8, transactionClosedInit: true, freshCfcSameTx: true, lazyInit: false },
+    physicalIdentityLength: 65, maxBindingWidth: 8, transactionClosedInit: true, freshCfcSameTx: true, lazyInit: false,
+    classicExecutionMagic: "MIMIRCLX", classicExecutionSeed: "classic_execution", classicHeaderLength: 384, classicProofLength: 256, classicRowLength: 944 },
   limits: { staticKeys: 64, targetMaxKeys: 54, bytes: 4096, outerInstructions: 64, cu: 1_400_000, reallocGrowth: 10_240 },
   recipes: [{ adapterType: 2, adapterVersion: 0, mode: 6, temporalKind: 0, externalWidth: 4, bindingWidth: 4, accountsBindingVersion: 1, bindingVariant: 0,
     clusterEnabled: true, exactElfCellId: "cpmm-spot-n2" }],
-  coladaBudget: { schema: "colada-mimir-budget-v1", profileVersion: 1, sha256: "" },
+  coladaBudget: { schema: "colada-mimir-real-builder-a2-v1", sha256: "" },
   bank: { runnerSha256: "1".repeat(64), candidateElfSha256: elfSha, cells: [
     { id: "cpmm-spot-n2", fixtureSha256: "2".repeat(64), action: "publish", recipe: "cpmm-spot", sourceCount: 2, converter: false, keys: 20, bytes: 909,
       instructions: 1, signers: 1, freeKeys: 44, cuBefore: 151_075, cuAfter: 82_258, outputSha256: "3".repeat(64), status: "measured" },
@@ -43,17 +44,13 @@ const manifestBase = (): MimirCapabilityManifestV1 => ({
   review: { daybreakMaxReportSha256: "9".repeat(64), ponytailReportSha256: "a".repeat(64) },
 });
 
-// Colada's published, hash-pinned colada-mimir-budget-v1 contract (bytes copied verbatim from the Colada SDK lane).
-const PUBLISHED_PAYLOAD = JSON.parse(readFileSync(new URL("./fixtures/colada-mimir-budget-v1.json", import.meta.url), "utf8")) as ColadaBudgetPayloadV1;
-const PUBLISHED_SHA = "b28cf91ce6460070ef942c13a5b4c1b71cf7427341fc2dfc6458d9faf4ef22f9";
-const contractOf = async (payload: ColadaBudgetPayloadV1 = PUBLISHED_PAYLOAD) => {
+const PAYLOAD: ColadaRealBuilderPayloadA2 = { schema: "colada-mimir-real-builder-a2-v1", cluster_genesis_hash: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+  mimir_program_id: PROGRAM, wrapper_program_id: key(950), matcher_program_id: key(951),
+  limits: { keys: 64, targetMaxKeys: 54, bytes: 4096, instructions: 64, cu: 1_400_000 }, cells: [] };
+const contractOf = async (payload: ColadaRealBuilderPayloadA2 = PAYLOAD) => {
   const sha = await mimirSortedJsonSha256(payload);
-  return { contract: { contract_sha256: sha, payload } as ColadaMimirBudgetContractV1, sha };
+  return { contract: { contract_sha256: sha, payload }, sha };
 };
-/** Same contract with every case CU marked measured (a future bank cell), optionally with extra case metas/instructions. */
-const measuredPayload = (patch: (c: ColadaBudgetPayloadV1["cases"][number]) => ColadaBudgetPayloadV1["cases"][number] = (c) => c) =>
-  ({ ...PUBLISHED_PAYLOAD, cases: PUBLISHED_PAYLOAD.cases.map((c) => patch({ ...c, cu: { bound: c.name === "CloseFull" ? 300_000 : 250_000,
-    status: "measured" as const, evidence: "test" } })) }) as ColadaBudgetPayloadV1;
 
 // Deployment observation from upgradeable-loader accounts.
 const programAccount = new Uint8Array(36); new DataView(programAccount.buffer).setUint32(0, 2, true);
@@ -67,9 +64,7 @@ const observed = await observe();
 assert.deepEqual([observed.programDataAddress, observed.deploymentSlot, observed.elfSha256], [key(900), 1234, elfSha]);
 await throwsCode(observe(elf.length - 1), /ELF length/);
 
-const { contract: published, sha: publishedSha } = await contractOf();
-assert.equal(publishedSha, PUBLISHED_SHA, "sorted-key compact JSON hashing reproduces Colada's contract_sha256");
-const { contract, sha: contractSha } = await contractOf(measuredPayload());
+const { contract, sha: contractSha } = await contractOf();
 const manifest = { ...manifestBase(), coladaBudget: { ...manifestBase().coladaBudget, sha256: contractSha } };
 const manifestSha = await mimirSortedJsonSha256(manifest);
 const verify = (m: MimirCapabilityManifestV1 = manifest, extra: Partial<Parameters<typeof verifyMimirAbi1Capability>[0]> = {}) =>
@@ -120,125 +115,52 @@ const witness = (i: number) => ({ feedId: new Uint8Array(32).fill(i + 10), sourc
 const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: roles.payer, execution: key(9), compositeConfig: roles.cfc, registry: roles.registry,
   compositeFeedId: feed, layout, witnesses: [witness(0), witness(1)], components: [0, 1].map((i) => ({ sourceConfig: key(200 + i), feedConfig: key(210 + i),
     sourcingPlan: key(220 + i), externals: Array.from({ length: 4 }, (_, j) => key(100 + i * 10 + j)) })) });
-const semantics = { cspFlags: 0, snapshotSource: 4, zeroFloor: false, pointSemantics: false, classicConversionRequired: false };
-type AdmitArgs = Parameters<typeof preflightColadaCreationV1>[0];
-const producerFor = (cu: AdmitArgs extends never ? never : { cellId: string } | { simulatedUnits: number } | null = { cellId: "cpmm-spot-n2" },
-  build: (payer: Address) => MimirBetaInstruction = (payer) => ({ ...tag87(), accounts: tag87().accounts.map((m, i) => i === 0 ? { ...m, address: payer } : m) })) =>
-  (payer: Address) => ({ instructions: [build(payer)], cu });
-const capFor = async (sha: string) => {
-  const m = { ...manifest, coladaBudget: { ...manifest.coladaBudget, sha256: sha } };
-  return verifyMimirAbi1Capability({ manifest: m, expectedManifestSha256: await mimirSortedJsonSha256(m), observed, coladaContractSha256: sha });
-};
-const mimirRoles = { CSP: roles.csp, CFC: roles.cfc, Registry: roles.registry, Admin: roles.admin, witness: roles.witness };
-const admit = (over: Partial<AdmitArgs> = {}) => preflightColadaCreationV1({ capability, contract, pinnedContractSha256: contractSha, mimirRoles,
-  conditions: [], producer: producerFor(), initializer: { payer: roles.payer, instructions: initializer, cu: { cellId: "init-n2" } },
-  freshCreation: { payer: roles.payer, instructions: initializer, cu: { cellId: "init-n2" }, temporalWarmupRequired: false }, semantics, ...over });
-
-// Today's published contract: every Colada case CU is open, so creation is truthfully refused (no inferred CU), with exact censuses.
+// A2 TxV1 compile admission from the actual key union.
 {
-  const cap = await capFor(publishedSha);
-  const today = await preflightColadaCreationV1({ capability: cap, contract: published, pinnedContractSha256: PUBLISHED_SHA, mimirRoles,
-    conditions: ["composite_converter"], producer: producerFor(), semantics });
-  assert.equal(today.admitted, false); assert.equal(today.rejection, "UNKNOWN_CU");
-  assert.ok(today.cases.every((c) => c.rejection === "UNKNOWN_CU" && c.bytes !== null && c.keys <= 64));
-  console.log("published-contract census (N2 CPMM tag87):", JSON.stringify(today.cases.map(({ case: name, keys, freeKeys, bytes, instructions, signatures }) =>
-    ({ name, keys, freeKeys, bytes, instructions, signatures }))));
+  const ix = (n: number, base: number): MimirBetaInstruction => ({ programAddress: PROGRAM, data: new Uint8Array(4),
+    accounts: Array.from({ length: n }, (_, i) => ({ address: key(base + i), isSigner: false, isWritable: false })) });
+  const sources = [0, 1, 2, 3, 4].map((s) => Array.from({ length: 12 }, (_, i) => key(2000 + s * 20 + i)));
+  const tag89 = { programAddress: PROGRAM, data: new Uint8Array(144), accounts: [roles.csp, roles.registry, key(9), ...sources.flat()].map((address) =>
+    ({ address, isSigner: false, isWritable: false })) };
+  const over = await admitMimirTxV1Packet({ payer: roles.payer, instructions: [tag89], cu: 100_000, roles: { primary: sources.flat() }, sources });
+  assert.deepEqual([over.admitted, over.rejection, over.ownerTargetMet], [false, "TRANSPORT_KEYS", false]);
+  assert.deepEqual(over.limitingRoles[0], { role: "primary", keys: 60 });
+  assert.deepEqual(over.suggestedSourceCount, { hard: 4, owner: 4 }, "5 fixed keys + 12 per source");
+  const fits = await admitMimirTxV1Packet({ payer: roles.payer, instructions: [ix(40, 3000)], cu: 1_400_000 });
+  assert.deepEqual([fits.admitted, fits.keys, fits.ownerTargetMet, fits.suggestedSourceCount], [true, 42, true, null]);
+  assert.equal((await admitMimirTxV1Packet({ payer: roles.payer, instructions: [ix(53, 3000)], cu: 1 })).ownerTargetMet, false, "55 keys: owner target reported");
+  assert.equal((await admitMimirTxV1Packet({ payer: roles.payer, instructions: [ix(62, 3000)], cu: 1 })).admitted, true, "64 keys admits");
+  assert.equal((await admitMimirTxV1Packet({ payer: roles.payer, instructions: [ix(4, 3000)], cu: null })).rejection, "UNKNOWN_CU");
+  assert.equal((await admitMimirTxV1Packet({ payer: roles.payer, instructions: [ix(4, 3000)], cu: 1_400_001 })).rejection, "TRANSPORT_CU");
+  assert.equal((await admitMimirTxV1Packet({ payer: roles.payer, instructions: [ix(4, 3000)], cu: 1, unsupportedCell: true })).rejection, "UNSUPPORTED_CELL");
+  assert.equal((await admitMimirTxV1Packet({ payer: roles.payer, instructions: Array.from({ length: 65 }, () => ix(0, 0)), cu: 1 })).rejection, "TRANSPORT_INSTRUCTIONS");
+  assert.equal((await admitMimirTxV1Packet({ payer: roles.payer, instructions: [{ ...ix(1, 3000), data: new Uint8Array(4_000) }], cu: 1 })).rejection, "TRANSPORT_BYTES");
 }
 
-const ok = await admit();
-assert.equal(ok.admitted, true); assert.equal(ok.rejection, null);
-assert.deepEqual(ok.cases.map((c) => c.case), ["Activate", "Open", "CloseFull", "Liquidate"]);
-assert.equal(ok.freeKeys, 64 - ok.keys); assert.equal(ok.headroomTargetMet, ok.keys <= 54);
-assert.equal(ok.cases.find((c) => c.case === "CloseFull")!.cu, 82_258 + 300_000);
-assert.equal(ok.initializerPacket!.cu, 60_000); assert.equal(ok.freshCreationAtomic, true); assert.equal(ok.temporalWarmupRequired, false);
-assert.deepEqual([ok.manifestSha256, ok.contractSha256], [manifestSha, contractSha]);
-assert.equal(ok.maxCase, ok.cases.reduce((a, b) => (b.keys > a.keys || b.keys === a.keys && (b.bytes ?? 0) > (a.bytes ?? 0) ? b : a)).case);
-console.log("admission:", JSON.stringify({ maxCase: ok.maxCase, keys: ok.keys, freeKeys: ok.freeKeys, bytes: ok.bytes, cu: ok.cu,
-  initializer: ok.initializerPacket, fresh: ok.freshCreationPacket }));
-// Placement, payer alias, Colada placeholders, and conditions follow the contract exactly.
+// A2 creation preflight: no contract (C2 not yet published) or an unbanked cell fails closed; a measured in-limit cell admits.
 {
-  const { coladaMimirBudgetPlaceholderV1 } = await import("../src/beta/abi1Release.js");
-  const seen: Address[] = [];
-  const liq = await admit({ producer: (payer) => { seen.push(payer); return producerFor()(payer); } });
-  const sessionSigner = await coladaMimirBudgetPlaceholderV1("colada.session_signer");
-  assert.equal(seen[1], sessionSigner, "Open is paid by the contract's per-case payer role");
-  assert.equal(bytesAddress(await sha256(new TextEncoder().encode("colada-mimir-budget-v1|colada.market"))), await coladaMimirBudgetPlaceholderV1("colada.market"));
-  const known = await admit({ knownRoles: { "colada.market": key(100) } });
-  assert.equal(known.cases[1]!.keys, liq.cases[1]!.keys - 1, "a creation-fixed address deduplicates with a producer key; unknown roles stay distinct");
-  const withConditions = await admit({ conditions: ["composite_converter", "collateral_leg", "creator_fee_tail"] });
-  assert.ok(withConditions.cases[1]!.keys > ok.cases[1]!.keys, "conditional metas are instantiated only when active");
-  await assert.rejects(admit({ conditions: ["collateral_leg", "collateral_leg"] }), /condition/);
-}
-
-// Refusals: unknown CU (no cell, model cell, open contract case), CU overflow, semantics, classic conversion, point diagnosis.
-assert.equal((await admit({ producer: producerFor(null) })).rejection, "UNKNOWN_CU");
-assert.equal((await admit({ producer: producerFor({ cellId: "modelled" }) })).rejection, "UNKNOWN_CU");
-assert.equal((await admit({ initializer: { payer: roles.payer, instructions: initializer, cu: null } })).rejection, "UNKNOWN_CU");
-{
-  const { contract: c2, sha } = await contractOf(measuredPayload((c) => c.name === "Activate" ? { ...c, cu: { ...c.cu, status: "open" } } : c));
-  assert.equal((await admit({ capability: await capFor(sha), contract: c2, pinnedContractSha256: sha })).rejection, "UNKNOWN_CU");
-}
-assert.equal((await admit({ producer: producerFor({ simulatedUnits: 1_100_001 }) })).rejection, "TRANSPORT_CU");
-assert.equal((await admit({ producer: producerFor({ simulatedUnits: 1_100_000 }) })).rejection, null, "exactly 1.4M CU admits");
-assert.equal((await admit({ semantics: { ...semantics, cspFlags: 1 } })).rejection, "UNSUPPORTED_CSP_SEMANTICS");
-assert.equal((await admit({ semantics: { ...semantics, zeroFloor: true } })).rejection, "UNSUPPORTED_CSP_SEMANTICS");
-assert.equal((await admit({ semantics: { ...semantics, snapshotSource: 7 } })).rejection, "UNSUPPORTED_CSP_SEMANTICS");
-assert.equal((await admit({ semantics: { ...semantics, pointSemantics: true } })).rejection, "UNSUPPORTED_CSP_SEMANTICS",
-  "the current Colada profile rejects point semantics");
-assert.equal((await admit({ semantics: { ...semantics, classicConversionRequired: true } })).rejection, "CLASSIC_CONVERTER_UNAVAILABLE_ABI1");
-// WIF/SOL-shaped classic point feed: the truthful causes, never a key-count claim when the packet fits.
-const wif = await admit({ semantics: { ...semantics, pointSemantics: true, classicConversionRequired: true, pointGenerationAdmitted: false, pointReadonlyMetadataConflict: true } });
-assert.deepEqual(wif.reasons.slice(0, 3), ["CLASSIC_CONVERTER_UNAVAILABLE_ABI1", "POINT_GENERATION_ADMISSION_FAILS_CLOSED", "POINT_READONLY_METADATA_CONFLICTS_WITH_ACTIVATION_WRITES"]);
-assert.ok(!wif.reasons.includes("TRANSPORT_KEYS"));
-await throwsCode(admit({ pinnedContractSha256: PUBLISHED_SHA }), /Colada budget contract/);
-await throwsCode(admit({ contract: { ...contract, contract_sha256: PUBLISHED_SHA } }), /Colada budget contract/);
-await throwsCode(admit({ capability: await capFor(publishedSha) }), /Colada contract is not the manifest/);
-
-// Limit boundaries on real compiled packets: 64/65 keys, 4,096/4,097 bytes, 64/65 instructions (Activate grown with distinct roles).
-const withActivate = async (grow: (ix: ColadaBudgetPayloadV1["cases"][number]["instructions"][number]) => ColadaBudgetPayloadV1["cases"][number]["instructions"][number],
-  extra = 0) => {
-  const { contract: c, sha } = await contractOf(measuredPayload((spec) => spec.name !== "Activate" ? spec : { ...spec, instructions: [
-    ...spec.instructions.map(grow), ...Array.from({ length: extra }, (_, i) => ({ ...spec.instructions[0]!, name: `pad-${i}`, data_length: 4, metas: [] }))] }));
-  return (await admit({ capability: await capFor(sha), contract: c, pinnedContractSha256: sha })).cases[0]!;
-};
-const addRoles = (n: number) => (ix: ColadaBudgetPayloadV1["cases"][number]["instructions"][number]) => ({ ...ix,
-  metas: [...ix.metas, ...Array.from({ length: n }, (_, i) => ({ role: `test.extra_${i}`, signer: false, writable: false, executable: false }))] });
-const base = await withActivate((ix) => ix);
-const at64 = await withActivate(addRoles(64 - base.keys));
-assert.deepEqual([at64.keys, at64.freeKeys, at64.rejection, at64.headroomTargetMet], [64, 0, null, false]);
-const at65 = await withActivate(addRoles(65 - base.keys));
-assert.deepEqual([at65.rejection, at65.keys], ["TRANSPORT_KEYS", 65]);
-assert.deepEqual([(await withActivate(addRoles(54 - base.keys))).headroomTargetMet, (await withActivate(addRoles(55 - base.keys))).headroomTargetMet], [true, false]);
-const sized = (delta: number) => (ix: ColadaBudgetPayloadV1["cases"][number]["instructions"][number]) => ({ ...ix, data_length: ix.data_length + delta });
-const exact = await withActivate(sized(4_096 - base.bytes!));
-assert.deepEqual([exact.bytes, exact.rejection], [4_096, null]);
-assert.equal((await withActivate(sized(4_097 - base.bytes!))).rejection, "TRANSPORT_BYTES");
-assert.deepEqual([(await withActivate((ix) => ix, 64 - base.instructions)).instructions, (await withActivate((ix) => ix, 64 - base.instructions)).rejection], [64, null]);
-assert.equal((await withActivate((ix) => ix, 65 - base.instructions)).rejection, "TRANSPORT_INSTRUCTIONS");
-
-// Temporal fresh creation reports warm-up, never atomic-ready; an unfitting temporal create packet refuses.
-const temporal = await admit({ freshCreation: { payer: roles.payer, instructions: initializer, cu: { cellId: "init-n2" }, temporalWarmupRequired: true } });
-assert.deepEqual([temporal.freshCreationAtomic, temporal.temporalWarmupRequired, temporal.admitted], [false, true, true]);
-const bloated = [...initializer, ...Array.from({ length: 63 }, (_, i) => ({ programAddress: PROGRAM, accounts: [], data: new Uint8Array(i & 1) }))];
-assert.equal((await admit({ freshCreation: { payer: roles.payer, instructions: bloated, cu: { cellId: "init-n2" }, temporalWarmupRequired: true } })).rejection, "TEMPORAL_PACKET_DOES_NOT_FIT");
-assert.equal((await admit({ freshCreation: { payer: roles.payer, instructions: bloated, cu: { cellId: "init-n2" }, temporalWarmupRequired: false } })).rejection, "TRANSPORT_INSTRUCTIONS");
-
-// Physical counterexamples (§11): five routeable DLMM-v0 + five-source native-DLMM converter; five routeable CLMM-v0 + mono native DLMM.
-{
-  const dlmm = deriveMimirFusedRecipe({ role: "component", adapterType: 3, adapterVersion: 0, externalWidth: 6, minSlotGap: 1, accountsBindingVersion: 1 });
-  const native = deriveMimirFusedRecipe({ role: "converter", adapterType: 3, adapterVersion: 0, externalWidth: 9, minSlotGap: 1, accountsBindingVersion: 1 });
-  const clmm = deriveMimirFusedRecipe({ role: "component", adapterType: 1, adapterVersion: 0, externalWidth: 7, minSlotGap: 1, accountsBindingVersion: 1 });
-  const dl = tag87(mimirCompositeExecutionLayout(Array(5).fill(dlmm), Array(5).fill(native)), Array(5).fill(dlmm), [9, 9, 9, 9, 9]);
-  assert.equal(dl.accounts.length - 9, 75, "67+ external keys alone");
-  assert.equal((await admit({ producer: producerFor({ simulatedUnits: 100_000 }, () => dl) })).rejection, "TRANSPORT_KEYS");
-  const cl = tag87(mimirCompositeExecutionLayout(Array(5).fill(clmm), [native]), Array(5).fill(clmm), [9]);
-  const clAdmission = await admit({ producer: producerFor({ simulatedUnits: 100_000 }, () => cl) });
-  assert.equal(clAdmission.rejection, "TRANSPORT_KEYS"); assert.ok(clAdmission.keys > 64);
+  const cellId = mimirClassicCellSignature([cpmm, cpmm], 2);
+  assert.equal(cellId, "classic:N2S0:2.0.m6.E4,2.0.m6.E4|");
+  const none = await preflightColadaCreationA2({ cell: cellId });
+  assert.deepEqual([none.admitted, none.rejection, none.contractSha256], [false, "UNKNOWN_CU", null]);
+  const unbanked = await preflightColadaCreationA2({ contract, pinnedContractSha256: contractSha, cell: cellId });
+  assert.equal(unbanked.rejection, "UNKNOWN_CU");
+  const cell = (action: "Activate" | "Open" | "CloseFull" | "Liquidate", over: object = {}) =>
+    ({ action, cell: cellId, keys: 50, bytes: 2_000, instructions: 8, signers: 2, cu: 400_000, status: "measured" as const, ...over });
+  const banked = await contractOf({ ...PAYLOAD, cells: (["Activate", "Open", "CloseFull", "Liquidate"] as const).map((a) => cell(a)) });
+  const ok = await preflightColadaCreationA2({ contract: banked.contract, pinnedContractSha256: banked.sha, cell: cellId,
+    initializer: { payer: roles.payer, instructions: initializer, cu: 60_000 } });
+  assert.deepEqual([ok.admitted, ok.ownerTargetMet, ok.contractSha256], [true, true, banked.sha]);
+  const limited = await contractOf({ ...PAYLOAD, cells: [cell("Activate", { status: "KEY_LIMIT", cu: null, keys: 65 }), cell("Open", { keys: 55 }),
+    cell("CloseFull", { status: "open", cu: null }), cell("Liquidate")] });
+  const no = await preflightColadaCreationA2({ contract: limited.contract, pinnedContractSha256: limited.sha, cell: cellId });
+  assert.deepEqual(no.reasons, ["TRANSPORT_KEYS", "UNKNOWN_CU"]); assert.equal(no.ownerTargetMet, false);
+  await throwsCode(preflightColadaCreationA2({ contract: banked.contract, pinnedContractSha256: contractSha, cell: cellId }), /hash-pinned/);
 }
 
 // D3: direct flattened publication, one compile + one simulation; never the consumer planner; mainnet disabled.
 {
-  const group = { updates: [{ instructions: [{ programAddress: PROGRAM, accounts: [{ address: roles.payer, isSigner: true, isWritable: true }], data: Uint8Array.of(77) }] }],
+  const group = { updates: [{ instructions: [{ programAddress: PROGRAM, accounts: [{ address: roles.payer, isSigner: true, isWritable: true }], data: Uint8Array.of(89) }] }],
     publish: { instructions: [tag87()] }, check: { account: roles.csp, kind: "composite-csp", slotOffset: 112, revisionOffset: 96, statusOffset: 104,
       expectedStatus: 0, validUntilSlotOffset: 120, config: roles.cfc } } as never;
   let builds = 0; let sims = 0;
@@ -247,7 +169,7 @@ assert.equal((await admit({ freshCreation: { payer: roles.payer, instructions: b
     capability, simulate: async () => { sims += 1; return { err: null, unitsConsumed: 82_258n }; } };
   const published = await prepareMimirStandalonePublication(args);
   assert.deepEqual([builds, sims, published.unitsConsumed], [1, 1, 82_258n]);
-  assert.deepEqual(published.transaction.instructions.map((i: MimirBetaInstruction) => i.data[0]), [77, 87]);
+  assert.deepEqual(published.transaction.instructions.map((i: MimirBetaInstruction) => i.data[0]), [89, 87]);
   await throwsCode(prepareMimirStandalonePublication({ ...args, cluster: "mainnet-beta" }), /disabled on mainnet/);
   await throwsCode(prepareMimirStandalonePublication({ ...args, capability: undefined }), /capability/);
   await throwsCode(prepareMimirStandalonePublication({ ...args, simulate: async () => ({ err: { InstructionError: [0, { Custom: 92 }] } }) }), /SIMULATION_FAILED/);
