@@ -37,8 +37,8 @@ const identity = createMimir8004IdentityAdapter({
 Every deployment value is explicit; there are no cluster or address defaults. Mimir authenticates identity and the current MPL Core owner and enforces holder fee claims and component inclusion payments. Consumer protocols enforce any additional trading, fee, revenue, governance and other economic rights at their own onchain boundary.
 
 Classic tag-80 and composite tag-81 activation are the terminal Create Feed
-steps. A newly activated feed is `awaiting first refresh`; oracle/source refresh
-is a separate keeper or consumer lifecycle, not another creation signature.
+steps. A newly activated feed is `awaiting first refresh`; on-demand consumer refresh
+is a separate lifecycle, not another creation signature.
 See [`docs/BETA_QUICKSTART.md`](./docs/BETA_QUICKSTART.md) for the injected
 discovery, staged receipt, finalized Transaction v1 evidence, and ownership flow. That
 quickstart ships in the npm tarball and includes the application-owned identity
@@ -156,7 +156,7 @@ Use the focused mainnet-capable evidence commands listed in `package.json`.
 `reports/governance-action-coverage-latest.json`. It computes deterministic
 action hashes and PDA-bound action headers for all current governance action
 target kinds: registry and policy. Feed-level lifecycle/status/update target
-kinds were removed from the v0.1 SDK surface because finalized feeds are
+kinds were removed from the current SDK surface because finalized feeds are
 immutable. The report pins create/approve instruction tags, data sizes,
 account counts, approval mask, threshold, timing, action hash domains, and
 aggregate governance action set hash

@@ -29,7 +29,7 @@ transaction default.
 ```ts
 const identity = createMimir8004IdentityAdapter(deployment);
 const client = createMimirBetaClient({
-  deployment,                // localnet or mainnet-beta; all IDs explicit
+  deployment,                // localnet, devnet, or mainnet-beta; all IDs explicit
   rpc: finalizedRpc as MimirBetaPlanningRpc,
   discovery: poolDiscovery as MimirBetaPoolDiscovery,
   identity,
@@ -104,8 +104,8 @@ if (prepared.next) {
 
 Each call prepares only the next reviewable step. Feed creation ends at classic
 tag-80 activation. Its TWAP, snapshot, source rings, and optional native proofs
-are created as sentinels in `awaiting first refresh`; keeper refresh is outside
-the Create Feed plan.
+are created as sentinels in `awaiting first refresh`; on-demand consumer refresh is
+outside the Create Feed plan.
 
 ## 3. Co-sign the exact fused terminal step and write ahead
 
