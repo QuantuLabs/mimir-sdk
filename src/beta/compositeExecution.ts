@@ -1,0 +1,378 @@
+import type { Address } from "@solana/kit";
+import { deriveMimirBetaPda } from "./abi.js";
+import { addressBytes, bytesAddress, bytesEqual, concatBytes, isZeroBytes, sha256, utf8 } from "./bytes.js";
+import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
+import { betaError } from "./errors.js";
+import type { MimirBetaInstruction } from "./types.js";
+
+export const MIMIR_FUSED_COMPOSITE_TAG = 87;
+export const MIMIR_INIT_FUSED_COMPOSITE_TAG = 88;
+export const MIMIR_REMOVED_COMPOSITE_TAGS = Object.freeze([65, 66, 67, 68, 69, 70, 71, 72] as const);
+export const MIMIR_INSTRUCTIONS_SYSVAR_ID = "Sysvar1nstructions1111111111111111111111111" as Address;
+
+export const MIMIR_COMPOSITE_EXECUTION = Object.freeze({
+  seed: "composite_execution", magic: "MIMIRCEF", version: 1, headerLength: 128, componentRowLength: 1_616,
+  converterFixedLength: 1_824, converterSourceRowLength: 944, membershipRecordHeaderLength: 4, physicalIdentityLength: 65,
+  maxBindingWidth: 8, reallocGrowth: 10_240, descriptorLength: 16, sealWitnessLength: 285,
+  cfcLength: 656, cspLength: 720, classicSnapshotLength: 512,
+} as const);
+const L = MIMIR_COMPOSITE_EXECUTION;
+const ROW = { descriptor: 0, sourceConfig: 16, feedConfig: 400, plan: 752, ring: 1_072 } as const;
+const CONV = { feedConfig: 0, plan: 352, twap: 672, snapshot: 1_312 } as const;
+const CONV_SOURCE = { descriptor: 1_824, sourceConfig: 1_840, ring: 2_224 } as const;
+const RING_NEWEST_SLOT = 64;
+const SOURCE_CONFIG_REVISION = 360;
+const U64_MAX = (1n << 64n) - 1n;
+
+/** Temporal kind -> canonical module length (§4.3). */
+export const MIMIR_FUSED_TEMPORAL_MODULE_LENGTH = Object.freeze({ 0: 0, 1: 192, 2: 256, 3: 320, 4: 1_280, 5: 1_280 } as const);
+export type MimirFusedTemporalKind = keyof typeof MIMIR_FUSED_TEMPORAL_MODULE_LENGTH;
+/** 0 routeable spot, 1 visible spot, 2 native bounded, 3 quiet/interval, 4 sampled interval, 5 current point, 6 CPMM component spot projection. */
+export type MimirFusedRecipeMode = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+
+export interface MimirFusedDescriptor {
+  readonly minSlotGap: number;
+  readonly externalWidth: number;
+  readonly temporalKind: MimirFusedTemporalKind;
+  readonly moduleOffset: number;
+  readonly moduleLength: number;
+  readonly mode: MimirFusedRecipeMode;
+  readonly requiresInstructionsSysvar: boolean;
+  readonly adapterType: number;
+  readonly adapterVersion: number;
+  readonly bindingWidth: number;
+  readonly accountsBindingVersion: 0 | 1;
+}
+export type MimirFusedRecipe = Omit<MimirFusedDescriptor, "moduleOffset" | "moduleLength">;
+
+const le = (bytes: number, value: number | bigint) => {
+  const out = new Uint8Array(bytes); const v = new DataView(out.buffer);
+  if (bytes === 2) v.setUint16(0, Number(value), true); else if (bytes === 4) v.setUint32(0, Number(value), true);
+  else v.setBigUint64(0, BigInt(value), true);
+  return out;
+};
+const dv = (data: Uint8Array) => new DataView(data.buffer, data.byteOffset, data.byteLength);
+const reject = (message: string): never => betaError("PROGRAM_ABI_MISMATCH", message);
+const isU = (value: number, max: number) => Number.isInteger(value) && value >= 0 && value <= max;
+const u64ok = (value: bigint) => typeof value === "bigint" && value >= 0n && value <= U64_MAX;
+
+/**
+ * Admitted family recipe from the canonical tag-77 shape (§6.4). `externalWidth` is the fused external vector width;
+ * `temporalModuleVersion` is the source_temporal seed version of the source's tag-77 module (1/2/3/4), when it has one.
+ */
+export function deriveMimirFusedRecipe(args: Readonly<{
+  role: "component" | "converter"; adapterType: number; adapterVersion: number; externalWidth: number;
+  temporalModuleVersion?: number; currentPoint?: boolean; minSlotGap: number; accountsBindingVersion: number;
+}>): MimirFusedRecipe {
+  const { adapterType: t, adapterVersion: v, externalWidth: e, temporalModuleVersion: tm } = args;
+  if (!isU(args.minSlotGap, 0xffff) || !isU(v, 255) || v > 1) return reject("UnsupportedCompositeExecutionRecipe: adapter version / slot gap");
+  if (args.accountsBindingVersion !== 1) return reject("UnsupportedCompositeExecutionRecipe: only static-v1 plan binding is admitted");
+  let mode: MimirFusedRecipeMode | undefined; let kind: MimirFusedTemporalKind = 0;
+  if (t === 2 && args.role === "component") mode = e === 4 ? 6 : undefined;
+  else if (t === 2) mode = tm === 2 && e === 7 ? 3 : tm === undefined ? ({ 4: 0, 5: 2 } as const)[e as 4 | 5] : undefined;
+  else if (t === 1 && tm === undefined) mode = ({ 7: v === 0 ? 0 : undefined, 8: v === 0 ? 2 : 0, 9: v === 1 ? 2 : undefined } as Record<number, MimirFusedRecipeMode | undefined>)[e];
+  else if (t === 0 && tm === undefined) mode = e === 7 ? 0 : e === 9 ? 3 : undefined;
+  else if (t === 3 && tm === undefined) {
+    const shift = v === 1 ? 1 : 0;
+    mode = ({ [4 + shift]: 1, [6 + shift]: 0, [7 + shift]: 2, [9 + shift]: 2 } as Record<number, MimirFusedRecipeMode>)[e];
+  } else if (t === 7) mode = tm === undefined && e === 3 ? 0 : (tm === 1 || tm === 3) && e === 5 ? 3 : undefined;
+  else if ((t === 4 && e === 8) || (t === 6 && e === 9)) mode = tm === 4 ? (args.currentPoint ? 5 : 4) : undefined;
+  if (mode === undefined) return reject(`UnsupportedCompositeExecutionRecipe: adapter ${t} v${v} E=${e}`);
+  if (t === 2 && mode === 3) kind = 1;
+  if (t === 7 && mode === 3) kind = tm === 1 ? 2 : 3;
+  if (mode === 4) kind = 4;
+  if (mode === 5) kind = 5;
+  const bindingWidth = v === 1 && (t === 1 || t === 3) ? (t === 1 ? 5 : 4) : ({ 0: 4, 1: 4, 2: 4, 3: 3, 4: 6, 6: 7, 7: 3 } as Record<number, number>)[t]!;
+  return { minSlotGap: args.minSlotGap, externalWidth: e, temporalKind: kind, mode, requiresInstructionsSysvar: mode === 5,
+    adapterType: t, adapterVersion: v, bindingWidth, accountsBindingVersion: 1 };
+}
+
+export interface MimirCompositeExecutionLayout {
+  readonly componentCount: number;
+  readonly converterSourceCount: number;
+  readonly rowsEnd: number;
+  readonly membershipOffsets: readonly number[];
+  readonly modulesOffset: number;
+  readonly descriptors: readonly MimirFusedDescriptor[];
+  readonly exactLength: number;
+  readonly growCount: number;
+}
+
+/** Exact §4.1 layout from components-then-converter-sources recipes; assigns packed module offsets. */
+export function mimirCompositeExecutionLayout(components: readonly MimirFusedRecipe[], converterSources: readonly MimirFusedRecipe[]): MimirCompositeExecutionLayout {
+  const n = components.length; const s = converterSources.length;
+  if (n < 1 || n > 5 || s > 5) return reject("InvalidCompositeExecution: N must be 1..5 and S 0..5");
+  const rows = [...components, ...converterSources];
+  for (const r of rows) if (!isU(r.bindingWidth, L.maxBindingWidth) || r.bindingWidth < 1 || (r.accountsBindingVersion === 1 && r.bindingWidth > 7)) reject("InvalidCompositeExecution: binding width");
+  const b = L.headerLength + L.componentRowLength * n;
+  const rowsEnd = s === 0 ? b : b + L.converterFixedLength + L.converterSourceRowLength * s;
+  const membershipOffsets: number[] = []; let cursor = rowsEnd;
+  for (const r of rows) { membershipOffsets.push(cursor); cursor += L.membershipRecordHeaderLength + L.physicalIdentityLength * r.bindingWidth; }
+  const modulesOffset = cursor;
+  const descriptors = rows.map((r) => {
+    const moduleLength = MIMIR_FUSED_TEMPORAL_MODULE_LENGTH[r.temporalKind];
+    const descriptor = { ...r, moduleOffset: moduleLength ? cursor : 0, moduleLength };
+    cursor += moduleLength; return descriptor;
+  });
+  return { componentCount: n, converterSourceCount: s, rowsEnd, membershipOffsets, modulesOffset, descriptors, exactLength: cursor,
+    growCount: Math.ceil(cursor / L.reallocGrowth) - 1 };
+}
+
+export function encodeMimirFusedDescriptor(d: MimirFusedDescriptor): Uint8Array {
+  if (!isU(d.minSlotGap, 0xffff) || !isU(d.externalWidth, 255) || !isU(d.moduleOffset, 0xffff_ffff) || !isU(d.moduleLength, 0xffff) ||
+      MIMIR_FUSED_TEMPORAL_MODULE_LENGTH[d.temporalKind] !== d.moduleLength || (d.moduleLength === 0) !== (d.moduleOffset === 0) ||
+      !isU(d.mode, 6) || !isU(d.adapterType, 255) || !isU(d.adapterVersion, 255) || !isU(d.bindingWidth, 8) || d.bindingWidth < 1 || d.accountsBindingVersion > 1) {
+    return reject("InvalidCompositeExecution: descriptor");
+  }
+  return concatBytes(le(2, d.minSlotGap), Uint8Array.of(d.externalWidth, d.temporalKind), le(4, d.moduleOffset), le(2, d.moduleLength),
+    Uint8Array.of(d.mode, d.requiresInstructionsSysvar ? 1 : 0, d.adapterType, d.adapterVersion, d.bindingWidth, d.accountsBindingVersion));
+}
+
+export function decodeMimirFusedDescriptor(data: Uint8Array): MimirFusedDescriptor {
+  if (data.length !== 16) return reject("InvalidCompositeExecution: descriptor length");
+  const v = dv(data); const kind = data[3]!;
+  if (!(kind in MIMIR_FUSED_TEMPORAL_MODULE_LENGTH) || data[10]! > 6 || data[11]! > 1 || data[14]! < 1 || data[14]! > 8 || data[15]! > 1) {
+    return reject("InvalidCompositeExecution: descriptor field");
+  }
+  const d: MimirFusedDescriptor = { minSlotGap: v.getUint16(0, true), externalWidth: data[2]!, temporalKind: kind as MimirFusedTemporalKind,
+    moduleOffset: v.getUint32(4, true), moduleLength: v.getUint16(8, true), mode: data[10] as MimirFusedRecipeMode,
+    requiresInstructionsSysvar: data[11] === 1, adapterType: data[12]!, adapterVersion: data[13]!, bindingWidth: data[14]!,
+    accountsBindingVersion: data[15] as 0 | 1 };
+  encodeMimirFusedDescriptor(d);
+  return d;
+}
+
+export async function deriveMimirCompositeExecutionAddress(programId: Address, compositeFeedId: Uint8Array): Promise<readonly [Address, number]> {
+  if (compositeFeedId.length !== 32 || isZeroBytes(compositeFeedId)) return reject("InvalidCompositeExecutionAddress: feed id");
+  return deriveMimirBetaPda({ programId, seed: L.seed, values: [compositeFeedId] });
+}
+
+export async function mimirFusedCfcDigest(cfcAddress: Address, cfc: Uint8Array): Promise<Uint8Array> {
+  if (cfc.length !== L.cfcLength) return reject("InvalidCompositeFeed: CFC must be 656 bytes");
+  return sha256(concatBytes(utf8("MIMIR_FUSED_CFC_V1"), addressBytes(cfcAddress), cfc));
+}
+
+export interface MimirMembershipRecord {
+  readonly bindingWidth: number; readonly accountsBindingVersion: number; readonly bindingVariant: 0 | 1;
+  readonly accounts: readonly Readonly<{ address: Address; owner: Address; executable: boolean }>[];
+}
+
+/** Strict `CompositeExecutionV1` decoder: header, layout, descriptors, membership table, and module placement. */
+export function decodeMimirCompositeExecution(data: Uint8Array) {
+  if (data.length < L.headerLength || !bytesEqual(data.subarray(0, 8), utf8(L.magic))) return reject("InvalidCompositeExecution: magic");
+  const v = dv(data);
+  const header = { version: v.getUint16(8, true), headerLength: v.getUint16(10, true), exactLength: v.getUint32(12, true),
+    compositeFeedId: Uint8Array.from(data.subarray(16, 48)), cfc: bytesAddress(data.subarray(48, 80)), cfcDigest: Uint8Array.from(data.subarray(80, 112)),
+    cfcRevision: v.getBigUint64(112, true), componentCount: data[120]!, bump: data[121]!, status: data[122]!, converterSourceCount: data[123]! };
+  if (header.version !== 1 || header.headerLength !== 128 || header.exactLength !== data.length || header.status > 1 ||
+      header.componentCount < 1 || header.componentCount > 5 || header.converterSourceCount > 5 || !isZeroBytes(data.subarray(124, 128)) ||
+      isZeroBytes(header.compositeFeedId)) {
+    return reject("InvalidCompositeExecution: header");
+  }
+  const n = header.componentCount; const s = header.converterSourceCount;
+  const b = L.headerLength + L.componentRowLength * n;
+  const rowOffsets = [...Array.from({ length: n }, (_, i) => L.headerLength + L.componentRowLength * i),
+    ...Array.from({ length: s }, (_, j) => b + CONV_SOURCE.descriptor + L.converterSourceRowLength * j)];
+  const rowsEnd = s === 0 ? b : b + L.converterFixedLength + L.converterSourceRowLength * s;
+  if (data.length < rowsEnd) return reject("InvalidCompositeExecution: length");
+  const descriptors = rowOffsets.map((o) => decodeMimirFusedDescriptor(data.subarray(o, o + 16)));
+  const layout = mimirCompositeExecutionLayout(descriptors.slice(0, n), descriptors.slice(n));
+  if (layout.exactLength !== data.length || layout.descriptors.some((d, i) =>
+    d.moduleOffset !== descriptors[i]!.moduleOffset || d.moduleLength !== descriptors[i]!.moduleLength)) {
+    return reject("InvalidCompositeExecution: layout");
+  }
+  const membership: MimirMembershipRecord[] = layout.membershipOffsets.map((o, r) => {
+    const k = data[o]!; const bindingVersion = data[o + 1]!; const variant = data[o + 2]!;
+    if (k !== descriptors[r]!.bindingWidth || bindingVersion !== descriptors[r]!.accountsBindingVersion || variant > 1 || data[o + 3] !== 0) {
+      reject("InvalidCompositeExecution: membership record");
+    }
+    const accounts = Array.from({ length: k }, (_, i) => {
+      const a = o + 4 + 65 * i;
+      if (data[a + 64]! > 1) reject("InvalidCompositeExecution: executable bit");
+      return { address: bytesAddress(data.subarray(a, a + 32)), owner: bytesAddress(data.subarray(a + 32, a + 64)), executable: data[a + 64] === 1 };
+    });
+    return { bindingWidth: k, accountsBindingVersion: bindingVersion, bindingVariant: variant as 0 | 1, accounts };
+  });
+  const ringNewestSlot = (ringOffset: number) => v.getBigUint64(ringOffset + RING_NEWEST_SLOT, true);
+  const components = Array.from({ length: n }, (_, i) => {
+    const o = rowOffsets[i]!;
+    return { descriptor: descriptors[i]!, sourceConfigImage: data.subarray(o + ROW.sourceConfig, o + ROW.feedConfig),
+      feedConfigImage: data.subarray(o + ROW.feedConfig, o + ROW.plan), planImage: data.subarray(o + ROW.plan, o + ROW.ring),
+      sourceConfigRevision: v.getBigUint64(o + ROW.sourceConfig + SOURCE_CONFIG_REVISION, true),
+      ringNewestSlot: ringNewestSlot(o + ROW.ring), membership: membership[i]! };
+  });
+  const converter = s === 0 ? null : {
+    feedConfigImage: data.subarray(b + CONV.feedConfig, b + CONV.plan), planImage: data.subarray(b + CONV.plan, b + CONV.twap),
+    sources: Array.from({ length: s }, (_, j) => {
+      const o = b + L.converterSourceRowLength * j;
+      return { descriptor: descriptors[n + j]!, sourceConfigImage: data.subarray(o + CONV_SOURCE.sourceConfig, o + CONV_SOURCE.ring),
+        ringNewestSlot: ringNewestSlot(o + CONV_SOURCE.ring), membership: membership[n + j]! };
+    }) };
+  return { ...header, active: header.status === 1, layout, components, converter };
+}
+export type MimirCompositeExecution = ReturnType<typeof decodeMimirCompositeExecution>;
+
+const meta = (address: Address, isSigner: boolean, isWritable: boolean) => ({ address, isSigner, isWritable });
+const ro = (address: Address) => meta(address, false, false);
+
+function feedIdBytes(id: Uint8Array): Uint8Array {
+  if (!(id instanceof Uint8Array) || id.length !== 32 || isZeroBytes(id)) return reject("InvalidInstruction: composite feed id");
+  return id;
+}
+
+export function encodeMimirInitFusedBeginData(a: Readonly<{ compositeFeedId: Uint8Array; componentCount: number; converterSourceCount: number; finalLength: number }>): Uint8Array {
+  if (!isU(a.componentCount, 5) || a.componentCount < 1 || !isU(a.converterSourceCount, 5) || !isU(a.finalLength, 0xffff_ffff) || a.finalLength <= L.headerLength) {
+    return reject("InvalidInstruction: tag-88 BEGIN");
+  }
+  return concatBytes(Uint8Array.of(88, 0), feedIdBytes(a.compositeFeedId), Uint8Array.of(a.componentCount, a.converterSourceCount), le(4, a.finalLength));
+}
+
+export function encodeMimirInitFusedGrowData(a: Readonly<{ compositeFeedId: Uint8Array; expectedCurrentLength: number }>): Uint8Array {
+  if (!isU(a.expectedCurrentLength, 0xffff_ffff) || a.expectedCurrentLength < 1) return reject("InvalidInstruction: tag-88 GROW");
+  return concatBytes(Uint8Array.of(88, 1), feedIdBytes(a.compositeFeedId), le(4, a.expectedCurrentLength));
+}
+
+/** tag-77 body without its tag (§5.3). Previous-head is zero for the initializer. */
+export interface MimirInitSourceWitness {
+  readonly feedId: Uint8Array; readonly sourceIndex: number; readonly ringVersion: number; readonly minSlotGap: number;
+  readonly expectedSourceConfigRevision: bigint; readonly expectedSourceSetRevision: bigint; readonly expectedPlanHash: Uint8Array;
+  readonly sourceSetSiblings: readonly Uint8Array[]; readonly accountsSiblings: readonly Uint8Array[];
+}
+
+function encodeWitness(w: MimirInitSourceWitness): Uint8Array {
+  const sibs = [...w.sourceSetSiblings, ...w.accountsSiblings];
+  if (feedIdBytes(w.feedId) && (!isU(w.sourceIndex, 63) || !isU(w.ringVersion, 0xffff) || !isU(w.minSlotGap, 0xffff) ||
+      w.expectedSourceConfigRevision !== 1n || w.expectedSourceSetRevision !== 1n || w.expectedPlanHash.length !== 32 ||
+      w.sourceSetSiblings.length !== 3 || w.accountsSiblings.length !== 3 || sibs.some((x) => x.length !== 32))) {
+    return reject("InvalidInstruction: tag-88 SEAL source witness");
+  }
+  const out = concatBytes(w.feedId, Uint8Array.of(w.sourceIndex), le(2, w.ringVersion), le(2, w.minSlotGap),
+    le(8, w.expectedSourceConfigRevision), le(8, w.expectedSourceSetRevision), le(8, 0n), w.expectedPlanHash, ...sibs);
+  if (out.length !== L.sealWitnessLength) return reject("InvalidInstruction: witness length");
+  return out;
+}
+
+export function encodeMimirInitFusedSealData(a: Readonly<{ compositeFeedId: Uint8Array; layout: MimirCompositeExecutionLayout; witnesses: readonly MimirInitSourceWitness[] }>): Uint8Array {
+  const w = a.layout.componentCount + a.layout.converterSourceCount;
+  if (a.witnesses.length !== w) return reject("InvalidInstruction: tag-88 SEAL witness count");
+  a.witnesses.forEach((x, r) => { if (x.minSlotGap !== a.layout.descriptors[r]!.minSlotGap) reject("CompositeExecutionDefinitionMismatch: slot gap"); });
+  const out = concatBytes(Uint8Array.of(88, 2), feedIdBytes(a.compositeFeedId), Uint8Array.of(a.layout.componentCount, a.layout.converterSourceCount),
+    ...a.layout.descriptors.map(encodeMimirFusedDescriptor), ...a.witnesses.map(encodeWitness));
+  if (out.length !== 36 + 301 * w) return reject("InvalidInstruction: tag-88 SEAL length");
+  return out;
+}
+
+export interface MimirInitFusedComponentAccounts {
+  readonly sourceConfig: Address; readonly feedConfig: Address; readonly sourcingPlan: Address; readonly externals: readonly Address[];
+}
+export interface MimirInitFusedConverterAccounts {
+  readonly feedConfig: Address; readonly sourcingPlan: Address;
+  readonly sources: readonly Readonly<{ sourceConfig: Address; externals: readonly Address[] }>[];
+}
+
+function checkVectors(layout: MimirCompositeExecutionLayout, vectors: readonly (readonly Address[])[]) {
+  if (vectors.length !== layout.descriptors.length) reject("CompositeExecutionDefinitionMismatch: row count");
+  vectors.forEach((v, r) => {
+    if (v.length !== layout.descriptors[r]!.externalWidth) reject("CompositeExecutionDefinitionMismatch: external vector width");
+    const roles = v.filter((x, i) => !(x === MIMIR_BETA_SYSTEM_PROGRAM_ID && layout.descriptors[r]!.adapterType === 4 && i === 3));
+    if (new Set(roles).size !== roles.length) reject("InvalidInstruction: duplicate role inside one external vector");
+  });
+}
+
+/**
+ * Contiguous complete tag-88 closure: BEGIN, exactly `growCount` GROWs, SEAL (§5). One TxV1 must carry it unbroken.
+ */
+export function buildMimirInitFusedCompositeClosure(a: Readonly<{
+  programId: Address; payer: Address; execution: Address; compositeConfig: Address; registry: Address; compositeFeedId: Uint8Array;
+  layout: MimirCompositeExecutionLayout; witnesses: readonly MimirInitSourceWitness[];
+  components: readonly MimirInitFusedComponentAccounts[]; converter?: MimirInitFusedConverterAccounts;
+}>): MimirBetaInstruction[] {
+  const { layout } = a;
+  if (a.components.length !== layout.componentCount || (a.converter?.sources.length ?? 0) !== layout.converterSourceCount) {
+    return reject("CompositeExecutionDefinitionMismatch: account rows");
+  }
+  checkVectors(layout, [...a.components.map((c) => c.externals), ...(a.converter?.sources.map((s) => s.externals) ?? [])]);
+  const payer = meta(a.payer, true, true); const exe = meta(a.execution, false, true);
+  const begin: MimirBetaInstruction = { programAddress: a.programId, data: encodeMimirInitFusedBeginData({ compositeFeedId: a.compositeFeedId,
+    componentCount: layout.componentCount, converterSourceCount: layout.converterSourceCount, finalLength: layout.exactLength }),
+    accounts: [payer, exe, ro(a.compositeConfig), ro(MIMIR_BETA_SYSTEM_PROGRAM_ID), ro(MIMIR_INSTRUCTIONS_SYSVAR_ID)] };
+  const grows = Array.from({ length: layout.growCount }, (_, g): MimirBetaInstruction => ({ programAddress: a.programId,
+    data: encodeMimirInitFusedGrowData({ compositeFeedId: a.compositeFeedId, expectedCurrentLength: Math.min(L.reallocGrowth * (g + 1), layout.exactLength) }),
+    accounts: [payer, exe, ro(MIMIR_BETA_SYSTEM_PROGRAM_ID), ro(MIMIR_INSTRUCTIONS_SYSVAR_ID)] }));
+  const seal: MimirBetaInstruction = { programAddress: a.programId,
+    data: encodeMimirInitFusedSealData({ compositeFeedId: a.compositeFeedId, layout, witnesses: a.witnesses }),
+    accounts: [payer, exe, ro(a.compositeConfig), ro(a.registry), ro(MIMIR_BETA_SYSTEM_PROGRAM_ID),
+      ...a.components.flatMap((c) => [c.sourceConfig, c.feedConfig, c.sourcingPlan, ...c.externals].map(ro)),
+      ...(a.converter ? [ro(a.converter.feedConfig), ro(a.converter.sourcingPlan),
+        ...a.converter.sources.flatMap((s) => [s.sourceConfig, ...s.externals].map(ro))] : []),
+      ro(MIMIR_INSTRUCTIONS_SYSVAR_ID)] };
+  return [begin, ...grows, seal];
+}
+
+export interface MimirFusedRefreshRequest {
+  readonly compositeFeedId: Uint8Array;
+  readonly expectedConfigRevision: bigint;
+  readonly previousSnapshotRevision: bigint;
+  readonly nextSnapshotRevision: bigint;
+  readonly componentSourceConfigRevisions: readonly bigint[];
+  readonly maxRefreshFeeLamports: bigint;
+  readonly componentRingNewestSlots: readonly bigint[];
+  readonly converterRingNewestSlots: readonly bigint[];
+}
+
+export function encodeMimirFusedRefreshData(r: MimirFusedRefreshRequest): Uint8Array {
+  const n = r.componentSourceConfigRevisions.length;
+  if (n < 1 || n > 5 || r.componentRingNewestSlots.length !== n || r.converterRingNewestSlots.length > 5 ||
+      r.expectedConfigRevision !== 1n || !u64ok(r.previousSnapshotRevision) || !u64ok(r.maxRefreshFeeLamports) ||
+      (r.nextSnapshotRevision !== r.previousSnapshotRevision && r.nextSnapshotRevision !== r.previousSnapshotRevision + 1n) ||
+      !u64ok(r.nextSnapshotRevision) || r.componentSourceConfigRevisions.some((x) => x !== 1n) ||
+      [...r.componentRingNewestSlots, ...r.converterRingNewestSlots].some((x) => !u64ok(x))) {
+    return reject("InvalidInstruction: tag-87 CAS request");
+  }
+  const out = concatBytes(Uint8Array.of(87), feedIdBytes(r.compositeFeedId), le(8, r.expectedConfigRevision), le(8, r.previousSnapshotRevision),
+    le(8, r.nextSnapshotRevision), Uint8Array.of(n), ...Array.from({ length: 5 }, (_, i) => le(8, r.componentSourceConfigRevisions[i] ?? 0n)),
+    le(8, r.maxRefreshFeeLamports), ...r.componentRingNewestSlots.map((x) => le(8, x)), ...r.converterRingNewestSlots.map((x) => le(8, x)));
+  if (out.length !== 106 + 8 * (n + r.converterRingNewestSlots.length)) return reject("InvalidInstruction: tag-87 length");
+  return out;
+}
+
+export function buildMimirFusedCompositeRefreshInstruction(a: Readonly<{
+  programId: Address; payer: Address; compositeSnapshot: Address; compositeConfig: Address; registry: Address; adminConfig: Address;
+  feeVault: Address; treasury: Address; execution: Address; layout: MimirCompositeExecutionLayout;
+  componentExternals: readonly (readonly Address[])[]; converterExternals: readonly (readonly Address[])[];
+  request: MimirFusedRefreshRequest;
+}>): MimirBetaInstruction {
+  const { layout, request } = a;
+  if (request.componentSourceConfigRevisions.length !== layout.componentCount || request.converterRingNewestSlots.length !== layout.converterSourceCount) {
+    return reject("CompositeExecutionDefinitionMismatch: CAS width");
+  }
+  const externals = [...a.componentExternals, ...a.converterExternals];
+  checkVectors(layout, externals);
+  const fixed = [a.compositeSnapshot, a.execution, a.feeVault, a.treasury];
+  if (new Set(fixed).size !== 4 || externals.flat().some((x) => fixed.includes(x))) return reject("InvalidInstruction: tag-87 writable alias");
+  return { programAddress: a.programId, data: encodeMimirFusedRefreshData(request), accounts: [
+    meta(a.payer, true, true), meta(a.compositeSnapshot, false, true), ro(a.compositeConfig), ro(a.registry), ro(a.adminConfig),
+    meta(a.feeVault, false, true), meta(a.treasury, false, true), ro(MIMIR_BETA_SYSTEM_PROGRAM_ID), meta(a.execution, false, true),
+    ...externals.flat().map(ro),
+    ...(layout.descriptors.some((d) => d.requiresInstructionsSysvar) ? [ro(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : []),
+  ] };
+}
+
+/**
+ * Fused external vector from a canonical tag-77 instruction: the adapter accounts, then for a temporal tail the
+ * source program and ProgramData (the module itself is embedded in execution state). A CPMM component keeps `B,Q,P,C`.
+ */
+export function mimirFusedExternalsFromTag77(ix: MimirBetaInstruction, cpmmComponent = false): Readonly<{ externals: readonly Address[]; temporalModule?: Address }> {
+  if (ix.data[0] !== 77 || ix.accounts.length < 8) return reject("InvalidInstruction: not a tag-77 source refresh");
+  const rest = ix.accounts.slice(6);
+  const m = rest.findIndex((x) => x.isWritable);
+  let externals: Address[]; let temporalModule: Address | undefined;
+  if (m < 0) externals = rest.slice(0, -1).map((x) => x.address);
+  else {
+    const adapter = rest.slice(0, m).map((x) => x.address);
+    if (adapter.at(-1) === MIMIR_BETA_SYSTEM_PROGRAM_ID && rest.at(-1)?.address !== MIMIR_BETA_SYSTEM_PROGRAM_ID) adapter.pop();
+    temporalModule = rest[m]!.address;
+    externals = [...adapter, rest[m + 1]!.address, rest[m + 2]!.address];
+  }
+  return cpmmComponent ? { externals: externals.slice(0, 4) } : { externals, ...(temporalModule ? { temporalModule } : {}) };
+}
