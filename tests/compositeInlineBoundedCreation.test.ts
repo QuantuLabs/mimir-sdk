@@ -13,11 +13,12 @@ const cases = String.raw`
   const [cpmmRing] = await deriveMimirBetaPda({ programId: addr(10), seed: "source_ring",
     values: [addressBytes(existingCpmmFeedId), Uint8Array.of(0), Uint8Array.of(1, 0)] });
   const plannedCalls: Address[] = [];
-  const planned = (snapshotSource: number, lastTag: number) => async (feedId: Uint8Array) => {
+  const planned = (snapshotSource: number, lastTag: number, kinds: readonly number[] | null = [0x82]) => async (feedId: Uint8Array) => {
     plannedCalls.push(bytesAddress(feedId));
     const ix = (tag: number, accounts: readonly Address[]) => ({ programAddress: addr(10),
       accounts: accounts.map((address) => ({ address, isSigner: false, isWritable: true })), data: Uint8Array.of(tag) });
-    return { instructions: [ix(77, [creator, cpmmRing]), ix(lastTag, [cpmmPdas.snapshot[0]])], snapshotSource };
+    return { instructions: [ix(77, [creator, cpmmRing]), ix(lastTag, [cpmmPdas.snapshot[0]])], snapshotSource,
+      ...(kinds ? { frontierWireKinds: kinds } : {}) };
   };
   const postRing = atomicRing(compositeSimulationSlot); postRing.set(addressBytes(existingCpmmFeedId), RING_OFFSETS.feedId);
   const postSnapshot = Uint8Array.from(atomicSnapshot(compositeSimulationSlot, 1, existingCpmmFeedId)); postSnapshot[107] = 5;
@@ -52,6 +53,11 @@ const cases = String.raw`
   assert.ok(ring.inputs.includes(cpmmRing) && !ring.inputs.includes(cpmmPdas.snapshot[0]), "I2: ring input");
   assert.ok(!ring.tags.includes(83), "I2: no bounded unit");
   assert.equal(ring.ringWrites, 1, "I2: the canonical ring is written once");
+
+  // I6: a quiet source-5 tag-83 plan (frontier kind 5) is not a FeedSnapshot: tag 65 takes the ring.
+  const quiet = await inline({ ...existing, classicPublication: planned(5, 83, [5]) });
+  assert.ok(quiet.inputs.includes(cpmmRing) && !quiet.inputs.includes(cpmmPdas.snapshot[0]), "I6: quiet kind 5 stays a ring input");
+  assert.ok(!quiet.tags.includes(83), "I6: no bounded unit; tags=" + quiet.tags);
 
   // I3: a brand-new inline tuple keeps the ring input and the one-transaction shape, planner or not.
   const freshWire = async (classicPublication?: ReturnType<typeof planned>) => {

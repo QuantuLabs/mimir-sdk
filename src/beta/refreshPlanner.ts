@@ -631,9 +631,12 @@ export interface MimirClassicPublicationUnit {
   readonly instructions: readonly MimirBetaInstruction[];
   readonly computeUnitBound?: number;
   readonly snapshotSource?: number;
+  /** Tag-83 frontier wire kinds in source order: execution-native rows carry `0x80 | kind`. */
+  readonly frontierWireKinds?: readonly number[];
 }
 
-/** Whether tag 65 takes this component's FeedSnapshot: its planned publication ends in tag 83 with source 5. */
+/** Whether tag 65 takes this component's FeedSnapshot: source 5 from tag 83 over exactly one execution-native CPMM row. */
 export function mimirBoundedComponentUnit(planned: MimirClassicPublicationUnit | undefined): boolean {
-  return planned?.snapshotSource === 5 && planned.instructions.at(-1)?.data[0] === 83;
+  const kinds = planned?.frontierWireKinds;
+  return planned?.snapshotSource === 5 && planned.instructions.at(-1)?.data[0] === 83 && kinds?.length === 1 && kinds[0] === 0x82;
 }

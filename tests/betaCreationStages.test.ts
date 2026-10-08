@@ -3299,11 +3299,12 @@ assert.ok(commitmentsOf("getMultipleAccounts").includes("confirmed"));
   const cpmmPdas = await deriveMimirBetaFeedPdas({ programId: addr(10), feedId: existingCpmmFeedId });
   const [cpmmRing] = await deriveMimirBetaPda({ programId: addr(10), seed: "source_ring",
     values: [addressBytes(existingCpmmFeedId), Uint8Array.of(0), Uint8Array.of(1, 0)] });
-  const planned = (source: number, lastTag: number) => async (feedId: Uint8Array, payer?: Address) => {
+  const planned = (source: number, lastTag: number, kinds: readonly number[] | null = [0x82]) => async (feedId: Uint8Array, payer?: Address) => {
     plannedCalls.push(bytesAddress(feedId)); if (payer !== undefined) assert.equal(payer, creator, "classic publication is paid by the creation authority");
     const ix = (tag: number, accounts: readonly Address[]) => ({ programAddress: addr(10),
       accounts: accounts.map((address) => ({ address, isSigner: false, isWritable: true })), data: Uint8Array.of(tag) });
-    return { instructions: [ix(77, [creator, cpmmRing]), ix(lastTag, [cpmmPdas.snapshot[0]])], snapshotSource: source };
+    return { instructions: [ix(77, [creator, cpmmRing]), ix(lastTag, [cpmmPdas.snapshot[0]])], snapshotSource: source,
+      ...(kinds ? { frontierWireKinds: kinds } : {}) };
   };
   const postRing = atomicRing(compositeSimulationSlot); postRing.set(addressBytes(existingCpmmFeedId), RING_OFFSETS.feedId);
   const postSnapshot = Uint8Array.from(atomicSnapshot(compositeSimulationSlot, 1, existingCpmmFeedId)); postSnapshot[107] = 5;
@@ -3339,7 +3340,9 @@ assert.ok(commitmentsOf("getMultipleAccounts").includes("confirmed"));
   const resumed = await creationFixture(1, [creator], "composite", addr(9), { successfulCompositeActivation: true, componentCount: 4,
     existingSentinelPools: [cpmmPool], simulationAccountOverrides, classicPublication: planned(5, 83), receipts: [boundedReceipt] });
   assert.ok(resumed.plan.steps.some(({ stepId }) => stepId === "composite:activate"), "A2: resume admits the hybrid activation receipt");
-  for (const [label, publication] of [["A3 source 1", planned(1, 82)], ["A6 source 6", planned(6, 83)], ["A6 not tag 83", planned(5, 82)]] as const) {
+  for (const [label, publication] of [["A3 source 1", planned(1, 82)], ["A6 source 6", planned(6, 83)], ["A6 not tag 83", planned(5, 82)],
+    ["A7 quiet kind 5", planned(5, 83, [5])], ["A7 prepared kind 2", planned(5, 83, [2])], ["A7 two sources", planned(5, 83, [0x82, 0x82])],
+    ["A7 unknown kinds", planned(5, 83, null)]] as const) {
     const ring = await hybrid(publication);
     assert.ok(ring.inputs.includes(cpmmRing) && !ring.inputs.includes(cpmmPdas.snapshot[0]), `${label}: component stays a ring input`);
     assert.ok(!ring.tags.includes(83), `${label}: no classic publication unit is scheduled`);

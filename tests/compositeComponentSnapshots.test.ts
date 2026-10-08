@@ -43,7 +43,7 @@ mock.module(liveUrl.href, { namedExports: { ...live,
     const shape = feed === 9 && !mixed ? converterShape : "normal";
     const refreshes = shape === "multi" ? [ix(77), ix(77, 1)] : shape === "dup" ? [ix(77), ix(77)] : shape === "otherSource" ? [ix(77, 1)] : [ix(77)];
     return { plans: [{ instructions: [ComputeBudgetProgram.setComputeUnitLimit({ units: 250_000 }), ...refreshes, ...(shape === "no60" ? [] : [ix(mixed ? 83 : 60)])],
-      ...(mixed ? { mixedBounded: { sourceKinds: [2] } } : {}) }] };
+      ...(mixed ? { mixedBounded: { sourceKinds: [2], executionNativeTail: [{ sourceIndex: 0 }] } } : {}) }] };
   } } });
 const plannerUrl = new URL("../src/beta/refreshPlanner.ts", import.meta.url), planner = await import(plannerUrl.href);
 mock.module(plannerUrl.href, { namedExports: { ...planner,

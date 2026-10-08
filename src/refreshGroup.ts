@@ -118,11 +118,11 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
   }
 
   /** The feed's full atomic refresh unit; its CU bound is the envelope's own compute-unit limit, when it sets one. */
-  async function classicUnit(feedId: Uint8Array): Promise<MimirRefreshUnit & { snapshotSource?: number }> {
+  async function classicUnit(feedId: Uint8Array): Promise<MimirRefreshUnit & { snapshotSource?: number; frontierWireKinds?: readonly number[] }> {
     const pr = await proofRequirement(feedId);
     const envelope = await buildMimirExistingFeedLiveRefreshEnvelope({ connection, profile, payer, commitment,
       feeds: [{ feedId, ...(pr ? { proofRequirement: pr } : {}), ...(pr === "damm-onlyb-interval-v1" ? { strongOnlyB: true } : {}) }] });
-    const plan = envelope.plans[0]! as { instructions: readonly TransactionInstruction[]; mixedBounded?: { sourceKinds: readonly number[] };
+    const plan = envelope.plans[0]! as { instructions: readonly TransactionInstruction[]; mixedBounded?: { sourceKinds: readonly number[]; executionNativeTail?: readonly { sourceIndex: number }[] };
       proof?: { sourceKinds?: readonly number[] }; semantics?: string };
     if (plan.semantics === "mixedDegraded") throw plan;
     const budget = plan.instructions.find((ix) => ix.programId.toBase58() === COMPUTE_BUDGET && ix.data[0] === 2);
@@ -130,8 +130,9 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const kinds = plan.mixedBounded?.sourceKinds ?? plan.proof?.sourceKinds ?? [];
     const tag = instructions.at(-1)?.data[0];
     const snapshotSource = tag === 60 ? 2 : tag === 82 ? 1 : tag === 83 ? (kinds.includes(10) ? 7 : kinds.includes(9) ? 6 : 5) : undefined;
+    const frontierWireKinds = plan.mixedBounded && classicFrontierWireKinds(plan.mixedBounded);
     return { instructions, ...(budget ? { computeUnitBound: Buffer.from(budget.data).readUInt32LE(1) } : {}),
-      ...(snapshotSource !== undefined ? { snapshotSource } : {}) };
+      ...(snapshotSource !== undefined ? { snapshotSource } : {}), ...(frontierWireKinds ? { frontierWireKinds } : {}) };
   }
 
   async function classicCheck(feedConfig: Address) {
@@ -255,4 +256,9 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       const { check, ageLimits, expected } = target.kind === "classic" ? await s.classicCheck(target.feedConfig) : await s.compositeCheck(target.compositeConfig);
       return { check, ageLimits, expected };
     } });
+}
+
+/** Tag-83 frontier wire kinds of a mixed-bounded plan: execution-native rows carry `0x80 | kind`. */
+export function classicFrontierWireKinds(mb: { sourceKinds: readonly number[]; executionNativeTail?: readonly { sourceIndex: number }[] }): number[] {
+  return mb.sourceKinds.map((kind, index) => mb.executionNativeTail?.some((row) => row.sourceIndex === index) ? 0x80 | kind : kind);
 }
