@@ -2181,6 +2181,11 @@ for (const invalid of [
     error.message.includes("transient proposal must be absent"));
 }
 const classicCollateralLock = onePoolClassic.next!.step.expectedWrites.find((write) => write.description === "create collateral lock")!;
+{
+  const a = (onePoolClassic as { coladaAdmission?: import("../src/beta/abi1Release.js").ColadaCreationAdmissionA2 }).coladaAdmission!;
+  assert.match(a.cell, /^classic:N1S0:/); assert.equal(a.witness, null);
+  assert.ok(a.initializer!.instructions >= 3 && a.freshCreation!.keys > 0 && !a.admitted && a.reasons.includes("UNKNOWN_CU"), "classic tag-90/89 creation carries the A2 admission");
+}
 const onePoolReceipt = await signedStageReceipt(onePoolClassic.next!);
 const onePoolSignatureBytes = Uint8Array.from(bs58.decode(onePoolReceipt.signature));
 const onePoolSignedBytes = onePoolClassic.next!.transaction.serializedTransaction.slice();
@@ -2504,6 +2509,9 @@ assert.equal(activatedDecoded.at(-1)!.data.length, 106 + 8 * 2);
   const measured = await creationFixture(1, [creator], "composite", addr(9), { successfulCompositeActivation: true, componentCount: 2,
     simulationCapture: activationFeeSimulation, extraDependencies: { coladaAdmission: { initializerCu: 60_000 } } });
   assert.deepEqual([measured.coladaAdmission!.initializer!.rejection, measured.coladaAdmission!.initializer!.cu], [null, 60_000]);
+  assert.equal(a.witness, activatedComposite.next!.review.instructions.find((ix) => fromBase64(ix.dataBase64)[0] === 88 && fromBase64(ix.dataBase64)[1] === 2)!
+    .accounts[5]!.address, "no converter: the five-role witness is component SourceConfig0 (first SEAL row)");
+  assert.ok(a.freshCreation!.keys > 0 && a.freshCreation!.rejection === "UNKNOWN_CU" && a.reasons.includes("UNKNOWN_CU") && !a.admitted);
 }
 assert.deepEqual([activatedComposite.fusedComposite?.freshCreationAtomic, activatedComposite.fusedComposite?.temporalWarmupRequired,
   activatedComposite.fusedComposite?.warmupPublication, activatedComposite.fusedComposite?.postSealSampleOnly], [true, false, null, false]);

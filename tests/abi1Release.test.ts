@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Address } from "@solana/kit";
 import {
-  admitMimirTxV1Packet, mimirClassicCellSignature, mimirInstructionsSha256, mimirSortedJsonSha256, observeMimirAbi1Deployment, preflightColadaCreationA2,
+  admitMimirTxV1Packet, coladaCompositeWitnessA2, mimirClassicCellSignature, mimirCompositeCellSignature, mimirInstructionsSha256, mimirSortedJsonSha256, observeMimirAbi1Deployment, preflightColadaCreationA2,
   prepareMimirStandalonePublication, verifyMimirAbi1Capability, type ColadaRealBuilderPayloadA2, type MimirCapabilityManifestV1,
 } from "../src/beta/abi1Release.js";
 import {
@@ -159,13 +159,28 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
   const cell = (action: "Activate" | "Open" | "CloseFull" | "Liquidate", over: object = {}) =>
     ({ action, cell: cellId, keys: 50, bytes: 2_000, instructions: 8, signers: 2, cu: 400_000, status: "measured" as const, ...over });
   const banked = await contractOf({ ...PAYLOAD, cells: (["Activate", "Open", "CloseFull", "Liquidate"] as const).map((a) => cell(a)) });
-  const ok = await preflightColadaCreationA2({ contract: banked.contract, pinnedContractSha256: banked.sha, cell: cellId,
-    initializer: { payer: roles.payer, instructions: initializer, cu: 60_000 } });
-  assert.deepEqual([ok.admitted, ok.ownerTargetMet, ok.contractSha256], [true, true, banked.sha]);
+  const views = { initializer: { payer: roles.payer, instructions: initializer, cu: 60_000 }, freshCreation: { payer: roles.payer, instructions: initializer, cu: 70_000 } };
+  const ok = await preflightColadaCreationA2({ contract: banked.contract, pinnedContractSha256: banked.sha, cell: cellId, ...views });
+  assert.deepEqual([ok.admitted, ok.ownerTargetMet, ok.contractSha256, ok.witness, ok.freshCreation!.cu], [true, true, banked.sha, null, 70_000]);
+  // Each applicable setup view is mandatory; a composite cell also needs its five-role witness.
+  for (const missing of ["initializer", "freshCreation"] as const) {
+    const { [missing]: _, ...rest } = views;
+    assert.deepEqual((await preflightColadaCreationA2({ contract: banked.contract, pinnedContractSha256: banked.sha, cell: cellId, ...rest })).reasons, ["SETUP_VIEW_MISSING"]);
+  }
+  const compositeCell = mimirCompositeCellSignature([cpmm, cpmm], 2);
+  const compositeBanked = await contractOf({ ...PAYLOAD, cells: (["Activate", "Open", "CloseFull", "Liquidate"] as const).map((a) => ({ ...cell(a), cell: compositeCell })) });
+  const noWitness = await preflightColadaCreationA2({ contract: compositeBanked.contract, pinnedContractSha256: compositeBanked.sha, cell: compositeCell, ...views });
+  assert.deepEqual(noWitness.reasons, ["WITNESS_MISSING"]);
+  const withWitness = await preflightColadaCreationA2({ contract: compositeBanked.contract, pinnedContractSha256: compositeBanked.sha, cell: compositeCell,
+    ...views, witness: roles.witness });
+  assert.deepEqual([withWitness.admitted, withWitness.witness], [true, roles.witness]);
+  const [c0, c1, v0] = [key(200), key(201), key(300)].map((sourceConfig) => ({ sourceConfig }));
+  assert.equal(coladaCompositeWitnessA2([c0!, c1!], [v0!]), v0!.sourceConfig, "converter composite: converter SourceConfig0, never component0");
+  assert.equal(coladaCompositeWitnessA2([c0!, c1!], []), c0!.sourceConfig);
   const limited = await contractOf({ ...PAYLOAD, cells: [cell("Activate", { status: "KEY_LIMIT", cu: null, keys: 65 }), cell("Open", { keys: 55 }),
     cell("CloseFull", { status: "open", cu: null }), cell("Liquidate")] });
   const no = await preflightColadaCreationA2({ contract: limited.contract, pinnedContractSha256: limited.sha, cell: cellId });
-  assert.deepEqual(no.reasons, ["TRANSPORT_KEYS", "UNKNOWN_CU"]); assert.equal(no.ownerTargetMet, false);
+  assert.deepEqual(no.reasons, ["TRANSPORT_KEYS", "UNKNOWN_CU", "SETUP_VIEW_MISSING"]); assert.equal(no.ownerTargetMet, false);
   await throwsCode(preflightColadaCreationA2({ contract: banked.contract, pinnedContractSha256: contractSha, cell: cellId }), /hash-pinned/);
 }
 

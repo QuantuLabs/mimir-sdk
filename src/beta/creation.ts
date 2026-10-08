@@ -1,4 +1,4 @@
-import { admitMimirTxV1Packet, assertMimirAbi1Capable, mimirCompositeCellSignature, preflightColadaCreationA2, type ColadaCreationAdmissionInputsA2, type MimirAbi1Capability } from "./abi1Release.js";
+import { admitMimirTxV1Packet, assertMimirAbi1Capable, coladaCompositeWitnessA2, mimirClassicCellSignature, mimirCompositeCellSignature, preflightColadaCreationA2, type ColadaCreationAdmissionInputsA2, type MimirAbi1Capability } from "./abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirCompositeExecutionAddress,
   mimirCompositeExecutionLayout, mimirFusedRecipeNeedsWarmup, mimirFusedRow, type MimirFusedRowSource } from "./compositeExecution.js";
 import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout,
@@ -215,7 +215,7 @@ interface CreationDependencies {
   readonly identity: Mimir8004IdentityAdapter;
   /** Verified ABI-1 capability; required off localnet before any tag-87/88 producer is prepared. */
   readonly abi1Capability?: MimirAbi1Capability;
-  /** Colada A2 contract; every prepared fused Composite creation carries `coladaAdmission` (fails closed without it). */
+  /** Colada A2 contract; every prepared fused Classic and Composite creation carries `coladaAdmission` (fails closed without it). */
   readonly coladaAdmission?: ColadaCreationAdmissionInputsA2;
 }
 
@@ -1635,6 +1635,12 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       : await classicFusedPointFits(dependencies, args.authority, [...activationCoreInstructions, ...readyInstructions, ...readySnapshotInstructions], context.slot);
   }
   const { draftSteps, draft } = await draftFor(readinessFused);
+  const admissionInputs = dependencies.coladaAdmission ?? {};
+  const classicAdmission = !classic ? {} : { coladaAdmission: await preflightColadaCreationA2({ ...admissionInputs,
+    cell: mimirClassicCellSignature(classic.layout.descriptors, classic.layout.componentCount),
+    initializer: { payer: args.authority, instructions: [...readyInstructions, ...readySnapshotInstructions], cu: admissionInputs.initializerCu ?? null },
+    freshCreation: { payer: args.authority, instructions: selectedPools.length === 1 ? activationCoreInstructions : finalInstructions(finalPrefix),
+      cu: admissionInputs.freshCreationCu ?? null } }) };
   const target: ReviewTarget = { kind: "classic", feedId, feed: pdas.feed[0], identityAsset: args.identity.asset,
     ticker: args.ticker, displayName: null, displayNameInstruction: null };
   const steps = await hydrateReviewedSteps({ draftHash: draft.draftHash, steps: draftSteps, receipts: args.receipts ?? [],
@@ -1651,7 +1657,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     betaError("VARIANT_TAKEN", "frozen feed variant was activated by another journey", feedId);
   }
   const step = steps.find((candidate) => candidate.stepId === reconciliation.nextStepId) ?? null;
-  if (!step || reconciliation.action !== "review-next-step" && reconciliation.action !== "retry-once") return { ...preparedBase({ draft, selectedPools: draftPools, plan, reconciliation, next: null }), ...warming, resolvedVariant: variant, feedId };
+  if (!step || reconciliation.action !== "review-next-step" && reconciliation.action !== "retry-once") return { ...preparedBase({ draft, selectedPools: draftPools, plan, reconciliation, next: null }), ...warming, ...classicAdmission, resolvedVariant: variant, feedId };
   const selectClassicStep = (candidate: MimirBetaPlanStep): FundingStepSelection & { readonly transientAddresses: readonly Address[] } => {
     let instructions: readonly MimirBetaInstruction[];
     let specs: readonly ExpectedTransitionSpec[];
@@ -1723,7 +1729,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     transientAddresses, target });
   assertRetryReviewBinding({ action: reconciliation.action, receipts: args.receipts ?? [], next });
   const reviewedPlan = { ...plan, steps: plan.steps.map((candidate) => candidate.stepId === next.step.stepId ? next.step : candidate) };
-  return { ...preparedBase({ draft, selectedPools: draftPools, plan: reviewedPlan, reconciliation, next }), ...warming, resolvedVariant: variant, feedId };
+  return { ...preparedBase({ draft, selectedPools: draftPools, plan: reviewedPlan, reconciliation, next }), ...warming, ...classicAdmission, resolvedVariant: variant, feedId };
 }
 
 export async function prepareMimirBetaSimpleFeed(dependencies: CreationDependencies,
@@ -2149,7 +2155,9 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   const admissionInputs = dependencies.coladaAdmission ?? {};
   const coladaAdmission = await preflightColadaCreationA2({ ...admissionInputs,
     cell: mimirCompositeCellSignature(layout.descriptors, componentRows.length),
-    initializer: { payer: args.authority, instructions: initializer, cu: admissionInputs.initializerCu ?? null } });
+    witness: coladaCompositeWitnessA2(componentRows, converterRows),
+    initializer: { payer: args.authority, instructions: staged ? executionInstructions : initializer, cu: admissionInputs.initializerCu ?? null },
+    freshCreation: { payer: args.authority, instructions: staged ? activationInstructions : freshInstructions, cu: admissionInputs.freshCreationCu ?? null } });
   const attached = { fusedComposite, coladaAdmission };
   const draftSteps = stepsFromIds(args.authority, [{ id: "composite:activate", stage: "mimir-create",
     signers: finalProbe!.requiredSigners.slice(1), writes: [] },

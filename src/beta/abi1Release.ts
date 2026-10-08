@@ -167,7 +167,8 @@ export type ColadaCaseV1 = "Activate" | "Open" | "CloseFull" | "Liquidate";
 export const COLADA_CASES_V1: readonly ColadaCaseV1[] = Object.freeze(["Activate", "Open", "CloseFull", "Liquidate"]);
 
 export type ColadaAdmissionRejectionV1 =
-  | "TRANSPORT_KEYS" | "TRANSPORT_BYTES" | "TRANSPORT_INSTRUCTIONS" | "TRANSPORT_SIGNATURES" | "TRANSPORT_CU" | "UNKNOWN_CU" | "UNSUPPORTED_CELL";
+  | "TRANSPORT_KEYS" | "TRANSPORT_BYTES" | "TRANSPORT_INSTRUCTIONS" | "TRANSPORT_SIGNATURES" | "TRANSPORT_CU" | "UNKNOWN_CU" | "UNSUPPORTED_CELL"
+  | "SETUP_VIEW_MISSING" | "WITNESS_MISSING";
 
 export interface ColadaPacketCensusV1 {
   readonly keys: number; readonly freeKeys: number; readonly bytes: number | null; readonly instructions: number; readonly signatures: number;
@@ -284,15 +285,25 @@ export function mimirCompositeCellSignature(descriptors: Parameters<typeof mimir
   return `composite:${mimirClassicCellSignature(descriptors, n).slice("classic:".length)}`;
 }
 
+/** ABI-1 §3/§12.3 composite five-role witness: converter SourceConfig0 whenever a converter exists, else component SourceConfig0. */
+export function coladaCompositeWitnessA2(components: readonly Readonly<{ sourceConfig: Address }>[],
+  converter: readonly Readonly<{ sourceConfig: Address }>[]): Address {
+  return (converter[0] ?? components[0] ?? betaError("INVALID_ARGUMENT", "composite has no component")).sourceConfig;
+}
+
 /** Colada A2 contract inputs for prepared creations; the SDK supplies the cell and initializer packet. */
 export interface ColadaCreationAdmissionInputsA2 {
   readonly contract?: ColadaRealBuilderContractA2; readonly pinnedContractSha256?: string; readonly initializerCu?: number | null;
+  readonly freshCreationCu?: number | null;
 }
 
 export interface ColadaCaseResultA2 extends ColadaPacketCensusV1 { readonly case: ColadaCaseV1; readonly ownerTargetMet: boolean }
 export interface ColadaCreationAdmissionA2 {
   readonly admitted: boolean; readonly rejection: ColadaAdmissionRejectionV1 | null; readonly reasons: readonly ColadaAdmissionRejectionV1[];
-  readonly cases: readonly ColadaCaseResultA2[]; readonly initializer: MimirTxV1AdmissionV1 | null; readonly ownerTargetMet: boolean;
+  readonly cases: readonly ColadaCaseResultA2[]; readonly initializer: MimirTxV1AdmissionV1 | null;
+  readonly freshCreation: MimirTxV1AdmissionV1 | null; readonly ownerTargetMet: boolean;
+  /** Composite five-role witness: converter SourceConfig0 when a converter exists, else component SourceConfig0. Null for classic cells. */
+  readonly witness: Address | null;
   readonly contractSha256: string | null; readonly cell: string;
   /** Heaviest Colada case (most keys) and the initializer's limiting roles. */
   readonly maxCase: ColadaCaseV1; readonly limitingRoles: MimirTxV1AdmissionV1["limitingRoles"];
@@ -304,7 +315,10 @@ export interface ColadaCreationAdmissionA2 {
  */
 export async function preflightColadaCreationA2(args: Readonly<{
   contract?: ColadaRealBuilderContractA2; pinnedContractSha256?: string; cell: string;
+  /** Applicable setup views: the execution initializer and the fresh-creation packet. Each one absent is a rejection. */
   initializer?: Readonly<{ payer: Address; instructions: readonly MimirBetaInstruction[]; cu: number | null }>;
+  freshCreation?: Readonly<{ payer: Address; instructions: readonly MimirBetaInstruction[]; cu: number | null }>;
+  witness?: Address;
 }>): Promise<ColadaCreationAdmissionA2> {
   const contractSha256 = args.contract && args.pinnedContractSha256 ? await verifyColadaRealBuilderContractA2(args.contract, args.pinnedContractSha256) : null;
   const L = MIMIR_ABI1_LIMITS;
@@ -320,9 +334,14 @@ export async function preflightColadaCreationA2(args: Readonly<{
       cu: cell.cu, headroomTargetMet: cell.keys <= L.targetMaxKeys, ownerTargetMet: cell.keys <= L.targetMaxKeys, rejection };
   });
   const initializer = args.initializer ? await admitMimirTxV1Packet(args.initializer) : null;
-  const reasons = [...new Set([...cases.map((c) => c.rejection), initializer?.rejection ?? null].filter((r): r is ColadaAdmissionRejectionV1 => r !== null))];
+  const freshCreation = args.freshCreation ? await admitMimirTxV1Packet(args.freshCreation) : null;
+  const composite = args.cell.startsWith("composite:");
+  const reasons = [...new Set([...cases.map((c) => c.rejection), initializer?.rejection ?? null, freshCreation?.rejection ?? null,
+    !initializer || !freshCreation ? "SETUP_VIEW_MISSING" as const : null, composite && !args.witness ? "WITNESS_MISSING" as const : null]
+    .filter((r): r is ColadaAdmissionRejectionV1 => r !== null))];
   const maxCase = cases.reduce((a, b) => (b.keys > a.keys ? b : a)).case;
-  return { admitted: reasons.length === 0, rejection: reasons[0] ?? null, reasons, cases, initializer, cell: args.cell, maxCase,
+  return { admitted: reasons.length === 0, rejection: reasons[0] ?? null, reasons, cases, initializer, freshCreation,
+    witness: composite ? args.witness ?? null : null, cell: args.cell, maxCase,
     limitingRoles: initializer?.limitingRoles ?? [],
-    ownerTargetMet: cases.every((c) => c.ownerTargetMet) && (initializer?.ownerTargetMet ?? true), contractSha256 };
+    ownerTargetMet: cases.every((c) => c.ownerTargetMet) && (initializer?.ownerTargetMet ?? true) && (freshCreation?.ownerTargetMet ?? true), contractSha256 };
 }
