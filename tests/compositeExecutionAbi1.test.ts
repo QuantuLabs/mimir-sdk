@@ -157,4 +157,20 @@ assert.deepEqual(mimirFusedExternalsFromTag77(ix77(keys.slice(50, 55), [sys, { a
   { externals: [...keys.slice(50, 55), keys[61], keys[62]], temporalModule: keys[60] });
 assert.deepEqual(mimirFusedExternalsFromTag77(ix77(keys.slice(50, 53), [{ address: keys[60]!, isWritable: true }, { address: keys[61]!, isWritable: false }, { address: keys[62]!, isWritable: false }, sys])).externals,
   [...keys.slice(50, 53), keys[61], keys[62]]);
+// P2 exact-ELF bank (5a6d9ad7…, cells fused-phones-producer / fused-composite5-producer): the accepted CPMM component descriptor,
+// and the measured PHONES (N3) / SDEFI1 (N5) execution lengths, are exactly what this SDK derives.
+assert.equal(hex(encodeMimirFusedDescriptor(mimirCompositeExecutionLayout([cpmm()], []).descriptors[0]!)), "01000400000000000000060002000401");
+assert.deepEqual([len(3, 0), len(5, 0)], [5_768, 9_528]);
+const phonesHead = fromHex("4d494d49524345460100800088160000bd2ec4a4e849a804d8e8c796e0aa14fdc2dcc3447116ac08134d00ba4a125266626caa134a35f293f56b4aa56f652e2553f07daf32ab6dbb527b7ae882370748392d236eb09fbe46a5765813cf4e5f9b77483076eb501fb6d24d90bf02adea8c010000000000000003ff010000000000");
+{
+  const image = new Uint8Array(5_768); image.set(phonesHead);
+  const three = mimirCompositeExecutionLayout([cpmm(), cpmm(), cpmm()], []);
+  three.descriptors.forEach((d, i) => image.set(encodeMimirFusedDescriptor(d), 128 + 1_616 * i));
+  three.membershipOffsets.forEach((o) => { image[o] = 4; image[o + 1] = 1; });
+  const decoded = decodeMimirCompositeExecution(image);
+  assert.deepEqual([decoded.exactLength, decoded.componentCount, decoded.converterSourceCount, decoded.status, decoded.bump, decoded.cfcRevision],
+    [5_768, 3, 0, 1, 255, 1n]);
+  assert.equal(hex(decoded.compositeFeedId), "bd2ec4a4e849a804d8e8c796e0aa14fdc2dcc3447116ac08134d00ba4a125266");
+  assert.deepEqual(await deriveMimirCompositeExecutionAddress(PROGRAM, decoded.compositeFeedId), ["3ZsF6wtvSjV9fNTjMQzp8zx83ucu19vRoLevXTDuBVJ6", 255]);
+}
 console.log("compositeExecutionAbi1 ok");
