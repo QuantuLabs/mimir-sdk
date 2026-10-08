@@ -234,8 +234,8 @@ export async function buildMimirExistingFeedFusedRows(args: Readonly<{ connectio
     const recipeArgs = { adapterType: t, adapterVersion: v, externalWidth: externals.length, currentPoint: point, minSlotGap,
       ...(temporalModuleVersion !== undefined ? { temporalModuleVersion } : {}) };
     const recipe = args.role === "component" || args.role === "composite-converter"
-      ? deriveMimirFusedRecipe({ ...recipeArgs, role: args.role === "component" ? "component" : "converter", accountsBindingVersion: 1 })
-      : deriveMimirClassicRecipe({ ...recipeArgs, role: args.role });
+      ? deriveMimirFusedRecipe({ ...recipeArgs, role: args.role === "component" ? "component" : "converter", accountsBindingVersion: loaded.plan.accountsBindingVersion })
+      : deriveMimirClassicRecipe({ ...recipeArgs, role: args.role, accountsBindingVersion: loaded.plan.accountsBindingVersion });
     return { recipe, externals, sourceConfig: artifact.sourceConfig, feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0],
       witness: { feedId: Uint8Array.from(feedId), sourceIndex: i, ringVersion: loaded.plan.ringVersion, minSlotGap,
         expectedSourceConfigRevision: state.source.sourceConfigRevision, expectedSourceSetRevision: state.source.sourceSetRevision,

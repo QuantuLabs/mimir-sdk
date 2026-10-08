@@ -223,4 +223,20 @@ assert.deepEqual([len(3, 0), len(5, 0)], [5_768, 9_528]);
 assert.equal(hex(image.subarray(0, 16)), "4d494d49524345460100800088160000");
 assert.equal(hex(decoded.compositeFeedId), "bd2ec4a4e849a804d8e8c796e0aa14fdc2dcc3447116ac08134d00ba4a125266");
 assert.deepEqual(await deriveMimirCompositeExecutionAddress(PROGRAM, decoded.compositeFeedId), ["3ZsF6wtvSjV9fNTjMQzp8zx83ucu19vRoLevXTDuBVJ6", 255]);
+// Binding-v0 (Merkle-v1, ring-v1) plans: the plan decoders admit them with the recomputed hash, the recipe takes the legacy K,
+// and a Seal image of that plan decodes with the frozen descriptor/membership; a binding-1 descriptor over it is rejected.
+{
+  const { canonicalRowImages, compositeExecutionImage } = await import("./fixtures/compositeExecutionImage.js");
+  const { decodeMimirBetaLivePlan } = await import("../src/beta/liveAbi.js");
+  const clmm = (accountsBindingVersion: number) => deriveMimirFusedRecipe({ role: "component", adapterType: 1, adapterVersion: 0, externalWidth: 7, minSlotGap: 1, accountsBindingVersion });
+  assert.deepEqual([clmm(0).bindingWidth, clmm(0).accountsBindingVersion, clmm(1).bindingWidth], [7, 0, 4]);
+  const im = canonicalRowImages(new Uint8Array(32).fill(21), [clmm(0)]);
+  assert.equal((await decodeMimirBetaLivePlan(im.plan)).accountsBindingVersion, 0);
+  const bad = Uint8Array.from(im.plan); bad[304] = 2; await assert.rejects(decodeMimirBetaLivePlan(bad), /InvalidLifecycleSourcingPlan/);
+  const images = { rows: [{ source: im.sources[0]!, feed: im.feed, plan: im.plan }] };
+  const v0 = decodeMimirCompositeExecution(compositeExecutionImage({ feedId: new Uint8Array(32).fill(22), cfc: keys[3]!, components: [clmm(0)], images }));
+  assert.deepEqual([v0.components[0]!.membership.bindingWidth, v0.components[0]!.membership.accountsBindingVersion, v0.components[0]!.membership.bindingVariant], [7, 0, 1]);
+  throwsAbi(() => decodeMimirCompositeExecution(compositeExecutionImage({ feedId: new Uint8Array(32).fill(22), cfc: keys[3]!, components: [clmm(1)], images })),
+    /frozen derived layout/);
+}
 console.log("compositeExecutionAbi1 ok");
