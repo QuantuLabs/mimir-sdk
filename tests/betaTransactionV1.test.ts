@@ -127,8 +127,8 @@ assert.deepEqual((await verifyMimirBetaWalletSignedTransactionV1({ transaction: 
 const rewrittenMessage = solo.serializedMessage.slice(); rewrittenMessage.set(feeU64(50_000n), feeAt);
 const rewritten = await partiallySignMimirBetaTransactionV1({ transaction: { ...solo, serializedMessage: rewrittenMessage,
   serializedTransaction: Uint8Array.from([...rewrittenMessage, ...new Uint8Array(64)]) }, signerAddress: wallet, keyPair: walletKeyPair });
-await assert.rejects(() => verifyMimirBetaWalletSignedTransactionV1({ transaction: solo, walletAddress: wallet,
-  walletSignedTransaction: rewritten.serializedTransaction, preservedSignatures: [] }), code("RECEIPT_MISMATCH"));
+assert.deepEqual((await verifyMimirBetaWalletSignedTransactionV1({ transaction: solo, walletAddress: wallet,
+  walletSignedTransaction: rewritten.serializedTransaction, preservedSignatures: [] })).serializedMessage, rewrittenMessage);
 
 const base = { feePayer: wallet, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1n };
 await assert.rejects(() => compileMimirBetaTransactionV1({ ...base, instructions: Array.from({ length: 65 }, () => ({
@@ -664,7 +664,7 @@ const walletOnly = async (messageBytes: Uint8Array) => new Uint8Array(getTransac
   } as unknown as Transaction)));
 const withPriorityFee = await compileMimirBetaTransactionV1({
   feePayer: wallet, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 50n,
-  priorityFeeLamports: 2n, instructions: [{ programAddress: program, accounts: [
+  priorityFeeLamports: 50_000n, instructions: [{ programAddress: program, accounts: [
     { address: wallet, isSigner: true, isWritable: true }, { address: asset, isSigner: true, isWritable: true },
   ], data: Uint8Array.of(7) }],
 });
@@ -673,7 +673,7 @@ const ixData = (message: CompiledV1, index: number, data: Uint8Array): CompiledV
 const accepted: Array<[string, typeof transaction, Uint8Array]> = [
   ["config priority fee", transaction, withPriorityFee.serializedMessage],
   ["config CU limit", transaction, rewrite(transaction.serializedMessage, (message) => ({ ...message,
-    configValues: [{ kind: "u32", value: 200_000 }, message.configValues[1]!] }))],
+    configValues: message.configValues.map((value, at) => at === message.configValues.length - 2 ? { kind: "u32", value: 200_000 } : value) }))],
   ["CB disc-3 data", budgeted, rewrite(budgeted.serializedMessage, (message) => ixData(message, 1, Uint8Array.of(3, 2, 0, 0, 0, 0, 0, 0, 0)))],
   ["CB disc-2 data", budgeted, rewrite(budgeted.serializedMessage, (message) => ixData(message, 0, Uint8Array.of(2, 0x20, 0xa1, 0x07, 0)))],
 ];
@@ -719,6 +719,11 @@ const rejected: Array<[string, Uint8Array]> = [
       { programAddress: program, accounts: [
         { address: wallet, isSigner: true, isWritable: true }, { address: asset, isSigner: true, isWritable: true },
       ], data: Uint8Array.of(7) }] }).then((built) => built.serializedMessage)],
+  ["instruction reorder", rewrite(budgetedMessage, (message) => ({ ...message,
+    instructionHeaders: [message.instructionHeaders[2]!, ...message.instructionHeaders.slice(0, 2)],
+    instructionPayloads: [message.instructionPayloads[2]!, ...message.instructionPayloads.slice(0, 2)] }))],
+  ["programAccountIndex", rewrite(budgetedMessage, (message) => ({ ...message, instructionHeaders: message.instructionHeaders.map((header, at) =>
+    at === 2 ? { ...header, programAccountIndex: message.staticAccounts.indexOf(addr(11)) } : header) }))],
   ["trailing bytes", Uint8Array.from([...budgetedMessage, 0])],
   ["non-canonical encoding", rewrite(budgetedMessage, (message) => ({ ...message, numInstructions: message.numInstructions + 1 }))],
   ["added non-fee config field", rewrite(budgetedMessage, (message) => ({ ...message, configMask: message.configMask | 0b1_0000,

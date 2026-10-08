@@ -108,7 +108,7 @@ assert.equal(proven.writes.length, 1);
 // A fee-only wallet rewrite becomes the record: receipt and reconciliation bind the wallet message hash.
 const walletFeeTransaction = await compileMimirBetaTransactionV1({
   feePayer: payer, recentBlockhash: bs58.encode(Uint8Array.from({ length: 32 }, () => 4)), lastValidBlockHeight: 50n,
-  priorityFeeLamports: 2n,
+  priorityFeeLamports: 50_000n,
   instructions: [{ programAddress: programId, accounts: [{ address: stateAddress, isSigner: false, isWritable: true }], data: Uint8Array.of(7) }],
 });
 const walletMessage = walletFeeTransaction.serializedMessage;
@@ -157,7 +157,7 @@ const budgetRewrite = (mutate: (message: BudgetCompiled) => BudgetCompiled) => n
 const budgetData = (message: BudgetCompiled, index: number, ixData: Uint8Array): BudgetCompiled => ({ ...message,
   instructionPayloads: message.instructionPayloads.map((payload, at) => at === index ? { ...payload, instructionData: ixData } : payload) });
 const budgetConfig = (message: BudgetCompiled): BudgetCompiled => ({ ...message,
-  configValues: [{ kind: "u32", value: 200_000 }, message.configValues[1]!] });
+  configValues: message.configValues.map((value, at) => at === message.configValues.length - 2 ? { kind: "u32", value: 200_000 } : value) });
 const budgetCases: Array<[string, Uint8Array]> = [
   ["CB disc-3 data", budgetRewrite((message) => budgetData(message, 1, Uint8Array.of(3, 9, 0, 0, 0, 0, 0, 0, 0)))],
   ["CB disc-2 data", budgetRewrite((message) => budgetData(message, 0, Uint8Array.of(2, 0x20, 0xa1, 0x07, 0)))],
