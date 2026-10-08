@@ -262,7 +262,7 @@ async function signPersistAndSendIdentity(args: {
   if (!sameBytes(getTransactionDecoder().decode(wire).messageBytes, immutableMessage)) {
     throw new Error("encoded message changed before send");
   }
-  assertMimirBetaFusedSignedTransaction({
+  await assertMimirBetaFusedSignedTransaction({
     preparedStep,
     signedTransaction: Uint8Array.from(wire),
     signatures: [
