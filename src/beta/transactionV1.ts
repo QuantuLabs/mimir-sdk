@@ -142,7 +142,8 @@ function decodeStrictV1Message(messageBytes: Uint8Array): CompiledV1Message {
     throw new Error("Transaction v1 message bytes are not canonical");
   }
   if (new Set(message.staticAccounts).size !== message.staticAccounts.length) throw new Error("Duplicate static account keys");
-  assertCaps(message.staticAccounts.length, message.instructionHeaders.length, message.header.numSignerAccounts, messageBytes.length);
+  assertCaps(message.staticAccounts.length, message.instructionHeaders.length, message.header.numSignerAccounts,
+    messageBytes.length + 64 * message.header.numSignerAccounts);
   return message;
 }
 
@@ -153,7 +154,6 @@ function decodeStrictV1Message(messageBytes: Uint8Array): CompiledV1Message {
  * together with the ComputeBudget program key.
  */
 export function isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage: Uint8Array, walletMessage: Uint8Array): boolean {
-  if (bytesEqual(reviewedMessage, walletMessage)) return true;
   try {
     const reviewed = feeIndependentMessageView(reviewedMessage);
     const wallet = feeIndependentMessageView(walletMessage);

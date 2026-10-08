@@ -885,3 +885,55 @@ for (const [label, walletMessage] of rejected) {
 }
 
 console.log("beta Transaction v1 tests passed");
+
+// Caps apply to unchanged wallet bytes too; the 4,096-byte cap counts 64 bytes per required signature.
+{
+  const decodeV1 = (bytes: Uint8Array) => getCompiledTransactionMessageDecoder().decode(bytes) as Extract<ReturnType<ReturnType<typeof getCompiledTransactionMessageDecoder>["decode"]>, { version: 1 }>;
+  const encodeV1 = (message: ReturnType<typeof decodeV1>) => new Uint8Array(getCompiledTransactionMessageEncoder().encode(message));
+  const same = (bytes: Uint8Array) => isMimirBetaFeeOnlyWalletRewriteV1(bytes, bytes);
+  const oneSigner = await compileMimirBetaTransactionV1({
+    feePayer: wallet, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 50n,
+    instructions: [{ programAddress: program, accounts: [{ address: wallet, isSigner: true, isWritable: true }], data: Uint8Array.of(1) }],
+  });
+  const sized = (source: Uint8Array, totalBytes: number) => {
+    const m = decodeV1(source), target = totalBytes - 64 * m.header.numSignerAccounts;
+    for (let n = Math.max(0, target - source.length - 8); n <= target + 8; n++) {
+      const candidate = encodeV1({ ...m,
+        instructionHeaders: m.instructionHeaders.map((h, i) => i ? h : { ...h, numInstructionDataBytes: n }),
+        instructionPayloads: m.instructionPayloads.map((p, i) => i ? p : { ...p, instructionData: new Uint8Array(n) }) });
+      if (candidate.length === target) return candidate;
+    }
+    throw new Error(`no ${totalBytes} byte transaction`);
+  };
+  const signers = (source: Uint8Array, count: number) => {
+    const m = decodeV1(source), add = count - m.header.numSignerAccounts;
+    const extra = Array.from({ length: add }, (_, i) => addr(200 + i));
+    const staticAccounts = [...m.staticAccounts.slice(0, m.header.numSignerAccounts), ...extra, ...m.staticAccounts.slice(m.header.numSignerAccounts)];
+    const remap = (index: number) => staticAccounts.indexOf(m.staticAccounts[index]!);
+    return encodeV1({ ...m, staticAccounts, numStaticAccounts: staticAccounts.length,
+      header: { ...m.header, numSignerAccounts: count, numReadonlySignerAccounts: m.header.numReadonlySignerAccounts + add },
+      instructionHeaders: m.instructionHeaders.map((h) => ({ ...h, programAccountIndex: remap(h.programAccountIndex) })),
+      instructionPayloads: m.instructionPayloads.map((p) => ({ ...p, instructionAccountIndices: p.instructionAccountIndices.map(remap) })) });
+  };
+  const instructions = (source: Uint8Array, count: number) => {
+    const m = decodeV1(source);
+    return encodeV1({ ...m, numInstructions: count,
+      instructionHeaders: Array.from({ length: count }, (_, i) => m.instructionHeaders[i % m.instructionHeaders.length]!),
+      instructionPayloads: Array.from({ length: count }, (_, i) => m.instructionPayloads[i % m.instructionPayloads.length]!) });
+  };
+  const base = transaction.serializedMessage;
+  assert.equal(decodeV1(base).header.numSignerAccounts, 2);
+  for (const [label, bytes, accepted] of [
+    ["tx 4096 / 1 signer", sized(oneSigner.serializedMessage, 4_096), true],
+    ["tx 4096 / 2 signers", sized(base, 4_096), true],
+    ["12 signers", signers(base, 12), true],
+    ["64 instructions", instructions(base, 64), true],
+    ["64 accounts", wide.serializedMessage, true],
+    ["row 39: tx 4097 / 1 signer", sized(oneSigner.serializedMessage, 4_097), false],
+    ["row 41: tx 4097 / 2 signers", sized(base, 4_097), false],
+    ["row 42: message 4096 + 1 signature", sized(oneSigner.serializedMessage, 4_160), false],
+    ["row 43: 65 accounts", wide65, false],
+    ["row 45: 13 signers", signers(base, 13), false],
+    ["row 47: 65 instructions", instructions(base, 65), false],
+  ] as const) assert.equal(same(bytes), accepted, label);
+}
