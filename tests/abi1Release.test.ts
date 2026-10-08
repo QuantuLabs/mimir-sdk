@@ -169,34 +169,35 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
 {
   const cellId = mimirClassicCellSignature([cpmm, cpmm], 2);
   assert.equal(cellId, "classic:N2S0:2.0.m6.E4,2.0.m6.E4|");
+  const capFor = (sha: string) => ({ ...capability, manifest: { ...manifest, consumerBudgets: [{ schema: "mimir-consumer-budget-a2-v1" as const, sha256: sha }] } });
   const none = await preflightMimirConsumerAdmissionV1({ cell: cellId });
   assert.deepEqual([none.admitted, none.rejection, none.contractSha256], [false, "UNKNOWN_CU", null]);
-  const unbanked = await preflightMimirConsumerAdmissionV1({ contract, contractSha256: contractSha, cell: cellId });
+  const unbanked = await preflightMimirConsumerAdmissionV1({ contract, contractSha256: contractSha, capability, cell: cellId });
   assert.equal(unbanked.rejection, "UNKNOWN_CU");
   const cell = (action: "Activate" | "Open" | "CloseFull" | "Liquidate", over: object = {}) =>
     ({ case: action, cell: cellId, keys: 50, bytes: 2_000, instructions: 8, signers: 2, cu: 400_000, status: "measured" as const, ...over });
   const banked = await contractOf({ ...PAYLOAD, cells: (["Activate", "Open", "CloseFull", "Liquidate"] as const).map((a) => cell(a)) });
   const views = { initializer: { payer: roles.payer, instructions: initializer, cu: 60_000 }, freshCreation: { payer: roles.payer, instructions: initializer, cu: 70_000 } };
-  const ok = await preflightMimirConsumerAdmissionV1({ contract: banked.contract, contractSha256: banked.sha, cell: cellId, ...views });
+  const ok = await preflightMimirConsumerAdmissionV1({ contract: banked.contract, contractSha256: banked.sha, capability: capFor(banked.sha), cell: cellId, ...views });
   assert.deepEqual([ok.admitted, ok.ownerTargetMet, ok.contractSha256, ok.witness, ok.freshCreation!.cu], [true, true, banked.sha, null, 70_000]);
   // Each applicable setup view is mandatory; a composite cell also needs its five-role witness.
   for (const missing of ["initializer", "freshCreation"] as const) {
     const { [missing]: _, ...rest } = views;
-    assert.deepEqual((await preflightMimirConsumerAdmissionV1({ contract: banked.contract, contractSha256: banked.sha, cell: cellId, ...rest })).reasons, ["SETUP_VIEW_MISSING"]);
+    assert.deepEqual((await preflightMimirConsumerAdmissionV1({ contract: banked.contract, contractSha256: banked.sha, capability: capFor(banked.sha), cell: cellId, ...rest })).reasons, ["SETUP_VIEW_MISSING"]);
   }
   const compositeCell = mimirCompositeCellSignature([cpmm, cpmm], 2);
   const compositeBanked = await contractOf({ ...PAYLOAD, cells: (["Activate", "Open", "CloseFull", "Liquidate"] as const).map((a) => ({ ...cell(a), cell: compositeCell })) });
-  const noWitness = await preflightMimirConsumerAdmissionV1({ contract: compositeBanked.contract, contractSha256: compositeBanked.sha, cell: compositeCell, ...views });
+  const noWitness = await preflightMimirConsumerAdmissionV1({ contract: compositeBanked.contract, contractSha256: compositeBanked.sha, capability: capFor(compositeBanked.sha), cell: compositeCell, ...views });
   assert.deepEqual(noWitness.reasons, ["WITNESS_MISSING"]);
-  const withWitness = await preflightMimirConsumerAdmissionV1({ contract: compositeBanked.contract, contractSha256: compositeBanked.sha, cell: compositeCell,
+  const withWitness = await preflightMimirConsumerAdmissionV1({ contract: compositeBanked.contract, contractSha256: compositeBanked.sha, capability: capFor(compositeBanked.sha), cell: compositeCell,
     ...views, witness: roles.witness });
   assert.deepEqual([withWitness.admitted, withWitness.witness], [true, roles.witness]);
   const [c0, c1, v0] = [key(200), key(201), key(300)].map((sourceConfig) => ({ sourceConfig }));
   assert.equal(mimirCompositeWitnessA2([c0!, c1!], [v0!]), v0!.sourceConfig, "converter composite: converter SourceConfig0, never component0");
   assert.equal(mimirCompositeWitnessA2([c0!, c1!], []), c0!.sourceConfig);
-  const limited = await contractOf({ ...PAYLOAD, cells: [cell("Activate", { status: "KEY_LIMIT", cu: null, keys: 65 }), cell("Open", { keys: 55 }),
+  const limited = await contractOf({ ...PAYLOAD, cells: [cell("Activate", { status: "KEY_LIMIT", cu: null, keys: 64 }), cell("Open", { keys: 55 }),
     cell("CloseFull", { status: "open", cu: null }), cell("Liquidate")] });
-  const no = await preflightMimirConsumerAdmissionV1({ contract: limited.contract, contractSha256: limited.sha, cell: cellId });
+  const no = await preflightMimirConsumerAdmissionV1({ contract: limited.contract, contractSha256: limited.sha, capability: capFor(limited.sha), cell: cellId });
   assert.deepEqual(no.reasons, ["TRANSPORT_KEYS", "UNKNOWN_CU", "SETUP_VIEW_MISSING"]); assert.equal(no.ownerTargetMet, false);
   await throwsCode(preflightMimirConsumerAdmissionV1({ contract: banked.contract, contractSha256: contractSha, cell: cellId }), /hash-pinned/);
 }

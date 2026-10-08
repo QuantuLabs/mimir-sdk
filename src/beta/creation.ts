@@ -1652,7 +1652,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   }
   const { draftSteps, draft } = await draftFor(readinessFused);
   const admissionInputs = dependencies.consumerAdmission ?? {};
-  const classicAdmission = !classic ? {} : { consumerAdmission: await preflightMimirConsumerAdmissionV1({ ...admissionInputs,
+  const classicAdmission = !classic ? {} : { consumerAdmission: await preflightMimirConsumerAdmissionV1({ ...admissionInputs, capability: dependencies.abi1Capability,
     cell: mimirClassicCellSignature(classic.layout.descriptors, classic.layout.componentCount),
     ...await (async () => {
       const init = [...readyInstructions, ...readySnapshotInstructions];
@@ -2171,7 +2171,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     freshCreationAtomic: !temporalWarmupRequired && !staged, staged, temporalWarmupRequired, postSealSampleOnly,
     warmupPublication: temporalWarmupRequired ? { kind: "permissionless-tag87", compositeConfig: encoded.configAddress } : null };
   const admissionInputs = dependencies.consumerAdmission ?? {};
-  const consumerAdmission = await preflightMimirConsumerAdmissionV1({ ...admissionInputs,
+  const consumerAdmission = await preflightMimirConsumerAdmissionV1({ ...admissionInputs, capability: dependencies.abi1Capability,
     cell: mimirCompositeCellSignature(layout.descriptors, componentRows.length),
     witness: mimirCompositeWitnessA2(componentRows, converterRows),
     ...await (async () => {
