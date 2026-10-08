@@ -122,6 +122,81 @@ export function assertMimirBetaReviewedMessageV1(
   return parsed;
 }
 
+type CompiledV1Message = Extract<ReturnType<ReturnType<typeof getCompiledTransactionMessageDecoder>["decode"]>, { version: 1 }>;
+const COMPUTE_BUDGET_PROGRAM = "ComputeBudget111111111111111111111111111111";
+const WALLET_FEE_CONFIG_BITS = 0b111;
+
+/** Reviewed Mimir config with the wallet-owned priority-fee and compute-unit-limit fields left free. */
+export function validMimirBetaWalletConfigV1(configMask: number, configValues: CompiledV1Message["configValues"]): boolean {
+  const loaded = configValues.at(-1);
+  return (configMask & ~WALLET_FEE_CONFIG_BITS) === 8 && loaded?.kind === "u32" && loaded.value === 67_108_864;
+}
+
+function decodeStrictV1Message(messageBytes: Uint8Array): CompiledV1Message {
+  const message = getCompiledTransactionMessageDecoder().decode(messageBytes);
+  if (message.version !== 1) throw new Error("Expected a version 1 message");
+  if (!bytesEqual(new Uint8Array(getCompiledTransactionMessageEncoder().encode(message)), messageBytes)) {
+    throw new Error("Transaction v1 message bytes are not canonical");
+  }
+  return message;
+}
+
+/**
+ * Accepts a wallet-returned message only when it equals the reviewed message except for the
+ * TxV1 priority-fee/compute-unit-limit config and the data of existing ComputeBudget
+ * SetComputeUnitLimit (2) / SetComputeUnitPrice (3) instructions.
+ */
+export function isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage: Uint8Array, walletMessage: Uint8Array): boolean {
+  if (bytesEqual(reviewedMessage, walletMessage)) return true;
+  try {
+    const reviewed = feeIndependentMessageView(reviewedMessage);
+    const wallet = feeIndependentMessageView(walletMessage);
+    return reviewed.length === wallet.length && reviewed.every((entry, index) => entry === wallet[index]);
+  } catch { return false; }
+}
+
+function feeIndependentMessageView(messageBytes: Uint8Array): string[] {
+  const message = decodeStrictV1Message(messageBytes);
+  const { numSignerAccounts, numReadonlySignerAccounts, numReadonlyNonSignerAccounts } = message.header;
+  const accountKey = (index: number) => {
+    const account = message.staticAccounts[index];
+    if (account === undefined) throw new Error("Account index out of range");
+    const signer = index < numSignerAccounts;
+    const writable = signer ? index < numSignerAccounts - numReadonlySignerAccounts
+      : index < message.staticAccounts.length - numReadonlyNonSignerAccounts;
+    return `${account}:${signer ? "s" : ""}${writable ? "w" : ""}`;
+  };
+  const view = [
+    `lifetime:${message.lifetimeToken}`,
+    `config:${message.configMask & ~WALLET_FEE_CONFIG_BITS}:${message.configValues.slice(
+      message.configValues.length - [0b1000, 0b1_0000].filter((bit) => message.configMask & bit).length,
+    ).map((value) => String(value.value)).join(",")}`,
+    ...message.staticAccounts.map((_, index) => `account:${accountKey(index)}`),
+  ];
+  message.instructionHeaders.forEach((header, index) => {
+    const program = accountKey(header.programAccountIndex);
+    const payload = message.instructionPayloads[index]!;
+    const data = payload.instructionData;
+    if (program.startsWith(`${COMPUTE_BUDGET_PROGRAM}:`) && payload.instructionAccountIndices.length === 0 &&
+      ((data[0] === 2 && data.length === 5) || (data[0] === 3 && data.length === 9))) {
+      view.push(`instruction:${program}:budget:${data[0]}`);
+      return;
+    }
+    view.push(`instruction:${program}:${payload.instructionAccountIndices.map(accountKey).join(",")}:${Array.from(data).join(",")}`);
+  });
+  return view;
+}
+
+/** Reviewed message bytes a fee-only wallet rewrite derives from: the Mimir reviewed config restored. */
+export function mimirBetaReviewedMessageOfWalletV1(walletMessage: Uint8Array): Uint8Array {
+  const message = decodeStrictV1Message(walletMessage);
+  return new Uint8Array(getCompiledTransactionMessageEncoder().encode({
+    ...message,
+    configMask: 12,
+    configValues: [{ kind: "u32", value: 1_400_000 }, { kind: "u32", value: 67_108_864 }],
+  } as CompiledV1Message));
+}
+
 export const MIMIR_BETA_TRANSACTION_V1_FEATURE = address("txv1aq4pp281K9um3tnPgkfX8UqtFT6wcVW3hNezGLL");
 export const MIMIR_BETA_TRANSACTION_V1_FEATURE_OWNER = address("Feature111111111111111111111111111111111111");
 export const MIMIR_BETA_TRANSACTION_V1_MAX_BYTES = 4_096;
@@ -302,8 +377,13 @@ export async function verifyMimirBetaWalletSignedTransactionV1(args: Readonly<{
   walletAddress: Address;
   walletSignedTransaction: Uint8Array;
   preservedSignatures: readonly MimirBetaSignerSignature[];
+  /** Local signers re-signed over the wallet message when the wallet made a fee-only rewrite. */
+  localSigners?: readonly Readonly<{ address: Address; keyPair: CryptoKeyPair }>[];
 }>): Promise<Readonly<{
   serializedTransaction: Uint8Array;
+  /** The wallet message is the record: receipts and reconciliation bind these bytes and hash. */
+  serializedMessage: Uint8Array;
+  messageHash: string;
   firstSignature: string;
   signatures: readonly Readonly<{ address: Address; signature: Uint8Array; signatureBase58: string }>[];
 }>> {
@@ -315,9 +395,21 @@ export async function verifyMimirBetaWalletSignedTransactionV1(args: Readonly<{
     args.preservedSignatures.some((entry) => entry.address === args.walletAddress || !expected.includes(entry.address) || entry.signature.length !== 64)) {
     betaError("RECEIPT_MISMATCH", "preserved signature evidence is invalid");
   }
-  const decoded = decodeCanonicalV1(args.walletSignedTransaction, "wallet result");
-  if (!bytesEqual(new Uint8Array(decoded.messageBytes), args.transaction.serializedMessage)) {
+  let decoded = decodeCanonicalV1(args.walletSignedTransaction, "wallet result");
+  const walletMessage = new Uint8Array(decoded.messageBytes);
+  if (!isMimirBetaFeeOnlyWalletRewriteV1(args.transaction.serializedMessage, walletMessage)) {
     betaError("RECEIPT_MISMATCH", "wallet changed the reviewed Transaction v1 message");
+  }
+  const rewritten = !bytesEqual(walletMessage, args.transaction.serializedMessage);
+  if (rewritten && args.localSigners?.length) {
+    if (args.localSigners.some((entry) => entry.address === args.walletAddress || !expected.includes(entry.address))) {
+      betaError("RECEIPT_MISMATCH", "local signer is not required by the reviewed message");
+    }
+    decoded = await partiallySignTransaction(args.localSigners.map((entry) => entry.keyPair), {
+      ...decoded,
+      messageBytes: walletMessage as unknown as typeof decoded.messageBytes,
+      signatures: { ...decoded.signatures },
+    });
   }
   const returned = Object.keys(decoded.signatures) as Address[];
   if (returned.length !== expected.length || returned.some((value, index) => value !== expected[index])) {
@@ -329,11 +421,11 @@ export async function verifyMimirBetaWalletSignedTransactionV1(args: Readonly<{
     if (!value) betaError("RECEIPT_MISMATCH", `wallet result is missing signature ${signer}`);
     const bytes = new Uint8Array(value);
     const preserved = args.preservedSignatures.find((entry) => entry.address === signer);
-    if (preserved && !bytesEqual(bytes, preserved.signature)) {
+    if (preserved && !rewritten && !bytesEqual(bytes, preserved.signature)) {
       betaError("RECEIPT_MISMATCH", `wallet mutated preserved signature ${signer}`);
     }
     const publicKey = await getPublicKeyFromAddress(address(signer));
-    if (!(await verifySignature(publicKey, signatureBytes(bytes), new Uint8Array(decoded.messageBytes)))) {
+    if (!(await verifySignature(publicKey, signatureBytes(bytes), walletMessage))) {
       betaError("RECEIPT_MISMATCH", `Transaction v1 signature is invalid for ${signer}`);
     }
     evidence.push({ address: signer, signature: bytes, signatureBase58: bs58.encode(bytes) });
@@ -344,7 +436,9 @@ export async function verifyMimirBetaWalletSignedTransactionV1(args: Readonly<{
   assertCaps(args.transaction.packet.accountCount, args.transaction.packet.instructionCount,
     args.transaction.packet.signatureCount, args.walletSignedTransaction.length);
   return {
-    serializedTransaction: new Uint8Array(args.walletSignedTransaction),
+    serializedTransaction: new Uint8Array(getTransactionEncoder().encode(decoded)),
+    serializedMessage: walletMessage,
+    messageHash: hex(await sha256(walletMessage)),
     firstSignature: evidence[0]!.signatureBase58,
     signatures: evidence,
   };

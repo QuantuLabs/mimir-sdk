@@ -105,6 +105,37 @@ const proven = await verifyMimirBetaFinalizedReceiptEvidence({ receipt, prepared
 assert.equal(proven.state, "finalized");
 assert.equal(proven.writes.length, 1);
 
+// A fee-only wallet rewrite becomes the record: receipt and reconciliation bind the wallet message hash.
+const walletFeeTransaction = await compileMimirBetaTransactionV1({
+  feePayer: payer, recentBlockhash: bs58.encode(Uint8Array.from({ length: 32 }, () => 4)), lastValidBlockHeight: 50n,
+  priorityFeeLamports: 2n,
+  instructions: [{ programAddress: programId, accounts: [{ address: stateAddress, isSigner: false, isWritable: true }], data: Uint8Array.of(7) }],
+});
+const walletMessage = walletFeeTransaction.serializedMessage;
+const walletSignatureBytes = new Uint8Array(await webcrypto.subtle.sign("Ed25519", payerKeys.privateKey, walletMessage));
+const walletSignature = bs58.encode(walletSignatureBytes);
+const walletSignedBytes = walletFeeTransaction.serializedTransaction.slice();
+walletSignedBytes.set(walletSignatureBytes, walletMessage.length);
+const walletReceipt = createMimirBetaStageReceipt({ preparedStep, signature: walletSignature, attempt: 1, retryOfSignature: null,
+  signedMessage: walletMessage });
+assert.equal(walletReceipt.messageHash, hex(await sha256(walletMessage)));
+assert.notEqual(walletReceipt.messageHash, reviewBase.messageHash);
+assert.equal(walletReceipt.messageBase64, base64(walletMessage));
+await authenticateMimirBetaReviewedStep(walletReceipt);
+const walletFinalized = decodeMimirBetaFinalizedTransactionResponse(walletSignature,
+  { ...rawResponse(null), transaction: [base64(walletSignedBytes), "base64"] });
+assert(walletFinalized);
+const walletProven = await verifyMimirBetaFinalizedReceiptEvidence({ receipt: walletReceipt, preparedStep, transaction: walletFinalized,
+  postAccounts: { slot: 11n, addresses: [stateAddress], value: [stateAccount] } });
+assert.equal(walletProven.state, "finalized");
+assert.equal(walletProven.messageHash, walletReceipt.messageHash);
+const nonFeeMessage = walletMessage.slice(); nonFeeMessage[nonFeeMessage.length - 1] ^= 1;
+assert.throws(() => createMimirBetaStageReceipt({ preparedStep, signature: walletSignature, attempt: 1, retryOfSignature: null,
+  signedMessage: nonFeeMessage }), (error: unknown) => (error as { code?: string }).code === "RECEIPT_MISMATCH");
+const nonFeeHash = hex(await sha256(nonFeeMessage));
+await assert.rejects(() => authenticateMimirBetaReviewedStep({ ...walletReceipt, messageBase64: base64(nonFeeMessage),
+  messageHash: nonFeeHash }), (error: unknown) => (error as { code?: string }).code === "RECEIPT_MISMATCH");
+
 const failedTransaction = decodeMimirBetaFinalizedTransactionResponse(signature, rawResponse({ InstructionError: [0, "Custom"] }));
 assert(failedTransaction);
 const failed = await verifyMimirBetaFinalizedReceiptEvidence({ receipt, preparedStep, transaction: failedTransaction,

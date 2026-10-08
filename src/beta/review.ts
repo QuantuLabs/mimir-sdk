@@ -5,7 +5,7 @@ import { sha256 as sha256Sync } from "@noble/hashes/sha2.js";
 import { getPublicKeyFromAddress } from "@solana/addresses";
 import { signatureBytes, verifySignature } from "@solana/keys";
 import bs58 from "bs58";
-import { assertMimirBetaReviewedMessageV1 } from "./transactionV1.js";
+import { assertMimirBetaReviewedMessageV1, isMimirBetaFeeOnlyWalletRewriteV1, mimirBetaReviewedMessageOfWalletV1 } from "./transactionV1.js";
 import type { MimirBetaCluster } from "./deployment.js";
 import type { MimirBetaEligiblePool } from "./discovery.js";
 import { betaError } from "./errors.js";
@@ -740,7 +740,13 @@ export function createMimirBetaStageReceipt(args: {
   readonly signature: string;
   readonly attempt: 1 | 2;
   readonly retryOfSignature: string | null;
+  /** Wallet-signed message bytes; defaults to the reviewed message. */
+  readonly signedMessage?: Uint8Array;
 }): MimirBetaStageReceipt {
+  const signedMessage = args.signedMessage ?? args.preparedStep.transaction.serializedMessage;
+  if (!isMimirBetaFeeOnlyWalletRewriteV1(args.preparedStep.transaction.serializedMessage, signedMessage)) {
+    betaError("RECEIPT_MISMATCH", "wallet changed the reviewed Transaction v1 message");
+  }
   if (args.preparedStep.step.stepId !== args.preparedStep.review.stepId ||
     args.preparedStep.transaction.messageHash !== args.preparedStep.review.messageHash ||
     !/^[0-9a-f]{64}$/.test(args.preparedStep.reviewHash) ||
@@ -765,8 +771,8 @@ export function createMimirBetaStageReceipt(args: {
     stepIntentHash: reviewedStep.review.stepIntentHash,
     expectedWritesHash: reviewedStep.review.expectedWritesHash,
     reviewHash: reviewedStep.reviewHash,
-    messageHash: reviewedStep.review.messageHash,
-    messageBase64: base64(args.preparedStep.transaction.serializedMessage),
+    messageHash: hex(sha256Sync(signedMessage)),
+    messageBase64: base64(signedMessage),
     signature: args.signature,
     retryOfSignature: args.retryOfSignature,
     reviewedStep,
@@ -830,7 +836,7 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
     canonicalJson(step.expectedWrites as never) !== canonicalJson(review.expectedWrites as never) ||
     receipt.expectedWritesHash !== expectedWritesHash || review.expectedWritesHash !== expectedWritesHash ||
     receipt.stepIntentHash !== stepIntentHash || review.stepIntentHash !== stepIntentHash ||
-    receipt.messageHash !== review.messageHash || !/^[0-9a-f]{64}$/.test(review.messageHash) ||
+    !/^[0-9a-f]{64}$/.test(review.messageHash) ||
     receipt.reviewHash !== reviewHash || reviewHash !== recomputedReview.reviewHash ||
     canonicalReviewJson !== recomputedReview.canonicalReviewJson || !instructionsValid ||
     instructionHashes.some((hash, index) => hash !== review.instructions[index]!.dataSha256) ||
@@ -861,12 +867,21 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
   } catch { return betaError("RECEIPT_MISMATCH", "receipt message/signature encoding invalid"); }
   if (messageBytes.length < 1 || messageBytes.length > 4096 || base64(messageBytes) !== receipt.messageBase64 ||
     hex(await sha256(messageBytes)) !== receipt.messageHash) betaError("RECEIPT_MISMATCH", "receipt message encoding/hash invalid");
+  if (reviewedMessageHashOf(receipt) !== review.messageHash) betaError("RECEIPT_MISMATCH", "receipt reviewed-step authority invalid");
   const parsed = assertMimirBetaReviewedMessageV1(messageBytes, revived);
   if (parsed.staticAccountKeys[0] !== review.authority || signature.length !== 64 ||
     !(await verifySignature(await getPublicKeyFromAddress(review.authority), signatureBytes(signature), messageBytes))) {
     betaError("RECEIPT_MISMATCH", "receipt payer signature is not authentic");
   }
   return revived;
+}
+
+function reviewedMessageHashOf(receipt: MimirBetaStageReceipt): string | null {
+  try {
+    const walletMessage = fromBase64(receipt.messageBase64);
+    const reviewed = mimirBetaReviewedMessageOfWalletV1(walletMessage);
+    return isMimirBetaFeeOnlyWalletRewriteV1(reviewed, walletMessage) ? hex(sha256Sync(reviewed)) : null;
+  } catch { return null; }
 }
 
 function sameStringVector(left: readonly string[], right: readonly string[]): boolean {
@@ -900,7 +915,7 @@ export function reconcileStepReceipts(args: {
     if (receipt.draftHash !== args.draftHash || !plannedStep ||
       canonicalJson(plannedStep as never) !== canonicalJson(receipt.reviewedStep.step as never) ||
       receipt.reviewedStep.review.draftHash !== receipt.draftHash || receipt.reviewedStep.review.stepId !== receipt.stepId ||
-      receipt.reviewedStep.reviewHash !== receipt.reviewHash || receipt.reviewedStep.review.messageHash !== receipt.messageHash ||
+      receipt.reviewedStep.reviewHash !== receipt.reviewHash || receipt.reviewedStep.review.messageHash !== reviewedMessageHashOf(receipt) ||
       receipt.reviewedStep.review.expectedWritesHash !== receipt.expectedWritesHash ||
       receipt.reviewedStep.review.stepIntentHash !== receipt.stepIntentHash) {
       betaError("RECEIPT_MISMATCH", "receipt bound to another draft or step");

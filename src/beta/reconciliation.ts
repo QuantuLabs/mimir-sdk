@@ -49,7 +49,7 @@ import {
   FinalizedRpcReader,
   type MimirBetaReconciliationRpc,
 } from "./rpc.js";
-import { assertMimirBetaReviewedMessageV1, isMimirBetaTransactionV1ConfigEnvelope } from "./transactionV1.js";
+import { assertMimirBetaReviewedMessageV1, isMimirBetaFeeOnlyWalletRewriteV1, validMimirBetaWalletConfigV1 } from "./transactionV1.js";
 import type {
   MimirBetaAccount,
   MimirBetaAccountFingerprint,
@@ -237,7 +237,7 @@ function parseRawV1Transaction(bytes: Uint8Array): ParsedV1Transaction {
   if (!bytesEqual(new Uint8Array(getTransactionEncoder().encode(transaction)), bytes)) malformed("Transaction v1 bytes are non-canonical");
   const messageBytes = new Uint8Array(transaction.messageBytes);
   const message = getCompiledTransactionMessageDecoder().decode(messageBytes);
-  if (message.version !== 1 || !isMimirBetaTransactionV1ConfigEnvelope(message) ||
+  if (message.version !== 1 || !validMimirBetaWalletConfigV1(message.configMask, message.configValues) ||
     message.numStaticAccounts > 64 || message.numInstructions > 64 || message.header.numSignerAccounts < 1 ||
     message.header.numSignerAccounts > 12 || bytes.length !== messageBytes.length + message.header.numSignerAccounts * 64) {
     malformed("Transaction v1 config/count envelope is invalid");
@@ -1138,11 +1138,11 @@ export async function verifyMimirBetaFinalizedReceiptEvidence(args: {
     canonicalJson(args.preparedStep.review as never) !== canonicalJson(reviewedStep.review as never) ||
     args.preparedStep.canonicalReviewJson !== reviewedStep.canonicalReviewJson ||
     args.preparedStep.reviewHash !== reviewedStep.reviewHash ||
-    args.preparedStep.transaction.messageHash !== receipt.messageHash)) conflict("supplied prepared step differs from durable reviewed lineage");
+    args.preparedStep.transaction.messageHash !== reviewedStep.review.messageHash)) conflict("supplied prepared step differs from durable reviewed lineage");
   const parsed = parseRawV1Transaction(transaction.transactionBytes);
   if (transaction.version !== 1 || transaction.signature !== receipt.signature || parsed.signatures[0] !== receipt.signature ||
     !sameStrings(parsed.signatures, transaction.signatures) || !bytesEqual(parsed.messageBytes, transaction.messageBytes) ||
-    args.preparedStep && !bytesEqual(parsed.messageBytes, args.preparedStep.transaction.serializedMessage)) conflict("raw transaction signature/message differs from receipt");
+    args.preparedStep && !isMimirBetaFeeOnlyWalletRewriteV1(args.preparedStep.transaction.serializedMessage, parsed.messageBytes)) conflict("raw transaction signature/message differs from receipt");
   const messageHash = hex(await sha256(parsed.messageBytes));
   if (messageHash !== receipt.messageHash) conflict("raw transaction message hash differs from receipt");
   const resolved = assertFinalizedMessageEnvelope(parsed, reviewedStep, transaction);

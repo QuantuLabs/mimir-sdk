@@ -2,14 +2,16 @@ import { MIMIR_SAMPLED_SOURCE_ADAPTERS } from "../src/internal/sampledTemporalCo
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import { getAddressFromPublicKey, type Address } from "@solana/addresses";
-import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
+import { getCompiledTransactionMessageDecoder, getCompiledTransactionMessageEncoder } from "@solana/transaction-messages";
+import { getTransactionEncoder, partiallySignTransaction, type Transaction } from "@solana/transactions";
 import { PublicKey, SystemProgram } from "@solana/web3.js";
-import { addressBytes, base64, bytesAddress } from "../src/beta/bytes.js";
+import { addressBytes, base64, bytesAddress, hex, sha256 } from "../src/beta/bytes.js";
 import { MimirBetaError, MimirBetaStalePreparationError } from "../src/beta/errors.js";
 import {
   MIMIR_BETA_TRANSACTION_V1_CONFIG,
   MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS,
   compileMimirBetaTransactionV1,
+  isMimirBetaFeeOnlyWalletRewriteV1,
   partiallySignMimirBetaTransactionV1,
   verifyMimirBetaWalletSignedTransactionV1,
 } from "../src/beta/transactionV1.js";
@@ -639,5 +641,93 @@ await assert.rejects(() => buildMimirBetaClassicSourceArtifacts({ programId: add
     creation: { ...unsupported.creation, adapterType: 5 as AdapterType } }],
   physicalAccounts: unsupported.creation.staticAccounts.map(({ address }) => ({ address, owner: addr(230), executable: false })) }),
 code("PROGRAM_ABI_MISMATCH"));
+
+// Fee-only wallet rewrites (e.g. Solflare priority fee) are accepted; the wallet message is the record.
+type CompiledV1 = Extract<ReturnType<ReturnType<typeof getCompiledTransactionMessageDecoder>["decode"]>, { version: 1 }>;
+const computeBudget = "ComputeBudget111111111111111111111111111111" as Address;
+const budgeted = await compileMimirBetaTransactionV1({
+  feePayer: wallet, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 50n,
+  instructions: [
+    { programAddress: computeBudget, accounts: [], data: Uint8Array.of(2, 0x40, 0x0d, 0x03, 0) },
+    { programAddress: computeBudget, accounts: [], data: Uint8Array.of(3, 1, 0, 0, 0, 0, 0, 0, 0) },
+    { programAddress: program, accounts: [
+      { address: wallet, isSigner: true, isWritable: true }, { address: asset, isSigner: true, isWritable: true },
+      { address: addr(10), isSigner: false, isWritable: true }, { address: addr(11), isSigner: false, isWritable: false },
+    ], data: Uint8Array.of(7) },
+  ],
+});
+const rewrite = (source: Uint8Array, mutate: (message: CompiledV1) => CompiledV1) => new Uint8Array(
+  getCompiledTransactionMessageEncoder().encode(mutate(getCompiledTransactionMessageDecoder().decode(source) as CompiledV1)));
+const walletOnly = async (messageBytes: Uint8Array) => new Uint8Array(getTransactionEncoder().encode(
+  await partiallySignTransaction([walletKeyPair], {
+    messageBytes, signatures: { [wallet]: null, [asset]: null },
+  } as unknown as Transaction)));
+const withPriorityFee = await compileMimirBetaTransactionV1({
+  feePayer: wallet, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 50n,
+  priorityFeeLamports: 2n, instructions: [{ programAddress: program, accounts: [
+    { address: wallet, isSigner: true, isWritable: true }, { address: asset, isSigner: true, isWritable: true },
+  ], data: Uint8Array.of(7) }],
+});
+const ixData = (message: CompiledV1, index: number, data: Uint8Array): CompiledV1 => ({ ...message,
+  instructionPayloads: message.instructionPayloads.map((payload, at) => at === index ? { ...payload, instructionData: data } : payload) });
+const accepted: Array<[string, typeof transaction, Uint8Array]> = [
+  ["config priority fee", transaction, withPriorityFee.serializedMessage],
+  ["config CU limit", transaction, rewrite(transaction.serializedMessage, (message) => ({ ...message,
+    configValues: [{ kind: "u32", value: 200_000 }, message.configValues[1]!] }))],
+  ["CB disc-3 data", budgeted, rewrite(budgeted.serializedMessage, (message) => ixData(message, 1, Uint8Array.of(3, 2, 0, 0, 0, 0, 0, 0, 0)))],
+  ["CB disc-2 data", budgeted, rewrite(budgeted.serializedMessage, (message) => ixData(message, 0, Uint8Array.of(2, 0x20, 0xa1, 0x07, 0)))],
+];
+for (const [label, reviewed, walletMessage] of accepted) {
+  assert.notDeepEqual(walletMessage, reviewed.serializedMessage, label);
+  const assetPartialSig = await partiallySignMimirBetaTransactionV1({ transaction: reviewed, signerAddress: asset, keyPair: assetKeyPair });
+  const result = await verifyMimirBetaWalletSignedTransactionV1({ transaction: reviewed, walletAddress: wallet,
+    walletSignedTransaction: await walletOnly(walletMessage), preservedSignatures: [assetPartialSig.signature],
+    localSigners: [{ address: asset, keyPair: assetKeyPair }] });
+  assert.deepEqual(result.serializedMessage, walletMessage, label);
+  assert.equal(result.messageHash, hex(await sha256(walletMessage)), label);
+  assert.notEqual(result.messageHash, reviewed.messageHash, label);
+  assert.deepEqual(result.serializedTransaction.subarray(0, walletMessage.length), walletMessage, label);
+  assert.equal(result.signatures.length, 2, label);
+}
+
+const budgetedMessage = budgeted.serializedMessage;
+const rejected: Array<[string, Uint8Array]> = [
+  ["blockhash", rewrite(budgetedMessage, (message) => ({ ...message, lifetimeToken: "22222222222222222222222222222222" as never }))],
+  ["fee payer", rewrite(budgetedMessage, (message) => ({ ...message, staticAccounts: [addr(12), ...message.staticAccounts.slice(1)] }))],
+  ["account order", rewrite(budgetedMessage, (message) => {
+    const accounts = [...message.staticAccounts]; const a = accounts.indexOf(addr(10)); const b = accounts.indexOf(computeBudget);
+    [accounts[a], accounts[b]] = [accounts[b]!, accounts[a]!];
+    return { ...message, staticAccounts: accounts };
+  })],
+  ["role flag", rewrite(budgetedMessage, (message) => ({ ...message,
+    header: { ...message.header, numReadonlyNonSignerAccounts: message.header.numReadonlyNonSignerAccounts + 1 } }))],
+  ["non-budget data", rewrite(budgetedMessage, (message) => ixData(message, 2, Uint8Array.of(8)))],
+  ["account indices", rewrite(budgetedMessage, (message) => ({ ...message, instructionPayloads: message.instructionPayloads.map((payload, at) =>
+    at === 2 ? { ...payload, instructionAccountIndices: [...payload.instructionAccountIndices].reverse() } : payload) }))],
+  ["added instruction", rewrite(budgetedMessage, (message) => ({ ...message, numInstructions: message.numInstructions + 1,
+    instructionHeaders: [...message.instructionHeaders, message.instructionHeaders[2]!],
+    instructionPayloads: [...message.instructionPayloads, message.instructionPayloads[2]!] }))],
+  ["removed instruction", rewrite(budgetedMessage, (message) => ({ ...message, numInstructions: message.numInstructions - 1,
+    instructionHeaders: message.instructionHeaders.slice(1), instructionPayloads: message.instructionPayloads.slice(1) }))],
+  ["CB with accounts", rewrite(budgetedMessage, (message) => ({ ...message, instructionPayloads: message.instructionPayloads.map((payload, at) =>
+    at === 1 ? { ...payload, instructionAccountIndices: [0] } : payload) }))],
+  ["CB disc 1", rewrite(budgetedMessage, (message) => ixData(message, 1, Uint8Array.of(1, 2, 0, 0, 0, 0, 0, 0, 0)))],
+  ["CB disc 4", rewrite(budgetedMessage, (message) => ixData(message, 0, Uint8Array.of(4, 0x20, 0xa1, 0x07, 0)))],
+  ["new CB program key", await compileMimirBetaTransactionV1({ feePayer: wallet, recentBlockhash: "11111111111111111111111111111111",
+    lastValidBlockHeight: 50n, instructions: [
+      { programAddress: computeBudget, accounts: [], data: Uint8Array.of(3, 1, 0, 0, 0, 0, 0, 0, 0) },
+      { programAddress: program, accounts: [
+        { address: wallet, isSigner: true, isWritable: true }, { address: asset, isSigner: true, isWritable: true },
+      ], data: Uint8Array.of(7) }] }).then((built) => built.serializedMessage)],
+];
+for (const [label, walletMessage] of rejected) {
+  const reviewed = label === "new CB program key" ? transaction : budgeted;
+  assert.equal(isMimirBetaFeeOnlyWalletRewriteV1(reviewed.serializedMessage, walletMessage), false, label);
+  let walletSigned: Uint8Array;
+  try { walletSigned = await walletOnly(walletMessage); } catch { continue; }
+  await assert.rejects(() => verifyMimirBetaWalletSignedTransactionV1({ transaction: reviewed, walletAddress: wallet,
+    walletSignedTransaction: walletSigned, preservedSignatures: [], localSigners: [{ address: asset, keyPair: assetKeyPair }] }),
+  code("RECEIPT_MISMATCH"), label);
+}
 
 console.log("beta Transaction v1 tests passed");
