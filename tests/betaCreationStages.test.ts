@@ -618,6 +618,11 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     useExistingSentinelConversion?: true;
     existingSentinelHeaderMismatch?: true;
     missingExistingDiscovery?: true;
+    discoveryCalls?: { query: string; maxPools: number; maxInFlight: number };
+    discoveryQueries?: string[];
+    blankDiscoveryWinner?: MimirBetaEligiblePool;
+    exactDiscoveryError?: unknown;
+    exactDiscoverySubstitute?: (pool: MimirBetaEligiblePool) => MimirBetaEligiblePool;
     useCanonicalSolConversion?: true;
     nativeDeepConversion?: true;
     staleNativeDeepConversion?: true;
@@ -1116,12 +1121,23 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     } }),
   };
   const discoveryPools: MimirBetaEligiblePool[] = [...(resume.existingSentinelPools ?? [])];
+  let discoveryInFlight = 0;
   const dependencies = { deployment, rpc, identity: identityAdapter, ...(resume.classicPublication ? { classicPublication: resume.classicPublication } : {}),
     discovery: {
-      searchSpotPools: async ({ baseMint, quoteMint }: { baseMint: Address; quoteMint: Address }) => {
-        const pools = resume.missingExistingDiscovery ? [] : discoveryPools.filter((pool) =>
-          pool.baseMint === baseMint && pool.quoteMint === quoteMint);
-        return { pools, recommendedPools: pools };
+      searchSpotPools: async ({ baseMint, quoteMint, query, maxPools }: { baseMint: Address; quoteMint: Address; query: string; maxPools: number }) => {
+        discoveryInFlight += 1;
+        resume.discoveryQueries?.push(query);
+        if (resume.discoveryCalls) Object.assign(resume.discoveryCalls, { query, maxPools,
+          maxInFlight: Math.max(resume.discoveryCalls.maxInFlight, discoveryInFlight) });
+        try {
+          await Promise.resolve();
+          if (query && resume.exactDiscoveryError) throw resume.exactDiscoveryError;
+          if (!query && resume.blankDiscoveryWinner) return { pools: [resume.blankDiscoveryWinner], recommendedPools: [resume.blankDiscoveryWinner] };
+          const pools = (resume.missingExistingDiscovery ? [] : discoveryPools.filter((pool) =>
+            pool.baseMint === baseMint && pool.quoteMint === quoteMint && (!query || pool.pool === query)))
+            .map((pool) => query && resume.exactDiscoverySubstitute ? resume.exactDiscoverySubstitute(pool) : pool).slice(0, maxPools);
+          return { pools, recommendedPools: pools };
+        } finally { discoveryInFlight -= 1; }
       },
       revalidateSelectedPools: async ({ pools }: { pools: readonly Record<string, unknown>[] }) => {
         if (resume.revalidationCalls) resume.revalidationCalls.count += 1;
@@ -2012,6 +2028,41 @@ await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), {
 const existingSentinelInstructions = decodeMimirInstructions(existingSentinelWire.value!);
 assert.deepEqual(existingSentinelInstructions.map(({ data }) => data[0]), [78, 78, 80, 77, 82],
   "ordinary existing N=2 sentinel closure is accepted before the packet-sized fresh Classic prefix");
+const driftQueries: string[] = []; const driftCalls = { query: "", maxPools: 0, maxInFlight: 0 };
+const driftWire = { value: null as string | null };
+await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2,
+  existingSentinelPools: existingN2Pools, compositeCreateClassicPool: { ...liveCapacityPool, baseMint: addr(74) },
+  useExistingSentinelConversion: true, simulationWire: driftWire, discoveryQueries: driftQueries, discoveryCalls: driftCalls,
+  blankDiscoveryWinner: { ...existingN2Pools[0]!, pool: addr(299) },
+  supportedAdapterVersionMasks: [0, 3, 0, 0, 0, 0, 3, 0] }), /captured activation simulation/,
+"a drifted blank-query winner does not displace the bound existing sources");
+assert.deepEqual(decodeMimirInstructions(driftWire.value!), existingSentinelInstructions);
+assert.ok(driftQueries.length >= existingN2Pools.length && !driftQueries.includes(""), "existing closures never issue blank lookups");
+assert.deepEqual(driftQueries.slice(0, existingN2Pools.length), existingN2Pools.map(({ pool }) => pool),
+  "each bound source is looked up by its exact address in source-index order");
+assert.equal(driftCalls.maxPools, 1);
+assert.equal(driftCalls.maxInFlight, 1, "exact source searches are serial");
+const exactBase = { componentCount: 2 as const, existingSentinelPools: existingN2Pools,
+  compositeCreateClassicPool: { ...liveCapacityPool, baseMint: addr(74) } };
+await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { ...exactBase,
+  exactDiscoveryError: new MimirBetaError("NO_ELIGIBLE_POOLS", "no pools") }),
+(error: unknown) => error instanceof MimirBetaError && error.code === "PLAN_STALE" &&
+  error.message.includes("existing source 0 has no unique exact discovered pool"));
+for (const passthrough of [new MimirBetaError("RPC_CONTEXT_MISMATCH", "context"), new Error("discovery busy")]) {
+  await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { ...exactBase, exactDiscoveryError: passthrough }),
+    (error: unknown) => error === passthrough, "busy/network/context failures keep their identity");
+}
+for (const substitute of [
+  (pool: MimirBetaEligiblePool) => ({ ...pool, pool: addr(298) }),
+  (pool: MimirBetaEligiblePool) => ({ ...pool, programId: addr(297) }),
+  (pool: MimirBetaEligiblePool) => ({ ...pool, quoteVault: addr(296) }),
+  (pool: MimirBetaEligiblePool) => ({ ...pool, creation: { ...pool.creation, adapterType: 1 as const } }),
+  (pool: MimirBetaEligiblePool) => ({ ...pool, creation: { ...pool.creation, vaultAuthority: addr(295) } }),
+  (pool: MimirBetaEligiblePool) => ({ ...pool, eligibility: "ineligible" }) as unknown as MimirBetaEligiblePool,
+]) {
+  await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { ...exactBase, exactDiscoverySubstitute: substitute }),
+    code("PLAN_STALE"), "a substituted exact-search result is never accepted");
+}
 const freshConversionWire = { value: null as string | null };
 await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2,
   existingSentinelPools: existingN2Pools, compositeCreateClassicPool: { ...liveCapacityPool, baseMint: addr(74) },
@@ -2947,11 +2998,15 @@ const configureObservation = { state: "finalized" as const, stepId: configureRec
 const configuredRecoverySimulation = { addresses: [] as Address[], accounts: [] as Array<{
   owner: Address; executable: boolean; lamports: bigint; data: Uint8Array;
 } | null> };
+const configuredRecoveryQueries: string[] = [];
 const configuredRecovery = await creationFixture(1, [creator], "composite", addr(9), {
   successfulCompositeActivation: true, sentinelOrdinary: true, configuredRecovery: true,
   configuredStateReceipt: configureReceipt, maxComponentSnapshotAgeSlots: 150, slot: compositeFinalizedSlot,
-  simulationCapture: configuredRecoverySimulation,
+  simulationCapture: configuredRecoverySimulation, discoveryQueries: configuredRecoveryQueries,
+  blankDiscoveryWinner: { ...liveCapacityPool, pool: addr(299) },
 });
+assert.ok(configuredRecoveryQueries.length > 0 && !configuredRecoveryQueries.includes(""),
+  "configured recovery reloads existing closures through exact-address lookups only");
 const configuredRecoveryResult = configuredRecovery as MimirBetaPreparedConfiguredCompositeActivation;
 assert.deepEqual(configuredRecovery.plan.steps.map(({ stepId }) => stepId), ["composite:activate"]);
 assert.equal(configuredRecovery.next?.step.stepId, "composite:activate");

@@ -1911,8 +1911,16 @@ async function resolveExistingSource(dependencies: CreationDependencies, sourceC
     try { return decodeMimirBetaLiveSource(account.data); }
     catch { return betaError("ACCOUNT_MALFORMED", `existing source config ${index} codec rejected state`, sourcePdas[index]![0]); }
   });
-  const search = await dependencies.discovery.searchSpotPools({ baseMint, quoteMint, query: "", maxPools: 5 });
-  const selected = sources.map((source, index) => {
+  const selected: MimirBetaEligiblePool[] = [];
+  for (const [index, source] of sources.entries()) {
+    let search;
+    try { search = await dependencies.discovery.searchSpotPools({ baseMint, quoteMint, query: bytesAddress(source.poolOrMarket), maxPools: 1 }); }
+    catch (error) {
+      if (error instanceof MimirBetaError && error.code === "NO_ELIGIBLE_POOLS") {
+        betaError("PLAN_STALE", `existing source ${index} has no unique exact discovered pool`, sourcePdas[index]![0]);
+      }
+      throw error;
+    }
     const matches = search.pools.filter((pool): pool is MimirBetaEligiblePool => pool.eligibility === "eligible" &&
       pool.programId === bytesAddress(source.programId) &&
       pool.pool === bytesAddress(source.poolOrMarket) && pool.baseMint === baseMint && pool.quoteMint === quoteMint &&
@@ -1920,8 +1928,8 @@ async function resolveExistingSource(dependencies: CreationDependencies, sourceC
       pool.quoteVault === bytesAddress(source.quoteVault) && pool.creation.tokenProgramId === bytesAddress(source.tokenProgram) &&
       pool.creation.vaultAuthority === bytesAddress(source.vaultAuthority));
     if (matches.length !== 1) betaError("PLAN_STALE", `existing source ${index} has no unique exact discovered pool`, sourcePdas[index]![0]);
-    return matches[0]!;
-  });
+    selected.push(matches[0]!);
+  }
   if (new Set(selected.map((pool) => `${pool.programId}:${pool.pool}:${pool.baseMint}:${pool.quoteMint}:${pool.creation.adapterType}`)).size !== selected.length) {
     betaError("PLAN_STALE", "existing source set contains duplicate discovered identities", sourceConfig);
   }
