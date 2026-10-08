@@ -255,7 +255,7 @@ Bind the selected accounts by sourcingPlan/account hashes
 Initialize the same feed bucket, TWAP, diagnostics, and snapshot surfaces
 ```
 
-USD quote selection:
+USDC or SOL quote selection:
 
 ```text
 Evaluate direct stable-USD alternatives independently
@@ -294,8 +294,8 @@ Long-tail CU rules:
 - Expensive calibration can happen off-chain, then be bound through hashes and
   governance/admission state.
 - If the selected source set cannot fit inside the standard atomic transaction,
-  the feed is not eligible for the default hot path until sources are capped,
-  account layout is compressed, or v0/ALT support is used.
+  the feed is not eligible for the default hot path until sources are capped
+  to fit the TxV1 64-account and 4,096-byte limits.
 
 Recommended long-tail thresholds are feed-policy inputs, not hardcoded global
 constants:
@@ -314,8 +314,7 @@ constants:
 ## Refresh Design
 
 The standard consumer refresh updates all current feed accounts in one
-transaction. Keeper/backfill jobs can be heavier, but the product path for a
-protocol consuming Mimir is a single atomic transaction.
+transaction; there is no keeper or backfill path.
 
 ### Standard Atomic Path
 
@@ -373,18 +372,16 @@ else:
 The early exit avoids expensive compute but not transaction account-list bytes.
 That is acceptable for the main product path because the purpose of Mimir is
 atomic refresh + read. If the account list does not fit, the feed/source set is
-too large for the hot path and must be reduced or supported by ALT/v0
-transactions before it is treated as a standard consumer feed.
+too large for the hot path and must be reduced to fit TxV1 limits before it
+is treated as a standard consumer feed.
 
 No-op fresh branches must not write telemetry by default. A writable counter on
 every transaction would create account-lock contention and defeat the low-CU
 goal.
 
-### Keeper Path
+### On-demand consumer refresh
 
-The keeper path can backfill missing historical buckets and update TWAP windows.
-It is allowed to be heavier than the user path, but it must not be required for
-correctness. A user transaction can still refresh the current feed state.
+A consumer transaction refreshes the current feed state atomically when needed.
 
 ### Scope of "All Feed Accounts"
 
@@ -672,7 +669,7 @@ const plan = client.buildRefreshAndReadPlan({
 The SDK should build one atomic transaction. It always includes the accounts
 needed by the stale branch because the program decides freshness internally. If
 packet/CU limits are exceeded, the SDK should report the limiting accounts and
-recommend source capping or v0/ALT support; it should not silently degrade into
+recommend source capping; it should not silently degrade into
 a separate consumer path.
 
 ## Implementation Iterations
