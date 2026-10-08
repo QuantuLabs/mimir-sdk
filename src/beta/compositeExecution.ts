@@ -4,6 +4,10 @@ import { addressBytes, bytesAddress, bytesEqual, concatBytes, isZeroBytes, sha25
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { betaError } from "./errors.js";
 import type { MimirBetaInstruction } from "./types.js";
+import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlanFields, decodeMimirBetaLiveSource } from "./liveAbi.js";
+import { decodeFeedSnapshotHeader, decodeFeedTwapStateHeader, decodeMimirBrowserCpmmQuietTemporalModuleV2, decodeMimirBrowserDammReserveTemporalModuleV3,
+  decodeMimirBrowserSourceRingV1, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
+import { decodeMimirCurrentPointModule } from "../internal/currentPointCore.js";
 import { decodeMimirSampledTemporalModule, initialMimirSampledReadiness, mimirSampledClosureFromRing, projectMimirSampledReadiness,
   type MimirSampledReadiness } from "../internal/sampledTemporalCore.js";
 
@@ -201,7 +205,7 @@ export function decodeMimirCompositeExecution(data: Uint8Array) {
     cfcRevision: v.getBigUint64(112, true), componentCount: data[120]!, bump: data[121]!, status: data[122]!, converterSourceCount: data[123]! };
   if (header.version !== 1 || header.headerLength !== 128 || header.exactLength !== data.length || header.status > 1 ||
       header.componentCount < 1 || header.componentCount > 5 || header.converterSourceCount > 5 || !isZeroBytes(data.subarray(124, 128)) ||
-      isZeroBytes(header.compositeFeedId)) {
+      isZeroBytes(header.compositeFeedId) || (header.status === 1 && (isZeroBytes(header.cfcDigest) || header.cfcRevision === 0n))) {
     return reject("InvalidCompositeExecution: header");
   }
   const n = header.componentCount; const s = header.converterSourceCount;
@@ -228,6 +232,48 @@ export function decodeMimirCompositeExecution(data: Uint8Array) {
     });
     return { bindingWidth: k, accountsBindingVersion: bindingVersion, bindingVariant: variant as 0 | 1, accounts };
   });
+  // Embedded images (frozen Seal copies) and A1.1 zero-as-absent private regions, then the program-derived descriptor/variant.
+  const strict = <T>(what: string, fn: () => T): T => { try { return fn(); } catch { return reject(`InvalidCompositeExecution: ${what}`); } };
+  const ringAt = (o: number) => {
+    const ring = data.subarray(o, o + 544);
+    return isZeroBytes(ring) ? null : strict("ring image", () => decodeMimirBrowserSourceRingV1(ring));
+  };
+  const convFeed = s === 0 ? null : strict("converter feed image", () => decodeMimirBetaLiveFeed(data.subarray(b + CONV.feedConfig, b + CONV.plan)));
+  const convPlan = s === 0 ? null : strict("converter plan image", () => decodeMimirBetaLivePlanFields(data.subarray(b + CONV.plan, b + CONV.twap)));
+  if (s !== 0) {
+    const twap = data.subarray(b + CONV.twap, b + CONV.snapshot); const snapshot = data.subarray(b + CONV.snapshot, b + L.converterFixedLength);
+    if (!isZeroBytes(twap)) strict("converter TWAP image", () => decodeFeedTwapStateHeader(twap));
+    if (!isZeroBytes(snapshot)) strict("converter snapshot image", () => decodeFeedSnapshotHeader(snapshot));
+  }
+  for (let r = 0; r < n + s; r += 1) {
+    const converterRow = r >= n;
+    const o = converterRow ? b + L.converterSourceRowLength * (r - n) : rowOffsets[r]!;
+    const sourceImage = converterRow ? data.subarray(o + CONV_SOURCE.sourceConfig, o + CONV_SOURCE.ring) : data.subarray(o + ROW.sourceConfig, o + ROW.feedConfig);
+    const source = strict("source config image", () => decodeMimirBetaLiveSource(sourceImage));
+    const feed = converterRow ? convFeed! : strict("feed config image", () => decodeMimirBetaLiveFeed(data.subarray(o + ROW.feedConfig, o + ROW.plan)));
+    const plan = converterRow ? convPlan! : strict("plan image", () => decodeMimirBetaLivePlanFields(data.subarray(o + ROW.plan, o + ROW.ring)));
+    const d = descriptors[r]!;
+    if (!bytesEqual(feed.feedId, source.feedId) || !bytesEqual(plan.feedId, source.feedId)) reject("InvalidCompositeExecution: row feed binding");
+    const recipe = mimirAdmittedRecipe({ adapterType: source.adapterType, adapterVersion: source.adapterVersion,
+      accountsBindingVersion: plan.accountsBindingVersion, mode: d.mode, externalWidth: d.externalWidth, temporalKind: d.temporalKind, converterRow });
+    if (!bytesEqual(encodeMimirFusedDescriptor(mimirExpectedDescriptor(recipe, source, plan.accountsBindingVersion, d.moduleOffset)),
+        encodeMimirFusedDescriptor(d)) || membership[r]!.bindingVariant !== recipe.bindingVariant) {
+      reject("InvalidCompositeExecution: descriptor differs from the frozen derived layout");
+    }
+    const ring = ringAt(o + (converterRow ? CONV_SOURCE.ring : ROW.ring));
+    if (d.moduleLength) {
+      const module = data.subarray(d.moduleOffset, d.moduleOffset + d.moduleLength);
+      if (!isZeroBytes(module)) {
+        if (!ring) reject("InvalidCompositeExecution: temporal module without ring");
+        const ringBytes = data.subarray(o + (converterRow ? CONV_SOURCE.ring : ROW.ring), o + (converterRow ? CONV_SOURCE.ring : ROW.ring) + 544);
+        strict("temporal module image", () => d.temporalKind === 1 ? decodeMimirBrowserCpmmQuietTemporalModuleV2(module, ring!)
+          : d.temporalKind === 2 ? decodeMimirBrowserSourceTemporalModuleV1(module, ring!)
+          : d.temporalKind === 3 ? decodeMimirBrowserDammReserveTemporalModuleV3(module, ring!)
+          : d.temporalKind === 4 ? decodeMimirSampledTemporalModule(module, mimirSampledClosureFromRing(module, ringBytes))
+          : decodeMimirCurrentPointModule(module));
+      }
+    }
+  }
   const ringNewestSlot = (ringOffset: number) => v.getBigUint64(ringOffset + RING_NEWEST_SLOT, true);
   const components = Array.from({ length: n }, (_, i) => {
     const o = rowOffsets[i]!;

@@ -85,6 +85,19 @@ export function decodeMimirBetaLiveFeed(data: Uint8Array) {
 }
 
 export async function decodeMimirBetaLivePlan(data: Uint8Array) {
+  const decoded = decodeMimirBetaLivePlanFields(data);
+  const expected = await mimirBetaHashv([utf8("MIMIR_MINT_ORACLE_PLAN_V3"), Uint8Array.of(decoded.hashSchemeVersion),
+    le16(decoded.ringVersion), Uint8Array.of(decoded.accountsBindingVersion), decoded.feedId, le16(decoded.planId),
+    le16(decoded.planVersion), Uint8Array.of(decoded.profile, decoded.riskTier, decoded.minSources, decoded.minVenues,
+      decoded.minCorrelationGroups), le16(decoded.maxDispersionBps), le16(decoded.maxSourceActivityAgeSlots),
+    le32(decoded.priceExponent), decoded.baseMint, decoded.quoteMint, decoded.sourceSetHash, decoded.accountsHash,
+    decoded.twapState, decoded.anchorPolicyHash, le64(decoded.adapterMask)]);
+  if (!bytesEqual(decoded.planHash, expected)) throw new Error("InvalidLifecycleSourcingPlan");
+  return decoded;
+}
+
+/** Synchronous SourcingPlan field checks; `decodeMimirBetaLivePlan` adds the plan-hash recomputation. */
+export function decodeMimirBetaLivePlanFields(data: Uint8Array) {
   header(data, 320, MAGIC.plan, 0, 320);
   const decoded = { feedId: bytes(data, PLAN.feedId), planId: u16(data, PLAN.planId), planVersion: u16(data, PLAN.planVersion),
     profile: data[PLAN.profile]!, status: data[PLAN.status]!, riskTier: data[PLAN.riskTier]!, minSources: data[PLAN.minSources]!,
@@ -102,13 +115,6 @@ export async function decodeMimirBetaLivePlan(data: Uint8Array) {
       isZeroBytes(decoded.sourceSetHash) || isZeroBytes(decoded.accountsHash) || isZeroBytes(decoded.anchorPolicyHash)) {
     throw new Error("InvalidLifecycleSourcingPlan");
   }
-  const expected = await mimirBetaHashv([utf8("MIMIR_MINT_ORACLE_PLAN_V3"), Uint8Array.of(decoded.hashSchemeVersion),
-    le16(decoded.ringVersion), Uint8Array.of(decoded.accountsBindingVersion), decoded.feedId, le16(decoded.planId),
-    le16(decoded.planVersion), Uint8Array.of(decoded.profile, decoded.riskTier, decoded.minSources, decoded.minVenues,
-      decoded.minCorrelationGroups), le16(decoded.maxDispersionBps), le16(decoded.maxSourceActivityAgeSlots),
-    le32(decoded.priceExponent), decoded.baseMint, decoded.quoteMint, decoded.sourceSetHash, decoded.accountsHash,
-    decoded.twapState, decoded.anchorPolicyHash, le64(decoded.adapterMask)]);
-  if (!bytesEqual(decoded.planHash, expected)) throw new Error("InvalidLifecycleSourcingPlan");
   return decoded;
 }
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type { Address } from "@solana/kit";
 import {
   buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, deriveMimirCompositeExecutionAddress,
@@ -168,21 +169,32 @@ assert.equal(sampleIx.accounts.at(-1)!.address, MIMIR_INSTRUCTIONS_SYSVAR_ID); a
 throwsAbi(() => buildMimirFusedCompositeRefreshInstruction({ ...fixed, componentExternals: [comp[0]!.externals, comp[1]!.externals],
   request: { ...req, nextSnapshotRevision: 7n, maxRefreshFeeLamports: 0n } }), /mode-4/);
 
-// Execution-state decoder: synthesize an active N2 image and check rejections.
-const image = new Uint8Array(two.exactLength);
-const dv = new DataView(image.buffer);
-image.set(new TextEncoder().encode("MIMIRCEF")); dv.setUint16(8, 1, true); dv.setUint16(10, 128, true); dv.setUint32(12, two.exactLength, true);
-image.set(feed, 16); image.set(addressBytes(keys[2]!), 48); dv.setBigUint64(112, 1n, true); image[120] = 2; image[121] = 255; image[122] = 1;
-two.descriptors.forEach((d, i) => { image.set(encodeMimirFusedDescriptor(d), 128 + 1_616 * i); dv.setBigUint64(128 + 1_616 * i + 16 + 360, 1n, true);
-  dv.setBigUint64(128 + 1_616 * i + 1_072 + 64, 50n + BigInt(i), true); });
-two.membershipOffsets.forEach((o) => { image[o] = 4; image[o + 1] = 1; image[o + 2] = 0; for (let j = 0; j < 4; j += 1) image[o + 4 + 65 * j + 64] = j === 3 ? 1 : 0; });
-const decoded = decodeMimirCompositeExecution(image);
-assert.equal(decoded.active, true); assert.equal(decoded.converter, null);
-assert.deepEqual(decoded.components.map((c) => [c.sourceConfigRevision, c.ringNewestSlot, c.membership.accounts[3]!.executable]), [[1n, 50n, true], [1n, 51n, true]]);
-const corrupt = (fn: (x: Uint8Array) => void, re: RegExp) => { const x = Uint8Array.from(image); fn(x); throwsAbi(() => decodeMimirCompositeExecution(x), re); };
+// Execution-state decoder over exact frozen-ELF images (f3d8e5f4…, 1fdb497; bank-r3 fused-phones-onetx-open, PHONES N3 CPMM):
+// post-Seal (rings/modules zero = absent) and post-tag-87 (rings written), then one mutation per embedded field.
+const frozen = (name: string) => fromHex(readFileSync(new URL(`./fixtures/abi1/${name}.hex`, import.meta.url), "utf8"));
+const sealed = frozen("phones-execution-post-seal"), image = frozen("phones-execution-post-tag87");
+assert.equal(hex(await sha256(sealed)), "78548c87153660f8c54ce2fad0c21e0b9e5177e44d8b0fc21b12b986ae659643");
+assert.equal(hex(await sha256(image)), "c8bb293ae2b175804849a5982b85b07a96dcb5db5bb590207482150925a7eb94");
+for (const [state, slot] of [[sealed, 0n], [image, 508_831_055n]] as const) {
+  const d = decodeMimirCompositeExecution(state);
+  assert.deepEqual([d.active, d.exactLength, d.componentCount, d.converterSourceCount, d.bump, d.cfcRevision], [true, 5_768, 3, 0, 255, 1n]);
+  assert.deepEqual(d.components.map((c) => [c.descriptor.mode, c.membership.bindingVariant, c.sourceConfigRevision, c.ringNewestSlot]), Array(3).fill([6, 0, 1n, slot]));
+  assert.deepEqual(d.components.map((c) => encodeMimirFusedDescriptor(c.descriptor)), Array(3).fill(encodeMimirFusedDescriptor(mimirCompositeExecutionLayout([cpmm()], []).descriptors[0]!)));
+}
+const decoded = decodeMimirCompositeExecution(image); const m0 = decoded.layout.membershipOffsets[0]!;
+const corrupt = (fn: (x: Uint8Array) => void, re: RegExp, base = image) => { const x = Uint8Array.from(base); fn(x); throwsAbi(() => decodeMimirCompositeExecution(x), re); };
 corrupt((x) => { x[0] = 0; }, /magic/); corrupt((x) => { x[8] = 2; }, /header/); corrupt((x) => { x[122] = 2; }, /header/); corrupt((x) => { x[125] = 1; }, /header/);
-corrupt((x) => { x[12] = 0; }, /header/); corrupt((x) => { x[128 + 10] = 7; }, /descriptor/); corrupt((x) => { x[two.membershipOffsets[0]!] = 3; }, /membership/);
-corrupt((x) => { x[two.membershipOffsets[0]! + 3] = 1; }, /membership/); corrupt((x) => { x[two.membershipOffsets[0]! + 68] = 2; }, /executable/);
+corrupt((x) => { x[12] = 0; }, /header/); corrupt((x) => { x.fill(0, 80, 112); }, /header/); corrupt((x) => { x[128 + 10] = 7; }, /descriptor/);
+corrupt((x) => { x[m0] = 3; }, /membership/); corrupt((x) => { x[m0 + 3] = 1; }, /membership/); corrupt((x) => { x[m0 + 68] = 2; }, /executable/);
+corrupt((x) => { x[m0 + 2] = 1; }, /frozen derived layout/); corrupt((x) => { x[128 + 13] = 1; }, /frozen derived layout|Unsupported/);
+corrupt((x) => { x[128] = 0; x[129] = 0; }, /frozen derived layout/);
+// SourceConfig @+16, FeedConfig @+400, SourcingPlan @+752, ring @+1072: magic / version / length / reserved.
+for (const [at, what] of [[16, /source config image/], [400, /feed config image/], [752, /plan image/], [1_072, /ring image/]] as const) {
+  corrupt((x) => { x[128 + at] ^= 1; }, what); corrupt((x) => { x[128 + at + 8] ^= 1; }, what); corrupt((x) => { x[128 + at + 10] ^= 1; }, what);
+}
+corrupt((x) => { x[128 + 752 + 305] = 1; }, /plan image/); corrupt((x) => { x[128 + 752 + 304] = 0; }, /plan image/);
+corrupt((x) => { x[128 + 16 + 49] = 1; }, /frozen derived layout|Unsupported/);
+corrupt((x) => { x[128 + 1_072 + 100] = 1; }, /ring image/, sealed);
 throwsAbi(() => decodeMimirCompositeExecution(image.subarray(0, image.length - 1)), /header/);
 
 // Tag-77 -> fused external vectors.
@@ -195,20 +207,11 @@ assert.deepEqual(mimirFusedExternalsFromTag77(ix77(keys.slice(50, 55), [sys, { a
   { externals: [...keys.slice(50, 55), keys[61], keys[62]], temporalModule: keys[60] });
 assert.deepEqual(mimirFusedExternalsFromTag77(ix77(keys.slice(50, 53), [{ address: keys[60]!, isWritable: true }, { address: keys[61]!, isWritable: false }, { address: keys[62]!, isWritable: false }, sys])).externals,
   [...keys.slice(50, 53), keys[61], keys[62]]);
-// P2 exact-ELF bank (5a6d9ad7…, cells fused-phones-producer / fused-composite5-producer): the accepted CPMM component descriptor,
-// and the measured PHONES (N3) / SDEFI1 (N5) execution lengths, are exactly what this SDK derives.
+// P2 frozen-ELF bank: the accepted CPMM component descriptor and the PHONES (N3) / SDEFI1 (N5) execution lengths match this SDK,
+// and the frozen PHONES header is the address-derived one.
 assert.equal(hex(encodeMimirFusedDescriptor(mimirCompositeExecutionLayout([cpmm()], []).descriptors[0]!)), "01000400000000000000060002000401");
 assert.deepEqual([len(3, 0), len(5, 0)], [5_768, 9_528]);
-const phonesHead = fromHex("4d494d49524345460100800088160000bd2ec4a4e849a804d8e8c796e0aa14fdc2dcc3447116ac08134d00ba4a125266626caa134a35f293f56b4aa56f652e2553f07daf32ab6dbb527b7ae882370748392d236eb09fbe46a5765813cf4e5f9b77483076eb501fb6d24d90bf02adea8c010000000000000003ff010000000000");
-{
-  const image = new Uint8Array(5_768); image.set(phonesHead);
-  const three = mimirCompositeExecutionLayout([cpmm(), cpmm(), cpmm()], []);
-  three.descriptors.forEach((d, i) => image.set(encodeMimirFusedDescriptor(d), 128 + 1_616 * i));
-  three.membershipOffsets.forEach((o) => { image[o] = 4; image[o + 1] = 1; });
-  const decoded = decodeMimirCompositeExecution(image);
-  assert.deepEqual([decoded.exactLength, decoded.componentCount, decoded.converterSourceCount, decoded.status, decoded.bump, decoded.cfcRevision],
-    [5_768, 3, 0, 1, 255, 1n]);
-  assert.equal(hex(decoded.compositeFeedId), "bd2ec4a4e849a804d8e8c796e0aa14fdc2dcc3447116ac08134d00ba4a125266");
-  assert.deepEqual(await deriveMimirCompositeExecutionAddress(PROGRAM, decoded.compositeFeedId), ["3ZsF6wtvSjV9fNTjMQzp8zx83ucu19vRoLevXTDuBVJ6", 255]);
-}
+assert.equal(hex(image.subarray(0, 16)), "4d494d49524345460100800088160000");
+assert.equal(hex(decoded.compositeFeedId), "bd2ec4a4e849a804d8e8c796e0aa14fdc2dcc3447116ac08134d00ba4a125266");
+assert.deepEqual(await deriveMimirCompositeExecutionAddress(PROGRAM, decoded.compositeFeedId), ["3ZsF6wtvSjV9fNTjMQzp8zx83ucu19vRoLevXTDuBVJ6", 255]);
 console.log("compositeExecutionAbi1 ok");

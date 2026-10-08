@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { mock } from "node:test";
+import { readFileSync } from "node:fs";
 import { ComputeBudgetProgram, PublicKey, SystemProgram } from "@solana/web3.js";
 import type { Address } from "@solana/kit";
-import { deriveMimirFusedRecipe, encodeMimirFusedDescriptor, mimirCompositeExecutionLayout, type MimirFusedRecipe } from "../src/beta/compositeExecution.js";
+import type { MimirFusedRecipe } from "../src/beta/compositeExecution.js";
 
 const program = new PublicKey(new Uint8Array(32).fill(31)), payer = new PublicKey(new Uint8Array(32).fill(32)).toBase58() as Address;
 const pda = (seed: string, ...values: (Uint8Array | number[])[]) =>
@@ -51,23 +52,30 @@ mock.module(liveUrl.href, { namedExports: { ...live,
     return { plans: [{ instructions: [ComputeBudgetProgram.setComputeUnitLimit({ units: 250_000 }), ix(tag77(feed)),
       { programId: program, keys: [{ pubkey: pda("feed_snapshot", id(feed)), isSigner: false, isWritable: true }], data: Buffer.alloc(400, 83) }] }] };
   } } });
+const { deriveMimirFusedRecipe, encodeMimirFusedDescriptor, mimirCompositeExecutionLayout } = await import("../src/beta/compositeExecution.js");
 const { createMimirRefreshGroupBuilder, mimirRefreshWarmingRecovery } = await import("../src/refreshGroup.js");
 
 const component: MimirFusedRecipe = deriveMimirFusedRecipe({ role: "component", adapterType: 2, adapterVersion: 0, externalWidth: 4, minSlotGap: 1, accountsBindingVersion: 1 });
 const clmm = deriveMimirFusedRecipe({ role: "component", adapterType: 1, adapterVersion: 0, externalWidth: 7, minSlotGap: 1, accountsBindingVersion: 1 });
 const converter = deriveMimirFusedRecipe({ role: "converter", adapterType: 2, adapterVersion: 0, externalWidth: 5, minSlotGap: 1, accountsBindingVersion: 1 });
+const frozenRow = Uint8Array.from(Buffer.from(readFileSync(new URL("./fixtures/abi1/phones-execution-post-seal.hex", import.meta.url), "utf8"), "hex")).subarray(128, 128 + 1_616);
+const frozenRing = Uint8Array.from(Buffer.from(readFileSync(new URL("./fixtures/abi1/phones-execution-post-tag87.hex", import.meta.url), "utf8"), "hex")).subarray(128 + 1_072, 128 + 1_616);
 const executionImage = (rows: MimirFusedRecipe[], conv: MimirFusedRecipe[], status = 1, cfc = pda("composite_feed_config", id(77))) => {
   const layout = mimirCompositeExecutionLayout(rows, conv);
   const data = new Uint8Array(layout.exactLength); const dv = new DataView(data.buffer);
   data.set(new TextEncoder().encode("MIMIRCEF")); dv.setUint16(8, 1, true); dv.setUint16(10, 128, true); dv.setUint32(12, data.length, true);
-  data.set(id(77), 16); data.set(cfc.toBytes(), 48); dv.setBigUint64(112, 1n, true); data[120] = rows.length; data[122] = status; data[123] = conv.length;
+  data.set(id(77), 16); data.set(cfc.toBytes(), 48); data.fill(7, 80, 112); dv.setBigUint64(112, 1n, true); data[120] = rows.length; data[122] = status; data[123] = conv.length;
   const b = 128 + 1_616 * rows.length;
   layout.descriptors.forEach((d, r) => {
     const o = r < rows.length ? 128 + 1_616 * r : b + 1_824 + 944 * (r - rows.length);
     data.set(encodeMimirFusedDescriptor(d), o); dv.setBigUint64(o + 16 + 360, 1n, true);
-    dv.setBigUint64(o + (r < rows.length ? 1_072 : 400) + 64, 1_000n + BigInt(r), true);
-    const m = layout.membershipOffsets[r]!; data[m] = d.bindingWidth; data[m + 1] = 1;
+    data.set(frozenRing, o + (r < rows.length ? 1_072 : 400));
+    const m = layout.membershipOffsets[r]!; data[m] = d.bindingWidth; data[m + 1] = 1; data[m + 2] = d.adapterType === 1 ? 1 : 0;
+    // Seal-copied images: the frozen-ELF PHONES row-0 source/feed/plan, retargeted to this row's adapter.
+    data.set(frozenRow.subarray(16, 400), o + 16); data[o + 16 + 49] = d.adapterType;
+    if (r < rows.length) data.set(frozenRow.subarray(400, 1_072), o + 400);
   });
+  if (conv.length) data.set(frozenRow.subarray(400, 1_072), b);
   return data;
 };
 
@@ -101,7 +109,7 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   const dv = new DataView(ix.data.buffer, ix.data.byteOffset);
   assert.equal(ix.data.length, 106 + 8 * 3);
   assert.deepEqual([dv.getBigUint64(41, true), dv.getBigUint64(49, true), ix.data[57]], [3n, 4n, 2]);
-  assert.deepEqual([106, 114, 122].map((o) => dv.getBigUint64(o, true)), [1_000n, 1_001n, 1_002n]);
+  assert.deepEqual([106, 114, 122].map((o) => dv.getBigUint64(o, true)), [508_831_055n, 508_831_055n, 508_831_055n]);
   assert.deepEqual(builds.sort(), [1, 2, 9]);
 }
 

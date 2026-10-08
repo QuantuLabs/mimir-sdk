@@ -1051,7 +1051,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         }
         if (begin88?.accounts[1] === address) {
           const seal = decoded.find(({ data }) => data[0] === 88 && data[1] === 2)!;
-          return { owner: mimirProgramId, executable: false, lamports: 1n, data: compositeExecutionImageFromSeal(Uint8Array.from(seal.data), begin88.accounts[2]!) };
+          return { owner: mimirProgramId, executable: false, lamports: 1n, data: compositeExecutionImageFromSeal(Uint8Array.from(seal.data), begin88.accounts[2]!,
+            seal.accounts, (key) => accounts.get(key)!.data) };
         }
         if (tag87?.accounts[1] === address) {
           const configAddress = tag87.accounts[2]!;
