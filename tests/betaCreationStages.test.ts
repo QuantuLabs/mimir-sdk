@@ -909,6 +909,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         return { owner: mimirProgramId, executable: false, lamports: index === 5 ? 801n : 1n,
           data: index === 6 ? collateralLockData(resume.slot ?? compositeSimulationSlot, compositeSimulationUnixTs) : new Uint8Array(160) };
       }
+      if (index === 7 || index === 8) {
+        if (address === tickerPda) return { owner: mimirProgramId, executable: false, lamports: 1n, data: tickerClaimData(addresses[4]!) };
+      }
       if (index === 7) return { owner: mimirProgramId, executable: false, lamports: 720n,
         data: compositeSnapshot(mimirProgramId, addresses[4]!, compositeConfig!, resume.slot ?? compositeSimulationSlot, resume.componentCount ?? 5) };
       if (index === 8) return { owner: mimirProgramId, executable: false, lamports: 1n, data: tickerClaimData(addresses[4]!) };
@@ -1921,14 +1924,15 @@ const occupiedComponentPreflight = await creationFixture(1, [creator], "composit
   componentCount: 2, compositeCreateClassicPool: liveCapacityPool,
   allowCollateralFunding: true, collateralAccountMissing: true, preparationCalls: occupiedComponentPreflightCalls,
 }).catch((error: unknown) => error);
-// A missing inline Classic plus the Composite create, tag-88 closure, and tag 87 exceed one TxV1: refused, never staged.
-assert.ok(occupiedComponentPreflight instanceof MimirBetaError && occupiedComponentPreflight.code === "TRANSACTION_TOO_LARGE", String(occupiedComponentPreflight));
+// A missing inline Classic plus the Composite create, tag-88 closure, and tag 87 exceed one TxV1: staged (ABI-1 2-tx launch), so the
+// missing collateral account is what remains to resolve.
+assert.ok(occupiedComponentPreflight instanceof MimirBetaCollateralRequiredError, String(occupiedComponentPreflight));
 assert.deepEqual(occupiedComponentPreflightCalls, { blockhash: 0, simulation: 0 });
 for (const variant of [undefined, 0, 7]) {
   const refused = await creationFixture(1, [creator], "composite", addr(9), {
     componentCount: 2, compositeCreateClassicPool: liveCapacityPool, allowCollateralFunding: true, collateralAccountMissing: true,
     ...(variant !== undefined ? { compositeCreateClassicVariant: variant } : {}) }).catch((error: unknown) => error);
-  assert.ok(refused instanceof MimirBetaError && refused.code === "TRANSACTION_TOO_LARGE", String(refused));
+  assert.ok(refused instanceof MimirBetaCollateralRequiredError, String(refused));
 }
 const existingCompositeCostCapture = { rentReads: 0, feeMessages: [] as string[] };
 const existingCompositeCost = await creationFixture(1, [creator], "composite", addr(9), {
@@ -2061,11 +2065,15 @@ for (const substitute of [
 const freshConversionWire = { value: null as string | null };
 await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2,
   existingSentinelPools: existingN2Pools, compositeCreateClassicPool: { ...liveCapacityPool, baseMint: addr(74) },
-  useFreshClassicConversion: true, simulationWire: freshConversionWire }), code("TRANSACTION_TOO_LARGE"));
+  useFreshClassicConversion: true, simulationWire: freshConversionWire }), /captured activation simulation/);
+assert.deepEqual(decodeMimirInstructions(freshConversionWire.value!, addr(10)).filter(({ data }) => data[0] === 81 || data[0] === 87 || data[0] === 88).map(({ data }) => data[0]),
+  [81], "staged tx 1 ends at tag 81; the tag-88 closure is composite:execution");
 const staleAtomicWire = { value: null as string | null };
 await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2,
   existingSentinelPools: existingN2Pools, compositeCreateClassicPool: { ...liveCapacityPool, baseMint: addr(74) },
-  existingAtomicStale: true, simulationWire: staleAtomicWire }), code("TRANSACTION_TOO_LARGE"));
+  existingAtomicStale: true, simulationWire: staleAtomicWire }), /captured activation simulation/);
+assert.deepEqual(decodeMimirInstructions(staleAtomicWire.value!, addr(10)).filter(({ data }) => data[0] === 81 || data[0] === 87 || data[0] === 88).map(({ data }) => data[0]),
+  [81], "staged tx 1 ends at tag 81; the tag-88 closure is composite:execution");
 const liveCapacityClassic = await creationFixture(1, [governanceAuthority], "classic", addr(9), { pools: [liveCapacityPool] });
 assert.equal(liveCapacityPool.minLiquidityNative, 43_167_377n, "input evidence is not mutated");
 const cpmmProgram = addr(61); const cpmmPoolAddress = addr(62);
@@ -2419,10 +2427,41 @@ assert.notEqual(compositeSimulationSlot, compositeFinalizedSlot);
 
 // ABI-1 fresh Composite creation: tag 81, the contiguous complete tag-88 closure, and the ready tag 87 in one TxV1, or a refusal.
 const compositeCalls = { blockhash: 0, simulation: 0 };
-await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { preparationCalls: compositeCalls }),
-  (error: unknown) => error instanceof MimirBetaError && error.code === "TRANSACTION_TOO_LARGE" && /refused, not staged/.test(error.message),
-  "N5 fresh create + tag88 + tag87 exceeds one TxV1 and is refused, never staged");
-assert.deepEqual(compositeCalls, { blockhash: 0, simulation: 0 });
+// ABI-1 staged launch: N5 fresh create + tag88 + tag87 exceeds one TxV1, so tx 1 is identity + tag 81 and tx 2 the tag-88 closure + first tag 87.
+const stagedArgs = { preparationCalls: compositeCalls, successfulCompositeActivation: true as const, componentCount: 5 as const };
+const stagedN5 = await creationFixture(1, [creator], "composite", addr(9), stagedArgs);
+assert.deepEqual(stagedN5.plan.steps.map((step) => step.stepId), ["composite:activate", "composite:execution"]);
+assert.deepEqual(stagedN5.plan.steps[1]!.prerequisiteStepIds, ["composite:activate"]);
+assert.deepEqual([stagedN5.fusedComposite!.staged, stagedN5.fusedComposite!.freshCreationAtomic], [true, false]);
+const stagedTx1 = decodeMimirInstructions(base64(stagedN5.next!.transaction.serializedTransaction));
+assert.equal(stagedTx1.at(-1)!.data[0], 81, "tx 1 ends at tag 81");
+assert.ok(!stagedTx1.some(({ data }) => data[0] === 87 || data[0] === 88) && stagedN5.next!.transaction.packet.fitsPacketLimit);
+assert.ok(!stagedN5.next!.review.expectedWrites.some(({ dataLengthAfter }) => dataLengthAfter === stagedN5.fusedComposite!.executionLength));
+const stagedReceipt = await signedStageReceipt(stagedN5.next!);
+const stagedObservation = { state: "finalized" as const, stepId: stagedReceipt.stepId, signature: stagedReceipt.signature, observedSlot: 2n,
+  accountContextSlot: 2n, messageHash: stagedReceipt.messageHash, evidenceHash: "e".repeat(64), writes: stagedReceipt.reviewedStep.step.expectedWrites
+    .map((write, index) => ({ index, address: write.address, kind: write.proof.kind, evidenceHash: "f".repeat(64) })) };
+const stagedTx2 = await creationFixture(1, [creator], "composite", addr(9), { ...stagedArgs, receipts: [stagedReceipt], configuredStateReceipt: stagedReceipt,
+  observations: [stagedObservation as never] });
+assert.equal(stagedTx2.plan.draftHash, stagedN5.plan.draftHash, "the staged topology is frozen by the tx-1 receipt");
+assert.deepEqual([stagedTx2.reconciliation.steps[0]!.state, stagedTx2.next!.step.stepId], ["finalized", "composite:execution"]);
+const stagedTx2Ixs = decodeMimirInstructions(base64(stagedTx2.next!.transaction.serializedTransaction)).filter(({ data }) => data[0] === 87 || data[0] === 88);
+const grows = stagedN5.fusedComposite!.growCount;
+assert.deepEqual(stagedTx2Ixs.map(({ data }) => data[0] === 88 ? `88.${data[1]}` : String(data[0])), ["88.0", ...Array(grows).fill("88.1"), "88.2", "87"]);
+assert.ok(stagedTx2.next!.transaction.packet.fitsPacketLimit && stagedTx2.next!.transaction.requiredSigners.length === 1, "tx 2 is payer-only");
+assert.ok(stagedTx2.next!.review.expectedWrites.some(({ address, dataLengthAfter }) => address === stagedN5.fusedComposite!.execution &&
+  dataLengthAfter === stagedN5.fusedComposite!.executionLength), "tx 2 creates the sealed execution");
+// A stage that still does not fit is a typed refusal naming its limiting roles, before any blockhash or simulation.
+{
+  const { MimirBetaPacketRefusalError } = await import("../src/beta/errors.js");
+  const calls = { blockhash: 0, simulation: 0 };
+  const refusal = await creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, preparationCalls: calls,
+    compositeCreateClassicPools: [{ ...liveCapacityPool, baseMint: addr(74) }, { ...liveCapacityPool, baseMint: addr(75) }] }).catch((error: unknown) => error);
+  assert.ok(refusal instanceof MimirBetaPacketRefusalError && refusal.code === "TRANSACTION_TOO_LARGE", String(refusal));
+  assert.equal(refusal.stage, "composite:activate");
+  assert.deepEqual(refusal.limitingRoles.map(({ role }) => role).slice(0, 3), ["composite-activate", "classic1", "classic0"]);
+  assert.deepEqual(calls, { blockhash: 0, simulation: 0 });
+}
 const noncanonicalInput: MimirBetaCompositeComponentInput[] = [];
 const reorderedComposite = await creationFixture(1, [creator], "composite", addr(9), {
   successfulCompositeActivation: true, componentCount: 2, reverseComponents: true, componentInputCapture: noncanonicalInput,

@@ -1,4 +1,4 @@
-import { assertMimirAbi1Capable, mimirCompositeCellSignature, preflightColadaCreationA2, type ColadaCreationAdmissionInputsA2, type MimirAbi1Capability } from "./abi1Release.js";
+import { admitMimirTxV1Packet, assertMimirAbi1Capable, mimirCompositeCellSignature, preflightColadaCreationA2, type ColadaCreationAdmissionInputsA2, type MimirAbi1Capability } from "./abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirCompositeExecutionAddress,
   mimirCompositeExecutionLayout, mimirFusedRecipeNeedsWarmup, mimirFusedRow, type MimirFusedRowSource } from "./compositeExecution.js";
 import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout,
@@ -60,7 +60,7 @@ import { classifyToken2022Mint, classifyToken2022PumpSwapMetadataMint, isToken20
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID, type MimirBetaDeployment } from "./deployment.js";
 import { decodeMimirOneCharAllowance, deriveMimirOneCharAllowancePda, MIMIR_ONE_CHAR_ALLOWANCE_LEN, resolveMimirOneCharAllowance, type MimirOneCharAllowance } from "./oneChar.js";
-import { betaError, MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaFundingCosts } from "./errors.js";
+import { betaError, MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaPacketRefusalError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaFundingCosts } from "./errors.js";
 import {
   decodeMimir8004AgentAccount,
   decodeMimir8004DisplayNameMetadata,
@@ -2107,7 +2107,9 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
       maxRefreshFeeLamports: 0n, componentRingNewestSlots: componentRows.map(() => 0n), converterRingNewestSlots: converterRows.map(() => 0n) } });
   const publication = !temporalWarmupRequired ? [firstPublication] : sampleOnly ? [sampleOnly] : [];
   const finalActivationInstructions = [...await identityInstructions(dependencies, args.identity, args.authority), displayNameInstruction, activation];
-  const freshInstructions = [...assemblies.flatMap(({ assembly }) => assembly.instructions), ...finalActivationInstructions, ...initializer, ...publication];
+  const activationInstructions = [...assemblies.flatMap(({ assembly }) => assembly.instructions), ...finalActivationInstructions];
+  const executionInstructions = [...initializer, ...publication];
+  const freshInstructions = [...activationInstructions, ...executionInstructions];
   const tickers = [...assemblies.map(({ assembly }) => assembly.ticker), args.ticker];
   let collateralRequired = 0n; let oneCharRequired = 0;
   for (const ticker of tickers) {
@@ -2117,18 +2119,32 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     collateralRequired += tariff;
   }
   if (oneCharRequired > 0) requireOneCharAllowance(context, oneCharRequired);
-  let finalProbe;
-  try {
-    finalProbe = await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: "11111111111111111111111111111111",
-      lastValidBlockHeight: 0n, instructions: freshInstructions });
-  } catch (error) {
-    if (error instanceof MimirBetaError && error.code === "TRANSACTION_TOO_LARGE") {
-      betaError("TRANSACTION_TOO_LARGE", `fresh Composite create + tag-88${temporalWarmupRequired && !postSealSampleOnly ? "" : " + tag-87"} does not fit one Transaction v1 (${error.message}); it is refused, not staged`);
+  // ABI-1 two-transaction launch when the fused packet does not fit: tx 1 identity + tag 81, tx 2 tag-88 closure + first tag 87.
+  const tooLarge = (error: unknown) => error instanceof MimirBetaError && error.code === "TRANSACTION_TOO_LARGE";
+  const probe = (instructions: readonly MimirBetaInstruction[]) => compileMimirBetaTransactionV1({ feePayer: args.authority,
+    recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n, instructions });
+  const rowRoles = Object.fromEntries([...componentRows.map((row, i) => [`component${i}`, row.externals] as const),
+    ...converterRows.map((row, j) => [`converter${j}`, row.externals] as const)]);
+  const keysOf = (instructions: readonly MimirBetaInstruction[]) => instructions.flatMap((ix) => [ix.programAddress, ...ix.accounts.map((m) => m.address)]);
+  const activationRoles = Object.fromEntries([...assemblies.map(({ assembly }, i) => [`classic${i}`, keysOf(assembly.instructions)] as const),
+    ["composite-activate", keysOf(finalActivationInstructions)] as const]);
+  const stagedProbe = async (stage: "composite:activate" | "composite:execution", instructions: readonly MimirBetaInstruction[]) => {
+    try { return await probe(instructions); } catch (error) {
+      if (!tooLarge(error)) throw error;
+      const admission = await admitMimirTxV1Packet({ payer: args.authority, instructions, cu: null,
+        roles: stage === "composite:activate" ? activationRoles : rowRoles });
+      throw new MimirBetaPacketRefusalError(stage, admission.limitingRoles, `staged Composite ${stage} does not fit one Transaction v1 ` +
+        `(${admission.keys} keys, ${admission.bytes ?? "?"} bytes): ${(error as Error).message}`);
     }
-    throw error;
+  };
+  let finalProbe; let staged = false;
+  try { finalProbe = await probe(freshInstructions); } catch (error) { if (!tooLarge(error)) throw error; staged = true; }
+  if (staged) {
+    finalProbe = await stagedProbe("composite:activate", activationInstructions);
+    await stagedProbe("composite:execution", executionInstructions);
   }
   const fusedComposite: MimirBetaFusedCompositeCreation = { execution, executionLength: layout.exactLength, growCount: layout.growCount,
-    freshCreationAtomic: !temporalWarmupRequired, temporalWarmupRequired, postSealSampleOnly,
+    freshCreationAtomic: !temporalWarmupRequired && !staged, staged, temporalWarmupRequired, postSealSampleOnly,
     warmupPublication: temporalWarmupRequired ? { kind: "permissionless-tag87", compositeConfig: encoded.configAddress } : null };
   const admissionInputs = dependencies.coladaAdmission ?? {};
   const coladaAdmission = await preflightColadaCreationA2({ ...admissionInputs,
@@ -2136,7 +2152,8 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     initializer: { payer: args.authority, instructions: initializer, cu: admissionInputs.initializerCu ?? null } });
   const attached = { fusedComposite, coladaAdmission };
   const draftSteps = stepsFromIds(args.authority, [{ id: "composite:activate", stage: "mimir-create",
-    signers: finalProbe.requiredSigners.slice(1), writes: [] }]);
+    signers: finalProbe!.requiredSigners.slice(1), writes: [] },
+    ...(staged ? [{ id: "composite:execution" as const, stage: "mimir-create" as const, signers: [], writes: [] }] : [])]);
   const draftPayload = { schema: "mimir-beta-draft", version: 1, kind: "composite", deployment: dependencies.deployment,
     authority: args.authority, ticker: args.ticker, displayName, quoteMint: args.quoteMint, components: normalizedComponents, solConversionSourceConfig: args.solConversionSourceConfig ?? null,
     identity: args.identity, collateralTokenAccount: args.creatorCollateralTokenAccount, policy: args.policy,
@@ -2145,11 +2162,11 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     feedId: encoded.feedId, feed: encoded.configAddress, componentStatesHash,
     missingClassics: assemblies.map(({ componentIndex, assembly }) => ({ componentIndex,
       normalizedDefinitionAndArtifacts: JSON.parse(assembly.canonicalDraftJson), artifactCommitment: assembly.draftHash })),
-    configByteHash: await sha256(encoded.config), fused: { execution, executionLength: layout.exactLength, temporalWarmupRequired }, steps: draftSteps };
+    configByteHash: await sha256(encoded.config), fused: { execution, executionLength: layout.exactLength, temporalWarmupRequired, staged }, steps: draftSteps };
   const draft = await createDraftHash(draftPayload);
   const finalTarget: ReviewTarget = { kind: "composite", feedId: encoded.feedId, feed: encoded.configAddress,
     identityAsset: args.identity.asset, ticker: args.ticker, displayName, displayNameInstruction };
-  const targets = new Map<MimirBetaStepId, ReviewTarget>([["composite:activate", finalTarget]]);
+  const targets = new Map<MimirBetaStepId, ReviewTarget>([["composite:activate", finalTarget], ["composite:execution", finalTarget]]);
   const steps = await hydrateReviewedSteps({ draftHash: draft.draftHash, steps: draftSteps, receipts: args.receipts ?? [], targets });
   const reconciliation = reconcileStepReceipts({ draftHash: draft.draftHash, steps, receipts: args.receipts ?? [],
     observations: args.observations ?? [], observedSlot: context.slot });
@@ -2173,11 +2190,19 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
           dependencies.deployment.tokenProgramId).decimals,
         outerInstructionIndex, description: "burn configured creation collateral with SPL Token BurnChecked" }),
     ];
-  tickerTransition(context, tickerPda, dependencies);
-  assemblies.forEach(({ assembly }) => tickerTransition(context, assembly.tickerPda, dependencies));
+  const executionStep = step.stepId === "composite:execution";
+  if (!executionStep) {
+    tickerTransition(context, tickerPda, dependencies);
+    assemblies.forEach(({ assembly }) => tickerTransition(context, assembly.tickerPda, dependencies));
+  }
+  const executionSpecs: ExpectedTransitionSpec[] = [
+    accountTransition(execution, "create", program, layout.exactLength, "create and seal the private fused composite execution state", "composite-execution-v1"),
+    ...(publication.length ? [accountTransition(compositeSnapshot, "create", program, 720,
+      "create ready Composite root snapshot", "composite-snapshot-v1")] : []),
+    ...(staged && publication.length ? [accountTransition(feeVault, "write", program, 160, "credit the composite fee vault")] : [])];
   const classicSpecs = assemblies.flatMap(({ assembly }, unitIndex) => assembly.specs.map((spec): ExpectedTransitionSpec =>
     spec.kind === "spl-token-burn-checked" ? { ...spec, outerInstructionIndex: spec.outerInstructionIndex + unitIndex * 7 } : spec));
-  const specs: ExpectedTransitionSpec[] = [
+  const specs: ExpectedTransitionSpec[] = executionStep ? [] : [
     ...classicSpecs,
     ...identityTransitionSpecs(dependencies, agent, args.identity.asset),
     accountTransition(displayNameMetadata, "create", dependencies.deployment.agentRegistryProgramId, 332,
@@ -2185,9 +2210,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     accountTransition(encoded.configAddress, "create", program, 656, "create immutable-identity composite feed", "composite-feed-v1"),
     accountTransition(feeVault, "create", program, 160, "create composite fee vault"),
     accountTransition(collateralLock, "create", program, 160, "create composite collateral lock", "mimir-exact-layout-v1"),
-    accountTransition(execution, "create", program, layout.exactLength, "create and seal the private fused composite execution state", "composite-execution-v1"),
-    ...(publication.length ? [accountTransition(compositeSnapshot, "create", program, 720,
-      "create ready Composite root snapshot", "composite-snapshot-v1")] : []),
+    ...(staged ? [] : executionSpecs),
     tickerTransition(context, tickerPda, dependencies),
     ...rootFundingSpecs(assemblies.length * 7 + 3),
   ];
@@ -2198,7 +2221,8 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   if (args.allowCollateralFunding && (context.collateralAccount?.amount ?? 0n) < collateralRequired) {
     const fundingCosts = args.estimateFundingCosts && collateralRequired > 0n
       ? await estimateFundingCosts({ dependencies, authority: args.authority, minContextSlot: activationContextSlot,
-        steps: [{ instructions: freshInstructions, specs, rentSpecs, identities }], identities,
+        steps: staged ? [{ instructions: activationInstructions, specs, rentSpecs, identities }, { instructions: executionInstructions, specs: executionSpecs }]
+          : [{ instructions: freshInstructions, specs, rentSpecs, identities }], identities,
         ...(context.collateralAccount === null ? { externallyCreatedCollateralAccount: args.creatorCollateralTokenAccount } : {}),
         protocolFeeLamports: componentActivationAccounts.reduce((total, entry) => total + (entry.owner === args.authority ? 0n : COMPOSITE_ACTIVATION_OWNER_FEE_LAMPORTS), 0n) +
           (context.admin.feeTreasury === args.authority ? 0n :
@@ -2213,11 +2237,12 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     betaError("SIMULATION_FAILED", "creator balance cannot cover activation burns for all remaining feeds", args.creatorCollateralTokenAccount);
   }
   const next = await prepareReview({ dependencies, contextSlot: activationContextSlot, draftHash: draft.draftHash, plan, step,
-    instructions: freshInstructions, specs, transientAddresses, target: finalTarget,
-    ...(publication.length ? { compositeFee: { feeVault, collateralLock, treasury: context.admin.feeTreasury,
+    instructions: executionStep ? executionInstructions : staged ? activationInstructions : freshInstructions,
+    specs: executionStep ? executionSpecs : specs, transientAddresses: executionStep ? [] : transientAddresses, target: finalTarget,
+    ...(publication.length && (executionStep || !staged) ? { compositeFee: { feeVault, collateralLock, treasury: context.admin.feeTreasury,
       total: context.admin.compositeRefreshFeeLamports, ownerShareBps: context.admin.compositeOwnerShareBps } } : {}),
-    compositeActivationFee: { treasury: context.admin.feeTreasury, owners: componentActivationAccounts.map(({ owner }) => owner),
-      assets: componentActivationAccounts.map(({ asset, owner }) => ({ address: asset, owner })) } });
+    ...(executionStep ? {} : { compositeActivationFee: { treasury: context.admin.feeTreasury, owners: componentActivationAccounts.map(({ owner }) => owner),
+      assets: componentActivationAccounts.map(({ asset, owner }) => ({ address: asset, owner })) } }) });
   assertRetryReviewBinding({ action: reconciliation.action, receipts: args.receipts ?? [], next });
   const reviewedPlan = { ...plan, steps: plan.steps.map((candidate) => candidate.stepId === next.step.stepId ? next.step : candidate) };
   return { ...preparedBase({ draft, selectedPools, plan: reviewedPlan, reconciliation, next }), ...attached };

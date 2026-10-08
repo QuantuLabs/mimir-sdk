@@ -18,6 +18,7 @@ export {
   MimirBetaCollateralRequiredError,
   MimirBetaSimulationError,
   MimirBetaStalePreparationError,
+  MimirBetaPacketRefusalError,
   explainMimirBetaTokenRefusal,
   mimirBetaSimulationFailure,
   type MimirBetaProgramRejectionCode,

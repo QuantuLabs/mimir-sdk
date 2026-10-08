@@ -52,6 +52,15 @@ export class MimirBetaError extends Error {
   }
 }
 
+/** Staged creation packet that still exceeds one Transaction v1: the refused stage and its limiting roles (most keys first). */
+export class MimirBetaPacketRefusalError extends MimirBetaError {
+  constructor(readonly stage: "composite:activate" | "composite:execution", readonly limitingRoles: readonly Readonly<{ role: string; keys: number }>[],
+    message: string) {
+    super("TRANSACTION_TOO_LARGE", message);
+    this.name = "MimirBetaPacketRefusalError";
+  }
+}
+
 export interface MimirBetaCollateralFundingFacts {
   readonly authority: Address;
   readonly mint: Address;

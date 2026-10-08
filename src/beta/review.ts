@@ -28,7 +28,8 @@ export type MimirBetaStepId =
   | "classic:activate"
   | `classic:source-initialize:${MimirBetaSourceOrdinal}`
   | "classic:ready"
-  | "composite:activate";
+  | "composite:activate"
+  | "composite:execution";
 
 export interface MimirBetaExpectedWrite {
   readonly address: Address;
@@ -259,7 +260,8 @@ function terminalInstructionCount(step: MimirBetaPlanStep, proposalUnits = 0, la
   if (step.stepId === "composite:activate") {
     const execution = writes.filter(({ codec }) => codec === "composite-execution-v1");
     const length = execution.length === 1 ? step.expectedWrites.find(({ address }) => address === execution[0]!.address)?.dataLengthAfter ?? 0 : 0;
-    if (!length || compositeActivationCount(step) === 0) return -1;
+    if (compositeActivationCount(step) === 0 || (!length && (execution.length || compositeRoot))) return -1;
+    if (!length) return 5 * (compositeActivationCount(step) - 1) + 4 + readySources + readySnapshot + nativePair;
     const sampleOnly = !compositeRoot && lastData !== undefined && isMimirFusedSampleOnlyData(lastData, 0n) ? 1 : 0;
     return 5 * (compositeActivationCount(step) - 1) + 4 + readySources + readySnapshot + nativePair + 1 + Math.ceil(length / 10_240) + compositeRoot + sampleOnly;
   }
@@ -277,10 +279,17 @@ function isClassicActivationStep(stepId: MimirBetaStepId): boolean {
  * Tag 81 is followed by the contiguous complete tag-88 closure and, when the CSP is created, the first tag 87, ending the transaction.
  * Without a CSP creation the only admitted tail tag 87 is the post-Seal `0/0` fee-zero sample-only call (A1 §5).
  */
-function validFusedCompositeTail(step: MimirBetaPlanStep, review: MimirBetaCreationReviewV1): boolean {
+function validFusedCompositeTail(step: MimirBetaPlanStep, review: MimirBetaCreationReviewV1, standalone = false): boolean {
   const writes = compositeCodecWrites(step);
   const execution = writes.filter(({ codec }) => codec === "composite-execution-v1");
   const roots = writes.filter(({ codec }) => codec === "composite-snapshot-v1");
+  if (!standalone && !execution.length && !roots.length) {
+    // Staged ABI-1 launch, tx 1: identity + tag 81 only; the tag-88 closure and first tag 87 are `composite:execution`.
+    try {
+      const data = review.instructions.map((instruction) => fromBase64(instruction.dataBase64));
+      return data.at(-1)?.[0] === 81 && review.instructions.at(-1)!.programAddress === review.programId && !data.some((d) => d[0] === 87 || d[0] === 88);
+    } catch { return false; }
+  }
   const length = execution.length === 1 ? step.expectedWrites.find(({ address }) => address === execution[0]!.address)?.dataLengthAfter ?? 0 : 0;
   if (!length || execution[0]!.transition !== "create" || roots.length > 1 || roots.some(({ transition }) => transition !== "create")) return false;
   const grows = Math.ceil(length / 10_240) - 1;
@@ -290,7 +299,7 @@ function validFusedCompositeTail(step: MimirBetaPlanStep, review: MimirBetaCreat
     const begin = data.length - (roots.length || sampleOnly ? 3 : 2) - grows;
     const tail = data.slice(begin);
     const expected = [[88, 0], ...Array.from({ length: grows }, () => [88, 1]), [88, 2], ...(roots.length || sampleOnly ? [[87]] : [])];
-    if (begin < 1 || data[begin - 1]![0] !== 81 || tail.length !== expected.length ||
+    if ((standalone ? begin !== 0 : begin < 1 || data[begin - 1]![0] !== 81) || tail.length !== expected.length ||
         tail.some((d, i) => d[0] !== expected[i]![0] || (expected[i]![1] !== undefined && d[1] !== expected[i]![1])) ||
         review.instructions.slice(begin).some((instruction) => instruction.programAddress !== review.programId) ||
         data.slice(0, begin).some((d) => d[0] === 87 || d[0] === 88)) return false;
@@ -490,12 +499,14 @@ export interface MimirBetaPreparedCreation {
   readonly coladaAdmission?: ColadaCreationAdmissionA2;
 }
 
-/** Fresh fused Composite creation: one transaction carries definitions/CFC, the complete tag-88 closure, and tag 87 when ready. */
+/** Fresh fused Composite creation: one transaction carries definitions/CFC, the complete tag-88 closure, and tag 87 when ready (or two when staged). */
 export interface MimirBetaFusedCompositeCreation {
   readonly execution: Address;
   readonly executionLength: number;
   readonly growCount: number;
   readonly freshCreationAtomic: boolean;
+  /** ABI-1 two-transaction launch: `composite:activate` (identity + tag 81), then `composite:execution` (tag-88 closure + first tag 87). */
+  readonly staged: boolean;
   readonly temporalWarmupRequired: boolean;
   /** Fresh mode-4 creation: Seal is followed by the `0/0`, fee-zero sample-only tag 87 that records the first anchor. */
   readonly postSealSampleOnly: boolean;
@@ -510,7 +521,7 @@ const STEP_IDS = new Set<string>([
   "classic:source-append:3", "classic:source-append:4", "classic:activate",
   "classic:source-initialize:0", "classic:source-initialize:1", "classic:source-initialize:2",
   "classic:source-initialize:3", "classic:source-initialize:4", "classic:ready",
-  "composite:activate",
+  "composite:activate", "composite:execution",
 ]);
 const validStepId = (stepId: string) => STEP_IDS.has(stepId);
 const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -764,6 +775,7 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
       isClassicActivationStep(step.stepId) && review.requiredSigners.at(-1) !== review.identityAsset ||
       review.instructions.length !== expectedInstructionCount || review.packet.signatureCount !== expectedSignerCount)) ||
     (step.stepId === "composite:activate" && !validCompositeActivationEnvelope(step, review)) ||
+    (step.stepId === "composite:execution" && !validFusedCompositeTail(step, review, true)) ||
     (review.kind === "classic" ? review.displayName !== null : typeof review.displayName !== "string")) {
     betaError("RECEIPT_MISMATCH", "receipt reviewed-step authority invalid");
   }
