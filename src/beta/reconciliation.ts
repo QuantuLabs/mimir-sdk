@@ -1,4 +1,4 @@
-import { decodeMimirClassicExecutionAccount, mimirClassicExecutionImmutableBytes } from "./classicExecution.js";
+import { MIMIR_FUSED_CLASSIC_TAG, decodeMimirClassicExecutionAccount, mimirClassicExecutionImmutableBytes } from "./classicExecution.js";
 import { deriveMimirCompositeExecutionAddress, mimirCompositeExecutionImmutableBytes } from "./compositeExecution.js";
 import type { Address } from "@solana/kit";
 import bs58 from "bs58";
@@ -691,7 +691,8 @@ function reviewedProgramInstructions(reviewedStep: MimirBetaReviewedStepLineage)
 function reviewedPlanHashes(instructions: readonly ReviewedInstruction[], accounts: ReadonlyMap<Address, MimirBetaAccount | null>,
   feedId: Uint8Array): readonly Uint8Array[] {
   const out: Uint8Array[] = [];
-  for (const { keys } of instructions) {
+  for (const { keys, data } of instructions) {
+    if (data[0] === MIMIR_FUSED_CLASSIC_TAG && data.length >= 104 && bytesEqual(data.subarray(1, 33), feedId)) out.push(data.subarray(60, 92));
     for (const key of keys) {
       const plan = accounts.get(key);
       if (plan && plan.data.length >= 228 && accountMagic(plan) === "MIMIRPLN" && bytesEqual(plan.data.subarray(16, 48), feedId)) {
@@ -719,7 +720,7 @@ export async function assertRefreshableIdentity(
   const derive = async (seed: string, values: readonly Uint8Array[]) => deriveMimirBetaPda({ programId, seed, values: [...values] });
   const bind = (ok: boolean, what: string) => { if (!ok) conflict(`refreshable ${what} differs from reviewed identity`, address); };
   const bindFeed = async (feedId: Uint8Array) => {
-    const targets: Readonly<Record<number, readonly number[]>> = { 87: [1] };
+    const targets: Readonly<Record<number, readonly number[]>> = { 87: [1], [MIMIR_FUSED_CLASSIC_TAG]: [0] };
     for (const { keys: ixKeys, data: ix } of own) {
       if (targets[ix[0]!]?.some((index) => ixKeys[index] === address)) bind(bytesEqual(ix.subarray(1, 33), feedId), "feed ID");
     }

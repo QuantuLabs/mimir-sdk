@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { assertRefreshableIdentity, observeMimirBetaReceipt } from "../src/beta/reconciliation.js";
 import type { MimirBetaStageReceipt } from "../src/beta/review.js";
+import { bytesAddress } from "../src/beta/bytes.js";
 
 const revive = (_key: string, value: any) => value?.$mimir === "bigint" ? BigInt(value.value)
   : value?.$mimir === "bytes" ? Uint8Array.from(value.value) : value;
@@ -121,5 +122,28 @@ const foreignConfig = new Map(live); const config = live.get(compositeConfig);
 foreignConfig.set(compositeConfig, { ...config, data: Uint8Array.from(config.data).fill(7, 128, 160) });
 await assert.rejects(() => recoveryRoot(undefined, foreignConfig), /RECONCILIATION_CONFLICT|ACCOUNT_MALFORMED/, "recovery config foreign set hash");
 
+
+// Staged classic:ready ([90 BEGIN, 90 SEAL, 89]): the plan is read-only, so the post-SEAL plan identity is the tag-89 CAS plan hash.
+{
+  const snapIndex = classic.accounts.value.findIndex((e: any) => e && Buffer.from(e.data[0], "base64").subarray(0, 8).toString() === "MIMIRSNP");
+  const snapData = Uint8Array.from(Buffer.from(classic.accounts.value[snapIndex].data[0], "base64"));
+  const owner = classic.receipt.reviewedStep.review.programId;
+  const feedConfig = bytesAddress(snapData.subarray(48, 80));
+  const snapAccount = { address: classicSnapshot, owner, executable: false, lamports: 1n, data: snapData };
+  const tag89 = (planHash: Uint8Array, feedId = snapData.subarray(16, 48)) => {
+    const d = new Uint8Array(112); d[0] = 89; d.set(feedId, 1); d[51] = 1; d.set(planHash, 60);
+    return { programAddress: owner, accounts: [{ address: classicSnapshot }, { address: classicTwap }, { address: classicRing }], dataBase64: Buffer.from(d).toString("base64") };
+  };
+  const seal = { programAddress: owner, accounts: [{ address: classicRing }, { address: classicTwap }, { address: classicSnapshot }, { address: feedConfig }],
+    dataBase64: Buffer.from(Uint8Array.of(90, 2)).toString("base64") };
+  const ready = (ix: readonly unknown[]) => ({ ...classic.receipt.reviewedStep, review: { ...classic.receipt.reviewedStep.review, instructions: ix } });
+  const check = (ix: readonly unknown[]) => assertRefreshableIdentity(classicSnapshot as never, snapAccount as never, { kind: "feed" },
+    new Map([[classicSnapshot, snapAccount]]) as never, ready(ix) as never);
+  const planHash = snapData.subarray(262, 294);
+  await check([seal, tag89(planHash)]);
+  await assert.rejects(() => check([seal]), /plan hash/, "no reviewed plan identity");
+  await assert.rejects(() => check([seal, tag89(planHash.map((x, i) => (i === 0 ? x ^ 1 : x)))]), /plan hash/, "foreign tag-89 plan hash");
+  await assert.rejects(() => check([seal, tag89(planHash, new Uint8Array(32).fill(7))]), /feed ID|plan hash/, "foreign tag-89 feed");
+}
 
 console.log("beta refreshable reconciliation tests passed");
