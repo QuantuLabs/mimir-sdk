@@ -879,7 +879,7 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
 function reviewedMessageHashOf(receipt: MimirBetaStageReceipt): string | null {
   try {
     const walletMessage = fromBase64(receipt.messageBase64);
-    const reviewed = mimirBetaReviewedMessageOfWalletV1(walletMessage);
+    const reviewed = mimirBetaReviewedMessageOfWalletV1(walletMessage, receipt.reviewedStep.review.instructions, receipt.reviewedStep.review.packet.config);
     return isMimirBetaFeeOnlyWalletRewriteV1(reviewed, walletMessage) ? hex(sha256Sync(reviewed)) : null;
   } catch { return null; }
 }

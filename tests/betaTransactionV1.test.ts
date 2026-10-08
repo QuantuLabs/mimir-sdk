@@ -719,6 +719,12 @@ const rejected: Array<[string, Uint8Array]> = [
       { programAddress: program, accounts: [
         { address: wallet, isSigner: true, isWritable: true }, { address: asset, isSigner: true, isWritable: true },
       ], data: Uint8Array.of(7) }] }).then((built) => built.serializedMessage)],
+  ["trailing bytes", Uint8Array.from([...budgetedMessage, 0])],
+  ["non-canonical encoding", rewrite(budgetedMessage, (message) => ({ ...message, numInstructions: message.numInstructions + 1 }))],
+  ["added non-fee config field", rewrite(budgetedMessage, (message) => ({ ...message, configMask: message.configMask | 0b1_0000,
+    configValues: [...message.configValues, { kind: "u32", value: 1 }] }))],
+  ["removed non-fee config field", rewrite(budgetedMessage, (message) => ({ ...message, configMask: message.configMask & ~0b1000,
+    configValues: message.configValues.slice(0, -1) }))],
 ];
 for (const [label, walletMessage] of rejected) {
   const reviewed = label === "new CB program key" ? transaction : budgeted;

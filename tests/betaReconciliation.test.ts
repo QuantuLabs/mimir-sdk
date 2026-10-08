@@ -5,7 +5,7 @@ import bs58 from "bs58";
 import { getAddressFromPublicKey } from "@solana/addresses";
 import { createSolanaRpcFromTransport, signature as kitSignature } from "@solana/kit";
 import { addressBytes, base64, bytesAddress, hex, sha256 } from "../src/beta/bytes.js";
-import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
+import { getCompiledTransactionMessageDecoder, getCompiledTransactionMessageEncoder } from "@solana/transaction-messages";
 import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
 import {
   assertMimirBetaNativeRefreshTrios,
@@ -135,6 +135,55 @@ assert.throws(() => createMimirBetaStageReceipt({ preparedStep, signature: walle
 const nonFeeHash = hex(await sha256(nonFeeMessage));
 await assert.rejects(() => authenticateMimirBetaReviewedStep({ ...walletReceipt, messageBase64: base64(nonFeeMessage),
   messageHash: nonFeeHash }), (error: unknown) => (error as { code?: string }).code === "RECEIPT_MISMATCH");
+
+// ComputeBudget data rewrites (disc-2, disc-3, combined with config) become the record end to end.
+const computeBudget = "ComputeBudget111111111111111111111111111111" as typeof programId;
+const budgeted = await compileMimirBetaTransactionV1({
+  feePayer: payer, recentBlockhash: bs58.encode(Uint8Array.from({ length: 32 }, () => 4)), lastValidBlockHeight: 50n,
+  instructions: [
+    { programAddress: computeBudget, accounts: [], data: Uint8Array.of(2, 0x40, 0x0d, 0x03, 0) },
+    { programAddress: computeBudget, accounts: [], data: Uint8Array.of(3, 1, 0, 0, 0, 0, 0, 0, 0) },
+    { programAddress: programId, accounts: [{ address: stateAddress, isSigner: false, isWritable: true }], data: Uint8Array.of(7) },
+  ],
+});
+const budgetedReviewBase: MimirBetaCreationReviewV1 = { ...reviewBase, requiredSigners: budgeted.requiredSigners,
+  instructions: await Promise.all(budgeted.instructions.map(async (instruction) => ({ programAddress: instruction.programAddress,
+    accounts: instruction.accounts, dataBase64: base64(instruction.data), dataSha256: hex(await sha256(instruction.data)) }))),
+  messageHash: budgeted.messageHash, packet: budgeted.packet };
+const budgetedPrepared = { step, transaction: budgeted, review: budgetedReviewBase, ...await createReviewHash(budgetedReviewBase) };
+type BudgetCompiled = Extract<ReturnType<ReturnType<typeof getCompiledTransactionMessageDecoder>["decode"]>, { version: 1 }>;
+const budgetRewrite = (mutate: (message: BudgetCompiled) => BudgetCompiled) => new Uint8Array(getCompiledTransactionMessageEncoder().encode(
+  mutate(getCompiledTransactionMessageDecoder().decode(budgeted.serializedMessage) as BudgetCompiled)));
+const budgetData = (message: BudgetCompiled, index: number, ixData: Uint8Array): BudgetCompiled => ({ ...message,
+  instructionPayloads: message.instructionPayloads.map((payload, at) => at === index ? { ...payload, instructionData: ixData } : payload) });
+const budgetConfig = (message: BudgetCompiled): BudgetCompiled => ({ ...message,
+  configValues: [{ kind: "u32", value: 200_000 }, message.configValues[1]!] });
+const budgetCases: Array<[string, Uint8Array]> = [
+  ["CB disc-3 data", budgetRewrite((message) => budgetData(message, 1, Uint8Array.of(3, 9, 0, 0, 0, 0, 0, 0, 0)))],
+  ["CB disc-2 data", budgetRewrite((message) => budgetData(message, 0, Uint8Array.of(2, 0x20, 0xa1, 0x07, 0)))],
+  ["config + CB data", budgetRewrite((message) => budgetConfig(budgetData(budgetData(message, 0, Uint8Array.of(2, 0x20, 0xa1, 0x07, 0)),
+    1, Uint8Array.of(3, 9, 0, 0, 0, 0, 0, 0, 0))))],
+];
+for (const [label, budgetMessage] of budgetCases) {
+  assert.notDeepEqual(budgetMessage, budgeted.serializedMessage, label);
+  const sigBytes = new Uint8Array(await webcrypto.subtle.sign("Ed25519", payerKeys.privateKey, budgetMessage));
+  const sig = bs58.encode(sigBytes);
+  const budgetReceipt = createMimirBetaStageReceipt({ preparedStep: budgetedPrepared, signature: sig, attempt: 1, retryOfSignature: null,
+    signedMessage: budgetMessage });
+  assert.equal(budgetReceipt.messageHash, hex(await sha256(budgetMessage)), label);
+  await authenticateMimirBetaReviewedStep(budgetReceipt);
+  const signed = Uint8Array.from([...budgetMessage, ...sigBytes]);
+  const count = budgeted.packet.accountCount;
+  const preBalances: number[] = Array.from({ length: count }, (_, index) => index === 0 ? 100 : index === 1 ? 5 : 1);
+  const postBalances = [...preBalances]; postBalances[0] = 99;
+  const budgetFinalized = decodeMimirBetaFinalizedTransactionResponse(sig, { ...rawResponse(null),
+    transaction: [base64(signed), "base64"], meta: { ...rawResponse(null).meta, preBalances, postBalances } });
+  assert(budgetFinalized, label);
+  const budgetProven = await verifyMimirBetaFinalizedReceiptEvidence({ receipt: budgetReceipt, preparedStep: budgetedPrepared,
+    transaction: budgetFinalized, postAccounts: { slot: 11n, addresses: [stateAddress], value: [stateAccount] } });
+  assert.equal(budgetProven.state, "finalized", label);
+  assert.equal(budgetProven.messageHash, budgetReceipt.messageHash, label);
+}
 
 const failedTransaction = decodeMimirBetaFinalizedTransactionResponse(signature, rawResponse({ InstructionError: [0, "Custom"] }));
 assert(failedTransaction);

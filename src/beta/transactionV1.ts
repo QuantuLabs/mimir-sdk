@@ -65,10 +65,12 @@ export function assertMimirBetaReviewedMessageV1(
   if (!(messageBytes instanceof Uint8Array) || messageBytes.length < 1 || messageBytes.length > MIMIR_BETA_TRANSACTION_V1_MAX_BYTES || messageBytes[0] !== 0x81) {
     return reviewedMessageError(errorCode, "message is not strict message-first Transaction v1 bytes");
   }
-  let message;
-  try { message = getCompiledTransactionMessageDecoder().decode(messageBytes); }
+  let reviewedBytes: Uint8Array;
+  try { reviewedBytes = mimirBetaReviewedMessageOfWalletV1(messageBytes, reviewedStep.review.instructions, reviewedStep.review.packet.config); }
   catch { return reviewedMessageError(errorCode, "Transaction v1 message is malformed"); }
-  if (!bytesEqual(new Uint8Array(getCompiledTransactionMessageEncoder().encode(message)), messageBytes) || message.version !== 1 ||
+  if (!isMimirBetaFeeOnlyWalletRewriteV1(reviewedBytes, messageBytes)) return reviewedMessageError(errorCode, "wallet message is not a fee-only rewrite of the review");
+  const message = decodeStrictV1Message(reviewedBytes);
+  if (message.version !== 1 ||
     !isMimirBetaTransactionV1ConfigEnvelope(message) ||
     message.numStaticAccounts < 1 || message.numStaticAccounts > 64 || message.numInstructions > 64 ||
     message.header.numSignerAccounts < 1 || message.header.numSignerAccounts > 12) {
@@ -187,13 +189,27 @@ function feeIndependentMessageView(messageBytes: Uint8Array): string[] {
   return view;
 }
 
-/** Reviewed message bytes a fee-only wallet rewrite derives from: the Mimir reviewed config restored. */
-export function mimirBetaReviewedMessageOfWalletV1(walletMessage: Uint8Array): Uint8Array {
+/** Reviewed message bytes a fee-only wallet rewrite derives from: the Mimir reviewed config and ComputeBudget data restored. */
+export function mimirBetaReviewedMessageOfWalletV1(
+  walletMessage: Uint8Array,
+  reviewedInstructions: readonly Readonly<{ dataBase64: string }>[],
+  reviewedConfig?: MimirBetaTransactionV1Config,
+): Uint8Array {
+  const fee = reviewedConfig?.priorityFeeLamports;
   const message = decodeStrictV1Message(walletMessage);
   return new Uint8Array(getCompiledTransactionMessageEncoder().encode({
     ...message,
-    configMask: 12,
-    configValues: [{ kind: "u32", value: 1_400_000 }, { kind: "u32", value: 67_108_864 }],
+    instructionPayloads: message.instructionPayloads.map((payload, index) => {
+      const data = payload.instructionData;
+      const reviewed = reviewedInstructions[index];
+      return message.staticAccounts[message.instructionHeaders[index]!.programAccountIndex] === COMPUTE_BUDGET_PROGRAM &&
+        payload.instructionAccountIndices.length === 0 && reviewed !== undefined &&
+        ((data[0] === 2 && data.length === 5) || (data[0] === 3 && data.length === 9))
+        ? { ...payload, instructionData: fromBase64(reviewed.dataBase64) } : payload;
+    }),
+    configMask: fee === undefined ? 12 : 15,
+    configValues: [...(fee === undefined ? [] : [{ kind: "u64", value: fee }]),
+      { kind: "u32", value: 1_400_000 }, { kind: "u32", value: 67_108_864 }],
   } as CompiledV1Message));
 }
 
