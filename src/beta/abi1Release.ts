@@ -139,7 +139,7 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
     betaError("PROGRAM_ABI_MISMATCH", "standalone publication group is empty or targets another program");
   }
   if (instructions.some((ix) => ix.data[0] === MIMIR_FUSED_COMPOSITE_TAG || ix.data[0] === MIMIR_INIT_FUSED_COMPOSITE_TAG) &&
-      (!args.capability || args.capability.manifest.programId !== args.programId)) {
+      args.cluster !== "localnet" && (!args.capability || args.capability.manifest.programId !== args.programId)) {
     mismatch("tag 87/88 publication requires a verified capability manifest");
   }
   const transaction = await compileMimirBetaTransactionV1({ feePayer: args.payer, recentBlockhash: args.recentBlockhash.blockhash,

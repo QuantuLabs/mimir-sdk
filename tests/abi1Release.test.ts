@@ -172,6 +172,8 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
   assert.deepEqual(published.transaction.instructions.map((i: MimirBetaInstruction) => i.data[0]), [89, 87]);
   await throwsCode(prepareMimirStandalonePublication({ ...args, cluster: "mainnet-beta" }), /disabled on mainnet/);
   await throwsCode(prepareMimirStandalonePublication({ ...args, capability: undefined }), /capability/);
+  const local = await prepareMimirStandalonePublication({ ...args, cluster: "localnet", capability: undefined });
+  assert.deepEqual(local.transaction.instructions.map((i: MimirBetaInstruction) => i.data[0]), [77, 87], "localnet stays open like assertMimirAbi1Capable");
   await throwsCode(prepareMimirStandalonePublication({ ...args, simulate: async () => ({ err: { InstructionError: [0, { Custom: 92 }] } }) }), /SIMULATION_FAILED/);
   const source = readFileSync(new URL("../src/beta/abi1Release.ts", import.meta.url), "utf8");
   assert.ok(!/planMimirRefresh|assessMimirRefresh/.test(source), "D3 never calls the consumer planner with an empty consumer");
