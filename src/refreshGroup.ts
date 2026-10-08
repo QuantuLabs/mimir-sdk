@@ -75,13 +75,14 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const primary = await rows(feedId, "primary");
     const converter = state.converter ? await rows(state.converter.feedConfigImage.subarray(16, 48), "converter") : [];
     if (primary.length !== state.componentCount || converter.length !== state.converterSourceCount) throw new Error("ExecutionDefinitionMismatch: row count");
-    assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability, recipes: state.layout.descriptors });
+    assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability, recipes: state.layout.descriptors,
+      action: "publish", converterSourceCount: state.converterSourceCount });
     const ix = buildMimirFusedClassicInstruction({ programId: address(program.toBase58()), snapshot: address(snapshot.toBase58()),
       registry: address(pda("mimir_registry", [0, 0]).toBase58()), execution: address(execution.toBase58()), layout: state.layout,
       primaryExternals: primary.map((r, i) => width(r, state.primary[i]!.descriptor.externalWidth)),
       converterExternals: converter.map((r, j) => width(r, state.converter!.sources[j]!.descriptor.externalWidth)),
       request: mimirFusedClassicRequest({ state, snapshotRevision: revision, mode, declaredMaxSnapshotAge: decodeMimirBetaLiveFeed(state.feedConfigImage).maxSnapshotAgeSlots }) });
-    return { instructions: [ix] };
+    return { unit: { instructions: [ix] }, recipes: state.layout.descriptors, converterSourceCount: state.converterSourceCount };
   }
 
   async function classicCheck(feedConfig: Address) {
@@ -112,7 +113,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
 
   async function classic(feedConfig: Address): Promise<MimirRefreshGroup> {
     const { feedId, check, ageLimits } = await classicCheck(feedConfig);
-    return { updates: [], publish: await classicUnit(feedId, "publish"), check, ageLimits };
+    const { unit, recipes, converterSourceCount } = await classicUnit(feedId, "publish");
+    return { updates: [], publish: unit, check, ageLimits, abi1Recipes: recipes, abi1ConverterSourceCount: converterSourceCount };
   }
 
   /** One indivisible tag-87 producer over the active execution PDA; its CU comes from simulation, never inferred. */
@@ -141,7 +143,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       return conv.map((r, j) => width(r, state.converter!.sources[j]!.descriptor.externalWidth));
     })();
     assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability,
-      recipes: [...state.components.map((c) => c.descriptor), ...(state.converter?.sources.map((c) => c.descriptor) ?? [])] });
+      recipes: [...state.components.map((c) => c.descriptor), ...(state.converter?.sources.map((c) => c.descriptor) ?? [])],
+      action: "publish", converterSourceCount: state.converter?.sources.length ?? 0 });
     const tag87 = (next: bigint, fee: bigint) => buildMimirFusedCompositeRefreshInstruction({ programId: address(program.toBase58()), payer: args.payer,
       compositeSnapshot: address(csnap.toBase58()), compositeConfig, registry: address(pda("mimir_registry", [0, 0]).toBase58()),
       adminConfig: address(adminKey.toBase58()), feeVault: address(pda("feed_fee_vault", cid).toBase58()),
@@ -157,7 +160,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       throw new MimirCompositeSamplingRequiredError([tag87(prev, 0n)], sampled);
     }
     return { updates: [], publish: { instructions: [tag87(prev + 1n, admin.compositeRefreshFeeLamports)] }, check, ageLimits,
-      abi1Recipes: state.layout.descriptors };
+      abi1Recipes: state.layout.descriptors, abi1ConverterSourceCount: state.converterSourceCount };
   }
 
   /** Existing CFC cutover: the same complete tag-88 API as fresh creation; no migration mode, no lazy initialization. */
@@ -174,7 +177,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       return conv;
     })();
     const layout = mimirCompositeExecutionLayout(components.map((r) => r.recipe), converter.map((r) => r.recipe));
-    assertMimirAbi1Capable({ cluster: profile.cluster, programId, capability: args.abi1Capability, recipes: [...components, ...converter].map((r) => r.recipe) });
+    assertMimirAbi1Capable({ cluster: profile.cluster, programId, capability: args.abi1Capability, recipes: [...components, ...converter].map((r) => r.recipe),
+      action: "init", converterSourceCount: converter.length });
     const instructions = buildMimirInitFusedCompositeClosure({ programId, payer: args.payer, execution: address(execution.toBase58()), compositeConfig,
       registry: address(pda("mimir_registry", [0, 0]).toBase58()), compositeFeedId: cid, layout,
       witnesses: [...components, ...converter].map((r) => r.witness),
@@ -198,7 +202,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     /** Sample-only tag 89 (`new=previous`): advances private temporal rows while a module is still maturing. */
     classicSample: async (feedConfig: Address) => {
       const s = session({ kind: "classic", feedConfig });
-      return s.classicUnit((await s.classicCheck(feedConfig)).feedId, "sample");
+      return (await s.classicUnit((await s.classicCheck(feedConfig)).feedId, "sample")).unit;
     },
     compositeInitializer: (compositeConfig: Address) => forConnection(mimirPlanSession(args.connection, { programId: program, commitment,
       key: `composite-init:${compositeConfig}` })).compositeInitializer(compositeConfig),

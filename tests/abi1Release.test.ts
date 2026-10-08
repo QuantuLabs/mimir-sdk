@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Address } from "@solana/kit";
 import {
-  admitMimirTxV1Packet, coladaCompositeWitnessA2, mimirClassicCellSignature, mimirCompositeCellSignature, mimirInstructionsSha256, mimirSortedJsonSha256, observeMimirAbi1Deployment, preflightColadaCreationA2,
+  admitMimirTxV1Packet, coladaCompositeWitnessA2, mimirClassicCellSignature, mimirRecipeTupleKey, verifyMimirCuEvidenceA2, mimirCompositeCellSignature, mimirInstructionsSha256, mimirSortedJsonSha256, observeMimirAbi1Deployment, preflightColadaCreationA2,
   prepareMimirStandalonePublication, verifyMimirAbi1Capability, type ColadaRealBuilderPayloadA2, type MimirCapabilityManifestV1,
 } from "../src/beta/abi1Release.js";
 import {
@@ -42,12 +42,16 @@ const manifestBase = (): MimirCapabilityManifestV1 => ({
     classicExecutionMagic: "MIMIRCLX", classicExecutionSeed: "classic_execution", classicHeaderLength: 384, classicProofLength: 256, classicRowLength: 944 },
   limits: { staticKeys: 64, targetMaxKeys: 54, bytes: 4096, outerInstructions: 64, cu: 1_400_000, reallocGrowth: 10_240 },
   recipes: [{ adapterType: 2, adapterVersion: 0, mode: 6, temporalKind: 0, externalWidth: 4, bindingWidth: 4, accountsBindingVersion: 1, bindingVariant: 0,
-    clusterEnabled: true, exactElfCellId: "fused-phones-init" }],
+    clusterEnabled: true, exactElfCells: { init: "fused-phones-init", publish: "synthetic-n2-publish" } }],
   coladaBudget: { schema: "colada-mimir-real-builder-a2-v1", sha256: "" },
   bank: { runnerSha256: "1".repeat(64), candidateElfSha256: elfSha, cells: [
-    { id: "fused-phones-init", fixtureSha256: PHONES_INIT_FIXTURE_SHA, action: "init", recipe: "cpmm-spot", sourceCount: 3, converter: false,
+    { id: "fused-phones-init", fixtureSha256: PHONES_INIT_FIXTURE_SHA, action: "init", recipe: mimirRecipeTupleKey(cpmm), sourceCount: 3, converter: false,
       keys: 26, bytes: 1_973, instructions: 2, signers: 1, freeKeys: 38, cuBefore: null, cuAfter: 97_048, outputSha256: PHONES_POST_SEAL_SHA,
       status: "measured", instructionsSha256: PHONES_INIT_IXS_SHA },
+    // Gate-logic fixture only (not release evidence): an N2 publish cell so D3 exercises the per-action, per-shape match.
+    { id: "synthetic-n2-publish", fixtureSha256: "4".repeat(64), action: "publish", recipe: mimirRecipeTupleKey(cpmm), sourceCount: 2, converter: false,
+      keys: 30, bytes: 1_000, instructions: 1, signers: 1, freeKeys: 34, cuBefore: null, cuAfter: 82_258, outputSha256: "5".repeat(64),
+      status: "measured", instructionsSha256: "c".repeat(64) },
     // Unmeasured shapes stay OPEN; this one only exercises the refusal of a non-measured cell.
     { id: "modelled", fixtureSha256: "6".repeat(64), action: "publish", recipe: "dlmm", sourceCount: 5, converter: true, keys: 66, bytes: 0,
       instructions: 1, signers: 1, freeKeys: -2, cuBefore: null, cuAfter: 100_000, outputSha256: "7".repeat(64), status: "model", instructionsSha256: "d".repeat(64) }] },
@@ -80,7 +84,7 @@ const manifest = { ...manifestBase(), coladaBudget: { ...manifestBase().coladaBu
 const manifestSha = await mimirSortedJsonSha256(manifest);
 const verify = (m: MimirCapabilityManifestV1 = manifest, extra: Partial<Parameters<typeof verifyMimirAbi1Capability>[0]> = {}) =>
   verifyMimirAbi1Capability({ manifest: m, expectedManifestSha256: extra.expectedManifestSha256 ?? (m === manifest ? manifestSha : ""), observed,
-    coladaContractSha256: contractSha, recipes: [cpmm], ...extra });
+    coladaContractSha256: contractSha, recipes: [cpmm, cpmm, cpmm], packet: { action: "init", converterSourceCount: 0 }, ...extra });
 const capability = await verify();
 assert.equal(capability.manifestSha256, manifestSha);
 // Every identity/frozen-field mismatch fails closed.
@@ -89,7 +93,12 @@ for (const [label, patch] of [
   ["tags", { tags: { ...manifest.tags, fusedComposite: 65 } }], ["removed", { removedTags: [65, 66] }], ["state", { state: { ...manifest.state, lazyInit: true } }],
   ["limits", { limits: { ...manifest.limits, staticKeys: 65 } }], ["frame", { frameGate: { ...manifest.frameGate, passed: false } }],
   ["bank elf", { bank: { ...manifest.bank, candidateElfSha256: "e".repeat(64) } }],
-  ["recipe cell", { recipes: [{ ...manifest.recipes[0]!, exactElfCellId: "modelled" }] }],
+  ["recipe cell", { recipes: [{ ...manifest.recipes[0]!, exactElfCells: { init: "modelled" } }] }],
+  ["no init cell", { recipes: [{ ...manifest.recipes[0]!, exactElfCells: { publish: "synthetic-n2-publish" } }] }],
+  ["binding variant", { recipes: [{ ...manifest.recipes[0]!, bindingVariant: 1 }] }],
+  ...([["action", { action: "publish" }], ["recipe tuple", { recipe: "2.0.m6.k0.E4.K4.b1.v1" }], ["source count", { sourceCount: 2 }],
+    ["converter", { converter: true }], ["fixture", { fixtureSha256: "" }], ["output", { outputSha256: "x" }], ["cu", { cuAfter: null }]] as const)
+    .map(([label, cell]) => [`cell ${label}`, { bank: { ...manifest.bank, cells: manifest.bank.cells.map((c) => c.id === "fused-phones-init" ? { ...c, ...cell } : c) } }] as const),
   ["recipe disabled", { recipes: [{ ...manifest.recipes[0]!, clusterEnabled: false }] }],
 ] as const) {
   const m = { ...manifest, ...patch } as MimirCapabilityManifestV1;
@@ -101,11 +110,17 @@ await throwsCode(verify(manifest, { expectedManifestSha256: "0".repeat(64) }), /
 {
   const { assertMimirAbi1Capable } = await import("../src/beta/abi1Release.js");
   const dlmm = deriveMimirFusedRecipe({ role: "component", adapterType: 3, adapterVersion: 0, externalWidth: 6, minSlotGap: 1, accountsBindingVersion: 1 });
-  assert.doesNotThrow(() => assertMimirAbi1Capable({ cluster: "localnet", programId: PROGRAM, recipes: [dlmm] }));
-  assert.doesNotThrow(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, capability, recipes: [cpmm] }));
-  assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, recipes: [cpmm] }), /no verified capability/);
-  assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: key(5), capability, recipes: [cpmm] }), /no verified capability/);
-  assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, capability, recipes: [dlmm] }), /recipe 3\/0\/mode0\/E6/);
+  const init = { action: "init", converterSourceCount: 0 } as const;
+  assert.doesNotThrow(() => assertMimirAbi1Capable({ cluster: "localnet", programId: PROGRAM, recipes: [dlmm], ...init }));
+  assert.doesNotThrow(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, capability, recipes: [cpmm, cpmm, cpmm], ...init }));
+  assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, recipes: [cpmm, cpmm, cpmm], ...init }), /no verified capability/);
+  assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: key(5), capability, recipes: [cpmm, cpmm, cpmm], ...init }), /no verified capability/);
+  assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, capability, recipes: [dlmm], ...init }), /recipe 3\/0\/mode0\/E6/);
+  // The PHONES N3 init cell admits neither another action, another source count, nor a converter shape.
+  for (const packet of [{ action: "publish", converterSourceCount: 0 }, { action: "fresh-creation", converterSourceCount: 0 }, { action: "init", converterSourceCount: 1 }] as const) {
+    assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, capability, recipes: [cpmm, cpmm, cpmm], ...packet }), /no measured/);
+  }
+  assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, capability, recipes: [cpmm, cpmm], ...init }), /no measured init cell/);
 }
 await throwsCode(verify(manifest, { coladaContractSha256: "0".repeat(64) }), /Colada budget/);
 
@@ -184,6 +199,25 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
   await throwsCode(preflightColadaCreationA2({ contract: banked.contract, pinnedContractSha256: contractSha, cell: cellId }), /hash-pinned/);
 }
 
+// Exact-packet CU evidence: a simulation receipt over the exact compiled message, or a cell whose action, instruction hash and census match.
+{
+  const { compileMimirBetaTransactionV1 } = await import("../src/beta/transactionV1.js");
+  const blockhash = "11111111111111111111111111111111";
+  const compiled = await compileMimirBetaTransactionV1({ feePayer: phonesInit.payer, recentBlockhash: blockhash, lastValidBlockHeight: 0n, instructions: phonesInitIxs });
+  const sim = { recentBlockhash: blockhash, serializedMessageBase64: (await import("../src/beta/bytes.js")).base64(compiled.serializedMessage), unitsConsumed: 97_048, err: null };
+  const cu = (evidence: Parameters<typeof verifyMimirCuEvidenceA2>[0]["evidence"], over: Partial<Parameters<typeof verifyMimirCuEvidenceA2>[0]> = {}) =>
+    verifyMimirCuEvidenceA2({ capability, action: "init", payer: phonesInit.payer, instructions: phonesInitIxs, evidence, ...over });
+  assert.equal(await cu({ simulation: sim }), 97_048);
+  assert.equal(await cu({ cellId: "fused-phones-init" }), 97_048);
+  const otherIxs = [{ ...phonesInitIxs[0]!, data: Uint8Array.from(phonesInitIxs[0]!.data, (b, i) => i === 3 ? b ^ 1 : b) }, ...phonesInitIxs.slice(1)];
+  for (const [label, value] of [["no evidence", await cu(null)], ["sim payer", await cu({ simulation: sim }, { payer: key(77) })],
+    ["sim instructions", await cu({ simulation: sim }, { instructions: otherIxs })], ["sim fee config", await cu({ simulation: { ...sim, priorityFeeLamports: 50_000n } })],
+    ["sim err", await cu({ simulation: { ...sim, err: { InstructionError: [0, "x"] } as never } })], ["sim units", await cu({ simulation: { ...sim, unitsConsumed: 0 } })],
+    ["cell action", await cu({ cellId: "fused-phones-init" }, { action: "publish" })], ["cell instructions", await cu({ cellId: "fused-phones-init" }, { instructions: otherIxs })],
+    ["cell payer census", await cu({ cellId: "fused-phones-init" }, { payer: key(77) })], ["cell model", await cu({ cellId: "modelled" })],
+    ["cell unknown", await cu({ cellId: "nope" })]] as const) assert.equal(value, null, label);
+}
+
 // D3: direct flattened publication, one compile + one simulation; never the consumer planner; mainnet disabled.
 {
   const group = { updates: [{ instructions: [{ programAddress: PROGRAM, accounts: [{ address: roles.payer, isSigner: true, isWritable: true }], data: Uint8Array.of(89) }] }],
@@ -195,6 +229,11 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
     capability, recipes: [cpmm, cpmm], simulate: async () => { sims += 1; return { err: null, unitsConsumed: 82_258n }; } };
   const published = await prepareMimirStandalonePublication(args);
   assert.deepEqual([builds, sims, published.unitsConsumed], [1, 1, 82_258n]);
+  {
+    const initOnly = { ...manifest, recipes: [{ ...manifest.recipes[0]!, exactElfCells: { init: "fused-phones-init" } }] };
+    const initCapability = await verify(initOnly, { expectedManifestSha256: await mimirSortedJsonSha256(initOnly) });
+    await throwsCode(prepareMimirStandalonePublication({ ...args, capability: initCapability }), /no measured publish cell/);
+  }
   assert.deepEqual(published.transaction.instructions.map((i: MimirBetaInstruction) => i.data[0]), [89, 87]);
   await throwsCode(prepareMimirStandalonePublication({ ...args, cluster: "mainnet-beta" }), /disabled on mainnet/);
   await throwsCode(prepareMimirStandalonePublication({ ...args, capability: undefined }), /capability/);

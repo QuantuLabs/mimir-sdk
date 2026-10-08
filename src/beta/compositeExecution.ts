@@ -85,6 +85,13 @@ const RECIPES: readonly (readonly [number, readonly number[], MimirFusedRecipeMo
 const convOk = (conv: Conv, converterRow: boolean, pointOk = !converterRow) =>
   conv === "any" || (conv === "point" ? pointOk : (conv === "only") === converterRow);
 
+/** Binding variant of a sealed descriptor's frozen recipe arm (role does not change the variant). */
+export function mimirFusedRecipeBindingVariant(d: Pick<MimirFusedRecipe, "adapterType" | "adapterVersion" | "mode" | "externalWidth" | "temporalKind">): 0 | 1 {
+  const row = RECIPES.find(([t, vs, mode, e, kinds]) => t === d.adapterType && vs.includes(d.adapterVersion) && mode === d.mode &&
+    e === d.externalWidth && (kinds as readonly number[]).includes(d.temporalKind));
+  return row ? row[6] : reject(`UnsupportedCompositeExecutionRecipe: adapter ${d.adapterType} v${d.adapterVersion} mode ${d.mode} E=${d.externalWidth}`);
+}
+
 /** Byte-for-byte port of frozen `admitted_recipe`. */
 export function mimirAdmittedRecipe(a: Readonly<{ adapterType: number; adapterVersion: number; accountsBindingVersion: number; mode: number;
   externalWidth: number; temporalKind: number; converterRow: boolean; /** Frozen `point_ok`: a primary row (default: not a converter row). */ pointOk?: boolean }>): MimirAdmittedRecipe {

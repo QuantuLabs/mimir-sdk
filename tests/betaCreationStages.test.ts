@@ -2506,9 +2506,19 @@ assert.equal(activatedDecoded.at(-1)!.data.length, 106 + 8 * 2);
   const init = a.initializer!;
   assert.ok(init.keys > 0 && init.freeKeys === 64 - init.keys && init.bytes! > 0 && init.instructions > 0 && init.rejection === "UNKNOWN_CU");
   assert.deepEqual(a.limitingRoles, init.limitingRoles); assert.ok(a.limitingRoles.length > 0 && COLADA_CASES.includes(a.maxCase));
+  // Initializer CU evidence is a successful simulation receipt over the exact compiled tag-88 packet; a caller number is not evidence.
+  const { compileMimirBetaTransactionV1 } = await import("../src/beta/transactionV1.js");
+  const initIxs = activatedComposite.next!.review.instructions.filter((ix) => fromBase64(ix.dataBase64)[0] === 88)
+    .map((ix) => ({ programAddress: ix.programAddress, accounts: ix.accounts, data: fromBase64(ix.dataBase64) }));
+  const initMessage = await compileMimirBetaTransactionV1({ feePayer: activatedComposite.next!.review.authority, recentBlockhash: "11111111111111111111111111111111",
+    lastValidBlockHeight: 0n, instructions: initIxs });
+  const simulation = { recentBlockhash: "11111111111111111111111111111111", serializedMessageBase64: base64(initMessage.serializedMessage), unitsConsumed: 60_000, err: null };
   const measured = await creationFixture(1, [creator], "composite", addr(9), { successfulCompositeActivation: true, componentCount: 2,
-    simulationCapture: activationFeeSimulation, extraDependencies: { coladaAdmission: { initializerCu: 60_000 } } });
+    simulationCapture: activationFeeSimulation, extraDependencies: { coladaAdmission: { initializerCu: { simulation } } } });
   assert.deepEqual([measured.coladaAdmission!.initializer!.rejection, measured.coladaAdmission!.initializer!.cu], [null, 60_000]);
+  const forged = await creationFixture(1, [creator], "composite", addr(9), { successfulCompositeActivation: true, componentCount: 2,
+    simulationCapture: activationFeeSimulation, extraDependencies: { coladaAdmission: { initializerCu: { simulation: { ...simulation, serializedMessageBase64: base64(new Uint8Array(8)) } } } } });
+  assert.deepEqual([forged.coladaAdmission!.initializer!.rejection, forged.coladaAdmission!.initializer!.cu], ["UNKNOWN_CU", null]);
   assert.equal(a.witness, activatedComposite.next!.review.instructions.find((ix) => fromBase64(ix.dataBase64)[0] === 88 && fromBase64(ix.dataBase64)[1] === 2)!
     .accounts[5]!.address, "no converter: the five-role witness is component SourceConfig0 (first SEAL row)");
   assert.ok(a.freshCreation!.keys > 0 && a.freshCreation!.rejection === "UNKNOWN_CU" && a.reasons.includes("UNKNOWN_CU") && !a.admitted);

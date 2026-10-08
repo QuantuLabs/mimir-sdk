@@ -1,6 +1,6 @@
 import type { Address } from "@solana/kit";
 import { base64, bytesAddress, hex, sha256, utf8 } from "./bytes.js";
-import { MIMIR_COMPOSITE_EXECUTION, MIMIR_FUSED_COMPOSITE_TAG, MIMIR_INIT_FUSED_COMPOSITE_TAG, MIMIR_REMOVED_COMPOSITE_TAGS,
+import { MIMIR_COMPOSITE_EXECUTION, MIMIR_FUSED_COMPOSITE_TAG, mimirFusedRecipeBindingVariant, MIMIR_INIT_FUSED_COMPOSITE_TAG, MIMIR_REMOVED_COMPOSITE_TAGS,
   type MimirFusedRecipe } from "./compositeExecution.js";
 import { MIMIR_DELETED_CLASSIC_TAGS, MIMIR_FUSED_CLASSIC_TAG, MIMIR_INIT_FUSED_CLASSIC_TAG } from "./classicExecution.js";
 import { MimirBetaError, betaError } from "./errors.js";
@@ -30,7 +30,15 @@ export interface MimirBankCellV1 {
 export interface MimirRecipeCapabilityV1 {
   readonly adapterType: number; readonly adapterVersion: number; readonly mode: number; readonly temporalKind: number; readonly externalWidth: number;
   readonly bindingWidth: number; readonly accountsBindingVersion: number; readonly bindingVariant: number; readonly clusterEnabled: boolean;
-  readonly exactElfCellId: string;
+  /** Measured exact-ELF bank cell per action; an action without one stays disabled. */
+  readonly exactElfCells: Readonly<Partial<Record<MimirCapabilityActionV1, string>>>;
+}
+/** Packet kinds a bank cell is measured for: the execution initializer, the fresh-creation packet, and the recurring publication. */
+export type MimirCapabilityActionV1 = "init" | "fresh-creation" | "publish";
+/** Canonical recipe tuple a bank cell is banked under: family/version/mode/kind/E/K/binding version/variant. */
+export function mimirRecipeTupleKey(r: MimirFusedRecipe): string {
+  return `${r.adapterType}.${r.adapterVersion}.m${r.mode}.k${r.temporalKind}.E${r.externalWidth}.K${r.bindingWidth}.b${r.accountsBindingVersion}` +
+    `.v${mimirFusedRecipeBindingVariant(r)}`;
 }
 /** `mimir-capability-manifest-v1` (§10). */
 export interface MimirCapabilityManifestV1 {
@@ -88,7 +96,7 @@ export async function observeMimirAbi1Deployment(args: Readonly<{ programId: Add
  */
 export async function verifyMimirAbi1Capability(args: Readonly<{
   manifest: MimirCapabilityManifestV1; expectedManifestSha256: string; observed: MimirAbi1DeploymentObservation;
-  coladaContractSha256?: string; recipes?: readonly MimirFusedRecipe[];
+  coladaContractSha256?: string; recipes?: readonly MimirFusedRecipe[]; packet?: MimirCapabilityPacketV1;
 }>): Promise<MimirAbi1Capability> {
   const m = args.manifest;
   const manifestSha256 = await mimirSortedJsonSha256(m);
@@ -103,24 +111,39 @@ export async function verifyMimirAbi1Capability(args: Readonly<{
   if (m.frameGate.passed !== true) mismatch("frame gate");
   if (args.coladaContractSha256 !== undefined && m.coladaBudget.sha256 !== args.coladaContractSha256) mismatch("Colada budget contract hash");
   const capability = { manifest: m, manifestSha256, cells: new Map(m.bank.cells.map((c) => [c.id, c])) };
-  assertMimirAbi1RecipesCapable(capability, args.recipes ?? []);
+  if (args.recipes?.length) assertMimirAbi1RecipesCapable(capability, args.recipes, args.packet ?? { action: "publish", converterSourceCount: 0 });
   return capability;
 }
 
-/** Every fused recipe must be cluster-enabled with a measured exact-ELF bank cell; anything else fails closed. */
-export function assertMimirAbi1RecipesCapable(capability: MimirAbi1Capability, recipes: readonly MimirFusedRecipe[]): void {
+/** The packet a recipe set is enabled for: its action and converter width (the source count is the recipe count). */
+export interface MimirCapabilityPacketV1 { readonly action: MimirCapabilityActionV1; readonly converterSourceCount: number }
+
+const HEX32 = /^[0-9a-f]{64}$/;
+/**
+ * Every fused recipe must be cluster-enabled (full tuple, binding variant included) with a measured exact-ELF bank cell for this
+ * action whose recipe tuple, source count and converter shape are this packet's, with fixture/output/instruction hashes recorded.
+ */
+export function assertMimirAbi1RecipesCapable(capability: MimirAbi1Capability, recipes: readonly MimirFusedRecipe[], packet: MimirCapabilityPacketV1): void {
   for (const r of recipes) {
+    const variant = mimirFusedRecipeBindingVariant(r);
     const cap = capability.manifest.recipes.find((x) => x.adapterType === r.adapterType && x.adapterVersion === r.adapterVersion && x.mode === r.mode &&
-      x.temporalKind === r.temporalKind && x.externalWidth === r.externalWidth && x.bindingWidth === r.bindingWidth && x.accountsBindingVersion === r.accountsBindingVersion);
-    if (!cap?.clusterEnabled || capability.cells.get(cap.exactElfCellId)?.status !== "measured") mismatch(`recipe ${r.adapterType}/${r.adapterVersion}/mode${r.mode}/E${r.externalWidth}`);
+      x.temporalKind === r.temporalKind && x.externalWidth === r.externalWidth && x.bindingWidth === r.bindingWidth &&
+      x.accountsBindingVersion === r.accountsBindingVersion && x.bindingVariant === variant);
+    const cell = cap?.clusterEnabled ? capability.cells.get(cap.exactElfCells[packet.action] ?? "") : undefined;
+    if (!cell || cell.status !== "measured" || cell.cuAfter === null || cell.action !== packet.action || cell.recipe !== mimirRecipeTupleKey(r) ||
+        cell.sourceCount !== recipes.length || cell.converter !== packet.converterSourceCount > 0 ||
+        ![cell.fixtureSha256, cell.outputSha256, cell.instructionsSha256].every((h) => HEX32.test(h))) {
+      mismatch(`recipe ${r.adapterType}/${r.adapterVersion}/mode${r.mode}/E${r.externalWidth} has no measured ${packet.action} cell for this packet`);
+    }
   }
 }
 
-/** Devnet/mainnet tag-87/88 producers require a verified capability for this program; localnet stays open. */
-export function assertMimirAbi1Capable(args: Readonly<{ cluster: string; programId: Address; capability?: MimirAbi1Capability; recipes: readonly MimirFusedRecipe[] }>): void {
+/** Devnet/mainnet tag-87/88/89/90 producers require a verified capability for this program and packet; localnet stays open. */
+export function assertMimirAbi1Capable(args: Readonly<{ cluster: string; programId: Address; capability?: MimirAbi1Capability;
+  recipes: readonly MimirFusedRecipe[] } & MimirCapabilityPacketV1>): void {
   if (args.cluster === "localnet") return;
   if (!args.capability || args.capability.manifest.programId !== args.programId) mismatch("no verified capability manifest for this program");
-  assertMimirAbi1RecipesCapable(args.capability!, args.recipes);
+  assertMimirAbi1RecipesCapable(args.capability!, args.recipes, { action: args.action, converterSourceCount: args.converterSourceCount });
 }
 
 /**
@@ -132,8 +155,8 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
   buildRefreshGroup: (target: MimirRefreshTarget) => Promise<MimirRefreshGroup>;
   recentBlockhash: Readonly<{ blockhash: string; lastValidBlockHeight: bigint }>;
   capability?: MimirAbi1Capability; priorityFeeLamports?: bigint;
-  /** Exact fused recipes of the tag-87/88 rows being published (the canonical builder reports them on the group). */
-  recipes?: readonly MimirFusedRecipe[];
+  /** Exact fused recipes of the tag-87/88/89/90 rows being published (the canonical builder reports them on the group). */
+  recipes?: readonly MimirFusedRecipe[]; converterSourceCount?: number;
   simulate?: (wireTransactionBase64: string) => Promise<Readonly<{ err: unknown; unitsConsumed?: bigint | number }>>;
 }>): Promise<Readonly<{ transaction: MimirBetaUnsignedTransaction; check: MimirRefreshGroup["check"]; unitsConsumed: bigint | null }>> {
   if (args.cluster === "mainnet-beta") betaError("INVALID_ARGUMENT", "standalone publication is disabled on mainnet for this release");
@@ -142,10 +165,13 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
   if (!group.publish.instructions.length || instructions.some((ix) => ix.programAddress !== args.programId)) {
     betaError("PROGRAM_ABI_MISMATCH", "standalone publication group is empty or targets another program");
   }
-  if (instructions.some((ix) => ix.data[0] === MIMIR_FUSED_COMPOSITE_TAG || ix.data[0] === MIMIR_INIT_FUSED_COMPOSITE_TAG)) {
+  const fusedTags: readonly number[] = [MIMIR_FUSED_COMPOSITE_TAG, MIMIR_INIT_FUSED_COMPOSITE_TAG, MIMIR_FUSED_CLASSIC_TAG, MIMIR_INIT_FUSED_CLASSIC_TAG];
+  if (instructions.some((ix) => fusedTags.includes(ix.data[0]!))) {
     const recipes = args.recipes ?? group.abi1Recipes;
-    if (args.cluster !== "localnet" && !recipes) mismatch("tag 87/88 publication requires the exact recipes of its rows");
-    assertMimirAbi1Capable({ cluster: args.cluster, programId: args.programId, ...(args.capability ? { capability: args.capability } : {}), recipes: recipes ?? [] });
+    if (args.cluster !== "localnet" && !recipes) mismatch("tag 87/88/89/90 publication requires the exact recipes of its rows");
+    const init = instructions.some((ix) => ix.data[0] === MIMIR_INIT_FUSED_COMPOSITE_TAG || ix.data[0] === MIMIR_INIT_FUSED_CLASSIC_TAG);
+    assertMimirAbi1Capable({ cluster: args.cluster, programId: args.programId, ...(args.capability ? { capability: args.capability } : {}), recipes: recipes ?? [],
+      action: init ? "init" : "publish", converterSourceCount: args.converterSourceCount ?? group.abi1ConverterSourceCount ?? 0 });
   }
   const transaction = await compileMimirBetaTransactionV1({ feePayer: args.payer, recentBlockhash: args.recentBlockhash.blockhash,
     lastValidBlockHeight: args.recentBlockhash.lastValidBlockHeight, instructions,
@@ -176,15 +202,28 @@ export interface ColadaPacketCensusV1 {
 }
 
 /**
- * Exact-packet CU evidence: a successful simulation receipt over these exact instructions, or a measured manifest cell whose action,
- * instruction-set hash and census all match them. Anything else is `UNKNOWN_CU`.
+ * Exact-packet CU evidence: a successful simulation receipt over the exact compiled TxV1 message (payer, instructions, blockhash, config),
+ * or a measured bank cell for this action whose instruction hash and census are this packet's. Anything else is `UNKNOWN_CU`.
  */
-export type MimirCuEvidenceV1 = Readonly<{ cellId: string }> |
-  Readonly<{ simulation: Readonly<{ instructionsSha256: string; unitsConsumed: number; err: null }> }>;
-/** A Mimir packet half: its instructions and its exact-ELF CU evidence. */
-export interface MimirAdmissionProducerV1 {
-  readonly instructions: readonly MimirBetaInstruction[];
-  readonly cu: MimirCuEvidenceV1 | null;
+export type MimirCuEvidenceA2 = Readonly<{ cellId: string }> | Readonly<{ simulation: Readonly<{
+  recentBlockhash: string; priorityFeeLamports?: bigint; serializedMessageBase64: string; unitsConsumed: number; err: null }> }>;
+
+export async function verifyMimirCuEvidenceA2(args: Readonly<{ capability?: MimirAbi1Capability; action: MimirCapabilityActionV1; payer: Address;
+  instructions: readonly MimirBetaInstruction[]; evidence?: MimirCuEvidenceA2 | null }>): Promise<number | null> {
+  const e = args.evidence;
+  if (!e) return null;
+  if ("simulation" in e) {
+    const sim = e.simulation;
+    if (sim.err !== null || !Number.isSafeInteger(sim.unitsConsumed) || sim.unitsConsumed <= 0) return null;
+    const compiled = await compileMimirBetaTransactionV1({ feePayer: args.payer, recentBlockhash: sim.recentBlockhash, lastValidBlockHeight: 0n,
+      instructions: args.instructions, ...(sim.priorityFeeLamports !== undefined ? { priorityFeeLamports: sim.priorityFeeLamports } : {}) });
+    return base64(compiled.serializedMessage) === sim.serializedMessageBase64 ? sim.unitsConsumed : null;
+  }
+  const cell = args.capability?.cells.get(e.cellId);
+  if (cell?.status !== "measured" || cell.cuAfter === null || cell.action !== args.action ||
+      cell.instructionsSha256 !== await mimirInstructionsSha256(args.instructions)) return null;
+  const own = await census(args.payer, args.instructions, cell.cuAfter);
+  return own.keys === cell.keys && own.bytes === cell.bytes && own.instructions === cell.instructions && own.signatures === cell.signers ? cell.cuAfter : null;
 }
 /** Canonical hash of an instruction list (program, ordered metas with privileges, data): what CU evidence is bound to. */
 export const mimirInstructionsSha256 = (instructions: readonly MimirBetaInstruction[]) => mimirSortedJsonSha256(instructions.map((ix) => ({
@@ -293,8 +332,9 @@ export function coladaCompositeWitnessA2(components: readonly Readonly<{ sourceC
 
 /** Colada A2 contract inputs for prepared creations; the SDK supplies the cell and initializer packet. */
 export interface ColadaCreationAdmissionInputsA2 {
-  readonly contract?: ColadaRealBuilderContractA2; readonly pinnedContractSha256?: string; readonly initializerCu?: number | null;
-  readonly freshCreationCu?: number | null;
+  readonly contract?: ColadaRealBuilderContractA2; readonly pinnedContractSha256?: string;
+  /** Exact-packet CU evidence for the initializer and fresh-creation setup views; absent or unverifiable is `UNKNOWN_CU`. */
+  readonly initializerCu?: MimirCuEvidenceA2; readonly freshCreationCu?: MimirCuEvidenceA2;
 }
 
 export interface ColadaCaseResultA2 extends ColadaPacketCensusV1 { readonly case: ColadaCaseV1; readonly ownerTargetMet: boolean }

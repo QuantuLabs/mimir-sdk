@@ -126,8 +126,9 @@ export interface MimirRefreshGroup {
   readonly check: Omit<MimirPublishCheck, "maxAgeSlots">;
   /** From the feed/composite config: max_snapshot_age_slots, and for composites max_component_snapshot_age_slots. */
   readonly ageLimits?: Readonly<{ maxSnapshotAgeSlots: number; maxComponentSnapshotAgeSlots?: number; maxSourceActivityAgeSlots?: number }>;
-  /** Exact fused recipes of a tag-87 publish group, for ABI-1 capability checks. */
+  /** Exact fused recipes of a tag-87/89 publish group and its converter width, for ABI-1 capability checks. */
   readonly abi1Recipes?: readonly MimirFusedRecipe[];
+  readonly abi1ConverterSourceCount?: number;
 }
 
 /** An account the caller already read at `slot`; entries older than the newest slot given are ignored. */
