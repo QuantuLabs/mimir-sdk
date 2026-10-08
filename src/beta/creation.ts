@@ -1,4 +1,4 @@
-import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./abi1Release.js";
+import { assertMimirAbi1Capable, mimirCompositeCellSignature, preflightColadaCreationA2, type ColadaCreationAdmissionInputsA2, type MimirAbi1Capability } from "./abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirCompositeExecutionAddress,
   mimirCompositeExecutionLayout, mimirFusedRecipeNeedsWarmup, mimirFusedRowFromTag77 } from "./compositeExecution.js";
 import { findFreeMimirBetaFeedVariant, isMimirBetaVariantOccupied } from "./pairFeeds.js";
@@ -215,6 +215,8 @@ interface CreationDependencies {
   readonly identity: Mimir8004IdentityAdapter;
   /** Verified ABI-1 capability; required off localnet before any tag-87/88 producer is prepared. */
   readonly abi1Capability?: MimirAbi1Capability;
+  /** Colada A2 contract; every prepared fused Composite creation carries `coladaAdmission` (fails closed without it). */
+  readonly coladaAdmission?: ColadaCreationAdmissionInputsA2;
 }
 
 interface GlobalContext {
@@ -2148,6 +2150,11 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   const fusedComposite: MimirBetaFusedCompositeCreation = { execution, executionLength: layout.exactLength, growCount: layout.growCount,
     freshCreationAtomic: !temporalWarmupRequired, temporalWarmupRequired,
     warmupPublication: temporalWarmupRequired ? { kind: "permissionless-tag87", compositeConfig: encoded.configAddress } : null };
+  const admissionInputs = dependencies.coladaAdmission ?? {};
+  const coladaAdmission = await preflightColadaCreationA2({ ...admissionInputs,
+    cell: mimirCompositeCellSignature(layout.descriptors, componentRows.length),
+    initializer: { payer: args.authority, instructions: initializer, cu: admissionInputs.initializerCu ?? null } });
+  const attached = { fusedComposite, coladaAdmission };
   const draftSteps = stepsFromIds(args.authority, [{ id: "composite:activate", stage: "mimir-create",
     signers: finalProbe.requiredSigners.slice(1), writes: [] }]);
   const draftPayload = { schema: "mimir-beta-draft", version: 1, kind: "composite", deployment: dependencies.deployment,
@@ -2171,7 +2178,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     feedId: encoded.feedId, feed: encoded.configAddress, identityAsset: args.identity.asset, ticker: args.ticker, displayName, steps };
   const step = steps.find((candidate) => candidate.stepId === reconciliation.nextStepId) ?? null;
   if (!step || reconciliation.action !== "review-next-step" && reconciliation.action !== "retry-once") {
-    return { ...preparedBase({ draft, selectedPools, plan, reconciliation, next: null }), fusedComposite };
+    return { ...preparedBase({ draft, selectedPools, plan, reconciliation, next: null }), ...attached };
   }
   const rootFundingSpecs = (outerInstructionIndex: number): readonly ExpectedTransitionSpec[] => rootOneCharFunding
     ? [oneCharAllowanceTransition(rootOneCharFunding, program)] : [
@@ -2233,5 +2240,5 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
       assets: componentActivationAccounts.map(({ asset, owner }) => ({ address: asset, owner })) } });
   assertRetryReviewBinding({ action: reconciliation.action, receipts: args.receipts ?? [], next });
   const reviewedPlan = { ...plan, steps: plan.steps.map((candidate) => candidate.stepId === next.step.stepId ? next.step : candidate) };
-  return { ...preparedBase({ draft, selectedPools, plan: reviewedPlan, reconciliation, next }), fusedComposite };
+  return { ...preparedBase({ draft, selectedPools, plan: reviewedPlan, reconciliation, next }), ...attached };
 }

@@ -1,4 +1,4 @@
-import type { MimirAbi1Capability } from "./abi1Release.js";
+import type { ColadaCreationAdmissionInputsA2, MimirAbi1Capability } from "./abi1Release.js";
 import { address, type Address } from "@solana/kit";
 import {
   validateMimirBetaDeployment,
@@ -71,6 +71,8 @@ export interface CreateMimirBetaClientArgs {
   readonly identity: Mimir8004IdentityAdapter;
   /** Verified ABI-1 capability (`verifyMimirAbi1Capability`); required off localnet for composite creation. */
   readonly abi1Capability?: MimirAbi1Capability;
+  /** Colada contract inputs; prepared Composite creations then carry `coladaAdmission`. */
+  readonly coladaAdmission?: ColadaCreationAdmissionInputsA2;
 }
 
 export interface MimirBetaClient {
@@ -122,7 +124,8 @@ export function createMimirBetaClient(args: CreateMimirBetaClientArgs): MimirBet
     if (args.identity[key] !== deployment[key]) betaError("INVALID_ARGUMENT", "identity adapter deployment mismatch");
   }
   const dependencies = Object.freeze({ deployment, rpc: args.rpc, discovery: args.discovery, identity: args.identity,
-    ...(args.abi1Capability ? { abi1Capability: args.abi1Capability } : {}) });
+    ...(args.abi1Capability ? { abi1Capability: args.abi1Capability } : {}),
+    ...(args.coladaAdmission ? { coladaAdmission: args.coladaAdmission } : {}) });
   let featureProof: Promise<void> | undefined;
   const requireFeature = (): Promise<void> => featureProof ??= proveTransactionV1Feature(args.rpc);
   const client: MimirBetaClient = {

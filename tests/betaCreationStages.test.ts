@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { COLADA_CASES_V1 as COLADA_CASES } from "../src/beta/abi1Release.js";
 import { compositeExecutionImageFromSeal } from "./fixtures/compositeExecutionImage.js";
 import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaSampledSnapshotInstruction, buildMimirBetaMixedPointSnapshotInstruction } from "../src/beta/liveAbi.js";
 import fs from "node:fs";
@@ -596,6 +597,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     reconciliationRpc?: Parameters<typeof observeMimirBetaReceipt>[0]["rpc"];
     configuredCoreOwnerOverride?: Address;
     recoveryIntent?: Readonly<{ ticker?: string; identityAsset?: Address; componentQuantityX64?: bigint }>;
+    extraDependencies?: Readonly<Record<string, unknown>>;
     compositeCreateClassicPool?: unknown;
     occupiedCompositeClassic?: true;
     compositeCreateClassicIndex?: number;
@@ -1464,7 +1466,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     preserveDraftPoolEvidence: resume.preserveDraftPoolEvidence,
     allowCollateralFunding: resume.allowCollateralFunding, estimateFundingCosts: resume.estimateFundingCosts };
   void defaultReconciliationRpc;
-  return prepareMimirBetaCompositeFeed(dependencies as never, compositeArgs);
+  return prepareMimirBetaCompositeFeed({ ...dependencies, ...resume.extraDependencies } as never, compositeArgs);
 }
 
 async function proveSignerVectorLineage(kind: "classic" | "composite", steps: readonly MimirBetaPlanStep[],
@@ -2457,6 +2459,17 @@ assert.ok(!activatedDecoded.some(({ data }) => [65, 66, 67, 68, 69, 70, 71, 72, 
 assert.equal(activatedDecoded.find(({ data }) => data[0] === 81)?.accounts.length, 25, "N2 tag81 carries Treasury plus three metas per component");
 assert.equal(activatedDecoded.find(({ data }) => data[0] === 88 && data[1] === 2)!.data.length, 36 + 301 * 2);
 assert.equal(activatedDecoded.at(-1)!.data.length, 106 + 8 * 2);
+{
+  const a = activatedComposite.coladaAdmission!;
+  assert.deepEqual([a.admitted, a.rejection, a.contractSha256, a.cases.length], [false, "UNKNOWN_CU", null, 4], "no A2 contract: fail closed");
+  assert.match(a.cell, /^composite:N2S0:/);
+  const init = a.initializer!;
+  assert.ok(init.keys > 0 && init.freeKeys === 64 - init.keys && init.bytes! > 0 && init.instructions > 0 && init.rejection === "UNKNOWN_CU");
+  assert.deepEqual(a.limitingRoles, init.limitingRoles); assert.ok(a.limitingRoles.length > 0 && COLADA_CASES.includes(a.maxCase));
+  const measured = await creationFixture(1, [creator], "composite", addr(9), { successfulCompositeActivation: true, componentCount: 2,
+    simulationCapture: activationFeeSimulation, extraDependencies: { coladaAdmission: { initializerCu: 60_000 } } });
+  assert.deepEqual([measured.coladaAdmission!.initializer!.rejection, measured.coladaAdmission!.initializer!.cu], [null, 60_000]);
+}
 assert.deepEqual([activatedComposite.fusedComposite?.freshCreationAtomic, activatedComposite.fusedComposite?.temporalWarmupRequired,
   activatedComposite.fusedComposite?.warmupPublication], [true, false, null]);
 assert.equal(activatedComposite.next!.step.expectedWrites.find(({ address }) => address === activatedComposite.fusedComposite!.execution)?.dataLengthAfter,

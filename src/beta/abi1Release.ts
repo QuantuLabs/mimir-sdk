@@ -259,11 +259,23 @@ export function mimirClassicCellSignature(descriptors: readonly Pick<MimirFusedR
   return `classic:N${n}S${descriptors.length - n}:${descriptors.slice(0, n).map(row).join(",")}|${descriptors.slice(n).map(row).join(",")}`;
 }
 
+/** Composite cell signature: the classic row grammar under a `composite:` prefix. */
+export function mimirCompositeCellSignature(descriptors: Parameters<typeof mimirClassicCellSignature>[0], n: number): string {
+  return `composite:${mimirClassicCellSignature(descriptors, n).slice("classic:".length)}`;
+}
+
+/** Colada A2 contract inputs for prepared creations; the SDK supplies the cell and initializer packet. */
+export interface ColadaCreationAdmissionInputsA2 {
+  readonly contract?: ColadaRealBuilderContractA2; readonly pinnedContractSha256?: string; readonly initializerCu?: number | null;
+}
+
 export interface ColadaCaseResultA2 extends ColadaPacketCensusV1 { readonly case: ColadaCaseV1; readonly ownerTargetMet: boolean }
 export interface ColadaCreationAdmissionA2 {
   readonly admitted: boolean; readonly rejection: ColadaAdmissionRejectionV1 | null; readonly reasons: readonly ColadaAdmissionRejectionV1[];
   readonly cases: readonly ColadaCaseResultA2[]; readonly initializer: MimirTxV1AdmissionV1 | null; readonly ownerTargetMet: boolean;
-  readonly contractSha256: string | null;
+  readonly contractSha256: string | null; readonly cell: string;
+  /** Heaviest Colada case (most keys) and the initializer's limiting roles. */
+  readonly maxCase: ColadaCaseV1; readonly limitingRoles: MimirTxV1AdmissionV1["limitingRoles"];
 }
 
 /**
@@ -289,6 +301,8 @@ export async function preflightColadaCreationA2(args: Readonly<{
   });
   const initializer = args.initializer ? await admitMimirTxV1Packet(args.initializer) : null;
   const reasons = [...new Set([...cases.map((c) => c.rejection), initializer?.rejection ?? null].filter((r): r is ColadaAdmissionRejectionV1 => r !== null))];
-  return { admitted: reasons.length === 0, rejection: reasons[0] ?? null, reasons, cases, initializer,
+  const maxCase = cases.reduce((a, b) => (b.keys > a.keys ? b : a)).case;
+  return { admitted: reasons.length === 0, rejection: reasons[0] ?? null, reasons, cases, initializer, cell: args.cell, maxCase,
+    limitingRoles: initializer?.limitingRoles ?? [],
     ownerTargetMet: cases.every((c) => c.ownerTargetMet) && (initializer?.ownerTargetMet ?? true), contractSha256 };
 }
