@@ -32,7 +32,8 @@ const PHONES_INIT_IXS_SHA = await mimirInstructionsSha256(phonesInitIxs);
 assert.equal(PHONES_INIT_IXS_SHA, "dd07398a7b829bf7d5c738e3419381f8d28e58d680a9b3c8063d35c474205d42");
 const manifestBase = (): MimirCapabilityManifestV1 => ({
   schema: "mimir-capability-manifest-a2-v1", abi: "ABI-1+A2", clusterGenesisHash: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", programId: PROGRAM,
-  programDataAddress: key(900), deploymentSlot: 1234, sourceCommit: FROZEN_SOURCE_COMMIT, elfSha256: elfSha, elfLength: elf.length, sdkVersion: "0.4.0-onetx.1",
+  programDataAddress: key(900), deploymentSlot: 1234, sourceCommit: FROZEN_SOURCE_COMMIT, elfSha256: elfSha, elfLength: elf.length,
+  sdkVersion: (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version,
   sdkTarballSha256: "0".repeat(64), appCommit: "app", indexerCommit: "c980c1d",
   tags: { fusedClassic: 89, initFusedClassic: 90, fusedComposite: 87, initFusedComposite: 88 },
   removedTags: [59, 60, 65, 66, 67, 68, 69, 70, 71, 72, 77, 82, 83],

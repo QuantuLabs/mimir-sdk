@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.0-onetx.4
+
+A2 line (only SDK line going forward) with the N1379 fixes merged and N1380 findings 1, 3, 4, 5, 7, 8 (partial), 11 closed.
+
+- Plans: Merkle-v1/ring-v1 with binding version 0 or 1, synchronous recomputed plan hash and frozen scalars; binding flows from
+  the plan into fresh, existing-source and cutover rows.
+- Strict sealed rows (composite and classic): FeedConfig reserved bytes and revision, active SourceConfig with nonzero revisions
+  bound to its plan, plan bound to its feed, frozen descriptor/variant, A1.1 zero-as-absent rings/modules.
+- Frozen `point_ok`: classic primary rows admit point mode 5; mode 4/5 rows carry the trailing Instructions sysvar (A2 §5).
+- Staged ABI-1 composite launch when the fused packet does not fit: `composite:activate` (identity + tag 81), then
+  `composite:execution` (tag-88 closure + first tag 87). A stage that still does not fit throws `MimirBetaPacketRefusalError`
+  with its limiting roles. Trading actions stay one transaction.
+- Colada A2 admission: initializer and fresh-creation setup views are mandatory; composite cells carry the five-role witness
+  (converter SourceConfig0 when converted); classic tag-90/89 creations attach the admission.
+- Capability: per-action bank cells (`exactElfCells`), full recipe tuple with binding variant, source count and converter shape;
+  CU evidence is a receipt over the exact compiled message or a matching cell. D3 gates tags 87/88/89/90.
+- Composite mode-4 sampling surfaces `MimirCompositeSamplingRequiredError` (the builder's `warmingRecovery`).
+- A1.2: devnet admits AMM-v4/PumpSwap with cluster pins; the in-memory slot rewrite and orphaned gelig vectors are gone.
+
 ## 0.4.0-onetx.1.1
 
 Fixes against frozen program `1fdb497` / ELF `f3d8e5f4…`.
