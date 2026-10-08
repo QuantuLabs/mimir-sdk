@@ -207,7 +207,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
         data: Buffer.from(sample.data), keys: sample.accounts.map((m) => ({ pubkey: new PublicKey(m.address), isSigner: m.isSigner, isWritable: m.isWritable })) })],
         clockUnixTs);
     }
-    return { updates: [], publish: { instructions: [tag87(prev + 1n, admin.compositeRefreshFeeLamports)] }, check, ageLimits };
+    return { updates: [], publish: { instructions: [tag87(prev + 1n, admin.compositeRefreshFeeLamports)] }, check, ageLimits,
+      abi1Recipes: state.layout.descriptors };
   }
 
   /** Existing CFC cutover: the same complete tag-88 API as fresh creation; no migration mode, no lazy initialization. */

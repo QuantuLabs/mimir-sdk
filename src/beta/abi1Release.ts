@@ -23,6 +23,8 @@ export interface MimirBankCellV1 {
   readonly converter: boolean; readonly keys: number; readonly bytes: number; readonly instructions: number; readonly signers: number;
   readonly freeKeys: number; readonly cuBefore: number | null; readonly cuAfter: number | null; readonly outputSha256: string;
   readonly status: "measured" | "model" | "open";
+  /** `mimirInstructionsSha256` of the exact measured producer instructions. */
+  readonly instructionsSha256: string;
 }
 export interface MimirRecipeCapabilityV1 {
   readonly adapterType: number; readonly adapterVersion: number; readonly mode: number; readonly temporalKind: number; readonly externalWidth: number;
@@ -126,6 +128,8 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
   buildRefreshGroup: (target: MimirRefreshTarget) => Promise<MimirRefreshGroup>;
   recentBlockhash: Readonly<{ blockhash: string; lastValidBlockHeight: bigint }>;
   capability?: MimirAbi1Capability; priorityFeeLamports?: bigint;
+  /** Exact fused recipes of the tag-87/88 rows being published (the canonical builder reports them on the group). */
+  recipes?: readonly MimirFusedRecipe[];
   simulate?: (wireTransactionBase64: string) => Promise<Readonly<{ err: unknown; unitsConsumed?: bigint | number }>>;
 }>): Promise<Readonly<{ transaction: MimirBetaUnsignedTransaction; check: MimirRefreshGroup["check"]; unitsConsumed: bigint | null }>> {
   if (args.cluster === "mainnet-beta") betaError("INVALID_ARGUMENT", "standalone publication is disabled on mainnet for this release");
@@ -134,9 +138,10 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
   if (!group.publish.instructions.length || instructions.some((ix) => ix.programAddress !== args.programId)) {
     betaError("PROGRAM_ABI_MISMATCH", "standalone publication group is empty or targets another program");
   }
-  if (instructions.some((ix) => ix.data[0] === MIMIR_FUSED_COMPOSITE_TAG || ix.data[0] === MIMIR_INIT_FUSED_COMPOSITE_TAG) &&
-      (!args.capability || args.capability.manifest.programId !== args.programId)) {
-    mismatch("tag 87/88 publication requires a verified capability manifest");
+  if (instructions.some((ix) => ix.data[0] === MIMIR_FUSED_COMPOSITE_TAG || ix.data[0] === MIMIR_INIT_FUSED_COMPOSITE_TAG)) {
+    const recipes = args.recipes ?? group.abi1Recipes;
+    if (args.cluster !== "localnet" && !recipes) mismatch("tag 87/88 publication requires the exact recipes of its rows");
+    assertMimirAbi1Capable({ cluster: args.cluster, programId: args.programId, ...(args.capability ? { capability: args.capability } : {}), recipes: recipes ?? [] });
   }
   const transaction = await compileMimirBetaTransactionV1({ feePayer: args.payer, recentBlockhash: args.recentBlockhash.blockhash,
     lastValidBlockHeight: args.recentBlockhash.lastValidBlockHeight, instructions,
@@ -203,11 +208,20 @@ export interface ColadaPacketCensusV1 {
   readonly cu: number | null; readonly headroomTargetMet: boolean; readonly rejection: ColadaAdmissionRejectionV1 | null;
 }
 
-/** A Mimir packet half: its instructions and its exact-ELF CU (a measured manifest cell, or a successful simulation). */
+/**
+ * Exact-packet CU evidence: a successful simulation receipt over these exact instructions, or a measured manifest cell whose action,
+ * instruction-set hash and census all match them. Anything else is `UNKNOWN_CU`.
+ */
+export type MimirCuEvidenceV1 = Readonly<{ cellId: string }> |
+  Readonly<{ simulation: Readonly<{ instructionsSha256: string; unitsConsumed: number; err: null }> }>;
+/** A Mimir packet half: its instructions and its exact-ELF CU evidence. */
 export interface MimirAdmissionProducerV1 {
   readonly instructions: readonly MimirBetaInstruction[];
-  readonly cu: Readonly<{ cellId: string } | { simulatedUnits: number }> | null;
+  readonly cu: MimirCuEvidenceV1 | null;
 }
+/** Canonical hash of an instruction list (program, ordered metas with privileges, data): what CU evidence is bound to. */
+export const mimirInstructionsSha256 = (instructions: readonly MimirBetaInstruction[]) => mimirSortedJsonSha256(instructions.map((ix) => ({
+  program: ix.programAddress, accounts: ix.accounts.map((m) => [m.address, m.isSigner, m.isWritable]), data: hex(ix.data) })));
 
 /** Colada's placeholder rule: `sha256("colada-mimir-budget-v1|" + role)` as a distinct public key. */
 export const coladaMimirBudgetPlaceholderV1 = async (role: string) => bytesAddress(await sha256(utf8(`colada-mimir-budget-v1|${role}`)));
@@ -285,11 +299,18 @@ export async function preflightColadaCreationV1(args: Readonly<{
   if (new Set(args.conditions).size !== args.conditions.length || args.conditions.some((c) => !COLADA_CONDITIONS.includes(c))) {
     betaError("INVALID_ARGUMENT", "unknown or duplicate Colada condition");
   }
-  const cuOf = (producer: MimirAdmissionProducerV1 | undefined): number | null => {
+  const cuOf = async (producer: MimirAdmissionProducerV1 | undefined, action: string, payer: Address): Promise<number | null> => {
     if (!producer?.cu) return null;
-    if ("simulatedUnits" in producer.cu) return Number.isSafeInteger(producer.cu.simulatedUnits) && producer.cu.simulatedUnits > 0 ? producer.cu.simulatedUnits : null;
+    const instructionsSha256 = await mimirInstructionsSha256(producer.instructions);
+    if ("simulation" in producer.cu) {
+      const sim = producer.cu.simulation;
+      return sim.err === null && sim.instructionsSha256 === instructionsSha256 && Number.isSafeInteger(sim.unitsConsumed) && sim.unitsConsumed > 0
+        ? sim.unitsConsumed : null;
+    }
     const cell = args.capability.cells.get(producer.cu.cellId);
-    return cell?.status === "measured" && cell.cuAfter !== null ? cell.cuAfter : null;
+    if (cell?.status !== "measured" || cell.cuAfter === null || cell.action !== action || cell.instructionsSha256 !== instructionsSha256) return null;
+    const own = await census(payer, producer.instructions, cell.cuAfter);
+    return own.keys === cell.keys && own.bytes === cell.bytes && own.instructions === cell.instructions && own.signatures === cell.signers ? cell.cuAfter : null;
   };
   const reasons: ColadaAdmissionRejectionV1[] = [];
   const s = args.semantics; const policy = p.csp_policy;
@@ -317,14 +338,16 @@ export async function preflightColadaCreationV1(args: Readonly<{
     const at = (placement: ColadaBudgetInstructionV1["placement"]) => Promise.all(spec.instructions.filter((ix) => ix.placement === placement).map(build));
     const producer = await args.producer(payer);
     const instructions = [...await at("before_producer"), ...producer.instructions, ...await at("after_producer")];
-    const producerCu = cuOf(producer);
+    const producerCu = await cuOf(producer, "publish", payer);
     const caseCu = spec.cu.status === "measured" && spec.cu.bound !== null && producerCu !== null ? producerCu + spec.cu.bound : null;
     const counted = await census(payer, instructions, caseCu);
     cases.push({ case: name, ...counted, rejection: counted.rejection ?? (semanticsOk ? null : "UNSUPPORTED_CSP_SEMANTICS") });
   }
   const max = cases.reduce((a, b) => (heavier(b, a) ? b : a));
-  const initializerPacket = args.initializer ? await census(args.initializer.payer, args.initializer.instructions, cuOf(args.initializer)) : null;
-  const fresh = args.freshCreation ? await census(args.freshCreation.payer, args.freshCreation.instructions, cuOf(args.freshCreation)) : null;
+  const initializerPacket = args.initializer ? await census(args.initializer.payer, args.initializer.instructions,
+    await cuOf(args.initializer, "init", args.initializer.payer)) : null;
+  const fresh = args.freshCreation ? await census(args.freshCreation.payer, args.freshCreation.instructions,
+    await cuOf(args.freshCreation, "fresh-creation", args.freshCreation.payer)) : null;
   const temporalWarmupRequired = args.freshCreation?.temporalWarmupRequired ?? false;
   for (const c of cases) if (c.rejection && !reasons.includes(c.rejection)) reasons.push(c.rejection);
   if (initializerPacket?.rejection && !reasons.includes(initializerPacket.rejection)) reasons.push(initializerPacket.rejection);

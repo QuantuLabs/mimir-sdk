@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Address } from "@solana/kit";
 import {
-  mimirSortedJsonSha256, observeMimirAbi1Deployment, preflightColadaCreationV1, prepareMimirStandalonePublication, verifyMimirAbi1Capability,
+  mimirInstructionsSha256, mimirSortedJsonSha256, observeMimirAbi1Deployment, preflightColadaCreationV1, prepareMimirStandalonePublication, verifyMimirAbi1Capability,
   type ColadaBudgetPayloadV1, type ColadaMimirBudgetContractV1, type MimirCapabilityManifestV1,
 } from "../src/beta/abi1Release.js";
 import {
@@ -34,11 +34,11 @@ const manifestBase = (): MimirCapabilityManifestV1 => ({
   coladaBudget: { schema: "colada-mimir-budget-v1", profileVersion: 1, sha256: "" },
   bank: { runnerSha256: "1".repeat(64), candidateElfSha256: elfSha, cells: [
     { id: "cpmm-spot-n2", fixtureSha256: "2".repeat(64), action: "publish", recipe: "cpmm-spot", sourceCount: 2, converter: false, keys: 20, bytes: 909,
-      instructions: 1, signers: 1, freeKeys: 44, cuBefore: 151_075, cuAfter: 82_258, outputSha256: "3".repeat(64), status: "measured" },
+      instructions: 1, signers: 1, freeKeys: 44, cuBefore: 151_075, cuAfter: 82_258, outputSha256: "3".repeat(64), status: "measured", instructionsSha256: "b".repeat(64) },
     { id: "init-n2", fixtureSha256: "4".repeat(64), action: "init", recipe: "cpmm-spot", sourceCount: 2, converter: false, keys: 20, bytes: 1500,
-      instructions: 3, signers: 1, freeKeys: 44, cuBefore: null, cuAfter: 60_000, outputSha256: "5".repeat(64), status: "measured" },
+      instructions: 3, signers: 1, freeKeys: 44, cuBefore: null, cuAfter: 60_000, outputSha256: "5".repeat(64), status: "measured", instructionsSha256: "c".repeat(64) },
     { id: "modelled", fixtureSha256: "6".repeat(64), action: "publish", recipe: "dlmm", sourceCount: 5, converter: true, keys: 66, bytes: 0,
-      instructions: 1, signers: 1, freeKeys: -2, cuBefore: null, cuAfter: 100_000, outputSha256: "7".repeat(64), status: "model" }] },
+      instructions: 1, signers: 1, freeKeys: -2, cuBefore: null, cuAfter: 100_000, outputSha256: "7".repeat(64), status: "model", instructionsSha256: "d".repeat(64) }] },
   frameGate: { toolchain: "platform-tools", passed: true, logSha256: "8".repeat(64) },
   review: { daybreakMaxReportSha256: "9".repeat(64), ponytailReportSha256: "a".repeat(64) },
 });
@@ -122,17 +122,22 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
     sourcingPlan: key(220 + i), externals: Array.from({ length: 4 }, (_, j) => key(100 + i * 10 + j)) })) });
 const semantics = { cspFlags: 0, snapshotSource: 4, zeroFloor: false, pointSemantics: false, classicConversionRequired: false };
 type AdmitArgs = Parameters<typeof preflightColadaCreationV1>[0];
-const producerFor = (cu: AdmitArgs extends never ? never : { cellId: string } | { simulatedUnits: number } | null = { cellId: "cpmm-spot-n2" },
+/** Exact-packet evidence: `{ units }` is a successful simulation receipt over the built instructions; `{ cellId }` a manifest cell. */
+type Evidence = { units: number; sha?: string; err?: unknown } | { cellId: string } | null;
+const evidence = async (instructions: readonly MimirBetaInstruction[], cu: Evidence) => cu === null ? null : "cellId" in cu ? cu
+  : { simulation: { instructionsSha256: cu.sha ?? await mimirInstructionsSha256(instructions), unitsConsumed: cu.units, err: (cu.err ?? null) as null } };
+const producerFor = (cu: Evidence = { units: 82_258 },
   build: (payer: Address) => MimirBetaInstruction = (payer) => ({ ...tag87(), accounts: tag87().accounts.map((m, i) => i === 0 ? { ...m, address: payer } : m) })) =>
-  (payer: Address) => ({ instructions: [build(payer)], cu });
+  async (payer: Address) => ({ instructions: [build(payer)], cu: await evidence([build(payer)], cu) });
+const packet = async (instructions: readonly MimirBetaInstruction[], units = 60_000) => ({ payer: roles.payer, instructions, cu: await evidence(instructions, { units }) });
 const capFor = async (sha: string) => {
   const m = { ...manifest, coladaBudget: { ...manifest.coladaBudget, sha256: sha } };
   return verifyMimirAbi1Capability({ manifest: m, expectedManifestSha256: await mimirSortedJsonSha256(m), observed, coladaContractSha256: sha });
 };
 const mimirRoles = { CSP: roles.csp, CFC: roles.cfc, Registry: roles.registry, Admin: roles.admin, witness: roles.witness };
-const admit = (over: Partial<AdmitArgs> = {}) => preflightColadaCreationV1({ capability, contract, pinnedContractSha256: contractSha, mimirRoles,
-  conditions: [], producer: producerFor(), initializer: { payer: roles.payer, instructions: initializer, cu: { cellId: "init-n2" } },
-  freshCreation: { payer: roles.payer, instructions: initializer, cu: { cellId: "init-n2" }, temporalWarmupRequired: false }, semantics, ...over });
+const admit = async (over: Partial<AdmitArgs> = {}) => preflightColadaCreationV1({ capability, contract, pinnedContractSha256: contractSha, mimirRoles,
+  conditions: [], producer: producerFor(), initializer: await packet(initializer),
+  freshCreation: { ...await packet(initializer), temporalWarmupRequired: false }, semantics, ...over });
 
 // Today's published contract: every Colada case CU is open, so creation is truthfully refused (no inferred CU), with exact censuses.
 {
@@ -174,12 +179,31 @@ console.log("admission:", JSON.stringify({ maxCase: ok.maxCase, keys: ok.keys, f
 assert.equal((await admit({ producer: producerFor(null) })).rejection, "UNKNOWN_CU");
 assert.equal((await admit({ producer: producerFor({ cellId: "modelled" }) })).rejection, "UNKNOWN_CU");
 assert.equal((await admit({ initializer: { payer: roles.payer, instructions: initializer, cu: null } })).rejection, "UNKNOWN_CU");
+// Evidence is bound to the exact packet: a receipt over other bytes, a failed simulation, or a non-matching cell is UNKNOWN_CU.
+assert.equal((await admit({ producer: producerFor({ units: 82_258, sha: "e".repeat(64) }) })).rejection, "UNKNOWN_CU");
+assert.equal((await admit({ producer: producerFor({ units: 82_258, err: { InstructionError: [0, { Custom: 1 }] } }) })).rejection, "UNKNOWN_CU");
+assert.equal((await admit({ producer: producerFor({ cellId: "cpmm-spot-n2" }) })).rejection, "UNKNOWN_CU", "cell hash differs from the packet");
+{
+  const { compileMimirBetaTransactionV1 } = await import("../src/beta/transactionV1.js");
+  const compiled = await compileMimirBetaTransactionV1({ feePayer: roles.payer, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n, instructions: initializer });
+  const cell = { ...manifest.bank.cells[1]!, id: "init-exact", action: "init", instructionsSha256: await mimirInstructionsSha256(initializer),
+    keys: compiled.packet.accountCount, bytes: compiled.packet.serializedTransactionBytes, instructions: initializer.length, signers: 1, cuAfter: 61_000 };
+  const withCell = async (c: typeof cell) => {
+    const m = { ...manifest, bank: { ...manifest.bank, cells: [...manifest.bank.cells, c] } };
+    const cap = await verifyMimirAbi1Capability({ manifest: m, expectedManifestSha256: await mimirSortedJsonSha256(m), observed, coladaContractSha256: contractSha });
+    return (await admit({ capability: cap, initializer: { payer: roles.payer, instructions: initializer, cu: { cellId: c.id } } })).initializerPacket!;
+  };
+  assert.deepEqual([(await withCell(cell)).cu, (await withCell(cell)).rejection], [61_000, null]);
+  for (const bad of [{ action: "publish" }, { instructionsSha256: "f".repeat(64) }, { keys: cell.keys + 1 }, { bytes: cell.bytes - 1 }, { status: "model" as const }]) {
+    assert.equal((await withCell({ ...cell, ...bad })).rejection, "UNKNOWN_CU");
+  }
+}
 {
   const { contract: c2, sha } = await contractOf(measuredPayload((c) => c.name === "Activate" ? { ...c, cu: { ...c.cu, status: "open" } } : c));
   assert.equal((await admit({ capability: await capFor(sha), contract: c2, pinnedContractSha256: sha })).rejection, "UNKNOWN_CU");
 }
-assert.equal((await admit({ producer: producerFor({ simulatedUnits: 1_100_001 }) })).rejection, "TRANSPORT_CU");
-assert.equal((await admit({ producer: producerFor({ simulatedUnits: 1_100_000 }) })).rejection, null, "exactly 1.4M CU admits");
+assert.equal((await admit({ producer: producerFor({ units: 1_100_001 }) })).rejection, "TRANSPORT_CU");
+assert.equal((await admit({ producer: producerFor({ units: 1_100_000 }) })).rejection, null, "exactly 1.4M CU admits");
 assert.equal((await admit({ semantics: { ...semantics, cspFlags: 1 } })).rejection, "UNSUPPORTED_CSP_SEMANTICS");
 assert.equal((await admit({ semantics: { ...semantics, zeroFloor: true } })).rejection, "UNSUPPORTED_CSP_SEMANTICS");
 assert.equal((await admit({ semantics: { ...semantics, snapshotSource: 7 } })).rejection, "UNSUPPORTED_CSP_SEMANTICS");
@@ -217,11 +241,11 @@ assert.deepEqual([(await withActivate((ix) => ix, 64 - base.instructions)).instr
 assert.equal((await withActivate((ix) => ix, 65 - base.instructions)).rejection, "TRANSPORT_INSTRUCTIONS");
 
 // Temporal fresh creation reports warm-up, never atomic-ready; an unfitting temporal create packet refuses.
-const temporal = await admit({ freshCreation: { payer: roles.payer, instructions: initializer, cu: { cellId: "init-n2" }, temporalWarmupRequired: true } });
+const temporal = await admit({ freshCreation: { ...await packet(initializer), temporalWarmupRequired: true } });
 assert.deepEqual([temporal.freshCreationAtomic, temporal.temporalWarmupRequired, temporal.admitted], [false, true, true]);
 const bloated = [...initializer, ...Array.from({ length: 63 }, (_, i) => ({ programAddress: PROGRAM, accounts: [], data: new Uint8Array(i & 1) }))];
-assert.equal((await admit({ freshCreation: { payer: roles.payer, instructions: bloated, cu: { cellId: "init-n2" }, temporalWarmupRequired: true } })).rejection, "TEMPORAL_PACKET_DOES_NOT_FIT");
-assert.equal((await admit({ freshCreation: { payer: roles.payer, instructions: bloated, cu: { cellId: "init-n2" }, temporalWarmupRequired: false } })).rejection, "TRANSPORT_INSTRUCTIONS");
+assert.equal((await admit({ freshCreation: { ...await packet(bloated), temporalWarmupRequired: true } })).rejection, "TEMPORAL_PACKET_DOES_NOT_FIT");
+assert.equal((await admit({ freshCreation: { ...await packet(bloated), temporalWarmupRequired: false } })).rejection, "TRANSPORT_INSTRUCTIONS");
 
 // Physical counterexamples (§11): five routeable DLMM-v0 + five-source native-DLMM converter; five routeable CLMM-v0 + mono native DLMM.
 {
@@ -230,9 +254,9 @@ assert.equal((await admit({ freshCreation: { payer: roles.payer, instructions: b
   const clmm = deriveMimirFusedRecipe({ role: "component", adapterType: 1, adapterVersion: 0, externalWidth: 7, minSlotGap: 1, accountsBindingVersion: 1 });
   const dl = tag87(mimirCompositeExecutionLayout(Array(5).fill(dlmm), Array(5).fill(native)), Array(5).fill(dlmm), [9, 9, 9, 9, 9]);
   assert.equal(dl.accounts.length - 9, 75, "67+ external keys alone");
-  assert.equal((await admit({ producer: producerFor({ simulatedUnits: 100_000 }, () => dl) })).rejection, "TRANSPORT_KEYS");
+  assert.equal((await admit({ producer: producerFor({ units: 100_000 }, () => dl) })).rejection, "TRANSPORT_KEYS");
   const cl = tag87(mimirCompositeExecutionLayout(Array(5).fill(clmm), [native]), Array(5).fill(clmm), [9]);
-  const clAdmission = await admit({ producer: producerFor({ simulatedUnits: 100_000 }, () => cl) });
+  const clAdmission = await admit({ producer: producerFor({ units: 100_000 }, () => cl) });
   assert.equal(clAdmission.rejection, "TRANSPORT_KEYS"); assert.ok(clAdmission.keys > 64);
 }
 
@@ -244,12 +268,17 @@ assert.equal((await admit({ freshCreation: { payer: roles.payer, instructions: b
   let builds = 0; let sims = 0;
   const args = { programId: PROGRAM, payer: roles.payer, cluster: "devnet" as const, target: { kind: "composite", compositeConfig: roles.cfc } as const,
     buildRefreshGroup: async () => { builds += 1; return group; }, recentBlockhash: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 9n },
-    capability, simulate: async () => { sims += 1; return { err: null, unitsConsumed: 82_258n }; } };
+    capability, recipes: [cpmm, cpmm], simulate: async () => { sims += 1; return { err: null, unitsConsumed: 82_258n }; } };
   const published = await prepareMimirStandalonePublication(args);
   assert.deepEqual([builds, sims, published.unitsConsumed], [1, 1, 82_258n]);
   assert.deepEqual(published.transaction.instructions.map((i: MimirBetaInstruction) => i.data[0]), [77, 87]);
   await throwsCode(prepareMimirStandalonePublication({ ...args, cluster: "mainnet-beta" }), /disabled on mainnet/);
   await throwsCode(prepareMimirStandalonePublication({ ...args, capability: undefined }), /capability/);
+  await throwsCode(prepareMimirStandalonePublication({ ...args, recipes: undefined }), /exact recipes/);
+  const dlmm = deriveMimirFusedRecipe({ role: "component", adapterType: 3, adapterVersion: 0, externalWidth: 6, minSlotGap: 1, accountsBindingVersion: 1 });
+  await throwsCode(prepareMimirStandalonePublication({ ...args, recipes: [dlmm] }), /recipe 3\/0\/mode0\/E6/);
+  const local = await prepareMimirStandalonePublication({ ...args, cluster: "localnet", capability: undefined, recipes: undefined });
+  assert.equal(local.unitsConsumed, 82_258n, "localnet stays open, like assertMimirAbi1Capable");
   await throwsCode(prepareMimirStandalonePublication({ ...args, simulate: async () => ({ err: { InstructionError: [0, { Custom: 92 }] } }) }), /SIMULATION_FAILED/);
   const source = readFileSync(new URL("../src/beta/abi1Release.ts", import.meta.url), "utf8");
   assert.ok(!/planMimirRefresh|assessMimirRefresh/.test(source), "D3 never calls the consumer planner with an empty consumer");
