@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.0-onetx.1
+
+ABI-1 (Oct 12 one-transaction release). Breaking: composite publication is tag 87 only.
+
+- Removed: tag 65 (`RefreshCompositeSnapshotV1`) encoders/builders/constants, tag 71/72 metadata-cache builders and
+  decoders, cache error names (custom 82/83 stay reserved holes), the `split-publish-in-consumer` planner mode,
+  converter-snapshot reuse, staged Composite `configure`/`existing-ready`/`classic-activate` steps, and
+  `prepareConfiguredCompositeActivation`. Removed tags 65–72 are rejected everywhere; no compatibility route remains.
+- Added `CompositeExecutionV1` (`composite_execution` PDA): exact §4.1 layout, strict decoder, recipe derivation (§6.4),
+  tag 88 `InitFusedCompositeV1` BEGIN/GROW/SEAL closure and tag 87 `RefreshFusedCompositeV1` CAS builder; errors 89–94.
+- Fresh Composite creation is one transaction (definitions/CFC + complete tag 88 + ready tag 87) or a
+  `TRANSACTION_TOO_LARGE` refusal; temporal recipes return `fusedComposite.warmupPublication`. Existing CFCs use
+  `compositeInitializer` (same tag 88 API). The refresh-group builder emits one tag 87 unit.
+- D0: ComputeBudget directives become TxV1 message config at compile; classic proposal/appends/activation/first
+  publication pack greedily and split only where the next unit no longer fits.
+- D3: `prepareMimirStandalonePublication` flattens `updates + publish`, compiles and simulates once; mainnet disabled.
+- `verifyMimirAbi1Capability` / `observeMimirAbi1Deployment` gate every tag 87/88 producer off localnet;
+  `preflightColadaCreationV1` admits creation against the hash-pinned `colada-mimir-budget-v1` contract.
+
 ## 0.3.18
 
 - Raydium CPMM native kind 2 uses the sound in-place envelope: every non-latest entry with raw span `T` in
