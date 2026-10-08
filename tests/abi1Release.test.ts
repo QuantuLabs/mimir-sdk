@@ -76,7 +76,7 @@ const observe = (elfLength = elf.length) => observeMimirAbi1Deployment({ program
   readAccount: async (a) => accounts.has(a) ? { owner: "BPFLoaderUpgradeab1e11111111111111111111111" as Address, data: accounts.get(a)! } : null });
 const observed = await observe();
 assert.deepEqual([observed.programDataAddress, observed.deploymentSlot, observed.elfSha256], [key(900), 1234, elfSha]);
-await throwsCode(observe(elf.findLastIndex((b) => b !== 0)), /ELF length/);
+await throwsCode(observe(elf.length - 1 - [...elf].reverse().findIndex((b) => b !== 0)), /ELF length/);
 
 const { contract: published, sha: publishedSha } = await contractOf();
 assert.equal(publishedSha, PUBLISHED_SHA, "sorted-key compact JSON hashing reproduces Colada's contract_sha256");
