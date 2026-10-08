@@ -1,3 +1,4 @@
+import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirCompositeExecutionAddress,
   mimirCompositeExecutionLayout, mimirFusedRecipeNeedsWarmup, mimirFusedRowFromTag77 } from "./compositeExecution.js";
 import { findFreeMimirBetaFeedVariant, isMimirBetaVariantOccupied } from "./pairFeeds.js";
@@ -212,6 +213,8 @@ interface CreationDependencies {
   readonly rpc: MimirBetaPlanningRpc;
   readonly discovery: MimirBetaPoolDiscovery;
   readonly identity: Mimir8004IdentityAdapter;
+  /** Verified ABI-1 capability; required off localnet before any tag-87/88 producer is prepared. */
+  readonly abi1Capability?: MimirAbi1Capability;
 }
 
 interface GlobalContext {
@@ -2026,6 +2029,8 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     return Promise.all(resolved.loaded.sourceStates.map((_, index) => existingRow(resolved.loaded, index, "converter")));
   })();
   const layout = mimirCompositeExecutionLayout(componentRows.map(({ recipe }) => recipe), converterRows.map(({ recipe }) => recipe));
+  assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: program, capability: dependencies.abi1Capability,
+    recipes: [...componentRows, ...converterRows].map(({ recipe }) => recipe) });
   const encoded = await encodeMimirBetaCompositeV1Config({ programId: program,
     creator: args.authority, quoteMint: args.quoteMint, solConversionSourceConfig: args.solConversionSourceConfig,
     priceExponent: args.policy.priceExponent, maxSnapshotAgeSlots: args.policy.maxSnapshotAgeSlots,

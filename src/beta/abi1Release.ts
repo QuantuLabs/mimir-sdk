@@ -96,13 +96,25 @@ export async function verifyMimirAbi1Capability(args: Readonly<{
       m.deploymentSlot !== o.deploymentSlot || m.elfSha256 !== o.elfSha256 || m.bank.candidateElfSha256 !== m.elfSha256) mismatch("deployment/ELF");
   if (m.frameGate.passed !== true) mismatch("frame gate");
   if (args.coladaContractSha256 !== undefined && m.coladaBudget.sha256 !== args.coladaContractSha256) mismatch("Colada budget contract hash");
-  const cells = new Map(m.bank.cells.map((c) => [c.id, c]));
-  for (const r of args.recipes ?? []) {
-    const cap = m.recipes.find((x) => x.adapterType === r.adapterType && x.adapterVersion === r.adapterVersion && x.mode === r.mode &&
+  const capability = { manifest: m, manifestSha256, cells: new Map(m.bank.cells.map((c) => [c.id, c])) };
+  assertMimirAbi1RecipesCapable(capability, args.recipes ?? []);
+  return capability;
+}
+
+/** Every fused recipe must be cluster-enabled with a measured exact-ELF bank cell; anything else fails closed. */
+export function assertMimirAbi1RecipesCapable(capability: MimirAbi1Capability, recipes: readonly MimirFusedRecipe[]): void {
+  for (const r of recipes) {
+    const cap = capability.manifest.recipes.find((x) => x.adapterType === r.adapterType && x.adapterVersion === r.adapterVersion && x.mode === r.mode &&
       x.temporalKind === r.temporalKind && x.externalWidth === r.externalWidth && x.bindingWidth === r.bindingWidth && x.accountsBindingVersion === r.accountsBindingVersion);
-    if (!cap?.clusterEnabled || cells.get(cap.exactElfCellId)?.status !== "measured") mismatch(`recipe ${r.adapterType}/${r.adapterVersion}/mode${r.mode}/E${r.externalWidth}`);
+    if (!cap?.clusterEnabled || capability.cells.get(cap.exactElfCellId)?.status !== "measured") mismatch(`recipe ${r.adapterType}/${r.adapterVersion}/mode${r.mode}/E${r.externalWidth}`);
   }
-  return { manifest: m, manifestSha256, cells };
+}
+
+/** Devnet/mainnet tag-87/88 producers require a verified capability for this program; localnet stays open. */
+export function assertMimirAbi1Capable(args: Readonly<{ cluster: string; programId: Address; capability?: MimirAbi1Capability; recipes: readonly MimirFusedRecipe[] }>): void {
+  if (args.cluster === "localnet") return;
+  if (!args.capability || args.capability.manifest.programId !== args.programId) mismatch("no verified capability manifest for this program");
+  assertMimirAbi1RecipesCapable(args.capability!, args.recipes);
 }
 
 /**

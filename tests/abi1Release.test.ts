@@ -93,6 +93,16 @@ for (const [label, patch] of [
   void label;
 }
 await throwsCode(verify(manifest, { expectedManifestSha256: "0".repeat(64) }), /manifest hash/);
+// Off localnet, every tag-87/88 producer requires this program's verified capability and measured recipe cells.
+{
+  const { assertMimirAbi1Capable } = await import("../src/beta/abi1Release.js");
+  const dlmm = deriveMimirFusedRecipe({ role: "component", adapterType: 3, adapterVersion: 0, externalWidth: 6, minSlotGap: 1, accountsBindingVersion: 1 });
+  assert.doesNotThrow(() => assertMimirAbi1Capable({ cluster: "localnet", programId: PROGRAM, recipes: [dlmm] }));
+  assert.doesNotThrow(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, capability, recipes: [cpmm] }));
+  assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, recipes: [cpmm] }), /no verified capability/);
+  assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: key(5), capability, recipes: [cpmm] }), /no verified capability/);
+  assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, capability, recipes: [dlmm] }), /recipe 3\/0\/mode0\/E6/);
+}
 await throwsCode(verify(manifest, { coladaContractSha256: "0".repeat(64) }), /Colada budget/);
 
 // Exact Mimir producer: N2 CPMM tag 87, plus the tag-88 initializer for the same composite.

@@ -1,3 +1,4 @@
+import type { MimirAbi1Capability } from "./abi1Release.js";
 import { address, type Address } from "@solana/kit";
 import {
   validateMimirBetaDeployment,
@@ -68,6 +69,8 @@ export interface CreateMimirBetaClientArgs {
   readonly rpc: MimirBetaPlanningRpc;
   readonly discovery: MimirBetaPoolDiscovery;
   readonly identity: Mimir8004IdentityAdapter;
+  /** Verified ABI-1 capability (`verifyMimirAbi1Capability`); required off localnet for composite creation. */
+  readonly abi1Capability?: MimirAbi1Capability;
 }
 
 export interface MimirBetaClient {
@@ -118,7 +121,8 @@ export function createMimirBetaClient(args: CreateMimirBetaClientArgs): MimirBet
     "physicalCollection", "collectionPointer"] as const) {
     if (args.identity[key] !== deployment[key]) betaError("INVALID_ARGUMENT", "identity adapter deployment mismatch");
   }
-  const dependencies = Object.freeze({ deployment, rpc: args.rpc, discovery: args.discovery, identity: args.identity });
+  const dependencies = Object.freeze({ deployment, rpc: args.rpc, discovery: args.discovery, identity: args.identity,
+    ...(args.abi1Capability ? { abi1Capability: args.abi1Capability } : {}) });
   let featureProof: Promise<void> | undefined;
   const requireFeature = (): Promise<void> => featureProof ??= proveTransactionV1Feature(args.rpc);
   const client: MimirBetaClient = {

@@ -8,6 +8,7 @@ import { decodeSourceConfigHeader } from "./internal/nativeMonoRefreshCore.js";
 import { buildMimirExistingFeedLiveRefreshEnvelope, buildMimirExistingSourceSpotRefreshInstructions, getMimirWarmingRecovery,
   MimirMixedBoundedWarmingError } from "./liveRefresh.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./beta/liveAbi.js";
+import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./beta/abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, mimirCompositeExecutionLayout,
   mimirFusedExternalsFromTag77, mimirFusedRecipeNeedsWarmup, mimirFusedRowFromTag77 } from "./beta/compositeExecution.js";
 import { type MimirCompositeInitializer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget,
@@ -70,6 +71,8 @@ export function mimirRefreshWarmingRecovery(error: unknown) {
 }
 
 export interface CreateMimirRefreshGroupBuilderArgs {
+  /** Verified ABI-1 capability; required off localnet for tag-87 producers and tag-88 initializers. */
+  readonly abi1Capability?: MimirAbi1Capability;
   readonly connection: Connection;
   readonly profile: MimirProgramProfile;
   readonly payer: Address;
@@ -183,6 +186,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       if (rows.length !== state.converter!.sources.length) throw new Error("CompositeExecutionDefinitionMismatch");
       return rows.map((ix, j) => width(mimirFusedExternalsFromTag77(ix).externals, state.converter!.sources[j]!.descriptor.externalWidth));
     })();
+    assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability,
+      recipes: [...state.components.map((c) => c.descriptor), ...(state.converter?.sources.map((c) => c.descriptor) ?? [])] });
     const root = buildMimirFusedCompositeRefreshInstruction({ programId: address(program.toBase58()), payer: args.payer,
       compositeSnapshot: address(csnap.toBase58()), compositeConfig, registry: address(pda("mimir_registry", [0, 0]).toBase58()),
       adminConfig: address(adminKey.toBase58()), feeVault: address(pda("feed_fee_vault", cid).toBase58()),
@@ -217,6 +222,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       return Promise.all(rows.map((ix) => row(ix, "converter")));
     })();
     const layout = mimirCompositeExecutionLayout(components.map((r) => r.recipe), converter.map((r) => r.recipe));
+    assertMimirAbi1Capable({ cluster: profile.cluster, programId, capability: args.abi1Capability, recipes: [...components, ...converter].map((r) => r.recipe) });
     const instructions = buildMimirInitFusedCompositeClosure({ programId, payer: args.payer, execution: address(execution.toBase58()), compositeConfig,
       registry: address(pda("mimir_registry", [0, 0]).toBase58()), compositeFeedId: cid, layout,
       witnesses: [...components, ...converter].map((r) => r.witness),
