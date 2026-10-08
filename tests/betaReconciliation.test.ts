@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { webcrypto } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import bs58 from "bs58";
 import { getAddressFromPublicKey } from "@solana/addresses";
 import { createSolanaRpcFromTransport, signature as kitSignature } from "@solana/kit";
 import { addressBytes, base64, bytesAddress, hex, sha256 } from "../src/beta/bytes.js";
 import { getCompiledTransactionMessageDecoder, getCompiledTransactionMessageEncoder } from "@solana/transaction-messages";
-import { assertMimirBetaReviewedMessageV1, compileMimirBetaTransactionV1, mimirBetaReviewedMessageOfWalletV1 } from "../src/beta/transactionV1.js";
+import { assertMimirBetaReviewedMessageV1, compileMimirBetaTransactionV1, mimirBetaReviewedMessageOfWalletV1,
+  mimirBetaReviewedToWalletInstructionIndexesV1, partiallySignMimirBetaTransactionV1, verifyMimirBetaWalletSignedTransactionV1 } from "../src/beta/transactionV1.js";
 import {
   assertMimirBetaNativeRefreshTrios,
   fingerprintMimirBetaAccount,
@@ -954,5 +955,88 @@ const incoherentNativeTwap = Uint8Array.from(nativeTwapAccount.data); incoherent
 await assert.rejects(() => assertMimirBetaNativeRefreshTrios({ writes: nativeWrites(nativeRingAccount,
   { ...nativeTwapAccount, data: incoherentNativeTwap }, nativeSnapshotAccount), programId: nativeProgram,
   transactionSlot: nativeContextSlot, accountContextSlot: nativeContextSlot }));
+
+{
+  const source = addr(0x52); const mint = addr(0x53); const program = addr(0x54);
+  const tokenProgram = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as ReturnType<typeof addr>;
+  const computeBudget = "ComputeBudget111111111111111111111111111111" as ReturnType<typeof addr>;
+  const burnIx = { programAddress: program, accounts: [
+    { address: payer, isSigner: true, isWritable: true },
+    { address: source, isSigner: false, isWritable: true },
+    { address: mint, isSigner: false, isWritable: true },
+    { address: tokenProgram, isSigner: false, isWritable: false },
+  ], data: Uint8Array.of(7) };
+  const otherIx = { ...burnIx, data: Uint8Array.of(8) };
+  const price = { programAddress: computeBudget, accounts: [], data: Uint8Array.of(3, 9, 0, 0, 0, 0, 0, 0, 0) };
+  const limit = { programAddress: computeBudget, accounts: [], data: Uint8Array.of(2, 9, 0, 0, 0) };
+  const lifetime = { feePayer: payer, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 100n };
+  const tokenData = new Uint8Array(165);
+  tokenData.set(addressBytes(mint), 0); tokenData.set(addressBytes(payer), 32);
+  new DataView(tokenData.buffer).setBigUint64(64, 9n, true); tokenData[108] = 1;
+  const mintData = new Uint8Array(82); new DataView(mintData.buffer).setBigUint64(36, 9n, true); mintData[45] = 1;
+  const postAccounts = { slot: 11n, addresses: [source, mint], value: [
+    { address: source, owner: tokenProgram, executable: false, lamports: 1n, data: tokenData },
+    { address: mint, owner: tokenProgram, executable: false, lamports: 1n, data: mintData },
+  ] };
+  type Ix = typeof burnIx | typeof price;
+  const run = async (reviewedInstructions: Ix[], walletInstructions: Ix[], reviewedIndex: number, groupIndexes: number[]) => {
+    const reviewedTx = await compileMimirBetaTransactionV1({ ...lifetime, instructions: reviewedInstructions });
+    const expectedWrites: MimirBetaExpectedWrite[] = [{ address: source, effect: "token-burn", ownerAfter: tokenProgram, dataLengthAfter: 165,
+      discriminatorHex: null, description: "coherent collateral burn proof", proof: { kind: "spl-token-burn-checked",
+        tokenProgram, mint, sourceTokenAccount: source, authority: payer, amountRaw: 1n, decimals: 0, outerInstructionIndex: reviewedIndex } }] as never;
+    const step = { stepId: "classic:source-append:0", stage: "mimir-create", ordinal: 0, prerequisiteStepIds: [],
+      requiredSigners: [payer], expectedWrites } as unknown as MimirBetaPlanStep;
+    const draftHash = "1".repeat(64); const expectedWritesHash = await createExpectedWritesHash(expectedWrites);
+    const stepIntentHash = await createStepIntentHash({ draftHash, step, expectedWritesHash });
+    const review = { schema: "mimir-beta-creation-review", version: 1, draftHash, stepId: step.stepId, kind: "classic", cluster: "localnet",
+      programId: program, authority: payer, feedId: addr(0x56), feed: source, identityAsset: addr(0x57), ticker: "MIMIR", displayName: null,
+      requiredSigners: reviewedTx.requiredSigners, instructions: reviewedTx.instructions.map((ix) => ({ programAddress: ix.programAddress,
+        accounts: ix.accounts, dataBase64: base64(ix.data), dataSha256: createHash("sha256").update(ix.data).digest("hex") })), expectedWrites,
+      messageHash: reviewedTx.messageHash, stepIntentHash, expectedWritesHash, packet: reviewedTx.packet,
+      simulation: { status: "succeeded", contextSlot: 10n, unitsConsumed: 1n, logsHash: "2".repeat(64), returnDataHash: null, error: null },
+      warnings: [] } as unknown as MimirBetaCreationReviewV1;
+    const preparedStep = { step, transaction: reviewedTx, review, ...await createReviewHash(review) } as unknown as MimirBetaPreparedStep;
+    const walletTx = await compileMimirBetaTransactionV1({ ...lifetime, instructions: walletInstructions });
+    const walletSigned = await partiallySignMimirBetaTransactionV1({ transaction: walletTx, signerAddress: payer, keyPair: payerKeys });
+    const signed = await verifyMimirBetaWalletSignedTransactionV1({ transaction: reviewedTx, walletAddress: payer,
+      walletSignedTransaction: walletSigned.serializedTransaction, preservedSignatures: [] });
+    const receipt = JSON.parse(JSON.stringify(createMimirBetaStageReceipt({ preparedStep, signature: signed.firstSignature, attempt: 1,
+      retryOfSignature: null, signedMessage: signed.serializedMessage }))) as MimirBetaStageReceipt;
+    await authenticateMimirBetaReviewedStep(receipt);
+    const accountKeys = getCompiledTransactionMessageDecoder().decode(signed.serializedMessage).staticAccounts;
+    const tokenBalance = (amount: number) => ({ accountIndex: accountKeys.indexOf(source), mint, owner: payer, programId: tokenProgram,
+      uiTokenAmount: { amount: String(amount), decimals: 0 } });
+    const preBalances = accountKeys.map((_, index): number => index === 0 ? 100 : 1); const postBalances = [...preBalances]; postBalances[0] = 99;
+    const response = { slot: 11, blockTime: 20, version: 1, transaction: [base64(signed.serializedTransaction), "base64"], meta: {
+      err: null, fee: 1, preBalances, postBalances, preTokenBalances: [tokenBalance(10)], postTokenBalances: [tokenBalance(9)],
+      loadedAddresses: { writable: [], readonly: [] }, innerInstructions: groupIndexes.map((index) => ({ index, instructions: [{
+        programIdIndex: accountKeys.indexOf(tokenProgram), accounts: [accountKeys.indexOf(source), accountKeys.indexOf(mint), accountKeys.indexOf(payer)],
+        data: bs58.encode(Uint8Array.of(15, 1, 0, 0, 0, 0, 0, 0, 0, 0)) }] })) } };
+    const finalized = decodeMimirBetaFinalizedTransactionResponse(signed.firstSignature, response as never);
+    assert.ok(finalized);
+    return verifyMimirBetaFinalizedReceiptEvidence({ receipt, transaction: finalized, postAccounts: postAccounts as never });
+  };
+  const cases: [Ix[], Ix[], number, number][] = [
+    [[burnIx], [burnIx], 0, 0],
+    [[burnIx], [price, burnIx], 0, 1],
+    [[burnIx], [limit, burnIx], 0, 1],
+    [[burnIx], [burnIx, price], 0, 0],
+    [[price, burnIx], [burnIx], 1, 0],
+  ];
+  for (const [reviewed, wallet, reviewedIndex, walletIndex] of cases) {
+    assert.equal((await run(reviewed, wallet, reviewedIndex, [walletIndex])).state, "finalized");
+  }
+  const rejectsConflict = (promise: Promise<unknown>, message: RegExp) =>
+    assert.rejects(promise, (error: { code?: string; message: string }) => error.code === "RECONCILIATION_CONFLICT" && message.test(error.message));
+  await rejectsConflict(run([burnIx], [price, burnIx], 0, [0]), /BurnChecked CPI proof is missing or duplicated/);
+  await rejectsConflict(run([price, burnIx], [burnIx], 1, [1]), /BurnChecked CPI proof is missing or duplicated/);
+  await assert.rejects(run([burnIx], [price, burnIx], 0, [1, 1]), (error: { code?: string }) => error.code === "TRANSACTION_MALFORMED");
+  await rejectsConflict(run([price, burnIx], [burnIx], 0, [0]), /not a reviewed non-fee instruction/);
+  const reviewedPair = await compileMimirBetaTransactionV1({ ...lifetime, instructions: [price, burnIx, otherIx] });
+  const reorderedPair = await compileMimirBetaTransactionV1({ ...lifetime, instructions: [otherIx, burnIx] });
+  const feeOnlyPair = await compileMimirBetaTransactionV1({ ...lifetime, instructions: [burnIx, limit, otherIx] });
+  assert.throws(() => mimirBetaReviewedToWalletInstructionIndexesV1(reviewedPair.serializedMessage, reorderedPair.serializedMessage));
+  assert.deepEqual([...mimirBetaReviewedToWalletInstructionIndexesV1(reviewedPair.serializedMessage, feeOnlyPair.serializedMessage)], [[1, 0], [2, 2]]);
+}
 
 console.log("beta reconciliation tests passed");

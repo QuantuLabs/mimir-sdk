@@ -49,7 +49,8 @@ import {
   FinalizedRpcReader,
   type MimirBetaReconciliationRpc,
 } from "./rpc.js";
-import { assertMimirBetaReviewedMessageV1, isMimirBetaFeeOnlyWalletRewriteV1, validMimirBetaWalletConfigV1 } from "./transactionV1.js";
+import { assertMimirBetaReviewedMessageV1, isMimirBetaFeeOnlyWalletRewriteV1, mimirBetaReviewedMessageOfWalletV1,
+  mimirBetaReviewedToWalletInstructionIndexesV1, validMimirBetaWalletConfigV1 } from "./transactionV1.js";
 import type {
   MimirBetaAccount,
   MimirBetaAccountFingerprint,
@@ -999,6 +1000,11 @@ async function verifySuccess(
       conflict("ticker PDA, bump, config back-reference, or decoded ticker mismatch", tickerWrite.address);
     }
   }
+  let walletInstructionIndexes: ReadonlyMap<number, number>;
+  try {
+    walletInstructionIndexes = mimirBetaReviewedToWalletInstructionIndexesV1(
+      mimirBetaReviewedMessageOfWalletV1(parsed.messageBytes, reviewedStep.review), parsed.messageBytes);
+  } catch { return conflict("reviewed outer instructions cannot be mapped to the wallet message"); }
   const programDeltaExpectations = new Map<number, bigint>();
   const preToken = tokenMaps(transaction.meta.preTokenBalances);
   const postToken = tokenMaps(transaction.meta.postTokenBalances);
@@ -1045,8 +1051,11 @@ async function verifySuccess(
       programDeltaExpectations.set(keyIndex, proof.programDeltaLamports);
       evidenceHash = await domainHash("MIMIR_BETA_LAMPORT_EVIDENCE_V1\0", canonicalJson({ address: write.address, delta: proof.programDeltaLamports }));
     } else {
-      const group = transaction.meta.innerInstructions.find((entry) => entry.outerInstructionIndex === proof.outerInstructionIndex);
-      const matches = group?.instructions.filter((instruction) => innerMatchesBurn(instruction, proof, resolved)) ?? [];
+      const walletIndex = walletInstructionIndexes.get(proof.outerInstructionIndex);
+      if (walletIndex === undefined) conflict("BurnChecked CPI proof outer instruction is not a reviewed non-fee instruction", write.address);
+      const groups = transaction.meta.innerInstructions.filter((entry) => entry.outerInstructionIndex === walletIndex);
+      if (groups.length > 1) conflict("BurnChecked CPI inner instruction group is duplicated", write.address);
+      const matches = groups[0]?.instructions.filter((instruction) => innerMatchesBurn(instruction, proof, resolved)) ?? [];
       if (matches.length !== 1) conflict("BurnChecked CPI proof is missing or duplicated", write.address);
       const sourceIndex = resolved.indexOf(proof.sourceTokenAccount);
       const key = `${sourceIndex}:${proof.mint}:${proof.authority}:${proof.tokenProgram}:${proof.decimals}`;

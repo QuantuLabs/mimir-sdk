@@ -161,6 +161,39 @@ export function isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage: Uint8Array, w
   } catch { return false; }
 }
 
+function isWalletFeeInstruction(programKey: string, accountCount: number, data: ArrayLike<number>): boolean {
+  return programKey.startsWith(`${COMPUTE_BUDGET_PROGRAM}:`) && accountCount === 0 &&
+    ((data[0] === 2 && data.length === 5) || (data[0] === 3 && data.length === 9));
+}
+
+function nonFeeInstructionIndexes(messageBytes: Uint8Array): number[] {
+  const message = decodeStrictV1Message(messageBytes);
+  const { numSignerAccounts, numReadonlySignerAccounts, numReadonlyNonSignerAccounts } = message.header;
+  return message.instructionHeaders.flatMap((header, index) => {
+    const account = message.staticAccounts[header.programAccountIndex];
+    if (account === undefined) throw new Error("Account index out of range");
+    const programIndex = header.programAccountIndex;
+    const signer = programIndex < numSignerAccounts;
+    const writable = signer ? programIndex < numSignerAccounts - numReadonlySignerAccounts
+      : programIndex < message.staticAccounts.length - numReadonlyNonSignerAccounts;
+    const payload = message.instructionPayloads[index]!;
+    return isWalletFeeInstruction(`${account}:${signer ? "s" : ""}${writable ? "w" : ""}`,
+      payload.instructionAccountIndices.length, payload.instructionData) ? [] : [index];
+  });
+}
+
+/**
+ * Maps each reviewed non-fee outer instruction index to its index in a verified fee-only wallet rewrite;
+ * throws unless the wallet message is such a rewrite.
+ */
+export function mimirBetaReviewedToWalletInstructionIndexesV1(reviewedMessage: Uint8Array, walletMessage: Uint8Array): ReadonlyMap<number, number> {
+  if (!isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage, walletMessage)) throw new Error("wallet message is not a fee-only rewrite of the review");
+  const reviewed = nonFeeInstructionIndexes(reviewedMessage);
+  const wallet = nonFeeInstructionIndexes(walletMessage);
+  if (reviewed.length !== wallet.length) throw new Error("non-fee instruction counts differ");
+  return new Map(reviewed.map((index, position) => [index, wallet[position]!]));
+}
+
 function feeIndependentMessageView(messageBytes: Uint8Array): string[] {
   const message = decodeStrictV1Message(messageBytes);
   const { numSignerAccounts, numReadonlySignerAccounts, numReadonlyNonSignerAccounts } = message.header;
@@ -183,8 +216,7 @@ function feeIndependentMessageView(messageBytes: Uint8Array): string[] {
     const program = accountKey(header.programAccountIndex);
     const payload = message.instructionPayloads[index]!;
     const data = payload.instructionData;
-    if (program.startsWith(`${COMPUTE_BUDGET_PROGRAM}:`) && payload.instructionAccountIndices.length === 0 &&
-      ((data[0] === 2 && data.length === 5) || (data[0] === 3 && data.length === 9))) return;
+    if (isWalletFeeInstruction(program, payload.instructionAccountIndices.length, data)) return;
     view.push(`instruction:${program}:${payload.instructionAccountIndices.map(accountKey).join(",")}:${Array.from(data).join(",")}`);
   });
   return view;
