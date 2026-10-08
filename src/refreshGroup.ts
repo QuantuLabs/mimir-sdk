@@ -6,7 +6,7 @@ import { findProgramAddressCached } from "./pda.js";
 import { mimirPlanSession, type MimirPlanningReuse } from "./planSession.js";
 import { buildMimirExistingFeedFusedRows } from "./existingFeedRows.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan } from "./beta/liveAbi.js";
-import { buildMimirFusedClassicInstruction, decodeMimirClassicExecution, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./beta/classicExecution.js";
+import { buildMimirFusedClassicInstruction, decodeMimirClassicExecutionAccount, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./beta/classicExecution.js";
 import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./beta/abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, mimirCompositeExecutionLayout,
   mimirCompositeSampledReadiness, mimirFusedRecipeNeedsWarmup, type MimirFusedRow } from "./beta/compositeExecution.js";
@@ -68,7 +68,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
   /** One tag-89 unit over the active `ClassicExecutionV1`: publish (`+1`) or sample-only (`r/r`). */
   async function classicUnit(feedId: Uint8Array, mode: MimirClassicRefreshMode) {
     const execution = pda("classic_execution", feedId);
-    const state = decodeMimirClassicExecution(await read(execution));
+    const state = await decodeMimirClassicExecutionAccount({ programId: address(program.toBase58()), address: address(execution.toBase58()),
+      owner: address(program.toBase58()), data: await read(execution), requireActive: true });
     const snapshot = pda("feed_snapshot", feedId);
     if (!state.active || !Buffer.from(state.feedId).equals(Buffer.from(feedId)) || state.snapshot !== snapshot.toBase58()) throw new Error("ClassicExecutionNotReady");
     const revision = new DataView((await read(snapshot)).buffer).getBigUint64(96, true);

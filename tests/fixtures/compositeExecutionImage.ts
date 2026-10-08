@@ -1,8 +1,9 @@
 import type { Address } from "@solana/kit";
 import { sha256 as sha256Sync } from "@noble/hashes/sha256";
-import { addressBytes } from "../../src/beta/bytes.js";
+import { PublicKey } from "@solana/web3.js";
+import { addressBytes, concatBytes, utf8 } from "../../src/beta/bytes.js";
 import { buildTestSourceObservationRingHeader } from "../../src/fixtures.js";
-import { mimirClassicExecutionLayout } from "../../src/beta/classicExecution.js";
+import { decodeMimirClassicExecution, mimirClassicExecutionLayout } from "../../src/beta/classicExecution.js";
 import { decodeMimirFusedDescriptor, encodeMimirFusedDescriptor, mimirAdmittedRecipe, mimirCompositeExecutionLayout, type MimirFusedRecipe } from "../../src/beta/compositeExecution.js";
 
 /** Active `CompositeExecutionV1` bytes for recipes (or for a tag-88 SEAL's descriptors). */
@@ -72,6 +73,28 @@ export function classicExecutionImageFromSeal(seal: Uint8Array, snapshot: Addres
       mode: d.mode, externalWidth: d.externalWidth, temporalKind: d.temporalKind, converterRow: true, pointOk: r < n }).bindingVariant;
   });
   return data;
+}
+
+/** What SEAL finalizes: canonical bump, header source-set revision from row 0, and the definition digest over PDA-derived keys. */
+export function sealClassicExecution(image: Uint8Array, programId: Address, execution: Address): Uint8Array {
+  const d = Uint8Array.from(image); const v = new DataView(d.buffer); const pid = new PublicKey(programId);
+  const pda = (...seeds: Uint8Array[]) => PublicKey.findProgramAddressSync(seeds.map((x) => Buffer.from(x)), pid);
+  d[122] = pda(utf8("classic_execution"), d.subarray(16, 48))[1];
+  const row0 = decodeMimirClassicExecution(d).primary[0]!.sourceConfigImage;
+  v.setBigUint64(112, new DataView(row0.buffer, row0.byteOffset).getBigUint64(368, true), true);
+  const st = decodeMimirClassicExecution(d); const n = st.componentCount; const s = st.converterSourceCount;
+  const le = (bytes: number, x: number) => { const o = new Uint8Array(bytes); for (let i = 0; i < bytes; i += 1) o[i] = (x / 256 ** i) & 255; return o; };
+  const keys = (feed: Uint8Array, plan: Uint8Array) => [pda(utf8("feed_config"), feed.subarray(16, 48))[0].toBytes(), feed,
+    pda(utf8("sourcing_plan"), plan.subarray(16, 48), plan.subarray(48, 50), plan.subarray(50, 52))[0].toBytes(), plan];
+  const rows = [...st.primary, ...(st.converter?.sources ?? [])].map((r) => [encodeMimirFusedDescriptor(r.descriptor), r.sourceConfigImage,
+    Uint8Array.of(r.membership.bindingWidth, r.membership.accountsBindingVersion, r.membership.bindingVariant, 0),
+    ...r.membership.accounts.map((a) => concatBytes(addressBytes(a.address), addressBytes(a.owner), Uint8Array.of(a.executable ? 1 : 0)))]);
+  const parts = [utf8("MIMIR_FUSED_CLASSIC_DEFINITION_V1"), pid.toBytes(), new PublicKey(execution).toBytes(), le(4, d.length), d.subarray(16, 48), d.subarray(48, 80),
+    Uint8Array.of(n), Uint8Array.of(s), ...keys(st.feedConfigImage, st.planImage), ...rows.slice(0, n).flat(),
+    ...(st.converter ? [st.converter.feedConfigImage.subarray(16, 48), ...keys(st.converter.feedConfigImage, st.converter.planImage), ...rows.slice(n).flat()] : []),
+    ...st.layout.descriptors.flatMap((x, r) => [le(4, st.layout.rowOffsets[r]! + 400), le(2, 544), le(4, x.moduleOffset), le(2, x.moduleLength)])];
+  d.set(sha256Sync(concatBytes(...parts)), 80);
+  return d;
 }
 
 /** Canonical Seal-copied images (FeedConfig v1, SourcingPlan Merkle-v1, active SourceConfig) for one feed and its row descriptors. */
