@@ -94,8 +94,6 @@ const requiredFunctionExports = [
   "buildMintOracleSourceConfigArgs",
   "computeMintOracleSourceSetHash",
   "evaluateMintOracleLongTailPools",
-  "buildMimirLiveRefreshPlan",
-  "withMimirLiveRefreshRetry",
   "collectV0AltLookupAddresses",
   "createSyntheticAddressLookupTable",
   "profileMimirV0AltTransaction",
@@ -106,9 +104,6 @@ const requiredFunctionExports = [
   "projectRaydiumCpmmObservationAfterCrank",
   "RaydiumCpmmNativeTwapWindowWarmingError",
   "MimirNativeTwapUnavailableError",
-  "MimirNativeObservationUnavailableError",
-  "MimirExistingFeedIsCompositeError",
-  "mimirWarmingRemainingSeconds",
 ] as const;
 
 for (const exportName of requiredFunctionExports) {

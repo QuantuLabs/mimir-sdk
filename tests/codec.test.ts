@@ -12,7 +12,7 @@ import { sourceAdapterSupportsVersion as betaSourceAdapterSupportsVersion } from
 import { ObservationKind, sourceAdapterSupportsVersion as sharedSourceAdapterSupportsVersion } from "../src/constants.js";
 import { findProtocolTreasuryPda, findSourceTemporalPda } from "../src/pda.js";
 import { createWithdrawProtocolTreasuryV1Instruction, encodeWithdrawProtocolTreasuryV1Data } from "../src/instructions.js";
-import { REFRESH_SOURCE_RING_V1_TAG, REFRESH_SOURCE_RING_V1_LEN } from "../src/constants.js";
+import { REFRESH_SOURCE_RING_V1_LEN } from "../src/constants.js";
 import { readRaydiumClmmPoolObservationKey, METEORA_DLMM_PROGRAMDATA_ADDRESS, ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX } from "../src/codec.js";
 import { decodeCpmmQuietTemporalModuleV2,  decodeSourceObservationRingV1Header, decodeSourceTemporalModuleV1, SOURCE_RING_DAMM_ONLYB_V1 } from "../src/codec.js";
 import { decodeMimirBetaLiveRing } from "../src/beta/liveAbi.js";
@@ -311,7 +311,6 @@ import {
   
   
   REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_LEN,
-  REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG,
   
   CLAIM_REFRESH_FEES_V1_LEN,
   CLAIM_REFRESH_FEES_V1_TAG,
