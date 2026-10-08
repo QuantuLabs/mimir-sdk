@@ -10,6 +10,7 @@ import type { MimirBetaCluster } from "./deployment.js";
 import type { MimirBetaEligiblePool } from "./discovery.js";
 import { betaError } from "./errors.js";
 import { isMimirFusedSampleOnlyData } from "./compositeExecution.js";
+import type { ColadaCreationAdmissionV1 } from "./abi1Release.js";
 import { derivePdaSync } from "./capture.js";
 import { validateMimirBetaDisplayName } from "./identity8004.js";
 import type {
@@ -494,6 +495,8 @@ export interface MimirBetaFusedCompositeCreation {
   readonly postSealSampleOnly: boolean;
   /** Later permissionless tag-87 publication once the temporal window matures; null when the first tag 87 is in the creating transaction. */
   readonly warmupPublication: Readonly<{ kind: "permissionless-tag87"; compositeConfig: Address }> | null;
+  /** Present when Colada admission was requested: the exact `preflightColadaCreationV1` result (null without a verified capability). */
+  readonly colada?: Readonly<{ admission: ColadaCreationAdmissionV1 | null; actionable: boolean }>;
 }
 
 

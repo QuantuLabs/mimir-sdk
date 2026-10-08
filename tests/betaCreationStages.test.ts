@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { compositeExecutionImageFromSeal } from "./fixtures/compositeExecutionImage.js";
 import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaSampledSnapshotInstruction, buildMimirBetaMixedPointSnapshotInstruction } from "../src/beta/liveAbi.js";
@@ -554,6 +555,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     preserveDraftPoolEvidence?: boolean;
     allowCollateralFunding?: boolean;
     estimateFundingCosts?: boolean;
+    colada?: import("../src/beta/creation.js").PrepareCompositeFeedArgs["colada"];
+    abi1Capability?: import("../src/beta/abi1Release.js").MimirAbi1Capability;
     collateralAccountMissing?: boolean;
     collateralAccountAddress?: Address;
     collateralBalanceRaw?: bigint;
@@ -1129,7 +1132,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   };
   const discoveryPools: MimirBetaEligiblePool[] = [...(resume.existingSentinelPools ?? [])];
   let discoveryInFlight = 0;
-  const dependencies = { deployment, rpc, identity: identityAdapter,
+  const dependencies = { deployment, rpc, identity: identityAdapter, ...(resume.abi1Capability ? { abi1Capability: resume.abi1Capability } : {}),
     discovery: {
       searchSpotPools: async ({ baseMint, quoteMint, query, maxPools }: { baseMint: Address; quoteMint: Address; query: string; maxPools: number }) => {
         discoveryInFlight += 1;
@@ -1464,7 +1467,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     policy: { ...compositePolicy, maxComponentSnapshotAgeSlots: resume.maxComponentSnapshotAgeSlots ?? compositePolicy.maxComponentSnapshotAgeSlots },
     receipts: resume.receipts, observations: resume.observations,
     preserveDraftPoolEvidence: resume.preserveDraftPoolEvidence,
-    allowCollateralFunding: resume.allowCollateralFunding, estimateFundingCosts: resume.estimateFundingCosts };
+    allowCollateralFunding: resume.allowCollateralFunding, estimateFundingCosts: resume.estimateFundingCosts,
+    ...(resume.colada ? { colada: resume.colada } : {}) };
   void defaultReconciliationRpc;
   return prepareMimirBetaCompositeFeed(dependencies as never, compositeArgs);
 }
@@ -2448,6 +2452,32 @@ const activatedComposite = await creationFixture(1, [creator], "composite", addr
   successfulCompositeActivation: true, componentCount: 2, simulationCapture: activationFeeSimulation,
 });
 assert.equal(activatedComposite.next?.step.stepId, "composite:activate");
+// Colada-actionable creation: the exact preflight runs over the fresh packet, initializer and recurring producer, and is attached.
+{
+  const { mimirInstructionsSha256, mimirSortedJsonSha256 } = await import("../src/beta/abi1Release.js");
+  const payload = JSON.parse(readFileSync(new URL("./fixtures/colada-mimir-budget-v1.json", import.meta.url), "utf8"));
+  const measured = { ...payload, cases: payload.cases.map((c: { name: string }) => ({ ...c, cu: { bound: 250_000, status: "measured", evidence: "test" } })) };
+  const seen: string[] = [];
+  const colada = async (p: typeof payload, abi1Capability?: import("../src/beta/abi1Release.js").MimirAbi1Capability) => {
+    const sha = await mimirSortedJsonSha256(p);
+    return (await creationFixture(1, [creator], "composite", addr(9), { successfulCompositeActivation: true, componentCount: 2,
+      simulationCapture: activationFeeSimulation, ...(abi1Capability ? { abi1Capability: { ...abi1Capability,
+        manifest: { ...abi1Capability.manifest, coladaBudget: { ...abi1Capability.manifest.coladaBudget, sha256: sha } } } } : {}),
+      colada: { contract: { contract_sha256: sha, payload: p }, pinnedContractSha256: sha, conditions: [],
+        cuEvidence: async (packet, _payer, instructions) => { seen.push(packet);
+          return { simulation: { instructionsSha256: await mimirInstructionsSha256(instructions), unitsConsumed: 90_000, err: null } }; } } })).fusedComposite!.colada!;
+  };
+  assert.deepEqual(await colada(payload), { admission: null, actionable: false }, "no verified capability: not actionable");
+  const capability = { manifestSha256: "0".repeat(64), cells: new Map(), manifest: { programId: payload.mimir_program_id,
+    clusterGenesisHash: payload.cluster_genesis_hash, coladaBudget: { schema: "colada-mimir-budget-v1", profileVersion: 1, sha256: "" } } } as never;
+  const open = await colada(payload, capability);
+  assert.deepEqual([open.actionable, open.admission!.rejection, open.admission!.cases.length], [false, "UNKNOWN_CU", 4]);
+  const ready = await colada(measured, capability);
+  assert.equal(ready.actionable, ready.admission!.admitted);
+  assert.ok(ready.admission!.cases.every((c) => c.cu === 90_000 + 250_000 || c.rejection !== null));
+  assert.equal(ready.admission!.initializerPacket!.cu, 90_000); assert.equal(ready.admission!.freshCreationPacket!.cu, 90_000);
+  assert.ok(["publish", "init", "fresh-creation"].every((p) => seen.includes(p)));
+}
 assert.equal(activatedComposite.plan.displayName, common.displayName);
 assert.equal(activatedComposite.next!.review.displayName, common.displayName);
 assert.deepEqual(activatedComposite.plan.steps.map(({ stepId }) => stepId), ["composite:activate"], "one approval; no configure/readiness stages");

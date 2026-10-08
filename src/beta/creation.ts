@@ -1,5 +1,6 @@
 import { PLAN_ACCOUNTS_BINDING_STATIC_V1 } from "../constants.js";
-import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./abi1Release.js";
+import { assertMimirAbi1Capable, preflightColadaCreationV1, type ColadaConditionV1, type ColadaCreationAdmissionV1, type ColadaMimirBudgetContractV1,
+  type MimirAbi1Capability, type MimirCuEvidenceV1 } from "./abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirCompositeExecutionAddress,
   mimirCompositeExecutionLayout, mimirFusedRecipeNeedsWarmup, mimirFusedRowFromTag77 } from "./compositeExecution.js";
 import { findFreeMimirBetaFeedVariant, isMimirBetaVariantOccupied } from "./pairFeeds.js";
@@ -206,6 +207,19 @@ export interface PrepareCompositeFeedArgs extends MimirBetaResumeInput {
   readonly identity: MimirBetaIdentityDraft;
   readonly creatorCollateralTokenAccount: Address;
   readonly policy: MimirBetaCompositePolicy;
+  /**
+   * Colada-actionable creation: `preflightColadaCreationV1` runs over the exact fresh-creation packet, the tag-88 initializer and the
+   * recurring tag-87 producer; its admission is attached and is the only source of actionability.
+   */
+  readonly colada?: Readonly<{
+    contract: ColadaMimirBudgetContractV1; pinnedContractSha256: string;
+    /** Colada market facts beyond the Mimir-derived `composite_converter`. */
+    conditions: readonly ColadaConditionV1[];
+    knownRoles?: Readonly<Record<string, Address>>;
+    /** Exact-packet CU evidence (simulation receipt or matching cell) for each packet; null is `UNKNOWN_CU`. */
+    cuEvidence: (packet: "publish" | "init" | "fresh-creation", payer: Address, instructions: readonly MimirBetaInstruction[]) =>
+      Promise<MimirCuEvidenceV1 | null>;
+  }>;
 }
 
 
@@ -2158,9 +2172,34 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     }
     throw error;
   }
+  let colada: MimirBetaFusedCompositeCreation["colada"];
+  if (args.colada) {
+    const c = args.colada;
+    const point = layout.descriptors.some((d) => d.mode === 5);
+    const recurring = (payer: Address) => buildMimirFusedCompositeRefreshInstruction({ programId: program, payer, compositeSnapshot,
+      compositeConfig: encoded.configAddress, registry: context.registry.address, adminConfig: context.admin.address, feeVault,
+      treasury: context.admin.feeTreasury, execution, layout, componentExternals: componentRows.map(({ externals }) => externals),
+      converterExternals: converterRows.map(({ externals }) => externals), request: { compositeFeedId, expectedConfigRevision: 1n,
+        previousSnapshotRevision: 1n, nextSnapshotRevision: 2n, componentSourceConfigRevisions: componentRows.map(() => 1n),
+        maxRefreshFeeLamports: context.admin.compositeRefreshFeeLamports, componentRingNewestSlots: componentRows.map(() => 0n),
+        converterRingNewestSlots: converterRows.map(() => 0n) } });
+    const admission: ColadaCreationAdmissionV1 | null = !dependencies.abi1Capability ? null : await preflightColadaCreationV1({
+      capability: dependencies.abi1Capability, contract: c.contract, pinnedContractSha256: c.pinnedContractSha256,
+      mimirRoles: { CSP: compositeSnapshot, CFC: encoded.configAddress, Registry: context.registry.address, Admin: context.admin.address,
+        witness: componentRows[0]!.sourceConfig },
+      ...(c.knownRoles ? { knownRoles: c.knownRoles } : {}),
+      conditions: [...new Set<ColadaConditionV1>([...(converterRows.length ? ["composite_converter" as const] : []), ...c.conditions])],
+      producer: async (payer) => { const instructions = [recurring(payer)]; return { instructions, cu: await c.cuEvidence("publish", payer, instructions) }; },
+      initializer: { payer: args.authority, instructions: initializer, cu: await c.cuEvidence("init", args.authority, initializer) },
+      freshCreation: { payer: args.authority, instructions: freshInstructions, temporalWarmupRequired,
+        cu: await c.cuEvidence("fresh-creation", args.authority, freshInstructions) },
+      semantics: { cspFlags: point ? 1 : 0, snapshotSource: 4, zeroFloor: point, pointSemantics: point, classicConversionRequired: false } });
+    colada = { admission, actionable: admission?.admitted === true };
+  }
   const fusedComposite: MimirBetaFusedCompositeCreation = { execution, executionLength: layout.exactLength, growCount: layout.growCount,
     freshCreationAtomic: !temporalWarmupRequired, temporalWarmupRequired, postSealSampleOnly,
-    warmupPublication: temporalWarmupRequired ? { kind: "permissionless-tag87", compositeConfig: encoded.configAddress } : null };
+    warmupPublication: temporalWarmupRequired ? { kind: "permissionless-tag87", compositeConfig: encoded.configAddress } : null,
+    ...(colada ? { colada } : {}) };
   const draftSteps = stepsFromIds(args.authority, [{ id: "composite:activate", stage: "mimir-create",
     signers: finalProbe.requiredSigners.slice(1), writes: [] }]);
   const draftPayload = { schema: "mimir-beta-draft", version: 1, kind: "composite", deployment: dependencies.deployment,
