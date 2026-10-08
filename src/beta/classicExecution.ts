@@ -4,7 +4,8 @@ import { deriveMimirBetaPda } from "./abi.js";
 import { addressBytes, bytesAddress, bytesEqual, concatBytes, isZeroBytes, sha256, utf8 } from "./bytes.js";
 import {
   MIMIR_FUSED_TEMPORAL_MODULE_LENGTH, MIMIR_INSTRUCTIONS_SYSVAR_ID, buildMimirInitFusedClosure, checkVectors, decodeMimirFusedDescriptor,
-  deriveMimirFusedRecipe, encodeMimirFusedDescriptor, meta, ro,
+  deriveMimirFusedRecipe, encodeMimirFusedDescriptor, meta, mimirFusedRowExternals, ro,
+  type MimirFusedRowSource,
   type MimirFusedDescriptor, type MimirFusedRecipe, type MimirInitSourceWitness, type MimirMembershipRecord,
 } from "./compositeExecution.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
@@ -57,6 +58,15 @@ export function deriveMimirClassicRecipe(args: Readonly<{
     return reject(`UnsupportedClassicExecutionRecipe: converter row must be duration-bearing (mode ${recipe.mode})`);
   }
   return recipe;
+}
+
+/** One classic row from a source's canonical binding: admitted recipe, witness and live external vector. */
+export function mimirClassicRow(a: MimirFusedRowSource & Readonly<{ role: "primary" | "converter" }>):
+  Readonly<{ recipe: MimirFusedRecipe; witness: MimirInitSourceWitness; sourceConfig: Address; externals: readonly Address[] }> {
+  const { externals, temporalModuleVersion } = mimirFusedRowExternals(a);
+  return { recipe: deriveMimirClassicRecipe({ role: a.role, adapterType: a.adapterType, adapterVersion: a.adapterVersion, externalWidth: externals.length,
+    ...(temporalModuleVersion !== undefined ? { temporalModuleVersion } : {}), currentPoint: a.currentPoint, minSlotGap: a.witness.minSlotGap }),
+    witness: a.witness, sourceConfig: a.sourceConfig, externals };
 }
 
 const TEMPORAL_MODULE_VERSION: Readonly<Record<number, number | undefined>> = { 0: undefined, 1: 2, 2: 1, 3: 3, 4: 4, 5: 4 };

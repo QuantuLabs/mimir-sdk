@@ -13,7 +13,6 @@ console.log(`sampled temporal vectors: ${checks} checks`);
 import { PublicKey } from "@solana/web3.js";
 import { address } from "@solana/kit";
 import { findOracleRegistryPda, findSourceTemporalPda } from "../src/pda.js";
-import { buildMimirBetaLiveRefreshInstruction } from "../src/beta/liveAbi.js";
 
 const pk = (byte: number) => new PublicKey(new Uint8Array(32).fill(byte));
 const programId = pk(171), [registry] = findOracleRegistryPda(0, programId), system = new PublicKey(new Uint8Array(32));

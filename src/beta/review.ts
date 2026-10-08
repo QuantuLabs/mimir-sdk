@@ -59,6 +59,7 @@ export type MimirBetaReconciliationCodec =
   | "feed-twap-sentinel-v0"
   | "composite-snapshot-v1"
   | "composite-execution-v1"
+  | "classic-execution-v1"
   | "mimir-exact-layout-v1"
   | "sampled-temporal-v4"
   | "one-char-allowance-v1";
@@ -256,7 +257,10 @@ function terminalInstructionCount(step: MimirBetaPlanStep, proposalUnits = 0): n
     if (!length || compositeActivationCount(step) === 0) return -1;
     return 5 * (compositeActivationCount(step) - 1) + 4 + readySources + readySnapshot + nativePair + 1 + Math.ceil(length / 10_240) + compositeRoot;
   }
-  return 3 + proposalUnits + readySources + readySnapshot + nativePair;
+  const classic = writes.find(({ codec }) => codec === "classic-execution-v1");
+  const classicLength = classic ? step.expectedWrites.find(({ address }) => address === classic.address)?.dataLengthAfter ?? 0 : 0;
+  if (classic && !classicLength) return -1;
+  return 3 + proposalUnits + readySources + nativePair + (classic ? Math.ceil(classicLength / 10_240) + 2 : readySnapshot);
 }
 
 function isClassicActivationStep(stepId: MimirBetaStepId): boolean {

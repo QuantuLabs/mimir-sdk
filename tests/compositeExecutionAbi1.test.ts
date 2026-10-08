@@ -1,9 +1,10 @@
+import { MIMIR_SAMPLED_SOURCE_ADAPTERS } from "../src/internal/sampledTemporalCore.js";
 import assert from "node:assert/strict";
 import type { Address } from "@solana/kit";
 import {
   buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, deriveMimirCompositeExecutionAddress,
   deriveMimirFusedRecipe, encodeMimirFusedDescriptor, encodeMimirFusedRefreshData, encodeMimirInitFusedBeginData, encodeMimirInitFusedGrowData,
-  mimirCompositeExecutionLayout, mimirFusedExternalsFromTag77, MIMIR_INSTRUCTIONS_SYSVAR_ID, type MimirFusedRecipe, type MimirInitSourceWitness,
+  mimirCompositeExecutionLayout, mimirFusedRowExternals, MIMIR_INSTRUCTIONS_SYSVAR_ID, type MimirFusedRecipe, type MimirInitSourceWitness,
 } from "../src/beta/compositeExecution.js";
 import { addressBytes, bytesAddress, fromHex, hex, sha256 } from "../src/beta/bytes.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "../src/beta/deployment.js";
@@ -147,16 +148,12 @@ corrupt((x) => { x[12] = 0; }, /header/); corrupt((x) => { x[128 + 10] = 7; }, /
 corrupt((x) => { x[two.membershipOffsets[0]! + 3] = 1; }, /membership/); corrupt((x) => { x[two.membershipOffsets[0]! + 68] = 2; }, /executable/);
 throwsAbi(() => decodeMimirCompositeExecution(image.subarray(0, image.length - 1)), /header/);
 
-// Tag-77 -> fused external vectors.
-const ix77 = (adapter: readonly Address[], tail: readonly { address: Address; isWritable: boolean }[]) => ({ programAddress: PROGRAM, data: Uint8Array.of(77),
-  accounts: [...keys.slice(40, 46).map((x, i) => ({ address: x, isSigner: i === 0, isWritable: i < 2 })), ...[...adapter.map((x) => ({ address: x, isWritable: false })), ...tail].map((x) => ({ ...x, isSigner: false }))] });
-const sys = { address: MIMIR_BETA_SYSTEM_PROGRAM_ID, isWritable: false };
-assert.deepEqual(mimirFusedExternalsFromTag77(ix77(keys.slice(50, 55), [sys]), true).externals, keys.slice(50, 54));
-assert.deepEqual(mimirFusedExternalsFromTag77(ix77(keys.slice(50, 55), [sys])).externals, keys.slice(50, 55));
-assert.deepEqual(mimirFusedExternalsFromTag77(ix77(keys.slice(50, 55), [sys, { address: keys[60]!, isWritable: true }, { address: keys[61]!, isWritable: false }, { address: keys[62]!, isWritable: false }])),
-  { externals: [...keys.slice(50, 55), keys[61], keys[62]], temporalModule: keys[60] });
-assert.deepEqual(mimirFusedExternalsFromTag77(ix77(keys.slice(50, 53), [{ address: keys[60]!, isWritable: true }, { address: keys[61]!, isWritable: false }, { address: keys[62]!, isWritable: false }, sys])).externals,
-  [...keys.slice(50, 53), keys[61], keys[62]]);
+// Source binding -> fused external vectors.
+assert.deepEqual(mimirFusedRowExternals({ adapterType: 2, adapterAccounts: keys.slice(50, 54) }), { externals: keys.slice(50, 54) });
+assert.deepEqual(mimirFusedRowExternals({ adapterType: 2, adapterAccounts: keys.slice(50, 55),
+  temporal: { version: 2, sourceProgram: keys[61]!, sourceProgramData: keys[62]! } }), { externals: [...keys.slice(50, 55), keys[61], keys[62]], temporalModuleVersion: 2 });
+assert.deepEqual(mimirFusedRowExternals({ adapterType: 6, adapterAccounts: keys.slice(50, 57) }).externals.slice(7),
+  [MIMIR_SAMPLED_SOURCE_ADAPTERS[6].program, MIMIR_SAMPLED_SOURCE_ADAPTERS[6].programData]);
 // P2 exact-ELF bank (5a6d9ad7…, cells fused-phones-producer / fused-composite5-producer): the accepted CPMM component descriptor,
 // and the measured PHONES (N3) / SDEFI1 (N5) execution lengths, are exactly what this SDK derives.
 assert.equal(hex(encodeMimirFusedDescriptor(mimirCompositeExecutionLayout([cpmm()], []).descriptors[0]!)), "01000400000000000000060002000401");

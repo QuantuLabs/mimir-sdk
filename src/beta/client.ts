@@ -30,9 +30,9 @@ import {
   MIMIR_BETA_TRANSACTION_V1_FEATURE_OWNER,
 } from "./transactionV1.js";
 import {
-  prepareMimirBetaLiveRefresh,
-  type MimirBetaPreparedLiveRefresh,
-  type PrepareMimirBetaLiveRefreshArgs,
+  prepareMimirBetaClassicRefresh,
+  type MimirBetaPreparedClassicRefresh,
+  type PrepareMimirBetaClassicRefreshArgs,
 } from "./live.js";
 import {
   authenticateMimirBetaCompositeRevenueClaimReceipt,
@@ -80,7 +80,7 @@ export interface MimirBetaClient {
   searchSpotPools(args: Readonly<{ baseMint: Address; quoteMint: Address; query: string; maxPools: MimirBetaCount }>): Promise<MimirBetaPoolSearchResult>;
   prepareSimpleFeed(args: PrepareSimpleFeedArgs): Promise<MimirBetaPreparedCreation>;
   prepareCompositeFeed(args: PrepareCompositeFeedArgs): Promise<MimirBetaPreparedCreation>;
-  prepareLiveRefresh(args: PrepareMimirBetaLiveRefreshArgs): Promise<MimirBetaPreparedLiveRefresh>;
+  prepareClassicRefresh(args: PrepareMimirBetaClassicRefreshArgs): Promise<MimirBetaPreparedClassicRefresh>;
   inspectFeedOwnership(args: Readonly<{ feed: Address; minContextSlot?: bigint }>): Promise<MimirBetaFeedOwnership>;
   inspectCompositeRevenue(args: Readonly<{ feed: Address; minContextSlot?: bigint }>): Promise<MimirBetaCompositeRevenue>;
   prepareCompositeRevenueClaim(args: Readonly<{ feed: Address; currentOwner: Address; minContextSlot?: bigint }>): Promise<MimirBetaPreparedCompositeRevenueClaim>;
@@ -133,7 +133,7 @@ export function createMimirBetaClient(args: CreateMimirBetaClientArgs): MimirBet
     searchSpotPools: (input) => args.discovery.searchSpotPools(input),
     prepareSimpleFeed: async (input) => { await requireFeature(); return prepareMimirBetaSimpleFeed(dependencies, input); },
     prepareCompositeFeed: async (input) => { await requireFeature(); return prepareMimirBetaCompositeFeed(dependencies, input); },
-    prepareLiveRefresh: async (input) => { await requireFeature(); return prepareMimirBetaLiveRefresh(dependencies, input); },
+    prepareClassicRefresh: async (input) => { await requireFeature(); return prepareMimirBetaClassicRefresh(dependencies, input); },
     inspectFeedOwnership: (input) => inspectMimirFeedOwnership({
       feed: input.feed,
       minContextSlot: input.minContextSlot,

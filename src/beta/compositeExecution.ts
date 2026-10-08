@@ -1,6 +1,7 @@
 import type { Address } from "@solana/kit";
 import { deriveMimirBetaPda } from "./abi.js";
 import { addressBytes, bytesAddress, bytesEqual, concatBytes, isZeroBytes, sha256, utf8 } from "./bytes.js";
+import { MIMIR_SAMPLED_SOURCE_ADAPTERS } from "../internal/sampledTemporalCore.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { betaError } from "./errors.js";
 import type { MimirBetaInstruction } from "./types.js";
@@ -377,23 +378,23 @@ export function buildMimirFusedCompositeRefreshInstruction(a: Readonly<{
   ] };
 }
 
-/**
- * Fused external vector from a canonical tag-77 instruction: the adapter accounts, then for a temporal tail the
- * source program and ProgramData (the module itself is embedded in execution state). A CPMM component keeps `B,Q,P,C`.
- */
-export function mimirFusedExternalsFromTag77(ix: MimirBetaInstruction, cpmmComponent = false): Readonly<{ externals: readonly Address[]; temporalModule?: Address }> {
-  if (ix.data[0] !== 77 || ix.accounts.length < 8) return reject("InvalidInstruction: not a tag-77 source refresh");
-  const rest = ix.accounts.slice(6);
-  const m = rest.findIndex((x) => x.isWritable);
-  let externals: Address[]; let temporalModule: Address | undefined;
-  if (m < 0) externals = rest.slice(0, -1).map((x) => x.address);
-  else {
-    const adapter = rest.slice(0, m).map((x) => x.address);
-    if (adapter.at(-1) === MIMIR_BETA_SYSTEM_PROGRAM_ID && rest.at(-1)?.address !== MIMIR_BETA_SYSTEM_PROGRAM_ID) adapter.pop();
-    temporalModule = rest[m]!.address;
-    externals = [...adapter, rest[m + 1]!.address, rest[m + 2]!.address];
-  }
-  return cpmmComponent ? { externals: externals.slice(0, 4) } : { externals, ...(temporalModule ? { temporalModule } : {}) };
+export interface MimirFusedRowSource {
+  readonly adapterType: number; readonly adapterVersion: number; readonly currentPoint: boolean;
+  readonly sourceConfig: Address; readonly feedConfig: Address; readonly sourcingPlan: Address;
+  /** Live adapter vector, already narrowed by the caller (a CPMM spot row keeps `B,Q,P,C`). */
+  readonly adapterAccounts: readonly Address[];
+  /** Temporal tail; sampled AMM-v4/PumpSwap default to module version 4 with their pinned program and ProgramData. */
+  readonly temporal?: Readonly<{ version: number; sourceProgram: Address; sourceProgramData: Address }>;
+  readonly witness: MimirInitSourceWitness;
+}
+
+/** Fused external vector: the adapter accounts, then for a temporal row the source program and ProgramData (the module is embedded). */
+export function mimirFusedRowExternals(s: Pick<MimirFusedRowSource, "adapterType" | "adapterAccounts" | "temporal">):
+  Readonly<{ externals: readonly Address[]; temporalModuleVersion?: number }> {
+  const sampled = s.adapterType === 4 || s.adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[s.adapterType] : undefined;
+  const temporal = s.temporal ?? (sampled ? { version: 4, sourceProgram: sampled.program as Address, sourceProgramData: sampled.programData as Address } : undefined);
+  return temporal ? { externals: [...s.adapterAccounts, temporal.sourceProgram, temporal.sourceProgramData], temporalModuleVersion: temporal.version }
+    : { externals: [...s.adapterAccounts] };
 }
 
 export interface MimirFusedRow {
@@ -405,28 +406,14 @@ export interface MimirFusedRow {
   readonly sourcingPlan: Address;
 }
 
-/** One SEAL/tag-87 row from the source's canonical tag-77: witness body, admitted recipe, and fused external vector. */
-export async function mimirFusedRowFromTag77(a: Readonly<{
-  programId: Address; ix: MimirBetaInstruction; role: "component" | "converter"; adapterType: number; adapterVersion: number; currentPoint: boolean;
-}>): Promise<MimirFusedRow> {
-  const d = a.ix.data;
-  if (d[0] !== 77 || d.length !== 1 + 93 + 192) return reject("InvalidInstruction: not a tag-77 source refresh");
-  const v = dv(d); const sib = (i: number) => Uint8Array.from(d.subarray(94 + 32 * i, 126 + 32 * i));
-  const witness: MimirInitSourceWitness = { feedId: Uint8Array.from(d.subarray(1, 33)), sourceIndex: d[33]!, ringVersion: v.getUint16(34, true),
-    minSlotGap: v.getUint16(36, true), expectedSourceConfigRevision: v.getBigUint64(38, true), expectedSourceSetRevision: v.getBigUint64(46, true),
-    expectedPlanHash: Uint8Array.from(d.subarray(62, 94)), sourceSetSiblings: [0, 1, 2].map(sib), accountsSiblings: [3, 4, 5].map(sib) };
-  const { externals, temporalModule } = mimirFusedExternalsFromTag77(a.ix, a.role === "component" && a.adapterType === 2);
-  let temporalModuleVersion: number | undefined;
-  if (temporalModule) {
-    for (const version of [1, 2, 3, 4]) {
-      const [pda] = await deriveMimirBetaPda({ programId: a.programId, seed: "source_temporal", values: [witness.feedId, Uint8Array.of(witness.sourceIndex), Uint8Array.of(version, 0)] });
-      if (pda === temporalModule) temporalModuleVersion = version;
-    }
-    if (temporalModuleVersion === undefined) reject("UnsupportedCompositeExecutionRecipe: unknown temporal module");
-  }
+/** One SEAL/tag-87 row from the source's canonical binding: witness body, admitted recipe, and fused external vector. A CPMM component keeps `B,Q,P,C`. */
+export function mimirFusedRow(a: MimirFusedRowSource & Readonly<{ role: "component" | "converter" }>): MimirFusedRow {
+  const cpmmComponent = a.role === "component" && a.adapterType === 2;
+  const { externals, temporalModuleVersion } = mimirFusedRowExternals(cpmmComponent ? { adapterType: 2, adapterAccounts: a.adapterAccounts.slice(0, 4) } : a);
   const recipe = deriveMimirFusedRecipe({ role: a.role, adapterType: a.adapterType, adapterVersion: a.adapterVersion, externalWidth: externals.length,
-    ...(temporalModuleVersion !== undefined ? { temporalModuleVersion } : {}), currentPoint: a.currentPoint, minSlotGap: witness.minSlotGap, accountsBindingVersion: 1 });
-  return { recipe, witness, externals, sourceConfig: a.ix.accounts[2]!.address, feedConfig: a.ix.accounts[3]!.address, sourcingPlan: a.ix.accounts[4]!.address };
+    ...(temporalModuleVersion !== undefined ? { temporalModuleVersion } : {}), currentPoint: a.currentPoint, minSlotGap: a.witness.minSlotGap,
+    accountsBindingVersion: 1 });
+  return { recipe, witness: a.witness, externals, sourceConfig: a.sourceConfig, feedConfig: a.feedConfig, sourcingPlan: a.sourcingPlan };
 }
 
 /** A recipe whose security window cannot mature in the creating slot: interval/sampled modes warm up before tag 87 publishes. */

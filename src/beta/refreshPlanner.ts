@@ -148,6 +148,8 @@ export type MimirRefreshGroupBuilder = ((target: MimirRefreshTarget, reuse?: Mim
   readonly warmingRecovery?: (error: unknown) => Parameters<typeof mimirReadinessFromBuildError>[1];
   /** Complete standalone tag-88 BEGIN/GROW/SEAL closure for an existing CFC that has no execution state yet. */
   readonly compositeInitializer?: (compositeConfig: Address) => Promise<MimirCompositeInitializer>;
+  /** Sample-only tag 89 (`new=previous`) for a classic feed whose private temporal rows are still maturing. */
+  readonly classicSample?: (feedConfig: Address) => Promise<Pick<MimirRefreshGroup["publish"], "instructions">>;
   readonly publication?: (target: MimirRefreshTarget) => Promise<Pick<MimirRefreshGroup, "check" | "ageLimits"> & { expected: MimirPublicationBinding & { feedId: Uint8Array; configRevision: bigint } }>;
 };
 

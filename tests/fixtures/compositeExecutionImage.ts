@@ -1,5 +1,6 @@
 import type { Address } from "@solana/kit";
 import { addressBytes } from "../../src/beta/bytes.js";
+import { mimirClassicExecutionLayout } from "../../src/beta/classicExecution.js";
 import { decodeMimirFusedDescriptor, encodeMimirFusedDescriptor, mimirCompositeExecutionLayout, type MimirFusedRecipe } from "../../src/beta/compositeExecution.js";
 
 /** Active `CompositeExecutionV1` bytes for recipes (or for a tag-88 SEAL's descriptors). */
@@ -26,4 +27,20 @@ export function compositeExecutionImageFromSeal(seal: Uint8Array, cfc: Address):
   const n = seal[34]!; const s = seal[35]!;
   const recipes = Array.from({ length: n + s }, (_, r) => decodeMimirFusedDescriptor(seal.subarray(36 + 16 * r, 52 + 16 * r)));
   return compositeExecutionImage({ feedId: seal.subarray(2, 34), cfc, components: recipes.slice(0, n), converter: recipes.slice(n) });
+}
+
+/** Active `ClassicExecutionV1` bytes for a tag-90 SEAL's descriptors (images, rings and modules zero). */
+export function classicExecutionImageFromSeal(seal: Uint8Array, snapshot: Address, bump = 255): Uint8Array {
+  const n = seal[34]!; const s = seal[35]!;
+  const recipes = Array.from({ length: n + s }, (_, r) => decodeMimirFusedDescriptor(seal.subarray(36 + 16 * r, 52 + 16 * r)));
+  const layout = mimirClassicExecutionLayout(recipes.slice(0, n), recipes.slice(n));
+  const data = new Uint8Array(layout.exactLength); const dv = new DataView(data.buffer);
+  data.set(new TextEncoder().encode("MIMIRCLX")); dv.setUint16(8, 1, true); dv.setUint16(10, 384, true); dv.setUint32(12, data.length, true);
+  data.set(seal.subarray(2, 34), 16); data.set(addressBytes(snapshot), 48); data.fill(0xd1, 80, 112); dv.setBigUint64(112, 1n, true);
+  data[120] = n; data[121] = s; data[122] = bump; data[123] = 1; dv.setUint32(124, s ? 1 : 0, true);
+  layout.descriptors.forEach((d, r) => {
+    data.set(encodeMimirFusedDescriptor(d), layout.rowOffsets[r]!);
+    const m = layout.membershipOffsets[r]!; data[m] = d.bindingWidth; data[m + 1] = d.accountsBindingVersion;
+  });
+  return data;
 }

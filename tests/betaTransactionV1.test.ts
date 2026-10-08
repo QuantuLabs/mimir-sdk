@@ -17,8 +17,11 @@ import {
   verifyMimirBetaWalletSignedTransactionV1,
 } from "../src/beta/transactionV1.js";
 import { findOracleRegistryPda } from "../src/pda.js";
-import { freshAdapterAccounts, prepareMimirBetaLiveRefresh } from "../src/beta/live.js";
-import { buildMimirBetaLiveRefreshInstruction, decodeMimirBetaLiveRing, decodeMimirBetaLiveSource } from "../src/beta/liveAbi.js";
+import { freshAdapterAccounts, prepareMimirBetaClassicRefresh } from "../src/beta/live.js";
+import { deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout, mimirClassicRow } from "../src/beta/classicExecution.js";
+import { encodeMimirFusedDescriptor } from "../src/beta/compositeExecution.js";
+import { buildTestSnapshotHeader } from "../src/fixtures.js";
+import { decodeMimirBetaLiveRing, decodeMimirBetaLiveSource } from "../src/beta/liveAbi.js";
 import { buildMimirBetaClassicSourceArtifacts, deriveMimirBetaClassicFeedId, deriveMimirBetaFeedPdas, deriveMimirBetaPda } from "../src/beta/abi.js";
 import { decodeMimirBetaCaptureCandidate, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "../src/beta/capture.js";
 import { makeBetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
@@ -300,22 +303,48 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
   let freshPool = aboveFloorPool;
   const discovery: MimirBetaPoolDiscovery = { listPoolSources: async () => [], searchSpotPools: async () => { throw new Error("unused"); },
     revalidateSelectedPools: async ({ pools }) => ({ slot: 150n, pools, freshPools: [freshPool] }) };
-  const prepare = () => prepareMimirBetaLiveRefresh({ deployment: { cluster: "localnet", mimirProgramId: programAddress,
+  const sampledFamilyMode = family === "raydium-amm-v4" || family === "pumpswap" ? "sample" as const : "publish" as const;
+  const liveAdapterAccounts = await freshAdapterAccounts(pool, new Map([...accountRows].map(([key, row]) => [key as Address,
+    { address: key as Address, owner: row.owner, executable: row.executable, lamports: 1n, data: row.data }])), true);
+  const classicRow = mimirClassicRow({ role: "primary", adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion,
+    currentPoint: false, sourceConfig, feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0],
+    adapterAccounts: pool.creation.adapterType === 2 ? liveAdapterAccounts.slice(0, 4) : liveAdapterAccounts,
+    witness: { feedId: addressBytes(feedId), sourceIndex: 0, ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n,
+      expectedSourceSetRevision: 1n, expectedPlanHash: planData.subarray(PLAN_OFFSETS.planHash, PLAN_OFFSETS.planHash + 32),
+      sourceSetSiblings: artifacts.artifacts[0]!.sourceRootProof, accountsSiblings: artifacts.artifacts[0]!.accountRootProof } });
+  const classicLayout = mimirClassicExecutionLayout([classicRow.recipe], []);
+  const [execution, executionBump] = await deriveMimirClassicExecutionAddress(programAddress, addressBytes(feedId));
+  const executionData = new Uint8Array(classicLayout.exactLength); const executionView = new DataView(executionData.buffer);
+  executionData.set(new TextEncoder().encode("MIMIRCLX")); executionView.setUint16(8, 1, true); executionView.setUint16(10, 384, true);
+  executionView.setUint32(12, executionData.length, true); executionData.set(addressBytes(feedId), 16); executionData.set(addressBytes(pdas.snapshot[0]), 48);
+  executionData.fill(0xd1, 80, 112); executionView.setBigUint64(112, 1n, true); executionData[120] = 1; executionData[122] = executionBump; executionData[123] = 1;
+  executionData.set(feedData, 384); executionData.set(planData, 736);
+  executionData.set(encodeMimirFusedDescriptor(classicLayout.descriptors[0]!), classicLayout.rowOffsets[0]!);
+  const membership = classicLayout.membershipOffsets[0]!; executionData[membership] = classicLayout.descriptors[0]!.bindingWidth; executionData[membership + 1] = 1;
+  for (let i = 0; i < classicLayout.descriptors[0]!.bindingWidth; i += 1) executionData.set(addressBytes(addr(150 + i)), membership + 4 + 65 * i);
+  add(execution, programAddress, false, executionData);
+  const snapshotData = new Uint8Array(512); snapshotData.set(buildTestSnapshotHeader()); new DataView(snapshotData.buffer).setBigUint64(96, 0n, true);
+  add(pdas.snapshot[0], programAddress, false, snapshotData);
+  const prepare = () => prepareMimirBetaClassicRefresh({ deployment: { cluster: "localnet", mimirProgramId: programAddress,
     agentRegistryProgramId: addr(181), mplCoreProgramId: addr(182), systemProgramId: "11111111111111111111111111111111" as Address,
     physicalCollection: addr(183), collectionPointer: "c1:bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", tokenProgramId: addr(184) },
-    rpc: liveRpc, discovery }, { payer: addr(172), pools: [stalePool], sourceIndex: 0, minSlotGap: 1 });
+    rpc: liveRpc, discovery }, { payer: addr(172), pools: [stalePool], mode: sampledFamilyMode, declaredMaxSnapshotAge: 10 });
   const prepared = await prepare();
-  if (sampledFamily) assert.equal((await prepare()).adapterType, pool.creation.adapterType);
-  assert.equal(prepared.adapterType, pool.creation.adapterType);
-  const adapterCounts = { 0: 7, 1: 7, 2: 5, 3: 4, 4: 6, 6: 7 } as const;
-  assert.equal(prepared.transaction.instructions[0]!.accounts.length, (pool.creation.adapterType === 4 || pool.creation.adapterType === 6 ? 10 : 7) +
-    adapterCounts[pool.creation.adapterType as keyof typeof adapterCounts]);
-  if (dynamic) assert.deepEqual(prepared.transaction.instructions[0]!.accounts.slice(6, -1).map(({ address }) => address).slice(-adapterCounts[pool.creation.adapterType as 0 | 1 | 3] + pool.creation.staticAccounts.length),
-    pool.creation.adapterType === 3
-      ? [pool.readPlan.auxiliary.find((node) => node.role === "depth-bin-array" && node.index === "0")!.address]
-      : ["tick-array-lower", "tick-array-active", "tick-array-upper"].map((role) => pool.readPlan.auxiliary.find((node) => node.role === role)!.address));
-  if (family === "raydium-cpmm") assert.deepEqual(prepared.transaction.instructions[0]!.accounts.slice(6, 11).map(({ address }) => address),
-    [...pool.creation.staticAccounts.map(({ address }) => address), pool.creation.observationState]);
+  if (sampledFamily) assert.equal((await prepare()).mode, "sample");
+  assert.equal(prepared.mode, sampledFamilyMode); assert.equal(prepared.execution, execution);
+  const tag89 = prepared.transaction.instructions[0]!;
+  assert.equal(tag89.data[0], 89); assert.equal(tag89.data.length, 112);
+  assert.deepEqual(tag89.accounts.slice(0, 3).map(({ address, isWritable }) => [address, isWritable]),
+    [[pdas.snapshot[0], true], [registryAddress, false], [execution, true]]);
+  assert.deepEqual(tag89.accounts.slice(3, 3 + classicRow.externals.length).map(({ address }) => address), classicRow.externals);
+  assert.equal(tag89.accounts.length, 3 + classicRow.externals.length);
+  if (dynamic) for (const node of pool.creation.adapterType === 3
+    ? [pool.readPlan.auxiliary.find((entry) => entry.role === "depth-bin-array" && entry.index === "0")!]
+    : ["tick-array-lower", "tick-array-active", "tick-array-upper"].map((role) => pool.readPlan.auxiliary.find((entry) => entry.role === role)!)) {
+    assert.ok(classicRow.externals.includes(node.address));
+  }
+  if (family === "raydium-cpmm") assert.deepEqual(classicRow.externals,
+    [...pool.creation.staticAccounts.map(({ address }) => address), pool.creation.observationState].slice(0, 4));
   assert.equal(prepared.transaction.messageVersion, 1); assert.deepEqual(prepared.transaction.requiredSigners, [addr(172)]); assert.equal(prepared.simulation.status, "succeeded");
   for (const [liquidityDelta, depthDelta] of [[0n, 0n], [0n, 1n], [1n, 0n]] as const) {
     freshPool = { ...pool, minLiquidityNative: pool.minLiquidityNative + liquidityDelta,
@@ -334,7 +363,7 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
     const dynamicAddress = pool.readPlan.auxiliary.find((node) => node.role.startsWith("tick-array-") || node.role === "depth-bin-array")!.address;
     const dynamicRow = accountRows.get(dynamicAddress)!; accountRows.delete(dynamicAddress);
     try {
-      if (pool.creation.adapterType === 1) assert.equal((await prepare()).adapterType, pool.creation.adapterType);
+      if (pool.creation.adapterType === 1) assert.equal((await prepare()).mode, sampledFamilyMode);
       else await assert.rejects(prepare, code("PLAN_STALE"));
     } finally { accountRows.set(dynamicAddress, dynamicRow); }
     accountRows.set(dynamicAddress, { ...dynamicRow, owner: addr(241) });

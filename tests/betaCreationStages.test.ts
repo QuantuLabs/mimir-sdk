@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { COLADA_CASES_V1 as COLADA_CASES } from "../src/beta/abi1Release.js";
-import { compositeExecutionImageFromSeal } from "./fixtures/compositeExecutionImage.js";
-import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaSampledSnapshotInstruction, buildMimirBetaMixedPointSnapshotInstruction } from "../src/beta/liveAbi.js";
+import { classicExecutionImageFromSeal, compositeExecutionImageFromSeal } from "./fixtures/compositeExecutionImage.js";
 import fs from "node:fs";
 import { deriveMimirOneCharAllowancePda } from "../src/beta/oneChar.js";
 import { webcrypto } from "node:crypto";
@@ -932,7 +931,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     }
     return accounts.get(address) ?? null;
   };
+  let classicExecution90: { address: Address; data: Uint8Array } | null = null;
   const fusedClassicPost = (address: Address, index: number, addresses: readonly Address[]) => {
+    if (classicExecution90?.address === address) return { owner: mimirProgramId, executable: false, lamports: 1n, data: classicExecution90.data };
     if (resume.oneCharAllowanceRemaining !== undefined) {
       if (address === oneCharAllowance) return { owner: mimirProgramId, executable: false, lamports: 1n,
         data: oneCharAllowanceData(oneCharAllowanceBump, resume.oneCharAllowanceRemaining - 1n, 2n) };
@@ -998,6 +999,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       if (resume.preparationCalls) resume.preparationCalls.simulation += 1;
       const decoded = kind === "composite" ? decodeMimirInstructions(wire, mimirProgramId) : [];
       const classicTags = kind === "classic" ? decodeMimirInstructions(wire, mimirProgramId).map(({ data }) => data[0] === 78 ? 78_00 + data[1]! : data[0]) : [];
+      const begin90 = kind === "classic" ? decodeMimirInstructions(wire, mimirProgramId).find(({ data }) => data[0] === 90 && data[1] === 0) : undefined;
+      const seal90 = kind === "classic" ? decodeMimirInstructions(wire, mimirProgramId).find(({ data }) => data[0] === 90 && data[1] === 2) : undefined;
+      classicExecution90 = begin90 && seal90 ? { address: begin90.accounts[1]!, data: classicExecutionImageFromSeal(Uint8Array.from(seal90.data), begin90.accounts[2]!) } : null;
       const classicFused = classicTags.includes(80) && classicTags.some((tag) => tag > 78_01 && tag < 79_00);
       const nativeProofSimulation = !!resume.nativeConverter && decoded.some(({ data }) => data[0] === 60) &&
         !decoded.some(({ data }) => data[0] === 65 || data[0] === 81);
@@ -1528,15 +1532,15 @@ const pumpswapV1Prepared = await creationFixture(1, [governanceAuthority], "clas
 assert.equal(pumpswapV1Prepared.selectedPools?.[0]!.creation.adapterType, 6);
 assert.equal(pumpswapV1Prepared.selectedPools?.[0]!.creation.adapterVersion, 1);
 assert.equal(pumpswapV1Prepared.selectedPools?.[0]!.creation.token2022Mint, addr(6));
-assert.equal(pumpswapV1Prepared.next!.step.expectedWrites.find((write) => write.description.includes("ready source ring"))
+assert.equal(pumpswapV1Prepared.next!.step.expectedWrites.find((write) => write.description.includes("awaiting-refresh source ring"))
   ?.dataLengthAfter, 544, "non-DAMM adapter retains its exact 544-byte ring");
 assert.deepEqual(pumpswapV1Prepared.selectedPools?.[0]!.creation.staticAccounts.map((entry) => entry.role),
   ["base-mint", "quote-mint", "base-vault", "quote-vault", "pool", "global-config", "fee-config"]);
 assert.ok(pumpswapV1Prepared.plan.steps.length > 0, "prepared PumpSwap V1 Simple feed with bound metadata base");
 const tags = (prepared: typeof pumpswapV1Prepared) => prepared.next!.transaction.instructions
   .filter((instruction) => instruction.programAddress === prepared.plan.programId).map((instruction) => instruction.data[0]);
-assert.ok(tags(pumpswapV1Prepared).includes(82), "positive-fee PumpSwap activation fuses tag 82");
-assert.equal(pumpswapV1Prepared.snapshot, undefined);
+assert.ok(tags(pumpswapV1Prepared).includes(90) && tags(pumpswapV1Prepared).includes(89), "PumpSwap activation fuses the tag-90 closure and tag 89");
+assert.equal(pumpswapV1Prepared.snapshot, "warming", "sampled rows mature through tag-89 sample-only");
 const pumpswapV1Repeat = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
   creationBoundary: { source: "pumpswap-v1", token2022Side: "base" },
 });
@@ -1545,8 +1549,7 @@ const zeroFeePrepared = await creationFixture(1, [governanceAuthority], "classic
   creationBoundary: { source: "pumpswap-v1", token2022Side: "base" },
   pools: [{ ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true }], simulatedPointOnlyRing: true,
 });
-assert.ok(!tags(zeroFeePrepared).includes(82), "zero-fee PumpSwap activation omits tag 82");
-assert.ok(tags(zeroFeePrepared).includes(77), "zero-fee PumpSwap activation still writes its point-only ring");
+assert.ok(tags(zeroFeePrepared).includes(90) && tags(zeroFeePrepared).includes(89), "zero-fee PumpSwap activation seals and samples its private row");
 assert.equal(zeroFeePrepared.snapshot, "warming");
 for (const pointOnly of [true, false]) {
   const depth = 1_001n, pool = { ...pumpswapV1Prepared.selectedPools![0]!, minDepthTo50BpsNative: depth, ...(pointOnly ? { pointOnly } : {}) };
@@ -1564,9 +1567,9 @@ const pointPrepared = await creationFixture(1, [governanceAuthority], "classic",
 });
 assert.equal(pointPrepared.snapshot, undefined, "point creation has no warm-up stage");
 assert.equal(pointPrepared.readiness, undefined);
-assert.deepEqual(pointPrepared.plan.steps.map((step) => step.stepId).slice(-2), ["classic:activate", "classic:ready"], "point [77,83] runs after activation");
+assert.deepEqual(pointPrepared.plan.steps.map((step) => step.stepId).slice(-2), ["classic:activate", "classic:ready"], "point [90,89] runs after activation");
 const pointIxs = pointPrepared.next!.transaction.instructions.filter((instruction) => instruction.programAddress === pointPrepared.plan.programId);
-assert.ok(!pointIxs.some((instruction) => instruction.data[0] === 77 || instruction.data[0] === 83), "activation keeps point publication out of its writable-config transaction");
+assert.ok(!pointIxs.some((instruction) => instruction.data[0] === 89 || instruction.data[0] === 90), "activation keeps point publication out of its writable-config transaction");
 assert.ok(pointIxs.some((instruction) => instruction.data[0] === 78 && instruction.data[1] === 1 && instruction.data[2 + 34] === 0x81),
   "compact source carries the point bit");
 for (const pointProbe of ["ok", "err"] as const) {
@@ -1579,11 +1582,11 @@ for (const pointProbe of ["ok", "err"] as const) {
     .map((instruction) => instruction.data[0]);
   if (pointProbe === "ok") {
     assert.deepEqual(ids.slice(-1), ["classic:activate"], "fitting point classic fuses into one activation");
-    assert.deepEqual(tags.slice(-2), [77, 83], "fused activation ends with point [77,83]");
+    assert.deepEqual(tags.slice(-2), [90, 89], "fused activation ends with SEAL and the point publish");
     assert.ok(prepared.next!.review.expectedWrites.some((write) => write.address === prepared.plan.feed), "fused activation keeps expected writes");
   } else {
     assert.deepEqual(ids.slice(-2), ["classic:activate", "classic:ready"], "probe refusal keeps the split");
-    assert.ok(!tags.includes(77) && !tags.includes(83));
+    assert.ok(!tags.includes(89) && !tags.includes(90));
   }
   const resumed = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
     creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pointProbe: pointProbe === "ok" ? "err" : "ok",
@@ -1642,16 +1645,6 @@ assert.ok(mixedV1Prepared.plan.steps.length > 0, "prepared mixed PumpSwap V1 + D
     ...mixedV1Boundary, pools: [{ ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true }, dlmmV1Pool], simulatedPointOnlyRing: true,
     temporalMode: "current-point" });
   assert.ok(point.plan.steps.some((step) => step.stepId === "classic:activate"), "mixed point cohort prepares activation");
-  const refresh = (n: number) => ({ programAddress: addr(9), data: new Uint8Array(1), accounts: Array.from({ length: n }, (_, k) => ({ address: addr(100 + k), isSigner: false, isWritable: false })) });
-  const row = (index: number, adapterType: 3 | 6, metas: number, point = false) => ({ sourceConfig: addr(60 + index), sourceRing: addr(70 + index),
-    sourceIndex: index, adapterType, adapterVersion: 1 as const, refresh: refresh(metas), ...(point ? { temporalMode: "current-point" as const } : {}) });
-  const tag83 = await buildMimirBetaMixedPointSnapshotInstruction({ programId: addr(9), snapshot: addr(80), feedConfig: addr(81), registry: addr(82),
-    sourcingPlan: addr(83), feedId: new Uint8Array(32).fill(1), maxObservationAgeSlots: 150, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
-    expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32).fill(2),
-    sources: [row(0, 6, 12, true), row(1, 3, 15)] });
-  assert.deepEqual([tag83.data[0], tag83.data[92], tag83.data[95]], [83, 10, 0x83]);
-  assert.equal(tag83.accounts.length, 5 + 2 * 2 + 3 + 5);
-  assert.deepEqual(tag83.accounts.slice(-5).map((meta) => meta.address), [8, 11, 12, 13, 9].map((k) => addr(100 + k)));
 }
 const missingDlmmMintBinding: MimirBetaEligiblePool = { ...dlmmV1Pool,
   creation: { ...dlmmV1Pool.creation, staticAccounts: dlmmV1Pool.creation.staticAccounts.slice(0, -1) } };
@@ -2084,10 +2077,10 @@ const cpmmPool: MimirBetaEligiblePool = { ...liveCapacityPool, family: "raydium-
 const cpmmWire = { value: null as string | null };
 await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9),
   { pools: [cpmmPool], simulationWire: cpmmWire }), /captured activation simulation/);
-const cpmmRefresh = decodeMimirInstructions(cpmmWire.value!).find(({ data }) => data[0] === 77)!;
-assert.deepEqual(cpmmRefresh.accounts.slice(-5, -1),
+const cpmmRefresh = decodeMimirInstructions(cpmmWire.value!).find(({ data }) => data[0] === 89)!;
+assert.deepEqual(cpmmRefresh.accounts.slice(3),
   cpmmPool.creation.staticAccounts.map(({ address }) => address),
-  "prepareSimpleFeed CPMM AtomicLite tag77 uses exactly four canonical static roles");
+  "prepareSimpleFeed CPMM spot tag89 uses exactly four canonical static roles");
 const existingCpmmFeedId = await deriveMimirBetaClassicFeedId(cpmmPool.baseMint, cpmmPool.quoteMint);
 const [existingCpmmSourceConfig] = await deriveMimirBetaPda({ programId: addr(10), seed: "source_config",
   values: [addressBytes(existingCpmmFeedId), Uint8Array.of(0)] });
@@ -2127,26 +2120,26 @@ assert.deepEqual(onePoolClassic.plan.steps.map((step) => ({ id: step.stepId, ord
   prerequisites: step.prerequisiteStepIds, signers: step.requiredSigners })), [
   { id: "classic:activate", ordinal: 0, prerequisites: [], signers: [creator, asset] },
 ]);
-assert.equal(onePoolClassic.next!.transaction.instructions.length, 7);
-assert.equal(onePoolClassic.next!.transaction.packet.instructionCount, 7);
+assert.equal(onePoolClassic.next!.transaction.instructions.length, 8);
+assert.equal(onePoolClassic.next!.transaction.packet.instructionCount, 8);
 assert.equal(onePoolClassic.next!.transaction.packet.signatureCount, 2);
-const onePoolRingWrite = onePoolClassic.next!.step.expectedWrites.find((write) => write.description.includes("ready source ring"))!;
+const onePoolRingWrite = onePoolClassic.next!.step.expectedWrites.find((write) => write.description.includes("awaiting-refresh source ring"))!;
 assert.equal(onePoolRingWrite.dataLengthAfter, 544);
 assert.equal(onePoolRingWrite.proof.kind === "account" && onePoolRingWrite.proof.after.exists
   ? onePoolRingWrite.proof.after.data.length : null, 544);
 assert.equal(onePoolRingWrite.proof.kind === "account" && onePoolRingWrite.proof.after.exists
   ? onePoolRingWrite.proof.after.lamports : null, 1n);
-assert.equal(onePoolClassic.next!.step.expectedWrites.find((write) => write.description.includes("ready Atomic-Lite snapshot"))
-  ?.dataLengthAfter, 512, "544-byte temporal ring does not change the normal spot READY snapshot");
+assert.equal(onePoolClassic.next!.step.expectedWrites.find((write) => write.description.includes("first fused classic snapshot"))
+  ?.dataLengthAfter, 512, "spot classic publishes its first snapshot through tag 89");
 const spotOnlyDammClassic = await creationFixture(1, [governanceAuthority], "classic", addr(9));
-assert.equal(spotOnlyDammClassic.next!.step.expectedWrites.find((write) => write.description.includes("ready source ring"))
+assert.equal(spotOnlyDammClassic.next!.step.expectedWrites.find((write) => write.description.includes("awaiting-refresh source ring"))
   ?.dataLengthAfter, 544, "nonqualified DAMM remains price-of-now at 544 bytes");
 assert.deepEqual(onePoolClassic.next!.transaction.requiredSigners, [creator, asset]);
 const fusedData = onePoolClassic.next!.review.instructions.map((instruction) => fromBase64(instruction.dataBase64));
 assert.deepEqual([...fusedData[2]!.subarray(0, 2)], [78, 2]);
 assert.deepEqual([...fusedData[3]!.subarray(0, 2)], [78, 1]);
 assert.deepEqual([...fusedData[4]!], [80, 5, 77, 73, 77, 73, 82, 0]);
-assert.equal(fusedData[5]![0], 77); assert.equal(fusedData[6]![0], 82);
+assert.deepEqual([...fusedData[5]!.subarray(0, 2), ...fusedData[6]!.subarray(0, 2), fusedData[7]![0]], [90, 0, 90, 2, 89]);
 assert.equal(onePoolClassic.plan.ticker, common.ticker); assert.equal(onePoolClassic.next!.review.ticker, common.ticker);
 assert.equal(onePoolClassic.next!.review.instructions[2]!.accounts.length, 7);
 const fusedActivationAccounts = onePoolClassic.next!.review.instructions[4]!.accounts.map(({ address }) => address);
@@ -2345,7 +2338,7 @@ await proveSignerVectorLineage("classic", r35Classic.plan.steps, [
     bytes: packet.serializedTransactionBytes, instructions: packet.instructionCount, signatures: packet.signatureCount }));
   assert.deepEqual(n2.plan.steps.map((step) => step.stepId), ["classic:activate"]);
   assert.deepEqual(n2.next!.review.instructions.filter(({ programAddress }) => programAddress === n2.plan.programId)
-    .map(({ dataBase64 }) => fromBase64(dataBase64)[0]), [78, 78, 78, 80, 77, 77, 82]);
+    .map(({ dataBase64 }) => fromBase64(dataBase64)[0]), [78, 78, 78, 80, 90, 90, 89]);
   assert.deepEqual([packet.instructionCount, packet.signatureCount], [9, 2]);
 }
 const r35ProposalData = fromBase64(r35Classic.next!.review.instructions[0]!.dataBase64);
@@ -2455,7 +2448,7 @@ assert.ok(activatedComposite.next!.transaction.packet.fitsPacketLimit, "N2 fresh
 const activatedDecoded = decodeMimirInstructions(base64(activatedComposite.next!.transaction.serializedTransaction));
 assert.deepEqual(activatedDecoded.map(({ data }) => data[0] === 88 ? `88.${data[1]}` : String(data[0])).slice(-4), ["81", "88.0", "88.2", "87"],
   "tag 81, contiguous BEGIN/SEAL, then the first tag 87");
-assert.ok(!activatedDecoded.some(({ data }) => [65, 66, 67, 68, 69, 70, 71, 72, 77, 60, 82, 83].includes(data[0]!)), "no removed tag and no readiness unit");
+assert.ok(!activatedDecoded.some(({ data }) => [65, 66, 67, 68, 69, 70, 71, 72, 77, 60, 82, 83, 89, 90].includes(data[0]!)), "no removed tag and no readiness unit");
 assert.equal(activatedDecoded.find(({ data }) => data[0] === 81)?.accounts.length, 25, "N2 tag81 carries Treasury plus three metas per component");
 assert.equal(activatedDecoded.find(({ data }) => data[0] === 88 && data[1] === 2)!.data.length, 36 + 301 * 2);
 assert.equal(activatedDecoded.at(-1)!.data.length, 106 + 8 * 2);
@@ -2634,23 +2627,6 @@ await assert.rejects(() => verifyExactLock(collateralLockData(compositeFinalized
 const driftedCompositeLock = collateralLockData(compositeFinalizedSlot, compositeFinalizedBlockTime);
 driftedCompositeLock[159] ^= 1;
 await assert.rejects(() => verifyExactLock(driftedCompositeLock), /account data postcondition hash mismatch/);
-
-const sampledArgs = { programId: addr(1), snapshot: addr(60), feedConfig: addr(61), registry: addr(62), sourcingPlan: addr(63),
-  sources: [{ sourceConfig: addr(64), sourceRing: addr(65), sourceIndex: 0, adapterType: 6 as const },
-    { sourceConfig: addr(66), sourceRing: addr(67), sourceIndex: 1, adapterType: 4 as const }],
-  feedId: new Uint8Array(32).fill(7), maxObservationAgeSlots: 150, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
-  expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32).fill(9) };
-await assert.rejects(() => buildMimirBetaSampledSnapshotInstruction({ ...sampledArgs, readiness: { status: "warming" } }), code("PLAN_STALE"));
-await assert.rejects(() => buildMimirBetaSampledSnapshotInstruction({ ...sampledArgs, readiness: { status: "ready" },
-  sources: [{ ...sampledArgs.sources[0]!, adapterType: 7 as never }] }), code("PROGRAM_ABI_MISMATCH"));
-const sampledPublish = await buildMimirBetaSampledSnapshotInstruction({ ...sampledArgs, readiness: { status: "ready" } });
-assert.deepEqual(sampledPublish.data.subarray(1, 92), buildMimirBetaClassicAtomicLiteSnapshotInstruction(sampledArgs).data.subarray(1));
-assert.equal(sampledPublish.accounts.length, 4 + 1 + 4 + 6);
-assert.equal(sampledPublish.accounts[4]!.address, "Sysvar1nstructions1111111111111111111111111");
-assert.deepEqual(sampledPublish.accounts.slice(9).map((account) => account.address).filter((_, index) => index % 3 !== 0),
-  ["pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA", "6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc",
-    "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8", "A7ZG7ByDi8DpzT9Ab7CiXhvgYTJQmaDPJkMDoPitaCQV"]);
-assert.ok(sampledPublish.accounts.every((account, index) => account.isWritable === (index === 0) && !account.isSigner));
 
 {
   const { deriveMimirBetaClassicFeedId } = await import("../src/beta/abi.js");

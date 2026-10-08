@@ -20,8 +20,8 @@ export * from "./v0Alt.js";
 export * from "./refreshGroup.js";
 export * from "./creationExecutionInventoryEnvelope.js";
 export * from "./collateralOutputV1.js";
-export { prepareMimirBetaMonoPoolRefresh } from "./beta/live.js";
-export type { PrepareMimirBetaMonoPoolRefreshArgs } from "./beta/live.js";
+export { prepareMimirBetaClassicRefresh } from "./beta/live.js";
+export type { PrepareMimirBetaClassicRefreshArgs } from "./beta/live.js";
 export { selectMimirDammTemporalVersion } from "./internal/nativeMonoRefreshCore.js";
 
 export {

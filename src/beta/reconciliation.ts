@@ -1,3 +1,4 @@
+import { decodeMimirClassicExecution, deriveMimirClassicExecutionAddress, mimirClassicExecutionImmutableBytes } from "./classicExecution.js";
 import { deriveMimirCompositeExecutionAddress, mimirCompositeExecutionImmutableBytes } from "./compositeExecution.js";
 import type { Address } from "@solana/kit";
 import bs58 from "bs58";
@@ -525,6 +526,15 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
       catch { return conflict("Composite execution state is not active and well formed", address); }
       const [expected] = await deriveMimirCompositeExecutionAddress(account.owner, account.data.subarray(16, 48));
       if (expected !== address) conflict("Composite execution PDA is invalid", address);
+      semanticData = immutable;
+    } else if (codec === "classic-execution-v1") {
+      let immutable: Uint8Array;
+      try {
+        if (!decodeMimirClassicExecution(account.data).active) throw new Error("inactive");
+        immutable = mimirClassicExecutionImmutableBytes(account.data);
+      } catch { return conflict("Classic execution state is not active and well formed", address); }
+      const [expected] = await deriveMimirClassicExecutionAddress(account.owner, account.data.subarray(16, 48));
+      if (expected !== address) conflict("Classic execution PDA is invalid", address);
       semanticData = immutable;
     } else if (codec === "composite-snapshot-v1") {
       const snapshot = decodeMimirBrowserCompositeSnapshotHeader(account.data);

@@ -282,12 +282,12 @@ assert.deepEqual([...MIMIR_DELETED_CLASSIC_TAGS], [59, 60, 77, 82, 83]);
 assert.equal(MIMIR_CLASSIC_EXECUTION.headerLength, 384);
 const exported = [...Object.keys(beta), ...Object.keys(publicApi)];
 const forbidden = /RefreshSourceRing|RefreshFeedTwap|ClassicAtomicLite|ClassicMixedBounded|Tag77|Tag83|tag77|tag83|StrongOnlyB|ColadaMimirBudgetContractV1|preflightColadaCreationV1|LiveRefresh|ConditionedRefresh/;
-// Ratchet: the beta classic-creation tag-77/82/83 path is not yet rewritten onto tag 90/89; only this residue may remain, and it may only shrink.
-const residue = ["mimirFusedExternalsFromTag77", "mimirFusedRowFromTag77", "prepareMimirBetaLiveRefresh", "unwrapMimirStrongOnlyB", "predictStrongOnlyBPostImage"];
-assert.ok(exported.filter((k) => forbidden.test(k)).every((k) => residue.includes(k)), "no deleted-tag export beyond the open residue");
+// Ratchet at zero: the beta classic creation/live path is tag 90/89 only; no deleted-tag export remains.
+assert.deepEqual(exported.filter((k) => forbidden.test(k)), [], "no deleted-tag export");
 const srcFiles = (dir: URL): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
   e.isDirectory() ? srcFiles(new URL(`${e.name}/`, dir)) : e.name.endsWith(".ts") ? [readFileSync(new URL(e.name, dir), "utf8")] : []);
 const all = srcFiles(new URL("../src/", import.meta.url)).join("\n");
 for (const re of [/REFRESH_SOURCE_RING_V1_TAG/, /REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG/, /colada-mimir-budget-v1/, /\.data\[0\] === (59|60|77|82|83)\b/,
-  /Uint8Array\.of\((59|60|77|82|83)\)/]) assert.ok(!re.test(all), `deleted surface ${re}`);
+  /Uint8Array\.of\((59|60|77|82|83)\)/, /data\[(0|offset\+\+)\] = (59|60|77|82|83);/, /mimirFusedExternalsFromTag77|mimirFusedRowFromTag77|prepareMimirBetaLiveRefresh|unwrapMimirStrongOnlyB|predictStrongOnlyBPostImage/,
+  /buildMimirBeta(LiveRefresh|ClassicAtomicLiteSnapshot|SampledSnapshot|MixedPointSnapshot|MonoPoolTwap)Instruction/]) assert.ok(!re.test(all), `deleted surface ${re}`);
 console.log("classicExecutionA2 ok", golden);

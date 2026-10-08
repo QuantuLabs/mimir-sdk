@@ -1,20 +1,12 @@
 import type { Address } from "@solana/kit";
 import { decodeMimirBrowserSourceRingV1,
   decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
-import { mixedExecutionNativeTag77Positions } from "../internal/mixedExecutionTail.js";
-import { mimirExecutableGenerationPins, type MimirGenerationCluster } from "../internal/nativeMonoRefreshCore.js";
-import { MIMIR_SAMPLED_SOURCE_ADAPTERS, type MimirSampledReadinessStatus } from "../internal/sampledTemporalCore.js";
-import { deriveMimirBetaClassicFeedId, deriveMimirBetaFeedPdas, deriveMimirBetaPda, mimirBetaHashv } from "./abi.js";
-import { MIMIR_CURRENT_POINT_PROOF_KIND, mimirTemporalModeFromSourceFlags, type MimirTemporalMode } from "../internal/currentPointCore.js";
-import { addressBytes, bytesAddress, bytesEqual, isZeroBytes, utf8 } from "./bytes.js";
-import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
+import { mimirBetaHashv } from "./abi.js";
+import { mimirTemporalModeFromSourceFlags } from "../internal/currentPointCore.js";
+import { bytesEqual, isZeroBytes, utf8 } from "./bytes.js";
 import { betaError } from "./errors.js";
-import { sourceAdapterSupportsVersion, type MimirBetaAdapterType, type MimirBetaAdapterVersion, type MimirBetaInstruction } from "./types.js";
+import { sourceAdapterSupportsVersion, type MimirBetaInstruction } from "./types.js";
 
-const SYSVAR_INSTRUCTIONS_ID = "Sysvar1nstructions1111111111111111111111111" as Address;
-
-const U64_MAX = (1n << 64n) - 1n;
-const M01_PRICE_MAX_X64 = ((1n << 128n) - 1n) / 300n;
 const MAGIC = { feed: "MIMIRCFG", plan: "MIMIRPLN", source: "MIMIRSRC", ring: "MIMIRRNG" } as const;
 const FEED = { feedId: 16, baseMint: 48, quoteMint: 80, priceExponent: 112, riskTier: 116, lifecycleState: 117,
   baseDecimals: 118, quoteDecimals: 119, minSourceCount: 120, minVenueCount: 121, minCorrelationGroupCount: 122,
@@ -33,19 +25,6 @@ const SOURCE = { feedId: 16, sourceIndex: 48, adapterType: 49, status: 50, direc
   minLiquidityNative: 72, minDepthTo50BpsNative: 88, programId: 104, poolOrMarket: 136, baseVault: 168,
   quoteVault: 200, baseMint: 232, quoteMint: 264, tokenProgram: 296, vaultAuthority: 328,
   sourceConfigRevision: 360, sourceSetRevision: 368, bump: 376 } as const;
-const RING = { feedId: 16, sourceIndex: 48, status: 49, ringVersion: 50, adapterType: 52, observationKind: 53,
-  sampleCount: 54, capacity: 56, head: 58, minSlotGap: 60, newestSlot: 64, oldestSlot: 72, lastActivitySlot: 80,
-  lastPriceX64: 88, lastConfidenceBps: 104, lastSpreadBps: 106, lastDepthTo50BpsNative: 112,
-  lastLiquidityNative: 128, cumulativePriceX64: 144, cumulativeSlotDelta: 160, sourceConfigRevision: 168,
-  sourceSetRevision: 176, lastObservationHash: 184, sourceConfig: 216, poolOrMarket: 248, selectedPlanHash: 280,
-  bump: 312, lastEconLossFloorNative: 320, lastCapitalRequiredFloorNative: 336, lastFeeRatePpm: 352,
-  econLossBandBps: 360, sourceWeightBps: 362, routeCorrelationGroup: 364, capModelFlags: 366, feeSource: 368,
-  windowFlags: 369, activeMaxConfidenceBps: 370, activeMaxSpreadBps: 372, activeCapModelFlags: 374,
-  completedMaxConfidenceBps: 376, completedMaxSpreadBps: 378, completedCapModelFlags: 380, v1Reserved: 382,
-  activeMinDepthTo50BpsNative: 384, activeMinLiquidityNative: 400, activeMinEconLossFloorNative: 416,
-  activeMinCapitalRequiredFloorNative: 432, completedEndSlot: 448, completedActivitySlot: 456,
-  completedPriceX64: 464, completedMinDepthTo50BpsNative: 480, completedMinLiquidityNative: 496,
-  completedMinEconLossFloorNative: 512, completedMinCapitalRequiredFloorNative: 528 } as const;
 
 const view = (data: Uint8Array) => new DataView(data.buffer, data.byteOffset, data.byteLength);
 const bytes = (data: Uint8Array, offset: number) => Uint8Array.from(data.subarray(offset, offset + 32));
@@ -144,109 +123,7 @@ export function decodeMimirBetaLiveSourceTemporalModuleV1(data: Uint8Array, ring
   return decodeMimirBrowserSourceTemporalModuleV1(data, ring);
 }
 
-export interface MimirBetaLiveRefreshVector {
-  readonly feedId: Uint8Array; readonly sourceIndex: number; readonly ringVersion: number; readonly minSlotGap: number;
-  readonly expectedSourceConfigRevision: bigint; readonly expectedSourceSetRevision: bigint;
-  readonly expectedPrevNewestSlot: bigint; readonly expectedPlanHash: Uint8Array;
-}
-
-export function buildMimirBetaClassicAtomicLiteSnapshotInstruction(args: Readonly<{
-  programId: Address; snapshot: Address; feedConfig: Address; registry: Address; sourcingPlan: Address;
-  sources: readonly Readonly<{ sourceConfig: Address; sourceRing: Address }>[]; feedId: Uint8Array;
-  maxObservationAgeSlots: number; previousSnapshotRevision: bigint; nextSnapshotRevision: bigint;
-  expectedSourceSetRevision: bigint; expectedPlanHash: Uint8Array;
-}>): MimirBetaInstruction {
-  const count = args.sources.length;
-  if (!(args.feedId instanceof Uint8Array) || args.feedId.length !== 32 || isZeroBytes(args.feedId) ||
-      !(args.expectedPlanHash instanceof Uint8Array) || args.expectedPlanHash.length !== 32 || isZeroBytes(args.expectedPlanHash) ||
-      !Number.isInteger(args.maxObservationAgeSlots) || args.maxObservationAgeSlots < 1 || args.maxObservationAgeSlots > 0xffff ||
-      args.previousSnapshotRevision < 0n || args.previousSnapshotRevision >= U64_MAX ||
-      args.nextSnapshotRevision !== args.previousSnapshotRevision + 1n || count < 1 || count > 5 ||
-      args.expectedSourceSetRevision <= 0n || args.expectedSourceSetRevision > U64_MAX) {
-    betaError("PROGRAM_ABI_MISMATCH", "invalid tag-82 atomic-lite vector");
-  }
-  const data = new Uint8Array(92); const dataView = new DataView(data.buffer); let offset = 0;
-  data[offset++] = 82; data.set(args.feedId, offset); offset += 32;
-  dataView.setUint16(offset, args.maxObservationAgeSlots, true); offset += 2;
-  dataView.setBigUint64(offset, args.previousSnapshotRevision, true); offset += 8;
-  dataView.setBigUint64(offset, args.nextSnapshotRevision, true); offset += 8;
-  data[offset++] = count; dataView.setBigUint64(offset, args.expectedSourceSetRevision, true); offset += 8;
-  data.set(args.expectedPlanHash, offset);
-  return { programAddress: args.programId, accounts: [
-    { address: args.snapshot, isSigner: false, isWritable: true }, { address: args.feedConfig, isSigner: false, isWritable: false },
-    { address: args.registry, isSigner: false, isWritable: false }, { address: args.sourcingPlan, isSigner: false, isWritable: false },
-    ...args.sources.flatMap(({ sourceConfig, sourceRing }) => [
-      { address: sourceConfig, isSigner: false, isWritable: false }, { address: sourceRing, isSigner: false, isWritable: false },
-    ]),
-  ], data };
-}
-
-export async function buildMimirBetaSampledSnapshotInstruction(args: Readonly<{
-  programId: Address; snapshot: Address; feedConfig: Address; registry: Address; sourcingPlan: Address;
-  sources: readonly Readonly<{ sourceConfig: Address; sourceRing: Address; sourceIndex: number; adapterType: MimirBetaAdapterType;
-    temporalMode?: MimirTemporalMode }>[];
-  feedId: Uint8Array; maxObservationAgeSlots: number; previousSnapshotRevision: bigint; nextSnapshotRevision: bigint;
-  expectedSourceSetRevision: bigint; expectedPlanHash: Uint8Array;
-  /** Required for sampled-interval sources; current-point sources are ready after their same-transaction tag-77. */
-  readiness?: Readonly<{ status: MimirSampledReadinessStatus }>;
-}>): Promise<MimirBetaInstruction> {
-  if (args.sources.some((source) => source.temporalMode !== "current-point") && args.readiness?.status !== "ready") {
-    betaError("PLAN_STALE", "sampled source history is not ready for tag-83 kind-9 publication");
-  }
-  const tails = await Promise.all(args.sources.map(async (source) => {
-    const sampled = source.adapterType === 4 || source.adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[source.adapterType] : null;
-    if (!sampled || !Number.isInteger(source.sourceIndex) || source.sourceIndex < 0 || source.sourceIndex > 4) {
-      return betaError("PROGRAM_ABI_MISMATCH", "tag-83 kind-9 requires AMM-v4/PumpSwap sources");
-    }
-    const [module] = await deriveMimirBetaPda({ programId: args.programId, seed: "source_temporal",
-      values: [args.feedId, Uint8Array.of(source.sourceIndex), Uint8Array.of(4, 0)] });
-    return [module, sampled.program as Address, sampled.programData as Address];
-  }));
-  const base = buildMimirBetaClassicAtomicLiteSnapshotInstruction(args);
-  const data = new Uint8Array(base.data.length + 3 * args.sources.length);
-  data.set(base.data); data[0] = 83;
-  for (let index = 0; index < args.sources.length; index += 1) {
-    data[base.data.length + 3 * index] = args.sources[index]!.temporalMode === "current-point" ? MIMIR_CURRENT_POINT_PROOF_KIND : 9;
-  }
-  const read = (address: Address) => ({ address, isSigner: false, isWritable: false });
-  return { programAddress: args.programId, accounts: [...base.accounts.slice(0, 4), read(SYSVAR_INSTRUCTIONS_ID),
-    ...base.accounts.slice(4), ...tails.flat().map(read)], data };
-}
-
-/** Same-transaction tag-83 for a mixed cohort: kind 10 for point sources, execution-native openings bound to each source's tag-77, kind 0 otherwise. */
-export async function buildMimirBetaMixedPointSnapshotInstruction(args: Readonly<{
-  programId: Address; snapshot: Address; feedConfig: Address; registry: Address; sourcingPlan: Address;
-  sources: readonly Readonly<{ sourceConfig: Address; sourceRing: Address; sourceIndex: number; adapterType: MimirBetaAdapterType;
-    adapterVersion: MimirBetaAdapterVersion; temporalMode?: MimirTemporalMode; refresh: MimirBetaInstruction }>[];
-  feedId: Uint8Array; maxObservationAgeSlots: number; previousSnapshotRevision: bigint; nextSnapshotRevision: bigint;
-  expectedSourceSetRevision: bigint; expectedPlanHash: Uint8Array;
-}>): Promise<MimirBetaInstruction> {
-  const base = buildMimirBetaClassicAtomicLiteSnapshotInstruction(args);
-  const entries: number[] = [], quiet: Address[] = [], tails: Address[] = [];
-  for (const source of args.sources) {
-    if (source.temporalMode === "current-point") {
-      const sampled = source.adapterType === 4 || source.adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[source.adapterType] : null;
-      if (!sampled) return betaError("PROGRAM_ABI_MISMATCH", "kind-10 requires an AMM-v4/PumpSwap source");
-      const [module] = await deriveMimirBetaPda({ programId: args.programId, seed: "source_temporal",
-        values: [args.feedId, Uint8Array.of(source.sourceIndex), Uint8Array.of(4, 0)] });
-      entries.push(MIMIR_CURRENT_POINT_PROOF_KIND); quiet.push(module, sampled.program as Address, sampled.programData as Address);
-      continue;
-    }
-    const positions = source.adapterType >= 1 && source.adapterType <= 3 ?
-      mixedExecutionNativeTag77Positions(source.adapterType, source.adapterVersion, source.refresh.accounts.length) : null;
-    entries.push(positions ? 0x80 | source.adapterType : 0);
-    if (positions) tails.push(...positions.map((position) => source.refresh.accounts[position]!.address));
-  }
-  const data = new Uint8Array(base.data.length + 3 * entries.length);
-  data.set(base.data); data[0] = 83;
-  entries.forEach((entry, index) => { data[base.data.length + 3 * index] = entry; });
-  const read = (address: Address) => ({ address, isSigner: false, isWritable: false });
-  return { programAddress: args.programId, accounts: [...base.accounts.slice(0, 4), read(SYSVAR_INSTRUCTIONS_ID),
-    ...base.accounts.slice(4), ...quiet.map(read), ...tails.map(read)], data };
-}
-
 export const MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID = "ComputeBudget111111111111111111111111111111" as Address;
-/** Measured r6: point tag-77 246-336k CU, mono [77+83] 750-763k CU; ~15% margin, never the 1.4M blanket for mono. */
 export const MIMIR_CURRENT_POINT_COMPUTE_UNITS = Object.freeze({ base: 490_000, perSource: 390_000, max: 1_400_000 } as const);
 
 export function mimirCurrentPointComputeUnitLimit(sourceCount: number): number {
@@ -259,147 +136,6 @@ export function buildMimirBetaComputeUnitLimitInstruction(units: number): MimirB
   if (!Number.isInteger(units) || units < 1 || units > MIMIR_CURRENT_POINT_COMPUTE_UNITS.max) betaError("INVALID_ARGUMENT", "compute unit limit invalid");
   const data = new Uint8Array(5); data[0] = 2; new DataView(data.buffer).setUint32(1, units, true);
   return { programAddress: MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID, accounts: [], data };
-}
-
-export function buildMimirBetaMonoPoolTwapInstruction(args: Readonly<{
-  programId: Address; snapshot: Address; feedConfig: Address; registry: Address; sourcingPlan: Address;
-  feedTwap: Address; sourceConfig: Address; sourceRing: Address; feedId: Uint8Array; twapVersion: number;
-  maxObservationAgeSlots: number; previousTwapRevision: bigint; nextTwapRevision: bigint;
-  maxTwapAgeSlots: number; previousSnapshotRevision: bigint; nextSnapshotRevision: bigint;
-}>): MimirBetaInstruction {
-  const u16ok = (value: number) => Number.isInteger(value) && value > 0 && value <= 0xffff;
-  if (args.feedId.length !== 32 || isZeroBytes(args.feedId) || !Number.isInteger(args.twapVersion) || args.twapVersion < 0 ||
-      args.twapVersion > 0xffff || !u16ok(args.maxObservationAgeSlots) || !u16ok(args.maxTwapAgeSlots) ||
-      args.previousTwapRevision < 0n || args.nextTwapRevision !== args.previousTwapRevision + 1n ||
-      args.previousSnapshotRevision < 0n || args.nextSnapshotRevision !== args.previousSnapshotRevision + 1n) {
-    betaError("PROGRAM_ABI_MISMATCH", "invalid tag-60 mono vector");
-  }
-  const data = new Uint8Array(73); const dataView = new DataView(data.buffer);
-  data[0] = 60; data.set(args.feedId, 1); dataView.setUint16(33, args.twapVersion, true);
-  dataView.setUint16(35, args.maxObservationAgeSlots, true); data[37] = 1;
-  dataView.setBigUint64(38, args.previousTwapRevision, true); dataView.setBigUint64(46, args.nextTwapRevision, true);
-  dataView.setUint16(54, args.maxTwapAgeSlots, true); dataView.setBigUint64(56, args.previousSnapshotRevision, true);
-  dataView.setBigUint64(64, args.nextSnapshotRevision, true); data[72] = 1;
-  return { programAddress: args.programId, accounts: [
-    { address: args.snapshot, isSigner: false, isWritable: true }, { address: args.feedConfig, isSigner: false, isWritable: false },
-    { address: args.registry, isSigner: false, isWritable: false }, { address: args.sourcingPlan, isSigner: false, isWritable: false },
-    { address: args.feedTwap, isSigner: false, isWritable: true }, { address: args.sourceConfig, isSigner: false, isWritable: false },
-    { address: args.sourceRing, isSigner: false, isWritable: false },
-  ], data };
-}
-
-export async function buildMimirBetaLiveRefreshInstruction(args: Readonly<{
-  programId: Address; payer: Address; sourceRing: Address; sourceConfig: Address; feedConfig: Address; sourcingPlan: Address;
-  registry: Address; adapterType: MimirBetaAdapterType; adapterVersion: MimirBetaAdapterVersion; adapterAccounts: readonly Address[]; refresh: MimirBetaLiveRefreshVector;
-  sourceTemporalRoles?: Readonly<{ module: Address; sourceProgram: Address; sourceProgramData: Address }>;
-  sourceSetSiblings: readonly Uint8Array[]; accountsSiblings: readonly Uint8Array[]; cluster?: MimirGenerationCluster;
-}>): Promise<MimirBetaInstruction> {
-  const adapterVersion = args.adapterVersion;
-  if (!sourceAdapterSupportsVersion(args.adapterType, adapterVersion)) betaError("PROGRAM_ABI_MISMATCH", "unsupported source adapter version");
-  if (!args.sourceTemporalRoles && (args.adapterType === 4 || args.adapterType === 6)) {
-    const sampled = MIMIR_SAMPLED_SOURCE_ADAPTERS[args.adapterType];
-    const [module] = await deriveMimirBetaPda({ programId: args.programId, seed: "source_temporal",
-      values: [args.refresh.feedId, Uint8Array.of(args.refresh.sourceIndex), Uint8Array.of(4, 0)] });
-    args = { ...args, sourceTemporalRoles: { module, sourceProgram: sampled.program as Address, sourceProgramData: sampled.programData as Address } };
-  }
-  const counts: Readonly<Partial<Record<MimirBetaAdapterType, readonly number[]>>> = {
-    0: [4, 7], 1: [4, 7], 2: [4, 5], 3: [4, 6, 7, 9], 4: [6], 6: [7], 7: [3],
-  };
-  const allowed = args.adapterType === 1
-    ? adapterVersion === 0 ? [4, 7, 8] : adapterVersion === 1 ? [8, 9] : undefined
-    : args.adapterType === 3 && adapterVersion === 1 ? [5, 7, 8, 10]
-    : counts[args.adapterType];
-  if (!allowed?.includes(args.adapterAccounts.length)) betaError("PROGRAM_ABI_MISMATCH", "invalid tag-77 adapter account vector");
-  if (args.adapterType === 3) {
-    const native = args.adapterAccounts.length === (adapterVersion === 1 ? 8 : 7) ||
-      args.adapterAccounts.length === (adapterVersion === 1 ? 10 : 9);
-    const [program, programData] = args.adapterAccounts.slice(-2);
-    if (native !== (program === "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo" &&
-        programData === "HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu")) {
-      betaError("PROGRAM_ABI_MISMATCH", "invalid tag-77 adapter account vector");
-    }
-  }
-  if (args.sourceTemporalRoles) {
-    const roles = args.sourceTemporalRoles;
-    if (args.adapterType === 7) {
-      const modules = await Promise.all([1, 3].map(version => deriveMimirBetaPda({ programId: args.programId,
-        seed: "source_temporal", values: [args.refresh.feedId, Uint8Array.of(args.refresh.sourceIndex), Uint8Array.of(version, 0)] })));
-      if (!modules.some(module => roles.module === module[0])) betaError("PROGRAM_ABI_MISMATCH", "invalid DAMM temporal PDA");
-    }
-    if (args.adapterType === 7 && (adapterVersion !== 0 || args.adapterAccounts.length !== 3 ||
-        roles.sourceProgram !== "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG" ||
-        roles.sourceProgramData !== "AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH" ||
-        new Set([args.payer, args.sourceRing, args.sourceConfig, args.feedConfig, args.sourcingPlan, args.registry,
-          ...args.adapterAccounts, roles.module, roles.sourceProgram, roles.sourceProgramData, MIMIR_BETA_SYSTEM_PROGRAM_ID]).size !== 13)) {
-      betaError("PROGRAM_ABI_MISMATCH", "invalid DAMM temporal account tail");
-    }
-    if (args.adapterType === 2 && (adapterVersion !== 0 || args.adapterAccounts.length !== 5 ||
-        roles.sourceProgram !== mimirExecutableGenerationPins(args.cluster).cpmm[0] ||
-        roles.sourceProgramData !== mimirExecutableGenerationPins(args.cluster).cpmm[1] ||
-        new Set([args.payer, args.sourceRing, args.sourceConfig, args.feedConfig, args.sourcingPlan, args.registry,
-          ...args.adapterAccounts, MIMIR_BETA_SYSTEM_PROGRAM_ID, roles.module, roles.sourceProgram,
-          roles.sourceProgramData]).size !== 15)) {
-      betaError("PROGRAM_ABI_MISMATCH", "invalid CPMM temporal account vector");
-    }
-    if (args.adapterType === 4 || args.adapterType === 6) {
-      const sampled = MIMIR_SAMPLED_SOURCE_ADAPTERS[args.adapterType];
-      const [module] = await deriveMimirBetaPda({ programId: args.programId, seed: "source_temporal",
-        values: [args.refresh.feedId, Uint8Array.of(args.refresh.sourceIndex), Uint8Array.of(4, 0)] });
-      const systemOpenOrders = args.adapterType === 4 && args.adapterAccounts[3] === MIMIR_BETA_SYSTEM_PROGRAM_ID;
-      if (args.adapterAccounts.length !== sampled.adapterAccounts || roles.module !== module ||
-          roles.sourceProgram !== sampled.program || roles.sourceProgramData !== sampled.programData ||
-          new Set([args.payer, args.sourceRing, args.sourceConfig, args.feedConfig, args.sourcingPlan, args.registry,
-            ...args.adapterAccounts, MIMIR_BETA_SYSTEM_PROGRAM_ID, roles.module, roles.sourceProgram,
-            roles.sourceProgramData]).size !== sampled.tag77Accounts - (systemOpenOrders ? 1 : 0)) {
-        betaError("PROGRAM_ABI_MISMATCH", "invalid sampled temporal account vector");
-      }
-    }
-    if (![2, 4, 6, 7].includes(args.adapterType)) {
-      betaError("PROGRAM_ABI_MISMATCH", "invalid source temporal account tail");
-    }
-  }
-  const [canonicalRegistry] = await deriveMimirBetaPda({ programId: args.programId, seed: "mimir_registry", values: [Uint8Array.of(0, 0)] });
-  if (args.registry !== canonicalRegistry) betaError("PROGRAM_ABI_MISMATCH", "invalid tag-77 registry address");
-  const refresh = args.refresh;
-  if (!(refresh.feedId instanceof Uint8Array) || refresh.feedId.length !== 32 || isZeroBytes(refresh.feedId) ||
-      !Number.isInteger(refresh.sourceIndex) || refresh.sourceIndex < 0 || refresh.sourceIndex > 63 ||
-      !Number.isInteger(refresh.ringVersion) || refresh.ringVersion < 0 || refresh.ringVersion > 0xffff ||
-      !Number.isInteger(refresh.minSlotGap) || refresh.minSlotGap < 0 || refresh.minSlotGap > 0xffff ||
-      typeof refresh.expectedSourceConfigRevision !== "bigint" || refresh.expectedSourceConfigRevision <= 0n || refresh.expectedSourceConfigRevision > U64_MAX ||
-      typeof refresh.expectedSourceSetRevision !== "bigint" || refresh.expectedSourceSetRevision <= 0n || refresh.expectedSourceSetRevision > U64_MAX ||
-      typeof refresh.expectedPrevNewestSlot !== "bigint" || refresh.expectedPrevNewestSlot < 0n || refresh.expectedPrevNewestSlot > U64_MAX ||
-      !(refresh.expectedPlanHash instanceof Uint8Array) || refresh.expectedPlanHash.length !== 32) {
-    betaError("PROGRAM_ABI_MISMATCH", "invalid tag-77 refresh vector");
-  }
-  const siblings = [...args.sourceSetSiblings, ...args.accountsSiblings];
-  if (args.sourceSetSiblings.length !== 3 || args.accountsSiblings.length !== 3 ||
-      siblings.some((sibling) => !(sibling instanceof Uint8Array) || sibling.length !== 32)) {
-    betaError("PROGRAM_ABI_MISMATCH", "invalid tag-77 Merkle proof");
-  }
-  const data = new Uint8Array(1 + 93 + 32 * 6); const dataView = new DataView(data.buffer); let offset = 0;
-  data[offset++] = 77; data.set(refresh.feedId, offset); offset += 32; data[offset++] = refresh.sourceIndex;
-  dataView.setUint16(offset, refresh.ringVersion, true); offset += 2; dataView.setUint16(offset, refresh.minSlotGap, true); offset += 2;
-  for (const value of [refresh.expectedSourceConfigRevision, refresh.expectedSourceSetRevision, refresh.expectedPrevNewestSlot]) {
-    dataView.setBigUint64(offset, value, true); offset += 8;
-  }
-  data.set(refresh.expectedPlanHash, offset); offset += 32;
-  for (const sibling of siblings) { data.set(sibling, offset); offset += 32; }
-  if (offset !== data.length) betaError("PROGRAM_ABI_MISMATCH", "invalid tag-77 data length");
-  return { programAddress: args.programId, accounts: [
-    { address: args.payer, isSigner: true, isWritable: true }, { address: args.sourceRing, isSigner: false, isWritable: true },
-    { address: args.sourceConfig, isSigner: false, isWritable: false }, { address: args.feedConfig, isSigner: false, isWritable: false },
-    { address: args.sourcingPlan, isSigner: false, isWritable: false }, { address: args.registry, isSigner: false, isWritable: false },
-    ...args.adapterAccounts.map((address) => ({ address, isSigner: false, isWritable: false })),
-    ...(args.sourceTemporalRoles !== undefined && args.adapterType !== 7
-      ? [{ address: MIMIR_BETA_SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false }] : []),
-    ...(args.sourceTemporalRoles === undefined ? [] : [
-      { address: args.sourceTemporalRoles.module, isSigner: false, isWritable: true },
-      { address: args.sourceTemporalRoles.sourceProgram, isSigner: false, isWritable: false },
-      { address: args.sourceTemporalRoles.sourceProgramData, isSigner: false, isWritable: false },
-    ]),
-    ...(args.sourceTemporalRoles === undefined || args.adapterType === 7
-      ? [{ address: MIMIR_BETA_SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false }] : []),
-  ], data };
 }
 
 export function decodeMimirBetaLiveDammReserveTemporalModuleV3(data: Uint8Array, ring: ReturnType<typeof decodeMimirBetaLiveRing>) {
