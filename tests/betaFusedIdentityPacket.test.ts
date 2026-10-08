@@ -16,6 +16,8 @@ import { MIMIR_BETA_AGENT_URI_MAX_UTF8_BYTES } from "../src/beta/creation.js";
 import { MIMIR_BETA_MPL_CORE_PROGRAM_ID, MIMIR_BETA_SYSTEM_PROGRAM_ID } from "../src/beta/deployment.js";
 import { createMimir8004IdentityAdapter } from "../src/beta/identity8004.js";
 import { assertMimirBetaFusedSignedTransaction, type MimirBetaPreparedStep } from "../src/beta/review.js";
+import { getAddressFromPublicKey } from "@solana/addresses";
+import { webcrypto } from "node:crypto";
 import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
 import type { MimirBetaInstruction, MimirBetaInstructionAccount } from "../src/beta/types.js";
 
@@ -25,7 +27,7 @@ const fresh = () => {
   new DataView(bytes.buffer).setUint32(28, nextAddress++, false);
   return bytesAddress(bytes);
 };
-const authority = fresh(); const asset = fresh(); const mimirProgramId = fresh();
+let authority = fresh(); let asset = fresh(); const mimirProgramId = fresh();
 const agentRegistryProgramId = fresh(); const physicalCollection = fresh();
 const identity = createMimir8004IdentityAdapter({
   cluster: "localnet", mimirProgramId, agentRegistryProgramId,
@@ -169,6 +171,16 @@ assert.equal(worstComposite.serializedTransactionBytes, 2542); assert.equal(wors
 assert.ok(profiles.every((profile) => profile.fitsPacketLimit && profile.serializedTransactionBytes <= 4096 && profile.accountCount <= 64 &&
   profile.instructionCount === (profile.kind === "composite" ? 4 : profile.count === 1 ? 5 : 3) && profile.signatureCount === 2));
 
+const authorityKeys = await webcrypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]) as CryptoKeyPair;
+const assetKeys = await webcrypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]) as CryptoKeyPair;
+authority = await getAddressFromPublicKey(authorityKeys.publicKey); asset = await getAddressFromPublicKey(assetKeys.publicKey);
+const signWith = async (message: Uint8Array) => [authorityKeys, assetKeys].map(async (keys) =>
+  new Uint8Array(await webcrypto.subtle.sign("Ed25519", keys.privateKey, message)));
+const packaged = async (message: Uint8Array, signedOver = message) => {
+  const signatures = await Promise.all(await signWith(signedOver));
+  return { signed: Uint8Array.from([...message, ...signatures[0]!, ...signatures[1]!]),
+    supplied: [{ address: authority, signature: signatures[0]! }, { address: asset, signature: signatures[1]! }] };
+};
 for (const kind of ["classic", "composite"] as const) {
   const transaction = await compileFused(kind, kind === "classic" ? 1 : 5, kind === "composite");
   const stepId = kind === "classic" ? "classic:activate" : "composite:activate";
@@ -179,26 +191,37 @@ for (const kind of ["classic", "composite"] as const) {
   const preparedStep = { step: { stepId, stage: "mimir-create", ordinal: 0, prerequisiteStepIds: [],
     requiredSigners: [authority, asset], expectedWrites: compositeWrites }, transaction,
     review: { authority, identityAsset: asset, programId: mimirProgramId, requiredSigners: [authority, asset], expectedWrites: compositeWrites,
-      packet: transaction.packet,
+      packet: transaction.packet, messageHash: transaction.messageHash,
       instructions: transaction.instructions.map((instruction) => ({ programAddress: instruction.programAddress,
         accounts: instruction.accounts, dataBase64: base64(instruction.data) })) } } as unknown as MimirBetaPreparedStep;
-  const signatures = [new Uint8Array(64).fill(31), new Uint8Array(64).fill(32)];
-  const signed = transaction.serializedTransaction.slice();
-  signed.set(signatures[0]!, transaction.serializedMessage.length); signed.set(signatures[1]!, transaction.serializedMessage.length + 64);
-  const supplied = [{ address: authority, signature: signatures[0]! }, { address: asset, signature: signatures[1]! }];
-  assert.doesNotThrow(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: signed, signatures: supplied }));
-  assert.throws(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: signed, signatures: supplied.slice(1) }));
+  const { signed, supplied } = await packaged(transaction.serializedMessage);
+  const signatures = supplied.map(({ signature }) => signature);
+  await assert.doesNotReject(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: signed, signatures: supplied }));
+  await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: signed, signatures: supplied.slice(1) }));
+  const feeOnly = await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: blockhash, lastValidBlockHeight: 100n,
+    instructions: transaction.instructions, priorityFeeLamports: 280_000n });
+  assert.notDeepEqual(feeOnly.serializedMessage, transaction.serializedMessage);
+  const walletSigned = await packaged(feeOnly.serializedMessage);
+  await assert.doesNotReject(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: walletSigned.signed,
+    signatures: walletSigned.supplied }), `${kind} fee-only wallet rewrite`);
+  const overReviewed = await packaged(feeOnly.serializedMessage, transaction.serializedMessage);
+  await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: overReviewed.signed,
+    signatures: overReviewed.supplied }), /mutated fused signature/, `${kind} signature over reviewed bytes`);
+  const nonFeeMessage = feeOnly.serializedMessage.slice(); nonFeeMessage[nonFeeMessage.length - 1] ^= 1;
+  const nonFee = await packaged(nonFeeMessage);
+  await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: nonFee.signed,
+    signatures: nonFee.supplied }), /differs from reviewed bytes/, `${kind} non-fee mutation`);
   const thirdSigner = fresh(); const threeSigners = [authority, asset, thirdSigner];
   const forgedPreparedStep = { ...preparedStep,
     step: { ...preparedStep.step, requiredSigners: threeSigners },
     transaction: { ...transaction, requiredSigners: threeSigners, packet: { ...transaction.packet, signatureCount: 3 } },
     review: { ...preparedStep.review, requiredSigners: threeSigners } } as MimirBetaPreparedStep;
-  assert.throws(() => assertMimirBetaFusedSignedTransaction({ preparedStep: forgedPreparedStep, signedTransaction: signed,
+  await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep: forgedPreparedStep, signedTransaction: signed,
     signatures: [...supplied, { address: thirdSigner, signature: new Uint8Array(64).fill(33) }] }));
   const mutatedSignature = signed.slice(); mutatedSignature[mutatedSignature.length - 1] ^= 1;
-  assert.throws(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: mutatedSignature, signatures: supplied }));
+  await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: mutatedSignature, signatures: supplied }));
   const mutatedMessage = signed.slice(); mutatedMessage[10] ^= 1;
-  assert.throws(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: mutatedMessage, signatures: supplied }));
+  await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: mutatedMessage, signatures: supplied }));
   {
     const metadata = transaction.instructions[2]!;
     const hostile = kind === "composite" ? [
@@ -220,7 +243,7 @@ for (const kind of ["classic", "composite"] as const) {
       const alteredSigned = altered.serializedTransaction.slice();
       alteredSigned.set(signatures[0]!, altered.serializedMessage.length);
       alteredSigned.set(signatures[1]!, altered.serializedMessage.length + 64);
-      assert.throws(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: alteredSigned, signatures: supplied }));
+      await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: alteredSigned, signatures: supplied }));
     }
   }
 }

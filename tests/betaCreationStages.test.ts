@@ -7,7 +7,7 @@ import { webcrypto } from "node:crypto";
 import { address, getProgramDerivedAddress, type Address } from "@solana/kit";
 import { getAddressFromPublicKey } from "@solana/addresses";
 import bs58 from "bs58";
-import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
+import { getCompiledTransactionMessageDecoder, getCompiledTransactionMessageEncoder } from "@solana/transaction-messages";
 import { getTransactionDecoder } from "@solana/transactions";
 import {
   buildMimirBetaClassicSourceArtifacts,
@@ -80,6 +80,12 @@ const associatedTokenProgramId = address(canonicalAddress("SPL_ASSOCIATED_TOKEN"
 const deriveAssociatedTokenAddress = async (owner: Address, tokenProgram: Address, mint: Address) =>
   (await getProgramDerivedAddress({ programAddress: associatedTokenProgramId,
     seeds: [addressBytes(owner), addressBytes(tokenProgram), addressBytes(mint)] }))[0];
+const feeOnlyRewrite = (message: Uint8Array) => {
+  const compiled = getCompiledTransactionMessageDecoder().decode(message) as Extract<ReturnType<ReturnType<typeof getCompiledTransactionMessageDecoder>["decode"]>, { version: 1 }>;
+  assert.equal(compiled.configMask, 15);
+  return new Uint8Array(getCompiledTransactionMessageEncoder().encode({ ...compiled,
+    configValues: [{ kind: "u64", value: 280_000n }, ...compiled.configValues.slice(1)] } as never));
+};
 async function signedStageReceipt(preparedStep: Parameters<typeof createMimirBetaStageReceipt>[0]["preparedStep"], attempt: 1 | 2 = 1,
   retryOfSignature: string | null = null): Promise<MimirBetaStageReceipt> {
   const signature = bs58.encode(new Uint8Array(await webcrypto.subtle.sign("Ed25519", receiptPayerKeys.privateKey, preparedStep.transaction.serializedMessage)));
@@ -2155,9 +2161,9 @@ const onePoolCoreProofs = ["mpl-core-asset-v1", "mpl-core-collection-v1"].map((c
   proof.after.exists && proof.after.data.kind === "sdk-codec" && proof.after.data.codec === codec)!);
 const onePoolCoreAccounts = onePoolCoreProofs.map(([address]) => onePoolMessage.staticAccounts.indexOf(address));
 const onePoolCoreProgramIndex = onePoolMessage.staticAccounts.indexOf((onePoolCoreProofs[0]![1].after as { owner: Address }).owner);
-const onePoolFinalized = decodeMimirBetaFinalizedTransactionResponse(onePoolReceipt.signature, {
+const onePoolFinalizedOf = (signature: string, signedBytes: Uint8Array) => decodeMimirBetaFinalizedTransactionResponse(signature, {
   slot: Number(compositeFinalizedSlot), blockTime: Number(compositeFinalizedBlockTime), version: 1,
-  transaction: [base64(onePoolSignedBytes), "base64"], meta: {
+  transaction: [base64(signedBytes), "base64"], meta: {
     err: null, fee: 1, preBalances: onePoolPreBalances.map(Number), postBalances: onePoolPostBalances.map(Number),
     preTokenBalances: [{ accountIndex: onePoolMessage.staticAccounts.indexOf(onePoolBurn.sourceTokenAccount), mint: onePoolBurn.mint,
       owner: onePoolBurn.authority, programId: onePoolBurn.tokenProgram,
@@ -2173,6 +2179,7 @@ const onePoolFinalized = decodeMimirBetaFinalizedTransactionResponse(onePoolRece
         accounts: onePoolCoreAccounts, data: bs58.encode(Uint8Array.of(20)) }] }],
   },
 });
+const onePoolFinalized = onePoolFinalizedOf(onePoolReceipt.signature, onePoolSignedBytes);
 assert.ok(onePoolFinalized);
 const onePoolProofAddresses = [...new Set(onePoolClassic.next!.step.expectedWrites.map((write) => write.address))];
 const finalizedOnePoolAccounts = onePoolProofAddresses.map((address) => {
@@ -2192,6 +2199,19 @@ const verifyOnePool = (accounts = finalizedOnePoolAccounts) => verifyMimirBetaFi
   postAccounts: { slot: compositeFinalizedSlot, addresses: onePoolProofAddresses, value: accounts } });
 const onePoolObservation = await verifyOnePool();
 assert.equal(onePoolObservation.state, "finalized");
+{
+  const prepared = onePoolClassic.next!;
+  const walletMessage = feeOnlyRewrite(prepared.transaction.serializedMessage);
+  const signatureBytes = new Uint8Array(await webcrypto.subtle.sign("Ed25519", receiptPayerKeys.privateKey, walletMessage));
+  const receipt = createMimirBetaStageReceipt({ preparedStep: prepared, signature: bs58.encode(signatureBytes), attempt: 1,
+    retryOfSignature: null, signedMessage: walletMessage });
+  await authenticateMimirBetaReviewedStep(receipt);
+  const signed = Uint8Array.from([...walletMessage, ...signatureBytes, ...new Uint8Array(64).fill(113)]);
+  const observed = await verifyMimirBetaFinalizedReceiptEvidence({ receipt, preparedStep: prepared,
+    transaction: onePoolFinalizedOf(receipt.signature, signed)!,
+    postAccounts: { slot: compositeFinalizedSlot, addresses: onePoolProofAddresses, value: finalizedOnePoolAccounts } });
+  assert.equal(observed.state, "finalized", "classic activation fee-only wallet rewrite finalizes");
+}
 const shortenedOnePoolRing = finalizedOnePoolAccounts.slice();
 const onePoolRingIndex = onePoolProofAddresses.indexOf(onePoolRingWrite.address);
 shortenedOnePoolRing[onePoolRingIndex] = { ...shortenedOnePoolRing[onePoolRingIndex]!,
@@ -2466,10 +2486,30 @@ const assertNativeFused = async (prepared: typeof nativeTerminalPrepared) => {
     prepared.transaction.serializedMessage));
   const signedTransaction = prepared.transaction.serializedTransaction.slice();
   signedTransaction.set(signatureBytes, prepared.transaction.serializedMessage.length);
-  assertMimirBetaFusedSignedTransaction({ preparedStep: prepared, signedTransaction,
+  await assertMimirBetaFusedSignedTransaction({ preparedStep: prepared, signedTransaction,
     signatures: [{ address: receiptPayer, signature: signatureBytes }] });
 };
 await assertNativeFused(nativeTerminalPrepared);
+{
+  const walletMessage = feeOnlyRewrite(nativeTerminalPrepared.transaction.serializedMessage);
+  const signatureBytes = new Uint8Array(await webcrypto.subtle.sign("Ed25519", receiptPayerKeys.privateKey, walletMessage));
+  const signatures = [{ address: receiptPayer, signature: signatureBytes }];
+  await assertMimirBetaFusedSignedTransaction({ preparedStep: nativeTerminalPrepared,
+    signedTransaction: Uint8Array.from([...walletMessage, ...signatureBytes]), signatures });
+  const receipt = createMimirBetaStageReceipt({ preparedStep: nativeTerminalPrepared, signature: bs58.encode(signatureBytes),
+    attempt: 1, retryOfSignature: null, signedMessage: walletMessage });
+  await authenticateMimirBetaReviewedStep(receipt);
+  const reviewedSignature = new Uint8Array(await webcrypto.subtle.sign("Ed25519", receiptPayerKeys.privateKey,
+    nativeTerminalPrepared.transaction.serializedMessage));
+  await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep: nativeTerminalPrepared,
+    signedTransaction: Uint8Array.from([...walletMessage, ...reviewedSignature]),
+    signatures: [{ address: receiptPayer, signature: reviewedSignature }] }), code("RECEIPT_MISMATCH"));
+  const mutated = walletMessage.slice(); mutated[mutated.length - 1] ^= 1;
+  const mutatedSignature = new Uint8Array(await webcrypto.subtle.sign("Ed25519", receiptPayerKeys.privateKey, mutated));
+  await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep: nativeTerminalPrepared,
+    signedTransaction: Uint8Array.from([...mutated, ...mutatedSignature]),
+    signatures: [{ address: receiptPayer, signature: mutatedSignature }] }), code("RECEIPT_MISMATCH"));
+}
 const nativePairWrites = nativeTerminalPrepared.step.expectedWrites.filter((write) => write.proof.kind === "account" &&
   write.proof.after.exists && write.proof.after.data.kind === "sdk-codec" &&
   write.proof.after.data.codec.startsWith("native-mono-"));
@@ -2503,14 +2543,14 @@ await authenticateMimirBetaReviewedStep(nativeReadinessReceipt);
 await assertNativeFused(nativeReadinessPrepared);
 const reversedNativeReadiness = { ...nativeReadinessPrepared, review: { ...nativeReadinessPrepared.review,
   instructions: [...nativeReadinessPrepared.review.instructions].reverse() } };
-assert.throws(() => assertMimirBetaFusedSignedTransaction({ preparedStep: reversedNativeReadiness,
+await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep: reversedNativeReadiness,
   signedTransaction: nativeReadinessTransaction.serializedTransaction,
   signatures: [{ address: receiptPayer, signature: new Uint8Array(64).fill(1) }] }), code("RECEIPT_MISMATCH"));
 const mixedFeedTag60 = fromBase64(nativeReadinessPrepared.review.instructions[1]!.dataBase64); mixedFeedTag60[1] ^= 1;
 const mixedFeedNativeReadiness = { ...nativeReadinessPrepared, review: { ...nativeReadinessPrepared.review,
   instructions: [nativeReadinessPrepared.review.instructions[0]!, { ...nativeReadinessPrepared.review.instructions[1]!,
     dataBase64: base64(mixedFeedTag60), dataSha256: hex(await sha256(mixedFeedTag60)) }] } };
-assert.throws(() => assertMimirBetaFusedSignedTransaction({ preparedStep: mixedFeedNativeReadiness,
+await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep: mixedFeedNativeReadiness,
   signedTransaction: nativeReadinessTransaction.serializedTransaction,
   signatures: [{ address: receiptPayer, signature: new Uint8Array(64).fill(1) }] }), code("RECEIPT_MISMATCH"));
 for (const history of ["invalid", "unavailable"] as const) {

@@ -5,7 +5,7 @@ import { sha256 as sha256Sync } from "@noble/hashes/sha2.js";
 import { getPublicKeyFromAddress } from "@solana/addresses";
 import { signatureBytes, verifySignature } from "@solana/keys";
 import bs58 from "bs58";
-import { assertMimirBetaReviewedMessageV1, isMimirBetaFeeOnlyWalletRewriteV1, mimirBetaReviewedMessageOfWalletV1 } from "./transactionV1.js";
+import { assertMimirBetaReviewedMessageV1, isMimirBetaFeeOnlyWalletRewriteV1, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, mimirBetaReviewedMessageOfWalletV1 } from "./transactionV1.js";
 import type { MimirBetaCluster } from "./deployment.js";
 import type { MimirBetaEligiblePool } from "./discovery.js";
 import { betaError } from "./errors.js";
@@ -443,15 +443,15 @@ function validCompositeReadinessEnvelope(step: MimirBetaPlanStep, review: MimirB
 }
 
 /**
- * Verifies that wallet packaging preserved the reviewed message-first bytes and
- * changed only the fixed trailing signature vector.
+ * Verifies that the wallet-signed transaction carries a fee-only rewrite of the reviewed message and
+ * a signature vector over that wallet message.
  * This does not sign or send and must run only after the review receipt is persisted.
  */
-export function assertMimirBetaFusedSignedTransaction(args: {
+export async function assertMimirBetaFusedSignedTransaction(args: {
   readonly preparedStep: MimirBetaPreparedStep;
   readonly signedTransaction: Uint8Array;
   readonly signatures: readonly MimirBetaSignerSignature[];
-}): void {
+}): Promise<void> {
   const { preparedStep } = args;
   const expectedSigners = preparedStep.transaction.requiredSigners;
   const readiness = isCompositeReadinessStep(preparedStep.step.stepId);
@@ -470,25 +470,32 @@ export function assertMimirBetaFusedSignedTransaction(args: {
       !validCompositeActivationEnvelope(preparedStep.step, preparedStep.review)) ||
     (readiness && !validCompositeReadinessEnvelope(preparedStep.step, preparedStep.review)) ||
     preparedStep.transaction.serializedTransaction[0] !== 0x81 ||
-    args.signedTransaction.length !== preparedStep.transaction.serializedTransaction.length || args.signedTransaction[0] !== 0x81 ||
+    args.signedTransaction.length > MIMIR_BETA_TRANSACTION_V1_MAX_BYTES || args.signedTransaction[0] !== 0x81 ||
     args.signatures.length !== expectedSignerCount) {
     betaError("RECEIPT_MISMATCH", "fused transaction/signature envelope invalid");
   }
+  const messageLength = args.signedTransaction.length - expectedSignerCount * 64;
+  const walletMessage = args.signedTransaction.slice(0, Math.max(messageLength, 0));
+  let reviewedBytes: Uint8Array;
+  try { reviewedBytes = mimirBetaReviewedMessageOfWalletV1(walletMessage, preparedStep.review); }
+  catch { return betaError("RECEIPT_MISMATCH", "signed transaction message differs from reviewed bytes"); }
+  if (!bytesEqual(reviewedBytes, preparedStep.transaction.serializedMessage) ||
+    !bytesEqual(preparedStep.transaction.serializedTransaction.subarray(0, reviewedBytes.length), reviewedBytes) ||
+    !isMimirBetaFeeOnlyWalletRewriteV1(reviewedBytes, walletMessage)) {
+    betaError("RECEIPT_MISMATCH", "signed transaction message differs from reviewed bytes");
+  }
+  assertMimirBetaReviewedMessageV1(walletMessage, preparedStep, "RECEIPT_MISMATCH");
   for (let index = 0; index < expectedSignerCount; index += 1) {
     const supplied = args.signatures[index]!;
-    const start = preparedStep.transaction.serializedMessage.length + index * 64;
+    const reviewedStart = reviewedBytes.length + index * 64;
+    const start = messageLength + index * 64;
     if (supplied.address !== expectedSigners[index] || supplied.signature.length !== 64 ||
       supplied.signature.every((byte) => byte === 0) ||
-      preparedStep.transaction.serializedTransaction.subarray(start, start + 64).some((byte) => byte !== 0) ||
-      supplied.signature.some((byte, byteIndex) => args.signedTransaction[start + byteIndex] !== byte)) {
+      preparedStep.transaction.serializedTransaction.subarray(reviewedStart, reviewedStart + 64).some((byte) => byte !== 0) ||
+      supplied.signature.some((byte, byteIndex) => args.signedTransaction[start + byteIndex] !== byte) ||
+      !(await verifySignature(await getPublicKeyFromAddress(supplied.address), signatureBytes(supplied.signature), walletMessage))) {
       betaError("RECEIPT_MISMATCH", "missing, reordered, or mutated fused signature");
     }
-  }
-  const packagedMessage = args.signedTransaction.subarray(0, preparedStep.transaction.serializedMessage.length);
-  if (packagedMessage.length !== preparedStep.transaction.serializedMessage.length ||
-    packagedMessage.some((byte, index) => byte !== preparedStep.transaction.serializedMessage[index]) ||
-    packagedMessage.some((byte, index) => byte !== preparedStep.transaction.serializedTransaction[index])) {
-    betaError("RECEIPT_MISMATCH", "signed transaction message differs from reviewed bytes");
   }
 }
 
