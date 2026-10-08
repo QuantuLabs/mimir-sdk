@@ -1,4 +1,3 @@
-import type { MimirClassicPublicationUnit } from "./refreshPlanner.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirCompositeExecutionAddress,
   mimirCompositeExecutionLayout, mimirFusedRecipeNeedsWarmup, mimirFusedRowFromTag77 } from "./compositeExecution.js";
 import { findFreeMimirBetaFeedVariant, isMimirBetaVariantOccupied } from "./pairFeeds.js";
@@ -213,7 +212,6 @@ interface CreationDependencies {
   readonly rpc: MimirBetaPlanningRpc;
   readonly discovery: MimirBetaPoolDiscovery;
   readonly identity: Mimir8004IdentityAdapter;
-  readonly classicPublication?: (feedId: Uint8Array, payer: Address) => Promise<MimirClassicPublicationUnit>;
 }
 
 interface GlobalContext {

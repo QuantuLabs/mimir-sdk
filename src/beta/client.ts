@@ -1,4 +1,3 @@
-import type { MimirClassicPublicationUnit } from "./refreshPlanner.js";
 import { address, type Address } from "@solana/kit";
 import {
   validateMimirBetaDeployment,
@@ -69,8 +68,6 @@ export interface CreateMimirBetaClientArgs {
   readonly rpc: MimirBetaPlanningRpc;
   readonly discovery: MimirBetaPoolDiscovery;
   readonly identity: Mimir8004IdentityAdapter;
-  /** Planned classic publication paid by `payer` (e.g. `createMimirRefreshGroupBuilder({ ..., payer }).classicPublication`); bounded CPMM components then enter tag 65 by FeedSnapshot. */
-  readonly classicPublication?: (feedId: Uint8Array, payer: Address) => Promise<MimirClassicPublicationUnit>;
 }
 
 export interface MimirBetaClient {
@@ -121,8 +118,7 @@ export function createMimirBetaClient(args: CreateMimirBetaClientArgs): MimirBet
     "physicalCollection", "collectionPointer"] as const) {
     if (args.identity[key] !== deployment[key]) betaError("INVALID_ARGUMENT", "identity adapter deployment mismatch");
   }
-  const dependencies = Object.freeze({ deployment, rpc: args.rpc, discovery: args.discovery, identity: args.identity,
-    ...(args.classicPublication ? { classicPublication: args.classicPublication } : {}) });
+  const dependencies = Object.freeze({ deployment, rpc: args.rpc, discovery: args.discovery, identity: args.identity });
   let featureProof: Promise<void> | undefined;
   const requireFeature = (): Promise<void> => featureProof ??= proveTransactionV1Feature(args.rpc);
   const client: MimirBetaClient = {

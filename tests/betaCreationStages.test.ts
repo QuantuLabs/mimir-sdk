@@ -549,7 +549,6 @@ const offlineNativeConverter = (history: "valid" | "invalid" | "unavailable" = "
 
 async function creationFixture(threshold: 1 | 2, signers: readonly Address[], kind: "classic" | "composite",
   thirdSigner: Address | null = addr(9), resume: Readonly<{
-    classicPublication?: (feedId: Uint8Array, payer: Address) => Promise<import("../src/beta/refreshPlanner.js").MimirClassicPublicationUnit>;
     receipts?: readonly MimirBetaStageReceipt[];
     observations?: readonly import("../src/beta/review.js").ReconciliationObservation[];
     preserveDraftPoolEvidence?: boolean;
@@ -1126,7 +1125,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   };
   const discoveryPools: MimirBetaEligiblePool[] = [...(resume.existingSentinelPools ?? [])];
   let discoveryInFlight = 0;
-  const dependencies = { deployment, rpc, identity: identityAdapter, ...(resume.classicPublication ? { classicPublication: resume.classicPublication } : {}),
+  const dependencies = { deployment, rpc, identity: identityAdapter,
     discovery: {
       searchSpotPools: async ({ baseMint, quoteMint, query, maxPools }: { baseMint: Address; quoteMint: Address; query: string; maxPools: number }) => {
         discoveryInFlight += 1;

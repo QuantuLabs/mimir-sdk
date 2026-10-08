@@ -403,7 +403,7 @@ function proofAddresses(writes: readonly MimirBetaExpectedWrite[]): readonly Add
 function successReadAddresses(addresses: readonly Address[], reviewedStep: MimirBetaReviewedStepLineage): readonly Address[] {
   const { review } = reviewedStep;
   return review.kind === "composite" && !addresses.includes(review.feed) && reviewedProgramInstructions(reviewedStep)
-    .some(({ keys, data }) => data[0] === 65 && keys.includes(review.feed)) ? [...addresses, review.feed] : addresses;
+    .some(({ keys, data }) => data[0] === 87 && keys.includes(review.feed)) ? [...addresses, review.feed] : addresses;
 }
 
 function assertPostAccountOrder(addresses: readonly Address[], post: MimirBetaContext<readonly (MimirBetaAccount | null)[]>, slot: bigint): void {
@@ -734,7 +734,7 @@ export async function assertRefreshableIdentity(
   const derive = async (seed: string, values: readonly Uint8Array[]) => deriveMimirBetaPda({ programId, seed, values: [...values] });
   const bind = (ok: boolean, what: string) => { if (!ok) conflict(`refreshable ${what} differs from reviewed identity`, address); };
   const bindFeed = async (feedId: Uint8Array) => {
-    const targets: Readonly<Record<number, readonly number[]>> = { 60: [0, 4], 65: [1], 77: [1], 82: [0] };
+    const targets: Readonly<Record<number, readonly number[]>> = { 60: [0, 4], 77: [1], 82: [0], 87: [1] };
     for (const { keys: ixKeys, data: ix } of own) {
       if (targets[ix[0]!]?.some((index) => ixKeys[index] === address)) bind(bytesEqual(ix.subarray(1, 33), feedId), "feed ID");
     }

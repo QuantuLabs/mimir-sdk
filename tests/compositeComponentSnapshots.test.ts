@@ -27,8 +27,14 @@ const sourceUrl = new URL("../src/internal/nativeMonoRefreshCore.ts", import.met
 mock.module(sourceUrl.href, { namedExports: { ...source, decodeSourceConfigHeader: (d: Uint8Array) => ({ adapterType: adapterOf[d[0]!]! }) } });
 const abiUrl = new URL("../src/beta/liveAbi.ts", import.meta.url), abi = await import(abiUrl.href);
 mock.module(abiUrl.href, { namedExports: { ...abi,
-  decodeMimirBetaLiveSource: (d: Uint8Array) => ({ adapterType: adapterOf[d[0]!]!, sourceIndex: 0, temporalMode: "sampled" }) } });
-const tag77 = (feed: number, source = 0) => ({ programAddress: b58(program), data: Uint8Array.from({ length: 286 }, (_, i) => (i === 0 ? 77 : i === 33 ? source : 0)),
+  decodeMimirBetaLiveSource: (d: Uint8Array) => ({ adapterType: adapterOf[d[0]!]!, adapterVersion: 0, sourceIndex: 0, temporalMode: "sampled" }) } });
+const tag77Data = (feed: number, source: number) => {
+  const data = new Uint8Array(286); const dv = new DataView(data.buffer);
+  data[0] = 77; data.set(id(feed), 1); data[33] = source; dv.setUint16(34, 1, true); dv.setUint16(36, 1, true);
+  dv.setBigUint64(38, 1n, true); dv.setBigUint64(46, 1n, true);
+  return data;
+};
+const tag77 = (feed: number, source = 0) => ({ programAddress: b58(program), data: tag77Data(feed, source),
   accounts: [{ address: payer, isSigner: true, isWritable: true }, { address: b58(pda("source_ring", id(feed), [source], [1, 0])), isSigner: false, isWritable: true },
     ...[pda("source_config", id(feed), [source]), pda("feed_config", id(feed)), pda("sourcing_plan", id(feed)), pda("mimir_registry", [0, 0])]
       .map((k) => ({ address: b58(k), isSigner: false, isWritable: false })),
@@ -118,6 +124,26 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   components = [1, 2]; conversion = true;
   accounts.set(executionKey, executionImage([component, clmm], []));
   await assert.rejects(builder(target), /CompositeExecutionNotReady|CompositeExecutionDefinitionMismatch/);
+}
+
+// Existing-CFC cutover initializer: the same complete tag-88 closure, from the live definitions; refuses an existing execution PDA.
+{
+  components = [1, 2]; conversion = true;
+  accounts.delete(executionKey);
+  const init = await builder.compositeInitializer!(target.compositeConfig);
+  assert.equal(init.execution, executionKey);
+  assert.deepEqual(init.instructions.map((i) => [i.data[0], i.data[1]]), [[88, 0], [88, 2]]);
+  assert.equal(init.exactLength, 128 + 1_616 * 2 + 1_824 + 944 + 3 * (4 + 65 * 4));
+  assert.equal(new DataView(init.instructions[0]!.data.buffer, init.instructions[0]!.data.byteOffset).getUint32(36, true), init.exactLength);
+  const seal = init.instructions[1]!;
+  assert.equal(seal.data.length, 36 + 301 * 3);
+  assert.deepEqual([seal.data[34], seal.data[35]], [2, 1]);
+  assert.deepEqual(seal.accounts.slice(5, 8).map((a) => a.address), [pda("source_config", id(1), [0]), pda("feed_config", id(1)), pda("sourcing_plan", id(1))].map(b58));
+  assert.deepEqual(seal.accounts.slice(8, 12).map((a) => a.address), ext(1, 4), "CPMM component seals the 4-role spot projection");
+  assert.equal(seal.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111");
+  assert.equal(init.temporalWarmupRequired, false);
+  accounts.set(executionKey, executionImage([component, clmm], [converter]));
+  await assert.rejects(builder.compositeInitializer!(target.compositeConfig), /CompositeExecutionAlreadyExists/);
 }
 
 mock.restoreAll();

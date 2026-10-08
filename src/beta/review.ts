@@ -240,10 +240,6 @@ function nativeWriteCounts(writes: readonly CompositeCodecWrite[]) {
   };
 }
 
-function boundedCodec(codec: string): boolean {
-  return codec === "bounded-source-ring-v1" || codec === "bounded-feed-snapshot-v5";
-}
-
 function terminalInstructionCount(step: MimirBetaPlanStep): number {
   const writes = compositeCodecWrites(step);
   const native = nativeWriteCounts(writes);
@@ -263,65 +259,6 @@ function terminalInstructionCount(step: MimirBetaPlanStep): number {
 
 function isClassicActivationStep(stepId: MimirBetaStepId): boolean {
   return stepId === "classic:activate";
-}
-
-function validNativeRefreshPair(
-  ringInstruction: MimirBetaCreationReviewV1["instructions"][number],
-  twapInstruction: MimirBetaCreationReviewV1["instructions"][number],
-  ring: CompositeCodecWrite,
-  twap: CompositeCodecWrite,
-  snapshot: CompositeCodecWrite,
-  programId: Address,
-): boolean {
-  const ringData = fromBase64(ringInstruction.dataBase64);
-  const twapData = fromBase64(twapInstruction.dataBase64);
-  const ringTarget = ringInstruction.accounts[1];
-  const snapshotTarget = twapInstruction.accounts[0];
-  const twapTarget = twapInstruction.accounts[4];
-  const linkedRing = twapInstruction.accounts[6];
-  return ringData.length === 286 && twapData.length === 73 && ringData[0] === 77 && twapData[0] === 60 &&
-    bytesEqual(ringData.subarray(1, 33), twapData.subarray(1, 33)) && ringInstruction.programAddress === programId &&
-    twapInstruction.programAddress === programId && ringTarget?.address === ring.address && ringTarget.isWritable && !ringTarget.isSigner &&
-    snapshotTarget?.address === snapshot.address && snapshotTarget.isWritable && !snapshotTarget.isSigner &&
-    twapTarget?.address === twap.address && twapTarget.isWritable && !twapTarget.isSigner &&
-    linkedRing?.address === ring.address && !linkedRing.isWritable && !linkedRing.isSigner &&
-    ring.codec === "native-mono-source-ring-v1" && twap.codec === "native-mono-feed-twap-v0" &&
-    snapshot.codec === "native-mono-feed-snapshot-v0" && ring.transition === "write" && twap.transition === "write" &&
-    snapshot.transition === "write";
-}
-
-function validCodecInstruction(instruction: MimirBetaCreationReviewV1["instructions"][number],
-  expected: CompositeCodecWrite, programId: Address): boolean {
-  const tag = fromBase64(instruction.dataBase64)[0];
-  const target = instruction.accounts[tag === 77 ? 1 : tag === 82 || tag === 83 ? 0 : tag === 65 ? 1 : -1];
-  const codec = tag === 77 ? (expected.codec === "bounded-source-ring-v1" ? expected.codec : "source-ring-v1") :
-    tag === 82 ? "feed-snapshot-v0" : tag === 83 ? "bounded-feed-snapshot-v5" : tag === 65 ? "composite-snapshot-v1" : null;
-  return instruction.programAddress === programId && !!target?.isWritable && !target.isSigner &&
-    target.address === expected.address && expected.codec === codec &&
-    (tag !== 65 || expected.transition === "create");
-}
-
-function validCurrentPointModule(write: MimirBetaPlanStep["expectedWrites"][number], review: MimirBetaCreationReviewV1): boolean {
-  if (write.proof.kind !== "account" || !write.proof.after.exists) return false;
-  const after = write.proof.after; const data = after.data;
-  const evidence = data.kind === "sdk-codec" && data.codec === "sampled-temporal-v4" ? data.sampledTransition : undefined;
-  if (after.executable || data.length !== 1280 || evidence?.temporalMode !== "current-point") return false;
-  try {
-    const rootIndex = review.instructions.findIndex((instruction) => fromBase64(instruction.dataBase64)[0] === 65);
-    const root = review.instructions[rootIndex];
-    const rootData = root ? fromBase64(root.dataBase64) : new Uint8Array();
-    if (!root || root.programAddress !== review.programId || rootData.length !== 106) return false;
-    return review.instructions.slice(0, rootIndex).some((instruction) => {
-      const ixData = fromBase64(instruction.dataBase64);
-      const ring = instruction.accounts[1]; const module = instruction.accounts.at(-3); const config = instruction.accounts[2];
-      return instruction.programAddress === review.programId && ixData.length === 286 && ixData[0] === 77 &&
-        ring?.address === evidence.ring && ring.isWritable && !ring.isSigner &&
-        module?.address === write.address && module.isWritable && !module.isSigner &&
-        derivePdaSync(review.programId, [utf8("source_temporal"), ixData.subarray(1, 33), ixData.subarray(33, 34), Uint8Array.of(4, 0)]) === write.address &&
-        Array.from({ length: rootData[57]! }, (_, k) => k).some((k) =>
-          root.accounts[8 + 2 * k]?.address === evidence.ring && root.accounts[9 + 2 * k]?.address === config?.address);
-    });
-  } catch { return false; }
 }
 
 /** Tag 81 is followed by the contiguous complete tag-88 closure and, when the CSP is created, the first tag 87, ending the transaction. */

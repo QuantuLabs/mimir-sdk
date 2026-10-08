@@ -8,8 +8,9 @@ import { decodeSourceConfigHeader } from "./internal/nativeMonoRefreshCore.js";
 import { buildMimirExistingFeedLiveRefreshEnvelope, buildMimirExistingSourceSpotRefreshInstructions, getMimirWarmingRecovery,
   MimirMixedBoundedWarmingError } from "./liveRefresh.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./beta/liveAbi.js";
-import { buildMimirFusedCompositeRefreshInstruction, decodeMimirCompositeExecution, mimirFusedExternalsFromTag77 } from "./beta/compositeExecution.js";
-import { verifyMimirPublicationForConsumer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget,
+import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, mimirCompositeExecutionLayout,
+  mimirFusedExternalsFromTag77, mimirFusedRecipeNeedsWarmup, mimirFusedRowFromTag77 } from "./beta/compositeExecution.js";
+import { type MimirCompositeInitializer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget,
   type MimirRefreshUnit } from "./beta/refreshPlanner.js";
 import type { MimirBetaInstruction } from "./beta/types.js";
 
@@ -193,7 +194,40 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     return { updates: [], publish: { instructions: [root] }, check, ageLimits };
   }
 
-  return { classic, composite, classicCheck, compositeCheck, classicUnit };
+  /** Existing CFC cutover: the same complete tag-88 API as fresh creation; no migration mode, no lazy initialization. */
+  async function compositeInitializer(compositeConfig: Address): Promise<MimirCompositeInitializer> {
+    const { cfg, cid } = await compositeCheck(compositeConfig);
+    const execution = pda("composite_execution", cid);
+    if (await connection.getAccountInfo(execution, commitment)) throw new Error("CompositeExecutionAlreadyExists");
+    const programId = address(program.toBase58());
+    const row = async (ix: MimirBetaInstruction, role: "component" | "converter") => {
+      const source = decodeMimirBetaLiveSource(await read(new PublicKey(ix.accounts[2]!.address)));
+      return mimirFusedRowFromTag77({ programId, ix, role, adapterType: source.adapterType, adapterVersion: source.adapterVersion,
+        currentPoint: source.temporalMode === "current-point" });
+    };
+    const components = await Promise.all(cfg.components.map(async (c) => {
+      const source = decodeMimirBetaLiveSource(await read(new PublicKey(c.sourceConfig)));
+      const [ix] = await buildMimirExistingSourceSpotRefreshInstructions({ connection, profile, payer, commitment, feedId: Uint8Array.from(c.feedId), sourceIndex: source.sourceIndex });
+      return row(ix!, "component");
+    }));
+    const converter = !cfg.solConversionSourceConfig.some((b) => b !== 0) ? [] : await (async () => {
+      const fid = (await read(new PublicKey(cfg.solConversionSourceConfig))).slice(16, 48);
+      const rows = (await classicUnit(fid)).instructions.filter((ix) => ix.data[0] === 77).sort((a, b) => a.data[33]! - b.data[33]!);
+      if (rows[0]?.accounts[2]?.address !== new PublicKey(cfg.solConversionSourceConfig).toBase58()) throw new Error("CompositeExecutionDefinitionMismatch");
+      return Promise.all(rows.map((ix) => row(ix, "converter")));
+    })();
+    const layout = mimirCompositeExecutionLayout(components.map((r) => r.recipe), converter.map((r) => r.recipe));
+    const instructions = buildMimirInitFusedCompositeClosure({ programId, payer: args.payer, execution: address(execution.toBase58()), compositeConfig,
+      registry: address(pda("mimir_registry", [0, 0]).toBase58()), compositeFeedId: cid, layout,
+      witnesses: [...components, ...converter].map((r) => r.witness),
+      components: components.map(({ sourceConfig, feedConfig, sourcingPlan, externals }) => ({ sourceConfig, feedConfig, sourcingPlan, externals })),
+      ...(converter.length ? { converter: { feedConfig: converter[0]!.feedConfig, sourcingPlan: converter[0]!.sourcingPlan,
+        sources: converter.map(({ sourceConfig, externals }) => ({ sourceConfig, externals })) } } : {}) });
+    return { instructions, execution: address(execution.toBase58()), exactLength: layout.exactLength, growCount: layout.growCount,
+      temporalWarmupRequired: [...components, ...converter].some((r) => mimirFusedRecipeNeedsWarmup(r.recipe)) };
+  }
+
+  return { classic, composite, classicCheck, compositeCheck, classicUnit, compositeInitializer };
   };
   const session = (target: MimirRefreshTarget, reuse?: MimirPlanningReuse) => forConnection(mimirPlanSession(args.connection,
     { programId: program, commitment, key: target.kind === "classic" ? `classic:${target.feedConfig}` : `composite:${target.compositeConfig}`, ...reuse }));
@@ -203,8 +237,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     return target.kind === "classic" ? s.classic(target.feedConfig) : s.composite(target.compositeConfig);
   }, {
     warmingRecovery: mimirRefreshWarmingRecovery,
-    classicPublication: (feedId: Uint8Array) => forConnection(mimirPlanSession(args.connection, { programId: program, commitment,
-      key: `classic-unit:${Buffer.from(feedId).toString("hex")}` })).classicUnit(feedId),
+    compositeInitializer: (compositeConfig: Address) => forConnection(mimirPlanSession(args.connection, { programId: program, commitment,
+      key: `composite-init:${compositeConfig}` })).compositeInitializer(compositeConfig),
     publication: async (target: MimirRefreshTarget) => {
       const s = session(target);
       const { check, ageLimits, expected } = target.kind === "classic" ? await s.classicCheck(target.feedConfig) : await s.compositeCheck(target.compositeConfig);

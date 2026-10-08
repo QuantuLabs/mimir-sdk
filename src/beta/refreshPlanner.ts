@@ -146,10 +146,19 @@ export interface MimirPlanningReuse {
 export type MimirRefreshGroupBuilder = ((target: MimirRefreshTarget, reuse?: MimirPlanningReuse) => Promise<MimirRefreshGroup>) & {
   /** Maps the builder's own warming error to its recovery (beta instructions, per-source sampled projection). */
   readonly warmingRecovery?: (error: unknown) => Parameters<typeof mimirReadinessFromBuildError>[1];
-  /** The classic feed's planned publication unit, for composite creation's per-component input class. */
-  readonly classicPublication?: (feedId: Uint8Array) => Promise<MimirClassicPublicationUnit>;
+  /** Complete standalone tag-88 BEGIN/GROW/SEAL closure for an existing CFC that has no execution state yet. */
+  readonly compositeInitializer?: (compositeConfig: Address) => Promise<MimirCompositeInitializer>;
   readonly publication?: (target: MimirRefreshTarget) => Promise<Pick<MimirRefreshGroup, "check" | "ageLimits"> & { expected: MimirPublicationBinding & { feedId: Uint8Array; configRevision: bigint } }>;
 };
+
+export interface MimirCompositeInitializer {
+  readonly instructions: readonly MimirBetaInstruction[];
+  readonly execution: Address;
+  readonly exactLength: number;
+  readonly growCount: number;
+  /** True when a row's temporal window must mature before the first tag 87 can publish. */
+  readonly temporalWarmupRequired: boolean;
+}
 
 export interface PlanMimirRefreshArgs extends MimirPlanningReuse {
   readonly programId: Address;
@@ -611,12 +620,4 @@ export async function assessMimirRefresh(args: AssessMimirRefreshArgs): Promise<
   return { state: "needs-full-refresh", plan: await planMimirRefresh({ ...args, ...(recentBlockhash ? { recentBlockhash } : {}), buildRefreshGroup: async () => group }) };
 }
 
-/** Planned classic publication of a non-current-point CPMM component: the planner's unit and its predicted snapshot source. */
-export interface MimirClassicPublicationUnit {
-  readonly instructions: readonly MimirBetaInstruction[];
-  readonly computeUnitBound?: number;
-  readonly snapshotSource?: number;
-  /** Tag-83 frontier wire kinds in source order: execution-native rows carry `0x80 | kind`. */
-  readonly frontierWireKinds?: readonly number[];
-}
 
