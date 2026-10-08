@@ -178,13 +178,9 @@ const r4Hash = bs58.encode(Uint8Array.from({ length: 32 }, () => 4));
 const r4Program = { programAddress: programId, accounts: [{ address: stateAddress, isSigner: false, isWritable: true }], data: Uint8Array.of(7) };
 const r4Compile = (instructions: (typeof r4Program)[], priorityFeeLamports?: bigint) => compileMimirBetaTransactionV1({
   feePayer: payer, recentBlockhash: r4Hash, lastValidBlockHeight: 50n, instructions, ...(priorityFeeLamports === undefined ? {} : { priorityFeeLamports }) });
-const cuReviewed = await r4Compile([{ programAddress: computeBudget, accounts: [], data: Uint8Array.of(2, 0x40, 0x0d, 0x03, 0) }, r4Program]);
-const cuPrepared = await preparedOf(cuReviewed);
 const pricedPrepared = await preparedOf(await r4Compile([r4Program], 20_000n));
 const reEncode = (bytes: Uint8Array, mutate: (message: BudgetCompiled) => BudgetCompiled) => new Uint8Array(getCompiledTransactionMessageEncoder().encode(
   mutate(getCompiledTransactionMessageDecoder().decode(bytes) as BudgetCompiled)));
-const removedCbAndKey = reEncode((await r4Compile([r4Program], 7n)).serializedMessage, (message) => ({ ...message,
-  configValues: message.configValues.map((value, index) => index === 1 ? { kind: "u32", value: 200_000 } : value) as never }));
 const dropFirstIx = (message: BudgetCompiled): BudgetCompiled => ({ ...message, numInstructions: message.numInstructions - 1,
   instructionHeaders: message.instructionHeaders.slice(1), instructionPayloads: message.instructionPayloads.slice(1) });
 const plainRewrite = (mutate: (message: BudgetCompiled) => BudgetCompiled) => new Uint8Array(getCompiledTransactionMessageEncoder().encode(
@@ -211,14 +207,6 @@ const budgetCases: Array<[string, Uint8Array, typeof budgetedPrepared]> = [
   ["insert CB disc-3 + key", plainRewrite((message) => insertBudget(message, cuPrice)), preparedStep],
   ["insert CB disc-2 + key", plainRewrite((message) => insertBudget(message, cuLimit)), preparedStep],
   ["insert both CB + key + config", plainRewrite((message) => budgetConfig(insertBudget(insertBudget(message, cuPrice), cuLimit))), preparedStep],
-  ["insert CB into budgeted + data", budgetRewrite((message) => insertBudget(budgetData(message, 0, cuLimit), cuPrice)), budgetedPrepared],
-  ["CB disc-3 data", budgetRewrite((message) => budgetData(message, 1, Uint8Array.of(3, 9, 0, 0, 0, 0, 0, 0, 0))), budgetedPrepared],
-  ["CB disc-2 data", budgetRewrite((message) => budgetData(message, 0, Uint8Array.of(2, 0x20, 0xa1, 0x07, 0))), budgetedPrepared],
-  ["config + CB data", budgetRewrite((message) => budgetConfig(budgetData(budgetData(message, 0, Uint8Array.of(2, 0x20, 0xa1, 0x07, 0)),
-    1, Uint8Array.of(3, 9, 0, 0, 0, 0, 0, 0, 0)))), budgetedPrepared],
-  ["remove CB disc-2 + key, config CU limit + fee", removedCbAndKey, cuPrepared],
-  ["remove CB disc-2, keep key", reEncode(cuReviewed.serializedMessage, dropFirstIx), cuPrepared],
-  ["remove CB disc-2, insert disc-3", reEncode(cuReviewed.serializedMessage, (message) => insertBudget(dropFirstIx(message), cuPrice)), cuPrepared],
   ["insert CB between non-fee", reEncode(r5Reviewed.serializedMessage, (message) => insertCbAt(message, cuPrice, 1, 0)), r5Prepared],
   ["CB key in readonly middle", reEncode(r5Reviewed.serializedMessage, (message) => insertCbAt(message, cuPrice, 0, 1)), r5Prepared],
   ["two inserted disc-3", reEncode(r5Reviewed.serializedMessage, (message) => insertCbAt(insertCbAt(message, cuPrice, 2, 1), Uint8Array.of(3, 4, 0, 0, 0, 0, 0, 0, 0), 0, 0)), r5Prepared],
@@ -244,17 +232,6 @@ for (const [label, budgetMessage, prepared] of budgetCases) {
   assert.equal(budgetProven.state, "finalized", label);
   assert.equal(budgetProven.messageHash, budgetReceipt.messageHash, label);
 }
-
-// Rejected: removing CB plus any non-fee byte, and a review whose recompiled bytes do not hash to messageHash.
-const removedCbNonFee = removedCbAndKey.slice(); removedCbNonFee[removedCbNonFee.length - 1] ^= 1;
-assert.throws(() => createMimirBetaStageReceipt({ preparedStep: cuPrepared, signature: walletSignature, attempt: 1, retryOfSignature: null,
-  signedMessage: removedCbNonFee }), (error: unknown) => (error as { code?: string }).code === "RECEIPT_MISMATCH");
-assert.throws(() => mimirBetaReviewedMessageOfWalletV1(removedCbAndKey, { ...cuPrepared.review, messageHash: "0".repeat(64) }),
-  /reconstructed message differs/);
-assert.throws(() => assertMimirBetaReviewedMessageV1(removedCbAndKey, { ...cuPrepared, review: { ...cuPrepared.review, messageHash: "0".repeat(64) } } as never),
-  (error: unknown) => (error as { code?: string }).code === "RECEIPT_MISMATCH");
-assert.throws(() => mimirBetaReviewedMessageOfWalletV1(removedCbAndKey, { ...cuPrepared.review, packet: pricedPrepared.review.packet }),
-  /reconstructed message differs/);
 
 const failedTransaction = decodeMimirBetaFinalizedTransactionResponse(signature, rawResponse({ InstructionError: [0, "Custom"] }));
 assert(failedTransaction);
@@ -725,19 +702,6 @@ await assert.rejects(() => createMimirBetaReconciliationSemanticHash({ codec: "i
 const compositeConfig = fixtureAccount(addr(41), 10n, 41);
 const compositeVault = fixtureAccount(addr(42), 10n, 42);
 const compositeLock = fixtureAccount(addr(43), 10n, 43);
-const compositeActivation = await balanceFixture({
-  kind: "composite", stepId: "composite:activate", fee: 3n,
-  transitions: [
-    { address: compositeAction.address, transition: "write", before: compositeAction, after: { ...compositeAction, data: Uint8Array.of(44) } },
-    { address: compositeConfig.address, transition: "create", before: null, after: compositeConfig },
-    { address: compositeVault.address, transition: "create", before: null, after: compositeVault },
-    { address: compositeLock.address, transition: "create", before: null, after: compositeLock },
-  ],
-  lamports: [{ address: payer, beforeLamports: 1_000n, programDeltaLamports: -30n }],
-});
-assert.equal((await compositeActivation.verify()).state, "finalized", "composite receipt multi-create/payer proof must normalize the transaction fee");
-assert.equal((await compositeActivation.verify(new Map(), { receiptOnly: true })).state, "finalized",
-  "composite receipt balances must reconcile from the durable receipt alone");
 
 const locallyReadonlyIdentityReview: MimirBetaCreationReviewV1 = {
   ...classicActivation.review,
@@ -777,7 +741,7 @@ await assert.rejects(() => distinctRefundFixture.verify(new Map([[payer, 1n], [d
   /lamport delta differs from review/, "balanced payer/refund redistribution must not bypass exact reviewed deltas");
 
 const conflictingProofFixture = await balanceFixture({
-  kind: "composite", stepId: "composite:activate", fee: 3n,
+  kind: "classic", stepId: "classic:activate", fee: 3n,
   transitions: [{ address: compositeConfig.address, transition: "create", before: null, after: compositeConfig }],
   lamports: [
     { address: compositeConfig.address, beforeLamports: 0n, programDeltaLamports: 10n },
@@ -787,7 +751,7 @@ const conflictingProofFixture = await balanceFixture({
 await assert.rejects(() => conflictingProofFixture.verify(), /account and lamport proofs conflict/);
 
 const zeroProofFixture = await balanceFixture({
-  kind: "composite", stepId: "composite:activate", fee: 3n, transitions: [],
+  kind: "classic", stepId: "classic:activate", fee: 3n, transitions: [],
   lamports: [{ address: payer, beforeLamports: 1_000n, programDeltaLamports: 0n }],
 });
 await assert.rejects(() => zeroProofFixture.verify(), /lamport proof is incoherent/);
@@ -915,7 +879,7 @@ await assertMimirBetaNativeRefreshTrios({ writes: driftedNativeWrites, programId
 const driftedNativeHashes = await nativeSemanticHashes(driftedNativeWrites, driftedContextSlot);
 assert.deepEqual(driftedNativeHashes, baseNativeHashes, "native temporal output drift keeps all three semantic hashes stable");
 const nativeStepFor = (writes: ReturnType<typeof nativeWrites>, hashes: readonly string[]): MimirBetaPlanStep => ({
-  stepId: "composite:activate", stage: "mimir-create", ordinal: 1, prerequisiteStepIds: ["composite:configure"],
+  stepId: "composite:activate", stage: "mimir-create", ordinal: 1, prerequisiteStepIds: ["classic:activate"],
   requiredSigners: [payer], expectedWrites: writes.map((write, index): MimirBetaExpectedWrite => ({
     address: write.address, effect: "write", ownerAfter: nativeProgram, dataLengthAfter: write.account.data.length,
     discriminatorHex: null, description: "native refresh", proof: { kind: "account", transition: "write",
@@ -1016,27 +980,26 @@ await assert.rejects(() => assertMimirBetaNativeRefreshTrios({ writes: nativeWri
     assert.ok(finalized);
     return verifyMimirBetaFinalizedReceiptEvidence({ receipt, transaction: finalized, postAccounts: postAccounts as never });
   };
+  // D0: ComputeBudget directives are TxV1 config on both the reviewed and the wallet message, never body instructions.
   const cases: [Ix[], Ix[], number, number][] = [
     [[burnIx], [burnIx], 0, 0],
-    [[burnIx], [price, burnIx], 0, 1],
-    [[burnIx], [limit, burnIx], 0, 1],
+    [[price, burnIx], [burnIx], 0, 0],
+    [[burnIx], [limit, burnIx], 0, 0],
     [[burnIx], [burnIx, price], 0, 0],
-    [[price, burnIx], [burnIx], 1, 0],
   ];
   for (const [reviewed, wallet, reviewedIndex, walletIndex] of cases) {
     assert.equal((await run(reviewed, wallet, reviewedIndex, [walletIndex])).state, "finalized");
   }
   const rejectsConflict = (promise: Promise<unknown>, message: RegExp) =>
     assert.rejects(promise, (error: { code?: string; message: string }) => error.code === "RECONCILIATION_CONFLICT" && message.test(error.message));
-  await rejectsConflict(run([burnIx], [price, burnIx], 0, [0]), /BurnChecked CPI proof is missing or duplicated/);
-  await rejectsConflict(run([price, burnIx], [burnIx], 1, [1]), /BurnChecked CPI proof is missing or duplicated/);
-  await assert.rejects(run([burnIx], [price, burnIx], 0, [1, 1]), (error: { code?: string }) => error.code === "TRANSACTION_MALFORMED");
-  await rejectsConflict(run([price, burnIx], [burnIx], 0, [0]), /not a reviewed non-fee instruction/);
+  await rejectsConflict(run([burnIx], [price, burnIx], 0, [1]), /BurnChecked CPI proof is missing or duplicated/);
+  await assert.rejects(run([burnIx], [price, burnIx], 0, [0, 0]), (error: { code?: string }) => error.code === "TRANSACTION_MALFORMED");
   const reviewedPair = await compileMimirBetaTransactionV1({ ...lifetime, instructions: [price, burnIx, otherIx] });
   const reorderedPair = await compileMimirBetaTransactionV1({ ...lifetime, instructions: [otherIx, burnIx] });
   const feeOnlyPair = await compileMimirBetaTransactionV1({ ...lifetime, instructions: [burnIx, limit, otherIx] });
+  assert.equal(reviewedPair.packet.instructionCount, 2, "the reviewed price directive is hoisted into config");
   assert.throws(() => mimirBetaReviewedToWalletInstructionIndexesV1(reviewedPair.serializedMessage, reorderedPair.serializedMessage));
-  assert.deepEqual([...mimirBetaReviewedToWalletInstructionIndexesV1(reviewedPair.serializedMessage, feeOnlyPair.serializedMessage)], [[1, 0], [2, 2]]);
+  assert.deepEqual([...mimirBetaReviewedToWalletInstructionIndexesV1(reviewedPair.serializedMessage, feeOnlyPair.serializedMessage)], [[0, 0], [1, 1]]);
 }
 
 console.log("beta reconciliation tests passed");

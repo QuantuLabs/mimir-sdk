@@ -1,3 +1,4 @@
+import { deriveMimirCompositeExecutionAddress, mimirCompositeExecutionImmutableBytes } from "./compositeExecution.js";
 import type { Address } from "@solana/kit";
 import bs58 from "bs58";
 import { Key } from "@metaplex-foundation/mpl-core";
@@ -518,6 +519,13 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
       semanticData.fill(0, 422, 472);
     } else if (codec === "feed-twap-sentinel-v0") {
       if (account.data.length !== 640) conflict("TWAP sentinel codec tuple invalid", address);
+    } else if (codec === "composite-execution-v1") {
+      let immutable: Uint8Array;
+      try { immutable = mimirCompositeExecutionImmutableBytes(account.data); }
+      catch { return conflict("Composite execution state is not active and well formed", address); }
+      const [expected] = await deriveMimirCompositeExecutionAddress(account.owner, account.data.subarray(16, 48));
+      if (expected !== address) conflict("Composite execution PDA is invalid", address);
+      semanticData = immutable;
     } else if (codec === "composite-snapshot-v1") {
       const snapshot = decodeMimirBrowserCompositeSnapshotHeader(account.data);
       const [expectedConfig] = await deriveMimirBetaPda({ programId: account.owner, seed: "composite_feed_config", values: [snapshot.compositeFeedId] });
@@ -980,8 +988,7 @@ async function verifySuccess(
   });
   const hasTickerProof = writes.some((write) => write.proof.kind === "account" && write.proof.after.exists &&
     write.proof.after.data.kind === "sdk-codec" && write.proof.after.data.codec === "ticker-claim-v1");
-  if (reviewedStep.step.stepId === "classic:activate" || reviewedStep.step.stepId.startsWith("composite:classic-activate:") ||
-    reviewedStep.step.stepId === "composite:configure" || reviewedStep.step.stepId === "composite:activate" && hasTickerProof) {
+  if (reviewedStep.step.stepId === "classic:activate" || reviewedStep.step.stepId === "composite:activate" && hasTickerProof) {
     const [canonicalTickerPda, canonicalBump] = await deriveMimirBetaTickerPda(reviewedStep.review.programId, reviewedStep.review.ticker);
     const tickerWrites = writes.filter((write) => write.proof.kind === "account" && write.proof.after.exists &&
       write.proof.after.data.kind === "sdk-codec" && write.proof.after.data.codec === "ticker-claim-v1" &&

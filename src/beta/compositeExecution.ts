@@ -413,3 +413,21 @@ export async function mimirFusedRowFromTag77(a: Readonly<{
 export function mimirFusedRecipeNeedsWarmup(recipe: MimirFusedRecipe): boolean {
   return recipe.mode === 3 || recipe.mode === 4;
 }
+
+/** Execution-state bytes with every tag-87-writable region (rings, temporal modules, converter TWAP/snapshot) zeroed. */
+export function mimirCompositeExecutionImmutableBytes(data: Uint8Array): Uint8Array {
+  const state = decodeMimirCompositeExecution(data);
+  if (!state.active) return reject("CompositeExecutionNotReady: execution state is not active");
+  const out = Uint8Array.from(data);
+  const n = state.componentCount; const b = L.headerLength + L.componentRowLength * n;
+  for (let i = 0; i < n; i += 1) out.fill(0, L.headerLength + L.componentRowLength * i + ROW.ring, L.headerLength + L.componentRowLength * (i + 1));
+  if (state.converter) {
+    out.fill(0, b + CONV.twap, b + CONV_SOURCE.descriptor);
+    for (let j = 0; j < state.converterSourceCount; j += 1) {
+      const o = b + L.converterSourceRowLength * j;
+      out.fill(0, o + CONV_SOURCE.ring, o + CONV_SOURCE.ring + 544);
+    }
+  }
+  out.fill(0, state.layout.modulesOffset);
+  return out;
+}

@@ -58,7 +58,7 @@ import { classifyToken2022Mint, classifyToken2022PumpSwapMetadataMint, isToken20
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID, type MimirBetaDeployment } from "./deployment.js";
 import { decodeMimirOneCharAllowance, deriveMimirOneCharAllowancePda, MIMIR_ONE_CHAR_ALLOWANCE_LEN, resolveMimirOneCharAllowance, type MimirOneCharAllowance } from "./oneChar.js";
-import { betaError, MimirBetaCollateralRequiredError, MimirBetaConversionUnavailableError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaFundingCosts } from "./errors.js";
+import { betaError, MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaFundingCosts } from "./errors.js";
 import {
   decodeMimir8004AgentAccount,
   decodeMimir8004DisplayNameMetadata,
@@ -82,7 +82,6 @@ import {
   createExpectedWritesHash,
   createReviewHash,
   createStepIntentHash,
-  isCompositeReadinessStep,
   reconcileStepReceipts,
   type MimirBetaCreationReviewV1,
   type MimirBetaExpectedWrite,
@@ -2096,13 +2095,22 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   const publication = temporalWarmupRequired ? [] : [firstPublication];
   const finalActivationInstructions = [...await identityInstructions(dependencies, args.identity, args.authority), displayNameInstruction, activation];
   const freshInstructions = [...assemblies.flatMap(({ assembly }) => assembly.instructions), ...finalActivationInstructions, ...initializer, ...publication];
+  const tickers = [...assemblies.map(({ assembly }) => assembly.ticker), args.ticker];
+  let collateralRequired = 0n; let oneCharRequired = 0;
+  for (const ticker of tickers) {
+    if (isOneCharTicker(ticker)) oneCharRequired += 1;
+    const tariff = computeMimirBetaTickerTariff(context.admin.collateralAmountRaw, ticker);
+    if (collateralRequired > U64_MAX - tariff) betaError("INVALID_ARGUMENT", "remaining activation tariffs overflow u64");
+    collateralRequired += tariff;
+  }
+  if (oneCharRequired > 0) requireOneCharAllowance(context, oneCharRequired);
   let finalProbe;
   try {
     finalProbe = await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: "11111111111111111111111111111111",
       lastValidBlockHeight: 0n, instructions: freshInstructions });
   } catch (error) {
     if (error instanceof MimirBetaError && error.code === "TRANSACTION_TOO_LARGE") {
-      betaError("TRANSACTION_TOO_LARGE", `fresh Composite create + tag-88${temporalWarmupRequired ? "" : " + tag-87"} does not fit one Transaction v1; it is refused, not staged`);
+      betaError("TRANSACTION_TOO_LARGE", `fresh Composite create + tag-88${temporalWarmupRequired ? "" : " + tag-87"} does not fit one Transaction v1 (${error.message}); it is refused, not staged`);
     }
     throw error;
   }
@@ -2159,21 +2167,12 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     accountTransition(encoded.configAddress, "create", program, 656, "create immutable-identity composite feed", "composite-feed-v1"),
     accountTransition(feeVault, "create", program, 160, "create composite fee vault"),
     accountTransition(collateralLock, "create", program, 160, "create composite collateral lock", "mimir-exact-layout-v1"),
-    accountTransition(execution, "create", program, layout.exactLength, "create and seal the private fused composite execution state"),
+    accountTransition(execution, "create", program, layout.exactLength, "create and seal the private fused composite execution state", "composite-execution-v1"),
     ...(publication.length ? [accountTransition(compositeSnapshot, "create", program, 720,
       "create ready Composite root snapshot", "composite-snapshot-v1")] : []),
     tickerTransition(context, tickerPda, dependencies),
     ...rootFundingSpecs(assemblies.length * 7 + 3),
   ];
-  const tickers = [...assemblies.map(({ assembly }) => assembly.ticker), args.ticker];
-  let collateralRequired = 0n; let oneCharRequired = 0;
-  for (const ticker of tickers) {
-    if (isOneCharTicker(ticker)) oneCharRequired += 1;
-    const tariff = computeMimirBetaTickerTariff(context.admin.collateralAmountRaw, ticker);
-    if (collateralRequired > U64_MAX - tariff) betaError("INVALID_ARGUMENT", "remaining activation tariffs overflow u64");
-    collateralRequired += tariff;
-  }
-  if (oneCharRequired > 0) requireOneCharAllowance(context, oneCharRequired);
   const transientAddresses = assemblies.flatMap(({ assembly }) => assembly.transientAddresses);
   const rentSpecs = assemblies.flatMap(({ assembly }) => assembly.transientAddresses.length ? assembly.proposalSpecs : []);
   const identities = [args.identity, ...assemblies.map(({ assembly }) => assembly.identity)];

@@ -26,10 +26,6 @@ export type MimirBetaStepId =
   | "classic:activate"
   | `classic:source-initialize:${MimirBetaSourceOrdinal}`
   | "classic:ready"
-  | `composite:classic-activate:${MimirBetaSourceOrdinal}`
-  | "composite:configure"
-  | "composite:existing-ready"
-  | `composite:existing-ready:${bigint}`
   | "composite:activate";
 
 export interface MimirBetaExpectedWrite {
@@ -61,6 +57,7 @@ export type MimirBetaReconciliationCodec =
   | "feed-snapshot-v0"
   | "feed-twap-sentinel-v0"
   | "composite-snapshot-v1"
+  | "composite-execution-v1"
   | "mimir-exact-layout-v1"
   | "sampled-temporal-v4"
   | "one-char-allowance-v1";
@@ -247,13 +244,6 @@ function boundedCodec(codec: string): boolean {
   return codec === "bounded-source-ring-v1" || codec === "bounded-feed-snapshot-v5";
 }
 
-function compositeReadinessInstructionCount(step: MimirBetaPlanStep): number {
-  const writes = compositeCodecWrites(step);
-  const native = nativeWriteCounts(writes);
-  if (native.ring !== native.twap || native.ring !== native.snapshot) return -1;
-  return writes.filter(({ codec }) => codec === "source-ring-v1" || codec === "feed-snapshot-v0" || boundedCodec(codec)).length + native.ring * 2;
-}
-
 function terminalInstructionCount(step: MimirBetaPlanStep): number {
   const writes = compositeCodecWrites(step);
   const native = nativeWriteCounts(writes);
@@ -262,20 +252,17 @@ function terminalInstructionCount(step: MimirBetaPlanStep): number {
   const readySnapshot = writes.filter(({ codec }) => codec === "feed-snapshot-v0" || codec === "bounded-feed-snapshot-v5").length;
   const nativePair = native.ring * 2;
   const compositeRoot = writes.some(({ codec }) => codec === "composite-snapshot-v1") ? 1 : 0;
-  if (step.stepId === "composite:configure") return 4;
-  if (step.stepId === "composite:activate") return compositeActivationCount(step) === 0
-    ? readySources + readySnapshot + nativePair + compositeRoot
-    : 5 * (compositeActivationCount(step) - 1) + 4 + readySources + readySnapshot + nativePair + compositeRoot;
-  if (step.stepId.startsWith("composite:classic-activate:")) return 5 + readySources + readySnapshot + nativePair;
+  if (step.stepId === "composite:activate") {
+    const execution = writes.filter(({ codec }) => codec === "composite-execution-v1");
+    const length = execution.length === 1 ? step.expectedWrites.find(({ address }) => address === execution[0]!.address)?.dataLengthAfter ?? 0 : 0;
+    if (!length || compositeActivationCount(step) === 0) return -1;
+    return 5 * (compositeActivationCount(step) - 1) + 4 + readySources + readySnapshot + nativePair + 1 + Math.ceil(length / 10_240) + compositeRoot;
+  }
   return (step.ordinal === 0 && step.prerequisiteStepIds.length === 0 ? 5 : 3) + readySources + readySnapshot + nativePair;
 }
 
 function isClassicActivationStep(stepId: MimirBetaStepId): boolean {
-  return stepId === "classic:activate" || stepId.startsWith("composite:classic-activate:");
-}
-
-export function isCompositeReadinessStep(stepId: string): stepId is Extract<MimirBetaStepId, `composite:existing-ready${string}`> {
-  return stepId === "composite:existing-ready" || /^composite:existing-ready:[1-9][0-9]*$/.test(stepId);
+  return stepId === "classic:activate";
 }
 
 function validNativeRefreshPair(
@@ -337,51 +324,38 @@ function validCurrentPointModule(write: MimirBetaPlanStep["expectedWrites"][numb
   } catch { return false; }
 }
 
+/** Tag 81 is followed by the contiguous complete tag-88 closure and, when the CSP is created, the first tag 87, ending the transaction. */
+function validFusedCompositeTail(step: MimirBetaPlanStep, review: MimirBetaCreationReviewV1): boolean {
+  const writes = compositeCodecWrites(step);
+  const execution = writes.filter(({ codec }) => codec === "composite-execution-v1");
+  const roots = writes.filter(({ codec }) => codec === "composite-snapshot-v1");
+  const length = execution.length === 1 ? step.expectedWrites.find(({ address }) => address === execution[0]!.address)?.dataLengthAfter ?? 0 : 0;
+  if (!length || execution[0]!.transition !== "create" || roots.length > 1 || roots.some(({ transition }) => transition !== "create")) return false;
+  const grows = Math.ceil(length / 10_240) - 1;
+  try {
+    const data = review.instructions.map((instruction) => fromBase64(instruction.dataBase64));
+    const begin = data.length - (roots.length ? 3 : 2) - grows;
+    const tail = data.slice(begin);
+    const expected = [[88, 0], ...Array.from({ length: grows }, () => [88, 1]), [88, 2], ...(roots.length ? [[87]] : [])];
+    if (begin < 1 || data[begin - 1]![0] !== 81 || tail.length !== expected.length ||
+        tail.some((d, i) => d[0] !== expected[i]![0] || (expected[i]![1] !== undefined && d[1] !== expected[i]![1])) ||
+        review.instructions.slice(begin).some((instruction) => instruction.programAddress !== review.programId) ||
+        data.slice(0, begin).some((d) => d[0] === 87 || d[0] === 88)) return false;
+    const beginIx = review.instructions[begin]!;
+    if (beginIx.accounts[1]?.address !== execution[0]!.address || !beginIx.accounts[1].isWritable ||
+        new DataView(tail[0]!.buffer, tail[0]!.byteOffset).getUint32(36, true) !== length) return false;
+    if (roots.length) {
+      const publish = review.instructions.at(-1)!;
+      if (publish.accounts[1]?.address !== roots[0]!.address || publish.accounts[8]?.address !== execution[0]!.address) return false;
+    }
+    return true;
+  } catch { return false; }
+}
+
 function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: MimirBetaCreationReviewV1): boolean {
   const burns = step.expectedWrites.flatMap((write) => write.proof.kind === "spl-token-burn-checked" ? [write.proof] : []);
   const assets = activationAssets(step);
-  if (assets.length === 0) {
-    const hasConfiguredPrerequisite = step.prerequisiteStepIds.length === 0 ||
-      step.prerequisiteStepIds.at(-1) === "composite:configure";
-    if (step.requiredSigners.length !== 1 || step.requiredSigners[0] !== review.authority ||
-      !hasConfiguredPrerequisite || review.packet.signatureCount !== 1) return false;
-    const writes = compositeCodecWrites(step).filter(({ codec }) => codec === "source-ring-v1" || codec === "feed-snapshot-v0" || boundedCodec(codec) ||
-      codec === "native-mono-source-ring-v1" || codec === "native-mono-feed-twap-v0" ||
-      codec === "native-mono-feed-snapshot-v0" || codec === "composite-snapshot-v1");
-    const feeProofsValid = step.expectedWrites.every((write) => {
-      const ownedWrite = write.proof.kind === "account" && write.proof.transition === "write" &&
-        write.proof.after.exists && write.proof.after.owner === review.programId;
-      if (write.proof.kind === "account" && write.proof.after.exists && write.proof.after.data.kind === "sdk-codec" &&
-        write.proof.after.data.codec === "sampled-temporal-v4") return ownedWrite && validCurrentPointModule(write, review);
-      return writes.some(({ address }) => address === write.address) || write.proof.kind === "lamports" ||
-        ownedWrite && write.proof.kind === "account" && write.proof.after.exists &&
-        (write.proof.after.data.length === 160 || validCurrentPointModule(write, review));
-    });
-    const roots = writes.filter(({ codec }) => codec === "composite-snapshot-v1");
-    if (!feeProofsValid || roots.length !== 1 || roots[0]!.transition !== "create" || writes.at(-1) !== roots[0]) return false;
-    const native = nativeWriteCounts(writes);
-    if (native.ring !== native.twap || native.ring !== native.snapshot ||
-      review.instructions.length !== writes.filter(({ codec }) => codec === "source-ring-v1" || codec === "feed-snapshot-v0" || boundedCodec(codec) ||
-        codec === "composite-snapshot-v1").length + native.ring * 2) return false;
-    try {
-      let writeIndex = 0; let instructionIndex = 0;
-      while (writeIndex < writes.length) {
-        const expected = writes[writeIndex]!;
-        if (expected.codec === "native-mono-source-ring-v1") {
-          const twap = writes[writeIndex + 1]; const snapshot = writes[writeIndex + 2];
-          const ringInstruction = review.instructions[instructionIndex]; const twapInstruction = review.instructions[instructionIndex + 1];
-          if (!twap || !snapshot || !ringInstruction || !twapInstruction ||
-            !validNativeRefreshPair(ringInstruction, twapInstruction, expected, twap, snapshot, review.programId)) return false;
-          writeIndex += 3; instructionIndex += 2;
-        } else {
-          const instruction = review.instructions[instructionIndex];
-          if (!instruction || !validCodecInstruction(instruction, expected, review.programId)) return false;
-          writeIndex += 1; instructionIndex += 1;
-        }
-      }
-      return instructionIndex === review.instructions.length;
-    } catch { return false; }
-  }
+  if (assets.length === 0 || !validFusedCompositeTail(step, review)) return false;
   const missingCount = assets.length - 1;
   const burnIndexes = [...Array.from({ length: missingCount }, (_, index) => 7 * index + 4), 7 * missingCount + 3];
   const first = burns[0];
@@ -416,32 +390,6 @@ function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: Mimir
     }) && assets.at(-1) === review.identityAsset && review.packet.signatureCount === review.requiredSigners.length;
 }
 
-function validCompositeReadinessEnvelope(step: MimirBetaPlanStep, review: MimirBetaCreationReviewV1): boolean {
-  if (step.requiredSigners.length !== 1 || step.requiredSigners[0] !== review.authority ||
-    review.packet.signatureCount !== 1 || review.instructions.length === 0) return false;
-  const writes = compositeCodecWrites(step);
-  if (writes.length !== step.expectedWrites.length || writes.some(({ transition }) => transition !== "write") ||
-      review.instructions.length !== compositeReadinessInstructionCount(step)) return false;
-  try {
-    let writeIndex = 0; let instructionIndex = 0;
-    while (writeIndex < writes.length) {
-      const expected = writes[writeIndex]!;
-      if (expected.codec === "native-mono-source-ring-v1") {
-        const twap = writes[writeIndex + 1]; const snapshot = writes[writeIndex + 2];
-        const ringInstruction = review.instructions[instructionIndex]; const twapInstruction = review.instructions[instructionIndex + 1];
-        if (!twap || !snapshot || !ringInstruction || !twapInstruction ||
-          !validNativeRefreshPair(ringInstruction, twapInstruction, expected, twap, snapshot, review.programId)) return false;
-        writeIndex += 3; instructionIndex += 2;
-      } else {
-        const instruction = review.instructions[instructionIndex];
-        if (!instruction || !validCodecInstruction(instruction, expected, review.programId)) return false;
-        writeIndex += 1; instructionIndex += 1;
-      }
-    }
-    return instructionIndex === review.instructions.length;
-  } catch { return false; }
-}
-
 /**
  * Verifies that the wallet-signed transaction carries a fee-only rewrite of the reviewed message and
  * a signature vector over that wallet message.
@@ -454,21 +402,16 @@ export async function assertMimirBetaFusedSignedTransaction(args: {
 }): Promise<void> {
   const { preparedStep } = args;
   const expectedSigners = preparedStep.transaction.requiredSigners;
-  const readiness = isCompositeReadinessStep(preparedStep.step.stepId);
-  const expectedInstructionCount = readiness ? compositeReadinessInstructionCount(preparedStep.step) : terminalInstructionCount(preparedStep.step);
-  const expectedSignerCount = readiness ? 1 : preparedStep.step.stepId === "composite:activate"
-    ? compositeActivationCount(preparedStep.step) + 1 : 2;
-  if ((!isClassicActivationStep(preparedStep.step.stepId) && preparedStep.step.stepId !== "composite:configure" &&
-      preparedStep.step.stepId !== "composite:activate" && !readiness) ||
+  const expectedInstructionCount = terminalInstructionCount(preparedStep.step);
+  const expectedSignerCount = preparedStep.step.stepId === "composite:activate" ? compositeActivationCount(preparedStep.step) + 1 : 2;
+  if ((!isClassicActivationStep(preparedStep.step.stepId) && preparedStep.step.stepId !== "composite:activate") ||
     preparedStep.transaction.instructions.length !== expectedInstructionCount ||
     !sameStringVector(expectedSigners, preparedStep.step.requiredSigners) ||
     !sameStringVector(expectedSigners, preparedStep.review.requiredSigners) ||
     expectedSigners.length !== expectedSignerCount || expectedSigners[0] !== preparedStep.review.authority ||
     (isClassicActivationStep(preparedStep.step.stepId) && expectedSigners.at(-1) !== preparedStep.review.identityAsset) ||
     preparedStep.transaction.packet.signatureCount !== expectedSignerCount ||
-    ((preparedStep.step.stepId === "composite:configure" || preparedStep.step.stepId === "composite:activate") &&
-      !validCompositeActivationEnvelope(preparedStep.step, preparedStep.review)) ||
-    (readiness && !validCompositeReadinessEnvelope(preparedStep.step, preparedStep.review)) ||
+    (preparedStep.step.stepId === "composite:activate" && !validCompositeActivationEnvelope(preparedStep.step, preparedStep.review)) ||
     preparedStep.transaction.serializedTransaction[0] !== 0x81 ||
     args.signedTransaction.length > MIMIR_BETA_TRANSACTION_V1_MAX_BYTES || args.signedTransaction[0] !== 0x81 ||
     args.signatures.length !== expectedSignerCount) {
@@ -606,10 +549,9 @@ const STEP_IDS = new Set<string>([
   "classic:source-append:3", "classic:source-append:4", "classic:activate",
   "classic:source-initialize:0", "classic:source-initialize:1", "classic:source-initialize:2",
   "classic:source-initialize:3", "classic:source-initialize:4", "classic:ready",
-  "composite:classic-activate:0", "composite:classic-activate:1", "composite:classic-activate:2",
-  "composite:classic-activate:3", "composite:classic-activate:4", "composite:configure", "composite:existing-ready", "composite:activate",
+  "composite:activate",
 ]);
-const validStepId = (stepId: string) => STEP_IDS.has(stepId) || isCompositeReadinessStep(stepId);
+const validStepId = (stepId: string) => STEP_IDS.has(stepId);
 const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const RECEIPT_KEYS = ["attempt", "draftHash", "expectedWritesHash", "messageBase64", "messageHash", "retryOfSignature", "reviewHash",
   "reviewedStep", "schema", "signature", "stepId", "stepIntentHash", "version"] as const;
@@ -836,9 +778,8 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
   });
   const instructionHashes = await Promise.all(review.instructions.map(async (instruction) =>
     hex(await sha256(fromBase64(instruction.dataBase64)))));
-  const readiness = isCompositeReadinessStep(step.stepId);
-  const terminal = isClassicActivationStep(step.stepId) || step.stepId === "composite:configure" || step.stepId === "composite:activate";
-  const expectedInstructionCount = readiness ? compositeReadinessInstructionCount(step) : terminalInstructionCount(step);
+  const terminal = isClassicActivationStep(step.stepId) || step.stepId === "composite:activate";
+  const expectedInstructionCount = terminalInstructionCount(step);
   const expectedSignerCount = step.stepId === "composite:activate" ? compositeActivationCount(step) + 1 : 2;
   if (review.schema !== "mimir-beta-creation-review" || review.version !== 1 || review.draftHash !== receipt.draftHash ||
     review.stepId !== receipt.stepId || step.stepId !== receipt.stepId || step.stage !== "mimir-create" ||
@@ -860,10 +801,7 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
     (terminal && (review.requiredSigners.length !== expectedSignerCount ||
       isClassicActivationStep(step.stepId) && review.requiredSigners.at(-1) !== review.identityAsset ||
       review.instructions.length !== expectedInstructionCount || review.packet.signatureCount !== expectedSignerCount)) ||
-    (readiness && review.instructions.length !== expectedInstructionCount) ||
-    ((step.stepId === "composite:configure" || step.stepId === "composite:activate") &&
-      !validCompositeActivationEnvelope(step, review)) ||
-    (isCompositeReadinessStep(step.stepId) && !validCompositeReadinessEnvelope(step, review)) ||
+    (step.stepId === "composite:activate" && !validCompositeActivationEnvelope(step, review)) ||
     (review.kind === "classic" ? review.displayName !== null : typeof review.displayName !== "string")) {
     betaError("RECEIPT_MISMATCH", "receipt reviewed-step authority invalid");
   }
@@ -1023,8 +961,7 @@ export function verifyOrphanIdentityBinding(args: {
   readonly conflictingMimirConfigExists: boolean;
 }): void {
   validateStageReceipt(args.receipt);
-  if (!isClassicActivationStep(args.receipt.stepId) && args.receipt.stepId !== "composite:configure" &&
-    args.receipt.stepId !== "composite:activate" ||
+  if (!isClassicActivationStep(args.receipt.stepId) && args.receipt.stepId !== "composite:activate" ||
     args.receipt.draftHash !== args.expectedDraftHash ||
     !args.creatorMatches || !args.assetMatches || !args.atomDisabled || !args.collectionMatches ||
     !args.pointerLockedAndMatches || !args.coreOwnerVerified || args.conflictingMimirConfigExists) {

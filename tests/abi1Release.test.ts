@@ -225,4 +225,24 @@ assert.equal((await admit({ freshCreation: { instructions: bloated, cu: { cellId
   const source = readFileSync(new URL("../src/beta/abi1Release.ts", import.meta.url), "utf8");
   assert.ok(!/planMimirRefresh|assessMimirRefresh/.test(source), "D3 never calls the consumer planner with an empty consumer");
 }
+// D0: recognized ComputeBudget directives become TxV1 config before hashing/caps; exact key/instruction/byte delta.
+{
+  const { compileMimirBetaTransactionV1 } = await import("../src/beta/transactionV1.js");
+  const CB = "ComputeBudget111111111111111111111111111111" as Address;
+  const body = { programAddress: PROGRAM, accounts: [{ address: roles.payer, isSigner: true, isWritable: true }], data: Uint8Array.of(1) };
+  const compile = (instructions: MimirBetaInstruction[], priorityFeeLamports?: bigint) => compileMimirBetaTransactionV1({ feePayer: roles.payer,
+    recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n, instructions, ...(priorityFeeLamports !== undefined ? { priorityFeeLamports } : {}) });
+  const limit = { programAddress: CB, accounts: [], data: Uint8Array.of(2, 0x80, 0x5b, 0x15, 0) };
+  const price = { programAddress: CB, accounts: [], data: Uint8Array.of(3, 0x40, 0x42, 0x0f, 0, 0, 0, 0, 0) }; // 1,000,000 µlamports/CU
+  const hoisted = await compile([limit, price, body]);
+  const explicit = await compile([body], 1_400_000n);
+  assert.deepEqual(hoisted.serializedMessage, explicit.serializedMessage, "directives equal the explicit TxV1 config");
+  assert.deepEqual([hoisted.packet.accountCount, hoisted.packet.instructionCount, hoisted.config.priorityFeeLamports], [2, 1, 1_400_000n]);
+  const plain = await compile([body]);
+  assert.deepEqual([plain.packet.accountCount, plain.packet.serializedTransactionBytes], [hoisted.packet.accountCount, hoisted.packet.serializedTransactionBytes]);
+  await throwsCode(compile([{ ...limit, data: Uint8Array.of(2, 0xc1, 0x5c, 0x15, 0) }, body]), /exceeds the Transaction v1 config/);
+  await throwsCode(compile([{ programAddress: CB, accounts: [], data: Uint8Array.of(1, 0, 0, 1, 0) }, body]), /unrecognized ComputeBudget/);
+  await throwsCode(compile([{ ...price, accounts: [{ address: roles.payer, isSigner: false, isWritable: false }] }, body]), /carries accounts/);
+  await throwsCode(compile([limit]), /no instructions/);
+}
 console.log("abi1Release ok");

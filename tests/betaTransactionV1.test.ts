@@ -646,6 +646,7 @@ code("PROGRAM_ABI_MISMATCH"));
 // Fee-only wallet rewrites (e.g. Solflare priority fee) are accepted; the wallet message is the record.
 type CompiledV1 = Extract<ReturnType<ReturnType<typeof getCompiledTransactionMessageDecoder>["decode"]>, { version: 1 }>;
 const computeBudget = "ComputeBudget111111111111111111111111111111" as Address;
+// D0 hoists both directives into the TxV1 config: the reviewed message carries only the program instruction.
 const budgeted = await compileMimirBetaTransactionV1({
   feePayer: wallet, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 50n,
   instructions: [
@@ -691,17 +692,11 @@ const accepted: Array<[string, typeof transaction, Uint8Array]> = [
   ["config priority fee", transaction, withPriorityFee.serializedMessage],
   ["config CU limit", transaction, rewrite(transaction.serializedMessage, (message) => ({ ...message,
     configValues: message.configValues.map((value, at) => at === message.configValues.length - 2 ? { kind: "u32", value: 200_000 } : value) }))],
-  ["CB disc-3 data", budgeted, rewrite(budgeted.serializedMessage, (message) => ixData(message, 1, Uint8Array.of(3, 2, 0, 0, 0, 0, 0, 0, 0)))],
-  ["CB disc-2 data", budgeted, rewrite(budgeted.serializedMessage, (message) => ixData(message, 0, Uint8Array.of(2, 0x20, 0xa1, 0x07, 0)))],
   // Formerly rejected in r2: inserting account-free CB 2/3 instructions plus the readonly CB key is fee-only (Colada rule).
   ["insert CB disc-3 + key", transaction, rewrite(transaction.serializedMessage, (message) => insertIx(message, computeBudget, cuPrice))],
   ["insert CB disc-2 + key", transaction, rewrite(transaction.serializedMessage, (message) => insertIx(message, computeBudget, cuLimit))],
   ["insert both CB + key", transaction, rewrite(transaction.serializedMessage, (message) => insertIx(insertIx(message, computeBudget, cuPrice), computeBudget, cuLimit))],
   ["insert CB + config", transaction, rewrite(withPriorityFee.serializedMessage, (message) => insertIx(message, computeBudget, cuPrice))],
-  ["insert CB into budgeted + data", budgeted, rewrite(budgeted.serializedMessage, (message) => insertIx(ixData(message, 0, cuLimit), computeBudget, cuPrice))],
-  // Colada's view ignores fee-shaped CB instructions on both sides, so dropping one is also fee-only.
-  ["removed CB instruction", budgeted, rewrite(budgeted.serializedMessage, (message) => ({ ...message, numInstructions: message.numInstructions - 1,
-    instructionHeaders: message.instructionHeaders.slice(1), instructionPayloads: message.instructionPayloads.slice(1) }))],
 ];
 for (const [label, reviewed, walletMessage] of accepted) {
   assert.notDeepEqual(walletMessage, reviewed.serializedMessage, label);
@@ -824,25 +819,25 @@ const twoPrograms = await compileMimirBetaTransactionV1({
     { programAddress: program, accounts: [{ address: addr(10), isSigner: false, isWritable: true }], data: Uint8Array.of(9) },
   ],
 });
-const swap = <T>(items: readonly T[]) => [items[0]!, items[2]!, items[1]!];
+const swap = <T>(items: readonly T[]) => [items[1]!, items[0]!];
 const rejected: Array<[string, Uint8Array]> = [
   ["blockhash", rewrite(budgetedMessage, (message) => ({ ...message, lifetimeToken: "22222222222222222222222222222222" as never }))],
   ["fee payer", rewrite(budgetedMessage, (message) => ({ ...message, staticAccounts: [addr(12), ...message.staticAccounts.slice(1)] }))],
   ["account order", rewrite(budgetedMessage, (message) => {
-    const accounts = [...message.staticAccounts]; const a = accounts.indexOf(addr(10)); const b = accounts.indexOf(computeBudget);
+    const accounts = [...message.staticAccounts]; const a = accounts.indexOf(addr(10)); const b = accounts.indexOf(addr(11));
     [accounts[a], accounts[b]] = [accounts[b]!, accounts[a]!];
     return { ...message, staticAccounts: accounts };
   })],
   ["role flag", rewrite(budgetedMessage, (message) => ({ ...message,
     header: { ...message.header, numReadonlyNonSignerAccounts: message.header.numReadonlyNonSignerAccounts + 1 } }))],
-  ["non-budget data", rewrite(budgetedMessage, (message) => ixData(message, 2, Uint8Array.of(8)))],
+  ["non-budget data", rewrite(budgetedMessage, (message) => ixData(message, 0, Uint8Array.of(8)))],
   ["account indices", rewrite(budgetedMessage, (message) => ({ ...message, instructionPayloads: message.instructionPayloads.map((payload, at) =>
-    at === 2 ? { ...payload, instructionAccountIndices: [...payload.instructionAccountIndices].reverse() } : payload) }))],
+    at === 0 ? { ...payload, instructionAccountIndices: [...payload.instructionAccountIndices].reverse() } : payload) }))],
   ["added instruction", rewrite(budgetedMessage, (message) => ({ ...message, numInstructions: message.numInstructions + 1,
-    instructionHeaders: [...message.instructionHeaders, message.instructionHeaders[2]!],
-    instructionPayloads: [...message.instructionPayloads, message.instructionPayloads[2]!] }))],
+    instructionHeaders: [...message.instructionHeaders, message.instructionHeaders[0]!],
+    instructionPayloads: [...message.instructionPayloads, message.instructionPayloads[0]!] }))],
   ["removed instruction", rewrite(budgetedMessage, (message) => ({ ...message, numInstructions: message.numInstructions - 1,
-    instructionHeaders: message.instructionHeaders.slice(0, 2), instructionPayloads: message.instructionPayloads.slice(0, 2) }))],
+    instructionHeaders: message.instructionHeaders.slice(1), instructionPayloads: message.instructionPayloads.slice(1) }))],
   ["inserted non-CB instruction", rewrite(budgetedMessage, (message) => insertIx(message, addr(11), cuPrice))],
   ["inserted CB with accounts", rewrite(budgetedMessage, (message) => insertIx(message, computeBudget, cuPrice, [0]))],
   ["inserted CB disc 0", rewrite(budgetedMessage, (message) => insertIx(message, computeBudget, Uint8Array.of(0, 1, 0, 0, 0)))],
@@ -856,17 +851,13 @@ const rejected: Array<[string, Uint8Array]> = [
     const accounts = [...message.staticAccounts]; [accounts[0], accounts[1]] = [accounts[1]!, accounts[0]!];
     return { ...message, staticAccounts: accounts };
   })],
-  ["CB with accounts", rewrite(budgetedMessage, (message) => ({ ...message, instructionPayloads: message.instructionPayloads.map((payload, at) =>
-    at === 1 ? { ...payload, instructionAccountIndices: [0] } : payload) }))],
-  ["CB disc 1", rewrite(budgetedMessage, (message) => ixData(message, 1, Uint8Array.of(1, 2, 0, 0, 0, 0, 0, 0, 0)))],
-  ["CB disc 4", rewrite(budgetedMessage, (message) => ixData(message, 0, Uint8Array.of(4, 0x20, 0xa1, 0x07, 0)))],
   ["writable inserted CB key", rewrite(transaction.serializedMessage, (message) => insertIx(message, computeBudget, cuPrice, [], true))],
   ["inserted CB + reordered", rewrite(twoPrograms.serializedMessage, (message) => insertIx({ ...message,
     instructionHeaders: swap(message.instructionHeaders), instructionPayloads: swap(message.instructionPayloads) }, computeBudget, cuLimit))],
   ["instruction order", rewrite(twoPrograms.serializedMessage, (message) => ({ ...message,
     instructionHeaders: swap(message.instructionHeaders), instructionPayloads: swap(message.instructionPayloads) }))],
   ["program account index", rewrite(budgetedMessage, (message) => ({ ...message, instructionHeaders: message.instructionHeaders.map((header, at) =>
-    at === 2 ? { ...header, programAccountIndex: message.staticAccounts.indexOf(addr(11)) } : header) }))],
+    at === 0 ? { ...header, programAccountIndex: message.staticAccounts.indexOf(addr(11)) } : header) }))],
   ["trailing bytes", Uint8Array.from([...budgetedMessage, 0])],
   ["non-canonical encoding", rewrite(budgetedMessage, (message) => ({ ...message, numInstructions: message.numInstructions + 1 }))],
   ["added non-fee config field", rewrite(budgetedMessage, (message) => ({ ...message, configMask: message.configMask | 0b1_0000,

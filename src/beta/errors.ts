@@ -243,18 +243,6 @@ export class MimirBetaStalePreparationError extends MimirBetaError implements Mi
   }
 }
 
-export class MimirBetaConversionUnavailableError extends MimirBetaError {
-  readonly reason: "warming" | "unsupported" | "not-ready";
-  declare readonly address: string;
-
-  constructor(snapshot: string, reason: MimirBetaConversionUnavailableError["reason"], message: string) {
-    super("CREATION_CONTEXT_REQUIRED", message, snapshot);
-    this.name = "MimirBetaConversionUnavailableError";
-    this.reason = reason;
-    Object.freeze(this);
-  }
-}
-
 export function betaError(
   code: MimirBetaErrorCode,
   message: string,

@@ -24,7 +24,6 @@ import {
 import { findFeedConfigPda } from "../src/pda.js";
 import { MIMIR_CREATION_EXECUTION_INVENTORY_ENVELOPE_V1 } from "../src/creationExecutionInventoryEnvelope.js";
 import { MIMIR_BETA_TRANSACTION_V1_CONFIG } from "../src/beta/transactionV1.js";
-import { assertConverterPlanCoBoundToClockRejected } from "./compositeConverterTail.test.js";
 
 const MIMIR = "TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r";
 const SYSTEM = "11111111111111111111111111111111";
@@ -328,7 +327,6 @@ try {
   for (const value of stringArrays) poisonArray(value, "attacker");
   for (const value of authorityBuffers) poisonBuffer(value);
   for (const value of authorityRecords) poisonRecord(value);
-  assertConverterPlanCoBoundToClockRejected();
 
   assert.equal(constants.resolveMimirProgramProfile().programId.toBase58(), MIMIR);
   assert.equal(findFeedConfigPda(feedId)[0].toBase58(), expectedFeedConfig.toBase58());

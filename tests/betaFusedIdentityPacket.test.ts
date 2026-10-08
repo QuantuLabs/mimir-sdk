@@ -19,6 +19,8 @@ import { assertMimirBetaFusedSignedTransaction, type MimirBetaPreparedStep } fro
 import { getAddressFromPublicKey } from "@solana/addresses";
 import { webcrypto } from "node:crypto";
 import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
+import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirFusedRecipe,
+  mimirCompositeExecutionLayout } from "../src/beta/compositeExecution.js";
 import type { MimirBetaInstruction, MimirBetaInstructionAccount } from "../src/beta/types.js";
 
 let nextAddress = 1;
@@ -182,10 +184,27 @@ const packaged = async (message: Uint8Array, signedOver = message) => {
     supplied: [{ address: authority, signature: signatures[0]! }, { address: asset, signature: signatures[1]! }] };
 };
 for (const kind of ["classic", "composite"] as const) {
-  const transaction = await compileFused(kind, kind === "classic" ? 1 : 5, kind === "composite");
+  const base = await compileFused(kind, 1, false);
+  const fusedLayout = mimirCompositeExecutionLayout([deriveMimirFusedRecipe({ role: "component", adapterType: 2, adapterVersion: 0, externalWidth: 4,
+    minSlotGap: 1, accountsBindingVersion: 1 })], []);
+  const execution = fresh(); const csp = fresh(); const cfc = fresh(); const fusedFeed = new Uint8Array(32).fill(3);
+  const externals = [fresh(), fresh(), fresh(), fresh()];
+  const fusedTail = kind === "classic" ? [] : [...buildMimirInitFusedCompositeClosure({ programId: mimirProgramId, payer: authority, execution,
+    compositeConfig: cfc, registry: fresh(), compositeFeedId: fusedFeed, layout: fusedLayout, witnesses: [{ feedId: new Uint8Array(32).fill(4), sourceIndex: 0,
+      ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32),
+      sourceSetSiblings: [0, 1, 2].map(() => new Uint8Array(32)), accountsSiblings: [0, 1, 2].map(() => new Uint8Array(32)) }],
+    components: [{ sourceConfig: fresh(), feedConfig: fresh(), sourcingPlan: fresh(), externals }] }),
+  buildMimirFusedCompositeRefreshInstruction({ programId: mimirProgramId, payer: authority, compositeSnapshot: csp, compositeConfig: cfc, registry: fresh(),
+    adminConfig: fresh(), feeVault: fresh(), treasury: fresh(), execution, layout: fusedLayout, componentExternals: [externals], converterExternals: [],
+    request: { compositeFeedId: fusedFeed, expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
+      componentSourceConfigRevisions: [1n], maxRefreshFeeLamports: 0n, componentRingNewestSlots: [0n], converterRingNewestSlots: [] } })];
+  const transaction = kind === "classic" ? base : await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: blockhash,
+    lastValidBlockHeight: 100n, instructions: [...base.instructions, ...fusedTail] });
   const stepId = kind === "classic" ? "classic:activate" : "composite:activate";
-  const compositeWrites = kind === "composite" ? [{ address: asset, proof: { kind: "account", transition: "create",
-    after: { exists: true, data: { kind: "sdk-codec", codec: "mpl-core-asset-v1" } } } },
+  const sdkWrite = (address: string, codec: string, dataLengthAfter?: number) => ({ address, ...(dataLengthAfter ? { dataLengthAfter } : {}),
+    proof: { kind: "account", transition: "create", after: { exists: true, data: { kind: "sdk-codec", codec } } } });
+  const compositeWrites = kind === "composite" ? [sdkWrite(asset, "mpl-core-asset-v1"),
+    sdkWrite(execution, "composite-execution-v1", fusedLayout.exactLength), sdkWrite(csp, "composite-snapshot-v1"),
   { address: authority, proof: { kind: "spl-token-burn-checked", outerInstructionIndex: 3,
     tokenProgram: mimirProgramId, sourceTokenAccount: authority, mint: asset, authority, amountRaw: 1n, decimals: 0 } }] : [];
   const preparedStep = { step: { stepId, stage: "mimir-create", ordinal: 0, prerequisiteStepIds: [],
