@@ -1,74 +1,16 @@
-import { ComputeBudgetProgram, PublicKey, type Connection, type TransactionInstruction } from "@solana/web3.js";
+import { PublicKey, type Connection } from "@solana/web3.js";
 import { address, type Address } from "@solana/kit";
 import { decodeAdminConfigHeader, decodeCompositeFeedConfigHeader } from "./codec.js";
 import type { MimirProgramProfile } from "./constants.js";
 import { findProgramAddressCached } from "./pda.js";
 import { mimirPlanSession, type MimirPlanningReuse } from "./planSession.js";
-import { decodeSourceConfigHeader } from "./internal/nativeMonoRefreshCore.js";
-import { buildMimirExistingFeedLiveRefreshEnvelope, buildMimirExistingSourceSpotRefreshInstructions, getMimirWarmingRecovery,
-  MimirMixedBoundedWarmingError } from "./liveRefresh.js";
-import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./beta/liveAbi.js";
+import { buildMimirExistingFeedFusedRows } from "./existingFeedRows.js";
+import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan } from "./beta/liveAbi.js";
+import { buildMimirFusedClassicInstruction, decodeMimirClassicExecution, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./beta/classicExecution.js";
 import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./beta/abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, mimirCompositeExecutionLayout,
-  mimirFusedExternalsFromTag77, mimirFusedRecipeNeedsWarmup, mimirFusedRowFromTag77 } from "./beta/compositeExecution.js";
-import { type MimirCompositeInitializer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget,
-  type MimirRefreshUnit } from "./beta/refreshPlanner.js";
-import type { MimirBetaInstruction } from "./beta/types.js";
-
-export type MimirClassicProofRequirement = "mixed-bounded-v1" | "damm-onlyb-interval-v1" | "cpmm-quiet-interval-v2";
-
-export interface MimirClassicPublicationFacts {
-  readonly snapshotRevision: bigint;
-  readonly snapshotSource: number;
-  /** Adapter type of each present source, in source-index order. */
-  readonly adapters: readonly number[];
-  /** Source-ring flag byte (@369) of each present source, undefined when the ring is absent or foreign. */
-  readonly ringFlags: readonly (number | undefined)[];
-  readonly cpmmQuiet: boolean;
-}
-
-/** Proof requirement the program expects for the next publication of a classic feed. */
-export function selectMimirClassicProofRequirement(facts: MimirClassicPublicationFacts): MimirClassicProofRequirement | undefined {
-  const { snapshotRevision: rev, snapshotSource: src, adapters, ringFlags } = facts;
-  if (rev > 0n && src === 1 && adapters.length > 1 && adapters.every((x) => [1, 2, 3].includes(x))) return "mixed-bounded-v1";
-  if (rev > 0n && src === 1 && adapters.length > 1 && !adapters.includes(7) && ringFlags.length === adapters.length &&
-      ringFlags.every((f) => f !== undefined)) {
-    return adapters.some((x, i) => [1, 2, 3].includes(x) && (ringFlags[i]! & 4) !== 0) ? "mixed-bounded-v1" : undefined;
-  }
-  const single = adapters.length === 1 ? adapters[0] : undefined;
-  if ((rev > 0n && src === 1) || (rev === 0n && src === 0 && single !== undefined)) {
-    if (single === 7) return "damm-onlyb-interval-v1";
-    if (single === 2) return "mixed-bounded-v1";
-    if (single === 1 || single === 3) return undefined;
-    if (rev === 0n || [0, 4, 6].includes(single!)) return "mixed-bounded-v1";
-  }
-  if (rev === 0n && src === 0 && adapters.length > 1) return "mixed-bounded-v1";
-  if (rev > 0n && [5, 6, 7].includes(src)) return "mixed-bounded-v1";
-  if (rev > 0n && src === 2) return undefined;
-  throw new Error(`MimirUnknownPublicationFamily src=${src} adapters=${adapters.join(",")}`);
-}
-
-const COMPUTE_BUDGET = ComputeBudgetProgram.programId.toBase58();
-
-function betaInstruction(ix: TransactionInstruction): MimirBetaInstruction {
-  return { programAddress: address(ix.programId.toBase58()), data: Uint8Array.from(ix.data),
-    accounts: ix.keys.map((k) => ({ address: address(k.pubkey.toBase58()), isSigner: k.isSigner, isWritable: k.isWritable })) };
-}
-
-/** Warming recovery in the beta instruction shape; the joint cohort folds into one projection: any quality hold blocks, quiet deadlines bound the span. */
-export function mimirRefreshWarmingRecovery(error: unknown) {
-  const recovery = getMimirWarmingRecovery(error);
-  if (!recovery) return null;
-  const sources = error instanceof MimirMixedBoundedWarmingError ? error.sources : [];
-  const sampled = sources.flatMap((s) => s.sampled ? [s.sampled] : []);
-  const quiet = sources.some((s) => !s.sampled) && recovery.remainingWarmupSeconds !== null ? [recovery.remainingWarmupSeconds] : [];
-  const max = <T extends number | bigint>(xs: T[]) => xs.reduce((a, b) => b > a ? b : a);
-  return { refreshOnlyInstructions: recovery.refreshOnlyInstructions.map(betaInstruction), remainingWarmupSeconds: recovery.remainingWarmupSeconds,
-    ...(sampled.length ? { sampled: { status: sampled.some((x) => x.status === "quality-hold") ? "quality-hold" :
-      sampled.some((x) => x.status === "history-reset-required") ? "history-reset-required" : "warming",
-      observationsRemaining: max(sampled.map((x) => x.observationsRemaining)), spanSecondsRemaining: max([...sampled.map((x) => x.spanSecondsRemaining), ...quiet]),
-      nextEligibleUnixTs: max(sampled.map((x) => x.nextEligibleUnixTs)) } } : {}) };
-}
+  mimirFusedRecipeNeedsWarmup, type MimirFusedRow } from "./beta/compositeExecution.js";
+import { type MimirCompositeInitializer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget } from "./beta/refreshPlanner.js";
 
 export interface CreateMimirRefreshGroupBuilderArgs {
   /** Verified ABI-1 capability; required off localnet for tag-87 producers and tag-88 initializers. */
@@ -79,7 +21,7 @@ export interface CreateMimirRefreshGroupBuilderArgs {
   readonly commitment?: "confirmed" | "finalized";
 }
 
-/** Node refresh-group builder for `planMimirRefresh`: the existing-feed live refresh envelope for classics, one tag-87 unit for composites. */
+/** Node refresh-group builder for `planMimirRefresh`: one tag-89 unit for classics, one tag-87 unit for composites. */
 export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuilderArgs): MimirRefreshGroupBuilder {
   const { profile } = args;
   const commitment = args.commitment ?? "confirmed";
@@ -95,35 +37,30 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     return Uint8Array.from(info.data);
   };
 
-  async function proofRequirement(feedId: Uint8Array) {
-    const keys = [pda("feed_snapshot", feedId), ...[0, 1, 2, 3, 4].map((i) => pda("source_config", feedId, [i])),
-      pda("source_temporal", feedId, [0], [2, 0]), ...[0, 1, 2, 3, 4].map((i) => pda("source_ring", feedId, [i], [1, 0]))];
-    const rows = await connection.getMultipleAccountsInfo(keys, commitment);
-    if (!rows[0]) throw new Error("MimirFeedSnapshotMissing");
-    const snap = Uint8Array.from(rows[0].data);
-    const present = rows.slice(1, 6).flatMap((s, index) => s ? [{ s, index, h: decodeSourceConfigHeader(Uint8Array.from(s.data)) }] : []);
-    const ringFlags = present.map(({ index }) => { const r = rows[7 + index]?.data; return r && r.length > 369 && r[48] === index ? r[369] : undefined; });
-    return selectMimirClassicProofRequirement({
-      snapshotRevision: new DataView(snap.buffer).getBigUint64(96, true), snapshotSource: snap[107]!,
-      adapters: present.map(({ h }) => h.adapterType), ringFlags, cpmmQuiet: !!rows[6]?.data.length });
-  }
+  const rows = (feedId: Uint8Array, role: Parameters<typeof buildMimirExistingFeedFusedRows>[0]["role"], sourceIndex?: number) =>
+    buildMimirExistingFeedFusedRows({ connection, profile, feedId, role, commitment, ...(sourceIndex !== undefined ? { sourceIndex } : {}) });
+  const width = (row: MimirFusedRow, expected: number) => {
+    if (row.externals.length !== expected) throw new Error("ExecutionDefinitionMismatch: external vector width");
+    return row.externals;
+  };
 
-  /** The feed's full atomic refresh unit; its CU bound is the envelope's own compute-unit limit, when it sets one. */
-  async function classicUnit(feedId: Uint8Array): Promise<MimirRefreshUnit & { snapshotSource?: number; frontierWireKinds?: readonly number[] }> {
-    const pr = await proofRequirement(feedId);
-    const envelope = await buildMimirExistingFeedLiveRefreshEnvelope({ connection, profile, payer, commitment,
-      feeds: [{ feedId, ...(pr ? { proofRequirement: pr } : {}), ...(pr === "damm-onlyb-interval-v1" ? { strongOnlyB: true } : {}) }] });
-    const plan = envelope.plans[0]! as { instructions: readonly TransactionInstruction[]; mixedBounded?: { sourceKinds: readonly number[]; executionNativeTail?: readonly { sourceIndex: number }[] };
-      proof?: { sourceKinds?: readonly number[] }; semantics?: string };
-    if (plan.semantics === "mixedDegraded") throw plan;
-    const budget = plan.instructions.find((ix) => ix.programId.toBase58() === COMPUTE_BUDGET && ix.data[0] === 2);
-    const instructions = plan.instructions.filter((ix) => ix.programId.toBase58() !== COMPUTE_BUDGET).map(betaInstruction);
-    const kinds = plan.mixedBounded?.sourceKinds ?? plan.proof?.sourceKinds ?? [];
-    const tag = instructions.at(-1)?.data[0];
-    const snapshotSource = tag === 60 ? 2 : tag === 82 ? 1 : tag === 83 ? (kinds.includes(10) ? 7 : kinds.includes(9) ? 6 : 5) : undefined;
-    const frontierWireKinds = plan.mixedBounded && classicFrontierWireKinds(plan.mixedBounded);
-    return { instructions, ...(budget ? { computeUnitBound: Buffer.from(budget.data).readUInt32LE(1) } : {}),
-      ...(snapshotSource !== undefined ? { snapshotSource } : {}), ...(frontierWireKinds ? { frontierWireKinds } : {}) };
+  /** One tag-89 unit over the active `ClassicExecutionV1`: publish (`+1`) or sample-only (`r/r`). */
+  async function classicUnit(feedId: Uint8Array, mode: MimirClassicRefreshMode) {
+    const execution = pda("classic_execution", feedId);
+    const state = decodeMimirClassicExecution(await read(execution));
+    const snapshot = pda("feed_snapshot", feedId);
+    if (!state.active || !Buffer.from(state.feedId).equals(Buffer.from(feedId)) || state.snapshot !== snapshot.toBase58()) throw new Error("ClassicExecutionNotReady");
+    const revision = new DataView((await read(snapshot)).buffer).getBigUint64(96, true);
+    const primary = await rows(feedId, "primary");
+    const converter = state.converter ? await rows(state.converter.feedConfigImage.subarray(16, 48), "converter") : [];
+    if (primary.length !== state.componentCount || converter.length !== state.converterSourceCount) throw new Error("ExecutionDefinitionMismatch: row count");
+    assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability, recipes: state.layout.descriptors });
+    const ix = buildMimirFusedClassicInstruction({ programId: address(program.toBase58()), snapshot: address(snapshot.toBase58()),
+      registry: address(pda("mimir_registry", [0, 0]).toBase58()), execution: address(execution.toBase58()), layout: state.layout,
+      primaryExternals: primary.map((r, i) => width(r, state.primary[i]!.descriptor.externalWidth)),
+      converterExternals: converter.map((r, j) => width(r, state.converter!.sources[j]!.descriptor.externalWidth)),
+      request: mimirFusedClassicRequest({ state, snapshotRevision: revision, mode, declaredMaxSnapshotAge: decodeMimirBetaLiveFeed(state.feedConfigImage).maxSnapshotAgeSlots }) });
+    return { instructions: [ix] };
   }
 
   async function classicCheck(feedConfig: Address) {
@@ -154,8 +91,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
 
   async function classic(feedConfig: Address): Promise<MimirRefreshGroup> {
     const { feedId, check, ageLimits } = await classicCheck(feedConfig);
-    const { snapshotSource, ...publish } = await classicUnit(feedId);
-    return { updates: [], publish, check: { ...check, ...(snapshotSource !== undefined ? { expectedSnapshotSource: snapshotSource, expectedCapModelVersion: snapshotSource === 6 ? 0 : 2 } : {}) }, ageLimits };
+    return { updates: [], publish: await classicUnit(feedId, "publish"), check, ageLimits };
   }
 
   /** One indivisible tag-87 producer over the active execution PDA; its CU comes from simulation, never inferred. */
@@ -171,20 +107,15 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const prev = new DataView((await read(csnap)).buffer).getBigUint64(96, true);
     const adminKey = pda("admin_config", [1, 0]);
     const admin = decodeAdminConfigHeader(await read(adminKey));
-    const width = (externals: readonly Address[], expected: number) => {
-      if (externals.length !== expected) throw new Error("CompositeExecutionDefinitionMismatch");
-      return externals;
-    };
     const componentExternals = await Promise.all(cfg.components.map(async (c, i) => {
-      const source = decodeMimirBetaLiveSource(await read(new PublicKey(c.sourceConfig)));
-      const [ix] = await buildMimirExistingSourceSpotRefreshInstructions({ connection, profile, payer, commitment, feedId: Uint8Array.from(c.feedId), sourceIndex: source.sourceIndex });
-      return width(mimirFusedExternalsFromTag77(ix!, source.adapterType === 2).externals, state.components[i]!.descriptor.externalWidth);
+      const sourceIndex = (await read(new PublicKey(c.sourceConfig)))[48]!;
+      return width((await rows(Uint8Array.from(c.feedId), "component", sourceIndex))[0]!, state.components[i]!.descriptor.externalWidth);
     }));
     const converterExternals = !state.converter ? [] : await (async () => {
       const fid = (await read(new PublicKey(cfg.solConversionSourceConfig))).slice(16, 48);
-      const rows = (await classicUnit(fid)).instructions.filter((ix) => ix.data[0] === 77).sort((a, b) => a.data[33]! - b.data[33]!);
-      if (rows.length !== state.converter!.sources.length) throw new Error("CompositeExecutionDefinitionMismatch");
-      return rows.map((ix, j) => width(mimirFusedExternalsFromTag77(ix).externals, state.converter!.sources[j]!.descriptor.externalWidth));
+      const conv = await rows(fid, "composite-converter");
+      if (conv.length !== state.converter!.sources.length) throw new Error("CompositeExecutionDefinitionMismatch");
+      return conv.map((r, j) => width(r, state.converter!.sources[j]!.descriptor.externalWidth));
     })();
     assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability,
       recipes: [...state.components.map((c) => c.descriptor), ...(state.converter?.sources.map((c) => c.descriptor) ?? [])] });
@@ -205,21 +136,12 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const execution = pda("composite_execution", cid);
     if (await connection.getAccountInfo(execution, commitment)) throw new Error("CompositeExecutionAlreadyExists");
     const programId = address(program.toBase58());
-    const row = async (ix: MimirBetaInstruction, role: "component" | "converter") => {
-      const source = decodeMimirBetaLiveSource(await read(new PublicKey(ix.accounts[2]!.address)));
-      return mimirFusedRowFromTag77({ programId, ix, role, adapterType: source.adapterType, adapterVersion: source.adapterVersion,
-        currentPoint: source.temporalMode === "current-point" });
-    };
-    const components = await Promise.all(cfg.components.map(async (c) => {
-      const source = decodeMimirBetaLiveSource(await read(new PublicKey(c.sourceConfig)));
-      const [ix] = await buildMimirExistingSourceSpotRefreshInstructions({ connection, profile, payer, commitment, feedId: Uint8Array.from(c.feedId), sourceIndex: source.sourceIndex });
-      return row(ix!, "component");
-    }));
+    const components = await Promise.all(cfg.components.map(async (c) =>
+      (await rows(Uint8Array.from(c.feedId), "component", (await read(new PublicKey(c.sourceConfig)))[48]!))[0]!));
     const converter = !cfg.solConversionSourceConfig.some((b) => b !== 0) ? [] : await (async () => {
-      const fid = (await read(new PublicKey(cfg.solConversionSourceConfig))).slice(16, 48);
-      const rows = (await classicUnit(fid)).instructions.filter((ix) => ix.data[0] === 77).sort((a, b) => a.data[33]! - b.data[33]!);
-      if (rows[0]?.accounts[2]?.address !== new PublicKey(cfg.solConversionSourceConfig).toBase58()) throw new Error("CompositeExecutionDefinitionMismatch");
-      return Promise.all(rows.map((ix) => row(ix, "converter")));
+      const conv = await rows((await read(new PublicKey(cfg.solConversionSourceConfig))).slice(16, 48), "composite-converter");
+      if (conv[0]?.sourceConfig !== new PublicKey(cfg.solConversionSourceConfig).toBase58()) throw new Error("CompositeExecutionDefinitionMismatch");
+      return conv;
     })();
     const layout = mimirCompositeExecutionLayout(components.map((r) => r.recipe), converter.map((r) => r.recipe));
     assertMimirAbi1Capable({ cluster: profile.cluster, programId, capability: args.abi1Capability, recipes: [...components, ...converter].map((r) => r.recipe) });
@@ -242,7 +164,11 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const s = session(target, reuse);
     return target.kind === "classic" ? s.classic(target.feedConfig) : s.composite(target.compositeConfig);
   }, {
-    warmingRecovery: mimirRefreshWarmingRecovery,
+    /** Sample-only tag 89 (`new=previous`): advances private temporal rows while a module is still maturing. */
+    classicSample: async (feedConfig: Address) => {
+      const s = session({ kind: "classic", feedConfig });
+      return s.classicUnit((await s.classicCheck(feedConfig)).feedId, "sample");
+    },
     compositeInitializer: (compositeConfig: Address) => forConnection(mimirPlanSession(args.connection, { programId: program, commitment,
       key: `composite-init:${compositeConfig}` })).compositeInitializer(compositeConfig),
     publication: async (target: MimirRefreshTarget) => {
@@ -250,9 +176,4 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       const { check, ageLimits, expected } = target.kind === "classic" ? await s.classicCheck(target.feedConfig) : await s.compositeCheck(target.compositeConfig);
       return { check, ageLimits, expected };
     } });
-}
-
-/** Tag-83 frontier wire kinds of a mixed-bounded plan: execution-native rows carry `0x80 | kind`. */
-export function classicFrontierWireKinds(mb: { sourceKinds: readonly number[]; executionNativeTail?: readonly { sourceIndex: number }[] }): number[] {
-  return mb.sourceKinds.map((kind, index) => mb.executionNativeTail?.some((row) => row.sourceIndex === index) ? 0x80 | kind : kind);
 }
