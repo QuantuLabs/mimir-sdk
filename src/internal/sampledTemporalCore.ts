@@ -15,8 +15,19 @@ export const MIMIR_SAMPLED_SOURCE_ADAPTERS = Object.freeze({
   4: Object.freeze({ program: "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8", programData: "A7ZG7ByDi8DpzT9Ab7CiXhvgYTJQmaDPJkMDoPitaCQV",
     deploymentSlot: 445763204n, adapterAccounts: 6, tag77Accounts: 16 }),
   6: Object.freeze({ program: "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA", programData: "6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc",
-    deploymentSlot: 452654882n, adapterAccounts: 7, tag77Accounts: 17 }),
+    deploymentSlot: 454596406n, adapterAccounts: 7, tag77Accounts: 17 }),
 } as const);
+export const MIMIR_DEVNET_SAMPLED_SOURCE_ADAPTERS = Object.freeze({
+  4: Object.freeze({ program: "DRaya7Kj3aMWQSy19kSjvmuwq9docCHofyP9kanQGaav", programData: "CBzefV6o4R3jkFThNxzFsDNSJrnoUwgf6CBfUBiqh6VE",
+    deploymentSlot: 494463161n, adapterAccounts: 6, tag77Accounts: 16 }),
+  6: Object.freeze({ program: "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA", programData: "6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc",
+    deploymentSlot: 508659436n, adapterAccounts: 7, tag77Accounts: 17 }),
+} as const);
+/** AMM-v4/PumpSwap generation pins the frozen program admits on this cluster. */
+export function mimirSampledSourceAdapters(cluster: "mainnet" | "localnet" | "devnet" = "mainnet"): Readonly<Record<4 | 6, Readonly<{
+  program: string; programData: string; deploymentSlot: bigint; adapterAccounts: number; tag77Accounts: number }>>> {
+  return cluster === "devnet" ? MIMIR_DEVNET_SAMPLED_SOURCE_ADAPTERS : MIMIR_SAMPLED_SOURCE_ADAPTERS;
+}
 
 export type MimirSampledTemporalErrorCode =
   | "INVALID_POINT" | "INVALID_IDENTITY" | "INVALID_SLOT" | "CLOCK_REGRESSION" | "INVALID_CONTEXT" | "CONTEXT_FLOOR_MISMATCH" | "SOURCE_DEPTH_FLOOR"

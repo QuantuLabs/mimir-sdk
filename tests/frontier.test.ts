@@ -15,6 +15,12 @@ type Vector = { name: string; expect: string; source: number; status: number; st
   snapshot_hex: string; witness_hex?: string; snapshot_address?: string; pub_digest?: string };
 const vectors = JSON.parse(readFileSync(new URL("./fixtures/frontier/VECTORS.json", import.meta.url), "utf8")) as Vector[];
 const hex = (h: string) => Uint8Array.from(Buffer.from(h, "hex"));
+// ponytail: gelig vectors predate the PumpSwap 454_596_406 re-pin; regenerate them on the frozen ELF to drop this.
+const pumpRepin = (address: string, data: Uint8Array) => {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  if (address === "6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc" && data.length >= 12 && view.getBigUint64(4, true) === 452654882n) view.setBigUint64(4, 454596406n, true);
+  return data;
+};
 const rule = (fn: () => void) => { try { fn(); return "valid"; } catch (e) { return e instanceof MimirFrontierError ? e.rule : "degraded"; } };
 
 assert.equal(vectors.length, 52);
@@ -184,7 +190,7 @@ console.log(`frontier vectors ${vectors.length}, equivalence ${JSON.stringify(st
   for (const [name, eligible] of [["four_family_all_interval_control", 1], ["sampled_classic_certified_rings", 0],
     ["NEG_pump_sampled9_generation_authority_tag", 0], ["NEG_pump_sampled9_generation_empty_authority", 0]] as const) {
     const f = JSON.parse(readFileSync(new URL(`./fixtures/frontier/gelig/${name}.json`, import.meta.url), "utf8"));
-    const accounts = new Map<string, any>([...f.pre_accounts, ...f.post_accounts].map((x: any) => [x.address, { ...x, data: hex(x.dataHex) }]));
+    const accounts = new Map<string, any>([...f.pre_accounts, ...f.post_accounts].map((x: any) => [x.address, { ...x, data: pumpRepin(x.address, hex(x.dataHex)) }]));
     const ix = f.instructions.at(-1), wire = decodeRefreshClassicMixedBoundedSnapshotV1Data(hex(ix.dataHex));
     const at = (i: number) => accounts.get(ix.keys[i].address);
     const shell = (x: any) => ({ ...x, address: new PublicKey(x.address), owner: new PublicKey(x.owner) });

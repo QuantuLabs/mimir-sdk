@@ -10,7 +10,7 @@ import { computeRaydiumClmmNativeTwapObservationFingerprint, computeRaydiumCpmmN
   mimirVenueDeploymentUnix, type MimirGenerationCluster,
   decodeMimirBrowserDammReserveTemporalModuleV3, dlmmMonoFingerprint, decodeMimirBrowserSourceTemporalModuleV1, decodeMimirBrowserCpmmQuietTemporalModuleV2,
   verifyDammExecutableGeneration, verifyCpmmExecutableGeneration, deriveMimirMixedClmmSample } from "./nativeMonoRefreshCore.js";
-import { MIMIR_SAMPLED_SOURCE_ADAPTERS, decodeMimirSampledTemporalModule, projectMimirSampledHistory, summarizeMimirSampledState,
+import { mimirSampledSourceAdapters, decodeMimirSampledTemporalModule, projectMimirSampledHistory, summarizeMimirSampledState,
   verifyMimirSampledExecutableGeneration, mimirSampledQualityLimits, type MimirSampledState } from "./sampledTemporalCore.js";
 import { decodeMimirCurrentPointModule } from "./currentPointCore.js";
 
@@ -148,7 +148,7 @@ export function projectMimirMixedBoundedV1(input: {
       startUnixTs = interval.startUnixTs; endUnixTs = clock.unixTs; supportEndSlot = clock.slot;
     } else if (proof.kind === 10) {
       const quiet = row.quiet ?? fail();
-      const adapter = source.adapterType === 4 || source.adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[source.adapterType] : fail();
+      const adapter = source.adapterType === 4 || source.adapterType === 6 ? mimirSampledSourceAdapters(input.cluster)[source.adapterType] : fail();
       const modulePda = findProgramAddressCached([Buffer.from("source_temporal"), Buffer.from(source.feedId),
         Buffer.from([source.sourceIndex]), Buffer.from([4, 0])], input.programId)[0];
       if (ring.windowFlags !== 1 || !quiet.module.address.equals(modulePda) || !quiet.module.owner.equals(input.programId) ||
@@ -165,7 +165,7 @@ export function projectMimirMixedBoundedV1(input: {
       lower = state.record.priceX64; upper = state.record.priceX64 + 1n;
     } else if (proof.kind === 9) {
       const quiet = row.quiet ?? fail();
-      const adapter = source.adapterType === 4 || source.adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[source.adapterType] : fail();
+      const adapter = source.adapterType === 4 || source.adapterType === 6 ? mimirSampledSourceAdapters(input.cluster)[source.adapterType] : fail();
       const modulePda = findProgramAddressCached([Buffer.from("source_temporal"), Buffer.from(source.feedId),
         Buffer.from([source.sourceIndex]), Buffer.from([4, 0])], input.programId)[0];
       const data = quiet.module.data, view = new DataView(data.buffer, data.byteOffset, data.byteLength);

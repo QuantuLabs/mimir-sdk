@@ -3,7 +3,7 @@ import { decodeMimirBrowserSourceRingV1,
   decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
 import { mixedExecutionNativeTag77Positions } from "../internal/mixedExecutionTail.js";
 import { mimirExecutableGenerationPins, type MimirGenerationCluster } from "../internal/nativeMonoRefreshCore.js";
-import { MIMIR_SAMPLED_SOURCE_ADAPTERS, type MimirSampledReadinessStatus } from "../internal/sampledTemporalCore.js";
+import { mimirSampledSourceAdapters, type MimirSampledReadinessStatus } from "../internal/sampledTemporalCore.js";
 import { deriveMimirBetaClassicFeedId, deriveMimirBetaFeedPdas, deriveMimirBetaPda, mimirBetaHashv } from "./abi.js";
 import { MIMIR_CURRENT_POINT_PROOF_KIND, mimirTemporalModeFromSourceFlags, type MimirTemporalMode } from "../internal/currentPointCore.js";
 import { addressBytes, bytesAddress, bytesEqual, isZeroBytes, utf8 } from "./bytes.js";
@@ -186,7 +186,7 @@ export async function buildMimirBetaSampledSnapshotInstruction(args: Readonly<{
   sources: readonly Readonly<{ sourceConfig: Address; sourceRing: Address; sourceIndex: number; adapterType: MimirBetaAdapterType;
     temporalMode?: MimirTemporalMode }>[];
   feedId: Uint8Array; maxObservationAgeSlots: number; previousSnapshotRevision: bigint; nextSnapshotRevision: bigint;
-  expectedSourceSetRevision: bigint; expectedPlanHash: Uint8Array;
+  expectedSourceSetRevision: bigint; expectedPlanHash: Uint8Array; cluster?: MimirGenerationCluster;
   /** Required for sampled-interval sources; current-point sources are ready after their same-transaction tag-77. */
   readiness?: Readonly<{ status: MimirSampledReadinessStatus }>;
 }>): Promise<MimirBetaInstruction> {
@@ -194,7 +194,7 @@ export async function buildMimirBetaSampledSnapshotInstruction(args: Readonly<{
     betaError("PLAN_STALE", "sampled source history is not ready for tag-83 kind-9 publication");
   }
   const tails = await Promise.all(args.sources.map(async (source) => {
-    const sampled = source.adapterType === 4 || source.adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[source.adapterType] : null;
+    const sampled = source.adapterType === 4 || source.adapterType === 6 ? mimirSampledSourceAdapters(args.cluster)[source.adapterType] : null;
     if (!sampled || !Number.isInteger(source.sourceIndex) || source.sourceIndex < 0 || source.sourceIndex > 4) {
       return betaError("PROGRAM_ABI_MISMATCH", "tag-83 kind-9 requires AMM-v4/PumpSwap sources");
     }
@@ -219,13 +219,13 @@ export async function buildMimirBetaMixedPointSnapshotInstruction(args: Readonly
   sources: readonly Readonly<{ sourceConfig: Address; sourceRing: Address; sourceIndex: number; adapterType: MimirBetaAdapterType;
     adapterVersion: MimirBetaAdapterVersion; temporalMode?: MimirTemporalMode; refresh: MimirBetaInstruction }>[];
   feedId: Uint8Array; maxObservationAgeSlots: number; previousSnapshotRevision: bigint; nextSnapshotRevision: bigint;
-  expectedSourceSetRevision: bigint; expectedPlanHash: Uint8Array;
+  expectedSourceSetRevision: bigint; expectedPlanHash: Uint8Array; cluster?: MimirGenerationCluster;
 }>): Promise<MimirBetaInstruction> {
   const base = buildMimirBetaClassicAtomicLiteSnapshotInstruction(args);
   const entries: number[] = [], quiet: Address[] = [], tails: Address[] = [];
   for (const source of args.sources) {
     if (source.temporalMode === "current-point") {
-      const sampled = source.adapterType === 4 || source.adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[source.adapterType] : null;
+      const sampled = source.adapterType === 4 || source.adapterType === 6 ? mimirSampledSourceAdapters(args.cluster)[source.adapterType] : null;
       if (!sampled) return betaError("PROGRAM_ABI_MISMATCH", "kind-10 requires an AMM-v4/PumpSwap source");
       const [module] = await deriveMimirBetaPda({ programId: args.programId, seed: "source_temporal",
         values: [args.feedId, Uint8Array.of(source.sourceIndex), Uint8Array.of(4, 0)] });
@@ -297,7 +297,7 @@ export async function buildMimirBetaLiveRefreshInstruction(args: Readonly<{
   const adapterVersion = args.adapterVersion;
   if (!sourceAdapterSupportsVersion(args.adapterType, adapterVersion)) betaError("PROGRAM_ABI_MISMATCH", "unsupported source adapter version");
   if (!args.sourceTemporalRoles && (args.adapterType === 4 || args.adapterType === 6)) {
-    const sampled = MIMIR_SAMPLED_SOURCE_ADAPTERS[args.adapterType];
+    const sampled = mimirSampledSourceAdapters(args.cluster)[args.adapterType];
     const [module] = await deriveMimirBetaPda({ programId: args.programId, seed: "source_temporal",
       values: [args.refresh.feedId, Uint8Array.of(args.refresh.sourceIndex), Uint8Array.of(4, 0)] });
     args = { ...args, sourceTemporalRoles: { module, sourceProgram: sampled.program as Address, sourceProgramData: sampled.programData as Address } };
@@ -342,7 +342,7 @@ export async function buildMimirBetaLiveRefreshInstruction(args: Readonly<{
       betaError("PROGRAM_ABI_MISMATCH", "invalid CPMM temporal account vector");
     }
     if (args.adapterType === 4 || args.adapterType === 6) {
-      const sampled = MIMIR_SAMPLED_SOURCE_ADAPTERS[args.adapterType];
+      const sampled = mimirSampledSourceAdapters(args.cluster)[args.adapterType];
       const [module] = await deriveMimirBetaPda({ programId: args.programId, seed: "source_temporal",
         values: [args.refresh.feedId, Uint8Array.of(args.refresh.sourceIndex), Uint8Array.of(4, 0)] });
       const systemOpenOrders = args.adapterType === 4 && args.adapterAccounts[3] === MIMIR_BETA_SYSTEM_PROGRAM_ID;

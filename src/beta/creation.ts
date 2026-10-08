@@ -1510,6 +1510,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     const adapterAccounts = await freshAdapterAccounts(pool, context.captureAccounts, true);
     return buildMimirBetaLiveRefreshInstruction({
       programId: dependencies.deployment.mimirProgramId, payer: args.authority, sourceRing: artifact.sourceRing,
+      cluster: dependencies.deployment.cluster === "mainnet-beta" ? "mainnet" : dependencies.deployment.cluster,
       sourceConfig: artifact.sourceConfig, feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0],
       registry: context.registry.address, adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion,
       adapterAccounts: artifact.source.adapterType === 2 ? adapterAccounts.slice(0, 4) : adapterAccounts,
@@ -1529,6 +1530,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       refresh: readyInstructions[index]!, ...(artifact.source.temporalMode ? { temporalMode: artifact.source.temporalMode } : {}) })),
     feedId: addressBytes(feedId), maxObservationAgeSlots: args.policy.maxSourceActivityAgeSlots,
     previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: planHash,
+    cluster: dependencies.deployment.cluster === "mainnet-beta" ? "mainnet" : dependencies.deployment.cluster,
   }) : await buildMimirBetaSampledSnapshotInstruction({
     programId: dependencies.deployment.mimirProgramId, snapshot: pdas.snapshot[0], feedConfig: pdas.feed[0],
     registry: context.registry.address, sourcingPlan: pdas.sourcingPlan[0],
@@ -1537,6 +1539,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       ...(artifact.source.temporalMode ? { temporalMode: artifact.source.temporalMode } : {}) })),
     feedId: addressBytes(feedId), maxObservationAgeSlots: args.policy.maxSourceActivityAgeSlots,
     previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: planHash,
+    cluster: dependencies.deployment.cluster === "mainnet-beta" ? "mainnet" : dependencies.deployment.cluster,
   });
   const buildReadySnapshotInstruction = (previousRevision = 0n) => pointSnapshotInstruction ?? buildMimirBetaClassicAtomicLiteSnapshotInstruction({
     programId: dependencies.deployment.mimirProgramId, snapshot: pdas.snapshot[0], feedConfig: pdas.feed[0],
@@ -1823,6 +1826,7 @@ function existingSourceRefreshInstruction(dependencies: CreationDependencies, pa
   const state = loaded.sourceStates[index]!;
   return buildMimirBetaLiveRefreshInstruction({
     programId: dependencies.deployment.mimirProgramId, payer, sourceRing: artifact.sourceRing, sourceConfig: artifact.sourceConfig,
+    cluster: dependencies.deployment.cluster === "mainnet-beta" ? "mainnet" : dependencies.deployment.cluster,
     feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0], registry: loaded.canonical.registry[0],
     adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion,
     adapterAccounts: artifact.source.adapterType === 2 && (state.ring.windowFlags & 2) === 0

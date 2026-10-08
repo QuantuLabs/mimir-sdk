@@ -8,6 +8,7 @@ import { MIMIR_BETA_CLUSTER_TABLES, MIMIR_BETA_DEVNET_CUSDC_V2, mimirBetaVenuePr
 import { MIMIR_BETA_MPL_CORE_PROGRAM_ID, MIMIR_BETA_SYSTEM_PROGRAM_ID, validateMimirBetaDeployment } from "../src/beta/deployment.js";
 import { freshAdapterAccounts } from "../src/beta/live.js";
 import { discoverExactExistingPool } from "../src/liveRefresh.js";
+import { mimirSampledSourceAdapters } from "../src/internal/sampledTemporalCore.js";
 import { addressBytes, bytesAddress } from "../src/beta/bytes.js";
 import { isMimirAdmittedFeedCreationCollateralMint, isMimirAdmittedQuoteMint, isMimirClassicFeedQuoteMint, SourceAdapterType,
   resolveMimirProgramProfile } from "../src/constants.js";
@@ -41,7 +42,15 @@ assert.equal(mimirBetaVenueProgram("devnet", "raydium-clmm"), "DRayAUgENGQBKVaX8
 assert.equal(mimirBetaVenueProgram("devnet", "orca-whirlpool"), "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc");
 assert.equal(mimirBetaVenueProgram("devnet", "meteora-dlmm"), "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
 assert.equal(mimirBetaVenueProgram("devnet", "meteora-damm-v2"), "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG");
-for (const family of ["raydium-amm-v4", "pumpswap"] as const) assert.equal(mimirBetaVenueProgram("devnet", family), null);
+assert.equal(mimirBetaVenueProgram("devnet", "raydium-amm-v4"), "DRaya7Kj3aMWQSy19kSjvmuwq9docCHofyP9kanQGaav");
+assert.equal(mimirBetaVenueProgram("devnet", "pumpswap"), "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA");
+{
+  const pins = (cluster: "mainnet" | "devnet") => Object.values(mimirSampledSourceAdapters(cluster)).map((a) => [a.program, a.programData, a.deploymentSlot]);
+  assert.deepEqual(pins("mainnet"), [["675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8", "A7ZG7ByDi8DpzT9Ab7CiXhvgYTJQmaDPJkMDoPitaCQV", 445763204n],
+    ["pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA", "6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc", 454596406n]]);
+  assert.deepEqual(pins("devnet"), [["DRaya7Kj3aMWQSy19kSjvmuwq9docCHofyP9kanQGaav", "CBzefV6o4R3jkFThNxzFsDNSJrnoUwgf6CBfUBiqh6VE", 494463161n],
+    ["pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA", "6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc", 508659436n]]);
+}
 assert.equal(mimirBetaVenueProgram("mainnet-beta", "raydium-cpmm"), "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C");
 assert.equal(MIMIR_BETA_CLUSTER_TABLES.devnet.orcaWhirlpoolsConfig, "FcrweFY1G9HJAHG5inkGB6pKg1HZ6x9UC2WioAfWrGkR");
 assert.equal(MIMIR_BETA_CLUSTER_TABLES.devnet.twapMinCoverageBps, 9_000);
@@ -50,12 +59,12 @@ assert.equal(MIMIR_BETA_CLUSTER_TABLES.devnet.raydiumCpmmPoolStateLength, 637);
 const devnetDescriptors = mimirBetaCaptureScanDescriptors("devnet");
 const mainnetDescriptors = mimirBetaCaptureScanDescriptors();
 assert.deepEqual(new Set(devnetDescriptors.map((entry) => entry.family)),
-  new Set(["meteora-damm-v2", "meteora-dlmm", "orca-whirlpool", "raydium-clmm", "raydium-cpmm"]));
+  new Set(["meteora-damm-v2", "meteora-dlmm", "orca-whirlpool", "pumpswap", "raydium-amm-v4", "raydium-clmm", "raydium-cpmm"]));
 assert.deepEqual(mimirBetaCaptureScanDescriptors("localnet"), mainnetDescriptors);
 assert.deepEqual(mimirBetaCaptureScanDescriptors("mainnet-beta"), mainnetDescriptors);
 const devnetHashes = new Set(devnetDescriptors.map((entry) => entry.descriptorHash));
 assert.deepEqual(mainnetDescriptors.filter((entry) => devnetHashes.has(entry.descriptorHash)).map((entry) => entry.family).sort(),
-  ["meteora-damm-v2", "meteora-dlmm"]);
+  ["meteora-damm-v2", "meteora-dlmm", "pumpswap", "pumpswap", "pumpswap"]);
 assert.equal(devnetDescriptors.find((entry) => entry.family === "raydium-cpmm")!.allocationSize, 637);
 
 // Devnet discovery: CPMM with a cUSDC v2 quote, an Orca feed, and a K=2 cohort.
@@ -114,11 +123,11 @@ assert.throws(() => createInjectedPoolDiscovery(config("devnet", [cpmm], "mainne
 const mainnetAmm = await makeBetaCaptureFixture("raydium-amm-v4", { seed: 71 });
 assert.throws(() => createInjectedPoolDiscovery(config("devnet", [mainnetAmm], "mainnet-beta")), /complete exact exported family descriptor set/);
 const mainnetPump = await makeBetaCaptureFixture("pumpswap", { seed: 72 });
-assert.throws(() => createInjectedPoolDiscovery(config("devnet", [mainnetPump], "mainnet-beta")), /complete exact exported family descriptor set/);
+assert.doesNotThrow(() => createInjectedPoolDiscovery(config("devnet", [mainnetPump], "mainnet-beta")));
 const devnetProfile = resolveMimirProgramProfile({ cluster: "devnet" } as never);
 for (const adapterType of [SourceAdapterType.RaydiumAmmV4, SourceAdapterType.PumpSwap])
   await assert.rejects(() => discoverExactExistingPool({} as never, devnetProfile, { adapterType, poolOrMarket: PublicKey.default.toBase58(),
-    programId: PublicKey.default.toBase58() } as never, "confirmed"), /MimirSourceFamilyUnavailableOnCluster/);
+    programId: PublicKey.default.toBase58() } as never, "confirmed"), (error: Error) => !/MimirSourceFamilyUnavailableOnCluster/.test(error.message));
 await assert.rejects(() => createInjectedPoolDiscovery(config("devnet", [{ ...cpmm,
   poolAccount: { ...cpmm.poolAccount, owner: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C" as Address } }])).searchSpotPools(pair),
   /UNKNOWN_CAPTURE_ALLOCATION/);

@@ -562,7 +562,7 @@ export interface MimirMixedBoundedLiveRefreshPlanV1 extends Omit<MimirTwapLiveRe
 
 export { MimirMixedBoundedNoProofSubsetError } from "./internal/mixedBoundedCore.js";
 import { decodeMimirSampledTemporalModule, mimirSampledClosureFromRing, projectMimirSampledReadiness, initialMimirSampledReadiness,
-  verifyMimirSampledExecutableGeneration, computeMimirSampledIntervalProvenance, MIMIR_SAMPLED_SOURCE_ADAPTERS, MIMIR_SAMPLED_INTERVAL_MODEL_HASH,
+  verifyMimirSampledExecutableGeneration, computeMimirSampledIntervalProvenance, mimirSampledSourceAdapters, MIMIR_SAMPLED_INTERVAL_MODEL_HASH,
   mimirSampledQualityLimits, type MimirSampledReadiness } from "./internal/sampledTemporalCore.js";
 import { computeMimirCurrentPointProvenance, MIMIR_CURRENT_POINT_MODEL_HASH, MIMIR_CURRENT_POINT_SNAPSHOT_SOURCE_KIND } from "./internal/currentPointCore.js";
 
@@ -630,12 +630,13 @@ function dammWarming<T>(prepared: Promise<T>): Promise<T> {
   });
 }
 
-function sampledPin(adapterType: number): readonly [Address, Address, bigint] {
-  const adapter = MIMIR_SAMPLED_SOURCE_ADAPTERS[adapterType as 4 | 6];
+function sampledPin(adapterType: number, cluster: MimirGenerationCluster): readonly [Address, Address, bigint] {
+  const adapter = mimirSampledSourceAdapters(cluster)[adapterType as 4 | 6];
   return [adapter.program as Address, adapter.programData as Address, adapter.deploymentSlot];
 }
-function sampledGeneration(adapterType: number, at: (value: Address) => { address: string; executable: boolean; data: Uint8Array }) {
-  const adapter = adapterType === 4 || adapterType === 6 ? MIMIR_SAMPLED_SOURCE_ADAPTERS[adapterType] : null;
+function sampledGeneration(adapterType: number, at: (value: Address) => { address: string; executable: boolean; data: Uint8Array },
+  cluster: MimirGenerationCluster) {
+  const adapter = adapterType === 4 || adapterType === 6 ? mimirSampledSourceAdapters(cluster)[adapterType] : null;
   return adapter !== null && verifyMimirSampledExecutableGeneration(adapter, at(adapter.program as Address), at(adapter.programData as Address));
 }
 
@@ -4200,7 +4201,7 @@ async function buildExistingMultiSourcePlan(
     if (now < 0n || slot > loaded.coherentSlot) invalid();
     for (let index = 0; index < pools.length; index++) {
       const source = sourceConfigs[index]!, temporal = loaded.mixedTemporal[index];
-      if (temporal && !(temporal.version === 4 ? sampledGeneration(source.adapterType, before) :
+      if (temporal && !(temporal.version === 4 ? sampledGeneration(source.adapterType, before, profile.cluster) :
           (source.adapterType === 7 ? verifyDammExecutableGeneration : verifyCpmmExecutableGeneration)(
           before(temporal.sourceProgram), before(temporal.sourceProgramData), profile.cluster))) invalid();
       let proof: MimirMixedBoundedProofV1 = { kind: 0 };
@@ -4557,7 +4558,7 @@ async function buildExistingMultiSourcePlan(
       continue;
     }
     if (mixed && (proofs[index]!.kind === 9 || proofs[index]!.kind === 10)) {
-      if (ring.windowFlags !== 1 || ring.completedEndSlot !== ring.newestSlot || !sampledGeneration(source.adapterType, after)) invalid();
+      if (ring.windowFlags !== 1 || ring.completedEndSlot !== ring.newestSlot || !sampledGeneration(source.adapterType, after, profile.cluster)) invalid();
       continue;
     }
     if (mixed && [4, 5, 6].includes(proofs[index]!.kind)) {
@@ -4732,7 +4733,7 @@ async function buildExistingMultiSourcePlan(
           ...pool.creation.staticAccounts.map(entry => shell(entry.role, entry.address)),
           ...tail.flatMap((value, offset) => rows.has(value) ? [shell(tailRoles[offset]!, value)] : [])],
         temporalPolicies: temporal ? [[temporal.version === 4 ? "sampled" : source.adapterType === 2 ? "cpmm-quiet" : "damm-temporal", temporal.version, key(temporal.module[0])] as const] : [],
-        generationPolicies: temporal ? [generation(temporal.version === 4 ? sampledPin(source.adapterType) :
+        generationPolicies: temporal ? [generation(temporal.version === 4 ? sampledPin(source.adapterType, profile.cluster) :
           pins[source.adapterType === 2 ? "cpmm" : "damm"], true)] :
           marker ? [generation(pins.orca, orcaValid)] :
           source.adapterType === 3 ? [generation(pins.dlmm, verifyDlmmExecutableGeneration(

@@ -66,7 +66,7 @@ import {
   findFeedConfigPda,
 } from "./pda.js";
 import { mimirExecutableGenerationPins, type MimirGenerationCluster } from "./internal/nativeMonoRefreshCore.js";
-import { MIMIR_SAMPLED_SOURCE_ADAPTERS } from "./internal/sampledTemporalCore.js";
+import { mimirSampledSourceAdapters } from "./internal/sampledTemporalCore.js";
 import type {
   ClaimRefreshFeesV1Args,
   CompositeFeedConfigHeader,
@@ -930,7 +930,7 @@ export function createRefreshSourceRingV1Instruction(args: {
     throw new Error("UnsupportedSourceAdapterType");
   }
   if (!args.sourceTemporalRoles && (args.adapterType === SourceAdapterType.RaydiumAmmV4 || args.adapterType === SourceAdapterType.PumpSwap)) {
-    const sampled = MIMIR_SAMPLED_SOURCE_ADAPTERS[args.adapterType];
+    const sampled = mimirSampledSourceAdapters(args.cluster)[args.adapterType];
     args = { ...args, sourceTemporalRoles: { module: findSourceTemporalPda(args.refresh.feedId, args.refresh.sourceIndex, 4, programId)[0],
       sourceProgram: new PublicKey(sampled.program), sourceProgramData: new PublicKey(sampled.programData) } };
   }
@@ -970,7 +970,7 @@ export function createRefreshSourceRingV1Instruction(args: {
         throw new Error("InvalidSourceTemporalAccountVector");
       }
     } else if (args.adapterType === SourceAdapterType.RaydiumAmmV4 || args.adapterType === SourceAdapterType.PumpSwap) {
-      const sampled = MIMIR_SAMPLED_SOURCE_ADAPTERS[args.adapterType];
+      const sampled = mimirSampledSourceAdapters(args.cluster)[args.adapterType];
       const [canonicalModule] = findSourceTemporalPda(args.refresh.feedId, args.refresh.sourceIndex, 4, programId);
       const outerRoles = [args.payer, args.sourceRing, args.sourceConfig, args.feedConfig, args.sourcingPlan,
         args.registry, ...args.adapterAccounts, SYSTEM_PROGRAM_ID, roles.module, roles.sourceProgram, roles.sourceProgramData];
