@@ -160,7 +160,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const execution = pda("composite_execution", cid);
     const state = decodeMimirCompositeExecution(await read(execution));
     if (!state.active || !Buffer.from(state.compositeFeedId).equals(Buffer.from(cid)) || state.cfc !== compositeConfig ||
-        state.cfcRevision !== cfg.configRevision || state.componentCount !== cfg.components.length) {
+        state.cfcRevision !== cfg.configRevision || state.componentCount !== cfg.components.length ||
+        !!state.converter !== cfg.solConversionSourceConfig.some((b) => b !== 0)) {
       throw new Error("CompositeExecutionNotReady");
     }
     const prev = new DataView((await read(csnap)).buffer).getBigUint64(96, true);
