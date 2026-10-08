@@ -2,7 +2,7 @@ import { admitMimirTxV1Packet, assertMimirAbi1Capable, mimirCompositeWitnessA2, 
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirCompositeExecutionAddress,
   mimirCompositeExecutionLayout, mimirFusedRecipeNeedsWarmup, mimirFusedRow, type MimirFusedRowSource } from "./compositeExecution.js";
 import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout, mimirClassicMinSources,
-  mimirClassicRow } from "./classicExecution.js";
+  mimirClassicRow, type MimirClassicExecutionLayout } from "./classicExecution.js";
 import { findFreeMimirBetaFeedVariant, isMimirBetaVariantOccupied } from "./pairFeeds.js";
 import { address, getProgramDerivedAddress, type Address } from "@solana/kit";
 import {
@@ -179,6 +179,8 @@ export interface PrepareSimpleFeedArgs extends MimirBetaResumeInput {
   readonly variant?: number | "new";
   /** Frozen id from a prior preparation; must equal the variant's derivation. */
   readonly feedId?: Address;
+  /** SourceConfig0 of an existing SOL/USDC classic feed embedded as the private converter (`S>0`); SOL-quoted feeds only. */
+  readonly solConversionSourceConfig?: Address;
 }
 
 export interface MimirBetaCompositeComponentInput {
@@ -1528,20 +1530,28 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
         expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: planHash,
         sourceSetSiblings: artifact.sourceRootProof, accountsSiblings: artifact.accountRootProof } };
   }));
+  const converterSources = await classicConverterSources(dependencies, args, assemblyMode !== false, context.slot);
   const classic = assemblyMode !== false ? null : await (async () => {
     const rows = rowSources.map((source) => mimirClassicRow({ ...source, role: "primary" }));
-    const layout = mimirClassicExecutionLayout(rows.map(({ recipe }) => recipe), []);
+    const converterRows = converterSources.map((source) => mimirClassicRow({ ...source, role: "converter" }));
+    const layout = mimirClassicExecutionLayout(rows.map(({ recipe }) => recipe), converterRows.map(({ recipe }) => recipe));
     mimirClassicMinSources(rows.map(({ recipe }) => recipe), selectedPools.length);
+    assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: dependencies.deployment.mimirProgramId,
+      ...(dependencies.abi1Capability ? { capability: dependencies.abi1Capability } : {}),
+      recipes: [...rows, ...converterRows].map(({ recipe }) => recipe), action: "fresh-creation", converterSourceCount: converterRows.length });
     const [execution] = await deriveMimirClassicExecutionAddress(dependencies.deployment.mimirProgramId, addressBytes(feedId));
-    const mode = layout.descriptors.some(mimirFusedRecipeNeedsWarmup) ? "sample" as const : "publish" as const;
+    const mode = mimirClassicSampleOnlyRows(layout).some(mimirFusedRecipeNeedsWarmup) ? "sample" as const : "publish" as const;
     const closure = buildMimirInitFusedClassicClosure({ programId: dependencies.deployment.mimirProgramId, payer: args.authority, execution,
       snapshot: pdas.snapshot[0], feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0], registry: context.registry.address,
-      feedId: addressBytes(feedId), layout, witnesses: rows.map(({ witness }) => witness), primary: rows });
+      feedId: addressBytes(feedId), layout, witnesses: [...rows, ...converterRows].map(({ witness }) => witness), primary: rows,
+      ...(converterSources.length ? { converter: { feedConfig: converterSources[0]!.feedConfig, sourcingPlan: converterSources[0]!.sourcingPlan,
+        sources: converterRows } } : {}) });
     const refresh = buildMimirFusedClassicInstruction({ programId: dependencies.deployment.mimirProgramId, snapshot: pdas.snapshot[0],
-      registry: context.registry.address, execution, layout, primaryExternals: rows.map(({ externals }) => externals), converterExternals: [],
+      registry: context.registry.address, execution, layout, primaryExternals: rows.map(({ externals }) => externals),
+      converterExternals: converterRows.map(({ externals }) => externals),
       request: { feedId: addressBytes(feedId), declaredMaxSnapshotAge: args.policy.maxSnapshotAgeSlots, previousSnapshotRevision: 0n,
         nextSnapshotRevision: mode === "publish" ? 1n : 0n, componentCount: rows.length, sourceSetRevision: 1n, planHash,
-        converterSourceCount: 0, feedConfigRevision: 1n, ringNewestSlots: rows.map(() => 0n) } });
+        converterSourceCount: converterRows.length, feedConfigRevision: 1n, ringNewestSlots: [...rows, ...converterRows].map(() => 0n) } });
     return { layout, execution, mode, closure, refresh };
   })();
   const readyInstructions = classic?.closure ?? [];
@@ -1593,7 +1603,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       } catch (readyError) {
         if (!(readyError instanceof MimirBetaError) || readyError.code !== "TRANSACTION_TOO_LARGE") throw readyError;
         throw await mimirBetaPacketRefusal("classic:ready", args.authority, instructions,
-          Object.fromEntries(rowSources.map((row, i) => [`source${i}`, row.adapterAccounts] as const)), readyError);
+          Object.fromEntries([...rowSources.map((row, i) => [`source${i}`, row.adapterAccounts] as const),
+            ...converterSources.map((row, j) => [`converter${j}`, row.adapterAccounts] as const)]), readyError);
       }
       readinessFused = false;
     }
@@ -1641,7 +1652,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       registry: { address: context.registry.address, stateHash: context.registry.stateHash, epoch: context.registry.registryEpoch },
       admin: { address: context.admin.address, stateHash: context.admin.stateHash, revision: context.admin.configRevision },
       proposalSnapshot: snapshot, feedId, feed: pdas.feed[0], proposal, planHash, configByteHash: await sha256(initBytes), steps: draftSteps,
-      ...(variant !== 0 ? { variant } : {}) };
+      ...(variant !== 0 ? { variant } : {}), ...(args.solConversionSourceConfig ? { solConversionSourceConfig: args.solConversionSourceConfig } : {}) };
     return { draftSteps, draft: await createDraftHash(draftPayload) };
   };
   if (assemblyMode === false && pointMode) {
@@ -1844,6 +1855,28 @@ function existingRowSource(loaded: ExistingLiveFeed, index: number, cluster: Mim
       expectedPlanHash: loaded.plan.planHash, sourceSetSiblings: artifact.sourceRootProof, accountsSiblings: artifact.accountRootProof } };
 }
 
+
+const WSOL_MINT = "So11111111111111111111111111111111111111112" as Address;
+
+/** Rows tag-89 sample-only matures before the first publish. */
+export const mimirClassicSampleOnlyRows = (layout: MimirClassicExecutionLayout) => layout.descriptors.slice(0, layout.componentCount);
+
+/** Authenticated rows of the embedded SOL/USDC converter: an existing live classic SOL/non-SOL feed named by its SourceConfig0. */
+async function classicConverterSources(dependencies: CreationDependencies, args: PrepareSimpleFeedArgs, assembly: boolean,
+  minContextSlot: bigint): Promise<readonly MimirFusedRowSource[]> {
+  const sourceConfig = args.solConversionSourceConfig;
+  if (!sourceConfig) return [];
+  if (assembly || args.quoteMint !== WSOL_MINT) betaError("INVALID_ARGUMENT", "a SOL conversion source is only accepted for a SOL-quoted classic feed", sourceConfig);
+  const read = await new FinalizedRpcReader(dependencies.rpc).accounts([sourceConfig], minContextSlot);
+  const account = read.value[0] ?? betaError("CREATION_CONTEXT_REQUIRED", "SOL conversion source config missing", sourceConfig);
+  const { loaded } = await resolveExistingSource(dependencies, sourceConfig, account, read.slot);
+  const pair = loaded.pools[0]!;
+  if (loaded.artifacts.artifacts[0]?.sourceConfig !== sourceConfig) {
+    betaError("INVALID_ARGUMENT", "SOL conversion source must be the converter feed's SourceConfig0", sourceConfig);
+  }
+  if (pair.baseMint !== WSOL_MINT || pair.quoteMint === WSOL_MINT) betaError("INVALID_ARGUMENT", "SOL conversion feed must be SOL-based and non-SOL-quoted", sourceConfig);
+  return loaded.sourceStates.map((_, index) => existingRowSource(loaded, index, dependencies.deployment.cluster));
+}
 
 export async function prepareMimirBetaCompositeFeed(dependencies: CreationDependencies, args: PrepareCompositeFeedArgs): Promise<MimirBetaPreparedCreation> {
   args = { ...args, ticker: canonicalizeMimirBetaTicker(args.ticker) };
