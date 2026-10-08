@@ -5,4 +5,3 @@ export function mixedExecutionNativeTailWidth(kind: number, adapterVersion: numb
   if (kind === 2) return adapterVersion === 0 ? 4 : null;
   return kind === 3 ? 4 + adapterVersion : null;
 }
-
