@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
 import {
-  MimirFrontierError, admitFrontier, admitOnlyB, applyFrontierBlock, decodePublicationBlock, encodeF1Block, frontierPrefixGrammarOk,
+  MimirFrontierError, admitFrontier, admitOnlyB, applyFrontierBlock, decodePublicationBlock, encodeF1Block,
   frontierSelectedClipOk, frontierSupportAndFloor, publicationDigest, validateFrontier, validateOnlyBWitness, type MimirFrontierRow,
 } from "../src/frontier.js";
 import { validateDegradedSnapshot } from "../src/liveness.js";
@@ -34,16 +34,6 @@ for (const v of vectors) {
 const s5 = hex(vectors.find(v => v.name === "pos_src5_solua_like_0x81_0x82")!.snapshot_hex);
 assert.equal(decodeFeedSnapshotHeader(s5).twapShortEndSlot, 0n);
 assert.throws(() => decodeFeedSnapshotHeader(hex(vectors.find(v => v.name === "neg_f1_reserved_187")!.snapshot_hex)), MimirFrontierError);
-
-const pk = (n: number) => new PublicKey(new Uint8Array(32).fill(n));
-const meta = (n: number, isSigner = false, isWritable = false) => ({ pubkey: pk(n), isSigner, isWritable });
-const ring = new Uint8Array(544); ring[60] = 3; ring[64] = 100;
-const d77 = new Uint8Array(286); d77[36] = 3; d77[54] = 100;
-const keys = [meta(20, true, true), meta(21, false, true), ...Array.from({ length: 7 }, (_, i) => meta(30 + i)), meta(40, false, true)];
-assert.ok(frontierPrefixGrammarOk({ keys, data: d77 }, ring, false, 4));
-assert.ok(!frontierPrefixGrammarOk({ keys, data: d77 }, ring, false, 0));
-assert.ok(!frontierPrefixGrammarOk({ keys: [meta(20, false, true), ...keys.slice(1)], data: d77 }, ring, false, 4));
-assert.ok(!frontierPrefixGrammarOk({ keys, data: Uint8Array.from(d77, (x, i) => (i === 54 ? 101 : x)) }, ring, false, 4));
 
 const row = (index: number, kind: number, group: number, window: [bigint, bigint] | null, times: bigint[] = [], score: [bigint, bigint] = [1n, 1n]): MimirFrontierRow =>
   ({ index, kind, group, window, score: kind === 9 ? [0n, 0n, index] : [...score, index], rowFloor: window ? 32n : null, times });
@@ -160,4 +150,3 @@ const o1Slot = new DataView(o1.buffer).getBigUint64(140, true), o1Unix = new Dat
 assert.ok(admitOnlyB(o1, wit, { maxAge: 150, maxSourceAge: 10n }, o1Slot, o1Unix));
 assert.ok(!admitOnlyB(o1, Uint8Array.from(wit, (x, i) => (i === 130 ? 1 : x)), { maxAge: 150, maxSourceAge: 10n }, o1Slot, o1Unix));
 console.log(`frontier vectors ${vectors.length}, equivalence ${JSON.stringify(stats)}`);
-

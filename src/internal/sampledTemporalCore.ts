@@ -201,7 +201,7 @@ export function mimirSampledClosureFromRing(module: Uint8Array, ring: Uint8Array
     observationHash: ring.slice(184, 216) };
 }
 
-/** Offline mirror of the producer's generic tag-77 sampler transition. Returns a fresh state; inputs are never mutated. */
+/** Offline mirror of the private sampled row transition. Returns a fresh state; inputs are never mutated. */
 export function applyMimirSampledObservation(previous: MimirSampledState | null, point: Readonly<{
   record: MimirSampledRecord; observedDepthNative: bigint }>, context: Uint8Array, options: Readonly<{
   sourceConfig: Uint8Array; planHash: Uint8Array; sourceDepthFloor?: bigint; expectedPrevSlot?: bigint;
@@ -320,24 +320,6 @@ export function computeMimirSampledObservationHash(input: Readonly<{
       Uint8Array.of(role.executable ? 1 : 0), blob(role.executable ? new Uint8Array(0) : role.data)]),
     Uint8Array.of(input.baseDecimals, input.quoteDecimals, input.direction, input.poolBaseIsSourceBase ? 1 : 0),
     u(input.priceX64, 16), u(input.depthNative, 16), u(input.liquidityNative, 16)]);
-  return { preimage, hash: sha256(preimage) };
-}
-
-/** Source6 publication provenance over the exact executed tag-83 cohort. */
-export function computeMimirSampledIntervalProvenance(input: Readonly<{
-  tag83Data: Uint8Array; publisherKeys: readonly Uint8Array[]; snapshot: Uint8Array;
-  sources: readonly Readonly<{ sourceIndex: number; wireKind: number; sourceConfigData: Uint8Array; ringData: Uint8Array }>[];
-  triples: readonly Readonly<{ sourceIndex: number; wireKind: number; data: Uint8Array }>[];
-}>): Readonly<{ preimage: Uint8Array; hash: Uint8Array }> {
-  check(input.tag83Data[0] === 83 && input.snapshot.length === 512 && input.publisherKeys.length <= 0xffff &&
-    input.sources.length > 0 && input.sources.length <= 5 && input.triples.length <= input.sources.length, "INVALID_POINT");
-  check(input.sources.every((row, index) => row.sourceIndex === index && row.sourceConfigData.length === 384 && row.ringData.length === 544) &&
-    input.triples.every((row, index) => [4, 5, 6, 7, 9].includes(row.wireKind) && (index === 0 || row.sourceIndex > input.triples[index - 1]!.sourceIndex) &&
-      (row.wireKind !== 9 || row.data.length === 1280)), "INVALID_POINT");
-  const preimage = concat([utf8("MIMIR_SAMPLED_INTERVAL_PROOF_V1"), blob(input.tag83Data), u(BigInt(input.publisherKeys.length), 2),
-    ...input.publisherKeys.map(key32), input.snapshot, Uint8Array.of(input.sources.length),
-    ...input.sources.flatMap(row => [Uint8Array.of(row.sourceIndex, row.wireKind), blob(row.sourceConfigData), blob(row.ringData)]),
-    Uint8Array.of(input.triples.length), ...input.triples.flatMap(row => [Uint8Array.of(row.sourceIndex, row.wireKind), blob(row.data)])]);
   return { preimage, hash: sha256(preimage) };
 }
 

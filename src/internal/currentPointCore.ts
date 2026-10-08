@@ -1,6 +1,6 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { validateDegradedSnapshot, type MimirDegradedSnapshot } from "../liveness.js";
-import { computeMimirSampledContextHash, computeMimirSampledIntervalProvenance, computeMimirSampledObservationHash,
+import { computeMimirSampledContextHash, computeMimirSampledObservationHash,
   MimirSampledTemporalError, type MimirSampledDexRole } from "./sampledTemporalCore.js";
 
 export type MimirTemporalMode = "sampled-interval" | "current-point";
@@ -164,20 +164,6 @@ export function computeMimirCurrentPointContextHash(input: Parameters<typeof com
 export function computeMimirCurrentPointFingerprint(input: Parameters<typeof computeMimirSampledObservationHash>[0]): Readonly<{ preimage: Uint8Array; hash: Uint8Array }> {
   const body = computeMimirSampledObservationHash(input).preimage.slice(utf8("MIMIR_SAMPLED_POINT_V1").length);
   const preimage = concat([utf8("MIMIR_CURRENT_POINT_STATE_V1"), body]);
-  return { preimage, hash: sha256(preimage) };
-}
-
-/** Source-7 provenance: the source-6 serialization with the point domain; point triples are kind 10 with a 1280-byte module. */
-export function computeMimirCurrentPointProvenance(input: Parameters<typeof computeMimirSampledIntervalProvenance>[0]): Readonly<{ preimage: Uint8Array; hash: Uint8Array }> {
-  check(input.triples.every(row => row.wireKind !== 10 || row.data.length === 1280), "INVALID_POINT");
-  const mapped = { ...input, triples: input.triples.map(row => row.wireKind === 10 ? { ...row, wireKind: 9 } : row) };
-  const sampled = computeMimirSampledIntervalProvenance(mapped).preimage;
-  const body = sampled.slice(utf8("MIMIR_SAMPLED_INTERVAL_PROOF_V1").length);
-  let at = 4 + input.tag83Data.length + 2 + 32 * input.publisherKeys.length + 512 + 1;
-  for (const row of input.sources) at += 2 + 4 + row.sourceConfigData.length + 4 + row.ringData.length;
-  at += 1;
-  for (const row of input.triples) { body[at + 1] = row.wireKind; at += 2 + 4 + row.data.length; }
-  const preimage = concat([utf8("MIMIR_CURRENT_POINT_PROOF_V1"), body]);
   return { preimage, hash: sha256(preimage) };
 }
 

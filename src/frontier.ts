@@ -219,43 +219,6 @@ export function frontierSelectedClipOk(rows: readonly MimirFrontierRow[], mask: 
     && clip.every(r => r.times.slice(0, 16).filter(t => t >= start && t <= end).length >= MIMIR_FRONTIER_MIN_CLIP_RECORDS);
 }
 
-export interface MimirInstructionShape {
-  keys: readonly Readonly<{ pubkey: { toBase58(): string }; isSigner: boolean; isWritable: boolean }>[];
-  data: Uint8Array;
-}
-
-/** E-M: the adjacent tag-77 meta grammar for one mixed row. */
-export function frontierPrefixGrammarOk(tag77: MimirInstructionShape, ringData: Uint8Array, pump: boolean, kind: number): boolean {
-  const d = tag77.data;
-  if (d.length !== 286 || u16(d, 36) !== u16(ringData, 60) || u64(d, 54) > u64(ringData, 64)) return false;
-  const payer = tag77.keys[0];
-  if (!payer || !payer.isSigner || !payer.isWritable) return false;
-  const dexEnd = pump ? 11 : 9;
-  if (tag77.keys.length < dexEnd) return false;
-  const payerKey = payer.pubkey.toBase58();
-  for (let i = 1; i < dexEnd; i++) {
-    const m = tag77.keys[i]!;
-    if (m.pubkey.toBase58() === payerKey || (i >= 2 && m.isWritable) || (i >= 6 && m.isSigner)) return false;
-  }
-  const moduleAt = kind === 4 || kind === 6 ? 9 : kind === 5 ? 12 : kind === 9 || kind === 10 ? (pump ? 14 : 13) : -1;
-  for (let i = dexEnd; i < tag77.keys.length; i++) {
-    const m = tag77.keys[i]!;
-    if (m.isSigner || m.isWritable !== (i === moduleAt)) return false;
-  }
-  return true;
-}
-
-/** E-P flag pass over the tag-83 metas built by the caller (the clauses that lower eligibility instead of failing). */
-export function frontierPublisherOk(tag83: MimirInstructionShape, kinds: readonly number[]): boolean {
-  if (tag83.keys.some(k => k.isSigner) || kinds.includes(10)) return false;
-  let markerAt = 5 + kinds.length * 2;
-  for (const kind of kinds.filter(k => (k >= 4 && k <= 7) || k === 9 || k === 10)) {
-    if (kind === 7 && tag83.keys[markerAt]?.isWritable) return false;
-    markerAt += 3;
-  }
-  return true;
-}
-
 const ceilBps = (delta: bigint, mean: bigint) => (mean === 0n ? (1n << 128n) - 1n : (delta * 10_000n + mean - 1n) / mean);
 const clampN = (v: bigint, max: number) => Number(v > BigInt(max) ? BigInt(max) : v);
 const absDiff = (a: bigint, b: bigint) => (a > b ? a - b : b - a);
@@ -269,10 +232,10 @@ export function frontierWireKind(proof: { kind: number; openingMode?: string }):
   return proof.openingMode === "execution" ? 0x80 | proof.kind : proof.kind;
 }
 
-/** Tag-83 F1 post-image prediction, as the program's writer computes it from the accounts it reads. */
+/** F1 post-image prediction, as the program's writer computes it from the accounts it reads. */
 export function predictF1Block(args: {
   rows: readonly MimirF1Row[]; mask: bigint; spotSlot: bigint; clockSlot: bigint; now: bigint; bindTag: Uint8Array; wireAge: number;
-  sampled: boolean; grammarOk: readonly boolean[]; publisherOk: boolean;
+  sampled: boolean;
 }): { block: Uint8Array; floor: bigint; rows: MimirFrontierRow[] } {
   let oldestSlot = args.spotSlot, oldestUnix: bigint | null = null, quiet = 0n, band = 0n, close = 0n, recordForm = true;
   const rows = args.rows.map((r, i): MimirFrontierRow => {
@@ -315,7 +278,7 @@ export function predictF1Block(args: {
   });
   const { support, floor } = frontierSupportAndFloor(rows, args.mask, args.sampled);
   if (!support || args.clockSlot < oldestSlot || args.clockSlot - oldestSlot > 0xffffn) throw new Error("InvalidMimirFrontierFacts");
-  const eligible = recordForm && args.publisherOk && args.grammarOk.every(Boolean) && (!args.sampled || frontierSelectedClipOk(rows, args.mask));
+  const eligible = recordForm && (!args.sampled || frontierSelectedClipOk(rows, args.mask));
   let timeLag = 0;
   if (oldestUnix !== null) {
     const lag: bigint = args.now - oldestUnix;

@@ -7,7 +7,7 @@ import * as api from "../src/internal/sampledTemporalCore.js";
 import { runSampledTemporalVectorParity } from "./sampledTemporalVectors.mjs";
 
 const checks = runSampledTemporalVectorParity(api, new URL("./fixtures/n536", import.meta.url).pathname);
-assert.equal(checks, 184);
+assert.equal(checks, 182);
 console.log(`sampled temporal vectors: ${checks} checks`);
 
 import { PublicKey } from "@solana/web3.js";
