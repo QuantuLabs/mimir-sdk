@@ -5,7 +5,7 @@ import { sha256 as sha256Sync } from "@noble/hashes/sha2.js";
 import { getPublicKeyFromAddress } from "@solana/addresses";
 import { signatureBytes, verifySignature } from "@solana/keys";
 import bs58 from "bs58";
-import { assertMimirBetaReviewedMessageV1, isMimirBetaFeeOnlyWalletRewriteV1, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, mimirBetaReviewedMessageOfWalletV1 } from "./transactionV1.js";
+import { assertMimirBetaReviewedMessageV1, isMimirBetaFeeOnlyWalletRewriteV1, validMimirBetaTransactionV1Limits, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, mimirBetaReviewedMessageOfWalletV1 } from "./transactionV1.js";
 import type { MimirBetaCluster } from "./deployment.js";
 import type { MimirBetaEligiblePool } from "./discovery.js";
 import { betaError } from "./errors.js";
@@ -134,8 +134,12 @@ export interface MimirBetaPacketProfile {
 }
 
 export interface MimirBetaTransactionV1Config {
-  readonly computeUnitLimit: 1_400_000;
-  readonly loadedAccountsDataSizeLimit: 67_108_864;
+  /** At most 1,400,000; a translated SetComputeUnitLimit may lower it. */
+  readonly computeUnitLimit: number;
+  /** At most 67,108,864; a translated SetLoadedAccountsDataSizeLimit may lower it. */
+  readonly loadedAccountsDataSizeLimit: number;
+  /** A translated RequestHeapFrame. */
+  readonly heapSize?: number;
   readonly priorityFeeLamports?: bigint;
 }
 
@@ -746,8 +750,7 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
     canonicalReviewJson !== recomputedReview.canonicalReviewJson || !instructionsValid ||
     instructionHashes.some((hash, index) => hash !== review.instructions[index]!.dataSha256) ||
     !review.packet || typeof review.packet !== "object" || review.packet.packetLimitBytes !== 4096 ||
-    review.packet.config?.computeUnitLimit !== 1_400_000 ||
-    review.packet.config?.loadedAccountsDataSizeLimit !== 67_108_864 ||
+    !validMimirBetaTransactionV1Limits(review.packet.config) ||
     review.authority !== review.requiredSigners[0] ||
     !/^[A-Z0-9]{1,7}$/.test(review.ticker) ||
     (terminal && (review.requiredSigners.length !== expectedSignerCount ||

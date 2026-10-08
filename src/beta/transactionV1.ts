@@ -40,13 +40,27 @@ export interface MimirBetaParsedReviewedMessageV1 {
 }
 
 export function isMimirBetaTransactionV1ConfigEnvelope(message: Readonly<{ configMask: number; configValues: readonly Readonly<{ kind: string; value: unknown }>[] }>): boolean {
-  const priced = message.configMask === 15;
-  if (!priced && message.configMask !== 12) return false;
-  const [fee, cu, loaded] = priced ? message.configValues : [undefined, ...message.configValues];
-  return message.configValues.length === (priced ? 3 : 2) &&
-    (!priced || fee?.kind === "u64" && typeof fee.value === "bigint" && fee.value >= MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS) &&
-    cu?.kind === "u32" && cu.value === 1_400_000 && loaded?.kind === "u32" && loaded.value === 67_108_864;
+  const priced = (message.configMask & 3) === 3; const heap = (message.configMask & 16) !== 0;
+  if ((message.configMask & ~16) !== (priced ? 15 : 12) || message.configValues.length !== (priced ? 3 : 2) + (heap ? 1 : 0)) return false;
+  const [fee, cu, loaded, heapSize] = priced ? message.configValues : [undefined, ...message.configValues];
+  return cu?.kind === "u32" && loaded?.kind === "u32" && (!heap || heapSize?.kind === "u32") &&
+    validMimirBetaTransactionV1Limits({ computeUnitLimit: cu.value as number, loadedAccountsDataSizeLimit: loaded.value as number,
+      ...(heap ? { heapSize: heapSize!.value as number } : {}) }) &&
+    (!priced || fee?.kind === "u64" && typeof fee.value === "bigint" && fee.value >= mimirBetaMinPriorityFeeLamports(cu.value as number));
 }
+
+/** Canonical TxV1 limits: CU 1..1.4M, loaded data 1..64 MiB, heap a 1 KiB multiple in 32..256 KiB. */
+export function validMimirBetaTransactionV1Limits(config: unknown): boolean {
+  const c = config as Partial<MimirBetaTransactionV1Config> | null;
+  const u32 = (v: unknown, max: number) => Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) <= max;
+  return !!c && u32(c.computeUnitLimit, MIMIR_BETA_TRANSACTION_V1_CONFIG.computeUnitLimit) &&
+    u32(c.loadedAccountsDataSizeLimit, MIMIR_BETA_TRANSACTION_V1_CONFIG.loadedAccountsDataSizeLimit) &&
+    (c.heapSize === undefined || u32(c.heapSize, 262_144) && c.heapSize >= 32_768 && c.heapSize % 1_024 === 0);
+}
+
+/** 10,000 µlamports per CU of the transaction's own compute-unit limit, rounded up. */
+export const mimirBetaMinPriorityFeeLamports = (computeUnitLimit: number) =>
+  (BigInt(computeUnitLimit) * MIMIR_BETA_TRANSACTION_V1_MIN_MICRO_LAMPORTS_PER_CU + 999_999n) / 1_000_000n;
 
 function reviewedMessageError(code: MimirBetaErrorCode, message: string): never {
   return betaError(code, message);
@@ -131,8 +145,11 @@ const WALLET_FEE_CONFIG_BITS = 0b111;
 
 /** Reviewed Mimir config with the wallet-owned priority-fee and compute-unit-limit fields left free. */
 export function validMimirBetaWalletConfigV1(configMask: number, configValues: CompiledV1Message["configValues"]): boolean {
-  const loaded = configValues.at(-1);
-  return (configMask & ~WALLET_FEE_CONFIG_BITS) === 8 && loaded?.kind === "u32" && loaded.value === 67_108_864;
+  const heap = (configMask & 16) !== 0;
+  const loaded = configValues.at(heap ? -2 : -1); const heapSize = heap ? configValues.at(-1) : undefined;
+  return ((configMask & ~WALLET_FEE_CONFIG_BITS) === 8 || (configMask & ~WALLET_FEE_CONFIG_BITS) === 24) && loaded?.kind === "u32" &&
+    (!heap || heapSize?.kind === "u32") && validMimirBetaTransactionV1Limits({ computeUnitLimit: 1, loadedAccountsDataSizeLimit: loaded.value,
+      ...(heap ? { heapSize: heapSize!.value } : {}) });
 }
 
 function decodeStrictV1Message(messageBytes: Uint8Array): CompiledV1Message {
@@ -236,13 +253,12 @@ export function mimirBetaReviewedMessageOfWalletV1(
   }>,
 ): Uint8Array {
   const { lifetimeToken } = decodeStrictV1Message(walletMessage);
-  const fee = review.packet.config.priorityFeeLamports;
   const message: V1Message = {
     version: 1,
     feePayer: { address: address(review.requiredSigners[0]!) },
     lifetimeConstraint: { blockhash: blockhash(lifetimeToken), lastValidBlockHeight: 0n },
     instructions: review.instructions.map((instruction) => kitInstruction({ ...instruction, data: fromBase64(instruction.dataBase64) } as MimirBetaInstruction)),
-    config: fee === undefined ? MIMIR_BETA_TRANSACTION_V1_CONFIG : { ...MIMIR_BETA_TRANSACTION_V1_CONFIG, priorityFeeLamports: BigInt(fee) },
+    config: { ...review.packet.config, ...(review.packet.config.priorityFeeLamports === undefined ? {} : { priorityFeeLamports: BigInt(review.packet.config.priorityFeeLamports) }) },
   };
   const reviewed = new Uint8Array(compileTransaction(message).messageBytes);
   if (hex(sha256Sync(reviewed)) !== review.messageHash) throw new Error("reconstructed message differs from reviewed messageHash");
@@ -314,28 +330,36 @@ function signerAddresses(transaction: MimirBetaUnsignedTransaction): readonly Ad
 }
 
 /**
- * D0: recognized ComputeBudget directives become TxV1 message config before hashing, caps, simulation, and review.
- * Limit and loaded-data requests are bounded by the canonical config; a unit price becomes the config priority fee.
+ * D0: ComputeBudget opcodes 1-4 become TxV1 message config before hashing, caps, simulation, and review, with the runtime's
+ * semantics: a duplicate opcode, a heap frame that is not a 1 KiB multiple in 32..256 KiB, or a zero loaded-data limit is an
+ * error; CU and loaded-data limits clamp to their maxima; the unit price is priced against the translated CU limit.
  */
 export function normalizeMimirBetaComputeBudgetV1(instructions: readonly MimirBetaInstruction[]): Readonly<{
   instructions: readonly MimirBetaInstruction[]; priorityFeeLamports?: bigint;
+  computeUnitLimit?: number; loadedAccountsDataSizeLimit?: number; heapSize?: number;
 }> {
-  let microLamportsPerCu: bigint | undefined;
+  const seen = new Map<number, bigint>();
   const body = instructions.filter((ix) => {
     if (ix.programAddress !== COMPUTE_BUDGET_PROGRAM) return true;
     const d = ix.data; const v = new DataView(d.buffer, d.byteOffset, d.byteLength);
     if (ix.accounts.length !== 0) return betaError("TRANSACTION_MALFORMED", "ComputeBudget directive carries accounts");
-    if ((d[0] === 2 || d[0] === 4) && d.length === 5) {
-      if (v.getUint32(1, true) > (d[0] === 2 ? MIMIR_BETA_TRANSACTION_V1_CONFIG.computeUnitLimit : MIMIR_BETA_TRANSACTION_V1_CONFIG.loadedAccountsDataSizeLimit)) {
-        betaError("INVALID_ARGUMENT", "ComputeBudget limit exceeds the Transaction v1 config");
-      }
-      return false;
+    if (!(d[0]! >= 1 && d[0]! <= 4 && d.length === (d[0] === 3 ? 9 : 5))) {
+      return betaError("TRANSACTION_MALFORMED", "unrecognized ComputeBudget directive has no Transaction v1 config");
     }
-    if (d[0] === 3 && d.length === 9) { microLamportsPerCu = v.getBigUint64(1, true); return false; }
-    return betaError("TRANSACTION_MALFORMED", "unrecognized ComputeBudget directive has no Transaction v1 config");
+    if (seen.has(d[0]!)) return betaError("TRANSACTION_MALFORMED", "duplicate ComputeBudget directive");
+    seen.set(d[0]!, d[0] === 3 ? v.getBigUint64(1, true) : BigInt(v.getUint32(1, true)));
+    return false;
   });
-  return { instructions: body, ...(microLamportsPerCu !== undefined ? { priorityFeeLamports:
-    (BigInt(MIMIR_BETA_TRANSACTION_V1_CONFIG.computeUnitLimit) * microLamportsPerCu + 999_999n) / 1_000_000n } : {}) };
+  const heap = seen.get(1); const limit = seen.get(2); const price = seen.get(3); const loaded = seen.get(4);
+  if (heap !== undefined && (heap % 1_024n !== 0n || heap < 32_768n || heap > 262_144n)) betaError("TRANSACTION_MALFORMED", "invalid ComputeBudget heap frame");
+  if (loaded === 0n) betaError("TRANSACTION_MALFORMED", "invalid ComputeBudget loaded accounts data size limit");
+  const max = MIMIR_BETA_TRANSACTION_V1_CONFIG;
+  const computeUnitLimit = limit === undefined ? undefined : Math.min(Number(limit), max.computeUnitLimit);
+  return { instructions: body,
+    ...(computeUnitLimit !== undefined ? { computeUnitLimit } : {}),
+    ...(loaded !== undefined ? { loadedAccountsDataSizeLimit: Math.min(Number(loaded), max.loadedAccountsDataSizeLimit) } : {}),
+    ...(heap !== undefined ? { heapSize: Number(heap) } : {}),
+    ...(price !== undefined ? { priorityFeeLamports: (BigInt(computeUnitLimit ?? max.computeUnitLimit) * price + 999_999n) / 1_000_000n } : {}) };
 }
 
 export async function compileMimirBetaTransactionV1(args: Readonly<{
@@ -350,6 +374,9 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
     betaError("INVALID_ARGUMENT", "unsigned step has no instructions");
   }
   const budget = normalizeMimirBetaComputeBudgetV1(args.instructions);
+  const limits = { computeUnitLimit: budget.computeUnitLimit ?? MIMIR_BETA_TRANSACTION_V1_CONFIG.computeUnitLimit,
+    loadedAccountsDataSizeLimit: budget.loadedAccountsDataSizeLimit ?? MIMIR_BETA_TRANSACTION_V1_CONFIG.loadedAccountsDataSizeLimit,
+    ...(budget.heapSize !== undefined ? { heapSize: budget.heapSize } : {}) };
   args = { ...args, instructions: budget.instructions,
     ...(budget.priorityFeeLamports !== undefined && (args.priorityFeeLamports === undefined || budget.priorityFeeLamports > args.priorityFeeLamports)
       ? { priorityFeeLamports: budget.priorityFeeLamports } : {}) };
@@ -370,9 +397,8 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
   }
   const fee = args.priorityFeeLamports;
   if (fee !== undefined && (typeof fee !== "bigint" || fee < 0n || fee >= 1n << 64n)) betaError("INVALID_ARGUMENT", "priority fee is invalid");
-  const floor = MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS;
-  const config: MimirBetaTransactionV1Config = { ...MIMIR_BETA_TRANSACTION_V1_CONFIG,
-    priorityFeeLamports: fee === undefined || fee < floor ? floor : fee };
+  const floor = mimirBetaMinPriorityFeeLamports(limits.computeUnitLimit);
+  const config: MimirBetaTransactionV1Config = { ...limits, priorityFeeLamports: fee === undefined || fee < floor ? floor : fee };
   let message: V1Message;
   try {
     message = {

@@ -290,7 +290,7 @@ assert.equal((await admit({ freshCreation: { ...await packet(bloated), temporalW
   const body = { programAddress: PROGRAM, accounts: [{ address: roles.payer, isSigner: true, isWritable: true }], data: Uint8Array.of(1) };
   const compile = (instructions: MimirBetaInstruction[], priorityFeeLamports?: bigint) => compileMimirBetaTransactionV1({ feePayer: roles.payer,
     recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n, instructions, ...(priorityFeeLamports !== undefined ? { priorityFeeLamports } : {}) });
-  const limit = { programAddress: CB, accounts: [], data: Uint8Array.of(2, 0x80, 0x5b, 0x15, 0) };
+  const limit = { programAddress: CB, accounts: [], data: Uint8Array.of(2, 0xc0, 0x5c, 0x15, 0) }; // 1,400,000
   const price = { programAddress: CB, accounts: [], data: Uint8Array.of(3, 0x40, 0x42, 0x0f, 0, 0, 0, 0, 0) }; // 1,000,000 µlamports/CU
   const hoisted = await compile([limit, price, body]);
   const explicit = await compile([body], 1_400_000n);
@@ -298,8 +298,26 @@ assert.equal((await admit({ freshCreation: { ...await packet(bloated), temporalW
   assert.deepEqual([hoisted.packet.accountCount, hoisted.packet.instructionCount, hoisted.config.priorityFeeLamports], [2, 1, 1_400_000n]);
   const plain = await compile([body]);
   assert.deepEqual([plain.packet.accountCount, plain.packet.serializedTransactionBytes], [hoisted.packet.accountCount, hoisted.packet.serializedTransactionBytes]);
-  await throwsCode(compile([{ ...limit, data: Uint8Array.of(2, 0xc1, 0x5c, 0x15, 0) }, body]), /exceeds the Transaction v1 config/);
-  await throwsCode(compile([{ programAddress: CB, accounts: [], data: Uint8Array.of(1, 0, 0, 1, 0) }, body]), /unrecognized ComputeBudget/);
+  // Non-maximum round trips for opcodes 1-4: each directive lands in the TxV1 config, the price is charged on the translated limit.
+  const u32 = (op: number, v: number) => { const d = new Uint8Array(5); d[0] = op; new DataView(d.buffer).setUint32(1, v, true); return { programAddress: CB, accounts: [], data: d }; };
+  const lowered = await compile([u32(1, 65_536), u32(2, 200_000), price, u32(4, 1_048_576), body]);
+  assert.deepEqual(lowered.config, { computeUnitLimit: 200_000, loadedAccountsDataSizeLimit: 1_048_576, heapSize: 65_536, priorityFeeLamports: 200_000n });
+  const { getCompiledTransactionMessageDecoder } = await import("@solana/transaction-messages");
+  const decoded = getCompiledTransactionMessageDecoder().decode(lowered.serializedMessage) as unknown as { configMask: number; configValues: { value: unknown }[] };
+  assert.deepEqual([decoded.configMask, decoded.configValues.map((v) => v.value)], [31, [200_000n, 200_000, 1_048_576, 65_536]]);
+  assert.equal(lowered.packet.instructionCount, 1);
+  const { isMimirBetaTransactionV1ConfigEnvelope } = await import("../src/beta/transactionV1.js");
+  assert.ok(isMimirBetaTransactionV1ConfigEnvelope(decoded as never));
+  for (const [ix, cfg] of [[u32(1, 32_768), { heapSize: 32_768 }], [u32(2, 1), { computeUnitLimit: 1 }], [u32(4, 4_096), { loadedAccountsDataSizeLimit: 4_096 }]] as const) {
+    assert.deepEqual((await compile([ix, body])).config, { ...{ computeUnitLimit: 1_400_000, loadedAccountsDataSizeLimit: 67_108_864 }, ...cfg,
+      priorityFeeLamports: (BigInt(("computeUnitLimit" in cfg ? cfg.computeUnitLimit : 1_400_000)) * 10_000n + 999_999n) / 1_000_000n });
+  }
+  // Runtime semantics: limits clamp to the maxima; duplicates, bad heap frames and a zero loaded-data limit are errors.
+  assert.equal((await compile([u32(2, 1_400_001), body])).config.computeUnitLimit, 1_400_000);
+  assert.equal((await compile([u32(4, 67_108_865), body])).config.loadedAccountsDataSizeLimit, 67_108_864);
+  await throwsCode(compile([u32(2, 1), u32(2, 2), body]), /duplicate/);
+  for (const bad of [u32(1, 32_767), u32(1, 33_000), u32(1, 263_168), u32(4, 0)]) await throwsCode(compile([bad, body]), /invalid ComputeBudget/);
+  await throwsCode(compile([{ programAddress: CB, accounts: [], data: Uint8Array.of(0, 0, 0, 1, 0) }, body]), /unrecognized ComputeBudget/);
   await throwsCode(compile([{ ...price, accounts: [{ address: roles.payer, isSigner: false, isWritable: false }] }, body]), /carries accounts/);
   await throwsCode(compile([limit]), /no instructions/);
 }
