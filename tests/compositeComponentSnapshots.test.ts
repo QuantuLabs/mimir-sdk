@@ -14,6 +14,8 @@ const adapterOf: Record<number, number> = { 1: 2, 2: 1, 3: 3, 9: 2 };
 const boundedRing = new Set([1, 9]), pointSource = new Set([3]), plannedOrdinary = new Set<number>();
 let components = [1, 2, 3], conversion = true;
 const requests: { feed: number; proofRequirement?: string }[] = [];
+let converterShape: "normal" | "multi" | "dup" | "no60" | "otherSource" = "normal", reuseConverter = false;
+const ringPda = (feed: number, source = 0) => pda("source_ring", id(feed), [source], [1, 0]);
 
 const codecUrl = new URL("../src/codec.ts", import.meta.url), codec = await import(codecUrl.href);
 mock.module(codecUrl.href, { namedExports: { ...codec,
@@ -34,13 +36,19 @@ mock.module(liveUrl.href, { namedExports: { ...live,
   buildMimirExistingSourceSpotRefreshInstructions: async (a: { feedId: Uint8Array }) => { requests.push({ feed: a.feedId[0]!, proofRequirement: "spot" }); return [ringIx(a.feedId[0]!)]; },
   buildMimirExistingFeedLiveRefreshEnvelope: async (a: { feeds: { feedId: Uint8Array; proofRequirement?: string }[] }) => {
     const feed = a.feeds[0]!.feedId[0]!; requests.push({ feed, proofRequirement: a.feeds[0]!.proofRequirement });
-    const ix = (tag: number) => ({ programId: program, keys: tag === 77
-      ? [{ pubkey: new PublicKey(payer), isSigner: true, isWritable: true }, { pubkey: pda("source_ring", id(feed), [0], [1, 0]), isSigner: false, isWritable: true }]
+    const ix = (tag: number, source = 0) => ({ programId: program, keys: tag === 77
+      ? [{ pubkey: new PublicKey(payer), isSigner: true, isWritable: true }, { pubkey: ringPda(feed, source), isSigner: false, isWritable: true }]
       : [{ pubkey: pda("feed_snapshot", id(feed)), isSigner: false, isWritable: true }], data: Buffer.alloc(400, tag) });
     const mixed = a.feeds[0]!.proofRequirement === "mixed-bounded-v1" && !plannedOrdinary.has(feed);
-    return { plans: [{ instructions: [ComputeBudgetProgram.setComputeUnitLimit({ units: 250_000 }), ix(77), ix(mixed ? 83 : 60)],
+    const shape = feed === 9 && !mixed ? converterShape : "normal";
+    const refreshes = shape === "multi" ? [ix(77), ix(77, 1)] : shape === "dup" ? [ix(77), ix(77)] : shape === "otherSource" ? [ix(77, 1)] : [ix(77)];
+    return { plans: [{ instructions: [ComputeBudgetProgram.setComputeUnitLimit({ units: 250_000 }), ...refreshes, ...(shape === "no60" ? [] : [ix(mixed ? 83 : 60)])],
       ...(mixed ? { mixedBounded: { sourceKinds: [2] } } : {}) }] };
   } } });
+const plannerUrl = new URL("../src/beta/refreshPlanner.ts", import.meta.url), planner = await import(plannerUrl.href);
+mock.module(plannerUrl.href, { namedExports: { ...planner,
+  verifyMimirPublicationForConsumer: (a: Parameters<typeof planner.verifyMimirPublicationForConsumer>[0]) => reuseConverter
+    ? { ok: true, lastUsableSlot: 100n, publicationSlot: 0n, ageSlots: 0n } : planner.verifyMimirPublicationForConsumer(a) } });
 const { createMimirRefreshGroupBuilder } = await import("../src/refreshGroup.js");
 const { planMimirRefresh } = await import("../src/beta/refreshPlanner.js");
 
@@ -94,6 +102,9 @@ const SYSVAR_IX = "Sysvar1nstructions1111111111111111111111111";
   assert.equal(split.execution.maxPrepToConsumerSlots, 20);
   assert.deepEqual(split.refreshTransactions.flatMap((t) => t.instructions).map((i) => i.data[0]).filter((t) => t !== 2), [77, 83, 77, 77, 83]);
   assert.deepEqual(split.consumerPrefix.map((i) => i.data[0]).filter((t) => t !== 2), [77, 65]);
+  const prefix = split.consumerPrefix.filter((i) => i.data[0] !== 2);
+  assert.equal(prefix[0]!.accounts[1]!.address, ring(3), "A4: the current-point tag 77 stays in the root tx");
+  assert.ok(prefix[1]!.accounts.slice(8).some((a) => a.address === ring(3)), "A4: ...and feeds tag 65 after it");
   for (const t of split.refreshTransactions) assert.ok(!t.instructions.some((i) => i.data[0] === 65));
 }
 
@@ -111,6 +122,8 @@ const SYSVAR_IX = "Sysvar1nstructions1111111111111111111111111";
   components = [1, 9]; conversion = true;
   const group = await builder(target);
   assert.equal(group.updates.length, 2);
+  assert.deepEqual(group.updates.map((u) => u.instructions.map((i) => i.data[0])), [[77, 83], [77, 83]], "C3: no second converter unit");
+  assert.deepEqual(group.updates.flatMap((u) => u.instructions).filter((i) => i.data[0] === 77).map((i) => i.accounts[1]!.address), [ring(1), ring(9)]);
   assert.deepEqual(group.publish.instructions[0]!.accounts.slice(8).map((a) => a.address).slice(-2),
     [b58(pda("source_config", id(9), [0])), b58(pda("feed_snapshot", id(9)))]);
 }
@@ -157,6 +170,49 @@ const setRing = (f: number, flags: number) => { const r = new Uint8Array(400); r
   components = [2]; const control = await builder(target);
   assert.deepEqual(control.updates.map((u) => u.instructions.map((i) => i.data[0])), [[77], [77, 60]]);
   plannedOrdinary.clear();
+}
+
+// N1224 C2: a reusable converter snapshot keeps the component's single tag 77 and adds no converter unit.
+{
+  components = [2, 9]; conversion = true; plannedOrdinary.add(9); setRing(9, 3); reuseConverter = true;
+  const reusedSnap = new Uint8Array(512); reusedSnap[107] = 2; new DataView(reusedSnap.buffer).setBigUint64(96, 3n, true); new DataView(reusedSnap.buffer).setBigUint64(156, 1n, true);
+  accounts.set(pda("feed_snapshot", id(9)).toBase58(), reusedSnap);
+  accounts.set("SysvarC1ock11111111111111111111111111111111", new Uint8Array(40)); accounts.set(pda("feed_config", id(9)).toBase58(), new Uint8Array(8));
+  const group = await builder(target);
+  assert.deepEqual(group.updates.map((u) => u.instructions.map((i) => i.data[0])), [[77], [77]]);
+  assert.deepEqual(group.updates.map((u) => u.instructions[0]!.accounts[1]!.address), [ring(2), ring(9)]);
+  assert.deepEqual(group.publish.instructions.map((i) => i.data[0]), [65]);
+  assert.deepEqual(group.publish.instructions[0]!.accounts.slice(8).map((a) => a.address),
+    [ring(2), b58(pda("source_config", id(2), [0])), ring(9), b58(pda("source_config", id(9), [0])),
+      b58(pda("source_config", id(9), [0])), b58(pda("feed_snapshot", id(9)))]);
+  reuseConverter = false; accounts.set(pda("feed_snapshot", id(9)).toBase58(), snap);
+  plannedOrdinary.clear();
+}
+
+// N1224 C5: a multi-source converter dedupes only the component rings its unit writes.
+{
+  components = [2, 9]; conversion = true; plannedOrdinary.add(9); converterShape = "multi";
+  const group = await builder(target);
+  assert.deepEqual(group.updates.map((u) => u.instructions.map((i) => i.data[0])), [[77], [77, 77, 60]]);
+  const writes = group.updates.flatMap((u) => u.instructions).filter((i) => i.data[0] === 77).map((i) => i.accounts[1]!.address);
+  assert.deepEqual(writes, [ring(2), ring(9), b58(ringPda(9, 1))], "each ring written once; component 2 untouched");
+  converterShape = "normal"; plannedOrdinary.clear();
+}
+
+// N1224 C7: fail closed.
+{
+  components = [2, 9]; conversion = true; plannedOrdinary.add(9);
+  converterShape = "dup";
+  await assert.rejects(builder(target), /MimirAmbiguousRingWriters/, "C7: duplicate writers in the converter unit");
+  converterShape = "no60";
+  await assert.rejects(builder(target), /MimirAmbiguousRingWriters/, "C7: a converter unit without tag 60 is not alias work");
+  // Same feed, different source ring: not an alias of the component's ring; both writers stay, nothing is deduped.
+  converterShape = "otherSource";
+  const other = await builder(target);
+  assert.deepEqual(other.updates.map((u) => u.instructions.map((i) => i.data[0])), [[77], [77], [77, 60]]);
+  assert.deepEqual(other.updates.flatMap((u) => u.instructions).filter((i) => i.data[0] === 77).map((i) => i.accounts[1]!.address),
+    [ring(2), ring(9), b58(ringPda(9, 1))]);
+  converterShape = "normal"; plannedOrdinary.clear();
 }
 
 mock.restoreAll();
