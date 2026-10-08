@@ -173,6 +173,10 @@ throwsAbi(() => buildMimirFusedCompositeRefreshInstruction({ ...fixed, component
 // post-Seal (rings/modules zero = absent) and post-tag-87 (rings written), then one mutation per embedded field.
 const frozen = (name: string) => fromHex(readFileSync(new URL(`./fixtures/abi1/${name}.hex`, import.meta.url), "utf8"));
 const sealed = frozen("phones-execution-post-seal"), image = frozen("phones-execution-post-tag87");
+const provenance = JSON.parse(readFileSync(new URL("./fixtures/abi1/PROVENANCE.json", import.meta.url), "utf8"));
+const frozenElf = readFileSync(new URL(`./fixtures/abi1/${provenance.elf.file}`, import.meta.url));
+assert.deepEqual([hex(await sha256(Uint8Array.from(frozenElf))), frozenElf.length, provenance.elf.sourceCommit],
+  ["f3d8e5f4a26100b2c54800a560c9174426fa56d7196ef713cb4e4f851f76839e", 1_503_720, "1fdb4970eccb27516d3fd6d83b5588d7074dc052"]);
 assert.equal(hex(await sha256(sealed)), "78548c87153660f8c54ce2fad0c21e0b9e5177e44d8b0fc21b12b986ae659643");
 assert.equal(hex(await sha256(image)), "c8bb293ae2b175804849a5982b85b07a96dcb5db5bb590207482150925a7eb94");
 for (const [state, slot] of [[sealed, 0n], [image, 508_831_055n]] as const) {
