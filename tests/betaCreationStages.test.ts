@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { compositeExecutionImageFromSeal } from "./fixtures/compositeExecutionImage.js";
 import { buildMimirBetaClassicAtomicLiteSnapshotInstruction, buildMimirBetaSampledSnapshotInstruction, buildMimirBetaMixedPointSnapshotInstruction } from "../src/beta/liveAbi.js";
-import { decodeRefreshClassicMixedBoundedSnapshotV1Data } from "../src/instructions.js";
 import fs from "node:fs";
 import { deriveMimirOneCharAllowancePda } from "../src/beta/oneChar.js";
 import { webcrypto } from "node:crypto";
@@ -2614,9 +2613,6 @@ await assert.rejects(() => buildMimirBetaSampledSnapshotInstruction({ ...sampled
 await assert.rejects(() => buildMimirBetaSampledSnapshotInstruction({ ...sampledArgs, readiness: { status: "ready" },
   sources: [{ ...sampledArgs.sources[0]!, adapterType: 7 as never }] }), code("PROGRAM_ABI_MISMATCH"));
 const sampledPublish = await buildMimirBetaSampledSnapshotInstruction({ ...sampledArgs, readiness: { status: "ready" } });
-const sampledDecoded = decodeRefreshClassicMixedBoundedSnapshotV1Data(sampledPublish.data);
-assert.deepEqual(sampledDecoded.proofs, [{ kind: 9 }, { kind: 9 }]);
-assert.equal(sampledDecoded.sourceCount, 2);
 assert.deepEqual(sampledPublish.data.subarray(1, 92), buildMimirBetaClassicAtomicLiteSnapshotInstruction(sampledArgs).data.subarray(1));
 assert.equal(sampledPublish.accounts.length, 4 + 1 + 4 + 6);
 assert.equal(sampledPublish.accounts[4]!.address, "Sysvar1nstructions1111111111111111111111111");

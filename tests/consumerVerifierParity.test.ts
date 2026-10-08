@@ -5,8 +5,7 @@ import { decodeMimirBetaLivePlan } from "../src/beta/liveAbi.js";
 import { mimirBetaHashv } from "../src/beta/abi.js";
 import { buildTestFeedConfigHeader, buildTestSnapshotHeader, buildTestSourcingPlanHeader, defaultTestSnapshotPolicy, TEST_FEED_ID, TEST_PLAN_HASH } from "../src/fixtures.js";
 import { decodeFeedSnapshotHeader, decodeLifecycleFeedConfigHeader, verifyFeedConfigForSnapshot, verifySnapshotHeader } from "../src/codec.js";
-import { createMimirRefreshGroupBuilder, mimirRefreshWarmingRecovery } from "../src/refreshGroup.js";
-import { MimirMixedBoundedWarmingError } from "../src/liveRefresh.js";
+import { createMimirRefreshGroupBuilder } from "../src/refreshGroup.js";
 import { initialMimirSampledReadiness } from "../src/internal/sampledTemporalCore.js";
 
 const dv = (b: Uint8Array) => new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -120,27 +119,6 @@ const verify = (data: Uint8Array, cfg = config(), readerPolicy: MimirConsumerRea
   const generic = verifyMimirPublicationForConsumer({ ...pointArgs, readerPolicy: mixed });
   assert.equal(!generic.ok && "error" in generic && generic.error, "InvalidSnapshotSource");
   console.log("tier cap, mixed reader, interval tests passed");
-}
-
-// Joint warming keeps a blocking quality hold and the quiet deadline.
-{
-  const feedId = new Uint8Array(32).fill(9), cold = initialMimirSampledReadiness();
-  const held = { ...cold, status: "quality-hold" as const, observationsRemaining: 0, spanSecondsRemaining: 0n };
-  const held2 = mimirRefreshWarmingRecovery(new MimirMixedBoundedWarmingError(feedId, [
-    { sourceIndex: 0, committedAnchorUnixTs: null, readyAtUnixTs: null, sampled: held },
-    { sourceIndex: 1, committedAnchorUnixTs: null, readyAtUnixTs: null, sampled: cold }], [], 1000n));
-  assert.equal(held2?.sampled?.status, "quality-hold");
-  const heldReset = mimirRefreshWarmingRecovery(new MimirMixedBoundedWarmingError(feedId, [
-    { sourceIndex: 0, committedAnchorUnixTs: null, readyAtUnixTs: null, sampled: held },
-    { sourceIndex: 1, committedAnchorUnixTs: null, readyAtUnixTs: null, sampled: { ...cold, status: "history-reset-required" as const } }], [], 1000n));
-  assert.equal(heldReset?.sampled?.status, "quality-hold");
-  const almost = { ...cold, status: "warming" as const, acceptedCount: 12, observationsRemaining: 1, spanSeconds: 110n, spanSecondsRemaining: 10n, nextEligibleUnixTs: 1008n };
-  const quiet = mimirRefreshWarmingRecovery(new MimirMixedBoundedWarmingError(feedId, [
-    { sourceIndex: 0, committedAnchorUnixTs: 940n, readyAtUnixTs: 1060n },
-    { sourceIndex: 1, committedAnchorUnixTs: 890n, readyAtUnixTs: 1010n, sampled: almost }], [], 1000n));
-  assert.equal(quiet?.remainingWarmupSeconds, 60n);
-  assert.equal(quiet?.sampled?.spanSecondsRemaining, 60n);
-  console.log("joint warming recovery tests passed");
 }
 
 // Composite (CSP/CFC) verifier mirrors the canonical composite reader, one rejection per predicate.

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { encodeMimirFusedClassicData } from "../src/beta/classicExecution.js";
 import { readFileSync } from "node:fs";
 import {
   createHash,
@@ -10,7 +11,7 @@ import { bytesAddress } from "../src/beta/bytes.js";
 import { sourceAdapterSupportsVersion as betaSourceAdapterSupportsVersion } from "../src/beta/types.js";
 import { ObservationKind, sourceAdapterSupportsVersion as sharedSourceAdapterSupportsVersion } from "../src/constants.js";
 import { findProtocolTreasuryPda, findSourceTemporalPda } from "../src/pda.js";
-import { createWithdrawProtocolTreasuryV1Instruction, encodeWithdrawProtocolTreasuryV1Data, createRefreshClassicAtomicLiteSnapshotV1Instruction, createRefreshClassicMixedBoundedSnapshotV1Instruction } from "../src/instructions.js";
+import { createWithdrawProtocolTreasuryV1Instruction, encodeWithdrawProtocolTreasuryV1Data } from "../src/instructions.js";
 import { REFRESH_SOURCE_RING_V1_TAG, REFRESH_SOURCE_RING_V1_LEN } from "../src/constants.js";
 import { readRaydiumClmmPoolObservationKey, METEORA_DLMM_PROGRAMDATA_ADDRESS, ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX } from "../src/codec.js";
 import { decodeCpmmQuietTemporalModuleV2,  decodeSourceObservationRingV1Header, decodeSourceTemporalModuleV1, SOURCE_RING_DAMM_ONLYB_V1 } from "../src/codec.js";
@@ -41,11 +42,8 @@ import {
   MIMIR_MAINNET_USDT_MINT,
   MIMIR_SOL_MINT,
   isRetryableMimirRevisionDrift,
-  deriveMimirLiveExpectedRevisions,
-  isRetryableMimirLiveRefreshError,
   parseMimirProgramError,
   resolveMimirProgramProfile,
-  withMimirLiveRefreshRetry,
   
   adapterMaskForSourceFamilies,
   
@@ -175,7 +173,6 @@ import {
   
   
   
-  createRefreshFeedTwapFromRingsAndSnapshotInstruction,
   
   
   
@@ -473,8 +470,6 @@ const OLD_DEVNET_COLA_MINT = new PublicKey(
 );
 import {
   
-  createStrongOnlyBRefreshInstruction,
-  decodeRefreshClassicMixedBoundedSnapshotV1Data,
   createVerifySnapshotInstruction,
   
 } from "../src/instructions.js";
@@ -2633,97 +2628,6 @@ assert.equal(parsedMimirRevisionError?.hex, "0x3a");
 assert.equal(parsedMimirRevisionError?.name, "UnexpectedSnapshotRevision");
 assert.equal(parsedMimirRevisionError?.instructionIndex, 1);
 assert.equal(isRetryableMimirRevisionDrift(mimirRevisionError), true);
-assert.deepEqual(
-  deriveMimirLiveExpectedRevisions({
-    twapRevision: 10n,
-    snapshotRevision: 20n,
-    behavior: "advance",
-  }),
-  {
-    expectedPrevTwapRevision: 10n,
-    expectedNewTwapRevision: 11n,
-    expectedPrevSnapshotRevision: 20n,
-    expectedNewSnapshotRevision: 21n,
-  },
-);
-assert.deepEqual(
-  deriveMimirLiveExpectedRevisions({
-    twapRevision: 10n,
-    snapshotRevision: 20n,
-    behavior: "current",
-  }),
-  {
-    expectedPrevTwapRevision: 9n,
-    expectedNewTwapRevision: 10n,
-    expectedPrevSnapshotRevision: 19n,
-    expectedNewSnapshotRevision: 20n,
-  },
-);
-assert.equal(
-  isRetryableMimirLiveRefreshError(mimirRevisionError, {
-    retryableCodes: [58, 59],
-  }),
-  true,
-);
-assert.equal(
-  isRetryableMimirLiveRefreshError(
-    new Error('Transaction failed: {"InstructionError":[6,{"Custom":15}]}'),
-    { retryableMatcherCustomCodes: [15] },
-  ),
-  true,
-);
-assert.equal(
-  isRetryableMimirLiveRefreshError(
-    Object.assign(
-      new Error('Transaction failed: {"InstructionError":[6,{"Custom":56}]}'),
-      {
-        logs: [
-          `Program ${MIMIR_PROGRAM_ID.toBase58()} invoke [1]`,
-          `Program ${MIMIR_PROGRAM_ID.toBase58()} failed: custom program error: 0x38`,
-        ],
-      },
-    ),
-    { retryableMimirHotState: true },
-  ),
-  true,
-);
-{
-  let builds = 0;
-  const sentPlans: number[] = [];
-  const result = await withMimirLiveRefreshRetry({
-    build: async () => {
-      builds += 1;
-      return builds;
-    },
-    send: async (plan) => {
-      sentPlans.push(plan);
-      if (plan === 1) throw mimirRevisionError;
-      return `ok-${plan}`;
-    },
-    policy: { maxAttempts: 2, retryableCodes: [58] },
-  });
-  assert.equal(result, "ok-2");
-  assert.equal(builds, 2);
-  assert.deepEqual(sentPlans, [1, 2]);
-}
-{
-  let builds = 0;
-  await assert.rejects(
-    () =>
-      withMimirLiveRefreshRetry({
-        build: async () => {
-          builds += 1;
-          return builds;
-        },
-        send: async () => {
-          throw new Error("not retryable");
-        },
-        policy: { maxAttempts: 3, retryableCodes: [58] },
-      }),
-    /not retryable/,
-  );
-  assert.equal(builds, 1);
-}
 verifySnapshotHeader(header, defaultTestSnapshotPolicy());
 assert.throws(
   () =>
@@ -4758,167 +4662,14 @@ assert.throws(
   /MissingFeedTwap/,
 );
 
-const fusedRingsSnapshot = createRefreshFeedTwapFromRingsAndSnapshotInstruction({
-  snapshot,
-  feedConfig,
-  registry,
-  sourcingPlan,
-  feedTwap,
-  sourceConfigs: [sourceConfig, sourceConfig1, sourceConfig2, sourceConfig3],
-  sourceRings: [sourceRing, sourceRing1, sourceRing2, sourceRing3],
-  refresh: {
-    twapPolicy: {
-      ...defaultTestRefreshTwapPolicy(),
-      expectedPrevRevision: 1n,
-      expectedNewRevision: 2n,
-    },
-    maxTwapAgeSlots: 5,
-    expectedPrevSnapshotRevision: 1n,
-    expectedNewSnapshotRevision: 2n,
-    sourceCount: 4,
-  },
-});
-const fusedRingsSnapshotInitial = createRefreshFeedTwapFromRingsAndSnapshotInstruction({
-  snapshot,
-  feedConfig,
-  registry,
-  sourcingPlan,
-  feedTwap,
-  sourceConfigs: [sourceConfig, sourceConfig1, sourceConfig2, sourceConfig3],
-  sourceRings: [sourceRing, sourceRing1, sourceRing2, sourceRing3],
-  refresh: {
-    twapPolicy: {
-      ...defaultTestRefreshTwapPolicy(),
-      expectedPrevRevision: 0n,
-      expectedNewRevision: 1n,
-    },
-    maxTwapAgeSlots: 5,
-    expectedPrevSnapshotRevision: 0n,
-    expectedNewSnapshotRevision: 1n,
-    sourceCount: 4,
-  },
-});
-assert.equal(fusedRingsSnapshotInitial.data[0], REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG);
-assert.equal(fusedRingsSnapshotInitial.data.readBigUInt64LE(38), 0n);
-assert.equal(fusedRingsSnapshotInitial.data.readBigUInt64LE(46), 1n);
-assert.equal(fusedRingsSnapshot.data.readBigUInt64LE(38), 1n);
-assert.equal(fusedRingsSnapshot.data.readBigUInt64LE(46), 2n);
-const fusedRingsSnapshotInitialWithExistingSnapshot =
-  createRefreshFeedTwapFromRingsAndSnapshotInstruction({
-    snapshot,
-    feedConfig,
-    registry,
-    sourcingPlan,
-    feedTwap,
-    sourceConfigs: [sourceConfig],
-    sourceRings: [sourceRing],
-    refresh: {
-      twapPolicy: {
-        ...defaultTestRefreshTwapPolicy(),
-        expectedPrevRevision: 0n,
-        expectedNewRevision: 1n,
-      },
-      maxTwapAgeSlots: 5,
-      expectedPrevSnapshotRevision: 1n,
-      expectedNewSnapshotRevision: 2n,
-      sourceCount: 1,
-    },
-  });
-assert.equal(fusedRingsSnapshotInitialWithExistingSnapshot.data[0], 60);
-assert.equal(fusedRingsSnapshotInitialWithExistingSnapshot.data.length, 73);
-assert.equal(
-  fusedRingsSnapshotInitialWithExistingSnapshot.data.readBigUInt64LE(38),
-  0n,
-);
-assert.equal(
-  fusedRingsSnapshotInitialWithExistingSnapshot.data.readBigUInt64LE(46),
-  1n,
-);
-assert.equal(
-  fusedRingsSnapshotInitialWithExistingSnapshot.data.readBigUInt64LE(56),
-  1n,
-);
-assert.equal(
-  fusedRingsSnapshotInitialWithExistingSnapshot.data.readBigUInt64LE(64),
-  2n,
-);
-assert.equal(fusedRingsSnapshotInitialWithExistingSnapshot.data[72], 1);
-for (const [expectedPrevRevision, expectedNewRevision] of [[0n, 2n], [1n, 1n]]) {
-  assert.throws(
-    () => createRefreshFeedTwapFromRingsAndSnapshotInstruction({
-      snapshot,
-      feedConfig,
-      registry,
-      sourcingPlan,
-      feedTwap,
-      sourceConfigs: [sourceConfig],
-      sourceRings: [sourceRing],
-      refresh: {
-        twapPolicy: {
-          ...defaultTestRefreshTwapPolicy(),
-          expectedPrevRevision,
-          expectedNewRevision,
-        },
-        maxTwapAgeSlots: 5,
-        expectedPrevSnapshotRevision: 0n,
-        expectedNewSnapshotRevision: 1n,
-        sourceCount: 1,
-      },
-    }),
-  );
-}
-assert.equal(
-  fusedRingsSnapshot.data.length,
-  1 + REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_LEN,
-);
-assert.equal(fusedRingsSnapshot.data[0], REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG);
-assert.equal(fusedRingsSnapshot.keys.length, 13);
-assert.equal(fusedRingsSnapshot.keys[0].pubkey.equals(snapshot), true);
-assert.equal(fusedRingsSnapshot.keys[0].isWritable, true);
-assert.equal(fusedRingsSnapshot.keys[4].pubkey.equals(feedTwap), true);
-assert.equal(fusedRingsSnapshot.keys[4].isWritable, true);
-assert.equal(fusedRingsSnapshot.keys[5].pubkey.equals(sourceConfig), true);
-assert.equal(fusedRingsSnapshot.keys[9].pubkey.equals(sourceRing), true);
-assert.throws(
-  () =>
-    createRefreshFeedTwapFromRingsAndSnapshotInstruction({
-      snapshot,
-      feedConfig,
-      registry,
-      sourcingPlan,
-      feedTwap,
-      sourceConfigs: [sourceConfig],
-      sourceRings: [sourceRing, sourceRing1],
-      refresh: {
-        twapPolicy: defaultTestRefreshTwapPolicy(),
-        maxTwapAgeSlots: 5,
-        expectedPrevSnapshotRevision: 1n,
-        expectedNewSnapshotRevision: 2n,
-        sourceCount: 1,
-      },
-    }),
-  /InvalidRefreshFeedTwapFromRingsAndSnapshotAccounts/,
-);
-assert.throws(
-  () =>
-    createRefreshFeedTwapFromRingsAndSnapshotInstruction({
-      snapshot,
-      feedConfig,
-      registry,
-      sourcingPlan,
-      feedTwap,
-      sourceConfigs: Array.from({ length: 17 }, () => sourceConfig),
-      sourceRings: Array.from({ length: 17 }, () => sourceRing),
-      refresh: {
-        twapPolicy: defaultTestRefreshTwapPolicy(),
-        maxTwapAgeSlots: 5,
-        expectedPrevSnapshotRevision: 1n,
-        expectedNewSnapshotRevision: 2n,
-        sourceCount: 17,
-      },
-    }),
-  /InvalidRefreshFeedTwapFromRingsAndSnapshotAccounts|InvalidRefreshFeedTwapFromRingsAndSnapshotArgs/,
-);
+const tag89PreRead = (programId: PublicKey) => new TransactionInstruction({ programId, keys: [
+  { pubkey: findFeedSnapshotPda(TEST_FEED_ID, programId)[0], isSigner: false, isWritable: true },
+  { pubkey: findOracleRegistryPda(0, programId)[0], isSigner: false, isWritable: false },
+  { pubkey: PublicKey.findProgramAddressSync([Buffer.from("classic_execution"), TEST_FEED_ID], programId)[0], isSigner: false, isWritable: true },
+], data: Buffer.from(encodeMimirFusedClassicData({ feedId: TEST_FEED_ID, declaredMaxSnapshotAge: 5, previousSnapshotRevision: 1n,
+  nextSnapshotRevision: 2n, componentCount: 1, sourceSetRevision: 1n, planHash: new Uint8Array(32), converterSourceCount: 0,
+  feedConfigRevision: 1n, ringNewestSlots: [0n] })) });
+const fusedRingsSnapshot = tag89PreRead(MIMIR_PROGRAM_ID);
 assert.throws(
   () => findSourceConfigPda(TEST_FEED_ID, 64),
   /InvalidSourceIndex/,
@@ -6183,31 +5934,7 @@ const alternateSourcingPlan = findSourcingPlanPda(
   header.sourcingPlanVersion,
   alternateConsumerProgramId,
 )[0];
-const alternateFusedRingsSnapshot =
-  createRefreshFeedTwapFromRingsAndSnapshotInstruction({
-    snapshot: alternateSnapshot,
-    feedConfig: alternateFeedConfig,
-    registry: alternateRegistry,
-    sourcingPlan: alternateSourcingPlan,
-    feedTwap: alternateFeedTwap,
-    sourceConfigs: [sourceConfig, sourceConfig2, sourceConfig3, sourceConfig4],
-    sourceRings: [sourceRing, sourceRing2, sourceRing3, sourceRing4],
-    refresh: {
-      twapPolicy: {
-        expectedFeedId: TEST_FEED_ID,
-        twapVersion: TEST_TWAP_VERSION,
-        maxObservationAgeSlots: 64,
-        minSourceCount: 4,
-        expectedPrevRevision: 1n,
-        expectedNewRevision: 2n,
-      },
-      maxTwapAgeSlots: 64,
-      expectedPrevSnapshotRevision: 1n,
-      expectedNewSnapshotRevision: 2n,
-      sourceCount: 4,
-    },
-    programId: alternateConsumerProgramId,
-  });
+const alternateFusedRingsSnapshot = tag89PreRead(alternateConsumerProgramId);
 const alternateDirectReadConsumerInstruction = new TransactionInstruction({
   programId: consumerProgram,
   keys: [

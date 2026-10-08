@@ -29,6 +29,7 @@ import {
   SOURCE_RING_V1_HEADER_LEN,
   SOURCING_PLAN_HEADER_LEN,
 } from "./constants.js";
+import { MIMIR_FUSED_CLASSIC_TAG } from "./beta/classicExecution.js";
 import {
   freshCanonicalAuthority,
   freshPublicKey,
@@ -51,12 +52,7 @@ import {
   findSourcingPlanPda,
 } from "./pda.js";
 import {
-  createRefreshClassicAtomicLiteSnapshotV1Instruction,
-  createRefreshClassicMixedBoundedSnapshotV1Instruction,
-  createRefreshSourceRingV1Instruction,
-  createStrongOnlyBRefreshInstruction,
   createVerifySnapshotInstruction,
-  decodeRefreshClassicMixedBoundedSnapshotV1Data,
   mixedExecutionNativeTag77Positions,
 } from "./instructions.js";
 import {
@@ -97,8 +93,6 @@ const {
   SYSTEM_PROGRAM_ID,
 } = freshCanonicalAuthority(PublicKey);
 const SYSVAR_INSTRUCTIONS_ID = new PublicKey("Sysvar1nstructions1111111111111111111111111");
-const REFRESH_CLASSIC_ATOMIC_LITE_SNAPSHOT_TAG = 82;
-const REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG = 83;
 import type {
   FeedConfigHeader,
   FeedSnapshotHeader,
@@ -557,167 +551,6 @@ function assertExactBundleMeta(
 }
 
 
-export function verifyMimirMonoPoolRefreshReadBundle(
-  args: VerifyMimirMonoPoolRefreshReadBundleArgs,
-): VerifiedMimirMonoPoolRefreshReadBundle {
-  const fail = () => { throw new Error("InvalidMimirMonoPoolRefreshReadBundle"); };
-  const programId = capturePublicKey(args.programId);
-  const payer = capturePublicKey(args.expected.payer);
-  const feedId = captureExactBytes(args.expected.feedId, 32);
-  const twapVersion = args.expected.twapVersion;
-  const simulationContextSlot = args.expected.simulationContextSlot;
-  assertNativeBundle(Number.isInteger(twapVersion) && twapVersion >= 0 && twapVersion <= 0xffff);
-  assertNativeBundle(typeof simulationContextSlot === "bigint" && simulationContextSlot >= 0n);
-  const captureAccount = (account: { owner: PublicKey; data: Uint8Array }, length: number) => ({
-    owner: capturePublicKey(account.owner), data: captureExactBytes(account.data, length),
-  });
-  const sourceAccount = captureAccount(args.expected.sourceConfig, SOURCE_CONFIG_HEADER_LEN);
-  const adapterType = sourceAccount.data[49];
-  const adapterVersion = new DataView(sourceAccount.data.buffer, sourceAccount.data.byteOffset)
-    .getUint16(SOURCE_OFFSETS.adapterVersion, true);
-  assertNativeBundle(adapterType === SourceAdapterType.RaydiumClmm || adapterType === SourceAdapterType.RaydiumCpmm ||
-    adapterType === SourceAdapterType.MeteoraDlmm);
-  const rawTag77Keys = args.instructions[0]?.keys;
-  assertNativeBundle(Array.isArray(rawTag77Keys));
-  const tag77KeyCount = adapterType === SourceAdapterType.RaydiumCpmm ? 12
-    : adapterType === SourceAdapterType.RaydiumClmm
-      ? adapterVersion === 0 ? 15 : adapterVersion === 1 ? 16 : -1
-      : rawTag77Keys.length;
-  assertNativeBundle(adapterType === SourceAdapterType.RaydiumClmm
-    ? tag77KeyCount === rawTag77Keys.length
-    : adapterType === SourceAdapterType.RaydiumCpmm ||
-      (adapterType === SourceAdapterType.MeteoraDlmm &&
-        (adapterVersion === 0 ? tag77KeyCount === 14 || tag77KeyCount === 16
-          : adapterVersion === 1 && (tag77KeyCount === 15 || tag77KeyCount === 17))));
-  const tag77 = captureBundleInstruction(args.instructions[0], tag77KeyCount, 1 + REFRESH_SOURCE_RING_V1_LEN);
-  const tag60 = captureBundleInstruction(args.instructions[1], 7, 1 + REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_LEN);
-  assertNativeBundle(args.expected.sourceSetSiblings.length === 3 && args.expected.accountsSiblings.length === 3);
-  const expectedSiblings = [...args.expected.sourceSetSiblings, ...args.expected.accountsSiblings]
-    .map((value) => captureExactBytes(value, 32));
-  const inputAccounts = args.expected.accounts;
-  const accounts = {
-    feedSnapshot: capturePublicKey(inputAccounts.feedSnapshot), feedConfig: capturePublicKey(inputAccounts.feedConfig),
-    registry: capturePublicKey(inputAccounts.registry), sourcingPlan: capturePublicKey(inputAccounts.sourcingPlan),
-    feedTwap: capturePublicKey(inputAccounts.feedTwap), sourceConfig: capturePublicKey(inputAccounts.sourceConfig),
-    sourceRing: capturePublicKey(inputAccounts.sourceRing), baseVault: capturePublicKey(inputAccounts.baseVault),
-    quoteVault: capturePublicKey(inputAccounts.quoteVault), poolOrMarket: capturePublicKey(inputAccounts.poolOrMarket),
-    ...(inputAccounts.ammConfig === undefined ? {} : { ammConfig: capturePublicKey(inputAccounts.ammConfig) }),
-    observationState: capturePublicKey(inputAccounts.observationState),
-    ...(inputAccounts.dlmmBinArrays === undefined ? {} : {
-      dlmmBinArrays: inputAccounts.dlmmBinArrays.map(capturePublicKey),
-    }),
-  };
-  const previous = {
-    snapshot: captureAccount(args.expected.previous.snapshot, FEED_SNAPSHOT_MIN_HEADER_LEN),
-    twap: captureAccount(args.expected.previous.twap, FEED_TWAP_HEADER_LEN),
-    sourceRing: captureAccount(args.expected.previous.sourceRing, SOURCE_RING_V1_HEADER_LEN),
-  };
-  const post = {
-    snapshot: captureAccount(args.expected.post.snapshot, FEED_SNAPSHOT_MIN_HEADER_LEN),
-    twap: captureAccount(args.expected.post.twap, FEED_TWAP_HEADER_LEN),
-    sourceRing: captureAccount(args.expected.post.sourceRing, SOURCE_RING_V1_HEADER_LEN),
-  };
-  const feedConfigData = args.expected.feedConfig.data;
-  assertNativeBundle(feedConfigData instanceof Uint8Array);
-  const feedConfigLength = feedConfigData.length;
-  assertNativeBundle(feedConfigLength === FEED_CONFIG_HEADER_LEN || feedConfigLength === 352);
-  const feedConfigAccount = { owner: capturePublicKey(args.expected.feedConfig.owner), data: captureExactBytes(feedConfigData, feedConfigLength) };
-  const planAccount = captureAccount(args.expected.sourcingPlan, SOURCING_PLAN_HEADER_LEN);
-  const registryAccount = captureAccount(args.expected.registry, ORACLE_REGISTRY_HEADER_LEN);
-  const pool = captureAccount(args.expected.pool,
-    adapterType === SourceAdapterType.RaydiumCpmm ? RAYDIUM_CPMM_POOL_STATE_LEN
-      : adapterType === SourceAdapterType.RaydiumClmm ? RAYDIUM_CLMM_POOL_STATE_LEN : 904);
-  const observation = { owner: capturePublicKey(args.expected.observation.owner), data: captureBytes(args.expected.observation.data) };
-  const clockData = captureExactBytes(args.expected.clock.data, 40);
-  // Caller-owned graph capture ends here.
-  try {
-    const sourceIndex = tag77.data[33]!;
-    const ringVersion = new DataView(tag77.data.buffer, tag77.data.byteOffset).getUint16(34, true);
-    const plan = decodeSourcingPlanHeader(planAccount.data);
-    const source = decodeSourceConfigHeader(sourceAccount.data);
-    const expectedFeed = findFeedConfigPda(feedId, programId);
-    const expectedTwap = findFeedTwapPda(feedId, twapVersion, programId);
-    const expectedPlan = findSourcingPlanPda(feedId, plan.planId, plan.planVersion, programId);
-    const nativeProgram = new PublicKey(source.programId); const poolAddress = new PublicKey(source.poolOrMarket);
-    const dlmmProgram = new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
-    const portableAddress = (key: PublicKey) => key.toBase58() as Address;
-    const portablePda = ([key, bump]: [PublicKey, number]) => [portableAddress(key), bump] as const;
-    const portableToken2022Account = (value: { address: PublicKey; owner: PublicKey; executable: boolean; data: Uint8Array }) => {
-      assertNativeBundle(typeof value.executable === "boolean");
-      return { address: portableAddress(capturePublicKey(value.address)), owner: portableAddress(capturePublicKey(value.owner)),
-        executable: value.executable, data: captureBytes(value.data) };
-    };
-    const expectedObservation = adapterType === SourceAdapterType.RaydiumClmm
-      ? portableAddress(new PublicKey(pool.data.subarray(201, 233)))
-      : portablePda(adapterType === SourceAdapterType.RaydiumCpmm
-        ? findRaydiumCpmmObservationStatePda(poolAddress, nativeProgram)
-        : findMeteoraDlmmObservationStatePda(poolAddress));
-    const inputBins = accounts.dlmmBinArrays;
-    if (adapterType === SourceAdapterType.MeteoraDlmm && inputBins?.length !== 1 && inputBins?.length !== 3) fail();
-    const activeIndex = adapterType === SourceAdapterType.MeteoraDlmm
-      ? Math.floor(new DataView(pool.data.buffer, pool.data.byteOffset).getInt32(76, true) / 70) : 0;
-    const binIndexes = adapterType === SourceAdapterType.MeteoraDlmm
-      ? (inputBins!.length === 1 ? [activeIndex] : [activeIndex - 1, activeIndex, activeIndex + 1]) : [];
-    const expectedBinPdas = binIndexes.map(index => {
-      const encoded = Buffer.alloc(8); encoded.writeBigInt64LE(BigInt(index));
-      return PublicKey.findProgramAddressSync([Buffer.from("bin_array"), poolAddress.toBuffer(), encoded], dlmmProgram);
-    });
-    const expectedClmmTickPdas = adapterType === SourceAdapterType.RaydiumClmm ? (() => {
-      const poolView = new DataView(pool.data.buffer, pool.data.byteOffset);
-      const tick = poolView.getInt32(269, true); const spacing = poolView.getUint16(235, true);
-      if (spacing === 0 || tick < -443_636 || tick > 443_636) fail();
-      const span = spacing * 60; const active = Math.floor(tick / span) * span;
-      return [active - span, active, active + span].map(start => {
-        const encoded = Buffer.alloc(4); encoded.writeInt32BE(start);
-        return PublicKey.findProgramAddressSync([Buffer.from("tick_array"), poolAddress.toBuffer(), encoded],
-          new PublicKey(RAYDIUM_CLMM_MAINNET_PROGRAM_ID));
-      });
-    })() : [];
-
-    const portableAccount = (value: { owner: PublicKey; data: Uint8Array }) => ({ owner: portableAddress(value.owner), data: value.data });
-    const portableState = (value: typeof previous) => ({
-      snapshot: portableAccount(value.snapshot), twap: portableAccount(value.twap), sourceRing: portableAccount(value.sourceRing),
-    });
-    const portableInstruction = (value: TransactionInstruction): MimirBetaInstruction => ({
-      programAddress: portableAddress(value.programId), data: value.data,
-      accounts: value.keys.map(meta => ({ address: portableAddress(meta.pubkey), isSigner: meta.isSigner, isWritable: meta.isWritable })),
-    });
-    const result = verifyMimirMonoPoolRefreshCore({
-      programId: portableAddress(programId), payer: portableAddress(payer), feedId, twapVersion, simulationContextSlot,
-      tag77: portableInstruction(tag77), tag60: portableInstruction(tag60), expectedSiblings,
-      accounts: { feedSnapshot: portableAddress(accounts.feedSnapshot), feedConfig: portableAddress(accounts.feedConfig),
-        registry: portableAddress(accounts.registry), sourcingPlan: portableAddress(accounts.sourcingPlan),
-        feedTwap: portableAddress(accounts.feedTwap), sourceConfig: portableAddress(accounts.sourceConfig),
-        sourceRing: portableAddress(accounts.sourceRing), baseVault: portableAddress(accounts.baseVault),
-        quoteVault: portableAddress(accounts.quoteVault), poolOrMarket: portableAddress(accounts.poolOrMarket),
-        observationState: portableAddress(accounts.observationState),
-        ...(accounts.ammConfig ? { ammConfig: portableAddress(accounts.ammConfig) } : {}),
-        ...(accounts.dlmmBinArrays ? { dlmmBinArrays: accounts.dlmmBinArrays.map(portableAddress) } : {}) },
-      previous: portableState(previous), post: portableState(post), feedConfigAccount: portableAccount(feedConfigAccount),
-      planAccount: portableAccount(planAccount), sourceAccount: portableAccount(sourceAccount), registryAccount: portableAccount(registryAccount),
-      pool: portableAccount(pool), observation: portableAccount(observation), clockData,
-      ...(args.expected.token2022MintAccount === undefined ? {} : {
-        token2022MintAccount: portableToken2022Account(args.expected.token2022MintAccount),
-      }),
-      ...(args.expected.token2022SelectedVaultAccount === undefined ? {} : {
-        token2022SelectedVaultAccount: portableToken2022Account(args.expected.token2022SelectedVaultAccount),
-      }),
-      pdas: {
-        snapshot: portablePda(findFeedSnapshotPda(feedId, programId)),
-        feed: portablePda(expectedFeed), registry: portablePda(findOracleRegistryPda(0, programId)),
-        twap: portablePda(expectedTwap), plan: portablePda(expectedPlan),
-        source: portablePda(findSourceConfigPda(feedId, sourceIndex, programId)),
-        ring: portablePda(findSourceRingPda(feedId, sourceIndex, ringVersion, programId)),
-        observation: expectedObservation,
-        ...(expectedClmmTickPdas.length ? { clmmTickArrays: expectedClmmTickPdas.map(portablePda) } : {}),
-        ...(expectedBinPdas.length ? { dlmmBinArrays: expectedBinPdas.map(portablePda) } : {}),
-      },
-    });
-    return { ...result, sourceRing: new PublicKey(result.sourceRing),
-      poolOrMarket: new PublicKey(result.poolOrMarket), observationState: new PublicKey(result.observationState) };
-  } catch { return fail(); }
-}
-
 function verifiedOracleAccounts(
   accounts: MimirVerifiedConsumerAccounts,
 ): PublicKey[] {
@@ -820,381 +653,38 @@ function assertMimirInstruction(
   }
 }
 
+/** The only classic producer is the immediately preceding tag-89 publish (`new=previous+1`) over the canonical snapshot/execution pair. */
+function tryDerive(derive: () => PublicKey): PublicKey | null {
+  try { return derive(); } catch { return null; }
+}
+
+function assertClassicProducer(instruction: TransactionInstruction, snapshot: PublicKey, programId: PublicKey): void {
+  assertMimirInstruction(instruction, programId);
+  const d = instruction.data; const w = (d[51] ?? 0) + (d[92] ?? 0);
+  const feedId = d.subarray(1, 33);
+  const view = new DataView(d.buffer, d.byteOffset, d.byteLength);
+  if (d[0] !== MIMIR_FUSED_CLASSIC_TAG || d.length < 104 || d.length !== 104 + 8 * w || instruction.keys.length < 3 ||
+      view.getBigUint64(43, true) !== view.getBigUint64(35, true) + 1n ||
+      !tryDerive(() => findFeedSnapshotPda(feedId, programId)[0])?.equals(snapshot) ||
+      !tryDerive(() => findOracleRegistryPda(0, programId)[0])?.equals(instruction.keys[1]!.pubkey) ||
+      !tryDerive(() => PublicKey.findProgramAddressSync([Buffer.from("classic_execution"), feedId], programId)[0])?.equals(instruction.keys[2]!.pubkey) ||
+      instruction.keys.some((meta, index) => meta.isSigner || meta.isWritable !== (index === 0 || index === 2))) {
+    throw new Error("InvalidMimirAtomicRefreshInstruction");
+  }
+  assertInstructionMeta(instruction, 0, snapshot, true);
+}
+
 function assertSnapshotAtomicPreReadInstructions(
   preReadInstructions: readonly TransactionInstruction[],
   args: MimirVerifiedConsumerAccounts,
   programId: PublicKey,
 ): void {
-  if (preReadInstructions.length === 0) {
-    throw new Error("MissingMimirAtomicRefreshInstruction");
-  }
-  for (const instruction of preReadInstructions) {
-    assertMimirInstruction(instruction, programId);
-  }
-  if (preReadInstructions.length === 1) {
-    const instruction = preReadInstructions[0]!;
-    if (
-      instruction.data[0] !== REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG ||
-      instruction.data.length !== 1 + REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_LEN
-    ) {
-      throw new Error("InvalidMimirAtomicRefreshInstruction");
-    }
-    assertInstructionMeta(instruction, 0, args.snapshot, true);
-    assertInstructionMeta(instruction, 1, args.feedConfig, false);
-    assertInstructionMeta(instruction, 2, args.registry, false);
-    assertInstructionMeta(instruction, 3, args.sourcingPlan, false);
-    assertInstructionMeta(instruction, 4, args.feedTwap, true);
-    return;
-  }
-  const lastInstruction = preReadInstructions[preReadInstructions.length - 1]!;
-  if (
-    lastInstruction.data[0] === REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG &&
-    lastInstruction.data.length === 1 + REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_LEN
-  ) {
-    assertInstructionMeta(lastInstruction, 0, args.snapshot, true);
-    assertInstructionMeta(lastInstruction, 1, args.feedConfig, false);
-    assertInstructionMeta(lastInstruction, 2, args.registry, false);
-    assertInstructionMeta(lastInstruction, 3, args.sourcingPlan, false);
-    assertInstructionMeta(lastInstruction, 4, args.feedTwap, true);
-    const sourceCount = lastInstruction.data[1 + REFRESH_TWAP_POLICY_LEN + 18];
-    if (
-      sourceCount == null ||
-      sourceCount === 0 ||
-      lastInstruction.keys.length < 5 + sourceCount * 2
-    ) {
-      throw new Error("InvalidMimirAtomicRefreshInstruction");
-    }
-    const sourceConfigStart = 5;
-    const sourceRingStart = sourceConfigStart + sourceCount;
-    const validSourceConfigs = new Set<string>();
-    const validSourceRings = new Set<string>();
-    for (let index = 0; index < sourceCount; index += 1) {
-      const sourceConfigMeta = lastInstruction.keys[sourceConfigStart + index];
-      const sourceRingMeta = lastInstruction.keys[sourceRingStart + index];
-      if (
-        sourceConfigMeta == null ||
-        sourceRingMeta == null ||
-        sourceConfigMeta.isSigner ||
-        sourceConfigMeta.isWritable ||
-        sourceRingMeta.isSigner ||
-        sourceRingMeta.isWritable
-      ) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      validSourceConfigs.add(sourceConfigMeta.pubkey.toBase58());
-      validSourceRings.add(sourceRingMeta.pubkey.toBase58());
-    }
-    for (const instruction of preReadInstructions.slice(0, -1)) {
-      const tag = instruction.data[0];
-      const lengthOk =
-        tag === REFRESH_SOURCE_RING_V1_TAG &&
-        instruction.data.length === 1 + REFRESH_SOURCE_RING_V1_LEN;
-      if (!lengthOk || instruction.keys.length < 9) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      const payerMeta = instruction.keys[0];
-      const sourceRingMeta = instruction.keys[1];
-      const sourceConfigMeta = instruction.keys[2];
-      const systemProgramMeta = instruction.keys[instruction.keys.length - 1];
-      if (
-        payerMeta == null ||
-        !payerMeta.isSigner ||
-        !payerMeta.isWritable ||
-        sourceRingMeta == null ||
-        !sourceRingMeta.isWritable ||
-        sourceRingMeta.isSigner ||
-        !validSourceRings.has(sourceRingMeta.pubkey.toBase58()) ||
-        sourceConfigMeta == null ||
-        sourceConfigMeta.isSigner ||
-        sourceConfigMeta.isWritable ||
-        !validSourceConfigs.has(sourceConfigMeta.pubkey.toBase58()) ||
-        systemProgramMeta == null ||
-        !systemProgramMeta.pubkey.equals(SYSTEM_PROGRAM_ID) ||
-        systemProgramMeta.isSigner ||
-        systemProgramMeta.isWritable
-      ) {
-        throw new Error("InvalidMimirAtomicRefreshInstruction");
-      }
-      assertInstructionMeta(instruction, 3, args.feedConfig, false);
-      assertInstructionMeta(instruction, 4, args.sourcingPlan, false);
-    }
-    return;
-  }
-  throw new Error("InvalidMimirAtomicRefreshInstruction");
+  if (preReadInstructions.length !== 1) throw new Error(preReadInstructions.length ? "InvalidMimirAtomicRefreshInstruction" : "MissingMimirAtomicRefreshInstruction");
+  assertClassicProducer(preReadInstructions[0]!, args.snapshot, programId);
 }
 
 const ORCA_WHIRLPOOL_PROGRAM_ID = new PublicKey("whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc");
 const ORCA_WHIRLPOOL_PROGRAMDATA_ID = new PublicKey("CtXfPzz36dH5Ws4UYKZvrQ1Xqzn42ecDW6y8NKuiN8nD");
-
-function isStrictMixedBoundedData(data: Uint8Array): boolean {
-  try {
-    decodeRefreshClassicMixedBoundedSnapshotV1Data(data);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-type ConverterTag77Candidate = Readonly<{
-  adapterType: number;
-  adapterVersion: number;
-  temporalModuleVersion?: number;
-  adapterAccounts?: number;
-}>;
-
-const NATIVE_AND_QUIET_TAG77_CANDIDATES: Readonly<Record<number, readonly ConverterTag77Candidate[]>> = {
-  1: [{ adapterType: 1, adapterVersion: 0 }, { adapterType: 1, adapterVersion: 1 }],
-  2: [{ adapterType: 2, adapterVersion: 0 }],
-  3: [{ adapterType: 3, adapterVersion: 0 }, { adapterType: 3, adapterVersion: 1 }],
-  4: [{ adapterType: 7, adapterVersion: 0, temporalModuleVersion: 1 }],
-  5: [{ adapterType: 2, adapterVersion: 0, temporalModuleVersion: 2 }],
-  6: [{ adapterType: 7, adapterVersion: 0, temporalModuleVersion: 3 }],
-  7: [{ adapterType: 0, adapterVersion: 0, adapterAccounts: 7 }],
-  9: [{ adapterType: 4, adapterVersion: 0 }, { adapterType: 6, adapterVersion: 0 }],
-  10: [{ adapterType: 4, adapterVersion: 0 }, { adapterType: 6, adapterVersion: 0 }],
-};
-const CONVERTER_TAG77_CANDIDATES: Readonly<Record<number, readonly ConverterTag77Candidate[]>> = {
-  ...NATIVE_AND_QUIET_TAG77_CANDIDATES,
-  0: [
-    ...[0, 1, 2, 3, 4, 6, 7].flatMap((adapterType) =>
-      [0, 1].map((adapterVersion) => ({ adapterType, adapterVersion }))),
-    ...NATIVE_AND_QUIET_TAG77_CANDIDATES[4]!,
-    ...NATIVE_AND_QUIET_TAG77_CANDIDATES[6]!,
-    ...NATIVE_AND_QUIET_TAG77_CANDIDATES[5]!,
-  ],
-};
-type ConverterSourceShape = Readonly<{
-  sourceConfig: PublicKey;
-  sourceRing: PublicKey;
-  sourceIndex: number;
-  quiet?: Readonly<{ temporalModule: PublicKey; sourceProgram: PublicKey; sourceProgramData: PublicKey }>;
-  executionNative?: Readonly<{ adapterVersion: number; accounts: readonly PublicKey[] }>;
-}>;
-
-function sameInstructionShape(
-  actual: TransactionInstruction,
-  expected: TransactionInstruction,
-  promotable: ReadonlySet<number> = new Set(),
-): boolean {
-  return (
-    actual.programId.equals(expected.programId) &&
-    sameBytes(actual.data, expected.data) &&
-    actual.keys.length === expected.keys.length &&
-    actual.keys.every((meta, index) => {
-      const want = expected.keys[index]!;
-      return (
-        meta.pubkey.equals(want.pubkey) &&
-        meta.isSigner === want.isSigner &&
-        (meta.isWritable === want.isWritable || (promotable.has(index) && meta.isWritable))
-      );
-    })
-  );
-}
-
-function decodeRefreshSourceRingV1(data: Uint8Array) {
-  const bytes = Buffer.from(data);
-  const sibling = (index: number) => bytes.subarray(94 + index * 32, 126 + index * 32);
-  return {
-    refresh: {
-      feedId: bytes.subarray(1, 33),
-      sourceIndex: bytes[33]!,
-      ringVersion: bytes.readUInt16LE(34),
-      minSlotGap: bytes.readUInt16LE(36),
-      expectedSourceConfigRevision: bytes.readBigUInt64LE(38),
-      expectedSourceSetRevision: bytes.readBigUInt64LE(46),
-      expectedPrevNewestSlot: bytes.readBigUInt64LE(54),
-      expectedPlanHash: bytes.subarray(62, 94),
-    },
-    membershipProof: {
-      sourceSetSiblings: [0, 1, 2].map(sibling),
-      accountsSiblings: [3, 4, 5].map(sibling),
-    },
-  };
-}
-
-function decodePublicationHeader(data: Uint8Array) {
-  const bytes = Buffer.from(data);
-  return {
-    feedId: bytes.subarray(1, 33),
-    maxObservationAgeSlots: bytes.readUInt16LE(33),
-    expectedPrevSnapshotRevision: bytes.readBigUInt64LE(35),
-    expectedNewSnapshotRevision: bytes.readBigUInt64LE(43),
-    sourceCount: bytes[51]!,
-    expectedSourceSetRevision: bytes.readBigUInt64LE(52),
-    expectedPlanHash: bytes.subarray(60, 92),
-  };
-}
-
-function tryDerive(derive: () => PublicKey): PublicKey | null {
-  try {
-    return derive();
-  } catch {
-    return null;
-  }
-}
-
-function tryBuild(build: () => TransactionInstruction): TransactionInstruction | null {
-  try {
-    return build();
-  } catch {
-    return null;
-  }
-}
-
-function rebuildConverterTag77(
-  refresh: TransactionInstruction,
-  proof: MimirMixedBoundedProofV1 | undefined,
-  sourcingPlan: PublicKey,
-  programId: PublicKey,
-): ConverterSourceShape | null {
-  const keys = refresh.keys.map((meta) => meta.pubkey);
-  const decoded = decodeRefreshSourceRingV1(refresh.data);
-  const feedConfig = tryDerive(() => findFeedConfigPda(decoded.refresh.feedId, programId)[0]);
-  const sourceConfig = tryDerive(() => findSourceConfigPda(decoded.refresh.feedId, decoded.refresh.sourceIndex, programId)[0]);
-  const sourceRing = tryDerive(
-    () => findSourceRingPda(decoded.refresh.feedId, decoded.refresh.sourceIndex, decoded.refresh.ringVersion, programId)[0],
-  );
-  const mainnetPlan = programId.equals(freshPublicKey("MIMIR", PublicKey))
-    ? tryDerive(() => findSourcingPlanPda(decoded.refresh.feedId, 0, 0, programId)[0])
-    : sourcingPlan;
-  if (
-    feedConfig == null ||
-    sourceConfig == null ||
-    sourceRing == null ||
-    mainnetPlan == null ||
-    !keys[2]?.equals(sourceConfig) ||
-    !keys[1]?.equals(sourceRing) ||
-    !sourcingPlan.equals(mainnetPlan)
-  ) {
-    return null;
-  }
-  const kind = proof?.kind ?? 0;
-  const executionOpening = proof != null && "openingMode" in proof && proof.openingMode === "execution";
-  const oraclePubkey = proof != null && "oraclePubkey" in proof ? proof.oraclePubkey : null;
-  for (const candidate of CONVERTER_TAG77_CANDIDATES[kind] ?? []) {
-    const nativePositions =
-      kind >= 1 && kind <= 3
-        ? mixedExecutionNativeTag77Positions(kind, candidate.adapterVersion, keys.length)
-        : null;
-    if (
-      (kind >= 1 && kind <= 3 && nativePositions == null) ||
-      (oraclePubkey != null && !sameBytes(keys[nativePositions![1]!]!.toBytes(), oraclePubkey))
-    ) {
-      continue;
-    }
-    const moduleVersion = candidate.temporalModuleVersion;
-    const sampled = candidate.adapterType === 4 || candidate.adapterType === 6;
-    const adapterCount = keys.length - 7 - (moduleVersion != null || sampled ? 3 : 0);
-    if (candidate.adapterAccounts != null && candidate.adapterAccounts !== adapterCount) continue;
-    const temporalStart = moduleVersion === 2 ? 7 + adapterCount : 6 + adapterCount;
-    const sourceTemporalRoles =
-      moduleVersion == null
-        ? undefined
-        : {
-            module: findSourceTemporalPda(decoded.refresh.feedId, decoded.refresh.sourceIndex, moduleVersion, programId)[0],
-            sourceProgram: keys[temporalStart + 1]!,
-            sourceProgramData: keys[temporalStart + 2]!,
-          };
-    const expected =
-      adapterCount >= 0 &&
-      tryBuild(() =>
-        createRefreshSourceRingV1Instruction({
-          payer: keys[0]!,
-          sourceRing: keys[1]!,
-          sourceConfig: keys[2]!,
-          feedConfig,
-          sourcingPlan,
-          registry: findOracleRegistryPda(0, programId)[0],
-          adapterType: candidate.adapterType,
-          adapterVersion: candidate.adapterVersion,
-          adapterAccounts: keys.slice(6, 6 + adapterCount),
-          sourceTemporalRoles,
-          ...decoded,
-          programId,
-        }),
-      );
-    if (!expected || !sameInstructionShape(refresh, expected)) continue;
-    const temporal = expected.keys.findIndex((meta, index) => index > 1 && meta.isWritable);
-    return {
-      sourceConfig: keys[2]!,
-      sourceRing: keys[1]!,
-      sourceIndex: decoded.refresh.sourceIndex,
-      quiet:
-        kind === 7
-          ? { temporalModule: keys[8]!, sourceProgram: ORCA_WHIRLPOOL_PROGRAM_ID, sourceProgramData: ORCA_WHIRLPOOL_PROGRAMDATA_ID }
-          : kind >= 4 && temporal > 0
-            ? { temporalModule: keys[temporal]!, sourceProgram: keys[temporal + 1]!, sourceProgramData: keys[temporal + 2]! }
-            : undefined,
-      executionNative:
-        executionOpening && nativePositions != null
-          ? { adapterVersion: candidate.adapterVersion, accounts: nativePositions.map((position) => keys[position]!) }
-          : undefined,
-    };
-  }
-  return null;
-}
-
-/**
- * Rebuilds each converter tag-77 prefix and the tag-82/83 publication with the SDK's canonical
- * builders from parameters carried by the bundle, then requires exact program id, data, key order
- * and signer/writable flags; tag-83 quiet modules other than the kind-7 Whirlpool may be promoted
- * to writable. Snapshot, feed-config, source-config, registry and source-temporal PDAs are derived
- * from wire feed ids, source rings from the wire feed id, source index and ring version, and on the
- * mainnet program the sourcing plan is the plan-0/version-0 PDA; prefix sourcing plans are bound to
- * publication key 3. Sourcing-plan identities on other programs and adapter-account identities that
- * depend on on-chain state (for example SourceConfig-bound pool vaults) are enforced on-chain, not here.
- */
-function converterPublicationMatchesBuilders(
-  publication: TransactionInstruction,
-  sourceRefreshes: readonly TransactionInstruction[],
-  programId: PublicKey,
-): boolean {
-  const mixed = publication.data[0] === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG;
-  const decoded = mixed ? decodeRefreshClassicMixedBoundedSnapshotV1Data(publication.data) : null;
-  const sources: ConverterSourceShape[] = [];
-  for (const [index, refresh] of sourceRefreshes.entries()) {
-    const source = rebuildConverterTag77(refresh, decoded?.proofs[index], publication.keys[3]!.pubkey, programId);
-    if (source == null) return false;
-    sources.push(source);
-  }
-  const feedId = publication.data.subarray(1, 33);
-  const snapshot = tryDerive(() => findFeedSnapshotPda(feedId, programId)[0]);
-  const feedConfig = tryDerive(() => findFeedConfigPda(feedId, programId)[0]);
-  if (snapshot == null || feedConfig == null) return false;
-  const accounts = {
-    snapshot,
-    feedConfig,
-    registry: findOracleRegistryPda(0, programId)[0],
-    sourcingPlan: publication.keys[3]!.pubkey,
-    programId,
-  };
-  if (decoded != null) {
-    const expected = tryBuild(() =>
-      createRefreshClassicMixedBoundedSnapshotV1Instruction({ ...accounts, sources, refresh: decoded }),
-    );
-    const pairsEnd = 5 + sources.length * 2;
-    const promotable = new Set<number>();
-    let quietOffset = pairsEnd;
-    for (const [index, source] of sources.entries()) {
-      if (source.quiet == null) continue;
-      if (decoded.proofs[index]!.kind !== 7) promotable.add(quietOffset);
-      quietOffset += 3;
-    }
-    return expected != null && sameInstructionShape(publication, expected, promotable);
-  }
-  const refresh = decodePublicationHeader(publication.data);
-  const lite = tryBuild(() =>
-    createRefreshClassicAtomicLiteSnapshotV1Instruction({ ...accounts, sources, refresh }),
-  );
-  const strong =
-    sources.length === 1
-      ? tryBuild(() => createStrongOnlyBRefreshInstruction({ ...accounts, ...sources[0]!, refresh }))
-      : null;
-  return (
-    (lite != null && sameInstructionShape(publication, lite)) ||
-    (strong != null && sameInstructionShape(publication, strong))
-  );
-}
 
 function assertCompositeAtomicPreReadInstructions(
   preReadInstructions: readonly TransactionInstruction[],
@@ -1207,15 +697,11 @@ function assertCompositeAtomicPreReadInstructions(
   for (const instruction of preReadInstructions) {
     assertMimirInstruction(instruction, programId);
   }
+  if (preReadInstructions.length > 2) throw new Error("InvalidMimirAtomicRefreshInstruction");
   for (const instruction of preReadInstructions.slice(0, -1)) {
-    const tag = instruction.data[0];
-    if (
-      !(tag === REFRESH_SOURCE_RING_V1_TAG && instruction.data.length === 1 + REFRESH_SOURCE_RING_V1_LEN) &&
-      !(tag === REFRESH_CLASSIC_ATOMIC_LITE_SNAPSHOT_TAG && instruction.data.length === 92) &&
-      !(tag === REFRESH_CLASSIC_MIXED_BOUNDED_SNAPSHOT_TAG && isStrictMixedBoundedData(instruction.data))
-    ) {
-      throw new Error("InvalidMimirAtomicRefreshInstruction");
-    }
+    const snapshot = tryDerive(() => findFeedSnapshotPda(instruction.data.subarray(1, 33), programId)[0]);
+    if (!snapshot) throw new Error("InvalidMimirAtomicRefreshInstruction");
+    assertClassicProducer(instruction, snapshot, programId);
   }
   const instruction = preReadInstructions[preReadInstructions.length - 1]!;
   const componentCount = instruction.data[57] ?? 0;

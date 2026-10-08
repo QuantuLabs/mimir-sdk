@@ -8,8 +8,6 @@ import {
 } from "../src/frontier.js";
 import { validateDegradedSnapshot } from "../src/liveness.js";
 import { decodeFeedSnapshotHeader } from "../src/internal/nativeMonoRefreshCore.js";
-import { buildStrongOnlyBPublicationInstructions } from "../src/instructions.js";
-import { findOnlyBWitnessPda, findSourceTemporalPda } from "../src/pda.js";
 
 type Vector = { name: string; expect: string; source: number; status: number; stored_eligibility_gate: string; sha256: string;
   snapshot_hex: string; witness_hex?: string; snapshot_address?: string; pub_digest?: string };
@@ -37,19 +35,7 @@ const s5 = hex(vectors.find(v => v.name === "pos_src5_solua_like_0x81_0x82")!.sn
 assert.equal(decodeFeedSnapshotHeader(s5).twapShortEndSlot, 0n);
 assert.throws(() => decodeFeedSnapshotHeader(hex(vectors.find(v => v.name === "neg_f1_reserved_187")!.snapshot_hex)), MimirFrontierError);
 
-const feedId = new Uint8Array(32).fill(7);
 const pk = (n: number) => new PublicKey(new Uint8Array(32).fill(n));
-const refresh = { feedId, maxObservationAgeSlots: 150, expectedPrevSnapshotRevision: 1n, expectedNewSnapshotRevision: 2n, sourceCount: 1,
-  expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32).fill(9) };
-const tag82 = { snapshot: pk(1), feedConfig: pk(2), registry: pk(3), sourcingPlan: pk(4), sourceConfig: pk(5), sourceRing: pk(6), sourceIndex: 2, refresh };
-const strong = buildStrongOnlyBPublicationInstructions({ payer: pk(8), tag77: undefined as never, tag82, witnessExists: true })[1]!;
-assert.equal(strong.keys.length, 8);
-assert.ok(strong.keys[6]!.pubkey.equals(findSourceTemporalPda(feedId, 2, 1)[0]) && !strong.keys[6]!.isWritable);
-assert.ok(strong.keys[7]!.pubkey.equals(findOnlyBWitnessPda(feedId)[0]) && strong.keys[7]!.isWritable && !strong.keys[7]!.isSigner);
-const cold = buildStrongOnlyBPublicationInstructions({ payer: pk(8), tag77: strong, tag82, witnessExists: false });
-assert.deepEqual([cold.length, cold[0]!.data[0], cold[0]!.data.length], [3, 85, 33]);
-assert.deepEqual(cold[0]!.keys.map(k => [k.isSigner, k.isWritable]), [[true, true], [false, true], [false, false], [false, false]]);
-
 const meta = (n: number, isSigner = false, isWritable = false) => ({ pubkey: pk(n), isSigner, isWritable });
 const ring = new Uint8Array(544); ring[60] = 3; ring[64] = 100;
 const d77 = new Uint8Array(286); d77[36] = 3; d77[54] = 100;
@@ -175,126 +161,3 @@ assert.ok(admitOnlyB(o1, wit, { maxAge: 150, maxSourceAge: 10n }, o1Slot, o1Unix
 assert.ok(!admitOnlyB(o1, Uint8Array.from(wit, (x, i) => (i === 130 ? 1 : x)), { maxAge: 150, maxSourceAge: 10n }, o1Slot, o1Unix));
 console.log(`frontier vectors ${vectors.length}, equivalence ${JSON.stringify(stats)}`);
 
-{
-  const { decodeLifecycleFeedConfigHeader, decodeSourcingPlanHeader, decodeSourceConfigHeader } = await import("../src/codec.js");
-  const { decodeMimirBrowserSourceRingV1 } = await import("../src/internal/nativeMonoRefreshCore.js");
-  const { projectMimirMixedBoundedV1 } = await import("../src/internal/mixedBoundedCore.js");
-  const { decodeRefreshClassicMixedBoundedSnapshotV1Data } = await import("../src/instructions.js");
-  const { predictF1Block, frontierBindTag, frontierPublisherOk } = await import("../src/frontier.js");
-  for (const [name, eligible] of [["four_family_all_interval_control", 1], ["sampled_classic_certified_rings", 0],
-    ["NEG_pump_sampled9_generation_authority_tag", 0], ["NEG_pump_sampled9_generation_empty_authority", 0]] as const) {
-    const f = JSON.parse(readFileSync(new URL(`./fixtures/frontier/gelig/${name}.json`, import.meta.url), "utf8"));
-    const accounts = new Map<string, any>([...f.pre_accounts, ...f.post_accounts].map((x: any) => [x.address, { ...x, data: hex(x.dataHex) }]));
-    const ix = f.instructions.at(-1), wire = decodeRefreshClassicMixedBoundedSnapshotV1Data(hex(ix.dataHex));
-    const at = (i: number) => accounts.get(ix.keys[i].address);
-    const shell = (x: any) => ({ ...x, address: new PublicKey(x.address), owner: new PublicKey(x.owner) });
-    let tail = 5 + 2 * wire.sourceCount;
-    const sources = wire.proofs.map((proof: any, i: number) => {
-      const quiet = [4, 5, 6, 7, 9, 10].includes(proof.kind) ? { module: shell(at(tail)), sourceProgram: shell(at(tail + 1)), sourceProgramData: shell(at(tail + 2)) } : undefined;
-      if (quiet) tail += 3;
-      return { config: decodeSourceConfigHeader(at(5 + 2 * i).data), ring: decodeMimirBrowserSourceRingV1(at(6 + 2 * i).data),
-        sourceConfig: new PublicKey(at(5 + 2 * i).address), proof, ...(quiet ? { quiet } : {}) };
-    });
-    const clock = { slot: BigInt(f.slot), unixTs: BigInt(f.now) };
-    const projected = projectMimirMixedBoundedV1({ feed: decodeLifecycleFeedConfigHeader(at(1).data), plan: decodeSourcingPlanHeader(at(3).data),
-      programId: new PublicKey(ix.programId), clock, maxObservationAgeSlots: wire.maxObservationAgeSlots, sources });
-    const supports = new Map(projected.declaredSupports.map(s => [s.sourceIndex, s]));
-    const shape = (i: any) => ({ data: hex(i.dataHex), keys: i.keys.map((k: any) => ({ pubkey: new PublicKey(k.address), isSigner: k.isSigner, isWritable: k.isWritable })) });
-    const snapshot = hex(f.snapshot_hex);
-    const predicted = predictF1Block({
-      rows: sources.map((s: any, i: number) => ({ kind: s.proof.kind, sourceConfigData: at(5 + 2 * i).data, ringData: at(6 + 2 * i).data,
-        ...([4, 5, 6, 9].includes(s.proof.kind) ? { moduleData: s.quiet.module.data } : {}),
-        ...(s.proof.kind === 9 ? { programData: s.quiet.sourceProgramData.data } : {}),
-        window: supports.has(i) ? [supports.get(i)!.startUnixTs, supports.get(i)!.endUnixTs] as const : [0n, 0n] as const })),
-      mask: projected.selectedSourceIndices.reduce((m, i) => m | 1n << BigInt(sources[i]!.config.sourceIndex), 0n),
-      spotSlot: Buffer.from(snapshot).readBigUInt64LE(140), clockSlot: clock.slot, now: clock.unixTs,
-      bindTag: frontierBindTag(at(1).data, at(3).data), wireAge: wire.maxObservationAgeSlots, sampled: projected.sampledDepthFloorNative !== null,
-      grammarOk: sources.map(() => true), publisherOk: frontierPublisherOk(shape(f.compiled_instructions.at(-1)), sources.map((s: any) => s.proof.kind)) });
-    assert.equal(predicted.block[30], eligible, name);
-    assert.deepEqual(predicted.block, snapshot.subarray(156, 188), name);
-    assert.equal(predicted.floor, BigInt(f.frontier.floor_native), name);
-  }
-}
-
-{
-  const { frontierWireKind, encodeF1Block } = await import("../src/frontier.js");
-  const { decodeRefreshClassicMixedBoundedSnapshotV1Data } = await import("../src/instructions.js");
-  const f = JSON.parse(readFileSync(new URL("./fixtures/frontier/gelig/four_family_all_interval_control.json", import.meta.url), "utf8"));
-  const data = hex(f.instructions.at(-1).dataHex), wire = decodeRefreshClassicMixedBoundedSnapshotV1Data(data);
-  assert.deepEqual(wire.proofs.map(frontierWireKind), wire.proofs.map((p: any) => p.kind));
-  assert.equal(frontierWireKind({ kind: 1, openingMode: "execution" }), 0x81);
-  assert.equal(frontierWireKind({ kind: 3, openingMode: "execution" }), 0x83);
-  assert.equal(frontierWireKind({ kind: 1, openingMode: "conditioned" }), 1);
-  const facts = { support: [0, 0] as const, bindTag: new Uint8Array(8), wireAge: 1, slotLag: 0, quietBps: 0, timeLag: 0, band: 0, close: 0, eligible: true };
-  assert.equal(encodeF1Block({ ...facts, kinds: [frontierWireKind({ kind: 1, openingMode: "execution" }), 5] })[25], 0x5b);
-}
-
-{
-  // Real program execution-mode cohort: Colada sim-1 post-images from ELF 4f45b47a, F1 bytes untouched (see fixtures/colada-exec-kind/LINEAGE.md).
-  const { gunzipSync } = await import("node:zlib");
-  const { buildMimirExistingFeedLiveRefreshEnvelope, resolveMimirProgramProfile } = await import("../src/publicApi.js");
-  const { decodeLifecycleFeedConfigHeader, decodeSourceConfigHeader, decodeSourcingPlanHeader } = await import("../src/codec.js");
-  const { decodeRefreshClassicMixedBoundedSnapshotV1Data } = await import("../src/instructions.js");
-  const { decodeMimirBrowserSourceRingV1, extractRaydiumClmmNativeTwapObservationSample, readRaydiumClmmPoolCurrentTick } = await import("../src/internal/nativeMonoRefreshCore.js");
-  const { projectMimirMixedBoundedV1 } = await import("../src/internal/mixedBoundedCore.js");
-  const { predictF1Block, frontierBindTag, frontierWireKind, frontierPublisherOk } = await import("../src/frontier.js");
-  const gz = readFileSync(new URL("./fixtures/colada-exec-kind/sim-1.json.gz", import.meta.url));
-  assert.equal(createHash("sha256").update(gz).digest("hex"), "6d445dc8cd30bdf97972a1dc24455203b699c4d76a5a79970113764ad0c9f488");
-  const f = JSON.parse(gunzipSync(gz).toString("utf8")), CLOCK = "SysvarC1ock11111111111111111111111111111111";
-  const clock = (slot: number) => { const d = Buffer.alloc(40); d.writeBigUInt64LE(BigInt(slot), 0); d.writeBigInt64LE(BigInt(f.unix), 32);
-    return { data: [d.toString("base64")], owner: "Sysvar1111111111111111111111111111111111111", lamports: 1, executable: false }; };
-  const pre = (k: string) => k === CLOCK ? clock(f.slot - 1) : f.pre[k] ?? null, post = (k: string) => k === CLOCK ? clock(f.slot) : f.post[k] ?? f.pre[k] ?? null;
-  const web3 = (a: any) => a && { owner: new PublicKey(a.owner), executable: a.executable, lamports: a.lamports, data: Buffer.from(a.data[0], "base64"), rentEpoch: 0 };
-  const connection = { getAccountInfo: async (k: PublicKey) => web3(pre(k.toBase58())), getMultipleAccountsInfo: async (ks: PublicKey[]) => ks.map(k => web3(pre(k.toBase58()))),
-    getMultipleAccountsInfoAndContext: async (ks: PublicKey[], c: any) => { const after = c?.minContextSlot === f.slot;
-      return { context: { slot: after ? f.slot : f.slot - 1 }, value: ks.map(k => web3((after ? post : pre)(k.toBase58()))) }; },
-    getAccountInfoAndContext: async (k: PublicKey) => ({ context: { slot: f.slot - 1 }, value: web3(pre(k.toBase58())) }),
-    getSlot: async () => f.slot - 1, getBlockTime: async () => f.unix,
-    getLatestBlockhash: async () => ({ blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1e9 }),
-    _rpcRequest: async (_m: string, a: any[]) => ({ result: { context: { slot: f.slot }, value: { err: null, logs: [], unitsConsumed: 300000,
-      accounts: a[1].accounts.addresses.map((k: string) => { const v = post(k); return v && { ...v, data: [v.data[0], "base64"], rentEpoch: 0 }; }) } } }) };
-  const ix = f.instructions.at(-1), at = (i: number) => ({ ...web3(post(ix.keys[i].address)), address: new PublicKey(ix.keys[i].address) });
-  const envelope = await buildMimirExistingFeedLiveRefreshEnvelope({ connection: connection as any,
-    profile: resolveMimirProgramProfile({ cluster: "localnet", programId: new PublicKey(ix.programId) }), payer: new PublicKey(f.payer),
-    feeds: [{ feedId: decodeLifecycleFeedConfigHeader(at(1).data).feedId, proofRequirement: "mixed-bounded-v1", nativeOpeningMode: "execution" }] });
-  assert.equal(Buffer.from(envelope.plans[0]!.instructions.at(-1)!.data).toString("hex"), ix.dataHex);
-  const snapshot = at(0).data, wire = decodeRefreshClassicMixedBoundedSnapshotV1Data(hex(ix.dataHex));
-  assert.deepEqual(wire.proofs.map(frontierWireKind), [0x81, 5]);
-  // Local copy of the planner's F1 comparison, parameterized by the caller's kind mapping.
-  const clockState = { slot: BigInt(f.slot), unixTs: BigInt(f.unix) };
-  let quietTail = 5 + 2 * wire.sourceCount, executionTail = quietTail + 3 * wire.proofs.filter(p => p.kind >= 4).length;
-  const sources = wire.proofs.map((proof, index) => {
-    const config = decodeSourceConfigHeader(at(5 + 2 * index).data);
-    const quiet = proof.kind >= 4 ? { module: at(quietTail), sourceProgram: at(quietTail + 1), sourceProgramData: at(quietTail + 2) } : undefined;
-    if (quiet) quietTail += 3;
-    let executionOpening: any;
-    if ("openingMode" in proof && proof.openingMode === "execution") {
-      const pool = at(executionTail++), observationKey = ix.keys[executionTail].address, observation = at(executionTail++);
-      const s = extractRaydiumClmmNativeTwapObservationSample({ observationState: observation.data, expectedPoolState: config.poolOrMarket,
-        currentTick: readRaydiumClmmPoolCurrentTick(pool.data), nowTimestamp: clockState.unixTs });
-      executionOpening = { kind: 1, oraclePubkey: new PublicKey(observationKey).toBytes(), latestIndex: s.latestIndex, oldTimestamp: s.oldTimestamp,
-        oldCumulative: s.oldCumulativeTick, latestTimestamp: s.latestTimestamp, latestCumulative: s.latestCumulativeTick, currentTick: s.currentTick };
-    }
-    return { config, ring: decodeMimirBrowserSourceRingV1(at(6 + 2 * index).data), sourceConfig: new PublicKey(ix.keys[5 + 2 * index].address), proof,
-      ...(quiet ? { quiet } : {}), ...(executionOpening ? { executionOpening } : {}) };
-  });
-  const projected = projectMimirMixedBoundedV1({ feed: decodeLifecycleFeedConfigHeader(at(1).data), plan: decodeSourcingPlanHeader(at(3).data),
-    programId: new PublicKey(ix.programId), clock: clockState, maxObservationAgeSlots: wire.maxObservationAgeSlots, sources: sources as any });
-  const supports = new Map(projected.declaredSupports.map(s => [s.sourceIndex, s]));
-  const shape = (i: any) => ({ data: hex(i.dataHex), keys: i.keys.map((k: any) => ({ pubkey: new PublicKey(k.address), isSigner: k.isSigner, isWritable: k.isWritable })) });
-  const predict = (kindOf: (proof: (typeof wire.proofs)[number]) => number) => predictF1Block({
-    rows: sources.map((s, i) => ({ kind: kindOf(s.proof), sourceConfigData: at(5 + 2 * i).data, ringData: at(6 + 2 * i).data,
-      ...([4, 5, 6, 9].includes(s.proof.kind) ? { moduleData: s.quiet!.module.data } : {}),
-      window: supports.has(i) ? [supports.get(i)!.startUnixTs, supports.get(i)!.endUnixTs] as const : [0n, 0n] as const })),
-    mask: projected.selectedSourceIndices.reduce((m, i) => m | 1n << BigInt(sources[i]!.config.sourceIndex), 0n),
-    spotSlot: Buffer.from(snapshot).readBigUInt64LE(140), clockSlot: clockState.slot, now: clockState.unixTs, bindTag: frontierBindTag(at(1).data, at(3).data),
-    wireAge: wire.maxObservationAgeSlots, sampled: projected.sampledDepthFloorNative !== null,
-    grammarOk: sources.map((s, i) => frontierPrefixGrammarOk(shape(f.instructions[i]), at(6 + 2 * i).data, false, s.proof.kind)),
-    publisherOk: frontierPublisherOk(shape(ix), sources.map(s => s.proof.kind)) }).block;
-  const programF1 = [...snapshot.subarray(156, 188)];
-  assert.equal(snapshot[181], 0x5b);
-  assert.deepEqual([...predict(frontierWireKind)], programF1);
-  const bare = [...predict(proof => proof.kind)];
-  assert.deepEqual(bare.flatMap((x, i) => x === programF1[i] ? [] : [156 + i]), [181]);
-  assert.equal(bare[25], 0x51);
-}

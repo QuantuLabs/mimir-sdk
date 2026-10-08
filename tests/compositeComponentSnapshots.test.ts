@@ -40,15 +40,17 @@ const tag77 = (feed: number, source = 0) => ({ programAddress: b58(program), dat
       .map((k) => ({ address: b58(k), isSigner: false, isWritable: false })),
     ...ext(feed, widthOf[feed]!).map((address) => ({ address, isSigner: false, isWritable: false })),
     { address: b58(SystemProgram.programId), isSigner: false, isWritable: false }] });
-const liveUrl = new URL("../src/liveRefresh.ts", import.meta.url), live = await import(liveUrl.href);
-mock.module(liveUrl.href, { namedExports: { ...live,
-  buildMimirExistingSourceSpotRefreshInstructions: async (a: { feedId: Uint8Array }) => { builds.push(a.feedId[0]!); return [tag77(a.feedId[0]!)]; },
-  buildMimirExistingFeedLiveRefreshEnvelope: async (a: { feeds: { feedId: Uint8Array }[] }) => {
-    const feed = a.feeds[0]!.feedId[0]!; builds.push(feed);
-    const ix = (i: ReturnType<typeof tag77>) => ({ programId: program, data: Buffer.from(i.data),
-      keys: i.accounts.map((m) => ({ pubkey: new PublicKey(m.address), isSigner: m.isSigner, isWritable: m.isWritable })) });
-    return { plans: [{ instructions: [ComputeBudgetProgram.setComputeUnitLimit({ units: 250_000 }), ix(tag77(feed)),
-      { programId: program, keys: [{ pubkey: pda("feed_snapshot", id(feed)), isSigner: false, isWritable: true }], data: Buffer.alloc(400, 83) }] }] };
+const rowsUrl = new URL("../src/existingFeedRows.ts", import.meta.url), rowsModule = await import(rowsUrl.href);
+mock.module(rowsUrl.href, { namedExports: { ...rowsModule,
+  buildMimirExistingFeedFusedRows: async (a: { feedId: Uint8Array; role: string }) => {
+    const feed = a.feedId[0]!; builds.push(feed);
+    const role = a.role === "component" ? "component" : "converter";
+    const externalWidth = role === "component" && feed === 1 ? 4 : widthOf[feed]!;
+    return [{ recipe: deriveMimirFusedRecipe({ role, adapterType: adapterOf[feed]!, adapterVersion: 0, externalWidth, minSlotGap: 1, accountsBindingVersion: 1 }),
+      witness: { feedId: id(feed), sourceIndex: 0, ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n,
+        expectedPlanHash: new Uint8Array(32), sourceSetSiblings: [0, 1, 2].map(() => new Uint8Array(32)), accountsSiblings: [0, 1, 2].map(() => new Uint8Array(32)) },
+      externals: ext(feed, externalWidth), sourceConfig: b58(pda("source_config", id(feed), [0])), feedConfig: b58(pda("feed_config", id(feed))),
+      sourcingPlan: b58(pda("sourcing_plan", id(feed))) }];
   } } });
 const { createMimirRefreshGroupBuilder } = await import("../src/refreshGroup.js");
 
@@ -120,10 +122,10 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   accounts.set(executionKey, executionImage([clmm], [], 1, pda("other", id(1))));
   await assert.rejects(builder(target), /CompositeExecutionNotReady/);
   accounts.set(executionKey, executionImage([{ ...clmm, externalWidth: 8, mode: 2 }], []));
-  await assert.rejects(builder(target), /CompositeExecutionDefinitionMismatch/);
+  await assert.rejects(builder(target), /ExecutionDefinitionMismatch/);
   components = [1, 2]; conversion = true;
   accounts.set(executionKey, executionImage([component, clmm], []));
-  await assert.rejects(builder(target), /CompositeExecutionNotReady|CompositeExecutionDefinitionMismatch/);
+  await assert.rejects(builder(target), /CompositeExecutionNotReady|ExecutionDefinitionMismatch/);
 }
 
 // Existing-CFC cutover initializer: the same complete tag-88 closure, from the live definitions; refuses an existing execution PDA.

@@ -9,7 +9,6 @@ import {
   SourceAdapterType,
   SPL_TOKEN_PROGRAM_ID,
   SPL_TOKEN_2022_PROGRAM_ID,
-  createRefreshFeedTwapFromRingsAndSnapshotInstruction,
   findFeedConfigPda,
   findFeedSnapshotPda,
   findFeedTwapPda,
@@ -80,42 +79,6 @@ const refreshTwapPolicy = {
   expectedNewRevision: 11n,
 };
 
-assertInstruction(
-  "Mimir tag60 fused rings+snapshot",
-  createRefreshFeedTwapFromRingsAndSnapshotInstruction({
-    programId,
-    snapshot,
-    feedConfig,
-    registry,
-    sourcingPlan,
-    feedTwap,
-    sourceConfigs: [sourceConfig0, sourceConfig1],
-    sourceRings: [sourceRing0, sourceRing1],
-    refresh: {
-      twapPolicy: refreshTwapPolicy,
-      maxTwapAgeSlots: 20,
-      expectedPrevSnapshotRevision: 5n,
-      expectedNewSnapshotRevision: 6n,
-      sourceCount: 2,
-    },
-  }),
-  {
-    programId,
-    tag: REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG,
-    length: 1 + REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_LEN,
-    metas: [
-      meta(snapshot, false, true),
-      meta(feedConfig, false, false),
-      meta(registry, false, false),
-      meta(sourcingPlan, false, false),
-      meta(feedTwap, false, true),
-      meta(sourceConfig0, false, false),
-      meta(sourceConfig1, false, false),
-      meta(sourceRing0, false, false),
-      meta(sourceRing1, false, false),
-    ],
-  },
-);
 
 const hashSource = {
   feedId: bytes(140),

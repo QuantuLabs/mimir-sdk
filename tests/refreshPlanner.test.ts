@@ -14,7 +14,6 @@ import {
 } from "../src/beta/refreshPlanner.js";
 import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
 import type { MimirBetaInstruction } from "../src/beta/types.js";
-import { selectMimirClassicProofRequirement } from "../src/refreshGroup.js";
 
 const key = (): Address => address(PublicKey.unique().toBase58());
 const program = key();
@@ -142,33 +141,6 @@ await rejects(plan({ updates: [], publish: unit([ix(60, [])]), check }, consumer
 
 // Foreign program instructions are refused.
 await rejects(plan({ updates: [], publish: unit([{ ...ix(60, []), programAddress: key() }]), check }, consumer([])), "PROGRAM_ABI_MISMATCH");
-
-// Proof requirement selection (parity with the app's publish-price.ts).
-const facts = { snapshotRevision: 5n, snapshotSource: 1, adapters: [1, 2], ringFlags: [0, 0], cpmmQuiet: false };
-assert.equal(selectMimirClassicProofRequirement(facts), "mixed-bounded-v1");
-assert.equal(selectMimirClassicProofRequirement({ ...facts, adapters: [7], ringFlags: [0] }), "damm-onlyb-interval-v1");
-for (const cpmmQuiet of [true, false]) assert.equal(selectMimirClassicProofRequirement({ ...facts, adapters: [2], ringFlags: [0], cpmmQuiet }), "mixed-bounded-v1");
-assert.equal(selectMimirClassicProofRequirement({ ...facts, adapters: [1], ringFlags: [0] }), undefined);
-assert.equal(selectMimirClassicProofRequirement({ ...facts, adapters: [4, 6], ringFlags: [0, 0] }), undefined);
-assert.equal(selectMimirClassicProofRequirement({ ...facts, snapshotRevision: 0n, snapshotSource: 0, adapters: [0], ringFlags: [0] }), "mixed-bounded-v1");
-const expected: Record<number, readonly [unknown, unknown, unknown]> = {
-  0: ["mixed-bounded-v1", "mixed-bounded-v1", "mixed-bounded-v1"], 1: [undefined, undefined, "mixed-bounded-v1"],
-  2: ["mixed-bounded-v1", "mixed-bounded-v1", "mixed-bounded-v1"], 3: [undefined, undefined, "mixed-bounded-v1"],
-  4: ["mixed-bounded-v1", "mixed-bounded-v1", "mixed-bounded-v1"], 6: ["mixed-bounded-v1", "mixed-bounded-v1", "mixed-bounded-v1"],
-  7: ["damm-onlyb-interval-v1", "damm-onlyb-interval-v1", "mixed-bounded-v1"],
-};
-for (const [adapter, [created, first, mixed]] of Object.entries(expected)) {
-  const one = { ...facts, adapters: [Number(adapter)], ringFlags: [0] };
-  assert.equal(selectMimirClassicProofRequirement({ ...one, snapshotRevision: 0n, snapshotSource: 0 }), created, `${adapter} rev0`);
-  assert.equal(selectMimirClassicProofRequirement({ ...one, snapshotRevision: 1n }), first, `${adapter} rev1 src1`);
-  for (const src of [5, 6, 7]) assert.equal(selectMimirClassicProofRequirement({ ...one, snapshotSource: src }), mixed, `${adapter} src${src}`);
-}
-assert.equal(selectMimirClassicProofRequirement({ ...facts, snapshotRevision: 0n, snapshotSource: 0, adapters: [0, 4], ringFlags: [0, 0] }), "mixed-bounded-v1");
-assert.equal(selectMimirClassicProofRequirement({ ...facts, adapters: [0, 2], ringFlags: [0, 4] }), "mixed-bounded-v1");
-assert.throws(() => selectMimirClassicProofRequirement({ ...facts, adapters: [5], ringFlags: [0] }), /MimirUnknownPublicationFamily/);
-assert.throws(() => selectMimirClassicProofRequirement({ ...facts, adapters: [0, 7], ringFlags: [0, 0] }), /MimirUnknownPublicationFamily/);
-assert.throws(() => selectMimirClassicProofRequirement({ ...facts, snapshotRevision: 0n, snapshotSource: 1, adapters: [0], ringFlags: [0] }), /MimirUnknownPublicationFamily/);
-assert.throws(() => selectMimirClassicProofRequirement({ ...facts, snapshotSource: 9 }));
 
 console.log("refreshPlanner tests passed");
 
@@ -354,69 +326,11 @@ console.log("refreshPlanner tests passed");
   assert.deepEqual([big.reason, big.evidence.instructionIndex, big.evidence.tag, big.evidence.customCode], ["stale-source-activity", 0, 87, 15]);
   assert.equal((await assess(composite, rpc({ InstructionError: [2n, "ComputationalBudgetExceeded"] }))).state, "needs-full-refresh");
 
-  // A mixedDegraded plan is never a full refresh: warming → spaced refreshes, a condition stamp → not-ready.
-  const { mimirRefreshWarmingRecovery } = await import("../src/refreshGroup.js");
-  const { TransactionInstruction } = await import("@solana/web3.js");
-  const refreshIx = new TransactionInstruction({ programId: new PublicKey(program), keys: [], data: Buffer.from([77]) });
-  const degraded = (warming: object[]) => ({ semantics: "mixedDegraded", feedId, instructions: [refreshIx, refreshIx],
-    instructionRoles: ["source-ring-refresh", "mixed-degraded-snapshot"], liveBeforeBuild: { clockUnixTs: 1000n },
-    degraded: { liveness: { publicationUnix: 1000n } }, warming });
-  const throwing = (plan: object) => Object.assign(async () => { throw plan; }, { warmingRecovery: mimirRefreshWarmingRecovery });
-  const assessThrow = (plan: object) => assessMimirRefresh({ programId: program, payer, target: { kind: "classic", feedConfig: key() },
-    consumer: consumer(keys(2)), buildRefreshGroup: throwing(plan) });
-  assert.equal((await assessThrow(degraded([{ sourceIndex: 0, committedAnchorUnixTs: 990n, readyAtUnixTs: 1100n }]))).state, "needs-spaced-refreshes");
-  const stamped = await assessThrow(degraded([]));
-  assert.equal(stamped.state === "not-ready" && stamped.reason, "mixed-degraded");
-
   // A zero-activity CSP is not stale when the consumer bounds activity.
   const zeroAct = csp(); dvSet(zeroAct, 144, 0n);
   assert.equal(verifyMimirPublicationForConsumer({ data: zeroAct, config: ccfg, check: ccheck, clockSlot: 1002n, maxPublicationAgeSlots: 3,
     consumerMaxSourceActivityAgeSlots: 10, programId: program }).ok, true);
   console.log("refreshPlanner readiness tests passed");
-}
-
-// Composite CPMM component: spot-only 77 without the native observation (no flags 7).
-{
-  const { makeBetaCaptureFixture } = await import("./fixtures/betaCaptureFixtures.js");
-  const { decodeMimirBetaCaptureCandidate } = await import("../src/beta/capture.js");
-  const { freshAdapterAccounts } = await import("../src/beta/live.js");
-  const { compositeSpotAdapterAccounts } = await import("../src/liveRefresh.js");
-  const { buildMimirBetaLiveRefreshInstruction } = await import("../src/beta/liveAbi.js");
-  const fixture = await makeBetaCaptureFixture("raydium-cpmm", { seed: 11 });
-  const candidate = await decodeMimirBetaCaptureCandidate(fixture.input);
-  const pool = { creation: fixture.creation, programId: candidate.programId, pool: candidate.pool } as never;
-  const native = await freshAdapterAccounts(pool, new Map(fixture.fixtureAccounts.map((x) => [x.address, x])) as never);
-  const spot = compositeSpotAdapterAccounts(pool, native, false);
-  assert.equal(native.at(-1), fixture.creation.observationState);
-  assert.equal(spot.length, 4); assert.ok(!spot.includes(fixture.creation.observationState!));
-  assert.equal(compositeSpotAdapterAccounts(pool, native, true), native);
-  const feedId = new Uint8Array(32).fill(9);
-  const [registry] = await (await import("../src/beta/abi.js")).deriveMimirBetaPda({ programId: program, seed: "mimir_registry", values: [Uint8Array.of(0, 0)] });
-  const ix77 = await buildMimirBetaLiveRefreshInstruction({ programId: program, payer, sourceRing: key(), sourceConfig: key(), feedConfig: key(), sourcingPlan: key(),
-    registry, adapterType: 2, adapterVersion: 0, adapterAccounts: spot, sourceSetSiblings: [0, 1, 2].map(() => new Uint8Array(32)),
-    accountsSiblings: [0, 1, 2].map(() => new Uint8Array(32)), refresh: { feedId, sourceIndex: 0, ringVersion: 1, minSlotGap: 1,
-      expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n, expectedPrevNewestSlot: 0n, expectedPlanHash: new Uint8Array(32) } });
-  assert.ok(!ix77.accounts.some((a) => a.address === fixture.creation.observationState));
-  console.log("composite CPMM spot producer tests passed");
-}
-
-// Default sampled warming: a cold kind-9 source → 13 spaced, accepted records with refresh-only stage in the beta shape.
-{
-  const { assessMimirRefresh } = await import("../src/beta/refreshPlanner.js");
-  const { MimirMixedBoundedWarmingError } = await import("../src/liveRefresh.js");
-  const { mimirRefreshWarmingRecovery } = await import("../src/refreshGroup.js");
-  const { initialMimirSampledReadiness } = await import("../src/internal/sampledTemporalCore.js");
-  const { TransactionInstruction } = await import("@solana/web3.js");
-  const prefix = new TransactionInstruction({ programId: new PublicKey(program), keys: [{ pubkey: new PublicKey(payer), isSigner: true, isWritable: true }],
-    data: Buffer.from([77, 1]) });
-  const cold = new MimirMixedBoundedWarmingError(new Uint8Array(32).fill(9),
-    [{ sourceIndex: 1, committedAnchorUnixTs: null, readyAtUnixTs: null, sampled: initialMimirSampledReadiness() }], [prefix], 1000n);
-  const builder = Object.assign(async () => { throw cold; }, { warmingRecovery: mimirRefreshWarmingRecovery });
-  const r = await assessMimirRefresh({ programId: program, payer, target: { kind: "classic", feedConfig: key() }, consumer: consumer(keys(2)), buildRefreshGroup: builder });
-  if (r.state !== "needs-spaced-refreshes") throw new Error(`unexpected ${r.state}`);
-  assert.deepEqual([r.count, r.minSpacingSeconds, r.bucketSeconds, r.maxSpacingSeconds, r.minSupportSeconds], [13, 8, 10, 15, 120]);
-  assert.deepEqual(r.refreshOnlyStage, [{ programAddress: program, data: Uint8Array.of(77, 1), accounts: [{ address: payer, isSigner: true, isWritable: true }] }]);
-  console.log("sampled warming readiness tests passed");
 }
 
 // Planning reuse: one blockhash per plan, the caller's blockhash is used.

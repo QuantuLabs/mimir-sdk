@@ -2,7 +2,7 @@ import { address } from "@solana/kit";
 import { findProgramAddressCached } from "../pda.js";
 import { PublicKey, type TransactionInstruction } from "@solana/web3.js";
 import { createHash } from "node:crypto";
-import { decodeRefreshClassicMixedBoundedSnapshotV1Data, mixedExecutionNativeTailWidth } from "../instructions.js";
+import { mixedExecutionNativeTailWidth } from "../instructions.js";
 import type { FeedConfigHeader, SourceConfigHeader, SourceObservationRingV1Header, SourcingPlanHeader,
   MimirMixedBoundedProofV1 } from "../types.js";
 import { computeRaydiumClmmNativeTwapObservationFingerprint, computeRaydiumCpmmNativeBoundedFingerprint,
@@ -371,23 +371,3 @@ export function selectMimirMixedBoundedProofSubsetV1(input: Parameters<typeof pr
   return { proofs: best.proofs, projection: best.projection };
 }
 
-/** Parent's exact length-delimited provenance preimage; kind-7 tails contribute u32LE(653)||Whirlpool bytes. */
-export function mixedBoundedProvenanceV1(ix83: TransactionInstruction, snapshot: Uint8Array,
-  sources: readonly Readonly<{ config: Uint8Array; ring: Uint8Array }>[] , modules: readonly Uint8Array[],
-  /** One authenticated SourceConfig adapter version per execution-native proof, in source order. */
-  executionAdapterVersions: readonly number[] = []): Uint8Array {
-  const wire = decodeRefreshClassicMixedBoundedSnapshotV1Data(ix83.data);
-  const quiet = wire.proofs.filter(proof => proof.kind >= 4);
-  const execution = wire.proofs.filter(proof => "openingMode" in proof && proof.openingMode === "execution");
-  if (execution.length !== executionAdapterVersions.length) fail();
-  const nativeWidth = execution.reduce((sum, proof, index) =>
-    sum + (mixedExecutionNativeTailWidth(proof.kind, executionAdapterVersions[index]!) ?? fail()), 0);
-  if (snapshot.length !== 512 || ix83.data[0] !== 83 || ix83.keys.length > 255 || sources.some(row => row.config.length !== 384 || row.ring.length !== 544) ||
-      sources.length !== wire.sourceCount || modules.length !== quiet.length || ix83.keys.length !== 5 + sources.length * 2 + modules.length * 3 + nativeWidth ||
-      modules.some((data, index) => data.length !== [256, 192, 320, 653][quiet[index]!.kind - 4])) fail();
-  const length = Buffer.alloc(4); length.writeUInt32LE(ix83.data.length);
-  return createHash("sha256").update(Buffer.concat([Buffer.from("MIMIR_MIXED_BOUNDED_PROOF_V1", "ascii"), length, ix83.data,
-    Buffer.from([ix83.keys.length]), ...ix83.keys.map(meta => meta.pubkey.toBuffer()), Buffer.from(snapshot),
-    ...sources.flatMap(row => [Buffer.from(row.config), Buffer.from(row.ring)]),
-    ...modules.map((data, index) => quiet[index]!.kind === 7 ? Buffer.concat([Buffer.from([0x8d, 0x02, 0, 0]), Buffer.from(data)]) : Buffer.from(data))])).digest();
-}
