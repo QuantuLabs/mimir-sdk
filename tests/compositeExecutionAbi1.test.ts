@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { Address } from "@solana/kit";
 import {
   buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, deriveMimirCompositeExecutionAddress,
-  deriveMimirFusedRecipe, encodeMimirFusedDescriptor, encodeMimirFusedRefreshData, encodeMimirInitFusedBeginData, encodeMimirInitFusedGrowData,
+  deriveMimirFusedRecipe, mimirAdmittedRecipe, mimirExpectedDescriptor, encodeMimirFusedDescriptor, encodeMimirFusedRefreshData, encodeMimirInitFusedBeginData, encodeMimirInitFusedGrowData,
   mimirCompositeExecutionLayout, mimirFusedExternalsFromTag77, MIMIR_INSTRUCTIONS_SYSVAR_ID, type MimirFusedRecipe, type MimirInitSourceWitness,
 } from "../src/beta/compositeExecution.js";
 import { addressBytes, bytesAddress, fromHex, hex, sha256 } from "../src/beta/bytes.js";
@@ -36,33 +36,62 @@ const k1 = mimirCompositeExecutionLayout([{ ...cpmm(), bindingWidth: 1 }], []);
 assert.deepEqual([k1.rowsEnd, k1.membershipOffsets, k1.modulesOffset, k1.exactLength, k1.growCount], [1_744, [1_744], 1_813, 1_813, 0]);
 assert.equal(len(5, 5, { ...cpmm(), bindingWidth: 7 }) > 10_240, true);
 assert.equal(mimirCompositeExecutionLayout(Array(5).fill({ ...cpmm(), bindingWidth: 7 }), Array(5).fill({ ...cpmm(), bindingWidth: 7 })).growCount, 1);
-const sampled = deriveMimirFusedRecipe({ role: "converter", adapterType: 6, adapterVersion: 0, externalWidth: 9, temporalModuleVersion: 4, minSlotGap: 2, accountsBindingVersion: 1 });
+const sampled = deriveMimirFusedRecipe({ role: "converter", adapterType: 6, adapterVersion: 0, externalWidth: 9, temporalModuleVersion: 4, minSlotGap: 1, accountsBindingVersion: 1 });
 const big = mimirCompositeExecutionLayout(Array(5).fill(cpmm()), Array(5).fill(sampled));
 assert.equal(big.exactLength, 14_752 + 5 * 264 + 5 * 459 + 5 * 1_280); assert.equal(big.growCount, 2);
 assert.deepEqual(big.descriptors.slice(5).map((d) => d.moduleOffset), [0, 1, 2, 3, 4].map((j) => 14_752 + 5 * 264 + 5 * 459 + 1_280 * j));
 assert.ok(big.descriptors.slice(0, 5).every((d) => d.moduleOffset === 0 && d.moduleLength === 0));
 
-// Recipe table (§6.4) and unsupported shapes.
-const recipe = (adapterType: number, adapterVersion: number, externalWidth: number, extra: Partial<Parameters<typeof deriveMimirFusedRecipe>[0]> = {}) => {
-  const r = deriveMimirFusedRecipe({ role: "converter", adapterType, adapterVersion, externalWidth, minSlotGap: 1, accountsBindingVersion: 1, ...extra });
-  return [r.mode, r.temporalKind, r.bindingWidth, r.requiresInstructionsSysvar];
-};
+// Recipe table (§6.4): the ONE canonical table, transcribed from frozen 1fdb497 families.rs admitted_recipe.
+// [type, version, mode, E, kind, role ("c" component / "x" converter / "*" both), variant, K legacy, K static, sysvar]
+const FROZEN = [
+  [2, 0, 6, 4, 0, "c", 0, 4, 4, 0], [2, 0, 0, 4, 0, "x", 0, 4, 4, 0], [2, 0, 2, 5, 0, "x", 0, 4, 4, 0], [2, 0, 3, 7, 1, "x", 0, 4, 4, 0],
+  [1, 0, 0, 7, 0, "*", 1, 7, 4, 0], [1, 0, 2, 8, 0, "*", 1, 7, 4, 0], [1, 1, 0, 8, 0, "*", 1, 8, 5, 0], [1, 1, 2, 9, 0, "*", 1, 8, 5, 0],
+  [0, 0, 0, 7, 0, "*", 1, 7, 4, 0], [0, 0, 3, 9, 0, "*", 1, 7, 4, 0],
+  [3, 0, 1, 4, 0, "*", 0, 4, 3, 0], [3, 0, 0, 6, 0, "*", 1, 6, 3, 0], [3, 0, 2, 7, 0, "*", 0, 4, 3, 0], [3, 0, 2, 9, 0, "*", 1, 6, 3, 0],
+  [3, 1, 1, 5, 0, "*", 0, 5, 4, 0], [3, 1, 0, 7, 0, "*", 1, 7, 4, 0], [3, 1, 2, 8, 0, "*", 0, 5, 4, 0], [3, 1, 2, 10, 0, "*", 1, 7, 4, 0],
+  [7, 0, 0, 3, 0, "*", 0, 3, 3, 0], [7, 0, 3, 5, 2, "*", 0, 3, 3, 0], [7, 0, 3, 5, 3, "*", 0, 3, 3, 0],
+  [4, 0, 4, 8, 4, "*", 0, 6, 6, 1], [4, 0, 5, 8, 5, "c", 0, 6, 6, 1],
+  [6, 0, 4, 9, 4, "*", 0, 7, 7, 1], [6, 1, 4, 9, 4, "*", 0, 7, 7, 1], [6, 0, 5, 9, 5, "c", 0, 7, 7, 1], [6, 1, 5, 9, 5, "c", 0, 7, 7, 1],
+] as const;
+const tmOf = (t: number, kind: number) => kind === 0 ? undefined : kind === 1 ? 2 : kind === 2 ? 1 : kind === 3 ? 3 : 4;
+for (const [t, v, mode, e, kind, role, variant, legacy, fixed, sysvar] of FROZEN) {
+  for (const converterRow of [false, true]) {
+    const admitted = role === "*" || (role === "x") === converterRow;
+    for (const binding of [0, 1]) {
+      const args = { adapterType: t, adapterVersion: v, accountsBindingVersion: binding, mode, externalWidth: e, temporalKind: kind, converterRow };
+      if (!admitted) { throwsAbi(() => mimirAdmittedRecipe(args), /UnsupportedCompositeExecutionRecipe/); continue; }
+      const r = mimirAdmittedRecipe(args);
+      assert.deepEqual([r.mode, r.temporalKind, r.externalWidth, r.bindingVariant, r.bindingWidth, r.requiresInstructionsSysvar],
+        [mode, kind, e, variant, binding ? fixed : legacy, sysvar === 1]);
+      const tm = tmOf(t, kind);
+      const derived = deriveMimirFusedRecipe({ role: converterRow ? "converter" : "component", adapterType: t, adapterVersion: v, externalWidth: e,
+        ...(tm === undefined ? {} : { temporalModuleVersion: tm }), currentPoint: mode === 5, minSlotGap: mode === 5 ? 0 : 1, accountsBindingVersion: binding });
+      assert.deepEqual(derived, { minSlotGap: mode === 5 ? 0 : 1, externalWidth: e, temporalKind: kind, mode, requiresInstructionsSysvar: sysvar === 1,
+        adapterType: t, adapterVersion: v, bindingWidth: binding ? fixed : legacy, accountsBindingVersion: binding });
+    }
+  }
+}
+assert.equal(FROZEN.length, 27);
 assert.deepEqual(cpmm().mode, 6);
-assert.deepEqual(recipe(2, 0, 4), [0, 0, 4, false]); assert.deepEqual(recipe(2, 0, 5), [2, 0, 4, false]); assert.deepEqual(recipe(2, 0, 7, { temporalModuleVersion: 2 }), [3, 1, 4, false]);
-assert.deepEqual(recipe(1, 0, 7), [0, 0, 4, false]); assert.deepEqual(recipe(1, 0, 8), [2, 0, 4, false]);
-assert.deepEqual(recipe(1, 1, 8), [0, 0, 5, false]); assert.deepEqual(recipe(1, 1, 9), [2, 0, 5, false]);
-assert.deepEqual(recipe(0, 0, 7), [0, 0, 4, false]); assert.deepEqual(recipe(0, 0, 9), [3, 0, 4, false]);
-assert.deepEqual(recipe(3, 0, 4), [1, 0, 3, false]); assert.deepEqual(recipe(3, 0, 6), [0, 0, 3, false]); assert.deepEqual(recipe(3, 0, 7), [2, 0, 3, false]); assert.deepEqual(recipe(3, 0, 9), [2, 0, 3, false]);
-assert.deepEqual(recipe(3, 1, 5), [1, 0, 4, false]); assert.deepEqual(recipe(3, 1, 7), [0, 0, 4, false]); assert.deepEqual(recipe(3, 1, 8), [2, 0, 4, false]); assert.deepEqual(recipe(3, 1, 10), [2, 0, 4, false]);
-assert.deepEqual(recipe(7, 0, 3), [0, 0, 3, false]); assert.deepEqual(recipe(7, 0, 5, { temporalModuleVersion: 1 }), [3, 2, 3, false]); assert.deepEqual(recipe(7, 0, 5, { temporalModuleVersion: 3 }), [3, 3, 3, false]);
-assert.deepEqual(recipe(4, 0, 8, { temporalModuleVersion: 4 }), [4, 4, 6, false]); assert.deepEqual(recipe(6, 0, 9, { temporalModuleVersion: 4, currentPoint: true }), [5, 5, 7, true]);
-for (const bad of [[1, 0, 4], [0, 0, 4], [2, 0, 6], [3, 0, 5], [7, 0, 4]] as [number, number, number][]) throwsAbi(() => recipe(...bad), /UnsupportedCompositeExecutionRecipe/);
-throwsAbi(() => recipe(2, 0, 4, { accountsBindingVersion: 0 }), /static-v1/);
+// Off-table shapes: AMM-v4 v1, adapter version 2, mode-5 converter, ring/binding versions, caller-chosen gap, flags/mode mismatch.
+throwsAbi(() => mimirAdmittedRecipe({ adapterType: 4, adapterVersion: 1, accountsBindingVersion: 1, mode: 4, externalWidth: 8, temporalKind: 4, converterRow: false }), /Unsupported/);
+throwsAbi(() => mimirAdmittedRecipe({ adapterType: 6, adapterVersion: 2, accountsBindingVersion: 1, mode: 4, externalWidth: 9, temporalKind: 4, converterRow: false }), /Unsupported/);
+throwsAbi(() => mimirAdmittedRecipe({ adapterType: 6, adapterVersion: 0, accountsBindingVersion: 1, mode: 5, externalWidth: 9, temporalKind: 5, converterRow: true }), /Unsupported/);
+throwsAbi(() => mimirAdmittedRecipe({ adapterType: 2, adapterVersion: 0, accountsBindingVersion: 2, mode: 6, externalWidth: 4, temporalKind: 0, converterRow: false }), /binding version/);
+for (const bad of [[1, 0, 4], [0, 0, 4], [2, 0, 6], [3, 0, 5], [7, 0, 4]] as [number, number, number][]) {
+  throwsAbi(() => deriveMimirFusedRecipe({ role: "converter", adapterType: bad[0], adapterVersion: bad[1], externalWidth: bad[2], minSlotGap: 1, accountsBindingVersion: 1 }), /Unsupported/);
+}
+throwsAbi(() => deriveMimirFusedRecipe({ role: "component", adapterType: 2, adapterVersion: 0, externalWidth: 4, minSlotGap: 2, accountsBindingVersion: 1 }), /slot gap/);
+throwsAbi(() => deriveMimirFusedRecipe({ role: "converter", adapterType: 6, adapterVersion: 0, externalWidth: 9, temporalModuleVersion: 4, currentPoint: true, minSlotGap: 0, accountsBindingVersion: 1 }), /Unsupported/);
 throwsAbi(() => deriveMimirFusedRecipe({ role: "component", adapterType: 2, adapterVersion: 0, externalWidth: 5, minSlotGap: 1, accountsBindingVersion: 1 }), /Unsupported/);
+const ammRecipe = mimirAdmittedRecipe({ adapterType: 4, adapterVersion: 0, accountsBindingVersion: 1, mode: 4, externalWidth: 8, temporalKind: 4, converterRow: false });
+throwsAbi(() => mimirExpectedDescriptor(ammRecipe, { adapterType: 4, adapterVersion: 0, flags: 1 }, 1, 1_000), /flags/);
+assert.equal(mimirExpectedDescriptor(ammRecipe, { adapterType: 4, adapterVersion: 0, flags: 0 }, 1, 1_000).requiresInstructionsSysvar, true);
 
 // Descriptor golden bytes.
 const d5 = encodeMimirFusedDescriptor(big.descriptors[5]!);
-assert.deepEqual([...d5], [2, 0, 9, 4, ...[...new Uint8Array(new Uint32Array([18_367]).buffer)], 0x00, 0x05, 4, 0, 6, 0, 7, 1]);
+assert.deepEqual([...d5], [1, 0, 9, 4, ...[...new Uint8Array(new Uint32Array([18_367]).buffer)], 0x00, 0x05, 4, 1, 6, 0, 7, 1]);
 throwsAbi(() => encodeMimirFusedDescriptor({ ...big.descriptors[5]!, moduleOffset: 0 }), /descriptor/);
 throwsAbi(() => encodeMimirFusedDescriptor({ ...big.descriptors[0]!, moduleLength: 192 }), /descriptor/);
 
@@ -85,7 +114,7 @@ const comp = Array.from({ length: 5 }, () => ({ sourceConfig: keys[k++]!, feedCo
 const conv = { feedConfig: keys[k++]!, sourcingPlan: keys[k++]!, sources: Array.from({ length: 5 }, () => ({ sourceConfig: keys[k++]!,
   externals: Array.from({ length: 9 }, (_, i) => keys[(k + i) % 80]!) })) };
 const closure = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, compositeConfig: keys[2]!, registry: keys[3]!,
-  compositeFeedId: feed, layout: big, witnesses: [...Array.from({ length: 5 }, (_, i) => witness(i, 1)), ...Array.from({ length: 5 }, (_, i) => witness(i + 5, 2))],
+  compositeFeedId: feed, layout: big, witnesses: [...Array.from({ length: 5 }, (_, i) => witness(i, 1)), ...Array.from({ length: 5 }, (_, i) => witness(i + 5, 1))],
   components: comp, converter: conv });
 assert.deepEqual(closure.map((ix) => [ix.data[0], ix.data[1], ix.data.length, ix.accounts.length]),
   [[88, 0, 40, 5], [88, 1, 38, 4], [88, 1, 38, 4], [88, 2, 36 + 301 * 10, 5 + 5 * 7 + 2 + 5 * 10 + 1]]);
@@ -98,11 +127,11 @@ assert.deepEqual([...seal.subarray(34, 36)], [5, 5]);
 assert.deepEqual(seal.subarray(36 + 16 * 5, 36 + 16 * 6), encodeMimirFusedDescriptor(big.descriptors[5]!));
 const w0 = seal.subarray(36 + 160, 36 + 160 + 285);
 assert.equal(w0[32], 0); assert.deepEqual([...w0.subarray(33, 37)], [1, 0, 1, 0]); assert.ok(w0.subarray(53, 61).every((x) => x === 0));
-assert.equal(hex(await sha256(seal)), "35b34e6d2ceebfbb3d57247e0162c7f8bf52738a6a3d056574fe6140d149a155");
+assert.equal(hex(await sha256(seal)), "b9513e2d4d3cb692e96f14b3d700dd5865b625c8f5c041eb7927fe90206ccc67");
 throwsAbi(() => buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, compositeConfig: keys[2]!, registry: keys[3]!,
   compositeFeedId: feed, layout: big, witnesses: [], components: comp, converter: conv }), /witness count/);
 throwsAbi(() => buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, compositeConfig: keys[2]!, registry: keys[3]!,
-  compositeFeedId: feed, layout: big, witnesses: Array.from({ length: 10 }, (_, i) => witness(i, 1)), components: comp, converter: conv }), /slot gap/);
+  compositeFeedId: feed, layout: big, witnesses: Array.from({ length: 10 }, (_, i) => witness(i, 2)), components: comp, converter: conv }), /slot gap/);
 throwsAbi(() => buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, compositeConfig: keys[2]!, registry: keys[3]!,
   compositeFeedId: feed, layout: big, witnesses: [], components: [{ ...comp[0]!, externals: comp[0]!.externals.slice(1) }, ...comp.slice(1)], converter: conv }), /width/);
 throwsAbi(() => buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, compositeConfig: keys[2]!, registry: keys[3]!,
@@ -126,7 +155,7 @@ assert.equal(ix87.accounts[7]!.address, MIMIR_BETA_SYSTEM_PROGRAM_ID); assert.ok
 throwsAbi(() => buildMimirFusedCompositeRefreshInstruction({ ...fixed, componentExternals: [[keys[1]!, ...comp[0]!.externals.slice(1)], comp[1]!.externals] }), /writable alias/);
 throwsAbi(() => buildMimirFusedCompositeRefreshInstruction({ ...fixed, treasury: keys[5]!, componentExternals: [comp[0]!.externals, comp[1]!.externals] }), /writable alias/);
 throwsAbi(() => buildMimirFusedCompositeRefreshInstruction({ ...fixed, componentExternals: [comp[0]!.externals] }), /row count/);
-const point = mimirCompositeExecutionLayout([deriveMimirFusedRecipe({ role: "component", adapterType: 6, adapterVersion: 0, externalWidth: 9, temporalModuleVersion: 4, currentPoint: true, minSlotGap: 1, accountsBindingVersion: 1 })], []);
+const point = mimirCompositeExecutionLayout([deriveMimirFusedRecipe({ role: "component", adapterType: 6, adapterVersion: 0, externalWidth: 9, temporalModuleVersion: 4, currentPoint: true, minSlotGap: 0, accountsBindingVersion: 1 })], []);
 assert.equal(buildMimirFusedCompositeRefreshInstruction({ ...fixed, layout: point, componentExternals: [conv.sources[0]!.externals],
   request: { ...req, componentSourceConfigRevisions: [1n], componentRingNewestSlots: [0n] } }).accounts.at(-1)!.address, MIMIR_INSTRUCTIONS_SYSVAR_ID);
 

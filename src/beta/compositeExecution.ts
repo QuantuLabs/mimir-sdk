@@ -56,35 +56,68 @@ const reject = (message: string): never => betaError("PROGRAM_ABI_MISMATCH", mes
 const isU = (value: number, max: number) => Number.isInteger(value) && value >= 0 && value <= max;
 const u64ok = (value: bigint) => typeof value === "bigint" && value >= 0n && value <= U64_MAX;
 
+/** Frozen `families.rs` Recipe: the only admissible row shape for a `(family, version, binding, mode, E, kind)` tuple. */
+export interface MimirAdmittedRecipe {
+  readonly mode: MimirFusedRecipeMode; readonly temporalKind: MimirFusedTemporalKind; readonly externalWidth: number;
+  readonly requiresInstructionsSysvar: boolean; readonly bindingVariant: 0 | 1; readonly bindingWidth: number; readonly tag77Roles: number;
+}
+type Conv = "any" | "only" | "never";
+// [adapterType, versions, mode, E, temporal kinds, converter rule, binding variant, legacy K, static K, tag77 roles] = frozen admitted_recipe arms.
+const RECIPES: readonly (readonly [number, readonly number[], MimirFusedRecipeMode, number, readonly MimirFusedTemporalKind[], Conv, 0 | 1, number, number, number])[] = [
+  [2, [0], 6, 4, [0], "never", 0, 4, 4, 4], [2, [0], 0, 4, [0], "only", 0, 4, 4, 4], [2, [0], 2, 5, [0], "only", 0, 4, 4, 5],
+  [2, [0], 3, 7, [1], "only", 0, 4, 4, 5],
+  [1, [0], 0, 7, [0], "any", 1, 7, 4, 7], [1, [0], 2, 8, [0], "any", 1, 7, 4, 8], [1, [1], 0, 8, [0], "any", 1, 8, 5, 8], [1, [1], 2, 9, [0], "any", 1, 8, 5, 9],
+  [0, [0], 0, 7, [0], "any", 1, 7, 4, 7], [0, [0], 3, 9, [0], "any", 1, 7, 4, 7],
+  [3, [0], 1, 4, [0], "any", 0, 4, 3, 4], [3, [0], 0, 6, [0], "any", 1, 6, 3, 6], [3, [0], 2, 7, [0], "any", 0, 4, 3, 7], [3, [0], 2, 9, [0], "any", 1, 6, 3, 9],
+  [3, [1], 1, 5, [0], "any", 0, 5, 4, 5], [3, [1], 0, 7, [0], "any", 1, 7, 4, 7], [3, [1], 2, 8, [0], "any", 0, 5, 4, 8], [3, [1], 2, 10, [0], "any", 1, 7, 4, 10],
+  [7, [0], 0, 3, [0], "any", 0, 3, 3, 3], [7, [0], 3, 5, [2, 3], "any", 0, 3, 3, 3],
+  [4, [0], 4, 8, [4], "any", 0, 6, 6, 6], [4, [0], 5, 8, [5], "never", 0, 6, 6, 6],
+  [6, [0, 1], 4, 9, [4], "any", 0, 7, 7, 7], [6, [0, 1], 5, 9, [5], "never", 0, 7, 7, 7],
+];
+
+/** Byte-for-byte port of frozen `admitted_recipe`. */
+export function mimirAdmittedRecipe(a: Readonly<{ adapterType: number; adapterVersion: number; accountsBindingVersion: number; mode: number;
+  externalWidth: number; temporalKind: number; converterRow: boolean }>): MimirAdmittedRecipe {
+  if (a.accountsBindingVersion !== 0 && a.accountsBindingVersion !== 1) return reject("UnsupportedCompositeExecutionRecipe: plan binding version");
+  const row = RECIPES.find(([t, vs, mode, e, kinds, conv]) => t === a.adapterType && vs.includes(a.adapterVersion) && mode === a.mode &&
+    e === a.externalWidth && (kinds as readonly number[]).includes(a.temporalKind) && (conv === "any" || (conv === "only") === a.converterRow));
+  if (!row) return reject(`UnsupportedCompositeExecutionRecipe: adapter ${a.adapterType} v${a.adapterVersion} mode ${a.mode} E=${a.externalWidth}`);
+  const [, , mode, e, , , bindingVariant, legacy, fixed, tag77Roles] = row;
+  return { mode, temporalKind: a.temporalKind as MimirFusedTemporalKind, externalWidth: e, requiresInstructionsSysvar: mode === 4 || mode === 5,
+    bindingVariant, bindingWidth: a.accountsBindingVersion === 1 ? fixed : legacy, tag77Roles };
+}
+
+/** Byte-for-byte port of frozen `expected_descriptor`: Seal requires the row descriptor to equal this. */
+export function mimirExpectedDescriptor(recipe: MimirAdmittedRecipe, source: Readonly<{ adapterType: number; adapterVersion: number; flags: number }>,
+  accountsBindingVersion: number, moduleOffset: number): MimirFusedDescriptor {
+  const mtp4Flags = recipe.mode === 4 ? 0 : recipe.mode === 5 ? 1 : null;
+  if (source.adapterVersion > 255 || (mtp4Flags !== null && source.flags !== mtp4Flags)) return reject("UnsupportedCompositeExecutionRecipe: source flags / version");
+  return { minSlotGap: source.flags === 1 ? 0 : 1, externalWidth: recipe.externalWidth, temporalKind: recipe.temporalKind, moduleOffset,
+    moduleLength: MIMIR_FUSED_TEMPORAL_MODULE_LENGTH[recipe.temporalKind], mode: recipe.mode, requiresInstructionsSysvar: recipe.requiresInstructionsSysvar,
+    adapterType: source.adapterType, adapterVersion: source.adapterVersion, bindingWidth: recipe.bindingWidth,
+    accountsBindingVersion: accountsBindingVersion as 0 | 1 };
+}
+
 /**
- * Admitted family recipe from the canonical tag-77 shape (§6.4). `externalWidth` is the fused external vector width;
- * `temporalModuleVersion` is the source_temporal seed version of the source's tag-77 module (1/2/3/4), when it has one.
+ * Admitted family recipe for a canonical tag-77 shape, via the frozen table (§6.4). The mode is the unique table arm for
+ * `(family, version, E, temporal kind, role)`; `temporalModuleVersion` is the source_temporal seed version (1/2/3/4), when present.
  */
 export function deriveMimirFusedRecipe(args: Readonly<{
   role: "component" | "converter"; adapterType: number; adapterVersion: number; externalWidth: number;
   temporalModuleVersion?: number; currentPoint?: boolean; minSlotGap: number; accountsBindingVersion: number;
 }>): MimirFusedRecipe {
-  const { adapterType: t, adapterVersion: v, externalWidth: e, temporalModuleVersion: tm } = args;
-  if (!isU(args.minSlotGap, 0xffff) || !isU(v, 255) || v > 1) return reject("UnsupportedCompositeExecutionRecipe: adapter version / slot gap");
-  if (args.accountsBindingVersion !== 1) return reject("UnsupportedCompositeExecutionRecipe: only static-v1 plan binding is admitted");
-  let mode: MimirFusedRecipeMode | undefined; let kind: MimirFusedTemporalKind = 0;
-  if (t === 2 && args.role === "component") mode = e === 4 ? 6 : undefined;
-  else if (t === 2) mode = tm === 2 && e === 7 ? 3 : tm === undefined ? ({ 4: 0, 5: 2 } as const)[e as 4 | 5] : undefined;
-  else if (t === 1 && tm === undefined) mode = ({ 7: v === 0 ? 0 : undefined, 8: v === 0 ? 2 : 0, 9: v === 1 ? 2 : undefined } as Record<number, MimirFusedRecipeMode | undefined>)[e];
-  else if (t === 0 && tm === undefined) mode = e === 7 ? 0 : e === 9 ? 3 : undefined;
-  else if (t === 3 && tm === undefined) {
-    const shift = v === 1 ? 1 : 0;
-    mode = ({ [4 + shift]: 1, [6 + shift]: 0, [7 + shift]: 2, [9 + shift]: 2 } as Record<number, MimirFusedRecipeMode>)[e];
-  } else if (t === 7) mode = tm === undefined && e === 3 ? 0 : (tm === 1 || tm === 3) && e === 5 ? 3 : undefined;
-  else if ((t === 4 && e === 8) || (t === 6 && e === 9)) mode = tm === 4 ? (args.currentPoint ? 5 : 4) : undefined;
-  if (mode === undefined) return reject(`UnsupportedCompositeExecutionRecipe: adapter ${t} v${v} E=${e}`);
-  if (t === 2 && mode === 3) kind = 1;
-  if (t === 7 && mode === 3) kind = tm === 1 ? 2 : 3;
-  if (mode === 4) kind = 4;
-  if (mode === 5) kind = 5;
-  const bindingWidth = v === 1 && (t === 1 || t === 3) ? (t === 1 ? 5 : 4) : ({ 0: 4, 1: 4, 2: 4, 3: 3, 4: 6, 6: 7, 7: 3 } as Record<number, number>)[t]!;
-  return { minSlotGap: args.minSlotGap, externalWidth: e, temporalKind: kind, mode, requiresInstructionsSysvar: mode === 5,
-    adapterType: t, adapterVersion: v, bindingWidth, accountsBindingVersion: 1 };
+  const { adapterType: t, temporalModuleVersion: tm } = args;
+  const kind = tm === undefined ? 0 : tm === 2 && t === 2 ? 1 : t === 7 && (tm === 1 || tm === 3) ? (tm === 1 ? 2 : 3)
+    : tm === 4 && (t === 4 || t === 6) ? (args.currentPoint ? 5 : 4) : -1;
+  const converterRow = args.role === "converter";
+  const modes = RECIPES.filter(([rt, vs, , e, kinds, conv]) => rt === t && vs.includes(args.adapterVersion) && e === args.externalWidth &&
+    (kinds as readonly number[]).includes(kind) && (conv === "any" || (conv === "only") === converterRow)).map((row) => row[2]);
+  if (modes.length !== 1) return reject(`UnsupportedCompositeExecutionRecipe: adapter ${t} v${args.adapterVersion} E=${args.externalWidth}`);
+  const recipe = mimirAdmittedRecipe({ ...args, mode: modes[0]!, temporalKind: kind, converterRow });
+  const { moduleOffset: _o, moduleLength: _l, ...descriptor } = mimirExpectedDescriptor(recipe,
+    { adapterType: t, adapterVersion: args.adapterVersion, flags: args.currentPoint ? 1 : 0 }, args.accountsBindingVersion, 0);
+  if (args.minSlotGap !== descriptor.minSlotGap) return reject("UnsupportedCompositeExecutionRecipe: slot gap is program-derived");
+  return descriptor;
 }
 
 export interface MimirCompositeExecutionLayout {
@@ -241,7 +274,7 @@ export interface MimirInitSourceWitness {
 
 function encodeWitness(w: MimirInitSourceWitness): Uint8Array {
   const sibs = [...w.sourceSetSiblings, ...w.accountsSiblings];
-  if (feedIdBytes(w.feedId) && (!isU(w.sourceIndex, 63) || !isU(w.ringVersion, 0xffff) || !isU(w.minSlotGap, 0xffff) ||
+  if (feedIdBytes(w.feedId) && (!isU(w.sourceIndex, 63) || w.ringVersion !== 1 || !isU(w.minSlotGap, 0xffff) ||
       w.expectedSourceConfigRevision !== 1n || w.expectedSourceSetRevision !== 1n || w.expectedPlanHash.length !== 32 ||
       w.sourceSetSiblings.length !== 3 || w.accountsSiblings.length !== 3 || sibs.some((x) => x.length !== 32))) {
     return reject("InvalidInstruction: tag-88 SEAL source witness");
@@ -389,6 +422,8 @@ export interface MimirFusedRow {
 /** One SEAL/tag-87 row from the source's canonical tag-77: witness body, admitted recipe, and fused external vector. */
 export async function mimirFusedRowFromTag77(a: Readonly<{
   programId: Address; ix: MimirBetaInstruction; role: "component" | "converter"; adapterType: number; adapterVersion: number; currentPoint: boolean;
+  /** The source's decoded SourcingPlan `accounts_binding_version`. */
+  accountsBindingVersion: number;
 }>): Promise<MimirFusedRow> {
   const d = a.ix.data;
   if (d[0] !== 77 || d.length !== 1 + 93 + 192) return reject("InvalidInstruction: not a tag-77 source refresh");
@@ -396,6 +431,7 @@ export async function mimirFusedRowFromTag77(a: Readonly<{
   const witness: MimirInitSourceWitness = { feedId: Uint8Array.from(d.subarray(1, 33)), sourceIndex: d[33]!, ringVersion: v.getUint16(34, true),
     minSlotGap: v.getUint16(36, true), expectedSourceConfigRevision: v.getBigUint64(38, true), expectedSourceSetRevision: v.getBigUint64(46, true),
     expectedPlanHash: Uint8Array.from(d.subarray(62, 94)), sourceSetSiblings: [0, 1, 2].map(sib), accountsSiblings: [3, 4, 5].map(sib) };
+  if (witness.ringVersion !== 1) return reject("CompositeExecutionDefinitionMismatch: ring version must be Merkle v1");
   const { externals, temporalModule } = mimirFusedExternalsFromTag77(a.ix, a.role === "component" && a.adapterType === 2);
   let temporalModuleVersion: number | undefined;
   if (temporalModule) {
@@ -406,7 +442,7 @@ export async function mimirFusedRowFromTag77(a: Readonly<{
     if (temporalModuleVersion === undefined) reject("UnsupportedCompositeExecutionRecipe: unknown temporal module");
   }
   const recipe = deriveMimirFusedRecipe({ role: a.role, adapterType: a.adapterType, adapterVersion: a.adapterVersion, externalWidth: externals.length,
-    ...(temporalModuleVersion !== undefined ? { temporalModuleVersion } : {}), currentPoint: a.currentPoint, minSlotGap: witness.minSlotGap, accountsBindingVersion: 1 });
+    ...(temporalModuleVersion !== undefined ? { temporalModuleVersion } : {}), currentPoint: a.currentPoint, minSlotGap: witness.minSlotGap, accountsBindingVersion: a.accountsBindingVersion });
   return { recipe, witness, externals, sourceConfig: a.ix.accounts[2]!.address, feedConfig: a.ix.accounts[3]!.address, sourcingPlan: a.ix.accounts[4]!.address };
 }
 

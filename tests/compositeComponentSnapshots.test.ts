@@ -27,7 +27,8 @@ const sourceUrl = new URL("../src/internal/nativeMonoRefreshCore.ts", import.met
 mock.module(sourceUrl.href, { namedExports: { ...source, decodeSourceConfigHeader: (d: Uint8Array) => ({ adapterType: adapterOf[d[0]!]! }) } });
 const abiUrl = new URL("../src/beta/liveAbi.ts", import.meta.url), abi = await import(abiUrl.href);
 mock.module(abiUrl.href, { namedExports: { ...abi,
-  decodeMimirBetaLiveSource: (d: Uint8Array) => ({ adapterType: adapterOf[d[0]!]!, adapterVersion: 0, sourceIndex: 0, temporalMode: "sampled" }) } });
+  decodeMimirBetaLiveSource: (d: Uint8Array) => ({ adapterType: adapterOf[d[0]!]!, adapterVersion: 0, sourceIndex: 0, temporalMode: "sampled" }),
+  decodeMimirBetaLivePlan: async () => ({ accountsBindingVersion: 1 }) } });
 const tag77Data = (feed: number, source: number) => {
   const data = new Uint8Array(286); const dv = new DataView(data.buffer);
   data[0] = 77; data.set(id(feed), 1); data[33] = source; dv.setUint16(34, 1, true); dv.setUint16(36, 1, true);
@@ -72,7 +73,8 @@ const executionImage = (rows: MimirFusedRecipe[], conv: MimirFusedRecipe[], stat
 
 const accounts = new Map<string, Uint8Array>();
 const snap = new Uint8Array(720); new DataView(snap.buffer).setBigUint64(96, 3n, true);
-for (const f of [1, 2, 9]) { const sc = new Uint8Array(384); sc[0] = f; sc.set(id(f), 16); accounts.set(pda("source_config", id(f), [0]).toBase58(), sc); }
+for (const f of [1, 2, 9]) { const sc = new Uint8Array(384); sc[0] = f; sc.set(id(f), 16); accounts.set(pda("source_config", id(f), [0]).toBase58(), sc);
+  accounts.set(pda("sourcing_plan", id(f)).toBase58(), new Uint8Array(320)); }
 accounts.set(pda("composite_snapshot", id(77)).toBase58(), snap);
 accounts.set(pda("feed_snapshot", id(9)).toBase58(), new Uint8Array(512));
 accounts.set(pda("admin_config", [1, 0]).toBase58(), new Uint8Array(8));

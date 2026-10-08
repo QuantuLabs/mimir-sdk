@@ -208,7 +208,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const row = async (ix: MimirBetaInstruction, role: "component" | "converter") => {
       const source = decodeMimirBetaLiveSource(await read(new PublicKey(ix.accounts[2]!.address)));
       return mimirFusedRowFromTag77({ programId, ix, role, adapterType: source.adapterType, adapterVersion: source.adapterVersion,
-        currentPoint: source.temporalMode === "current-point" });
+        currentPoint: source.temporalMode === "current-point",
+        accountsBindingVersion: (await decodeMimirBetaLivePlan(await read(new PublicKey(ix.accounts[4]!.address)))).accountsBindingVersion });
     };
     const components = await Promise.all(cfg.components.map(async (c) => {
       const source = decodeMimirBetaLiveSource(await read(new PublicKey(c.sourceConfig)));

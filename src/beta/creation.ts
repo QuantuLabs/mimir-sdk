@@ -1,3 +1,4 @@
+import { PLAN_ACCOUNTS_BINDING_STATIC_V1 } from "../constants.js";
 import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirCompositeExecutionAddress,
   mimirCompositeExecutionLayout, mimirFusedRecipeNeedsWarmup, mimirFusedRowFromTag77 } from "./compositeExecution.js";
@@ -2010,11 +2011,12 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     const artifact = loaded.artifacts.artifacts[index] ?? betaError("ACCOUNT_MALFORMED", "source is outside existing feed closure");
     return existingSourceRefreshInstruction(dependencies, args.authority, loaded, index).then((ix) => mimirFusedRowFromTag77({ programId: program, ix, role,
       adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion,
-      currentPoint: loaded.sourceStates[index]!.source.temporalMode === "current-point" }));
+      currentPoint: loaded.sourceStates[index]!.source.temporalMode === "current-point", accountsBindingVersion: loaded.plan.accountsBindingVersion }));
   };
   const assemblyRows = async (assembly: OnePoolClassicAssembly, role: "component" | "converter") => Promise.all((await assembly.buildReadyInstructions())
     .map((ix, index) => mimirFusedRowFromTag77({ programId: program, ix, role, adapterType: assembly.selectedPools[index]!.creation.adapterType,
-      adapterVersion: assembly.selectedPools[index]!.creation.adapterVersion, currentPoint: assembly.currentPoint })));
+      adapterVersion: assembly.selectedPools[index]!.creation.adapterVersion, currentPoint: assembly.currentPoint,
+      accountsBindingVersion: PLAN_ACCOUNTS_BINDING_STATIC_V1 })));
   const componentRows = await Promise.all(canonicalComponents.map(async (component) => {
     const assembly = assemblies.find(({ assembly }) => assembly.sourceConfig === component.sourceConfig)?.assembly;
     if (assembly) return (await assemblyRows(assembly, "component"))[0]!;
