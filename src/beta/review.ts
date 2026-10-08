@@ -6,10 +6,11 @@ import { sha256 as sha256Sync } from "@noble/hashes/sha2.js";
 import { getPublicKeyFromAddress } from "@solana/addresses";
 import { signatureBytes, verifySignature } from "@solana/keys";
 import bs58 from "bs58";
-import { assertMimirBetaReviewedMessageV1, isMimirBetaFeeOnlyWalletRewriteV1, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, mimirBetaReviewedMessageOfWalletV1 } from "./transactionV1.js";
+import { assertMimirBetaReviewedMessageV1, isMimirBetaFeeOnlyWalletRewriteV1, validMimirBetaTransactionV1Limits, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, mimirBetaReviewedMessageOfWalletV1 } from "./transactionV1.js";
 import type { MimirBetaCluster } from "./deployment.js";
 import type { MimirBetaEligiblePool } from "./discovery.js";
 import { betaError } from "./errors.js";
+import { isMimirFusedSampleOnlyData } from "./compositeExecution.js";
 import { derivePdaSync } from "./capture.js";
 import { validateMimirBetaDisplayName } from "./identity8004.js";
 import type {
@@ -135,8 +136,12 @@ export interface MimirBetaPacketProfile {
 }
 
 export interface MimirBetaTransactionV1Config {
-  readonly computeUnitLimit: 1_400_000;
-  readonly loadedAccountsDataSizeLimit: 67_108_864;
+  /** At most 1,400,000; a translated SetComputeUnitLimit may lower it. */
+  readonly computeUnitLimit: number;
+  /** At most 67,108,864; a translated SetLoadedAccountsDataSizeLimit may lower it. */
+  readonly loadedAccountsDataSizeLimit: number;
+  /** A translated RequestHeapFrame. */
+  readonly heapSize?: number;
   readonly priorityFeeLamports?: bigint;
 }
 
@@ -243,7 +248,7 @@ function nativeWriteCounts(writes: readonly CompositeCodecWrite[]) {
 }
 
 /** `proposalUnits`: the activation transaction's own tag-78 proposal-init/append instructions (D0 greedy packing). */
-function terminalInstructionCount(step: MimirBetaPlanStep, proposalUnits = 0): number {
+function terminalInstructionCount(step: MimirBetaPlanStep, proposalUnits = 0, lastData?: Uint8Array): number {
   const writes = compositeCodecWrites(step);
   const native = nativeWriteCounts(writes);
   if (native.ring !== native.twap || native.ring !== native.snapshot) return -1;
@@ -255,7 +260,8 @@ function terminalInstructionCount(step: MimirBetaPlanStep, proposalUnits = 0): n
     const execution = writes.filter(({ codec }) => codec === "composite-execution-v1");
     const length = execution.length === 1 ? step.expectedWrites.find(({ address }) => address === execution[0]!.address)?.dataLengthAfter ?? 0 : 0;
     if (!length || compositeActivationCount(step) === 0) return -1;
-    return 5 * (compositeActivationCount(step) - 1) + 4 + readySources + readySnapshot + nativePair + 1 + Math.ceil(length / 10_240) + compositeRoot;
+    const sampleOnly = !compositeRoot && lastData !== undefined && isMimirFusedSampleOnlyData(lastData, 0n) ? 1 : 0;
+    return 5 * (compositeActivationCount(step) - 1) + 4 + readySources + readySnapshot + nativePair + 1 + Math.ceil(length / 10_240) + compositeRoot + sampleOnly;
   }
   const classic = writes.find(({ codec }) => codec === "classic-execution-v1");
   const classicLength = classic ? step.expectedWrites.find(({ address }) => address === classic.address)?.dataLengthAfter ?? 0 : 0;
@@ -267,7 +273,10 @@ function isClassicActivationStep(stepId: MimirBetaStepId): boolean {
   return stepId === "classic:activate";
 }
 
-/** Tag 81 is followed by the contiguous complete tag-88 closure and, when the CSP is created, the first tag 87, ending the transaction. */
+/**
+ * Tag 81 is followed by the contiguous complete tag-88 closure and, when the CSP is created, the first tag 87, ending the transaction.
+ * Without a CSP creation the only admitted tail tag 87 is the post-Seal `0/0` fee-zero sample-only call (A1 §5).
+ */
 function validFusedCompositeTail(step: MimirBetaPlanStep, review: MimirBetaCreationReviewV1): boolean {
   const writes = compositeCodecWrites(step);
   const execution = writes.filter(({ codec }) => codec === "composite-execution-v1");
@@ -277,9 +286,10 @@ function validFusedCompositeTail(step: MimirBetaPlanStep, review: MimirBetaCreat
   const grows = Math.ceil(length / 10_240) - 1;
   try {
     const data = review.instructions.map((instruction) => fromBase64(instruction.dataBase64));
-    const begin = data.length - (roots.length ? 3 : 2) - grows;
+    const sampleOnly = !roots.length && isMimirFusedSampleOnlyData(data.at(-1)!, 0n);
+    const begin = data.length - (roots.length || sampleOnly ? 3 : 2) - grows;
     const tail = data.slice(begin);
-    const expected = [[88, 0], ...Array.from({ length: grows }, () => [88, 1]), [88, 2], ...(roots.length ? [[87]] : [])];
+    const expected = [[88, 0], ...Array.from({ length: grows }, () => [88, 1]), [88, 2], ...(roots.length || sampleOnly ? [[87]] : [])];
     if (begin < 1 || data[begin - 1]![0] !== 81 || tail.length !== expected.length ||
         tail.some((d, i) => d[0] !== expected[i]![0] || (expected[i]![1] !== undefined && d[1] !== expected[i]![1])) ||
         review.instructions.slice(begin).some((instruction) => instruction.programAddress !== review.programId) ||
@@ -291,6 +301,7 @@ function validFusedCompositeTail(step: MimirBetaPlanStep, review: MimirBetaCreat
       const publish = review.instructions.at(-1)!;
       if (publish.accounts[1]?.address !== roots[0]!.address || publish.accounts[8]?.address !== execution[0]!.address) return false;
     }
+    if (sampleOnly && review.instructions.at(-1)!.accounts[8]?.address !== execution[0]!.address) return false;
     return true;
   } catch { return false; }
 }
@@ -311,7 +322,8 @@ function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: Mimir
     !burns.every((burn) => burnIndexes.includes(burn.outerInstructionIndex) &&
     burn.tokenProgram === first!.tokenProgram && burn.sourceTokenAccount === first!.sourceTokenAccount && burn.mint === first!.mint &&
     burn.authority === first!.authority && burn.decimals === first!.decimals) ||
-    (first && first.authority !== review.authority) || review.instructions.length !== terminalInstructionCount(step)) return false;
+    (first && first.authority !== review.authority) ||
+    review.instructions.length !== terminalInstructionCount(step, 0, fromBase64(review.instructions.at(-1)?.dataBase64 ?? ""))) return false;
   try {
     if (burnIndexes.some((outerIndex, index) => {
       const instruction = review.instructions[outerIndex];
@@ -346,7 +358,8 @@ export async function assertMimirBetaFusedSignedTransaction(args: {
   const { preparedStep } = args;
   const expectedSigners = preparedStep.transaction.requiredSigners;
   const expectedInstructionCount = terminalInstructionCount(preparedStep.step,
-    preparedStep.transaction.instructions.filter((instruction) => instruction.programAddress === preparedStep.review.programId && instruction.data[0] === 78).length);
+    preparedStep.transaction.instructions.filter((instruction) => instruction.programAddress === preparedStep.review.programId && instruction.data[0] === 78).length,
+    preparedStep.transaction.instructions.at(-1)?.data);
   const expectedSignerCount = preparedStep.step.stepId === "composite:activate" ? compositeActivationCount(preparedStep.step) + 1 : 2;
   if ((!isClassicActivationStep(preparedStep.step.stepId) && preparedStep.step.stepId !== "composite:activate") ||
     preparedStep.transaction.instructions.length !== expectedInstructionCount ||
@@ -484,6 +497,8 @@ export interface MimirBetaFusedCompositeCreation {
   readonly growCount: number;
   readonly freshCreationAtomic: boolean;
   readonly temporalWarmupRequired: boolean;
+  /** Fresh mode-4 creation: Seal is followed by the `0/0`, fee-zero sample-only tag 87 that records the first anchor. */
+  readonly postSealSampleOnly: boolean;
   /** Later permissionless tag-87 publication once the temporal window matures; null when the first tag 87 is in the creating transaction. */
   readonly warmupPublication: Readonly<{ kind: "permissionless-tag87"; compositeConfig: Address }> | null;
 }
@@ -726,7 +741,8 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
     hex(await sha256(fromBase64(instruction.dataBase64)))));
   const terminal = isClassicActivationStep(step.stepId) || step.stepId === "composite:activate";
   const expectedInstructionCount = terminalInstructionCount(step, review.instructions.filter((instruction) =>
-    instruction.programAddress === review.programId && fromBase64(instruction.dataBase64)[0] === 78).length);
+    instruction.programAddress === review.programId && fromBase64(instruction.dataBase64)[0] === 78).length,
+    review.instructions.at(-1) ? fromBase64(review.instructions.at(-1)!.dataBase64) : undefined);
   const expectedSignerCount = step.stepId === "composite:activate" ? compositeActivationCount(step) + 1 : 2;
   if (review.schema !== "mimir-beta-creation-review" || review.version !== 1 || review.draftHash !== receipt.draftHash ||
     review.stepId !== receipt.stepId || step.stepId !== receipt.stepId || step.stage !== "mimir-create" ||
@@ -741,8 +757,7 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
     canonicalReviewJson !== recomputedReview.canonicalReviewJson || !instructionsValid ||
     instructionHashes.some((hash, index) => hash !== review.instructions[index]!.dataSha256) ||
     !review.packet || typeof review.packet !== "object" || review.packet.packetLimitBytes !== 4096 ||
-    review.packet.config?.computeUnitLimit !== 1_400_000 ||
-    review.packet.config?.loadedAccountsDataSizeLimit !== 67_108_864 ||
+    !validMimirBetaTransactionV1Limits(review.packet.config) ||
     review.authority !== review.requiredSigners[0] ||
     !/^[A-Z0-9]{1,7}$/.test(review.ticker) ||
     (terminal && (review.requiredSigners.length !== expectedSignerCount ||

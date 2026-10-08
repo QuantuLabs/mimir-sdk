@@ -14,6 +14,7 @@ import {
   MIMIR_BETA_TRANSACTION_V1_MAX_BYTES,
 } from "./transactionV1.js";
 import type { MimirBetaInstruction } from "./types.js";
+import type { MimirFusedRecipe } from "./compositeExecution.js";
 import { decodeFeedSnapshotHeader, decodeLifecycleFeedConfigHeader, decodeMimirBrowserCompositeSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
 import { admitFrontier, validateFrontier } from "../frontier.js";
 import { verifyFeedConfigForSnapshot, verifySnapshotConfidenceBounds, verifySnapshotHeaderPolicy } from "../internal/snapshotPolicyCore.js";
@@ -125,6 +126,8 @@ export interface MimirRefreshGroup {
   readonly check: Omit<MimirPublishCheck, "maxAgeSlots">;
   /** From the feed/composite config: max_snapshot_age_slots, and for composites max_component_snapshot_age_slots. */
   readonly ageLimits?: Readonly<{ maxSnapshotAgeSlots: number; maxComponentSnapshotAgeSlots?: number; maxSourceActivityAgeSlots?: number }>;
+  /** Exact fused recipes of a tag-87 publish group, for ABI-1 capability checks. */
+  readonly abi1Recipes?: readonly MimirFusedRecipe[];
 }
 
 /** An account the caller already read at `slot`; entries older than the newest slot given are ignored. */

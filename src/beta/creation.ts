@@ -1512,6 +1512,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     const adapterAccounts = await freshAdapterAccounts(pool, context.captureAccounts, true);
     const point = artifact.source.temporalMode === "current-point";
     return { adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion, currentPoint: point,
+      cluster: generationCluster(dependencies.deployment.cluster),
       sourceConfig: artifact.sourceConfig, feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0],
       adapterAccounts: artifact.source.adapterType === 2 ? adapterAccounts.slice(0, 4) : adapterAccounts,
       witness: { feedId: addressBytes(feedId), sourceIndex: artifact.source.sourceIndex, ringVersion: 1, minSlotGap: point ? 0 : 1,
@@ -1801,12 +1802,14 @@ async function resolveExistingSource(dependencies: CreationDependencies, sourceC
   return { sourceConfig, sourceRing: loaded.sourcePdas[initial.sourceIndex]!.sourceRing[0], loaded };
 }
 
-function existingRowSource(loaded: ExistingLiveFeed, index: number): MimirFusedRowSource {
+const generationCluster = (cluster: MimirBetaFacadeDeployment["cluster"]) => cluster === "mainnet-beta" ? "mainnet" as const : cluster;
+
+function existingRowSource(loaded: ExistingLiveFeed, index: number, cluster: MimirBetaFacadeDeployment["cluster"]): MimirFusedRowSource {
   const artifact = loaded.artifacts.artifacts[index] ?? betaError("ACCOUNT_MALFORMED", "required source is outside existing feed closure");
   const state = loaded.sourceStates[index]!;
   const point = state.source.temporalMode === "current-point";
   return { adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion, currentPoint: point,
-    sourceConfig: artifact.sourceConfig, feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0],
+    cluster: generationCluster(cluster), accountsBindingVersion: loaded.plan.accountsBindingVersion, sourceConfig: artifact.sourceConfig, feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0],
     adapterAccounts: artifact.source.adapterType === 2 && (state.ring.windowFlags & 2) === 0
       ? loaded.adapterAccounts[index]!.slice(0, 4) : loaded.adapterAccounts[index]!,
     witness: { feedId: addressBytes(loaded.feedId), sourceIndex: index, ringVersion: loaded.plan.ringVersion, minSlotGap: point ? 0 : 1,
@@ -1981,7 +1984,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     return { feed: entry.feed, asset: entry.asset, owner: current.liveOwner };
   }));
   const program = dependencies.deployment.mimirProgramId;
-  const existingRow = (loaded: ExistingLiveFeed, index: number, role: "component" | "converter") => mimirFusedRow({ ...existingRowSource(loaded, index), role });
+  const existingRow = (loaded: ExistingLiveFeed, index: number, role: "component" | "converter") => mimirFusedRow({ ...existingRowSource(loaded, index, dependencies.deployment.cluster), role });
   const assemblyRows = (assembly: OnePoolClassicAssembly, role: "component" | "converter") => assembly.rowSources.map((source) => mimirFusedRow({ ...source, role }));
   const componentRows = await Promise.all(canonicalComponents.map(async (component) => {
     const assembly = assemblies.find(({ assembly }) => assembly.sourceConfig === component.sourceConfig)?.assembly;
@@ -2095,7 +2098,14 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
       previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, componentSourceConfigRevisions: componentRows.map(() => 1n),
       maxRefreshFeeLamports: context.admin.compositeRefreshFeeLamports, componentRingNewestSlots: componentRows.map(() => 0n),
       converterRingNewestSlots: converterRows.map(() => 0n) } });
-  const publication = temporalWarmupRequired ? [] : [firstPublication];
+  const postSealSampleOnly = temporalWarmupRequired && layout.descriptors.some((d) => d.mode === 4);
+  const sampleOnly = !postSealSampleOnly ? null : buildMimirFusedCompositeRefreshInstruction({ programId: program, payer: args.authority,
+    compositeSnapshot, compositeConfig: encoded.configAddress, registry: context.registry.address, adminConfig: context.admin.address, feeVault,
+    treasury: context.admin.feeTreasury, execution, layout, componentExternals: componentRows.map(({ externals }) => externals),
+    converterExternals: converterRows.map(({ externals }) => externals), request: { compositeFeedId, expectedConfigRevision: 1n,
+      previousSnapshotRevision: 0n, nextSnapshotRevision: 0n, componentSourceConfigRevisions: componentRows.map(() => 1n),
+      maxRefreshFeeLamports: 0n, componentRingNewestSlots: componentRows.map(() => 0n), converterRingNewestSlots: converterRows.map(() => 0n) } });
+  const publication = !temporalWarmupRequired ? [firstPublication] : sampleOnly ? [sampleOnly] : [];
   const finalActivationInstructions = [...await identityInstructions(dependencies, args.identity, args.authority), displayNameInstruction, activation];
   const freshInstructions = [...assemblies.flatMap(({ assembly }) => assembly.instructions), ...finalActivationInstructions, ...initializer, ...publication];
   const tickers = [...assemblies.map(({ assembly }) => assembly.ticker), args.ticker];
@@ -2113,12 +2123,12 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
       lastValidBlockHeight: 0n, instructions: freshInstructions });
   } catch (error) {
     if (error instanceof MimirBetaError && error.code === "TRANSACTION_TOO_LARGE") {
-      betaError("TRANSACTION_TOO_LARGE", `fresh Composite create + tag-88${temporalWarmupRequired ? "" : " + tag-87"} does not fit one Transaction v1 (${error.message}); it is refused, not staged`);
+      betaError("TRANSACTION_TOO_LARGE", `fresh Composite create + tag-88${temporalWarmupRequired && !postSealSampleOnly ? "" : " + tag-87"} does not fit one Transaction v1 (${error.message}); it is refused, not staged`);
     }
     throw error;
   }
   const fusedComposite: MimirBetaFusedCompositeCreation = { execution, executionLength: layout.exactLength, growCount: layout.growCount,
-    freshCreationAtomic: !temporalWarmupRequired, temporalWarmupRequired,
+    freshCreationAtomic: !temporalWarmupRequired, temporalWarmupRequired, postSealSampleOnly,
     warmupPublication: temporalWarmupRequired ? { kind: "permissionless-tag87", compositeConfig: encoded.configAddress } : null };
   const admissionInputs = dependencies.coladaAdmission ?? {};
   const coladaAdmission = await preflightColadaCreationA2({ ...admissionInputs,

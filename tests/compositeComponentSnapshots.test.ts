@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { mock } from "node:test";
+import { readFileSync } from "node:fs";
 import { ComputeBudgetProgram, PublicKey, SystemProgram } from "@solana/web3.js";
 import type { Address } from "@solana/kit";
-import { deriveMimirFusedRecipe, encodeMimirFusedDescriptor, mimirCompositeExecutionLayout, type MimirFusedRecipe } from "../src/beta/compositeExecution.js";
+import type { MimirFusedRecipe } from "../src/beta/compositeExecution.js";
 
 const program = new PublicKey(new Uint8Array(32).fill(31)), payer = new PublicKey(new Uint8Array(32).fill(32)).toBase58() as Address;
 const pda = (seed: string, ...values: (Uint8Array | number[])[]) =>
@@ -12,8 +13,8 @@ const b58 = (k: PublicKey) => k.toBase58() as Address;
 const ext = (feed: number, n: number) => Array.from({ length: n }, (_, i) => b58(new PublicKey(new Uint8Array(32).fill(100 + feed * 10 + i))));
 
 // Components: 1 = CPMM (native 5-role tag 77, fused as the 4-role spot projection), 2 = CLMM v0 routeable (7). Converter 9 = CPMM native (5).
-const adapterOf: Record<number, number> = { 1: 2, 2: 1, 9: 2 };
-const widthOf: Record<number, number> = { 1: 5, 2: 7, 9: 5 };
+const adapterOf: Record<number, number> = { 1: 2, 2: 1, 4: 4, 9: 2 };
+const widthOf: Record<number, number> = { 1: 5, 2: 7, 4: 8, 9: 5 };
 let components = [1, 2], conversion = true;
 const builds: number[] = [];
 
@@ -27,7 +28,8 @@ const sourceUrl = new URL("../src/internal/nativeMonoRefreshCore.ts", import.met
 mock.module(sourceUrl.href, { namedExports: { ...source, decodeSourceConfigHeader: (d: Uint8Array) => ({ adapterType: adapterOf[d[0]!]! }) } });
 const abiUrl = new URL("../src/beta/liveAbi.ts", import.meta.url), abi = await import(abiUrl.href);
 mock.module(abiUrl.href, { namedExports: { ...abi,
-  decodeMimirBetaLiveSource: (d: Uint8Array) => ({ adapterType: adapterOf[d[0]!]!, adapterVersion: 0, sourceIndex: 0, temporalMode: "sampled" }) } });
+  decodeMimirBetaLiveSource: (d: Uint8Array) => ({ adapterType: adapterOf[d[0]!]!, adapterVersion: 0, sourceIndex: 0, temporalMode: "sampled" }),
+  decodeMimirBetaLivePlan: async () => ({ accountsBindingVersion: 1 }) } });
 const tag77Data = (feed: number, source: number) => {
   const data = new Uint8Array(286); const dv = new DataView(data.buffer);
   data[0] = 77; data.set(id(feed), 1); data[33] = source; dv.setUint16(34, 1, true); dv.setUint16(36, 1, true);
@@ -46,35 +48,48 @@ mock.module(rowsUrl.href, { namedExports: { ...rowsModule,
     const feed = a.feedId[0]!; builds.push(feed);
     const role = a.role === "component" ? "component" : "converter";
     const externalWidth = role === "component" && feed === 1 ? 4 : widthOf[feed]!;
-    return [{ recipe: deriveMimirFusedRecipe({ role, adapterType: adapterOf[feed]!, adapterVersion: 0, externalWidth, minSlotGap: 1, accountsBindingVersion: 1 }),
+    return [{ recipe: deriveMimirFusedRecipe({ role, adapterType: adapterOf[feed]!, adapterVersion: 0, externalWidth, minSlotGap: 1, accountsBindingVersion: 1,
+        ...([4, 6].includes(adapterOf[feed]!) ? { temporalModuleVersion: 4 } : {}) }),
       witness: { feedId: id(feed), sourceIndex: 0, ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n,
         expectedPlanHash: new Uint8Array(32), sourceSetSiblings: [0, 1, 2].map(() => new Uint8Array(32)), accountsSiblings: [0, 1, 2].map(() => new Uint8Array(32)) },
       externals: ext(feed, externalWidth), sourceConfig: b58(pda("source_config", id(feed), [0])), feedConfig: b58(pda("feed_config", id(feed))),
       sourcingPlan: b58(pda("sourcing_plan", id(feed))) }];
   } } });
-const { createMimirRefreshGroupBuilder } = await import("../src/refreshGroup.js");
+const { deriveMimirFusedRecipe, encodeMimirFusedDescriptor, mimirCompositeExecutionLayout } = await import("../src/beta/compositeExecution.js");
+const { createMimirRefreshGroupBuilder, mimirRefreshWarmingRecovery } = await import("../src/refreshGroup.js");
+const { canonicalRowImages } = await import("./fixtures/compositeExecutionImage.js");
 
 const component: MimirFusedRecipe = deriveMimirFusedRecipe({ role: "component", adapterType: 2, adapterVersion: 0, externalWidth: 4, minSlotGap: 1, accountsBindingVersion: 1 });
 const clmm = deriveMimirFusedRecipe({ role: "component", adapterType: 1, adapterVersion: 0, externalWidth: 7, minSlotGap: 1, accountsBindingVersion: 1 });
 const converter = deriveMimirFusedRecipe({ role: "converter", adapterType: 2, adapterVersion: 0, externalWidth: 5, minSlotGap: 1, accountsBindingVersion: 1 });
+const frozenRow = Uint8Array.from(Buffer.from(readFileSync(new URL("./fixtures/abi1/phones-execution-post-seal.hex", import.meta.url), "utf8"), "hex")).subarray(128, 128 + 1_616);
+const frozenRing = Uint8Array.from(Buffer.from(readFileSync(new URL("./fixtures/abi1/phones-execution-post-tag87.hex", import.meta.url), "utf8"), "hex")).subarray(128 + 1_072, 128 + 1_616);
 const executionImage = (rows: MimirFusedRecipe[], conv: MimirFusedRecipe[], status = 1, cfc = pda("composite_feed_config", id(77))) => {
   const layout = mimirCompositeExecutionLayout(rows, conv);
   const data = new Uint8Array(layout.exactLength); const dv = new DataView(data.buffer);
   data.set(new TextEncoder().encode("MIMIRCEF")); dv.setUint16(8, 1, true); dv.setUint16(10, 128, true); dv.setUint32(12, data.length, true);
-  data.set(id(77), 16); data.set(cfc.toBytes(), 48); dv.setBigUint64(112, 1n, true); data[120] = rows.length; data[122] = status; data[123] = conv.length;
+  data.set(id(77), 16); data.set(cfc.toBytes(), 48); data.fill(7, 80, 112); dv.setBigUint64(112, 1n, true); data[120] = rows.length; data[122] = status; data[123] = conv.length;
   const b = 128 + 1_616 * rows.length;
+  const convImages = conv.length ? canonicalRowImages(id(30), layout.descriptors.slice(rows.length)) : null;
   layout.descriptors.forEach((d, r) => {
     const o = r < rows.length ? 128 + 1_616 * r : b + 1_824 + 944 * (r - rows.length);
     data.set(encodeMimirFusedDescriptor(d), o); dv.setBigUint64(o + 16 + 360, 1n, true);
-    dv.setBigUint64(o + (r < rows.length ? 1_072 : 400) + 64, 1_000n + BigInt(r), true);
-    const m = layout.membershipOffsets[r]!; data[m] = d.bindingWidth; data[m + 1] = 1;
+    data.set(frozenRing, o + (r < rows.length ? 1_072 : 400));
+    const m = layout.membershipOffsets[r]!; data[m] = d.bindingWidth; data[m + 1] = 1; data[m + 2] = d.adapterType === 1 ? 1 : 0;
+    // Seal-copied images: the frozen-ELF PHONES row-0 source/feed/plan for the CPMM component, canonical images for the other rows.
+    if (r === 0 && d.adapterType === 2) { data.set(frozenRow.subarray(16, 1_072), o + 16); return; }
+    const im = r < rows.length ? canonicalRowImages(id(10 + r), [d]) : convImages!;
+    data.set(im.sources[r < rows.length ? 0 : r - rows.length]!, o + 16);
+    if (r < rows.length) { data.set(im.feed, o + 400); data.set(im.plan, o + 752); }
   });
+  if (conv.length) { data.set(convImages!.feed, b); data.set(convImages!.plan, b + 352); }
   return data;
 };
 
 const accounts = new Map<string, Uint8Array>();
 const snap = new Uint8Array(720); new DataView(snap.buffer).setBigUint64(96, 3n, true);
-for (const f of [1, 2, 9]) { const sc = new Uint8Array(384); sc[0] = f; sc.set(id(f), 16); accounts.set(pda("source_config", id(f), [0]).toBase58(), sc); }
+for (const f of [1, 2, 4, 9]) { const sc = new Uint8Array(384); sc[0] = f; sc.set(id(f), 16); accounts.set(pda("source_config", id(f), [0]).toBase58(), sc);
+  accounts.set(pda("sourcing_plan", id(f)).toBase58(), new Uint8Array(320)); }
 accounts.set(pda("composite_snapshot", id(77)).toBase58(), snap);
 accounts.set(pda("feed_snapshot", id(9)).toBase58(), new Uint8Array(512));
 accounts.set(pda("admin_config", [1, 0]).toBase58(), new Uint8Array(8));
@@ -101,7 +116,7 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   const dv = new DataView(ix.data.buffer, ix.data.byteOffset);
   assert.equal(ix.data.length, 106 + 8 * 3);
   assert.deepEqual([dv.getBigUint64(41, true), dv.getBigUint64(49, true), ix.data[57]], [3n, 4n, 2]);
-  assert.deepEqual([106, 114, 122].map((o) => dv.getBigUint64(o, true)), [1_000n, 1_001n, 1_002n]);
+  assert.deepEqual([106, 114, 122].map((o) => dv.getBigUint64(o, true)), [508_831_055n, 508_831_055n, 508_831_055n]);
   assert.deepEqual(builds.sort(), [1, 2, 9]);
 }
 
@@ -111,6 +126,24 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   accounts.set(executionKey, executionImage([clmm], []));
   const ix = (await builder(target)).publish.instructions[0]!;
   assert.deepEqual(ix.accounts.slice(9).map((a) => a.address), ext(2, 7));
+}
+
+// A1 §5 sampler: an unready mode-4 row yields only the permissionless r/r fee-zero tag 87 (absent CSP => 0/0), never a publish.
+{
+  components = [4]; conversion = false;
+  const amm = deriveMimirFusedRecipe({ role: "component", adapterType: 4, adapterVersion: 0, externalWidth: 8, temporalModuleVersion: 4, minSlotGap: 1, accountsBindingVersion: 1 });
+  accounts.set(executionKey, executionImage([amm], []));
+  const clock = new Uint8Array(40); new DataView(clock.buffer).setBigInt64(32, 2_000_000n, true); accounts.set("SysvarC1ock11111111111111111111111111111111", clock);
+  const csp = accounts.get(pda("composite_snapshot", id(77)).toBase58())!; accounts.delete(pda("composite_snapshot", id(77)).toBase58());
+  const recovery = mimirRefreshWarmingRecovery(await builder(target).then(() => null, (e: unknown) => e))!;
+  const sample = recovery.refreshOnlyInstructions[0]!; const dv = new DataView(sample.data.buffer, sample.data.byteOffset);
+  assert.deepEqual([sample.data[0], dv.getBigUint64(41, true), dv.getBigUint64(49, true), dv.getBigUint64(98, true)], [87, 0n, 0n, 0n]);
+  assert.equal(sample.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111");
+  assert.deepEqual([recovery.sampled?.status, recovery.sampled?.observationsRemaining], ["warming", 13]);
+  accounts.set(pda("composite_snapshot", id(77)).toBase58(), csp);
+  const existing = mimirRefreshWarmingRecovery(await builder(target).then(() => null, (e: unknown) => e))!.refreshOnlyInstructions[0]!;
+  assert.deepEqual([41, 49].map((o) => new DataView(existing.data.buffer, existing.data.byteOffset).getBigUint64(o, true)), [3n, 3n]);
+  components = [2];
 }
 
 // Fail closed: no lazy initialization, inactive/foreign state, or recipe width drift.

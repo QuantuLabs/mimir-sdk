@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { COLADA_CASES_V1 as COLADA_CASES } from "../src/beta/abi1Release.js";
 import { classicExecutionImageFromSeal, compositeExecutionImageFromSeal } from "./fixtures/compositeExecutionImage.js";
@@ -553,6 +554,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     preserveDraftPoolEvidence?: boolean;
     allowCollateralFunding?: boolean;
     estimateFundingCosts?: boolean;
+    abi1Capability?: import("../src/beta/abi1Release.js").MimirAbi1Capability;
     collateralAccountMissing?: boolean;
     collateralAccountAddress?: Address;
     collateralBalanceRaw?: bigint;
@@ -1056,7 +1058,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         }
         if (begin88?.accounts[1] === address) {
           const seal = decoded.find(({ data }) => data[0] === 88 && data[1] === 2)!;
-          return { owner: mimirProgramId, executable: false, lamports: 1n, data: compositeExecutionImageFromSeal(Uint8Array.from(seal.data), begin88.accounts[2]!) };
+          return { owner: mimirProgramId, executable: false, lamports: 1n, data: compositeExecutionImageFromSeal(Uint8Array.from(seal.data), begin88.accounts[2]!,
+            seal.accounts, (key) => accounts.get(key)!.data) };
         }
         if (tag87?.accounts[1] === address) {
           const configAddress = tag87.accounts[2]!;
@@ -1133,7 +1136,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   };
   const discoveryPools: MimirBetaEligiblePool[] = [...(resume.existingSentinelPools ?? [])];
   let discoveryInFlight = 0;
-  const dependencies = { deployment, rpc, identity: identityAdapter,
+  const dependencies = { deployment, rpc, identity: identityAdapter, ...(resume.abi1Capability ? { abi1Capability: resume.abi1Capability } : {}),
     discovery: {
       searchSpotPools: async ({ baseMint, quoteMint, query, maxPools }: { baseMint: Address; quoteMint: Address; query: string; maxPools: number }) => {
         discoveryInFlight += 1;
@@ -2464,7 +2467,7 @@ assert.equal(activatedDecoded.at(-1)!.data.length, 106 + 8 * 2);
   assert.deepEqual([measured.coladaAdmission!.initializer!.rejection, measured.coladaAdmission!.initializer!.cu], [null, 60_000]);
 }
 assert.deepEqual([activatedComposite.fusedComposite?.freshCreationAtomic, activatedComposite.fusedComposite?.temporalWarmupRequired,
-  activatedComposite.fusedComposite?.warmupPublication], [true, false, null]);
+  activatedComposite.fusedComposite?.warmupPublication, activatedComposite.fusedComposite?.postSealSampleOnly], [true, false, null, false]);
 assert.equal(activatedComposite.next!.step.expectedWrites.find(({ address }) => address === activatedComposite.fusedComposite!.execution)?.dataLengthAfter,
   activatedComposite.fusedComposite!.executionLength, "the review covers the execution PDA at its exact final length");
 console.log("fresh N2 fused packet:", JSON.stringify({ keys: activatedComposite.next!.transaction.packet.accountCount,

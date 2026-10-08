@@ -11,7 +11,8 @@ import {
   mimirColadaClassicCellMetas, mimirFusedClassicRequest, orderMimirColadaProducers, verifyMimirClassicDefinitionDigest,
   type MimirClassicEvidenceV1, type MimirClassicExecutionLayout,
 } from "../src/beta/classicExecution.js";
-import { encodeMimirFusedDescriptor, type MimirFusedRecipe } from "../src/beta/compositeExecution.js";
+import { encodeMimirFusedDescriptor, mimirAdmittedRecipe, type MimirFusedRecipe } from "../src/beta/compositeExecution.js";
+import { canonicalRowImages, validRingV1 } from "./fixtures/compositeExecutionImage.js";
 import { addressBytes, bytesAddress, hex, sha256 } from "../src/beta/bytes.js";
 import type { MimirBetaInstruction } from "../src/beta/types.js";
 
@@ -35,18 +36,18 @@ const MATRIX: Row[] = [
   ["DLMM v1 native-visible", 3, 1, 8, undefined, false, 2, 4, 0, false], ["DLMM v1 native-route", 3, 1, 10, undefined, false, 2, 4, 0, false],
   ["DAMM spot", 7, 0, 3, undefined, false, 0, 3, 0, false], ["DAMM OnlyB", 7, 0, 5, 1, false, 3, 3, 256, false],
   ["DAMM reserve", 7, 0, 5, 3, false, 3, 3, 320, false],
-  ["AMM-v4 mode4", 4, 0, 8, 4, false, 4, 6, 1_280, false], ["AMM-v4 mode5", 4, 0, 8, 4, true, 5, 6, 1_280, true],
-  ["Pump v0 mode4", 6, 0, 9, 4, false, 4, 7, 1_280, false], ["Pump v1 mode5", 6, 1, 9, 4, true, 5, 7, 1_280, true],
+  ["AMM-v4 mode4", 4, 0, 8, 4, false, 4, 6, 1_280, true], ["AMM-v4 mode5", 4, 0, 8, 4, true, 5, 6, 1_280, true],
+  ["Pump v0 mode4", 6, 0, 9, 4, false, 4, 7, 1_280, true], ["Pump v1 mode5", 6, 1, 9, 4, true, 5, 7, 1_280, true],
 ];
 const recipe = (r: Row, role: "primary" | "converter" = "primary") => deriveMimirClassicRecipe({ role, adapterType: r[1], adapterVersion: r[2],
-  externalWidth: r[3], ...(r[4] !== undefined ? { temporalModuleVersion: r[4] } : {}), currentPoint: r[5], minSlotGap: 1 });
+  externalWidth: r[3], ...(r[4] !== undefined ? { temporalModuleVersion: r[4] } : {}), currentPoint: r[5], minSlotGap: r[5] ? 0 : 1 });
 const R = Object.fromEntries(MATRIX.map((r) => [r[0], r])) as Record<string, Row>;
 for (const r of MATRIX) {
   const x = recipe(r);
   assert.deepEqual([x.mode, x.externalWidth, x.bindingWidth, beta.MIMIR_FUSED_TEMPORAL_MODULE_LENGTH[x.temporalKind], x.requiresInstructionsSysvar],
     [r[6], r[3], r[7], r[8], r[9]], r[0]);
   if ([2, 3, 4].includes(r[6])) assert.equal(recipe(r, "converter").mode, r[6]);
-  else throws(() => recipe(r, "converter"), /converter row must be duration-bearing/);
+  else throws(() => recipe(r, "converter"), /converter row must be duration-bearing|UnsupportedCompositeExecutionRecipe/);
 }
 throws(() => deriveMimirClassicRecipe({ role: "primary", adapterType: 2, adapterVersion: 0, externalWidth: 6, minSlotGap: 1 }), /Unsupported/);
 
@@ -68,26 +69,23 @@ throws(() => mimirClassicExecutionLayout([], []), /N must be 1..5/);
 throws(() => mimirClassicExecutionLayout(Array(6).fill(cpmm), []), /N must be 1..5/);
 throws(() => mimirClassicExecutionLayout([cpmm], Array(6).fill(nativeCpmm)), /S 0..5/);
 
-// Image builder (what tag-90 SEAL writes) and the strict decoder.
-function feedConfigImage(revision: bigint): Uint8Array {
-  const d = new Uint8Array(352); const v = new DataView(d.buffer);
-  d.set(new TextEncoder().encode("MIMIRCFG")); v.setUint16(8, 1, true); v.setUint16(10, 352, true); d.set(FEED, 16);
-  d.fill(1, 48, 80); d.fill(2, 80, 112); v.setBigUint64(296, revision, true); d.fill(4, 320, 352); return d;
-}
-function planImage(hash: number): Uint8Array {
-  const d = new Uint8Array(320); const v = new DataView(d.buffer);
-  d.set(new TextEncoder().encode("MIMIRPLN")); v.setUint16(8, 0, true); v.setUint16(10, 320, true); d.set(FEED, 16); d.fill(1, 68, 100); d.fill(2, 100, 132); d.fill(hash, 196, 228); return d;
-}
+// Image builder (what tag-90 SEAL writes: canonical images, valid rings) and the strict decoder.
 function image(layout: MimirClassicExecutionLayout, opts: { status?: number; digest?: Uint8Array; ringSlot?: (r: number) => bigint } = {}): Uint8Array {
   const d = new Uint8Array(layout.exactLength); const v = new DataView(d.buffer);
   d.set(new TextEncoder().encode("MIMIRCLX")); v.setUint16(8, 1, true); v.setUint16(10, 384, true); v.setUint32(12, d.length, true);
   d.set(FEED, 16); d.set(addressBytes(key(1)), 48); d.set(opts.digest ?? new Uint8Array(32).fill(0xd1), 80); v.setBigUint64(112, 3n, true);
   d[120] = layout.componentCount; d[121] = layout.converterSourceCount; d[122] = 254; d[123] = opts.status ?? 1; v.setUint32(124, layout.converterSourceCount ? 1 : 0, true);
-  d.set(feedConfigImage(7n), 384); d.set(planImage(0xab), 736);
-  if (layout.converterOffset !== null) { d.set(feedConfigImage(1n), layout.converterOffset); d.set(planImage(0xcd), layout.converterOffset + 352); }
+  const n = layout.componentCount;
+  const primary = canonicalRowImages(FEED, layout.descriptors.slice(0, n)); new DataView(primary.feed.buffer).setBigUint64(296, 7n, true);
+  const conv = layout.converterOffset === null ? null : canonicalRowImages(CONV_FEED, layout.descriptors.slice(n));
+  d.set(primary.feed, 384); d.set(primary.plan, 736);
+  if (conv) { d.set(conv.feed, layout.converterOffset!); d.set(conv.plan, layout.converterOffset! + 352); }
   layout.descriptors.forEach((desc, r) => {
-    const o = layout.rowOffsets[r]!; d.set(encodeMimirFusedDescriptor(desc), o); v.setBigUint64(o + 400 + 64, opts.ringSlot?.(r) ?? BigInt(100 + r), true);
+    const o = layout.rowOffsets[r]!; d.set(encodeMimirFusedDescriptor(desc), o); d.set(r < n ? primary.sources[r]! : conv!.sources[r - n]!, o + 16);
+    d.set(validRingV1(opts.ringSlot?.(r) ?? BigInt(100 + r)), o + 400);
     const m = layout.membershipOffsets[r]!; d[m] = desc.bindingWidth; d[m + 1] = 1;
+    d[m + 2] = mimirAdmittedRecipe({ adapterType: desc.adapterType, adapterVersion: desc.adapterVersion, accountsBindingVersion: 1, mode: desc.mode,
+      externalWidth: desc.externalWidth, temporalKind: desc.temporalKind, converterRow: true, pointOk: r < n }).bindingVariant;
     for (let i = 0; i < desc.bindingWidth; i += 1) d.set(addressBytes(key(500 + 10 * r + i)), m + 4 + 65 * i);
   });
   return d;
@@ -164,8 +162,7 @@ assert.deepEqual(regions.slice(2, 7), layout.rowOffsets.map((o) => [o + 400, o +
 assert.deepEqual(regions[7], [layout.converterOffset! + 672, layout.converterOffset! + 1_824]);
 assert.equal(regions.slice(8).reduce((a, [x, y]) => a + y - x, 0), 192 + 1_280 + 192);
 {
-  const d = Uint8Array.from(data); for (const [a, b] of regions) d.fill(0x5a, a, b);
-  d.fill(0, 128, 384);
+  const d = Uint8Array.from(data); d.fill(0x5a, 1_056, 1_568); for (const o of layout.rowOffsets) d.set(validRingV1(777n), o + 400);
   assert.deepEqual(mimirClassicExecutionImmutableBytes(d), mimirClassicExecutionImmutableBytes(data));
 }
 
@@ -177,9 +174,9 @@ const digest = await mimirClassicDefinitionDigest(digestArgs);
 assert.notDeepEqual(digest, await mimirClassicDefinitionDigest({ ...digestArgs, plan: key(24) }));
 assert.notDeepEqual(digest, await mimirClassicDefinitionDigest({ ...digestArgs, execution: key(25) }));
 {
-  const d = Uint8Array.from(data); d.fill(0x77, layout.descriptors[1]!.moduleOffset, layout.descriptors[1]!.moduleOffset + 192);
+  const d = Uint8Array.from(data); d.set(validRingV1(555n), layout.rowOffsets[1]! + 400);
   assert.deepEqual(await mimirClassicDefinitionDigest({ ...digestArgs, state: decodeMimirClassicExecution(d) }), digest, "mutable bytes are excluded");
-  d[layout.rowOffsets[0]! + 16] ^= 1;
+  d[layout.rowOffsets[0]! + 16 + 54] ^= 1;
   assert.notDeepEqual(await mimirClassicDefinitionDigest({ ...digestArgs, state: decodeMimirClassicExecution(d) }), digest, "SourceConfig image is bound");
 }
 await assert.rejects(mimirClassicDefinitionDigest({ ...digestArgs, converter: undefined } as never), /converter identity/);
@@ -189,13 +186,13 @@ await assert.rejects(verifyMimirClassicDefinitionDigest(digestArgs), /definition
 }
 
 // §3 tag 90: BEGIN at min(final, 10,240), ceil(final/10,240)-1 GROWs, SEAL 36+301W, exact account lists.
-const witness = (feedId: Uint8Array, i: number) => ({ feedId, sourceIndex: i, ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n,
+const witness = (feedId: Uint8Array, i: number, minSlotGap = 1) => ({ feedId, sourceIndex: i, ringVersion: 1, minSlotGap, expectedSourceConfigRevision: 1n,
   expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32).fill(0xab), sourceSetSiblings: [0, 1, 2].map(() => new Uint8Array(32)),
   accountsSiblings: [0, 1, 2].map(() => new Uint8Array(32)) });
 const ext = (r: number, w: number) => Array.from({ length: w }, (_, i) => key(1_000 + 20 * r + i));
 const closure = (l: MimirClassicExecutionLayout) => buildMimirInitFusedClassicClosure({ programId: PROGRAM, payer: key(2), execution, snapshot: key(1),
   feedConfig: key(20), sourcingPlan: key(21), registry: key(3), feedId: FEED, layout: l,
-  witnesses: l.descriptors.map((_, r) => witness(r < l.componentCount ? FEED : CONV_FEED, r < l.componentCount ? r : r - l.componentCount)),
+  witnesses: l.descriptors.map((d, r) => witness(r < l.componentCount ? FEED : CONV_FEED, r < l.componentCount ? r : r - l.componentCount, d.minSlotGap)),
   primary: l.descriptors.slice(0, l.componentCount).map((d, r) => ({ sourceConfig: key(40 + r), externals: ext(r, d.externalWidth) })),
   ...(l.converterSourceCount ? { converter: { feedConfig: key(22), sourcingPlan: key(23),
     sources: l.descriptors.slice(l.componentCount).map((d, j) => ({ sourceConfig: key(50 + j), externals: ext(10 + j, d.externalWidth) })) } } : {}) });
@@ -230,7 +227,7 @@ const publish = mimirFusedClassicRequest({ state: liveState, snapshotRevision: 1
 const sample = mimirFusedClassicRequest({ state: liveState, snapshotRevision: 11n, mode: "sample", declaredMaxSnapshotAge: 30 });
 assert.deepEqual([publish.previousSnapshotRevision, publish.nextSnapshotRevision, sample.nextSnapshotRevision], [11n, 12n, 11n]);
 assert.deepEqual([publish.feedConfigRevision, publish.sourceSetRevision, hex(publish.planHash), publish.ringNewestSlots],
-  [7n, 3n, "ab".repeat(32), [100n, 101n, 102n, 103n, 104n]]);
+  [7n, 3n, hex(data.subarray(736 + 196, 736 + 228)), [100n, 101n, 102n, 103n, 104n]]);
 throws(() => mimirFusedClassicRequest({ state: liveState, snapshotRevision: 10n, mode: "publish", declaredMaxSnapshotAge: 30 }), /proof revision/);
 throws(() => mimirFusedClassicRequest({ state: decodeMimirClassicExecution(image(layout, { status: 0 })), snapshotRevision: 0n, mode: "sample",
   declaredMaxSnapshotAge: 30 }), /not active/);

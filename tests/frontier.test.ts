@@ -13,6 +13,12 @@ type Vector = { name: string; expect: string; source: number; status: number; st
   snapshot_hex: string; witness_hex?: string; snapshot_address?: string; pub_digest?: string };
 const vectors = JSON.parse(readFileSync(new URL("./fixtures/frontier/VECTORS.json", import.meta.url), "utf8")) as Vector[];
 const hex = (h: string) => Uint8Array.from(Buffer.from(h, "hex"));
+// ponytail: gelig vectors predate the PumpSwap 454_596_406 re-pin; regenerate them on the frozen ELF to drop this.
+const pumpRepin = (address: string, data: Uint8Array) => {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  if (address === "6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc" && data.length >= 12 && view.getBigUint64(4, true) === 452654882n) view.setBigUint64(4, 454596406n, true);
+  return data;
+};
 const rule = (fn: () => void) => { try { fn(); return "valid"; } catch (e) { return e instanceof MimirFrontierError ? e.rule : "degraded"; } };
 
 assert.equal(vectors.length, 52);

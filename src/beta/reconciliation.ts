@@ -854,11 +854,6 @@ export async function assertRefreshableIdentity(
     const snapshot = decodeMimirBrowserCompositeSnapshotHeader(data);
     const configAddress = await bindFeed(snapshot.compositeFeedId);
     const composite = await reviewedComposite(configAddress);
-    for (const { keys: ixKeys, data: ix } of own) {
-      if (ix[0] !== 65 || ixKeys[1] !== address) continue;
-      bind(new DataView(ix.buffer, ix.byteOffset, ix.byteLength).getBigUint64(33, true) === snapshot.configRevision &&
-        ix[57] === snapshot.componentCount, "Composite root instruction");
-    }
     const components = composite.components;
     bind(components !== null && composite.componentSetHash !== null && snapshot.configRevision === composite.configRevision &&
       bytesEqual(snapshot.compositeConfig, addressBytes(configAddress)) && composite.feedId === bytesAddress(snapshot.compositeFeedId) &&

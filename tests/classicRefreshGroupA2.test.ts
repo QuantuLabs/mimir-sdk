@@ -17,7 +17,7 @@ mock.module(coreUrl.href, { namedExports: { ...core,
   decodeFeedConfigHeader: () => ({ feedConfigRevision: 7n }), decodeSourcingPlanHeader: () => ({ planHash: PLAN_HASH }) } });
 const abiUrl = new URL("../src/beta/liveAbi.ts", import.meta.url), abi = await import(abiUrl.href);
 mock.module(abiUrl.href, { namedExports: { ...abi,
-  decodeMimirBetaLiveFeed: () => ({ maxSnapshotAgeSlots: 30, maxSourceActivityAgeSlots: 10, feedConfigRevision: 7n, priceExponent: -8,
+  decodeMimirBetaLiveFeed: (d: Uint8Array) => d.length === 352 ? { ...abi.decodeMimirBetaLiveFeed(d), maxSnapshotAgeSlots: 30 } : ({ maxSnapshotAgeSlots: 30, maxSourceActivityAgeSlots: 10, feedConfigRevision: 7n, priceExponent: -8,
     defaultSourcingPlan: new Uint8Array(32), fallbackSourcingPlan: new Uint8Array(32) }) } });
 const rowsUrl = new URL("../src/existingFeedRows.ts", import.meta.url), rowsModule = await import(rowsUrl.href);
 mock.module(rowsUrl.href, { namedExports: { ...rowsModule,
@@ -28,7 +28,7 @@ mock.module(rowsUrl.href, { namedExports: { ...rowsModule,
 const { createMimirRefreshGroupBuilder } = await import("../src/refreshGroup.js");
 const { buildMimirInitFusedClassicClosure, deriveMimirClassicRecipe, encodeMimirClassicPublicationProof, mimirClassicExecutionLayout, mimirClassicRefreshMode,
   decodeMimirClassicExecution } = await import("../src/beta/classicExecution.js");
-const { classicExecutionImageFromSeal } = await import("./fixtures/compositeExecutionImage.js");
+const { classicExecutionImageFromSeal, validRingV1 } = await import("./fixtures/compositeExecutionImage.js");
 const { hex, sha256 } = await import("../src/beta/bytes.js");
 
 // Tag-90 creation closure for one AMM-v4 sampled (mode 4) primary row; SEAL is what the image below materializes.
@@ -51,7 +51,8 @@ const info = (key: PublicKey) => accounts.has(key.toBase58()) ? { owner: program
 const connection = { getAccountInfo: async (key: PublicKey) => info(key), getMultipleAccountsInfo: async (keys: PublicKey[]) => keys.map(info) };
 const builder = createMimirRefreshGroupBuilder({ connection: connection as never, profile: { cluster: "localnet", name: "custom", programId: program } as never, payer });
 const feedConfig = b58(pda("feed_config", FEED));
-const moduleReady = (_: number, module: Uint8Array) => module.some((b) => b !== 0);
+let matured = false;
+const moduleReady = () => matured;
 const cas = (data: Uint8Array) => { const v = new DataView(data.buffer, data.byteOffset); return [v.getBigUint64(35, true), v.getBigUint64(43, true), v.getBigUint64(104, true)]; };
 const metas = (ix: { accounts: readonly { address: string; isWritable: boolean; isSigner: boolean }[] }) => ix.accounts.map((m: { isWritable: boolean; isSigner: boolean }) => `${m.isSigner ? "S" : ""}${m.isWritable ? "W" : "R"}`).join(",");
 
@@ -62,13 +63,13 @@ assert.equal(sample.instructions.length, 1);
 const s89 = sample.instructions[0]!;
 assert.deepEqual([s89.data[0], s89.data.length, ...cas(s89.data)], [89, 112, 0n, 0n, 0n]);
 assert.deepEqual(s89.accounts.slice(0, 3).map((m: { address: string }) => m.address), [b58(snapshot), b58(pda("mimir_registry", [0, 0])), b58(execution)]);
-assert.deepEqual(s89.accounts.slice(3).map((m: { address: string }) => m.address), ext(8), "mode 4 has no Instructions sysvar");
-assert.equal(metas(s89), ["W", "R", "W", ...ext(8).map(() => "R")].join(","));
+assert.deepEqual(s89.accounts.slice(3).map((m: { address: string }) => m.address), [...ext(8), "Sysvar1nstructions1111111111111111111111111"],
+  "A2 §5: mode 4 requires the trailing Instructions sysvar");
+assert.equal(metas(s89), ["W", "R", "W", ...ext(8).map(() => "R"), "R"].join(","));
 
-// 2. Sample-only advanced the private ring and module; the module is ready, so the next unit publishes 0 -> 1 with the new ring CAS.
-const ready = Uint8Array.from(exec); const d = layout.descriptors[0]!;
-ready.fill(7, d.moduleOffset, d.moduleOffset + d.moduleLength);
-new DataView(ready.buffer).setBigUint64(layout.rowOffsets[0]! + 400 + 64, 900n, true);
+// 2. Sample-only advanced the private ring; the module has matured (it stays A1.1-absent here), so the next unit publishes 0 -> 1 with the new ring CAS.
+const ready = Uint8Array.from(exec); matured = true;
+ready.set(validRingV1(900n), layout.rowOffsets[0]! + 400);
 accounts.set(b58(execution), ready);
 assert.equal(mimirClassicRefreshMode(decodeMimirClassicExecution(ready), moduleReady, ready), "publish");
 const group = await builder({ kind: "classic", feedConfig });
@@ -82,7 +83,7 @@ const evidence = { declaredWireAge: 30, configuredSourceCount: 1, publishedK: 1,
   quiet: false, sampled: true, point: false, commonSupport: true, minRingNewestSlot: 901n, quietLastRefresh: 0n, quietIntervalEnd: 0n, quietIntervalEndSlot: 0n,
   quietWidthBps: 0, sampledBandBps: 40, sampledCloseDeviationBps: 5, supportStart: 1_700_000_000n, supportEnd: 1_700_000_180n, nativeFloor: 1n };
 published.set(encodeMimirClassicPublicationProof({ valid: true, converterPresent: false, snapshotRevision: 1n, publicationSlot: 901n, primary: evidence, converter: null }), 128);
-published.fill(1, 1_056, 1_568); new DataView(published.buffer).setBigUint64(layout.rowOffsets[0]! + 400 + 64, 901n, true);
+published.fill(1, 1_056, 1_568); published.set(validRingV1(901n), layout.rowOffsets[0]! + 400);
 const snap1 = Uint8Array.from(snap); new DataView(snap1.buffer).setBigUint64(96, 1n, true);
 accounts.set(b58(execution), published); accounts.set(b58(snapshot), snap1);
 assert.deepEqual(cas((await builder({ kind: "classic", feedConfig })).publish.instructions[0]!.data), [1n, 2n, 901n]);
@@ -99,5 +100,5 @@ await assert.rejects(builder({ kind: "classic", feedConfig }), /ClassicExecution
 
 // Golden: the tag-90 closure and the sample/publish tag-89 wires for this cell.
 const golden = hex(await sha256(new Uint8Array([...closure.flatMap((ix) => [...ix.data]), ...s89.data, ...group.publish.instructions[0]!.data])));
-assert.equal(golden, "549dd461b650980395b45183d50c87e9001df6db426ff57bafbefa6e3ad262b4");
+assert.equal(golden, "bc85e7f6556f14ef96e23f5cf88975acd79323d4962bc791eaeb2f52ce1f7e3f");
 console.log("classic refresh-group A2 ok", golden);

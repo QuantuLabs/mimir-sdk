@@ -64,7 +64,7 @@ import {
   findFeedConfigPda,
 } from "./pda.js";
 import { mimirExecutableGenerationPins, type MimirGenerationCluster } from "./internal/nativeMonoRefreshCore.js";
-import { MIMIR_SAMPLED_SOURCE_ADAPTERS } from "./internal/sampledTemporalCore.js";
+import { mimirSampledSourceAdapters } from "./internal/sampledTemporalCore.js";
 import type {
   ClaimRefreshFeesV1Args,
   CompositeFeedConfigHeader,

@@ -1,9 +1,9 @@
 import type { Address } from "@solana/kit";
 import { decodeMimirBrowserSourceRingV1,
   decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
-import { mimirBetaHashv } from "./abi.js";
+import { sha256 as sha256Sync } from "@noble/hashes/sha256";
 import { mimirTemporalModeFromSourceFlags } from "../internal/currentPointCore.js";
-import { bytesEqual, isZeroBytes, utf8 } from "./bytes.js";
+import { bytesEqual, concatBytes, isZeroBytes, utf8 } from "./bytes.js";
 import { betaError } from "./errors.js";
 import { sourceAdapterSupportsVersion, type MimirBetaInstruction } from "./types.js";
 
@@ -59,11 +59,18 @@ export function decodeMimirBetaLiveFeed(data: Uint8Array) {
     identityAsset: bytes(data, FEED.identityAsset) };
   if (decoded.riskTier > 3 || decoded.lifecycleState > 7 || isZeroBytes(decoded.baseMint) || isZeroBytes(decoded.quoteMint) ||
       bytesEqual(decoded.baseMint, decoded.quoteMint) || decoded.minCoverageRatioBps > 10_000 || decoded.maxConfidenceBps > 10_000 ||
-      decoded.maxDispersionBps > 10_000 || isZeroBytes(decoded.identityAsset)) throw new Error("InvalidLifecycleFeedConfig");
+      decoded.maxDispersionBps > 10_000 || isZeroBytes(decoded.identityAsset) || data[123] !== 0 || data[134] !== 0 || data[135] !== 0) {
+    throw new Error("InvalidLifecycleFeedConfig");
+  }
   return decoded;
 }
 
 export async function decodeMimirBetaLivePlan(data: Uint8Array) {
+  return decodeMimirBetaLivePlanFields(data);
+}
+
+/** Strict synchronous SourcingPlan decoder: frozen scalars, canonical `(Merkle v1, ring v1, binding 0|1)` and the recomputed plan hash. */
+export function decodeMimirBetaLivePlanFields(data: Uint8Array) {
   header(data, 320, MAGIC.plan, 0, 320);
   const decoded = { feedId: bytes(data, PLAN.feedId), planId: u16(data, PLAN.planId), planVersion: u16(data, PLAN.planVersion),
     profile: data[PLAN.profile]!, status: data[PLAN.status]!, riskTier: data[PLAN.riskTier]!, minSources: data[PLAN.minSources]!,
@@ -76,17 +83,19 @@ export async function decodeMimirBetaLivePlan(data: Uint8Array) {
     accountsBindingVersion: data[PLAN.accountsBindingVersion]! };
   if (decoded.profile > 4 || decoded.status > 3 || decoded.riskTier > 3 || isZeroBytes(decoded.baseMint) || isZeroBytes(decoded.quoteMint) ||
       bytesEqual(decoded.baseMint, decoded.quoteMint) || decoded.maxDispersionBps > 10_000 || decoded.hashSchemeVersion !== 1 ||
-      decoded.ringVersion !== 1 || decoded.accountsBindingVersion !== 1 || data.subarray(PLAN.reservedTail).some(Boolean) ||
+      decoded.ringVersion !== 1 || decoded.accountsBindingVersion > 1 || data.subarray(PLAN.reservedTail).some(Boolean) ||
       decoded.status !== 0 || decoded.minSources < 1 || decoded.minSources > 5 || decoded.adapterMask === 0n ||
-      isZeroBytes(decoded.sourceSetHash) || isZeroBytes(decoded.accountsHash) || isZeroBytes(decoded.anchorPolicyHash)) {
+      isZeroBytes(decoded.sourceSetHash) || isZeroBytes(decoded.accountsHash) || isZeroBytes(decoded.anchorPolicyHash) ||
+      decoded.maxSourceActivityAgeSlots === 0 || decoded.minVenues < 1 || decoded.minVenues > decoded.minSources ||
+      decoded.minCorrelationGroups < 1 || decoded.minCorrelationGroups > decoded.minSources) {
     throw new Error("InvalidLifecycleSourcingPlan");
   }
-  const expected = await mimirBetaHashv([utf8("MIMIR_MINT_ORACLE_PLAN_V3"), Uint8Array.of(decoded.hashSchemeVersion),
+  const expected = sha256Sync(concatBytes(utf8("MIMIR_MINT_ORACLE_PLAN_V3"), Uint8Array.of(decoded.hashSchemeVersion),
     le16(decoded.ringVersion), Uint8Array.of(decoded.accountsBindingVersion), decoded.feedId, le16(decoded.planId),
     le16(decoded.planVersion), Uint8Array.of(decoded.profile, decoded.riskTier, decoded.minSources, decoded.minVenues,
       decoded.minCorrelationGroups), le16(decoded.maxDispersionBps), le16(decoded.maxSourceActivityAgeSlots),
     le32(decoded.priceExponent), decoded.baseMint, decoded.quoteMint, decoded.sourceSetHash, decoded.accountsHash,
-    decoded.twapState, decoded.anchorPolicyHash, le64(decoded.adapterMask)]);
+    decoded.twapState, decoded.anchorPolicyHash, le64(decoded.adapterMask)));
   if (!bytesEqual(decoded.planHash, expected)) throw new Error("InvalidLifecycleSourcingPlan");
   return decoded;
 }

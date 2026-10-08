@@ -2,26 +2,37 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Address } from "@solana/kit";
 import {
-  admitMimirTxV1Packet, mimirClassicCellSignature, mimirSortedJsonSha256, observeMimirAbi1Deployment, preflightColadaCreationA2,
+  admitMimirTxV1Packet, mimirClassicCellSignature, mimirInstructionsSha256, mimirSortedJsonSha256, observeMimirAbi1Deployment, preflightColadaCreationA2,
   prepareMimirStandalonePublication, verifyMimirAbi1Capability, type ColadaRealBuilderPayloadA2, type MimirCapabilityManifestV1,
 } from "../src/beta/abi1Release.js";
 import {
   buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirFusedRecipe, mimirCompositeExecutionLayout,
   type MimirFusedRecipe,
 } from "../src/beta/compositeExecution.js";
-import { bytesAddress, hex, sha256 } from "../src/beta/bytes.js";
+import { bytesAddress, fromHex, hex, sha256 } from "../src/beta/bytes.js";
 import type { MimirBetaInstruction } from "../src/beta/types.js";
 
 const key = (n: number) => bytesAddress(Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? n & 255 : i === 1 ? n >> 8 : 7)));
 const PROGRAM = "4kxKWPhWUZMj1x2D2BaCBW9BfeBZ6po4WagfzkUCsAt4" as Address;
 const throwsCode = async (p: Promise<unknown>, re: RegExp) => assert.rejects(p, (e: Error) => re.test(e.message));
-const elf = Uint8Array.from({ length: 64 }, (_, i) => i);
+// The frozen devnet ELF (program 1fdb497, pinned build): every capability/cell below is about these exact bytes.
+const elf = Uint8Array.from(readFileSync(new URL("./fixtures/abi1/mimir_oracle-devnet-f3d8e5f4.so", import.meta.url)));
 const elfSha = hex(await sha256(elf));
+assert.deepEqual([elfSha, elf.length], ["f3d8e5f4a26100b2c54800a560c9174426fa56d7196ef713cb4e4f851f76839e", 1_503_720]);
+const FROZEN_SOURCE_COMMIT = "1fdb4970eccb27516d3fd6d83b5588d7074dc052";
+// bank-r3 fused-phones-onetx-open on that ELF: tag-88 BEGIN+SEAL for PHONES (N3 CPMM), 97,048 CU; census is the SDK TxV1 compile.
+const phonesInit = JSON.parse(readFileSync(new URL("./fixtures/abi1/phones-init-packet.json", import.meta.url), "utf8")) as
+  { payer: Address; instructions: { programAddress: Address; accounts: MimirBetaInstruction["accounts"]; dataHex: string }[] };
+const phonesInitIxs: MimirBetaInstruction[] = phonesInit.instructions.map((ix) => ({ ...ix, data: fromHex(ix.dataHex) }));
 const cpmm = deriveMimirFusedRecipe({ role: "component", adapterType: 2, adapterVersion: 0, externalWidth: 4, minSlotGap: 1, accountsBindingVersion: 1 });
 
+const PHONES_INIT_FIXTURE_SHA = hex(await sha256(readFileSync(new URL("./fixtures/abi1/phones-init-packet.json", import.meta.url))));
+const PHONES_POST_SEAL_SHA = "78548c87153660f8c54ce2fad0c21e0b9e5177e44d8b0fc21b12b986ae659643";
+const PHONES_INIT_IXS_SHA = await mimirInstructionsSha256(phonesInitIxs);
+assert.equal(PHONES_INIT_IXS_SHA, "dd07398a7b829bf7d5c738e3419381f8d28e58d680a9b3c8063d35c474205d42");
 const manifestBase = (): MimirCapabilityManifestV1 => ({
   schema: "mimir-capability-manifest-a2-v1", abi: "ABI-1+A2", clusterGenesisHash: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", programId: PROGRAM,
-  programDataAddress: key(900), deploymentSlot: 1234, sourceCommit: "p2", elfSha256: elfSha, elfLength: elf.length, sdkVersion: "0.4.0-onetx.1",
+  programDataAddress: key(900), deploymentSlot: 1234, sourceCommit: FROZEN_SOURCE_COMMIT, elfSha256: elfSha, elfLength: elf.length, sdkVersion: "0.4.0-onetx.1",
   sdkTarballSha256: "0".repeat(64), appCommit: "app", indexerCommit: "c980c1d",
   tags: { fusedClassic: 89, initFusedClassic: 90, fusedComposite: 87, initFusedComposite: 88 },
   removedTags: [59, 60, 65, 66, 67, 68, 69, 70, 71, 72, 77, 82, 83],
@@ -31,15 +42,15 @@ const manifestBase = (): MimirCapabilityManifestV1 => ({
     classicExecutionMagic: "MIMIRCLX", classicExecutionSeed: "classic_execution", classicHeaderLength: 384, classicProofLength: 256, classicRowLength: 944 },
   limits: { staticKeys: 64, targetMaxKeys: 54, bytes: 4096, outerInstructions: 64, cu: 1_400_000, reallocGrowth: 10_240 },
   recipes: [{ adapterType: 2, adapterVersion: 0, mode: 6, temporalKind: 0, externalWidth: 4, bindingWidth: 4, accountsBindingVersion: 1, bindingVariant: 0,
-    clusterEnabled: true, exactElfCellId: "cpmm-spot-n2" }],
+    clusterEnabled: true, exactElfCellId: "fused-phones-init" }],
   coladaBudget: { schema: "colada-mimir-real-builder-a2-v1", sha256: "" },
   bank: { runnerSha256: "1".repeat(64), candidateElfSha256: elfSha, cells: [
-    { id: "cpmm-spot-n2", fixtureSha256: "2".repeat(64), action: "publish", recipe: "cpmm-spot", sourceCount: 2, converter: false, keys: 20, bytes: 909,
-      instructions: 1, signers: 1, freeKeys: 44, cuBefore: 151_075, cuAfter: 82_258, outputSha256: "3".repeat(64), status: "measured" },
-    { id: "init-n2", fixtureSha256: "4".repeat(64), action: "init", recipe: "cpmm-spot", sourceCount: 2, converter: false, keys: 20, bytes: 1500,
-      instructions: 3, signers: 1, freeKeys: 44, cuBefore: null, cuAfter: 60_000, outputSha256: "5".repeat(64), status: "measured" },
+    { id: "fused-phones-init", fixtureSha256: PHONES_INIT_FIXTURE_SHA, action: "init", recipe: "cpmm-spot", sourceCount: 3, converter: false,
+      keys: 26, bytes: 1_973, instructions: 2, signers: 1, freeKeys: 38, cuBefore: null, cuAfter: 97_048, outputSha256: PHONES_POST_SEAL_SHA,
+      status: "measured", instructionsSha256: PHONES_INIT_IXS_SHA },
+    // Unmeasured shapes stay OPEN; this one only exercises the refusal of a non-measured cell.
     { id: "modelled", fixtureSha256: "6".repeat(64), action: "publish", recipe: "dlmm", sourceCount: 5, converter: true, keys: 66, bytes: 0,
-      instructions: 1, signers: 1, freeKeys: -2, cuBefore: null, cuAfter: 100_000, outputSha256: "7".repeat(64), status: "model" }] },
+      instructions: 1, signers: 1, freeKeys: -2, cuBefore: null, cuAfter: 100_000, outputSha256: "7".repeat(64), status: "model", instructionsSha256: "d".repeat(64) }] },
   frameGate: { toolchain: "platform-tools", passed: true, logSha256: "8".repeat(64) },
   review: { daybreakMaxReportSha256: "9".repeat(64), ponytailReportSha256: "a".repeat(64) },
 });
@@ -62,7 +73,7 @@ const observe = (elfLength = elf.length) => observeMimirAbi1Deployment({ program
   readAccount: async (a) => accounts.has(a) ? { owner: "BPFLoaderUpgradeab1e11111111111111111111111" as Address, data: accounts.get(a)! } : null });
 const observed = await observe();
 assert.deepEqual([observed.programDataAddress, observed.deploymentSlot, observed.elfSha256], [key(900), 1234, elfSha]);
-await throwsCode(observe(elf.length - 1), /ELF length/);
+await throwsCode(observe(elf.length - 1 - [...elf].reverse().findIndex((b) => b !== 0)), /ELF length/);
 
 const { contract, sha: contractSha } = await contractOf();
 const manifest = { ...manifestBase(), coladaBudget: { ...manifestBase().coladaBudget, sha256: contractSha } };
@@ -166,13 +177,16 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
   let builds = 0; let sims = 0;
   const args = { programId: PROGRAM, payer: roles.payer, cluster: "devnet" as const, target: { kind: "composite", compositeConfig: roles.cfc } as const,
     buildRefreshGroup: async () => { builds += 1; return group; }, recentBlockhash: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 9n },
-    capability, simulate: async () => { sims += 1; return { err: null, unitsConsumed: 82_258n }; } };
+    capability, recipes: [cpmm, cpmm], simulate: async () => { sims += 1; return { err: null, unitsConsumed: 82_258n }; } };
   const published = await prepareMimirStandalonePublication(args);
   assert.deepEqual([builds, sims, published.unitsConsumed], [1, 1, 82_258n]);
   assert.deepEqual(published.transaction.instructions.map((i: MimirBetaInstruction) => i.data[0]), [89, 87]);
   await throwsCode(prepareMimirStandalonePublication({ ...args, cluster: "mainnet-beta" }), /disabled on mainnet/);
   await throwsCode(prepareMimirStandalonePublication({ ...args, capability: undefined }), /capability/);
-  const local = await prepareMimirStandalonePublication({ ...args, cluster: "localnet", capability: undefined });
+  await throwsCode(prepareMimirStandalonePublication({ ...args, recipes: undefined }), /exact recipes/);
+  const dlmm = deriveMimirFusedRecipe({ role: "component", adapterType: 3, adapterVersion: 0, externalWidth: 6, minSlotGap: 1, accountsBindingVersion: 1 });
+  await throwsCode(prepareMimirStandalonePublication({ ...args, recipes: [dlmm] }), /recipe 3\/0\/mode0\/E6/);
+  const local = await prepareMimirStandalonePublication({ ...args, cluster: "localnet", capability: undefined, recipes: undefined });
   assert.deepEqual(local.transaction.instructions.map((i: MimirBetaInstruction) => i.data[0]), [89, 87], "localnet stays open like assertMimirAbi1Capable");
   await throwsCode(prepareMimirStandalonePublication({ ...args, simulate: async () => ({ err: { InstructionError: [0, { Custom: 92 }] } }) }), /SIMULATION_FAILED/);
   const source = readFileSync(new URL("../src/beta/abi1Release.ts", import.meta.url), "utf8");
@@ -185,7 +199,7 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
   const body = { programAddress: PROGRAM, accounts: [{ address: roles.payer, isSigner: true, isWritable: true }], data: Uint8Array.of(1) };
   const compile = (instructions: MimirBetaInstruction[], priorityFeeLamports?: bigint) => compileMimirBetaTransactionV1({ feePayer: roles.payer,
     recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n, instructions, ...(priorityFeeLamports !== undefined ? { priorityFeeLamports } : {}) });
-  const limit = { programAddress: CB, accounts: [], data: Uint8Array.of(2, 0x80, 0x5b, 0x15, 0) };
+  const limit = { programAddress: CB, accounts: [], data: Uint8Array.of(2, 0xc0, 0x5c, 0x15, 0) }; // 1,400,000
   const price = { programAddress: CB, accounts: [], data: Uint8Array.of(3, 0x40, 0x42, 0x0f, 0, 0, 0, 0, 0) }; // 1,000,000 µlamports/CU
   const hoisted = await compile([limit, price, body]);
   const explicit = await compile([body], 1_400_000n);
@@ -193,8 +207,26 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
   assert.deepEqual([hoisted.packet.accountCount, hoisted.packet.instructionCount, hoisted.config.priorityFeeLamports], [2, 1, 1_400_000n]);
   const plain = await compile([body]);
   assert.deepEqual([plain.packet.accountCount, plain.packet.serializedTransactionBytes], [hoisted.packet.accountCount, hoisted.packet.serializedTransactionBytes]);
-  await throwsCode(compile([{ ...limit, data: Uint8Array.of(2, 0xc1, 0x5c, 0x15, 0) }, body]), /exceeds the Transaction v1 config/);
-  await throwsCode(compile([{ programAddress: CB, accounts: [], data: Uint8Array.of(1, 0, 0, 1, 0) }, body]), /unrecognized ComputeBudget/);
+  // Non-maximum round trips for opcodes 1-4: each directive lands in the TxV1 config, the price is charged on the translated limit.
+  const u32 = (op: number, v: number) => { const d = new Uint8Array(5); d[0] = op; new DataView(d.buffer).setUint32(1, v, true); return { programAddress: CB, accounts: [], data: d }; };
+  const lowered = await compile([u32(1, 65_536), u32(2, 200_000), price, u32(4, 1_048_576), body]);
+  assert.deepEqual(lowered.config, { computeUnitLimit: 200_000, loadedAccountsDataSizeLimit: 1_048_576, heapSize: 65_536, priorityFeeLamports: 200_000n });
+  const { getCompiledTransactionMessageDecoder } = await import("@solana/transaction-messages");
+  const decoded = getCompiledTransactionMessageDecoder().decode(lowered.serializedMessage) as unknown as { configMask: number; configValues: { value: unknown }[] };
+  assert.deepEqual([decoded.configMask, decoded.configValues.map((v) => v.value)], [31, [200_000n, 200_000, 1_048_576, 65_536]]);
+  assert.equal(lowered.packet.instructionCount, 1);
+  const { isMimirBetaTransactionV1ConfigEnvelope } = await import("../src/beta/transactionV1.js");
+  assert.ok(isMimirBetaTransactionV1ConfigEnvelope(decoded as never));
+  for (const [ix, cfg] of [[u32(1, 32_768), { heapSize: 32_768 }], [u32(2, 1), { computeUnitLimit: 1 }], [u32(4, 4_096), { loadedAccountsDataSizeLimit: 4_096 }]] as const) {
+    assert.deepEqual((await compile([ix, body])).config, { ...{ computeUnitLimit: 1_400_000, loadedAccountsDataSizeLimit: 67_108_864 }, ...cfg,
+      priorityFeeLamports: (BigInt(("computeUnitLimit" in cfg ? cfg.computeUnitLimit : 1_400_000)) * 10_000n + 999_999n) / 1_000_000n });
+  }
+  // Runtime semantics: limits clamp to the maxima; duplicates, bad heap frames and a zero loaded-data limit are errors.
+  assert.equal((await compile([u32(2, 1_400_001), body])).config.computeUnitLimit, 1_400_000);
+  assert.equal((await compile([u32(4, 67_108_865), body])).config.loadedAccountsDataSizeLimit, 67_108_864);
+  await throwsCode(compile([u32(2, 1), u32(2, 2), body]), /duplicate/);
+  for (const bad of [u32(1, 32_767), u32(1, 33_000), u32(1, 263_168), u32(4, 0)]) await throwsCode(compile([bad, body]), /invalid ComputeBudget/);
+  await throwsCode(compile([{ programAddress: CB, accounts: [], data: Uint8Array.of(0, 0, 0, 1, 0) }, body]), /unrecognized ComputeBudget/);
   await throwsCode(compile([{ ...price, accounts: [{ address: roles.payer, isSigner: false, isWritable: false }] }, body]), /carries accounts/);
   await throwsCode(compile([limit]), /no instructions/);
 }

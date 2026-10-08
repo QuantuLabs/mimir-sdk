@@ -1,4 +1,4 @@
-import { PublicKey, type Connection } from "@solana/web3.js";
+import { PublicKey, SYSVAR_CLOCK_PUBKEY, type Connection } from "@solana/web3.js";
 import { address, type Address } from "@solana/kit";
 import { decodeAdminConfigHeader, decodeCompositeFeedConfigHeader } from "./codec.js";
 import type { MimirProgramProfile } from "./constants.js";
@@ -9,8 +9,29 @@ import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan } from "./beta/liveAbi
 import { buildMimirFusedClassicInstruction, decodeMimirClassicExecution, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./beta/classicExecution.js";
 import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./beta/abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, mimirCompositeExecutionLayout,
-  mimirFusedRecipeNeedsWarmup, type MimirFusedRow } from "./beta/compositeExecution.js";
+  mimirCompositeSampledReadiness, mimirFusedRecipeNeedsWarmup, type MimirFusedRow } from "./beta/compositeExecution.js";
 import { type MimirCompositeInitializer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget } from "./beta/refreshPlanner.js";
+import type { MimirBetaInstruction } from "./beta/types.js";
+import type { MimirSampledReadiness } from "./internal/sampledTemporalCore.js";
+
+/** A1 §5: a mode-4 composite row is still maturing; `refreshOnlyInstructions` is the permissionless sample-only tag 87. */
+export class MimirCompositeSamplingRequiredError extends Error {
+  constructor(readonly refreshOnlyInstructions: readonly MimirBetaInstruction[], readonly sources: readonly Readonly<{ sourceIndex: number; sampled: MimirSampledReadiness }>[]) {
+    super("MimirCompositeSamplingRequired");
+  }
+}
+
+/** Warming recovery folded over every maturing row: any quality hold blocks, the slowest row bounds the span. */
+export function mimirRefreshWarmingRecovery(error: unknown) {
+  if (!(error instanceof MimirCompositeSamplingRequiredError)) return null;
+  const sampled = error.sources.map((s) => s.sampled);
+  const max = <T extends number | bigint>(xs: T[]) => xs.reduce((a, b) => b > a ? b : a);
+  return { refreshOnlyInstructions: error.refreshOnlyInstructions, remainingWarmupSeconds: max(sampled.map((x) => x.spanSecondsRemaining)),
+    sampled: { status: sampled.some((x) => x.status === "quality-hold") ? "quality-hold" :
+      sampled.some((x) => x.status === "history-reset-required") ? "history-reset-required" : "warming",
+      observationsRemaining: max(sampled.map((x) => x.observationsRemaining)), spanSecondsRemaining: max(sampled.map((x) => x.spanSecondsRemaining)),
+      nextEligibleUnixTs: max(sampled.map((x) => x.nextEligibleUnixTs)) } };
+}
 
 export interface CreateMimirRefreshGroupBuilderArgs {
   /** Verified ABI-1 capability; required off localnet for tag-87 producers and tag-88 initializers. */
@@ -98,13 +119,15 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
   async function composite(compositeConfig: Address): Promise<MimirRefreshGroup> {
     const { cfg, cid, csnap, check, ageLimits } = await compositeCheck(compositeConfig);
     const execution = pda("composite_execution", cid);
-    const state = decodeMimirCompositeExecution(await read(execution));
+    const executionData = await read(execution);
+    const state = decodeMimirCompositeExecution(executionData);
     if (!state.active || !Buffer.from(state.compositeFeedId).equals(Buffer.from(cid)) || state.cfc !== compositeConfig ||
         state.cfcRevision !== cfg.configRevision || state.componentCount !== cfg.components.length ||
         !!state.converter !== cfg.solConversionSourceConfig.some((b) => b !== 0)) {
       throw new Error("CompositeExecutionNotReady");
     }
-    const prev = new DataView((await read(csnap)).buffer).getBigUint64(96, true);
+    const cspInfo = await connection.getAccountInfo(csnap, commitment);
+    const prev = cspInfo && cspInfo.owner.equals(program) ? Buffer.from(cspInfo.data).readBigUInt64LE(96) : 0n;
     const adminKey = pda("admin_config", [1, 0]);
     const admin = decodeAdminConfigHeader(await read(adminKey));
     const componentExternals = await Promise.all(cfg.components.map(async (c, i) => {
@@ -119,15 +142,22 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     })();
     assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability,
       recipes: [...state.components.map((c) => c.descriptor), ...(state.converter?.sources.map((c) => c.descriptor) ?? [])] });
-    const root = buildMimirFusedCompositeRefreshInstruction({ programId: address(program.toBase58()), payer: args.payer,
+    const tag87 = (next: bigint, fee: bigint) => buildMimirFusedCompositeRefreshInstruction({ programId: address(program.toBase58()), payer: args.payer,
       compositeSnapshot: address(csnap.toBase58()), compositeConfig, registry: address(pda("mimir_registry", [0, 0]).toBase58()),
       adminConfig: address(adminKey.toBase58()), feeVault: address(pda("feed_fee_vault", cid).toBase58()),
       treasury: address(new PublicKey(admin.feeTreasury).toBase58()), execution: address(execution.toBase58()), layout: state.layout,
       componentExternals, converterExternals, request: { compositeFeedId: cid, expectedConfigRevision: cfg.configRevision,
-        previousSnapshotRevision: prev, nextSnapshotRevision: prev + 1n, componentSourceConfigRevisions: state.components.map((c) => c.sourceConfigRevision),
-        maxRefreshFeeLamports: admin.compositeRefreshFeeLamports, componentRingNewestSlots: state.components.map((c) => c.ringNewestSlot),
+        previousSnapshotRevision: prev, nextSnapshotRevision: next, componentSourceConfigRevisions: state.components.map((c) => c.sourceConfigRevision),
+        maxRefreshFeeLamports: fee, componentRingNewestSlots: state.components.map((c) => c.ringNewestSlot),
         converterRingNewestSlots: state.converter?.sources.map((c) => c.ringNewestSlot) ?? [] } });
-    return { updates: [], publish: { instructions: [root] }, check, ageLimits };
+    // A1 §5: mode-4 rows mature through permissionless sample-only tag 87 (r/r, fee 0); publish only once every one is ready.
+    const clockUnixTs = state.layout.descriptors.some((d) => d.mode === 4) ? Buffer.from(await read(SYSVAR_CLOCK_PUBKEY)).readBigInt64LE(32) : 0n;
+    const sampled = mimirCompositeSampledReadiness(executionData, state, clockUnixTs);
+    if (sampled.some((row) => row.sampled.status !== "ready")) {
+      throw new MimirCompositeSamplingRequiredError([tag87(prev, 0n)], sampled);
+    }
+    return { updates: [], publish: { instructions: [tag87(prev + 1n, admin.compositeRefreshFeeLamports)] }, check, ageLimits,
+      abi1Recipes: state.layout.descriptors };
   }
 
   /** Existing CFC cutover: the same complete tag-88 API as fresh creation; no migration mode, no lazy initialization. */
@@ -164,6 +194,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const s = session(target, reuse);
     return target.kind === "classic" ? s.classic(target.feedConfig) : s.composite(target.compositeConfig);
   }, {
+    warmingRecovery: mimirRefreshWarmingRecovery,
     /** Sample-only tag 89 (`new=previous`): advances private temporal rows while a module is still maturing. */
     classicSample: async (feedConfig: Address) => {
       const s = session({ kind: "classic", feedConfig });

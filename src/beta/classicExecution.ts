@@ -3,7 +3,8 @@ import { decodeFeedConfigHeader, decodeSourcingPlanHeader } from "../internal/na
 import { deriveMimirBetaPda } from "./abi.js";
 import { addressBytes, bytesAddress, bytesEqual, concatBytes, isZeroBytes, sha256, utf8 } from "./bytes.js";
 import {
-  MIMIR_FUSED_TEMPORAL_MODULE_LENGTH, MIMIR_INSTRUCTIONS_SYSVAR_ID, buildMimirInitFusedClosure, checkVectors, decodeMimirFusedDescriptor,
+  MIMIR_FUSED_TEMPORAL_MODULE_LENGTH, MIMIR_INSTRUCTIONS_SYSVAR_ID, assertMimirSealedRow, buildMimirInitFusedClosure, checkVectors, decodeMimirFusedDescriptor,
+  mimirSealedFeedPlan,
   deriveMimirFusedRecipe, encodeMimirFusedDescriptor, meta, mimirFusedRowExternals, ro,
   type MimirFusedRowSource,
   type MimirFusedDescriptor, type MimirFusedRecipe, type MimirInitSourceWitness, type MimirMembershipRecord,
@@ -50,10 +51,10 @@ const feedId32 = (id: Uint8Array, what = "feed id") =>
  */
 export function deriveMimirClassicRecipe(args: Readonly<{
   role: "primary" | "converter"; adapterType: number; adapterVersion: number; externalWidth: number;
-  temporalModuleVersion?: number; currentPoint?: boolean; minSlotGap: number;
+  temporalModuleVersion?: number; currentPoint?: boolean; minSlotGap: number; accountsBindingVersion?: number;
 }>): MimirFusedRecipe {
   const { role, ...rest } = args;
-  const recipe = deriveMimirFusedRecipe({ ...rest, role: "converter", accountsBindingVersion: 1 });
+  const recipe = deriveMimirFusedRecipe({ accountsBindingVersion: 1, ...rest, role: "converter", pointOk: role === "primary" });
   if (role === "converter" && ![2, 3, 4].includes(recipe.mode)) {
     return reject(`UnsupportedClassicExecutionRecipe: converter row must be duration-bearing (mode ${recipe.mode})`);
   }
@@ -65,7 +66,8 @@ export function mimirClassicRow(a: MimirFusedRowSource & Readonly<{ role: "prima
   Readonly<{ recipe: MimirFusedRecipe; witness: MimirInitSourceWitness; sourceConfig: Address; externals: readonly Address[] }> {
   const { externals, temporalModuleVersion } = mimirFusedRowExternals(a);
   return { recipe: deriveMimirClassicRecipe({ role: a.role, adapterType: a.adapterType, adapterVersion: a.adapterVersion, externalWidth: externals.length,
-    ...(temporalModuleVersion !== undefined ? { temporalModuleVersion } : {}), currentPoint: a.currentPoint, minSlotGap: a.witness.minSlotGap }),
+    ...(temporalModuleVersion !== undefined ? { temporalModuleVersion } : {}), currentPoint: a.currentPoint, minSlotGap: a.witness.minSlotGap,
+    ...(a.accountsBindingVersion !== undefined ? { accountsBindingVersion: a.accountsBindingVersion } : {}) }),
     witness: a.witness, sourceConfig: a.sourceConfig, externals };
 }
 
@@ -77,7 +79,7 @@ export function assertMimirClassicDescriptorAdmitted(d: MimirFusedDescriptor, ro
   let r: MimirFusedRecipe | undefined;
   try {
     r = deriveMimirClassicRecipe({ role, adapterType: d.adapterType, adapterVersion: d.adapterVersion, externalWidth: d.externalWidth,
-      ...(tm !== undefined ? { temporalModuleVersion: tm } : {}), currentPoint: d.mode === 5, minSlotGap: d.minSlotGap });
+      ...(tm !== undefined ? { temporalModuleVersion: tm } : {}), currentPoint: d.mode === 5, minSlotGap: d.minSlotGap, accountsBindingVersion: d.accountsBindingVersion });
   } catch { r = undefined; }
   if (!r || r.mode !== d.mode || r.temporalKind !== d.temporalKind || r.bindingWidth !== d.bindingWidth ||
       r.requiresInstructionsSysvar !== d.requiresInstructionsSysvar || r.accountsBindingVersion !== d.accountsBindingVersion) {
@@ -259,6 +261,15 @@ export function decodeMimirClassicExecution(data: Uint8Array) {
     });
     return { bindingWidth: k, accountsBindingVersion: data[o + 1]!, bindingVariant: data[o + 2] as 0 | 1, accounts };
   });
+  if (header.status === 1) {
+    const what = "InvalidClassicExecution";
+    const primaryFeedPlan = mimirSealedFeedPlan(what, data.subarray(C.feedConfigOffset, C.planOffset), data.subarray(C.planOffset, C.mirrorOffset));
+    if (!bytesEqual(primaryFeedPlan.feed.feedId, header.feedId)) reject(`${what}: feed binding`);
+    const conv = converterOffset === null ? null : mimirSealedFeedPlan(what, data.subarray(converterOffset + CONV.feedConfig, converterOffset + CONV.plan),
+      data.subarray(converterOffset + CONV.plan, converterOffset + CONV.twap));
+    rowOffsets.forEach((o, r) => assertMimirSealedRow({ what, data, descriptor: descriptors[r]!, membership: membership[r]!, converterRow: true, pointOk: r < n,
+      sourceImage: data.subarray(o + ROW.sourceConfig, o + ROW.ring), feedPlan: r < n ? primaryFeedPlan : conv!, ringOffset: o + ROW.ring }));
+  }
   const proof = decodeMimirClassicPublicationProof(data.subarray(C.proofOffset, C.proofOffset + C.proofLength));
   if (proof && proof.converterPresent !== (s > 0)) reject("InvalidClassicExecution: proof converter flag");
   if (proof && isZeroBytes(data.subarray(C.mirrorOffset, C.rowsOffset))) reject("InvalidClassicExecution: proof without mirror");

@@ -19,7 +19,7 @@ import {
 import { findOracleRegistryPda } from "../src/pda.js";
 import { freshAdapterAccounts, prepareMimirBetaClassicRefresh } from "../src/beta/live.js";
 import { deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout, mimirClassicRow } from "../src/beta/classicExecution.js";
-import { encodeMimirFusedDescriptor } from "../src/beta/compositeExecution.js";
+import { encodeMimirFusedDescriptor, mimirAdmittedRecipe } from "../src/beta/compositeExecution.js";
 import { buildTestSnapshotHeader } from "../src/fixtures.js";
 import { decodeMimirBetaLiveRing, decodeMimirBetaLiveSource } from "../src/beta/liveAbi.js";
 import { buildMimirBetaClassicSourceArtifacts, deriveMimirBetaClassicFeedId, deriveMimirBetaFeedPdas, deriveMimirBetaPda } from "../src/beta/abi.js";
@@ -320,7 +320,10 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
   executionData.fill(0xd1, 80, 112); executionView.setBigUint64(112, 1n, true); executionData[120] = 1; executionData[122] = executionBump; executionData[123] = 1;
   executionData.set(feedData, 384); executionData.set(planData, 736);
   executionData.set(encodeMimirFusedDescriptor(classicLayout.descriptors[0]!), classicLayout.rowOffsets[0]!);
+  executionData.set(sourceData, classicLayout.rowOffsets[0]! + 16);
   const membership = classicLayout.membershipOffsets[0]!; executionData[membership] = classicLayout.descriptors[0]!.bindingWidth; executionData[membership + 1] = 1;
+  { const d = classicLayout.descriptors[0]!; executionData[membership + 2] = mimirAdmittedRecipe({ adapterType: d.adapterType, adapterVersion: d.adapterVersion,
+    accountsBindingVersion: 1, mode: d.mode, externalWidth: d.externalWidth, temporalKind: d.temporalKind, converterRow: true, pointOk: true }).bindingVariant; }
   for (let i = 0; i < classicLayout.descriptors[0]!.bindingWidth; i += 1) executionData.set(addressBytes(addr(150 + i)), membership + 4 + 65 * i);
   add(execution, programAddress, false, executionData);
   const snapshotData = new Uint8Array(512); snapshotData.set(buildTestSnapshotHeader()); new DataView(snapshotData.buffer).setBigUint64(96, 0n, true);
@@ -337,7 +340,7 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
   assert.deepEqual(tag89.accounts.slice(0, 3).map(({ address, isWritable }) => [address, isWritable]),
     [[pdas.snapshot[0], true], [registryAddress, false], [execution, true]]);
   assert.deepEqual(tag89.accounts.slice(3, 3 + classicRow.externals.length).map(({ address }) => address), classicRow.externals);
-  assert.equal(tag89.accounts.length, 3 + classicRow.externals.length);
+  assert.equal(tag89.accounts.length, 3 + classicRow.externals.length + (classicRow.recipe.requiresInstructionsSysvar ? 1 : 0));
   if (dynamic) for (const node of pool.creation.adapterType === 3
     ? [pool.readPlan.auxiliary.find((entry) => entry.role === "depth-bin-array" && entry.index === "0")!]
     : ["tick-array-lower", "tick-array-active", "tick-array-upper"].map((role) => pool.readPlan.auxiliary.find((entry) => entry.role === role)!)) {

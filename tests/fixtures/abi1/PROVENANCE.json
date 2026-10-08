@@ -1,0 +1,13 @@
+{
+  "elf": { "file": "mimir_oracle-devnet-f3d8e5f4.so", "sha256": "f3d8e5f4a26100b2c54800a560c9174426fa56d7196ef713cb4e4f851f76839e", "length": 1503720,
+    "sourceCommit": "1fdb4970eccb27516d3fd6d83b5588d7074dc052", "profile": "devnet", "build": "N1353c pinned build_review.py" },
+  "bank": { "harness": "onetx-shared/bank-r3 onetx-bank-fused.mjs", "run": "2026-10-08T19-57-31-963Z-fused-phones-onetx-open", "slot": 508831055, "unix": 1791465930 },
+  "images": {
+    "phones-execution-post-seal.hex": { "after": "tag-88 BEGIN+SEAL (init-result.json)", "sha256": "78548c87153660f8c54ce2fad0c21e0b9e5177e44d8b0fc21b12b986ae659643" },
+    "phones-execution-post-tag87.hex": { "after": "77,83,87 packet (fused-phones-onetx-open-result.json)", "sha256": "c8bb293ae2b175804849a5982b85b07a96dcb5db5bb590207482150925a7eb94" }
+  },
+  "cells": {
+    "fused-phones-init": { "packet": "phones-init-packet.json", "cu": 97048, "bankKeys": 26, "bankBytes": 1965, "sdkCensusBytes": 1973, "status": "measured" }
+  },
+  "open": ["AMM-v4/PumpSwap fused cells (no fixture)", "recurring tag-87 producer cells per recipe", "converter (composite5sol) cells", "module-bearing execution images (kinds 1-5)"]
+}
