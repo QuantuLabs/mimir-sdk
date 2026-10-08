@@ -204,10 +204,21 @@ export function decodeMimirClassicPublicationProof(p: Uint8Array): MimirClassicP
   const converterPresent = (flags & 2) !== 0;
   if (!converterPresent && !isZeroBytes(p.subarray(112, 248))) reject("InvalidClassicExecution: converter proof fields without converter");
   const primary = decodeEvidence(p.subarray(32, 112));
-  const converter = converterPresent ? { evidence: decodeEvidence(p.subarray(112, 192)), snapshotRevision: v.getBigUint64(192, true),
+  const publicationSlot = v.getBigUint64(24, true);
+  // R8: slot-coherent converter EvidenceV1: flags 0, bytes [16,64) zero, floor > 0, 1 <= effective_Kc <= Kc <= S, primary's declared age.
+  const ce = p.subarray(112, 192);
+  if (converterPresent && (ce[7] !== 0 || !isZeroBytes(ce.subarray(16, 64)))) reject("InvalidClassicExecution: converter evidence");
+  const converter = converterPresent ? { evidence: decodeEvidence(ce), snapshotRevision: v.getBigUint64(192, true),
     snapshotSlot: v.getBigUint64(200, true), validUntilSlot: v.getBigUint64(208, true), feedId: Uint8Array.from(p.subarray(216, 248)) } : null;
-  if (converter && (isZeroBytes(converter.feedId) || converter.evidence.point || !converter.evidence.commonSupport)) reject("InvalidClassicExecution: converter evidence");
-  return { valid: true, converterPresent, snapshotRevision: v.getBigUint64(16, true), publicationSlot: v.getBigUint64(24, true), primary, converter };
+  if (converter) {
+    const e = converter.evidence;
+    if (isZeroBytes(converter.feedId) || e.nativeFloor === 0n || e.effectiveK < 1 || e.effectiveK > e.publishedK || e.publishedK > e.configuredSourceCount ||
+        e.declaredWireAge !== primary.declaredWireAge || converter.snapshotRevision === 0n || converter.snapshotSlot === 0n ||
+        converter.snapshotSlot > publicationSlot || publicationSlot - converter.snapshotSlot > 2n || converter.validUntilSlot < publicationSlot) {
+      reject("InvalidClassicExecution: converter evidence");
+    }
+  }
+  return { valid: true, converterPresent, snapshotRevision: v.getBigUint64(16, true), publicationSlot, primary, converter };
 }
 
 export function encodeMimirClassicPublicationProof(p: MimirClassicPublicationProofV1): Uint8Array {
@@ -273,10 +284,11 @@ export function decodeMimirClassicExecution(data: Uint8Array) {
   }
   const proof = decodeMimirClassicPublicationProof(data.subarray(C.proofOffset, C.proofOffset + C.proofLength));
   if (proof && proof.converterPresent !== (s > 0)) reject("InvalidClassicExecution: proof converter flag");
-  // A role without a quiet/sampled (mode 3/4) row is native-bounded evidence: bit3 only, never quiet/sampled.
-  const kindOk = (ev: MimirClassicEvidenceV1, modes: readonly number[]) => !(ev.quiet || ev.sampled) || modes.some((m) => m === 3 || m === 4);
-  if (proof && (!kindOk(proof.primary, descriptors.slice(0, n).map((d) => d.mode)) ||
-      (proof.converter && !kindOk(proof.converter.evidence, descriptors.slice(n).map((d) => d.mode))))) reject("InvalidClassicExecution: evidence kind flags");
+  if (proof?.converter && proof.converter.evidence.configuredSourceCount !== s) reject("InvalidClassicExecution: converter evidence");
+  // A primary without a quiet/sampled (mode 3/4) row is native-bounded evidence: bit3 only, never quiet/sampled.
+  if (proof && (proof.primary.quiet || proof.primary.sampled) && !descriptors.slice(0, n).some((d) => d.mode === 3 || d.mode === 4)) {
+    reject("InvalidClassicExecution: evidence kind flags");
+  }
   if (proof && isZeroBytes(data.subarray(C.mirrorOffset, C.rowsOffset))) reject("InvalidClassicExecution: proof without mirror");
   const row = (r: number) => {
     const o = rowOffsets[r]!;

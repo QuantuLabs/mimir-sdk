@@ -122,7 +122,8 @@ const evidence = (over: Partial<MimirClassicEvidenceV1> = {}): MimirClassicEvide
   quietLastRefresh: 0n, quietIntervalEnd: 0n, quietIntervalEndSlot: 0n, quietWidthBps: 0, sampledBandBps: 40, sampledCloseDeviationBps: 5,
   supportStart: 1_700_000_000n, supportEnd: 1_700_000_180n, nativeFloor: (1n << 70n) + 5n, ...over });
 const proof = { valid: true, converterPresent: true, snapshotRevision: 11n, publicationSlot: 4_000n, primary: evidence(),
-  converter: { evidence: evidence({ sampled: false, quiet: true, quietLastRefresh: 1_700_000_100n, quietWidthBps: 7, sampledBandBps: 0, sampledCloseDeviationBps: 0 }),
+  converter: { evidence: evidence({ configuredSourceCount: 2, publishedK: 2, sampled: false, commonSupport: false, sampledBandBps: 0, sampledCloseDeviationBps: 0,
+    supportStart: 0n, supportEnd: 0n }),
     snapshotRevision: 2n, snapshotSlot: 3_999n, validUntilSlot: 4_100n, feedId: CONV_FEED } } as const;
 const proofBytes = encodeMimirClassicPublicationProof(proof);
 assert.equal(proofBytes.length, 256);
@@ -148,6 +149,18 @@ badProof((_, v) => v.setUint32(12, 1, true), /converter proof fields/);
 badProof((p) => { p[32 + 40] = 1; }, /point evidence/, point);
 badProof((p) => { p[32 + 7] = 0x09; p[32 + 42] = 1; }, /sampled fields/);
 throws(() => decodeMimirClassicPublicationProof(new Uint8Array(255)), /proof length/);
+// R8: converter evidence is slot-coherent: flags 0, no support tuple, counts/floor/age/slots proof-locally coherent.
+badProof((p) => { p[112 + 7] = 8; }, /converter evidence/);
+badProof((p) => { p[112 + 48] = 1; }, /converter evidence/);
+badProof((_, v) => v.setBigUint64(200, 3_997n, true), /converter evidence/);
+badProof((_, v) => v.setBigUint64(200, 4_001n, true), /converter evidence/);
+badProof((_, v) => v.setBigUint64(208, 3_999n, true), /converter evidence/);
+badProof((_, v) => v.setBigUint64(192, 0n, true), /converter evidence/);
+badProof((p) => { p[112] = 31; }, /converter evidence/);
+badProof((p) => { p[112 + 4] = 0; }, /converter evidence/);
+badProof((p) => { p[112 + 4] = 3; }, /converter evidence/);
+badProof((p) => { p[112 + 3] = 3; }, /converter evidence/);
+badProof((p) => { p.fill(0, 112 + 64, 112 + 80); }, /converter evidence/);
 // R2: all-zero = absent; any non-zero proof carries the valid bit. R5: support_start = 0 is valid; support needs end > start.
 assert.equal(decodeMimirClassicPublicationProof(new Uint8Array(256)), null);
 badProof((_, v) => v.setUint32(12, 0, true), /proof header/);
@@ -161,14 +174,17 @@ badProof((_, v) => v.setBigInt64(32 + 48, -1n, true), /support interval/);
   const n = Uint8Array.from(d); n.set(point, 128); throws(() => decodeMimirClassicExecution(n), /proof converter flag/);
 }
 {
-  // R4: a role with no quiet/sampled row is native-bounded evidence (bit3 only); quiet or sampled bits on it are rejected.
-  const nativeLayout = mimirClassicExecutionLayout([cpmm, quiet, amm], [nativeCpmm]);
-  const native = { ...evidence({ sampled: false, sampledBandBps: 0, sampledCloseDeviationBps: 0 }) };
-  const withProof = (conv: MimirClassicEvidenceV1) => { const d = image(nativeLayout); d.fill(1, 1_056, 1_568);
-    d.set(encodeMimirClassicPublicationProof({ ...proof, converter: { ...proof.converter, evidence: conv } }), 128); return d; };
-  assert.equal(decodeMimirClassicExecution(withProof(native)).proof!.converter!.evidence.commonSupport, true);
-  throws(() => decodeMimirClassicExecution(withProof(proof.converter.evidence)), /evidence kind flags/);
+  // R4: a primary with no quiet/sampled row is native-bounded evidence (bit3 only); quiet or sampled bits on it are rejected.
+  const nativeLayout = mimirClassicExecutionLayout([cpmm, amm], [nativeCpmm, nativeCpmm]);
+  const withProof = (primary: MimirClassicEvidenceV1) => { const d = image(nativeLayout); d.fill(1, 1_056, 1_568);
+    d.set(encodeMimirClassicPublicationProof({ ...proof, primary }), 128); return d; };
+  assert.equal(decodeMimirClassicExecution(withProof(evidence({ sampled: false, sampledBandBps: 0, sampledCloseDeviationBps: 0 }))).proof!.primary.commonSupport, true);
   throws(() => decodeMimirClassicExecution(withProof(evidence())), /evidence kind flags/);
+  throws(() => decodeMimirClassicExecution(withProof(evidence({ sampled: false, quiet: true, quietLastRefresh: 1n, quietWidthBps: 7, sampledBandBps: 0,
+    sampledCloseDeviationBps: 0 }))), /evidence kind flags/);
+  // R8: converter configured count must be the execution's S.
+  const one = image(mimirClassicExecutionLayout([cpmm, quiet, amm], [nativeCpmm])); one.fill(1, 1_056, 1_568); one.set(proofBytes, 128);
+  throws(() => decodeMimirClassicExecution(one), /converter evidence/);
 }
 
 // Mutable regions tile exactly what tag 89 may write; the immutable image is invariant under them.
