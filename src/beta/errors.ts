@@ -157,6 +157,8 @@ export interface MimirBetaSimulationFailure {
   readonly instructionIndex: number | null;
   readonly customCode: number | null;
   readonly programId: string | null;
+  readonly outerProgramId?: string | null;
+  readonly mimirTag?: number | null;
   readonly rejection: MimirBetaProgramRejectionCode | null;
   readonly logs: readonly string[];
 }
@@ -165,6 +167,8 @@ export class MimirBetaSimulationError extends MimirBetaError implements MimirBet
   readonly instructionIndex: number | null;
   readonly customCode: number | null;
   readonly programId: string | null;
+  readonly outerProgramId: string | null;
+  readonly mimirTag: number | null;
   readonly rejection: MimirBetaProgramRejectionCode | null;
   readonly logs: readonly string[];
 
@@ -176,13 +180,21 @@ export class MimirBetaSimulationError extends MimirBetaError implements MimirBet
     this.instructionIndex = failure.instructionIndex;
     this.customCode = failure.customCode;
     this.programId = failure.programId;
+    this.outerProgramId = failure.outerProgramId ?? null;
+    this.mimirTag = failure.mimirTag ?? null;
     this.rejection = failure.rejection;
     this.logs = Object.freeze([...failure.logs]);
     Object.freeze(this);
   }
+
+  toJSON(): MimirBetaSimulationFailure & { readonly code: string; readonly message: string } {
+    return { code: this.code, message: this.message, instructionIndex: this.instructionIndex, customCode: this.customCode,
+      programId: this.programId, outerProgramId: this.outerProgramId, mimirTag: this.mimirTag, rejection: this.rejection, logs: this.logs };
+  }
 }
 
-export function mimirBetaSimulationFailure(err: unknown, logs: unknown, mimirProgramId: string): MimirBetaSimulationFailure {
+export function mimirBetaSimulationFailure(err: unknown, logs: unknown, mimirProgramId: string,
+  instructions?: readonly Readonly<{ programAddress: string; data: Uint8Array }>[]): MimirBetaSimulationFailure {
   const lines = Array.isArray(logs) ? logs.filter((log): log is string => typeof log === "string") : [];
   const bounded = lines.slice(-32).map((log) => log.slice(0, 512));
   const tuple = err && typeof err === "object" ? (err as Record<string, unknown>).InstructionError : undefined;
@@ -193,9 +205,12 @@ export function mimirBetaSimulationFailure(err: unknown, logs: unknown, mimirPro
   const failure = lines.slice(Math.max(start, 0)).map((log) => /^Program (\S+) failed: (.+)$/.exec(log)).find(Boolean) ?? null;
   const failed = failure?.[1] ?? null;
   const originCode = /^custom program error: (0x[0-9a-f]+|\d+)$/i.exec(failure?.[2] ?? "")?.[1];
-  const rejection = customCode !== null && failed === mimirProgramId && originCode !== undefined && Number(originCode) === customCode
+  const outer = index === null ? undefined : instructions?.[index];
+  const outerProgramId = outer?.programAddress ?? null;
+  const mimirTag = outerProgramId === mimirProgramId && outer!.data.length > 0 ? outer!.data[0]! : null;
+  const rejection = customCode !== null && failed === mimirProgramId && (!outer || outerProgramId === mimirProgramId) && originCode !== undefined && Number(originCode) === customCode
     ? PROGRAM_REJECTIONS[customCode] ?? null : null;
-  return { instructionIndex: index, customCode, programId: failed, rejection, logs: bounded };
+  return { instructionIndex: index, customCode, programId: failed, outerProgramId, mimirTag, rejection, logs: bounded };
 }
 
 export interface MimirBetaStalePreparationFacts {

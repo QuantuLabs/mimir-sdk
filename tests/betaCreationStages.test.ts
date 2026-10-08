@@ -579,6 +579,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     frozenFeedId?: Address;
     malformedSimulatedRingTail?: true;
     simulationErr?: unknown;
+    pointProbe?: "ok" | "err";
+    simulationLogs?: readonly string[];
     activationProposalPost?: Readonly<{
       address: Address;
       account: { owner: Address; executable: boolean; lamports: bigint; data: Uint8Array };
@@ -979,6 +981,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     },
     simulateTransaction: (wire: string, config: { commitment: string; accounts: { addresses: readonly Address[] } }) => {
       rpcEvents.push({ method: "simulateTransaction", commitment: config.commitment });
+      if (!config.accounts) return pending({ context: { slot: Number(resume.slot ?? 5n) },
+        value: { err: resume.pointProbe === "ok" ? null : { InstructionError: [6, { Custom: 15 }] }, logs: [] } });
       if (config.commitment !== "confirmed") return pending({ context: { slot: Number(resume.slot ?? 5n) }, value: { err: "BlockhashNotFound", logs: [], accounts: null } });
       if (resume.preparationCalls) resume.preparationCalls.simulation += 1;
       const decoded = kind === "composite" ? decodeMimirInstructions(wire, mimirProgramId) : [];
@@ -1088,7 +1092,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         resume.simulationCapture.accounts = simulatedAccounts;
       }
       if (resume.simulationErr) return pending({ context: { slot: Number(resume.slot ?? 5n) }, value: { err: resume.simulationErr,
-        logs: [`Program ${mimirProgramId} invoke [1]`, `Program ${mimirProgramId} failed: custom program error: 0x21`], accounts: null } });
+        logs: resume.simulationLogs ?? [`Program ${mimirProgramId} invoke [1]`, `Program ${mimirProgramId} failed: custom program error: 0x${
+          ((resume.simulationErr as { InstructionError: [number, { Custom: number }] }).InstructionError[1].Custom).toString(16)}`], accounts: null } });
       return pending({ context: { slot: Number(resume.slot ?? 5n) }, value: { err: null, logs: [], unitsConsumed: 1, returnData: null,
         accounts: simulatedAccounts.map(rpcValue) } });
     },
@@ -1539,6 +1544,30 @@ const pointIxs = pointPrepared.next!.transaction.instructions.filter((instructio
 assert.ok(!pointIxs.some((instruction) => instruction.data[0] === 77 || instruction.data[0] === 83), "activation keeps point publication out of its writable-config transaction");
 assert.ok(pointIxs.some((instruction) => instruction.data[0] === 78 && instruction.data[1] === 1 && instruction.data[2 + 34] === 0x81),
   "compact source carries the point bit");
+for (const pointProbe of ["ok", "err"] as const) {
+  const prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+    creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pointProbe,
+    pools: [{ ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true }], simulatedPointOnlyRing: true, temporalMode: "current-point",
+  });
+  const ids = prepared.plan.steps.map((step) => step.stepId);
+  const tags = prepared.next!.transaction.instructions.filter((instruction) => instruction.programAddress === prepared.plan.programId)
+    .map((instruction) => instruction.data[0]);
+  if (pointProbe === "ok") {
+    assert.deepEqual(ids.slice(-1), ["classic:activate"], "fitting point classic fuses into one activation");
+    assert.deepEqual(tags.slice(-2), [77, 83], "fused activation ends with point [77,83]");
+    assert.ok(prepared.next!.review.expectedWrites.some((write) => write.address === prepared.plan.feed), "fused activation keeps expected writes");
+  } else {
+    assert.deepEqual(ids.slice(-2), ["classic:activate", "classic:ready"], "probe refusal keeps the split");
+    assert.ok(!tags.includes(77) && !tags.includes(83));
+  }
+  const resumed = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+    creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pointProbe: pointProbe === "ok" ? "err" : "ok",
+    pools: prepared.selectedPools!, simulatedPointOnlyRing: true, temporalMode: "current-point",
+    receipts: [await signedStageReceipt(prepared.next!)],
+  });
+  assert.equal(resumed.plan.draftHash, prepared.plan.draftHash, "topology is frozen once a receipt exists");
+  assert.deepEqual(resumed.plan.steps.map((step) => step.stepId), ids);
+}
 const dlmmV1Pool: MimirBetaEligiblePool = {
   ...pumpswapV1Prepared.selectedPools![0]!, family: "meteora-dlmm", programId: address(String(METEORA_DLMM_PROGRAM_ID)),
   pool: addr(50), descriptorId: "fixture-dlmm-v1", descriptorHash: "d".repeat(64),
@@ -2615,6 +2644,29 @@ assert.equal(readinessOnly.next!.step.expectedWrites.filter((write) => write.pro
 assert.ok(missingFive.next!.transaction.packet.fitsPacketLimit);
 assert.deepEqual(missingFive.next!.transaction.requiredSigners, [creator]);
 assert.deepEqual(missingFive.next!.review.instructions.map((instruction) => fromBase64(instruction.dataBase64)[0]), [77, 77, 77, 77, 77, 65]);
+{
+  const aged = { ...missingFiveResume, receipts: missingFiveReceipts, observations: missingFiveObservations, slot: 400n };
+  const agedRoot = await creationFixture(1, [creator], "composite", addr(9), aged);
+  assert.deepEqual(agedRoot.next!.review.instructions.map((instruction) => fromBase64(instruction.dataBase64)[0]), [77, 77, 77, 77, 77, 65],
+    "an aged current-point component is refreshed by tag 77 immediately before tag 65 and simulates");
+  const program = missingFive.plan.programId;
+  for (const [code, rejection] of [[15, "STALE_SOURCE_ACTIVITY"], [54, "INVALID_SOURCE_RING"], [16, "QUOTE_NOT_OK"]] as const) {
+    const failure = await creationFixture(1, [creator], "composite", addr(9), { ...aged,
+      simulationErr: { InstructionError: [5, { Custom: code }] } }).catch((error: unknown) => error);
+    assert.ok(failure instanceof MimirBetaSimulationError);
+    const { logs, ...facts } = JSON.parse(JSON.stringify(failure));
+    assert.equal(logs.length, 2);
+    assert.deepEqual(facts, { code: "SIMULATION_FAILED", message: failure.message,
+      instructionIndex: 5, customCode: code, programId: program, outerProgramId: program, mimirTag: 65, rejection });
+  }
+  const token = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+  const nested = await creationFixture(1, [creator], "composite", addr(9), { ...aged,
+    simulationErr: { InstructionError: [5, { Custom: 15 }] }, simulationLogs: [`Program ${program} invoke [1]`, `Program ${token} invoke [2]`,
+      `Program ${token} failed: custom program error: 0xf`, `Program ${program} failed: custom program error: 0xf`] }).catch((error: unknown) => error);
+  assert.ok(nested instanceof MimirBetaSimulationError);
+  assert.deepEqual([nested.rejection, nested.customCode, nested.programId, nested.outerProgramId, nested.mimirTag],
+    [null, 15, token, program, 65], "an inner CPI Custom code is never relabelled as a Mimir rejection");
+}
 const missingFiveRoot = missingFive;
 const missingFiveRootReceipt = await signedStageReceipt(missingFiveRoot.next!);
 const missingFiveRootObservation = { state: "finalized" as const, stepId: missingFiveRootReceipt.stepId,

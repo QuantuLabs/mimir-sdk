@@ -669,7 +669,7 @@ function parseBlockhash(value: unknown): { blockhash: string; lastValidBlockHeig
 }
 
 async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minContextSlot: bigint,
-  addresses: readonly Address[], mimirProgramId: Address) {
+  addresses: readonly Address[], mimirProgramId: Address, instructions?: readonly MimirBetaInstruction[]) {
   const response = await rpc.simulateTransaction(base64(wire), {
     commitment: "confirmed", encoding: "base64", sigVerify: false, replaceRecentBlockhash: false, minContextSlot,
     accounts: { addresses, encoding: "base64" },
@@ -679,7 +679,7 @@ async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minCon
   const value = record.value as Record<string, unknown> | undefined; const slotValue = context?.slot;
   const slot = typeof slotValue === "bigint" ? slotValue : typeof slotValue === "number" && Number.isSafeInteger(slotValue) ? BigInt(slotValue) : -1n;
   if (value && slot >= minContextSlot && value.err !== null && value.err !== undefined) {
-    throw new MimirBetaSimulationError(mimirBetaSimulationFailure(value.err, value.logs, mimirProgramId));
+    throw new MimirBetaSimulationError(mimirBetaSimulationFailure(value.err, value.logs, mimirProgramId, instructions));
   }
   if (!value || slot < minContextSlot || value.err !== null) betaError("SIMULATION_FAILED", "exact unsigned transaction simulation failed");
   const logs = Array.isArray(value.logs) && value.logs.every((log) => typeof log === "string") ? value.logs as string[] : [];
@@ -698,6 +698,27 @@ async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minCon
   }
   const accounts = value.accounts.map((account, index) => decodeMimirBetaRpcAccount(addresses[index]!, account));
   return { facts: { status: "succeeded" as const, contextSlot: slot, unitsConsumed, logsHash, returnDataHash, error: null }, accounts };
+}
+
+async function classicFusedPointFits(dependencies: CreationDependencies, authority: Address,
+  instructions: readonly MimirBetaInstruction[], minContextSlot: bigint): Promise<boolean> {
+  const blockhash = parseBlockhash(await dependencies.rpc.getLatestBlockhash({ commitment: "confirmed" }).send());
+  let wire: Uint8Array;
+  try {
+    wire = (await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: blockhash.blockhash,
+      lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions })).serializedTransaction;
+  } catch (error) {
+    if (error instanceof MimirBetaError && error.code === "TRANSACTION_TOO_LARGE") return false;
+    throw error;
+  }
+  try {
+    const response = await dependencies.rpc.simulateTransaction(base64(wire), {
+      commitment: "confirmed", encoding: "base64", sigVerify: false, replaceRecentBlockhash: false, minContextSlot,
+    }).send() as { value?: { err?: unknown } } | null;
+    return response?.value?.err === null;
+  } catch {
+    return false;
+  }
 }
 
 async function buildExpectedWrites(args: {
@@ -1171,7 +1192,7 @@ async function prepareReview(args: {
     }
     burnTotals.set(spec.address, total);
   }
-  const simulated = await simulateExact(args.dependencies.rpc, transaction.serializedTransaction, before.slot, addresses, args.dependencies.deployment.mimirProgramId);
+  const simulated = await simulateExact(args.dependencies.rpc, transaction.serializedTransaction, before.slot, addresses, args.dependencies.deployment.mimirProgramId, args.instructions);
   for (const address of args.transientAddresses ?? []) {
     const index = addresses.indexOf(address);
     if (before.value[index] !== null || !isAbsentPostAccount(simulated.accounts[index]!)) {
@@ -1729,17 +1750,26 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     { id: "classic:proposal-init" as const, stage: "mimir-create" as const, signers: [args.authority], writes: [] }, ...sourceSteps,
     { id: "classic:activate" as const, stage: "mimir-create" as const, signers: [args.authority, args.identity.asset], writes: [] },
   ];
-  const ids = readinessFused ? activationIds : [...activationIds,
-    { id: "classic:ready" as MimirBetaStepId, stage: "mimir-create" as const, signers: [args.authority], writes: [] }];
-  const draftSteps = stepsFromIds(args.authority, ids);
-  const draftPayload = { schema: "mimir-beta-draft", version: 1, kind: "classic", deployment: dependencies.deployment,
-    authority: args.authority, ticker: args.ticker, baseMint: args.baseMint, quoteMint: args.quoteMint, pools: draftPools,
-    identity: args.identity, collateralTokenAccount: args.creatorCollateralTokenAccount, policy: args.policy,
-    registry: { address: context.registry.address, stateHash: context.registry.stateHash, epoch: context.registry.registryEpoch },
-    admin: { address: context.admin.address, stateHash: context.admin.stateHash, revision: context.admin.configRevision },
-    proposalSnapshot: snapshot, feedId, feed: pdas.feed[0], proposal, planHash, configByteHash: await sha256(initBytes), steps: draftSteps,
-    ...(variant !== 0 ? { variant } : {}) };
-  const draft = await createDraftHash(draftPayload);
+  const draftFor = async (fused: boolean) => {
+    const ids = fused ? activationIds : [...activationIds,
+      { id: "classic:ready" as MimirBetaStepId, stage: "mimir-create" as const, signers: [args.authority], writes: [] }];
+    const draftSteps = stepsFromIds(args.authority, ids);
+    const draftPayload = { schema: "mimir-beta-draft", version: 1, kind: "classic", deployment: dependencies.deployment,
+      authority: args.authority, ticker: args.ticker, baseMint: args.baseMint, quoteMint: args.quoteMint, pools: draftPools,
+      identity: args.identity, collateralTokenAccount: args.creatorCollateralTokenAccount, policy: args.policy,
+      registry: { address: context.registry.address, stateHash: context.registry.stateHash, epoch: context.registry.registryEpoch },
+      admin: { address: context.admin.address, stateHash: context.admin.stateHash, revision: context.admin.configRevision },
+      proposalSnapshot: snapshot, feedId, feed: pdas.feed[0], proposal, planHash, configByteHash: await sha256(initBytes), steps: draftSteps,
+      ...(variant !== 0 ? { variant } : {}) };
+    return { draftSteps, draft: await createDraftHash(draftPayload) };
+  };
+  if (assemblyMode === false && pointMode) {
+    const fusedDraft = await draftFor(true);
+    readinessFused = receiptCount > 0
+      ? args.receipts!.every((receipt) => receipt.draftHash === fusedDraft.draft.draftHash)
+      : await classicFusedPointFits(dependencies, args.authority, [...activationCoreInstructions, ...readyInstructions, readySnapshotInstruction], context.slot);
+  }
+  const { draftSteps, draft } = await draftFor(readinessFused);
   const target: ReviewTarget = { kind: "classic", feedId, feed: pdas.feed[0], identityAsset: args.identity.asset,
     ticker: args.ticker, displayName: null, displayNameInstruction: null };
   const steps = await hydrateReviewedSteps({ draftHash: draft.draftHash, steps: draftSteps, receipts: args.receipts ?? [],
