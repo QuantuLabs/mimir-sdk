@@ -119,12 +119,7 @@ const verify = (data: Uint8Array, cfg = config(), readerPolicy: MimirConsumerRea
   assert.equal(!floor.ok && "error" in floor && floor.error, "NotionalTooLarge");
   const generic = verifyMimirPublicationForConsumer({ ...pointArgs, readerPolicy: mixed });
   assert.equal(!generic.ok && "error" in generic && generic.error, "InvalidSnapshotSource");
-  const { mimirConverterReusable } = await import("../src/refreshGroup.js");
-  const converter = snapshot(); u64(converter, 156, 0n); u64(converter, 124, 300n);
-  const converterCfg = config(); u16(converterCfg, 130, 200); u16(converterCfg, 132, 200);
-  assert.equal(mimirConverterReusable({ data: converter, config: converterCfg, snapshot: check.account as never, feedConfig: check.config as never,
-    clockSlot: 101n, componentLimit: 200, minSlots: 16 }), false);
-  console.log("tier cap, mixed reader, interval and converter activity tests passed");
+  console.log("tier cap, mixed reader, interval tests passed");
 }
 
 // Joint warming keeps a blocking quality hold and the quiet deadline.

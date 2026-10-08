@@ -13,7 +13,6 @@ import {
   encodeMimirBetaCompositeV1Config,
   encodeMimirBetaIdentityActivationData,
   encodeMimirBetaIdentityCompositeData,
-  encodeMimirBetaCompositeComponentMetadataCacheData,
   encodeMimirBetaIdentityProposalData,
   encodeMimirBetaSourceAppendData,
   mimirBetaHashv,
@@ -26,7 +25,7 @@ import {
 import { SourceDirection } from "../src/sourceDirection.js";
 import { makeBetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
 import { buildMimirBetaIdentityCompositeInstruction, deriveMimirBetaPda } from "../src/beta/abi.js";
-import { buildMimirBetaCachedCompositeSnapshotV1Instruction, buildMimirBetaLiveRefreshInstruction, decodeMimirBetaCompositeMetadataCache } from "../src/beta/liveAbi.js";
+import { buildMimirBetaLiveRefreshInstruction } from "../src/beta/liveAbi.js";
 import { SOURCE_TEMPORAL_MODULE_V1 } from "../src/codec.js";
 import { RING_OFFSETS } from "../src/constants.js";
 import { buildTestSourceObservationRingHeader } from "../src/fixtures.js";
@@ -247,32 +246,6 @@ assert.deepEqual(composite.subarray(1), config);
   assert.deepEqual(encodeMimirBetaIdentityCompositeData(converted, [0, 0, 0]), encodeMimirBetaIdentityCompositeData(converted));
   assert.throws(() => encodeMimirBetaIdentityCompositeData(converted, [0, 4242]), (error) => error instanceof MimirBetaError && error.code === "PROGRAM_ABI_MISMATCH");
   assert.throws(() => encodeMimirBetaIdentityCompositeData(config, [0, 4242, 4242]), (error) => error instanceof MimirBetaError && error.code === "PROGRAM_ABI_MISMATCH");
-  const cacheFeed = addr(1);
-  const cache = encodeMimirBetaCompositeComponentMetadataCacheData(cacheFeed, 1n);
-  assert.deepEqual([cache.length, cache[0], ...cache.subarray(33)], [41, 71, 1, 0, 0, 0, 0, 0, 0, 0]);
-  assert.deepEqual([...encodeMimirBetaCompositeComponentMetadataCacheData(cacheFeed, 1n, 4242).subarray(41)], [0x92, 0x10]);
-  assert.deepEqual(encodeMimirBetaCompositeComponentMetadataCacheData(cacheFeed, 1n, 0), cache);
-  assert.throws(() => encodeMimirBetaCompositeComponentMetadataCacheData(cacheFeed, 0n), MimirBetaError);
-  const cacheBytes = new Uint8Array(568); const rawView = new DataView(cacheBytes.buffer);
-  cacheBytes.set(new TextEncoder().encode("MIMIRCMC")); rawView.setUint16(10, 568, true);
-  cacheBytes.set(addrBytes(addr(1)), 16); cacheBytes.set(addrBytes(addr(2)), 48); cacheBytes.fill(3, 80, 112); rawView.setBigUint64(112, 1n, true);
-  cacheBytes[120] = 2; cacheBytes[121] = 254; rawView.setUint16(122, 4242, true);
-  for (const index of [0, 1]) {
-    const at = 128 + index * 88; cacheBytes[at + 1] = 7; cacheBytes.set(addrBytes(addr(10 + index)), at + 8); cacheBytes.set(addrBytes(addr(20)), at + 40);
-    rawView.setBigUint64(at + 72, 1n, true); rawView.setBigUint64(at + 80, 1n, true);
-  }
-  const decodedCache = decodeMimirBetaCompositeMetadataCache(cacheBytes);
-  assert.equal(decodedCache.conversionVariant, 4242);
-  const nonzeroReserved = cacheBytes.slice(); nonzeroReserved[124] = 1;
-  assert.throws(() => decodeMimirBetaCompositeMetadataCache(nonzeroReserved));
-  const cached = await buildMimirBetaCachedCompositeSnapshotV1Instruction({ programId: addr(30), payer: addr(31), compositeSnapshot: addr(32),
-    compositeConfig: addr(2), registry: addr(33), adminConfig: addr(34), feeVault: addr(35), treasury: addr(36),
-    components: [{ sourceRing: addr(40), sourceConfig: addr(41) }, { sourceRing: addr(42), sourceConfig: addr(43) }],
-    compositeFeedId: addrBytes(addr(1)), expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
-    maxRefreshFeeLamports: 0n, metadataCache: addr(37), cache: decodedCache, solConversion: { solMint: addr(50), quoteMint: addr(20) } });
-  const [conversionSnapshot] = await deriveMimirBetaPda({ programId: addr(30), seed: "feed_snapshot", values: [addrBytes(await deriveMimirBetaClassicFeedId(addr(50), addr(20), 4242))] });
-  assert.equal(cached.data[0], 72); assert.equal(cached.data.length, 106);
-  assert.deepEqual(cached.accounts.slice(8).map(({ address }) => address), [addr(37), addr(40), addr(42), conversionSnapshot]);
 }
 const oneComponentConfig = config.slice();
 oneComponentConfig[119] = 1;

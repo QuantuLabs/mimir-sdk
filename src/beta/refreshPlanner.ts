@@ -195,14 +195,14 @@ function planBlockhash(args: PlanMimirRefreshArgs): () => Promise<Blockhash> {
   };
 }
 
-/** Simulates `[CU limit, ...instructions]`; null when the instructions do not compile as one tx. */
-async function simulateRaw(rpc: MimirBetaPlanningRpc, payer: Address, cu: number, instructions: readonly MimirBetaInstruction[],
+/** Simulates `instructions` under the TxV1 config; null when the instructions do not compile as one tx. */
+async function simulateRaw(rpc: MimirBetaPlanningRpc, payer: Address, instructions: readonly MimirBetaInstruction[],
   blockhash: () => Promise<Blockhash>): Promise<Simulation | null> {
   const latest = await blockhash();
   let tx;
   try {
     tx = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: latest.blockhash,
-      lastValidBlockHeight: BigInt(latest.lastValidBlockHeight), instructions: [buildMimirBetaComputeUnitLimitInstruction(cu), ...instructions] });
+      lastValidBlockHeight: BigInt(latest.lastValidBlockHeight), instructions });
   } catch { return null; }
   const sim = await rpc.simulateTransaction(base64(tx.serializedTransaction), { commitment: "confirmed", encoding: "base64", sigVerify: false,
     replaceRecentBlockhash: false }).send() as { value?: Simulation };
@@ -221,7 +221,7 @@ class Estimator {
     if (this.cache.has(key)) return this.cache.get(key)!;
     let units: number | null = null;
     try {
-      const sim = await simulateRaw(rpc, this.args.payer, this.limits.cu, instructions, this.blockhash);
+      const sim = await simulateRaw(rpc, this.args.payer, instructions, this.blockhash);
       if (sim && sim.err === null && sim.unitsConsumed !== undefined) units = Number(sim.unitsConsumed);
     } catch { /* bounds below */ }
     this.cache.set(key, units);
@@ -237,7 +237,7 @@ class Estimator {
 
   /** Exact compiled estimate of `units` followed by the consumer's instructions; null when it does not fit. */
   async fit(units: readonly MimirRefreshUnit[], consumer?: MimirConsumer): Promise<MimirTxEstimate | null> {
-    const instructions = [buildMimirBetaComputeUnitLimitInstruction(this.limits.cu), ...units.flatMap((u) => u.instructions), ...(consumer?.instructions ?? [])];
+    const instructions = [...units.flatMap((u) => u.instructions), ...(consumer?.instructions ?? [])];
     let packet;
     try {
       packet = (await compileMimirBetaTransactionV1({ feePayer: this.args.payer, recentBlockhash: DUMMY_BLOCKHASH, lastValidBlockHeight: 0n,
@@ -252,12 +252,10 @@ class Estimator {
 
 /** Partition atomic units, in order, into the fewest consecutive txs that each fit the limits. */
 export async function partitionMimirRefreshUnits(units: readonly MimirRefreshUnit[],
-  fit: (units: readonly MimirRefreshUnit[]) => Promise<MimirTxEstimate | null>,
-  computeUnitLimit = MIMIR_REFRESH_MAX_COMPUTE_UNITS): Promise<MimirRefreshTransaction[]> {
-  const cb = buildMimirBetaComputeUnitLimitInstruction(computeUnitLimit);
+  fit: (units: readonly MimirRefreshUnit[]) => Promise<MimirTxEstimate | null>): Promise<MimirRefreshTransaction[]> {
   const out: MimirRefreshTransaction[] = [];
   const close = (group: readonly MimirRefreshUnit[], estimate: MimirTxEstimate) =>
-    out.push({ instructions: [cb, ...group.flatMap((u) => u.instructions)], estimate });
+    out.push({ instructions: group.flatMap((u) => u.instructions), estimate });
   let current: MimirRefreshUnit[] = []; let estimate: MimirTxEstimate | null = null;
   for (const unit of units) {
     const next = [...current, unit]; const nextEstimate = await fit(next);
@@ -292,11 +290,10 @@ export async function planMimirRefresh(args: PlanMimirRefreshArgs): Promise<Mimi
   }
   if (!group.publish.instructions.length) betaError("INVALID_ARGUMENT", "refresh group has no publish instruction");
   const all = [...group.updates, group.publish];
-  const cb = buildMimirBetaComputeUnitLimitInstruction(limits.cu);
   const k = args.consumer.maxPublicationAgeSlots ?? 0;
 
   const inline = await est.fit(all, args.consumer);
-  if (inline) return { mode: "inline", instructions: [cb, ...all.flatMap((u) => u.instructions), ...args.consumer.instructions], estimate: inline,
+  if (inline) return { mode: "inline", instructions: [...all.flatMap((u) => u.instructions), ...args.consumer.instructions], estimate: inline,
     publish: { ...group.check, maxAgeSlots: 0 } };
   const execution = (maxPublicationAgeSlots: number): MimirRefreshExecution => ({ ordering: "confirmed-prep",
     prepCommitment: "confirmed", prepSequence: "in-order-each-confirmed", maxPublicationAgeSlots,
@@ -306,7 +303,7 @@ export async function planMimirRefresh(args: PlanMimirRefreshArgs): Promise<Mimi
   const m = group.ageLimits?.maxSnapshotAgeSlots;
   if (m === undefined) betaError("PUBLICATION_AGE_UNSUPPORTED", "snapshot age limit is unknown");
   if (k > m) betaError("PUBLICATION_AGE_UNSUPPORTED", `K=${k} exceeds max_snapshot_age_slots ${m}`);
-  return { mode: "split", estimate: consumerAlone, refreshTransactions: await partitionMimirRefreshUnits(all, (u) => est.fit(u), limits.cu),
+  return { mode: "split", estimate: consumerAlone, refreshTransactions: await partitionMimirRefreshUnits(all, (u) => est.fit(u)),
     publish: { ...group.check, maxAgeSlots: k }, execution: execution(k) };
 }
 
@@ -531,7 +528,7 @@ const MIMIR_REPLAN_CUSTOM_CODES = new Set([36, 37, 50, 54, 56, 58, 59]);
  */
 async function simulateVerdict(args: PlanMimirRefreshArgs, instructions: readonly MimirBetaInstruction[],
   blockhash: () => Promise<Blockhash>): Promise<MimirRefreshNotReady | null> {
-  const sim = await simulateRaw(args.rpc!, args.payer, MIMIR_REFRESH_MAX_COMPUTE_UNITS, instructions, blockhash);
+  const sim = await simulateRaw(args.rpc!, args.payer, instructions, blockhash);
   const err = sim?.err;
   if (err === null || err === undefined) return null;
   const ie = (err as { InstructionError?: [number | bigint, unknown] }).InstructionError;
@@ -542,7 +539,7 @@ async function simulateVerdict(args: PlanMimirRefreshArgs, instructions: readonl
   const reason = custom === 15 ? "stale-source-activity" : custom !== undefined ? `custom-${custom}` : "simulation-failed";
   const dependency = custom === 15 ? "dex-activity" : custom !== undefined && MIMIR_REPLAN_CUSTOM_CODES.has(custom) ? "replan" : "external-state";
   return { state: "not-ready", reason, retryAfter: null, dependency,
-    evidence: { err, ...(ie ? { instructionIndex: index - 1, tag: instructions[index - 1]?.data[0] } : {}), ...(custom !== undefined ? { customCode: custom } : {}),
+    evidence: { err, ...(ie ? { instructionIndex: index, tag: instructions[index]?.data[0] } : {}), ...(custom !== undefined ? { customCode: custom } : {}),
       logs: sim?.logs?.slice(-8) ?? [] } };
 }
 

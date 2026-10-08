@@ -45,10 +45,8 @@ async function assertBundle(p: MimirRefreshPlan, c: MimirConsumer) {
   if (p.mode === "inline") { assert.equal(await bytes(p.instructions), p.estimate.bytes); return; }
   assert.equal(p.execution.ordering, "confirmed-prep"); assert.equal(p.execution.prepSequence, "in-order-each-confirmed"); assert.equal(p.execution.onMiss, "replan");
   for (const t of p.refreshTransactions) assert.equal(await bytes(t.instructions), t.estimate.bytes);
-  const consumerTx = p.mode === "split-publish-in-consumer" ? [...p.consumerPrefix, ...c.instructions] : [mimirComputeUnitLimitInstruction(MIMIR_REFRESH_MAX_COMPUTE_UNITS), ...c.instructions];
-  assert.equal(await bytes(consumerTx), p.estimate.bytes);
-  if (p.mode === "split-publish-in-consumer") { assert.equal(p.publish.maxAgeSlots, 0); assert.equal(p.execution.maxPublicationAgeSlots, 0); }
-  else assert.equal(p.publish.maxAgeSlots, p.execution.maxPublicationAgeSlots);
+  assert.equal(await bytes(c.instructions), p.estimate.bytes);
+  assert.equal(p.publish.maxAgeSlots, p.execution.maxPublicationAgeSlots);
 }
 
 // (b) NativeTwap mono [77,60] with a small consumer: inline, consumer last, exact bytes.
@@ -95,7 +93,7 @@ async function assertBundle(p: MimirRefreshPlan, c: MimirConsumer) {
   const publish = [...keys(5).map(() => ix(77, [...feed, ...keys(5)], 120)), ix(77, [...sol, ...keys(5)], 120), ix(60, sol), ix(83, [...feed, ...keys(5)], 160)];
   const c = kc(consumer(keys(28), 1400));
   const distinct = new Set([payer, program, ...publish.flatMap((i) => i.accounts.map((a) => a.address))]).size + 1;
-  const unitBytes = await bytes([ix(2, [], 5, MIMIR_REFRESH_COMPUTE_BUDGET_PROGRAM_ID), ...publish]).catch(() => null);
+  const unitBytes = await bytes(publish).catch(() => null);
   const p = plan({ updates: [], publish: unit(publish, 1_000_000), check, ageLimits: ages }, c);
   if (unitBytes !== null) {
     const r = await p; assert.equal(r.mode, "split"); await assertBundle(r, c);
@@ -120,44 +118,26 @@ await rejects(plan({ updates: [], publish: unit([ix(60, [])]), check }, consumer
 await rejects(plan({ updates: [], publish: unit([ix(60, [])]), check },
   { instructions: [{ ...ix(1, [], 8, consumerProgram), accounts: keys(12).map((a) => meta(a, true)) }], computeUnits: 1 }), "TRANSACTION_TOO_LARGE");
 await rejects(plan({ updates: [], publish: unit([ix(60, [])]), check },
-  { instructions: Array.from({ length: 64 }, () => ix(1, [], 8, consumerProgram)), computeUnits: 1 }), "TRANSACTION_TOO_LARGE");
+  { instructions: Array.from({ length: 65 }, () => ix(1, [], 8, consumerProgram)), computeUnits: 1 }), "TRANSACTION_TOO_LARGE");
 await rejects(plan({ updates: [], publish: unit([ix(60, [])]), check }, consumer(keys(2), 8, 1_400_001)), "TRANSACTION_TOO_LARGE");
 
-// (c) Composite, 5 components: [77×5] in prep, [65] in the consumer tx at K = 0, bounded by L; unknown L refuses.
+// (c) Composite: one indivisible tag-87 producer before the consumer; over limits it moves whole into prep (K ≥ 1), never split.
 {
-  const updates = keys(5).map(() => unit([ix(77, keys(14))]));
+  const fused = unit([ix(87, keys(26), 146)], 130_000);
   const c = consumer(keys(28), 600);
-  const p = await plan({ updates, publish: unit([ix(65, keys(12))], 150_000), check, ageLimits: ages }, c);
-  assert.equal(p.mode, "split-publish-in-consumer");
-  if (p.mode !== "split-publish-in-consumer") throw new Error("unreachable");
-  assert.deepEqual(tags(p.consumerPrefix), [65]); assert.equal(p.execution.maxPrepToConsumerSlots, 6);
-  assert.deepEqual(p.refreshTransactions.flatMap((t) => t.instructions.filter((i) => i.programAddress === program)), updates.flatMap((u) => u.instructions));
+  const p = await plan({ updates: [], publish: fused, check, ageLimits: ages }, c);
+  assert.equal(p.mode, "inline");
+  if (p.mode !== "inline") throw new Error("unreachable");
+  assert.deepEqual(tags(p.instructions), [87, 1]); assert.equal(p.estimate.computeUnits, 430_000);
   await assertBundle(p, c);
-  await rejects(plan({ updates, publish: unit([ix(65, keys(12))], 150_000), check }, c), "PUBLICATION_AGE_UNSUPPORTED");
-  const priced = await plan({ updates, publish: unit([ix(65, keys(12))], 150_000), check, ageLimits: ages }, c, { priorityFee: true });
-  assert.equal(priced.estimate.bytes, p.estimate.bytes);
-}
-
-// Composite with a current-point component: its 77 stays with 65 in the consumer tx.
-{
-  const updates = keys(4).map(() => unit([ix(77, keys(14))]));
-  const point = ix(77, keys(6));
-  const c = consumer(keys(20), 300);
-  const p = await plan({ updates, publish: unit([point, ix(65, keys(12))], 540_000), check, ageLimits: ages }, c);
-  assert.equal(p.mode, "split-publish-in-consumer");
-  if (p.mode !== "split-publish-in-consumer") throw new Error("unreachable");
-  assert.deepEqual(tags(p.consumerPrefix), [77, 65]); assert.equal(p.consumerPrefix[1], point);
-  await assertBundle(p, c);
-}
-
-// Converter unit (77+60) is never split across txs.
-{
-  const units = [unit([ix(77, keys(30))]), unit([ix(77, keys(20)), ix(60, keys(8))]), unit([ix(77, keys(25))])];
-  const p = await plan({ updates: units, publish: unit([ix(65, keys(10))]), check, ageLimits: ages }, consumer(keys(28)));
-  if (p.mode !== "split-publish-in-consumer") throw new Error(`unexpected ${p.mode}`);
-  const parts = p.refreshTransactions.map((t) => t.instructions.filter((i) => i.programAddress === program));
-  const owner = parts.findIndex((x) => x.includes(units[1]!.instructions[1]!));
-  assert.ok(parts[owner]!.includes(units[1]!.instructions[0]!));
+  assert.ok(!p.instructions.some((i) => i.programAddress === MIMIR_REFRESH_COMPUTE_BUDGET_PROGRAM_ID));
+  const wide = unit([ix(87, keys(40), 146)], 130_000);
+  await rejects(plan({ updates: [], publish: wide, check, ageLimits: ages }, consumer(keys(30), 600)), "PUBLICATION_AGE_UNSUPPORTED");
+  const q = await plan({ updates: [], publish: wide, check, ageLimits: ages }, kc(consumer(keys(30), 600)));
+  assert.equal(q.mode, "split");
+  if (q.mode !== "split") throw new Error("unreachable");
+  assert.deepEqual(q.refreshTransactions.map((t) => tags(t.instructions)), [[87]]);
+  await assertBundle(q, kc(consumer(keys(30), 600)));
 }
 
 // Foreign program instructions are refused.
@@ -207,13 +187,11 @@ console.log("refreshPlanner tests passed");
   await rejects(plan(classic, kcl(-1)), "INVALID_ARGUMENT");
 
   const ccheck = { ...check, kind: "composite-csp" } as const;
-  const composite: MimirRefreshGroup = { updates: keys(5).map(() => unit([ix(77, keys(14))])), publish: unit([ix(65, keys(12))], 150_000), check: ccheck,
+  const composite: MimirRefreshGroup = { updates: [], publish: unit([ix(87, keys(50), 146)], 130_000), check: ccheck,
     ageLimits: { maxSnapshotAgeSlots: 2, maxComponentSnapshotAgeSlots: 6 } };
-  for (const k of [0, 4, 7]) {
-    const q = await plan(composite, { ...consumer(keys(20), 1200), maxPublicationAgeSlots: k });
-    assert.equal(q.mode, "split-publish-in-consumer");
-    assert.equal(q.publish.maxAgeSlots, 0); assert.equal(q.execution.maxPublicationAgeSlots, 0); assert.equal(q.execution.maxPrepToConsumerSlots, 6);
-  }
+  await rejects(plan(composite, { ...consumer(keys(20), 1200), maxPublicationAgeSlots: 0 }), "PUBLICATION_AGE_UNSUPPORTED");
+  const q = await plan(composite, { ...consumer(keys(20), 1200), maxPublicationAgeSlots: 2 });
+  assert.equal(q.mode, "split"); assert.equal(q.publish.maxAgeSlots, 2);
 }
 
 // Readiness (§7 a–f).
@@ -231,7 +209,7 @@ console.log("refreshPlanner tests passed");
   let snapOwner: Address = program;
   const [cfgPda, cfgBump] = await getProgramDerivedAddress({ programAddress: program, seeds: [Buffer.from("composite_feed_config"), new Uint8Array(32).fill(9)] });
   const ccheck = { ...check, kind: "composite-csp", slotOffset: 112, validUntilSlotOffset: 120, expectedSnapshotSource: 4, config: cfgPda } as const;
-  const composite: MimirRefreshGroup = { updates: keys(3).map(() => unit([ix(77, keys(10))])), publish: unit([ix(65, keys(12))], 150_000), check: ccheck,
+  const composite: MimirRefreshGroup = { updates: [], publish: unit([ix(87, keys(20), 146)], 130_000), check: ccheck,
     ageLimits: { maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150 } };
   let builds = 0;
   const builder = (group: MimirRefreshGroup) => Object.assign(async () => { builds++; return group; },
@@ -240,26 +218,21 @@ console.log("refreshPlanner tests passed");
   const assess = (group: MimirRefreshGroup, r?: unknown, k = 0) => assessMimirRefresh({ programId: program, payer, target: { kind: "composite", compositeConfig: key() },
     consumer: { ...consumer(keys(8)), maxPublicationAgeSlots: k }, buildRefreshGroup: builder(group), ...(r ? { rpc: r as never } : {}) });
 
-  // (a) cold spot 65: components + 65 only, no classic 60/83, full refresh.
+  // (a) cold fused composite: one tag 87, no classic 60/83, full refresh.
   const a = await assess(composite, rpc(null), 10);
   assert.equal(a.state, "needs-full-refresh");
   assert.ok([...composite.updates, composite.publish].flatMap((u) => u.instructions).every((i) => i.data[0] !== 60 && i.data[0] !== 83));
 
   // (b) simulation verdicts: Custom 15 is typed activity; revision races replan; CU overflow and oversize groups give no verdict.
-  const b = await assess(composite, rpc({ InstructionError: [4, { Custom: 15 }] }));
+  const b = await assess(composite, rpc({ InstructionError: [0, { Custom: 15 }] }));
   assert.equal(b.state, "not-ready");
   if (b.state !== "not-ready") throw new Error("unreachable");
-  assert.equal(b.evidence.instructionIndex, 3); assert.equal(b.evidence.tag, 65); assert.equal(b.reason, "stale-source-activity"); assert.equal(b.dependency, "dex-activity");
-  const race = await assess(composite, rpc({ InstructionError: [4, { Custom: 58 }] }));
+  assert.equal(b.evidence.instructionIndex, 0); assert.equal(b.evidence.tag, 87); assert.equal(b.reason, "stale-source-activity"); assert.equal(b.dependency, "dex-activity");
+  const race = await assess(composite, rpc({ InstructionError: [0, { Custom: 58 }] }));
   assert.equal(race.state === "not-ready" && race.dependency, "replan");
   assert.equal((await assess(composite, rpc({ InstructionError: [2, "ComputationalBudgetExceeded"] }))).state, "needs-full-refresh");
-  const oversize: MimirRefreshGroup = { ...composite, updates: keys(5).map(() => unit([ix(77, keys(20))])),
-    ageLimits: { maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 6 } };
-  const o = await assess(oversize, rpc({ InstructionError: [1, { Custom: 3 }] }));
-  assert.equal(o.state, "needs-full-refresh");
-  if (o.state !== "needs-full-refresh") throw new Error("unreachable");
-  if (o.plan.mode !== "split-publish-in-consumer") throw new Error(`unexpected ${o.plan.mode}`);
-  assert.ok(o.plan.refreshTransactions.length > 1);
+  // An indivisible tag 87 that cannot fit any transaction is refused, never split.
+  await rejects(assess({ ...composite, publish: unit([ix(87, keys(63), 146)], 130_000) }, rpc(null), 3), "TRANSACTION_TOO_LARGE");
 
   // (d) kind 9: accepted-record count, chain-second spacing/bucket/max gap and span.
   const d = mimirSampledRefreshReadiness(initialMimirSampledReadiness(), [ix(77, keys(4))]);
@@ -376,13 +349,13 @@ console.log("refreshPlanner tests passed");
   const otherFeed = csp(); otherFeed.fill(8, 16, 48);
   assert.equal((await assess(composite, rpc(null, [otherFeed, ccfg, clock]), 3)).state, "needs-full-refresh");
   // Kit RPC upcasts the instruction index and Custom code to bigint.
-  const big = await assess(composite, rpc({ InstructionError: [4n, { Custom: 15n }] }));
+  const big = await assess(composite, rpc({ InstructionError: [0n, { Custom: 15n }] }));
   if (big.state !== "not-ready") throw new Error(`unexpected ${big.state}`);
-  assert.deepEqual([big.reason, big.evidence.instructionIndex, big.evidence.tag, big.evidence.customCode], ["stale-source-activity", 3, 65, 15]);
+  assert.deepEqual([big.reason, big.evidence.instructionIndex, big.evidence.tag, big.evidence.customCode], ["stale-source-activity", 0, 87, 15]);
   assert.equal((await assess(composite, rpc({ InstructionError: [2n, "ComputationalBudgetExceeded"] }))).state, "needs-full-refresh");
 
   // A mixedDegraded plan is never a full refresh: warming → spaced refreshes, a condition stamp → not-ready.
-  const { mimirRefreshWarmingRecovery, mimirConverterReusable } = await import("../src/refreshGroup.js");
+  const { mimirRefreshWarmingRecovery } = await import("../src/refreshGroup.js");
   const { TransactionInstruction } = await import("@solana/web3.js");
   const refreshIx = new TransactionInstruction({ programId: new PublicKey(program), keys: [], data: Buffer.from([77]) });
   const degraded = (warming: object[]) => ({ semantics: "mixedDegraded", feedId, instructions: [refreshIx, refreshIx],
@@ -395,13 +368,6 @@ console.log("refreshPlanner tests passed");
   const stamped = await assessThrow(degraded([]));
   assert.equal(stamped.state === "not-ready" && stamped.reason, "mixed-degraded");
 
-  // Converter reuse mirrors tag 65: activity within L (not the feed's T) and source 0/2 only.
-  const reusable = (data: Uint8Array) => mimirConverterReusable({ data, config: feedConfig(), snapshot: key(), feedConfig: key(), clockSlot: 1000n,
-    componentLimit: 60, minSlots: 16 });
-  assert.equal(reusable(snap(2, 1000n, 1150n, 1000n)), true);
-  assert.equal(reusable(snap(2, 1000n, 1150n, 950n)), false);
-  assert.equal(reusable(snap(5, 1000n, 1150n, 0n)), false);
-
   // A zero-activity CSP is not stale when the consumer bounds activity.
   const zeroAct = csp(); dvSet(zeroAct, 144, 0n);
   assert.equal(verifyMimirPublicationForConsumer({ data: zeroAct, config: ccfg, check: ccheck, clockSlot: 1002n, maxPublicationAgeSlots: 3,
@@ -409,7 +375,7 @@ console.log("refreshPlanner tests passed");
   console.log("refreshPlanner readiness tests passed");
 }
 
-// Composite CPMM component: spot-only 77 without the native observation (no flags 7, rejected by tag 65).
+// Composite CPMM component: spot-only 77 without the native observation (no flags 7).
 {
   const { makeBetaCaptureFixture } = await import("./fixtures/betaCaptureFixtures.js");
   const { decodeMimirBetaCaptureCandidate } = await import("../src/beta/capture.js");
@@ -460,16 +426,16 @@ console.log("refreshPlanner tests passed");
     getLatestBlockhash: () => ({ send: async () => { calls.blockhash++; return { value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1n } }; } }),
     simulateTransaction: () => ({ send: async () => { calls.simulate++; return { value: { err: null, unitsConsumed: 1000n, logs: [] } }; } }),
   } as never;
-  const composite: MimirRefreshGroup = { updates: keys(5).map(() => unit([ix(77, keys(14))])), publish: unit([ix(65, keys(12))], 150_000),
+  const composite: MimirRefreshGroup = { updates: [], publish: unit([ix(87, keys(50), 146)], 130_000),
     check: { ...check, kind: "composite-csp" }, ageLimits: { maxSnapshotAgeSlots: 2, maxComponentSnapshotAgeSlots: 6 } };
   const seen: unknown[] = [];
   const builder = async (_: unknown, reuse?: unknown) => { seen.push(reuse); return composite; };
-  const args = { programId: program, payer, target: { kind: "composite", compositeConfig: key() }, consumer: consumer(keys(20), 1200), buildRefreshGroup: builder } as const;
+  const args = { programId: program, payer, target: { kind: "composite", compositeConfig: key() }, consumer: kc(consumer(keys(20), 1200), 2), buildRefreshGroup: builder } as const;
   const withRpc = await planMimirRefresh({ ...args, rpc });
   assert.equal(calls.blockhash, 1);
   const bounded = await planMimirRefresh(args);
-  if (withRpc.mode !== "split-publish-in-consumer" || bounded.mode !== "split-publish-in-consumer") throw new Error("unexpected mode");
-  assert.deepEqual([withRpc.consumerPrefix, withRpc.refreshTransactions.map((t) => t.instructions)], [bounded.consumerPrefix, bounded.refreshTransactions.map((t) => t.instructions)]);
+  if (withRpc.mode !== "split" || bounded.mode !== "split") throw new Error("unexpected mode");
+  assert.deepEqual(withRpc.refreshTransactions.map((t) => t.instructions), bounded.refreshTransactions.map((t) => t.instructions));
   const recentBlockhash = { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 9n };
   await planMimirRefresh({ ...args, rpc, recentBlockhash });
   assert.equal(calls.blockhash, 1);
