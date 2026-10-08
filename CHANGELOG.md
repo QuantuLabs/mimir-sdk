@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0-onetx.1.1
+
+Fixes against frozen program `1fdb497` / ELF `f3d8e5f4…`.
+
+- Recipes: `mimirAdmittedRecipe` / `mimirExpectedDescriptor` port the frozen table; mode 4/5 set the Instructions-sysvar bit,
+  mode-5 converter rows and AMM-v4 v1 are refused, plan binding and slot gap come from SourcingPlan/SourceConfig, ring v1 only.
+- A1 sample-only: fresh mode-4 creation appends a `0/0` fee-zero tag 87 after Seal; the composite refresh group emits
+  `r/r` fee-zero sample-only tag 87 (absent CSP → `0/0`) until every mode-4 row is ready, then publishes.
+- `decodeMimirCompositeExecution` decodes every embedded image strictly (A1.1 zero-as-absent rings/modules) and rederives
+  each descriptor and membership variant.
+- CU evidence is a simulation receipt over the exact instructions or a fully matching cell (`instructionsSha256`);
+  D3 applies the localnet capability rule with exact recipes.
+- Composite creation with `colada` runs `preflightColadaCreationV1` and attaches `fusedComposite.colada`.
+- D0 translates ComputeBudget opcodes 1–4 into the TxV1 config (CU limit, heap, loaded data; price on the translated limit).
+- AMM-v4/PumpSwap generation pins are cluster-indexed (mainnet PumpSwap 454,596,406; devnet admits both).
+- Simulation failures parse bigint `InstructionError` fields; the residual tag-65 reconciliation branch is removed.
+
 ## 0.4.0-onetx.1
 
 ABI-1 (Oct 12 one-transaction release). Breaking: composite publication is tag 87 only.
