@@ -943,8 +943,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       const data = account.data.slice(); putU64(data, index === 3 ? 64 : 36, index === 3 ? 9n : 999n);
       return { ...account, data };
     }
-    const lengths = [352, 320, 640, 512, 160, 43, 384, resume.simulatedRingLength ?? 544] as const;
-    const length = lengths[index - 5];
+    const lengths = [352, 320, 640, 512, 160, 43] as const;
+    const sourceRow = index - 11; const isRing = sourceRow >= 0 && sourceRow % 2 === 1;
+    const length = index < 11 ? lengths[index - 5] : sourceRow < 2 * (resume.pools?.length ?? 1) ? (isRing ? resume.simulatedRingLength ?? 544 : 384) : undefined;
     if (length !== undefined) {
       const data = new Uint8Array(length);
       if (index === 5) {
@@ -956,7 +957,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       if (index === 9) data.set(collateralLockData(resume.slot ?? compositeSimulationSlot, compositeSimulationUnixTs));
       if (index === 10) data.set(tickerClaimData(addresses[5]!));
       if (index === 8) data.set(atomicSnapshot(resume.slot ?? compositeSimulationSlot, resume.pools?.length ?? 1));
-      if (index === 12) {
+      if (isRing) {
         const slot = resume.slot ?? compositeSimulationSlot;
         if (resume.simulatedRingLength === 784) data.set(extendedDammRing(atomicRing(slot), slot,
           resume.simulatedRingAdapterType ?? 7, resume.malformedSimulatedRingTail));
@@ -995,6 +996,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       if (config.commitment !== "confirmed") return pending({ context: { slot: Number(resume.slot ?? 5n) }, value: { err: "BlockhashNotFound", logs: [], accounts: null } });
       if (resume.preparationCalls) resume.preparationCalls.simulation += 1;
       const decoded = kind === "composite" ? decodeMimirInstructions(wire, mimirProgramId) : [];
+      const classicTags = kind === "classic" ? decodeMimirInstructions(wire, mimirProgramId).map(({ data }) => data[0] === 78 ? 78_00 + data[1]! : data[0]) : [];
+      const classicFused = classicTags.includes(80) && classicTags.some((tag) => tag > 78_01 && tag < 79_00);
       const nativeProofSimulation = !!resume.nativeConverter && decoded.some(({ data }) => data[0] === 60) &&
         !decoded.some(({ data }) => data[0] === 65 || data[0] === 81);
       if (resume.simulationWire && !nativeProofSimulation) {
@@ -1093,7 +1096,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         const nativePost = nativeProofSimulation ? resume.nativeConverter?.after.get(address) : undefined;
         return resume.simulationAccountOverrides?.get(address) ?? nativePost ??
             (finalizedClassicAssets.has(address) ? accounts.get(address)! :
-              ((kind === "classic" && (resume.pools?.length ?? 1) === 1 && !resume.receipts?.length) ||
+              ((kind === "classic" && !resume.receipts?.length && classicFused) ||
                 (kind === "composite" && !!(resume.compositeCreateClassicPool || resume.compositeCreateClassicPools) && !tag81 &&
                   decoded.some(({ data }) => data[0] === 80))
                 ? fusedClassicPost(address, index, config.accounts.addresses) :
@@ -2306,14 +2309,26 @@ await provePreparedNext(r35Classic);
 assert.equal(r35Classic.next!.step.expectedWrites[0]!.dataLengthAfter, 608 + 5 * 392);
 assert.equal(r35Classic.next!.review.instructions[0]!.accounts.length, 7);
 assert.equal(r35Classic.next!.step.expectedWrites.some((write) => write.proof.kind === "spl-token-burn-checked"), false);
-assert.deepEqual(r35Classic.plan.steps.filter((step) => step.stepId.startsWith("classic:source-append:"))
-  .map((step) => step.stepId), r35Adapters.map((_, index) => `classic:source-append:${index}`));
-assert.equal(r35Classic.plan.steps.length, 7);
+// D0: proposal-init and all five appends pack into one transaction; the activation splits off at the first failed limit.
+assert.deepEqual(r35Classic.plan.steps.map((step) => step.stepId), ["classic:proposal-init", "classic:activate"]);
+assert.deepEqual(r35Classic.next!.review.instructions.map(({ dataBase64 }) => [...fromBase64(dataBase64).subarray(0, 2)]),
+  [[78, 2], ...r35Adapters.map(() => [78, 1])]);
+assert.ok(r35Classic.next!.transaction.packet.serializedTransactionBytes <= 4096);
 await proveSignerVectorLineage("classic", r35Classic.plan.steps, [
   { id: "classic:proposal-init", signers: [creator] },
-  ...r35Adapters.map((_, index) => ({ id: `classic:source-append:${index}` as MimirBetaStepId, signers: [creator] })),
   { id: "classic:activate", signers: [creator, asset] },
 ]);
+{
+  // D0 N=2: proposal-init + both appends + activation + first publication in one approval when it compiles.
+  const n2 = await creationFixture(2, [governanceAuthority, approver], "classic", addr(9), { pools: r35Pools.slice(0, 2) });
+  const packet = n2.next!.transaction.packet;
+  console.log("classic N2 D0 packet:", JSON.stringify({ steps: n2.plan.steps.map((step) => step.stepId), keys: packet.accountCount,
+    bytes: packet.serializedTransactionBytes, instructions: packet.instructionCount, signatures: packet.signatureCount }));
+  assert.deepEqual(n2.plan.steps.map((step) => step.stepId), ["classic:activate"]);
+  assert.deepEqual(n2.next!.review.instructions.filter(({ programAddress }) => programAddress === n2.plan.programId)
+    .map(({ dataBase64 }) => fromBase64(dataBase64)[0]), [78, 78, 78, 80, 77, 77, 82]);
+  assert.deepEqual([packet.instructionCount, packet.signatureCount], [9, 2]);
+}
 const r35ProposalData = fromBase64(r35Classic.next!.review.instructions[0]!.dataBase64);
 assert.deepEqual([...r35ProposalData.subarray(0, 2)], [78, 2]);
 const r35Init = r35ProposalData.subarray(2, 238);

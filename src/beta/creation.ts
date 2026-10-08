@@ -1574,8 +1574,6 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     accountTransition(proposal, "close", null, null, "close and refund completed proposal"),
     ...activationOutputSpecs(ready),
   ];
-  const sourceSteps = sourceArtifacts.artifacts.map((artifact, index) => ({ id: `classic:source-append:${index}` as MimirBetaStepId,
-    stage: "mimir-create" as const, signers: [args.authority], writes: [] }));
   const activationCoreInstructions = selectedPools.length === 1
     ? [...await identityInstructions(dependencies, args.identity, args.authority), proposalInstruction(), appendInstruction(sourceArtifacts.artifacts[0]!), activationInstruction()]
     : [...await identityInstructions(dependencies, args.identity, args.authority), activationInstruction()];
@@ -1591,10 +1589,37 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       readinessFused = false;
     }
   }
+  // D0: proposal-init and source appends pack greedily, in order, ahead of the activation; a split happens only where the next unit fails to compile.
+  type ClassicUnit = "proposal" | number;
+  const unitInstruction = (unit: ClassicUnit) => unit === "proposal" ? proposalInstruction() : appendInstruction(sourceArtifacts.artifacts[unit]!);
+  const identityPair = await identityInstructions(dependencies, args.identity, args.authority);
+  const finalInstructions = (prefix: readonly ClassicUnit[]) => [...identityPair, ...prefix.map(unitInstruction), activationInstruction(),
+    ...(readinessFused ? [...readyInstructions, ...readySnapshotInstructions] : [])];
+  const compiles = async (instructions: readonly MimirBetaInstruction[]) => {
+    try {
+      await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n, instructions });
+      return true;
+    } catch (error) {
+      if (error instanceof MimirBetaError && error.code === "TRANSACTION_TOO_LARGE") return false;
+      throw error;
+    }
+  };
+  const prepGroups: ClassicUnit[][] = []; let finalPrefix: ClassicUnit[] = [];
+  if (selectedPools.length > 1) {
+    const units: ClassicUnit[] = ["proposal", ...sourceArtifacts.artifacts.map((_, index) => index)];
+    let current: ClassicUnit[] = [];
+    for (const unit of units) {
+      if (!pointMode && await compiles([...current, unit].map(unitInstruction))) { current.push(unit); continue; }
+      if (current.length) prepGroups.push(current);
+      current = [unit];
+    }
+    if (!pointMode && await compiles(finalInstructions(current))) finalPrefix = current; else prepGroups.push(current);
+  }
+  const groupId = (group: readonly ClassicUnit[]): MimirBetaStepId => group[0] === "proposal" ? "classic:proposal-init" : `classic:source-append:${group[0]}` as MimirBetaStepId;
   const activationIds = selectedPools.length === 1 ? [
     { id: "classic:activate" as const, stage: "mimir-create" as const, signers: [args.authority, args.identity.asset], writes: [] },
   ] : [
-    { id: "classic:proposal-init" as const, stage: "mimir-create" as const, signers: [args.authority], writes: [] }, ...sourceSteps,
+    ...prepGroups.map((group) => ({ id: groupId(group), stage: "mimir-create" as const, signers: [args.authority], writes: [] })),
     { id: "classic:activate" as const, stage: "mimir-create" as const, signers: [args.authority, args.identity.asset], writes: [] },
   ];
   const draftFor = async (fused: boolean) => {
@@ -1638,14 +1663,14 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     let instructions: readonly MimirBetaInstruction[];
     let specs: readonly ExpectedTransitionSpec[];
     let transientAddresses: readonly Address[] = [];
-    if (candidate.stepId === "classic:proposal-init") {
-    instructions = [proposalInstruction()];
-    specs = proposalSpecs;
-    } else if (candidate.stepId.startsWith("classic:source-append:")) {
-    const index = Number(candidate.stepId.slice(-1)); const artifact = sourceArtifacts.artifacts[index] ?? betaError("PROGRAM_ABI_MISMATCH", "source append ordinal missing");
-    instructions = [appendInstruction(artifact)];
-    specs = [accountTransition(proposal, "write", dependencies.deployment.mimirProgramId,
-      608 + selectedPools.length * 392, `append canonical source ${index}`)];
+    const prep = prepGroups.find((group) => groupId(group) === candidate.stepId);
+    if (prep) {
+    const appends = prep.filter((unit): unit is number => unit !== "proposal");
+    instructions = prep.map(unitInstruction);
+    specs = prep[0] === "proposal" ? proposalSpecs : [accountTransition(proposal, "write", dependencies.deployment.mimirProgramId,
+      608 + selectedPools.length * 392, `append canonical source ${appends.join(", ")}`)];
+    } else if (candidate.stepId === "classic:proposal-init" || candidate.stepId.startsWith("classic:source-append:")) {
+    betaError("PROGRAM_ABI_MISMATCH", "source append ordinal missing");
     } else if (candidate.stepId === "classic:activate") {
     if (selectedPools.length === 1) {
       instructions = readinessFused ? [...activationCoreInstructions, ...readyInstructions, ...readySnapshotInstructions] : activationCoreInstructions;
@@ -1653,8 +1678,11 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
         ...activationOutputSpecs(readinessFused)];
       transientAddresses = [proposal];
     } else {
-      instructions = readinessFused ? [...activationCoreInstructions, ...readyInstructions, ...readySnapshotInstructions] : activationCoreInstructions;
-      specs = activationSpecs(2, readinessFused);
+      instructions = finalInstructions(finalPrefix);
+      specs = finalPrefix[0] === "proposal"
+        ? [...identityTransitionSpecs(dependencies, agent, args.identity.asset), ...collateralSpecs(2 + finalPrefix.length), ...activationOutputSpecs(readinessFused)]
+        : activationSpecs(2 + finalPrefix.length, readinessFused);
+      if (finalPrefix[0] === "proposal") transientAddresses = [proposal];
     }
     } else if (candidate.stepId.startsWith("classic:source-initialize:")) {
     const index = Number(candidate.stepId.slice(-1)); const artifact = sourceArtifacts.artifacts[index]!;

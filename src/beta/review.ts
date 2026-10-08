@@ -240,7 +240,8 @@ function nativeWriteCounts(writes: readonly CompositeCodecWrite[]) {
   };
 }
 
-function terminalInstructionCount(step: MimirBetaPlanStep): number {
+/** `proposalUnits`: the activation transaction's own tag-78 proposal-init/append instructions (D0 greedy packing). */
+function terminalInstructionCount(step: MimirBetaPlanStep, proposalUnits = 0): number {
   const writes = compositeCodecWrites(step);
   const native = nativeWriteCounts(writes);
   if (native.ring !== native.twap || native.ring !== native.snapshot) return -1;
@@ -254,7 +255,7 @@ function terminalInstructionCount(step: MimirBetaPlanStep): number {
     if (!length || compositeActivationCount(step) === 0) return -1;
     return 5 * (compositeActivationCount(step) - 1) + 4 + readySources + readySnapshot + nativePair + 1 + Math.ceil(length / 10_240) + compositeRoot;
   }
-  return (step.ordinal === 0 && step.prerequisiteStepIds.length === 0 ? 5 : 3) + readySources + readySnapshot + nativePair;
+  return 3 + proposalUnits + readySources + readySnapshot + nativePair;
 }
 
 function isClassicActivationStep(stepId: MimirBetaStepId): boolean {
@@ -339,7 +340,8 @@ export async function assertMimirBetaFusedSignedTransaction(args: {
 }): Promise<void> {
   const { preparedStep } = args;
   const expectedSigners = preparedStep.transaction.requiredSigners;
-  const expectedInstructionCount = terminalInstructionCount(preparedStep.step);
+  const expectedInstructionCount = terminalInstructionCount(preparedStep.step,
+    preparedStep.transaction.instructions.filter((instruction) => instruction.programAddress === preparedStep.review.programId && instruction.data[0] === 78).length);
   const expectedSignerCount = preparedStep.step.stepId === "composite:activate" ? compositeActivationCount(preparedStep.step) + 1 : 2;
   if ((!isClassicActivationStep(preparedStep.step.stepId) && preparedStep.step.stepId !== "composite:activate") ||
     preparedStep.transaction.instructions.length !== expectedInstructionCount ||
@@ -716,7 +718,8 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
   const instructionHashes = await Promise.all(review.instructions.map(async (instruction) =>
     hex(await sha256(fromBase64(instruction.dataBase64)))));
   const terminal = isClassicActivationStep(step.stepId) || step.stepId === "composite:activate";
-  const expectedInstructionCount = terminalInstructionCount(step);
+  const expectedInstructionCount = terminalInstructionCount(step, review.instructions.filter((instruction) =>
+    instruction.programAddress === review.programId && fromBase64(instruction.dataBase64)[0] === 78).length);
   const expectedSignerCount = step.stepId === "composite:activate" ? compositeActivationCount(step) + 1 : 2;
   if (review.schema !== "mimir-beta-creation-review" || review.version !== 1 || review.draftHash !== receipt.draftHash ||
     review.stepId !== receipt.stepId || step.stepId !== receipt.stepId || step.stage !== "mimir-create" ||

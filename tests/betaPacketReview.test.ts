@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+const sha256Sync = (data: Uint8Array) => Uint8Array.from(createHash("sha256").update(data).digest());
 import { webcrypto } from "node:crypto";
 import bs58 from "bs58";
 import { getAddressFromPublicKey } from "@solana/addresses";
@@ -31,7 +33,8 @@ const asset = addr(7); const programId = addr(9);
 const transaction = await compileMimirBetaTransactionV1({ feePayer: payer,
   recentBlockhash: bs58.encode(Uint8Array.from({ length: 32 }, () => 4)), lastValidBlockHeight: 50n,
   instructions: Array.from({ length: 5 }, (_, index) => ({ programAddress: programId,
-    accounts: index === 0 ? [{ address: asset, isSigner: true, isWritable: true }] : [], data: new Uint8Array() })) });
+    accounts: index === 0 ? [{ address: asset, isSigner: true, isWritable: true }] : [],
+    data: index === 2 ? Uint8Array.of(78, 2) : index === 3 ? Uint8Array.of(78, 1) : new Uint8Array() })) });
 const messageHash = await createMessageHash(transaction.serializedMessage);
 const step = { stepId: "classic:activate" as const, stage: "mimir-create" as const, ordinal: 0, prerequisiteStepIds: [], requiredSigners: transaction.requiredSigners, expectedWrites: [] };
 const expectedWritesHash = await createExpectedWritesHash([]);
@@ -41,7 +44,7 @@ const reviewBase = { schema: "mimir-beta-creation-review" as const, version: 1 a
   stepId: step.stepId, kind: "classic" as const, cluster: "localnet" as const, programId, authority: payer,
   feedId: addr(10), feed: addr(11), identityAsset: asset, ticker: "MIMIR", displayName: null, requiredSigners: step.requiredSigners,
   instructions: transaction.instructions.map((instruction) => ({ programAddress: instruction.programAddress, accounts: instruction.accounts,
-    dataBase64: base64(instruction.data), dataSha256: emptyDataHash })),
+    dataBase64: base64(instruction.data), dataSha256: instruction.data.length ? hex(sha256Sync(instruction.data)) : emptyDataHash })),
   expectedWrites: [], messageHash, stepIntentHash, expectedWritesHash,
   packet: transaction.packet,
   simulation: { status: "succeeded" as const, contextSlot: 1n, unitsConsumed: 1n, logsHash: "0".repeat(64), returnDataHash: null, error: null }, warnings: [] };
