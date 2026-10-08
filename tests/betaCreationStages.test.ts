@@ -1717,6 +1717,24 @@ await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", 
 }
 {
   const mimir = "TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r", token = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+  const ix = (programAddress: string, tag: number) => ({ programAddress, data: Uint8Array.of(tag) });
+  const instructions = [ix(token, 1), ix(token, 1), ix(token, 1), ix(mimir, 81)];
+  for (const err of [{ InstructionError: [3, { Custom: 65 }] }, { InstructionError: [3n, { Custom: 65n }] }]) {
+    const failure = new MimirBetaSimulationError(mimirBetaSimulationFailure(err, [], mimir, instructions));
+    assert.deepEqual([failure.instructionIndex, failure.customCode, failure.mimirTag, failure.outerProgramId], [3, 65, 81, mimir]);
+    assert.equal(failure.message, "SIMULATION_FAILED:exact unsigned transaction simulation failed");
+  }
+  const foreign = mimirBetaSimulationFailure({ InstructionError: [1n, { Custom: 65n }] }, [], mimir, instructions);
+  assert.deepEqual([foreign.customCode, foreign.mimirTag, foreign.outerProgramId], [65, null, token]);
+  for (const err of [{ InstructionError: [3, "InvalidAccountData"] }, "AccountNotFound"]) {
+    const failure = mimirBetaSimulationFailure(err, [], mimir, instructions);
+    assert.equal(failure.customCode, null); assert.equal(failure.rejection, null);
+  }
+  const negative = mimirBetaSimulationFailure({ InstructionError: [-1, { Custom: 65 }] }, [], mimir, instructions);
+  assert.deepEqual([negative.instructionIndex, negative.mimirTag, negative.outerProgramId], [null, null, null]);
+}
+{
+  const mimir = "TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r", token = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
   const outer = "6Ckm2BrnXxsSjyG5b17kQQRjoECVrts92RKXVGT8XeqS";
   const fail = (program: string, code: number) => `Program ${program} failed: custom program error: 0x${code.toString(16)}`;
   const cases: Array<[number, string[], string | null, string | null]> = [

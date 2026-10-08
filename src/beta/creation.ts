@@ -1252,7 +1252,7 @@ async function estimateFundingCosts(args: {
     if (!collection || collection.owner !== deployment.mplCoreProgramId || collection.executable) {
       betaError("ACCOUNT_OWNER_MISMATCH", "identity probe collection state is invalid", deployment.physicalCollection);
     }
-    const simulated = await simulateExact(rpc, transaction.serializedTransaction, before.slot, addresses, deployment.mimirProgramId);
+    const simulated = await simulateExact(rpc, transaction.serializedTransaction, before.slot, addresses, deployment.mimirProgramId, instructions);
     observedSlot = simulated.facts.contextSlot;
     const after = new Map(addresses.map((value, index) => [value, simulated.accounts[index] ?? null]));
     for (const [value, account] of after) if (account) u64(account.lamports, "identity probe post-balance");

@@ -193,14 +193,19 @@ export class MimirBetaSimulationError extends MimirBetaError implements MimirBet
   }
 }
 
+function safeInteger(value: unknown): number | null {
+  const number = typeof value === "bigint" ? Number(value) : value;
+  return typeof number === "number" && Number.isSafeInteger(number) && number >= 0 ? number : null;
+}
+
 export function mimirBetaSimulationFailure(err: unknown, logs: unknown, mimirProgramId: string,
   instructions?: readonly Readonly<{ programAddress: string; data: Uint8Array }>[]): MimirBetaSimulationFailure {
   const lines = Array.isArray(logs) ? logs.filter((log): log is string => typeof log === "string") : [];
   const bounded = lines.slice(-32).map((log) => log.slice(0, 512));
   const tuple = err && typeof err === "object" ? (err as Record<string, unknown>).InstructionError : undefined;
-  const index = Array.isArray(tuple) && Number.isSafeInteger(tuple[0]) ? tuple[0] as number : null;
+  const index = Array.isArray(tuple) ? safeInteger(tuple[0]) : null;
   const detail = Array.isArray(tuple) && tuple[1] && typeof tuple[1] === "object" ? (tuple[1] as Record<string, unknown>).Custom : undefined;
-  const customCode = typeof detail === "number" && Number.isSafeInteger(detail) ? detail : null;
+  const customCode = safeInteger(detail);
   const start = lines.map((log) => /^Program \S+ invoke \[\d+\]$/.test(log)).lastIndexOf(true);
   const failure = lines.slice(Math.max(start, 0)).map((log) => /^Program (\S+) failed: (.+)$/.exec(log)).find(Boolean) ?? null;
   const failed = failure?.[1] ?? null;
