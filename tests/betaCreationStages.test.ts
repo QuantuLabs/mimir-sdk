@@ -2459,7 +2459,7 @@ assert.equal(activatedDecoded.find(({ data }) => data[0] === 81)?.accounts.lengt
 assert.equal(activatedDecoded.find(({ data }) => data[0] === 88 && data[1] === 2)!.data.length, 36 + 301 * 2);
 assert.equal(activatedDecoded.at(-1)!.data.length, 106 + 8 * 2);
 assert.deepEqual([activatedComposite.fusedComposite?.freshCreationAtomic, activatedComposite.fusedComposite?.temporalWarmupRequired,
-  activatedComposite.fusedComposite?.warmupPublication], [true, false, null]);
+  activatedComposite.fusedComposite?.warmupPublication, activatedComposite.fusedComposite?.postSealSampleOnly], [true, false, null, false]);
 assert.equal(activatedComposite.next!.step.expectedWrites.find(({ address }) => address === activatedComposite.fusedComposite!.execution)?.dataLengthAfter,
   activatedComposite.fusedComposite!.executionLength, "the review covers the execution PDA at its exact final length");
 console.log("fresh N2 fused packet:", JSON.stringify({ keys: activatedComposite.next!.transaction.packet.accountCount,

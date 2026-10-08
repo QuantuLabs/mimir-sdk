@@ -12,8 +12,8 @@ const b58 = (k: PublicKey) => k.toBase58() as Address;
 const ext = (feed: number, n: number) => Array.from({ length: n }, (_, i) => b58(new PublicKey(new Uint8Array(32).fill(100 + feed * 10 + i))));
 
 // Components: 1 = CPMM (native 5-role tag 77, fused as the 4-role spot projection), 2 = CLMM v0 routeable (7). Converter 9 = CPMM native (5).
-const adapterOf: Record<number, number> = { 1: 2, 2: 1, 9: 2 };
-const widthOf: Record<number, number> = { 1: 5, 2: 7, 9: 5 };
+const adapterOf: Record<number, number> = { 1: 2, 2: 1, 4: 4, 9: 2 };
+const widthOf: Record<number, number> = { 1: 5, 2: 7, 4: 8, 9: 5 };
 let components = [1, 2], conversion = true;
 const builds: number[] = [];
 
@@ -51,7 +51,7 @@ mock.module(liveUrl.href, { namedExports: { ...live,
     return { plans: [{ instructions: [ComputeBudgetProgram.setComputeUnitLimit({ units: 250_000 }), ix(tag77(feed)),
       { programId: program, keys: [{ pubkey: pda("feed_snapshot", id(feed)), isSigner: false, isWritable: true }], data: Buffer.alloc(400, 83) }] }] };
   } } });
-const { createMimirRefreshGroupBuilder } = await import("../src/refreshGroup.js");
+const { createMimirRefreshGroupBuilder, mimirRefreshWarmingRecovery } = await import("../src/refreshGroup.js");
 
 const component: MimirFusedRecipe = deriveMimirFusedRecipe({ role: "component", adapterType: 2, adapterVersion: 0, externalWidth: 4, minSlotGap: 1, accountsBindingVersion: 1 });
 const clmm = deriveMimirFusedRecipe({ role: "component", adapterType: 1, adapterVersion: 0, externalWidth: 7, minSlotGap: 1, accountsBindingVersion: 1 });
@@ -73,7 +73,7 @@ const executionImage = (rows: MimirFusedRecipe[], conv: MimirFusedRecipe[], stat
 
 const accounts = new Map<string, Uint8Array>();
 const snap = new Uint8Array(720); new DataView(snap.buffer).setBigUint64(96, 3n, true);
-for (const f of [1, 2, 9]) { const sc = new Uint8Array(384); sc[0] = f; sc.set(id(f), 16); accounts.set(pda("source_config", id(f), [0]).toBase58(), sc);
+for (const f of [1, 2, 4, 9]) { const sc = new Uint8Array(384); sc[0] = f; sc.set(id(f), 16); accounts.set(pda("source_config", id(f), [0]).toBase58(), sc);
   accounts.set(pda("sourcing_plan", id(f)).toBase58(), new Uint8Array(320)); }
 accounts.set(pda("composite_snapshot", id(77)).toBase58(), snap);
 accounts.set(pda("feed_snapshot", id(9)).toBase58(), new Uint8Array(512));
@@ -111,6 +111,24 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   accounts.set(executionKey, executionImage([clmm], []));
   const ix = (await builder(target)).publish.instructions[0]!;
   assert.deepEqual(ix.accounts.slice(9).map((a) => a.address), ext(2, 7));
+}
+
+// A1 §5 sampler: an unready mode-4 row yields only the permissionless r/r fee-zero tag 87 (absent CSP => 0/0), never a publish.
+{
+  components = [4]; conversion = false;
+  const amm = deriveMimirFusedRecipe({ role: "component", adapterType: 4, adapterVersion: 0, externalWidth: 8, temporalModuleVersion: 4, minSlotGap: 1, accountsBindingVersion: 1 });
+  accounts.set(executionKey, executionImage([amm], []));
+  const clock = new Uint8Array(40); new DataView(clock.buffer).setBigInt64(32, 2_000_000n, true); accounts.set("SysvarC1ock11111111111111111111111111111111", clock);
+  const csp = accounts.get(pda("composite_snapshot", id(77)).toBase58())!; accounts.delete(pda("composite_snapshot", id(77)).toBase58());
+  const recovery = mimirRefreshWarmingRecovery(await builder(target).then(() => null, (e: unknown) => e))!;
+  const sample = recovery.refreshOnlyInstructions[0]!; const dv = new DataView(sample.data.buffer, sample.data.byteOffset);
+  assert.deepEqual([sample.data[0], dv.getBigUint64(41, true), dv.getBigUint64(49, true), dv.getBigUint64(98, true)], [87, 0n, 0n, 0n]);
+  assert.equal(sample.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111");
+  assert.deepEqual([recovery.sampled?.status, recovery.sampled?.observationsRemaining], ["warming", 13]);
+  accounts.set(pda("composite_snapshot", id(77)).toBase58(), csp);
+  const existing = mimirRefreshWarmingRecovery(await builder(target).then(() => null, (e: unknown) => e))!.refreshOnlyInstructions[0]!;
+  assert.deepEqual([41, 49].map((o) => new DataView(existing.data.buffer, existing.data.byteOffset).getBigUint64(o, true)), [3n, 3n]);
+  components = [2];
 }
 
 // Fail closed: no lazy initialization, inactive/foreign state, or recipe width drift.

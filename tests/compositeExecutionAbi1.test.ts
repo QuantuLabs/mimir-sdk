@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { Address } from "@solana/kit";
 import {
   buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, deriveMimirCompositeExecutionAddress,
-  deriveMimirFusedRecipe, mimirAdmittedRecipe, mimirExpectedDescriptor, encodeMimirFusedDescriptor, encodeMimirFusedRefreshData, encodeMimirInitFusedBeginData, encodeMimirInitFusedGrowData,
+  deriveMimirFusedRecipe, isMimirFusedSampleOnlyData, mimirAdmittedRecipe, mimirExpectedDescriptor, encodeMimirFusedDescriptor, encodeMimirFusedRefreshData, encodeMimirInitFusedBeginData, encodeMimirInitFusedGrowData,
   mimirCompositeExecutionLayout, mimirFusedExternalsFromTag77, MIMIR_INSTRUCTIONS_SYSVAR_ID, type MimirFusedRecipe, type MimirInitSourceWitness,
 } from "../src/beta/compositeExecution.js";
 import { addressBytes, bytesAddress, fromHex, hex, sha256 } from "../src/beta/bytes.js";
@@ -142,8 +142,10 @@ const req = { compositeFeedId: feed, expectedConfigRevision: 1n, previousSnapsho
   maxRefreshFeeLamports: 5_000n, componentRingNewestSlots: [100n, 101n], converterRingNewestSlots: [] as bigint[] };
 const le8 = (x: bigint) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, x, true); return hex(b); };
 assert.equal(hex(encodeMimirFusedRefreshData(req)), "57" + hex(feed) + le8(1n) + le8(7n) + le8(8n) + "02" + le8(1n) + le8(1n) + le8(0n).repeat(3) + le8(5_000n) + le8(100n) + le8(101n));
-assert.equal(encodeMimirFusedRefreshData({ ...req, nextSnapshotRevision: 7n }).length, 122);
-for (const bad of [{ nextSnapshotRevision: 9n }, { expectedConfigRevision: 2n }, { componentSourceConfigRevisions: [1n, 2n] }, { componentRingNewestSlots: [1n] }, { previousSnapshotRevision: -1n }]) {
+assert.equal(encodeMimirFusedRefreshData({ ...req, nextSnapshotRevision: 7n, maxRefreshFeeLamports: 0n }).length, 122);
+assert.ok(isMimirFusedSampleOnlyData(encodeMimirFusedRefreshData({ ...req, nextSnapshotRevision: 7n, maxRefreshFeeLamports: 0n }), 7n));
+assert.ok(!isMimirFusedSampleOnlyData(encodeMimirFusedRefreshData(req)));
+for (const bad of [{ nextSnapshotRevision: 9n }, { nextSnapshotRevision: 7n }, { expectedConfigRevision: 2n }, { componentSourceConfigRevisions: [1n, 2n] }, { componentRingNewestSlots: [1n] }, { previousSnapshotRevision: -1n }]) {
   throwsAbi(() => encodeMimirFusedRefreshData({ ...req, ...bad }), /tag-87/);
 }
 const two = mimirCompositeExecutionLayout([cpmm(), cpmm()], []);
@@ -158,6 +160,13 @@ throwsAbi(() => buildMimirFusedCompositeRefreshInstruction({ ...fixed, component
 const point = mimirCompositeExecutionLayout([deriveMimirFusedRecipe({ role: "component", adapterType: 6, adapterVersion: 0, externalWidth: 9, temporalModuleVersion: 4, currentPoint: true, minSlotGap: 0, accountsBindingVersion: 1 })], []);
 assert.equal(buildMimirFusedCompositeRefreshInstruction({ ...fixed, layout: point, componentExternals: [conv.sources[0]!.externals],
   request: { ...req, componentSourceConfigRevisions: [1n], componentRingNewestSlots: [0n] } }).accounts.at(-1)!.address, MIMIR_INSTRUCTIONS_SYSVAR_ID);
+// A1 §5 sample-only: r/r + fee 0 only over a layout with a mode-4 row; mode 4 carries the shared Instructions sysvar.
+const sampledRow = mimirCompositeExecutionLayout([deriveMimirFusedRecipe({ role: "component", adapterType: 4, adapterVersion: 0, externalWidth: 8, temporalModuleVersion: 4, minSlotGap: 1, accountsBindingVersion: 1 })], []);
+const sampleReq = { ...req, previousSnapshotRevision: 0n, nextSnapshotRevision: 0n, maxRefreshFeeLamports: 0n, componentSourceConfigRevisions: [1n], componentRingNewestSlots: [0n] };
+const sampleIx = buildMimirFusedCompositeRefreshInstruction({ ...fixed, layout: sampledRow, componentExternals: [keys.slice(60, 68)], request: sampleReq });
+assert.equal(sampleIx.accounts.at(-1)!.address, MIMIR_INSTRUCTIONS_SYSVAR_ID); assert.ok(isMimirFusedSampleOnlyData(sampleIx.data, 0n));
+throwsAbi(() => buildMimirFusedCompositeRefreshInstruction({ ...fixed, componentExternals: [comp[0]!.externals, comp[1]!.externals],
+  request: { ...req, nextSnapshotRevision: 7n, maxRefreshFeeLamports: 0n } }), /mode-4/);
 
 // Execution-state decoder: synthesize an active N2 image and check rejections.
 const image = new Uint8Array(two.exactLength);

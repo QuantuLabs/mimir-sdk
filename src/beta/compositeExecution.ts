@@ -4,6 +4,8 @@ import { addressBytes, bytesAddress, bytesEqual, concatBytes, isZeroBytes, sha25
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { betaError } from "./errors.js";
 import type { MimirBetaInstruction } from "./types.js";
+import { decodeMimirSampledTemporalModule, initialMimirSampledReadiness, mimirSampledClosureFromRing, projectMimirSampledReadiness,
+  type MimirSampledReadiness } from "../internal/sampledTemporalCore.js";
 
 export const MIMIR_FUSED_COMPOSITE_TAG = 87;
 export const MIMIR_INIT_FUSED_COMPOSITE_TAG = 88;
@@ -358,6 +360,7 @@ export function encodeMimirFusedRefreshData(r: MimirFusedRefreshRequest): Uint8A
   if (n < 1 || n > 5 || r.componentRingNewestSlots.length !== n || r.converterRingNewestSlots.length > 5 ||
       r.expectedConfigRevision !== 1n || !u64ok(r.previousSnapshotRevision) || !u64ok(r.maxRefreshFeeLamports) ||
       (r.nextSnapshotRevision !== r.previousSnapshotRevision && r.nextSnapshotRevision !== r.previousSnapshotRevision + 1n) ||
+      (r.nextSnapshotRevision === r.previousSnapshotRevision && r.maxRefreshFeeLamports !== 0n) ||
       !u64ok(r.nextSnapshotRevision) || r.componentSourceConfigRevisions.some((x) => x !== 1n) ||
       [...r.componentRingNewestSlots, ...r.converterRingNewestSlots].some((x) => !u64ok(x))) {
     return reject("InvalidInstruction: tag-87 CAS request");
@@ -378,6 +381,9 @@ export function buildMimirFusedCompositeRefreshInstruction(a: Readonly<{
   const { layout, request } = a;
   if (request.componentSourceConfigRevisions.length !== layout.componentCount || request.converterRingNewestSlots.length !== layout.converterSourceCount) {
     return reject("CompositeExecutionDefinitionMismatch: CAS width");
+  }
+  if (request.nextSnapshotRevision === request.previousSnapshotRevision && !layout.descriptors.some((d) => d.mode === 4)) {
+    return reject("InvalidInstruction: sample-only tag-87 requires a mode-4 row");
   }
   const externals = [...a.componentExternals, ...a.converterExternals];
   checkVectors(layout, externals);
@@ -444,6 +450,31 @@ export async function mimirFusedRowFromTag77(a: Readonly<{
   const recipe = deriveMimirFusedRecipe({ role: a.role, adapterType: a.adapterType, adapterVersion: a.adapterVersion, externalWidth: externals.length,
     ...(temporalModuleVersion !== undefined ? { temporalModuleVersion } : {}), currentPoint: a.currentPoint, minSlotGap: witness.minSlotGap, accountsBindingVersion: a.accountsBindingVersion });
   return { recipe, witness, externals, sourceConfig: a.ix.accounts[2]!.address, feedConfig: a.ix.accounts[3]!.address, sourcingPlan: a.ix.accounts[4]!.address };
+}
+
+/**
+ * Readiness of every mode-4 row from its embedded MTP4 module and row ring, at chain `clockUnixTs`. A row is ready only when the
+ * program's ready bit is set and the projection agrees; an untouched module projects the first-sample warm-up.
+ */
+export function mimirCompositeSampledReadiness(data: Uint8Array, state: ReturnType<typeof decodeMimirCompositeExecution>, clockUnixTs: bigint):
+  readonly Readonly<{ sourceIndex: number; sampled: MimirSampledReadiness }>[] {
+  const b = L.headerLength + L.componentRowLength * state.componentCount;
+  const rows = [...state.components.map((c, i) => ({ d: c.descriptor, ring: L.headerLength + L.componentRowLength * i + ROW.ring, sourceIndex: i })),
+    ...(state.converter?.sources ?? []).map((c, j) => ({ d: c.descriptor, ring: b + L.converterSourceRowLength * j + CONV_SOURCE.ring, sourceIndex: j }))];
+  return rows.filter(({ d }) => d.mode === 4).map(({ d, ring, sourceIndex }) => {
+    const module = data.subarray(d.moduleOffset, d.moduleOffset + d.moduleLength);
+    if (isZeroBytes(module)) return { sourceIndex, sampled: initialMimirSampledReadiness() };
+    const projected = projectMimirSampledReadiness(decodeMimirSampledTemporalModule(module,
+      mimirSampledClosureFromRing(module, data.subarray(ring, ring + 544))), clockUnixTs);
+    return { sourceIndex, sampled: projected.status === "ready" && module[18] !== 3 ? { ...projected, status: "quality-hold" as const } : projected };
+  });
+}
+
+/** A1 §5 sample-only tag 87 (`prev == new`, fee 0); the post-Seal creation form is `0/0`. */
+export function isMimirFusedSampleOnlyData(data: Uint8Array, prev?: bigint): boolean {
+  if (data[0] !== 87 || data.length < 106) return false;
+  const v = dv(data); const p = v.getBigUint64(41, true);
+  return p === v.getBigUint64(49, true) && v.getBigUint64(98, true) === 0n && (prev === undefined || p === prev);
 }
 
 /** A recipe whose security window cannot mature in the creating slot: interval/sampled modes warm up before tag 87 publishes. */
