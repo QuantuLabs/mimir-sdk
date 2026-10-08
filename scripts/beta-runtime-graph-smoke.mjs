@@ -73,7 +73,7 @@ const transaction = await browserSdk.compileMimirBetaTransactionV1({
 assert.equal(transaction.messageVersion, 1);
 assert.equal(transaction.serializedMessage[0], 0x81);
 assert.equal(transaction.serializedTransaction[0], 0x81);
-assert.deepEqual(transaction.config, { computeUnitLimit: 1_400_000, loadedAccountsDataSizeLimit: 64 * 1024 * 1024 });
+assert.deepEqual(transaction.config, { computeUnitLimit: 1_400_000, loadedAccountsDataSizeLimit: 64 * 1024 * 1024, priorityFeeLamports: 14_000n });
 assert.deepEqual(transaction.packet, {
   packetLimitBytes: 4096,
   serializedMessageBytes: transaction.serializedMessage.length,

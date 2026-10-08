@@ -5,7 +5,8 @@ import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { betaError } from "./errors.js";
 import type { MimirBetaInstruction } from "./types.js";
 
-export { MIMIR_FUSED_COMPOSITE_TAG, MIMIR_INIT_FUSED_COMPOSITE_TAG } from "../constants.js";
+export const MIMIR_FUSED_COMPOSITE_TAG = 87;
+export const MIMIR_INIT_FUSED_COMPOSITE_TAG = 88;
 export const MIMIR_REMOVED_COMPOSITE_TAGS = Object.freeze([65, 66, 67, 68, 69, 70, 71, 72] as const);
 export const MIMIR_INSTRUCTIONS_SYSVAR_ID = "Sysvar1nstructions1111111111111111111111111" as Address;
 
