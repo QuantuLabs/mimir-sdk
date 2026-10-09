@@ -1,8 +1,8 @@
 import type { Address } from "@solana/kit";
 import { base64, bytesAddress, hex, sha256, utf8 } from "./bytes.js";
-import { MIMIR_COMPOSITE_EXECUTION, MIMIR_FUSED_COMPOSITE_TAG, mimirFusedRecipeBindingVariant, MIMIR_INIT_FUSED_COMPOSITE_TAG, MIMIR_REMOVED_COMPOSITE_TAGS,
+import { MIMIR_COMPOSITE_EXECUTION, MIMIR_FUSED_COMPOSITE_TAG, mimirFusedRecipeBindingVariant, MIMIR_INIT_FUSED_COMPOSITE_TAG, MIMIR_REMOVED_COMPOSITE_TAGS, encodeMimirFusedRefreshData,
   type MimirFusedRecipe } from "./compositeExecution.js";
-import { MIMIR_DELETED_CLASSIC_TAGS, MIMIR_FUSED_CLASSIC_TAG, MIMIR_INIT_FUSED_CLASSIC_TAG } from "./classicExecution.js";
+import { MIMIR_DELETED_CLASSIC_TAGS, MIMIR_FUSED_CLASSIC_TAG, MIMIR_INIT_FUSED_CLASSIC_TAG, decodeMimirFusedClassicData } from "./classicExecution.js";
 import { MimirBetaError, betaError } from "./errors.js";
 import type { MimirRefreshGroup, MimirRefreshTarget } from "./refreshPlanner.js";
 import type { MimirBetaUnsignedTransaction } from "./review.js";
@@ -183,6 +183,30 @@ export function assertMimirAbi1ReleaseRecipeScope(capability: MimirAbi1Capabilit
   }
 }
 
+const MIMIR_CANONICAL_GENESIS = {
+  "mainnet-beta": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d", devnet: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+} as const;
+
+/** Validated standalone producer grammar: tag 89 or tag 87 with its wire N/S and sample (`new == prev`) or publish (`new == prev + 1`) action. */
+function standaloneProducer(ix: MimirBetaInstruction): Readonly<{ executionKind: MimirExecutionKindV2; action: "sample" | "publish"; n: number; s: number }> {
+  const d = ix.data;
+  if (d[0] === MIMIR_FUSED_CLASSIC_TAG) {
+    const r = decodeMimirFusedClassicData(d);
+    return { executionKind: "classic", action: r.nextSnapshotRevision === r.previousSnapshotRevision ? "sample" : "publish", n: r.componentCount, s: r.converterSourceCount };
+  }
+  if (d[0] === MIMIR_FUSED_COMPOSITE_TAG && d.length >= 106) {
+    const v = new DataView(d.buffer, d.byteOffset, d.byteLength); const n = d[57]!; const s = (d.length - 106) / 8 - n;
+    const u = (o: number) => v.getBigUint64(o, true);
+    if (n >= 1 && n <= 5 && Number.isInteger(s) && s >= 0 && s <= 5) {
+      const encoded = encodeMimirFusedRefreshData({ compositeFeedId: d.slice(1, 33), expectedConfigRevision: u(33), previousSnapshotRevision: u(41),
+        nextSnapshotRevision: u(49), componentSourceConfigRevisions: Array.from({ length: n }, (_, i) => u(58 + 8 * i)), maxRefreshFeeLamports: u(98),
+        componentRingNewestSlots: Array.from({ length: n }, (_, i) => u(106 + 8 * i)), converterRingNewestSlots: Array.from({ length: s }, (_, j) => u(106 + 8 * (n + j))) });
+      if (encoded.every((b, i) => b === d[i])) return { executionKind: "composite", action: u(49) === u(41) ? "sample" : "publish", n, s };
+    }
+  }
+  return betaError("PROGRAM_ABI_MISMATCH", `standalone publication instruction tag ${d[0]} is not a validated tag-87/89 producer`);
+}
+
 /**
  * Devnet/mainnet tag-87/88/89/90 producers require a verified capability for this program and packet; localnet stays open unless
  * `releaseRecipeScope` asks for the pinned release recipe scope, which is checked first on every cluster.
@@ -218,25 +242,30 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
   if (!group.publish.instructions.length || instructions.some((ix) => ix.programAddress !== args.programId)) {
     betaError("PROGRAM_ABI_MISMATCH", "standalone publication group is empty or targets another program");
   }
-  const fusedTags: readonly number[] = [MIMIR_FUSED_COMPOSITE_TAG, MIMIR_INIT_FUSED_COMPOSITE_TAG, MIMIR_FUSED_CLASSIC_TAG, MIMIR_INIT_FUSED_CLASSIC_TAG];
+  if (args.cluster !== "localnet" && args.capability && args.capability.manifest.clusterGenesisHash !== MIMIR_CANONICAL_GENESIS[args.cluster]) {
+    mismatch(`capability genesis is not the canonical ${args.cluster} genesis`);
+  }
   for (const unit of [...group.updates, group.publish]) {
     const abi1 = unit.abi1 ?? (unit === group.publish && (args.recipes ?? group.abi1Recipes)
       ? { recipes: (args.recipes ?? group.abi1Recipes)!, converterSourceCount: args.converterSourceCount ?? group.abi1ConverterSourceCount ?? 0 } : undefined);
-    for (const tag of new Set(unit.instructions.map((ix) => ix.data[0]!).filter((t) => fusedTags.includes(t)))) {
-      if ((args.cluster !== "localnet" || args.releaseRecipeScope) && !abi1) mismatch("tag 87/88/89/90 publication requires the exact recipes of its rows");
+    for (const ix of unit.instructions) {
+      const producer = standaloneProducer(ix);
+      if ((args.cluster !== "localnet" || args.releaseRecipeScope) && !abi1) mismatch("tag 87/89 publication requires the exact recipes of its rows");
+      if (abi1 && (abi1.converterSourceCount !== producer.s || abi1.recipes.length !== producer.n + producer.s)) {
+        mismatch(`${producer.executionKind} wire N${producer.n}S${producer.s} differs from its row metadata`);
+      }
       assertMimirAbi1Capable({ cluster: args.cluster, programId: args.programId, ...(args.capability ? { capability: args.capability } : {}), recipes: abi1?.recipes ?? [],
-        releaseRecipeScope: args.releaseRecipeScope,
-        action: tag === MIMIR_INIT_FUSED_COMPOSITE_TAG || tag === MIMIR_INIT_FUSED_CLASSIC_TAG ? "init" : "publish",
-        executionKind: tag === MIMIR_FUSED_COMPOSITE_TAG || tag === MIMIR_INIT_FUSED_COMPOSITE_TAG ? "composite" : "classic", converterSourceCount: abi1?.converterSourceCount ?? 0 });
+        releaseRecipeScope: args.releaseRecipeScope, action: producer.action, executionKind: producer.executionKind, converterSourceCount: producer.s });
     }
   }
   const transaction = await compileMimirBetaTransactionV1({ feePayer: args.payer, recentBlockhash: args.recentBlockhash.blockhash,
     lastValidBlockHeight: args.recentBlockhash.lastValidBlockHeight, instructions,
     ...(args.priorityFeeLamports !== undefined ? { priorityFeeLamports: args.priorityFeeLamports } : {}) });
   let unitsConsumed: bigint | null = null;
+  if (args.cluster === "mainnet-beta" && !args.simulate) betaError("SIMULATION_FAILED", "mainnet standalone publication requires an exact-wire simulation");
   if (args.simulate) {
     const sim = await args.simulate(base64(transaction.serializedTransaction));
-    if (sim.err !== null && sim.err !== undefined) betaError("SIMULATION_FAILED", "standalone publication simulation failed");
+    if (sim.err !== null && (args.cluster === "mainnet-beta" || sim.err !== undefined)) betaError("SIMULATION_FAILED", "standalone publication simulation failed");
     unitsConsumed = sim.unitsConsumed === undefined ? null : BigInt(sim.unitsConsumed);
   }
   return { transaction, check: group.check, unitsConsumed };

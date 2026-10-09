@@ -9,6 +9,7 @@ import {
   buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirFusedRecipe, mimirCompositeExecutionLayout,
   type MimirFusedRecipe,
 } from "../src/beta/compositeExecution.js";
+import { encodeMimirFusedClassicData } from "../src/beta/classicExecution.js";
 import { bytesAddress, fromHex, hex, sha256 } from "../src/beta/bytes.js";
 import type { MimirBetaInstruction } from "../src/beta/types.js";
 
@@ -274,7 +275,10 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
 
 // D3: direct flattened publication, one compile + one simulation; never the consumer planner; mainnet gated by capability, no consumer.
 {
-  const classicUpdate = { instructions: [{ programAddress: PROGRAM, accounts: [{ address: roles.payer, isSigner: true, isWritable: true }], data: Uint8Array.of(89) }] };
+  const tag89 = (next = 2n) => encodeMimirFusedClassicData({ feedId: new Uint8Array(32).fill(7), declaredMaxSnapshotAge: 30, previousSnapshotRevision: 1n,
+    nextSnapshotRevision: next, componentCount: 2, sourceSetRevision: 1n, planHash: new Uint8Array(32).fill(3), converterSourceCount: 0, feedConfigRevision: 1n,
+    ringNewestSlots: [0n, 0n] });
+  const classicUpdate = { instructions: [{ programAddress: PROGRAM, accounts: [{ address: roles.payer, isSigner: true, isWritable: true }], data: tag89() }] };
   const groupOf = (update: object) => ({ updates: [update], publish: { instructions: [tag87()] }, check: { account: roles.csp, kind: "composite-csp", slotOffset: 112,
     revisionOffset: 96, statusOffset: 104, expectedStatus: 0, validUntilSlotOffset: 120, config: roles.cfc } }) as never;
   const group = groupOf({ ...classicUpdate, abi1: { recipes: [cpmm, cpmm], converterSourceCount: 0 } });
@@ -297,16 +301,30 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
   }
   assert.deepEqual(published.transaction.instructions.map((i: MimirBetaInstruction) => i.data[0]), [89, 87]);
   {
-    const main = { ...args, cluster: "mainnet-beta" as const };
+    await throwsCode(prepareMimirStandalonePublication({ ...args, cluster: "mainnet-beta" }), /canonical mainnet-beta genesis/);
+    const mainCapability = { ...args.capability, manifest: { ...args.capability.manifest, clusterGenesisHash: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" } };
+    const main = { ...args, cluster: "mainnet-beta" as const, capability: mainCapability };
     builds = 0; sims = 0;
     const mainPublished = await prepareMimirStandalonePublication(main);
     assert.deepEqual([builds, sims, mainPublished.unitsConsumed, mainPublished.transaction.instructions.map((i: MimirBetaInstruction) => i.data[0])], [1, 1, 82_258n, [89, 87]]);
+    await throwsCode(prepareMimirStandalonePublication({ ...main, simulate: undefined }), /requires an exact-wire simulation/);
+    await throwsCode(prepareMimirStandalonePublication({ ...main, simulate: async () => ({ err: undefined }) }), /SIMULATION_FAILED/);
     await throwsCode(prepareMimirStandalonePublication({ ...main, capability: undefined }), /capability/);
-    await throwsCode(prepareMimirStandalonePublication({ ...main, capability }), /classic N2S0 has no measured publish cell/);
-    await throwsCode(prepareMimirStandalonePublication({ ...main, recipes: [cpmm] }), /N1S0 has no measured publish cell/);
-    await throwsCode(prepareMimirStandalonePublication({ ...main, converterSourceCount: 1 }), /N1S1 has no measured publish cell/);
+    await throwsCode(prepareMimirStandalonePublication({ ...main, capability: { ...capability, manifest: { ...capability.manifest, clusterGenesisHash: mainCapability.manifest.clusterGenesisHash } } }),
+      /classic N2S0 has no measured publish cell/);
+    await throwsCode(prepareMimirStandalonePublication({ ...main, recipes: [cpmm] }), /composite wire N2S0 differs from its row metadata/);
+    await throwsCode(prepareMimirStandalonePublication({ ...main, converterSourceCount: 1 }), /composite wire N2S0 differs from its row metadata/);
+    const oneRow = { updates: [], publish: { instructions: [tag87(mimirCompositeExecutionLayout([cpmm], []), [cpmm])], abi1: { recipes: [cpmm, cpmm], converterSourceCount: 0 } },
+      check: {} } as never;
+    await throwsCode(prepareMimirStandalonePublication({ ...main, buildRefreshGroup: async () => oneRow }), /composite wire N1S0 differs from its row metadata/);
+    const unknownTag = { updates: [], publish: { instructions: [{ programAddress: PROGRAM, accounts: [], data: Uint8Array.of(255) }] }, check: {} } as never;
+    await throwsCode(prepareMimirStandalonePublication({ ...main, buildRefreshGroup: async () => unknownTag }), /tag 255 is not a validated tag-87\/89 producer/);
+    await throwsCode(prepareMimirStandalonePublication({ ...main, cluster: "localnet", capability: undefined, buildRefreshGroup: async () => unknownTag }), /tag 255/);
+    const sample = { instructions: [{ ...classicUpdate.instructions[0]!, data: tag89(1n) }], abi1: { recipes: [cpmm, cpmm], converterSourceCount: 0 } };
+    await throwsCode(prepareMimirStandalonePublication({ ...main, buildRefreshGroup: async () => groupOf(sample) }), /no measured sample cell/);
     const initOnly = { ...both, recipes: [{ ...both.recipes[0]!, exactElfCells: { init: both.recipes[0]!.exactElfCells.init! } }] };
-    await throwsCode(prepareMimirStandalonePublication({ ...main, capability: await verify(initOnly, { expectedManifestSha256: await mimirSortedJsonSha256(initOnly) }) }),
+    const initOnlyCapability = await verify(initOnly, { expectedManifestSha256: await mimirSortedJsonSha256(initOnly) });
+    await throwsCode(prepareMimirStandalonePublication({ ...main, capability: { ...initOnlyCapability, manifest: { ...initOnlyCapability.manifest, clusterGenesisHash: mainCapability.manifest.clusterGenesisHash } } }),
       /no measured publish cell/);
     const foreign = { instructions: [{ ...classicUpdate.instructions[0]!, programAddress: key(999) }], abi1: { recipes: [cpmm, cpmm], converterSourceCount: 0 } };
     await throwsCode(prepareMimirStandalonePublication({ ...main, buildRefreshGroup: async () => groupOf(foreign) }), /another program/);
@@ -317,7 +335,7 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
   await throwsCode(prepareMimirStandalonePublication({ ...args, capability: undefined }), /capability/);
   await throwsCode(prepareMimirStandalonePublication({ ...args, recipes: undefined }), /exact recipes/);
   const dlmm = deriveMimirFusedRecipe({ role: "component", adapterType: 3, adapterVersion: 0, externalWidth: 6, minSlotGap: 1, accountsBindingVersion: 1 });
-  await throwsCode(prepareMimirStandalonePublication({ ...args, recipes: [dlmm] }), /recipe 3\/0\/mode0\/E6/);
+  await throwsCode(prepareMimirStandalonePublication({ ...args, recipes: [dlmm, dlmm] }), /recipe 3\/0\/mode0\/E6/);
   const local = await prepareMimirStandalonePublication({ ...args, cluster: "localnet", capability: undefined, recipes: undefined });
   assert.deepEqual(local.transaction.instructions.map((i: MimirBetaInstruction) => i.data[0]), [89, 87], "localnet stays open like assertMimirAbi1Capable");
   await throwsCode(prepareMimirStandalonePublication({ ...args, simulate: async () => ({ err: { InstructionError: [0, { Custom: 92 }] } }) }), /SIMULATION_FAILED/);
@@ -354,7 +372,9 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
     assert.throws(() => gate(r, { capability: undefined }), /RELEASE_SCOPE_UNSUPPORTED/, `${id} missing policy fails closed`);
   }
   let built = 0; let simulated = 0;
-  const groupM4 = { updates: [], publish: { instructions: [{ programAddress: PROGRAM, accounts: [], data: Uint8Array.of(89) }],
+  const groupM4 = { updates: [], publish: { instructions: [{ programAddress: PROGRAM, accounts: [], data: encodeMimirFusedClassicData({ feedId: new Uint8Array(32).fill(7),
+    declaredMaxSnapshotAge: 30, previousSnapshotRevision: 1n, nextSnapshotRevision: 1n, componentCount: 1, sourceSetRevision: 1n, planHash: new Uint8Array(32).fill(3),
+    converterSourceCount: 0, feedConfigRevision: 1n, ringNewestSlots: [0n] }) }],
     abi1: { recipes: [recipe(A)], converterSourceCount: 0 } }, check: {} } as never;
   const standalone = { programId: PROGRAM, payer: roles.payer, cluster: "localnet" as const, target: { kind: "composite", compositeConfig: roles.cfc } as const,
     buildRefreshGroup: async () => { built += 1; return groupM4; }, recentBlockhash: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 9n },
