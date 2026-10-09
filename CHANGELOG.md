@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0-onetx.8
+
+Capability manifest a2-v2, classic attach, N1446 review fixes.
+
+- Manifest a2-v2: cells select by action (`init`, `publish`, `sample`), execution kind, exact N/S and the ordered recipe tuple; exactly one
+  measured candidate cell must match. Classic refresh defaults to the client's verified capability. `assertMimirCapabilitySdkPackage`
+  binds the manifest to the bundled SDK version and tarball SHA-256.
+- Classic attach: `ClassicExecutionV1` attaches to an existing classic feed with an explicit CPMM recipe; the system-owned empty
+  execution envelope is admitted.
+- Standalone publication verifies each fused unit in `updates + publish` with its own action, kind, recipes and N/S; a mixed
+  tag-89 + tag-87 group needs both a classic and a composite cell. `MimirRefreshUnit.abi1` carries a unit's recipes.
+- Composite refresh evaluates readiness first: a warming tag-87 packet is verified as `sample`, a publish as `publish`.
+
 ## 0.4.0-onetx.7
 
 N1423 review fixes.
