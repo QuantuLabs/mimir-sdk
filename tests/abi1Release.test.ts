@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Address } from "@solana/kit";
 import {
-  admitMimirTxV1Packet, mimirCompositeWitnessA2, mimirClassicCellSignature, mimirRecipeTupleKey, verifyMimirCuEvidenceA2, mimirCompositeCellSignature, mimirInstructionsSha256, mimirSortedJsonSha256, observeMimirAbi1Deployment, preflightMimirConsumerAdmissionV1,
+  admitMimirTxV1Packet, assertMimirAbi1Capable, mimirCompositeWitnessA2, mimirClassicCellSignature, mimirRecipeTupleKey, verifyMimirCuEvidenceA2, mimirCompositeCellSignature, mimirInstructionsSha256, mimirSortedJsonSha256, observeMimirAbi1Deployment, preflightMimirConsumerAdmissionV1,
   prepareMimirStandalonePublication, verifyMimirAbi1Capability, type MimirConsumerBudgetPayloadV1, type MimirCapabilityManifestV1,
 } from "../src/beta/abi1Release.js";
 import {
@@ -323,6 +323,45 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
   await throwsCode(prepareMimirStandalonePublication({ ...args, simulate: async () => ({ err: { InstructionError: [0, { Custom: 92 }] } }) }), /SIMULATION_FAILED/);
   const source = readFileSync(new URL("../src/beta/abi1Release.ts", import.meta.url), "utf8");
   assert.ok(!/planMimirRefresh|assessMimirRefresh/.test(source), "D3 never calls the consumer planner with an empty consumer");
+}
+// G05 release recipe scope: the pinned V1 policy refuses every manifest m4 row on localnet with RELEASE_SCOPE_UNSUPPORTED; R01-R09 keep their own boundaries.
+{
+  const D = "3.0.m2.k0.E7.K3.b1.v0", A = "4.0.m4.k4.E8.K6.b1.v0", P0 = "6.0.m4.k4.E9.K7.b1.v0", P1 = "6.1.m4.k4.E9.K7.b1.v0";
+  const rows: [string, "init" | "fresh-creation" | "sample" | "publish", "classic" | "composite", number, string[]][] = [
+    ["R01", "publish", "classic", 5, ["2.0.m0.k0.E4.K4.b1.v0", ...Array(5).fill("1.0.m2.k0.E8.K4.b1.v1")]],
+    ["R02", "init", "composite", 1, ["0.0.m0.k0.E7.K4.b1.v1", "1.1.m0.k0.E8.K5.b1.v1", "2.0.m6.k0.E4.K4.b1.v0", "3.0.m0.k0.E6.K3.b1.v1", "7.0.m0.k0.E3.K3.b1.v0", D]],
+    ...["2.0.m2.k0.E5.K4.b1.v0", "1.0.m2.k0.E8.K4.b1.v1", "1.1.m2.k0.E9.K5.b1.v1", D, "3.0.m2.k0.E9.K3.b1.v1", "3.1.m2.k0.E8.K4.b1.v0", "3.1.m2.k0.E10.K4.b1.v1"]
+      .map((t, i) => [`R0${i + 3}`, "sample", "classic", 0, [t]] as typeof rows[number]),
+    ...[A, P0, P1].flatMap((t, i) => (["fresh-creation", "sample", "publish"] as const).map((a, j) => [`R${10 + 3 * i + j}`, a, "classic", 0, [t]] as typeof rows[number])),
+    ...(["fresh-creation", "init", "publish", "sample"] as const).map((a, j) => [`R${19 + j}`, a, "composite", 0, [D, A]] as typeof rows[number]),
+    ...(["fresh-creation", "init", "publish", "sample"] as const).map((a, j) => [`R${23 + j}`, a, "composite", 1, [D, A, P1, D]] as typeof rows[number])];
+  const recipe = (t: string) => { const [adapterType, adapterVersion, mode, temporalKind, externalWidth, bindingWidth, accountsBindingVersion] =
+    t.split(".").map((x) => Number(x.replace(/^[a-zA-Z]+/, ""))); return { adapterType, adapterVersion, mode, temporalKind, externalWidth, bindingWidth, accountsBindingVersion } as MimirFusedRecipe; };
+  const admitted = [...new Set(rows.flatMap((r) => r[4]).filter((t) => !t.includes(".m4.")))].map((t) => ({ ...recipe(t), bindingVariant: Number(t.at(-1)) as 0 | 1,
+    clusterEnabled: true, exactElfCells: {} }));
+  const policy = { manifest: { ...manifest, recipes: [...admitted, { ...recipe(A), bindingVariant: 0 as const, clusterEnabled: false, exactElfCells: {} }] }, manifestSha256: "", cells: new Map() };
+  const gate = (r: typeof rows[number], over: object = {}) => assertMimirAbi1Capable({ cluster: "localnet", programId: PROGRAM, capability: policy,
+    recipes: r[4].map(recipe), action: r[1], executionKind: r[2], converterSourceCount: r[3], releaseRecipeScope: true, ...over });
+  assert.equal(rows.length, 26);
+  for (const r of rows) {
+    const [id, , , , tuples] = r;
+    assert.deepEqual(r[4].map((t) => mimirRecipeTupleKey(recipe(t))), tuples, id);
+    if (tuples.some((t) => t.includes(".m4."))) {
+      assert.throws(() => gate(r), /RELEASE_SCOPE_UNSUPPORTED/, id);
+      assert.throws(() => gate(r, { cluster: "mainnet-beta" }), /RELEASE_SCOPE_UNSUPPORTED/, `${id} scope precedes the ABI checker`);
+      assert.doesNotThrow(() => gate(r, { releaseRecipeScope: undefined }), `${id} option absent: localnet stays open`);
+    } else assert.doesNotThrow(() => gate(r), `${id} admitted rows keep their packet/program boundary`);
+    assert.throws(() => gate(r, { capability: undefined }), /RELEASE_SCOPE_UNSUPPORTED/, `${id} missing policy fails closed`);
+  }
+  let built = 0; let simulated = 0;
+  const groupM4 = { updates: [], publish: { instructions: [{ programAddress: PROGRAM, accounts: [], data: Uint8Array.of(89) }],
+    abi1: { recipes: [recipe(A)], converterSourceCount: 0 } }, check: {} } as never;
+  const standalone = { programId: PROGRAM, payer: roles.payer, cluster: "localnet" as const, target: { kind: "composite", compositeConfig: roles.cfc } as const,
+    buildRefreshGroup: async () => { built += 1; return groupM4; }, recentBlockhash: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 9n },
+    capability: policy, releaseRecipeScope: true, simulate: async () => { simulated += 1; return { err: null }; } };
+  await throwsCode(prepareMimirStandalonePublication(standalone), /RELEASE_SCOPE_UNSUPPORTED/);
+  assert.deepEqual([built, simulated], [1, 0]);
+  assert.equal((await prepareMimirStandalonePublication({ ...standalone, releaseRecipeScope: undefined })).unitsConsumed, null);
 }
 // D0: recognized ComputeBudget directives become TxV1 config before hashing/caps; exact key/instruction/byte delta.
 {

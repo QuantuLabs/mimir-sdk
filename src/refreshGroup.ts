@@ -36,6 +36,8 @@ export function mimirRefreshWarmingRecovery(error: unknown) {
 export interface CreateMimirRefreshGroupBuilderArgs {
   /** Verified ABI-1 capability; required off localnet for tag-87 producers and tag-88 initializers. */
   readonly abi1Capability?: MimirAbi1Capability;
+  /** Opt-in pinned release recipe scope (`RELEASE_SCOPE_UNSUPPORTED`), enforced on every cluster including localnet. */
+  readonly abi1ReleaseRecipeScope?: boolean;
   readonly connection: Connection;
   readonly profile: MimirProgramProfile;
   readonly payer: Address;
@@ -78,7 +80,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const converter = state.converter ? await rows(state.converter.feedConfigImage.subarray(16, 48), "converter", undefined,
       state.converter.sources.map((r) => r.descriptor)) : [];
     if (primary.length !== state.componentCount || converter.length !== state.converterSourceCount) throw new Error("ExecutionDefinitionMismatch: row count");
-    assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability, recipes: state.layout.descriptors,
+    assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability, releaseRecipeScope: args.abi1ReleaseRecipeScope, recipes: state.layout.descriptors,
       action: mode, executionKind: "classic", converterSourceCount: state.converterSourceCount });
     const ix = buildMimirFusedClassicInstruction({ programId: address(program.toBase58()), snapshot: address(snapshot.toBase58()),
       registry: address(pda("mimir_registry", [0, 0]).toBase58()), execution: address(execution.toBase58()), layout: state.layout,
@@ -161,7 +163,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     }) : 0n;
     const sampled = mimirCompositeSampledReadiness(executionData, state, clockUnixTs);
     const warming = sampled.some((row) => row.sampled.status !== "ready");
-    assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability,
+    assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability, releaseRecipeScope: args.abi1ReleaseRecipeScope,
       recipes: [...state.components.map((c) => c.descriptor), ...(state.converter?.sources.map((c) => c.descriptor) ?? [])],
       action: warming ? "sample" : "publish", executionKind: "composite", converterSourceCount: state.converter?.sources.length ?? 0 });
     if (warming) {
@@ -186,7 +188,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     })();
     assertMimirClassicConverterAdmitted(converter.map((r) => r.recipe));
     const layout = mimirCompositeExecutionLayout(components.map((r) => r.recipe), converter.map((r) => r.recipe));
-    assertMimirAbi1Capable({ cluster: profile.cluster, programId, capability: args.abi1Capability, recipes: [...components, ...converter].map((r) => r.recipe),
+    assertMimirAbi1Capable({ cluster: profile.cluster, programId, capability: args.abi1Capability, releaseRecipeScope: args.abi1ReleaseRecipeScope, recipes: [...components, ...converter].map((r) => r.recipe),
       action: "init", executionKind: "composite", converterSourceCount: converter.length });
     const instructions = buildMimirInitFusedCompositeClosure({ programId, payer: args.payer, execution: address(execution.toBase58()), compositeConfig,
       registry: address(pda("mimir_registry", [0, 0]).toBase58()), compositeFeedId: cid, layout,

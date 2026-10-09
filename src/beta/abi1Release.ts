@@ -167,9 +167,29 @@ export function assertMimirAbi1RecipesCapable(capability: MimirAbi1Capability, r
   return matches[0]!;
 }
 
-/** Devnet/mainnet tag-87/88/89/90 producers require a verified capability for this program and packet; localnet stays open. */
+/**
+ * Release recipe scope: every row's full tuple must be cluster-enabled in the pinned capability manifest, independent of action and packet.
+ * A missing capability fails closed. Refusal is `RELEASE_SCOPE_UNSUPPORTED`.
+ */
+export function assertMimirAbi1ReleaseRecipeScope(capability: MimirAbi1Capability | undefined, recipes: readonly MimirFusedRecipe[]): void {
+  if (!capability) betaError("RELEASE_SCOPE_UNSUPPORTED", "no pinned release capability manifest for the release recipe scope");
+  for (const r of recipes) {
+    const variant = mimirFusedRecipeBindingVariant(r);
+    if (!capability!.manifest.recipes.some((x) => x.clusterEnabled && x.adapterType === r.adapterType && x.adapterVersion === r.adapterVersion && x.mode === r.mode &&
+      x.temporalKind === r.temporalKind && x.externalWidth === r.externalWidth && x.bindingWidth === r.bindingWidth &&
+      x.accountsBindingVersion === r.accountsBindingVersion && x.bindingVariant === variant)) {
+      betaError("RELEASE_SCOPE_UNSUPPORTED", `recipe ${mimirRecipeTupleKey(r)} is outside the pinned release recipe scope`);
+    }
+  }
+}
+
+/**
+ * Devnet/mainnet tag-87/88/89/90 producers require a verified capability for this program and packet; localnet stays open unless
+ * `releaseRecipeScope` asks for the pinned release recipe scope, which is checked first on every cluster.
+ */
 export function assertMimirAbi1Capable(args: Readonly<{ cluster: string; programId: Address; capability?: MimirAbi1Capability;
-  recipes: readonly MimirFusedRecipe[] } & MimirCapabilityPacketV1>): void {
+  recipes: readonly MimirFusedRecipe[]; releaseRecipeScope?: boolean } & MimirCapabilityPacketV1>): void {
+  if (args.releaseRecipeScope) assertMimirAbi1ReleaseRecipeScope(args.capability, args.recipes);
   if (args.cluster === "localnet") return;
   if (!args.capability || args.capability.manifest.programId !== args.programId) mismatch("no verified capability manifest for this program");
   assertMimirAbi1RecipesCapable(args.capability!, args.recipes, { action: args.action, executionKind: args.executionKind, converterSourceCount: args.converterSourceCount });
@@ -188,7 +208,7 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
   programId: Address; payer: Address; cluster: "localnet" | "devnet" | "mainnet-beta"; target: MimirRefreshTarget;
   buildRefreshGroup: (target: MimirRefreshTarget) => Promise<MimirRefreshGroup>;
   recentBlockhash: Readonly<{ blockhash: string; lastValidBlockHeight: bigint }>;
-  capability?: MimirAbi1Capability; priorityFeeLamports?: bigint;
+  capability?: MimirAbi1Capability; priorityFeeLamports?: bigint; releaseRecipeScope?: boolean;
   /** Exact fused recipes of the tag-87/88/89/90 rows being published (the canonical builder reports them on the group). */
   recipes?: readonly MimirFusedRecipe[]; converterSourceCount?: number;
   simulate?: (wireTransactionBase64: string) => Promise<Readonly<{ err: unknown; unitsConsumed?: bigint | number }>>;
@@ -203,8 +223,9 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
     const abi1 = unit.abi1 ?? (unit === group.publish && (args.recipes ?? group.abi1Recipes)
       ? { recipes: (args.recipes ?? group.abi1Recipes)!, converterSourceCount: args.converterSourceCount ?? group.abi1ConverterSourceCount ?? 0 } : undefined);
     for (const tag of new Set(unit.instructions.map((ix) => ix.data[0]!).filter((t) => fusedTags.includes(t)))) {
-      if (args.cluster !== "localnet" && !abi1) mismatch("tag 87/88/89/90 publication requires the exact recipes of its rows");
+      if ((args.cluster !== "localnet" || args.releaseRecipeScope) && !abi1) mismatch("tag 87/88/89/90 publication requires the exact recipes of its rows");
       assertMimirAbi1Capable({ cluster: args.cluster, programId: args.programId, ...(args.capability ? { capability: args.capability } : {}), recipes: abi1?.recipes ?? [],
+        releaseRecipeScope: args.releaseRecipeScope,
         action: tag === MIMIR_INIT_FUSED_COMPOSITE_TAG || tag === MIMIR_INIT_FUSED_CLASSIC_TAG ? "init" : "publish",
         executionKind: tag === MIMIR_FUSED_COMPOSITE_TAG || tag === MIMIR_INIT_FUSED_COMPOSITE_TAG ? "composite" : "classic", converterSourceCount: abi1?.converterSourceCount ?? 0 });
     }

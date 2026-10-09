@@ -44,7 +44,8 @@ export type MimirBetaErrorCode =
   | "RENT_THRESHOLD_UNSUPPORTED"
   | "CLASSIC_EXECUTION_EXISTS"
   | "CLASSIC_NATIVE_NOT_READY"
-  | "CLASSIC_RECIPE_UNSUPPORTED";
+  | "CLASSIC_RECIPE_UNSUPPORTED"
+  | "RELEASE_SCOPE_UNSUPPORTED";
 
 export class MimirBetaError extends Error {
   constructor(

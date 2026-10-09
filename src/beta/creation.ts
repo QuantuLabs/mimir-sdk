@@ -245,6 +245,8 @@ interface CreationDependencies {
   readonly identity: Mimir8004IdentityAdapter;
   /** Verified ABI-1 capability; required off localnet before any tag-87/88 producer is prepared. */
   readonly abi1Capability?: MimirAbi1Capability;
+  /** Opt-in pinned release recipe scope (`RELEASE_SCOPE_UNSUPPORTED`), enforced on every cluster including localnet. */
+  readonly abi1ReleaseRecipeScope?: boolean;
   /** Consumer budget contract; every prepared fused Classic and Composite creation carries `consumerAdmission` (fails closed without it). */
   readonly consumerAdmission?: MimirConsumerAdmissionInputsV1;
 }
@@ -1590,7 +1592,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     const layout = mimirClassicExecutionLayout(rows.map(({ recipe }) => recipe), converterRows.map(({ recipe }) => recipe));
     const minSources = mimirClassicMinSources(rows.map(({ recipe }) => recipe), selectedPools.length);
     assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: dependencies.deployment.mimirProgramId,
-      ...(dependencies.abi1Capability ? { capability: dependencies.abi1Capability } : {}),
+      ...(dependencies.abi1Capability ? { capability: dependencies.abi1Capability } : {}), releaseRecipeScope: dependencies.abi1ReleaseRecipeScope,
       recipes: [...rows, ...converterRows].map(({ recipe }) => recipe), action: "fresh-creation", executionKind: "classic", converterSourceCount: converterRows.length });
     const [execution] = await deriveMimirClassicExecutionAddress(dependencies.deployment.mimirProgramId, addressBytes(feedId));
     const mode = mimirClassicSampleOnlyRows(layout, minSources).some((row) => mimirFusedRecipeNeedsWarmup(layout.descriptors[row]!)) ? "sample" as const : "publish" as const;
@@ -2189,7 +2191,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   }
   const layout = mimirCompositeExecutionLayout(componentRows.map(({ recipe }) => recipe), converterRows.map(({ recipe }) => recipe));
   assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: program, capability: dependencies.abi1Capability,
-    recipes: [...componentRows, ...converterRows].map(({ recipe }) => recipe), action: "fresh-creation", executionKind: "composite", converterSourceCount: converterRows.length });
+    releaseRecipeScope: dependencies.abi1ReleaseRecipeScope, recipes: [...componentRows, ...converterRows].map(({ recipe }) => recipe), action: "fresh-creation", executionKind: "composite", converterSourceCount: converterRows.length });
   const encoded = await encodeMimirBetaCompositeV1Config({ programId: program,
     creator: args.authority, quoteMint: args.quoteMint, solConversionSourceConfig: args.solConversionSourceConfig,
     priceExponent: args.policy.priceExponent, maxSnapshotAgeSlots: args.policy.maxSnapshotAgeSlots,
