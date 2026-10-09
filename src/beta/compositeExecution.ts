@@ -69,7 +69,7 @@ export interface MimirAdmittedRecipe {
   readonly requiresInstructionsSysvar: boolean; readonly bindingVariant: 0 | 1; readonly bindingWidth: number; readonly tag77Roles: number;
 }
 type Conv = "any" | "only" | "never" | "point";
-// [adapterType, versions, mode, E, temporal kinds, converter rule, binding variant, legacy K, static K, tag77 roles] = frozen admitted_recipe arms.
+// [adapterType, versions, mode, E, temporal kinds, converter rule, binding variant, legacy K, static K, source-shape roles] = frozen admitted_recipe arms.
 const RECIPES: readonly (readonly [number, readonly number[], MimirFusedRecipeMode, number, readonly MimirFusedTemporalKind[], Conv, 0 | 1, number, number, number])[] = [
   [2, [0], 6, 4, [0], "never", 0, 4, 4, 4], [2, [0], 0, 4, [0], "only", 0, 4, 4, 4], [2, [0], 2, 5, [0], "only", 0, 4, 4, 5],
   [2, [0], 3, 7, [1], "only", 0, 4, 4, 5],
@@ -116,7 +116,7 @@ export function mimirExpectedDescriptor(recipe: MimirAdmittedRecipe, source: Rea
 }
 
 /**
- * Admitted family recipe for a canonical tag-77 shape, via the frozen table (§6.4). The mode is the unique table arm for
+ * Admitted family recipe for a canonical source shape, via the frozen table (§6.4). The mode is the unique table arm for
  * `(family, version, E, temporal kind, role)`; `temporalModuleVersion` is the source_temporal seed version (1/2/3/4), when present.
  */
 export function deriveMimirFusedRecipe(args: Readonly<{

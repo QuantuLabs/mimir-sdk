@@ -286,7 +286,7 @@ export function projectMimirSampledReadiness(state: MimirSampledState, clockUnix
     depthFloorQuoteNative: state.depthFloor };
 }
 
-/** Projection before the first accepted record: a kind-9 feed activates warming and publishes via tag 83 once ready. */
+/** Projection before the first accepted record: a kind-9 feed activates warming and publishes once ready. */
 export function initialMimirSampledReadiness(): MimirSampledReadiness {
   const o = MIMIR_SAMPLED_TEMPORAL_MODULE_V4;
   return { status: "warming", acceptedCount: 0, requiredCount: o.minimumRecords, spanSeconds: 0n,

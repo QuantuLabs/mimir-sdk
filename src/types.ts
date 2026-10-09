@@ -661,7 +661,7 @@ export interface ProjectRaydiumCpmmObservationAfterCrankParams {
   token0PriceX32: bigint;
   token1PriceX32: bigint;
 }
-/** Tag83 witnesses open existing source fingerprints; UNKNOWN has no temporal claim. */
+/** Witnesses open existing source fingerprints; UNKNOWN has no temporal claim. */
 export type MimirMixedBoundedProofV1 =
   | Readonly<{ kind: 0 }>
   | Readonly<{ kind: 4 }>

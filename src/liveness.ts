@@ -145,7 +145,7 @@ export function validateDegradedSnapshot(input: Uint8Array): MimirDegradedSnapsh
 export class MimirSourceConditionedError extends Error {
   readonly code = "MimirSourceConditioned";
   constructor(readonly conditions: number, readonly mask: number) {
-    super(`Mimir source is conditioned (0x${conditions.toString(16)}); prepare a conditioned [77, 83] bundle.`);
+    super(`Mimir source is conditioned (0x${conditions.toString(16)}); refresh through the tag-89 private execution flow.`);
   }
 }
 

@@ -489,7 +489,7 @@ export interface MimirBetaPreparedCreation {
   readonly plan: MimirBetaUnsignedPlan;
   readonly reconciliation: MimirBetaCreationReconciliation;
   readonly next: MimirBetaPreparedStep | null;
-  /** Present only for zero-fee AMM-v4/PumpSwap feeds: activation omits tag 82; publish with tag 83 kind 9 once ready. */
+  /** Present only for zero-fee AMM-v4/PumpSwap feeds: the snapshot is warming; publish once ready. */
   readonly snapshot?: "warming";
   readonly readiness?: MimirSampledReadiness;
   readonly resolvedVariant?: number;

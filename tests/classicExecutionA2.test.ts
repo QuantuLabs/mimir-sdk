@@ -500,6 +500,9 @@ for (const re of [/REFRESH_SOURCE_RING_V1_TAG/, /REFRESH_FEED_TWAP_FROM_RINGS_AN
   new RegExp(`[{,]\\s*${T}\\s*:\\s*\\[`), new RegExp(`_TAG\\s*=\\s*${T}\\b`),
   /mimirFusedExternalsFromTag77|mimirFusedRowFromTag77|prepareMimirBetaLiveRefresh|unwrapMimirStrongOnlyB|predictStrongOnlyBPostImage|verifyMimirMonoPoolRefreshCore/,
   /buildMimirBeta(LiveRefresh|ClassicAtomicLiteSnapshot|SampledSnapshot|MixedPointSnapshot|MonoPoolTwap)Instruction/]) assert.ok(!re.test(all), `deleted surface ${re}`);
+const prescriptive = all.split("\n").filter((line) => new RegExp(`\\btags?[- ]?${T}\\b|\\[\\s*${T}\\s*,\\s*${T}\\s*\\]`, "i").test(line) && !/deleted/i.test(line));
+assert.deepEqual(prescriptive, [], "deleted tags appear only in explicit deletion declarations");
+assert.ok(!/\[77, 83\]/.test(new publicApi.MimirSourceConditionedError(1, 1).message), "conditioned guidance names no deleted route");
 // Genericity ratchet: Mimir is a consumer-agnostic oracle; no consumer-specific name may appear anywhere under src/.
 const rawSrc = (dir: URL): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
   e.isDirectory() ? rawSrc(new URL(`${e.name}/`, dir)) : [`${e.name}\n${readFileSync(new URL(e.name, dir), "utf8")}`]);

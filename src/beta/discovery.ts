@@ -107,7 +107,7 @@ export interface MimirBetaEligiblePool {
   readonly validThroughSlot: bigint;
   readonly evidenceHash: string;
   readonly creation: MimirBetaPoolCreationBinding;
-  /** Zero-fee AMM-v4/PumpSwap: the source ring is point-only, so readiness comes from tag 83 kind 9 after warming. */
+  /** Zero-fee AMM-v4/PumpSwap: the source ring is point-only, so readiness comes after warming. */
   readonly pointOnly?: true;
   readonly boostVaultLamports?: bigint;
   readonly maxBoostDriftBps?: bigint;

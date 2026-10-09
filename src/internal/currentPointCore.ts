@@ -121,7 +121,7 @@ export function projectMimirCurrentPointReadiness(state: MimirCurrentPointState,
     ageSeconds: age > 0n ? age : 0n, priceX64: r.priceX64, lowerX64: r.priceX64, upperX64: r.priceX64 + 1n };
 }
 
-/** Offline mirror of the point tag-77 transition (minSlotGap 0, sequence advances on any changed record). */
+/** Offline mirror of the point transition (minSlotGap 0, sequence advances on any changed record). */
 export function applyMimirCurrentPointObservation(previous: MimirCurrentPointState | null, input: Readonly<{
   record: MimirCurrentPointRecord; observedDepthNative: bigint; observedLiquidityNative: bigint }>, context: Uint8Array, options: Readonly<{
   sourceConfig: Uint8Array; planHash: Uint8Array; sourceDepthFloor: bigint; sourceMinLiquidity: bigint; expectedPrevSlot?: bigint;
