@@ -329,14 +329,21 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
   const sealedExecution = sealClassicExecution(executionData, programAddress, execution); add(execution, programAddress, false, sealedExecution);
   const snapshotData = new Uint8Array(512); snapshotData.set(buildTestSnapshotHeader()); new DataView(snapshotData.buffer).setBigUint64(96, 0n, true);
   add(pdas.snapshot[0], programAddress, false, snapshotData);
-  const prepare = () => prepareMimirBetaClassicRefresh({ deployment: { cluster: "localnet", mimirProgramId: programAddress,
+  const prepareMode = (mode: "sample" | "publish") => prepareMimirBetaClassicRefresh({ deployment: { cluster: "localnet", mimirProgramId: programAddress,
     agentRegistryProgramId: addr(181), mplCoreProgramId: addr(182), systemProgramId: "11111111111111111111111111111111" as Address,
     physicalCollection: addr(183), collectionPointer: "c1:bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", tokenProgramId: addr(184) },
-    rpc: liveRpc, discovery }, { payer: addr(172), pools: [stalePool], mode: sampledFamilyMode, declaredMaxSnapshotAge: 10 });
+    rpc: liveRpc, discovery }, { payer: addr(172), pools: [stalePool], mode, declaredMaxSnapshotAge: 10 });
+  const prepare = () => prepareMode(sampledFamilyMode);
   const prepared = await prepare();
   for (const [mutate, reason] of [[(d: Uint8Array) => { d[123] = 0; }, "ClassicExecutionNotReady"], [(d: Uint8Array) => { d[80] ^= 1; }, "definition digest"]] as const) {
     const bad = Uint8Array.from(sealedExecution); mutate(bad); add(execution, programAddress, false, bad);
     try { await assert.rejects(prepare, new RegExp(reason)); } finally { add(execution, programAddress, false, sealedExecution); }
+  }
+  const warming = Uint8Array.from(snapshotData); warming[252] = 0;
+  for (const snapshot of [new Uint8Array(512), warming]) {
+    add(pdas.snapshot[0], programAddress, false, snapshot);
+    try { for (const mode of ["sample", "publish"] as const) assert.equal((await prepareMode(mode)).mode, mode); }
+    finally { add(pdas.snapshot[0], programAddress, false, snapshotData); }
   }
   add(execution, addr(241), false, sealedExecution);
   try { await assert.rejects(prepare); } finally { add(execution, programAddress, false, sealedExecution); }

@@ -602,7 +602,7 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
   const instruction = buildMimirFusedClassicInstruction({ programId: program, snapshot: loaded.pdas.snapshot[0], registry: loaded.canonical.registry[0],
     execution, layout: state.layout, primaryExternals: classicRowExternals(state.layout.descriptors.slice(0, state.componentCount), loaded),
     converterExternals: converter ? classicRowExternals(state.layout.descriptors.slice(state.componentCount), converter) : [],
-    request: mimirFusedClassicRequest({ state, snapshotRevision: decodeFeedSnapshotHeader(snapshotAccount.data).snapshotRevision, mode: args.mode,
+    request: mimirFusedClassicRequest({ state, snapshotRevision: new DataView(snapshotAccount.data.buffer, snapshotAccount.data.byteOffset).getBigUint64(96, true), mode: args.mode,
       declaredMaxSnapshotAge: args.declaredMaxSnapshotAge }) });
   const blockhash = parseBlockhash(await dependencies.rpc.getLatestBlockhash({ commitment }).send());
   const transaction = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: blockhash.blockhash,
