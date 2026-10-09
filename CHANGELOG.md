@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0-onetx.18
+
+- The exported generic closure builder `buildMimirInitFusedClosure` applies the converter admission itself when
+  `tag === 88`, before BEGIN is built, so every public tag-88 path refuses unadmitted converter rows with
+  `CLASSIC_CONVERTER_UNSUPPORTED`. `buildMimirInitFusedCompositeClosure` inherits the check. Tag 90 and S=0 are unchanged.
+
 ## 0.4.0-onetx.17
 
 - The exported composite builders `buildMimirInitFusedCompositeClosure` (tag 88) and
