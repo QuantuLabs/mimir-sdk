@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { mixedExecutionNativeTailWidth } from "./internal/mixedExecutionTail.js";
 export { mixedExecutionNativeTailWidth };
 import {
+  ADMIN_CONFIG_OFFSETS,
   APPROVE_GOVERNANCE_ACTION_LEN,
   APPROVE_GOVERNANCE_ACTION_TAG,
   CLAIM_REFRESH_FEES_V1_LEN,
@@ -44,6 +45,7 @@ import { Q64 } from "./math.js";
 import {
   findCompositeFeedConfigPda,
   findAdminConfigPda,
+  findMimirProgramDataAddress,
   findProtocolTreasuryPda,
   findFeedFeeVaultPda,
 } from "./pda.js";
@@ -342,9 +344,15 @@ export function createUpsertAdminConfigV1Instruction(args: {
   authority: PublicKey;
   adminConfig: PublicKey;
   adminConfigHeader: Uint8Array;
+  authorityRole?: "admin" | "upgradeAuthority";
+  currentAdminConfigHeader?: Uint8Array;
   programId?: PublicKey;
 }): TransactionInstruction {
   const programId = args.programId ?? CANONICAL_MIMIR_PROGRAM_ID;
+  const role = args.authorityRole ?? "admin";
+  if (role !== "admin" && role !== "upgradeAuthority") {
+    throw new Error("InvalidAuthorityRole");
+  }
   if (args.adminConfigHeader.length !== UPSERT_ADMIN_CONFIG_V1_LEN) {
     throw new Error("InvalidAdminConfigHeaderLength");
   }
@@ -353,20 +361,65 @@ export function createUpsertAdminConfigV1Instruction(args: {
   if (!args.adminConfig.equals(expectedAdminConfig)) {
     throw new Error("InvalidAdminConfigAddress");
   }
-  if (!sameBytes(header.adminAuthority, args.authority.toBytes())) {
+  if (
+    role === "admin" &&
+    !sameBytes(header.adminAuthority, args.authority.toBytes())
+  ) {
     throw new Error("InvalidGovernanceAuthority");
   }
   if (header.bump !== expectedBump) {
     throw new Error("InvalidAdminConfigAddress");
   }
+  if (role === "admin") {
+    const base = header.feedCreationCollateralAmountRaw;
+    if (
+      header.compositeRefreshFeeLamports > 1_000_000n ||
+      header.compositeOwnerShareBps > 10_000 ||
+      base === 0n ||
+      base % 10n !== 0n ||
+      base > 1_000_000_000_000_000n
+    ) {
+      throw new Error("InvalidAdminConfig");
+    }
+  }
+  if (args.currentAdminConfigHeader) {
+    const current = decodeAdminConfigHeader(args.currentAdminConfigHeader);
+    if (role === "admin") {
+      if (
+        current.compositeRefreshFeeLamports === header.compositeRefreshFeeLamports &&
+        current.compositeOwnerShareBps === header.compositeOwnerShareBps &&
+        current.feedCreationCollateralAmountRaw === header.feedCreationCollateralAmountRaw
+      ) {
+        throw new Error("AdminConfigNoOp");
+      }
+    } else {
+      const expected = Buffer.from(args.currentAdminConfigHeader);
+      Buffer.from(header.adminAuthority).copy(expected, ADMIN_CONFIG_OFFSETS.adminAuthority);
+      expected.writeBigUInt64LE(current.configRevision + 1n, ADMIN_CONFIG_OFFSETS.configRevision);
+      if (sameBytes(header.adminAuthority, current.adminAuthority)) {
+        throw new Error("AdminConfigNoOp");
+      }
+      if (!expected.equals(Buffer.from(args.adminConfigHeader))) {
+        throw new Error("InvalidAdminRotation");
+      }
+    }
+  }
+  const keys = [
+    { pubkey: args.payer, isSigner: true, isWritable: true },
+    { pubkey: args.authority, isSigner: true, isWritable: false },
+    { pubkey: args.adminConfig, isSigner: false, isWritable: true },
+    { pubkey: SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false },
+  ];
+  if (role === "upgradeAuthority") {
+    keys.push({
+      pubkey: findMimirProgramDataAddress(programId),
+      isSigner: false,
+      isWritable: false,
+    });
+  }
   return new TransactionInstruction({
     programId,
-    keys: [
-      { pubkey: args.payer, isSigner: true, isWritable: true },
-      { pubkey: args.authority, isSigner: true, isWritable: false },
-      { pubkey: args.adminConfig, isSigner: false, isWritable: true },
-      { pubkey: SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false },
-    ],
+    keys,
     data: Buffer.concat([
       Buffer.from([UPSERT_ADMIN_CONFIG_V1_TAG]),
       Buffer.from(args.adminConfigHeader),

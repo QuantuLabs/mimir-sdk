@@ -145,6 +145,19 @@ export function findAdminConfigPda(
   );
 }
 
+export const BPF_LOADER_UPGRADEABLE_PROGRAM_ID = new PublicKey(
+  "BPFLoaderUpgradeab1e11111111111111111111111",
+);
+
+export function findMimirProgramDataAddress(
+  programId = CANONICAL_MIMIR_PROGRAM_ID,
+): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [programId.toBuffer()],
+    BPF_LOADER_UPGRADEABLE_PROGRAM_ID,
+  )[0];
+}
+
 export function findGovernancePolicyPda(
   policyVersion = 0,
   programId = CANONICAL_MIMIR_PROGRAM_ID,
