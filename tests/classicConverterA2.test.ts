@@ -52,7 +52,7 @@ for (const s of [1, 5]) {
       ...[...primary, ...converter].flatMap((r) => r.externals.map((x) => [x, false]))]);
     assert.equal(ix.accounts.length, 3 + 4 + 5 * s);
   }
-  assert.deepEqual(mimirClassicSampleOnlyRows(layout), layout.descriptors, "R10: sample-only covers primary then converter rows");
+  assert.deepEqual(mimirClassicSampleOnlyRows(layout, 1), Array.from({ length: s }, (_, r) => 1 + r), "R10: sample-only selects every converter row, not the spot primary");
   assert.throws(() => mimirClassicRow({ role: "converter", adapterType: 2, adapterVersion: 0, currentPoint: false, sourceConfig: key(300), feedConfig: CONV_FEED,
     sourcingPlan: CONV_PLAN, adapterAccounts: row("primary", 0).externals, witness: witness(convFeedId, 0) }), /duration-bearing/, "spot converter rejected");
 

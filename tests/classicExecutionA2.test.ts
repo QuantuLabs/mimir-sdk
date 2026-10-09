@@ -400,7 +400,14 @@ assert.deepEqual([publish.previousSnapshotRevision, publish.nextSnapshotRevision
 assert.deepEqual([publish.feedConfigRevision, publish.sourceSetRevision, hex(publish.planHash), publish.ringNewestSlots],
   [7n, 3n, hex(data.subarray(736 + 196, 736 + 228)), [100n, 101n, 102n, 103n, 104n]]);
 assert.deepEqual(sample.ringNewestSlots, publish.ringNewestSlots, "R10: sample-only heads cover all rows");
-assert.deepEqual(mimirClassicSampleOnlyRows(liveState.layout), liveState.layout.descriptors);
+assert.deepEqual(mimirClassicSampleOnlyRows(liveState.layout, 3), [1, 2, 3, 4], "R10: selected transition rows");
+assert.deepEqual(mimirClassicSampleOnlyRows(liveState.layout, 2), [0, 1, 2, 3, 4], "R10: quorum selects every primary row");
+{
+  const reviewer = mimirClassicExecutionLayout([cpmm, quiet], [nativeCpmm]);
+  assert.deepEqual(reviewer.descriptors.map((d) => [d.mode, d.moduleLength !== 0]), [[0, false], [3, true], [2, false]]);
+  assert.deepEqual(mimirClassicSampleOnlyRows(reviewer, 2), [1, 2], "R10: spot primary row is not sampled");
+  assert.deepEqual(mimirClassicSampleOnlyRows(reviewer, 1), [0, 1, 2], "R10: quorum selects the spot primary row");
+}
 throws(() => mimirFusedClassicRequest({ state: liveState, snapshotRevision: 10n, mode: "publish", declaredMaxSnapshotAge: 30 }), /proof revision/);
 throws(() => mimirFusedClassicRequest({ state: decodeMimirClassicExecution(image(layout, { status: 0 })), snapshotRevision: 0n, mode: "sample",
   declaredMaxSnapshotAge: 30 }), /not active/);

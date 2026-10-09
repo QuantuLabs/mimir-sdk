@@ -1536,12 +1536,12 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     const converterRows = converterSources.map((source) => mimirClassicRow({ ...source, role: "converter" }));
     assertMimirClassicConverterAdmitted(converterRows.map(({ recipe }) => recipe));
     const layout = mimirClassicExecutionLayout(rows.map(({ recipe }) => recipe), converterRows.map(({ recipe }) => recipe));
-    mimirClassicMinSources(rows.map(({ recipe }) => recipe), selectedPools.length);
+    const minSources = mimirClassicMinSources(rows.map(({ recipe }) => recipe), selectedPools.length);
     assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: dependencies.deployment.mimirProgramId,
       ...(dependencies.abi1Capability ? { capability: dependencies.abi1Capability } : {}),
       recipes: [...rows, ...converterRows].map(({ recipe }) => recipe), action: "fresh-creation", converterSourceCount: converterRows.length });
     const [execution] = await deriveMimirClassicExecutionAddress(dependencies.deployment.mimirProgramId, addressBytes(feedId));
-    const mode = mimirClassicSampleOnlyRows(layout).some(mimirFusedRecipeNeedsWarmup) ? "sample" as const : "publish" as const;
+    const mode = mimirClassicSampleOnlyRows(layout, minSources).some((row) => mimirFusedRecipeNeedsWarmup(layout.descriptors[row]!)) ? "sample" as const : "publish" as const;
     const closure = buildMimirInitFusedClassicClosure({ programId: dependencies.deployment.mimirProgramId, payer: args.authority, execution,
       snapshot: pdas.snapshot[0], feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0], registry: context.registry.address,
       feedId: addressBytes(feedId), layout, witnesses: [...rows, ...converterRows].map(({ witness }) => witness), primary: rows,
@@ -1860,7 +1860,9 @@ function existingRowSource(loaded: ExistingLiveFeed, index: number, cluster: Mim
 const WSOL_MINT = "So11111111111111111111111111111111111111112" as Address;
 
 /** Rows tag-89 sample-only matures before the first publish. */
-export const mimirClassicSampleOnlyRows = (layout: MimirClassicExecutionLayout) => layout.descriptors;
+export const mimirClassicSampleOnlyRows = (layout: MimirClassicExecutionLayout, minSources: number) =>
+  layout.descriptors.flatMap((descriptor, row) => descriptor.moduleLength !== 0 || row >= layout.componentCount
+    || (minSources < layout.componentCount && row < layout.componentCount) ? [row] : []);
 
 /** Authenticated rows of the embedded SOL/USDC converter: an existing live classic SOL/non-SOL feed named by its SourceConfig0. */
 async function classicConverterSources(dependencies: CreationDependencies, args: PrepareSimpleFeedArgs, assembly: boolean,
