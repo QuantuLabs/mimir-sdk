@@ -77,7 +77,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const converter = state.converter ? await rows(state.converter.feedConfigImage.subarray(16, 48), "converter") : [];
     if (primary.length !== state.componentCount || converter.length !== state.converterSourceCount) throw new Error("ExecutionDefinitionMismatch: row count");
     assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability, recipes: state.layout.descriptors,
-      action: "publish", converterSourceCount: state.converterSourceCount });
+      action: mode, executionKind: "classic", converterSourceCount: state.converterSourceCount });
     const ix = buildMimirFusedClassicInstruction({ programId: address(program.toBase58()), snapshot: address(snapshot.toBase58()),
       registry: address(pda("mimir_registry", [0, 0]).toBase58()), execution: address(execution.toBase58()), layout: state.layout,
       primaryExternals: primary.map((r, i) => width(r, state.primary[i]!.descriptor.externalWidth)),
@@ -145,7 +145,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     })();
     assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability,
       recipes: [...state.components.map((c) => c.descriptor), ...(state.converter?.sources.map((c) => c.descriptor) ?? [])],
-      action: "publish", converterSourceCount: state.converter?.sources.length ?? 0 });
+      action: "publish", executionKind: "composite", converterSourceCount: state.converter?.sources.length ?? 0 });
     const tag87 = (next: bigint, fee: bigint) => buildMimirFusedCompositeRefreshInstruction({ programId: address(program.toBase58()), payer: args.payer,
       compositeSnapshot: address(csnap.toBase58()), compositeConfig, registry: address(pda("mimir_registry", [0, 0]).toBase58()),
       adminConfig: address(adminKey.toBase58()), feeVault: address(pda("feed_fee_vault", cid).toBase58()),
@@ -179,7 +179,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     })();
     const layout = mimirCompositeExecutionLayout(components.map((r) => r.recipe), converter.map((r) => r.recipe));
     assertMimirAbi1Capable({ cluster: profile.cluster, programId, capability: args.abi1Capability, recipes: [...components, ...converter].map((r) => r.recipe),
-      action: "init", converterSourceCount: converter.length });
+      action: "init", executionKind: "composite", converterSourceCount: converter.length });
     const instructions = buildMimirInitFusedCompositeClosure({ programId, payer: args.payer, execution: address(execution.toBase58()), compositeConfig,
       registry: address(pda("mimir_registry", [0, 0]).toBase58()), compositeFeedId: cid, layout,
       witnesses: [...components, ...converter].map((r) => r.witness),

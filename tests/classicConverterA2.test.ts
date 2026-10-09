@@ -59,23 +59,25 @@ for (const s of [1, 5]) {
   // ABI-1 gate on the exact ordered primary+converter recipes, action and converter count; localnet stays open.
   const recipes = [...primary, ...converter].map((r) => r.recipe);
   const cell = (id: string, action: MimirBankCellV1["action"], recipe: string): MimirBankCellV1 => ({ id, fixtureSha256: "1".repeat(64), action, recipe,
-    sourceCount: w, converter: true, keys: 30, bytes: 1_000, instructions: 1, signers: 1, freeKeys: 34, cuBefore: null, cuAfter: 100_000,
+    sourceCount: w, converter: true, executionKind: "classic", primarySourceCount: w - s, converterSourceCount: s, recipeTupleKeys: recipes.map(mimirRecipeTupleKey), keys: 30, bytes: 1_000, instructions: 1, signers: 1, freeKeys: 34, cuBefore: null, cuAfter: 100_000,
     outputSha256: "2".repeat(64), status: "measured", instructionsSha256: "3".repeat(64) });
   const tuples = [...new Map(recipes.map((r) => [mimirRecipeTupleKey(r), r])).values()];
-  const cells = tuples.flatMap((r) => (["fresh-creation", "publish"] as const).map((a) => cell(`${mimirRecipeTupleKey(r)}:${a}`, a, mimirRecipeTupleKey(r))));
+  const cells = (["fresh-creation", "publish"] as const).map((a) => cell(a, a, mimirRecipeTupleKey(recipes[0]!)));
   // Gate-logic fixture only, not release evidence.
   const capability = { manifestSha256: "", cells: new Map(cells.map((c) => [c.id, c])), manifest: { programId: PROGRAM, recipes: tuples.map((r) => ({
     adapterType: r.adapterType, adapterVersion: r.adapterVersion, mode: r.mode, temporalKind: r.temporalKind, externalWidth: r.externalWidth,
     bindingWidth: r.bindingWidth, accountsBindingVersion: r.accountsBindingVersion, bindingVariant: mimirFusedRecipeBindingVariant(r), clusterEnabled: true,
-    exactElfCells: { "fresh-creation": `${mimirRecipeTupleKey(r)}:fresh-creation`, publish: `${mimirRecipeTupleKey(r)}:publish` } })) } } as unknown as MimirAbi1Capability;
+    exactElfCells: { "fresh-creation": ["fresh-creation"], publish: ["publish"] } })) } } as unknown as MimirAbi1Capability;
   const gate = (over: object) => () => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, capability, recipes, action: "fresh-creation",
-    converterSourceCount: s, ...over });
+    executionKind: "classic", converterSourceCount: s, ...over });
   assert.doesNotThrow(gate({}));
   assert.doesNotThrow(gate({ action: "publish" }));
   assert.throws(gate({ capability: undefined }), /no verified capability/, "absent");
   assert.throws(gate({ programId: key(99) }), /no verified capability/, "wrong program");
   assert.throws(gate({ action: "init" }), /no measured init cell/, "wrong action");
   assert.throws(gate({ converterSourceCount: 0 }), /no measured/, "wrong shape: converter flag");
+  assert.throws(gate({ action: "sample" }), /no measured sample cell/, "sample is its own action");
+  assert.throws(gate({ executionKind: "composite" }), /no measured/, "wrong kind");
   assert.throws(gate({ recipes: recipes.slice(0, w - 1) }), /no measured/, "wrong shape: row set");
   assert.doesNotThrow(gate({ cluster: "localnet", capability: undefined }), "localnet");
 }

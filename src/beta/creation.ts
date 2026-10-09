@@ -1539,7 +1539,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     const minSources = mimirClassicMinSources(rows.map(({ recipe }) => recipe), selectedPools.length);
     assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: dependencies.deployment.mimirProgramId,
       ...(dependencies.abi1Capability ? { capability: dependencies.abi1Capability } : {}),
-      recipes: [...rows, ...converterRows].map(({ recipe }) => recipe), action: "fresh-creation", converterSourceCount: converterRows.length });
+      recipes: [...rows, ...converterRows].map(({ recipe }) => recipe), action: "fresh-creation", executionKind: "classic", converterSourceCount: converterRows.length });
     const [execution] = await deriveMimirClassicExecutionAddress(dependencies.deployment.mimirProgramId, addressBytes(feedId));
     const mode = mimirClassicSampleOnlyRows(layout, minSources).some((row) => mimirFusedRecipeNeedsWarmup(layout.descriptors[row]!)) ? "sample" as const : "publish" as const;
     const closure = buildMimirInitFusedClassicClosure({ programId: dependencies.deployment.mimirProgramId, payer: args.authority, execution,
@@ -2068,7 +2068,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   })();
   const layout = mimirCompositeExecutionLayout(componentRows.map(({ recipe }) => recipe), converterRows.map(({ recipe }) => recipe));
   assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: program, capability: dependencies.abi1Capability,
-    recipes: [...componentRows, ...converterRows].map(({ recipe }) => recipe), action: "fresh-creation", converterSourceCount: converterRows.length });
+    recipes: [...componentRows, ...converterRows].map(({ recipe }) => recipe), action: "fresh-creation", executionKind: "composite", converterSourceCount: converterRows.length });
   const encoded = await encodeMimirBetaCompositeV1Config({ programId: program,
     creator: args.authority, quoteMint: args.quoteMint, solConversionSourceConfig: args.solConversionSourceConfig,
     priceExponent: args.policy.priceExponent, maxSnapshotAgeSlots: args.policy.maxSnapshotAgeSlots,

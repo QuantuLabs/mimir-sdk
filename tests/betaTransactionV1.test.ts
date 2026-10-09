@@ -19,7 +19,8 @@ import {
 import { findOracleRegistryPda } from "../src/pda.js";
 import { freshAdapterAccounts, prepareMimirBetaClassicRefresh } from "../src/beta/live.js";
 import { deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout, mimirClassicRow } from "../src/beta/classicExecution.js";
-import { encodeMimirFusedDescriptor, mimirAdmittedRecipe } from "../src/beta/compositeExecution.js";
+import { encodeMimirFusedDescriptor, mimirAdmittedRecipe, mimirFusedRecipeBindingVariant } from "../src/beta/compositeExecution.js";
+import { mimirRecipeTupleKey, type MimirAbi1Capability } from "../src/beta/abi1Release.js";
 import { buildTestSnapshotHeader } from "../src/fixtures.js";
 import { sealClassicExecution } from "./fixtures/compositeExecutionImage.js";
 import { decodeMimirBetaLiveRing, decodeMimirBetaLiveSource } from "../src/beta/liveAbi.js";
@@ -335,6 +336,21 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
     rpc: liveRpc, discovery }, { payer: addr(172), pools: [stalePool], mode, declaredMaxSnapshotAge: 10 });
   const prepare = () => prepareMode(sampledFamilyMode);
   const prepared = await prepare();
+  {
+    const d = classicLayout.descriptors[0]!; const tuple = mimirRecipeTupleKey(d);
+    const cell = { id: "c", action: sampledFamilyMode, executionKind: "classic", primarySourceCount: 1, converterSourceCount: 0, sourceCount: 1, converter: false,
+      recipe: tuple, recipeTupleKeys: [tuple], status: "measured", cuAfter: 1, fixtureSha256: "1".repeat(64), outputSha256: "2".repeat(64), instructionsSha256: "3".repeat(64) };
+    const abi1Capability = { manifestSha256: "", cells: new Map([["c", cell]]), manifest: { programId: programAddress, recipes: [{ adapterType: d.adapterType,
+      adapterVersion: d.adapterVersion, mode: d.mode, temporalKind: d.temporalKind, externalWidth: d.externalWidth, bindingWidth: d.bindingWidth,
+      accountsBindingVersion: d.accountsBindingVersion, bindingVariant: mimirFusedRecipeBindingVariant(d), clusterEnabled: true,
+      exactElfCells: { [sampledFamilyMode]: ["c"] } }] } } as unknown as MimirAbi1Capability;
+    const devnet = (deps: object) => prepareMimirBetaClassicRefresh({ deployment: { cluster: "devnet", mimirProgramId: programAddress,
+      agentRegistryProgramId: addr(181), mplCoreProgramId: addr(182), systemProgramId: "11111111111111111111111111111111" as Address,
+      physicalCollection: addr(183), collectionPointer: "c1:bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", tokenProgramId: addr(184) },
+      rpc: liveRpc, discovery, ...deps } as never, { payer: addr(172), pools: [stalePool], mode: sampledFamilyMode, declaredMaxSnapshotAge: 10 });
+    await assert.rejects(devnet({}), /no verified capability/);
+    assert.equal((await devnet({ abi1Capability })).mode, sampledFamilyMode, "classic refresh defaults to the client's verified capability");
+  }
   for (const [mutate, reason] of [[(d: Uint8Array) => { d[123] = 0; }, "ClassicExecutionNotReady"], [(d: Uint8Array) => { d[80] ^= 1; }, "definition digest"]] as const) {
     const bad = Uint8Array.from(sealedExecution); mutate(bad); add(execution, programAddress, false, bad);
     try { await assert.rejects(prepare, new RegExp(reason)); } finally { add(execution, programAddress, false, sealedExecution); }

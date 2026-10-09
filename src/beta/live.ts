@@ -580,7 +580,7 @@ export function classicRowExternals(descriptors: readonly MimirFusedDescriptor[]
 }
 
 /** Tag-89 sample-only or publish refresh of an existing classic feed (A2 §4), reloading the private converter rows when `S>0`. */
-export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLiveDependencies, args: PrepareMimirBetaClassicRefreshArgs,
+export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLiveDependencies & Readonly<{ abi1Capability?: MimirAbi1Capability }>, args: PrepareMimirBetaClassicRefreshArgs,
   commitment: "confirmed" | "finalized" = "confirmed"): Promise<MimirBetaPreparedClassicRefresh> {
   let payer: Address;
   try { payer = address(args.payer); } catch { return betaError("INVALID_ARGUMENT", "classic refresh payer is invalid"); }
@@ -596,8 +596,9 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
   if (state.componentCount !== loaded.pools.length) betaError("PLAN_STALE", "classic execution row count differs from the pool set");
   const s = state.converterSourceCount;
   if ((args.converterPools?.length ?? 0) !== s) betaError("INVALID_ARGUMENT", "classic refresh converter pools must match the execution converter rows");
-  assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: program, ...(args.capability ? { capability: args.capability } : {}),
-    recipes: state.layout.descriptors, action: "publish", converterSourceCount: s });
+  const capability = args.capability ?? dependencies.abi1Capability;
+  assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: program, ...(capability ? { capability } : {}),
+    recipes: state.layout.descriptors, action: args.mode, executionKind: "classic", converterSourceCount: s });
   const converter = s === 0 ? null : await loadMimirBetaExistingLiveFeed(dependencies, args.converterPools!, undefined, false, commitment, undefined, false,
     bytesAddress(decodeFeedConfigHeader(state.converter!.feedConfigImage).feedId));
   const contextSlot = converter && converter.coherentSlot > loaded.coherentSlot ? converter.coherentSlot : loaded.coherentSlot;
@@ -685,7 +686,7 @@ export async function prepareMimirClassicExecutionAttach(dependencies: MimirBeta
     declaredMaxSnapshotAge: args.declaredMaxSnapshotAge });
   const capability = args.capability ?? dependencies.abi1Capability;
   assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: program, ...(capability ? { capability } : {}),
-    recipes: built.recipes, action: "init", converterSourceCount: 0 });
+    recipes: built.recipes, action: "init", executionKind: "classic", converterSourceCount: 0 });
   const admissionInputs = args.consumerAdmission ?? dependencies.consumerAdmission ?? {};
   const cu = await verifyMimirCuEvidenceA2({ ...(capability ? { capability } : {}), action: "init", payer, instructions: built.instructions,
     evidence: admissionInputs.initializerCu ?? null });

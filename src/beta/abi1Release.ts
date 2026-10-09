@@ -24,25 +24,29 @@ export interface MimirBankCellV1 {
   readonly converter: boolean; readonly keys: number; readonly bytes: number; readonly instructions: number; readonly signers: number;
   readonly freeKeys: number; readonly cuBefore: number | null; readonly cuAfter: number | null; readonly outputSha256: string;
   readonly status: "measured" | "model" | "open";
+  readonly executionKind: MimirExecutionKindV2; readonly primarySourceCount: number; readonly converterSourceCount: number;
+  /** Ordered `mimirRecipeTupleKey` of all N+S rows. */
+  readonly recipeTupleKeys: readonly string[];
   /** `mimirInstructionsSha256` of the exact measured producer instructions. */
   readonly instructionsSha256: string;
 }
 export interface MimirRecipeCapabilityV1 {
   readonly adapterType: number; readonly adapterVersion: number; readonly mode: number; readonly temporalKind: number; readonly externalWidth: number;
   readonly bindingWidth: number; readonly accountsBindingVersion: number; readonly bindingVariant: number; readonly clusterEnabled: boolean;
-  /** Measured exact-ELF bank cell per action; an action without one stays disabled. */
-  readonly exactElfCells: Readonly<Partial<Record<MimirCapabilityActionV1, string>>>;
+  /** Candidate measured exact-ELF bank cells per action; an action without one stays disabled. */
+  readonly exactElfCells: Readonly<Partial<Record<MimirCapabilityActionV1, readonly string[]>>>;
 }
-/** Packet kinds a bank cell is measured for: the execution initializer, the fresh-creation packet, and the recurring publication. */
-export type MimirCapabilityActionV1 = "init" | "fresh-creation" | "publish";
+/** Packet kinds a bank cell is measured for: the execution initializer, the fresh-creation packet, the sample-only and the publishing refresh. */
+export type MimirCapabilityActionV1 = "init" | "fresh-creation" | "sample" | "publish";
+export type MimirExecutionKindV2 = "classic" | "composite";
 /** Canonical recipe tuple a bank cell is banked under: family/version/mode/kind/E/K/binding version/variant. */
 export function mimirRecipeTupleKey(r: MimirFusedRecipe): string {
   return `${r.adapterType}.${r.adapterVersion}.m${r.mode}.k${r.temporalKind}.E${r.externalWidth}.K${r.bindingWidth}.b${r.accountsBindingVersion}` +
     `.v${mimirFusedRecipeBindingVariant(r)}`;
 }
-/** `mimir-capability-manifest-v1` (§10). */
+export const MIMIR_CAPABILITY_MANIFEST_SCHEMA = "mimir-capability-manifest-a2-v2";
 export interface MimirCapabilityManifestV1 {
-  readonly schema: "mimir-capability-manifest-a2-v1"; readonly abi: "ABI-1+A2";
+  readonly schema: typeof MIMIR_CAPABILITY_MANIFEST_SCHEMA; readonly abi: "ABI-1+A2";
   readonly clusterGenesisHash: string; readonly programId: Address; readonly programDataAddress: Address; readonly deploymentSlot: number;
   readonly sourceCommit: string; readonly elfSha256: string; readonly elfLength: number;
   readonly sdkVersion: string; readonly sdkTarballSha256: string; readonly appCommit: string; readonly indexerCommit: string;
@@ -102,7 +106,7 @@ export async function verifyMimirAbi1Capability(args: Readonly<{
   const m = args.manifest;
   const manifestSha256 = await mimirSortedJsonSha256(m);
   if (manifestSha256 !== args.expectedManifestSha256) mismatch("manifest hash");
-  if (m.schema !== "mimir-capability-manifest-a2-v1" || m.abi !== "ABI-1+A2") mismatch("schema");
+  if (m.schema !== MIMIR_CAPABILITY_MANIFEST_SCHEMA || m.abi !== "ABI-1+A2") mismatch("schema");
   if (mimirSortedJson(m.tags) !== mimirSortedJson(TAGS) || mimirSortedJson(m.removedTags) !== mimirSortedJson(REMOVED_TAGS)) mismatch("tags");
   if (mimirSortedJson(m.state) !== mimirSortedJson(STATE) || mimirSortedJson(m.limits) !== mimirSortedJson(MIMIR_ABI1_LIMITS)) mismatch("state/limits");
   if (STATE.componentRowLength !== MIMIR_COMPOSITE_EXECUTION.componentRowLength) mismatch("SDK layout");
@@ -110,33 +114,54 @@ export async function verifyMimirAbi1Capability(args: Readonly<{
   if (m.clusterGenesisHash !== o.clusterGenesisHash || m.programId !== o.programId || m.programDataAddress !== o.programDataAddress ||
       m.deploymentSlot !== o.deploymentSlot || m.elfSha256 !== o.elfSha256 || m.bank.candidateElfSha256 !== m.elfSha256) mismatch("deployment/ELF");
   if (m.frameGate.passed !== true) mismatch("frame gate");
+  const tuples = m.recipes.map((x) => [x.adapterType, x.adapterVersion, x.mode, x.temporalKind, x.externalWidth, x.bindingWidth, x.accountsBindingVersion,
+    x.bindingVariant].join("."));
+  if (new Set(tuples).size !== tuples.length) mismatch("duplicate recipe tuple");
+  if (new Set(m.bank.cells.map((c) => c.id)).size !== m.bank.cells.length) mismatch("duplicate cell id");
+  if (m.recipes.some((x) => Object.values(x.exactElfCells).some((ids) => !Array.isArray(ids) || new Set(ids).size !== ids.length))) mismatch("cell candidates");
+  if (m.bank.cells.some((c) => (c.executionKind !== "classic" && c.executionKind !== "composite") || !Number.isSafeInteger(c.primarySourceCount) ||
+      c.primarySourceCount < 1 || !Number.isSafeInteger(c.converterSourceCount) || c.converterSourceCount < 0 ||
+      c.sourceCount !== c.primarySourceCount + c.converterSourceCount || c.converter !== c.converterSourceCount > 0 ||
+      !Array.isArray(c.recipeTupleKeys) || c.recipeTupleKeys.length !== c.sourceCount || !c.recipeTupleKeys.includes(c.recipe))) mismatch("cell shape");
   if (args.consumerContractSha256 !== undefined && !m.consumerBudgets.some((b) => b.sha256 === args.consumerContractSha256)) mismatch("consumer budget contract hash");
   const capability = { manifest: m, manifestSha256, cells: new Map(m.bank.cells.map((c) => [c.id, c])) };
-  if (args.recipes?.length) assertMimirAbi1RecipesCapable(capability, args.recipes, args.packet ?? { action: "publish", converterSourceCount: 0 });
+  if (args.recipes?.length) assertMimirAbi1RecipesCapable(capability, args.recipes, args.packet ?? { action: "publish", executionKind: "composite", converterSourceCount: 0 });
   return capability;
 }
 
-/** The packet a recipe set is enabled for: its action and converter width (the source count is the recipe count). */
-export interface MimirCapabilityPacketV1 { readonly action: MimirCapabilityActionV1; readonly converterSourceCount: number }
+/** The packet a recipe set is enabled for: action, execution kind and converter width S; the recipes are the ordered N+S rows. */
+export interface MimirCapabilityPacketV1 { readonly action: MimirCapabilityActionV1; readonly executionKind: MimirExecutionKindV2; readonly converterSourceCount: number }
 
 const HEX32 = /^[0-9a-f]{64}$/;
 /**
- * Every fused recipe must be cluster-enabled (full tuple, binding variant included) with a measured exact-ELF bank cell for this
- * action whose recipe tuple, source count and converter shape are this packet's, with fixture/output/instruction hashes recorded.
+ * Every fused recipe must be cluster-enabled (full tuple, binding variant included); exactly one measured exact-ELF candidate cell for this
+ * action must match the execution kind, exact N/S and the complete ordered tuple set, with fixture/output/instruction hashes recorded.
+ * Returns the selected cell ID.
  */
-export function assertMimirAbi1RecipesCapable(capability: MimirAbi1Capability, recipes: readonly MimirFusedRecipe[], packet: MimirCapabilityPacketV1): void {
+export function assertMimirAbi1RecipesCapable(capability: MimirAbi1Capability, recipes: readonly MimirFusedRecipe[], packet: MimirCapabilityPacketV1): string {
+  const keys = recipes.map(mimirRecipeTupleKey);
+  const s = packet.converterSourceCount; const n = recipes.length - s;
+  const lists: (readonly string[])[] = [];
   for (const r of recipes) {
     const variant = mimirFusedRecipeBindingVariant(r);
     const cap = capability.manifest.recipes.find((x) => x.adapterType === r.adapterType && x.adapterVersion === r.adapterVersion && x.mode === r.mode &&
       x.temporalKind === r.temporalKind && x.externalWidth === r.externalWidth && x.bindingWidth === r.bindingWidth &&
       x.accountsBindingVersion === r.accountsBindingVersion && x.bindingVariant === variant);
-    const cell = cap?.clusterEnabled ? capability.cells.get(cap.exactElfCells[packet.action] ?? "") : undefined;
-    if (!cell || cell.status !== "measured" || cell.cuAfter === null || cell.action !== packet.action || cell.recipe !== mimirRecipeTupleKey(r) ||
-        cell.sourceCount !== recipes.length || cell.converter !== packet.converterSourceCount > 0 ||
-        ![cell.fixtureSha256, cell.outputSha256, cell.instructionsSha256].every((h) => HEX32.test(h))) {
-      mismatch(`recipe ${r.adapterType}/${r.adapterVersion}/mode${r.mode}/E${r.externalWidth} has no measured ${packet.action} cell for this packet`);
-    }
+    const ids = cap?.clusterEnabled ? cap.exactElfCells[packet.action] ?? [] : [];
+    if (!ids.length) mismatch(`recipe ${r.adapterType}/${r.adapterVersion}/mode${r.mode}/E${r.externalWidth} has no measured ${packet.action} cell for this packet`);
+    lists.push(ids);
   }
+  const matches = (lists[0] ?? []).filter((id) => {
+    const cell = capability.cells.get(id);
+    return !!cell && lists.every((ids) => ids.includes(id)) && cell.status === "measured" && cell.cuAfter !== null && cell.action === packet.action && cell.executionKind === packet.executionKind &&
+      n >= 1 && s >= 0 && cell.primarySourceCount === n && cell.converterSourceCount === s && cell.sourceCount === n + s && cell.converter === s > 0 &&
+      cell.recipeTupleKeys.length === keys.length && cell.recipeTupleKeys.every((k, i) => k === keys[i]) &&
+      [cell.fixtureSha256, cell.outputSha256, cell.instructionsSha256].every((h) => HEX32.test(h));
+  });
+  if (matches.length !== 1) {
+    mismatch(`${packet.executionKind} N${n}S${s} has ${matches.length ? "ambiguous" : "no measured"} ${packet.action} cell for this packet`);
+  }
+  return matches[0]!;
 }
 
 /** Devnet/mainnet tag-87/88/89/90 producers require a verified capability for this program and packet; localnet stays open. */
@@ -144,7 +169,12 @@ export function assertMimirAbi1Capable(args: Readonly<{ cluster: string; program
   recipes: readonly MimirFusedRecipe[] } & MimirCapabilityPacketV1>): void {
   if (args.cluster === "localnet") return;
   if (!args.capability || args.capability.manifest.programId !== args.programId) mismatch("no verified capability manifest for this program");
-  assertMimirAbi1RecipesCapable(args.capability!, args.recipes, { action: args.action, converterSourceCount: args.converterSourceCount });
+  assertMimirAbi1RecipesCapable(args.capability!, args.recipes, { action: args.action, executionKind: args.executionKind, converterSourceCount: args.converterSourceCount });
+}
+
+/** The detached manifest must name the SDK package the runtime actually bundles: its version and exact tarball SHA-256. */
+export function assertMimirCapabilitySdkPackage(manifest: MimirCapabilityManifestV1, bundled: Readonly<{ version: string; tarballSha256: string }>): void {
+  if (manifest.sdkVersion !== bundled.version || manifest.sdkTarballSha256 !== bundled.tarballSha256.toLowerCase()) mismatch("SDK package");
 }
 
 /**
@@ -171,8 +201,9 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
     const recipes = args.recipes ?? group.abi1Recipes;
     if (args.cluster !== "localnet" && !recipes) mismatch("tag 87/88/89/90 publication requires the exact recipes of its rows");
     const init = instructions.some((ix) => ix.data[0] === MIMIR_INIT_FUSED_COMPOSITE_TAG || ix.data[0] === MIMIR_INIT_FUSED_CLASSIC_TAG);
+    const composite = instructions.some((ix) => ix.data[0] === MIMIR_FUSED_COMPOSITE_TAG || ix.data[0] === MIMIR_INIT_FUSED_COMPOSITE_TAG);
     assertMimirAbi1Capable({ cluster: args.cluster, programId: args.programId, ...(args.capability ? { capability: args.capability } : {}), recipes: recipes ?? [],
-      action: init ? "init" : "publish", converterSourceCount: args.converterSourceCount ?? group.abi1ConverterSourceCount ?? 0 });
+      action: init ? "init" : "publish", executionKind: composite ? "composite" : "classic", converterSourceCount: args.converterSourceCount ?? group.abi1ConverterSourceCount ?? 0 });
   }
   const transaction = await compileMimirBetaTransactionV1({ feePayer: args.payer, recentBlockhash: args.recentBlockhash.blockhash,
     lastValidBlockHeight: args.recentBlockhash.lastValidBlockHeight, instructions,
