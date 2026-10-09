@@ -31,6 +31,8 @@ import {
 } from "./transactionV1.js";
 import {
   prepareMimirBetaClassicRefresh,
+  prepareMimirClassicExecutionAttach,
+  type PrepareMimirClassicExecutionAttachArgs,
   type MimirBetaPreparedClassicRefresh,
   type PrepareMimirBetaClassicRefreshArgs,
 } from "./live.js";
@@ -81,6 +83,7 @@ export interface MimirBetaClient {
   prepareSimpleFeed(args: PrepareSimpleFeedArgs): Promise<MimirBetaPreparedCreation>;
   prepareCompositeFeed(args: PrepareCompositeFeedArgs): Promise<MimirBetaPreparedCreation>;
   prepareClassicRefresh(args: PrepareMimirBetaClassicRefreshArgs): Promise<MimirBetaPreparedClassicRefresh>;
+  prepareClassicExecutionAttach(args: PrepareMimirClassicExecutionAttachArgs): ReturnType<typeof prepareMimirClassicExecutionAttach>;
   inspectFeedOwnership(args: Readonly<{ feed: Address; minContextSlot?: bigint }>): Promise<MimirBetaFeedOwnership>;
   inspectCompositeRevenue(args: Readonly<{ feed: Address; minContextSlot?: bigint }>): Promise<MimirBetaCompositeRevenue>;
   prepareCompositeRevenueClaim(args: Readonly<{ feed: Address; currentOwner: Address; minContextSlot?: bigint }>): Promise<MimirBetaPreparedCompositeRevenueClaim>;
@@ -134,6 +137,7 @@ export function createMimirBetaClient(args: CreateMimirBetaClientArgs): MimirBet
     prepareSimpleFeed: async (input) => { await requireFeature(); return prepareMimirBetaSimpleFeed(dependencies, input); },
     prepareCompositeFeed: async (input) => { await requireFeature(); return prepareMimirBetaCompositeFeed(dependencies, input); },
     prepareClassicRefresh: async (input) => { await requireFeature(); return prepareMimirBetaClassicRefresh(dependencies, input); },
+    prepareClassicExecutionAttach: async (input) => { await requireFeature(); return prepareMimirClassicExecutionAttach(dependencies, input); },
     inspectFeedOwnership: (input) => inspectMimirFeedOwnership({
       feed: input.feed,
       minContextSlot: input.minContextSlot,

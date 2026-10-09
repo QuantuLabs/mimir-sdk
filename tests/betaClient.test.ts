@@ -48,7 +48,7 @@ const identity = createMimir8004IdentityAdapter(deployment);
 const client = createMimirBetaClient({ deployment, rpc, discovery, identity });
 assert.deepEqual(Object.keys(client).sort(), [
   "authenticateCompositeRevenueClaimReceipt", "createCompositeRevenueClaimReceipt", "inspectCompositeRevenue",
-  "inspectFeedOwnership", "listPoolSources", "prepareClassicRefresh", "prepareCompositeFeed", "prepareCompositeRevenueClaim",
+  "inspectFeedOwnership", "listPoolSources", "prepareClassicExecutionAttach", "prepareClassicRefresh", "prepareCompositeFeed", "prepareCompositeRevenueClaim",
   "prepareSimpleFeed", "reconcileCompositeRevenueClaim", "searchSpotPools",
 ]);
 assert.equal(Object.isFrozen(client), true);
@@ -65,6 +65,7 @@ assert.throws(() => createMimirBetaClient({ deployment, rpc, discovery,
 await assert.rejects(() => client.prepareSimpleFeed({} as never));
 await assert.rejects(() => client.prepareCompositeFeed({} as never));
 await assert.rejects(() => client.prepareClassicRefresh({} as never));
+await assert.rejects(() => client.prepareClassicExecutionAttach({} as never));
 assert.equal(featureReads, 1);
 assert.deepEqual(featureConfigs, [{ commitment: "finalized", encoding: "base64" }]);
 let failedFeatureReads = 0;

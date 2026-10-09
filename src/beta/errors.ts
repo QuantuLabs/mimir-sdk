@@ -41,7 +41,9 @@ export type MimirBetaErrorCode =
   | "VARIANT_UNAVAILABLE"
   | "VARIANT_TAKEN"
   | "PUBLICATION_AGE_UNSUPPORTED"
-  | "RENT_THRESHOLD_UNSUPPORTED";
+  | "RENT_THRESHOLD_UNSUPPORTED"
+  | "CLASSIC_EXECUTION_EXISTS"
+  | "CLASSIC_NATIVE_NOT_READY";
 
 export class MimirBetaError extends Error {
   constructor(

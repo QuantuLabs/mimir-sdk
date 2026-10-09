@@ -15,11 +15,12 @@ import { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan, mimirB
 import { decodeMimirBetaRegistryContext } from "./context.js";
 import { mimirBetaEligiblePoolConditions, type MimirBetaEligiblePool, type MimirBetaPoolDiscovery } from "./discovery.js";
 import { MIMIR_COND } from "../liveness.js";
-import { betaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaStalePreparationError } from "./errors.js";
-import { buildMimirFusedClassicInstruction, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress, mimirFusedClassicRequest,
-  type MimirClassicRefreshMode } from "./classicExecution.js";
-import { mimirFusedRowExternals, type MimirFusedDescriptor } from "./compositeExecution.js";
-import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./abi1Release.js";
+import { betaError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaStalePreparationError } from "./errors.js";
+import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress,
+  mimirClassicExecutionLayout, mimirClassicRow, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./classicExecution.js";
+import { mimirFusedRecipeNeedsWarmup, mimirFusedRowExternals, type MimirFusedDescriptor } from "./compositeExecution.js";
+import { assertMimirAbi1Capable, mimirClassicCellSignature, preflightMimirConsumerAdmissionV1, verifyMimirCuEvidenceA2, type MimirAbi1Capability,
+  type MimirConsumerAdmissionInputsV1 } from "./abi1Release.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan,
   decodeMimirBetaLiveRing, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { decodeMimirBetaCaptureRpcAccount, decodeMimirBetaRpcAccount, readMimirBetaAccountCohort, MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA } from "./rpc.js";
@@ -566,7 +567,8 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
 
 type LoadedLiveFeed = Awaited<ReturnType<typeof loadMimirBetaExistingLiveFeed>>;
 
-function classicRowExternals(descriptors: readonly MimirFusedDescriptor[], loaded: LoadedLiveFeed): Address[][] {
+/** @internal Recurring tag-89 external vectors rebuilt from the sealed descriptors. */
+export function classicRowExternals(descriptors: readonly MimirFusedDescriptor[], loaded: Pick<LoadedLiveFeed, "adapterAccounts" | "cpmmPins">): Address[][] {
   return descriptors.map((d, index) => {
     const accounts = loaded.adapterAccounts[index]!;
     const temporal = d.temporalKind === 1 ? { version: 2, sourceProgram: loaded.cpmmPins[0], sourceProgramData: loaded.cpmmPins[1] }
@@ -615,6 +617,165 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
     messageHash: transaction.messageHash } as never));
   return Object.freeze({ schema: "mimir-beta-prepared-classic-refresh", version: 1, mode: args.mode, execution, contextSlot,
     evidenceHash, transaction, simulation });
+}
+
+export type MimirClassicCpmmRecipe = "spot" | "native-bounded" | "quiet";
+
+export interface PrepareMimirClassicExecutionAttachArgs {
+  readonly payer: Address;
+  readonly feedId: Address;
+  /** Exact ordered primary pool set of the existing live classic feed. */
+  readonly pools: readonly MimirBetaEligiblePool[];
+  /** Explicit recipe per primary row: required for a CPMM row, `null` for every other family (existing derivation). */
+  readonly recipes: readonly (MimirClassicCpmmRecipe | null)[];
+  readonly declaredMaxSnapshotAge: number;
+  /** Verified ABI-1 capability; required off localnet. */
+  readonly capability?: MimirAbi1Capability;
+  readonly consumerAdmission?: MimirConsumerAdmissionInputsV1;
+}
+
+export interface MimirClassicNativeReadiness {
+  readonly row: number; readonly observation: Address; readonly ready: boolean;
+  readonly lastUpdate: bigint; readonly ageSecs: bigint; readonly maxEligibleSpanSecs: bigint | null; readonly oldestSpanSecs: bigint;
+}
+
+/** Program-parity CPMM native-history readiness: a non-latest entry with raw span in [134, 1800] s and last update <= 60 s old. */
+export function mimirClassicCpmmNativeReadiness(data: Uint8Array, nowUnix: bigint): Omit<MimirClassicNativeReadiness, "row" | "observation"> {
+  if (data.length !== 4_075) return betaError("ACCOUNT_MALFORMED", "CPMM observation length");
+  const v = new DataView(data.buffer, data.byteOffset, data.length);
+  const latest = v.getUint16(9, true); const ts = (i: number) => v.getBigUint64(43 + 40 * i, true);
+  const lastUpdate = v.getBigUint64(43 + 4_000, true); const created = latest < 100 ? ts(latest) : 0n;
+  if (latest >= 100 || created === 0n || created > lastUpdate || lastUpdate > nowUnix || lastUpdate - created >= 15n) {
+    return betaError("PLAN_STALE", "CPMM observation history is unsound");
+  }
+  let previous = 0n; let oldest = 0n; let maxEligible: bigint | null = null;
+  for (let step = 1; step <= 100; step += 1) {
+    const i = (latest + step) % 100; const t = ts(i);
+    if (t === 0n) {
+      if (previous !== 0n || data.subarray(43 + 40 * i, 83 + 40 * i).some(Boolean)) betaError("PLAN_STALE", "CPMM observation history is unsound");
+      continue;
+    }
+    if (t <= previous || t > lastUpdate) betaError("PLAN_STALE", "CPMM observation history is unsound");
+    if (oldest === 0n) oldest = t;
+    const span = lastUpdate - t;
+    if (i !== latest && span >= 134n && span <= 1_800n && (maxEligible === null || span > maxEligible)) maxEligible = span;
+    previous = t;
+  }
+  const ageSecs = nowUnix - lastUpdate;
+  return { ready: maxEligible !== null && ageSecs <= 60n, lastUpdate, ageSecs, maxEligibleSpanSecs: maxEligible, oldestSpanSecs: lastUpdate - oldest };
+}
+
+/**
+ * Attach a ClassicExecutionV1 to an existing live classic feed in one transaction: `[90 BEGIN, (90 GROW), 90 SEAL, 89]`, with tag 89
+ * publishing `r -> r+1` from the current public snapshot revision (sample-only `r -> r` when a row needs warm-up). Refuses an existing
+ * execution account and a not-ready CPMM native history; never substitutes another recipe.
+ */
+export async function prepareMimirClassicExecutionAttach(dependencies: MimirBetaLiveDependencies & Readonly<{
+  abi1Capability?: MimirAbi1Capability; consumerAdmission?: MimirConsumerAdmissionInputsV1 }>, args: PrepareMimirClassicExecutionAttachArgs,
+  commitment: "confirmed" | "finalized" = "confirmed") {
+  let payer: Address;
+  try { payer = address(args.payer); } catch { return betaError("INVALID_ARGUMENT", "classic attach payer is invalid"); }
+  if (!Array.isArray(args.recipes) || args.recipes.length !== args.pools?.length) betaError("INVALID_ARGUMENT", "classic attach needs one recipe per primary pool");
+  const loaded = await loadMimirBetaExistingLiveFeed(dependencies, args.pools, undefined, true, commitment, undefined, false, args.feedId);
+  const program = dependencies.deployment.mimirProgramId;
+  const [execution] = await deriveMimirClassicExecutionAddress(program, addressBytes(loaded.feedId));
+  const read = await readMimirBetaAccountCohort(dependencies.rpc, [execution, loaded.pdas.snapshot[0], MIMIR_NATIVE_CLOCK_ADDRESS,
+    ...mimirClassicAttachObservations(loaded, args.recipes).map((o) => o.observation)], commitment, loaded.coherentSlot);
+  const built = await mimirClassicExecutionAttachFromState({ loaded, read, program, payer, recipes: args.recipes,
+    declaredMaxSnapshotAge: args.declaredMaxSnapshotAge });
+  const capability = args.capability ?? dependencies.abi1Capability;
+  assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: program, ...(capability ? { capability } : {}),
+    recipes: built.recipes, action: "init", converterSourceCount: 0 });
+  const admissionInputs = args.consumerAdmission ?? dependencies.consumerAdmission ?? {};
+  const cu = await verifyMimirCuEvidenceA2({ ...(capability ? { capability } : {}), action: "init", payer, instructions: built.instructions,
+    evidence: admissionInputs.initializerCu ?? null });
+  const view = { payer, instructions: built.instructions, cu };
+  const consumerAdmission = await preflightMimirConsumerAdmissionV1({ ...admissionInputs, ...(capability ? { capability } : {}),
+    cell: mimirClassicCellSignature(built.descriptors, built.descriptors.length), initializer: view, freshCreation: view });
+  const blockhash = parseBlockhash(await dependencies.rpc.getLatestBlockhash({ commitment }).send());
+  const transaction = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: blockhash.blockhash,
+    lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions: built.instructions });
+  const { recipes: _recipes, ...rest } = built;
+  return Object.freeze({ schema: "mimir-beta-prepared-classic-attach" as const, version: 1 as const, ...rest, transaction, consumerAdmission });
+}
+
+const mimirClassicAttachObservations = (loaded: Pick<LoadedLiveFeed, "adapterAccounts">, recipes: readonly (MimirClassicCpmmRecipe | null)[]) =>
+  recipes.flatMap((r, i) => r === "native-bounded" ? [{ row: i, observation: loaded.adapterAccounts[i]![4]! }] : []);
+
+/** @internal Pure attach build from an authenticated existing-feed closure and one coherent `[execution, snapshot, Clock, ...observations]` read. */
+export async function mimirClassicExecutionAttachFromState(a: Readonly<{
+  loaded: Pick<LoadedLiveFeed, "feedId" | "pdas" | "canonical" | "plan" | "feed" | "pools" | "adapterAccounts" | "sourceStates" | "artifacts" |
+    "generationCluster" | "cpmmPins">;
+  read: Readonly<{ slot: bigint; value: readonly (MimirBetaAccount | null)[] }>; program: Address; payer: Address;
+  recipes: readonly (MimirClassicCpmmRecipe | null)[]; declaredMaxSnapshotAge: number;
+}>) {
+  const { loaded, read, program, payer } = a;
+  if (a.recipes.length !== loaded.pools.length) betaError("INVALID_ARGUMENT", "classic attach needs one recipe per primary pool");
+  loaded.pools.forEach((pool, i) => {
+    const r = a.recipes[i];
+    if (pool.creation.adapterType === 2 ? !["spot", "native-bounded", "quiet"].includes(r as string) : r !== null) {
+      betaError("INVALID_ARGUMENT", `classic attach recipe ${String(r)} is not admitted for row ${i}`, pool.pool);
+    }
+  });
+  if (loaded.plan.minSources > loaded.pools.length) betaError("PLAN_STALE", "classic attach plan quorum exceeds the pool set");
+  const [execution] = await deriveMimirClassicExecutionAddress(program, addressBytes(loaded.feedId));
+  const observations = mimirClassicAttachObservations(loaded, a.recipes);
+  if (read.value[0]) betaError("CLASSIC_EXECUTION_EXISTS", "classic execution already exists; a sealed execution is never resealed", execution);
+  const snapshot = exactProgramAccount(read.value[1], program, 512, "feed snapshot");
+  const clock = read.value[2];
+  if (!clock || clock.owner !== "Sysvar1111111111111111111111111111111111111" || clock.data.length !== 40 ||
+      new DataView(clock.data.buffer, clock.data.byteOffset).getBigUint64(0, true) !== read.slot) {
+    betaError("RPC_CONTEXT_MISMATCH", "classic attach Clock is not authentic");
+  }
+  const nowUnix = new DataView(clock!.data.buffer, clock!.data.byteOffset).getBigInt64(32, true);
+  const readiness: MimirClassicNativeReadiness[] = observations.map((o, j) => {
+    const pool = loaded.pools[o.row]!;
+    const account = exactProgramAccount(read.value[3 + j], pool.programId, 4_075, "CPMM observation");
+    if (!bytesEqual(account.data.subarray(11, 43), addressBytes(pool.pool))) betaError("PLAN_STALE", "CPMM observation identity changed", o.observation);
+    return { ...o, ...mimirClassicCpmmNativeReadiness(account.data, nowUnix) };
+  });
+  const notReady = readiness.find((r) => !r.ready);
+  if (notReady) {
+    throw new MimirClassicNativeNotReadyError(notReady);
+  }
+  const rows = loaded.pools.map((pool, i) => {
+    const state = loaded.sourceStates[i]!; const artifact = loaded.artifacts.artifacts[i]!;
+    const point = state.source.temporalMode === "current-point"; const recipe = a.recipes[i];
+    const accounts = loaded.adapterAccounts[i]!;
+    return mimirClassicRow({ role: "primary", adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion, currentPoint: point,
+      cluster: loaded.generationCluster, accountsBindingVersion: loaded.plan.accountsBindingVersion, sourceConfig: artifact.sourceConfig,
+      feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0],
+      adapterAccounts: recipe === "native-bounded" ? accounts.slice(0, 5) : recipe ? accounts.slice(0, 4) : accounts,
+      ...(recipe === "quiet" ? { temporal: { version: 2, sourceProgram: loaded.cpmmPins[0], sourceProgramData: loaded.cpmmPins[1] } } : {}),
+      witness: { feedId: addressBytes(loaded.feedId), sourceIndex: i, ringVersion: loaded.plan.ringVersion, minSlotGap: point ? 0 : 1,
+        expectedSourceConfigRevision: state.source.sourceConfigRevision, expectedSourceSetRevision: state.source.sourceSetRevision,
+        expectedPlanHash: loaded.plan.planHash, sourceSetSiblings: artifact.sourceRootProof, accountsSiblings: artifact.accountRootProof } });
+  });
+  const layout = mimirClassicExecutionLayout(rows.map(({ recipe }) => recipe), []);
+  const warm = layout.descriptors.some((d, r) => mimirFusedRecipeNeedsWarmup(d) &&
+    (d.moduleLength !== 0 || (loaded.plan.minSources < layout.componentCount && r < layout.componentCount)));
+  const previous = new DataView(snapshot.data.buffer, snapshot.data.byteOffset).getBigUint64(96, true);
+  const next = warm ? previous : previous + 1n;
+  const closure = buildMimirInitFusedClassicClosure({ programId: program, payer, execution, snapshot: loaded.pdas.snapshot[0],
+    feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0], registry: loaded.canonical.registry[0],
+    feedId: addressBytes(loaded.feedId), layout, witnesses: rows.map(({ witness }) => witness), primary: rows });
+  const publish = buildMimirFusedClassicInstruction({ programId: program, snapshot: loaded.pdas.snapshot[0], registry: loaded.canonical.registry[0],
+    execution, layout, primaryExternals: rows.map(({ externals }) => externals), converterExternals: [],
+    request: { feedId: addressBytes(loaded.feedId), declaredMaxSnapshotAge: a.declaredMaxSnapshotAge, previousSnapshotRevision: previous,
+      nextSnapshotRevision: next, componentCount: rows.length, sourceSetRevision: loaded.sourceStates[0]!.source.sourceSetRevision,
+      planHash: loaded.plan.planHash, converterSourceCount: 0, feedConfigRevision: loaded.feed.feedConfigRevision, ringNewestSlots: rows.map(() => 0n) } });
+  return { feedId: loaded.feedId, execution, snapshot: loaded.pdas.snapshot[0], contextSlot: read.slot, clockUnix: nowUnix,
+    mode: warm ? "sample" as const : "publish" as const, previousSnapshotRevision: previous, nextSnapshotRevision: next,
+    recipes: rows.map(({ recipe }) => recipe), descriptors: layout.descriptors, exactLength: layout.exactLength, readiness,
+    instructions: [...closure, publish] };
+}
+
+export class MimirClassicNativeNotReadyError extends MimirBetaError {
+  constructor(readonly readiness: MimirClassicNativeReadiness) {
+    super("CLASSIC_NATIVE_NOT_READY", `row ${readiness.row} CPMM native history not ready (age ${readiness.ageSecs}s, ` +
+      `eligible span ${readiness.maxEligibleSpanSecs ?? "none"}, oldest span ${readiness.oldestSpanSecs}s)`, readiness.observation);
+    this.name = "MimirClassicNativeNotReadyError";
+  }
 }
 
 /** @internal Gather ordered mono/multi preparations into one exact post-account simulation. */
