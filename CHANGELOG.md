@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0-onetx.6
+
+N1410 review fixes (lanes A and B) and A2 rulings R10, R11, R12.
+
+- Strict classic proof binding: `EvidenceV1` rebuilt from the mirror, rings and embedded converter snapshot; context-aware
+  `decodeMimirClassicExecutionAccount` (owner, PDA/bump, active, source set revision, definition digest), now also used by
+  `prepareMimirBetaClassicRefresh`.
+- Legacy tag 60/77/82/83 verifiers, provenance, frontier grammar and encoders removed.
+- Consumer budget contracts bound to the verified deployment capability, with cell domains checked.
+- Classic `S>0`: SOL conversion source in creation and live refresh; ABI-1 capability gate on classic tag 90/89.
+- Classic refresh accepts a warming or zeroed snapshot (mode-4 sample-only before the first publish).
+- AMM-v4 market programs are per cluster; devnet admits the OpenBook devnet programs.
+- Mint oracle resolves `devnet` through the devnet cluster profile.
+- R10: sample-only rows are every primary row then every converter row.
+- R11: a pure-spot primary (`min_sources == N`, spot recipes only) binds snapshot source 1, flags 0, support zero; other sets reject source 1.
+- R12: `MIMIR_CLASSIC_ADMITTED_CONVERTER_RECIPES` (DLMM-native v0); other converter recipes throw `CLASSIC_CONVERTER_UNSUPPORTED` before building.
+- Breaking: `verifyMimirConsumerBudgetContractV1(contract, sha, capability)`; `preflightMimirConsumerAdmissionV1({ capability })`.
+
 ## 0.4.0-onetx.5
 
 Generic consumer admission (Mimir is consumer-agnostic) and A2 rulings R1, R2, R4, R5, R6, R7, R8.
