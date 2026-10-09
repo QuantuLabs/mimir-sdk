@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0-onetx.15
+
+- Composite creation refuses SOL conversion converter rows the scalar converter math cannot consume (e.g. CPMM native)
+  with the typed `CLASSIC_CONVERTER_UNSUPPORTED`, before any instruction is built. DLMM v0 native (E7/E9) and CLMM v0
+  native (E8) converters still build. Existing admitted shapes build byte-identical transactions.
+
 ## 0.4.0-onetx.14
 
 Mainnet candidate; rolls up onetx.12 and onetx.13. Existing shapes build byte-identical transactions.
