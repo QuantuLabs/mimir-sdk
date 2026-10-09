@@ -1859,7 +1859,7 @@ function existingRowSource(loaded: ExistingLiveFeed, index: number, cluster: Mim
 const WSOL_MINT = "So11111111111111111111111111111111111111112" as Address;
 
 /** Rows tag-89 sample-only matures before the first publish. */
-export const mimirClassicSampleOnlyRows = (layout: MimirClassicExecutionLayout) => layout.descriptors.slice(0, layout.componentCount);
+export const mimirClassicSampleOnlyRows = (layout: MimirClassicExecutionLayout) => layout.descriptors;
 
 /** Authenticated rows of the embedded SOL/USDC converter: an existing live classic SOL/non-SOL feed named by its SourceConfig0. */
 async function classicConverterSources(dependencies: CreationDependencies, args: PrepareSimpleFeedArgs, assembly: boolean,

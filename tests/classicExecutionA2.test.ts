@@ -1,3 +1,4 @@
+import { mimirClassicSampleOnlyRows } from "../src/beta/creation.js";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import type { Address } from "@solana/kit";
@@ -389,6 +390,8 @@ const sample = mimirFusedClassicRequest({ state: liveState, snapshotRevision: 11
 assert.deepEqual([publish.previousSnapshotRevision, publish.nextSnapshotRevision, sample.nextSnapshotRevision], [11n, 12n, 11n]);
 assert.deepEqual([publish.feedConfigRevision, publish.sourceSetRevision, hex(publish.planHash), publish.ringNewestSlots],
   [7n, 3n, hex(data.subarray(736 + 196, 736 + 228)), [100n, 101n, 102n, 103n, 104n]]);
+assert.deepEqual(sample.ringNewestSlots, publish.ringNewestSlots, "R10: sample-only heads cover all rows");
+assert.deepEqual(mimirClassicSampleOnlyRows(liveState.layout), liveState.layout.descriptors);
 throws(() => mimirFusedClassicRequest({ state: liveState, snapshotRevision: 10n, mode: "publish", declaredMaxSnapshotAge: 30 }), /proof revision/);
 throws(() => mimirFusedClassicRequest({ state: decodeMimirClassicExecution(image(layout, { status: 0 })), snapshotRevision: 0n, mode: "sample",
   declaredMaxSnapshotAge: 30 }), /not active/);
