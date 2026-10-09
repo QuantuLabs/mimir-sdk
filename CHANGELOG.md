@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0-onetx.12
+
+Explicit mode-3 recipes, per-pool DLMM binding variant, composite recipe hydration. Existing shapes build byte-identical transactions.
+
+- Classic recipes accept the mode-3 arms `cpmm-quiet-interval-v2` (`2/0/3/1/7`), `orca-marker-quiet` (`0/0/3/0/9`),
+  `damm-onlyb-interval-v1` (`7/0/3/2/5`) and `damm-reserve-interval-v3` (`7/0/3/3/5`) for fresh creation, attach and composite rows.
+  An incompatible family/version is refused with `CLASSIC_RECIPE_UNSUPPORTED`; no spot fallback. Clock and the venue
+  Program/ProgramData generation are authenticated in the same cohort; an unready Orca marker publish refuses with `CLASSIC_NATIVE_NOT_READY`.
+- Recurring tag-89 refresh of a sealed Orca marker row emits E9 (Program/ProgramData at 7/8).
+- `withMimirBetaPoolBindingVariant` selects `direct` (default) or `routeable` per DLMM pool; revalidation, evidence hashing and the
+  creation comparison keep it, so classic, converter and composite creation inherit it.
+- Composite creation takes `componentRecipes` and `converterRecipes`: explicit native (existing native-tail loader, readiness against
+  the authentic Clock) and mode-3 rows for existing and inline Classic components; inline Classic assembly keeps the requested recipe.
+
 ## 0.4.0-onetx.11
 
 - Fresh classic native creation refuses before readiness unless its cohort Clock is a non-executable 40-byte Sysvar account
