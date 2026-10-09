@@ -594,7 +594,8 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
 
 type LoadedLiveFeed = Awaited<ReturnType<typeof loadMimirBetaExistingLiveFeed>>;
 
-const nativeTailed = (d: MimirFusedDescriptor) => d.mode === 2 && (d.adapterType === 1 || d.adapterType === 3);
+/** @internal */
+export const nativeTailed = (d: MimirFusedDescriptor) => d.mode === 2 && (d.adapterType === 1 || d.adapterType === 3);
 
 /** @internal Recurring tag-89 external vectors rebuilt from the sealed descriptors. */
 export function classicRowExternals(descriptors: readonly MimirFusedDescriptor[], loaded: Pick<LoadedLiveFeed, "adapterAccounts" | "cpmmPins" | "generationCluster">): Address[][] {
