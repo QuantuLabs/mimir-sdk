@@ -133,9 +133,11 @@ export async function verifyMimirAbi1Capability(args: Readonly<{
 export interface MimirCapabilityPacketV1 { readonly action: MimirCapabilityActionV1; readonly executionKind: MimirExecutionKindV2; readonly converterSourceCount: number }
 
 const HEX32 = /^[0-9a-f]{64}$/;
+const sameMultiset = (a: readonly string[], b: readonly string[]) => mimirSortedJson([...a].sort()) === mimirSortedJson([...b].sort());
 /**
  * Every fused recipe must be cluster-enabled (full tuple, binding variant included); exactly one measured exact-ELF candidate cell for this
- * action must match the execution kind, exact N/S and the complete ordered tuple set, with fixture/output/instruction hashes recorded.
+ * action must match the execution kind, exact N/S, the component-row tuple multiset and the converter-row tuple multiset
+ * (row order is instance-dependent canonical order, so it is not compared), with fixture/output/instruction hashes recorded.
  * Returns the selected cell ID.
  */
 export function assertMimirAbi1RecipesCapable(capability: MimirAbi1Capability, recipes: readonly MimirFusedRecipe[], packet: MimirCapabilityPacketV1): string {
@@ -155,7 +157,8 @@ export function assertMimirAbi1RecipesCapable(capability: MimirAbi1Capability, r
     const cell = capability.cells.get(id);
     return !!cell && lists.every((ids) => ids.includes(id)) && cell.status === "measured" && cell.cuAfter !== null && cell.action === packet.action && cell.executionKind === packet.executionKind &&
       n >= 1 && s >= 0 && cell.primarySourceCount === n && cell.converterSourceCount === s && cell.sourceCount === n + s && cell.converter === s > 0 &&
-      cell.recipeTupleKeys.length === keys.length && cell.recipeTupleKeys.every((k, i) => k === keys[i]) &&
+      cell.recipeTupleKeys.length === keys.length && sameMultiset(cell.recipeTupleKeys.slice(0, n), keys.slice(0, n)) &&
+      sameMultiset(cell.recipeTupleKeys.slice(n), keys.slice(n)) &&
       [cell.fixtureSha256, cell.outputSha256, cell.instructionsSha256].every((h) => HEX32.test(h));
   });
   if (matches.length !== 1) {

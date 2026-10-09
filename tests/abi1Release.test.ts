@@ -153,6 +153,24 @@ await throwsCode(verify(manifest, { expectedManifestSha256: "0".repeat(64) }), /
   assert.equal(assertMimirAbi1RecipesCapable(many, [cpmm, cpmm], { ...init, action: "publish" }), n2.id);
   assert.throws(() => assertMimirAbi1RecipesCapable(many, [cpmm], { ...init, action: "publish" }), /composite N1S0 has no measured publish cell/);
   assert.throws(() => assertMimirAbi1RecipesCapable(many, [cpmm, cpmm, cpmm], { ...init, action: "publish", converterSourceCount: 1 }), /N2S1 has no measured/);
+  // Component rows match as a multiset (canonical order is instance-dependent); converter rows match as a separate multiset.
+  const [kc, kd] = [mimirRecipeTupleKey(cpmm), mimirRecipeTupleKey(dlmm)];
+  const dlmmCap = { ...manifest.recipes[0]!, adapterType: dlmm.adapterType, adapterVersion: dlmm.adapterVersion, mode: dlmm.mode, temporalKind: dlmm.temporalKind,
+    externalWidth: dlmm.externalWidth, bindingWidth: dlmm.bindingWidth, accountsBindingVersion: dlmm.accountsBindingVersion, bindingVariant: Number(kd.split(".v")[1]) };
+  const mixed = (cells: Record<string, unknown>[]) => ({ ...capability, cells: new Map(cells.map((c) => [c.id as string, c])),
+    manifest: { ...manifest, recipes: [{ ...manifest.recipes[0]!, exactElfCells: { publish: cells.map((c) => c.id) } },
+      { ...dlmmCap, exactElfCells: { publish: cells.map((c) => c.id) } }] } }) as unknown as typeof capability;
+  const c3 = { ...n2, id: "mixed-n3", sourceCount: 3, primarySourceCount: 3, recipeTupleKeys: [kc, kd, kc] };
+  const pub = { ...init, action: "publish" } as const;
+  for (const order of [[cpmm, cpmm, dlmm], [dlmm, cpmm, cpmm], [cpmm, dlmm, cpmm]]) assert.equal(assertMimirAbi1RecipesCapable(mixed([c3]), order, pub), "mixed-n3");
+  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([c3]), [cpmm, dlmm, dlmm], pub), /no measured publish/);
+  const conv = { ...c3, id: "mixed-n2s1", primarySourceCount: 2, converterSourceCount: 1, converter: true, recipeTupleKeys: [kc, kc, kd] };
+  const s1 = { ...pub, converterSourceCount: 1 };
+  assert.equal(assertMimirAbi1RecipesCapable(mixed([conv]), [cpmm, cpmm, dlmm], s1), "mixed-n2s1");
+  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([conv]), [cpmm, dlmm, cpmm], s1), /no measured publish/);
+  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([conv]), [dlmm, cpmm, cpmm], s1), /no measured publish/);
+  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([c3, { ...c3, id: "mixed-n3-twin", recipeTupleKeys: [kd, kc, kc] }]), [cpmm, dlmm, cpmm], pub),
+    /ambiguous publish/);
   assertMimirCapabilitySdkPackage(manifest, { version: manifest.sdkVersion, tarballSha256: manifest.sdkTarballSha256 });
   assert.throws(() => assertMimirCapabilitySdkPackage(manifest, { version: "0.0.0", tarballSha256: manifest.sdkTarballSha256 }), /SDK package/);
   assert.throws(() => assertMimirCapabilitySdkPackage(manifest, { version: manifest.sdkVersion, tarballSha256: "1".repeat(64) }), /SDK package/);
