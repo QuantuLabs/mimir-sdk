@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0-onetx.23
+
+- Standalone publication: mainnet requires a successful exact-wire simulation; the capability genesis must be the canonical
+  cluster genesis; only validated tag-87/89 producers are accepted, their wire N/S must match the row metadata and equal
+  revisions gate the sample cell.
+- Staged composite: the first publication writes the execution account and its receipt admits that write; init and publish
+  continuations no longer require activation collateral or one-char allowance.
+- `createMimirBetaClient` forwards `abi1ReleaseRecipeScope`; inline `createClassic.temporalMode` is forwarded whenever defined.
+
 ## 0.4.0-onetx.22
 
 - `prepareMimirStandalonePublication` accepts `mainnet-beta`, gated by the verified capability, exact recipe cells, packet limits
