@@ -44,6 +44,18 @@ const le = (bytes: 2 | 4 | 8, value: number | bigint) => {
 const feedId32 = (id: Uint8Array, what = "feed id") =>
   id instanceof Uint8Array && id.length === 32 && !isZeroBytes(id) ? id : reject(`InvalidInstruction: classic ${what}`);
 
+/** Converter recipes the scalar converter math publishes (R12): DLMM-native v0. */
+export const MIMIR_CLASSIC_ADMITTED_CONVERTER_RECIPES: readonly Readonly<{ adapterType: number; adapterVersion: number; mode: number }>[] =
+  Object.freeze([Object.freeze({ adapterType: 3, adapterVersion: 0, mode: 2 })]);
+
+export function assertMimirClassicConverterAdmitted(converter: readonly Pick<MimirFusedRecipe, "adapterType" | "adapterVersion" | "mode">[]): void {
+  for (const r of converter) {
+    if (!MIMIR_CLASSIC_ADMITTED_CONVERTER_RECIPES.some((a) => a.adapterType === r.adapterType && a.adapterVersion === r.adapterVersion && a.mode === r.mode)) {
+      betaError("CLASSIC_CONVERTER_UNSUPPORTED", `converter recipe (adapter ${r.adapterType} v${r.adapterVersion} mode ${r.mode}) is not consumable by the scalar converter math`);
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // §5 recipes. One admitted table (the P1/A1 family matrix); classic only adds the primary/converter role rule.
 

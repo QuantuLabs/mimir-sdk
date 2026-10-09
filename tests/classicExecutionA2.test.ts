@@ -10,7 +10,7 @@ import {
   decodeMimirClassicExecution, decodeMimirClassicExecutionAccount, decodeMimirClassicPublicationProof, decodeMimirFusedClassicData, deriveMimirClassicExecutionAddress,
   deriveMimirClassicRecipe, encodeMimirClassicPublicationProof, encodeMimirFusedClassicData, mimirClassicDefinitionDigest,
   mimirClassicExecutionImmutableBytes, mimirClassicExecutionLayout, mimirClassicExecutionMutableRegions, mimirClassicMinSources, mimirClassicRefreshMode,
-  mimirConsumerClassicCellMetas, mimirFusedClassicRequest, orderMimirConsumerProducers, verifyMimirClassicDefinitionDigest,
+  mimirConsumerClassicCellMetas, mimirFusedClassicRequest, orderMimirConsumerProducers, assertMimirClassicConverterAdmitted, verifyMimirClassicDefinitionDigest,
   type MimirClassicEvidenceV1, type MimirClassicExecutionLayout,
 } from "../src/beta/classicExecution.js";
 import { encodeMimirFusedDescriptor, mimirAdmittedRecipe } from "../src/beta/compositeExecution.js";
@@ -447,7 +447,12 @@ assert.deepEqual(seen, [1, 192, 4, 192], "only quiet/sampled rows are asked");
   assert.equal(mimirClassicMinSources([dlmmNative, dlmmNative, { ...dlmmNative, adapterVersion: 0 }], 2), 2, "DLMM native N=3,Q=2 admitted");
   throws(() => mimirClassicMinSources([dlmmNative, dlmmNative, cpmm], 2), /CLASSIC_QUORUM_UNSUPPORTED/);
   assert.equal(mimirClassicMinSources([cpmm, cpmm, cpmm]), 3, "CPMM default Q = N (mixed-bounded, not quorum)");
-  throws(() => mimirClassicMinSources([cpmm], 0), /min_sources/); throws(() => mimirClassicMinSources([cpmm], 2), /min_sources/);
+  throws(() => mimirClassicMinSources([cpmm], 0), /min_sources/);
+  assertMimirClassicConverterAdmitted([{ ...dlmmNative, adapterVersion: 0 }, { ...dlmmNative, adapterVersion: 0 }]);
+  for (const r of [nativeCpmm, recipe(R["CPMM quiet"]!, "converter"), recipe(R["AMM-v4 mode4"]!, "converter"), dlmmNative]) {
+    throws(() => assertMimirClassicConverterAdmitted([{ ...dlmmNative, adapterVersion: 0 }, r]), /CLASSIC_CONVERTER_UNSUPPORTED/);
+  }
+  assert.equal(mimirClassicMinSources([cpmm, quiet]), 2, "R12 leaves primary recipes unaffected"); throws(() => mimirClassicMinSources([cpmm], 2), /min_sources/);
 }
 
 // §7 Consumer cell and producer order.
