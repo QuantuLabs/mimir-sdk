@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0-onetx.14
+
+Mainnet candidate; rolls up onetx.12 and onetx.13. Existing shapes build byte-identical transactions.
+
+- Explicit mode-3 recipes, per-pool DLMM `direct`/`routeable` binding, composite recipe hydration,
+  recurring Orca marker refresh with E9, and coherent routeable DLMM `active ± 1` bin arrays (onetx.12).
+- Composite creation with a sample-only mode-4 row expects no root snapshot create and no refresh fee.
+- Classic converter rows admit CLMM v0 native (`1/0/2`, E8) (onetx.13).
+- A staged `classic:ready` expects the bounded snapshot codec for native and interval rows, like the fused path.
+- Exported refresh-group rows (`classicUnit`, `composite`) are rebuilt from the sealed descriptors: native tails,
+  routeable DLMM edges, temporal tails and Orca mode-3 generation pins.
+- The composite refresh reads the Clock as a Sysvar account (owner and 40-byte length checked) instead of a Mimir account.
+
 ## 0.4.0-onetx.13
 
 - Classic converter rows admit CLMM v0 native (`1/0/2`, E8) next to DLMM v0 native E7/E9, matching the program's `converter_admitted`.
