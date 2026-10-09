@@ -271,6 +271,15 @@ const live = programPublish(data, layout, quietMirror, convSnap, 30);
   const pointImage = programPublish(image(pl), pl, snapshot512({ feedId: FEED, revision: 4n, slot: SLOT, validUntil: 4_030n, source: 7, counts: [1, 1, 1, 1], floor: 0n }), null, 30);
   assert.equal(decodeMimirClassicExecution(pointImage).proof!.primary.point, true);
   reject("point source as spot", (d) => { d[1_056 + SN.source] = 4; }, pointImage);
+  // R11: a pure-spot primary publishes atomic-lite (source 1), flags 0, support zero; non-spot sets never do.
+  const spotLayout = mimirClassicExecutionLayout([cpmm, cpmm], []);
+  const spot = (source: number, l = spotLayout) => programPublish(image(l), l, snapshot512({ feedId: FEED, revision: 1n, slot: SLOT, validUntil: 4_030n, source,
+    counts: [l.componentCount, l.componentCount, 1, 1], floor: 1n }), null, 30);
+  const spotProof = decodeMimirClassicExecution(spot(1)).proof!.primary;
+  assert.deepEqual([spotProof.quiet, spotProof.sampled, spotProof.point, spotProof.commonSupport, spotProof.supportStart, spotProof.supportEnd], [false, false, false, false, 0n, 0n]);
+  throws(() => decodeMimirClassicExecution(spot(5)), /proof snapshot source/);
+  throws(() => decodeMimirClassicExecution(spot(1, pl)), /proof snapshot source/);
+  reject("pure-spot support", (d) => { d[E + 7] = 8; d[E + 56] = 1; }, spot(1));
 }
 {
   // R4: a primary with no quiet/sampled row is native-bounded evidence (bit3 only); quiet or sampled bits on it are rejected.

@@ -358,6 +358,8 @@ export function decodeMimirClassicExecution(data: Uint8Array) {
   }
   if (proof && isZeroBytes(data.subarray(C.mirrorOffset, C.rowsOffset))) reject("InvalidClassicExecution: proof without mirror");
   if (proof) assertProofBinding(data, header.feedId, descriptors.slice(0, n), rowOffsets, converterOffset);
+  const pureSpot = data[C.planOffset + PLAN_MIN_SOURCES] === n && descriptors.slice(0, n).every((d) => d.mode === 0 || d.mode === 1 || d.mode === 6);
+  if (proof && (data[C.mirrorOffset + SNAP.source] === 1) !== pureSpot) reject("InvalidClassicExecution: proof snapshot source");
   const row = (r: number) => {
     const o = rowOffsets[r]!;
     return { descriptor: descriptors[r]!, sourceConfigImage: data.subarray(o + ROW.sourceConfig, o + ROW.ring),
