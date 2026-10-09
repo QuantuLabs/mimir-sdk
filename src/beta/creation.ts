@@ -132,6 +132,10 @@ const SPL_ASSOCIATED_TOKEN_PROGRAM_ID = address(canonicalAddress("SPL_ASSOCIATED
 
 
 /** Typed refusal of a staged creation packet that does not fit one Transaction v1, with the roles that limit it. */
+export function mimirClassicSnapshotCodec(nativeTails: readonly unknown[], intervals: readonly unknown[]) {
+  return nativeTails.some(Boolean) || intervals.some(Boolean) ? "bounded-feed-snapshot-v5" as const : "feed-snapshot-v0" as const;
+}
+
 export async function mimirBetaPacketRefusal(stage: MimirBetaPacketRefusalError["stage"], payer: Address,
   instructions: readonly MimirBetaInstruction[], roles: Readonly<Record<string, readonly Address[]>>, error: Error): Promise<MimirBetaPacketRefusalError> {
   const admission = await admitMimirTxV1Packet({ payer, instructions, cu: null, roles });
@@ -1619,7 +1623,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     accountTransition(pdas.twap[0], "create", dependencies.deployment.mimirProgramId, 640, "create awaiting-refresh TWAP sentinel", "feed-twap-sentinel-v0"),
     accountTransition(pdas.snapshot[0], "create", dependencies.deployment.mimirProgramId, 512,
       snapshotReady ? "create first fused classic snapshot" : "create awaiting-refresh snapshot sentinel",
-      snapshotReady ? nativeTails.some(Boolean) || intervals.some(Boolean) ? "bounded-feed-snapshot-v5" : "feed-snapshot-v0" : undefined),
+      snapshotReady ? mimirClassicSnapshotCodec(nativeTails, intervals) : undefined),
     accountTransition(pdas.collateralLock[0], "create", dependencies.deployment.mimirProgramId, 160, "create collateral lock",
       "mimir-exact-layout-v1"),
     assemblyMode !== false
@@ -1778,7 +1782,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     specs = [accountTransition(classic.execution, "create", dependencies.deployment.mimirProgramId, classic.layout.exactLength,
       "create sealed classic execution", "classic-execution-v1"),
       ...sampledWarming ? [] : [accountTransition(pdas.snapshot[0], "write", dependencies.deployment.mimirProgramId, 512,
-        "publish first fused classic snapshot", "feed-snapshot-v0")]];
+        "publish first fused classic snapshot", mimirClassicSnapshotCodec(nativeTails, intervals))]];
     } else betaError("PROGRAM_ABI_MISMATCH", "unknown classic beta step");
     return { instructions, specs, transientAddresses,
       ...(transientAddresses.length ? { rentSpecs: proposalSpecs } : {}),

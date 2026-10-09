@@ -65,3 +65,11 @@ const state = await decodeMimirClassicExecutionAccount({ programId: real.owner, 
 assert.deepEqual([state.componentCount, state.converterSourceCount, state.converter!.sources[0]!.descriptor.mode, state.converter!.sources[0]!.descriptor.externalWidth],
   [1, 1, 2, 7]);
 console.log("classic native creation A2 ok");
+
+// Split classic:ready writes the same snapshot codec as the fused activation: native-bounded/interval rows publish a source-5 snapshot.
+{
+  const { mimirClassicSnapshotCodec } = await import("../src/beta/creation.js");
+  assert.equal(mimirClassicSnapshotCodec([null, null], [null, null]), "feed-snapshot-v0");
+  assert.equal(mimirClassicSnapshotCodec([null, [key(16)]], [null, null]), "bounded-feed-snapshot-v5");
+  assert.equal(mimirClassicSnapshotCodec([null], ["orca-marker-quiet"]), "bounded-feed-snapshot-v5");
+}
