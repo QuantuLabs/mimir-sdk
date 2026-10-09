@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0-onetx.13
+
+- Classic converter rows admit CLMM v0 native (`1/0/2`, E8) next to DLMM v0 native E7/E9, matching the program's `converter_admitted`.
+  Every other converter class still refuses with `CLASSIC_CONVERTER_UNSUPPORTED`. Existing shapes build byte-identical transactions.
+- Composite creation with a sample-only mode-4 row expects no root snapshot create and no refresh fee.
+
 ## 0.4.0-onetx.12
 
 Explicit mode-3 recipes, per-pool DLMM binding variant, composite recipe hydration. Existing shapes build byte-identical transactions.
