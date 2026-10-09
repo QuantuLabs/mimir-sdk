@@ -1,6 +1,8 @@
+import { createMimirBetaClient } from "../src/beta/client.js";
+import { MIMIR_BETA_TRANSACTION_V1_FEATURE, MIMIR_BETA_TRANSACTION_V1_FEATURE_OWNER } from "../src/beta/transactionV1.js";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { classicExecutionImageFromSeal, compositeExecutionImageFromSeal, sealClassicExecution } from "./fixtures/compositeExecutionImage.js";
+import { classicExecutionImageFromSeal, compositeExecutionImageFromSeal, sealClassicExecution, validRingV1 } from "./fixtures/compositeExecutionImage.js";
 import fs from "node:fs";
 import { deriveMimirOneCharAllowancePda } from "../src/beta/oneChar.js";
 import { webcrypto } from "node:crypto";
@@ -1402,7 +1404,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     components[resume.compositeCreateClassicIndex ?? (resume.existingSentinelPools ? 1 : 0)] = { feedId, sourceConfig, quantityX64: 1n, createClassic: { baseMint: pool.baseMint,
       ticker: "CHILD", pool, identity: { ...common.identity, asset: addr(50) }, policy: classicPolicy,
       ...(resume.compositeCreateClassicVariant !== undefined ? { variant: resume.compositeCreateClassicVariant } : {}),
-      ...(resume.compositeCreateClassicTemporalMode ? { temporalMode: resume.compositeCreateClassicTemporalMode } : {}) } };
+      ...(resume.compositeCreateClassicTemporalMode !== undefined ? { temporalMode: resume.compositeCreateClassicTemporalMode } : {}) } };
     if (resume.useFreshClassicConversion) solConversionSourceConfig = sourceConfig;
     if (resume.occupiedCompositeClassic) {
       const existing = await addExistingClassic([pool], { ready: true, variant: resume.compositeCreateClassicVariant ?? 0 });
@@ -1493,7 +1495,21 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     preserveDraftPoolEvidence: resume.preserveDraftPoolEvidence,
     allowCollateralFunding: resume.allowCollateralFunding, estimateFundingCosts: resume.estimateFundingCosts,
     ...(resume.stagedExecution ? { stagedExecution: true } : {}) };
+  for (const receipt of resume.receipts ?? []) {
+    if (receipt.stepId !== "composite:init") continue;
+    const ixs = receipt.reviewedStep.review.instructions.map((ix) => ({ data: fromBase64(ix.dataBase64), accounts: ix.accounts.map((a) => a.address) }));
+    const begin = ixs.find((ix) => ix.data[0] === 88 && ix.data[1] === 0)!;
+    const seal = ixs.find((ix) => ix.data[0] === 88 && ix.data[1] === 2)!;
+    accounts.set(begin.accounts[1]!, { owner: mimirProgramId, executable: false, lamports: 1n,
+      data: compositeExecutionImageFromSeal(seal.data, begin.accounts[2]!, seal.accounts, (key) => accounts.get(key)!.data) });
+  }
   void defaultReconciliationRpc;
+  if (resume.extraDependencies?.viaClient) {
+    const facadeRpc = { ...dependencies.rpc, getAccountInfo: (a: Address, config: never) => a === MIMIR_BETA_TRANSACTION_V1_FEATURE
+      ? pending({ context: { slot: 5 }, value: { owner: MIMIR_BETA_TRANSACTION_V1_FEATURE_OWNER, executable: false,
+        lamports: 1, data: [base64(Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 0, 0)), "base64"] } }) : (dependencies.rpc.getAccountInfo as (a: Address, c: never) => unknown)(a, config) };
+    return createMimirBetaClient({ ...dependencies, ...resume.extraDependencies, rpc: facadeRpc } as never).prepareCompositeFeed(compositeArgs);
+  }
   return prepareMimirBetaCompositeFeed({ ...dependencies, ...resume.extraDependencies } as never, compositeArgs);
 }
 
@@ -2524,11 +2540,22 @@ assert.deepEqual([stagedTx3.plan.draftHash, stagedTx3.next, stagedTx3.reconcilia
   assert.deepEqual(s2.next!.review.expectedWrites.map(({ address, effect, dataLengthAfter }) => [address, effect, dataLengthAfter]),
     [[exec, "create", s1.fusedComposite!.executionLength], [creator, "lamports", null]], "init-only writes: the sealed execution and the payer rent");
   assert.ok(!s2.next!.review.expectedWrites.some(({ proof }) => proof.kind === "spl-token-burn-checked"), "no root burn after the activation");
+  const spent = await creationFixture(1, [creator], "composite", addr(9), { ...args, collateralBalanceRaw: 0n, receipts: [r1],
+    configuredStateReceipt: r1, observations: [observe(r1)] });
+  assert.equal(spent.next!.step.stepId, "composite:init", "continuation needs no repeated activation collateral");
   const r2 = await signedStageReceipt(s2.next!);
-  const s3 = await creationFixture(1, [creator], "composite", addr(9), { ...args, receipts: [r1, r2], configuredStateReceipt: r1, observations: [observe(r1), observe(r2)] });
+  const capture = { addresses: [] as Address[], accounts: [] as Array<{ owner: Address; executable: boolean; lamports: bigint; data: Uint8Array } | null> };
+  await creationFixture(1, [creator], "composite", addr(9), { ...args, receipts: [r1], configuredStateReceipt: r1, observations: [observe(r1)], simulationCapture: capture });
+  const sealed = capture.accounts[capture.addresses.indexOf(exec)]!;
+  const ringWrite = { ...sealed, data: sealed.data.slice() }; ringWrite.data.set(validRingV1(5n), 128 + 1_072);
+  const s3 = await creationFixture(1, [creator], "composite", addr(9), { ...args, receipts: [r1, r2], configuredStateReceipt: r1, observations: [observe(r1), observe(r2)],
+    simulationAccountOverrides: new Map([[exec, ringWrite]]) });
   assert.deepEqual([s3.plan.draftHash, s3.next!.step.stepId, tags(s3)], [s1.plan.draftHash, "composite:publish", ["87"]]);
   assert.ok(s3.next!.review.expectedWrites.some(({ description }) => description === "create ready Composite root snapshot"));
-  assert.ok(!s3.next!.review.expectedWrites.some(({ address }) => address === exec), "publication never recreates the execution");
+  assert.deepEqual(s3.next!.review.expectedWrites.filter(({ address }) => address === exec).map(({ effect }) => effect), ["write"],
+    "the first publication writes, never recreates, the execution");
+  const s3unchanged = await creationFixture(1, [creator], "composite", addr(9), { ...args, receipts: [r1, r2], configuredStateReceipt: r1, observations: [observe(r1), observe(r2)] });
+  assert.equal(s3unchanged.next!.step.stepId, "composite:publish");
   const r3 = await signedStageReceipt(s3.next!);
   const s4 = await creationFixture(1, [creator], "composite", addr(9), { ...args, receipts: [r1, r2, r3], configuredStateReceipt: r1,
     observations: [observe(r1), observe(r2), observe(r3)] });
@@ -2846,4 +2873,23 @@ console.log("beta creation-stage tests passed");
   const refusal = await mimirBetaPacketRefusal("classic:ready", creator, ixs, Object.fromEntries([0, 1, 2, 3, 4].map((i) => [`source${i}`, src(i)])), new Error("too large"));
   assert.ok(refusal instanceof MimirBetaPacketRefusalError && refusal.code === "TRANSACTION_TOO_LARGE" && refusal.stage === "classic:ready");
   assert.deepEqual(refusal.limitingRoles.map((r) => r.keys), [14, 14, 14, 14, 14]); assert.match(refusal.message, /Classic classic:ready .*72 keys/);
+}
+
+// Public facade forwards abi1ReleaseRecipeScope; inline Classic validation sees every defined temporalMode.
+{
+  const sampledArgs = { successfulCompositeActivation: true as const, componentCount: 1 as const,
+    compositeCreateClassicPool: { ...pumpswapV1Prepared.selectedPools![0]!, creation: { ...pumpswapV1Prepared.selectedPools![0]!.creation,
+      token2022Mint: null, adapterVersion: 0, tokenProgramId: addr(14) } },
+    supportedAdapterVersionMasks: [0, 0, 0, 0, 0, 0, 3, 0], occupiedCompositeClassic: true as const };
+  for (const viaClient of [false, true]) {
+    const calls = { blockhash: 0, simulation: 0 };
+    const refused = await creationFixture(1, [creator], "composite", addr(9), { ...sampledArgs, preparationCalls: calls,
+      extraDependencies: { abi1ReleaseRecipeScope: true, viaClient } }).catch((e: unknown) => e);
+    assert.match(String(refused), /RELEASE_SCOPE_UNSUPPORTED/); assert.deepEqual(calls, { blockhash: 0, simulation: 0 });
+  }
+  const emptyInline = await creationFixture(1, [creator], "composite", addr(9), { componentCount: 1, simulatedPointOnlyRing: true,
+    compositeCreateClassicPool: { ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true, creation: { ...pumpswapV1Prepared.selectedPools![0]!.creation,
+      token2022Mint: null, adapterVersion: 0, tokenProgramId: addr(14) } }, allowCollateralFunding: true, collateralAccountMissing: true,
+    supportedAdapterVersionMasks: [0, 0, 0, 0, 0, 0, 3, 0], compositeCreateClassicTemporalMode: "" as never }).catch((e: unknown) => e);
+  assert.ok(emptyInline instanceof MimirBetaError && emptyInline.code === "INVALID_ARGUMENT", String(emptyInline));
 }

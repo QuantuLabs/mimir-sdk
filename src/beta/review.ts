@@ -317,7 +317,7 @@ function validFusedCompositeTail(step: MimirBetaPlanStep, review: MimirBetaCreat
   } catch { return false; }
 }
 
-/** Staged `composite:publish`: exactly one tag 87 that creates the root snapshot, or the post-Seal `0/0` sample-only call; no tag-88 write. */
+/** Staged `composite:publish`: exactly one tag 87 writing its execution rows, creating the root snapshot or as the post-Seal `0/0` sample-only call. */
 function validCompositeFirstPublication(step: MimirBetaPlanStep, review: MimirBetaCreationReviewV1): boolean {
   const writes = compositeCodecWrites(step);
   const execution = writes.filter(({ codec }) => codec === "composite-execution-v1");
@@ -327,8 +327,9 @@ function validCompositeFirstPublication(step: MimirBetaPlanStep, review: MimirBe
   try {
     const publish = review.instructions[0]!; const data = fromBase64(publish.dataBase64);
     if (data[0] !== 87) return false;
-    if (roots.length) return publish.accounts[1]?.address === roots[0]!.address && !execution.length;
-    return execution.length === 1 && isMimirFusedSampleOnlyData(data, 0n) && publish.accounts[8]?.address === execution[0]!.address;
+    if (execution.length !== 1 || publish.accounts[8]?.address !== execution[0]!.address) return false;
+    if (roots.length) return publish.accounts[1]?.address === roots[0]!.address;
+    return isMimirFusedSampleOnlyData(data, 0n);
   } catch { return false; }
 }
 

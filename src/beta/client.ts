@@ -75,6 +75,8 @@ export interface CreateMimirBetaClientArgs {
   readonly abi1Capability?: MimirAbi1Capability;
   /** Consumer budget contract inputs; prepared Composite creations then carry `consumerAdmission`. */
   readonly consumerAdmission?: MimirConsumerAdmissionInputsV1;
+  /** Refuse recipes outside the verified capability's release scope. */
+  readonly abi1ReleaseRecipeScope?: boolean;
 }
 
 export interface MimirBetaClient {
@@ -128,7 +130,8 @@ export function createMimirBetaClient(args: CreateMimirBetaClientArgs): MimirBet
   }
   const dependencies = Object.freeze({ deployment, rpc: args.rpc, discovery: args.discovery, identity: args.identity,
     ...(args.abi1Capability ? { abi1Capability: args.abi1Capability } : {}),
-    ...(args.consumerAdmission ? { consumerAdmission: args.consumerAdmission } : {}) });
+    ...(args.consumerAdmission ? { consumerAdmission: args.consumerAdmission } : {}),
+    ...(args.abi1ReleaseRecipeScope !== undefined ? { abi1ReleaseRecipeScope: args.abi1ReleaseRecipeScope } : {}) });
   let featureProof: Promise<void> | undefined;
   const requireFeature = (): Promise<void> => featureProof ??= proveTransactionV1Feature(args.rpc);
   const client: MimirBetaClient = {

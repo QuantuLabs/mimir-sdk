@@ -2000,7 +2000,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     const assembly = await prepareMimirBetaSimpleFeedInternal(dependencies, { ...(recipe ? { recipes: [recipe] } : {}),
       authority: args.authority, baseMint: create.baseMint, quoteMint: create.pool.quoteMint, ticker: create.ticker,
       pools: [create.pool], identity: create.identity, variant: create.variant ?? 0, feedId: component.feedId,
-      ...(create.temporalMode ? { temporalMode: create.temporalMode } : {}),
+      ...(create.temporalMode !== undefined ? { temporalMode: create.temporalMode } : {}),
       creatorCollateralTokenAccount: args.creatorCollateralTokenAccount, policy: create.policy,
       preserveDraftPoolEvidence: args.preserveDraftPoolEvidence, allowCollateralFunding: args.allowCollateralFunding,
     }, { preserveInputPools: (args.receipts ?? []).length > 0 });
@@ -2313,7 +2313,6 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     if (collateralRequired > U64_MAX - tariff) betaError("INVALID_ARGUMENT", "remaining activation tariffs overflow u64");
     collateralRequired += tariff;
   }
-  if (oneCharRequired > 0) requireOneCharAllowance(context, oneCharRequired);
   // ABI-1 two-transaction launch when the fused packet does not fit: tx 1 identity + tag 81, tx 2 tag-88 closure + first tag 87.
   const tooLarge = (error: unknown) => error instanceof MimirBetaError && error.code === "TRANSACTION_TOO_LARGE";
   const probe = (instructions: readonly MimirBetaInstruction[]) => compileMimirBetaTransactionV1({ feePayer: args.authority,
@@ -2400,6 +2399,8 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
         outerInstructionIndex, description: "burn configured creation collateral with SPL Token BurnChecked" }),
     ];
   const executionStep = step.stepId !== "composite:activate";
+  if (executionStep) collateralRequired = 0n;
+  else if (oneCharRequired > 0) requireOneCharAllowance(context, oneCharRequired);
   if (!executionStep) {
     tickerTransition(context, tickerPda, dependencies);
     assemblies.forEach(({ assembly }) => tickerTransition(context, assembly.tickerPda, dependencies));
@@ -2410,7 +2411,8 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
       "create ready Composite root snapshot", "composite-snapshot-v1")] : []),
     ...(staged && publishes ? [accountTransition(feeVault, "write", program, 160, "credit the composite fee vault")] : [])];
   const initSpecs = executionSpecs.slice(0, 1);
-  const publishSpecs = publishes ? executionSpecs.slice(1)
+  const publishSpecs = publishes ? [accountTransition(execution, "write", program, layout.exactLength, "refresh the composite execution rows", "composite-execution-v1"),
+    ...executionSpecs.slice(1)]
     : [accountTransition(execution, "write", program, layout.exactLength, "record the first composite execution samples", "composite-execution-v1")];
   const classicSpecs = assemblies.flatMap(({ assembly }, unitIndex) => assembly.specs.map((spec): ExpectedTransitionSpec =>
     spec.kind === "spl-token-burn-checked" ? { ...spec, outerInstructionIndex: spec.outerInstructionIndex + unitIndex * 7 } : spec));
