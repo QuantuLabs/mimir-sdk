@@ -6,6 +6,7 @@ import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, d
 import { mimirFusedRecipeBindingVariant } from "../src/beta/compositeExecution.js";
 import { mimirClassicSampleOnlyRows } from "../src/beta/creation.js";
 import { bytesAddress } from "../src/beta/bytes.js";
+import { classicRowExternals } from "../src/beta/live.js";
 
 const key = (n: number) => bytesAddress(Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? n & 255 : i === 1 ? n >> 8 : 9)));
 const PROGRAM = key(1); const PAYER = key(2); const EXECUTION = key(3); const SNAPSHOT = key(4); const FEED = key(5); const PLAN = key(6);
@@ -81,4 +82,22 @@ for (const s of [1, 5]) {
   assert.throws(gate({ recipes: recipes.slice(0, w - 1) }), /no measured/, "wrong shape: row set");
   assert.doesNotThrow(gate({ cluster: "localnet", capability: undefined }), "localnet");
 }
+// R12 mixed converter: CLMM v0 native E8 + DLMM v0 native E7/E9 seal admitted, and recurring refresh slices each row to its sealed width.
+{
+  const conv = (adapterType: number, n: number, i: number) => mimirClassicRow({ role: "converter", adapterType, adapterVersion: 0, currentPoint: false,
+    sourceConfig: key(300 + i), feedConfig: CONV_FEED, sourcingPlan: CONV_PLAN, adapterAccounts: Array.from({ length: n }, (_, j) => key(3000 + i * 20 + j)),
+    witness: witness(convFeedId, i) });
+  const converter = [conv(1, 8, 0), conv(3, 7, 1), conv(3, 9, 2)]; const primary = [row("primary", 0)];
+  assert.deepEqual(converter.map((r) => [r.recipe.adapterType, r.recipe.mode, r.recipe.externalWidth]), [[1, 2, 8], [3, 2, 7], [3, 2, 9]]);
+  const layout = mimirClassicExecutionLayout(primary.map((r) => r.recipe), converter.map((r) => r.recipe));
+  buildMimirInitFusedClassicClosure({ programId: PROGRAM, payer: PAYER, execution: EXECUTION, snapshot: SNAPSHOT, feedConfig: FEED,
+    sourcingPlan: PLAN, registry: REGISTRY, feedId, layout, witnesses: [...primary, ...converter].map((r) => r.witness), primary,
+    converter: { feedConfig: CONV_FEED, sourcingPlan: CONV_PLAN, sources: converter } });
+  const spare = (r: (typeof converter)[number], n: number) => [...r.externals, ...Array.from({ length: n }, (_, j) => key(3900 + j))];
+  const sliced = classicRowExternals(layout.descriptors.slice(1), { adapterAccounts: converter.map((r) => spare(r, 2)), cpmmPins: [key(31), key(32)],
+    generationCluster: "mainnet" } as never);
+  assert.deepEqual(sliced, converter.map((r) => [...r.externals]), "CLMM E8 keeps its observation tail, DLMM E7/E9 keep theirs");
+  assert.throws(() => conv(1, 9, 3), /CLASSIC_CONVERTER_UNSUPPORTED|duration-bearing|adapter/, "CLMM v1-width row is not a v0 native converter");
+}
+
 console.log("classicConverterA2 ok");

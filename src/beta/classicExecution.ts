@@ -44,9 +44,9 @@ const le = (bytes: 2 | 4 | 8, value: number | bigint) => {
 const feedId32 = (id: Uint8Array, what = "feed id") =>
   id instanceof Uint8Array && id.length === 32 && !isZeroBytes(id) ? id : reject(`InvalidInstruction: classic ${what}`);
 
-/** Converter recipes the scalar converter math publishes (R12): DLMM-native v0. */
+/** Converter recipes the scalar converter math publishes (R12): DLMM-native v0 (E7/E9) and CLMM-native v0 (E8). */
 export const MIMIR_CLASSIC_ADMITTED_CONVERTER_RECIPES: readonly Readonly<{ adapterType: number; adapterVersion: number; mode: number }>[] =
-  Object.freeze([Object.freeze({ adapterType: 3, adapterVersion: 0, mode: 2 })]);
+  Object.freeze([Object.freeze({ adapterType: 3, adapterVersion: 0, mode: 2 }), Object.freeze({ adapterType: 1, adapterVersion: 0, mode: 2 })]);
 
 export function assertMimirClassicConverterAdmitted(converter: readonly Pick<MimirFusedRecipe, "adapterType" | "adapterVersion" | "mode">[]): void {
   for (const r of converter) {

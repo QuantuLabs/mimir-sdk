@@ -456,7 +456,10 @@ assert.deepEqual(seen, [1, 192, 4, 192], "only quiet/sampled rows are asked");
   assert.equal(mimirClassicMinSources([cpmm, cpmm, cpmm]), 3, "CPMM default Q = N (mixed-bounded, not quorum)");
   throws(() => mimirClassicMinSources([cpmm], 0), /min_sources/);
   assertMimirClassicConverterAdmitted([{ ...dlmmNative, adapterVersion: 0 }, { ...dlmmNative, adapterVersion: 0 }]);
-  for (const r of [nativeCpmm, recipe(R["CPMM quiet"]!, "converter"), recipe(R["AMM-v4 mode4"]!, "converter"), dlmmNative]) {
+  const clmmNative = recipe(R["CLMM v0 native"]!, "converter");
+  assertMimirClassicConverterAdmitted([clmmNative, recipe(R["DLMM v0 native-visible"]!, "converter"), recipe(R["DLMM v0 native-route"]!, "converter")]);
+  for (const r of [nativeCpmm, recipe(R["CPMM quiet"]!, "converter"), recipe(R["AMM-v4 mode4"]!, "converter"), dlmmNative,
+    recipe(R["CLMM v1 native"]!, "converter"), { ...clmmNative, mode: 0 as const }, { ...clmmNative, mode: 1 as const }]) {
     throws(() => assertMimirClassicConverterAdmitted([{ ...dlmmNative, adapterVersion: 0 }, r]), /CLASSIC_CONVERTER_UNSUPPORTED/);
   }
   assert.equal(mimirClassicMinSources([cpmm, quiet]), 2, "R12 leaves primary recipes unaffected"); throws(() => mimirClassicMinSources([cpmm], 2), /min_sources/);
