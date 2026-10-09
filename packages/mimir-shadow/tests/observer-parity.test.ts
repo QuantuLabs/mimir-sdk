@@ -82,7 +82,7 @@ const TOKEN_PROGRAM = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA
 const TOKEN_2022_PROGRAM = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const SPL_NATIVE_MINT = new PublicKey("So11111111111111111111111111111111111111112");
 const PUMP_NATIVE_MINT_2022 = new PublicKey("9pan9bMn5HatX4EJdBwg9VgCa7Uz5HL8N1m5D3NdXejP");
-const USDC_MINT = new PublicKey("EPjFWdd5AufqSSqeM2qfQzybapC8G4wEGGkZwyTDt1v");
+const USDC_MINT = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
 const [PUMP_GLOBAL_CONFIG] = PublicKey.findProgramAddressSync([Buffer.from("global_config")], PUMP_SWAP_PROGRAM);
 const [PUMP_FEE_CONFIG, PUMP_FEE_CONFIG_BUMP] = PublicKey.findProgramAddressSync(
   [Buffer.from("fee_config"), PUMP_SWAP_PROGRAM.toBuffer()],
@@ -541,6 +541,7 @@ test("PumpSwap current fee allocations select quote classes, mayhem tiers, and c
     assert.equal(observe(pumpObserverFixture({ quoteMint, feeData, globalConfig })).cap.feeRatePpm, 6_000n);
   }
   assert.equal(observe(pumpObserverFixture({ quoteMint: USDC_MINT, feeData, globalConfig })).cap.feeRatePpm, 9_600n);
+  assert.equal(observe(pumpObserverFixture({ quoteMint: new PublicKey("EPjFWdd5AufqSSqeM2qfQzybapC8G4wEGGkZwyTDt1v"), feeData, globalConfig })).cap.feeRatePpm, 6_600n);
   assert.equal(observe(pumpObserverFixture({ quoteMint: new PublicKey(Buffer.alloc(32, 209)), feeData, globalConfig })).cap.feeRatePpm, 6_600n);
   assert.equal(observe(pumpObserverFixture({ quoteMint: new PublicKey(Buffer.alloc(32, 209)), feeData: pumpFeeConfig({ allocationLength: 4_097 }), globalConfig })).cap.feeRatePpm, 1_800n);
   assert.equal(observe(pumpObserverFixture({ quoteMint: USDC_MINT, feeData: pumpFeeConfig({ allocationLength: 4_097 }), globalConfig })).cap.feeRatePpm, 6_000n);
@@ -908,6 +909,26 @@ test("canonical raw graphs reject fixture-owned mask, PDA, allocation, authority
     wrongPda.venue.pool = wrongPda.sourceSet.baseMint;
     assert.throws(() => assertCanonicalFixtureGraph(wrongPda));
   }
+});
+
+test("DAMM v2 activation compares slot mode with Clock slot, timestamp mode with Clock time, and rejects unknown modes", () => {
+  const observable = (type: number, point: (slot: bigint, time: bigint) => bigint) => {
+    const fixture = structuredClone(buildRawFamilyFixture("meteora-damm-v2")) as any;
+    const validated = validateCalculationInput(fixture.sourceSet, fixture.snapshot);
+    const data = validated.reads.get(validated.sources[0]!.sourceAddress)!.info!.data;
+    data.writeBigUInt64LE(point(validated.controls.clockSlot, validated.controls.clockUnixTimestamp), 472);
+    data[480] = type;
+    try {
+      return observeExtractedSource({ reads: validated.reads, source: validated.sources[0]!, baseDecimals: validated.controls.baseDecimals, quoteDecimals: validated.controls.quoteDecimals, clockSlot: Number(validated.controls.clockSlot), unixTimestamp: validated.controls.clockUnixTimestamp }) != null;
+    } catch {
+      return false;
+    }
+  };
+  assert.equal(observable(0, (slot) => slot), true);
+  assert.equal(observable(0, (slot) => slot + 1n), false);
+  assert.equal(observable(1, (_slot, time) => time), true);
+  assert.equal(observable(1, (_slot, time) => time + 1n), false);
+  assert.equal(observable(2, () => 0n), false);
 });
 
 test("raw-sorted DLMM identity preserves reversed economic quote-per-base orientation", () => {

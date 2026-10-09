@@ -29,6 +29,7 @@ export { MIMIR_SHADOW_ENGINE_PROVENANCE, createMimirShadowSourceSet, formatMimir
 
 export const MIMIR_SHADOW_REFRESH_INTERVAL_MS = 30_000 as const;
 export const MIMIR_SHADOW_MAX_WALL_AGE_MS = 90_000 as const;
+const MIMIR_SHADOW_MAX_CLOCK_SKEW_MS = 30_000;
 export const MIMIR_SHADOW_Q64 = 1n << 64n;
 const NATIVE_SOL_MINT = "So11111111111111111111111111111111111111112";
 const U128_MAX = (1n << 128n) - 1n;
@@ -51,6 +52,13 @@ function coreAccount(role: string, address: string, owner: string, lamports: big
     executable,
     data: Array.from(data),
   };
+}
+
+function clockAgeReason(evaluatedAtUnixMs: number, clockUnixTimestamp: bigint): string | null {
+  const clockAge = evaluatedAtUnixMs - Number(clockUnixTimestamp) * 1000;
+  if (clockAge < -MIMIR_SHADOW_MAX_CLOCK_SKEW_MS) return "CLOCK_SKEW_EXCEEDED";
+  if (clockAge > MIMIR_SHADOW_MAX_WALL_AGE_MS) return "CLOCK_AGE_EXCEEDED";
+  return null;
 }
 
 function coreFailureStatus(errorCode: string | null): MimirShadowNonLiveStatus {
@@ -77,6 +85,10 @@ export function calculateMimirShadowPrice(input: Readonly<{
     if (wallAge < 0) throw new Error("WALL_CLOCK_REGRESSION");
     if (wallAge > MIMIR_SHADOW_MAX_WALL_AGE_MS) {
       return nonLive({ status: "stale", reasonCode: "WALL_AGE_EXCEEDED", sourceSet: admittedSet, computedSlot: validated.controls.clockSlot, computedAtUnixMs: Number(validated.controls.clockUnixTimestamp) * 1000 });
+    }
+    const clockReason = clockAgeReason(evaluatedAtUnixMs, validated.controls.clockUnixTimestamp);
+    if (clockReason != null) {
+      return nonLive({ status: "stale", reasonCode: clockReason, sourceSet: admittedSet, computedSlot: validated.controls.clockSlot, computedAtUnixMs: Number(validated.controls.clockUnixTimestamp) * 1000 });
     }
     const observations = validated.sources.flatMap((source) => {
       try {
@@ -252,6 +264,8 @@ export function calculateMimirShadowCompositePrice(input: Readonly<{
         const wallAge = input.evaluatedAtUnixMs - validated.snapshot.context.readAtUnixMs;
         if (wallAge < 0) return compositeNonLive({ status: "stale", reasonCode: "WALL_CLOCK_REGRESSION", composite: admitted, observedComponentCount, computedSlot: validated.controls.clockSlot, computedAtUnixMs: Number(validated.controls.clockUnixTimestamp) * 1000 });
         if (wallAge > MIMIR_SHADOW_MAX_WALL_AGE_MS) return compositeNonLive({ status: "stale", reasonCode: "WALL_AGE_EXCEEDED", composite: admitted, observedComponentCount, computedSlot: validated.controls.clockSlot, computedAtUnixMs: Number(validated.controls.clockUnixTimestamp) * 1000 });
+        const clockReason = clockAgeReason(input.evaluatedAtUnixMs, validated.controls.clockUnixTimestamp);
+        if (clockReason != null) return compositeNonLive({ status: "stale", reasonCode: clockReason, composite: admitted, observedComponentCount, computedSlot: validated.controls.clockSlot, computedAtUnixMs: Number(validated.controls.clockUnixTimestamp) * 1000 });
         const parts = observeExtractedSource({ reads: validated.reads, source, baseDecimals: validated.controls.baseDecimals, quoteDecimals: validated.controls.quoteDecimals, clockSlot: Number(validated.controls.clockSlot), unixTimestamp: validated.controls.clockUnixTimestamp });
         if (parts == null) return compositeNonLive({ status: "quorum-unmet", reasonCode: `COMPOSITE_COMPONENT_UNAVAILABLE:${index}`, composite: admitted, observedComponentCount, computedSlot: validated.controls.clockSlot, computedAtUnixMs: Number(validated.controls.clockUnixTimestamp) * 1000 });
         componentRows.push({ definition, entry, validated, source, parts, usesSolConversion: source.quoteMint !== admitted.quoteMint && source.quoteMint === NATIVE_SOL_MINT });

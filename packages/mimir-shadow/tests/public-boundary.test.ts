@@ -3,7 +3,7 @@ import { Buffer } from "node:buffer";
 import test from "node:test";
 import { PublicKey } from "@solana/web3.js";
 import * as api from "../dist/esm/index.js";
-import { calculateMimirShadowCompositePrice } from "../src/index.js";
+import { calculateMimirShadowCompositePrice, calculateMimirShadowPrice } from "../src/index.js";
 import type { MimirShadowLiveResult, MimirShadowSourceSet, MimirShadowSourceSetInput } from "../src/types.js";
 import { buildRawFamilyFixture } from "./fixtures/raw-family-fixtures.js";
 
@@ -140,6 +140,18 @@ test("Composite cache orchestration is cohort-bound and uses configured sources"
   assert.equal(mismatch.reasonCode, "COMPOSITE_COHORT_MISMATCH");
   const differentClock = structuredClone(right.snapshot); differentClock.accounts.at(-1)!.data[8] ^= 1;
   assert.equal(calculateMimirShadowCompositePrice({ composite, feeds: [{ sourceSet: left.sourceSet, snapshot: left.snapshot }, { sourceSet: right.sourceSet, snapshot: differentClock }], evaluatedAtUnixMs: fixture.expected.unixMs }).reasonCode, "COMPOSITE_COHORT_MISMATCH");
+
+  const later = fixture.expected.unixMs + api.MIMIR_SHADOW_MAX_WALL_AGE_MS + 1_000;
+  const reread = (snapshot: typeof left.snapshot) => ({ ...snapshot, context: { ...snapshot.context, readAtUnixMs: later } });
+  const historical = calculateMimirShadowCompositePrice({ composite, feeds: feeds.map((entry) => ({ sourceSet: entry.sourceSet, snapshot: reread(entry.snapshot) })), evaluatedAtUnixMs: later });
+  assert.equal(historical.status, "stale");
+  assert.match(historical.reasonCode, /CLOCK_AGE_EXCEEDED/);
+  const historicalClassic = calculateMimirShadowPrice({ sourceSet: fixture.sourceSet, snapshot: reread(fixture.snapshot), evaluatedAtUnixMs: later });
+  assert.equal(historicalClassic.status, "stale");
+  assert.equal(historicalClassic.reasonCode, "CLOCK_AGE_EXCEEDED");
+  const futureClock = calculateMimirShadowPrice({ sourceSet: fixture.sourceSet, snapshot: { ...fixture.snapshot, context: { ...fixture.snapshot.context, readAtUnixMs: fixture.expected.unixMs - 60_000 } }, evaluatedAtUnixMs: fixture.expected.unixMs - 60_000 });
+  assert.equal(futureClock.reasonCode, "CLOCK_SKEW_EXCEEDED");
+  assert.equal(calculateMimirShadowPrice({ sourceSet: fixture.sourceSet, snapshot: fixture.snapshot, evaluatedAtUnixMs: fixture.expected.unixMs }).status, "live");
 
   const nativeSolMint = "So11111111111111111111111111111111111111112";
   const nativeFixture = buildRawFamilyFixture("orca-whirlpool", 0, false, nativeSolMint);

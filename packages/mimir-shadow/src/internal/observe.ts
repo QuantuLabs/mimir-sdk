@@ -331,6 +331,7 @@ const METEORA_DAMM_V2_POOL_OFFSET_SQRT_PRICE = 456;
 const METEORA_DAMM_V2_POOL_OFFSET_ACTIVATION_POINT = 472;
 const METEORA_DAMM_V2_POOL_OFFSET_ACTIVATION_TYPE = 480;
 const METEORA_DAMM_V2_POOL_OFFSET_POOL_STATUS = 481;
+const METEORA_DAMM_V2_ACTIVATION_TYPE_SLOT = 0;
 const METEORA_DAMM_V2_ACTIVATION_TYPE_TIMESTAMP = 1;
 const METEORA_DAMM_V2_POOL_STATUS_ENABLED = 0;
 const METEORA_DAMM_V2_FEE_NUMERATOR_DENOMINATOR = 1_000_000_000n;
@@ -351,7 +352,7 @@ const PUMPSWAP_NATIVE_MINT_2022_ID = new PublicKey(
   "9pan9bMn5HatX4EJdBwg9VgCa7Uz5HL8N1m5D3NdXejP",
 );
 const PUMPSWAP_USDC_MINT_ID = new PublicKey(
-  "EPjFWdd5AufqSSqeM2qfQzybapC8G4wEGGkZwyTDt1v",
+  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
 );
 
 const FEED_CONFIG_OFFSET_BASE_DECIMALS = 118;
@@ -3068,6 +3069,7 @@ function observeMeteoraDammV2Source(args: {
   reads: Map<string, AccountRead>;
   source: MimirReplaySourceTopology;
   feedDecimals: FeedDecimals;
+  clockSlot: number;
 }): LiveObservationParts {
   const source = args.source;
   if (source.direction !== MIMIR_SOURCE_DIRECTION_QUOTE_PER_BASE) {
@@ -3088,11 +3090,18 @@ function observeMeteoraDammV2Source(args: {
   if (poolData[METEORA_DAMM_V2_POOL_OFFSET_POOL_STATUS] !== METEORA_DAMM_V2_POOL_STATUS_ENABLED) {
     throw new Error("InvalidStatus");
   }
+  const activationType = poolData[METEORA_DAMM_V2_POOL_OFFSET_ACTIVATION_TYPE]!;
+  const currentActivationPoint =
+    activationType === METEORA_DAMM_V2_ACTIVATION_TYPE_SLOT
+      ? BigInt(args.clockSlot)
+      : activationType === METEORA_DAMM_V2_ACTIVATION_TYPE_TIMESTAMP
+        ? currentUnixTimestamp()
+        : null;
   if (
-    poolData[METEORA_DAMM_V2_POOL_OFFSET_ACTIVATION_TYPE] ===
-    METEORA_DAMM_V2_ACTIVATION_TYPE_TIMESTAMP
+    currentActivationPoint == null ||
+    readU64LE(poolData, METEORA_DAMM_V2_POOL_OFFSET_ACTIVATION_POINT) > currentActivationPoint
   ) {
-    requireOpenTime(readU64LE(poolData, METEORA_DAMM_V2_POOL_OFFSET_ACTIVATION_POINT));
+    throw new Error("InvalidStatus");
   }
   const tokenAIsBase =
     pubkeyAtEquals(poolData, METEORA_DAMM_V2_POOL_OFFSET_TOKEN_A_VAULT, source.baseVault) &&

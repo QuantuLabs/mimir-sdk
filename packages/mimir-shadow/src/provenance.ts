@@ -26,12 +26,12 @@ export const MIMIR_SHADOW_ENGINE_PROVENANCE: MimirShadowEngineProvenance = Objec
   "canonicalArtifactAudit": "PASS_CANONICAL_ARTIFACTS",
   "engineArtifactSha256": [
     "7aacb0b162b88ed47584535655dd7fbde16f01e846feede3c0a3e11e1f54ccac",
-    "ea78e45efd3e3c97675d6c45ef1a4e06a576bedde812a431f48eaff742b41746",
+    "c912a64b6c8670dd945a7b2817bf5f63abd2ec8a6a892bd50906ede7c04ea2aa",
     "af60e4f32c639ea54eaae99b33389d56c6d96b19a1e17ba1a13efe5dc1862990",
     "4a37473c8f8786bd43be3a9b30bde18e9a6e6a267f8b837ddef531841eef8088",
     "a561d7fb3535dfc535fe15335c8a6179f9eea5be25d22752efc67884f6edcf1b",
     "3d9b630dfea1f424d1626421ef31418de35eca309342dc7da7d6dd276912cb5a",
-    "6ed472908ef7475176717ded75d61e767af503e8ac7974b0c6c71c188d5477a0",
+    "f5553e114ba0ad9141733304ed1fbc1c11f22abd1caa4bae33282662a35e0ee3",
     "8d5ada52423d3649aef08e647d970e9580ffa55a9fa09ad3478f516476c37199",
     "d2b5db09ba0b022329adc2f2677287f69ccb7d1f66e2e7623bbcd5e08fa6973c",
     "215ba5fd1fcf8fa6a0f6034113ca9905a68ff56505cefb2ecce223ae2bb0d74f",
@@ -44,5 +44,5 @@ export const MIMIR_SHADOW_ENGINE_PROVENANCE: MimirShadowEngineProvenance = Objec
     "e5084e1cfd98e10a39ab34920385b2572bc3b902f46b48126c7fdd407125bb87",
     "8cc1fd858b2a8562c91abdf7e311adfb136e20b0dcacd7d678d0e821c2f2a6c2"
   ],
-  "engineId": "sha256:351bb7225e7466317ce2e137e2532c64f28623449a8b8b7d7ce2602b6fdb241c"
+  "engineId": "sha256:a26363279621ca08511fae635710f343a71d8c621e7dc6b7130a7c2579f1deed"
 });
