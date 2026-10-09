@@ -31,9 +31,11 @@ function observation(lastUpdate: bigint, spans: readonly bigint[]): Uint8Array {
 const account = (owner: Address, data: Uint8Array) => ({ address: key(0), owner, executable: false, lamports: 1n, data });
 const snapshot = new Uint8Array(512); new DataView(snapshot.buffer).setBigUint64(96, R, true);
 const clock = new Uint8Array(40); new DataView(clock.buffer).setBigUint64(0, 900n, true); new DataView(clock.buffer).setBigInt64(32, NOW, true);
-const read = (obs: Uint8Array | null, execution: Uint8Array | null = null) => ({ slot: 900n, value: [execution && account(PROGRAM, execution),
+const SYSTEM = "11111111111111111111111111111111" as Address;
+type Envelope = { owner: Address; data: Uint8Array; executable?: boolean } | null;
+const read = (obs: Uint8Array | null, execution: Envelope = null) => ({ slot: 900n, value: [execution && { ...account(execution.owner, execution.data), executable: !!execution.executable },
   account(PROGRAM, snapshot), account("Sysvar1111111111111111111111111111111111111" as Address, clock), ...(obs ? [account(CPMM, obs)] : [])] });
-const attach = (recipe: string, obs: Uint8Array | null, execution: Uint8Array | null = null) => mimirClassicExecutionAttachFromState({ loaded,
+const attach = (recipe: string, obs: Uint8Array | null, execution: Envelope = null) => mimirClassicExecutionAttachFromState({ loaded,
   read: read(obs, execution) as never, program: PROGRAM, payer: key(40), recipes: [recipe as never], declaredMaxSnapshotAge: 150 });
 const ready = observation(NOW - 20n, [600n, 300n, 150n, 14n, 0n]);
 const [execution] = await deriveMimirClassicExecutionAddress(PROGRAM, addressBytes(FEED_ID));
@@ -56,8 +58,16 @@ assert.equal(hex(encodeMimirFusedDescriptor(spot.descriptors[0]!)), "01000400000
 assert.deepEqual(spot.instructions[2]!.accounts.slice(3).map((m) => m.address), [B, Q, P, C]);
 
 const rejects = async (p: Promise<unknown>, code: string) => assert.rejects(p, (e: MimirBetaError) => e.code === code);
-await rejects(attach("native-bounded", ready, new Uint8Array(2_776)), "CLASSIC_EXECUTION_EXISTS");
-await rejects(attach("spot", null, new Uint8Array(2_776)), "CLASSIC_EXECUTION_EXISTS");
+await rejects(attach("native-bounded", ready, { owner: PROGRAM, data: new Uint8Array(2_776) }), "CLASSIC_EXECUTION_EXISTS");
+await rejects(attach("spot", null, { owner: PROGRAM, data: new Uint8Array(0) }), "CLASSIC_EXECUTION_EXISTS");
+const prefunded = await attach("native-bounded", ready, { owner: SYSTEM, data: new Uint8Array(0) });
+assert.deepEqual(prefunded.instructions.map((ix) => [...ix.data]), native.instructions.map((ix) => [...ix.data]));
+assert.deepEqual(prefunded.instructions.map((ix) => ix.accounts), native.instructions.map((ix) => ix.accounts));
+for (const envelope of [{ owner: CPMM, data: new Uint8Array(0) }, { owner: SYSTEM, data: new Uint8Array(1) },
+  { owner: SYSTEM, data: new Uint8Array(0), executable: true }]) {
+  await rejects(attach("native-bounded", ready, envelope), "ACCOUNT_MALFORMED");
+}
+await rejects(attach("quiet", ready), "INVALID_ARGUMENT");
 for (const obs of [observation(NOW - 61n, [600n, 0n]), observation(NOW - 5n, [133n, 0n]), observation(NOW - 5n, [1_801n, 0n])]) {
   await assert.rejects(attach("native-bounded", obs), (e: Error) => e instanceof MimirClassicNativeNotReadyError && e.code === "CLASSIC_NATIVE_NOT_READY");
 }

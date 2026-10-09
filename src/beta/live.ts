@@ -619,7 +619,7 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
     evidenceHash, transaction, simulation });
 }
 
-export type MimirClassicCpmmRecipe = "spot" | "native-bounded" | "quiet";
+export type MimirClassicCpmmRecipe = "spot" | "native-bounded";
 
 export interface PrepareMimirClassicExecutionAttachArgs {
   readonly payer: Address;
@@ -705,7 +705,7 @@ const mimirClassicAttachObservations = (loaded: Pick<LoadedLiveFeed, "adapterAcc
 /** @internal Pure attach build from an authenticated existing-feed closure and one coherent `[execution, snapshot, Clock, ...observations]` read. */
 export async function mimirClassicExecutionAttachFromState(a: Readonly<{
   loaded: Pick<LoadedLiveFeed, "feedId" | "pdas" | "canonical" | "plan" | "feed" | "pools" | "adapterAccounts" | "sourceStates" | "artifacts" |
-    "generationCluster" | "cpmmPins">;
+    "generationCluster">;
   read: Readonly<{ slot: bigint; value: readonly (MimirBetaAccount | null)[] }>; program: Address; payer: Address;
   recipes: readonly (MimirClassicCpmmRecipe | null)[]; declaredMaxSnapshotAge: number;
 }>) {
@@ -713,14 +713,18 @@ export async function mimirClassicExecutionAttachFromState(a: Readonly<{
   if (a.recipes.length !== loaded.pools.length) betaError("INVALID_ARGUMENT", "classic attach needs one recipe per primary pool");
   loaded.pools.forEach((pool, i) => {
     const r = a.recipes[i];
-    if (pool.creation.adapterType === 2 ? !["spot", "native-bounded", "quiet"].includes(r as string) : r !== null) {
+    if (pool.creation.adapterType === 2 ? !["spot", "native-bounded"].includes(r as string) : r !== null) {
       betaError("INVALID_ARGUMENT", `classic attach recipe ${String(r)} is not admitted for row ${i}`, pool.pool);
     }
   });
   if (loaded.plan.minSources > loaded.pools.length) betaError("PLAN_STALE", "classic attach plan quorum exceeds the pool set");
   const [execution] = await deriveMimirClassicExecutionAddress(program, addressBytes(loaded.feedId));
   const observations = mimirClassicAttachObservations(loaded, a.recipes);
-  if (read.value[0]) betaError("CLASSIC_EXECUTION_EXISTS", "classic execution already exists; a sealed execution is never resealed", execution);
+  const envelope = read.value[0];
+  if (envelope?.owner === program) betaError("CLASSIC_EXECUTION_EXISTS", "classic execution already exists; a sealed execution is never resealed", execution);
+  if (envelope && (envelope.owner !== "11111111111111111111111111111111" || envelope.executable || envelope.data.length !== 0)) {
+    betaError("ACCOUNT_MALFORMED", "classic execution envelope is not an empty system account", execution);
+  }
   const snapshot = exactProgramAccount(read.value[1], program, 512, "feed snapshot");
   const clock = read.value[2];
   if (!clock || clock.owner !== "Sysvar1111111111111111111111111111111111111" || clock.data.length !== 40 ||
@@ -746,7 +750,6 @@ export async function mimirClassicExecutionAttachFromState(a: Readonly<{
       cluster: loaded.generationCluster, accountsBindingVersion: loaded.plan.accountsBindingVersion, sourceConfig: artifact.sourceConfig,
       feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0],
       adapterAccounts: recipe === "native-bounded" ? accounts.slice(0, 5) : recipe ? accounts.slice(0, 4) : accounts,
-      ...(recipe === "quiet" ? { temporal: { version: 2, sourceProgram: loaded.cpmmPins[0], sourceProgramData: loaded.cpmmPins[1] } } : {}),
       witness: { feedId: addressBytes(loaded.feedId), sourceIndex: i, ringVersion: loaded.plan.ringVersion, minSlotGap: point ? 0 : 1,
         expectedSourceConfigRevision: state.source.sourceConfigRevision, expectedSourceSetRevision: state.source.sourceSetRevision,
         expectedPlanHash: loaded.plan.planHash, sourceSetSiblings: artifact.sourceRootProof, accountsSiblings: artifact.accountRootProof } });
