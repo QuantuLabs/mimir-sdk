@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0-onetx.20
+
+- `createUpsertAdminConfigV1Instruction` takes `authorityRole: "admin" | "upgradeAuthority"` (default `"admin"`). In
+  `"upgradeAuthority"` mode the header's `adminAuthority` need not equal the signer and the canonical ProgramData account
+  (new `findMimirProgramDataAddress`) is appended readonly as account 4.
+- Admin mode checks bounds client-side: refresh fee 0..=1,000,000 lamports, owner share 0..=10,000 bps, creation base
+  > 0, multiple of 10, <= 1e15 raw. Optional `currentAdminConfigHeader` refuses a no-op (`AdminConfigNoOp`); in
+  upgrade-authority mode it also requires a pure rotation (only `adminAuthority` and `configRevision + 1` change,
+  else `InvalidAdminRotation`). Other instruction bytes are unchanged.
+
 ## 0.4.0-onetx.19
 
 - `assertMimirAbi1RecipesCapable` matches a cell's first N recipe tuple keys (component rows) and its last S keys
