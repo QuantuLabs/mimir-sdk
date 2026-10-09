@@ -7,7 +7,7 @@ import { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan, mimirB
   MIMIR_BETA_ORCA_WHIRLPOOLS_CONFIG_MAINNET, type MimirBetaCapturedAccount } from "../src/beta/capture.js";
 import { MIMIR_BETA_CLUSTER_TABLES, MIMIR_BETA_DEVNET_CUSDC_V2, mimirBetaVenueProgram } from "../src/beta/cluster.js";
 import { MIMIR_BETA_MPL_CORE_PROGRAM_ID, MIMIR_BETA_SYSTEM_PROGRAM_ID, validateMimirBetaDeployment } from "../src/beta/deployment.js";
-import { freshAdapterAccounts } from "../src/beta/live.js";
+import { classicRowExternals, freshAdapterAccounts } from "../src/beta/live.js";
 import { mimirSampledSourceAdapters } from "../src/internal/sampledTemporalCore.js";
 import { addressBytes, bytesAddress } from "../src/beta/bytes.js";
 import { isMimirAdmittedFeedCreationCollateralMint, isMimirAdmittedQuoteMint, isMimirClassicFeedQuoteMint, SourceAdapterType,
@@ -188,6 +188,15 @@ for (const [verify, key] of [[verifyCpmmExecutableGeneration, "cpmm"], [verifyOr
   const mainnetOwner = rows.map((row) => row.address !== capture.pool ? row : { ...row, data: row.data.slice() });
   mainnetOwner.find((row) => row.address === capture.pool)!.data.set(addressBytes(MIMIR_BETA_CLUSTER_TABLES["mainnet-beta"].ammV4AdministrativeOwner), 688);
   await assert.rejects(() => decode(mainnetOwner), /AMM-v4 authority mismatch/);
+}
+
+{
+  // Recurring tag-89 externals of a sampled AMM-v4 row carry the deployment cluster's program/ProgramData pins.
+  const row = (cluster: "devnet" | "mainnet") => classicRowExternals([{ adapterType: 4, temporalKind: 4, externalWidth: 9 } as never],
+    { adapterAccounts: [[CLOCK]], cpmmPins: [CLOCK, CLOCK], generationCluster: cluster } as never)[0]!.slice(-2);
+  for (const cluster of ["devnet", "mainnet"] as const) {
+    assert.deepEqual(row(cluster), [mimirSampledSourceAdapters(cluster)[4].program, mimirSampledSourceAdapters(cluster)[4].programData]);
+  }
 }
 
 console.log("devnet cluster tests passed");

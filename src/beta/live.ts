@@ -570,14 +570,14 @@ type LoadedLiveFeed = Awaited<ReturnType<typeof loadMimirBetaExistingLiveFeed>>;
 const nativeTailed = (d: MimirFusedDescriptor) => d.mode === 2 && (d.adapterType === 1 || d.adapterType === 3);
 
 /** @internal Recurring tag-89 external vectors rebuilt from the sealed descriptors. */
-export function classicRowExternals(descriptors: readonly MimirFusedDescriptor[], loaded: Pick<LoadedLiveFeed, "adapterAccounts" | "cpmmPins">): Address[][] {
+export function classicRowExternals(descriptors: readonly MimirFusedDescriptor[], loaded: Pick<LoadedLiveFeed, "adapterAccounts" | "cpmmPins" | "generationCluster">): Address[][] {
   return descriptors.map((d, index) => {
     const accounts = loaded.adapterAccounts[index]!;
     const temporal = d.temporalKind === 1 ? { version: 2, sourceProgram: loaded.cpmmPins[0], sourceProgramData: loaded.cpmmPins[1] }
       : d.temporalKind === 2 || d.temporalKind === 3 ? { version: d.temporalKind === 2 ? 1 : 3, sourceProgram: METEORA_DAMM_V2_PROGRAM,
         sourceProgramData: METEORA_DAMM_V2_PROGRAMDATA } : undefined;
     return [...mimirFusedRowExternals({ adapterType: d.adapterType, adapterAccounts: !temporal && d.temporalKind === 0 ? accounts.slice(0, d.externalWidth) : accounts,
-      ...(temporal ? { temporal } : {}) }).externals];
+      ...(temporal ? { temporal } : {}), cluster: loaded.generationCluster }).externals];
   });
 }
 
