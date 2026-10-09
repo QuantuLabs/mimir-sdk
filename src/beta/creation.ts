@@ -113,7 +113,8 @@ import { decodeMimirBetaCompositeFeeVault } from "./revenue.js";
 import type { MimirBetaAccount, MimirBetaInstruction } from "./types.js";
 import type { MimirBetaEligiblePool, MimirBetaPoolCreationBinding, MimirBetaPoolDiscovery } from "./discovery.js";
 import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
-  MimirClassicNativeNotReadyError, mimirAuthenticClockUnix, type MimirClassicRowRecipe } from "./live.js";
+  MimirClassicNativeNotReadyError, mimirAuthenticClockUnix, type MimirClassicRowRecipe, isMimirClassicIntervalRecipe, mimirClassicIntervalRow,
+  mimirClassicIntervalPins, assertMimirClassicIntervalGeneration, mimirClassicOrcaMarkerReadiness, type MimirClassicIntervalRecipe } from "./live.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
 import { initialMimirSampledReadiness } from "../internal/sampledTemporalCore.js";
 import { mimirCurrentPointAdmitted, type MimirTemporalMode } from "../internal/currentPointCore.js";
@@ -182,7 +183,10 @@ export interface PrepareSimpleFeedArgs extends MimirBetaResumeInput {
   readonly feedId?: Address;
   /** SourceConfig0 of an existing SOL/USDC classic feed embedded as the private converter (`S>0`); SOL-quoted feeds only. */
   readonly solConversionSourceConfig?: Address;
-  /** Per-pool classic recipe: omitted or `null` means `"spot"`; `"native-bounded"` only for CLMM, CPMM and DLMM and requires ready native history. */
+  /**
+   * Per-pool classic recipe: omitted or `null` means `"spot"`; `"native-bounded"` only for CLMM, CPMM and DLMM and requires ready native history;
+   * a mode-3 arm (`"cpmm-quiet-interval-v2"`, `"orca-marker-quiet"`, `"damm-onlyb-interval-v1"`, `"damm-reserve-interval-v3"`) only for its v0 family.
+   */
   readonly recipes?: readonly (MimirClassicRowRecipe | null)[];
 }
 
@@ -219,6 +223,13 @@ export interface PrepareCompositeFeedArgs extends MimirBetaResumeInput {
   readonly identity: MimirBetaIdentityDraft;
   readonly creatorCollateralTokenAccount: Address;
   readonly policy: MimirBetaCompositePolicy;
+  /**
+   * Row recipe per component, index-aligned with `components`: omitted or `null` keeps the source's default row; `"spot"`, `"native-bounded"`
+   * or a mode-3 arm selects that row explicitly, including for a `createClassic` input. Sampled and point rows follow their source.
+   */
+  readonly componentRecipes?: readonly (MimirClassicRowRecipe | null)[];
+  /** Row recipe per SOL-conversion source row, in its SourceConfig order; same meaning as `componentRecipes`. */
+  readonly converterRecipes?: readonly (MimirClassicRowRecipe | null)[];
 }
 
 
@@ -1398,14 +1409,22 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     betaError("VARIANT_TAKEN", "feed variant is already activated", feedId);
   }
   if (args.recipes !== undefined && (!Array.isArray(args.recipes) || args.recipes.length !== args.pools.length ||
-      args.recipes.some((r, i) => r !== null && r !== "spot" && (r !== "native-bounded" || assemblyMode !== false ||
+      args.recipes.some((r, i) => r !== null && r !== "spot" && !isMimirClassicIntervalRecipe(r) && (r !== "native-bounded" ||
         !mimirClassicNativeAdmitted(args.pools[i]!.creation.adapterType))))) {
-    betaError("INVALID_ARGUMENT", "classic recipes must be spot or native-bounded (CLMM, CPMM, DLMM), one per pool");
+    betaError("INVALID_ARGUMENT", "classic recipes must be spot, native-bounded (CLMM, CPMM, DLMM) or a mode-3 arm, one per pool");
   }
+  const cluster = generationCluster(dependencies.deployment.cluster);
+  const intervals = selectedPools.map((pool, i) => {
+    const r = args.recipes?.[i];
+    if (!isMimirClassicIntervalRecipe(r)) return null;
+    mimirClassicIntervalRow({ adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion, adapterAccounts: [], recipe: r, cluster, pool: pool.pool });
+    return r;
+  });
   const nativeTails = await Promise.all(selectedPools.map((pool, i) => args.recipes?.[i] === "native-bounded" ? mimirClassicNativeTail(pool) : null));
   const nativeObservation = (i: number) => selectedPools[i]!.creation.adapterType === 2 ? selectedPools[i]!.creation.observationState! : nativeTails[i]![0]!;
   const [tickerPda] = await deriveMimirBetaTickerPda(dependencies.deployment.mimirProgramId, args.ticker);
-  const staticAddresses = [tickerPda, ...(nativeTails.some(Boolean) ? [MIMIR_NATIVE_CLOCK_ADDRESS] : []),
+  const staticAddresses = [tickerPda, ...(nativeTails.some(Boolean) || intervals.some(Boolean) ? [MIMIR_NATIVE_CLOCK_ADDRESS] : []),
+    ...new Set(intervals.flatMap((r) => r ? mimirClassicIntervalPins(r, cluster) : [])),
     ...nativeTails.flatMap((tail, i) => tail ? [nativeObservation(i)] : []), ...selectedPools.flatMap((pool) => [...pool.creation.staticAccounts.map((account) => account.address),
     ...(pool.creation.observationState ? [pool.creation.observationState] : []),
     ...(pool.creation.adapterType === 0 || pool.creation.adapterType === 1 || pool.creation.adapterType === 3
@@ -1539,15 +1558,20 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       if (!readiness.ready) throw new MimirClassicNativeNotReadyError(readiness);
     }
   }
+  const intervalNowUnix = intervals.some(Boolean)
+    ? mimirAuthenticClockUnix(context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), context.slot, "classic interval Clock is not authentic") : 0n;
+  intervals.forEach((r) => { if (r) assertMimirClassicIntervalGeneration(r, context.captureAccounts, cluster); });
   const rowSources = await Promise.all(sourceArtifacts.artifacts.map(async (artifact, index): Promise<MimirFusedRowSource> => {
     const pool = selectedPools[index]!;
     const tail = nativeTails[index];
     const adapterAccounts = await freshAdapterAccounts(pool, context.captureAccounts, true);
     const point = artifact.source.temporalMode === "current-point";
+    const interval = intervals[index] ? mimirClassicIntervalRow({ adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion,
+      adapterAccounts, recipe: intervals[index]!, cluster, pool: pool.pool }) : null;
     return { adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion, currentPoint: point,
-      cluster: generationCluster(dependencies.deployment.cluster),
+      cluster: generationCluster(dependencies.deployment.cluster), ...interval?.temporal ? { temporal: interval.temporal } : {},
       sourceConfig: artifact.sourceConfig, feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0],
-      adapterAccounts: tail ? [...adapterAccounts, ...tail] : artifact.source.adapterType === 2 ? adapterAccounts.slice(0, 4) : adapterAccounts,
+      adapterAccounts: interval ? interval.adapterAccounts : tail ? [...adapterAccounts, ...tail] : artifact.source.adapterType === 2 ? adapterAccounts.slice(0, 4) : adapterAccounts,
       witness: { feedId: addressBytes(feedId), sourceIndex: artifact.source.sourceIndex, ringVersion: 1, minSlotGap: point ? 0 : 1,
         expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: planHash,
         sourceSetSiblings: artifact.sourceRootProof, accountsSiblings: artifact.accountRootProof } };
@@ -1564,6 +1588,12 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       recipes: [...rows, ...converterRows].map(({ recipe }) => recipe), action: "fresh-creation", executionKind: "classic", converterSourceCount: converterRows.length });
     const [execution] = await deriveMimirClassicExecutionAddress(dependencies.deployment.mimirProgramId, addressBytes(feedId));
     const mode = mimirClassicSampleOnlyRows(layout, minSources).some((row) => mimirFusedRecipeNeedsWarmup(layout.descriptors[row]!)) ? "sample" as const : "publish" as const;
+    if (mode === "publish") intervals.forEach((r, row) => {
+      if (r !== "orca-marker-quiet") return;
+      const marker = mimirClassicOrcaMarkerReadiness({ row, pool: selectedPools[row]!.pool, poolAccount: context.captureAccounts.get(selectedPools[row]!.pool),
+        nowUnix: intervalNowUnix, cluster });
+      if (!marker.ready) throw new MimirClassicNativeNotReadyError(marker);
+    });
     const closure = buildMimirInitFusedClassicClosure({ programId: dependencies.deployment.mimirProgramId, payer: args.authority, execution,
       snapshot: pdas.snapshot[0], feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0], registry: context.registry.address,
       feedId: addressBytes(feedId), layout, witnesses: [...rows, ...converterRows].map(({ witness }) => witness), primary: rows,
@@ -1587,7 +1617,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     accountTransition(pdas.twap[0], "create", dependencies.deployment.mimirProgramId, 640, "create awaiting-refresh TWAP sentinel", "feed-twap-sentinel-v0"),
     accountTransition(pdas.snapshot[0], "create", dependencies.deployment.mimirProgramId, 512,
       snapshotReady ? "create first fused classic snapshot" : "create awaiting-refresh snapshot sentinel",
-      snapshotReady ? nativeTails.some(Boolean) ? "bounded-feed-snapshot-v5" : "feed-snapshot-v0" : undefined),
+      snapshotReady ? nativeTails.some(Boolean) || intervals.some(Boolean) ? "bounded-feed-snapshot-v5" : "feed-snapshot-v0" : undefined),
     accountTransition(pdas.collateralLock[0], "create", dependencies.deployment.mimirProgramId, 160, "create collateral lock",
       "mimir-exact-layout-v1"),
     assemblyMode !== false
@@ -1677,7 +1707,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       admin: { address: context.admin.address, stateHash: context.admin.stateHash, revision: context.admin.configRevision },
       proposalSnapshot: snapshot, feedId, feed: pdas.feed[0], proposal, planHash, configByteHash: await sha256(initBytes), steps: draftSteps,
       ...(variant !== 0 ? { variant } : {}), ...(args.solConversionSourceConfig ? { solConversionSourceConfig: args.solConversionSourceConfig } : {}),
-      ...(nativeTails.some(Boolean) ? { recipes: nativeTails.map((tail) => tail ? "native-bounded" : "spot") } : {}) };
+      ...(nativeTails.some(Boolean) || intervals.some(Boolean)
+        ? { recipes: nativeTails.map((tail, i) => intervals[i] ?? (tail ? "native-bounded" : "spot")) } : {}) };
     return { draftSteps, draft: await createDraftHash(draftPayload) };
   };
   if (assemblyMode === false && pointMode) {
@@ -1919,6 +1950,11 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     if (!component || !component.feedId || !component.sourceConfig || typeof component.quantityX64 !== "bigint") betaError("CREATION_CONTEXT_REQUIRED", "composite component context missing");
     if (component.quantityX64 < 1n || component.quantityX64 > U128_MAX) betaError("INVALID_ARGUMENT", "composite quantity X64 out of range");
   }
+  const recipeOk = (r: unknown) => r === null || r === "spot" || r === "native-bounded" || isMimirClassicIntervalRecipe(r);
+  if (args.componentRecipes !== undefined && (!Array.isArray(args.componentRecipes) || args.componentRecipes.length !== args.components.length ||
+      !args.componentRecipes.every(recipeOk))) betaError("INVALID_ARGUMENT", "composite component recipes must be one valid recipe per component");
+  if (args.converterRecipes !== undefined && (!Array.isArray(args.converterRecipes) || !args.solConversionSourceConfig ||
+      !args.converterRecipes.every(recipeOk))) betaError("INVALID_ARGUMENT", "composite converter recipes need a SOL conversion source and valid recipes");
   args = { ...args, components: args.components.map((component) => component.createClassic ? {
     ...component, createClassic: { ...component.createClassic, ticker: canonicalizeMimirBetaTicker(component.createClassic.ticker) },
   } : component) };
@@ -1945,7 +1981,8 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   const assemblies: Array<{ componentIndex: number; assembly: OnePoolClassicAssembly }> = [];
   for (const { component, componentIndex, create } of missingInputs) {
     if (create.variant !== undefined && typeof create.variant !== "number") betaError("INVALID_ARGUMENT", "inline Classic variant must be numeric");
-    const assembly = await prepareMimirBetaSimpleFeedInternal(dependencies, {
+    const recipe = args.componentRecipes?.[componentIndex] ?? null;
+    const assembly = await prepareMimirBetaSimpleFeedInternal(dependencies, { ...(recipe ? { recipes: [recipe] } : {}),
       authority: args.authority, baseMint: create.baseMint, quoteMint: create.pool.quoteMint, ticker: create.ticker,
       pools: [create.pool], identity: create.identity, variant: create.variant ?? 0, feedId: component.feedId,
       creatorCollateralTokenAccount: args.creatorCollateralTokenAccount, policy: create.policy,
@@ -2071,25 +2108,78 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     return { feed: entry.feed, asset: entry.asset, owner: current.liveOwner };
   }));
   const program = dependencies.deployment.mimirProgramId;
-  const existingRow = (loaded: ExistingLiveFeed, index: number, role: "component" | "converter") => mimirFusedRow({ ...existingRowSource(loaded, index, dependencies.deployment.cluster), role });
-  const assemblyRows = (assembly: OnePoolClassicAssembly, role: "component" | "converter") => assembly.rowSources.map((source) => mimirFusedRow({ ...source, role }));
+  const cluster = generationCluster(dependencies.deployment.cluster);
+  const natives: { row: number; pool: MimirBetaEligiblePool; observation: Address }[] = [];
+  const intervalRecipes = new Set<MimirClassicIntervalRecipe>();
+  const recipeRow = (source: MimirFusedRowSource, role: "component" | "converter", recipe: MimirClassicRowRecipe | null) => {
+    let row;
+    try { row = mimirFusedRow({ ...source, role }); }
+    catch (error) { if (!recipe) throw error; return betaError("CLASSIC_RECIPE_UNSUPPORTED", `${recipe} is not admitted for this ${role} row`, source.sourceConfig); }
+    if (recipe === "native-bounded" ? row.recipe.mode !== 2 : isMimirClassicIntervalRecipe(recipe) && row.recipe.mode !== 3) {
+      betaError("CLASSIC_RECIPE_UNSUPPORTED", `${recipe} is not admitted for this ${role} row`, source.sourceConfig);
+    }
+    return row;
+  };
+  const existingRow = async (loaded: ExistingLiveFeed, index: number, role: "component" | "converter", recipe: MimirClassicRowRecipe | null = null) => {
+    const base = existingRowSource(loaded, index, dependencies.deployment.cluster);
+    if (!recipe) return mimirFusedRow({ ...base, role });
+    const pool = loaded.pools[index]!; const full = loaded.adapterAccounts[index]!;
+    let source = base;
+    if (isMimirClassicIntervalRecipe(recipe)) {
+      const interval = mimirClassicIntervalRow({ adapterType: base.adapterType, adapterVersion: base.adapterVersion, adapterAccounts: full, recipe, cluster, pool: pool.pool });
+      intervalRecipes.add(recipe);
+      source = { ...base, adapterAccounts: interval.adapterAccounts, ...interval.temporal ? { temporal: interval.temporal } : {} };
+    } else if (recipe === "native-bounded") {
+      if (!mimirClassicNativeAdmitted(base.adapterType)) betaError("CLASSIC_RECIPE_UNSUPPORTED", "native-bounded is not admitted for this family", pool.pool);
+      const tail = await mimirClassicNativeTail(pool);
+      natives.push({ row: index, pool, observation: base.adapterType === 2 ? pool.creation.observationState! : tail[0]! });
+      source = { ...base, adapterAccounts: base.adapterType === 2 ? full.slice(0, 5) : [...full, ...tail] };
+    } else if (base.adapterType === 2) source = { ...base, adapterAccounts: full.slice(0, 4) };
+    return recipeRow(source, role, recipe);
+  };
+  const assemblyRows = (assembly: OnePoolClassicAssembly, role: "component" | "converter", recipe: MimirClassicRowRecipe | null = null) =>
+    assembly.rowSources.map((source) => recipe ? recipeRow(source, role, recipe) : mimirFusedRow({ ...source, role }));
+  const recipeOf = (sourceConfig: Address) => args.componentRecipes?.[args.components.findIndex((c) => c.sourceConfig === sourceConfig)] ?? null;
   const componentRows = await Promise.all(canonicalComponents.map(async (component) => {
     const assembly = assemblies.find(({ assembly }) => assembly.sourceConfig === component.sourceConfig)?.assembly;
-    if (assembly) return assemblyRows(assembly, "component")[0]!;
+    if (assembly) return assemblyRows(assembly, "component", recipeOf(component.sourceConfig))[0]!;
     const resolved = resolvedBySource.get(component.sourceConfig) ?? betaError("CREATION_CONTEXT_REQUIRED", "existing component closure missing", component.sourceConfig);
     if (resolved.loaded.feedId !== component.feedId) betaError("ACCOUNT_MALFORMED", "component source config feed binding mismatch", component.sourceConfig);
-    return existingRow(resolved.loaded, decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data).sourceIndex, "component");
+    return existingRow(resolved.loaded, decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data).sourceIndex, "component",
+      recipeOf(component.sourceConfig));
   }));
   const converterRows = !args.solConversionSourceConfig ? [] : await (async () => {
     const assembly = assemblies.find(({ assembly }) => assembly.sourceConfig === args.solConversionSourceConfig)?.assembly;
-    if (assembly) return assemblyRows(assembly, "converter");
+    if (assembly) {
+      const recipe = recipeOf(args.solConversionSourceConfig!);
+      if (args.converterRecipes && args.converterRecipes.some((r) => (r ?? null) !== recipe)) {
+        betaError("CLASSIC_RECIPE_UNSUPPORTED", "an inline SOL conversion feed keeps its component recipe", args.solConversionSourceConfig);
+      }
+      return assemblyRows(assembly, "converter", recipe);
+    }
     const resolved = resolvedBySource.get(args.solConversionSourceConfig!) ??
       betaError("CREATION_CONTEXT_REQUIRED", "SOL conversion source closure missing", args.solConversionSourceConfig);
     if (resolved.loaded.artifacts.artifacts[0]?.sourceConfig !== args.solConversionSourceConfig) {
       betaError("INVALID_ARGUMENT", "SOL conversion source must be the converter feed's SourceConfig0", args.solConversionSourceConfig);
     }
-    return resolved.loaded.sourceStates.map((_, index) => existingRow(resolved.loaded, index, "converter"));
+    if (args.converterRecipes && args.converterRecipes.length !== resolved.loaded.sourceStates.length) {
+      betaError("INVALID_ARGUMENT", "composite converter recipes must be one per SOL conversion source row");
+    }
+    return Promise.all(resolved.loaded.sourceStates.map((_, index) => existingRow(resolved.loaded, index, "converter", args.converterRecipes?.[index] ?? null)));
   })();
+  if (natives.length || intervalRecipes.size) {
+    const reads = uniqueAddresses([MIMIR_NATIVE_CLOCK_ADDRESS, ...natives.flatMap(({ pool, observation }) => [pool.pool, observation]),
+      ...[...intervalRecipes].flatMap((r) => mimirClassicIntervalPins(r, cluster))]);
+    const cohort = await new FinalizedRpcReader(dependencies.rpc).accounts(reads, context.slot);
+    const rows = new Map(reads.map((address, i) => [address, cohort.value[i] ?? null] as const));
+    const nowUnix = mimirAuthenticClockUnix(rows.get(MIMIR_NATIVE_CLOCK_ADDRESS), cohort.slot, "composite native Clock is not authentic");
+    for (const n of natives) {
+      const readiness = mimirClassicNativeRowReadiness({ row: n.row, pool: n.pool, poolAccount: rows.get(n.pool.pool), observation: n.observation,
+        observationAccount: rows.get(n.observation), nowUnix, cluster });
+      if (!readiness.ready) throw new MimirClassicNativeNotReadyError(readiness);
+    }
+    intervalRecipes.forEach((r) => assertMimirClassicIntervalGeneration(r, rows, cluster));
+  }
   const layout = mimirCompositeExecutionLayout(componentRows.map(({ recipe }) => recipe), converterRows.map(({ recipe }) => recipe));
   assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: program, capability: dependencies.abi1Capability,
     recipes: [...componentRows, ...converterRows].map(({ recipe }) => recipe), action: "fresh-creation", executionKind: "composite", converterSourceCount: converterRows.length });

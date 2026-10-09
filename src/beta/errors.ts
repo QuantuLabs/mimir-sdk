@@ -43,7 +43,8 @@ export type MimirBetaErrorCode =
   | "PUBLICATION_AGE_UNSUPPORTED"
   | "RENT_THRESHOLD_UNSUPPORTED"
   | "CLASSIC_EXECUTION_EXISTS"
-  | "CLASSIC_NATIVE_NOT_READY";
+  | "CLASSIC_NATIVE_NOT_READY"
+  | "CLASSIC_RECIPE_UNSUPPORTED";
 
 export class MimirBetaError extends Error {
   constructor(

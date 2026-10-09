@@ -192,8 +192,12 @@ function safeU16(value: number, label: string): void {
   if (!Number.isSafeInteger(value) || value < 0 || value > 0xffff) betaError("INVALID_ARGUMENT", `${label} out of range`);
 }
 
-export function buildMimirBetaPoolCreationBinding(candidate: MimirBetaCaptureCandidate): MimirBetaPoolCreationBinding {
+export function buildMimirBetaPoolCreationBinding(candidate: MimirBetaCaptureCandidate,
+  bindingVariant?: "direct" | "routeable"): MimirBetaPoolCreationBinding {
   const spec = FAMILY[candidate.family];
+  if (bindingVariant !== undefined && !(spec.variants as readonly string[]).includes(bindingVariant)) {
+    betaError("INVALID_ARGUMENT", `${candidate.family} does not support the ${String(bindingVariant)} binding variant`, candidate.pool);
+  }
   const evidence = new Map(candidate.capacityEvidence.map((entry) => [entry.role, entry.address]));
   const roles = (candidate.family === "raydium-clmm" || candidate.family === "meteora-dlmm") && candidate.adapterVersion === 1
     ? [...spec.roles, "token2022-mint" as const]
@@ -207,7 +211,7 @@ export function buildMimirBetaPoolCreationBinding(candidate: MimirBetaCaptureCan
   const creation = snapshotCreationBinding({
     adapterType: spec.adapterType,
     adapterVersion: candidate.adapterVersion,
-    bindingVariant: spec.creationVariant,
+    bindingVariant: bindingVariant ?? spec.creationVariant,
     tokenProgramId: candidate.tokenProgramId,
     token2022Mint: candidate.token2022Mint,
     vaultAuthority: candidate.vaultAuthority,
@@ -222,6 +226,19 @@ export function buildMimirBetaPoolCreationBinding(candidate: MimirBetaCaptureCan
   });
   validateCreation(candidate, creation);
   return creation;
+}
+
+/**
+ * Selects a supported per-pool binding variant (DLMM: `"direct"` default or `"routeable"`). The next revalidation, which every creation
+ * path performs, keeps the variant and re-hashes the pool evidence.
+ */
+export function withMimirBetaPoolBindingVariant(pool: MimirBetaEligiblePool, bindingVariant: "direct" | "routeable"): MimirBetaEligiblePool {
+  const spec = FAMILY[pool.family] ?? betaError("INVALID_ARGUMENT", "pool family is unknown", pool.pool);
+  if (!(spec.variants as readonly string[]).includes(bindingVariant)) {
+    betaError("INVALID_ARGUMENT", `${pool.family} does not support the ${String(bindingVariant)} binding variant`, pool.pool);
+  }
+  if (pool.creation.bindingVariant === bindingVariant) return pool;
+  return Object.freeze({ ...pool, creation: snapshotCreationBinding({ ...pool.creation, bindingVariant }) });
 }
 
 function validateCreation(candidate: MimirBetaCaptureCandidate, creation: MimirBetaPoolCreationBinding): void {
@@ -1023,6 +1040,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
     descriptor: MimirBetaCaptureScanDescriptor;
     plan: MimirBetaCaptureReadPlan;
     boostVault?: Address;
+    bindingVariant?: "direct" | "routeable";
   }>;
 
   type LoaderPlan = Readonly<{
@@ -1191,7 +1209,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
             betaError("POOL_INELIGIBLE", `actual DLMM confidence ${binStep} bps (bin step) exceeds requested maxConfidenceBps ${maxConfidenceBps} bps`, candidate.pool);
           }
         }
-        const creation = buildMimirBetaPoolCreationBinding(candidate);
+        const creation = buildMimirBetaPoolCreationBinding(candidate, entry.bindingVariant);
         return Object.freeze({ candidate, creation, plan });
       } catch (error) {
         if (error instanceof MimirBetaStalePreparationError) throw error;
@@ -1291,6 +1309,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
         addresses: Object.freeze([plan.pool]), nodes: Object.freeze([]),
       })), requestedMinimum);
       const currentEntries = entries.map(({ source, descriptor }, index) => Object.freeze({ source, descriptor,
+        bindingVariant: snapshot.pools[index]!.creation.bindingVariant,
         ...boostVaultOf(descriptor, primaries.accounts.get(snapshot.pools[index]!.pool)!),
         plan: deriveMimirBetaCaptureReadPlan({ descriptor, primary: primaries.accounts.get(snapshot.pools[index]!.pool)!, pair,
           context: { observedSlot: primaries.contextSlot, observedUnixTimestamp: primaries.unixTimestamp } }),

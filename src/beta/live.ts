@@ -30,7 +30,9 @@ import { sourceAdapterSupportsVersion, type MimirBetaAccount, type MimirBetaAdap
 import type { MimirBetaSimulationFacts, MimirBetaUnsignedTransaction } from "./review.js";
 import { decodeFeedConfigHeader, decodeFeedSnapshotHeader, MIMIR_NATIVE_CLOCK_ADDRESS,
   selectMimirDammTemporalVersion, MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE, extractMeteoraDlmmNativeTwapSample, extractRaydiumClmmNativeTwapObservationSample,
-  readRaydiumClmmPoolCurrentTick, MimirNativeTwapUnavailableError, MimirNativeObservationUnavailableError, mimirExecutableGenerationPins, type MimirGenerationCluster } from "../internal/nativeMonoRefreshCore.js";
+  readRaydiumClmmPoolCurrentTick, MimirNativeTwapUnavailableError, MimirNativeObservationUnavailableError, mimirExecutableGenerationPins, type MimirGenerationCluster,
+  mimirOrcaMarkerQuietInterval, mimirOrcaWhirlpoolsConfigAddress, mimirVenueDeploymentUnix, verifyCpmmExecutableGeneration, verifyDammExecutableGeneration,
+  verifyOrcaExecutableGeneration } from "../internal/nativeMonoRefreshCore.js";
 
 const METEORA_DLMM_PROGRAM = address("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
 const METEORA_DLMM_PROGRAMDATA = address("HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu");
@@ -579,7 +581,9 @@ export function classicRowExternals(descriptors: readonly MimirFusedDescriptor[]
     const temporal = d.temporalKind === 1 ? { version: 2, sourceProgram: loaded.cpmmPins[0], sourceProgramData: loaded.cpmmPins[1] }
       : d.temporalKind === 2 || d.temporalKind === 3 ? { version: d.temporalKind === 2 ? 1 : 3, sourceProgram: METEORA_DAMM_V2_PROGRAM,
         sourceProgramData: METEORA_DAMM_V2_PROGRAMDATA } : undefined;
-    return [...mimirFusedRowExternals({ adapterType: d.adapterType, adapterAccounts: !temporal && d.temporalKind === 0 ? accounts.slice(0, d.externalWidth) : accounts,
+    const marker = d.adapterType === 0 && d.mode === 3 ? mimirExecutableGenerationPins(loaded.generationCluster).orca : null;
+    return [...mimirFusedRowExternals({ adapterType: d.adapterType, adapterAccounts: marker ? [...accounts.slice(0, 7), marker[0], marker[1]]
+      : !temporal && d.temporalKind === 0 ? accounts.slice(0, d.externalWidth) : accounts,
       ...(temporal ? { temporal } : {}), cluster: loaded.generationCluster }).externals];
   });
 }
@@ -631,8 +635,59 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
     evidenceHash, transaction, simulation });
 }
 
-export type MimirClassicRowRecipe = "spot" | "native-bounded";
+/** Explicit mode-3 arms: CPMM quiet-v2 `2/0/3/1/7`, Orca marker-quiet `0/0/3/0/9`, DAMM OnlyB-v1 `7/0/3/2/5`, DAMM reserve-v3 `7/0/3/3/5`. */
+export type MimirClassicIntervalRecipe = "cpmm-quiet-interval-v2" | "orca-marker-quiet" | "damm-onlyb-interval-v1" | "damm-reserve-interval-v3";
+export type MimirClassicRowRecipe = "spot" | "native-bounded" | MimirClassicIntervalRecipe;
 export type MimirClassicCpmmRecipe = MimirClassicRowRecipe;
+
+const INTERVAL_FAMILY: Readonly<Record<MimirClassicIntervalRecipe, number>> = {
+  "cpmm-quiet-interval-v2": 2, "orca-marker-quiet": 0, "damm-onlyb-interval-v1": 7, "damm-reserve-interval-v3": 7 };
+
+export const isMimirClassicIntervalRecipe = (recipe: unknown): recipe is MimirClassicIntervalRecipe =>
+  typeof recipe === "string" && Object.hasOwn(INTERVAL_FAMILY, recipe);
+
+/** Mode-3 row vector from the base adapter vector (CPMM `B,Q,P,C,Observation`): CPMM/DAMM embed their temporal module, Orca appends Program/ProgramData. */
+export function mimirClassicIntervalRow(a: Readonly<{ adapterType: number; adapterVersion: number; adapterAccounts: readonly Address[];
+  recipe: MimirClassicIntervalRecipe; cluster: MimirGenerationCluster; pool?: Address }>): Readonly<{ adapterAccounts: readonly Address[];
+  temporal?: Readonly<{ version: number; sourceProgram: Address; sourceProgramData: Address }> }> {
+  if (INTERVAL_FAMILY[a.recipe] !== a.adapterType || a.adapterVersion !== 0) {
+    return betaError("CLASSIC_RECIPE_UNSUPPORTED", `${a.recipe} is not admitted for adapter ${a.adapterType} v${a.adapterVersion}`, a.pool);
+  }
+  const pins = mimirExecutableGenerationPins(a.cluster);
+  if (a.recipe === "orca-marker-quiet") return { adapterAccounts: [...a.adapterAccounts.slice(0, 7), pins.orca[0], pins.orca[1]] };
+  const [sourceProgram, sourceProgramData] = a.adapterType === 2 ? pins.cpmm : pins.damm;
+  return { adapterAccounts: a.adapterAccounts.slice(0, a.adapterType === 2 ? 5 : 3), temporal: { sourceProgram, sourceProgramData,
+    version: a.recipe === "cpmm-quiet-interval-v2" ? 2 : a.recipe === "damm-onlyb-interval-v1" ? 1 : 3 } };
+}
+
+/** Program/ProgramData generation pins a mode-3 row reads. */
+export function mimirClassicIntervalPins(recipe: MimirClassicIntervalRecipe, cluster: MimirGenerationCluster): readonly [Address, Address] {
+  const pins = mimirExecutableGenerationPins(cluster);
+  const [program, programData] = recipe === "orca-marker-quiet" ? pins.orca : recipe === "cpmm-quiet-interval-v2" ? pins.cpmm : pins.damm;
+  return [program, programData];
+}
+
+/** Authenticates the executable generation of a mode-3 row's venue from one coherent read. */
+export function assertMimirClassicIntervalGeneration(recipe: MimirClassicIntervalRecipe, rows: ReadonlyMap<Address, MimirBetaAccount | null>,
+  cluster: MimirGenerationCluster): void {
+  const [p, d] = mimirClassicIntervalPins(recipe, cluster);
+  const program = rows.get(p); const programData = rows.get(d);
+  const verify = recipe === "orca-marker-quiet" ? verifyOrcaExecutableGeneration : recipe === "cpmm-quiet-interval-v2" ? verifyCpmmExecutableGeneration
+    : verifyDammExecutableGeneration;
+  if (!program || !programData || !verify(program, programData, cluster)) betaError("PLAN_STALE", `${recipe} venue executable generation changed`, p);
+}
+
+/** Orca marker-quiet readiness at chain `nowUnix`: the marker interval must have matured before a publish. */
+export function mimirClassicOrcaMarkerReadiness(a: Readonly<{ row: number; pool: Address; poolAccount: MimirBetaAccount | null | undefined;
+  nowUnix: bigint; cluster: MimirGenerationCluster }>): MimirClassicNativeReadiness {
+  const data = a.poolAccount?.data ?? betaError("CREATION_CONTEXT_REQUIRED", "Orca pool account missing", a.pool);
+  let interval;
+  try { interval = mimirOrcaMarkerQuietInterval(data, addressBytes(mimirOrcaWhirlpoolsConfigAddress(a.cluster)), a.nowUnix, mimirVenueDeploymentUnix(a.cluster).orca); }
+  catch { return betaError("PLAN_STALE", "Orca marker state is unsound", a.pool); }
+  const span = a.nowUnix - interval.startUnixTs;
+  return { row: a.row, observation: a.pool, ready: interval.ready, lastUpdate: interval.markerUnixTs, ageSecs: a.nowUnix - interval.markerUnixTs,
+    maxEligibleSpanSecs: interval.ready ? span : null, oldestSpanSecs: span < 0n ? 0n : span };
+}
 
 /** Families with an admitted classic native-bounded arm: CLMM (1), CPMM (2), DLMM (3). */
 export const mimirClassicNativeAdmitted = (adapterType: number) => adapterType === 1 || adapterType === 2 || adapterType === 3;
@@ -742,7 +797,8 @@ export async function prepareMimirClassicExecutionAttach(dependencies: MimirBeta
   const program = dependencies.deployment.mimirProgramId;
   const [execution] = await deriveMimirClassicExecutionAddress(program, addressBytes(loaded.feedId));
   const read = await readMimirBetaAccountCohort(dependencies.rpc, [execution, loaded.pdas.snapshot[0], MIMIR_NATIVE_CLOCK_ADDRESS,
-    ...mimirClassicAttachObservations(loaded, args.recipes).map((o) => o.observation)], commitment, loaded.coherentSlot);
+    ...mimirClassicAttachObservations(loaded, args.recipes).map((o) => o.observation), ...mimirClassicAttachIntervalReads(loaded, args.recipes)],
+  commitment, loaded.coherentSlot);
   const built = await mimirClassicExecutionAttachFromState({ loaded, read, program, payer, recipes: args.recipes,
     declaredMaxSnapshotAge: args.declaredMaxSnapshotAge });
   const capability = args.capability ?? dependencies.abi1Capability;
@@ -764,6 +820,10 @@ export async function prepareMimirClassicExecutionAttach(dependencies: MimirBeta
 const mimirClassicAttachObservations = (loaded: Pick<LoadedLiveFeed, "adapterAccounts">, recipes: readonly (MimirClassicCpmmRecipe | null)[]) =>
   recipes.flatMap((r, i) => r === "native-bounded" ? [{ row: i, observation: loaded.adapterAccounts[i]![4]! }] : []);
 
+const mimirClassicAttachIntervalReads = (loaded: Pick<LoadedLiveFeed, "pools" | "generationCluster">, recipes: readonly (MimirClassicCpmmRecipe | null)[]) =>
+  [...new Set(recipes.flatMap((r, i) => isMimirClassicIntervalRecipe(r)
+    ? [...mimirClassicIntervalPins(r, loaded.generationCluster), ...(r === "orca-marker-quiet" ? [loaded.pools[i]!.pool] : [])] : []))];
+
 /** @internal Pure attach build from an authenticated existing-feed closure and one coherent `[execution, snapshot, Clock, ...observations]` read. */
 export async function mimirClassicExecutionAttachFromState(a: Readonly<{
   loaded: Pick<LoadedLiveFeed, "feedId" | "pdas" | "canonical" | "plan" | "feed" | "pools" | "adapterAccounts" | "sourceStates" | "artifacts" |
@@ -775,7 +835,8 @@ export async function mimirClassicExecutionAttachFromState(a: Readonly<{
   if (a.recipes.length !== loaded.pools.length) betaError("INVALID_ARGUMENT", "classic attach needs one recipe per primary pool");
   loaded.pools.forEach((pool, i) => {
     const r = a.recipes[i];
-    if (pool.creation.adapterType === 2 ? !["spot", "native-bounded"].includes(r as string) : r !== null) {
+    if (isMimirClassicIntervalRecipe(r) ? INTERVAL_FAMILY[r] !== pool.creation.adapterType || pool.creation.adapterVersion !== 0
+      : pool.creation.adapterType === 2 ? !["spot", "native-bounded"].includes(r as string) : r !== null) {
       betaError("INVALID_ARGUMENT", `classic attach recipe ${String(r)} is not admitted for row ${i}`, pool.pool);
     }
   });
@@ -804,14 +865,18 @@ export async function mimirClassicExecutionAttachFromState(a: Readonly<{
   if (notReady) {
     throw new MimirClassicNativeNotReadyError(notReady);
   }
+  const intervalRows = new Map(mimirClassicAttachIntervalReads(loaded, a.recipes).map((address, j) => [address, read.value[3 + observations.length + j] ?? null] as const));
+  a.recipes.forEach((r) => { if (isMimirClassicIntervalRecipe(r)) assertMimirClassicIntervalGeneration(r, intervalRows, loaded.generationCluster); });
   const rows = loaded.pools.map((pool, i) => {
     const state = loaded.sourceStates[i]!; const artifact = loaded.artifacts.artifacts[i]!;
     const point = state.source.temporalMode === "current-point"; const recipe = a.recipes[i];
     const accounts = loaded.adapterAccounts[i]!;
+    const interval = isMimirClassicIntervalRecipe(recipe) ? mimirClassicIntervalRow({ adapterType: pool.creation.adapterType,
+      adapterVersion: pool.creation.adapterVersion, adapterAccounts: accounts, recipe, cluster: loaded.generationCluster, pool: pool.pool }) : null;
     return mimirClassicRow({ role: "primary", adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion, currentPoint: point,
       cluster: loaded.generationCluster, accountsBindingVersion: loaded.plan.accountsBindingVersion, sourceConfig: artifact.sourceConfig,
-      feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0],
-      adapterAccounts: recipe === "native-bounded" ? accounts.slice(0, 5) : recipe ? accounts.slice(0, 4) : accounts,
+      feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0], ...interval?.temporal ? { temporal: interval.temporal } : {},
+      adapterAccounts: interval ? interval.adapterAccounts : recipe === "native-bounded" ? accounts.slice(0, 5) : recipe ? accounts.slice(0, 4) : accounts,
       witness: { feedId: addressBytes(loaded.feedId), sourceIndex: i, ringVersion: loaded.plan.ringVersion, minSlotGap: point ? 0 : 1,
         expectedSourceConfigRevision: state.source.sourceConfigRevision, expectedSourceSetRevision: state.source.sourceSetRevision,
         expectedPlanHash: loaded.plan.planHash, sourceSetSiblings: artifact.sourceRootProof, accountsSiblings: artifact.accountRootProof } });
@@ -819,6 +884,12 @@ export async function mimirClassicExecutionAttachFromState(a: Readonly<{
   const layout = mimirClassicExecutionLayout(rows.map(({ recipe }) => recipe), []);
   const warm = layout.descriptors.some((d, r) => mimirFusedRecipeNeedsWarmup(d) &&
     (d.moduleLength !== 0 || (loaded.plan.minSources < layout.componentCount && r < layout.componentCount)));
+  if (!warm) a.recipes.forEach((r, row) => {
+    if (r !== "orca-marker-quiet") return;
+    const marker = mimirClassicOrcaMarkerReadiness({ row, pool: loaded.pools[row]!.pool, poolAccount: intervalRows.get(loaded.pools[row]!.pool),
+      nowUnix, cluster: loaded.generationCluster });
+    if (!marker.ready) throw new MimirClassicNativeNotReadyError(marker);
+  });
   const previous = new DataView(snapshot.data.buffer, snapshot.data.byteOffset).getBigUint64(96, true);
   const next = warm ? previous : previous + 1n;
   const closure = buildMimirInitFusedClassicClosure({ programId: program, payer, execution, snapshot: loaded.pdas.snapshot[0],
