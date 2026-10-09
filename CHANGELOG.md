@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.11
+
+- Fresh classic native creation refuses before readiness unless its cohort Clock is a non-executable 40-byte Sysvar account
+  whose slot equals the cohort slot and whose timestamp is nonnegative (shared with refresh).
+
 ## 0.4.0-onetx.10
 
 - Recurring classic tag-89 externals of sampled AMM-v4/PumpSwap rows use the deployment cluster's program/ProgramData pins
