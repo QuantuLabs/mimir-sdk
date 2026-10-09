@@ -135,3 +135,49 @@ assert.throws(
   /InvalidAuthorityRole/,
 );
 console.log("adminConfigUpgradeAuthority ok");
+
+const uaCreate = (edit: (data: Buffer) => void, cluster?: "mainnet" | "devnet" | "localnet") =>
+  createUpsertAdminConfigV1Instruction({
+    payer, authority: upgradeAuthority, adminConfig, authorityRole: "upgradeAuthority", cluster,
+    adminConfigHeader: header((d) => { d.writeBigUInt64LE(1n, ADMIN_CONFIG_OFFSETS.configRevision); edit(d); }),
+  });
+for (const bad of [
+  (d: Buffer) => d.writeBigUInt64LE(1_000_001n, ADMIN_CONFIG_OFFSETS.compositeRefreshFeeLamports),
+  (d: Buffer) => d.writeBigUInt64LE(15n, ADMIN_CONFIG_OFFSETS.collateralAmountRaw),
+  (d: Buffer) => d.writeBigUInt64LE(1_000_000_000_000_010n, ADMIN_CONFIG_OFFSETS.collateralAmountRaw),
+]) {
+  assert.throws(() => uaCreate(bad), /InvalidAdminConfig/);
+  assert.throws(() => uaCreate(bad, "devnet"), /InvalidAdminConfig/);
+  assert.doesNotThrow(() => uaCreate(bad, "localnet"));
+}
+assert.doesNotThrow(() => uaCreate((d) => {
+  d.writeBigUInt64LE(1_000_000n, ADMIN_CONFIG_OFFSETS.compositeRefreshFeeLamports);
+  d.writeBigUInt64LE(1_000_000_000_000_000n, ADMIN_CONFIG_OFFSETS.collateralAmountRaw);
+}));
+
+const disabledCollateral = header((d) => {
+  d[ADMIN_CONFIG_OFFSETS.collateralRequired] = 0;
+  d.writeBigUInt64LE(0n, ADMIN_CONFIG_OFFSETS.collateralAmountRaw);
+});
+assert.doesNotThrow(() => createUpsertAdminConfigV1Instruction({
+  payer, authority: admin, adminConfig, adminConfigHeader: disabledCollateral, cluster: "localnet",
+}));
+assert.throws(() => createUpsertAdminConfigV1Instruction({
+  payer, authority: admin, adminConfig, adminConfigHeader: disabledCollateral,
+}), /InvalidAdminConfig/);
+
+const bootstrap = key(90);
+const legacyCurrent = header((d) => {
+  bootstrap.toBuffer().copy(d, ADMIN_CONFIG_OFFSETS.adminAuthority);
+  d.writeBigUInt64LE(1n, ADMIN_CONFIG_OFFSETS.configRevision);
+});
+const legacyProposed = header((d) => d.writeBigUInt64LE(2n, ADMIN_CONFIG_OFFSETS.configRevision));
+for (const currentAdminConfigHeader of [undefined, legacyCurrent]) {
+  assert.doesNotThrow(() => createUpsertAdminConfigV1Instruction({
+    payer: bootstrap, authority: admin, adminConfig, adminConfigHeader: legacyProposed, currentAdminConfigHeader,
+  }));
+}
+assert.throws(() => createUpsertAdminConfigV1Instruction({
+  payer, authority: admin, adminConfig, adminConfigHeader: legacyProposed,
+  currentAdminConfigHeader: header((d) => d.writeBigUInt64LE(1n, ADMIN_CONFIG_OFFSETS.configRevision)),
+}), /AdminConfigNoOp/);

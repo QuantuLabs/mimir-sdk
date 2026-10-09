@@ -33,6 +33,8 @@ import {
   MAX_COMPOSITE_COMPONENTS,
   MIN_COMPOSITE_COMPONENTS,
   isMimirAdmittedQuoteMint,
+  resolveMimirProgramProfile,
+  type MimirCluster,
 } from "./constants.js";
 import {
   freshCanonicalAuthority,
@@ -346,9 +348,11 @@ export function createUpsertAdminConfigV1Instruction(args: {
   adminConfigHeader: Uint8Array;
   authorityRole?: "admin" | "upgradeAuthority";
   currentAdminConfigHeader?: Uint8Array;
+  cluster?: MimirCluster;
   programId?: PublicKey;
 }): TransactionInstruction {
   const programId = args.programId ?? CANONICAL_MIMIR_PROGRAM_ID;
+  const { cluster } = resolveMimirProgramProfile({ cluster: args.cluster, programId });
   const role = args.authorityRole ?? "admin";
   if (role !== "admin" && role !== "upgradeAuthority") {
     throw new Error("InvalidAuthorityRole");
@@ -370,7 +374,19 @@ export function createUpsertAdminConfigV1Instruction(args: {
   if (header.bump !== expectedBump) {
     throw new Error("InvalidAdminConfigAddress");
   }
-  if (role === "admin") {
+  const current = args.currentAdminConfigHeader
+    ? decodeAdminConfigHeader(args.currentAdminConfigHeader)
+    : undefined;
+  const legacyBinding =
+    role === "admin" &&
+    current !== undefined &&
+    !sameBytes(header.adminAuthority, current.adminAuthority);
+  const bounded =
+    cluster !== "localnet" &&
+    (role === "admin"
+      ? !legacyBinding
+      : current === undefined && header.configRevision === 1n);
+  if (bounded) {
     const base = header.feedCreationCollateralAmountRaw;
     if (
       header.compositeRefreshFeeLamports > 1_000_000n ||
@@ -382,10 +398,10 @@ export function createUpsertAdminConfigV1Instruction(args: {
       throw new Error("InvalidAdminConfig");
     }
   }
-  if (args.currentAdminConfigHeader) {
-    const current = decodeAdminConfigHeader(args.currentAdminConfigHeader);
+  if (current && args.currentAdminConfigHeader) {
     if (role === "admin") {
       if (
+        !legacyBinding &&
         current.compositeRefreshFeeLamports === header.compositeRefreshFeeLamports &&
         current.compositeOwnerShareBps === header.compositeOwnerShareBps &&
         current.feedCreationCollateralAmountRaw === header.feedCreationCollateralAmountRaw

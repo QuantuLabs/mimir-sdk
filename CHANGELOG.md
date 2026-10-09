@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0-onetx.21
+
+- `createUpsertAdminConfigV1Instruction` takes `cluster` (default `"mainnet"`). Economic bounds apply on mainnet/devnet
+  to admin updates and to upgrade-authority creation (no current header, revision 1); localnet is unbounded.
+  Upgrade-authority rotation still compares against the current header.
+- An admin-mode update that changes `adminAuthority` (legacy bootstrap binding) skips the economics no-op and bounds.
+- DAMM v2 pool activation: canonical type byte, slot and timestamp modes; unknown modes are refused.
+- Shadow freshness is bounded by the authenticated Clock age for classic, composite and conversion sources; PumpSwap
+  stable fees use canonical USDC.
+
 ## 0.4.0-onetx.20
 
 - `createUpsertAdminConfigV1Instruction` takes `authorityRole: "admin" | "upgradeAuthority"` (default `"admin"`). In
