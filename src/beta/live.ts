@@ -29,8 +29,8 @@ import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAccount, type MimirBetaAdapterVersion, type MimirBetaInstruction } from "./types.js";
 import type { MimirBetaSimulationFacts, MimirBetaUnsignedTransaction } from "./review.js";
 import { decodeFeedConfigHeader, decodeFeedSnapshotHeader, MIMIR_NATIVE_CLOCK_ADDRESS,
-  selectMimirDammTemporalVersion, MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE,
-  MimirNativeObservationUnavailableError, mimirExecutableGenerationPins, type MimirGenerationCluster } from "../internal/nativeMonoRefreshCore.js";
+  selectMimirDammTemporalVersion, MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE, extractMeteoraDlmmNativeTwapSample, extractRaydiumClmmNativeTwapObservationSample,
+  readRaydiumClmmPoolCurrentTick, MimirNativeTwapUnavailableError, MimirNativeObservationUnavailableError, mimirExecutableGenerationPins, type MimirGenerationCluster } from "../internal/nativeMonoRefreshCore.js";
 
 const METEORA_DLMM_PROGRAM = address("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
 const METEORA_DLMM_PROGRAMDATA = address("HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu");
@@ -567,6 +567,8 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
 
 type LoadedLiveFeed = Awaited<ReturnType<typeof loadMimirBetaExistingLiveFeed>>;
 
+const nativeTailed = (d: MimirFusedDescriptor) => d.mode === 2 && (d.adapterType === 1 || d.adapterType === 3);
+
 /** @internal Recurring tag-89 external vectors rebuilt from the sealed descriptors. */
 export function classicRowExternals(descriptors: readonly MimirFusedDescriptor[], loaded: Pick<LoadedLiveFeed, "adapterAccounts" | "cpmmPins">): Address[][] {
   return descriptors.map((d, index) => {
@@ -574,7 +576,7 @@ export function classicRowExternals(descriptors: readonly MimirFusedDescriptor[]
     const temporal = d.temporalKind === 1 ? { version: 2, sourceProgram: loaded.cpmmPins[0], sourceProgramData: loaded.cpmmPins[1] }
       : d.temporalKind === 2 || d.temporalKind === 3 ? { version: d.temporalKind === 2 ? 1 : 3, sourceProgram: METEORA_DAMM_V2_PROGRAM,
         sourceProgramData: METEORA_DAMM_V2_PROGRAMDATA } : undefined;
-    return [...mimirFusedRowExternals({ adapterType: d.adapterType, adapterAccounts: d.adapterType === 2 && !temporal ? accounts.slice(0, d.externalWidth) : accounts,
+    return [...mimirFusedRowExternals({ adapterType: d.adapterType, adapterAccounts: !temporal && d.temporalKind === 0 ? accounts.slice(0, d.externalWidth) : accounts,
       ...(temporal ? { temporal } : {}) }).externals];
   });
 }
@@ -585,21 +587,27 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
   let payer: Address;
   try { payer = address(args.payer); } catch { return betaError("INVALID_ARGUMENT", "classic refresh payer is invalid"); }
   if (args.mode !== "sample" && args.mode !== "publish") betaError("INVALID_ARGUMENT", "classic refresh mode is invalid");
-  const loaded = await loadMimirBetaExistingLiveFeed(dependencies, args.pools, undefined, false, commitment, undefined, false, args.feedId);
+  let loaded = await loadMimirBetaExistingLiveFeed(dependencies, args.pools, undefined, false, commitment, undefined, false, args.feedId);
   const program = dependencies.deployment.mimirProgramId;
   const [execution] = await deriveMimirClassicExecutionAddress(program, addressBytes(loaded.feedId));
-  const read = await readMimirBetaAccountCohort(dependencies.rpc, [execution, loaded.pdas.snapshot[0]], commitment, loaded.coherentSlot);
+  let read = await readMimirBetaAccountCohort(dependencies.rpc, [execution, loaded.pdas.snapshot[0]], commitment, loaded.coherentSlot);
   const executionAccount = exactProgramAccount(read.value[0], program, read.value[0]?.data.length ?? 0, "classic execution");
-  const snapshotAccount = exactProgramAccount(read.value[1], program, 512, "feed snapshot");
+  let snapshotAccount = exactProgramAccount(read.value[1], program, 512, "feed snapshot");
   const state = await decodeMimirClassicExecutionAccount({ programId: program, address: execution, owner: read.value[0]!.owner, data: executionAccount.data,
     requireActive: true });
   if (state.componentCount !== loaded.pools.length) betaError("PLAN_STALE", "classic execution row count differs from the pool set");
+  if (state.layout.descriptors.slice(0, state.componentCount).some(nativeTailed)) {
+    loaded = await loadMimirBetaExistingLiveFeed(dependencies, args.pools, undefined, false, commitment, undefined, true, args.feedId);
+    read = await readMimirBetaAccountCohort(dependencies.rpc, [execution, loaded.pdas.snapshot[0]], commitment, loaded.coherentSlot);
+    if (!bytesEqual(read.value[0]?.data ?? new Uint8Array(), executionAccount.data)) betaError("PLAN_STALE", "classic execution changed during native reload", execution);
+    snapshotAccount = exactProgramAccount(read.value[1], program, 512, "feed snapshot");
+  }
   const s = state.converterSourceCount;
   if ((args.converterPools?.length ?? 0) !== s) betaError("INVALID_ARGUMENT", "classic refresh converter pools must match the execution converter rows");
   const capability = args.capability ?? dependencies.abi1Capability;
   assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: program, ...(capability ? { capability } : {}),
     recipes: state.layout.descriptors, action: args.mode, executionKind: "classic", converterSourceCount: s });
-  const converter = s === 0 ? null : await loadMimirBetaExistingLiveFeed(dependencies, args.converterPools!, undefined, false, commitment, undefined, false,
+  const converter = s === 0 ? null : await loadMimirBetaExistingLiveFeed(dependencies, args.converterPools!, undefined, false, commitment, undefined, true,
     bytesAddress(decodeFeedConfigHeader(state.converter!.feedConfigImage).feedId));
   const contextSlot = converter && converter.coherentSlot > loaded.coherentSlot ? converter.coherentSlot : loaded.coherentSlot;
   const instruction = buildMimirFusedClassicInstruction({ programId: program, snapshot: loaded.pdas.snapshot[0], registry: loaded.canonical.registry[0],
@@ -620,7 +628,57 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
     evidenceHash, transaction, simulation });
 }
 
-export type MimirClassicCpmmRecipe = "spot" | "native-bounded";
+export type MimirClassicRowRecipe = "spot" | "native-bounded";
+export type MimirClassicCpmmRecipe = MimirClassicRowRecipe;
+
+/** Families with an admitted classic native-bounded arm: CLMM (1), CPMM (2), DLMM (3). */
+export const mimirClassicNativeAdmitted = (adapterType: number) => adapterType === 1 || adapterType === 2 || adapterType === 3;
+
+/** @internal Native-bounded external tail after the spot vector: CPMM none (its observation is the fifth role), CLMM observation, DLMM oracle + program pins. */
+export async function mimirClassicNativeTail(pool: MimirBetaEligiblePool): Promise<readonly Address[]> {
+  if (pool.creation.adapterType === 2) return [];
+  if (pool.creation.adapterType === 3) {
+    return [(await deriveMimirBetaPda({ programId: METEORA_DLMM_PROGRAM, seed: "oracle", values: [addressBytes(pool.pool)] }))[0],
+      METEORA_DLMM_PROGRAM, METEORA_DLMM_PROGRAMDATA];
+  }
+  if (pool.creation.adapterType === 1) {
+    return [pool.readPlan.auxiliary.find((entry) => entry.role === "clmm-observation")?.address ??
+      betaError("PROGRAM_ABI_MISMATCH", "CLMM observation binding is missing", pool.pool)];
+  }
+  return betaError("INVALID_ARGUMENT", "native-bounded is not admitted for this family", pool.pool);
+}
+
+/** Native-history readiness of one native-bounded row from its pool, native observation and chain `nowUnix` (program-parity preflight). */
+export function mimirClassicNativeRowReadiness(a: Readonly<{ row: number; pool: MimirBetaEligiblePool; poolAccount: MimirBetaAccount | null | undefined;
+  observation: Address; observationAccount: MimirBetaAccount | null | undefined; nowUnix: bigint; cluster: MimirGenerationCluster }>): MimirClassicNativeReadiness {
+  const { pool, nowUnix } = a; const base = { row: a.row, observation: a.observation };
+  if (pool.creation.adapterType === 2) {
+    const account = exactProgramAccount(a.observationAccount, pool.programId, 4_075, "CPMM observation");
+    if (!bytesEqual(account.data.subarray(11, 43), addressBytes(pool.pool))) betaError("PLAN_STALE", "CPMM observation identity changed", a.observation);
+    return { ...base, ...mimirClassicCpmmNativeReadiness(account.data, nowUnix) };
+  }
+  const dlmm = pool.creation.adapterType === 3;
+  const poolAccount = a.poolAccount ?? betaError("CREATION_CONTEXT_REQUIRED", "native pool account missing", pool.pool);
+  const account = a.observationAccount;
+  if (!account) return { ...base, ready: false, lastUpdate: 0n, ageSecs: nowUnix, maxEligibleSpanSecs: null, oldestSpanSecs: 0n };
+  if (account.owner !== (dlmm ? METEORA_DLMM_PROGRAM : pool.programId) || account.executable ||
+      (dlmm && !bytesEqual(poolAccount.data.subarray(552, 584), addressBytes(a.observation)))) {
+    betaError("PLAN_STALE", "native observation identity changed", a.observation);
+  }
+  try {
+    const s = dlmm ? extractMeteoraDlmmNativeTwapSample({ oracleData: account.data, currentTimestamp: nowUnix, cluster: a.cluster })
+      : extractRaydiumClmmNativeTwapObservationSample({ observationState: account.data, expectedPoolState: addressBytes(pool.pool),
+        currentTick: readRaydiumClmmPoolCurrentTick(poolAccount.data), nowTimestamp: nowUnix });
+    const last = "newTimestamp" in s ? s.newTimestamp : s.latestTimestamp;
+    return { ...base, ready: true, lastUpdate: last, ageSecs: nowUnix - last, maxEligibleSpanSecs: last - s.oldTimestamp, oldestSpanSecs: last - s.oldTimestamp };
+  } catch (error) {
+    if (!(error instanceof MimirNativeTwapUnavailableError)) betaError("PLAN_STALE", "native observation history is unsound", a.observation);
+    const { latestUnixTs, olderUnixTs } = (error as MimirNativeTwapUnavailableError).timestamps;
+    const last = latestUnixTs ?? 0n;
+    return { ...base, ready: false, lastUpdate: last, ageSecs: nowUnix - last, maxEligibleSpanSecs: null,
+      oldestSpanSecs: olderUnixTs === null ? 0n : last - olderUnixTs };
+  }
+}
 
 export interface PrepareMimirClassicExecutionAttachArgs {
   readonly payer: Address;
@@ -776,7 +834,7 @@ export async function mimirClassicExecutionAttachFromState(a: Readonly<{
 
 export class MimirClassicNativeNotReadyError extends MimirBetaError {
   constructor(readonly readiness: MimirClassicNativeReadiness) {
-    super("CLASSIC_NATIVE_NOT_READY", `row ${readiness.row} CPMM native history not ready (age ${readiness.ageSecs}s, ` +
+    super("CLASSIC_NATIVE_NOT_READY", `row ${readiness.row} native history not ready (age ${readiness.ageSecs}s, ` +
       `eligible span ${readiness.maxEligibleSpanSecs ?? "none"}, oldest span ${readiness.oldestSpanSecs}s)`, readiness.observation);
     this.name = "MimirClassicNativeNotReadyError";
   }

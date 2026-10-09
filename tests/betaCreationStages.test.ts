@@ -579,6 +579,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     simulatedRingAdapterType?: number;
     simulatedPointOnlyRing?: boolean;
     temporalMode?: "current-point";
+    recipes?: readonly (string | null)[];
     variant?: number | "new";
     frozenFeedId?: Address;
     malformedSimulatedRingTail?: true;
@@ -1190,10 +1191,12 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         { role: "tick-array-lower", index: null, derivedFrom: [], address: addr(36) },
         { role: "tick-array-active", index: null, derivedFrom: [], address: addr(37) },
         { role: "tick-array-upper", index: null, derivedFrom: [], address: addr(38) },
+        { role: "clmm-observation", index: null, derivedFrom: [], address: addr(39) },
       ] } : {} };
     return prepareMimirBetaSimpleFeed(dependencies as never, { ...common, ...(resume.ticker ? { ticker: resume.ticker } : {}), authority: creator, identity: { ...common.identity, asset },
       baseMint: addr(6), pools: (resume.pools ?? [pool]) as never, policy: classicPolicy,
       ...(resume.temporalMode ? { temporalMode: resume.temporalMode } : {}),
+      ...(resume.recipes ? { recipes: resume.recipes as never } : {}),
       ...(resume.variant === undefined ? {} : { variant: resume.variant }),
       ...(resume.frozenFeedId === undefined ? {} : { feedId: resume.frozenFeedId }),
       receipts: resume.receipts, observations: resume.observations,
@@ -1768,6 +1771,17 @@ const liveCapacityPool = { ...onePoolClassic.selectedPools![0]!, minLiquidityNat
 const classicCollateralTariff = computeMimirBetaTickerTariff(5n, common.ticker);
 const canonicalCreatorCollateralAta = await deriveAssociatedTokenAddress(creator, addr(14), addr(42));
 const absentCollateralCalls = { blockhash: 0, simulation: 0 };
+// Per-row classic recipe: explicit spot keeps the default draft; native-bounded refuses without authentic ready history, never falling back to spot.
+{
+  const spot = await creationFixture(1, [creator], "classic", addr(9), { recipes: ["spot"] });
+  const defaulted = await creationFixture(1, [creator], "classic", addr(9));
+  assert.equal(spot.plan.draftHash, defaulted.plan.draftHash);
+  for (const recipes of [["native-bounded", "spot"], ["quiet"], ["native-bounded"]]) {
+    await assert.rejects(creationFixture(1, [creator], "classic", addr(9), { recipes }), code("INVALID_ARGUMENT"));
+  }
+  await assert.rejects(creationFixture(1, [addr(5)], "classic", addr(9), { recipes: ["native-bounded"],
+    creationBoundary: { source: "clmm-v1", token2022Side: "base" } }), code("RPC_CONTEXT_MISMATCH"));
+}
 const absentCollateral = await creationFixture(1, [creator], "classic", addr(9), {
   allowCollateralFunding: true, collateralAccountMissing: true, preparationCalls: absentCollateralCalls,
 }).catch((error: unknown) => error);
@@ -2455,6 +2469,14 @@ assert.deepEqual(stagedTx2Ixs.map(({ data }) => data[0] === 88 ? `88.${data[1]}`
 assert.ok(stagedTx2.next!.transaction.packet.fitsPacketLimit && stagedTx2.next!.transaction.requiredSigners.length === 1, "tx 2 is payer-only");
 assert.ok(stagedTx2.next!.review.expectedWrites.some(({ address, dataLengthAfter }) => address === stagedN5.fusedComposite!.execution &&
   dataLengthAfter === stagedN5.fusedComposite!.executionLength), "tx 2 creates the sealed execution");
+// Post-ready reconcile: the execution step's receipt hydrates although only tx 1 carries the display-name instruction.
+const stagedReceipt2 = await signedStageReceipt(stagedTx2.next!);
+const stagedObservation2 = { ...stagedObservation, stepId: stagedReceipt2.stepId, signature: stagedReceipt2.signature, messageHash: stagedReceipt2.messageHash,
+  writes: stagedReceipt2.reviewedStep.step.expectedWrites.map((write, index) => ({ index, address: write.address, kind: write.proof.kind, evidenceHash: "f".repeat(64) })) };
+const stagedTx3 = await creationFixture(1, [creator], "composite", addr(9), { ...stagedArgs, receipts: [stagedReceipt, stagedReceipt2],
+  configuredStateReceipt: stagedReceipt, observations: [stagedObservation as never, stagedObservation2 as never] });
+assert.deepEqual([stagedTx3.plan.draftHash, stagedTx3.next, stagedTx3.reconciliation.steps.map(({ state }) => state)],
+  [stagedN5.plan.draftHash, null, ["finalized", "finalized"]]);
 // A stage that still does not fit is a typed refusal naming its limiting roles, before any blockhash or simulation.
 {
   const { MimirBetaPacketRefusalError } = await import("../src/beta/errors.js");

@@ -73,7 +73,7 @@ import {
 import { decodeMimirClassicConfig, decodeMimirCompositeConfig, decodeMimirTickerClaim } from "./codecs.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeLifecycleFeedSnapshotSentinel, decodeMimirBrowserSourceRingV1,
-  decodeMimirBrowserSourceRingV1Sentinel } from "../internal/nativeMonoRefreshCore.js";
+  decodeMimirBrowserSourceRingV1Sentinel, MIMIR_NATIVE_CLOCK_ADDRESS } from "../internal/nativeMonoRefreshCore.js";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
 import { conservativeMintOracleSourceConfigFloor } from "../math.js";
 import {
@@ -112,7 +112,8 @@ import { collectionBaseEnd, decodeMimirBetaCoreAsset, decodeMimirBetaCoreCollect
 import { decodeMimirBetaCompositeFeeVault } from "./revenue.js";
 import type { MimirBetaAccount, MimirBetaInstruction } from "./types.js";
 import type { MimirBetaEligiblePool, MimirBetaPoolCreationBinding, MimirBetaPoolDiscovery } from "./discovery.js";
-import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed } from "./live.js";
+import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
+  MimirClassicNativeNotReadyError, type MimirClassicRowRecipe } from "./live.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
 import { initialMimirSampledReadiness } from "../internal/sampledTemporalCore.js";
 import { mimirCurrentPointAdmitted, type MimirTemporalMode } from "../internal/currentPointCore.js";
@@ -181,6 +182,8 @@ export interface PrepareSimpleFeedArgs extends MimirBetaResumeInput {
   readonly feedId?: Address;
   /** SourceConfig0 of an existing SOL/USDC classic feed embedded as the private converter (`S>0`); SOL-quoted feeds only. */
   readonly solConversionSourceConfig?: Address;
+  /** Per-pool classic recipe: omitted or `null` means `"spot"`; `"native-bounded"` only for CLMM, CPMM and DLMM and requires ready native history. */
+  readonly recipes?: readonly (MimirClassicRowRecipe | null)[];
 }
 
 export interface MimirBetaCompositeComponentInput {
@@ -1394,8 +1397,16 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   if (args.variant !== "new" && receiptCount === 0 && assemblyMode === false && await isMimirBetaVariantOccupied({ ...occupancy, variant })) {
     betaError("VARIANT_TAKEN", "feed variant is already activated", feedId);
   }
+  if (args.recipes !== undefined && (!Array.isArray(args.recipes) || args.recipes.length !== args.pools.length ||
+      args.recipes.some((r, i) => r !== null && r !== "spot" && (r !== "native-bounded" || assemblyMode !== false ||
+        !mimirClassicNativeAdmitted(args.pools[i]!.creation.adapterType))))) {
+    betaError("INVALID_ARGUMENT", "classic recipes must be spot or native-bounded (CLMM, CPMM, DLMM), one per pool");
+  }
+  const nativeTails = await Promise.all(selectedPools.map((pool, i) => args.recipes?.[i] === "native-bounded" ? mimirClassicNativeTail(pool) : null));
+  const nativeObservation = (i: number) => selectedPools[i]!.creation.adapterType === 2 ? selectedPools[i]!.creation.observationState! : nativeTails[i]![0]!;
   const [tickerPda] = await deriveMimirBetaTickerPda(dependencies.deployment.mimirProgramId, args.ticker);
-  const staticAddresses = [tickerPda, ...selectedPools.flatMap((pool) => [...pool.creation.staticAccounts.map((account) => account.address),
+  const staticAddresses = [tickerPda, ...(nativeTails.some(Boolean) ? [MIMIR_NATIVE_CLOCK_ADDRESS] : []),
+    ...nativeTails.flatMap((tail, i) => tail ? [nativeObservation(i)] : []), ...selectedPools.flatMap((pool) => [...pool.creation.staticAccounts.map((account) => account.address),
     ...(pool.creation.observationState ? [pool.creation.observationState] : []),
     ...(pool.creation.adapterType === 0 || pool.creation.adapterType === 1 || pool.creation.adapterType === 3
       ? pool.readPlan.allAddresses : [])])];
@@ -1518,14 +1529,29 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
         instructionAccount(dependencies.deployment.physicalCollection, false, true), instructionAccount(args.identity.asset, true, true)],
       sourceBundleAccountCount: sourceAccounts.length, ticker: args.ticker });
   };
+  if (nativeTails.some(Boolean)) {
+    const clock = context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS);
+    if (!clock || clock.owner !== "Sysvar1111111111111111111111111111111111111" || clock.data.length !== 40) {
+      betaError("RPC_CONTEXT_MISMATCH", "classic native Clock is not authentic");
+    }
+    const nowUnix = new DataView(clock!.data.buffer, clock!.data.byteOffset).getBigInt64(32, true);
+    for (const [row, tail] of nativeTails.entries()) {
+      if (!tail) continue;
+      const pool = selectedPools[row]!; const observation = nativeObservation(row);
+      const readiness = mimirClassicNativeRowReadiness({ row, pool, poolAccount: context.captureAccounts.get(pool.pool), observation,
+        observationAccount: context.captureAccounts.get(observation), nowUnix, cluster: generationCluster(dependencies.deployment.cluster) });
+      if (!readiness.ready) throw new MimirClassicNativeNotReadyError(readiness);
+    }
+  }
   const rowSources = await Promise.all(sourceArtifacts.artifacts.map(async (artifact, index): Promise<MimirFusedRowSource> => {
     const pool = selectedPools[index]!;
+    const tail = nativeTails[index];
     const adapterAccounts = await freshAdapterAccounts(pool, context.captureAccounts, true);
     const point = artifact.source.temporalMode === "current-point";
     return { adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion, currentPoint: point,
       cluster: generationCluster(dependencies.deployment.cluster),
       sourceConfig: artifact.sourceConfig, feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0],
-      adapterAccounts: artifact.source.adapterType === 2 ? adapterAccounts.slice(0, 4) : adapterAccounts,
+      adapterAccounts: tail ? [...adapterAccounts, ...tail] : artifact.source.adapterType === 2 ? adapterAccounts.slice(0, 4) : adapterAccounts,
       witness: { feedId: addressBytes(feedId), sourceIndex: artifact.source.sourceIndex, ringVersion: 1, minSlotGap: point ? 0 : 1,
         expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: planHash,
         sourceSetSiblings: artifact.sourceRootProof, accountsSiblings: artifact.accountRootProof } };
@@ -1564,7 +1590,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     accountTransition(pdas.sourcingPlan[0], "create", dependencies.deployment.mimirProgramId, 320, "create canonical sourcing plan"),
     accountTransition(pdas.twap[0], "create", dependencies.deployment.mimirProgramId, 640, "create awaiting-refresh TWAP sentinel", "feed-twap-sentinel-v0"),
     accountTransition(pdas.snapshot[0], "create", dependencies.deployment.mimirProgramId, 512,
-      snapshotReady ? "create first fused classic snapshot" : "create awaiting-refresh snapshot sentinel", snapshotReady ? "feed-snapshot-v0" : undefined),
+      snapshotReady ? "create first fused classic snapshot" : "create awaiting-refresh snapshot sentinel",
+      snapshotReady ? nativeTails.some(Boolean) ? "bounded-feed-snapshot-v5" : "feed-snapshot-v0" : undefined),
     accountTransition(pdas.collateralLock[0], "create", dependencies.deployment.mimirProgramId, 160, "create collateral lock",
       "mimir-exact-layout-v1"),
     assemblyMode !== false
@@ -1653,7 +1680,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       registry: { address: context.registry.address, stateHash: context.registry.stateHash, epoch: context.registry.registryEpoch },
       admin: { address: context.admin.address, stateHash: context.admin.stateHash, revision: context.admin.configRevision },
       proposalSnapshot: snapshot, feedId, feed: pdas.feed[0], proposal, planHash, configByteHash: await sha256(initBytes), steps: draftSteps,
-      ...(variant !== 0 ? { variant } : {}), ...(args.solConversionSourceConfig ? { solConversionSourceConfig: args.solConversionSourceConfig } : {}) };
+      ...(variant !== 0 ? { variant } : {}), ...(args.solConversionSourceConfig ? { solConversionSourceConfig: args.solConversionSourceConfig } : {}),
+      ...(nativeTails.some(Boolean) ? { recipes: nativeTails.map((tail) => tail ? "native-bounded" : "spot") } : {}) };
     return { draftSteps, draft: await createDraftHash(draftPayload) };
   };
   if (assemblyMode === false && pointMode) {
@@ -1773,7 +1801,7 @@ export async function prepareMimirBetaSimpleFeed(dependencies: CreationDependenc
 type ExistingLiveFeed = Awaited<ReturnType<typeof loadMimirBetaExistingLiveFeed>>;
 
 async function resolveExistingSource(dependencies: CreationDependencies, sourceConfig: Address,
-  sourceAccount: MimirBetaAccount, minContextSlot: bigint): Promise<Readonly<{
+  sourceAccount: MimirBetaAccount, minContextSlot: bigint, nativeSourceSet = false): Promise<Readonly<{
     sourceConfig: Address; sourceRing: Address; loaded: ExistingLiveFeed;
   }>> {
   const program = dependencies.deployment.mimirProgramId;
@@ -1834,7 +1862,7 @@ async function resolveExistingSource(dependencies: CreationDependencies, sourceC
   if (new Set(selected.map((pool) => `${pool.programId}:${pool.pool}:${pool.baseMint}:${pool.quoteMint}:${pool.creation.adapterType}`)).size !== selected.length) {
     betaError("PLAN_STALE", "existing source set contains duplicate discovered identities", sourceConfig);
   }
-  const loaded = await loadMimirBetaExistingLiveFeed(dependencies, selected, undefined, true, undefined, undefined, false, feedId);
+  const loaded = await loadMimirBetaExistingLiveFeed(dependencies, selected, undefined, true, undefined, undefined, nativeSourceSet, feedId);
   if (loaded.coherentSlot < sourceRead.slot || loaded.feedId !== feedId || loaded.sourcePdas[initial.sourceIndex]?.sourceConfig[0] !== sourceConfig) {
     betaError("PLAN_STALE", "existing source closure drifted during authoritative reload", sourceConfig);
   }
@@ -1872,7 +1900,7 @@ async function classicConverterSources(dependencies: CreationDependencies, args:
   if (assembly || args.quoteMint !== WSOL_MINT) betaError("INVALID_ARGUMENT", "a SOL conversion source is only accepted for a SOL-quoted classic feed", sourceConfig);
   const read = await new FinalizedRpcReader(dependencies.rpc).accounts([sourceConfig], minContextSlot);
   const account = read.value[0] ?? betaError("CREATION_CONTEXT_REQUIRED", "SOL conversion source config missing", sourceConfig);
-  const { loaded } = await resolveExistingSource(dependencies, sourceConfig, account, read.slot);
+  const { loaded } = await resolveExistingSource(dependencies, sourceConfig, account, read.slot, true);
   const pair = loaded.pools[0]!;
   if (loaded.artifacts.artifacts[0]?.sourceConfig !== sourceConfig) {
     betaError("INVALID_ARGUMENT", "SOL conversion source must be the converter feed's SourceConfig0", sourceConfig);
@@ -2233,7 +2261,8 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   const draft = await createDraftHash(draftPayload);
   const finalTarget: ReviewTarget = { kind: "composite", feedId: encoded.feedId, feed: encoded.configAddress,
     identityAsset: args.identity.asset, ticker: args.ticker, displayName, displayNameInstruction };
-  const targets = new Map<MimirBetaStepId, ReviewTarget>([["composite:activate", finalTarget], ["composite:execution", finalTarget]]);
+  const targets = new Map<MimirBetaStepId, ReviewTarget>([["composite:activate", finalTarget],
+    ["composite:execution", { ...finalTarget, displayNameInstruction: null }]]);
   const steps = await hydrateReviewedSteps({ draftHash: draft.draftHash, steps: draftSteps, receipts: args.receipts ?? [], targets });
   const reconciliation = reconcileStepReceipts({ draftHash: draft.draftHash, steps, receipts: args.receipts ?? [],
     observations: args.observations ?? [], observedSlot: context.slot });
