@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0-onetx.9
+
+Native fresh classic creation, converter digest errata, composite reconcile, AMM-v4 cluster owner.
+
+- Fresh classic creation accepts native-bounded recipes on CLMM, CPMM and DLMM, with a readiness preflight against the authentic
+  Clock (`CLASSIC_NATIVE_NOT_READY`); no spot fallback. Native converter rows are supported.
+- Errata E1: the classic definition digest binds the converter FeedConfig bytes `[48,80)`, as the program does.
+- Staged composite execution reconcile hydrates the execution receipt after readiness.
+- The Raydium AMM-v4 administrative owner comes from the cluster table (`ammV4AdministrativeOwner`; devnet `DRayqG9R…`).
+
 ## 0.4.0-onetx.8
 
 Capability manifest a2-v2, classic attach, N1446 review fixes.
