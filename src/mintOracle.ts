@@ -186,8 +186,9 @@ const METEORA_DAMM_V2_POOL_OFFSET_SQRT_MIN_PRICE = 424;
 const METEORA_DAMM_V2_POOL_OFFSET_SQRT_MAX_PRICE = 440;
 const METEORA_DAMM_V2_POOL_OFFSET_SQRT_PRICE = 456;
 const METEORA_DAMM_V2_POOL_OFFSET_ACTIVATION_POINT = 472;
-const METEORA_DAMM_V2_POOL_OFFSET_ACTIVATION_TYPE = 473;
+const METEORA_DAMM_V2_POOL_OFFSET_ACTIVATION_TYPE = 480;
 const METEORA_DAMM_V2_POOL_OFFSET_POOL_STATUS = 481;
+const METEORA_DAMM_V2_ACTIVATION_TYPE_SLOT = 0;
 const METEORA_DAMM_V2_ACTIVATION_TYPE_TIMESTAMP = 1;
 const METEORA_DAMM_V2_POOL_STATUS_ENABLED = 0;
 const METEORA_DAMM_V2_SQRT_DOWN_50_BPS_X64 = 18_400_569_422_882_917_161n;
@@ -2477,6 +2478,7 @@ async function scanMintOraclePoolFamily(args: {
     meteoraDammV2PoolDataIsOpen({
       data,
       currentUnixTimestamp: args.currentUnixTimestamp,
+      currentSlot: args.currentSlot,
     });
 
   const scanPairOffsets = async (config: {
@@ -2750,20 +2752,20 @@ function meteoraPairDataIsOpen(args: {
 function meteoraDammV2PoolDataIsOpen(args: {
   data: Buffer;
   currentUnixTimestamp: number;
+  currentSlot: bigint | null;
 }): boolean {
   if (args.data[METEORA_DAMM_V2_POOL_OFFSET_POOL_STATUS] !== METEORA_DAMM_V2_POOL_STATUS_ENABLED) {
     return false;
   }
-  if (
-    args.data[METEORA_DAMM_V2_POOL_OFFSET_ACTIVATION_TYPE] ===
-    METEORA_DAMM_V2_ACTIVATION_TYPE_TIMESTAMP
-  ) {
-    return (
-      readU64LE(args.data, METEORA_DAMM_V2_POOL_OFFSET_ACTIVATION_POINT) <=
-      BigInt(args.currentUnixTimestamp)
-    );
+  const activationType = args.data[METEORA_DAMM_V2_POOL_OFFSET_ACTIVATION_TYPE];
+  const activationPoint = readU64LE(args.data, METEORA_DAMM_V2_POOL_OFFSET_ACTIVATION_POINT);
+  if (activationType === METEORA_DAMM_V2_ACTIVATION_TYPE_TIMESTAMP) {
+    return activationPoint <= BigInt(args.currentUnixTimestamp);
   }
-  return true;
+  if (activationType === METEORA_DAMM_V2_ACTIVATION_TYPE_SLOT) {
+    return args.currentSlot != null && activationPoint <= args.currentSlot;
+  }
+  return false;
 }
 
 function sourceFamilyPairLayout(args: {
@@ -2819,6 +2821,7 @@ function sourceFamilyPairLayout(args: {
           meteoraDammV2PoolDataIsOpen({
             data,
             currentUnixTimestamp: args.currentUnixTimestamp,
+            currentSlot: args.currentSlot,
           }),
       };
     case "raydium-clmm":

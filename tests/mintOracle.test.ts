@@ -773,4 +773,29 @@ for (const token2022Base of [true, false]) {
     [MIMIR_MAINNET_USDC_MINT, MIMIR_MAINNET_USDT_MINT, ORCA_WHIRLPOOLS_CONFIG_MAINNET].map((k) => k.toBase58()), "mainnet profile matches canonical constants");
 }
 
+{
+  const programId = defaultProgramIdForSourceFamily("meteora-damm-v2", "devnet");
+  const baseMint = testPk(120); const quoteMint = testPk(121);
+  const cases = [[0, 100n, true], [0, 101n, false], [1, 1_000n, true], [1, 1_001n, false], [2, 0n, false]] as const;
+  const pools = cases.map(([type, point], index) => {
+    const data = Buffer.alloc(1112);
+    baseMint.toBuffer().copy(data, 168); quoteMint.toBuffer().copy(data, 200);
+    testPk(130 + index).toBuffer().copy(data, 232); testPk(140 + index).toBuffer().copy(data, 264);
+    data.writeBigUInt64LE(point, 472); data[480] = type;
+    return { pubkey: testPk(150 + index), account: { data, owner: programId, lamports: 1, executable: false } };
+  });
+  const requested = new Set<string>();
+  const connection = {
+    async getSlot() { return 100; },
+    async getProgramAccounts(owner: PublicKey, config: { filters: Array<{ memcmp?: { offset: number; bytes: string } }> }) {
+      return owner.equals(programId) && config.filters[1]!.memcmp!.bytes === baseMint.toBase58() ? pools : [];
+    },
+    async getAccountInfo() { return null; },
+    async getMultipleAccountsInfo(keys: readonly PublicKey[]) { for (const key of keys) requested.add(key.toBase58()); return keys.map(() => null); },
+  } as unknown as Parameters<typeof createRpcMintOraclePoolDiscoveryProvider>[0]["connection"];
+  await createRpcMintOraclePoolDiscoveryProvider({ connection, currentSlot: 100n, currentUnixTimestamp: 1_000 })
+    .discoverMintOraclePools({ cluster: "devnet", mintAddress: baseMint, quoteMintAddress: quoteMint, families: ["meteora-damm-v2"] } as never);
+  assert.deepEqual(cases.map((_, index) => requested.has(testPk(130 + index).toBase58())), cases.map(([, , open]) => open), "DAMM v2 activation uses byte 480 with slot/timestamp modes and rejects unknown modes");
+}
+
 process.stdout.write("mintOracle tests passed\n");
