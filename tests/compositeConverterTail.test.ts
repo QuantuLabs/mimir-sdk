@@ -4,7 +4,7 @@ import type { Address } from "@solana/kit";
 import * as C from "../src/consumer.js";
 import * as P from "../src/pda.js";
 import * as K from "../src/constants.js";
-import { buildMimirFusedCompositeRefreshInstruction, deriveMimirFusedRecipe, mimirCompositeExecutionLayout } from "../src/beta/compositeExecution.js";
+import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirFusedRecipe, mimirCompositeExecutionLayout } from "../src/beta/compositeExecution.js";
 import type { MimirBetaInstruction } from "../src/beta/types.js";
 import { assertMimirClassicConverterAdmitted } from "../src/beta/classicExecution.js";
 
@@ -17,14 +17,14 @@ const [snapshot] = P.findCompositeSnapshotPda(feed, program), [configAddress] = 
 const [feeVault] = P.findFeedFeeVaultPda(feed, program);
 const [execution] = PublicKey.findProgramAddressSync([Buffer.from("composite_execution"), feed], program);
 const cpmm = deriveMimirFusedRecipe({ role: "component", adapterType: 2, adapterVersion: 0, externalWidth: 4, minSlotGap: 1, accountsBindingVersion: 1 });
-const conv = deriveMimirFusedRecipe({ role: "converter", adapterType: 2, adapterVersion: 0, externalWidth: 5, minSlotGap: 1, accountsBindingVersion: 1 });
+const conv = deriveMimirFusedRecipe({ role: "converter", adapterType: 3, adapterVersion: 0, externalWidth: 7, minSlotGap: 1, accountsBindingVersion: 1 });
 const ext = (start: number, n: number) => Array.from({ length: n }, (_, i) => a(pk(start + i)));
 const web3 = (ix: MimirBetaInstruction) => new TransactionInstruction({ programId: new PublicKey(ix.programAddress), data: Buffer.from(ix.data),
   keys: ix.accounts.map((m) => ({ pubkey: new PublicKey(m.address), isSigner: m.isSigner, isWritable: m.isWritable })) });
 const tag87 = (converter: boolean) => web3(buildMimirFusedCompositeRefreshInstruction({ programId: a(program), payer: a(pk(42)), compositeSnapshot: a(snapshot),
   compositeConfig: a(configAddress), registry: a(registry), adminConfig: a(adminConfig), feeVault: a(feeVault), treasury: a(pk(51)), execution: a(execution),
   layout: mimirCompositeExecutionLayout([cpmm, cpmm], converter ? [conv] : []), componentExternals: [ext(100, 4), ext(110, 4)],
-  converterExternals: converter ? [ext(120, 5)] : [], request: { compositeFeedId: feed, expectedConfigRevision: 1n, previousSnapshotRevision: 0n,
+  converterExternals: converter ? [ext(120, 7)] : [], request: { compositeFeedId: feed, expectedConfigRevision: 1n, previousSnapshotRevision: 0n,
     nextSnapshotRevision: 1n, componentSourceConfigRevisions: [1n, 1n], maxRefreshFeeLamports: 1_000n, componentRingNewestSlots: [0n, 0n],
     converterRingNewestSlots: converter ? [0n] : [] } }));
 const consumer = new TransactionInstruction({ programId: pk(59), data: Buffer.from([1]), keys: [
@@ -50,7 +50,6 @@ bad("wrong execution", [copyIx(tag87(false), tag87(false).keys.map((m, n) => (n 
 bad("wrong fee vault", [copyIx(tag87(false), tag87(false).keys.map((m, n) => (n === 5 ? { ...m, pubkey: pk(77) } : m)))]);
 bad("tag87 not last", [tag87(false), tag87(false)]);
 // Composite converter admission: DLMM v0 E7/E9 and CLMM v0 E8 native converters build; CPMM spot/native/quiet, CLMM v1 and DLMM v1 are refused.
-assert.throws(() => assertMimirClassicConverterAdmitted([conv]), /CLASSIC_CONVERTER_UNSUPPORTED/);
 const nativeConv = (adapterType: number, externalWidth: number) => deriveMimirFusedRecipe({ role: "converter", adapterType, adapterVersion: 0,
   externalWidth, minSlotGap: 1, accountsBindingVersion: 1 });
 const admitted = [nativeConv(3, 7), nativeConv(1, 8), nativeConv(3, 9)];
@@ -71,4 +70,19 @@ const admittedIx = buildMimirFusedCompositeRefreshInstruction({ programId: a(pro
   request: { compositeFeedId: feed, expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, componentSourceConfigRevisions: [1n],
     maxRefreshFeeLamports: 1_000n, componentRingNewestSlots: [0n], converterRingNewestSlots: [0n, 0n, 0n] } });
 assert.equal(admittedIx.data[0], 87);
+// The exported tag-87 and tag-88 builders refuse unadmitted converters themselves, before any instruction exists.
+const typed = (e: unknown) => (e as { code?: string }).code === "CLASSIC_CONVERTER_UNSUPPORTED";
+for (const [label, r] of [["CPMM native", { ...base, adapterType: 2, externalWidth: 5 }], ["CPMM spot", { ...base, adapterType: 2, externalWidth: 4 }],
+  ["CLMM v1 native", { ...base, adapterType: 1, adapterVersion: 1, externalWidth: 9 }]] as const) {
+  const bad = deriveMimirFusedRecipe(r); const layout = mimirCompositeExecutionLayout([cpmm], [bad]);
+  assert.throws(() => buildMimirFusedCompositeRefreshInstruction({ programId: a(program), payer: a(pk(42)), compositeSnapshot: a(snapshot),
+    compositeConfig: a(configAddress), registry: a(registry), adminConfig: a(adminConfig), feeVault: a(feeVault), treasury: a(pk(51)), execution: a(execution),
+    layout, componentExternals: [ext(100, 4)], converterExternals: [ext(130, bad.externalWidth)],
+    request: { compositeFeedId: feed, expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, componentSourceConfigRevisions: [1n],
+      maxRefreshFeeLamports: 1_000n, componentRingNewestSlots: [0n], converterRingNewestSlots: [0n] } }), typed, `tag 87 ${label}`);
+  assert.throws(() => buildMimirInitFusedCompositeClosure({ programId: a(program), payer: a(pk(42)), execution: a(execution), compositeConfig: a(configAddress),
+    registry: a(registry), compositeFeedId: feed, layout, witnesses: [],
+    components: [{ sourceConfig: a(pk(60)), feedConfig: a(pk(61)), sourcingPlan: a(pk(62)), externals: ext(100, 4) }],
+    converter: { feedConfig: a(pk(63)), sourcingPlan: a(pk(64)), sources: [{ sourceConfig: a(pk(65)), externals: ext(130, bad.externalWidth) }] } }), typed, `tag 88 ${label}`);
+}
 console.log("composite tag-87 consumer pre-read tests passed");

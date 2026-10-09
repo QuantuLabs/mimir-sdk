@@ -12,9 +12,9 @@ const id = (n: number) => new Uint8Array(32).fill(n);
 const b58 = (k: PublicKey) => k.toBase58() as Address;
 const ext = (feed: number, n: number) => Array.from({ length: n }, (_, i) => b58(new PublicKey(new Uint8Array(32).fill(100 + feed * 10 + i))));
 
-// Components: 1 = CPMM (native 5-role tag 77, fused as the 4-role spot projection), 2 = CLMM v0 routeable (7). Converter 9 = CPMM native (5).
-const adapterOf: Record<number, number> = { 1: 2, 2: 1, 4: 4, 9: 2 };
-const widthOf: Record<number, number> = { 1: 5, 2: 7, 4: 8, 9: 5 };
+// Components: 1 = CPMM (native 5-role tag 77, fused as the 4-role spot projection), 2 = CLMM v0 routeable (7). Converter 9 = DLMM v0 native (7).
+const adapterOf: Record<number, number> = { 1: 2, 2: 1, 4: 4, 9: 3 };
+const widthOf: Record<number, number> = { 1: 5, 2: 7, 4: 8, 9: 7 };
 let components = [1, 2], conversion = true;
 const builds: number[] = [];
 
@@ -62,7 +62,7 @@ const { canonicalRowImages } = await import("./fixtures/compositeExecutionImage.
 
 const component: MimirFusedRecipe = deriveMimirFusedRecipe({ role: "component", adapterType: 2, adapterVersion: 0, externalWidth: 4, minSlotGap: 1, accountsBindingVersion: 1 });
 const clmm = deriveMimirFusedRecipe({ role: "component", adapterType: 1, adapterVersion: 0, externalWidth: 7, minSlotGap: 1, accountsBindingVersion: 1 });
-const converter = deriveMimirFusedRecipe({ role: "converter", adapterType: 2, adapterVersion: 0, externalWidth: 5, minSlotGap: 1, accountsBindingVersion: 1 });
+const converter = deriveMimirFusedRecipe({ role: "converter", adapterType: 3, adapterVersion: 0, externalWidth: 7, minSlotGap: 1, accountsBindingVersion: 1 });
 const frozenRow = Uint8Array.from(Buffer.from(readFileSync(new URL("./fixtures/abi1/phones-execution-post-seal.hex", import.meta.url), "utf8"), "hex")).subarray(128, 128 + 1_616);
 const frozenRing = Uint8Array.from(Buffer.from(readFileSync(new URL("./fixtures/abi1/phones-execution-post-tag87.hex", import.meta.url), "utf8"), "hex")).subarray(128 + 1_072, 128 + 1_616);
 const executionImage = (rows: MimirFusedRecipe[], conv: MimirFusedRecipe[], status = 1, cfc = pda("composite_feed_config", id(77))) => {
@@ -110,7 +110,7 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   assert.equal(group.publish.computeUnitBound, undefined, "CU is measured by simulation, never inferred");
   const ix = group.publish.instructions[0]!;
   assert.equal(ix.accounts[8]!.address, executionKey);
-  assert.deepEqual(ix.accounts.slice(9).map((a) => a.address), [...ext(1, 4), ...ext(2, 7), ...ext(9, 5)]);
+  assert.deepEqual(ix.accounts.slice(9).map((a) => a.address), [...ext(1, 4), ...ext(2, 7), ...ext(9, 7)]);
   assert.ok(ix.accounts.slice(9).every((a) => !a.isWritable && !a.isSigner));
   assert.ok(!ix.accounts.some((a) => [pda("source_ring", id(1), [0], [1, 0]), pda("feed_snapshot", id(9)), pda("source_config", id(1), [0])]
     .some((k) => k.toBase58() === a.address)), "no recurring ring/snapshot/source-config metas");
@@ -178,6 +178,7 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
 {
   components = [1, 2]; conversion = true;
   accounts.delete(executionKey);
+  adapterOf[9] = 2; widthOf[9] = 5;
   await assert.rejects(builder.compositeInitializer!(target.compositeConfig), /CLASSIC_CONVERTER_UNSUPPORTED/, "CPMM-native converter is refused before tag 88");
   adapterOf[9] = 3; widthOf[9] = 9;
   const init = await builder.compositeInitializer!(target.compositeConfig);
@@ -194,7 +195,16 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   assert.equal(init.temporalWarmupRequired, false);
   accounts.set(executionKey, executionImage([component, clmm], [converter]));
   await assert.rejects(builder.compositeInitializer!(target.compositeConfig), /CompositeExecutionAlreadyExists/);
-  adapterOf[9] = 2; widthOf[9] = 5;
+  adapterOf[9] = 3; widthOf[9] = 7;
+}
+
+// Recurring tag 87 over a sealed CPMM-native converter row is refused with the typed admission error.
+{
+  components = [1, 2]; conversion = true; adapterOf[9] = 2; widthOf[9] = 5;
+  const cpmmConverter = deriveMimirFusedRecipe({ role: "converter", adapterType: 2, adapterVersion: 0, externalWidth: 5, minSlotGap: 1, accountsBindingVersion: 1 });
+  accounts.set(executionKey, executionImage([component, clmm], [cpmmConverter]));
+  await assert.rejects(builder(target), (e: { code?: string }) => e.code === "CLASSIC_CONVERTER_UNSUPPORTED");
+  adapterOf[9] = 3; widthOf[9] = 7;
 }
 
 mock.restoreAll();

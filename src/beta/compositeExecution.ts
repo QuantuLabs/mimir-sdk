@@ -4,6 +4,7 @@ import { addressBytes, bytesAddress, bytesEqual, concatBytes, isZeroBytes, sha25
 import { mimirSampledSourceAdapters } from "../internal/sampledTemporalCore.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { betaError } from "./errors.js";
+import { assertMimirClassicConverterAdmitted } from "./classicExecution.js";
 import type { MimirBetaInstruction } from "./types.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlanFields, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { decodeFeedSnapshotHeader, decodeFeedTwapStateHeader, decodeMimirBrowserCpmmQuietTemporalModuleV2, decodeMimirBrowserDammReserveTemporalModuleV3,
@@ -431,6 +432,7 @@ export function buildMimirInitFusedCompositeClosure(a: Readonly<{
   if (a.components.length !== layout.componentCount || (a.converter?.sources.length ?? 0) !== layout.converterSourceCount) {
     return reject("CompositeExecutionDefinitionMismatch: account rows");
   }
+  assertMimirClassicConverterAdmitted(layout.descriptors.slice(layout.componentCount));
   checkVectors(layout, [...a.components.map((c) => c.externals), ...(a.converter?.sources.map((s) => s.externals) ?? [])]);
   return buildMimirInitFusedClosure({ tag: 88, programId: a.programId, payer: a.payer, execution: a.execution, feedId: a.compositeFeedId,
     layout, witnesses: a.witnesses, beginAccounts: [a.compositeConfig],
@@ -477,6 +479,7 @@ export function buildMimirFusedCompositeRefreshInstruction(a: Readonly<{
   if (request.componentSourceConfigRevisions.length !== layout.componentCount || request.converterRingNewestSlots.length !== layout.converterSourceCount) {
     return reject("CompositeExecutionDefinitionMismatch: CAS width");
   }
+  assertMimirClassicConverterAdmitted(layout.descriptors.slice(layout.componentCount));
   if (request.nextSnapshotRevision === request.previousSnapshotRevision && !layout.descriptors.some((d) => d.mode === 4)) {
     return reject("InvalidInstruction: sample-only tag-87 requires a mode-4 row");
   }
