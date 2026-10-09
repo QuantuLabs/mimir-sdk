@@ -634,6 +634,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     existingReadySlot?: bigint;
     maxComponentSnapshotAgeSlots?: number;
     useFreshClassicConversion?: true;
+    canonicalSolConversionPool?: (pool: MimirBetaEligiblePool) => MimirBetaEligiblePool;
+    converterRecipes?: readonly ("native-bounded" | null)[];
     existingAtomicStale?: true;
     solQuotedComponent?: true;
     occupiedProposalAddress?: Address;
@@ -1366,7 +1368,15 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     solConversionSourceConfig = resume.nativeConverter.sourceConfig;
   }
   if (resume.useCanonicalSolConversion) {
-    const pool = directPool(5, "So11111111111111111111111111111111111111112" as Address); defaultDirectPools.push(pool);
+    const direct = directPool(5, "So11111111111111111111111111111111111111112" as Address);
+    const pool = resume.canonicalSolConversionPool?.(direct) ?? direct; defaultDirectPools.push(pool);
+    for (const extra of [...pool.creation.staticAccounts.filter(({ role }) => role === "amm-config").map(({ address }) => address), pool.creation.observationState]) {
+      if (extra && !accounts.has(extra)) add(extra, pool.programId, Uint8Array.of(1));
+    }
+    if (pool.creation.observationState) {
+      const observation = new Uint8Array(4_075); observation.set([122, 174, 197, 53, 129, 9, 165, 132]); observation[8] = 1;
+      observation.set(addressBytes(pool.pool), 11); add(pool.creation.observationState, pool.programId, observation);
+    }
     const conversion = await addExistingClassic([pool],
       resume.nativeDeepConversion ? { nativeReady: true } : resume.staleNativeDeepConversion ? { nativeStale: true } : resume.mixedConversion ? { ready: true, mixed: true } : { ready: true });
     solConversionSourceConfig = conversion.sourceConfig;
@@ -1474,7 +1484,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     authority: creator, identity: { ...common.identity, asset: recoveryIdentity },
     creatorCollateralTokenAccount: collateralTokenAccount,
     displayName: resume.displayName ?? common.displayName,
-    components: recoveryComponents, solConversionSourceConfig,
+    components: recoveryComponents, solConversionSourceConfig, ...(resume.converterRecipes ? { converterRecipes: resume.converterRecipes } : {}),
     policy: { ...compositePolicy, maxComponentSnapshotAgeSlots: resume.maxComponentSnapshotAgeSlots ?? compositePolicy.maxComponentSnapshotAgeSlots },
     receipts: resume.receipts, observations: resume.observations,
     preserveDraftPoolEvidence: resume.preserveDraftPoolEvidence,
@@ -2080,9 +2090,8 @@ for (const substitute of [
 const freshConversionWire = { value: null as string | null };
 await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2,
   existingSentinelPools: existingN2Pools, compositeCreateClassicPool: { ...liveCapacityPool, baseMint: addr(74) },
-  useFreshClassicConversion: true, simulationWire: freshConversionWire }), /captured activation simulation/);
-assert.deepEqual(decodeMimirInstructions(freshConversionWire.value!, addr(10)).filter(({ data }) => data[0] === 81 || data[0] === 87 || data[0] === 88).map(({ data }) => data[0]),
-  [81], "staged tx 1 ends at tag 81; the tag-88 closure is composite:execution");
+  useFreshClassicConversion: true, simulationWire: freshConversionWire }), code("CLASSIC_CONVERTER_UNSUPPORTED"));
+assert.equal(freshConversionWire.value, null, "an unadmitted composite converter is refused before any instruction is built");
 const staleAtomicWire = { value: null as string | null };
 await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2,
   existingSentinelPools: existingN2Pools, compositeCreateClassicPool: { ...liveCapacityPool, baseMint: addr(74) },
@@ -2100,6 +2109,14 @@ const cpmmPool: MimirBetaEligiblePool = { ...liveCapacityPool, family: "raydium-
     staticAccounts: [{ role: "base-vault", address: addr(32) }, { role: "quote-vault", address: addr(33) },
       { role: "pool", address: cpmmPoolAddress }, { role: "amm-config", address: addr(34) }],
     observationState: cpmmObservation } };
+const cpmmNativeConversionWire = { value: null as string | null };
+const [cpmmConversionObservation] = await deriveMimirBetaPda({ programId: cpmmProgram, seed: "observation", values: [addressBytes(addr(205))] });
+await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, useCanonicalSolConversion: true,
+  canonicalSolConversionPool: (pool) => ({ ...pool, family: "raydium-cpmm", programId: cpmmProgram, creation: { ...pool.creation, adapterType: 2,
+    staticAccounts: [...pool.creation.staticAccounts, { role: "amm-config", address: addr(34) }], observationState: cpmmConversionObservation } }),
+  converterRecipes: ["native-bounded"], simulationWire: cpmmNativeConversionWire }),
+(error: unknown) => error instanceof MimirBetaError && error.code === "CLASSIC_CONVERTER_UNSUPPORTED" && error.message.includes("adapter 2 v0 mode 2"));
+assert.equal(cpmmNativeConversionWire.value, null, "a CPMM-native SOL conversion row is refused before any instruction is built");
 const cpmmWire = { value: null as string | null };
 await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9),
   { pools: [cpmmPool], simulationWire: cpmmWire }), /captured activation simulation/);

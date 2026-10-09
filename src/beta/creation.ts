@@ -2173,6 +2173,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     }
     return Promise.all(resolved.loaded.sourceStates.map((_, index) => existingRow(resolved.loaded, index, "converter", args.converterRecipes?.[index] ?? null)));
   })();
+  assertMimirClassicConverterAdmitted(converterRows.map(({ recipe }) => recipe));
   if (natives.length || intervalRecipes.size) {
     const reads = uniqueAddresses([MIMIR_NATIVE_CLOCK_ADDRESS, ...natives.flatMap(({ pool, observation }) => [pool.pool, observation]),
       ...[...intervalRecipes].flatMap((r) => mimirClassicIntervalPins(r, cluster))]);
