@@ -423,7 +423,7 @@ export async function mimirClassicDefinitionDigest(a: Readonly<{
     st.feedId, addressBytes(st.snapshot), u8(n), u8(s), addressBytes(a.feedConfig), st.feedConfigImage, addressBytes(a.plan), st.planImage,
     ...Array.from({ length: n }, (_, r) => rowParts(r)).flat()];
   if (a.converter) {
-    parts.push(feedId32(a.converter.feedId, "converter feed id"), addressBytes(a.converter.feedConfig), st.converter!.feedConfigImage,
+    parts.push(st.converter!.feedConfigImage.subarray(48, 80), addressBytes(a.converter.feedConfig), st.converter!.feedConfigImage,
       addressBytes(a.converter.plan), st.converter!.planImage, ...Array.from({ length: s }, (_, j) => rowParts(n + j)).flat());
   }
   st.layout.descriptors.forEach((d, r) => parts.push(le(4, st.layout.rowOffsets[r]! + ROW.ring), le(2, C.ringLength), le(4, d.moduleOffset), le(2, d.moduleLength)));
