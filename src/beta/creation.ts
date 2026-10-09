@@ -113,7 +113,7 @@ import { decodeMimirBetaCompositeFeeVault } from "./revenue.js";
 import type { MimirBetaAccount, MimirBetaInstruction } from "./types.js";
 import type { MimirBetaEligiblePool, MimirBetaPoolCreationBinding, MimirBetaPoolDiscovery } from "./discovery.js";
 import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
-  MimirClassicNativeNotReadyError, type MimirClassicRowRecipe } from "./live.js";
+  MimirClassicNativeNotReadyError, mimirAuthenticClockUnix, type MimirClassicRowRecipe } from "./live.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
 import { initialMimirSampledReadiness } from "../internal/sampledTemporalCore.js";
 import { mimirCurrentPointAdmitted, type MimirTemporalMode } from "../internal/currentPointCore.js";
@@ -1530,11 +1530,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       sourceBundleAccountCount: sourceAccounts.length, ticker: args.ticker });
   };
   if (nativeTails.some(Boolean)) {
-    const clock = context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS);
-    if (!clock || clock.owner !== "Sysvar1111111111111111111111111111111111111" || clock.data.length !== 40) {
-      betaError("RPC_CONTEXT_MISMATCH", "classic native Clock is not authentic");
-    }
-    const nowUnix = new DataView(clock!.data.buffer, clock!.data.byteOffset).getBigInt64(32, true);
+    const nowUnix = mimirAuthenticClockUnix(context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), context.slot, "classic native Clock is not authentic");
     for (const [row, tail] of nativeTails.entries()) {
       if (!tail) continue;
       const pool = selectedPools[row]!; const observation = nativeObservation(row);

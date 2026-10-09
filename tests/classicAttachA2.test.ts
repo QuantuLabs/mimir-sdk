@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { Address } from "@solana/kit";
-import { classicRowExternals, mimirClassicExecutionAttachFromState, mimirClassicCpmmNativeReadiness, MimirClassicNativeNotReadyError } from "../src/beta/live.js";
+import { classicRowExternals, mimirClassicExecutionAttachFromState, mimirClassicCpmmNativeReadiness, MimirClassicNativeNotReadyError, mimirAuthenticClockUnix } from "../src/beta/live.js";
 import { deriveMimirClassicExecutionAddress, decodeMimirFusedClassicData } from "../src/beta/classicExecution.js";
 import { encodeMimirFusedDescriptor } from "../src/beta/compositeExecution.js";
 import { addressBytes, bytesAddress, hex } from "../src/beta/bytes.js";
@@ -76,4 +76,17 @@ assert.deepEqual(mimirClassicCpmmNativeReadiness(observation(NOW - 61n, [600n, 0
 // Recurring refresh of the attached feed rebuilds the sealed vector: native E5 keeps the observation, spot E4 drops it.
 assert.deepEqual(classicRowExternals(native.descriptors, loaded), [[B, Q, P, C, O]]);
 assert.deepEqual(classicRowExternals(spot.descriptors, loaded), [[B, Q, P, C]]);
+// Fresh creation and refresh share one Clock authentication: executable, cohort-slot mismatch and negative timestamps refuse before readiness.
+{
+  const sysvar = "Sysvar1111111111111111111111111111111111111" as Address;
+  const bad = (e: Error) => (e as { code?: string }).code === "RPC_CONTEXT_MISMATCH";
+  assert.equal(mimirAuthenticClockUnix(account(sysvar, clock), 900n, "x"), NOW);
+  assert.throws(() => mimirAuthenticClockUnix({ ...account(sysvar, clock), executable: true }, 900n, "x"), bad);
+  assert.throws(() => mimirAuthenticClockUnix(account(sysvar, clock), 901n, "x"), bad);
+  const negative = clock.slice(); new DataView(negative.buffer).setBigInt64(32, -1n, true);
+  assert.throws(() => mimirAuthenticClockUnix(account(sysvar, negative), 900n, "x"), bad);
+  assert.throws(() => mimirAuthenticClockUnix(account(SYSTEM, clock), 900n, "x"), bad);
+  assert.throws(() => mimirAuthenticClockUnix(account(sysvar, clock.slice(0, 39)), 900n, "x"), bad);
+  assert.throws(() => mimirAuthenticClockUnix(undefined, 900n, "x"), bad);
+}
 console.log("classicAttachA2 ok");

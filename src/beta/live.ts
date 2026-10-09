@@ -38,6 +38,14 @@ const METEORA_DAMM_V2_PROGRAM = address("cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn
 const METEORA_DAMM_V2_PROGRAMDATA = address("AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH");
 const ORCA_WHIRLPOOL_PROGRAM = address("whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc");
 const ORCA_WHIRLPOOL_PROGRAMDATA = address("CtXfPzz36dH5Ws4UYKZvrQ1Xqzn42ecDW6y8NKuiN8nD");
+
+export function mimirAuthenticClockUnix(clock: MimirBetaAccount | null | undefined, slot: bigint, message: string): bigint {
+  const view = clock && clock.data.length === 40 ? new DataView(clock.data.buffer, clock.data.byteOffset, 40) : null;
+  if (!clock || !view || clock.owner !== "Sysvar1111111111111111111111111111111111111" || clock.executable ||
+      view.getBigUint64(0, true) !== slot || view.getBigInt64(32, true) < 0n) betaError("RPC_CONTEXT_MISMATCH", message);
+  return view.getBigInt64(32, true);
+}
+
 export interface PrepareMimirBetaClassicRefreshArgs {
   readonly payer: Address;
   /** Exact ordered primary pool set used to create the simple feed. */
@@ -397,13 +405,8 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     rows.set(accountAddress, account);
   });
   if (dynamicAddresses.length > 0 || witnessPda !== undefined) {
-    const clock = rows.get(MIMIR_NATIVE_CLOCK_ADDRESS);
-    const clockView = clock && clock.data.length === 40 ? new DataView(clock.data.buffer, clock.data.byteOffset, 40) : null;
-    if (!clock || !clockView || clock.owner !== "Sysvar1111111111111111111111111111111111111" || clock.executable ||
-        clockView.getBigUint64(0, true) !== coherent.slot || clockView.getBigInt64(32, true) < 0n) {
-      betaError("RPC_CONTEXT_MISMATCH", "live-refresh cohort Clock is not authentic");
-    }
-    const context = { observedSlot: coherent.slot, observedUnixTimestamp: clockView.getBigInt64(32, true) };
+    const context = { observedSlot: coherent.slot,
+      observedUnixTimestamp: mimirAuthenticClockUnix(rows.get(MIMIR_NATIVE_CLOCK_ADDRESS), coherent.slot, "live-refresh cohort Clock is not authentic") };
     pools = pools.map((pool) => {
       if (pool.creation.adapterType !== 0 && pool.creation.adapterType !== 1 && pool.creation.adapterType !== 3) return pool;
       const descriptors = mimirBetaAllCaptureScanDescriptors().filter((entry) =>
