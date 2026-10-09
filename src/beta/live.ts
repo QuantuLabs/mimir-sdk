@@ -18,7 +18,8 @@ import { MIMIR_COND } from "../liveness.js";
 import { betaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaStalePreparationError } from "./errors.js";
 import { buildMimirFusedClassicInstruction, decodeMimirClassicExecution, deriveMimirClassicExecutionAddress, mimirFusedClassicRequest,
   type MimirClassicRefreshMode } from "./classicExecution.js";
-import { mimirFusedRowExternals } from "./compositeExecution.js";
+import { mimirFusedRowExternals, type MimirFusedDescriptor } from "./compositeExecution.js";
+import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./abi1Release.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan,
   decodeMimirBetaLiveRing, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { decodeMimirBetaCaptureRpcAccount, decodeMimirBetaRpcAccount, readMimirBetaAccountCohort, MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA } from "./rpc.js";
@@ -26,7 +27,7 @@ import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messag
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAccount, type MimirBetaAdapterVersion, type MimirBetaInstruction } from "./types.js";
 import type { MimirBetaSimulationFacts, MimirBetaUnsignedTransaction } from "./review.js";
-import { decodeFeedSnapshotHeader, MIMIR_NATIVE_CLOCK_ADDRESS,
+import { decodeFeedConfigHeader, decodeFeedSnapshotHeader, MIMIR_NATIVE_CLOCK_ADDRESS,
   selectMimirDammTemporalVersion, MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE,
   MimirNativeObservationUnavailableError, mimirExecutableGenerationPins, type MimirGenerationCluster } from "../internal/nativeMonoRefreshCore.js";
 
@@ -44,6 +45,10 @@ export interface PrepareMimirBetaClassicRefreshArgs {
   readonly mode: MimirClassicRefreshMode;
   readonly declaredMaxSnapshotAge: number;
   readonly feedId?: Address;
+  /** Exact ordered SOL/USDC pool set of the embedded converter feed; required iff the execution has `S>0`. */
+  readonly converterPools?: readonly MimirBetaEligiblePool[];
+  /** Verified ABI-1 capability; required off localnet. */
+  readonly capability?: MimirAbi1Capability;
 }
 
 export interface MimirBetaPreparedClassicRefresh {
@@ -559,7 +564,20 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     cpmmPins: [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] as const };
 }
 
-/** Tag-89 sample-only or publish refresh of an existing classic feed (A2 §4); S>0 converter feeds are refused here. */
+type LoadedLiveFeed = Awaited<ReturnType<typeof loadMimirBetaExistingLiveFeed>>;
+
+function classicRowExternals(descriptors: readonly MimirFusedDescriptor[], loaded: LoadedLiveFeed): Address[][] {
+  return descriptors.map((d, index) => {
+    const accounts = loaded.adapterAccounts[index]!;
+    const temporal = d.temporalKind === 1 ? { version: 2, sourceProgram: loaded.cpmmPins[0], sourceProgramData: loaded.cpmmPins[1] }
+      : d.temporalKind === 2 || d.temporalKind === 3 ? { version: d.temporalKind === 2 ? 1 : 3, sourceProgram: METEORA_DAMM_V2_PROGRAM,
+        sourceProgramData: METEORA_DAMM_V2_PROGRAMDATA } : undefined;
+    return [...mimirFusedRowExternals({ adapterType: d.adapterType, adapterAccounts: d.adapterType === 2 && !temporal ? accounts.slice(0, d.externalWidth) : accounts,
+      ...(temporal ? { temporal } : {}) }).externals];
+  });
+}
+
+/** Tag-89 sample-only or publish refresh of an existing classic feed (A2 §4), reloading the private converter rows when `S>0`. */
 export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLiveDependencies, args: PrepareMimirBetaClassicRefreshArgs,
   commitment: "confirmed" | "finalized" = "confirmed"): Promise<MimirBetaPreparedClassicRefresh> {
   let payer: Address;
@@ -572,29 +590,29 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
   const executionAccount = exactProgramAccount(read.value[0], program, read.value[0]?.data.length ?? 0, "classic execution");
   const snapshotAccount = exactProgramAccount(read.value[1], program, 512, "feed snapshot");
   const state = decodeMimirClassicExecution(executionAccount.data);
-  if (state.converterSourceCount !== 0) betaError("INVALID_ARGUMENT", "classic refresh with a private converter needs its converter pools");
   if (state.componentCount !== loaded.pools.length) betaError("PLAN_STALE", "classic execution row count differs from the pool set");
-  const primaryExternals = state.layout.descriptors.map((d, index) => {
-    const accounts = loaded.adapterAccounts[index]!;
-    const temporal = d.temporalKind === 1 ? { version: 2, sourceProgram: loaded.cpmmPins[0], sourceProgramData: loaded.cpmmPins[1] }
-      : d.temporalKind === 2 || d.temporalKind === 3 ? { version: d.temporalKind === 2 ? 1 : 3, sourceProgram: METEORA_DAMM_V2_PROGRAM,
-        sourceProgramData: METEORA_DAMM_V2_PROGRAMDATA } : undefined;
-    return mimirFusedRowExternals({ adapterType: d.adapterType, adapterAccounts: d.adapterType === 2 && !temporal ? accounts.slice(0, d.externalWidth) : accounts,
-      ...(temporal ? { temporal } : {}) }).externals;
-  });
+  const s = state.converterSourceCount;
+  if ((args.converterPools?.length ?? 0) !== s) betaError("INVALID_ARGUMENT", "classic refresh converter pools must match the execution converter rows");
+  assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: program, ...(args.capability ? { capability: args.capability } : {}),
+    recipes: state.layout.descriptors, action: "publish", converterSourceCount: s });
+  const converter = s === 0 ? null : await loadMimirBetaExistingLiveFeed(dependencies, args.converterPools!, undefined, false, commitment, undefined, false,
+    bytesAddress(decodeFeedConfigHeader(state.converter!.feedConfigImage).feedId));
+  const contextSlot = converter && converter.coherentSlot > loaded.coherentSlot ? converter.coherentSlot : loaded.coherentSlot;
   const instruction = buildMimirFusedClassicInstruction({ programId: program, snapshot: loaded.pdas.snapshot[0], registry: loaded.canonical.registry[0],
-    execution, layout: state.layout, primaryExternals, converterExternals: [],
+    execution, layout: state.layout, primaryExternals: classicRowExternals(state.layout.descriptors.slice(0, state.componentCount), loaded),
+    converterExternals: converter ? classicRowExternals(state.layout.descriptors.slice(state.componentCount), converter) : [],
     request: mimirFusedClassicRequest({ state, snapshotRevision: decodeFeedSnapshotHeader(snapshotAccount.data).snapshotRevision, mode: args.mode,
       declaredMaxSnapshotAge: args.declaredMaxSnapshotAge }) });
   const blockhash = parseBlockhash(await dependencies.rpc.getLatestBlockhash({ commitment }).send());
   const transaction = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: blockhash.blockhash,
     lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions: [instruction] });
-  const simulation = await simulateExact(dependencies.rpc, transaction.serializedTransaction, loaded.coherentSlot, program, commitment)
-    .catch((error: unknown) => proveMimirBetaPreparationDrift(dependencies.rpc, loaded.rows, loaded.coherentSlot, program, commitment, error, [instruction]));
-  const evidenceHash = await domainHash("MIMIR_BETA_CLASSIC_REFRESH_V1\0", canonicalJson({ contextSlot: loaded.coherentSlot,
-    poolEvidence: loaded.pools.map((pool) => pool.evidenceHash), mode: args.mode, planHash: hex(loaded.plan.planHash),
+  const rows = converter ? new Map([...loaded.rows, ...converter.rows]) : loaded.rows;
+  const simulation = await simulateExact(dependencies.rpc, transaction.serializedTransaction, contextSlot, program, commitment)
+    .catch((error: unknown) => proveMimirBetaPreparationDrift(dependencies.rpc, rows, contextSlot, program, commitment, error, [instruction]));
+  const evidenceHash = await domainHash("MIMIR_BETA_CLASSIC_REFRESH_V1\0", canonicalJson({ contextSlot,
+    poolEvidence: [...loaded.pools, ...converter?.pools ?? []].map((pool) => pool.evidenceHash), mode: args.mode, planHash: hex(loaded.plan.planHash),
     messageHash: transaction.messageHash } as never));
-  return Object.freeze({ schema: "mimir-beta-prepared-classic-refresh", version: 1, mode: args.mode, execution, contextSlot: loaded.coherentSlot,
+  return Object.freeze({ schema: "mimir-beta-prepared-classic-refresh", version: 1, mode: args.mode, execution, contextSlot,
     evidenceHash, transaction, simulation });
 }
 

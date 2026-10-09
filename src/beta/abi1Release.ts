@@ -305,13 +305,26 @@ export interface MimirConsumerBudgetPayloadV1 {
 /** `contract_sha256` is SHA-256 of the sorted-key compact JSON of `payload`. Published by the consuming program. */
 export interface MimirConsumerBudgetContractV1 { readonly contract_sha256: string; readonly payload: MimirConsumerBudgetPayloadV1 }
 
-export async function verifyMimirConsumerBudgetContractV1(contract: MimirConsumerBudgetContractV1, pinnedSha256: string): Promise<string> {
+const CONSUMER_STATUS: readonly MimirConsumerBudgetCellV1["status"][] = ["measured", "open", "KEY_LIMIT"];
+const inRange = (value: unknown, max: number) => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= max;
+const consumerCellValid = (c: MimirConsumerBudgetCellV1) => typeof c.case === "string" && typeof c.cell === "string" &&
+  inRange(c.keys, MIMIR_ABI1_LIMITS.staticKeys) && inRange(c.signers, c.keys) && inRange(c.bytes, MIMIR_ABI1_LIMITS.bytes) &&
+  inRange(c.instructions, MIMIR_ABI1_LIMITS.outerInstructions) && CONSUMER_STATUS.includes(c.status) &&
+  (c.status === "measured" ? inRange(c.cu, MIMIR_ABI1_LIMITS.cu) && c.cu! > 0 : c.cu === null);
+
+/** Hash-pinned contract bound to the verified deployment: listed in its `consumerBudgets`, same genesis/program, and every cell in domain. */
+export async function verifyMimirConsumerBudgetContractV1(contract: MimirConsumerBudgetContractV1, pinnedSha256: string,
+  capability: MimirAbi1Capability | undefined): Promise<string> {
   const actual = await mimirSortedJsonSha256(contract.payload);
   const { cases, cells } = contract.payload;
-  if (contract.payload.schema !== "mimir-consumer-budget-a2-v1" || contract.contract_sha256 !== actual || actual !== pinnedSha256 ||
-      !cases?.length || new Set(cases).size !== cases.length || cells.some((c) => !cases.includes(c.case)) ||
+  const m = capability?.manifest;
+  if (!m || !m.consumerBudgets.some((b) => b.schema === "mimir-consumer-budget-a2-v1" && b.sha256 === actual) ||
+      contract.payload.cluster_genesis_hash !== m.clusterGenesisHash || contract.payload.mimir_program_id !== m.programId ||
+      contract.payload.schema !== "mimir-consumer-budget-a2-v1" || contract.contract_sha256 !== actual || actual !== pinnedSha256 ||
+      !cases?.length || new Set(cases).size !== cases.length || !Array.isArray(cells) || cells.some((c) => !cases.includes(c.case) || !consumerCellValid(c)) ||
+      new Set(cells.map((c) => JSON.stringify([c.case, c.cell]))).size !== cells.length ||
       mimirSortedJson(contract.payload.limits) !== mimirSortedJson({ bytes: 4_096, cu: 1_400_000, instructions: 64, keys: 64, targetMaxKeys: 54 })) {
-    betaError("PROGRAM_ABI_MISMATCH", "consumer contract is not the hash-pinned mimir-consumer-budget-a2-v1");
+    betaError("PROGRAM_ABI_MISMATCH", "consumer contract is not the hash-pinned mimir-consumer-budget-a2-v1 of this verified deployment");
   }
   return actual;
 }
@@ -358,12 +371,14 @@ export interface MimirConsumerAdmissionV1 {
  */
 export async function preflightMimirConsumerAdmissionV1(args: Readonly<{
   contract?: MimirConsumerBudgetContractV1; contractSha256?: string; cell: string;
+  /** Verified capability of the active deployment; the contract must be one of its `consumerBudgets`. */
+  capability?: MimirAbi1Capability;
   /** Applicable setup views: the execution initializer and the fresh-creation packet. Each one absent is a rejection. */
   initializer?: Readonly<{ payer: Address; instructions: readonly MimirBetaInstruction[]; cu: number | null }>;
   freshCreation?: Readonly<{ payer: Address; instructions: readonly MimirBetaInstruction[]; cu: number | null }>;
   witness?: Address;
 }>): Promise<MimirConsumerAdmissionV1> {
-  const contractSha256 = args.contract && args.contractSha256 ? await verifyMimirConsumerBudgetContractV1(args.contract, args.contractSha256) : null;
+  const contractSha256 = args.contract && args.contractSha256 ? await verifyMimirConsumerBudgetContractV1(args.contract, args.contractSha256, args.capability) : null;
   const L = MIMIR_ABI1_LIMITS;
   const cases = (contractSha256 ? args.contract!.payload.cases : []).map((name): MimirConsumerCaseResultV1 => {
     const cell = args.contract!.payload.cells.find((c) => c.case === name && c.cell === args.cell);
