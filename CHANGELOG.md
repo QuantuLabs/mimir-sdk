@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-onetx.19
+
+- `assertMimirAbi1RecipesCapable` matches a cell's first N recipe tuple keys (component rows) and its last S keys
+  (converter rows) as two separate sorted multisets instead of by position, because canonical component order depends
+  on the feed instance. Action, kind, N/S, converter flag, measured status, `cuAfter`, hashes and per-recipe
+  cluster-enabled + candidate membership remain exact. Instruction bytes are unchanged.
+
 ## 0.4.0-onetx.18
 
 - The exported generic closure builder `buildMimirInitFusedClosure` applies the converter admission itself when
