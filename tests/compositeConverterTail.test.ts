@@ -4,7 +4,7 @@ import type { Address } from "@solana/kit";
 import * as C from "../src/consumer.js";
 import * as P from "../src/pda.js";
 import * as K from "../src/constants.js";
-import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirFusedRecipe, mimirCompositeExecutionLayout } from "../src/beta/compositeExecution.js";
+import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedClosure, buildMimirInitFusedCompositeClosure, deriveMimirFusedRecipe, mimirCompositeExecutionLayout } from "../src/beta/compositeExecution.js";
 import type { MimirBetaInstruction } from "../src/beta/types.js";
 import { assertMimirClassicConverterAdmitted } from "../src/beta/classicExecution.js";
 
@@ -84,5 +84,7 @@ for (const [label, r] of [["CPMM native", { ...base, adapterType: 2, externalWid
     registry: a(registry), compositeFeedId: feed, layout, witnesses: [],
     components: [{ sourceConfig: a(pk(60)), feedConfig: a(pk(61)), sourcingPlan: a(pk(62)), externals: ext(100, 4) }],
     converter: { feedConfig: a(pk(63)), sourcingPlan: a(pk(64)), sources: [{ sourceConfig: a(pk(65)), externals: ext(130, bad.externalWidth) }] } }), typed, `tag 88 ${label}`);
+  assert.throws(() => buildMimirInitFusedClosure({ tag: 88, programId: a(program), payer: a(pk(42)), execution: a(execution), feedId: feed, layout,
+    witnesses: [], beginAccounts: [a(configAddress)], sealAccounts: [] }), typed, `generic tag 88 ${label}`);
 }
 console.log("composite tag-87 consumer pre-read tests passed");

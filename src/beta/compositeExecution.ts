@@ -397,6 +397,7 @@ export function buildMimirInitFusedClosure(a: Readonly<{
   witnesses: readonly MimirInitSourceWitness[]; beginAccounts: readonly Address[]; beginWritable?: readonly Address[]; sealAccounts: readonly Address[];
 }>): MimirBetaInstruction[] {
   const { layout, tag } = a;
+  if (tag === 88) assertMimirClassicConverterAdmitted(layout.descriptors.slice(layout.componentCount));
   const payer = meta(a.payer, true, true); const exe = meta(a.execution, false, true);
   const begin: MimirBetaInstruction = { programAddress: a.programId, data: encodeMimirInitFusedBeginData({ compositeFeedId: a.feedId,
     componentCount: layout.componentCount, converterSourceCount: layout.converterSourceCount, finalLength: layout.exactLength }, tag),
@@ -432,7 +433,6 @@ export function buildMimirInitFusedCompositeClosure(a: Readonly<{
   if (a.components.length !== layout.componentCount || (a.converter?.sources.length ?? 0) !== layout.converterSourceCount) {
     return reject("CompositeExecutionDefinitionMismatch: account rows");
   }
-  assertMimirClassicConverterAdmitted(layout.descriptors.slice(layout.componentCount));
   checkVectors(layout, [...a.components.map((c) => c.externals), ...(a.converter?.sources.map((s) => s.externals) ?? [])]);
   return buildMimirInitFusedClosure({ tag: 88, programId: a.programId, payer: a.payer, execution: a.execution, feedId: a.compositeFeedId,
     layout, witnesses: a.witnesses, beginAccounts: [a.compositeConfig],
