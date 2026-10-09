@@ -733,4 +733,44 @@ for (const token2022Base of [true, false]) {
   assert.throws(() => deriveMintPairFeedIdHex({ ...jup, cluster: "testnet" as never }), /InvalidMintOracleCluster/);
 }
 
+{
+  const { discoverMintOracleUsdQuotePoolsForMint } = await import("../src/mintOracle.js");
+  const { MIMIR_BETA_CLUSTER_TABLES } = await import("../src/beta/cluster.js");
+  const devnet = MIMIR_BETA_CLUSTER_TABLES.devnet;
+  const queried = new Map<string, number[]>();
+  const quotes = new Set<string>();
+  const connection = {
+    async getSlot() { return 7; },
+    async getProgramAccounts(programId: PublicKey, config: unknown) {
+      const filters = (config as { filters: Array<{ dataSize?: number; memcmp?: { offset: number; bytes: string } }> }).filters;
+      queried.set(programId.toBase58(), [...(queried.get(programId.toBase58()) ?? []), filters[0]!.dataSize!]);
+      for (const filter of filters.slice(1)) quotes.add(filter.memcmp!.bytes);
+      return [];
+    },
+    async getAccountInfo() { return null; },
+    async getMultipleAccountsInfo(pubkeys: readonly PublicKey[]) { return pubkeys.map(() => null); },
+  } as unknown as Parameters<typeof createRpcMintOraclePoolDiscoveryProvider>[0]["connection"];
+  const rpc = createRpcMintOraclePoolDiscoveryProvider({ connection });
+  const families = ["orca-whirlpool", "meteora-dlmm", "meteora-damm-v2", "raydium-clmm", "raydium-cpmm", "pumpswap"] as const;
+  const selection = await discoverMintOracleUsdQuotePoolsForMint({ cluster: "devnet", mintAddress: new PublicKey("8XQaWEy8rZfCWpnZfBA6KRfdQUcCLuriZw6Ubmerhaib"),
+    discoveryProvider: { async discoverMintOraclePools(args: { quoteMintAddress: PublicKey; cluster: string }) {
+      const scanned = await rpc.discoverMintOraclePools(args as never);
+      assert.equal(args.cluster, "devnet");
+      return scanned.length || !args.quoteMintAddress.equals(new PublicKey(devnet.usdStableQuoteMints.usdc)) ? scanned : [{ family: "raydium-clmm" as const,
+        poolOrMarket: new PublicKey(new Uint8Array(32).fill(41)), baseVault: new PublicKey(new Uint8Array(32).fill(42)),
+        quoteVault: new PublicKey(new Uint8Array(32).fill(43)), vaultAuthority: new PublicKey(new Uint8Array(32).fill(44)), tvlUsd: 1_000_000 }];
+    } }, families: [...families], includeSolQuote: false } as never);
+  assert.equal(selection.selected.quoteKind, "stable-usdc", "devnet default USD discovery succeeds");
+  assert.equal(selection.selected.quoteMintAddress.toBase58(), devnet.usdStableQuoteMints.usdc);
+  assert.deepEqual([...queried.keys()].sort(), [...new Set(families.map((f) => devnet.venuePrograms[f]!))].sort(), "every scanned program is the devnet venue");
+  assert.ok(!queried.has("CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"));
+  assert.deepEqual(queried.get(devnet.venuePrograms["raydium-cpmm"]!)!.every((size) => size === devnet.raydiumCpmmPoolStateLength), true);
+  assert.ok(quotes.has(devnet.usdStableQuoteMints.usdc), "default USD quote is the devnet USDC");
+  assert.ok(!quotes.has("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v") && !quotes.has("Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"));
+  const { MIMIR_MAINNET_USDC_MINT, MIMIR_MAINNET_USDT_MINT, ORCA_WHIRLPOOLS_CONFIG_MAINNET } = await import("../src/constants.js");
+  const mainnet = MIMIR_BETA_CLUSTER_TABLES["mainnet-beta"];
+  assert.deepEqual([mainnet.usdStableQuoteMints.usdc, mainnet.usdStableQuoteMints.usdt, mainnet.orcaWhirlpoolsConfig],
+    [MIMIR_MAINNET_USDC_MINT, MIMIR_MAINNET_USDT_MINT, ORCA_WHIRLPOOLS_CONFIG_MAINNET].map((k) => k.toBase58()), "mainnet profile matches canonical constants");
+}
+
 process.stdout.write("mintOracle tests passed\n");

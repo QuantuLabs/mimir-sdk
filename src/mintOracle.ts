@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { getMultipleAccountsInfoChunked } from "./chunkedAccounts.js";
 import { address } from "@solana/kit";
-import { mimirBetaVenueProgram } from "./beta/cluster.js";
+import { mimirBetaClusterTable, mimirBetaVenueProgram } from "./beta/cluster.js";
 import {
   PublicKey,
   type AccountInfo,
@@ -10,7 +10,6 @@ import {
 import {
   isMimirAdmittedPoolQuoteMint,
   isMimirClassicFeedQuoteMint,
-  RAYDIUM_CPMM_POOL_STATE_MAINNET_LEN,
   UNKNOWN_CORRELATED_DOMAIN,
   VERSION_V0,
   MAX_SOURCE_INDEX,
@@ -73,12 +72,9 @@ import { MIMIR_COND } from "./liveness.js";
 const PUBLIC_AUTHORITY = freshCanonicalAuthority(PublicKey);
 const PRIVATE_AUTHORITY = freshCanonicalAuthority(PublicKey);
 const {
-  MIMIR_MAINNET_USDC_MINT,
-  MIMIR_MAINNET_USDT_MINT,
   MIMIR_SOL_MINT,
   METEORA_DLMM_PROGRAM_ID,
   METEORA_DAMM_V2_PROGRAM_ID,
-  ORCA_WHIRLPOOLS_CONFIG_MAINNET: CANONICAL_ORCA_WHIRLPOOLS_CONFIG_MAINNET,
   ORCA_WHIRLPOOL_PROGRAM_ID: CANONICAL_ORCA_WHIRLPOOL_PROGRAM_ID,
   PUMPSWAP_PROGRAM_ID,
   RAYDIUM_CLMM_MAINNET_PROGRAM_ID,
@@ -662,11 +658,20 @@ function rpcMintOracleMarketEvidence(
   return evidence;
 }
 
-function isUsdStableLikeQuoteMint(quoteMint: PublicKey): boolean {
-  return (
-    quoteMint.equals(MIMIR_MAINNET_USDC_MINT) ||
-    quoteMint.equals(MIMIR_MAINNET_USDT_MINT)
-  );
+function mintOracleClusterProfile(cluster: MintOracleCluster | undefined) {
+  const table = mimirBetaClusterTable(activeMintOraclePolicyCluster(cluster) === "devnet" ? "devnet" : "mainnet-beta");
+  const { usdc, usdt, legacyUsdc } = table.usdStableQuoteMints;
+  return {
+    usdc: new PublicKey(usdc),
+    usdt: usdt ? new PublicKey(usdt) : null,
+    usdStableQuoteMints: [usdc, usdt, legacyUsdc].flatMap((mint) => (mint ? [new PublicKey(mint)] : [])),
+    orcaWhirlpoolsConfig: new PublicKey(table.orcaWhirlpoolsConfig),
+    raydiumCpmmPoolStateLength: table.raydiumCpmmPoolStateLength,
+  };
+}
+
+function isUsdStableLikeQuoteMint(quoteMint: PublicKey, cluster: MintOracleCluster | undefined): boolean {
+  return mintOracleClusterProfile(cluster).usdStableQuoteMints.some((mint) => quoteMint.equals(mint));
 }
 
 function optionalPublicKeyIdentity(value: PublicKeyInput | undefined): string {
@@ -2315,6 +2320,7 @@ async function hydrateMintOraclePoolCandidates(args: {
   candidates: readonly MintOraclePoolCandidate[];
   baseMint: PublicKey;
   quoteMint: PublicKey;
+  cluster: MintOracleCluster;
 }): Promise<MintOracleDiscoveredPool[]> {
   if (args.candidates.length === 0) return [];
   const meteoraCandidates = args.candidates
@@ -2408,7 +2414,7 @@ async function hydrateMintOraclePoolCandidates(args: {
       minLiquidityNative,
       minDepthTo50BpsNative,
       liquidityUsd:
-        isUsdStableLikeQuoteMint(args.quoteMint)
+        isUsdStableLikeQuoteMint(args.quoteMint, args.cluster)
           ? Number(vaults.quoteAmount) / 1_000_000
           : undefined,
     }));
@@ -2419,12 +2425,15 @@ async function hydrateMintOraclePoolCandidates(args: {
 async function scanMintOraclePoolFamily(args: {
   connection: RpcMintOraclePoolDiscoveryProviderConfig["connection"];
   family: MintOracleSourceFamily;
+  cluster: MintOracleCluster;
   baseMint: PublicKey;
   quoteMint: PublicKey;
   maxPools: number;
   currentUnixTimestamp: number;
   currentSlot: bigint | null;
 }): Promise<MintOracleDiscoveredPool[]> {
+  const profile = mintOracleClusterProfile(args.cluster);
+  const programId = defaultProgramIdForSourceFamily(args.family, args.cluster);
   const candidates: MintOraclePoolCandidate[] = [];
   const addCandidate = (candidate: MintOraclePoolCandidate) => {
     candidates.push(candidate);
@@ -2523,7 +2532,7 @@ async function scanMintOraclePoolFamily(args: {
             account.account.data,
             ORCA_WHIRLPOOL_OFFSET_CONFIG,
           );
-          if (!whirlpoolsConfig.equals(CANONICAL_ORCA_WHIRLPOOLS_CONFIG_MAINNET)) {
+          if (!whirlpoolsConfig.equals(profile.orcaWhirlpoolsConfig)) {
             continue;
           }
           addCandidate({
@@ -2626,7 +2635,7 @@ async function scanMintOraclePoolFamily(args: {
   switch (args.family) {
     case "orca-whirlpool":
       await scanPairOffsets({
-        programId: freshPublicKey("ORCA_WHIRLPOOL", PublicKey),
+        programId,
         dataSize: ORCA_WHIRLPOOL_ACCOUNT_LEN,
         mintAOffset: ORCA_WHIRLPOOL_OFFSET_TOKEN_MINT_A,
         mintBOffset: ORCA_WHIRLPOOL_OFFSET_TOKEN_MINT_B,
@@ -2636,7 +2645,7 @@ async function scanMintOraclePoolFamily(args: {
       break;
     case "meteora-dlmm":
       await scanPairOffsets({
-        programId: freshPublicKey("METEORA_DLMM", PublicKey),
+        programId,
         dataSize: METEORA_DLMM_LB_PAIR_LEN,
         mintAOffset: METEORA_DLMM_LB_PAIR_OFFSET_TOKEN_X_MINT,
         mintBOffset: METEORA_DLMM_LB_PAIR_OFFSET_TOKEN_Y_MINT,
@@ -2646,7 +2655,7 @@ async function scanMintOraclePoolFamily(args: {
       break;
     case "meteora-damm-v2":
       await scanPairOffsets({
-        programId: freshPublicKey("METEORA_DAMM_V2", PublicKey),
+        programId,
         dataSize: METEORA_DAMM_V2_POOL_LEN,
         mintAOffset: METEORA_DAMM_V2_POOL_OFFSET_TOKEN_A_MINT,
         mintBOffset: METEORA_DAMM_V2_POOL_OFFSET_TOKEN_B_MINT,
@@ -2656,7 +2665,7 @@ async function scanMintOraclePoolFamily(args: {
       break;
     case "raydium-clmm":
       await scanPairOffsets({
-        programId: freshPublicKey("RAYDIUM_CLMM", PublicKey),
+        programId,
         dataSize: RAYDIUM_CLMM_POOL_STATE_LEN,
         mintAOffset: RAYDIUM_CLMM_POOL_OFFSET_TOKEN_MINT_0,
         mintBOffset: RAYDIUM_CLMM_POOL_OFFSET_TOKEN_MINT_1,
@@ -2667,8 +2676,8 @@ async function scanMintOraclePoolFamily(args: {
       break;
     case "raydium-cpmm":
       await scanPairOffsets({
-        programId: freshPublicKey("RAYDIUM_CPMM", PublicKey),
-        dataSize: RAYDIUM_CPMM_POOL_STATE_MAINNET_LEN,
+        programId,
+        dataSize: profile.raydiumCpmmPoolStateLength,
         mintAOffset: RAYDIUM_CPMM_POOL_OFFSET_TOKEN_0_MINT,
         mintBOffset: RAYDIUM_CPMM_POOL_OFFSET_TOKEN_1_MINT,
         vaultAOffset: RAYDIUM_CPMM_POOL_OFFSET_TOKEN_0_VAULT,
@@ -2679,7 +2688,7 @@ async function scanMintOraclePoolFamily(args: {
     case "pumpswap":
       for (const dataSize of PUMPSWAP_POOL_ACCOUNT_LENS) {
         await scanPairOffsets({
-          programId: PUMPSWAP_PROGRAM_ID,
+          programId,
           dataSize,
           mintAOffset: PUMPSWAP_POOL_OFFSET_BASE_MINT,
           mintBOffset: PUMPSWAP_POOL_OFFSET_QUOTE_MINT,
@@ -2694,6 +2703,7 @@ async function scanMintOraclePoolFamily(args: {
     candidates,
     baseMint: args.baseMint,
     quoteMint: args.quoteMint,
+    cluster: args.cluster,
   });
   return out.sort(comparePoolsForSelection).slice(0, args.maxPools);
 }
@@ -2831,7 +2841,7 @@ function sourceFamilyPairLayout(args: {
     case "raydium-cpmm":
       return {
         programId,
-        dataSize: RAYDIUM_CPMM_POOL_STATE_MAINNET_LEN,
+        dataSize: mintOracleClusterProfile(args.cluster).raydiumCpmmPoolStateLength,
         mintAOffset: RAYDIUM_CPMM_POOL_OFFSET_TOKEN_0_MINT,
         mintBOffset: RAYDIUM_CPMM_POOL_OFFSET_TOKEN_1_MINT,
         vaultAOffset: RAYDIUM_CPMM_POOL_OFFSET_TOKEN_0_VAULT,
@@ -2972,7 +2982,7 @@ export async function verifyMintOraclePoolsWithRpc(
     let ammConfig: PublicKey | undefined;
     if (context.pool.family === "orca-whirlpool") {
       whirlpoolsConfig = readPubkey(poolInfo.data, ORCA_WHIRLPOOL_OFFSET_CONFIG);
-      if (!whirlpoolsConfig.equals(CANONICAL_ORCA_WHIRLPOOLS_CONFIG_MAINNET)) {
+      if (!whirlpoolsConfig.equals(mintOracleClusterProfile(cluster).orcaWhirlpoolsConfig)) {
         throw new Error("UnverifiedMintOraclePoolGraph");
       }
       if (
@@ -3146,7 +3156,7 @@ export async function verifyMintOraclePoolsWithRpc(
       minLiquidityNative,
       minDepthTo50BpsNative: discoveredMinDepthTo50BpsNative,
       liquidityUsd:
-        isUsdStableLikeQuoteMint(quoteMint)
+        isUsdStableLikeQuoteMint(quoteMint, cluster)
           ? Number(vaults.quoteAmount) / 10 ** mintDecimals.quoteDecimals
           : undefined,
     }));
@@ -3159,7 +3169,7 @@ export function createRpcMintOraclePoolDiscoveryProvider(
 ): MintOraclePoolDiscoveryProvider {
   return {
     async discoverMintOraclePools(args): Promise<readonly MintOracleDiscoveredPool[]> {
-      requireMintOracleCluster(args.cluster);
+      const cluster = requireMintOracleCluster(args.cluster);
       const families = args.families;
       const currentUnixTimestamp =
         config.currentUnixTimestamp ?? Math.floor(Date.now() / 1_000);
@@ -3170,6 +3180,7 @@ export function createRpcMintOraclePoolDiscoveryProvider(
           scanMintOraclePoolFamily({
             connection: config.connection,
             family,
+            cluster,
             baseMint: args.mintAddress,
             quoteMint: args.quoteMintAddress,
             maxPools: config.maxPoolsPerFamily ?? 8,
@@ -3538,16 +3549,16 @@ export async function discoverMintOracleUsdQuotePoolsForMint(
 ): Promise<MintOracleUsdQuotePoolSelection> {
   const mintAddress = toPublicKey(args.mintAddress, "Mint");
   const cluster = requireMintOracleCluster(args.cluster);
-  activeMintOraclePolicyCluster(cluster);
+  const profile = mintOracleClusterProfile(cluster);
   const usdcMint = args.usdcMintAddress
     ? toPublicKey(args.usdcMintAddress, "UsdcMint")
-    : MIMIR_MAINNET_USDC_MINT;
+    : profile.usdc;
   const solMint = args.solMintAddress
     ? toPublicKey(args.solMintAddress, "SolMint")
     : SOL_MINT;
   const usdtMint = args.usdtMintAddress
     ? toPublicKey(args.usdtMintAddress, "UsdtMint")
-    : MIMIR_MAINNET_USDT_MINT;
+    : profile.usdt;
   assertAdmittedMintOracleClassicFeedQuoteMint(usdcMint, cluster);
   if (usdtMint != null) assertAdmittedMintOraclePoolQuoteMint(usdtMint, cluster);
   assertAdmittedMintOraclePoolQuoteMint(solMint, cluster);

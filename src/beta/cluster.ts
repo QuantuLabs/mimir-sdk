@@ -11,6 +11,7 @@ export interface MimirBetaClusterTable {
   readonly classicQuoteMints: readonly Address[] | null;
   readonly collateralMint: Address | null;
   readonly ammV4MarketPrograms: readonly Address[];
+  readonly usdStableQuoteMints: Readonly<{ usdc: Address; usdt: Address | null; legacyUsdc: Address | null }>;
 }
 
 const SOL_MINT = address("So11111111111111111111111111111111111111112");
@@ -32,6 +33,8 @@ const MAINNET: MimirBetaClusterTable = Object.freeze({
   classicQuoteMints: null,
   collateralMint: null,
   ammV4MarketPrograms: Object.freeze([address("9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"), address("srmqPvymJeFKQ4zGQed1GFppgkRHL9kaELCbyksJtPX")]),
+  usdStableQuoteMints: Object.freeze({ usdc: address("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"),
+    usdt: address("Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"), legacyUsdc: null }),
 });
 
 const DEVNET: MimirBetaClusterTable = Object.freeze({
@@ -53,6 +56,8 @@ const DEVNET: MimirBetaClusterTable = Object.freeze({
     address("5W1Mg5LYmczXTGAqjSoTeMi7tXUQx3bfXsLr1MKvV1Tk")]),
   collateralMint: address("ADb8dPPZK2LU3BVyuEfwGbQ1FujEAtRDxdhaTreLV9ij"),
   ammV4MarketPrograms: Object.freeze([address("DESVgJVGajEgKGXhb6XmqDHGz3VjdgP7rEVESBgxmroY"), address("EoTcMgcDRTJVZDMZWBoU6rhYHZfkNTVEAfz3uUJRcYGj")]),
+  usdStableQuoteMints: Object.freeze({ usdc: address("DRStb6fqmiX4zssMU1mEJEXRpoKcDDtsXuENAKeJ1wTQ"), usdt: null,
+    legacyUsdc: address("5W1Mg5LYmczXTGAqjSoTeMi7tXUQx3bfXsLr1MKvV1Tk") }),
 });
 
 export const MIMIR_BETA_CLUSTER_TABLES: Readonly<Record<MimirBetaCluster, MimirBetaClusterTable>> = Object.freeze({
