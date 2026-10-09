@@ -253,11 +253,32 @@ export async function freshDynamicAccounts(pool: MimirBetaEligiblePool, rows: Re
       const primary = rows.get(pool.pool) ?? betaError("PLAN_STALE", "current DLMM pool is missing", pool.pool);
       const activeIndex = Math.floor(new DataView(primary.data.buffer, primary.data.byteOffset).getInt32(76, true) / 70);
       return pool.creation.bindingVariant === "direct" ? [role("depth-bin-array", activeIndex.toString())] :
-        [-1, 0, 1].map((offset) => role("depth-bin-array", (activeIndex + offset).toString()));
+        Promise.all([-1, 0, 1].map(async (offset) => {
+          const index = activeIndex + offset;
+          if (pool.readPlan.auxiliary.some((entry) => entry.role === "depth-bin-array" && entry.index === index.toString())) return role("depth-bin-array", index.toString());
+          const edge = await mimirDlmmBinArrayAddress(pool, index);
+          const account = rows.get(edge);
+          if (!account || account.owner !== pool.programId || account.executable) betaError("PLAN_STALE", "routeable DLMM neighbor bin array is missing", edge);
+          return edge;
+        }));
     })();
-  const accounts = [...pool.creation.staticAccounts.map((entry) => entry.address), ...dynamic];
+  const resolved = await dynamic;
+  const accounts = [...pool.creation.staticAccounts.map((entry) => entry.address), ...resolved];
   if (new Set(accounts).size !== accounts.length) betaError("PLAN_STALE", "dynamic adapter account closure contains duplicates", pool.pool);
-  return dynamic;
+  return resolved;
+}
+
+const mimirDlmmBinArrayAddress = async (pool: MimirBetaEligiblePool, index: number) => {
+  const le = new Uint8Array(8); new DataView(le.buffer).setBigInt64(0, BigInt(index), true);
+  return (await deriveMimirBetaPda({ programId: pool.programId, seed: "bin_array", values: [addressBytes(pool.pool), le] }))[0];
+};
+
+/** DLMM bin arrays just outside the capture plan's depth window, so a routeable `active ± 1` vector is always in the coherent read. */
+export async function mimirDlmmRouteableEdgeArrays(pool: MimirBetaEligiblePool): Promise<readonly Address[]> {
+  if (pool.creation.adapterType !== 3) return [];
+  const indices = pool.readPlan.auxiliary.filter((entry) => entry.role === "depth-bin-array").map((entry) => Number(entry.index));
+  if (indices.length === 0) return [];
+  return Promise.all([Math.min(...indices) - 1, Math.max(...indices) + 1].map((index) => mimirDlmmBinArrayAddress(pool, index)));
 }
 
 /** @internal Exact authenticated adapter tail shared by creation and ordinary live refresh. */
@@ -366,10 +387,11 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     ...mixedTemporalCandidates.flatMap(entry => entry ? [entry.sourceProgram, entry.sourceProgramData] : []), ...mixedDlmmAddresses,
     ...(proofRequirement === "mixed-bounded-v1" || dynamicAddresses.length > 0 ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])]);
   const dynamicAddressSet = new Set(dynamicAddresses);
+  const routeableEdges = (await Promise.all(pools.map(mimirDlmmRouteableEdgeArrays))).flat().filter((entry) => !dynamicAddressSet.has(entry));
   const witnessPda = strongOnlyB && onlyBTemporalRequested
     ? await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId, seed: "onlyb_witness", values: [addressBytes(feedId)] })
     : undefined;
-  const optionalAddressSet = new Set([...(temporalModulePda === undefined ? [] : [temporalModulePda[0]]), ...mixedMarkerAddresses,
+  const optionalAddressSet = new Set([...(temporalModulePda === undefined ? [] : [temporalModulePda[0]]), ...mixedMarkerAddresses, ...routeableEdges,
     ...(witnessPda === undefined ? [] : [witnessPda[0]])]);
   mixedTemporalCandidates.forEach(entry => { if (entry) { optionalAddressSet.add(entry.module[0]);
     if (entry.reserveModule) optionalAddressSet.add(entry.reserveModule[0]); } });
@@ -380,7 +402,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     ...(temporalModulePda === undefined ? [] : [temporalModulePda[0],
       ...(cpmmQuietTemporalRequested ? [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] :
         [METEORA_DAMM_V2_PROGRAM, METEORA_DAMM_V2_PROGRAMDATA])]), ...(witnessPda === undefined ? [] : [witnessPda[0]]),
-    ...mixedTemporalAddresses, ...mixedMarkerAddresses, ...mixedDlmmAddresses,
+    ...mixedTemporalAddresses, ...mixedMarkerAddresses, ...mixedDlmmAddresses, ...routeableEdges,
     ...(proofRequirement === "mixed-bounded-v1" || dynamicAddresses.length > 0 || witnessPda !== undefined ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])])];
   const coherent = await readMimirBetaAccountCohort(dependencies.rpc, addresses, commitment, revalidated.slot);
   for (const [index, pool] of pools.entries()) {

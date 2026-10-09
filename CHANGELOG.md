@@ -11,6 +11,7 @@ Explicit mode-3 recipes, per-pool DLMM binding variant, composite recipe hydrati
 - Recurring tag-89 refresh of a sealed Orca marker row emits E9 (Program/ProgramData at 7/8).
 - `withMimirBetaPoolBindingVariant` selects `direct` (default) or `routeable` per DLMM pool; revalidation, evidence hashing and the
   creation comparison keep it, so classic, converter and composite creation inherit it.
+  A routeable DLMM vector loads the `active ± 1` bin arrays coherently even when they fall outside the capture plan's depth window.
 - Composite creation takes `componentRecipes` and `converterRecipes`: explicit native (existing native-tail loader, readiness against
   the authentic Clock) and mode-3 rows for existing and inline Classic components; inline Classic assembly keeps the requested recipe.
 

@@ -114,7 +114,8 @@ import type { MimirBetaAccount, MimirBetaInstruction } from "./types.js";
 import type { MimirBetaEligiblePool, MimirBetaPoolCreationBinding, MimirBetaPoolDiscovery } from "./discovery.js";
 import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
   MimirClassicNativeNotReadyError, mimirAuthenticClockUnix, type MimirClassicRowRecipe, isMimirClassicIntervalRecipe, mimirClassicIntervalRow,
-  mimirClassicIntervalPins, assertMimirClassicIntervalGeneration, mimirClassicOrcaMarkerReadiness, type MimirClassicIntervalRecipe } from "./live.js";
+  mimirClassicIntervalPins, assertMimirClassicIntervalGeneration, mimirClassicOrcaMarkerReadiness, type MimirClassicIntervalRecipe,
+  mimirDlmmRouteableEdgeArrays } from "./live.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
 import { initialMimirSampledReadiness } from "../internal/sampledTemporalCore.js";
 import { mimirCurrentPointAdmitted, type MimirTemporalMode } from "../internal/currentPointCore.js";
@@ -1428,7 +1429,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     ...nativeTails.flatMap((tail, i) => tail ? [nativeObservation(i)] : []), ...selectedPools.flatMap((pool) => [...pool.creation.staticAccounts.map((account) => account.address),
     ...(pool.creation.observationState ? [pool.creation.observationState] : []),
     ...(pool.creation.adapterType === 0 || pool.creation.adapterType === 1 || pool.creation.adapterType === 3
-      ? pool.readPlan.allAddresses : [])])];
+      ? pool.readPlan.allAddresses : [])]), ...(await Promise.all(selectedPools.map((pool) => pool.creation.bindingVariant === "routeable"
+      ? mimirDlmmRouteableEdgeArrays(pool) : []))).flat()];
   const context = await loadGlobalContext({ dependencies, minContextSlot: revalidated.slot, authority: args.authority,
     baseMint: args.baseMint, quoteMint: args.quoteMint, selectedSourceBindings: selectedPools.map((pool) => pool.creation),
     collateralAccount: args.creatorCollateralTokenAccount, allowCollateralFunding: args.allowCollateralFunding,
