@@ -603,6 +603,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     occupiedCompositeClassic?: true;
     compositeCreateClassicIndex?: number;
     compositeCreateClassicVariant?: number;
+    compositeCreateClassicTemporalMode?: "current-point";
     compositeCreateClassicPools?: readonly unknown[];
     displayName?: string;
     componentCount?: 0 | 1 | 2 | 4 | 5;
@@ -1399,7 +1400,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       values: [addressBytes(feedId), Uint8Array.of(0)] });
     components[resume.compositeCreateClassicIndex ?? (resume.existingSentinelPools ? 1 : 0)] = { feedId, sourceConfig, quantityX64: 1n, createClassic: { baseMint: pool.baseMint,
       ticker: "CHILD", pool, identity: { ...common.identity, asset: addr(50) }, policy: classicPolicy,
-      ...(resume.compositeCreateClassicVariant !== undefined ? { variant: resume.compositeCreateClassicVariant } : {}) } };
+      ...(resume.compositeCreateClassicVariant !== undefined ? { variant: resume.compositeCreateClassicVariant } : {}),
+      ...(resume.compositeCreateClassicTemporalMode ? { temporalMode: resume.compositeCreateClassicTemporalMode } : {}) } };
     if (resume.useFreshClassicConversion) solConversionSourceConfig = sourceConfig;
     if (resume.occupiedCompositeClassic) {
       const existing = await addExistingClassic([pool], { ready: true, variant: resume.compositeCreateClassicVariant ?? 0 });
@@ -2585,6 +2587,18 @@ assert.deepEqual([sampledComposite.next?.step.stepId, sampledComposite.fusedComp
   sampledComposite.fusedComposite?.staged], ["composite:activate", true, true, false]);
 assert.ok(!sampledComposite.next!.step.expectedWrites.some(({ description }) => description.includes("Composite root snapshot")),
   "sample-only tag 87 does not create the root snapshot");
+// Inline createClassic forwards temporalMode to the Classic creation: point changes the draft, an invalid mode is refused there.
+{
+  const inline = (temporalMode?: string) => creationFixture(1, [creator], "composite", addr(9), { componentCount: 1, simulatedPointOnlyRing: true,
+    compositeCreateClassicPool: { ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true, creation: { ...pumpswapV1Prepared.selectedPools![0]!.creation,
+      token2022Mint: null, adapterVersion: 0, tokenProgramId: addr(14) } }, allowCollateralFunding: true, collateralAccountMissing: true,
+    supportedAdapterVersionMasks: [0, 0, 0, 0, 0, 0, 3, 0], ...(temporalMode ? { compositeCreateClassicTemporalMode: temporalMode as "current-point" } : {}) })
+    .catch((error: unknown) => error as MimirBetaCollateralRequiredError);
+  const [sampled, point] = [await inline(), await inline("current-point")];
+  assert.ok(sampled instanceof MimirBetaCollateralRequiredError && point instanceof MimirBetaCollateralRequiredError);
+  assert.notEqual(point.draftHash, sampled.draftHash, "inline point is not silently downgraded to sampled");
+  assert.match(String(await inline("bogus")), /INVALID_ARGUMENT:temporalMode invalid/);
+}
 await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 0 }), code("POOL_COUNT_OUT_OF_RANGE"));
 assert.match(activatedComposite.canonicalDraftJson, /"displayName":"Composite Index"/);
 const compositeFeeVault = activatedComposite.next!.step.expectedWrites.find(

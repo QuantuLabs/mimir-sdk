@@ -207,6 +207,8 @@ export interface MimirBetaCompositeComponentInput {
     policy: MimirBetaClassicPolicy;
     /** Numeric feed variant; omitted means 0. */
     variant?: number;
+    /** Same as the standalone Classic `temporalMode`. */
+    temporalMode?: MimirTemporalMode;
   }>;
 }
 
@@ -1993,6 +1995,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     const assembly = await prepareMimirBetaSimpleFeedInternal(dependencies, { ...(recipe ? { recipes: [recipe] } : {}),
       authority: args.authority, baseMint: create.baseMint, quoteMint: create.pool.quoteMint, ticker: create.ticker,
       pools: [create.pool], identity: create.identity, variant: create.variant ?? 0, feedId: component.feedId,
+      ...(create.temporalMode ? { temporalMode: create.temporalMode } : {}),
       creatorCollateralTokenAccount: args.creatorCollateralTokenAccount, policy: create.policy,
       preserveDraftPoolEvidence: args.preserveDraftPoolEvidence, allowCollateralFunding: args.allowCollateralFunding,
     }, { preserveInputPools: (args.receipts ?? []).length > 0 });
