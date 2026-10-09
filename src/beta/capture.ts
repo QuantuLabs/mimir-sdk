@@ -78,8 +78,8 @@ const SPL_NATIVE_MINT = address("So11111111111111111111111111111111111111112");
 export const MIMIR_BETA_TOKEN_2022_PROGRAM_ID = address("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const SYSTEM_PROGRAM_ID = address("11111111111111111111111111111111");
 const RAYDIUM_AMM_V4_ADMINISTRATIVE_OWNER = address("GThUX1Atko4tqhN2NaiTazWSeFWMuiUvfFnyJyUghFMJ");
-const SERUM_V3_PROGRAM_ID = address("9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin");
-const OPENBOOK_V3_PROGRAM_ID = address("srmqPvymJeFKQ4zGQed1GFppgkRHL9kaELCbyksJtPX");
+const ammV4MarketProgramOk = (ammProgram: Address, marketProgram: Address) => Object.values(MIMIR_BETA_CLUSTER_TABLES)
+  .some((table) => table.venuePrograms["raydium-amm-v4"] === ammProgram && table.ammV4MarketPrograms.includes(marketProgram));
 const PUMP_PROGRAM_ID = address("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
 const PUMP_FEE_PROGRAM_ID = address("pfeeUxB6jkeY1Hxd7CsFCAjcbHA9rWtchMGdZ6VojVZ");
 export const MIMIR_BETA_ORCA_WHIRLPOOLS_CONFIG_MAINNET = MIMIR_BETA_CLUSTER_TABLES["mainnet-beta"].orcaWhirlpoolsConfig;
@@ -763,7 +763,7 @@ export function deriveMimirBetaCaptureReadPlan(input: Readonly<{
     const rawOpenOrders = key(data, rule.openOrdersOffset); const market = key(data, rule.marketOffset);
     const marketProgram = key(data, rule.marketProgramOffset);
     const openOrders = isZeroBytes(addressBytes(rawOpenOrders)) ? SYSTEM_PROGRAM_ID : rawOpenOrders;
-    if (isZeroBytes(addressBytes(market)) || (marketProgram !== SERUM_V3_PROGRAM_ID && marketProgram !== OPENBOOK_V3_PROGRAM_ID) ||
+    if (isZeroBytes(addressBytes(market)) || !ammV4MarketProgramOk(descriptor.programId, marketProgram) ||
         new Set([pool, mintA, mintB, vaultA, vaultB, openOrders, market, marketProgram]).size !== 8) {
       fail("invalid AMM-v4 venue closure", pool);
     }
@@ -1017,10 +1017,10 @@ async function decodeRaydiumCpmm(
 }
 
 function decodeRaydiumAmmV4(
-  roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean,
+  ammProgram: Address, roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean,
   baseDecimals: number, quoteDecimals: number,
 ): Readonly<{ authority: Address; baseReserve: bigint; quoteReserve: bigint; depth: bigint; pointOnly: boolean }> {
-  const vaultAuthority = derivePdaSync(PROGRAMS["raydium-amm-v4"], [utf8("amm authority")]);
+  const vaultAuthority = derivePdaSync(ammProgram, [utf8("amm authority")]);
   const poolBaseDecimals = u64(data, 32); const poolQuoteDecimals = u64(data, 40);
   if (poolBaseDecimals > 18n || poolQuoteDecimals > 18n ||
       Number(baseIsA ? poolBaseDecimals : poolQuoteDecimals) !== baseDecimals ||
@@ -1031,7 +1031,7 @@ function decodeRaydiumAmmV4(
   const marketProgram = key(data, 560); const market = key(data, 528); const rawOpenOrders = key(data, 496);
   const programAccount = requiredAccount(roles, "market-program");
   if (programAccount.address !== marketProgram || !programAccount.executable ||
-      marketProgram !== SERUM_V3_PROGRAM_ID && marketProgram !== OPENBOOK_V3_PROGRAM_ID) {
+      !ammV4MarketProgramOk(ammProgram, marketProgram)) {
     betaError("ACCOUNT_MALFORMED", "AMM-v4 market program is invalid", marketProgram);
   }
   const marketAccount = requiredAccount(roles, "market");
@@ -1473,7 +1473,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
       observationState = decoded.observation; baseFees = decoded.baseFees; quoteFees = decoded.quoteFees; depth = 0n; break;
     }
     case "raydium-amm-v4": {
-      const decoded = decodeRaydiumAmmV4(roles, pool, data, baseIsA, baseDecimals, quoteDecimals);
+      const decoded = decodeRaydiumAmmV4(descriptor.programId, roles, pool, data, baseIsA, baseDecimals, quoteDecimals);
       authority = decoded.authority; depth = decoded.depth; reserveOverride = [decoded.baseReserve, decoded.quoteReserve];
       pointOnly = decoded.pointOnly; break;
     }

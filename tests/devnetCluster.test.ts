@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { PublicKey } from "@solana/web3.js";
 import type { Address } from "@solana/kit";
 import { createInjectedPoolDiscovery, type CreateInjectedPoolDiscoveryConfig, type MimirBetaEligiblePool } from "../src/beta/discovery.js";
-import { decodeMimirBetaCaptureCandidate, mimirBetaCapturePoolCoreLayout, mimirBetaCaptureScanDescriptors,
+import { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan, mimirBetaCapturePoolCoreLayout, mimirBetaCaptureScanDescriptors,
   MIMIR_BETA_ORCA_WHIRLPOOLS_CONFIG_MAINNET, type MimirBetaCapturedAccount } from "../src/beta/capture.js";
 import { MIMIR_BETA_CLUSTER_TABLES, MIMIR_BETA_DEVNET_CUSDC_V2, mimirBetaVenueProgram } from "../src/beta/cluster.js";
 import { MIMIR_BETA_MPL_CORE_PROGRAM_ID, MIMIR_BETA_SYSTEM_PROGRAM_ID, validateMimirBetaDeployment } from "../src/beta/deployment.js";
@@ -156,6 +157,19 @@ for (const [verify, key] of [[verifyCpmmExecutableGeneration, "cpmm"], [verifyOr
   const devnet = generationShells(devnetPins[key]), mainnet = generationShells(mainnetPins[key]);
   assert(verify(...devnet, "devnet") && verify(...mainnet) && verify(...mainnet, "localnet"));
   assert(!verify(...devnet) && !verify(...devnet, "localnet") && !verify(...mainnet, "devnet"));
+}
+
+{
+  const capture = JSON.parse(readFileSync(new URL("./fixtures/devnet-raydium-amm-v4-1wC1zR8P.json", import.meta.url), "utf8"));
+  const row = capture.accounts[capture.pool];
+  const plan = (cluster: "devnet" | "mainnet-beta", owner: Address = row.owner) => deriveMimirBetaCaptureReadPlan({
+    descriptor: mimirBetaCaptureScanDescriptors(cluster).find((d) => d.family === "raydium-amm-v4")!,
+    primary: { address: capture.pool, owner, executable: false, data: Buffer.from(row.data[0], "base64") },
+    pair: { baseMint: capture.baseMint, quoteMint: capture.quoteMint },
+    context: { observedSlot: BigInt(capture.captureSlot), observedUnixTimestamp: 1_790_000_000n } });
+  const nodes = plan("devnet").auxiliary;
+  assert.equal(nodes.find((n) => n.role === "market-program")!.address, "EoTcMgcDRTJVZDMZWBoU6rhYHZfkNTVEAfz3uUJRcYGj");
+  assert.throws(() => plan("mainnet-beta", MIMIR_BETA_CLUSTER_TABLES["mainnet-beta"].venuePrograms["raydium-amm-v4"]!), /venue closure/);
 }
 
 console.log("devnet cluster tests passed");
