@@ -49,17 +49,26 @@ bad("signer", [flip(tag87(false), 1, "isSigner")]);
 bad("wrong execution", [copyIx(tag87(false), tag87(false).keys.map((m, n) => (n === 8 ? { ...m, pubkey: pk(77) } : m)))]);
 bad("wrong fee vault", [copyIx(tag87(false), tag87(false).keys.map((m, n) => (n === 5 ? { ...m, pubkey: pk(77) } : m)))]);
 bad("tag87 not last", [tag87(false), tag87(false)]);
-// Composite converter admission: CPMM-native is refused; DLMM v0 E7 and CLMM v0 E8 native converters build.
+// Composite converter admission: DLMM v0 E7/E9 and CLMM v0 E8 native converters build; CPMM spot/native/quiet, CLMM v1 and DLMM v1 are refused.
 assert.throws(() => assertMimirClassicConverterAdmitted([conv]), /CLASSIC_CONVERTER_UNSUPPORTED/);
 const nativeConv = (adapterType: number, externalWidth: number) => deriveMimirFusedRecipe({ role: "converter", adapterType, adapterVersion: 0,
   externalWidth, minSlotGap: 1, accountsBindingVersion: 1 });
-const admitted = [nativeConv(3, 7), nativeConv(1, 8)];
-assert.deepEqual(admitted.map((r) => [r.adapterType, r.mode, r.externalWidth]), [[3, 2, 7], [1, 2, 8]]);
+const admitted = [nativeConv(3, 7), nativeConv(1, 8), nativeConv(3, 9)];
+assert.deepEqual(admitted.map((r) => [r.adapterType, r.mode, r.externalWidth]), [[3, 2, 7], [1, 2, 8], [3, 2, 9]]);
+const unadmitted = (label: string, r: Parameters<typeof deriveMimirFusedRecipe>[0]) =>
+  assert.throws(() => assertMimirClassicConverterAdmitted([admitted[0]!, deriveMimirFusedRecipe(r)]),
+    /CLASSIC_CONVERTER_UNSUPPORTED/, label);
+const base = { role: "converter" as const, adapterVersion: 0, minSlotGap: 1, accountsBindingVersion: 1 };
+unadmitted("CPMM spot", { ...base, adapterType: 2, externalWidth: 4 });
+unadmitted("CPMM quiet", { ...base, adapterType: 2, externalWidth: 7, temporalModuleVersion: 2 });
+unadmitted("CLMM v1 native E9", { ...base, adapterType: 1, adapterVersion: 1, externalWidth: 9 });
+unadmitted("DLMM v1 native E8", { ...base, adapterType: 3, adapterVersion: 1, externalWidth: 8 });
+unadmitted("DLMM v1 native E10", { ...base, adapterType: 3, adapterVersion: 1, externalWidth: 10 });
 assertMimirClassicConverterAdmitted(admitted);
 const admittedIx = buildMimirFusedCompositeRefreshInstruction({ programId: a(program), payer: a(pk(42)), compositeSnapshot: a(snapshot),
   compositeConfig: a(configAddress), registry: a(registry), adminConfig: a(adminConfig), feeVault: a(feeVault), treasury: a(pk(51)), execution: a(execution),
-  layout: mimirCompositeExecutionLayout([cpmm], admitted), componentExternals: [ext(100, 4)], converterExternals: [ext(130, 7), ext(140, 8)],
+  layout: mimirCompositeExecutionLayout([cpmm], admitted), componentExternals: [ext(100, 4)], converterExternals: [ext(130, 7), ext(140, 8), ext(150, 9)],
   request: { compositeFeedId: feed, expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, componentSourceConfigRevisions: [1n],
-    maxRefreshFeeLamports: 1_000n, componentRingNewestSlots: [0n], converterRingNewestSlots: [0n, 0n] } });
+    maxRefreshFeeLamports: 1_000n, componentRingNewestSlots: [0n], converterRingNewestSlots: [0n, 0n, 0n] } });
 assert.equal(admittedIx.data[0], 87);
 console.log("composite tag-87 consumer pre-read tests passed");

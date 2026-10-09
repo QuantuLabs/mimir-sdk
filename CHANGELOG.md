@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.16
+
+- The existing-CFC composite cutover initializer (`compositeInitializer`) applies the same converter admission and
+  refuses unadmitted converter rows with `CLASSIC_CONVERTER_UNSUPPORTED` before the tag-88 closure is built.
+
 ## 0.4.0-onetx.15
 
 - Composite creation refuses SOL conversion converter rows the scalar converter math cannot consume (e.g. CPMM native)

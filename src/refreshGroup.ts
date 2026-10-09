@@ -6,7 +6,7 @@ import { findProgramAddressCached } from "./pda.js";
 import { mimirPlanSession, type MimirPlanningReuse } from "./planSession.js";
 import { buildMimirExistingFeedFusedRows } from "./existingFeedRows.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan } from "./beta/liveAbi.js";
-import { buildMimirFusedClassicInstruction, decodeMimirClassicExecutionAccount, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./beta/classicExecution.js";
+import { assertMimirClassicConverterAdmitted, buildMimirFusedClassicInstruction, decodeMimirClassicExecutionAccount, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./beta/classicExecution.js";
 import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./beta/abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, mimirCompositeExecutionLayout,
   mimirCompositeSampledReadiness, mimirFusedRecipeNeedsWarmup, type MimirFusedDescriptor, type MimirFusedRow } from "./beta/compositeExecution.js";
@@ -184,6 +184,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       if (conv[0]?.sourceConfig !== new PublicKey(cfg.solConversionSourceConfig).toBase58()) throw new Error("CompositeExecutionDefinitionMismatch");
       return conv;
     })();
+    assertMimirClassicConverterAdmitted(converter.map((r) => r.recipe));
     const layout = mimirCompositeExecutionLayout(components.map((r) => r.recipe), converter.map((r) => r.recipe));
     assertMimirAbi1Capable({ cluster: profile.cluster, programId, capability: args.abi1Capability, recipes: [...components, ...converter].map((r) => r.recipe),
       action: "init", executionKind: "composite", converterSourceCount: converter.length });

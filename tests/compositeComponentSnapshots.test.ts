@@ -178,10 +178,12 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
 {
   components = [1, 2]; conversion = true;
   accounts.delete(executionKey);
+  await assert.rejects(builder.compositeInitializer!(target.compositeConfig), /CLASSIC_CONVERTER_UNSUPPORTED/, "CPMM-native converter is refused before tag 88");
+  adapterOf[9] = 3; widthOf[9] = 9;
   const init = await builder.compositeInitializer!(target.compositeConfig);
   assert.equal(init.execution, executionKey);
   assert.deepEqual(init.instructions.map((i) => [i.data[0], i.data[1]]), [[88, 0], [88, 2]]);
-  assert.equal(init.exactLength, 128 + 1_616 * 2 + 1_824 + 944 + 3 * (4 + 65 * 4));
+  assert.equal(init.exactLength, 128 + 1_616 * 2 + 1_824 + 944 + 3 * (4 + 65 * 4) - 65);
   assert.equal(new DataView(init.instructions[0]!.data.buffer, init.instructions[0]!.data.byteOffset).getUint32(36, true), init.exactLength);
   const seal = init.instructions[1]!;
   assert.equal(seal.data.length, 36 + 301 * 3);
@@ -192,6 +194,7 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   assert.equal(init.temporalWarmupRequired, false);
   accounts.set(executionKey, executionImage([component, clmm], [converter]));
   await assert.rejects(builder.compositeInitializer!(target.compositeConfig), /CompositeExecutionAlreadyExists/);
+  adapterOf[9] = 2; widthOf[9] = 5;
 }
 
 mock.restoreAll();
