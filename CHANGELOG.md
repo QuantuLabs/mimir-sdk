@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.10
+
+- Recurring classic tag-89 externals of sampled AMM-v4/PumpSwap rows use the deployment cluster's program/ProgramData pins
+  (devnet no longer gets the mainnet pins).
+
 ## 0.4.0-onetx.9
 
 Native fresh classic creation, converter digest errata, composite reconcile, AMM-v4 cluster owner.
