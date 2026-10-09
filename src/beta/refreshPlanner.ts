@@ -114,6 +114,8 @@ export type MimirRefreshPlan =
 export interface MimirRefreshUnit {
   readonly instructions: readonly MimirBetaInstruction[];
   readonly computeUnitBound?: number;
+  /** Exact fused recipes and converter width of this unit's tag-87/88/89/90 rows, for ABI-1 capability checks. */
+  readonly abi1?: Readonly<{ recipes: readonly MimirFusedRecipe[]; converterSourceCount: number }>;
 }
 
 /**

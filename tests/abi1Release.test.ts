@@ -256,15 +256,22 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
 
 // D3: direct flattened publication, one compile + one simulation; never the consumer planner; mainnet disabled.
 {
-  const group = { updates: [{ instructions: [{ programAddress: PROGRAM, accounts: [{ address: roles.payer, isSigner: true, isWritable: true }], data: Uint8Array.of(89) }] }],
-    publish: { instructions: [tag87()] }, check: { account: roles.csp, kind: "composite-csp", slotOffset: 112, revisionOffset: 96, statusOffset: 104,
-      expectedStatus: 0, validUntilSlotOffset: 120, config: roles.cfc } } as never;
+  const classicUpdate = { instructions: [{ programAddress: PROGRAM, accounts: [{ address: roles.payer, isSigner: true, isWritable: true }], data: Uint8Array.of(89) }] };
+  const groupOf = (update: object) => ({ updates: [update], publish: { instructions: [tag87()] }, check: { account: roles.csp, kind: "composite-csp", slotOffset: 112,
+    revisionOffset: 96, statusOffset: 104, expectedStatus: 0, validUntilSlotOffset: 120, config: roles.cfc } }) as never;
+  const group = groupOf({ ...classicUpdate, abi1: { recipes: [cpmm, cpmm], converterSourceCount: 0 } });
+  const classicCell = { ...manifest.bank.cells[1]!, id: "synthetic-classic-n2-publish", executionKind: "classic" as const };
+  const both = { ...manifest, recipes: [{ ...manifest.recipes[0]!, exactElfCells: { ...manifest.recipes[0]!.exactElfCells, publish: ["synthetic-n2-publish", classicCell.id] } }],
+    bank: { ...manifest.bank, cells: [...manifest.bank.cells, classicCell] } };
   let builds = 0; let sims = 0;
   const args = { programId: PROGRAM, payer: roles.payer, cluster: "devnet" as const, target: { kind: "composite", compositeConfig: roles.cfc } as const,
     buildRefreshGroup: async () => { builds += 1; return group; }, recentBlockhash: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 9n },
-    capability, recipes: [cpmm, cpmm], simulate: async () => { sims += 1; return { err: null, unitsConsumed: 82_258n }; } };
+    capability: await verify(both, { expectedManifestSha256: await mimirSortedJsonSha256(both) }), recipes: [cpmm, cpmm],
+    simulate: async () => { sims += 1; return { err: null, unitsConsumed: 82_258n }; } };
   const published = await prepareMimirStandalonePublication(args);
   assert.deepEqual([builds, sims, published.unitsConsumed], [1, 1, 82_258n]);
+  await throwsCode(prepareMimirStandalonePublication({ ...args, capability }), /classic N2S0 has no measured publish cell/);
+  await throwsCode(prepareMimirStandalonePublication({ ...args, buildRefreshGroup: async () => groupOf(classicUpdate) }), /exact recipes/);
   {
     const initOnly = { ...manifest, recipes: [{ ...manifest.recipes[0]!, exactElfCells: { init: ["fused-phones-init"] } }] };
     const initCapability = await verify(initOnly, { expectedManifestSha256: await mimirSortedJsonSha256(initOnly) });

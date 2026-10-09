@@ -55,7 +55,8 @@ mock.module(rowsUrl.href, { namedExports: { ...rowsModule,
       externals: ext(feed, externalWidth), sourceConfig: b58(pda("source_config", id(feed), [0])), feedConfig: b58(pda("feed_config", id(feed))),
       sourcingPlan: b58(pda("sourcing_plan", id(feed))) }];
   } } });
-const { deriveMimirFusedRecipe, encodeMimirFusedDescriptor, mimirCompositeExecutionLayout } = await import("../src/beta/compositeExecution.js");
+const { deriveMimirFusedRecipe, encodeMimirFusedDescriptor, mimirCompositeExecutionLayout, mimirFusedRecipeBindingVariant } = await import("../src/beta/compositeExecution.js");
+const { mimirRecipeTupleKey } = await import("../src/beta/abi1Release.js");
 const { createMimirRefreshGroupBuilder, mimirRefreshWarmingRecovery } = await import("../src/refreshGroup.js");
 const { canonicalRowImages } = await import("./fixtures/compositeExecutionImage.js");
 
@@ -140,6 +141,18 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   assert.deepEqual([sample.data[0], dv.getBigUint64(41, true), dv.getBigUint64(49, true), dv.getBigUint64(98, true)], [87, 0n, 0n, 0n]);
   assert.equal(sample.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111");
   assert.deepEqual([recovery.sampled?.status, recovery.sampled?.observationsRemaining], ["warming", 13]);
+  const capable = (action: "sample" | "publish") => {
+    const tuple = mimirRecipeTupleKey(amm);
+    const cell = { id: "c", action, executionKind: "composite", primarySourceCount: 1, converterSourceCount: 0, sourceCount: 1, converter: false, recipe: tuple,
+      recipeTupleKeys: [tuple], status: "measured", cuAfter: 1, fixtureSha256: "1".repeat(64), outputSha256: "2".repeat(64), instructionsSha256: "3".repeat(64) };
+    return createMimirRefreshGroupBuilder({ connection: connection as never, profile: { cluster: "devnet", name: "custom", programId: program } as never, payer,
+      abi1Capability: { manifestSha256: "", cells: new Map([["c", cell]]), manifest: { programId: b58(program), recipes: [{ adapterType: amm.adapterType,
+        adapterVersion: amm.adapterVersion, mode: amm.mode, temporalKind: amm.temporalKind, externalWidth: amm.externalWidth, bindingWidth: amm.bindingWidth,
+        accountsBindingVersion: amm.accountsBindingVersion, bindingVariant: mimirFusedRecipeBindingVariant(amm), clusterEnabled: true,
+        exactElfCells: { [action]: ["c"] } }] } } as never });
+  };
+  await assert.rejects(capable("publish")(target), /no measured sample cell/, "a publish-only cell never authorizes a sample");
+  assert.ok(mimirRefreshWarmingRecovery(await capable("sample")(target).then(() => null, (e: unknown) => e)), "a sample cell authorizes the warming path");
   accounts.set(pda("composite_snapshot", id(77)).toBase58(), csp);
   const existing = mimirRefreshWarmingRecovery(await builder(target).then(() => null, (e: unknown) => e))!.refreshOnlyInstructions[0]!;
   assert.deepEqual([41, 49].map((o) => new DataView(existing.data.buffer, existing.data.byteOffset).getBigUint64(o, true)), [3n, 3n]);

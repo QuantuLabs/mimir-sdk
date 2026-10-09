@@ -197,13 +197,15 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
     betaError("PROGRAM_ABI_MISMATCH", "standalone publication group is empty or targets another program");
   }
   const fusedTags: readonly number[] = [MIMIR_FUSED_COMPOSITE_TAG, MIMIR_INIT_FUSED_COMPOSITE_TAG, MIMIR_FUSED_CLASSIC_TAG, MIMIR_INIT_FUSED_CLASSIC_TAG];
-  if (instructions.some((ix) => fusedTags.includes(ix.data[0]!))) {
-    const recipes = args.recipes ?? group.abi1Recipes;
-    if (args.cluster !== "localnet" && !recipes) mismatch("tag 87/88/89/90 publication requires the exact recipes of its rows");
-    const init = instructions.some((ix) => ix.data[0] === MIMIR_INIT_FUSED_COMPOSITE_TAG || ix.data[0] === MIMIR_INIT_FUSED_CLASSIC_TAG);
-    const composite = instructions.some((ix) => ix.data[0] === MIMIR_FUSED_COMPOSITE_TAG || ix.data[0] === MIMIR_INIT_FUSED_COMPOSITE_TAG);
-    assertMimirAbi1Capable({ cluster: args.cluster, programId: args.programId, ...(args.capability ? { capability: args.capability } : {}), recipes: recipes ?? [],
-      action: init ? "init" : "publish", executionKind: composite ? "composite" : "classic", converterSourceCount: args.converterSourceCount ?? group.abi1ConverterSourceCount ?? 0 });
+  for (const unit of [...group.updates, group.publish]) {
+    const abi1 = unit.abi1 ?? (unit === group.publish && (args.recipes ?? group.abi1Recipes)
+      ? { recipes: (args.recipes ?? group.abi1Recipes)!, converterSourceCount: args.converterSourceCount ?? group.abi1ConverterSourceCount ?? 0 } : undefined);
+    for (const tag of new Set(unit.instructions.map((ix) => ix.data[0]!).filter((t) => fusedTags.includes(t)))) {
+      if (args.cluster !== "localnet" && !abi1) mismatch("tag 87/88/89/90 publication requires the exact recipes of its rows");
+      assertMimirAbi1Capable({ cluster: args.cluster, programId: args.programId, ...(args.capability ? { capability: args.capability } : {}), recipes: abi1?.recipes ?? [],
+        action: tag === MIMIR_INIT_FUSED_COMPOSITE_TAG || tag === MIMIR_INIT_FUSED_CLASSIC_TAG ? "init" : "publish",
+        executionKind: tag === MIMIR_FUSED_COMPOSITE_TAG || tag === MIMIR_INIT_FUSED_COMPOSITE_TAG ? "composite" : "classic", converterSourceCount: abi1?.converterSourceCount ?? 0 });
+    }
   }
   const transaction = await compileMimirBetaTransactionV1({ feePayer: args.payer, recentBlockhash: args.recentBlockhash.blockhash,
     lastValidBlockHeight: args.recentBlockhash.lastValidBlockHeight, instructions,
