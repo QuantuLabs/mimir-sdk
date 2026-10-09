@@ -29,7 +29,9 @@ export type MimirBetaStepId =
   | `classic:source-initialize:${MimirBetaSourceOrdinal}`
   | "classic:ready"
   | "composite:activate"
-  | "composite:execution";
+  | "composite:execution"
+  | "composite:init"
+  | "composite:publish";
 
 export interface MimirBetaExpectedWrite {
   readonly address: Address;
@@ -315,6 +317,21 @@ function validFusedCompositeTail(step: MimirBetaPlanStep, review: MimirBetaCreat
   } catch { return false; }
 }
 
+/** Staged `composite:publish`: exactly one tag 87 that creates the root snapshot, or the post-Seal `0/0` sample-only call; no tag-88 write. */
+function validCompositeFirstPublication(step: MimirBetaPlanStep, review: MimirBetaCreationReviewV1): boolean {
+  const writes = compositeCodecWrites(step);
+  const execution = writes.filter(({ codec }) => codec === "composite-execution-v1");
+  const roots = writes.filter(({ codec }) => codec === "composite-snapshot-v1");
+  if (review.instructions.length !== 1 || review.instructions[0]!.programAddress !== review.programId ||
+      execution.some(({ transition }) => transition !== "write") || roots.length > 1 || roots.some(({ transition }) => transition !== "create")) return false;
+  try {
+    const publish = review.instructions[0]!; const data = fromBase64(publish.dataBase64);
+    if (data[0] !== 87) return false;
+    if (roots.length) return publish.accounts[1]?.address === roots[0]!.address && !execution.length;
+    return execution.length === 1 && isMimirFusedSampleOnlyData(data, 0n) && publish.accounts[8]?.address === execution[0]!.address;
+  } catch { return false; }
+}
+
 function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: MimirBetaCreationReviewV1): boolean {
   const burns = step.expectedWrites.flatMap((write) => write.proof.kind === "spl-token-burn-checked" ? [write.proof] : []);
   const assets = activationAssets(step);
@@ -505,7 +522,10 @@ export interface MimirBetaFusedCompositeCreation {
   readonly executionLength: number;
   readonly growCount: number;
   readonly freshCreationAtomic: boolean;
-  /** ABI-1 two-transaction launch: `composite:activate` (identity + tag 81), then `composite:execution` (tag-88 closure + first tag 87). */
+  /**
+   * ABI-1 two-transaction launch: `composite:activate` (identity + tag 81), then `composite:execution` (tag-88 closure + first tag 87).
+   * With `stagedExecution`: `composite:activate`, `composite:init` (tag-88 closure only), then `composite:publish` (first tag 87).
+   */
   readonly staged: boolean;
   readonly temporalWarmupRequired: boolean;
   /** Fresh mode-4 creation: Seal is followed by the `0/0`, fee-zero sample-only tag 87 that records the first anchor. */
@@ -521,7 +541,7 @@ const STEP_IDS = new Set<string>([
   "classic:source-append:3", "classic:source-append:4", "classic:activate",
   "classic:source-initialize:0", "classic:source-initialize:1", "classic:source-initialize:2",
   "classic:source-initialize:3", "classic:source-initialize:4", "classic:ready",
-  "composite:activate", "composite:execution",
+  "composite:activate", "composite:execution", "composite:init", "composite:publish",
 ]);
 const validStepId = (stepId: string) => STEP_IDS.has(stepId);
 const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -775,7 +795,8 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
       isClassicActivationStep(step.stepId) && review.requiredSigners.at(-1) !== review.identityAsset ||
       review.instructions.length !== expectedInstructionCount || review.packet.signatureCount !== expectedSignerCount)) ||
     (step.stepId === "composite:activate" && !validCompositeActivationEnvelope(step, review)) ||
-    (step.stepId === "composite:execution" && !validFusedCompositeTail(step, review, true)) ||
+    ((step.stepId === "composite:execution" || step.stepId === "composite:init") && !validFusedCompositeTail(step, review, true)) ||
+    (step.stepId === "composite:publish" && !validCompositeFirstPublication(step, review)) ||
     (review.kind === "classic" ? review.displayName !== null : typeof review.displayName !== "string")) {
     betaError("RECEIPT_MISMATCH", "receipt reviewed-step authority invalid");
   }

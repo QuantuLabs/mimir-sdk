@@ -237,6 +237,11 @@ export interface PrepareCompositeFeedArgs extends MimirBetaResumeInput {
   readonly componentRecipes?: readonly (MimirClassicRowRecipe | null)[];
   /** Row recipe per SOL-conversion source row, in its SourceConfig order; same meaning as `componentRecipes`. */
   readonly converterRecipes?: readonly (MimirClassicRowRecipe | null)[];
+  /**
+   * Explicit staged launch: `composite:activate`, then the indivisible tag-88 closure alone (`composite:init`), then the first tag 87
+   * (`composite:publish`, omitted when no first tag 87 is due). Omitted keeps the automatic fused or two-transaction launch.
+   */
+  readonly stagedExecution?: boolean;
 }
 
 
@@ -2318,17 +2323,22 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   const keysOf = (instructions: readonly MimirBetaInstruction[]) => instructions.flatMap((ix) => [ix.programAddress, ...ix.accounts.map((m) => m.address)]);
   const activationRoles = Object.fromEntries([...assemblies.map(({ assembly }, i) => [`classic${i}`, keysOf(assembly.instructions)] as const),
     ["composite-activate", keysOf(finalActivationInstructions)] as const]);
-  const stagedProbe = async (stage: "composite:activate" | "composite:execution", instructions: readonly MimirBetaInstruction[]) => {
+  const stagedExecution = args.stagedExecution === true;
+  const stagedProbe = async (stage: "composite:activate" | "composite:execution" | "composite:init" | "composite:publish", instructions: readonly MimirBetaInstruction[]) => {
     try { return await probe(instructions); } catch (error) {
       if (!tooLarge(error)) throw error;
       throw await mimirBetaPacketRefusal(stage, args.authority, instructions, stage === "composite:activate" ? activationRoles : rowRoles, error as Error);
     }
   };
-  let finalProbe; let staged = false;
-  try { finalProbe = await probe(freshInstructions); } catch (error) { if (!tooLarge(error)) throw error; staged = true; }
+  let finalProbe; let staged = stagedExecution;
+  if (!staged) try { finalProbe = await probe(freshInstructions); } catch (error) { if (!tooLarge(error)) throw error; staged = true; }
   if (staged) {
     finalProbe = await stagedProbe("composite:activate", activationInstructions);
-    await stagedProbe("composite:execution", executionInstructions);
+    if (!stagedExecution) await stagedProbe("composite:execution", executionInstructions);
+    else {
+      await stagedProbe("composite:init", initializer);
+      if (publication.length) await stagedProbe("composite:publish", publication);
+    }
   }
   const fusedComposite: MimirBetaFusedCompositeCreation = { execution, executionLength: layout.exactLength, growCount: layout.growCount,
     freshCreationAtomic: !temporalWarmupRequired && !staged, staged, temporalWarmupRequired, postSealSampleOnly,
@@ -2338,7 +2348,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     cell: mimirCompositeCellSignature(layout.descriptors, componentRows.length),
     witness: mimirCompositeWitnessA2(componentRows, converterRows),
     ...await (async () => {
-      const init = staged ? executionInstructions : initializer; const fresh = staged ? activationInstructions : freshInstructions;
+      const init = staged && !stagedExecution ? executionInstructions : initializer; const fresh = staged ? activationInstructions : freshInstructions;
       const cu = (action: "init" | "fresh-creation", instructions: readonly MimirBetaInstruction[], evidence?: MimirCuEvidenceA2) =>
         verifyMimirCuEvidenceA2({ ...(dependencies.abi1Capability ? { capability: dependencies.abi1Capability } : {}), action, payer: args.authority, instructions, evidence: evidence ?? null });
       return { initializer: { payer: args.authority, instructions: init, cu: await cu("init", init, admissionInputs.initializerCu) },
@@ -2347,7 +2357,9 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   const attached = { fusedComposite, consumerAdmission };
   const draftSteps = stepsFromIds(args.authority, [{ id: "composite:activate", stage: "mimir-create",
     signers: finalProbe!.requiredSigners.slice(1), writes: [] },
-    ...(staged ? [{ id: "composite:execution" as const, stage: "mimir-create" as const, signers: [], writes: [] }] : [])]);
+    ...(stagedExecution ? [{ id: "composite:init" as const, stage: "mimir-create" as const, signers: [], writes: [] },
+      ...(publication.length ? [{ id: "composite:publish" as const, stage: "mimir-create" as const, signers: [], writes: [] }] : [])]
+      : staged ? [{ id: "composite:execution" as const, stage: "mimir-create" as const, signers: [], writes: [] }] : [])]);
   const draftPayload = { schema: "mimir-beta-draft", version: 1, kind: "composite", deployment: dependencies.deployment,
     authority: args.authority, ticker: args.ticker, displayName, quoteMint: args.quoteMint, components: normalizedComponents, solConversionSourceConfig: args.solConversionSourceConfig ?? null,
     identity: args.identity, collateralTokenAccount: args.creatorCollateralTokenAccount, policy: args.policy,
@@ -2356,12 +2368,14 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     feedId: encoded.feedId, feed: encoded.configAddress, componentStatesHash,
     missingClassics: assemblies.map(({ componentIndex, assembly }) => ({ componentIndex,
       normalizedDefinitionAndArtifacts: JSON.parse(assembly.canonicalDraftJson), artifactCommitment: assembly.draftHash })),
-    configByteHash: await sha256(encoded.config), fused: { execution, executionLength: layout.exactLength, temporalWarmupRequired, staged }, steps: draftSteps };
+    configByteHash: await sha256(encoded.config), fused: { execution, executionLength: layout.exactLength, temporalWarmupRequired, staged, ...(stagedExecution ? { stagedExecution } : {}) },
+    steps: draftSteps };
   const draft = await createDraftHash(draftPayload);
   const finalTarget: ReviewTarget = { kind: "composite", feedId: encoded.feedId, feed: encoded.configAddress,
     identityAsset: args.identity.asset, ticker: args.ticker, displayName, displayNameInstruction };
   const targets = new Map<MimirBetaStepId, ReviewTarget>([["composite:activate", finalTarget],
-    ["composite:execution", { ...finalTarget, displayNameInstruction: null }]]);
+    ["composite:execution", { ...finalTarget, displayNameInstruction: null }], ["composite:init", { ...finalTarget, displayNameInstruction: null }],
+    ["composite:publish", { ...finalTarget, displayNameInstruction: null }]]);
   const steps = await hydrateReviewedSteps({ draftHash: draft.draftHash, steps: draftSteps, receipts: args.receipts ?? [], targets });
   const reconciliation = reconcileStepReceipts({ draftHash: draft.draftHash, steps, receipts: args.receipts ?? [],
     observations: args.observations ?? [], observedSlot: context.slot });
@@ -2385,7 +2399,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
           dependencies.deployment.tokenProgramId).decimals,
         outerInstructionIndex, description: "burn configured creation collateral with SPL Token BurnChecked" }),
     ];
-  const executionStep = step.stepId === "composite:execution";
+  const executionStep = step.stepId !== "composite:activate";
   if (!executionStep) {
     tickerTransition(context, tickerPda, dependencies);
     assemblies.forEach(({ assembly }) => tickerTransition(context, assembly.tickerPda, dependencies));
@@ -2395,6 +2409,9 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     ...(publishes ? [accountTransition(compositeSnapshot, "create", program, 720,
       "create ready Composite root snapshot", "composite-snapshot-v1")] : []),
     ...(staged && publishes ? [accountTransition(feeVault, "write", program, 160, "credit the composite fee vault")] : [])];
+  const initSpecs = executionSpecs.slice(0, 1);
+  const publishSpecs = publishes ? executionSpecs.slice(1)
+    : [accountTransition(execution, "write", program, layout.exactLength, "record the first composite execution samples", "composite-execution-v1")];
   const classicSpecs = assemblies.flatMap(({ assembly }, unitIndex) => assembly.specs.map((spec): ExpectedTransitionSpec =>
     spec.kind === "spl-token-burn-checked" ? { ...spec, outerInstructionIndex: spec.outerInstructionIndex + unitIndex * 7 } : spec));
   const specs: ExpectedTransitionSpec[] = executionStep ? [] : [
@@ -2416,7 +2433,9 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   if (args.allowCollateralFunding && (context.collateralAccount?.amount ?? 0n) < collateralRequired) {
     const fundingCosts = args.estimateFundingCosts && collateralRequired > 0n
       ? await estimateFundingCosts({ dependencies, authority: args.authority, minContextSlot: activationContextSlot,
-        steps: staged ? [{ instructions: activationInstructions, specs, rentSpecs, identities }, { instructions: executionInstructions, specs: executionSpecs }]
+        steps: stagedExecution ? [{ instructions: activationInstructions, specs, rentSpecs, identities }, { instructions: initializer, specs: initSpecs },
+          ...(publication.length ? [{ instructions: publication, specs: publishSpecs }] : [])]
+          : staged ? [{ instructions: activationInstructions, specs, rentSpecs, identities }, { instructions: executionInstructions, specs: executionSpecs }]
           : [{ instructions: freshInstructions, specs, rentSpecs, identities }], identities,
         ...(context.collateralAccount === null ? { externallyCreatedCollateralAccount: args.creatorCollateralTokenAccount } : {}),
         protocolFeeLamports: componentActivationAccounts.reduce((total, entry) => total + (entry.owner === args.authority ? 0n : COMPOSITE_ACTIVATION_OWNER_FEE_LAMPORTS), 0n) +
@@ -2431,10 +2450,12 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   if (!args.allowCollateralFunding && (context.collateralAccount?.amount ?? 0n) < collateralRequired) {
     betaError("SIMULATION_FAILED", "creator balance cannot cover activation burns for all remaining feeds", args.creatorCollateralTokenAccount);
   }
+  const stepInstructions = step.stepId === "composite:init" ? initializer : step.stepId === "composite:publish" ? publication
+    : executionStep ? executionInstructions : staged ? activationInstructions : freshInstructions;
+  const stepSpecs = step.stepId === "composite:init" ? initSpecs : step.stepId === "composite:publish" ? publishSpecs : executionStep ? executionSpecs : specs;
   const next = await prepareReview({ dependencies, contextSlot: activationContextSlot, draftHash: draft.draftHash, plan, step,
-    instructions: executionStep ? executionInstructions : staged ? activationInstructions : freshInstructions,
-    specs: executionStep ? executionSpecs : specs, transientAddresses: executionStep ? [] : transientAddresses, target: finalTarget,
-    ...(publishes && (executionStep || !staged) ? { compositeFee: { feeVault, collateralLock, treasury: context.admin.feeTreasury,
+    instructions: stepInstructions, specs: stepSpecs, transientAddresses: executionStep ? [] : transientAddresses, target: finalTarget,
+    ...(publishes && (step.stepId === "composite:execution" || step.stepId === "composite:publish" || !staged) ? { compositeFee: { feeVault, collateralLock, treasury: context.admin.feeTreasury,
       total: context.admin.compositeRefreshFeeLamports, ownerShareBps: context.admin.compositeOwnerShareBps } } : {}),
     ...(executionStep ? {} : { compositeActivationFee: { treasury: context.admin.feeTreasury, owners: componentActivationAccounts.map(({ owner }) => owner),
       assets: componentActivationAccounts.map(({ asset, owner }) => ({ address: asset, owner })) } }) });

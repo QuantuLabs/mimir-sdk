@@ -604,6 +604,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     compositeCreateClassicIndex?: number;
     compositeCreateClassicVariant?: number;
     compositeCreateClassicTemporalMode?: "current-point";
+    stagedExecution?: true;
     compositeCreateClassicPools?: readonly unknown[];
     displayName?: string;
     componentCount?: 0 | 1 | 2 | 4 | 5;
@@ -1490,7 +1491,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     policy: { ...compositePolicy, maxComponentSnapshotAgeSlots: resume.maxComponentSnapshotAgeSlots ?? compositePolicy.maxComponentSnapshotAgeSlots },
     receipts: resume.receipts, observations: resume.observations,
     preserveDraftPoolEvidence: resume.preserveDraftPoolEvidence,
-    allowCollateralFunding: resume.allowCollateralFunding, estimateFundingCosts: resume.estimateFundingCosts };
+    allowCollateralFunding: resume.allowCollateralFunding, estimateFundingCosts: resume.estimateFundingCosts,
+    ...(resume.stagedExecution ? { stagedExecution: true } : {}) };
   void defaultReconciliationRpc;
   return prepareMimirBetaCompositeFeed({ ...dependencies, ...resume.extraDependencies } as never, compositeArgs);
 }
@@ -2498,6 +2500,40 @@ const stagedTx3 = await creationFixture(1, [creator], "composite", addr(9), { ..
   configuredStateReceipt: stagedReceipt, observations: [stagedObservation as never, stagedObservation2 as never] });
 assert.deepEqual([stagedTx3.plan.draftHash, stagedTx3.next, stagedTx3.reconciliation.steps.map(({ state }) => state)],
   [stagedN5.plan.draftHash, null, ["finalized", "finalized"]]);
+// Explicit staged mode on a shape that fits fused: activation, then the tag-88 closure alone, then the first tag 87; next stage follows each receipt.
+{
+  const observe = (receipt: Awaited<ReturnType<typeof signedStageReceipt>>) => ({ ...stagedObservation, stepId: receipt.stepId, signature: receipt.signature,
+    messageHash: receipt.messageHash, writes: receipt.reviewedStep.step.expectedWrites.map((write, index) => ({ index, address: write.address, kind: write.proof.kind,
+      evidenceHash: "f".repeat(64) })) }) as never;
+  const args = { successfulCompositeActivation: true as const, componentCount: 2 as const, stagedExecution: true as const };
+  const tags = (prepared: typeof stagedN5) => decodeMimirInstructions(base64(prepared.next!.transaction.serializedTransaction))
+    .filter(({ data }) => data[0] === 81 || data[0] === 87 || data[0] === 88).map(({ data }) => data[0] === 88 ? `88.${data[1]}` : String(data[0]));
+  const s1 = await creationFixture(1, [creator], "composite", addr(9), args);
+  const exec = s1.fusedComposite!.execution;
+  assert.deepEqual(s1.plan.steps.map((step) => step.stepId), ["composite:activate", "composite:init", "composite:publish"]);
+  assert.deepEqual(s1.plan.steps.map((step) => step.prerequisiteStepIds), [[], ["composite:activate"], ["composite:init"]]);
+  const automatic = await creationFixture(1, [creator], "composite", addr(9), { successfulCompositeActivation: true, componentCount: 2 });
+  assert.deepEqual([automatic.plan.steps.map((step) => step.stepId), automatic.fusedComposite!.staged], [["composite:activate"], false], "default stays fused");
+  assert.notEqual(s1.plan.draftHash, automatic.plan.draftHash, "staged intent is part of the draft");
+  assert.deepEqual([s1.next!.step.stepId, tags(s1), s1.fusedComposite!.staged], ["composite:activate", ["81"], true]);
+  assert.ok(!s1.next!.review.expectedWrites.some(({ address }) => address === exec));
+  const r1 = await signedStageReceipt(s1.next!);
+  const s2 = await creationFixture(1, [creator], "composite", addr(9), { ...args, receipts: [r1], configuredStateReceipt: r1, observations: [observe(r1)] });
+  assert.deepEqual([s2.plan.draftHash, s2.next!.step.stepId], [s1.plan.draftHash, "composite:init"]);
+  assert.deepEqual(tags(s2), ["88.0", ...Array(s1.fusedComposite!.growCount).fill("88.1"), "88.2"], "BEGIN/GROW/SEAL stay in one transaction, no tag 87");
+  assert.deepEqual(s2.next!.review.expectedWrites.map(({ address, effect, dataLengthAfter }) => [address, effect, dataLengthAfter]),
+    [[exec, "create", s1.fusedComposite!.executionLength], [creator, "lamports", null]], "init-only writes: the sealed execution and the payer rent");
+  assert.ok(!s2.next!.review.expectedWrites.some(({ proof }) => proof.kind === "spl-token-burn-checked"), "no root burn after the activation");
+  const r2 = await signedStageReceipt(s2.next!);
+  const s3 = await creationFixture(1, [creator], "composite", addr(9), { ...args, receipts: [r1, r2], configuredStateReceipt: r1, observations: [observe(r1), observe(r2)] });
+  assert.deepEqual([s3.plan.draftHash, s3.next!.step.stepId, tags(s3)], [s1.plan.draftHash, "composite:publish", ["87"]]);
+  assert.ok(s3.next!.review.expectedWrites.some(({ description }) => description === "create ready Composite root snapshot"));
+  assert.ok(!s3.next!.review.expectedWrites.some(({ address }) => address === exec), "publication never recreates the execution");
+  const r3 = await signedStageReceipt(s3.next!);
+  const s4 = await creationFixture(1, [creator], "composite", addr(9), { ...args, receipts: [r1, r2, r3], configuredStateReceipt: r1,
+    observations: [observe(r1), observe(r2), observe(r3)] });
+  assert.deepEqual([s4.next, s4.reconciliation.steps.map(({ state }) => state)], [null, ["finalized", "finalized", "finalized"]]);
+}
 // A stage that still does not fit is a typed refusal naming its limiting roles, before any blockhash or simulation.
 {
   const { MimirBetaPacketRefusalError } = await import("../src/beta/errors.js");
