@@ -182,7 +182,7 @@ export function assertMimirCapabilitySdkPackage(manifest: MimirCapabilityManifes
 
 /**
  * D3 standalone publication: the refresh group's `updates + publish`, flattened, compiled and simulated once, as one transaction.
- * It never goes through the consumer planner. Devnet/localnet only; mainnet is disabled for this release.
+ * It never goes through the consumer planner. Devnet/mainnet require a verified capability; localnet stays open.
  */
 export async function prepareMimirStandalonePublication(args: Readonly<{
   programId: Address; payer: Address; cluster: "localnet" | "devnet" | "mainnet-beta"; target: MimirRefreshTarget;
@@ -193,7 +193,6 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
   recipes?: readonly MimirFusedRecipe[]; converterSourceCount?: number;
   simulate?: (wireTransactionBase64: string) => Promise<Readonly<{ err: unknown; unitsConsumed?: bigint | number }>>;
 }>): Promise<Readonly<{ transaction: MimirBetaUnsignedTransaction; check: MimirRefreshGroup["check"]; unitsConsumed: bigint | null }>> {
-  if (args.cluster === "mainnet-beta") betaError("INVALID_ARGUMENT", "standalone publication is disabled on mainnet for this release");
   const group = await args.buildRefreshGroup(args.target);
   const instructions = [...group.updates, group.publish].flatMap((u) => u.instructions);
   if (!group.publish.instructions.length || instructions.some((ix) => ix.programAddress !== args.programId)) {

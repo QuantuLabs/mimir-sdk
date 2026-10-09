@@ -272,7 +272,7 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
     ["cell unknown", await cu({ cellId: "nope" })]] as const) assert.equal(value, null, label);
 }
 
-// D3: direct flattened publication, one compile + one simulation; never the consumer planner; mainnet disabled.
+// D3: direct flattened publication, one compile + one simulation; never the consumer planner; mainnet gated by capability, no consumer.
 {
   const classicUpdate = { instructions: [{ programAddress: PROGRAM, accounts: [{ address: roles.payer, isSigner: true, isWritable: true }], data: Uint8Array.of(89) }] };
   const groupOf = (update: object) => ({ updates: [update], publish: { instructions: [tag87()] }, check: { account: roles.csp, kind: "composite-csp", slotOffset: 112,
@@ -296,7 +296,24 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
     await throwsCode(prepareMimirStandalonePublication({ ...args, capability: initCapability }), /no measured publish cell/);
   }
   assert.deepEqual(published.transaction.instructions.map((i: MimirBetaInstruction) => i.data[0]), [89, 87]);
-  await throwsCode(prepareMimirStandalonePublication({ ...args, cluster: "mainnet-beta" }), /disabled on mainnet/);
+  {
+    const main = { ...args, cluster: "mainnet-beta" as const };
+    builds = 0; sims = 0;
+    const mainPublished = await prepareMimirStandalonePublication(main);
+    assert.deepEqual([builds, sims, mainPublished.unitsConsumed, mainPublished.transaction.instructions.map((i: MimirBetaInstruction) => i.data[0])], [1, 1, 82_258n, [89, 87]]);
+    await throwsCode(prepareMimirStandalonePublication({ ...main, capability: undefined }), /capability/);
+    await throwsCode(prepareMimirStandalonePublication({ ...main, capability }), /classic N2S0 has no measured publish cell/);
+    await throwsCode(prepareMimirStandalonePublication({ ...main, recipes: [cpmm] }), /N1S0 has no measured publish cell/);
+    await throwsCode(prepareMimirStandalonePublication({ ...main, converterSourceCount: 1 }), /N1S1 has no measured publish cell/);
+    const initOnly = { ...both, recipes: [{ ...both.recipes[0]!, exactElfCells: { init: both.recipes[0]!.exactElfCells.init! } }] };
+    await throwsCode(prepareMimirStandalonePublication({ ...main, capability: await verify(initOnly, { expectedManifestSha256: await mimirSortedJsonSha256(initOnly) }) }),
+      /no measured publish cell/);
+    const foreign = { instructions: [{ ...classicUpdate.instructions[0]!, programAddress: key(999) }], abi1: { recipes: [cpmm, cpmm], converterSourceCount: 0 } };
+    await throwsCode(prepareMimirStandalonePublication({ ...main, buildRefreshGroup: async () => groupOf(foreign) }), /another program/);
+    const big = { instructions: Array.from({ length: 70 }, () => classicUpdate.instructions[0]!), abi1: { recipes: [cpmm, cpmm], converterSourceCount: 0 } };
+    await throwsCode(prepareMimirStandalonePublication({ ...main, buildRefreshGroup: async () => groupOf(big) }), /TRANSACTION_TOO_LARGE|exceeds/);
+    await throwsCode(prepareMimirStandalonePublication({ ...main, simulate: async () => ({ err: { InstructionError: [0, { Custom: 92 }] } }) }), /SIMULATION_FAILED/);
+  }
   await throwsCode(prepareMimirStandalonePublication({ ...args, capability: undefined }), /capability/);
   await throwsCode(prepareMimirStandalonePublication({ ...args, recipes: undefined }), /exact recipes/);
   const dlmm = deriveMimirFusedRecipe({ role: "component", adapterType: 3, adapterVersion: 0, externalWidth: 6, minSlotGap: 1, accountsBindingVersion: 1 });
