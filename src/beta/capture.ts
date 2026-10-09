@@ -77,7 +77,6 @@ export const MIMIR_BETA_UPGRADEABLE_LOADER_PROGRAM_ID = address(
 const SPL_NATIVE_MINT = address("So11111111111111111111111111111111111111112");
 export const MIMIR_BETA_TOKEN_2022_PROGRAM_ID = address("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const SYSTEM_PROGRAM_ID = address("11111111111111111111111111111111");
-const RAYDIUM_AMM_V4_ADMINISTRATIVE_OWNER = address("GThUX1Atko4tqhN2NaiTazWSeFWMuiUvfFnyJyUghFMJ");
 const ammV4MarketProgramOk = (ammProgram: Address, marketProgram: Address) => Object.values(MIMIR_BETA_CLUSTER_TABLES)
   .some((table) => table.venuePrograms["raydium-amm-v4"] === ammProgram && table.ammV4MarketPrograms.includes(marketProgram));
 const PUMP_PROGRAM_ID = address("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
@@ -1027,7 +1026,8 @@ function decodeRaydiumAmmV4(
       Number(baseIsA ? poolQuoteDecimals : poolBaseDecimals) !== quoteDecimals) fail("AMM-v4 mint decimals mismatch", pool);
   const feeNumerator = u64(data, 176); const feeDenominator = u64(data, 184);
   if (feeNumerator >= feeDenominator) fail("AMM-v4 trade fee is invalid", pool);
-  if (key(data, 688) !== RAYDIUM_AMM_V4_ADMINISTRATIVE_OWNER) fail("AMM-v4 authority mismatch", pool);
+  if (!Object.values(MIMIR_BETA_CLUSTER_TABLES).some((table) => table.venuePrograms["raydium-amm-v4"] === ammProgram &&
+    table.ammV4AdministrativeOwner === key(data, 688))) fail("AMM-v4 authority mismatch", pool);
   const marketProgram = key(data, 560); const market = key(data, 528); const rawOpenOrders = key(data, 496);
   const programAccount = requiredAccount(roles, "market-program");
   if (programAccount.address !== marketProgram || !programAccount.executable ||

@@ -172,4 +172,22 @@ for (const [verify, key] of [[verifyCpmmExecutableGeneration, "cpmm"], [verifyOr
   assert.throws(() => plan("mainnet-beta", MIMIR_BETA_CLUSTER_TABLES["mainnet-beta"].venuePrograms["raydium-amm-v4"]!), /venue closure/);
 }
 
+{
+  const capture = JSON.parse(readFileSync(new URL("./fixtures/devnet-raydium-amm-v4-1wC1zR8P-n1457.json", import.meta.url), "utf8"));
+  const rows = Object.entries(capture.accounts as Record<string, { owner: Address; executable: boolean; data: [string] }>).map(([address, row]) =>
+    ({ address: address as Address, owner: row.owner, executable: row.executable, data: new Uint8Array(Buffer.from(row.data[0], "base64")) }));
+  const descriptor = mimirBetaCaptureScanDescriptors("devnet").find((d) => d.family === "raydium-amm-v4")!;
+  const context = { observedSlot: BigInt(capture.slot), observedUnixTimestamp: BigInt(capture.unix) };
+  const pair = { baseMint: capture.baseMint, quoteMint: capture.quoteMint };
+  const expectedPlan = deriveMimirBetaCaptureReadPlan({ descriptor, primary: rows.find((row) => row.address === capture.pool)!, pair, context });
+  const planned = new Set([capture.pool, ...expectedPlan.auxiliary.map((node) => node.address)]);
+  const decode = (accounts: typeof rows) => decodeMimirBetaCaptureCandidate({ descriptor, pair, context, expectedPlan,
+    accounts: accounts.filter((row) => planned.has(row.address)) });
+  assert.equal(MIMIR_BETA_CLUSTER_TABLES.devnet.ammV4AdministrativeOwner, "DRayqG9RXYi8WHgWEmRQGrUWRWbhjYWYkCRJDd6JBBak");
+  await decode(rows);
+  const mainnetOwner = rows.map((row) => row.address !== capture.pool ? row : { ...row, data: row.data.slice() });
+  mainnetOwner.find((row) => row.address === capture.pool)!.data.set(addressBytes(MIMIR_BETA_CLUSTER_TABLES["mainnet-beta"].ammV4AdministrativeOwner), 688);
+  await assert.rejects(() => decode(mainnetOwner), /AMM-v4 authority mismatch/);
+}
+
 console.log("devnet cluster tests passed");
