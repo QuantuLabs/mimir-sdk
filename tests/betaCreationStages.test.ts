@@ -1015,6 +1015,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       }
       const tag81 = decoded.find(({ data }) => data[0] === 81);
       const tag87 = decoded.find(({ data }) => data[0] === 87);
+      const tag87SampleOnly = !!tag87 && tag87.data.subarray(41, 49).every((byte, i) => byte === tag87.data[49 + i]);
       const begin88 = decoded.find(({ data }) => data[0] === 88 && data[1] === 0);
       const configuredTag81 = tag81 ?? [ ...(resume.configuredStateReceipt ? [resume.configuredStateReceipt] : []), ...(resume.receipts ?? []) ]
         .flatMap((receipt) => receipt.reviewedStep.review.instructions)
@@ -1065,6 +1066,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
             seal.accounts, (key) => accounts.get(key)!.data) };
         }
         if (tag87?.accounts[1] === address) {
+          if (tag87SampleOnly) return accounts.get(address) ?? null;
           const configAddress = tag87.accounts[2]!;
           return { owner: mimirProgramId, executable: false, lamports: 720n,
             data: compositeSnapshot(mimirProgramId, configAddress, compositeConfig!, resume.slot ?? compositeSimulationSlot,
@@ -1084,12 +1086,12 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         const ownerCredit = Array.from({ length: componentCount }, (_, component) =>
           tag81!.accounts[treasuryIndex + 1 + component * 3 + 2] === address ? 8_000_000n : 0n)
           .reduce<bigint>((sum, value) => sum + value, 0n);
-        const refreshCredit = decoded.some(({ data }) => data[0] === 87)
+        const refreshCredit = decoded.some(({ data }) => data[0] === 87) && !tag87SampleOnly
           ? resume.feeTreasuryPostLamports === undefined ? 200n :
             resume.feeTreasuryPostLamports - (accounts.get(address)?.lamports ?? 10n) : 0n;
         const treasuryCredit = tag81.accounts[treasuryIndex] === address
           ? 7_000_000n * BigInt(componentCount) + 10_000_000n +
-            (decoded.some(({ data }) => data[0] === 87) ? refreshCredit : 0n) : 0n;
+            refreshCredit : 0n;
         if (ownerCredit || treasuryCredit) {
           const prior = accounts.get(address);
           if (!prior) return { owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, executable: false,
@@ -2557,6 +2559,15 @@ const oneComponentComposite = await creationFixture(1, [creator], "composite", a
 assert.equal(oneComponentComposite.next?.step.stepId, "composite:activate");
 assert.equal(decodeMimirInstructions(base64(oneComponentComposite.next!.transaction.serializedTransaction))
   .find(({ data }) => data[0] === 81)?.accounts.length, 21, "N1 tag81 keeps its per-component account roles");
+// A mode-4 (sampled PumpSwap) component: the fused creation ends with a sample-only tag 87 that neither creates the root snapshot nor charges the refresh fee.
+const sampledComposite = await creationFixture(1, [creator], "composite", addr(9), { successfulCompositeActivation: true, componentCount: 1,
+  compositeCreateClassicPool: { ...pumpswapV1Prepared.selectedPools![0]!, creation: { ...pumpswapV1Prepared.selectedPools![0]!.creation,
+    token2022Mint: null, adapterVersion: 0, tokenProgramId: addr(14) } },
+  supportedAdapterVersionMasks: [0, 0, 0, 0, 0, 0, 3, 0], occupiedCompositeClassic: true });
+assert.deepEqual([sampledComposite.next?.step.stepId, sampledComposite.fusedComposite?.temporalWarmupRequired, sampledComposite.fusedComposite?.postSealSampleOnly,
+  sampledComposite.fusedComposite?.staged], ["composite:activate", true, true, false]);
+assert.ok(!sampledComposite.next!.step.expectedWrites.some(({ description }) => description.includes("Composite root snapshot")),
+  "sample-only tag 87 does not create the root snapshot");
 await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 0 }), code("POOL_COUNT_OUT_OF_RANGE"));
 assert.match(activatedComposite.canonicalDraftJson, /"displayName":"Composite Index"/);
 const compositeFeeVault = activatedComposite.next!.step.expectedWrites.find(

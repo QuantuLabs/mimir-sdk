@@ -2285,6 +2285,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
       previousSnapshotRevision: 0n, nextSnapshotRevision: 0n, componentSourceConfigRevisions: componentRows.map(() => 1n),
       maxRefreshFeeLamports: 0n, componentRingNewestSlots: componentRows.map(() => 0n), converterRingNewestSlots: converterRows.map(() => 0n) } });
   const publication = !temporalWarmupRequired ? [firstPublication] : sampleOnly ? [sampleOnly] : [];
+  const publishes = !temporalWarmupRequired;
   const finalActivationInstructions = [...await identityInstructions(dependencies, args.identity, args.authority), displayNameInstruction, activation];
   const activationInstructions = [...assemblies.flatMap(({ assembly }) => assembly.instructions), ...finalActivationInstructions];
   const executionInstructions = [...initializer, ...publication];
@@ -2381,9 +2382,9 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   }
   const executionSpecs: ExpectedTransitionSpec[] = [
     accountTransition(execution, "create", program, layout.exactLength, "create and seal the private fused composite execution state", "composite-execution-v1"),
-    ...(publication.length ? [accountTransition(compositeSnapshot, "create", program, 720,
+    ...(publishes ? [accountTransition(compositeSnapshot, "create", program, 720,
       "create ready Composite root snapshot", "composite-snapshot-v1")] : []),
-    ...(staged && publication.length ? [accountTransition(feeVault, "write", program, 160, "credit the composite fee vault")] : [])];
+    ...(staged && publishes ? [accountTransition(feeVault, "write", program, 160, "credit the composite fee vault")] : [])];
   const classicSpecs = assemblies.flatMap(({ assembly }, unitIndex) => assembly.specs.map((spec): ExpectedTransitionSpec =>
     spec.kind === "spl-token-burn-checked" ? { ...spec, outerInstructionIndex: spec.outerInstructionIndex + unitIndex * 7 } : spec));
   const specs: ExpectedTransitionSpec[] = executionStep ? [] : [
@@ -2411,7 +2412,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
         protocolFeeLamports: componentActivationAccounts.reduce((total, entry) => total + (entry.owner === args.authority ? 0n : COMPOSITE_ACTIVATION_OWNER_FEE_LAMPORTS), 0n) +
           (context.admin.feeTreasury === args.authority ? 0n :
             COMPOSITE_ACTIVATION_TREASURY_FEE_LAMPORTS * BigInt(componentActivationAccounts.length) + COMPOSITE_ACTIVATION_CREATION_FEE_LAMPORTS) +
-          (publication.length ? context.admin.compositeRefreshFeeLamports : 0n) })
+          (publishes ? context.admin.compositeRefreshFeeLamports : 0n) })
       : undefined;
     throwCollateralFundingRequired({ context, authority: args.authority, tokenAccount: args.creatorCollateralTokenAccount,
       draftHash: draft.draftHash, requiredAmountRaw: collateralRequired, ...(fundingCosts ? { fundingCosts } : {}),
@@ -2423,7 +2424,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   const next = await prepareReview({ dependencies, contextSlot: activationContextSlot, draftHash: draft.draftHash, plan, step,
     instructions: executionStep ? executionInstructions : staged ? activationInstructions : freshInstructions,
     specs: executionStep ? executionSpecs : specs, transientAddresses: executionStep ? [] : transientAddresses, target: finalTarget,
-    ...(publication.length && (executionStep || !staged) ? { compositeFee: { feeVault, collateralLock, treasury: context.admin.feeTreasury,
+    ...(publishes && (executionStep || !staged) ? { compositeFee: { feeVault, collateralLock, treasury: context.admin.feeTreasury,
       total: context.admin.compositeRefreshFeeLamports, ownerShareBps: context.admin.compositeOwnerShareBps } } : {}),
     ...(executionStep ? {} : { compositeActivationFee: { treasury: context.admin.feeTreasury, owners: componentActivationAccounts.map(({ owner }) => owner),
       assets: componentActivationAccounts.map(({ asset, owner }) => ({ address: asset, owner })) } }) });
