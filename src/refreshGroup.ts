@@ -9,7 +9,7 @@ import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan } from "./beta/liveAbi
 import { buildMimirFusedClassicInstruction, decodeMimirClassicExecutionAccount, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./beta/classicExecution.js";
 import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./beta/abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, mimirCompositeExecutionLayout,
-  mimirCompositeSampledReadiness, mimirFusedRecipeNeedsWarmup, type MimirFusedRow } from "./beta/compositeExecution.js";
+  mimirCompositeSampledReadiness, mimirFusedRecipeNeedsWarmup, type MimirFusedDescriptor, type MimirFusedRow } from "./beta/compositeExecution.js";
 import { type MimirCompositeInitializer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget } from "./beta/refreshPlanner.js";
 import type { MimirBetaInstruction } from "./beta/types.js";
 import type { MimirSampledReadiness } from "./internal/sampledTemporalCore.js";
@@ -58,8 +58,9 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     return Uint8Array.from(info.data);
   };
 
-  const rows = (feedId: Uint8Array, role: Parameters<typeof buildMimirExistingFeedFusedRows>[0]["role"], sourceIndex?: number) =>
-    buildMimirExistingFeedFusedRows({ connection, profile, feedId, role, commitment, ...(sourceIndex !== undefined ? { sourceIndex } : {}) });
+  const rows = (feedId: Uint8Array, role: Parameters<typeof buildMimirExistingFeedFusedRows>[0]["role"], sourceIndex?: number,
+    descriptors?: readonly MimirFusedDescriptor[]) => buildMimirExistingFeedFusedRows({ connection, profile, feedId, role, commitment,
+    ...(sourceIndex !== undefined ? { sourceIndex } : {}), ...(descriptors ? { descriptors } : {}) });
   const width = (row: MimirFusedRow, expected: number) => {
     if (row.externals.length !== expected) throw new Error("ExecutionDefinitionMismatch: external vector width");
     return row.externals;
@@ -73,8 +74,9 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const snapshot = pda("feed_snapshot", feedId);
     if (!state.active || !Buffer.from(state.feedId).equals(Buffer.from(feedId)) || state.snapshot !== snapshot.toBase58()) throw new Error("ClassicExecutionNotReady");
     const revision = new DataView((await read(snapshot)).buffer).getBigUint64(96, true);
-    const primary = await rows(feedId, "primary");
-    const converter = state.converter ? await rows(state.converter.feedConfigImage.subarray(16, 48), "converter") : [];
+    const primary = await rows(feedId, "primary", undefined, state.primary.map((r) => r.descriptor));
+    const converter = state.converter ? await rows(state.converter.feedConfigImage.subarray(16, 48), "converter", undefined,
+      state.converter.sources.map((r) => r.descriptor)) : [];
     if (primary.length !== state.componentCount || converter.length !== state.converterSourceCount) throw new Error("ExecutionDefinitionMismatch: row count");
     assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability, recipes: state.layout.descriptors,
       action: mode, executionKind: "classic", converterSourceCount: state.converterSourceCount });
@@ -135,11 +137,12 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const admin = decodeAdminConfigHeader(await read(adminKey));
     const componentExternals = await Promise.all(cfg.components.map(async (c, i) => {
       const sourceIndex = (await read(new PublicKey(c.sourceConfig)))[48]!;
-      return width((await rows(Uint8Array.from(c.feedId), "component", sourceIndex))[0]!, state.components[i]!.descriptor.externalWidth);
+      const { descriptor } = state.components[i]!;
+      return width((await rows(Uint8Array.from(c.feedId), "component", sourceIndex, [descriptor]))[0]!, descriptor.externalWidth);
     }));
     const converterExternals = !state.converter ? [] : await (async () => {
       const fid = (await read(new PublicKey(cfg.solConversionSourceConfig))).slice(16, 48);
-      const conv = await rows(fid, "composite-converter");
+      const conv = await rows(fid, "composite-converter", undefined, state.converter!.sources.map((r) => r.descriptor));
       if (conv.length !== state.converter!.sources.length) throw new Error("CompositeExecutionDefinitionMismatch");
       return conv.map((r, j) => width(r, state.converter!.sources[j]!.descriptor.externalWidth));
     })();
@@ -152,7 +155,10 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
         maxRefreshFeeLamports: fee, componentRingNewestSlots: state.components.map((c) => c.ringNewestSlot),
         converterRingNewestSlots: state.converter?.sources.map((c) => c.ringNewestSlot) ?? [] } });
     // A1 §5: mode-4 rows mature through permissionless sample-only tag 87 (r/r, fee 0); publish only once every one is ready.
-    const clockUnixTs = state.layout.descriptors.some((d) => d.mode === 4) ? Buffer.from(await read(SYSVAR_CLOCK_PUBKEY)).readBigInt64LE(32) : 0n;
+    const clockUnixTs = state.layout.descriptors.some((d) => d.mode === 4) ? await connection.getAccountInfo(SYSVAR_CLOCK_PUBKEY, commitment).then((clock) => {
+      if (!clock || clock.owner.toBase58() !== "Sysvar1111111111111111111111111111111111111" || clock.data.length !== 40) throw new Error("MimirClockUnavailable");
+      return Buffer.from(clock.data).readBigInt64LE(32);
+    }) : 0n;
     const sampled = mimirCompositeSampledReadiness(executionData, state, clockUnixTs);
     const warming = sampled.some((row) => row.sampled.status !== "ready");
     assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability,

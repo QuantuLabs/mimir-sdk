@@ -9,9 +9,9 @@ import { canonicalJson } from "./beta/bytes.js";
 import type { MimirBetaPlanningRpc } from "./beta/client.js";
 import { mimirBetaCaptureScanDescriptors, mimirBetaCapturePoolCoreLayout } from "./beta/capture.js";
 import { createInjectedPoolDiscovery, type MimirBetaEligiblePool, type MimirBetaInjectedPoolDiscovery, type MimirBetaPoolDiscovery } from "./beta/discovery.js";
-import { loadMimirBetaExistingLiveFeed, type MimirBetaLiveDependencies } from "./beta/live.js";
+import { classicRowExternals, loadMimirBetaExistingLiveFeed, nativeTailed, type MimirBetaLiveDependencies } from "./beta/live.js";
 import { deriveMimirBetaPda } from "./beta/abi.js";
-import { deriveMimirFusedRecipe, type MimirFusedRow } from "./beta/compositeExecution.js";
+import { deriveMimirFusedRecipe, type MimirFusedDescriptor, type MimirFusedRow } from "./beta/compositeExecution.js";
 import { deriveMimirClassicRecipe } from "./beta/classicExecution.js";
 import type { SourceConfigHeader } from "./types.js";
 
@@ -190,9 +190,14 @@ export async function discoverExactExistingPool(
   return Object.freeze({ pool: matches[0]!, discovery });
 }
 
-/** Fused rows of an existing classic feed's sources, in source-index order. CPMM composite components keep their 4-role spot vector. */
+/**
+ * Fused rows of an existing classic feed's sources, in source-index order. CPMM composite components keep their 4-role spot vector.
+ * With `descriptors` (sealed, aligned with the returned rows) every row is rehydrated from its descriptor: native tails, routeable
+ * DLMM edges, temporal tails and Orca generation pins.
+ */
 export async function buildMimirExistingFeedFusedRows(args: Readonly<{ connection: Connection; profile: MimirProgramProfile; feedId: Uint8Array;
-  role: "component" | "composite-converter" | "primary" | "converter"; sourceIndex?: number; commitment?: "confirmed" | "finalized" }>): Promise<readonly MimirFusedRow[]> {
+  role: "component" | "composite-converter" | "primary" | "converter"; sourceIndex?: number; commitment?: "confirmed" | "finalized";
+  descriptors?: readonly MimirFusedDescriptor[] }>): Promise<readonly MimirFusedRow[]> {
   const { connection, profile } = args; const commitment = args.commitment ?? "confirmed";
   const feedId = Buffer.from(args.feedId);
   const keys = Array.from({ length: 5 }, (_, index) => findSourceConfigPda(feedId, index, profile.programId)[0]);
@@ -211,10 +216,20 @@ export async function buildMimirExistingFeedFusedRows(args: Readonly<{ connectio
   const dependencies = { deployment: { cluster: profile.cluster === "mainnet" ? "mainnet-beta" : profile.cluster, mimirProgramId: programId },
     rpc: createConnectionPlanningRpc(connection), discovery: exactExistingPoolDiscovery(discovered) } as MimirBetaLiveDependencies;
   const pools = discovered.map((entry) => entry.pool);
-  const loaded = await loadMimirBetaExistingLiveFeed(dependencies, pools, undefined, false, commitment, "mixed-bounded-v1", false,
-    address(new PublicKey(feedId).toBase58()));
+  const loaded = await loadMimirBetaExistingLiveFeed(dependencies, pools, undefined, false, commitment, "mixed-bounded-v1",
+    args.descriptors?.some(nativeTailed) ?? false, address(new PublicKey(feedId).toBase58()));
   const indices = args.sourceIndex === undefined ? sources.map((_, i) => i) : [args.sourceIndex];
-  return Promise.all(indices.map(async (i) => {
+  if (args.descriptors && args.descriptors.length !== indices.length) throw new Error("ExecutionDefinitionMismatch: row count");
+  return Promise.all(indices.map(async (i, row) => {
+    const sealed = args.descriptors?.[row];
+    if (sealed) {
+      const { moduleOffset: _o, moduleLength: _l, ...recipe } = sealed; const state = loaded.sourceStates[i]!; const artifact = loaded.artifacts.artifacts[i]!;
+      return { recipe, externals: classicRowExternals([sealed], { ...loaded, adapterAccounts: [loaded.adapterAccounts[i]!] })[0]!,
+        sourceConfig: artifact.sourceConfig, feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0],
+        witness: { feedId: Uint8Array.from(feedId), sourceIndex: i, ringVersion: loaded.plan.ringVersion, minSlotGap: sealed.minSlotGap,
+          expectedSourceConfigRevision: state.source.sourceConfigRevision, expectedSourceSetRevision: state.source.sourceSetRevision,
+          expectedPlanHash: loaded.plan.planHash, sourceSetSiblings: artifact.sourceRootProof, accountsSiblings: artifact.accountRootProof } };
+    }
     const pool = pools[i]!; const artifact = loaded.artifacts.artifacts[i]!; const state = loaded.sourceStates[i]!; const temporal = loaded.mixedTemporal[i];
     const point = sources[i]!.temporalMode === "current-point";
     const t = pool.creation.adapterType; const v = pool.creation.adapterVersion;
