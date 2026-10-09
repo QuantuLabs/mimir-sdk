@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0-onetx.22
+
+- `prepareMimirStandalonePublication` accepts `mainnet-beta`, gated by the verified capability, exact recipe cells, packet limits
+  and simulation; opt-in `releaseRecipeScope` / `abi1ReleaseRecipeScope` refuses rows outside the pinned release recipe scope on
+  every cluster, localnet included, with `RELEASE_SCOPE_UNSUPPORTED` (new `assertMimirAbi1ReleaseRecipeScope`).
+- `PrepareCompositeFeedArgs.stagedExecution`: `composite:activate`, then `composite:init` (tag-88 closure only), then
+  `composite:publish` (first tag 87); the default automatic fused path is unchanged.
+- Inline composite `createClassic` takes `temporalMode`, forwarded to the Classic creation.
+
 ## 0.4.0-onetx.21
 
 - `createUpsertAdminConfigV1Instruction` takes `cluster` (default `"mainnet"`). Economic bounds apply on mainnet/devnet
