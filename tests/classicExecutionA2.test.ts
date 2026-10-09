@@ -3,17 +3,19 @@ import { readFileSync, readdirSync } from "node:fs";
 import type { Address } from "@solana/kit";
 import * as beta from "../src/beta/index.js";
 import * as publicApi from "../src/publicApi.js";
+import * as instructionsEntry from "../src/instructions.js";
 import {
   MIMIR_CLASSIC_EXECUTION, MIMIR_DELETED_CLASSIC_TAGS, buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure,
-  decodeMimirClassicExecution, decodeMimirClassicPublicationProof, decodeMimirFusedClassicData, deriveMimirClassicExecutionAddress,
+  decodeMimirClassicExecution, decodeMimirClassicExecutionAccount, decodeMimirClassicPublicationProof, decodeMimirFusedClassicData, deriveMimirClassicExecutionAddress,
   deriveMimirClassicRecipe, encodeMimirClassicPublicationProof, encodeMimirFusedClassicData, mimirClassicDefinitionDigest,
   mimirClassicExecutionImmutableBytes, mimirClassicExecutionLayout, mimirClassicExecutionMutableRegions, mimirClassicMinSources, mimirClassicRefreshMode,
   mimirConsumerClassicCellMetas, mimirFusedClassicRequest, orderMimirConsumerProducers, verifyMimirClassicDefinitionDigest,
   type MimirClassicEvidenceV1, type MimirClassicExecutionLayout,
 } from "../src/beta/classicExecution.js";
-import { encodeMimirFusedDescriptor, mimirAdmittedRecipe, type MimirFusedRecipe } from "../src/beta/compositeExecution.js";
+import { encodeMimirFusedDescriptor, mimirAdmittedRecipe } from "../src/beta/compositeExecution.js";
 import { canonicalRowImages, validRingV1 } from "./fixtures/compositeExecutionImage.js";
 import { addressBytes, bytesAddress, hex, sha256 } from "../src/beta/bytes.js";
+import { deriveMimirBetaPda } from "../src/beta/abi.js";
 import type { MimirBetaInstruction } from "../src/beta/types.js";
 
 const key = (n: number) => bytesAddress(Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? n & 255 : i === 1 ? n >> 8 : 3)));
@@ -167,18 +169,113 @@ badProof((_, v) => v.setUint32(12, 0, true), /proof header/);
 assert.equal(decodeMimirClassicPublicationProof(encodeMimirClassicPublicationProof({ ...proof, primary: evidence({ supportStart: 0n }) }))!.primary.supportStart, 0n);
 badProof((_, v) => v.setBigInt64(32 + 48, 1_700_000_180n, true), /support interval/);
 badProof((_, v) => v.setBigInt64(32 + 48, -1n, true), /support interval/);
+// Program image: tag 89 writes the 512-byte FeedSnapshot to the mirror, the converter TWAP/snapshot, and the proof copied
+// from those bytes exactly as `classic_refresh.rs::encode_classic_proof` and `classic.rs::encode_proof` lay them out.
+const SN = { feedId: 16, revision: 96, source: 107, slot: 116, validUntil: 124, unix: 132, lb: 156, shortEnd: 164, k: 252, effK: 429, floor: 456 } as const;
+function snapshot512(o: { feedId: Uint8Array; revision: bigint; slot: bigint; validUntil: bigint; source: number; counts: readonly number[]; floor: bigint;
+  unix?: bigint; support?: readonly [number, number]; lb?: readonly [number, number][]; shortEnd?: bigint }): Uint8Array {
+  const s = new Uint8Array(512); const v = new DataView(s.buffer);
+  s.set(o.feedId, SN.feedId); v.setBigUint64(SN.revision, o.revision, true); s[SN.source] = o.source; v.setBigUint64(SN.slot, o.slot, true);
+  v.setBigUint64(SN.validUntil, o.validUntil, true); v.setBigInt64(SN.unix, o.unix ?? 0n, true);
+  s[SN.k] = o.counts[0]!; s[253] = o.counts[2]!; s[254] = o.counts[3]!; s[SN.effK] = o.counts[1]!;
+  v.setBigUint64(SN.floor, o.floor & ((1n << 64n) - 1n), true); v.setBigUint64(SN.floor + 8, o.floor >> 64n, true);
+  if (o.support) { v.setUint32(SN.lb, o.support[0], true); v.setUint32(SN.lb + 4, o.support[1], true); }
+  for (const [at, x] of o.lb ?? []) s[SN.lb + at] = x;
+  if (o.shortEnd !== undefined) v.setBigUint64(SN.shortEnd, o.shortEnd, true);
+  return s;
+}
+function programPublish(base: Uint8Array, l: MimirClassicExecutionLayout, mirror: Uint8Array, conv: Uint8Array | null, wireAge: number): Uint8Array {
+  const d = Uint8Array.from(base); const v = new DataView(d.buffer); d.set(mirror, 1_056);
+  const n = l.componentCount; const s = l.converterSourceCount; const m = new DataView(mirror.buffer); const slot = m.getBigUint64(SN.slot, true);
+  const ev = (snap: Uint8Array, configured: number, minRing: bigint) => {
+    const e = new Uint8Array(80); const ew = new DataView(e.buffer); ew.setUint16(0, wireAge, true);
+    e.set([configured, snap[SN.k]!, snap[SN.effK]!, snap[253]!, snap[254]!], 2); ew.setBigUint64(8, minRing, true); e.set(snap.subarray(SN.floor, SN.floor + 16), 64);
+    return { e, ew };
+  };
+  const minRing = l.rowOffsets.slice(0, n).map((o) => v.getBigUint64(o + 400 + 64, true)).reduce((a, b) => (a < b ? a : b));
+  const { e, ew } = ev(mirror, n, minRing);
+  const source = mirror[SN.source]!; const start = m.getUint32(SN.lb, true); const end = m.getUint32(SN.lb + 4, true);
+  if (source === 7) e[7] = 4;
+  else if ((source === 5 || source === 6) && end !== 0 && start <= end) {
+    const sampled = source === 6; const quiet = !sampled && l.descriptors.slice(0, n).some((x) => x.mode === 3);
+    e[7] = 8 | (sampled ? 2 : quiet ? 1 : 0); ew.setBigInt64(48, BigInt(start), true); ew.setBigInt64(56, BigInt(end), true);
+    if (sampled) { ew.setUint16(42, mirror[SN.lb + 23]!, true); ew.setUint16(44, mirror[SN.lb + 24]!, true); }
+    else if (quiet) {
+      ew.setBigInt64(16, m.getBigInt64(SN.unix, true), true); ew.setBigInt64(24, BigInt(end), true);
+      ew.setBigUint64(32, slot - BigInt(m.getUint16(SN.lb + 18, true)), true); ew.setUint16(40, m.getUint16(SN.lb + 20, true), true);
+    }
+  }
+  const p = new Uint8Array(256); const pv = new DataView(p.buffer);
+  p.set(new TextEncoder().encode("MIMIRCPR")); pv.setUint16(8, 1, true); pv.setUint16(10, 256, true); pv.setUint32(12, s ? 3 : 1, true);
+  p.set(mirror.subarray(SN.revision, SN.revision + 8), 16); pv.setBigUint64(24, slot, true); p.set(e, 32);
+  if (conv) {
+    const c = l.converterOffset!; d.set(conv, c + 1_312);
+    const shortEnd = new DataView(conv.buffer).getBigUint64(SN.shortEnd, true); v.setBigUint64(c + 672 + 56, shortEnd, true);
+    p.set(ev(conv, s, shortEnd).e, 112); p.set(conv.subarray(SN.revision, SN.revision + 8), 192); p.set(conv.subarray(SN.slot, SN.slot + 8), 200);
+    p.set(conv.subarray(SN.validUntil, SN.validUntil + 8), 208); p.set(conv.subarray(SN.feedId, SN.feedId + 32), 216);
+  }
+  d.set(p, 128);
+  return d;
+}
+const SLOT = 4_000n;
+const quietMirror = snapshot512({ feedId: FEED, revision: 11n, slot: SLOT, validUntil: 4_030n, source: 5, counts: [3, 2, 2, 2], floor: (1n << 70n) + 5n,
+  unix: 1_700_000_200n, support: [1_700_000_000, 1_700_000_180], lb: [[18, 7], [20, 25]] });
+const convSnap = snapshot512({ feedId: CONV_FEED, revision: 2n, slot: 3_999n, validUntil: 4_100n, source: 4, counts: [2, 1, 1, 1], floor: 9n, shortEnd: 3_990n });
+const live = programPublish(data, layout, quietMirror, convSnap, 30);
 {
-  const d = Uint8Array.from(data); d.set(proofBytes, 128);
-  throws(() => decodeMimirClassicExecution(d), /proof without mirror/);
-  d.fill(1, 1_056, 1_568); assert.equal(decodeMimirClassicExecution(d).proof!.snapshotRevision, 11n);
-  const n = Uint8Array.from(d); n.set(point, 128); throws(() => decodeMimirClassicExecution(n), /proof converter flag/);
+  const st = decodeMimirClassicExecution(live);
+  assert.deepEqual([st.proof!.snapshotRevision, st.proof!.publicationSlot, st.proof!.primary.quiet, st.proof!.primary.minRingNewestSlot,
+    st.proof!.primary.quietIntervalEndSlot, st.proof!.converter!.evidence.minRingNewestSlot, st.proof!.converter!.snapshotSlot], [11n, SLOT, true, 100n, 3_993n, 3_990n, 3_999n]);
+  const unpublished = Uint8Array.from(data); unpublished.set(live.subarray(128, 384), 128);
+  throws(() => decodeMimirClassicExecution(unpublished), /proof without mirror/);
+  const n = Uint8Array.from(live); n.set(point, 128); throws(() => decodeMimirClassicExecution(n), /proof converter flag/);
+  // Sample-only advances private rings after the proof: the proof minimum may trail them, never lead them.
+  const later = Uint8Array.from(live); for (const o of layout.rowOffsets) later.set(validRingV1(200n), o + 400);
+  assert.equal(decodeMimirClassicExecution(later).proof!.primary.minRingNewestSlot, 100n);
+  // One mutation per compared field: every duplicate must equal its embedded source.
+  const reject = (label: string, mutate: (d: Uint8Array, v: DataView) => void, src = live) => {
+    const d = Uint8Array.from(src); mutate(d, new DataView(d.buffer)); throws(() => decodeMimirClassicExecution(d), /InvalidClassicExecution/);
+    void label;
+  };
+  const bump = (at: number) => (d: Uint8Array) => { d[at] ^= 1; };
+  const P = 128; const E = P + 32; const CE = P + 112; const c = layout.converterOffset!;
+  const fields: [string, number][] = [["proof revision", P + 16], ["publication slot", P + 24], ["primary configured", E + 2], ["primary K", E + 3],
+    ["primary effective K", E + 4], ["primary venues", E + 5], ["primary correlation", E + 6], ["primary flags", E + 7],
+    ["quiet last refresh", E + 16], ["quiet end", E + 24], ["quiet end slot", E + 32], ["quiet width", E + 40], ["support start", E + 48], ["support end", E + 56],
+    ["primary floor", E + 64], ["primary floor high", E + 72], ["converter age", CE], ["converter configured", CE + 2], ["converter K", CE + 3],
+    ["converter effective K", CE + 4], ["converter venues", CE + 5], ["converter correlation", CE + 6], ["converter flags", CE + 7],
+    ["converter short_end", CE + 8], ["converter floor", CE + 64], ["converter revision", P + 192], ["converter slot", P + 200],
+    ["converter valid-until", P + 208], ["converter feed id", P + 216],
+    ["mirror revision", 1_056 + SN.revision], ["mirror slot", 1_056 + SN.slot], ["mirror status", 1_056 + 104], ["mirror feed id", 1_056 + SN.feedId],
+    ["mirror K", 1_056 + SN.k], ["mirror effective K", 1_056 + SN.effK], ["mirror venues", 1_056 + 253], ["mirror correlation", 1_056 + 254],
+    ["mirror floor", 1_056 + SN.floor], ["mirror source", 1_056 + SN.source], ["mirror support", 1_056 + SN.lb], ["mirror quiet age", 1_056 + SN.lb + 18],
+    ["mirror quiet width", 1_056 + SN.lb + 20], ["mirror unix", 1_056 + SN.unix],
+    ["converter twap short_end", c + 672 + 56], ["converter snapshot short_end", c + 1_312 + SN.shortEnd], ["converter snapshot revision", c + 1_312 + SN.revision],
+    ["converter snapshot slot", c + 1_312 + SN.slot], ["converter snapshot valid-until", c + 1_312 + SN.validUntil], ["converter snapshot feed id", c + 1_312 + SN.feedId],
+    ["converter snapshot K", c + 1_312 + SN.k], ["converter snapshot effective K", c + 1_312 + SN.effK], ["converter snapshot venues", c + 1_312 + 253],
+    ["converter snapshot correlation", c + 1_312 + 254], ["converter snapshot floor", c + 1_312 + SN.floor]];
+  for (const [label, at] of fields) reject(label, bump(at));
+  reject("primary min ring ahead of rings", (_, v) => v.setBigUint64(E + 8, 101n, true));
+  reject("primary chain effective K > K", (d) => { d[E + 4] = 3; d[1_056 + SN.effK] = 3; d[E + 3] = 2; d[1_056 + SN.k] = 2; });
+  reject("primary K > N", (d) => { d[E + 3] = 4; d[1_056 + SN.k] = 4; });
+  reject("converter chain K > S", (d) => { d[CE + 3] = 3; d[c + 1_312 + SN.k] = 3; });
+  // Sampled primary: band/close come from block bytes 23/24 of source 6.
+  const sl = mimirClassicExecutionLayout([recipe(R["AMM-v4 mode4"]!)], []);
+  const sampled = programPublish(image(sl), sl, snapshot512({ feedId: FEED, revision: 4n, slot: SLOT, validUntil: 4_030n, source: 6, counts: [1, 1, 1, 1], floor: 1n,
+    support: [1_700_000_000, 1_700_000_180], lb: [[23, 40], [24, 5]] }), null, 30);
+  assert.deepEqual([decodeMimirClassicExecution(sampled).proof!.primary.sampledBandBps, decodeMimirClassicExecution(sampled).proof!.primary.sampledCloseDeviationBps], [40, 5]);
+  for (const at of [E + 42, E + 44, 1_056 + SN.lb + 23, 1_056 + SN.lb + 24]) reject(`sampled ${at}`, bump(at), sampled);
+  // Point primary: source 7 is bit 2 only.
+  const pl = mimirClassicExecutionLayout([amm], []);
+  const pointImage = programPublish(image(pl), pl, snapshot512({ feedId: FEED, revision: 4n, slot: SLOT, validUntil: 4_030n, source: 7, counts: [1, 1, 1, 1], floor: 0n }), null, 30);
+  assert.equal(decodeMimirClassicExecution(pointImage).proof!.primary.point, true);
+  reject("point source as spot", (d) => { d[1_056 + SN.source] = 4; }, pointImage);
 }
 {
   // R4: a primary with no quiet/sampled row is native-bounded evidence (bit3 only); quiet or sampled bits on it are rejected.
   const nativeLayout = mimirClassicExecutionLayout([cpmm, amm], [nativeCpmm, nativeCpmm]);
   const withProof = (primary: MimirClassicEvidenceV1) => { const d = image(nativeLayout); d.fill(1, 1_056, 1_568);
     d.set(encodeMimirClassicPublicationProof({ ...proof, primary }), 128); return d; };
-  assert.equal(decodeMimirClassicExecution(withProof(evidence({ sampled: false, sampledBandBps: 0, sampledCloseDeviationBps: 0 }))).proof!.primary.commonSupport, true);
   throws(() => decodeMimirClassicExecution(withProof(evidence())), /evidence kind flags/);
   throws(() => decodeMimirClassicExecution(withProof(evidence({ sampled: false, quiet: true, quietLastRefresh: 1n, quietWidthBps: 7, sampledBandBps: 0,
     sampledCloseDeviationBps: 0 }))), /evidence kind flags/);
@@ -217,6 +314,39 @@ await assert.rejects(verifyMimirClassicDefinitionDigest(digestArgs), /definition
   const d = image(layout, { digest }); await verifyMimirClassicDefinitionDigest({ ...digestArgs, state: decodeMimirClassicExecution(d) });
 }
 
+// Context-aware account entry: owner, PDA/bump, strict decode, active, header/rows binding, recomputed digest with PDA-derived keys.
+{
+  const keys = async (feedImage: Uint8Array, planImage: Uint8Array) => {
+    const pv = new DataView(planImage.buffer, planImage.byteOffset);
+    const u16 = (x: number) => Uint8Array.of(x & 255, x >> 8);
+    const [[feedConfig], [plan]] = await Promise.all([deriveMimirBetaPda({ programId: PROGRAM, seed: "feed_config", values: [feedImage.subarray(16, 48)] }),
+      deriveMimirBetaPda({ programId: PROGRAM, seed: "sourcing_plan", values: [planImage.subarray(16, 48), u16(pv.getUint16(48, true)), u16(pv.getUint16(50, true))] })]);
+    return { feedConfig, plan };
+  };
+  const [addr, b] = await deriveMimirClassicExecutionAddress(PROGRAM, FEED);
+  const sealed = (() => { const d = image(layout); d[122] = b; for (const o of layout.rowOffsets.slice(0, 3)) new DataView(d.buffer).setBigUint64(o + 16 + 368, 3n, true); return d; })();
+  const st = decodeMimirClassicExecution(sealed);
+  const conv = { feedId: CONV_FEED, ...(await keys(st.converter!.feedConfigImage, st.converter!.planImage)) };
+  sealed.set(await mimirClassicDefinitionDigest({ programId: PROGRAM, execution: addr, state: st, ...(await keys(st.feedConfigImage, st.planImage)), converter: conv }), 80);
+  const account = (data = sealed) => ({ programId: PROGRAM, address: addr, owner: PROGRAM, data, requireActive: true });
+  assert.equal((await decodeMimirClassicExecutionAccount(account())).active, true);
+  const bad = async (a: Parameters<typeof decodeMimirClassicExecutionAccount>[0], re: RegExp) => assert.rejects(decodeMimirClassicExecutionAccount(a), re);
+  const mut = (f: (d: Uint8Array, v: DataView) => void) => { const d = Uint8Array.from(sealed); f(d, new DataView(d.buffer)); return account(d); };
+  await bad({ ...account(), owner: key(9) }, /owner/);
+  await bad({ ...account(), address: key(9) }, /execution address/);
+  await bad(mut((d) => { d[122] ^= 1; }), /execution address/);
+  await bad(mut((d) => { d[0] = 0; }), /magic/);
+  await bad(mut((_, v) => v.setUint16(8, 2, true)), /version/);
+  await bad(account(Uint8Array.of(...sealed, 0)), /length/);
+  await bad(mut((d) => { d[123] = 0; }), /not active/);
+  assert.equal((await decodeMimirClassicExecutionAccount({ ...mut((d) => { d[123] = 0; }), requireActive: false })).active, false);
+  await bad(mut((_, v) => v.setBigUint64(112, 4n, true)), /source set revision/);
+  await bad(mut((d) => { d[80] ^= 1; }), /definition digest/);
+  await bad(mut((d) => { d[layout.membershipOffsets[0]! + 4] ^= 1; }), /definition digest/);
+  await bad(mut((d) => { d[layout.converterOffset! + 352 + 200] ^= 1; }), /definition digest|InvalidClassicExecution/);
+  await bad(account(programPublish(sealed, layout, quietMirror, convSnap, 30).map((x, i) => (i === 128 + 112 + 3 ? x ^ 1 : x))), /converter evidence/);
+}
+
 // §3 tag 90: BEGIN at min(final, 10,240), ceil(final/10,240)-1 GROWs, SEAL 36+301W, exact account lists.
 const witness = (feedId: Uint8Array, i: number, minSlotGap = 1) => ({ feedId, sourceIndex: i, ringVersion: 1, minSlotGap, expectedSourceConfigRevision: 1n,
   expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32).fill(0xab), sourceSetSiblings: [0, 1, 2].map(() => new Uint8Array(32)),
@@ -253,7 +383,6 @@ throws(() => buildMimirInitFusedClassicClosure({ programId: PROGRAM, payer: key(
   /external vector width/);
 
 // §4 tag 89: exact 104+8W wire, CAS modes, metas.
-const live = Uint8Array.from(data); live.set(proofBytes, 128); live.fill(1, 1_056, 1_568);
 const liveState = decodeMimirClassicExecution(live);
 const publish = mimirFusedClassicRequest({ state: liveState, snapshotRevision: 11n, mode: "publish", declaredMaxSnapshotAge: 30 });
 const sample = mimirFusedClassicRequest({ state: liveState, snapshotRevision: 11n, mode: "sample", declaredMaxSnapshotAge: 30 });
@@ -330,18 +459,28 @@ assert.equal(golden, pinned.sha256, "A2 golden vector");
 // Deletion: no tag 59/60/77/82/83 builder, planner, codec or Colada v1 budget contract survives in exports or sources.
 assert.deepEqual([...MIMIR_DELETED_CLASSIC_TAGS], [59, 60, 77, 82, 83]);
 assert.equal(MIMIR_CLASSIC_EXECUTION.headerLength, 384);
-const exported = [...Object.keys(beta), ...Object.keys(publicApi)];
-const forbidden = /RefreshSourceRing|RefreshFeedTwap|ClassicAtomicLite|ClassicMixedBounded|Tag77|Tag83|tag77|tag83|StrongOnlyB|ColadaMimirBudgetContractV1|preflightColadaCreationV1|LiveRefresh|ConditionedRefresh/;
+const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { exports: Record<string, unknown> };
+const entries: Record<string, Record<string, unknown>> = { ".": publicApi, "./beta": beta, "./internal/instructions": instructionsEntry };
+assert.deepEqual(Object.keys(pkg.exports).filter((k) => k !== "./package.json").sort(), Object.keys(entries).sort(), "ratchet scans every package entry point");
+const exported = Object.values(entries).flatMap((m) => Object.keys(m));
+const forbidden = /RefreshSourceRing|RefreshFeedTwap|ClassicAtomicLite|ClassicMixedBounded|Tag77|Tag83|Tag82|Tag60|Tag59|tag77|tag83|tag82|tag60|tag59|StrongOnlyB|MonoPoolRefresh|IntervalProvenance|PointProvenance|PrefixGrammar|PublisherOk|ColadaMimirBudgetContractV1|preflightColadaCreationV1|LiveRefresh|ConditionedRefresh/;
 // Ratchet at zero: the beta classic creation/live path is tag 90/89 only; no deleted-tag export remains.
 assert.deepEqual(exported.filter((k) => forbidden.test(k)), [], "no deleted-tag export");
 const srcFiles = (dir: URL): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
   e.isDirectory() ? srcFiles(new URL(`${e.name}/`, dir)) : e.name.endsWith(".ts") ? [readFileSync(new URL(e.name, dir), "utf8")] : []);
 const all = srcFiles(new URL("../src/", import.meta.url)).join("\n");
-for (const re of [/REFRESH_SOURCE_RING_V1_TAG/, /REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG/, /colada-mimir-budget-v1/, /\.data\[0\] === (59|60|77|82|83)\b/,
-  /Uint8Array\.of\((59|60|77|82|83)\)/, /data\[(0|offset\+\+)\] = (59|60|77|82|83);/, /mimirFusedExternalsFromTag77|mimirFusedRowFromTag77|prepareMimirBetaLiveRefresh|unwrapMimirStrongOnlyB|predictStrongOnlyBPostImage/,
+const T = "(?:59|60|77|82|83)";
+for (const re of [/REFRESH_SOURCE_RING_V1_TAG/, /REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG/, /colada-mimir-budget-v1/,
+  new RegExp(`\\[0\\]!?\\s*[!=]==?\\s*\\(?[^;|&\\n]*?\\b${T}\\b(?!\\s*[*+/-])`), new RegExp(`\\b${T}\\s*[!=]==?\\s*[\\w.$]+\\[0\\]`),
+  new RegExp(`Uint8Array\\.of\\(\\s*${T}\\b`), new RegExp(`\\[[^\\]\\n]*\\]\\s*=\\s*${T}\\s*;`), new RegExp(`case\\s+${T}\\s*:`),
+  new RegExp(`[{,]\\s*${T}\\s*:\\s*\\[`), new RegExp(`_TAG\\s*=\\s*${T}\\b`),
+  /mimirFusedExternalsFromTag77|mimirFusedRowFromTag77|prepareMimirBetaLiveRefresh|unwrapMimirStrongOnlyB|predictStrongOnlyBPostImage|verifyMimirMonoPoolRefreshCore/,
   /buildMimirBeta(LiveRefresh|ClassicAtomicLiteSnapshot|SampledSnapshot|MixedPointSnapshot|MonoPoolTwap)Instruction/]) assert.ok(!re.test(all), `deleted surface ${re}`);
 // Genericity ratchet: Mimir is a consumer-agnostic oracle; no consumer-specific name may appear anywhere under src/.
 const rawSrc = (dir: URL): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
   e.isDirectory() ? rawSrc(new URL(`${e.name}/`, dir)) : [`${e.name}\n${readFileSync(new URL(e.name, dir), "utf8")}`]);
-assert.deepEqual(rawSrc(new URL("../src/", import.meta.url)).filter((f) => /colada/i.test(f)).map((f) => f.split("\n")[0]), [], "src/ is consumer-agnostic");
+for (const dir of ["../src/", "../scripts/"]) {
+  assert.deepEqual(rawSrc(new URL(dir, import.meta.url)).filter((f) => /colada/i.test(f)).map((f) => f.split("\n")[0]), [], `${dir} is consumer-agnostic`);
+}
+assert.ok(!/colada/i.test(readFileSync(new URL("../package.json", import.meta.url), "utf8")), "package.json is consumer-agnostic");
 console.log("classicExecutionA2 ok", golden);

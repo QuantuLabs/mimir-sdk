@@ -644,33 +644,6 @@ export interface RefreshTwapPolicy {
   expectedNewRevision: bigint;
 }
 
-export interface RefreshFeedTwapFromRingsAndSnapshotArgs {
-  twapPolicy: RefreshTwapPolicy;
-  maxTwapAgeSlots: number;
-  expectedPrevSnapshotRevision: bigint;
-  expectedNewSnapshotRevision: bigint;
-  sourceCount: number;
-}
-
-export interface RefreshSourceRingFromCpmmArgs {
-  feedId: Bytes32;
-  sourceIndex: number;
-  ringVersion: number;
-  minSlotGap: number;
-  expectedSourceConfigRevision: bigint;
-  expectedSourceSetRevision: bigint;
-  expectedPrevNewestSlot: bigint;
-  expectedPlanHash: Bytes32;
-}
-
-export interface RefreshCpmmNativeTwapSourceAndFeedTwapArgs {
-  refresh: RefreshSourceRingFromCpmmArgs;
-  policy: RefreshTwapPolicy;
-  windowSecs: bigint;
-  maxNativeLastUpdateAgeSecs: bigint;
-  maxExecutableVsNativeBps: number;
-}
-
 export interface RaydiumCpmmNativeTwapObservationSample {
   observationState: Bytes32;
   oldTimestamp: bigint;

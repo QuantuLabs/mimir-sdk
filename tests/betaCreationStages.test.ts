@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { classicExecutionImageFromSeal, compositeExecutionImageFromSeal } from "./fixtures/compositeExecutionImage.js";
+import { classicExecutionImageFromSeal, compositeExecutionImageFromSeal, sealClassicExecution } from "./fixtures/compositeExecutionImage.js";
 import fs from "node:fs";
 import { deriveMimirOneCharAllowancePda } from "../src/beta/oneChar.js";
 import { webcrypto } from "node:crypto";
@@ -1005,7 +1005,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       const classicTags = kind === "classic" ? decodeMimirInstructions(wire, mimirProgramId).map(({ data }) => data[0] === 78 ? 78_00 + data[1]! : data[0]) : [];
       const begin90 = kind === "classic" ? decodeMimirInstructions(wire, mimirProgramId).find(({ data }) => data[0] === 90 && data[1] === 0) : undefined;
       const seal90 = kind === "classic" ? decodeMimirInstructions(wire, mimirProgramId).find(({ data }) => data[0] === 90 && data[1] === 2) : undefined;
-      classicExecution90 = begin90 && seal90 ? { address: begin90.accounts[1]!, data: classicExecutionImageFromSeal(Uint8Array.from(seal90.data), begin90.accounts[2]!) } : null;
+      classicExecution90 = begin90 && seal90 ? { address: begin90.accounts[1]!, data: sealClassicExecution(classicExecutionImageFromSeal(Uint8Array.from(seal90.data), begin90.accounts[2]!), mimirProgramId, begin90.accounts[1]!) } : null;
       const classicFused = classicTags.includes(80) && classicTags.some((tag) => tag > 78_01 && tag < 79_00);
       const nativeProofSimulation = !!resume.nativeConverter && decoded.some(({ data }) => data[0] === 60) &&
         !decoded.some(({ data }) => data[0] === 65 || data[0] === 81);

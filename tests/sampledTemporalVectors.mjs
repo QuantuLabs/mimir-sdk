@@ -108,10 +108,7 @@ export function runSampledTemporalVectorParity(api, dir) {
     const obs = parseObservation(hex(v.observation_preimage_hex));
     assert.equal(toHex(api.computeMimirSampledObservationHash(obs).hash), v.observation_hash);
     assert.equal(v.observation_hash, toHex(close.observationHash));
-    const prov = parseProvenance(hex(v.provenance_preimage_hex));
-    assert.equal(toHex(api.computeMimirSampledIntervalProvenance(prov).hash), v.provenance_hash);
-    assert.equal(toHex(prov.tag83Data), v.tag83_hex);
-    checks += 4;
+    checks += 3;
   }
   return checks;
 }
@@ -140,13 +137,4 @@ function parseObservation(data) {
   const out = { context, dexRoles, baseDecimals, quoteDecimals, direction, poolBaseIsSourceBase: poolBase === 1,
     priceX64: r.int(16), depthNative: r.int(16), liquidityNative: r.int(16) };
   r.done(); return out;
-}
-function parseProvenance(data) {
-  const r = reader(data); assert.equal(Buffer.from(r.take(31)).toString(), "MIMIR_SAMPLED_INTERVAL_PROOF_V1");
-  const tag83Data = r.blob(), keys = Number(r.int(2));
-  const publisherKeys = Array.from({ length: keys }, () => r.take(32)), snapshot = r.take(512);
-  const sources = Array.from({ length: Number(r.int(1)) }, () => ({ sourceIndex: Number(r.int(1)), wireKind: Number(r.int(1)),
-    sourceConfigData: r.blob(), ringData: r.blob() }));
-  const triples = Array.from({ length: Number(r.int(1)) }, () => ({ sourceIndex: Number(r.int(1)), wireKind: Number(r.int(1)), data: r.blob() }));
-  r.done(); return { tag83Data, publisherKeys, snapshot, sources, triples };
 }

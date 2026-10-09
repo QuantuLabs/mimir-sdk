@@ -370,4 +370,3 @@ export function selectMimirMixedBoundedProofSubsetV1(input: Parameters<typeof pr
   if (!best) throw new MimirMixedBoundedNoProofSubsetError([...causes]);
   return { proofs: best.proofs, projection: best.projection };
 }
-

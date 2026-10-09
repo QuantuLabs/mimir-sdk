@@ -28,7 +28,7 @@ mock.module(rowsUrl.href, { namedExports: { ...rowsModule,
 const { createMimirRefreshGroupBuilder } = await import("../src/refreshGroup.js");
 const { buildMimirInitFusedClassicClosure, deriveMimirClassicRecipe, encodeMimirClassicPublicationProof, mimirClassicExecutionLayout, mimirClassicRefreshMode,
   decodeMimirClassicExecution } = await import("../src/beta/classicExecution.js");
-const { classicExecutionImageFromSeal, validRingV1 } = await import("./fixtures/compositeExecutionImage.js");
+const { classicExecutionImageFromSeal, sealClassicExecution, validRingV1 } = await import("./fixtures/compositeExecutionImage.js");
 const { hex, sha256 } = await import("../src/beta/bytes.js");
 
 // Tag-90 creation closure for one AMM-v4 sampled (mode 4) primary row; SEAL is what the image below materializes.
@@ -44,7 +44,7 @@ assert.deepEqual(closure.map((ix) => [ix.data[0], ix.data[1], ix.data.length]), 
 assert.equal(layout.exactLength, 4_186);
 
 const accounts = new Map<string, Uint8Array>();
-const exec = classicExecutionImageFromSeal(closure[1]!.data, b58(snapshot));
+const exec = sealClassicExecution(classicExecutionImageFromSeal(closure[1]!.data, b58(snapshot)), b58(program), b58(execution));
 const snap = new Uint8Array(512);
 accounts.set(b58(execution), exec); accounts.set(b58(snapshot), snap); accounts.set(b58(pda("feed_config", FEED)), Uint8Array.from([...new Uint8Array(16), ...FEED]));
 const info = (key: PublicKey) => accounts.has(key.toBase58()) ? { owner: program, executable: false, lamports: 1, data: Buffer.from(accounts.get(key.toBase58())!) } : null;
@@ -83,7 +83,12 @@ const evidence = { declaredWireAge: 30, configuredSourceCount: 1, publishedK: 1,
   quiet: false, sampled: true, point: false, commonSupport: true, minRingNewestSlot: 901n, quietLastRefresh: 0n, quietIntervalEnd: 0n, quietIntervalEndSlot: 0n,
   quietWidthBps: 0, sampledBandBps: 40, sampledCloseDeviationBps: 5, supportStart: 1_700_000_000n, supportEnd: 1_700_000_180n, nativeFloor: 1n };
 published.set(encodeMimirClassicPublicationProof({ valid: true, converterPresent: false, snapshotRevision: 1n, publicationSlot: 901n, primary: evidence, converter: null }), 128);
-published.fill(1, 1_056, 1_568); published.set(validRingV1(901n), layout.rowOffsets[0]! + 400);
+{
+  const m = published.subarray(1_056, 1_568); const v = new DataView(m.buffer, m.byteOffset);
+  m.set(FEED, 16); v.setBigUint64(96, 1n, true); m[107] = 6; v.setBigUint64(116, 901n, true); v.setUint32(156, 1_700_000_000, true); v.setUint32(160, 1_700_000_180, true);
+  m[179] = 40; m[180] = 5; m[252] = 1; m[253] = 1; m[254] = 1; m[429] = 1; m[456] = 1;
+}
+published.set(validRingV1(901n), layout.rowOffsets[0]! + 400);
 const snap1 = Uint8Array.from(snap); new DataView(snap1.buffer).setBigUint64(96, 1n, true);
 accounts.set(b58(execution), published); accounts.set(b58(snapshot), snap1);
 assert.deepEqual(cas((await builder({ kind: "classic", feedConfig })).publish.instructions[0]!.data), [1n, 2n, 901n]);

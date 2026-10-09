@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { assertRefreshableIdentity, observeMimirBetaReceipt } from "../src/beta/reconciliation.js";
-import { deriveMimirBetaPda } from "../src/beta/abi.js";
-import { addressBytes } from "../src/beta/bytes.js";
-import { decodeMimirBrowserSourceRingV1 } from "../src/internal/nativeMonoRefreshCore.js";
 import type { MimirBetaStageReceipt } from "../src/beta/review.js";
+import { bytesAddress } from "../src/beta/bytes.js";
 
 const revive = (_key: string, value: any) => value?.$mimir === "bigint" ? BigInt(value.value)
   : value?.$mimir === "bytes" ? Uint8Array.from(value.value) : value;
@@ -124,43 +122,28 @@ const foreignConfig = new Map(live); const config = live.get(compositeConfig);
 foreignConfig.set(compositeConfig, { ...config, data: Uint8Array.from(config.data).fill(7, 128, 160) });
 await assert.rejects(() => recoveryRoot(undefined, foreignConfig), /RECONCILIATION_CONFLICT|ACCOUNT_MALFORMED/, "recovery config foreign set hash");
 
-const capture = JSON.parse(load("nativeMonoPublicProjectionCapture.json"));
-const ringIndex = capture.accounts.findIndex((entry: any) => entry && Buffer.from(entry.data[0], "base64").subarray(0, 8).toString() === "MIMIRRNG");
-const ringAccount = { address: capture.addresses[ringIndex], owner: program, executable: false, lamports: 1n,
-  data: Uint8Array.from(Buffer.from(capture.accounts[ringIndex].data[0], "base64")) };
-const ring = decodeMimirBrowserSourceRingV1(ringAccount.data);
-const observation = capture.addresses[7];
-const [proofAddress, proofBump] = await deriveMimirBetaPda({ programId: program, seed: "native_twap_proof",
-  values: [ring.feedId, Uint8Array.of(0, 0), Uint8Array.of(ring.sourceIndex), addressBytes(observation)] });
-const sentinel = new Uint8Array(384); const sv = new DataView(sentinel.buffer);
-sentinel.set(Buffer.from("MIMIRNTP")); sv.setUint16(10, 384, true); sentinel[14] = 1; sentinel[15] = 2; sentinel.set(ring.feedId, 16);
-sentinel[50] = ring.sourceIndex; sentinel[51] = ring.adapterType; sentinel[52] = proofBump;
-sv.setBigUint64(72, ring.sourceConfigRevision, true); sv.setBigUint64(80, ring.sourceSetRevision, true);
-sentinel.set(ring.selectedPlanHash, 224); sentinel.set(ring.sourceConfig, 256); sentinel.set(ring.poolOrMarket, 288);
-sentinel.set(addressBytes(observation), 320);
-const initialized = Uint8Array.from(sentinel); const iv = new DataView(initialized.buffer);
-iv.setUint16(12, 4, true); initialized[15] = 0; iv.setBigUint64(56, 1n, true); iv.setBigUint64(88, ring.newestSlot, true);
-initialized.fill(1, 352, 384);
-const obsIx = lineage.review.instructions.find((ix) => ix.programAddress === program)!;
-const proofLineage = { ...lineage, review: { ...lineage.review, instructions: [{ ...obsIx,
-  accounts: [...obsIx.accounts, { address: ringAccount.address }, { address: observation }, { address: proofAddress }] }] } } as typeof lineage;
-const proofAccounts = new Map<any, any>([...live, [ringAccount.address, ringAccount]]);
-const checkProof = (base: Uint8Array, mutate?: (data: Uint8Array) => void) => {
-  const data = Uint8Array.from(base); mutate?.(data);
-  return assertRefreshableIdentity(proofAddress, { address: proofAddress, owner: program, executable: false, lamports: 1n, data },
-    { kind: "proof", ring: ringAccount.address, observation }, proofAccounts, proofLineage);
-};
-await checkProof(sentinel);
-await checkProof(initialized);
-const nativeNegatives: readonly [string, (data: Uint8Array) => void][] = [
-  ["zero plan", (data) => data.fill(0, 224, 256)],
-  ["flags 65535", (data) => new DataView(data.buffer).setUint16(12, 65535, true)],
-  ["kind 255", (data) => { data[14] = 255; }],
-  ["status 255", (data) => { data[15] = 255; }],
-  ["reserved byte 53", (data) => { data[53] = 1; }],
-];
-for (const [label, mutate] of nativeNegatives) {
-  for (const base of [sentinel, initialized]) await assert.rejects(() => checkProof(base, mutate), /RECONCILIATION_CONFLICT/, label);
+
+// Staged classic:ready ([90 BEGIN, 90 SEAL, 89]): the plan is read-only, so the post-SEAL plan identity is the tag-89 CAS plan hash.
+{
+  const snapIndex = classic.accounts.value.findIndex((e: any) => e && Buffer.from(e.data[0], "base64").subarray(0, 8).toString() === "MIMIRSNP");
+  const snapData = Uint8Array.from(Buffer.from(classic.accounts.value[snapIndex].data[0], "base64"));
+  const owner = classic.receipt.reviewedStep.review.programId;
+  const feedConfig = bytesAddress(snapData.subarray(48, 80));
+  const snapAccount = { address: classicSnapshot, owner, executable: false, lamports: 1n, data: snapData };
+  const tag89 = (planHash: Uint8Array, feedId = snapData.subarray(16, 48)) => {
+    const d = new Uint8Array(112); d[0] = 89; d.set(feedId, 1); d[51] = 1; d.set(planHash, 60);
+    return { programAddress: owner, accounts: [{ address: classicSnapshot }, { address: classicTwap }, { address: classicRing }], dataBase64: Buffer.from(d).toString("base64") };
+  };
+  const seal = { programAddress: owner, accounts: [{ address: classicRing }, { address: classicTwap }, { address: classicSnapshot }, { address: feedConfig }],
+    dataBase64: Buffer.from(Uint8Array.of(90, 2)).toString("base64") };
+  const ready = (ix: readonly unknown[]) => ({ ...classic.receipt.reviewedStep, review: { ...classic.receipt.reviewedStep.review, instructions: ix } });
+  const check = (ix: readonly unknown[]) => assertRefreshableIdentity(classicSnapshot as never, snapAccount as never, { kind: "feed" },
+    new Map([[classicSnapshot, snapAccount]]) as never, ready(ix) as never);
+  const planHash = snapData.subarray(262, 294);
+  await check([seal, tag89(planHash)]);
+  await assert.rejects(() => check([seal]), /plan hash/, "no reviewed plan identity");
+  await assert.rejects(() => check([seal, tag89(planHash.map((x, i) => (i === 0 ? x ^ 1 : x)))]), /plan hash/, "foreign tag-89 plan hash");
+  await assert.rejects(() => check([seal, tag89(planHash, new Uint8Array(32).fill(7))]), /feed ID|plan hash/, "foreign tag-89 feed");
 }
 
 console.log("beta refreshable reconciliation tests passed");

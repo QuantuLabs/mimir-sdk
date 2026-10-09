@@ -4,9 +4,8 @@ import {
   type AccountMeta,
 } from "@solana/web3.js";
 import { createHash } from "node:crypto";
-import type { MimirMixedBoundedProofV1 } from "./types.js";
-import { mixedExecutionNativeTailWidth, mixedExecutionNativeTag77Positions } from "./internal/mixedExecutionTail.js";
-export { mixedExecutionNativeTailWidth, mixedExecutionNativeTag77Positions };
+import { mixedExecutionNativeTailWidth } from "./internal/mixedExecutionTail.js";
+export { mixedExecutionNativeTailWidth };
 import {
   APPROVE_GOVERNANCE_ACTION_LEN,
   APPROVE_GOVERNANCE_ACTION_TAG,
@@ -22,11 +21,6 @@ import {
   GOVERNANCE_ACTION_HEADER_LEN,
   GOVERNANCE_POLICY_HEADER_LEN,
   ORACLE_REGISTRY_HEADER_LEN,
-  REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_LEN,
-  REFRESH_TWAP_POLICY_LEN,
-  REFRESH_SOURCE_RING_FROM_CPMM_LEN,
-  REFRESH_SOURCE_RING_FROM_CPMM_TAG,
-  REFRESH_SOURCE_RING_V1_LEN,
   RECLAIM_FEED_RESERVATION_LEN,
   RECLAIM_FEED_RESERVATION_TAG,
   UPSERT_GOVERNANCE_POLICY_TAG,
@@ -35,10 +29,6 @@ import {
   UPSERT_REGISTRY_TAG,
   VERIFY_SNAPSHOT_TAG,
   MAX_TWAP_AGGREGATION_SOURCES,
-  SOURCE_MEMBERSHIP_PROOF_DEPTH_V1,
-  sourceAdapterSupportsVersion,
-  VERSION_V0,
-  VERSION_V1,
   MAX_COMPOSITE_COMPONENTS,
   MIN_COMPOSITE_COMPONENTS,
   isMimirAdmittedQuoteMint,
@@ -53,39 +43,24 @@ import {
 import { Q64 } from "./math.js";
 import {
   findCompositeFeedConfigPda,
-  findCompositeSnapshotPda,
   findAdminConfigPda,
   findProtocolTreasuryPda,
   findFeedFeeVaultPda,
-  findFeedSnapshotPda,
-  findOracleRegistryPda,
-  findSourceTemporalPda,
-  findOnlyBWitnessPda,
-  findFeedConfigPda,
 } from "./pda.js";
-import { mimirExecutableGenerationPins, type MimirGenerationCluster } from "./internal/nativeMonoRefreshCore.js";
-import { mimirSampledSourceAdapters } from "./internal/sampledTemporalCore.js";
 import type {
   ClaimRefreshFeesV1Args,
-  CompositeFeedConfigHeader,
   CreateCompositeFeedConfigV1Args,
-  RefreshFeedTwapFromRingsAndSnapshotArgs,
-  RefreshSourceRingFromCpmmArgs,
-  RefreshTwapPolicy,
   SnapshotPolicy,
 } from "./types.js";
 
 const {
   MIMIR_PROGRAM_ID: CANONICAL_MIMIR_PROGRAM_ID,
-  METEORA_DAMM_V2_PROGRAM_ID: CANONICAL_METEORA_DAMM_V2_PROGRAM_ID,
   MIMIR_SOL_MINT,
   COMPOSITE_COMPONENT_OFFSETS,
   COMPOSITE_CONFIG_OFFSETS,
   COMPOSITE_FEED_CONFIG_MAGIC,
-  PlanStatus,
   RouteabilityStatus,
   RiskTier,
-  SourceAdapterType,
   VerifyFlags,
   SYSTEM_PROGRAM_ID,
 } = freshCanonicalAuthority(PublicKey);
@@ -108,12 +83,6 @@ class TransactionInstruction extends Web3TransactionInstruction {
   }
 }
 
-function instructionProgramId(programId?: PublicKey): PublicKey {
-  return programId
-    ? new PublicKey(programId.toBytes())
-    : freshPublicKey("MIMIR", PublicKey);
-}
-
 function tokenProgramId(programId?: PublicKey): PublicKey {
   return programId
     ? new PublicKey(programId.toBytes())
@@ -129,15 +98,6 @@ export interface CompositeSumOfPricesComponentInput {
 export interface BuildCompositeSumOfPricesConfigArgs
   extends Omit<CreateCompositeFeedConfigV1Args, "components"> {
   components: readonly CompositeSumOfPricesComponentInput[];
-}
-
-function deriveCanonicalMintPairFeedId(baseMint: PublicKey, quoteMint: PublicKey, variant = 0): Buffer {
-  const hasher = createHash("sha256");
-  hasher.update(Buffer.from("MIMIR_MINT_PAIR_FEED_ID_V1", "ascii"));
-  hasher.update(variant === 0 ? Buffer.from([0]) : Buffer.from([1, variant & 0xff, variant >> 8]));
-  hasher.update(baseMint.toBuffer());
-  hasher.update(quoteMint.toBuffer());
-  return hasher.digest();
 }
 
 export interface ApproveGovernanceActionArgs {
@@ -217,65 +177,6 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
     if (a[index] !== b[index]) return false;
   }
   return true;
-}
-
-function assertRefreshTwapPolicy(policy: RefreshTwapPolicy, name: string): void {
-  if (
-    policy.expectedFeedId.length !== 32 ||
-    isZero32(policy.expectedFeedId) ||
-    !isU16(policy.twapVersion) ||
-    !isU16(policy.maxObservationAgeSlots) ||
-    policy.maxObservationAgeSlots === 0 ||
-    policy.minSourceCount === 0 ||
-    policy.minSourceCount > MAX_TWAP_AGGREGATION_SOURCES ||
-    policy.expectedPrevRevision <= 0n ||
-    policy.expectedPrevRevision > U64_MAX ||
-    policy.expectedNewRevision <= 0n ||
-    policy.expectedNewRevision > U64_MAX ||
-    policy.expectedNewRevision !== policy.expectedPrevRevision + 1n
-  ) {
-    throw new Error(name);
-  }
-}
-
-function encodeTwapPolicyPayload(
-  policy: RefreshTwapPolicy,
-  allowInitialization = false,
-): Buffer {
-  const isInitialization =
-    policy.expectedPrevRevision === 0n &&
-    policy.expectedNewRevision === 1n;
-  if (isInitialization) {
-    if (
-      !allowInitialization ||
-      policy.expectedFeedId.length !== 32 ||
-      isZero32(policy.expectedFeedId) ||
-      !isU16(policy.twapVersion) ||
-      !isU16(policy.maxObservationAgeSlots) ||
-      policy.maxObservationAgeSlots === 0 ||
-      policy.minSourceCount === 0 ||
-      policy.minSourceCount > MAX_TWAP_AGGREGATION_SOURCES
-    ) {
-      throw new Error(
-        allowInitialization ? "InvalidInitTwapPolicy" : "InvalidRefreshTwapPolicy",
-      );
-    }
-  } else {
-    assertRefreshTwapPolicy(policy, "InvalidRefreshTwapPolicy");
-  }
-  const out = Buffer.alloc(REFRESH_TWAP_POLICY_LEN);
-  let offset = 0;
-  offset = putBytes(out, offset, policy.expectedFeedId);
-  out.writeUInt16LE(policy.twapVersion, offset);
-  offset += 2;
-  out.writeUInt16LE(policy.maxObservationAgeSlots, offset);
-  offset += 2;
-  out.writeUInt8(policy.minSourceCount, offset);
-  offset += 1;
-  out.writeBigUInt64LE(policy.expectedPrevRevision, offset);
-  offset += 8;
-  out.writeBigUInt64LE(policy.expectedNewRevision, offset);
-  return out;
 }
 
 function putBytes(out: Buffer, offset: number, value: Uint8Array): number {
@@ -434,53 +335,6 @@ export function createVerifySnapshotInstruction(args: {
     keys,
     data: encodeVerifySnapshotData(args.policy),
   });
-}
-
-function encodeRefreshSourceRingFromCpmmData(
-  args: RefreshSourceRingFromCpmmArgs,
-): Buffer {
-  if (args.feedId.length !== 32 || args.expectedPlanHash.length !== 32) {
-    throw new Error("Expected32Bytes");
-  }
-  if (
-    isZero32(args.feedId) ||
-    !Number.isInteger(args.sourceIndex) ||
-    args.sourceIndex < 0 ||
-    args.sourceIndex > 63 ||
-    !Number.isInteger(args.ringVersion) ||
-    args.ringVersion < 0 ||
-    args.ringVersion > 65_535 ||
-    !Number.isInteger(args.minSlotGap) ||
-    args.minSlotGap < 0 ||
-    args.minSlotGap > 65_535 ||
-    args.expectedSourceConfigRevision <= 0n ||
-    args.expectedSourceConfigRevision > U64_MAX ||
-    args.expectedSourceSetRevision <= 0n ||
-    args.expectedSourceSetRevision > U64_MAX ||
-    args.expectedPrevNewestSlot < 0n ||
-    args.expectedPrevNewestSlot > U64_MAX
-  ) {
-    throw new Error("InvalidRefreshSourceRingFromCpmmArgs");
-  }
-  const out = Buffer.alloc(1 + REFRESH_SOURCE_RING_FROM_CPMM_LEN);
-  let offset = 0;
-  out[offset] = REFRESH_SOURCE_RING_FROM_CPMM_TAG;
-  offset += 1;
-  offset = putBytes(out, offset, args.feedId);
-  out[offset] = args.sourceIndex;
-  offset += 1;
-  out.writeUInt16LE(args.ringVersion, offset);
-  offset += 2;
-  out.writeUInt16LE(args.minSlotGap, offset);
-  offset += 2;
-  out.writeBigUInt64LE(args.expectedSourceConfigRevision, offset);
-  offset += 8;
-  out.writeBigUInt64LE(args.expectedSourceSetRevision, offset);
-  offset += 8;
-  out.writeBigUInt64LE(args.expectedPrevNewestSlot, offset);
-  offset += 8;
-  putBytes(out, offset, args.expectedPlanHash);
-  return out;
 }
 
 export function createUpsertAdminConfigV1Instruction(args: {

@@ -11,6 +11,7 @@ import {
 } from "./compositeExecution.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { betaError } from "./errors.js";
+import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlanFields, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import type { MimirBetaInstruction } from "./types.js";
 
 /** A2 fused classic publication: tag 89 sample/publish, tag 90 BEGIN/GROW/SEAL. Tags 59/60/77/82/83 are deleted and never reused. */
@@ -217,6 +218,7 @@ export function decodeMimirClassicPublicationProof(p: Uint8Array): MimirClassicP
   const converterPresent = (flags & 2) !== 0;
   if (!converterPresent && !isZeroBytes(p.subarray(112, 248))) reject("InvalidClassicExecution: converter proof fields without converter");
   const primary = decodeEvidence(p.subarray(32, 112));
+  if (primary.effectiveK < 1 || primary.effectiveK > primary.publishedK || primary.publishedK > primary.configuredSourceCount) reject("InvalidClassicExecution: primary evidence");
   const publicationSlot = v.getBigUint64(24, true);
   // R8: slot-coherent converter EvidenceV1: flags 0, bytes [16,64) zero, floor > 0, 1 <= effective_Kc <= Kc <= S, primary's declared age.
   const ce = p.subarray(112, 192);
@@ -249,6 +251,58 @@ export function encodeMimirClassicPublicationProof(p: MimirClassicPublicationPro
 
 // ---------------------------------------------------------------------------------------------------------------------
 // §2.2/§2.4 strict `ClassicExecutionV1` decoder.
+
+const SNAP = { feedId: 16, revision: 96, status: 104, source: 107, slot: 116, validUntil: 124, unixTs: 132, lb: 156, shortEnd: 164,
+  k: 252, venues: 253, correlations: 254, effectiveK: 429, floor: 456 } as const;
+const TWAP_SHORT_END_SLOT = 56;
+
+/** Expected `EvidenceV1` bytes from a 512-byte FeedSnapshot, exactly as the program copies them; flags/temporal fields set by the caller. */
+function snapshotEvidence(snap: Uint8Array, wireAge: Uint8Array, configured: number, minRing: Uint8Array): Uint8Array {
+  const e = new Uint8Array(C.evidenceLength);
+  e.set(wireAge, 0); e.set([configured, snap[SNAP.k]!, snap[SNAP.effectiveK]!, snap[SNAP.venues]!, snap[SNAP.correlations]!], 2);
+  e.set(minRing, 8); e.set(snap.subarray(SNAP.floor, SNAP.floor + 16), 64);
+  return e;
+}
+
+/** A2 §2.3 / R8: every duplicated proof field equals the mirror, the private rings, and the embedded converter TWAP/snapshot. */
+function assertProofBinding(data: Uint8Array, feedId: Uint8Array, primaryRows: readonly MimirFusedDescriptor[], rowOffsets: readonly number[],
+  converterOffset: number | null): void {
+  const fail = (what: string): never => reject(`InvalidClassicExecution: proof ${what} binding`);
+  const p = data.subarray(C.proofOffset, C.proofOffset + C.proofLength); const pv = dv(p);
+  const m = data.subarray(C.mirrorOffset, C.rowsOffset); const mv = dv(m);
+  if (m[SNAP.status] !== 0 || !bytesEqual(m.subarray(SNAP.feedId, SNAP.feedId + 32), feedId) ||
+      !bytesEqual(p.subarray(16, 24), m.subarray(SNAP.revision, SNAP.revision + 8)) || !bytesEqual(p.subarray(24, 32), m.subarray(SNAP.slot, SNAP.slot + 8))) {
+    fail("mirror");
+  }
+  const n = primaryRows.length; const slot = pv.getBigUint64(24, true);
+  const minRing = rowOffsets.slice(0, n).reduce((a, o) => { const x = dv(data).getBigUint64(o + ROW.ring + RING_NEWEST_SLOT, true); return x < a ? x : a; }, U64_MAX);
+  if (pv.getBigUint64(32 + 8, true) > minRing) fail("ring");
+  const e = snapshotEvidence(m, p.subarray(32, 34), n, p.subarray(40, 48)); const ev = dv(e);
+  const source = m[SNAP.source]!; const start = mv.getUint32(SNAP.lb, true); const end = mv.getUint32(SNAP.lb + 4, true);
+  if (source === 7) e[7] = 4;
+  else if ((source === 5 || source === 6) && end !== 0 && start <= end) {
+    const sampled = source === 6; const quiet = !sampled && primaryRows.some((d) => d.mode === 3);
+    e[7] = 8 | (sampled ? 2 : quiet ? 1 : 0); ev.setBigInt64(48, BigInt(start), true); ev.setBigInt64(56, BigInt(end), true);
+    if (sampled) { ev.setUint16(42, m[SNAP.lb + 23]!, true); ev.setUint16(44, m[SNAP.lb + 24]!, true); }
+    else if (quiet) {
+      e.set(m.subarray(SNAP.unixTs, SNAP.unixTs + 8), 16); ev.setBigInt64(24, BigInt(end), true);
+      const age = BigInt(mv.getUint16(SNAP.lb + 18, true)); ev.setBigUint64(32, slot > age ? slot - age : 0n, true);
+      e.set(m.subarray(SNAP.lb + 20, SNAP.lb + 22), 40);
+    }
+  }
+  if (!bytesEqual(e, p.subarray(32, 112))) fail("primary evidence");
+  if (converterOffset === null) return;
+  const cs = data.subarray(converterOffset + CONV.snapshot, converterOffset + CONV.rows);
+  const shortEnd = data.subarray(converterOffset + CONV.twap + TWAP_SHORT_END_SLOT, converterOffset + CONV.twap + TWAP_SHORT_END_SLOT + 8);
+  if (!bytesEqual(shortEnd, cs.subarray(SNAP.shortEnd, SNAP.shortEnd + 8)) ||
+      !bytesEqual(cs.subarray(SNAP.feedId, SNAP.feedId + 32), data.subarray(converterOffset + CONV.feedConfig + 16, converterOffset + CONV.feedConfig + 48))) {
+    fail("converter snapshot");
+  }
+  const expected = concatBytes(snapshotEvidence(cs, p.subarray(32, 34), rowOffsets.length - n, shortEnd), cs.subarray(SNAP.revision, SNAP.revision + 8),
+    cs.subarray(SNAP.slot, SNAP.slot + 8), cs.subarray(SNAP.validUntil, SNAP.validUntil + 8), cs.subarray(SNAP.feedId, SNAP.feedId + 32));
+  if (!bytesEqual(expected, p.subarray(112, 248))) fail("converter evidence");
+}
+
 
 /** Strict decoder: magic, version, header length, exact length, geometry, flags, reserved bytes, descriptors, membership, digest, proof. */
 export function decodeMimirClassicExecution(data: Uint8Array) {
@@ -303,6 +357,7 @@ export function decodeMimirClassicExecution(data: Uint8Array) {
     reject("InvalidClassicExecution: evidence kind flags");
   }
   if (proof && isZeroBytes(data.subarray(C.mirrorOffset, C.rowsOffset))) reject("InvalidClassicExecution: proof without mirror");
+  if (proof) assertProofBinding(data, header.feedId, descriptors.slice(0, n), rowOffsets, converterOffset);
   const row = (r: number) => {
     const o = rowOffsets[r]!;
     return { descriptor: descriptors[r]!, sourceConfigImage: data.subarray(o + ROW.sourceConfig, o + ROW.ring),
@@ -363,6 +418,36 @@ export async function mimirClassicDefinitionDigest(a: Readonly<{
 
 export async function verifyMimirClassicDefinitionDigest(a: Parameters<typeof mimirClassicDefinitionDigest>[0]): Promise<void> {
   if (!bytesEqual(await mimirClassicDefinitionDigest(a), a.state.definitionDigest)) reject("ClassicExecutionDefinitionMismatch: definition digest");
+}
+
+const u16le = (x: number) => le(2, x);
+async function feedPlanKeys(programId: Address, feedImage: Uint8Array, planImage: Uint8Array) {
+  const feed = decodeMimirBetaLiveFeed(feedImage); const plan = decodeMimirBetaLivePlanFields(planImage);
+  const [[feedConfig], [planKey]] = await Promise.all([deriveMimirBetaPda({ programId, seed: "feed_config", values: [feed.feedId] }),
+    deriveMimirBetaPda({ programId, seed: "sourcing_plan", values: [plan.feedId, u16le(plan.planId), u16le(plan.planVersion)] })]);
+  return { feedId: feed.feedId, feedConfig, plan: planKey };
+}
+
+/**
+ * The one context-aware entry for an execution account read from chain: owner, canonical PDA and bump, strict decode
+ * (layout, proof and R8 bindings), and, for an active execution, header/rows binding and the recomputed definition digest.
+ */
+export async function decodeMimirClassicExecutionAccount(a: Readonly<{
+  programId: Address; address: Address; owner: Address; data: Uint8Array; requireActive?: boolean;
+}>): Promise<MimirClassicExecution> {
+  if (a.owner !== a.programId) return reject("InvalidClassicExecution: owner");
+  const state = decodeMimirClassicExecution(a.data);
+  const [pda, bump] = await deriveMimirClassicExecutionAddress(a.programId, state.feedId);
+  if (pda !== a.address || bump !== state.bump) return reject("InvalidClassicExecution: execution address");
+  if (!state.active) return a.requireActive ? reject("ClassicExecutionNotReady: execution is not active") : state;
+  if (state.primary.some((r) => decodeMimirBetaLiveSource(r.sourceConfigImage).sourceSetRevision !== state.sourceSetRevision)) {
+    reject("InvalidClassicExecution: source set revision");
+  }
+  const primary = await feedPlanKeys(a.programId, state.feedConfigImage, state.planImage);
+  const converter = state.converter ? await feedPlanKeys(a.programId, state.converter.feedConfigImage, state.converter.planImage) : undefined;
+  await verifyMimirClassicDefinitionDigest({ programId: a.programId, execution: a.address, state, feedConfig: primary.feedConfig, plan: primary.plan,
+    ...(converter ? { converter } : {}) });
+  return state;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

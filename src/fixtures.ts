@@ -39,8 +39,6 @@ import {
   PLAN_OFFSETS,
   PlanStatus,
   PlanProfile,
-  PUMPSWAP_FEE_CONFIG,
-  PUMPSWAP_GLOBAL_CONFIG,
   QuoteStatus,
   RAYDIUM_CLMM_MAINNET_PROGRAM_ID,
   RAYDIUM_CPMM_MAINNET_PROGRAM_ID,
@@ -97,38 +95,6 @@ export const TEST_NATIVE_EXCEPTION_HASH = Buffer.alloc(32, 4);
 export const TEST_FEED_CONFIG = findFeedConfigPda(TEST_FEED_ID)[0].toBuffer();
 export const TEST_GOVERNANCE_AUTHORITY = new PublicKey(Buffer.alloc(32, 15));
 
-function testPublicKey(seed: number): PublicKey {
-  return new PublicKey(Buffer.alloc(32, seed));
-}
-
-export function buildTestTag77AdapterAccounts(adapterType: number): PublicKey[] {
-  switch (adapterType) {
-    case SourceAdapterType.OrcaWhirlpool:
-      return [101, 102, 103, 104, 105, 106, 107].map(testPublicKey);
-    case SourceAdapterType.RaydiumClmm:
-      return [111, 112, 113, 114, 115, 116, 117].map(testPublicKey);
-    case SourceAdapterType.RaydiumCpmm:
-      return [121, 122, 123, 124, 125].map(testPublicKey);
-    case SourceAdapterType.MeteoraDlmm:
-      return [131, 132, 133, 134, 135, 136].map(testPublicKey);
-    case SourceAdapterType.RaydiumAmmV4:
-      return [141, 142, 143, 144, 145, 146].map(testPublicKey);
-    case SourceAdapterType.PumpSwap:
-      return [
-        new PublicKey(TEST_BASE_MINT),
-        new PublicKey(TEST_QUOTE_MINT),
-        testPublicKey(153),
-        testPublicKey(154),
-        testPublicKey(155),
-        PUMPSWAP_GLOBAL_CONFIG,
-        PUMPSWAP_FEE_CONFIG,
-      ];
-    case SourceAdapterType.MeteoraDammV2:
-      return [161, 162, 163].map(testPublicKey);
-    default:
-      throw new Error("UnsupportedSourceAdapterType");
-  }
-}
 export const TEST_GOVERNANCE_SIGNER_1 = new PublicKey(Buffer.alloc(32, 17));
 export const TEST_GOVERNANCE_SIGNER_2 = new PublicKey(Buffer.alloc(32, 18));
 export const TEST_SNAPSHOT_SLOT = 100n;

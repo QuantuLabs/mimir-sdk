@@ -1,4 +1,4 @@
-import { decodeMimirClassicExecution, deriveMimirClassicExecutionAddress, mimirClassicExecutionImmutableBytes } from "./classicExecution.js";
+import { MIMIR_FUSED_CLASSIC_TAG, decodeMimirClassicExecutionAccount, mimirClassicExecutionImmutableBytes } from "./classicExecution.js";
 import { deriveMimirCompositeExecutionAddress, mimirCompositeExecutionImmutableBytes } from "./compositeExecution.js";
 import type { Address } from "@solana/kit";
 import bs58 from "bs58";
@@ -18,9 +18,8 @@ import {
 import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
 import { getTransactionDecoder, getTransactionEncoder } from "@solana/transactions";
 import { decodeMimirClassicConfig, decodeMimirCompositeConfig, decodeMimirTickerClaim } from "./codecs.js";
-import { decodeFeedSnapshotHeader, decodeFeedTwapStateHeader, decodeLifecycleFeedSnapshotSentinel, decodeLifecycleFeedTwapSentinel,
-  decodeMimirBrowserCompositeSnapshotHeader, decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceRingFields,
-  decodeMimirBrowserSourceRingV1, decodeMimirBrowserSourceRingV1Sentinel, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
+import { decodeFeedSnapshotHeader, decodeFeedTwapStateHeader, decodeLifecycleFeedSnapshotSentinel,
+  decodeMimirBrowserCompositeSnapshotHeader, decodeMimirBrowserSourceRingV1 } from "../internal/nativeMonoRefreshCore.js";
 import { computeMimirBetaCompositeComponentSetHash, deriveMimirBetaCompositeFeedId, deriveMimirBetaFeedPdas, deriveMimirBetaPda,
   deriveMimirBetaTickerPda } from "./abi.js";
 import { decodeMimirBetaSplMint, decodeMimirBetaSplTokenAccount } from "./context.js";
@@ -530,11 +529,9 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
     } else if (codec === "classic-execution-v1") {
       let immutable: Uint8Array;
       try {
-        if (!decodeMimirClassicExecution(account.data).active) throw new Error("inactive");
+        await decodeMimirClassicExecutionAccount({ programId: account.owner, address, owner: account.owner, data: account.data, requireActive: true });
         immutable = mimirClassicExecutionImmutableBytes(account.data);
       } catch { return conflict("Classic execution state is not active and well formed", address); }
-      const [expected] = await deriveMimirClassicExecutionAddress(account.owner, account.data.subarray(16, 48));
-      if (expected !== address) conflict("Classic execution PDA is invalid", address);
       semanticData = immutable;
     } else if (codec === "composite-snapshot-v1") {
       const snapshot = decodeMimirBrowserCompositeSnapshotHeader(account.data);
@@ -663,15 +660,12 @@ function accountMagic(account: MimirBetaAccount): string {
   return String.fromCharCode(...account.data.subarray(0, 8));
 }
 
-export type RefreshableRole = Readonly<{ kind: "feed" } | { kind: "temporal"; version: number; ring: Address } |
-  { kind: "proof"; ring: Address; observation: Address }>;
+export type RefreshableRole = Readonly<{ kind: "feed" }>;
 
 async function refreshableAccountRole(
   write: MimirBetaExpectedWrite,
-  writes: readonly MimirBetaExpectedWrite[],
   accounts: ReadonlyMap<Address, MimirBetaAccount | null>,
   programId: Address,
-  resolved: readonly Address[],
 ): Promise<RefreshableRole | null> {
   const proof = write.proof;
   if (proof.kind !== "account" || proof.transition === "close" || !proof.after.exists || proof.after.owner !== programId) return null;
@@ -684,23 +678,6 @@ async function refreshableAccountRole(
   const feed = { kind: "feed" } as const;
   const seed = REFRESHABLE_FEED_SEEDS[magic];
   if (seed) return await pda(seed, [feedId]) ? feed : null;
-  if (magic === "MIMIRTWP") return await pda("feed_twap", [feedId, account.data.subarray(48, 50)]) ? feed : null;
-  if (magic === "MIMIRRNG") return await pda("source_ring", [feedId, account.data.subarray(48, 49), Uint8Array.of(1, 0)]) ? feed : null;
-  if (magic === "MIMIRSRC") return null;
-  for (const entry of writes) {
-    const ring = accounts.get(entry.address) ?? null;
-    if (entry.proof.kind !== "account" || ring === null || ring.owner !== programId || ring.data.length < 50 ||
-      accountMagic(ring) !== "MIMIRRNG") continue;
-    const ringFeed = ring.data.subarray(16, 48); const sourceIndex = ring.data.subarray(48, 49);
-    for (const version of [1, 3]) {
-      if (await pda("source_temporal", [ringFeed, sourceIndex, Uint8Array.of(version, 0)])) return { kind: "temporal", version, ring: entry.address };
-    }
-    for (const observation of resolved) {
-      if (await pda("native_twap_proof", [ringFeed, Uint8Array.of(0, 0), sourceIndex, addressBytes(observation)])) {
-        return { kind: "proof", ring: entry.address, observation };
-      }
-    }
-  }
   return null;
 }
 
@@ -715,8 +692,7 @@ function reviewedPlanHashes(instructions: readonly ReviewedInstruction[], accoun
   feedId: Uint8Array): readonly Uint8Array[] {
   const out: Uint8Array[] = [];
   for (const { keys, data } of instructions) {
-    if (data[0] === 77 && data.length === 286 && bytesEqual(data.subarray(1, 33), feedId)) out.push(data.subarray(62, 94));
-    if (data[0] === 82 && data.length === 92 && bytesEqual(data.subarray(1, 33), feedId)) out.push(data.subarray(60, 92));
+    if (data[0] === MIMIR_FUSED_CLASSIC_TAG && data.length >= 104 && bytesEqual(data.subarray(1, 33), feedId)) out.push(data.subarray(60, 92));
     for (const key of keys) {
       const plan = accounts.get(key);
       if (plan && plan.data.length >= 228 && accountMagic(plan) === "MIMIRPLN" && bytesEqual(plan.data.subarray(16, 48), feedId)) {
@@ -744,7 +720,7 @@ export async function assertRefreshableIdentity(
   const derive = async (seed: string, values: readonly Uint8Array[]) => deriveMimirBetaPda({ programId, seed, values: [...values] });
   const bind = (ok: boolean, what: string) => { if (!ok) conflict(`refreshable ${what} differs from reviewed identity`, address); };
   const bindFeed = async (feedId: Uint8Array) => {
-    const targets: Readonly<Record<number, readonly number[]>> = { 60: [0, 4], 77: [1], 82: [0], 87: [1] };
+    const targets: Readonly<Record<number, readonly number[]>> = { 87: [1], [MIMIR_FUSED_CLASSIC_TAG]: [0] };
     for (const { keys: ixKeys, data: ix } of own) {
       if (targets[ix[0]!]?.some((index) => ixKeys[index] === address)) bind(bytesEqual(ix.subarray(1, 33), feedId), "feed ID");
     }
@@ -779,50 +755,7 @@ export async function assertRefreshableIdentity(
     if (review.kind !== "composite" || review.feed !== configAddress) return conflict("Composite config is not the reviewed config", address);
     return { feedId: review.feedId, identityAsset: review.identityAsset, components: null, componentSetHash: null, configRevision: null };
   };
-  const ringFor = (ringAddress: Address) => {
-    const ring = accounts.get(ringAddress);
-    if (!ring) return conflict("refreshable module ring is missing", address);
-    return decodeMimirBrowserSourceRingV1(ring.data);
-  };
-  if (role.kind === "temporal") {
-    const ring = ringFor(role.ring);
-    if (role.version === 1) decodeMimirBrowserSourceTemporalModuleV1(data, ring);
-    else decodeMimirBrowserDammReserveTemporalModuleV3(data, ring);
-    bind(own.some(({ keys: ixKeys, data: ix }) => ix[0] === 77 && ixKeys[1] === role.ring), "temporal ring role");
-    return;
-  }
-  if (role.kind === "proof") {
-    const ring = ringFor(role.ring);
-    const proof = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    const [, bump] = await derive("native_twap_proof", [ring.feedId, Uint8Array.of(0, 0), Uint8Array.of(ring.sourceIndex), addressBytes(role.observation)]);
-    const flags = data.length === 384 ? proof.getUint16(12, true) : -1;
-    if (data.length !== 384 || magic !== "MIMIRNTP" || proof.getUint16(8, true) !== 0 || proof.getUint16(10, true) !== 384 ||
-      data[14] !== 1 || !isZeroBytes(data.subarray(53, 56)) || !(flags === 4 && data[15] === 0 || flags === 0 && data[15] === 2 &&
-        isZeroBytes(data.subarray(56, 72)) && isZeroBytes(data.subarray(88, 224)) && isZeroBytes(data.subarray(352, 384)) &&
-        proof.getBigUint64(72, true) === ring.sourceConfigRevision && proof.getBigUint64(80, true) === ring.sourceSetRevision)) {
-      conflict("native TWAP proof header is invalid", address);
-    }
-    bind(bytesEqual(data.subarray(16, 48), ring.feedId) && proof.getUint16(48, true) === 0 && data[50] === ring.sourceIndex &&
-      data[51] === ring.adapterType && data[52] === bump && bytesEqual(data.subarray(256, 288), ring.sourceConfig) &&
-      bytesEqual(data.subarray(288, 320), ring.poolOrMarket) && bytesEqual(data.subarray(320, 352), addressBytes(role.observation)) &&
-      bytesEqual(data.subarray(224, 256), ring.selectedPlanHash), "native proof");
-    bind(own.some(({ keys: ixKeys }) => ixKeys.includes(role.ring) && ixKeys.includes(role.observation)), "native proof role");
-    return;
-  }
-  if (magic === "MIMIRRNG") {
-    const fields = decodeMimirBrowserSourceRingFields(data);
-    try { decodeMimirBrowserSourceRingV1(data); }
-    catch { decodeMimirBrowserSourceRingV1Sentinel(data, { ...fields, adapterType: fields.adapterType }); }
-    const feedConfig = await bindFeed(fields.feedId);
-    const [sourceConfig] = await derive("source_config", [fields.feedId, Uint8Array.of(fields.sourceIndex)]);
-    const [, bump] = await derive("source_ring", [fields.feedId, Uint8Array.of(fields.sourceIndex), Uint8Array.of(1, 0)]);
-    for (const { keys: ixKeys, data: ix } of own) {
-      if (ix[0] === 77 && ixKeys[1] === address) bind(ix[33] === fields.sourceIndex && ixKeys[2] === sourceConfig && ixKeys[3] === feedConfig, "ring instruction role");
-    }
-    bind(bytesEqual(fields.sourceConfig, addressBytes(sourceConfig)) && keys.has(sourceConfig) && fields.bump === bump &&
-      keys.has(bytesAddress(fields.poolOrMarket)), "ring source/pool");
-    bindPlan(fields.feedId, fields.selectedPlanHash);
-  } else if (magic === "MIMIRSNP") {
+  if (magic === "MIMIRSNP") {
     let feedId: Uint8Array, feedConfig: Uint8Array, planHash: Uint8Array;
     try { ({ feedId, feedConfig, sourcingPlanHash: planHash } = decodeFeedSnapshotHeader(data)); }
     catch {
@@ -834,17 +767,6 @@ export async function assertRefreshableIdentity(
     }
     bind(bytesEqual(feedConfig, addressBytes(await bindFeed(feedId))), "snapshot feed config");
     bindPlan(feedId, planHash);
-  } else if (magic === "MIMIRTWP") {
-    let twap: { feedId: Uint8Array; twapVersion: number; selectedPlanHash: Uint8Array; bump: number };
-    try { twap = decodeFeedTwapStateHeader(data); }
-    catch {
-      twap = decodeLifecycleFeedTwapSentinel(data, { feedId: data.subarray(16, 48), twapVersion: data[48]! | data[49]! << 8,
-        selectedPlanHash: data.subarray(192, 224), bump: data[272]! });
-    }
-    await bindFeed(twap.feedId);
-    const [, bump] = await derive("feed_twap", [twap.feedId, Uint8Array.of(twap.twapVersion & 0xff, twap.twapVersion >> 8)]);
-    bind(twap.bump === bump, "TWAP bump");
-    bindPlan(twap.feedId, twap.selectedPlanHash);
   } else if (magic === "MIMIRFEE") {
     const configAddress = bytesAddress(data.subarray(48, 80));
     const composite = await reviewedComposite(configAddress);
@@ -1036,7 +958,7 @@ async function verifySuccess(
     let evidenceHash: string;
     if (proof.kind === "account") {
       const refreshable = sharedAccountRole(write, writes) ? null
-        : await refreshableAccountRole(write, writes, accounts, reviewedStep.review.programId, resolved);
+        : await refreshableAccountRole(write, accounts, reviewedStep.review.programId);
       const sharedRole = sharedAccountRole(write, writes) ?? (refreshable ? "refreshable" : null);
       evidenceHash = sharedRole
         ? await verifySharedAccountEffect(write, sharedRole, writes, accounts.get(write.address) ?? null, parsed, transaction, resolved,
