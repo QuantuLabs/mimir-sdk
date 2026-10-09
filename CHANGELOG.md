@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0-onetx.7
+
+N1423 review fixes.
+
+- Mint oracle discovery, verification and the USD quote defaults resolve venue programs, Orca config, CPMM geometry and labeled
+  stable quote mints from the per-cluster profile (`usdStableQuoteMints` on `MimirBetaClusterTable`); devnet defaults to cUSDC v2.
+- R10: `mimirClassicSampleOnlyRows(layout, minSources)` returns the selected row indices (temporal-module primary rows, every
+  primary row under quorum, every converter row); ring heads still cover all rows.
+- `MimirSourceConditionedError` points to the tag-89 private execution flow; deleted-tag guidance removed from declarations.
+- Breaking: `mimirClassicSampleOnlyRows` takes `minSources` and returns row indices.
+
 ## 0.4.0-onetx.6
 
 N1410 review fixes (lanes A and B) and A2 rulings R10, R11, R12.
