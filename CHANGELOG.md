@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0-onetx.17
+
+- The exported composite builders `buildMimirInitFusedCompositeClosure` (tag 88) and
+  `buildMimirFusedCompositeRefreshInstruction` (tag 87) apply the converter admission themselves, so the recurring
+  refresh path and direct callers refuse unadmitted converter rows with `CLASSIC_CONVERTER_UNSUPPORTED` before any
+  composite instruction is built. Component admission and S=0 composites are unchanged.
+- Inline classic-assembly converters: composite creation still prepares the converter's own component activation
+  instructions before the composite admission check; it refuses before any composite closure or packet is built and
+  submits nothing.
+
 ## 0.4.0-onetx.16
 
 - The existing-CFC composite cutover initializer (`compositeInitializer`) applies the same converter admission and
