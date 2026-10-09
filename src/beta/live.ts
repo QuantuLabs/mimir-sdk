@@ -16,7 +16,7 @@ import { decodeMimirBetaRegistryContext } from "./context.js";
 import { mimirBetaEligiblePoolConditions, type MimirBetaEligiblePool, type MimirBetaPoolDiscovery } from "./discovery.js";
 import { MIMIR_COND } from "../liveness.js";
 import { betaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaStalePreparationError } from "./errors.js";
-import { buildMimirFusedClassicInstruction, decodeMimirClassicExecution, deriveMimirClassicExecutionAddress, mimirFusedClassicRequest,
+import { buildMimirFusedClassicInstruction, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress, mimirFusedClassicRequest,
   type MimirClassicRefreshMode } from "./classicExecution.js";
 import { mimirFusedRowExternals, type MimirFusedDescriptor } from "./compositeExecution.js";
 import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./abi1Release.js";
@@ -589,7 +589,8 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
   const read = await readMimirBetaAccountCohort(dependencies.rpc, [execution, loaded.pdas.snapshot[0]], commitment, loaded.coherentSlot);
   const executionAccount = exactProgramAccount(read.value[0], program, read.value[0]?.data.length ?? 0, "classic execution");
   const snapshotAccount = exactProgramAccount(read.value[1], program, 512, "feed snapshot");
-  const state = decodeMimirClassicExecution(executionAccount.data);
+  const state = await decodeMimirClassicExecutionAccount({ programId: program, address: execution, owner: read.value[0]!.owner, data: executionAccount.data,
+    requireActive: true });
   if (state.componentCount !== loaded.pools.length) betaError("PLAN_STALE", "classic execution row count differs from the pool set");
   const s = state.converterSourceCount;
   if ((args.converterPools?.length ?? 0) !== s) betaError("INVALID_ARGUMENT", "classic refresh converter pools must match the execution converter rows");

@@ -21,6 +21,7 @@ import { freshAdapterAccounts, prepareMimirBetaClassicRefresh } from "../src/bet
 import { deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout, mimirClassicRow } from "../src/beta/classicExecution.js";
 import { encodeMimirFusedDescriptor, mimirAdmittedRecipe } from "../src/beta/compositeExecution.js";
 import { buildTestSnapshotHeader } from "../src/fixtures.js";
+import { sealClassicExecution } from "./fixtures/compositeExecutionImage.js";
 import { decodeMimirBetaLiveRing, decodeMimirBetaLiveSource } from "../src/beta/liveAbi.js";
 import { buildMimirBetaClassicSourceArtifacts, deriveMimirBetaClassicFeedId, deriveMimirBetaFeedPdas, deriveMimirBetaPda } from "../src/beta/abi.js";
 import { decodeMimirBetaCaptureCandidate, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "../src/beta/capture.js";
@@ -325,7 +326,7 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
   { const d = classicLayout.descriptors[0]!; executionData[membership + 2] = mimirAdmittedRecipe({ adapterType: d.adapterType, adapterVersion: d.adapterVersion,
     accountsBindingVersion: 1, mode: d.mode, externalWidth: d.externalWidth, temporalKind: d.temporalKind, converterRow: true, pointOk: true }).bindingVariant; }
   for (let i = 0; i < classicLayout.descriptors[0]!.bindingWidth; i += 1) executionData.set(addressBytes(addr(150 + i)), membership + 4 + 65 * i);
-  add(execution, programAddress, false, executionData);
+  const sealedExecution = sealClassicExecution(executionData, programAddress, execution); add(execution, programAddress, false, sealedExecution);
   const snapshotData = new Uint8Array(512); snapshotData.set(buildTestSnapshotHeader()); new DataView(snapshotData.buffer).setBigUint64(96, 0n, true);
   add(pdas.snapshot[0], programAddress, false, snapshotData);
   const prepare = () => prepareMimirBetaClassicRefresh({ deployment: { cluster: "localnet", mimirProgramId: programAddress,
@@ -333,6 +334,12 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
     physicalCollection: addr(183), collectionPointer: "c1:bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", tokenProgramId: addr(184) },
     rpc: liveRpc, discovery }, { payer: addr(172), pools: [stalePool], mode: sampledFamilyMode, declaredMaxSnapshotAge: 10 });
   const prepared = await prepare();
+  for (const [mutate, reason] of [[(d: Uint8Array) => { d[123] = 0; }, "ClassicExecutionNotReady"], [(d: Uint8Array) => { d[80] ^= 1; }, "definition digest"]] as const) {
+    const bad = Uint8Array.from(sealedExecution); mutate(bad); add(execution, programAddress, false, bad);
+    try { await assert.rejects(prepare, new RegExp(reason)); } finally { add(execution, programAddress, false, sealedExecution); }
+  }
+  add(execution, addr(241), false, sealedExecution);
+  try { await assert.rejects(prepare); } finally { add(execution, programAddress, false, sealedExecution); }
   if (sampledFamily) assert.equal((await prepare()).mode, "sample");
   assert.equal(prepared.mode, sampledFamilyMode); assert.equal(prepared.execution, execution);
   const tag89 = prepared.transaction.instructions[0]!;
