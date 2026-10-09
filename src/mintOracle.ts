@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { getMultipleAccountsInfoChunked } from "./chunkedAccounts.js";
 import { address } from "@solana/kit";
+import { mimirBetaVenueProgram } from "./beta/cluster.js";
 import {
   PublicKey,
   type AccountInfo,
@@ -100,7 +101,7 @@ export type MintOracleSourceFamily =
   | "raydium-cpmm"
   | "pumpswap";
 
-export type MintOracleCluster = "mainnet" | "localnet";
+export type MintOracleCluster = "mainnet" | "devnet" | "localnet";
 
 export type MintOracleSourcePriority =
   | "production-priority"
@@ -806,7 +807,7 @@ function requireMintOracleCluster(
   if (cluster == null) {
     throw new Error("MissingMintOracleCluster");
   }
-  if (cluster !== "mainnet" && cluster !== "localnet") {
+  if (cluster !== "mainnet" && cluster !== "devnet" && cluster !== "localnet") {
     throw new Error("InvalidMintOracleCluster");
   }
   return cluster;
@@ -814,9 +815,8 @@ function requireMintOracleCluster(
 
 function activeMintOraclePolicyCluster(
   cluster: MintOracleCluster | undefined,
-): "mainnet" {
-  requireMintOracleCluster(cluster);
-  return "mainnet";
+): "mainnet" | "devnet" {
+  return requireMintOracleCluster(cluster) === "devnet" ? "devnet" : "mainnet";
 }
 
 function resolveMintOraclePoolSourceIndices(
@@ -1356,7 +1356,7 @@ export function defaultProgramIdForSourceFamily(
   family: MintOracleSourceFamily,
   cluster: MintOracleCluster,
 ): PublicKey {
-  activeMintOraclePolicyCluster(cluster);
+  if (activeMintOraclePolicyCluster(cluster) === "devnet") return new PublicKey(mimirBetaVenueProgram("devnet", family)!);
   switch (family) {
     case "orca-whirlpool":
       return freshPublicKey("ORCA_WHIRLPOOL", PublicKey);

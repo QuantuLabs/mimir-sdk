@@ -18,6 +18,7 @@ import {
   discoverMintOraclePoolsForMint,
   resolveMintOracleAccounts,
   verifyMintOraclePoolsWithRpc,
+  deriveMintPairFeedIdHex, defaultProgramIdForSourceFamily,
 } from "../src/mintOracle.js";
 import { PUMPSWAP_REAL_287_POOL } from "./fixtures/pumpswapReal287.js";
 
@@ -722,6 +723,14 @@ for (const token2022Base of [true, false]) {
   assert.ok(MINT_ORACLE_MARKET_FLAGS.FEE_LOSS_FLOOR_LOW > 0);
   assert.ok(!Object.keys(MINT_ORACLE_MARKET_FLAGS).includes("MANIPULATION_COST_LOW"));
   assert.throws(() => evaluateMintOracleLongTailPools({ pools: [], policy: { minManipulationCostFloorNative: 1n } as never }), /MintOracleRemovedName/);
+}
+
+{
+  const jup = { mintAddress: new PublicKey("8XQaWEy8rZfCWpnZfBA6KRfdQUcCLuriZw6Ubmerhaib"), quoteMintAddress: new PublicKey("DRStb6fqmiX4zssMU1mEJEXRpoKcDDtsXuENAKeJ1wTQ") };
+  assert.equal(deriveMintPairFeedIdHex({ ...jup, cluster: "devnet" }), "62fbca7a350b92d157d9e4ef981b0cc32c12935216360a2b83a2837295cbe277");
+  assert.throws(() => deriveMintPairFeedIdHex({ ...jup, cluster: "mainnet" }));
+  assert.equal(defaultProgramIdForSourceFamily("raydium-cpmm", "devnet").toBase58(), "DRaycpLY18LhpbydsBWbVJtxpNv9oXPgjRSfpF2bWpYb");
+  assert.throws(() => deriveMintPairFeedIdHex({ ...jup, cluster: "testnet" as never }), /InvalidMintOracleCluster/);
 }
 
 process.stdout.write("mintOracle tests passed\n");
