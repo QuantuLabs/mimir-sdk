@@ -89,4 +89,14 @@ assert.deepEqual(classicRowExternals(spot.descriptors, loaded), [[B, Q, P, C]]);
   assert.throws(() => mimirAuthenticClockUnix(account(sysvar, clock.slice(0, 39)), 900n, "x"), bad);
   assert.throws(() => mimirAuthenticClockUnix(undefined, 900n, "x"), bad);
 }
+// DAMM interval attach: the explicit recipe must match the authenticated pool policy before any seal/wallet work.
+{
+  const DAMM = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG" as Address;
+  const pool = new Uint8Array(1112); pool.set([241, 154, 109, 4, 17, 177, 109, 188]); pool[484] = 1;
+  const dammLoaded = { ...(loaded as object), pools: [{ pool: P, programId: DAMM, creation: { adapterType: 7, adapterVersion: 0 } }] } as never;
+  const dammAttach = (recipe: string) => mimirClassicExecutionAttachFromState({ loaded: dammLoaded, read: { slot: 900n, value: [...read(null).value,
+    null, null, account(DAMM, pool)] } as never, program: PROGRAM, payer: key(40), recipes: [recipe as never], declaredMaxSnapshotAge: 150 });
+  await rejects(dammAttach("damm-reserve-interval-v3"), "CLASSIC_RECIPE_UNSUPPORTED");
+  await rejects(dammAttach("damm-onlyb-interval-v1"), "PLAN_STALE");
+}
 console.log("classicAttachA2 ok");

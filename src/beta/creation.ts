@@ -114,7 +114,7 @@ import type { MimirBetaAccount, MimirBetaInstruction } from "./types.js";
 import type { MimirBetaEligiblePool, MimirBetaPoolCreationBinding, MimirBetaPoolDiscovery } from "./discovery.js";
 import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
   MimirClassicNativeNotReadyError, mimirAuthenticClockUnix, type MimirClassicRowRecipe, isMimirClassicIntervalRecipe, mimirClassicIntervalRow,
-  mimirClassicIntervalPins, assertMimirClassicIntervalGeneration, mimirClassicOrcaMarkerReadiness, type MimirClassicIntervalRecipe,
+  mimirClassicIntervalPins, assertMimirClassicIntervalGeneration, assertMimirClassicDammRecipePolicy, mimirClassicOrcaMarkerReadiness, type MimirClassicIntervalRecipe,
   mimirDlmmRouteableEdgeArrays } from "./live.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
 import { initialMimirSampledReadiness } from "../internal/sampledTemporalCore.js";
@@ -1575,6 +1575,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   }
   const intervalNowUnix = intervals.some(Boolean)
     ? mimirAuthenticClockUnix(context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), context.slot, "classic interval Clock is not authentic") : 0n;
+  intervals.forEach((r, row) => { if (r === "damm-onlyb-interval-v1" || r === "damm-reserve-interval-v3") assertMimirClassicDammRecipePolicy({ row,
+    version: r === "damm-onlyb-interval-v1" ? 1 : 3, pool: selectedPools[row]!.pool, poolAccount: context.captureAccounts.get(selectedPools[row]!.pool) }); });
   intervals.forEach((r) => { if (r) assertMimirClassicIntervalGeneration(r, context.captureAccounts, cluster); });
   const rowSources = await Promise.all(sourceArtifacts.artifacts.map(async (artifact, index): Promise<MimirFusedRowSource> => {
     const pool = selectedPools[index]!;
@@ -2144,6 +2146,8 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     if (isMimirClassicIntervalRecipe(recipe)) {
       const interval = mimirClassicIntervalRow({ adapterType: base.adapterType, adapterVersion: base.adapterVersion, adapterAccounts: full, recipe, cluster, pool: pool.pool });
       intervalRecipes.add(recipe);
+      if (base.adapterType === 7 && interval.temporal) assertMimirClassicDammRecipePolicy({ row: index, version: interval.temporal.version, pool: pool.pool,
+        poolAccount: loaded.rows.get(pool.pool) });
       source = { ...base, adapterAccounts: interval.adapterAccounts, ...interval.temporal ? { temporal: interval.temporal } : {} };
     } else if (recipe === "native-bounded") {
       if (!mimirClassicNativeAdmitted(base.adapterType)) betaError("CLASSIC_RECIPE_UNSUPPORTED", "native-bounded is not admitted for this family", pool.pool);

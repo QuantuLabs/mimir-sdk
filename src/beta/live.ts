@@ -639,6 +639,11 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
     releaseRecipeScope: dependencies.abi1ReleaseRecipeScope, recipes: state.layout.descriptors, action: args.mode, executionKind: "classic", converterSourceCount: s });
   const converter = s === 0 ? null : await loadMimirBetaExistingLiveFeed(dependencies, args.converterPools!, undefined, false, commitment, undefined, true,
     bytesAddress(decodeFeedConfigHeader(state.converter!.feedConfigImage).feedId));
+  state.layout.descriptors.forEach((d, row) => {
+    if (d.adapterType !== 7 || (d.temporalKind !== 2 && d.temporalKind !== 3)) return;
+    const source = row < state.componentCount ? loaded : converter!; const pool = source.pools[row < state.componentCount ? row : row - state.componentCount]!.pool;
+    assertMimirClassicDammRecipePolicy({ row, version: d.temporalKind === 2 ? 1 : 3, pool, poolAccount: source.rows.get(pool) });
+  });
   const contextSlot = converter && converter.coherentSlot > loaded.coherentSlot ? converter.coherentSlot : loaded.coherentSlot;
   const instruction = buildMimirFusedClassicInstruction({ programId: program, snapshot: loaded.pdas.snapshot[0], registry: loaded.canonical.registry[0],
     execution, layout: state.layout, primaryExternals: classicRowExternals(state.layout.descriptors.slice(0, state.componentCount), loaded),
@@ -698,6 +703,15 @@ export function assertMimirClassicIntervalGeneration(recipe: MimirClassicInterva
   const verify = recipe === "orca-marker-quiet" ? verifyOrcaExecutableGeneration : recipe === "cpmm-quiet-interval-v2" ? verifyCpmmExecutableGeneration
     : verifyDammExecutableGeneration;
   if (!program || !programData || !verify(program, programData, cluster)) betaError("PLAN_STALE", `${recipe} venue executable generation changed`, p);
+}
+
+/** A DAMM interval recipe (OnlyB `1`, reserve `3`) must equal the temporal version selected by the authenticated pool bytes. */
+export function assertMimirClassicDammRecipePolicy(a: Readonly<{ row: number; version: number; pool: Address; poolAccount: MimirBetaAccount | null | undefined }>): void {
+  const data = exactProgramAccount(a.poolAccount, METEORA_DAMM_V2_PROGRAM, 1112, "DAMM pool").data;
+  let actual: string;
+  try { actual = `v${selectMimirDammTemporalVersion(data)}`; } catch { actual = "unsupported"; }
+  if (actual !== `v${a.version}`) betaError("CLASSIC_RECIPE_UNSUPPORTED",
+    `row ${a.row} DAMM temporal recipe v${a.version} does not match pool policy ${actual}`, a.pool);
 }
 
 /** Orca marker-quiet readiness at chain `nowUnix`: the marker interval must have matured before a publish. */
@@ -845,7 +859,7 @@ const mimirClassicAttachObservations = (loaded: Pick<LoadedLiveFeed, "adapterAcc
 
 const mimirClassicAttachIntervalReads = (loaded: Pick<LoadedLiveFeed, "pools" | "generationCluster">, recipes: readonly (MimirClassicCpmmRecipe | null)[]) =>
   [...new Set(recipes.flatMap((r, i) => isMimirClassicIntervalRecipe(r)
-    ? [...mimirClassicIntervalPins(r, loaded.generationCluster), ...(r === "orca-marker-quiet" ? [loaded.pools[i]!.pool] : [])] : []))];
+    ? [...mimirClassicIntervalPins(r, loaded.generationCluster), ...(r !== "cpmm-quiet-interval-v2" ? [loaded.pools[i]!.pool] : [])] : []))];
 
 /** @internal Pure attach build from an authenticated existing-feed closure and one coherent `[execution, snapshot, Clock, ...observations]` read. */
 export async function mimirClassicExecutionAttachFromState(a: Readonly<{
@@ -889,6 +903,8 @@ export async function mimirClassicExecutionAttachFromState(a: Readonly<{
     throw new MimirClassicNativeNotReadyError(notReady);
   }
   const intervalRows = new Map(mimirClassicAttachIntervalReads(loaded, a.recipes).map((address, j) => [address, read.value[3 + observations.length + j] ?? null] as const));
+  a.recipes.forEach((r, row) => { if (r === "damm-onlyb-interval-v1" || r === "damm-reserve-interval-v3") assertMimirClassicDammRecipePolicy({ row,
+    version: r === "damm-onlyb-interval-v1" ? 1 : 3, pool: loaded.pools[row]!.pool, poolAccount: intervalRows.get(loaded.pools[row]!.pool) }); });
   a.recipes.forEach((r) => { if (isMimirClassicIntervalRecipe(r)) assertMimirClassicIntervalGeneration(r, intervalRows, loaded.generationCluster); });
   const rows = loaded.pools.map((pool, i) => {
     const state = loaded.sourceStates[i]!; const artifact = loaded.artifacts.artifacts[i]!;
