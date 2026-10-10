@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.24
+
+- Staged composite activation: helper and root burn proofs bind the assembled tag-80/81 instruction positions, and fused
+  verification and receipt authentication derive those positions from the reviewed instructions.
+
 ## 0.4.0-onetx.23
 
 - Standalone publication: mainnet requires a successful exact-wire simulation; the capability genesis must be the canonical
