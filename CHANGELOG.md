@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.25
+
+- Explicit or sealed DAMM interval recipes (OnlyB v1, reserve v3) must match the temporal policy selected from the authenticated
+  pool bytes; mismatches and unsupported pools refuse with `CLASSIC_RECIPE_UNSUPPORTED` before creation, attach seal, sample and publish.
+
 ## 0.4.0-onetx.24
 
 - Staged composite activation: helper and root burn proofs bind the assembled tag-80/81 instruction positions, and fused
