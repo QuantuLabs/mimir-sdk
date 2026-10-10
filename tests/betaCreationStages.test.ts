@@ -1116,7 +1116,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         return resume.simulationAccountOverrides?.get(address) ?? nativePost ??
             (finalizedClassicAssets.has(address) ? accounts.get(address)! :
               ((kind === "classic" && !resume.receipts?.length && classicFused) ||
-                (kind === "composite" && !!(resume.compositeCreateClassicPool || resume.compositeCreateClassicPools) && !tag81 &&
+                (kind === "composite" && !!(resume.compositeCreateClassicPool || resume.compositeCreateClassicPools) && (!tag81 || index < 13) &&
                   decoded.some(({ data }) => data[0] === 80))
                 ? fusedClassicPost(address, index, config.accounts.addresses) :
               resume.successfulCompositeActivation ? compositePost(address, index) :
@@ -2892,4 +2892,21 @@ console.log("beta creation-stage tests passed");
       token2022Mint: null, adapterVersion: 0, tokenProgramId: addr(14) } }, allowCollateralFunding: true, collateralAccountMissing: true,
     supportedAdapterVersionMasks: [0, 0, 0, 0, 0, 0, 3, 0], compositeCreateClassicTemporalMode: "" as never }).catch((e: unknown) => e);
   assert.ok(emptyInline instanceof MimirBetaError && emptyInline.code === "INVALID_ARGUMENT", String(emptyInline));
+}
+// Staged composite with one ready component and one missing helper: burn proofs bind the assembled tag-80/81 positions.
+{
+  const token = new Uint8Array(165); token.set(addressBytes(addr(42)), 0); token.set(addressBytes(creator), 32); putU64(token, 64, 8n); token[108] = 1;
+  const supply = new Uint8Array(82); putU64(supply, 36, 998n); supply[44] = 6; supply[45] = 1;
+  const collection = Uint8Array.from(coreCollectionData(addr(11))); collection[41] = 2; collection[45] = 2;
+  const prepared = await creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, compositeCreateClassicPool: liveCapacityPool,
+    successfulCompositeActivation: true, stagedExecution: true, simulationAccountOverrides: new Map([
+      [addr(50), { owner: MIMIR_BETA_MPL_CORE_PROGRAM_ID, executable: false, lamports: 1n, data: Uint8Array.from(coreAssetData(creator, addr(12))) }],
+      [addr(4), { owner: addr(14), executable: false, lamports: 10n, data: token }], [addr(42), { owner: addr(14), executable: false, lamports: 10n, data: supply }],
+      [addr(12), { owner: MIMIR_BETA_MPL_CORE_PROGRAM_ID, executable: false, lamports: 10n, data: collection }]]) });
+  const review = prepared.next!.review;
+  const activations = review.instructions.flatMap((instruction, index) => instruction.programAddress === review.programId &&
+    [80, 81].includes(fromBase64(instruction.dataBase64)[0]!) ? [index] : []);
+  const burns = prepared.next!.step.expectedWrites.flatMap(({ proof }) => proof.kind === "spl-token-burn-checked" ? [proof.outerInstructionIndex] : []);
+  assert.deepEqual([prepared.next!.step.stepId, prepared.fusedComposite!.staged, activations, burns], ["composite:activate", true, [4, 8], [4, 8]]);
+  await authenticateMimirBetaReviewedStep(await signedStageReceipt(prepared.next!));
 }

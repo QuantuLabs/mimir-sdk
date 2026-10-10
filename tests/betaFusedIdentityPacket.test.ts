@@ -267,6 +267,51 @@ for (const kind of ["classic", "composite"] as const) {
   }
 }
 
+// Staged composite with missing helpers: burn proofs bind the assembled tag-80/81 positions, whatever each helper's length.
+for (const helperExtras of [[0], [0, 1]]) {
+  const keys = await Promise.all([...helperExtras, 0].map(() => webcrypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]) as Promise<CryptoKeyPair>));
+  const [payer, ...assets] = await Promise.all([authorityKeys, ...keys].map((pair) => getAddressFromPublicKey(pair.publicKey)));
+  const rootAsset = assets.at(-1)!; const helperAssets = assets.slice(0, -1);
+  const keyOf = new Map([[payer, authorityKeys], ...assets.map((address, index) => [address, keys[index]!] as const)]);
+  const tagged = (tag: number, accounts: MimirBetaInstructionAccount[] = [meta()]): MimirBetaInstruction =>
+    ({ programAddress: mimirProgramId, accounts: [meta(payer, true, true), ...accounts], data: Uint8Array.of(tag, 0) });
+  const other = () => ({ programAddress: fresh(), accounts: [meta(payer, true, true)], data: Uint8Array.of(1) });
+  const root81 = new Uint8Array(225); root81[0] = 81;
+  const instructions = [...helperAssets.flatMap((helper, index) => [other(), other(), tagged(78), tagged(78),
+    ...Array.from({ length: helperExtras[index]! }, other), tagged(80, [meta(), meta(helper, true, false)])]),
+  other(), other(), other(), { programAddress: mimirProgramId, accounts: [...Array.from({ length: 15 }, () => meta()), meta(rootAsset, true, false)], data: root81 }];
+  const activationIndexes = instructions.flatMap((instruction, index) => instruction.programAddress === mimirProgramId &&
+    (instruction.data[0] === 80 || instruction.data[0] === 81) ? [index] : []);
+  assert.deepEqual(activationIndexes, helperExtras.length === 1 ? [4, 8] : [4, 10, 14]);
+  const transaction = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: blockhash, lastValidBlockHeight: 100n, instructions });
+  const writesFor = (burnIndexes: readonly number[]) => [...assets.map((address) => ({ address,
+    proof: { kind: "account", transition: "create", after: { exists: true, data: { kind: "sdk-codec", codec: "mpl-core-asset-v1" } } } })),
+  ...helperExtras.flatMap((extra) => Array.from({ length: extra }, () => ({ address: fresh(),
+    proof: { kind: "account", transition: "create", after: { exists: true, data: { kind: "sdk-codec", codec: "source-ring-v1" } } } }))),
+  ...burnIndexes.map((outerInstructionIndex) => ({ address: payer, proof: { kind: "spl-token-burn-checked", outerInstructionIndex,
+    tokenProgram: MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, sourceTokenAccount: payer, mint: rootAsset, authority: payer, amountRaw: 1n, decimals: 0 } }))];
+  const preparedFor = (burnIndexes: readonly number[]) => ({ step: { stepId: "composite:activate", stage: "mimir-create", ordinal: 0, prerequisiteStepIds: [],
+    requiredSigners: transaction.requiredSigners, expectedWrites: writesFor(burnIndexes) }, transaction,
+  review: { authority: payer, identityAsset: rootAsset, programId: mimirProgramId, requiredSigners: transaction.requiredSigners,
+    expectedWrites: writesFor(burnIndexes), packet: transaction.packet, messageHash: transaction.messageHash,
+    instructions: transaction.instructions.map((instruction) => ({ programAddress: instruction.programAddress,
+      accounts: instruction.accounts, dataBase64: base64(instruction.data) })) } }) as unknown as MimirBetaPreparedStep;
+  const supplied = await Promise.all(transaction.requiredSigners.map(async (address) => ({ address,
+    signature: new Uint8Array(await webcrypto.subtle.sign("Ed25519", keyOf.get(address)!.privateKey, transaction.serializedMessage)) })));
+  const signed = Uint8Array.from([...transaction.serializedMessage, ...supplied.flatMap(({ signature }) => [...signature])]);
+  const preparedStep = preparedFor(activationIndexes);
+  await assert.doesNotReject(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: signed, signatures: supplied }),
+    `${helperExtras.length} missing helper(s) bind ${activationIndexes}`);
+  const corrupted = signed.slice(); corrupted[transaction.serializedMessage.length] ^= 1;
+  await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: corrupted, signatures: supplied }));
+  for (const burnIndexes of [[0, ...activationIndexes.slice(1)], activationIndexes.map((index, at) => at ? index + 1 : index)]) {
+    await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep: preparedFor(burnIndexes), signedTransaction: signed, signatures: supplied }),
+      /envelope invalid/, `burn at non-activation index ${burnIndexes}`);
+  }
+  const reordered = [supplied[0]!, ...supplied.slice(1).reverse()];
+  await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: signed, signatures: reordered }));
+}
+
 await assert.doesNotReject(() => encodeMimirBetaCompositeV1Config({
   programId: mimirProgramId, creator: authority, quoteMint: fresh(), priceExponent: 0,
   maxSnapshotAgeSlots: 1, maxComponentSnapshotAgeSlots: 1,

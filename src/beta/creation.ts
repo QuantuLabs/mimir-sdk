@@ -2414,8 +2414,12 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   const publishSpecs = publishes ? [accountTransition(execution, "write", program, layout.exactLength, "refresh the composite execution rows", "composite-execution-v1"),
     ...executionSpecs.slice(1)]
     : [accountTransition(execution, "write", program, layout.exactLength, "record the first composite execution samples", "composite-execution-v1")];
-  const classicSpecs = assemblies.flatMap(({ assembly }, unitIndex) => assembly.specs.map((spec): ExpectedTransitionSpec =>
-    spec.kind === "spl-token-burn-checked" ? { ...spec, outerInstructionIndex: spec.outerInstructionIndex + unitIndex * 7 } : spec));
+  let helperPrefix = 0;
+  const classicSpecs = assemblies.flatMap(({ assembly }) => {
+    const prefix = helperPrefix; helperPrefix += assembly.instructions.length;
+    return assembly.specs.map((spec): ExpectedTransitionSpec =>
+      spec.kind === "spl-token-burn-checked" ? { ...spec, outerInstructionIndex: spec.outerInstructionIndex + prefix } : spec);
+  });
   const specs: ExpectedTransitionSpec[] = executionStep ? [] : [
     ...classicSpecs,
     ...identityTransitionSpecs(dependencies, agent, args.identity.asset),
@@ -2426,7 +2430,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     accountTransition(collateralLock, "create", program, 160, "create composite collateral lock", "mimir-exact-layout-v1"),
     ...(staged ? [] : executionSpecs),
     tickerTransition(context, tickerPda, dependencies),
-    ...rootFundingSpecs(assemblies.length * 7 + 3),
+    ...rootFundingSpecs(helperPrefix + finalActivationInstructions.indexOf(activation)),
   ];
   const transientAddresses = assemblies.flatMap(({ assembly }) => assembly.transientAddresses);
   const rentSpecs = assemblies.flatMap(({ assembly }) => assembly.transientAddresses.length ? assembly.proposalSpecs : []);

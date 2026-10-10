@@ -338,7 +338,16 @@ function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: Mimir
   const assets = activationAssets(step);
   if (assets.length === 0 || !validFusedCompositeTail(step, review)) return false;
   const missingCount = assets.length - 1;
-  const burnIndexes = [...Array.from({ length: missingCount }, (_, index) => 7 * index + 4), 7 * missingCount + 3];
+  let burnIndexes: number[];
+  try {
+    const activations = review.instructions.flatMap((instruction, index) => {
+      if (instruction.programAddress !== review.programId) return [];
+      const opcode = fromBase64(instruction.dataBase64)[0];
+      return opcode === 80 || opcode === 81 ? [{ index, opcode }] : [];
+    });
+    if (activations.length !== assets.length || activations.some((item, index) => item.opcode !== (index < missingCount ? 80 : 81))) return false;
+    burnIndexes = activations.map(({ index }) => index);
+  } catch { return false; }
   const first = burns[0];
   const oneCharSpends = step.expectedWrites.filter((write) => write.proof.kind === "account" && write.proof.transition === "write" &&
     write.proof.after.exists && write.proof.after.owner === review.programId && write.proof.after.data.length === 26 &&
@@ -375,7 +384,8 @@ function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: Mimir
 /**
  * Verifies that the wallet-signed transaction carries a fee-only rewrite of the reviewed message and
  * a signature vector over that wallet message.
- * This does not sign or send and must run only after the review receipt is persisted.
+ * This is a pure pre-send check that does not sign or send; it must succeed before the app persists the
+ * public receipt, and successful receipt persistence must still precede sending.
  */
 export async function assertMimirBetaFusedSignedTransaction(args: {
   readonly preparedStep: MimirBetaPreparedStep;
