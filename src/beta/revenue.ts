@@ -18,7 +18,14 @@ import {
   type MimirBetaFinalizedRpc,
   type MimirBetaReconciliationRpc,
 } from "./rpc.js";
-import { MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS, compileMimirBetaTransactionV1, isMimirBetaTransactionV1ConfigEnvelope } from "./transactionV1.js";
+import {
+  MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS,
+  compileMimirBetaTransactionV1,
+  isMimirBetaFeeOnlyWalletRewriteV1,
+  isMimirBetaTransactionV1ConfigEnvelope,
+  mimirBetaReviewedMessageOfWalletV1,
+  verifyMimirBetaWalletSignedTransactionV1,
+} from "./transactionV1.js";
 import type { MimirBetaFinalizedTransactionEvidence, MimirBetaInstruction } from "./types.js";
 
 const FEE_VAULT_MAGIC = utf8("MIMIRFEE");
@@ -205,10 +212,27 @@ async function authenticateClaimMessage(
   signature: Uint8Array,
   review: MimirBetaCompositeRevenueClaimReviewV1,
   conflict: "RECEIPT_MISMATCH" | "RECONCILIATION_CONFLICT",
+  messageHash: string = review.messageHash,
 ): Promise<Readonly<{ resolved: readonly Address[]; blockhash: string }>> {
-  let message: ReturnType<ReturnType<typeof getCompiledTransactionMessageDecoder>["decode"]>;
-  try { message = getCompiledTransactionMessageDecoder().decode(messageBytes); }
-  catch { return betaError(conflict, "Claim message is not canonical Transaction v1"); }
+  const decode = (bytes: Uint8Array) => {
+    try { return getCompiledTransactionMessageDecoder().decode(bytes); }
+    catch { return betaError(conflict, "Claim message is not canonical Transaction v1"); }
+  };
+  const actual = decode(messageBytes);
+  if (actual.version !== 1) return betaError(conflict, "Claim message is not Transaction v1");
+  if (hex(await sha256(messageBytes)) !== messageHash ||
+    !(await verifySignature(await getPublicKeyFromAddress(review.currentOwner), signatureBytes(signature), messageBytes))) {
+    betaError(conflict, "Claim message/signature differ from receipt");
+  }
+  let reviewedBytes = messageBytes;
+  if (messageHash !== review.messageHash) {
+    try {
+      reviewedBytes = mimirBetaReviewedMessageOfWalletV1(messageBytes, { requiredSigners: [review.currentOwner],
+        instructions: [review.instruction], packet: review.packet, messageHash: review.messageHash });
+    } catch { return betaError(conflict, "Claim message does not reconstruct the reviewed message"); }
+    if (!isMimirBetaFeeOnlyWalletRewriteV1(reviewedBytes, messageBytes)) betaError(conflict, "Claim message is not a fee-only rewrite of the review");
+  }
+  const message = decode(reviewedBytes);
   if (message.version !== 1) return betaError(conflict, "Claim message is not Transaction v1");
   const header = message.header;
   const instruction = message.instructionHeaders[0];
@@ -218,8 +242,7 @@ async function authenticateClaimMessage(
   const writable = (index: number): boolean => index < header.numSignerAccounts
     ? index < header.numSignerAccounts - header.numReadonlySignerAccounts
     : index < resolved.length - header.numReadonlyNonSignerAccounts;
-  if (hex(await sha256(messageBytes)) !== review.messageHash ||
-    !(await verifySignature(await getPublicKeyFromAddress(review.currentOwner), signatureBytes(signature), messageBytes)) ||
+  if (hex(await sha256(reviewedBytes)) !== review.messageHash ||
     !isMimirBetaTransactionV1ConfigEnvelope(message) ||
     message.numStaticAccounts !== 5 || message.numInstructions !== 1 ||
     header.numSignerAccounts !== 1 || header.numReadonlySignerAccounts !== 0 ||
@@ -232,7 +255,7 @@ async function authenticateClaimMessage(
     !bytesEqual(new Uint8Array(payload.instructionData), fromBase64(review.instruction.dataBase64))) {
     betaError(conflict, "Claim message/signature/accounts/roles differ from receipt review");
   }
-  return { resolved, blockhash: message.lifetimeToken };
+  return { resolved: actual.staticAccounts, blockhash: actual.lifetimeToken };
 }
 
 function u64(data: Uint8Array, offset: number): bigint {
@@ -444,6 +467,7 @@ export async function prepareMimirBetaCompositeRevenueClaim(
 export async function createMimirBetaCompositeRevenueClaimReceipt(args: Readonly<{
   prepared: MimirBetaPreparedCompositeRevenueClaim;
   signature: string;
+  walletSignedTransaction?: Uint8Array;
 }>): Promise<MimirBetaCompositeRevenueClaimReceiptV2> {
   const review = await authenticateReview(args.prepared.review);
   const hashes = await createReviewHash(review);
@@ -456,10 +480,17 @@ export async function createMimirBetaCompositeRevenueClaimReceipt(args: Readonly
     !bytesEqual(args.prepared.transaction.instructions[0]?.data ?? new Uint8Array(), fromBase64(review.instruction.dataBase64))) {
     betaError("RECEIPT_MISMATCH", "signed Claim does not match the exact prepared review/message");
   }
-  await authenticateClaimMessage(args.prepared.transaction.serializedMessage, signature, review, "RECEIPT_MISMATCH");
+  let message = { serializedMessage: args.prepared.transaction.serializedMessage, messageHash: review.messageHash };
+  if (args.walletSignedTransaction) {
+    const verified = await verifyMimirBetaWalletSignedTransactionV1({ transaction: args.prepared.transaction,
+      walletAddress: review.currentOwner, walletSignedTransaction: args.walletSignedTransaction, preservedSignatures: [] });
+    if (verified.firstSignature !== args.signature) betaError("RECEIPT_MISMATCH", "wallet-signed Claim signature differs from receipt signature");
+    message = verified;
+  }
+  await authenticateClaimMessage(message.serializedMessage, signature, review, "RECEIPT_MISMATCH", message.messageHash);
   const receipt: MimirBetaCompositeRevenueClaimReceiptV2 = { schema: "mimir-beta-composite-revenue-claim-receipt", version: 2,
-    review, canonicalReviewJson: hashes.canonicalReviewJson, reviewHash: hashes.reviewHash, messageHash: review.messageHash,
-    messageBase64: base64(args.prepared.transaction.serializedMessage), signature: args.signature };
+    review, canonicalReviewJson: hashes.canonicalReviewJson, reviewHash: hashes.reviewHash, messageHash: message.messageHash,
+    messageBase64: base64(message.serializedMessage), signature: args.signature };
   Object.defineProperty(receipt, "toJSON", { enumerable: false, value: () => jsonSafe(receipt) });
   return Object.freeze(receipt);
 }
@@ -476,7 +507,8 @@ export async function authenticateMimirBetaCompositeRevenueClaimReceipt(
   receiptSignature(raw.signature);
   const review = await authenticateReview(raw.review);
   const hashes = await createReviewHash(review);
-  if (raw.canonicalReviewJson !== hashes.canonicalReviewJson || raw.reviewHash !== hashes.reviewHash || raw.messageHash !== review.messageHash) {
+  if (raw.canonicalReviewJson !== hashes.canonicalReviewJson || raw.reviewHash !== hashes.reviewHash ||
+    raw.version === 1 && raw.messageHash !== review.messageHash) {
     betaError("RECEIPT_MISMATCH", "Claim receipt review hash binding failed");
   }
   if (raw.version === 1) return Object.freeze({ schema: "mimir-beta-composite-revenue-claim-receipt", version: 1, review,
@@ -488,9 +520,9 @@ export async function authenticateMimirBetaCompositeRevenueClaimReceipt(
   catch { return betaError("RECEIPT_MISMATCH", "Claim message is not canonical base64"); }
   if (messageBytes.length < 1 || messageBytes.length > 4096 ||
     hex(await sha256(messageBytes)) !== raw.messageHash) betaError("RECEIPT_MISMATCH", "Claim message hash binding failed");
-  await authenticateClaimMessage(messageBytes, receiptSignature(raw.signature), review, "RECEIPT_MISMATCH");
+  await authenticateClaimMessage(messageBytes, receiptSignature(raw.signature), review, "RECEIPT_MISMATCH", raw.messageHash);
   return Object.freeze({ schema: "mimir-beta-composite-revenue-claim-receipt", version: 2, review,
-    canonicalReviewJson: hashes.canonicalReviewJson, reviewHash: hashes.reviewHash, messageHash: review.messageHash,
+    canonicalReviewJson: hashes.canonicalReviewJson, reviewHash: hashes.reviewHash, messageHash: raw.messageHash,
     messageBase64: raw.messageBase64, signature: raw.signature as string });
 }
 
@@ -503,7 +535,7 @@ export async function reconcileMimirBetaCompositeRevenueClaim(args: Readonly<{
   const deployment = validateMimirBetaDeployment(args.deployment);
   const receipt = await authenticateMimirBetaCompositeRevenueClaimReceipt(args.receipt);
   if (deployment.mimirProgramId !== receipt.review.programId || args.prepared &&
-    (args.prepared.reviewHash !== receipt.reviewHash || args.prepared.transaction.messageHash !== receipt.messageHash ||
+    (args.prepared.reviewHash !== receipt.reviewHash || args.prepared.transaction.messageHash !== receipt.review.messageHash ||
       args.prepared.canonicalReviewJson !== receipt.canonicalReviewJson)) {
     betaError("RECONCILIATION_CONFLICT", "Claim receipt differs from deployment or in-memory prepared Claim");
   }
@@ -513,7 +545,7 @@ export async function reconcileMimirBetaCompositeRevenueClaim(args: Readonly<{
     }).send());
   const verify = async (evidence: MimirBetaFinalizedTransactionEvidence): Promise<MimirBetaCompositeRevenueClaimOutcome> => {
     const { resolved } = await authenticateClaimMessage(evidence.messageBytes, receiptSignature(receipt.signature), receipt.review,
-      "RECONCILIATION_CONFLICT");
+      "RECONCILIATION_CONFLICT", receipt.messageHash);
     if (evidence.signatures.length !== 1 || evidence.signatures[0] !== receipt.signature ||
       evidence.meta.loadedAddresses.writable.length !== 0 || evidence.meta.loadedAddresses.readonly.length !== 0 ||
       evidence.resolvedAccountKeys.length !== resolved.length ||
@@ -521,7 +553,7 @@ export async function reconcileMimirBetaCompositeRevenueClaim(args: Readonly<{
       betaError("RECONCILIATION_CONFLICT", "finalized Claim message/signature/accounts/roles differ from receipt");
     }
     const ownerIndex = resolved.indexOf(receipt.review.currentOwner); const vaultIndex = resolved.indexOf(receipt.review.feeVault);
-    if (evidence.meta.preBalances.length !== 5 || evidence.meta.postBalances.length !== 5 || ownerIndex < 0 || vaultIndex < 0) {
+    if (evidence.meta.preBalances.length !== resolved.length || evidence.meta.postBalances.length !== resolved.length || ownerIndex < 0 || vaultIndex < 0) {
       betaError("RECONCILIATION_CONFLICT", "finalized Claim balance vectors are incomplete");
     }
     if (evidence.meta.err !== null) {
@@ -551,7 +583,7 @@ export async function reconcileMimirBetaCompositeRevenueClaim(args: Readonly<{
   if (transaction) return verify(transaction);
   if (receipt.version === 1) return Object.freeze({ state: "pending", signature: receipt.signature });
   const authenticatedMessage = await authenticateClaimMessage(fromBase64(receipt.messageBase64), receiptSignature(receipt.signature),
-    receipt.review, "RECEIPT_MISMATCH");
+    receipt.review, "RECEIPT_MISMATCH", receipt.messageHash);
   if (!args.rpc.getSignatureStatuses || !args.rpc.isBlockhashValid) {
     betaError("TRANSACTION_MALFORMED", "reconciliation RPC does not support authenticated expiry history");
   }

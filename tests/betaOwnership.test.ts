@@ -13,7 +13,7 @@ import {
   ruleSet,
 } from "@metaplex-foundation/mpl-core";
 import { getAddressFromPublicKey, getProgramDerivedAddress, type Address } from "@solana/kit";
-import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
+import { getCompiledTransactionMessageDecoder, getCompiledTransactionMessageEncoder } from "@solana/transaction-messages";
 import { none, publicKey } from "@metaplex-foundation/umi";
 import { option, publicKey as publicKeySerializer, string, u32, u64 } from "@metaplex-foundation/umi/serializers";
 import { addressBytes, base64, bytesAddress, canonicalJson, concatBytes, domainHash, utf8 } from "../src/beta/bytes.js";
@@ -41,6 +41,7 @@ import {
 import type { MimirBetaFinalizedRpc } from "../src/beta/rpc.js";
 import type { MimirBetaAccount } from "../src/beta/types.js";
 
+const bytesEqualTest = (left: Uint8Array, right: Uint8Array) => left.length === right.length && left.every((byte, at) => byte === right[at]);
 const addr = (byte: number) => bytesAddress(Uint8Array.from({ length: 32 }, () => byte));
 const mimirProgramId = addr(10); const identityProgramId = addr(11);
 const collection = addr(13); const creator = addr(14); const asset = addr(15);
@@ -440,6 +441,132 @@ tamperedSignatureReceipt.signature = bs58.encode(new Uint8Array(64).fill(42));
 await assert.rejects(() => reconcileMimirBetaCompositeRevenueClaim({ deployment, receipt: tamperedSignatureReceipt,
   rpc: { ...planningRpc, getTransaction: () => ({ send: async () => finalizedResponse(null, successfulBalances) }) } }),
 { code: "RECONCILIATION_CONFLICT" });
+
+type ClaimV1 = Extract<ReturnType<ReturnType<typeof getCompiledTransactionMessageDecoder>["decode"]>, { version: 1 }>;
+const claimCompiled = claimMessage as ClaimV1;
+const computeBudgetKey = "ComputeBudget111111111111111111111111111111" as Address;
+const encodeClaim = (message: ClaimV1) => new Uint8Array(getCompiledTransactionMessageEncoder().encode(message));
+const insertBudget = (message: ClaimV1, data: Uint8Array): ClaimV1 => {
+  const present = message.staticAccounts.indexOf(computeBudgetKey);
+  const staticAccounts = present >= 0 ? message.staticAccounts : [...message.staticAccounts, computeBudgetKey];
+  return { ...message, staticAccounts, numStaticAccounts: staticAccounts.length, numInstructions: message.numInstructions + 1,
+    header: present >= 0 ? message.header : { ...message.header, numReadonlyNonSignerAccounts: message.header.numReadonlyNonSignerAccounts + 1 },
+    instructionHeaders: [{ programAccountIndex: staticAccounts.indexOf(computeBudgetKey), numInstructionAccounts: 0, numInstructionDataBytes: data.length },
+      ...message.instructionHeaders],
+    instructionPayloads: [{ instructionAccountIndices: [], instructionData: data }, ...message.instructionPayloads] };
+};
+assert.equal(claimCompiled.configValues[0]!.value, 14000n);
+const claimWire = async (messageBytes: Uint8Array) => {
+  const signatureBytes = new Uint8Array(await webcrypto.subtle.sign("Ed25519", ownerKeys.privateKey, messageBytes));
+  const wire = new Uint8Array(messageBytes.length + 64); wire.set(messageBytes); wire.set(signatureBytes, messageBytes.length);
+  return { wire, signature: bs58.encode(signatureBytes) };
+};
+const claimFinalized = (wire: Uint8Array, err: unknown, preBalances: readonly number[], postBalances: readonly number[]) => ({
+  version: 1, slot: 70, blockTime: null, transaction: [Buffer.from(wire).toString("base64"), "base64"],
+  meta: { err, fee: 7, preBalances, postBalances, preTokenBalances: [], postTokenBalances: [],
+    loadedAddresses: { writable: [], readonly: [] }, innerInstructions: [] },
+});
+const rewrittenClaims: Array<[string, Uint8Array]> = [
+  ["unchanged", preparedClaim.transaction.serializedMessage],
+  ["N1729 config priority fee 14000 -> 28000", encodeClaim({ ...claimCompiled,
+    configValues: claimCompiled.configValues.map((value, at) => at === 0 ? { ...value, value: 28000n } : value) as ClaimV1["configValues"] })],
+  ["config CU limit", encodeClaim({ ...claimCompiled, configValues: claimCompiled.configValues.map((value, at) =>
+    at === claimCompiled.configValues.length - 2 ? { kind: "u32", value: 200_000 } : value) as ClaimV1["configValues"] })],
+  ["insert CB disc-3 + key", encodeClaim(insertBudget(claimCompiled, Uint8Array.of(3, 5, 0, 0, 0, 0, 0, 0, 0)))],
+  ["insert CB disc-2 + disc-3 + key", encodeClaim(insertBudget(insertBudget(claimCompiled, Uint8Array.of(3, 5, 0, 0, 0, 0, 0, 0, 0)),
+    Uint8Array.of(2, 0x20, 0xa1, 0x07, 0)))],
+];
+for (const [label, walletMessage] of rewrittenClaims) {
+  const unchanged = label === "unchanged";
+  assert.equal(unchanged, bytesEqualTest(walletMessage, preparedClaim.transaction.serializedMessage), label);
+  const { wire, signature } = await claimWire(walletMessage);
+  const walletReceipt = await createMimirBetaCompositeRevenueClaimReceipt({ prepared: preparedClaim, signature, walletSignedTransaction: wire });
+  assert.equal(walletReceipt.review.messageHash, preparedClaim.review.messageHash, label);
+  assert.equal(walletReceipt.reviewHash, preparedClaim.reviewHash, label);
+  assert.equal(walletReceipt.messageBase64, base64(walletMessage), label);
+  assert.equal(walletReceipt.messageHash === preparedClaim.review.messageHash, unchanged, label);
+  const reloaded = JSON.parse(JSON.stringify(walletReceipt)) as Record<string, unknown>;
+  assert.equal((await authenticateMimirBetaCompositeRevenueClaimReceipt(reloaded)).messageHash, walletReceipt.messageHash, label);
+  const actual = getCompiledTransactionMessageDecoder().decode(walletMessage) as ClaimV1;
+  for (const prepared of [undefined, preparedClaim]) {
+    assert.deepEqual(await reconcileMimirBetaCompositeRevenueClaim({ deployment, receipt: reloaded, prepared,
+      rpc: claimReconciliationRpc({ validity: { context: { slot: 61 }, value: true } }).rpc }), { state: "pending", signature }, label);
+    const expiry = claimReconciliationRpc();
+    const expiredClaim = await reconcileMimirBetaCompositeRevenueClaim({ deployment, receipt: reloaded, prepared, rpc: expiry.rpc });
+    assert.deepEqual(expiry.calls, ["transaction", "status", `validity:${actual.lifetimeToken}`, "status", "transaction"], label);
+    assert.equal(expiredClaim.state === "expired" && expiredClaim.messageHash, walletReceipt.messageHash, label);
+    const pre = actual.staticAccounts.map(() => 10_000);
+    const post = pre.slice();
+    post[actual.staticAccounts.indexOf(liveOwner)] = 10_000 + 75 - 7;
+    post[actual.staticAccounts.indexOf(feeAddress)] = 10_000 - 75;
+    const finalizedClaim = await reconcileMimirBetaCompositeRevenueClaim({ deployment, receipt: reloaded, prepared,
+      rpc: { ...finalizedBase.rpc, getTransaction: () => ({ send: async () => claimFinalized(wire, null, pre, post) }) } });
+    assert.equal(finalizedClaim.state, "finalized", label);
+    const leaked = post.slice(); leaked[leaked.length - 1] = leaked[leaked.length - 1]! + 1;
+    await assert.rejects(() => reconcileMimirBetaCompositeRevenueClaim({ deployment, receipt: reloaded, prepared,
+      rpc: { ...finalizedBase.rpc, getTransaction: () => ({ send: async () => claimFinalized(wire, null, pre, leaked) }) } }),
+    { code: "RECONCILIATION_CONFLICT" }, label);
+  }
+  if (unchanged) continue;
+  await assert.rejects(() => createMimirBetaCompositeRevenueClaimReceipt({ prepared: preparedClaim, signature }), { code: "RECEIPT_MISMATCH" }, label);
+  await assert.rejects(() => createMimirBetaCompositeRevenueClaimReceipt({ prepared: preparedClaim, signature: claimSignature, walletSignedTransaction: wire }),
+    { code: "RECEIPT_MISMATCH" }, label);
+  await assert.rejects(() => authenticateMimirBetaCompositeRevenueClaimReceipt({ ...reloaded, version: 1, messageBase64: undefined }),
+    { code: "RECEIPT_MISMATCH" }, label);
+  const { messageBase64: _dropped, ...v1Shape } = reloaded;
+  await assert.rejects(() => authenticateMimirBetaCompositeRevenueClaimReceipt({ ...v1Shape, version: 1 }), { code: "RECEIPT_MISMATCH" }, label);
+  for (const tampered of [
+    { ...reloaded, messageHash: preparedClaim.review.messageHash },
+    { ...reloaded, messageBase64: base64(preparedClaim.transaction.serializedMessage) },
+    { ...reloaded, signature: claimSignature },
+    { ...reloaded, messageHash: persistedReceipt.messageHash, messageBase64: persistedReceipt.messageBase64 },
+  ]) await assert.rejects(() => authenticateMimirBetaCompositeRevenueClaimReceipt(tampered), { code: "RECEIPT_MISMATCH" }, label);
+  const original = await claimWire(preparedClaim.transaction.serializedMessage);
+  await assert.rejects(() => reconcileMimirBetaCompositeRevenueClaim({ deployment, receipt: reloaded,
+    rpc: { ...finalizedBase.rpc, getTransaction: () => ({ send: async () => claimFinalized(original.wire, null, initialBalances, successfulBalances) }) } }),
+  { code: "RECONCILIATION_CONFLICT" }, label);
+}
+const n1729Message = rewrittenClaims[1]![1];
+const n1729Compiled = getCompiledTransactionMessageDecoder().decode(n1729Message) as ClaimV1;
+const swapped = (message: ClaimV1, from: number, to: number) => {
+  const staticAccounts = message.staticAccounts.slice(); [staticAccounts[from], staticAccounts[to]] = [staticAccounts[to]!, staticAccounts[from]!];
+  return { ...message, staticAccounts };
+};
+const ownerAt = n1729Compiled.staticAccounts.indexOf(liveOwner);
+const vaultAt = n1729Compiled.staticAccounts.indexOf(feeAddress);
+const feedAt = n1729Compiled.staticAccounts.indexOf(compositeAddress);
+const programAt = n1729Compiled.instructionHeaders[0]!.programAccountIndex;
+const tamperedClaims: Array<[string, ClaimV1]> = [
+  ["claim amount", { ...n1729Compiled, instructionPayloads: [{ ...n1729Compiled.instructionPayloads[0]!,
+    instructionData: Uint8Array.from(n1729Compiled.instructionPayloads[0]!.instructionData, (byte, at) => at === 41 ? byte - 1 : byte) }] }],
+  ["blockhash", { ...n1729Compiled, lifetimeToken: addr(88) as unknown as ClaimV1["lifetimeToken"] }],
+  ["owner", { ...n1729Compiled, staticAccounts: n1729Compiled.staticAccounts.map((value, at) => at === ownerAt ? addr(41) : value) }],
+  ["program", { ...n1729Compiled, staticAccounts: n1729Compiled.staticAccounts.map((value, at) => at === programAt ? addr(42) : value) }],
+  ["vault/feed roles", swapped(n1729Compiled, vaultAt, feedAt)],
+  ["extra instruction", { ...n1729Compiled, numInstructions: 2, instructionHeaders: [...n1729Compiled.instructionHeaders, n1729Compiled.instructionHeaders[0]!],
+    instructionPayloads: [...n1729Compiled.instructionPayloads, n1729Compiled.instructionPayloads[0]!] }],
+  ["CB with account", { ...insertBudget(n1729Compiled, Uint8Array.of(3, 5, 0, 0, 0, 0, 0, 0, 0)), instructionPayloads:
+    insertBudget(n1729Compiled, Uint8Array.of(3, 5, 0, 0, 0, 0, 0, 0, 0)).instructionPayloads.map((payload, at) =>
+      at === 0 ? { ...payload, instructionAccountIndices: [ownerAt] } : payload),
+    instructionHeaders: insertBudget(n1729Compiled, Uint8Array.of(3, 5, 0, 0, 0, 0, 0, 0, 0)).instructionHeaders.map((header, at) =>
+      at === 0 ? { ...header, numInstructionAccounts: 1 } : header) }],
+];
+for (const [label, message] of tamperedClaims) {
+  let bytes: Uint8Array;
+  try { bytes = encodeClaim(message); } catch { continue; }
+  const { wire, signature } = await claimWire(bytes);
+  await assert.rejects(() => createMimirBetaCompositeRevenueClaimReceipt({ prepared: preparedClaim, signature, walletSignedTransaction: wire }), label);
+  const forged = { ...JSON.parse(JSON.stringify(receipt)), messageHash: Buffer.from(await webcrypto.subtle.digest("SHA-256", bytes)).toString("hex"),
+    messageBase64: base64(bytes), signature };
+  await assert.rejects(() => authenticateMimirBetaCompositeRevenueClaimReceipt(forged), { code: "RECEIPT_MISMATCH" }, label);
+}
+const n1729Wire = await claimWire(n1729Message);
+const missingSignature = n1729Wire.wire.slice(); missingSignature.fill(0, n1729Message.length);
+await assert.rejects(() => createMimirBetaCompositeRevenueClaimReceipt({ prepared: preparedClaim, signature: n1729Wire.signature,
+  walletSignedTransaction: missingSignature }), { code: "RECEIPT_MISMATCH" });
+const badSignature = n1729Wire.wire.slice(); badSignature[n1729Message.length] ^= 1;
+await assert.rejects(() => createMimirBetaCompositeRevenueClaimReceipt({ prepared: preparedClaim, signature: bs58.encode(badSignature.subarray(n1729Message.length)),
+  walletSignedTransaction: badSignature }), { code: "RECEIPT_MISMATCH" });
 
 const regressedContext = fakeRpc({ discoverySlot: 40n, finalSlot: 39n });
 await assert.rejects(

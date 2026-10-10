@@ -89,7 +89,7 @@ export interface MimirBetaClient {
   inspectFeedOwnership(args: Readonly<{ feed: Address; minContextSlot?: bigint }>): Promise<MimirBetaFeedOwnership>;
   inspectCompositeRevenue(args: Readonly<{ feed: Address; minContextSlot?: bigint }>): Promise<MimirBetaCompositeRevenue>;
   prepareCompositeRevenueClaim(args: Readonly<{ feed: Address; currentOwner: Address; minContextSlot?: bigint }>): Promise<MimirBetaPreparedCompositeRevenueClaim>;
-  createCompositeRevenueClaimReceipt(args: Readonly<{ prepared: MimirBetaPreparedCompositeRevenueClaim; signature: string }>): ReturnType<typeof createMimirBetaCompositeRevenueClaimReceipt>;
+  createCompositeRevenueClaimReceipt(args: Readonly<{ prepared: MimirBetaPreparedCompositeRevenueClaim; signature: string; walletSignedTransaction?: Uint8Array }>): ReturnType<typeof createMimirBetaCompositeRevenueClaimReceipt>;
   authenticateCompositeRevenueClaimReceipt(receipt: unknown): ReturnType<typeof authenticateMimirBetaCompositeRevenueClaimReceipt>;
   reconcileCompositeRevenueClaim(args: Readonly<{ rpc: MimirBetaReconciliationRpc; receipt: unknown; prepared?: MimirBetaPreparedCompositeRevenueClaim }>): ReturnType<typeof reconcileMimirBetaCompositeRevenueClaim>;
 }
