@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0-onetx.29
+
+- Capability manifest schema `mimir-capability-manifest-a2-v3`: admission requires every row's full tuple to be cluster-enabled and
+  covered by a referenced measured cell for the packet action, execution kind and row role (primary/converter), with N in 1..5 and
+  S in 0..5. An exact shape match is optional; `assertMimirAbi1RecipesCapable` returns its cell ID or `null`. Referenced cell IDs must
+  exist with the referencing action.
+- `assertMimirStrictSimulation`: mainnet standalone publication, creation reviews, classic refresh and classic attach require an exact
+  simulation with `err === null` and `0 < unitsConsumed <= computeUnitLimit`. Classic attach now simulates its exact transaction and
+  returns `simulation`.
+
 ## 0.4.0-onetx.28
 
 - Creation accepts `fullCollateralPurchase` (requires `allowCollateralFunding`): when collateral is due, it throws

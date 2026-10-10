@@ -32,7 +32,7 @@ const PHONES_POST_SEAL_SHA = "78548c87153660f8c54ce2fad0c21e0b9e5177e44d8b0fc21b
 const PHONES_INIT_IXS_SHA = await mimirInstructionsSha256(phonesInitIxs);
 assert.equal(PHONES_INIT_IXS_SHA, "dd07398a7b829bf7d5c738e3419381f8d28e58d680a9b3c8063d35c474205d42");
 const manifestBase = (): MimirCapabilityManifestV1 => ({
-  schema: "mimir-capability-manifest-a2-v2", abi: "ABI-1+A2", clusterGenesisHash: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", programId: PROGRAM,
+  schema: "mimir-capability-manifest-a2-v3", abi: "ABI-1+A2", clusterGenesisHash: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", programId: PROGRAM,
   programDataAddress: key(900), deploymentSlot: 1234, sourceCommit: FROZEN_SOURCE_COMMIT, elfSha256: elfSha, elfLength: elf.length,
   sdkVersion: (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version,
   sdkTarballSha256: "0".repeat(64), appCommit: "app", indexerCommit: "c980c1d",
@@ -110,8 +110,9 @@ for (const [label, patch] of [
   ["binding variant", { recipes: [{ ...manifest.recipes[0]!, bindingVariant: 1 }] }],
   ...([["action", { action: "publish" }], ["recipe tuple", { recipe: "2.0.m6.k0.E4.K4.b1.v1" }], ["source count", { sourceCount: 2 }],
     ["converter", { converter: true }], ["kind", { executionKind: "classic" }],
-    ["wrong N/S", { primarySourceCount: 2, converterSourceCount: 1, converter: true }], ["N+S", { primarySourceCount: 2 }],
-    ["tuple order", { recipeTupleKeys: [mimirRecipeTupleKey(cpmm), mimirRecipeTupleKey(cpmm), "2.0.m0.k0.E4.K4.b1.v0"] }], ["fixture", { fixtureSha256: "" }], ["output", { outputSha256: "x" }], ["cu", { cuAfter: null }]] as const)
+    ["converter-only role", { primarySourceCount: 1, converterSourceCount: 2, converter: true, recipeTupleKeys: ["2.0.m0.k0.E4.K4.b1.v0", mimirRecipeTupleKey(cpmm), mimirRecipeTupleKey(cpmm)] }],
+    ["N+S", { primarySourceCount: 2 }], ["cu zero", { cuAfter: 0 }], ["cu over limit", { cuAfter: 1_400_001 }],
+    ["instructions hash", { instructionsSha256: "z".repeat(64) }], ["fixture", { fixtureSha256: "" }], ["output", { outputSha256: "x" }], ["cu", { cuAfter: null }]] as const)
     .map(([label, cell]) => [`cell ${label}`, { bank: { ...manifest.bank, cells: manifest.bank.cells.map((c) => c.id === "fused-phones-init" ? { ...c, ...cell } : c) } }] as const),
   ["recipe disabled", { recipes: [{ ...manifest.recipes[0]!, clusterEnabled: false }] }],
 ] as const) {
@@ -130,16 +131,23 @@ await throwsCode(verify(manifest, { expectedManifestSha256: "0".repeat(64) }), /
   assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, recipes: [cpmm, cpmm, cpmm], ...init }), /no verified capability/);
   assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: key(5), capability, recipes: [cpmm, cpmm, cpmm], ...init }), /no verified capability/);
   assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, capability, recipes: [dlmm], ...init }), /recipe 3\/0\/mode0\/E6/);
-  // The PHONES N3 init cell admits neither another action, another source count, nor a converter shape.
-  for (const packet of [{ ...init, action: "publish" }, { ...init, action: "fresh-creation" }, { ...init, action: "sample" }, { ...init, converterSourceCount: 1 },
+  // Coverage is per row: action, execution kind and role must be measured; exact shape is optional provenance.
+  for (const packet of [{ ...init, action: "fresh-creation" }, { ...init, action: "sample" }, { ...init, converterSourceCount: 1 },
     { ...init, executionKind: "classic" }] as const) {
     assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, capability, recipes: [cpmm, cpmm, cpmm], ...packet }), /no measured/);
   }
-  assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, capability, recipes: [cpmm, cpmm], ...init }), /no measured init cell/);
+  assert.equal(assertMimirAbi1RecipesCapable(capability, [cpmm, cpmm], init), null);
+  assert.equal(assertMimirAbi1RecipesCapable(capability, [cpmm, cpmm, cpmm, cpmm], init), null);
+  assert.equal(assertMimirAbi1RecipesCapable(capability, [cpmm, cpmm, cpmm, cpmm, cpmm], init), null);
+  for (const [recipes, s] of [[[], 0], [[cpmm, cpmm, cpmm, cpmm, cpmm, cpmm], 0], [[cpmm], 1], [Array(11).fill(cpmm), 6]] as const) {
+    assert.throws(() => assertMimirAbi1RecipesCapable(capability, recipes, { ...init, converterSourceCount: s }), /row domains/);
+  }
+  assert.throws(() => assertMimirAbi1RecipesCapable(capability, [cpmm, cpmm], { ...init, converterSourceCount: 0.5 }), /row domains/);
   const twin = { ...manifest.bank.cells[0]!, id: "phones-init-twin" };
   const ambiguous = { ...capability, cells: new Map([...capability.cells, [twin.id, twin]]),
     manifest: { ...manifest, recipes: [{ ...manifest.recipes[0]!, exactElfCells: { init: ["fused-phones-init", twin.id] } }] } };
   assert.throws(() => assertMimirAbi1Capable({ cluster: "devnet", programId: PROGRAM, capability: ambiguous, recipes: [cpmm, cpmm, cpmm], ...init }), /ambiguous init cell/);
+  assert.equal(assertMimirAbi1RecipesCapable(ambiguous, [cpmm, cpmm], init), null);
   const n2 = manifest.bank.cells[1]!;
   const sample = { ...n2, id: "synthetic-n2-sample", action: "sample" };
   const multi = { ...capability, cells: new Map([...capability.cells, [sample.id, sample]]), manifest: { ...manifest, recipes: [{ ...manifest.recipes[0]!,
@@ -147,31 +155,36 @@ await throwsCode(verify(manifest, { expectedManifestSha256: "0".repeat(64) }), /
   assert.equal(assertMimirAbi1RecipesCapable(multi, [cpmm, cpmm], { action: "sample", executionKind: "composite", converterSourceCount: 0 }), "synthetic-n2-sample");
   assert.equal(assertMimirAbi1RecipesCapable(multi, [cpmm, cpmm], { action: "publish", executionKind: "composite", converterSourceCount: 0 }), "synthetic-n2-publish");
   assert.equal(assertMimirAbi1RecipesCapable(capability, [cpmm, cpmm, cpmm], init), "fused-phones-init");
-  const n3 = { ...n2, id: "synthetic-n3-publish", sourceCount: 3, primarySourceCount: 3, recipeTupleKeys: [...n2.recipeTupleKeys, n2.recipe] };
-  const many = { ...capability, cells: new Map([...capability.cells, [n3.id, n3]]), manifest: { ...manifest, recipes: [{ ...manifest.recipes[0]!,
-    exactElfCells: { publish: ["synthetic-n2-publish", n3.id] } }] } };
-  assert.equal(assertMimirAbi1RecipesCapable(many, [cpmm, cpmm, cpmm], { ...init, action: "publish" }), n3.id);
-  assert.equal(assertMimirAbi1RecipesCapable(many, [cpmm, cpmm], { ...init, action: "publish" }), n2.id);
-  assert.throws(() => assertMimirAbi1RecipesCapable(many, [cpmm], { ...init, action: "publish" }), /composite N1S0 has no measured publish cell/);
-  assert.throws(() => assertMimirAbi1RecipesCapable(many, [cpmm, cpmm, cpmm], { ...init, action: "publish", converterSourceCount: 1 }), /N2S1 has no measured/);
-  // Component rows match as a multiset (canonical order is instance-dependent); converter rows match as a separate multiset.
+  const pub = { ...init, action: "publish" } as const;
+  assert.equal(assertMimirAbi1RecipesCapable(multi, [cpmm, cpmm, cpmm, cpmm], pub), null);
+  assert.equal(assertMimirAbi1RecipesCapable(multi, [cpmm], pub), null);
+  // Mixed families, repeated rows, permutations and a trailing converter admit from per-role evidence; exact multisets keep their ID.
   const [kc, kd] = [mimirRecipeTupleKey(cpmm), mimirRecipeTupleKey(dlmm)];
   const dlmmCap = { ...manifest.recipes[0]!, adapterType: dlmm.adapterType, adapterVersion: dlmm.adapterVersion, mode: dlmm.mode, temporalKind: dlmm.temporalKind,
     externalWidth: dlmm.externalWidth, bindingWidth: dlmm.bindingWidth, accountsBindingVersion: dlmm.accountsBindingVersion, bindingVariant: Number(kd.split(".v")[1]) };
-  const mixed = (cells: Record<string, unknown>[]) => ({ ...capability, cells: new Map(cells.map((c) => [c.id as string, c])),
+  const mixed = (cells: Record<string, unknown>[], dlmmPatch: Record<string, unknown> = {}) => ({ ...capability, cells: new Map(cells.map((c) => [c.id as string, c])),
     manifest: { ...manifest, recipes: [{ ...manifest.recipes[0]!, exactElfCells: { publish: cells.map((c) => c.id) } },
-      { ...dlmmCap, exactElfCells: { publish: cells.map((c) => c.id) } }] } }) as unknown as typeof capability;
+      { ...dlmmCap, exactElfCells: { publish: cells.map((c) => c.id) }, ...dlmmPatch }] } }) as unknown as typeof capability;
   const c3 = { ...n2, id: "mixed-n3", sourceCount: 3, primarySourceCount: 3, recipeTupleKeys: [kc, kd, kc] };
-  const pub = { ...init, action: "publish" } as const;
   for (const order of [[cpmm, cpmm, dlmm], [dlmm, cpmm, cpmm], [cpmm, dlmm, cpmm]]) assert.equal(assertMimirAbi1RecipesCapable(mixed([c3]), order, pub), "mixed-n3");
-  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([c3]), [cpmm, dlmm, dlmm], pub), /no measured publish/);
+  for (const order of [[cpmm, dlmm, dlmm], [dlmm, dlmm, dlmm, dlmm], [cpmm, dlmm, cpmm, dlmm, cpmm]]) assert.equal(assertMimirAbi1RecipesCapable(mixed([c3]), order, pub), null);
+  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([c3], { clusterEnabled: false }), [cpmm, dlmm], pub), /recipe 3\/0\/mode0\/E6 has no measured/);
+  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([c3], { exactElfCells: {} }), [cpmm, dlmm], pub), /no measured composite publish primary/);
   const conv = { ...c3, id: "mixed-n2s1", primarySourceCount: 2, converterSourceCount: 1, converter: true, recipeTupleKeys: [kc, kc, kd] };
   const s1 = { ...pub, converterSourceCount: 1 };
   assert.equal(assertMimirAbi1RecipesCapable(mixed([conv]), [cpmm, cpmm, dlmm], s1), "mixed-n2s1");
-  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([conv]), [cpmm, dlmm, cpmm], s1), /no measured publish/);
-  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([conv]), [dlmm, cpmm, cpmm], s1), /no measured publish/);
+  assert.equal(assertMimirAbi1RecipesCapable(mixed([conv]), [cpmm, cpmm, cpmm, cpmm, dlmm], s1), null);
+  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([conv]), [cpmm, dlmm, cpmm], s1), /no measured composite publish primary/);
+  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([conv]), [dlmm, cpmm, cpmm], s1), /no measured composite publish primary/);
+  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([conv]), [cpmm, cpmm, cpmm], s1), /no measured composite publish converter/);
+  // A classic primary never authorizes a composite converter, nor a composite primary a classic one.
+  const classicPrimary = { ...c3, id: "classic-dlmm", executionKind: "classic", recipeTupleKeys: [kd, kc, kc] };
+  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([c3, classicPrimary]), [cpmm, dlmm], s1), /no measured composite publish converter/);
+  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([c3]), [cpmm, dlmm], { ...pub, executionKind: "classic" }), /no measured classic publish primary/);
   assert.throws(() => assertMimirAbi1RecipesCapable(mixed([c3, { ...c3, id: "mixed-n3-twin", recipeTupleKeys: [kd, kc, kc] }]), [cpmm, dlmm, cpmm], pub),
     /ambiguous publish/);
+  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([{ ...c3, fixtureSha256: "x" }]), [cpmm, dlmm], pub), /no measured/);
+  assert.throws(() => assertMimirAbi1RecipesCapable(mixed([{ ...c3, cuAfter: null }]), [cpmm, dlmm], pub), /no measured/);
   assertMimirCapabilitySdkPackage(manifest, { version: manifest.sdkVersion, tarballSha256: manifest.sdkTarballSha256 });
   assert.throws(() => assertMimirCapabilitySdkPackage(manifest, { version: "0.0.0", tarballSha256: manifest.sdkTarballSha256 }), /SDK package/);
   assert.throws(() => assertMimirCapabilitySdkPackage(manifest, { version: manifest.sdkVersion, tarballSha256: "1".repeat(64) }), /SDK package/);
@@ -292,12 +305,12 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
     simulate: async () => { sims += 1; return { err: null, unitsConsumed: 82_258n }; } };
   const published = await prepareMimirStandalonePublication(args);
   assert.deepEqual([builds, sims, published.unitsConsumed], [1, 1, 82_258n]);
-  await throwsCode(prepareMimirStandalonePublication({ ...args, capability }), /classic N2S0 has no measured publish cell/);
+  await throwsCode(prepareMimirStandalonePublication({ ...args, capability }), /no measured classic publish primary cell/);
   await throwsCode(prepareMimirStandalonePublication({ ...args, buildRefreshGroup: async () => groupOf(classicUpdate) }), /exact recipes/);
   {
     const initOnly = { ...manifest, recipes: [{ ...manifest.recipes[0]!, exactElfCells: { init: ["fused-phones-init"] } }] };
     const initCapability = await verify(initOnly, { expectedManifestSha256: await mimirSortedJsonSha256(initOnly) });
-    await throwsCode(prepareMimirStandalonePublication({ ...args, capability: initCapability }), /no measured publish cell/);
+    await throwsCode(prepareMimirStandalonePublication({ ...args, capability: initCapability }), /no measured \w+ publish primary cell/);
   }
   assert.deepEqual(published.transaction.instructions.map((i: MimirBetaInstruction) => i.data[0]), [89, 87]);
   {
@@ -309,9 +322,13 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
     assert.deepEqual([builds, sims, mainPublished.unitsConsumed, mainPublished.transaction.instructions.map((i: MimirBetaInstruction) => i.data[0])], [1, 1, 82_258n, [89, 87]]);
     await throwsCode(prepareMimirStandalonePublication({ ...main, simulate: undefined }), /requires an exact-wire simulation/);
     await throwsCode(prepareMimirStandalonePublication({ ...main, simulate: async () => ({ err: undefined }) }), /SIMULATION_FAILED/);
+    for (const sim of [{ err: null }, { err: null, unitsConsumed: 0 }, { err: null, unitsConsumed: 1_400_001n }, { err: null, unitsConsumed: 1.5 },
+      { err: { InstructionError: [0, "x"] }, unitsConsumed: 5 }]) {
+      await throwsCode(prepareMimirStandalonePublication({ ...main, simulate: async () => sim }), /SIMULATION_FAILED|no valid compute units/);
+    }
     await throwsCode(prepareMimirStandalonePublication({ ...main, capability: undefined }), /capability/);
     await throwsCode(prepareMimirStandalonePublication({ ...main, capability: { ...capability, manifest: { ...capability.manifest, clusterGenesisHash: mainCapability.manifest.clusterGenesisHash } } }),
-      /classic N2S0 has no measured publish cell/);
+      /no measured classic publish primary cell/);
     await throwsCode(prepareMimirStandalonePublication({ ...main, recipes: [cpmm] }), /composite wire N2S0 differs from its row metadata/);
     await throwsCode(prepareMimirStandalonePublication({ ...main, converterSourceCount: 1 }), /composite wire N2S0 differs from its row metadata/);
     const oneRow = { updates: [], publish: { instructions: [tag87(mimirCompositeExecutionLayout([cpmm], []), [cpmm])], abi1: { recipes: [cpmm, cpmm], converterSourceCount: 0 } },
@@ -321,11 +338,11 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
     await throwsCode(prepareMimirStandalonePublication({ ...main, buildRefreshGroup: async () => unknownTag }), /tag 255 is not a validated tag-87\/89 producer/);
     await throwsCode(prepareMimirStandalonePublication({ ...main, cluster: "localnet", capability: undefined, buildRefreshGroup: async () => unknownTag }), /tag 255/);
     const sample = { instructions: [{ ...classicUpdate.instructions[0]!, data: tag89(1n) }], abi1: { recipes: [cpmm, cpmm], converterSourceCount: 0 } };
-    await throwsCode(prepareMimirStandalonePublication({ ...main, buildRefreshGroup: async () => groupOf(sample) }), /no measured sample cell/);
+    await throwsCode(prepareMimirStandalonePublication({ ...main, buildRefreshGroup: async () => groupOf(sample) }), /no measured classic sample primary cell/);
     const initOnly = { ...both, recipes: [{ ...both.recipes[0]!, exactElfCells: { init: both.recipes[0]!.exactElfCells.init! } }] };
     const initOnlyCapability = await verify(initOnly, { expectedManifestSha256: await mimirSortedJsonSha256(initOnly) });
     await throwsCode(prepareMimirStandalonePublication({ ...main, capability: { ...initOnlyCapability, manifest: { ...initOnlyCapability.manifest, clusterGenesisHash: mainCapability.manifest.clusterGenesisHash } } }),
-      /no measured publish cell/);
+      /no measured \w+ publish primary cell/);
     const foreign = { instructions: [{ ...classicUpdate.instructions[0]!, programAddress: key(999) }], abi1: { recipes: [cpmm, cpmm], converterSourceCount: 0 } };
     await throwsCode(prepareMimirStandalonePublication({ ...main, buildRefreshGroup: async () => groupOf(foreign) }), /another program/);
     const big = { instructions: Array.from({ length: 70 }, () => classicUpdate.instructions[0]!), abi1: { recipes: [cpmm, cpmm], converterSourceCount: 0 } };

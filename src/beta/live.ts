@@ -19,7 +19,7 @@ import { betaError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulatio
 import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress,
   mimirClassicExecutionLayout, mimirClassicRow, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./classicExecution.js";
 import { mimirFusedRecipeNeedsWarmup, mimirFusedRowExternals, type MimirFusedDescriptor } from "./compositeExecution.js";
-import { assertMimirAbi1Capable, mimirClassicCellSignature, preflightMimirConsumerAdmissionV1, verifyMimirCuEvidenceA2, type MimirAbi1Capability,
+import { assertMimirAbi1Capable, assertMimirStrictSimulation, mimirClassicCellSignature, preflightMimirConsumerAdmissionV1, verifyMimirCuEvidenceA2, type MimirAbi1Capability,
   type MimirConsumerAdmissionInputsV1 } from "./abi1Release.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan,
   decodeMimirBetaLiveRing, decodeMimirBetaLiveSource } from "./liveAbi.js";
@@ -656,6 +656,7 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
   const rows = converter ? new Map([...loaded.rows, ...converter.rows]) : loaded.rows;
   const simulation = await simulateExact(dependencies.rpc, transaction.serializedTransaction, contextSlot, program, commitment)
     .catch((error: unknown) => proveMimirBetaPreparationDrift(dependencies.rpc, rows, contextSlot, program, commitment, error, [instruction]));
+  if (dependencies.deployment.cluster === "mainnet-beta") assertMimirStrictSimulation(transaction, { err: null, unitsConsumed: simulation.unitsConsumed });
   const evidenceHash = await domainHash("MIMIR_BETA_CLASSIC_REFRESH_V1\0", canonicalJson({ contextSlot,
     poolEvidence: [...loaded.pools, ...converter?.pools ?? []].map((pool) => pool.evidenceHash), mode: args.mode, planHash: hex(loaded.plan.planHash),
     messageHash: transaction.messageHash } as never));
@@ -850,8 +851,10 @@ export async function prepareMimirClassicExecutionAttach(dependencies: MimirBeta
   const blockhash = parseBlockhash(await dependencies.rpc.getLatestBlockhash({ commitment }).send());
   const transaction = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: blockhash.blockhash,
     lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions: built.instructions });
+  const simulation = await simulateExact(dependencies.rpc, transaction.serializedTransaction, read.slot, program, commitment);
+  if (dependencies.deployment.cluster === "mainnet-beta") assertMimirStrictSimulation(transaction, { err: null, unitsConsumed: simulation.unitsConsumed });
   const { recipes: _recipes, ...rest } = built;
-  return Object.freeze({ schema: "mimir-beta-prepared-classic-attach" as const, version: 1 as const, ...rest, transaction, consumerAdmission });
+  return Object.freeze({ schema: "mimir-beta-prepared-classic-attach" as const, version: 1 as const, ...rest, transaction, simulation, consumerAdmission });
 }
 
 const mimirClassicAttachObservations = (loaded: Pick<LoadedLiveFeed, "adapterAccounts">, recipes: readonly (MimirClassicCpmmRecipe | null)[]) =>

@@ -75,11 +75,11 @@ for (const s of [1, 5]) {
   assert.doesNotThrow(gate({ action: "publish" }));
   assert.throws(gate({ capability: undefined }), /no verified capability/, "absent");
   assert.throws(gate({ programId: key(99) }), /no verified capability/, "wrong program");
-  assert.throws(gate({ action: "init" }), /no measured init cell/, "wrong action");
-  assert.throws(gate({ converterSourceCount: 0 }), /no measured/, "wrong shape: converter flag");
-  assert.throws(gate({ action: "sample" }), /no measured sample cell/, "sample is its own action");
+  assert.throws(gate({ action: "init" }), /no measured classic init primary cell/, "wrong action");
+  assert.throws(gate({ converterSourceCount: 0 }), /no measured|row domains/, "wrong shape: converter flag");
+  assert.throws(gate({ action: "sample" }), /no measured classic sample primary cell/, "sample is its own action");
   assert.throws(gate({ executionKind: "composite" }), /no measured/, "wrong kind");
-  assert.throws(gate({ recipes: recipes.slice(0, w - 1) }), /no measured/, "wrong shape: row set");
+  assert.throws(gate({ recipes: recipes.slice(0, w - 1) }), /no measured|row domains/, "wrong shape: row set");
   assert.doesNotThrow(gate({ cluster: "localnet", capability: undefined }), "localnet");
 }
 // R12 mixed converter: CLMM v0 native E8 + DLMM v0 native E7/E9 seal admitted, and recurring refresh slices each row to its sealed width.

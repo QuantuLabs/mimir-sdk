@@ -350,6 +350,13 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
       rpc: liveRpc, discovery, ...deps } as never, { payer: addr(172), pools: [stalePool], mode: sampledFamilyMode, declaredMaxSnapshotAge: 10 });
     await assert.rejects(devnet({}), /no verified capability/);
     assert.equal((await devnet({ abi1Capability })).mode, sampledFamilyMode, "classic refresh defaults to the client's verified capability");
+    const mainnet = (units: unknown) => prepareMimirBetaClassicRefresh({ deployment: { cluster: "mainnet-beta", mimirProgramId: programAddress,
+      agentRegistryProgramId: addr(181), mplCoreProgramId: addr(182), systemProgramId: "11111111111111111111111111111111" as Address,
+      physicalCollection: addr(183), collectionPointer: "c1:bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", tokenProgramId: addr(184) },
+      rpc: { ...liveRpc, simulateTransaction: () => pending({ context: { slot: 200 }, value: { err: null, logs: [], unitsConsumed: units } }) }, discovery, abi1Capability } as never,
+      { payer: addr(172), pools: [stalePool], mode: sampledFamilyMode, declaredMaxSnapshotAge: 10 });
+    assert.equal((await mainnet(1)).simulation.unitsConsumed, 1n);
+    for (const units of [undefined, 0, 1_400_001]) await assert.rejects(mainnet(units), /no valid compute units/, "mainnet refresh needs strict simulation CU");
   }
   for (const [mutate, reason] of [[(d: Uint8Array) => { d[123] = 0; }, "ClassicExecutionNotReady"], [(d: Uint8Array) => { d[80] ^= 1; }, "definition digest"]] as const) {
     const bad = Uint8Array.from(sealedExecution); mutate(bad); add(execution, programAddress, false, bad);

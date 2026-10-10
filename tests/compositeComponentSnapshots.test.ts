@@ -151,7 +151,7 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
         accountsBindingVersion: amm.accountsBindingVersion, bindingVariant: mimirFusedRecipeBindingVariant(amm), clusterEnabled: true,
         exactElfCells: { [action]: ["c"] } }] } } as never });
   };
-  await assert.rejects(capable("publish")(target), /no measured sample cell/, "a publish-only cell never authorizes a sample");
+  await assert.rejects(capable("publish")(target), /no measured composite sample primary cell/, "a publish-only cell never authorizes a sample");
   assert.ok(mimirRefreshWarmingRecovery(await capable("sample")(target).then(() => null, (e: unknown) => e)), "a sample cell authorizes the warming path");
   accounts.set(pda("composite_snapshot", id(77)).toBase58(), csp);
   const existing = mimirRefreshWarmingRecovery(await builder(target).then(() => null, (e: unknown) => e))!.refreshOnlyInstructions[0]!;
