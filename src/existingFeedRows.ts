@@ -111,8 +111,8 @@ function clockContextOf(clock: AccountInfo<Buffer> | null, contextSlot: number):
 }
 
 async function clockContext(connection: Connection, commitment: "confirmed" | "finalized"): Promise<string> {
-  const response = await connection.getAccountInfoAndContext(SYSVAR_CLOCK_ID, { commitment });
-  return clockContextOf(response.value, response.context.slot);
+  const response = await getMultipleAccountsInfoAndContextChunked(connection, [SYSVAR_CLOCK_ID], { commitment });
+  return clockContextOf(response.value[0]!, response.context.slot);
 }
 
 export function exactExistingPoolDiscovery(discovered: readonly Awaited<ReturnType<typeof discoverExactExistingPool>>[]): MimirBetaPoolDiscovery {

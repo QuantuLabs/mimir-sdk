@@ -156,6 +156,7 @@ export interface MimirBetaResumeInput {
   readonly preserveDraftPoolEvidence?: boolean;
   readonly allowCollateralFunding?: boolean;
   readonly estimateFundingCosts?: boolean;
+  readonly fullCollateralPurchase?: boolean;
 }
 
 export interface MimirBetaClassicPolicy {
@@ -332,6 +333,12 @@ function validateCommonInput(args: PrepareSimpleFeedArgs | PrepareCompositeFeedA
   }
   if (args.estimateFundingCosts && !args.allowCollateralFunding) {
     betaError("INVALID_ARGUMENT", "estimateFundingCosts requires allowCollateralFunding=true");
+  }
+  if (args.fullCollateralPurchase !== undefined && typeof args.fullCollateralPurchase !== "boolean") {
+    betaError("INVALID_ARGUMENT", "fullCollateralPurchase must be boolean");
+  }
+  if (args.fullCollateralPurchase && !args.allowCollateralFunding) {
+    betaError("INVALID_ARGUMENT", "fullCollateralPurchase requires allowCollateralFunding=true");
   }
   if (!args.authority || !args.identity.asset || typeof args.identity.agentUri !== "string" ||
     !args.creatorCollateralTokenAccount) {
@@ -583,6 +590,7 @@ function throwCollateralFundingRequired(args: {
   readonly resolvedVariant?: number;
   readonly feedId?: Address;
   readonly selectedPools?: readonly MimirBetaEligiblePool[];
+  readonly fullPurchase?: boolean;
 }): never {
   if (args.requiredAmountRaw < 0n || args.requiredAmountRaw > U64_MAX) {
     betaError("INVALID_ARGUMENT", "remaining activation tariffs overflow u64");
@@ -592,7 +600,8 @@ function throwCollateralFundingRequired(args: {
     betaError("CREATION_CONTEXT_REQUIRED", "authenticated collateral mint differs from admin config", mint.address);
   }
   const balanceRaw = args.context.collateralAccount?.amount ?? 0n;
-  const shortfallRaw = args.requiredAmountRaw > balanceRaw ? args.requiredAmountRaw - balanceRaw : 0n;
+  const shortfallRaw = args.fullPurchase ? args.requiredAmountRaw
+    : args.requiredAmountRaw > balanceRaw ? args.requiredAmountRaw - balanceRaw : 0n;
   throw new MimirBetaCollateralRequiredError({
     authority: args.authority,
     mint: mint.address,
@@ -1819,7 +1828,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   if (args.allowCollateralFunding && !oneCharFunding) {
     const requiredAmountRaw = activationRemaining
       ? computeMimirBetaTickerTariff(context.admin.collateralAmountRaw, args.ticker) : 0n;
-    if ((context.collateralAccount?.amount ?? 0n) < requiredAmountRaw) {
+    const fullPurchase = args.fullCollateralPurchase === true && requiredAmountRaw > 0n;
+    if (fullPurchase || (context.collateralAccount?.amount ?? 0n) < requiredAmountRaw) {
       const fundingCosts = args.estimateFundingCosts && requiredAmountRaw > 0n
         ? await estimateFundingCosts({ dependencies, authority: args.authority, minContextSlot: context.slot,
           steps: steps.slice(step.ordinal).map(selectClassicStep),
@@ -1828,7 +1838,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
         : undefined;
       throwCollateralFundingRequired({ context, authority: args.authority, tokenAccount: args.creatorCollateralTokenAccount,
         draftHash: draft.draftHash, requiredAmountRaw, ...(fundingCosts ? { fundingCosts } : {}),
-        resolvedVariant: variant, feedId, selectedPools: draftPools });
+        resolvedVariant: variant, feedId, selectedPools: draftPools, ...(fullPurchase ? { fullPurchase } : {}) });
     }
   }
   const next = await prepareReview({ dependencies, contextSlot: context.slot, draftHash: draft.draftHash, plan, step, instructions, specs,
@@ -2441,7 +2451,8 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   const rentSpecs = assemblies.flatMap(({ assembly }) => assembly.transientAddresses.length ? assembly.proposalSpecs : []);
   const identities = [args.identity, ...assemblies.map(({ assembly }) => assembly.identity)];
   const activationContextSlot = [context.slot, payoutRead?.slot ?? 0n].reduce((latest, slot) => slot > latest ? slot : latest, 0n);
-  if (args.allowCollateralFunding && (context.collateralAccount?.amount ?? 0n) < collateralRequired) {
+  const fullPurchase = args.fullCollateralPurchase === true && collateralRequired > 0n;
+  if (args.allowCollateralFunding && (fullPurchase || (context.collateralAccount?.amount ?? 0n) < collateralRequired)) {
     const fundingCosts = args.estimateFundingCosts && collateralRequired > 0n
       ? await estimateFundingCosts({ dependencies, authority: args.authority, minContextSlot: activationContextSlot,
         steps: stagedExecution ? [{ instructions: activationInstructions, specs, rentSpecs, identities }, { instructions: initializer, specs: initSpecs },
@@ -2456,7 +2467,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
       : undefined;
     throwCollateralFundingRequired({ context, authority: args.authority, tokenAccount: args.creatorCollateralTokenAccount,
       draftHash: draft.draftHash, requiredAmountRaw: collateralRequired, ...(fundingCosts ? { fundingCosts } : {}),
-      ...(selectedPools ? { selectedPools } : {}) });
+      ...(selectedPools ? { selectedPools } : {}), ...(fullPurchase ? { fullPurchase } : {}) });
   }
   if (!args.allowCollateralFunding && (context.collateralAccount?.amount ?? 0n) < collateralRequired) {
     betaError("SIMULATION_FAILED", "creator balance cannot cover activation burns for all remaining feeds", args.creatorCollateralTokenAccount);

@@ -196,7 +196,7 @@ assert.equal(await findFreeMimirBetaFeedVariant({ rpc: realRpc, ...pair, allowV0
   const regress = { getMultipleAccounts: (a: readonly Address[]) => ({ send: async () => ({ context: { slot: a.length === 100 ? 30n : 29n }, value: a.map(() => null) }) }) } as never;
   await assert.rejects(readMimirBetaAccountCohort(regress, addrs(105), "finalized"), (e: any) => e.code === "RPC_CONTEXT_MISMATCH");
   // Generic web3 helpers: identity/order, coherent slot, short chunk.
-  const keys = Array.from({ length: 205 }, (_, i) => ({ i }) as never as PublicKey);
+  const keys = Array.from({ length: 205 }, (_, i) => ({ i, toBase58: () => b58(new Uint8Array(32).fill(i)) }) as never as PublicKey);
   const web3Calls: number[] = [];
   const conn = (slotOf: (first: number) => number, short = false) => ({
     getMultipleAccountsInfo: async (k: any[]) => { web3Calls.push(k.length); return (short && k.length === 5 ? k.slice(1) : k).map((x) => ({ id: x.i })); },

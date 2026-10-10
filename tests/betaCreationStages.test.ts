@@ -555,6 +555,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     preserveDraftPoolEvidence?: boolean;
     allowCollateralFunding?: boolean;
     estimateFundingCosts?: boolean;
+    fullCollateralPurchase?: boolean;
     abi1Capability?: import("../src/beta/abi1Release.js").MimirAbi1Capability;
     collateralAccountMissing?: boolean;
     collateralAccountAddress?: Address;
@@ -1210,7 +1211,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       receipts: resume.receipts, observations: resume.observations,
       preserveDraftPoolEvidence: resume.preserveDraftPoolEvidence,
       creatorCollateralTokenAccount: collateralTokenAccount, allowCollateralFunding: resume.allowCollateralFunding,
-      estimateFundingCosts: resume.estimateFundingCosts });
+      estimateFundingCosts: resume.estimateFundingCosts,
+      ...(resume.fullCollateralPurchase !== undefined ? { fullCollateralPurchase: resume.fullCollateralPurchase } : {}) });
   }
   const components: MimirBetaCompositeComponentInput[] = [];
   let solConversionSourceConfig = resume.solConversionSourceConfig;
@@ -1494,6 +1496,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     receipts: resume.receipts, observations: resume.observations,
     preserveDraftPoolEvidence: resume.preserveDraftPoolEvidence,
     allowCollateralFunding: resume.allowCollateralFunding, estimateFundingCosts: resume.estimateFundingCosts,
+    ...(resume.fullCollateralPurchase !== undefined ? { fullCollateralPurchase: resume.fullCollateralPurchase } : {}),
     ...(resume.stagedExecution ? { stagedExecution: true } : {}) };
   for (const receipt of resume.receipts ?? []) {
     if (receipt.stepId !== "composite:init") continue;
@@ -1848,6 +1851,13 @@ assert.deepEqual(lowCollateralCalls, { blockhash: 0, simulation: 0 });
 await assert.rejects(async () => creationFixture(1, [creator], "classic", addr(9), {
   estimateFundingCosts: true,
 }), code("INVALID_ARGUMENT"), "cost estimation requires explicit SOL-only funding opt-in");
+await assert.rejects(async () => creationFixture(1, [creator], "classic", addr(9), {
+  fullCollateralPurchase: true,
+}), code("INVALID_ARGUMENT"), "full purchase requires explicit SOL-only funding opt-in");
+const unchangedFull = await creationFixture(1, [creator], "classic", addr(9), { allowCollateralFunding: true,
+  fullCollateralPurchase: false });
+assert.deepEqual(unchangedFull.next!.review.instructions,
+  (await creationFixture(1, [creator], "classic", addr(9), { allowCollateralFunding: true })).next!.review.instructions);
 await assert.rejects(async () => creationFixture(1, [creator], "classic", addr(9), { ticker: "q" }),
   code("ONE_CHAR_ALLOWANCE_REQUIRED"), "absent allowance PDA is a zero count");
 await assert.rejects(async () => creationFixture(1, [creator], "classic", addr(9), { ticker: "Q", oneCharAllowanceRemaining: 0n,
@@ -1882,6 +1892,19 @@ async function identityProbePoststate(assets: readonly Address[], payerBalance =
     accounts.set(agent, { owner: addr(11), executable: false, lamports: 6_096_960n, data: new Uint8Array(748) });
   }
   return accounts;
+}
+for (const kind of ["classic", "composite"] as const) {
+  for (const collateralBalanceRaw of [classicCollateralTariff * 1000n, classicCollateralTariff / 2n]) {
+    const full = await creationFixture(1, [creator], kind, addr(9), {
+      ...(kind === "composite" ? { componentCount: 2 } : {}), simulationAccountOverrides: await identityProbePoststate([asset]),
+      allowCollateralFunding: true, estimateFundingCosts: true, fullCollateralPurchase: true, collateralBalanceRaw,
+      fundingPayerLamports: 30_000_000n,
+    }).catch((error: unknown) => error);
+    assert.ok(full instanceof MimirBetaCollateralRequiredError, `${kind} ${String(full)}`);
+    assert.equal(full.balanceRaw, collateralBalanceRaw);
+    assert.equal(full.shortfallRaw, full.requiredAmountRaw);
+    assert.ok(full.requiredAmountRaw > 0n && full.fundingCosts!.totalLamports > 0n);
+  }
 }
 const onePoolCostCapture = { rentReads: 0, feeMessages: [] as string[] };
 const onePoolCostOverrides = await identityProbePoststate([asset]);

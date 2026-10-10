@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-onetx.28
+
+- Creation accepts `fullCollateralPurchase` (requires `allowCollateralFunding`): when collateral is due, it throws
+  `COLLATERAL_REQUIRED` regardless of wallet balance with `shortfallRaw = requiredAmountRaw`, for classic and composite creation.
+- Chunked and kit coherent cohorts that include the Clock sysvar verify it is authentic and retry the whole cohort until the Clock
+  slot equals the RPC context slot.
+
 ## 0.4.0-onetx.27
 
 - Claim receipts accept an optional `walletSignedTransaction`: a fee-only wallet rewrite verified by the shared TxV1 verifier is

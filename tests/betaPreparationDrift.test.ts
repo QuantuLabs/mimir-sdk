@@ -222,13 +222,15 @@ console.log("beta preparation drift tests passed");
 
 {
   const programData = "DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU" as Address, clock = "SysvarC1ock11111111111111111111111111111111" as Address;
-  const cohort = (slotFor: (header: boolean, floor: bigint | undefined) => bigint) => {
+  const cohort = (slotFor: (header: boolean, floor: bigint | undefined) => bigint, clockLag = 0n) => {
     const calls: [boolean, bigint | undefined][] = [];
     const rpc = { getMultipleAccounts: (addresses: readonly Address[], config: Record<string, unknown>) => ({ send: async () => {
       const header = Boolean(config.dataSlice), floor = config.minContextSlot as bigint | undefined;
       calls.push([header, floor]);
-      return { context: { slot: slotFor(header, floor) }, value: addresses.map(() => ({ owner: clock, executable: false, lamports: 1n,
-        data: [base64(new Uint8Array(header ? 45 : 40)), "base64"] })) };
+      const slot = slotFor(header, floor), data = new Uint8Array(header ? 45 : 40);
+      if (!header) new DataView(data.buffer).setBigUint64(0, slot - clockLag, true);
+      return { context: { slot }, value: addresses.map(() => ({ owner: "Sysvar1111111111111111111111111111111111111", executable: false, lamports: 1n,
+        data: [base64(data), "base64"] })) };
     } }) };
     return { calls, read: readMimirBetaAccountCohort(rpc as never, [programData, clock], "confirmed", 5n) };
   };
@@ -240,4 +242,7 @@ console.log("beta preparation drift tests passed");
   const diverging = cohort((header, floor) => (floor ?? 0n) + (header ? 1n : 0n));
   await assert.rejects(diverging.read, (error) => (error as { code?: string }).code === "RPC_CONTEXT_MISMATCH");
   assert.equal(diverging.calls.length, 8);
+  const staleClock = cohort(() => 11n, 1n);
+  await assert.rejects(staleClock.read, (error) => (error as { code?: string }).code === "RPC_CONTEXT_MISMATCH");
+  assert.equal(staleClock.calls.length, 8);
 }

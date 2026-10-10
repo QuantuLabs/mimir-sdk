@@ -17,14 +17,14 @@ export function requireChunkLength<T>(value: unknown, chunk: readonly unknown[])
 
 /** Reads every chunk concurrently at a shared floor; accepts only a cohort where all chunks report one slot. */
 export async function readCoherentChunks<K, V>(keys: readonly K[], minContextSlot: bigint | undefined,
-  read: (chunk: K[], minContextSlot: bigint | undefined) => Promise<{ slot: bigint; value: unknown }>): Promise<{ slot: bigint; value: V[] }> {
+  read: (chunk: K[], minContextSlot: bigint | undefined) => Promise<{ slot: bigint; value: unknown; coherent?: boolean }>): Promise<{ slot: bigint; value: V[] }> {
   const result = await readCoherentPartitions<K, V>([keys], minContextSlot, (chunk, floor) => read(chunk, floor));
   return { slot: result.slot, value: result.value[0]! };
 }
 
 /** Reads every chunk of every non-empty partition concurrently at a shared floor; accepts only one exact slot across all of them. */
 export async function readCoherentPartitions<K, V>(partitions: readonly (readonly K[])[], minContextSlot: bigint | undefined,
-  read: (chunk: K[], minContextSlot: bigint | undefined, partition: number) => Promise<{ slot: bigint; value: unknown }>): Promise<{ slot: bigint; value: V[][] }> {
+  read: (chunk: K[], minContextSlot: bigint | undefined, partition: number) => Promise<{ slot: bigint; value: unknown; coherent?: boolean }>): Promise<{ slot: bigint; value: V[][] }> {
   const active = partitions.map((keys, index) => ({ keys, index })).filter(({ keys }) => keys.length > 0);
   const plan = (active.length ? active : partitions.slice(0, 1).map((keys) => ({ keys, index: 0 })))
     .flatMap(({ keys, index }) => chunkAddresses(keys).map((chunk) => ({ chunk, index })));
@@ -37,7 +37,7 @@ export async function readCoherentPartitions<K, V>(partitions: readonly (readonl
       requireChunkLength(response.value, plan[index]!.chunk);
       if (response.slot > max) max = response.slot;
     }
-    if (responses.every((response) => response.slot === max)) {
+    if (responses.every((response) => response.slot === max && response.coherent !== false)) {
       const value: V[][] = partitions.map(() => []);
       responses.forEach((response, index) => value[plan[index]!.index]!.push(...(response.value as V[])));
       return { slot: max, value };
@@ -58,12 +58,27 @@ export async function getMultipleAccountsInfoChunked<A = AccountInfo<Buffer>, C 
 
 export async function getMultipleAccountsInfoAndContextChunked(connection: Pick<Connection, "getMultipleAccountsInfoAndContext">,
   keys: readonly PublicKey[], config: GetMultipleAccountsConfig): Promise<{ context: { slot: number }; value: (AccountInfo<Buffer> | null)[] }> {
-  if (keys.length <= MAX_MULTIPLE_ACCOUNTS) return connection.getMultipleAccountsInfoAndContext([...keys], config);
+  const clockAddress = "SysvarC1ock11111111111111111111111111111111";
+  if (keys.length <= MAX_MULTIPLE_ACCOUNTS && !keys.some((key) => key.toBase58() === clockAddress)) {
+    return connection.getMultipleAccountsInfoAndContext([...keys], config);
+  }
   const result = await readCoherentChunks<PublicKey, AccountInfo<Buffer> | null>(keys,
     config.minContextSlot === undefined ? undefined : BigInt(config.minContextSlot), async (chunk, floor) => {
       const response = await connection.getMultipleAccountsInfoAndContext(chunk,
         { ...config, ...(floor === undefined ? {} : { minContextSlot: Number(floor) }) });
-      return { slot: BigInt(response.context.slot), value: response.value };
+      requireChunkLength(response.value, chunk);
+      const index = chunk.findIndex((key) => key.toBase58() === clockAddress);
+      let coherent = true;
+      if (index !== -1) {
+        const clock = response.value[index];
+        if (!clock || clock.executable || clock.owner.toBase58() !== "Sysvar1111111111111111111111111111111111111" || clock.data.length !== 40 ||
+            clock.data.readBigInt64LE(32) < 0n) {
+          betaError("RPC_CONTEXT_MISMATCH", "cohort Clock is not authentic", clockAddress);
+        }
+        // Retry the entire cohort, including Clock; never relabel bytes with another call's context.
+        coherent = clock.data.readBigUInt64LE(0) === BigInt(response.context.slot);
+      }
+      return { slot: BigInt(response.context.slot), value: response.value, coherent };
     });
   return { context: { slot: Number(result.slot) }, value: result.value };
 }

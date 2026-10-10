@@ -315,16 +315,26 @@ export const MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA: ReadonlySet<Address> = new Set
   "3KvTa2fYhMxMZNfHho5oX34yLQLwRauoU2JScBkugvXF",
 ] as Address[]);
 
+const CLOCK_ADDRESS = "SysvarC1ock11111111111111111111111111111111" as Address;
+
 export async function readMimirBetaAccountCohort(rpc: MimirBetaFinalizedRpc, addresses: readonly Address[],
   commitment: "confirmed" | "finalized", minContextSlot?: bigint): Promise<MimirBetaContext<readonly (MimirBetaAccount | null)[]>> {
   if (new Set(addresses).size !== addresses.length) betaError("INVALID_ARGUMENT", "duplicate coherent-read address");
   const headers = addresses.filter((entry) => MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry));
   const full = addresses.filter((entry) => !MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry));
-  const read = await readCoherentPartitions<Address, unknown>([full, headers], minContextSlot, async (chunk, floor, partition) =>
-    contextRecord(await rpc.getMultipleAccounts(chunk, {
+  const read = await readCoherentPartitions<Address, unknown>([full, headers], minContextSlot, async (chunk, floor, partition) => {
+    const response = contextRecord(await rpc.getMultipleAccounts(chunk, {
       commitment, encoding: "base64", ...(floor === undefined ? {} : { minContextSlot: floor }),
       ...(partition === 1 ? { dataSlice: { offset: 0, length: 45 } } : {}),
-    }).send()));
+    }).send());
+    const index = partition === 0 ? chunk.indexOf(CLOCK_ADDRESS) : -1;
+    if (index === -1 || !Array.isArray(response.value)) return response;
+    const clock = decodeMimirBetaRpcAccount(CLOCK_ADDRESS, response.value[index]);
+    const view = clock ? new DataView(clock.data.buffer, clock.data.byteOffset, clock.data.byteLength) : null;
+    if (!clock || !view || clock.executable || clock.owner !== "Sysvar1111111111111111111111111111111111111" || clock.data.length !== 40 ||
+      view.getBigInt64(32, true) < 0n) betaError("RPC_CONTEXT_MISMATCH", "cohort Clock is not authentic", CLOCK_ADDRESS);
+    return { ...response, coherent: view.getBigUint64(0, true) === response.slot };
+  });
   const byAddress = new Map<Address, MimirBetaAccount | null>([
     ...full.map((entry, index) => [entry, decodeMimirBetaRpcAccount(entry, read.value[0]![index])] as const),
     ...headers.map((entry, index) => [entry, decodeMimirBetaRpcAccount(entry, read.value[1]![index])] as const)]);
