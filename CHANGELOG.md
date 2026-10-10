@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.26
+
+- New feeds seal every source with liquidity floor 1; cohorts without a current-point source seal depth floor max(1, creation depth / 2), so refresh tolerates capacity declines down to half of creation depth.
+- Current-point cohorts keep their previous depth floors; sampled/point budgets unchanged. Existing sealed configs are still enforced exactly.
+
 ## 0.4.0-onetx.25
 
 - Explicit or sealed DAMM interval recipes (OnlyB v1, reserve v3) must match the temporal policy selected from the authenticated
