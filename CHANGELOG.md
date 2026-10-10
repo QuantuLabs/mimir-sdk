@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-onetx.27
+
+- Claim receipts accept an optional `walletSignedTransaction`: a fee-only wallet rewrite verified by the shared TxV1 verifier is
+  recorded as the actual message/hash, while the review, its messageHash and reviewHash stay bound to the original prepared message.
+- Claim authentication and reconciliation reconstruct the reviewed message from the wallet bytes, check the tag-63 semantics on it,
+  verify the owner signature over the actual bytes and reconcile balances over the actual account vector. V1 receipts stay exact.
+
 ## 0.4.0-onetx.26
 
 - New feeds seal every source with liquidity floor 1; cohorts without a current-point source seal depth floor max(1, creation depth / 2), so refresh tolerates capacity declines down to half of creation depth.
