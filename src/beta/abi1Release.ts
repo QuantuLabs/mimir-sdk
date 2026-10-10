@@ -2,7 +2,7 @@ import type { Address } from "@solana/kit";
 import { base64, bytesAddress, hex, sha256, utf8 } from "./bytes.js";
 import { MIMIR_COMPOSITE_EXECUTION, MIMIR_FUSED_COMPOSITE_TAG, mimirFusedRecipeBindingVariant, MIMIR_INIT_FUSED_COMPOSITE_TAG, MIMIR_REMOVED_COMPOSITE_TAGS, encodeMimirFusedRefreshData,
   type MimirFusedRecipe } from "./compositeExecution.js";
-import { MIMIR_DELETED_CLASSIC_TAGS, MIMIR_FUSED_CLASSIC_TAG, MIMIR_INIT_FUSED_CLASSIC_TAG, decodeMimirFusedClassicData } from "./classicExecution.js";
+import { MIMIR_DELETED_CLASSIC_TAGS, MIMIR_FUSED_CLASSIC_TAG, assertMimirClassicConverterAdmitted, MIMIR_INIT_FUSED_CLASSIC_TAG, decodeMimirFusedClassicData } from "./classicExecution.js";
 import { MimirBetaError, betaError } from "./errors.js";
 import type { MimirRefreshGroup, MimirRefreshTarget } from "./refreshPlanner.js";
 import type { MimirBetaUnsignedTransaction } from "./review.js";
@@ -124,6 +124,11 @@ export async function verifyMimirAbi1Capability(args: Readonly<{
       c.primarySourceCount < 1 || !Number.isSafeInteger(c.converterSourceCount) || c.converterSourceCount < 0 ||
       c.sourceCount !== c.primarySourceCount + c.converterSourceCount || c.converter !== c.converterSourceCount > 0 ||
       !Array.isArray(c.recipeTupleKeys) || c.recipeTupleKeys.length !== c.sourceCount || !c.recipeTupleKeys.includes(c.recipe))) mismatch("cell shape");
+  if (m.recipes.some((x) => Object.values(x.exactElfCells).some((ids) => ids.some((id) => {
+    const c = m.bank.cells.find((cell) => cell.id === id)!;
+    return !measuredFor(c, c as unknown as MimirCapabilityPacketV1) || c.primarySourceCount > MIMIR_ABI1_PRIMARY_ROWS.max || c.converterSourceCount > MIMIR_ABI1_CONVERTER_ROWS.max ||
+      !c.recipeTupleKeys.includes(`${x.adapterType}.${x.adapterVersion}.m${x.mode}.k${x.temporalKind}.E${x.externalWidth}.K${x.bindingWidth}.b${x.accountsBindingVersion}.v${x.bindingVariant}`);
+  })))) mismatch("referenced cell evidence");
   if (args.consumerContractSha256 !== undefined && !m.consumerBudgets.some((b) => b.sha256 === args.consumerContractSha256)) mismatch("consumer budget contract hash");
   const capability = { manifest: m, manifestSha256, cells: new Map(m.bank.cells.map((c) => [c.id, c])) };
   if (args.recipes?.length) assertMimirAbi1RecipesCapable(capability, args.recipes, args.packet ?? { action: "publish", executionKind: "composite", converterSourceCount: 0 });
@@ -153,6 +158,8 @@ export function assertMimirAbi1RecipesCapable(capability: MimirAbi1Capability, r
   const s = packet.converterSourceCount; const n = recipes.length - s;
   if (!Number.isSafeInteger(s) || s < MIMIR_ABI1_CONVERTER_ROWS.min || s > MIMIR_ABI1_CONVERTER_ROWS.max ||
       n < MIMIR_ABI1_PRIMARY_ROWS.min || n > MIMIR_ABI1_PRIMARY_ROWS.max) mismatch(`${packet.executionKind} N${n}S${s} is outside the program row domains`);
+  assertMimirAbi1ReleaseRecipeScope(capability, recipes);
+  assertMimirClassicConverterAdmitted(recipes.slice(n));
   const lists: (readonly string[])[] = [];
   recipes.forEach((r, row) => {
     const variant = mimirFusedRecipeBindingVariant(r);
@@ -185,6 +192,7 @@ export function assertMimirAbi1RecipesCapable(capability: MimirAbi1Capability, r
 export function assertMimirAbi1ReleaseRecipeScope(capability: MimirAbi1Capability | undefined, recipes: readonly MimirFusedRecipe[]): void {
   if (!capability) betaError("RELEASE_SCOPE_UNSUPPORTED", "no pinned release capability manifest for the release recipe scope");
   for (const r of recipes) {
+    if (r.mode === 4) betaError("RELEASE_SCOPE_UNSUPPORTED", `recipe ${mimirRecipeTupleKey(r)} is a sampled mode-4 arm outside the release recipe scope`);
     const variant = mimirFusedRecipeBindingVariant(r);
     if (!capability!.manifest.recipes.some((x) => x.clusterEnabled && x.adapterType === r.adapterType && x.adapterVersion === r.adapterVersion && x.mode === r.mode &&
       x.temporalKind === r.temporalKind && x.externalWidth === r.externalWidth && x.bindingWidth === r.bindingWidth &&

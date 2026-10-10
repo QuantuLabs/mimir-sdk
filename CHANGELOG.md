@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0-onetx.30
+
+- `assertMimirAbi1RecipesCapable` enforces the release recipe scope itself: every row must be cluster-enabled, sampled mode-4 arms
+  refuse with `RELEASE_SCOPE_UNSUPPORTED`, and converter rows must be the scalar converter math's native DLMM/CLMM v0 tuples
+  (`CLASSIC_CONVERTER_UNSUPPORTED`).
+- Manifest verification validates every referenced cell (measured status, hashes, `0 < cuAfter <= limit`, N/S domain, tuple
+  membership) even when no recipe is requested.
+- Mainnet `runMimirBetaRefreshEvidenceCohort` and `prepareMimirBetaCompositeRevenueClaim` require `assertMimirStrictSimulation`
+  before returning a transaction.
+- Classic current-point creation that falls back to a staged ready stage refuses an oversized ready packet with the typed
+  `classic:ready` refusal before any `COLLATERAL_REQUIRED` return.
+
 ## 0.4.0-onetx.29
 
 - Capability manifest schema `mimir-capability-manifest-a2-v3`: admission requires every row's full tuple to be cluster-enabled and

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { Address } from "@solana/kit";
 import { assertMimirAbi1Capable, mimirRecipeTupleKey, type MimirAbi1Capability, type MimirBankCellV1 } from "../src/beta/abi1Release.js";
-import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, decodeMimirFusedClassicData, mimirClassicExecutionLayout,
+import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, deriveMimirClassicRecipe, decodeMimirFusedClassicData, mimirClassicExecutionLayout,
   mimirClassicRow } from "../src/beta/classicExecution.js";
 import { mimirFusedRecipeBindingVariant } from "../src/beta/compositeExecution.js";
 import { mimirClassicSampleOnlyRows } from "../src/beta/creation.js";
@@ -58,7 +58,8 @@ for (const s of [1, 5]) {
     sourcingPlan: CONV_PLAN, adapterAccounts: row("primary", 0).externals, witness: witness(convFeedId, 0) }), /duration-bearing/, "spot converter rejected");
 
   // ABI-1 gate on the exact ordered primary+converter recipes, action and converter count; localnet stays open.
-  const recipes = [...primary, ...converter].map((r) => r.recipe);
+  const dlmmConverter = deriveMimirClassicRecipe({ role: "converter", adapterType: 3, adapterVersion: 0, externalWidth: 9, minSlotGap: 1, accountsBindingVersion: 1 });
+  const recipes = [...primary.map((r) => r.recipe), ...converter.map(() => dlmmConverter)];
   const cell = (id: string, action: MimirBankCellV1["action"], recipe: string): MimirBankCellV1 => ({ id, fixtureSha256: "1".repeat(64), action, recipe,
     sourceCount: w, converter: true, executionKind: "classic", primarySourceCount: w - s, converterSourceCount: s, recipeTupleKeys: recipes.map(mimirRecipeTupleKey), keys: 30, bytes: 1_000, instructions: 1, signers: 1, freeKeys: 34, cuBefore: null, cuAfter: 100_000,
     outputSha256: "2".repeat(64), status: "measured", instructionsSha256: "3".repeat(64) });
@@ -101,3 +102,25 @@ for (const s of [1, 5]) {
 }
 
 console.log("classicConverterA2 ok");
+
+// N1 current-point primary + S5 native DLMM E9 converters: the ready-only initializer exceeds the 64-account packet, so the staged
+// point fallback must refuse it as classic:ready before any collateral decision.
+{
+  const { compileMimirBetaTransactionV1 } = await import("../src/beta/transactionV1.js");
+  const { mimirBetaPacketRefusal } = await import("../src/beta/creation.js");
+  const { MimirBetaPacketRefusalError } = await import("../src/beta/errors.js");
+  const primary = deriveMimirClassicRecipe({ role: "primary", adapterType: 4, adapterVersion: 0, externalWidth: 8, temporalModuleVersion: 4, currentPoint: true, minSlotGap: 0, accountsBindingVersion: 1 });
+  const converter = deriveMimirClassicRecipe({ role: "converter", adapterType: 3, adapterVersion: 0, externalWidth: 9, minSlotGap: 1, accountsBindingVersion: 1 });
+  const layout = mimirClassicExecutionLayout([primary], Array(5).fill(converter));
+  const witness = (i: number) => ({ feedId: new Uint8Array(32).fill(i + 1), sourceIndex: i === 0 ? 0 : i - 1, ringVersion: 1, minSlotGap: i === 0 ? 0 : 1,
+    expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32).fill(1),
+    sourceSetSiblings: [1, 2, 3].map(() => new Uint8Array(32)), accountsSiblings: [1, 2, 3].map(() => new Uint8Array(32)) });
+  const row = (i: number, width: number) => ({ sourceConfig: key(1100 + i), externals: Array.from({ length: width }, (_, j) => key(1200 + i * 20 + j)) });
+  const instructions = buildMimirInitFusedClassicClosure({ programId: key(1001), payer: key(1002), execution: key(1003), snapshot: key(1004), feedConfig: key(1005),
+    sourcingPlan: key(1006), registry: key(1007), feedId: new Uint8Array(32).fill(8), layout, witnesses: Array.from({ length: 6 }, (_, i) => witness(i)),
+    primary: [row(0, 8)], converter: { feedConfig: key(1009), sourcingPlan: key(1010), sources: Array.from({ length: 5 }, (_, i) => row(i + 1, 9)) } });
+  const error = await compileMimirBetaTransactionV1({ feePayer: key(1002), recentBlockhash: key(1011), lastValidBlockHeight: 0n, instructions }).catch((e: unknown) => e);
+  assert.match(String(error), /64 accounts/);
+  const refusal = await mimirBetaPacketRefusal("classic:ready", key(1002), instructions, { source0: row(0, 8).externals }, error as Error);
+  assert.ok(refusal instanceof MimirBetaPacketRefusalError && refusal.stage === "classic:ready");
+}

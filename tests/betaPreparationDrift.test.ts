@@ -160,7 +160,7 @@ for (const input of inputs) assert.deepEqual(newFromBase64(input), oldFromBase64
     };
     const ix = (tag: number) => ({ programAddress: program, data: Uint8Array.of(tag), accounts: [] });
     const feeds = [{ feedId: 1, instructions: [ix(77), ix(77), ix(60)] }, { feedId: 2, instructions: [ix(77), ix(83)] }];
-    return runMimirBetaRefreshEvidenceCohort({ rpc } as never, payer, feeds.map((feed) => async (cohort) => {
+    return runMimirBetaRefreshEvidenceCohort({ rpc, deployment: { cluster: "devnet" } } as never, payer, feeds.map((feed) => async (cohort) => {
       await cohort.simulate({ instructions: feed.instructions, minContextSlot: 100n, expectedProgram: program, addresses: [] })
         .catch((error: unknown) => {
           assert.ok(error instanceof MimirBetaSimulationError && error.instructionIndex === failedIndex);
@@ -183,7 +183,7 @@ for (const input of inputs) assert.deepEqual(newFromBase64(input), oldFromBase64
         ? { err: { InstructionError: [4, { Custom: 15 }] }, logs: [], accounts: null }
         : { err: null, logs: [], accounts: [{ owner: SYSVAR, executable: false, lamports: 1, data: [base64(clockData(105n, 9n)), "base64"] }] } }) }),
     };
-    const run = runMimirBetaRefreshEvidenceCohort({ rpc } as never, payer, [[ix(77), ix(60)], [ix(77), ix(77), ix(60)]].map((instructions, feed) =>
+    const run = runMimirBetaRefreshEvidenceCohort({ rpc, deployment: { cluster: "devnet" } } as never, payer, [[ix(77), ix(60)], [ix(77), ix(77), ix(60)]].map((instructions, feed) =>
       (cohort) => cohort.simulate({ instructions, minContextSlot: 100n, expectedProgram: program, addresses: [CLOCK],
         ...(feed === 1 ? { revise } : {}) })));
     return { run, wires };
@@ -195,6 +195,16 @@ for (const input of inputs) assert.deepEqual(newFromBase64(input), oldFromBase64
   assert.equal(ok.wires.length, 2);
   assert.ok(results.every((result) => result.simulation.contextSlot === 105n && result.transaction === results[0]!.transaction));
   assert.deepEqual(fromBase64(ok.wires[1]!).includes(61), true);
+  // Mainnet cohorts resolve only after a positive, limit-bounded exact simulation.
+  for (const unitsConsumed of [undefined, 0, 1_400_001]) {
+    const rpc = {
+      getLatestBlockhash: () => ({ send: async () => ({ value: { blockhash: fixtureAddress(43), lastValidBlockHeight: 9n } }) }),
+      simulateTransaction: () => ({ send: async () => ({ context: { slot: 105 }, value: { err: null, logs: [], unitsConsumed,
+        accounts: [{ owner: SYSVAR, executable: false, lamports: 1, data: [base64(clockData(105n, 9n)), "base64"] }] } }) }),
+    };
+    await assert.rejects(runMimirBetaRefreshEvidenceCohort({ rpc, deployment: { cluster: "mainnet-beta" } } as never, payer,
+      [(cohort) => cohort.simulate({ instructions: [ix(77), ix(60)], minContextSlot: 100n, expectedProgram: program, addresses: [CLOCK] })]), /no valid compute units/);
+  }
   const refused = revisedRun(async () => { throw Object.assign(new Error("revise refused"), { feedId: 2 }); });
   await assert.rejects(refused.run, (error) => (error as { feedId?: number }).feedId === 2);
   assert.equal(refused.wires.length, 1);

@@ -1616,6 +1616,20 @@ const pointIxs = pointPrepared.next!.transaction.instructions.filter((instructio
 assert.ok(!pointIxs.some((instruction) => instruction.data[0] === 89 || instruction.data[0] === 90), "activation keeps point publication out of its writable-config transaction");
 assert.ok(pointIxs.some((instruction) => instruction.data[0] === 78 && instruction.data[1] === 1 && instruction.data[2 + 34] === 0x81),
   "compact source carries the point bit");
+{
+  const base = { ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true };
+  const pools = [0, 1, 2, 3, 4].map((i) => {
+    if (i === 0) return base;
+    const staticAccounts = base.creation.staticAccounts.map((a, j) => a.role.endsWith("mint") ? a : { ...a, address: bytesAddress(Uint8Array.from({ length: 32 }, (_, k) => k === 0 ? 0xee : k === 1 ? i : k === 2 ? j : 3)) });
+    const at = (role: string) => staticAccounts.find((a) => a.role === role)!.address;
+    return { ...base, pool: at("pool"), baseVault: at("base-vault"), quoteVault: at("quote-vault"), creation: { ...base.creation, staticAccounts } };
+  });
+  // A staged point fallback whose ready packet compiles still reaches the collateral decision.
+  const r = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+    creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pools, simulatedPointOnlyRing: true, temporalMode: "current-point",
+    pointProbe: "err", allowCollateralFunding: true, collateralBalanceRaw: 0n }).catch((e: unknown) => e);
+  assert.ok(r instanceof MimirBetaCollateralRequiredError && r.fundingCosts === undefined, String(r));
+}
 for (const pointProbe of ["ok", "err"] as const) {
   const prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
     creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pointProbe,

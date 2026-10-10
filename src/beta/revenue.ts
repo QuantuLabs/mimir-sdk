@@ -7,6 +7,7 @@ import { deriveMimirBetaPda } from "./abi.js";
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
 import { decodeMimirCompositeConfig } from "./codecs.js";
 import { validateMimirBetaDeployment, type MimirBetaDeployment } from "./deployment.js";
+import { assertMimirStrictSimulation } from "./abi1Release.js";
 import { betaError } from "./errors.js";
 import { decodeMimirBetaCoreAsset } from "./mplCore.js";
 import { createReviewHash, type MimirBetaSimulationFacts, type MimirBetaUnsignedTransaction } from "./review.js";
@@ -436,6 +437,7 @@ export async function prepareMimirBetaCompositeRevenueClaim(
   }
   const simulation = await simulateExact(dependencies.rpc, transaction.serializedTransaction, revenue.observedSlot,
     dependencies.deployment.mimirProgramId);
+  if (dependencies.deployment.cluster === "mainnet-beta") assertMimirStrictSimulation(transaction, { err: null, unitsConsumed: simulation.unitsConsumed });
   const review: MimirBetaCompositeRevenueClaimReviewV1 = {
     schema: "mimir-beta-composite-revenue-claim-review",
     version: 1,

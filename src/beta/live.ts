@@ -993,6 +993,7 @@ export async function runMimirBetaRefreshEvidenceCohort<T>(
       const minContextSlot = requests.reduce((slot, request) => request.minContextSlot > slot ? request.minContextSlot : slot, 0n);
       const simulated = await simulateExactPostAccounts(dependencies.rpc, transaction.serializedTransaction,
         minContextSlot, requests[0]!.expectedProgram, addresses, commitment);
+      if (dependencies.deployment.cluster === "mainnet-beta") assertMimirStrictSimulation(transaction, { err: null, unitsConsumed: simulated.simulation.unitsConsumed });
       const byAddress = new Map(addresses.map((entry, index) => [entry, simulated.accounts[index]!]));
       requests.forEach((request, index) => waiters[index]!.resolve({ simulation: simulated.simulation,
         transaction, accounts: request.addresses.map((entry) => byAddress.get(entry)!),

@@ -1673,21 +1673,24 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     ? [...await identityInstructions(dependencies, args.identity, args.authority), proposalInstruction(), appendInstruction(sourceArtifacts.artifacts[0]!), activationInstruction()]
     : [...await identityInstructions(dependencies, args.identity, args.authority), activationInstruction()];
   let readinessFused = !pointMode;
+  const assertClassicReadyCompiles = async () => {
+    const instructions = [...readyInstructions, ...readySnapshotInstructions];
+    try {
+      await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n, instructions });
+    } catch (readyError) {
+      if (!(readyError instanceof MimirBetaError) || readyError.code !== "TRANSACTION_TOO_LARGE") throw readyError;
+      throw await mimirBetaPacketRefusal("classic:ready", args.authority, instructions,
+        Object.fromEntries([...rowSources.map((row, i) => [`source${i}`, row.adapterAccounts] as const),
+          ...converterSources.map((row, j) => [`converter${j}`, row.adapterAccounts] as const)]), readyError);
+    }
+  };
   if (assemblyMode === false && !pointMode) {
     try {
       await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: "11111111111111111111111111111111",
         lastValidBlockHeight: 0n, instructions: [...activationCoreInstructions, ...readyInstructions, ...readySnapshotInstructions] });
     } catch (error) {
       if (!(error instanceof MimirBetaError) || error.code !== "TRANSACTION_TOO_LARGE") throw error;
-      const instructions = [...readyInstructions, ...readySnapshotInstructions];
-      try {
-        await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n, instructions });
-      } catch (readyError) {
-        if (!(readyError instanceof MimirBetaError) || readyError.code !== "TRANSACTION_TOO_LARGE") throw readyError;
-        throw await mimirBetaPacketRefusal("classic:ready", args.authority, instructions,
-          Object.fromEntries([...rowSources.map((row, i) => [`source${i}`, row.adapterAccounts] as const),
-            ...converterSources.map((row, j) => [`converter${j}`, row.adapterAccounts] as const)]), readyError);
-      }
+      await assertClassicReadyCompiles();
       readinessFused = false;
     }
   }
@@ -1744,6 +1747,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     readinessFused = receiptCount > 0
       ? args.receipts!.every((receipt) => receipt.draftHash === fusedDraft.draft.draftHash)
       : await classicFusedPointFits(dependencies, args.authority, [...activationCoreInstructions, ...readyInstructions, ...readySnapshotInstructions], context.slot);
+    if (!readinessFused) await assertClassicReadyCompiles();
   }
   const { draftSteps, draft } = await draftFor(readinessFused);
   const admissionInputs = dependencies.consumerAdmission ?? {};

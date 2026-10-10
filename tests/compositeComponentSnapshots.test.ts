@@ -151,8 +151,9 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
         accountsBindingVersion: amm.accountsBindingVersion, bindingVariant: mimirFusedRecipeBindingVariant(amm), clusterEnabled: true,
         exactElfCells: { [action]: ["c"] } }] } } as never });
   };
-  await assert.rejects(capable("publish")(target), /no measured composite sample primary cell/, "a publish-only cell never authorizes a sample");
-  assert.ok(mimirRefreshWarmingRecovery(await capable("sample")(target).then(() => null, (e: unknown) => e)), "a sample cell authorizes the warming path");
+  for (const action of ["publish", "sample"] as const) {
+    await assert.rejects(capable(action)(target), /mode-4 arm outside the release recipe scope/, "a sampled mode-4 row is outside the release scope off localnet");
+  }
   accounts.set(pda("composite_snapshot", id(77)).toBase58(), csp);
   const existing = mimirRefreshWarmingRecovery(await builder(target).then(() => null, (e: unknown) => e))!.refreshOnlyInstructions[0]!;
   assert.deepEqual([41, 49].map((o) => new DataView(existing.data.buffer, existing.data.byteOffset).getBigUint64(o, true)), [3n, 3n]);

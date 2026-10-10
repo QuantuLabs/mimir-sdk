@@ -242,6 +242,11 @@ const claimSimulationCommitments: string[] = [];
 const preparedClaim = await prepareMimirBetaCompositeRevenueClaim({
   deployment: { ...deployment, tokenProgramId: addr(77) }, rpc: planningRpc,
 }, { feed: compositeAddress, currentOwner: liveOwner });
+for (const unitsConsumed of [undefined, 0, 1_400_001]) {
+  await assert.rejects(prepareMimirBetaCompositeRevenueClaim({ deployment: { ...deployment, cluster: "mainnet-beta", tokenProgramId: addr(77) }, rpc: { ...planningRpc,
+    simulateTransaction: () => ({ send: async () => ({ context: { slot: 50 }, value: { err: null, logs: [], unitsConsumed, returnData: null } }) }) } },
+  { feed: compositeAddress, currentOwner: liveOwner }), /no valid compute units/);
+}
 assert.equal(preparedClaim.transaction.serializedTransaction[0], 0x81);
 assert.equal(preparedClaim.transaction.instructions.length, 1);
 assert.deepEqual(preparedClaim.transaction.requiredSigners, [liveOwner]);
