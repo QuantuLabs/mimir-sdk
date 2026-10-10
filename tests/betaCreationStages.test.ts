@@ -1595,9 +1595,10 @@ for (const pointOnly of [true, false]) {
   const depth = 1_001n, pool = { ...pumpswapV1Prepared.selectedPools![0]!, minDepthTo50BpsNative: depth, ...(pointOnly ? { pointOnly } : {}) };
   const prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
     creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pools: [pool], simulatedPointOnlyRing: pointOnly });
-  const stored = (value: bigint) => { const bytes = Buffer.alloc(16); bytes.writeBigUInt64LE(value);
-    return prepared.next!.transaction.instructions.some((instruction) => Buffer.from(instruction.data).includes(bytes)); };
-  assert.deepEqual([stored(500n), stored(900n)], [true, false]);
+  const appends = prepared.next!.transaction.instructions.map(({ data }) => Buffer.from(data))
+    .filter((data) => data[0] === 78 && data[1] === 1);
+  assert.equal(appends.length, 1);
+  assert.deepEqual([readU128(appends[0]!, 57), readU128(appends[0]!, 73)], [1n, 500n]);
 }
 assert.deepEqual([zeroFeePrepared.readiness?.status, zeroFeePrepared.readiness?.requiredCount,
   zeroFeePrepared.readiness?.requiredSpanSeconds], ["warming", 13, 120n]);
@@ -1669,9 +1670,10 @@ for (const [side, pool] of [["base", dlmmV1Pool], ["quote", dlmmV1QuotePool]] as
   const prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
     creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, supportedAdapterVersionMasks: [0, 0, 0, 3],
     pools: [{ ...dlmmV1Pool, minDepthTo50BpsNative: 1_001n }] });
-  const stored = (value: bigint) => { const bytes = Buffer.alloc(16); bytes.writeBigUInt64LE(value);
-    return prepared.next!.transaction.instructions.some((instruction) => Buffer.from(instruction.data).includes(bytes)); };
-  assert.deepEqual([stored(500n), stored(900n)], [true, false]);
+  const appends = prepared.next!.transaction.instructions.map(({ data }) => Buffer.from(data))
+    .filter((data) => data[0] === 78 && data[1] === 1);
+  assert.equal(appends.length, 1);
+  assert.deepEqual([readU128(appends[0]!, 57), readU128(appends[0]!, 73)], [1n, 500n]);
 }
 const mixedV1Boundary = { creationBoundary: { source: "pumpswap-v1" as const, token2022Side: "base" as const },
   supportedAdapterVersionMasks: [0, 0, 0, 3] };
