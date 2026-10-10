@@ -1467,9 +1467,10 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   }
   const pointSource = (pool: MimirBetaEligiblePool) => args.temporalMode === "current-point" &&
     mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion);
+  const hasPointSource = selectedPools.some(pointSource);
   const configuredPools = selectedPools.map((pool) => ({ ...pool,
-    minLiquidityNative: pointSource(pool) ? 1n : conservativeMintOracleSourceConfigFloor(pool.minLiquidityNative),
-    minDepthTo50BpsNative: pool.creation.adapterType === 4 || pool.creation.adapterType === 6
+    minLiquidityNative: 1n,
+    minDepthTo50BpsNative: pool.creation.adapterType === 4 || pool.creation.adapterType === 6 || !hasPointSource
       ? (pool.minDepthTo50BpsNative / 2n > 0n ? pool.minDepthTo50BpsNative / 2n : 1n)
       : conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative) }));
   const sourceArtifacts = await buildMimirBetaClassicSourceArtifacts({ programId: dependencies.deployment.mimirProgramId,

@@ -392,6 +392,16 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
     finally { freshPool = aboveFloorPool; }
     assert.equal(blockhashCalls, beforeBlockhash); assert.equal(simulationCalls, beforeSimulation);
   }
+  for (const [creationDepth, legacy] of [[pool.minDepthTo50BpsNative * 2n, false], [pool.minDepthTo50BpsNative * 10n / 9n + 1n, true]] as const) {
+    for (const [pct, ok] of [[89n, !legacy], [55n, !legacy], [49n, false]] as const) {
+      freshPool = { ...aboveFloorPool, minDepthTo50BpsNative: creationDepth * pct / 100n };
+      const beforeBlockhash = blockhashCalls;
+      try {
+        if (ok) assert.equal((await prepare()).mode, sampledFamilyMode, `${family} ${pct}% of creation depth prepares`);
+        else { await assert.rejects(prepare, code("PLAN_STALE")); assert.equal(blockhashCalls, beforeBlockhash); }
+      } finally { freshPool = aboveFloorPool; }
+    }
+  }
   if (dynamic) {
     const dynamicAddress = pool.readPlan.auxiliary.find((node) => node.role.startsWith("tick-array-") || node.role === "depth-bin-array")!.address;
     const dynamicRow = accountRows.get(dynamicAddress)!; accountRows.delete(dynamicAddress);

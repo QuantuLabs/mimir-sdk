@@ -1671,7 +1671,7 @@ for (const [side, pool] of [["base", dlmmV1Pool], ["quote", dlmmV1QuotePool]] as
     pools: [{ ...dlmmV1Pool, minDepthTo50BpsNative: 1_001n }] });
   const stored = (value: bigint) => { const bytes = Buffer.alloc(16); bytes.writeBigUInt64LE(value);
     return prepared.next!.transaction.instructions.some((instruction) => Buffer.from(instruction.data).includes(bytes)); };
-  assert.deepEqual([stored(500n), stored(900n)], [false, true]);
+  assert.deepEqual([stored(500n), stored(900n)], [true, false]);
 }
 const mixedV1Boundary = { creationBoundary: { source: "pumpswap-v1" as const, token2022Side: "base" as const },
   supportedAdapterVersionMasks: [0, 0, 0, 3] };
@@ -2176,8 +2176,8 @@ assert.deepEqual(liveCapacityClassic.selectedPools!.map(({ minLiquidityNative, m
 "selected revalidation evidence remains raw");
 const liveCapacityAppend = fromBase64(liveCapacityClassic.next!.review.instructions[3]!.dataBase64);
 assert.deepEqual([...liveCapacityAppend.subarray(0, 2)], [78, 1]);
-assert.equal(readU128(liveCapacityAppend, 57), 38_850_640n);
-assert.equal(readU128(liveCapacityAppend, 73), 97_004n);
+assert.equal(readU128(liveCapacityAppend, 57), 1n);
+assert.equal(readU128(liveCapacityAppend, 73), 53_891n);
 await provePreparedNext(onePoolClassic);
 assert.deepEqual(onePoolClassic.plan.steps.map((step) => ({ id: step.stepId, ordinal: step.ordinal,
   prerequisites: step.prerequisiteStepIds, signers: step.requiredSigners })), [
@@ -2419,8 +2419,8 @@ const r35Pdas = await deriveMimirBetaFeedPdas({ programId: addr(10), feedId: r35
 const r35Facts = [...new Map(r35Selected.flatMap((pool) => pool.creation.staticAccounts.map(({ address }) =>
   [address, { address, owner: addr(47), executable: false }] as const))).values()];
 const r35Configured = r35Selected.map((pool) => ({ ...pool,
-  minLiquidityNative: conservativeMintOracleSourceConfigFloor(pool.minLiquidityNative),
-  minDepthTo50BpsNative: conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative) }));
+  minLiquidityNative: 1n,
+  minDepthTo50BpsNative: pool.minDepthTo50BpsNative / 2n > 0n ? pool.minDepthTo50BpsNative / 2n : 1n }));
 const r35Artifacts = await buildMimirBetaClassicSourceArtifacts({ programId: addr(10), feedId: r35FeedId,
   baseMint: addr(6), quoteMint: addr(2), pools: r35Configured, physicalAccounts: r35Facts });
 assert.deepEqual(r35Artifacts.artifacts.map(({ source }) => source.venueGroup), [0, 1, 2, 1, 1]);
