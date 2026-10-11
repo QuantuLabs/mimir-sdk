@@ -211,7 +211,13 @@ export async function buildMimirExistingFeedFusedRows(args: Readonly<{ connectio
   if (!sources.length || sources.some((source, index) => source.sourceIndex !== index) || (args.sourceIndex !== undefined && !sources[args.sourceIndex])) {
     throw new Error("MimirExistingFeedConfiguredSourceSetMismatch");
   }
-  const discovered = await Promise.all(sources.map((source) => discoverExactExistingPool(connection, profile, source, commitment)));
+  const cohortKeys = [...new Set(sources.flatMap((source) => [new PublicKey(source.programId).toBase58(), new PublicKey(source.poolOrMarket).toBase58()])),
+    SYSVAR_CLOCK_ID.toBase58()];
+  const cohort = await getMultipleAccountsInfoAndContextChunked(connection, cohortKeys.map((key) => new PublicKey(key)), { commitment });
+  const accounts = new Map(cohortKeys.map((key, index) => [key, cohort.value[index] ?? null]));
+  const batch = { accounts, context: clockContextOf(accounts.get(SYSVAR_CLOCK_ID.toBase58())!, cohort.context.slot),
+    fresh: () => clockContext(connection, commitment) };
+  const discovered = await Promise.all(sources.map((source) => discoverExactExistingPool(connection, profile, source, commitment, batch)));
   const programId = address(profile.programId.toBase58());
   const dependencies = { deployment: { cluster: profile.cluster === "mainnet" ? "mainnet-beta" : profile.cluster, mimirProgramId: programId },
     rpc: createConnectionPlanningRpc(connection), discovery: exactExistingPoolDiscovery(discovered) } as MimirBetaLiveDependencies;

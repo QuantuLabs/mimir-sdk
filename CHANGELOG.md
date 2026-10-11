@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.31
+
+- Exact existing-feed discovery reads every unique source program, pool and Clock in one coherent batched cohort instead of three serial reads per source; all authenticity checks, capture and selected-pool revalidation are unchanged.
+
 ## 0.4.0-onetx.30
 
 - `assertMimirAbi1RecipesCapable` enforces the release recipe scope itself: every row must be cluster-enabled, sampled mode-4 arms
