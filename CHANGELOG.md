@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.32
+
+- `mimirPlanSession` applies its prefetched floor to multi-account reads (`getMultipleAccountsInfoAndContext`, `getMultipleAccountsInfo`, chunked discovery batches) and refuses responses below it.
+
 ## 0.4.0-onetx.31
 
 - Exact existing-feed discovery reads every unique source program, pool and Clock in one coherent batched cohort instead of three serial reads per source; all authenticity checks, capture and selected-pool revalidation are unchanged.

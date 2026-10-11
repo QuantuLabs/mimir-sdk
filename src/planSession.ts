@@ -104,6 +104,17 @@ export function mimirPlanSession(connection: Connection, args: Readonly<{ progra
     if (eligible(address, response.value)) remember(learnKey, address);
     return response;
   } as Connection["getAccountInfoAndContext"];
+  if (floor >= 0n) {
+    session.getMultipleAccountsInfoAndContext = async function (this: Connection, keys: PublicKey[], config?: Parameters<Connection["getMultipleAccountsInfoAndContext"]>[1]) {
+      const live = floored("", config);
+      const response = await base.getMultipleAccountsInfoAndContext.call(this, keys, live);
+      if (response.context.slot < (live as { minContextSlot: number }).minContextSlot) throw new Error("MimirPlanSessionContextBelowFloor");
+      return response;
+    } as Connection["getMultipleAccountsInfoAndContext"];
+    session.getMultipleAccountsInfo = async function (this: Connection, keys: PublicKey[], config?: Parameters<Connection["getMultipleAccountsInfo"]>[1]) {
+      return (await session.getMultipleAccountsInfoAndContext.call(this, keys, config)).value;
+    } as Connection["getMultipleAccountsInfo"];
+  }
   session.getLatestBlockhash = function (this: Connection, config?: Parameters<Connection["getLatestBlockhash"]>[0]) {
     if (config !== undefined && config !== args.commitment && !(typeof config === "object" && plainCommitment(config, args.commitment))) {
       return base.getLatestBlockhash.call(this, config);
