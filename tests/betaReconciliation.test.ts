@@ -361,6 +361,39 @@ if (drifted.state === "expired") {
   assert.equal((await import("../src/beta/review.js")).reconcileStepReceipts({ draftHash, steps: [step], receipts: [receipt],
     observations: [drifted], observedSlot: drifted.observedSlot }).action, "blocked");
 }
+const laggingFinality = (rootStep: number, fail: (floor: bigint) => Error) => {
+  let processedTip = 121; let finalizedRoot = 89; const requested: bigint[] = [];
+  return { requested, rpc: { ...expiryRpc,
+    getSignatureStatuses() { processedTip += 40; return { send: async () => ({ context: { slot: processedTip }, value: [null] }) }; },
+    isBlockhashValid() { return { send: async () => ({ context: { slot: processedTip }, value: false }) }; },
+    getMultipleAccounts(addresses: readonly unknown[], config: { commitment: string; minContextSlot: bigint }) {
+      assert.equal(config.commitment, "finalized"); requested.push(config.minContextSlot); processedTip += 40;
+      return { send: async () => {
+        finalizedRoot += rootStep;
+        if (BigInt(finalizedRoot) < config.minContextSlot) throw fail(config.minContextSlot);
+        return { context: { slot: finalizedRoot }, value: addresses.map(() => ({ data: [base64(data), "base64"], owner: programId, executable: false, lamports: 5 })) };
+      } };
+    } } };
+};
+const kitLag = () => Object.assign(new Error("Minimum context slot has not been reached"), { code: -32016 });
+const caughtUp = laggingFinality(40, kitLag);
+const caughtUpExpiry = await observeMimirBetaReceipt({ rpc: caughtUp.rpc, receipt, finalityDelayMs: 0 });
+assert.equal(caughtUpExpiry.state, "expired");
+assert.deepEqual(caughtUp.requested, [201n, 201n, 201n]);
+if (caughtUpExpiry.state === "expired") {
+  assert.equal(caughtUpExpiry.observedSlot, 201n); assert.equal(caughtUpExpiry.accountContextSlot, 209n);
+  assert.equal(caughtUpExpiry.rollback, "baseline-matched");
+  assert.equal((await import("../src/beta/review.js")).reconcileStepReceipts({ draftHash, steps: [step], receipts: [receipt],
+    observations: [caughtUpExpiry], observedSlot: caughtUpExpiry.observedSlot }).action, "retry-once");
+}
+const adapterLag = laggingFinality(40, () => new Error('getMultipleAccounts failed: {"code":-32016,"message":"Minimum context slot has not been reached"}'));
+assert.equal((await observeMimirBetaReceipt({ rpc: adapterLag.rpc, receipt, finalityDelayMs: 0 })).state, "expired");
+const stalled = laggingFinality(0, kitLag);
+await assert.rejects(() => observeMimirBetaReceipt({ rpc: stalled.rpc, receipt, finalityDelayMs: 0 }), (error: unknown) => (error as { code?: number }).code === -32016);
+assert.equal(stalled.requested.length, 120); assert(stalled.requested.every((floor) => floor === 201n));
+const otherFailure = laggingFinality(40, () => new Error("RPC transport down"));
+await assert.rejects(() => observeMimirBetaReceipt({ rpc: otherFailure.rpc, receipt, finalityDelayMs: 0 }), /RPC transport down/);
+assert.equal(otherFailure.requested.length, 1);
 const assertHistoryUnavailable = async (rpc: Parameters<typeof observeMimirBetaReceipt>[0]["rpc"]) => assert.rejects(
   () => observeMimirBetaReceipt({ rpc, receipt }),
   (error: unknown) => error instanceof Error && error.message ===

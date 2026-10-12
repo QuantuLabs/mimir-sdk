@@ -1281,10 +1281,20 @@ export async function observeMimirBetaReceiptChain(args: ReceiptChainArgs): Prom
   return await observeReceiptChain(args, "finalized") as readonly MimirBetaProvenObservation[];
 }
 
+const MIMIR_BETA_EXPIRY_FINALITY_ATTEMPTS = 120;
+
+function minContextSlotNotReached(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as { code?: unknown; context?: { __code?: unknown } };
+  return record.code === -32016 || record.context?.__code === -32016 ||
+    (error instanceof Error && /-32016|minimum context slot has not been reached/i.test(error.message));
+}
+
 export async function observeMimirBetaReceipt(args: {
   readonly rpc: MimirBetaReconciliationRpc;
   readonly receipt: MimirBetaStageReceipt;
   readonly preparedStep?: MimirBetaPreparedStep;
+  readonly finalityDelayMs?: number;
 }): Promise<MimirBetaProvenObservation> {
   const reviewedStep = await authenticateMimirBetaReviewedStep(args.receipt);
   const message = assertMimirBetaReviewedMessageV1(fromBase64(args.receipt.messageBase64), reviewedStep);
@@ -1343,7 +1353,17 @@ export async function observeMimirBetaReceipt(args: {
   }
   const addresses = proofAddresses(reviewedStep.step.expectedWrites);
   const floor = status2.slot > reviewedStep.review.simulation.contextSlot ? status2.slot : reviewedStep.review.simulation.contextSlot;
-  const postAccounts = await new FinalizedRpcReader(args.rpc).accounts(addresses, floor);
+  const reader = new FinalizedRpcReader(args.rpc);
+  let postAccounts: Awaited<ReturnType<FinalizedRpcReader["accounts"]>>;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      postAccounts = await reader.accounts(addresses, floor);
+      break;
+    } catch (error) {
+      if (attempt >= MIMIR_BETA_EXPIRY_FINALITY_ATTEMPTS || !minContextSlotNotReached(error)) throw error;
+      await new Promise<void>((resolve) => setTimeout(resolve, args.finalityDelayMs ?? 500));
+    }
+  }
   assertPostAccountOrder(addresses, postAccounts, floor);
   const rollback = await baselineRollback(reviewedStep.step.expectedWrites, addresses, postAccounts, null, 0n);
   const evidenceHash = await domainHash("MIMIR_BETA_EXPIRED_EVIDENCE_V1\0", canonicalJson({ stepId: args.receipt.stepId,

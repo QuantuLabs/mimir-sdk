@@ -75,6 +75,7 @@ import { COMPOSITE_SNAPSHOT_COMPONENT_LEN, COMPOSITE_SNAPSHOT_MAGIC, COMPOSITE_S
 import { canonicalAddress } from "../src/internal/canonicalAuthority.js";
 import { sealMimirBetaExpiredObservation } from "../src/internal/expiredObservationSeal.js";
 
+const servedAccounts = new Map<string, unknown>();
 const rawAddr = (byte: number) => bytesAddress(Uint8Array.from({ length: 32 }, () => byte));
 const receiptPayerKeys = await webcrypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]) as CryptoKeyPair;
 const receiptPayer = await getAddressFromPublicKey(receiptPayerKeys.publicKey);
@@ -635,6 +636,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     configuredLockBindingMismatch?: true;
     configuredStateReceipt?: MimirBetaStageReceipt;
     reconciliationRpc?: Parameters<typeof observeMimirBetaReceipt>[0]["rpc"];
+    retryBlockhash?: string;
     configuredCoreOwnerOverride?: Address;
     recoveryIntent?: Readonly<{ ticker?: string; identityAsset?: Address; componentQuantityX64?: bigint }>;
     extraDependencies?: Readonly<Record<string, unknown>>;
@@ -1046,7 +1048,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       rpcEvents.push({ method: "getLatestBlockhash", commitment: config.commitment });
       if (resume.preparationCalls) resume.preparationCalls.blockhash += 1;
       if (resume.fundingCostCapture) resume.fundingCostCapture.blockhashCalls = (resume.fundingCostCapture.blockhashCalls ?? 0) + 1;
-      return pending({ value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 99 } });
+      return pending({ value: { blockhash: resume.retryBlockhash ?? "11111111111111111111111111111111", lastValidBlockHeight: 99 } });
     },
     simulateTransaction: (wire: string, config: { commitment: string; accounts: { addresses: readonly Address[] } }) => {
       rpcEvents.push({ method: "simulateTransaction", commitment: config.commitment });
@@ -1196,6 +1198,15 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       return pending({ context: { slot: Number(resume.slot ?? 5n) },
         value });
     } }),
+  };
+  const servedRead = rpc.getMultipleAccounts;
+  rpc.getMultipleAccounts = (addresses, config) => {
+    const request = servedRead(addresses, config);
+    return { send: async () => {
+      const response = await request.send() as { context: { slot: number }; value: unknown[] };
+      addresses.forEach((key, index) => servedAccounts.set(key, response.value[index]));
+      return response;
+    } };
   };
   const discoveryPools: MimirBetaEligiblePool[] = [...(resume.existingSentinelPools ?? [])];
   let discoveryInFlight = 0; let revalidationInFlight = 0;
@@ -2745,6 +2756,51 @@ assert.ok(stagedTx2.next!.review.expectedWrites.some(({ address, dataLengthAfter
 const stagedReceipt2 = await signedStageReceipt(stagedTx2.next!);
 const stagedObservation2 = { ...stagedObservation, stepId: stagedReceipt2.stepId, signature: stagedReceipt2.signature, messageHash: stagedReceipt2.messageHash,
   writes: stagedReceipt2.reviewedStep.step.expectedWrites.map((write, index) => ({ index, address: write.address, kind: write.proof.kind, evidenceHash: "f".repeat(64) })) };
+{
+  const collectExpiredStep = (receipt: MimirBetaStageReceipt) => {
+    let processedTip = compositeSimulationSlot + 100n; let finalizedRoot = processedTip - 32n;
+    return observeMimirBetaReceipt({ receipt, finalityDelayMs: 0, rpc: {
+      getTransaction() { return { send: async () => null }; },
+      getSignatureStatuses() { processedTip += 8n; return { send: async () => ({ context: { slot: processedTip }, value: [null] }) }; },
+      isBlockhashValid() { return { send: async () => ({ context: { slot: processedTip }, value: false }) }; },
+      getFirstAvailableBlock() { return { send: async () => 0n }; },
+      getAccountInfo() { throw new Error("unexpected single-account read"); },
+      getMultipleAccounts(addresses: readonly Address[], config: { commitment: string; minContextSlot: bigint }) {
+        assert.equal(config.commitment, "finalized"); assert.equal(config.minContextSlot, compositeSimulationSlot + 116n);
+        processedTip += 8n; finalizedRoot += 8n;
+        return { send: async () => {
+          if (finalizedRoot < config.minContextSlot) throw Object.assign(new Error("Minimum context slot has not been reached"), { code: -32016 });
+          return { context: { slot: finalizedRoot }, value: addresses.map((key) => {
+            assert(servedAccounts.has(key), `missing baseline ${key}`); return servedAccounts.get(key);
+          }) };
+        } };
+      } } });
+  };
+  const collectedExpiry = await collectExpiredStep(stagedReceipt2);
+  assert.equal(collectedExpiry.state, "expired");
+  if (collectedExpiry.state !== "expired") throw new Error("expected expiry");
+  assert.equal(collectedExpiry.rollback, "baseline-matched");
+  const retryInputs = { ...stagedArgs, receipts: [stagedReceipt, stagedReceipt2], configuredStateReceipt: stagedReceipt,
+    observations: [stagedObservation as never, collectedExpiry], retryBlockhash: bs58.encode(new Uint8Array(32).fill(91)) };
+  const freshExecutionRetry = await creationFixture(1, [creator], "composite", addr(9), retryInputs);
+  assert.equal(freshExecutionRetry.reconciliation.action, "retry-once");
+  assert.equal(freshExecutionRetry.next!.step.stepId, "composite:execution");
+  assert.equal(freshExecutionRetry.draftHash, stagedN5.draftHash);
+  assert.equal(freshExecutionRetry.next!.review.stepIntentHash, stagedReceipt2.stepIntentHash);
+  assert.equal(freshExecutionRetry.next!.review.expectedWritesHash, stagedReceipt2.expectedWritesHash);
+  assert.notEqual(freshExecutionRetry.next!.transaction.messageHash, stagedReceipt2.messageHash);
+  assert.equal(freshExecutionRetry.next!.step.expectedWrites.some((write) => write.proof.kind === "spl-token-burn-checked"), false);
+  assert.equal(decodeMimirInstructions(base64(freshExecutionRetry.next!.transaction.serializedTransaction)).some(({ data }) => data[0] === 81), false);
+  const copiedExpiry = await creationFixture(1, [creator], "composite", addr(9), { ...retryInputs, observations: [stagedObservation as never, { ...collectedExpiry }] });
+  assert.equal(copiedExpiry.reconciliation.action, "blocked");
+  const reobserved = await creationFixture(1, [creator], "composite", addr(9),
+    { ...retryInputs, observations: [stagedObservation as never, await collectExpiredStep(stagedReceipt2)] });
+  assert.equal(reobserved.reconciliation.action, "retry-once");
+  const secondAttempt = await signedStageReceipt(freshExecutionRetry.next!, 2, stagedReceipt2.signature);
+  const exhausted = await creationFixture(1, [creator], "composite", addr(9), { ...retryInputs, receipts: [...retryInputs.receipts, secondAttempt],
+    observations: [stagedObservation as never, collectedExpiry, await collectExpiredStep(secondAttempt)] });
+  assert.equal(exhausted.reconciliation.action, "blocked"); assert.equal(exhausted.next, null);
+}
 const stagedTx3 = await creationFixture(1, [creator], "composite", addr(9), { ...stagedArgs, receipts: [stagedReceipt, stagedReceipt2],
   configuredStateReceipt: stagedReceipt, observations: [stagedObservation as never, stagedObservation2 as never] });
 assert.deepEqual([stagedTx3.plan.draftHash, stagedTx3.next, stagedTx3.reconciliation.steps.map(({ state }) => state)],
