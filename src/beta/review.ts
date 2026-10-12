@@ -88,7 +88,8 @@ export type MimirBetaSampledTransitionEvidence = Readonly<{ ring: Address; preMo
   bandLimitBps: number; closeLimitBps: number; temporalMode?: "current-point" }>;
 
 export type MimirBetaExpectedWriteProof =
-  | { readonly kind: "account"; readonly transition: "create" | "write" | "close"; readonly before: MimirBetaAccountFingerprint; readonly after: MimirBetaAccountPostcondition }
+  | { readonly kind: "account"; readonly transition: "create" | "write" | "close"; readonly before: MimirBetaAccountFingerprint;
+      readonly beforeDataBase64?: string; readonly after: MimirBetaAccountPostcondition }
   | { readonly kind: "lamports"; readonly programDeltaLamports: bigint }
   | {
       readonly kind: "spl-token-burn-checked";

@@ -904,6 +904,7 @@ async function verifySuccess(
   transaction: MimirBetaFinalizedTransactionEvidence,
   resolved: readonly Address[],
   reviewedStep: MimirBetaReviewedStepLineage,
+  proposalSupersessions: ReadonlyMap<Address, string>,
 ): Promise<readonly MimirBetaWriteEvidence[]> {
   const accounts = new Map(addresses.map((address, index) => [address, post.value[index] ?? null]));
   await assertMimirBetaNativeRefreshTrios({
@@ -961,11 +962,11 @@ async function verifySuccess(
       const refreshable = sharedAccountRole(write, writes) ? null
         : await refreshableAccountRole(write, accounts, reviewedStep.review.programId);
       const sharedRole = sharedAccountRole(write, writes) ?? (refreshable ? "refreshable" : null);
-      evidenceHash = sharedRole
+      evidenceHash = proposalSupersessions.get(write.address) ?? (sharedRole
         ? await verifySharedAccountEffect(write, sharedRole, writes, accounts.get(write.address) ?? null, parsed, transaction, resolved,
           refreshable ?? undefined, accounts, reviewedStep)
         : await verifyAccountPostcondition(write.address, proof.after, accounts.get(write.address) ?? null,
-          transaction.slot, post.slot, transaction.blockTime, accounts);
+          transaction.slot, post.slot, transaction.blockTime, accounts));
       const keyIndex = resolved.indexOf(write.address);
       if (keyIndex < 0 || transaction.meta.preBalances[keyIndex] !== proof.before.lamports) {
         conflict("account transition pre-lamports differ from reviewed baseline", write.address);
@@ -1075,7 +1076,7 @@ async function verifyReceiptEvidence(args: {
   readonly preparedStep?: MimirBetaPreparedStep;
   readonly transaction: MimirBetaFinalizedTransactionEvidence;
   readonly postAccounts: MimirBetaContext<readonly (MimirBetaAccount | null)[]>;
-}, commitment: "confirmed" | "finalized"): Promise<Exclude<MimirBetaProvenObservation | MimirBetaConfirmedObservation, { state: "pending" }>> {
+}, commitment: "confirmed" | "finalized", proposalSupersessions: ReadonlyMap<Address, string> = new Map()): Promise<Exclude<MimirBetaProvenObservation | MimirBetaConfirmedObservation, { state: "pending" }>> {
   const { receipt, transaction } = args;
   const reviewedStep = await authenticateMimirBetaReviewedStep(receipt);
   if (args.preparedStep && (canonicalJson(args.preparedStep.step as never) !== canonicalJson(reviewedStep.step as never) ||
@@ -1098,7 +1099,7 @@ async function verifyReceiptEvidence(args: {
   if (transaction.meta.err === null) {
     const readAddresses = successReadAddresses(addresses, reviewedStep);
     assertPostAccountOrder(readAddresses, args.postAccounts, transaction.slot);
-    const writes = await verifySuccess(reviewedStep.step.expectedWrites, readAddresses, args.postAccounts, parsed, transaction, resolved, reviewedStep);
+    const writes = await verifySuccess(reviewedStep.step.expectedWrites, readAddresses, args.postAccounts, parsed, transaction, resolved, reviewedStep, proposalSupersessions);
     const evidenceHash = await domainHash(commitment === "finalized" ? "MIMIR_BETA_FINALIZED_EVIDENCE_V1\0" : "MIMIR_BETA_CONFIRMED_EVIDENCE_V1\0", canonicalJson({ signature: receipt.signature,
       slot: transaction.slot, accountContextSlot: args.postAccounts.slot, messageHash, writes } as never));
     return { state: commitment, stepId: receipt.stepId, signature: receipt.signature, observedSlot: transaction.slot,
@@ -1135,6 +1136,138 @@ export async function observeMimirBetaConfirmedReceipt(args: {
   const floor = args.minContextSlot !== undefined && args.minContextSlot > transaction.slot ? args.minContextSlot : transaction.slot;
   const postAccounts = await new FinalizedRpcReader(args.rpc, "confirmed").accounts(addresses, floor);
   return await verifyReceiptEvidence({ ...args, transaction, postAccounts }, "confirmed") as MimirBetaConfirmedObservation;
+}
+
+type ReceiptChainArgs = {
+  readonly rpc: MimirBetaReconciliationRpc;
+  readonly receipts: readonly MimirBetaStageReceipt[];
+  readonly minContextSlot?: bigint;
+};
+
+function classicProposalAddresses(lineage: MimirBetaReviewedStepLineage): ReadonlySet<Address> {
+  return new Set(lineage.review.kind !== "classic" ? [] : reviewedProgramInstructions(lineage).flatMap(({ keys, data }) =>
+    data[0] === 78 && (data[1] === 2 || data[1] === 3) && keys[5] ? [keys[5]] :
+      data[0] === 78 && data[1] === 1 && keys[0] ? [keys[0]] : []));
+}
+
+async function proposalSupersessionEvidence(
+  receipt: MimirBetaStageReceipt,
+  lineage: MimirBetaReviewedStepLineage,
+  transaction: MimirBetaFinalizedTransactionEvidence,
+  successor: { receipt: MimirBetaStageReceipt; lineage: MimirBetaReviewedStepLineage;
+    transaction: MimirBetaFinalizedTransactionEvidence; observation: MimirBetaProvenObservation | MimirBetaConfirmedObservation },
+): Promise<ReadonlyMap<Address, string>> {
+  const evidence = new Map<Address, string>();
+  if (successor.observation.state !== "confirmed" && successor.observation.state !== "finalized") return evidence;
+  if (successor.lineage.step.ordinal !== lineage.step.ordinal + 1 ||
+    !successor.lineage.step.prerequisiteStepIds.includes(receipt.stepId)) return evidence;
+  const parent = lineage.review; const child = successor.lineage.review;
+  if (child.kind !== parent.kind || child.feedId !== parent.feedId || child.feed !== parent.feed ||
+    child.identityAsset !== parent.identityAsset || child.ticker !== parent.ticker) return evidence;
+  const proposals = classicProposalAddresses(lineage);
+  for (const write of lineage.step.expectedWrites) {
+    const proof = write.proof;
+    if (!proposals.has(write.address) || proof.kind !== "account" || !proof.after.exists ||
+      proof.after.owner !== lineage.review.programId || proof.after.executable ||
+      proof.after.data.length < 608 || (proof.after.data.length - 608) % 392 !== 0 || proof.after.data.length > 608 + 392 * 5) continue;
+    const nextWrite = successor.lineage.step.expectedWrites.find((next) => next.address === write.address && next.proof.kind === "account");
+    if (!nextWrite || nextWrite.proof.kind !== "account") continue;
+    const nextProof = nextWrite.proof;
+    if (nextProof.transition !== "write" && nextProof.transition !== "close") continue;
+    const before = nextProof.before;
+    if (!before.exists || before.owner !== proof.after.owner || before.executable !== proof.after.executable ||
+      before.lamports !== proof.after.lamports || typeof nextProof.beforeDataBase64 !== "string") {
+      conflict("proposal successor baseline witness is missing or incompatible", write.address);
+    }
+    const baseline: MimirBetaAccount = { address: write.address, owner: before.owner, executable: before.executable,
+      lamports: before.lamports, data: fromBase64(nextProof.beforeDataBase64) };
+    if (canonicalJson(await fingerprintMimirBetaAccount(baseline) as never) !== canonicalJson(before as never)) {
+      conflict("proposal successor baseline fingerprint mismatch", write.address);
+    }
+    const view = new DataView(baseline.data.buffer, baseline.data.byteOffset, baseline.data.byteLength);
+    if (baseline.data.length !== proof.after.data.length || view.getUint16(8, true) !== 1 || view.getUint16(10, true) !== 608) {
+      conflict("proposal successor baseline header mismatch", write.address);
+    }
+    const baselineSlot = successor.lineage.review.simulation.contextSlot;
+    if (transaction.slot > baselineSlot || baselineSlot > successor.transaction.slot) {
+      conflict("proposal successor baseline context is not causal", write.address);
+    }
+    const predecessorWriteEvidence = await verifyAccountPostcondition(write.address, proof.after, baseline,
+      transaction.slot, baselineSlot, transaction.blockTime, new Map([[write.address, baseline]]));
+    evidence.set(write.address, await domainHash("MIMIR_BETA_PROPOSAL_SUPERSESSION_EVIDENCE_V1\0", canonicalJson({
+      predecessorSignature: receipt.signature, predecessorMessageHash: receipt.messageHash, predecessorWrite: write,
+      predecessorWriteEvidence, successorSignature: successor.receipt.signature, successorReviewHash: successor.receipt.reviewHash,
+      successorMessageHash: successor.receipt.messageHash, baseline: before, baselineSlot,
+      successorEvidenceHash: successor.observation.evidenceHash,
+    } as never)));
+  }
+  return evidence;
+}
+
+async function observeReceiptChain(args: ReceiptChainArgs, commitment: "confirmed" | "finalized"):
+  Promise<readonly (MimirBetaProvenObservation | MimirBetaConfirmedObservation)[]> {
+  const lineages = await Promise.all(args.receipts.map(authenticateMimirBetaReviewedStep));
+  const subject = (lineage: MimirBetaReviewedStepLineage) => {
+    const { draftHash, cluster, programId, authority } = lineage.review;
+    return canonicalJson({ draftHash, cluster, programId, authority });
+  };
+  const latestByOrdinal = new Map<number, number>();
+  const priorSteps = new Set<string>();
+  const signatures = new Set<string>();
+  for (let index = 0; index < lineages.length; index++) {
+    const lineage = lineages[index]!;
+    const previous = lineages[index - 1];
+    const receipt = args.receipts[index]!;
+    if (subject(lineage) !== subject(lineages[0]!) || signatures.has(receipt.signature) ||
+      previous && lineage.step.ordinal < previous.step.ordinal ||
+      lineage.step.prerequisiteStepIds.some((id) => !priorSteps.has(id))) conflict("receipt chain subject, order, or prerequisites differ");
+    const priorIndex = latestByOrdinal.get(lineage.step.ordinal);
+    if (priorIndex !== undefined) {
+      const prior = args.receipts[priorIndex]!;
+      if (receipt.stepId !== prior.stepId || receipt.attempt !== prior.attempt + 1 || receipt.retryOfSignature !== prior.signature ||
+        receipt.stepIntentHash !== prior.stepIntentHash || receipt.expectedWritesHash !== prior.expectedWritesHash) conflict("receipt chain retry differs from predecessor");
+    }
+    latestByOrdinal.set(lineage.step.ordinal, index);
+    priorSteps.add(receipt.stepId);
+    signatures.add(receipt.signature);
+  }
+  const verified = new Map<number, { receipt: MimirBetaStageReceipt; lineage: MimirBetaReviewedStepLineage;
+    transaction: MimirBetaFinalizedTransactionEvidence; observation: MimirBetaProvenObservation | MimirBetaConfirmedObservation }>();
+  const observations: (MimirBetaProvenObservation | MimirBetaConfirmedObservation)[] = new Array(args.receipts.length);
+  for (let index = args.receipts.length - 1; index >= 0; index--) {
+    const receipt = args.receipts[index]!;
+    const lineage = lineages[index]!;
+    const transaction = decodeMimirBetaFinalizedTransactionResponse(receipt.signature, await args.rpc.getTransaction(receipt.signature, {
+      commitment, encoding: "base64", maxSupportedTransactionVersion: 1,
+    }).send());
+    const successorIndex = latestByOrdinal.get(lineage.step.ordinal + 1);
+    const successor = successorIndex === undefined ? undefined : verified.get(successorIndex);
+    const pendingSuccessor = successorIndex !== undefined && observations[successorIndex]?.state === "pending" &&
+      lineages[successorIndex]!.step.prerequisiteStepIds.includes(receipt.stepId);
+    if (transaction && transaction.slot < lineage.review.simulation.contextSlot) conflict(`${commitment} transaction precedes reviewed context`);
+    if (!transaction || pendingSuccessor) {
+      observations[index] = { state: "pending", stepId: receipt.stepId, signature: receipt.signature };
+      continue;
+    }
+    const proofs = proofAddresses(lineage.step.expectedWrites);
+    const addresses = transaction.meta.err === null ? successReadAddresses(proofs, lineage) : proofs;
+    const floor = args.minContextSlot !== undefined && args.minContextSlot > transaction.slot ? args.minContextSlot : transaction.slot;
+    const postAccounts = await new FinalizedRpcReader(args.rpc, commitment).accounts(addresses, floor);
+    const supersessions = transaction.meta.err === null && successor
+      ? await proposalSupersessionEvidence(receipt, lineage, transaction, successor) : new Map<Address, string>();
+    const observation = await verifyReceiptEvidence({ receipt, transaction, postAccounts }, commitment, supersessions);
+    observations[index] = observation;
+    verified.set(index, { receipt, lineage, transaction, observation });
+  }
+  return observations;
+}
+
+export async function observeMimirBetaConfirmedReceiptChain(args: ReceiptChainArgs): Promise<readonly MimirBetaConfirmedObservation[]> {
+  return await observeReceiptChain(args, "confirmed") as readonly MimirBetaConfirmedObservation[];
+}
+
+export async function observeMimirBetaReceiptChain(args: ReceiptChainArgs): Promise<readonly MimirBetaProvenObservation[]> {
+  return await observeReceiptChain(args, "finalized") as readonly MimirBetaProvenObservation[];
 }
 
 export async function observeMimirBetaReceipt(args: {

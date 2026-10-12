@@ -106,7 +106,7 @@ import {
   createMimirBetaReconciliationSemanticHash,
   fingerprintMimirBetaAccount,
   observeMimirBetaReceipt,
-  observeMimirBetaConfirmedReceipt,
+  observeMimirBetaConfirmedReceiptChain,
   sharedAccountRole,
 } from "./reconciliation.js";
 import { decodeMimirBetaCaptureRpcAccount, decodeMimirBetaRpcAccount, FinalizedRpcReader } from "./rpc.js";
@@ -770,8 +770,7 @@ async function classicFusedPointFits(dependencies: CreationDependencies, authori
     assertMimirStrictSimulation(transaction, { err: null, unitsConsumed: simulated.facts.unitsConsumed });
     return true;
   } catch (error) {
-    if (error instanceof MimirBetaError && (error.code === "TRANSACTION_TOO_LARGE" || error.code === "SIMULATION_FAILED") ||
-      error instanceof MimirBetaSimulationError) return false;
+    if (error instanceof MimirBetaError && (error.code === "TRANSACTION_TOO_LARGE" || error.code === "SIMULATION_FAILED")) return false;
     throw error;
   }
 }
@@ -949,7 +948,11 @@ async function buildExpectedWrites(args: {
       dataLengthAfter: post?.data.length ?? null,
       discriminatorHex: post && post.data.length >= 8 ? hex(post.data.subarray(0, 8)) : null,
       description: spec.description,
-      proof: { kind: "account", transition: spec.transition, before: await fingerprintMimirBetaAccount(pre), after: afterCondition },
+      proof: { kind: "account", transition: spec.transition, before: await fingerprintMimirBetaAccount(pre), after: afterCondition,
+        ...(pre && pre.owner === args.deployment.mimirProgramId && pre.data.length >= 608 && pre.data.length <= 608 + 5 * 392 &&
+          (pre.data.length - 608) % 392 === 0 && new DataView(pre.data.buffer, pre.data.byteOffset, pre.data.byteLength).getUint16(8, true) === 1 &&
+          new DataView(pre.data.buffer, pre.data.byteOffset, pre.data.byteLength).getUint16(10, true) === 608
+          ? { beforeDataBase64: base64(pre.data) } : {}) },
     };
   }));
   const accountAddresses = new Set(writes.filter((write) => write.proof.kind === "account").map((write) => write.address));
@@ -1736,7 +1739,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       { id: "classic:activate", stage: "mimir-create", signers: [args.authority, args.identity.asset], writes: [] },
     ];
   };
-  await pack(readinessFused);
+  await pack(assemblyMode === false && pointMode ? true : readinessFused);
   const draftFor = async (fused: boolean) => {
     const ids = fused ? activationIds : [...activationIds,
       { id: "classic:ready" as MimirBetaStepId, stage: "mimir-create" as const, signers: [args.authority], writes: [] }];
@@ -1753,7 +1756,6 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     return { draftSteps, draft: await createDraftHash(draftPayload) };
   };
   if (assemblyMode === false && pointMode) {
-    await pack(true);
     const frozenDraftHash = receiptCount > 0 ? (await draftFor(true)).draft.draftHash : null;
     const fused = receiptCount > 0
       ? args.receipts!.every((receipt) => receipt.draftHash === frozenDraftHash)
@@ -1870,7 +1872,7 @@ async function prepareConfirmedCreation<T extends PrepareSimpleFeedArgs | Prepar
   prepare: (dependencies: CreationDependencies, args: T) => Promise<MimirBetaPreparedCreation>,
 ): Promise<MimirBetaPreparedCreation> {
   const receipts = args.receipts ?? [];
-  const observations = await Promise.all(receipts.map((receipt) => observeMimirBetaConfirmedReceipt({ rpc, receipt })));
+  const observations = await observeMimirBetaConfirmedReceiptChain({ rpc, receipts });
   const floor = observations.reduce((slot, observation) => observation.state === "confirmed"
     ? [slot, observation.observedSlot, observation.accountContextSlot].reduce((a, b) => a > b ? a : b) : slot, 0n);
   const planningRpc = new Proxy(dependencies.rpc, {
@@ -1878,7 +1880,14 @@ async function prepareConfirmedCreation<T extends PrepareSimpleFeedArgs | Prepar
       if (key === "getAccountInfo" || key === "getMultipleAccounts" || key === "simulateTransaction") {
         return (input: never, config: { minContextSlot?: bigint }) => {
           const pinned = { ...config, commitment: "confirmed", minContextSlot: config.minContextSlot !== undefined && config.minContextSlot > floor ? config.minContextSlot : floor };
-          return key === "simulateTransaction" ? target.simulateTransaction(input, pinned as never) : rpc[key](input, pinned);
+          const request = key === "simulateTransaction" ? target.simulateTransaction(input, pinned as never) : rpc[key](input, pinned);
+          return { send: async () => {
+            const response = await request.send();
+            const rawSlot = (response as { context?: { slot?: unknown } } | null)?.context?.slot;
+            const slot = typeof rawSlot === "bigint" ? rawSlot : typeof rawSlot === "number" && Number.isSafeInteger(rawSlot) ? BigInt(rawSlot) : -1n;
+            if (slot < pinned.minContextSlot) betaError("RPC_CONTEXT_MISMATCH", "confirmed preparation context regressed");
+            return response;
+          } };
         };
       }
       const value = Reflect.get(target, key);
@@ -1899,12 +1908,13 @@ async function prepareConfirmedCreation<T extends PrepareSimpleFeedArgs | Prepar
   confirmedPreparation.set(planningRpc, observations);
   const prepared = await prepare(scoped, { ...args, observations: [] });
   if (prepared.next) {
-    const refreshed = await Promise.all(receipts.map((receipt) => observeMimirBetaConfirmedReceipt({ rpc, receipt,
-      minContextSlot: prepared.next!.review.simulation.contextSlot })));
+    if (prepared.next.review.simulation.contextSlot < floor) betaError("RPC_CONTEXT_MISMATCH", "confirmed review simulation context regressed");
+    const refreshed = await observeMimirBetaConfirmedReceiptChain({ rpc, receipts,
+      minContextSlot: prepared.next.review.simulation.contextSlot });
     for (let index = 0; index < observations.length; index += 1) {
       const prior = observations[index]!; const current = refreshed[index]!;
       if (prior.state === "confirmed" && (current.state !== "confirmed" || current.observedSlot !== prior.observedSlot ||
-        current.messageHash !== prior.messageHash || canonicalJson(current.writes as never) !== canonicalJson(prior.writes as never))) {
+        current.messageHash !== prior.messageHash || current.accountContextSlot < prior.accountContextSlot)) {
         betaError("RECONCILIATION_CONFLICT", "confirmed prerequisite changed during next-stage preparation");
       }
     }

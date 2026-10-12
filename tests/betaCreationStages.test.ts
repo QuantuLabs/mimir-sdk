@@ -2587,6 +2587,12 @@ await proveSignerVectorLineage("classic", r35Classic.plan.steps, [
   assert.deepEqual([prepared.reconciliation.steps[0]!.state, prepared.next!.step.stepId], ["confirmed", "classic:activate"]);
   assert.equal(prepared.reconciliation.steps[0]!.finalizedSignature, null);
   assert.equal(prepared.plan.draftHash, r35Classic.plan.draftHash);
+  const closeProof = prepared.next!.step.expectedWrites.find((write) => write.address === proposal)!.proof;
+  assert.equal(closeProof.kind, "account");
+  if (closeProof.kind !== "account") throw new Error("expected proposal close proof");
+  assert.equal(closeProof.beforeDataBase64, base64(account.data), "SDK activation review authenticates the actual proposal baseline bytes");
+  assert.equal(closeProof.before.dataSha256, hex(await sha256(fromBase64(closeProof.beforeDataBase64!))));
+
   assert.equal(transactions, 2); assert.equal(reads, 2); assert.ok(floors.every((slot) => slot >= 7n));
   const pending = await creationFixture(2, [governanceAuthority, approver], "classic", addr(9), { ...resume,
     observations: [{ state: "confirmed", stepId: receipt.stepId, signature: receipt.signature } as never],

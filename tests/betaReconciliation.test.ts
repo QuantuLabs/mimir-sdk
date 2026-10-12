@@ -14,6 +14,8 @@ import {
   createMimirBetaReconciliationSemanticHash,
   observeMimirBetaReceipt,
   observeMimirBetaConfirmedReceipt,
+  observeMimirBetaConfirmedReceiptChain,
+  observeMimirBetaReceiptChain,
   verifyMimirBetaFinalizedReceiptEvidence,
 } from "../src/beta/reconciliation.js";
 import {
@@ -699,6 +701,167 @@ async function balanceFixture(args: {
   };
   return { writes, review: fixtureReviewBase, reviewHash: fixtureReview.reviewHash, receipt: fixtureReceipt,
     preparedStep: fixturePreparedStep, verify };
+}
+
+// R1: exercise the real RPC verifier with authenticated signed packet fixtures. These are
+// verifier fixtures, not executable program/UI acceptance: only the reviewed proposal tag/key
+// shape is modeled. Full creation packing/continuation remains in betaCreationStages fixtures.
+{
+  const proposal = addr(60); const unrelated = addr(61); const feed = addr(231);
+  const [tickerAddress, tickerBump] = await deriveMimirBetaTickerPda(programId, "MIMIR");
+  const configData = new Uint8Array(352); const configView = new DataView(configData.buffer);
+  configData.set(new TextEncoder().encode("MIMIRCFG")); configView.setUint16(8, 1, true); configView.setUint16(10, 352, true); configView.setUint32(12, 1, true);
+  configData.set(addressBytes(addr(6)), 16); configData.set(addressBytes(addr(220)), 48); configData.set(addressBytes(addr(221)), 80); configData[120] = 1; configData[121] = 1; configData[122] = 1; configData[312] = 1;
+  configData.set([5, 77, 73, 77, 73, 82, 0], 313); configData.set(addressBytes(addr(7)), 320);
+  const tickerData = new Uint8Array(43); tickerData.set(new TextEncoder().encode("MIMIRTIK"));
+  tickerData[8] = 1; tickerData[9] = 2; tickerData[10] = tickerBump; tickerData.set(addressBytes(feed), 11);
+  const configAccount: MimirBetaAccount = { address: feed, owner: programId, executable: false, lamports: 1n, data: configData };
+  const tickerAccount: MimirBetaAccount = { address: tickerAddress, owner: programId, executable: false, lamports: 1n, data: tickerData };
+  const unrelatedAccount: MimirBetaAccount = { ...stateAccount, address: unrelated };
+  const proposalAt = (slot: bigint, variant: number): MimirBetaAccount => {
+    const bytes = new Uint8Array(1000); const view = new DataView(bytes.buffer);
+    view.setUint16(8, 1, true); view.setUint16(10, 608, true); view.setBigUint64(408, slot, true); view.setBigInt64(416, 20n, true);
+    bytes[999] = variant;
+    return { address: proposal, owner: programId, executable: false, lamports: 5n, data: bytes };
+  };
+  const accountWrite = async (address: typeof proposal, before: MimirBetaAccount | null, after: MimirBetaAccount | null,
+    slot: bigint, codec?: "feed-plan-proposal-v1" | "ticker-claim-v1"): Promise<MimirBetaExpectedWrite> => ({
+    address, effect: !after ? "close" : !before ? "create" : "write", ownerAfter: after?.owner ?? null,
+    dataLengthAfter: after?.data.length ?? null, discriminatorHex: null, description: "chain fixture account",
+    proof: { kind: "account", transition: !after ? "close" : !before ? "create" : "write", before: await fingerprintMimirBetaAccount(before),
+      ...(before && address === proposal ? { beforeDataBase64: base64(before.data) } : {}),
+      after: after ? { exists: true, owner: after.owner, executable: after.executable, lamports: after.lamports,
+        data: codec ? { kind: "sdk-codec", codec, length: after.data.length,
+          semanticHash: await createMimirBetaReconciliationSemanticHash({ codec, address, account: after, transactionSlot: slot, blockTime: 20n }) }
+          : { kind: "exact", length: after.data.length, sha256: hex(await sha256(after.data)) } } : { exists: false, lamports: 0n } },
+  });
+  const makeChain = async (appends: number) => {
+    const receipts: MimirBetaStageReceipt[] = []; const responses = new Map<string, ReturnType<typeof rawResponse>>();
+    const accounts = new Map<typeof proposal, MimirBetaAccount | null>([[proposal, null], [unrelated, unrelatedAccount], [feed, configAccount], [tickerAddress, tickerAccount]]);
+    let before: MimirBetaAccount | null = null;
+    for (let ordinal = 0; ordinal <= appends + 2; ordinal++) {
+      const slot = BigInt(20 + ordinal * 2); const activate = ordinal === appends + 1; const ready = ordinal === appends + 2;
+      const stepId: MimirBetaPlanStep["stepId"] = ordinal === 0 ? "classic:proposal-init" : activate ? "classic:activate" : ready ? "classic:ready" : `classic:source-append:${ordinal - 1}` as MimirBetaPlanStep["stepId"];
+      const after = activate || ready ? null : proposalAt(slot, ordinal);
+      const writes = [await accountWrite(unrelated, unrelatedAccount, unrelatedAccount, slot),
+        ...(!ready ? [await accountWrite(proposal, before, after, slot, after ? "feed-plan-proposal-v1" : undefined)] : []),
+        ...(activate ? [await accountWrite(feed, null, configAccount, slot), await accountWrite(tickerAddress, null, tickerAccount, slot, "ticker-claim-v1")] : [])];
+      const delta = writes.reduce((sum, w) => w.proof.kind === "account" ? sum + w.proof.after.lamports - w.proof.before.lamports : sum, 0n);
+      if (delta) writes.push({ address: payer, effect: "lamports", ownerAfter: null, dataLengthAfter: null, discriminatorHex: null,
+        description: "chain conservation", proof: { kind: "lamports", programDeltaLamports: -delta } });
+      const addresses = ordinal === 0 ? [addr(80), addr(81), addr(82), addr(83), addr(84), proposal, unrelated] :
+        [proposal, unrelated, ...(activate ? [feed, tickerAddress] : [])];
+      const tx = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: transaction.recentBlockhash, lastValidBlockHeight: 50n,
+        instructions: [...(activate ? [1, 2].map((tag) => ({ programAddress: programId, accounts: [{ address: addr(7), isSigner: true, isWritable: true }], data: Uint8Array.of(tag) })) : []), { programAddress: programId, accounts: addresses.map((address) => ({ address, isSigner: false, isWritable: [proposal, unrelated, feed, tickerAddress].includes(address) })),
+          data: ordinal === 0 ? Uint8Array.of(78, 2) : activate ? Uint8Array.of(80) : ready ? Uint8Array.of(90) : Uint8Array.of(78, 1, ordinal) }] });
+      const planStep: MimirBetaPlanStep = { stepId, stage: "mimir-create", ordinal,
+        prerequisiteStepIds: ordinal ? [receipts.at(-1)!.stepId] : [], requiredSigners: tx.requiredSigners, expectedWrites: writes };
+      const writesHash = await createExpectedWritesHash(writes);
+      const base: MimirBetaCreationReviewV1 = { ...reviewBase, feed, stepId, requiredSigners: tx.requiredSigners, expectedWrites: writes,
+        expectedWritesHash: writesHash, stepIntentHash: await createStepIntentHash({ draftHash, step: planStep, expectedWritesHash: writesHash }),
+        instructions: await Promise.all(tx.instructions.map(async (ix) => ({ programAddress: ix.programAddress, accounts: ix.accounts,
+          dataBase64: base64(ix.data), dataSha256: hex(await sha256(ix.data)) }))), messageHash: tx.messageHash, packet: tx.packet,
+        simulation: { ...reviewBase.simulation, contextSlot: slot - 1n } };
+      const sigBytes = new Uint8Array(await webcrypto.subtle.sign("Ed25519", payerKeys.privateKey, tx.serializedMessage));
+      const sig = bs58.encode(sigBytes);
+      const receipt = createMimirBetaStageReceipt({ preparedStep: { step: planStep, transaction: tx, review: base, ...await createReviewHash(base) },
+        signature: sig, attempt: 1, retryOfSignature: null });
+      const keys = staticMessageKeys(tx.serializedMessage); const pre: bigint[] = keys.map((a) => a === payer ? 1000n : 1n); const post = [...pre];
+      for (const w of writes) { const i = keys.indexOf(w.address);
+        if (w.proof.kind === "account") { pre[i] = w.proof.before.lamports; post[i] = w.proof.after.lamports; }
+        else if (w.proof.kind === "lamports") post[i] += w.proof.programDeltaLamports;
+      }
+      post[0] -= 1n;
+      responses.set(sig, { ...rawResponse(null), slot: Number(slot), transaction: [base64(Uint8Array.from([...tx.serializedMessage, ...sigBytes, ...(activate ? new Uint8Array(64).fill(24) : [])])), "base64"],
+        meta: { ...rawResponse(null).meta, preBalances: pre.map(Number), postBalances: post.map(Number) } });
+      receipts.push(receipt); before = after;
+    }
+    const commitments: string[] = [];
+    const chainRpc = { getTransaction: (sig: string, config: { commitment: string }) => ({ send: async () => { commitments.push(config.commitment); return responses.get(sig) ?? null; } }),
+      getAccountInfo: () => ({ send: async () => null }),
+      getMultipleAccounts: (addresses: readonly typeof proposal[], config: { commitment: string; minContextSlot?: bigint }) => ({ send: async () => {
+        commitments.push(config.commitment);
+        return { context: { slot: 40 }, value: addresses.map((address) => { const a = accounts.get(address);
+          return a ? { owner: a.owner, executable: a.executable, lamports: Number(a.lamports), data: [base64(a.data), "base64"] } : null; }) };
+      } }) };
+    return { receipts, responses, accounts, commitments, chainRpc };
+  };
+  for (const appends of [0, 2]) {
+    const f = await makeChain(appends);
+    await assert.rejects(() => observeMimirBetaConfirmedReceipt({ rpc: f.chainRpc, receipt: f.receipts[0]! }), /postcondition/);
+    f.commitments.length = 0;
+    const confirmed = await observeMimirBetaConfirmedReceiptChain({ rpc: f.chainRpc, receipts: f.receipts });
+    assert.deepEqual(confirmed.map((o) => o.state), f.receipts.map(() => "confirmed"));
+    assert.deepEqual(confirmed.map((o) => o.signature), f.receipts.map((r) => r.signature));
+    assert.deepEqual([...new Set(f.commitments)], ["confirmed"]);
+    const plan = { draftHash, steps: f.receipts.map((r) => r.reviewedStep.step), receipts: f.receipts, observations: confirmed, observedSlot: 40n };
+    assert.equal(reconcileMimirBetaConfirmedPreparationReceipts(plan).action, "await-finality");
+    const ready = plan.steps.at(-1)!;
+    assert.equal(reconcileMimirBetaConfirmedPreparationReceipts({ ...plan, receipts: f.receipts.slice(0, -1), observations: confirmed.slice(0, -1) }).nextStepId, ready.stepId);
+    f.commitments.length = 0;
+    const finalized = await observeMimirBetaReceiptChain({ rpc: f.chainRpc, receipts: f.receipts });
+    assert.deepEqual([...new Set(f.commitments)], ["finalized"]);
+    assert.equal(reconcileStepReceipts({ ...plan, observations: finalized }).action, "complete");
+    const persisted = JSON.parse(JSON.stringify(f.receipts)) as MimirBetaStageReceipt[];
+    assert.deepEqual(await observeMimirBetaReceiptChain({ rpc: f.chainRpc, receipts: persisted }), finalized, "durable chain needs no cached lineage or observation");
+    assert.notDeepEqual(finalized, confirmed);
+    await assert.rejects(() => observeMimirBetaConfirmedReceiptChain({ rpc: f.chainRpc, receipts: [...f.receipts].reverse() }), /order|prerequisites/);
+    await assert.rejects(() => observeMimirBetaConfirmedReceiptChain({ rpc: f.chainRpc, receipts: f.receipts, minContextSlot: 41n }), /context regressed/);
+    f.accounts.set(unrelated, { ...unrelatedAccount, data: Uint8Array.of(0, 0, 0) });
+    await assert.rejects(() => observeMimirBetaConfirmedReceiptChain({ rpc: f.chainRpc, receipts: f.receipts }), /postcondition hash/);
+    f.accounts.set(unrelated, unrelatedAccount);
+    const activation = f.receipts.at(-2)!; const response = f.responses.get(activation.signature)!;
+    f.responses.delete(activation.signature);
+    const unavailable = await observeMimirBetaReceiptChain({ rpc: f.chainRpc, receipts: f.receipts });
+    assert.equal(unavailable[0]!.state, "pending"); assert.equal(unavailable.at(-2)!.state, "pending");
+    assert.equal(reconcileStepReceipts({ ...plan, observations: unavailable }).action, "await-finality");
+    f.responses.set(activation.signature, response);
+    const rebind = async (r: MimirBetaStageReceipt, change: (step: MimirBetaPlanStep, review: MimirBetaCreationReviewV1) => void) => {
+      const step = structuredClone(r.reviewedStep.step); const review = structuredClone(r.reviewedStep.review);
+      change(step, review);
+      const expectedWritesHash = await createExpectedWritesHash(step.expectedWrites);
+      const stepIntentHash = await createStepIntentHash({ draftHash: review.draftHash, step, expectedWritesHash });
+      const base = { ...review, expectedWrites: step.expectedWrites, expectedWritesHash, stepIntentHash };
+      const hash = await createReviewHash(base);
+      return { ...r, draftHash: base.draftHash, expectedWritesHash, stepIntentHash, reviewHash: hash.reviewHash,
+        reviewedStep: { step, review: base, ...hash } };
+    };
+    for (const mutation of ["bytes", "hash", "missing", "owner", "executable", "lamports", "length", "header", "runtime-slot", "runtime-time", "context", "authority", "draft", "message", "unrelated-proposal"] as const) {
+      const altered = await rebind(activation, (step, review) => {
+        const w = step.expectedWrites.find((w) => w.address === proposal)!;
+        const proof = w.proof as Extract<MimirBetaExpectedWrite["proof"], { kind: "account" }>;
+        const mutable = proof as unknown as { beforeDataBase64?: string; before: Record<string, unknown> };
+        if (mutation === "bytes" || mutation === "header") { const b = Buffer.from(proof.beforeDataBase64!, "base64"); b[mutation === "header" ? 8 : 999] ^= 1;
+          mutable.beforeDataBase64 = b.toString("base64"); if (mutation === "header") mutable.before.dataSha256 = createHash("sha256").update(b).digest("hex"); }
+        if (mutation === "runtime-slot" || mutation === "runtime-time") { const b = Buffer.from(proof.beforeDataBase64!, "base64"); b[mutation === "runtime-slot" ? 408 : 416] ^= 1; mutable.beforeDataBase64 = b.toString("base64"); mutable.before.dataSha256 = createHash("sha256").update(b).digest("hex"); }
+        if (mutation === "hash") mutable.before.dataSha256 = "f".repeat(64);
+        if (mutation === "missing") delete mutable.beforeDataBase64;
+        if (mutation === "owner") mutable.before.owner = addr(99);
+        if (mutation === "executable") mutable.before.executable = true;
+        if (mutation === "lamports") mutable.before.lamports = 6n;
+        if (mutation === "length") mutable.before.dataLength = 608;
+        if (mutation === "context") (review.simulation as { contextSlot: bigint }).contextSlot = 1n;
+        if (mutation === "authority") (review as { authority: typeof payer }).authority = addr(99);
+        if (mutation === "draft") (review as { draftHash: string }).draftHash = "e".repeat(64);
+        if (mutation === "message") (review as { messageHash: string }).messageHash = "e".repeat(64);
+        if (mutation === "unrelated-proposal") (w as { address: typeof proposal }).address = unrelated;
+      });
+      const receipts = f.receipts.map((r) => r === activation ? altered : r);
+      await assert.rejects(() => observeMimirBetaConfirmedReceiptChain({ rpc: f.chainRpc, receipts }), (error: unknown) => error instanceof Error, mutation);
+    }
+    // A failed successor cannot bless an old proposal; its failed meta is checked before use.
+    const failedPost = [...response.meta.preBalances]; failedPost[0] -= response.meta.fee;
+    f.responses.set(activation.signature, { ...response, meta: { ...response.meta, postBalances: failedPost, err: { InstructionError: [0, "InvalidArgument"] } } });
+    await assert.rejects(() => observeMimirBetaConfirmedReceiptChain({ rpc: f.chainRpc, receipts: f.receipts }), /postcondition/);
+    const init = f.receipts[0]!; const initResponse = f.responses.get(init.signature)!;
+    f.responses.set(activation.signature, response);
+    const invalidPost = [...initResponse.meta.postBalances]; invalidPost[1] += 1;
+    f.responses.set(init.signature, { ...initResponse, meta: { ...initResponse.meta, postBalances: invalidPost } });
+    await assert.rejects(() => observeMimirBetaConfirmedReceiptChain({ rpc: f.chainRpc, receipts: f.receipts }), /lamport/);
+    f.responses.set(init.signature, initResponse);
+    f.responses.set(activation.signature, { ...response, transaction: rawResponse(null).transaction });
+    await assert.rejects(() => observeMimirBetaConfirmedReceiptChain({ rpc: f.chainRpc, receipts: f.receipts }), /signature|message/);
+  }
 }
 
 const classicAction = fixtureAccount(addr(30), 5n, 30);

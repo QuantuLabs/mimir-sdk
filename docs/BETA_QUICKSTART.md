@@ -391,9 +391,13 @@ account reads. This reader serves next-stage account planning; the configured
 planning RPC performs exact confirmed simulation. Pool discovery must honor the
 receipt context floor. The SDK re-fetches prerequisite poststate after simulation
 before returning a review. Caller-authored observations cannot advance this path.
-Continue to use `observeMimirBetaReceipt` and ordinary preparation for durable
-finalized completion and recovery; all-confirmed preparation remains
-`await-finality`.
+Use `observeMimirBetaReceiptChain({ rpc, receipts })` and ordinary preparation
+for durable finalized completion when a later stage has updated or closed an
+earlier proposal. Proposal baseline bytes are bound into the successor's
+reviewed writes; an authenticated successor must prove that transition before
+an earlier proposal effect can be reconciled. Singleton receipt observation
+retains its original finalized expiry/retry behavior. All-confirmed preparation
+remains `await-finality`.
 
 ## 6. Inspect ownership, not entitlements
 

@@ -186,12 +186,15 @@ assert.equal(await findFreeMimirBetaFeedVariant({ rpc: realRpc, ...pair, allowV0
       return { context: { slot: slots(a.length, config.minContextSlot) }, value: (short && a.length === 5 ? a.slice(1) : a).map(() => null) }; } }) }) as never;
   const log: { n: number; min?: bigint }[] = [];
   const aligned = await readMimirBetaAccountCohort(slotRpc((n, min) => min ?? (n === 100 ? 21n : 22n), log), addrs(105), "finalized");
-  assert.equal(aligned.slot, 22n); assert.deepEqual(log, [{ n: 100, min: undefined }, { n: 5, min: undefined }, { n: 100, min: 22n }, { n: 5, min: 22n }]);
+  assert.equal(aligned.slot, 22n); assert.deepEqual(log, [{ n: 100, min: undefined }, { n: 5, min: undefined }, { n: 100, min: 22n }]);
   log.length = 0; assert.equal((await readMimirBetaAccountCohort(slotRpc(() => 40n, log), addrs(105), "finalized", 7n)).slot, 40n);
   assert.deepEqual(log.map((c) => c.min), [7n, 7n]);
   log.length = 0;
-  await assert.rejects(readMimirBetaAccountCohort(slotRpc((n, min) => (min ?? 50n) + (n === 100 ? 0n : 1n), log), addrs(105), "finalized"),
-    (e: any) => e.code === "RPC_CONTEXT_MISMATCH"); assert.equal(log.length, 8);
+  assert.equal((await readMimirBetaAccountCohort(slotRpc((n, min) => (min ?? 50n) + (n === 100 ? 0n : 1n), log), addrs(105), "finalized")).slot, 51n);
+  assert.equal(log.length, 3);
+  log.length = 0;
+  await assert.rejects(readMimirBetaAccountCohort(slotRpc((n, min) => (min ?? 50n) + (n === 100 ? 1n : 2n), log), addrs(105), "finalized"),
+    (e: any) => e.code === "RPC_CONTEXT_MISMATCH"); assert.equal(log.length, 5);
   await assert.rejects(readMimirBetaAccountCohort(slotRpc(() => 9n, [], true), addrs(105), "finalized"), (e: any) => e.code === "RPC_CONTEXT_MISMATCH");
   const regress = { getMultipleAccounts: (a: readonly Address[]) => ({ send: async () => ({ context: { slot: a.length === 100 ? 30n : 29n }, value: a.map(() => null) }) }) } as never;
   await assert.rejects(readMimirBetaAccountCohort(regress, addrs(105), "finalized"), (e: any) => e.code === "RPC_CONTEXT_MISMATCH");
