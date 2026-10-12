@@ -341,7 +341,17 @@ if (expired.state === "expired") {
   assert.equal(expired.blockhash, transaction.recentBlockhash);
   const reconciled = (await import("../src/beta/review.js")).reconcileStepReceipts({ draftHash, steps: [step], receipts: [receipt],
     observations: [expired], observedSlot: expired.observedSlot });
-  assert.equal(reconciled.action, "blocked"); assert.equal(reconciled.steps[0]!.state, "blocked");
+  assert.equal(expired.rollback, "baseline-matched");
+  assert.equal(reconciled.action, "retry-once"); assert.equal(reconciled.steps[0]!.state, "failed");
+}
+const drifted = await observeMimirBetaReceipt({ rpc: { ...expiryRpc, getMultipleAccounts() {
+  return { send: async () => ({ context: { slot: 11 }, value: [{ data: [base64(Uint8Array.of(1)), "base64"], owner: programId, executable: false, lamports: 5 }] }) };
+} }, receipt });
+assert.equal(drifted.state, "expired");
+if (drifted.state === "expired") {
+  assert.equal(drifted.rollback, "state-diverged");
+  assert.equal((await import("../src/beta/review.js")).reconcileStepReceipts({ draftHash, steps: [step], receipts: [receipt],
+    observations: [drifted], observedSlot: drifted.observedSlot }).action, "blocked");
 }
 const assertHistoryUnavailable = async (rpc: Parameters<typeof observeMimirBetaReceipt>[0]["rpc"]) => assert.rejects(
   () => observeMimirBetaReceipt({ rpc, receipt }),

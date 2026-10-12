@@ -59,10 +59,11 @@ import {
   type MimirBetaExpectedWrite,
   type MimirBetaPlanStep,
   type MimirBetaPreparedStep,
+  type MimirBetaProvenObservation,
   type MimirBetaStageReceipt,
   type MimirBetaStepId,
 } from "../src/beta/review.js";
-import { addressBytes, base64, bytesAddress, concatBytes, fromBase64, hex, sha256, utf8 } from "../src/beta/bytes.js";
+import { addressBytes, base64, bytesAddress, canonicalJson, concatBytes, domainHash, fromBase64, hex, sha256, utf8 } from "../src/beta/bytes.js";
 import { conservativeMintOracleSourceConfigFloor } from "../src/math.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "../src/beta/liveAbi.js";
 import { buildTestSnapshotHeader, buildTestSourceConfigHeader, buildTestSourceObservationRingHeader } from "../src/fixtures.js";
@@ -312,7 +313,8 @@ assert.equal(reconciled.steps.some((state) => state.stepId.includes("initialize"
 assert.deepEqual(activation.requiredSigners, [addr(1), addr(3)]);
 
 const instructionDataHash = hex(await sha256(Uint8Array.of(1)));
-async function reviewedReceipt(args: { kind: "classic" | "composite"; draftHash: string; step: MimirBetaPlanStep; marker: number }) {
+async function reviewedReceipt(args: { kind: "classic" | "composite"; draftHash: string; step: MimirBetaPlanStep; marker: number;
+  attempt?: 1 | 2; retryOfSignature?: string }) {
   const expectedWritesHash = await createExpectedWritesHash(args.step.expectedWrites);
   const stepIntentHash = await createStepIntentHash({ draftHash: args.draftHash, step: args.step, expectedWritesHash });
   const reviewedTransaction = await compileMimirBetaTransactionV1({ feePayer: receiptPayer,
@@ -335,7 +337,7 @@ async function reviewedReceipt(args: { kind: "classic" | "composite"; draftHash:
   };
   const review = await createReviewHash(reviewBase);
   const preparedStep = { step: args.step, transaction: reviewedTransaction, review: reviewBase, ...review };
-  return signedStageReceipt(preparedStep);
+  return signedStageReceipt(preparedStep, args.attempt, args.retryOfSignature);
 }
 
 const oldDraft = await createDraftHash({ schema: "mimir-beta-draft", version: 1, identity: common.identity });
@@ -388,6 +390,26 @@ async function proveSequentialResume(kind: "classic" | "composite", ids: readonl
     step: { ...first.reviewedStep.step, expectedWrites: [changedWrite] } } }));
   const wrongObservation = { ...observation(first), writes: [{ index: 0, address: addr(99), kind: "lamports" as const, evidenceHash: "f".repeat(64) }] };
   assert.equal(reconcileStepReceipts({ draftHash, steps: afterOneSteps, receipts: [first], observations: [wrongObservation], observedSlot: 2n }).action, "blocked");
+  const secondMarker = kind === "classic" ? 6 : 7;
+  const expired = async (receipt: MimirBetaStageReceipt, marker: number, rollback: "baseline-matched" | "state-diverged") => {
+    const fields = { stepId: receipt.stepId, signature: receipt.signature, messageHash: receipt.messageHash,
+      blockhash: bs58.encode(Uint8Array.from({ length: 32 }, () => marker)), observedSlot: 3n, rollback };
+    return { state: "expired" as const, ...fields, evidenceHash: await domainHash("MIMIR_BETA_EXPIRED_EVIDENCE_V1\0", canonicalJson(fields as never)) };
+  };
+  const afterExpiry = (receipts: readonly MimirBetaStageReceipt[], observations: readonly MimirBetaProvenObservation[]) =>
+    reconcileStepReceipts({ draftHash, steps: afterTwoSteps, receipts: [first, ...receipts],
+      observations: [observation(first), ...observations], observedSlot: 3n });
+  const retry = afterExpiry([second], [await expired(second, secondMarker, "baseline-matched")]);
+  assert.equal(retry.steps[0]!.state, "finalized");
+  assert.equal(retry.action, "retry-once");
+  assert.equal(retry.nextStepId, ids[1]);
+  assert.equal(afterExpiry([second], [await expired(second, secondMarker, "state-diverged")]).action, "blocked");
+  assert.equal(afterExpiry([second], [{ ...await expired(second, secondMarker, "state-diverged"), rollback: "baseline-matched" }]).action, "blocked");
+  assert.equal(afterExpiry([second], [{ ...await expired(second, secondMarker, "baseline-matched"), messageHash: first.messageHash }]).action, "blocked");
+  assert.equal(reconcileStepReceipts({ draftHash, steps: afterTwoSteps, receipts: [first, second],
+    observations: [await expired(second, secondMarker, "baseline-matched")], observedSlot: 3n }).action, "await-finality");
+  const retried = await reviewedReceipt({ kind, draftHash, step: secondStep, marker: secondMarker + 10, attempt: 2, retryOfSignature: second.signature });
+  assert.equal(afterExpiry([second, retried], [await expired(retried, secondMarker + 10, "baseline-matched")]).action, "blocked");
 }
 
 await proveSequentialResume("classic", ["classic:proposal-init", "classic:source-append:0", "classic:activate"]);

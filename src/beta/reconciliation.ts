@@ -1058,12 +1058,22 @@ async function verifyFailureRollback(
   if (pre.size !== postMap.size || [...pre].some(([key, value]) => postMap.get(key)?.amountRaw !== value.amountRaw)) {
     conflict("failed transaction has non-atomic token effects");
   }
+  return baselineRollback(writes, addresses, post, resolved[0]!, transaction.meta.fee);
+}
+
+async function baselineRollback(
+  writes: readonly MimirBetaExpectedWrite[],
+  addresses: readonly Address[],
+  post: MimirBetaContext<readonly (MimirBetaAccount | null)[]>,
+  feePayer: Address | null,
+  fee: bigint,
+): Promise<"baseline-matched" | "state-diverged"> {
   const current = new Map(addresses.map((address, index) => [address, post.value[index] ?? null]));
   for (const write of writes) {
     if (write.proof.kind !== "account") continue;
     const fingerprint = await fingerprintMimirBetaAccount(current.get(write.address) ?? null);
     const expected = write.proof.before;
-    const expectedLamports = write.address === resolved[0] && expected.exists ? expected.lamports - transaction.meta.fee : expected.lamports;
+    const expectedLamports = write.address === feePayer && expected.exists ? expected.lamports - fee : expected.lamports;
     if (expectedLamports < 0n || fingerprint.exists !== expected.exists || fingerprint.owner !== expected.owner ||
       fingerprint.executable !== expected.executable || fingerprint.lamports !== expectedLamports ||
       fingerprint.dataLength !== expected.dataLength || fingerprint.dataSha256 !== expected.dataSha256) return "state-diverged";
@@ -1330,8 +1340,12 @@ export async function observeMimirBetaReceipt(args: {
   if (firstAvailableBlock === null || firstAvailableBlock > reviewedStep.review.simulation.contextSlot) {
     betaError("CREATION_CONTEXT_REQUIRED", historyUnavailableMessage);
   }
+  const addresses = proofAddresses(reviewedStep.step.expectedWrites);
+  const postAccounts = await new FinalizedRpcReader(args.rpc).accounts(addresses, reviewedStep.review.simulation.contextSlot);
+  assertPostAccountOrder(addresses, postAccounts, reviewedStep.review.simulation.contextSlot);
+  const rollback = await baselineRollback(reviewedStep.step.expectedWrites, addresses, postAccounts, null, 0n);
   const evidenceHash = await domainHash("MIMIR_BETA_EXPIRED_EVIDENCE_V1\0", canonicalJson({ stepId: args.receipt.stepId,
-    signature: args.receipt.signature, messageHash: args.receipt.messageHash, blockhash: message.blockhash, observedSlot: status2.slot }));
+    signature: args.receipt.signature, messageHash: args.receipt.messageHash, blockhash: message.blockhash, observedSlot: status2.slot, rollback }));
   return { state: "expired", stepId: args.receipt.stepId, signature: args.receipt.signature, observedSlot: status2.slot,
-    messageHash: args.receipt.messageHash, blockhash: message.blockhash, evidenceHash };
+    messageHash: args.receipt.messageHash, blockhash: message.blockhash, rollback, evidenceHash };
 }
