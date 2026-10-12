@@ -723,7 +723,7 @@ export function mimirClassicOrcaMarkerReadiness(a: Readonly<{ row: number; pool:
   try { interval = mimirOrcaMarkerQuietInterval(data, addressBytes(mimirOrcaWhirlpoolsConfigAddress(a.cluster)), a.nowUnix, mimirVenueDeploymentUnix(a.cluster).orca); }
   catch { return betaError("PLAN_STALE", "Orca marker state is unsound", a.pool); }
   const span = a.nowUnix - interval.startUnixTs;
-  return { row: a.row, observation: a.pool, ready: interval.ready, lastUpdate: interval.markerUnixTs, ageSecs: a.nowUnix - interval.markerUnixTs,
+  return { row: a.row, observation: a.pool, ready: interval.ready, ...(interval.markerUnixTs <= a.nowUnix ? { readyAtUnixTs: interval.readyAtUnixTs } : {}), lastUpdate: interval.markerUnixTs, ageSecs: a.nowUnix - interval.markerUnixTs,
     maxEligibleSpanSecs: interval.ready ? span : null, oldestSpanSecs: span < 0n ? 0n : span };
 }
 
@@ -791,6 +791,7 @@ export interface PrepareMimirClassicExecutionAttachArgs {
 
 export interface MimirClassicNativeReadiness {
   readonly row: number; readonly observation: Address; readonly ready: boolean;
+  readonly readyAtUnixTs?: bigint;
   readonly lastUpdate: bigint; readonly ageSecs: bigint; readonly maxEligibleSpanSecs: bigint | null; readonly oldestSpanSecs: bigint;
 }
 

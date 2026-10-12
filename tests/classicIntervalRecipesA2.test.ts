@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import type { Address } from "@solana/kit";
-import { assertMimirClassicDammRecipePolicy, classicRowExternals, mimirClassicIntervalRow, type MimirClassicIntervalRecipe } from "../src/beta/live.js";
+import { MimirClassicNativeNotReadyError, mimirClassicOrcaMarkerReadiness, assertMimirClassicDammRecipePolicy, classicRowExternals, mimirClassicIntervalRow, type MimirClassicIntervalRecipe } from "../src/beta/live.js";
 import { mimirClassicExecutionLayout, mimirClassicRow } from "../src/beta/classicExecution.js";
 import { withMimirBetaPoolBindingVariant } from "../src/beta/discovery.js";
-import { mimirExecutableGenerationPins } from "../src/internal/nativeMonoRefreshCore.js";
-import { bytesAddress } from "../src/beta/bytes.js";
+import { mimirExecutableGenerationPins, mimirOrcaWhirlpoolsConfigAddress, mimirVenueDeploymentUnix } from "../src/internal/nativeMonoRefreshCore.js";
+import { addressBytes, bytesAddress } from "../src/beta/bytes.js";
 
 // Explicit mode-3 arms seal their exact tuple; the recurring Orca marker vector carries its pins at 7/8; variants are per-pool and family-checked.
 const key = (n: number) => bytesAddress(new Uint8Array(32).fill(n));
@@ -43,3 +43,21 @@ for (const pool of [damm(0, 0), damm(0, 1, 1), damm(2)]) assert.throws(() => pol
 assert.throws(() => policy(1, { ...damm(1), owner: key(9) }), (e: Error & { code?: string }) => e.code === "ACCOUNT_MALFORMED");
 assert.throws(() => policy(1, null), (e: Error & { code?: string }) => e.code === "ACCOUNT_MALFORMED");
 console.log("classic interval recipes A2 ok");
+
+const deployment = mimirVenueDeploymentUnix("mainnet").orca;
+const markerReadiness = (marker: bigint, nowUnix: bigint) => {
+  const data = new Uint8Array(653); data.set([0x3f, 0x95, 0xd1, 0x0c, 0xe1, 0x80, 0x63, 0x09]);
+  data.set(addressBytes(mimirOrcaWhirlpoolsConfigAddress("mainnet")), 8);
+  new DataView(data.buffer).setBigUint64(261, marker, true);
+  return mimirClassicOrcaMarkerReadiness({ row: 0, pool: key(5), nowUnix, cluster: "mainnet", poolAccount: { ...damm(0), data } });
+};
+const floor = markerReadiness(deployment - 1n, deployment);
+assert.equal(floor.readyAtUnixTs, deployment + 121n);
+const sameSecond = markerReadiness(deployment + 10n, deployment + 10n);
+assert.equal(sameSecond.readyAtUnixTs, deployment + 131n);
+assert.equal(sameSecond.oldestSpanSecs, 0n);
+assert.equal(new MimirClassicNativeNotReadyError(sameSecond).readiness.readyAtUnixTs, deployment + 131n);
+assert.equal(markerReadiness(deployment + 10n, deployment + 130n).ready, false);
+assert.equal(markerReadiness(deployment + 10n, deployment + 131n).ready, true);
+assert.throws(() => markerReadiness(0n, deployment), (e: Error & { code?: string }) => e.code === "PLAN_STALE");
+assert.equal(markerReadiness(deployment + 10n, deployment).readyAtUnixTs, undefined);
