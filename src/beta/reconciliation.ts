@@ -25,6 +25,7 @@ import { computeMimirBetaCompositeComponentSetHash, deriveMimirBetaCompositeFeed
 import { decodeMimirBetaSplMint, decodeMimirBetaSplTokenAccount } from "./context.js";
 import { assertMimirBetaCompositeFeeVaultBinding } from "./revenue.js";
 import { betaError } from "./errors.js";
+import { sealMimirBetaExpiredObservation } from "../internal/expiredObservationSeal.js";
 import { decodeMimirOneCharAllowance, deriveMimirOneCharAllowancePda } from "./oneChar.js";
 import { decodeMimir8004AgentAccount, decodeMimir8004DisplayNameMetadata } from "./identity8004.js";
 import {
@@ -1341,11 +1342,13 @@ export async function observeMimirBetaReceipt(args: {
     betaError("CREATION_CONTEXT_REQUIRED", historyUnavailableMessage);
   }
   const addresses = proofAddresses(reviewedStep.step.expectedWrites);
-  const postAccounts = await new FinalizedRpcReader(args.rpc).accounts(addresses, reviewedStep.review.simulation.contextSlot);
-  assertPostAccountOrder(addresses, postAccounts, reviewedStep.review.simulation.contextSlot);
+  const floor = status2.slot > reviewedStep.review.simulation.contextSlot ? status2.slot : reviewedStep.review.simulation.contextSlot;
+  const postAccounts = await new FinalizedRpcReader(args.rpc).accounts(addresses, floor);
+  assertPostAccountOrder(addresses, postAccounts, floor);
   const rollback = await baselineRollback(reviewedStep.step.expectedWrites, addresses, postAccounts, null, 0n);
   const evidenceHash = await domainHash("MIMIR_BETA_EXPIRED_EVIDENCE_V1\0", canonicalJson({ stepId: args.receipt.stepId,
-    signature: args.receipt.signature, messageHash: args.receipt.messageHash, blockhash: message.blockhash, observedSlot: status2.slot, rollback }));
-  return { state: "expired", stepId: args.receipt.stepId, signature: args.receipt.signature, observedSlot: status2.slot,
-    messageHash: args.receipt.messageHash, blockhash: message.blockhash, rollback, evidenceHash };
+    signature: args.receipt.signature, messageHash: args.receipt.messageHash, blockhash: message.blockhash, observedSlot: status2.slot,
+    accountContextSlot: postAccounts.slot, rollback }));
+  return sealMimirBetaExpiredObservation({ state: "expired", stepId: args.receipt.stepId, signature: args.receipt.signature, observedSlot: status2.slot,
+    messageHash: args.receipt.messageHash, blockhash: message.blockhash, accountContextSlot: postAccounts.slot, rollback, evidenceHash });
 }

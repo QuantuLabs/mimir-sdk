@@ -12,6 +12,7 @@ import type { MimirBetaEligiblePool } from "./discovery.js";
 import { betaError } from "./errors.js";
 import { isMimirFusedSampleOnlyData } from "./compositeExecution.js";
 import { derivePdaSync } from "./capture.js";
+import { isSealedMimirBetaExpiredObservation } from "../internal/expiredObservationSeal.js";
 import { validateMimirBetaDisplayName } from "./identity8004.js";
 import type {
   MimirBetaAccountFingerprint,
@@ -469,6 +470,7 @@ export type MimirBetaProvenObservation =
       readonly observedSlot: bigint;
       readonly messageHash: string;
       readonly blockhash: string;
+      readonly accountContextSlot: bigint;
       readonly rollback: "baseline-matched" | "state-diverged";
       readonly evidenceHash: string;
     }
@@ -854,7 +856,8 @@ function sameStringVector(left: readonly string[], right: readonly string[]): bo
 function validExpiredObservation(receipt: MimirBetaStageReceipt, observation: Extract<MimirBetaProvenObservation, { state: "expired" }>): boolean {
   const parsed = assertMimirBetaReviewedMessageV1(fromBase64(receipt.messageBase64), receipt.reviewedStep);
   const canonical = canonicalJson({ stepId: observation.stepId, signature: observation.signature, messageHash: observation.messageHash,
-    blockhash: observation.blockhash, observedSlot: observation.observedSlot, rollback: observation.rollback });
+    blockhash: observation.blockhash, observedSlot: observation.observedSlot, accountContextSlot: observation.accountContextSlot,
+    rollback: observation.rollback });
   return observation.blockhash === parsed.blockhash && observation.observedSlot >= 0n &&
     (observation.rollback === "baseline-matched" || observation.rollback === "state-diverged") &&
     observation.evidenceHash === hex(sha256Sync(concatBytes(utf8("MIMIR_BETA_EXPIRED_EVIDENCE_V1\0"), utf8(canonical))));
@@ -932,7 +935,10 @@ function reconcileReceipts(args: {
         if (receipt.attempt === 2 && observation.rollback === "baseline-matched") betaError("UNCHANGED_RETRY_EXHAUSTED", `step ${step.stepId} failed twice`);
       } else if (observation.state === "expired") {
         state = !validExpiredObservation(receipt, observation) ? "conflict"
-          : observation.rollback === "baseline-matched" && receipt.attempt === 1 && prerequisitesMet ? "failed" : "blocked";
+          : observation.rollback === "baseline-matched" && receipt.attempt === 1 && prerequisitesMet &&
+            typeof observation.accountContextSlot === "bigint" && observation.accountContextSlot >= observation.observedSlot &&
+            observation.accountContextSlot >= receipt.reviewedStep.review.simulation.contextSlot &&
+            isSealedMimirBetaExpiredObservation(observation) ? "failed" : "blocked";
         signature = observation.signature;
       } else if ((observation.state === "finalized" || confirmedPreparation && observation.state === "confirmed") && observation.accountContextSlot >= observation.observedSlot && /^[0-9a-f]{64}$/.test(observation.evidenceHash) &&
         observation.writes.length === step.expectedWrites.length && observation.writes.every((write, index) => {

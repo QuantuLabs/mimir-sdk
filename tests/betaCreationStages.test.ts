@@ -73,6 +73,7 @@ import { COMPOSITE_SNAPSHOT_COMPONENT_LEN, COMPOSITE_SNAPSHOT_MAGIC, COMPOSITE_S
   FeedCollateralLockStatus, METEORA_DLMM_PROGRAM_ID, OFFSETS, PLAN_OFFSETS, RING_OFFSETS, SOURCE_OFFSETS,
   TWAP_OFFSETS, VERSION_V0 } from "../src/constants.js";
 import { canonicalAddress } from "../src/internal/canonicalAuthority.js";
+import { sealMimirBetaExpiredObservation } from "../src/internal/expiredObservationSeal.js";
 
 const rawAddr = (byte: number) => bytesAddress(Uint8Array.from({ length: 32 }, () => byte));
 const receiptPayerKeys = await webcrypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]) as CryptoKeyPair;
@@ -393,23 +394,26 @@ async function proveSequentialResume(kind: "classic" | "composite", ids: readonl
   const secondMarker = kind === "classic" ? 6 : 7;
   const expired = async (receipt: MimirBetaStageReceipt, marker: number, rollback: "baseline-matched" | "state-diverged") => {
     const fields = { stepId: receipt.stepId, signature: receipt.signature, messageHash: receipt.messageHash,
-      blockhash: bs58.encode(Uint8Array.from({ length: 32 }, () => marker)), observedSlot: 3n, rollback };
+      blockhash: bs58.encode(Uint8Array.from({ length: 32 }, () => marker)), observedSlot: 3n, accountContextSlot: 3n, rollback };
     return { state: "expired" as const, ...fields, evidenceHash: await domainHash("MIMIR_BETA_EXPIRED_EVIDENCE_V1\0", canonicalJson(fields as never)) };
   };
+  const sealedExpired = async (receipt: MimirBetaStageReceipt, marker: number, rollback: "baseline-matched" | "state-diverged") =>
+    sealMimirBetaExpiredObservation(await expired(receipt, marker, rollback));
   const afterExpiry = (receipts: readonly MimirBetaStageReceipt[], observations: readonly MimirBetaProvenObservation[]) =>
     reconcileStepReceipts({ draftHash, steps: afterTwoSteps, receipts: [first, ...receipts],
       observations: [observation(first), ...observations], observedSlot: 3n });
-  const retry = afterExpiry([second], [await expired(second, secondMarker, "baseline-matched")]);
+  assert.equal(afterExpiry([second], [await expired(second, secondMarker, "baseline-matched")]).action, "blocked");
+  const retry = afterExpiry([second], [await sealedExpired(second, secondMarker, "baseline-matched")]);
   assert.equal(retry.steps[0]!.state, "finalized");
   assert.equal(retry.action, "retry-once");
   assert.equal(retry.nextStepId, ids[1]);
-  assert.equal(afterExpiry([second], [await expired(second, secondMarker, "state-diverged")]).action, "blocked");
+  assert.equal(afterExpiry([second], [await sealedExpired(second, secondMarker, "state-diverged")]).action, "blocked");
   assert.equal(afterExpiry([second], [{ ...await expired(second, secondMarker, "state-diverged"), rollback: "baseline-matched" }]).action, "blocked");
   assert.equal(afterExpiry([second], [{ ...await expired(second, secondMarker, "baseline-matched"), messageHash: first.messageHash }]).action, "blocked");
   assert.equal(reconcileStepReceipts({ draftHash, steps: afterTwoSteps, receipts: [first, second],
-    observations: [await expired(second, secondMarker, "baseline-matched")], observedSlot: 3n }).action, "await-finality");
+    observations: [await sealedExpired(second, secondMarker, "baseline-matched")], observedSlot: 3n }).action, "await-finality");
   const retried = await reviewedReceipt({ kind, draftHash, step: secondStep, marker: secondMarker + 10, attempt: 2, retryOfSignature: second.signature });
-  assert.equal(afterExpiry([second, retried], [await expired(retried, secondMarker + 10, "baseline-matched")]).action, "blocked");
+  assert.equal(afterExpiry([second, retried], [await sealedExpired(retried, secondMarker + 10, "baseline-matched")]).action, "blocked");
 }
 
 await proveSequentialResume("classic", ["classic:proposal-init", "classic:source-append:0", "classic:activate"]);

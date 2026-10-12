@@ -258,7 +258,8 @@ const rpc = {
   getAccountInfo(...args: readonly unknown[]) { calls.push({ method: "getAccountInfo", args }); return { send: async () => null }; },
   getMultipleAccounts(...args: readonly unknown[]) {
     calls.push({ method: "getMultipleAccounts", args });
-    return { send: async () => ({ context: { slot: 11 }, value: [[base64(data), "base64"]].map((encoded) => ({
+    const floor = (args[1] as { minContextSlot?: bigint }).minContextSlot ?? 11n;
+    return { send: async () => ({ context: { slot: Number(floor) }, value: [[base64(data), "base64"]].map((encoded) => ({
       data: encoded, owner: programId, executable: false, lamports: 5,
     })) }) };
   },
@@ -339,13 +340,20 @@ assert.equal(expired.state, "expired");
 assert.deepEqual(expiryCalls, ["transaction", "status", "validity", "status", "transaction", "firstAvailableBlock"]);
 if (expired.state === "expired") {
   assert.equal(expired.blockhash, transaction.recentBlockhash);
+  assert.equal(expired.accountContextSlot, 121n);
+  assert.deepEqual(calls.at(-1)!.args[1], { commitment: "finalized", encoding: "base64", minContextSlot: 121n });
   const reconciled = (await import("../src/beta/review.js")).reconcileStepReceipts({ draftHash, steps: [step], receipts: [receipt],
     observations: [expired], observedSlot: expired.observedSlot });
   assert.equal(expired.rollback, "baseline-matched");
   assert.equal(reconciled.action, "retry-once"); assert.equal(reconciled.steps[0]!.state, "failed");
+  assert.equal((await import("../src/beta/review.js")).reconcileStepReceipts({ draftHash, steps: [step], receipts: [receipt],
+    observations: [{ ...expired }], observedSlot: expired.observedSlot }).action, "blocked");
 }
+await assert.rejects(() => observeMimirBetaReceipt({ rpc: { ...expiryRpc, getMultipleAccounts() {
+  return { send: async () => ({ context: { slot: 11 }, value: [{ data: [base64(data), "base64"], owner: programId, executable: false, lamports: 5 }] }) };
+} }, receipt }), /RPC_CONTEXT_MISMATCH/);
 const drifted = await observeMimirBetaReceipt({ rpc: { ...expiryRpc, getMultipleAccounts() {
-  return { send: async () => ({ context: { slot: 11 }, value: [{ data: [base64(Uint8Array.of(1)), "base64"], owner: programId, executable: false, lamports: 5 }] }) };
+  return { send: async () => ({ context: { slot: 121 }, value: [{ data: [base64(Uint8Array.of(1)), "base64"], owner: programId, executable: false, lamports: 5 }] }) };
 } }, receipt });
 assert.equal(drifted.state, "expired");
 if (drifted.state === "expired") {
