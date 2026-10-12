@@ -2342,7 +2342,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   const keysOf = (instructions: readonly MimirBetaInstruction[]) => instructions.flatMap((ix) => [ix.programAddress, ...ix.accounts.map((m) => m.address)]);
   const activationRoles = Object.fromEntries([...assemblies.map(({ assembly }, i) => [`classic${i}`, keysOf(assembly.instructions)] as const),
     ["composite-activate", keysOf(finalActivationInstructions)] as const]);
-  const stagedExecution = args.stagedExecution === true;
+  let stagedExecution = args.stagedExecution === true;
   const stagedProbe = async (stage: "composite:activate" | "composite:execution" | "composite:init" | "composite:publish", instructions: readonly MimirBetaInstruction[]) => {
     try { return await probe(instructions); } catch (error) {
       if (!tooLarge(error)) throw error;
@@ -2353,8 +2353,13 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   if (!staged) try { finalProbe = await probe(freshInstructions); } catch (error) { if (!tooLarge(error)) throw error; staged = true; }
   if (staged) {
     finalProbe = await stagedProbe("composite:activate", activationInstructions);
-    if (!stagedExecution) await stagedProbe("composite:execution", executionInstructions);
-    else {
+    if (!stagedExecution) {
+      try { await probe(executionInstructions); } catch (error) {
+        if (!tooLarge(error)) throw error;
+        stagedExecution = true;
+      }
+    }
+    if (stagedExecution) {
       await stagedProbe("composite:init", initializer);
       if (publication.length) await stagedProbe("composite:publish", publication);
     }

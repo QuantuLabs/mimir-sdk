@@ -615,6 +615,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     solConversionSourceConfig?: Address;
     componentInputCapture?: MimirBetaCompositeComponentInput[];
     existingSentinelPools?: readonly MimirBetaEligiblePool[];
+    existingComponentAccounts?: readonly OfflineNativeAccount[];
+    existingComponentPool?: (pool: MimirBetaEligiblePool, index: number) => MimirBetaEligiblePool;
     nativeConverter?: OfflineNativeConverter;
     existingAuthenticated?: true;
     existingDammRing784?: true;
@@ -983,6 +985,10 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     }
     return accounts.get(address) ?? null;
   };
+  if (resume.existingComponentPool) {
+    const clock = new Uint8Array(40); putU64(clock, 0, resume.slot ?? 5n); putU64(clock, 32, 1000n);
+    add("SysvarC1ock11111111111111111111111111111111" as Address, "Sysvar1111111111111111111111111111111111111" as Address, clock);
+  }
   const fundingCostRpc = resume.fundingCostRpc;
   const rpc = {
     getMultipleAccounts: (addresses: readonly Address[], config: { commitment: string }) => (rpcEvents.push({ method: "getMultipleAccounts", commitment: config.commitment }), pending({ context: { slot: Number(resume.slot ?? 5n) },
@@ -1236,9 +1242,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       const account = accounts.get(address)!; return [address, { address, owner: account.owner, executable: account.executable }] as const;
     }))).values()];
     const seedArtifacts = await buildMimirBetaClassicSourceArtifacts({ programId: mimirProgramId, feedId,
-      baseMint: pools[0]!.baseMint, quoteMint: pools[0]!.quoteMint, pools, physicalAccounts: facts });
+      baseMint: pools[0]!.baseMint, quoteMint: pools[0]!.quoteMint, pools, physicalAccounts: facts, ...(resume.existingComponentPool ? { temporalMode: "current-point" as const } : {}) });
     const artifacts = await buildMimirBetaClassicSourceArtifacts({ programId: mimirProgramId, feedId,
-      baseMint: pools[0]!.baseMint, quoteMint: pools[0]!.quoteMint, pools, physicalAccounts: facts,
+      baseMint: pools[0]!.baseMint, quoteMint: pools[0]!.quoteMint, pools, physicalAccounts: facts, ...(resume.existingComponentPool ? { temporalMode: "current-point" as const } : {}),
       authoritativeSources: seedArtifacts.artifacts.map(({ source }, index) => ({ ...source,
         sourceConfigRevision: 1n, sourceSetRevision: 1n })) });
     const planHash = await computeMimirBetaClassicPlanHash({ feedId, profile: 0, riskTier: 1, minSources: pools.length,
@@ -1270,7 +1276,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     plan[PLAN_OFFSETS.accountsBindingVersion] = 1; await decodeMimirBetaLivePlan(plan); add(feedPdas.sourcingPlan[0], mimirProgramId, plan);
     for (const [index, artifact] of artifacts.artifacts.entries()) {
       const source = Uint8Array.from(buildTestSourceConfigHeader(index)); source.set(addressBytes(feedId), SOURCE_OFFSETS.feedId);
-      source[SOURCE_OFFSETS.sourceIndex] = index; source[SOURCE_OFFSETS.adapterType] = artifact.source.adapterType;
+      source[SOURCE_OFFSETS.sourceIndex] = index;
+      if (resume.existingComponentPool && artifact.source.temporalMode === "current-point") source[SOURCE_OFFSETS.flags] = 1; source[SOURCE_OFFSETS.adapterType] = artifact.source.adapterType;
       source[SOURCE_OFFSETS.direction] = artifact.source.direction; putU16(source, SOURCE_OFFSETS.adapterVersion, artifact.source.adapterVersion);
       for (const [offset, value] of [[SOURCE_OFFSETS.venueGroup, artifact.source.venueGroup], [SOURCE_OFFSETS.operatorGroup, artifact.source.operatorGroup],
         [SOURCE_OFFSETS.liquidityOwnerGroup, artifact.source.liquidityOwnerGroup], [SOURCE_OFFSETS.routeCorrelationGroup, artifact.source.routeCorrelationGroup],
@@ -1352,8 +1359,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   for (let index = 0; index < (resume.componentCount ?? 5); index += 1) {
     const pool = directPool(index, realisticBaseMints[index]!, resume.solQuotedComponent && index === (resume.componentCount ?? 5) - 1
       ? nativeSolMint : rootQuoteMint);
-    defaultDirectPools.push(pool);
-    const existing = await addExistingClassic([pool], resume.sentinelOrdinary ? {} : { ready: true });
+    const selected = resume.existingComponentPool?.(pool, index) ?? pool;
+    defaultDirectPools.push(selected);
+    const existing = await addExistingClassic([selected], resume.sentinelOrdinary ? {} : { ready: true });
     components.push({ feedId: existing.feedId, sourceConfig: existing.sourceConfig, quantityX64: 1n });
   }
   if (resume.existingSentinelPools) {
@@ -1397,6 +1405,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     assert.deepEqual(accounts.get(pool.quoteVault), { owner: tokenProgramId, executable: false, lamports: 10n,
       data: vault(pool.quoteMint, pool.creation.vaultAuthority) });
   }
+  for (const account of resume.existingComponentAccounts ?? []) accounts.set(account.address, account);
   if (resume.reverseComponents) components.reverse();
   if (resume.compositeCreateClassicPool) {
     const pool = resume.compositeCreateClassicPool as MimirBetaEligiblePool;
@@ -2948,4 +2957,102 @@ console.log("beta creation-stage tests passed");
   const burns = prepared.next!.step.expectedWrites.flatMap(({ proof }) => proof.kind === "spl-token-burn-checked" ? [proof.outerInstructionIndex] : []);
   assert.deepEqual([prepared.next!.step.stepId, prepared.fusedComposite!.staged, activations, burns], ["composite:activate", true, [4, 8], [4, 8]]);
   await authenticateMimirBetaReviewedStep(await signedStageReceipt(prepared.next!));
+}
+
+{
+  const heavyArgs = { successfulCompositeActivation: true as const, componentCount: 5 as const,
+    existingComponentPool: (pool: MimirBetaEligiblePool, index: number): MimirBetaEligiblePool => ({ ...pool,
+      family: index < 3 ? "pumpswap" : "raydium-amm-v4", creation: { ...pool.creation, adapterType: index < 3 ? 6 : 4, staticAccounts: [
+        ...(index < 3 ? [{ role: "base-mint" as const, address: pool.baseMint }, { role: "quote-mint" as const, address: pool.quoteMint }] : []),
+        ...pool.creation.staticAccounts,
+        ...(index < 3 ? [{ role: "global-config" as const, address: addr(350 + index) }] : []),
+        ...(index < 3 ? [{ role: "fee-config" as const, address: addr(320 + index) }] : [
+          { role: "open-orders" as const, address: addr(320 + index) }, { role: "market" as const, address: addr(330 + index) },
+          { role: "market-program" as const, address: addr(340 + index) }])] } }) };
+  const firstQueries: string[] = []; const secondQueries: string[] = [];
+  const first = await creationFixture(1, [creator], "composite", addr(9), { ...heavyArgs, discoveryQueries: firstQueries });
+  const r1 = await signedStageReceipt(first.next!);
+  const observe = (r: MimirBetaStageReceipt) => ({ ...stagedObservation, stepId: r.stepId, signature: r.signature, messageHash: r.messageHash,
+    writes: r.reviewedStep.step.expectedWrites.map((w, index) => ({ index, address: w.address, kind: w.proof.kind, evidenceHash: "f".repeat(64) })) }) as never;
+  const second = await creationFixture(1, [creator], "composite", addr(9), { ...heavyArgs, discoveryQueries: secondQueries, receipts: [r1], configuredStateReceipt: r1, observations: [observe(r1)] });
+  assert.deepEqual(first.plan.steps.map(({ stepId }) => stepId), ["composite:activate", "composite:execution"]);
+  assert.deepEqual([first.next!.transaction.packet.serializedTransactionBytes, second.next!.transaction.packet.serializedTransactionBytes,
+    second.next!.transaction.packet.accountCount], [2159, 3981, 61]);
+  assert.equal(firstQueries.length, 5);
+  assert.deepEqual(secondQueries, firstQueries, "each preparation refreshes every exact component search");
+  const splitArgs = { ...heavyArgs, stagedExecution: true as const };
+  const split1 = await creationFixture(1, [creator], "composite", addr(9), splitArgs);
+  const sr1 = await signedStageReceipt(split1.next!);
+  const split2 = await creationFixture(1, [creator], "composite", addr(9), { ...splitArgs, receipts: [sr1],
+    configuredStateReceipt: sr1, observations: [observe(sr1)] });
+  const sr2 = await signedStageReceipt(split2.next!);
+  const split3 = await creationFixture(1, [creator], "composite", addr(9), { ...splitArgs, receipts: [sr1, sr2],
+    configuredStateReceipt: sr1, observations: [observe(sr1), observe(sr2)] });
+  console.log("heavy explicit split packets:", [split1, split2, split3].map((s) => ({ step: s.next!.step.stepId,
+    bytes: s.next!.transaction.packet.serializedTransactionBytes, keys: s.next!.transaction.packet.accountCount })));
+  assert.deepEqual([split1, split2, split3].map((s) => s.next!.transaction.packet.serializedTransactionBytes), [2159, 3650, 1797]);
+  assert.deepEqual([split2.plan.draftHash, split3.plan.draftHash], [split1.plan.draftHash, split1.plan.draftHash]);
+
+  const { makeBetaCaptureFixture } = await import("./fixtures/betaCaptureFixtures.js");
+  const { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan } = await import("../src/beta/capture.js");
+  const capture = await makeBetaCaptureFixture("raydium-clmm", { seed: 10, baseMint: nativeSolMint, quoteMint: addr(2) });
+  const observation = capture.fixtureAccounts.find(({ fixtureRole }) => fixtureRole === "clmm-observation")!.data;
+  observation[8] = 1; putU16(observation, 17, 1);
+  new DataView(observation.buffer).setUint32(51, 700, true);
+  new DataView(observation.buffer).setUint32(95, 995, true);
+  const context = { observedSlot: 5n, observedUnixTimestamp: 1000n };
+  const readPlan = deriveMimirBetaCaptureReadPlan({ descriptor: capture.input.descriptor, primary: capture.input.accounts[0]!,
+    pair: capture.input.pair, context });
+  const candidate = await decodeMimirBetaCaptureCandidate({ ...capture.input, context, expectedPlan: readPlan });
+  const converterPool = { ...candidate, eligibility: "eligible", observedSlot: 5n, validThroughSlot: 10n,
+    evidenceHash: "a".repeat(64), readPlan, creation: capture.creation,
+    minLiquidityNative: 1n, minDepthTo50BpsNative: 1n } as MimirBetaEligiblePool;
+  const autoArgs = { ...heavyArgs, creationBoundary: { source: "classic" as const, token2022Side: "base" as const },
+    existingComponentPool: (pool: MimirBetaEligiblePool, index: number) => index < 3 ? pool : heavyArgs.existingComponentPool(pool, index),
+    useCanonicalSolConversion: true as const, converterRecipes: ["native-bounded"] as const,
+    canonicalSolConversionPool: () => converterPool,
+    existingComponentAccounts: capture.fixtureAccounts.map((account) => ({ ...account, lamports: 10n })) };
+  const auto1 = await creationFixture(1, [creator], "composite", addr(9), autoArgs);
+  assert.deepEqual(auto1.plan.steps.map(({ stepId }) => stepId), ["composite:activate", "composite:init", "composite:publish"]);
+  const ar1 = await signedStageReceipt(auto1.next!);
+  const auto2 = await creationFixture(1, [creator], "composite", addr(9), { ...autoArgs, receipts: [ar1],
+    configuredStateReceipt: ar1, observations: [observe(ar1)] });
+  const ar2 = await signedStageReceipt(auto2.next!);
+  const auto3 = await creationFixture(1, [creator], "composite", addr(9), { ...autoArgs, receipts: [ar1, ar2],
+    configuredStateReceipt: ar1, observations: [observe(ar1), observe(ar2)] });
+  console.log("heavier automatic split packets:", [auto1, auto2, auto3].map((s) => ({ step: s.next!.step.stepId,
+    bytes: s.next!.transaction.packet.serializedTransactionBytes, keys: s.next!.transaction.packet.accountCount })));
+  assert.deepEqual([auto1, auto2, auto3].map((s) => s.next!.transaction.packet.serializedTransactionBytes), [2192, 3912, 1667]);
+  assert.deepEqual([auto1, auto2, auto3].map((s) => s.next!.transaction.packet.accountCount), [34, 56, 42]);
+  assert.deepEqual([auto2.canonicalDraftJson, auto3.canonicalDraftJson], [auto1.canonicalDraftJson, auto1.canonicalDraftJson]);
+  assert.deepEqual([auto2.draftHash, auto3.draftHash], [auto1.draftHash, auto1.draftHash]);
+  const instructions = [...auto2.next!.transaction.instructions, ...auto3.next!.transaction.instructions];
+  const { compileTransaction, getTransactionEncoder } = await import("@solana/transactions");
+  const combined: import("@solana/transactions").Transaction = compileTransaction({ version: 1, feePayer: { address: creator },
+    lifetimeConstraint: { blockhash: auto2.next!.transaction.recentBlockhash, lastValidBlockHeight: 99n },
+    config: auto2.next!.transaction.packet.config, instructions: instructions.map((ix) => ({ ...ix,
+      accounts: ix.accounts.map((a) => ({ address: a.address, role: a.isSigner ? a.isWritable ? 3 : 2 : a.isWritable ? 1 : 0 })) })) } as never);
+  const combinedBytes = getTransactionEncoder().encode(combined).length;
+  const combinedKeys = getCompiledTransactionMessageDecoder().decode(combined.messageBytes).staticAccounts.length;
+  console.log("heavy combined packet:", { bytes: combinedBytes, keys: combinedKeys });
+  assert.ok(combinedBytes > 4096 && combinedKeys <= 64);
+  await assert.rejects(() => compileMimirBetaTransactionV1({ feePayer: creator, recentBlockhash: auto2.next!.transaction.recentBlockhash,
+    lastValidBlockHeight: 99n, instructions }), code("TRANSACTION_TOO_LARGE"));
+  const ar3 = await signedStageReceipt(auto3.next!);
+  const done = await creationFixture(1, [creator], "composite", addr(9), { ...autoArgs, receipts: [ar1, ar2, ar3],
+    configuredStateReceipt: ar1, observations: [observe(ar1), observe(ar2), observe(ar3)] });
+  assert.equal(done.next, null);
+  assert.equal(done.canonicalDraftJson, auto1.canonicalDraftJson);
+  assert.equal(done.draftHash, auto1.draftHash);
+  const calls = { blockhash: 0, simulation: 0 };
+  const { MimirBetaPacketRefusalError } = await import("../src/beta/errors.js");
+  const refusal = await creationFixture(1, [creator], "composite", addr(9), { ...autoArgs,
+    existingComponentPool: (pool, index) => index < 2 ? pool : heavyArgs.existingComponentPool(pool, index),
+    allowCollateralFunding: true, collateralAccountMissing: true, preparationCalls: calls }).catch((error: unknown) => error);
+  assert.ok(refusal instanceof MimirBetaPacketRefusalError);
+  assert.equal(refusal.stage, "composite:init");
+  assert.match(refusal.message, /62 keys.*4,096 serialized bytes/);
+  assert.deepEqual(calls, { blockhash: 0, simulation: 0 });
+  console.log("oversized initializer:", refusal.message, calls);
+
 }
