@@ -564,7 +564,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     collateralMintOverride?: Address;
     collateralAuthorityOverride?: Address;
     collateralTokenProgramOwner?: Address;
-    revalidationCalls?: { count: number; slots?: bigint[] };
+    rpcContextFloors?: bigint[];
+    revalidationSlot?: (baseMint: Address) => bigint;
+    revalidationCalls?: { count: number; slots?: bigint[]; maxInFlight?: number; baseMints?: Address[] };
     pools?: readonly unknown[];
     slot?: bigint;
     freshEvidenceSlot?: bigint;
@@ -991,7 +993,10 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   }
   const fundingCostRpc = resume.fundingCostRpc;
   const rpc = {
-    getMultipleAccounts: (addresses: readonly Address[], config: { commitment: string }) => (rpcEvents.push({ method: "getMultipleAccounts", commitment: config.commitment }), pending({ context: { slot: Number(resume.slot ?? 5n) },
+    getMultipleAccounts: (addresses: readonly Address[], config: { commitment: string; minContextSlot?: bigint }) => (rpcEvents.push({ method: "getMultipleAccounts", commitment: config.commitment }),
+      addresses.length === 2 && addresses[0] === pdas.registry[0] && resume.rpcContextFloors?.push(config.minContextSlot ?? 0n),
+      pending({ context: { slot: Number(resume.rpcContextFloors && (config.minContextSlot ?? 0n) > (resume.slot ?? 5n)
+        ? config.minContextSlot : resume.slot ?? 5n) },
       value: addresses.map((address) => rpcValue(resume.collateralAccountMissing && address === collateralTokenAccount ? null :
         (resume.configuredRecovery ? configuredAccount(address) ?? accounts.get(address) : accounts.get(address) ?? configuredAccount(address)) ??
         (address === resume.occupiedProposalAddress ? { owner: mimirProgramId, executable: false, lamports: 1n, data: new Uint8Array(1000) } :
@@ -1153,7 +1158,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     } }),
   };
   const discoveryPools: MimirBetaEligiblePool[] = [...(resume.existingSentinelPools ?? [])];
-  let discoveryInFlight = 0;
+  let discoveryInFlight = 0; let revalidationInFlight = 0;
   const dependencies = { deployment, rpc, identity: identityAdapter, ...(resume.abi1Capability ? { abi1Capability: resume.abi1Capability } : {}),
     discovery: {
       searchSpotPools: async ({ baseMint, quoteMint, query, maxPools }: { baseMint: Address; quoteMint: Address; query: string; maxPools: number }) => {
@@ -1172,10 +1177,15 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         } finally { discoveryInFlight -= 1; }
       },
       revalidateSelectedPools: async ({ pools }: { pools: readonly Record<string, unknown>[] }) => {
-        if (resume.revalidationCalls) resume.revalidationCalls.count += 1;
-        const slot = resume.freshEvidenceSlot ?? resume.slot ?? 5n;
+        if (resume.revalidationCalls) {
+          resume.revalidationCalls.count += 1;
+          resume.revalidationCalls.baseMints?.push(pools[0]!.baseMint as Address);
+          resume.revalidationCalls.maxInFlight = Math.max(resume.revalidationCalls.maxInFlight ?? 0, ++revalidationInFlight);
+          await Promise.resolve(); revalidationInFlight -= 1;
+        }
+        const slot = resume.revalidationSlot?.(pools[0]!.baseMint as Address) ?? resume.freshEvidenceSlot ?? resume.slot ?? 5n;
         resume.revalidationCalls?.slots?.push(slot);
-        return { slot: resume.slot ?? 5n, pools, freshPools: pools.map((pool) => ({ ...pool,
+        return { slot: resume.revalidationSlot ? slot : resume.slot ?? 5n, pools, freshPools: pools.map((pool) => ({ ...pool,
           minLiquidityNative: (pool.minLiquidityNative as bigint) + (resume.freshFloorDrift ? slot : 1n),
           ...(resume.freshFloorDrift ? { minDepthTo50BpsNative: (pool.minDepthTo50BpsNative as bigint) - slot } : {}),
           evidenceHash: slot.toString(16).padStart(64, "0"), observedSlot: slot, validThroughSlot: slot + 5n,
@@ -2130,8 +2140,8 @@ await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), {
   supportedAdapterVersionMasks: [0, 3, 0, 0, 0, 0, 3, 0] }), /SourceConfig0/,
 "a drifted blank-query winner does not displace the bound existing sources");
 assert.ok(driftQueries.length >= existingN2Pools.length && !driftQueries.includes(""), "existing closures never issue blank lookups");
-assert.deepEqual(driftQueries.slice(0, existingN2Pools.length), existingN2Pools.map(({ pool }) => pool),
-  "each bound source is looked up by its exact address in source-index order");
+assert.deepEqual(driftQueries, existingN2Pools.map(({ pool }) => pool),
+  "both source closures coalesce the same exact searches in source-index order");
 assert.equal(driftCalls.maxPools, 1);
 assert.equal(driftCalls.maxInFlight, 1, "exact source searches are serial");
 const exactBase = { componentCount: 2 as const, existingSentinelPools: existingN2Pools,
@@ -3055,4 +3065,18 @@ console.log("beta creation-stage tests passed");
   assert.deepEqual(calls, { blockhash: 0, simulation: 0 });
   console.log("oversized initializer:", refusal.message, calls);
 
+}
+
+// Independent inline assemblies enter revalidation concurrently in input order.
+{
+  const pools = [74, 75].map((byte) => ({ ...liveCapacityPool, baseMint: addr(byte) }));
+  const calls = { count: 0, maxInFlight: 0, baseMints: [] as Address[] };
+  const floors: bigint[] = [];
+  const refused = await creationFixture(1, [creator], "composite", addr(9), { componentCount: 2,
+    compositeCreateClassicPools: pools, revalidationCalls: calls, rpcContextFloors: floors,
+    revalidationSlot: (baseMint) => baseMint === pools[0]!.baseMint ? 5n : 9n }).catch((error: unknown) => error);
+  assert.ok(refused instanceof MimirBetaError && refused.code === "TRANSACTION_TOO_LARGE");
+  assert.deepEqual(calls.baseMints, pools.map(({ baseMint }) => baseMint));
+  assert.equal(calls.maxInFlight, 2, "inline assemblies enter revalidation concurrently");
+  assert.deepEqual(floors, [5n, 9n, 9n], "root global context uses the maximum independently assembled slot");
 }

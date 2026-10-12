@@ -2006,13 +2006,27 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   distinct([args.identity.asset, ...missingInputs.map(({ create }) => create.identity.asset)], "identity assets");
   distinct([args.ticker, ...missingInputs.map(({ create }) => create.ticker)], "tickers");
   distinct(missingInputs.map(({ create }) => create.baseMint), "Classic base mints");
+  const discovery = dependencies.discovery;
+  const searches = new Map<string, ReturnType<MimirBetaPoolDiscovery["searchSpotPools"]>>();
+  dependencies = { ...dependencies, discovery: {
+    listPoolSources: () => discovery.listPoolSources(),
+    revalidateSelectedPools: (request) => discovery.revalidateSelectedPools(request),
+    searchSpotPools: (request) => {
+      if (!request.query) return discovery.searchSpotPools(request);
+      const key = JSON.stringify([request.baseMint, request.quoteMint, request.query, request.maxPools]);
+      let pending = searches.get(key);
+      if (!pending) {
+        pending = discovery.searchSpotPools(request).catch((error) => { searches.delete(key); throw error; });
+        searches.set(key, pending);
+      }
+      return pending;
+    },
+  } };
   const authenticatedReceipts = await Promise.all((args.receipts ?? []).map(authenticateMimirBetaReviewedStep));
   const receiptCreatedAccounts = new Set(authenticatedReceipts
     .flatMap(({ step }) => step.expectedWrites.flatMap((write) =>
       write.proof.kind === "account" && write.proof.transition === "create" ? [write.address] : [])));
-  const inputAssemblies: Array<{ componentIndex: number; assembly: OnePoolClassicAssembly }> = [];
-  const assemblies: Array<{ componentIndex: number; assembly: OnePoolClassicAssembly }> = [];
-  for (const { component, componentIndex, create } of missingInputs) {
+  const inputAssemblies = await Promise.all(missingInputs.map(async ({ component, componentIndex, create }) => {
     if (create.variant !== undefined && typeof create.variant !== "number") betaError("INVALID_ARGUMENT", "inline Classic variant must be numeric");
     const recipe = args.componentRecipes?.[componentIndex] ?? null;
     const assembly = await prepareMimirBetaSimpleFeedInternal(dependencies, { ...(recipe ? { recipes: [recipe] } : {}),
@@ -2025,7 +2039,11 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     if (assembly.feedId !== component.feedId || assembly.sourceConfig !== component.sourceConfig) {
       betaError("INVALID_ARGUMENT", "missing Classic feedId/sourceConfig must match canonical derivation", component.sourceConfig);
     }
-    inputAssemblies.push({ componentIndex, assembly });
+    return { componentIndex, assembly };
+  }));
+  const assemblies: Array<{ componentIndex: number; assembly: OnePoolClassicAssembly }> = [];
+  for (const { componentIndex, assembly } of inputAssemblies) {
+    const create = args.components[componentIndex]!.createClassic!;
     if (![assembly.feed, assembly.sourceConfig, assembly.tickerPda].every((address) => receiptCreatedAccounts.has(address))) {
       const occupied = await new FinalizedRpcReader(dependencies.rpc).accounts(
         [assembly.feed, assembly.sourceConfig, assembly.tickerPda], assembly.contextSlot);
