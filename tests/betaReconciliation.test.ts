@@ -258,8 +258,7 @@ const rpc = {
   getAccountInfo(...args: readonly unknown[]) { calls.push({ method: "getAccountInfo", args }); return { send: async () => null }; },
   getMultipleAccounts(...args: readonly unknown[]) {
     calls.push({ method: "getMultipleAccounts", args });
-    const floor = (args[1] as { minContextSlot?: bigint }).minContextSlot ?? 11n;
-    return { send: async () => ({ context: { slot: Number(floor) }, value: [[base64(data), "base64"]].map((encoded) => ({
+    return { send: async () => ({ context: { slot: 11 }, value: [[base64(data), "base64"]].map((encoded) => ({
       data: encoded, owner: programId, executable: false, lamports: 5,
     })) }) };
   },
@@ -333,7 +332,11 @@ const expiryRpc = {
   },
   getFirstAvailableBlock() { expiryCalls.push("firstAvailableBlock"); return { send: async () => 10n }; },
   getAccountInfo: rpc.getAccountInfo,
-  getMultipleAccounts: rpc.getMultipleAccounts,
+  getMultipleAccounts(...args: readonly unknown[]) {
+    calls.push({ method: "getMultipleAccounts", args });
+    const floor = (args[1] as { minContextSlot?: bigint }).minContextSlot ?? 11n;
+    return { send: async () => ({ context: { slot: Number(floor) }, value: [{ data: [base64(data), "base64"], owner: programId, executable: false, lamports: 5 }] }) };
+  },
 };
 const expired = await observeMimirBetaReceipt({ rpc: expiryRpc, receipt });
 assert.equal(expired.state, "expired");

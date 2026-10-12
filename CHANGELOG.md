@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.35
+
+- Expired later paid step reconciles to one retry only with a sealed observer observation proving a baseline-matched post-expiry rollback cohort.
+
 ## 0.4.0-onetx.34
 
 - Re-read lagging account partitions at the authenticated leading context without advancing that partition on every retry.
