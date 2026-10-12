@@ -66,7 +66,7 @@ for (const s of [1, 5]) {
   const tuples = [...new Map(recipes.map((r) => [mimirRecipeTupleKey(r), r])).values()];
   const cells = (["fresh-creation", "publish"] as const).map((a) => cell(a, a, mimirRecipeTupleKey(recipes[0]!)));
   // Gate-logic fixture only, not release evidence.
-  const capability = { manifestSha256: "", cells: new Map(cells.map((c) => [c.id, c])), manifest: { programId: PROGRAM, recipes: tuples.map((r) => ({
+  const capability = { manifestSha256: "", cells: new Map(cells.map((c) => [c.id, c])), manifest: { clusterGenesisHash: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", programId: PROGRAM, recipes: tuples.map((r) => ({
     adapterType: r.adapterType, adapterVersion: r.adapterVersion, mode: r.mode, temporalKind: r.temporalKind, externalWidth: r.externalWidth,
     bindingWidth: r.bindingWidth, accountsBindingVersion: r.accountsBindingVersion, bindingVariant: mimirFusedRecipeBindingVariant(r), clusterEnabled: true,
     exactElfCells: { "fresh-creation": ["fresh-creation"], publish: ["publish"] } })) } } as unknown as MimirAbi1Capability;

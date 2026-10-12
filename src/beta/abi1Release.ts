@@ -235,6 +235,10 @@ export function assertMimirAbi1Capable(args: Readonly<{ cluster: string; program
   if (args.releaseRecipeScope) assertMimirAbi1ReleaseRecipeScope(args.capability, args.recipes);
   if (args.cluster === "localnet") return;
   if (!args.capability || args.capability.manifest.programId !== args.programId) mismatch("no verified capability manifest for this program");
+  const cluster = args.cluster === "mainnet" ? "mainnet-beta" : args.cluster;
+  if (args.capability!.manifest.clusterGenesisHash !== MIMIR_CANONICAL_GENESIS[cluster as keyof typeof MIMIR_CANONICAL_GENESIS]) {
+    mismatch(`capability genesis is not the canonical ${cluster} genesis`);
+  }
   assertMimirAbi1RecipesCapable(args.capability!, args.recipes, { action: args.action, executionKind: args.executionKind, converterSourceCount: args.converterSourceCount });
 }
 
@@ -271,9 +275,6 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
   const instructions = [...group.updates, group.publish].flatMap((u) => u.instructions);
   if (!group.publish.instructions.length || instructions.some((ix) => ix.programAddress !== args.programId)) {
     betaError("PROGRAM_ABI_MISMATCH", "standalone publication group is empty or targets another program");
-  }
-  if (args.cluster !== "localnet" && args.capability && args.capability.manifest.clusterGenesisHash !== MIMIR_CANONICAL_GENESIS[args.cluster]) {
-    mismatch(`capability genesis is not the canonical ${args.cluster} genesis`);
   }
   for (const unit of [...group.updates, group.publish]) {
     const abi1 = unit.abi1 ?? (unit === group.publish && (args.recipes ?? group.abi1Recipes)

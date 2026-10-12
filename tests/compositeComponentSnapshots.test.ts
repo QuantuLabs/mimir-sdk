@@ -146,7 +146,7 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
     const cell = { id: "c", action, executionKind: "composite", primarySourceCount: 1, converterSourceCount: 0, sourceCount: 1, converter: false, recipe: tuple,
       recipeTupleKeys: [tuple], status: "measured", cuAfter: 1, fixtureSha256: "1".repeat(64), outputSha256: "2".repeat(64), instructionsSha256: "3".repeat(64) };
     return createMimirRefreshGroupBuilder({ connection: connection as never, profile: { cluster: "devnet", name: "custom", programId: program } as never, payer,
-      abi1Capability: { manifestSha256: "", cells: new Map([["c", cell]]), manifest: { programId: b58(program), recipes: [{ adapterType: amm.adapterType,
+      abi1Capability: { manifestSha256: "", cells: new Map([["c", cell]]), manifest: { clusterGenesisHash: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", programId: b58(program), recipes: [{ adapterType: amm.adapterType,
         adapterVersion: amm.adapterVersion, mode: amm.mode, temporalKind: amm.temporalKind, externalWidth: amm.externalWidth, bindingWidth: amm.bindingWidth,
         accountsBindingVersion: amm.accountsBindingVersion, bindingVariant: mimirFusedRecipeBindingVariant(amm), clusterEnabled: true,
         exactElfCells: { [action]: ["c"] } }] } } as never });

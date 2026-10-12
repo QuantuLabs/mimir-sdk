@@ -93,6 +93,19 @@ const verify = (m: MimirCapabilityManifestV1 = manifest, extra: Partial<Paramete
     consumerContractSha256: contractSha, recipes: [cpmm, cpmm, cpmm], packet: { action: "init", executionKind: "composite", converterSourceCount: 0 }, ...extra });
 const capability = await verify();
 assert.equal(capability.manifestSha256, manifestSha);
+{
+  const packet = { programId: PROGRAM, capability, recipes: [cpmm, cpmm, cpmm], action: "init" as const,
+    executionKind: "composite" as const, converterSourceCount: 0 };
+  const main = { ...capability, manifest: { ...capability.manifest, clusterGenesisHash: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" } };
+  assert.doesNotThrow(() => assertMimirAbi1Capable({ ...packet, cluster: "devnet" }));
+  for (const cluster of ["mainnet", "mainnet-beta"]) {
+    assert.doesNotThrow(() => assertMimirAbi1Capable({ ...packet, cluster, capability: main }));
+    assert.throws(() => assertMimirAbi1Capable({ ...packet, cluster }), /canonical mainnet-beta genesis/);
+  }
+  assert.throws(() => assertMimirAbi1Capable({ ...packet, cluster: "devnet", capability: main }), /canonical devnet genesis/);
+  assert.throws(() => assertMimirAbi1Capable({ ...packet, cluster: "testnet" }), /canonical testnet genesis/);
+  assert.doesNotThrow(() => assertMimirAbi1Capable({ ...packet, cluster: "localnet", capability: undefined }));
+}
 // Every identity/frozen-field mismatch fails closed.
 for (const [label, patch] of [
   ["genesis", { clusterGenesisHash: "x" }], ["program data", { programDataAddress: key(901) }], ["slot", { deploymentSlot: 1 }], ["elf", { elfSha256: "f".repeat(64) }],

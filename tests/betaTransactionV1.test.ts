@@ -340,7 +340,7 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
     const d = classicLayout.descriptors[0]!; const tuple = mimirRecipeTupleKey(d);
     const cell = { id: "c", action: sampledFamilyMode, executionKind: "classic", primarySourceCount: 1, converterSourceCount: 0, sourceCount: 1, converter: false,
       recipe: tuple, recipeTupleKeys: [tuple], status: "measured", cuAfter: 1, fixtureSha256: "1".repeat(64), outputSha256: "2".repeat(64), instructionsSha256: "3".repeat(64) };
-    const abi1Capability = { manifestSha256: "", cells: new Map([["c", cell]]), manifest: { programId: programAddress, recipes: [{ adapterType: d.adapterType,
+    const abi1Capability = { manifestSha256: "", cells: new Map([["c", cell]]), manifest: { clusterGenesisHash: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", programId: programAddress, recipes: [{ adapterType: d.adapterType,
       adapterVersion: d.adapterVersion, mode: d.mode, temporalKind: d.temporalKind, externalWidth: d.externalWidth, bindingWidth: d.bindingWidth,
       accountsBindingVersion: d.accountsBindingVersion, bindingVariant: mimirFusedRecipeBindingVariant(d), clusterEnabled: true,
       exactElfCells: { [sampledFamilyMode]: ["c"] } }] } } as unknown as MimirAbi1Capability;
@@ -355,7 +355,7 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
     const mainnet = (units: unknown) => prepareMimirBetaClassicRefresh({ deployment: { cluster: "mainnet-beta", mimirProgramId: programAddress,
       agentRegistryProgramId: addr(181), mplCoreProgramId: addr(182), systemProgramId: "11111111111111111111111111111111" as Address,
       physicalCollection: addr(183), collectionPointer: "c1:bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", tokenProgramId: addr(184) },
-      rpc: { ...liveRpc, simulateTransaction: () => pending({ context: { slot: 200 }, value: { err: null, logs: [], unitsConsumed: units } }) }, discovery, abi1Capability } as never,
+      rpc: { ...liveRpc, simulateTransaction: () => pending({ context: { slot: 200 }, value: { err: null, logs: [], unitsConsumed: units } }) }, discovery, abi1Capability: { ...abi1Capability, manifest: { ...abi1Capability.manifest, clusterGenesisHash: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" } } } as never,
       { payer: addr(172), pools: [stalePool], mode: sampledFamilyMode, declaredMaxSnapshotAge: 10 });
     assert.equal((await mainnet(1)).simulation.unitsConsumed, 1n);
     for (const units of [undefined, 0, 1_400_001]) await assert.rejects(mainnet(units), /no valid compute units/, "mainnet refresh needs strict simulation CU");
