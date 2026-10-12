@@ -1,13 +1,28 @@
 import type { Address } from "@solana/kit";
-import { base64, bytesAddress, hex, sha256, utf8 } from "./bytes.js";
+import { addressBytes, base64, bytesAddress, bytesEqual, hex, isZeroBytes, sha256, utf8 } from "./bytes.js";
 import { MIMIR_COMPOSITE_EXECUTION, MIMIR_FUSED_COMPOSITE_TAG, mimirFusedRecipeBindingVariant, MIMIR_INIT_FUSED_COMPOSITE_TAG, MIMIR_REMOVED_COMPOSITE_TAGS, encodeMimirFusedRefreshData,
-  type MimirFusedRecipe } from "./compositeExecution.js";
-import { MIMIR_DELETED_CLASSIC_TAGS, MIMIR_FUSED_CLASSIC_TAG, assertMimirClassicConverterAdmitted, MIMIR_INIT_FUSED_CLASSIC_TAG, decodeMimirFusedClassicData } from "./classicExecution.js";
+  mimirAdmittedRecipe, buildMimirFusedCompositeRefreshInstruction, decodeMimirCompositeExecution, deriveMimirCompositeExecutionAddress, mimirFusedCfcDigest,
+  type MimirFusedRefreshRequest, type MimirFusedRecipe } from "./compositeExecution.js";
+import { MIMIR_DELETED_CLASSIC_TAGS, MIMIR_FUSED_CLASSIC_TAG, assertMimirClassicConverterAdmitted, MIMIR_INIT_FUSED_CLASSIC_TAG, decodeMimirFusedClassicData, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress,
+  buildMimirFusedClassicInstruction, mimirFusedClassicRequest } from "./classicExecution.js";
 import { MimirBetaError, betaError } from "./errors.js";
 import type { MimirRefreshGroup, MimirRefreshTarget } from "./refreshPlanner.js";
 import type { MimirBetaUnsignedTransaction } from "./review.js";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
 import type { MimirBetaInstruction } from "./types.js";
+
+import { deriveMimirBetaCanonicalPdas, deriveMimirBetaPda } from "./abi.js";
+import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
+import { decodeMimirCompositeConfig } from "./codecs.js";
+import { decodeMimirBetaAdminContext } from "./context.js";
+import { decodeMimirBetaLiveFeed, decodeMimirBetaLiveSource } from "./liveAbi.js";
+import { decodeFeedSnapshotHeader, decodeMimirBrowserCompositeSnapshotHeader, MIMIR_NATIVE_CLOCK_ADDRESS,
+  mimirExecutableGenerationPins, verifyOrcaExecutableGeneration, verifyDammExecutableGeneration, verifyCpmmExecutableGeneration,
+  verifyDlmmExecutableGeneration, type MimirGenerationCluster } from "../internal/nativeMonoRefreshCore.js";
+import { mimirSampledSourceAdapters, verifyMimirSampledExecutableGeneration } from "../internal/sampledTemporalCore.js";
+import { deriveMimirBetaCaptureReadPlan, derivePdaSync, mimirBetaAllCaptureScanDescriptors } from "./capture.js";
+import { mimirAuthenticClockUnix } from "./live.js";
+import { decodeMimirBetaCaptureRpcAccount } from "./rpc.js";
 
 type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 
@@ -226,6 +241,203 @@ function standaloneProducer(ix: MimirBetaInstruction): Readonly<{ executionKind:
   return betaError("PROGRAM_ABI_MISMATCH", `standalone publication instruction tag ${d[0]} is not a validated tag-87/89 producer`);
 }
 
+type StandaloneAccount = Readonly<{ owner: Address; executable: boolean; data: Uint8Array }>;
+type StandaloneReader = (address: Address) => Promise<StandaloneAccount | null>;
+
+async function authenticateStandaloneTail(image: Uint8Array, recipe: MimirFusedRecipe, vector: readonly Address[],
+  read: StandaloneReader, cluster: MimirGenerationCluster, converterRow: boolean) {
+  const source = decodeMimirBetaLiveSource(image);
+  const programId = bytesAddress(source.programId); const poolAddress = bytesAddress(source.poolOrMarket);
+  if (source.adapterType !== recipe.adapterType || source.adapterVersion !== recipe.adapterVersion) mismatch("external source recipe");
+  const required = async (address: Address, sparseTick = false) => {
+    const account = await read(address) ?? (sparseTick ? decodeMimirBetaCaptureRpcAccount(address, null) : null);
+    if (!account) mismatch("external account missing");
+    return { ...account!, address, lamports: 0n };
+  };
+  const pool = await required(poolAddress);
+  if (pool.owner !== programId || pool.executable || !vector.includes(poolAddress)) mismatch("external source pool");
+  const staticWidth = mimirAdmittedRecipe({ ...recipe, accountsBindingVersion: 1, converterRow }).bindingWidth;
+  const expected = vector.slice(0, staticWidth);
+  if ([0, 1, 2, 3].includes(source.adapterType)) {
+    const descriptors = mimirBetaAllCaptureScanDescriptors().filter((d) => d.programId === programId && d.allocationSize === pool.data.length &&
+      (!d.discriminator || bytesEqual(pool.data.subarray(d.discriminatorOffset, d.discriminatorOffset + d.discriminator.length), d.discriminator)));
+    const plans = [];
+    const clock = await required(MIMIR_NATIVE_CLOCK_ADDRESS);
+    if (clock.data.length !== 40) mismatch("external Clock");
+    const slot = new DataView(clock.data.buffer, clock.data.byteOffset).getBigUint64(0, true);
+    const context = { observedSlot: slot, observedUnixTimestamp: mimirAuthenticClockUnix(clock, slot, "external Clock is not authentic") };
+    for (const descriptor of descriptors) {
+      try { plans.push(deriveMimirBetaCaptureReadPlan({ descriptor, primary: pool,
+        pair: { baseMint: bytesAddress(source.baseMint), quoteMint: bytesAddress(source.quoteMint) }, context })); } catch { }
+    }
+    if (plans.length !== 1) mismatch("external capture plan");
+    const readPlan = plans[0]!;
+    if (readPlan.baseVault !== bytesAddress(source.baseVault) || readPlan.quoteVault !== bytesAddress(source.quoteVault)) mismatch("external source vaults");
+    if ([0, 1, 3].includes(source.adapterType)) {
+      if (source.adapterType === 3) {
+        const rule = descriptors.find((d) => d.descriptorHash === readPlan.descriptorHash)!.planRule;
+        if (rule.kind !== "meteora-dlmm") mismatch("external DLMM descriptor");
+        if (rule.kind === "meteora-dlmm") {
+          const active = Math.floor(new DataView(pool.data.buffer, pool.data.byteOffset).getInt32(rule.activeIdOffset, true) / rule.binsPerArray);
+          for (const offset of mimirFusedRecipeBindingVariant(recipe) === 0 ? [0] : [-1, 0, 1]) {
+            const index = new Uint8Array(8); new DataView(index.buffer).setBigInt64(0, BigInt(active + offset), true);
+            expected.push(derivePdaSync(programId, [utf8("bin_array"), addressBytes(poolAddress), index]));
+          }
+        }
+      } else {
+        for (const role of ["tick-array-lower", "tick-array-active", "tick-array-upper"]) {
+          const node = readPlan.auxiliary.find((n) => n.role === role);
+          if (!node) mismatch("external tick array binding");
+          expected.push(node!.address);
+        }
+      }
+    }
+    if (source.adapterType === 2 || source.adapterType === 1 && recipe.mode === 2) {
+      const observation = readPlan.auxiliary.find((n) => n.role === (source.adapterType === 2 ? "cpmm-observation" : "clmm-observation"));
+      if (!observation) mismatch("external observation binding");
+      expected.push(observation!.address);
+    }
+    if (source.adapterType === 3 && recipe.mode === 2) {
+      expected.push((await deriveMimirBetaPda({ programId, seed: "oracle", values: [addressBytes(poolAddress)] }))[0]);
+    }
+  }
+  for (const [index, address] of expected.slice(staticWidth).entries()) {
+    const sparseTick = source.adapterType === 1 && index < 3;
+    const account = await required(address, sparseTick);
+    if (sparseTick && account.owner === MIMIR_BETA_SYSTEM_PROGRAM_ID && !account.executable && account.data.length === 0) continue;
+    if (account.owner !== programId || account.executable) mismatch("external tail owner/executable");
+  }
+  const generationFamily = source.adapterType === 0 && recipe.mode === 3 ? "orca"
+    : source.adapterType === 2 && recipe.mode === 3 ? "cpmm" : source.adapterType === 7 && recipe.mode === 3 ? "damm"
+    : source.adapterType === 3 && recipe.mode === 2 ? "dlmm" : null;
+  if (generationFamily) {
+    const [program, programData] = mimirExecutableGenerationPins(cluster)[generationFamily];
+    const verify = { orca: verifyOrcaExecutableGeneration, cpmm: verifyCpmmExecutableGeneration,
+      damm: verifyDammExecutableGeneration, dlmm: verifyDlmmExecutableGeneration }[generationFamily];
+    if (programId !== program || !verify(await required(program), await required(programData), cluster)) mismatch("external executable generation");
+    expected.push(program, programData);
+  } else if (source.adapterType === 4 || source.adapterType === 6) {
+    const adapter = mimirSampledSourceAdapters(cluster)[source.adapterType];
+    const program = await required(adapter.program as Address); const programData = await required(adapter.programData as Address);
+    if (programId !== adapter.program || program.owner !== "BPFLoaderUpgradeab1e11111111111111111111111" ||
+        programData.owner !== program.owner || !verifyMimirSampledExecutableGeneration(adapter, program, programData)) mismatch("external executable generation");
+    expected.push(adapter.program as Address, adapter.programData as Address);
+  }
+  if (expected.length !== vector.length || expected.some((address, i) => address !== vector[i])) mismatch("external tail identity");
+}
+
+async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: Address, read: StandaloneReader, cluster: MimirGenerationCluster) {
+  const producer = standaloneProducer(ix); const programId = ix.programAddress; const id = ix.data.slice(1, 33);
+  if (!Array.isArray(ix.accounts) || Array.from(ix.accounts).some((m) => !m)) mismatch("missing producer account meta");
+  const fixedCount = producer.executionKind === "classic" ? 3 : 9;
+  if (ix.accounts.length < fixedCount) mismatch("missing producer fixed roles");
+  const executionRole = producer.executionKind === "classic" ? 2 : 8;
+  const [execution, bump] = await (producer.executionKind === "classic"
+    ? deriveMimirClassicExecutionAddress(programId, id) : deriveMimirCompositeExecutionAddress(programId, id));
+  if (ix.accounts[executionRole]!.address !== execution) mismatch("execution PDA");
+  const owned = async (address: Address, length?: number) => {
+    const account = await read(address);
+    if (!account || account.owner !== programId || account.executable || length !== undefined && account.data.length !== length) mismatch("owned account " + address);
+    return account!;
+  };
+  const account = await owned(execution); const canonical = await deriveMimirBetaCanonicalPdas(programId);
+  const state = producer.executionKind === "classic"
+    ? await decodeMimirClassicExecutionAccount({ programId, address: execution, owner: account.owner, data: account.data, requireActive: true })
+    : decodeMimirCompositeExecution(account.data);
+  if (!state.active || state.bump !== bump) mismatch("inactive execution or bump");
+  const rows = "primary" in state ? [...state.primary, ...(state.converter?.sources ?? [])] : [...state.components, ...(state.converter?.sources ?? [])];
+  const recipes = state.layout.descriptors;
+  const expectedCount = fixedCount + recipes.reduce((n, r) => n + r.externalWidth, 0) + (recipes.some((r) => r.requiresInstructionsSysvar) ? 1 : 0);
+  if (ix.accounts.length !== expectedCount || state.componentCount !== producer.n || state.converterSourceCount !== producer.s) mismatch("producer account or row count");
+  let cursor = fixedCount;
+  const vectors = [] as Address[][];
+  for (const [index, row] of rows.entries()) {
+    const vector = ix.accounts.slice(cursor, cursor + recipes[index]!.externalWidth).map((m) => m.address);
+    cursor += vector.length; vectors.push(vector);
+    const recipe = recipes[index]!;
+    const tickStart = recipe.adapterType === 1
+      ? mimirAdmittedRecipe({ ...recipe, accountsBindingVersion: 1, converterRow: index >= producer.n }).bindingWidth : -1;
+    for (const [k, address] of vector.entries()) {
+      const member = row.membership.accounts[k];
+      if (member && address !== member.address) mismatch("stored membership address");
+      const live = await read(address) ?? (tickStart >= 0 && k >= tickStart && k < tickStart + 3
+        ? decodeMimirBetaCaptureRpcAccount(address, null) : null);
+      if (!live || member && (live.owner !== member.owner || live.executable !== member.executable)) mismatch("stored membership owner/executable");
+      const executable = recipe.adapterType === 4 && (recipe.mode === 4 || recipe.mode === 5) ? k === 5 || k === 6
+        : recipe.adapterType === 6 && (recipe.mode === 4 || recipe.mode === 5) ? k === 7
+        : recipe.adapterType === 3 && recipe.mode === 2 || [2, 0, 7].includes(recipe.adapterType) && recipe.mode === 3 ? k === recipe.externalWidth - 2 : false;
+      if (!member && live!.executable !== executable) mismatch("external executable role");
+    }
+    if (recipe.externalWidth > recipe.bindingWidth) await authenticateStandaloneTail(row.sourceConfigImage, recipe, vector, read, cluster, index >= producer.n);
+  }
+  let rebuilt: MimirBetaInstruction;
+  if ("primary" in state) {
+    const [snapshot] = await deriveMimirBetaPda({ programId, seed: "feed_snapshot", values: [id] });
+    const [feedConfig] = await deriveMimirBetaPda({ programId, seed: "feed_config", values: [id] });
+    if (!bytesEqual(state.feedId, id) || state.snapshot !== snapshot) mismatch("classic feed/snapshot binding");
+    const snap = decodeFeedSnapshotHeader((await owned(snapshot, 512)).data);
+    if (!bytesEqual(snap.feedId, id) || bytesAddress(snap.feedConfig) !== feedConfig) mismatch("classic public snapshot binding");
+    const wire = decodeMimirFusedClassicData(ix.data);
+    rebuilt = buildMimirFusedClassicInstruction({ programId, snapshot, registry: canonical.registry[0], execution, layout: state.layout,
+      primaryExternals: vectors.slice(0, producer.n), converterExternals: vectors.slice(producer.n),
+      request: mimirFusedClassicRequest({ state, snapshotRevision: snap.snapshotRevision, mode: producer.action, declaredMaxSnapshotAge: wire.declaredMaxSnapshotAge }) });
+  } else {
+    const [cfcAddress, cfcBump] = await deriveMimirBetaPda({ programId, seed: "composite_feed_config", values: [id] });
+    const cfc = (await owned(cfcAddress, 656)).data; const config = decodeMimirCompositeConfig(cfc);
+    const view = new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength); const u = (o: number) => view.getBigUint64(o, true);
+    const revision = new DataView(cfc.buffer, cfc.byteOffset, cfc.byteLength).getBigUint64(168, true);
+    const converterAddress = isZeroBytes(cfc.subarray(192, 224)) ? null : bytesAddress(cfc.subarray(192, 224));
+    if (!bytesEqual(state.compositeFeedId, id) || state.cfc !== cfcAddress || config.feedId !== bytesAddress(id) || config.bump !== cfcBump ||
+        config.components.length !== producer.n || !!state.converter !== !!converterAddress || state.cfcRevision !== revision || u(33) !== revision ||
+        !bytesEqual(await mimirFusedCfcDigest(cfcAddress, cfc), state.cfcDigest)) mismatch("composite config binding");
+    const sourceAddress = async (image: Uint8Array, feedId: Uint8Array) => {
+      const source = decodeMimirBetaLiveSource(image);
+      const [address, sourceBump] = await deriveMimirBetaPda({ programId, seed: "source_config", values: [source.feedId, Uint8Array.of(source.sourceIndex)] });
+      if (!bytesEqual(source.feedId, feedId) || source.bump !== sourceBump) mismatch("composite source binding");
+      return address;
+    };
+    for (const [i, row] of state.components.entries()) {
+      const feed = decodeMimirBetaLiveFeed(row.feedConfigImage);
+      if (bytesAddress(feed.feedId) !== config.components[i]!.feed || await sourceAddress(row.sourceConfigImage, feed.feedId) !== config.components[i]!.sourceConfig) mismatch("ordered component binding");
+    }
+    if (state.converter) {
+      const feed = decodeMimirBetaLiveFeed(state.converter.feedConfigImage);
+      const addresses = await Promise.all(state.converter.sources.map((row, j) => {
+        if (decodeMimirBetaLiveSource(row.sourceConfigImage).sourceIndex !== j) mismatch("ordered converter source binding");
+        return sourceAddress(row.sourceConfigImage, feed.feedId);
+      }));
+      if (addresses[0] !== converterAddress) mismatch("converter source binding");
+    }
+    const [snapshot] = await deriveMimirBetaPda({ programId, seed: "composite_snapshot", values: [id] });
+    const current = await read(snapshot); let snapshotRevision = 0n;
+    if (current && !(current.owner === MIMIR_BETA_SYSTEM_PROGRAM_ID && !current.executable && current.data.length === 0)) {
+      const snap = decodeMimirBrowserCompositeSnapshotHeader((await owned(snapshot, 720)).data);
+      if (!bytesEqual(snap.compositeFeedId, id) || bytesAddress(snap.compositeConfig) !== cfcAddress) mismatch("composite snapshot binding");
+      snapshotRevision = snap.snapshotRevision;
+    } else if (u(41) !== 0n || u(49) !== (producer.action === "sample" ? 0n : 1n)) mismatch("missing composite snapshot");
+    const admin = await decodeMimirBetaAdminContext(canonical.admin[0], (await owned(canonical.admin[0], 192)).data);
+    if (admin.bump !== canonical.admin[1]) mismatch("admin bump");
+    const [feeVault] = await deriveMimirBetaPda({ programId, seed: "feed_fee_vault", values: [id] });
+    const request: MimirFusedRefreshRequest = { compositeFeedId: id, expectedConfigRevision: revision, previousSnapshotRevision: snapshotRevision,
+      nextSnapshotRevision: producer.action === "sample" ? snapshotRevision : snapshotRevision + 1n,
+      componentSourceConfigRevisions: state.components.map((r) => r.sourceConfigRevision), maxRefreshFeeLamports: u(98),
+      componentRingNewestSlots: state.components.map((r) => r.ringNewestSlot), converterRingNewestSlots: state.converter?.sources.map((r) => r.ringNewestSlot) ?? [] };
+    rebuilt = buildMimirFusedCompositeRefreshInstruction({ programId, payer, compositeSnapshot: snapshot, compositeConfig: cfcAddress,
+      registry: canonical.registry[0], adminConfig: canonical.admin[0], feeVault, treasury: admin.feeTreasury, execution, layout: state.layout,
+      componentExternals: vectors.slice(0, producer.n), converterExternals: vectors.slice(producer.n), request });
+  }
+  if (!bytesEqual(rebuilt.data, ix.data) || rebuilt.accounts.some((m, i) => m.address !== ix.accounts[i]!.address ||
+      m.isSigner !== ix.accounts[i]!.isSigner || m.isWritable !== ix.accounts[i]!.isWritable)) mismatch("authenticated producer bytes/metas");
+  return { recipes, converterSourceCount: state.converterSourceCount };
+}
+
+function assertStandaloneMetadata(claim: Readonly<{ recipes: readonly MimirFusedRecipe[]; converterSourceCount: number }>,
+  trusted: Readonly<{ recipes: readonly MimirFusedRecipe[]; converterSourceCount: number }>) {
+  const fields = ["minSlotGap", "externalWidth", "temporalKind", "mode", "requiresInstructionsSysvar", "adapterType", "adapterVersion", "bindingWidth", "accountsBindingVersion"] as const;
+  if (claim.converterSourceCount !== trusted.converterSourceCount || claim.recipes.length !== trusted.recipes.length ||
+      claim.recipes.some((r, i) => fields.some((field) => r[field] !== trusted.recipes[i]![field]))) mismatch("row metadata differs from authenticated execution");
+}
+
 /**
  * Devnet/mainnet tag-87/88/89/90 producers require a verified capability for this program and packet; localnet stays open unless
  * `releaseRecipeScope` asks for the pinned release recipe scope, which is checked first on every cluster.
@@ -267,6 +479,7 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
   buildRefreshGroup: (target: MimirRefreshTarget) => Promise<MimirRefreshGroup>;
   recentBlockhash: Readonly<{ blockhash: string; lastValidBlockHeight: bigint }>;
   capability?: MimirAbi1Capability; priorityFeeLamports?: bigint; releaseRecipeScope?: boolean;
+  readAccount?: StandaloneReader;
   /** Exact fused recipes of the tag-87/88/89/90 rows being published (the canonical builder reports them on the group). */
   recipes?: readonly MimirFusedRecipe[]; converterSourceCount?: number;
   simulate?: (wireTransactionBase64: string) => Promise<Readonly<{ err: unknown; unitsConsumed?: bigint | number }>>;
@@ -276,16 +489,26 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
   if (!group.publish.instructions.length || instructions.some((ix) => ix.programAddress !== args.programId)) {
     betaError("PROGRAM_ABI_MISMATCH", "standalone publication group is empty or targets another program");
   }
+  const accounts = new Map<Address, Promise<StandaloneAccount | null>>();
+  const read: StandaloneReader = (address) => {
+    if (!accounts.has(address)) accounts.set(address, args.readAccount!(address).then((a) => a ? { ...a, data: Uint8Array.from(a.data) } : null));
+    return accounts.get(address)!;
+  };
   for (const unit of [...group.updates, group.publish]) {
-    const abi1 = unit.abi1 ?? (unit === group.publish && (args.recipes ?? group.abi1Recipes)
-      ? { recipes: (args.recipes ?? group.abi1Recipes)!, converterSourceCount: args.converterSourceCount ?? group.abi1ConverterSourceCount ?? 0 } : undefined);
+    const claims = [unit.abi1, ...(unit === group.publish ? [
+      args.recipes ? { recipes: args.recipes, converterSourceCount: args.converterSourceCount ?? group.abi1ConverterSourceCount ?? 0 } : undefined,
+      group.abi1Recipes ? { recipes: group.abi1Recipes, converterSourceCount: group.abi1ConverterSourceCount ?? 0 } : undefined] : [])]
+      .filter((claim) => claim !== undefined);
     for (const ix of unit.instructions) {
       const producer = standaloneProducer(ix);
-      if ((args.cluster !== "localnet" || args.releaseRecipeScope) && !abi1) mismatch("tag 87/89 publication requires the exact recipes of its rows");
-      if (abi1 && (abi1.converterSourceCount !== producer.s || abi1.recipes.length !== producer.n + producer.s)) {
-        mismatch(`${producer.executionKind} wire N${producer.n}S${producer.s} differs from its row metadata`);
+      if (!args.readAccount && (args.cluster !== "localnet" || args.releaseRecipeScope)) mismatch("standalone publication requires a trusted account reader");
+      const trusted = args.readAccount ? await authenticateStandaloneProducer(ix, args.payer, read, args.cluster === "mainnet-beta" ? "mainnet" : args.cluster) : claims[0];
+      for (const claim of claims) {
+        if (claim.converterSourceCount !== producer.s || claim.recipes.length !== producer.n + producer.s) mismatch(`${producer.executionKind} wire N${producer.n}S${producer.s} differs from its row metadata`);
+        if (args.readAccount) assertStandaloneMetadata(claim, trusted!);
       }
-      assertMimirAbi1Capable({ cluster: args.cluster, programId: args.programId, ...(args.capability ? { capability: args.capability } : {}), recipes: abi1?.recipes ?? [],
+      if (args.readAccount && unit === group.publish && args.converterSourceCount !== undefined && args.converterSourceCount !== trusted!.converterSourceCount) mismatch("converter row metadata");
+      assertMimirAbi1Capable({ cluster: args.cluster, programId: args.programId, ...(args.capability ? { capability: args.capability } : {}), recipes: trusted?.recipes ?? [],
         releaseRecipeScope: args.releaseRecipeScope, action: producer.action, executionKind: producer.executionKind, converterSourceCount: producer.s });
     }
   }

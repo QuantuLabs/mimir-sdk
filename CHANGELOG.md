@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-onetx.33
+
+- Expose the chain-derived Orca quiet readiness deadline.
+- Select separate composite init/publication packets when combined execution exceeds transport limits.
+- Assemble inline Classics concurrently and coalesce exact discovery within one preparation.
+- Bind capability admission to canonical cluster genesis and authenticate standalone producer recipes, account roles and revisions from execution reads. Standalone devnet/mainnet and release-scoped localnet callers must supply `readAccount` from their trusted RPC/closure.
+
 ## 0.4.0-onetx.32
 
 - `mimirPlanSession` applies its prefetched floor to multi-account reads (`getMultipleAccountsInfoAndContext`, `getMultipleAccountsInfo`, chunked discovery batches) and refuses responses below it.
