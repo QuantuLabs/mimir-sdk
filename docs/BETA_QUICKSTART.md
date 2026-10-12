@@ -378,6 +378,23 @@ Composite tag-81 activation is permissionless, uses the fixed global
 `compositeRefreshFeeLamports` from AdminConfig, and likewise reports `awaiting
 first refresh`.
 
+For a submitted creation stage, `observeMimirBetaConfirmedReceipt({ rpc, receipt })`
+authenticates the exact submitted message, reviewed lineage, baseline and poststate
+at confirmed commitment. Its `confirmed` observation is separate from finalized
+reconciliation.
+
+Use `client.prepareSimpleFeedConfirmed(input, rpc)` or
+`client.prepareCompositeFeedConfirmed(input, rpc)` to prepare the next unsigned
+review before finalization. Supply the durable receipts in `input.receipts` and a
+trusted RPC for the same deployment that supports confirmed transaction and
+account reads. This reader serves next-stage account planning; the configured
+planning RPC performs exact confirmed simulation. Pool discovery must honor the
+receipt context floor. The SDK re-fetches prerequisite poststate after simulation
+before returning a review. Caller-authored observations cannot advance this path.
+Continue to use `observeMimirBetaReceipt` and ordinary preparation for durable
+finalized completion and recovery; all-confirmed preparation remains
+`await-finality`.
+
 ## 6. Inspect ownership, not entitlements
 
 ```ts

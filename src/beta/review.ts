@@ -491,12 +491,17 @@ export type MimirBetaProvenObservation =
       readonly evidenceHash: string;
     };
 
+export type MimirBetaConfirmedObservation =
+  | Extract<MimirBetaProvenObservation, { state: "pending" }>
+  | (Omit<Extract<MimirBetaProvenObservation, { state: "finalized" }>, "state"> & { readonly state: "confirmed" })
+  | (Omit<Extract<MimirBetaProvenObservation, { state: "failed" }>, "state"> & { readonly state: "confirmed-failed" });
+
 /** @deprecated Proven observations replace caller-authored reconciliation claims. */
 export type ReconciliationObservation = MimirBetaProvenObservation;
 
 export interface MimirBetaStepReconciliation {
   readonly stepId: MimirBetaStepId;
-  readonly state: "blocked" | "reviewable" | "pending" | "finalized" | "failed" | "conflict";
+  readonly state: "blocked" | "reviewable" | "pending" | "finalized" | "confirmed" | "failed" | "conflict";
   readonly finalizedSignature: string | null;
   readonly observedSlot: bigint | null;
 }
@@ -852,13 +857,13 @@ function validExpiredObservation(receipt: MimirBetaStageReceipt, observation: Ex
     observation.evidenceHash === hex(sha256Sync(concatBytes(utf8("MIMIR_BETA_EXPIRED_EVIDENCE_V1\0"), utf8(canonical))));
 }
 
-export function reconcileStepReceipts(args: {
+function reconcileReceipts(args: {
   readonly draftHash: string;
   readonly steps: readonly MimirBetaPlanStep[];
   readonly receipts: readonly MimirBetaStageReceipt[];
-  readonly observations: readonly MimirBetaProvenObservation[];
+  readonly observations: readonly (MimirBetaProvenObservation | MimirBetaConfirmedObservation)[];
   readonly observedSlot: bigint;
-}): MimirBetaCreationReconciliation {
+}, confirmedPreparation = false): MimirBetaCreationReconciliation {
   const ordered = args.steps;
   if (ordered.length === 0 || new Set(ordered.map((step) => step.stepId)).size !== ordered.length ||
     ordered.some((step, index) => step.ordinal !== index || !validStepId(step.stepId))) {
@@ -889,7 +894,7 @@ export function reconcileStepReceipts(args: {
     list.push(receipt);
     receiptMap.set(receipt.stepId, list);
   }
-  const observationMap = new Map<string, MimirBetaProvenObservation>();
+  const observationMap = new Map<string, MimirBetaProvenObservation | MimirBetaConfirmedObservation>();
   for (const observation of args.observations) {
     const key = `${observation.stepId}:${observation.signature}`;
     if (observationMap.has(key)) betaError("RECEIPT_MISMATCH", "duplicate observation");
@@ -917,22 +922,23 @@ export function reconcileStepReceipts(args: {
       else if (observation.messageHash !== receipt.messageHash) {
         state = "conflict";
         signature = observation.signature;
-      } else if (observation.state === "failed") {
+      } else if (observation.state === "confirmed-failed") state = "pending";
+      else if (observation.state === "failed") {
         state = observation.rollback === "baseline-matched" ? "failed" : "conflict";
         signature = observation.signature;
         if (receipt.attempt === 2 && observation.rollback === "baseline-matched") betaError("UNCHANGED_RETRY_EXHAUSTED", `step ${step.stepId} failed twice`);
       } else if (observation.state === "expired") {
         state = validExpiredObservation(receipt, observation) ? "blocked" : "conflict";
         signature = observation.signature;
-      } else if (observation.accountContextSlot >= observation.observedSlot && /^[0-9a-f]{64}$/.test(observation.evidenceHash) &&
+      } else if ((observation.state === "finalized" || confirmedPreparation && observation.state === "confirmed") && observation.accountContextSlot >= observation.observedSlot && /^[0-9a-f]{64}$/.test(observation.evidenceHash) &&
         observation.writes.length === step.expectedWrites.length && observation.writes.every((write, index) => {
           const expected = step.expectedWrites[index];
           const expectedKind = expected?.proof.kind === "spl-token-burn-checked" ? "spl-token-burn-checked" : expected?.proof.kind;
           return write.index === index && write.address === expected?.address && write.kind === expectedKind &&
             /^[0-9a-f]{64}$/.test(write.evidenceHash);
         })) {
-        state = "finalized";
-        signature = observation.signature;
+        state = observation.state;
+        signature = observation.state === "finalized" ? observation.signature : null;
         finalized.add(step.stepId);
       } else {
         state = "conflict";
@@ -940,7 +946,7 @@ export function reconcileStepReceipts(args: {
       }
     }
     states.push({ stepId: step.stepId, state, finalizedSignature: signature, observedSlot });
-    if (!terminalChosen && state !== "finalized") {
+    if (!terminalChosen && state !== "finalized" && state !== "confirmed") {
       terminalChosen = true;
       nextStepId = step.stepId;
       if (state === "reviewable") action = "review-next-step";
@@ -949,7 +955,20 @@ export function reconcileStepReceipts(args: {
       else action = "blocked";
     }
   }
+  if (action === "complete" && states.some((step) => step.state === "confirmed")) action = "await-finality";
   return { steps: states, action, nextStepId, observedSlot: args.observedSlot };
+}
+
+export function reconcileStepReceipts(args: Omit<Parameters<typeof reconcileReceipts>[0], "observations"> & {
+  readonly observations: readonly MimirBetaProvenObservation[];
+}): MimirBetaCreationReconciliation {
+  return reconcileReceipts(args);
+}
+
+export function reconcileMimirBetaConfirmedPreparationReceipts(args: Omit<Parameters<typeof reconcileReceipts>[0], "observations"> & {
+  readonly observations: readonly MimirBetaConfirmedObservation[];
+}): MimirBetaCreationReconciliation {
+  return reconcileReceipts(args, true);
 }
 
 /** Backwards-compatible name; reconciliation is step-bound in the beta facade. */

@@ -28,6 +28,8 @@ import {
   MIMIR_BETA_AGENT_URI_MAX_UTF8_BYTES,
   prepareMimirBetaCompositeFeed,
   prepareMimirBetaSimpleFeed,
+  prepareMimirBetaSimpleFeedConfirmed,
+  prepareMimirBetaCompositeFeedConfirmed,
   type MimirBetaCompositeComponentInput,
 } from "../src/beta/creation.js";
 import { assertMimirBetaSourceAdapterVersions } from "../src/beta/context.js";
@@ -565,6 +567,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     collateralAuthorityOverride?: Address;
     collateralTokenProgramOwner?: Address;
     rpcContextFloors?: bigint[];
+    confirmedRpc?: Parameters<typeof prepareMimirBetaSimpleFeedConfirmed>[2];
+    finalizedOnlyPlanning?: boolean;
+    simulationUnits?: number;
     revalidationSlot?: (baseMint: Address) => bigint;
     revalidationCalls?: { count: number; slots?: bigint[]; maxInFlight?: number; baseMints?: Address[] };
     pools?: readonly unknown[];
@@ -590,6 +595,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     malformedSimulatedRingTail?: true;
     simulationErr?: unknown;
     pointProbe?: "ok" | "err";
+    pointProbeUnits?: number | null;
+    pointProbeSlot?: bigint;
+    pointProbeWire?: { value: string | null };
     simulationLogs?: readonly string[];
     activationProposalPost?: Readonly<{
       address: Address;
@@ -879,7 +887,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       : new Uint8Array(write.proof.after.data.length);
     return { owner: write.proof.after.owner, executable: false, lamports: write.proof.after.lamports, data };
   };
-  const preparingActivation = kind === "classic" && resume.receipts?.length === 2;
+  const preparingActivation = kind === "classic" && (resume.receipts?.length === 2 || !!resume.confirmedRpc && !!resume.activationProposalPost);
   const [displayNameMetadata, displayNameBump] = await identityAdapter.deriveDisplayNameMetadata(asset);
   const displayNameData = () => {
     const data = new Uint8Array(332); data.set([48,145,12,249,176,141,197,187]); data.set(addressBytes(asset), 8);
@@ -1000,7 +1008,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       value: addresses.map((address) => rpcValue(resume.collateralAccountMissing && address === collateralTokenAccount ? null :
         (resume.configuredRecovery ? configuredAccount(address) ?? accounts.get(address) : accounts.get(address) ?? configuredAccount(address)) ??
         (address === resume.occupiedProposalAddress ? { owner: mimirProgramId, executable: false, lamports: 1n, data: new Uint8Array(1000) } :
-        (preparingActivation && address === resume.activationProposalPost?.address ? resumedAccount(address) :
+        (preparingActivation && address === resume.activationProposalPost?.address ? resume.confirmedRpc ? resume.activationProposalPost.account : resumedAccount(address) :
           kind === "classic" && resume.receipts?.length && !preparingActivation && address !== tickerPda ? resumedAccount(address) : null)))) })),
     getAccountInfo: (address: Address) => address === MIMIR_RENT_SYSVAR ? (resume.fundingCostCapture && (resume.fundingCostCapture.rentReads += 1),
       pending({ context: { slot: Number(resume.slot ?? 5n) }, value: rpcValue({ owner: addr(0), executable: false, lamports: 1n, data: testRentSysvar }) }))
@@ -1016,8 +1024,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     },
     simulateTransaction: (wire: string, config: { commitment: string; accounts: { addresses: readonly Address[] } }) => {
       rpcEvents.push({ method: "simulateTransaction", commitment: config.commitment });
-      if (!config.accounts) return pending({ context: { slot: Number(resume.slot ?? 5n) },
-        value: { err: resume.pointProbe === "ok" ? null : { InstructionError: [6, { Custom: 15 }] }, logs: [] } });
+      if ((!config.accounts || config.accounts.addresses.length === 0) && resume.pointProbeWire) resume.pointProbeWire.value = wire;
+      if (!config.accounts || config.accounts.addresses.length === 0) return pending({ context: { slot: Number(resume.pointProbeSlot ?? resume.slot ?? 5n) },
+        value: { err: resume.pointProbe === "ok" ? null : { InstructionError: [6, { Custom: 15 }] }, logs: [], unitsConsumed: resume.pointProbeUnits === undefined ? 530_317 : resume.pointProbeUnits, accounts: [] } });
       if (config.commitment !== "confirmed") return pending({ context: { slot: Number(resume.slot ?? 5n) }, value: { err: "BlockhashNotFound", logs: [], accounts: null } });
       if (resume.preparationCalls) resume.preparationCalls.simulation += 1;
       const decoded = kind === "composite" ? decodeMimirInstructions(wire, mimirProgramId) : [];
@@ -1125,6 +1134,11 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       };
       const simulatedAccounts = config.accounts.addresses.map((address, index) => {
         const nativePost = nativeProofSimulation ? resume.nativeConverter?.after.get(address) : undefined;
+        if (resume.confirmedRpc && resume.activationProposalPost && kind === "classic") {
+          if (address === resume.activationProposalPost.address) return null;
+          const remaining = config.accounts.addresses.filter((key) => key !== resume.activationProposalPost!.address);
+          return fusedClassicPost(address, remaining.indexOf(address), remaining);
+        }
         return resume.simulationAccountOverrides?.get(address) ?? nativePost ??
             (finalizedClassicAssets.has(address) ? accounts.get(address)! :
               ((kind === "classic" && !resume.receipts?.length && classicFused) ||
@@ -1142,7 +1156,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       if (resume.simulationErr) return pending({ context: { slot: Number(resume.slot ?? 5n) }, value: { err: resume.simulationErr,
         logs: resume.simulationLogs ?? [`Program ${mimirProgramId} invoke [1]`, `Program ${mimirProgramId} failed: custom program error: 0x${
           ((resume.simulationErr as { InstructionError: [number, { Custom: number }] }).InstructionError[1].Custom).toString(16)}`], accounts: null } });
-      return pending({ context: { slot: Number(resume.slot ?? 5n) }, value: { err: null, logs: [], unitsConsumed: 1, returnData: null,
+      return pending({ context: { slot: Number(resume.slot ?? 5n) }, value: { err: null, logs: [], unitsConsumed: resume.simulationUnits ?? 1, returnData: null,
         accounts: simulatedAccounts.map(rpcValue) } });
     },
     ...(fundingCostRpc?.missingFee ? {} : { getFeeForMessage: (message: string, config: { commitment: string }) => {
@@ -1192,6 +1206,16 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
           readPlan: { ...(pool.readPlan as object), planHash: (slot + 1n).toString(16).padStart(64, "0"),
             context: { observedSlot: slot, observedUnixTimestamp: 1_789_158_000n + slot } } })) };
       } } };
+  const confirmedRpc = resume.confirmedRpc && { ...resume.confirmedRpc,
+    getAccountInfo: (a: Address) => rpc.getAccountInfo(a),
+    getMultipleAccounts: (addresses: readonly Address[], config: object) => addresses.every((a) => (resume.receipts ?? []).some((receipt) =>
+      receipt.reviewedStep.step.expectedWrites.some((write) => write.address === a)))
+      ? resume.confirmedRpc!.getMultipleAccounts(addresses, config) : rpc.getMultipleAccounts(addresses, config as never),
+  };
+  const planning = resume.finalizedOnlyPlanning ? { ...dependencies, rpc: { ...dependencies.rpc,
+    getAccountInfo() { throw new Error("finalized-only planning read"); },
+    getMultipleAccounts() { throw new Error("finalized-only planning read"); },
+  } } : dependencies;
   if (kind === "classic") {
     const clmmV1 = boundary?.source === "clmm-v1";
     const pumpswapV1 = boundary?.source === "pumpswap-v1";
@@ -1218,7 +1242,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         { role: "tick-array-upper", index: null, derivedFrom: [], address: addr(38) },
         { role: "clmm-observation", index: null, derivedFrom: [], address: addr(39) },
       ] } : {} };
-    return prepareMimirBetaSimpleFeed(dependencies as never, { ...common, ...(resume.ticker ? { ticker: resume.ticker } : {}), authority: creator, identity: { ...common.identity, asset },
+    return (confirmedRpc ? (deps: never, args: Parameters<typeof prepareMimirBetaSimpleFeed>[1]) => prepareMimirBetaSimpleFeedConfirmed(deps, args, confirmedRpc) : prepareMimirBetaSimpleFeed)(planning as never, { ...common, ...(resume.ticker ? { ticker: resume.ticker } : {}), authority: creator, identity: { ...common.identity, asset },
       baseMint: addr(6), pools: (resume.pools ?? [pool]) as never, policy: classicPolicy,
       ...(resume.temporalMode ? { temporalMode: resume.temporalMode } : {}),
       ...(resume.recipes ? { recipes: resume.recipes as never } : {}),
@@ -1532,7 +1556,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         lamports: 1, data: [base64(Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 0, 0)), "base64"] } }) : (dependencies.rpc.getAccountInfo as (a: Address, c: never) => unknown)(a, config) };
     return createMimirBetaClient({ ...dependencies, ...resume.extraDependencies, rpc: facadeRpc } as never).prepareCompositeFeed(compositeArgs);
   }
-  return prepareMimirBetaCompositeFeed({ ...dependencies, ...resume.extraDependencies } as never, compositeArgs);
+  return (confirmedRpc ? (deps: never, args: Parameters<typeof prepareMimirBetaCompositeFeed>[1]) => prepareMimirBetaCompositeFeedConfirmed(deps, args, confirmedRpc) : prepareMimirBetaCompositeFeed)({ ...planning, ...resume.extraDependencies } as never, compositeArgs);
 }
 
 async function proveSignerVectorLineage(kind: "classic" | "composite", steps: readonly MimirBetaPlanStep[],
@@ -1648,6 +1672,13 @@ assert.ok(pointIxs.some((instruction) => instruction.data[0] === 78 && instructi
     creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pools, simulatedPointOnlyRing: true, temporalMode: "current-point",
     pointProbe: "err", allowCollateralFunding: true, collateralBalanceRaw: 0n }).catch((e: unknown) => e);
   assert.ok(r instanceof MimirBetaCollateralRequiredError && r.fundingCosts === undefined, String(r));
+  const overflow = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+    creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pools, simulatedPointOnlyRing: true, temporalMode: "current-point", pointProbe: "err" });
+  assert.deepEqual(overflow.plan.steps.map((step) => step.stepId), ["classic:proposal-init", "classic:activate", "classic:ready"]);
+  assert.equal(overflow.next!.transaction.instructions.length, 5);
+  assert.ok(overflow.next!.transaction.packet.serializedTransactionBytes <= 4096);
+  console.log("point overflow fixture:", JSON.stringify({ sources: 5, approvals: overflow.plan.steps.length,
+    keys: overflow.next!.transaction.packet.accountCount, bytes: overflow.next!.transaction.packet.serializedTransactionBytes }));
 }
 for (const pointProbe of ["ok", "err"] as const) {
   const prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
@@ -1672,6 +1703,41 @@ for (const pointProbe of ["ok", "err"] as const) {
   });
   assert.equal(resumed.plan.draftHash, prepared.plan.draftHash, "topology is frozen once a receipt exists");
   assert.deepEqual(resumed.plan.steps.map((step) => step.stepId), ids);
+}
+{
+  const base = { ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true };
+  const second = { ...base, pool: addr(61), baseVault: addr(62), quoteVault: addr(63), creation: { ...base.creation,
+    staticAccounts: base.creation.staticAccounts.map((meta) => ({ ...meta, address: meta.role === "pool" ? addr(61) :
+      meta.role === "base-vault" ? addr(62) : meta.role === "quote-vault" ? addr(63) : meta.address })) } };
+  for (const pools of [[base], [base, second]]) {
+    for (const pointProbe of ["ok", "err"] as const) {
+      const pointProbeWire = { value: null as string | null };
+      const prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+        creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pointProbe, pointProbeWire,
+        pools, simulatedPointOnlyRing: true, temporalMode: "current-point" });
+      const packet = prepared.next!.transaction.packet;
+      const tags = prepared.next!.transaction.instructions.filter((ix) => ix.programAddress === prepared.plan.programId).map((ix) => ix.data[0]);
+      assert.equal(tags.filter((tag) => tag === 78).length, pools.length + 1, "exact final packet includes proposal and every append");
+      assert.deepEqual(prepared.plan.steps.map((step) => step.stepId), pointProbe === "ok" ? ["classic:activate"] : ["classic:activate", "classic:ready"]);
+      if (pointProbe === "ok") assert.equal(pointProbeWire.value, base64(prepared.next!.transaction.serializedTransaction), "admission and review simulate the exact combined packet");
+      const burn = prepared.next!.review.expectedWrites.find((write) => write.proof.kind === "spl-token-burn-checked")!;
+      assert.equal(burn.proof.kind === "spl-token-burn-checked" && burn.proof.outerInstructionIndex, 3 + pools.length);
+      const resumed = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+        creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pointProbe: pointProbe === "ok" ? "err" : "ok",
+        pools: prepared.selectedPools!, receipts: [await signedStageReceipt(prepared.next!)], simulatedPointOnlyRing: true, temporalMode: "current-point" });
+      assert.equal(resumed.draftHash, prepared.draftHash);
+      assert.deepEqual(resumed.plan.steps.map((step) => step.stepId), prepared.plan.steps.map((step) => step.stepId));
+      console.log("point packing fixture:", JSON.stringify({ sources: pools.length, probe: pointProbe, approvals: prepared.plan.steps.length,
+        keys: packet.accountCount, bytes: packet.serializedTransactionBytes, cu: String(prepared.next!.review.simulation.unitsConsumed),
+        simulationSlot: String(prepared.next!.review.simulation.contextSlot), messageHash: prepared.next!.transaction.messageHash }));
+    }
+  }
+  for (const probe of [{ pointProbeUnits: null }, { pointProbeUnits: 0 }, { pointProbeUnits: 1_400_001 }, { pointProbeSlot: 4n }]) {
+    const prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+      creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pointProbe: "ok", ...probe,
+      pools: [base], simulatedPointOnlyRing: true, temporalMode: "current-point" });
+    assert.deepEqual(prepared.plan.steps.map((step) => step.stepId), ["classic:activate", "classic:ready"]);
+  }
 }
 const dlmmV1Pool: MimirBetaEligiblePool = {
   ...pumpswapV1Prepared.selectedPools![0]!, family: "meteora-dlmm", programId: address(String(METEORA_DLMM_PROGRAM_ID)),
@@ -2322,7 +2388,7 @@ const onePoolCoreProofs = ["mpl-core-asset-v1", "mpl-core-collection-v1"].map((c
   proof.after.exists && proof.after.data.kind === "sdk-codec" && proof.after.data.codec === codec)!);
 const onePoolCoreAccounts = onePoolCoreProofs.map(([address]) => onePoolMessage.staticAccounts.indexOf(address));
 const onePoolCoreProgramIndex = onePoolMessage.staticAccounts.indexOf((onePoolCoreProofs[0]![1].after as { owner: Address }).owner);
-const onePoolFinalizedOf = (signature: string, signedBytes: Uint8Array) => decodeMimirBetaFinalizedTransactionResponse(signature, {
+const onePoolRawOf = (signedBytes: Uint8Array) => ({
   slot: Number(compositeFinalizedSlot), blockTime: Number(compositeFinalizedBlockTime), version: 1,
   transaction: [base64(signedBytes), "base64"], meta: {
     err: null, fee: 1, preBalances: onePoolPreBalances.map(Number), postBalances: onePoolPostBalances.map(Number),
@@ -2340,6 +2406,7 @@ const onePoolFinalizedOf = (signature: string, signedBytes: Uint8Array) => decod
         accounts: onePoolCoreAccounts, data: bs58.encode(Uint8Array.of(20)) }] }],
   },
 });
+const onePoolFinalizedOf = (signature: string, signedBytes: Uint8Array) => decodeMimirBetaFinalizedTransactionResponse(signature, onePoolRawOf(signedBytes));
 const onePoolFinalized = onePoolFinalizedOf(onePoolReceipt.signature, onePoolSignedBytes);
 assert.ok(onePoolFinalized);
 const onePoolProofAddresses = [...new Set(onePoolClassic.next!.step.expectedWrites.map((write) => write.address))];
@@ -2372,6 +2439,24 @@ assert.equal(onePoolObservation.state, "finalized");
     transaction: onePoolFinalizedOf(receipt.signature, signed)!,
     postAccounts: { slot: compositeFinalizedSlot, addresses: onePoolProofAddresses, value: finalizedOnePoolAccounts } });
   assert.equal(observed.state, "finalized", "classic activation fee-only wallet rewrite finalizes");
+}
+{
+  const rpc = {
+    getTransaction: (_signature: string, config: { commitment: string }) => ({ send: async () => { assert.equal(config.commitment, "confirmed");
+      return onePoolRawOf(onePoolSignedBytes);
+    } }),
+    getAccountInfo: () => ({ send: async () => null }),
+    getMultipleAccounts: (addresses: readonly Address[], config: { commitment: string }) => ({ send: async () => { assert.equal(config.commitment, "confirmed");
+      return { context: { slot: Number(compositeFinalizedSlot) }, value: addresses.map((key) => {
+        const account = finalizedOnePoolAccounts[onePoolProofAddresses.indexOf(key)]!;
+        return { ...account, lamports: Number(account.lamports), data: [base64(account.data), "base64"] };
+      }) };
+    } }),
+  };
+  const terminal = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+    slot: compositeFinalizedSlot, pools: onePoolClassic.selectedPools!, receipts: [onePoolReceipt], confirmedRpc: rpc,
+    assignedTickerConfig: onePoolClassic.plan.feed });
+  assert.deepEqual([terminal.next, terminal.reconciliation.action, terminal.reconciliation.steps[0]!.state], [null, "await-finality", "confirmed"]);
 }
 const shortenedOnePoolRing = finalizedOnePoolAccounts.slice();
 const onePoolRingIndex = onePoolProofAddresses.indexOf(onePoolRingWrite.address);
@@ -2442,7 +2527,8 @@ const r35Pools = r35Adapters.map((adapterType, index) => ({
         role: adapterType === 0 ? "whirlpools-config" as const : "amm-config" as const, address: addr(34),
       }])] },
 }));
-const r35Classic = await creationFixture(2, [governanceAuthority, approver], "classic", addr(9), { pools: r35Pools });
+const r35Capture = { addresses: [] as Address[], accounts: [] as Array<{ owner: Address; executable: boolean; lamports: bigint; data: Uint8Array } | null> };
+const r35Classic = await creationFixture(2, [governanceAuthority, approver], "classic", addr(9), { pools: r35Pools, simulationCapture: r35Capture });
 await provePreparedNext(r35Classic);
 assert.equal(r35Classic.next!.step.expectedWrites[0]!.dataLengthAfter, 608 + 5 * 392);
 assert.equal(r35Classic.next!.review.instructions[0]!.accounts.length, 7);
@@ -2466,6 +2552,58 @@ await proveSignerVectorLineage("classic", r35Classic.plan.steps, [
   assert.deepEqual(n2.next!.review.instructions.filter(({ programAddress }) => programAddress === n2.plan.programId)
     .map(({ dataBase64 }) => fromBase64(dataBase64)[0]), [78, 78, 78, 80, 90, 90, 89]);
   assert.deepEqual([packet.instructionCount, packet.signatureCount], [9, 2]);
+}
+{
+  const receipt = await signedStageReceipt(r35Classic.next!);
+  const decoded = getCompiledTransactionMessageDecoder().decode(fromBase64(receipt.messageBase64));
+  const keys = decoded.staticAccounts;
+  const pre = keys.map(() => 1n); const post = [...pre];
+  for (const write of receipt.reviewedStep.step.expectedWrites) {
+    const index = keys.indexOf(write.address);
+    if (write.proof.kind === "account") { pre[index] = write.proof.before.lamports; post[index] = write.proof.after.exists ? write.proof.after.lamports : 0n; }
+    if (write.proof.kind === "lamports") { pre[index] = 100n; post[index] = 100n + write.proof.programDeltaLamports - 1n; }
+  }
+  const response = { slot: 6, blockTime: 0, version: 1,
+    transaction: [base64(Uint8Array.from([...fromBase64(receipt.messageBase64), ...bs58.decode(receipt.signature)])), "base64"],
+    meta: { err: null, fee: 1, preBalances: pre.map(Number), postBalances: post.map(Number),
+      preTokenBalances: [], postTokenBalances: [], loadedAddresses: { writable: [], readonly: [] }, innerInstructions: null } };
+  let reads = 0; let transactions = 0;
+  const rpc = {
+    getTransaction: (_signature: string, config: { commitment: string }) => ({ send: async () => { assert.equal(config.commitment, "confirmed"); transactions++; return response; } }),
+    getAccountInfo: () => ({ send: async () => null }),
+    getMultipleAccounts: (addresses: readonly Address[], config: { commitment: string; minContextSlot?: bigint }) => ({ send: async () => {
+      assert.equal(config.commitment, "confirmed"); assert.ok(config.minContextSlot! >= 6n); reads++;
+      return { context: { slot: 7 }, value: addresses.map((address) => { const a = r35Capture.accounts[r35Capture.addresses.indexOf(address)];
+        return a ? { ...a, lamports: Number(a.lamports), data: [base64(a.data), "base64"] } : null; }) };
+    } }),
+  };
+  const proposal = receipt.reviewedStep.step.expectedWrites.find((write) => write.proof.kind === "account")!.address;
+  const account = r35Capture.accounts[r35Capture.addresses.indexOf(proposal)]!;
+  putU64(account.data, 408, 6n);
+  const resume = { slot: 7n, pools: r35Classic.selectedPools!, receipts: [receipt], confirmedRpc: rpc, finalizedOnlyPlanning: true,
+    activationProposalPost: { address: proposal, account } };
+  const floors: bigint[] = [];
+  const prepared = await creationFixture(2, [governanceAuthority, approver], "classic", addr(9), { ...resume, rpcContextFloors: floors });
+  assert.deepEqual([prepared.reconciliation.steps[0]!.state, prepared.next!.step.stepId], ["confirmed", "classic:activate"]);
+  assert.equal(prepared.reconciliation.steps[0]!.finalizedSignature, null);
+  assert.equal(prepared.plan.draftHash, r35Classic.plan.draftHash);
+  assert.equal(transactions, 2); assert.equal(reads, 2); assert.ok(floors.every((slot) => slot >= 7n));
+  const pending = await creationFixture(2, [governanceAuthority, approver], "classic", addr(9), { ...resume,
+    observations: [{ state: "confirmed", stepId: receipt.stepId, signature: receipt.signature } as never],
+    confirmedRpc: { ...rpc, getTransaction: () => ({ send: async () => null }) } });
+  assert.deepEqual([pending.next, pending.reconciliation.action], [null, "await-finality"], "caller claims never skip fresh authentication");
+  for (const rollback of ["missing", "stale"] as const) {
+    reads = 0;
+    const bad = { ...rpc, getMultipleAccounts: (addresses: readonly Address[], config: { commitment: string; minContextSlot?: bigint }) => ({ send: async () => {
+      const value = await rpc.getMultipleAccounts(addresses, config).send();
+      if (reads === 2) {
+        if (rollback === "missing") value.value[0] = null;
+        else { const a = value.value[0]!; const bytes = fromBase64(a.data[0]); bytes[bytes.length - 1] ^= 1; a.data = [base64(bytes), "base64"]; }
+      }
+      return value;
+    } }) };
+    await assert.rejects(() => creationFixture(2, [governanceAuthority, approver], "classic", addr(9), { ...resume, confirmedRpc: bad }), /postcondition/);
+  }
 }
 const r35ProposalData = fromBase64(r35Classic.next!.review.instructions[0]!.dataBase64);
 assert.deepEqual([...r35ProposalData.subarray(0, 2)], [78, 2]);
@@ -2544,6 +2682,11 @@ assert.notEqual(compositeSimulationSlot, compositeFinalizedSlot);
 const compositeCalls = { blockhash: 0, simulation: 0 };
 // ABI-1 staged launch: N5 fresh create + tag88 + tag87 exceeds one TxV1, so tx 1 is identity + tag 81 and tx 2 the tag-88 closure + first tag 87.
 const stagedArgs = { preparationCalls: compositeCalls, successfulCompositeActivation: true as const, componentCount: 5 as const };
+await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { ...stagedArgs, simulationUnits: 0,
+  finalizedOnlyPlanning: true, confirmedRpc: {
+    getTransaction: () => ({ send: async () => null }), getAccountInfo: () => ({ send: async () => null }),
+    getMultipleAccounts: () => ({ send: async () => null }),
+  } }), /no valid compute units/);
 const stagedN5 = await creationFixture(1, [creator], "composite", addr(9), stagedArgs);
 assert.deepEqual(stagedN5.plan.steps.map((step) => step.stepId), ["composite:activate", "composite:execution"]);
 assert.deepEqual(stagedN5.plan.steps[1]!.prerequisiteStepIds, ["composite:activate"]);

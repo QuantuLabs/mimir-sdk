@@ -83,6 +83,8 @@ import {
   createReviewHash,
   createStepIntentHash,
   reconcileStepReceipts,
+  reconcileMimirBetaConfirmedPreparationReceipts,
+  type MimirBetaConfirmedObservation,
   type MimirBetaCreationReviewV1,
   type MimirBetaExpectedWrite,
   type MimirBetaPlanStep,
@@ -104,6 +106,7 @@ import {
   createMimirBetaReconciliationSemanticHash,
   fingerprintMimirBetaAccount,
   observeMimirBetaReceipt,
+  observeMimirBetaConfirmedReceipt,
   sharedAccountRole,
 } from "./reconciliation.js";
 import { decodeMimirBetaCaptureRpcAccount, decodeMimirBetaRpcAccount, FinalizedRpcReader } from "./rpc.js";
@@ -257,6 +260,13 @@ interface CreationDependencies {
   readonly abi1ReleaseRecipeScope?: boolean;
   /** Consumer budget contract; every prepared fused Classic and Composite creation carries `consumerAdmission` (fails closed without it). */
   readonly consumerAdmission?: MimirConsumerAdmissionInputsV1;
+}
+
+const confirmedPreparation = new WeakMap<MimirBetaPlanningRpc, readonly MimirBetaConfirmedObservation[]>();
+
+function reconcileCreation(dependencies: CreationDependencies, args: Parameters<typeof reconcileStepReceipts>[0]) {
+  const observations = confirmedPreparation.get(dependencies.rpc);
+  return observations ? reconcileMimirBetaConfirmedPreparationReceipts({ ...args, observations }) : reconcileStepReceipts(args);
 }
 
 interface GlobalContext {
@@ -752,21 +762,17 @@ async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minCon
 async function classicFusedPointFits(dependencies: CreationDependencies, authority: Address,
   instructions: readonly MimirBetaInstruction[], minContextSlot: bigint): Promise<boolean> {
   const blockhash = parseBlockhash(await dependencies.rpc.getLatestBlockhash({ commitment: "confirmed" }).send());
-  let wire: Uint8Array;
   try {
-    wire = (await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: blockhash.blockhash,
-      lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions })).serializedTransaction;
+    const transaction = await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: blockhash.blockhash,
+      lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions });
+    const simulated = await simulateExact(dependencies.rpc, transaction.serializedTransaction, minContextSlot, [],
+      dependencies.deployment.mimirProgramId, instructions);
+    assertMimirStrictSimulation(transaction, { err: null, unitsConsumed: simulated.facts.unitsConsumed });
+    return true;
   } catch (error) {
-    if (error instanceof MimirBetaError && error.code === "TRANSACTION_TOO_LARGE") return false;
+    if (error instanceof MimirBetaError && (error.code === "TRANSACTION_TOO_LARGE" || error.code === "SIMULATION_FAILED") ||
+      error instanceof MimirBetaSimulationError) return false;
     throw error;
-  }
-  try {
-    const response = await dependencies.rpc.simulateTransaction(base64(wire), {
-      commitment: "confirmed", encoding: "base64", sigVerify: false, replaceRecentBlockhash: false, minContextSlot,
-    }).send() as { value?: { err?: unknown } } | null;
-    return response?.value?.err === null;
-  } catch {
-    return false;
   }
 }
 
@@ -1061,6 +1067,7 @@ function isAbsentPostAccount(account: MimirBetaAccount | null): boolean {
 async function prepareReview(args: {
   readonly dependencies: CreationDependencies;
   readonly contextSlot: bigint;
+  readonly strictSimulation?: boolean;
   readonly draftHash: string;
   readonly plan: MimirBetaUnsignedPlan;
   readonly step: MimirBetaPlanStep;
@@ -1093,7 +1100,7 @@ async function prepareReview(args: {
     burnTotals.set(spec.address, total);
   }
   const simulated = await simulateExact(args.dependencies.rpc, transaction.serializedTransaction, before.slot, addresses, args.dependencies.deployment.mimirProgramId, args.instructions);
-  if (args.dependencies.deployment.cluster === "mainnet-beta") assertMimirStrictSimulation(transaction, { err: null, unitsConsumed: simulated.facts.unitsConsumed });
+  if (args.dependencies.deployment.cluster === "mainnet-beta" || confirmedPreparation.has(args.dependencies.rpc) || args.strictSimulation === true) assertMimirStrictSimulation(transaction, { err: null, unitsConsumed: simulated.facts.unitsConsumed });
   for (const address of args.transientAddresses ?? []) {
     const index = addresses.indexOf(address);
     if (before.value[index] !== null || !isAbsentPostAccount(simulated.accounts[index]!)) {
@@ -1710,23 +1717,26 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     }
   };
   const prepGroups: ClassicUnit[][] = []; let finalPrefix: ClassicUnit[] = [];
-  if (selectedPools.length > 1) {
-    const units: ClassicUnit[] = ["proposal", ...sourceArtifacts.artifacts.map((_, index) => index)];
-    let current: ClassicUnit[] = [];
-    for (const unit of units) {
-      if (!pointMode && await compiles([...current, unit].map(unitInstruction))) { current.push(unit); continue; }
-      if (current.length) prepGroups.push(current);
-      current = [unit];
-    }
-    if (!pointMode && await compiles(finalInstructions(current))) finalPrefix = current; else prepGroups.push(current);
-  }
+  let activationIds: { id: MimirBetaStepId; stage: "mimir-create"; signers: Address[]; writes: MimirBetaExpectedWrite[] }[] = [];
   const groupId = (group: readonly ClassicUnit[]): MimirBetaStepId => group[0] === "proposal" ? "classic:proposal-init" : `classic:source-append:${group[0]}` as MimirBetaStepId;
-  const activationIds = selectedPools.length === 1 ? [
-    { id: "classic:activate" as const, stage: "mimir-create" as const, signers: [args.authority, args.identity.asset], writes: [] },
-  ] : [
-    ...prepGroups.map((group) => ({ id: groupId(group), stage: "mimir-create" as const, signers: [args.authority], writes: [] })),
-    { id: "classic:activate" as const, stage: "mimir-create" as const, signers: [args.authority, args.identity.asset], writes: [] },
-  ];
+  const pack = async (fused: boolean) => {
+    readinessFused = fused; prepGroups.length = 0; finalPrefix = [];
+    if (selectedPools.length > 1) {
+      const units: ClassicUnit[] = ["proposal", ...sourceArtifacts.artifacts.map((_, index) => index)];
+      let current: ClassicUnit[] = [];
+      for (const unit of units) {
+        if (await compiles([...current, unit].map(unitInstruction))) { current.push(unit); continue; }
+        if (current.length) prepGroups.push(current);
+        current = [unit];
+      }
+      if (await compiles(finalInstructions(current))) finalPrefix = current; else prepGroups.push(current);
+    }
+    activationIds = [
+      ...prepGroups.map((group) => ({ id: groupId(group), stage: "mimir-create" as const, signers: [args.authority], writes: [] })),
+      { id: "classic:activate", stage: "mimir-create", signers: [args.authority, args.identity.asset], writes: [] },
+    ];
+  };
+  await pack(readinessFused);
   const draftFor = async (fused: boolean) => {
     const ids = fused ? activationIds : [...activationIds,
       { id: "classic:ready" as MimirBetaStepId, stage: "mimir-create" as const, signers: [args.authority], writes: [] }];
@@ -1743,11 +1753,13 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     return { draftSteps, draft: await createDraftHash(draftPayload) };
   };
   if (assemblyMode === false && pointMode) {
-    const fusedDraft = await draftFor(true);
-    readinessFused = receiptCount > 0
-      ? args.receipts!.every((receipt) => receipt.draftHash === fusedDraft.draft.draftHash)
-      : await classicFusedPointFits(dependencies, args.authority, [...activationCoreInstructions, ...readyInstructions, ...readySnapshotInstructions], context.slot);
-    if (!readinessFused) await assertClassicReadyCompiles();
+    await pack(true);
+    const frozenDraftHash = receiptCount > 0 ? (await draftFor(true)).draft.draftHash : null;
+    const fused = receiptCount > 0
+      ? args.receipts!.every((receipt) => receipt.draftHash === frozenDraftHash)
+      : await classicFusedPointFits(dependencies, args.authority,
+        finalInstructions(selectedPools.length === 1 ? ["proposal", 0] : finalPrefix), context.slot);
+    if (!fused) { await pack(false); await assertClassicReadyCompiles(); }
   }
   const { draftSteps, draft } = await draftFor(readinessFused);
   const admissionInputs = dependencies.consumerAdmission ?? {};
@@ -1755,7 +1767,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     cell: mimirClassicCellSignature(classic.layout.descriptors, classic.layout.componentCount),
     ...await (async () => {
       const init = [...readyInstructions, ...readySnapshotInstructions];
-      const fresh = selectedPools.length === 1 ? activationCoreInstructions : finalInstructions(finalPrefix);
+      const fresh = finalInstructions(selectedPools.length === 1 ? ["proposal", 0] : finalPrefix);
       const cu = (action: "init" | "fresh-creation", instructions: readonly MimirBetaInstruction[], evidence?: MimirCuEvidenceA2) =>
         verifyMimirCuEvidenceA2({ ...(dependencies.abi1Capability ? { capability: dependencies.abi1Capability } : {}), action, payer: args.authority, instructions, evidence: evidence ?? null });
       return { initializer: { payer: args.authority, instructions: init, cu: await cu("init", init, admissionInputs.initializerCu) },
@@ -1769,7 +1781,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     cluster: dependencies.deployment.cluster, programId: dependencies.deployment.mimirProgramId, authority: args.authority,
     feedId, feed: pdas.feed[0], identityAsset: args.identity.asset, ticker: args.ticker, displayName: null, steps,
     ...(variant !== 0 ? { variant } : {}) };
-  const reconciliation = reconcileStepReceipts({ draftHash: draft.draftHash, steps, receipts: args.receipts ?? [],
+  const reconciliation = reconcileCreation(dependencies, { draftHash: draft.draftHash, steps, receipts: args.receipts ?? [],
     observations: args.observations ?? [], observedSlot: context.slot });
   const activationState = reconciliation.steps.find(({ stepId }) => stepId === "classic:activate")?.state;
   if (variant !== 0 && receiptCount > 0 && ["blocked", "reviewable", "failed", "expired"].includes(activationState ?? "reviewable") &&
@@ -1846,11 +1858,68 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
         resolvedVariant: variant, feedId, selectedPools: draftPools, ...(fullPurchase ? { fullPurchase } : {}) });
     }
   }
-  const next = await prepareReview({ dependencies, contextSlot: context.slot, draftHash: draft.draftHash, plan, step, instructions, specs,
+  const next = await prepareReview({ dependencies, contextSlot: context.slot, strictSimulation: pointMode, draftHash: draft.draftHash, plan, step, instructions, specs,
     transientAddresses, target });
   assertRetryReviewBinding({ action: reconciliation.action, receipts: args.receipts ?? [], next });
   const reviewedPlan = { ...plan, steps: plan.steps.map((candidate) => candidate.stepId === next.step.stepId ? next.step : candidate) };
   return { ...preparedBase({ draft, selectedPools: draftPools, plan: reviewedPlan, reconciliation, next }), ...warming, ...classicAdmission, resolvedVariant: variant, feedId };
+}
+
+async function prepareConfirmedCreation<T extends PrepareSimpleFeedArgs | PrepareCompositeFeedArgs>(
+  dependencies: CreationDependencies, args: T, rpc: MimirBetaReconciliationRpc,
+  prepare: (dependencies: CreationDependencies, args: T) => Promise<MimirBetaPreparedCreation>,
+): Promise<MimirBetaPreparedCreation> {
+  const receipts = args.receipts ?? [];
+  const observations = await Promise.all(receipts.map((receipt) => observeMimirBetaConfirmedReceipt({ rpc, receipt })));
+  const floor = observations.reduce((slot, observation) => observation.state === "confirmed"
+    ? [slot, observation.observedSlot, observation.accountContextSlot].reduce((a, b) => a > b ? a : b) : slot, 0n);
+  const planningRpc = new Proxy(dependencies.rpc, {
+    get(target, key) {
+      if (key === "getAccountInfo" || key === "getMultipleAccounts" || key === "simulateTransaction") {
+        return (input: never, config: { minContextSlot?: bigint }) => {
+          const pinned = { ...config, commitment: "confirmed", minContextSlot: config.minContextSlot !== undefined && config.minContextSlot > floor ? config.minContextSlot : floor };
+          return key === "simulateTransaction" ? target.simulateTransaction(input, pinned as never) : rpc[key](input, pinned);
+        };
+      }
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const discovery = {
+    listPoolSources: () => dependencies.discovery.listPoolSources(),
+    searchSpotPools: (request: Parameters<MimirBetaPoolDiscovery["searchSpotPools"]>[0]) => dependencies.discovery.searchSpotPools(request),
+    revalidateSelectedPools: async (request: Parameters<MimirBetaPoolDiscovery["revalidateSelectedPools"]>[0]) => {
+      const result = await dependencies.discovery.revalidateSelectedPools({ ...request,
+        minContextSlot: request.minContextSlot > floor ? request.minContextSlot : floor });
+      if (result.slot < floor) betaError("RPC_CONTEXT_MISMATCH", "confirmed pool revalidation context regressed");
+      return result;
+    },
+  };
+  const scoped = { ...dependencies, rpc: planningRpc, discovery };
+  confirmedPreparation.set(planningRpc, observations);
+  const prepared = await prepare(scoped, { ...args, observations: [] });
+  if (prepared.next) {
+    const refreshed = await Promise.all(receipts.map((receipt) => observeMimirBetaConfirmedReceipt({ rpc, receipt,
+      minContextSlot: prepared.next!.review.simulation.contextSlot })));
+    for (let index = 0; index < observations.length; index += 1) {
+      const prior = observations[index]!; const current = refreshed[index]!;
+      if (prior.state === "confirmed" && (current.state !== "confirmed" || current.observedSlot !== prior.observedSlot ||
+        current.messageHash !== prior.messageHash || canonicalJson(current.writes as never) !== canonicalJson(prior.writes as never))) {
+        betaError("RECONCILIATION_CONFLICT", "confirmed prerequisite changed during next-stage preparation");
+      }
+    }
+  }
+  return prepared;
+}
+
+export function prepareMimirBetaSimpleFeedConfirmed(dependencies: CreationDependencies, args: PrepareSimpleFeedArgs,
+  rpc: MimirBetaReconciliationRpc): Promise<MimirBetaPreparedCreation> {
+  return prepareConfirmedCreation(dependencies, args, rpc, prepareMimirBetaSimpleFeed);
+}
+
+export function prepareMimirBetaCompositeFeedConfirmed(dependencies: CreationDependencies, args: PrepareCompositeFeedArgs,
+  rpc: MimirBetaReconciliationRpc): Promise<MimirBetaPreparedCreation> {
+  return prepareConfirmedCreation(dependencies, args, rpc, prepareMimirBetaCompositeFeed);
 }
 
 export async function prepareMimirBetaSimpleFeed(dependencies: CreationDependencies,
@@ -2419,7 +2488,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     ["composite:execution", { ...finalTarget, displayNameInstruction: null }], ["composite:init", { ...finalTarget, displayNameInstruction: null }],
     ["composite:publish", { ...finalTarget, displayNameInstruction: null }]]);
   const steps = await hydrateReviewedSteps({ draftHash: draft.draftHash, steps: draftSteps, receipts: args.receipts ?? [], targets });
-  const reconciliation = reconcileStepReceipts({ draftHash: draft.draftHash, steps, receipts: args.receipts ?? [],
+  const reconciliation = reconcileCreation(dependencies, { draftHash: draft.draftHash, steps, receipts: args.receipts ?? [],
     observations: args.observations ?? [], observedSlot: context.slot });
   const plan: MimirBetaUnsignedPlan = { schema: "mimir-beta-unsigned-plan", version: 1, kind: "composite", draftHash: draft.draftHash,
     cluster: dependencies.deployment.cluster, programId: program, authority: args.authority,

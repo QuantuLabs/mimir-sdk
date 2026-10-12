@@ -22,19 +22,24 @@ export async function readCoherentChunks<K, V>(keys: readonly K[], minContextSlo
   return { slot: result.slot, value: result.value[0]! };
 }
 
-/** Reads every chunk of every non-empty partition concurrently at a shared floor; accepts only one exact slot across all of them. */
 export async function readCoherentPartitions<K, V>(partitions: readonly (readonly K[])[], minContextSlot: bigint | undefined,
   read: (chunk: K[], minContextSlot: bigint | undefined, partition: number) => Promise<{ slot: bigint; value: unknown; coherent?: boolean }>): Promise<{ slot: bigint; value: V[][] }> {
   const active = partitions.map((keys, index) => ({ keys, index })).filter(({ keys }) => keys.length > 0);
   const plan = (active.length ? active : partitions.slice(0, 1).map((keys) => ({ keys, index: 0 })))
     .flatMap(({ keys, index }) => chunkAddresses(keys).map((chunk) => ({ chunk, index })));
   let floor = minContextSlot;
+  const responses: { slot: bigint; value: unknown; coherent?: boolean }[] = [];
   for (let attempt = 0; attempt < MAX_COHORT_ATTEMPTS; attempt++) {
-    const responses = await Promise.all(plan.map(({ chunk, index }) => read(chunk, floor, index)));
-    let max = responses[0]!.slot;
-    for (const [index, response] of responses.entries()) {
+    await Promise.all(plan.map(async ({ chunk, index }, ordinal) => {
+      const previous = responses[ordinal];
+      if (previous && previous.slot === floor && previous.coherent !== false) return;
+      const response = await read(chunk, floor, index);
       if (floor !== undefined && response.slot < floor) betaError("RPC_CONTEXT_MISMATCH", "context regressed");
-      requireChunkLength(response.value, plan[index]!.chunk);
+      requireChunkLength(response.value, chunk);
+      responses[ordinal] = response;
+    }));
+    let max = responses[0]!.slot;
+    for (const response of responses) {
       if (response.slot > max) max = response.slot;
     }
     if (responses.every((response) => response.slot === max && response.coherent !== false)) {

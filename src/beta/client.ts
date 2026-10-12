@@ -18,6 +18,8 @@ import type { Mimir8004IdentityAdapter } from "./identity8004.js";
 import {
   prepareMimirBetaCompositeFeed,
   prepareMimirBetaSimpleFeed,
+  prepareMimirBetaSimpleFeedConfirmed,
+  prepareMimirBetaCompositeFeedConfirmed,
   type PrepareCompositeFeedArgs,
   type PrepareSimpleFeedArgs,
 } from "./creation.js";
@@ -83,6 +85,8 @@ export interface MimirBetaClient {
   listPoolSources(): Promise<readonly MimirBetaPoolSourceDescriptor[]>;
   searchSpotPools(args: Readonly<{ baseMint: Address; quoteMint: Address; query: string; maxPools: MimirBetaCount }>): Promise<MimirBetaPoolSearchResult>;
   prepareSimpleFeed(args: PrepareSimpleFeedArgs): Promise<MimirBetaPreparedCreation>;
+  prepareSimpleFeedConfirmed(args: PrepareSimpleFeedArgs, rpc: MimirBetaReconciliationRpc): Promise<MimirBetaPreparedCreation>;
+  prepareCompositeFeedConfirmed(args: PrepareCompositeFeedArgs, rpc: MimirBetaReconciliationRpc): Promise<MimirBetaPreparedCreation>;
   prepareCompositeFeed(args: PrepareCompositeFeedArgs): Promise<MimirBetaPreparedCreation>;
   prepareClassicRefresh(args: PrepareMimirBetaClassicRefreshArgs): Promise<MimirBetaPreparedClassicRefresh>;
   prepareClassicExecutionAttach(args: PrepareMimirClassicExecutionAttachArgs): ReturnType<typeof prepareMimirClassicExecutionAttach>;
@@ -139,6 +143,8 @@ export function createMimirBetaClient(args: CreateMimirBetaClientArgs): MimirBet
     searchSpotPools: (input) => args.discovery.searchSpotPools(input),
     prepareSimpleFeed: async (input) => { await requireFeature(); return prepareMimirBetaSimpleFeed(dependencies, input); },
     prepareCompositeFeed: async (input) => { await requireFeature(); return prepareMimirBetaCompositeFeed(dependencies, input); },
+    prepareSimpleFeedConfirmed: async (input, rpc) => { await requireFeature(); return prepareMimirBetaSimpleFeedConfirmed(dependencies, input, rpc); },
+    prepareCompositeFeedConfirmed: async (input, rpc) => { await requireFeature(); return prepareMimirBetaCompositeFeedConfirmed(dependencies, input, rpc); },
     prepareClassicRefresh: async (input) => { await requireFeature(); return prepareMimirBetaClassicRefresh(dependencies, input); },
     prepareClassicExecutionAttach: async (input) => { await requireFeature(); return prepareMimirClassicExecutionAttach(dependencies, input); },
     inspectFeedOwnership: (input) => inspectMimirFeedOwnership({

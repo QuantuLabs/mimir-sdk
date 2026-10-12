@@ -33,6 +33,7 @@ import {
   type MimirBetaExpectedWrite,
   type MimirBetaPreparedStep,
   type MimirBetaProvenObservation,
+  type MimirBetaConfirmedObservation,
   type MimirBetaReconciliationCodec,
   type MimirBetaReviewedStepLineage,
   type MimirBetaOneCharTransitionEvidence,
@@ -1069,12 +1070,12 @@ async function verifyFailureRollback(
   return "baseline-matched";
 }
 
-export async function verifyMimirBetaFinalizedReceiptEvidence(args: {
+async function verifyReceiptEvidence(args: {
   readonly receipt: MimirBetaStageReceipt;
   readonly preparedStep?: MimirBetaPreparedStep;
   readonly transaction: MimirBetaFinalizedTransactionEvidence;
   readonly postAccounts: MimirBetaContext<readonly (MimirBetaAccount | null)[]>;
-}): Promise<Exclude<MimirBetaProvenObservation, { state: "pending" }>> {
+}, commitment: "confirmed" | "finalized"): Promise<Exclude<MimirBetaProvenObservation | MimirBetaConfirmedObservation, { state: "pending" }>> {
   const { receipt, transaction } = args;
   const reviewedStep = await authenticateMimirBetaReviewedStep(receipt);
   if (args.preparedStep && (canonicalJson(args.preparedStep.step as never) !== canonicalJson(reviewedStep.step as never) ||
@@ -1098,18 +1099,42 @@ export async function verifyMimirBetaFinalizedReceiptEvidence(args: {
     const readAddresses = successReadAddresses(addresses, reviewedStep);
     assertPostAccountOrder(readAddresses, args.postAccounts, transaction.slot);
     const writes = await verifySuccess(reviewedStep.step.expectedWrites, readAddresses, args.postAccounts, parsed, transaction, resolved, reviewedStep);
-    const evidenceHash = await domainHash("MIMIR_BETA_FINALIZED_EVIDENCE_V1\0", canonicalJson({ signature: receipt.signature,
+    const evidenceHash = await domainHash(commitment === "finalized" ? "MIMIR_BETA_FINALIZED_EVIDENCE_V1\0" : "MIMIR_BETA_CONFIRMED_EVIDENCE_V1\0", canonicalJson({ signature: receipt.signature,
       slot: transaction.slot, accountContextSlot: args.postAccounts.slot, messageHash, writes } as never));
-    return { state: "finalized", stepId: receipt.stepId, signature: receipt.signature, observedSlot: transaction.slot,
+    return { state: commitment, stepId: receipt.stepId, signature: receipt.signature, observedSlot: transaction.slot,
       accountContextSlot: args.postAccounts.slot, messageHash, evidenceHash, writes };
   }
   assertPostAccountOrder(addresses, args.postAccounts, transaction.slot);
   const rollback = await verifyFailureRollback(reviewedStep.step.expectedWrites, addresses, args.postAccounts, transaction, resolved);
   const errorHash = await domainHash("MIMIR_BETA_TRANSACTION_ERROR_V1\0", transaction.meta.err);
-  const evidenceHash = await domainHash("MIMIR_BETA_FAILED_EVIDENCE_V1\0", canonicalJson({ signature: receipt.signature,
+  const evidenceHash = await domainHash(commitment === "finalized" ? "MIMIR_BETA_FAILED_EVIDENCE_V1\0" : "MIMIR_BETA_CONFIRMED_FAILED_EVIDENCE_V1\0", canonicalJson({ signature: receipt.signature,
     slot: transaction.slot, messageHash, errorHash, rollback }));
-  return { state: "failed", stepId: receipt.stepId, signature: receipt.signature, observedSlot: transaction.slot,
+  return { state: commitment === "finalized" ? "failed" : "confirmed-failed", stepId: receipt.stepId, signature: receipt.signature, observedSlot: transaction.slot,
     messageHash, errorHash, rollback, evidenceHash };
+}
+
+export async function verifyMimirBetaFinalizedReceiptEvidence(args: Parameters<typeof verifyReceiptEvidence>[0]):
+  Promise<Exclude<MimirBetaProvenObservation, { state: "pending" }>> {
+  return await verifyReceiptEvidence(args, "finalized") as Exclude<MimirBetaProvenObservation, { state: "pending" }>;
+}
+
+export async function observeMimirBetaConfirmedReceipt(args: {
+  readonly rpc: MimirBetaReconciliationRpc;
+  readonly receipt: MimirBetaStageReceipt;
+  readonly preparedStep?: MimirBetaPreparedStep;
+  readonly minContextSlot?: bigint;
+}): Promise<MimirBetaConfirmedObservation> {
+  const reviewedStep = await authenticateMimirBetaReviewedStep(args.receipt);
+  const transaction = decodeMimirBetaFinalizedTransactionResponse(args.receipt.signature, await args.rpc.getTransaction(args.receipt.signature, {
+    commitment: "confirmed", encoding: "base64", maxSupportedTransactionVersion: 1,
+  }).send());
+  if (!transaction) return { state: "pending", stepId: args.receipt.stepId, signature: args.receipt.signature };
+  if (transaction.slot < reviewedStep.review.simulation.contextSlot) conflict("confirmed transaction precedes reviewed context");
+  const proofs = proofAddresses(reviewedStep.step.expectedWrites);
+  const addresses = transaction.meta.err === null ? successReadAddresses(proofs, reviewedStep) : proofs;
+  const floor = args.minContextSlot !== undefined && args.minContextSlot > transaction.slot ? args.minContextSlot : transaction.slot;
+  const postAccounts = await new FinalizedRpcReader(args.rpc, "confirmed").accounts(addresses, floor);
+  return await verifyReceiptEvidence({ ...args, transaction, postAccounts }, "confirmed") as MimirBetaConfirmedObservation;
 }
 
 export async function observeMimirBetaReceipt(args: {

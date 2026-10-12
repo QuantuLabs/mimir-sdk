@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import bs58 from "bs58";
-import { observeMimirBetaReceipt } from "../src/beta/reconciliation.js";
+import { observeMimirBetaConfirmedReceipt, observeMimirBetaReceipt } from "../src/beta/reconciliation.js";
 import type { MimirBetaStageReceipt } from "../src/beta/review.js";
 
 type Lane = { receipt: MimirBetaStageReceipt; transaction: any; accounts: any };
@@ -22,7 +22,7 @@ type Tamper = {
   transaction?: (transaction: any) => void;
 };
 
-function observe(name: string, tamper: Tamper = {}) {
+function observe(name: string, tamper: Tamper = {}, confirmed = false) {
   const lane = fixture[name]!;
   const creations = tamper.creations ?? 2;
   const transaction = structuredClone(lane.transaction);
@@ -42,7 +42,7 @@ function observe(name: string, tamper: Tamper = {}) {
       return response;
     } }),
   };
-  return observeMimirBetaReceipt({ rpc: rpc as never, receipt: lane.receipt });
+  return (confirmed ? observeMimirBetaConfirmedReceipt : observeMimirBetaReceipt)({ rpc: rpc as never, receipt: lane.receipt });
 }
 
 for (const name of ["qa2", "qa3"]) {
@@ -119,5 +119,7 @@ await assert.rejects(() => observe("qa2", { accounts: (address, _entry, data) =>
 await assert.rejects(() => observe("qa2", { accounts: (address, entry) => {
   if (address === creatorOf(fixture.qa2!).sourceTokenAccount) entry.owner = "11111111111111111111111111111111";
 } }), /shared account owner\/layout/);
+
+for (const name of ["qa2", "qa3"]) assert.equal((await observe(name, {}, true)).state, "confirmed");
 
 console.log("beta shared creation reconciliation tests passed");

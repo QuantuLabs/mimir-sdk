@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0-onetx.34
+
+- Re-read lagging account partitions at the authenticated leading context without advancing that partition on every retry.
+- Expose authenticated confirmed receipts and explicit confirmed next-stage preparation; retain finalized terminal reconciliation.
+- Pack current-point proposal/source units and probe combined activation, execution and first-price packets with exact simulation.
+
 ## 0.4.0-onetx.33
 
 - Expose the chain-derived Orca quiet readiness deadline.

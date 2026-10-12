@@ -25,7 +25,6 @@ for (const keys of [[clock], [ordinary, clock]]) {
   assert.ok(result.value.every((account) => account!.data.readBigUInt64LE() === 102n), "all bytes must come from the retried cohort");
 }
 
-// Beyond the RPC's 100-address limit, re-read every chunk at the highest observed floor.
 {
   const keys = [...Array.from({ length: 100 }, (_, index) => new PublicKey(new Uint8Array(32).fill(index + 1))), clock];
   const calls: { floor: number | undefined; count: number }[] = [];
@@ -35,11 +34,10 @@ for (const keys of [[clock], [ordinary, clock]]) {
     return { context: { slot }, value: chunk.map(() => info(slot)) };
   } } satisfies Pick<Connection, "getMultipleAccountsInfoAndContext">;
   const result = await getMultipleAccountsInfoAndContextChunked(connection, keys, { commitment: "confirmed", minContextSlot: 100 });
-  assert.deepEqual(calls, [{ floor: 100, count: 100 }, { floor: 100, count: 1 }, { floor: 102, count: 100 }, { floor: 102, count: 1 }]);
+  assert.deepEqual(calls, [{ floor: 100, count: 100 }, { floor: 100, count: 1 }, { floor: 102, count: 100 }, { floor: 103, count: 1 }]);
   assert.equal(result.context.slot, 103); assert.ok(result.value.every((account) => account!.data.readBigUInt64LE() === 103n));
 }
 
-// Permanent skew refuses with the existing typed error at the existing four-attempt bound.
 {
   let calls = 0;
   const connection = { getMultipleAccountsInfoAndContext: async () => {

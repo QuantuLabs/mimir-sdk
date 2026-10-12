@@ -24,7 +24,7 @@ export interface MimirBetaFinalizedRpc {
 
 export interface MimirBetaReconciliationRpc extends MimirBetaFinalizedRpc {
   getTransaction(signature: string, config: Readonly<{
-    commitment: "finalized";
+    commitment: "confirmed" | "finalized";
     encoding: "base64";
     maxSupportedTransactionVersion: 1;
   }>): Pending<unknown>;

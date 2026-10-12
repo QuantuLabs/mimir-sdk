@@ -13,10 +13,13 @@ import {
   fingerprintMimirBetaAccount,
   createMimirBetaReconciliationSemanticHash,
   observeMimirBetaReceipt,
+  observeMimirBetaConfirmedReceipt,
   verifyMimirBetaFinalizedReceiptEvidence,
 } from "../src/beta/reconciliation.js";
 import {
   authenticateMimirBetaReviewedStep,
+  reconcileStepReceipts,
+  reconcileMimirBetaConfirmedPreparationReceipts,
   createMimirBetaStageReceipt,
   createExpectedWritesHash,
   createReviewHash,
@@ -270,6 +273,48 @@ assert.deepEqual(calls.find((call) => call.method === "getTransaction")!.args[1]
 assert.deepEqual(calls.find((call) => call.method === "getMultipleAccounts")!.args[1], {
   commitment: "finalized", encoding: "base64", minContextSlot: 11n,
 });
+
+{
+const confirmedCalls: { commitment: string; minContextSlot?: bigint }[] = [];
+const confirmedRpc = { ...rpc,
+  getTransaction(_signature: string, config: { commitment: string }) {
+    confirmedCalls.push(config); return { send: async () => config.commitment === "confirmed" ? rawResponse(null) : null };
+  },
+  getMultipleAccounts(_addresses: readonly unknown[], config: { commitment: string; minContextSlot?: bigint }) {
+    confirmedCalls.push(config); return rpc.getMultipleAccounts(_addresses, config);
+  },
+  getSignatureStatuses: () => ({ send: async () => ({ context: { slot: 11 }, value: [{ slot: 11, confirmationStatus: "confirmed", confirmations: 1, err: null }] }) }),
+  isBlockhashValid: () => ({ send: async () => ({ context: { slot: 11 }, value: true }) }),
+};
+const confirmed = await observeMimirBetaConfirmedReceipt({ rpc: confirmedRpc, receipt, preparedStep });
+assert.equal(confirmed.state, "confirmed");
+if (confirmed.state !== "confirmed" || proven.state !== "finalized") throw new Error("missing proof");
+assert.notEqual(confirmed.evidenceHash, proven.evidenceHash);
+assert.deepEqual(confirmed.writes, proven.writes);
+assert.ok(confirmedCalls.every((call) => call.commitment === "confirmed"));
+assert.equal(confirmedCalls[1]!.minContextSlot, 11n);
+assert.equal((await observeMimirBetaReceipt({ rpc: confirmedRpc, receipt })).state, "pending");
+const confirmedPlan = { draftHash, steps: [step], receipts: [receipt], observations: [confirmed], observedSlot: 11n };
+assert.equal(reconcileMimirBetaConfirmedPreparationReceipts(confirmedPlan).action, "await-finality");
+assert.equal(reconcileMimirBetaConfirmedPreparationReceipts(confirmedPlan).steps[0]!.finalizedSignature, null);
+assert.equal(reconcileStepReceipts(confirmedPlan as never).action, "blocked", "confirmed evidence cannot authorize finalized reconciliation");
+assert.equal(reconcileMimirBetaConfirmedPreparationReceipts({ ...confirmedPlan, steps: [step,
+  { ...step, stepId: "classic:activate", ordinal: 1, prerequisiteStepIds: [step.stepId], expectedWrites: [] }] }).action, "review-next-step");
+assert.equal((await observeMimirBetaConfirmedReceipt({ rpc: { ...confirmedRpc,
+  getTransaction: () => ({ send: async () => null }) }, receipt })).state, "pending");
+await assert.rejects(() => observeMimirBetaConfirmedReceipt({ rpc: confirmedRpc, receipt, minContextSlot: 12n }), /context regressed/);
+await assert.rejects(() => observeMimirBetaConfirmedReceipt({ rpc: { ...confirmedRpc,
+  getMultipleAccounts: () => ({ send: async () => ({ context: { slot: 11 }, value: [null] }) }) }, receipt }), /postcondition/);
+await assert.rejects(() => observeMimirBetaConfirmedReceipt({ rpc: { ...confirmedRpc,
+  getMultipleAccounts: () => ({ send: async () => ({ context: { slot: 11 }, value: [{
+    data: [base64(Uint8Array.of(1, 2, 3)), "base64"], owner: programId, executable: false, lamports: 5 }] }) }) }, receipt }), /postcondition/);
+const wrongConfirmedWire = signedBytes.slice(); wrongConfirmedWire[transaction.serializedMessage.length - 1] ^= 1;
+await assert.rejects(() => observeMimirBetaConfirmedReceipt({ rpc: { ...confirmedRpc,
+  getTransaction: () => ({ send: async () => ({ ...rawResponse(null), transaction: [base64(wrongConfirmedWire), "base64"] }) }) }, receipt }), /message hash differs/);
+await assert.rejects(() => observeMimirBetaConfirmedReceipt({ rpc: confirmedRpc, receipt: { ...receipt,
+  reviewedStep: { ...receipt.reviewedStep, review: { ...receipt.reviewedStep.review, authority: addr(99) } } } }), /RECEIPT_MISMATCH/);
+
+}
 
 const expiryCalls: string[] = [];
 const expiryRpc = {
