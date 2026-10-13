@@ -23,8 +23,8 @@ import {
 
 Supply the cluster, program addresses, physical MPL Core collection, canonical
 collection pointer, finalized RPC transport, and pool discovery implementation.
-The SDK has no RPC URL, secret, signer, send, lookup-table, fallback, or split
-transaction default.
+The SDK has no RPC URL, secret, signer, send, lookup-table, or fallback
+default, and never splits a transaction.
 
 ```ts
 const identity = createMimir8004IdentityAdapter(deployment);
@@ -102,10 +102,11 @@ if (prepared.next) {
 }
 ```
 
-Each call prepares only the next reviewable step. Feed creation ends at classic
-tag-80 activation. Its TWAP, snapshot, source rings, and optional native proofs
-are created as sentinels in `awaiting first refresh`; on-demand consumer refresh is
-outside the Create Feed plan.
+Each call prepares only the next reviewable step. Classic creation centres on
+tag-80 `classic:activate`, preceded by packed preparation steps and followed by
+`classic:ready` only when the plan does not fit one transaction; each step is an
+indivisible transaction. On-demand consumer refresh is outside the Create Feed
+plan.
 
 ## 3. Co-sign the exact fused terminal step and write ahead
 

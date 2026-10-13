@@ -10,10 +10,11 @@ This SDK is intentionally separate from the Pinocchio program repository.
 The browser-safe beta entry point is `@quantulabs/mimir-sdk/beta`. It exposes
 one injected client with methods including `listPoolSources`,
 `searchSpotPools`, `prepareSimpleFeed`, `prepareCompositeFeed`, and
-`inspectFeedOwnership`. Preparation returns one unsigned, message-first
-Transaction v1 plus a review and proof-complete expected writes. The creation
-path has no lookup tables, fallback, or split transaction; the SDK never sends
-or chooses an RPC endpoint.
+`inspectFeedOwnership`. Each preparation call returns the next unsigned,
+message-first Transaction v1 plus a review and proof-complete expected writes.
+Every transaction compiles without lookup tables or fallback, and a packet that
+does not fit is refused, never split; the SDK never sends or chooses an RPC
+endpoint.
 
 ```ts
 import {
@@ -36,9 +37,13 @@ const identity = createMimir8004IdentityAdapter({
 
 Every deployment value is explicit; there are no cluster or address defaults. Mimir authenticates identity and the current MPL Core owner and enforces holder fee claims and component inclusion payments. Consumer protocols enforce any additional trading, fee, revenue, governance and other economic rights at their own onchain boundary.
 
-Classic tag-80 and composite tag-81 activation are the terminal Create Feed
-steps. A newly activated feed is `awaiting first refresh`; on-demand consumer refresh
-is a separate lifecycle, not another creation signature.
+Create Feed is nominally one fused transaction and is staged only when that
+does not fit: classic creation may prepend `classic:proposal-init` /
+`classic:source-append:*` steps before `classic:activate` (tag 80) and append
+`classic:ready` when readiness does not fuse; composite creation stages
+`composite:activate` (tag 81) then `composite:execution`, or
+`composite:init` + `composite:publish`. On-demand consumer refresh is a
+separate lifecycle, not another creation signature.
 See [`docs/BETA_QUICKSTART.md`](./docs/BETA_QUICKSTART.md) for the injected
 discovery, staged receipt, finalized Transaction v1 evidence, and ownership flow. That
 quickstart ships in the npm tarball and includes the application-owned identity
@@ -57,10 +62,10 @@ npm run check
 
 ## Supported identities
 
-Mint-oracle discovery and verification support only `mainnet` and `localnet`.
-Localnet uses the exact mainnet Mimir program, token, venue-program,
-venue-config, account-layout, and admission-policy identities; it is an
-execution environment, not a separate identity profile. The beta flow is
+Mint-oracle discovery and verification support `mainnet`, `devnet`, and
+`localnet`. Localnet uses the exact mainnet Mimir program, token, venue-program,
+venue-config, account-layout, and admission-policy identities; devnet uses its
+own explicit venue-program and quote-mint table. The beta flow is
 documented in [`docs/BETA_QUICKSTART.md`](./docs/BETA_QUICKSTART.md).
 
 ## Transaction Policy
