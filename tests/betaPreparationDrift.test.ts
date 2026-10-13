@@ -69,17 +69,18 @@ for (const clock of [
 }
 
 const selected = replay.recommendedPools[0]!;
-let drifted = false; let driftSlot = 452_269_940n;
+let driftCalls = 0; let driftSlot = 452_269_940n;
 const driftDiscovery = discovery(() => ({ address: CLOCK, owner: SYSVAR, executable: false, data: clockData(driftSlot, 1_790_864_830n) }),
   () => driftSlot, () => {
     const pool = rows.get(fixture.poolAccount.address)!;
-    if (!drifted) { drifted = true; return pool; }
+    if (++driftCalls === 2) return pool;
     const data = pool.data.slice(); new DataView(data.buffer).setInt32(269, new DataView(data.buffer).getInt32(269, true) + 600_000, true);
     driftSlot += 1n; return { ...pool, data };
   });
 await assert.rejects(() => driftDiscovery.revalidateSelectedPools({ pools: [selected], minContextSlot: 452_269_811n }),
   (error) => error instanceof MimirBetaStalePreparationError && error.retryable && error.reason === "source-drift" &&
     error.address === selected.pool && error.currentSlot === error.observedSlot + 1n);
+assert.equal(driftCalls, 3, "a drifted frozen closure falls back to primary-first revalidation, which still refuses later drift");
 
 const program = fixtureAddress(77); const payer = fixtureAddress(78); const pool = fixtureAddress(79);
 const transaction = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: fixtureAddress(80), lastValidBlockHeight: 10n,

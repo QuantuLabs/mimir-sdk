@@ -306,14 +306,16 @@ export async function freshAdapterAccounts(pool: MimirBetaEligiblePool,
 export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveDependencies,
   inputPools: readonly MimirBetaEligiblePool[], monoSourceIndex?: number, includeSnapshot = false,
   commitment: "confirmed" | "finalized" = "finalized",
-  proofRequirement?: "damm-onlyb-interval-v1" | "cpmm-quiet-interval-v2" | "mixed-bounded-v1", nativeSourceSet = false,
-  explicitFeedId?: Address, strongOnlyB = false) {
+  proofRequirement?: "damm-onlyb-interval-v1" | "cpmm-quiet-interval-v2" | "mixed-bounded-v1", nativeSourceMode: boolean | Promise<boolean> = false,
+  explicitFeedId?: Address, strongOnlyB = false, extraAddresses: readonly Address[] = [], capturedSlot?: bigint) {
   if (!Array.isArray(inputPools) || inputPools.length < 1 || inputPools.length > 5 ||
       monoSourceIndex !== undefined && (!Number.isSafeInteger(monoSourceIndex) || monoSourceIndex < 0 || monoSourceIndex >= inputPools.length)) {
     betaError("INVALID_ARGUMENT", "existing live-feed pool bounds are invalid");
   }
   const minimum = inputPools.reduce((slot, pool) => pool.observedSlot > slot ? pool.observedSlot : slot, 0n);
-  const revalidated = await dependencies.discovery.revalidateSelectedPools({ pools: inputPools, minContextSlot: minimum });
+  const revalidated: Readonly<{ slot: bigint; freshPools: readonly MimirBetaEligiblePool[] }> = capturedSlot !== undefined && capturedSlot >= minimum
+    ? { slot: capturedSlot, freshPools: inputPools } : await dependencies.discovery.revalidateSelectedPools({ pools: inputPools, minContextSlot: minimum });
+  const nativeSourceSet = await nativeSourceMode;
   let pools = revalidated.freshPools;
   const capturedConditions = pools.map(mimirBetaEligiblePoolConditions);
   if (pools.length !== inputPools.length) betaError("PLAN_STALE", "revalidated pool count changed");
@@ -385,7 +387,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     ...(onlyBTemporalRequested ? [METEORA_DAMM_V2_PROGRAM, METEORA_DAMM_V2_PROGRAMDATA] : []),
     ...(cpmmQuietTemporalRequested ? [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] : []),
     ...mixedTemporalCandidates.flatMap(entry => entry ? [entry.sourceProgram, entry.sourceProgramData] : []), ...mixedDlmmAddresses,
-    ...(proofRequirement === "mixed-bounded-v1" || dynamicAddresses.length > 0 ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])]);
+    ...(proofRequirement === "mixed-bounded-v1" || dynamicAddresses.length > 0 ? [MIMIR_NATIVE_CLOCK_ADDRESS] : []), ...extraAddresses]);
   const dynamicAddressSet = new Set(dynamicAddresses);
   const routeableEdges = (await Promise.all(pools.map(mimirDlmmRouteableEdgeArrays))).flat().filter((entry) => !dynamicAddressSet.has(entry));
   const witnessPda = strongOnlyB && onlyBTemporalRequested
@@ -403,7 +405,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
       ...(cpmmQuietTemporalRequested ? [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] :
         [METEORA_DAMM_V2_PROGRAM, METEORA_DAMM_V2_PROGRAMDATA])]), ...(witnessPda === undefined ? [] : [witnessPda[0]]),
     ...mixedTemporalAddresses, ...mixedMarkerAddresses, ...mixedDlmmAddresses, ...routeableEdges,
-    ...(proofRequirement === "mixed-bounded-v1" || dynamicAddresses.length > 0 || witnessPda !== undefined ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])])];
+    ...(proofRequirement === "mixed-bounded-v1" || dynamicAddresses.length > 0 || witnessPda !== undefined ? [MIMIR_NATIVE_CLOCK_ADDRESS] : []), ...extraAddresses])];
   const coherent = await readMimirBetaAccountCohort(dependencies.rpc, addresses, commitment, revalidated.slot);
   for (const [index, pool] of pools.entries()) {
     const oracle = observations[index];
@@ -617,28 +619,37 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
   let payer: Address;
   try { payer = address(args.payer); } catch { return betaError("INVALID_ARGUMENT", "classic refresh payer is invalid"); }
   if (args.mode !== "sample" && args.mode !== "publish") betaError("INVALID_ARGUMENT", "classic refresh mode is invalid");
-  let loaded = await loadMimirBetaExistingLiveFeed(dependencies, args.pools, undefined, false, commitment, undefined, false, args.feedId);
   const program = dependencies.deployment.mimirProgramId;
-  const [execution] = await deriveMimirClassicExecutionAddress(program, addressBytes(loaded.feedId));
-  let read = await readMimirBetaAccountCohort(dependencies.rpc, [execution, loaded.pdas.snapshot[0]], commitment, loaded.coherentSlot);
-  const executionAccount = exactProgramAccount(read.value[0], program, read.value[0]?.data.length ?? 0, "classic execution");
-  let snapshotAccount = exactProgramAccount(read.value[1], program, 512, "feed snapshot");
-  const state = await decodeMimirClassicExecutionAccount({ programId: program, address: execution, owner: read.value[0]!.owner, data: executionAccount.data,
-    requireActive: true });
-  if (state.componentCount !== loaded.pools.length) betaError("PLAN_STALE", "classic execution row count differs from the pool set");
-  if (state.layout.descriptors.slice(0, state.componentCount).some(nativeTailed)) {
-    loaded = await loadMimirBetaExistingLiveFeed(dependencies, args.pools, undefined, false, commitment, undefined, true, args.feedId);
-    read = await readMimirBetaAccountCohort(dependencies.rpc, [execution, loaded.pdas.snapshot[0]], commitment, loaded.coherentSlot);
-    if (!bytesEqual(read.value[0]?.data ?? new Uint8Array(), executionAccount.data)) betaError("PLAN_STALE", "classic execution changed during native reload", execution);
-    snapshotAccount = exactProgramAccount(read.value[1], program, 512, "feed snapshot");
-  }
-  const s = state.converterSourceCount;
-  if ((args.converterPools?.length ?? 0) !== s) betaError("INVALID_ARGUMENT", "classic refresh converter pools must match the execution converter rows");
-  const capability = args.capability ?? dependencies.abi1Capability;
-  assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: program, ...(capability ? { capability } : {}),
-    releaseRecipeScope: dependencies.abi1ReleaseRecipeScope, recipes: state.layout.descriptors, action: args.mode, executionKind: "classic", converterSourceCount: s });
-  const converter = s === 0 ? null : await loadMimirBetaExistingLiveFeed(dependencies, args.converterPools!, undefined, false, commitment, undefined, true,
-    bytesAddress(decodeFeedConfigHeader(state.converter!.feedConfigImage).feedId));
+  if (!Array.isArray(args.pools) || !args.pools[0]) betaError("INVALID_ARGUMENT", "existing live-feed pool bounds are invalid");
+  const feedId = args.feedId ?? await deriveMimirBetaClassicFeedId(args.pools[0].baseMint, args.pools[0].quoteMint);
+  const [execution] = await deriveMimirClassicExecutionAddress(program, addressBytes(feedId));
+  const floor = args.pools.reduce((slot, pool) => pool.observedSlot > slot ? pool.observedSlot : slot, 0n);
+  const probe = readMimirBetaAccountCohort(dependencies.rpc, [execution], commitment, floor).then(async (read) => {
+    const account = exactProgramAccount(read.value[0], program, read.value[0]?.data.length ?? 0, "classic execution");
+    const state = await decodeMimirClassicExecutionAccount({ programId: program, address: execution, owner: account.owner, data: account.data,
+      requireActive: true });
+    if (state.componentCount !== args.pools.length) betaError("PLAN_STALE", "classic execution row count differs from the pool set");
+    const s = state.converterSourceCount;
+    if ((args.converterPools?.length ?? 0) !== s) betaError("INVALID_ARGUMENT", "classic refresh converter pools must match the execution converter rows");
+    const capability = args.capability ?? dependencies.abi1Capability;
+    assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: program, ...(capability ? { capability } : {}),
+      releaseRecipeScope: dependencies.abi1ReleaseRecipeScope, recipes: state.layout.descriptors, action: args.mode, executionKind: "classic", converterSourceCount: s });
+    return { account, state };
+  });
+  const converterLoad = probe.then(({ state }) => state.converterSourceCount === 0 ? null : loadMimirBetaExistingLiveFeed(dependencies, args.converterPools!,
+    undefined, false, commitment, undefined, true, bytesAddress(decodeFeedConfigHeader(state.converter!.feedConfigImage).feedId)));
+  const native = probe.then(({ state }) => state.layout.descriptors.slice(0, state.componentCount).some(nativeTailed));
+  native.catch(() => undefined);
+  const settled = await Promise.allSettled([loadMimirBetaExistingLiveFeed(dependencies, args.pools, undefined, true, commitment, undefined,
+    native, feedId, false, [execution]), probe, converterLoad]);
+  const [loaded, { account: executionAccount, state }, converter] = settled.map((entry) => {
+    if (entry.status === "rejected") throw entry.reason;
+    return entry.value;
+  }) as [LoadedLiveFeed, Awaited<typeof probe>, LoadedLiveFeed | null];
+  if (loaded.feedId !== feedId) betaError("PLAN_STALE", "classic refresh feed identity changed", execution);
+  const current = exactProgramAccount(loaded.rows.get(execution), program, executionAccount.data.length, "classic execution");
+  if (current.owner !== executionAccount.owner || !bytesEqual(current.data, executionAccount.data)) betaError("PLAN_STALE", "classic execution changed during native reload", execution);
+  const snapshotAccount = exactProgramAccount(loaded.rows.get(loaded.pdas.snapshot[0]), program, 512, "feed snapshot");
   state.layout.descriptors.forEach((d, row) => {
     if (d.adapterType !== 7 || (d.temporalKind !== 2 && d.temporalKind !== 3)) return;
     const source = row < state.componentCount ? loaded : converter!; const pool = source.pools[row < state.componentCount ? row : row - state.componentCount]!.pool;

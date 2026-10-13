@@ -10,7 +10,7 @@ const { program, targets, recorded } = JSON.parse(readFileSync(new URL("./fixtur
 const initial = recorded[0].response.result;
 const connection = new Connection("http://127.0.0.1:1", "finalized");
 const CLOCK = "SysvarC1ock11111111111111111111111111111111";
-let next = 1, calls = 0, serial = 0, skew = 0, forge: ((value: { owner: string; executable: boolean }[]) => void) | undefined;
+let next = 1, calls = 0, serial = 0, skew = 0, skipped = 0, forge: ((value: { owner: string; executable: boolean }[]) => void) | undefined;
 (connection as unknown as { _rpcRequest: unknown })._rpcRequest = async (method: string, params: unknown) => {
   calls++;
   const [clock, program, pool] = recorded.slice(next, next + 3);
@@ -26,7 +26,14 @@ let next = 1, calls = 0, serial = 0, skew = 0, forge: ((value: { owner: string; 
     return { ...clock.response, result: { context: { ...clock.response.result.context, slot }, value } };
   }
   serial++;
+  const primaryOnly = recorded[next], capture = recorded[next + 1];
+  const [requestedKeys, requestedConfig] = params as [unknown, { minContextSlot?: number }];
+  const skip = primaryOnly?.method === "getMultipleAccounts" && primaryOnly.params[0].length === 2 && primaryOnly.params[0][1] === CLOCK &&
+    capture?.method === method && JSON.stringify(capture.params[0]) === JSON.stringify(requestedKeys) &&
+    (requestedConfig.minContextSlot ?? 0) <= capture.params[1].minContextSlot;
+  if (skip) { next++; serial++; skipped++; }
   const c = structuredClone(recorded[next++]);
+  if (skip) c.params[1].minContextSlot = requestedConfig.minContextSlot;
   if (c.method === "getAccountInfo" && c.params[0] === "SysvarC1ock11111111111111111111111111111111") {
     c.method = "getMultipleAccounts"; c.params[0] = [c.params[0]]; c.response.result.value = [c.response.result.value];
   }
@@ -68,7 +75,8 @@ for (const pass of ["sealed", "component", "inferred"] as const) {
 next = 1; calls = 0; serial = 0;
 await buildMimirExistingFeedFusedRows({ connection, profile, feedId: Buffer.from(targets[0].feedIdHex, "hex"), role: "component", commitment: "finalized" });
 console.log(`classicExistingFeedRows: round trips ${serial} serial -> ${calls} batched`);
-assert.equal(serial - calls, 2);
+assert.equal(serial - calls, 3, "batched program/pool/Clock cohort and one unchanged-closure revalidation capture");
+assert.ok(skipped > 0, "revalidation closes the unchanged frozen closure without a primary-only read");
 
 // A skewed cohort Clock retries the whole cohort; persistent skew fails closed.
 next = 1; skew = 1;

@@ -1930,6 +1930,11 @@ export async function prepareMimirBetaSimpleFeed(dependencies: CreationDependenc
 
 type ExistingLiveFeed = Awaited<ReturnType<typeof loadMimirBetaExistingLiveFeed>>;
 
+async function settledInOrder<T>(work: readonly Promise<T>[]): Promise<T[]> {
+  const settled = await Promise.allSettled(work);
+  return settled.map((entry) => { if (entry.status === "rejected") throw entry.reason; return entry.value; });
+}
+
 async function resolveExistingSource(dependencies: CreationDependencies, sourceConfig: Address,
   sourceAccount: MimirBetaAccount, minContextSlot: bigint, nativeSourceSet = false): Promise<Readonly<{
     sourceConfig: Address; sourceRing: Address; loaded: ExistingLiveFeed;
@@ -1970,8 +1975,7 @@ async function resolveExistingSource(dependencies: CreationDependencies, sourceC
     try { return decodeMimirBetaLiveSource(account.data); }
     catch { return betaError("ACCOUNT_MALFORMED", `existing source config ${index} codec rejected state`, sourcePdas[index]![0]); }
   });
-  const selected: MimirBetaEligiblePool[] = [];
-  for (const [index, source] of sources.entries()) {
+  const selected = await settledInOrder(sources.map(async (source, index) => {
     let search;
     try { search = await dependencies.discovery.searchSpotPools({ baseMint, quoteMint, query: bytesAddress(source.poolOrMarket), maxPools: 1 }); }
     catch (error) {
@@ -1987,12 +1991,14 @@ async function resolveExistingSource(dependencies: CreationDependencies, sourceC
       pool.quoteVault === bytesAddress(source.quoteVault) && pool.creation.tokenProgramId === bytesAddress(source.tokenProgram) &&
       pool.creation.vaultAuthority === bytesAddress(source.vaultAuthority));
     if (matches.length !== 1) betaError("PLAN_STALE", `existing source ${index} has no unique exact discovered pool`, sourcePdas[index]![0]);
-    selected.push(matches[0]!);
-  }
-  if (new Set(selected.map((pool) => `${pool.programId}:${pool.pool}:${pool.baseMint}:${pool.quoteMint}:${pool.creation.adapterType}`)).size !== selected.length) {
+    return { pool: matches[0]!, slot: search.observedSlot };
+  }));
+  if (new Set(selected.map(({ pool }) => `${pool.programId}:${pool.pool}:${pool.baseMint}:${pool.quoteMint}:${pool.creation.adapterType}`)).size !== selected.length) {
     betaError("PLAN_STALE", "existing source set contains duplicate discovered identities", sourceConfig);
   }
-  const loaded = await loadMimirBetaExistingLiveFeed(dependencies, selected, undefined, true, undefined, undefined, nativeSourceSet, feedId);
+  const captured = selected.length === 1 && selected[0]!.slot >= sourceRead.slot ? selected[0]!.slot : undefined;
+  const loaded = await loadMimirBetaExistingLiveFeed(dependencies, selected.map(({ pool }) => pool), undefined, true, undefined, undefined, nativeSourceSet, feedId,
+    false, [], captured);
   if (loaded.coherentSlot < sourceRead.slot || loaded.feedId !== feedId || loaded.sourcePdas[initial.sourceIndex]?.sourceConfig[0] !== sourceConfig) {
     betaError("PLAN_STALE", "existing source closure drifted during authoritative reload", sourceConfig);
   }
@@ -2173,18 +2179,23 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     !assemblies.some(({ assembly }) => assembly.sourceConfig === component.sourceConfig)).map((component) => component.sourceConfig),
     ...(args.solConversionSourceConfig && !assemblies.some(({ assembly }) => assembly.sourceConfig === args.solConversionSourceConfig)
       ? [args.solConversionSourceConfig] : [])];
-  for (const sourceConfig of new Set(existingSources)) {
+  const existingEntries = [...new Set(existingSources)].map((sourceConfig) => {
     const sourceAccount = context.accounts.get(sourceConfig) ?? betaError("CREATION_CONTEXT_REQUIRED", "existing source config missing", sourceConfig);
-    const source = decodeMimirBetaLiveSource(sourceAccount.data); const feedId = bytesAddress(source.feedId);
-    let loaded = resolvedByFeed.get(feedId);
-    if (!loaded) {
-      const resolved = await resolveExistingSource(dependencies, sourceConfig, sourceAccount, context.slot);
-      loaded = resolved.loaded; resolvedByFeed.set(feedId, loaded); resolvedBySource.set(sourceConfig, resolved);
-    } else {
-      const entry = loaded.sourcePdas[source.sourceIndex];
-      if (!entry || entry.sourceConfig[0] !== sourceConfig) betaError("PLAN_STALE", "existing source pointer is outside recovered feed closure", sourceConfig);
-      resolvedBySource.set(sourceConfig, { sourceConfig, sourceRing: entry.sourceRing[0], loaded });
-    }
+    const source = decodeMimirBetaLiveSource(sourceAccount.data);
+    return { sourceConfig, sourceAccount, source, feedId: bytesAddress(source.feedId) };
+  });
+  const feedOwners = existingEntries.filter((entry, index) => existingEntries.findIndex((other) => other.feedId === entry.feedId) === index);
+  const resolvedOwners = await settledInOrder(feedOwners.map(({ sourceConfig, sourceAccount }) =>
+    resolveExistingSource(dependencies, sourceConfig, sourceAccount, context.slot)));
+  feedOwners.forEach(({ feedId, sourceConfig }, index) => {
+    resolvedByFeed.set(feedId, resolvedOwners[index]!.loaded); resolvedBySource.set(sourceConfig, resolvedOwners[index]!);
+  });
+  for (const { sourceConfig, source, feedId } of existingEntries) {
+    if (resolvedBySource.has(sourceConfig)) continue;
+    const loaded = resolvedByFeed.get(feedId)!;
+    const entry = loaded.sourcePdas[source.sourceIndex];
+    if (!entry || entry.sourceConfig[0] !== sourceConfig) betaError("PLAN_STALE", "existing source pointer is outside recovered feed closure", sourceConfig);
+    resolvedBySource.set(sourceConfig, { sourceConfig, sourceRing: entry.sourceRing[0], loaded });
   }
   const payoutSources = await Promise.all(canonicalComponents.map(async (component) => {
     const assembly = assemblies.find(({ assembly }) => assembly.sourceConfig === component.sourceConfig)?.assembly;

@@ -1259,7 +1259,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
       const query = snapshot.query.toLowerCase();
       const eligiblePools = (await Promise.all(candidates.map(async ({ candidate, creation, plan }): Promise<MimirBetaEligiblePool> => {
         const validThroughSlot = resolved.contextSlot + evidenceTtlSlots;
-        return {
+        const pool: MimirBetaEligiblePool = {
           family: candidate.family, programId: candidate.programId, pool: candidate.pool,
           descriptorId: candidate.descriptorId, descriptorHash: candidate.descriptorHash, readPlan: plan,
           canonicalMint0: candidate.canonicalMint0, canonicalMint1: candidate.canonicalMint1,
@@ -1275,6 +1275,8 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
           ...(candidate.boostVaultLamports !== undefined
             ? { boostVaultLamports: candidate.boostVaultLamports, maxBoostDriftBps: candidate.maxBoostDriftBps!, pumpSwapBaseIsA: candidate.pumpSwapBaseIsA! } : {}),
         };
+        if (candidate.conditions) eligiblePoolConditions.set(pool, candidate.conditions);
+        return pool;
       }))).filter((pool) => query.length === 0 || `${pool.family} ${pool.programId} ${pool.pool}`.toLowerCase().includes(query));
       const ineligiblePools = [...planIneligible, ...resolved.candidates.filter((entry): entry is Extract<typeof entry, { ineligible: MimirBetaIneligiblePool }> => "ineligible" in entry)
         .map(({ ineligible }) => ineligible)]
@@ -1304,17 +1306,25 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
       const pair = { baseMint: snapshot.pools[0]!.baseMint, quoteMint: snapshot.pools[0]!.quoteMint };
       if (snapshot.pools.some((pool) => pool.baseMint !== pair.baseMint || pool.quoteMint !== pair.quoteMint)) betaError("INVALID_ARGUMENT", "selected pools must share one oriented pair");
       const requestedMinimum = minimum.slot > snapshot.minContextSlot ? minimum.slot : snapshot.minContextSlot;
-      const primaries = await loadPlanAccounts(entries.map(({ plan }) => Object.freeze({
-        planHash: plan.planHash, descriptorId: plan.descriptorId, descriptorHash: plan.descriptorHash,
-        addresses: Object.freeze([plan.pool]), nodes: Object.freeze([]),
-      })), requestedMinimum);
-      const currentEntries = entries.map(({ source, descriptor }, index) => Object.freeze({ source, descriptor,
-        bindingVariant: snapshot.pools[index]!.creation.bindingVariant,
-        ...boostVaultOf(descriptor, primaries.accounts.get(snapshot.pools[index]!.pool)!),
-        plan: deriveMimirBetaCaptureReadPlan({ descriptor, primary: primaries.accounts.get(snapshot.pools[index]!.pool)!, pair,
-          context: { observedSlot: primaries.contextSlot, observedUnixTimestamp: primaries.unixTimestamp } }),
-      }));
-      const resolved = await resolveCapacities(currentEntries, primaries.contextSlot, snapshot.maxConfidenceBps);
+      const reused = entries.some(({ descriptor }) => descriptor.family === "pumpswap") ? null : await resolveCapacities(entries.map((entry, index) =>
+        Object.freeze({ ...entry, bindingVariant: snapshot.pools[index]!.creation.bindingVariant })), requestedMinimum, snapshot.maxConfidenceBps)
+        .catch((error: unknown) => {
+          if (error instanceof MimirBetaStalePreparationError || error instanceof MimirBetaError && error.code === "CAPTURE_PLAN_MISMATCH") return null;
+          throw error;
+        });
+      const resolved = reused ?? await (async () => {
+        const primaries = await loadPlanAccounts(entries.map(({ plan }) => Object.freeze({
+          planHash: plan.planHash, descriptorId: plan.descriptorId, descriptorHash: plan.descriptorHash,
+          addresses: Object.freeze([plan.pool]), nodes: Object.freeze([]),
+        })), requestedMinimum);
+        const currentEntries = entries.map(({ source, descriptor }, index) => Object.freeze({ source, descriptor,
+          bindingVariant: snapshot.pools[index]!.creation.bindingVariant,
+          ...boostVaultOf(descriptor, primaries.accounts.get(snapshot.pools[index]!.pool)!),
+          plan: deriveMimirBetaCaptureReadPlan({ descriptor, primary: primaries.accounts.get(snapshot.pools[index]!.pool)!, pair,
+            context: { observedSlot: primaries.contextSlot, observedUnixTimestamp: primaries.unixTimestamp } }),
+        }));
+        return resolveCapacities(currentEntries, primaries.contextSlot, snapshot.maxConfidenceBps);
+      })();
       const freshPools: MimirBetaEligiblePool[] = [];
       for (let index = 0; index < snapshot.pools.length; index += 1) {
         const prior = snapshot.pools[index]!; const resolvedEntry = resolved.candidates[index]!;

@@ -321,15 +321,14 @@ for (const [poolOffset, globalOffset] of [[243, 417], [244, 642]] as const) {
   }
 }
 
-// Revalidation reads primaries only, then closes each newly derived current plan without scanning.
+// An unchanged frozen closure revalidates in one capture, re-derived from its own primary, without scanning.
 currentContext = { slot: 13n, unixTimestamp: 22n }; state.contextSlot = 14n;
 const scansBefore = scanCounters.map((counter) => counter.count); const callsBefore = state.calls;
 const revalidated = await provider.revalidateSelectedPools({ pools: result.recommendedPools, minContextSlot: 13n });
-assert.equal(revalidated.slot, 14n); assert.equal(state.calls, callsBefore + 2);
+assert.equal(revalidated.slot, 14n); assert.equal(state.calls, callsBefore + 1);
 assert.deepEqual(scanCounters.map((counter) => counter.count), scansBefore);
-assert.deepEqual(state.requests.at(-2)!.plans.map((plan) => plan.addresses), result.recommendedPools.map((pool) => [pool.pool, CLOCK]));
-assert(state.requests.at(-2)!.plans.every((plan) => plan.nodes.length === 0));
-assert.deepEqual(state.requests.at(-1)!.plans.map((plan) => plan.planHash), revalidated.freshPools!.map((pool) => pool.readPlan.planHash));
+assert.deepEqual(state.requests.at(-1)!.plans.map((plan) => plan.addresses), result.recommendedPools.map((pool) => [...pool.readPlan.allAddresses, CLOCK]));
+assert.deepEqual(revalidated.freshPools!.map((pool) => pool.readPlan.context.observedSlot), revalidated.freshPools!.map(() => 14n));
 assert.deepEqual(revalidated.pools, result.recommendedPools);
 assert.deepEqual(revalidated.freshPools!.map((pool) => pool.pool), result.recommendedPools.map((pool) => pool.pool));
 
@@ -470,7 +469,7 @@ await assert.rejects(() => provider.revalidateSelectedPools({ pools: [stableDrif
 let phase = 0;
 state.transform = (rows, request) => {
   phase += 1;
-  if (phase !== 2) return rows;
+  if (phase === 2) return rows;
   return rows.map((row) => {
     if (row.address !== selected.pool) return row;
     const data = row.data.slice(); new DataView(data.buffer).setInt32(81, 88, true); return { ...row, data };
@@ -478,7 +477,7 @@ state.transform = (rows, request) => {
 };
 await assert.rejects(() => provider.revalidateSelectedPools({ pools: [selected], minContextSlot: 13n }),
   (error) => (error as { code?: string }).code === "CAPTURE_PLAN_MISMATCH");
-assert.equal(phase, 2);
+assert.equal(phase, 3, "a moved frozen closure falls back to primary-first revalidation, which still refuses in-context drift");
 state.transform = undefined;
 
 async function rejectsLoaderTransform(transform: LoaderState["transform"], code: string): Promise<void> {
@@ -618,7 +617,7 @@ const snapshottedRevalidation = await pendingRevalidation;
 assert.notEqual(snapshottedRevalidation.pools[0], mutablePrior);
 assert.equal(snapshottedRevalidation.pools[0]!.pool, selected.pool);
 assert.equal(snapshottedRevalidation.pools[0]!.readPlan.allAddresses[0], selected.readPlan.allAddresses[0]);
-assert.equal(revalidationArgState.calls, 2);
+assert.equal(revalidationArgState.calls, 1);
 
 // Accessors, cycles, sparse/exotic arrays, and non-byte account data fail closed before injected calls.
 let hostileContextCalls = 0;
@@ -767,13 +766,13 @@ assert.equal(maximumResult.recommendedPools.length + maximumResult.recommendedPo
   pool.readPlan.allAddresses.length + pool.creation.staticAccounts.length, 0), 170);
 const maximumCallsBefore = [maximumContextCalls, maximumState.calls];
 const maximumObjectFresh = await maximumProvider.revalidateSelectedPools({ pools: maximumResult.recommendedPools, minContextSlot: 13n });
-assert.deepEqual([maximumContextCalls, maximumState.calls], [maximumCallsBefore[0]! + 1, maximumCallsBefore[1]! + 2]);
+assert.deepEqual([maximumContextCalls, maximumState.calls], [maximumCallsBefore[0]! + 1, maximumCallsBefore[1]! + 1]);
 const maximumCallsAfterObject = [maximumContextCalls, maximumState.calls];
 const maximumSerializedFresh = await maximumProvider.revalidateSelectedPools(canonicalJson({
   pools: maximumResult.recommendedPools, minContextSlot: 13n,
 } as never));
 assert.deepEqual(maximumSerializedFresh, maximumObjectFresh);
-assert.deepEqual([maximumContextCalls, maximumState.calls], [maximumCallsAfterObject[0]! + 1, maximumCallsAfterObject[1]! + 2]);
+assert.deepEqual([maximumContextCalls, maximumState.calls], [maximumCallsAfterObject[0]! + 1, maximumCallsAfterObject[1]! + 1]);
 
 const overBoundPools = maximumResult.recommendedPools.map((pool, poolIndex) => poolIndex === 0 ? ({ ...pool,
   readPlan: { ...pool.readPlan, auxiliary: pool.readPlan.auxiliary.map((node, nodeIndex) => nodeIndex === 0 ? ({ ...node,
@@ -822,7 +821,7 @@ const serializedFresh = await serializedProvider.revalidateSelectedPools(canonic
 } as never));
 const objectFresh = await objectSingle.revalidateSelectedPools({ pools: objectSingleResult.recommendedPools, minContextSlot: 13n });
 assert.equal(serializedFresh.freshPools[0]!.evidenceHash, objectFresh.freshPools[0]!.evidenceHash);
-assert.deepEqual(serializedCounts, { context: 2, program: 1, scan: 1, capture: 3 });
+assert.deepEqual(serializedCounts, { context: 2, program: 1, scan: 1, capture: 2 });
 
 for (const invalid of ["{", canonicalJson({ baseMint, quoteMint, query: "", maxPools: -1 }),
   JSON.stringify({ baseMint, quoteMint, query: "", maxPools: 1 }),

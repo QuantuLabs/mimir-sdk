@@ -17,7 +17,7 @@ import {
   verifyMimirBetaWalletSignedTransactionV1,
 } from "../src/beta/transactionV1.js";
 import { findOracleRegistryPda } from "../src/pda.js";
-import { freshAdapterAccounts, mimirDlmmRouteableEdgeArrays, prepareMimirBetaClassicRefresh } from "../src/beta/live.js";
+import { freshAdapterAccounts, mimirClassicNativeTail, mimirDlmmRouteableEdgeArrays, prepareMimirBetaClassicRefresh } from "../src/beta/live.js";
 import { deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout, mimirClassicRow } from "../src/beta/classicExecution.js";
 import { encodeMimirFusedDescriptor, mimirAdmittedRecipe, mimirFusedRecipeBindingVariant } from "../src/beta/compositeExecution.js";
 import { mimirRecipeTupleKey, type MimirAbi1Capability } from "../src/beta/abi1Release.js";
@@ -207,7 +207,7 @@ assert.throws(() => decodeMimirBetaLiveRing(activeRingV1(5)), /InvalidSourceRing
 assert.throws(() => decodeMimirBetaLiveRing(activeRingV1(0).subarray(0, 384)), /InvalidAccountData/);
 
 for (const [family, variant] of [...(["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora-dlmm", "raydium-amm-v4", "pumpswap"] as const)
-  .map((family) => [family, "direct"] as const), ["meteora-dlmm", "routeable"] as const]) {
+  .map((family) => [family, "direct"] as const), ["meteora-dlmm", "routeable"] as const, ["raydium-clmm", "native"] as const]) {
   const seed = { "orca-whirlpool": 21, "raydium-clmm": 41, "raydium-cpmm": 11, "meteora-dlmm": 61,
     "raydium-amm-v4": 31, pumpswap: 91 }[family];
   const fixture = await makeBetaCaptureFixture(family, { seed });
@@ -222,6 +222,7 @@ for (const [family, variant] of [...(["orca-whirlpool", "raydium-clmm", "raydium
     evidenceHash: ({ "orca-whirlpool": "0", "raydium-clmm": "1", "raydium-cpmm": "2", "meteora-dlmm": "3",
       "raydium-amm-v4": "4", pumpswap: "6" } as const)[family].repeat(64), creation: fixture.creation };
   const pool = variant === "routeable" ? withMimirBetaPoolBindingVariant(directPool, variant) : directPool;
+  const nativeTail = variant === "native" ? await mimirClassicNativeTail(pool) : [];
   const programAddress = bytesAddress(MIMIR_PROGRAM_ID.toBytes()); const feedId = await deriveMimirBetaClassicFeedId(pool.baseMint, pool.quoteMint);
   const pdas = await deriveMimirBetaFeedPdas({ programId: programAddress, feedId });
   const [registryAddress, registryBump] = await deriveMimirBetaPda({ programId: programAddress, seed: "mimir_registry", values: [Uint8Array.of(0, 0)] });
@@ -290,6 +291,7 @@ for (const [family, variant] of [...(["orca-whirlpool", "raydium-clmm", "raydium
     const binArray = accountRows.get(pool.readPlan.auxiliary.find((entry) => entry.role === "depth-bin-array")!.address)!;
     for (const edge of await mimirDlmmRouteableEdgeArrays(pool)) add(edge, binArray.owner, false, binArray.data);
   }
+  if (variant === "native") add(pdas.twap[0], programAddress, false, new Uint8Array(64));
   const clockData = new Uint8Array(40); new DataView(clockData.buffer).setBigUint64(0, 200n, true);
   new DataView(clockData.buffer).setBigInt64(32, pool.readPlan.context.observedUnixTimestamp, true);
   add("SysvarC1ock11111111111111111111111111111111" as Address, "Sysvar1111111111111111111111111111111111111" as Address, false, clockData);
@@ -306,11 +308,13 @@ for (const [family, variant] of [...(["orca-whirlpool", "raydium-clmm", "raydium
     return { err: null, logs: [], unitsConsumed: 1, accounts: requested.map(() => post && rpcAccount({ owner: postOwner, executable: false, data: post })) };
   };
   const sampledFamily = family === "raydium-amm-v4" || family === "pumpswap";
+  const starts = { rpc: 0, revalidations: 0 }; let cohortExecution: Uint8Array | null = null;
   const liveRpc: MimirBetaPlanningRpc = {
     getAccountInfo: (key) => pending({ context: { slot: 200 }, value: accountRows.has(key) ? rpcAccount(accountRows.get(key)!) : null }),
-    getMultipleAccounts: (keys, config) => pending({ context: { slot: sampledFamily && (config as { commitment?: string } | undefined)?.commitment === "finalized" ? 100 : 200 }, value: keys.map((key) => accountRows.has(key) ? rpcAccount(accountRows.get(key)!) : null) }),
-    getLatestBlockhash: () => { blockhashCalls += 1; return pending({ value: { blockhash: base.recentBlockhash, lastValidBlockHeight: 250 } }); },
-    simulateTransaction: (_wire, config) => { simulationCalls += 1; return pending({ context: { slot: 200 }, value: simulated(config) }); },
+    getMultipleAccounts: (keys, config) => (starts.rpc += 1, pending({ context: { slot: sampledFamily && (config as { commitment?: string } | undefined)?.commitment === "finalized" ? 100 : 200 }, value: keys.map((key) =>
+      cohortExecution && keys.length > 1 && key === execution ? rpcAccount({ ...accountRows.get(key)!, data: cohortExecution }) : accountRows.has(key) ? rpcAccount(accountRows.get(key)!) : null) })),
+    getLatestBlockhash: () => { blockhashCalls += 1; starts.rpc += 1; return pending({ value: { blockhash: base.recentBlockhash, lastValidBlockHeight: 250 } }); },
+    simulateTransaction: (_wire, config) => { simulationCalls += 1; starts.rpc += 1; return pending({ context: { slot: 200 }, value: simulated(config) }); },
   };
   const dynamic = pool.creation.adapterType === 0 || pool.creation.adapterType === 1 || pool.creation.adapterType === 3;
   const stalePool = dynamic ? { ...pool, readPlan: { ...pool.readPlan, auxiliary: pool.readPlan.auxiliary.map((node, index) =>
@@ -319,13 +323,13 @@ for (const [family, variant] of [...(["orca-whirlpool", "raydium-clmm", "raydium
     minDepthTo50BpsNative: pool.minDepthTo50BpsNative + 1n };
   let freshPool = aboveFloorPool;
   const discovery: MimirBetaPoolDiscovery = { listPoolSources: async () => [], searchSpotPools: async () => { throw new Error("unused"); },
-    revalidateSelectedPools: async ({ pools }) => ({ slot: 150n, pools, freshPools: [freshPool] }) };
+    revalidateSelectedPools: async ({ pools }) => (starts.revalidations += 1, { slot: 150n, pools, freshPools: [freshPool] }) };
   const sampledFamilyMode = family === "raydium-amm-v4" || family === "pumpswap" ? "sample" as const : "publish" as const;
   const liveAdapterAccounts = await freshAdapterAccounts(pool, new Map([...accountRows].map(([key, row]) => [key as Address,
     { address: key as Address, owner: row.owner, executable: row.executable, lamports: 1n, data: row.data }])), true);
   const classicRow = mimirClassicRow({ role: "primary", adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion,
     currentPoint: false, sourceConfig, feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0],
-    adapterAccounts: pool.creation.adapterType === 2 ? liveAdapterAccounts.slice(0, 4) : liveAdapterAccounts,
+    adapterAccounts: pool.creation.adapterType === 2 ? liveAdapterAccounts.slice(0, 4) : [...liveAdapterAccounts, ...nativeTail],
     witness: { feedId: addressBytes(feedId), sourceIndex: 0, ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n,
       expectedSourceSetRevision: 1n, expectedPlanHash: planData.subarray(PLAN_OFFSETS.planHash, PLAN_OFFSETS.planHash + 32),
       sourceSetSiblings: artifacts.artifacts[0]!.sourceRootProof, accountsSiblings: artifacts.artifacts[0]!.accountRootProof } });
@@ -350,7 +354,16 @@ for (const [family, variant] of [...(["orca-whirlpool", "raydium-clmm", "raydium
     physicalCollection: addr(183), collectionPointer: "c1:bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", tokenProgramId: addr(184) },
     rpc: liveRpc, discovery }, { payer: addr(172), pools: [stalePool], mode, declaredMaxSnapshotAge: 10 });
   const prepare = () => prepareMode(sampledFamilyMode);
+  const startsBefore = { ...starts };
   const prepared = await prepare();
+  assert.deepEqual([starts.revalidations - startsBefore.revalidations, starts.rpc - startsBefore.rpc], [1, 4],
+    "one primary load, native-tailed or not: execution probe, primary cohort, blockhash, simulation");
+  if (variant === "native") {
+    assert.equal(classicLayout.descriptors[0]!.mode, 2);
+    cohortExecution = Uint8Array.from(sealedExecution); cohortExecution[cohortExecution.length - 1]! ^= 1;
+    try { await assert.rejects(prepare, /classic execution changed/, "the probed execution must equal the coherent cohort's"); }
+    finally { cohortExecution = null; }
+  }
   {
     const d = classicLayout.descriptors[0]!; const tuple = mimirRecipeTupleKey(d);
     const cell = { id: "c", action: sampledFamilyMode, executionKind: "classic", primarySourceCount: 1, converterSourceCount: 0, sourceCount: 1, converter: false,

@@ -665,6 +665,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     missingExistingDiscovery?: true;
     discoveryCalls?: { query: string; maxPools: number; maxInFlight: number };
     discoveryQueries?: string[];
+    discoveryDelayMs?: (query: string) => number;
     blankDiscoveryWinner?: MimirBetaEligiblePool;
     exactDiscoveryError?: unknown;
     exactDiscoverySubstitute?: (pool: MimirBetaEligiblePool) => MimirBetaEligiblePool;
@@ -1218,7 +1219,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         if (resume.discoveryCalls) Object.assign(resume.discoveryCalls, { query, maxPools,
           maxInFlight: Math.max(resume.discoveryCalls.maxInFlight, discoveryInFlight) });
         try {
-          await Promise.resolve();
+          await (resume.discoveryDelayMs ? new Promise((resolve) => setTimeout(resolve, resume.discoveryDelayMs!(query))) : Promise.resolve());
           if (query && resume.exactDiscoveryError) throw resume.exactDiscoveryError;
           if (!query && resume.blankDiscoveryWinner) return { pools: [resume.blankDiscoveryWinner], recommendedPools: [resume.blankDiscoveryWinner] };
           const pools = (resume.missingExistingDiscovery ? [] : discoveryPools.filter((pool) =>
@@ -2246,7 +2247,7 @@ assert.ok(driftQueries.length >= existingN2Pools.length && !driftQueries.include
 assert.deepEqual(driftQueries, existingN2Pools.map(({ pool }) => pool),
   "both source closures coalesce the same exact searches in source-index order");
 assert.equal(driftCalls.maxPools, 1);
-assert.equal(driftCalls.maxInFlight, 1, "exact source searches are serial");
+assert.equal(driftCalls.maxInFlight, existingN2Pools.length, "exact source searches of one feed run concurrently");
 const exactBase = { componentCount: 2 as const, existingSentinelPools: existingN2Pools,
   compositeCreateClassicPool: { ...liveCapacityPool, baseMint: addr(74) } };
 await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { ...exactBase,
@@ -3221,6 +3222,13 @@ console.log("beta creation-stage tests passed");
     second.next!.transaction.packet.accountCount], [2159, 4014, 62]);
   assert.equal(firstQueries.length, 5);
   assert.deepEqual(secondQueries, firstQueries, "each preparation refreshes every exact component search");
+  const reversedCalls = { query: "", maxPools: 0, maxInFlight: 0 };
+  const reversed = await creationFixture(1, [creator], "composite", addr(9), { ...heavyArgs, discoveryCalls: reversedCalls,
+    discoveryDelayMs: (query) => 5 * (firstQueries.length - firstQueries.indexOf(query)) });
+  assert.equal(reversedCalls.maxInFlight, 5, "five distinct existing feeds resolve in one wave");
+  assert.deepEqual([reversed.plan.draftHash, reversed.next!.reviewHash, reversed.next!.transaction.messageHash],
+    [first.plan.draftHash, first.next!.reviewHash, first.next!.transaction.messageHash],
+    "concurrent feed groups resolving in reverse order give the same canonical instructions and review intent");
   const splitArgs = { ...heavyArgs, stagedExecution: true as const };
   const split1 = await creationFixture(1, [creator], "composite", addr(9), splitArgs);
   const sr1 = await signedStageReceipt(split1.next!);
