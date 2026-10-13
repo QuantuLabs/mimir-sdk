@@ -331,6 +331,16 @@ async function authenticateStandaloneTail(image: Uint8Array, recipe: MimirFusedR
   if (expected.length !== vector.length || expected.some((address, i) => address !== vector[i])) mismatch("external tail identity");
 }
 
+/** Producer inputs authenticated from one context: externals, bound PDAs, admin (composite) and Clock for native tails. */
+async function standaloneCohortAddresses(ix: MimirBetaInstruction, recipes: readonly MimirFusedRecipe[]): Promise<Address[]> {
+  const producer = standaloneProducer(ix); const programId = ix.programAddress; const id = ix.data.slice(1, 33);
+  const bound = await Promise.all((producer.executionKind === "classic" ? ["feed_snapshot"] : ["composite_feed_config", "composite_snapshot"])
+    .map(async (seed) => (await deriveMimirBetaPda({ programId, seed, values: [id] }))[0]));
+  return [...ix.accounts.slice(producer.executionKind === "classic" ? 3 : 9).map((m) => m.address), ...bound,
+    ...(producer.executionKind === "classic" ? [] : [(await deriveMimirBetaCanonicalPdas(programId)).admin[0]]),
+    ...(recipes.some((r) => r.externalWidth > r.bindingWidth && r.adapterType <= 3) ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])];
+}
+
 async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: Address, read: StandaloneReader, cluster: MimirGenerationCluster,
   prefetch: StandalonePrefetch) {
   const producer = standaloneProducer(ix); const programId = ix.programAddress; const id = ix.data.slice(1, 33);
@@ -355,10 +365,7 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
   const recipes = state.layout.descriptors;
   const expectedCount = fixedCount + recipes.reduce((n, r) => n + r.externalWidth, 0) + (recipes.some((r) => r.requiresInstructionsSysvar) ? 1 : 0);
   if (ix.accounts.length !== expectedCount || state.componentCount !== producer.n || state.converterSourceCount !== producer.s) mismatch("producer account or row count");
-  const bound = await Promise.all((producer.executionKind === "classic" ? ["feed_snapshot"] : ["composite_feed_config", "composite_snapshot"])
-    .map(async (seed) => (await deriveMimirBetaPda({ programId, seed, values: [id] }))[0]));
-  prefetch(execution, [...ix.accounts.slice(fixedCount).map((m) => m.address), ...bound, ...(producer.executionKind === "classic" ? [] : [canonical.admin[0]]),
-    ...(recipes.some((r) => r.externalWidth > r.bindingWidth && r.adapterType <= 3) ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])]);
+  prefetch(execution, await standaloneCohortAddresses(ix, recipes));
   let cursor = fixedCount;
   const vectors = [] as Address[][];
   for (const [index, row] of rows.entries()) {
@@ -520,21 +527,41 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
     if (!accounts.has(address)) accounts.set(address, args.readAccounts ? readMany([address]).then((r) => copy(r.value[0])) : args.readAccount!(address).then(copy));
     return accounts.get(address)!;
   };
-  const prefetch: StandalonePrefetch = (execution, addresses) => {
-    if (!args.readAccounts) { for (const address of addresses) read(address).catch(() => undefined); return; }
-    const set = [...new Set([execution, ...addresses])];
-    const cohort = Promise.all([read(execution), readMany(set)]).then(([validated, result]) => {
-      const same = (a: StandaloneAccount | null, b: StandaloneAccount | null | undefined) => !a ? !b : !!b && a.owner === b.owner && a.executable === b.executable && bytesEqual(a.data, b.data);
-      if (contextSlot !== undefined && result.slot !== contextSlot || !same(validated, result.value[0])) betaError("RPC_CONTEXT_MISMATCH", COHORT_NOT_CONVERGED);
-      contextSlot = result.slot;
-      return result.value;
-    });
+  const served = new Set<Address>(); let seeded = false;
+  const serve = (set: readonly Address[], cohort: Promise<readonly (StandaloneAccount | null)[]>) => {
     for (const [i, address] of set.entries()) {
       const account = cohort.then((value) => copy(value[i]));
       account.catch(() => undefined);
-      accounts.set(address, account);
+      accounts.set(address, account); served.add(address);
     }
   };
+  const prefetch: StandalonePrefetch = (execution, addresses) => {
+    if (!args.readAccounts) { for (const address of addresses) read(address).catch(() => undefined); return; }
+    const set = [...new Set([execution, ...addresses])];
+    const reseed = seeded; seeded = false;
+    if (set.every((address) => served.has(address))) return;
+    if (reseed) for (const address of served) if (!set.includes(address)) { accounts.delete(address); served.delete(address); }
+    serve(set, Promise.all([read(execution), readMany(set)]).then(([validated, result]) => {
+      const same = (a: StandaloneAccount | null, b: StandaloneAccount | null | undefined) => !a ? !b : !!b && a.owner === b.owner && a.executable === b.executable && bytesEqual(a.data, b.data);
+      if (contextSlot !== undefined && result.slot !== contextSlot && !reseed || !same(validated, result.value[0])) betaError("RPC_CONTEXT_MISMATCH", COHORT_NOT_CONVERGED);
+      contextSlot = result.slot;
+      return result.value;
+    }));
+  };
+  if (args.readAccounts) {
+    const units = [...group.updates, group.publish];
+    const sets = await Promise.all(units.flatMap((unit) => unit.instructions.map(async (ix) => {
+      const producer = standaloneProducer(ix);
+      const [execution] = await (producer.executionKind === "classic" ? deriveMimirClassicExecutionAddress(ix.programAddress, ix.data.slice(1, 33))
+        : deriveMimirCompositeExecutionAddress(ix.programAddress, ix.data.slice(1, 33)));
+      return [execution, ...await standaloneCohortAddresses(ix, unit.abi1?.recipes ?? (unit === group.publish ? group.abi1Recipes ?? args.recipes : undefined) ?? [])];
+    }))).catch(() => null);
+    if (sets) {
+      const set = [...new Set(sets.flat())];
+      serve(set, readMany(set).then((result) => { contextSlot = result.slot; return result.value; }));
+      seeded = true;
+    }
+  }
   for (const unit of [...group.updates, group.publish]) {
     const claims = [unit.abi1, ...(unit === group.publish ? [
       args.recipes ? { recipes: args.recipes, converterSourceCount: args.converterSourceCount ?? group.abi1ConverterSourceCount ?? 0 } : undefined,
