@@ -1,10 +1,10 @@
 import { address, type Address } from "@solana/kit";
-import { readCoherentPartitions } from "../chunkedAccounts.js";
+import { COHORT_NOT_CONVERGED, MAX_MULTIPLE_ACCOUNTS, readCoherentPartitions, requireChunkLength } from "../chunkedAccounts.js";
 import bs58 from "bs58";
 import { bytesEqual, canonicalJson, fromBase64 } from "./bytes.js";
 import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
 import { getTransactionDecoder, getTransactionEncoder } from "@solana/transactions";
-import { betaError } from "./errors.js";
+import { betaError, MimirBetaError } from "./errors.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import type {
   MimirBetaAccount,
@@ -322,19 +322,37 @@ export async function readMimirBetaAccountCohort(rpc: MimirBetaFinalizedRpc, add
   if (new Set(addresses).size !== addresses.length) betaError("INVALID_ARGUMENT", "duplicate coherent-read address");
   const headers = addresses.filter((entry) => MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry));
   const full = addresses.filter((entry) => !MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry));
-  const read = await readCoherentPartitions<Address, unknown>([full, headers], minContextSlot, async (chunk, floor, partition) => {
+  let observed = minContextSlot;
+  const readChunk = async (chunk: readonly Address[], floor: bigint | undefined, header: boolean) => {
     const response = contextRecord(await rpc.getMultipleAccounts(chunk, {
       commitment, encoding: "base64", ...(floor === undefined ? {} : { minContextSlot: floor }),
-      ...(partition === 1 ? { dataSlice: { offset: 0, length: 45 } } : {}),
+      ...(header ? { dataSlice: { offset: 0, length: 45 } } : {}),
     }).send());
-    const index = partition === 0 ? chunk.indexOf(CLOCK_ADDRESS) : -1;
+    if (observed === undefined || response.slot > observed) observed = response.slot;
+    const index = header ? -1 : chunk.indexOf(CLOCK_ADDRESS);
     if (index === -1 || !Array.isArray(response.value)) return response;
     const clock = decodeMimirBetaRpcAccount(CLOCK_ADDRESS, response.value[index]);
     const view = clock ? new DataView(clock.data.buffer, clock.data.byteOffset, clock.data.byteLength) : null;
     if (!clock || !view || clock.executable || clock.owner !== "Sysvar1111111111111111111111111111111111111" || clock.data.length !== 40 ||
       view.getBigInt64(32, true) < 0n) betaError("RPC_CONTEXT_MISMATCH", "cohort Clock is not authentic", CLOCK_ADDRESS);
     return { ...response, coherent: view.getBigUint64(0, true) === response.slot };
-  });
+  };
+  let read;
+  try {
+    read = await readCoherentPartitions<Address, unknown>([full, headers], minContextSlot, (chunk, floor, partition) => readChunk(chunk, floor, partition === 1));
+  } catch (error) {
+    if (!headers.length || addresses.length > MAX_MULTIPLE_ACCOUNTS || !(error instanceof MimirBetaError) ||
+      error.message !== `RPC_CONTEXT_MISMATCH:${COHORT_NOT_CONVERGED}`) throw error;
+    const floor = observed;
+    const atomic = await readChunk(addresses, floor, false);
+    if (floor !== undefined && atomic.slot < floor) betaError("RPC_CONTEXT_MISMATCH", "context regressed");
+    const values = requireChunkLength<unknown>(atomic.value, addresses);
+    if ((atomic as { coherent?: boolean }).coherent === false) betaError("RPC_CONTEXT_MISMATCH", COHORT_NOT_CONVERGED);
+    return { slot: atomic.slot, addresses: [...addresses], value: addresses.map((entry, index) => {
+      const account = decodeMimirBetaRpcAccount(entry, values[index]);
+      return account && MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry) ? { ...account, data: account.data.slice(0, 45) } : account;
+    }) };
+  }
   const byAddress = new Map<Address, MimirBetaAccount | null>([
     ...full.map((entry, index) => [entry, decodeMimirBetaRpcAccount(entry, read.value[0]![index])] as const),
     ...headers.map((entry, index) => [entry, decodeMimirBetaRpcAccount(entry, read.value[1]![index])] as const)]);

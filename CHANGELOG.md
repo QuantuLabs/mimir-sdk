@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.36
+
+- When sliced ProgramData-header and full-account partitions exhaust convergence, take one atomic read of the complete set (at most 100 addresses) at the highest observed floor, authenticate Clock against its context and trim headers locally; otherwise refuse unchanged.
+
 ## 0.4.0-onetx.35
 
 - Expired later paid step reconciles to one retry only with a sealed observer observation proving a baseline-matched post-expiry rollback cohort.

@@ -3,6 +3,7 @@ import { betaError } from "./beta/errors.js";
 
 export const MAX_MULTIPLE_ACCOUNTS = 100;
 export const MAX_COHORT_ATTEMPTS = 4;
+export const COHORT_NOT_CONVERGED = "chunked read contexts did not converge";
 
 export function chunkAddresses<T>(keys: readonly T[], size = MAX_MULTIPLE_ACCOUNTS): T[][] {
   const out: T[][] = [];
@@ -49,7 +50,7 @@ export async function readCoherentPartitions<K, V>(partitions: readonly (readonl
     }
     floor = max;
   }
-  betaError("RPC_CONTEXT_MISMATCH", "chunked read contexts did not converge");
+  betaError("RPC_CONTEXT_MISMATCH", COHORT_NOT_CONVERGED);
 }
 
 export async function getMultipleAccountsInfoChunked<A = AccountInfo<Buffer>, C = Commitment | GetMultipleAccountsConfig>(

@@ -257,9 +257,56 @@ console.log("beta preparation drift tests passed");
   assert.equal((await advancing.read).slot, 11n);
   assert.deepEqual(advancing.calls, [[false, 5n], [true, 5n], [false, 11n]]);
   const unpinnable = cohort(() => ++head);
-  await assert.rejects(unpinnable.read, (error) => (error as { code?: string }).code === "RPC_CONTEXT_MISMATCH");
-  assert.equal(unpinnable.calls.length, 5);
+  const atomic = await unpinnable.read;
+  assert.equal(atomic.slot, head);
+  assert.deepEqual(unpinnable.calls.slice(5), [[false, head - 1n]]);
   const staleClock = cohort(() => 11n, 1n);
   await assert.rejects(staleClock.read, (error) => (error as { code?: string }).code === "RPC_CONTEXT_MISMATCH");
-  assert.equal(staleClock.calls.length, 5);
+  assert.equal(staleClock.calls.length, 6);
+}
+
+{
+  const programData = "6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc" as Address, clock = "SysvarC1ock11111111111111111111111111111111" as Address;
+  const pool = fixtureAddress(91), sysvar = "Sysvar1111111111111111111111111111111111111";
+  const leapfrog = [456299445n, 456299444n, 456299446n, 456299447n, 456299448n];
+  const cohort = (addresses: readonly Address[], atomicSlot: (floor: bigint) => bigint, atomicClockLag = 0n, programDataBytes = 10_485_760) => {
+    const calls: { addresses: readonly Address[]; slice: boolean; floor: bigint | undefined; bytes: number }[] = [];
+    const rpc = { getMultipleAccounts: (chunk: readonly Address[], config: Record<string, unknown>) => ({ send: async () => {
+      const slice = Boolean(config.dataSlice), floor = config.minContextSlot as bigint | undefined;
+      if (chunk.length > 100) throw new Error("chunk limit");
+      const slot = calls.length < leapfrog.length ? leapfrog[calls.length]! : atomicSlot(floor!);
+      const value = chunk.map((entry) => {
+        const data = new Uint8Array(entry === programData ? (slice ? 45 : programDataBytes) : entry === clock ? 40 : 8);
+        if (entry === clock) new DataView(data.buffer).setBigUint64(0, calls.length < leapfrog.length ? slot : slot - atomicClockLag, true);
+        return { owner: entry === clock ? sysvar : "BPFLoaderUpgradeab1e11111111111111111111111", executable: false, lamports: 1n, data: [base64(data), "base64"] };
+      });
+      const response = { context: { slot }, value };
+      calls.push({ addresses: chunk, slice, floor, bytes: JSON.stringify(response, (_, v) => typeof v === "bigint" ? String(v) : v).length });
+      return response;
+    } }) };
+    return { calls, read: () => readMimirBetaAccountCohort(rpc as never, addresses, "confirmed", 456299444n) };
+  };
+  const requested = [pool, programData, clock];
+  const converge = cohort(requested, (floor) => floor + 1n);
+  const started = performance.now();
+  const read = await converge.read();
+  const ms = performance.now() - started;
+  assert.equal(read.slot, 456299449n);
+  assert.deepEqual(read.addresses, requested);
+  assert.deepEqual(read.value.map((entry) => [entry!.address, entry!.data.length]), [[pool, 8], [programData, 45], [clock, 40]]);
+  assert.equal(converge.calls.length, 6);
+  const fallback = converge.calls[5]!;
+  assert.deepEqual([fallback.addresses, fallback.slice, fallback.floor], [requested, false, 456299448n]);
+  const sliced = converge.calls.filter((call) => call.slice).at(-1)!;
+  console.log(`atomic cohort fallback: ${fallback.bytes} response bytes vs ${sliced.bytes} sliced header bytes, ${ms.toFixed(1)} ms total`);
+  for (const [atomicSlot, lag] of [[(floor: bigint) => floor - 1n, 0n], [(floor: bigint) => floor, 1n]] as const) {
+    const refused = cohort(requested, atomicSlot, lag, 64);
+    await assert.rejects(refused.read(), (error) => error instanceof MimirBetaError && error.code === "RPC_CONTEXT_MISMATCH");
+    assert.equal(refused.calls.length, 6);
+  }
+  const wide = cohort([...Array.from({ length: 100 }, (_, index) => fixtureAddress(index + 100)), programData, clock], (floor) => floor + 1n, 0n, 64);
+  await assert.rejects(wide.read(), (error) => error instanceof MimirBetaError && /did not converge/.test(error.message));
+  assert.ok(wide.calls.every((call) => call.addresses.length <= 100) && wide.calls.length < 10);
+  const down = { getMultipleAccounts: () => ({ send: async () => { throw new Error("rpc down"); } }) };
+  await assert.rejects(readMimirBetaAccountCohort(down as never, requested, "confirmed"), /rpc down/);
 }
