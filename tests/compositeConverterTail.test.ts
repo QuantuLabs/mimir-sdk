@@ -80,11 +80,11 @@ for (const [label, r] of [["CPMM native", { ...base, adapterType: 2, externalWid
     layout, componentExternals: [ext(100, 4)], converterExternals: [ext(130, bad.externalWidth)],
     request: { compositeFeedId: feed, expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, componentSourceConfigRevisions: [1n],
       maxRefreshFeeLamports: 1_000n, componentRingNewestSlots: [0n], converterRingNewestSlots: [0n] } }), typed, `tag 87 ${label}`);
-  assert.throws(() => buildMimirInitFusedCompositeClosure({ programId: a(program), payer: a(pk(42)), execution: a(execution), compositeConfig: a(configAddress),
+  assert.throws(() => buildMimirInitFusedCompositeClosure({ programId: a(program), payer: a(pk(42)), execution: a(execution), collateralLock: a(pk(43)), compositeConfig: a(configAddress),
     registry: a(registry), compositeFeedId: feed, layout, witnesses: [],
     components: [{ sourceConfig: a(pk(60)), feedConfig: a(pk(61)), sourcingPlan: a(pk(62)), externals: ext(100, 4) }],
     converter: { feedConfig: a(pk(63)), sourcingPlan: a(pk(64)), sources: [{ sourceConfig: a(pk(65)), externals: ext(130, bad.externalWidth) }] } }), typed, `tag 88 ${label}`);
-  assert.throws(() => buildMimirInitFusedClosure({ tag: 88, programId: a(program), payer: a(pk(42)), execution: a(execution), feedId: feed, layout,
+  assert.throws(() => buildMimirInitFusedClosure({ tag: 88, programId: a(program), payer: a(pk(42)), execution: a(execution), collateralLock: a(pk(43)), feedId: feed, layout,
     witnesses: [], beginAccounts: [a(configAddress)], sealAccounts: [] }), typed, `generic tag 88 ${label}`);
 }
 console.log("composite tag-87 consumer pre-read tests passed");

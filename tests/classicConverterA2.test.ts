@@ -27,7 +27,7 @@ for (const s of [1, 5]) {
   const layout = mimirClassicExecutionLayout(primary.map((r) => r.recipe), converter.map((r) => r.recipe));
   assert.equal(layout.exactLength, 2_776 + 1_824 + 1_208 * s, `N1 CPMM + S${s} K4 converter rows (§2.5: one adds 3,032)`);
   assert.deepEqual(converter.map((r) => r.recipe.mode), converter.map(() => 2));
-  const closure = buildMimirInitFusedClassicClosure({ programId: PROGRAM, payer: PAYER, execution: EXECUTION, snapshot: SNAPSHOT, feedConfig: FEED,
+  const closure = buildMimirInitFusedClassicClosure({ programId: PROGRAM, payer: PAYER, execution: EXECUTION, collateralLock: key(990), snapshot: SNAPSHOT, feedConfig: FEED,
     sourcingPlan: PLAN, registry: REGISTRY, feedId, layout, witnesses: [...primary, ...converter].map((r) => r.witness), primary,
     converter: { feedConfig: CONV_FEED, sourcingPlan: CONV_PLAN, sources: converter } });
   const [begin, ...rest] = closure; const seal = rest.pop()!;
@@ -91,7 +91,7 @@ for (const s of [1, 5]) {
   const converter = [conv(1, 8, 0), conv(3, 7, 1), conv(3, 9, 2)]; const primary = [row("primary", 0)];
   assert.deepEqual(converter.map((r) => [r.recipe.adapterType, r.recipe.mode, r.recipe.externalWidth]), [[1, 2, 8], [3, 2, 7], [3, 2, 9]]);
   const layout = mimirClassicExecutionLayout(primary.map((r) => r.recipe), converter.map((r) => r.recipe));
-  buildMimirInitFusedClassicClosure({ programId: PROGRAM, payer: PAYER, execution: EXECUTION, snapshot: SNAPSHOT, feedConfig: FEED,
+  buildMimirInitFusedClassicClosure({ programId: PROGRAM, payer: PAYER, execution: EXECUTION, collateralLock: key(990), snapshot: SNAPSHOT, feedConfig: FEED,
     sourcingPlan: PLAN, registry: REGISTRY, feedId, layout, witnesses: [...primary, ...converter].map((r) => r.witness), primary,
     converter: { feedConfig: CONV_FEED, sourcingPlan: CONV_PLAN, sources: converter } });
   const spare = (r: (typeof converter)[number], n: number) => [...r.externals, ...Array.from({ length: n }, (_, j) => key(3900 + j))];
@@ -116,7 +116,7 @@ console.log("classicConverterA2 ok");
     expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32).fill(1),
     sourceSetSiblings: [1, 2, 3].map(() => new Uint8Array(32)), accountsSiblings: [1, 2, 3].map(() => new Uint8Array(32)) });
   const row = (i: number, width: number) => ({ sourceConfig: key(1100 + i), externals: Array.from({ length: width }, (_, j) => key(1200 + i * 20 + j)) });
-  const instructions = buildMimirInitFusedClassicClosure({ programId: key(1001), payer: key(1002), execution: key(1003), snapshot: key(1004), feedConfig: key(1005),
+  const instructions = buildMimirInitFusedClassicClosure({ programId: key(1001), payer: key(1002), execution: key(1003), collateralLock: key(1099), snapshot: key(1004), feedConfig: key(1005),
     sourcingPlan: key(1006), registry: key(1007), feedId: new Uint8Array(32).fill(8), layout, witnesses: Array.from({ length: 6 }, (_, i) => witness(i)),
     primary: [row(0, 8)], converter: { feedConfig: key(1009), sourcingPlan: key(1010), sources: Array.from({ length: 5 }, (_, i) => row(i + 1, 9)) } });
   const error = await compileMimirBetaTransactionV1({ feePayer: key(1002), recentBlockhash: key(1011), lastValidBlockHeight: 0n, instructions }).catch((e: unknown) => e);

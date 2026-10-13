@@ -18,7 +18,7 @@ import { MIMIR_COND } from "../liveness.js";
 import { betaError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaStalePreparationError } from "./errors.js";
 import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress,
   mimirClassicExecutionLayout, mimirClassicRow, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./classicExecution.js";
-import { mimirFusedRecipeNeedsWarmup, mimirFusedRowExternals, type MimirFusedDescriptor } from "./compositeExecution.js";
+import { assertMimirInitPayerIsFeedCreator, mimirFusedRecipeNeedsWarmup, mimirFusedRowExternals, type MimirFusedDescriptor } from "./compositeExecution.js";
 import { assertMimirAbi1Capable, assertMimirStrictSimulation, mimirClassicCellSignature, preflightMimirConsumerAdmissionV1, verifyMimirCuEvidenceA2, type MimirAbi1Capability,
   type MimirConsumerAdmissionInputsV1 } from "./abi1Release.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan,
@@ -848,9 +848,9 @@ export async function prepareMimirClassicExecutionAttach(dependencies: MimirBeta
   const program = dependencies.deployment.mimirProgramId;
   const [execution] = await deriveMimirClassicExecutionAddress(program, addressBytes(loaded.feedId));
   const read = await readMimirBetaAccountCohort(dependencies.rpc, [execution, loaded.pdas.snapshot[0], MIMIR_NATIVE_CLOCK_ADDRESS,
-    ...mimirClassicAttachObservations(loaded, args.recipes).map((o) => o.observation), ...mimirClassicAttachIntervalReads(loaded, args.recipes)],
-  commitment, loaded.coherentSlot);
-  const built = await mimirClassicExecutionAttachFromState({ loaded, read, program, payer, recipes: args.recipes,
+    ...mimirClassicAttachObservations(loaded, args.recipes).map((o) => o.observation), ...mimirClassicAttachIntervalReads(loaded, args.recipes),
+    loaded.pdas.collateralLock[0]], commitment, loaded.coherentSlot);
+  const built = await mimirClassicExecutionAttachFromState({ loaded, read, lock: read.value.at(-1) ?? null, program, payer, recipes: args.recipes,
     declaredMaxSnapshotAge: args.declaredMaxSnapshotAge });
   const capability = args.capability ?? dependencies.abi1Capability;
   assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: program, ...(capability ? { capability } : {}),
@@ -881,10 +881,11 @@ const mimirClassicAttachIntervalReads = (loaded: Pick<LoadedLiveFeed, "pools" | 
 export async function mimirClassicExecutionAttachFromState(a: Readonly<{
   loaded: Pick<LoadedLiveFeed, "feedId" | "pdas" | "canonical" | "plan" | "feed" | "pools" | "adapterAccounts" | "sourceStates" | "artifacts" |
     "generationCluster">;
-  read: Readonly<{ slot: bigint; value: readonly (MimirBetaAccount | null)[] }>; program: Address; payer: Address;
+  read: Readonly<{ slot: bigint; value: readonly (MimirBetaAccount | null)[] }>; lock: MimirBetaAccount | null; program: Address; payer: Address;
   recipes: readonly (MimirClassicCpmmRecipe | null)[]; declaredMaxSnapshotAge: number;
 }>) {
   const { loaded, read, program, payer } = a;
+  assertMimirInitPayerIsFeedCreator(a.lock?.owner === program ? a.lock.data : null, payer, loaded.pdas.collateralLock[0]);
   if (a.recipes.length !== loaded.pools.length) betaError("INVALID_ARGUMENT", "classic attach needs one recipe per primary pool");
   loaded.pools.forEach((pool, i) => {
     const r = a.recipes[i];
@@ -947,7 +948,7 @@ export async function mimirClassicExecutionAttachFromState(a: Readonly<{
   });
   const previous = new DataView(snapshot.data.buffer, snapshot.data.byteOffset).getBigUint64(96, true);
   const next = warm ? previous : previous + 1n;
-  const closure = buildMimirInitFusedClassicClosure({ programId: program, payer, execution, snapshot: loaded.pdas.snapshot[0],
+  const closure = buildMimirInitFusedClassicClosure({ programId: program, payer, execution, collateralLock: loaded.pdas.collateralLock[0], snapshot: loaded.pdas.snapshot[0],
     feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0], registry: loaded.canonical.registry[0],
     feedId: addressBytes(loaded.feedId), layout, witnesses: rows.map(({ witness }) => witness), primary: rows });
   const publish = buildMimirFusedClassicInstruction({ programId: program, snapshot: loaded.pdas.snapshot[0], registry: loaded.canonical.registry[0],

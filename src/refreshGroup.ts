@@ -8,7 +8,7 @@ import { buildMimirExistingFeedFusedRows } from "./existingFeedRows.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan } from "./beta/liveAbi.js";
 import { assertMimirClassicConverterAdmitted, buildMimirFusedClassicInstruction, decodeMimirClassicExecutionAccount, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./beta/classicExecution.js";
 import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./beta/abi1Release.js";
-import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, mimirCompositeExecutionLayout,
+import { assertMimirInitPayerIsFeedCreator, buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, mimirCompositeExecutionLayout,
   mimirCompositeSampledReadiness, mimirFusedRecipeNeedsWarmup, type MimirFusedDescriptor, type MimirFusedRow } from "./beta/compositeExecution.js";
 import { type MimirCompositeInitializer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget } from "./beta/refreshPlanner.js";
 import type { MimirBetaInstruction } from "./beta/types.js";
@@ -179,6 +179,9 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const execution = pda("composite_execution", cid);
     if (await connection.getAccountInfo(execution, commitment)) throw new Error("CompositeExecutionAlreadyExists");
     const programId = address(program.toBase58());
+    const collateralLock = address(pda("feed_collateral_lock", cid).toBase58());
+    const lockInfo = await connection.getAccountInfo(new PublicKey(collateralLock), commitment);
+    assertMimirInitPayerIsFeedCreator(lockInfo?.owner.equals(program) ? Uint8Array.from(lockInfo.data) : null, args.payer, collateralLock);
     const components = await Promise.all(cfg.components.map(async (c) =>
       (await rows(Uint8Array.from(c.feedId), "component", (await read(new PublicKey(c.sourceConfig)))[48]!))[0]!));
     const converter = !cfg.solConversionSourceConfig.some((b) => b !== 0) ? [] : await (async () => {
@@ -190,7 +193,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const layout = mimirCompositeExecutionLayout(components.map((r) => r.recipe), converter.map((r) => r.recipe));
     assertMimirAbi1Capable({ cluster: profile.cluster, programId, capability: args.abi1Capability, releaseRecipeScope: args.abi1ReleaseRecipeScope, recipes: [...components, ...converter].map((r) => r.recipe),
       action: "init", executionKind: "composite", converterSourceCount: converter.length });
-    const instructions = buildMimirInitFusedCompositeClosure({ programId, payer: args.payer, execution: address(execution.toBase58()), compositeConfig,
+    const instructions = buildMimirInitFusedCompositeClosure({ programId, payer: args.payer, execution: address(execution.toBase58()), collateralLock, compositeConfig,
       registry: address(pda("mimir_registry", [0, 0]).toBase58()), compositeFeedId: cid, layout,
       witnesses: [...components, ...converter].map((r) => r.witness),
       components: components.map(({ sourceConfig, feedConfig, sourcingPlan, externals }) => ({ sourceConfig, feedConfig, sourcingPlan, externals })),

@@ -234,7 +234,7 @@ const tag87 = (l = layout, recipes: MimirFusedRecipe[] = [cpmm, cpmm], converter
     converterRingNewestSlots: converter.map(() => 0n) } });
 const witness = (i: number) => ({ feedId: new Uint8Array(32).fill(i + 10), sourceIndex: 0, ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n,
   expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32), sourceSetSiblings: [0, 1, 2].map(() => new Uint8Array(32)), accountsSiblings: [0, 1, 2].map(() => new Uint8Array(32)) });
-const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: roles.payer, execution: key(9), compositeConfig: roles.cfc, registry: roles.registry,
+const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: roles.payer, execution: key(9), collateralLock: key(8), compositeConfig: roles.cfc, registry: roles.registry,
   compositeFeedId: feed, layout, witnesses: [witness(0), witness(1)], components: [0, 1].map((i) => ({ sourceConfig: key(200 + i), feedConfig: key(210 + i),
     sourcingPlan: key(220 + i), externals: Array.from({ length: 4 }, (_, j) => key(100 + i * 10 + j)) })) });
 // A2 TxV1 compile admission from the actual key union.

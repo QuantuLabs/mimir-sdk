@@ -362,7 +362,7 @@ const witness = (feedId: Uint8Array, i: number, minSlotGap = 1) => ({ feedId, so
   expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32).fill(0xab), sourceSetSiblings: [0, 1, 2].map(() => new Uint8Array(32)),
   accountsSiblings: [0, 1, 2].map(() => new Uint8Array(32)) });
 const ext = (r: number, w: number) => Array.from({ length: w }, (_, i) => key(1_000 + 20 * r + i));
-const closure = (l: MimirClassicExecutionLayout) => buildMimirInitFusedClassicClosure({ programId: PROGRAM, payer: key(2), execution, snapshot: key(1),
+const closure = (l: MimirClassicExecutionLayout) => buildMimirInitFusedClassicClosure({ programId: PROGRAM, payer: key(2), execution, collateralLock: key(3), snapshot: key(1),
   feedConfig: key(20), sourcingPlan: key(21), registry: key(3), feedId: FEED, layout: l,
   witnesses: l.descriptors.map((d, r) => witness(r < l.componentCount ? FEED : CONV_FEED, r < l.componentCount ? r : r - l.componentCount, d.minSlotGap)),
   primary: l.descriptors.slice(0, l.componentCount).map((d, r) => ({ sourceConfig: key(40 + r), externals: ext(r, d.externalWidth) })),
@@ -374,8 +374,8 @@ assert.deepEqual(init.map((ix) => [ix.data[0], ix.data[1], ix.data.length]), [[9
 assert.equal(new DataView(init[0]!.data.buffer, init[0]!.data.byteOffset).getUint32(36, true), layout.exactLength);
 assert.equal(new DataView(init[1]!.data.buffer, init[1]!.data.byteOffset).getUint32(34, true), 10_240);
 const flags = (ix: MimirBetaInstruction) => ix.accounts.map((m) => `${m.isSigner ? "S" : ""}${m.isWritable ? "W" : "R"}`).join(",");
-assert.deepEqual(init[0]!.accounts.map((m) => m.address), [key(2), execution, key(1), "11111111111111111111111111111111", "Sysvar1nstructions1111111111111111111111111"]);
-assert.equal(flags(init[0]!), "SW,W,W,R,R");
+assert.deepEqual(init[0]!.accounts.map((m) => m.address), [key(2), execution, key(1), "11111111111111111111111111111111", "Sysvar1nstructions1111111111111111111111111", key(3)]);
+assert.equal(flags(init[0]!), "SW,W,W,R,R,R");
 assert.equal(flags(init[1]!), "SW,W,R,R");
 assert.deepEqual(init[2]!.accounts.slice(2, 7).map((m) => m.address), [key(1), key(20), key(21), key(3), "11111111111111111111111111111111"]);
 assert.equal(init[2]!.accounts.length, 2 + 5 + (1 + 4) + (1 + 7) + (1 + 8) + 2 + (1 + 5) + (1 + 7) + 1);
@@ -388,7 +388,7 @@ assert.deepEqual(closure(mimirClassicExecutionLayout([cpmm], [])).map((ix) => ix
   c.slice(1, -1).forEach((g, i) => assert.equal(new DataView(g.data.buffer, g.data.byteOffset).getUint32(34, true), 10_240 * (i + 1)));
   assert.equal(c.at(-1)!.data.length, 3_046, "W=10 SEAL is 3,046 bytes");
 }
-throws(() => buildMimirInitFusedClassicClosure({ programId: PROGRAM, payer: key(2), execution, snapshot: key(1), feedConfig: key(20), sourcingPlan: key(21),
+throws(() => buildMimirInitFusedClassicClosure({ programId: PROGRAM, payer: key(2), execution, collateralLock: key(3), snapshot: key(1), feedConfig: key(20), sourcingPlan: key(21),
   registry: key(3), feedId: FEED, layout: mimirClassicExecutionLayout([cpmm], []), witnesses: [witness(FEED, 0)], primary: [{ sourceConfig: key(40), externals: ext(0, 3) }] }),
   /external vector width/);
 

@@ -46,6 +46,7 @@ export type MimirBetaErrorCode =
   | "CLASSIC_NATIVE_NOT_READY"
   | "CLASSIC_PUBLICATION_NOT_FRESH"
   | "CLASSIC_RECIPE_UNSUPPORTED"
+  | "INIT_PAYER_NOT_FEED_CREATOR"
   | "RELEASE_SCOPE_UNSUPPORTED";
 
 export class MimirBetaError extends Error {

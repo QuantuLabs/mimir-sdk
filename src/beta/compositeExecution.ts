@@ -7,7 +7,7 @@ import { betaError } from "./errors.js";
 import { assertMimirClassicConverterAdmitted } from "./classicExecution.js";
 import type { MimirBetaInstruction } from "./types.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlanFields, decodeMimirBetaLiveSource } from "./liveAbi.js";
-import { decodeFeedSnapshotHeader, decodeFeedTwapStateHeader, decodeMimirBrowserCpmmQuietTemporalModuleV2, decodeMimirBrowserDammReserveTemporalModuleV3,
+import { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeFeedTwapStateHeader, decodeMimirBrowserCpmmQuietTemporalModuleV2, decodeMimirBrowserDammReserveTemporalModuleV3,
   decodeMimirBrowserSourceRingV1, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
 import { decodeMimirCurrentPointModule } from "../internal/currentPointCore.js";
 import { decodeMimirSampledTemporalModule, initialMimirSampledReadiness, mimirSampledClosureFromRing, projectMimirSampledReadiness,
@@ -393,7 +393,7 @@ export type MimirInitLayout = Pick<MimirCompositeExecutionLayout, "componentCoun
  * One TxV1 must carry it unbroken.
  */
 export function buildMimirInitFusedClosure(a: Readonly<{
-  tag: InitTag; programId: Address; payer: Address; execution: Address; feedId: Uint8Array; layout: MimirInitLayout;
+  tag: InitTag; programId: Address; payer: Address; execution: Address; collateralLock: Address; feedId: Uint8Array; layout: MimirInitLayout;
   witnesses: readonly MimirInitSourceWitness[]; beginAccounts: readonly Address[]; beginWritable?: readonly Address[]; sealAccounts: readonly Address[];
 }>): MimirBetaInstruction[] {
   const { layout, tag } = a;
@@ -402,7 +402,7 @@ export function buildMimirInitFusedClosure(a: Readonly<{
   const begin: MimirBetaInstruction = { programAddress: a.programId, data: encodeMimirInitFusedBeginData({ compositeFeedId: a.feedId,
     componentCount: layout.componentCount, converterSourceCount: layout.converterSourceCount, finalLength: layout.exactLength }, tag),
     accounts: [payer, exe, ...a.beginAccounts.map((x) => meta(x, false, a.beginWritable?.includes(x) ?? false)),
-      ro(MIMIR_BETA_SYSTEM_PROGRAM_ID), ro(MIMIR_INSTRUCTIONS_SYSVAR_ID)] };
+      ro(MIMIR_BETA_SYSTEM_PROGRAM_ID), ro(MIMIR_INSTRUCTIONS_SYSVAR_ID), ro(a.collateralLock)] };
   const grows = Array.from({ length: layout.growCount }, (_, g): MimirBetaInstruction => ({ programAddress: a.programId,
     data: encodeMimirInitFusedGrowData({ compositeFeedId: a.feedId, expectedCurrentLength: Math.min(L.reallocGrowth * (g + 1), layout.exactLength) }, tag),
     accounts: [payer, exe, ro(MIMIR_BETA_SYSTEM_PROGRAM_ID), ro(MIMIR_INSTRUCTIONS_SYSVAR_ID)] }));
@@ -410,6 +410,13 @@ export function buildMimirInitFusedClosure(a: Readonly<{
     data: encodeMimirInitFusedSealData({ compositeFeedId: a.feedId, layout, witnesses: a.witnesses }, tag),
     accounts: [payer, exe, ...a.sealAccounts.map(ro), ro(MIMIR_INSTRUCTIONS_SYSVAR_ID)] };
   return [begin, ...grows, seal];
+}
+
+/** Tag 88/90 BEGIN requires `payer == FeedCollateralLock.creator`; refuse before building/sending. */
+export function assertMimirInitPayerIsFeedCreator(lockData: Uint8Array | null | undefined, payer: Address, lock: Address): void {
+  let creator: Uint8Array;
+  try { creator = decodeFeedCollateralLockHeader(lockData ?? new Uint8Array(0)).creator; } catch { return betaError("ACCOUNT_MALFORMED", "feed collateral lock is missing or malformed", lock); }
+  if (!bytesEqual(creator, addressBytes(payer))) betaError("INIT_PAYER_NOT_FEED_CREATOR", "execution init payer must be the feed creator", lock);
 }
 
 export function checkVectors(layout: MimirInitLayout, vectors: readonly (readonly Address[])[]) {
@@ -425,7 +432,7 @@ export function checkVectors(layout: MimirInitLayout, vectors: readonly (readonl
  * Contiguous complete tag-88 closure: BEGIN, exactly `growCount` GROWs, SEAL (§5). One TxV1 must carry it unbroken.
  */
 export function buildMimirInitFusedCompositeClosure(a: Readonly<{
-  programId: Address; payer: Address; execution: Address; compositeConfig: Address; registry: Address; compositeFeedId: Uint8Array;
+  programId: Address; payer: Address; execution: Address; collateralLock: Address; compositeConfig: Address; registry: Address; compositeFeedId: Uint8Array;
   layout: MimirCompositeExecutionLayout; witnesses: readonly MimirInitSourceWitness[];
   components: readonly MimirInitFusedComponentAccounts[]; converter?: MimirInitFusedConverterAccounts;
 }>): MimirBetaInstruction[] {
@@ -434,7 +441,7 @@ export function buildMimirInitFusedCompositeClosure(a: Readonly<{
     return reject("CompositeExecutionDefinitionMismatch: account rows");
   }
   checkVectors(layout, [...a.components.map((c) => c.externals), ...(a.converter?.sources.map((s) => s.externals) ?? [])]);
-  return buildMimirInitFusedClosure({ tag: 88, programId: a.programId, payer: a.payer, execution: a.execution, feedId: a.compositeFeedId,
+  return buildMimirInitFusedClosure({ tag: 88, programId: a.programId, payer: a.payer, execution: a.execution, collateralLock: a.collateralLock, feedId: a.compositeFeedId,
     layout, witnesses: a.witnesses, beginAccounts: [a.compositeConfig],
     sealAccounts: [a.compositeConfig, a.registry, MIMIR_BETA_SYSTEM_PROGRAM_ID,
       ...a.components.flatMap((c) => [c.sourceConfig, c.feedConfig, c.sourcingPlan, ...c.externals]),

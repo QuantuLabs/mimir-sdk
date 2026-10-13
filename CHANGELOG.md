@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.41
+
+- Tag 88/90 BEGIN appends the read-only canonical `FeedCollateralLock` PDA (`["feed_collateral_lock", feedId]`) after the instructions sysvar; GROW/SEAL are unchanged. `buildMimirInitFused{Closure,ClassicClosure,CompositeClosure}` take a required `collateralLock`.
+- `prepareMimirClassicExecutionAttach` and the refresh-group `compositeInitializer` read the lock and refuse with `INIT_PAYER_NOT_FEED_CREATOR` unless the payer is `lock.creator` (missing/malformed lock: `ACCOUNT_MALFORMED`), before any transaction is built.
+
 ## 0.4.0-onetx.40
 
 - `prepareMimirBetaClassicRefresh` in `publish` mode reads the feed snapshot post-state from the same exact simulation and refuses with `CLASSIC_PUBLICATION_NOT_FRESH` before returning a transaction unless it is Fresh (`status` 0), at the next snapshot revision, with a positive publication time; a missing or wrongly owned/sized post-account fails closed. `sample` mode is unchanged.

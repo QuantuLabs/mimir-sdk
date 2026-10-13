@@ -111,6 +111,7 @@ throwsAbi(() => encodeMimirInitFusedBeginData({ compositeFeedId: feed, component
 const dlmmConv = deriveMimirFusedRecipe({ role: "converter", adapterType: 3, adapterVersion: 0, externalWidth: 9, minSlotGap: 1, accountsBindingVersion: 1 });
 const bigAdmitted = mimirCompositeExecutionLayout(Array(5).fill(cpmm()), Array(5).fill(dlmmConv));
 const keys = Array.from({ length: 80 }, (_, i) => bytesAddress(new Uint8Array(32).fill(i + 1)));
+const LOCK = bytesAddress(new Uint8Array(32).fill(200));
 const witness = (i: number, gap: number): MimirInitSourceWitness => ({ feedId: Uint8Array.from({ length: 32 }, (_, k) => (k + i + 1) & 255), sourceIndex: i % 5,
   ringVersion: 1, minSlotGap: gap, expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32).fill(i + 1),
   sourceSetSiblings: [1, 2, 3].map((x) => new Uint8Array(32).fill(x)), accountsSiblings: [4, 5, 6].map((x) => new Uint8Array(32).fill(x)) });
@@ -118,13 +119,14 @@ let k = 10;
 const comp = Array.from({ length: 5 }, () => ({ sourceConfig: keys[k++]!, feedConfig: keys[k++]!, sourcingPlan: keys[k++]!, externals: [keys[k++]!, keys[k++]!, keys[k++]!, keys[k++]!] }));
 const conv = { feedConfig: keys[k++]!, sourcingPlan: keys[k++]!, sources: Array.from({ length: 5 }, () => ({ sourceConfig: keys[k++]!,
   externals: Array.from({ length: 9 }, (_, i) => keys[(k + i) % 80]!) })) };
-const closure = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, compositeConfig: keys[2]!, registry: keys[3]!,
+const closure = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, collateralLock: LOCK, compositeConfig: keys[2]!, registry: keys[3]!,
   compositeFeedId: feed, layout: bigAdmitted, witnesses: [...Array.from({ length: 5 }, (_, i) => witness(i, 1)), ...Array.from({ length: 5 }, (_, i) => witness(i + 5, 1))],
   components: comp, converter: conv });
 assert.deepEqual(closure.map((ix) => [ix.data[0], ix.data[1], ix.data.length, ix.accounts.length]),
-  [[88, 0, 40, 5], [88, 1, 38, 4], [88, 2, 36 + 301 * 10, 5 + 5 * 7 + 2 + 5 * 10 + 1]]);
+  [[88, 0, 40, 6], [88, 1, 38, 4], [88, 2, 36 + 301 * 10, 5 + 5 * 7 + 2 + 5 * 10 + 1]]);
 assert.equal(new DataView(closure[1]!.data.buffer, closure[1]!.data.byteOffset).getUint32(34, true), 10_240);
-assert.deepEqual(closure[0]!.accounts.map((m) => [m.isSigner, m.isWritable]), [[true, true], [false, true], [false, false], [false, false], [false, false]]);
+assert.deepEqual(closure[0]!.accounts.map((m) => [m.isSigner, m.isWritable]), [[true, true], [false, true], [false, false], [false, false], [false, false], [false, false]]);
+assert.deepEqual(closure[0]!.accounts.map((m) => m.address), [keys[0], keys[1], keys[2], "11111111111111111111111111111111", "Sysvar1nstructions1111111111111111111111111", LOCK]);
 assert.equal(closure[0]!.accounts[4]!.address, MIMIR_INSTRUCTIONS_SYSVAR_ID); assert.equal(closure[2]!.accounts.at(-1)!.address, MIMIR_INSTRUCTIONS_SYSVAR_ID);
 assert.ok(closure[2]!.accounts.slice(2).every((m) => !m.isWritable && !m.isSigner));
 const seal = closure[2]!.data;
@@ -133,15 +135,15 @@ assert.deepEqual(seal.subarray(36 + 16 * 5, 36 + 16 * 6), encodeMimirFusedDescri
 const w0 = seal.subarray(36 + 160, 36 + 160 + 285);
 assert.equal(w0[32], 0); assert.deepEqual([...w0.subarray(33, 37)], [1, 0, 1, 0]); assert.ok(w0.subarray(53, 61).every((x) => x === 0));
 assert.equal(hex(await sha256(seal)), "24e4b24725eb05fbd21b67b15344f9350f38680ad89f427bbe0017c3a9018b3e");
-throwsAbi(() => buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, compositeConfig: keys[2]!, registry: keys[3]!,
+throwsAbi(() => buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, collateralLock: LOCK, compositeConfig: keys[2]!, registry: keys[3]!,
   compositeFeedId: feed, layout: bigAdmitted, witnesses: [], components: comp, converter: conv }), /witness count/);
-throwsAbi(() => buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, compositeConfig: keys[2]!, registry: keys[3]!,
+throwsAbi(() => buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, collateralLock: LOCK, compositeConfig: keys[2]!, registry: keys[3]!,
   compositeFeedId: feed, layout: bigAdmitted, witnesses: Array.from({ length: 10 }, (_, i) => witness(i, 2)), components: comp, converter: conv }), /slot gap/);
-throwsAbi(() => buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, compositeConfig: keys[2]!, registry: keys[3]!,
+throwsAbi(() => buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, collateralLock: LOCK, compositeConfig: keys[2]!, registry: keys[3]!,
   compositeFeedId: feed, layout: bigAdmitted, witnesses: [], components: [{ ...comp[0]!, externals: comp[0]!.externals.slice(1) }, ...comp.slice(1)], converter: conv }), /width/);
-throwsAbi(() => buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, compositeConfig: keys[2]!, registry: keys[3]!,
+throwsAbi(() => buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, collateralLock: LOCK, compositeConfig: keys[2]!, registry: keys[3]!,
   compositeFeedId: feed, layout: bigAdmitted, witnesses: [], components: [{ ...comp[0]!, externals: [keys[0]!, keys[0]!, keys[1]!, keys[2]!] }, ...comp.slice(1)], converter: conv }), /duplicate role/);
-assert.throws(() => buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, compositeConfig: keys[2]!, registry: keys[3]!,
+assert.throws(() => buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer: keys[0]!, execution: keys[1]!, collateralLock: LOCK, compositeConfig: keys[2]!, registry: keys[3]!,
   compositeFeedId: feed, layout: big, witnesses: [], components: comp, converter: conv }), (e: { code?: string }) => e.code === "CLASSIC_CONVERTER_UNSUPPORTED");
 
 // Tag-87 CAS golden data and metas.

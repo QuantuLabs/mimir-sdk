@@ -34,8 +34,8 @@ const { hex, sha256 } = await import("../src/beta/bytes.js");
 // Tag-90 creation closure for one AMM-v4 sampled (mode 4) primary row; SEAL is what the image below materializes.
 const amm = deriveMimirClassicRecipe({ role: "primary", adapterType: 4, adapterVersion: 0, externalWidth: 8, temporalModuleVersion: 4, minSlotGap: 1 });
 const layout = mimirClassicExecutionLayout([amm], []);
-const snapshot = pda("feed_snapshot", FEED); const execution = pda("classic_execution", FEED);
-const closure = buildMimirInitFusedClassicClosure({ programId: b58(program), payer, execution: b58(execution), snapshot: b58(snapshot),
+const snapshot = pda("feed_snapshot", FEED); const execution = pda("classic_execution", FEED); const lock = pda("feed_collateral_lock", FEED);
+const closure = buildMimirInitFusedClassicClosure({ programId: b58(program), payer, execution: b58(execution), collateralLock: b58(lock), snapshot: b58(snapshot),
   feedConfig: b58(pda("feed_config", FEED)), sourcingPlan: b58(pda("sourcing_plan", FEED)), registry: b58(pda("mimir_registry", [0, 0])), feedId: FEED, layout,
   witnesses: [{ feedId: FEED, sourceIndex: 0, ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n,
     expectedPlanHash: PLAN_HASH, sourceSetSiblings: [1, 2, 3].map((b) => new Uint8Array(32).fill(b)), accountsSiblings: [4, 5, 6].map((b) => new Uint8Array(32).fill(b)) }],

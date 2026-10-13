@@ -3218,7 +3218,7 @@ console.log("beta creation-stage tests passed");
   const second = await creationFixture(1, [creator], "composite", addr(9), { ...heavyArgs, discoveryQueries: secondQueries, receipts: [r1], configuredStateReceipt: r1, observations: [observe(r1)] });
   assert.deepEqual(first.plan.steps.map(({ stepId }) => stepId), ["composite:activate", "composite:execution"]);
   assert.deepEqual([first.next!.transaction.packet.serializedTransactionBytes, second.next!.transaction.packet.serializedTransactionBytes,
-    second.next!.transaction.packet.accountCount], [2159, 3981, 61]);
+    second.next!.transaction.packet.accountCount], [2159, 4014, 62]);
   assert.equal(firstQueries.length, 5);
   assert.deepEqual(secondQueries, firstQueries, "each preparation refreshes every exact component search");
   const splitArgs = { ...heavyArgs, stagedExecution: true as const };
@@ -3231,7 +3231,7 @@ console.log("beta creation-stage tests passed");
     configuredStateReceipt: sr1, observations: [observe(sr1), observe(sr2)] });
   console.log("heavy explicit split packets:", [split1, split2, split3].map((s) => ({ step: s.next!.step.stepId,
     bytes: s.next!.transaction.packet.serializedTransactionBytes, keys: s.next!.transaction.packet.accountCount })));
-  assert.deepEqual([split1, split2, split3].map((s) => s.next!.transaction.packet.serializedTransactionBytes), [2159, 3650, 1797]);
+  assert.deepEqual([split1, split2, split3].map((s) => s.next!.transaction.packet.serializedTransactionBytes), [2159, 3683, 1797]);
   assert.deepEqual([split2.plan.draftHash, split3.plan.draftHash], [split1.plan.draftHash, split1.plan.draftHash]);
 
   const { makeBetaCaptureFixture } = await import("./fixtures/betaCaptureFixtures.js");
@@ -3263,8 +3263,8 @@ console.log("beta creation-stage tests passed");
     configuredStateReceipt: ar1, observations: [observe(ar1), observe(ar2)] });
   console.log("heavier automatic split packets:", [auto1, auto2, auto3].map((s) => ({ step: s.next!.step.stepId,
     bytes: s.next!.transaction.packet.serializedTransactionBytes, keys: s.next!.transaction.packet.accountCount })));
-  assert.deepEqual([auto1, auto2, auto3].map((s) => s.next!.transaction.packet.serializedTransactionBytes), [2192, 3912, 1667]);
-  assert.deepEqual([auto1, auto2, auto3].map((s) => s.next!.transaction.packet.accountCount), [34, 56, 42]);
+  assert.deepEqual([auto1, auto2, auto3].map((s) => s.next!.transaction.packet.serializedTransactionBytes), [2192, 3945, 1667]);
+  assert.deepEqual([auto1, auto2, auto3].map((s) => s.next!.transaction.packet.accountCount), [34, 57, 42]);
   assert.deepEqual([auto2.canonicalDraftJson, auto3.canonicalDraftJson], [auto1.canonicalDraftJson, auto1.canonicalDraftJson]);
   assert.deepEqual([auto2.draftHash, auto3.draftHash], [auto1.draftHash, auto1.draftHash]);
   const instructions = [...auto2.next!.transaction.instructions, ...auto3.next!.transaction.instructions];
@@ -3292,7 +3292,7 @@ console.log("beta creation-stage tests passed");
     allowCollateralFunding: true, collateralAccountMissing: true, preparationCalls: calls }).catch((error: unknown) => error);
   assert.ok(refusal instanceof MimirBetaPacketRefusalError);
   assert.equal(refusal.stage, "composite:init");
-  assert.match(refusal.message, /62 keys.*4,096 serialized bytes/);
+  assert.match(refusal.message, /63 keys.*4,096 serialized bytes/);
   assert.deepEqual(calls, { blockhash: 0, simulation: 0 });
   console.log("oversized initializer:", refusal.message, calls);
 

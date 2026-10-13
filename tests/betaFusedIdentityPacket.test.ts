@@ -189,7 +189,7 @@ for (const kind of ["classic", "composite"] as const) {
     minSlotGap: 1, accountsBindingVersion: 1 })], []);
   const execution = fresh(); const csp = fresh(); const cfc = fresh(); const fusedFeed = new Uint8Array(32).fill(3);
   const externals = [fresh(), fresh(), fresh(), fresh()];
-  const fusedTail = kind === "classic" ? [] : [...buildMimirInitFusedCompositeClosure({ programId: mimirProgramId, payer: authority, execution,
+  const fusedTail = kind === "classic" ? [] : [...buildMimirInitFusedCompositeClosure({ programId: mimirProgramId, payer: authority, execution, collateralLock: fresh(),
     compositeConfig: cfc, registry: fresh(), compositeFeedId: fusedFeed, layout: fusedLayout, witnesses: [{ feedId: new Uint8Array(32).fill(4), sourceIndex: 0,
       ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32),
       sourceSetSiblings: [0, 1, 2].map(() => new Uint8Array(32)), accountsSiblings: [0, 1, 2].map(() => new Uint8Array(32)) }],

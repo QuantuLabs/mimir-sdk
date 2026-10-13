@@ -1632,7 +1632,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
         nowUnix: intervalNowUnix, cluster });
       if (!marker.ready) throw new MimirClassicNativeNotReadyError(marker);
     });
-    const closure = buildMimirInitFusedClassicClosure({ programId: dependencies.deployment.mimirProgramId, payer: args.authority, execution,
+    const closure = buildMimirInitFusedClassicClosure({ programId: dependencies.deployment.mimirProgramId, payer: args.authority, execution, collateralLock: pdas.collateralLock[0],
       snapshot: pdas.snapshot[0], feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0], registry: context.registry.address,
       feedId: addressBytes(feedId), layout, witnesses: [...rows, ...converterRows].map(({ witness }) => witness), primary: rows,
       ...(converterSources.length ? { converter: { feedConfig: converterSources[0]!.feedConfig, sourcingPlan: converterSources[0]!.sourcingPlan,
@@ -2395,7 +2395,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
       ...componentActivationAccounts.flatMap(({ feed, asset, owner }) => [instructionAccount(feed), instructionAccount(asset),
         instructionAccount(owner, false, true)])] });
   const [compositeSnapshot] = await deriveMimirBetaPda({ programId: program, seed: "composite_snapshot", values: [compositeFeedId] });
-  const initializer = buildMimirInitFusedCompositeClosure({ programId: program, payer: args.authority, execution,
+  const initializer = buildMimirInitFusedCompositeClosure({ programId: program, payer: args.authority, execution, collateralLock,
     compositeConfig: encoded.configAddress, registry: context.registry.address, compositeFeedId, layout,
     witnesses: [...componentRows, ...converterRows].map(({ witness }) => witness),
     components: componentRows.map(({ sourceConfig, feedConfig, sourcingPlan, externals }) => ({ sourceConfig, feedConfig, sourcingPlan, externals })),

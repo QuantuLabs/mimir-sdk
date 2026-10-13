@@ -470,7 +470,7 @@ export async function decodeMimirClassicExecutionAccount(a: Readonly<{
 export interface MimirInitClassicRowAccounts { readonly sourceConfig: Address; readonly externals: readonly Address[] }
 
 export function buildMimirInitFusedClassicClosure(a: Readonly<{
-  programId: Address; payer: Address; execution: Address; snapshot: Address; feedConfig: Address; sourcingPlan: Address; registry: Address;
+  programId: Address; payer: Address; execution: Address; collateralLock: Address; snapshot: Address; feedConfig: Address; sourcingPlan: Address; registry: Address;
   feedId: Uint8Array; layout: MimirClassicExecutionLayout; witnesses: readonly MimirInitSourceWitness[];
   primary: readonly MimirInitClassicRowAccounts[];
   converter?: Readonly<{ feedConfig: Address; sourcingPlan: Address; sources: readonly MimirInitClassicRowAccounts[] }>;
@@ -481,7 +481,7 @@ export function buildMimirInitFusedClassicClosure(a: Readonly<{
   }
   const rows = [...a.primary, ...(a.converter?.sources ?? [])];
   checkVectors(layout, rows.map((r) => r.externals));
-  return buildMimirInitFusedClosure({ tag: MIMIR_INIT_FUSED_CLASSIC_TAG, programId: a.programId, payer: a.payer, execution: a.execution,
+  return buildMimirInitFusedClosure({ tag: MIMIR_INIT_FUSED_CLASSIC_TAG, programId: a.programId, payer: a.payer, execution: a.execution, collateralLock: a.collateralLock,
     feedId: a.feedId, layout, witnesses: a.witnesses, beginAccounts: [a.snapshot], beginWritable: [a.snapshot],
     sealAccounts: [a.snapshot, a.feedConfig, a.sourcingPlan, a.registry, MIMIR_BETA_SYSTEM_PROGRAM_ID,
       ...a.primary.flatMap((r) => [r.sourceConfig, ...r.externals]),
