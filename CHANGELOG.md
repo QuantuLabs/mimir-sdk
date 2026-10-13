@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0-onetx.48
+
+- Composite creation resolves its distinct existing feeds (and the exact pool searches of each feed's sources) concurrently, one owner per feed, assembled in canonical order; errors surface in canonical order. Every floor, binding and drift check is unchanged.
+- `revalidateSelectedPools` first closes the selected pools' frozen read plans in one coherent capture, re-derives each plan from that capture's own primary and requires the same closure; on closure drift or `CAPTURE_PLAN_MISMATCH` it falls back to the primary-then-capture revalidation (PumpSwap always uses the fallback). Search results now carry their capture's Mimir condition word.
+- An existing single-source feed resolved during creation reuses the request-local exact-search capture instead of revalidating it again, when that capture is at or above the source read floor.
+- `prepareMimirBetaClassicRefresh` probes the execution account alongside revalidation, chooses the native-tailed mode from its descriptors, loads the primary once with execution and snapshot inside the coherent cohort (byte equality against the probe, else `PLAN_STALE`), and loads the converter concurrently.
+- `prepareMimirStandalonePublication` with `readAccounts` authenticates from one cohort seeded at `minContextSlot` from the built producers (execution, externals, bound PDAs, admin, Clock per the group's recipes); an incomplete seed falls back to one union read at the newer floor with execution equality. The composite refresh-group builder reads component and converter source configs in the execution/snapshot/admin wave.
+- `observeMimirBetaReceipt` / `observeMimirBetaReceiptChain` accept `finalityAttempts` (1..120, default 120). When an expiry proof's exact floor is still not finalized after that bound, they throw `MimirBetaExpiryFinalizingError` (`EXPIRY_FINALIZING`, with `signature` and `floor`); it is neither expired nor retryable.
+
 ## 0.4.0-onetx.47
 
 - No runtime or public API change: removed dead private helpers and constants, stale import bindings, and the unused direct dependencies `@orca-so/whirlpools`, `@raydium-io/raydium-sdk-v2` and `decimal.js`.
