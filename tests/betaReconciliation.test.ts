@@ -5,6 +5,7 @@ import bs58 from "bs58";
 import { getAddressFromPublicKey } from "@solana/addresses";
 import { createSolanaRpcFromTransport, signature as kitSignature } from "@solana/kit";
 import { addressBytes, base64, bytesAddress, hex, sha256 } from "../src/beta/bytes.js";
+import { MimirBetaExpiryFinalizingError } from "../src/beta/errors.js";
 import { getCompiledTransactionMessageDecoder, getCompiledTransactionMessageEncoder } from "@solana/transaction-messages";
 import { assertMimirBetaReviewedMessageV1, compileMimirBetaTransactionV1, mimirBetaReviewedMessageOfWalletV1,
   mimirBetaReviewedToWalletInstructionIndexesV1, partiallySignMimirBetaTransactionV1, verifyMimirBetaWalletSignedTransactionV1 } from "../src/beta/transactionV1.js";
@@ -394,6 +395,16 @@ assert.equal((await observeMimirBetaReceipt({ rpc: adapterLag.rpc, receipt, fina
 const stalled = laggingFinality(0, kitLag);
 await assert.rejects(() => observeMimirBetaReceipt({ rpc: stalled.rpc, receipt, finalityDelayMs: 0 }), (error: unknown) => (error as { code?: number }).code === -32016);
 assert.equal(stalled.requested.length, 120); assert(stalled.requested.every((floor) => floor === 201n));
+const interactive = laggingFinality(0, kitLag);
+await assert.rejects(() => observeMimirBetaReceipt({ rpc: interactive.rpc, receipt, finalityDelayMs: 0, finalityAttempts: 2 }),
+  (error: unknown) => error instanceof MimirBetaExpiryFinalizingError && error.code === "EXPIRY_FINALIZING" && error.floor === 201n &&
+    error.signature === receipt.signature);
+assert.deepEqual(interactive.requested, [201n, 201n], "an interactive bound keeps the exact expiry floor and stops early");
+const interactiveCaughtUp = laggingFinality(40, kitLag);
+assert.equal((await observeMimirBetaReceipt({ rpc: interactiveCaughtUp.rpc, receipt, finalityDelayMs: 0, finalityAttempts: 3 })).state, "expired");
+for (const finalityAttempts of [0, 121, 1.5]) {
+  await assert.rejects(() => observeMimirBetaReceipt({ rpc: interactive.rpc, receipt, finalityAttempts }), /INVALID_ARGUMENT/);
+}
 const otherFailure = laggingFinality(40, () => new Error("RPC transport down"));
 await assert.rejects(() => observeMimirBetaReceipt({ rpc: otherFailure.rpc, receipt, finalityDelayMs: 0 }), /RPC transport down/);
 assert.equal(otherFailure.requested.length, 1);

@@ -24,7 +24,7 @@ import { computeMimirBetaCompositeComponentSetHash, deriveMimirBetaCompositeFeed
   deriveMimirBetaTickerPda } from "./abi.js";
 import { decodeMimirBetaSplMint, decodeMimirBetaSplTokenAccount } from "./context.js";
 import { assertMimirBetaCompositeFeeVaultBinding } from "./revenue.js";
-import { betaError } from "./errors.js";
+import { betaError, MimirBetaExpiryFinalizingError } from "./errors.js";
 import { sealMimirBetaExpiredObservation } from "../internal/expiredObservationSeal.js";
 import { decodeMimirOneCharAllowance, deriveMimirOneCharAllowancePda } from "./oneChar.js";
 import { decodeMimir8004AgentAccount, decodeMimir8004DisplayNameMetadata } from "./identity8004.js";
@@ -1135,6 +1135,7 @@ type ReceiptChainArgs = {
   readonly rpc: MimirBetaReconciliationRpc;
   readonly receipts: readonly MimirBetaStageReceipt[];
   readonly minContextSlot?: bigint;
+  readonly finalityAttempts?: number;
 };
 
 function classicProposalAddresses(lineage: MimirBetaReviewedStepLineage): ReadonlySet<Address> {
@@ -1266,6 +1267,7 @@ export async function observeMimirBetaReceiptChain(args: ReceiptChainArgs): Prom
   const latest = await observeMimirBetaReceipt({
     rpc: args.rpc, receipt,
     ...(args.minContextSlot === undefined ? {} : { minContextSlot: args.minContextSlot }),
+    ...(args.finalityAttempts === undefined ? {} : { finalityAttempts: args.finalityAttempts }),
   });
   if (latest.state !== "expired") return observations;
   const predecessors = await observeReceiptChain({
@@ -1291,7 +1293,13 @@ export async function observeMimirBetaReceipt(args: {
   readonly preparedStep?: MimirBetaPreparedStep;
   readonly finalityDelayMs?: number;
   readonly minContextSlot?: bigint;
+  /** Bounded floor acquisitions for an expiry proof (1..120, default 120); exhaustion throws `MimirBetaExpiryFinalizingError`. */
+  readonly finalityAttempts?: number;
 }): Promise<MimirBetaProvenObservation> {
+  const finalityAttempts = args.finalityAttempts ?? MIMIR_BETA_EXPIRY_FINALITY_ATTEMPTS;
+  if (!Number.isSafeInteger(finalityAttempts) || finalityAttempts < 1 || finalityAttempts > MIMIR_BETA_EXPIRY_FINALITY_ATTEMPTS) {
+    betaError("INVALID_ARGUMENT", "expiry finality attempts must be 1..120");
+  }
   const reviewedStep = await authenticateMimirBetaReviewedStep(args.receipt);
   const message = assertMimirBetaReviewedMessageV1(fromBase64(args.receipt.messageBase64), reviewedStep);
   const getTransaction = async () => decodeMimirBetaFinalizedTransactionResponse(args.receipt.signature, await args.rpc.getTransaction(args.receipt.signature, {
@@ -1358,7 +1366,11 @@ export async function observeMimirBetaReceipt(args: {
       postAccounts = await reader.accounts(addresses, floor);
       break;
     } catch (error) {
-      if (attempt >= MIMIR_BETA_EXPIRY_FINALITY_ATTEMPTS || !minContextSlotNotReached(error)) throw error;
+      if (!minContextSlotNotReached(error)) throw error;
+      if (attempt >= finalityAttempts) {
+        if (finalityAttempts < MIMIR_BETA_EXPIRY_FINALITY_ATTEMPTS) throw new MimirBetaExpiryFinalizingError(args.receipt.signature, floor);
+        throw error;
+      }
       await new Promise<void>((resolve) => setTimeout(resolve, args.finalityDelayMs ?? 500));
     }
   }

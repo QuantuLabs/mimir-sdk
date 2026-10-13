@@ -47,7 +47,8 @@ export type MimirBetaErrorCode =
   | "CLASSIC_PUBLICATION_NOT_FRESH"
   | "CLASSIC_RECIPE_UNSUPPORTED"
   | "INIT_PAYER_NOT_FEED_CREATOR"
-  | "RELEASE_SCOPE_UNSUPPORTED";
+  | "RELEASE_SCOPE_UNSUPPORTED"
+  | "EXPIRY_FINALIZING";
 
 export class MimirBetaError extends Error {
   constructor(
@@ -266,6 +267,15 @@ export class MimirBetaStalePreparationError extends MimirBetaError implements Mi
     this.currentSlot = facts.currentSlot;
     this.observedUnixTimestamp = facts.observedUnixTimestamp;
     this.currentUnixTimestamp = facts.currentUnixTimestamp;
+    Object.freeze(this);
+  }
+}
+
+/** The receipt's blockhash expired with no history, but its rollback floor is not finalized within the caller's bound; neither expired nor retryable yet. */
+export class MimirBetaExpiryFinalizingError extends MimirBetaError {
+  constructor(readonly signature: string, readonly floor: bigint) {
+    super("EXPIRY_FINALIZING", `expiry proof waits for finalized slot ${floor}`);
+    this.name = "MimirBetaExpiryFinalizingError";
     Object.freeze(this);
   }
 }
