@@ -180,13 +180,19 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   components = [1, 2]; conversion = true;
   accounts.delete(executionKey);
   const lockKey = pda("feed_collateral_lock", id(77)).toBase58();
-  const lock = (creator: Address) => { const d = new Uint8Array(160); const v = new DataView(d.buffer);
+  const lock = (creator: Address, status = 1, amount = 1n) => { const d = new Uint8Array(160); const v = new DataView(d.buffer);
     d.set(Buffer.from("MIMIRCOL")); v.setUint16(10, 160, true); d.set(id(77), 16); d.set(new PublicKey(creator).toBytes(), 48); d.set(id(5), 80);
-    v.setBigUint64(112, 1n, true); v.setBigUint64(120, 1n, true); d[144] = 1; return d; };
+    v.setBigUint64(112, amount, true); v.setBigUint64(120, 1n, true); d[144] = status; return d; };
   await assert.rejects(builder.compositeInitializer!(target.compositeConfig), /ACCOUNT_MALFORMED/, "missing collateral lock refuses before tag 88");
   accounts.set(lockKey, lock(b58(pda("other", id(2)))));
   await assert.rejects(builder.compositeInitializer!(target.compositeConfig), /INIT_PAYER_NOT_FEED_CREATOR/, "non-creator payer refuses before tag 88");
-  accounts.set(lockKey, lock(payer));
+  accounts.set(lockKey, lock(b58(pda("other", id(2))), 2, 0n));
+  await assert.rejects(builder.compositeInitializer!(target.compositeConfig), /INIT_PAYER_NOT_FEED_CREATOR/, "non-creator one-character lock refuses before tag 88");
+  for (const [status, amount] of [[1, 0n], [2, 1n]] as const) {
+    accounts.set(lockKey, lock(payer, status, amount));
+    await assert.rejects(builder.compositeInitializer!(target.compositeConfig), /ACCOUNT_MALFORMED/, "mismatched lock status/amount refuses before tag 88");
+  }
+  accounts.set(lockKey, lock(payer, 2, 0n));
   adapterOf[9] = 2; widthOf[9] = 5;
   await assert.rejects(builder.compositeInitializer!(target.compositeConfig), /CLASSIC_CONVERTER_UNSUPPORTED/, "CPMM-native converter is refused before tag 88");
   adapterOf[9] = 3; widthOf[9] = 9;

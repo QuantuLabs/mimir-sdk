@@ -4833,6 +4833,33 @@ assert.throws(
     ),
   /InvalidFeedCollateralLock/,
 );
+const oneCharLockHeader = decodeFeedCollateralLockHeader(
+  buildTestFeedCollateralLockHeader((data) => {
+    data[FEED_COLLATERAL_LOCK_OFFSETS.status] = 2;
+    data.writeBigUInt64LE(0n, FEED_COLLATERAL_LOCK_OFFSETS.lockedAmountRaw);
+  }),
+);
+assert.equal(oneCharLockHeader.status, 2);
+assert.equal(oneCharLockHeader.lockedAmountRaw, 0n);
+assert.throws(
+  () =>
+    decodeFeedCollateralLockHeader(
+      buildTestFeedCollateralLockHeader((data) => {
+        data[FEED_COLLATERAL_LOCK_OFFSETS.status] = 2;
+      }),
+    ),
+  /InvalidFeedCollateralLock/,
+);
+assert.throws(
+  () =>
+    decodeFeedCollateralLockHeader(
+      buildTestFeedCollateralLockHeader((data) => {
+        data[FEED_COLLATERAL_LOCK_OFFSETS.status] = 3;
+        data.writeBigUInt64LE(0n, FEED_COLLATERAL_LOCK_OFFSETS.lockedAmountRaw);
+      }),
+    ),
+  /InvalidEnum/,
+);
 
 const feeVaultHeader = decodeFeedFeeVaultHeader(buildTestFeedFeeVaultHeader());
 assert.equal(Buffer.from(feeVaultHeader.feedId).equals(Buffer.from(TEST_FEED_ID)), true);

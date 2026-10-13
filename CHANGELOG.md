@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.44
+
+- `decodeFeedCollateralLockHeader` accepts the program's one-character lock state (`FeedCollateralLockStatus.OneCharGranted = 2` with `lockedAmountRaw == 0`) alongside `Locked = 1` with a nonzero amount; mismatched status/amount pairings stay refused. Classic attach and existing-composite initialization now admit a creator-owned one-character lock.
+- Built on 0.4.0-onetx.41; the snapshot cap model (`bandCapitalNotional` / max recommended notional) is unchanged from .41. 0.4.0-onetx.42 and 0.4.0-onetx.43 are superseded and must not be used.
+
 ## 0.4.0-onetx.41
 
 - Tag 88/90 BEGIN appends the read-only canonical `FeedCollateralLock` PDA (`["feed_collateral_lock", feedId]`) after the instructions sysvar; GROW/SEAL are unchanged. `buildMimirInitFused{Closure,ClassicClosure,CompositeClosure}` take a required `collateralLock`.

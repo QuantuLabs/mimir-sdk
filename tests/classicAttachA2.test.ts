@@ -36,11 +36,11 @@ const SYSTEM = "11111111111111111111111111111111" as Address;
 type Envelope = { owner: Address; data: Uint8Array; executable?: boolean } | null;
 const read = (obs: Uint8Array | null, execution: Envelope = null) => ({ slot: 900n, value: [execution && { ...account(execution.owner, execution.data), executable: !!execution.executable },
   account(PROGRAM, snapshot), account("Sysvar1111111111111111111111111111111111111" as Address, clock), ...(obs ? [account(CPMM, obs)] : [])] });
-const lockData = (creator: Address) => {
+const lockData = (creator: Address, status = 1, amount = 1n) => {
   const d = new Uint8Array(FEED_COLLATERAL_LOCK_HEADER_LEN); const v = new DataView(d.buffer);
   d.set(FEED_COLLATERAL_LOCK_MAGIC, LO.magic); v.setUint16(LO.headerLen, FEED_COLLATERAL_LOCK_HEADER_LEN, true);
   d.set(addressBytes(FEED_ID), LO.feedId); d.set(addressBytes(creator), LO.creator); d.set(addressBytes(Q), LO.collateralMint);
-  v.setBigUint64(LO.lockedAmountRaw, 1n, true); v.setBigUint64(LO.createdSlot, 1n, true); d[LO.status] = 1; return d;
+  v.setBigUint64(LO.lockedAmountRaw, amount, true); v.setBigUint64(LO.createdSlot, 1n, true); d[LO.status] = status; return d;
 };
 const LOCKED = account(PROGRAM, lockData(key(40)));
 const attach = (recipe: string, obs: Uint8Array | null, execution: Envelope = null, lock: unknown = LOCKED) => mimirClassicExecutionAttachFromState({ loaded,
@@ -79,7 +79,11 @@ for (const envelope of [{ owner: CPMM, data: new Uint8Array(0) }, { owner: SYSTE
 }
 await rejects(attach("quiet", ready), "INVALID_ARGUMENT");
 await rejects(attach("native-bounded", ready, null, account(PROGRAM, lockData(key(41)))), "INIT_PAYER_NOT_FEED_CREATOR");
-for (const lock of [null, account(SYSTEM, lockData(key(40))), account(PROGRAM, new Uint8Array(160))]) await rejects(attach("native-bounded", ready, null, lock), "ACCOUNT_MALFORMED");
+await rejects(attach("native-bounded", ready, null, account(PROGRAM, lockData(key(41), 2, 0n))), "INIT_PAYER_NOT_FEED_CREATOR");
+const oneChar = await attach("native-bounded", ready, null, account(PROGRAM, lockData(key(40), 2, 0n)));
+assert.deepEqual(oneChar.instructions.map((ix) => [...ix.data]), native.instructions.map((ix) => [...ix.data]));
+for (const lock of [null, account(SYSTEM, lockData(key(40))), account(PROGRAM, new Uint8Array(160)),
+  account(PROGRAM, lockData(key(40), 1, 0n)), account(PROGRAM, lockData(key(40), 2, 1n))]) await rejects(attach("native-bounded", ready, null, lock), "ACCOUNT_MALFORMED");
 for (const obs of [observation(NOW - 61n, [600n, 0n]), observation(NOW - 5n, [133n, 0n]), observation(NOW - 5n, [1_801n, 0n])]) {
   await assert.rejects(attach("native-bounded", obs), (e: Error) => e instanceof MimirClassicNativeNotReadyError && e.code === "CLASSIC_NATIVE_NOT_READY");
 }

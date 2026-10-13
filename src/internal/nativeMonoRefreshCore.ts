@@ -1565,9 +1565,10 @@ export function decodeFeedCollateralLockHeader(input: Uint8Array): FeedCollatera
     status: data[FEED_COLLATERAL_LOCK_OFFSETS.status]!,
     bump: data[FEED_COLLATERAL_LOCK_OFFSETS.bump]!,
   };
-  validateEnum(header.status, FeedCollateralLockStatus.Locked);
-  if (header.status !== FeedCollateralLockStatus.Locked || isZeroBytes(header.feedId) || isZeroBytes(header.creator) ||
-    isZeroBytes(header.collateralMint) || header.lockedAmountRaw === 0n || header.createdSlot === 0n) {
+  validateEnum(header.status, FeedCollateralLockStatus.OneCharGranted);
+  if ((header.status !== FeedCollateralLockStatus.Locked && header.status !== FeedCollateralLockStatus.OneCharGranted) ||
+    isZeroBytes(header.feedId) || isZeroBytes(header.creator) || isZeroBytes(header.collateralMint) ||
+    (header.lockedAmountRaw === 0n) !== (header.status === FeedCollateralLockStatus.OneCharGranted) || header.createdSlot === 0n) {
     throw new Error("InvalidFeedCollateralLock");
   }
   return header;

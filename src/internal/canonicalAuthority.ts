@@ -245,7 +245,7 @@ const RECORDS = {
     feedId: 0, snapshotRevision: 32, snapshotSlot: 40, priceX64: 48,
     contributionX64: 64,
   },
-  FeedCollateralLockStatus: { Locked: 1 },
+  FeedCollateralLockStatus: { Locked: 1, OneCharGranted: 2 },
   FeedFeeVaultStatus: { Active: 1 },
   AdminConfigStatus: { Active: 1, Paused: 2 },
   GovernancePolicyStatus: { Active: 0, Paused: 1 },
