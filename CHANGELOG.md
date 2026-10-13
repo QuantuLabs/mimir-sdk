@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.38
+
+- Export `isMimirBetaCohortNotConverged` from `/beta`: the exact convergence-exhaustion refusal, distinct from other `RPC_CONTEXT_MISMATCH` refusals.
+- The atomic cohort fallback requests a uniform `dataSlice` prefix of `max(45, 1 + largest observed full-account length)` bytes instead of complete accounts; refuses unchanged above 65,536 bytes and refuses any non-header account whose returned length reaches the prefix.
+
 ## 0.4.0-onetx.37
 
 - `prepareMimirStandalonePublication` accepts a recent-blockhash provider, called once after group building and trusted account authentication, immediately before exact compilation/simulation; a value still works.

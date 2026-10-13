@@ -1,9 +1,14 @@
 import type { AccountInfo, Commitment, Connection, GetMultipleAccountsConfig, PublicKey } from "@solana/web3.js";
-import { betaError } from "./beta/errors.js";
+import { betaError, MimirBetaError } from "./beta/errors.js";
 
 export const MAX_MULTIPLE_ACCOUNTS = 100;
 export const MAX_COHORT_ATTEMPTS = 4;
 export const COHORT_NOT_CONVERGED = "chunked read contexts did not converge";
+
+/** Exact convergence-exhaustion refusal: the only RPC_CONTEXT_MISMATCH that a fresh preparation may resolve. */
+export function isMimirBetaCohortNotConverged(error: unknown): error is MimirBetaError {
+  return error instanceof MimirBetaError && error.code === "RPC_CONTEXT_MISMATCH" && error.message === `RPC_CONTEXT_MISMATCH:${COHORT_NOT_CONVERGED}`;
+}
 
 export function chunkAddresses<T>(keys: readonly T[], size = MAX_MULTIPLE_ACCOUNTS): T[][] {
   const out: T[][] = [];

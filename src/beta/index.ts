@@ -61,6 +61,7 @@ export {
   type MimirBetaFinalizedRpc,
   type MimirBetaReconciliationRpc,
 } from "./rpc.js";
+export { isMimirBetaCohortNotConverged } from "../chunkedAccounts.js";
 export * from "./rent.js";
 export * from "./abi.js";
 export * from "./pairFeeds.js";

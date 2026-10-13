@@ -8,6 +8,7 @@ import { proveMimirBetaPreparationDrift, runMimirBetaRefreshEvidenceCohort, simu
 import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
 import type { MimirBetaAccount } from "../src/beta/types.js";
 import { readMimirBetaAccountCohort } from "../src/beta/rpc.js";
+import { isMimirBetaCohortNotConverged } from "../src/beta/index.js";
 import { fixtureAddress, makeBetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
 
 const CLOCK = "SysvarC1ock11111111111111111111111111111111" as Address;
@@ -235,12 +236,14 @@ console.log("beta preparation drift tests passed");
   const cohort = (slotFor: (header: boolean, floor: bigint | undefined) => bigint, clockLag = 0n) => {
     const calls: [boolean, bigint | undefined][] = [];
     const rpc = { getMultipleAccounts: (addresses: readonly Address[], config: Record<string, unknown>) => ({ send: async () => {
-      const header = Boolean(config.dataSlice), floor = config.minContextSlot as bigint | undefined;
+      const header = !addresses.includes(clock), floor = config.minContextSlot as bigint | undefined;
       calls.push([header, floor]);
-      const slot = slotFor(header, floor), data = new Uint8Array(header ? 45 : 40);
-      if (!header) new DataView(data.buffer).setBigUint64(0, slot - clockLag, true);
-      return { context: { slot }, value: addresses.map(() => ({ owner: "Sysvar1111111111111111111111111111111111111", executable: false, lamports: 1n,
-        data: [base64(data), "base64"] })) };
+      const slot = slotFor(header, floor);
+      return { context: { slot }, value: addresses.map((entry) => {
+        const data = new Uint8Array(entry === clock ? 40 : 45);
+        if (entry === clock) new DataView(data.buffer).setBigUint64(0, slot - clockLag, true);
+        return { owner: "Sysvar1111111111111111111111111111111111111", executable: false, lamports: 1n, data: [base64(data), "base64"] };
+      }) };
     } }) };
     return { calls, read: readMimirBetaAccountCohort(rpc as never, [programData, clock], "confirmed", 5n) };
   };
@@ -269,14 +272,16 @@ console.log("beta preparation drift tests passed");
   const programData = "6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc" as Address, clock = "SysvarC1ock11111111111111111111111111111111" as Address;
   const pool = fixtureAddress(91), sysvar = "Sysvar1111111111111111111111111111111111111";
   const leapfrog = [456299445n, 456299444n, 456299446n, 456299447n, 456299448n];
-  const cohort = (addresses: readonly Address[], atomicSlot: (floor: bigint) => bigint, atomicClockLag = 0n, programDataBytes = 10_485_760) => {
-    const calls: { addresses: readonly Address[]; slice: boolean; floor: bigint | undefined; bytes: number }[] = [];
+  const cohort = (addresses: readonly Address[], atomicSlot: (floor: bigint) => bigint, atomicClockLag = 0n, programDataBytes = 10_485_760,
+    poolBytes = (_atomic: boolean) => 8) => {
+    const calls: { addresses: readonly Address[]; slice: number | undefined; floor: bigint | undefined; bytes: number }[] = [];
     const rpc = { getMultipleAccounts: (chunk: readonly Address[], config: Record<string, unknown>) => ({ send: async () => {
-      const slice = Boolean(config.dataSlice), floor = config.minContextSlot as bigint | undefined;
+      const slice = (config.dataSlice as { offset: number; length: number } | undefined)?.length, floor = config.minContextSlot as bigint | undefined;
       if (chunk.length > 100) throw new Error("chunk limit");
       const slot = calls.length < leapfrog.length ? leapfrog[calls.length]! : atomicSlot(floor!);
       const value = chunk.map((entry) => {
-        const data = new Uint8Array(entry === programData ? (slice ? 45 : programDataBytes) : entry === clock ? 40 : 8);
+        const size = entry === programData ? programDataBytes : entry === clock ? 40 : poolBytes(calls.length >= leapfrog.length);
+        const data = new Uint8Array(Math.min(size, slice ?? size));
         if (entry === clock) new DataView(data.buffer).setBigUint64(0, calls.length < leapfrog.length ? slot : slot - atomicClockLag, true);
         return { owner: entry === clock ? sysvar : "BPFLoaderUpgradeab1e11111111111111111111111", executable: false, lamports: 1n, data: [base64(data), "base64"] };
       });
@@ -296,9 +301,18 @@ console.log("beta preparation drift tests passed");
   assert.deepEqual(read.value.map((entry) => [entry!.address, entry!.data.length]), [[pool, 8], [programData, 45], [clock, 40]]);
   assert.equal(converge.calls.length, 6);
   const fallback = converge.calls[5]!;
-  assert.deepEqual([fallback.addresses, fallback.slice, fallback.floor], [requested, false, 456299448n]);
-  const sliced = converge.calls.filter((call) => call.slice).at(-1)!;
-  console.log(`atomic cohort fallback: ${fallback.bytes} response bytes vs ${sliced.bytes} sliced header bytes, ${ms.toFixed(1)} ms total`);
+  assert.deepEqual([fallback.addresses, fallback.slice, fallback.floor], [requested, 45, 456299448n]);
+  assert.ok(fallback.bytes < 1_000, `bounded fallback response ${fallback.bytes} bytes`);
+  console.log(`bounded prefix fallback: ${fallback.bytes} response bytes at L=${fallback.slice}, ${ms.toFixed(1)} ms total`);
+  const grown = cohort(requested, (floor) => floor + 1n, 0n, 10_485_760, () => 300);
+  assert.equal((await grown.read()).value[0]!.data.length, 300);
+  assert.equal(grown.calls[5]!.slice, 301);
+  const truncated = cohort(requested, (floor) => floor + 1n, 0n, 10_485_760, (atomic) => atomic ? 301 : 300);
+  await assert.rejects(truncated.read(), (error) => error instanceof MimirBetaError && error.message === "RPC_CONTEXT_MISMATCH:cohort account may be truncated" &&
+    error.address === pool && !isMimirBetaCohortNotConverged(error));
+  const oversized = cohort(requested, (floor) => floor + 1n, 0n, 10_485_760, () => 65_536);
+  await assert.rejects(oversized.read(), (error) => isMimirBetaCohortNotConverged(error));
+  assert.equal(oversized.calls.length, 5);
   for (const [atomicSlot, lag] of [[(floor: bigint) => floor - 1n, 0n], [(floor: bigint) => floor, 1n]] as const) {
     const refused = cohort(requested, atomicSlot, lag, 64);
     await assert.rejects(refused.read(), (error) => error instanceof MimirBetaError && error.code === "RPC_CONTEXT_MISMATCH");
