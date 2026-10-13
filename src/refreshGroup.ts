@@ -136,6 +136,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const execution = pda("composite_execution", cid);
     const adminKey = pda("admin_config", [1, 0]);
     const [executionData, cspRead, adminData] = [started(read(execution)), started(connection.getAccountInfo(csnap, commitment)), started(read(adminKey))];
+    const sourceReads = cfg.components.map((c) => started(read(new PublicKey(c.sourceConfig))));
+    const converterSourceRead = cfg.solConversionSourceConfig.some((b) => b !== 0) ? started(read(new PublicKey(cfg.solConversionSourceConfig))) : null;
     const state = decodeMimirCompositeExecution(await executionData);
     if (!state.active || !Buffer.from(state.compositeFeedId).equals(Buffer.from(cid)) || state.cfc !== compositeConfig ||
         state.cfcRevision !== cfg.configRevision || state.componentCount !== cfg.components.length ||
@@ -146,11 +148,11 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const prev = cspInfo && cspInfo.owner.equals(program) ? Buffer.from(cspInfo.data).readBigUInt64LE(96) : 0n;
     const admin = decodeAdminConfigHeader(await adminData);
     const [componentRead, converterRead] = [started(Promise.all(cfg.components.map(async (c, i) => {
-      const sourceIndex = (await read(new PublicKey(c.sourceConfig)))[48]!;
+      const sourceIndex = (await sourceReads[i]!)[48]!;
       const { descriptor } = state.components[i]!;
       return width((await rows(Uint8Array.from(c.feedId), "component", sourceIndex, [descriptor]))[0]!, descriptor.externalWidth);
     }))), started(!state.converter ? Promise.resolve([]) : (async () => {
-      const fid = (await read(new PublicKey(cfg.solConversionSourceConfig))).slice(16, 48);
+      const fid = (await converterSourceRead!).slice(16, 48);
       const conv = await rows(fid, "composite-converter", undefined, state.converter!.sources.map((r) => r.descriptor));
       if (conv.length !== state.converter!.sources.length) throw new Error("CompositeExecutionDefinitionMismatch");
       return conv.map((r, j) => width(r, state.converter!.sources[j]!.descriptor.externalWidth));
