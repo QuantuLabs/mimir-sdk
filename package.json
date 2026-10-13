@@ -106,8 +106,6 @@
     "@metaplex-foundation/mpl-core": "1.10.0",
     "@metaplex-foundation/umi": "1.5.1",
     "@noble/hashes": "1.8.0",
-    "@orca-so/whirlpools": "^8.0.0",
-    "@raydium-io/raydium-sdk-v2": "^0.2.49-alpha",
     "@solana/addresses": "7.0.0",
     "@solana/instructions": "7.0.0",
     "@solana/keys": "7.0.0",
@@ -116,7 +114,6 @@
     "@solana/transaction-messages": "7.0.0",
     "@solana/transactions": "7.0.0",
     "bn.js": "^5.2.3",
-    "bs58": "^6.0.0",
-    "decimal.js": "^10.6.0"
+    "bs58": "^6.0.0"
   }
 }
