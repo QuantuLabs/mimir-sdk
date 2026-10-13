@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.37
+
+- `prepareMimirStandalonePublication` accepts a recent-blockhash provider, called once after group building and trusted account authentication, immediately before exact compilation/simulation; a value still works.
+- Failed standalone (and strict) simulations throw `MimirBetaSimulationError` (`SIMULATION_FAILED`) carrying the RPC error kind in `errorKind`, e.g. `BlockhashNotFound`.
+
 ## 0.4.0-onetx.36
 
 - When sliced ProgramData-header and full-account partitions exhaust convergence, take one atomic read of the complete set (at most 100 addresses) at the highest observed floor, authenticate Clock against its context and trim headers locally; otherwise refuse unchanged.

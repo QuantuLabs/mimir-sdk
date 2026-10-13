@@ -176,6 +176,8 @@ export interface MimirBetaSimulationFailure {
   readonly mimirTag?: number | null;
   readonly rejection: MimirBetaProgramRejectionCode | null;
   readonly logs: readonly string[];
+  /** RPC `TransactionError` kind, e.g. `BlockhashNotFound` or `InstructionError`. */
+  readonly errorKind?: string | null;
 }
 
 export class MimirBetaSimulationError extends MimirBetaError implements MimirBetaSimulationFailure {
@@ -186,6 +188,7 @@ export class MimirBetaSimulationError extends MimirBetaError implements MimirBet
   readonly mimirTag: number | null;
   readonly rejection: MimirBetaProgramRejectionCode | null;
   readonly logs: readonly string[];
+  readonly errorKind: string | null;
 
   constructor(failure: MimirBetaSimulationFailure) {
     super("SIMULATION_FAILED", failure.rejection
@@ -199,12 +202,13 @@ export class MimirBetaSimulationError extends MimirBetaError implements MimirBet
     this.mimirTag = failure.mimirTag ?? null;
     this.rejection = failure.rejection;
     this.logs = Object.freeze([...failure.logs]);
+    this.errorKind = failure.errorKind ?? null;
     Object.freeze(this);
   }
 
   toJSON(): MimirBetaSimulationFailure & { readonly code: string; readonly message: string } {
     return { code: this.code, message: this.message, instructionIndex: this.instructionIndex, customCode: this.customCode,
-      programId: this.programId, outerProgramId: this.outerProgramId, mimirTag: this.mimirTag, rejection: this.rejection, logs: this.logs };
+      programId: this.programId, outerProgramId: this.outerProgramId, mimirTag: this.mimirTag, rejection: this.rejection, logs: this.logs, errorKind: this.errorKind };
   }
 }
 
@@ -230,7 +234,8 @@ export function mimirBetaSimulationFailure(err: unknown, logs: unknown, mimirPro
   const mimirTag = outerProgramId === mimirProgramId && outer!.data.length > 0 ? outer!.data[0]! : null;
   const rejection = customCode !== null && failed === mimirProgramId && (!outer || outerProgramId === mimirProgramId) && originCode !== undefined && Number(originCode) === customCode
     ? PROGRAM_REJECTIONS[customCode] ?? null : null;
-  return { instructionIndex: index, customCode, programId: failed, outerProgramId, mimirTag, rejection, logs: bounded };
+  const errorKind = typeof err === "string" ? err : err && typeof err === "object" ? Object.keys(err)[0] ?? null : null;
+  return { instructionIndex: index, customCode, programId: failed, outerProgramId, mimirTag, rejection, logs: bounded, errorKind };
 }
 
 export interface MimirBetaStalePreparationFacts {

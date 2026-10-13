@@ -5,7 +5,7 @@ import { MIMIR_COMPOSITE_EXECUTION, MIMIR_FUSED_COMPOSITE_TAG, mimirFusedRecipeB
   type MimirFusedRefreshRequest, type MimirFusedRecipe } from "./compositeExecution.js";
 import { MIMIR_DELETED_CLASSIC_TAGS, MIMIR_FUSED_CLASSIC_TAG, assertMimirClassicConverterAdmitted, MIMIR_INIT_FUSED_CLASSIC_TAG, decodeMimirFusedClassicData, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress,
   buildMimirFusedClassicInstruction, mimirFusedClassicRequest } from "./classicExecution.js";
-import { MimirBetaError, betaError } from "./errors.js";
+import { MimirBetaError, MimirBetaSimulationError, betaError, mimirBetaSimulationFailure } from "./errors.js";
 import type { MimirRefreshGroup, MimirRefreshTarget } from "./refreshPlanner.js";
 import type { MimirBetaUnsignedTransaction } from "./review.js";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
@@ -242,6 +242,7 @@ function standaloneProducer(ix: MimirBetaInstruction): Readonly<{ executionKind:
 }
 
 type StandaloneAccount = Readonly<{ owner: Address; executable: boolean; data: Uint8Array }>;
+type StandaloneBlockhash = Readonly<{ blockhash: string; lastValidBlockHeight: bigint }>;
 type StandaloneReader = (address: Address) => Promise<StandaloneAccount | null>;
 
 async function authenticateStandaloneTail(image: Uint8Array, recipe: MimirFusedRecipe, vector: readonly Address[],
@@ -456,7 +457,8 @@ export function assertMimirAbi1Capable(args: Readonly<{ cluster: string; program
 
 /** Strict exact-message simulation: `err === null` and `0 < unitsConsumed <= packet.config.computeUnitLimit`; anything else fails. */
 export function assertMimirStrictSimulation(transaction: Readonly<{ packet: Readonly<{ config: Readonly<{ computeUnitLimit: number }> }> }>,
-  sim: Readonly<{ err?: unknown; unitsConsumed?: bigint | number | null }>): bigint {
+  sim: Readonly<{ err?: unknown; unitsConsumed?: bigint | number | null; logs?: unknown }>): bigint {
+  if (sim.err !== null && sim.err !== undefined) throw new MimirBetaSimulationError(mimirBetaSimulationFailure(sim.err, sim.logs, ""));
   const u = sim.unitsConsumed;
   const units = typeof u === "bigint" ? u : typeof u === "number" && Number.isSafeInteger(u) ? BigInt(u) : -1n;
   if (sim.err !== null || units <= 0n || units > BigInt(transaction.packet.config.computeUnitLimit)) {
@@ -477,12 +479,13 @@ export function assertMimirCapabilitySdkPackage(manifest: MimirCapabilityManifes
 export async function prepareMimirStandalonePublication(args: Readonly<{
   programId: Address; payer: Address; cluster: "localnet" | "devnet" | "mainnet-beta"; target: MimirRefreshTarget;
   buildRefreshGroup: (target: MimirRefreshTarget) => Promise<MimirRefreshGroup>;
-  recentBlockhash: Readonly<{ blockhash: string; lastValidBlockHeight: bigint }>;
+  /** A value, or a provider called once after group building and trusted authentication, immediately before compilation. */
+  recentBlockhash: StandaloneBlockhash | (() => Promise<StandaloneBlockhash>);
   capability?: MimirAbi1Capability; priorityFeeLamports?: bigint; releaseRecipeScope?: boolean;
   readAccount?: StandaloneReader;
   /** Exact fused recipes of the tag-87/88/89/90 rows being published (the canonical builder reports them on the group). */
   recipes?: readonly MimirFusedRecipe[]; converterSourceCount?: number;
-  simulate?: (wireTransactionBase64: string) => Promise<Readonly<{ err: unknown; unitsConsumed?: bigint | number }>>;
+  simulate?: (wireTransactionBase64: string) => Promise<Readonly<{ err: unknown; unitsConsumed?: bigint | number; logs?: unknown }>>;
 }>): Promise<Readonly<{ transaction: MimirBetaUnsignedTransaction; check: MimirRefreshGroup["check"]; unitsConsumed: bigint | null }>> {
   const group = await args.buildRefreshGroup(args.target);
   const instructions = [...group.updates, group.publish].flatMap((u) => u.instructions);
@@ -512,8 +515,9 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
         releaseRecipeScope: args.releaseRecipeScope, action: producer.action, executionKind: producer.executionKind, converterSourceCount: producer.s });
     }
   }
-  const transaction = await compileMimirBetaTransactionV1({ feePayer: args.payer, recentBlockhash: args.recentBlockhash.blockhash,
-    lastValidBlockHeight: args.recentBlockhash.lastValidBlockHeight, instructions,
+  const recentBlockhash = typeof args.recentBlockhash === "function" ? await args.recentBlockhash() : args.recentBlockhash;
+  const transaction = await compileMimirBetaTransactionV1({ feePayer: args.payer, recentBlockhash: recentBlockhash.blockhash,
+    lastValidBlockHeight: recentBlockhash.lastValidBlockHeight, instructions,
     ...(args.priorityFeeLamports !== undefined ? { priorityFeeLamports: args.priorityFeeLamports } : {}) });
   let unitsConsumed: bigint | null = null;
   if (args.cluster === "mainnet-beta" && !args.simulate) betaError("SIMULATION_FAILED", "mainnet standalone publication requires an exact-wire simulation");
@@ -521,7 +525,7 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
     const sim = await args.simulate(base64(transaction.serializedTransaction));
     if (args.cluster === "mainnet-beta") unitsConsumed = assertMimirStrictSimulation(transaction, sim);
     else {
-      if (sim.err !== null && sim.err !== undefined) betaError("SIMULATION_FAILED", "standalone publication simulation failed");
+      if (sim.err !== null && sim.err !== undefined) throw new MimirBetaSimulationError(mimirBetaSimulationFailure(sim.err, sim.logs, args.programId, instructions));
       unitsConsumed = sim.unitsConsumed === undefined ? null : BigInt(sim.unitsConsumed);
     }
   }

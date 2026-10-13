@@ -12,6 +12,7 @@ import {
 import { encodeMimirFusedClassicData } from "../src/beta/classicExecution.js";
 import { addressBytes, bytesAddress, fromHex, hex, sha256 } from "../src/beta/bytes.js";
 import type { MimirBetaInstruction } from "../src/beta/types.js";
+import { MimirBetaSimulationError } from "../src/beta/errors.js";
 
 const key = (n: number) => bytesAddress(Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? n & 255 : i === 1 ? n >> 8 : 7)));
 const PROGRAM = "4kxKWPhWUZMj1x2D2BaCBW9BfeBZ6po4WagfzkUCsAt4" as Address;
@@ -368,6 +369,18 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
     assert.deepEqual([builds, sims, published.unitsConsumed], [1, 1, 82_258n], name);
     assert.deepEqual(published.transaction.instructions, group.publish.instructions, name);
     assert.ok(reads.includes(execution), name);
+    const events: string[] = []; let wire = ""; const lazyHash = "SysvarC1ock11111111111111111111111111111111";
+    const lazy = await prepareMimirStandalonePublication({ ...args,
+      buildRefreshGroup: async () => { await new Promise((r) => setTimeout(r, 1)); events.push("group"); return group; },
+      readAccount: async (address: Address) => { await new Promise((r) => setTimeout(r, 1)); events.push("read"); return accountMap.get(address) ?? null; },
+      recentBlockhash: async () => { events.push("blockhash"); return { blockhash: lazyHash, lastValidBlockHeight: 11n }; },
+      simulate: async (w: string) => { events.push("simulate"); wire = w; return { err: null }; } });
+    assert.deepEqual([events.filter((e) => e === "blockhash").length, events.slice(-2), events[0]], [1, ["blockhash", "simulate"], "group"], name);
+    assert.ok(events.includes("read"), name);
+    assert.deepEqual([lazy.transaction.recentBlockhash, lazy.transaction.lastValidBlockHeight, wire], [lazyHash, 11n, Buffer.from(lazy.transaction.serializedTransaction).toString("base64")], name);
+    for (const [err, kind] of [["BlockhashNotFound", "BlockhashNotFound"], [{ InstructionError: [0, { Custom: 1 }] }, "InstructionError"]] as const)
+      await assert.rejects(prepareMimirStandalonePublication({ ...args, simulate: async () => ({ err }) }),
+        (e: MimirBetaSimulationError) => e instanceof MimirBetaSimulationError && e.code === "SIMULATION_FAILED" && e.errorKind === kind);
     const refuse = async (over: object, pattern = /ABI|Invalid|ACCOUNT|Stale|NotReady/) => {
       const before = sims; await throwsCode(prepareMimirStandalonePublication({ ...args, ...over }), pattern); assert.equal(sims, before, name);
     };
