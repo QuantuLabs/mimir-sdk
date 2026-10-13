@@ -17,7 +17,7 @@ import {
   verifyMimirBetaWalletSignedTransactionV1,
 } from "../src/beta/transactionV1.js";
 import { findOracleRegistryPda } from "../src/pda.js";
-import { freshAdapterAccounts, prepareMimirBetaClassicRefresh } from "../src/beta/live.js";
+import { freshAdapterAccounts, mimirDlmmRouteableEdgeArrays, prepareMimirBetaClassicRefresh } from "../src/beta/live.js";
 import { deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout, mimirClassicRow } from "../src/beta/classicExecution.js";
 import { encodeMimirFusedDescriptor, mimirAdmittedRecipe, mimirFusedRecipeBindingVariant } from "../src/beta/compositeExecution.js";
 import { mimirRecipeTupleKey, type MimirAbi1Capability } from "../src/beta/abi1Release.js";
@@ -33,7 +33,7 @@ import { computeLifecycleSourcingPlanHash, decodeSourcingPlanHeader } from "../s
 import { CONFIG_OFFSETS, FEED_CONFIG_IDENTITY_ASSET_OFFSET, MIMIR_PROGRAM_ID, PLAN_OFFSETS, RING_OFFSETS,
   SOURCE_OFFSETS } from "../src/constants.js";
 import type { MimirBetaPlanningRpc } from "../src/beta/client.js";
-import { buildMimirBetaPoolCreationBinding, type MimirBetaEligiblePool, type MimirBetaPoolDiscovery } from "../src/beta/discovery.js";
+import { buildMimirBetaPoolCreationBinding, withMimirBetaPoolBindingVariant, type MimirBetaEligiblePool, type MimirBetaPoolDiscovery } from "../src/beta/discovery.js";
 import type { MimirBetaAccount } from "../src/beta/types.js";
 
 const addr = (byte: number) => bytesAddress(Uint8Array.from({ length: 32 }, () => byte));
@@ -206,12 +206,13 @@ for (const mutate of [
 assert.throws(() => decodeMimirBetaLiveRing(activeRingV1(5)), /InvalidSourceRing/);
 assert.throws(() => decodeMimirBetaLiveRing(activeRingV1(0).subarray(0, 384)), /InvalidAccountData/);
 
-for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora-dlmm", "raydium-amm-v4", "pumpswap"] as const) {
+for (const [family, variant] of [...(["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora-dlmm", "raydium-amm-v4", "pumpswap"] as const)
+  .map((family) => [family, "direct"] as const), ["meteora-dlmm", "routeable"] as const]) {
   const seed = { "orca-whirlpool": 21, "raydium-clmm": 41, "raydium-cpmm": 11, "meteora-dlmm": 61,
     "raydium-amm-v4": 31, pumpswap: 91 }[family];
   const fixture = await makeBetaCaptureFixture(family, { seed });
   const candidate = await decodeMimirBetaCaptureCandidate(fixture.input);
-  const pool: MimirBetaEligiblePool = { family, adapterVersion: candidate.adapterVersion, token2022Mint: candidate.token2022Mint, token2022PolicyHash: candidate.token2022PolicyHash,
+  const directPool: MimirBetaEligiblePool = { family, adapterVersion: candidate.adapterVersion, token2022Mint: candidate.token2022Mint, token2022PolicyHash: candidate.token2022PolicyHash,
     programId: candidate.programId, pool: candidate.pool,
     descriptorId: candidate.descriptorId, descriptorHash: candidate.descriptorHash, readPlan: fixture.input.expectedPlan,
     canonicalMint0: candidate.canonicalMint0, canonicalMint1: candidate.canonicalMint1, canonicalPairKey: candidate.canonicalPairKey,
@@ -220,6 +221,7 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
     minDepthTo50BpsNative: candidate.minDepthTo50BpsNative, observedSlot: 100n, validThroughSlot: 300n,
     evidenceHash: ({ "orca-whirlpool": "0", "raydium-clmm": "1", "raydium-cpmm": "2", "meteora-dlmm": "3",
       "raydium-amm-v4": "4", pumpswap: "6" } as const)[family].repeat(64), creation: fixture.creation };
+  const pool = variant === "routeable" ? withMimirBetaPoolBindingVariant(directPool, variant) : directPool;
   const programAddress = bytesAddress(MIMIR_PROGRAM_ID.toBytes()); const feedId = await deriveMimirBetaClassicFeedId(pool.baseMint, pool.quoteMint);
   const pdas = await deriveMimirBetaFeedPdas({ programId: programAddress, feedId });
   const [registryAddress, registryBump] = await deriveMimirBetaPda({ programId: programAddress, seed: "mimir_registry", values: [Uint8Array.of(0, 0)] });
@@ -284,18 +286,31 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
       fixture.creation.observationState === account.address || pool.readPlan.allAddresses.includes(account.address)) {
     add(account.address, account.owner, account.executable, account.data);
   }
+  if (variant === "routeable") {
+    const binArray = accountRows.get(pool.readPlan.auxiliary.find((entry) => entry.role === "depth-bin-array")!.address)!;
+    for (const edge of await mimirDlmmRouteableEdgeArrays(pool)) add(edge, binArray.owner, false, binArray.data);
+  }
   const clockData = new Uint8Array(40); new DataView(clockData.buffer).setBigUint64(0, 200n, true);
   new DataView(clockData.buffer).setBigInt64(32, pool.readPlan.context.observedUnixTimestamp, true);
   add("SysvarC1ock11111111111111111111111111111111" as Address, "Sysvar1111111111111111111111111111111111111" as Address, false, clockData);
   const rpcAccount = (row: { owner: Address; executable: boolean; data: Uint8Array }) => ({ owner: row.owner, executable: row.executable, lamports: 1, data: [base64(row.data), "base64"] });
   const pending = <T>(value: T) => ({ send: async () => value });
   let blockhashCalls = 0; let simulationCalls = 0;
+  let postSnapshot = (data: Uint8Array): Uint8Array | null => data; let postOwner = programAddress; let postRequests: unknown[] = [];
+  const simulated = (config: unknown) => {
+    const requested = (config as { accounts?: { addresses: Address[] } }).accounts?.addresses; postRequests.push(requested);
+    if (!requested) return { err: null, logs: [], unitsConsumed: 1 };
+    const data = new Uint8Array(512); data.set(buildTestSnapshotHeader()); const view = new DataView(data.buffer);
+    view.setBigUint64(96, new DataView(accountRows.get(pdas.snapshot[0])!.data.buffer).getBigUint64(96, true) + 1n, true); view.setBigInt64(132, 1n, true);
+    const post = postSnapshot(data);
+    return { err: null, logs: [], unitsConsumed: 1, accounts: requested.map(() => post && rpcAccount({ owner: postOwner, executable: false, data: post })) };
+  };
   const sampledFamily = family === "raydium-amm-v4" || family === "pumpswap";
   const liveRpc: MimirBetaPlanningRpc = {
     getAccountInfo: (key) => pending({ context: { slot: 200 }, value: accountRows.has(key) ? rpcAccount(accountRows.get(key)!) : null }),
     getMultipleAccounts: (keys, config) => pending({ context: { slot: sampledFamily && (config as { commitment?: string } | undefined)?.commitment === "finalized" ? 100 : 200 }, value: keys.map((key) => accountRows.has(key) ? rpcAccount(accountRows.get(key)!) : null) }),
     getLatestBlockhash: () => { blockhashCalls += 1; return pending({ value: { blockhash: base.recentBlockhash, lastValidBlockHeight: 250 } }); },
-    simulateTransaction: () => { simulationCalls += 1; return pending({ context: { slot: 200 }, value: { err: null, logs: [], unitsConsumed: 1 } }); },
+    simulateTransaction: (_wire, config) => { simulationCalls += 1; return pending({ context: { slot: 200 }, value: simulated(config) }); },
   };
   const dynamic = pool.creation.adapterType === 0 || pool.creation.adapterType === 1 || pool.creation.adapterType === 3;
   const stalePool = dynamic ? { ...pool, readPlan: { ...pool.readPlan, auxiliary: pool.readPlan.auxiliary.map((node, index) =>
@@ -355,7 +370,7 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
     const mainnet = (units: unknown) => prepareMimirBetaClassicRefresh({ deployment: { cluster: "mainnet-beta", mimirProgramId: programAddress,
       agentRegistryProgramId: addr(181), mplCoreProgramId: addr(182), systemProgramId: "11111111111111111111111111111111" as Address,
       physicalCollection: addr(183), collectionPointer: "c1:bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", tokenProgramId: addr(184) },
-      rpc: { ...liveRpc, simulateTransaction: () => pending({ context: { slot: 200 }, value: { err: null, logs: [], unitsConsumed: units } }) }, discovery, abi1Capability: { ...abi1Capability, manifest: { ...abi1Capability.manifest, clusterGenesisHash: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" } } } as never,
+      rpc: { ...liveRpc, simulateTransaction: (_wire: unknown, config: unknown) => pending({ context: { slot: 200 }, value: { ...simulated(config), unitsConsumed: units } }) }, discovery, abi1Capability: { ...abi1Capability, manifest: { ...abi1Capability.manifest, clusterGenesisHash: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" } } } as never,
       { payer: addr(172), pools: [stalePool], mode: sampledFamilyMode, declaredMaxSnapshotAge: 10 });
     assert.equal((await mainnet(1)).simulation.unitsConsumed, 1n);
     for (const units of [undefined, 0, 1_400_001]) await assert.rejects(mainnet(units), /no valid compute units/, "mainnet refresh needs strict simulation CU");
@@ -370,6 +385,35 @@ for (const family of ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora
     add(pdas.snapshot[0], programAddress, false, snapshot);
     try { for (const mode of ["sample", "publish"] as const) assert.equal((await prepareMode(mode)).mode, mode); }
     finally { add(pdas.snapshot[0], programAddress, false, snapshotData); }
+  }
+  if (!sampledFamily) {
+    const descriptor = classicLayout.descriptors[0]!;
+    const publishOnce = async (expected: MimirBetaError["code"] | null) => {
+      const beforeSimulation = simulationCalls; postRequests = [];
+      if (expected) await assert.rejects(prepareMode("publish"), code(expected));
+      else assert.equal((await prepareMode("publish")).transaction.instructions.length, 1);
+      assert.equal(simulationCalls, beforeSimulation + 1); assert.deepEqual(postRequests, [[pdas.snapshot[0]]]);
+    };
+    await publishOnce(null);
+    for (const [mutate, expected] of [
+      [(d: Uint8Array) => { d[104] = 1; return d; }, "CLASSIC_PUBLICATION_NOT_FRESH"],
+      [(d: Uint8Array) => { d[104] = 2; return d; }, "CLASSIC_PUBLICATION_NOT_FRESH"],
+      [(d: Uint8Array) => { new DataView(d.buffer).setBigUint64(96, 0n, true); return d; }, "CLASSIC_PUBLICATION_NOT_FRESH"],
+      [(d: Uint8Array) => { new DataView(d.buffer).setBigUint64(96, 2n, true); return d; }, "CLASSIC_PUBLICATION_NOT_FRESH"],
+      [(d: Uint8Array) => { new DataView(d.buffer).setBigInt64(132, 0n, true); return d; }, "CLASSIC_PUBLICATION_NOT_FRESH"],
+      [() => null, "SIMULATION_FAILED"],
+      [(d: Uint8Array) => d.subarray(0, 511), "ACCOUNT_MALFORMED"],
+    ] as const) {
+      postSnapshot = mutate;
+      try { await publishOnce(expected); } finally { postSnapshot = (d) => d; }
+    }
+    postOwner = addr(241);
+    try { await publishOnce("ACCOUNT_MALFORMED"); } finally { postOwner = programAddress; }
+    postSnapshot = (d) => { d[104] = 1; return d; };
+    try {
+      postRequests = []; assert.equal((await prepareMode("sample")).mode, "sample"); assert.deepEqual(postRequests, [undefined]);
+    } finally { postSnapshot = (d) => d; }
+    if (family === "meteora-dlmm") assert.deepEqual([descriptor.adapterVersion, mimirFusedRecipeBindingVariant(descriptor)], [0, variant === "routeable" ? 1 : 0]);
   }
   add(execution, addr(241), false, sealedExecution);
   try { await assert.rejects(prepare); } finally { add(execution, programAddress, false, sealedExecution); }

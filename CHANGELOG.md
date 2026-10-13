@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.40
+
+- `prepareMimirBetaClassicRefresh` in `publish` mode reads the feed snapshot post-state from the same exact simulation and refuses with `CLASSIC_PUBLICATION_NOT_FRESH` before returning a transaction unless it is Fresh (`status` 0), at the next snapshot revision, with a positive publication time; a missing or wrongly owned/sized post-account fails closed. `sample` mode is unchanged.
+
 ## 0.4.0-onetx.39
 
 - `observeMimirBetaReceiptChain` observes a pending latest receipt with the single expiry observer; when it is expired, the finalized prefix is reverified at the expiry account context and returned with the sealed expiry, so a finalized predecessor is no longer reported pending.

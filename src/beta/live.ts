@@ -654,7 +654,19 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
   const transaction = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: blockhash.blockhash,
     lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions: [instruction] });
   const rows = converter ? new Map([...loaded.rows, ...converter.rows]) : loaded.rows;
-  const simulation = await simulateExact(dependencies.rpc, transaction.serializedTransaction, contextSlot, program, commitment)
+  const simulated = args.mode === "publish"
+    ? simulateExactPostAccounts(dependencies.rpc, transaction.serializedTransaction, contextSlot, program, [loaded.pdas.snapshot[0]], commitment)
+      .then(({ simulation, accounts }) => {
+        const data = exactProgramAccount(accounts[0], program, 512, "published feed snapshot").data;
+        const post = data[104] === 0 ? decodeFeedSnapshotHeader(data) : null;
+        if (!post || post.snapshotRevision !== new DataView(snapshotAccount.data.buffer, snapshotAccount.data.byteOffset).getBigUint64(96, true) + 1n
+          || post.snapshotUnixTs <= 0n) {
+          betaError("CLASSIC_PUBLICATION_NOT_FRESH", "classic refresh simulation would not publish a Fresh snapshot", loaded.pdas.snapshot[0]);
+        }
+        return simulation;
+      })
+    : simulateExact(dependencies.rpc, transaction.serializedTransaction, contextSlot, program, commitment);
+  const simulation = await simulated
     .catch((error: unknown) => proveMimirBetaPreparationDrift(dependencies.rpc, rows, contextSlot, program, commitment, error, [instruction]));
   if (dependencies.deployment.cluster === "mainnet-beta") assertMimirStrictSimulation(transaction, { err: null, unitsConsumed: simulation.unitsConsumed });
   const evidenceHash = await domainHash("MIMIR_BETA_CLASSIC_REFRESH_V1\0", canonicalJson({ contextSlot,
