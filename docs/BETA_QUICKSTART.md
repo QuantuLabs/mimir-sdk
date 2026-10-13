@@ -110,14 +110,20 @@ plan.
 
 ## 3. Co-sign the exact fused terminal step and write ahead
 
-`classic:activate` contains exactly three outer instructions—8004 register with
-the exact reviewed agent URI and ATOM disabled, locked collection pointer, then
-Mimir tag 80. `composite:activate` contains those identity instructions, the
-immutable display-name metadata write, then Mimir tag 81: exactly four outer
-instructions. Both have exactly two required signers: the
-authority wallet and the fresh Core asset. Use an injected non-modifying
-`TransactionPartialSigner` for the wallet. Both signers sign the same decoded
-reviewed transaction; neither may replace or augment its message. The SDK does
+The identity/activation core of `classic:activate` is 8004 register with the
+exact reviewed agent URI and ATOM disabled, locked collection pointer, then
+Mimir tag 80. The core of `composite:activate` is those identity instructions,
+the immutable display-name metadata write, then Mimir tag 81. The core is not
+the whole transaction: a fused step may also carry proposal/source appends,
+missing classic component identities, execution, initializer or publication.
+The outer instructions and required signers come from the exact reviewed step.
+The example below applies only to an activation step whose required signers
+are exactly the authority wallet and the fresh Core asset; wallet-only
+continuation steps carry no asset signer, and a composite step that also
+creates missing components requires each of their fresh asset signers. Use an
+injected non-modifying `TransactionPartialSigner` for the wallet. Every
+required signer signs the same decoded reviewed transaction; none may replace
+or augment its message. The SDK does
 not perform any of these signing, persistence, sending, or lifecycle actions.
 
 ```ts

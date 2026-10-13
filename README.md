@@ -37,8 +37,9 @@ const identity = createMimir8004IdentityAdapter({
 
 Every deployment value is explicit; there are no cluster or address defaults. Mimir authenticates identity and the current MPL Core owner and enforces holder fee claims and component inclusion payments. Consumer protocols enforce any additional trading, fee, revenue, governance and other economic rights at their own onchain boundary.
 
-Create Feed is nominally one fused transaction and is staged only when that
-does not fit: classic creation may prepend `classic:proposal-init` /
+Create Feed is nominally one fused transaction, automatically staged when the
+fused plan does not fit; composite callers may also request staged execution
+explicitly (`stagedExecution: true`). Classic creation may prepend `classic:proposal-init` /
 `classic:source-append:*` steps before `classic:activate` (tag 80) and append
 `classic:ready` when readiness does not fuse; composite creation stages
 `composite:activate` (tag 81) then `composite:execution`, or
