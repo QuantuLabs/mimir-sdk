@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.47
+
+- No runtime or public API change: removed dead private helpers and constants, stale import bindings, and the unused direct dependencies `@orca-so/whirlpools`, `@raydium-io/raydium-sdk-v2` and `decimal.js`.
+- README and beta quickstart describe nominal/staged Create Feed, the per-transaction no-split refusal, and devnet mint-oracle discovery.
+
 ## 0.4.0-onetx.46
 
 - `prepareMimirStandalonePublication` accepts `readAccounts(addresses, minContextSlot)` and `minContextSlot`: after the execution PDA and meta count are verified, every authentication account (external vectors, snapshot, config, admin, Clock when a tail needs it) is read as one cohort at or above the floor; the cohort's execution must equal the validated execution and every producer of the preparation must share the cohort slot, otherwise `RPC_CONTEXT_MISMATCH` (cohort did not converge). `readAccount` stays supported.
