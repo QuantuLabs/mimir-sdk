@@ -4,7 +4,7 @@ import bs58 from "bs58";
 import { bytesEqual, canonicalJson, fromBase64 } from "./bytes.js";
 import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
 import { getTransactionDecoder, getTransactionEncoder } from "@solana/transactions";
-import { betaError, MimirBetaError } from "./errors.js";
+import { betaError } from "./errors.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import type {
   MimirBetaAccount,

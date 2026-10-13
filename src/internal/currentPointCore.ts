@@ -1,7 +1,7 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { validateDegradedSnapshot, type MimirDegradedSnapshot } from "../liveness.js";
 import { computeMimirSampledContextHash, computeMimirSampledObservationHash,
-  MimirSampledTemporalError, type MimirSampledDexRole } from "./sampledTemporalCore.js";
+  MimirSampledTemporalError } from "./sampledTemporalCore.js";
 
 export type MimirTemporalMode = "sampled-interval" | "current-point";
 export const MIMIR_SOURCE_FLAG_CURRENT_POINT = 1;

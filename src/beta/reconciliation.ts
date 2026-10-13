@@ -275,30 +275,12 @@ function sameStrings(left: readonly string[], right: readonly string[]): boolean
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
-function sameNumbers(left: readonly number[], right: readonly number[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index]);
-}
-
 function resolvedWritable(parsed: ParsedV1Transaction, index: number): boolean {
   if (index < parsed.staticAccountKeys.length) {
     if (index < parsed.requiredSignatureCount) return index < parsed.requiredSignatureCount - parsed.readonlySignedCount;
     return index < parsed.staticAccountKeys.length - parsed.readonlyUnsignedCount;
   }
   return false;
-}
-
-type ExpectedGlobalRole = { isSigner: boolean; isWritable: boolean };
-
-function mergeExpectedGlobalRole(
-  roles: Map<Address, ExpectedGlobalRole>,
-  address: Address,
-  role: ExpectedGlobalRole,
-): void {
-  const current = roles.get(address);
-  roles.set(address, {
-    isSigner: Boolean(current?.isSigner || role.isSigner),
-    isWritable: Boolean(current?.isWritable || role.isWritable),
-  });
 }
 
 function assertFinalizedMessageEnvelope(

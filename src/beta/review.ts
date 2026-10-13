@@ -11,7 +11,6 @@ import type { MimirBetaCluster } from "./deployment.js";
 import type { MimirBetaEligiblePool } from "./discovery.js";
 import { betaError } from "./errors.js";
 import { isMimirFusedSampleOnlyData } from "./compositeExecution.js";
-import { derivePdaSync } from "./capture.js";
 import { isSealedMimirBetaExpiredObservation } from "../internal/expiredObservationSeal.js";
 import { validateMimirBetaDisplayName } from "./identity8004.js";
 import type {

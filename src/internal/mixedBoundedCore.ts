@@ -1,8 +1,6 @@
 import { address } from "@solana/kit";
 import { findProgramAddressCached } from "../pda.js";
-import { PublicKey, type TransactionInstruction } from "@solana/web3.js";
-import { createHash } from "node:crypto";
-import { mixedExecutionNativeTailWidth } from "../instructions.js";
+import { PublicKey } from "@solana/web3.js";
 import type { FeedConfigHeader, SourceConfigHeader, SourceObservationRingV1Header, SourcingPlanHeader,
   MimirMixedBoundedProofV1 } from "../types.js";
 import { computeRaydiumClmmNativeTwapObservationFingerprint, computeRaydiumCpmmNativeBoundedFingerprint,

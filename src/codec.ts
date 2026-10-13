@@ -1,4 +1,4 @@
-import { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeMimirBrowserCompositeSnapshotHeader, validateEnum, decodeFeedTwapStateHeader, decodeLifecycleFeedConfigHeader, decodeFeedConfigHeader, decodeOracleRegistryHeader, decodeSourcingPlanHeader, decodeSourceConfigHeader, readRaydiumCpmmPoolObservationKey, readRaydiumCpmmPoolAmmConfig, raydiumCpmmPoolToken0IsBaseForFeed, raydiumCpmmPoolToken0IsBase, extractRaydiumCpmmNativeTwapObservationSample, raydiumCpmmObservationOffset, computeRaydiumCpmmNativeTwapPriceX64, assertRaydiumCpmmNativeTwapSampleMatchesPool } from "./internal/nativeMonoRefreshCore.js";
+import { decodeFeedSnapshotHeader, decodeMimirBrowserCompositeSnapshotHeader, validateEnum, decodeSourcingPlanHeader, raydiumCpmmPoolToken0IsBaseForFeed, raydiumCpmmObservationOffset, assertRaydiumCpmmNativeTwapSampleMatchesPool } from "./internal/nativeMonoRefreshCore.js";
 export { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeFeedTwapStateHeader, decodeLifecycleFeedConfigHeader, decodeFeedConfigHeader, decodeOracleRegistryHeader, decodeSourcingPlanHeader, decodeSourceConfigHeader, decodeLifecycleFeedTwapSentinel, decodeLifecycleFeedSnapshotSentinel, readRaydiumCpmmPoolObservationKey, readMeteoraDlmmPoolObservationKey, readRaydiumCpmmPoolAmmConfig, raydiumCpmmPoolToken0IsBaseForFeed, raydiumCpmmPoolToken0IsBase, extractRaydiumCpmmNativeTwapObservationSample, computeRaydiumCpmmNativeTwapPriceX64, extractMeteoraDlmmNativeTwapSample, computeMeteoraDlmmNativeTwapPriceX64, METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS, METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS, METEORA_DLMM_PROGRAMDATA_ADDRESS, ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX } from "./internal/nativeMonoRefreshCore.js";
 export type { MeteoraDlmmNativeTwapSample } from "./internal/nativeMonoRefreshCore.js";
 export * from "./internal/sampledTemporalCore.js";
@@ -14,12 +14,7 @@ import { decodeMimirBrowserSourceRingV1,
 export { SOURCE_RING_DAMM_ONLYB_V1, SOURCE_TEMPORAL_MODULE_V1 } from "./internal/nativeMonoRefreshCore.js";
 import { createHash } from "node:crypto";
 import {
-  FEED_CONFIG_HEADER_LEN,
-  FEED_CONFIG_IDENTITY_ASSET_OFFSET,
-  FEED_CONFIG_V1_HEADER_LEN,
   FEED_RESERVATION_HEADER_LEN,
-  FEED_SNAPSHOT_MIN_HEADER_LEN,
-  FEED_TWAP_HEADER_LEN,
   GOVERNANCE_ACTION_HEADER_LEN,
   GOVERNANCE_POLICY_HEADER_LEN,
   EXECUTABLE_SOURCE_ADAPTER_MASK_V0,
@@ -28,50 +23,23 @@ import {
   COMPOSITE_COMPONENT_CONFIG_LEN,
   COMPOSITE_FEED_CONFIG_HEADER_LEN,
   COMPOSITE_FEED_CONFIG_V1_HEADER_LEN,
-  CAP_MODEL_ECON_LOSS_BAND_BPS,
-  CAP_MODEL_SOURCE_ENTRY_LEN,
-  CAP_MODEL_VERSION_V2,
-  FEE_SOURCE_DLMM_PAIR,
   MAX_COMPOSITE_COMPONENTS,
   MIN_COMPOSITE_COMPONENTS,
   MAX_SUPPORTED_SOURCE_ADAPTER_VERSION,
-  ORACLE_REGISTRY_HEADER_LEN,
   PLAN_ACCOUNTS_BINDING_STATIC_V1,
   PLAN_CANONICAL_RING_VERSION_MERKLE_V1,
   PLAN_HASH_SCHEME_MERKLE_V1,
   PLAN_MEMBERSHIP_LEAF_COUNT_V1,
-  REGISTRY_ADAPTER_VERSION_MASK_BYTES,
   REGISTRY_ADAPTER_VERSION_MASK_COUNT,
-  MAX_SOURCE_INDEX,
   MAX_TWAP_AGGREGATION_SOURCES,
-  SOURCE_CONFIG_HEADER_LEN,
-  SOURCE_RING_HEADER_LEN,
-  SOURCE_RING_V1_HEADER_LEN,
   isKnownSourceAdapterType,
   SOURCING_PLAN_HEADER_LEN,
   RAYDIUM_CPMM_OBSERVATION_CUMULATIVE_TOKEN0_PRICE_X32_OFFSET,
   RAYDIUM_CPMM_OBSERVATION_CUMULATIVE_TOKEN1_PRICE_X32_OFFSET,
   RAYDIUM_CPMM_OBSERVATION_STATE_INDEX_OFFSET,
-  RAYDIUM_CPMM_OBSERVATION_STATE_INITIALIZED_OFFSET,
   RAYDIUM_CPMM_OBSERVATION_STATE_LAST_UPDATE_TIMESTAMP_OFFSET,
-  RAYDIUM_CPMM_OBSERVATION_STATE_LEN,
   RAYDIUM_CPMM_OBSERVATION_STATE_OBSERVATION_COUNT,
-  RAYDIUM_CPMM_OBSERVATION_STATE_OBSERVATION_LEN,
-  RAYDIUM_CPMM_OBSERVATION_STATE_OBSERVATIONS_OFFSET,
-  RAYDIUM_CPMM_OBSERVATION_STATE_POOL_ID_OFFSET,
   RAYDIUM_CPMM_OBSERVATION_TIMESTAMP_OFFSET,
-  RAYDIUM_CPMM_POOL_OFFSET_AMM_CONFIG,
-  RAYDIUM_CPMM_POOL_OFFSET_MINT_0_DECIMALS,
-  RAYDIUM_CPMM_POOL_OFFSET_MINT_1_DECIMALS,
-  RAYDIUM_CPMM_POOL_OBSERVATION_KEY_OFFSET,
-  RAYDIUM_CPMM_POOL_OFFSET_STATUS,
-  RAYDIUM_CPMM_POOL_OFFSET_TOKEN_0_MINT,
-  RAYDIUM_CPMM_POOL_OFFSET_TOKEN_0_PROGRAM,
-  RAYDIUM_CPMM_POOL_OFFSET_TOKEN_0_VAULT,
-  RAYDIUM_CPMM_POOL_OFFSET_TOKEN_1_MINT,
-  RAYDIUM_CPMM_POOL_OFFSET_TOKEN_1_PROGRAM,
-  RAYDIUM_CPMM_POOL_OFFSET_TOKEN_1_VAULT,
-  RAYDIUM_CPMM_STATUS_SWAP_DISABLED_MASK,
   RAYDIUM_CLMM_POOL_OFFSET_AMM_CONFIG,
   VERSION_V0,
   VERSION_V1,
@@ -84,7 +52,6 @@ import {
   findFeedSnapshotPda,
 } from "./pda.js";
 import { normalizedCpmmNativeTwapPriceX64 } from "./math.js";
-import { RaydiumCpmmNativeTwapWindowWarmingError } from "./errors.js";
 import { decodeMimirBetaTicker, MIMIR_BETA_PRIMARY_TICKER_PRESENT } from "./beta/abi.js";
 import { PublicKey } from "@solana/web3.js";
 import type {
@@ -98,14 +65,12 @@ import type {
   FeedReservationHeader,
   FeedSnapshotHeader,
   FeedTwapStateHeader,
-  LifecycleFeedConfigHeader,
   LifecycleSourcingPlanHeader,
   GovernanceActionHeader,
   GovernancePolicyHeader,
   OracleRegistryHeader,
   SnapshotPolicy,
   SourceConfigHeader,
-  SourceCapEntryV2,
   SourceObservationRingHeader,
   SourceObservationRingV1Header,
   SourcingPlanHeader,
@@ -173,12 +138,7 @@ const {
   VerifyFlags,
 } = freshCanonicalAuthority(PublicKey);
 
-const RAYDIUM_CPMM_POOL_MIN_TOKEN_READABLE_LEN =
-  RAYDIUM_CPMM_POOL_OFFSET_MINT_1_DECIMALS + 1;
-const U128_MAX = (1n << 128n) - 1n;
 const U128_MOD = 1n << 128n;
-const U64_MAX = (1n << 64n) - 1n;
-const M01_PRICE_MAX_X64 = U128_MAX / 300n;
 const RAYDIUM_CPMM_OBSERVATION_UPDATE_DURATION_SECS = 15n;
 
 function bytes32(data: Uint8Array, offset: number): Bytes32 {
@@ -310,10 +270,6 @@ function readU32(data: Buffer, offset: number): number {
 
 function readU64(data: Buffer, offset: number): bigint {
   return data.readBigUInt64LE(offset);
-}
-
-function readI64(data: Buffer, offset: number): bigint {
-  return data.readBigInt64LE(offset);
 }
 
 function readU128(data: Buffer, offset: number): bigint {

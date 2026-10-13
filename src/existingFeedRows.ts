@@ -1,5 +1,5 @@
 import { PublicKey, type AccountInfo, type Commitment, type Connection } from "@solana/web3.js";
-import { address, type Address } from "@solana/kit";
+import { address } from "@solana/kit";
 import { getMultipleAccountsInfoAndContextChunked } from "./chunkedAccounts.js";
 import { SourceAdapterType, type MimirProgramProfile } from "./constants.js";
 import { verifySourceConfigHeader } from "./codec.js";

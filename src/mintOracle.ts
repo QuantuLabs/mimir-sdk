@@ -13,18 +13,6 @@ import {
   UNKNOWN_CORRELATED_DOMAIN,
   VERSION_V0,
   MAX_SOURCE_INDEX,
-  REFRESH_CPMM_SOURCE_AND_FEED_TWAP_LEN,
-  REFRESH_FIVE_CPMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_FOUR_CPMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_METEORA_DLMM_SOURCE_AND_FEED_TWAP_LEN,
-  REFRESH_METEORA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_ORCA_METEORA_DLMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_ORCA_METEORA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_ORCA_RAYDIUM_CLMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_ORCA_WHIRLPOOL_SOURCE_AND_FEED_TWAP_LEN,
-  REFRESH_RAYDIUM_CLMM_SOURCE_AND_FEED_TWAP_LEN,
-  REFRESH_THREE_CPMM_SOURCES_AND_FEED_TWAP_LEN,
-  REFRESH_TWO_CPMM_SOURCES_AND_FEED_TWAP_LEN,
 } from "./constants.js";
 import {
   canonicalListIncludes,
@@ -32,10 +20,6 @@ import {
   freshPublicKey,
   freshStringList,
 } from "./internal/canonicalAuthority.js";
-import {
-} from "./instructions.js";
-import {
-} from "./v0Alt.js";
 import {
   conservativeMintOracleSourceConfigFloor,
   cpmmZeroFeeImmediateUnwindBounds,
@@ -46,7 +30,6 @@ import {
   findAdminConfigPda,
   findFeedCollateralLockPda,
   findFeedConfigPda,
-  findFeedFeeVaultPda,
   findFeedReservationPda,
   findFeedSnapshotPda,
   findFeedTwapPda,
@@ -63,8 +46,6 @@ import {
   classifyToken2022ClmmPair,
   isToken2022ClmmAccountError,
   isToken2022ClmmPolicyError,
-  parseToken2022PumpSwapMetadataMint,
-  parseToken2022PumpSwapVault,
   type Token2022ClmmAccount,
 } from "./token2022Clmm.js";
 import { MIMIR_COND } from "./liveness.js";
@@ -199,7 +180,6 @@ const RAYDIUM_CLMM_POOL_OFFSET_TOKEN_MINT_0 = 73;
 const RAYDIUM_CLMM_POOL_OFFSET_TOKEN_MINT_1 = 105;
 const RAYDIUM_CLMM_POOL_OFFSET_TOKEN_VAULT_0 = 137;
 const RAYDIUM_CLMM_POOL_OFFSET_TOKEN_VAULT_1 = 169;
-const RAYDIUM_CLMM_POOL_OFFSET_LIQUIDITY = 237;
 const RAYDIUM_CLMM_POOL_OFFSET_STATUS = 389;
 const RAYDIUM_CLMM_POOL_OFFSET_OPEN_TIME = 1080;
 const RAYDIUM_CLMM_STATUS_SWAP_DISABLED_MASK = 16;
@@ -1533,24 +1513,6 @@ function decodePumpSwapVaultEvidence(
   };
 }
 
-async function fetchVaultEvidence(
-  connection: Pick<Connection, "getMultipleAccountsInfo">,
-  baseVault: PublicKey,
-  quoteVault: PublicKey,
-  baseMint: PublicKey,
-  quoteMint: PublicKey,
-): Promise<{
-  baseAmount: bigint;
-  quoteAmount: bigint;
-  vaultAuthority: PublicKey | null;
-} | null> {
-  const [baseInfo, quoteInfo] = await connection.getMultipleAccountsInfo([
-    baseVault,
-    quoteVault,
-  ]);
-  return decodeVaultEvidence(baseInfo, quoteInfo, baseMint, quoteMint);
-}
-
 interface MintOracleVaultEvidence {
   baseAmount: bigint;
   quoteAmount: bigint;
@@ -1989,11 +1951,6 @@ function orderedVaults(args: {
     return { baseVault: vaultB, quoteVault: vaultA };
   }
   return null;
-}
-
-function metricScoreFromVaults(baseAmount: bigint, quoteAmount: bigint): number {
-  const raw = baseAmount < quoteAmount ? baseAmount : quoteAmount;
-  return boundedBigIntToNumber(raw);
 }
 
 function minVaultLiquidityNative(baseAmount: bigint, quoteAmount: bigint): bigint {

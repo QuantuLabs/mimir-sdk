@@ -62,18 +62,12 @@ import { MIMIR_BETA_SYSTEM_PROGRAM_ID, type MimirBetaDeployment } from "./deploy
 import { decodeMimirOneCharAllowance, deriveMimirOneCharAllowancePda, MIMIR_ONE_CHAR_ALLOWANCE_LEN, resolveMimirOneCharAllowance, type MimirOneCharAllowance } from "./oneChar.js";
 import { betaError, MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaPacketRefusalError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaFundingCosts } from "./errors.js";
 import {
-  decodeMimir8004AgentAccount,
-  decodeMimir8004DisplayNameMetadata,
-  decodeMimir8004RegistryConfig,
-  decodeMimir8004RootConfig,
   validateMimirBetaDisplayName,
-  verifyMimir8004ConfigPdas,
   type Mimir8004IdentityAdapter,
 } from "./identity8004.js";
-import { decodeMimirClassicConfig, decodeMimirCompositeConfig, decodeMimirTickerClaim } from "./codecs.js";
+import { decodeMimirClassicConfig, decodeMimirTickerClaim } from "./codecs.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./liveAbi.js";
-import { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeLifecycleFeedSnapshotSentinel, decodeMimirBrowserSourceRingV1,
-  decodeMimirBrowserSourceRingV1Sentinel, MIMIR_NATIVE_CLOCK_ADDRESS } from "../internal/nativeMonoRefreshCore.js";
+import { MIMIR_NATIVE_CLOCK_ADDRESS } from "../internal/nativeMonoRefreshCore.js";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
 import { conservativeMintOracleSourceConfigFloor } from "../math.js";
 import {
@@ -92,7 +86,6 @@ import {
   type MimirBetaFusedCompositeCreation,
   type MimirBetaPreparedStep,
   type MimirBetaRenewalWitness,
-  type MimirBetaReviewedStepLineage,
   type MimirBetaOneCharTransitionEvidence,
   type MimirBetaReconciliationCodec,
   type MimirBetaSampledTransitionEvidence,
@@ -105,14 +98,12 @@ import {
   assertMimirBetaNativeRefreshTrios,
   createMimirBetaReconciliationSemanticHash,
   fingerprintMimirBetaAccount,
-  observeMimirBetaReceipt,
   observeMimirBetaConfirmedReceiptChain,
   sharedAccountRole,
 } from "./reconciliation.js";
-import { decodeMimirBetaCaptureRpcAccount, decodeMimirBetaRpcAccount, FinalizedRpcReader } from "./rpc.js";
+import { decodeMimirBetaRpcAccount, FinalizedRpcReader } from "./rpc.js";
 import type { MimirBetaReconciliationRpc } from "./rpc.js";
 import { collectionBaseEnd, decodeMimirBetaCoreAsset, decodeMimirBetaCoreCollection } from "./mplCore.js";
-import { decodeMimirBetaCompositeFeeVault } from "./revenue.js";
 import type { MimirBetaAccount, MimirBetaInstruction } from "./types.js";
 import type { MimirBetaEligiblePool, MimirBetaPoolCreationBinding, MimirBetaPoolDiscovery } from "./discovery.js";
 import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
