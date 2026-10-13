@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.46
+
+- `prepareMimirStandalonePublication` accepts `readAccounts(addresses, minContextSlot)` and `minContextSlot`: after the execution PDA and meta count are verified, every authentication account (external vectors, snapshot, config, admin, Clock when a tail needs it) is read as one cohort at or above the floor; the cohort's execution must equal the validated execution and every producer of the preparation must share the cohort slot, otherwise `RPC_CONTEXT_MISMATCH` (cohort did not converge). `readAccount` stays supported.
+- The refresh-group builder still starts its reads together but settles them in the former order, so refusal precedence under a partial read failure matches 0.4.0-onetx.44.
+
 ## 0.4.0-onetx.45
 
 - `prepareMimirStandalonePublication` starts every authentication read of a producer together (external vectors, snapshot, config, admin) once the execution PDA and bounded meta count are verified; all identity/owner/recipe/rebuilt-wire checks are unchanged and run over those fresh results.

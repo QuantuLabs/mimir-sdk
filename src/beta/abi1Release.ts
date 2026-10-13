@@ -23,6 +23,7 @@ import { mimirSampledSourceAdapters, verifyMimirSampledExecutableGeneration } fr
 import { deriveMimirBetaCaptureReadPlan, derivePdaSync, mimirBetaAllCaptureScanDescriptors } from "./capture.js";
 import { mimirAuthenticClockUnix } from "./live.js";
 import { decodeMimirBetaCaptureRpcAccount } from "./rpc.js";
+import { COHORT_NOT_CONVERGED } from "../chunkedAccounts.js";
 
 type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 
@@ -244,6 +245,9 @@ function standaloneProducer(ix: MimirBetaInstruction): Readonly<{ executionKind:
 type StandaloneAccount = Readonly<{ owner: Address; executable: boolean; data: Uint8Array }>;
 type StandaloneBlockhash = Readonly<{ blockhash: string; lastValidBlockHeight: bigint }>;
 type StandaloneReader = (address: Address) => Promise<StandaloneAccount | null>;
+type StandaloneCohortReader = (addresses: readonly Address[], minContextSlot: bigint | undefined) =>
+  Promise<Readonly<{ slot: bigint; value: readonly (StandaloneAccount | null)[] }>>;
+type StandalonePrefetch = (execution: Address, addresses: readonly Address[]) => void;
 
 async function authenticateStandaloneTail(image: Uint8Array, recipe: MimirFusedRecipe, vector: readonly Address[],
   read: StandaloneReader, cluster: MimirGenerationCluster, converterRow: boolean) {
@@ -327,7 +331,8 @@ async function authenticateStandaloneTail(image: Uint8Array, recipe: MimirFusedR
   if (expected.length !== vector.length || expected.some((address, i) => address !== vector[i])) mismatch("external tail identity");
 }
 
-async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: Address, read: StandaloneReader, cluster: MimirGenerationCluster) {
+async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: Address, read: StandaloneReader, cluster: MimirGenerationCluster,
+  prefetch: StandalonePrefetch) {
   const producer = standaloneProducer(ix); const programId = ix.programAddress; const id = ix.data.slice(1, 33);
   if (!Array.isArray(ix.accounts) || Array.from(ix.accounts).some((m) => !m)) mismatch("missing producer account meta");
   const fixedCount = producer.executionKind === "classic" ? 3 : 9;
@@ -352,9 +357,8 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
   if (ix.accounts.length !== expectedCount || state.componentCount !== producer.n || state.converterSourceCount !== producer.s) mismatch("producer account or row count");
   const bound = await Promise.all((producer.executionKind === "classic" ? ["feed_snapshot"] : ["composite_feed_config", "composite_snapshot"])
     .map(async (seed) => (await deriveMimirBetaPda({ programId, seed, values: [id] }))[0]));
-  for (const address of [...ix.accounts.slice(fixedCount).map((m) => m.address), ...bound, ...(producer.executionKind === "classic" ? [] : [canonical.admin[0]])]) {
-    read(address).catch(() => undefined);
-  }
+  prefetch(execution, [...ix.accounts.slice(fixedCount).map((m) => m.address), ...bound, ...(producer.executionKind === "classic" ? [] : [canonical.admin[0]]),
+    ...(recipes.some((r) => r.externalWidth > r.bindingWidth && r.adapterType <= 3) ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])]);
   let cursor = fixedCount;
   const vectors = [] as Address[][];
   for (const [index, row] of rows.entries()) {
@@ -488,6 +492,10 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
   recentBlockhash: StandaloneBlockhash | (() => Promise<StandaloneBlockhash>);
   capability?: MimirAbi1Capability; priorityFeeLamports?: bigint; releaseRecipeScope?: boolean;
   readAccount?: StandaloneReader;
+  /** Coherent reader, preferred over `readAccount`: all requested accounts from one RPC context at or above `minContextSlot` (header-only venue ProgramData). */
+  readAccounts?: StandaloneCohortReader;
+  /** Authentication floor, for example the newest slot of the planning reuse; every authenticated byte comes from one context at or above it. */
+  minContextSlot?: bigint;
   /** Exact fused recipes of the tag-87/88/89/90 rows being published (the canonical builder reports them on the group). */
   recipes?: readonly MimirFusedRecipe[]; converterSourceCount?: number;
   simulate?: (wireTransactionBase64: string) => Promise<Readonly<{ err: unknown; unitsConsumed?: bigint | number; logs?: unknown }>>;
@@ -498,9 +506,34 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
     betaError("PROGRAM_ABI_MISMATCH", "standalone publication group is empty or targets another program");
   }
   const accounts = new Map<Address, Promise<StandaloneAccount | null>>();
+  const copy = (a: StandaloneAccount | null | undefined) => a ? { ...a, data: Uint8Array.from(a.data) } : null;
+  const trustedReader = !!(args.readAccounts || args.readAccount);
+  let contextSlot: bigint | undefined;
+  const readMany = async (addresses: readonly Address[]) => {
+    const floor = contextSlot ?? args.minContextSlot;
+    const result = await args.readAccounts!(addresses, floor);
+    if (result.value.length !== addresses.length) betaError("RPC_CONTEXT_MISMATCH", "incomplete coherent read");
+    if (floor !== undefined && result.slot < floor) betaError("RPC_CONTEXT_MISMATCH", "context regressed");
+    return result;
+  };
   const read: StandaloneReader = (address) => {
-    if (!accounts.has(address)) accounts.set(address, args.readAccount!(address).then((a) => a ? { ...a, data: Uint8Array.from(a.data) } : null));
+    if (!accounts.has(address)) accounts.set(address, args.readAccounts ? readMany([address]).then((r) => copy(r.value[0])) : args.readAccount!(address).then(copy));
     return accounts.get(address)!;
+  };
+  const prefetch: StandalonePrefetch = (execution, addresses) => {
+    if (!args.readAccounts) { for (const address of addresses) read(address).catch(() => undefined); return; }
+    const set = [...new Set([execution, ...addresses])];
+    const cohort = Promise.all([read(execution), readMany(set)]).then(([validated, result]) => {
+      const same = (a: StandaloneAccount | null, b: StandaloneAccount | null | undefined) => !a ? !b : !!b && a.owner === b.owner && a.executable === b.executable && bytesEqual(a.data, b.data);
+      if (contextSlot !== undefined && result.slot !== contextSlot || !same(validated, result.value[0])) betaError("RPC_CONTEXT_MISMATCH", COHORT_NOT_CONVERGED);
+      contextSlot = result.slot;
+      return result.value;
+    });
+    for (const [i, address] of set.entries()) {
+      const account = cohort.then((value) => copy(value[i]));
+      account.catch(() => undefined);
+      accounts.set(address, account);
+    }
   };
   for (const unit of [...group.updates, group.publish]) {
     const claims = [unit.abi1, ...(unit === group.publish ? [
@@ -509,13 +542,13 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
       .filter((claim) => claim !== undefined);
     for (const ix of unit.instructions) {
       const producer = standaloneProducer(ix);
-      if (!args.readAccount && (args.cluster !== "localnet" || args.releaseRecipeScope)) mismatch("standalone publication requires a trusted account reader");
-      const trusted = args.readAccount ? await authenticateStandaloneProducer(ix, args.payer, read, args.cluster === "mainnet-beta" ? "mainnet" : args.cluster) : claims[0];
+      if (!trustedReader && (args.cluster !== "localnet" || args.releaseRecipeScope)) mismatch("standalone publication requires a trusted account reader");
+      const trusted = trustedReader ? await authenticateStandaloneProducer(ix, args.payer, read, args.cluster === "mainnet-beta" ? "mainnet" : args.cluster, prefetch) : claims[0];
       for (const claim of claims) {
         if (claim.converterSourceCount !== producer.s || claim.recipes.length !== producer.n + producer.s) mismatch(`${producer.executionKind} wire N${producer.n}S${producer.s} differs from its row metadata`);
-        if (args.readAccount) assertStandaloneMetadata(claim, trusted!);
+        if (trustedReader) assertStandaloneMetadata(claim, trusted!);
       }
-      if (args.readAccount && unit === group.publish && args.converterSourceCount !== undefined && args.converterSourceCount !== trusted!.converterSourceCount) mismatch("converter row metadata");
+      if (trustedReader && unit === group.publish && args.converterSourceCount !== undefined && args.converterSourceCount !== trusted!.converterSourceCount) mismatch("converter row metadata");
       assertMimirAbi1Capable({ cluster: args.cluster, programId: args.programId, ...(args.capability ? { capability: args.capability } : {}), recipes: trusted?.recipes ?? [],
         releaseRecipeScope: args.releaseRecipeScope, action: producer.action, executionKind: producer.executionKind, converterSourceCount: producer.s });
     }

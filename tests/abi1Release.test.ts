@@ -381,6 +381,12 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
     await prepareMimirStandalonePublication({ ...args, readAccount: async (address: Address) => {
       peak = Math.max(peak, ++inflight); await new Promise((r) => setTimeout(r, 1)); inflight--; return accountMap.get(address) ?? null; } });
     assert.ok(peak > 1, name + ": authentication reads start together");
+    const floors: (bigint | undefined)[] = [];
+    const readAccounts = async (addresses: readonly Address[], floor: bigint | undefined) => {
+      floors.push(floor); return { slot: 12n, value: addresses.map((a) => accountMap.get(a) ?? null) }; };
+    const coherent = await prepareMimirStandalonePublication({ ...args, readAccount: undefined, readAccounts, minContextSlot: 10n });
+    assert.deepEqual(coherent.transaction.instructions, group.publish.instructions, name);
+    assert.deepEqual(floors.slice(0, 2), [10n, 10n], name + ": execution and cohort read at the reuse floor");
     assert.deepEqual([lazy.transaction.recentBlockhash, lazy.transaction.lastValidBlockHeight, wire], [lazyHash, 11n, Buffer.from(lazy.transaction.serializedTransaction).toString("base64")], name);
     for (const [err, kind] of [["BlockhashNotFound", "BlockhashNotFound"], [{ InstructionError: [0, { Custom: 1 }] }, "InstructionError"]] as const)
       await assert.rejects(prepareMimirStandalonePublication({ ...args, simulate: async () => ({ err }) }),
@@ -388,6 +394,10 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
     const refuse = async (over: object, pattern = /ABI|Invalid|ACCOUNT|Stale|NotReady/) => {
       const before = sims; await throwsCode(prepareMimirStandalonePublication({ ...args, ...over }), pattern); assert.equal(sims, before, name);
     };
+    await refuse({ readAccount: undefined, readAccounts, minContextSlot: 13n }, /context regressed/);
+    const moved = (a: Address) => { const live = accountMap.get(a)!; return { ...live, data: Uint8Array.from(live.data, (b, i) => i === live.data.length - 1 ? b ^ 1 : b) }; };
+    await refuse({ readAccount: undefined, readAccounts: async (addresses: readonly Address[]) => ({ slot: 12n,
+      value: addresses.map((a) => addresses.length > 1 && a === execution ? moved(a) : accountMap.get(a) ?? null) }) }, /did not converge/);
     for (const cluster of ["devnet", "mainnet-beta"])
       await refuse({ cluster, capability: policy, readAccount: undefined, recipes }, /trusted account reader/);
     await refuse({ releaseRecipeScope: true, capability: policy, readAccount: undefined, recipes }, /trusted account reader/);

@@ -66,6 +66,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     if (!info.owner.equals(program)) throw new Error(`MimirAccountOwnerMismatch ${key.toBase58()}`);
     return Uint8Array.from(info.data);
   };
+  const started = <T>(read: Promise<T>) => (read.catch(() => undefined), read);
 
   const rows = (feedId: Uint8Array, role: Parameters<typeof buildMimirExistingFeedFusedRows>[0]["role"], sourceIndex?: number,
     descriptors?: readonly MimirFusedDescriptor[]) => buildMimirExistingFeedFusedRows({ connection, profile, feedId, role, commitment,
@@ -82,9 +83,10 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       owner: address(program.toBase58()), data: await read(execution), requireActive: true });
     const snapshot = pda("feed_snapshot", feedId);
     if (!state.active || !Buffer.from(state.feedId).equals(Buffer.from(feedId)) || state.snapshot !== snapshot.toBase58()) throw new Error("ClassicExecutionNotReady");
-    const [snapshotData, primary, converter] = await Promise.all([read(snapshot), rows(feedId, "primary", undefined, state.primary.map((r) => r.descriptor)),
-      state.converter ? rows(state.converter.feedConfigImage.subarray(16, 48), "converter", undefined, state.converter.sources.map((r) => r.descriptor)) : []]);
-    const revision = new DataView(snapshotData.buffer).getBigUint64(96, true);
+    const [snapshotData, primaryRows, converterRows] = [started(read(snapshot)), started(rows(feedId, "primary", undefined, state.primary.map((r) => r.descriptor))),
+      started(state.converter ? rows(state.converter.feedConfigImage.subarray(16, 48), "converter", undefined, state.converter.sources.map((r) => r.descriptor)) : Promise.resolve([]))];
+    const revision = new DataView((await snapshotData).buffer).getBigUint64(96, true);
+    const primary = await primaryRows; const converter = await converterRows;
     if (primary.length !== state.componentCount || converter.length !== state.converterSourceCount) throw new Error("ExecutionDefinitionMismatch: row count");
     assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability, releaseRecipeScope: args.abi1ReleaseRecipeScope, recipes: state.layout.descriptors,
       action: mode, executionKind: "classic", converterSourceCount: state.converterSourceCount });
@@ -133,25 +135,27 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const { cfg, cid, csnap, check, ageLimits } = await compositeCheck(compositeConfig);
     const execution = pda("composite_execution", cid);
     const adminKey = pda("admin_config", [1, 0]);
-    const [executionData, cspInfo, adminData] = await Promise.all([read(execution), connection.getAccountInfo(csnap, commitment), read(adminKey)]);
-    const state = decodeMimirCompositeExecution(executionData);
+    const [executionData, cspRead, adminData] = [started(read(execution)), started(connection.getAccountInfo(csnap, commitment)), started(read(adminKey))];
+    const state = decodeMimirCompositeExecution(await executionData);
     if (!state.active || !Buffer.from(state.compositeFeedId).equals(Buffer.from(cid)) || state.cfc !== compositeConfig ||
         state.cfcRevision !== cfg.configRevision || state.componentCount !== cfg.components.length ||
         !!state.converter !== cfg.solConversionSourceConfig.some((b) => b !== 0)) {
       throw new Error("CompositeExecutionNotReady");
     }
+    const cspInfo = await cspRead;
     const prev = cspInfo && cspInfo.owner.equals(program) ? Buffer.from(cspInfo.data).readBigUInt64LE(96) : 0n;
-    const admin = decodeAdminConfigHeader(adminData);
-    const [componentExternals, converterExternals] = await Promise.all([Promise.all(cfg.components.map(async (c, i) => {
+    const admin = decodeAdminConfigHeader(await adminData);
+    const [componentRead, converterRead] = [started(Promise.all(cfg.components.map(async (c, i) => {
       const sourceIndex = (await read(new PublicKey(c.sourceConfig)))[48]!;
       const { descriptor } = state.components[i]!;
       return width((await rows(Uint8Array.from(c.feedId), "component", sourceIndex, [descriptor]))[0]!, descriptor.externalWidth);
-    })), !state.converter ? [] : (async () => {
+    }))), started(!state.converter ? Promise.resolve([]) : (async () => {
       const fid = (await read(new PublicKey(cfg.solConversionSourceConfig))).slice(16, 48);
       const conv = await rows(fid, "composite-converter", undefined, state.converter!.sources.map((r) => r.descriptor));
       if (conv.length !== state.converter!.sources.length) throw new Error("CompositeExecutionDefinitionMismatch");
       return conv.map((r, j) => width(r, state.converter!.sources[j]!.descriptor.externalWidth));
-    })()]);
+    })())];
+    const componentExternals = await componentRead; const converterExternals = await converterRead;
     const tag87 = (next: bigint, fee: bigint) => buildMimirFusedCompositeRefreshInstruction({ programId: address(program.toBase58()), payer: args.payer,
       compositeSnapshot: address(csnap.toBase58()), compositeConfig, registry: address(pda("mimir_registry", [0, 0]).toBase58()),
       adminConfig: address(adminKey.toBase58()), feeVault: address(pda("feed_fee_vault", cid).toBase58()),
@@ -165,7 +169,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       if (!clock || clock.owner.toBase58() !== "Sysvar1111111111111111111111111111111111111" || clock.data.length !== 40) throw new Error("MimirClockUnavailable");
       return Buffer.from(clock.data).readBigInt64LE(32);
     }) : 0n;
-    const sampled = mimirCompositeSampledReadiness(executionData, state, clockUnixTs);
+    const sampled = mimirCompositeSampledReadiness(await executionData, state, clockUnixTs);
     const warming = sampled.some((row) => row.sampled.status !== "ready");
     assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability, releaseRecipeScope: args.abi1ReleaseRecipeScope,
       recipes: [...state.components.map((c) => c.descriptor), ...(state.converter?.sources.map((c) => c.descriptor) ?? [])],

@@ -171,6 +171,14 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   await assert.rejects(builder(target), /CompositeExecutionNotReady/);
   accounts.set(executionKey, executionImage([{ ...clmm, externalWidth: 8, mode: 2 }], []));
   await assert.rejects(builder(target), /ExecutionDefinitionMismatch/);
+  const live = accounts.get(executionKey)!; accounts.set(executionKey, new Uint8Array(live.length));
+  const { getAccountInfo, getMultipleAccountsInfoAndContext } = connection;
+  connection.getMultipleAccountsInfoAndContext = async () => { throw new Error("Network busy (429)"); };
+  connection.getAccountInfo = async (key: PublicKey) => {
+    if (key.equals(pda("composite_snapshot", id(77)))) throw new Error("Network busy (429)");
+    await new Promise((r) => setTimeout(r, 5)); return getAccountInfo(key); };
+  await assert.rejects(builder(target), (e: { code?: string }) => e.code === "PROGRAM_ABI_MISMATCH", "invalid execution outranks a concurrent read failure");
+  Object.assign(connection, { getAccountInfo, getMultipleAccountsInfoAndContext }); accounts.set(executionKey, live);
   components = [1, 2]; conversion = true;
   accounts.set(executionKey, executionImage([component, clmm], []));
   await assert.rejects(builder(target), /CompositeExecutionNotReady|ExecutionDefinitionMismatch/);
