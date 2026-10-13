@@ -454,6 +454,26 @@ const finalizedLag = await observeMimirBetaReceipt({ rpc: {
 assert.equal(finalizedLag.state, "pending", "blockhash unknown to the finalized bank but valid at confirmed stays pending");
 assert.deepEqual(lagValidityCommitments, ["confirmed"]);
 
+// The same expiry negatives through the public chain collector.
+{
+  const publicLatest = async (rpc: Parameters<typeof observeMimirBetaReceipt>[0]["rpc"]) =>
+    (await observeMimirBetaReceiptChain({ rpc, receipts: [receipt] })).at(-1)!;
+  await assert.rejects(() => publicLatest(rpcWithoutHistory), /history unavailable/);
+  await assert.rejects(() => publicLatest({ ...expiryRpc, getFirstAvailableBlock() { return { send: async () => 11n }; } }), /history unavailable/);
+  let pendingReads = 0;
+  const noReads = { getMultipleAccounts() { pendingReads += 1; throw new Error("unexpected account read"); } };
+  assert.equal((await publicLatest({ ...expiryRpc, ...noReads, getSignatureStatuses() {
+    return { send: async () => ({ context: { slot: 120 }, value: [{ slot: 11, confirmations: 1, err: null, confirmationStatus: "confirmed" }] }) };
+  } })).state, "pending");
+  assert.equal(pendingReads, 0);
+  const divergedLatest = await publicLatest({ ...expiryRpc, getMultipleAccounts() {
+    return { send: async () => ({ context: { slot: 500 }, value: [{ data: [base64(Uint8Array.of(1)), "base64"], owner: programId, executable: false, lamports: 5 }] }) };
+  } });
+  assert(divergedLatest.state === "expired" && divergedLatest.rollback === "state-diverged");
+  assert.equal(reconcileStepReceipts({ draftHash, steps: [step], receipts: [receipt], observations: [divergedLatest],
+    observedSlot: divergedLatest.observedSlot }).action, "blocked");
+}
+
 for (const confirmations of [-1n, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "1", undefined]) {
   assert.throws(() => decodeMimirBetaSignatureStatusResponse({ context: { slot: 120n }, value: [{
     slot: 119n, confirmations, err: null, confirmationStatus: "processed",
@@ -958,6 +978,47 @@ async function balanceFixture(args: {
     const failing = await expiringChain({ accountsError: () => new Error("HTTP 503 Service Unavailable") });
     await assert.rejects(() => observeMimirBetaReceiptChain({ rpc: failing.rpc, receipts: failing.f.receipts }), /503/);
   }
+}
+
+// Paid composite activate + expired init (archived N1955 C95502 receipts, activation wire and finalized closures).
+// Account context metadata is mocked above the caller floor; archived bytes are not a historical proof at that slot.
+{
+  const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/compositeExpiredInitChain.json", import.meta.url), "utf8"),
+    (_key, value) => value?.$mimir === "bigint" ? BigInt(value.value) : value) as {
+    receipts: MimirBetaStageReceipt[]; initFloor: bigint; activationResponse: unknown; statuses: unknown[]; validity: unknown;
+    firstAvailableBlock: number; closures: { addresses: string[]; accounts: ({ address: string; data: string; owner: string; lamports: string; executable: boolean } | null)[] }[];
+  };
+  const [activate, init] = fixture.receipts as [MimirBetaStageReceipt, MimirBetaStageReceipt];
+  const returnedContext = fixture.initFloor + 4n; const floors: bigint[] = []; let statusIndex = 0; let lagged = false;
+  const rpc = {
+    getTransaction: (sig: string) => ({ send: async () => sig === activate.signature ? fixture.activationResponse : null }),
+    getSignatureStatuses: () => ({ send: async () => fixture.statuses[Math.min(statusIndex++, fixture.statuses.length - 1)] }),
+    isBlockhashValid: () => ({ send: async () => fixture.validity }),
+    getFirstAvailableBlock: () => ({ send: async () => fixture.firstAvailableBlock }),
+    getMultipleAccounts: (addresses: readonly string[], config: { minContextSlot: bigint }) => ({ send: async () => {
+      floors.push(config.minContextSlot);
+      if (!lagged) { lagged = true; throw kitLag(); }
+      const closure = fixture.closures.find((c) => addresses.every((a) => c.addresses.includes(a)))!;
+      return { context: { slot: Number(addresses.length === 2 ? returnedContext : config.minContextSlot) }, value: addresses.map((a) => {
+        const x = closure.accounts[closure.addresses.indexOf(a)];
+        return x && { data: [x.data, "base64"], owner: x.owner, lamports: BigInt(x.lamports), executable: x.executable };
+      }) };
+    } }),
+  };
+  const chain = await observeMimirBetaReceiptChain({ rpc: rpc as never, receipts: fixture.receipts, minContextSlot: fixture.initFloor });
+  assert.deepEqual(chain.map((o) => o.state), ["finalized", "expired"]);
+  const [activation, expiry] = chain;
+  assert(activation!.state === "finalized" && expiry!.state === "expired");
+  assert.equal(activation.writes.length, activate.reviewedStep.step.expectedWrites.length);
+  assert.equal(expiry.rollback, "baseline-matched"); assert.equal(expiry.accountContextSlot, returnedContext);
+  assert(expiry.accountContextSlot > fixture.initFloor);
+  assert.deepEqual(floors, [fixture.initFloor, fixture.initFloor, returnedContext], "prefix rereads at the returned expiry context");
+  const plan = { draftHash: activate.draftHash, steps: fixture.receipts.map((r) => r.reviewedStep.step), receipts: fixture.receipts, observedSlot: expiry.observedSlot };
+  const reconciled = reconcileStepReceipts({ ...plan, observations: chain });
+  assert.deepEqual([reconciled.action, reconciled.nextStepId, reconciled.steps.map((s) => s.state)],
+    ["retry-once", init.stepId, ["finalized", "failed"]]);
+  assert.equal(init.stepId, "composite:init");
+  assert.equal(reconcileStepReceipts({ ...plan, observations: [activation, { ...expiry }] }).action, "blocked", "copied seal");
 }
 
 const classicAction = fixtureAccount(addr(30), 5n, 30);
