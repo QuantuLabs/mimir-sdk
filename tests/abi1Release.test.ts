@@ -377,6 +377,10 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
       simulate: async (w: string) => { events.push("simulate"); wire = w; return { err: null }; } });
     assert.deepEqual([events.filter((e) => e === "blockhash").length, events.slice(-2), events[0]], [1, ["blockhash", "simulate"], "group"], name);
     assert.ok(events.includes("read"), name);
+    let inflight = 0, peak = 0;
+    await prepareMimirStandalonePublication({ ...args, readAccount: async (address: Address) => {
+      peak = Math.max(peak, ++inflight); await new Promise((r) => setTimeout(r, 1)); inflight--; return accountMap.get(address) ?? null; } });
+    assert.ok(peak > 1, name + ": authentication reads start together");
     assert.deepEqual([lazy.transaction.recentBlockhash, lazy.transaction.lastValidBlockHeight, wire], [lazyHash, 11n, Buffer.from(lazy.transaction.serializedTransaction).toString("base64")], name);
     for (const [err, kind] of [["BlockhashNotFound", "BlockhashNotFound"], [{ InstructionError: [0, { Custom: 1 }] }, "InstructionError"]] as const)
       await assert.rejects(prepareMimirStandalonePublication({ ...args, simulate: async () => ({ err }) }),

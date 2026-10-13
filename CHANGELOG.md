@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0-onetx.45
+
+- `prepareMimirStandalonePublication` starts every authentication read of a producer together (external vectors, snapshot, config, admin) once the execution PDA and bounded meta count are verified; all identity/owner/recipe/rebuilt-wire checks are unchanged and run over those fresh results.
+- `mimirBetaStandaloneDataSlice(address)` (beta) exposes the SDK's 45-byte header policy for pinned venue ProgramData so standalone readers can request the header only; every other account, including the Mimir capability ELF, stays a full read.
+- The refresh-group builder reads execution, snapshot and admin together and resolves component and converter rows concurrently (classic: primary, converter and snapshot). The `compositeInitializer` probe reads config and execution in one context; when execution exists it throws `MimirCompositeExecutionExistsError` (message unchanged, `CompositeExecutionAlreadyExists`) carrying `reuse` for the build of that same preparation.
+
 ## 0.4.0-onetx.44
 
 - `decodeFeedCollateralLockHeader` accepts the program's one-character lock state (`FeedCollateralLockStatus.OneCharGranted = 2` with `lockedAmountRaw == 0`) alongside `Locked = 1` with a nonzero amount; mismatched status/amount pairings stay refused. Classic attach and existing-composite initialization now admit a creator-owned one-character lock.

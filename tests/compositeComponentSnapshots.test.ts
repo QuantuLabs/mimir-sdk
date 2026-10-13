@@ -57,7 +57,7 @@ mock.module(rowsUrl.href, { namedExports: { ...rowsModule,
   } } });
 const { deriveMimirFusedRecipe, encodeMimirFusedDescriptor, mimirCompositeExecutionLayout, mimirFusedRecipeBindingVariant } = await import("../src/beta/compositeExecution.js");
 const { mimirRecipeTupleKey } = await import("../src/beta/abi1Release.js");
-const { createMimirRefreshGroupBuilder, mimirRefreshWarmingRecovery } = await import("../src/refreshGroup.js");
+const { createMimirRefreshGroupBuilder, MimirCompositeExecutionExistsError, mimirRefreshWarmingRecovery } = await import("../src/refreshGroup.js");
 const { canonicalRowImages } = await import("./fixtures/compositeExecutionImage.js");
 
 const component: MimirFusedRecipe = deriveMimirFusedRecipe({ role: "component", adapterType: 2, adapterVersion: 0, externalWidth: 4, minSlotGap: 1, accountsBindingVersion: 1 });
@@ -97,7 +97,8 @@ accounts.set(pda("admin_config", [1, 0]).toBase58(), new Uint8Array(8));
 accounts.set(pda("composite_feed_config", id(77)).toBase58(), new Uint8Array(8));
 const executionKey = pda("composite_execution", id(77)).toBase58();
 const info = (key: PublicKey) => accounts.has(key.toBase58()) ? { owner: key.toBase58().startsWith("SysvarC1ock") ? new PublicKey("Sysvar1111111111111111111111111111111111111") : program, executable: false, lamports: 1, data: Buffer.from(accounts.get(key.toBase58())!) } : null;
-const connection = { getAccountInfo: async (key: PublicKey) => info(key), getMultipleAccountsInfo: async (keys: PublicKey[]) => keys.map(info) };
+const connection = { getAccountInfo: async (key: PublicKey) => info(key), getMultipleAccountsInfo: async (keys: PublicKey[]) => keys.map(info),
+  getMultipleAccountsInfoAndContext: async (keys: PublicKey[]) => ({ context: { slot: 7 }, value: keys.map(info) }) };
 const builder = createMimirRefreshGroupBuilder({ connection: connection as never, profile: { cluster: "localnet", name: "custom", programId: program } as never, payer });
 const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_config", id(77))) } as const;
 
@@ -211,8 +212,11 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   assert.equal(seal.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111");
   assert.equal(init.temporalWarmupRequired, false);
   accounts.set(executionKey, executionImage([component, clmm], [converter]));
-  await assert.rejects(builder.compositeInitializer!(target.compositeConfig), /CompositeExecutionAlreadyExists/);
+  const exists = await builder.compositeInitializer!(target.compositeConfig).then(() => null, (e: unknown) => e);
+  assert.ok(exists instanceof MimirCompositeExecutionExistsError && exists.message === "CompositeExecutionAlreadyExists");
+  assert.deepEqual([...exists.reuse.prefetchedAccounts!.entries()].map(([k, v]) => [k, v.slot]), [[target.compositeConfig, 7n], [executionKey, 7n]]);
   adapterOf[9] = 3; widthOf[9] = 7;
+  assert.equal((await builder(target, exists.reuse)).publish.instructions[0]!.accounts[8]!.address, executionKey, "probe read serves the same preparation's build");
 }
 
 // Recurring tag 87 over a sealed CPMM-native converter row is refused with the typed admission error.

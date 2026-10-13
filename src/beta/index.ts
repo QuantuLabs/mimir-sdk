@@ -58,6 +58,7 @@ export {
   decodeMimirBetaCaptureRpcAccount,
   decodeMimirBetaFinalizedTransactionResponse,
   FinalizedRpcReader,
+  mimirBetaStandaloneDataSlice,
   type MimirBetaFinalizedRpc,
   type MimirBetaReconciliationRpc,
 } from "./rpc.js";

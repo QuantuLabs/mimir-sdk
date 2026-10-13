@@ -21,6 +21,13 @@ export class MimirCompositeSamplingRequiredError extends Error {
   }
 }
 
+/** The probed execution exists; `reuse` is its one-slot config+execution read, for the build of this same preparation only. */
+export class MimirCompositeExecutionExistsError extends Error {
+  constructor(readonly reuse: MimirPlanningReuse) {
+    super("CompositeExecutionAlreadyExists");
+  }
+}
+
 /** Warming recovery folded over every maturing row: any quality hold blocks, the slowest row bounds the span. */
 export function mimirRefreshWarmingRecovery(error: unknown) {
   if (!(error instanceof MimirCompositeSamplingRequiredError)) return null;
@@ -75,10 +82,9 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       owner: address(program.toBase58()), data: await read(execution), requireActive: true });
     const snapshot = pda("feed_snapshot", feedId);
     if (!state.active || !Buffer.from(state.feedId).equals(Buffer.from(feedId)) || state.snapshot !== snapshot.toBase58()) throw new Error("ClassicExecutionNotReady");
-    const revision = new DataView((await read(snapshot)).buffer).getBigUint64(96, true);
-    const primary = await rows(feedId, "primary", undefined, state.primary.map((r) => r.descriptor));
-    const converter = state.converter ? await rows(state.converter.feedConfigImage.subarray(16, 48), "converter", undefined,
-      state.converter.sources.map((r) => r.descriptor)) : [];
+    const [snapshotData, primary, converter] = await Promise.all([read(snapshot), rows(feedId, "primary", undefined, state.primary.map((r) => r.descriptor)),
+      state.converter ? rows(state.converter.feedConfigImage.subarray(16, 48), "converter", undefined, state.converter.sources.map((r) => r.descriptor)) : []]);
+    const revision = new DataView(snapshotData.buffer).getBigUint64(96, true);
     if (primary.length !== state.componentCount || converter.length !== state.converterSourceCount) throw new Error("ExecutionDefinitionMismatch: row count");
     assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability, releaseRecipeScope: args.abi1ReleaseRecipeScope, recipes: state.layout.descriptors,
       action: mode, executionKind: "classic", converterSourceCount: state.converterSourceCount });
@@ -126,28 +132,26 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
   async function composite(compositeConfig: Address): Promise<MimirRefreshGroup> {
     const { cfg, cid, csnap, check, ageLimits } = await compositeCheck(compositeConfig);
     const execution = pda("composite_execution", cid);
-    const executionData = await read(execution);
+    const adminKey = pda("admin_config", [1, 0]);
+    const [executionData, cspInfo, adminData] = await Promise.all([read(execution), connection.getAccountInfo(csnap, commitment), read(adminKey)]);
     const state = decodeMimirCompositeExecution(executionData);
     if (!state.active || !Buffer.from(state.compositeFeedId).equals(Buffer.from(cid)) || state.cfc !== compositeConfig ||
         state.cfcRevision !== cfg.configRevision || state.componentCount !== cfg.components.length ||
         !!state.converter !== cfg.solConversionSourceConfig.some((b) => b !== 0)) {
       throw new Error("CompositeExecutionNotReady");
     }
-    const cspInfo = await connection.getAccountInfo(csnap, commitment);
     const prev = cspInfo && cspInfo.owner.equals(program) ? Buffer.from(cspInfo.data).readBigUInt64LE(96) : 0n;
-    const adminKey = pda("admin_config", [1, 0]);
-    const admin = decodeAdminConfigHeader(await read(adminKey));
-    const componentExternals = await Promise.all(cfg.components.map(async (c, i) => {
+    const admin = decodeAdminConfigHeader(adminData);
+    const [componentExternals, converterExternals] = await Promise.all([Promise.all(cfg.components.map(async (c, i) => {
       const sourceIndex = (await read(new PublicKey(c.sourceConfig)))[48]!;
       const { descriptor } = state.components[i]!;
       return width((await rows(Uint8Array.from(c.feedId), "component", sourceIndex, [descriptor]))[0]!, descriptor.externalWidth);
-    }));
-    const converterExternals = !state.converter ? [] : await (async () => {
+    })), !state.converter ? [] : (async () => {
       const fid = (await read(new PublicKey(cfg.solConversionSourceConfig))).slice(16, 48);
       const conv = await rows(fid, "composite-converter", undefined, state.converter!.sources.map((r) => r.descriptor));
       if (conv.length !== state.converter!.sources.length) throw new Error("CompositeExecutionDefinitionMismatch");
       return conv.map((r, j) => width(r, state.converter!.sources[j]!.descriptor.externalWidth));
-    })();
+    })()]);
     const tag87 = (next: bigint, fee: bigint) => buildMimirFusedCompositeRefreshInstruction({ programId: address(program.toBase58()), payer: args.payer,
       compositeSnapshot: address(csnap.toBase58()), compositeConfig, registry: address(pda("mimir_registry", [0, 0]).toBase58()),
       adminConfig: address(adminKey.toBase58()), feeVault: address(pda("feed_fee_vault", cid).toBase58()),
@@ -177,7 +181,12 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
   async function compositeInitializer(compositeConfig: Address): Promise<MimirCompositeInitializer> {
     const { cfg, cid } = await compositeCheck(compositeConfig);
     const execution = pda("composite_execution", cid);
-    if (await connection.getAccountInfo(execution, commitment)) throw new Error("CompositeExecutionAlreadyExists");
+    const probe = await connection.getMultipleAccountsInfoAndContext([new PublicKey(compositeConfig), execution], commitment);
+    if (probe.value[1]) {
+      throw new MimirCompositeExecutionExistsError({ prefetchedAccounts: new Map(probe.value.flatMap((info, i) => info?.owner.equals(program)
+        ? [[[compositeConfig, execution.toBase58()][i]!, { data: Uint8Array.from(info.data), slot: BigInt(probe.context.slot), owner: address(info.owner.toBase58()),
+          executable: info.executable, lamports: info.lamports }] as const] : [])) });
+    }
     const programId = address(program.toBase58());
     const collateralLock = address(pda("feed_collateral_lock", cid).toBase58());
     const lockInfo = await connection.getAccountInfo(new PublicKey(collateralLock), commitment);

@@ -315,6 +315,11 @@ export const MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA: ReadonlySet<Address> = new Set
   "3KvTa2fYhMxMZNfHho5oX34yLQLwRauoU2JScBkugvXF",
 ] as Address[]);
 
+/** Byte slice a standalone `readAccount` may request for `address`: the 45-byte header of pinned venue ProgramData, otherwise none. */
+export function mimirBetaStandaloneDataSlice(address: Address): Readonly<{ offset: 0; length: 45 }> | undefined {
+  return MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(address) ? { offset: 0, length: 45 } : undefined;
+}
+
 const CLOCK_ADDRESS = "SysvarC1ock11111111111111111111111111111111" as Address;
 const MAX_COHORT_PREFIX_BYTES = 65_536;
 

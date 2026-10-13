@@ -350,6 +350,11 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
   const recipes = state.layout.descriptors;
   const expectedCount = fixedCount + recipes.reduce((n, r) => n + r.externalWidth, 0) + (recipes.some((r) => r.requiresInstructionsSysvar) ? 1 : 0);
   if (ix.accounts.length !== expectedCount || state.componentCount !== producer.n || state.converterSourceCount !== producer.s) mismatch("producer account or row count");
+  const bound = await Promise.all((producer.executionKind === "classic" ? ["feed_snapshot"] : ["composite_feed_config", "composite_snapshot"])
+    .map(async (seed) => (await deriveMimirBetaPda({ programId, seed, values: [id] }))[0]));
+  for (const address of [...ix.accounts.slice(fixedCount).map((m) => m.address), ...bound, ...(producer.executionKind === "classic" ? [] : [canonical.admin[0]])]) {
+    read(address).catch(() => undefined);
+  }
   let cursor = fixedCount;
   const vectors = [] as Address[][];
   for (const [index, row] of rows.entries()) {
