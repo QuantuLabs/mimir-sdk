@@ -294,6 +294,10 @@ dependency.
 recomputes `MIMIR_ANCHOR_POLICY_V1` and verifies the feed and native-exception
 binding. It uses no RPC, keypair, signature, send, or CPI.
 
+## Consumer limits
+
+`max_recommended_notional` is advisory: a sizing hint derived from the capital a 50 bps move needs (scaled by the tier factor), not a bound on irrecoverable manipulation cost; VerifySnapshot accepts a requested notional up to it, so a value-bearing integrator must apply its own loss budget below it. `R_fee` (the published fee-loss floor) is monitoring-only. Neither is an admission minimum: feed admission and VerifySnapshot do not require a feed to reach either value.
+
 ## Verified Consumer Composition
 
 `createMimirRefreshReadConsumerInstructions` builds the canonical client-side
