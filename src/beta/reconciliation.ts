@@ -1278,7 +1278,20 @@ export async function observeMimirBetaConfirmedReceiptChain(args: ReceiptChainAr
 }
 
 export async function observeMimirBetaReceiptChain(args: ReceiptChainArgs): Promise<readonly MimirBetaProvenObservation[]> {
-  return await observeReceiptChain(args, "finalized") as readonly MimirBetaProvenObservation[];
+  const observations = await observeReceiptChain(args, "finalized") as readonly MimirBetaProvenObservation[];
+  const receipt = args.receipts.at(-1);
+  if (!receipt || observations.at(-1)?.state !== "pending") return observations;
+  const latest = await observeMimirBetaReceipt({
+    rpc: args.rpc, receipt,
+    ...(args.minContextSlot === undefined ? {} : { minContextSlot: args.minContextSlot }),
+  });
+  if (latest.state !== "expired") return observations;
+  const predecessors = await observeReceiptChain({
+    ...args,
+    receipts: args.receipts.slice(0, -1),
+    minContextSlot: latest.accountContextSlot,
+  }, "finalized") as readonly MimirBetaProvenObservation[];
+  return Object.freeze([...predecessors, latest]);
 }
 
 const MIMIR_BETA_EXPIRY_FINALITY_ATTEMPTS = 120;
@@ -1295,6 +1308,7 @@ export async function observeMimirBetaReceipt(args: {
   readonly receipt: MimirBetaStageReceipt;
   readonly preparedStep?: MimirBetaPreparedStep;
   readonly finalityDelayMs?: number;
+  readonly minContextSlot?: bigint;
 }): Promise<MimirBetaProvenObservation> {
   const reviewedStep = await authenticateMimirBetaReviewedStep(args.receipt);
   const message = assertMimirBetaReviewedMessageV1(fromBase64(args.receipt.messageBase64), reviewedStep);
@@ -1306,7 +1320,8 @@ export async function observeMimirBetaReceipt(args: {
   const verify = async (transaction: MimirBetaFinalizedTransactionEvidence) => {
     const proofs = proofAddresses(reviewedStep.step.expectedWrites);
     const addresses = transaction.meta.err === null ? successReadAddresses(proofs, reviewedStep) : proofs;
-    const postAccounts = await new FinalizedRpcReader(args.rpc).accounts(addresses, transaction.slot);
+    const floor = args.minContextSlot !== undefined && args.minContextSlot > transaction.slot ? args.minContextSlot : transaction.slot;
+    const postAccounts = await new FinalizedRpcReader(args.rpc).accounts(addresses, floor);
     return verifyMimirBetaFinalizedReceiptEvidence({ receipt: args.receipt, preparedStep: args.preparedStep, transaction, postAccounts });
   };
   let transaction = await getTransaction();
@@ -1352,7 +1367,8 @@ export async function observeMimirBetaReceipt(args: {
     betaError("CREATION_CONTEXT_REQUIRED", historyUnavailableMessage);
   }
   const addresses = proofAddresses(reviewedStep.step.expectedWrites);
-  const floor = status2.slot > reviewedStep.review.simulation.contextSlot ? status2.slot : reviewedStep.review.simulation.contextSlot;
+  const reviewFloor = status2.slot > reviewedStep.review.simulation.contextSlot ? status2.slot : reviewedStep.review.simulation.contextSlot;
+  const floor = args.minContextSlot !== undefined && args.minContextSlot > reviewFloor ? args.minContextSlot : reviewFloor;
   const reader = new FinalizedRpcReader(args.rpc);
   let postAccounts: Awaited<ReturnType<FinalizedRpcReader["accounts"]>>;
   for (let attempt = 1; ; attempt++) {

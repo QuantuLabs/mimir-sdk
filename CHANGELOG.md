@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.39
+
+- `observeMimirBetaReceiptChain` observes a pending latest receipt with the single expiry observer; when it is expired, the finalized prefix is reverified at the expiry account context and returned with the sealed expiry, so a finalized predecessor is no longer reported pending.
+- `observeMimirBetaReceipt` accepts `minContextSlot`, applied to finalized post-account reads and to the fixed expiry floor.
+
 ## 0.4.0-onetx.38
 
 - Export `isMimirBetaCohortNotConverged` from `/beta`: the exact convergence-exhaustion refusal, distinct from other `RPC_CONTEXT_MISMATCH` refusals.

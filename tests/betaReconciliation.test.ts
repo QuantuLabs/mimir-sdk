@@ -916,6 +916,48 @@ async function balanceFixture(args: {
     f.responses.set(activation.signature, { ...response, transaction: rawResponse(null).transaction });
     await assert.rejects(() => observeMimirBetaConfirmedReceiptChain({ rpc: f.chainRpc, receipts: f.receipts }), /signature|message/);
   }
+  // Expired latest step: the finalized prefix is reread at the expiry account context, so the expiry can be retried.
+  const expiringChain = async (overrides: { valid?: boolean; accountsError?: () => Error } = {}) => {
+    const f = await makeChain(0); f.responses.delete(f.receipts.at(-1)!.signature);
+    const floors: bigint[] = []; let lagged = false;
+    const rpc = { ...f.chainRpc,
+      getSignatureStatuses: () => ({ send: async () => ({ context: { slot: 50 }, value: [null] }) }),
+      isBlockhashValid: () => ({ send: async () => ({ context: { slot: 50 }, value: overrides.valid ?? false }) }),
+      getFirstAvailableBlock: () => ({ send: async () => 0n }),
+      getMultipleAccounts: (addresses: readonly typeof proposal[], config: { commitment: string; minContextSlot?: bigint }) => {
+        floors.push(config.minContextSlot ?? 0n); const inner = f.chainRpc.getMultipleAccounts(addresses, config);
+        return { send: async () => {
+          if (overrides.accountsError) throw overrides.accountsError();
+          if (!lagged) { lagged = true; throw kitLag(); }
+          const value = await inner.send(); const floor = config.minContextSlot ?? 0n;
+          return { ...value, context: { slot: floor > 40n ? Number(floor) : 40 } };
+        } };
+      } };
+    return { f, floors, rpc };
+  };
+  {
+    const { f, floors, rpc } = await expiringChain();
+    const chain = await observeMimirBetaReceiptChain({ rpc, receipts: f.receipts, minContextSlot: 60n });
+    assert.deepEqual(chain.map((o) => o.state), ["finalized", "finalized", "expired"]);
+    assert.deepEqual(floors, [60n, 60n, 60n, 60n], "typed lag retries hold the caller floor; prefix rereads at the expiry context");
+    const activation = chain[1]!; const expiry = chain[2]!;
+    assert(activation.state === "finalized" && expiry.state === "expired");
+    assert.equal(activation.writes.length, f.receipts[1]!.reviewedStep.step.expectedWrites.length);
+    assert.equal(expiry.rollback, "baseline-matched"); assert.equal(expiry.accountContextSlot, 60n);
+    assert(activation.accountContextSlot >= expiry.accountContextSlot);
+    const plan = { draftHash, steps: f.receipts.map((r) => r.reviewedStep.step), receipts: f.receipts, observedSlot: expiry.observedSlot };
+    const reconciled = reconcileStepReceipts({ ...plan, observations: chain });
+    assert.deepEqual([reconciled.action, reconciled.nextStepId, reconciled.steps.map((s) => s.state)],
+      ["retry-once", "classic:ready", ["finalized", "finalized", "failed"]]);
+    assert.equal(reconcileStepReceipts({ ...plan, observations: [...chain.slice(0, -1), { ...expiry }] }).action, "blocked", "copied seal");
+  }
+  {
+    const { f, floors, rpc } = await expiringChain({ valid: true });
+    assert.deepEqual((await observeMimirBetaReceiptChain({ rpc, receipts: f.receipts })).map((o) => o.state), ["pending", "pending", "pending"]);
+    assert.equal(floors.length, 0);
+    const failing = await expiringChain({ accountsError: () => new Error("HTTP 503 Service Unavailable") });
+    await assert.rejects(() => observeMimirBetaReceiptChain({ rpc: failing.rpc, receipts: failing.f.receipts }), /503/);
+  }
 }
 
 const classicAction = fixtureAccount(addr(30), 5n, 30);
