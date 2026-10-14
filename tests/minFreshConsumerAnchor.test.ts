@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { decodeMimirFusedClassicData, encodeMimirFusedClassicData } from "../src/beta/classicExecution.js";
+import { decodeMimirFusedRefreshData, encodeMimirFusedRefreshData } from "../src/beta/compositeExecution.js";
 import { buildTestSnapshotHeader, defaultTestSnapshotPolicy } from "../src/fixtures.js";
 import { decodeFeedSnapshotHeader, decodeVerifySnapshotReturnData, encodeVerifySnapshotData, verifySnapshotHeader } from "../src/index.js";
 
@@ -11,6 +12,19 @@ assert.deepEqual(decodeMimirFusedClassicData(ensure), { ...sample, ensureSample:
 assert.equal(decodeMimirFusedClassicData(exact).ensureSample, undefined);
 assert.throws(() => encodeMimirFusedClassicData({ ...sample, nextSnapshotRevision: 5n, ensureSample: true }));
 assert.throws(() => decodeMimirFusedClassicData(Uint8Array.from(ensure, (b, i) => i === 93 ? 2 : b)));
+
+const cSample = { compositeFeedId: new Uint8Array(32).fill(3), expectedConfigRevision: 1n, previousSnapshotRevision: 4n, nextSnapshotRevision: 4n,
+  componentSourceConfigRevisions: [1n, 1n], maxRefreshFeeLamports: 0n, componentRingNewestSlots: [9n, 9n], converterRingNewestSlots: [7n] };
+const cExact = encodeMimirFusedRefreshData(cSample); const cEnsure = encodeMimirFusedRefreshData({ ...cSample, ensureSample: true });
+assert.deepEqual([cExact[63], cEnsure[63], cEnsure[58]], [0, 1, 1]);
+assert.deepEqual(cEnsure.filter((_, i) => i !== 63), cExact.filter((_, i) => i !== 63));
+assert.deepEqual(decodeMimirFusedRefreshData(cEnsure), { ...cSample, ensureSample: true });
+assert.deepEqual(decodeMimirFusedRefreshData(cExact), cSample);
+const cWindowed = encodeMimirFusedRefreshData({ ...cSample, nextSnapshotRevision: 5n, maxRefreshFeeLamports: 1n, maxReuseAgeSlots: 2 });
+assert.equal(decodeMimirFusedRefreshData(cWindowed).maxReuseAgeSlots, 2);
+assert.throws(() => encodeMimirFusedRefreshData({ ...cSample, nextSnapshotRevision: 5n, ensureSample: true }));
+assert.throws(() => decodeMimirFusedRefreshData(Uint8Array.from(cEnsure, (b, i) => i === 63 ? 2 : b)));
+assert.throws(() => decodeMimirFusedRefreshData(Uint8Array.from(cEnsure, (b, i) => i === 62 ? 1 : b)));
 
 const policy = defaultTestSnapshotPolicy();
 const plain = encodeVerifySnapshotData(policy); const minimum = encodeVerifySnapshotData({ ...policy, minimumRevision: true });

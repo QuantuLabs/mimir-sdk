@@ -1,6 +1,6 @@
 import type { Address } from "@solana/kit";
 import { addressBytes, base64, bytesAddress, bytesEqual, hex, isZeroBytes, sha256, utf8 } from "./bytes.js";
-import { MIMIR_COMPOSITE_EXECUTION, MIMIR_FUSED_COMPOSITE_TAG, mimirFusedRecipeBindingVariant, MIMIR_INIT_FUSED_COMPOSITE_TAG, MIMIR_REMOVED_COMPOSITE_TAGS, encodeMimirFusedRefreshData,
+import { MIMIR_COMPOSITE_EXECUTION, MIMIR_FUSED_COMPOSITE_TAG, mimirFusedRecipeBindingVariant, MIMIR_INIT_FUSED_COMPOSITE_TAG, MIMIR_REMOVED_COMPOSITE_TAGS, decodeMimirFusedRefreshData,
   mimirAdmittedRecipe, buildMimirFusedCompositeRefreshInstruction, decodeMimirCompositeExecution, deriveMimirCompositeExecutionAddress, mimirFusedCfcDigest,
   type MimirFusedRefreshRequest, type MimirFusedRecipe } from "./compositeExecution.js";
 import { MIMIR_DELETED_CLASSIC_TAGS, MIMIR_FUSED_CLASSIC_TAG, assertMimirClassicConverterAdmitted, MIMIR_INIT_FUSED_CLASSIC_TAG, decodeMimirFusedClassicData, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress,
@@ -229,16 +229,10 @@ function standaloneProducer(ix: MimirBetaInstruction): Readonly<{ executionKind:
     const r = decodeMimirFusedClassicData(d);
     return { executionKind: "classic", action: r.nextSnapshotRevision === r.previousSnapshotRevision ? "sample" : "publish", n: r.componentCount, s: r.converterSourceCount };
   }
-  if (d[0] === MIMIR_FUSED_COMPOSITE_TAG && d.length >= 106) {
-    const v = new DataView(d.buffer, d.byteOffset, d.byteLength); const n = d[57]!; const s = (d.length - 106) / 8 - n;
-    const u = (o: number) => v.getBigUint64(o, true);
-    if (n >= 1 && n <= 5 && Number.isInteger(s) && s >= 0 && s <= 5) {
-      const encoded = encodeMimirFusedRefreshData({ compositeFeedId: d.slice(1, 33), expectedConfigRevision: u(33), previousSnapshotRevision: u(41),
-        nextSnapshotRevision: u(49), componentSourceConfigRevisions: Array.from({ length: n }, (_, i) => i === 0 ? u(58) & 0xffff_ffff_ffffn : u(58 + 8 * i)),
-        maxRefreshFeeLamports: u(98), maxReuseAgeSlots: v.getUint16(64, true),
-        componentRingNewestSlots: Array.from({ length: n }, (_, i) => u(106 + 8 * i)), converterRingNewestSlots: Array.from({ length: s }, (_, j) => u(106 + 8 * (n + j))) });
-      if (encoded.every((b, i) => b === d[i])) return { executionKind: "composite", action: u(49) === u(41) ? "sample" : "publish", n, s };
-    }
+  if (d[0] === MIMIR_FUSED_COMPOSITE_TAG) {
+    const r = (() => { try { return decodeMimirFusedRefreshData(d); } catch { return null; } })();
+    if (r) return { executionKind: "composite", action: r.nextSnapshotRevision === r.previousSnapshotRevision ? "sample" : "publish",
+      n: r.componentSourceConfigRevisions.length, s: r.converterRingNewestSlots.length };
   }
   return betaError("PROGRAM_ABI_MISMATCH", `standalone publication instruction tag ${d[0]} is not a validated tag-87/89 producer`);
 }
@@ -442,14 +436,14 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
     if (admin.bump !== canonical.admin[1]) mismatch("admin bump");
     const [feeVault] = await deriveMimirBetaPda({ programId, seed: "feed_fee_vault", values: [id] });
     const heads = [...state.components, ...(state.converter?.sources ?? [])].map((r) => r.ringNewestSlot);
-    const publish = producer.action === "publish";
-    const signed = publish ? heads.map((_, i) => u(106 + 8 * i)) : heads;
-    const previous = publish ? publishFloors(u(41), snapshotRevision, signed, heads).previousSnapshotRevision : snapshotRevision;
+    const publish = producer.action === "publish"; const ensure = ix.data[63] === 1;
+    const signed = publish || ensure ? heads.map((_, i) => u(106 + 8 * i)) : heads;
+    const previous = publish || ensure ? publishFloors(u(41), snapshotRevision, signed, heads).previousSnapshotRevision : snapshotRevision;
     const request: MimirFusedRefreshRequest = { compositeFeedId: id, expectedConfigRevision: revision, previousSnapshotRevision: previous,
       nextSnapshotRevision: publish ? previous + 1n : previous,
       componentSourceConfigRevisions: state.components.map((r) => r.sourceConfigRevision), maxRefreshFeeLamports: u(98),
       componentRingNewestSlots: signed.slice(0, producer.n), converterRingNewestSlots: signed.slice(producer.n),
-      maxReuseAgeSlots: view.getUint16(64, true) };
+      maxReuseAgeSlots: view.getUint16(64, true), ...(ensure ? { ensureSample: true } : {}) };
     rebuilt = buildMimirFusedCompositeRefreshInstruction({ programId, payer, compositeSnapshot: snapshot, compositeConfig: cfcAddress,
       registry: canonical.registry[0], adminConfig: canonical.admin[0], feeVault, treasury: admin.feeTreasury, execution, layout: state.layout,
       componentExternals: vectors.slice(0, producer.n), converterExternals: vectors.slice(producer.n), request });
