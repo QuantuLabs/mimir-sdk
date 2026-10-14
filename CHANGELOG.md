@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.53
+
+- Tag-88 SEAL static form: a static-binding v1 row carries only its bound prefix plus the AMM-v4/PumpSwap generation pins (`mimirStaticSealWidth`); tag 87 still carries the full dynamic vector. The reconstructed MIX5 initializer drops from 67 keys to 59 keys / 4,009 B. Requires the matching program; the full form stays accepted.
+- Composite quality admission: `prepareMimirBetaCompositeFeed` checks every component's program-fixed source confidence and spread, and the SOL converter's confidence, against the immutable composite caps before any payable review, throwing `MimirBetaCompositeQualityError` (`COMPOSITE_QUALITY_INCOMPATIBLE`) with each row, measured value and cap (`mimirBetaSourceQualityFloorBps`, `assertMimirBetaCompositeQuality`). Simulation Custom 79 is classified `INVALID_COMPOSITE_SNAPSHOT`.
+
 ## 0.4.0-onetx.52
 
 - Fused publish carries a signed reuse window `maxReuseAgeSlots` (tag 89 bytes 94..96, tag 87 bytes 64..66; lengths unchanged). The program reuses a fresh publication (no write, no fee) only while `clock - snapshot_slot <= maxReuseAgeSlots`, capped at the feed's max snapshot age; otherwise it publishes `current+1` and charges the fee. `0` (or absent on a raw wire) is same slot only.
