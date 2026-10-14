@@ -142,17 +142,37 @@ export type MimirCompositePublicationOutcome =
   | Readonly<{ status: "degraded"; conditionFlags: number; rowsMask: number; powersMask: number; priceState: "with-price"; conditionedSources: number;
       belowFloorSources: readonly number[] }>;
 
-/** Fresh CSP, or the program's Degraded CSP (status 1, routeability 5, DEPTH_BELOW_FLOOR only, capacity 0, price kept) at an advanced revision; else throws. */
-export function mimirCompositePublicationOutcome(previousRevision: bigint, post: Uint8Array, belowFloorSources: readonly number[]): MimirCompositePublicationOutcome {
+/** The signed tag-87 request and simulation context a simulated CSP post-state must match. */
+export interface MimirCompositePublicationBinding {
+  readonly feedId: Uint8Array;
+  readonly config: Address;
+  readonly configRevision: bigint;
+  /** The signed `nextSnapshotRevision`: the minimum landed revision (a reused Fresh publication may exceed it). */
+  readonly minRevision: bigint;
+  readonly contextSlot: bigint;
+  readonly maxSnapshotAgeSlots: number;
+  readonly maxComponentSnapshotAgeSlots: number;
+}
+
+/**
+ * Fresh CSP, or the program's Degraded CSP (status 1, routeability 5, DEPTH_BELOW_FLOOR only, capacity 0, price kept), bound to
+ * the request (feed id, config, config revision, revision ≥ signed minimum) and current at the simulation context; else throws.
+ */
+export function mimirCompositePublicationOutcome(post: Uint8Array, belowFloorSources: readonly number[], b: MimirCompositePublicationBinding): MimirCompositePublicationOutcome {
   const need = (ok: boolean, why: string) => { if (!ok) throw new Error(`InvalidCompositePublication: ${why}`); };
   need(post.length === 720, "length");
+  need(same(post, 16, b.feedId) && same(post, 48, addressBytes(b.config)) && u64(post, 88) === b.configRevision, "binding");
+  need(u64(post, 96) >= b.minRevision, "revision");
+  const c = b.contextSlot, p = u64(post, 112);
+  need(p <= c && c - p <= BigInt(b.maxSnapshotAgeSlots) && c <= u64(post, 120), "publication age/expiry");
+  for (const a of [u64(post, 136), u64(post, 144)]) need(a === 0n || (a <= c && c - a <= BigInt(b.maxComponentSnapshotAgeSlots)), "component age");
   const zero = (a: number, b: number) => post.subarray(a, b).every((x) => x === 0);
   if (post[104] === 0) {
     decodeMimirBrowserCompositeSnapshotHeader(post);
     need(zero(314, 320), "fresh conditions");
     return { status: "fresh" };
   }
-  need(post[104] === 1 && post[105] === 5 && u64(post, 96) > previousRevision, "status/routeability/revision");
+  need(post[104] === 1 && post[105] === 5, "status/routeability");
   const asFresh = Uint8Array.from(post); asFresh[104] = 0; asFresh[105] = 4;
   const { componentCount } = decodeMimirBrowserCompositeSnapshotHeader(asFresh);
   const conditionFlags = view(post).getUint16(314, true), powersMask = view(post).getUint16(316, true), rowsMask = post[318]!;

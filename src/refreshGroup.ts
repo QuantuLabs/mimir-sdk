@@ -8,7 +8,7 @@ import { buildMimirExistingFeedFusedRows, createConnectionPlanningRpc } from "./
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan } from "./beta/liveAbi.js";
 import { assertMimirClassicConverterAdmitted, buildMimirFusedClassicInstruction, decodeMimirClassicExecutionAccount, MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./beta/classicExecution.js";
 import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./beta/abi1Release.js";
-import { assertMimirInitPayerIsFeedCreator, buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, mimirCompositeExecutionLayout,
+import { assertMimirInitPayerIsFeedCreator, buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, decodeMimirFusedRefreshData, mimirCompositeExecutionLayout,
   mimirCompositeSampledReadiness, mimirFusedRecipeNeedsWarmup, type MimirFusedDescriptor, type MimirFusedRow } from "./beta/compositeExecution.js";
 import { mimirCompositePublicationOutcome, type MimirCompositeInitializer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget } from "./beta/refreshPlanner.js";
 import { simulateExactPostAccounts } from "./beta/live.js";
@@ -48,22 +48,32 @@ export function mimirRefreshWarmingRecovery(error: unknown) {
  * a program without the Degraded CSP rejects the stamped ring (Custom 54) and the publish is refused.
  */
 export async function mimirCompositeBelowFloorPublication(connection: Connection, a: Readonly<{ payer: Address; programId: Address;
-  commitment: "confirmed" | "finalized"; instruction: MimirBetaInstruction; snapshot: Address; previousRevision: bigint; belowFloorSources: readonly number[] }>) {
+  commitment: "confirmed" | "finalized"; instruction: MimirBetaInstruction; snapshot: Address; belowFloorSources: readonly number[];
+  /** Planning read slot: the simulation must not observe an older bank. */
+  minContextSlot: bigint; ageLimits: Readonly<{ maxSnapshotAgeSlots: number; maxComponentSnapshotAgeSlots: number }> }>) {
+  const request = decodeMimirFusedRefreshData(a.instruction.data);
+  const config = a.instruction.accounts[2]?.address;
+  if (a.instruction.programAddress !== a.programId || a.instruction.accounts[1]?.address !== a.snapshot || !config) {
+    betaError("INVALID_ARGUMENT", "tag-87 instruction does not target the composite snapshot", a.snapshot);
+  }
   const latest = await connection.getLatestBlockhash(a.commitment);
   const tx = await compileMimirBetaTransactionV1({ feePayer: a.payer, recentBlockhash: latest.blockhash,
     lastValidBlockHeight: BigInt(latest.lastValidBlockHeight), instructions: [a.instruction] });
-  let post: Uint8Array;
+  let post: Uint8Array, contextSlot: bigint;
   try {
-    const { accounts } = await simulateExactPostAccounts(createConnectionPlanningRpc(connection), tx.serializedTransaction, 0n, a.programId, [a.snapshot], a.commitment);
-    if (accounts[0]?.owner !== a.programId) betaError("COMPOSITE_PUBLICATION_NOT_FRESH", "composite snapshot post-state missing", a.snapshot);
-    post = accounts[0]!.data;
+    const { accounts, simulation } = await simulateExactPostAccounts(createConnectionPlanningRpc(connection), tx.serializedTransaction, a.minContextSlot, a.programId, [a.snapshot], a.commitment);
+    if (accounts[0]?.owner !== a.programId || accounts[0].executable) betaError("COMPOSITE_PUBLICATION_NOT_FRESH", "composite snapshot post-state missing", a.snapshot);
+    post = accounts[0]!.data; contextSlot = simulation.contextSlot;
   } catch (error) {
     if (error instanceof MimirBetaSimulationError && error.customCode === 54) {
       betaError("SOURCE_BELOW_FLOOR_UNPUBLISHABLE", `composite rows ${a.belowFloorSources.join(",")} are below their configured floor`, a.snapshot);
     }
     throw error;
   }
-  try { return mimirCompositePublicationOutcome(a.previousRevision, post, a.belowFloorSources); } catch (error) {
+  try {
+    return mimirCompositePublicationOutcome(post, a.belowFloorSources, { feedId: request.compositeFeedId, config, configRevision: request.expectedConfigRevision,
+      minRevision: request.nextSnapshotRevision, contextSlot, ...a.ageLimits });
+  } catch (error) {
     return betaError("COMPOSITE_PUBLICATION_NOT_FRESH", `composite refresh simulation would not publish a Fresh or valid Degraded snapshot: ${(error as Error).message}`, a.snapshot);
   }
 }
@@ -166,7 +176,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const { cfg, cid, csnap, check, ageLimits } = await compositeCheck(compositeConfig);
     const execution = pda("composite_execution", cid);
     const adminKey = pda("admin_config", [1, 0]);
-    const [executionData, cspRead, adminData] = [started(read(execution)), started(connection.getAccountInfo(csnap, commitment)), started(read(adminKey))];
+    const [executionData, cspRead, adminData] = [started(read(execution)), started(connection.getAccountInfoAndContext(csnap, commitment)), started(read(adminKey))];
     const sourceReads = cfg.components.map((c) => started(read(new PublicKey(c.sourceConfig))));
     const converterSourceRead = cfg.solConversionSourceConfig.some((b) => b !== 0) ? started(read(new PublicKey(cfg.solConversionSourceConfig))) : null;
     const state = decodeMimirCompositeExecution(await executionData);
@@ -175,7 +185,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
         !!state.converter !== cfg.solConversionSourceConfig.some((b) => b !== 0)) {
       throw new Error("CompositeExecutionNotReady");
     }
-    const cspInfo = await cspRead;
+    const { context: cspContext, value: cspInfo } = await cspRead;
     const prev = cspInfo && cspInfo.owner.equals(program) ? Buffer.from(cspInfo.data).readBigUInt64LE(96) : 0n;
     const admin = decodeAdminConfigHeader(await adminData);
     const belowFloor = new Set<number>();
@@ -217,7 +227,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     }
     const publish = tag87(prev + 1n, admin.compositeRefreshFeeLamports);
     const publication = belowFloor.size ? await mimirCompositeBelowFloorPublication(connection, { payer: args.payer, programId: address(program.toBase58()), commitment,
-      instruction: publish, snapshot: address(csnap.toBase58()), previousRevision: prev, belowFloorSources: [...belowFloor].sort((a, b) => a - b) }) : undefined;
+      instruction: publish, snapshot: address(csnap.toBase58()), belowFloorSources: [...belowFloor].sort((a, b) => a - b),
+      minContextSlot: BigInt(cspContext.slot), ageLimits })  : undefined;
     return { updates: [], publish: { instructions: [publish] }, check, ageLimits,
       abi1Recipes: state.layout.descriptors, abi1ConverterSourceCount: state.converterSourceCount, ...(publication ? { publication } : {}) };
   }

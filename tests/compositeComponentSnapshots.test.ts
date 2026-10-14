@@ -98,7 +98,8 @@ accounts.set(pda("composite_feed_config", id(77)).toBase58(), new Uint8Array(8))
 const executionKey = pda("composite_execution", id(77)).toBase58();
 const info = (key: PublicKey) => accounts.has(key.toBase58()) ? { owner: key.toBase58().startsWith("SysvarC1ock") ? new PublicKey("Sysvar1111111111111111111111111111111111111") : program, executable: false, lamports: 1, data: Buffer.from(accounts.get(key.toBase58())!) } : null;
 const connection = { getAccountInfo: async (key: PublicKey) => info(key), getMultipleAccountsInfo: async (keys: PublicKey[]) => keys.map(info),
-  getMultipleAccountsInfoAndContext: async (keys: PublicKey[]) => ({ context: { slot: 7 }, value: keys.map(info) }) };
+  getMultipleAccountsInfoAndContext: async (keys: PublicKey[]) => ({ context: { slot: 7 }, value: keys.map(info) }),
+  getAccountInfoAndContext: async (key: PublicKey) => ({ context: { slot: 7 }, value: await connection.getAccountInfo(key) }) };
 const builder = createMimirRefreshGroupBuilder({ connection: connection as never, profile: { cluster: "localnet", name: "custom", programId: program } as never, payer });
 const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_config", id(77))) } as const;
 

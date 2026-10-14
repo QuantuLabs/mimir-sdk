@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.64
+
+- Composite below-floor publication gate: the simulated CSP post-state (Fresh or Degraded) must be current at the simulation context slot (`minContextSlot` = planning read slot; publication slot ≤ context ≤ `validUntilSlot`, within `max_snapshot_age_slots`; component slots within `max_component_snapshot_age_slots`) and bound to the signed tag-87 request (feed id, config address, config revision, revision ≥ signed `nextSnapshotRevision`), program-owned and non-executable; otherwise `COMPOSITE_PUBLICATION_NOT_FRESH`. A reused Fresh publication at or above the signed minimum is still accepted.
+- `mimirCompositePublicationOutcome(post, belowFloorSources, binding)` takes a `MimirCompositePublicationBinding` instead of the previous revision.
+
 ## 0.4.0-onetx.63
 
 - Below-floor composite publication (program ELF `0adaf281`): a composite component or composite converter row below its depth floor no longer throws `SOURCE_BELOW_FLOOR_UNPUBLISHABLE` pre-sign. The tag-87 publish is built and simulated; a Fresh or valid Degraded CSP post-state (status 1, routeability 5, `DEPTH_BELOW_FLOOR` only, rows mask, capacity 0, revision advanced) is returned as `MimirRefreshGroup.publication` (`{status:"fresh"}` or `{status:"degraded", conditionFlags, rowsMask, powersMask, priceState, conditionedSources, belowFloorSources}`; row bit i = component i, bit 7 = converter). A program that rejects the stamped ring (`Custom(54)`) still yields `SOURCE_BELOW_FLOOR_UNPUBLISHABLE`; any other post-state is refused with the new code `COMPOSITE_PUBLICATION_NOT_FRESH`.
