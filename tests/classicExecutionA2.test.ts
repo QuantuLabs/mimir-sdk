@@ -417,7 +417,7 @@ assert.deepEqual(decodeMimirFusedClassicData(wire), publish);
 throws(() => encodeMimirFusedClassicData({ ...publish, nextSnapshotRevision: 13n }), /CAS request/);
 throws(() => encodeMimirFusedClassicData({ ...publish, declaredMaxSnapshotAge: 0 }), /CAS request/);
 throws(() => decodeMimirFusedClassicData(Uint8Array.of(...wire, 0)), /length/);
-throws(() => decodeMimirFusedClassicData((() => { const w = Uint8Array.from(wire); w[94] = 1; return w; })()), /reserved/);
+assert.equal(decodeMimirFusedClassicData((() => { const w = Uint8Array.from(wire); w[94] = 7; w[95] = 0; return w; })()).maxReuseAgeSlots, 7);
 const externals = layout.descriptors.map((d, r) => ext(r, d.externalWidth));
 const tag89 = buildMimirFusedClassicInstruction({ programId: PROGRAM, snapshot: key(1), registry: key(3), execution, layout,
   primaryExternals: externals.slice(0, 3), converterExternals: externals.slice(3), request: publish });

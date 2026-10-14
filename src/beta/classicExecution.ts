@@ -491,6 +491,12 @@ export function buildMimirInitFusedClassicClosure(a: Readonly<{
 // ---------------------------------------------------------------------------------------------------------------------
 // §4 tag 89.
 
+/**
+ * Default signed publish reuse window: requests in the same burst (within 2 slots) share one paid publication, anything
+ * later republishes `current+1` and pays. Apps may sign any value; the program caps it at the feed's max snapshot age.
+ */
+export const MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS = 2;
+
 export interface MimirFusedClassicRequest {
   readonly feedId: Uint8Array;
   /** Proof `EV_AGE`; a fresh publication is reused only when it was published under this same age. */
@@ -508,6 +514,8 @@ export interface MimirFusedClassicRequest {
   readonly ringNewestSlots: readonly bigint[];
   /** Sample-only byte 93 = 1: a row already sampled past its floor is kept (no write), others sample from the actual predecessor. */
   readonly ensureSample?: boolean;
+  /** Publish bytes 94..96: reuse a fresh publication only while `clock - snapshot_slot <= maxReuseAgeSlots` (capped at the max snapshot age). Absent = 0 = same slot only. */
+  readonly maxReuseAgeSlots?: number;
 }
 
 export function encodeMimirFusedClassicData(r: MimirFusedClassicRequest): Uint8Array {
@@ -516,11 +524,12 @@ export function encodeMimirFusedClassicData(r: MimirFusedClassicRequest): Uint8A
       !isU(r.declaredMaxSnapshotAge, 0xffff) || r.declaredMaxSnapshotAge === 0 || !u64ok(r.previousSnapshotRevision) || !u64ok(r.nextSnapshotRevision) ||
       (r.nextSnapshotRevision !== r.previousSnapshotRevision && r.nextSnapshotRevision !== r.previousSnapshotRevision + 1n) ||
       !u64ok(r.sourceSetRevision) || !u64ok(r.feedConfigRevision) || !(r.planHash instanceof Uint8Array) || r.planHash.length !== 32 ||
-      r.ringNewestSlots.some((x) => !u64ok(x)) || (r.ensureSample === true && r.nextSnapshotRevision !== r.previousSnapshotRevision)) {
+      r.ringNewestSlots.some((x) => !u64ok(x)) || (r.ensureSample === true && r.nextSnapshotRevision !== r.previousSnapshotRevision) ||
+      !isU(r.maxReuseAgeSlots ?? 0, 0xffff)) {
     return reject("InvalidInstruction: tag-89 CAS request");
   }
   const out = concatBytes(u8(MIMIR_FUSED_CLASSIC_TAG), feedId32(r.feedId), le(2, r.declaredMaxSnapshotAge), le(8, r.previousSnapshotRevision),
-    le(8, r.nextSnapshotRevision), u8(r.componentCount), le(8, r.sourceSetRevision), r.planHash, u8(r.converterSourceCount), u8(r.ensureSample ? 1 : 0), new Uint8Array(2),
+    le(8, r.nextSnapshotRevision), u8(r.componentCount), le(8, r.sourceSetRevision), r.planHash, u8(r.converterSourceCount), u8(r.ensureSample ? 1 : 0), le(2, r.maxReuseAgeSlots ?? 0),
     le(8, r.feedConfigRevision), ...r.ringNewestSlots.map((x) => le(8, x)));
   if (out.length !== 104 + 8 * w) return reject("InvalidInstruction: tag-89 length");
   return out;
@@ -529,12 +538,12 @@ export function encodeMimirFusedClassicData(r: MimirFusedClassicRequest): Uint8A
 export function decodeMimirFusedClassicData(d: Uint8Array): MimirFusedClassicRequest {
   if (d.length < 104 || d[0] !== MIMIR_FUSED_CLASSIC_TAG) return reject("InvalidInstruction: not tag 89");
   const v = dv(d); const n = d[51]!; const s = d[92]!;
-  if (d.length !== 104 + 8 * (n + s) || d[93]! > 1 || !isZeroBytes(d.subarray(94, 96))) return reject("InvalidInstruction: tag-89 length/reserved");
+  if (d.length !== 104 + 8 * (n + s) || d[93]! > 1) return reject("InvalidInstruction: tag-89 length/reserved");
   const r: MimirFusedClassicRequest = { feedId: Uint8Array.from(d.subarray(1, 33)), declaredMaxSnapshotAge: v.getUint16(33, true),
     previousSnapshotRevision: v.getBigUint64(35, true), nextSnapshotRevision: v.getBigUint64(43, true), componentCount: n,
     sourceSetRevision: v.getBigUint64(52, true), planHash: Uint8Array.from(d.subarray(60, 92)), converterSourceCount: s,
     feedConfigRevision: v.getBigUint64(96, true), ringNewestSlots: Array.from({ length: n + s }, (_, i) => v.getBigUint64(104 + 8 * i, true)),
-    ...(d[93] === 1 ? { ensureSample: true } : {}) };
+    ...(d[93] === 1 ? { ensureSample: true } : {}), ...(v.getUint16(94, true) !== 0 ? { maxReuseAgeSlots: v.getUint16(94, true) } : {}) };
   encodeMimirFusedClassicData(r);
   return r;
 }
@@ -544,11 +553,13 @@ export type MimirClassicRefreshMode = "sample" | "publish";
 /**
  * CAS from the decoded execution and current public snapshot revision. Sample-only keeps `new=previous=r`, exact unless `ensure`.
  * `ensure` (sample only) makes `r` and the heads floors, so a competing sampler/publisher turns the anchor into a Noop.
- * Publish is `new=previous+1`: `previous` is a floor, `new` the minimum landed revision, ring heads per-row lower bounds.
+ * Publish is `new=previous+1`: `previous` is a floor, `new` the minimum landed revision, ring heads per-row lower bounds,
+ * reuse window `maxReuseAgeSlots` (default `MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS`).
  * Read the landed revision and slot from the snapshot/proof, never from this request.
  */
 export function mimirFusedClassicRequest(a: Readonly<{
   state: MimirClassicExecution; snapshotRevision: bigint; mode: MimirClassicRefreshMode; declaredMaxSnapshotAge: number; ensure?: boolean;
+  maxReuseAgeSlots?: number;
 }>): MimirFusedClassicRequest {
   const st = a.state;
   if (!st.active) return reject("ClassicExecutionNotReady: execution is not active");
@@ -558,7 +569,8 @@ export function mimirFusedClassicRequest(a: Readonly<{
     nextSnapshotRevision: a.mode === "publish" ? a.snapshotRevision + 1n : a.snapshotRevision, componentCount: st.componentCount,
     sourceSetRevision: st.sourceSetRevision, planHash: Uint8Array.from(plan.planHash), converterSourceCount: st.converterSourceCount,
     feedConfigRevision: feed.feedConfigRevision, ringNewestSlots: [...st.primary, ...(st.converter?.sources ?? [])].map((r) => r.ringNewestSlot),
-    ...(a.ensure && a.mode === "sample" ? { ensureSample: true } : {}) };
+    ...(a.ensure && a.mode === "sample" ? { ensureSample: true } : {}),
+    ...(a.mode === "publish" ? { maxReuseAgeSlots: a.maxReuseAgeSlots ?? MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS } : a.maxReuseAgeSlots ? { maxReuseAgeSlots: a.maxReuseAgeSlots } : {}) };
 }
 
 /**

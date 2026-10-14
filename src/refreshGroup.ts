@@ -6,7 +6,7 @@ import { findProgramAddressCached } from "./pda.js";
 import { mimirPlanSession, type MimirPlanningReuse } from "./planSession.js";
 import { buildMimirExistingFeedFusedRows } from "./existingFeedRows.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan } from "./beta/liveAbi.js";
-import { assertMimirClassicConverterAdmitted, buildMimirFusedClassicInstruction, decodeMimirClassicExecutionAccount, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./beta/classicExecution.js";
+import { assertMimirClassicConverterAdmitted, buildMimirFusedClassicInstruction, decodeMimirClassicExecutionAccount, MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./beta/classicExecution.js";
 import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./beta/abi1Release.js";
 import { assertMimirInitPayerIsFeedCreator, buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, mimirCompositeExecutionLayout,
   mimirCompositeSampledReadiness, mimirFusedRecipeNeedsWarmup, type MimirFusedDescriptor, type MimirFusedRow } from "./beta/compositeExecution.js";
@@ -165,7 +165,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       componentExternals, converterExternals, request: { compositeFeedId: cid, expectedConfigRevision: cfg.configRevision,
         previousSnapshotRevision: prev, nextSnapshotRevision: next, componentSourceConfigRevisions: state.components.map((c) => c.sourceConfigRevision),
         maxRefreshFeeLamports: fee, componentRingNewestSlots: state.components.map((c) => c.ringNewestSlot),
-        converterRingNewestSlots: state.converter?.sources.map((c) => c.ringNewestSlot) ?? [] } });
+        converterRingNewestSlots: state.converter?.sources.map((c) => c.ringNewestSlot) ?? [],
+        ...(next !== prev ? { maxReuseAgeSlots: MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS } : {}) } });
     // A1 §5: mode-4 rows mature through permissionless sample-only tag 87 (r/r, fee 0); publish only once every one is ready.
     const clockUnixTs = state.layout.descriptors.some((d) => d.mode === 4) ? await connection.getAccountInfo(SYSVAR_CLOCK_PUBKEY, commitment).then((clock) => {
       if (!clock || clock.owner.toBase58() !== "Sysvar1111111111111111111111111111111111111" || clock.data.length !== 40) throw new Error("MimirClockUnavailable");

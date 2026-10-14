@@ -461,6 +461,8 @@ export interface MimirFusedRefreshRequest {
   /** Publish: per-row lower bounds. Sample-only: exact. */
   readonly componentRingNewestSlots: readonly bigint[];
   readonly converterRingNewestSlots: readonly bigint[];
+  /** Publish bytes 64..66 (high bytes of the first component revision): reuse window in slots, capped at the max snapshot age. Absent = 0 = same slot only. */
+  readonly maxReuseAgeSlots?: number;
 }
 
 export function encodeMimirFusedRefreshData(r: MimirFusedRefreshRequest): Uint8Array {
@@ -470,13 +472,14 @@ export function encodeMimirFusedRefreshData(r: MimirFusedRefreshRequest): Uint8A
       (r.nextSnapshotRevision !== r.previousSnapshotRevision && r.nextSnapshotRevision !== r.previousSnapshotRevision + 1n) ||
       (r.nextSnapshotRevision === r.previousSnapshotRevision && r.maxRefreshFeeLamports !== 0n) ||
       !u64ok(r.nextSnapshotRevision) || r.componentSourceConfigRevisions.some((x) => x !== 1n) ||
-      [...r.componentRingNewestSlots, ...r.converterRingNewestSlots].some((x) => !u64ok(x))) {
+      [...r.componentRingNewestSlots, ...r.converterRingNewestSlots].some((x) => !u64ok(x)) || !isU(r.maxReuseAgeSlots ?? 0, 0xffff)) {
     return reject("InvalidInstruction: tag-87 CAS request");
   }
   const out = concatBytes(Uint8Array.of(87), feedIdBytes(r.compositeFeedId), le(8, r.expectedConfigRevision), le(8, r.previousSnapshotRevision),
     le(8, r.nextSnapshotRevision), Uint8Array.of(n), ...Array.from({ length: 5 }, (_, i) => le(8, r.componentSourceConfigRevisions[i] ?? 0n)),
     le(8, r.maxRefreshFeeLamports), ...r.componentRingNewestSlots.map((x) => le(8, x)), ...r.converterRingNewestSlots.map((x) => le(8, x)));
   if (out.length !== 106 + 8 * (n + r.converterRingNewestSlots.length)) return reject("InvalidInstruction: tag-87 length");
+  out.set(le(2, r.maxReuseAgeSlots ?? 0), 64);
   return out;
 }
 

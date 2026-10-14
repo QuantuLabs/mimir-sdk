@@ -105,5 +105,5 @@ await assert.rejects(builder({ kind: "classic", feedConfig }), /ClassicExecution
 
 // Golden: the tag-90 closure and the sample/publish tag-89 wires for this cell.
 const golden = hex(await sha256(new Uint8Array([...closure.flatMap((ix) => [...ix.data]), ...s89.data, ...group.publish.instructions[0]!.data])));
-assert.equal(golden, "bc85e7f6556f14ef96e23f5cf88975acd79323d4962bc791eaeb2f52ce1f7e3f");
+assert.equal(golden, "282b0464aa00f17f30aa97dcbf9a9f1b9fa3b77dbf28bcb250bce053764bd757");
 console.log("classic refresh-group A2 ok", golden);

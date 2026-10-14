@@ -234,7 +234,8 @@ function standaloneProducer(ix: MimirBetaInstruction): Readonly<{ executionKind:
     const u = (o: number) => v.getBigUint64(o, true);
     if (n >= 1 && n <= 5 && Number.isInteger(s) && s >= 0 && s <= 5) {
       const encoded = encodeMimirFusedRefreshData({ compositeFeedId: d.slice(1, 33), expectedConfigRevision: u(33), previousSnapshotRevision: u(41),
-        nextSnapshotRevision: u(49), componentSourceConfigRevisions: Array.from({ length: n }, (_, i) => u(58 + 8 * i)), maxRefreshFeeLamports: u(98),
+        nextSnapshotRevision: u(49), componentSourceConfigRevisions: Array.from({ length: n }, (_, i) => i === 0 ? u(58) & 0xffff_ffff_ffffn : u(58 + 8 * i)),
+        maxRefreshFeeLamports: u(98), maxReuseAgeSlots: v.getUint16(64, true),
         componentRingNewestSlots: Array.from({ length: n }, (_, i) => u(106 + 8 * i)), converterRingNewestSlots: Array.from({ length: s }, (_, j) => u(106 + 8 * (n + j))) });
       if (encoded.every((b, i) => b === d[i])) return { executionKind: "composite", action: u(49) === u(41) ? "sample" : "publish", n, s };
     }
@@ -395,7 +396,8 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
     const snap = decodeFeedSnapshotHeader((await owned(snapshot, 512)).data);
     if (!bytesEqual(snap.feedId, id) || bytesAddress(snap.feedConfig) !== feedConfig) mismatch("classic public snapshot binding");
     const wire = decodeMimirFusedClassicData(ix.data);
-    const current = mimirFusedClassicRequest({ state, snapshotRevision: snap.snapshotRevision, mode: producer.action, declaredMaxSnapshotAge: wire.declaredMaxSnapshotAge });
+    const current = mimirFusedClassicRequest({ state, snapshotRevision: snap.snapshotRevision, mode: producer.action, declaredMaxSnapshotAge: wire.declaredMaxSnapshotAge,
+      maxReuseAgeSlots: wire.maxReuseAgeSlots ?? 0 });
     rebuilt = buildMimirFusedClassicInstruction({ programId, snapshot, registry: canonical.registry[0], execution, layout: state.layout,
       primaryExternals: vectors.slice(0, producer.n), converterExternals: vectors.slice(producer.n),
       request: producer.action === "publish" ? { ...current, ...publishFloors(wire.previousSnapshotRevision, current.previousSnapshotRevision,
@@ -446,7 +448,8 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
     const request: MimirFusedRefreshRequest = { compositeFeedId: id, expectedConfigRevision: revision, previousSnapshotRevision: previous,
       nextSnapshotRevision: publish ? previous + 1n : previous,
       componentSourceConfigRevisions: state.components.map((r) => r.sourceConfigRevision), maxRefreshFeeLamports: u(98),
-      componentRingNewestSlots: signed.slice(0, producer.n), converterRingNewestSlots: signed.slice(producer.n) };
+      componentRingNewestSlots: signed.slice(0, producer.n), converterRingNewestSlots: signed.slice(producer.n),
+      maxReuseAgeSlots: view.getUint16(64, true) };
     rebuilt = buildMimirFusedCompositeRefreshInstruction({ programId, payer, compositeSnapshot: snapshot, compositeConfig: cfcAddress,
       registry: canonical.registry[0], adminConfig: canonical.admin[0], feeVault, treasury: admin.feeTreasury, execution, layout: state.layout,
       componentExternals: vectors.slice(0, producer.n), converterExternals: vectors.slice(producer.n), request });
