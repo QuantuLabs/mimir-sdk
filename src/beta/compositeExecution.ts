@@ -444,9 +444,18 @@ export function buildMimirInitFusedCompositeClosure(a: Readonly<{
   return buildMimirInitFusedClosure({ tag: 88, programId: a.programId, payer: a.payer, execution: a.execution, collateralLock: a.collateralLock, feedId: a.compositeFeedId,
     layout, witnesses: a.witnesses, beginAccounts: [a.compositeConfig],
     sealAccounts: [a.compositeConfig, a.registry, MIMIR_BETA_SYSTEM_PROGRAM_ID,
-      ...a.components.flatMap((c) => [c.sourceConfig, c.feedConfig, c.sourcingPlan, ...c.externals]),
-      ...(a.converter ? [a.converter.feedConfig, a.converter.sourcingPlan, ...a.converter.sources.flatMap((s) => [s.sourceConfig, ...s.externals])] : [])] });
+      ...a.components.flatMap((c, r) => [c.sourceConfig, c.feedConfig, c.sourcingPlan, ...staticSeal(layout, r, c.externals)]),
+      ...(a.converter ? [a.converter.feedConfig, a.converter.sourcingPlan,
+        ...a.converter.sources.flatMap((s, j) => [s.sourceConfig, ...staticSeal(layout, layout.componentCount + j, s.externals)])] : [])] });
 }
+
+/** Tag-88 static SEAL width: a static-v1 row carries its bound prefix plus the MTP4 generation pins; tag 87 keeps the full vector. */
+export function mimirStaticSealWidth(d: Pick<MimirFusedDescriptor, "accountsBindingVersion" | "mode" | "bindingWidth" | "externalWidth">): number {
+  if (d.accountsBindingVersion !== 1) return d.externalWidth;
+  return Math.min(d.bindingWidth + (d.mode === 4 || d.mode === 5 ? 2 : 0), d.externalWidth);
+}
+
+const staticSeal = (layout: MimirInitLayout, r: number, externals: readonly Address[]) => externals.slice(0, mimirStaticSealWidth(layout.descriptors[r]!));
 
 export interface MimirFusedRefreshRequest {
   readonly compositeFeedId: Uint8Array;

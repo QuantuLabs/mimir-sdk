@@ -123,7 +123,7 @@ const closure = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, payer:
   compositeFeedId: feed, layout: bigAdmitted, witnesses: [...Array.from({ length: 5 }, (_, i) => witness(i, 1)), ...Array.from({ length: 5 }, (_, i) => witness(i + 5, 1))],
   components: comp, converter: conv });
 assert.deepEqual(closure.map((ix) => [ix.data[0], ix.data[1], ix.data.length, ix.accounts.length]),
-  [[88, 0, 40, 6], [88, 1, 38, 4], [88, 2, 36 + 301 * 10, 5 + 5 * 7 + 2 + 5 * 10 + 1]]);
+  [[88, 0, 40, 6], [88, 1, 38, 4], [88, 2, 36 + 301 * 10, 5 + 5 * 7 + 2 + 5 * (1 + 3) + 1]]);
 assert.equal(new DataView(closure[1]!.data.buffer, closure[1]!.data.byteOffset).getUint32(34, true), 10_240);
 assert.deepEqual(closure[0]!.accounts.map((m) => [m.isSigner, m.isWritable]), [[true, true], [false, true], [false, false], [false, false], [false, false], [false, false]]);
 assert.deepEqual(closure[0]!.accounts.map((m) => m.address), [keys[0], keys[1], keys[2], "11111111111111111111111111111111", "Sysvar1nstructions1111111111111111111111111", LOCK]);

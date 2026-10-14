@@ -3271,8 +3271,8 @@ console.log("beta creation-stage tests passed");
     configuredStateReceipt: ar1, observations: [observe(ar1), observe(ar2)] });
   console.log("heavier automatic split packets:", [auto1, auto2, auto3].map((s) => ({ step: s.next!.step.stepId,
     bytes: s.next!.transaction.packet.serializedTransactionBytes, keys: s.next!.transaction.packet.accountCount })));
-  assert.deepEqual([auto1, auto2, auto3].map((s) => s.next!.transaction.packet.serializedTransactionBytes), [2192, 3945, 1667]);
-  assert.deepEqual([auto1, auto2, auto3].map((s) => s.next!.transaction.packet.accountCount), [34, 57, 42]);
+  assert.deepEqual([auto1, auto2, auto3].map((s) => s.next!.transaction.packet.serializedTransactionBytes), [2192, 3813, 1667]);
+  assert.deepEqual([auto1, auto2, auto3].map((s) => s.next!.transaction.packet.accountCount), [34, 53, 42]);
   assert.deepEqual([auto2.canonicalDraftJson, auto3.canonicalDraftJson], [auto1.canonicalDraftJson, auto1.canonicalDraftJson]);
   assert.deepEqual([auto2.draftHash, auto3.draftHash], [auto1.draftHash, auto1.draftHash]);
   const instructions = [...auto2.next!.transaction.instructions, ...auto3.next!.transaction.instructions];
@@ -3294,15 +3294,11 @@ console.log("beta creation-stage tests passed");
   assert.equal(done.canonicalDraftJson, auto1.canonicalDraftJson);
   assert.equal(done.draftHash, auto1.draftHash);
   const calls = { blockhash: 0, simulation: 0 };
-  const { MimirBetaPacketRefusalError } = await import("../src/beta/errors.js");
   const refusal = await creationFixture(1, [creator], "composite", addr(9), { ...autoArgs,
     existingComponentPool: (pool, index) => index < 2 ? pool : heavyArgs.existingComponentPool(pool, index),
     allowCollateralFunding: true, collateralAccountMissing: true, preparationCalls: calls }).catch((error: unknown) => error);
-  assert.ok(refusal instanceof MimirBetaPacketRefusalError);
-  assert.equal(refusal.stage, "composite:init");
-  assert.match(refusal.message, /63 keys.*4,096 serialized bytes/);
+  assert.ok(refusal instanceof MimirBetaError && refusal.code === "COLLATERAL_REQUIRED", "the former 63-key initializer passes packet admission");
   assert.deepEqual(calls, { blockhash: 0, simulation: 0 });
-  console.log("oversized initializer:", refusal.message, calls);
 
 }
 
