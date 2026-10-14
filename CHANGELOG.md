@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.57
+
+- Converter activity proof: a DEX transaction counts only when an outer or inner instruction of the pool's DEX program lists the writable pool and that invocation logs `success` (log stack paired with the instruction tree; truncated or unmatched logs refuse). Up to 25 finalized signatures are read; only transactions with such a DEX instruction on the pool spend the 3-candidate budget. `getTransaction` uses `encoding: "json"` with `maxSupportedTransactionVersion: 1`.
+
 ## 0.4.0-onetx.56
 
 - Standalone Classic creation: an omitted or `null` recipe on a Raydium CPMM pool resolves to `"native-bounded"`; explicit `"spot"` or `"cpmm-quiet-interval-v2"` wins. Not-ready native history throws `CLASSIC_NATIVE_NOT_READY` before funding facts or any instruction.
