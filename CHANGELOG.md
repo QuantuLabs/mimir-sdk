@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0-onetx.55
+
+- Fresh Classic creation (standalone and inline `createClassic`) with an admitted AMM v4/PumpSwap source and omitted `temporalMode` resolves to `"current-point"`, returned as `prepared.temporalMode`; explicit modes win; a resume with receipts must pass its bound mode.
+- Embedded SOL/USDC converter every-leg eligibility (admitted native recipe, ready native history, verified successful DEX transaction writing each pool within the converter's source-activity age) before collateral funding facts and each pre-activation review: `CONVERTER_INELIGIBLE` / `MimirBetaConverterIneligibleError`. `evaluateMimirBetaConverterLegs`, `inspectMimirBetaConverterEligibility` / `client.inspectConverterEligibility`, `rankMimirBetaConverterEligibility`. The planning RPC supplies `getSignaturesForAddress` and `getTransaction`.
+- Fused point probe: only compute/size exhaustion or a fee/rent/collateral shortfall splits activation; any other simulated refusal throws before funding or review.
+
 ## 0.4.0-onetx.54
 
 - Primary ticker up to 12 characters: 12-byte ticker field; FeedConfig 325/357, CompositeFeedConfig 629/661, tag 80 data 13 B, tag 81 data 662 B, and every execution row/converter/classic offset shifted accordingly. Requires the matching program.
