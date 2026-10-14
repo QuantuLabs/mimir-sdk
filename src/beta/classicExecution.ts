@@ -167,6 +167,24 @@ export function mimirClassicMinSources(primary: readonly Pick<MimirFusedRecipe, 
   return minSources;
 }
 
+/**
+ * With `Q = N` every row survives into the cohort, one cheapest representative per correlation group at equal weight, and
+ * publication needs strictly more than 5000 bps from non-spot (modes 0/1/6) representatives. Refuses sets that never can.
+ */
+export function assertMimirClassicBoundedMajorityPossible(primary: readonly Pick<MimirFusedRecipe, "mode">[],
+  groups: readonly number[], minSources: number): void {
+  const spot = (r: Pick<MimirFusedRecipe, "mode">) => r.mode === 0 || r.mode === 1 || r.mode === 6;
+  if (minSources < primary.length || primary.every(spot)) return;
+  const all = new Set(groups).size;
+  const bounded = new Set(groups.filter((_, i) => !spot(primary[i]!))).size;
+  const share = Math.floor(10_000 / all);
+  const maxBps = bounded * share + Math.min(bounded, 10_000 - share * all);
+  if (maxBps <= 5_000) {
+    betaError("CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT", `this source composition supplies at most ${maxBps} bps of bounded evidence ` +
+      `(${bounded} of ${all} venue groups); more than 5000 bps is required, so it can never publish`);
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // §2.3 `ClassicPublicationProofV1` and `EvidenceV1`.
 

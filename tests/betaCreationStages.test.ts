@@ -44,6 +44,7 @@ import { MimirBetaCollateralRequiredError, MimirBetaConverterIneligibleError, Mi
 import { MimirClassicNativeNotReadyError, rankMimirBetaConverterEligibility, type MimirBetaConverterEligibility } from "../src/beta/live.js";
 import { decodeMimirCompositeConfig } from "../src/beta/codecs.js";
 import type { MimirBetaEligiblePool } from "../src/beta/discovery.js";
+import { assertMimirClassicBoundedMajorityPossible } from "../src/beta/classicExecution.js";
 import { createMimir8004IdentityAdapter } from "../src/beta/identity8004.js";
 import { observeMimirBetaReceipt, verifyMimirBetaFinalizedReceiptEvidence } from "../src/beta/reconciliation.js";
 import { decodeMimirBetaFinalizedTransactionResponse } from "../src/beta/rpc.js";
@@ -604,6 +605,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     slot?: bigint;
     freshEvidenceSlot?: bigint;
     freshFloorDrift?: boolean;
+    enforceEvidenceWindow?: true;
     action?: Readonly<{ status: number; effectiveSlot: bigint; expiresSlot: bigint }>;
     supportedAdapterMask?: bigint;
     supportedAdapterVersionMasks?: readonly number[];
@@ -623,7 +625,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     frozenFeedId?: Address;
     malformedSimulatedRingTail?: true;
     simulationErr?: unknown;
-    pointProbe?: "ok" | "err" | "structural";
+    pointProbe?: "ok" | "err" | "structural" | "absent-proposal";
     dexActivity?: "none" | "failed" | "readonly";
     pointProbeUnits?: number | null;
     pointProbeSlot?: bigint;
@@ -1070,8 +1072,11 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       rpcEvents.push({ method: "simulateTransaction", commitment: config.commitment });
       if ((!config.accounts || config.accounts.addresses.length === 0) && resume.pointProbeWire) resume.pointProbeWire.value = wire;
       if (!config.accounts || config.accounts.addresses.length === 0) return pending({ context: { slot: Number(resume.pointProbeSlot ?? resume.slot ?? 5n) },
-        value: { err: resume.pointProbe === "ok" ? null : { InstructionError: [6, resume.pointProbe === "structural" ? { Custom: 54 } : "ComputationalBudgetExceeded"] },
-          logs: resume.pointProbe === "ok" ? [] : resume.pointProbe === "structural"
+        value: { err: resume.pointProbe === "ok" ? null : resume.pointProbe === "absent-proposal" ? { InstructionError: [2, { Custom: 2 }] }
+          : { InstructionError: [6, resume.pointProbe === "structural" ? { Custom: 54 } : "ComputationalBudgetExceeded"] },
+          logs: resume.pointProbe === "ok" ? [] : resume.pointProbe === "absent-proposal"
+            ? [`Program ${mimirProgramId} invoke [1]`, `Program ${mimirProgramId} consumed 640 of 1340934 compute units`, `Program ${mimirProgramId} failed: custom program error: 0x2`]
+            : resume.pointProbe === "structural"
             ? [`Program ${mimirProgramId} invoke [1]`, `Program ${mimirProgramId} failed: custom program error: 0x36`]
             : [`Program ${mimirProgramId} invoke [1]`, `Program ${mimirProgramId} failed: exceeded CUs meter at BPF instruction`], unitsConsumed: resume.pointProbeUnits === undefined ? 530_317 : resume.pointProbeUnits, accounts: [] } });
       if (config.commitment !== "confirmed") return pending({ context: { slot: Number(resume.slot ?? 5n) }, value: { err: "BlockhashNotFound", logs: [], accounts: null } });
@@ -1246,7 +1251,10 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
           return { pools, recommendedPools: pools };
         } finally { discoveryInFlight -= 1; }
       },
-      revalidateSelectedPools: async ({ pools }: { pools: readonly Record<string, unknown>[] }) => {
+      revalidateSelectedPools: async ({ pools, minContextSlot }: { pools: readonly Record<string, unknown>[]; minContextSlot: bigint }) => {
+        if (resume.enforceEvidenceWindow && pools.some((pool) => minContextSlot > (pool.validThroughSlot as bigint))) {
+          throw new MimirBetaError("POOL_STALE", "selected pool evidence expired");
+        }
         if (resume.revalidationCalls) {
           resume.revalidationCalls.count += 1;
           resume.revalidationCalls.baseMints?.push(pools[0]!.baseMint as Address);
@@ -1732,6 +1740,15 @@ assert.ok(pointIxs.some((instruction) => instruction.data[0] === 78 && instructi
   const overflow = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
     creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pools, simulatedPointOnlyRing: true, temporalMode: "current-point", pointProbe: "err" });
   assert.deepEqual(overflow.plan.steps.map((step) => step.stepId), ["classic:proposal-init", "classic:activate", "classic:ready"]);
+  // N2195 S-A: 3-4 point sources stage the proposal ahead, so no fused probe runs against its absent account (was tag 80 Custom 2 escaping).
+  for (const count of [3, 4]) {
+    const absentProbe = { value: null as string | null };
+    const staged = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+      creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pools: pools.slice(0, count), simulatedPointOnlyRing: true,
+      temporalMode: "current-point", pointProbe: "absent-proposal", pointProbeWire: absentProbe });
+    assert.deepEqual(staged.plan.steps.map((step) => step.stepId).slice(-2), ["classic:activate", "classic:ready"]);
+    assert.equal(absentProbe.value, null, "no activation-suffix probe before the proposal exists");
+  }
   assert.equal(overflow.next!.transaction.instructions.length, 5);
   assert.ok(overflow.next!.transaction.packet.serializedTransactionBytes <= 4096);
   console.log("point overflow fixture:", JSON.stringify({ sources: 5, approvals: overflow.plan.steps.length,
@@ -1853,17 +1870,13 @@ for (const [side, pool] of [["base", dlmmV1Pool], ["quote", dlmmV1QuotePool]] as
 }
 const mixedV1Boundary = { creationBoundary: { source: "pumpswap-v1" as const, token2022Side: "base" as const },
   supportedAdapterVersionMasks: [0, 0, 0, 3] };
-const mixedV1Prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
+// Bound metadata base passes source binding; bounded PumpSwap + spot DLMM is one bounded group of two, refused typed before any payable step.
+await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), {
   ...mixedV1Boundary, pools: [pumpswapV1Prepared.selectedPools![0]!, dlmmV1Pool],
-});
-assert.deepEqual(mixedV1Prepared.selectedPools?.map((pool) => pool.creation.adapterType), [6, 3]);
-assert.ok(mixedV1Prepared.plan.steps.length > 0, "prepared mixed PumpSwap V1 + DLMM V1 with bound metadata base");
-{
-  const point = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
-    ...mixedV1Boundary, pools: [{ ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true }, dlmmV1Pool], simulatedPointOnlyRing: true,
-    temporalMode: "current-point" });
-  assert.ok(point.plan.steps.some((step) => step.stepId === "classic:activate"), "mixed point cohort prepares activation");
-}
+}), code("CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT"));
+await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), {
+  ...mixedV1Boundary, pools: [{ ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true }, dlmmV1Pool], simulatedPointOnlyRing: true,
+  temporalMode: "current-point" }), code("CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT"));
 const missingDlmmMintBinding: MimirBetaEligiblePool = { ...dlmmV1Pool,
   creation: { ...dlmmV1Pool.creation, staticAccounts: dlmmV1Pool.creation.staticAccounts.slice(0, -1) } };
 await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), {
@@ -2695,6 +2708,21 @@ await proveSignerVectorLineage("classic", r35Classic.plan.steps, [
     } }) };
     await assert.rejects(() => creationFixture(2, [governanceAuthority, approver], "classic", addr(9), { ...resume, confirmedRpc: bad }), /postcondition/);
   }
+  // N2195 B-U02: the paid proposal-init confirmed after the frozen pool evidence expired; resume re-proves fresh evidence for the
+  // same frozen pools (draft unchanged, no second proposal-init) instead of POOL_STALE.
+  const late = r35Classic.selectedPools!.reduce((slot, pool) => pool.validThroughSlot > slot ? pool.validThroughSlot : slot, 0n) + 2n;
+  const lateRpc = { ...rpc,
+    getTransaction: (signature: string, config: { commitment: string }) => ({ send: async () =>
+      ({ ...(await rpc.getTransaction(signature, config).send()), slot: Number(late - 1n) }) }),
+    getMultipleAccounts: (addresses: readonly Address[], config: { commitment: string; minContextSlot?: bigint }) => ({ send: async () =>
+      ({ ...(await rpc.getMultipleAccounts(addresses, config).send()), context: { slot: Number(late) } }) }) };
+  putU64(account.data, 408, late - 1n);
+  const expired = await creationFixture(2, [governanceAuthority, approver], "classic", addr(9), { ...resume, slot: late,
+    confirmedRpc: lateRpc, enforceEvidenceWindow: true });
+  assert.deepEqual([expired.reconciliation.steps[0]!.state, expired.next!.step.stepId, expired.plan.draftHash],
+    ["confirmed", "classic:activate", r35Classic.plan.draftHash]);
+  assert.ok(!expired.next!.review.instructions.some(({ dataBase64 }) => fromBase64(dataBase64)[0] === 78 && fromBase64(dataBase64)[1] === 0),
+    "no second proposal-init");
 }
 const r35ProposalData = fromBase64(r35Classic.next!.review.instructions[0]!.dataBase64);
 assert.deepEqual([...r35ProposalData.subarray(0, 2)], [78, 2]);
@@ -3445,8 +3473,48 @@ console.log("beta creation-stage tests passed");
   const refused = await creationFixture(1, [creator], "composite", addr(9), { componentCount: 2,
     compositeCreateClassicPools: pools, revalidationCalls: calls, rpcContextFloors: floors,
     revalidationSlot: (baseMint) => baseMint === pools[0]!.baseMint ? 5n : 9n }).catch((error: unknown) => error);
-  assert.ok(refused instanceof MimirBetaError && refused.code === "TRANSACTION_TOO_LARGE");
+  assert.ok(refused instanceof MimirBetaError && refused.code === "TRANSACTION_TOO_LARGE", String(refused));
   assert.deepEqual(calls.baseMints, pools.map(({ baseMint }) => baseMint));
   assert.equal(calls.maxInFlight, 2, "inline assemblies enter revalidation concurrently");
   assert.deepEqual(floors, [5n, 9n, 9n], "root global context uses the maximum independently assembled slot");
 }
+
+// N2195 S-A wire (R030 class): the refused probe packet activates (tag 80) a proposal that no earlier instruction in it creates.
+{
+  const wire = fs.readFileSync(new URL("./fixtures/n2195-sa-classic-c63f9a22653d7377.b64", import.meta.url), "utf8").trim();
+  const mimir = decodeMimirInstructions(wire, address("TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r"));
+  assert.deepEqual(mimir.map(({ data }) => data[0]), [80, 90, 90, 89]);
+  assert.equal(mimir.some(({ data }) => data[0] === 78), false, "no proposal-init/append ahead of the activation");
+  assert.equal(mimir[0]!.accounts[1], address("5crmah34Fm25LndUiWJzCwZxihggd8pExQktDiKxSHxP"));
+}
+
+// N2195 S-C: compositions whose non-spot venue groups can never exceed 5000 bps refuse typed; R079-like data readiness passes admission.
+{
+  const m = (...modes: number[]) => modes.map((mode) => ({ mode: mode as 0 }));
+  const refuse = (modes: number[], groups: number[]) => assert.throws(() => assertMimirClassicBoundedMajorityPossible(m(...modes), groups, modes.length),
+    code("CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT"));
+  refuse([2, 0, 2], [1, 0, 1]); // R069 CLMM native + Orca spot + CPMM native
+  refuse([2, 0], [1, 2]); // R242 CPMM native + DAMM spot
+  refuse([0, 2, 0], [1, 2, 2]); // R243 CLMM spot + DLMM native + DAMM spot
+  refuse([5, 0, 1], [1, 0, 2]); // point leg in one of three groups
+  refuse([2, 0, 2, 0], [0, 1, 2, 3]);
+  assertMimirClassicBoundedMajorityPossible(m(2, 0, 2), [2, 1, 1], 3); // R079 DLMM native + CLMM spot + CPMM native
+  assertMimirClassicBoundedMajorityPossible(m(0, 0), [0, 1], 2); // all spot: atomic-lite path
+  assertMimirClassicBoundedMajorityPossible(m(5, 2, 0), [1, 2, 0], 3);
+  assertMimirClassicBoundedMajorityPossible(m(2, 0), [1, 2], 1); // quorum shapes are not mixed-majority bound here
+}
+
+// N2195 S-B: a fresh composite whose canonical root already exists refuses typed with the existing address and ticker, before simulation.
+{
+  const args = { successfulCompositeActivation: true as const, componentCount: 2 as const };
+  const created = await creationFixture(1, [creator], "composite", addr(9), args);
+  const receipt = await signedStageReceipt(created.next!);
+  const calls = { blockhash: 0, simulation: 0 };
+  const duplicate = await creationFixture(1, [creator], "composite", addr(9), { ...args, configuredStateReceipt: receipt, preparationCalls: calls })
+    .catch((error: unknown) => error);
+  assert.ok(duplicate instanceof MimirBetaError && duplicate.code === "COMPOSITE_ALREADY_EXISTS", String(duplicate));
+  assert.equal(duplicate.address, created.plan.feed);
+  assert.match(duplicate.message, new RegExp(`\\(${common.ticker}\\)`));
+  assert.equal(calls.simulation, 0);
+}
+console.log("N2195 repro tests passed");

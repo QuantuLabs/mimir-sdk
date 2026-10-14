@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-onetx.67
+
+- Classic point creation: the fused activation probe only simulates a packet that itself creates the proposal (single source, or proposal in the activation prefix). When the proposal is staged ahead, the plan takes the staged path instead of simulating against an absent proposal (tag 80 `InvalidAccountData` no longer escapes).
+- Classic admission: `assertMimirClassicBoundedMajorityPossible` refuses, before any payable step, `Q = N` cohorts whose non-spot correlation groups can never exceed 5000 bps (`CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT`), e.g. CPMM native + DAMM spot or CLMM spot + DLMM native + DAMM spot. Dispersion/history readiness stays a runtime outcome.
+- Composite creation reads the canonical config PDA before simulating a fresh create and refuses `COMPOSITE_ALREADY_EXISTS` (address = existing config, existing ticker in the message).
+- Confirmed resume no longer floors pool revalidation at the receipt slot: a paid draft whose 150-slot evidence expired re-proves fresh evidence for the same frozen pools (draft hash unchanged, no second proposal-init); revalidation must still read at or above the receipt floor.
+
 ## 0.4.0-onetx.66
 
 - `decodeMimirBrowserCompositePublication` (core) / `decodeCompositePublication` (codec, config-PDA bound): canonical publication decoder accepting the program's exact Fresh CSP or Degraded CSP (status 1, routeability 5, conditions `DEPTH_BELOW_FLOOR` only, known powers, valid rows, capacity 0), returning `degraded`. `decodeMimirBrowserCompositeSnapshotHeader` and consumer admission stay Fresh-only; `mimirCompositePublicationOutcome` uses the new decoder.

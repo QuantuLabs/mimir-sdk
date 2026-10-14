@@ -1,7 +1,7 @@
 import { admitMimirTxV1Packet, assertMimirAbi1Capable, assertMimirStrictSimulation, mimirCompositeWitnessA2, verifyMimirCuEvidenceA2, type MimirCuEvidenceA2, mimirClassicCellSignature, mimirCompositeCellSignature, preflightMimirConsumerAdmissionV1, type MimirConsumerAdmissionInputsV1, type MimirAbi1Capability } from "./abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirCompositeExecutionAddress,
   mimirCompositeExecutionLayout, mimirFusedRecipeNeedsWarmup, mimirFusedRow, type MimirFusedRowSource } from "./compositeExecution.js";
-import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout, mimirClassicMinSources, assertMimirClassicConverterAdmitted,
+import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout, mimirClassicMinSources, assertMimirClassicBoundedMajorityPossible, assertMimirClassicConverterAdmitted,
   mimirClassicRow, type MimirClassicExecutionLayout } from "./classicExecution.js";
 import { findFreeMimirBetaFeedVariant, isMimirBetaVariantOccupied } from "./pairFeeds.js";
 import { address, getProgramDerivedAddress, type Address } from "@solana/kit";
@@ -65,7 +65,7 @@ import {
   validateMimirBetaDisplayName,
   type Mimir8004IdentityAdapter,
 } from "./identity8004.js";
-import { decodeMimirClassicConfig, decodeMimirTickerClaim } from "./codecs.js";
+import { decodeMimirClassicConfig, decodeMimirCompositeConfig, decodeMimirTickerClaim } from "./codecs.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { MIMIR_NATIVE_CLOCK_ADDRESS } from "../internal/nativeMonoRefreshCore.js";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
@@ -1639,6 +1639,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     assertMimirClassicConverterAdmitted(converterRows.map(({ recipe }) => recipe));
     const layout = mimirClassicExecutionLayout(rows.map(({ recipe }) => recipe), converterRows.map(({ recipe }) => recipe));
     const minSources = mimirClassicMinSources(rows.map(({ recipe }) => recipe), selectedPools.length);
+    assertMimirClassicBoundedMajorityPossible(rows.map(({ recipe }) => recipe),
+      sourceArtifacts.artifacts.map((artifact) => artifact.source.routeCorrelationGroup), minSources);
     assertMimirAbi1Capable({ cluster: dependencies.deployment.cluster, programId: dependencies.deployment.mimirProgramId,
       ...(dependencies.abi1Capability ? { capability: dependencies.abi1Capability } : {}), releaseRecipeScope: dependencies.abi1ReleaseRecipeScope,
       recipes: [...rows, ...converterRows].map(({ recipe }) => recipe), action: "fresh-creation", executionKind: "classic", converterSourceCount: converterRows.length });
@@ -1775,10 +1777,11 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   };
   if (assemblyMode === false && pointMode) {
     const frozenDraftHash = receiptCount > 0 ? (await draftFor(true)).draft.draftHash : null;
+    const probePrefix: ClassicUnit[] = selectedPools.length === 1 ? ["proposal", 0] : finalPrefix;
     const fused = receiptCount > 0
       ? args.receipts!.every((receipt) => receipt.draftHash === frozenDraftHash)
-      : await classicFusedPointFits(dependencies, args.authority,
-        finalInstructions(selectedPools.length === 1 ? ["proposal", 0] : finalPrefix), context.slot);
+      : probePrefix[0] === "proposal" &&
+        await classicFusedPointFits(dependencies, args.authority, finalInstructions(probePrefix), context.slot);
     if (!fused) { await pack(false); await assertClassicReadyCompiles(); }
   }
   const { draftSteps, draft } = await draftFor(readinessFused);
@@ -1918,8 +1921,7 @@ async function prepareConfirmedCreation<T extends PrepareSimpleFeedArgs | Prepar
     listPoolSources: () => dependencies.discovery.listPoolSources(),
     searchSpotPools: (request: Parameters<MimirBetaPoolDiscovery["searchSpotPools"]>[0]) => dependencies.discovery.searchSpotPools(request),
     revalidateSelectedPools: async (request: Parameters<MimirBetaPoolDiscovery["revalidateSelectedPools"]>[0]) => {
-      const result = await dependencies.discovery.revalidateSelectedPools({ ...request,
-        minContextSlot: request.minContextSlot > floor ? request.minContextSlot : floor });
+      const result = await dependencies.discovery.revalidateSelectedPools(request);
       if (result.slot < floor) betaError("RPC_CONTEXT_MISMATCH", "confirmed pool revalidation context regressed");
       return result;
     },
@@ -2523,6 +2525,14 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
     maxComponentConfidenceBps: args.policy.maxComponentConfidenceBps, maxComponentDispersionBps: args.policy.maxComponentDispersionBps,
     registryEpoch: context.registry.registryEpoch, configRevision: 1n, adminConfigRevisionAtCreation: context.admin.configRevision,
     components: args.components, identityAsset: args.identity.asset, ticker: args.ticker });
+  if (!(args.receipts ?? []).length) {
+    const [existing] = (await new FinalizedRpcReader(dependencies.rpc, "confirmed").accounts([encoded.configAddress], context.slot)).value;
+    if (existing) {
+      const ticker = existing.owner === program ? decodeMimirCompositeConfig(existing.data).ticker : null;
+      betaError("COMPOSITE_ALREADY_EXISTS", `a feed with these components and quantities already exists for this creator${ticker ? ` (${ticker})` : ""}`,
+        encoded.configAddress);
+    }
+  }
   const compositeFeedId = addressBytes(encoded.feedId);
   const [feeVault] = await deriveMimirBetaPda({ programId: program, seed: "feed_fee_vault", values: [compositeFeedId] });
   const [collateralLock] = await deriveMimirBetaPda({ programId: program, seed: "feed_collateral_lock", values: [compositeFeedId] });
