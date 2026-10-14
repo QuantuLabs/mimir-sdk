@@ -2354,10 +2354,14 @@ const staleCpmmObservation = new Uint8Array(4_075); { const v = new DataView(sta
   staleCpmmObservation.set([122, 174, 197, 53, 129, 9, 165, 132]); staleCpmmObservation[8] = 1; v.setUint16(9, 1, true);
   staleCpmmObservation.set(addressBytes(cpmmPoolAddress), 11); v.setBigUint64(43, 600n, true); v.setBigUint64(83, 895n, true); v.setBigUint64(4_043, 900n, true); }
 const cpmmDefaultWire = { value: null as string | null };
-const cpmmDefault = await creationFixture(1, [governanceAuthority], "classic", addr(9), { pools: [cpmmPool], simulationWire: cpmmDefaultWire,
+const cpmmDefault = await creationFixture(1, [governanceAuthority], "classic", addr(9), { pools: [cpmmPool], simulationWire: cpmmDefaultWire, recipes: ["native-bounded"],
   allowCollateralFunding: true, nativeAccounts: [{ address: cpmmObservation, owner: cpmmProgram, data: staleCpmmObservation }] }).then(() => null, (error: unknown) => error);
 assert.ok(cpmmDefault instanceof MimirClassicNativeNotReadyError && cpmmDefault.readiness.observation === cpmmObservation,
-  "an omitted CPMM recipe is native-bounded and its not-ready history is refused before funding or any instruction");
+  "an explicit native-bounded CPMM recipe with a not-ready history is refused before funding or any instruction");
+const cpmmDual = await creationFixture(1, [governanceAuthority], "classic", addr(9), { pools: [cpmmPool], simulationWire: { value: null as string | null },
+  allowCollateralFunding: true, nativeAccounts: [{ address: cpmmObservation, owner: cpmmProgram, data: staleCpmmObservation }] }).then(() => null, (error: unknown) => error);
+assert.ok(cpmmDual instanceof Error && /captured activation simulation/.test(cpmmDual.message),
+  "an omitted single-pool CPMM recipe is DUAL: a not-ready native history is not refused and creation reaches the exact simulation");
 assert.equal(cpmmDefaultWire.value, null);
 const cpmmWire = { value: null as string | null };
 await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9),

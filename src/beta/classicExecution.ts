@@ -65,7 +65,7 @@ export function assertMimirClassicConverterAdmitted(converter: readonly Pick<Mim
  */
 export function deriveMimirClassicRecipe(args: Readonly<{
   role: "primary" | "converter"; adapterType: number; adapterVersion: number; externalWidth: number;
-  temporalModuleVersion?: number; currentPoint?: boolean; minSlotGap: number; accountsBindingVersion?: number;
+  temporalModuleVersion?: number; currentPoint?: boolean; minSlotGap: number; accountsBindingVersion?: number; dual?: boolean;
 }>): MimirFusedRecipe {
   const { role, ...rest } = args;
   const recipe = deriveMimirFusedRecipe({ accountsBindingVersion: 1, ...rest, role: "converter", pointOk: role === "primary" });
@@ -76,16 +76,16 @@ export function deriveMimirClassicRecipe(args: Readonly<{
 }
 
 /** One classic row from a source's canonical binding: admitted recipe, witness and live external vector. */
-export function mimirClassicRow(a: MimirFusedRowSource & Readonly<{ role: "primary" | "converter" }>):
+export function mimirClassicRow(a: MimirFusedRowSource & Readonly<{ role: "primary" | "converter"; dual?: boolean }>):
   Readonly<{ recipe: MimirFusedRecipe; witness: MimirInitSourceWitness; sourceConfig: Address; externals: readonly Address[] }> {
   const { externals, temporalModuleVersion } = mimirFusedRowExternals(a);
   return { recipe: deriveMimirClassicRecipe({ role: a.role, adapterType: a.adapterType, adapterVersion: a.adapterVersion, externalWidth: externals.length,
     ...(temporalModuleVersion !== undefined ? { temporalModuleVersion } : {}), currentPoint: a.currentPoint, minSlotGap: a.witness.minSlotGap,
-    ...(a.accountsBindingVersion !== undefined ? { accountsBindingVersion: a.accountsBindingVersion } : {}) }),
+    ...(a.accountsBindingVersion !== undefined ? { accountsBindingVersion: a.accountsBindingVersion } : {}), ...(a.dual ? { dual: true } : {}) }),
     witness: a.witness, sourceConfig: a.sourceConfig, externals };
 }
 
-const TEMPORAL_MODULE_VERSION: Readonly<Record<number, number | undefined>> = { 0: undefined, 1: 2, 2: 1, 3: 3, 4: 4, 5: 4 };
+const TEMPORAL_MODULE_VERSION: Readonly<Record<number, number | undefined>> = { 0: undefined, 1: 2, 2: 1, 3: 3, 4: 4, 5: 4, 6: undefined };
 
 /** A sealed descriptor must be exactly the admitted recipe for its own family/version/E/module/role. */
 export function assertMimirClassicDescriptorAdmitted(d: MimirFusedDescriptor, role: "primary" | "converter"): void {
@@ -93,7 +93,8 @@ export function assertMimirClassicDescriptorAdmitted(d: MimirFusedDescriptor, ro
   let r: MimirFusedRecipe | undefined;
   try {
     r = deriveMimirClassicRecipe({ role, adapterType: d.adapterType, adapterVersion: d.adapterVersion, externalWidth: d.externalWidth,
-      ...(tm !== undefined ? { temporalModuleVersion: tm } : {}), currentPoint: d.mode === 5, minSlotGap: d.minSlotGap, accountsBindingVersion: d.accountsBindingVersion });
+      ...(tm !== undefined ? { temporalModuleVersion: tm } : {}), currentPoint: d.mode === 5, minSlotGap: d.minSlotGap, accountsBindingVersion: d.accountsBindingVersion,
+      ...(d.temporalKind === 6 ? { dual: true } : {}) });
   } catch { r = undefined; }
   if (!r || r.mode !== d.mode || r.temporalKind !== d.temporalKind || r.bindingWidth !== d.bindingWidth ||
       r.requiresInstructionsSysvar !== d.requiresInstructionsSysvar || r.accountsBindingVersion !== d.accountsBindingVersion) {
@@ -196,8 +197,21 @@ export interface MimirClassicEvidenceV1 {
   readonly quietWidthBps: number; readonly sampledBandBps: number; readonly sampledCloseDeviationBps: number;
   readonly supportStart: bigint; readonly supportEnd: bigint; readonly nativeFloor: bigint;
 }
+export const MIMIR_CLASSIC_DUAL_PROFILE = "DUAL_NATIVE_POINT_V1" as const;
+const DUAL_MODES = [undefined, "NATIVE", "CURRENT_POINT"] as const;
+const DUAL_REASONS = ["NATIVE_QUALIFIED", "NATIVE_ENDPOINT_STALE", "INSUFFICIENT_CONNECTED_HISTORY"] as const;
+const DUAL_BOUNDS = [undefined, "NATIVE_CERTIFIED", "POINT_DEPTH_UNCERTIFIED"] as const;
+/** Proof v2 bytes 248..252 of a `DUAL_NATIVE_POINT_V1` publication: the program's per-publication decision. */
+export interface MimirClassicDualDecisionV2 {
+  readonly profile: typeof MIMIR_CLASSIC_DUAL_PROFILE;
+  readonly effectiveMode: "NATIVE" | "CURRENT_POINT";
+  readonly nativeQualificationReason: (typeof DUAL_REASONS)[number];
+  readonly appliedBoundKind: "NATIVE_CERTIFIED" | "POINT_DEPTH_UNCERTIFIED";
+}
 export interface MimirClassicPublicationProofV1 {
   readonly valid: boolean; readonly converterPresent: boolean; readonly snapshotRevision: bigint; readonly publicationSlot: bigint;
+  /** Present iff proof version 2 (DUAL feed). */
+  readonly dual?: MimirClassicDualDecisionV2;
   readonly primary: MimirClassicEvidenceV1;
   readonly converter: Readonly<{ evidence: MimirClassicEvidenceV1; snapshotRevision: bigint; snapshotSlot: bigint; validUntilSlot: bigint; feedId: Uint8Array }> | null;
 }
@@ -240,9 +254,9 @@ function encodeEvidence(ev: MimirClassicEvidenceV1): Uint8Array {
 export function decodeMimirClassicPublicationProof(p: Uint8Array): MimirClassicPublicationProofV1 | null {
   if (p.length !== C.proofLength) return reject("InvalidClassicExecution: proof length");
   if (isZeroBytes(p)) return null;
-  const v = dv(p); const flags = v.getUint32(12, true);
-  if (!bytesEqual(p.subarray(0, 8), utf8(C.proofMagic)) || v.getUint16(8, true) !== 1 || v.getUint16(10, true) !== C.proofLength ||
-      flags > 3 || (flags & 1) === 0 || !isZeroBytes(p.subarray(248, 256))) {
+  const v = dv(p); const flags = v.getUint32(12, true); const version = v.getUint16(8, true);
+  if (!bytesEqual(p.subarray(0, 8), utf8(C.proofMagic)) || (version !== 1 && version !== 2) || v.getUint16(10, true) !== C.proofLength ||
+      flags > 3 || (flags & 1) === 0 || !isZeroBytes(p.subarray(version === 2 ? 252 : 248, 256))) {
     return reject("InvalidClassicExecution: proof header");
   }
   const converterPresent = (flags & 2) !== 0;
@@ -263,18 +277,29 @@ export function decodeMimirClassicPublicationProof(p: Uint8Array): MimirClassicP
       reject("InvalidClassicExecution: converter evidence");
     }
   }
-  return { valid: true, converterPresent, snapshotRevision: v.getBigUint64(16, true), publicationSlot, primary, converter };
+  let dual: MimirClassicDualDecisionV2 | undefined;
+  if (version === 2) {
+    const effectiveMode = DUAL_MODES[p[249]!]; const nativeQualificationReason = DUAL_REASONS[p[250]!]; const appliedBoundKind = DUAL_BOUNDS[p[251]!];
+    const point = effectiveMode === "CURRENT_POINT";
+    if (p[248] !== 1 || !effectiveMode || !nativeQualificationReason || !appliedBoundKind || primary.point !== point ||
+        (nativeQualificationReason === "NATIVE_QUALIFIED") === point || (appliedBoundKind === "POINT_DEPTH_UNCERTIFIED") !== point) {
+      reject("InvalidClassicExecution: dual decision");
+    }
+    dual = { profile: MIMIR_CLASSIC_DUAL_PROFILE, effectiveMode: effectiveMode!, nativeQualificationReason: nativeQualificationReason!, appliedBoundKind: appliedBoundKind! };
+  }
+  return { valid: true, converterPresent, snapshotRevision: v.getBigUint64(16, true), publicationSlot, primary, converter, ...(dual ? { dual } : {}) };
 }
 
 export function encodeMimirClassicPublicationProof(p: MimirClassicPublicationProofV1): Uint8Array {
   const out = new Uint8Array(C.proofLength); const v = dv(out);
   if (!p.valid || p.converterPresent !== (p.converter !== null) || !u64ok(p.snapshotRevision) || !u64ok(p.publicationSlot)) reject("InvalidClassicExecution: proof");
-  out.set(utf8(C.proofMagic)); v.setUint16(8, 1, true); v.setUint16(10, C.proofLength, true); v.setUint32(12, 1 | (p.converterPresent ? 2 : 0), true);
+  out.set(utf8(C.proofMagic)); v.setUint16(8, p.dual ? 2 : 1, true); v.setUint16(10, C.proofLength, true); v.setUint32(12, 1 | (p.converterPresent ? 2 : 0), true);
   v.setBigUint64(16, p.snapshotRevision, true); v.setBigUint64(24, p.publicationSlot, true); out.set(encodeEvidence(p.primary), 32);
   if (p.converter) {
     out.set(encodeEvidence(p.converter.evidence), 112); v.setBigUint64(192, p.converter.snapshotRevision, true);
     v.setBigUint64(200, p.converter.snapshotSlot, true); v.setBigUint64(208, p.converter.validUntilSlot, true); out.set(feedId32(p.converter.feedId, "converter feed id"), 216);
   }
+  if (p.dual) out.set([1, DUAL_MODES.indexOf(p.dual.effectiveMode), DUAL_REASONS.indexOf(p.dual.nativeQualificationReason), DUAL_BOUNDS.indexOf(p.dual.appliedBoundKind)], 248);
   decodeMimirClassicPublicationProof(out);
   return out;
 }
@@ -381,6 +406,7 @@ export function decodeMimirClassicExecution(data: Uint8Array) {
   }
   const proof = decodeMimirClassicPublicationProof(data.subarray(C.proofOffset, C.proofOffset + C.proofLength));
   if (proof && proof.converterPresent !== (s > 0)) reject("InvalidClassicExecution: proof converter flag");
+  if (proof && (proof.dual !== undefined) !== (descriptors[0]!.temporalKind === 6)) reject("InvalidClassicExecution: proof version for profile");
   if (proof?.converter && proof.converter.evidence.configuredSourceCount !== s) reject("InvalidClassicExecution: converter evidence");
   // A primary without a quiet/sampled (mode 3/4) row is native-bounded evidence: bit3 only, never quiet/sampled.
   if (proof && (proof.primary.quiet || proof.primary.sampled) && !descriptors.slice(0, n).some((d) => d.mode === 3 || d.mode === 4)) {
@@ -407,6 +433,20 @@ export function decodeMimirClassicExecution(data: Uint8Array) {
       sources: Array.from({ length: s }, (_, j) => row(n + j)) } };
 }
 export type MimirClassicExecution = ReturnType<typeof decodeMimirClassicExecution>;
+
+/**
+ * Typed DUAL readout of a decoded (authenticated) classic execution: `null` for a non-DUAL feed. `UNAVAILABLE` = no valid publication
+ * (unpublished or Degraded, proof zeroed). Mode, bound and floor come from the same proof/mirror; trading policy stays with the consumer.
+ */
+export function mimirClassicDualPublication(state: MimirClassicExecution) {
+  if (state.primary[0]?.descriptor.temporalKind !== 6) return null;
+  const p = state.proof; const m = dv(state.mirror);
+  return Object.freeze({ profile: MIMIR_CLASSIC_DUAL_PROFILE, effectiveMode: p?.dual?.effectiveMode ?? "UNAVAILABLE" as const,
+    nativeQualificationReason: p?.dual?.nativeQualificationReason ?? null, appliedBoundKind: p?.dual?.appliedBoundKind ?? "NONE" as const,
+    floorNative: p ? p.primary.nativeFloor : 0n, modelHash: p ? Uint8Array.from(state.mirror.subarray(472, 504)) : null,
+    snapshotRevision: p?.snapshotRevision ?? 0n, publicationSlot: p?.publicationSlot ?? 0n, validUntilSlot: p ? m.getBigUint64(SNAP.validUntil, true) : 0n });
+}
+export type MimirClassicDualPublication = NonNullable<ReturnType<typeof mimirClassicDualPublication>>;
 
 /** Execution bytes with every tag-89-writable region zeroed: the sealed image. */
 export function mimirClassicExecutionImmutableBytes(data: Uint8Array): Uint8Array {

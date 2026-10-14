@@ -662,6 +662,7 @@ export function classicRowExternals(descriptors: readonly MimirFusedDescriptor[]
         sourceProgramData: METEORA_DAMM_V2_PROGRAMDATA } : undefined;
     const marker = d.adapterType === 0 && d.mode === 3 ? mimirExecutableGenerationPins(loaded.generationCluster).orca : null;
     return [...mimirFusedRowExternals({ adapterType: d.adapterType, adapterAccounts: marker ? [...accounts.slice(0, 7), marker[0], marker[1]]
+      : d.temporalKind === 6 ? [...accounts.slice(0, 5), ...loaded.cpmmPins]
       : !temporal && d.temporalKind === 0 ? accounts.slice(0, d.externalWidth) : accounts,
       ...(temporal ? { temporal } : {}), cluster: loaded.generationCluster }).externals];
   });
@@ -841,7 +842,8 @@ export async function verifyMimirBetaClassicQuietPrime(dependencies: MimirBetaLi
 
 /** Explicit mode-3 arms: CPMM quiet-v2 `2/0/3/1/7`, Orca marker-quiet `0/0/3/0/9`, DAMM OnlyB-v1 `7/0/3/2/5`, DAMM reserve-v3 `7/0/3/3/5`. */
 export type MimirClassicIntervalRecipe = "cpmm-quiet-interval-v2" | "orca-marker-quiet" | "damm-onlyb-interval-v1" | "damm-reserve-interval-v3";
-export type MimirClassicRowRecipe = "spot" | "native-bounded" | MimirClassicIntervalRecipe;
+/** `"dual-native-point"`: CPMM-v0 `DUAL_NATIVE_POINT_V1` (N = Q = 1 classic primary): native when qualified, else current point. */
+export type MimirClassicRowRecipe = "spot" | "native-bounded" | "dual-native-point" | MimirClassicIntervalRecipe;
 export type MimirClassicCpmmRecipe = MimirClassicRowRecipe;
 
 const INTERVAL_FAMILY: Readonly<Record<MimirClassicIntervalRecipe, number>> = {

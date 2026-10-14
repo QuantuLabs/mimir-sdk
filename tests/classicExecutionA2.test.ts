@@ -138,7 +138,8 @@ const badProof = (mutate: (p: Uint8Array, v: DataView) => void, re: RegExp, src 
   const p = Uint8Array.from(src); mutate(p, new DataView(p.buffer)); throws(() => decodeMimirClassicPublicationProof(p), re);
 };
 badProof((p) => { p[0] = 0; }, /proof header/);
-badProof((_, v) => v.setUint16(8, 2, true), /proof header/);
+badProof((_, v) => v.setUint16(8, 3, true), /proof header/);
+badProof((_, v) => v.setUint16(8, 2, true), /dual decision/);
 badProof((_, v) => v.setUint32(12, 2, true), /proof header/);
 badProof((_, v) => v.setUint32(12, 7, true), /proof header/);
 badProof((p) => { p[250] = 1; }, /proof header/);

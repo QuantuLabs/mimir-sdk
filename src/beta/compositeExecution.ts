@@ -34,7 +34,9 @@ const SOURCE_CONFIG_REVISION = 360;
 const U64_MAX = (1n << 64n) - 1n;
 
 /** Temporal kind -> canonical module length (§4.3). */
-export const MIMIR_FUSED_TEMPORAL_MODULE_LENGTH = Object.freeze({ 0: 0, 1: 192, 2: 256, 3: 320, 4: 1_280, 5: 1_280 } as const);
+export const MIMIR_FUSED_TEMPORAL_MODULE_LENGTH = Object.freeze({ 0: 0, 1: 192, 2: 256, 3: 320, 4: 1_280, 5: 1_280, 6: 0 } as const);
+/** Temporal kind 6: `DUAL_NATIVE_POINT_V1` profile marker on a CPMM-v0 classic primary row (native first, current point fallback; no module). */
+export const MIMIR_TEMPORAL_CPMM_DUAL_V1 = 6;
 export type MimirFusedTemporalKind = keyof typeof MIMIR_FUSED_TEMPORAL_MODULE_LENGTH;
 /** 0 routeable spot, 1 visible spot, 2 native bounded, 3 quiet/interval, 4 sampled interval, 5 current point, 6 CPMM component spot projection. */
 export type MimirFusedRecipeMode = 0 | 1 | 2 | 3 | 4 | 5 | 6;
@@ -70,11 +72,11 @@ export interface MimirAdmittedRecipe {
   readonly mode: MimirFusedRecipeMode; readonly temporalKind: MimirFusedTemporalKind; readonly externalWidth: number;
   readonly requiresInstructionsSysvar: boolean; readonly bindingVariant: 0 | 1; readonly bindingWidth: number; readonly tag77Roles: number;
 }
-type Conv = "any" | "only" | "never" | "point";
+type Conv = "any" | "only" | "never" | "point" | "classic";
 // [adapterType, versions, mode, E, temporal kinds, converter rule, binding variant, legacy K, static K, source-shape roles] = frozen admitted_recipe arms.
 const RECIPES: readonly (readonly [number, readonly number[], MimirFusedRecipeMode, number, readonly MimirFusedTemporalKind[], Conv, 0 | 1, number, number, number])[] = [
   [2, [0], 6, 4, [0], "never", 0, 4, 4, 4], [2, [0], 0, 4, [0], "only", 0, 4, 4, 4], [2, [0], 2, 5, [0], "only", 0, 4, 4, 5],
-  [2, [0], 3, 7, [1], "only", 0, 4, 4, 5],
+  [2, [0], 3, 7, [1], "only", 0, 4, 4, 5], [2, [0], 2, 7, [6], "classic", 0, 4, 4, 7],
   [1, [0], 0, 7, [0], "any", 1, 7, 4, 7], [1, [0], 2, 8, [0], "any", 1, 7, 4, 8], [1, [1], 0, 8, [0], "any", 1, 8, 5, 8], [1, [1], 2, 9, [0], "any", 1, 8, 5, 9],
   [0, [0], 0, 7, [0], "any", 1, 7, 4, 7], [0, [0], 3, 9, [0], "any", 1, 7, 4, 7],
   [3, [0], 1, 4, [0], "any", 0, 4, 3, 4], [3, [0], 0, 6, [0], "any", 1, 6, 3, 6], [3, [0], 2, 7, [0], "any", 0, 4, 3, 7], [3, [0], 2, 9, [0], "any", 1, 6, 3, 9],
@@ -85,7 +87,7 @@ const RECIPES: readonly (readonly [number, readonly number[], MimirFusedRecipeMo
 ];
 
 const convOk = (conv: Conv, converterRow: boolean, pointOk = !converterRow) =>
-  conv === "any" || (conv === "point" ? pointOk : (conv === "only") === converterRow);
+  conv === "any" || (conv === "classic" ? converterRow && pointOk : conv === "point" ? pointOk : (conv === "only") === converterRow);
 
 /** Binding variant of a sealed descriptor's frozen recipe arm (role does not change the variant). */
 export function mimirFusedRecipeBindingVariant(d: Pick<MimirFusedRecipe, "adapterType" | "adapterVersion" | "mode" | "externalWidth" | "temporalKind">): 0 | 1 {
@@ -102,7 +104,7 @@ export function mimirAdmittedRecipe(a: Readonly<{ adapterType: number; adapterVe
     e === a.externalWidth && (kinds as readonly number[]).includes(a.temporalKind) && convOk(conv, a.converterRow, a.pointOk));
   if (!row) return reject(`UnsupportedCompositeExecutionRecipe: adapter ${a.adapterType} v${a.adapterVersion} mode ${a.mode} E=${a.externalWidth}`);
   const [, , mode, e, , , bindingVariant, legacy, fixed, tag77Roles] = row;
-  return { mode, temporalKind: a.temporalKind as MimirFusedTemporalKind, externalWidth: e, requiresInstructionsSysvar: mode === 4 || mode === 5,
+  return { mode, temporalKind: a.temporalKind as MimirFusedTemporalKind, externalWidth: e, requiresInstructionsSysvar: mode === 4 || mode === 5 || a.temporalKind === 6,
     bindingVariant, bindingWidth: a.accountsBindingVersion === 1 ? fixed : legacy, tag77Roles };
 }
 
@@ -124,9 +126,10 @@ export function mimirExpectedDescriptor(recipe: MimirAdmittedRecipe, source: Rea
 export function deriveMimirFusedRecipe(args: Readonly<{
   role: "component" | "converter"; adapterType: number; adapterVersion: number; externalWidth: number;
   temporalModuleVersion?: number; currentPoint?: boolean; minSlotGap: number; accountsBindingVersion: number; pointOk?: boolean;
+  /** CPMM-v0 `DUAL_NATIVE_POINT_V1` (classic primary only). */ dual?: boolean;
 }>): MimirFusedRecipe {
   const { adapterType: t, temporalModuleVersion: tm } = args;
-  const kind = tm === undefined ? 0 : tm === 2 && t === 2 ? 1 : t === 7 && (tm === 1 || tm === 3) ? (tm === 1 ? 2 : 3)
+  const kind = args.dual ? (t === 2 && tm === undefined ? 6 : -1) : tm === undefined ? 0 : tm === 2 && t === 2 ? 1 : t === 7 && (tm === 1 || tm === 3) ? (tm === 1 ? 2 : 3)
     : tm === 4 && (t === 4 || t === 6) ? (args.currentPoint ? 5 : 4) : -1;
   const converterRow = args.role === "converter";
   const modes = RECIPES.filter(([rt, vs, , e, kinds, conv]) => rt === t && vs.includes(args.adapterVersion) && e === args.externalWidth &&

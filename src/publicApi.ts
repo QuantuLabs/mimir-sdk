@@ -36,9 +36,9 @@ export type { Token2022ClmmAccount, Token2022MintClass, MimirVaultClass } from "
 export { classifyToken2022Mint, classifyToken2022Vault, classifyClassicVault, token2022EconomicPriceTyped } from "./token2022Clmm.js";
 export {
   MIMIR_COND, MIMIR_POWER, MIMIR_V1_COND_MASK, MIMIR_NO_PRICE_CLASS, MIMIR_V1_POWERS_MASK, MIMIR_PRICE_STATE,
-  readMimirRingStamp, validateDegradedSnapshot, MimirSourceConditionedError,
+  readMimirRingStamp, validateDegradedSnapshot, MimirSourceConditionedError, mimirSnapshotPricingMode,
 } from "./liveness.js";
-export type { MimirRingStamp, MimirSnapshotLiveness, MimirLastUsable, MimirDegradedSnapshot } from "./liveness.js";
+export type { MimirRingStamp, MimirSnapshotLiveness, MimirLastUsable, MimirDegradedSnapshot, MimirSnapshotPricingMode } from "./liveness.js";
 
 export * from "./frontier.js";
 export type { MimirMixedBoundedProofV1, MimirMixedToken2022BindingV1, MimirMixedNativeOpeningMode } from "./types.js";

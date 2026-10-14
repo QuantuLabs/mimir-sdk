@@ -67,7 +67,7 @@ import {
 } from "./identity8004.js";
 import { decodeMimirClassicConfig, decodeMimirCompositeConfig, decodeMimirTickerClaim } from "./codecs.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./liveAbi.js";
-import { MIMIR_NATIVE_CLOCK_ADDRESS } from "../internal/nativeMonoRefreshCore.js";
+import { MIMIR_NATIVE_CLOCK_ADDRESS, mimirExecutableGenerationPins } from "../internal/nativeMonoRefreshCore.js";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
 import { conservativeMintOracleSourceConfigFloor } from "../math.js";
 import {
@@ -1454,12 +1454,15 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     betaError("VARIANT_TAKEN", "feed variant is already activated", feedId);
   }
   if (args.recipes !== undefined && (!Array.isArray(args.recipes) || args.recipes.length !== args.pools.length ||
-      args.recipes.some((r, i) => r !== null && r !== "spot" && !isMimirClassicIntervalRecipe(r) && (r !== "native-bounded" ||
-        !mimirClassicNativeAdmitted(args.pools[i]!.creation.adapterType))))) {
-    betaError("INVALID_ARGUMENT", "classic recipes must be spot, native-bounded (CLMM, CPMM, DLMM) or a mode-3 arm, one per pool");
+      args.recipes.some((r, i) => r !== null && r !== "spot" && !isMimirClassicIntervalRecipe(r) &&
+        (r === "dual-native-point" ? !mimirClassicDualAdmitted(args.pools, i) : r !== "native-bounded" || !mimirClassicNativeAdmitted(args.pools[i]!.creation.adapterType))))) {
+    betaError("INVALID_ARGUMENT", "classic recipes must be spot, native-bounded (CLMM, CPMM, DLMM), dual-native-point (one CPMM v0 pool) or a mode-3 arm, one per pool");
   }
+  const dualDefault = mimirClassicDualAdmitted(args.pools, 0) && mimirClassicDualCapable(dependencies);
   const recipes = assemblyMode === false
-    ? args.pools.map((pool, i) => args.recipes?.[i] ?? (pool.creation.adapterType === 2 ? "native-bounded" as const : null)) : args.recipes;
+    ? args.pools.map((pool, i) => args.recipes?.[i] ?? (pool.creation.adapterType === 2 ? dualDefault ? "dual-native-point" as const : "native-bounded" as const : null))
+    : args.recipes;
+  const duals = selectedPools.map((_, i) => recipes?.[i] === "dual-native-point");
   const cluster = generationCluster(dependencies.deployment.cluster);
   const intervals = selectedPools.map((pool, i) => {
     const r = recipes?.[i];
@@ -1467,7 +1470,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     mimirClassicIntervalRow({ adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion, adapterAccounts: [], recipe: r, cluster, pool: pool.pool });
     return r;
   });
-  const nativeTails = await Promise.all(selectedPools.map((pool, i) => recipes?.[i] === "native-bounded" ? mimirClassicNativeTail(pool) : null));
+  const nativeTails = await Promise.all(selectedPools.map((pool, i) => recipes?.[i] === "native-bounded" || duals[i] ? mimirClassicNativeTail(pool) : null));
   const nativeObservation = (i: number) => selectedPools[i]!.creation.adapterType === 2 ? selectedPools[i]!.creation.observationState! : nativeTails[i]![0]!;
   const [tickerPda] = await deriveMimirBetaTickerPda(dependencies.deployment.mimirProgramId, args.ticker);
   const dynamicCapture = selectedPools.some((pool) => pool.creation.adapterType === 0 || pool.creation.adapterType === 1 || pool.creation.adapterType === 3);
@@ -1607,7 +1610,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       const pool = selectedPools[row]!; const observation = nativeObservation(row);
       const readiness = mimirClassicNativeRowReadiness({ row, pool, poolAccount: context.captureAccounts.get(pool.pool), observation,
         observationAccount: context.captureAccounts.get(observation), nowUnix, cluster: generationCluster(dependencies.deployment.cluster) });
-      if (!readiness.ready) throw new MimirClassicNativeNotReadyError(readiness);
+      if (!readiness.ready && !duals[row]) throw new MimirClassicNativeNotReadyError(readiness);
     }
   }
   const intervalNowUnix = intervals.some(Boolean)
@@ -1627,14 +1630,15 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     return { adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion, currentPoint: point,
       cluster: generationCluster(dependencies.deployment.cluster), ...interval?.temporal ? { temporal: interval.temporal } : {},
       sourceConfig: artifact.sourceConfig, feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0],
-      adapterAccounts: interval ? interval.adapterAccounts : tail ? [...adapterAccounts, ...tail] : artifact.source.adapterType === 2 ? adapterAccounts.slice(0, 4) : adapterAccounts,
+      adapterAccounts: interval ? interval.adapterAccounts : duals[index] ? [...adapterAccounts.slice(0, 5), ...mimirExecutableGenerationPins(cluster).cpmm.slice(0, 2) as Address[]]
+        : tail ? [...adapterAccounts, ...tail] : artifact.source.adapterType === 2 ? adapterAccounts.slice(0, 4) : adapterAccounts,
       witness: { feedId: addressBytes(feedId), sourceIndex: artifact.source.sourceIndex, ringVersion: 1, minSlotGap: point ? 0 : 1,
         expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: planHash,
         sourceSetSiblings: artifact.sourceRootProof, accountsSiblings: artifact.accountRootProof } };
   }));
   const converterSources = await classicConverterSources(dependencies, args, assemblyMode !== false, context.slot);
   const classic = assemblyMode !== false ? null : await (async () => {
-    const rows = rowSources.map((source) => mimirClassicRow({ ...source, role: "primary" }));
+    const rows = rowSources.map((source, i) => mimirClassicRow({ ...source, role: "primary", dual: duals[i] }));
     const converterRows = converterSources.map((source) => mimirClassicRow({ ...source, role: "converter" }));
     assertMimirClassicConverterAdmitted(converterRows.map(({ recipe }) => recipe));
     const layout = mimirClassicExecutionLayout(rows.map(({ recipe }) => recipe), converterRows.map(({ recipe }) => recipe));
@@ -1772,7 +1776,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       proposalSnapshot: snapshot, feedId, feed: pdas.feed[0], proposal, planHash, configByteHash: await sha256(initBytes), steps: draftSteps,
       ...(variant !== 0 ? { variant } : {}), ...(args.solConversionSourceConfig ? { solConversionSourceConfig: args.solConversionSourceConfig } : {}),
       ...(nativeTails.some(Boolean) || intervals.some(Boolean)
-        ? { recipes: nativeTails.map((tail, i) => intervals[i] ?? (tail ? "native-bounded" : "spot")) } : {}) };
+        ? { recipes: nativeTails.map((tail, i) => intervals[i] ?? (duals[i] ? "dual-native-point" : tail ? "native-bounded" : "spot")) } : {}) };
     return { draftSteps, draft: await createDraftHash(draftPayload) };
   };
   if (assemblyMode === false && pointMode) {
@@ -2125,6 +2129,17 @@ export async function inspectMimirBetaConverterEligibility(dependencies: Creatio
   return converterEligibility(dependencies, loaded, sourceConfig, read.slot);
 }
 
+/** `DUAL_NATIVE_POINT_V1` shape: exactly one CPMM v0 pool (N = Q = 1 classic primary). */
+function mimirClassicDualAdmitted(pools: readonly MimirBetaEligiblePool[], row: number): boolean {
+  return pools.length === 1 && row === 0 && pools[0]!.creation.adapterType === 2 && pools[0]!.creation.adapterVersion === 0;
+}
+
+/** The DUAL default needs a program that admits it: localnet, or a verified capability listing the cluster-enabled DUAL arm. */
+function mimirClassicDualCapable(dependencies: CreationDependencies): boolean {
+  return dependencies.deployment.cluster === "localnet" || (dependencies.abi1Capability?.manifest.recipes.some((x) => x.clusterEnabled &&
+    x.adapterType === 2 && x.adapterVersion === 0 && x.mode === 2 && x.temporalKind === 6 && x.externalWidth === 7) ?? false);
+}
+
 export interface MimirBetaClassicNativeRowStatus {
   readonly row: number;
   readonly pool: Address;
@@ -2133,6 +2148,8 @@ export interface MimirBetaClassicNativeRowStatus {
   readonly state: MimirClassicNativeRebuildState;
   /** DLMM only: estimated seconds of uninterrupted activity until the native window qualifies; null without an estimate. */
   readonly aboutSecs: bigint | null;
+  /** `DUAL_NATIVE_POINT_V1` row: while not ready it publishes the current point instead of refusing. */
+  readonly dual: boolean;
 }
 
 /** Native-history state of every native-bounded primary row of an existing classic feed, at finalized chain Clock time; `[]` without an execution. */
@@ -2160,7 +2177,7 @@ export async function inspectMimirBetaClassicNativeReadiness(dependencies: Creat
     if (d.mode !== 2 || !pool || !observation) return [];
     const readiness = mimirClassicNativeRowReadiness({ row, pool, poolAccount: rows.get(pool.pool), observation,
       observationAccount: rows.get(observation), nowUnix, cluster });
-    return [{ row, pool: pool.pool, family: pool.family, readiness, ...mimirClassicNativeRebuild(d.adapterType, readiness) }];
+    return [{ row, pool: pool.pool, family: pool.family, readiness, ...mimirClassicNativeRebuild(d.adapterType, readiness), dual: d.temporalKind === 6 }];
   }) };
 }
 

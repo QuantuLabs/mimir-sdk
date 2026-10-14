@@ -175,3 +175,18 @@ export function predictMimirDegradedSnapshot(pre: Uint8Array, args: {
   validateDegradedSnapshot(out);
   return out;
 }
+
+export type MimirSnapshotPricingMode = "current-point" | "standard";
+
+/**
+ * What a Fresh public snapshot prices with right now: classic `snapshotSource == 7` or composite (MIMIRCSP) `flags == 1` is the
+ * current pool price (uncertified, zero history), anything else Fresh is the feed's standard recipe. `null` = not Fresh or not a snapshot.
+ * Display only; a trading decision needs the authenticated execution proof.
+ */
+export function mimirSnapshotPricingMode(data: Uint8Array): MimirSnapshotPricingMode | null {
+  if (data.length < 512 || data[104] !== 0) return null;
+  const magic = new TextDecoder().decode(data.subarray(0, 8));
+  if (magic === "MIMIRSNP") return data[107] === 7 ? "current-point" : "standard";
+  if (magic === "MIMIRCSP") return u16(data, 12) === 1 && zero(data, 14, 16) ? "current-point" : "standard";
+  return null;
+}
