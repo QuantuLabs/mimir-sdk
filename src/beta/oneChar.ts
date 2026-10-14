@@ -10,6 +10,7 @@ export const MIMIR_ONE_CHAR_ALLOWANCE_MAGIC = new TextEncoder().encode("MIMIR1CH
 export const MIMIR_ONE_CHAR_ALLOWANCE_FORMAT_V1 = 1;
 export const MIMIR_ONE_CHAR_ALLOWANCE_LEN = 26;
 export const MIMIR_SET_ONE_CHAR_ALLOWANCE_V1_TAG = 86;
+export const MIMIR_TRANSFER_ONE_CHAR_ALLOWANCE_V1_TAG = 92;
 const U64_MAX = (1n << 64n) - 1n;
 
 export interface MimirOneCharAllowance {
@@ -84,6 +85,39 @@ export async function buildMimirSetOneCharAllowanceInstruction(args: {
     { address: args.governance, isSigner: true, isWritable: true },
     { address: args.adminConfig, isSigner: false, isWritable: false },
     { address: allowance, isSigner: false, isWritable: true },
+    { address: MIMIR_BETA_SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false },
+  ] };
+}
+
+export interface MimirTransferOneCharAllowanceArgs {
+  readonly programId: Address;
+  /** Signer; pays the recipient allowance rent when it does not exist yet. */
+  readonly holder: Address;
+  readonly recipient: Address;
+  readonly amount: bigint;
+  /** Current holder allowance revision (compare-and-swap). */
+  readonly expectedRevision: bigint;
+}
+
+export async function buildMimirTransferOneCharAllowanceInstruction(args: MimirTransferOneCharAllowanceArgs): Promise<MimirBetaInstruction> {
+  for (const [label, value] of [["amount", args.amount], ["expectedRevision", args.expectedRevision]] as const) {
+    if (typeof value !== "bigint" || value < 1n || value > U64_MAX) betaError("INVALID_ARGUMENT", `${label} must be a non-zero u64`);
+  }
+  if (args.holder === args.recipient) betaError("INVALID_ARGUMENT", "one-character allowance recipient must differ from the holder");
+  const [[holderAllowance], [recipientAllowance]] = await Promise.all([
+    deriveMimirOneCharAllowancePda(args.programId, args.holder),
+    deriveMimirOneCharAllowancePda(args.programId, args.recipient),
+  ]);
+  const data = new Uint8Array(49);
+  data[0] = MIMIR_TRANSFER_ONE_CHAR_ALLOWANCE_V1_TAG;
+  data.set(addressBytes(args.recipient), 1);
+  const view = new DataView(data.buffer);
+  view.setBigUint64(33, args.amount, true);
+  view.setBigUint64(41, args.expectedRevision, true);
+  return { programAddress: args.programId, data, accounts: [
+    { address: args.holder, isSigner: true, isWritable: true },
+    { address: holderAllowance, isSigner: false, isWritable: true },
+    { address: recipientAllowance, isSigner: false, isWritable: true },
     { address: MIMIR_BETA_SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false },
   ] };
 }

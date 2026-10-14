@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { address, getProgramDerivedAddress, type Address } from "@solana/kit";
 import {
   buildMimirSetOneCharAllowanceInstruction,
+  buildMimirTransferOneCharAllowanceInstruction,
   decodeMimirOneCharAllowance,
   deriveMimirOneCharAllowancePda,
   getMimirOneCharAllowance,
@@ -56,6 +57,24 @@ await assert.rejects(buildMimirSetOneCharAllowanceInstruction({ programId, gover
   expectedRevision: 0n, remaining: 0n }), /INVALID_ARGUMENT/);
 await assert.rejects(buildMimirSetOneCharAllowanceInstruction({ programId, governance, adminConfig, wallet,
   expectedRevision: 1n << 64n, remaining: 1n }), /INVALID_ARGUMENT/);
+
+const transfer = await buildMimirTransferOneCharAllowanceInstruction({ programId, holder: wallet, recipient: governance, amount: 3n, expectedRevision: 2n });
+const [recipientPda] = await deriveMimirOneCharAllowancePda(programId, governance);
+assert.equal(transfer.data.length, 49);
+assert.equal(transfer.data[0], 92);
+assert.deepEqual(transfer.data.subarray(1, 33), addressBytes(governance));
+assert.equal(new DataView(transfer.data.buffer).getBigUint64(33, true), 3n);
+assert.equal(new DataView(transfer.data.buffer).getBigUint64(41, true), 2n);
+assert.deepEqual(transfer.accounts, [
+  { address: wallet, isSigner: true, isWritable: true },
+  { address: pda, isSigner: false, isWritable: true },
+  { address: recipientPda, isSigner: false, isWritable: true },
+  { address: MIMIR_BETA_SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false },
+]);
+for (const bad of [{ amount: 0n }, { expectedRevision: 0n }, { amount: 1n << 64n }, { recipient: wallet }]) {
+  await assert.rejects(buildMimirTransferOneCharAllowanceInstruction({ programId, holder: wallet, recipient: governance, amount: 1n,
+    expectedRevision: 1n, ...bad }), /INVALID_ARGUMENT/);
+}
 
 function rpcWith(account: { owner: Address; data: Uint8Array; executable?: boolean } | null) {
   const value = account ? { owner: account.owner, executable: account.executable ?? false, lamports: 1n, rentEpoch: 0n, space: BigInt(account.data.length),
