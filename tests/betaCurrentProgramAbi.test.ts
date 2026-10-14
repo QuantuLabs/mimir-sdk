@@ -24,10 +24,10 @@ import {
 } from "../src/beta/index.js";
 import { SourceDirection } from "../src/sourceDirection.js";
 import { makeBetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
-import { buildMimirBetaIdentityCompositeInstruction, deriveMimirBetaPda } from "../src/beta/abi.js";
+import { buildMimirBetaIdentityCompositeInstruction, deriveMimirBetaPda, encodeMimirBetaTicker } from "../src/beta/abi.js";
 import { deriveMimirClassicRecipe } from "../src/beta/classicExecution.js";
 import { SOURCE_TEMPORAL_MODULE_V1 } from "../src/codec.js";
-import { RING_OFFSETS } from "../src/constants.js";
+import { COMPOSITE_CONFIG_OFFSETS, RING_OFFSETS } from "../src/constants.js";
 import { buildTestSourceObservationRingHeader } from "../src/fixtures.js";
 
 const addressDecoder = getAddressDecoder();
@@ -209,6 +209,18 @@ assert.deepEqual(composite.subarray(1), config);
   assert.deepEqual(encodeMimirBetaIdentityCompositeData(converted, [0, 0, 0]), encodeMimirBetaIdentityCompositeData(converted));
   assert.throws(() => encodeMimirBetaIdentityCompositeData(converted, [0, 4242]), (error) => error instanceof MimirBetaError && error.code === "PROGRAM_ABI_MISMATCH");
   assert.throws(() => encodeMimirBetaIdentityCompositeData(config, [0, 4242, 4242]), (error) => error instanceof MimirBetaError && error.code === "PROGRAM_ABI_MISMATCH");
+}
+// Tag-81 layout vector: the fused identity envelope reads these canonical CFC offsets after the opcode byte.
+assert.deepEqual([COMPOSITE_CONFIG_OFFSETS.componentCount, COMPOSITE_CONFIG_OFFSETS.bump,
+  COMPOSITE_CONFIG_OFFSETS.solConversionSourceConfig, COMPOSITE_CONFIG_OFFSETS.components], [119, 184, 197, 229]);
+{
+  const twelve = config.slice(); twelve.set(encodeMimirBetaTicker("ABCDEFGHIJKL"), 185);
+  const data = encodeMimirBetaIdentityCompositeData(twelve);
+  assert.equal(data[1 + COMPOSITE_CONFIG_OFFSETS.componentCount], 2);
+  assert.equal(new TextDecoder().decode(data.subarray(186, 198)), "ABCDEFGHIJKL");
+  assert.ok(data.subarray(198, 230).every((byte) => byte === 0));
+  twelve.fill(9, 197, 229);
+  assert.ok(encodeMimirBetaIdentityCompositeData(twelve).subarray(198, 230).every((byte) => byte === 9));
 }
 const oneComponentConfig = config.slice();
 oneComponentConfig[119] = 1;

@@ -3235,8 +3235,9 @@ console.log("beta creation-stage tests passed");
   const token = new Uint8Array(165); token.set(addressBytes(addr(42)), 0); token.set(addressBytes(creator), 32); putU64(token, 64, 8n); token[108] = 1;
   const supply = new Uint8Array(82); putU64(supply, 36, 998n); supply[44] = 6; supply[45] = 1;
   const collection = Uint8Array.from(coreCollectionData(addr(11))); collection[41] = 2; collection[45] = 2;
+  for (const ticker of [common.ticker, "MIMIRS", "MIMIRSE", "MIMIRSEV", "MIMIRSEVENAB"]) {
   const prepared = await creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, compositeCreateClassicPool: liveCapacityPool,
-    successfulCompositeActivation: true, stagedExecution: true, simulationAccountOverrides: new Map([
+    ticker, successfulCompositeActivation: true, stagedExecution: true, simulationAccountOverrides: new Map([
       [addr(50), { owner: MIMIR_BETA_MPL_CORE_PROGRAM_ID, executable: false, lamports: 1n, data: Uint8Array.from(coreAssetData(creator, addr(12))) }],
       [addr(4), { owner: addr(14), executable: false, lamports: 10n, data: token }], [addr(42), { owner: addr(14), executable: false, lamports: 10n, data: supply }],
       [addr(12), { owner: MIMIR_BETA_MPL_CORE_PROGRAM_ID, executable: false, lamports: 10n, data: collection }]]) });
@@ -3246,6 +3247,7 @@ console.log("beta creation-stage tests passed");
   const burns = prepared.next!.step.expectedWrites.flatMap(({ proof }) => proof.kind === "spl-token-burn-checked" ? [proof.outerInstructionIndex] : []);
   assert.deepEqual([prepared.next!.step.stepId, prepared.fusedComposite!.staged, activations, burns], ["composite:activate", true, [4, 8], [4, 8]]);
   await authenticateMimirBetaReviewedStep(await signedStageReceipt(prepared.next!));
+  }
 }
 
 {

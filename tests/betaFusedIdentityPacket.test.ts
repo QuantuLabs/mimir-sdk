@@ -9,6 +9,7 @@ import {
   buildMimirBetaSourceAppendInstruction,
   encodeMimirBetaCompositeV1Config,
   encodeMimirBetaIdentityCompositeData,
+  encodeMimirBetaTicker,
 } from "../src/beta/abi.js";
 import { addressBytes, base64, bytesAddress, hex, sha256 } from "../src/beta/bytes.js";
 import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID } from "../src/beta/capture.js";
@@ -43,10 +44,10 @@ const exactBoundaryUri = `https://example.com/${"a".repeat(34)}`;
 assert.equal(new TextEncoder().encode(exactBoundaryUri).length, MIMIR_BETA_AGENT_URI_MAX_UTF8_BYTES);
 const code = (expected: string) => (error: unknown) => (error as { code?: string }).code === expected;
 
-function rawCompositeConfig(componentCount: number): Uint8Array {
+function rawCompositeConfig(componentCount: number, ticker = "ABC"): Uint8Array {
   const config = new Uint8Array(661); const view = new DataView(config.buffer);
   view.setUint16(8, 1, true); view.setUint16(10, 661, true); view.setUint32(12, 1, true);
-  config[119] = componentCount; config.set([3, 65, 66, 67, 0, 0, 0], 185);
+  config[119] = componentCount; config.set(encodeMimirBetaTicker(ticker), 185);
   for (let index = 0; index < componentCount; index += 1) {
     const offset = 229 + index * 80;
     config.fill(index + 1, offset, offset + 32); config.fill(index + 11, offset + 32, offset + 64);
@@ -74,7 +75,7 @@ function assertDecodedSemantics(transaction: Awaited<ReturnType<typeof compileMi
   assert.deepEqual(message.staticAccounts.slice(0, 2), [authority, asset]);
 }
 
-async function compileFused(kind: "classic" | "composite", count: 1 | 2 | 3 | 4 | 5, withSolConversion: boolean) {
+async function compileFused(kind: "classic" | "composite", count: 1 | 2 | 3 | 4 | 5, withSolConversion: boolean, ticker = "ABC") {
   const [register, pointer] = await Promise.all([
     identity.buildRegister({ asset, authority, agentUri: exactBoundaryUri }), identity.buildSetCollectionPointer({ asset, authority }),
   ]);
@@ -91,7 +92,7 @@ async function compileFused(kind: "classic" | "composite", count: 1 | 2 | 3 | 4 
     terminal = buildMimirBetaIdentityActivationInstruction({ programId: mimirProgramId, accounts,
       sourceBundleAccountCount: sources.length, ticker: "ABC" });
   } else {
-    const config = rawCompositeConfig(count);
+    const config = rawCompositeConfig(count, ticker);
     const componentSources = Array.from({ length: count }, (_, index) =>
       bytesAddress(config.subarray(256 + index * 80, 288 + index * 80)));
     const conversionSource = withSolConversion ? fresh() : undefined;
@@ -183,12 +184,16 @@ const packaged = async (message: Uint8Array, signedOver = message) => {
   return { signed: Uint8Array.from([...message, ...signatures[0]!, ...signatures[1]!]),
     supplied: [{ address: authority, signature: signatures[0]! }, { address: asset, signature: signatures[1]! }] };
 };
-for (const kind of ["classic", "composite"] as const) {
-  const base = await compileFused(kind, 1, false);
-  const fusedLayout = mimirCompositeExecutionLayout([deriveMimirFusedRecipe({ role: "component", adapterType: 2, adapterVersion: 0, externalWidth: 4,
+// Composite tag-81 identity position across ticker lengths, converter presence and fused venues (Orca E7, DLMM E6).
+const signedCases = [{ kind: "classic" as const, ticker: "ABC", conversion: false, adapterType: 2, externalWidth: 4 },
+  ...["ABC", "ABCDEF", "ABCDEFG", "ABCDEFGH", "ABCDEFGHIJKL"].flatMap((ticker) => [false, true].flatMap((conversion) =>
+    [[2, 4], [0, 7], [3, 6]].map(([adapterType, externalWidth]) => ({ kind: "composite" as const, ticker, conversion, adapterType: adapterType!, externalWidth: externalWidth! }))))];
+for (const { kind, ticker, conversion, adapterType, externalWidth } of signedCases) {
+  const base = await compileFused(kind, 1, conversion, ticker);
+  const fusedLayout = mimirCompositeExecutionLayout([deriveMimirFusedRecipe({ role: "component", adapterType, adapterVersion: 0, externalWidth,
     minSlotGap: 1, accountsBindingVersion: 1 })], []);
   const execution = fresh(); const csp = fresh(); const cfc = fresh(); const fusedFeed = new Uint8Array(32).fill(3);
-  const externals = [fresh(), fresh(), fresh(), fresh()];
+  const externals = Array.from({ length: externalWidth }, fresh);
   const fusedTail = kind === "classic" ? [] : [...buildMimirInitFusedCompositeClosure({ programId: mimirProgramId, payer: authority, execution, collateralLock: fresh(),
     compositeConfig: cfc, registry: fresh(), compositeFeedId: fusedFeed, layout: fusedLayout, witnesses: [{ feedId: new Uint8Array(32).fill(4), sourceIndex: 0,
       ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32),
@@ -215,8 +220,19 @@ for (const kind of ["classic", "composite"] as const) {
         accounts: instruction.accounts, dataBase64: base64(instruction.data) })) } } as unknown as MimirBetaPreparedStep;
   const { signed, supplied } = await packaged(transaction.serializedMessage);
   const signatures = supplied.map(({ signature }) => signature);
-  await assert.doesNotReject(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: signed, signatures: supplied }));
+  await assert.doesNotReject(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: signed, signatures: supplied }),
+    `${kind} ${ticker} conversion=${conversion} adapter=${adapterType}`);
   await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: signed, signatures: supplied.slice(1) }));
+  if (kind === "composite") {
+    const flipped = preparedStep.review.instructions.map((instruction, index) => {
+      if (index !== 3) return instruction;
+      const data = Uint8Array.from(Buffer.from(instruction.dataBase64, "base64")); data.fill(conversion ? 0 : 1, 198, 230);
+      return { ...instruction, dataBase64: base64(data) };
+    });
+    await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep: { ...preparedStep,
+      review: { ...preparedStep.review, instructions: flipped } } as MimirBetaPreparedStep, signedTransaction: signed, signatures: supplied }),
+    /envelope invalid/, `${ticker} converter flag moves the identity signer`);
+  }
   const feeOnly = await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: blockhash, lastValidBlockHeight: 100n,
     instructions: transaction.instructions, priorityFeeLamports: 280_000n });
   assert.notDeepEqual(feeOnly.serializedMessage, transaction.serializedMessage);

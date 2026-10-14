@@ -11,6 +11,7 @@ import { assertMimirBetaReviewedMessageV1, isMimirBetaFeeOnlyWalletRewriteV1, va
 import type { MimirBetaCluster } from "./deployment.js";
 import type { MimirBetaEligiblePool } from "./discovery.js";
 import { betaError } from "./errors.js";
+import { freshNumberRecord } from "../internal/canonicalAuthority.js";
 import { isMimirFusedSampleOnlyData } from "./compositeExecution.js";
 import { isSealedMimirBetaExpiredObservation } from "../internal/expiredObservationSeal.js";
 import { validateMimirBetaDisplayName } from "./identity8004.js";
@@ -20,6 +21,8 @@ import type {
   MimirBetaInstructionAccount,
   MimirBetaWriteEvidence,
 } from "./types.js";
+
+const COMPOSITE_CONFIG_OFFSETS = freshNumberRecord("COMPOSITE_CONFIG_OFFSETS");
 
 export type MimirBetaSourceOrdinal = 0 | 1 | 2 | 3 | 4;
 export type MimirBetaStageId = "mimir-create";
@@ -376,7 +379,9 @@ function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: Mimir
       const instruction = review.instructions[outerIndex]!;
       const data = fromBase64(instruction.dataBase64);
       const identityIndex = data[0] === 81
-        ? 15 + data[120]! + Number(data.subarray(193, 225).some((byte) => byte !== 0))
+        ? 15 + data[1 + COMPOSITE_CONFIG_OFFSETS.componentCount]! + Number(data.subarray(
+          1 + COMPOSITE_CONFIG_OFFSETS.solConversionSourceConfig,
+          1 + COMPOSITE_CONFIG_OFFSETS.components).some((byte) => byte !== 0))
         : -1;
       const identity = data[0] === 81 ? instruction.accounts[identityIndex] : instruction.accounts.at(-1);
       return identity?.address === assets[index] && identity.isSigner;
