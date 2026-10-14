@@ -923,12 +923,12 @@ export async function mimirClassicNativeTail(pool: MimirBetaEligiblePool): Promi
 
 /** Native-history readiness of one native-bounded row from its pool, native observation and chain `nowUnix` (program-parity preflight). */
 export function mimirClassicNativeRowReadiness(a: Readonly<{ row: number; pool: MimirBetaEligiblePool; poolAccount: MimirBetaAccount | null | undefined;
-  observation: Address; observationAccount: MimirBetaAccount | null | undefined; nowUnix: bigint; cluster: MimirGenerationCluster }>): MimirClassicNativeReadiness {
+  observation: Address; observationAccount: MimirBetaAccount | null | undefined; nowUnix: bigint; cluster: MimirGenerationCluster; dual?: boolean }>): MimirClassicNativeReadiness {
   const { pool, nowUnix } = a; const base = { row: a.row, observation: a.observation };
   if (pool.creation.adapterType === 2) {
     const account = exactProgramAccount(a.observationAccount, pool.programId, 4_075, "CPMM observation");
     if (!bytesEqual(account.data.subarray(11, 43), addressBytes(pool.pool))) betaError("PLAN_STALE", "CPMM observation identity changed", a.observation);
-    return { ...base, ...mimirClassicCpmmNativeReadiness(account.data, nowUnix) };
+    return { ...base, ...mimirClassicCpmmNativeReadiness(account.data, nowUnix, a.dual) };
   }
   const dlmm = pool.creation.adapterType === 3;
   const poolAccount = a.poolAccount ?? betaError("CREATION_CONTEXT_REQUIRED", "native pool account missing", pool.pool);
@@ -1131,8 +1131,11 @@ export function mimirClassicNativeRebuild(adapterType: number, readiness: MimirC
 }
 
 /** Program-parity CPMM native-history readiness: a non-latest entry with raw span in [134, 1800] s and last update <= 60 s old. */
-export function mimirClassicCpmmNativeReadiness(data: Uint8Array, nowUnix: bigint): Omit<MimirClassicNativeReadiness, "row" | "observation"> {
+export function mimirClassicCpmmNativeReadiness(data: Uint8Array, nowUnix: bigint, dual = false): Omit<MimirClassicNativeReadiness, "row" | "observation"> {
   if (data.length !== 4_075) return betaError("ACCOUNT_MALFORMED", "CPMM observation length");
+  if (dual && data[8] === 0 && data[9] === 0 && data[10] === 0 && !data.subarray(43).some(Boolean)) {
+    return { ready: false, lastUpdate: 0n, ageSecs: nowUnix, maxEligibleSpanSecs: null, oldestSpanSecs: 0n };
+  }
   const v = new DataView(data.buffer, data.byteOffset, data.length);
   const latest = v.getUint16(9, true); const ts = (i: number) => v.getBigUint64(43 + 40 * i, true);
   const lastUpdate = v.getBigUint64(43 + 4_000, true); const created = latest < 100 ? ts(latest) : 0n;

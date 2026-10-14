@@ -29,3 +29,13 @@ assert.equal(mimirSnapshotPricingMode(snap), "current-point");
 snap[107] = 5; assert.equal(mimirSnapshotPricingMode(snap), "standard");
 snap[104] = 1; assert.equal(mimirSnapshotPricingMode(snap), null);
 console.log("classicDual ok");
+
+const { mimirClassicCpmmNativeReadiness } = await import("../src/beta/live.js");
+const cold = new Uint8Array(4_075); cold.fill(7, 0, 8); cold.fill(9, 11, 43);
+assert.deepEqual(mimirClassicCpmmNativeReadiness(cold, 1_000n, true), { ready: false, lastUpdate: 0n, ageSecs: 1_000n, maxEligibleSpanSecs: null, oldestSpanSecs: 0n });
+assert.throws(() => mimirClassicCpmmNativeReadiness(cold, 1_000n));
+const dirty = Uint8Array.from(cold); dirty[4_000] = 1;
+assert.throws(() => mimirClassicCpmmNativeReadiness(dirty, 1_000n, true));
+const init = Uint8Array.from(cold); init[8] = 1;
+assert.throws(() => mimirClassicCpmmNativeReadiness(init, 1_000n, true));
+console.log("classicDual cold observation ok");

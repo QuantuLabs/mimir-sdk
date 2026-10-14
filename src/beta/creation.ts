@@ -1609,7 +1609,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       if (!tail) continue;
       const pool = selectedPools[row]!; const observation = nativeObservation(row);
       const readiness = mimirClassicNativeRowReadiness({ row, pool, poolAccount: context.captureAccounts.get(pool.pool), observation,
-        observationAccount: context.captureAccounts.get(observation), nowUnix, cluster: generationCluster(dependencies.deployment.cluster) });
+        observationAccount: context.captureAccounts.get(observation), nowUnix, cluster: generationCluster(dependencies.deployment.cluster), dual: duals[row] });
       if (!readiness.ready && !duals[row]) throw new MimirClassicNativeNotReadyError(readiness);
     }
   }
