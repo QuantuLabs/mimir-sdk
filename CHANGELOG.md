@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.52
+
+- Fused publish carries a signed reuse window `maxReuseAgeSlots` (tag 89 bytes 94..96, tag 87 bytes 64..66; lengths unchanged). The program reuses a fresh publication (no write, no fee) only while `clock - snapshot_slot <= maxReuseAgeSlots`, capped at the feed's max snapshot age; otherwise it publishes `current+1` and charges the fee. `0` (or absent on a raw wire) is same slot only.
+- Default `MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS = 2` (~0.8 s): requests in the same burst share one paid publication, anything later republishes and pays. `mimirFusedClassicRequest`, `prepareMimirBetaClassicRefresh` (`maxReuseAgeSlots`) and the refresh-group tag 87 publish apply it; apps may pass any value up to the max snapshot age. `prepareMimirStandalonePublication` authenticates the producer's signed window as is. Sample-only and ensure-sample ignore it.
+
 ## 0.4.0-onetx.51
 
 - Tag 89 sample-only `ensureSample` (byte 93 = 1): `previousSnapshotRevision` and ring newest slots are floors; a row already sampled past its floor is kept without write, the others sample from the actual predecessor. `prepareMimirBetaClassicRefresh` signs `sample` in ensure mode unless `exactSample: true`; `mimirFusedClassicRequest` takes `ensure`. `prepareMimirStandalonePublication` authenticates an ensure-sample producer at or below the current state.
