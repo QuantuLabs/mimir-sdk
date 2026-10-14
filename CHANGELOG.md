@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.49
+
+- `readMimirBetaAccountCohort` with venue ProgramData headers (at most 100 addresses, full-account prefix within 64 KiB) uses the bounded atomic prefix read at the maximum observed floor on the first full/header slot disagreement instead of further partition waves. Clock authenticity, truncation, oversized-prefix, >100-address and transport refusals are unchanged.
+- `buildMimirExistingFeedFusedRows` reuses a single-source feed's request-local exact-search capture floor for the live load, when that capture is at or above the batched cohort slot, instead of a second Clock/capture revalidation wave. The coherent protocol read and drift checks are unchanged.
+
 ## 0.4.0-onetx.48
 
 - Composite creation resolves its distinct existing feeds (and the exact pool searches of each feed's sources) concurrently, one owner per feed, assembled in canonical order; errors surface in canonical order. Every floor, binding and drift check is unchanged.
