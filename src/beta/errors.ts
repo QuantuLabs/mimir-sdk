@@ -1,5 +1,6 @@
 import type { Address } from "@solana/kit";
 import type { MimirBetaEligiblePool } from "./discovery.js";
+import type { MimirBetaConverterEligibility } from "./live.js";
 
 export type MimirBetaErrorCode =
   | "INVALID_ARGUMENT"
@@ -49,7 +50,8 @@ export type MimirBetaErrorCode =
   | "INIT_PAYER_NOT_FEED_CREATOR"
   | "RELEASE_SCOPE_UNSUPPORTED"
   | "EXPIRY_FINALIZING"
-  | "COMPOSITE_QUALITY_INCOMPATIBLE";
+  | "COMPOSITE_QUALITY_INCOMPATIBLE"
+  | "CONVERTER_INELIGIBLE";
 
 export class MimirBetaError extends Error {
   constructor(
@@ -198,6 +200,26 @@ const PROGRAM_REJECTIONS: Readonly<Record<number, MimirBetaProgramRejectionCode>
   33: "DISPERSION_TOO_WIDE",
   79: "INVALID_COMPOSITE_SNAPSHOT",
 };
+
+const CONVERTER_LEG_REASON = {
+  "recipe-unsupported": () => "is not an admitted native converter source",
+  "native-not-ready": () => "has no usable native price history right now",
+  "activity-unproven": () => "has no verified recent successful pool trade",
+  "activity-stale": (age: bigint | null, limit: bigint) => `last traded ${age} slots ago; this converter allows ${limit}`,
+} as const;
+
+/** An embedded SOL/USDC converter with at least one unusable leg; refused before collateral funding or any payable review. */
+export class MimirBetaConverterIneligibleError extends MimirBetaError {
+  readonly explanation: string;
+  constructor(readonly eligibility: MimirBetaConverterEligibility) {
+    const refused = eligibility.legs.filter((leg) => !leg.eligible);
+    const lines = refused.map((leg) => `SOL conversion source ${leg.row + 1} (${leg.family} ${leg.pool}) ${CONVERTER_LEG_REASON[leg.reason!](leg.activityAgeSlots, eligibility.maxActivityAgeSlots)}`);
+    const explanation = `${lines.join(". ") || "This SOL conversion feed has no usable source"}. Choose another SOL/USDC feed. Nothing was sent.`;
+    super("CONVERTER_INELIGIBLE", explanation, refused[0]?.pool ?? eligibility.sourceConfig);
+    this.name = "MimirBetaConverterIneligibleError";
+    this.explanation = explanation;
+  }
+}
 
 export interface MimirBetaSimulationFailure {
   readonly instructionIndex: number | null;

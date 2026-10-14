@@ -108,6 +108,23 @@ tag-80 `classic:activate`, preceded by packed preparation steps and followed by
 indivisible transaction. On-demand consumer refresh is outside the Create Feed
 plan.
 
+For a fresh AMM v4 or PumpSwap source, an omitted `temporalMode` resolves to
+`"current-point"` (current pool price, limited trading capacity; no TWAP
+history) and `prepared.temporalMode` reports it. Pass `"sampled-interval"`
+explicitly to opt into the sampled profile. When resuming with receipts, pass
+the bound `prepared.temporalMode`; an omitted mode on a point-capable resume is
+refused. Inline composite `createClassic` components resolve the same way.
+
+A SOL-quoted feed embeds an existing SOL/USDC classic feed as its converter
+(`solConversionSourceConfig`). Every converter leg must be an admitted native
+source with ready native history and a verified successful pool trade within
+the converter's source-activity age; otherwise preparation throws
+`CONVERTER_INELIGIBLE` (`MimirBetaConverterIneligibleError`, naming the leg)
+before any collateral funding facts or payable review. The planning RPC must
+provide `getSignaturesForAddress` and `getTransaction` for this check. Use
+`client.inspectConverterEligibility({ feedId })` and
+`rankMimirBetaConverterEligibility` to offer only eligible converters.
+
 ## 3. Co-sign the exact fused terminal step and write ahead
 
 The identity/activation core of `classic:activate` is 8004 register with the
@@ -425,7 +442,7 @@ own on-chain authority boundary.
 
 Handle `MimirBetaError.code`. Configuration and state failures are explicit,
 including `CREATION_CONTEXT_REQUIRED`, `RPC_CONTEXT_MISMATCH`, `POOL_STALE`,
-`TRANSACTION_TOO_LARGE`, `SIMULATION_FAILED`,
+`TRANSACTION_TOO_LARGE`, `SIMULATION_FAILED`, `CONVERTER_INELIGIBLE`,
 `RECEIPT_MISMATCH`, `RECONCILIATION_CONFLICT`, and
 `UNCHANGED_RETRY_EXHAUSTED`. Never fall back to a hidden endpoint, unsigned
 claim, caller boolean, lookup table, v0 transport, fallback, or split after one of these errors.

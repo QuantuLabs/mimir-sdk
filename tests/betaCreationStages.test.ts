@@ -40,7 +40,8 @@ import {
 import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "../src/beta/capture.js";
 import { MIMIR_RENT_SYSVAR } from "../src/beta/rent.js";
 const testRentSysvar = (() => { const data = new Uint8Array(17); const view = new DataView(data.buffer); view.setBigUint64(0, 100n, true); view.setFloat64(8, 1, true); return data; })();
-import { MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure } from "../src/beta/errors.js";
+import { MimirBetaCollateralRequiredError, MimirBetaConverterIneligibleError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure } from "../src/beta/errors.js";
+import { rankMimirBetaConverterEligibility, type MimirBetaConverterEligibility } from "../src/beta/live.js";
 import { decodeMimirCompositeConfig } from "../src/beta/codecs.js";
 import type { MimirBetaEligiblePool } from "../src/beta/discovery.js";
 import { createMimir8004IdentityAdapter } from "../src/beta/identity8004.js";
@@ -615,13 +616,14 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     simulatedRingLength?: 544 | 784 | 785;
     simulatedRingAdapterType?: number;
     simulatedPointOnlyRing?: boolean;
-    temporalMode?: "current-point";
+    temporalMode?: "current-point" | "sampled-interval";
     recipes?: readonly (string | null)[];
     variant?: number | "new";
     frozenFeedId?: Address;
     malformedSimulatedRingTail?: true;
     simulationErr?: unknown;
-    pointProbe?: "ok" | "err";
+    pointProbe?: "ok" | "err" | "structural";
+    dexActivity?: "none" | "failed" | "readonly";
     pointProbeUnits?: number | null;
     pointProbeSlot?: bigint;
     pointProbeWire?: { value: string | null };
@@ -644,7 +646,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     occupiedCompositeClassic?: true;
     compositeCreateClassicIndex?: number;
     compositeCreateClassicVariant?: number;
-    compositeCreateClassicTemporalMode?: "current-point";
+    compositeCreateClassicTemporalMode?: "current-point" | "sampled-interval";
     stagedExecution?: true;
     compositeCreateClassicPools?: readonly unknown[];
     displayName?: string;
@@ -1031,6 +1033,14 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   }
   const fundingCostRpc = resume.fundingCostRpc;
   const rpc = {
+    getSignaturesForAddress: (address: Address) => pending(resume.dexActivity === "none" ? [] :
+      [{ signature: `dex:${address}`, slot: 1, err: resume.dexActivity === "failed" ? { InstructionError: [0, { Custom: 1 }] } : null }]),
+    getTransaction: (signature: string) => {
+      const pool = signature.slice(4) as Address;
+      return pending({ slot: 1, meta: { err: null, logMessages: [`Program ${accounts.get(pool)?.owner} invoke [1]`], loadedAddresses: { writable: [], readonly: [] } },
+        transaction: { message: { accountKeys: [creator, pool, accounts.get(pool)?.owner],
+          header: { numRequiredSignatures: 1, numReadonlySignedAccounts: 0, numReadonlyUnsignedAccounts: resume.dexActivity === "readonly" ? 2 : 1 } } } });
+    },
     getMultipleAccounts: (addresses: readonly Address[], config: { commitment: string; minContextSlot?: bigint }) => (rpcEvents.push({ method: "getMultipleAccounts", commitment: config.commitment }),
       addresses.length === 2 && addresses[0] === pdas.registry[0] && resume.rpcContextFloors?.push(config.minContextSlot ?? 0n),
       pending({ context: { slot: Number(resume.rpcContextFloors && (config.minContextSlot ?? 0n) > (resume.slot ?? 5n)
@@ -1056,7 +1066,10 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       rpcEvents.push({ method: "simulateTransaction", commitment: config.commitment });
       if ((!config.accounts || config.accounts.addresses.length === 0) && resume.pointProbeWire) resume.pointProbeWire.value = wire;
       if (!config.accounts || config.accounts.addresses.length === 0) return pending({ context: { slot: Number(resume.pointProbeSlot ?? resume.slot ?? 5n) },
-        value: { err: resume.pointProbe === "ok" ? null : { InstructionError: [6, { Custom: 15 }] }, logs: [], unitsConsumed: resume.pointProbeUnits === undefined ? 530_317 : resume.pointProbeUnits, accounts: [] } });
+        value: { err: resume.pointProbe === "ok" ? null : { InstructionError: [6, resume.pointProbe === "structural" ? { Custom: 54 } : "ComputationalBudgetExceeded"] },
+          logs: resume.pointProbe === "ok" ? [] : resume.pointProbe === "structural"
+            ? [`Program ${mimirProgramId} invoke [1]`, `Program ${mimirProgramId} failed: custom program error: 0x36`]
+            : [`Program ${mimirProgramId} invoke [1]`, `Program ${mimirProgramId} failed: exceeded CUs meter at BPF instruction`], unitsConsumed: resume.pointProbeUnits === undefined ? 530_317 : resume.pointProbeUnits, accounts: [] } });
       if (config.commitment !== "confirmed") return pending({ context: { slot: Number(resume.slot ?? 5n) }, value: { err: "BlockhashNotFound", logs: [], accounts: null } });
       if (resume.preparationCalls) resume.preparationCalls.simulation += 1;
       const decoded = kind === "composite" ? decodeMimirInstructions(wire, mimirProgramId) : [];
@@ -1650,9 +1663,10 @@ for (const token2022Side of ["base", "quote"] as const) {
   assert.equal(prepared.selectedPools?.[0]!.creation.adapterVersion, 1);
   assert.equal(prepared.selectedPools?.[0]!.creation.token2022Mint, token2022Side === "base" ? addr(6) : addr(2));
   assert.ok(prepared.plan.steps.length > 0, `prepared CLMM V1 creation with Token-2022 on ${token2022Side}`);
+  assert.equal(prepared.temporalMode, undefined, "non-point families keep their mode");
 }
 const pumpswapV1Prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
-  creationBoundary: { source: "pumpswap-v1", token2022Side: "base" },
+  creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, temporalMode: "sampled-interval",
 });
 assert.equal(pumpswapV1Prepared.selectedPools?.[0]!.creation.adapterType, 6);
 assert.equal(pumpswapV1Prepared.selectedPools?.[0]!.creation.adapterVersion, 1);
@@ -1667,19 +1681,19 @@ const tags = (prepared: typeof pumpswapV1Prepared) => prepared.next!.transaction
 assert.ok(tags(pumpswapV1Prepared).includes(90) && tags(pumpswapV1Prepared).includes(89), "PumpSwap activation fuses the tag-90 closure and tag 89");
 assert.equal(pumpswapV1Prepared.snapshot, "warming", "sampled rows mature through tag-89 sample-only");
 const pumpswapV1Repeat = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
-  creationBoundary: { source: "pumpswap-v1", token2022Side: "base" },
+  creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, temporalMode: "sampled-interval",
 });
 assert.equal(pumpswapV1Repeat.next!.transaction.messageHash, pumpswapV1Prepared.next!.transaction.messageHash);
 const zeroFeePrepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
   creationBoundary: { source: "pumpswap-v1", token2022Side: "base" },
-  pools: [{ ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true }], simulatedPointOnlyRing: true,
+  pools: [{ ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true }], simulatedPointOnlyRing: true, temporalMode: "sampled-interval",
 });
 assert.ok(tags(zeroFeePrepared).includes(90) && tags(zeroFeePrepared).includes(89), "zero-fee PumpSwap activation seals and samples its private row");
 assert.equal(zeroFeePrepared.snapshot, "warming");
 for (const pointOnly of [true, false]) {
   const depth = 1_001n, pool = { ...pumpswapV1Prepared.selectedPools![0]!, minDepthTo50BpsNative: depth, ...(pointOnly ? { pointOnly } : {}) };
   const prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
-    creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pools: [pool], simulatedPointOnlyRing: pointOnly });
+    creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pools: [pool], simulatedPointOnlyRing: pointOnly, temporalMode: "sampled-interval" });
   const appends = prepared.next!.transaction.instructions.map(({ data }) => Buffer.from(data))
     .filter((data) => data[0] === 78 && data[1] === 1);
   assert.equal(appends.length, 1);
@@ -1718,6 +1732,23 @@ assert.ok(pointIxs.some((instruction) => instruction.data[0] === 78 && instructi
   assert.ok(overflow.next!.transaction.packet.serializedTransactionBytes <= 4096);
   console.log("point overflow fixture:", JSON.stringify({ sources: 5, approvals: overflow.plan.steps.length,
     keys: overflow.next!.transaction.packet.accountCount, bytes: overflow.next!.transaction.packet.serializedTransactionBytes }));
+}
+{
+  const pointArgs = { creationBoundary: { source: "pumpswap-v1" as const, token2022Side: "base" as const },
+    pools: [{ ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true }], simulatedPointOnlyRing: true };
+  const omitted = await creationFixture(1, [governanceAuthority], "classic", addr(9), pointArgs);
+  const explicit = await creationFixture(1, [governanceAuthority], "classic", addr(9), { ...pointArgs, temporalMode: "current-point" });
+  assert.deepEqual([omitted.temporalMode, omitted.snapshot, omitted.draftHash], ["current-point", undefined, explicit.draftHash],
+    "omitted mode on a fresh PumpSwap source resolves to current-point");
+  assert.equal(pumpswapV1Prepared.temporalMode, "sampled-interval", "explicit sampled stays sampled");
+  const omittedReceipt = await signedStageReceipt(omitted.next!);
+  await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), { ...pointArgs, pools: omitted.selectedPools!,
+    receipts: [omittedReceipt] }), /INVALID_ARGUMENT:resuming a point-capable source needs its bound temporalMode/);
+  for (const funding of [{}, { allowCollateralFunding: true, collateralBalanceRaw: 0n }]) {
+    const refused = await creationFixture(1, [governanceAuthority], "classic", addr(9), { ...pointArgs, temporalMode: "current-point",
+      pointProbe: "structural", ...funding }).catch((e: unknown) => e);
+    assert.ok(refused instanceof MimirBetaSimulationError && refused.customCode === 54, `structural probe refusal is not packing: ${String(refused)}`);
+  }
 }
 for (const pointProbe of ["ok", "err"] as const) {
   const prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
@@ -2950,9 +2981,10 @@ assert.ok(!sampledComposite.next!.step.expectedWrites.some(({ description }) => 
       token2022Mint: null, adapterVersion: 0, tokenProgramId: addr(14) } }, allowCollateralFunding: true, collateralAccountMissing: true,
     supportedAdapterVersionMasks: [0, 0, 0, 0, 0, 0, 3, 0], ...(temporalMode ? { compositeCreateClassicTemporalMode: temporalMode as "current-point" } : {}) })
     .catch((error: unknown) => error as MimirBetaCollateralRequiredError);
-  const [sampled, point] = [await inline(), await inline("current-point")];
-  assert.ok(sampled instanceof MimirBetaCollateralRequiredError && point instanceof MimirBetaCollateralRequiredError);
+  const [sampled, point, omitted] = [await inline("sampled-interval"), await inline("current-point"), await inline()];
+  assert.ok(sampled instanceof MimirBetaCollateralRequiredError && point instanceof MimirBetaCollateralRequiredError && omitted instanceof MimirBetaCollateralRequiredError);
   assert.notEqual(point.draftHash, sampled.draftHash, "inline point is not silently downgraded to sampled");
+  assert.equal(omitted.draftHash, point.draftHash, "omitted inline mode on a fresh PumpSwap source resolves to current-point");
   assert.match(String(await inline("bogus")), /INVALID_ARGUMENT:temporalMode invalid/);
 }
 await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 0 }), code("POOL_COUNT_OUT_OF_RANGE"));
@@ -3276,6 +3308,22 @@ console.log("beta creation-stage tests passed");
     bytes: s.next!.transaction.packet.serializedTransactionBytes, keys: s.next!.transaction.packet.accountCount })));
   assert.deepEqual([auto1, auto2, auto3].map((s) => s.next!.transaction.packet.serializedTransactionBytes), [2197, 3813, 1667]);
   assert.deepEqual([auto1, auto2, auto3].map((s) => s.next!.transaction.packet.accountCount), [34, 53, 42]);
+  for (const dexActivity of ["none", "failed", "readonly"] as const) {
+    const refused = await creationFixture(1, [creator], "composite", addr(9), { ...autoArgs, dexActivity, allowCollateralFunding: true, collateralBalanceRaw: 0n })
+      .catch((e: unknown) => e);
+    assert.ok(refused instanceof MimirBetaConverterIneligibleError && refused.eligibility.legs[0]!.reason === "activity-unproven",
+      `unproven converter activity refuses before funding facts: ${String(refused)}`);
+  }
+  const paid = await creationFixture(1, [creator], "composite", addr(9), { ...autoArgs, dexActivity: "none", receipts: [ar1],
+    configuredStateReceipt: ar1, observations: [observe(ar1)] });
+  assert.equal(paid.draftHash, auto1.draftHash, "a paid activation keeps its bound converter");
+  const leg = (eligible: boolean, age: bigint) => ({ row: 0, pool: addr(1), family: "raydium-clmm", eligible, reason: eligible ? null : "activity-stale" as const,
+    nativeAgeSecs: 1n, lastActivitySlot: 1n, activityAgeSlots: age });
+  const converterCandidate = (feedId: Address, legs: ReturnType<typeof leg>[], headroomSlots: bigint | null): MimirBetaConverterEligibility => ({ feedId, sourceConfig: feedId,
+    slot: 9n, maxActivityAgeSlots: 150n, eligible: legs.every((l) => l.eligible), legs, headroomSlots });
+  assert.deepEqual(rankMimirBetaConverterEligibility([converterCandidate(addr(1), [leg(false, 200n)], null), converterCandidate(addr(2), [leg(true, 1n), leg(true, 2n)], 148n),
+    converterCandidate(addr(3), [leg(true, 90n)], 60n), converterCandidate(addr(4), [leg(true, 10n)], 140n)]).map(({ feedId }) => feedId), [addr(4), addr(3), addr(2), addr(1)],
+    "eligible single source first, then weakest-leg headroom; refused last");
   assert.deepEqual([auto2.canonicalDraftJson, auto3.canonicalDraftJson], [auto1.canonicalDraftJson, auto1.canonicalDraftJson]);
   assert.deepEqual([auto2.draftHash, auto3.draftHash], [auto1.draftHash, auto1.draftHash]);
   const instructions = [...auto2.next!.transaction.instructions, ...auto3.next!.transaction.instructions];

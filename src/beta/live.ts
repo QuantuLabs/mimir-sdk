@@ -17,13 +17,13 @@ import { mimirBetaEligiblePoolConditions, type MimirBetaEligiblePool, type Mimir
 import { MIMIR_COND } from "../liveness.js";
 import { betaError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaStalePreparationError } from "./errors.js";
 import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress,
-  mimirClassicExecutionLayout, mimirClassicRow, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./classicExecution.js";
+  MIMIR_CLASSIC_ADMITTED_CONVERTER_RECIPES, mimirClassicExecutionLayout, mimirClassicRow, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./classicExecution.js";
 import { assertMimirInitPayerIsFeedCreator, mimirFusedRecipeNeedsWarmup, mimirFusedRowExternals, type MimirFusedDescriptor } from "./compositeExecution.js";
 import { assertMimirAbi1Capable, assertMimirStrictSimulation, mimirClassicCellSignature, preflightMimirConsumerAdmissionV1, verifyMimirCuEvidenceA2, type MimirAbi1Capability,
   type MimirConsumerAdmissionInputsV1 } from "./abi1Release.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan,
   decodeMimirBetaLiveRing, decodeMimirBetaLiveSource } from "./liveAbi.js";
-import { decodeMimirBetaCaptureRpcAccount, decodeMimirBetaRpcAccount, readMimirBetaAccountCohort, MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA } from "./rpc.js";
+import { decodeMimirBetaCaptureRpcAccount, decodeMimirBetaRpcAccount, FinalizedRpcReader, readMimirBetaAccountCohort, MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA } from "./rpc.js";
 import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAccount, type MimirBetaAdapterVersion, type MimirBetaInstruction } from "./types.js";
@@ -802,6 +802,115 @@ export function mimirClassicNativeRowReadiness(a: Readonly<{ row: number; pool: 
     return { ...base, ready: false, lastUpdate: last, ageSecs: nowUnix - last, maxEligibleSpanSecs: null,
       oldestSpanSecs: olderUnixTs === null ? 0n : last - olderUnixTs };
   }
+}
+
+/** Bounded per-pool DEX activity reads (finalized); absent methods mean no activity evidence. */
+export interface MimirBetaDexActivityRpc {
+  getSignaturesForAddress?(address: Address, config: Readonly<{ commitment: "finalized"; limit: number }>): Readonly<{ send(): Promise<unknown> }>;
+  getTransaction?(signature: string, config: Readonly<{ commitment: "finalized"; encoding: "json"; maxSupportedTransactionVersion: 0 }>):
+    Readonly<{ send(): Promise<unknown> }>;
+}
+
+export type MimirBetaConverterLegRefusal = "recipe-unsupported" | "native-not-ready" | "activity-unproven" | "activity-stale";
+
+export interface MimirBetaConverterLegEligibility {
+  readonly row: number;
+  readonly pool: Address;
+  readonly family: string;
+  readonly eligible: boolean;
+  readonly reason: MimirBetaConverterLegRefusal | null;
+  readonly nativeAgeSecs: bigint | null;
+  /** Slot of the newest verified successful DEX transaction writing this pool. */
+  readonly lastActivitySlot: bigint | null;
+  readonly activityAgeSlots: bigint | null;
+}
+
+export interface MimirBetaConverterEligibility {
+  readonly feedId: Address;
+  readonly sourceConfig: Address;
+  readonly slot: bigint;
+  readonly maxActivityAgeSlots: bigint;
+  readonly eligible: boolean;
+  readonly legs: readonly MimirBetaConverterLegEligibility[];
+  /** Weakest-leg `maxActivityAgeSlots - activityAgeSlots`; null when any leg is refused. */
+  readonly headroomSlots: bigint | null;
+}
+
+const DEX_ACTIVITY_SIGNATURES = 25;
+const DEX_ACTIVITY_VERIFICATIONS = 3;
+
+function verifiedDexActivitySlot(response: unknown, pool: MimirBetaEligiblePool): bigint | null {
+  const t = response as { slot?: unknown; meta?: { err?: unknown; logMessages?: unknown; loadedAddresses?: { writable?: unknown } };
+    transaction?: { message?: { accountKeys?: unknown; header?: Record<string, unknown> } } } | null;
+  const slot = typeof t?.slot === "bigint" ? t.slot : typeof t?.slot === "number" && Number.isSafeInteger(t.slot) ? BigInt(t.slot) : null;
+  if (!t?.meta || t.meta.err !== null || slot === null || !Array.isArray(t.meta.logMessages) ||
+      !t.meta.logMessages.some((log) => typeof log === "string" && log.startsWith(`Program ${pool.programId} invoke [`))) return null;
+  const keys = t.transaction?.message?.accountKeys; const header = t.transaction?.message?.header;
+  if (!Array.isArray(keys) || !header) return null;
+  const signed = Number(header.numRequiredSignatures), readonlySigned = Number(header.numReadonlySignedAccounts),
+    readonlyUnsigned = Number(header.numReadonlyUnsignedAccounts);
+  const index = keys.indexOf(pool.pool);
+  const writable = index >= 0 ? index < signed - readonlySigned || index >= signed && index < keys.length - readonlyUnsigned
+    : Array.isArray(t.meta.loadedAddresses?.writable) && t.meta.loadedAddresses.writable.includes(pool.pool);
+  return writable ? slot : null;
+}
+
+async function provenDexActivitySlot(rpc: MimirBetaDexActivityRpc, pool: MimirBetaEligiblePool): Promise<bigint | null> {
+  if (!rpc.getSignaturesForAddress || !rpc.getTransaction) return null;
+  const list = await rpc.getSignaturesForAddress(pool.pool, { commitment: "finalized", limit: DEX_ACTIVITY_SIGNATURES }).send().catch(() => null);
+  if (!Array.isArray(list)) return null;
+  let verified = 0;
+  for (const entry of list as { signature?: unknown; err?: unknown }[]) {
+    if (!entry || entry.err !== null || typeof entry.signature !== "string") continue;
+    if (verified++ >= DEX_ACTIVITY_VERIFICATIONS) break;
+    const response = await rpc.getTransaction(entry.signature, { commitment: "finalized", encoding: "json", maxSupportedTransactionVersion: 0 })
+      .send().catch(() => null);
+    const slot = verifiedDexActivitySlot(response, pool);
+    if (slot !== null) return slot;
+  }
+  return null;
+}
+
+/**
+ * Every-leg eligibility of an embedded SOL/USDC converter: admitted native recipe, ready native history at chain time, and a verified
+ * successful DEX transaction writing the pool within `maxActivityAgeSlots` of the evaluation slot. Readiness is not a reservation.
+ */
+export async function evaluateMimirBetaConverterLegs(a: Readonly<{ rpc: MimirBetaPlanningRpc & MimirBetaDexActivityRpc; cluster: MimirGenerationCluster;
+  feedId: Address; sourceConfig: Address; pools: readonly MimirBetaEligiblePool[]; maxActivityAgeSlots: number; minContextSlot: bigint }>): Promise<MimirBetaConverterEligibility> {
+  const admitted = (pool: MimirBetaEligiblePool) => MIMIR_CLASSIC_ADMITTED_CONVERTER_RECIPES.some((recipe) =>
+    recipe.adapterType === pool.creation.adapterType && recipe.adapterVersion === pool.creation.adapterVersion);
+  const activity = await Promise.all(a.pools.map((pool) => admitted(pool) ? provenDexActivitySlot(a.rpc, pool) : null));
+  const observations = await Promise.all(a.pools.map(async (pool) => admitted(pool) ? (await mimirClassicNativeTail(pool))[0]! : null));
+  const floor = activity.reduce<bigint>((slot, value) => value !== null && value > slot ? value : slot, a.minContextSlot);
+  const reads = [...new Set([MIMIR_NATIVE_CLOCK_ADDRESS, ...a.pools.map(({ pool }) => pool),
+    ...observations.filter((value): value is Address => value !== null)])];
+  const cohort = await new FinalizedRpcReader(a.rpc).accounts(reads, floor);
+  const rows = new Map(reads.map((entry, i) => [entry, cohort.value[i] ?? null] as const));
+  const nowUnix = mimirAuthenticClockUnix(rows.get(MIMIR_NATIVE_CLOCK_ADDRESS), cohort.slot, "converter eligibility Clock is not authentic");
+  const limit = BigInt(a.maxActivityAgeSlots);
+  const legs = a.pools.map((pool, row): MimirBetaConverterLegEligibility => {
+    const base = { row, pool: pool.pool, family: pool.family };
+    if (!admitted(pool)) return { ...base, eligible: false, reason: "recipe-unsupported", nativeAgeSecs: null, lastActivitySlot: null, activityAgeSlots: null };
+    let readiness: MimirClassicNativeReadiness | null = null;
+    try {
+      readiness = mimirClassicNativeRowReadiness({ row, pool, poolAccount: rows.get(pool.pool), observation: observations[row]!,
+        observationAccount: rows.get(observations[row]!), nowUnix, cluster: a.cluster });
+    } catch (error) { if (!(error instanceof MimirBetaError)) throw error; }
+    const last = activity[row]!; const age = last === null ? null : cohort.slot - last;
+    const reason = !readiness?.ready || readiness.ageSecs < 0n ? "native-not-ready" as const : last === null ? "activity-unproven" as const
+      : age! < 0n || age! > limit ? "activity-stale" as const : null;
+    return { ...base, eligible: reason === null, reason, nativeAgeSecs: readiness?.ageSecs ?? null, lastActivitySlot: last, activityAgeSlots: age };
+  });
+  const eligible = legs.length > 0 && legs.every((leg) => leg.eligible);
+  return { feedId: a.feedId, sourceConfig: a.sourceConfig, slot: cohort.slot, maxActivityAgeSlots: limit, eligible, legs,
+    headroomSlots: eligible ? legs.reduce((min, leg) => limit - leg.activityAgeSlots! < min ? limit - leg.activityAgeSlots! : min, limit) : null };
+}
+
+/** Converter choice order: eligible first, single-source first, then weakest-leg activity headroom, then feed identity. */
+export function rankMimirBetaConverterEligibility(candidates: readonly MimirBetaConverterEligibility[]): readonly MimirBetaConverterEligibility[] {
+  return [...candidates].sort((x, y) => Number(y.eligible) - Number(x.eligible) || Number(x.legs.length !== 1) - Number(y.legs.length !== 1) ||
+    ((y.headroomSlots ?? -1n) > (x.headroomSlots ?? -1n) ? 1 : (y.headroomSlots ?? -1n) < (x.headroomSlots ?? -1n) ? -1 : 0) ||
+    (x.feedId < y.feedId ? -1 : x.feedId > y.feedId ? 1 : 0));
 }
 
 export interface PrepareMimirClassicExecutionAttachArgs {

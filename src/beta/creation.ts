@@ -60,7 +60,7 @@ import { classifyToken2022Mint, classifyToken2022PumpSwapMetadataMint, isToken20
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID, type MimirBetaDeployment } from "./deployment.js";
 import { decodeMimirOneCharAllowance, deriveMimirOneCharAllowancePda, MIMIR_ONE_CHAR_ALLOWANCE_LEN, resolveMimirOneCharAllowance, type MimirOneCharAllowance } from "./oneChar.js";
-import { betaError, MimirBetaCollateralRequiredError, MimirBetaCompositeQualityError, MimirBetaError, MimirBetaPacketRefusalError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaCompositeQualityViolation, type MimirBetaFundingCosts } from "./errors.js";
+import { betaError, MimirBetaCollateralRequiredError, MimirBetaCompositeQualityError, MimirBetaConverterIneligibleError, MimirBetaError, MimirBetaPacketRefusalError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaCompositeQualityViolation, type MimirBetaFundingCosts } from "./errors.js";
 import {
   validateMimirBetaDisplayName,
   type Mimir8004IdentityAdapter,
@@ -109,7 +109,7 @@ import type { MimirBetaEligiblePool, MimirBetaPoolCreationBinding, MimirBetaPool
 import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
   MimirClassicNativeNotReadyError, mimirAuthenticClockUnix, type MimirClassicRowRecipe, isMimirClassicIntervalRecipe, mimirClassicIntervalRow,
   mimirClassicIntervalPins, assertMimirClassicIntervalGeneration, assertMimirClassicDammRecipePolicy, mimirClassicOrcaMarkerReadiness, type MimirClassicIntervalRecipe,
-  mimirDlmmRouteableEdgeArrays } from "./live.js";
+  mimirDlmmRouteableEdgeArrays, evaluateMimirBetaConverterLegs, type MimirBetaConverterEligibility } from "./live.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
 import { initialMimirSampledReadiness } from "../internal/sampledTemporalCore.js";
 import { mimirCurrentPointAdmitted, type MimirTemporalMode } from "../internal/currentPointCore.js";
@@ -175,7 +175,10 @@ export interface PrepareSimpleFeedArgs extends MimirBetaResumeInput {
   readonly identity: MimirBetaIdentityDraft;
   readonly creatorCollateralTokenAccount: Address;
   readonly policy: MimirBetaClassicPolicy;
-  /** Explicit point profile for AMMv4/PumpSwap sources; other families keep their current behavior. */
+  /**
+   * Point profile for AMMv4/PumpSwap sources; other families keep their current behavior. Omitted on a fresh creation with an admitted
+   * point source resolves to `"current-point"` (returned as `temporalMode`); a resume must pass its bound mode.
+   */
   readonly temporalMode?: MimirTemporalMode;
   /** Feed variant: omitted means 0; `"new"` draws a free variant and is accepted only before any receipt. */
   readonly variant?: number | "new";
@@ -761,9 +764,20 @@ async function classicFusedPointFits(dependencies: CreationDependencies, authori
     assertMimirStrictSimulation(transaction, { err: null, unitsConsumed: simulated.facts.unitsConsumed });
     return true;
   } catch (error) {
+    if (error instanceof MimirBetaSimulationError) {
+      if (classicFusedPointPackingFailure(error, dependencies.deployment)) return false;
+      throw error;
+    }
     if (error instanceof MimirBetaError && (error.code === "TRANSACTION_TOO_LARGE" || error.code === "SIMULATION_FAILED")) return false;
     throw error;
   }
+}
+
+/** Compute/size exhaustion, or a fee/rent/collateral shortfall that hides the Mimir outcome; any other simulated refusal is structural. */
+function classicFusedPointPackingFailure(error: MimirBetaSimulationError, deployment: MimirBetaFacadeDeployment): boolean {
+  return ["AccountNotFound", "InsufficientFundsForFee", "InsufficientFundsForRent", "MaxLoadedAccountsDataSizeExceeded"].includes(error.errorKind ?? "") ||
+    error.programId === deployment.tokenProgramId || error.programId === deployment.systemProgramId ||
+    error.logs.some((log) => /exceeded CUs meter|Computational budget exceeded/.test(log));
 }
 
 async function buildExpectedWrites(args: {
@@ -1476,7 +1490,9 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   if (args.temporalMode !== undefined && args.temporalMode !== "current-point" && args.temporalMode !== "sampled-interval") {
     betaError("INVALID_ARGUMENT", "temporalMode invalid");
   }
-  const pointSource = (pool: MimirBetaEligiblePool) => args.temporalMode === "current-point" &&
+  const temporalMode = args.temporalMode ?? (!selectedPools.some((pool) => mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion))
+    ? undefined : committed ? betaError("INVALID_ARGUMENT", "resuming a point-capable source needs its bound temporalMode") : "current-point" as const);
+  const pointSource = (pool: MimirBetaEligiblePool) => temporalMode === "current-point" &&
     mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion);
   const hasPointSource = selectedPools.some(pointSource);
   const configuredPools = selectedPools.map((pool) => ({ ...pool,
@@ -1486,7 +1502,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       : conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative) }));
   const sourceArtifacts = await buildMimirBetaClassicSourceArtifacts({ programId: dependencies.deployment.mimirProgramId,
     feedId, baseMint: args.baseMint, quoteMint: args.quoteMint, pools: configuredPools, physicalAccounts: facts,
-    ...(args.temporalMode ? { temporalMode: args.temporalMode } : {}) });
+    ...(temporalMode ? { temporalMode } : {}) });
   const pointMode = sourceArtifacts.artifacts.some((artifact) => artifact.source.temporalMode === "current-point");
   const planHash = await computeMimirBetaClassicPlanHash({ feedId, profile: args.policy.profile, riskTier: args.policy.riskTier,
     minSources: selectedPools.length, minVenues: sourceArtifacts.lifecycleGroupCount,
@@ -1782,7 +1798,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     betaError("VARIANT_TAKEN", "frozen feed variant was activated by another journey", feedId);
   }
   const step = steps.find((candidate) => candidate.stepId === reconciliation.nextStepId) ?? null;
-  if (!step || reconciliation.action !== "review-next-step" && reconciliation.action !== "retry-once") return { ...preparedBase({ draft, selectedPools: draftPools, plan, reconciliation, next: null }), ...warming, ...classicAdmission, resolvedVariant: variant, feedId };
+  if (!step || reconciliation.action !== "review-next-step" && reconciliation.action !== "retry-once") return { ...preparedBase({ draft, selectedPools: draftPools, plan, reconciliation, next: null }), ...warming, ...classicAdmission, resolvedVariant: variant, feedId,
+    ...(temporalMode ? { temporalMode } : {}) };
   const selectClassicStep = (candidate: MimirBetaPlanStep): FundingStepSelection & { readonly transientAddresses: readonly Address[] } => {
     let instructions: readonly MimirBetaInstruction[];
     let specs: readonly ExpectedTransitionSpec[];
@@ -1855,7 +1872,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     transientAddresses, target });
   assertRetryReviewBinding({ action: reconciliation.action, receipts: args.receipts ?? [], next });
   const reviewedPlan = { ...plan, steps: plan.steps.map((candidate) => candidate.stepId === next.step.stepId ? next.step : candidate) };
-  return { ...preparedBase({ draft, selectedPools: draftPools, plan: reviewedPlan, reconciliation, next }), ...warming, ...classicAdmission, resolvedVariant: variant, feedId };
+  return { ...preparedBase({ draft, selectedPools: draftPools, plan: reviewedPlan, reconciliation, next }), ...warming, ...classicAdmission, resolvedVariant: variant, feedId,
+    ...(temporalMode ? { temporalMode } : {}) };
 }
 
 async function prepareConfirmedCreation<T extends PrepareSimpleFeedArgs | PrepareCompositeFeedArgs>(
@@ -2067,6 +2085,33 @@ export const mimirClassicSampleOnlyRows = (layout: MimirClassicExecutionLayout, 
     || (minSources < layout.componentCount && row < layout.componentCount) ? [row] : []);
 
 /** Authenticated rows of the embedded SOL/USDC converter: an existing live classic SOL/non-SOL feed named by its SourceConfig0. */
+async function converterEligibility(dependencies: CreationDependencies, loaded: ExistingLiveFeed, sourceConfig: Address,
+  minContextSlot: bigint): Promise<MimirBetaConverterEligibility> {
+  return evaluateMimirBetaConverterLegs({ rpc: dependencies.rpc, cluster: generationCluster(dependencies.deployment.cluster), feedId: loaded.feedId,
+    sourceConfig, pools: loaded.pools, maxActivityAgeSlots: Math.min(loaded.feed.maxSourceActivityAgeSlots, loaded.plan.maxSourceActivityAgeSlots), minContextSlot });
+}
+
+async function assertConverterEligible(dependencies: CreationDependencies, loaded: ExistingLiveFeed, sourceConfig: Address, minContextSlot: bigint): Promise<void> {
+  const eligibility = await converterEligibility(dependencies, loaded, sourceConfig, minContextSlot);
+  if (!eligibility.eligible) throw new MimirBetaConverterIneligibleError(eligibility);
+}
+
+/**
+ * Every-leg eligibility of an existing SOL/USDC classic feed as an embedded converter (its SourceConfig0), for converter pickers.
+ * Creation re-evaluates the selected converter before collateral funding facts and each pre-activation review.
+ */
+export async function inspectMimirBetaConverterEligibility(dependencies: CreationDependencies, args: Readonly<{ feedId: Address }>): Promise<MimirBetaConverterEligibility> {
+  const [sourceConfig] = await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId, seed: "source_config",
+    values: [addressBytes(args.feedId), Uint8Array.of(0)] });
+  const read = await new FinalizedRpcReader(dependencies.rpc).accounts([sourceConfig]);
+  const account = read.value[0] ?? betaError("CREATION_CONTEXT_REQUIRED", "SOL conversion source config missing", sourceConfig);
+  const { loaded } = await resolveExistingSource(dependencies, sourceConfig, account, read.slot, true);
+  if (loaded.pools[0]!.baseMint !== WSOL_MINT || loaded.pools[0]!.quoteMint === WSOL_MINT) {
+    betaError("INVALID_ARGUMENT", "SOL conversion feed must be SOL-based and non-SOL-quoted", sourceConfig);
+  }
+  return converterEligibility(dependencies, loaded, sourceConfig, read.slot);
+}
+
 async function classicConverterSources(dependencies: CreationDependencies, args: PrepareSimpleFeedArgs, assembly: boolean,
   minContextSlot: bigint): Promise<readonly MimirFusedRowSource[]> {
   const sourceConfig = args.solConversionSourceConfig;
@@ -2080,6 +2125,7 @@ async function classicConverterSources(dependencies: CreationDependencies, args:
     betaError("INVALID_ARGUMENT", "SOL conversion source must be the converter feed's SourceConfig0", sourceConfig);
   }
   if (pair.baseMint !== WSOL_MINT || pair.quoteMint === WSOL_MINT) betaError("INVALID_ARGUMENT", "SOL conversion feed must be SOL-based and non-SOL-quoted", sourceConfig);
+  if (!(args.receipts ?? []).some(({ stepId }) => stepId === "classic:activate")) await assertConverterEligible(dependencies, loaded, sourceConfig, read.slot);
   return loaded.sourceStates.map((_, index) => existingRowSource(loaded, index, dependencies.deployment.cluster));
 }
 
@@ -2341,6 +2387,14 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     return Promise.all(resolved.loaded.sourceStates.map((_, index) => existingRow(resolved.loaded, index, "converter", args.converterRecipes?.[index] ?? null)));
   })();
   assertMimirClassicConverterAdmitted(converterRows.map(({ recipe }) => recipe));
+  if (args.solConversionSourceConfig && !authenticatedReceipts.some(({ step }) => step.stepId === "composite:activate")) {
+    const conversion = assemblies.find(({ assembly }) => assembly.sourceConfig === args.solConversionSourceConfig);
+    const eligibility = conversion ? await evaluateMimirBetaConverterLegs({ rpc: dependencies.rpc, cluster: generationCluster(dependencies.deployment.cluster),
+      feedId: conversion.assembly.feedId, sourceConfig: args.solConversionSourceConfig, pools: conversion.assembly.selectedPools,
+      maxActivityAgeSlots: args.components[conversion.componentIndex]!.createClassic!.policy.maxSourceActivityAgeSlots, minContextSlot: context.slot })
+      : await converterEligibility(dependencies, resolvedBySource.get(args.solConversionSourceConfig)!.loaded, args.solConversionSourceConfig, context.slot);
+    if (!eligibility.eligible) throw new MimirBetaConverterIneligibleError(eligibility);
+  }
   const assemblyOf = (sourceConfig: Address) => assemblies.find(({ assembly }) => assembly.sourceConfig === sourceConfig)?.assembly;
   const existingPools = (sourceConfig: Address) => {
     const { loaded } = resolvedBySource.get(sourceConfig)!;
@@ -2394,7 +2448,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     if (!assembly) return component;
     const { variant: _variant, ...create } = component.createClassic!;
     return { ...component, createClassic: { ...create, pool: assembly.selectedPools[0]!,
-      ...(assembly.resolvedVariant !== 0 ? { variant: assembly.resolvedVariant } : {}) } };
+      ...(assembly.resolvedVariant !== 0 ? { variant: assembly.resolvedVariant } : {}), ...(assembly.currentPoint ? { temporalMode: "current-point" as const } : {}) } };
   });
   const componentCommitments = args.components.map((component, index) => {
     const assembly = assemblyByIndex.get(index);

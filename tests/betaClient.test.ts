@@ -47,7 +47,7 @@ const discovery: MimirBetaPoolDiscovery = {
 const identity = createMimir8004IdentityAdapter(deployment);
 const client = createMimirBetaClient({ deployment, rpc, discovery, identity });
 assert.deepEqual(Object.keys(client).sort(), [
-  "authenticateCompositeRevenueClaimReceipt", "createCompositeRevenueClaimReceipt", "inspectCompositeRevenue",
+  "authenticateCompositeRevenueClaimReceipt", "createCompositeRevenueClaimReceipt", "inspectCompositeRevenue", "inspectConverterEligibility",
   "inspectFeedOwnership", "listPoolSources", "prepareClassicExecutionAttach", "prepareClassicRefresh", "prepareCompositeFeed", "prepareCompositeFeedConfirmed", "prepareCompositeRevenueClaim",
   "prepareSimpleFeed", "prepareSimpleFeedConfirmed", "reconcileCompositeRevenueClaim", "searchSpotPools",
 ]);

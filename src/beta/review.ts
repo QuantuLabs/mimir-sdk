@@ -1,5 +1,6 @@
 import type { MimirConsumerAdmissionV1 } from "./abi1Release.js";
 import type { MimirSampledReadiness } from "../internal/sampledTemporalCore.js";
+import type { MimirTemporalMode } from "../internal/currentPointCore.js";
 import type { Address } from "@solana/kit";
 import { bytesEqual, canonicalJson, concatBytes, domainHash, fromBase64, base64, hex, sha256, utf8 } from "./bytes.js";
 import { sha256 as sha256Sync } from "@noble/hashes/sha2.js";
@@ -530,6 +531,8 @@ export interface MimirBetaPreparedCreation {
   readonly readiness?: MimirSampledReadiness;
   readonly resolvedVariant?: number;
   readonly feedId?: Address;
+  /** Classic temporal mode resolved for this creation (omitted input on an admitted point source resolves to `"current-point"`); pass it on resume. */
+  readonly temporalMode?: MimirTemporalMode;
   readonly fusedComposite?: MimirBetaFusedCompositeCreation;
   /** SDK compile admission against the hash-pinned consumer budget contract; render verbatim, never re-assemble packets. */
   readonly consumerAdmission?: MimirConsumerAdmissionV1;

@@ -20,6 +20,7 @@ import {
   prepareMimirBetaSimpleFeed,
   prepareMimirBetaSimpleFeedConfirmed,
   prepareMimirBetaCompositeFeedConfirmed,
+  inspectMimirBetaConverterEligibility,
   type PrepareCompositeFeedArgs,
   type PrepareSimpleFeedArgs,
 } from "./creation.js";
@@ -37,6 +38,7 @@ import {
   type PrepareMimirClassicExecutionAttachArgs,
   type MimirBetaPreparedClassicRefresh,
   type PrepareMimirBetaClassicRefreshArgs,
+  type MimirBetaConverterEligibility,
 } from "./live.js";
 import {
   authenticateMimirBetaCompositeRevenueClaimReceipt,
@@ -88,6 +90,7 @@ export interface MimirBetaClient {
   prepareSimpleFeedConfirmed(args: PrepareSimpleFeedArgs, rpc: MimirBetaReconciliationRpc): Promise<MimirBetaPreparedCreation>;
   prepareCompositeFeedConfirmed(args: PrepareCompositeFeedArgs, rpc: MimirBetaReconciliationRpc): Promise<MimirBetaPreparedCreation>;
   prepareCompositeFeed(args: PrepareCompositeFeedArgs): Promise<MimirBetaPreparedCreation>;
+  inspectConverterEligibility(args: Readonly<{ feedId: Address }>): Promise<MimirBetaConverterEligibility>;
   prepareClassicRefresh(args: PrepareMimirBetaClassicRefreshArgs): Promise<MimirBetaPreparedClassicRefresh>;
   prepareClassicExecutionAttach(args: PrepareMimirClassicExecutionAttachArgs): ReturnType<typeof prepareMimirClassicExecutionAttach>;
   inspectFeedOwnership(args: Readonly<{ feed: Address; minContextSlot?: bigint }>): Promise<MimirBetaFeedOwnership>;
@@ -145,6 +148,7 @@ export function createMimirBetaClient(args: CreateMimirBetaClientArgs): MimirBet
     prepareCompositeFeed: async (input) => { await requireFeature(); return prepareMimirBetaCompositeFeed(dependencies, input); },
     prepareSimpleFeedConfirmed: async (input, rpc) => { await requireFeature(); return prepareMimirBetaSimpleFeedConfirmed(dependencies, input, rpc); },
     prepareCompositeFeedConfirmed: async (input, rpc) => { await requireFeature(); return prepareMimirBetaCompositeFeedConfirmed(dependencies, input, rpc); },
+    inspectConverterEligibility: (input) => inspectMimirBetaConverterEligibility(dependencies, input),
     prepareClassicRefresh: async (input) => { await requireFeature(); return prepareMimirBetaClassicRefresh(dependencies, input); },
     prepareClassicExecutionAttach: async (input) => { await requireFeature(); return prepareMimirClassicExecutionAttach(dependencies, input); },
     inspectFeedOwnership: (input) => inspectMimirFeedOwnership({
