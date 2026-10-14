@@ -223,7 +223,7 @@ const RECORDS = {
     maxComponentConfidenceBps: 124, maxComponentDispersionBps: 126,
     componentSetHash: 128, registryEpoch: 160, configRevision: 168,
     adminConfigRevisionAtCreation: 176, bump: 184,
-    solConversionSourceConfig: 192, components: 224,
+    solConversionSourceConfig: 197, components: 229,
   },
   COMPOSITE_COMPONENT_OFFSETS: { feedId: 0, feedConfig: 32, quantityX64: 64 },
   COMPOSITE_SNAPSHOT_OFFSETS: {

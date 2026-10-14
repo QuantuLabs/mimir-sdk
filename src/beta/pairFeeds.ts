@@ -129,7 +129,7 @@ export async function listMimirBetaPairFeeds(args: {
   } else {
     if (!args.rpc.getProgramAccounts) betaError("INVALID_ARGUMENT", "pair feed listing needs an indexer or getProgramAccounts");
     const pair = [memcmp(0, utf8("MIMIRCFG")), memcmp(48, addressBytes(args.baseMint)), memcmp(80, addressBytes(args.quoteMint))];
-    candidates = (await Promise.all([352, 320].map((dataSize) =>
+    candidates = (await Promise.all([357, 325].map((dataSize) =>
       programAccountAddresses(args.rpc as MimirBetaProgramAccountsRpc, args.programId, [{ dataSize: BigInt(dataSize) }, ...pair])))).flat();
   }
   candidates = [...new Set(candidates)];

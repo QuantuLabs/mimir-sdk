@@ -185,34 +185,34 @@ assert.equal(proposalAppend.accounts.length - 1, 5);
 assert.deepEqual(proposalAppend.accounts.slice(4).map(({ address }) => address), [clmmV1Creation.staticAccounts[3]!.address, clmmV1Creation.staticAccounts[4]!.address]);
 
 const activation = encodeMimirBetaIdentityActivationData("ABC");
-assert.deepEqual([...activation], [80, 3, 65, 66, 67, 0, 0, 0]);
+assert.deepEqual([...activation], [80, 3, 65, 66, 67, 0, 0, 0, 0, 0, 0, 0, 0]);
 
-const config = new Uint8Array(656);
+const config = new Uint8Array(661);
 const configView = new DataView(config.buffer);
 configView.setUint16(8, 1, true);
-configView.setUint16(10, 656, true);
+configView.setUint16(10, 661, true);
 configView.setUint32(12, 1, true);
 config.set([3, 65, 66, 67, 0, 0, 0], 185);
 config[119] = 2;
-config.set(raw(1), 224); config.set(raw(3), 256); configView.setBigUint64(288, 1n, true);
-config.set(raw(2), 304); config.set(raw(4), 336); configView.setBigUint64(368, 2n, true);
-config.set(raw(14), 624);
+config.set(raw(1), 229); config.set(raw(3), 261); configView.setBigUint64(293, 1n, true);
+config.set(raw(2), 309); config.set(raw(4), 341); configView.setBigUint64(373, 2n, true);
+config.set(raw(14), 629);
 const composite = encodeMimirBetaIdentityCompositeData(config);
-assert.equal(composite.length, 657);
+assert.equal(composite.length, 662);
 assert.equal(composite[0], 81);
 assert.deepEqual(composite.subarray(1), config);
 {
-  const converted = config.slice(); converted.fill(9, 192, 224);
+  const converted = config.slice(); converted.fill(9, 197, 229);
   const tailed = encodeMimirBetaIdentityCompositeData(converted, [0, 4242, 4242]);
-  assert.deepEqual([...tailed.subarray(657)], [0x01, 0x00, 0x00, 0x92, 0x10, 0x92, 0x10]);
-  assert.deepEqual(tailed.subarray(0, 657), encodeMimirBetaIdentityCompositeData(converted));
+  assert.deepEqual([...tailed.subarray(662)], [0x01, 0x00, 0x00, 0x92, 0x10, 0x92, 0x10]);
+  assert.deepEqual(tailed.subarray(0, 662), encodeMimirBetaIdentityCompositeData(converted));
   assert.deepEqual(encodeMimirBetaIdentityCompositeData(converted, [0, 0, 0]), encodeMimirBetaIdentityCompositeData(converted));
   assert.throws(() => encodeMimirBetaIdentityCompositeData(converted, [0, 4242]), (error) => error instanceof MimirBetaError && error.code === "PROGRAM_ABI_MISMATCH");
   assert.throws(() => encodeMimirBetaIdentityCompositeData(config, [0, 4242, 4242]), (error) => error instanceof MimirBetaError && error.code === "PROGRAM_ABI_MISMATCH");
 }
 const oneComponentConfig = config.slice();
 oneComponentConfig[119] = 1;
-oneComponentConfig.fill(0, 304, 384);
+oneComponentConfig.fill(0, 309, 389);
 assert.equal(encodeMimirBetaIdentityCompositeData(oneComponentConfig)[0], 81);
 const oneComponentAccounts = Array.from({ length: 21 }, (_, index) => ({
   address: addr(40 + index), isSigner: false, isWritable: index === 12,
@@ -283,8 +283,8 @@ for (let offset = 0; offset < snapshot.length; offset += 1) {
     identityAsset: addr(14), planHash: raw(15) })), hex(proposal), `snapshot byte ${offset}`);
 }
 
-const originalAsset = config.slice(624, 656);
-const mutated = config.slice(); mutated.set(raw(15), 624);
+const originalAsset = config.slice(629, 661);
+const mutated = config.slice(); mutated.set(raw(15), 629);
 assert.notEqual(hex(await mimirBetaHashv([config])), hex(await mimirBetaHashv([mutated])));
 assert.equal(hex(originalAsset), "0e".repeat(32));
 assert.equal(parseMimirBetaIntegerQuantityX64("1"), 1n << 64n);

@@ -30,7 +30,7 @@ const ring = (slot: bigint) => {
 const [feedAddress] = await deriveMimirBetaPda({ programId, seed: "feed_config", values: [feedId] });
 const planAddress = key(95);
 const feedAccount = (maxConfidenceBps = 10_000) => {
-  const data = new Uint8Array(352), view = new DataView(data.buffer);
+  const data = new Uint8Array(357), view = new DataView(data.buffer);
   view.setUint16(126, maxConfidenceBps, true); view.setUint16(128, 10_000, true); data.set(getAddressEncoder().encode(planAddress), 168);
   return { address: feedAddress, owner: programId, executable: false, lamports: 1n, data } satisfies MimirBetaAccount;
 };

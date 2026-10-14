@@ -3,8 +3,8 @@
     "sourceCommit": "1fdb4970eccb27516d3fd6d83b5588d7074dc052", "profile": "devnet", "build": "N1353c pinned build_review.py" },
   "bank": { "harness": "onetx-shared/bank-r3 onetx-bank-fused.mjs", "run": "2026-10-08T19-57-31-963Z-fused-phones-onetx-open", "slot": 508831055, "unix": 1791465930 },
   "images": {
-    "phones-execution-post-seal.hex": { "after": "tag-88 BEGIN+SEAL (init-result.json)", "sha256": "78548c87153660f8c54ce2fad0c21e0b9e5177e44d8b0fc21b12b986ae659643" },
-    "phones-execution-post-tag87.hex": { "after": "77,83,87 packet (fused-phones-onetx-open-result.json)", "sha256": "c8bb293ae2b175804849a5982b85b07a96dcb5db5bb590207482150925a7eb94" }
+    "phones-execution-post-seal.hex": { "after": "tag-88 BEGIN+SEAL (init-result.json)", "sha256": "70222f33fd20f628c9d67c39c1c0d40bee12883012b62404a694297ee9b3b7d2", "migrated": "12-byte ticker layout: embedded FeedConfig images re-encoded (+5 bytes each)" },
+    "phones-execution-post-tag87.hex": { "after": "77,83,87 packet (fused-phones-onetx-open-result.json)", "sha256": "bf754188752b78d5bea8eeae96137e1970407af11ecfe2f00db6ae1328ea653f", "migrated": "12-byte ticker layout: embedded FeedConfig images re-encoded (+5 bytes each)" }
   },
   "cells": {
     "fused-phones-init": { "packet": "phones-init-packet.json", "cu": 97048, "bankKeys": 26, "bankBytes": 1965, "sdkCensusBytes": 1973, "status": "measured" }

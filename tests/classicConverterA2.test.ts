@@ -25,7 +25,7 @@ for (const s of [1, 5]) {
   const primary = [row("primary", 0)]; const converter = Array.from({ length: s }, (_, j) => row("converter", j));
   const w = 1 + s;
   const layout = mimirClassicExecutionLayout(primary.map((r) => r.recipe), converter.map((r) => r.recipe));
-  assert.equal(layout.exactLength, 2_776 + 1_824 + 1_208 * s, `N1 CPMM + S${s} K4 converter rows (§2.5: one adds 3,032)`);
+  assert.equal(layout.exactLength, 2_781 + 1_829 + 1_208 * s, `N1 CPMM + S${s} K4 converter rows (§2.5: one adds 3,037)`);
   assert.deepEqual(converter.map((r) => r.recipe.mode), converter.map(() => 2));
   const closure = buildMimirInitFusedClassicClosure({ programId: PROGRAM, payer: PAYER, execution: EXECUTION, collateralLock: key(990), snapshot: SNAPSHOT, feedConfig: FEED,
     sourcingPlan: PLAN, registry: REGISTRY, feedId, layout, witnesses: [...primary, ...converter].map((r) => r.witness), primary,

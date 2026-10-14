@@ -108,20 +108,20 @@ const collectionData = (updateAuthority = registryAddress) => concatBytes(
   u32().serialize(1),
 );
 
-const classic = new Uint8Array(320);
+const classic = new Uint8Array(325);
 classic.set(new TextEncoder().encode("MIMIRCFG"));
-new DataView(classic.buffer).setUint16(10, 320, true);
+new DataView(classic.buffer).setUint16(10, 325, true);
 classic.set(addressBytes(feedId), 16); classic.set(addressBytes(baseMint), 48); classic.set(addressBytes(quoteMint), 80);
 classic[120] = 1; classic[121] = 1; classic[122] = 1; classic[312] = feedBump;
 const feedAccount = account(feedAddress, mimirProgramId, encodeMimirClassicV1(classic, asset, "CLASS"));
-const composite = new Uint8Array(624); composite.set(utf8("MIMIRCFC")); new DataView(composite.buffer).setUint16(10, 624, true);
+const composite = new Uint8Array(629); composite.set(utf8("MIMIRCFC")); new DataView(composite.buffer).setUint16(10, 629, true);
 composite.set(addressBytes(feedId), 16); composite.set(addressBytes(creator), 48); composite.set(addressBytes(quoteMint), 80);
 composite[116] = 1; composite[117] = 4; composite[119] = 2; new DataView(composite.buffer).setUint16(120, 1, true);
 new DataView(composite.buffer).setUint16(122, 1, true); composite.fill(1, 128, 160);
 new DataView(composite.buffer).setBigUint64(160, 1n, true); new DataView(composite.buffer).setBigUint64(168, 1n, true);
 new DataView(composite.buffer).setBigUint64(176, 1n, true); composite[184] = compositeBump;
-composite.set(addressBytes(addr(20)), 224); composite.set(addressBytes(addr(21)), 256); new DataView(composite.buffer).setBigUint64(288, 1n, true);
-composite.set(addressBytes(addr(22)), 304); composite.set(addressBytes(addr(23)), 336); new DataView(composite.buffer).setBigUint64(368, 1n, true);
+composite.set(addressBytes(addr(20)), 229); composite.set(addressBytes(addr(21)), 261); new DataView(composite.buffer).setBigUint64(293, 1n, true);
+composite.set(addressBytes(addr(22)), 309); composite.set(addressBytes(addr(23)), 341); new DataView(composite.buffer).setBigUint64(373, 1n, true);
 const compositeAccount = account(compositeAddress, mimirProgramId, encodeMimirCompositeV1(composite, asset, "COMP"));
 const fee = new Uint8Array(160);
 fee.set(new TextEncoder().encode("MIMIRFEE"));
@@ -623,7 +623,7 @@ const singleCompositeRevenue = await inspectMimirBetaCompositeRevenue({ feed: co
 assert.deepEqual({ eligible: singleCompositeRevenue.eligible, generated: singleCompositeRevenue.totalOwnerGeneratedLamports,
   claimed: singleCompositeRevenue.ownerClaimedLamports, claimable: singleCompositeRevenue.ownerClaimableLamports,
   owner: singleCompositeRevenue.currentOwner }, { eligible: true, generated: 80n, claimed: 5n, claimable: 75n, owner: liveOwner });
-const zeroCompositeBytes = singleCompositeAccount.data.slice(); zeroCompositeBytes[119] = 0; zeroCompositeBytes.fill(0, 224, 624);
+const zeroCompositeBytes = singleCompositeAccount.data.slice(); zeroCompositeBytes[119] = 0; zeroCompositeBytes.fill(0, 229, 629);
 const zeroCompositeAccount = account(compositeAddress, mimirProgramId, zeroCompositeBytes);
 const zeroCompositeAccounts = new Map(compositeAccounts); zeroCompositeAccounts.set(compositeAddress, zeroCompositeAccount);
 const zeroCompositeOwnership = await inspectMimirFeedOwnership({ feed: compositeAddress, deployment,

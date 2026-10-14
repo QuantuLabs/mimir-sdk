@@ -242,8 +242,8 @@ for (const [family, variant] of [...(["orca-whirlpool", "raydium-clmm", "raydium
     data.fill(0, 48, 80); writeU64(data, 80, 0xdfn); data[105] = registryBump;
     for (const adapter of [0, 1, 2, 3, 4, 6, 7]) new DataView(data.buffer).setUint16(106 + adapter * 2, 1, true);
   });
-  const feedData = new Uint8Array(352); feedData.set(buildTestFeedConfigHeader());
-  new DataView(feedData.buffer).setUint16(8, 1, true); new DataView(feedData.buffer).setUint16(10, 352, true);
+  const feedData = new Uint8Array(357); feedData.set(buildTestFeedConfigHeader());
+  new DataView(feedData.buffer).setUint16(8, 1, true); new DataView(feedData.buffer).setUint16(10, 357, true);
   feedData.set(addressBytes(feedId), CONFIG_OFFSETS.feedId); feedData.set(addressBytes(pool.baseMint), CONFIG_OFFSETS.baseMint);
   feedData.set(addressBytes(pool.quoteMint), CONFIG_OFFSETS.quoteMint); feedData.set(artifacts.sourceSetRoot, CONFIG_OFFSETS.sourceSetHash);
   feedData.set(addressBytes(pdas.sourcingPlan[0]), CONFIG_OFFSETS.defaultSourcingPlan); feedData.set(addressBytes(pdas.sourcingPlan[0]), CONFIG_OFFSETS.fallbackSourcingPlan);
@@ -339,7 +339,7 @@ for (const [family, variant] of [...(["orca-whirlpool", "raydium-clmm", "raydium
   executionData.set(new TextEncoder().encode("MIMIRCLX")); executionView.setUint16(8, 1, true); executionView.setUint16(10, 384, true);
   executionView.setUint32(12, executionData.length, true); executionData.set(addressBytes(feedId), 16); executionData.set(addressBytes(pdas.snapshot[0]), 48);
   executionData.fill(0xd1, 80, 112); executionView.setBigUint64(112, 1n, true); executionData[120] = 1; executionData[122] = executionBump; executionData[123] = 1;
-  executionData.set(feedData, 384); executionData.set(planData, 736);
+  executionData.set(feedData, 384); executionData.set(planData, 741);
   executionData.set(encodeMimirFusedDescriptor(classicLayout.descriptors[0]!), classicLayout.rowOffsets[0]!);
   executionData.set(sourceData, classicLayout.rowOffsets[0]! + 16);
   const membership = classicLayout.membershipOffsets[0]!; executionData[membership] = classicLayout.descriptors[0]!.bindingWidth; executionData[membership + 1] = 1;
@@ -520,7 +520,7 @@ for (const [family, variant] of [...(["orca-whirlpool", "raydium-clmm", "raydium
     };
     await hostile(pdas.feed[0], (data) => { data[0] ^= 1; });
     await hostile(pdas.feed[0], (data) => { new DataView(data.buffer).setUint16(8, 0, true); });
-    await hostile(pdas.feed[0], (data) => { new DataView(data.buffer).setUint16(10, 320, true); });
+    await hostile(pdas.feed[0], (data) => { new DataView(data.buffer).setUint16(10, 325, true); });
     await hostile(pdas.sourcingPlan[0], (data) => { data[PLAN_OFFSETS.planHash] ^= 1; });
     await hostile(pdas.sourcingPlan[0], (data) => { data[PLAN_OFFSETS.sourceSetHash] ^= 1; });
     await hostile(pdas.sourcingPlan[0], (data) => { data[PLAN_OFFSETS.reservedTail] = 1; });

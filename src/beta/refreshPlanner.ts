@@ -376,14 +376,14 @@ const ascii = (text: string) => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
 
 /** Composite config ↔ CSP predicates of Mimir's composite reader (component set incl. converter, components, quality caps). */
 function compositeFeedCheck(header: ReturnType<typeof decodeMimirBrowserCompositeSnapshotHeader>, config: Uint8Array, clockSlot: bigint): void {
-  const count = config[119]!, setItems: Uint8Array[] = [ascii("MIMIR_COMPOSITE_COMPONENTS_V1"), config.subarray(80, 112), Uint8Array.of(count), config.subarray(192, 224)];
-  for (let i = 0; i < count; i++) setItems.push(config.subarray(224 + i * 80, 304 + i * 80));
+  const count = config[119]!, setItems: Uint8Array[] = [ascii("MIMIR_COMPOSITE_COMPONENTS_V1"), config.subarray(80, 112), Uint8Array.of(count), config.subarray(197, 229)];
+  for (let i = 0; i < count; i++) setItems.push(config.subarray(229 + i * 80, 309 + i * 80));
   if (!same(hashv(setItems), 0, config, 128) || !same(header.componentSetHash, 0, config, 128)) throw new Error("FeedConfigPolicyMismatch");
   if (header.componentCount !== count) throw new Error("InvalidCompositeSnapshot");
   const snapItems: Uint8Array[] = [ascii("MIMIR_COMPOSITE_SNAPSHOT_COMPONENTS_V1")];
   let sum = 0n;
   header.components.forEach((k, i) => {
-    if (!same(k.feedId, 0, config, 224 + i * 80) || k.contributionX64 !== (k.priceX64 * u128(config, 288 + i * 80)) >> 64n || k.snapshotSlot > clockSlot)
+    if (!same(k.feedId, 0, config, 229 + i * 80) || k.contributionX64 !== (k.priceX64 * u128(config, 293 + i * 80)) >> 64n || k.snapshotSlot > clockSlot)
       throw new Error("InvalidCompositeSnapshot");
     sum += k.contributionX64;
     snapItems.push(k.feedId, le(k.snapshotRevision, 8), le(k.snapshotSlot, 8), le(k.priceX64, 16), le(k.contributionX64, 16));

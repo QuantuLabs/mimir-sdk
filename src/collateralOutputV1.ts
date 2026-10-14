@@ -269,8 +269,8 @@ export function verifyMimirFeedConfigV1(
   assertReservedZero(data, [[123, 124], [134, 136]], reservedError);
   if (version === 1) {
     const flags = data.readUInt32LE(CONFIG_OFFSETS.flags);
-    if (flags === 0) assertReservedZero(data, [[313, 320]], reservedError);
-    else if (flags === 1) decodeMimirBetaTicker(data.subarray(313, 320));
+    if (flags === 0) assertReservedZero(data, [[313, 325]], reservedError);
+    else if (flags === 1) decodeMimirBetaTicker(data.subarray(313, 325));
     else fail(reservedError);
   } else {
     fail("InvalidMimirFeedConfigV1Version");

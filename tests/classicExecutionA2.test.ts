@@ -56,17 +56,17 @@ throws(() => deriveMimirClassicRecipe({ role: "primary", adapterType: 2, adapter
 
 // §2.5 exact state sizes, N=1..5, and the converter row additions.
 const SIZES: [Row, number[]][] = [
-  [R["CPMM spot"]!, [2_776, 3_984, 5_192, 6_400, 7_608]], [R["CPMM quiet"]!, [2_968, 4_368, 5_768, 7_168, 8_568]],
-  [R["CLMM v1 route"]!, [2_841, 4_114, 5_387, 6_660, 7_933]], [R["DAMM spot"]!, [2_711, 3_854, 4_997, 6_140, 7_283]],
-  [R["DAMM OnlyB"]!, [2_967, 4_366, 5_765, 7_164, 8_563]], [R["DAMM reserve"]!, [3_031, 4_494, 5_957, 7_420, 8_883]],
-  [R["AMM-v4 mode4"]!, [4_186, 6_804, 9_422, 12_040, 14_658]], [R["Pump v0 mode4"]!, [4_251, 6_934, 9_617, 12_300, 14_983]],
+  [R["CPMM spot"]!, [2_781, 3_989, 5_197, 6_405, 7_613]], [R["CPMM quiet"]!, [2_973, 4_373, 5_773, 7_173, 8_573]],
+  [R["CLMM v1 route"]!, [2_846, 4_119, 5_392, 6_665, 7_938]], [R["DAMM spot"]!, [2_716, 3_859, 5_002, 6_145, 7_288]],
+  [R["DAMM OnlyB"]!, [2_972, 4_371, 5_770, 7_169, 8_568]], [R["DAMM reserve"]!, [3_036, 4_499, 5_962, 7_425, 8_888]],
+  [R["AMM-v4 mode4"]!, [4_191, 6_809, 9_427, 12_045, 14_663]], [R["Pump v0 mode4"]!, [4_256, 6_939, 9_622, 12_305, 14_988]],
 ];
 for (const [r, sizes] of SIZES) sizes.forEach((size, i) => assert.equal(mimirClassicExecutionLayout(Array(i + 1).fill(recipe(r)), []).exactLength, size, `${r[0]} N${i + 1}`));
 const cpmm = recipe(R["CPMM spot"]!); const nativeCpmm = recipe(R["CPMM native"]!, "converter");
-assert.equal(mimirClassicExecutionLayout([cpmm], [nativeCpmm]).exactLength - 2_776, 1_824 + 944 + 4 + 260, "one K4 converter source adds 3,032");
-for (const [r, add] of [[R["CPMM quiet"]!, 3_224], [R["DAMM OnlyB"]!, 3_223], [R["DAMM reserve"]!, 3_287], [R["AMM-v4 mode4"]!, 4_442], [R["Pump v0 mode4"]!, 4_507],
-  [R["CLMM v1 native"]!, 3_097]] as const) {
-  assert.equal(mimirClassicExecutionLayout([cpmm], [recipe(r, "converter")]).exactLength - 2_776, add, `${r[0]} converter`);
+assert.equal(mimirClassicExecutionLayout([cpmm], [nativeCpmm]).exactLength - 2_781, 1_829 + 944 + 4 + 260, "one K4 converter source adds 3,037");
+for (const [r, add] of [[R["CPMM quiet"]!, 3_229], [R["DAMM OnlyB"]!, 3_228], [R["DAMM reserve"]!, 3_292], [R["AMM-v4 mode4"]!, 4_447], [R["Pump v0 mode4"]!, 4_512],
+  [R["CLMM v1 native"]!, 3_102]] as const) {
+  assert.equal(mimirClassicExecutionLayout([cpmm], [recipe(r, "converter")]).exactLength - 2_781, add, `${r[0]} converter`);
 }
 throws(() => mimirClassicExecutionLayout([], []), /N must be 1..5/);
 throws(() => mimirClassicExecutionLayout(Array(6).fill(cpmm), []), /N must be 1..5/);
@@ -81,8 +81,8 @@ function image(layout: MimirClassicExecutionLayout, opts: { status?: number; dig
   const n = layout.componentCount;
   const primary = canonicalRowImages(FEED, layout.descriptors.slice(0, n)); new DataView(primary.feed.buffer).setBigUint64(296, 7n, true);
   const conv = layout.converterOffset === null ? null : canonicalRowImages(CONV_FEED, layout.descriptors.slice(n));
-  d.set(primary.feed, 384); d.set(primary.plan, 736);
-  if (conv) { d.set(conv.feed, layout.converterOffset!); d.set(conv.plan, layout.converterOffset! + 352); }
+  d.set(primary.feed, 384); d.set(primary.plan, 741);
+  if (conv) { d.set(conv.feed, layout.converterOffset!); d.set(conv.plan, layout.converterOffset! + 357); }
   layout.descriptors.forEach((desc, r) => {
     const o = layout.rowOffsets[r]!; d.set(encodeMimirFusedDescriptor(desc), o); d.set(r < n ? primary.sources[r]! : conv!.sources[r - n]!, o + 16);
     d.set(validRingV1(opts.ringSlot?.(r) ?? BigInt(100 + r)), o + 400);
@@ -186,7 +186,7 @@ function snapshot512(o: { feedId: Uint8Array; revision: bigint; slot: bigint; va
   return s;
 }
 function programPublish(base: Uint8Array, l: MimirClassicExecutionLayout, mirror: Uint8Array, conv: Uint8Array | null, wireAge: number): Uint8Array {
-  const d = Uint8Array.from(base); const v = new DataView(d.buffer); d.set(mirror, 1_056);
+  const d = Uint8Array.from(base); const v = new DataView(d.buffer); d.set(mirror, 1_061);
   const n = l.componentCount; const s = l.converterSourceCount; const m = new DataView(mirror.buffer); const slot = m.getBigUint64(SN.slot, true);
   const ev = (snap: Uint8Array, configured: number, minRing: bigint) => {
     const e = new Uint8Array(80); const ew = new DataView(e.buffer); ew.setUint16(0, wireAge, true);
@@ -210,8 +210,8 @@ function programPublish(base: Uint8Array, l: MimirClassicExecutionLayout, mirror
   p.set(new TextEncoder().encode("MIMIRCPR")); pv.setUint16(8, 1, true); pv.setUint16(10, 256, true); pv.setUint32(12, s ? 3 : 1, true);
   p.set(mirror.subarray(SN.revision, SN.revision + 8), 16); pv.setBigUint64(24, slot, true); p.set(e, 32);
   if (conv) {
-    const c = l.converterOffset!; d.set(conv, c + 1_312);
-    const shortEnd = new DataView(conv.buffer).getBigUint64(SN.shortEnd, true); v.setBigUint64(c + 672 + 56, shortEnd, true);
+    const c = l.converterOffset!; d.set(conv, c + 1_317);
+    const shortEnd = new DataView(conv.buffer).getBigUint64(SN.shortEnd, true); v.setBigUint64(c + 677 + 56, shortEnd, true);
     p.set(ev(conv, s, shortEnd).e, 112); p.set(conv.subarray(SN.revision, SN.revision + 8), 192); p.set(conv.subarray(SN.slot, SN.slot + 8), 200);
     p.set(conv.subarray(SN.validUntil, SN.validUntil + 8), 208); p.set(conv.subarray(SN.feedId, SN.feedId + 32), 216);
   }
@@ -247,30 +247,30 @@ const live = programPublish(data, layout, quietMirror, convSnap, 30);
     ["converter effective K", CE + 4], ["converter venues", CE + 5], ["converter correlation", CE + 6], ["converter flags", CE + 7],
     ["converter short_end", CE + 8], ["converter floor", CE + 64], ["converter revision", P + 192], ["converter slot", P + 200],
     ["converter valid-until", P + 208], ["converter feed id", P + 216],
-    ["mirror revision", 1_056 + SN.revision], ["mirror slot", 1_056 + SN.slot], ["mirror status", 1_056 + 104], ["mirror feed id", 1_056 + SN.feedId],
-    ["mirror K", 1_056 + SN.k], ["mirror effective K", 1_056 + SN.effK], ["mirror venues", 1_056 + 253], ["mirror correlation", 1_056 + 254],
-    ["mirror floor", 1_056 + SN.floor], ["mirror source", 1_056 + SN.source], ["mirror support", 1_056 + SN.lb], ["mirror quiet age", 1_056 + SN.lb + 18],
-    ["mirror quiet width", 1_056 + SN.lb + 20], ["mirror unix", 1_056 + SN.unix],
-    ["converter twap short_end", c + 672 + 56], ["converter snapshot short_end", c + 1_312 + SN.shortEnd], ["converter snapshot revision", c + 1_312 + SN.revision],
-    ["converter snapshot slot", c + 1_312 + SN.slot], ["converter snapshot valid-until", c + 1_312 + SN.validUntil], ["converter snapshot feed id", c + 1_312 + SN.feedId],
-    ["converter snapshot K", c + 1_312 + SN.k], ["converter snapshot effective K", c + 1_312 + SN.effK], ["converter snapshot venues", c + 1_312 + 253],
-    ["converter snapshot correlation", c + 1_312 + 254], ["converter snapshot floor", c + 1_312 + SN.floor]];
+    ["mirror revision", 1_061 + SN.revision], ["mirror slot", 1_061 + SN.slot], ["mirror status", 1_061 + 104], ["mirror feed id", 1_061 + SN.feedId],
+    ["mirror K", 1_061 + SN.k], ["mirror effective K", 1_061 + SN.effK], ["mirror venues", 1_061 + 253], ["mirror correlation", 1_061 + 254],
+    ["mirror floor", 1_061 + SN.floor], ["mirror source", 1_061 + SN.source], ["mirror support", 1_061 + SN.lb], ["mirror quiet age", 1_061 + SN.lb + 18],
+    ["mirror quiet width", 1_061 + SN.lb + 20], ["mirror unix", 1_061 + SN.unix],
+    ["converter twap short_end", c + 677 + 56], ["converter snapshot short_end", c + 1_317 + SN.shortEnd], ["converter snapshot revision", c + 1_317 + SN.revision],
+    ["converter snapshot slot", c + 1_317 + SN.slot], ["converter snapshot valid-until", c + 1_317 + SN.validUntil], ["converter snapshot feed id", c + 1_317 + SN.feedId],
+    ["converter snapshot K", c + 1_317 + SN.k], ["converter snapshot effective K", c + 1_317 + SN.effK], ["converter snapshot venues", c + 1_317 + 253],
+    ["converter snapshot correlation", c + 1_317 + 254], ["converter snapshot floor", c + 1_317 + SN.floor]];
   for (const [label, at] of fields) reject(label, bump(at));
   reject("primary min ring ahead of rings", (_, v) => v.setBigUint64(E + 8, 101n, true));
-  reject("primary chain effective K > K", (d) => { d[E + 4] = 3; d[1_056 + SN.effK] = 3; d[E + 3] = 2; d[1_056 + SN.k] = 2; });
-  reject("primary K > N", (d) => { d[E + 3] = 4; d[1_056 + SN.k] = 4; });
-  reject("converter chain K > S", (d) => { d[CE + 3] = 3; d[c + 1_312 + SN.k] = 3; });
+  reject("primary chain effective K > K", (d) => { d[E + 4] = 3; d[1_061 + SN.effK] = 3; d[E + 3] = 2; d[1_061 + SN.k] = 2; });
+  reject("primary K > N", (d) => { d[E + 3] = 4; d[1_061 + SN.k] = 4; });
+  reject("converter chain K > S", (d) => { d[CE + 3] = 3; d[c + 1_317 + SN.k] = 3; });
   // Sampled primary: band/close come from block bytes 23/24 of source 6.
   const sl = mimirClassicExecutionLayout([recipe(R["AMM-v4 mode4"]!)], []);
   const sampled = programPublish(image(sl), sl, snapshot512({ feedId: FEED, revision: 4n, slot: SLOT, validUntil: 4_030n, source: 6, counts: [1, 1, 1, 1], floor: 1n,
     support: [1_700_000_000, 1_700_000_180], lb: [[23, 40], [24, 5]] }), null, 30);
   assert.deepEqual([decodeMimirClassicExecution(sampled).proof!.primary.sampledBandBps, decodeMimirClassicExecution(sampled).proof!.primary.sampledCloseDeviationBps], [40, 5]);
-  for (const at of [E + 42, E + 44, 1_056 + SN.lb + 23, 1_056 + SN.lb + 24]) reject(`sampled ${at}`, bump(at), sampled);
+  for (const at of [E + 42, E + 44, 1_061 + SN.lb + 23, 1_061 + SN.lb + 24]) reject(`sampled ${at}`, bump(at), sampled);
   // Point primary: source 7 is bit 2 only.
   const pl = mimirClassicExecutionLayout([amm], []);
   const pointImage = programPublish(image(pl), pl, snapshot512({ feedId: FEED, revision: 4n, slot: SLOT, validUntil: 4_030n, source: 7, counts: [1, 1, 1, 1], floor: 0n }), null, 30);
   assert.equal(decodeMimirClassicExecution(pointImage).proof!.primary.point, true);
-  reject("point source as spot", (d) => { d[1_056 + SN.source] = 4; }, pointImage);
+  reject("point source as spot", (d) => { d[1_061 + SN.source] = 4; }, pointImage);
   // R11: a pure-spot primary publishes atomic-lite (source 1), flags 0, support zero; non-spot sets never do.
   const spotLayout = mimirClassicExecutionLayout([cpmm, cpmm], []);
   const spot = (source: number, l = spotLayout) => programPublish(image(l), l, snapshot512({ feedId: FEED, revision: 1n, slot: SLOT, validUntil: 4_030n, source,
@@ -284,24 +284,24 @@ const live = programPublish(data, layout, quietMirror, convSnap, 30);
 {
   // R4: a primary with no quiet/sampled row is native-bounded evidence (bit3 only); quiet or sampled bits on it are rejected.
   const nativeLayout = mimirClassicExecutionLayout([cpmm, amm], [nativeCpmm, nativeCpmm]);
-  const withProof = (primary: MimirClassicEvidenceV1) => { const d = image(nativeLayout); d.fill(1, 1_056, 1_568);
+  const withProof = (primary: MimirClassicEvidenceV1) => { const d = image(nativeLayout); d.fill(1, 1_061, 1_573);
     d.set(encodeMimirClassicPublicationProof({ ...proof, primary }), 128); return d; };
   throws(() => decodeMimirClassicExecution(withProof(evidence())), /evidence kind flags/);
   throws(() => decodeMimirClassicExecution(withProof(evidence({ sampled: false, quiet: true, quietLastRefresh: 1n, quietWidthBps: 7, sampledBandBps: 0,
     sampledCloseDeviationBps: 0 }))), /evidence kind flags/);
   // R8: converter configured count must be the execution's S.
-  const one = image(mimirClassicExecutionLayout([cpmm, quiet, amm], [nativeCpmm])); one.fill(1, 1_056, 1_568); one.set(proofBytes, 128);
+  const one = image(mimirClassicExecutionLayout([cpmm, quiet, amm], [nativeCpmm])); one.fill(1, 1_061, 1_573); one.set(proofBytes, 128);
   throws(() => decodeMimirClassicExecution(one), /converter evidence/);
 }
 
 // Mutable regions tile exactly what tag 89 may write; the immutable image is invariant under them.
 const regions = mimirClassicExecutionMutableRegions(layout);
-assert.deepEqual(regions.slice(0, 2), [[128, 384], [1_056, 1_568]]);
+assert.deepEqual(regions.slice(0, 2), [[128, 384], [1_061, 1_573]]);
 assert.deepEqual(regions.slice(2, 7), layout.rowOffsets.map((o) => [o + 400, o + 944]));
-assert.deepEqual(regions[7], [layout.converterOffset! + 672, layout.converterOffset! + 1_824]);
+assert.deepEqual(regions[7], [layout.converterOffset! + 677, layout.converterOffset! + 1_829]);
 assert.equal(regions.slice(8).reduce((a, [x, y]) => a + y - x, 0), 192 + 1_280 + 192);
 {
-  const d = Uint8Array.from(data); d.fill(0x5a, 1_056, 1_568); for (const o of layout.rowOffsets) d.set(validRingV1(777n), o + 400);
+  const d = Uint8Array.from(data); d.fill(0x5a, 1_061, 1_573); for (const o of layout.rowOffsets) d.set(validRingV1(777n), o + 400);
   assert.deepEqual(mimirClassicExecutionImmutableBytes(d), mimirClassicExecutionImmutableBytes(data));
 }
 
@@ -353,7 +353,7 @@ await assert.rejects(verifyMimirClassicDefinitionDigest(digestArgs), /definition
   await bad(mut((_, v) => v.setBigUint64(112, 4n, true)), /source set revision/);
   await bad(mut((d) => { d[80] ^= 1; }), /definition digest/);
   await bad(mut((d) => { d[layout.membershipOffsets[0]! + 4] ^= 1; }), /definition digest/);
-  await bad(mut((d) => { d[layout.converterOffset! + 352 + 200] ^= 1; }), /definition digest|InvalidClassicExecution/);
+  await bad(mut((d) => { d[layout.converterOffset! + 357 + 200] ^= 1; }), /definition digest|InvalidClassicExecution/);
   await bad(account(programPublish(sealed, layout, quietMirror, convSnap, 30).map((x, i) => (i === 128 + 112 + 3 ? x ^ 1 : x))), /converter evidence/);
 }
 
@@ -398,7 +398,7 @@ const publish = mimirFusedClassicRequest({ state: liveState, snapshotRevision: 1
 const sample = mimirFusedClassicRequest({ state: liveState, snapshotRevision: 11n, mode: "sample", declaredMaxSnapshotAge: 30 });
 assert.deepEqual([publish.previousSnapshotRevision, publish.nextSnapshotRevision, sample.nextSnapshotRevision], [11n, 12n, 11n]);
 assert.deepEqual([publish.feedConfigRevision, publish.sourceSetRevision, hex(publish.planHash), publish.ringNewestSlots],
-  [7n, 3n, hex(data.subarray(736 + 196, 736 + 228)), [100n, 101n, 102n, 103n, 104n]]);
+  [7n, 3n, hex(data.subarray(741 + 196, 741 + 228)), [100n, 101n, 102n, 103n, 104n]]);
 assert.deepEqual(sample.ringNewestSlots, publish.ringNewestSlots, "R10: sample-only heads cover all rows");
 assert.deepEqual(mimirClassicSampleOnlyRows(liveState.layout, 3), [1, 2, 3, 4], "R10: selected transition rows");
 assert.deepEqual(mimirClassicSampleOnlyRows(liveState.layout, 2), [0, 1, 2, 3, 4], "R10: quorum selects every primary row");

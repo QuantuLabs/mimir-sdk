@@ -21,13 +21,13 @@ export const MIMIR_DELETED_CLASSIC_TAGS = Object.freeze([59, 60, 77, 82, 83] as 
 
 export const MIMIR_CLASSIC_EXECUTION = Object.freeze({
   seed: "classic_execution", magic: "MIMIRCLX", version: 1, headerLength: 384, proofOffset: 128, proofLength: 256, proofMagic: "MIMIRCPR",
-  evidenceLength: 80, feedConfigOffset: 384, planOffset: 736, mirrorOffset: 1_056, rowsOffset: 1_568, feedConfigLength: 352, planLength: 320,
-  snapshotLength: 512, rowLength: 944, sourceConfigLength: 384, ringLength: 544, converterFixedLength: 1_824, converterTwapLength: 640,
+  evidenceLength: 80, feedConfigOffset: 384, planOffset: 741, mirrorOffset: 1_061, rowsOffset: 1_573, feedConfigLength: 357, planLength: 320,
+  snapshotLength: 512, rowLength: 944, sourceConfigLength: 384, ringLength: 544, converterFixedLength: 1_829, converterTwapLength: 640,
   reallocGrowth: 10_240, digestDomain: "MIMIR_FUSED_CLASSIC_DEFINITION_V1",
 } as const);
 const C = MIMIR_CLASSIC_EXECUTION;
 const ROW = { descriptor: 0, sourceConfig: 16, ring: 400 } as const;
-const CONV = { feedConfig: 0, plan: 352, twap: 672, snapshot: 1_312, rows: 1_824 } as const;
+const CONV = { feedConfig: 0, plan: 357, twap: 677, snapshot: 1_317, rows: 1_829 } as const;
 const RING_NEWEST_SLOT = 64;
 const PLAN_MIN_SOURCES = 55;
 const U64_MAX = (1n << 64n) - 1n;

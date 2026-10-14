@@ -19,15 +19,15 @@ export const MIMIR_REMOVED_COMPOSITE_TAGS = Object.freeze([65, 66, 67, 68, 69, 7
 export const MIMIR_INSTRUCTIONS_SYSVAR_ID = "Sysvar1nstructions1111111111111111111111111" as Address;
 
 export const MIMIR_COMPOSITE_EXECUTION = Object.freeze({
-  seed: "composite_execution", magic: "MIMIRCEF", version: 1, headerLength: 128, componentRowLength: 1_616,
-  converterFixedLength: 1_824, converterSourceRowLength: 944, membershipRecordHeaderLength: 4, physicalIdentityLength: 65,
+  seed: "composite_execution", magic: "MIMIRCEF", version: 1, headerLength: 128, componentRowLength: 1_621,
+  converterFixedLength: 1_829, converterSourceRowLength: 944, membershipRecordHeaderLength: 4, physicalIdentityLength: 65,
   maxBindingWidth: 8, reallocGrowth: 10_240, descriptorLength: 16, sealWitnessLength: 285,
-  cfcLength: 656, cspLength: 720, classicSnapshotLength: 512,
+  cfcLength: 661, cspLength: 720, classicSnapshotLength: 512,
 } as const);
 const L = MIMIR_COMPOSITE_EXECUTION;
-const ROW = { descriptor: 0, sourceConfig: 16, feedConfig: 400, plan: 752, ring: 1_072 } as const;
-const CONV = { feedConfig: 0, plan: 352, twap: 672, snapshot: 1_312 } as const;
-const CONV_SOURCE = { descriptor: 1_824, sourceConfig: 1_840, ring: 2_224 } as const;
+const ROW = { descriptor: 0, sourceConfig: 16, feedConfig: 400, plan: 757, ring: 1_077 } as const;
+const CONV = { feedConfig: 0, plan: 357, twap: 677, snapshot: 1_317 } as const;
+const CONV_SOURCE = { descriptor: 1_829, sourceConfig: 1_845, ring: 2_229 } as const;
 const RING_NEWEST_SLOT = 64;
 const SOURCE_CONFIG_REVISION = 360;
 const U64_MAX = (1n << 64n) - 1n;
@@ -199,7 +199,7 @@ export async function deriveMimirCompositeExecutionAddress(programId: Address, c
 }
 
 export async function mimirFusedCfcDigest(cfcAddress: Address, cfc: Uint8Array): Promise<Uint8Array> {
-  if (cfc.length !== L.cfcLength) return reject("InvalidCompositeFeed: CFC must be 656 bytes");
+  if (cfc.length !== L.cfcLength) return reject("InvalidCompositeFeed: CFC must be 661 bytes");
   return sha256(concatBytes(utf8("MIMIR_FUSED_CFC_V1"), addressBytes(cfcAddress), cfc));
 }
 

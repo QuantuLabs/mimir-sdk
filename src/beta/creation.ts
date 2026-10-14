@@ -1641,7 +1641,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   const sampledWarming = classic?.mode === "sample";
   const warming = sampledWarming ? { snapshot: "warming" as const, readiness: initialMimirSampledReadiness() } : {};
   const activationOutputSpecs = (ready = true, snapshotReady = ready && !sampledWarming): readonly ExpectedTransitionSpec[] => [
-    accountTransition(pdas.feed[0], "create", dependencies.deployment.mimirProgramId, 352, "create immutable-identity classic feed", "classic-feed-v1"),
+    accountTransition(pdas.feed[0], "create", dependencies.deployment.mimirProgramId, 357, "create immutable-identity classic feed", "classic-feed-v1"),
     accountTransition(pdas.sourcingPlan[0], "create", dependencies.deployment.mimirProgramId, 320, "create canonical sourcing plan"),
     accountTransition(pdas.twap[0], "create", dependencies.deployment.mimirProgramId, 640, "create awaiting-refresh TWAP sentinel", "feed-twap-sentinel-v0"),
     accountTransition(pdas.snapshot[0], "create", dependencies.deployment.mimirProgramId, 512,
@@ -2605,7 +2605,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     ...identityTransitionSpecs(dependencies, agent, args.identity.asset),
     accountTransition(displayNameMetadata, "create", dependencies.deployment.agentRegistryProgramId, 332,
       "create immutable identity display name", "identity-display-name-v1"),
-    accountTransition(encoded.configAddress, "create", program, 656, "create immutable-identity composite feed", "composite-feed-v1"),
+    accountTransition(encoded.configAddress, "create", program, 661, "create immutable-identity composite feed", "composite-feed-v1"),
     accountTransition(feeVault, "create", program, 160, "create composite fee vault"),
     accountTransition(collateralLock, "create", program, 160, "create composite collateral lock", "mimir-exact-layout-v1"),
     ...(staged ? [] : executionSpecs),

@@ -722,7 +722,7 @@ export async function assertRefreshableIdentity(
     if (config) {
       const decoded = decodeMimirCompositeConfig(config.data);
       const view = new DataView(config.data.buffer, config.data.byteOffset, config.data.byteLength);
-      const conversion = config.data.subarray(192, 224);
+      const conversion = config.data.subarray(197, 229);
       const identity = { creator: decoded.creator, quoteMint: decoded.quoteMint, priceExponent: view.getInt32(112, true),
         solConversionSourceConfig: isZeroBytes(conversion) ? undefined : bytesAddress(conversion),
         components: decoded.components.map(({ feed, sourceConfig, quantityX64 }) => ({ feedId: feed, sourceConfig, quantityX64 })) };

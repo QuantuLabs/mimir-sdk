@@ -492,7 +492,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
       })) {
     betaError("PLAN_STALE", "registry is not canonical and active");
   }
-  const feedAccount = exactProgramAccount(rows.get(pdas.feed[0]), program, 352, "feed config");
+  const feedAccount = exactProgramAccount(rows.get(pdas.feed[0]), program, 357, "feed config");
   const planAccount = exactProgramAccount(rows.get(pdas.sourcingPlan[0]), program, 320, "sourcing plan");
   let feed; let plan;
   try { feed = decodeMimirBetaLiveFeed(feedAccount.data); plan = await decodeMimirBetaLivePlan(planAccount.data); }

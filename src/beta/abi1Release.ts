@@ -79,8 +79,8 @@ export interface MimirCapabilityManifestV1 {
 }
 
 export const MIMIR_ABI1_LIMITS = Object.freeze({ staticKeys: 64, targetMaxKeys: 54, bytes: 4_096, outerInstructions: 64, cu: 1_400_000, reallocGrowth: 10_240 });
-const STATE = Object.freeze({ cfcLength: 656, cspLength: 720, classicSnapshotLength: 512, executionMagic: "MIMIRCEF", executionVersion: 1,
-  executionSeed: "composite_execution", headerLength: 128, componentRowLength: 1_616, converterFixedLength: 1_824, converterSourceRowLength: 944,
+const STATE = Object.freeze({ cfcLength: 661, cspLength: 720, classicSnapshotLength: 512, executionMagic: "MIMIRCEF", executionVersion: 1,
+  executionSeed: "composite_execution", headerLength: 128, componentRowLength: 1_621, converterFixedLength: 1_829, converterSourceRowLength: 944,
   membershipRecordHeaderLength: 4, physicalIdentityLength: 65, maxBindingWidth: 8, transactionClosedInit: true, freshCfcSameTx: true, lazyInit: false,
   classicExecutionMagic: "MIMIRCLX", classicExecutionSeed: "classic_execution", classicHeaderLength: 384, classicProofLength: 256, classicRowLength: 944 });
 const TAGS = Object.freeze({ fusedClassic: MIMIR_FUSED_CLASSIC_TAG, initFusedClassic: MIMIR_INIT_FUSED_CLASSIC_TAG,
@@ -406,10 +406,10 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
           wire.ringNewestSlots, current.ringNewestSlots), ringNewestSlots: wire.ringNewestSlots, ensureSample: true } : current });
   } else {
     const [cfcAddress, cfcBump] = await deriveMimirBetaPda({ programId, seed: "composite_feed_config", values: [id] });
-    const cfc = (await owned(cfcAddress, 656)).data; const config = decodeMimirCompositeConfig(cfc);
+    const cfc = (await owned(cfcAddress, 661)).data; const config = decodeMimirCompositeConfig(cfc);
     const view = new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength); const u = (o: number) => view.getBigUint64(o, true);
     const revision = new DataView(cfc.buffer, cfc.byteOffset, cfc.byteLength).getBigUint64(168, true);
-    const converterAddress = isZeroBytes(cfc.subarray(192, 224)) ? null : bytesAddress(cfc.subarray(192, 224));
+    const converterAddress = isZeroBytes(cfc.subarray(197, 229)) ? null : bytesAddress(cfc.subarray(197, 229));
     if (!bytesEqual(state.compositeFeedId, id) || state.cfc !== cfcAddress || config.feedId !== bytesAddress(id) || config.bump !== cfcBump ||
         config.components.length !== producer.n || !!state.converter !== !!converterAddress || state.cfcRevision !== revision || u(33) !== revision ||
         !bytesEqual(await mimirFusedCfcDigest(cfcAddress, cfc), state.cfcDigest)) mismatch("composite config binding");

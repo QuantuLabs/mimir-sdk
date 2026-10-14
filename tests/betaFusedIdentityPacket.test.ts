@@ -44,15 +44,15 @@ assert.equal(new TextEncoder().encode(exactBoundaryUri).length, MIMIR_BETA_AGENT
 const code = (expected: string) => (error: unknown) => (error as { code?: string }).code === expected;
 
 function rawCompositeConfig(componentCount: number): Uint8Array {
-  const config = new Uint8Array(656); const view = new DataView(config.buffer);
-  view.setUint16(8, 1, true); view.setUint16(10, 656, true); view.setUint32(12, 1, true);
+  const config = new Uint8Array(661); const view = new DataView(config.buffer);
+  view.setUint16(8, 1, true); view.setUint16(10, 661, true); view.setUint32(12, 1, true);
   config[119] = componentCount; config.set([3, 65, 66, 67, 0, 0, 0], 185);
   for (let index = 0; index < componentCount; index += 1) {
-    const offset = 224 + index * 80;
+    const offset = 229 + index * 80;
     config.fill(index + 1, offset, offset + 32); config.fill(index + 11, offset + 32, offset + 64);
     view.setBigUint64(offset + 64, BigInt(index + 1), true);
   }
-  config.set(addressBytes(asset), 624);
+  config.set(addressBytes(asset), 629);
   return config;
 }
 
@@ -95,10 +95,10 @@ async function compileFused(kind: "classic" | "composite", count: 1 | 2 | 3 | 4 
     const componentSources = Array.from({ length: count }, (_, index) =>
       bytesAddress(config.subarray(256 + index * 80, 288 + index * 80)));
     const conversionSource = withSolConversion ? fresh() : undefined;
-    if (conversionSource) config.set(addressBytes(conversionSource), 192);
+    if (conversionSource) config.set(addressBytes(conversionSource), 197);
     const sourceAccounts = [...componentSources, ...(conversionSource ? [conversionSource] : [])].map((source) => meta(source));
     const componentAccounts = Array.from({ length: count }, (_, index) => {
-      const offset = 224 + index * 80;
+      const offset = 229 + index * 80;
       return [meta(bytesAddress(config.subarray(offset, offset + 32))), meta(fresh()), meta(authority, false, true)];
     }).flat();
     const accounts = [meta(authority, true, true), meta(authority, true), meta(), meta(fresh(), false, true), meta(),
@@ -160,16 +160,16 @@ for (const count of [1, 2, 3, 4, 5] as const) {
 }
 const worstSimple = profiles.find((profile) => profile.kind === "classic" && profile.count === 5)!;
 const worstComposite = profiles.find((profile) => profile.kind === "composite" && profile.count === 5 && profile.conversion)!;
-assert.equal(worstSimple.serializedTransactionBytes, 2399); assert.equal(worstSimple.accountCount, 62);
+assert.equal(worstSimple.serializedTransactionBytes, 2404); assert.equal(worstSimple.accountCount, 62);
 // Composite fixtures share the synthetic address sequence with later Classic fixtures.
 assert.deepEqual(profiles.filter((profile) => profile.kind === "classic").map(({ count, messageHash, wireHash }) => ({ count, messageHash, wireHash })), [
-  { count: 1, messageHash: "680c4c3be435e3ac51cdd840318ed628526affa71fd1891800194e7b4b27aca2", wireHash: "6c1a635dcd9f737ac57347a9a3062434569b9f6cc5c0fbf341684faa3ca76944" },
-  { count: 2, messageHash: "d4bd12834e36f00194e5b471086166333acfa29facc8d9fe793ac12948d461d1", wireHash: "5d30516dc05e0070b2f6bb76b9173d40bfb1b0e7e7f6ee088ff99e3e2d30298f" },
-  { count: 3, messageHash: "2e6e01eb4f93243198dba8e1bf451ffd69d9007a05683f4e7fda318e1093f67c", wireHash: "d26389961184682292895db4763064a3ac4d9f824a96976aeda2a57fea9ce6ee" },
-  { count: 4, messageHash: "eec7f80316361c4bf381171fd416cea80dfbfa49ad9fd57d395a61771020ed7f", wireHash: "8fe959004d023b4f35a9794ede07a028fb246ee3deb6334026ece40dbf686319" },
-  { count: 5, messageHash: "985b10de3f03c8decfdc3b3a79ecf43631671e5b0c57a08cc623bfc8d21f15ee", wireHash: "08f07953e0ef19e090f9f28ee09f4250e5ac822876d9f7e137f2350512200da4" },
+  { count: 1, messageHash: "714ac0548e094395adfd72e6917d11639316d6118bbd8a918c8224949760d8d8", wireHash: "3c04fc57dcff9827e61ada199ecdf04be65f4ab965b459830a1580c685048ec4" },
+  { count: 2, messageHash: "1672d0366c5777556f7a25a94819c9a934f31bd61edb2ae317556af45dc80754", wireHash: "6338576475b97f81e05412e673bd3fac18d95810ada9f906f3a8dbe228b0bab7" },
+  { count: 3, messageHash: "4a87e35e9b818e5c98674c4599fdabb2b0bd2fea64017fc8412c9d983a140a07", wireHash: "011792c69d668071236d685e52019d90e0817ed976fa01354dc408de4d2de5bc" },
+  { count: 4, messageHash: "5e8e5df1907f0c6fa8463ab6264ada923689e72a6e75b7d0b76cc0750d02b409", wireHash: "3994d16bb9c33a7fb13075b8ac229cb16a1d27ceaad646828091f8e0f7d44e14" },
+  { count: 5, messageHash: "74db3541eef0c7220069f1317c15d5b6ff8b7f2e5df913a5e4e055ea31a5d808", wireHash: "5a4f0b0845b8873e683fe91350163d0b69ca574b3c25013d2e052196c24cb3b0" },
 ], "Classic fused bytes and hashes remain exact");
-assert.equal(worstComposite.serializedTransactionBytes, 2542); assert.equal(worstComposite.accountCount, 37);
+assert.equal(worstComposite.serializedTransactionBytes, 2547); assert.equal(worstComposite.accountCount, 37);
 assert.ok(profiles.every((profile) => profile.fitsPacketLimit && profile.serializedTransactionBytes <= 4096 && profile.accountCount <= 64 &&
   profile.instructionCount === (profile.kind === "composite" ? 4 : profile.count === 1 ? 5 : 3) && profile.signatureCount === 2));
 
@@ -322,13 +322,13 @@ await assert.doesNotReject(() => encodeMimirBetaCompositeV1Config({
 
 const oneComponentConfig = rawCompositeConfig(1);
 const repeatedFeedConfig = rawCompositeConfig(2);
-repeatedFeedConfig.set(repeatedFeedConfig.subarray(224, 256), 304);
+repeatedFeedConfig.set(repeatedFeedConfig.subarray(229, 261), 309);
 const repeatedSourceConfig = rawCompositeConfig(2);
-repeatedSourceConfig.set(repeatedSourceConfig.subarray(256, 288), 336);
-const reversedConfig = rawCompositeConfig(2); const firstComponent = reversedConfig.slice(224, 304);
-reversedConfig.copyWithin(224, 304, 384); reversedConfig.set(firstComponent, 304);
-const zeroQuantityConfig = rawCompositeConfig(2); zeroQuantityConfig.fill(0, 288, 304);
-const dirtyInactiveConfig = rawCompositeConfig(2); dirtyInactiveConfig[384] = 1;
+repeatedSourceConfig.set(repeatedSourceConfig.subarray(261, 293), 341);
+const reversedConfig = rawCompositeConfig(2); const firstComponent = reversedConfig.slice(229, 309);
+reversedConfig.copyWithin(229, 309, 389); reversedConfig.set(firstComponent, 309);
+const zeroQuantityConfig = rawCompositeConfig(2); zeroQuantityConfig.fill(0, 293, 309);
+const dirtyInactiveConfig = rawCompositeConfig(2); dirtyInactiveConfig[389] = 1;
 for (const config of [repeatedFeedConfig, repeatedSourceConfig, reversedConfig,
   zeroQuantityConfig, dirtyInactiveConfig]) {
   assert.throws(() => encodeMimirBetaIdentityCompositeData(config), code("PROGRAM_ABI_MISMATCH"));

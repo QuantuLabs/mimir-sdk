@@ -67,7 +67,7 @@ test("closed ordinary and output account shells authenticate owner, length, PDA,
   assert.equal(ordinarySnapshot.configKey.toBase58(), ordinaryConfigKey.toBase58());
   assert.equal(ordinaryConfig.orientation, SourceDirection.QuotePerBase);
   const policyCommitment = computeMimirFeedPolicyCommitmentV1(key(25), ordinaryConfig).toString("hex");
-  assert.equal(policyCommitment, "a21872c138314f9a828698508740d8a07ac27d4620eced4699de086db070160b");
+  assert.equal(policyCommitment, "b6419a2763366ec50fcaaf3de215549f6af41a45163c4b0f500bc17f50dd00d5");
   assert.notEqual(policyCommitment, "1cd0b13643518a315a9bc4a2e790a081d4068f8431e12a968e7e7b7e361696c6");
 
   const configDataV1 = Buffer.concat([legacyConfigData, hash(90)]);
@@ -90,24 +90,24 @@ test("closed ordinary and output account shells authenticate owner, length, PDA,
   assert.deepEqual(policyCommitmentV1, nativeCommitmentV1);
 
   const changedIdentityData = Buffer.from(configDataV1);
-  changedIdentityData[320] ^= 1;
-  assert.deepEqual(changedIdentityData.subarray(0, 320), configDataV1.subarray(0, 320));
-  assert.notDeepEqual(changedIdentityData.subarray(320), configDataV1.subarray(320));
+  changedIdentityData[325] ^= 1;
+  assert.deepEqual(changedIdentityData.subarray(0, 325), configDataV1.subarray(0, 325));
+  assert.notDeepEqual(changedIdentityData.subarray(325), configDataV1.subarray(325));
   const changedIdentity = verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: changedIdentityData });
   assert.notDeepEqual(computeMimirFeedPolicyCommitmentV1(registry, changedIdentity), policyCommitmentV1);
 
   const noTickerV1 = Buffer.from(configDataV1);
   noTickerV1.writeUInt32LE(0, CONFIG_OFFSETS.flags);
-  noTickerV1.fill(0, 313, 320);
+  noTickerV1.fill(0, 313, 325);
   assert.equal(verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: noTickerV1 }).data.length, FEED_CONFIG_V1_HEADER_LEN);
   const badNoTicker = Buffer.from(noTickerV1); badNoTicker[313] = 1;
   assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: badNoTicker }));
-  const sevenByteTicker = Buffer.from(configDataV1); Buffer.from("ABC1234").copy(sevenByteTicker, 313);
-  assert.doesNotThrow(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: sevenByteTicker }));
+  const twelveByteTicker = Buffer.from(configDataV1); Buffer.from("ABC123456789").copy(twelveByteTicker, 313);
+  assert.doesNotThrow(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: twelveByteTicker }));
 
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: configDataV1.subarray(0, 351) }));
+  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: configDataV1.subarray(0, 356) }));
   assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: Buffer.concat([configDataV1, Buffer.from([0])]) }));
-  const zeroIdentity = Buffer.from(configDataV1); zeroIdentity.fill(0, 320, FEED_CONFIG_V1_HEADER_LEN);
+  const zeroIdentity = Buffer.from(configDataV1); zeroIdentity.fill(0, 325, FEED_CONFIG_V1_HEADER_LEN);
   assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: zeroIdentity }));
   const badV1Flags = Buffer.from(configDataV1); badV1Flags.writeUInt32LE(2, CONFIG_OFFSETS.flags);
   assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: badV1Flags }));

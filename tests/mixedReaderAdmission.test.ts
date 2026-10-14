@@ -33,7 +33,7 @@ for (const name of ["pos_src5_solua_like_0x81_0x82", "pos_src6_sampled_9_9_floor
     [132, 164], [164, 196], [228, 260], [260, 292], [292, 300]] as const;
   plan.set(await mimirBetaHashv([Buffer.from("MIMIR_MINT_ORACLE_PLAN_V3"), ...offsets.map(([a, z]) => plan.subarray(a, z))]), 196);
   const livePlan = await decodeMimirBetaLivePlan(plan);
-  const cfg = new Uint8Array(352); cfg.set(buildTestFeedConfigHeader()); u16(cfg, 8, 1); u16(cfg, 10, 352); cfg.fill(8, 320); cfg.set(h.feedId, 16);
+  const cfg = new Uint8Array(357); cfg.set(buildTestFeedConfigHeader()); u16(cfg, 8, 1); u16(cfg, 10, 357); cfg.fill(8, 325); cfg.set(h.feedId, 16);
   u64(cfg, 80, h.registryEpoch); u64(cfg, 88, h.feedConfigRevision); dv(cfg).setInt32(112, h.priceExponent, true); cfg[116] = Math.max(1, h.riskTier);
   cfg[120] = h.sourceCount; cfg[121] = h.venueCount; cfg[122] = h.correlationGroupCount; u16(cfg, 124, 0); u16(cfg, 126, 10000); u16(cfg, 128, 10000);
   u16(cfg, 130, 150); u16(cfg, 132, 150); cfg.set(planKey.toBytes(), 168); cfg.fill(0, 200, 232); cfg.set(h.anchorPolicyHash, 232); cfg.set(h.nativeExceptionHash, 264);

@@ -82,7 +82,7 @@ assert.equal(await isMimirBetaVariantOccupied({ rpc: rpcWith(() => null), ...pai
 assert.equal(await isMimirBetaVariantOccupied({ rpc: rpcWith(a => (v1Pdas.has(a) ? acct(system, 0, 5_000_000n) : null)), ...pair, variant: 1 }), false);
 for (const pda of v1Pdas) {
   assert.equal(await isMimirBetaVariantOccupied({ rpc: rpcWith(a => (a === pda ? acct(system, 1) : null)), ...pair, variant: 1 }), true);
-  assert.equal(await isMimirBetaVariantOccupied({ rpc: rpcWith(a => (a === pda ? acct(programId, 352) : null)), ...pair, variant: 1 }), true);
+  assert.equal(await isMimirBetaVariantOccupied({ rpc: rpcWith(a => (a === pda ? acct(programId, 357) : null)), ...pair, variant: 1 }), true);
 }
 const seq = (values: number[]) => { let i = 0; return () => values[i++ % values.length]!; };
 const calls = { reads: 0, addresses: 0 };
@@ -107,11 +107,11 @@ assert.equal(recoverMintPairFeedVariant(new PublicKey(Buffer.alloc(32, 10)), usd
 
 // Realistic program-owned accounts: classic feed configs at their PDAs and a source config bound to a pool.
 const classicConfig = (feedId: Address, version: 0 | 1, riskTier: number, minSources: number) => {
-  const d = new Uint8Array(version === 1 ? 352 : 320); const view = new DataView(d.buffer);
+  const d = new Uint8Array(version === 1 ? 357 : 325); const view = new DataView(d.buffer);
   d.set(Buffer.from("MIMIRCFG")); view.setUint16(8, version, true); view.setUint16(10, d.length, true);
   d.set(new PublicKey(feedId).toBytes(), 16); d.set(sol.toBytes(), 48); d.set(usdc.toBytes(), 80);
   d[116] = riskTier; d[117] = 3; d[118] = 9; d[119] = 6; d[120] = minSources; d[121] = 1; d[122] = 1; d[312] = 255;
-  if (version === 1) d.fill(9, 320, 352);
+  if (version === 1) d.fill(9, 325, 357);
   return d;
 };
 const accounts = new Map<Address, { owner: string; data: Uint8Array }>();
@@ -151,7 +151,7 @@ assert.deepEqual([ranked[1]!.configuredSourceCount, ranked[1]!.pools, ranked[2]!
 accounts.delete(lowerPda); gpaCalls.length = 0;
 const listed = await listMimirBetaPairFeeds({ rpc: realRpc, ...pair });
 assert.deepEqual(listed.map((feed) => feed.variant), [4242, 7, 0], "SPEC 5.2 order; spoofed address and foreign owner dropped");
-assert.deepEqual(gpaCalls.map((c) => Number(c.filters[0].dataSize)), [352, 320]);
+assert.deepEqual(gpaCalls.map((c) => Number(c.filters[0].dataSize)), [357, 325]);
 assert.deepEqual(gpaCalls[0].filters.slice(1).map((f: any) => Number(f.memcmp.offset)), [0, 48, 80]);
 const rows = [...accounts.keys()].map((feedConfig) => ({ feedConfig, baseMint: pair.baseMint, quoteMint: pair.quoteMint }));
 const fetched = await fetchMimirBetaIndexerPairFeeds({ url: "http://indexer/", ...pair,
