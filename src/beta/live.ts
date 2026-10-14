@@ -60,6 +60,8 @@ export interface PrepareMimirBetaClassicRefreshArgs {
   readonly converterPools?: readonly MimirBetaEligiblePool[];
   /** Verified ABI-1 capability; required off localnet. */
   readonly capability?: MimirAbi1Capability;
+  /** `sample` signs the exact CAS instead of the default ensure floors. */
+  readonly exactSample?: boolean;
 }
 
 export interface MimirBetaPreparedClassicRefresh {
@@ -660,7 +662,7 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
     execution, layout: state.layout, primaryExternals: classicRowExternals(state.layout.descriptors.slice(0, state.componentCount), loaded),
     converterExternals: converter ? classicRowExternals(state.layout.descriptors.slice(state.componentCount), converter) : [],
     request: mimirFusedClassicRequest({ state, snapshotRevision: new DataView(snapshotAccount.data.buffer, snapshotAccount.data.byteOffset).getBigUint64(96, true), mode: args.mode,
-      declaredMaxSnapshotAge: args.declaredMaxSnapshotAge }) });
+      declaredMaxSnapshotAge: args.declaredMaxSnapshotAge, ensure: args.exactSample !== true }) });
   const blockhash = parseBlockhash(await dependencies.rpc.getLatestBlockhash({ commitment }).send());
   const transaction = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: blockhash.blockhash,
     lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions: [instruction] });

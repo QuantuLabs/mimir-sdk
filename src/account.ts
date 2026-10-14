@@ -223,7 +223,9 @@ export function verifyFeedSnapshotAccount(args: {
     );
     if (
       args.policy.expectedTwapRevision !== 0n &&
-      twapHeader.revision !== args.policy.expectedTwapRevision
+      (args.policy.minimumRevision === true
+        ? twapHeader.revision < args.policy.expectedTwapRevision
+        : twapHeader.revision !== args.policy.expectedTwapRevision)
     ) {
       throw new Error("UnexpectedTwapRevision");
     }

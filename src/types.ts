@@ -633,6 +633,8 @@ export interface SnapshotPolicy {
   expectedTwapRevision: bigint;
   expectedRouteabilityStatus: number;
   flags: number;
+  /** Tag-0 minimum mode: the snapshot/TWAP revisions are floors and the accepted observation is returned. */
+  minimumRevision?: boolean;
 }
 
 export interface RefreshTwapPolicy {

@@ -399,7 +399,9 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
     rebuilt = buildMimirFusedClassicInstruction({ programId, snapshot, registry: canonical.registry[0], execution, layout: state.layout,
       primaryExternals: vectors.slice(0, producer.n), converterExternals: vectors.slice(producer.n),
       request: producer.action === "publish" ? { ...current, ...publishFloors(wire.previousSnapshotRevision, current.previousSnapshotRevision,
-        wire.ringNewestSlots, current.ringNewestSlots), ringNewestSlots: wire.ringNewestSlots } : current });
+        wire.ringNewestSlots, current.ringNewestSlots), ringNewestSlots: wire.ringNewestSlots }
+        : wire.ensureSample ? { ...current, ...sampleFloors(wire.previousSnapshotRevision, current.previousSnapshotRevision,
+          wire.ringNewestSlots, current.ringNewestSlots), ringNewestSlots: wire.ringNewestSlots, ensureSample: true } : current });
   } else {
     const [cfcAddress, cfcBump] = await deriveMimirBetaPda({ programId, seed: "composite_feed_config", values: [id] });
     const cfc = (await owned(cfcAddress, 656)).data; const config = decodeMimirCompositeConfig(cfc);
@@ -458,6 +460,10 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
 function publishFloors(previous: bigint, current: bigint, signedHeads: readonly bigint[], heads: readonly bigint[]) {
   if (previous > current || signedHeads.some((h, i) => h > heads[i]!)) mismatch("publish floor above current state");
   return { previousSnapshotRevision: previous, nextSnapshotRevision: previous + 1n };
+}
+
+function sampleFloors(previous: bigint, current: bigint, signedHeads: readonly bigint[], heads: readonly bigint[]) {
+  return { previousSnapshotRevision: publishFloors(previous, current, signedHeads, heads).previousSnapshotRevision, nextSnapshotRevision: previous };
 }
 
 function assertStandaloneMetadata(claim: Readonly<{ recipes: readonly MimirFusedRecipe[]; converterSourceCount: number }>,

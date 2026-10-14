@@ -495,7 +495,7 @@ export interface MimirFusedClassicRequest {
   readonly feedId: Uint8Array;
   /** Proof `EV_AGE`; a fresh publication is reused only when it was published under this same age. */
   readonly declaredMaxSnapshotAge: number;
-  /** Publish: floor on the current snapshot revision. Sample-only: exact. */
+  /** Publish or ensure-sample: floor on the current snapshot revision. Exact sample-only: exact. */
   readonly previousSnapshotRevision: bigint;
   /** Publish: minimum landed revision; the program reuses a fresh publication at or above it, else publishes `current+1`. */
   readonly nextSnapshotRevision: bigint;
@@ -504,8 +504,10 @@ export interface MimirFusedClassicRequest {
   readonly planHash: Uint8Array;
   readonly converterSourceCount: number;
   readonly feedConfigRevision: bigint;
-  /** Private-ring newest slots, primary then converter. Publish: per-row lower bounds. Sample-only: exact. */
+  /** Private-ring newest slots, primary then converter. Publish or ensure-sample: per-row lower bounds. Exact sample-only: exact. */
   readonly ringNewestSlots: readonly bigint[];
+  /** Sample-only byte 93 = 1: a row already sampled past its floor is kept (no write), others sample from the actual predecessor. */
+  readonly ensureSample?: boolean;
 }
 
 export function encodeMimirFusedClassicData(r: MimirFusedClassicRequest): Uint8Array {
@@ -514,11 +516,11 @@ export function encodeMimirFusedClassicData(r: MimirFusedClassicRequest): Uint8A
       !isU(r.declaredMaxSnapshotAge, 0xffff) || r.declaredMaxSnapshotAge === 0 || !u64ok(r.previousSnapshotRevision) || !u64ok(r.nextSnapshotRevision) ||
       (r.nextSnapshotRevision !== r.previousSnapshotRevision && r.nextSnapshotRevision !== r.previousSnapshotRevision + 1n) ||
       !u64ok(r.sourceSetRevision) || !u64ok(r.feedConfigRevision) || !(r.planHash instanceof Uint8Array) || r.planHash.length !== 32 ||
-      r.ringNewestSlots.some((x) => !u64ok(x))) {
+      r.ringNewestSlots.some((x) => !u64ok(x)) || (r.ensureSample === true && r.nextSnapshotRevision !== r.previousSnapshotRevision)) {
     return reject("InvalidInstruction: tag-89 CAS request");
   }
   const out = concatBytes(u8(MIMIR_FUSED_CLASSIC_TAG), feedId32(r.feedId), le(2, r.declaredMaxSnapshotAge), le(8, r.previousSnapshotRevision),
-    le(8, r.nextSnapshotRevision), u8(r.componentCount), le(8, r.sourceSetRevision), r.planHash, u8(r.converterSourceCount), new Uint8Array(3),
+    le(8, r.nextSnapshotRevision), u8(r.componentCount), le(8, r.sourceSetRevision), r.planHash, u8(r.converterSourceCount), u8(r.ensureSample ? 1 : 0), new Uint8Array(2),
     le(8, r.feedConfigRevision), ...r.ringNewestSlots.map((x) => le(8, x)));
   if (out.length !== 104 + 8 * w) return reject("InvalidInstruction: tag-89 length");
   return out;
@@ -527,11 +529,12 @@ export function encodeMimirFusedClassicData(r: MimirFusedClassicRequest): Uint8A
 export function decodeMimirFusedClassicData(d: Uint8Array): MimirFusedClassicRequest {
   if (d.length < 104 || d[0] !== MIMIR_FUSED_CLASSIC_TAG) return reject("InvalidInstruction: not tag 89");
   const v = dv(d); const n = d[51]!; const s = d[92]!;
-  if (d.length !== 104 + 8 * (n + s) || !isZeroBytes(d.subarray(93, 96))) return reject("InvalidInstruction: tag-89 length/reserved");
+  if (d.length !== 104 + 8 * (n + s) || d[93]! > 1 || !isZeroBytes(d.subarray(94, 96))) return reject("InvalidInstruction: tag-89 length/reserved");
   const r: MimirFusedClassicRequest = { feedId: Uint8Array.from(d.subarray(1, 33)), declaredMaxSnapshotAge: v.getUint16(33, true),
     previousSnapshotRevision: v.getBigUint64(35, true), nextSnapshotRevision: v.getBigUint64(43, true), componentCount: n,
     sourceSetRevision: v.getBigUint64(52, true), planHash: Uint8Array.from(d.subarray(60, 92)), converterSourceCount: s,
-    feedConfigRevision: v.getBigUint64(96, true), ringNewestSlots: Array.from({ length: n + s }, (_, i) => v.getBigUint64(104 + 8 * i, true)) };
+    feedConfigRevision: v.getBigUint64(96, true), ringNewestSlots: Array.from({ length: n + s }, (_, i) => v.getBigUint64(104 + 8 * i, true)),
+    ...(d[93] === 1 ? { ensureSample: true } : {}) };
   encodeMimirFusedClassicData(r);
   return r;
 }
@@ -539,12 +542,13 @@ export function decodeMimirFusedClassicData(d: Uint8Array): MimirFusedClassicReq
 export type MimirClassicRefreshMode = "sample" | "publish";
 
 /**
- * CAS from the decoded execution and current public snapshot revision. Sample-only keeps `new=previous=r`, exact.
+ * CAS from the decoded execution and current public snapshot revision. Sample-only keeps `new=previous=r`, exact unless `ensure`.
+ * `ensure` (sample only) makes `r` and the heads floors, so a competing sampler/publisher turns the anchor into a Noop.
  * Publish is `new=previous+1`: `previous` is a floor, `new` the minimum landed revision, ring heads per-row lower bounds.
  * Read the landed revision and slot from the snapshot/proof, never from this request.
  */
 export function mimirFusedClassicRequest(a: Readonly<{
-  state: MimirClassicExecution; snapshotRevision: bigint; mode: MimirClassicRefreshMode; declaredMaxSnapshotAge: number;
+  state: MimirClassicExecution; snapshotRevision: bigint; mode: MimirClassicRefreshMode; declaredMaxSnapshotAge: number; ensure?: boolean;
 }>): MimirFusedClassicRequest {
   const st = a.state;
   if (!st.active) return reject("ClassicExecutionNotReady: execution is not active");
@@ -553,7 +557,8 @@ export function mimirFusedClassicRequest(a: Readonly<{
   return { feedId: st.feedId, declaredMaxSnapshotAge: a.declaredMaxSnapshotAge, previousSnapshotRevision: a.snapshotRevision,
     nextSnapshotRevision: a.mode === "publish" ? a.snapshotRevision + 1n : a.snapshotRevision, componentCount: st.componentCount,
     sourceSetRevision: st.sourceSetRevision, planHash: Uint8Array.from(plan.planHash), converterSourceCount: st.converterSourceCount,
-    feedConfigRevision: feed.feedConfigRevision, ringNewestSlots: [...st.primary, ...(st.converter?.sources ?? [])].map((r) => r.ringNewestSlot) };
+    feedConfigRevision: feed.feedConfigRevision, ringNewestSlots: [...st.primary, ...(st.converter?.sources ?? [])].map((r) => r.ringNewestSlot),
+    ...(a.ensure && a.mode === "sample" ? { ensureSample: true } : {}) };
 }
 
 /**

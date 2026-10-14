@@ -501,6 +501,7 @@ export const GovernanceActionTargetKind =
 export const VerifyFlags = PUBLIC_AUTHORITY.VerifyFlags;
 
 export const VERIFY_SNAPSHOT_TAG = 0;
+export const VERIFY_SNAPSHOT_MODE_MINIMUM = 1;
 export const RECLAIM_FEED_RESERVATION_TAG = 14;
 export const UPSERT_REGISTRY_TAG = 19;
 export const REFRESH_SOURCE_RING_FROM_CPMM_TAG = 23;

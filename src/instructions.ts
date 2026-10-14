@@ -28,6 +28,7 @@ import {
   UPSERT_ADMIN_CONFIG_V1_LEN,
   UPSERT_ADMIN_CONFIG_V1_TAG,
   UPSERT_REGISTRY_TAG,
+  VERIFY_SNAPSHOT_MODE_MINIMUM,
   VERIFY_SNAPSHOT_TAG,
   MAX_TWAP_AGGREGATION_SOURCES,
   MAX_COMPOSITE_COMPONENTS,
@@ -262,7 +263,8 @@ export function encodeVerifySnapshotData(policy: SnapshotPolicy): Buffer {
       8 +
       8 +
       1 +
-      1,
+      1 +
+      (policy.minimumRevision === true ? 1 : 0),
   );
   let offset = 0;
   out[offset] = VERIFY_SNAPSHOT_TAG;
@@ -301,7 +303,23 @@ export function encodeVerifySnapshotData(policy: SnapshotPolicy): Buffer {
   out.writeUInt8(policy.expectedRouteabilityStatus, offset);
   offset += 1;
   out.writeUInt8(policy.flags, offset);
+  if (policy.minimumRevision === true) out.writeUInt8(VERIFY_SNAPSHOT_MODE_MINIMUM, offset + 1);
   return out;
+}
+
+/** Tag-0 minimum-mode return data: the observation the program actually accepted. */
+export function decodeVerifySnapshotReturnData(data: Uint8Array): {
+  snapshotRevision: bigint;
+  snapshotSlot: bigint;
+  twapRevision: bigint;
+} {
+  if (data.length !== 24) throw new Error("InvalidVerifySnapshotReturnData");
+  const view = new DataView(data.buffer, data.byteOffset, 24);
+  return {
+    snapshotRevision: view.getBigUint64(0, true),
+    snapshotSlot: view.getBigUint64(8, true),
+    twapRevision: view.getBigUint64(16, true),
+  };
 }
 
 export function createVerifySnapshotInstruction(args: {

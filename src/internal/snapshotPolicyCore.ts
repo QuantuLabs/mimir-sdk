@@ -103,7 +103,9 @@ export function verifySnapshotHeaderPolicy(
   if (header.priceExponent !== policy.expectedPriceExponent) throw new Error("InvalidExponent");
   if (
     policy.expectedSnapshotRevision !== 0n &&
-    header.snapshotRevision !== policy.expectedSnapshotRevision
+    (policy.minimumRevision === true
+      ? header.snapshotRevision < policy.expectedSnapshotRevision
+      : header.snapshotRevision !== policy.expectedSnapshotRevision)
   ) {
     throw new Error("UnexpectedSnapshotRevision");
   }
