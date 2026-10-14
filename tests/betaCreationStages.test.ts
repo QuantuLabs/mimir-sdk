@@ -40,7 +40,7 @@ import {
 import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "../src/beta/capture.js";
 import { MIMIR_RENT_SYSVAR } from "../src/beta/rent.js";
 const testRentSysvar = (() => { const data = new Uint8Array(17); const view = new DataView(data.buffer); view.setBigUint64(0, 100n, true); view.setFloat64(8, 1, true); return data; })();
-import { MimirBetaCollateralRequiredError, MimirBetaConverterIneligibleError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure } from "../src/beta/errors.js";
+import { MimirBetaCollateralRequiredError, MimirBetaConverterIneligibleError, MimirBetaError, MimirBetaIdentityAssetMissingError, MimirBetaSimulationError, mimirBetaSimulationFailure } from "../src/beta/errors.js";
 import { MimirClassicNativeNotReadyError, rankMimirBetaConverterEligibility, type MimirBetaConverterEligibility } from "../src/beta/live.js";
 import { decodeMimirCompositeConfig } from "../src/beta/codecs.js";
 import type { MimirBetaEligiblePool } from "../src/beta/discovery.js";
@@ -657,6 +657,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     componentInputCapture?: MimirBetaCompositeComponentInput[];
     existingSentinelPools?: readonly MimirBetaEligiblePool[];
     existingComponentAccounts?: readonly OfflineNativeAccount[];
+    missingComponentCoreAsset?: true;
     existingComponentPool?: (pool: MimirBetaEligiblePool, index: number) => MimirBetaEligiblePool;
     qualityCaps?: { maxComponentConfidenceBps: number; maxComponentDispersionBps: number };
     nativeConverter?: OfflineNativeConverter;
@@ -1351,7 +1352,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     feed.set(classicPolicy.anchorPolicyHash, CONFIG_OFFSETS.anchorPolicyHash); feed.set(classicPolicy.nativeExceptionHash, CONFIG_OFFSETS.nativeExceptionHash);
     putU64(feed, CONFIG_OFFSETS.feedConfigRevision, 1n); putU64(feed, CONFIG_OFFSETS.registryEpoch, 1n); feed[CONFIG_OFFSETS.bump] = feedPdas.feed[1];
     feed.set(addressBytes(addr(90)), 325); decodeMimirBetaLiveFeed(feed); add(feedPdas.feed[0], mimirProgramId, feed);
-    add(addr(90), deployment.mplCoreProgramId, Uint8Array.from(coreAssetData(addr(95), deployment.physicalCollection)));
+    if (!resume.missingComponentCoreAsset) add(addr(90), deployment.mplCoreProgramId, Uint8Array.from(coreAssetData(addr(95), deployment.physicalCollection)));
     // addr(95) intentionally has no account before payout.
     const plan = new Uint8Array(320); plan.set(utf8("MIMIRPLN")); putU16(plan, 10, 320); plan.set(addressBytes(feedId), PLAN_OFFSETS.feedId);
     plan[PLAN_OFFSETS.riskTier] = 1; plan[PLAN_OFFSETS.minSources] = pools.length; plan[PLAN_OFFSETS.minVenues] = artifacts.lifecycleGroupCount;
@@ -2929,6 +2930,13 @@ const activatedComposite = await creationFixture(1, [creator], "composite", addr
   successfulCompositeActivation: true, componentCount: 2, simulationCapture: activationFeeSimulation,
 });
 assert.equal(activatedComposite.next?.step.stepId, "composite:activate");
+{
+  const missing = await creationFixture(1, [creator], "composite", addr(9), { successfulCompositeActivation: true, componentCount: 2, missingComponentCoreAsset: true })
+    .then(() => null, (error: unknown) => error);
+  assert.ok(missing instanceof MimirBetaIdentityAssetMissingError, "missing component Core asset is refused before a payable review");
+  assert.deepEqual([missing.code, missing.reason, missing.asset], ["IDENTITY_ASSET_MISSING", "identity-asset-missing", addr(90)]);
+  assert.equal(missing.address, missing.feed);
+}
 assert.equal(activatedComposite.plan.displayName, common.displayName);
 assert.equal(activatedComposite.next!.review.displayName, common.displayName);
 assert.deepEqual(activatedComposite.plan.steps.map(({ stepId }) => stepId), ["composite:activate"], "one approval; no configure/readiness stages");

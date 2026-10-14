@@ -60,7 +60,7 @@ import { classifyToken2022Mint, classifyToken2022PumpSwapMetadataMint, isToken20
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID, type MimirBetaDeployment } from "./deployment.js";
 import { decodeMimirOneCharAllowance, deriveMimirOneCharAllowancePda, MIMIR_ONE_CHAR_ALLOWANCE_LEN, resolveMimirOneCharAllowance, type MimirOneCharAllowance } from "./oneChar.js";
-import { betaError, MimirBetaCollateralRequiredError, MimirBetaCompositeQualityError, MimirBetaConverterIneligibleError, MimirBetaError, MimirBetaPacketRefusalError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaCompositeQualityViolation, type MimirBetaFundingCosts } from "./errors.js";
+import { betaError, MimirBetaCollateralRequiredError, MimirBetaCompositeQualityError, MimirBetaConverterIneligibleError, MimirBetaError, MimirBetaIdentityAssetMissingError, MimirBetaPacketRefusalError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaCompositeQualityViolation, type MimirBetaFundingCosts } from "./errors.js";
 import {
   validateMimirBetaDisplayName,
   type Mimir8004IdentityAdapter,
@@ -2404,7 +2404,7 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
   const componentActivationAccounts = await Promise.all(payoutSources.map(async (entry) => {
     if (entry.newInTransaction) return { feed: entry.feed, asset: entry.asset, owner: args.authority };
     const assetAccount = payoutAccounts.get(entry.asset) ?? null;
-    if (!assetAccount) betaError("ACCOUNT_MALFORMED", "component Core asset is missing", entry.asset);
+    if (!assetAccount) throw new MimirBetaIdentityAssetMissingError(entry.feed, entry.asset);
     const current = decodeMimirBetaCoreAsset(assetAccount, dependencies.deployment, entry.asset);
     if (current.collection !== dependencies.deployment.physicalCollection) {
       betaError("IDENTITY_UNVERIFIED", "component Core asset collection changed", entry.asset);

@@ -20,6 +20,7 @@ export type MimirBetaErrorCode =
   | "ACCOUNT_MALFORMED"
   | "PDA_MISMATCH"
   | "IDENTITY_UNVERIFIED"
+  | "IDENTITY_ASSET_MISSING"
   | "TRANSACTION_TOO_LARGE"
   | "PLAN_STALE"
   | "RECEIPT_MISMATCH"
@@ -228,6 +229,18 @@ export class MimirBetaConverterIneligibleError extends MimirBetaError {
     const explanation = `${lines.join(". ") || "This SOL conversion feed has no usable source"}. Choose another SOL/USDC feed. Nothing was sent.`;
     super("CONVERTER_INELIGIBLE", explanation, refused[0]?.pool ?? eligibility.sourceConfig);
     this.name = "MimirBetaConverterIneligibleError";
+    this.explanation = explanation;
+  }
+}
+
+/** An existing component feed whose Core identity asset is absent on this network: its payout cannot be built. */
+export class MimirBetaIdentityAssetMissingError extends MimirBetaError {
+  readonly reason = "identity-asset-missing" as const;
+  readonly explanation: string;
+  constructor(readonly feed: string, readonly asset: string) {
+    const explanation = "Its identity asset is missing on this network. Choose a feed created on this network. Nothing was sent.";
+    super("IDENTITY_ASSET_MISSING", explanation, feed);
+    this.name = "MimirBetaIdentityAssetMissingError";
     this.explanation = explanation;
   }
 }

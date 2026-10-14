@@ -22,6 +22,7 @@ export {
   MimirBetaPacketRefusalError,
   MimirBetaCompositeQualityError,
   MimirBetaConverterIneligibleError,
+  MimirBetaIdentityAssetMissingError,
   MimirBetaPoolIneligibleError,
   explainMimirBetaTokenRefusal,
   type MimirBetaIneligibleReason,

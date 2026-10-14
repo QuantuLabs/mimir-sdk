@@ -521,7 +521,8 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
   /** Exact fused recipes of the tag-87/88/89/90 rows being published (the canonical builder reports them on the group). */
   recipes?: readonly MimirFusedRecipe[]; converterSourceCount?: number;
   simulate?: (wireTransactionBase64: string) => Promise<Readonly<{ err: unknown; unitsConsumed?: bigint | number; logs?: unknown }>>;
-}>): Promise<Readonly<{ transaction: MimirBetaUnsignedTransaction; check: MimirRefreshGroup["check"]; unitsConsumed: bigint | null }>> {
+}>): Promise<Readonly<{ transaction: MimirBetaUnsignedTransaction; check: MimirRefreshGroup["check"]; unitsConsumed: bigint | null;
+  publication: NonNullable<MimirRefreshGroup["publication"]> | null }>> {
   const group = await args.buildRefreshGroup(args.target);
   const instructions = [...group.updates, group.publish].flatMap((u) => u.instructions);
   if (!group.publish.instructions.length || instructions.some((ix) => ix.programAddress !== args.programId)) {
@@ -609,7 +610,7 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
       unitsConsumed = sim.unitsConsumed === undefined ? null : BigInt(sim.unitsConsumed);
     }
   }
-  return { transaction, check: group.check, unitsConsumed };
+  return { transaction, check: group.check, unitsConsumed, publication: group.publication ?? null };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

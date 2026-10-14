@@ -181,6 +181,8 @@ for (const [family, variant] of [["orca-whirlpool", "direct"]] as [Exclude<Mimir
     if (!requested) return { err: null, logs: [], unitsConsumed: 1 };
     const data = new Uint8Array(512); data.set(buildTestSnapshotHeader()); const view = new DataView(data.buffer);
     view.setBigUint64(96, new DataView(accountRows.get(pdas.snapshot[0])!.data.buffer).getBigUint64(96, true) + 1n, true); view.setBigInt64(132, 1n, true);
+    data.set(addressBytes(feedId), 16); data.set(addressBytes(pdas.feed[0]), 48); view.setBigUint64(88, new DataView(feedData.buffer).getBigUint64(CONFIG_OFFSETS.feedConfigRevision, true), true);
+    data.set(planData.subarray(PLAN_OFFSETS.planHash, PLAN_OFFSETS.planHash + 32), 262); view.setBigUint64(116, 200n, true); view.setBigUint64(124, 210n, true);
     const post = postSnapshot(data);
     return { err: null, logs: [], unitsConsumed: 1, accounts: requested.map(() => post && rpcAccount({ owner: postOwner, executable: false, data: post })) };
   };
@@ -239,6 +241,15 @@ for (const [family, variant] of [["orca-whirlpool", "direct"]] as [Exclude<Mimir
     ["below-floor-lands-degraded", true, degradedPost],
     ["below-floor-bare-status-refused", true, (d: Uint8Array) => { d[104] = 1; return d; }],
     ["recovered-fresh", false, (d: Uint8Array) => d],
+    ["wrong-feed-a", true, (d: Uint8Array) => { const p = degradedPost(d); p[16]! ^= 1; return p; }],
+    ["wrong-feed-b", true, (d: Uint8Array) => { const p = degradedPost(d); p[16]! ^= 2; return p; }],
+    ["future-degraded", true, (d: Uint8Array) => predictMimirDegradedSnapshot(d, { newRevision: new DataView(d.buffer, d.byteOffset).getBigUint64(96, true),
+      minSources: 1, sourceCount: 1, snapshotSource: 5, clock: { slot: 500n, unixTs: 1_700_000_000n }, conditionFlags: MIMIR_COND.DEPTH_BELOW_FLOOR,
+      powersMask: 0, conditionedSources: 1 })],
+    ["wrong-plan-fresh", false, (d: Uint8Array) => { d[262]! ^= 1; return d; }],
+    ["wrong-config-revision-fresh", false, (d: Uint8Array) => { d[88]! ^= 1; return d; }],
+    ["future-fresh", false, (d: Uint8Array) => { new DataView(d.buffer).setBigUint64(116, 201n, true); return d; }],
+    ["expired-fresh", false, (d: Uint8Array) => { new DataView(d.buffer).setBigUint64(124, 199n, true); return d; }],
   ] as const;
   const out: Record<string, unknown>[] = [];
   for (const [name, change, post] of cases) {
@@ -255,4 +266,5 @@ for (const [family, variant] of [["orca-whirlpool", "direct"]] as [Exclude<Mimir
   assert.deepEqual(out[1]!.calls, [1, 1]);
   assert.equal(out[2]!.result, "CLASSIC_PUBLICATION_NOT_FRESH");
   assert.deepEqual(out[3]!.publication, { status: "fresh" });
+  for (const result of out.slice(4)) assert.equal(result.result, "CLASSIC_PUBLICATION_NOT_FRESH", String(result.name));
 }

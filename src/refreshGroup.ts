@@ -6,12 +6,12 @@ import { findProgramAddressCached } from "./pda.js";
 import { mimirPlanSession, type MimirPlanningReuse } from "./planSession.js";
 import { buildMimirExistingFeedFusedRows, createConnectionPlanningRpc } from "./existingFeedRows.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan } from "./beta/liveAbi.js";
-import { assertMimirClassicConverterAdmitted, buildMimirFusedClassicInstruction, decodeMimirClassicExecutionAccount, MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./beta/classicExecution.js";
+import { assertMimirClassicConverterAdmitted, buildMimirFusedClassicInstruction, decodeMimirClassicExecutionAccount, decodeMimirFusedClassicData, MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./beta/classicExecution.js";
 import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./beta/abi1Release.js";
 import { assertMimirInitPayerIsFeedCreator, buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, decodeMimirFusedRefreshData, mimirCompositeExecutionLayout,
   mimirCompositeSampledReadiness, mimirFusedRecipeNeedsWarmup, type MimirFusedDescriptor, type MimirFusedRow } from "./beta/compositeExecution.js";
 import { mimirCompositePublicationOutcome, type MimirCompositeInitializer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget } from "./beta/refreshPlanner.js";
-import { simulateExactPostAccounts } from "./beta/live.js";
+import { mimirClassicPublicationOutcome, simulateExactPostAccounts } from "./beta/live.js";
 import { compileMimirBetaTransactionV1 } from "./beta/transactionV1.js";
 import { betaError, MimirBetaSimulationError } from "./beta/errors.js";
 import type { MimirBetaInstruction } from "./beta/types.js";
@@ -56,25 +56,44 @@ export async function mimirCompositeBelowFloorPublication(connection: Connection
   if (a.instruction.programAddress !== a.programId || a.instruction.accounts[1]?.address !== a.snapshot || !config) {
     betaError("INVALID_ARGUMENT", "tag-87 instruction does not target the composite snapshot", a.snapshot);
   }
-  const latest = await connection.getLatestBlockhash(a.commitment);
-  const tx = await compileMimirBetaTransactionV1({ feePayer: a.payer, recentBlockhash: latest.blockhash,
-    lastValidBlockHeight: BigInt(latest.lastValidBlockHeight), instructions: [a.instruction] });
-  let post: Uint8Array, contextSlot: bigint;
-  try {
-    const { accounts, simulation } = await simulateExactPostAccounts(createConnectionPlanningRpc(connection), tx.serializedTransaction, a.minContextSlot, a.programId, [a.snapshot], a.commitment);
-    if (accounts[0]?.owner !== a.programId || accounts[0].executable) betaError("COMPOSITE_PUBLICATION_NOT_FRESH", "composite snapshot post-state missing", a.snapshot);
-    post = accounts[0]!.data; contextSlot = simulation.contextSlot;
-  } catch (error) {
-    if (error instanceof MimirBetaSimulationError && error.customCode === 54) {
-      betaError("SOURCE_BELOW_FLOOR_UNPUBLISHABLE", `composite rows ${a.belowFloorSources.join(",")} are below their configured floor`, a.snapshot);
-    }
-    throw error;
-  }
+  const { post, contextSlot } = await simulatedPublication(connection, a, `composite rows ${a.belowFloorSources.join(",")} are below their configured floor`);
   try {
     return mimirCompositePublicationOutcome(post, a.belowFloorSources, { feedId: request.compositeFeedId, config, configRevision: request.expectedConfigRevision,
       minRevision: request.nextSnapshotRevision, contextSlot, ...a.ageLimits });
   } catch (error) {
     return betaError("COMPOSITE_PUBLICATION_NOT_FRESH", `composite refresh simulation would not publish a Fresh or valid Degraded snapshot: ${(error as Error).message}`, a.snapshot);
+  }
+}
+
+/** @internal Classic twin of the composite path: a below-floor tag 89 publishes only a bound Fresh or valid Degraded snapshot. */
+export async function mimirClassicBelowFloorPublication(connection: Connection, a: Readonly<{ payer: Address; programId: Address;
+  commitment: "confirmed" | "finalized"; instruction: MimirBetaInstruction; snapshot: Address; feedConfig: Address; belowFloorSources: readonly number[];
+  minContextSlot: bigint }>) {
+  const request = decodeMimirFusedClassicData(a.instruction.data);
+  if (a.instruction.programAddress !== a.programId || a.instruction.accounts[0]?.address !== a.snapshot) {
+    betaError("INVALID_ARGUMENT", "tag-89 instruction does not target the feed snapshot", a.snapshot);
+  }
+  const { post, contextSlot } = await simulatedPublication(connection, a, `classic rows ${a.belowFloorSources.join(",")} are below their configured floor`);
+  try {
+    return mimirClassicPublicationOutcome(post, a.belowFloorSources, { feedId: request.feedId, feedConfig: a.feedConfig, configRevision: request.feedConfigRevision,
+      planHash: request.planHash, minRevision: request.nextSnapshotRevision, floorSlot: a.minContextSlot, contextSlot });
+  } catch (error) {
+    return betaError("CLASSIC_PUBLICATION_NOT_FRESH", `classic refresh simulation would not publish a Fresh or valid Degraded snapshot: ${(error as Error).message}`, a.snapshot);
+  }
+}
+
+async function simulatedPublication(connection: Connection, a: Readonly<{ payer: Address; programId: Address; commitment: "confirmed" | "finalized";
+  instruction: MimirBetaInstruction; snapshot: Address; minContextSlot: bigint }>, unpublishable: string) {
+  const latest = await connection.getLatestBlockhash(a.commitment);
+  const tx = await compileMimirBetaTransactionV1({ feePayer: a.payer, recentBlockhash: latest.blockhash,
+    lastValidBlockHeight: BigInt(latest.lastValidBlockHeight), instructions: [a.instruction] });
+  try {
+    const { accounts, simulation } = await simulateExactPostAccounts(createConnectionPlanningRpc(connection), tx.serializedTransaction, a.minContextSlot, a.programId, [a.snapshot], a.commitment);
+    const owned = accounts[0]?.owner === a.programId && !accounts[0].executable;
+    return { post: owned ? accounts[0]!.data : new Uint8Array(0), contextSlot: simulation.contextSlot };
+  } catch (error) {
+    if (error instanceof MimirBetaSimulationError && error.customCode === 54) betaError("SOURCE_BELOW_FLOOR_UNPUBLISHABLE", unpublishable, a.snapshot);
+    throw error;
   }
 }
 
@@ -136,7 +155,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       converterExternals: converter.map((r, j) => width(r, state.converter!.sources[j]!.descriptor.externalWidth)),
       request: mimirFusedClassicRequest({ state, snapshotRevision: revision, mode, declaredMaxSnapshotAge: decodeMimirBetaLiveFeed(state.feedConfigImage).maxSnapshotAgeSlots,
         ensure: args.exactSample !== true }) });
-    return { unit: { instructions: [ix], abi1: { recipes: state.layout.descriptors, converterSourceCount: state.converterSourceCount } }, recipes: state.layout.descriptors, converterSourceCount: state.converterSourceCount };
+    return { unit: { instructions: [ix], abi1: { recipes: state.layout.descriptors, converterSourceCount: state.converterSourceCount } }, recipes: state.layout.descriptors, converterSourceCount: state.converterSourceCount,
+      belowFloorSources: primary.flatMap((r, i) => r.belowFloor ? [i] : []), snapshot: address(snapshot.toBase58()) };
   }
 
   async function classicCheck(feedConfig: Address) {
@@ -167,8 +187,11 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
 
   async function classic(feedConfig: Address): Promise<MimirRefreshGroup> {
     const { feedId, check, ageLimits } = await classicCheck(feedConfig);
-    const { unit, recipes, converterSourceCount } = await classicUnit(feedId, "publish");
-    return { updates: [], publish: unit, check, ageLimits, abi1Recipes: recipes, abi1ConverterSourceCount: converterSourceCount };
+    const { unit, recipes, converterSourceCount, belowFloorSources, snapshot } = await classicUnit(feedId, "publish");
+    const publication = belowFloorSources.length ? await mimirClassicBelowFloorPublication(connection, { payer: args.payer, programId: address(program.toBase58()), commitment,
+      instruction: unit.instructions[0]!, snapshot, feedConfig, belowFloorSources,
+      minContextSlot: BigInt((await connection.getAccountInfoAndContext(new PublicKey(snapshot), commitment)).context.slot) }) : undefined;
+    return { updates: [], publish: unit, check, ageLimits, abi1Recipes: recipes, abi1ConverterSourceCount: converterSourceCount, ...(publication ? { publication } : {}) };
   }
 
   /** One indivisible tag-87 producer over the active execution PDA; its CU comes from simulation, never inferred. */

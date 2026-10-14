@@ -23,8 +23,9 @@ const rowsUrl = new URL("../src/existingFeedRows.ts", import.meta.url), rowsModu
 mock.module(rowsUrl.href, { namedExports: { ...rowsModule,
   buildMimirExistingFeedFusedRows: async (a: { role: string }) => {
     assert.equal(a.role, "primary");
-    return [{ externals: ext(8) }];
+    return [{ externals: ext(8), ...(belowFloor ? { belowFloor: true } : {}) }];
   } } });
+let belowFloor = false;
 const { createMimirRefreshGroupBuilder } = await import("../src/refreshGroup.js");
 const { buildMimirInitFusedClassicClosure, deriveMimirClassicRecipe, encodeMimirClassicPublicationProof, mimirClassicExecutionLayout, mimirClassicRefreshMode,
   decodeMimirClassicExecution } = await import("../src/beta/classicExecution.js");
@@ -48,7 +49,12 @@ const exec = sealClassicExecution(classicExecutionImageFromSeal(closure[1]!.data
 const snap = new Uint8Array(512);
 accounts.set(b58(execution), exec); accounts.set(b58(snapshot), snap); accounts.set(b58(pda("feed_config", FEED)), Uint8Array.from([...new Uint8Array(16), ...FEED]));
 const info = (key: PublicKey) => accounts.has(key.toBase58()) ? { owner: program, executable: false, lamports: 1, data: Buffer.from(accounts.get(key.toBase58())!) } : null;
-const connection = { getAccountInfo: async (key: PublicKey) => info(key), getMultipleAccountsInfo: async (keys: PublicKey[]) => keys.map(info) };
+let simulatedPost: Uint8Array | null = null;
+const connection = { getAccountInfo: async (key: PublicKey) => info(key), getMultipleAccountsInfo: async (keys: PublicKey[]) => keys.map(info),
+  getAccountInfoAndContext: async (key: PublicKey) => ({ context: { slot: 950 }, value: info(key) }),
+  getLatestBlockhash: async () => ({ blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1 }),
+  _rpcRequest: async () => ({ result: { context: { slot: 950 }, value: { err: null, logs: [], unitsConsumed: 1,
+    accounts: [{ data: [Buffer.from(simulatedPost!).toString("base64"), "base64"], owner: b58(program), executable: false, lamports: 1, rentEpoch: 0 }] } } }) };
 const builder = createMimirRefreshGroupBuilder({ connection: connection as never, profile: { cluster: "localnet", name: "custom", programId: program } as never, payer });
 const feedConfig = b58(pda("feed_config", FEED));
 let matured = false;
@@ -94,6 +100,26 @@ const snap1 = Uint8Array.from(snap); new DataView(snap1.buffer).setBigUint64(96,
 accounts.set(b58(execution), published); accounts.set(b58(snapshot), snap1);
 assert.deepEqual(cas((await builder({ kind: "classic", feedConfig })).publish.instructions[0]!.data), [1n, 2n, 901n]);
 assert.deepEqual(cas((await builder.classicSample!(feedConfig)).instructions[0]!.data), [1n, 1n, 901n]);
+
+// 3b. FB7: a newly below-floor primary row (Fresh predecessor) carries the simulated, request-bound Degraded publication; never Fresh capacity.
+{
+  const { buildTestSnapshotHeader } = await import("../src/fixtures.js");
+  const { MIMIR_COND, predictMimirDegradedSnapshot } = await import("../src/liveness.js");
+  const fresh = new Uint8Array(512); fresh.set(buildTestSnapshotHeader()); const v = new DataView(fresh.buffer);
+  fresh.set(FEED, 16); fresh.set(pda("feed_config", FEED).toBytes(), 48); v.setBigUint64(88, 7n, true); v.setBigUint64(96, 1n, true); fresh.set(PLAN_HASH, 262); fresh[107] = 5; v.setBigInt64(132, 1_700_000_000n, true);
+  const degraded = (slot: bigint) => predictMimirDegradedSnapshot(fresh, { newRevision: 2n, minSources: 1, sourceCount: fresh[252]!, snapshotSource: 5,
+    clock: { slot, unixTs: 1_700_000_200n }, conditionFlags: MIMIR_COND.DEPTH_BELOW_FLOOR, powersMask: 0, conditionedSources: 1 });
+  belowFloor = true;
+  simulatedPost = degraded(950n);
+  const g = await builder({ kind: "classic", feedConfig });
+  assert.deepEqual(g.publication, { status: "degraded", conditionFlags: MIMIR_COND.DEPTH_BELOW_FLOOR, priceState: "with-price", conditionedSources: 1, belowFloorSources: [0] });
+  assert.equal(g.check.expectedStatus, 0, "consumer admission stays Fresh-only");
+  const code = async () => (await builder({ kind: "classic", feedConfig }).then(() => null, (e: { code?: string }) => e))?.code;
+  simulatedPost = degraded(951n); assert.equal(await code(), "CLASSIC_PUBLICATION_NOT_FRESH", "future publication");
+  simulatedPost = degraded(950n); simulatedPost[16]! ^= 1; assert.equal(await code(), "CLASSIC_PUBLICATION_NOT_FRESH", "wrong feed");
+  belowFloor = false;
+  assert.equal((await builder({ kind: "classic", feedConfig })).publication, undefined, "above floor: no simulation");
+}
 
 // 4. Fail closed: a public snapshot that disagrees with the proof, or an execution that is not active.
 const snap2 = Uint8Array.from(snap); new DataView(snap2.buffer).setBigUint64(96, 2n, true);

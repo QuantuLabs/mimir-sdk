@@ -7,6 +7,7 @@ import { mimirCompositeBelowFloorPublication } from "../src/refreshGroup.js";
 import { MimirBetaError } from "../src/beta/errors.js";
 import { encodeMimirFusedRefreshData } from "../src/beta/compositeExecution.js";
 import { bytesAddress } from "../src/beta/bytes.js";
+import { decodeMimirBrowserCompositePublication, decodeMimirBrowserCompositeSnapshotHeader } from "../src/internal/nativeMonoRefreshCore.js";
 
 // Exact-ELF 0adaf281 tag-87 CSP pre/post states (N2187 cells 148/197), liquidity/4 at the same price.
 type Step = { pre: string; post: string | null; result: string };
@@ -32,6 +33,12 @@ for (const [name, c] of Object.entries(fixture.cases)) {
       assert.throws(() => mimirCompositePublicationOutcome(bad, below, bind(post, rev(pre) + 1n)), `${name} mutation @${at}`);
     }
   }
+  for (const step of [c.belowFloor, c.sustained]) {
+    const post = bytes(step.post!), decoded = decodeMimirBrowserCompositePublication(post);
+    assert.deepEqual([decoded.status, decoded.routeabilityStatus, decoded.degraded?.rowsMask], [1, 5, mask], `${name} publication decode`);
+    assert.throws(() => decodeMimirBrowserCompositeSnapshotHeader(post), `${name} consumer decode stays Fresh-only`);
+  }
+  assert.equal(decodeMimirBrowserCompositePublication(bytes(c.recovered.post!)).degraded, null, `${name} recovered decode`);
   const recovered = bytes(c.recovered.post!);
   assert.deepEqual(mimirCompositePublicationOutcome(recovered, [], bind(recovered, rev(bytes(c.recovered.pre)) + 1n)), { status: "fresh" }, `${name} recovered`);
   const dirty = Uint8Array.from(recovered); dirty[314] = 0x20;

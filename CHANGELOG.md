@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-onetx.66
+
+- `decodeMimirBrowserCompositePublication` (core) / `decodeCompositePublication` (codec, config-PDA bound): canonical publication decoder accepting the program's exact Fresh CSP or Degraded CSP (status 1, routeability 5, conditions `DEPTH_BELOW_FLOOR` only, known powers, valid rows, capacity 0), returning `degraded`. `decodeMimirBrowserCompositeSnapshotHeader` and consumer admission stay Fresh-only; `mimirCompositePublicationOutcome` uses the new decoder.
+- Classic publication gate `mimirClassicPublicationOutcome`: the simulated tag-89 post-state (Fresh or Degraded) must match the signed request (feed id, feed config, config revision, plan hash, revision ≥ signed `nextSnapshotRevision`); its publication clock (Fresh slot 116, Degraded liveness slot 156) lies between the planning read slot and the simulation context, and Fresh is unexpired at the context. Retained-price clocks are not aged; NO_PRICE stays NO_PRICE. Used by `prepareMimirBetaClassicRefresh`; otherwise `CLASSIC_PUBLICATION_NOT_FRESH`.
+- Classic refresh group: a below-floor primary row now simulates the tag-89 publish and carries the bound `publication` (Fresh or Degraded) on the group, like composites. `MimirRefreshGroup.publication` covers both outcomes; `check.expectedStatus` stays 0. `prepareMimirStandalonePublication` returns the group's `publication`.
+- Composite creation refuses a component whose Core identity asset is absent on this network with `MimirBetaIdentityAssetMissingError` (`IDENTITY_ASSET_MISSING`, reason `identity-asset-missing`, `feed`, `asset`, `explanation`).
+
 ## 0.4.0-onetx.65
 
 - Existing-feed capture loader keeps one row per closure address: an RPC-null account becomes the empty system account (`decodeMimirBetaCaptureRpcAccount`), so a naturally absent CLMM tick array no longer fails with `CAPTURE_PLAN_MISMATCH`. A null on a mandatory role is still refused.

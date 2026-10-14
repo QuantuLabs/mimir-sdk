@@ -15,9 +15,9 @@ import {
 } from "./transactionV1.js";
 import type { MimirBetaInstruction } from "./types.js";
 import type { MimirFusedRecipe } from "./compositeExecution.js";
-import { decodeFeedSnapshotHeader, decodeLifecycleFeedConfigHeader, decodeMimirBrowserCompositeSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
+import type { MimirBetaClassicPublicationOutcome } from "./live.js";
+import { decodeFeedSnapshotHeader, decodeLifecycleFeedConfigHeader, decodeMimirBrowserCompositePublication, decodeMimirBrowserCompositeSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
 import { admitFrontier, validateFrontier } from "../frontier.js";
-import { MIMIR_COND, MIMIR_V1_POWERS_MASK } from "../liveness.js";
 import { verifyFeedConfigForSnapshot, verifySnapshotConfidenceBounds, verifySnapshotHeaderPolicy } from "../internal/snapshotPolicyCore.js";
 import { decodeMimirCompositeConfig } from "./codecs.js";
 import { sha256 } from "@noble/hashes/sha256";
@@ -132,8 +132,8 @@ export interface MimirRefreshGroup {
   /** Exact fused recipes of a tag-87/89 publish group and its converter width, for ABI-1 capability checks. */
   readonly abi1Recipes?: readonly MimirFusedRecipe[];
   readonly abi1ConverterSourceCount?: number;
-  /** Composite publish with a row below its depth floor: the simulated tag-87 post-state (Fresh, or program-written Degraded). */
-  readonly publication?: MimirCompositePublicationOutcome;
+  /** Publish with a row below its depth floor: the simulated tag-87/89 post-state (Fresh, or program-written Degraded), bound to the request. */
+  readonly publication?: MimirCompositePublicationOutcome | MimirBetaClassicPublicationOutcome;
 }
 
 /** Simulated CSP post-state; `rowsMask` bit i = component i, bit 7 = converter; `belowFloorSources` uses the same bits. */
@@ -166,19 +166,10 @@ export function mimirCompositePublicationOutcome(post: Uint8Array, belowFloorSou
   const c = b.contextSlot, p = u64(post, 112);
   need(p <= c && c - p <= BigInt(b.maxSnapshotAgeSlots) && c <= u64(post, 120), "publication age/expiry");
   for (const a of [u64(post, 136), u64(post, 144)]) need(a === 0n || (a <= c && c - a <= BigInt(b.maxComponentSnapshotAgeSlots)), "component age");
-  const zero = (a: number, b: number) => post.subarray(a, b).every((x) => x === 0);
-  if (post[104] === 0) {
-    decodeMimirBrowserCompositeSnapshotHeader(post);
-    need(zero(314, 320), "fresh conditions");
-    return { status: "fresh" };
-  }
-  need(post[104] === 1 && post[105] === 5, "status/routeability");
-  const asFresh = Uint8Array.from(post); asFresh[104] = 0; asFresh[105] = 4;
-  const { componentCount } = decodeMimirBrowserCompositeSnapshotHeader(asFresh);
-  const conditionFlags = view(post).getUint16(314, true), powersMask = view(post).getUint16(316, true), rowsMask = post[318]!;
-  need(conditionFlags === MIMIR_COND.DEPTH_BELOW_FLOOR && (powersMask & ~MIMIR_V1_POWERS_MASK) === 0 && post[319] === 0, "conditions");
-  need(rowsMask !== 0 && (rowsMask & ~(0x80 | ((1 << componentCount) - 1))) === 0, "rows");
-  need(zero(216, 248), "capacity");
+  let degraded: ReturnType<typeof decodeMimirBrowserCompositePublication>["degraded"];
+  try { ({ degraded } = decodeMimirBrowserCompositePublication(post)); } catch { return need(false, "shape") as never; }
+  if (!degraded) return { status: "fresh" };
+  const { conditionFlags, rowsMask, powersMask } = degraded;
   return { status: "degraded", conditionFlags, rowsMask, powersMask, priceState: "with-price", conditionedSources: rowsMask, belowFloorSources };
 }
 

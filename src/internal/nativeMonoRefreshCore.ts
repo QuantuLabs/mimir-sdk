@@ -23,7 +23,7 @@ import type { DammReserveTemporalModuleV3, CpmmQuietTemporalAnchorV2, CpmmQuietT
 import type { MimirMixedBoundedProofV1 } from "../types.js";
 import { Q64, squareQ64ToX64, ratioToX64, pow10U128 } from "../math.js";
 import { classifyToken2022Mint, classifyToken2022Vault, type Token2022ClmmAccount } from "../token2022Clmm.js";
-import { MimirSourceConditionedError, readMimirRingStamp, validateDegradedSnapshot, withoutMimirRingStamp } from "../liveness.js";
+import { MIMIR_COND, MIMIR_V1_POWERS_MASK, MimirSourceConditionedError, readMimirRingStamp, validateDegradedSnapshot, withoutMimirRingStamp } from "../liveness.js";
 const SOURCE_RING_V1_HEADER_LEN = 544;
 const SOURCE_RING_MAGIC = utf8("MIMIRRNG");
 const VERSION_V0 = 0;
@@ -1636,6 +1636,30 @@ export function decodeMimirBrowserCompositeSnapshotHeader(input: Uint8Array): Co
   if (flags === 1 && (header.componentMinCapitalFloor !== 0n || header.componentMinFeeLossFloor !== 0n ||
     header.oldestComponentActivitySlot !== 0n)) throw new Error("InvalidCompositeSnapshot");
   return header;
+}
+
+/** Composite publication: Fresh, or the program's Degraded CSP (status 1, routeability 5, DEPTH_BELOW_FLOOR only, capacity 0, price kept). */
+export type CompositePublicationHeader = CompositeSnapshotHeader & {
+  degraded: Readonly<{ conditionFlags: number; powersMask: number; rowsMask: number }> | null;
+};
+
+/** Exact Fresh or Degraded CSP shape; consumer admission stays Fresh-only through `decodeMimirBrowserCompositeSnapshotHeader`. */
+export function decodeMimirBrowserCompositePublication(input: Uint8Array): CompositePublicationHeader {
+  const data = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  const zero = (a: number, b: number) => data.subarray(a, b).every((x) => x === 0);
+  if (data.length !== COMPOSITE_SNAPSHOT_HEADER_LEN) throw new Error("InvalidAccountData");
+  if (data[COMPOSITE_SNAPSHOT_OFFSETS.status] === SnapshotStatus.Fresh) {
+    const header = decodeMimirBrowserCompositeSnapshotHeader(data);
+    if (!zero(314, 320)) throw new Error("InvalidCompositeSnapshot");
+    return { ...header, degraded: null };
+  }
+  if (data[COMPOSITE_SNAPSHOT_OFFSETS.status] !== 1 || data[COMPOSITE_SNAPSHOT_OFFSETS.routeabilityStatus] !== RouteabilityStatus.Disabled) throw new Error("InvalidCompositeSnapshot");
+  const asFresh = Uint8Array.from(data); asFresh[COMPOSITE_SNAPSHOT_OFFSETS.status] = SnapshotStatus.Fresh; asFresh[COMPOSITE_SNAPSHOT_OFFSETS.routeabilityStatus] = RouteabilityStatus.SafetyOnly;
+  const header = decodeMimirBrowserCompositeSnapshotHeader(asFresh);
+  const conditionFlags = readU16(data, 314), powersMask = readU16(data, 316), rowsMask = data[318]!;
+  if (conditionFlags !== MIMIR_COND.DEPTH_BELOW_FLOOR || (powersMask & ~MIMIR_V1_POWERS_MASK) !== 0 || data[319] !== 0 || rowsMask === 0 ||
+      (rowsMask & ~(0x80 | ((1 << header.componentCount) - 1))) !== 0 || !zero(216, 248)) throw new Error("InvalidCompositeSnapshot");
+  return { ...header, status: 1, routeabilityStatus: RouteabilityStatus.Disabled, degraded: { conditionFlags, powersMask, rowsMask } };
 }
 
 export function bitCountU64(value: bigint): number {

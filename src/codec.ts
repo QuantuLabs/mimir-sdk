@@ -1,4 +1,4 @@
-import { decodeFeedSnapshotHeader, decodeMimirBrowserCompositeSnapshotHeader, validateEnum, decodeSourcingPlanHeader, raydiumCpmmPoolToken0IsBaseForFeed, raydiumCpmmObservationOffset, assertRaydiumCpmmNativeTwapSampleMatchesPool } from "./internal/nativeMonoRefreshCore.js";
+import { decodeFeedSnapshotHeader, decodeMimirBrowserCompositePublication, decodeMimirBrowserCompositeSnapshotHeader, validateEnum, decodeSourcingPlanHeader, raydiumCpmmPoolToken0IsBaseForFeed, raydiumCpmmObservationOffset, assertRaydiumCpmmNativeTwapSampleMatchesPool } from "./internal/nativeMonoRefreshCore.js";
 export { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeFeedTwapStateHeader, decodeLifecycleFeedConfigHeader, decodeFeedConfigHeader, decodeOracleRegistryHeader, decodeSourcingPlanHeader, decodeSourceConfigHeader, decodeLifecycleFeedTwapSentinel, decodeLifecycleFeedSnapshotSentinel, readRaydiumCpmmPoolObservationKey, readMeteoraDlmmPoolObservationKey, readRaydiumCpmmPoolAmmConfig, raydiumCpmmPoolToken0IsBaseForFeed, raydiumCpmmPoolToken0IsBase, extractRaydiumCpmmNativeTwapObservationSample, computeRaydiumCpmmNativeTwapPriceX64, extractMeteoraDlmmNativeTwapSample, computeMeteoraDlmmNativeTwapPriceX64, METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS, METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS, METEORA_DLMM_PROGRAMDATA_ADDRESS, ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX } from "./internal/nativeMonoRefreshCore.js";
 export type { MeteoraDlmmNativeTwapSample } from "./internal/nativeMonoRefreshCore.js";
 export * from "./internal/sampledTemporalCore.js";
@@ -535,6 +535,13 @@ export function decodeCompositeSnapshotHeader(
   return header;
 }
 
+
+/** Display/publication decode: Fresh or the program's exact Degraded CSP, bound to its config PDA. Never consumer admission. */
+export function decodeCompositePublication(input: Uint8Array, programId: PublicKey = CANONICAL_MIMIR_PROGRAM_ID) {
+  const header = decodeMimirBrowserCompositePublication(input);
+  if (!eqBytes(header.compositeConfig, findCompositeFeedConfigPda(header.compositeFeedId, programId)[0].toBytes())) throw new Error("InvalidCompositeSnapshot");
+  return header;
+}
 
 
 

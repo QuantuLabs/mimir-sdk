@@ -304,6 +304,8 @@ for (const [family, variant] of [...(["orca-whirlpool", "raydium-clmm", "raydium
     if (!requested) return { err: null, logs: [], unitsConsumed: 1 };
     const data = new Uint8Array(512); data.set(buildTestSnapshotHeader()); const view = new DataView(data.buffer);
     view.setBigUint64(96, new DataView(accountRows.get(pdas.snapshot[0])!.data.buffer).getBigUint64(96, true) + 1n, true); view.setBigInt64(132, 1n, true);
+    data.set(addressBytes(feedId), 16); data.set(addressBytes(pdas.feed[0]), 48); view.setBigUint64(88, new DataView(feedData.buffer).getBigUint64(CONFIG_OFFSETS.feedConfigRevision, true), true);
+    data.set(planData.subarray(PLAN_OFFSETS.planHash, PLAN_OFFSETS.planHash + 32), 262); view.setBigUint64(116, 200n, true); view.setBigUint64(124, 210n, true);
     const post = postSnapshot(data);
     return { err: null, logs: [], unitsConsumed: 1, accounts: requested.map(() => post && rpcAccount({ owner: postOwner, executable: false, data: post })) };
   };

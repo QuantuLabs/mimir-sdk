@@ -16,7 +16,7 @@ import { decodeMimirBetaRegistryContext } from "./context.js";
 import { mimirBetaEligiblePoolConditions, type MimirBetaEligiblePool, type MimirBetaPoolDiscovery } from "./discovery.js";
 import { MIMIR_COND, validateDegradedSnapshot } from "../liveness.js";
 import { betaError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaStalePreparationError } from "./errors.js";
-import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress,
+import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, decodeMimirClassicExecutionAccount, decodeMimirFusedClassicData, deriveMimirClassicExecutionAddress,
   MIMIR_CLASSIC_ADMITTED_CONVERTER_RECIPES, mimirClassicExecutionLayout, mimirClassicRefreshMode, mimirClassicRow, mimirFusedClassicRequest, type MimirClassicExecution,
   type MimirClassicRefreshMode } from "./classicExecution.js";
 import { assertMimirInitPayerIsFeedCreator, mimirFusedRecipeNeedsWarmup, mimirFusedRowExternals, type MimirFusedDescriptor } from "./compositeExecution.js";
@@ -86,6 +86,39 @@ export type MimirBetaClassicPublicationOutcome =
   | Readonly<{ status: "fresh" }>
   | Readonly<{ status: "degraded"; conditionFlags: number; priceState: "with-price" | "no-price"; conditionedSources: number;
       belowFloorSources: readonly number[] }>;
+
+/** The signed tag-89 publish and planning/simulation slots a simulated classic snapshot post-state must match. */
+export interface MimirClassicPublicationBinding {
+  readonly feedId: Uint8Array; readonly feedConfig: Address; readonly configRevision: bigint; readonly planHash: Uint8Array;
+  /** The signed `nextSnapshotRevision`. */
+  readonly minRevision: bigint;
+  /** Planning read slot (the simulation's minContextSlot) and the simulation's actual context slot. */
+  readonly floorSlot: bigint; readonly contextSlot: bigint;
+}
+
+/**
+ * Fresh classic snapshot, or the program's Degraded one, bound to the request; its publication clock (Fresh 116, Degraded
+ * liveness 156) lies in [floor, context]; Fresh must also be unexpired at the context. Retained-price clocks are not aged.
+ */
+export function mimirClassicPublicationOutcome(post: Uint8Array, belowFloorSources: readonly number[], b: MimirClassicPublicationBinding): MimirBetaClassicPublicationOutcome {
+  const need = (ok: boolean, why: string) => { if (!ok) throw new Error(`InvalidClassicPublication: ${why}`); };
+  need(post.length === 512, "length");
+  const v = new DataView(post.buffer, post.byteOffset, post.byteLength), u64 = (o: number) => v.getBigUint64(o, true);
+  need(bytesEqual(post.subarray(16, 48), b.feedId) && bytesEqual(post.subarray(48, 80), addressBytes(b.feedConfig)) && u64(88) === b.configRevision &&
+    bytesEqual(post.subarray(262, 294), b.planHash), "binding");
+  need(u64(96) >= b.minRevision, "revision");
+  if (post[104] === 0) {
+    try { decodeFeedSnapshotHeader(post); } catch { need(false, "shape"); }
+    const p = u64(116);
+    need(b.floorSlot <= p && p <= b.contextSlot && b.contextSlot <= u64(124) && v.getBigInt64(132, true) > 0n, "fresh publication time");
+    return { status: "fresh" };
+  }
+  let degraded: ReturnType<typeof validateDegradedSnapshot> | null = null;
+  try { degraded = validateDegradedSnapshot(post); } catch { need(false, "shape"); }
+  const { publicationSlot, conditionFlags, priceState, conditionedSources } = degraded!.liveness;
+  need(b.floorSlot <= publicationSlot && publicationSlot <= b.contextSlot, "degraded publication time");
+  return { status: "degraded", conditionFlags, priceState: priceState === 1 ? "with-price" : "no-price", conditionedSources, belowFloorSources };
+}
 
 export interface MimirBetaLiveDependencies {
   readonly deployment: MimirBetaFacadeDeployment;
@@ -695,17 +728,14 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
     ? simulateExactPostAccounts(dependencies.rpc, transaction.serializedTransaction, contextSlot, program, [loaded.pdas.snapshot[0]], commitment)
       .then(({ simulation, accounts }) => {
         const data = exactProgramAccount(accounts[0], program, 512, "published feed snapshot").data;
-        const previous = new DataView(snapshotAccount.data.buffer, snapshotAccount.data.byteOffset).getBigUint64(96, true);
-        const advanced = new DataView(data.buffer, data.byteOffset).getBigUint64(96, true) > previous;
-        const post = data[104] === 0 ? decodeFeedSnapshotHeader(data) : null;
-        let degraded: ReturnType<typeof validateDegradedSnapshot> | null = null;
-        if (data[104] === 1) { try { degraded = validateDegradedSnapshot(data); } catch { degraded = null; } }
-        if (degraded && advanced) {
-          const { conditionFlags, priceState, conditionedSources } = degraded.liveness;
-          publication = { status: "degraded", conditionFlags, priceState: priceState === 1 ? "with-price" : "no-price", conditionedSources,
-            belowFloorSources: loaded.belowFloorSources };
-        } else if (post && advanced && post.snapshotUnixTs > 0n) publication = { status: "fresh" };
-        else betaError("CLASSIC_PUBLICATION_NOT_FRESH", "classic refresh simulation would not publish a Fresh or valid Degraded snapshot", loaded.pdas.snapshot[0]);
+        const request = decodeMimirFusedClassicData(instruction.data);
+        try {
+          publication = mimirClassicPublicationOutcome(data, loaded.belowFloorSources, { feedId: addressBytes(feedId), feedConfig: loaded.pdas.feed[0],
+            configRevision: request.feedConfigRevision, planHash: request.planHash, minRevision: request.nextSnapshotRevision,
+            floorSlot: contextSlot, contextSlot: simulation.contextSlot });
+        } catch (error) {
+          betaError("CLASSIC_PUBLICATION_NOT_FRESH", `classic refresh simulation would not publish a Fresh or valid Degraded snapshot: ${(error as Error).message}`, loaded.pdas.snapshot[0]);
+        }
         return simulation;
       })
     : simulateExact(dependencies.rpc, transaction.serializedTransaction, contextSlot, program, commitment);
