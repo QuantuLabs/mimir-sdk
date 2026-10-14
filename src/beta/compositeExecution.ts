@@ -451,10 +451,14 @@ export function buildMimirInitFusedCompositeClosure(a: Readonly<{
 export interface MimirFusedRefreshRequest {
   readonly compositeFeedId: Uint8Array;
   readonly expectedConfigRevision: bigint;
+  /** Publish: floor on the current composite snapshot revision. Sample-only: exact. */
   readonly previousSnapshotRevision: bigint;
+  /** Publish: minimum landed revision; a fresh composite snapshot at or above it is reused (no fee), else `current+1` is published. */
   readonly nextSnapshotRevision: bigint;
   readonly componentSourceConfigRevisions: readonly bigint[];
+  /** Cap, charged only when a publication happens. */
   readonly maxRefreshFeeLamports: bigint;
+  /** Publish: per-row lower bounds. Sample-only: exact. */
   readonly componentRingNewestSlots: readonly bigint[];
   readonly converterRingNewestSlots: readonly bigint[];
 }

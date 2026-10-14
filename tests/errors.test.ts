@@ -3,6 +3,7 @@ import {
   MIMIR_PROGRAM_ID,
   formatMimirProgramErrorForUser,
   isRetryableMimirHotStateDrift,
+  isRetryableMimirRevisionDrift,
   parseMimirProgramError,
 } from "../src/index.js";
 
@@ -55,3 +56,8 @@ assert.equal(
 assert.equal(isRetryableMimirHotStateDrift(makeMimirCustomError(33)), false);
 
 assert.equal(formatMimirProgramErrorForUser(makeMimirCustomError(58)), null);
+
+for (const code of [54, 58]) assert.equal(isRetryableMimirHotStateDrift(makeMimirCustomError(code), { fusedPublish: true }), false, `fused publish ${code} is not a race`);
+assert.equal(isRetryableMimirHotStateDrift(makeMimirCustomError(56), { fusedPublish: true }), true);
+assert.equal(isRetryableMimirRevisionDrift(makeMimirCustomError(58), { fusedPublish: true }), false);
+assert.equal(isRetryableMimirRevisionDrift(makeMimirCustomError(58)), true);

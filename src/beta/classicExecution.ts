@@ -493,15 +493,18 @@ export function buildMimirInitFusedClassicClosure(a: Readonly<{
 
 export interface MimirFusedClassicRequest {
   readonly feedId: Uint8Array;
+  /** Proof `EV_AGE`; a fresh publication is reused only when it was published under this same age. */
   readonly declaredMaxSnapshotAge: number;
+  /** Publish: floor on the current snapshot revision. Sample-only: exact. */
   readonly previousSnapshotRevision: bigint;
+  /** Publish: minimum landed revision; the program reuses a fresh publication at or above it, else publishes `current+1`. */
   readonly nextSnapshotRevision: bigint;
   readonly componentCount: number;
   readonly sourceSetRevision: bigint;
   readonly planHash: Uint8Array;
   readonly converterSourceCount: number;
   readonly feedConfigRevision: bigint;
-  /** Prior private-ring newest slots, primary then converter. */
+  /** Private-ring newest slots, primary then converter. Publish: per-row lower bounds. Sample-only: exact. */
   readonly ringNewestSlots: readonly bigint[];
 }
 
@@ -536,8 +539,9 @@ export function decodeMimirFusedClassicData(d: Uint8Array): MimirFusedClassicReq
 export type MimirClassicRefreshMode = "sample" | "publish";
 
 /**
- * Exact CAS from the decoded execution and current public snapshot revision. Sample-only keeps `new=previous=r`;
- * publish is `new=previous+1`. There is no other relation.
+ * CAS from the decoded execution and current public snapshot revision. Sample-only keeps `new=previous=r`, exact.
+ * Publish is `new=previous+1`: `previous` is a floor, `new` the minimum landed revision, ring heads per-row lower bounds.
+ * Read the landed revision and slot from the snapshot/proof, never from this request.
  */
 export function mimirFusedClassicRequest(a: Readonly<{
   state: MimirClassicExecution; snapshotRevision: bigint; mode: MimirClassicRefreshMode; declaredMaxSnapshotAge: number;

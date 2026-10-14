@@ -290,21 +290,28 @@ export function formatMimirProgramErrorForUser(
   return parsed ? mimirProgramErrorUserMessage(parsed, options) : null;
 }
 
-export function isRetryableMimirRevisionDrift(error: unknown): boolean {
+/**
+ * `fusedPublish`: tag-89/87 publish takes its revision and ring heads as floors, so a concurrent publication is reused or
+ * superseded on chain. There 54 is a head below the signed bound, a future head or a genuine ring refusal, and 58/79 a
+ * current revision below the signed floor; none is a race.
+ */
+export type MimirRetryOptions = Readonly<{ fusedPublish?: boolean }>;
+
+export function isRetryableMimirRevisionDrift(error: unknown, options: MimirRetryOptions = {}): boolean {
   const parsed = parseMimirProgramError(error);
-  return parsed?.code === 58 || parsed?.code === 59;
+  return (parsed?.code === 58 && !options.fusedPublish) || parsed?.code === 59;
 }
 
 /** Execution-opening Custom54 is a runtime binding failure, never an automatic preparation-drift retry. */
 export function isRetryableMimirHotStateDrift(error: unknown,
-  options: Readonly<{ nativeOpeningMode?: "prepared" | "execution" }> = {}): boolean {
+  options: Readonly<{ nativeOpeningMode?: "prepared" | "execution" }> & MimirRetryOptions = {}): boolean {
   const parsed = parseMimirProgramError(error);
   return (
     parsed?.code === 15 ||
     parsed?.code === 50 ||
-    (parsed?.code === 54 && options.nativeOpeningMode !== "execution") ||
+    (parsed?.code === 54 && options.nativeOpeningMode !== "execution" && !options.fusedPublish) ||
     parsed?.code === 56 ||
-    parsed?.code === 58 ||
+    (parsed?.code === 58 && !options.fusedPublish) ||
     parsed?.code === 59
   );
 }

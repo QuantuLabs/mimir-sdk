@@ -395,9 +395,11 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
     const snap = decodeFeedSnapshotHeader((await owned(snapshot, 512)).data);
     if (!bytesEqual(snap.feedId, id) || bytesAddress(snap.feedConfig) !== feedConfig) mismatch("classic public snapshot binding");
     const wire = decodeMimirFusedClassicData(ix.data);
+    const current = mimirFusedClassicRequest({ state, snapshotRevision: snap.snapshotRevision, mode: producer.action, declaredMaxSnapshotAge: wire.declaredMaxSnapshotAge });
     rebuilt = buildMimirFusedClassicInstruction({ programId, snapshot, registry: canonical.registry[0], execution, layout: state.layout,
       primaryExternals: vectors.slice(0, producer.n), converterExternals: vectors.slice(producer.n),
-      request: mimirFusedClassicRequest({ state, snapshotRevision: snap.snapshotRevision, mode: producer.action, declaredMaxSnapshotAge: wire.declaredMaxSnapshotAge }) });
+      request: producer.action === "publish" ? { ...current, ...publishFloors(wire.previousSnapshotRevision, current.previousSnapshotRevision,
+        wire.ringNewestSlots, current.ringNewestSlots), ringNewestSlots: wire.ringNewestSlots } : current });
   } else {
     const [cfcAddress, cfcBump] = await deriveMimirBetaPda({ programId, seed: "composite_feed_config", values: [id] });
     const cfc = (await owned(cfcAddress, 656)).data; const config = decodeMimirCompositeConfig(cfc);
@@ -435,10 +437,14 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
     const admin = await decodeMimirBetaAdminContext(canonical.admin[0], (await owned(canonical.admin[0], 192)).data);
     if (admin.bump !== canonical.admin[1]) mismatch("admin bump");
     const [feeVault] = await deriveMimirBetaPda({ programId, seed: "feed_fee_vault", values: [id] });
-    const request: MimirFusedRefreshRequest = { compositeFeedId: id, expectedConfigRevision: revision, previousSnapshotRevision: snapshotRevision,
-      nextSnapshotRevision: producer.action === "sample" ? snapshotRevision : snapshotRevision + 1n,
+    const heads = [...state.components, ...(state.converter?.sources ?? [])].map((r) => r.ringNewestSlot);
+    const publish = producer.action === "publish";
+    const signed = publish ? heads.map((_, i) => u(106 + 8 * i)) : heads;
+    const previous = publish ? publishFloors(u(41), snapshotRevision, signed, heads).previousSnapshotRevision : snapshotRevision;
+    const request: MimirFusedRefreshRequest = { compositeFeedId: id, expectedConfigRevision: revision, previousSnapshotRevision: previous,
+      nextSnapshotRevision: publish ? previous + 1n : previous,
       componentSourceConfigRevisions: state.components.map((r) => r.sourceConfigRevision), maxRefreshFeeLamports: u(98),
-      componentRingNewestSlots: state.components.map((r) => r.ringNewestSlot), converterRingNewestSlots: state.converter?.sources.map((r) => r.ringNewestSlot) ?? [] };
+      componentRingNewestSlots: signed.slice(0, producer.n), converterRingNewestSlots: signed.slice(producer.n) };
     rebuilt = buildMimirFusedCompositeRefreshInstruction({ programId, payer, compositeSnapshot: snapshot, compositeConfig: cfcAddress,
       registry: canonical.registry[0], adminConfig: canonical.admin[0], feeVault, treasury: admin.feeTreasury, execution, layout: state.layout,
       componentExternals: vectors.slice(0, producer.n), converterExternals: vectors.slice(producer.n), request });
@@ -446,6 +452,12 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
   if (!bytesEqual(rebuilt.data, ix.data) || rebuilt.accounts.some((m, i) => m.address !== ix.accounts[i]!.address ||
       m.isSigner !== ix.accounts[i]!.isSigner || m.isWritable !== ix.accounts[i]!.isWritable)) mismatch("authenticated producer bytes/metas");
   return { recipes, converterSourceCount: state.converterSourceCount };
+}
+
+/** Fused publish: the signed revision and ring heads are floors on the authenticated current state (sample-only stays exact). */
+function publishFloors(previous: bigint, current: bigint, signedHeads: readonly bigint[], heads: readonly bigint[]) {
+  if (previous > current || signedHeads.some((h, i) => h > heads[i]!)) mismatch("publish floor above current state");
+  return { previousSnapshotRevision: previous, nextSnapshotRevision: previous + 1n };
 }
 
 function assertStandaloneMetadata(claim: Readonly<{ recipes: readonly MimirFusedRecipe[]; converterSourceCount: number }>,

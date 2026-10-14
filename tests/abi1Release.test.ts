@@ -537,6 +537,24 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
       const disabled = { ...policy, manifest: { ...policy.manifest, recipes: policy.manifest.recipes.map((r) => ({ ...r, clusterEnabled: false })) } };
       await refuse({ ...main, capability: { ...disabled, manifest: { ...disabled.manifest, clusterGenesisHash: mainPolicy.manifest.clusterGenesisHash } }, recipes }, /RELEASE_SCOPE_UNSUPPORTED/);
     }
+    {
+      const [prevAt, headAt] = classic ? [35, 104] : [41, 106];
+      const floored = (dPrev: bigint, dHead: bigint) => {
+        const data = Uint8Array.from(ix.data); const v = new DataView(data.buffer);
+        v.setBigUint64(prevAt, v.getBigUint64(prevAt, true) + dPrev, true); v.setBigUint64(prevAt + 8, v.getBigUint64(prevAt + 8, true) + dPrev, true);
+        v.setBigUint64(headAt, v.getBigUint64(headAt, true) + dHead, true);
+        return { ...ix, data };
+      };
+      const view = new DataView(ix.data.buffer, ix.data.byteOffset); const prev = view.getBigUint64(prevAt, true); const head = view.getBigUint64(headAt, true);
+      assert.equal(view.getBigUint64(prevAt + 8, true), prev + 1n, name + ": publish producer");
+      for (const [dPrev, dHead] of [[prev ? -1n : 0n, head ? -1n : 0n], [prev ? -1n : 0n, 0n]] as const) {
+        const lower = floored(dPrev, dHead);
+        const accepted = await prepareMimirStandalonePublication({ ...args, buildRefreshGroup: changedGroup(lower) });
+        assert.deepEqual(accepted.transaction.instructions, [lower], name + ": floors below the current state authenticate");
+      }
+      await refuse({ buildRefreshGroup: changedGroup(floored(1n, 0n)) }, /publish floor above current state/);
+      await refuse({ buildRefreshGroup: changedGroup(floored(0n, 1n)) }, /publish floor above current state/);
+    }
     cases.push({ args, group, accountMap, policy });
   }
   const [classicCase, , , compositeCase] = cases;

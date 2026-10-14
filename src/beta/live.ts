@@ -670,7 +670,7 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
       .then(({ simulation, accounts }) => {
         const data = exactProgramAccount(accounts[0], program, 512, "published feed snapshot").data;
         const post = data[104] === 0 ? decodeFeedSnapshotHeader(data) : null;
-        if (!post || post.snapshotRevision !== new DataView(snapshotAccount.data.buffer, snapshotAccount.data.byteOffset).getBigUint64(96, true) + 1n
+        if (!post || post.snapshotRevision <= new DataView(snapshotAccount.data.buffer, snapshotAccount.data.byteOffset).getBigUint64(96, true)
           || post.snapshotUnixTs <= 0n) {
           betaError("CLASSIC_PUBLICATION_NOT_FRESH", "classic refresh simulation would not publish a Fresh snapshot", loaded.pdas.snapshot[0]);
         }
