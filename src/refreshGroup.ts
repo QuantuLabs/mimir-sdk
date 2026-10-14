@@ -49,6 +49,8 @@ export interface CreateMimirRefreshGroupBuilderArgs {
   readonly profile: MimirProgramProfile;
   readonly payer: Address;
   readonly commitment?: "confirmed" | "finalized";
+  /** Sample-only tag 89/87 signs the exact CAS instead of the default ensure floors. */
+  readonly exactSample?: boolean;
 }
 
 /** Node refresh-group builder for `planMimirRefresh`: one tag-89 unit for classics, one tag-87 unit for composites. */
@@ -94,7 +96,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       registry: address(pda("mimir_registry", [0, 0]).toBase58()), execution: address(execution.toBase58()), layout: state.layout,
       primaryExternals: primary.map((r, i) => width(r, state.primary[i]!.descriptor.externalWidth)),
       converterExternals: converter.map((r, j) => width(r, state.converter!.sources[j]!.descriptor.externalWidth)),
-      request: mimirFusedClassicRequest({ state, snapshotRevision: revision, mode, declaredMaxSnapshotAge: decodeMimirBetaLiveFeed(state.feedConfigImage).maxSnapshotAgeSlots }) });
+      request: mimirFusedClassicRequest({ state, snapshotRevision: revision, mode, declaredMaxSnapshotAge: decodeMimirBetaLiveFeed(state.feedConfigImage).maxSnapshotAgeSlots,
+        ensure: args.exactSample !== true }) });
     return { unit: { instructions: [ix], abi1: { recipes: state.layout.descriptors, converterSourceCount: state.converterSourceCount } }, recipes: state.layout.descriptors, converterSourceCount: state.converterSourceCount };
   }
 
@@ -166,7 +169,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
         previousSnapshotRevision: prev, nextSnapshotRevision: next, componentSourceConfigRevisions: state.components.map((c) => c.sourceConfigRevision),
         maxRefreshFeeLamports: fee, componentRingNewestSlots: state.components.map((c) => c.ringNewestSlot),
         converterRingNewestSlots: state.converter?.sources.map((c) => c.ringNewestSlot) ?? [],
-        ...(next !== prev ? { maxReuseAgeSlots: MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS } : {}) } });
+        ...(next !== prev ? { maxReuseAgeSlots: MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS } : args.exactSample !== true ? { ensureSample: true } : {}) } });
     // A1 §5: mode-4 rows mature through permissionless sample-only tag 87 (r/r, fee 0); publish only once every one is ready.
     const clockUnixTs = state.layout.descriptors.some((d) => d.mode === 4) ? await connection.getAccountInfo(SYSVAR_CLOCK_PUBKEY, commitment).then((clock) => {
       if (!clock || clock.owner.toBase58() !== "Sysvar1111111111111111111111111111111111111" || clock.data.length !== 40) throw new Error("MimirClockUnavailable");
@@ -229,7 +232,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     return target.kind === "classic" ? s.classic(target.feedConfig) : s.composite(target.compositeConfig);
   }, {
     warmingRecovery: mimirRefreshWarmingRecovery,
-    /** Sample-only tag 89 (`new=previous`): advances private temporal rows while a module is still maturing. */
+    /** Sample-only tag 89 (`new=previous`, ensure unless `exactSample`): advances private temporal rows while a module is still maturing. */
     classicSample: async (feedConfig: Address) => {
       const s = session({ kind: "classic", feedConfig });
       return (await s.classicUnit((await s.classicCheck(feedConfig)).feedId, "sample")).unit;

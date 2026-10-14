@@ -62,6 +62,7 @@ const sample = await builder.classicSample!(feedConfig);
 assert.equal(sample.instructions.length, 1);
 const s89 = sample.instructions[0]!;
 assert.deepEqual([s89.data[0], s89.data.length, ...cas(s89.data)], [89, 112, 0n, 0n, 0n]);
+assert.equal(s89.data[93], 1);
 assert.deepEqual(s89.accounts.slice(0, 3).map((m: { address: string }) => m.address), [b58(snapshot), b58(pda("mimir_registry", [0, 0])), b58(execution)]);
 assert.deepEqual(s89.accounts.slice(3).map((m: { address: string }) => m.address), [...ext(8), "Sysvar1nstructions1111111111111111111111111"],
   "A2 §5: mode 4 requires the trailing Instructions sysvar");
@@ -105,5 +106,5 @@ await assert.rejects(builder({ kind: "classic", feedConfig }), /ClassicExecution
 
 // Golden: the tag-90 closure and the sample/publish tag-89 wires for this cell.
 const golden = hex(await sha256(new Uint8Array([...closure.flatMap((ix) => [...ix.data]), ...s89.data, ...group.publish.instructions[0]!.data])));
-assert.equal(golden, "328343ed4415448813cb3a766994b399ab0379b758640af1d5d5115fd314a7e5");
+assert.equal(golden, "dd320719dad24fad2c0dbda5a4782500d1db40065e88807d9fd8c457757b2106");
 console.log("classic refresh-group A2 ok", golden);
