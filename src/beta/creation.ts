@@ -135,7 +135,8 @@ export async function mimirBetaPacketRefusal(stage: MimirBetaPacketRefusalError[
   instructions: readonly MimirBetaInstruction[], roles: Readonly<Record<string, readonly Address[]>>, error: Error): Promise<MimirBetaPacketRefusalError> {
   const admission = await admitMimirTxV1Packet({ payer, instructions, cu: null, roles });
   return new MimirBetaPacketRefusalError(stage, admission.limitingRoles, `staged ${stage.startsWith("classic") ? "Classic" : "Composite"} ${stage} ` +
-    `does not fit one Transaction v1 (${admission.keys} keys, ${admission.bytes ?? "?"} bytes): ${error.message}`);
+    `does not fit one Transaction v1 (${admission.keys} keys, ${admission.bytes ?? "?"} bytes): ${error.message}` +
+    (stage === "composite:publish" ? "; every refresh of this composite needs that standalone tag-87 publication, so it cannot be created" : ""));
 }
 
 export const MIMIR_BETA_AGENT_URI_MAX_UTF8_BYTES = 54;
@@ -2601,6 +2602,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
       throw await mimirBetaPacketRefusal(stage, args.authority, instructions, stage === "composite:activate" ? activationRoles : rowRoles, error as Error);
     }
   };
+  await stagedProbe("composite:publish", [firstPublication]);
   let finalProbe; let staged = stagedExecution;
   if (!staged) try { finalProbe = await probe(freshInstructions); } catch (error) { if (!tooLarge(error)) throw error; staged = true; }
   if (staged) {
