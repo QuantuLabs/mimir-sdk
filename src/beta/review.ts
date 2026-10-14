@@ -539,6 +539,16 @@ export interface MimirBetaPreparedCreation {
 }
 
 /** Fresh fused Composite creation: one transaction carries definitions/CFC, the complete tag-88 closure, and tag 87 when ready (or two when staged). */
+/** One inline DLMM leg that may be created with the native-visible (one bin array) binding instead of routeable. */
+export interface MimirBetaVisibleDlmmLeg {
+  readonly componentIndex: number;
+  /** The inline Classic is also the SOL-conversion feed, so its converter row switches too. */
+  readonly converter: boolean;
+  readonly pool: Address;
+  /** Visible lower-bound depth (active bin array only); the source floor is this value, never the routeable window. */
+  readonly minDepthTo50BpsNative: bigint;
+}
+
 export interface MimirBetaFusedCompositeCreation {
   readonly execution: Address;
   readonly executionLength: number;
@@ -554,6 +564,8 @@ export interface MimirBetaFusedCompositeCreation {
   readonly postSealSampleOnly: boolean;
   /** Later permissionless tag-87 publication once the temporal window matures; null when the first tag 87 is in the creating transaction. */
   readonly warmupPublication: Readonly<{ kind: "permissionless-tag87"; compositeConfig: Address }> | null;
+  /** Inline DLMM legs created native visible (one bin array, reduced depth window) so the producer fits; absent when none switched. */
+  readonly visibleDlmmLegs?: readonly MimirBetaVisibleDlmmLeg[];
 }
 
 

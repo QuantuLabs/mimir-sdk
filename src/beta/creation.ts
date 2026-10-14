@@ -84,6 +84,7 @@ import {
   type MimirBetaPlanStep,
   type MimirBetaPreparedCreation,
   type MimirBetaFusedCompositeCreation,
+  type MimirBetaVisibleDlmmLeg,
   type MimirBetaPreparedStep,
   type MimirBetaRenewalWitness,
   type MimirBetaOneCharTransitionEvidence,
@@ -105,7 +106,9 @@ import { decodeMimirBetaRpcAccount, FinalizedRpcReader } from "./rpc.js";
 import type { MimirBetaReconciliationRpc } from "./rpc.js";
 import { collectionBaseEnd, decodeMimirBetaCoreAsset, decodeMimirBetaCoreCollection } from "./mplCore.js";
 import type { MimirBetaAccount, MimirBetaInstruction, MimirBetaSourceFamily } from "./types.js";
-import type { MimirBetaEligiblePool, MimirBetaPoolCreationBinding, MimirBetaPoolDiscovery } from "./discovery.js";
+import { mimirBetaEligiblePoolConditions, withMimirBetaPoolBindingVariant, type MimirBetaEligiblePool, type MimirBetaPoolCreationBinding,
+  type MimirBetaPoolDiscovery } from "./discovery.js";
+import { MIMIR_COND } from "../liveness.js";
 import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
   MimirClassicNativeNotReadyError, mimirAuthenticClockUnix, type MimirClassicRowRecipe, isMimirClassicIntervalRecipe, mimirClassicIntervalRow,
   mimirClassicIntervalPins, assertMimirClassicIntervalGeneration, assertMimirClassicDammRecipePolicy, mimirClassicOrcaMarkerReadiness, type MimirClassicIntervalRecipe,
@@ -2173,7 +2176,42 @@ async function classicConverterSources(dependencies: CreationDependencies, args:
   return loaded.sourceStates.map((_, index) => existingRowSource(loaded, index, dependencies.deployment.cluster));
 }
 
+/**
+ * Routeable inline DLMM legs that may switch to native visible, in switch order: converter legs first, then components, larger pool first, then index.
+ * A leg whose visible depth is zero or below floor never switches.
+ */
+export function mimirDlmmVisibleFitOrder(legs: readonly Readonly<{ componentIndex: number; converter: boolean; pool: MimirBetaEligiblePool }>[]): MimirBetaVisibleDlmmLeg[] {
+  return legs.filter(({ pool }) => pool.creation.adapterType === 3 && pool.creation.bindingVariant === "routeable" && pool.minDepthTo50BpsNative > 0n &&
+    (mimirBetaEligiblePoolConditions(pool) & MIMIR_COND.DEPTH_BELOW_FLOOR) === 0)
+    .sort((a, b) => Number(b.converter) - Number(a.converter) || (a.pool.minLiquidityNative === b.pool.minLiquidityNative ? 0
+      : a.pool.minLiquidityNative > b.pool.minLiquidityNative ? -1 : 1) || a.componentIndex - b.componentIndex)
+    .map(({ componentIndex, converter, pool }) => ({ componentIndex, converter, pool: pool.pool, minDepthTo50BpsNative: pool.minDepthTo50BpsNative }));
+}
+
+/**
+ * New-feed creation only: when the planned tag-88/87 producer does not fit one Transaction v1, the minimum prefix of
+ * `mimirDlmmVisibleFitOrder` inline legs is created native visible and refit; existing feeds keep their sealed binding.
+ * Still too large: the pre-payment `MimirBetaPacketRefusalError`. The switched legs are `fusedComposite.visibleDlmmLegs`.
+ */
 export async function prepareMimirBetaCompositeFeed(dependencies: CreationDependencies, args: PrepareCompositeFeedArgs): Promise<MimirBetaPreparedCreation> {
+  const fit: { legs?: MimirBetaVisibleDlmmLeg[] } = {};
+  for (let k = 0; ; k += 1) {
+    const legs = fit.legs?.slice(0, k) ?? [];
+    const visible = new Set(legs.map(({ componentIndex }) => componentIndex));
+    const attempt = !visible.size ? args : { ...args, components: args.components.map((component, index) => !visible.has(index) ? component
+      : { ...component, createClassic: { ...component.createClassic!, pool: withMimirBetaPoolBindingVariant(component.createClassic!.pool, "direct") } }) };
+    try {
+      const prepared = await prepareMimirBetaCompositeFeedOnce(dependencies, attempt, fit);
+      return !legs.length || !prepared.fusedComposite ? prepared : { ...prepared, fusedComposite: { ...prepared.fusedComposite, visibleDlmmLegs: legs } };
+    } catch (error) {
+      if (!(error instanceof MimirBetaPacketRefusalError) || (error.stage !== "composite:publish" && error.stage !== "composite:init") ||
+        k >= (fit.legs?.length ?? 0)) throw error;
+    }
+  }
+}
+
+async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependencies, args: PrepareCompositeFeedArgs,
+  fit: { legs?: MimirBetaVisibleDlmmLeg[] }): Promise<MimirBetaPreparedCreation> {
   args = { ...args, ticker: canonicalizeMimirBetaTicker(args.ticker) };
   validateCommonInput(args); validateCompositePolicy(args.policy);
   if (args.quoteMint === "So11111111111111111111111111111111111111112" && args.solConversionSourceConfig) {
@@ -2279,6 +2317,8 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     }
     assemblies.push({ componentIndex, assembly });
   }
+  fit.legs ??= mimirDlmmVisibleFitOrder(assemblies.map(({ componentIndex, assembly }) => ({ componentIndex,
+    converter: assembly.sourceConfig === args.solConversionSourceConfig, pool: args.components[componentIndex]!.createClassic!.pool })));
   const [tickerPda] = await deriveMimirBetaTickerPda(dependencies.deployment.mimirProgramId, args.ticker);
   const referenced = args.components.flatMap((component) => [component.sourceConfig]);
   if (args.solConversionSourceConfig) referenced.push(args.solConversionSourceConfig);
