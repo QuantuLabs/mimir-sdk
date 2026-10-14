@@ -566,6 +566,8 @@ export interface MimirFusedRow {
   readonly sourceConfig: Address;
   readonly feedConfig: Address;
   readonly sourcingPlan: Address;
+  /** Existing-feed rows only: the source is below its configured depth floor. */
+  readonly belowFloor?: true;
 }
 
 /** One SEAL/tag-87 row from the source's canonical binding: witness body, admitted recipe, and fused external vector. A CPMM component keeps `B,Q,P,C`. */

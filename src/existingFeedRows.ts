@@ -226,16 +226,17 @@ export async function buildMimirExistingFeedFusedRows(args: Readonly<{ connectio
   const captured = pools.length === 1 && pools[0]!.observedSlot >= BigInt(cohort.context.slot) ? pools[0]!.observedSlot : undefined;
   const loaded = await loadMimirBetaExistingLiveFeed(dependencies, pools, undefined, false, commitment, "mixed-bounded-v1",
     args.descriptors?.some(nativeTailed) ?? false, address(new PublicKey(feedId).toBase58()), false, [], captured);
-  if (args.role !== "primary" && loaded.belowFloorSources.length) {
+  if (args.role === "converter" && loaded.belowFloorSources.length) {
     throw new MimirBetaError("SOURCE_BELOW_FLOOR_UNPUBLISHABLE", `${args.role} source ${loaded.belowFloorSources[0]} is below its configured floor`);
   }
+  const below = (i: number) => loaded.belowFloorSources.includes(i) ? { belowFloor: true as const } : {};
   const indices = args.sourceIndex === undefined ? sources.map((_, i) => i) : [args.sourceIndex];
   if (args.descriptors && args.descriptors.length !== indices.length) throw new Error("ExecutionDefinitionMismatch: row count");
   return Promise.all(indices.map(async (i, row) => {
     const sealed = args.descriptors?.[row];
     if (sealed) {
       const { moduleOffset: _o, moduleLength: _l, ...recipe } = sealed; const state = loaded.sourceStates[i]!; const artifact = loaded.artifacts.artifacts[i]!;
-      return { recipe, externals: classicRowExternals([sealed], { ...loaded, adapterAccounts: [loaded.adapterAccounts[i]!] })[0]!,
+      return { ...below(i), recipe, externals: classicRowExternals([sealed], { ...loaded, adapterAccounts: [loaded.adapterAccounts[i]!] })[0]!,
         sourceConfig: artifact.sourceConfig, feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0],
         witness: { feedId: Uint8Array.from(feedId), sourceIndex: i, ringVersion: loaded.plan.ringVersion, minSlotGap: sealed.minSlotGap,
           expectedSourceConfigRevision: state.source.sourceConfigRevision, expectedSourceSetRevision: state.source.sourceSetRevision,
@@ -262,7 +263,7 @@ export async function buildMimirExistingFeedFusedRows(args: Readonly<{ connectio
     const recipe = args.role === "component" || args.role === "composite-converter"
       ? deriveMimirFusedRecipe({ ...recipeArgs, role: args.role === "component" ? "component" : "converter", accountsBindingVersion: loaded.plan.accountsBindingVersion })
       : deriveMimirClassicRecipe({ ...recipeArgs, role: args.role, accountsBindingVersion: loaded.plan.accountsBindingVersion });
-    return { recipe, externals, sourceConfig: artifact.sourceConfig, feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0],
+    return { ...below(i), recipe, externals, sourceConfig: artifact.sourceConfig, feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0],
       witness: { feedId: Uint8Array.from(feedId), sourceIndex: i, ringVersion: loaded.plan.ringVersion, minSlotGap,
         expectedSourceConfigRevision: state.source.sourceConfigRevision, expectedSourceSetRevision: state.source.sourceSetRevision,
         expectedPlanHash: loaded.plan.planHash, sourceSetSiblings: artifact.sourceRootProof, accountsSiblings: artifact.accountRootProof } };

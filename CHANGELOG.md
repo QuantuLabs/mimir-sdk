@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0-onetx.63
+
+- Below-floor composite publication (program ELF `0adaf281`): a composite component or composite converter row below its depth floor no longer throws `SOURCE_BELOW_FLOOR_UNPUBLISHABLE` pre-sign. The tag-87 publish is built and simulated; a Fresh or valid Degraded CSP post-state (status 1, routeability 5, `DEPTH_BELOW_FLOOR` only, rows mask, capacity 0, revision advanced) is returned as `MimirRefreshGroup.publication` (`{status:"fresh"}` or `{status:"degraded", conditionFlags, rowsMask, powersMask, priceState, conditionedSources, belowFloorSources}`; row bit i = component i, bit 7 = converter). A program that rejects the stamped ring (`Custom(54)`) still yields `SOURCE_BELOW_FLOOR_UNPUBLISHABLE`; any other post-state is refused with the new code `COMPOSITE_PUBLICATION_NOT_FRESH`.
+- Classic converter rows below floor are still refused with `SOURCE_BELOW_FLOOR_UNPUBLISHABLE` (tag 89 unchanged on chain).
+- New `mimirCompositePublicationOutcome` (CSP post-state validator).
+
 ## 0.4.0-onetx.62
 
 - Below-floor classic publication: a source whose live depth fell under its sealed floor no longer refuses the plan with `PLAN_STALE`; it is reported in `belowFloorSources` and the normal refresh is built. A classic `publish` now accepts a simulated post-state that is Fresh or a valid Degraded snapshot (`validateDegradedSnapshot`, revision advanced) and returns it as `MimirBetaPreparedClassicRefresh.publication` (`{status:"fresh"}` or `{status:"degraded", conditionFlags, priceState, conditionedSources, belowFloorSources}`).

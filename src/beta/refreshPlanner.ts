@@ -17,6 +17,7 @@ import type { MimirBetaInstruction } from "./types.js";
 import type { MimirFusedRecipe } from "./compositeExecution.js";
 import { decodeFeedSnapshotHeader, decodeLifecycleFeedConfigHeader, decodeMimirBrowserCompositeSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
 import { admitFrontier, validateFrontier } from "../frontier.js";
+import { MIMIR_COND, MIMIR_V1_POWERS_MASK } from "../liveness.js";
 import { verifyFeedConfigForSnapshot, verifySnapshotConfidenceBounds, verifySnapshotHeaderPolicy } from "../internal/snapshotPolicyCore.js";
 import { decodeMimirCompositeConfig } from "./codecs.js";
 import { sha256 } from "@noble/hashes/sha256";
@@ -131,6 +132,34 @@ export interface MimirRefreshGroup {
   /** Exact fused recipes of a tag-87/89 publish group and its converter width, for ABI-1 capability checks. */
   readonly abi1Recipes?: readonly MimirFusedRecipe[];
   readonly abi1ConverterSourceCount?: number;
+  /** Composite publish with a row below its depth floor: the simulated tag-87 post-state (Fresh, or program-written Degraded). */
+  readonly publication?: MimirCompositePublicationOutcome;
+}
+
+/** Simulated CSP post-state; `rowsMask` bit i = component i, bit 7 = converter; `belowFloorSources` uses the same bits. */
+export type MimirCompositePublicationOutcome =
+  | Readonly<{ status: "fresh" }>
+  | Readonly<{ status: "degraded"; conditionFlags: number; rowsMask: number; powersMask: number; priceState: "with-price"; conditionedSources: number;
+      belowFloorSources: readonly number[] }>;
+
+/** Fresh CSP, or the program's Degraded CSP (status 1, routeability 5, DEPTH_BELOW_FLOOR only, capacity 0, price kept) at an advanced revision; else throws. */
+export function mimirCompositePublicationOutcome(previousRevision: bigint, post: Uint8Array, belowFloorSources: readonly number[]): MimirCompositePublicationOutcome {
+  const need = (ok: boolean, why: string) => { if (!ok) throw new Error(`InvalidCompositePublication: ${why}`); };
+  need(post.length === 720, "length");
+  const zero = (a: number, b: number) => post.subarray(a, b).every((x) => x === 0);
+  if (post[104] === 0) {
+    decodeMimirBrowserCompositeSnapshotHeader(post);
+    need(zero(314, 320), "fresh conditions");
+    return { status: "fresh" };
+  }
+  need(post[104] === 1 && post[105] === 5 && u64(post, 96) > previousRevision, "status/routeability/revision");
+  const asFresh = Uint8Array.from(post); asFresh[104] = 0; asFresh[105] = 4;
+  const { componentCount } = decodeMimirBrowserCompositeSnapshotHeader(asFresh);
+  const conditionFlags = view(post).getUint16(314, true), powersMask = view(post).getUint16(316, true), rowsMask = post[318]!;
+  need(conditionFlags === MIMIR_COND.DEPTH_BELOW_FLOOR && (powersMask & ~MIMIR_V1_POWERS_MASK) === 0 && post[319] === 0, "conditions");
+  need(rowsMask !== 0 && (rowsMask & ~(0x80 | ((1 << componentCount) - 1))) === 0, "rows");
+  need(zero(216, 248), "capacity");
+  return { status: "degraded", conditionFlags, rowsMask, powersMask, priceState: "with-price", conditionedSources: rowsMask, belowFloorSources };
 }
 
 /** An account the caller already read at `slot`; entries older than the newest slot given are ignored. */
