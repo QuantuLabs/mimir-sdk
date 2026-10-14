@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.61
+
+- One-character allowance transfer: `buildMimirTransferOneCharAllowanceInstruction` (tag 92, `TransferOneCharAllowanceV1`) moves `amount` credits from the signing holder to a recipient wallet, CAS on the holder revision. The recipient allowance PDA is created at its canonical bump on first transfer, rent paid by the holder. Refuses amount 0, revision 0, values above u64 and self-transfer.
+
 ## 0.4.0-onetx.60
 
 - Fused composite review: the tag-81 identity signer index reads the component count and SOL-conversion source from the canonical `COMPOSITE_CONFIG_OFFSETS` (opcode + 119, converter bytes 198..229). 7–12 character tickers no longer read as a converter and refuse a valid signed envelope (`RECEIPT_MISMATCH`) before send or during receipt authentication.
