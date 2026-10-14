@@ -655,6 +655,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     existingSentinelPools?: readonly MimirBetaEligiblePool[];
     existingComponentAccounts?: readonly OfflineNativeAccount[];
     existingComponentPool?: (pool: MimirBetaEligiblePool, index: number) => MimirBetaEligiblePool;
+    qualityCaps?: { maxComponentConfidenceBps: number; maxComponentDispersionBps: number };
     nativeConverter?: OfflineNativeConverter;
     existingAuthenticated?: true;
     existingDammRing784?: true;
@@ -1573,7 +1574,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     creatorCollateralTokenAccount: collateralTokenAccount,
     displayName: resume.displayName ?? common.displayName,
     components: recoveryComponents, solConversionSourceConfig, ...(resume.converterRecipes ? { converterRecipes: resume.converterRecipes } : {}),
-    policy: { ...compositePolicy, maxComponentSnapshotAgeSlots: resume.maxComponentSnapshotAgeSlots ?? compositePolicy.maxComponentSnapshotAgeSlots },
+    policy: { ...compositePolicy, maxComponentSnapshotAgeSlots: resume.maxComponentSnapshotAgeSlots ?? compositePolicy.maxComponentSnapshotAgeSlots, ...resume.qualityCaps },
     receipts: resume.receipts, observations: resume.observations,
     preserveDraftPoolEvidence: resume.preserveDraftPoolEvidence,
     allowCollateralFunding: resume.allowCollateralFunding, estimateFundingCosts: resume.estimateFundingCosts,
@@ -1877,6 +1878,8 @@ await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", 
     `Program ${mimir} failed: custom program error: 0xe`], mimir);
   assert.equal(direct.programId, mimir);
   assert.equal(direct.rejection, "STALE_SNAPSHOT");
+  assert.equal(mimirBetaSimulationFailure({ InstructionError: [2, { Custom: 79 }] }, [`Program ${mimir} invoke [1]`,
+    `Program ${mimir} failed: custom program error: 0x4f`], mimir).rejection, "INVALID_COMPOSITE_SNAPSHOT");
   const propagated = new MimirBetaSimulationError(mimirBetaSimulationFailure(err, [`Program ${mimir} invoke [1]`,
     `Program ${token} invoke [2]`, `Program ${token} failed: custom program error: 0xe`,
     `Program ${mimir} consumed 1000 of 1400000 compute units`, `Program ${mimir} failed: custom program error: 0xe`], mimir));
@@ -3300,6 +3303,68 @@ console.log("beta creation-stage tests passed");
   assert.ok(refusal instanceof MimirBetaError && refusal.code === "COLLATERAL_REQUIRED", "the former 63-key initializer passes packet admission");
   assert.deepEqual(calls, { blockhash: 0, simulation: 0 });
 
+}
+
+// Composite quality admission: a row whose program-fixed confidence/spread exceeds the immutable caps refuses before any payable review.
+{
+  const { makeBetaCaptureFixture } = await import("./fixtures/betaCaptureFixtures.js");
+  const { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan } = await import("../src/beta/capture.js");
+  const { MimirBetaCompositeQualityError } = await import("../src/beta/errors.js");
+  const { assertMimirBetaCompositeQuality, mimirBetaSourceQualityFloorBps } = await import("../src/beta/creation.js");
+  const caps = { maxComponentConfidenceBps: 300, maxComponentDispersionBps: 100 };
+  const component = async (family: "meteora-dlmm" | "raydium-clmm" | "orca-whirlpool", options: { binStep?: number; tickSpacing?: number }) => {
+    const capture = await makeBetaCaptureFixture(family, { seed: 30, baseMint: addr(181), quoteMint: common.quoteMint, ...options });
+    const context = { observedSlot: 5n, observedUnixTimestamp: 1000n };
+    const readPlan = deriveMimirBetaCaptureReadPlan({ descriptor: capture.input.descriptor, primary: capture.input.accounts[0]!, pair: capture.input.pair, context });
+    const candidate = await decodeMimirBetaCaptureCandidate({ ...capture.input, context, expectedPlan: readPlan });
+    return { pool: { ...candidate, eligibility: "eligible", observedSlot: 5n, validThroughSlot: 10n, evidenceHash: "b".repeat(64), readPlan,
+      creation: capture.creation, minLiquidityNative: 1n, minDepthTo50BpsNative: 1n } as MimirBetaEligiblePool,
+      accounts: capture.fixtureAccounts.map((account) => ({ ...account, lamports: 10n })) };
+  };
+  const probe = async (family: "meteora-dlmm" | "raydium-clmm" | "orca-whirlpool", options: { binStep?: number; tickSpacing?: number }) => {
+    const { pool, accounts } = await component(family, options);
+    const calls = { blockhash: 0, simulation: 0 };
+    const result = await creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, qualityCaps: caps, preparationCalls: calls,
+      creationBoundary: { source: "classic" as const, token2022Side: "base" as const },
+      existingComponentPool: (p, index) => index === 1 ? pool : p, existingComponentAccounts: accounts }).catch((error: unknown) => error);
+    return { result, calls };
+  };
+  for (const [family, options, metrics] of [
+    ["meteora-dlmm", { binStep: 400 }, [["confidence", 400, 300], ["dispersion", 400, 100]]],
+    ["meteora-dlmm", { binStep: 160 }, [["dispersion", 160, 100]]],
+    ["raydium-clmm", { tickSpacing: 128 }, [["dispersion", 128, 100]]],
+  ] as const) {
+    const { result, calls } = await probe(family, options);
+    assert.ok(result instanceof MimirBetaCompositeQualityError, `${family} ${JSON.stringify(options)}: ${String(result)}`);
+    assert.equal(result.code, "COMPOSITE_QUALITY_INCOMPATIBLE");
+    assert.deepEqual(result.violations.map((v) => [v.metric, v.valueBps, v.capBps]), metrics);
+    assert.ok(result.violations.every((v) => v.role === "component" && v.position === 2 && v.family === family));
+    assert.match(result.explanation, new RegExp(`^Component 2 \\(${family} [1-9A-HJ-NP-Za-km-z]+\\) has a ${metrics.at(-1)![1]} bps source`));
+    assert.match(result.explanation, /Nothing was sent\.$/);
+    assert.deepEqual(calls, { blockhash: 0, simulation: 0 }, "refused before any review, blockhash or simulation");
+    console.log("composite quality refusal:", result.explanation);
+  }
+  const compatible = await probe("raydium-clmm", { tickSpacing: 100 });
+  assert.ok(!(compatible.result instanceof MimirBetaCompositeQualityError), String(compatible.result));
+  assert.ok(compatible.calls.simulation > 0, "a tick-100 CLMM component at the 100 bps cap passes admission and reaches review simulation");
+  const floor = (family: "meteora-dlmm" | "raydium-clmm" | "orca-whirlpool", offset: number, value: number) => {
+    const data = new Uint8Array(300); new DataView(data.buffer).setUint16(offset, value, true); return mimirBetaSourceQualityFloorBps(family, data);
+  };
+  assert.deepEqual(floor("orca-whirlpool", 41, 128), { confidenceBps: 5, spreadBps: 128 });
+  assert.deepEqual(floor("raydium-clmm", 235, 20_000), { confidenceBps: 5, spreadBps: 10_000 });
+  assert.deepEqual(mimirBetaSourceQualityFloorBps("pumpswap", null), { confidenceBps: 1, spreadBps: 0 });
+  assert.deepEqual(mimirBetaSourceQualityFloorBps("meteora-damm-v2", null), { confidenceBps: 5, spreadBps: 5 });
+  assert.throws(() => mimirBetaSourceQualityFloorBps("meteora-dlmm", null), code("CREATION_CONTEXT_REQUIRED"));
+  const { pool } = await component("meteora-dlmm", {});
+  const row = (role: "component" | "converter", step: number) => ({ role, position: 1, sourceConfig: addr(8), pool,
+    poolData: (() => { const d = new Uint8Array(100); new DataView(d.buffer).setUint16(80, step, true); return d; })() });
+  assertMimirBetaCompositeQuality(caps, [row("component", 100)]);
+  assert.throws(() => assertMimirBetaCompositeQuality(caps, [row("component", 101)]), code("COMPOSITE_QUALITY_INCOMPATIBLE"));
+  assertMimirBetaCompositeQuality(caps, [row("converter", 300)]);
+  const converter = (() => { try { assertMimirBetaCompositeQuality(caps, [row("component", 50), row("converter", 301)]); } catch (e) { return e; } })();
+  assert.ok(converter instanceof MimirBetaCompositeQualityError);
+  assert.deepEqual(converter.violations.map((v) => [v.role, v.metric, v.valueBps, v.capBps]), [["converter", "confidence", 301, 300]]);
+  assert.match(converter.explanation, /^SOL conversion source 1 \(meteora-dlmm /);
 }
 
 // Independent inline assemblies enter revalidation concurrently in input order.

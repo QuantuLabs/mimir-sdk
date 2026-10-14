@@ -48,7 +48,8 @@ export type MimirBetaErrorCode =
   | "CLASSIC_RECIPE_UNSUPPORTED"
   | "INIT_PAYER_NOT_FEED_CREATOR"
   | "RELEASE_SCOPE_UNSUPPORTED"
-  | "EXPIRY_FINALIZING";
+  | "EXPIRY_FINALIZING"
+  | "COMPOSITE_QUALITY_INCOMPATIBLE";
 
 export class MimirBetaError extends Error {
   constructor(
@@ -67,6 +68,31 @@ export class MimirBetaPacketRefusalError extends MimirBetaError {
     message: string) {
     super("TRANSACTION_TOO_LARGE", message);
     this.name = "MimirBetaPacketRefusalError";
+  }
+}
+
+/** One composite row whose program-fixed source quality exceeds the immutable composite policy. */
+export interface MimirBetaCompositeQualityViolation {
+  readonly role: "component" | "converter";
+  /** 1-based position as entered (components) or converter source order. */
+  readonly position: number;
+  readonly sourceConfig: Address;
+  readonly pool: Address;
+  readonly family: string;
+  readonly metric: "confidence" | "dispersion";
+  readonly valueBps: number;
+  readonly capBps: number;
+}
+
+/** A composite whose selected rows can never pass its publication quality caps; refused before any payable review. */
+export class MimirBetaCompositeQualityError extends MimirBetaError {
+  readonly explanation: string;
+  constructor(readonly violations: readonly MimirBetaCompositeQualityViolation[]) {
+    const lines = violations.map((v) => `${v.role === "component" ? "Component" : "SOL conversion source"} ${v.position} (${v.family} ${v.pool}) has a ${v.valueBps} bps source ${v.metric === "confidence" ? "confidence" : "spread"}; this basket allows ${v.capBps} bps`);
+    const explanation = `${lines.join(". ")}. Choose a compatible source. Nothing was sent.`;
+    super("COMPOSITE_QUALITY_INCOMPATIBLE", explanation, violations[0]?.pool);
+    this.name = "MimirBetaCompositeQualityError";
+    this.explanation = explanation;
   }
 }
 
@@ -153,7 +179,8 @@ export type MimirBetaProgramRejectionCode =
   | "INSUFFICIENT_CORRELATION_GROUP_COUNT"
   | "INSUFFICIENT_COVERAGE"
   | "CONFIDENCE_TOO_WIDE"
-  | "DISPERSION_TOO_WIDE";
+  | "DISPERSION_TOO_WIDE"
+  | "INVALID_COMPOSITE_SNAPSHOT";
 
 const PROGRAM_REJECTIONS: Readonly<Record<number, MimirBetaProgramRejectionCode>> = {
   10: "INVALID_PLAN",
@@ -169,6 +196,7 @@ const PROGRAM_REJECTIONS: Readonly<Record<number, MimirBetaProgramRejectionCode>
   31: "INSUFFICIENT_COVERAGE",
   32: "CONFIDENCE_TOO_WIDE",
   33: "DISPERSION_TOO_WIDE",
+  79: "INVALID_COMPOSITE_SNAPSHOT",
 };
 
 export interface MimirBetaSimulationFailure {

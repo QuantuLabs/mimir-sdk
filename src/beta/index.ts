@@ -20,6 +20,7 @@ export {
   MimirBetaStalePreparationError,
   MimirBetaExpiryFinalizingError,
   MimirBetaPacketRefusalError,
+  MimirBetaCompositeQualityError,
   explainMimirBetaTokenRefusal,
   mimirBetaSimulationFailure,
   type MimirBetaProgramRejectionCode,
@@ -28,6 +29,7 @@ export {
   type MimirBetaCollateralFundingFacts,
   type MimirBetaFundingCosts,
   type MimirBetaErrorCode,
+  type MimirBetaCompositeQualityViolation,
 } from "./errors.js";
 export {
   createMimir8004IdentityAdapter,

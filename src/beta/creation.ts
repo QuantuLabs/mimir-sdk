@@ -60,7 +60,7 @@ import { classifyToken2022Mint, classifyToken2022PumpSwapMetadataMint, isToken20
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID, type MimirBetaDeployment } from "./deployment.js";
 import { decodeMimirOneCharAllowance, deriveMimirOneCharAllowancePda, MIMIR_ONE_CHAR_ALLOWANCE_LEN, resolveMimirOneCharAllowance, type MimirOneCharAllowance } from "./oneChar.js";
-import { betaError, MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaPacketRefusalError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaFundingCosts } from "./errors.js";
+import { betaError, MimirBetaCollateralRequiredError, MimirBetaCompositeQualityError, MimirBetaError, MimirBetaPacketRefusalError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaCompositeQualityViolation, type MimirBetaFundingCosts } from "./errors.js";
 import {
   validateMimirBetaDisplayName,
   type Mimir8004IdentityAdapter,
@@ -104,7 +104,7 @@ import {
 import { decodeMimirBetaRpcAccount, FinalizedRpcReader } from "./rpc.js";
 import type { MimirBetaReconciliationRpc } from "./rpc.js";
 import { collectionBaseEnd, decodeMimirBetaCoreAsset, decodeMimirBetaCoreCollection } from "./mplCore.js";
-import type { MimirBetaAccount, MimirBetaInstruction } from "./types.js";
+import type { MimirBetaAccount, MimirBetaInstruction, MimirBetaSourceFamily } from "./types.js";
 import type { MimirBetaEligiblePool, MimirBetaPoolCreationBinding, MimirBetaPoolDiscovery } from "./discovery.js";
 import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
   MimirClassicNativeNotReadyError, mimirAuthenticClockUnix, type MimirClassicRowRecipe, isMimirClassicIntervalRecipe, mimirClassicIntervalRow,
@@ -2005,6 +2005,44 @@ async function resolveExistingSource(dependencies: CreationDependencies, sourceC
   return { sourceConfig, sourceRing: loaded.sourcePdas[initial.sourceIndex]!.sourceRing[0], loaded };
 }
 
+/**
+ * Program-fixed observation quality of one pool `(confidence, spread)` in bps: CPMM/AMM-v4/PumpSwap 1/0, DAMM-v2 5/5,
+ * Orca/Raydium CLMM 5/tick spacing, DLMM bin step/bin step (each capped at 10,000). Every ring and converter snapshot carries at least it.
+ */
+export function mimirBetaSourceQualityFloorBps(family: MimirBetaSourceFamily, poolData: Uint8Array | null | undefined): Readonly<{ confidenceBps: number; spreadBps: number }> {
+  const u16 = (offset: number) => {
+    if (!poolData || poolData.length < offset + 2) return betaError("CREATION_CONTEXT_REQUIRED", `${family} pool state missing for quality admission`);
+    return Math.min(new DataView(poolData.buffer, poolData.byteOffset, poolData.byteLength).getUint16(offset, true), 10_000);
+  };
+  switch (family) {
+    case "raydium-cpmm": case "raydium-amm-v4": case "pumpswap": return { confidenceBps: 1, spreadBps: 0 };
+    case "meteora-damm-v2": return { confidenceBps: 5, spreadBps: 5 };
+    case "orca-whirlpool": return { confidenceBps: 5, spreadBps: u16(41) };
+    case "raydium-clmm": return { confidenceBps: 5, spreadBps: u16(235) };
+    case "meteora-dlmm": { const step = u16(80); return { confidenceBps: step, spreadBps: step }; }
+  }
+}
+
+/**
+ * Composite publication caps: a component ring must satisfy both caps (Custom 79); the SOL converter snapshot confidence must
+ * satisfy the confidence cap (QuoteNotOk), its dispersion being cross-source. Refuses every violating row before any review.
+ */
+export function assertMimirBetaCompositeQuality(policy: Pick<MimirBetaCompositePolicy, "maxComponentConfidenceBps" | "maxComponentDispersionBps">,
+  rows: readonly Readonly<{ role: "component" | "converter"; position: number; sourceConfig: Address; pool: MimirBetaEligiblePool; poolData: Uint8Array | null | undefined }>[]): void {
+  const violations: MimirBetaCompositeQualityViolation[] = [];
+  for (const row of rows) {
+    const floor = mimirBetaSourceQualityFloorBps(row.pool.family, row.poolData);
+    const base = { role: row.role, position: row.position, sourceConfig: row.sourceConfig, pool: row.pool.pool, family: row.pool.family };
+    if (floor.confidenceBps > policy.maxComponentConfidenceBps) {
+      violations.push({ ...base, metric: "confidence", valueBps: floor.confidenceBps, capBps: policy.maxComponentConfidenceBps });
+    }
+    if (row.role === "component" && floor.spreadBps > policy.maxComponentDispersionBps) {
+      violations.push({ ...base, metric: "dispersion", valueBps: floor.spreadBps, capBps: policy.maxComponentDispersionBps });
+    }
+  }
+  if (violations.length) throw new MimirBetaCompositeQualityError(violations);
+}
+
 const generationCluster = (cluster: MimirBetaFacadeDeployment["cluster"]) => cluster === "mainnet-beta" ? "mainnet" as const : cluster;
 
 function existingRowSource(loaded: ExistingLiveFeed, index: number, cluster: MimirBetaFacadeDeployment["cluster"]): MimirFusedRowSource {
@@ -2162,7 +2200,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     allowCollateralFunding: args.allowCollateralFunding,
     oneCharTickers: [args.ticker, ...missingInputs.map(({ create }) => create.ticker)].some(isOneCharTicker),
     collateralOptional: [args.ticker, ...missingInputs.map(({ create }) => create.ticker)].every(isOneCharTicker),
-    extraAddresses: [...referenced, tickerPda, ...classicTickerPdas] });
+    extraAddresses: [...referenced, tickerPda, ...classicTickerPdas, ...missingInputs.map(({ create }) => create.pool.pool)] });
   const rootOneCharFunding = isOneCharTicker(args.ticker) ? context.oneCharAllowance?.address ??
     betaError("CREATION_CONTEXT_REQUIRED", "one-character allowance context missing") : null;
   const missingSources = new Set(assemblies.map(({ assembly }) => assembly.sourceConfig));
@@ -2303,6 +2341,24 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     return Promise.all(resolved.loaded.sourceStates.map((_, index) => existingRow(resolved.loaded, index, "converter", args.converterRecipes?.[index] ?? null)));
   })();
   assertMimirClassicConverterAdmitted(converterRows.map(({ recipe }) => recipe));
+  const assemblyOf = (sourceConfig: Address) => assemblies.find(({ assembly }) => assembly.sourceConfig === sourceConfig)?.assembly;
+  const existingPools = (sourceConfig: Address) => {
+    const { loaded } = resolvedBySource.get(sourceConfig)!;
+    return loaded.pools.map((pool) => ({ pool, poolData: loaded.rows.get(pool.pool)?.data }));
+  };
+  const rowPools = (sourceConfig: Address) => {
+    const assembly = assemblyOf(sourceConfig);
+    return assembly ? assembly.selectedPools.map((pool) => ({ pool, poolData: context.captureAccounts.get(pool.pool)?.data })) : existingPools(sourceConfig);
+  };
+  assertMimirBetaCompositeQuality(args.policy, [
+    ...args.components.map((component, index) => {
+      const pools = rowPools(component.sourceConfig);
+      const at = assemblyOf(component.sourceConfig) ? 0 : decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data).sourceIndex;
+      return { role: "component" as const, position: index + 1, sourceConfig: component.sourceConfig, ...pools[at]! };
+    }),
+    ...(args.solConversionSourceConfig ? rowPools(args.solConversionSourceConfig).slice(0, converterRows.length).map((entry, index) => ({
+      role: "converter" as const, position: index + 1, sourceConfig: args.solConversionSourceConfig!, ...entry })) : []),
+  ]);
   if (natives.length || intervalRecipes.size) {
     const reads = uniqueAddresses([MIMIR_NATIVE_CLOCK_ADDRESS, ...natives.flatMap(({ pool, observation }) => [pool.pool, observation]),
       ...[...intervalRecipes].flatMap((r) => mimirClassicIntervalPins(r, cluster))]);
