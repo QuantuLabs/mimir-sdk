@@ -339,7 +339,7 @@ export function decodeMimirCompositeExecution(data: Uint8Array) {
 export type MimirCompositeExecution = ReturnType<typeof decodeMimirCompositeExecution>;
 
 // ---------------------------------------------------------------------------------------------------------------------
-// CompositeExecutionV2: `CompositeDualPublicationProofV2` (MIMIRCDP) after the body; header 80..112 = definitionDigestV2.
+// CompositeExecutionV2: `CompositeDualPublicationProofV2` (MIMIRCDP) after the body; header unchanged (80..112 = CFC digest).
 
 const ROW_PROFILES = ["FIXED_RECIPE", "DUAL_NATIVE_POINT_V1"] as const;
 const ROW_MODES = [undefined, "NATIVE", "CURRENT_POINT", "FIXED_NON_POINT"] as const;
@@ -435,36 +435,6 @@ export function encodeMimirCompositeDualProof(proof: MimirCompositeDualProofV2, 
 export async function mimirCompositeCspCommitmentV2(programId: Address, execution: Address, csp: Address, cspData: Uint8Array): Promise<Uint8Array> {
   if (cspData.length !== L.cspLength) return reject("InvalidCompositeSnapshot: CSP must be 720 bytes");
   return sha256(concatBytes(utf8("MIMIR_DUAL_COMPOSITE_CSP_V2"), Uint8Array.of(0), addressBytes(programId), addressBytes(execution), addressBytes(csp), cspData));
-}
-
-/**
- * `definitionDigestV2` (header 80..112 of a V2 execution): domain, program/execution/CFC and the CFC image, counts/length, then per row (CFC
- * order) its keys, sealed descriptor, immutable images, membership record and geometry, then the converter feed/plan and source rows.
- * Rings, modules, converter TWAP/snapshot and the proof are excluded. Keys are the SEAL accounts, supplied by the caller.
- */
-export async function mimirCompositeDefinitionDigestV2(a: Readonly<{ programId: Address; execution: Address; cfc: Address; cfcData: Uint8Array;
-  data: Uint8Array; components: readonly Readonly<{ sourceConfig: Address; feedConfig: Address; sourcingPlan: Address }>[];
-  converter?: Readonly<{ feedConfig: Address; sourcingPlan: Address; sources: readonly Address[] }> }>): Promise<Uint8Array> {
-  if (a.cfcData.length !== L.cfcLength) return reject("InvalidCompositeFeed: CFC must be 661 bytes");
-  const state = decodeMimirCompositeExecution(a.data); const { layout } = state; const n = state.componentCount; const s = state.converterSourceCount;
-  if (a.components.length !== n || (a.converter?.sources.length ?? 0) !== s) return reject("CompositeExecutionDefinitionMismatch: digest rows");
-  const d = a.data; const b = L.headerLength + L.componentRowLength * n;
-  const membership = (r: number) => d.subarray(layout.membershipOffsets[r]!, layout.membershipOffsets[r]! + L.membershipRecordHeaderLength + L.physicalIdentityLength * layout.descriptors[r]!.bindingWidth);
-  const geometry = (r: number, ringAt: number) => concatBytes(membership(r), le(4, ringAt), le(4, layout.descriptors[r]!.moduleOffset), le(2, layout.descriptors[r]!.moduleLength));
-  const parts: Uint8Array[] = [utf8("MIMIR_FUSED_COMPOSITE_DEFINITION_V2"), Uint8Array.of(0), addressBytes(a.programId), addressBytes(a.execution), addressBytes(a.cfc), a.cfcData,
-    le(4, d.length), Uint8Array.of(n, s)];
-  a.components.forEach((k, i) => {
-    const o = L.headerLength + L.componentRowLength * i;
-    parts.push(addressBytes(k.sourceConfig), addressBytes(k.feedConfig), addressBytes(k.sourcingPlan), d.subarray(o, o + ROW.ring), geometry(i, o + ROW.ring));
-  });
-  if (a.converter) {
-    parts.push(addressBytes(a.converter.feedConfig), d.subarray(b + CONV.feedConfig, b + CONV.plan), addressBytes(a.converter.sourcingPlan), d.subarray(b + CONV.plan, b + CONV.twap));
-    a.converter.sources.forEach((source, j) => {
-      const o = b + L.converterSourceRowLength * j;
-      parts.push(addressBytes(source), d.subarray(o + CONV_SOURCE.descriptor, o + CONV_SOURCE.ring), geometry(n + j, o + CONV_SOURCE.ring));
-    });
-  }
-  return sha256(concatBytes(...parts));
 }
 
 /**
