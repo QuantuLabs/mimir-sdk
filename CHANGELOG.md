@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.58
+
+- Composite creation probes the first standalone tag-87 publication on every path, warming recipes included, before staging and before any funding facts. If it does not fit one Transaction v1 (keys <= 64, bytes <= 4096), creation throws `MimirBetaPacketRefusalError` (`TRANSACTION_TOO_LARGE`, stage `composite:publish`) with the limiting roles.
+
 ## 0.4.0-onetx.57
 
 - Converter activity proof: a DEX transaction counts only when an outer or inner instruction of the pool's DEX program lists the writable pool and that invocation logs `success` (log stack paired with the instruction tree; truncated or unmatched logs refuse). Up to 25 finalized signatures are read; only transactions with such a DEX instruction on the pool spend the 3-candidate budget. `getTransaction` uses `encoding: "json"` with `maxSupportedTransactionVersion: 1`.
