@@ -13,7 +13,7 @@ const FEED = { feedId: 16, baseMint: 48, quoteMint: 80, priceExponent: 112, risk
   minCoverageRatioBps: 124, maxConfidenceBps: 126, maxDispersionBps: 128, maxSnapshotAgeSlots: 130,
   maxSourceActivityAgeSlots: 132, sourceSetHash: 136, defaultSourcingPlan: 168, fallbackSourcingPlan: 200,
   anchorPolicyHash: 232, nativeExceptionHash: 264, feedConfigRevision: 296, registryEpoch: 304, bump: 312,
-  identityAsset: 320 } as const;
+  identityAsset: 325 } as const;
 const PLAN = { feedId: 16, planId: 48, planVersion: 50, profile: 52, status: 53, riskTier: 54, minSources: 55,
   minVenues: 56, minCorrelationGroups: 57, maxDispersionBps: 58, maxSourceActivityAgeSlots: 60, priceExponent: 64,
   baseMint: 68, quoteMint: 100, sourceSetHash: 132, accountsHash: 164, planHash: 196, twapState: 228,
@@ -45,7 +45,7 @@ function header(data: Uint8Array, length: number, value: string, version: number
 }
 
 export function decodeMimirBetaLiveFeed(data: Uint8Array) {
-  header(data, 352, MAGIC.feed, 1, 352);
+  header(data, 357, MAGIC.feed, 1, 357);
   const decoded = { feedId: bytes(data, FEED.feedId), baseMint: bytes(data, FEED.baseMint), quoteMint: bytes(data, FEED.quoteMint),
     priceExponent: i32(data, FEED.priceExponent), riskTier: data[FEED.riskTier]!, lifecycleState: data[FEED.lifecycleState]!,
     baseDecimals: data[FEED.baseDecimals]!, quoteDecimals: data[FEED.quoteDecimals]!, minSourceCount: data[FEED.minSourceCount]!,

@@ -809,7 +809,7 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
     !review.packet || typeof review.packet !== "object" || review.packet.packetLimitBytes !== 4096 ||
     !validMimirBetaTransactionV1Limits(review.packet.config) ||
     review.authority !== review.requiredSigners[0] ||
-    !/^[A-Z0-9]{1,7}$/.test(review.ticker) ||
+    !/^[A-Z0-9]{1,12}$/.test(review.ticker) ||
     (terminal && (review.requiredSigners.length !== expectedSignerCount ||
       isClassicActivationStep(step.stepId) && review.requiredSigners.at(-1) !== review.identityAsset ||
       review.instructions.length !== expectedInstructionCount || review.packet.signatureCount !== expectedSignerCount)) ||

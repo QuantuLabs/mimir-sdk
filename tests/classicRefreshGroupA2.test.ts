@@ -17,7 +17,7 @@ mock.module(coreUrl.href, { namedExports: { ...core,
   decodeFeedConfigHeader: () => ({ feedConfigRevision: 7n }), decodeSourcingPlanHeader: () => ({ planHash: PLAN_HASH }) } });
 const abiUrl = new URL("../src/beta/liveAbi.ts", import.meta.url), abi = await import(abiUrl.href);
 mock.module(abiUrl.href, { namedExports: { ...abi,
-  decodeMimirBetaLiveFeed: (d: Uint8Array) => d.length === 352 ? { ...abi.decodeMimirBetaLiveFeed(d), maxSnapshotAgeSlots: 30 } : ({ maxSnapshotAgeSlots: 30, maxSourceActivityAgeSlots: 10, feedConfigRevision: 7n, priceExponent: -8,
+  decodeMimirBetaLiveFeed: (d: Uint8Array) => d.length === 357 ? { ...abi.decodeMimirBetaLiveFeed(d), maxSnapshotAgeSlots: 30 } : ({ maxSnapshotAgeSlots: 30, maxSourceActivityAgeSlots: 10, feedConfigRevision: 7n, priceExponent: -8,
     defaultSourcingPlan: new Uint8Array(32), fallbackSourcingPlan: new Uint8Array(32) }) } });
 const rowsUrl = new URL("../src/existingFeedRows.ts", import.meta.url), rowsModule = await import(rowsUrl.href);
 mock.module(rowsUrl.href, { namedExports: { ...rowsModule,
@@ -41,7 +41,7 @@ const closure = buildMimirInitFusedClassicClosure({ programId: b58(program), pay
     expectedPlanHash: PLAN_HASH, sourceSetSiblings: [1, 2, 3].map((b) => new Uint8Array(32).fill(b)), accountsSiblings: [4, 5, 6].map((b) => new Uint8Array(32).fill(b)) }],
   primary: [{ sourceConfig: b58(pda("source_config", FEED, [0])), externals: ext(8) }] });
 assert.deepEqual(closure.map((ix) => [ix.data[0], ix.data[1], ix.data.length]), [[90, 0, 40], [90, 2, 337]], "N1 AMM-v4: BEGIN + SEAL, no GROW");
-assert.equal(layout.exactLength, 4_186);
+assert.equal(layout.exactLength, 4_191);
 
 const accounts = new Map<string, Uint8Array>();
 const exec = sealClassicExecution(classicExecutionImageFromSeal(closure[1]!.data, b58(snapshot)), b58(program), b58(execution));
@@ -84,7 +84,7 @@ const evidence = { declaredWireAge: 30, configuredSourceCount: 1, publishedK: 1,
   quietWidthBps: 0, sampledBandBps: 40, sampledCloseDeviationBps: 5, supportStart: 1_700_000_000n, supportEnd: 1_700_000_180n, nativeFloor: 1n };
 published.set(encodeMimirClassicPublicationProof({ valid: true, converterPresent: false, snapshotRevision: 1n, publicationSlot: 901n, primary: evidence, converter: null }), 128);
 {
-  const m = published.subarray(1_056, 1_568); const v = new DataView(m.buffer, m.byteOffset);
+  const m = published.subarray(1_061, 1_573); const v = new DataView(m.buffer, m.byteOffset);
   m.set(FEED, 16); v.setBigUint64(96, 1n, true); m[107] = 6; v.setBigUint64(116, 901n, true); v.setUint32(156, 1_700_000_000, true); v.setUint32(160, 1_700_000_180, true);
   m[179] = 40; m[180] = 5; m[252] = 1; m[253] = 1; m[254] = 1; m[429] = 1; m[456] = 1;
 }
@@ -105,5 +105,5 @@ await assert.rejects(builder({ kind: "classic", feedConfig }), /ClassicExecution
 
 // Golden: the tag-90 closure and the sample/publish tag-89 wires for this cell.
 const golden = hex(await sha256(new Uint8Array([...closure.flatMap((ix) => [...ix.data]), ...s89.data, ...group.publish.instructions[0]!.data])));
-assert.equal(golden, "bc85e7f6556f14ef96e23f5cf88975acd79323d4962bc791eaeb2f52ce1f7e3f");
+assert.equal(golden, "e3613ee68ddd0419f92de2430014c3990b5dbe51f2a9551e1735984181f0c8f1");
 console.log("classic refresh-group A2 ok", golden);

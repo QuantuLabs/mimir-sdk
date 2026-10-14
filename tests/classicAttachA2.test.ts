@@ -50,7 +50,7 @@ const [execution] = await deriveMimirClassicExecutionAddress(PROGRAM, addressByt
 
 const native = await attach("native-bounded", ready);
 assert.equal(hex(encodeMimirFusedDescriptor(native.descriptors[0]!)), "01000500000000000000020002000401");
-assert.deepEqual([native.exactLength, native.mode, native.previousSnapshotRevision, native.nextSnapshotRevision], [2_776, "publish", R, R + 1n]);
+assert.deepEqual([native.exactLength, native.mode, native.previousSnapshotRevision, native.nextSnapshotRevision], [2_781, "publish", R, R + 1n]);
 assert.deepEqual(native.instructions.map((ix) => ix.data[0] === 90 ? `90.${ix.data[1]}` : `${ix.data[0]}`), ["90.0", "90.2", "89"]);
 assert.deepEqual(native.instructions[0]!.accounts.map((m) => [m.address, m.isSigner, m.isWritable]), [[key(40), true, true], [execution, false, true],
   [SNAP, false, true], [SYSTEM, false, false], ["Sysvar1nstructions1111111111111111111111111", false, false], [LOCK, false, false]]);
@@ -68,7 +68,7 @@ assert.equal(hex(encodeMimirFusedDescriptor(spot.descriptors[0]!)), "01000400000
 assert.deepEqual(spot.instructions[2]!.accounts.slice(3).map((m) => m.address), [B, Q, P, C]);
 
 const rejects = async (p: Promise<unknown>, code: string) => assert.rejects(p, (e: MimirBetaError) => e.code === code);
-await rejects(attach("native-bounded", ready, { owner: PROGRAM, data: new Uint8Array(2_776) }), "CLASSIC_EXECUTION_EXISTS");
+await rejects(attach("native-bounded", ready, { owner: PROGRAM, data: new Uint8Array(2_781) }), "CLASSIC_EXECUTION_EXISTS");
 await rejects(attach("spot", null, { owner: PROGRAM, data: new Uint8Array(0) }), "CLASSIC_EXECUTION_EXISTS");
 const prefunded = await attach("native-bounded", ready, { owner: SYSTEM, data: new Uint8Array(0) });
 assert.deepEqual(prefunded.instructions.map((ix) => [...ix.data]), native.instructions.map((ix) => [...ix.data]));

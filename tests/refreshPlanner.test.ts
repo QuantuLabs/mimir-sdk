@@ -226,10 +226,10 @@ console.log("refreshPlanner tests passed");
   // (f) residual budget and the consumer verifier against the actual publication and its config.
   const feedId = new Uint8Array(32).fill(9);
   const feedConfig = (lifecycle = 3, revision = 3n) => {
-    const data = new Uint8Array(352); const dv = new DataView(data.buffer);
-    data.set(buildTestFeedConfigHeader()); dv.setUint16(8, 1, true); dv.setUint16(10, 352, true); data.set(feedId, 16); data.fill(1, 48, 80); data.fill(2, 80, 112);
+    const data = new Uint8Array(357); const dv = new DataView(data.buffer);
+    data.set(buildTestFeedConfigHeader()); dv.setUint16(8, 1, true); dv.setUint16(10, 357, true); data.set(feedId, 16); data.fill(1, 48, 80); data.fill(2, 80, 112);
     dv.setInt32(112, -8, true); data[117] = lifecycle; dv.setUint16(130, 150, true); dv.setUint16(132, 150, true);
-    dv.setBigUint64(296, revision, true); dv.setBigUint64(304, 5n, true); data.fill(3, 320, 352);
+    dv.setBigUint64(296, revision, true); dv.setBigUint64(304, 5n, true); data.fill(3, 325, 357);
     return data;
   };
   const snap = (src: number, p: bigint, v: bigint, a = p, status = 0, quote = 0) => {
@@ -259,12 +259,12 @@ console.log("refreshPlanner tests passed");
     return data;
   };
   const ccfg = await (async () => {
-    const out = new Uint8Array(624), dv = new DataView(out.buffer);
-    out.set(Buffer.from("MIMIRCFC")); dv.setUint16(10, 624, true); out.set(feedId, 16); out.fill(3, 48, 80); out.fill(4, 80, 112);
+    const out = new Uint8Array(629), dv = new DataView(out.buffer);
+    out.set(Buffer.from("MIMIRCFC")); dv.setUint16(10, 629, true); out.set(feedId, 16); out.fill(3, 48, 80); out.fill(4, 80, 112);
     dv.setInt32(112, -6, true); out[116] = 1; out[117] = 4; out[119] = 1; dv.setUint16(120, 150, true); dv.setUint16(122, 150, true);
     dv.setBigUint64(160, 5n, true); dv.setBigUint64(168, 2n, true); dv.setBigUint64(176, 1n, true); out[184] = cfgBump;
-    out.fill(4, 224, 256); out.fill(5, 256, 288); dv.setBigUint64(296, 1n, true);
-    out.set(createHash("sha256").update("MIMIR_COMPOSITE_COMPONENTS_V1").update(out.subarray(80, 112)).update(Uint8Array.of(1)).update(out.subarray(192, 304)).digest(), 128);
+    out.fill(4, 229, 261); out.fill(5, 261, 293); dv.setBigUint64(301, 1n, true);
+    out.set(createHash("sha256").update("MIMIR_COMPOSITE_COMPONENTS_V1").update(out.subarray(80, 112)).update(Uint8Array.of(1)).update(out.subarray(197, 309)).digest(), 128);
     const { encodeMimirCompositeV1 } = await import("../src/beta/codecs.js");
     return encodeMimirCompositeV1(out, key(), "INDEX");
   })();

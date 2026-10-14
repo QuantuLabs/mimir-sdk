@@ -564,21 +564,21 @@ async function balanceFixture(args: {
 }) {
   const fixtureIdentityAsset = addr(232); const ticker = "MIMIR"; const feedAddress = addr(231); const feedId = addr(230);
   const burnSource = addr(226); const burnMint = addr(227);
-  const configData = new Uint8Array(args.kind === "classic" ? 352 : 656); const configView = new DataView(configData.buffer);
+  const configData = new Uint8Array(args.kind === "classic" ? 357 : 661); const configView = new DataView(configData.buffer);
   configData.set(new TextEncoder().encode(args.kind === "classic" ? "MIMIRCFG" : "MIMIRCFC"));
   configView.setUint16(8, 1, true); configView.setUint16(10, configData.length, true); configView.setUint32(12, 1, true);
   configData.set(addressBytes(feedId), 16); configData.set(addressBytes(addr(220)), 48); configData.set(addressBytes(addr(221)), 80);
   if (args.kind === "classic") {
     configData[120] = 1; configData[121] = 1; configData[122] = 1; configData[312] = 1;
-    configData.set([5, 77, 73, 77, 73, 82, 0], 313); configData.set(addressBytes(fixtureIdentityAsset), 320);
+    configData.set([5, 77, 73, 77, 73, 82, 0], 313); configData.set(addressBytes(fixtureIdentityAsset), 325);
   } else {
     configData[116] = 1; configData[117] = 4; configData[119] = 2;
     configView.setUint16(120, 1, true); configView.setUint16(122, 1, true); configData.fill(1, 128, 160);
     configView.setBigUint64(160, 1n, true); configView.setBigUint64(168, 1n, true); configView.setBigUint64(176, 1n, true);
     configData[184] = 1; configData.set([5, 77, 73, 77, 73, 82, 0], 185);
-    configData.set(addressBytes(addr(222)), 224); configData.set(addressBytes(addr(223)), 256); configView.setBigUint64(288, 1n, true);
-    configData.set(addressBytes(addr(224)), 304); configData.set(addressBytes(addr(225)), 336); configView.setBigUint64(368, 1n, true);
-    configData.set(addressBytes(fixtureIdentityAsset), 624);
+    configData.set(addressBytes(addr(222)), 229); configData.set(addressBytes(addr(223)), 261); configView.setBigUint64(293, 1n, true);
+    configData.set(addressBytes(addr(224)), 309); configData.set(addressBytes(addr(225)), 341); configView.setBigUint64(373, 1n, true);
+    configData.set(addressBytes(fixtureIdentityAsset), 629);
   }
   const [tickerAddress, tickerBump] = await deriveMimirBetaTickerPda(programId, ticker);
   const tickerData = new Uint8Array(43); tickerData.set(new TextEncoder().encode("MIMIRTIK"));
@@ -794,10 +794,10 @@ async function balanceFixture(args: {
 {
   const proposal = addr(60); const unrelated = addr(61); const feed = addr(231);
   const [tickerAddress, tickerBump] = await deriveMimirBetaTickerPda(programId, "MIMIR");
-  const configData = new Uint8Array(352); const configView = new DataView(configData.buffer);
-  configData.set(new TextEncoder().encode("MIMIRCFG")); configView.setUint16(8, 1, true); configView.setUint16(10, 352, true); configView.setUint32(12, 1, true);
+  const configData = new Uint8Array(357); const configView = new DataView(configData.buffer);
+  configData.set(new TextEncoder().encode("MIMIRCFG")); configView.setUint16(8, 1, true); configView.setUint16(10, 357, true); configView.setUint32(12, 1, true);
   configData.set(addressBytes(addr(6)), 16); configData.set(addressBytes(addr(220)), 48); configData.set(addressBytes(addr(221)), 80); configData[120] = 1; configData[121] = 1; configData[122] = 1; configData[312] = 1;
-  configData.set([5, 77, 73, 77, 73, 82, 0], 313); configData.set(addressBytes(addr(7)), 320);
+  configData.set([5, 77, 73, 77, 73, 82, 0], 313); configData.set(addressBytes(addr(7)), 325);
   const tickerData = new Uint8Array(43); tickerData.set(new TextEncoder().encode("MIMIRTIK"));
   tickerData[8] = 1; tickerData[9] = 2; tickerData[10] = tickerBump; tickerData.set(addressBytes(feed), 11);
   const configAccount: MimirBetaAccount = { address: feed, owner: programId, executable: false, lamports: 1n, data: configData };

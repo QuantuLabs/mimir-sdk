@@ -24,12 +24,12 @@ export const MIMIR_BETA_TAG_ACTIVATE_IDENTITY_FEED_PLAN = 80;
 export const MIMIR_BETA_TAG_CREATE_IDENTITY_COMPOSITE = 81;
 export const MIMIR_BETA_IDENTITY_PROPOSAL_DATA_LENGTH = 270;
 export const MIMIR_BETA_SOURCE_APPEND_DATA_LENGTH = 489;
-export const MIMIR_BETA_IDENTITY_ACTIVATION_DATA_LENGTH = 8;
-export const MIMIR_BETA_IDENTITY_COMPOSITE_DATA_LENGTH = 657;
-export const MIMIR_BETA_CLASSIC_V0_LENGTH = 320;
-export const MIMIR_BETA_CLASSIC_V1_LENGTH = 352;
-export const MIMIR_BETA_COMPOSITE_V0_LENGTH = 624;
-export const MIMIR_BETA_COMPOSITE_V1_LENGTH = 656;
+export const MIMIR_BETA_IDENTITY_ACTIVATION_DATA_LENGTH = 13;
+export const MIMIR_BETA_IDENTITY_COMPOSITE_DATA_LENGTH = 662;
+export const MIMIR_BETA_CLASSIC_V0_LENGTH = 325;
+export const MIMIR_BETA_CLASSIC_V1_LENGTH = 357;
+export const MIMIR_BETA_COMPOSITE_V0_LENGTH = 629;
+export const MIMIR_BETA_COMPOSITE_V1_LENGTH = 661;
 export const MIMIR_BETA_PROPOSAL_HEADER_LENGTH = 608;
 export const MIMIR_BETA_PROPOSAL_SOURCE_LENGTH = 392;
 export const MIMIR_BETA_PRIMARY_TICKER_PRESENT = 1;
@@ -39,19 +39,19 @@ const U64_MAX = (1n << 64n) - 1n;
 const U128_MAX = (1n << 128n) - 1n;
 const ZERO_32 = new Uint8Array(32);
 
-/** Encodes lengths 1–6 as len:u8 + padded ASCII, and length 7 as seven ASCII bytes. */
+/** Encodes lengths 1–11 as len:u8 + padded ASCII, and length 12 as twelve ASCII bytes. */
 export function encodeMimirBetaTicker(ticker: string): Uint8Array {
   const bytes = utf8(canonicalizeMimirBetaTicker(ticker));
-  const out = new Uint8Array(7);
-  if (bytes.length === 7) out.set(bytes);
+  const out = new Uint8Array(12);
+  if (bytes.length === 12) out.set(bytes);
   else { out[0] = bytes.length; out.set(bytes, 1); }
   return out;
 }
 
 /** Validates ASCII before applying the canonical uppercase representation. */
 export function canonicalizeMimirBetaTicker(ticker: string): string {
-  if (typeof ticker !== "string" || !/^[A-Za-z0-9]{1,7}$/.test(ticker)) {
-    betaError("INVALID_ARGUMENT", "ticker must match ASCII [A-Za-z0-9]{1,7}");
+  if (typeof ticker !== "string" || !/^[A-Za-z0-9]{1,12}$/.test(ticker)) {
+    betaError("INVALID_ARGUMENT", "ticker must match ASCII [A-Za-z0-9]{1,12}");
   }
   return ticker.toUpperCase();
 }
@@ -75,12 +75,12 @@ export function computeMimirBetaTickerTariff(baseAmountRaw: bigint, ticker: stri
 
 /** Decodes and rejects every non-canonical ticker byte representation. */
 export function decodeMimirBetaTicker(data: Uint8Array): string {
-  if (!(data instanceof Uint8Array) || data.length !== 7) {
+  if (!(data instanceof Uint8Array) || data.length !== 12) {
     betaError("ACCOUNT_MALFORMED", "ticker bytes are not canonical");
   }
   const length = data[0]!;
-  const text = length >= 1 && length <= 6 ? data.subarray(1, 1 + length) : data;
-  if ((length >= 1 && length <= 6 && data.subarray(1 + length).some((byte) => byte !== 0)) ||
+  const text = length >= 1 && length <= 11 ? data.subarray(1, 1 + length) : data;
+  if ((length >= 1 && length <= 11 && data.subarray(1 + length).some((byte) => byte !== 0)) ||
     text.some((byte) => !(byte >= 48 && byte <= 57) && !(byte >= 65 && byte <= 90))) {
     betaError("ACCOUNT_MALFORMED", "ticker bytes are not canonical");
   }
@@ -382,8 +382,8 @@ export async function encodeMimirBetaCompositeV1Config(args: {
   const feedId = await deriveMimirBetaCompositeFeedId({ ...args, components });
   const componentSetHash = await computeMimirBetaCompositeComponentSetHash({ ...args, components });
   const [configAddress, bump] = await deriveMimirBetaPda({ programId: args.programId, seed: "composite_feed_config", values: [addressBytes(feedId)] });
-  const out = new Uint8Array(656); const outView = new DataView(out.buffer);
-  out.set(utf8("MIMIRCFC"), 0); outView.setUint16(8, 1, true); outView.setUint16(10, 656, true);
+  const out = new Uint8Array(661); const outView = new DataView(out.buffer);
+  out.set(utf8("MIMIRCFC"), 0); outView.setUint16(8, 1, true); outView.setUint16(10, 661, true);
   outView.setUint32(12, MIMIR_BETA_PRIMARY_TICKER_PRESENT, true);
   out.set(addressBytes(feedId), 16); out.set(addressBytes(args.creator), 48); out.set(addressBytes(args.quoteMint), 80);
   outView.setInt32(112, args.priceExponent, true); out[116] = 1; out[117] = 4; out[118] = 0; out[119] = components.length;
@@ -392,13 +392,13 @@ export async function encodeMimirBetaCompositeV1Config(args: {
   out.set(componentSetHash, 128); outView.setBigUint64(160, args.registryEpoch, true);
   outView.setBigUint64(168, args.configRevision, true); outView.setBigUint64(176, args.adminConfigRevisionAtCreation, true);
   out[184] = bump; out.set(encodeMimirBetaTicker(args.ticker), 185);
-  if (args.solConversionSourceConfig) out.set(addressBytes(args.solConversionSourceConfig), 192);
+  if (args.solConversionSourceConfig) out.set(addressBytes(args.solConversionSourceConfig), 197);
   components.forEach((component, index) => {
-    const offset = 224 + index * 80;
+    const offset = 229 + index * 80;
     out.set(addressBytes(component.feedId), offset); out.set(addressBytes(component.sourceConfig), offset + 32);
     putU128(out, offset + 64, component.quantityX64);
   });
-  out.set(addressBytes(args.identityAsset), 624);
+  out.set(addressBytes(args.identityAsset), 629);
   return { config: out, feedId, configAddress, componentSetHash };
 }
 
@@ -549,23 +549,23 @@ export function encodeMimirBetaIdentityActivationData(ticker: string): Uint8Arra
 
 /** Tag 81 with optional variant hints: one per component then the conversion; the tail is omitted when every hint is zero. */
 export function encodeMimirBetaIdentityCompositeData(canonicalConfig: Uint8Array, hints: readonly number[] = []): Uint8Array {
-  if (!(canonicalConfig instanceof Uint8Array) || canonicalConfig.length !== 656) {
+  if (!(canonicalConfig instanceof Uint8Array) || canonicalConfig.length !== 661) {
     betaError("PROGRAM_ABI_MISMATCH", "canonical composite V1 config tuple invalid");
   }
   const view = new DataView(canonicalConfig.buffer, canonicalConfig.byteOffset, canonicalConfig.byteLength);
   const componentCount = canonicalConfig[119]!;
   const priceExponent = view.getInt32(112, true);
-  if (view.getUint16(8, true) !== 1 || view.getUint16(10, true) !== 656 ||
+  if (view.getUint16(8, true) !== 1 || view.getUint16(10, true) !== 661 ||
     view.getUint32(12, true) !== MIMIR_BETA_PRIMARY_TICKER_PRESENT ||
     priceExponent < -36 || priceExponent > 19 ||
-    isZeroBytes(canonicalConfig.subarray(624, 656)) || componentCount < 1 || componentCount > 5) {
+    isZeroBytes(canonicalConfig.subarray(629, 661)) || componentCount < 1 || componentCount > 5) {
     betaError("PROGRAM_ABI_MISMATCH", "canonical composite V1 config tuple invalid");
   }
-  decodeMimirBetaTicker(canonicalConfig.subarray(185, 192));
+  decodeMimirBetaTicker(canonicalConfig.subarray(185, 197));
   const feeds: Uint8Array[] = []; const sources: Uint8Array[] = [];
   let previous: Readonly<{ feed: Uint8Array; source: Uint8Array; quantity: bigint }> | undefined;
   for (let index = 0; index < componentCount; index += 1) {
-    const offset = 224 + index * 80;
+    const offset = 229 + index * 80;
     const feed = canonicalConfig.subarray(offset, offset + 32);
     const source = canonicalConfig.subarray(offset + 32, offset + 64);
     const quantity = view.getBigUint64(offset + 64, true) | (view.getBigUint64(offset + 72, true) << 64n);
@@ -578,13 +578,13 @@ export function encodeMimirBetaIdentityCompositeData(canonicalConfig: Uint8Array
     }
     feeds.push(feed); sources.push(source); previous = { feed, source, quantity };
   }
-  if (!isZeroBytes(canonicalConfig.subarray(224 + componentCount * 80, 624))) {
+  if (!isZeroBytes(canonicalConfig.subarray(229 + componentCount * 80, 629))) {
     betaError("PROGRAM_ABI_MISMATCH", "canonical composite V1 component tail invalid");
   }
   const out = concatBytes(Uint8Array.of(81), canonicalConfig);
   if (out.length !== MIMIR_BETA_IDENTITY_COMPOSITE_DATA_LENGTH) betaError("PROGRAM_ABI_MISMATCH", "tag 81 length mismatch");
   if (hints.every((hint) => hint === 0)) return out;
-  if (hints.length !== componentCount + (isZeroBytes(canonicalConfig.subarray(192, 224)) ? 0 : 1)) {
+  if (hints.length !== componentCount + (isZeroBytes(canonicalConfig.subarray(197, 229)) ? 0 : 1)) {
     betaError("PROGRAM_ABI_MISMATCH", "tag 81 hint count mismatch");
   }
   const tail = new Uint8Array(1 + hints.length * 2); tail[0] = 1;
@@ -612,18 +612,18 @@ export function assertMimirBetaStateTuple(args: {
   const assertTickerExtension = (offset: number) => {
     const flags = view.getUint32(12, true);
     if (flags === 0) {
-      if (!isZeroBytes(data.subarray(offset, offset + 7))) betaError("PROGRAM_ABI_MISMATCH", "ticker tail without flag");
+      if (!isZeroBytes(data.subarray(offset, offset + 12))) betaError("PROGRAM_ABI_MISMATCH", "ticker tail without flag");
     } else if (version === 1 && flags === MIMIR_BETA_PRIMARY_TICKER_PRESENT) {
-      decodeMimirBetaTicker(data.subarray(offset, offset + 7));
+      decodeMimirBetaTicker(data.subarray(offset, offset + 12));
     } else betaError("PROGRAM_ABI_MISMATCH", "ticker flags unsupported");
   };
   if (args.kind === "classic") {
-    const length = version === 0 ? 320 : 352;
-    if (data.length !== length || header !== length || (version === 1 && isZeroBytes(data.subarray(320, 352)))) betaError("PROGRAM_ABI_MISMATCH", "classic state tuple invalid");
+    const length = version === 0 ? 325 : 357;
+    if (data.length !== length || header !== length || (version === 1 && isZeroBytes(data.subarray(325, 357)))) betaError("PROGRAM_ABI_MISMATCH", "classic state tuple invalid");
     assertTickerExtension(313);
   } else if (args.kind === "composite") {
-    const length = version === 0 ? 624 : 656;
-    if (data.length !== length || header !== length || (version === 1 && isZeroBytes(data.subarray(624, 656)))) betaError("PROGRAM_ABI_MISMATCH", "composite state tuple invalid");
+    const length = version === 0 ? 629 : 661;
+    if (data.length !== length || header !== length || (version === 1 && isZeroBytes(data.subarray(629, 661)))) betaError("PROGRAM_ABI_MISMATCH", "composite state tuple invalid");
     assertTickerExtension(185);
   } else {
     const sourceCount = args.sourceCount ?? -1;
@@ -695,7 +695,7 @@ export function buildMimirBetaIdentityCompositeInstruction(args: {
   integer(args.componentSourceCount, 6, "composite source count");
   const componentCount = args.canonicalConfig[119]!;
   if (componentCount < 1 || componentCount > 5) betaError("PROGRAM_ABI_MISMATCH", "tag 81 composite component count must be 1..5");
-  const expectedSources = componentCount + (isZeroBytes(args.canonicalConfig.subarray(192, 224)) ? 0 : 1);
+  const expectedSources = componentCount + (isZeroBytes(args.canonicalConfig.subarray(197, 229)) ? 0 : 1);
   if (args.componentSourceCount === 0 || args.componentSourceCount !== expectedSources) {
     betaError("PROGRAM_ABI_MISMATCH", "tag 81 source count mismatch");
   }

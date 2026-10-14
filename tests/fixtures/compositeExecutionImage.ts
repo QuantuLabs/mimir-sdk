@@ -17,22 +17,22 @@ export function compositeExecutionImage(args: { feedId: Uint8Array; cfc: Address
   data.set(new TextEncoder().encode("MIMIRCEF")); dv.setUint16(8, 1, true); dv.setUint16(10, 128, true); dv.setUint32(12, data.length, true);
   data.set(args.feedId, 16); data.set(addressBytes(args.cfc), 48); dv.setBigUint64(112, 1n, true);
   data[120] = args.components.length; data[122] = args.status ?? 1; data[123] = conv.length; data.fill(7, 80, 112);
-  const b = 128 + 1_616 * args.components.length;
+  const b = 128 + 1_621 * args.components.length;
   layout.descriptors.forEach((d, r) => {
     const component = r < args.components.length;
-    const o = component ? 128 + 1_616 * r : b + 1_824 + 944 * (r - args.components.length);
+    const o = component ? 128 + 1_621 * r : b + 1_829 + 944 * (r - args.components.length);
     data.set(encodeMimirFusedDescriptor(d), o); dv.setBigUint64(o + 16 + 360, 1n, true);
-    dv.setBigUint64(o + (component ? 1_072 : 400) + 64, args.ringSlot?.(r) ?? 0n, true);
+    dv.setBigUint64(o + (component ? 1_077 : 400) + 64, args.ringSlot?.(r) ?? 0n, true);
     const m = layout.membershipOffsets[r]!; data[m] = d.bindingWidth; data[m + 1] = d.accountsBindingVersion;
     const image = args.images?.rows[r];
     if (image) {
-      if (component) { data.set(image.source, o + 16); data.set(image.feed!, o + 400); data.set(image.plan!, o + 752); }
+      if (component) { data.set(image.source, o + 16); data.set(image.feed!, o + 400); data.set(image.plan!, o + 757); }
       else data.set(image.source, o + 16);
       data[m + 2] = mimirAdmittedRecipe({ adapterType: d.adapterType, adapterVersion: d.adapterVersion, accountsBindingVersion: d.accountsBindingVersion,
         mode: d.mode, externalWidth: d.externalWidth, temporalKind: d.temporalKind, converterRow: !component }).bindingVariant;
     }
   });
-  if (args.images?.converter) { data.set(args.images.converter.feed, b); data.set(args.images.converter.plan, b + 352); }
+  if (args.images?.converter) { data.set(args.images.converter.feed, b); data.set(args.images.converter.plan, b + 357); }
   return data;
 }
 
@@ -62,9 +62,9 @@ export function classicExecutionImageFromSeal(seal: Uint8Array, snapshot: Addres
   data.set(seal.subarray(2, 34), 16); data.set(addressBytes(snapshot), 48); data.fill(0xd1, 80, 112); dv.setBigUint64(112, 1n, true);
   data[120] = n; data[121] = s; data[122] = bump; data[123] = 1; dv.setUint32(124, s ? 1 : 0, true);
   const primary = canonicalRowImages(seal.subarray(2, 34), recipes.slice(0, n));
-  data.set(primary.feed, 384); data.set(primary.plan, 736);
+  data.set(primary.feed, 384); data.set(primary.plan, 741);
   const conv = s ? canonicalRowImages(new Uint8Array(32).fill(8), recipes.slice(n)) : null;
-  if (conv) { const c = 1_568 + 944 * n; data.set(conv.feed, c); data.set(conv.plan, c + 352); }
+  if (conv) { const c = 1_573 + 944 * n; data.set(conv.feed, c); data.set(conv.plan, c + 357); }
   layout.descriptors.forEach((d, r) => {
     data.set(encodeMimirFusedDescriptor(d), layout.rowOffsets[r]!);
     data.set(r < n ? primary.sources[r]! : conv!.sources[r - n]!, layout.rowOffsets[r]! + 16);
@@ -105,9 +105,9 @@ export function canonicalRowImages(feedId: Uint8Array, rows: readonly MimirFused
     const d = new Uint8Array(len); d.set(new TextEncoder().encode(magic)); const v = new DataView(d.buffer);
     v.setUint16(8, version, true); v.setUint16(10, len, true); return { d, v };
   };
-  const feed = hdr(352, "MIMIRCFG", 1);
+  const feed = hdr(357, "MIMIRCFG", 1);
   put(feed.d, 16, feedId); put(feed.d, 48, mint(1)); put(feed.d, 80, mint(2)); feed.v.setInt32(112, -8, true);
-  feed.v.setBigUint64(296, 1n, true); put(feed.d, 320, mint(9)); feed.d[117] = 3; feed.d.fill(4, 136, 168);
+  feed.v.setBigUint64(296, 1n, true); put(feed.d, 325, mint(9)); feed.d[117] = 3; feed.d.fill(4, 136, 168);
   const plan = hdr(320, "MIMIRPLN", 0);
   put(plan.d, 16, feedId); plan.d[55] = rows.length; plan.d[56] = 1; plan.d[57] = 1; plan.v.setUint16(60, 150, true); plan.v.setInt32(64, -8, true);
   put(plan.d, 68, mint(1)); put(plan.d, 100, mint(2)); plan.d.fill(4, 132, 164); plan.d.fill(5, 164, 196); plan.d.fill(6, 260, 292);

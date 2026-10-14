@@ -13,10 +13,10 @@ import { decodeMimirBetaTicker, encodeMimirBetaTicker, MIMIR_BETA_PRIMARY_TICKER
 
 const CLASSIC_MAGIC = utf8("MIMIRCFG");
 const COMPOSITE_MAGIC = utf8("MIMIRCFC");
-const CLASSIC_V0_LENGTH = 320;
-const CLASSIC_V1_LENGTH = 352;
-const COMPOSITE_V0_LENGTH = 624;
-const COMPOSITE_V1_LENGTH = 656;
+const CLASSIC_V0_LENGTH = 325;
+const CLASSIC_V1_LENGTH = 357;
+const COMPOSITE_V0_LENGTH = 629;
+const COMPOSITE_V1_LENGTH = 661;
 
 function view(data: Uint8Array): DataView {
   return new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -66,8 +66,8 @@ function decodeClassicConfig(data: Uint8Array, allowV0: boolean): MimirClassicCo
   assertZeroBytes(data.subarray(123, 124), "classic reserved0");
   assertZeroBytes(data.subarray(134, 136), "classic reserved1");
   const ticker = flags === MIMIR_BETA_PRIMARY_TICKER_PRESENT
-    ? decodeMimirBetaTicker(data.subarray(313, 320))
-    : (assertZeroBytes(data.subarray(313, 320), "classic reserved tail"), null);
+    ? decodeMimirBetaTicker(data.subarray(313, 325))
+    : (assertZeroBytes(data.subarray(313, 325), "classic reserved tail"), null);
   const dataView = view(data);
   for (const offset of [124, 126, 128]) {
     if (dataView.getUint16(offset, true) > 10_000) betaError("ACCOUNT_MALFORMED", "classic bps out of range");
@@ -75,12 +75,12 @@ function decodeClassicConfig(data: Uint8Array, allowV0: boolean): MimirClassicCo
   if (data[116]! > 3 || data[117]! > 7 || bytesEqual(data.subarray(48, 80), data.subarray(80, 112))) {
     betaError("ACCOUNT_MALFORMED", "classic enum or mint pair invalid");
   }
-  const identityAsset = version === 1 ? key(data, 320, "identity asset") : null;
-  const rawV0 = Uint8Array.from(data.subarray(0, 320));
+  const identityAsset = version === 1 ? key(data, 325, "identity asset") : null;
+  const rawV0 = Uint8Array.from(data.subarray(0, 325));
   view(rawV0).setUint16(8, 0, true);
-  view(rawV0).setUint16(10, 320, true);
+  view(rawV0).setUint16(10, 325, true);
   rawV0.fill(0, 12, 16);
-  rawV0.fill(0, 313, 320);
+  rawV0.fill(0, 313, 325);
   return {
     version,
     rawV0,
@@ -122,8 +122,8 @@ function decodeCompositeConfig(data: Uint8Array, allowV0: boolean): MimirComposi
     betaError("ACCOUNT_MALFORMED", "composite flags unsupported");
   }
   const ticker = flags === MIMIR_BETA_PRIMARY_TICKER_PRESENT
-    ? decodeMimirBetaTicker(data.subarray(185, 192))
-    : (assertZeroBytes(data.subarray(185, 192), "composite reserved"), null);
+    ? decodeMimirBetaTicker(data.subarray(185, 197))
+    : (assertZeroBytes(data.subarray(185, 197), "composite reserved"), null);
   const count = data[119]!;
   if (count < 1 || count > 5) betaError("ACCOUNT_MALFORMED", "composite count out of range");
   const components: MimirCompositeComponentCodec[] = [];
@@ -131,7 +131,7 @@ function decodeCompositeConfig(data: Uint8Array, allowV0: boolean): MimirComposi
   const seenSources = new Set<string>();
   let priorSortKey: string | null = null;
   for (let index = 0; index < count; index += 1) {
-    const offset = 224 + index * 80;
+    const offset = 229 + index * 80;
     const feed = key(data, offset, "component feed")!;
     const sourceConfig = key(data, offset + 32, "component source")!;
     const quantityX64 = view(data).getBigUint64(offset + 64, true) |
@@ -148,7 +148,7 @@ function decodeCompositeConfig(data: Uint8Array, allowV0: boolean): MimirComposi
     seenSources.add(sourceConfig);
     components.push({ feed, sourceConfig, quantityX64 });
   }
-  assertZeroBytes(data.subarray(224 + count * 80, 624), "unused composite components");
+  assertZeroBytes(data.subarray(229 + count * 80, 629), "unused composite components");
   if (isZeroBytes(data.subarray(128, 160))) betaError("ACCOUNT_MALFORMED", "zero component set hash");
   const dataView = view(data);
   if (data[116] !== 1 || data[117] !== 4 || data[118] !== 0 ||
@@ -156,12 +156,12 @@ function decodeCompositeConfig(data: Uint8Array, allowV0: boolean): MimirComposi
     dataView.getUint16(124, true) > 10_000 || dataView.getUint16(126, true) > 10_000 ||
     dataView.getBigUint64(160, true) === 0n || dataView.getBigUint64(168, true) === 0n ||
     dataView.getBigUint64(176, true) === 0n) betaError("ACCOUNT_MALFORMED", "composite canonical scalar invalid");
-  const identityAsset = version === 1 ? key(data, 624, "identity asset") : null;
-  const rawV0 = Uint8Array.from(data.subarray(0, 624));
+  const identityAsset = version === 1 ? key(data, 629, "identity asset") : null;
+  const rawV0 = Uint8Array.from(data.subarray(0, 629));
   view(rawV0).setUint16(8, 0, true);
-  view(rawV0).setUint16(10, 624, true);
+  view(rawV0).setUint16(10, 629, true);
   rawV0.fill(0, 12, 16);
-  rawV0.fill(0, 185, 192);
+  rawV0.fill(0, 185, 197);
   return {
     version,
     rawV0,

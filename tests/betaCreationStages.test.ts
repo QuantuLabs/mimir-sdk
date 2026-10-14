@@ -475,7 +475,7 @@ const compositeSnapshot = (programId: Address, config: Address, configData: Uint
   putU64(data, 136, slot); putU64(data, 144, 0n); putU64(data, 152, 1n); putU128(data, 168, 1n);
   putU128(data, 184, 1n); putU128(data, 200, 1n); data.fill(1, 248, 312); data.set(configData.subarray(128, 160), 248); data[313] = 1;
   for (let index = 0; index < count; index += 1) { const offset = 320 + index * COMPOSITE_SNAPSHOT_COMPONENT_LEN;
-    data.set(configData.subarray(224 + index * 80, 256 + index * 80), offset); putU64(data, offset + 32, 1n); putU64(data, offset + 40, slot);
+    data.set(configData.subarray(229 + index * 80, 261 + index * 80), offset); putU64(data, offset + 32, 1n); putU64(data, offset + 40, slot);
     putU128(data, offset + 48, 1n); putU128(data, offset + 64, 1n); }
   return data;
 };
@@ -810,7 +810,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       putU64(data, 536, 1n); data.fill(42, 544, 576); data.fill(44, 576, 608);
       return { owner: mimirProgramId, executable: false, lamports: 1n, data };
     }
-    const data = new Uint8Array(656); putU16(data, 8, 1); putU16(data, 10, 656); data.fill(3, 624, 656);
+    const data = new Uint8Array(661); putU16(data, 8, 1); putU16(data, 10, 661); data.fill(3, 629, 661);
     return { owner: mimirProgramId, executable: false, lamports: 1n, data };
   };
   const pending = (value: unknown) => ({ send: async () => value });
@@ -821,7 +821,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   const configuredReceipt = resume.configuredStateReceipt;
   const configuredTag81 = configuredReceipt?.reviewedStep.review.instructions.map((instruction) => fromBase64(instruction.dataBase64))
     .find((data) => data[0] === 81);
-  const configuredCompositeData = configuredTag81 ? Uint8Array.from(configuredTag81.subarray(1, 657)) : null;
+  const configuredCompositeData = configuredTag81 ? Uint8Array.from(configuredTag81.subarray(1, 662)) : null;
   const configuredFeedId = configuredCompositeData ? bytesAddress(configuredCompositeData.subarray(16, 48)) : null;
   const configuredFeed = configuredReceipt?.reviewedStep.review.feed ?? null;
   const configuredAuthority = configuredReceipt?.reviewedStep.review.authority ?? creator;
@@ -911,7 +911,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       candidate.proof.kind === "account");
     if (!write || write.proof.kind !== "account" || !write.proof.after.exists) return null;
     const tag81 = configuredTag81;
-    const data = write.description.includes("composite feed") && tag81 ? Uint8Array.from(tag81.subarray(1, 657))
+    const data = write.description.includes("composite feed") && tag81 ? Uint8Array.from(tag81.subarray(1, 662))
       : write.description.includes("collateral lock") ? collateralLockData(compositeSimulationSlot, compositeSimulationUnixTs)
       : new Uint8Array(write.proof.after.data.length);
     return { owner: write.proof.after.owner, executable: false, lamports: write.proof.after.lamports, data };
@@ -967,15 +967,15 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       return accounts.get(address) ?? null;
     }
     if (index === 3) return resume.activationProposalPost!.account;
-    const lengths = [352, 320, 640, 512, 160, 384, 544] as const;
+    const lengths = [357, 320, 640, 512, 160, 384, 544] as const;
     const length = lengths[index - 4];
     if (length !== undefined) {
       const data = new Uint8Array(length);
       if (index === 4) {
-        data.set(utf8("MIMIRCFG")); putU16(data, 8, 1); putU16(data, 10, 352);
+        data.set(utf8("MIMIRCFG")); putU16(data, 8, 1); putU16(data, 10, 357);
         new DataView(data.buffer).setUint32(12, 1, true); data.set([5, 77, 73, 77, 73, 82, 0], 313);
         data.set(addressBytes(address), 16); data.set(addressBytes(addr(6)), 48);
-        data.set(addressBytes(addr(2)), 80); data.set(addressBytes(addresses[1]!), 320);
+        data.set(addressBytes(addr(2)), 80); data.set(addressBytes(addresses[1]!), 325);
       }
       if (index === 7) data.set(atomicSnapshot(resume.slot ?? compositeSimulationSlot, resume.pools?.length ?? 1));
       if (index === 8) data.set(collateralLockData());
@@ -998,16 +998,16 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       const data = account.data.slice(); putU64(data, index === 3 ? 64 : 36, index === 3 ? 9n : 999n);
       return { ...account, data };
     }
-    const lengths = [352, 320, 640, 512, 160, 43] as const;
+    const lengths = [357, 320, 640, 512, 160, 43] as const;
     const sourceRow = index - 11; const isRing = sourceRow >= 0 && sourceRow % 2 === 1;
     const length = index < 11 ? lengths[index - 5] : sourceRow < 2 * (resume.pools?.length ?? 1) ? (isRing ? resume.simulatedRingLength ?? 544 : 384) : undefined;
     if (length !== undefined) {
       const data = new Uint8Array(length);
       if (index === 5) {
-        data.set(utf8("MIMIRCFG")); putU16(data, 8, 1); putU16(data, 10, 352);
+        data.set(utf8("MIMIRCFG")); putU16(data, 8, 1); putU16(data, 10, 357);
         new DataView(data.buffer).setUint32(12, 1, true); data.set([5, 77, 73, 77, 73, 82, 0], 313);
         data.set(addressBytes(address), 16); data.set(addressBytes(addr(6)), 48);
-        data.set(addressBytes(addr(2)), 80); data.set(addressBytes(asset), 320);
+        data.set(addressBytes(addr(2)), 80); data.set(addressBytes(asset), 325);
       }
       if (index === 9) data.set(collateralLockData(resume.slot ?? compositeSimulationSlot, compositeSimulationUnixTs));
       if (index === 10) data.set(tickerClaimData(addresses[5]!));
@@ -1077,7 +1077,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         .flatMap((receipt) => receipt.reviewedStep.review.instructions)
         .map((instruction) => ({ data: fromBase64(instruction.dataBase64) })).find(({ data }) => data[0] === 81);
       const compositeConfig = resume.successfulCompositeActivation && configuredTag81
-        ? Uint8Array.from(configuredTag81.data.subarray(1, 657))
+        ? Uint8Array.from(configuredTag81.data.subarray(1, 662))
         : null;
       const roleIndex = (address: Address) => {
         if (!tag81) return -1;
@@ -1324,7 +1324,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       maxSourceActivityAgeSlots: 10, priceExponent: -8, baseMint: pools[0]!.baseMint, quoteMint: pools[0]!.quoteMint,
       sourceSetRoot: artifacts.sourceSetRoot, staticAccountsRoot: artifacts.staticAccountsRoot, twap: feedPdas.twap[0],
       anchorPolicyHash: classicPolicy.anchorPolicyHash, adapterMask: artifacts.adapterMask });
-    const feed = new Uint8Array(352); feed.set(utf8("MIMIRCFG")); putU16(feed, 8, 1); putU16(feed, 10, 352);
+    const feed = new Uint8Array(357); feed.set(utf8("MIMIRCFG")); putU16(feed, 8, 1); putU16(feed, 10, 357);
     feed.set(addressBytes(feedId), CONFIG_OFFSETS.feedId); feed.set(addressBytes(pools[0]!.baseMint), CONFIG_OFFSETS.baseMint);
     feed.set(addressBytes(pools[0]!.quoteMint), CONFIG_OFFSETS.quoteMint); new DataView(feed.buffer).setInt32(CONFIG_OFFSETS.priceExponent, -8, true);
     feed[CONFIG_OFFSETS.riskTier] = 1; feed[CONFIG_OFFSETS.lifecycleState] = 3; feed[CONFIG_OFFSETS.baseDecimals] = 6;
@@ -1333,7 +1333,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     feed.set(artifacts.sourceSetRoot, CONFIG_OFFSETS.sourceSetHash); feed.set(addressBytes(feedPdas.sourcingPlan[0]), CONFIG_OFFSETS.defaultSourcingPlan);
     feed.set(classicPolicy.anchorPolicyHash, CONFIG_OFFSETS.anchorPolicyHash); feed.set(classicPolicy.nativeExceptionHash, CONFIG_OFFSETS.nativeExceptionHash);
     putU64(feed, CONFIG_OFFSETS.feedConfigRevision, 1n); putU64(feed, CONFIG_OFFSETS.registryEpoch, 1n); feed[CONFIG_OFFSETS.bump] = feedPdas.feed[1];
-    feed.set(addressBytes(addr(90)), 320); decodeMimirBetaLiveFeed(feed); add(feedPdas.feed[0], mimirProgramId, feed);
+    feed.set(addressBytes(addr(90)), 325); decodeMimirBetaLiveFeed(feed); add(feedPdas.feed[0], mimirProgramId, feed);
     add(addr(90), deployment.mplCoreProgramId, Uint8Array.from(coreAssetData(addr(95), deployment.physicalCollection)));
     // addr(95) intentionally has no account before payout.
     const plan = new Uint8Array(320); plan.set(utf8("MIMIRPLN")); putU16(plan, 10, 320); plan.set(addressBytes(feedId), PLAN_OFFSETS.feedId);
@@ -1496,7 +1496,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       const feedData = accounts.get(feedPdas.feed[0])!.data;
       new DataView(feedData.buffer, feedData.byteOffset, feedData.byteLength).setUint32(12, 1, true);
       feedData.set(encodeMimirBetaTicker("CHILD"), 313);
-      feedData.set(addressBytes(addr(50)), 320);
+      feedData.set(addressBytes(addr(50)), 325);
       add(addr(50), deployment.mplCoreProgramId, Uint8Array.from(coreAssetData(creator, deployment.physicalCollection)));
       const [childTicker, childTickerBump] = await deriveMimirBetaTickerPda(mimirProgramId, "CHILD");
       const claim = new Uint8Array(43); claim.set(utf8("MIMIRTIK")); claim[8] = 1; claim[9] = 2; claim[10] = childTickerBump;
@@ -2363,7 +2363,7 @@ assert.deepEqual(onePoolClassic.next!.transaction.requiredSigners, [creator, ass
 const fusedData = onePoolClassic.next!.review.instructions.map((instruction) => fromBase64(instruction.dataBase64));
 assert.deepEqual([...fusedData[2]!.subarray(0, 2)], [78, 2]);
 assert.deepEqual([...fusedData[3]!.subarray(0, 2)], [78, 1]);
-assert.deepEqual([...fusedData[4]!], [80, 5, 77, 73, 77, 73, 82, 0]);
+assert.deepEqual([...fusedData[4]!], [80, 5, 77, 73, 77, 73, 82, 0, 0, 0, 0, 0, 0]);
 assert.deepEqual([...fusedData[5]!.subarray(0, 2), ...fusedData[6]!.subarray(0, 2), fusedData[7]![0]], [90, 0, 90, 2, 89]);
 assert.equal(onePoolClassic.plan.ticker, common.ticker); assert.equal(onePoolClassic.next!.review.ticker, common.ticker);
 assert.equal(onePoolClassic.next!.review.instructions[2]!.accounts.length, 7);
@@ -2837,7 +2837,7 @@ assert.deepEqual([stagedTx3.plan.draftHash, stagedTx3.next, stagedTx3.reconcilia
   const capture = { addresses: [] as Address[], accounts: [] as Array<{ owner: Address; executable: boolean; lamports: bigint; data: Uint8Array } | null> };
   await creationFixture(1, [creator], "composite", addr(9), { ...args, receipts: [r1], configuredStateReceipt: r1, observations: [observe(r1)], simulationCapture: capture });
   const sealed = capture.accounts[capture.addresses.indexOf(exec)]!;
-  const ringWrite = { ...sealed, data: sealed.data.slice() }; ringWrite.data.set(validRingV1(5n), 128 + 1_072);
+  const ringWrite = { ...sealed, data: sealed.data.slice() }; ringWrite.data.set(validRingV1(5n), 128 + 1_077);
   const s3 = await creationFixture(1, [creator], "composite", addr(9), { ...args, receipts: [r1, r2], configuredStateReceipt: r1, observations: [observe(r1), observe(r2)],
     simulationAccountOverrides: new Map([[exec, ringWrite]]) });
   assert.deepEqual([s3.plan.draftHash, s3.next!.step.stepId, tags(s3)], [s1.plan.draftHash, "composite:publish", ["87"]]);
@@ -2867,7 +2867,7 @@ const reorderedComposite = await creationFixture(1, [creator], "composite", addr
   successfulCompositeActivation: true, componentCount: 2, reverseComponents: true, componentInputCapture: noncanonicalInput,
 });
 const reorderedTag81 = decodeMimirInstructions(base64(reorderedComposite.next!.transaction.serializedTransaction)).find(({ data }) => data[0] === 81)!;
-const canonicalSources = Array.from({ length: 2 }, (_, index) => bytesAddress(reorderedTag81.data.subarray(1 + 224 + index * 80 + 32, 1 + 224 + index * 80 + 64)));
+const canonicalSources = Array.from({ length: 2 }, (_, index) => bytesAddress(reorderedTag81.data.subarray(1 + 229 + index * 80 + 32, 1 + 229 + index * 80 + 64)));
 const expectedCanonicalSources = canonicalizeMimirBetaCompositeComponents(noncanonicalInput).map(({ sourceConfig }) => sourceConfig);
 assert.deepEqual(noncanonicalInput.map((component) => component.sourceConfig), [...expectedCanonicalSources].reverse(),
   "public preparation does not mutate or reorder component input");
@@ -3219,7 +3219,7 @@ console.log("beta creation-stage tests passed");
   const second = await creationFixture(1, [creator], "composite", addr(9), { ...heavyArgs, discoveryQueries: secondQueries, receipts: [r1], configuredStateReceipt: r1, observations: [observe(r1)] });
   assert.deepEqual(first.plan.steps.map(({ stepId }) => stepId), ["composite:activate", "composite:execution"]);
   assert.deepEqual([first.next!.transaction.packet.serializedTransactionBytes, second.next!.transaction.packet.serializedTransactionBytes,
-    second.next!.transaction.packet.accountCount], [2159, 4014, 62]);
+    second.next!.transaction.packet.accountCount], [2164, 4014, 62]);
   assert.equal(firstQueries.length, 5);
   assert.deepEqual(secondQueries, firstQueries, "each preparation refreshes every exact component search");
   const reversedCalls = { query: "", maxPools: 0, maxInFlight: 0 };
@@ -3239,7 +3239,7 @@ console.log("beta creation-stage tests passed");
     configuredStateReceipt: sr1, observations: [observe(sr1), observe(sr2)] });
   console.log("heavy explicit split packets:", [split1, split2, split3].map((s) => ({ step: s.next!.step.stepId,
     bytes: s.next!.transaction.packet.serializedTransactionBytes, keys: s.next!.transaction.packet.accountCount })));
-  assert.deepEqual([split1, split2, split3].map((s) => s.next!.transaction.packet.serializedTransactionBytes), [2159, 3683, 1797]);
+  assert.deepEqual([split1, split2, split3].map((s) => s.next!.transaction.packet.serializedTransactionBytes), [2164, 3683, 1797]);
   assert.deepEqual([split2.plan.draftHash, split3.plan.draftHash], [split1.plan.draftHash, split1.plan.draftHash]);
 
   const { makeBetaCaptureFixture } = await import("./fixtures/betaCaptureFixtures.js");
@@ -3271,7 +3271,7 @@ console.log("beta creation-stage tests passed");
     configuredStateReceipt: ar1, observations: [observe(ar1), observe(ar2)] });
   console.log("heavier automatic split packets:", [auto1, auto2, auto3].map((s) => ({ step: s.next!.step.stepId,
     bytes: s.next!.transaction.packet.serializedTransactionBytes, keys: s.next!.transaction.packet.accountCount })));
-  assert.deepEqual([auto1, auto2, auto3].map((s) => s.next!.transaction.packet.serializedTransactionBytes), [2192, 3945, 1667]);
+  assert.deepEqual([auto1, auto2, auto3].map((s) => s.next!.transaction.packet.serializedTransactionBytes), [2197, 3945, 1667]);
   assert.deepEqual([auto1, auto2, auto3].map((s) => s.next!.transaction.packet.accountCount), [34, 57, 42]);
   assert.deepEqual([auto2.canonicalDraftJson, auto3.canonicalDraftJson], [auto1.canonicalDraftJson, auto1.canonicalDraftJson]);
   assert.deepEqual([auto2.draftHash, auto3.draftHash], [auto1.draftHash, auto1.draftHash]);

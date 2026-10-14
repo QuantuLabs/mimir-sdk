@@ -59,7 +59,7 @@ export async function sampledModuleSpecs(args: Readonly<{ specified: readonly Ad
     }
     const [feedAddress] = await deriveMimirBetaPda({ programId: args.programId, seed: "feed_config", values: [ring.data.subarray(16, 48)] });
     const feed = await account(feedAddress);
-    if (!feed || feed.owner !== args.programId || feed.data.length !== 352) betaError("PROGRAM_ABI_MISMATCH", "MTP4 feed config is unavailable", feedAddress);
+    if (!feed || feed.owner !== args.programId || feed.data.length !== 357) betaError("PROGRAM_ABI_MISMATCH", "MTP4 feed config is unavailable", feedAddress);
     let plan: MimirBetaAccount | null = null;
     for (const offset of [168, 200]) {
       const candidate = await account(bytesAddress(feed.data.subarray(offset, offset + 32)));

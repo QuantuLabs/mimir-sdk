@@ -7036,14 +7036,14 @@ assert.equal(
   true,
 );
 const toCompositeV1 = (prefix: Buffer) => {
-  const data = Buffer.alloc(656, 44);
+  const data = Buffer.alloc(661, 44);
   prefix.copy(data);
   data.writeUInt16LE(1, COMPOSITE_CONFIG_OFFSETS.version);
-  data.writeUInt16LE(656, COMPOSITE_CONFIG_OFFSETS.headerLen);
+  data.writeUInt16LE(661, COMPOSITE_CONFIG_OFFSETS.headerLen);
   return data;
 };
 assert.throws(() => decodeCompositeFeedConfigHeader(compositeHeader), /InvalidAccountData/);
-assert.throws(() => decodeCompositeFeedConfigHeader(toCompositeV1(compositeHeader).fill(0, 624)), /InvalidCompositeFeed/);
+assert.throws(() => decodeCompositeFeedConfigHeader(toCompositeV1(compositeHeader).fill(0, 629)), /InvalidCompositeFeed/);
 assert.throws(() => {
   const v0 = toCompositeV1(compositeHeader); v0.writeUInt16LE(0, COMPOSITE_CONFIG_OFFSETS.version);
   decodeCompositeFeedConfigHeader(v0);
@@ -7572,7 +7572,7 @@ assert.equal(upsertSourceConfig.keys[1].isWritable, true);
   const clearedWithTicker = config.data.slice();
   clearedWithTicker[12] = 0;
   assert.throws(() => decodeCompositeFeedConfigHeader(clearedWithTicker, localnetProgramId), /InvalidCompositeFeed/);
-  clearedWithTicker.fill(0, 185, 192);
+  clearedWithTicker.fill(0, 185, 197);
   assert.equal(decodeCompositeFeedConfigHeader(clearedWithTicker, localnetProgramId).ticker, null);
   const badTicker = config.data.slice();
   badTicker[186] = 0x61;

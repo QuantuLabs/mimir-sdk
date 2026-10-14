@@ -12,7 +12,7 @@ const dv = (b: Uint8Array) => new DataView(b.buffer, b.byteOffset, b.byteLength)
 const u64 = (b: Uint8Array, o: number, v: bigint) => dv(b).setBigUint64(o, v, true);
 const u16 = (b: Uint8Array, o: number, v: number) => dv(b).setUint16(o, v, true);
 const u128 = (b: Uint8Array, o: number, v: bigint) => { u64(b, o, v & ((1n << 64n) - 1n)); u64(b, o + 8, v >> 64n); };
-const config = () => { const b = new Uint8Array(352); b.set(buildTestFeedConfigHeader()); u16(b, 8, 1); u16(b, 10, 352); b.fill(8, 320, 352); return b; };
+const config = () => { const b = new Uint8Array(357); b.set(buildTestFeedConfigHeader()); u16(b, 8, 1); u16(b, 10, 357); b.fill(8, 325, 357); return b; };
 const snapshot = () => {
   const b = new Uint8Array(buildTestSnapshotHeader()); b[107] = 2;
   const price = dv(b).getBigUint64(200, true);
@@ -137,7 +137,7 @@ const verify = (data: Uint8Array, cfg = config(), readerPolicy: MimirConsumerRea
     maxSnapshotAgeSlots: 8, maxComponentSnapshotAgeSlots: 8, maxComponentConfidenceBps: 100, maxComponentDispersionBps: 150, registryEpoch: 1n,
     configRevision: 1n, adminConfigRevisionAtCreation: 9n, refreshFeeLamports: 1_000n, components };
   const feedId = deriveCompositeFeedId(args), [cfgKey] = findCompositeFeedConfigPda(feedId), [snapKey] = findCompositeSnapshotPda(feedId);
-  const cfc = () => { const b = new Uint8Array(656).fill(44); b.set(encodeCompositeFeedConfigHeader(args)); u16(b, 8, 1); u16(b, 10, 656); return b; };
+  const cfc = () => { const b = new Uint8Array(661).fill(44); b.set(encodeCompositeFeedConfigHeader(args)); u16(b, 8, 1); u16(b, 10, 661); return b; };
   const csp = (mut: (b: Uint8Array) => void = () => {}) => {
     const b = new Uint8Array(720); b.set(Buffer.from("MIMIRCSP")); u16(b, 10, 720);
     b.set(feedId, 16); b.set(cfgKey.toBytes(), 48); u64(b, 80, 1n); u64(b, 88, 1n); u64(b, 96, 1n);
@@ -180,7 +180,7 @@ const verify = (data: Uint8Array, cfg = config(), readerPolicy: MimirConsumerRea
   const quality = (field: number, v: number) => csp((b) => u16(b, field, v));
   const contribution = csp((b) => { u128(b, 320 + 64, Q64 + 1n); u128(b, 168, Q64 * 3n + 1n); u128(b, 200, Q64 * 5n);
     b.set(computeCompositeComponentSnapshotHash(decodeMimirBrowserCompositeSnapshotHeader(b)), 280); });
-  const converter = cfc(); converter.fill(9, 192, 224);
+  const converter = cfc(); converter.fill(9, 197, 229);
   const cases: [string, ReturnType<typeof sdk>, string][] = [
     ["CFC routeability cap", sdk(base, cfgWith(117, 3)), cfgCanon(cfgWith(117, 3))],
     ["CFC risk tier", sdk(base, cfgWith(118, 1)), cfgCanon(cfgWith(118, 1))],

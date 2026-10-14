@@ -63,27 +63,27 @@ const { canonicalRowImages } = await import("./fixtures/compositeExecutionImage.
 const component: MimirFusedRecipe = deriveMimirFusedRecipe({ role: "component", adapterType: 2, adapterVersion: 0, externalWidth: 4, minSlotGap: 1, accountsBindingVersion: 1 });
 const clmm = deriveMimirFusedRecipe({ role: "component", adapterType: 1, adapterVersion: 0, externalWidth: 7, minSlotGap: 1, accountsBindingVersion: 1 });
 const converter = deriveMimirFusedRecipe({ role: "converter", adapterType: 3, adapterVersion: 0, externalWidth: 7, minSlotGap: 1, accountsBindingVersion: 1 });
-const frozenRow = Uint8Array.from(Buffer.from(readFileSync(new URL("./fixtures/abi1/phones-execution-post-seal.hex", import.meta.url), "utf8"), "hex")).subarray(128, 128 + 1_616);
-const frozenRing = Uint8Array.from(Buffer.from(readFileSync(new URL("./fixtures/abi1/phones-execution-post-tag87.hex", import.meta.url), "utf8"), "hex")).subarray(128 + 1_072, 128 + 1_616);
+const frozenRow = Uint8Array.from(Buffer.from(readFileSync(new URL("./fixtures/abi1/phones-execution-post-seal.hex", import.meta.url), "utf8"), "hex")).subarray(128, 128 + 1_621);
+const frozenRing = Uint8Array.from(Buffer.from(readFileSync(new URL("./fixtures/abi1/phones-execution-post-tag87.hex", import.meta.url), "utf8"), "hex")).subarray(128 + 1_077, 128 + 1_621);
 const executionImage = (rows: MimirFusedRecipe[], conv: MimirFusedRecipe[], status = 1, cfc = pda("composite_feed_config", id(77))) => {
   const layout = mimirCompositeExecutionLayout(rows, conv);
   const data = new Uint8Array(layout.exactLength); const dv = new DataView(data.buffer);
   data.set(new TextEncoder().encode("MIMIRCEF")); dv.setUint16(8, 1, true); dv.setUint16(10, 128, true); dv.setUint32(12, data.length, true);
   data.set(id(77), 16); data.set(cfc.toBytes(), 48); data.fill(7, 80, 112); dv.setBigUint64(112, 1n, true); data[120] = rows.length; data[122] = status; data[123] = conv.length;
-  const b = 128 + 1_616 * rows.length;
+  const b = 128 + 1_621 * rows.length;
   const convImages = conv.length ? canonicalRowImages(id(30), layout.descriptors.slice(rows.length)) : null;
   layout.descriptors.forEach((d, r) => {
-    const o = r < rows.length ? 128 + 1_616 * r : b + 1_824 + 944 * (r - rows.length);
+    const o = r < rows.length ? 128 + 1_621 * r : b + 1_829 + 944 * (r - rows.length);
     data.set(encodeMimirFusedDescriptor(d), o); dv.setBigUint64(o + 16 + 360, 1n, true);
-    data.set(frozenRing, o + (r < rows.length ? 1_072 : 400));
+    data.set(frozenRing, o + (r < rows.length ? 1_077 : 400));
     const m = layout.membershipOffsets[r]!; data[m] = d.bindingWidth; data[m + 1] = 1; data[m + 2] = d.adapterType === 1 ? 1 : 0;
     // Seal-copied images: the frozen-ELF PHONES row-0 source/feed/plan for the CPMM component, canonical images for the other rows.
-    if (r === 0 && d.adapterType === 2) { data.set(frozenRow.subarray(16, 1_072), o + 16); return; }
+    if (r === 0 && d.adapterType === 2) { data.set(frozenRow.subarray(16, 1_077), o + 16); return; }
     const im = r < rows.length ? canonicalRowImages(id(10 + r), [d]) : convImages!;
     data.set(im.sources[r < rows.length ? 0 : r - rows.length]!, o + 16);
-    if (r < rows.length) { data.set(im.feed, o + 400); data.set(im.plan, o + 752); }
+    if (r < rows.length) { data.set(im.feed, o + 400); data.set(im.plan, o + 757); }
   });
-  if (conv.length) { data.set(convImages!.feed, b); data.set(convImages!.plan, b + 352); }
+  if (conv.length) { data.set(convImages!.feed, b); data.set(convImages!.plan, b + 357); }
   return data;
 };
 
@@ -208,7 +208,7 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   const init = await builder.compositeInitializer!(target.compositeConfig);
   assert.equal(init.execution, executionKey);
   assert.deepEqual(init.instructions.map((i) => [i.data[0], i.data[1]]), [[88, 0], [88, 2]]);
-  assert.equal(init.exactLength, 128 + 1_616 * 2 + 1_824 + 944 + 3 * (4 + 65 * 4) - 65);
+  assert.equal(init.exactLength, 128 + 1_621 * 2 + 1_829 + 944 + 3 * (4 + 65 * 4) - 65);
   assert.deepEqual(init.instructions[0]!.accounts.slice(-3).map((a) => [a.address, a.isWritable]), [["11111111111111111111111111111111", false],
     ["Sysvar1nstructions1111111111111111111111111", false], [lockKey, false]]);
   assert.equal(new DataView(init.instructions[0]!.data.buffer, init.instructions[0]!.data.byteOffset).getUint32(36, true), init.exactLength);
