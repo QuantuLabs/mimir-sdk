@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.60
+
+- Fused composite review: the tag-81 identity signer index reads the component count and SOL-conversion source from the canonical `COMPOSITE_CONFIG_OFFSETS` (opcode + 119, converter bytes 198..229). 7–12 character tickers no longer read as a converter and refuse a valid signed envelope (`RECEIPT_MISMATCH`) before send or during receipt authentication.
+
 ## 0.4.0-onetx.59
 
 - Composite creation: when the planned tag-88/87 producer (`composite:publish` / `composite:init`) does not fit one Transaction v1, new inline `createClassic` DLMM legs bound routeable (3 bin arrays) are recreated native visible (1 bin array, the program's existing direct binding) and refit: SOL-conversion legs first, then components by larger pool, the minimum prefix that fits. Existing feeds keep their sealed binding. Legs with zero visible depth or `DEPTH_BELOW_FLOOR` never switch; floors stay the visible lower bound captured at discovery. Still too large: the pre-payment `MimirBetaPacketRefusalError`.
