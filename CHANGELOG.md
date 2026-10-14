@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.59
+
+- Composite creation: when the planned tag-88/87 producer (`composite:publish` / `composite:init`) does not fit one Transaction v1, new inline `createClassic` DLMM legs bound routeable (3 bin arrays) are recreated native visible (1 bin array, the program's existing direct binding) and refit: SOL-conversion legs first, then components by larger pool, the minimum prefix that fits. Existing feeds keep their sealed binding. Legs with zero visible depth or `DEPTH_BELOW_FLOOR` never switch; floors stay the visible lower bound captured at discovery. Still too large: the pre-payment `MimirBetaPacketRefusalError`.
+- `fusedComposite.visibleDlmmLegs` lists the switched legs (`componentIndex`, `converter`, `pool`, `minDepthTo50BpsNative`) for a "reduced depth window" disclosure; `mimirDlmmVisibleFitOrder` exposes the order.
+
 ## 0.4.0-onetx.58
 
 - Composite creation probes the first standalone tag-87 publication on every path, warming recipes included, before staging and before any funding facts. If it does not fit one Transaction v1 (keys <= 64, bytes <= 4096), creation throws `MimirBetaPacketRefusalError` (`TRANSACTION_TOO_LARGE`, stage `composite:publish`) with the limiting roles.
