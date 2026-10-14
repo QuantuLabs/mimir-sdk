@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-onetx.54
+
+- Primary ticker up to 12 characters: 12-byte ticker field; FeedConfig 325/357, CompositeFeedConfig 629/661, tag 80 data 13 B, tag 81 data 662 B, and every execution row/converter/classic offset shifted accordingly. Requires the matching program.
+- Ensure-sample tag 87: byte 63 = 1 (sample-only only) makes the signed composite revision and ring heads floors; rows already sampled past their floor are kept, all advanced is a Noop. `encodeMimirFusedRefreshData` / new `decodeMimirFusedRefreshData` (`ensureSample`), floor-aware standalone producer review.
+- Refresh-group classic sample and composite warming units sign ensure by default; `exactSample: true` on `createMimirRefreshGroupBuilder` keeps the exact CAS.
+- `scripts/migrate-ticker12-layout.ts`: migrates captured old-layout account blobs (CFG/CFC/CLX/CEF) in JSON/hex fixtures.
+
 ## 0.4.0-onetx.53
 
 - Tag-88 SEAL static form: a static-binding v1 row carries only its bound prefix plus the AMM-v4/PumpSwap generation pins (`mimirStaticSealWidth`); tag 87 still carries the full dynamic vector. The reconstructed MIX5 initializer drops from 67 keys to 59 keys / 4,009 B. Requires the matching program; the full form stays accepted.
