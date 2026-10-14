@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.51
+
+- Tag 89 sample-only `ensureSample` (byte 93 = 1): `previousSnapshotRevision` and ring newest slots are floors; a row already sampled past its floor is kept without write, the others sample from the actual predecessor. `prepareMimirBetaClassicRefresh` signs `sample` in ensure mode unless `exactSample: true`; `mimirFusedClassicRequest` takes `ensure`. `prepareMimirStandalonePublication` authenticates an ensure-sample producer at or below the current state.
+- Tag 0 `SnapshotPolicy.minimumRevision`: appends mode byte 1, the snapshot/TWAP revisions are floors and the program returns the accepted `(snapshotRevision, snapshotSlot, twapRevision)`, read with `decodeVerifySnapshotReturnData`. Off-chain verifiers apply the same floors. Policies without it stay exact.
+
 ## 0.4.0-onetx.50
 
 - Fused publish (tag 89 classic, tag 87 composite) follows the min-fresh program: `previousSnapshotRevision` is a floor, `nextSnapshotRevision` the minimum landed revision and ring newest slots per-row lower bounds. A fresh publication at or above the minimum, under the same `declaredMaxSnapshotAge`, is reused without write or fee; otherwise `current+1` is published. Sample-only stays exact.
