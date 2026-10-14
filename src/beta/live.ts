@@ -17,7 +17,8 @@ import { mimirBetaEligiblePoolConditions, type MimirBetaEligiblePool, type Mimir
 import { MIMIR_COND } from "../liveness.js";
 import { betaError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaStalePreparationError } from "./errors.js";
 import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress,
-  MIMIR_CLASSIC_ADMITTED_CONVERTER_RECIPES, mimirClassicExecutionLayout, mimirClassicRow, mimirFusedClassicRequest, type MimirClassicRefreshMode } from "./classicExecution.js";
+  MIMIR_CLASSIC_ADMITTED_CONVERTER_RECIPES, mimirClassicExecutionLayout, mimirClassicRefreshMode, mimirClassicRow, mimirFusedClassicRequest, type MimirClassicExecution,
+  type MimirClassicRefreshMode } from "./classicExecution.js";
 import { assertMimirInitPayerIsFeedCreator, mimirFusedRecipeNeedsWarmup, mimirFusedRowExternals, type MimirFusedDescriptor } from "./compositeExecution.js";
 import { assertMimirAbi1Capable, assertMimirStrictSimulation, mimirClassicCellSignature, preflightMimirConsumerAdmissionV1, verifyMimirCuEvidenceA2, type MimirAbi1Capability,
   type MimirConsumerAdmissionInputsV1 } from "./abi1Release.js";
@@ -32,7 +33,8 @@ import { decodeFeedConfigHeader, decodeFeedSnapshotHeader, MIMIR_NATIVE_CLOCK_AD
   selectMimirDammTemporalVersion, MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE, extractMeteoraDlmmNativeTwapSample, extractRaydiumClmmNativeTwapObservationSample,
   readRaydiumClmmPoolCurrentTick, MimirNativeTwapUnavailableError, MimirNativeObservationUnavailableError, mimirExecutableGenerationPins, type MimirGenerationCluster,
   mimirOrcaMarkerQuietInterval, mimirOrcaWhirlpoolsConfigAddress, mimirVenueDeploymentUnix, verifyCpmmExecutableGeneration, verifyDammExecutableGeneration,
-  verifyOrcaExecutableGeneration } from "../internal/nativeMonoRefreshCore.js";
+  verifyOrcaExecutableGeneration, decodeMimirBrowserCpmmQuietTemporalModuleV2, decodeMimirBrowserSourceRingV1, METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS,
+  METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS, type MimirNativeTwapUnavailableReason } from "../internal/nativeMonoRefreshCore.js";
 
 const METEORA_DLMM_PROGRAM = address("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
 const METEORA_DLMM_PROGRAMDATA = address("HZcJwcJ2njPDxZtpPoKnF8v2w9QAx2rS7TdJPSRkbEhu");
@@ -692,6 +694,96 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
     evidenceHash, transaction, simulation });
 }
 
+/** CPMM quiet-v2 anchor A of one temporal row; `anchorSlot`/`anchorUnix` are null while the module is blank. */
+export interface MimirClassicQuietAnchor {
+  readonly row: number; readonly anchorSlot: bigint | null; readonly anchorUnix: bigint | null; readonly invalidated: boolean;
+}
+
+/** Anchor A of every CPMM quiet-v2 (temporalKind 1) row of a decoded ClassicExecution. */
+export function mimirClassicQuietAnchors(state: MimirClassicExecution, data: Uint8Array): readonly MimirClassicQuietAnchor[] {
+  const anchors: MimirClassicQuietAnchor[] = [];
+  mimirClassicRefreshMode(state, (row, module, ring) => {
+    if (state.layout.descriptors[row]!.temporalKind !== 1) return true;
+    if (!module.some(Boolean)) { anchors.push({ row, anchorSlot: null, anchorUnix: null, invalidated: false }); return true; }
+    let decoded: ReturnType<typeof decodeMimirBrowserCpmmQuietTemporalModuleV2>;
+    try { decoded = decodeMimirBrowserCpmmQuietTemporalModuleV2(module, decodeMimirBrowserSourceRingV1(ring)); }
+    catch { return betaError("ACCOUNT_MALFORMED", `row ${row} CPMM quiet module is malformed`); }
+    anchors.push({ row, anchorSlot: decoded.anchorA.slot, anchorUnix: decoded.anchorA.unixTs, invalidated: decoded.invalidated });
+    return true;
+  }, data);
+  return anchors;
+}
+
+export const MIMIR_CPMM_QUIET_INTERVAL_SECS = 120n;
+
+/** `anchored`: a new A is committed; `not-anchored`: the confirmed sample left A unchanged or blank; `conditioned`: the module is invalidated. */
+export type MimirClassicQuietPrimeState = "anchored" | "not-anchored" | "conditioned";
+
+export interface MimirClassicQuietPrimeOutcome {
+  readonly state: MimirClassicQuietPrimeState;
+  readonly anchors: readonly MimirClassicQuietAnchor[];
+  /** Chain Clock time when the second observation may mature the window (A + 120 s); null unless `anchored`. */
+  readonly readyAtUnix: bigint | null;
+  readonly waitSecs: bigint | null;
+  readonly nowUnix: bigint;
+  readonly explanation: string;
+}
+
+/** Prime state machine: compares the quiet anchors read before the standalone sample with the confirmed post-sample anchors. */
+export function mimirClassicQuietPrimeOutcome(before: readonly MimirClassicQuietAnchor[], after: readonly MimirClassicQuietAnchor[],
+  nowUnix: bigint): MimirClassicQuietPrimeOutcome {
+  if (after.length === 0 || after.length !== before.length) betaError("PLAN_STALE", "CPMM quiet rows changed across the prime");
+  const base = { anchors: after, nowUnix };
+  const conditioned = after.find((a) => a.invalidated);
+  if (conditioned) return { ...base, state: "conditioned", readyAtUnix: null, waitSecs: null,
+    explanation: `row ${conditioned.row} quiet window is invalidated by a pool change; it restarts from a new sample once the pool settles` };
+  const stuck = after.find((a, i) => a.anchorSlot === null || a.anchorUnix! > nowUnix || a.anchorSlot === before[i]!.anchorSlot);
+  if (stuck) return { ...base, state: "not-anchored", readyAtUnix: null, waitSecs: null,
+    explanation: `row ${stuck.row} sample confirmed without starting a new quiet window; nothing more was sent` };
+  const readyAtUnix = after.reduce((max, a) => a.anchorUnix! + MIMIR_CPMM_QUIET_INTERVAL_SECS > max ? a.anchorUnix! + MIMIR_CPMM_QUIET_INTERVAL_SECS : max, 0n);
+  const waitSecs = readyAtUnix > nowUnix ? readyAtUnix - nowUnix : 0n;
+  return { ...base, state: "anchored", readyAtUnix, waitSecs,
+    explanation: `quiet window started; the price can publish ${waitSecs}s from now if the pool stays unchanged` };
+}
+
+export interface MimirBetaPreparedClassicQuietPrime {
+  readonly refresh: MimirBetaPreparedClassicRefresh;
+  readonly before: readonly MimirClassicQuietAnchor[];
+}
+
+async function readMimirClassicQuietAnchors(dependencies: MimirBetaLiveDependencies, execution: Address, minContextSlot: bigint,
+  commitment: "confirmed" | "finalized") {
+  const program = dependencies.deployment.mimirProgramId;
+  const read = await readMimirBetaAccountCohort(dependencies.rpc, [execution, MIMIR_NATIVE_CLOCK_ADDRESS], commitment, minContextSlot);
+  const account = exactProgramAccount(read.value[0], program, read.value[0]?.data.length ?? 0, "classic execution");
+  const state = await decodeMimirClassicExecutionAccount({ programId: program, address: execution, owner: account.owner, data: account.data, requireActive: true });
+  return { anchors: mimirClassicQuietAnchors(state, account.data), nowUnix: mimirAuthenticClockUnix(read.value[1], read.slot, "quiet prime Clock is not authentic") };
+}
+
+/**
+ * Standalone quiet prime: an exact sample-only tag 89 (`exactSample`) whose confirmation must commit anchor A outside any consumer
+ * transaction. Refuses a feed without a CPMM quiet row. Confirm, then `verifyMimirBetaClassicQuietPrime` before planning refresh+publish.
+ */
+export async function prepareMimirBetaClassicQuietPrime(dependencies: Parameters<typeof prepareMimirBetaClassicRefresh>[0],
+  args: Omit<PrepareMimirBetaClassicRefreshArgs, "mode" | "exactSample" | "maxReuseAgeSlots">): Promise<MimirBetaPreparedClassicQuietPrime> {
+  if (!Array.isArray(args.pools) || !args.pools[0]) betaError("INVALID_ARGUMENT", "existing live-feed pool bounds are invalid");
+  const feedId = args.feedId ?? await deriveMimirBetaClassicFeedId(args.pools[0].baseMint, args.pools[0].quoteMint);
+  const [execution] = await deriveMimirClassicExecutionAddress(dependencies.deployment.mimirProgramId, addressBytes(feedId));
+  const floor = args.pools.reduce((slot, pool) => pool.observedSlot > slot ? pool.observedSlot : slot, 0n);
+  const { anchors } = await readMimirClassicQuietAnchors(dependencies, execution, floor, "confirmed");
+  if (anchors.length === 0) betaError("CLASSIC_RECIPE_UNSUPPORTED", "feed has no CPMM quiet row to prime", execution);
+  const refresh = await prepareMimirBetaClassicRefresh(dependencies, { ...args, feedId, mode: "sample", exactSample: true });
+  if (refresh.execution !== execution) betaError("PLAN_STALE", "quiet prime execution changed", refresh.execution);
+  return Object.freeze({ refresh, before: anchors });
+}
+
+/** Re-reads the module after the prime confirmed at `minContextSlot` and returns the proven state and justified wait. */
+export async function verifyMimirBetaClassicQuietPrime(dependencies: MimirBetaLiveDependencies, prime: MimirBetaPreparedClassicQuietPrime,
+  minContextSlot: bigint, commitment: "confirmed" | "finalized" = "confirmed"): Promise<MimirClassicQuietPrimeOutcome> {
+  const { anchors, nowUnix } = await readMimirClassicQuietAnchors(dependencies, prime.refresh.execution, minContextSlot, commitment);
+  return mimirClassicQuietPrimeOutcome(prime.before, anchors, nowUnix);
+}
+
 /** Explicit mode-3 arms: CPMM quiet-v2 `2/0/3/1/7`, Orca marker-quiet `0/0/3/0/9`, DAMM OnlyB-v1 `7/0/3/2/5`, DAMM reserve-v3 `7/0/3/3/5`. */
 export type MimirClassicIntervalRecipe = "cpmm-quiet-interval-v2" | "orca-marker-quiet" | "damm-onlyb-interval-v1" | "damm-reserve-interval-v3";
 export type MimirClassicRowRecipe = "spot" | "native-bounded" | MimirClassicIntervalRecipe;
@@ -800,7 +892,7 @@ export function mimirClassicNativeRowReadiness(a: Readonly<{ row: number; pool: 
     const { latestUnixTs, olderUnixTs } = (error as MimirNativeTwapUnavailableError).timestamps;
     const last = latestUnixTs ?? 0n;
     return { ...base, ready: false, lastUpdate: last, ageSecs: nowUnix - last, maxEligibleSpanSecs: null,
-      oldestSpanSecs: olderUnixTs === null ? 0n : last - olderUnixTs };
+      oldestSpanSecs: olderUnixTs === null ? 0n : last - olderUnixTs, reason: (error as MimirNativeTwapUnavailableError).reason };
   }
 }
 
@@ -930,6 +1022,26 @@ export interface MimirClassicNativeReadiness {
   readonly row: number; readonly observation: Address; readonly ready: boolean;
   readonly readyAtUnixTs?: bigint;
   readonly lastUpdate: bigint; readonly ageSecs: bigint; readonly maxEligibleSpanSecs: bigint | null; readonly oldestSpanSecs: bigint;
+  /** CLMM/DLMM parser refusal when not ready. */
+  readonly reason?: MimirNativeTwapUnavailableReason;
+}
+
+/** `ready`; `history-rebuilding`: fresh DEX updates but the native window is still short; `waiting-for-activity`: the DEX oracle is stale. */
+export type MimirClassicNativeRebuildState = "ready" | "history-rebuilding" | "waiting-for-activity";
+
+/**
+ * Display state of a native row. DLMM `aboutSecs` is the remaining connected span to 240 s assuming uninterrupted <=120 s records; a new
+ * gap restarts it. Other families carry no estimate. Not a readiness promise.
+ */
+export function mimirClassicNativeRebuild(adapterType: number, readiness: MimirClassicNativeReadiness):
+  Readonly<{ state: MimirClassicNativeRebuildState; aboutSecs: bigint | null }> {
+  if (readiness.ready && readiness.ageSecs >= 0n) return { state: "ready", aboutSecs: 0n };
+  if (readiness.reason === "stale-oracle" || readiness.reason === "missing-oracle" ||
+      readiness.ageSecs > BigInt(METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS)) return { state: "waiting-for-activity", aboutSecs: null };
+  if (adapterType !== 3) return { state: "history-rebuilding", aboutSecs: null };
+  const span = readiness.reason === "history-too-short" ? readiness.oldestSpanSecs : 0n;
+  const window = BigInt(METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS);
+  return { state: "history-rebuilding", aboutSecs: span >= window ? null : window - span };
 }
 
 /** Program-parity CPMM native-history readiness: a non-latest entry with raw span in [134, 1800] s and last update <= 60 s old. */

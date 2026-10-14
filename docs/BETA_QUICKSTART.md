@@ -115,6 +115,22 @@ explicitly to opt into the sampled profile. When resuming with receipts, pass
 the bound `prepared.temporalMode`; an omitted mode on a point-capable resume is
 refused. Inline composite `createClassic` components resolve the same way.
 
+For a standalone Raydium CPMM pool, an omitted or `null` recipe resolves to
+`"native-bounded"`; pass `"spot"` or `"cpmm-quiet-interval-v2"` explicitly to
+choose otherwise (a resume must repeat the same choice). Native history that is
+not ready throws `CLASSIC_NATIVE_NOT_READY` (`MimirClassicNativeNotReadyError`)
+before any collateral funding facts or instruction. Quiet interval suits pools
+that stay unchanged for 120 s at a time.
+
+When a CPMM quiet feed's publish refresh is refused as not Fresh, prime it:
+`client.prepareClassicQuietPrime(...)` returns an exact sample-only refresh;
+after it confirms, `client.verifyClassicQuietPrime(prime, slot)` re-reads the
+module and returns `anchored` (with `waitSecs` until A + 120 s),
+`not-anchored` or `conditioned`. Only `anchored` justifies waiting and then
+preparing a new refresh+publish. `client.inspectNativeReadiness({ feedId })`
+reports each native row as `ready`, `history-rebuilding` (DLMM `aboutSecs`
+estimate) or `waiting-for-activity`; a prime does not help native rows.
+
 A SOL-quoted feed embeds an existing SOL/USDC classic feed as its converter
 (`solConversionSourceConfig`). Every converter leg must be an admitted native
 source with ready native history and a verified successful pool trade within

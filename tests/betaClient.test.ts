@@ -48,8 +48,9 @@ const identity = createMimir8004IdentityAdapter(deployment);
 const client = createMimirBetaClient({ deployment, rpc, discovery, identity });
 assert.deepEqual(Object.keys(client).sort(), [
   "authenticateCompositeRevenueClaimReceipt", "createCompositeRevenueClaimReceipt", "inspectCompositeRevenue", "inspectConverterEligibility",
-  "inspectFeedOwnership", "listPoolSources", "prepareClassicExecutionAttach", "prepareClassicRefresh", "prepareCompositeFeed", "prepareCompositeFeedConfirmed", "prepareCompositeRevenueClaim",
-  "prepareSimpleFeed", "prepareSimpleFeedConfirmed", "reconcileCompositeRevenueClaim", "searchSpotPools",
+  "inspectFeedOwnership", "inspectNativeReadiness", "listPoolSources", "prepareClassicExecutionAttach", "prepareClassicQuietPrime", "prepareClassicRefresh", "prepareCompositeFeed",
+  "prepareCompositeFeedConfirmed", "prepareCompositeRevenueClaim", "prepareSimpleFeed", "prepareSimpleFeedConfirmed", "reconcileCompositeRevenueClaim", "searchSpotPools",
+  "verifyClassicQuietPrime",
 ]);
 assert.equal(Object.isFrozen(client), true);
 await client.listPoolSources();

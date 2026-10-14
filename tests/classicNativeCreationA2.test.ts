@@ -73,3 +73,14 @@ console.log("classic native creation A2 ok");
   assert.equal(mimirClassicSnapshotCodec([null, [key(16)]], [null, null]), "bounded-feed-snapshot-v5");
   assert.equal(mimirClassicSnapshotCodec([null], ["orca-marker-quiet"]), "bounded-feed-snapshot-v5");
 }
+
+{
+  const { mimirClassicNativeRebuild } = await import("../src/beta/live.js");
+  assert.deepEqual(mimirClassicNativeRebuild(3, ready), { state: "ready", aboutSecs: 0n });
+  const short = dlmmReadiness(oracle([[100n, 80n], [70n, 10n]]));
+  assert.deepEqual([short.reason, mimirClassicNativeRebuild(3, short)], ["history-too-short", { state: "history-rebuilding", aboutSecs: 170n }]);
+  assert.deepEqual(mimirClassicNativeRebuild(3, gap), { state: "history-rebuilding", aboutSecs: 240n }, "after a gap the whole 240 s window rebuilds");
+  assert.deepEqual(mimirClassicNativeRebuild(3, dlmmReadiness(oracle([[400n, 300n], [250n, 150n], [130n, 90n]]))),
+    { state: "waiting-for-activity", aboutSecs: null }, "a stale oracle waits for a DEX update, no countdown");
+  console.log("dlmm native rebuild state ok");
+}

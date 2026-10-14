@@ -61,3 +61,17 @@ assert.equal(markerReadiness(deployment + 10n, deployment + 130n).ready, false);
 assert.equal(markerReadiness(deployment + 10n, deployment + 131n).ready, true);
 assert.throws(() => markerReadiness(0n, deployment), (e: Error & { code?: string }) => e.code === "PLAN_STALE");
 assert.equal(markerReadiness(deployment + 10n, deployment).readyAtUnixTs, undefined);
+
+{
+  const { mimirClassicQuietPrimeOutcome } = await import("../src/beta/live.js");
+  const a = (anchorSlot: bigint | null, anchorUnix: bigint | null, invalidated = false) => ({ row: 0, anchorSlot, anchorUnix, invalidated });
+  const set = mimirClassicQuietPrimeOutcome([a(10n, 1_000n)], [a(20n, 1_050n)], 1_060n);
+  assert.deepEqual([set.state, set.readyAtUnix, set.waitSecs], ["anchored", 1_170n, 110n], "a new A justifies waiting A+120 s");
+  assert.deepEqual([mimirClassicQuietPrimeOutcome([a(null, null)], [a(20n, 1_050n)], 1_200n).waitSecs], [0n], "blank -> A set; matured wait is zero");
+  assert.equal(mimirClassicQuietPrimeOutcome([a(10n, 1_000n)], [a(10n, 1_000n)], 1_060n).state, "not-anchored", "a confirmed sample that kept A proves nothing");
+  assert.equal(mimirClassicQuietPrimeOutcome([a(null, null)], [a(null, null)], 1_060n).state, "not-anchored");
+  const conditioned = mimirClassicQuietPrimeOutcome([a(10n, 1_000n)], [a(20n, 1_050n, true)], 1_060n);
+  assert.deepEqual([conditioned.state, conditioned.waitSecs], ["conditioned", null], "an invalidated module never yields a wait");
+  assert.throws(() => mimirClassicQuietPrimeOutcome([], [], 1n), /PLAN_STALE/);
+  console.log("quiet prime state machine ok");
+}

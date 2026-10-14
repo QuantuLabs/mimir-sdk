@@ -41,7 +41,7 @@ import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } fro
 import { MIMIR_RENT_SYSVAR } from "../src/beta/rent.js";
 const testRentSysvar = (() => { const data = new Uint8Array(17); const view = new DataView(data.buffer); view.setBigUint64(0, 100n, true); view.setFloat64(8, 1, true); return data; })();
 import { MimirBetaCollateralRequiredError, MimirBetaConverterIneligibleError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure } from "../src/beta/errors.js";
-import { rankMimirBetaConverterEligibility, type MimirBetaConverterEligibility } from "../src/beta/live.js";
+import { MimirClassicNativeNotReadyError, rankMimirBetaConverterEligibility, type MimirBetaConverterEligibility } from "../src/beta/live.js";
 import { decodeMimirCompositeConfig } from "../src/beta/codecs.js";
 import type { MimirBetaEligiblePool } from "../src/beta/discovery.js";
 import { createMimir8004IdentityAdapter } from "../src/beta/identity8004.js";
@@ -618,6 +618,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     simulatedPointOnlyRing?: boolean;
     temporalMode?: "current-point" | "sampled-interval";
     recipes?: readonly (string | null)[];
+    nativeAccounts?: readonly Readonly<{ address: Address; owner: Address; data: Uint8Array<ArrayBuffer> }>[];
     variant?: number | "new";
     frozenFeedId?: Address;
     malformedSimulatedRingTail?: true;
@@ -1027,7 +1028,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     }
     return accounts.get(address) ?? null;
   };
-  if (resume.existingComponentPool) {
+  for (const extra of resume.nativeAccounts ?? []) add(extra.address, extra.owner, extra.data);
+  if (resume.existingComponentPool || resume.nativeAccounts) {
     const clock = new Uint8Array(40); putU64(clock, 0, resume.slot ?? 5n); putU64(clock, 32, 1000n);
     add("SysvarC1ock11111111111111111111111111111111" as Address, "Sysvar1111111111111111111111111111111111111" as Address, clock);
   }
@@ -2333,9 +2335,18 @@ await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), {
   converterRecipes: ["native-bounded"], simulationWire: cpmmNativeConversionWire }),
 (error: unknown) => error instanceof MimirBetaError && error.code === "CLASSIC_CONVERTER_UNSUPPORTED" && error.message.includes("adapter 2 v0 mode 2"));
 assert.equal(cpmmNativeConversionWire.value, null, "a CPMM-native SOL conversion row is refused before any instruction is built");
+const staleCpmmObservation = new Uint8Array(4_075); { const v = new DataView(staleCpmmObservation.buffer);
+  staleCpmmObservation.set([122, 174, 197, 53, 129, 9, 165, 132]); staleCpmmObservation[8] = 1; v.setUint16(9, 1, true);
+  staleCpmmObservation.set(addressBytes(cpmmPoolAddress), 11); v.setBigUint64(43, 600n, true); v.setBigUint64(83, 895n, true); v.setBigUint64(4_043, 900n, true); }
+const cpmmDefaultWire = { value: null as string | null };
+const cpmmDefault = await creationFixture(1, [governanceAuthority], "classic", addr(9), { pools: [cpmmPool], simulationWire: cpmmDefaultWire,
+  allowCollateralFunding: true, nativeAccounts: [{ address: cpmmObservation, owner: cpmmProgram, data: staleCpmmObservation }] }).then(() => null, (error: unknown) => error);
+assert.ok(cpmmDefault instanceof MimirClassicNativeNotReadyError && cpmmDefault.readiness.observation === cpmmObservation,
+  "an omitted CPMM recipe is native-bounded and its not-ready history is refused before funding or any instruction");
+assert.equal(cpmmDefaultWire.value, null);
 const cpmmWire = { value: null as string | null };
 await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9),
-  { pools: [cpmmPool], simulationWire: cpmmWire }), /captured activation simulation/);
+  { pools: [cpmmPool], recipes: ["spot"], simulationWire: cpmmWire }), /captured activation simulation/);
 const cpmmRefresh = decodeMimirInstructions(cpmmWire.value!).find(({ data }) => data[0] === 89)!;
 assert.deepEqual(cpmmRefresh.accounts.slice(3),
   cpmmPool.creation.staticAccounts.map(({ address }) => address),

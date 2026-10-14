@@ -21,6 +21,7 @@ import {
   prepareMimirBetaSimpleFeedConfirmed,
   prepareMimirBetaCompositeFeedConfirmed,
   inspectMimirBetaConverterEligibility,
+  inspectMimirBetaClassicNativeReadiness,
   type PrepareCompositeFeedArgs,
   type PrepareSimpleFeedArgs,
 } from "./creation.js";
@@ -34,6 +35,8 @@ import {
 } from "./transactionV1.js";
 import {
   prepareMimirBetaClassicRefresh,
+  prepareMimirBetaClassicQuietPrime,
+  verifyMimirBetaClassicQuietPrime,
   prepareMimirClassicExecutionAttach,
   type PrepareMimirClassicExecutionAttachArgs,
   type MimirBetaPreparedClassicRefresh,
@@ -92,6 +95,9 @@ export interface MimirBetaClient {
   prepareCompositeFeed(args: PrepareCompositeFeedArgs): Promise<MimirBetaPreparedCreation>;
   inspectConverterEligibility(args: Readonly<{ feedId: Address }>): Promise<MimirBetaConverterEligibility>;
   prepareClassicRefresh(args: PrepareMimirBetaClassicRefreshArgs): Promise<MimirBetaPreparedClassicRefresh>;
+  inspectNativeReadiness(args: Readonly<{ feedId: Address }>): ReturnType<typeof inspectMimirBetaClassicNativeReadiness>;
+  prepareClassicQuietPrime(args: Parameters<typeof prepareMimirBetaClassicQuietPrime>[1]): ReturnType<typeof prepareMimirBetaClassicQuietPrime>;
+  verifyClassicQuietPrime(prime: Parameters<typeof verifyMimirBetaClassicQuietPrime>[1], minContextSlot: bigint): ReturnType<typeof verifyMimirBetaClassicQuietPrime>;
   prepareClassicExecutionAttach(args: PrepareMimirClassicExecutionAttachArgs): ReturnType<typeof prepareMimirClassicExecutionAttach>;
   inspectFeedOwnership(args: Readonly<{ feed: Address; minContextSlot?: bigint }>): Promise<MimirBetaFeedOwnership>;
   inspectCompositeRevenue(args: Readonly<{ feed: Address; minContextSlot?: bigint }>): Promise<MimirBetaCompositeRevenue>;
@@ -150,6 +156,9 @@ export function createMimirBetaClient(args: CreateMimirBetaClientArgs): MimirBet
     prepareCompositeFeedConfirmed: async (input, rpc) => { await requireFeature(); return prepareMimirBetaCompositeFeedConfirmed(dependencies, input, rpc); },
     inspectConverterEligibility: (input) => inspectMimirBetaConverterEligibility(dependencies, input),
     prepareClassicRefresh: async (input) => { await requireFeature(); return prepareMimirBetaClassicRefresh(dependencies, input); },
+    inspectNativeReadiness: (input) => inspectMimirBetaClassicNativeReadiness(dependencies, input),
+    prepareClassicQuietPrime: async (input) => { await requireFeature(); return prepareMimirBetaClassicQuietPrime(dependencies, input); },
+    verifyClassicQuietPrime: (prime, minContextSlot) => verifyMimirBetaClassicQuietPrime(dependencies, prime, minContextSlot),
     prepareClassicExecutionAttach: async (input) => { await requireFeature(); return prepareMimirClassicExecutionAttach(dependencies, input); },
     inspectFeedOwnership: (input) => inspectMimirFeedOwnership({
       feed: input.feed,

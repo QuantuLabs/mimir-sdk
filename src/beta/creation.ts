@@ -1,7 +1,7 @@
 import { admitMimirTxV1Packet, assertMimirAbi1Capable, assertMimirStrictSimulation, mimirCompositeWitnessA2, verifyMimirCuEvidenceA2, type MimirCuEvidenceA2, mimirClassicCellSignature, mimirCompositeCellSignature, preflightMimirConsumerAdmissionV1, type MimirConsumerAdmissionInputsV1, type MimirAbi1Capability } from "./abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirCompositeExecutionAddress,
   mimirCompositeExecutionLayout, mimirFusedRecipeNeedsWarmup, mimirFusedRow, type MimirFusedRowSource } from "./compositeExecution.js";
-import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout, mimirClassicMinSources, assertMimirClassicConverterAdmitted,
+import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout, mimirClassicMinSources, assertMimirClassicConverterAdmitted,
   mimirClassicRow, type MimirClassicExecutionLayout } from "./classicExecution.js";
 import { findFreeMimirBetaFeedVariant, isMimirBetaVariantOccupied } from "./pairFeeds.js";
 import { address, getProgramDerivedAddress, type Address } from "@solana/kit";
@@ -109,7 +109,8 @@ import type { MimirBetaEligiblePool, MimirBetaPoolCreationBinding, MimirBetaPool
 import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
   MimirClassicNativeNotReadyError, mimirAuthenticClockUnix, type MimirClassicRowRecipe, isMimirClassicIntervalRecipe, mimirClassicIntervalRow,
   mimirClassicIntervalPins, assertMimirClassicIntervalGeneration, assertMimirClassicDammRecipePolicy, mimirClassicOrcaMarkerReadiness, type MimirClassicIntervalRecipe,
-  mimirDlmmRouteableEdgeArrays, evaluateMimirBetaConverterLegs, type MimirBetaConverterEligibility } from "./live.js";
+  mimirDlmmRouteableEdgeArrays, evaluateMimirBetaConverterLegs, type MimirBetaConverterEligibility, mimirClassicNativeRebuild, type MimirClassicNativeReadiness,
+  type MimirClassicNativeRebuildState } from "./live.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
 import { initialMimirSampledReadiness } from "../internal/sampledTemporalCore.js";
 import { mimirCurrentPointAdmitted, type MimirTemporalMode } from "../internal/currentPointCore.js";
@@ -187,7 +188,8 @@ export interface PrepareSimpleFeedArgs extends MimirBetaResumeInput {
   /** SourceConfig0 of an existing SOL/USDC classic feed embedded as the private converter (`S>0`); SOL-quoted feeds only. */
   readonly solConversionSourceConfig?: Address;
   /**
-   * Per-pool classic recipe: omitted or `null` means `"spot"`; `"native-bounded"` only for CLMM, CPMM and DLMM and requires ready native history;
+   * Per-pool classic recipe: omitted or `null` means `"native-bounded"` for a standalone CPMM pool and `"spot"` otherwise; `"native-bounded"`
+   * only for CLMM, CPMM and DLMM and requires ready native history (refused before any payment when not ready);
    * a mode-3 arm (`"cpmm-quiet-interval-v2"`, `"orca-marker-quiet"`, `"damm-onlyb-interval-v1"`, `"damm-reserve-interval-v3"`) only for its v0 family.
    */
   readonly recipes?: readonly (MimirClassicRowRecipe | null)[];
@@ -1452,14 +1454,16 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
         !mimirClassicNativeAdmitted(args.pools[i]!.creation.adapterType))))) {
     betaError("INVALID_ARGUMENT", "classic recipes must be spot, native-bounded (CLMM, CPMM, DLMM) or a mode-3 arm, one per pool");
   }
+  const recipes = assemblyMode === false
+    ? args.pools.map((pool, i) => args.recipes?.[i] ?? (pool.creation.adapterType === 2 ? "native-bounded" as const : null)) : args.recipes;
   const cluster = generationCluster(dependencies.deployment.cluster);
   const intervals = selectedPools.map((pool, i) => {
-    const r = args.recipes?.[i];
+    const r = recipes?.[i];
     if (!isMimirClassicIntervalRecipe(r)) return null;
     mimirClassicIntervalRow({ adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion, adapterAccounts: [], recipe: r, cluster, pool: pool.pool });
     return r;
   });
-  const nativeTails = await Promise.all(selectedPools.map((pool, i) => args.recipes?.[i] === "native-bounded" ? mimirClassicNativeTail(pool) : null));
+  const nativeTails = await Promise.all(selectedPools.map((pool, i) => recipes?.[i] === "native-bounded" ? mimirClassicNativeTail(pool) : null));
   const nativeObservation = (i: number) => selectedPools[i]!.creation.adapterType === 2 ? selectedPools[i]!.creation.observationState! : nativeTails[i]![0]!;
   const [tickerPda] = await deriveMimirBetaTickerPda(dependencies.deployment.mimirProgramId, args.ticker);
   const staticAddresses = [tickerPda, ...(nativeTails.some(Boolean) || intervals.some(Boolean) ? [MIMIR_NATIVE_CLOCK_ADDRESS] : []),
@@ -2110,6 +2114,45 @@ export async function inspectMimirBetaConverterEligibility(dependencies: Creatio
     betaError("INVALID_ARGUMENT", "SOL conversion feed must be SOL-based and non-SOL-quoted", sourceConfig);
   }
   return converterEligibility(dependencies, loaded, sourceConfig, read.slot);
+}
+
+export interface MimirBetaClassicNativeRowStatus {
+  readonly row: number;
+  readonly pool: Address;
+  readonly family: string;
+  readonly readiness: MimirClassicNativeReadiness;
+  readonly state: MimirClassicNativeRebuildState;
+  /** DLMM only: estimated seconds of uninterrupted activity until the native window qualifies; null without an estimate. */
+  readonly aboutSecs: bigint | null;
+}
+
+/** Native-history state of every native-bounded primary row of an existing classic feed, at finalized chain Clock time; `[]` without an execution. */
+export async function inspectMimirBetaClassicNativeReadiness(dependencies: CreationDependencies, args: Readonly<{ feedId: Address }>):
+  Promise<Readonly<{ feedId: Address; slot: bigint; rows: readonly MimirBetaClassicNativeRowStatus[] }>> {
+  const program = dependencies.deployment.mimirProgramId;
+  const [sourceConfig] = await deriveMimirBetaPda({ programId: program, seed: "source_config", values: [addressBytes(args.feedId), Uint8Array.of(0)] });
+  const read = await new FinalizedRpcReader(dependencies.rpc).accounts([sourceConfig]);
+  const account = read.value[0] ?? betaError("CREATION_CONTEXT_REQUIRED", "classic source config missing", sourceConfig);
+  const { loaded } = await resolveExistingSource(dependencies, sourceConfig, account, read.slot, true);
+  const [execution] = await deriveMimirClassicExecutionAddress(program, addressBytes(loaded.feedId));
+  const observations = await Promise.all(loaded.pools.map(async (pool) => !mimirClassicNativeAdmitted(pool.creation.adapterType) ? null
+    : pool.creation.adapterType === 2 ? pool.creation.observationState ?? null : (await mimirClassicNativeTail(pool))[0]!));
+  const reads = uniqueAddresses([execution, MIMIR_NATIVE_CLOCK_ADDRESS, ...loaded.pools.map(({ pool }) => pool),
+    ...observations.filter((value): value is Address => value !== null)]);
+  const cohort = await new FinalizedRpcReader(dependencies.rpc).accounts(reads, read.slot);
+  const rows = new Map(reads.map((entry, i) => [entry, cohort.value[i] ?? null] as const));
+  const executionAccount = rows.get(execution);
+  if (!executionAccount) return { feedId: loaded.feedId, slot: cohort.slot, rows: [] };
+  const state = await decodeMimirClassicExecutionAccount({ programId: program, address: execution, owner: executionAccount.owner, data: executionAccount.data });
+  const nowUnix = mimirAuthenticClockUnix(rows.get(MIMIR_NATIVE_CLOCK_ADDRESS), cohort.slot, "native readiness Clock is not authentic");
+  const cluster = generationCluster(dependencies.deployment.cluster);
+  return { feedId: loaded.feedId, slot: cohort.slot, rows: state.layout.descriptors.slice(0, state.componentCount).flatMap((d, row) => {
+    const pool = loaded.pools[row]; const observation = observations[row];
+    if (d.mode !== 2 || !pool || !observation) return [];
+    const readiness = mimirClassicNativeRowReadiness({ row, pool, poolAccount: rows.get(pool.pool), observation,
+      observationAccount: rows.get(observation), nowUnix, cluster });
+    return [{ row, pool: pool.pool, family: pool.family, readiness, ...mimirClassicNativeRebuild(d.adapterType, readiness) }];
+  }) };
 }
 
 async function classicConverterSources(dependencies: CreationDependencies, args: PrepareSimpleFeedArgs, assembly: boolean,
