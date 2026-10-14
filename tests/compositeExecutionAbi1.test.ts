@@ -195,7 +195,7 @@ for (const [state, slot] of [[sealed, 0n], [image, 508_831_055n]] as const) {
 }
 const decoded = decodeMimirCompositeExecution(image); const m0 = decoded.layout.membershipOffsets[0]!;
 const corrupt = (fn: (x: Uint8Array) => void, re: RegExp, base = image) => { const x = Uint8Array.from(base); fn(x); throwsAbi(() => decodeMimirCompositeExecution(x), re); };
-corrupt((x) => { x[0] = 0; }, /magic/); corrupt((x) => { x[8] = 2; }, /header/); corrupt((x) => { x[122] = 2; }, /header/); corrupt((x) => { x[125] = 1; }, /header/);
+corrupt((x) => { x[0] = 0; }, /magic/); corrupt((x) => { x[8] = 2; }, /layout/); corrupt((x) => { x[8] = 3; }, /header/); corrupt((x) => { x[122] = 2; }, /header/); corrupt((x) => { x[125] = 1; }, /header/);
 corrupt((x) => { x[12] = 0; }, /header/); corrupt((x) => { x.fill(0, 80, 112); }, /header/); corrupt((x) => { x[128 + 10] = 7; }, /descriptor/);
 corrupt((x) => { x[m0] = 3; }, /membership/); corrupt((x) => { x[m0 + 3] = 1; }, /membership/); corrupt((x) => { x[m0 + 68] = 2; }, /executable/);
 corrupt((x) => { x[m0 + 2] = 1; }, /frozen derived layout/); corrupt((x) => { x[128 + 13] = 1; }, /frozen derived layout|Unsupported/);

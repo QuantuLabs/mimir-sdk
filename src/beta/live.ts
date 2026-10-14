@@ -346,6 +346,9 @@ export async function mimirDlmmRouteableEdgeArrays(pool: MimirBetaEligiblePool):
   return Promise.all([Math.min(...indices) - 1, Math.max(...indices) + 1].map((index) => mimirDlmmBinArrayAddress(pool, index)));
 }
 
+/** Never-swapped Raydium CPMM Observation: `initialized = 0`, index 0, empty history (the pool id is checked by the caller). */
+const mimirCpmmObservationCanonicalEmpty = (d: Uint8Array) => d[8] === 0 && d[9] === 0 && d[10] === 0 && !d.subarray(43).some(Boolean);
+
 /** @internal Exact authenticated adapter tail shared by creation and ordinary live refresh. */
 export async function freshAdapterAccounts(pool: MimirBetaEligiblePool,
   rows: ReadonlyMap<Address, MimirBetaAccount | null>, captureAlreadyRevalidated = false, context?: MimirBetaCaptureReadPlan["context"]): Promise<readonly Address[]> {
@@ -358,7 +361,7 @@ export async function freshAdapterAccounts(pool: MimirBetaEligiblePool,
       values: [addressBytes(pool.pool)] });
     if (observationAddress !== expectedObservation ||
         !bytesEqual(observation.data.subarray(0, 8), Uint8Array.of(122, 174, 197, 53, 129, 9, 165, 132)) ||
-        observation.data[8] === 0 || new DataView(observation.data.buffer, observation.data.byteOffset).getUint16(9, true) >= 100 ||
+        (observation.data[8] === 0 && !mimirCpmmObservationCanonicalEmpty(observation.data)) || new DataView(observation.data.buffer, observation.data.byteOffset).getUint16(9, true) >= 100 ||
         !bytesEqual(observation.data.subarray(11, 43), addressBytes(pool.pool))) {
       betaError("PLAN_STALE", "CPMM observation identity changed", observationAddress);
     }
@@ -1133,7 +1136,7 @@ export function mimirClassicNativeRebuild(adapterType: number, readiness: MimirC
 /** Program-parity CPMM native-history readiness: a non-latest entry with raw span in [134, 1800] s and last update <= 60 s old. */
 export function mimirClassicCpmmNativeReadiness(data: Uint8Array, nowUnix: bigint, dual = false): Omit<MimirClassicNativeReadiness, "row" | "observation"> {
   if (data.length !== 4_075) return betaError("ACCOUNT_MALFORMED", "CPMM observation length");
-  if (dual && data[8] === 0 && data[9] === 0 && data[10] === 0 && !data.subarray(43).some(Boolean)) {
+  if (dual && mimirCpmmObservationCanonicalEmpty(data)) {
     return { ready: false, lastUpdate: 0n, ageSecs: nowUnix, maxEligibleSpanSecs: null, oldestSpanSecs: 0n };
   }
   const v = new DataView(data.buffer, data.byteOffset, data.length);

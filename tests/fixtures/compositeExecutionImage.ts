@@ -14,7 +14,7 @@ export function compositeExecutionImage(args: { feedId: Uint8Array; cfc: Address
   const conv = args.converter ?? [];
   const layout = mimirCompositeExecutionLayout(args.components, conv);
   const data = new Uint8Array(layout.exactLength); const dv = new DataView(data.buffer);
-  data.set(new TextEncoder().encode("MIMIRCEF")); dv.setUint16(8, 1, true); dv.setUint16(10, 128, true); dv.setUint32(12, data.length, true);
+  data.set(new TextEncoder().encode("MIMIRCEF")); dv.setUint16(8, layout.version, true); dv.setUint16(10, 128, true); dv.setUint32(12, data.length, true);
   data.set(args.feedId, 16); data.set(addressBytes(args.cfc), 48); dv.setBigUint64(112, 1n, true);
   data[120] = args.components.length; data[122] = args.status ?? 1; data[123] = conv.length; data.fill(7, 80, 112);
   const b = 128 + 1_621 * args.components.length;

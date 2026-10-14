@@ -2129,6 +2129,14 @@ export async function inspectMimirBetaConverterEligibility(dependencies: Creatio
   return converterEligibility(dependencies, loaded, sourceConfig, read.slot);
 }
 
+/** CompositeExecutionV2 DUAL default needs a program that admits it: localnet, or a verified capability listing the cluster-enabled DUAL arm with a measured composite fresh-creation cell. */
+function mimirCompositeDualCapable(dependencies: CreationDependencies): boolean {
+  const manifest = dependencies.abi1Capability?.manifest;
+  return dependencies.deployment.cluster === "localnet" || (manifest?.recipes.some((x) => x.clusterEnabled && x.adapterType === 2 && x.adapterVersion === 0 &&
+    x.mode === 2 && x.temporalKind === 6 && x.externalWidth === 7 && (x.exactElfCells["fresh-creation"] ?? []).some((id) =>
+      manifest.bank.cells.find((c) => c.id === id)?.executionKind === "composite")) ?? false);
+}
+
 /** `DUAL_NATIVE_POINT_V1` shape: exactly one CPMM v0 pool (N = Q = 1 classic primary). */
 function mimirClassicDualAdmitted(pools: readonly MimirBetaEligiblePool[], row: number): boolean {
   return pools.length === 1 && row === 0 && pools[0]!.creation.adapterType === 2 && pools[0]!.creation.adapterVersion === 0;
@@ -2249,7 +2257,7 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
   }
   const recipeOk = (r: unknown) => r === null || r === "spot" || r === "native-bounded" || isMimirClassicIntervalRecipe(r);
   if (args.componentRecipes !== undefined && (!Array.isArray(args.componentRecipes) || args.componentRecipes.length !== args.components.length ||
-      !args.componentRecipes.every(recipeOk))) betaError("INVALID_ARGUMENT", "composite component recipes must be one valid recipe per component");
+      !args.componentRecipes.every((r) => recipeOk(r) || r === "dual-native-point"))) betaError("INVALID_ARGUMENT", "composite component recipes must be one valid recipe per component");
   if (args.converterRecipes !== undefined && (!Array.isArray(args.converterRecipes) || !args.solConversionSourceConfig ||
       !args.converterRecipes.every(recipeOk))) betaError("INVALID_ARGUMENT", "composite converter recipes need a SOL conversion source and valid recipes");
   args = { ...args, components: args.components.map((component) => component.createClassic ? {
@@ -2270,6 +2278,7 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
   distinct([args.identity.asset, ...missingInputs.map(({ create }) => create.identity.asset)], "identity assets");
   distinct([args.ticker, ...missingInputs.map(({ create }) => create.ticker)], "tickers");
   distinct(missingInputs.map(({ create }) => create.baseMint), "Classic base mints");
+  const dualCapable = mimirCompositeDualCapable(dependencies);
   const discovery = dependencies.discovery;
   const searches = new Map<string, ReturnType<MimirBetaPoolDiscovery["searchSpotPools"]>>();
   dependencies = { ...dependencies, discovery: {
@@ -2292,7 +2301,8 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
       write.proof.kind === "account" && write.proof.transition === "create" ? [write.address] : [])));
   const inputAssemblies = await Promise.all(missingInputs.map(async ({ component, componentIndex, create }) => {
     if (create.variant !== undefined && typeof create.variant !== "number") betaError("INVALID_ARGUMENT", "inline Classic variant must be numeric");
-    const recipe = args.componentRecipes?.[componentIndex] ?? null;
+    const explicit = args.componentRecipes?.[componentIndex] ?? null;
+    const recipe = explicit ?? (create.pool.creation.adapterType === 2 && create.pool.creation.adapterVersion === 0 && create.temporalMode !== "current-point" && dualCapable ? "dual-native-point" as const : null);
     const assembly = await prepareMimirBetaSimpleFeedInternal(dependencies, { ...(recipe ? { recipes: [recipe] } : {}),
       authority: args.authority, baseMint: create.baseMint, quoteMint: create.pool.quoteMint, ticker: create.ticker,
       pools: [create.pool], identity: create.identity, variant: create.variant ?? 0, feedId: component.feedId,
@@ -2432,13 +2442,14 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
   }));
   const program = dependencies.deployment.mimirProgramId;
   const cluster = generationCluster(dependencies.deployment.cluster);
-  const natives: { row: number; pool: MimirBetaEligiblePool; observation: Address }[] = [];
+  const natives: { row: number; pool: MimirBetaEligiblePool; observation: Address; dual?: boolean }[] = [];
   const intervalRecipes = new Set<MimirClassicIntervalRecipe>();
   const recipeRow = (source: MimirFusedRowSource, role: "component" | "converter", recipe: MimirClassicRowRecipe | null) => {
     let row;
-    try { row = mimirFusedRow({ ...source, role }); }
+    try { row = mimirFusedRow({ ...source, role, ...(recipe === "dual-native-point" ? { dual: true } : {}) }); }
     catch (error) { if (!recipe) throw error; return betaError("CLASSIC_RECIPE_UNSUPPORTED", `${recipe} is not admitted for this ${role} row`, source.sourceConfig); }
-    if (recipe === "native-bounded" ? row.recipe.mode !== 2 : isMimirClassicIntervalRecipe(recipe) && row.recipe.mode !== 3) {
+    if (recipe === "native-bounded" ? row.recipe.mode !== 2 : recipe === "dual-native-point" ? row.recipe.temporalKind !== 6
+      : isMimirClassicIntervalRecipe(recipe) && row.recipe.mode !== 3) {
       betaError("CLASSIC_RECIPE_UNSUPPORTED", `${recipe} is not admitted for this ${role} row`, source.sourceConfig);
     }
     return row;
@@ -2454,6 +2465,13 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
       if (base.adapterType === 7 && interval.temporal) assertMimirClassicDammRecipePolicy({ row: index, version: interval.temporal.version, pool: pool.pool,
         poolAccount: loaded.rows.get(pool.pool) });
       source = { ...base, adapterAccounts: interval.adapterAccounts, ...interval.temporal ? { temporal: interval.temporal } : {} };
+    } else if (recipe === "dual-native-point") {
+      if (base.adapterType !== 2 || base.adapterVersion !== 0 || loaded.pools.length !== 1 || loaded.plan.minSources !== 1 ||
+          loaded.sourceStates[index]!.source.flags !== 0) {
+        betaError("CLASSIC_RECIPE_UNSUPPORTED", "dual-native-point needs a single-source CPMM v0 feed", pool.pool);
+      }
+      natives.push({ row: index, pool, observation: pool.creation.observationState!, dual: true });
+      source = { ...base, adapterAccounts: [...full.slice(0, 5), ...mimirExecutableGenerationPins(cluster).cpmm.slice(0, 2) as Address[]] };
     } else if (recipe === "native-bounded") {
       if (!mimirClassicNativeAdmitted(base.adapterType)) betaError("CLASSIC_RECIPE_UNSUPPORTED", "native-bounded is not admitted for this family", pool.pool);
       const tail = await mimirClassicNativeTail(pool);
@@ -2470,8 +2488,11 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
     if (assembly) return assemblyRows(assembly, "component", recipeOf(component.sourceConfig))[0]!;
     const resolved = resolvedBySource.get(component.sourceConfig) ?? betaError("CREATION_CONTEXT_REQUIRED", "existing component closure missing", component.sourceConfig);
     if (resolved.loaded.feedId !== component.feedId) betaError("ACCOUNT_MALFORMED", "component source config feed binding mismatch", component.sourceConfig);
-    return existingRow(resolved.loaded, decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data).sourceIndex, "component",
-      recipeOf(component.sourceConfig));
+    const index = decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data).sourceIndex;
+    const pool = resolved.loaded.pools[index];
+    return existingRow(resolved.loaded, index, "component", recipeOf(component.sourceConfig) ?? (dualCapable && pool?.creation.adapterType === 2 &&
+      pool.creation.adapterVersion === 0 && resolved.loaded.pools.length === 1 && resolved.loaded.plan.minSources === 1 &&
+      resolved.loaded.sourceStates[index]!.source.flags === 0 ? "dual-native-point" : null));
   }));
   const converterRows = !args.solConversionSourceConfig ? [] : await (async () => {
     const assembly = assemblies.find(({ assembly }) => assembly.sourceConfig === args.solConversionSourceConfig)?.assembly;
@@ -2527,8 +2548,8 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
     const nowUnix = mimirAuthenticClockUnix(rows.get(MIMIR_NATIVE_CLOCK_ADDRESS), cohort.slot, "composite native Clock is not authentic");
     for (const n of natives) {
       const readiness = mimirClassicNativeRowReadiness({ row: n.row, pool: n.pool, poolAccount: rows.get(n.pool.pool), observation: n.observation,
-        observationAccount: rows.get(n.observation), nowUnix, cluster });
-      if (!readiness.ready) throw new MimirClassicNativeNotReadyError(readiness);
+        observationAccount: rows.get(n.observation), nowUnix, cluster, ...(n.dual ? { dual: true } : {}) });
+      if (!readiness.ready && !n.dual) throw new MimirClassicNativeNotReadyError(readiness);
     }
     intervalRecipes.forEach((r) => assertMimirClassicIntervalGeneration(r, rows, cluster));
   }

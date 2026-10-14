@@ -1,7 +1,7 @@
 import type { Address } from "@solana/kit";
 import { addressBytes, base64, bytesAddress, bytesEqual, hex, isZeroBytes, sha256, utf8 } from "./bytes.js";
 import { MIMIR_COMPOSITE_EXECUTION, MIMIR_FUSED_COMPOSITE_TAG, mimirFusedRecipeBindingVariant, MIMIR_INIT_FUSED_COMPOSITE_TAG, MIMIR_REMOVED_COMPOSITE_TAGS, decodeMimirFusedRefreshData,
-  mimirAdmittedRecipe, buildMimirFusedCompositeRefreshInstruction, decodeMimirCompositeExecution, deriveMimirCompositeExecutionAddress, mimirFusedCfcDigest,
+  mimirAdmittedRecipe, buildMimirFusedCompositeRefreshInstruction, decodeMimirCompositeExecution, deriveMimirCompositeExecutionAddress, mimirFusedCfcDigest, mimirCompositeDefinitionDigestV2,
   type MimirFusedRefreshRequest, type MimirFusedRecipe } from "./compositeExecution.js";
 import { MIMIR_DELETED_CLASSIC_TAGS, MIMIR_FUSED_CLASSIC_TAG, assertMimirClassicConverterAdmitted, MIMIR_INIT_FUSED_CLASSIC_TAG, decodeMimirFusedClassicData, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress,
   buildMimirFusedClassicInstruction, mimirFusedClassicRequest } from "./classicExecution.js";
@@ -11,11 +11,11 @@ import type { MimirBetaUnsignedTransaction } from "./review.js";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
 import type { MimirBetaInstruction } from "./types.js";
 
-import { deriveMimirBetaCanonicalPdas, deriveMimirBetaPda } from "./abi.js";
+import { deriveMimirBetaCanonicalPdas, deriveMimirBetaFeedPdas, deriveMimirBetaPda } from "./abi.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { decodeMimirCompositeConfig } from "./codecs.js";
 import { decodeMimirBetaAdminContext } from "./context.js";
-import { decodeMimirBetaLiveFeed, decodeMimirBetaLiveSource } from "./liveAbi.js";
+import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlanFields, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { decodeFeedSnapshotHeader, decodeMimirBrowserCompositeSnapshotHeader, MIMIR_NATIVE_CLOCK_ADDRESS,
   mimirExecutableGenerationPins, verifyOrcaExecutableGeneration, verifyDammExecutableGeneration, verifyCpmmExecutableGeneration,
   verifyDlmmExecutableGeneration, type MimirGenerationCluster } from "../internal/nativeMonoRefreshCore.js";
@@ -308,7 +308,7 @@ async function authenticateStandaloneTail(image: Uint8Array, recipe: MimirFusedR
     if (account.owner !== programId || account.executable) mismatch("external tail owner/executable");
   }
   const generationFamily = source.adapterType === 0 && recipe.mode === 3 ? "orca"
-    : source.adapterType === 2 && recipe.mode === 3 ? "cpmm" : source.adapterType === 7 && recipe.mode === 3 ? "damm"
+    : source.adapterType === 2 && (recipe.mode === 3 || recipe.temporalKind === 6) ? "cpmm" : source.adapterType === 7 && recipe.mode === 3 ? "damm"
     : source.adapterType === 3 && recipe.mode === 2 ? "dlmm" : null;
   if (generationFamily) {
     const [program, programData] = mimirExecutableGenerationPins(cluster)[generationFamily];
@@ -377,7 +377,8 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
       if (!live || member && (live.owner !== member.owner || live.executable !== member.executable)) mismatch("stored membership owner/executable");
       const executable = recipe.adapterType === 4 && (recipe.mode === 4 || recipe.mode === 5) ? k === 5 || k === 6
         : recipe.adapterType === 6 && (recipe.mode === 4 || recipe.mode === 5) ? k === 7
-        : recipe.adapterType === 3 && recipe.mode === 2 || [2, 0, 7].includes(recipe.adapterType) && recipe.mode === 3 ? k === recipe.externalWidth - 2 : false;
+        : recipe.adapterType === 3 && recipe.mode === 2 || [2, 0, 7].includes(recipe.adapterType) && recipe.mode === 3 ||
+          recipe.adapterType === 2 && recipe.temporalKind === 6 ? k === recipe.externalWidth - 2 : false;
       if (!member && live!.executable !== executable) mismatch("external executable role");
     }
     if (recipe.externalWidth > recipe.bindingWidth) await authenticateStandaloneTail(row.sourceConfigImage, recipe, vector, read, cluster, index >= producer.n);
@@ -406,7 +407,7 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
     const converterAddress = isZeroBytes(cfc.subarray(197, 229)) ? null : bytesAddress(cfc.subarray(197, 229));
     if (!bytesEqual(state.compositeFeedId, id) || state.cfc !== cfcAddress || config.feedId !== bytesAddress(id) || config.bump !== cfcBump ||
         config.components.length !== producer.n || !!state.converter !== !!converterAddress || state.cfcRevision !== revision || u(33) !== revision ||
-        !bytesEqual(await mimirFusedCfcDigest(cfcAddress, cfc), state.cfcDigest)) mismatch("composite config binding");
+        state.version === 1 && !bytesEqual(await mimirFusedCfcDigest(cfcAddress, cfc), state.cfcDigest)) mismatch("composite config binding");
     const sourceAddress = async (image: Uint8Array, feedId: Uint8Array) => {
       const source = decodeMimirBetaLiveSource(image);
       const [address, sourceBump] = await deriveMimirBetaPda({ programId, seed: "source_config", values: [source.feedId, Uint8Array.of(source.sourceIndex)] });
@@ -424,6 +425,22 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
         return sourceAddress(row.sourceConfigImage, feed.feedId);
       }));
       if (addresses[0] !== converterAddress) mismatch("converter source binding");
+    }
+    if (state.version === 2) {
+      const keys = async (feedImage: Uint8Array, planImage: Uint8Array) => {
+        const feed = decodeMimirBetaLiveFeed(feedImage); const plan = decodeMimirBetaLivePlanFields(planImage);
+        const pdas = await deriveMimirBetaFeedPdas({ programId, feedId: bytesAddress(feed.feedId), planId: plan.planId, planVersion: plan.planVersion });
+        return { feedId: feed.feedId, feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0] };
+      };
+      const components = await Promise.all(state.components.map(async (row) => {
+        const k = await keys(row.feedConfigImage, row.planImage);
+        return { sourceConfig: await sourceAddress(row.sourceConfigImage, k.feedId), feedConfig: k.feedConfig, sourcingPlan: k.sourcingPlan };
+      }));
+      const conv = state.converter ? await keys(state.converter.feedConfigImage, state.converter.planImage) : null;
+      const converter = state.converter && conv ? { feedConfig: conv.feedConfig, sourcingPlan: conv.sourcingPlan,
+        sources: await Promise.all(state.converter.sources.map((row) => sourceAddress(row.sourceConfigImage, conv.feedId))) } : undefined;
+      if (!bytesEqual(await mimirCompositeDefinitionDigestV2({ programId, execution, cfc: cfcAddress, cfcData: cfc, data: account.data, components,
+        ...(converter ? { converter } : {}) }), state.cfcDigest)) mismatch("composite definition digest");
     }
     const [snapshot] = await deriveMimirBetaPda({ programId, seed: "composite_snapshot", values: [id] });
     const current = await read(snapshot); let snapshotRevision = 0n;

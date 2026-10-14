@@ -6,7 +6,8 @@ const base = { adapterType: 2, adapterVersion: 0, externalWidth: 7, minSlotGap: 
 const d = deriveMimirClassicRecipe({ ...base, role: "primary" });
 assert.deepEqual([d.temporalKind, d.mode, d.requiresInstructionsSysvar, d.bindingWidth, d.externalWidth], [6, 2, true, 4, 7]);
 assert.throws(() => deriveMimirClassicRecipe({ ...base, role: "converter" }));
-assert.throws(() => deriveMimirFusedRecipe({ ...base, role: "component", accountsBindingVersion: 1 }));
+assert.equal(deriveMimirFusedRecipe({ ...base, role: "component", accountsBindingVersion: 1 }).temporalKind, 6);
+assert.throws(() => deriveMimirFusedRecipe({ ...base, role: "converter", accountsBindingVersion: 1 }));
 assert.equal(deriveMimirClassicRecipe({ ...base, externalWidth: 5, dual: false, role: "primary" }).temporalKind, 0);
 
 const ev = { declaredWireAge: 150, configuredSourceCount: 1, publishedK: 1, effectiveK: 1, venueCount: 1, correlationDomainCount: 1, quiet: false, sampled: false,

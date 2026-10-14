@@ -620,6 +620,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     simulatedPointOnlyRing?: boolean;
     temporalMode?: "current-point" | "sampled-interval";
     recipes?: readonly (string | null)[];
+    componentRecipes?: readonly (string | null)[];
     nativeAccounts?: readonly Readonly<{ address: Address; owner: Address; data: Uint8Array<ArrayBuffer> }>[];
     variant?: number | "new";
     frozenFeedId?: Address;
@@ -1599,6 +1600,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     creatorCollateralTokenAccount: collateralTokenAccount,
     displayName: resume.displayName ?? common.displayName,
     components: recoveryComponents, solConversionSourceConfig, ...(resume.converterRecipes ? { converterRecipes: resume.converterRecipes } : {}),
+    ...(resume.componentRecipes ? { componentRecipes: resume.componentRecipes as never } : {}),
     policy: { ...compositePolicy, maxComponentSnapshotAgeSlots: resume.maxComponentSnapshotAgeSlots ?? compositePolicy.maxComponentSnapshotAgeSlots, ...resume.qualityCaps },
     receipts: resume.receipts, observations: resume.observations,
     preserveDraftPoolEvidence: resume.preserveDraftPoolEvidence,
@@ -2374,9 +2376,25 @@ const existingCpmmFeedId = await deriveMimirBetaClassicFeedId(cpmmPool.baseMint,
 const [existingCpmmSourceConfig] = await deriveMimirBetaPda({ programId: addr(10), seed: "source_config",
   values: [addressBytes(existingCpmmFeedId), Uint8Array.of(0)] });
 const existingCpmmWire = { value: null as string | null };
-await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2,
+await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, componentRecipes: ["spot", "spot"],
   existingSentinelPools: [cpmmPool], existingAtomicStale: true, slot: 1000n, simulationWire: existingCpmmWire,
 }), /captured activation simulation/);
+// Omitted recipe on a single-source CPMM v0 component (localnet admits CEF V2): DUAL row; a cold Observation is not refused.
+const coldCpmmObservation = new Uint8Array(4_075); coldCpmmObservation.set([122, 174, 197, 53, 129, 9, 165, 132]); coldCpmmObservation.set(addressBytes(cpmmPoolAddress), 11);
+const existingDualWire = { value: null as string | null };
+await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2,
+  existingSentinelPools: [cpmmPool], existingAtomicStale: true, slot: 1000n, simulationWire: existingDualWire,
+  nativeAccounts: [{ address: cpmmObservation, owner: cpmmProgram, data: coldCpmmObservation }] }), /captured activation simulation/);
+{
+  const decoded = decodeMimirInstructions(existingDualWire.value!);
+  const seal = decoded.find(({ data }) => data[0] === 88 && data[1] === 2)!;
+  assert.deepEqual(Array.from({ length: seal.data[34]! }, (_, r) => `${seal.data[36 + 16 * r + 3]}.${seal.data[36 + 16 * r + 2]}`).filter((k) => k === "6.7"), ["6.7"],
+    "the CPMM component row is sealed DUAL_NATIVE_POINT_V1 (temporal kind 6, E7)");
+  const at = seal.accounts.indexOf(existingCpmmSourceConfig);
+  assert.deepEqual(seal.accounts.slice(at + 3, at + 7), cpmmPool.creation.staticAccounts.map(({ address }) => address), "static SEAL keeps the K4 prefix");
+  const publish = decoded.at(-1)!;
+  assert.ok(publish.accounts.includes(cpmmObservation) && publish.accounts.at(-1) === "Sysvar1nstructions1111111111111111111111111", "tag 87 carries E7 and the Instructions sysvar");
+}
 // Fresh Composite over an existing CPMM component: no readiness tag 77; tag 88 seals the 4-role spot projection and tag 87 publishes.
 const fusedTags = (wire: string) => decodeMimirInstructions(wire).map(({ data }) => data[0] === 88 ? `88.${data[1]}` : String(data[0]));
 for (const wire of [existingCpmmWire]) {
@@ -2391,7 +2409,7 @@ for (const wire of [existingCpmmWire]) {
   assert.ok(!publish.accounts.includes(cpmmObservation), "the fused CPMM component is spot-only");
 }
 const existingAuthenticatedCpmmWire = { value: null as string | null };
-await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2,
+await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, componentRecipes: ["spot", "spot"],
   existingSentinelPools: [cpmmPool], existingAtomicStale: true, existingAuthenticated: true, slot: 1000n,
   simulationWire: existingAuthenticatedCpmmWire,
 }), /captured activation simulation/);

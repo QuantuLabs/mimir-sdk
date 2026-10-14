@@ -4,10 +4,10 @@ import { addressBytes, bytesAddress, bytesEqual, concatBytes, isZeroBytes, sha25
 import { mimirSampledSourceAdapters } from "../internal/sampledTemporalCore.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { betaError } from "./errors.js";
-import { assertMimirClassicConverterAdmitted } from "./classicExecution.js";
+import { assertMimirClassicConverterAdmitted, decodeEvidence, encodeEvidence, type MimirClassicEvidenceV1 } from "./classicExecution.js";
 import type { MimirBetaInstruction } from "./types.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlanFields, decodeMimirBetaLiveSource } from "./liveAbi.js";
-import { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeFeedTwapStateHeader, decodeMimirBrowserCpmmQuietTemporalModuleV2, decodeMimirBrowserDammReserveTemporalModuleV3,
+import { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeMimirBrowserCompositeSnapshotHeader, decodeFeedTwapStateHeader, decodeMimirBrowserCpmmQuietTemporalModuleV2, decodeMimirBrowserDammReserveTemporalModuleV3,
   decodeMimirBrowserSourceRingV1, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
 import { decodeMimirCurrentPointModule } from "../internal/currentPointCore.js";
 import { decodeMimirSampledTemporalModule, initialMimirSampledReadiness, mimirSampledClosureFromRing, projectMimirSampledReadiness,
@@ -22,7 +22,7 @@ export const MIMIR_COMPOSITE_EXECUTION = Object.freeze({
   seed: "composite_execution", magic: "MIMIRCEF", version: 1, headerLength: 128, componentRowLength: 1_621,
   converterFixedLength: 1_829, converterSourceRowLength: 944, membershipRecordHeaderLength: 4, physicalIdentityLength: 65,
   maxBindingWidth: 8, reallocGrowth: 10_240, descriptorLength: 16, sealWitnessLength: 285,
-  cfcLength: 661, cspLength: 720, classicSnapshotLength: 512,
+  cfcLength: 661, cspLength: 720, classicSnapshotLength: 512, proofMagic: "MIMIRCDP", proofVersion: 2, proofHeaderLength: 64, proofRowLength: 84, proofConverterLength: 56,
 } as const);
 const L = MIMIR_COMPOSITE_EXECUTION;
 const ROW = { descriptor: 0, sourceConfig: 16, feedConfig: 400, plan: 757, ring: 1_077 } as const;
@@ -35,7 +35,7 @@ const U64_MAX = (1n << 64n) - 1n;
 
 /** Temporal kind -> canonical module length (§4.3). */
 export const MIMIR_FUSED_TEMPORAL_MODULE_LENGTH = Object.freeze({ 0: 0, 1: 192, 2: 256, 3: 320, 4: 1_280, 5: 1_280, 6: 0 } as const);
-/** Temporal kind 6: `DUAL_NATIVE_POINT_V1` profile marker on a CPMM-v0 classic primary row (native first, current point fallback; no module). */
+/** Temporal kind 6: `DUAL_NATIVE_POINT_V1` profile marker on a CPMM-v0 classic primary or composite component row (native first, current point fallback; no module). */
 export const MIMIR_TEMPORAL_CPMM_DUAL_V1 = 6;
 export type MimirFusedTemporalKind = keyof typeof MIMIR_FUSED_TEMPORAL_MODULE_LENGTH;
 /** 0 routeable spot, 1 visible spot, 2 native bounded, 3 quiet/interval, 4 sampled interval, 5 current point, 6 CPMM component spot projection. */
@@ -72,11 +72,11 @@ export interface MimirAdmittedRecipe {
   readonly mode: MimirFusedRecipeMode; readonly temporalKind: MimirFusedTemporalKind; readonly externalWidth: number;
   readonly requiresInstructionsSysvar: boolean; readonly bindingVariant: 0 | 1; readonly bindingWidth: number; readonly tag77Roles: number;
 }
-type Conv = "any" | "only" | "never" | "point" | "classic";
+type Conv = "any" | "only" | "never" | "point";
 // [adapterType, versions, mode, E, temporal kinds, converter rule, binding variant, legacy K, static K, source-shape roles] = frozen admitted_recipe arms.
 const RECIPES: readonly (readonly [number, readonly number[], MimirFusedRecipeMode, number, readonly MimirFusedTemporalKind[], Conv, 0 | 1, number, number, number])[] = [
   [2, [0], 6, 4, [0], "never", 0, 4, 4, 4], [2, [0], 0, 4, [0], "only", 0, 4, 4, 4], [2, [0], 2, 5, [0], "only", 0, 4, 4, 5],
-  [2, [0], 3, 7, [1], "only", 0, 4, 4, 5], [2, [0], 2, 7, [6], "classic", 0, 4, 4, 7],
+  [2, [0], 3, 7, [1], "only", 0, 4, 4, 5], [2, [0], 2, 7, [6], "point", 0, 4, 4, 5],
   [1, [0], 0, 7, [0], "any", 1, 7, 4, 7], [1, [0], 2, 8, [0], "any", 1, 7, 4, 8], [1, [1], 0, 8, [0], "any", 1, 8, 5, 8], [1, [1], 2, 9, [0], "any", 1, 8, 5, 9],
   [0, [0], 0, 7, [0], "any", 1, 7, 4, 7], [0, [0], 3, 9, [0], "any", 1, 7, 4, 7],
   [3, [0], 1, 4, [0], "any", 0, 4, 3, 4], [3, [0], 0, 6, [0], "any", 1, 6, 3, 6], [3, [0], 2, 7, [0], "any", 0, 4, 3, 7], [3, [0], 2, 9, [0], "any", 1, 6, 3, 9],
@@ -87,7 +87,7 @@ const RECIPES: readonly (readonly [number, readonly number[], MimirFusedRecipeMo
 ];
 
 const convOk = (conv: Conv, converterRow: boolean, pointOk = !converterRow) =>
-  conv === "any" || (conv === "classic" ? converterRow && pointOk : conv === "point" ? pointOk : (conv === "only") === converterRow);
+  conv === "any" || (conv === "point" ? pointOk : (conv === "only") === converterRow);
 
 /** Binding variant of a sealed descriptor's frozen recipe arm (role does not change the variant). */
 export function mimirFusedRecipeBindingVariant(d: Pick<MimirFusedRecipe, "adapterType" | "adapterVersion" | "mode" | "externalWidth" | "temporalKind">): 0 | 1 {
@@ -126,7 +126,7 @@ export function mimirExpectedDescriptor(recipe: MimirAdmittedRecipe, source: Rea
 export function deriveMimirFusedRecipe(args: Readonly<{
   role: "component" | "converter"; adapterType: number; adapterVersion: number; externalWidth: number;
   temporalModuleVersion?: number; currentPoint?: boolean; minSlotGap: number; accountsBindingVersion: number; pointOk?: boolean;
-  /** CPMM-v0 `DUAL_NATIVE_POINT_V1` (classic primary only). */ dual?: boolean;
+  /** CPMM-v0 `DUAL_NATIVE_POINT_V1` (classic primary or composite component; never a converter). */ dual?: boolean;
 }>): MimirFusedRecipe {
   const { adapterType: t, temporalModuleVersion: tm } = args;
   const kind = args.dual ? (t === 2 && tm === undefined ? 6 : -1) : tm === undefined ? 0 : tm === 2 && t === 2 ? 1 : t === 7 && (tm === 1 || tm === 3) ? (tm === 1 ? 2 : 3)
@@ -151,6 +151,10 @@ export interface MimirCompositeExecutionLayout {
   readonly descriptors: readonly MimirFusedDescriptor[];
   readonly exactLength: number;
   readonly growCount: number;
+  /** 2 iff a component row is `DUAL_NATIVE_POINT_V1` (temporal kind 6): the `MIMIRCDP` proof follows the modules. */
+  readonly version: 1 | 2;
+  readonly proofOffset: number;
+  readonly proofLength: number;
 }
 
 /** Exact §4.1 layout from components-then-converter-sources recipes; assigns packed module offsets. */
@@ -169,8 +173,11 @@ export function mimirCompositeExecutionLayout(components: readonly MimirFusedRec
     const descriptor = { ...r, moduleOffset: moduleLength ? cursor : 0, moduleLength };
     cursor += moduleLength; return descriptor;
   });
+  const version = components.some((r) => r.temporalKind === MIMIR_TEMPORAL_CPMM_DUAL_V1) ? 2 : 1;
+  const proofOffset = cursor; const proofLength = version === 1 ? 0 : L.proofHeaderLength + L.proofRowLength * n + (s ? L.proofConverterLength : 0);
+  cursor += proofLength;
   return { componentCount: n, converterSourceCount: s, rowsEnd, membershipOffsets, modulesOffset, descriptors, exactLength: cursor,
-    growCount: Math.ceil(cursor / L.reallocGrowth) - 1 };
+    growCount: Math.ceil(cursor / L.reallocGrowth) - 1, version, proofOffset, proofLength };
 }
 
 export function encodeMimirFusedDescriptor(d: MimirFusedDescriptor): Uint8Array {
@@ -264,7 +271,7 @@ export function decodeMimirCompositeExecution(data: Uint8Array) {
   const header = { version: v.getUint16(8, true), headerLength: v.getUint16(10, true), exactLength: v.getUint32(12, true),
     compositeFeedId: Uint8Array.from(data.subarray(16, 48)), cfc: bytesAddress(data.subarray(48, 80)), cfcDigest: Uint8Array.from(data.subarray(80, 112)),
     cfcRevision: v.getBigUint64(112, true), componentCount: data[120]!, bump: data[121]!, status: data[122]!, converterSourceCount: data[123]! };
-  if (header.version !== 1 || header.headerLength !== 128 || header.exactLength !== data.length || header.status > 1 ||
+  if ((header.version !== 1 && header.version !== 2) || header.headerLength !== 128 || header.exactLength !== data.length || header.status > 1 ||
       header.componentCount < 1 || header.componentCount > 5 || header.converterSourceCount > 5 || !isZeroBytes(data.subarray(124, 128)) ||
       isZeroBytes(header.compositeFeedId) || (header.status === 1 && (isZeroBytes(header.cfcDigest) || header.cfcRevision === 0n))) {
     return reject("InvalidCompositeExecution: header");
@@ -277,7 +284,7 @@ export function decodeMimirCompositeExecution(data: Uint8Array) {
   if (data.length < rowsEnd) return reject("InvalidCompositeExecution: length");
   const descriptors = rowOffsets.map((o) => decodeMimirFusedDescriptor(data.subarray(o, o + 16)));
   const layout = mimirCompositeExecutionLayout(descriptors.slice(0, n), descriptors.slice(n));
-  if (layout.exactLength !== data.length || layout.descriptors.some((d, i) =>
+  if (layout.exactLength !== data.length || layout.version !== header.version || layout.descriptors.some((d, i) =>
     d.moduleOffset !== descriptors[i]!.moduleOffset || d.moduleLength !== descriptors[i]!.moduleLength)) {
     return reject("InvalidCompositeExecution: layout");
   }
@@ -325,9 +332,168 @@ export function decodeMimirCompositeExecution(data: Uint8Array) {
       return { descriptor: descriptors[n + j]!, sourceConfigImage: data.subarray(o + CONV_SOURCE.sourceConfig, o + CONV_SOURCE.ring),
         ringNewestSlot: ringNewestSlot(o + CONV_SOURCE.ring), membership: membership[n + j]! };
     }) };
-  return { ...header, active: header.status === 1, layout, components, converter };
+  const proof = layout.version === 2 ? decodeMimirCompositeDualProof(data.subarray(layout.proofOffset), descriptors.slice(0, n), s) : null;
+  if (proof && !(header.status === 1)) reject("InvalidCompositeExecution: proof before activation");
+  return { ...header, active: header.status === 1, layout, components, converter, proof };
 }
 export type MimirCompositeExecution = ReturnType<typeof decodeMimirCompositeExecution>;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// CompositeExecutionV2: `CompositeDualPublicationProofV2` (MIMIRCDP) after the body; header 80..112 = definitionDigestV2.
+
+const ROW_PROFILES = ["FIXED_RECIPE", "DUAL_NATIVE_POINT_V1"] as const;
+const ROW_MODES = [undefined, "NATIVE", "CURRENT_POINT", "FIXED_NON_POINT"] as const;
+const ROW_REASONS = ["NATIVE_QUALIFIED", "NATIVE_ENDPOINT_STALE", "INSUFFICIENT_CONNECTED_HISTORY"] as const;
+const ROW_BOUNDS = [undefined, "NATIVE_CERTIFIED", "POINT_DEPTH_UNCERTIFIED", "EXISTING_COMPOSITE_V1"] as const;
+/** Fresh admissible `[profile, mode, reason, bound]` tuples: DUAL rows (kind 6), fixed current point (mode 5), other fixed rows. */
+const DUAL_TUPLES = ["1.1.0.1", "1.2.1.2", "1.2.2.2"]; const FIXED_POINT_TUPLE = "0.2.0.2"; const FIXED_TUPLE = "0.3.0.3";
+
+export interface MimirCompositeRowDecisionV2 {
+  readonly profile: (typeof ROW_PROFILES)[number];
+  readonly effectiveMode: "NATIVE" | "CURRENT_POINT" | "FIXED_NON_POINT";
+  readonly nativeQualificationReason: (typeof ROW_REASONS)[number];
+  readonly appliedBoundKind: "NATIVE_CERTIFIED" | "POINT_DEPTH_UNCERTIFIED" | "EXISTING_COMPOSITE_V1";
+  /** Applied floor in the row's quote atoms: native floor (DUAL native) or F_point (point). */
+  readonly evidence: MimirClassicEvidenceV1;
+}
+export interface MimirCompositeDualProofV2 {
+  readonly converterPresent: boolean; readonly currentPoint: boolean;
+  readonly parentRevision: bigint; readonly parentSlot: bigint; readonly cspCommitment: Uint8Array;
+  readonly rows: readonly MimirCompositeRowDecisionV2[];
+  readonly converter: Readonly<{ feedId: Uint8Array; snapshotRevision: bigint; snapshotSlot: bigint; validUntilSlot: bigint }> | null;
+}
+
+const tupleOf = (r: Pick<MimirCompositeRowDecisionV2, "profile" | "effectiveMode" | "nativeQualificationReason" | "appliedBoundKind">) =>
+  [ROW_PROFILES.indexOf(r.profile), ROW_MODES.indexOf(r.effectiveMode), ROW_REASONS.indexOf(r.nativeQualificationReason), ROW_BOUNDS.indexOf(r.appliedBoundKind)];
+function assertRowTuple(d: MimirFusedDescriptor, r: MimirCompositeRowDecisionV2): void {
+  const key = tupleOf(r).join(".");
+  const ok = d.temporalKind === MIMIR_TEMPORAL_CPMM_DUAL_V1 ? DUAL_TUPLES.includes(key) : key === (d.mode === 5 ? FIXED_POINT_TUPLE : FIXED_TUPLE);
+  const point = r.effectiveMode === "CURRENT_POINT";
+  if (!ok || r.evidence.point !== point || (point && (r.evidence.supportStart !== 0n || r.evidence.supportEnd !== 0n)) ||
+      (r.profile === "DUAL_NATIVE_POINT_V1" && !point && !r.evidence.commonSupport)) {
+    reject("InvalidCompositeExecution: proof row decision");
+  }
+}
+
+/** Strict `MIMIRCDP` decoder over the exact proof region; all-zero = unpublished (`null`). */
+export function decodeMimirCompositeDualProof(p: Uint8Array, components: readonly MimirFusedDescriptor[], converterSourceCount: number): MimirCompositeDualProofV2 | null {
+  const n = components.length; const len = L.proofHeaderLength + L.proofRowLength * n + (converterSourceCount ? L.proofConverterLength : 0);
+  if (p.length !== len) return reject("InvalidCompositeExecution: proof length");
+  if (isZeroBytes(p)) return null;
+  const v = dv(p); const flags = v.getUint32(12, true);
+  if (!bytesEqual(p.subarray(0, 8), utf8(L.proofMagic)) || v.getUint16(8, true) !== L.proofVersion || v.getUint16(10, true) !== len ||
+      flags > 7 || (flags & 1) === 0 || ((flags & 2) !== 0) !== (converterSourceCount > 0)) {
+    return reject("InvalidCompositeExecution: proof header");
+  }
+  const parentRevision = v.getBigUint64(16, true); const parentSlot = v.getBigUint64(24, true); const cspCommitment = Uint8Array.from(p.subarray(32, 64));
+  if (parentRevision === 0n || parentSlot === 0n || isZeroBytes(cspCommitment)) reject("InvalidCompositeExecution: proof publication");
+  const rows = components.map((d, i): MimirCompositeRowDecisionV2 => {
+    const o = L.proofHeaderLength + L.proofRowLength * i;
+    const profile = ROW_PROFILES[p[o + 80]!]; const effectiveMode = ROW_MODES[p[o + 81]!];
+    const nativeQualificationReason = ROW_REASONS[p[o + 82]!]; const appliedBoundKind = ROW_BOUNDS[p[o + 83]!];
+    if (!profile || !effectiveMode || !nativeQualificationReason || !appliedBoundKind) reject("InvalidCompositeExecution: proof row code");
+    const row = { profile: profile!, effectiveMode: effectiveMode!, nativeQualificationReason: nativeQualificationReason!, appliedBoundKind: appliedBoundKind!,
+      evidence: decodeEvidence(p.subarray(o, o + 80)) };
+    assertRowTuple(d, row);
+    return row;
+  });
+  const currentPoint = rows.some((r) => r.effectiveMode === "CURRENT_POINT");
+  if (((flags & 4) !== 0) !== currentPoint) reject("InvalidCompositeExecution: proof CURRENT_POINT flag");
+  let converter: MimirCompositeDualProofV2["converter"] = null;
+  if (converterSourceCount) {
+    const o = L.proofHeaderLength + L.proofRowLength * n;
+    converter = { feedId: Uint8Array.from(p.subarray(o, o + 32)), snapshotRevision: v.getBigUint64(o + 32, true), snapshotSlot: v.getBigUint64(o + 40, true),
+      validUntilSlot: v.getBigUint64(o + 48, true) };
+    if (isZeroBytes(converter.feedId) || converter.snapshotRevision === 0n || converter.snapshotSlot === 0n || converter.validUntilSlot < converter.snapshotSlot) {
+      reject("InvalidCompositeExecution: proof converter");
+    }
+  }
+  return { converterPresent: converterSourceCount > 0, currentPoint, parentRevision, parentSlot, cspCommitment, rows, converter };
+}
+
+export function encodeMimirCompositeDualProof(proof: MimirCompositeDualProofV2, components: readonly MimirFusedDescriptor[], converterSourceCount: number): Uint8Array {
+  const n = components.length;
+  if (proof.rows.length !== n || proof.converterPresent !== (converterSourceCount > 0) || (proof.converter !== null) !== proof.converterPresent ||
+      !u64ok(proof.parentRevision) || !u64ok(proof.parentSlot) || proof.cspCommitment.length !== 32) {
+    return reject("InvalidCompositeExecution: proof");
+  }
+  const out = new Uint8Array(L.proofHeaderLength + L.proofRowLength * n + (converterSourceCount ? L.proofConverterLength : 0)); const v = dv(out);
+  out.set(utf8(L.proofMagic)); v.setUint16(8, L.proofVersion, true); v.setUint16(10, out.length, true);
+  v.setUint32(12, 1 | (proof.converterPresent ? 2 : 0) | (proof.currentPoint ? 4 : 0), true);
+  v.setBigUint64(16, proof.parentRevision, true); v.setBigUint64(24, proof.parentSlot, true); out.set(proof.cspCommitment, 32);
+  proof.rows.forEach((r, i) => { const o = L.proofHeaderLength + L.proofRowLength * i; out.set(encodeEvidence(r.evidence), o); out.set(tupleOf(r), o + 80); });
+  if (proof.converter) {
+    const o = L.proofHeaderLength + L.proofRowLength * n;
+    out.set(proof.converter.feedId, o); v.setBigUint64(o + 32, proof.converter.snapshotRevision, true);
+    v.setBigUint64(o + 40, proof.converter.snapshotSlot, true); v.setBigUint64(o + 48, proof.converter.validUntilSlot, true);
+  }
+  decodeMimirCompositeDualProof(out, components, converterSourceCount);
+  return out;
+}
+
+/** `sha256("MIMIR_DUAL_COMPOSITE_CSP_V2\0" || program || execution || csp || csp_data[720])`: the proof's commitment to the exact parent CSP. */
+export async function mimirCompositeCspCommitmentV2(programId: Address, execution: Address, csp: Address, cspData: Uint8Array): Promise<Uint8Array> {
+  if (cspData.length !== L.cspLength) return reject("InvalidCompositeSnapshot: CSP must be 720 bytes");
+  return sha256(concatBytes(utf8("MIMIR_DUAL_COMPOSITE_CSP_V2"), Uint8Array.of(0), addressBytes(programId), addressBytes(execution), addressBytes(csp), cspData));
+}
+
+/**
+ * `definitionDigestV2` (header 80..112 of a V2 execution): domain, program/execution/CFC and the CFC image, counts/length, then per row (CFC
+ * order) its keys, sealed descriptor, immutable images, membership record and geometry, then the converter feed/plan and source rows.
+ * Rings, modules, converter TWAP/snapshot and the proof are excluded. Keys are the SEAL accounts, supplied by the caller.
+ */
+export async function mimirCompositeDefinitionDigestV2(a: Readonly<{ programId: Address; execution: Address; cfc: Address; cfcData: Uint8Array;
+  data: Uint8Array; components: readonly Readonly<{ sourceConfig: Address; feedConfig: Address; sourcingPlan: Address }>[];
+  converter?: Readonly<{ feedConfig: Address; sourcingPlan: Address; sources: readonly Address[] }> }>): Promise<Uint8Array> {
+  if (a.cfcData.length !== L.cfcLength) return reject("InvalidCompositeFeed: CFC must be 661 bytes");
+  const state = decodeMimirCompositeExecution(a.data); const { layout } = state; const n = state.componentCount; const s = state.converterSourceCount;
+  if (a.components.length !== n || (a.converter?.sources.length ?? 0) !== s) return reject("CompositeExecutionDefinitionMismatch: digest rows");
+  const d = a.data; const b = L.headerLength + L.componentRowLength * n;
+  const membership = (r: number) => d.subarray(layout.membershipOffsets[r]!, layout.membershipOffsets[r]! + L.membershipRecordHeaderLength + L.physicalIdentityLength * layout.descriptors[r]!.bindingWidth);
+  const geometry = (r: number, ringAt: number) => concatBytes(membership(r), le(4, ringAt), le(4, layout.descriptors[r]!.moduleOffset), le(2, layout.descriptors[r]!.moduleLength));
+  const parts: Uint8Array[] = [utf8("MIMIR_FUSED_COMPOSITE_DEFINITION_V2"), Uint8Array.of(0), addressBytes(a.programId), addressBytes(a.execution), addressBytes(a.cfc), a.cfcData,
+    le(4, d.length), Uint8Array.of(n, s)];
+  a.components.forEach((k, i) => {
+    const o = L.headerLength + L.componentRowLength * i;
+    parts.push(addressBytes(k.sourceConfig), addressBytes(k.feedConfig), addressBytes(k.sourcingPlan), d.subarray(o, o + ROW.ring), geometry(i, o + ROW.ring));
+  });
+  if (a.converter) {
+    parts.push(addressBytes(a.converter.feedConfig), d.subarray(b + CONV.feedConfig, b + CONV.plan), addressBytes(a.converter.sourcingPlan), d.subarray(b + CONV.plan, b + CONV.twap));
+    a.converter.sources.forEach((source, j) => {
+      const o = b + L.converterSourceRowLength * j;
+      parts.push(addressBytes(source), d.subarray(o + CONV_SOURCE.descriptor, o + CONV_SOURCE.ring), geometry(n + j, o + CONV_SOURCE.ring));
+    });
+  }
+  return sha256(concatBytes(...parts));
+}
+
+/**
+ * Typed readout of an authenticated V2 execution and its parent CSP: per-row profile/mode/reason/bound/floor and the parent CURRENT_POINT
+ * flag (CSP flags@12). `null` for a V1 execution. Unpublished proof = `UNAVAILABLE` rows. A proof that does not commit to this exact CSP
+ * (revision, slot, flag, hash) is refused, never mixed.
+ */
+export async function mimirCompositeDualPublication(a: Readonly<{ programId: Address; execution: Address; state: MimirCompositeExecution;
+  csp: Readonly<{ address: Address; data: Uint8Array }> | null }>) {
+  const { state } = a;
+  if (state.version !== 2) return null;
+  const descriptors = state.layout.descriptors.slice(0, state.componentCount);
+  const p = state.proof;
+  if (!p) {
+    return Object.freeze({ parentCurrentPoint: null, parentRevision: 0n, parentSlot: 0n, rows: descriptors.map((d) => Object.freeze({
+      profile: d.temporalKind === MIMIR_TEMPORAL_CPMM_DUAL_V1 ? "DUAL_NATIVE_POINT_V1" as const : "FIXED_RECIPE" as const, effectiveMode: "UNAVAILABLE" as const,
+      nativeQualificationReason: null, appliedBoundKind: "NONE" as const, floor: 0n })) });
+  }
+  const header = a.csp ? (() => { try { return decodeMimirBrowserCompositeSnapshotHeader(a.csp!.data); } catch { return null; } })() : null;
+  if (!a.csp || !header || a.csp.data.length !== L.cspLength || !bytesEqual(header.compositeFeedId, state.compositeFeedId) || header.snapshotRevision !== p.parentRevision ||
+      header.snapshotSlot !== p.parentSlot || (header.flags === 1) !== p.currentPoint ||
+      !bytesEqual(await mimirCompositeCspCommitmentV2(a.programId, a.execution, a.csp.address, a.csp.data), p.cspCommitment)) {
+    return reject("CompositeExecutionDefinitionMismatch: proof does not commit to this CSP");
+  }
+  return Object.freeze({ parentCurrentPoint: p.currentPoint, parentRevision: p.parentRevision, parentSlot: p.parentSlot, rows: p.rows.map((r) => Object.freeze({
+    profile: r.profile, effectiveMode: r.effectiveMode, nativeQualificationReason: r.nativeQualificationReason as (typeof ROW_REASONS)[number] | null,
+    appliedBoundKind: r.appliedBoundKind as MimirCompositeRowDecisionV2["appliedBoundKind"] | "NONE", floor: r.evidence.nativeFloor })) });
+}
+export type MimirCompositeDualPublication = NonNullable<Awaited<ReturnType<typeof mimirCompositeDualPublication>>>;
 
 export const meta = (address: Address, isSigner: boolean, isWritable: boolean) => ({ address, isSigner, isWritable });
 export const ro = (address: Address) => meta(address, false, false);
@@ -553,6 +719,8 @@ export interface MimirFusedRowSource {
   readonly accountsBindingVersion?: number;
   /** Generation-pin cluster for the sampled AMM-v4/PumpSwap tail (A1.2: both clusters admit both families). */
   readonly cluster?: "mainnet" | "devnet" | "localnet";
+  /** CPMM-v0 `DUAL_NATIVE_POINT_V1` component: `adapterAccounts` is the full `[B,Q,P,C,O,G,PD]` vector. */
+  readonly dual?: boolean;
 }
 
 /** Fused external vector: the adapter accounts, then for a temporal row the source program and ProgramData (the module is embedded). */
@@ -578,10 +746,10 @@ export interface MimirFusedRow {
 /** One SEAL/tag-87 row from the source's canonical binding: witness body, admitted recipe, and fused external vector. A CPMM component keeps `B,Q,P,C`. */
 export function mimirFusedRow(a: MimirFusedRowSource & Readonly<{ role: "component" | "converter" }>): MimirFusedRow {
   const cpmmComponent = a.role === "component" && a.adapterType === 2;
-  const { externals, temporalModuleVersion } = mimirFusedRowExternals(cpmmComponent ? { adapterType: 2, adapterAccounts: a.adapterAccounts.slice(0, 4) } : a);
+  const { externals, temporalModuleVersion } = mimirFusedRowExternals(cpmmComponent ? { adapterType: 2, adapterAccounts: a.dual ? a.adapterAccounts : a.adapterAccounts.slice(0, 4) } : a);
   const recipe = deriveMimirFusedRecipe({ role: a.role, adapterType: a.adapterType, adapterVersion: a.adapterVersion, externalWidth: externals.length,
     ...(temporalModuleVersion !== undefined ? { temporalModuleVersion } : {}), currentPoint: a.currentPoint, minSlotGap: a.witness.minSlotGap,
-    accountsBindingVersion: a.accountsBindingVersion ?? 1 });
+    accountsBindingVersion: a.accountsBindingVersion ?? 1, ...(a.dual ? { dual: true } : {}) });
   return { recipe, witness: a.witness, externals, sourceConfig: a.sourceConfig, feedConfig: a.feedConfig, sourcingPlan: a.sourcingPlan };
 }
 

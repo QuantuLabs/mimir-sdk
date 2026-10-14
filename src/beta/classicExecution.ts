@@ -217,7 +217,8 @@ export interface MimirClassicPublicationProofV1 {
 }
 
 const U128_MAX = (1n << 128n) - 1n;
-function decodeEvidence(e: Uint8Array): MimirClassicEvidenceV1 {
+/** @internal Shared `EvidenceV1` codec (classic proof and composite `MIMIRCDP` rows). */
+export function decodeEvidence(e: Uint8Array): MimirClassicEvidenceV1 {
   const v = dv(e); const f = e[7]!;
   const ev: MimirClassicEvidenceV1 = { declaredWireAge: v.getUint16(0, true), configuredSourceCount: e[2]!, publishedK: e[3]!, effectiveK: e[4]!,
     venueCount: e[5]!, correlationDomainCount: e[6]!, quiet: (f & 1) !== 0, sampled: (f & 2) !== 0, point: (f & 4) !== 0, commonSupport: (f & 8) !== 0,
@@ -236,7 +237,8 @@ function decodeEvidence(e: Uint8Array): MimirClassicEvidenceV1 {
   if (!ev.sampled && !isZeroBytes(e.subarray(42, 46))) reject("InvalidClassicExecution: sampled fields without sampled bit");
   return ev;
 }
-function encodeEvidence(ev: MimirClassicEvidenceV1): Uint8Array {
+/** @internal */
+export function encodeEvidence(ev: MimirClassicEvidenceV1): Uint8Array {
   const out = new Uint8Array(C.evidenceLength); const v = dv(out);
   if (!isU(ev.declaredWireAge, 0xffff) || !u64ok(ev.minRingNewestSlot) || ev.nativeFloor < 0n || ev.nativeFloor > U128_MAX) reject("InvalidClassicExecution: evidence field");
   v.setUint16(0, ev.declaredWireAge, true);
