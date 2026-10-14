@@ -21,6 +21,7 @@ export {
   MimirBetaExpiryFinalizingError,
   MimirBetaPacketRefusalError,
   MimirBetaCompositeQualityError,
+  MimirBetaConverterIneligibleError,
   explainMimirBetaTokenRefusal,
   mimirBetaSimulationFailure,
   type MimirBetaProgramRejectionCode,
