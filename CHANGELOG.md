@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0-onetx.56
+
+- Standalone Classic creation: an omitted or `null` recipe on a Raydium CPMM pool resolves to `"native-bounded"`; explicit `"spot"` or `"cpmm-quiet-interval-v2"` wins. Not-ready native history throws `CLASSIC_NATIVE_NOT_READY` before funding facts or any instruction.
+- CPMM quiet prime: `prepareMimirBetaClassicQuietPrime` / `client.prepareClassicQuietPrime` (exact sample-only tag 89, refuses a feed without a quiet row before building), `verifyMimirBetaClassicQuietPrime` / `client.verifyClassicQuietPrime` and pure `mimirClassicQuietPrimeOutcome` (`anchored` with `readyAtUnix`/`waitSecs`, `not-anchored`, `conditioned`), `mimirClassicQuietAnchors`.
+- Native readiness: `MimirClassicNativeReadiness.reason`, `mimirClassicNativeRebuild` (`ready` / `history-rebuilding` with DLMM `aboutSecs` / `waiting-for-activity`), `inspectMimirBetaClassicNativeReadiness` / `client.inspectNativeReadiness`.
+
 ## 0.4.0-onetx.55
 
 - Fresh Classic creation (standalone and inline `createClassic`) with an admitted AMM v4/PumpSwap source and omitted `temporalMode` resolves to `"current-point"`, returned as `prepared.temporalMode`; explicit modes win; a resume with receipts must pass its bound mode.
