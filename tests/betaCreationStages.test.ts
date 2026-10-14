@@ -1039,8 +1039,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       [{ signature: `dex:${address}`, slot: 1, err: resume.dexActivity === "failed" ? { InstructionError: [0, { Custom: 1 }] } : null }]),
     getTransaction: (signature: string) => {
       const pool = signature.slice(4) as Address;
-      return pending({ slot: 1, meta: { err: null, logMessages: [`Program ${accounts.get(pool)?.owner} invoke [1]`], loadedAddresses: { writable: [], readonly: [] } },
-        transaction: { message: { accountKeys: [creator, pool, accounts.get(pool)?.owner],
+      return pending({ slot: 1, meta: { err: null, logMessages: [`Program ${accounts.get(pool)?.owner} invoke [1]`, `Program ${accounts.get(pool)?.owner} success`],
+        loadedAddresses: { writable: [], readonly: [] }, innerInstructions: [] },
+        transaction: { message: { accountKeys: [creator, pool, accounts.get(pool)?.owner], instructions: [{ programIdIndex: 2, accounts: [1], data: "" }],
           header: { numRequiredSignatures: 1, numReadonlySignedAccounts: 0, numReadonlyUnsignedAccounts: resume.dexActivity === "readonly" ? 2 : 1 } } } });
     },
     getMultipleAccounts: (addresses: readonly Address[], config: { commitment: string; minContextSlot?: bigint }) => (rpcEvents.push({ method: "getMultipleAccounts", commitment: config.commitment }),

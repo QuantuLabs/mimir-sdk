@@ -899,7 +899,7 @@ export function mimirClassicNativeRowReadiness(a: Readonly<{ row: number; pool: 
 /** Bounded per-pool DEX activity reads (finalized); absent methods mean no activity evidence. */
 export interface MimirBetaDexActivityRpc {
   getSignaturesForAddress?(address: Address, config: Readonly<{ commitment: "finalized"; limit: number }>): Readonly<{ send(): Promise<unknown> }>;
-  getTransaction?(signature: string, config: Readonly<{ commitment: "finalized"; encoding: "json"; maxSupportedTransactionVersion: 0 }>):
+  getTransaction?(signature: string, config: Readonly<{ commitment: "finalized"; encoding: "json"; maxSupportedTransactionVersion: 1 }>):
     Readonly<{ send(): Promise<unknown> }>;
 }
 
@@ -931,34 +931,63 @@ export interface MimirBetaConverterEligibility {
 const DEX_ACTIVITY_SIGNATURES = 25;
 const DEX_ACTIVITY_VERIFICATIONS = 3;
 
-function verifiedDexActivitySlot(response: unknown, pool: MimirBetaEligiblePool): bigint | null {
-  const t = response as { slot?: unknown; meta?: { err?: unknown; logMessages?: unknown; loadedAddresses?: { writable?: unknown } };
-    transaction?: { message?: { accountKeys?: unknown; header?: Record<string, unknown> } } } | null;
-  const slot = typeof t?.slot === "bigint" ? t.slot : typeof t?.slot === "number" && Number.isSafeInteger(t.slot) ? BigInt(t.slot) : null;
-  if (!t?.meta || t.meta.err !== null || slot === null || !Array.isArray(t.meta.logMessages) ||
-      !t.meta.logMessages.some((log) => typeof log === "string" && log.startsWith(`Program ${pool.programId} invoke [`))) return null;
-  const keys = t.transaction?.message?.accountKeys; const header = t.transaction?.message?.header;
-  if (!Array.isArray(keys) || !header) return null;
+type DexActivityEvidence = Readonly<{ slot: bigint | null }> | null;
+
+function dexActivityEvidence(response: unknown, pool: MimirBetaEligiblePool): DexActivityEvidence {
+  type Ix = { programIdIndex?: unknown; accounts?: unknown };
+  const t = response as { slot?: unknown; meta?: { err?: unknown; logMessages?: unknown; innerInstructions?: unknown;
+    loadedAddresses?: { writable?: unknown; readonly?: unknown } };
+    transaction?: { message?: { accountKeys?: unknown; header?: Record<string, unknown>; instructions?: unknown } } } | null;
+  const message = t?.transaction?.message; const keys = message?.accountKeys; const header = message?.header;
+  const loadedWritable = t?.meta?.loadedAddresses?.writable ?? [], loadedReadonly = t?.meta?.loadedAddresses?.readonly ?? [];
+  if (!t?.meta || !Array.isArray(keys) || !header || !Array.isArray(message?.instructions) || !Array.isArray(t.meta.innerInstructions) ||
+      !Array.isArray(loadedWritable) || !Array.isArray(loadedReadonly)) return null;
+  const all = [...keys, ...loadedWritable, ...loadedReadonly];
+  const index = all.indexOf(pool.pool);
   const signed = Number(header.numRequiredSignatures), readonlySigned = Number(header.numReadonlySignedAccounts),
     readonlyUnsigned = Number(header.numReadonlyUnsignedAccounts);
-  const index = keys.indexOf(pool.pool);
-  const writable = index >= 0 ? index < signed - readonlySigned || index >= signed && index < keys.length - readonlyUnsigned
-    : Array.isArray(t.meta.loadedAddresses?.writable) && t.meta.loadedAddresses.writable.includes(pool.pool);
-  return writable ? slot : null;
+  const writable = index >= 0 && (index < keys.length ? index < signed - readonlySigned || index >= signed && index < keys.length - readonlyUnsigned
+    : index < keys.length + loadedWritable.length);
+  const inner = new Map<number, Ix[]>();
+  for (const entry of t.meta.innerInstructions as { index?: unknown; instructions?: unknown }[]) {
+    if (typeof entry?.index !== "number" || !Array.isArray(entry.instructions)) return null;
+    inner.set(entry.index, entry.instructions as Ix[]);
+  }
+  const invocations = (message.instructions as Ix[]).flatMap((ix, i) => [ix, ...(inner.get(i) ?? [])]);
+  const touches = invocations.map((ix) => all[Number(ix?.programIdIndex)] === pool.programId && Array.isArray(ix.accounts) && ix.accounts.includes(index));
+  if (index < 0 || !touches.includes(true)) return null;
+  const slot = typeof t.slot === "bigint" ? t.slot : typeof t.slot === "number" && Number.isSafeInteger(t.slot) ? BigInt(t.slot) : null;
+  if (t.meta.err !== null || slot === null || !writable || !Array.isArray(t.meta.logMessages)) return { slot: null };
+  const stack: number[] = []; const succeeded: boolean[] = []; let next = 0;
+  for (const log of t.meta.logMessages) {
+    const m = typeof log === "string" ? /^Program ([1-9A-HJ-NP-Za-km-z]{32,44}) (invoke \[\d+\]$|success$|failed)/.exec(log) : null;
+    if (!m) continue;
+    if (m[2]!.startsWith("invoke")) {
+      if (next >= invocations.length || all[Number(invocations[next]!.programIdIndex)] !== m[1]) return { slot: null };
+      stack.push(next++);
+    } else {
+      const open = stack.pop();
+      if (open === undefined || all[Number(invocations[open]!.programIdIndex)] !== m[1]) return { slot: null };
+      succeeded[open] = m[2] === "success";
+    }
+  }
+  if (next !== invocations.length || stack.length) return { slot: null };
+  return { slot: touches.some((hit, i) => hit && succeeded[i] === true) ? slot : null };
 }
 
 async function provenDexActivitySlot(rpc: MimirBetaDexActivityRpc, pool: MimirBetaEligiblePool): Promise<bigint | null> {
   if (!rpc.getSignaturesForAddress || !rpc.getTransaction) return null;
   const list = await rpc.getSignaturesForAddress(pool.pool, { commitment: "finalized", limit: DEX_ACTIVITY_SIGNATURES }).send().catch(() => null);
   if (!Array.isArray(list)) return null;
-  let verified = 0;
-  for (const entry of list as { signature?: unknown; err?: unknown }[]) {
+  let candidates = 0;
+  for (const entry of list.slice(0, DEX_ACTIVITY_SIGNATURES) as { signature?: unknown; err?: unknown }[]) {
     if (!entry || entry.err !== null || typeof entry.signature !== "string") continue;
-    if (verified++ >= DEX_ACTIVITY_VERIFICATIONS) break;
-    const response = await rpc.getTransaction(entry.signature, { commitment: "finalized", encoding: "json", maxSupportedTransactionVersion: 0 })
+    const response = await rpc.getTransaction(entry.signature, { commitment: "finalized", encoding: "json", maxSupportedTransactionVersion: 1 })
       .send().catch(() => null);
-    const slot = verifiedDexActivitySlot(response, pool);
-    if (slot !== null) return slot;
+    const evidence = dexActivityEvidence(response, pool);
+    if (evidence === null) continue;
+    if (evidence.slot !== null) return evidence.slot;
+    if (++candidates >= DEX_ACTIVITY_VERIFICATIONS) break;
   }
   return null;
 }
