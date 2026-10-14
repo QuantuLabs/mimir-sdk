@@ -263,7 +263,8 @@ console.log("beta preparation drift tests passed");
   const unpinnable = cohort(() => ++head);
   const atomic = await unpinnable.read;
   assert.equal(atomic.slot, head);
-  assert.deepEqual(unpinnable.calls.slice(5), [[false, head - 1n]]);
+  assert.deepEqual(unpinnable.calls.slice(2), [[false, head - 1n]]);
+  assert.equal(unpinnable.calls.length, 3);
   const staleClock = cohort(() => 11n, 1n);
   await assert.rejects(staleClock.read, (error) => (error as { code?: string }).code === "RPC_CONTEXT_MISMATCH");
   assert.equal(staleClock.calls.length, 6);
@@ -276,14 +277,16 @@ console.log("beta preparation drift tests passed");
   const cohort = (addresses: readonly Address[], atomicSlot: (floor: bigint) => bigint, atomicClockLag = 0n, programDataBytes = 10_485_760,
     poolBytes = (_atomic: boolean) => 8) => {
     const calls: { addresses: readonly Address[]; slice: number | undefined; floor: bigint | undefined; bytes: number }[] = [];
+    let partitionReads = 0;
     const rpc = { getMultipleAccounts: (chunk: readonly Address[], config: Record<string, unknown>) => ({ send: async () => {
       const slice = (config.dataSlice as { offset: number; length: number } | undefined)?.length, floor = config.minContextSlot as bigint | undefined;
       if (chunk.length > 100) throw new Error("chunk limit");
-      const slot = calls.length < leapfrog.length ? leapfrog[calls.length]! : atomicSlot(floor!);
+      const union = chunk.length === addresses.length;
+      const slot = union ? atomicSlot(floor!) : partitionReads < leapfrog.length ? leapfrog[partitionReads++]! : (partitionReads++, floor! + 1n);
       const value = chunk.map((entry) => {
-        const size = entry === programData ? programDataBytes : entry === clock ? 40 : poolBytes(calls.length >= leapfrog.length);
+        const size = entry === programData ? programDataBytes : entry === clock ? 40 : poolBytes(union);
         const data = new Uint8Array(Math.min(size, slice ?? size));
-        if (entry === clock) new DataView(data.buffer).setBigUint64(0, calls.length < leapfrog.length ? slot : slot - atomicClockLag, true);
+        if (entry === clock) new DataView(data.buffer).setBigUint64(0, union ? slot - atomicClockLag : slot, true);
         return { owner: entry === clock ? sysvar : "BPFLoaderUpgradeab1e11111111111111111111111", executable: false, lamports: 1n, data: [base64(data), "base64"] };
       });
       const response = { context: { slot }, value };
@@ -297,17 +300,17 @@ console.log("beta preparation drift tests passed");
   const started = performance.now();
   const read = await converge.read();
   const ms = performance.now() - started;
-  assert.equal(read.slot, 456299449n);
+  assert.equal(read.slot, 456299446n);
   assert.deepEqual(read.addresses, requested);
   assert.deepEqual(read.value.map((entry) => [entry!.address, entry!.data.length]), [[pool, 8], [programData, 45], [clock, 40]]);
-  assert.equal(converge.calls.length, 6);
-  const fallback = converge.calls[5]!;
-  assert.deepEqual([fallback.addresses, fallback.slice, fallback.floor], [requested, 45, 456299448n]);
+  assert.equal(converge.calls.length, 3);
+  const fallback = converge.calls[2]!;
+  assert.deepEqual([fallback.addresses, fallback.slice, fallback.floor], [requested, 45, 456299445n]);
   assert.ok(fallback.bytes < 1_000, `bounded fallback response ${fallback.bytes} bytes`);
   console.log(`bounded prefix fallback: ${fallback.bytes} response bytes at L=${fallback.slice}, ${ms.toFixed(1)} ms total`);
   const grown = cohort(requested, (floor) => floor + 1n, 0n, 10_485_760, () => 300);
   assert.equal((await grown.read()).value[0]!.data.length, 300);
-  assert.equal(grown.calls[5]!.slice, 301);
+  assert.equal(grown.calls[2]!.slice, 301);
   const truncated = cohort(requested, (floor) => floor + 1n, 0n, 10_485_760, (atomic) => atomic ? 301 : 300);
   await assert.rejects(truncated.read(), (error) => error instanceof MimirBetaError && error.message === "RPC_CONTEXT_MISMATCH:cohort account may be truncated" &&
     error.address === pool && !isMimirBetaCohortNotConverged(error));
@@ -317,7 +320,7 @@ console.log("beta preparation drift tests passed");
   for (const [atomicSlot, lag] of [[(floor: bigint) => floor - 1n, 0n], [(floor: bigint) => floor, 1n]] as const) {
     const refused = cohort(requested, atomicSlot, lag, 64);
     await assert.rejects(refused.read(), (error) => error instanceof MimirBetaError && error.code === "RPC_CONTEXT_MISMATCH");
-    assert.equal(refused.calls.length, 6);
+    assert.equal(refused.calls.length, 3);
   }
   const wide = cohort([...Array.from({ length: 100 }, (_, index) => fixtureAddress(index + 100)), programData, clock], (floor) => floor + 1n, 0n, 64);
   await assert.rejects(wide.read(), (error) => error instanceof MimirBetaError && /did not converge/.test(error.message));

@@ -29,7 +29,8 @@ export async function readCoherentChunks<K, V>(keys: readonly K[], minContextSlo
 }
 
 export async function readCoherentPartitions<K, V>(partitions: readonly (readonly K[])[], minContextSlot: bigint | undefined,
-  read: (chunk: K[], minContextSlot: bigint | undefined, partition: number) => Promise<{ slot: bigint; value: unknown; coherent?: boolean }>): Promise<{ slot: bigint; value: V[][] }> {
+  read: (chunk: K[], minContextSlot: bigint | undefined, partition: number) => Promise<{ slot: bigint; value: unknown; coherent?: boolean }>,
+  handOffOnSlotDisagreement?: () => boolean): Promise<{ slot: bigint; value: V[][] }> {
   const active = partitions.map((keys, index) => ({ keys, index })).filter(({ keys }) => keys.length > 0);
   const plan = (active.length ? active : partitions.slice(0, 1).map((keys) => ({ keys, index: 0 })))
     .flatMap(({ keys, index }) => chunkAddresses(keys).map((chunk) => ({ chunk, index })));
@@ -53,6 +54,7 @@ export async function readCoherentPartitions<K, V>(partitions: readonly (readonl
       responses.forEach((response, index) => value[plan[index]!.index]!.push(...(response.value as V[])));
       return { slot: max, value };
     }
+    if (handOffOnSlotDisagreement && responses.some((response) => response.slot !== max) && handOffOnSlotDisagreement()) break;
     floor = max;
   }
   betaError("RPC_CONTEXT_MISMATCH", COHORT_NOT_CONVERGED);

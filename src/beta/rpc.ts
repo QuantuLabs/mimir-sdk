@@ -353,7 +353,7 @@ export async function readMimirBetaAccountCohort(rpc: MimirBetaFinalizedRpc, add
         if (bytes && bytes.length > fullLength) fullLength = bytes.length;
       }
       return response;
-    });
+    }, headers.length && addresses.length <= MAX_MULTIPLE_ACCOUNTS ? () => Math.max(45, fullLength + 1) <= MAX_COHORT_PREFIX_BYTES : undefined);
   } catch (error) {
     if (!headers.length || addresses.length > MAX_MULTIPLE_ACCOUNTS || !isMimirBetaCohortNotConverged(error)) throw error;
     const length = Math.max(45, fullLength + 1);

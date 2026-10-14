@@ -222,8 +222,9 @@ export async function buildMimirExistingFeedFusedRows(args: Readonly<{ connectio
   const dependencies = { deployment: { cluster: profile.cluster === "mainnet" ? "mainnet-beta" : profile.cluster, mimirProgramId: programId },
     rpc: createConnectionPlanningRpc(connection), discovery: exactExistingPoolDiscovery(discovered) } as MimirBetaLiveDependencies;
   const pools = discovered.map((entry) => entry.pool);
+  const captured = pools.length === 1 && pools[0]!.observedSlot >= BigInt(cohort.context.slot) ? pools[0]!.observedSlot : undefined;
   const loaded = await loadMimirBetaExistingLiveFeed(dependencies, pools, undefined, false, commitment, "mixed-bounded-v1",
-    args.descriptors?.some(nativeTailed) ?? false, address(new PublicKey(feedId).toBase58()));
+    args.descriptors?.some(nativeTailed) ?? false, address(new PublicKey(feedId).toBase58()), false, [], captured);
   const indices = args.sourceIndex === undefined ? sources.map((_, i) => i) : [args.sourceIndex];
   if (args.descriptors && args.descriptors.length !== indices.length) throw new Error("ExecutionDefinitionMismatch: row count");
   return Promise.all(indices.map(async (i, row) => {
