@@ -14,6 +14,7 @@ import { deriveMimirBetaPda } from "./beta/abi.js";
 import { deriveMimirFusedRecipe, type MimirFusedDescriptor, type MimirFusedRow } from "./beta/compositeExecution.js";
 import { deriveMimirClassicRecipe } from "./beta/classicExecution.js";
 import type { SourceConfigHeader } from "./types.js";
+import { MimirBetaError } from "./beta/errors.js";
 
 /**
  * Family observer for existing feeds: exact pool rediscovery and the fused external vector per source (adapter roles, plus the
@@ -225,6 +226,9 @@ export async function buildMimirExistingFeedFusedRows(args: Readonly<{ connectio
   const captured = pools.length === 1 && pools[0]!.observedSlot >= BigInt(cohort.context.slot) ? pools[0]!.observedSlot : undefined;
   const loaded = await loadMimirBetaExistingLiveFeed(dependencies, pools, undefined, false, commitment, "mixed-bounded-v1",
     args.descriptors?.some(nativeTailed) ?? false, address(new PublicKey(feedId).toBase58()), false, [], captured);
+  if (args.role !== "primary" && loaded.belowFloorSources.length) {
+    throw new MimirBetaError("SOURCE_BELOW_FLOOR_UNPUBLISHABLE", `${args.role} source ${loaded.belowFloorSources[0]} is below its configured floor`);
+  }
   const indices = args.sourceIndex === undefined ? sources.map((_, i) => i) : [args.sourceIndex];
   if (args.descriptors && args.descriptors.length !== indices.length) throw new Error("ExecutionDefinitionMismatch: row count");
   return Promise.all(indices.map(async (i, row) => {

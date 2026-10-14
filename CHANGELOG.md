@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.62
+
+- Below-floor classic publication: a source whose live depth fell under its sealed floor no longer refuses the plan with `PLAN_STALE`; it is reported in `belowFloorSources` and the normal refresh is built. A classic `publish` now accepts a simulated post-state that is Fresh or a valid Degraded snapshot (`validateDegradedSnapshot`, revision advanced) and returns it as `MimirBetaPreparedClassicRefresh.publication` (`{status:"fresh"}` or `{status:"degraded", conditionFlags, priceState, conditionedSources, belowFloorSources}`).
+- New `MimirBetaError` code `SOURCE_BELOW_FLOOR_UNPUBLISHABLE`: a below-floor classic converter, composite component or composite converter source is refused before signing (the program rejects a stamped composite/converter ring with `InvalidSourceRing`).
+
 ## 0.4.0-onetx.61
 
 - One-character allowance transfer: `buildMimirTransferOneCharAllowanceInstruction` (tag 92, `TransferOneCharAllowanceV1`) moves `amount` credits from the signing holder to a recipient wallet, CAS on the holder revision. The recipient allowance PDA is created at its canonical bump on first transfer, rent paid by the holder. Refuses amount 0, revision 0, values above u64 and self-transfer.

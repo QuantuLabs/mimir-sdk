@@ -456,12 +456,12 @@ for (const [family, variant] of [...(["orca-whirlpool", "raydium-clmm", "raydium
   for (const capacity of ["minLiquidityNative", "minDepthTo50BpsNative"] as const) {
     freshPool = { ...aboveFloorPool, [capacity]: pool[capacity] - 1n };
     const beforeBlockhash = blockhashCalls; const beforeSimulation = simulationCalls;
-    try { await assert.rejects(prepare, code("PLAN_STALE")); }
+    try { assert.equal((await prepare()).mode, sampledFamilyMode); }
     finally { freshPool = aboveFloorPool; }
-    assert.equal(blockhashCalls, beforeBlockhash); assert.equal(simulationCalls, beforeSimulation);
+    assert.equal(blockhashCalls, beforeBlockhash + 1); assert.equal(simulationCalls, beforeSimulation + 1);
   }
   for (const [creationDepth, legacy] of [[pool.minDepthTo50BpsNative * 2n, false], [pool.minDepthTo50BpsNative * 10n / 9n + 1n, true]] as const) {
-    for (const [pct, ok] of [[89n, !legacy], [55n, !legacy], [49n, false]] as const) {
+    for (const [pct, ok] of [[89n, true], [55n, true], [49n, true]] as const) {
       freshPool = { ...aboveFloorPool, minDepthTo50BpsNative: creationDepth * pct / 100n };
       const beforeBlockhash = blockhashCalls;
       try {

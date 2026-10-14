@@ -14,7 +14,7 @@ import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.j
 import { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan, mimirBetaAllCaptureScanDescriptors } from "./capture.js";
 import { decodeMimirBetaRegistryContext } from "./context.js";
 import { mimirBetaEligiblePoolConditions, type MimirBetaEligiblePool, type MimirBetaPoolDiscovery } from "./discovery.js";
-import { MIMIR_COND } from "../liveness.js";
+import { MIMIR_COND, validateDegradedSnapshot } from "../liveness.js";
 import { betaError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaStalePreparationError } from "./errors.js";
 import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress,
   MIMIR_CLASSIC_ADMITTED_CONVERTER_RECIPES, mimirClassicExecutionLayout, mimirClassicRefreshMode, mimirClassicRow, mimirFusedClassicRequest, type MimirClassicExecution,
@@ -77,7 +77,15 @@ export interface MimirBetaPreparedClassicRefresh {
   readonly evidenceHash: string;
   readonly transaction: MimirBetaUnsignedTransaction;
   readonly simulation: MimirBetaSimulationFacts;
+  /** `publish` only: the snapshot the simulated refresh writes; null for `sample`. */
+  readonly publication: MimirBetaClassicPublicationOutcome | null;
 }
+
+/** Post-state of a simulated classic publish: Fresh, or Degraded with the program's condition word (e.g. `DEPTH_BELOW_FLOOR`). */
+export type MimirBetaClassicPublicationOutcome =
+  | Readonly<{ status: "fresh" }>
+  | Readonly<{ status: "degraded"; conditionFlags: number; priceState: "with-price" | "no-price"; conditionedSources: number;
+      belowFloorSources: readonly number[] }>;
 
 export interface MimirBetaLiveDependencies {
   readonly deployment: MimirBetaFacadeDeployment;
@@ -324,6 +332,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
   const nativeSourceSet = await nativeSourceMode;
   let pools = revalidated.freshPools;
   const capturedConditions = pools.map(mimirBetaEligiblePoolConditions);
+  const belowFloor = new Set<number>();
   if (pools.length !== inputPools.length) betaError("PLAN_STALE", "revalidated pool count changed");
   const first = pools[0]!;
   const feedId = explicitFeedId ?? await deriveMimirBetaClassicFeedId(first.baseMint, first.quoteMint);
@@ -529,10 +538,8 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     });
     const artifactPools = candidatePools.map((pool, index) => {
       const source = sourceHeaders[index]!;
-      if ((capturedConditions[index]! & MIMIR_COND.DEPTH_BELOW_FLOOR) === 0 &&
-          (pool.minLiquidityNative < source.minLiquidityNative || pool.minDepthTo50BpsNative < source.minDepthTo50BpsNative)) {
-        betaError("PLAN_STALE", `source ${index} capacity fell below configured floor`);
-      }
+      if ((capturedConditions[index]! & MIMIR_COND.DEPTH_BELOW_FLOOR) !== 0 ||
+          pool.minLiquidityNative < source.minLiquidityNative || pool.minDepthTo50BpsNative < source.minDepthTo50BpsNative) belowFloor.add(index);
       return { ...pool, minLiquidityNative: source.minLiquidityNative, minDepthTo50BpsNative: source.minDepthTo50BpsNative };
     });
     const candidate = await buildMimirBetaClassicSourceArtifacts({ programId: program, feedId, baseMint: first.baseMint,
@@ -597,6 +604,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
   });
   return { feedId, pdas, canonical, registry, feed, plan, coherentSlot: coherent.slot, rows, sourcePdas, artifacts, sourceStates, witnessPda,
     pools, adapterAccounts, temporalModulePda, mixedTemporal, mixedMarker, generationCluster,
+    belowFloorSources: [...belowFloor].sort((a, b) => a - b) as readonly number[],
     cpmmPins: [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] as const };
 }
 
@@ -653,6 +661,9 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
     return entry.value;
   }) as [LoadedLiveFeed, Awaited<typeof probe>, LoadedLiveFeed | null];
   if (loaded.feedId !== feedId) betaError("PLAN_STALE", "classic refresh feed identity changed", execution);
+  if (converter?.belowFloorSources.length) {
+    betaError("SOURCE_BELOW_FLOOR_UNPUBLISHABLE", `converter source ${converter.belowFloorSources[0]} is below its configured floor`, execution);
+  }
   const current = exactProgramAccount(loaded.rows.get(execution), program, executionAccount.data.length, "classic execution");
   if (current.owner !== executionAccount.owner || !bytesEqual(current.data, executionAccount.data)) betaError("PLAN_STALE", "classic execution changed during native reload", execution);
   const snapshotAccount = exactProgramAccount(loaded.rows.get(loaded.pdas.snapshot[0]), program, 512, "feed snapshot");
@@ -672,15 +683,22 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
   const transaction = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: blockhash.blockhash,
     lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions: [instruction] });
   const rows = converter ? new Map([...loaded.rows, ...converter.rows]) : loaded.rows;
+  let publication: MimirBetaClassicPublicationOutcome | null = null;
   const simulated = args.mode === "publish"
     ? simulateExactPostAccounts(dependencies.rpc, transaction.serializedTransaction, contextSlot, program, [loaded.pdas.snapshot[0]], commitment)
       .then(({ simulation, accounts }) => {
         const data = exactProgramAccount(accounts[0], program, 512, "published feed snapshot").data;
+        const previous = new DataView(snapshotAccount.data.buffer, snapshotAccount.data.byteOffset).getBigUint64(96, true);
+        const advanced = new DataView(data.buffer, data.byteOffset).getBigUint64(96, true) > previous;
         const post = data[104] === 0 ? decodeFeedSnapshotHeader(data) : null;
-        if (!post || post.snapshotRevision <= new DataView(snapshotAccount.data.buffer, snapshotAccount.data.byteOffset).getBigUint64(96, true)
-          || post.snapshotUnixTs <= 0n) {
-          betaError("CLASSIC_PUBLICATION_NOT_FRESH", "classic refresh simulation would not publish a Fresh snapshot", loaded.pdas.snapshot[0]);
-        }
+        let degraded: ReturnType<typeof validateDegradedSnapshot> | null = null;
+        if (data[104] === 1) { try { degraded = validateDegradedSnapshot(data); } catch { degraded = null; } }
+        if (degraded && advanced) {
+          const { conditionFlags, priceState, conditionedSources } = degraded.liveness;
+          publication = { status: "degraded", conditionFlags, priceState: priceState === 1 ? "with-price" : "no-price", conditionedSources,
+            belowFloorSources: loaded.belowFloorSources };
+        } else if (post && advanced && post.snapshotUnixTs > 0n) publication = { status: "fresh" };
+        else betaError("CLASSIC_PUBLICATION_NOT_FRESH", "classic refresh simulation would not publish a Fresh or valid Degraded snapshot", loaded.pdas.snapshot[0]);
         return simulation;
       })
     : simulateExact(dependencies.rpc, transaction.serializedTransaction, contextSlot, program, commitment);
@@ -691,7 +709,7 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
     poolEvidence: [...loaded.pools, ...converter?.pools ?? []].map((pool) => pool.evidenceHash), mode: args.mode, planHash: hex(loaded.plan.planHash),
     messageHash: transaction.messageHash } as never));
   return Object.freeze({ schema: "mimir-beta-prepared-classic-refresh", version: 1, mode: args.mode, execution, contextSlot,
-    evidenceHash, transaction, simulation });
+    evidenceHash, transaction, simulation, publication });
 }
 
 /** CPMM quiet-v2 anchor A of one temporal row; `anchorSlot`/`anchorUnix` are null while the module is blank. */
