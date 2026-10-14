@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-onetx.50
+
+- Fused publish (tag 89 classic, tag 87 composite) follows the min-fresh program: `previousSnapshotRevision` is a floor, `nextSnapshotRevision` the minimum landed revision and ring newest slots per-row lower bounds. A fresh publication at or above the minimum, under the same `declaredMaxSnapshotAge`, is reused without write or fee; otherwise `current+1` is published. Sample-only stays exact.
+- `prepareMimirBetaClassicRefresh` publish simulation accepts any Fresh landed revision above the read one instead of exactly `previous+1`.
+- `prepareMimirStandalonePublication` authenticates a publish producer whose signed revision and ring heads are at or below the current state (above it: `PROGRAM_ABI_MISMATCH`); sample producers stay exact.
+- `isRetryableMimirHotStateDrift` / `isRetryableMimirRevisionDrift` take `fusedPublish`: 54 and 58 are then not races.
+
 ## 0.4.0-onetx.49
 
 - `readMimirBetaAccountCohort` with venue ProgramData headers (at most 100 addresses, full-account prefix within 64 KiB) uses the bounded atomic prefix read at the maximum observed floor on the first full/header slot disagreement instead of further partition waves. Clock authenticity, truncation, oversized-prefix, >100-address and transport refusals are unchanged.
