@@ -66,6 +66,15 @@ export class MimirBetaError extends Error {
   }
 }
 
+export type MimirBetaIneligibleReason = "PUMPSWAP_POOL_BASE_SUPPLY_ZERO";
+
+/** Pool refused by a named capture policy, so search can keep the reason on the ineligible entry. */
+export class MimirBetaPoolIneligibleError extends MimirBetaError {
+  constructor(readonly reason: MimirBetaIneligibleReason, message: string, address?: string) {
+    super("POOL_INELIGIBLE", message, address);
+  }
+}
+
 /** Staged creation packet that still exceeds one Transaction v1: the refused stage and its limiting roles (most keys first). */
 export class MimirBetaPacketRefusalError extends MimirBetaError {
   constructor(readonly stage: "composite:activate" | "composite:execution" | "composite:init" | "composite:publish" | "classic:ready", readonly limitingRoles: readonly Readonly<{ role: string; keys: number }>[],
@@ -340,7 +349,10 @@ export function betaError(
   throw new MimirBetaError(code, message, address);
 }
 
-export function explainMimirBetaTokenRefusal(code: string | null | undefined): string | null {
+export function explainMimirBetaTokenRefusal(code: string | null | undefined, reason?: MimirBetaIneligibleReason | null): string | null {
+  if (reason === "PUMPSWAP_POOL_BASE_SUPPLY_ZERO") {
+    return "This PumpSwap pool's native base token has zero supply, so this pair orientation isn't supported. Choose another pool.";
+  }
   return code === "TOKEN_PROGRAM_PAIR_UNSUPPORTED" || code === "TOKEN_2022_POLICY_UNSUPPORTED"
     ? "This pool's token settings aren't supported for pricing. Choose another pool."
     : null;

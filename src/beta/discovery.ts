@@ -3,7 +3,7 @@ import { MIMIR_CURRENT_POINT_RECOMMENDED_POSITION_USDC6, mimirCurrentPointAdmitt
 import type { Address } from "@solana/kit";
 import { addressBytes, bytesAddress, canonicalJson, domainHash, fromBase64, isZeroBytes } from "./bytes.js";
 import type { MimirBetaCluster } from "./deployment.js";
-import { betaError, MimirBetaError, MimirBetaStalePreparationError } from "./errors.js";
+import { betaError, MimirBetaError, MimirBetaPoolIneligibleError, MimirBetaStalePreparationError, type MimirBetaIneligibleReason } from "./errors.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAdapterType, type MimirBetaAdapterVersion, type MimirBetaCount, type MimirBetaSourceFamily } from "./types.js";
 import {
   type PoolCoreAccount,
@@ -128,6 +128,7 @@ export interface MimirBetaIneligiblePool {
   readonly baseMint: Address;
   readonly quoteMint: Address;
   readonly exclusionCode: NonNullable<PoolCoreCandidate["exclusion"]> | "TOKEN_PROGRAM_PAIR_UNSUPPORTED" | "TOKEN_2022_POLICY_UNSUPPORTED" | "CONFIDENCE_EXCEEDS_POLICY" | "POOL_INELIGIBLE";
+  readonly exclusionReason?: MimirBetaIneligibleReason;
 }
 
 export type MimirBetaPool = MimirBetaEligiblePool | MimirBetaIneligiblePool;
@@ -1224,6 +1225,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
           baseMint: plan.baseMint,
           quoteMint: plan.quoteMint,
           exclusionCode,
+          ...(error instanceof MimirBetaPoolIneligibleError ? { exclusionReason: error.reason } : {}),
         }), plan });
       }
     }));

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0-onetx.65
+
+- Existing-feed capture loader keeps one row per closure address: an RPC-null account becomes the empty system account (`decodeMimirBetaCaptureRpcAccount`), so a naturally absent CLMM tick array no longer fails with `CAPTURE_PLAN_MISMATCH`. A null on a mandatory role is still refused.
+- Staged creation resume decodes the current capture closure under the Clock of the same account cohort (read whenever a CLMM, Whirlpool or DLMM source is selected), rebound like live refresh (same pool, descriptor and closure; drift still refused). The frozen draft, receipts and `draftHash` are unchanged; a future observation timestamp is still rejected.
+- PumpSwap pools whose pool-native base mint has zero supply are refused with `MimirBetaPoolIneligibleError` (`POOL_INELIGIBLE`, reason `PUMPSWAP_POOL_BASE_SUPPLY_ZERO`); search keeps it as `MimirBetaIneligiblePool.exclusionReason`, and `explainMimirBetaTokenRefusal(code, reason)` explains it.
+
 ## 0.4.0-onetx.64
 
 - Composite below-floor publication gate: the simulated CSP post-state (Fresh or Degraded) must be current at the simulation context slot (`minContextSlot` = planning read slot; publication slot ≤ context ≤ `validUntilSlot`, within `max_snapshot_age_slots`; component slots within `max_component_snapshot_age_slots`) and bound to the signed tag-87 request (feed id, config address, config revision, revision ≥ signed `nextSnapshotRevision`), program-owned and non-executable; otherwise `COMPOSITE_PUBLICATION_NOT_FRESH`. A reused Fresh publication at or above the signed minimum is still accepted.

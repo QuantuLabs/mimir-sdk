@@ -11,7 +11,7 @@ import {
 import { mimirSampledSourceAdapters } from "../internal/sampledTemporalCore.js";
 import { addressBytes, base64, bytesAddress, bytesEqual, canonicalJson, domainHash, fromBase64, hex, sha256, utf8 } from "./bytes.js";
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
-import { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan, mimirBetaAllCaptureScanDescriptors } from "./capture.js";
+import { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan, mimirBetaAllCaptureScanDescriptors, type MimirBetaCaptureReadPlan, type MimirBetaCaptureScanDescriptor } from "./capture.js";
 import { decodeMimirBetaRegistryContext } from "./context.js";
 import { mimirBetaEligiblePoolConditions, type MimirBetaEligiblePool, type MimirBetaPoolDiscovery } from "./discovery.js";
 import { MIMIR_COND, validateDegradedSnapshot } from "../liveness.js";
@@ -236,9 +236,26 @@ function exactProgramAccount(account: MimirBetaAccount | null | undefined,
   return account;
 }
 
+/** Rebinds a frozen capture plan to a current Clock cohort; the authenticated closure must be unchanged. */
+function currentCaptureReadPlan(pool: MimirBetaEligiblePool, descriptor: MimirBetaCaptureScanDescriptor,
+  primary: MimirBetaAccount | null | undefined, context: MimirBetaCaptureReadPlan["context"]): MimirBetaCaptureReadPlan {
+  if (!primary) betaError("PLAN_STALE", "live-refresh pool is missing", pool.pool);
+  const readPlan = deriveMimirBetaCaptureReadPlan({ descriptor, primary,
+    pair: { baseMint: pool.baseMint, quoteMint: pool.quoteMint }, context });
+  const closure = (plan: typeof readPlan) => canonicalJson({ all: [...plan.allAddresses],
+    auxiliary: plan.auxiliary.map((node) => [node.address, node.role, node.index]) } as never);
+  if (closure(readPlan) !== closure(pool.readPlan)) {
+    if (context.observedSlot <= pool.readPlan.context.observedSlot || readPlan.primaryDataSha256 === pool.readPlan.primaryDataSha256) betaError("PLAN_STALE", "live-refresh capture closure changed", pool.pool);
+    throw new MimirBetaStalePreparationError({ reason: "source-drift", address: pool.pool,
+      observedSlot: pool.readPlan.context.observedSlot, currentSlot: context.observedSlot,
+      observedUnixTimestamp: pool.readPlan.context.observedUnixTimestamp, currentUnixTimestamp: context.observedUnixTimestamp });
+  }
+  return readPlan;
+}
+
 /** @internal Authenticates the current capture-plan closure and returns its ordered refresh-only accounts. */
 export async function freshDynamicAccounts(pool: MimirBetaEligiblePool, rows: ReadonlyMap<Address, MimirBetaAccount | null>,
-  captureAlreadyRevalidated = false): Promise<readonly Address[]> {
+  captureAlreadyRevalidated = false, context?: MimirBetaCaptureReadPlan["context"]): Promise<readonly Address[]> {
   if (pool.creation.adapterType !== 0 && pool.creation.adapterType !== 1 && pool.creation.adapterType !== 3) return [];
   const captureRows = pool.readPlan.allAddresses.map((entry) => {
     const account = rows.get(entry);
@@ -252,8 +269,9 @@ export async function freshDynamicAccounts(pool: MimirBetaEligiblePool, rows: Re
     const descriptors = mimirBetaAllCaptureScanDescriptors().filter((entry) =>
       entry.descriptorId === pool.descriptorId && entry.descriptorHash === pool.descriptorHash);
     if (descriptors.length !== 1) betaError("PLAN_STALE", "live-refresh capture descriptor is no longer exact", pool.pool);
+    const plan = context ? currentCaptureReadPlan(pool, descriptors[0]!, rows.get(pool.pool), context) : pool.readPlan;
     await decodeMimirBetaCaptureCandidate({ descriptor: descriptors[0]!, pair: { baseMint: pool.baseMint, quoteMint: pool.quoteMint },
-      context: pool.readPlan.context, expectedPlan: pool.readPlan,
+      context: plan.context, expectedPlan: plan,
       accounts: captureRows.map((account, index) => account ?? decodeMimirBetaCaptureRpcAccount(pool.readPlan.allAddresses[index]!, null)) });
   }
   const role = (name: string, index?: string): Address => {
@@ -297,8 +315,8 @@ export async function mimirDlmmRouteableEdgeArrays(pool: MimirBetaEligiblePool):
 
 /** @internal Exact authenticated adapter tail shared by creation and ordinary live refresh. */
 export async function freshAdapterAccounts(pool: MimirBetaEligiblePool,
-  rows: ReadonlyMap<Address, MimirBetaAccount | null>, captureAlreadyRevalidated = false): Promise<readonly Address[]> {
-  const dynamic = await freshDynamicAccounts(pool, rows, captureAlreadyRevalidated);
+  rows: ReadonlyMap<Address, MimirBetaAccount | null>, captureAlreadyRevalidated = false, context?: MimirBetaCaptureReadPlan["context"]): Promise<readonly Address[]> {
+  const dynamic = await freshDynamicAccounts(pool, rows, captureAlreadyRevalidated, context);
   if (pool.creation.adapterType === 2) {
     const observationAddress = pool.creation.observationState ??
       betaError("PROGRAM_ABI_MISMATCH", "CPMM observation binding is missing", pool.pool);
@@ -453,18 +471,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
       const descriptors = mimirBetaAllCaptureScanDescriptors().filter((entry) =>
         entry.descriptorId === pool.descriptorId && entry.descriptorHash === pool.descriptorHash);
       if (descriptors.length !== 1) betaError("PLAN_STALE", "live-refresh capture descriptor is no longer exact", pool.pool);
-      const primary = rows.get(pool.pool) ?? betaError("PLAN_STALE", "live-refresh pool is missing", pool.pool);
-      const readPlan = deriveMimirBetaCaptureReadPlan({ descriptor: descriptors[0]!, primary,
-        pair: { baseMint: pool.baseMint, quoteMint: pool.quoteMint }, context });
-      const closure = (plan: typeof readPlan) => canonicalJson({ all: [...plan.allAddresses],
-        auxiliary: plan.auxiliary.map((node) => [node.address, node.role, node.index]) } as never);
-      if (closure(readPlan) !== closure(pool.readPlan)) {
-        if (coherent.slot <= pool.readPlan.context.observedSlot || readPlan.primaryDataSha256 === pool.readPlan.primaryDataSha256) betaError("PLAN_STALE", "live-refresh capture closure changed", pool.pool);
-        throw new MimirBetaStalePreparationError({ reason: "source-drift", address: pool.pool,
-          observedSlot: pool.readPlan.context.observedSlot, currentSlot: coherent.slot,
-          observedUnixTimestamp: pool.readPlan.context.observedUnixTimestamp, currentUnixTimestamp: context.observedUnixTimestamp });
-      }
-      return { ...pool, readPlan };
+      return { ...pool, readPlan: currentCaptureReadPlan(pool, descriptors[0]!, rows.get(pool.pool), context) };
     });
   }
   if (monoSourceIndex !== undefined && pools[monoSourceIndex]!.creation.adapterType === 3) {

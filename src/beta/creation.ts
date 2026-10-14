@@ -1470,7 +1470,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   const nativeTails = await Promise.all(selectedPools.map((pool, i) => recipes?.[i] === "native-bounded" ? mimirClassicNativeTail(pool) : null));
   const nativeObservation = (i: number) => selectedPools[i]!.creation.adapterType === 2 ? selectedPools[i]!.creation.observationState! : nativeTails[i]![0]!;
   const [tickerPda] = await deriveMimirBetaTickerPda(dependencies.deployment.mimirProgramId, args.ticker);
-  const staticAddresses = [tickerPda, ...(nativeTails.some(Boolean) || intervals.some(Boolean) ? [MIMIR_NATIVE_CLOCK_ADDRESS] : []),
+  const dynamicCapture = selectedPools.some((pool) => pool.creation.adapterType === 0 || pool.creation.adapterType === 1 || pool.creation.adapterType === 3);
+  const staticAddresses = [tickerPda, ...(nativeTails.some(Boolean) || intervals.some(Boolean) || dynamicCapture ? [MIMIR_NATIVE_CLOCK_ADDRESS] : []),
     ...new Set(intervals.flatMap((r) => r ? mimirClassicIntervalPins(r, cluster) : [])),
     ...nativeTails.flatMap((tail, i) => tail ? [nativeObservation(i)] : []), ...selectedPools.flatMap((pool) => [...pool.creation.staticAccounts.map((account) => account.address),
     ...(pool.creation.observationState ? [pool.creation.observationState] : []),
@@ -1614,10 +1615,12 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   intervals.forEach((r, row) => { if (r === "damm-onlyb-interval-v1" || r === "damm-reserve-interval-v3") assertMimirClassicDammRecipePolicy({ row,
     version: r === "damm-onlyb-interval-v1" ? 1 : 3, pool: selectedPools[row]!.pool, poolAccount: context.captureAccounts.get(selectedPools[row]!.pool) }); });
   intervals.forEach((r) => { if (r) assertMimirClassicIntervalGeneration(r, context.captureAccounts, cluster); });
+  const captureContext = dynamicCapture ? { observedSlot: context.slot,
+    observedUnixTimestamp: mimirAuthenticClockUnix(context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), context.slot, "creation capture Clock is not authentic") } : undefined;
   const rowSources = await Promise.all(sourceArtifacts.artifacts.map(async (artifact, index): Promise<MimirFusedRowSource> => {
     const pool = selectedPools[index]!;
     const tail = nativeTails[index];
-    const adapterAccounts = await freshAdapterAccounts(pool, context.captureAccounts, true);
+    const adapterAccounts = await freshAdapterAccounts(pool, context.captureAccounts, true, captureContext);
     const point = artifact.source.temporalMode === "current-point";
     const interval = intervals[index] ? mimirClassicIntervalRow({ adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion,
       adapterAccounts, recipe: intervals[index]!, cluster, pool: pool.pool }) : null;

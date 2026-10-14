@@ -32,7 +32,7 @@ import {
 } from "../src/beta/capture.js";
 import { buildMimirBetaPoolCreationBinding } from "../src/beta/discovery.js";
 import { PUMPSWAP_REAL_287_ACCOUNTS, PUMPSWAP_REAL_287_POOL } from "./fixtures/pumpswapReal287.js";
-import { decodeMimirBetaCaptureRpcAccount } from "../src/beta/index.js";
+import { decodeMimirBetaCaptureRpcAccount, explainMimirBetaTokenRefusal, MimirBetaPoolIneligibleError } from "../src/beta/index.js";
 import { freshAdapterAccounts } from "../src/beta/live.js";
 import { addressBytes, bytesAddress, concatBytes } from "../src/beta/bytes.js";
 import { classifyToken2022ClmmPair, isToken2022ClmmPolicyError } from "../src/token2022Clmm.js";
@@ -714,6 +714,13 @@ for (const virtual of [-1_000_000n, 0n, 1_000_000n]) {
   assert.equal(funded.maxBoostDriftBps! >= 50n, 11_060_000_000n * (2n * effectiveQuote + 11_060_000_000n) * 10_000n >= 50n * effectiveQuote * effectiveQuote,
     "an 11.06 SOL vault matches the program drift formula");
   assert(funded.maxBoostDriftBps! >= 50n, "an 11.06 SOL vault is refused");
+}
+{
+  const baseMint = bytesAddress(poolRow(pump).data.subarray(43, 75));
+  const zeroSupply = replaceRow(pump, baseMint, (row) => { const data = row.data.slice(); new DataView(data.buffer).setBigUint64(36, 0n, true); return { ...row, data }; });
+  const refused = await decodeMimirBetaCaptureCandidate(zeroSupply).catch((error: unknown) => error);
+  assert.ok(refused instanceof MimirBetaPoolIneligibleError && refused.code === "POOL_INELIGIBLE" && refused.reason === "PUMPSWAP_POOL_BASE_SUPPLY_ZERO");
+  assert.match(explainMimirBetaTokenRefusal(refused.code, refused.reason)!, /zero supply/);
 }
 const pumpGlobal = pump.fixtureAccounts.find((row) => row.fixtureRole === "global-config")!;
 for (const offset of [243, 244]) {

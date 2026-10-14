@@ -15,6 +15,7 @@ import { deriveMimirFusedRecipe, type MimirFusedDescriptor, type MimirFusedRow }
 import { deriveMimirClassicRecipe } from "./beta/classicExecution.js";
 import type { SourceConfigHeader } from "./types.js";
 import { MimirBetaError } from "./beta/errors.js";
+import { decodeMimirBetaCaptureRpcAccount } from "./beta/rpc.js";
 
 /**
  * Family observer for existing feeds: exact pool rediscovery and the fused external vector per source (adapter roles, plus the
@@ -179,9 +180,13 @@ export async function discoverExactExistingPool(
       const response = await getMultipleAccountsInfoAndContextChunked(connection, keys.map((key) => new PublicKey(key)), {
         commitment, minContextSlot: safeRpcSlot(minContextSlot),
       });
-      return canonicalJson({ contextSlot: BigInt(response.context.slot), accounts: response.value.flatMap((account, index) =>
-        account ? [{ address: keys[index]!, owner: address(account.owner.toBase58()), executable: account.executable,
-          data: Uint8Array.from(account.data) }] : []) } as never);
+      return canonicalJson({ contextSlot: BigInt(response.context.slot), accounts: response.value.map((account, index) => {
+        if (!account) {
+          const { owner, executable, data } = decodeMimirBetaCaptureRpcAccount(address(keys[index]!), null);
+          return { address: keys[index]!, owner, executable, data };
+        }
+        return { address: keys[index]!, owner: address(account.owner.toBase58()), executable: account.executable, data: Uint8Array.from(account.data) };
+      }) } as never);
     },
   });
   const result = await discovery.searchSpotPools(canonicalJson({ baseMint: address(new PublicKey(source.baseMint).toBase58()),

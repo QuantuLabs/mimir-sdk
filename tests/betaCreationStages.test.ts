@@ -1029,7 +1029,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     return accounts.get(address) ?? null;
   };
   for (const extra of resume.nativeAccounts ?? []) add(extra.address, extra.owner, extra.data);
-  if (resume.existingComponentPool || resume.nativeAccounts) {
+  {
     const clock = new Uint8Array(40); putU64(clock, 0, resume.slot ?? 5n); putU64(clock, 32, 1000n);
     add("SysvarC1ock11111111111111111111111111111111" as Address, "Sysvar1111111111111111111111111111111111111" as Address, clock);
   }
@@ -1991,7 +1991,7 @@ const absentCollateralCalls = { blockhash: 0, simulation: 0 };
     await assert.rejects(creationFixture(1, [creator], "classic", addr(9), { recipes }), code("INVALID_ARGUMENT"));
   }
   await assert.rejects(creationFixture(1, [addr(5)], "classic", addr(9), { recipes: ["native-bounded"],
-    creationBoundary: { source: "clmm-v1", token2022Side: "base" } }), code("RPC_CONTEXT_MISMATCH"));
+    creationBoundary: { source: "clmm-v1", token2022Side: "base" } }), code("PLAN_STALE"));
 }
 const absentCollateral = await creationFixture(1, [creator], "classic", addr(9), {
   allowCollateralFunding: true, collateralAccountMissing: true, preparationCalls: absentCollateralCalls,

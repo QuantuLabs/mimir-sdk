@@ -26,7 +26,7 @@ import {
   sha256,
   utf8,
 } from "./bytes.js";
-import { betaError } from "./errors.js";
+import { betaError, MimirBetaPoolIneligibleError } from "./errors.js";
 import { MIMIR_BETA_CLUSTER_TABLES } from "./cluster.js";
 import type { MimirBetaCluster } from "./deployment.js";
 import {
@@ -1146,7 +1146,10 @@ function decodePumpSwap(
       })
     : decodeExtensionFreeMint(baseMintAccount, poolBaseMint);
   const poolQuote = decodeExtensionFreeMint(quoteMintAccount, poolQuoteMint);
-  if (poolQuote.program !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID || poolBase.supply === 0n) fail("Pump mint policy is invalid", pool);
+  if (poolQuote.program !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID) fail("Pump mint policy is invalid", pool);
+  if (poolBase.supply === 0n) {
+    throw new MimirBetaPoolIneligibleError("PUMPSWAP_POOL_BASE_SUPPLY_ZERO", "PumpSwap pool-native base mint supply is zero; orientation unsupported", pool);
+  }
   let adapterVersion: MimirBetaAdapterVersion = 0;
   let token2022Mint: Address | null = null;
   let token2022BaseReserve: bigint | null = null;
