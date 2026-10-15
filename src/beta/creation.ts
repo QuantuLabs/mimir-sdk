@@ -130,8 +130,8 @@ const SPL_ASSOCIATED_TOKEN_PROGRAM_ID = address(canonicalAddress("SPL_ASSOCIATED
 
 
 /** Typed refusal of a staged creation packet that does not fit one Transaction v1, with the roles that limit it. */
-export function mimirClassicSnapshotCodec(nativeTails: readonly unknown[], intervals: readonly unknown[]) {
-  return nativeTails.some(Boolean) || intervals.some(Boolean) ? "bounded-feed-snapshot-v5" as const : "feed-snapshot-v0" as const;
+export function mimirClassicSnapshotCodec(nativeTails: readonly unknown[], intervals: readonly unknown[], duals: readonly boolean[] = []) {
+  return duals.some(Boolean) ? "dual-feed-snapshot-v5" as const : nativeTails.some(Boolean) || intervals.some(Boolean) ? "bounded-feed-snapshot-v5" as const : "feed-snapshot-v0" as const;
 }
 
 export async function mimirBetaPacketRefusal(stage: MimirBetaPacketRefusalError["stage"], payer: Address,
@@ -940,7 +940,7 @@ async function buildExpectedWrites(args: {
         codec,
         length: post.data.length,
         semanticHash: await createMimirBetaReconciliationSemanticHash({ codec, address: spec.address,
-          account: post, transactionSlot: args.simulationSlot, blockTime: null,
+          account: post, transactionSlot: args.simulationSlot, blockTime: null, accounts: after,
           ...(spec.sampledTransition ? { sampledTransition: spec.sampledTransition, sampledRing: after.get(spec.sampledTransition.ring) ?? null } : {}),
           ...(oneCharTransition ? { oneCharTransition } : {}) }),
         ...(spec.sampledTransition ? { sampledTransition: spec.sampledTransition } : {}),
@@ -1682,7 +1682,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     accountTransition(pdas.twap[0], "create", dependencies.deployment.mimirProgramId, 640, "create awaiting-refresh TWAP sentinel", "feed-twap-sentinel-v0"),
     accountTransition(pdas.snapshot[0], "create", dependencies.deployment.mimirProgramId, 512,
       snapshotReady ? "create first fused classic snapshot" : "create awaiting-refresh snapshot sentinel",
-      snapshotReady ? mimirClassicSnapshotCodec(nativeTails, intervals) : undefined),
+      snapshotReady ? mimirClassicSnapshotCodec(nativeTails, intervals, duals) : undefined),
     accountTransition(pdas.collateralLock[0], "create", dependencies.deployment.mimirProgramId, 160, "create collateral lock",
       "mimir-exact-layout-v1"),
     assemblyMode !== false
@@ -1851,7 +1851,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     specs = [accountTransition(classic.execution, "create", dependencies.deployment.mimirProgramId, classic.layout.exactLength,
       "create sealed classic execution", "classic-execution-v1"),
       ...sampledWarming ? [] : [accountTransition(pdas.snapshot[0], "write", dependencies.deployment.mimirProgramId, 512,
-        "publish first fused classic snapshot", mimirClassicSnapshotCodec(nativeTails, intervals))]];
+        "publish first fused classic snapshot", mimirClassicSnapshotCodec(nativeTails, intervals, duals))]];
     } else betaError("PROGRAM_ABI_MISMATCH", "unknown classic beta step");
     return { instructions, specs, transientAddresses,
       ...(transientAddresses.length ? { rentSpecs: proposalSpecs } : {}),

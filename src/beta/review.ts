@@ -60,6 +60,7 @@ export type MimirBetaReconciliationCodec =
   | "source-ring-v1"
   | "bounded-source-ring-v1"
   | "bounded-feed-snapshot-v5"
+  | "dual-feed-snapshot-v5"
   | "native-mono-source-ring-v1"
   | "native-mono-feed-twap-v0"
   | "native-mono-feed-snapshot-v0"
@@ -261,7 +262,8 @@ function terminalInstructionCount(step: MimirBetaPlanStep, proposalUnits = 0, la
   const native = nativeWriteCounts(writes);
   if (native.ring !== native.twap || native.ring !== native.snapshot) return -1;
   const readySources = writes.filter(({ codec }) => codec === "source-ring-v1" || codec === "bounded-source-ring-v1").length;
-  const readySnapshot = writes.filter(({ codec }) => codec === "feed-snapshot-v0" || codec === "bounded-feed-snapshot-v5").length;
+  const readySnapshot = writes.filter(({ codec }) => codec === "feed-snapshot-v0" || codec === "bounded-feed-snapshot-v5" ||
+    codec === "dual-feed-snapshot-v5").length;
   const nativePair = native.ring * 2;
   const compositeRoot = writes.some(({ codec }) => codec === "composite-snapshot-v1") ? 1 : 0;
   if (step.stepId === "composite:activate") {

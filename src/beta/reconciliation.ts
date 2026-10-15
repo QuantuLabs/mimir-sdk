@@ -1,4 +1,5 @@
-import { MIMIR_FUSED_CLASSIC_TAG, decodeMimirClassicExecutionAccount, mimirClassicExecutionImmutableBytes } from "./classicExecution.js";
+import { MIMIR_FUSED_CLASSIC_TAG, decodeMimirClassicExecutionAccount, decodeMimirClassicPublicationProof, deriveMimirClassicExecutionAddress,
+  mimirClassicExecutionImmutableBytes } from "./classicExecution.js";
 import { deriveMimirCompositeExecutionAddress, mimirCompositeExecutionImmutableBytes } from "./compositeExecution.js";
 import type { Address } from "@solana/kit";
 import bs58 from "bs58";
@@ -409,6 +410,8 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
   readonly sampledTransition?: MimirBetaSampledTransitionEvidence;
   readonly sampledRing?: MimirBetaAccount | null;
   readonly oneCharTransition?: MimirBetaOneCharTransitionEvidence;
+  /** Post-state of the same transaction; the DUAL snapshot codec reads the classic execution proof from it. */
+  readonly accounts?: ReadonlyMap<Address, MimirBetaAccount | null>;
 }): Promise<string> {
   const { codec, address, account } = args;
   const accountContextSlot = args.accountContextSlot ?? args.transactionSlot;
@@ -471,9 +474,21 @@ export async function createMimirBetaReconciliationSemanticHash(args: {
       semanticData = Uint8Array.from(account.data);
       semanticData.fill(0, 64, 168); semanticData.fill(0, 184, 216); semanticData.fill(0, 320, 362); semanticData.fill(0, 366, 544);
       semanticData.fill(0, 544, account.data.length);
-    } else if (codec === "bounded-feed-snapshot-v5") {
+    } else if (codec === "bounded-feed-snapshot-v5" || codec === "dual-feed-snapshot-v5") {
       const snapshot = decodeFeedSnapshotHeader(account.data);
-      if (snapshot.status !== 0 || snapshot.snapshotSource !== 5 || snapshot.quoteStatus !== 0 || snapshot.snapshotRevision === 0n ||
+      const point = codec === "dual-feed-snapshot-v5" && snapshot.snapshotSource === MIMIR_CURRENT_POINT_SNAPSHOT_SOURCE_KIND;
+      if (point) try { decodeMimirCurrentPointSource7Snapshot(account.data); } catch { conflict("snapshot is not a DUAL current-point source-7 publication", address); }
+      if (codec === "dual-feed-snapshot-v5") {
+        const [execution] = await deriveMimirClassicExecutionAddress(account.owner, snapshot.feedId);
+        const data = args.accounts?.get(execution)?.data;
+        let proof: ReturnType<typeof decodeMimirClassicPublicationProof> = null;
+        try { if (data && data.length >= 384) proof = decodeMimirClassicPublicationProof(data.subarray(128, 384)); } catch { /* conflict below */ }
+        if (!proof?.dual || proof.dual.effectiveMode !== (point ? "CURRENT_POINT" : "NATIVE") ||
+          proof.snapshotRevision !== snapshot.snapshotRevision || proof.publicationSlot !== snapshot.snapshotSlot) {
+          conflict("DUAL snapshot is not bound to a proof v2 decision of the same branch", address);
+        }
+      }
+      if (snapshot.status !== 0 || snapshot.snapshotSource !== (point ? 7 : 5) || !point && snapshot.quoteStatus !== 0 || snapshot.snapshotRevision === 0n ||
         snapshot.snapshotSlot < args.transactionSlot || snapshot.snapshotSlot > accountContextSlot ||
         snapshot.validUntilSlot < snapshot.snapshotSlot || snapshot.priceX64 === 0n || snapshot.priceLowerX64 === 0n ||
         snapshot.priceUpperX64 === 0n || snapshot.sourceCount < 1 || snapshot.sourceCount > 5 || snapshot.sourceMask === 0n) {
@@ -626,6 +641,7 @@ async function verifyAccountPostcondition(
     transactionSlot,
     accountContextSlot,
     blockTime,
+    accounts,
     ...(after.data.sampledTransition ? { sampledTransition: after.data.sampledTransition,
       sampledRing: accounts.get(after.data.sampledTransition.ring) ?? null } : {}),
   });
