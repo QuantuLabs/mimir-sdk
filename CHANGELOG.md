@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.80
+
+- Mainnet program ID `MIMIR_MAINNET_PROGRAM_ID` is `dGJWYdFVUT8tVsH8CJLrfGwCyy9BzdELa46h3oMiMir` (redeploy at a new address; program, ABI and PDA seeds unchanged).
+
 ## 0.4.0-onetx.79
 
 - Composite preparation runs the canonical DLMM point preflight (two-sided active bin, depth, rounded price guard, vault coverage; sealed floor for current-point rows) on every reused existing DLMM row, before any signature or payment.

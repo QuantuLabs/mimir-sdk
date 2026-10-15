@@ -16,7 +16,7 @@ const SYSVAR_OWNER = "Sysvar1111111111111111111111111111111111111";
 const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 const U64_MAX = (1n << 64n) - 1n;
-const MIMIR_MAINNET_PROGRAM_ID = "TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r";
+const MIMIR_MAINNET_PROGRAM_ID = "dGJWYdFVUT8tVsH8CJLrfGwCyy9BzdELa46h3oMiMir";
 const MAINNET_PROGRAM_BY_FAMILY: Readonly<Record<MimirShadowSource["family"], string>> = Object.freeze({
   "orca-whirlpool": "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
   "raydium-clmm": "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
