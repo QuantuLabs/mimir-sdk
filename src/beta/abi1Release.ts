@@ -523,7 +523,7 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
   recipes?: readonly MimirFusedRecipe[]; converterSourceCount?: number;
   simulate?: (wireTransactionBase64: string) => Promise<Readonly<{ err: unknown; unitsConsumed?: bigint | number; logs?: unknown }>>;
 }>): Promise<Readonly<{ transaction: MimirBetaUnsignedTransaction; check: MimirRefreshGroup["check"]; unitsConsumed: bigint | null;
-  publication: NonNullable<MimirRefreshGroup["publication"]> | null }>> {
+  publication: NonNullable<MimirRefreshGroup["publication"]> | null; preparationDrift?: MimirRefreshGroup["preparationDrift"] }>> {
   const group = await args.buildRefreshGroup(args.target);
   const instructions = [...group.updates, group.publish].flatMap((u) => u.instructions);
   if (!group.publish.instructions.length || instructions.some((ix) => ix.programAddress !== args.programId)) {
@@ -605,13 +605,15 @@ export async function prepareMimirStandalonePublication(args: Readonly<{
   if (args.cluster === "mainnet-beta" && !args.simulate) betaError("SIMULATION_FAILED", "mainnet standalone publication requires an exact-wire simulation");
   if (args.simulate) {
     const sim = await args.simulate(base64(transaction.serializedTransaction));
+    if (sim.err !== null && sim.err !== undefined && group.preparationDrift) await group.preparationDrift(sim.err, sim.logs);
     if (args.cluster === "mainnet-beta") unitsConsumed = assertMimirStrictSimulation(transaction, sim);
     else {
       if (sim.err !== null && sim.err !== undefined) throw new MimirBetaSimulationError(mimirBetaSimulationFailure(sim.err, sim.logs, args.programId, instructions));
       unitsConsumed = sim.unitsConsumed === undefined ? null : BigInt(sim.unitsConsumed);
     }
   }
-  return { transaction, check: group.check, unitsConsumed, publication: group.publication ?? null };
+  return { transaction, check: group.check, unitsConsumed, publication: group.publication ?? null,
+    ...(group.preparationDrift ? { preparationDrift: group.preparationDrift } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

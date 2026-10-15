@@ -396,6 +396,11 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
     for (const [err, kind] of [["BlockhashNotFound", "BlockhashNotFound"], [{ InstructionError: [0, { Custom: 1 }] }, "InstructionError"]] as const)
       await assert.rejects(prepareMimirStandalonePublication({ ...args, simulate: async () => ({ err }) }),
         (e: MimirBetaSimulationError) => e instanceof MimirBetaSimulationError && e.code === "SIMULATION_FAILED" && e.errorKind === kind);
+    const drift: unknown[] = []; const classify = async (err: unknown, logs: unknown): Promise<never> => { drift.push([err, logs]); throw new Error(`drift:${JSON.stringify(err)}`); };
+    await assert.rejects(prepareMimirStandalonePublication({ ...args, buildRefreshGroup: async () => ({ ...group, preparationDrift: classify }),
+      simulate: async () => ({ err: { InstructionError: [0, { Custom: 46 }] }, logs: ["l"] }) }), /drift:/);
+    assert.deepEqual(drift, [[{ InstructionError: [0, { Custom: 46 }] }, ["l"]]], name + ": normal tag-87 simulation goes through the moved-window proof");
+    assert.equal((await prepareMimirStandalonePublication({ ...args, buildRefreshGroup: async () => ({ ...group, preparationDrift: classify }) })).preparationDrift, classify, name);
     const refuse = async (over: object, pattern = /ABI|Invalid|ACCOUNT|Stale|NotReady/) => {
       const before = sims; await throwsCode(prepareMimirStandalonePublication({ ...args, ...over }), pattern); assert.equal(sims, before, name);
     };

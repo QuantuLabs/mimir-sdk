@@ -1078,7 +1078,7 @@ function isAbsentPostAccount(account: MimirBetaAccount | null): boolean {
 }
 
 
-async function prepareReview(args: {
+export async function prepareReview(args: {
   readonly dependencies: CreationDependencies;
   readonly contextSlot: bigint;
   readonly strictSimulation?: boolean;
