@@ -1,4 +1,4 @@
-import { meteoraDlmmPriceFromIdX64, normalizedDirectQ64PriceX64, normalizedInverseQ64PriceX64 } from "../math.js";
+import { conservativeMintOracleSourceConfigFloor, meteoraDlmmPriceFromIdX64, normalizedDirectQ64PriceX64, normalizedInverseQ64PriceX64 } from "../math.js";
 import { token2022EconomicPriceTyped } from "../token2022Clmm.js";
 
 const Q64 = 1n << 64n;
@@ -83,10 +83,10 @@ export function meteoraDlmmPointDepth(a: Readonly<{ activeArray: Uint8Array; act
 /** Smallest depth floor with a non-zero internal econ floor: `ceil(10^6/fee)`. */
 export const meteoraDlmmPointEconFloor = (feePpm: bigint) => (1_000_000n + feePpm - 1n) / feePpm;
 
-/** Point floor `F = max(ceil(10^6/fee), max(1, floor(depth/2)))`; `null` when the pool cannot carry a non-zero internal econ floor at its own depth. */
-export function meteoraDlmmPointFloor(depth: bigint, feePpm: bigint): bigint | null {
+/** Point floor `F = max(ceil(10^6/fee), max(1, floor(depth·bps/10000)))`; `null` when the pool cannot carry a non-zero internal econ floor at its own depth. */
+export function meteoraDlmmPointFloor(depth: bigint, feePpm: bigint, depthFloorBps = 900): bigint | null {
+  const fraction = conservativeMintOracleSourceConfigFloor(depth, depthFloorBps);
   const econ = meteoraDlmmPointEconFloor(feePpm);
   if (econ > depth) return null;
-  const half = depth / 2n > 0n ? depth / 2n : 1n;
-  return econ > half ? econ : half;
+  return econ > fraction ? econ : fraction;
 }

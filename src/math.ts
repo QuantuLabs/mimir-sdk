@@ -8,9 +8,10 @@ const U64_MAX = (1n << 64n) - 1n;
 
 export const Q64 = 1n << 64n;
 
-export function conservativeMintOracleSourceConfigFloor(value: bigint): bigint {
+export function conservativeMintOracleSourceConfigFloor(value: bigint, depthFloorBps = 9_000): bigint {
+  if (!Number.isInteger(depthFloorBps) || depthFloorBps < 1 || depthFloorBps > 10_000) throw new RangeError("depthFloorBps out of range");
   if (value <= 1n) return 1n;
-  const floored = (value * 9_000n) / 10_000n;
+  const floored = (value * BigInt(depthFloorBps)) / 10_000n;
   return floored > 0n ? floored : 1n;
 }
 

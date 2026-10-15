@@ -167,7 +167,7 @@ assert.doesNotThrow(() => assertMimirBetaSourceAdapterVersions({ registry: clmmV
 assert.throws(() => assertMimirBetaSourceAdapterVersions({ registry: pumpswapV1Registry(1), sources: [{ adapterType: 6, adapterVersion: 1 }] }), code("PLAN_STALE"));
 assert.doesNotThrow(() => assertMimirBetaSourceAdapterVersions({ registry: pumpswapV1Registry(3), sources: [{ adapterType: 6, adapterVersion: 1 }] }));
 
-assert.deepEqual([1n, 2n, 10n, 11n].map(conservativeMintOracleSourceConfigFloor), [1n, 1n, 9n, 9n]);
+assert.deepEqual([1n, 2n, 10n, 11n].map((value) => conservativeMintOracleSourceConfigFloor(value)), [1n, 1n, 9n, 9n]);
 
 assert.equal(parseMimirBetaIntegerQuantityX64("1"), 1n << 64n);
 assert.equal(parseMimirBetaIntegerQuantityX64("18446744073709551615"), ((1n << 64n) - 1n) << 64n);
@@ -228,6 +228,14 @@ for (const agentUri of invalidAgentUris) {
   }), code("INVALID_ARGUMENT"));
 }
 assert.equal(dependencyAccesses, 0);
+
+for (const depthFloorBps of [0, -1, NaN, 1.5, 10_001]) {
+  await assert.rejects(() => prepareMimirBetaSimpleFeed(forbiddenDependencies as never, {
+    ...common, baseMint: addr(6), pools: [], policy: { ...classicPolicy, depthFloorBps },
+  }), code("INVALID_ARGUMENT"));
+  assert.throws(() => conservativeMintOracleSourceConfigFloor(100n, depthFloorBps), RangeError);
+}
+assert.equal(dependencyAccesses, 0, "invalid depth fractions reject before dependency access");
 
 for (const preserveDraftPoolEvidence of [null, 0, "true", [], {}]) {
   await assert.rejects(() => prepareMimirBetaSimpleFeed(forbiddenDependencies as never, {
@@ -619,6 +627,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     simulatedRingAdapterType?: number;
     simulatedPointOnlyRing?: boolean;
     temporalMode?: "current-point" | "sampled-interval";
+    depthFloorBps?: number;
+    baseMint?: Address;
+    tokenProgramId?: Address;
     recipes?: readonly (string | null)[];
     componentRecipes?: readonly (string | null)[];
     nativeAccounts?: readonly Readonly<{ address: Address; owner: Address; data: Uint8Array<ArrayBuffer> }>[];
@@ -713,7 +724,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   }> = {}) {
   const creator = addr(1); const asset = addr(3); const mimirProgramId = resume.nativeConverter?.programId ?? addr(10);
   const rootQuoteMint = resume.nativeConverter?.quoteMint ?? common.quoteMint;
-  const tokenProgramId = resume.creationBoundary ? MIMIR_BETA_SPL_TOKEN_PROGRAM_ID : addr(14);
+  const tokenProgramId = resume.tokenProgramId ?? (resume.creationBoundary ? MIMIR_BETA_SPL_TOKEN_PROGRAM_ID : addr(14));
   const deployment = { cluster: "localnet" as const, mimirProgramId, agentRegistryProgramId: addr(11),
     mplCoreProgramId: MIMIR_BETA_MPL_CORE_PROGRAM_ID, systemProgramId: MIMIR_BETA_SYSTEM_PROGRAM_ID,
     physicalCollection: addr(12), collectionPointer: "c1:bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -1310,7 +1321,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         { role: "clmm-observation", index: null, derivedFrom: [], address: addr(39) },
       ] } : {} };
     return (confirmedRpc ? (deps: never, args: Parameters<typeof prepareMimirBetaSimpleFeed>[1]) => prepareMimirBetaSimpleFeedConfirmed(deps, args, confirmedRpc) : prepareMimirBetaSimpleFeed)(planning as never, { ...common, ...(resume.ticker ? { ticker: resume.ticker } : {}), authority: creator, identity: { ...common.identity, asset },
-      baseMint: addr(6), pools: (resume.pools ?? [pool]) as never, policy: classicPolicy,
+      baseMint: resume.baseMint ?? addr(6), pools: (resume.pools ?? [pool]) as never, policy: { ...classicPolicy, ...(resume.depthFloorBps !== undefined ? { depthFloorBps: resume.depthFloorBps } : {}) },
       ...(resume.temporalMode ? { temporalMode: resume.temporalMode } : {}),
       ...(resume.recipes ? { recipes: resume.recipes as never } : {}),
       ...(resume.variant === undefined ? {} : { variant: resume.variant }),
@@ -1517,7 +1528,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     const [sourceConfig] = await deriveMimirBetaPda({ programId: mimirProgramId, seed: "source_config",
       values: [addressBytes(feedId), Uint8Array.of(0)] });
     components[resume.compositeCreateClassicIndex ?? (resume.existingSentinelPools ? 1 : 0)] = { feedId, sourceConfig, quantityX64: 1n, createClassic: { baseMint: pool.baseMint,
-      ticker: "CHILD", pool, identity: { ...common.identity, asset: addr(50) }, policy: classicPolicy,
+      ticker: "CHILD", pool, identity: { ...common.identity, asset: addr(50) }, policy: { ...classicPolicy, ...(resume.depthFloorBps !== undefined ? { depthFloorBps: resume.depthFloorBps } : {}) },
       ...(resume.compositeCreateClassicVariant !== undefined ? { variant: resume.compositeCreateClassicVariant } : {}),
       ...(resume.compositeCreateClassicTemporalMode !== undefined ? { temporalMode: resume.compositeCreateClassicTemporalMode } : {}) } };
     if (resume.useFreshClassicConversion) solConversionSourceConfig = sourceConfig;
@@ -1709,14 +1720,14 @@ const zeroFeePrepared = await creationFixture(1, [governanceAuthority], "classic
 });
 assert.ok(tags(zeroFeePrepared).includes(90) && tags(zeroFeePrepared).includes(89), "zero-fee PumpSwap activation seals and samples its private row");
 assert.equal(zeroFeePrepared.snapshot, "warming");
-for (const pointOnly of [true, false]) {
+for (const pointOnly of [true, false]) for (const depthFloorBps of [undefined, 9_000]) {
   const depth = 1_001n, pool = { ...pumpswapV1Prepared.selectedPools![0]!, minDepthTo50BpsNative: depth, ...(pointOnly ? { pointOnly } : {}) };
   const prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
-    creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pools: [pool], simulatedPointOnlyRing: pointOnly, temporalMode: "sampled-interval" });
+    creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pools: [pool], depthFloorBps, simulatedPointOnlyRing: pointOnly, temporalMode: pointOnly ? "current-point" : "sampled-interval" });
   const appends = prepared.next!.transaction.instructions.map(({ data }) => Buffer.from(data))
     .filter((data) => data[0] === 78 && data[1] === 1);
   assert.equal(appends.length, 1);
-  assert.deepEqual([readU128(appends[0]!, 57), readU128(appends[0]!, 73)], [1n, 500n]);
+  assert.deepEqual([readU128(appends[0]!, 57), readU128(appends[0]!, 73)], [1n, depthFloorBps === undefined ? 90n : 900n]);
 }
 assert.deepEqual([zeroFeePrepared.readiness?.status, zeroFeePrepared.readiness?.requiredCount,
   zeroFeePrepared.readiness?.requiredSpanSeconds], ["warming", 13, 120n]);
@@ -1876,7 +1887,7 @@ for (const [side, pool] of [["base", dlmmV1Pool], ["quote", dlmmV1QuotePool]] as
   const appends = prepared.next!.transaction.instructions.map(({ data }) => Buffer.from(data))
     .filter((data) => data[0] === 78 && data[1] === 1);
   assert.equal(appends.length, 1);
-  assert.deepEqual([readU128(appends[0]!, 57), readU128(appends[0]!, 73)], [1n, 500n]);
+  assert.deepEqual([readU128(appends[0]!, 57), readU128(appends[0]!, 73)], [1n, 90n]);
 }
 const mixedV1Boundary = { creationBoundary: { source: "pumpswap-v1" as const, token2022Side: "base" as const },
   supportedAdapterVersionMasks: [0, 0, 0, 3] };
@@ -2429,7 +2440,7 @@ assert.deepEqual(liveCapacityClassic.selectedPools!.map(({ minLiquidityNative, m
 const liveCapacityAppend = fromBase64(liveCapacityClassic.next!.review.instructions[3]!.dataBase64);
 assert.deepEqual([...liveCapacityAppend.subarray(0, 2)], [78, 1]);
 assert.equal(readU128(liveCapacityAppend, 57), 1n);
-assert.equal(readU128(liveCapacityAppend, 73), 53_891n);
+assert.equal(readU128(liveCapacityAppend, 73), 9_700n);
 await provePreparedNext(onePoolClassic);
 assert.deepEqual(onePoolClassic.plan.steps.map((step) => ({ id: step.stepId, ordinal: step.ordinal,
   prerequisites: step.prerequisiteStepIds, signers: step.requiredSigners })), [
@@ -2765,7 +2776,7 @@ const r35Facts = [...new Map(r35Selected.flatMap((pool) => pool.creation.staticA
   [address, { address, owner: addr(47), executable: false }] as const))).values()];
 const r35Configured = r35Selected.map((pool) => ({ ...pool,
   minLiquidityNative: 1n,
-  minDepthTo50BpsNative: pool.minDepthTo50BpsNative / 2n > 0n ? pool.minDepthTo50BpsNative / 2n : 1n }));
+  minDepthTo50BpsNative: conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative, 900) }));
 const r35Artifacts = await buildMimirBetaClassicSourceArtifacts({ programId: addr(10), feedId: r35FeedId,
   baseMint: addr(6), quoteMint: addr(2), pools: r35Configured, physicalAccounts: r35Facts });
 assert.deepEqual(r35Artifacts.artifacts.map(({ source }) => source.venueGroup), [0, 1, 2, 1, 1]);
@@ -3058,12 +3069,21 @@ assert.ok(!sampledComposite.next!.step.expectedWrites.some(({ description }) => 
   "sample-only tag 87 does not create the root snapshot");
 // Inline createClassic forwards temporalMode to the Classic creation: point changes the draft, an invalid mode is refused there.
 {
-  const inline = (temporalMode?: string) => creationFixture(1, [creator], "composite", addr(9), { componentCount: 1, simulatedPointOnlyRing: true,
+  const inline = (temporalMode?: string, depthFloorBps?: number, revalidationCalls?: { count: number }) => creationFixture(1, [creator], "composite", addr(9), { componentCount: 1, simulatedPointOnlyRing: true, depthFloorBps, revalidationCalls,
     compositeCreateClassicPool: { ...pumpswapV1Prepared.selectedPools![0]!, pointOnly: true, creation: { ...pumpswapV1Prepared.selectedPools![0]!.creation,
       token2022Mint: null, adapterVersion: 0, tokenProgramId: addr(14) } }, allowCollateralFunding: true, collateralAccountMissing: true,
     supportedAdapterVersionMasks: [0, 0, 0, 0, 0, 0, 3, 0], ...(temporalMode ? { compositeCreateClassicTemporalMode: temporalMode as "current-point" } : {}) })
     .catch((error: unknown) => error as MimirBetaCollateralRequiredError);
   const [sampled, point, omitted] = [await inline("sampled-interval"), await inline("current-point"), await inline()];
+  const strict = await inline("current-point", 9_000);
+  assert.ok(strict instanceof MimirBetaCollateralRequiredError);
+  assert.notEqual(strict.draftHash, point.draftHash, "inline depth fraction forwarded to classic draft");
+  for (const bps of [0, -1, NaN, 1.5, 10_001]) {
+    const calls = { count: 0 };
+    const invalid = await inline("current-point", bps, calls);
+    assert.ok(invalid instanceof MimirBetaError && invalid.code === "INVALID_ARGUMENT");
+    assert.equal(calls.count, 0, "invalid inline fraction rejects before pool revalidation");
+  }
   assert.ok(sampled instanceof MimirBetaCollateralRequiredError && point instanceof MimirBetaCollateralRequiredError && omitted instanceof MimirBetaCollateralRequiredError);
   assert.notEqual(point.draftHash, sampled.draftHash, "inline point is not silently downgraded to sampled");
   assert.equal(omitted.draftHash, point.draftHash, "omitted inline mode on a fresh PumpSwap source resolves to current-point");
@@ -3498,8 +3518,37 @@ console.log("beta creation-stage tests passed");
   assert.ok(qualified.calls.simulation > 0, "a qualified reused DLMM row reaches review simulation");
   {
     const { mimirDlmmPointPreflight } = await import("../src/beta/live.js");
-    const { pool, accounts } = await component("meteora-dlmm", { binStep: 100 });
+    const { pool, accounts } = await component("meteora-dlmm", { binStep: 400 });
     const rows = new Map(accounts.map((account) => [account.address, account]));
+    const defaultFloor = await mimirDlmmPointPreflight(pool, rows, 5n, 1000n);
+    const { mimirClassicNativeTail } = await import("../src/beta/live.js");
+    const [oracleAddress] = await mimirClassicNativeTail(pool);
+    const pairAccount = accounts.find((account) => account.address === pool.pool)!;
+    pairAccount.data.set(addressBytes(oracleAddress!), 552);
+    const oracleData = new Uint8Array(96); oracleData.set([139, 194, 131, 179, 140, 179, 229, 244]);
+    putU64(oracleData, 24, 2n);
+    const nativeAccounts = [...accounts, { address: oracleAddress!, owner: pool.programId, data: oracleData }]
+      .map((account) => ({ ...account, data: new Uint8Array(account.data) }));
+    const dual = (depth: bigint) => creationFixture(1, [creator], "classic", addr(9), {
+      pools: [{ ...pool, minDepthTo50BpsNative: depth }], recipes: ["dual-native-point"],
+      baseMint: pool.baseMint, tokenProgramId: MIMIR_BETA_SPL_TOKEN_PROGRAM_ID,
+      nativeAccounts, preparationCalls: { blockhash: 0, simulation: 0 },
+      allowCollateralFunding: true, collateralAccountMissing: true,
+    });
+    await assert.rejects(dual(10n ** 30n), (e: MimirBetaError) => e.code === "DLMM_POINT_UNQUALIFIED" &&
+      /sealed depth floor/.test(e.message), "DUAL never falls back when native fraction exceeds point depth");
+    const adequate = await dual(defaultFloor * 20n).catch((error: unknown) => error);
+    assert.ok(adequate instanceof MimirBetaCollateralRequiredError, "adequate DUAL reaches prepared collateral draft");
+    const sharedFloor = conservativeMintOracleSourceConfigFloor(defaultFloor * 20n, 900);
+    assert.ok(sharedFloor > defaultFloor);
+    assert.equal(await mimirDlmmPointPreflight(pool, rows, 5n, 1000n, sharedFloor), sharedFloor,
+      "point window carries the larger shared native fraction");
+    const strictFloor = await mimirDlmmPointPreflight(pool, rows, 5n, 1000n, undefined, 9_000);
+    assert.ok(strictFloor > defaultFloor);
+    assert.equal(await mimirDlmmPointPreflight(pool, rows, 5n, 1000n, 50n), 50n,
+      "a sealed .80 half-depth floor remains unchanged under the new default");
+    assert.equal(await mimirDlmmPointPreflight(pool, rows, 5n, 1000n, 50n, 10_000), 50n,
+      "sealed floor bypasses recalibration even under an explicit stricter fraction");
     await assert.rejects(mimirDlmmPointPreflight(pool, rows, 5n, 1000n, 10n ** 30n), (e: MimirBetaError) => e.code === "DLMM_POINT_UNQUALIFIED" &&
       /sealed depth floor/.test(e.message), "sealed-floor control still refused");
   }

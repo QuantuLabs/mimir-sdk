@@ -68,8 +68,22 @@ const pool = (adapterType: number, d50: bigint) => ({ minDepthTo50BpsNative: d50
 const dust = assessMimirBetaCurrentPointProfile([pool(4, 15n)], { quoteDecimals: 6 });
 assert.equal(dust.dust, true); assert.equal(dust.recommended, false); assert.match(dust.disclosure!, /dust feed/);
 assert.equal(dust.readiness, "ready-after-first-publication");
-const ok = assessMimirBetaCurrentPointProfile([pool(4, 20_000_000n), pool(6, 40_000_000n)], { quoteDecimals: 6 });
-assert.equal(ok.floorBudgetNative, 10_000_000n); assert.equal(ok.caps!.positionUsdc6, 1_000_000n); assert.equal(ok.recommended, true);
+const pools = [pool(4, 20_000_000n), pool(6, 40_000_000n)];
+const ok = assessMimirBetaCurrentPointProfile(pools, { quoteDecimals: 6 });
+assert.deepEqual(ok.sourceFloorsNative, [1_800_000n, 3_600_000n]);
+assert.equal(ok.floorBudgetNative, 1_800_000n); assert.equal(ok.caps!.positionUsdc6, 180_000n); assert.equal(ok.recommended, false);
+for (const [depthFloorBps, floor, position] of [[5000, 10_000_000n, 1_000_000n], [9000, 18_000_000n, 1_800_000n]] as const) {
+  const selected = assessMimirBetaCurrentPointProfile(pools, { quoteDecimals: 6, depthFloorBps });
+  assert.deepEqual(selected.sourceFloorsNative, [floor, floor * 2n]);
+  assert.equal(selected.floorBudgetNative, floor); assert.equal(selected.caps!.positionUsdc6, position); assert.equal(selected.recommended, true);
+}
+for (const depthFloorBps of [0, -1, NaN, 1.5, 10_001])
+  assert.throws(() => assessMimirBetaCurrentPointProfile(pools, { quoteDecimals: 6, depthFloorBps }), { name: "RangeError", message: "depthFloorBps out of range" });
+for (const [depthFloorBps, floor, position, shared] of [[undefined, 180_000_000n, 18_000_000n, 45_000_000n], [5000, 1_000_000_000n, 100_000_000n, 250_000_000n]] as const) {
+  const repro = assessMimirBetaCurrentPointProfile([pool(4, 2_000_000_000n)], { quoteDecimals: 6, depthFloorBps });
+  assert.deepEqual(repro.sourceFloorsNative, [floor]); assert.equal(repro.floorBudgetNative, floor);
+  assert.equal(repro.caps!.positionUsdc6, position); assert.equal(repro.caps!.sharedUsdc6, shared);
+}
 assert.equal(assessMimirBetaCurrentPointProfile([pool(2, 1n)], { quoteDecimals: 6 }).admitted, false);
 console.log("current point: discovery dust disclosure ok");
 

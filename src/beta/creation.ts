@@ -159,6 +159,8 @@ export interface MimirBetaResumeInput {
 }
 
 export interface MimirBetaClassicPolicy {
+  /** Creation depth fraction in basis points (1..10000); defaults to 900 (9%). */
+  readonly depthFloorBps?: number;
   readonly profile: number;
   readonly riskTier: number;
   readonly priceExponent: number;
@@ -367,6 +369,7 @@ function requireInteger(value: number, minimum: number, maximum: number, label: 
 }
 
 function validateClassicPolicy(policy: MimirBetaClassicPolicy): void {
+  if (policy.depthFloorBps !== undefined) requireInteger(policy.depthFloorBps, 1, 10_000, "depth floor bps");
   for (const key of ["profile", "riskTier", "priceExponent", "maxDispersionBps", "maxSourceActivityAgeSlots",
     "minCoverageRatioBps", "maxConfidenceBps", "maxSnapshotAgeSlots"] as const) {
     if (typeof policy[key] !== "number") betaError("CREATION_CONTEXT_REQUIRED", `classic policy ${key} is required`);
@@ -1514,9 +1517,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     : !selectedPools.some((pool) => pool.creation.adapterType !== 3 && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion))
     ? undefined : committed ? betaError("INVALID_ARGUMENT", "resuming a point-capable source needs its bound temporalMode") : "current-point" as const);
   if (dlmmPoints.includes(true) && temporalMode !== "current-point") betaError("INVALID_ARGUMENT", "a current-point DLMM row needs temporalMode current-point");
-  const pointSource = (pool: MimirBetaEligiblePool, i: number) => temporalMode === "current-point" && (pool.creation.adapterType !== 3 || dlmmPoints[i]!) &&
-    mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion);
-  const hasPointSource = selectedPools.some(pointSource);
+  const depthFloorBps = args.policy.depthFloorBps ?? 900;
   const sealedFloors = committed ? await Promise.all(selectedPools.map(async (pool, i) => {
     if (!(duals[i] || dlmmPoints[i]) || pool.creation.adapterType !== 3) return undefined;
     const [address] = await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId, seed: "source_config", values: [addressBytes(feedId), Uint8Array.of(i)] });
@@ -1525,15 +1526,16 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   })) : [];
   const dlmmPointFloors = await Promise.all(selectedPools.map(async (pool, i) => {
     if (!(duals[i] || dlmmPoints[i]) || pool.creation.adapterType !== 3) return null;
-    const floor = await mimirDlmmPointPreflight(pool, context.captureAccounts, context.slot,
-      mimirAuthenticClockUnix(context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), context.slot, "DLMM point Clock is not authentic"), sealedFloors[i]);
-    return sealedFloors[i] ?? floor;
+    const nowUnix = mimirAuthenticClockUnix(context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), context.slot, "DLMM point Clock is not authentic");
+    const floor = await mimirDlmmPointPreflight(pool, context.captureAccounts, context.slot, nowUnix, sealedFloors[i], depthFloorBps);
+    if (sealedFloors[i] !== undefined || !duals[i]) return floor;
+    const nativeFloor = conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative, depthFloorBps);
+    return nativeFloor > floor
+      ? mimirDlmmPointPreflight(pool, context.captureAccounts, context.slot, nowUnix, nativeFloor, depthFloorBps) : floor;
   }));
   const configuredPools = selectedPools.map((pool, i) => ({ ...pool,
     minLiquidityNative: 1n,
-    minDepthTo50BpsNative: dlmmPointFloors[i] ?? (pool.creation.adapterType === 4 || pool.creation.adapterType === 6 || !hasPointSource
-      ? (pool.minDepthTo50BpsNative / 2n > 0n ? pool.minDepthTo50BpsNative / 2n : 1n)
-      : conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative)) }));
+    minDepthTo50BpsNative: dlmmPointFloors[i] ?? conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative, depthFloorBps) }));
   const sourceArtifacts = await buildMimirBetaClassicSourceArtifacts({ programId: dependencies.deployment.mimirProgramId,
     feedId, baseMint: args.baseMint, quoteMint: args.quoteMint, pools: configuredPools, physicalAccounts: facts,
     ...(temporalMode ? { temporalMode, dlmmPointRows: dlmmPoints } : {}) });
@@ -2292,6 +2294,7 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
   for (const component of args.components) {
     if (!component || !component.feedId || !component.sourceConfig || typeof component.quantityX64 !== "bigint") betaError("CREATION_CONTEXT_REQUIRED", "composite component context missing");
     if (component.quantityX64 < 1n || component.quantityX64 > U128_MAX) betaError("INVALID_ARGUMENT", "composite quantity X64 out of range");
+    if (component.createClassic) validateClassicPolicy(component.createClassic.policy);
   }
   const recipeOk = (r: unknown) => r === null || r === "spot" || r === "native-bounded" || isMimirClassicIntervalRecipe(r);
   if (args.componentRecipes !== undefined && (!Array.isArray(args.componentRecipes) || args.componentRecipes.length !== args.components.length ||

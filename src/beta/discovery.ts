@@ -1,6 +1,7 @@
 import { MIMIR_CURRENT_POINT_RECOMMENDED_POSITION_USDC6, mimirCurrentPointAdmitted, mimirCurrentPointCaps, mimirCurrentPointFloorBudget,
   type MimirCurrentPointCaps } from "../internal/currentPointCore.js";
 import type { Address } from "@solana/kit";
+import { conservativeMintOracleSourceConfigFloor } from "../math.js";
 import { addressBytes, bytesAddress, canonicalJson, domainHash, fromBase64, isZeroBytes } from "./bytes.js";
 import type { MimirBetaCluster } from "./deployment.js";
 import { betaError, MimirBetaError, MimirBetaPoolIneligibleError, MimirBetaStalePreparationError, type MimirBetaIneligibleReason } from "./errors.js";
@@ -1402,14 +1403,16 @@ export interface MimirBetaCurrentPointProfileAssessment {
   readonly disclosure: string | null;
 }
 
-/** Point profile estimate: F = max(1, D50/2) per AMMv4/PumpSwap source, F* = min over the cohort; never from off-chain liquidity. */
+/** Point profile estimate: F = max(1, floor(D50 * depthFloorBps / 10_000)) per AMMv4/PumpSwap source, F* = min over the cohort; never from off-chain liquidity. */
 export function assessMimirBetaCurrentPointProfile(pools: readonly MimirBetaEligiblePool[], quote: Readonly<{
-  quoteDecimals: number; quoteToUsdcLowerX64?: bigint }>): MimirBetaCurrentPointProfileAssessment {
+  quoteDecimals: number; quoteToUsdcLowerX64?: bigint;
+  /** Creation-policy depth fraction in basis points (1..10_000); defaults to 900 (9%). */
+  depthFloorBps?: number }>): MimirBetaCurrentPointProfileAssessment {
   const admitted = pools.length > 0 && pools.length <= 5 &&
     pools.every((pool) => pool.creation.adapterType !== 3 && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion));
   if (!admitted) return { admitted, sourceFloorsNative: [], floorBudgetNative: null, caps: null, readiness: "not-admitted",
     recommended: false, dust: false, disclosure: "current-point profile requires AMMv4 or PumpSwap sources" };
-  const sourceFloorsNative = pools.map((pool) => pool.minDepthTo50BpsNative / 2n > 0n ? pool.minDepthTo50BpsNative / 2n : 1n);
+  const sourceFloorsNative = pools.map((pool) => conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative, quote.depthFloorBps ?? 900));
   const floorBudgetNative = mimirCurrentPointFloorBudget(sourceFloorsNative);
   const caps = mimirCurrentPointCaps({ floorNative: floorBudgetNative, ...quote });
   const recommended = caps.positionUsdc6 >= MIMIR_CURRENT_POINT_RECOMMENDED_POSITION_USDC6;

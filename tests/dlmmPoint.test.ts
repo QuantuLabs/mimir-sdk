@@ -32,10 +32,15 @@ assert.deepEqual([ex.window, ex.sumX, ex.sumY, ex.twoSided], [4, 25n, 25n, true]
 assert.equal(meteoraDlmmPointDepth({ activeArray: array(0, { 0: [5n, 0n], 1: [5n, 0n] }), active: 0, binStep: 100, tokenXIsBase: true, baseDecimals: 6, quoteDecimals: 6,
   token2022: null, baseReserve: 10n, quoteReserve: 10n }).twoSided, false);
 
-// Fee rate and floor policy (§7.4): F = max(ceil(1e6/fee), max(1, depth/2)); refuse when ceil(1e6/fee) > depth.
+// Fee rate and floor policy (§7.4): F = max(ceil(1e6/fee), max(1, floor(depth*bps/10000))); refuse when ceil(1e6/fee) > depth.
 const pair = new Uint8Array(904); new DataView(pair.buffer).setUint16(8, 10_000, true); new DataView(pair.buffer).setUint16(80, 25, true);
 assert.equal(meteoraDlmmFeeRatePpm(pair), 2_500n);
-assert.deepEqual([meteoraDlmmPointFloor(25n, 100_000n), meteoraDlmmPointFloor(1_000n, 2_500n), meteoraDlmmPointFloor(5n, 100_000n)], [12n, 500n, null]);
+assert.deepEqual([meteoraDlmmPointFloor(25n, 100_000n), meteoraDlmmPointFloor(1_000n, 2_500n), meteoraDlmmPointFloor(5n, 100_000n)], [10n, 400n, null]);
+
+assert.equal(meteoraDlmmPointFloor(1_001n, 100_000n), 90n);
+assert.equal(meteoraDlmmPointFloor(1_001n, 100_000n, 9_000), 900n);
+assert.equal(meteoraDlmmPointFloor(10n, 100_000n, 1), 10n, "economic minimum dominates tiny fractions");
+for (const bps of [0, -1, NaN, 1.5, 10_001]) assert.throws(() => meteoraDlmmPointFloor(1_000n, 100_000n, bps), RangeError);
 
 // DUAL readiness classifier (§5.2), program mapping authoritative.
 const T = 2_000_000_000n;

@@ -358,7 +358,7 @@ const mimirDlmmBinArrayAddress = async (pool: MimirBetaEligiblePool, index: numb
  * A sealed floor (`sealedFloor`) must lie in `[ceil(10^6/fee), D50_point]`.
  */
 export async function mimirDlmmPointPreflight(pool: MimirBetaEligiblePool, rows: ReadonlyMap<Address, MimirBetaAccount | null>,
-  slot: bigint, nowUnix: bigint, sealedFloor?: bigint): Promise<bigint> {
+  slot: bigint, nowUnix: bigint, sealedFloor?: bigint, depthFloorBps = 900): Promise<bigint> {
   const refuse = (reason: MimirBetaDlmmPointError["reason"], message: string): never => { throw new MimirBetaDlmmPointError(reason, message, pool.pool); };
   const pair = exactProgramAccount(rows.get(pool.pool), METEORA_DLMM_PROGRAM, 904, "DLMM pool").data; const v = new DataView(pair.buffer, pair.byteOffset, 904);
   if (pair[82] !== 0) refuse("disabled", "DLMM pair is disabled");
@@ -386,7 +386,7 @@ export async function mimirDlmmPointPreflight(pool: MimirBetaEligiblePool, rows:
   if (sealedFloor !== undefined && (sealedFloor < meteoraDlmmPointEconFloor(fee) || sealedFloor > r.depth)) {
     refuse("econ-floor", "the feed's sealed depth floor does not fit the DLMM point window");
   }
-  return meteoraDlmmPointFloor(r.depth, fee) ?? refuse("econ-floor", "DLMM point depth cannot carry a non-zero fee floor");
+  return sealedFloor ?? meteoraDlmmPointFloor(r.depth, fee, depthFloorBps) ?? refuse("econ-floor", "DLMM point depth cannot carry a non-zero fee floor");
 }
 
 /** DLMM bin arrays just outside the capture plan's depth window, so a routeable `active ± 1` vector is always in the coherent read. */
