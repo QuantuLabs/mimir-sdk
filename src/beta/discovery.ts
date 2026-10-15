@@ -1406,7 +1406,7 @@ export interface MimirBetaCurrentPointProfileAssessment {
 export function assessMimirBetaCurrentPointProfile(pools: readonly MimirBetaEligiblePool[], quote: Readonly<{
   quoteDecimals: number; quoteToUsdcLowerX64?: bigint }>): MimirBetaCurrentPointProfileAssessment {
   const admitted = pools.length > 0 && pools.length <= 5 &&
-    pools.every((pool) => mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion));
+    pools.every((pool) => pool.creation.adapterType !== 3 && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion));
   if (!admitted) return { admitted, sourceFloorsNative: [], floorBudgetNative: null, caps: null, readiness: "not-admitted",
     recommended: false, dust: false, disclosure: "current-point profile requires AMMv4 or PumpSwap sources" };
   const sourceFloorsNative = pools.map((pool) => pool.minDepthTo50BpsNative / 2n > 0n ? pool.minDepthTo50BpsNative / 2n : 1n);

@@ -13,7 +13,9 @@ import {
   mimirConsumerClassicCellMetas, mimirFusedClassicRequest, orderMimirConsumerProducers, assertMimirClassicConverterAdmitted, verifyMimirClassicDefinitionDigest,
   type MimirClassicEvidenceV1, type MimirClassicExecutionLayout,
 } from "../src/beta/classicExecution.js";
-import { encodeMimirFusedDescriptor, mimirAdmittedRecipe } from "../src/beta/compositeExecution.js";
+import { decodeMimirCompositeExecution, deriveMimirFusedRecipe, encodeMimirFusedDescriptor, mimirAdmittedRecipe } from "../src/beta/compositeExecution.js";
+import { decodeMimirBetaLiveSource } from "../src/beta/liveAbi.js";
+import { compositeExecutionImage } from "./fixtures/compositeExecutionImage.js";
 import { canonicalRowImages, validRingV1 } from "./fixtures/compositeExecutionImage.js";
 import { addressBytes, bytesAddress, hex, sha256 } from "../src/beta/bytes.js";
 import { deriveMimirBetaPda } from "../src/beta/abi.js";
@@ -514,4 +516,26 @@ for (const dir of ["../src/", "../scripts/"]) {
   assert.deepEqual(rawSrc(new URL(dir, import.meta.url)).filter((f) => /colada/i.test(f)).map((f) => f.split("\n")[0]), [], `${dir} is consumer-agnostic`);
 }
 assert.ok(!/colada/i.test(readFileSync(new URL("../package.json", import.meta.url), "utf8")), "package.json is consumer-agnostic");
+
+// DLMM compact point (adapter 3, v0/v1, mode 5, K3/K4): build -> decode round-trip, classic and composite component; SourceConfig flags 1 only here.
+for (const v of [0, 1] as const) {
+  const dp = deriveMimirClassicRecipe({ role: "primary", adapterType: 3, adapterVersion: v, externalWidth: 6 + v, temporalModuleVersion: 4, currentPoint: true, minSlotGap: 0 });
+  assert.deepEqual([dp.mode, dp.temporalKind, dp.bindingWidth], [5, 5, 3 + v]);
+  const l = mimirClassicExecutionLayout([dp], []); const img = image(l); const st = decodeMimirClassicExecution(img);
+  const src = img.subarray(l.rowOffsets[0]! + 16, l.rowOffsets[0]! + 400);
+  assert.deepEqual([st.componentCount, new DataView(src.buffer, src.byteOffset).getUint32(12, true), decodeMimirBetaLiveSource(src).temporalMode], [1, 1, "current-point"]);
+  for (const flags of [0, 2]) {
+    const bad = Uint8Array.from(img); new DataView(bad.buffer).setUint32(l.rowOffsets[0]! + 16 + 12, flags, true);
+    assert.throws(() => decodeMimirClassicExecution(bad), `DLMM v${v} point row with SourceConfig flags ${flags}`);
+  }
+  const fc = deriveMimirFusedRecipe({ role: "component", adapterType: 3, adapterVersion: v, externalWidth: 6 + v, temporalModuleVersion: 4, currentPoint: true, minSlotGap: 0, accountsBindingVersion: 1 });
+  const rows = canonicalRowImages(FEED, [fc]);
+  const comp = decodeMimirCompositeExecution(compositeExecutionImage({ feedId: FEED, cfc: key(3), components: [fc],
+    images: { rows: [{ source: rows.sources[0]!, feed: rows.feed, plan: rows.plan }] } }));
+  assert.deepEqual([comp.componentCount, comp.components[0]!.descriptor.mode, comp.components[0]!.descriptor.adapterType], [1, 5, 3]);
+}
+for (const t of [0, 1, 2, 7]) {
+  const s = canonicalRowImages(FEED, [cpmm]).sources[0]!; s[49] = t; new DataView(s.buffer, s.byteOffset).setUint32(12, 1, true);
+  throws(() => decodeMimirBetaLiveSource(s), /InvalidSourceConfig/);
+}
 console.log("classicExecutionA2 ok", golden);

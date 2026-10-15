@@ -902,7 +902,7 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
       programId: pool.programId, poolOrMarket: pool.pool, baseVault: pool.baseVault, quoteVault: pool.quoteVault,
       tokenProgram: pool.creation.tokenProgramId, vaultAuthority: pool.creation.vaultAuthority,
       sourceConfigRevision: 1n, sourceSetRevision: 1n,
-      ...(args.temporalMode === "current-point" && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion)
+      ...(args.temporalMode === "current-point" && pool.creation.adapterType !== 3 && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion)
         ? { temporalMode: "current-point" as const } : {}),
     };
     const semanticLeaf = await sourceSemanticLeaf({ source, baseMint: args.baseMint, quoteMint: args.quoteMint, bump });

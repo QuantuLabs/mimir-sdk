@@ -20,9 +20,10 @@ const check = (ok: boolean, code: ConstructorParameters<typeof MimirSampledTempo
   if (!ok) throw new MimirSampledTemporalError(code);
 };
 
-/** Point mode is admitted only for AMMv4 (adapter 4, v0) and PumpSwap (adapter 6, v0/v1). */
+/** Point mode is admitted only for AMMv4 (adapter 4, v0), PumpSwap (adapter 6, v0/v1) and Meteora DLMM (adapter 3, v0/v1). */
 export function mimirCurrentPointAdmitted(adapterType: number, adapterVersion: number): boolean {
-  return (adapterType === 4 && adapterVersion === 0) || (adapterType === 6 && (adapterVersion === 0 || adapterVersion === 1));
+  return (adapterType === 4 && adapterVersion === 0) ||
+    ((adapterType === 6 || adapterType === 3) && (adapterVersion === 0 || adapterVersion === 1));
 }
 
 export function mimirTemporalModeFromSourceFlags(flags: number, adapterType: number, adapterVersion: number): MimirTemporalMode {

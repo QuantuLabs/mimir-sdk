@@ -1502,9 +1502,9 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   if (args.temporalMode !== undefined && args.temporalMode !== "current-point" && args.temporalMode !== "sampled-interval") {
     betaError("INVALID_ARGUMENT", "temporalMode invalid");
   }
-  const temporalMode = args.temporalMode ?? (!selectedPools.some((pool) => mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion))
+  const temporalMode = args.temporalMode ?? (!selectedPools.some((pool) => pool.creation.adapterType !== 3 && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion))
     ? undefined : committed ? betaError("INVALID_ARGUMENT", "resuming a point-capable source needs its bound temporalMode") : "current-point" as const);
-  const pointSource = (pool: MimirBetaEligiblePool) => temporalMode === "current-point" &&
+  const pointSource = (pool: MimirBetaEligiblePool) => temporalMode === "current-point" && pool.creation.adapterType !== 3 &&
     mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion);
   const hasPointSource = selectedPools.some(pointSource);
   const dlmmPointFloors = await Promise.all(selectedPools.map((pool, i) => duals[i] && pool.creation.adapterType === 3
