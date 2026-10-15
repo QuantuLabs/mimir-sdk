@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.78
+
+- `prepareMimirStandalonePublication` routes a failed normal exact-wire simulation through the group's `preparationDrift`: a composite tag-87 Custom 46 with a moved canonical CLMM window is typed `PREPARATION_STALE`; an unchanged window keeps the hard error.
+- `prepareMimirStandalonePublication` returns the group's `preparationDrift(err, logs)` so a consumer can classify a finalized failed send with its exact error and logs.
+
 ## 0.4.0-onetx.77
 
 - Custom 46 on a composite tag-87 below-floor publication simulation and on a creation/first-publication review simulation goes through the same Raydium CLMM window proof as tag 89: a moved canonical tick-array window is typed `PREPARATION_STALE`, an unchanged window keeps the hard error.
