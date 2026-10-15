@@ -6,6 +6,7 @@ import { PublicKey } from "@solana/web3.js";
 import { none, publicKey } from "@metaplex-foundation/umi";
 import { option, publicKey as publicKeySerializer, string, u32, u64 } from "@metaplex-foundation/umi/serializers";
 import {
+  mimirBetaDlmmRouteableLegacyDepth,
   MIMIR_BETA_ORCA_WHIRLPOOLS_CONFIG_MAINNET,
   MIMIR_BETA_SPL_TOKEN_PROGRAM_ID,
   deriveMimirBetaPumpSwapBoostVault,
@@ -1587,3 +1588,47 @@ for (const [family, seed] of [["orca-whirlpool", 1501], ["raydium-cpmm", 1502], 
 }
 
 console.log("beta capture tests passed");
+
+// Routeable legacy calibration spans the authenticated neighbors; direct capture stays clipped.
+for (const activeId of [0, 70]) for (const reverseStorage of [false, true]) {
+  const fixture = await makeBetaCaptureFixture("meteora-dlmm", { activeId, binStep: 50, reverseStorage,
+    baseAmount: 2_000_000_000n, quoteAmount: 2_000_000_000n });
+  const pair = poolRow(fixture); const activeIndex = Math.floor(activeId / 70);
+  const arrays = [-1, 0, 1].map((delta) => {
+    const index = activeIndex + delta; const le = Buffer.alloc(8); le.writeBigInt64LE(BigInt(index));
+    const binAddress = new PublicKey(PublicKey.findProgramAddressSync([Buffer.from("bin_array"),
+      new PublicKey(pair.address).toBuffer(), le], new PublicKey(pair.owner))[0]).toBase58() as Address;
+    const data = new Uint8Array(10_136); data.set([92, 142, 92, 220, 5, 148, 70, 181]); data[16] = 1;
+    const view = new DataView(data.buffer); view.setBigInt64(8, BigInt(index), true); data.set(addressBytes(pair.address), 24);
+    for (const [id, x, y] of [[activeId - 1, 0n, 1_000_000_000n], [activeId, 10_000n, 10_000n], [activeId + 1, 1_000_000_000n, 0n]] as const) {
+      if (Math.floor(id / 70) !== index) continue;
+      const offset = 56 + (id - index * 70) * 144;
+      view.setBigUint64(offset, x, true); view.setBigUint64(offset + 8, y, true);
+      if (id === activeId) { const price = meteoraDlmmPriceFromIdX64(activeId, 50);
+        view.setBigUint64(offset + 16, price & (Q64 - 1n), true); view.setBigUint64(offset + 24, price >> 64n, true); }
+    }
+    return { address: binAddress, owner: pair.owner, executable: false, data };
+  }) as [MimirBetaCapturedAccount, MimirBetaCapturedAccount, MimirBetaCapturedAccount];
+  const input = { ...fixture.input, accounts: fixture.input.accounts.map((row) => arrays.find((a) => a.address === row.address) ?? row) };
+  const direct = await decodeMimirBetaCaptureCandidate(input);
+  const args = { pool: pair.address, pair, ...fixture.input.pair, binArrays: arrays };
+  const price = meteoraDlmmPriceFromIdX64(activeId, 50);
+  const expected = reverseStorage ? (1_000_010_000n * (Q64 * Q64 / price) / Q64) : 1_000_010_000n;
+  assert.equal(await mimirBetaDlmmRouteableLegacyDepth(args), expected);
+  if (activeId === 0) assert.equal(direct.minDepthTo50BpsNative, 10_000n);
+  for (const mutate of [
+    (a: MimirBetaCapturedAccount) => ({ ...a, owner: fixtureAddress(242) }),
+    (a: MimirBetaCapturedAccount) => ({ ...a, executable: true }),
+    (a: MimirBetaCapturedAccount) => ({ ...a, data: a.data.slice(1) }),
+    (a: MimirBetaCapturedAccount) => { const data = a.data.slice(); data[0] ^= 1; return { ...a, data }; },
+    (a: MimirBetaCapturedAccount) => { const data = a.data.slice(); data[8] ^= 1; return { ...a, data }; },
+    (a: MimirBetaCapturedAccount) => { const data = a.data.slice(); data[24] ^= 1; return { ...a, data }; },
+    (a: MimirBetaCapturedAccount) => { const data = a.data.slice(); data[16] = 0; return { ...a, data }; },
+    (a: MimirBetaCapturedAccount) => { const data = a.data.slice(); data[17] = 1; return { ...a, data }; },
+  ]) {
+    await assert.rejects(mimirBetaDlmmRouteableLegacyDepth({ ...args, binArrays: [arrays[0], arrays[1], mutate(arrays[2])] }),
+      "unused upper neighbor must still authenticate");
+  }
+  await assert.rejects(mimirBetaDlmmRouteableLegacyDepth({ ...args, binArrays: [arrays[0], arrays[1], arrays[1]] }));
+  await assert.rejects(mimirBetaDlmmRouteableLegacyDepth({ ...args, baseMint: fixtureAddress(242) }));
+}

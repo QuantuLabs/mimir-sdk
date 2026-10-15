@@ -55,7 +55,7 @@ import {
   type MimirBetaSplMintContext,
   type MimirBetaSplTokenAccountContext,
 } from "./context.js";
-import { MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "./capture.js";
+import { mimirBetaDlmmRouteableLegacyDepth, MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "./capture.js";
 import { classifyToken2022Mint, classifyToken2022PumpSwapMetadataMint, isToken2022ClmmAccountError, isToken2022ClmmPolicyError } from "../token2022Clmm.js";
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID, type MimirBetaDeployment } from "./deployment.js";
@@ -109,7 +109,7 @@ import type { MimirBetaAccount, MimirBetaInstruction, MimirBetaSourceFamily } fr
 import { mimirBetaEligiblePoolConditions, withMimirBetaPoolBindingVariant, type MimirBetaEligiblePool, type MimirBetaPoolCreationBinding,
   type MimirBetaPoolDiscovery } from "./discovery.js";
 import { MIMIR_COND } from "../liveness.js";
-import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirDlmmPointPreflight, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
+import { freshDynamicAccounts, freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirDlmmPointPreflight, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
   MimirClassicNativeNotReadyError, mimirAuthenticClockUnix, type MimirClassicRowRecipe, isMimirClassicIntervalRecipe, mimirClassicIntervalRow,
   mimirClassicIntervalPins, assertMimirClassicIntervalGeneration, assertMimirClassicDammRecipePolicy, mimirClassicOrcaMarkerReadiness, type MimirClassicIntervalRecipe,
   mimirDlmmRouteableEdgeArrays, evaluateMimirBetaConverterLegs, type MimirBetaConverterEligibility, mimirClassicNativeRebuild, type MimirClassicNativeReadiness,
@@ -1519,23 +1519,39 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   if (dlmmPoints.includes(true) && temporalMode !== "current-point") betaError("INVALID_ARGUMENT", "a current-point DLMM row needs temporalMode current-point");
   const depthFloorBps = args.policy.depthFloorBps ?? 900;
   const sealedFloors = committed ? await Promise.all(selectedPools.map(async (pool, i) => {
-    if (!(duals[i] || dlmmPoints[i]) || pool.creation.adapterType !== 3) return undefined;
+    if (!(duals[i] || dlmmPoints[i] || pool.creation.bindingVariant === "routeable") || pool.creation.adapterType !== 3) return undefined;
     const [address] = await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId, seed: "source_config", values: [addressBytes(feedId), Uint8Array.of(i)] });
     const account = (await new FinalizedRpcReader(dependencies.rpc, "confirmed").accounts([address], context.slot)).value[0];
     return account?.owner === dependencies.deployment.mimirProgramId ? decodeMimirBetaLiveSource(account.data).minDepthTo50BpsNative : undefined;
   })) : [];
+  const captureContext = dynamicCapture ? { observedSlot: context.slot,
+    observedUnixTimestamp: mimirAuthenticClockUnix(context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), context.slot, "creation capture Clock is not authentic") } : undefined;
+  const legacyFloors = await Promise.all(selectedPools.map(async (pool, i) => {
+    if (sealedFloors[i] !== undefined) return sealedFloors[i]!;
+    let depth = pool.minDepthTo50BpsNative;
+    if (pool.creation.adapterType === 3 && pool.creation.bindingVariant === "routeable" && !dlmmPoints[i]) {
+      const addresses = await freshDynamicAccounts(pool, context.captureAccounts, false, captureContext);
+      const binArrays = addresses.map((address) => context.captureAccounts.get(address)
+        ?? betaError("PLAN_STALE", "routeable DLMM bin array missing", address));
+      depth = await mimirBetaDlmmRouteableLegacyDepth({ pool: pool.pool,
+        pair: context.captureAccounts.get(pool.pool) ?? betaError("PLAN_STALE", "routeable DLMM pair missing", pool.pool),
+        baseMint: pool.baseMint, quoteMint: pool.quoteMint,
+        binArrays: binArrays as [MimirBetaAccount, MimirBetaAccount, MimirBetaAccount] });
+    }
+    return conservativeMintOracleSourceConfigFloor(depth, depthFloorBps);
+  }));
   const dlmmPointFloors = await Promise.all(selectedPools.map(async (pool, i) => {
     if (!(duals[i] || dlmmPoints[i]) || pool.creation.adapterType !== 3) return null;
     const nowUnix = mimirAuthenticClockUnix(context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), context.slot, "DLMM point Clock is not authentic");
     const floor = await mimirDlmmPointPreflight(pool, context.captureAccounts, context.slot, nowUnix, sealedFloors[i], depthFloorBps);
     if (sealedFloors[i] !== undefined || !duals[i]) return floor;
-    const nativeFloor = conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative, depthFloorBps);
+    const nativeFloor = legacyFloors[i]!;
     return nativeFloor > floor
       ? mimirDlmmPointPreflight(pool, context.captureAccounts, context.slot, nowUnix, nativeFloor, depthFloorBps) : floor;
   }));
   const configuredPools = selectedPools.map((pool, i) => ({ ...pool,
     minLiquidityNative: 1n,
-    minDepthTo50BpsNative: dlmmPointFloors[i] ?? conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative, depthFloorBps) }));
+    minDepthTo50BpsNative: sealedFloors[i] ?? dlmmPointFloors[i] ?? legacyFloors[i]! }));
   const sourceArtifacts = await buildMimirBetaClassicSourceArtifacts({ programId: dependencies.deployment.mimirProgramId,
     feedId, baseMint: args.baseMint, quoteMint: args.quoteMint, pools: configuredPools, physicalAccounts: facts,
     ...(temporalMode ? { temporalMode, dlmmPointRows: dlmmPoints } : {}) });
@@ -1642,8 +1658,6 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   intervals.forEach((r, row) => { if (r === "damm-onlyb-interval-v1" || r === "damm-reserve-interval-v3") assertMimirClassicDammRecipePolicy({ row,
     version: r === "damm-onlyb-interval-v1" ? 1 : 3, pool: selectedPools[row]!.pool, poolAccount: context.captureAccounts.get(selectedPools[row]!.pool) }); });
   intervals.forEach((r) => { if (r) assertMimirClassicIntervalGeneration(r, context.captureAccounts, cluster); });
-  const captureContext = dynamicCapture ? { observedSlot: context.slot,
-    observedUnixTimestamp: mimirAuthenticClockUnix(context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), context.slot, "creation capture Clock is not authentic") } : undefined;
   const rowSources = await Promise.all(sourceArtifacts.artifacts.map(async (artifact, index): Promise<MimirFusedRowSource> => {
     const pool = selectedPools[index]!;
     const tail = nativeTails[index];

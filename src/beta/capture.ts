@@ -1269,14 +1269,16 @@ function baseNativeToQuoteNative(amount: bigint, normalizedPrice: bigint, baseDe
 
 async function decodeMeteoraDlmm(
   roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean,
-  baseDecimals: number, quoteDecimals: number,
+  baseDecimals: number, quoteDecimals: number, routeableLegacy = false,
 ): Promise<{ authority: Address; depth: bigint; rawQuotePerBaseX64: bigint; conditions: number }> {
   const program = PROGRAMS["meteora-dlmm"]; const active = i32(data, 76); const step = u16(data, 80);
   if (step <= 0 || step > 400) fail("invalid DLMM bin step", pool);
   const target = Math.ceil(50 / step); const checkedLower = checkedTick(active - target); const checkedUpper = checkedTick(active + target);
   const activeArrayLower = floorDiv(active, 70) * 70;
-  const lower = Math.max(checkedLower, activeArrayLower); const upper = Math.min(checkedUpper, activeArrayLower + 69);
-  const lowerIndex = floorDiv(lower, 70); const upperIndex = floorDiv(upper, 70);
+  const lower = routeableLegacy ? checkedLower : Math.max(checkedLower, activeArrayLower);
+  const upper = routeableLegacy ? checkedUpper : Math.min(checkedUpper, activeArrayLower + 69);
+  const lowerIndex = routeableLegacy ? floorDiv(active, 70) - 1 : floorDiv(lower, 70);
+  const upperIndex = routeableLegacy ? floorDiv(active, 70) + 1 : floorDiv(upper, 70);
   const arrays = new Map<number, Uint8Array>();
   for (let index = lowerIndex; index <= upperIndex; index += 1) {
     const account = requiredAccount(roles, "bin-array", index);
@@ -1284,6 +1286,9 @@ async function decodeMeteoraDlmm(
     const array = requireEnvelope(account, account.address, program, 10_136);
     requireDiscriminator(array, Uint8Array.of(92, 142, 92, 220, 5, 148, 70, 181), account.address);
     if (i64(array, 8) !== BigInt(index) || key(array, 24) !== pool) fail("invalid DLMM bin relation", account.address);
+    if (routeableLegacy && (array[16]! < 1 || array[16]! > 3 || array.subarray(17, 24).some((byte) => byte !== 0))) {
+      fail("invalid DLMM bin array header", account.address);
+    }
     arrays.set(index, array);
   }
   const bin = (id: number): { x: bigint; y: bigint; price: bigint } => {
@@ -1300,10 +1305,36 @@ async function decodeMeteoraDlmm(
   const normalized = baseIsA
     ? normalizedDirectQ64PriceX64(rawPrice, baseDecimals, quoteDecimals)
     : normalizedInverseQ64PriceX64(rawPrice, baseDecimals, quoteDecimals);
-  const yQuote = baseIsA ? y : baseNativeToQuoteNative(y, normalized, baseDecimals, quoteDecimals);
-  const xQuote = baseIsA ? baseNativeToQuoteNative(x, normalized, baseDecimals, quoteDecimals) : x;
+  const yQuote = baseIsA ? y : routeableLegacy ? assertU128(y * rawQuotePerBaseX64(rawPrice, false) / Q64)
+    : baseNativeToQuoteNative(y, normalized, baseDecimals, quoteDecimals);
+  const xQuote = !baseIsA ? x : routeableLegacy ? assertU128(x * rawPrice / Q64)
+    : baseNativeToQuoteNative(x, normalized, baseDecimals, quoteDecimals);
   const depth = min(xQuote, yQuote); if (depth <= 0n && conditions === 0) fail("zero DLMM depth", pool);
   return { authority: pool, depth, rawQuotePerBaseX64: rawQuotePerBaseX64(rawPrice, baseIsA), conditions };
+}
+
+/** @internal Current pair/closure already authenticated by freshDynamicAccounts. */
+export async function mimirBetaDlmmRouteableLegacyDepth(args: Readonly<{
+  pool: Address;
+  pair: MimirBetaCapturedAccount;
+  baseMint: Address;
+  quoteMint: Address;
+  binArrays: readonly [MimirBetaCapturedAccount, MimirBetaCapturedAccount, MimirBetaCapturedAccount];
+}>): Promise<bigint> {
+  const pair: CapacityAccount = { ...args.pair, role: "pool" };
+  const data = requireEnvelope(pair, args.pool, PROGRAMS["meteora-dlmm"], 904);
+  requireDiscriminator(data, Uint8Array.of(33, 11, 49, 98, 181, 101, 177, 13), args.pool);
+  const baseIsA = key(data, 88) === args.baseMint && key(data, 120) === args.quoteMint;
+  if (!baseIsA && !(key(data, 88) === args.quoteMint && key(data, 120) === args.baseMint)) fail("DLMM pair orientation mismatch", args.pool);
+  if (args.binArrays.length !== 3 || new Set([args.pool, ...args.binArrays.map((row) => row.address)]).size !== 4) {
+    fail("DLMM routeable array closure is not unique", args.pool);
+  }
+  const activeIndex = floorDiv(i32(data, 76), 70);
+  const roles = new Map(args.binArrays.map((row, offset) => {
+    const index = activeIndex + offset - 1;
+    return [roleKey("bin-array", index), { ...row, role: "bin-array" as const, index }] as const;
+  }));
+  return (await decodeMeteoraDlmm(roles, args.pool, data, baseIsA, 0, 0, true)).depth;
 }
 
 function cpAmmDepth(data: Uint8Array, baseIsA: boolean): bigint {

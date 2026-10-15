@@ -612,6 +612,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     pools?: readonly unknown[];
     slot?: bigint;
     freshEvidenceSlot?: bigint;
+    clockUnix?: bigint;
     freshFloorDrift?: boolean;
     enforceEvidenceWindow?: true;
     action?: Readonly<{ status: number; effectiveSlot: bigint; expiresSlot: bigint }>;
@@ -1047,7 +1048,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   };
   for (const extra of resume.nativeAccounts ?? []) add(extra.address, extra.owner, extra.data);
   {
-    const clock = new Uint8Array(40); putU64(clock, 0, resume.slot ?? 5n); putU64(clock, 32, 1000n);
+    const clock = new Uint8Array(40); putU64(clock, 0, resume.slot ?? 5n); putU64(clock, 32, resume.clockUnix ?? 1000n);
     add("SysvarC1ock11111111111111111111111111111111" as Address, "Sysvar1111111111111111111111111111111111111" as Address, clock);
   }
   const fundingCostRpc = resume.fundingCostRpc;
@@ -3529,20 +3530,6 @@ console.log("beta creation-stage tests passed");
     putU64(oracleData, 24, 2n);
     const nativeAccounts = [...accounts, { address: oracleAddress!, owner: pool.programId, data: oracleData }]
       .map((account) => ({ ...account, data: new Uint8Array(account.data) }));
-    const dual = (depth: bigint) => creationFixture(1, [creator], "classic", addr(9), {
-      pools: [{ ...pool, minDepthTo50BpsNative: depth }], recipes: ["dual-native-point"],
-      baseMint: pool.baseMint, tokenProgramId: MIMIR_BETA_SPL_TOKEN_PROGRAM_ID,
-      nativeAccounts, preparationCalls: { blockhash: 0, simulation: 0 },
-      allowCollateralFunding: true, collateralAccountMissing: true,
-    });
-    await assert.rejects(dual(10n ** 30n), (e: MimirBetaError) => e.code === "DLMM_POINT_UNQUALIFIED" &&
-      /sealed depth floor/.test(e.message), "DUAL never falls back when native fraction exceeds point depth");
-    const adequate = await dual(defaultFloor * 20n).catch((error: unknown) => error);
-    assert.ok(adequate instanceof MimirBetaCollateralRequiredError, "adequate DUAL reaches prepared collateral draft");
-    const sharedFloor = conservativeMintOracleSourceConfigFloor(defaultFloor * 20n, 900);
-    assert.ok(sharedFloor > defaultFloor);
-    assert.equal(await mimirDlmmPointPreflight(pool, rows, 5n, 1000n, sharedFloor), sharedFloor,
-      "point window carries the larger shared native fraction");
     const strictFloor = await mimirDlmmPointPreflight(pool, rows, 5n, 1000n, undefined, 9_000);
     assert.ok(strictFloor > defaultFloor);
     assert.equal(await mimirDlmmPointPreflight(pool, rows, 5n, 1000n, 50n), 50n,
@@ -3551,6 +3538,98 @@ console.log("beta creation-stage tests passed");
       "sealed floor bypasses recalibration even under an explicit stricter fraction");
     await assert.rejects(mimirDlmmPointPreflight(pool, rows, 5n, 1000n, 10n ** 30n), (e: MimirBetaError) => e.code === "DLMM_POINT_UNQUALIFIED" &&
       /sealed depth floor/.test(e.message), "sealed-floor control still refused");
+  }
+  {
+    const { withMimirBetaPoolBindingVariant } = await import("../src/beta/discovery.js");
+    const { mimirDlmmPointPreflight, mimirClassicNativeTail } = await import("../src/beta/live.js");
+    const capture = await makeBetaCaptureFixture("meteora-dlmm", { seed: 30, activeId: 0, binStep: 50,
+      baseMint: addr(181), quoteMint: common.quoteMint, baseAmount: 2_000_000_000n, quoteAmount: 2_000_000_000n });
+    const pair = capture.input.accounts[0]!; putU16(pair.data, 8, 20_000);
+    const arrays = await Promise.all([-1, 0, 1].map(async (index) => {
+      const le = new Uint8Array(8); new DataView(le.buffer).setBigInt64(0, BigInt(index), true);
+      const [address] = await getProgramDerivedAddress({ programAddress: pair.owner,
+        seeds: [utf8("bin_array"), addressBytes(pair.address), le] });
+      const data = new Uint8Array(10_136); data.set([92, 142, 92, 220, 5, 148, 70, 181]); data[16] = 1;
+      new DataView(data.buffer).setBigInt64(8, BigInt(index), true); data.set(addressBytes(pair.address), 24);
+      return { address, owner: pair.owner, data };
+    }));
+    const stock = (heavy: bigint) => {
+      for (const a of arrays) a.data.fill(0, 56);
+      putU64(arrays[0]!.data, 56 + 69 * 144 + 8, heavy);
+      putU64(arrays[1]!.data, 56, 10_000n); putU64(arrays[1]!.data, 64, 10_000n);
+      putU64(arrays[1]!.data, 80, 1n); // active stored price Q64
+      putU64(arrays[1]!.data, 56 + 144, heavy);
+    };
+    stock(1_000_000_000n);
+    const context = { observedSlot: 5n, observedUnixTimestamp: 1_800_000_000n };
+    const readPlan = deriveMimirBetaCaptureReadPlan({ descriptor: capture.input.descriptor, primary: pair, pair: capture.input.pair, context });
+    const candidate = await decodeMimirBetaCaptureCandidate({ ...capture.input, context, expectedPlan: readPlan,
+      accounts: capture.input.accounts.map((a) => ({ ...(arrays.find((b) => b.address === a.address) ?? a), executable: false })) });
+    assert.equal(candidate.minDepthTo50BpsNative, 10_000n);
+    const direct = { ...candidate, eligibility: "eligible", observedSlot: 5n, validThroughSlot: 10n, evidenceHash: "b".repeat(64), readPlan,
+      creation: capture.creation, minLiquidityNative: 1n } as MimirBetaEligiblePool;
+    const pool = await withMimirBetaPoolBindingVariant(direct, "routeable");
+    const [oracleAddress] = await mimirClassicNativeTail(pool); pair.data.set(addressBytes(oracleAddress!), 552);
+    const oracleData = new Uint8Array(128); oracleData.set([139, 194, 131, 179, 140, 179, 229, 244]);
+    putU64(oracleData, 8, 2n); putU64(oracleData, 16, 3n); putU64(oracleData, 24, 3n);
+    [[600n, 700n], [750n, 850n], [900n, 990n]].forEach(([created, updated], i) => {
+      putU64(oracleData, 32 + 32 * i + 16, context.observedUnixTimestamp - 1000n + created!);
+      putU64(oracleData, 32 + 32 * i + 24, context.observedUnixTimestamp - 1000n + updated!);
+    });
+    const accounts = [...capture.fixtureAccounts.filter((a) => !arrays.some((b) => a.address === b.address))
+      .map((a) => ({ ...a, data: new Uint8Array(a.data) })), ...arrays,
+      { address: oracleAddress!, owner: pair.owner, data: oracleData }];
+    const prepare = (recipe: string, selected = pool, extra: Partial<NonNullable<Parameters<typeof creationFixture>[4]>> = {}) =>
+      creationFixture(1, [creator], "classic", addr(9), { pools: [selected], recipes: [recipe],
+        baseMint: pool.baseMint, tokenProgramId: MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, nativeAccounts: accounts, clockUnix: context.observedUnixTimestamp, ...extra });
+    const calls = { blockhash: 0, simulation: 0 };
+    await assert.rejects(prepare("dual-native-point", pool, { preparationCalls: calls, allowCollateralFunding: true, collateralAccountMissing: true }),
+      (e: MimirBetaError) => e.code === "DLMM_POINT_UNQUALIFIED" && /sealed depth floor/.test(e.message));
+    assert.deepEqual(calls, { blockhash: 0, simulation: 0 });
+    const floorOf = (p: Awaited<ReturnType<typeof creationFixture>>) => {
+      const append = p.next!.transaction.instructions.find((ix) => ix.data[0] === 78 && ix.data[1] === 1)!;
+      return readU128(append.data, 73);
+    };
+    assert.equal(floorOf(await prepare("spot")), 90_000_900n);
+    assert.ok(50_000_500n < 90_000_900n, "matched full-basis 95% pull falls below the sealed legacy floor");
+    assert.equal(floorOf(await prepare("spot", direct)), 900n, "direct stays clipped with heavy neighbors");
+    assert.equal(floorOf(await prepare("current-point", direct, { simulatedPointOnlyRing: true })), 900n,
+      "explicit compact point stays unchanged");
+    const emittedFloor = async (recipe: string) => {
+      const wire = { value: null as string | null };
+      // Capture the actual builder wire before the generic simulator fabricates a publication.
+      await assert.rejects(prepare(recipe, pool, { simulationWire: wire }), /captured activation simulation/);
+      const append = decodeMimirInstructions(wire.value!, addr(10)).find(({ data }) => data[0] === 78 && data[1] === 1)!;
+      return readU128(append.data, 73);
+    };
+    assert.equal(await emittedFloor("native-bounded"), 90_000_900n);
+    stock(10_000n);
+    assert.equal(await emittedFloor("dual-native-point"), 1_800n);
+    const rows = new Map(accounts.map((a) => [a.address, { ...a, executable: false, lamports: 10n }]));
+    assert.equal(await mimirDlmmPointPreflight(pool, rows, 5n, 1000n, 1_800n), 1_800n);
+    const initial = await prepare("spot");
+    const receipt = await signedStageReceipt(initial.next!);
+    const feedId = initial.plan.feedId;
+    const [sourceConfig] = await deriveMimirBetaPda({ programId: addr(10), seed: "source_config",
+      values: [addressBytes(feedId), Uint8Array.of(0)] });
+    const sourceData = Uint8Array.from(buildTestSourceConfigHeader(0));
+    putU128(sourceData, SOURCE_OFFSETS.minDepthTo50BpsNative, 1_800n);
+    sourceData.set(addressBytes(feedId), SOURCE_OFFSETS.feedId);
+    stock(1_000_000_000n);
+    const resumed = await prepare("spot", initial.selectedPools![0]!, { receipts: [receipt],
+      nativeAccounts: [...accounts, { address: sourceConfig, owner: addr(10), data: sourceData }] });
+    assert.equal(resumed.draftHash, initial.draftHash, "sealed ordinary routeable floor survives changed live legacy stock");
+    stock(10_000n);
+    for (const bad of ["missing", "index", "pool"] as const) {
+      const broken = accounts.map((a) => ({ ...a, data: a.data.slice() }));
+      const upper = broken.findIndex((a) => a.address === arrays[2]!.address);
+      if (bad === "missing") broken.splice(upper, 1);
+      else broken[upper]!.data[bad === "index" ? 8 : 24] ^= 1;
+      const calls = { blockhash: 0, simulation: 0 };
+      await assert.rejects(prepare("spot", pool, { nativeAccounts: broken, preparationCalls: calls,
+        allowCollateralFunding: true, collateralAccountMissing: true }));
+      assert.deepEqual(calls, { blockhash: 0, simulation: 0 }, `bad ${bad} neighbor refuses before payment`);
+    }
   }
   const compatible = await probe("raydium-clmm", { tickSpacing: 100 });
   assert.ok(!(compatible.result instanceof MimirBetaCompositeQualityError), String(compatible.result));
