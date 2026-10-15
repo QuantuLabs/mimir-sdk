@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.74
+
+- A Fresh Meteora DLMM compact-point classic execution (adapter 3, SourceConfig `flags = 1`) no longer fails `decodeMimirClassicExecution` with `InvalidClassicExecution: ring image`. The SourceRing point-only image is admitted for adapters 3, 4 and 6, mirroring the program `unpack_point_only_ring`; the same ring decode serves composite component rows. Other adapters carrying the point flag are still refused, and the AMM v4/PumpSwap sampled-tail paths are unchanged.
+
 ## 0.4.0-onetx.73
 
 - DUAL (`dual-native-point`) classic creation on an idle CPMM v0 / DLMM pool no longer fails with `RECONCILIATION_CONFLICT: snapshot is not a finalized source-5 bounded publication`. DUAL rows expect a new `dual-feed-snapshot-v5` codec: the activation snapshot is either the native bounded publication (source 5) or the current-point publication (source 7), validated with the same strictness, and bound to the classic execution proof v2 decision of the same branch (mode, revision, slot). Native-bounded and spot recipes are unchanged; a source-7 snapshot for a non-DUAL recipe is still refused.
