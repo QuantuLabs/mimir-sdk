@@ -682,6 +682,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     staleNativeDeepConversion?: true;
     mixedConversion?: true;
     sentinelOrdinary?: true;
+    belowFloorComponent?: true;
+    sentinelConversionRing?: true;
     stagedPrefixInvalid?: "malformed" | "future";
     stagedReadinessInvalid?: "malformed" | "future" | "binding";
     finalizedClassicOwnerOverride?: Address;
@@ -1324,6 +1326,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
   const stagedReadinessWrites = new Set<Address>();
   const addExistingClassic = async (pools: readonly MimirBetaEligiblePool[], options: Readonly<{
     stale?: true; headerMismatch?: true; ready?: true; nativeReady?: true; nativeStale?: true; mixed?: true; authenticated?: true; variant?: number;
+    sentinelRing?: true; belowFloor?: true;
   }> = {}) => {
     discoveryPools.push(...pools.filter((pool) => !discoveryPools.includes(pool)));
     for (const pool of pools) {
@@ -1340,10 +1343,11 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     const facts = [...new Map(pools.flatMap((pool) => pool.creation.staticAccounts.map(({ address }) => {
       const account = accounts.get(address)!; return [address, { address, owner: account.owner, executable: account.executable }] as const;
     }))).values()];
+    const floorPools = options.belowFloor ? pools.map((pool) => ({ ...pool, minLiquidityNative: pool.minLiquidityNative + 2n })) : pools;
     const seedArtifacts = await buildMimirBetaClassicSourceArtifacts({ programId: mimirProgramId, feedId,
-      baseMint: pools[0]!.baseMint, quoteMint: pools[0]!.quoteMint, pools, physicalAccounts: facts, ...(resume.existingComponentPool ? { temporalMode: "current-point" as const } : {}) });
+      baseMint: pools[0]!.baseMint, quoteMint: pools[0]!.quoteMint, pools: floorPools, physicalAccounts: facts, ...(resume.existingComponentPool ? { temporalMode: "current-point" as const } : {}) });
     const artifacts = await buildMimirBetaClassicSourceArtifacts({ programId: mimirProgramId, feedId,
-      baseMint: pools[0]!.baseMint, quoteMint: pools[0]!.quoteMint, pools, physicalAccounts: facts, ...(resume.existingComponentPool ? { temporalMode: "current-point" as const } : {}),
+      baseMint: pools[0]!.baseMint, quoteMint: pools[0]!.quoteMint, pools: floorPools, physicalAccounts: facts, ...(resume.existingComponentPool ? { temporalMode: "current-point" as const } : {}),
       authoritativeSources: seedArtifacts.artifacts.map(({ source }, index) => ({ ...source,
         sourceConfigRevision: 1n, sourceSetRevision: 1n })) });
     const planHash = await computeMimirBetaClassicPlanHash({ feedId, profile: 0, riskTier: 1, minSources: pools.length,
@@ -1396,9 +1400,10 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       const stagedReady = stagedReadinessWrites.has(artifact.sourceRing);
       const stale = (options.stale || options.nativeStale) && !stagedReady;
       const ready = options.ready || options.nativeReady || stagedReady;
-      const ring = stale ? atomicRing(1n) : ready ? atomicRing(readySlot) : new Uint8Array(544);
+      const ringReady = ready && !options.sentinelRing;
+      const ring = stale ? atomicRing(1n) : ringReady ? atomicRing(readySlot) : new Uint8Array(544);
       ring.set(utf8("MIMIRRNG")); putU16(ring, 10, 544); ring.set(addressBytes(feedId), RING_OFFSETS.feedId);
-      ring[RING_OFFSETS.sourceIndex] = index; ring[RING_OFFSETS.status] = stale || ready ? 0 : 2; putU16(ring, RING_OFFSETS.ringVersion, 1);
+      ring[RING_OFFSETS.sourceIndex] = index; ring[RING_OFFSETS.status] = stale || ringReady ? 0 : 2; putU16(ring, RING_OFFSETS.ringVersion, 1);
       ring[RING_OFFSETS.adapterType] = artifact.source.adapterType; putU64(ring, RING_OFFSETS.sourceConfigRevision, 1n);
       putU64(ring, RING_OFFSETS.sourceSetRevision, 1n); ring.set(addressBytes(artifact.sourceConfig), RING_OFFSETS.sourceConfig);
       ring.set(addressBytes(artifact.source.poolOrMarket), RING_OFFSETS.poolOrMarket); ring.set(planHash, RING_OFFSETS.selectedPlanHash);
@@ -1460,7 +1465,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       ? nativeSolMint : rootQuoteMint);
     const selected = resume.existingComponentPool?.(pool, index) ?? pool;
     defaultDirectPools.push(selected);
-    const existing = await addExistingClassic([selected], resume.sentinelOrdinary ? {} : { ready: true });
+    const existing = await addExistingClassic([selected], resume.sentinelOrdinary ? {} : { ready: true, ...(resume.belowFloorComponent && index === 0 ? { belowFloor: true } : {}) });
     components.push({ feedId: existing.feedId, sourceConfig: existing.sourceConfig, quantityX64: 1n });
   }
   if (resume.existingSentinelPools) {
@@ -1491,7 +1496,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       observation.set(addressBytes(pool.pool), 11); add(pool.creation.observationState, pool.programId, observation);
     }
     const conversion = await addExistingClassic([pool],
-      resume.nativeDeepConversion ? { nativeReady: true } : resume.staleNativeDeepConversion ? { nativeStale: true } : resume.mixedConversion ? { ready: true, mixed: true } : { ready: true });
+      resume.nativeDeepConversion ? { nativeReady: true } : resume.staleNativeDeepConversion ? { nativeStale: true } : resume.mixedConversion ? { ready: true, mixed: true } : { ready: true, ...(resume.sentinelConversionRing ? { sentinelRing: true } : {}) });
     solConversionSourceConfig = conversion.sourceConfig;
   }
   assert.equal(new Set(defaultDirectPools.flatMap((pool) => [pool.pool, pool.baseVault, pool.quoteVault, pool.baseMint])).size,
@@ -2919,7 +2924,9 @@ assert.deepEqual([stagedTx3.plan.draftHash, stagedTx3.next, stagedTx3.reconcilia
   assert.deepEqual(s1.plan.steps.map((step) => step.stepId), ["composite:activate", "composite:init", "composite:publish"]);
   assert.deepEqual(s1.plan.steps.map((step) => step.prerequisiteStepIds), [[], ["composite:activate"], ["composite:init"]]);
   const paused = await creationFixture(1, [creator], "composite", addr(9), { ...args, sentinelOrdinary: true }).then(() => null, (error) => error.code);
-  assert.equal(paused, "SOURCE_BELOW_FLOOR_UNPUBLISHABLE", "staged launch refuses before payment when a later step's source ring is not ready");
+  assert.equal(paused, null, "a never-sampled classic ring does not block staged launch; composite steps never read it");
+  const belowFloor = await creationFixture(1, [creator], "composite", addr(9), { ...args, belowFloorComponent: true }).then(() => null, (error) => error.code);
+  assert.equal(belowFloor, "SOURCE_BELOW_FLOOR_UNPUBLISHABLE", "staged launch refuses before payment when a later step's source is below floor");
   const automatic = await creationFixture(1, [creator], "composite", addr(9), { successfulCompositeActivation: true, componentCount: 2 });
   assert.deepEqual([automatic.plan.steps.map((step) => step.stepId), automatic.fusedComposite!.staged], [["composite:activate"], false], "default stays fused");
   assert.notEqual(s1.plan.draftHash, automatic.plan.draftHash, "staged intent is part of the draft");
@@ -3374,6 +3381,9 @@ console.log("beta creation-stage tests passed");
     canonicalSolConversionPool: () => converterPool,
     existingComponentAccounts: capture.fixtureAccounts.map((account) => ({ ...account, lamports: 10n })) };
   const auto1 = await creationFixture(1, [creator], "composite", addr(9), autoArgs);
+  const sentinelNative = await creationFixture(1, [creator], "composite", addr(9), { ...autoArgs, sentinelConversionRing: true });
+  assert.deepEqual([sentinelNative.fusedComposite!.staged, sentinelNative.draftHash], [true, auto1.draftHash],
+    "a native-bounded source keeps its Paused ring sentinel and still prepares staged");
   assert.deepEqual(auto1.plan.steps.map(({ stepId }) => stepId), ["composite:activate", "composite:init", "composite:publish"]);
   const ar1 = await signedStageReceipt(auto1.next!);
   const auto2 = await creationFixture(1, [creator], "composite", addr(9), { ...autoArgs, receipts: [ar1],
