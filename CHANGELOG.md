@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0-onetx.76
+
+- A composite that reuses an existing direct DLMM compact-point component (adapter 3, SourceConfig `flags = 1`) now runs the DLMM point preflight on it with the authenticated Clock and the source's sealed depth floor, before any collateral funding request, staged activation or payment review. A component whose liquidity left its point window is refused with `DLMM_POINT_UNQUALIFIED` instead of being charged and then failing its first tag-87 publication.
+- Resuming a classic creation whose DLMM point/DUAL source is already sealed reruns the point preflight against that SourceConfig's sealed depth floor and keeps it, so pool-only drift after a finalized paid activation no longer changes the draft identity (`RECEIPT_MISMATCH`). An impossible floor still fails closed.
+- A tag-89 refresh simulation failing with Custom 46 is classified as typed `PREPARATION_STALE` (retryable) when a Raydium CLMM row's canonical tick-array window moved since planning, including in the same slot; an unchanged window keeps the hard error.
+
 ## 0.4.0-onetx.75
 
 - Explicit Meteora DLMM compact-point creation: classic `recipes[i] = "current-point"` and composite `componentRecipes[i] = "current-point"` create a direct DLMM v0/v1 source with SourceConfig `flags = 1` (rows `3.0.m5.k5.E6` / `3.1.m5.k5.E7`: direct vector plus the pinned DLMM program and ProgramData). The DLMM point preflight runs before payment and its fee floor is the source depth floor. Routeable bindings and converter rows are refused. DUAL stays the DLMM default; nothing selects the point recipe implicitly.
