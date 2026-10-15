@@ -1852,10 +1852,13 @@ const dlmmV1QuotePool: MimirBetaEligiblePool = { ...dlmmV1Pool, token2022Mint: a
   creation: { ...dlmmV1Pool.creation, token2022Mint: addr(2), staticAccounts: [
     ...dlmmV1Pool.creation.staticAccounts.slice(0, -1), { role: "token2022-mint", address: addr(2) },
   ] } };
+// An omitted single-pool DLMM recipe is DUAL: the compact-point preflight runs before payment (this fixture has no live bin array).
+await assert.rejects(creationFixture(1, [governanceAuthority], "classic", addr(9), { creationBoundary: { source: "pumpswap-v1", token2022Side: "base" },
+  supportedAdapterVersionMasks: [0, 0, 0, 3], pools: [dlmmV1Pool] }), /DLMM active bin array moved/);
 for (const [side, pool] of [["base", dlmmV1Pool], ["quote", dlmmV1QuotePool]] as const) {
   const mono = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
     creationBoundary: { source: "pumpswap-v1", token2022Side: side },
-    supportedAdapterVersionMasks: [0, 0, 0, 3], pools: [pool],
+    supportedAdapterVersionMasks: [0, 0, 0, 3], pools: [pool], recipes: ["spot"],
   });
   assert.equal(mono.selectedPools?.[0]!.creation.adapterType, 3);
   assert.equal(mono.selectedPools?.[0]!.creation.token2022Mint, side === "base" ? addr(6) : addr(2));
@@ -1864,7 +1867,7 @@ for (const [side, pool] of [["base", dlmmV1Pool], ["quote", dlmmV1QuotePool]] as
 {
   const prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
     creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, supportedAdapterVersionMasks: [0, 0, 0, 3],
-    pools: [{ ...dlmmV1Pool, minDepthTo50BpsNative: 1_001n }] });
+    pools: [{ ...dlmmV1Pool, minDepthTo50BpsNative: 1_001n }], recipes: ["spot"] });
   const appends = prepared.next!.transaction.instructions.map(({ data }) => Buffer.from(data))
     .filter((data) => data[0] === 78 && data[1] === 1);
   assert.equal(appends.length, 1);

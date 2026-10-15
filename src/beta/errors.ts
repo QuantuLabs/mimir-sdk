@@ -57,7 +57,8 @@ export type MimirBetaErrorCode =
   | "COMPOSITE_QUALITY_INCOMPATIBLE"
   | "CONVERTER_INELIGIBLE"
   | "COMPOSITE_ALREADY_EXISTS"
-  | "CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT";
+  | "CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT"
+  | "DLMM_POINT_UNQUALIFIED";
 
 export class MimirBetaError extends Error {
   constructor(
@@ -67,6 +68,16 @@ export class MimirBetaError extends Error {
   ) {
     super(`${code}:${message}`);
     this.name = "MimirBetaError";
+  }
+}
+
+export type MimirBetaDlmmPointRefusal = "disabled" | "not-activated" | "one-sided" | "zero-depth" | "window-guard" | "vault-frozen" | "vault-shortfall" | "econ-floor";
+
+/** A DLMM compact-point (or DUAL point branch) row that cannot publish its first point; refused before any payment. */
+export class MimirBetaDlmmPointError extends MimirBetaError {
+  constructor(readonly reason: MimirBetaDlmmPointRefusal, message: string, address?: string) {
+    super("DLMM_POINT_UNQUALIFIED", message, address);
+    this.name = "MimirBetaDlmmPointError";
   }
 }
 

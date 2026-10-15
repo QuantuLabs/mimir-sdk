@@ -109,7 +109,7 @@ import type { MimirBetaAccount, MimirBetaInstruction, MimirBetaSourceFamily } fr
 import { mimirBetaEligiblePoolConditions, withMimirBetaPoolBindingVariant, type MimirBetaEligiblePool, type MimirBetaPoolCreationBinding,
   type MimirBetaPoolDiscovery } from "./discovery.js";
 import { MIMIR_COND } from "../liveness.js";
-import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
+import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirDlmmPointPreflight, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
   MimirClassicNativeNotReadyError, mimirAuthenticClockUnix, type MimirClassicRowRecipe, isMimirClassicIntervalRecipe, mimirClassicIntervalRow,
   mimirClassicIntervalPins, assertMimirClassicIntervalGeneration, assertMimirClassicDammRecipePolicy, mimirClassicOrcaMarkerReadiness, type MimirClassicIntervalRecipe,
   mimirDlmmRouteableEdgeArrays, evaluateMimirBetaConverterLegs, type MimirBetaConverterEligibility, mimirClassicNativeRebuild, type MimirClassicNativeReadiness,
@@ -1456,11 +1456,11 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   if (args.recipes !== undefined && (!Array.isArray(args.recipes) || args.recipes.length !== args.pools.length ||
       args.recipes.some((r, i) => r !== null && r !== "spot" && !isMimirClassicIntervalRecipe(r) &&
         (r === "dual-native-point" ? !mimirClassicDualAdmitted(args.pools, i) : r !== "native-bounded" || !mimirClassicNativeAdmitted(args.pools[i]!.creation.adapterType))))) {
-    betaError("INVALID_ARGUMENT", "classic recipes must be spot, native-bounded (CLMM, CPMM, DLMM), dual-native-point (one CPMM v0 pool) or a mode-3 arm, one per pool");
+    betaError("INVALID_ARGUMENT", "classic recipes must be spot, native-bounded (CLMM, CPMM, DLMM), dual-native-point (one CPMM v0 or DLMM pool) or a mode-3 arm, one per pool");
   }
-  const dualDefault = mimirClassicDualAdmitted(args.pools, 0) && mimirClassicDualCapable(dependencies);
+  const dualDefault = mimirClassicDualAdmitted(args.pools, 0) && mimirClassicDualCapable(dependencies, args.pools[0]!);
   const recipes = assemblyMode === false
-    ? args.pools.map((pool, i) => args.recipes?.[i] ?? (pool.creation.adapterType === 2 ? dualDefault ? "dual-native-point" as const : "native-bounded" as const : null))
+    ? args.pools.map((pool, i) => args.recipes?.[i] ?? (dualDefault ? "dual-native-point" as const : pool.creation.adapterType === 2 ? "native-bounded" as const : null))
     : args.recipes;
   const duals = selectedPools.map((_, i) => recipes?.[i] === "dual-native-point");
   const cluster = generationCluster(dependencies.deployment.cluster);
@@ -1507,11 +1507,14 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   const pointSource = (pool: MimirBetaEligiblePool) => temporalMode === "current-point" &&
     mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion);
   const hasPointSource = selectedPools.some(pointSource);
-  const configuredPools = selectedPools.map((pool) => ({ ...pool,
+  const dlmmPointFloors = await Promise.all(selectedPools.map((pool, i) => duals[i] && pool.creation.adapterType === 3
+    ? mimirDlmmPointPreflight(pool, context.captureAccounts, context.slot,
+      mimirAuthenticClockUnix(context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), context.slot, "DLMM point Clock is not authentic")) : null));
+  const configuredPools = selectedPools.map((pool, i) => ({ ...pool,
     minLiquidityNative: 1n,
-    minDepthTo50BpsNative: pool.creation.adapterType === 4 || pool.creation.adapterType === 6 || !hasPointSource
+    minDepthTo50BpsNative: dlmmPointFloors[i] ?? (pool.creation.adapterType === 4 || pool.creation.adapterType === 6 || !hasPointSource
       ? (pool.minDepthTo50BpsNative / 2n > 0n ? pool.minDepthTo50BpsNative / 2n : 1n)
-      : conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative) }));
+      : conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative)) }));
   const sourceArtifacts = await buildMimirBetaClassicSourceArtifacts({ programId: dependencies.deployment.mimirProgramId,
     feedId, baseMint: args.baseMint, quoteMint: args.quoteMint, pools: configuredPools, physicalAccounts: facts,
     ...(temporalMode ? { temporalMode } : {}) });
@@ -1627,10 +1630,10 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     const point = artifact.source.temporalMode === "current-point";
     const interval = intervals[index] ? mimirClassicIntervalRow({ adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion,
       adapterAccounts, recipe: intervals[index]!, cluster, pool: pool.pool }) : null;
-    return { adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion, currentPoint: point,
+    return { adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion, currentPoint: point, ...(duals[index] ? { dual: true } : {}),
       cluster: generationCluster(dependencies.deployment.cluster), ...interval?.temporal ? { temporal: interval.temporal } : {},
       sourceConfig: artifact.sourceConfig, feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0],
-      adapterAccounts: interval ? interval.adapterAccounts : duals[index] ? [...adapterAccounts.slice(0, 5), ...mimirExecutableGenerationPins(cluster).cpmm.slice(0, 2) as Address[]]
+      adapterAccounts: interval ? interval.adapterAccounts : duals[index] && artifact.source.adapterType === 2 ? [...adapterAccounts.slice(0, 5), ...mimirExecutableGenerationPins(cluster).cpmm.slice(0, 2) as Address[]]
         : tail ? [...adapterAccounts, ...tail] : artifact.source.adapterType === 2 ? adapterAccounts.slice(0, 4) : adapterAccounts,
       witness: { feedId: addressBytes(feedId), sourceIndex: artifact.source.sourceIndex, ringVersion: 1, minSlotGap: point ? 0 : 1,
         expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n, expectedPlanHash: planHash,
@@ -2129,23 +2132,29 @@ export async function inspectMimirBetaConverterEligibility(dependencies: Creatio
   return converterEligibility(dependencies, loaded, sourceConfig, read.slot);
 }
 
+/** DUAL is the default only where the venue has no robust idle mechanism: CPMM v0 and DLMM (classic primary or composite component). */
+const mimirDualVenue = (pool: MimirBetaEligiblePool) => pool.creation.adapterType === 2 && pool.creation.adapterVersion === 0 || pool.creation.adapterType === 3;
+/** The pool's DUAL arm as `(adapter, version, E)`: CPMM E7; DLMM native vector E7/E8 visible, E9/E10 routeable. */
+const mimirDualArm = (x: Readonly<{ clusterEnabled: boolean; adapterType: number; adapterVersion: number; mode: number; temporalKind: number; externalWidth: number }>,
+  pool: MimirBetaEligiblePool) => x.clusterEnabled && x.mode === 2 && x.temporalKind === 6 && x.adapterType === pool.creation.adapterType &&
+  x.adapterVersion === pool.creation.adapterVersion && x.externalWidth === (pool.creation.adapterType === 2 ? 7
+    : 7 + pool.creation.adapterVersion + (pool.creation.bindingVariant === "routeable" ? 2 : 0));
+
 /** CompositeExecutionV2 DUAL default needs a program that admits it: localnet, or a verified capability listing the cluster-enabled DUAL arm with a measured composite fresh-creation cell. */
-function mimirCompositeDualCapable(dependencies: CreationDependencies): boolean {
+function mimirCompositeDualCapable(dependencies: CreationDependencies, pool: MimirBetaEligiblePool): boolean {
   const manifest = dependencies.abi1Capability?.manifest;
-  return dependencies.deployment.cluster === "localnet" || (manifest?.recipes.some((x) => x.clusterEnabled && x.adapterType === 2 && x.adapterVersion === 0 &&
-    x.mode === 2 && x.temporalKind === 6 && x.externalWidth === 7 && (x.exactElfCells["fresh-creation"] ?? []).some((id) =>
-      manifest.bank.cells.find((c) => c.id === id)?.executionKind === "composite")) ?? false);
+  return mimirDualVenue(pool) && (dependencies.deployment.cluster === "localnet" || (manifest?.recipes.some((x) => mimirDualArm(x, pool) &&
+    (x.exactElfCells["fresh-creation"] ?? []).some((id) => manifest.bank.cells.find((c) => c.id === id)?.executionKind === "composite")) ?? false));
 }
 
-/** `DUAL_NATIVE_POINT_V1` shape: exactly one CPMM v0 pool (N = Q = 1 classic primary). */
+/** `DUAL_NATIVE_POINT_V1` shape: exactly one CPMM v0 or DLMM pool (N = Q = 1 classic primary). */
 function mimirClassicDualAdmitted(pools: readonly MimirBetaEligiblePool[], row: number): boolean {
-  return pools.length === 1 && row === 0 && pools[0]!.creation.adapterType === 2 && pools[0]!.creation.adapterVersion === 0;
+  return pools.length === 1 && row === 0 && mimirDualVenue(pools[0]!);
 }
 
 /** The DUAL default needs a program that admits it: localnet, or a verified capability listing the cluster-enabled DUAL arm. */
-function mimirClassicDualCapable(dependencies: CreationDependencies): boolean {
-  return dependencies.deployment.cluster === "localnet" || (dependencies.abi1Capability?.manifest.recipes.some((x) => x.clusterEnabled &&
-    x.adapterType === 2 && x.adapterVersion === 0 && x.mode === 2 && x.temporalKind === 6 && x.externalWidth === 7) ?? false);
+function mimirClassicDualCapable(dependencies: CreationDependencies, pool: MimirBetaEligiblePool): boolean {
+  return dependencies.deployment.cluster === "localnet" || (dependencies.abi1Capability?.manifest.recipes.some((x) => mimirDualArm(x, pool)) ?? false);
 }
 
 export interface MimirBetaClassicNativeRowStatus {
@@ -2184,7 +2193,7 @@ export async function inspectMimirBetaClassicNativeReadiness(dependencies: Creat
     const pool = loaded.pools[row]; const observation = observations[row];
     if (d.mode !== 2 || !pool || !observation) return [];
     const readiness = mimirClassicNativeRowReadiness({ row, pool, poolAccount: rows.get(pool.pool), observation,
-      observationAccount: rows.get(observation), nowUnix, cluster });
+      observationAccount: rows.get(observation), nowUnix, cluster, dual: d.temporalKind === 6 });
     return [{ row, pool: pool.pool, family: pool.family, readiness, ...mimirClassicNativeRebuild(d.adapterType, readiness), dual: d.temporalKind === 6 }];
   }) };
 }
@@ -2278,7 +2287,7 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
   distinct([args.identity.asset, ...missingInputs.map(({ create }) => create.identity.asset)], "identity assets");
   distinct([args.ticker, ...missingInputs.map(({ create }) => create.ticker)], "tickers");
   distinct(missingInputs.map(({ create }) => create.baseMint), "Classic base mints");
-  const dualCapable = mimirCompositeDualCapable(dependencies);
+  const dualCapable = (pool: MimirBetaEligiblePool) => mimirCompositeDualCapable(dependencies, pool);
   const discovery = dependencies.discovery;
   const searches = new Map<string, ReturnType<MimirBetaPoolDiscovery["searchSpotPools"]>>();
   dependencies = { ...dependencies, discovery: {
@@ -2302,7 +2311,8 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
   const inputAssemblies = await Promise.all(missingInputs.map(async ({ component, componentIndex, create }) => {
     if (create.variant !== undefined && typeof create.variant !== "number") betaError("INVALID_ARGUMENT", "inline Classic variant must be numeric");
     const explicit = args.componentRecipes?.[componentIndex] ?? null;
-    const recipe = explicit ?? (create.pool.creation.adapterType === 2 && create.pool.creation.adapterVersion === 0 && create.temporalMode !== "current-point" && dualCapable ? "dual-native-point" as const : null);
+    const recipe = explicit ?? (component.sourceConfig !== args.solConversionSourceConfig && create.temporalMode !== "current-point" && dualCapable(create.pool)
+      ? "dual-native-point" as const : null);
     const assembly = await prepareMimirBetaSimpleFeedInternal(dependencies, { ...(recipe ? { recipes: [recipe] } : {}),
       authority: args.authority, baseMint: create.baseMint, quoteMint: create.pool.quoteMint, ticker: create.ticker,
       pools: [create.pool], identity: create.identity, variant: create.variant ?? 0, feedId: component.feedId,
@@ -2466,12 +2476,16 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
         poolAccount: loaded.rows.get(pool.pool) });
       source = { ...base, adapterAccounts: interval.adapterAccounts, ...interval.temporal ? { temporal: interval.temporal } : {} };
     } else if (recipe === "dual-native-point") {
-      if (base.adapterType !== 2 || base.adapterVersion !== 0 || loaded.pools.length !== 1 || loaded.plan.minSources !== 1 ||
+      const dlmm = base.adapterType === 3;
+      if (!(dlmm || base.adapterType === 2 && base.adapterVersion === 0) || loaded.pools.length !== 1 || loaded.plan.minSources !== 1 ||
           loaded.sourceStates[index]!.source.flags !== 0) {
-        betaError("CLASSIC_RECIPE_UNSUPPORTED", "dual-native-point needs a single-source CPMM v0 feed", pool.pool);
+        betaError("CLASSIC_RECIPE_UNSUPPORTED", "dual-native-point needs a single-source CPMM v0 or DLMM feed", pool.pool);
       }
-      natives.push({ row: index, pool, observation: pool.creation.observationState!, dual: true });
-      source = { ...base, adapterAccounts: [...full.slice(0, 5), ...mimirExecutableGenerationPins(cluster).cpmm.slice(0, 2) as Address[]] };
+      const tail = dlmm ? await mimirClassicNativeTail(pool) : [];
+      if (dlmm) await mimirDlmmPointPreflight(pool, loaded.rows, loaded.coherentSlot, mimirAuthenticClockUnix(loaded.rows.get(MIMIR_NATIVE_CLOCK_ADDRESS),
+        loaded.coherentSlot, "DLMM point Clock is not authentic"), loaded.sourceStates[index]!.source.minDepthTo50BpsNative);
+      natives.push({ row: index, pool, observation: dlmm ? tail[0]! : pool.creation.observationState!, dual: true });
+      source = { ...base, adapterAccounts: dlmm ? [...full, ...tail] : [...full.slice(0, 5), ...mimirExecutableGenerationPins(cluster).cpmm.slice(0, 2) as Address[]] };
     } else if (recipe === "native-bounded") {
       if (!mimirClassicNativeAdmitted(base.adapterType)) betaError("CLASSIC_RECIPE_UNSUPPORTED", "native-bounded is not admitted for this family", pool.pool);
       const tail = await mimirClassicNativeTail(pool);
@@ -2490,7 +2504,7 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
     if (resolved.loaded.feedId !== component.feedId) betaError("ACCOUNT_MALFORMED", "component source config feed binding mismatch", component.sourceConfig);
     const index = decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data).sourceIndex;
     const pool = resolved.loaded.pools[index];
-    return existingRow(resolved.loaded, index, "component", recipeOf(component.sourceConfig) ?? (dualCapable && pool?.creation.adapterType === 2 &&
+    return existingRow(resolved.loaded, index, "component", recipeOf(component.sourceConfig) ?? (pool?.creation.adapterType === 2 && dualCapable(pool) &&
       pool.creation.adapterVersion === 0 && resolved.loaded.pools.length === 1 && resolved.loaded.plan.minSources === 1 &&
       resolved.loaded.sourceStates[index]!.source.flags === 0 ? "dual-native-point" : null));
   }));

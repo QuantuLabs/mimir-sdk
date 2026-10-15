@@ -199,7 +199,7 @@ export interface MimirClassicEvidenceV1 {
 }
 export const MIMIR_CLASSIC_DUAL_PROFILE = "DUAL_NATIVE_POINT_V1" as const;
 const DUAL_MODES = [undefined, "NATIVE", "CURRENT_POINT"] as const;
-const DUAL_REASONS = ["NATIVE_QUALIFIED", "NATIVE_ENDPOINT_STALE", "INSUFFICIENT_CONNECTED_HISTORY"] as const;
+const DUAL_REASONS = ["NATIVE_QUALIFIED", "NATIVE_ENDPOINT_STALE", "INSUFFICIENT_CONNECTED_HISTORY", "REBUILDING_AFTER_GAP"] as const;
 const DUAL_BOUNDS = [undefined, "NATIVE_CERTIFIED", "POINT_DEPTH_UNCERTIFIED"] as const;
 /** Proof v2 bytes 248..252 of a `DUAL_NATIVE_POINT_V1` publication: the program's per-publication decision. */
 export interface MimirClassicDualDecisionV2 {
@@ -409,6 +409,7 @@ export function decodeMimirClassicExecution(data: Uint8Array) {
   const proof = decodeMimirClassicPublicationProof(data.subarray(C.proofOffset, C.proofOffset + C.proofLength));
   if (proof && proof.converterPresent !== (s > 0)) reject("InvalidClassicExecution: proof converter flag");
   if (proof && (proof.dual !== undefined) !== (descriptors[0]!.temporalKind === 6)) reject("InvalidClassicExecution: proof version for profile");
+  if (proof?.dual?.nativeQualificationReason === "REBUILDING_AFTER_GAP" && descriptors[0]!.adapterType !== 3) reject("InvalidClassicExecution: dual reason for adapter");
   if (proof?.converter && proof.converter.evidence.configuredSourceCount !== s) reject("InvalidClassicExecution: converter evidence");
   // A primary without a quiet/sampled (mode 3/4) row is native-bounded evidence: bit3 only, never quiet/sampled.
   if (proof && (proof.primary.quiet || proof.primary.sampled) && !descriptors.slice(0, n).some((d) => d.mode === 3 || d.mode === 4)) {

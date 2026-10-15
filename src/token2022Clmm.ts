@@ -397,6 +397,8 @@ export interface Token2022MintClass {
   readonly conditions: number;
   readonly mask: number;
   readonly policy: Readonly<{ pausable: boolean; transferHook: boolean }>;
+  /** Scaled-UI multiplier selected at `nowUnix` (Q64; 1.0 without the extension). */
+  readonly multiplierQ64?: bigint;
 }
 
 export interface MimirVaultClass {
@@ -461,6 +463,7 @@ export function classifyToken2022Mint(args: { readonly account: Token2022ClmmAcc
   let metadata = false;
   let pausable = false;
   let transferHook = false;
+  let multiplierQ64 = 1n << 64n;
   for (const [type, p] of rows) {
     switch (type) {
       case EXT_METADATA_POINTER:
@@ -482,7 +485,7 @@ export function classifyToken2022Mint(args: { readonly account: Token2022ClmmAcc
         const next = classifyMultiplierBits(u64(p, 48));
         const [selected, other] = args.nowUnix >= i64(p, 40) ? [next, current] : [current, next];
         if (selected === null) conditions |= MIMIR_COND.SCALE_UNREPRESENTABLE;
-        else if (other === null) conditions |= MIMIR_COND.TOKEN_PROFILE;
+        else { multiplierQ64 = selected; if (other === null) conditions |= MIMIR_COND.TOKEN_PROFILE; }
         mask |= MIMIR_POWER.SCALED_UI;
         break;
       }
@@ -514,7 +517,7 @@ export function classifyToken2022Mint(args: { readonly account: Token2022ClmmAcc
     if (pointer === null) reject("token metadata requires a metadata pointer");
     if (!sameBytes(pointer, mint)) conditions |= MIMIR_COND.TOKEN_PROFILE;
   }
-  return { decimals: data[44]!, conditions, mask, policy: { pausable, transferHook } };
+  return { decimals: data[44]!, conditions, mask, policy: { pausable, transferHook }, multiplierQ64 };
 }
 
 export function classifyToken2022PumpSwapMetadataMint(args: { readonly account: Token2022ClmmAccount; readonly expectedMint: Address; readonly expectedDecimals: number; readonly nowUnix: bigint }): Token2022MintClass {

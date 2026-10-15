@@ -24,6 +24,8 @@ export {
   MimirBetaConverterIneligibleError,
   MimirBetaIdentityAssetMissingError,
   MimirBetaPoolIneligibleError,
+  MimirBetaDlmmPointError,
+  type MimirBetaDlmmPointRefusal,
   explainMimirBetaTokenRefusal,
   type MimirBetaIneligibleReason,
   mimirBetaSimulationFailure,

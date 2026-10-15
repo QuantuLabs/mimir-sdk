@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { meteoraDlmmFeeRatePpm, meteoraDlmmPointDepth, meteoraDlmmPointFloor, meteoraDlmmPointWindowBins } from "../src/internal/dlmmPointCore.js";
+import { classifyMeteoraDlmmDualReadiness } from "../src/internal/nativeMonoRefreshCore.js";
+import { meteoraDlmmPriceFromIdX64 } from "../src/math.js";
+
+// Window theorem table (spec §2.2): D(s) = ceil(50/s) - 1.
+assert.deepEqual([1, 2, 3, 4, 5, 10, 13, 17, 25, 49, 50, 400].map(meteoraDlmmPointWindowBins), [49, 24, 16, 12, 9, 4, 3, 2, 1, 1, 0, 0]);
+assert.throws(() => meteoraDlmmPointWindowBins(0)); assert.throws(() => meteoraDlmmPointWindowBins(401));
+
+const array = (local: number, bins: Readonly<Record<number, [bigint, bigint]>>) => {
+  const a = new Uint8Array(10_136); const v = new DataView(a.buffer);
+  for (const [i, [x, y]] of Object.entries(bins)) { v.setBigUint64(56 + (local + Number(i)) * 144, x, true); v.setBigUint64(56 + (local + Number(i)) * 144 + 8, y, true); }
+  return a;
+};
+// AUDIT.v1 B1 regression tuple (§2.2.1, H2a): s=1, a=-404 923 (array -5785, local 27), X = base 12/6, v0.
+const a = -404_923;
+assert.deepEqual([meteoraDlmmPriceFromIdX64(a, 1), meteoraDlmmPriceFromIdX64(a + 1, 1), meteoraDlmmPriceFromIdX64(a + 49, 1)], [47n, 48n, 48n]);
+const b1 = meteoraDlmmPointDepth({ activeArray: array(27, { 0: [1n, 25n], 1: [9_999_999_999_999_999_999n, 0n] }), active: a, binStep: 1, tokenXIsBase: true,
+  baseDecimals: 12, quoteDecimals: 6, token2022: null, baseReserve: 10n ** 19n, quoteReserve: 25n });
+assert.deepEqual([b1.window, b1.xQuote, b1.yQuote, b1.depth, b1.liquidity, b1.twoSided, b1.guardOk], [49, 25n, 25n, 25n, 25n, true, false]);
+// Benign (H2b): a = 0, every s, 9/6 -> guard holds.
+for (let s = 1; s <= 400; s += 1) {
+  assert.ok(meteoraDlmmPointDepth({ activeArray: array(0, { 0: [10n ** 9n, 10n ** 6n] }), active: 0, binStep: s, tokenXIsBase: true, baseDecimals: 9, quoteDecimals: 6,
+    token2022: null, baseReserve: 10n ** 12n, quoteReserve: 10n ** 12n }).guardOk, `s=${s}`);
+}
+// Worked example s=10 (§2.6): legacy a±5 credits 1025 per side, point a±4 credits 25; the arrival bin is never counted.
+const ex = meteoraDlmmPointDepth({ activeArray: array(35, { "-5": [0n, 1000n], "-4": [0n, 5n], "-3": [0n, 5n], "-2": [0n, 5n], "-1": [0n, 5n], 0: [5n, 5n],
+  1: [5n, 0n], 2: [5n, 0n], 3: [5n, 0n], 4: [5n, 0n], 5: [1000n, 0n] }), active: 35, binStep: 10, tokenXIsBase: true, baseDecimals: 6, quoteDecimals: 6,
+  token2022: null, baseReserve: 10n ** 9n, quoteReserve: 10n ** 9n });
+assert.deepEqual([ex.window, ex.sumX, ex.sumY, ex.twoSided], [4, 25n, 25n, true]);
+// One-sided active bin is not qualified.
+assert.equal(meteoraDlmmPointDepth({ activeArray: array(0, { 0: [5n, 0n], 1: [5n, 0n] }), active: 0, binStep: 100, tokenXIsBase: true, baseDecimals: 6, quoteDecimals: 6,
+  token2022: null, baseReserve: 10n, quoteReserve: 10n }).twoSided, false);
+
+// Fee rate and floor policy (§7.4): F = max(ceil(1e6/fee), max(1, depth/2)); refuse when ceil(1e6/fee) > depth.
+const pair = new Uint8Array(904); new DataView(pair.buffer).setUint16(8, 10_000, true); new DataView(pair.buffer).setUint16(80, 25, true);
+assert.equal(meteoraDlmmFeeRatePpm(pair), 2_500n);
+assert.deepEqual([meteoraDlmmPointFloor(25n, 100_000n), meteoraDlmmPointFloor(1_000n, 2_500n), meteoraDlmmPointFloor(5n, 100_000n)], [12n, 500n, null]);
+
+// DUAL readiness classifier (§5.2), program mapping authoritative.
+const T = 2_000_000_000n;
+const oracle = (latest: number, samples: readonly (readonly [bigint, bigint])[], length = samples.length, active = samples.length) => {
+  const d = new Uint8Array(32 + 32 * length); const v = new DataView(d.buffer); d.set([139, 194, 131, 179, 140, 179, 229, 244]);
+  v.setBigUint64(8, BigInt(latest), true); v.setBigUint64(16, BigInt(active), true); v.setBigUint64(24, BigInt(length), true);
+  samples.forEach(([c, u], i) => { v.setBigUint64(32 + 32 * i + 16, c, true); v.setBigUint64(32 + 32 * i + 24, u, true); });
+  return d;
+};
+const hist = [[T + 600n, T + 690n], [T + 700n, T + 790n], [T + 800n, T + 890n], [T + 900n, T + 990n]] as const;
+assert.equal(classifyMeteoraDlmmDualReadiness(oracle(3, hist), T + 1_000n), "ready");
+assert.equal(classifyMeteoraDlmmDualReadiness(oracle(3, hist), T + 1_051n), "STALE");
+assert.equal(classifyMeteoraDlmmDualReadiness(oracle(2, hist.slice(1)), T + 1_000n), "INSUFFICIENT");
+assert.equal(classifyMeteoraDlmmDualReadiness(oracle(3, [hist[0], [T + 700n, T + 790n], [T + 950n, T + 960n], [T + 970n, T + 990n]]), T + 1_000n), "GAP");
+assert.equal(classifyMeteoraDlmmDualReadiness(oracle(3, hist), T + 900n), "INVALID");
+assert.equal(classifyMeteoraDlmmDualReadiness(oracle(0, [], 2, 0), T), "INSUFFICIENT", "cold pristine oracle");
+const dirty = oracle(0, [], 2, 0); dirty[40] = 1;
+assert.equal(classifyMeteoraDlmmDualReadiness(dirty, T), "INVALID", "non-pristine empty oracle");
+assert.equal(classifyMeteoraDlmmDualReadiness(oracle(3, hist.map(([c, u]) => [c - T + 10n, u - T + 10n] as const)), 1_000n), "INVALID", "pre-deployment history");
+console.log("dlmmPoint ok");

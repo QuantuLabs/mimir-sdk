@@ -309,7 +309,7 @@ async function authenticateStandaloneTail(image: Uint8Array, recipe: MimirFusedR
   }
   const generationFamily = source.adapterType === 0 && recipe.mode === 3 ? "orca"
     : source.adapterType === 2 && (recipe.mode === 3 || recipe.temporalKind === 6) ? "cpmm" : source.adapterType === 7 && recipe.mode === 3 ? "damm"
-    : source.adapterType === 3 && recipe.mode === 2 ? "dlmm" : null;
+    : source.adapterType === 3 && (recipe.mode === 2 || recipe.mode === 5) ? "dlmm" : null;
   if (generationFamily) {
     const [program, programData] = mimirExecutableGenerationPins(cluster)[generationFamily];
     const verify = { orca: verifyOrcaExecutableGeneration, cpmm: verifyCpmmExecutableGeneration,
@@ -377,7 +377,7 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
       if (!live || member && (live.owner !== member.owner || live.executable !== member.executable)) mismatch("stored membership owner/executable");
       const executable = recipe.adapterType === 4 && (recipe.mode === 4 || recipe.mode === 5) ? k === 5 || k === 6
         : recipe.adapterType === 6 && (recipe.mode === 4 || recipe.mode === 5) ? k === 7
-        : recipe.adapterType === 3 && recipe.mode === 2 || [2, 0, 7].includes(recipe.adapterType) && recipe.mode === 3 ||
+        : recipe.adapterType === 3 && (recipe.mode === 2 || recipe.mode === 5) || [2, 0, 7].includes(recipe.adapterType) && recipe.mode === 3 ||
           recipe.adapterType === 2 && recipe.temporalKind === 6 ? k === recipe.externalWidth - 2 : false;
       if (!member && live!.executable !== executable) mismatch("external executable role");
     }

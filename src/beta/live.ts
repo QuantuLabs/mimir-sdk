@@ -9,13 +9,15 @@ import {
   type MimirBetaPhysicalAccountFact,
 } from "./abi.js";
 import { mimirSampledSourceAdapters } from "../internal/sampledTemporalCore.js";
+import { meteoraDlmmFeeRatePpm, meteoraDlmmPointDepth, meteoraDlmmPointEconFloor, meteoraDlmmPointFloor } from "../internal/dlmmPointCore.js";
+import { classifyToken2022Mint } from "../token2022Clmm.js";
 import { addressBytes, base64, bytesAddress, bytesEqual, canonicalJson, domainHash, fromBase64, hex, sha256, utf8 } from "./bytes.js";
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
 import { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan, mimirBetaAllCaptureScanDescriptors, type MimirBetaCaptureReadPlan, type MimirBetaCaptureScanDescriptor } from "./capture.js";
 import { decodeMimirBetaRegistryContext } from "./context.js";
 import { mimirBetaEligiblePoolConditions, type MimirBetaEligiblePool, type MimirBetaPoolDiscovery } from "./discovery.js";
 import { MIMIR_COND, validateDegradedSnapshot } from "../liveness.js";
-import { betaError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaStalePreparationError } from "./errors.js";
+import { betaError, MimirBetaDlmmPointError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaStalePreparationError } from "./errors.js";
 import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, decodeMimirClassicExecutionAccount, decodeMimirFusedClassicData, deriveMimirClassicExecutionAddress,
   MIMIR_CLASSIC_ADMITTED_CONVERTER_RECIPES, mimirClassicExecutionLayout, mimirClassicRefreshMode, mimirClassicRow, mimirFusedClassicRequest, type MimirClassicExecution,
   type MimirClassicRefreshMode } from "./classicExecution.js";
@@ -30,7 +32,7 @@ import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAccount, type MimirBetaAdapterVersion, type MimirBetaInstruction } from "./types.js";
 import type { MimirBetaSimulationFacts, MimirBetaUnsignedTransaction } from "./review.js";
 import { decodeFeedConfigHeader, decodeFeedSnapshotHeader, MIMIR_NATIVE_CLOCK_ADDRESS,
-  selectMimirDammTemporalVersion, MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE, extractMeteoraDlmmNativeTwapSample, extractRaydiumClmmNativeTwapObservationSample,
+  selectMimirDammTemporalVersion, MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE, extractMeteoraDlmmNativeTwapSample, classifyMeteoraDlmmDualReadiness, extractRaydiumClmmNativeTwapObservationSample,
   readRaydiumClmmPoolCurrentTick, MimirNativeTwapUnavailableError, MimirNativeObservationUnavailableError, mimirExecutableGenerationPins, type MimirGenerationCluster,
   mimirOrcaMarkerQuietInterval, mimirOrcaWhirlpoolsConfigAddress, mimirVenueDeploymentUnix, verifyCpmmExecutableGeneration, verifyDammExecutableGeneration,
   verifyOrcaExecutableGeneration, decodeMimirBrowserCpmmQuietTemporalModuleV2, decodeMimirBrowserSourceRingV1, METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS,
@@ -337,6 +339,43 @@ const mimirDlmmBinArrayAddress = async (pool: MimirBetaEligiblePool, index: numb
   const le = new Uint8Array(8); new DataView(le.buffer).setBigInt64(0, BigInt(index), true);
   return (await deriveMimirBetaPda({ programId: pool.programId, seed: "bin_array", values: [addressBytes(pool.pool), le] }))[0];
 };
+
+/**
+ * @internal DLMM compact-point preflight before payment (program `observe_meteora_dlmm(…, Point)`): enabled and activated pair,
+ * two-sided active bin, exact point window depth, per-bin 50 bps guard, vault state, and `F_point` carrying a non-zero econ floor.
+ * A sealed floor (`sealedFloor`) must lie in `[ceil(10^6/fee), D50_point]`.
+ */
+export async function mimirDlmmPointPreflight(pool: MimirBetaEligiblePool, rows: ReadonlyMap<Address, MimirBetaAccount | null>,
+  slot: bigint, nowUnix: bigint, sealedFloor?: bigint): Promise<bigint> {
+  const refuse = (reason: MimirBetaDlmmPointError["reason"], message: string): never => { throw new MimirBetaDlmmPointError(reason, message, pool.pool); };
+  const pair = exactProgramAccount(rows.get(pool.pool), METEORA_DLMM_PROGRAM, 904, "DLMM pool").data; const v = new DataView(pair.buffer, pair.byteOffset, 904);
+  if (pair[82] !== 0) refuse("disabled", "DLMM pair is disabled");
+  if (pair[86]! > 1 || v.getBigUint64(816, true) > (pair[86] === 0 ? slot : nowUnix)) refuse("not-activated", "DLMM pair is not activated");
+  const active = v.getInt32(76, true); const binStep = v.getUint16(80, true);
+  const arrayAddress = await mimirDlmmBinArrayAddress(pool, Math.floor(active / 70));
+  const array = exactProgramAccount(rows.get(arrayAddress) ?? betaError("PLAN_STALE", "DLMM active bin array moved; refresh the selection", arrayAddress),
+    pool.programId, 10_136, "DLMM bin array");
+  const vault = (a: Address) => rows.get(a) ?? betaError("CREATION_CONTEXT_REQUIRED", "DLMM vault missing", a);
+  const [base, quote] = [vault(pool.baseVault), vault(pool.quoteVault)];
+  if (base.data[108] === 2 || quote.data[108] === 2) refuse("vault-frozen", "DLMM vault is frozen");
+  const decimals = (mint: Address) => (rows.get(mint) ?? betaError("CREATION_CONTEXT_REQUIRED", "mint missing", mint)).data[44]!;
+  const t22 = pool.token2022Mint;
+  const tokenXIsBase = bytesAddress(pair.subarray(88, 120)) === pool.baseMint;
+  const amount = (a: MimirBetaAccount) => new DataView(a.data.buffer, a.data.byteOffset).getBigUint64(64, true);
+  const r = meteoraDlmmPointDepth({ activeArray: array.data, active, binStep, tokenXIsBase, baseDecimals: decimals(pool.baseMint), quoteDecimals: decimals(pool.quoteMint),
+    token2022: t22 ? { selectedBase: t22 === pool.baseMint, multiplierQ64: classifyToken2022Mint({ account: rows.get(t22)!, expectedMint: t22,
+      expectedDecimals: decimals(t22), nowUnix }).multiplierQ64 ?? 1n << 64n } : null, baseReserve: amount(base), quoteReserve: amount(quote) });
+  if (!r.twoSided) refuse("one-sided", "DLMM active bin is not two-sided");
+  if (r.depth === 0n || r.liquidity === 0n) refuse("zero-depth", "DLMM point window has no depth");
+  if (!r.guardOk) refuse("window-guard", "DLMM rounded prices cross 50 bps inside the point window");
+  const [reserveX, reserveY] = tokenXIsBase ? [amount(base), amount(quote)] : [amount(quote), amount(base)];
+  if (reserveX < r.sumX || reserveY < r.sumY) refuse("vault-shortfall", "DLMM vaults do not cover the point window");
+  const fee = meteoraDlmmFeeRatePpm(pair);
+  if (sealedFloor !== undefined && (sealedFloor < meteoraDlmmPointEconFloor(fee) || sealedFloor > r.depth)) {
+    refuse("econ-floor", "the feed's sealed depth floor does not fit the DLMM point window");
+  }
+  return meteoraDlmmPointFloor(r.depth, fee) ?? refuse("econ-floor", "DLMM point depth cannot carry a non-zero fee floor");
+}
 
 /** DLMM bin arrays just outside the capture plan's depth window, so a routeable `active ± 1` vector is always in the coherent read. */
 export async function mimirDlmmRouteableEdgeArrays(pool: MimirBetaEligiblePool): Promise<readonly Address[]> {
@@ -658,14 +697,16 @@ export const nativeTailed = (d: MimirFusedDescriptor) => d.mode === 2 && (d.adap
 
 /** @internal Recurring tag-89 external vectors rebuilt from the sealed descriptors. */
 export function classicRowExternals(descriptors: readonly MimirFusedDescriptor[], loaded: Pick<LoadedLiveFeed, "adapterAccounts" | "cpmmPins" | "generationCluster">): Address[][] {
+  const dlmmPins = mimirExecutableGenerationPins(loaded.generationCluster).dlmm;
   return descriptors.map((d, index) => {
     const accounts = loaded.adapterAccounts[index]!;
     const temporal = d.temporalKind === 1 ? { version: 2, sourceProgram: loaded.cpmmPins[0], sourceProgramData: loaded.cpmmPins[1] }
       : d.temporalKind === 2 || d.temporalKind === 3 ? { version: d.temporalKind === 2 ? 1 : 3, sourceProgram: METEORA_DAMM_V2_PROGRAM,
-        sourceProgramData: METEORA_DAMM_V2_PROGRAMDATA } : undefined;
+        sourceProgramData: METEORA_DAMM_V2_PROGRAMDATA }
+      : d.adapterType === 3 && d.mode === 5 ? { version: 4, sourceProgram: dlmmPins[0], sourceProgramData: dlmmPins[1] } : undefined;
     const marker = d.adapterType === 0 && d.mode === 3 ? mimirExecutableGenerationPins(loaded.generationCluster).orca : null;
     return [...mimirFusedRowExternals({ adapterType: d.adapterType, adapterAccounts: marker ? [...accounts.slice(0, 7), marker[0], marker[1]]
-      : d.temporalKind === 6 ? [...accounts.slice(0, 5), ...loaded.cpmmPins]
+      : d.temporalKind === 6 && d.adapterType === 2 ? [...accounts.slice(0, 5), ...loaded.cpmmPins]
       : !temporal && d.temporalKind === 0 ? accounts.slice(0, d.externalWidth) : accounts,
       ...(temporal ? { temporal } : {}), cluster: loaded.generationCluster }).externals];
   });
@@ -936,10 +977,19 @@ export function mimirClassicNativeRowReadiness(a: Readonly<{ row: number; pool: 
   const dlmm = pool.creation.adapterType === 3;
   const poolAccount = a.poolAccount ?? betaError("CREATION_CONTEXT_REQUIRED", "native pool account missing", pool.pool);
   const account = a.observationAccount;
-  if (!account) return { ...base, ready: false, lastUpdate: 0n, ageSecs: nowUnix, maxEligibleSpanSecs: null, oldestSpanSecs: 0n };
+  if (!account) {
+    if (dlmm && a.dual) betaError("PLAN_STALE", "DLMM oracle is missing", a.observation);
+    return { ...base, ready: false, lastUpdate: 0n, ageSecs: nowUnix, maxEligibleSpanSecs: null, oldestSpanSecs: 0n };
+  }
   if (account.owner !== (dlmm ? METEORA_DLMM_PROGRAM : pool.programId) || account.executable ||
       (dlmm && !bytesEqual(poolAccount.data.subarray(552, 584), addressBytes(a.observation)))) {
     betaError("PLAN_STALE", "native observation identity changed", a.observation);
+  }
+  const dual = dlmm && a.dual ? classifyMeteoraDlmmDualReadiness(account.data, nowUnix, a.cluster) : "ready";
+  if (dual === "INVALID") betaError("PLAN_STALE", "native observation history is unsound", a.observation);
+  if (dual !== "ready") {
+    return { ...base, ready: false, lastUpdate: 0n, ageSecs: nowUnix, maxEligibleSpanSecs: null, oldestSpanSecs: 0n,
+      reason: dual === "STALE" ? "stale-oracle" : dual === "GAP" ? "interval-too-sparse" : "history-too-short" };
   }
   try {
     const s = dlmm ? extractMeteoraDlmmNativeTwapSample({ oracleData: account.data, currentTimestamp: nowUnix, cluster: a.cluster })

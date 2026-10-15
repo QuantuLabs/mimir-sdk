@@ -131,6 +131,7 @@ export function extractMeteoraDlmmNativeTwapSample(params: {
   currentTimestamp?: bigint;
   cluster?: MimirGenerationCluster;
 }): MeteoraDlmmNativeTwapSample {
+
   const data = new Uint8Array(params.oracleData.buffer, params.oracleData.byteOffset, params.oracleData.byteLength);
   const currentTimestamp = params.currentTimestamp;
   const deploymentUnix = mimirVenueDeploymentUnix(params.cluster).dlmm;
@@ -188,6 +189,35 @@ export function extractMeteoraDlmmNativeTwapSample(params: {
     newerCreated = old.created;
   }
   throw unavailable("history-too-short", newerTimestamp);
+}
+
+/** Closed DUAL readiness of a Meteora DLMM oracle (program `classify_dlmm_dual_readiness`); every program error is `INVALID`, never a fallback. */
+export type MeteoraDlmmDualReadiness = "ready" | "STALE" | "INSUFFICIENT" | "GAP" | "INVALID";
+export function classifyMeteoraDlmmDualReadiness(data: Uint8Array, now: bigint, cluster?: MimirGenerationCluster): MeteoraDlmmDualReadiness {
+  const H = METEORA_DLMM_ORACLE_HEADER_LEN; const S = METEORA_DLMM_ORACLE_SAMPLE_LEN;
+  if (data.length < H || !eqBytes(data.subarray(0, 8), METEORA_DLMM_ORACLE_DISCRIMINATOR)) return "INVALID";
+  const latestIndex = readU64(data, 8); const activeSize = readU64(data, 16); const length = readU64(data, 24);
+  if (BigInt(data.length) !== BigInt(H) + length * BigInt(S)) return "INVALID";
+  if (latestIndex === 0n && activeSize === 0n && length >= 1n && data.subarray(H, H + S).every((b) => b === 0)) return "INSUFFICIENT";
+  if (activeSize === 0n || activeSize > length || latestIndex >= activeSize || now < 0n) return "INVALID";
+  const entry = (index: bigint) => { const o = H + Number(index) * S; return { created: readU64(data, o + 16), updated: readU64(data, o + 24) }; };
+  const latest = entry(latestIndex);
+  if (latest.created === 0n || latest.updated < latest.created || latest.updated - latest.created >= METEORA_DLMM_NATIVE_MAX_RECORD_SPAN_SECS_BIGINT ||
+      latest.updated > now) return "INVALID";
+  if (now - latest.updated > METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT) return "STALE";
+  const maxWalk = activeSize < BigInt(METEORA_DLMM_ORACLE_MAX_READ_SAMPLES) ? activeSize : BigInt(METEORA_DLMM_ORACLE_MAX_READ_SAMPLES);
+  let newerUpdated = latest.updated; let newerCreated = latest.created;
+  for (let d = 1n; d < maxWalk; d += 1n) {
+    const old = entry(latestIndex >= d ? latestIndex - d : activeSize - (d - latestIndex));
+    if (old.created === 0n || old.updated < old.created || old.updated >= newerUpdated ||
+        old.updated - old.created >= METEORA_DLMM_NATIVE_MAX_RECORD_SPAN_SECS_BIGINT || newerCreated <= old.updated) return "INVALID";
+    if (newerCreated - old.updated > METEORA_DLMM_NATIVE_MAX_CREATION_GAP_SECS_BIGINT) return "GAP";
+    if (latest.updated - old.updated >= METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS_BIGINT) {
+      return old.updated <= mimirVenueDeploymentUnix(cluster).dlmm ? "INVALID" : "ready";
+    }
+    newerUpdated = old.updated; newerCreated = old.created;
+  }
+  return "INSUFFICIENT";
 }
 
 /**
