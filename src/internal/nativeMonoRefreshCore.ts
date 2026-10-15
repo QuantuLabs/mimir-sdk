@@ -580,7 +580,7 @@ function decodeMimirBrowserSourceRingV1WithDammTail(input: Uint8Array): {
     }
     return { ring, dammOnlyBTail: null };
   }
-  const pointOnly = readU32(data, 12) === 1 && (ring.adapterType === 4 || ring.adapterType === 6);
+  const pointOnly = readU32(data, 12) === 1 && (ring.adapterType === 3 || ring.adapterType === 4 || ring.adapterType === 6);
   const economic = (value: bigint) => pointOnly ? value !== 0n : value === 0n;
   const ready = (ring.windowFlags & 1) !== 0;
   const authenticated = (ring.windowFlags & 2) !== 0;
