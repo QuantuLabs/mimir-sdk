@@ -2893,6 +2893,8 @@ assert.deepEqual([stagedTx3.plan.draftHash, stagedTx3.next, stagedTx3.reconcilia
   const exec = s1.fusedComposite!.execution;
   assert.deepEqual(s1.plan.steps.map((step) => step.stepId), ["composite:activate", "composite:init", "composite:publish"]);
   assert.deepEqual(s1.plan.steps.map((step) => step.prerequisiteStepIds), [[], ["composite:activate"], ["composite:init"]]);
+  const paused = await creationFixture(1, [creator], "composite", addr(9), { ...args, sentinelOrdinary: true }).then(() => null, (error) => error.code);
+  assert.equal(paused, "SOURCE_BELOW_FLOOR_UNPUBLISHABLE", "staged launch refuses before payment when a later step's source ring is not ready");
   const automatic = await creationFixture(1, [creator], "composite", addr(9), { successfulCompositeActivation: true, componentCount: 2 });
   assert.deepEqual([automatic.plan.steps.map((step) => step.stepId), automatic.fusedComposite!.staged], [["composite:activate"], false], "default stays fused");
   assert.notEqual(s1.plan.draftHash, automatic.plan.draftHash, "staged intent is part of the draft");

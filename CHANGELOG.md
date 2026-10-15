@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.69
+
+- Staged composite creation refuses before any payable step (`SOURCE_BELOW_FLOOR_UNPUBLISHABLE`) when an existing component or SOL-conversion source of a later step is below its configured floor or its ring is not Active, so a later step cannot be left unpublishable after the activation is paid.
+
 ## 0.4.0-onetx.68
 
 - Composite Degraded NO_PRICE (program ELF `97df1a34`): when a below-floor component or converter row's retained price outlives its age bound, tag 87 publishes a Degraded CSP with byte 319 = 2 (`PRICE_STATE_NO`). The predecessor's price and clocks are carried (already expired) and the revision advances. `decodeMimirBrowserCompositePublication` accepts byte 319 in {0, 2} and returns `degraded.noPrice`. `mimirCompositePublicationOutcome` returns `priceState: "no-price"` for it: the publication is bound (feed, config, config revision, revision) but not aged. A no-price CSP has no usable price; consumer decode stays Fresh-only.

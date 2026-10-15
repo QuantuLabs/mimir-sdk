@@ -2671,6 +2671,15 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
       if (publication.length) await stagedProbe("composite:publish", publication);
     }
   }
+  if (staged && !authenticatedReceipts.length) {
+    for (const sourceConfig of new Set(existingSources)) {
+      const { loaded } = resolvedBySource.get(sourceConfig)!;
+      const rows = new Set(sourceConfig === args.solConversionSourceConfig ? loaded.sourceStates.map((_, i) => i) : []);
+      if (canonicalComponents.some((component) => component.sourceConfig === sourceConfig)) rows.add(decodeMimirBetaLiveSource(context.accounts.get(sourceConfig)!.data).sourceIndex);
+      const blocked = [...rows].find((i) => loaded.belowFloorSources.includes(i) || loaded.sourceStates[i]!.ring.status !== 0);
+      if (blocked !== undefined) betaError("SOURCE_BELOW_FLOOR_UNPUBLISHABLE", `source ${blocked} of feed ${loaded.feedId} is below its configured floor or paused; the later staged steps could not publish, so nothing is charged`, sourceConfig);
+    }
+  }
   const fusedComposite: MimirBetaFusedCompositeCreation = { execution, executionLength: layout.exactLength, growCount: layout.growCount,
     freshCreationAtomic: !temporalWarmupRequired && !staged, staged, temporalWarmupRequired, postSealSampleOnly,
     warmupPublication: temporalWarmupRequired ? { kind: "permissionless-tag87", compositeConfig: encoded.configAddress } : null };
