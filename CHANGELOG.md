@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.73
+
+- DUAL (`dual-native-point`) classic creation on an idle CPMM v0 / DLMM pool no longer fails with `RECONCILIATION_CONFLICT: snapshot is not a finalized source-5 bounded publication`. DUAL rows expect a new `dual-feed-snapshot-v5` codec: the activation snapshot is either the native bounded publication (source 5) or the current-point publication (source 7), validated with the same strictness, and bound to the classic execution proof v2 decision of the same branch (mode, revision, slot). Native-bounded and spot recipes are unchanged; a source-7 snapshot for a non-DUAL recipe is still refused.
+
 ## 0.4.0-onetx.72
 
 - Staged composite creation no longer refuses an existing component or SOL-conversion source whose classic SourceRing is the never-sampled Paused sentinel (native-bounded and spot rows never write it; composite steps never read it). The pre-payment `SOURCE_BELOW_FLOOR_UNPUBLISHABLE` refusal now keys only on below-floor sources; a paused SourceConfig is still `PLAN_STALE` and native rows still need native-history readiness.
