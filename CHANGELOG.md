@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0-onetx.70
+
+- `DUAL_NATIVE_POINT_V1` (temporal kind 6, CPMM DUAL from N2156/N2174) ported onto the launch line: proof v2 decision readout, CompositeExecutionV2 with the `MIMIRCDP` per-row proof, CSP commitment and typed per-row readout (`mimirCompositeDualPublication`).
+- DUAL is the default only for venues without a robust idle mechanism: a new single-pool CPMM v0 or Meteora DLMM classic feed, and a new inline CPMM/DLMM composite component, default to `"dual-native-point"` when the program admits it (localnet or a cluster-enabled capability arm). Existing CPMM components keep the N2174 automatic DUAL; existing DLMM components need an explicit `"dual-native-point"` and a sealed floor inside the point window. Converters stay native; CLMM, PumpSwap, AMM v4, DAMM and Orca are unchanged.
+- Meteora DLMM DUAL recipes: visible E7/E8 and routeable E9/E10 (static binding only, never a converter); compact current-point recipes E6/E7 (`[B,Q,P,(M),A,G,PD]`, kind 5). Reason 3 `REBUILDING_AFTER_GAP` is accepted on DLMM rows only (classic proof v2 and `MIMIRCDP` tuple `[1,2,3,2]`).
+- DLMM compact point mirrors: `meteoraDlmmPointDepth` (window `ceil(50/s)-1`, exact `classify_dlmm_depths`, two-sided active bin, per-bin 50 bps guard in endpoint form, scale floor 2^24), `meteoraDlmmFeeRatePpm`, `meteoraDlmmPointFloor` (`F = max(ceil(1e6/fee), max(1, depth/2))`) and `classifyMeteoraDlmmDualReadiness` (exact program classifier, cold pristine oracle = insufficient, every program error refused).
+- DLMM DUAL creation runs the point preflight before payment and refuses with `MimirBetaDlmmPointError` (`DLMM_POINT_UNQUALIFIED`); the source floor is `F_point`.
+- `MIMIRCDP` rows may be all zero (program: a DUAL row stamped below floor, or a row without a price in a NO_PRICE CSP): decoded as `null`, read as `UNAVAILABLE`, admitted only when the bound CSP is Degraded and marks that row (or is NO_PRICE); `mimirCompositeDualPublication` reads Degraded CSPs.
+- `mimirCompositeComponentPricingModes`, `MIMIR_TEMPORAL_DUAL_NATIVE_POINT_V1` (`MIMIR_TEMPORAL_CPMM_DUAL_V1` kept as alias), `mimirSnapshotPricingMode`; `expected_descriptor` parity (`flags == 0` outside MTP4) and static SEAL width = E for modes 4/5.
+
 ## 0.4.0-onetx.69
 
 - Staged composite creation refuses before any payable step (`SOURCE_BELOW_FLOOR_UNPUBLISHABLE`) when an existing component or SOL-conversion source of a later step is below its configured floor or its ring is not Active, so a later step cannot be left unpublishable after the activation is paid.
