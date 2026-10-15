@@ -3486,7 +3486,7 @@ console.log("beta creation-stage tests passed");
   }
   // B2-1: a reused DLMM row (here a spot row, SourceConfig flags 0) runs the canonical point preflight before any review or payment.
   const oneSided = await probe("meteora-dlmm", { binStep: 100, activeId: 35 }, (accounts) => {
-    const array = accounts.find((account) => account.fixtureRole === "depth-bin-array" && account.fixtureIndex === 0)!;
+    const array = accounts.find((account) => { const f = account as { fixtureRole?: string; fixtureIndex?: number }; return f.fixtureRole === "depth-bin-array" && f.fixtureIndex === 0; })!;
     const data = array.data.slice(); new DataView(data.buffer).setBigUint64(56 + 35 * 144 + 8, 0n, true); accounts[accounts.indexOf(array)] = { ...array, data };
     return accounts;
   });
