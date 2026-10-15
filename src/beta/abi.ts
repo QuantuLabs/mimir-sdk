@@ -839,8 +839,9 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
   /** @internal Exact decoded on-chain headers when reconstructing an existing source set. */
   readonly authoritativeSources?: readonly MimirBetaCompactSourceArgs[];
   readonly twapVersion?: number;
-  /** Applies to AMMv4/PumpSwap sources only; other families keep sampled-interval. */
+  /** Applies to AMMv4/PumpSwap sources, and to DLMM rows flagged in `dlmmPointRows`; other families keep sampled-interval. */
   readonly temporalMode?: MimirTemporalMode;
+  readonly dlmmPointRows?: readonly boolean[];
 }): Promise<Readonly<{
   sourceSetRoot: Uint8Array;
   staticAccountsRoot: Uint8Array;
@@ -902,7 +903,7 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
       programId: pool.programId, poolOrMarket: pool.pool, baseVault: pool.baseVault, quoteVault: pool.quoteVault,
       tokenProgram: pool.creation.tokenProgramId, vaultAuthority: pool.creation.vaultAuthority,
       sourceConfigRevision: 1n, sourceSetRevision: 1n,
-      ...(args.temporalMode === "current-point" && pool.creation.adapterType !== 3 && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion)
+      ...(args.temporalMode === "current-point" && (pool.creation.adapterType !== 3 || args.dlmmPointRows?.[index] === true) && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion)
         ? { temporalMode: "current-point" as const } : {}),
     };
     const semanticLeaf = await sourceSemanticLeaf({ source, baseMint: args.baseMint, quoteMint: args.quoteMint, bump });

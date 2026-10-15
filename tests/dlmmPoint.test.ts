@@ -55,4 +55,19 @@ assert.equal(classifyMeteoraDlmmDualReadiness(oracle(0, [], 2, 0), T), "INSUFFIC
 const dirty = oracle(0, [], 2, 0); dirty[40] = 1;
 assert.equal(classifyMeteoraDlmmDualReadiness(dirty, T), "INVALID", "non-pristine empty oracle");
 assert.equal(classifyMeteoraDlmmDualReadiness(oracle(3, hist.map(([c, u]) => [c - T + 10n, u - T + 10n] as const)), 1_000n), "INVALID", "pre-deployment history");
+
+// Explicit DLMM compact point creation row: direct vector + pinned DLMM program/ProgramData tail -> m5.k5 E6 (v0) / E7 (v1); never a converter.
+const { mimirClassicRow } = await import("../src/beta/classicExecution.js");
+const { mimirFusedRow } = await import("../src/beta/compositeExecution.js");
+const { mimirExecutableGenerationPins } = await import("../src/internal/nativeMonoRefreshCore.js");
+const [dlmmProgram, dlmmProgramData] = mimirExecutableGenerationPins("mainnet").dlmm;
+const k = "11111111111111111111111111111111" as never;
+const pointRow = (v: 0 | 1) => ({ adapterType: 3, adapterVersion: v, currentPoint: true, sourceConfig: k, feedConfig: k, sourcingPlan: k, adapterAccounts: Array(4 + v).fill(k),
+  temporal: { version: 4, sourceProgram: dlmmProgram as never, sourceProgramData: dlmmProgramData as never }, witness: { minSlotGap: 0 } as never });
+for (const v of [0, 1] as const) {
+  const c = mimirClassicRow({ ...pointRow(v), role: "primary" });
+  assert.deepEqual([c.recipe.mode, c.recipe.temporalKind, c.recipe.externalWidth, c.externals.at(-2)], [5, 5, 6 + v, dlmmProgram]);
+  assert.equal(mimirFusedRow({ ...pointRow(v), role: "component" }).recipe.mode, 5);
+  assert.throws(() => mimirClassicRow({ ...pointRow(v), role: "converter" }));
+}
 console.log("dlmmPoint ok");

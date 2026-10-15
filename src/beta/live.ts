@@ -886,8 +886,11 @@ export async function verifyMimirBetaClassicQuietPrime(dependencies: MimirBetaLi
 
 /** Explicit mode-3 arms: CPMM quiet-v2 `2/0/3/1/7`, Orca marker-quiet `0/0/3/0/9`, DAMM OnlyB-v1 `7/0/3/2/5`, DAMM reserve-v3 `7/0/3/3/5`. */
 export type MimirClassicIntervalRecipe = "cpmm-quiet-interval-v2" | "orca-marker-quiet" | "damm-onlyb-interval-v1" | "damm-reserve-interval-v3";
-/** `"dual-native-point"`: CPMM-v0 `DUAL_NATIVE_POINT_V1` (N = Q = 1 classic primary): native when qualified, else current point. */
-export type MimirClassicRowRecipe = "spot" | "native-bounded" | "dual-native-point" | MimirClassicIntervalRecipe;
+/**
+ * `"dual-native-point"`: CPMM-v0 `DUAL_NATIVE_POINT_V1` (N = Q = 1 classic primary): native when qualified, else current point.
+ * `"current-point"`: explicit DLMM direct compact point (`3.0.m5.k5.E6` / `3.1.m5.k5.E7`); never a default, never a converter.
+ */
+export type MimirClassicRowRecipe = "spot" | "native-bounded" | "dual-native-point" | "current-point" | MimirClassicIntervalRecipe;
 export type MimirClassicCpmmRecipe = MimirClassicRowRecipe;
 
 const INTERVAL_FAMILY: Readonly<Record<MimirClassicIntervalRecipe, number>> = {
