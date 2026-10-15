@@ -113,7 +113,7 @@ import { freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNative
   MimirClassicNativeNotReadyError, mimirAuthenticClockUnix, type MimirClassicRowRecipe, isMimirClassicIntervalRecipe, mimirClassicIntervalRow,
   mimirClassicIntervalPins, assertMimirClassicIntervalGeneration, assertMimirClassicDammRecipePolicy, mimirClassicOrcaMarkerReadiness, type MimirClassicIntervalRecipe,
   mimirDlmmRouteableEdgeArrays, evaluateMimirBetaConverterLegs, type MimirBetaConverterEligibility, mimirClassicNativeRebuild, type MimirClassicNativeReadiness,
-  type MimirClassicNativeRebuildState } from "./live.js";
+  type MimirClassicNativeRebuildState, proveMimirBetaPreparationDrift } from "./live.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
 import { initialMimirSampledReadiness } from "../internal/sampledTemporalCore.js";
 import { mimirCurrentPointAdmitted, type MimirTemporalMode } from "../internal/currentPointCore.js";
@@ -1089,6 +1089,8 @@ async function prepareReview(args: {
   readonly specs: readonly ExpectedTransitionSpec[];
   readonly transientAddresses?: readonly Address[];
   readonly target: ReviewTarget;
+  /** Capture rows the instructions were built from: a moved CLMM window (Custom 46) is typed PREPARATION_STALE. */
+  readonly observedRows?: ReadonlyMap<Address, MimirBetaAccount | null>;
   readonly compositeFee?: Readonly<{ feeVault: Address; collateralLock: Address; treasury: Address; total: bigint; ownerShareBps: number }>;
   readonly compositeActivationFee?: Readonly<{ treasury: Address; owners: readonly Address[];
     assets: readonly Readonly<{ address: Address; owner: Address }>[] }>;
@@ -1113,7 +1115,11 @@ async function prepareReview(args: {
     }
     burnTotals.set(spec.address, total);
   }
-  const simulated = await simulateExact(args.dependencies.rpc, transaction.serializedTransaction, before.slot, addresses, args.dependencies.deployment.mimirProgramId, args.instructions);
+  const observed = new Map([...args.observedRows ?? []].flatMap(([key, account]) => account ? [[key, account] as const] : []));
+  const simulated = await simulateExact(args.dependencies.rpc, transaction.serializedTransaction, before.slot, addresses, args.dependencies.deployment.mimirProgramId, args.instructions)
+    .catch((error: unknown) => error instanceof MimirBetaSimulationError && error.customCode === 46 && observed.size
+      ? proveMimirBetaPreparationDrift(args.dependencies.rpc, observed, args.contextSlot, args.dependencies.deployment.mimirProgramId, "confirmed", error, args.instructions)
+      : Promise.reject(error));
   if (args.dependencies.deployment.cluster === "mainnet-beta" || confirmedPreparation.has(args.dependencies.rpc) || args.strictSimulation === true) assertMimirStrictSimulation(transaction, { err: null, unitsConsumed: simulated.facts.unitsConsumed });
   for (const address of args.transientAddresses ?? []) {
     const index = addresses.indexOf(address);
@@ -1904,7 +1910,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     }
   }
   const next = await prepareReview({ dependencies, contextSlot: context.slot, strictSimulation: pointMode, draftHash: draft.draftHash, plan, step, instructions, specs,
-    transientAddresses, target });
+    transientAddresses, target, observedRows: context.captureAccounts });
   assertRetryReviewBinding({ action: reconciliation.action, receipts: args.receipts ?? [], next });
   const reviewedPlan = { ...plan, steps: plan.steps.map((candidate) => candidate.stepId === next.step.stepId ? next.step : candidate) };
   return { ...preparedBase({ draft, selectedPools: draftPools, plan: reviewedPlan, reconciliation, next }), ...warming, ...classicAdmission, resolvedVariant: variant, feedId,
@@ -2880,7 +2886,7 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
     : executionStep ? executionInstructions : staged ? activationInstructions : freshInstructions;
   const stepSpecs = step.stepId === "composite:init" ? initSpecs : step.stepId === "composite:publish" ? publishSpecs : executionStep ? executionSpecs : specs;
   const next = await prepareReview({ dependencies, contextSlot: activationContextSlot, draftHash: draft.draftHash, plan, step,
-    instructions: stepInstructions, specs: stepSpecs, transientAddresses: executionStep ? [] : transientAddresses, target: finalTarget,
+    instructions: stepInstructions, specs: stepSpecs, transientAddresses: executionStep ? [] : transientAddresses, target: finalTarget, observedRows: context.captureAccounts,
     ...(publishes && (step.stepId === "composite:execution" || step.stepId === "composite:publish" || !staged) ? { compositeFee: { feeVault, collateralLock, treasury: context.admin.feeTreasury,
       total: context.admin.compositeRefreshFeeLamports, ownerShareBps: context.admin.compositeOwnerShareBps } } : {}),
     ...(executionStep ? {} : { compositeActivationFee: { treasury: context.admin.feeTreasury, owners: componentActivationAccounts.map(({ owner }) => owner),

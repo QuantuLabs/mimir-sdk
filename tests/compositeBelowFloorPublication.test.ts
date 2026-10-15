@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import type { Connection } from "@solana/web3.js";
+import { PublicKey, type Connection } from "@solana/web3.js";
 import type { Address } from "@solana/kit";
 import { mimirCompositePublicationOutcome } from "../src/beta/refreshPlanner.js";
 import { mimirCompositeBelowFloorPublication } from "../src/refreshGroup.js";
-import { MimirBetaError } from "../src/beta/errors.js";
+import { MimirBetaError, MimirBetaSimulationError, MimirBetaStalePreparationError } from "../src/beta/errors.js";
+import { mimirBetaAllCaptureScanDescriptors } from "../src/beta/capture.js";
 import { encodeMimirFusedRefreshData } from "../src/beta/compositeExecution.js";
 import { bytesAddress } from "../src/beta/bytes.js";
 import { decodeMimirBrowserCompositePublication, decodeMimirBrowserCompositeSnapshotHeader } from "../src/internal/nativeMonoRefreshCore.js";
@@ -81,3 +82,23 @@ assert.equal(await code(ring54, [[1, slot(post) - 151n]]), "SOURCE_BELOW_FLOOR_U
 const noRows = bytes(c.belowFloor.post!); noRows[318] = 0;
 assert.equal(await code({ err: null, logs: [], accounts: [account(Buffer.from(noRows).toString("base64"))] }), "COMPOSITE_PUBLICATION_NOT_FRESH");
 console.log("compositeBelowFloorPublication: ok");
+
+// Custom 46 (CLMM tick-array window): a moved window is typed PREPARATION_STALE; an unchanged window keeps the hard error.
+{
+  const clmmProgram = mimirBetaAllCaptureScanDescriptors().find((d) => d.family === "raydium-clmm")!.programId as Address;
+  const pool = "8sLbNZoA1cfnvMJLPfp98ZLAnFSYCFApfJKMbiXNLwxj" as Address;
+  const poolData = (tick: number) => { const d = new Uint8Array(1544), v = new DataView(d.buffer); v.setUint16(235, 1, true); v.setInt32(269, tick, true); return d; };
+  const observed = new Map([[pool, { address: pool, owner: clmmProgram, executable: false, lamports: 1n, data: poolData(0) }]]);
+  const conn = (tick: number) => ({ getLatestBlockhash: async () => ({ blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1 }),
+    _rpcRequest: async (method: string) => ({ result: { context: { slot: Number(slot(post)) }, value: method === "simulateTransaction"
+      ? { err: { InstructionError: [0, { Custom: 46 }] }, logs: [`Program ${c.programId} invoke [1]`, `Program ${c.programId} failed: custom program error: 0x2e`], accounts: null }
+      : null } }),
+    getMultipleAccountsInfoAndContext: async () => ({ context: { slot: Number(slot(post)) },
+      value: [{ data: Buffer.from(poolData(tick)), owner: new PublicKey(clmmProgram), executable: false, lamports: 1, rentEpoch: 0 }] }) }) as unknown as Connection;
+  const run = (tick: number) => mimirCompositeBelowFloorPublication(conn(tick), { payer: c.payer, programId: c.programId, commitment: "confirmed",
+    instruction: { programAddress: c.programId, accounts: [{ address: c.payer, isSigner: true, isWritable: true }, { address: c.snapshot, isSigner: false, isWritable: true },
+      { address: bytesAddress(pre.subarray(48, 80)), isSigner: false, isWritable: false }, { address: pool, isSigner: false, isWritable: false }], data },
+    snapshot: c.snapshot, belowFloorSources: [7], minContextSlot: slot(post), ageLimits: { maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150 }, observed });
+  await assert.rejects(() => run(60), (e) => e instanceof MimirBetaStalePreparationError && e.address === pool);
+  await assert.rejects(() => run(1), (e) => e instanceof MimirBetaSimulationError && !(e instanceof MimirBetaStalePreparationError) && e.customCode === 46);
+}

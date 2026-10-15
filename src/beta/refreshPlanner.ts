@@ -134,6 +134,8 @@ export interface MimirRefreshGroup {
   readonly abi1ConverterSourceCount?: number;
   /** Publish with a row below its depth floor: the simulated tag-87/89 post-state (Fresh, or program-written Degraded), bound to the request. */
   readonly publication?: MimirCompositePublicationOutcome | MimirBetaClassicPublicationOutcome;
+  /** Composite tag 87: classify a failed send's `err`/`logs`; a moved CLMM window (Custom 46) rejects PREPARATION_STALE, anything else the hard failure. */
+  readonly preparationDrift?: (err: unknown, logs: unknown) => Promise<never>;
 }
 
 /** Simulated CSP post-state; `rowsMask` bit i = component i, bit 7 = converter; `belowFloorSources` uses the same bits. */

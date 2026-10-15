@@ -241,7 +241,7 @@ export async function buildMimirExistingFeedFusedRows(args: Readonly<{ connectio
     const sealed = args.descriptors?.[row];
     if (sealed) {
       const { moduleOffset: _o, moduleLength: _l, ...recipe } = sealed; const state = loaded.sourceStates[i]!; const artifact = loaded.artifacts.artifacts[i]!;
-      return { ...below(i), recipe, externals: classicRowExternals([sealed], { ...loaded, adapterAccounts: [loaded.adapterAccounts[i]!] })[0]!,
+      return { ...below(i), observed: loaded.rows, recipe, externals: classicRowExternals([sealed], { ...loaded, adapterAccounts: [loaded.adapterAccounts[i]!] })[0]!,
         sourceConfig: artifact.sourceConfig, feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0],
         witness: { feedId: Uint8Array.from(feedId), sourceIndex: i, ringVersion: loaded.plan.ringVersion, minSlotGap: sealed.minSlotGap,
           expectedSourceConfigRevision: state.source.sourceConfigRevision, expectedSourceSetRevision: state.source.sourceSetRevision,

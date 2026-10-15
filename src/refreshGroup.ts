@@ -11,10 +11,10 @@ import { assertMimirAbi1Capable, type MimirAbi1Capability } from "./beta/abi1Rel
 import { assertMimirInitPayerIsFeedCreator, buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, decodeMimirCompositeExecution, decodeMimirFusedRefreshData, mimirCompositeExecutionLayout,
   mimirCompositeSampledReadiness, mimirFusedRecipeNeedsWarmup, type MimirFusedDescriptor, type MimirFusedRow } from "./beta/compositeExecution.js";
 import { mimirCompositePublicationOutcome, type MimirCompositeInitializer, type MimirRefreshGroup, type MimirRefreshGroupBuilder, type MimirRefreshTarget } from "./beta/refreshPlanner.js";
-import { mimirClassicPublicationOutcome, simulateExactPostAccounts } from "./beta/live.js";
+import { mimirClassicPublicationOutcome, proveMimirBetaPreparationDrift, simulateExactPostAccounts } from "./beta/live.js";
 import { compileMimirBetaTransactionV1 } from "./beta/transactionV1.js";
-import { betaError, MimirBetaSimulationError } from "./beta/errors.js";
-import type { MimirBetaInstruction } from "./beta/types.js";
+import { betaError, MimirBetaSimulationError, mimirBetaSimulationFailure } from "./beta/errors.js";
+import type { MimirBetaAccount, MimirBetaInstruction } from "./beta/types.js";
 import type { MimirSampledReadiness } from "./internal/sampledTemporalCore.js";
 
 /** A1 §5: a mode-4 composite row is still maturing; `refreshOnlyInstructions` is the permissionless sample-only tag 87. */
@@ -53,7 +53,9 @@ export async function mimirCompositeBelowFloorPublication(connection: Connection
   /** Planning read slot: the simulation must not observe an older bank. */
   minContextSlot: bigint; ageLimits: Readonly<{ maxSnapshotAgeSlots: number; maxComponentSnapshotAgeSlots: number }>;
   /** Retained observation slot (ring `completed_end_slot`) of each below-floor component row. */
-  retainedSlots?: readonly (readonly [row: number, slot: bigint])[] }>) {
+  retainedSlots?: readonly (readonly [row: number, slot: bigint])[];
+  /** Planning rows the tag-87 externals were built from: a moved CLMM window (Custom 46) is typed PREPARATION_STALE. */
+  observed?: ReadonlyMap<Address, MimirBetaAccount> }>) {
   const request = decodeMimirFusedRefreshData(a.instruction.data);
   const config = a.instruction.accounts[2]?.address;
   if (a.instruction.programAddress !== a.programId || a.instruction.accounts[1]?.address !== a.snapshot || !config) {
@@ -91,7 +93,7 @@ export async function mimirClassicBelowFloorPublication(connection: Connection, 
 }
 
 async function simulatedPublication(connection: Connection, a: Readonly<{ payer: Address; programId: Address; commitment: "confirmed" | "finalized";
-  instruction: MimirBetaInstruction; snapshot: Address; minContextSlot: bigint }>, ringRefused: () => never) {
+  instruction: MimirBetaInstruction; snapshot: Address; minContextSlot: bigint; observed?: ReadonlyMap<Address, MimirBetaAccount> }>, ringRefused: () => never) {
   const latest = await connection.getLatestBlockhash(a.commitment);
   const tx = await compileMimirBetaTransactionV1({ feePayer: a.payer, recentBlockhash: latest.blockhash,
     lastValidBlockHeight: BigInt(latest.lastValidBlockHeight), instructions: [a.instruction] });
@@ -101,6 +103,9 @@ async function simulatedPublication(connection: Connection, a: Readonly<{ payer:
     return { post: owned ? accounts[0]!.data : new Uint8Array(0), contextSlot: simulation.contextSlot };
   } catch (error) {
     if (error instanceof MimirBetaSimulationError && error.customCode === 54) ringRefused();
+    if (a.observed && error instanceof MimirBetaSimulationError && error.customCode === 46) {
+      await proveMimirBetaPreparationDrift(createConnectionPlanningRpc(connection), a.observed, a.minContextSlot, a.programId, a.commitment, error, [a.instruction]);
+    }
     throw error;
   }
 }
@@ -220,17 +225,20 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const prev = cspInfo && cspInfo.owner.equals(program) ? Buffer.from(cspInfo.data).readBigUInt64LE(96) : 0n;
     const admin = decodeAdminConfigHeader(await adminData);
     const belowFloor = new Set<number>();
+    const observed = new Map<Address, MimirBetaAccount>();
     const [componentRead, converterRead] = [started(Promise.all(cfg.components.map(async (c, i) => {
       const sourceIndex = (await sourceReads[i]!)[48]!;
       const { descriptor } = state.components[i]!;
       const row = (await rows(Uint8Array.from(c.feedId), "component", sourceIndex, [descriptor]))[0]!;
       if (row.belowFloor) belowFloor.add(i);
+      row.observed?.forEach((account, key) => observed.set(key, account));
       return width(row, descriptor.externalWidth);
     }))), started(!state.converter ? Promise.resolve([]) : (async () => {
       const fid = (await converterSourceRead!).slice(16, 48);
       const conv = await rows(fid, "composite-converter", undefined, state.converter!.sources.map((r) => r.descriptor));
       if (conv.length !== state.converter!.sources.length) throw new Error("CompositeExecutionDefinitionMismatch");
       if (conv.some((r) => r.belowFloor)) belowFloor.add(7);
+      conv.forEach((r) => r.observed?.forEach((account, key) => observed.set(key, account)));
       return conv.map((r, j) => width(r, state.converter!.sources[j]!.descriptor.externalWidth));
     })())];
     const componentExternals = await componentRead; const converterExternals = await converterRead;
@@ -259,9 +267,15 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const publish = tag87(prev + 1n, admin.compositeRefreshFeeLamports);
     const publication = belowFloor.size ? await mimirCompositeBelowFloorPublication(connection, { payer: args.payer, programId: address(program.toBase58()), commitment,
       instruction: publish, snapshot: address(csnap.toBase58()), belowFloorSources: [...belowFloor].sort((a, b) => a - b),
-      minContextSlot: BigInt(cspContext.slot), ageLimits,
+      minContextSlot: BigInt(cspContext.slot), ageLimits, observed,
       retainedSlots: [...belowFloor].filter((row) => row !== 7).map((row) => [row, state.components[row]!.ringCompletedEndSlot] as const) })  : undefined;
-    return { updates: [], publish: { instructions: [publish] }, check, ageLimits,
+    const programId = address(program.toBase58());
+    const preparationDrift = (err: unknown, logs: unknown) => {
+      const failure = new MimirBetaSimulationError(mimirBetaSimulationFailure(err, logs, programId, [publish]));
+      return failure.customCode === 46 ? proveMimirBetaPreparationDrift(createConnectionPlanningRpc(connection), observed, BigInt(cspContext.slot), programId, commitment, failure, [publish])
+        : Promise.reject(failure);
+    };
+    return { updates: [], publish: { instructions: [publish] }, check, ageLimits, preparationDrift,
       abi1Recipes: state.layout.descriptors, abi1ConverterSourceCount: state.converterSourceCount, ...(publication ? { publication } : {}) };
   }
 

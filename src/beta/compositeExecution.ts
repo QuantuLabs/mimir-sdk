@@ -5,7 +5,7 @@ import { mimirSampledSourceAdapters } from "../internal/sampledTemporalCore.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { betaError } from "./errors.js";
 import { assertMimirClassicConverterAdmitted, decodeEvidence, encodeEvidence, type MimirClassicEvidenceV1 } from "./classicExecution.js";
-import type { MimirBetaInstruction } from "./types.js";
+import type { MimirBetaAccount, MimirBetaInstruction } from "./types.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlanFields, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeMimirBrowserCompositePublication, decodeFeedTwapStateHeader, decodeMimirBrowserCpmmQuietTemporalModuleV2, decodeMimirBrowserDammReserveTemporalModuleV3,
   decodeMimirBrowserSourceRingV1, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
@@ -733,6 +733,8 @@ export interface MimirFusedRow {
   readonly sourcingPlan: Address;
   /** Existing-feed rows only: the source is below its configured depth floor. */
   readonly belowFloor?: true;
+  /** Existing-feed rows only: the planning account rows the externals were built from. */
+  readonly observed?: ReadonlyMap<Address, MimirBetaAccount>;
 }
 
 /** One SEAL/tag-87 row from the source's canonical binding: witness body, admitted recipe, and fused external vector. A CPMM component keeps `B,Q,P,C`. */
