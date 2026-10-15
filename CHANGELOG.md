@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.77
+
+- Custom 46 on a composite tag-87 below-floor publication simulation and on a creation/first-publication review simulation goes through the same Raydium CLMM window proof as tag 89: a moved canonical tick-array window is typed `PREPARATION_STALE`, an unchanged window keeps the hard error.
+- A composite refresh group exposes `preparationDrift(err, logs)` for a failed tag-87 send, applying the same proof to its planning rows.
+
 ## 0.4.0-onetx.76
 
 - A composite that reuses an existing direct DLMM compact-point component (adapter 3, SourceConfig `flags = 1`) now runs the DLMM point preflight on it with the authenticated Clock and the source's sealed depth floor, before any collateral funding request, staged activation or payment review. A component whose liquidity left its point window is refused with `DLMM_POINT_UNQUALIFIED` instead of being charged and then failing its first tag-87 publication.
