@@ -5,6 +5,7 @@ import { PublicKey } from "@solana/web3.js";
 import {
   CONFIG_OFFSETS,
   FEED_CONFIG_V1_HEADER_LEN,
+  MIMIR_MAINNET_PROGRAM_ID,
   OFFSETS,
   SourceDirection,
 } from "../src/constants.js";
@@ -20,7 +21,8 @@ import { findFeedConfigPda, findFeedSnapshotPda } from "../src/pda.js";
 
 const key = (fill: number) => new PublicKey(Buffer.alloc(32, fill));
 const hash = (fill: number) => Buffer.alloc(32, fill);
-const CANONICAL_COLLATERAL_PROGRAM = new PublicKey("TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r");
+const FIXTURE_COLLATERAL_PROGRAM = new PublicKey("TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r");
+const CANONICAL_COLLATERAL_PROGRAM = new PublicKey(MIMIR_MAINNET_PROGRAM_ID.toBytes());
 const LEGACY_COLLATERAL_PROGRAM = new PublicKey("GqGbSz8rncAyJRpDgJ1RN7vBvkaAi3dXRF4xNQfFuMVe");
 
 function deriveOrdinaryPdas(feedId: Uint8Array, program = CANONICAL_COLLATERAL_PROGRAM) {
@@ -30,6 +32,8 @@ function deriveOrdinaryPdas(feedId: Uint8Array, program = CANONICAL_COLLATERAL_P
   };
 }
 
+const verifyFixtureConfig = (shell: Parameters<typeof verifyMimirFeedConfigV1>[0]) =>
+  verifyMimirFeedConfigV1(shell, FIXTURE_COLLATERAL_PROGRAM);
 
 function withOwnGetter<T extends object>(
   value: T,
@@ -43,8 +47,8 @@ function withOwnGetter<T extends object>(
 
 
 test("closed ordinary and output account shells authenticate owner, length, PDA, bump and bindings", () => {
-  const owner = CANONICAL_COLLATERAL_PROGRAM;
-  const ordinaryPdas = deriveOrdinaryPdas(TEST_FEED_ID);
+  const owner = FIXTURE_COLLATERAL_PROGRAM;
+  const ordinaryPdas = deriveOrdinaryPdas(TEST_FEED_ID, owner);
   const [ordinaryConfigKey] = ordinaryPdas.config;
   const [ordinarySnapshotKey] = ordinaryPdas.snapshot;
   assert.equal(ordinaryConfigKey.toBase58(), "BRi4TcNSwrv3ZzmBCPvuiPYmJQmRredhYELygrwZaA5x");
@@ -56,13 +60,13 @@ test("closed ordinary and output account shells authenticate owner, length, PDA,
   assert.equal(legacyOrdinaryPdas.config[1], 255);
   assert.equal(legacyOrdinaryPdas.snapshot[0].toBase58(), "DPWGX5rCkAJh7LSJ4bm8iJPUNbzgoAobaCb5zGMdduj7");
   assert.equal(legacyOrdinaryPdas.snapshot[1], 255);
-  const legacyConfigData = buildTestFeedConfigHeader();
+  const legacyConfigData = buildTestFeedConfigHeader((bytes) => { bytes[CONFIG_OFFSETS.bump] = ordinaryPdas.config[1]; });
   const configData = toTestFeedConfigV1(legacyConfigData);
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: legacyConfigData }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: legacyConfigData }));
   const snapshotData = buildTestSnapshotHeader((data) => {
     ordinaryConfigKey.toBuffer().copy(data, OFFSETS.feedConfig);
   });
-  const ordinaryConfig = verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: configData });
+  const ordinaryConfig = verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: configData });
   const ordinarySnapshot = verifyMimirFeedSnapshotV1({ address: ordinarySnapshotKey, owner, executable: false, data: snapshotData }, ordinaryConfig);
   assert.equal(ordinarySnapshot.configKey.toBase58(), ordinaryConfigKey.toBase58());
   assert.equal(ordinaryConfig.orientation, SourceDirection.QuotePerBase);
@@ -75,7 +79,7 @@ test("closed ordinary and output account shells authenticate owner, length, PDA,
   configDataV1.writeUInt16LE(FEED_CONFIG_V1_HEADER_LEN, CONFIG_OFFSETS.headerLen);
   configDataV1.writeUInt32LE(1, CONFIG_OFFSETS.flags);
   Buffer.from([3, 65, 66, 67, 0, 0, 0]).copy(configDataV1, 313);
-  const ordinaryConfigV1 = verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: configDataV1 });
+  const ordinaryConfigV1 = verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: configDataV1 });
   assert.equal(ordinaryConfigV1.data.length, FEED_CONFIG_V1_HEADER_LEN);
   const registry = key(25);
   const policyCommitmentV1 = computeMimirFeedPolicyCommitmentV1(registry, ordinaryConfigV1);
@@ -93,46 +97,46 @@ test("closed ordinary and output account shells authenticate owner, length, PDA,
   changedIdentityData[325] ^= 1;
   assert.deepEqual(changedIdentityData.subarray(0, 325), configDataV1.subarray(0, 325));
   assert.notDeepEqual(changedIdentityData.subarray(325), configDataV1.subarray(325));
-  const changedIdentity = verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: changedIdentityData });
+  const changedIdentity = verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: changedIdentityData });
   assert.notDeepEqual(computeMimirFeedPolicyCommitmentV1(registry, changedIdentity), policyCommitmentV1);
 
   const noTickerV1 = Buffer.from(configDataV1);
   noTickerV1.writeUInt32LE(0, CONFIG_OFFSETS.flags);
   noTickerV1.fill(0, 313, 325);
-  assert.equal(verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: noTickerV1 }).data.length, FEED_CONFIG_V1_HEADER_LEN);
+  assert.equal(verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: noTickerV1 }).data.length, FEED_CONFIG_V1_HEADER_LEN);
   const badNoTicker = Buffer.from(noTickerV1); badNoTicker[313] = 1;
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: badNoTicker }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: badNoTicker }));
   const twelveByteTicker = Buffer.from(configDataV1); Buffer.from("ABC123456789").copy(twelveByteTicker, 313);
-  assert.doesNotThrow(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: twelveByteTicker }));
+  assert.doesNotThrow(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: twelveByteTicker }));
 
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: configDataV1.subarray(0, 356) }));
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: Buffer.concat([configDataV1, Buffer.from([0])]) }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: configDataV1.subarray(0, 356) }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: Buffer.concat([configDataV1, Buffer.from([0])]) }));
   const zeroIdentity = Buffer.from(configDataV1); zeroIdentity.fill(0, 325, FEED_CONFIG_V1_HEADER_LEN);
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: zeroIdentity }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: zeroIdentity }));
   const badV1Flags = Buffer.from(configDataV1); badV1Flags.writeUInt32LE(2, CONFIG_OFFSETS.flags);
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: badV1Flags }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: badV1Flags }));
   const badTickerPadding = Buffer.from(configDataV1); badTickerPadding[319] = 1;
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: badTickerPadding }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: badTickerPadding }));
   const badV1Reserved = Buffer.from(configDataV1); badV1Reserved[123] = 1;
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: badV1Reserved }));
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner: LEGACY_COLLATERAL_PROGRAM, executable: false, data: configDataV1 }));
-  assert.throws(() => verifyMimirFeedConfigV1({ address: key(29), owner, executable: false, data: configDataV1 }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: badV1Reserved }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner: LEGACY_COLLATERAL_PROGRAM, executable: false, data: configDataV1 }));
+  assert.throws(() => verifyFixtureConfig({ address: key(29), owner, executable: false, data: configDataV1 }));
   const badV1Bump = Buffer.from(configDataV1); badV1Bump[CONFIG_OFFSETS.bump] ^= 1;
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: badV1Bump }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: badV1Bump }));
 
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner: LEGACY_COLLATERAL_PROGRAM, executable: false, data: configData }));
-  assert.throws(() => verifyMimirFeedConfigV1({ address: legacyOrdinaryPdas.config[0], owner, executable: false, data: configData }));
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner: key(30), executable: false, data: configData }));
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: true, data: configData }));
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: configData.subarray(0, 351) }));
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: Buffer.concat([configData, Buffer.from([0])]) }));
-  assert.throws(() => verifyMimirFeedConfigV1({ address: key(29), owner, executable: false, data: configData }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner: LEGACY_COLLATERAL_PROGRAM, executable: false, data: configData }));
+  assert.throws(() => verifyFixtureConfig({ address: legacyOrdinaryPdas.config[0], owner, executable: false, data: configData }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner: key(30), executable: false, data: configData }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: true, data: configData }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: configData.subarray(0, 351) }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: Buffer.concat([configData, Buffer.from([0])]) }));
+  assert.throws(() => verifyFixtureConfig({ address: key(29), owner, executable: false, data: configData }));
   const badOrdinaryBump = Buffer.from(configData); badOrdinaryBump[CONFIG_OFFSETS.bump] ^= 1;
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: badOrdinaryBump }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: badOrdinaryBump }));
   const badOrdinaryEnum = Buffer.from(configData); badOrdinaryEnum[CONFIG_OFFSETS.lifecycleState] = 0xff;
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: badOrdinaryEnum }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: badOrdinaryEnum }));
   const badReserved = Buffer.from(configData); badReserved[313] = 1;
-  assert.throws(() => verifyMimirFeedConfigV1({ address: ordinaryConfigKey, owner, executable: false, data: badReserved }));
+  assert.throws(() => verifyFixtureConfig({ address: ordinaryConfigKey, owner, executable: false, data: badReserved }));
   assert.throws(() => verifyMimirFeedSnapshotV1({ address: key(28), owner, executable: false, data: snapshotData }, ordinaryConfig));
   const badSnapshotConfig = Buffer.from(snapshotData); key(27).toBuffer().copy(badSnapshotConfig, OFFSETS.feedConfig);
   assert.throws(() => verifyMimirFeedSnapshotV1({ address: ordinarySnapshotKey, owner, executable: false, data: badSnapshotConfig }, ordinaryConfig));
@@ -143,25 +147,25 @@ test("closed ordinary and output account shells authenticate owner, length, PDA,
 
 test("trusted custom program binds config owner/PDA, snapshot and policy without mutable authority", () => {
   const program = new PublicKey(LEGACY_COLLATERAL_PROGRAM.toBytes());
-  const pdas = deriveOrdinaryPdas(TEST_FEED_ID, program), canonical = deriveOrdinaryPdas(TEST_FEED_ID);
+  const pdas = deriveOrdinaryPdas(TEST_FEED_ID, program), canonical = deriveOrdinaryPdas(TEST_FEED_ID, FIXTURE_COLLATERAL_PROGRAM);
   assert.equal(pdas.config[1], canonical.config[1]); // Identical config bytes in both hash domains.
-  const data = toTestFeedConfigV1(buildTestFeedConfigHeader());
+  const data = toTestFeedConfigV1(buildTestFeedConfigHeader((bytes) => { bytes[CONFIG_OFFSETS.bump] = pdas.config[1]; }));
   const shell = { address: pdas.config[0], owner: program, executable: false, data };
   const config = verifyMimirFeedConfigV1(shell, program);
   const snapshotData = buildTestSnapshotHeader(bytes => pdas.config[0].toBuffer().copy(bytes, OFFSETS.feedConfig));
   const snapshot = { address: pdas.snapshot[0], owner: new PublicKey(program.toBytes()), executable: false, data: snapshotData };
   assert.doesNotThrow(() => verifyMimirFeedSnapshotV1(snapshot, config));
   assert.throws(() => verifyMimirFeedConfigV1(shell), /InvalidMimirFeedConfigV1Shell/);
-  assert.throws(() => verifyMimirFeedConfigV1({ ...shell, owner: CANONICAL_COLLATERAL_PROGRAM }, program), /InvalidMimirFeedConfigV1Shell/);
+  assert.throws(() => verifyMimirFeedConfigV1({ ...shell, owner: FIXTURE_COLLATERAL_PROGRAM }, program), /InvalidMimirFeedConfigV1Shell/);
   assert.throws(() => verifyMimirFeedConfigV1({ ...shell, address: canonical.config[0] }, program), /InvalidMimirFeedConfigV1Pda/);
-  assert.throws(() => verifyMimirFeedSnapshotV1({ ...snapshot, owner: CANONICAL_COLLATERAL_PROGRAM }, config), /InvalidMimirFeedSnapshotV1Shell/);
+  assert.throws(() => verifyMimirFeedSnapshotV1({ ...snapshot, owner: FIXTURE_COLLATERAL_PROGRAM }, config), /InvalidMimirFeedSnapshotV1Shell/);
   assert.throws(() => verifyMimirFeedSnapshotV1({ ...snapshot, address: canonical.snapshot[0] }, config), /InvalidMimirFeedSnapshotV1Binding/);
   assert.throws(() => verifyMimirFeedConfigV1(shell, { toBytes: () => new Uint8Array(31) } as never), /ProgramId/);
   const registry = key(25), commitment = computeMimirFeedPolicyCommitmentV1(registry, config);
   const expected = createHash("sha256").update("MIMIR_FEED_POLICY_COMMITMENT_V1\0", "ascii")
     .update(program.toBuffer()).update(registry.toBuffer()).update(pdas.config[0].toBuffer()).update(data).digest();
   assert.deepEqual(commitment, expected);
-  const canonicalConfig = verifyMimirFeedConfigV1({ ...shell, address: canonical.config[0], owner: CANONICAL_COLLATERAL_PROGRAM });
+  const canonicalConfig = verifyFixtureConfig({ ...shell, address: canonical.config[0], owner: FIXTURE_COLLATERAL_PROGRAM });
   assert.deepEqual(canonicalConfig.data, config.data);
   assert.notDeepEqual(computeMimirFeedPolicyCommitmentV1(registry, canonicalConfig), commitment);
   (program as PublicKey & { _bn: unknown })._bn = (key(31) as PublicKey & { _bn: unknown })._bn;
@@ -208,12 +212,7 @@ test("public shell capture rejects the R93 three-yield address forge and all she
 });
 
 test("ordinary PDA helpers and shell verifiers ignore poisoned returned cache objects", () => {
-  const canonicalProgram = new PublicKey(Buffer.from([
-    6, 205, 13, 21, 27, 147, 82, 224,
-    245, 28, 254, 89, 245, 127, 212, 8,
-    244, 94, 136, 62, 6, 107, 178, 215,
-    5, 174, 203, 214, 37, 29, 138, 181,
-  ]));
+  const canonicalProgram = new PublicKey(MIMIR_MAINNET_PROGRAM_ID.toBytes());
   const [cachedConfig] = findFeedConfigPda(TEST_FEED_ID);
   const [cachedSnapshot] = findFeedSnapshotPda(TEST_FEED_ID);
   const [canonicalConfig, canonicalBump] = PublicKey.findProgramAddressSync(

@@ -2,7 +2,11 @@ import type { Address } from "@solana/kit";
 import { sha256 as sha256Sync } from "@noble/hashes/sha256";
 import { PublicKey } from "@solana/web3.js";
 import { addressBytes, concatBytes, utf8 } from "../../src/beta/bytes.js";
-import { buildTestSourceObservationRingHeader } from "../../src/fixtures.js";
+import { buildTestSourceObservationRingHeader, TEST_FEED_ID, TEST_RING_VERSION } from "../../src/fixtures.js";
+import { RING_OFFSETS } from "../../src/constants.js";
+import { findSourceConfigPda, findSourceRingPda } from "../../src/pda.js";
+
+const FIXTURE_MIMIR_PROGRAM_ID = new PublicKey("TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r");
 import { decodeMimirClassicExecution, mimirClassicExecutionLayout } from "../../src/beta/classicExecution.js";
 import { decodeMimirFusedDescriptor, encodeMimirFusedDescriptor, mimirAdmittedRecipe, mimirCompositeExecutionLayout, type MimirFusedRecipe } from "../../src/beta/compositeExecution.js";
 
@@ -132,7 +136,10 @@ export function canonicalRowImages(feedId: Uint8Array, rows: readonly MimirFused
 
 /** Valid 544-byte source ring v1 whose newest slot is `slot` (the betaCreationStages atomic ring). */
 export function validRingV1(slot: bigint): Uint8Array {
-  const data = new Uint8Array(544); data.set(buildTestSourceObservationRingHeader()); const v = new DataView(data.buffer);
+  const data = new Uint8Array(544); data.set(buildTestSourceObservationRingHeader(0, (d) => {
+    findSourceConfigPda(TEST_FEED_ID, 0, FIXTURE_MIMIR_PROGRAM_ID)[0].toBuffer().copy(d, RING_OFFSETS.sourceConfig);
+    d[RING_OFFSETS.bump] = findSourceRingPda(TEST_FEED_ID, 0, TEST_RING_VERSION, FIXTURE_MIMIR_PROGRAM_ID)[1];
+  })); const v = new DataView(data.buffer);
   const u128 = (o: number, x: bigint) => { v.setBigUint64(o, x & ((1n << 64n) - 1n), true); v.setBigUint64(o + 8, x >> 64n, true); };
   v.setUint16(10, 544, true); v.setUint16(50, 1, true); data[53] = 0; v.setUint16(54, 1, true); v.setUint16(56, 300, true); v.setUint16(58, 0, true);
   v.setUint16(60, 1, true); v.setBigUint64(64, slot, true); v.setBigUint64(72, slot, true); v.setBigUint64(80, 0n, true); u128(144, 0n); v.setBigUint64(160, 0n, true);

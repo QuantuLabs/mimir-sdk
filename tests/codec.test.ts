@@ -6321,47 +6321,55 @@ const [fiveCompositeFeeVaultForFusedRefresh] = findFeedFeeVaultPda(
   fiveCompositeFeedIdForFusedRefresh,
 );
 
+const HASH_FIXTURE_MIMIR_PROGRAM_ID = new PublicKey("TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r");
 const cpmmSourceConfigHeader = buildTestCpmmSourceConfigHeader();
 const cpmmSourceConfig = decodeSourceConfigHeader(cpmmSourceConfigHeader);
 const [cpmmSourceConfigAddress] = findSourceConfigPda(
   TEST_FEED_ID,
   cpmmSourceConfig.sourceIndex,
+  HASH_FIXTURE_MIMIR_PROGRAM_ID,
 );
 const cpmmSourceConfigHeader1 = buildTestCpmmSourceConfigHeader(1);
 const cpmmSourceConfigForSource1 = decodeSourceConfigHeader(cpmmSourceConfigHeader1);
 const [cpmmSourceConfigAddress1] = findSourceConfigPda(
   TEST_FEED_ID,
   cpmmSourceConfigForSource1.sourceIndex,
+  HASH_FIXTURE_MIMIR_PROGRAM_ID,
 );
 const cpmmSourceConfigHeader2 = buildTestCpmmSourceConfigHeader(2);
 const cpmmSourceConfigForSource2 = decodeSourceConfigHeader(cpmmSourceConfigHeader2);
 const [cpmmSourceConfigAddress2] = findSourceConfigPda(
   TEST_FEED_ID,
   cpmmSourceConfigForSource2.sourceIndex,
+  HASH_FIXTURE_MIMIR_PROGRAM_ID,
 );
 const cpmmSourceConfigHeader3 = buildTestCpmmSourceConfigHeader(3);
 const cpmmSourceConfigForSource3 = decodeSourceConfigHeader(cpmmSourceConfigHeader3);
 const [cpmmSourceConfigAddress3] = findSourceConfigPda(
   TEST_FEED_ID,
   cpmmSourceConfigForSource3.sourceIndex,
+  HASH_FIXTURE_MIMIR_PROGRAM_ID,
 );
 const cpmmSourceConfigHeader4 = buildTestCpmmSourceConfigHeader(4);
 const cpmmSourceConfigForSource4 = decodeSourceConfigHeader(cpmmSourceConfigHeader4);
 const [cpmmSourceConfigAddress4] = findSourceConfigPda(
   TEST_FEED_ID,
   cpmmSourceConfigForSource4.sourceIndex,
+  HASH_FIXTURE_MIMIR_PROGRAM_ID,
 );
 const orcaSourceConfigHeader = buildTestOrcaWhirlpoolSourceConfigHeader();
 const orcaSourceConfig = decodeSourceConfigHeader(orcaSourceConfigHeader);
 const [orcaSourceConfigAddress] = findSourceConfigPda(
   TEST_FEED_ID,
   orcaSourceConfig.sourceIndex,
+  HASH_FIXTURE_MIMIR_PROGRAM_ID,
 );
 const meteoraSourceConfigHeader = buildTestMeteoraDlmmSourceConfigHeader();
 const meteoraSourceConfig = decodeSourceConfigHeader(meteoraSourceConfigHeader);
 const [meteoraSourceConfigAddress] = findSourceConfigPda(
   TEST_FEED_ID,
   meteoraSourceConfig.sourceIndex,
+  HASH_FIXTURE_MIMIR_PROGRAM_ID,
 );
 const meteoraV1BaseMint = new PublicKey(new Uint8Array(32).fill(202));
 const meteoraV1QuoteMint = new PublicKey(new Uint8Array(32).fill(203));
@@ -6380,6 +6388,7 @@ const meteoraSourceConfigForSource1 = decodeSourceConfigHeader(
 const [meteoraSourceConfigAddress1] = findSourceConfigPda(
   TEST_FEED_ID,
   meteoraSourceConfigForSource1.sourceIndex,
+  HASH_FIXTURE_MIMIR_PROGRAM_ID,
 );
 const meteoraDammV2SourceConfigHeader = buildTestMeteoraDlmmSourceConfigHeader(2, (data) => {
   data[SOURCE_OFFSETS.adapterType] = SourceAdapterType.MeteoraDammV2;
@@ -6395,12 +6404,14 @@ const meteoraDammV2SourceConfig = decodeSourceConfigHeader(
 const [meteoraDammV2SourceConfigAddress] = findSourceConfigPda(
   TEST_FEED_ID,
   meteoraDammV2SourceConfig.sourceIndex,
+  HASH_FIXTURE_MIMIR_PROGRAM_ID,
 );
 const raydiumClmmSourceConfigHeader = buildTestRaydiumClmmSourceConfigHeader();
 const raydiumClmmSourceConfig = decodeSourceConfigHeader(raydiumClmmSourceConfigHeader);
 const [raydiumClmmSourceConfigAddress] = findSourceConfigPda(
   TEST_FEED_ID,
   raydiumClmmSourceConfig.sourceIndex,
+  HASH_FIXTURE_MIMIR_PROGRAM_ID,
 );
 const raydiumClmmSourceConfigHeader1 = buildTestRaydiumClmmSourceConfigHeader(1);
 const raydiumClmmSourceConfigForSource1 = decodeSourceConfigHeader(
@@ -6409,6 +6420,7 @@ const raydiumClmmSourceConfigForSource1 = decodeSourceConfigHeader(
 const [raydiumClmmSourceConfigAddress1] = findSourceConfigPda(
   TEST_FEED_ID,
   raydiumClmmSourceConfigForSource1.sourceIndex,
+  HASH_FIXTURE_MIMIR_PROGRAM_ID,
 );
 const raydiumClmmSourceConfigHeader2 = buildTestRaydiumClmmSourceConfigHeader(2);
 const raydiumClmmSourceConfigForSource2 = decodeSourceConfigHeader(
@@ -6417,6 +6429,7 @@ const raydiumClmmSourceConfigForSource2 = decodeSourceConfigHeader(
 const [raydiumClmmSourceConfigAddress2] = findSourceConfigPda(
   TEST_FEED_ID,
   raydiumClmmSourceConfigForSource2.sourceIndex,
+  HASH_FIXTURE_MIMIR_PROGRAM_ID,
 );
 const cpmmAccountsHash = computeCpmmSourceAccountsHash({
   sourceConfigAddress: cpmmSourceConfigAddress,

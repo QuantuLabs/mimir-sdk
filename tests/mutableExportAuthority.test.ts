@@ -25,7 +25,7 @@ import { findFeedConfigPda } from "../src/pda.js";
 import { MIMIR_CREATION_EXECUTION_INVENTORY_ENVELOPE_V1 } from "../src/creationExecutionInventoryEnvelope.js";
 import { MIMIR_BETA_TRANSACTION_V1_CONFIG } from "../src/beta/transactionV1.js";
 
-const MIMIR = "TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r";
+const MIMIR = constants.MIMIR_MAINNET_PROGRAM_ID.toBase58();
 const SYSTEM = "11111111111111111111111111111111";
 const SPL_TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
