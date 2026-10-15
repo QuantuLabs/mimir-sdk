@@ -1511,9 +1511,18 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   const pointSource = (pool: MimirBetaEligiblePool, i: number) => temporalMode === "current-point" && (pool.creation.adapterType !== 3 || dlmmPoints[i]!) &&
     mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion);
   const hasPointSource = selectedPools.some(pointSource);
-  const dlmmPointFloors = await Promise.all(selectedPools.map((pool, i) => (duals[i] || dlmmPoints[i]) && pool.creation.adapterType === 3
-    ? mimirDlmmPointPreflight(pool, context.captureAccounts, context.slot,
-      mimirAuthenticClockUnix(context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), context.slot, "DLMM point Clock is not authentic")) : null));
+  const sealedFloors = committed ? await Promise.all(selectedPools.map(async (pool, i) => {
+    if (!(duals[i] || dlmmPoints[i]) || pool.creation.adapterType !== 3) return undefined;
+    const [address] = await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId, seed: "source_config", values: [addressBytes(feedId), Uint8Array.of(i)] });
+    const account = (await new FinalizedRpcReader(dependencies.rpc, "confirmed").accounts([address], context.slot)).value[0];
+    return account?.owner === dependencies.deployment.mimirProgramId ? decodeMimirBetaLiveSource(account.data).minDepthTo50BpsNative : undefined;
+  })) : [];
+  const dlmmPointFloors = await Promise.all(selectedPools.map(async (pool, i) => {
+    if (!(duals[i] || dlmmPoints[i]) || pool.creation.adapterType !== 3) return null;
+    const floor = await mimirDlmmPointPreflight(pool, context.captureAccounts, context.slot,
+      mimirAuthenticClockUnix(context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), context.slot, "DLMM point Clock is not authentic"), sealedFloors[i]);
+    return sealedFloors[i] ?? floor;
+  }));
   const configuredPools = selectedPools.map((pool, i) => ({ ...pool,
     minLiquidityNative: 1n,
     minDepthTo50BpsNative: dlmmPointFloors[i] ?? (pool.creation.adapterType === 4 || pool.creation.adapterType === 6 || !hasPointSource

@@ -112,6 +112,16 @@ for (const [code, failedProgram] of [[99_999, program], [1, fixtureAddress(82)]]
   await assert.rejects(() => simulate(rpc(106n, Uint8Array.of(1, 3), code, failedProgram)), (error) =>
     error instanceof MimirBetaSimulationError && error.code === "SIMULATION_FAILED" && error.customCode === code && error.programId === failedProgram);
 }
+// Custom 46 (CLMM canonical tick-array window): a moved window is typed stale drift, even in the same slot; an unchanged window keeps the hard error.
+{
+  const clmm = { ...fixture.poolAccount, lamports: 1n } as MimirBetaAccount, at = clmm.address, ix46 = [{ ...ix[0]!, accounts: [{ address: at, isSigner: false, isWritable: false }] }];
+  const tick = (shift: number) => { const data = clmm.data.slice(), v = new DataView(data.buffer); v.setInt32(269, v.getInt32(269, true) + shift * v.getUint16(235, true) * 60, true); return data; };
+  const client46 = (data: Uint8Array) => ({ ...(rpc(100n, data, 46) as object), getMultipleAccounts: () => ({ send: async () => ({ context: { slot: 100 }, value: [rpcAccount({ ...clmm, data })] }) }) }) as never;
+  const prove = (data: Uint8Array) => simulateExactPostAccounts(client46(data), transaction.serializedTransaction, 100n, program, [pool], "confirmed")
+    .catch((error: unknown) => proveMimirBetaPreparationDrift(client46(data), new Map([[at, clmm]]), 100n, program, "confirmed", error, ix46));
+  await assert.rejects(() => prove(tick(1)), (error) => error instanceof MimirBetaStalePreparationError && error.reason === "source-drift" && error.address === at);
+  await assert.rejects(() => prove(tick(0)), (error) => error instanceof MimirBetaSimulationError && !(error instanceof MimirBetaStalePreparationError) && error.customCode === 46);
+}
 await assert.rejects(() => simulate(rpc(106n, Uint8Array.of(1, 3), 54, program,
   { address: CLOCK, owner: fixtureAddress(83), executable: true, lamports: 1n, data: clockData(999n, 4_000n) })),
   (error) => error instanceof MimirBetaError && error.code === "RPC_CONTEXT_MISMATCH");

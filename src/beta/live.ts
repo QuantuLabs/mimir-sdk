@@ -184,9 +184,21 @@ export async function proveMimirBetaPreparationDrift(rpc: MimirBetaPlanningRpc, 
   observedSlot: bigint, mimirProgram: Address, commitment: "confirmed" | "finalized", failure: unknown,
   instructions: readonly MimirBetaInstruction[]): Promise<never> {
   if (!(failure instanceof MimirBetaSimulationError) || failure.programId !== mimirProgram ||
-      (failure.customCode !== 54 && failure.customCode !== 56)) throw failure;
+      (failure.customCode !== 46 && failure.customCode !== 54 && failure.customCode !== 56)) throw failure;
   const relevant = new Set(instructions.filter((instruction) => instruction.programAddress === mimirProgram)
     .flatMap((instruction) => instruction.accounts.map((meta) => meta.address)));
+  if (failure.customCode === 46) {
+    const clmm = new Set(mimirBetaAllCaptureScanDescriptors().filter((d) => d.family === "raydium-clmm").map((d) => d.programId as string));
+    const pools = [...rows.keys()].filter((entry) => relevant.has(entry) && clmm.has(rows.get(entry)!.owner) && rows.get(entry)!.data.length === 1544);
+    if (!pools.length) throw failure;
+    const now = await readMimirBetaAccountCohort(rpc, pools, commitment, observedSlot);
+    const start = (data: Uint8Array) => { const v = new DataView(data.buffer, data.byteOffset, data.length); return Math.floor(v.getInt32(269, true) / (v.getUint16(235, true) * 60)); };
+    const moved = pools.findIndex((entry, index) => { const before = rows.get(entry)!, after = now.value[index];
+      return !!after && after.owner === before.owner && after.data.length === 1544 && start(after.data) !== start(before.data); });
+    if (moved < 0) throw failure;
+    throw new MimirBetaStalePreparationError({ reason: "source-drift", address: pools[moved]!, observedSlot, currentSlot: now.slot,
+      observedUnixTimestamp: null, currentUnixTimestamp: null });
+  }
   const addresses = [...rows.keys()].filter((entry) => entry !== MIMIR_NATIVE_CLOCK_ADDRESS && relevant.has(entry) &&
     (rows.get(entry)!.owner === mimirProgram) === (failure.customCode === 56));
   const current = await readMimirBetaAccountCohort(rpc, [...addresses, MIMIR_NATIVE_CLOCK_ADDRESS], commitment, observedSlot);
