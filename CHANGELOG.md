@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.79
+
+- Composite preparation runs the canonical DLMM point preflight (two-sided active bin, depth, rounded price guard, vault coverage; sealed floor for current-point rows) on every reused existing DLMM row, before any signature or payment.
+
 ## 0.4.0-onetx.78
 
 - `prepareMimirStandalonePublication` routes a failed normal exact-wire simulation through the group's `preparationDrift`: a composite tag-87 Custom 46 with a moved canonical CLMM window is typed `PREPARATION_STALE`; an unchanged window keeps the hard error.
