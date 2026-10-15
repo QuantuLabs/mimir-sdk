@@ -3447,17 +3447,22 @@ console.log("beta creation-stage tests passed");
   const { MimirBetaCompositeQualityError } = await import("../src/beta/errors.js");
   const { assertMimirBetaCompositeQuality, mimirBetaSourceQualityFloorBps } = await import("../src/beta/creation.js");
   const caps = { maxComponentConfidenceBps: 300, maxComponentDispersionBps: 100 };
-  const component = async (family: "meteora-dlmm" | "raydium-clmm" | "orca-whirlpool", options: { binStep?: number; tickSpacing?: number }) => {
+  const component = async (family: "meteora-dlmm" | "raydium-clmm" | "orca-whirlpool", options: { binStep?: number; tickSpacing?: number; activeId?: number }) => {
     const capture = await makeBetaCaptureFixture(family, { seed: 30, baseMint: addr(181), quoteMint: common.quoteMint, ...options });
     const context = { observedSlot: 5n, observedUnixTimestamp: 1000n };
     const readPlan = deriveMimirBetaCaptureReadPlan({ descriptor: capture.input.descriptor, primary: capture.input.accounts[0]!, pair: capture.input.pair, context });
     const candidate = await decodeMimirBetaCaptureCandidate({ ...capture.input, context, expectedPlan: readPlan });
     return { pool: { ...candidate, eligibility: "eligible", observedSlot: 5n, validThroughSlot: 10n, evidenceHash: "b".repeat(64), readPlan,
       creation: capture.creation, minLiquidityNative: 1n, minDepthTo50BpsNative: 1n } as MimirBetaEligiblePool,
-      accounts: capture.fixtureAccounts.map((account) => ({ ...account, lamports: 10n })) };
+      accounts: capture.fixtureAccounts.map((account) => {
+        if (family !== "meteora-dlmm" || account.address !== candidate.pool) return { ...account, lamports: 10n };
+        const data = account.data.slice(); new DataView(data.buffer).setUint16(8, 10_000, true); // non-zero DLMM base fee: a qualifiable point pair
+        return { ...account, data, lamports: 10n };
+      }) };
   };
-  const probe = async (family: "meteora-dlmm" | "raydium-clmm" | "orca-whirlpool", options: { binStep?: number; tickSpacing?: number }) => {
-    const { pool, accounts } = await component(family, options);
+  const probe = async (family: "meteora-dlmm" | "raydium-clmm" | "orca-whirlpool", options: { binStep?: number; tickSpacing?: number; activeId?: number },
+    edit = (accounts: OfflineNativeAccount[]) => accounts) => {
+    const { pool, accounts } = await component(family, options); edit(accounts);
     const calls = { blockhash: 0, simulation: 0 };
     const result = await creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, qualityCaps: caps, preparationCalls: calls,
       creationBoundary: { source: "classic" as const, token2022Side: "base" as const },
@@ -3478,6 +3483,25 @@ console.log("beta creation-stage tests passed");
     assert.match(result.explanation, /Nothing was sent\.$/);
     assert.deepEqual(calls, { blockhash: 0, simulation: 0 }, "refused before any review, blockhash or simulation");
     console.log("composite quality refusal:", result.explanation);
+  }
+  // B2-1: a reused DLMM row (here a spot row, SourceConfig flags 0) runs the canonical point preflight before any review or payment.
+  const oneSided = await probe("meteora-dlmm", { binStep: 100, activeId: 35 }, (accounts) => {
+    const array = accounts.find((account) => account.fixtureRole === "depth-bin-array" && account.fixtureIndex === 0)!;
+    const data = array.data.slice(); new DataView(data.buffer).setBigUint64(56 + 35 * 144 + 8, 0n, true); accounts[accounts.indexOf(array)] = { ...array, data };
+    return accounts;
+  });
+  assert.ok(oneSided.result instanceof MimirBetaError && oneSided.result.code === "DLMM_POINT_UNQUALIFIED" &&
+    /not two-sided/.test(oneSided.result.message), String(oneSided.result));
+  assert.deepEqual(oneSided.calls, { blockhash: 0, simulation: 0 }, "one-sided DLMM reuse refused before any review");
+  const qualified = await probe("meteora-dlmm", { binStep: 100 });
+  assert.ok(!(qualified.result instanceof MimirBetaError && qualified.result.code === "DLMM_POINT_UNQUALIFIED"), String(qualified.result));
+  assert.ok(qualified.calls.simulation > 0, "a qualified reused DLMM row reaches review simulation");
+  {
+    const { mimirDlmmPointPreflight } = await import("../src/beta/live.js");
+    const { pool, accounts } = await component("meteora-dlmm", { binStep: 100 });
+    const rows = new Map(accounts.map((account) => [account.address, account]));
+    await assert.rejects(mimirDlmmPointPreflight(pool, rows, 5n, 1000n, 10n ** 30n), (e: MimirBetaError) => e.code === "DLMM_POINT_UNQUALIFIED" &&
+      /sealed depth floor/.test(e.message), "sealed-floor control still refused");
   }
   const compatible = await probe("raydium-clmm", { tickSpacing: 100 });
   assert.ok(!(compatible.result instanceof MimirBetaCompositeQualityError), String(compatible.result));

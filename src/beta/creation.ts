@@ -2497,8 +2497,9 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
   const existingRow = async (loaded: ExistingLiveFeed, index: number, role: "component" | "converter", recipe: MimirClassicRowRecipe | null = null) => {
     const base = existingRowSource(loaded, index, dependencies.deployment.cluster);
     const pool = loaded.pools[index]!; const full = loaded.adapterAccounts[index]!;
-    if (base.currentPoint && base.adapterType === 3) await mimirDlmmPointPreflight(pool, loaded.rows, loaded.coherentSlot, mimirAuthenticClockUnix(
-      loaded.rows.get(MIMIR_NATIVE_CLOCK_ADDRESS), loaded.coherentSlot, "DLMM point Clock is not authentic"), loaded.sourceStates[index]!.source.minDepthTo50BpsNative);
+    if (base.adapterType === 3) await mimirDlmmPointPreflight(pool, loaded.rows, loaded.coherentSlot, mimirAuthenticClockUnix(
+      loaded.rows.get(MIMIR_NATIVE_CLOCK_ADDRESS), loaded.coherentSlot, "DLMM point Clock is not authentic"),
+      base.currentPoint ? loaded.sourceStates[index]!.source.minDepthTo50BpsNative : undefined);
     if (!recipe) return mimirFusedRow({ ...base, role });
     let source = base;
     if (isMimirClassicIntervalRecipe(recipe)) {
