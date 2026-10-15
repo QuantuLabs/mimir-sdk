@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.75
+
+- Explicit Meteora DLMM compact-point creation: classic `recipes[i] = "current-point"` and composite `componentRecipes[i] = "current-point"` create a direct DLMM v0/v1 source with SourceConfig `flags = 1` (rows `3.0.m5.k5.E6` / `3.1.m5.k5.E7`: direct vector plus the pinned DLMM program and ProgramData). The DLMM point preflight runs before payment and its fee floor is the source depth floor. Routeable bindings and converter rows are refused. DUAL stays the DLMM default; nothing selects the point recipe implicitly.
+
 ## 0.4.0-onetx.74
 
 - A Fresh Meteora DLMM compact-point classic execution (adapter 3, SourceConfig `flags = 1`) no longer fails `decodeMimirClassicExecution` with `InvalidClassicExecution: ring image`. The SourceRing point-only image is admitted for adapters 3, 4 and 6, mirroring the program `unpack_point_only_ring`; the same ring decode serves composite component rows. Other adapters carrying the point flag are still refused, and the AMM v4/PumpSwap sampled-tail paths are unchanged.
