@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.71
+
+- Meteora DLMM compact current point (adapter 3, v0/v1) is a point-admitted source, mirroring the program `source_flags_admitted`: SourceConfig `flags = 1` on a DLMM mode-5 row now decodes (`decodeMimirClassicExecution`, `decodeMimirCompositeExecution`, `decodeMimirBetaLiveSource`) and compact sources may carry the point bit. Creation defaults, DLMM DUAL rows (`flags = 0`) and the AMM v4/PumpSwap point profile estimate are unchanged.
+
 ## 0.4.0-onetx.70
 
 - `DUAL_NATIVE_POINT_V1` (temporal kind 6, CPMM DUAL from N2156/N2174) ported onto the launch line: proof v2 decision readout, CompositeExecutionV2 with the `MIMIRCDP` per-row proof, CSP commitment and typed per-row readout (`mimirCompositeDualPublication`).
