@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.72
+
+- Staged composite creation no longer refuses an existing component or SOL-conversion source whose classic SourceRing is the never-sampled Paused sentinel (native-bounded and spot rows never write it; composite steps never read it). The pre-payment `SOURCE_BELOW_FLOOR_UNPUBLISHABLE` refusal now keys only on below-floor sources; a paused SourceConfig is still `PLAN_STALE` and native rows still need native-history readiness.
+
 ## 0.4.0-onetx.71
 
 - Meteora DLMM compact current point (adapter 3, v0/v1) is a point-admitted source, mirroring the program `source_flags_admitted`: SourceConfig `flags = 1` on a DLMM mode-5 row now decodes (`decodeMimirClassicExecution`, `decodeMimirCompositeExecution`, `decodeMimirBetaLiveSource`) and compact sources may carry the point bit. Creation defaults, DLMM DUAL rows (`flags = 0`) and the AMM v4/PumpSwap point profile estimate are unchanged.
