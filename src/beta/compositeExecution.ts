@@ -7,7 +7,7 @@ import { betaError } from "./errors.js";
 import { assertMimirClassicConverterAdmitted, decodeEvidence, encodeEvidence, type MimirClassicEvidenceV1 } from "./classicExecution.js";
 import type { MimirBetaInstruction } from "./types.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlanFields, decodeMimirBetaLiveSource } from "./liveAbi.js";
-import { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeMimirBrowserCompositeSnapshotHeader, decodeFeedTwapStateHeader, decodeMimirBrowserCpmmQuietTemporalModuleV2, decodeMimirBrowserDammReserveTemporalModuleV3,
+import { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeMimirBrowserCompositePublication, decodeFeedTwapStateHeader, decodeMimirBrowserCpmmQuietTemporalModuleV2, decodeMimirBrowserDammReserveTemporalModuleV3,
   decodeMimirBrowserSourceRingV1, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
 import { decodeMimirCurrentPointModule } from "../internal/currentPointCore.js";
 import { decodeMimirSampledTemporalModule, initialMimirSampledReadiness, mimirSampledClosureFromRing, projectMimirSampledReadiness,
@@ -363,7 +363,8 @@ export interface MimirCompositeRowDecisionV2 {
 export interface MimirCompositeDualProofV2 {
   readonly converterPresent: boolean; readonly currentPoint: boolean;
   readonly parentRevision: bigint; readonly parentSlot: bigint; readonly cspCommitment: Uint8Array;
-  readonly rows: readonly MimirCompositeRowDecisionV2[];
+  /** `null` = all-zero record: a DUAL row stamped below floor, or a row without a price in a NO_PRICE CSP (Degraded parent only). */
+  readonly rows: readonly (MimirCompositeRowDecisionV2 | null)[];
   readonly converter: Readonly<{ feedId: Uint8Array; snapshotRevision: bigint; snapshotSlot: bigint; validUntilSlot: bigint }> | null;
 }
 
@@ -392,8 +393,9 @@ export function decodeMimirCompositeDualProof(p: Uint8Array, components: readonl
   }
   const parentRevision = v.getBigUint64(16, true); const parentSlot = v.getBigUint64(24, true); const cspCommitment = Uint8Array.from(p.subarray(32, 64));
   if (parentRevision === 0n || parentSlot === 0n || isZeroBytes(cspCommitment)) reject("InvalidCompositeExecution: proof publication");
-  const rows = components.map((d, i): MimirCompositeRowDecisionV2 => {
+  const rows = components.map((d, i): MimirCompositeRowDecisionV2 | null => {
     const o = L.proofHeaderLength + L.proofRowLength * i;
+    if (isZeroBytes(p.subarray(o, o + L.proofRowLength))) return null;
     const profile = ROW_PROFILES[p[o + 80]!]; const effectiveMode = ROW_MODES[p[o + 81]!];
     const nativeQualificationReason = ROW_REASONS[p[o + 82]!]; const appliedBoundKind = ROW_BOUNDS[p[o + 83]!];
     if (!profile || !effectiveMode || !nativeQualificationReason || !appliedBoundKind) reject("InvalidCompositeExecution: proof row code");
@@ -402,7 +404,7 @@ export function decodeMimirCompositeDualProof(p: Uint8Array, components: readonl
     assertRowTuple(d, row);
     return row;
   });
-  const currentPoint = rows.some((r) => r.effectiveMode === "CURRENT_POINT");
+  const currentPoint = rows.some((r) => r?.effectiveMode === "CURRENT_POINT");
   if (((flags & 4) !== 0) !== currentPoint) reject("InvalidCompositeExecution: proof CURRENT_POINT flag");
   let converter: MimirCompositeDualProofV2["converter"] = null;
   if (converterSourceCount) {
@@ -426,7 +428,7 @@ export function encodeMimirCompositeDualProof(proof: MimirCompositeDualProofV2, 
   out.set(utf8(L.proofMagic)); v.setUint16(8, L.proofVersion, true); v.setUint16(10, out.length, true);
   v.setUint32(12, 1 | (proof.converterPresent ? 2 : 0) | (proof.currentPoint ? 4 : 0), true);
   v.setBigUint64(16, proof.parentRevision, true); v.setBigUint64(24, proof.parentSlot, true); out.set(proof.cspCommitment, 32);
-  proof.rows.forEach((r, i) => { const o = L.proofHeaderLength + L.proofRowLength * i; out.set(encodeEvidence(r.evidence), o); out.set(tupleOf(r), o + 80); });
+  proof.rows.forEach((r, i) => { const o = L.proofHeaderLength + L.proofRowLength * i; if (r) { out.set(encodeEvidence(r.evidence), o); out.set(tupleOf(r), o + 80); } });
   if (proof.converter) {
     const o = L.proofHeaderLength + L.proofRowLength * n;
     out.set(proof.converter.feedId, o); v.setBigUint64(o + 32, proof.converter.snapshotRevision, true);
@@ -453,18 +455,17 @@ export async function mimirCompositeDualPublication(a: Readonly<{ programId: Add
   if (state.version !== 2) return null;
   const descriptors = state.layout.descriptors.slice(0, state.componentCount);
   const p = state.proof;
-  if (!p) {
-    return Object.freeze({ parentCurrentPoint: null, parentRevision: 0n, parentSlot: 0n, rows: descriptors.map((d) => Object.freeze({
-      profile: d.temporalKind === MIMIR_TEMPORAL_CPMM_DUAL_V1 ? "DUAL_NATIVE_POINT_V1" as const : "FIXED_RECIPE" as const, effectiveMode: "UNAVAILABLE" as const,
-      nativeQualificationReason: null, appliedBoundKind: "NONE" as const, floor: 0n })) });
-  }
-  const header = a.csp ? (() => { try { return decodeMimirBrowserCompositeSnapshotHeader(a.csp!.data); } catch { return null; } })() : null;
+  const unavailable = (d: MimirFusedDescriptor) => Object.freeze({
+    profile: d.temporalKind === MIMIR_TEMPORAL_DUAL_NATIVE_POINT_V1 ? "DUAL_NATIVE_POINT_V1" as const : "FIXED_RECIPE" as const, effectiveMode: "UNAVAILABLE" as const,
+    nativeQualificationReason: null, appliedBoundKind: "NONE" as const, floor: 0n });
+  if (!p) return Object.freeze({ parentCurrentPoint: null, parentRevision: 0n, parentSlot: 0n, rows: descriptors.map(unavailable) });
+  const header = a.csp ? (() => { try { return decodeMimirBrowserCompositePublication(a.csp!.data); } catch { return null; } })() : null;
   if (!a.csp || !header || a.csp.data.length !== L.cspLength || !bytesEqual(header.compositeFeedId, state.compositeFeedId) || header.snapshotRevision !== p.parentRevision ||
-      header.snapshotSlot !== p.parentSlot || (header.flags === 1) !== p.currentPoint ||
+      header.snapshotSlot !== p.parentSlot || (header.flags === 1) !== p.currentPoint || p.rows.some((r, i) => !r && !(header.degraded && (header.degraded.noPrice || (header.degraded.rowsMask >> i) & 1))) ||
       !bytesEqual(await mimirCompositeCspCommitmentV2(a.programId, a.execution, a.csp.address, a.csp.data), p.cspCommitment)) {
     return reject("CompositeExecutionDefinitionMismatch: proof does not commit to this CSP");
   }
-  return Object.freeze({ parentCurrentPoint: p.currentPoint, parentRevision: p.parentRevision, parentSlot: p.parentSlot, rows: p.rows.map((r) => Object.freeze({
+  return Object.freeze({ parentCurrentPoint: p.currentPoint, parentRevision: p.parentRevision, parentSlot: p.parentSlot, rows: p.rows.map((r, i) => !r ? unavailable(descriptors[i]!) : Object.freeze({
     profile: r.profile, effectiveMode: r.effectiveMode, nativeQualificationReason: r.nativeQualificationReason as (typeof ROW_REASONS)[number] | null,
     appliedBoundKind: r.appliedBoundKind as MimirCompositeRowDecisionV2["appliedBoundKind"] | "NONE", floor: r.evidence.nativeFloor })) });
 }

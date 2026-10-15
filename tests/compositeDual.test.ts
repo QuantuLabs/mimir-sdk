@@ -45,7 +45,7 @@ const bytes = encodeMimirCompositeDualProof(proof, descriptors, 0);
 assert.deepEqual([...bytes.subarray(64 + 80, 64 + 84), ...bytes.subarray(148 + 80, 148 + 84), bytes[12]], [1, 2, 1, 2, 0, 3, 0, 3, 5]);
 const published = Uint8Array.from(sealed); published.set(bytes, state0.layout.proofOffset);
 const state = decodeMimirCompositeExecution(published);
-assert.deepEqual(state.proof!.rows.map((r) => r.effectiveMode), ["CURRENT_POINT", "FIXED_NON_POINT"]);
+assert.deepEqual(state.proof!.rows.map((r) => r?.effectiveMode), ["CURRENT_POINT", "FIXED_NON_POINT"]);
 assert.deepEqual(mimirCompositeExecutionImmutableBytes(published), mimirCompositeExecutionImmutableBytes(sealed));
 for (const [at, value, re] of [[64 + 81, 1, /decision/], [64 + 83, 1, /decision/], [148 + 81, 2, /decision/], [12, 1, /CURRENT_POINT/], [8, 1, /header/], [64 + 80, 0, /decision/]] as const) {
   const bad = Uint8Array.from(published); bad[state0.layout.proofOffset + at] = value; throwsAbi(() => decodeMimirCompositeExecution(bad), re);
@@ -58,4 +58,15 @@ assert.deepEqual([pub.parentCurrentPoint, pub.parentRevision, pub.rows[0]!.effec
 const other = Uint8Array.from(cspData); other[160] = 0xf9;
 await assert.rejects(mimirCompositeDualPublication({ programId: program, execution, state, csp: { address: csp, data: other } }), /commit/);
 await assert.rejects(mimirCompositeDualPublication({ programId: program, execution, state, csp: null }), /commit/);
+// A below-floor DUAL row publishes an all-zero record under a Degraded CSP; a Fresh CSP never carries one.
+for (const status of [1, 0]) {
+  const csp2 = Uint8Array.from(cspData); new DataView(csp2.buffer).setUint32(12, 0, true);
+  if (status) { csp2[104] = 1; csp2[105] = 5; csp2[314] = 0x20; csp2[318] = 1; }
+  const zero = encodeMimirCompositeDualProof({ ...proof, currentPoint: false, cspCommitment: await mimirCompositeCspCommitmentV2(program, execution, csp, csp2),
+    rows: [null, proof.rows[1]] }, descriptors, 0);
+  const st = decodeMimirCompositeExecution(Uint8Array.from([...sealed.subarray(0, state0.layout.proofOffset), ...zero]));
+  assert.equal(st.proof!.rows[0], null);
+  const read = mimirCompositeDualPublication({ programId: program, execution, state: st, csp: { address: csp, data: csp2 } });
+  if (status) assert.equal((await read)!.rows[0]!.effectiveMode, "UNAVAILABLE"); else await assert.rejects(read, /commit/);
+}
 console.log("compositeDual ok");
