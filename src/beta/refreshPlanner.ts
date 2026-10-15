@@ -139,7 +139,7 @@ export interface MimirRefreshGroup {
 /** Simulated CSP post-state; `rowsMask` bit i = component i, bit 7 = converter; `belowFloorSources` uses the same bits. */
 export type MimirCompositePublicationOutcome =
   | Readonly<{ status: "fresh" }>
-  | Readonly<{ status: "degraded"; conditionFlags: number; rowsMask: number; powersMask: number; priceState: "with-price"; conditionedSources: number;
+  | Readonly<{ status: "degraded"; conditionFlags: number; rowsMask: number; powersMask: number; priceState: "with-price" | "no-price"; conditionedSources: number;
       belowFloorSources: readonly number[] }>;
 
 /** The signed tag-87 request and simulation context a simulated CSP post-state must match. */
@@ -157,20 +157,24 @@ export interface MimirCompositePublicationBinding {
 /**
  * Fresh CSP, or the program's Degraded CSP (status 1, routeability 5, DEPTH_BELOW_FLOOR only, capacity 0, price kept), bound to
  * the request (feed id, config, config revision, revision ≥ signed minimum) and current at the simulation context; else throws.
+ * A Degraded NO_PRICE CSP carries its predecessor's expired clocks, so it is bound but not aged.
  */
 export function mimirCompositePublicationOutcome(post: Uint8Array, belowFloorSources: readonly number[], b: MimirCompositePublicationBinding): MimirCompositePublicationOutcome {
   const need = (ok: boolean, why: string) => { if (!ok) throw new Error(`InvalidCompositePublication: ${why}`); };
   need(post.length === 720, "length");
   need(same(post, 16, b.feedId) && same(post, 48, addressBytes(b.config)) && u64(post, 88) === b.configRevision, "binding");
   need(u64(post, 96) >= b.minRevision, "revision");
-  const c = b.contextSlot, p = u64(post, 112);
-  need(p <= c && c - p <= BigInt(b.maxSnapshotAgeSlots) && c <= u64(post, 120), "publication age/expiry");
-  for (const a of [u64(post, 136), u64(post, 144)]) need(a === 0n || (a <= c && c - a <= BigInt(b.maxComponentSnapshotAgeSlots)), "component age");
   let degraded: ReturnType<typeof decodeMimirBrowserCompositePublication>["degraded"];
   try { ({ degraded } = decodeMimirBrowserCompositePublication(post)); } catch { return need(false, "shape") as never; }
+  if (!degraded?.noPrice) {
+    const c = b.contextSlot, p = u64(post, 112);
+    need(p <= c && c - p <= BigInt(b.maxSnapshotAgeSlots) && c <= u64(post, 120), "publication age/expiry");
+    for (const a of [u64(post, 136), u64(post, 144)]) need(a === 0n || (a <= c && c - a <= BigInt(b.maxComponentSnapshotAgeSlots)), "component age");
+  }
   if (!degraded) return { status: "fresh" };
   const { conditionFlags, rowsMask, powersMask } = degraded;
-  return { status: "degraded", conditionFlags, rowsMask, powersMask, priceState: "with-price", conditionedSources: rowsMask, belowFloorSources };
+  return { status: "degraded", conditionFlags, rowsMask, powersMask, priceState: degraded.noPrice ? "no-price" : "with-price", conditionedSources: rowsMask,
+    belowFloorSources };
 }
 
 /** An account the caller already read at `slot`; entries older than the newest slot given are ignored. */

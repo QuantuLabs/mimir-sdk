@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0-onetx.68
+
+- Composite Degraded NO_PRICE (program ELF `97df1a34`): when a below-floor component or converter row's retained price outlives its age bound, tag 87 publishes a Degraded CSP with byte 319 = 2 (`PRICE_STATE_NO`). The predecessor's price and clocks are carried (already expired) and the revision advances. `decodeMimirBrowserCompositePublication` accepts byte 319 in {0, 2} and returns `degraded.noPrice`. `mimirCompositePublicationOutcome` returns `priceState: "no-price"` for it: the publication is bound (feed, config, config revision, revision) but not aged. A no-price CSP has no usable price; consumer decode stays Fresh-only.
+- A below-floor composite publish refused with `Custom(54)` is now classified. If a component row's retained observation (ring `completed_end_slot`) is older than `maxComponentSnapshotAgeSlots` at the planning slot, the error is `SOURCE_BELOW_FLOOR_UNPUBLISHABLE` with the age bound in the message (a program without Degraded NO_PRICE). Otherwise it is the new code `SOURCE_RING_REFUSED` (a condition other than `DEPTH_BELOW_FLOOR`, or a malformed, identity or generation failure). The classic tag-89 mapping is unchanged.
+- `decodeMimirCompositeExecution` component rows expose `ringCompletedEndSlot`.
+
 ## 0.4.0-onetx.67
 
 - Classic point creation: the fused activation probe only simulates a packet that itself creates the proposal (single source, or proposal in the activation prefix). When the proposal is staged ahead, the plan takes the staged path instead of simulating against an absent proposal (tag 80 `InvalidAccountData` no longer escapes).

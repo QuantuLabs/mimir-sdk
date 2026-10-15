@@ -46,7 +46,21 @@ for (const [name, c] of Object.entries(fixture.cases)) {
   assert.equal(c.malformed.post, null); assert.match(c.malformed.result, /Custom\(54\)/);
 }
 
-// Simulated publish: Degraded post-state -> outcome; Custom(54) (malformed stamp, or an ELF without Degraded CSP) -> refused.
+// Exact-ELF 97df1a34 Degraded NO_PRICE CSPs (N2207 cells): retained price aged out, predecessor carried, byte 319 = 2, clocks expired.
+const noPrice = JSON.parse(readFileSync(new URL("./fixtures/n2207CompositeNoPrice97df1a34.json", import.meta.url), "utf8")) as
+  { cases: Record<string, { post: string; contextSlot: string; rowsMask: number }> };
+for (const [name, n] of Object.entries(noPrice.cases)) {
+  const post = bytes(n.post), at = { ...bind(post, rev(post)), contextSlot: BigInt(n.contextSlot) };
+  assert.ok(at.contextSlot > Buffer.from(post).readBigUInt64LE(120), `${name} carried validity expired`);
+  assert.deepEqual(decodeMimirBrowserCompositePublication(post).degraded, { conditionFlags: 0x20, powersMask: Buffer.from(post).readUInt16LE(316), rowsMask: n.rowsMask, noPrice: true }, name);
+  assert.deepEqual(mimirCompositePublicationOutcome(post, [1], at), { status: "degraded", conditionFlags: 0x20, rowsMask: n.rowsMask,
+    powersMask: Buffer.from(post).readUInt16LE(316), priceState: "no-price", conditionedSources: n.rowsMask, belowFloorSources: [1] }, name);
+  assert.throws(() => mimirCompositePublicationOutcome(post, [], { ...at, minRevision: rev(post) + 1n }), /revision/, `${name} unadvanced`);
+  for (const [o, v] of [[319, 1], [319, 3], [104, 0], [216, 1]] as const) { const bad = Uint8Array.from(post); bad[o] = v; assert.throws(() => mimirCompositePublicationOutcome(bad, [], at), `${name} @${o}=${v}`); }
+  assert.throws(() => decodeMimirBrowserCompositeSnapshotHeader(post), `${name} consumer decode stays Fresh-only`);
+}
+
+// Simulated publish: Degraded post-state -> outcome; Custom(54): retained price older than the age bound, or another ring refusal.
 const c = fixture.cases["197-clmm-converter"]!;
 const pre = bytes(c.belowFloor.pre), post = bytes(c.belowFloor.post!);
 const connection = (value: object) => ({ getLatestBlockhash: async () => ({ blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1 }),
@@ -54,13 +68,16 @@ const connection = (value: object) => ({ getLatestBlockhash: async () => ({ bloc
 const account = (b64: string) => ({ data: [b64, "base64"], owner: c.programId, executable: false, lamports: 1, rentEpoch: 0 });
 const data = encodeMimirFusedRefreshData({ compositeFeedId: pre.subarray(16, 48), expectedConfigRevision: 1n, previousSnapshotRevision: rev(pre),
   nextSnapshotRevision: rev(pre) + 1n, componentSourceConfigRevisions: [1n], maxRefreshFeeLamports: 0n, componentRingNewestSlots: [slot(pre)], converterRingNewestSlots: [slot(pre)] });
-const call = (value: object) => mimirCompositeBelowFloorPublication(connection(value), { payer: c.payer, programId: c.programId, commitment: "confirmed",
+const call = (value: object, retainedSlots?: (readonly [number, bigint])[]) => mimirCompositeBelowFloorPublication(connection(value), { payer: c.payer, programId: c.programId, commitment: "confirmed",
   instruction: { programAddress: c.programId, accounts: [{ address: c.payer, isSigner: true, isWritable: true }, { address: c.snapshot, isSigner: false, isWritable: true },
     { address: bytesAddress(pre.subarray(48, 80)), isSigner: false, isWritable: false }], data },
-  snapshot: c.snapshot, belowFloorSources: [7], minContextSlot: slot(post), ageLimits: { maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150 } });
+  snapshot: c.snapshot, belowFloorSources: [7], minContextSlot: slot(post), ageLimits: { maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150 }, retainedSlots });
 assert.equal((await call({ err: null, logs: [], accounts: [account(c.belowFloor.post!)], unitsConsumed: 205189 })).status, "degraded");
-const code = async (value: object) => (await call(value).then(() => null, (e: unknown) => e) as MimirBetaError | null)?.code;
-assert.equal(await code({ err: { InstructionError: [0, { Custom: 54 }] }, logs: [], accounts: null }), "SOURCE_BELOW_FLOOR_UNPUBLISHABLE");
+const code = async (value: object, retained?: (readonly [number, bigint])[]) => (await call(value, retained).then(() => null, (e: unknown) => e) as MimirBetaError | null)?.code;
+const ring54 = { err: { InstructionError: [0, { Custom: 54 }] }, logs: [], accounts: null };
+assert.equal(await code(ring54), "SOURCE_RING_REFUSED");
+assert.equal(await code(ring54, [[1, slot(post) - 150n]]), "SOURCE_RING_REFUSED", "retained price at the bound");
+assert.equal(await code(ring54, [[1, slot(post) - 151n]]), "SOURCE_BELOW_FLOOR_UNPUBLISHABLE", "retained price aged out");
 const noRows = bytes(c.belowFloor.post!); noRows[318] = 0;
 assert.equal(await code({ err: null, logs: [], accounts: [account(Buffer.from(noRows).toString("base64"))] }), "COMPOSITE_PUBLICATION_NOT_FRESH");
 console.log("compositeBelowFloorPublication: ok");

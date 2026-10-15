@@ -1638,9 +1638,12 @@ export function decodeMimirBrowserCompositeSnapshotHeader(input: Uint8Array): Co
   return header;
 }
 
-/** Composite publication: Fresh, or the program's Degraded CSP (status 1, routeability 5, DEPTH_BELOW_FLOOR only, capacity 0, price kept). */
+/**
+ * Composite publication: Fresh, or the program's Degraded CSP (status 1, routeability 5, DEPTH_BELOW_FLOOR only, capacity 0).
+ * `noPrice` (byte 319 = 2): the retained price aged out; the predecessor's price and clocks are carried and must not be used.
+ */
 export type CompositePublicationHeader = CompositeSnapshotHeader & {
-  degraded: Readonly<{ conditionFlags: number; powersMask: number; rowsMask: number }> | null;
+  degraded: Readonly<{ conditionFlags: number; powersMask: number; rowsMask: number; noPrice: boolean }> | null;
 };
 
 /** Exact Fresh or Degraded CSP shape; consumer admission stays Fresh-only through `decodeMimirBrowserCompositeSnapshotHeader`. */
@@ -1657,9 +1660,9 @@ export function decodeMimirBrowserCompositePublication(input: Uint8Array): Compo
   const asFresh = Uint8Array.from(data); asFresh[COMPOSITE_SNAPSHOT_OFFSETS.status] = SnapshotStatus.Fresh; asFresh[COMPOSITE_SNAPSHOT_OFFSETS.routeabilityStatus] = RouteabilityStatus.SafetyOnly;
   const header = decodeMimirBrowserCompositeSnapshotHeader(asFresh);
   const conditionFlags = readU16(data, 314), powersMask = readU16(data, 316), rowsMask = data[318]!;
-  if (conditionFlags !== MIMIR_COND.DEPTH_BELOW_FLOOR || (powersMask & ~MIMIR_V1_POWERS_MASK) !== 0 || data[319] !== 0 || rowsMask === 0 ||
+  if (conditionFlags !== MIMIR_COND.DEPTH_BELOW_FLOOR || (powersMask & ~MIMIR_V1_POWERS_MASK) !== 0 || (data[319] !== 0 && data[319] !== 2) || rowsMask === 0 ||
       (rowsMask & ~(0x80 | ((1 << header.componentCount) - 1))) !== 0 || !zero(216, 248)) throw new Error("InvalidCompositeSnapshot");
-  return { ...header, status: 1, routeabilityStatus: RouteabilityStatus.Disabled, degraded: { conditionFlags, powersMask, rowsMask } };
+  return { ...header, status: 1, routeabilityStatus: RouteabilityStatus.Disabled, degraded: { conditionFlags, powersMask, rowsMask, noPrice: data[319] === 2 } };
 }
 
 export function bitCountU64(value: bigint): number {

@@ -44,19 +44,26 @@ export function mimirRefreshWarmingRecovery(error: unknown) {
 }
 
 /**
- * @internal A below-floor tag 87 is publishable only when its simulated CSP post-state is Fresh or the program's valid Degraded;
- * a program without the Degraded CSP rejects the stamped ring (Custom 54) and the publish is refused.
+ * @internal A below-floor tag 87 is publishable only when its simulated CSP post-state is Fresh or the program's valid Degraded
+ * (price kept, or NO_PRICE once the retained price aged out). A ring refusal (Custom 54) is refused: below floor with a retained
+ * price older than `maxComponentSnapshotAgeSlots` (a program without Degraded NO_PRICE), or any other ring refusal.
  */
 export async function mimirCompositeBelowFloorPublication(connection: Connection, a: Readonly<{ payer: Address; programId: Address;
   commitment: "confirmed" | "finalized"; instruction: MimirBetaInstruction; snapshot: Address; belowFloorSources: readonly number[];
   /** Planning read slot: the simulation must not observe an older bank. */
-  minContextSlot: bigint; ageLimits: Readonly<{ maxSnapshotAgeSlots: number; maxComponentSnapshotAgeSlots: number }> }>) {
+  minContextSlot: bigint; ageLimits: Readonly<{ maxSnapshotAgeSlots: number; maxComponentSnapshotAgeSlots: number }>;
+  /** Retained observation slot (ring `completed_end_slot`) of each below-floor component row. */
+  retainedSlots?: readonly (readonly [row: number, slot: bigint])[] }>) {
   const request = decodeMimirFusedRefreshData(a.instruction.data);
   const config = a.instruction.accounts[2]?.address;
   if (a.instruction.programAddress !== a.programId || a.instruction.accounts[1]?.address !== a.snapshot || !config) {
     betaError("INVALID_ARGUMENT", "tag-87 instruction does not target the composite snapshot", a.snapshot);
   }
-  const { post, contextSlot } = await simulatedPublication(connection, a, `composite rows ${a.belowFloorSources.join(",")} are below their configured floor`);
+  const max = BigInt(a.ageLimits.maxComponentSnapshotAgeSlots);
+  const expired = (a.retainedSlots ?? []).filter(([, slot]) => a.minContextSlot - slot > max).map(([row]) => row);
+  const { post, contextSlot } = await simulatedPublication(connection, a, () => expired.length
+    ? betaError("SOURCE_BELOW_FLOOR_UNPUBLISHABLE", `composite rows ${expired.join(",")} are below their configured floor and their retained price is older than ${max} slots (Custom 54)`, a.snapshot)
+    : betaError("SOURCE_RING_REFUSED", `composite rows ${a.belowFloorSources.join(",")} are below their configured floor and the program refused a source ring for another reason (Custom 54: a condition other than DEPTH_BELOW_FLOOR, or a malformed, identity or generation failure)`, a.snapshot));
   try {
     return mimirCompositePublicationOutcome(post, a.belowFloorSources, { feedId: request.compositeFeedId, config, configRevision: request.expectedConfigRevision,
       minRevision: request.nextSnapshotRevision, contextSlot, ...a.ageLimits });
@@ -73,7 +80,8 @@ export async function mimirClassicBelowFloorPublication(connection: Connection, 
   if (a.instruction.programAddress !== a.programId || a.instruction.accounts[0]?.address !== a.snapshot) {
     betaError("INVALID_ARGUMENT", "tag-89 instruction does not target the feed snapshot", a.snapshot);
   }
-  const { post, contextSlot } = await simulatedPublication(connection, a, `classic rows ${a.belowFloorSources.join(",")} are below their configured floor`);
+  const { post, contextSlot } = await simulatedPublication(connection, a,
+    () => betaError("SOURCE_BELOW_FLOOR_UNPUBLISHABLE", `classic rows ${a.belowFloorSources.join(",")} are below their configured floor`, a.snapshot));
   try {
     return mimirClassicPublicationOutcome(post, a.belowFloorSources, { feedId: request.feedId, feedConfig: a.feedConfig, configRevision: request.feedConfigRevision,
       planHash: request.planHash, minRevision: request.nextSnapshotRevision, floorSlot: a.minContextSlot, contextSlot });
@@ -83,7 +91,7 @@ export async function mimirClassicBelowFloorPublication(connection: Connection, 
 }
 
 async function simulatedPublication(connection: Connection, a: Readonly<{ payer: Address; programId: Address; commitment: "confirmed" | "finalized";
-  instruction: MimirBetaInstruction; snapshot: Address; minContextSlot: bigint }>, unpublishable: string) {
+  instruction: MimirBetaInstruction; snapshot: Address; minContextSlot: bigint }>, ringRefused: () => never) {
   const latest = await connection.getLatestBlockhash(a.commitment);
   const tx = await compileMimirBetaTransactionV1({ feePayer: a.payer, recentBlockhash: latest.blockhash,
     lastValidBlockHeight: BigInt(latest.lastValidBlockHeight), instructions: [a.instruction] });
@@ -92,7 +100,7 @@ async function simulatedPublication(connection: Connection, a: Readonly<{ payer:
     const owned = accounts[0]?.owner === a.programId && !accounts[0].executable;
     return { post: owned ? accounts[0]!.data : new Uint8Array(0), contextSlot: simulation.contextSlot };
   } catch (error) {
-    if (error instanceof MimirBetaSimulationError && error.customCode === 54) betaError("SOURCE_BELOW_FLOOR_UNPUBLISHABLE", unpublishable, a.snapshot);
+    if (error instanceof MimirBetaSimulationError && error.customCode === 54) ringRefused();
     throw error;
   }
 }
@@ -251,7 +259,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     const publish = tag87(prev + 1n, admin.compositeRefreshFeeLamports);
     const publication = belowFloor.size ? await mimirCompositeBelowFloorPublication(connection, { payer: args.payer, programId: address(program.toBase58()), commitment,
       instruction: publish, snapshot: address(csnap.toBase58()), belowFloorSources: [...belowFloor].sort((a, b) => a - b),
-      minContextSlot: BigInt(cspContext.slot), ageLimits })  : undefined;
+      minContextSlot: BigInt(cspContext.slot), ageLimits,
+      retainedSlots: [...belowFloor].filter((row) => row !== 7).map((row) => [row, state.components[row]!.ringCompletedEndSlot] as const) })  : undefined;
     return { updates: [], publish: { instructions: [publish] }, check, ageLimits,
       abi1Recipes: state.layout.descriptors, abi1ConverterSourceCount: state.converterSourceCount, ...(publication ? { publication } : {}) };
   }

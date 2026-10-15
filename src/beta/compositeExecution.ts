@@ -29,6 +29,7 @@ const ROW = { descriptor: 0, sourceConfig: 16, feedConfig: 400, plan: 757, ring:
 const CONV = { feedConfig: 0, plan: 357, twap: 677, snapshot: 1_317 } as const;
 const CONV_SOURCE = { descriptor: 1_829, sourceConfig: 1_845, ring: 2_229 } as const;
 const RING_NEWEST_SLOT = 64;
+const RING_COMPLETED_END_SLOT = 448;
 const SOURCE_CONFIG_REVISION = 360;
 const U64_MAX = (1n << 64n) - 1n;
 
@@ -306,12 +307,13 @@ export function decodeMimirCompositeExecution(data: Uint8Array) {
       ringOffset: o + (converterRow ? CONV_SOURCE.ring : ROW.ring) });
   }
   const ringNewestSlot = (ringOffset: number) => v.getBigUint64(ringOffset + RING_NEWEST_SLOT, true);
+  const ringCompletedEndSlot = (ringOffset: number) => v.getBigUint64(ringOffset + RING_COMPLETED_END_SLOT, true);
   const components = Array.from({ length: n }, (_, i) => {
     const o = rowOffsets[i]!;
     return { descriptor: descriptors[i]!, sourceConfigImage: data.subarray(o + ROW.sourceConfig, o + ROW.feedConfig),
       feedConfigImage: data.subarray(o + ROW.feedConfig, o + ROW.plan), planImage: data.subarray(o + ROW.plan, o + ROW.ring),
       sourceConfigRevision: v.getBigUint64(o + ROW.sourceConfig + SOURCE_CONFIG_REVISION, true),
-      ringNewestSlot: ringNewestSlot(o + ROW.ring), membership: membership[i]! };
+      ringNewestSlot: ringNewestSlot(o + ROW.ring), ringCompletedEndSlot: ringCompletedEndSlot(o + ROW.ring), membership: membership[i]! };
   });
   const converter = s === 0 ? null : {
     feedConfigImage: data.subarray(b + CONV.feedConfig, b + CONV.plan), planImage: data.subarray(b + CONV.plan, b + CONV.twap),
