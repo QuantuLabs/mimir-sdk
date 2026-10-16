@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.88
+
+- Composite activation fees set to 10 % of the original to match the program: 0.8m lamports per current component owner, 0.7m per component plus 1m creation to Treasury.
+
 ## 0.4.0-onetx.87
 
 - Composite activation fees halved to match the program: 4m lamports per current component owner, 3.5m per component plus 5m creation to Treasury (simulation enforcement and `estimateFundingCosts` follow).
