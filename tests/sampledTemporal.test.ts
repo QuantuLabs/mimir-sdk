@@ -16,6 +16,12 @@ console.log(`sampled temporal vectors: ${checks} checks`);
   const s = api.summarizeMimirSampledState({ records: wide, close: at(16, P / 100n), sequence: 16n, nextIndex: 0, depthFloor: 1n, bandLimitBps: 100, closeLimitBps: 100 } as any);
   assert.equal(s.observedBandBps, 65536n); assert.equal(s.ready, false);
 }
+{
+  const H = 68056473384187692692674921486353643n, r = (slot: bigint, unixTs: bigint, priceX64: bigint) => ({ slot, unixTs, priceX64, observationHash: new Uint8Array(32) });
+  const p = api.projectMimirSampledHistory([r(1000n, 1000n, 2n), r(1010n, 1010n, H)], r(1011n, 1010n, 1n));
+  assert.deepEqual([p.meanX64, p.lowerX64, p.upperX64, p.observedBandBps, p.confidenceBps, p.closeDeviationBps],
+    [2n, 1n, H + 1n, 65536n, 340282366920938463463374607431768210000n, 5000n]);
+}
 
 import { PublicKey } from "@solana/web3.js";
 import { address } from "@solana/kit";
