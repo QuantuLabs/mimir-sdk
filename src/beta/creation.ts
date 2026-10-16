@@ -1468,7 +1468,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
           : r !== "native-bounded" || !mimirClassicNativeAdmitted(args.pools[i]!.creation.adapterType))))) {
     betaError("INVALID_ARGUMENT", "classic recipes must be spot, native-bounded (CLMM, CPMM, DLMM), dual-native-point (one CPMM v0 or DLMM pool), current-point (direct DLMM) or a mode-3 arm, one per pool");
   }
-  const dualDefault = mimirClassicDualAdmitted(args.pools, 0) && mimirClassicDualCapable(dependencies, args.pools[0]!);
+  const dualDefault = args.pools[0]!.creation.adapterType === 2 && mimirClassicDualAdmitted(args.pools, 0) && mimirClassicDualCapable(dependencies, args.pools[0]!);
   const recipes = assemblyMode === false
     ? args.pools.map((pool, i) => args.recipes?.[i] ?? (dualDefault ? "dual-native-point" as const : pool.creation.adapterType === 2 ? "native-bounded" as const : null))
     : args.recipes;
@@ -2333,7 +2333,7 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
   distinct([args.identity.asset, ...missingInputs.map(({ create }) => create.identity.asset)], "identity assets");
   distinct([args.ticker, ...missingInputs.map(({ create }) => create.ticker)], "tickers");
   distinct(missingInputs.map(({ create }) => create.baseMint), "Classic base mints");
-  const dualCapable = (pool: MimirBetaEligiblePool) => mimirCompositeDualCapable(dependencies, pool);
+  const dualCapable = (pool: MimirBetaEligiblePool) => pool.creation.adapterType === 2 && mimirCompositeDualCapable(dependencies, pool);
   const discovery = dependencies.discovery;
   const searches = new Map<string, ReturnType<MimirBetaPoolDiscovery["searchSpotPools"]>>();
   dependencies = { ...dependencies, discovery: {

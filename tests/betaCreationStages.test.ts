@@ -1869,9 +1869,9 @@ const dlmmV1QuotePool: MimirBetaEligiblePool = { ...dlmmV1Pool, token2022Mint: a
   creation: { ...dlmmV1Pool.creation, token2022Mint: addr(2), staticAccounts: [
     ...dlmmV1Pool.creation.staticAccounts.slice(0, -1), { role: "token2022-mint", address: addr(2) },
   ] } };
-// An omitted single-pool DLMM recipe is DUAL: the compact-point preflight runs before payment (this fixture has no live bin array).
+// Explicit DLMM DUAL keeps its compact-point preflight before payment (this fixture has no live bin array).
 await assert.rejects(creationFixture(1, [governanceAuthority], "classic", addr(9), { creationBoundary: { source: "pumpswap-v1", token2022Side: "base" },
-  supportedAdapterVersionMasks: [0, 0, 0, 3], pools: [dlmmV1Pool] }), /DLMM active bin array moved/);
+  supportedAdapterVersionMasks: [0, 0, 0, 3], pools: [dlmmV1Pool], recipes: ["dual-native-point"] }), /DLMM active bin array moved/);
 for (const [side, pool] of [["base", dlmmV1Pool], ["quote", dlmmV1QuotePool]] as const) {
   const mono = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
     creationBoundary: { source: "pumpswap-v1", token2022Side: side },
@@ -3579,8 +3579,8 @@ console.log("beta creation-stage tests passed");
     const accounts = [...capture.fixtureAccounts.filter((a) => !arrays.some((b) => a.address === b.address))
       .map((a) => ({ ...a, data: new Uint8Array(a.data) })), ...arrays,
       { address: oracleAddress!, owner: pair.owner, data: oracleData }];
-    const prepare = (recipe: string, selected = pool, extra: Partial<NonNullable<Parameters<typeof creationFixture>[4]>> = {}) =>
-      creationFixture(1, [creator], "classic", addr(9), { pools: [selected], recipes: [recipe],
+    const prepare = (recipe: string | undefined, selected = pool, extra: Partial<NonNullable<Parameters<typeof creationFixture>[4]>> = {}) =>
+      creationFixture(1, [creator], "classic", addr(9), { pools: [selected], ...(recipe ? { recipes: [recipe] } : {}),
         baseMint: pool.baseMint, tokenProgramId: MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, nativeAccounts: accounts, clockUnix: context.observedUnixTimestamp, ...extra });
     const calls = { blockhash: 0, simulation: 0 };
     await assert.rejects(prepare("dual-native-point", pool, { preparationCalls: calls, allowCollateralFunding: true, collateralAccountMissing: true }),
@@ -3591,6 +3591,20 @@ console.log("beta creation-stage tests passed");
       return readU128(append.data, 73);
     };
     assert.equal(floorOf(await prepare("spot")), 90_000_900n);
+    for (const selected of [pool, direct]) {
+      const defaulted = await prepare(undefined, selected), spot = await prepare("spot", selected);
+      assert.equal(defaulted.draftHash, spot.draftHash, "DLMM default is the existing legacy spot recipe for either binding");
+      assert.equal(floorOf(defaulted), selected === pool ? 90_000_900n : 900n, "default seals 900 bps of its legacy window");
+    }
+    const inlineWire = { value: null as string | null };
+    await assert.rejects(creationFixture(1, [creator], "composite", addr(9), { componentCount: 1,
+      compositeCreateClassicPool: pool, nativeAccounts: accounts, clockUnix: context.observedUnixTimestamp,
+      tokenProgramId: MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, simulationWire: inlineWire }), /captured activation simulation/);
+    const inlineDecoded = decodeMimirInstructions(inlineWire.value!, addr(10));
+    const inlineSeal = inlineDecoded.find(({ data }) => data[0] === 88 && data[1] === 2)!;
+    assert.deepEqual([inlineSeal.data[38], inlineSeal.data[39]], [6, 0], "inline DLMM component default seals spot, without DUAL");
+    assert.equal(readU128(inlineDecoded.find(({ data }) => data[0] === 78 && data[1] === 1)!.data, 73), 90_000_900n);
+
     assert.ok(50_000_500n < 90_000_900n, "matched full-basis 95% pull falls below the sealed legacy floor");
     assert.equal(floorOf(await prepare("spot", direct)), 900n, "direct stays clipped with heavy neighbors");
     assert.equal(floorOf(await prepare("current-point", direct, { simulatedPointOnlyRing: true })), 900n,
