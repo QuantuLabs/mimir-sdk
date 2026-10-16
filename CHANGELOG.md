@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.94
+
+- Raydium CLMM sqrt price and tick are validated with Raydium's own tick math; a zero-for-one crossing that ends exactly on an initialized tick is no longer rejected as a sqrt/tick mismatch.
+
 ## 0.4.0-onetx.93
 
 - A resumed Classic or Composite creation checks native/Orca-marker readiness only when reconciliation has a next step to prepare; a landed activation now reconciles (`complete`, same draft hash) instead of failing with `CLASSIC_NATIVE_NOT_READY`.
