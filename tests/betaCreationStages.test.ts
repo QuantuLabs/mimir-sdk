@@ -46,7 +46,7 @@ import { decodeMimirCompositeConfig } from "../src/beta/codecs.js";
 import type { MimirBetaEligiblePool } from "../src/beta/discovery.js";
 import { assertMimirClassicBoundedMajorityPossible } from "../src/beta/classicExecution.js";
 import { createMimir8004IdentityAdapter } from "../src/beta/identity8004.js";
-import { observeMimirBetaReceipt, verifyMimirBetaFinalizedReceiptEvidence } from "../src/beta/reconciliation.js";
+import { observeMimirBetaConfirmedReceiptChain, observeMimirBetaReceiptChain, observeMimirBetaReceipt, verifyMimirBetaFinalizedReceiptEvidence } from "../src/beta/reconciliation.js";
 import { decodeMimirBetaFinalizedTransactionResponse } from "../src/beta/rpc.js";
 import { compileMimirBetaTransactionV1, MIMIR_BETA_TRANSACTION_V1_CONFIG } from "../src/beta/transactionV1.js";
 import {
@@ -57,6 +57,7 @@ import {
   createMimirBetaStageReceipt,
   createReviewHash,
   createStepIntentHash,
+  reconcileMimirBetaConfirmedPreparationReceipts,
   reconcileStepReceipts,
   type MimirBetaExpectedWrite,
   type MimirBetaPlanStep,
@@ -96,7 +97,7 @@ const feeOnlyRewrite = (message: Uint8Array) => {
 async function signedStageReceipt(preparedStep: Parameters<typeof createMimirBetaStageReceipt>[0]["preparedStep"], attempt: 1 | 2 = 1,
   retryOfSignature: string | null = null): Promise<MimirBetaStageReceipt> {
   const signature = bs58.encode(new Uint8Array(await webcrypto.subtle.sign("Ed25519", receiptPayerKeys.privateKey, preparedStep.transaction.serializedMessage)));
-  return createMimirBetaStageReceipt({ preparedStep, signature, attempt, retryOfSignature });
+  return createMimirBetaStageReceipt({ preparedStep, signature, attempt, retryOfSignature, signedMessage: preparedStep.transaction.serializedMessage });
 }
 function finalizedActivationRpc(preparedStep: MimirBetaPreparedStep, receipt: MimirBetaStageReceipt,
   capture: { readonly addresses: readonly Address[]; readonly accounts: readonly ({ owner: Address; executable: boolean;
@@ -105,6 +106,7 @@ function finalizedActivationRpc(preparedStep: MimirBetaPreparedStep, receipt: Mi
   assert.equal(message.version, 1);
   if (message.version !== 1) throw new Error("expected Transaction v1");
   const signedBytes = preparedStep.transaction.serializedTransaction.slice();
+  signedBytes.fill(113, preparedStep.transaction.serializedMessage.length);
   signedBytes.set(bs58.decode(receipt.signature), preparedStep.transaction.serializedMessage.length);
   const captured = new Map(capture.addresses.map((address, index) => [address, capture.accounts[index]!] as const));
   const writes = receipt.reviewedStep.step.expectedWrites;
@@ -114,7 +116,6 @@ function finalizedActivationRpc(preparedStep: MimirBetaPreparedStep, receipt: Mi
     if (write.proof.kind === "account") {
       deltas.set(write.address, (write.proof.after.exists ? write.proof.after.lamports : 0n) - write.proof.before.lamports);
     } else if (write.proof.kind === "lamports") deltas.set(write.address, write.proof.programDeltaLamports);
-    else assert.fail("configured payer activation must not burn collateral");
   }
   const payer = preparedStep.review.authority;
   const payerDelta = -[...deltas].reduce((sum, [address, delta]) => address === payer ? sum : sum + delta, 0n);
@@ -133,10 +134,26 @@ function finalizedActivationRpc(preparedStep: MimirBetaPreparedStep, receipt: Mi
     if (write?.proof.kind === "account") return write.proof.after.exists ? write.proof.after.lamports : 0n;
     return captured.get(address)?.lamports ?? preBalances[index]!;
   });
+  const burns = writes.flatMap(({ proof }) => proof.kind === "spl-token-burn-checked" ? [proof] : []);
+  const tokenBalances = (before: boolean) => burns.map((burn) => ({ accountIndex: message.staticAccounts.indexOf(burn.sourceTokenAccount),
+    mint: burn.mint, owner: burn.authority, programId: burn.tokenProgram,
+    uiTokenAmount: { amount: (new DataView(captured.get(burn.sourceTokenAccount)!.data.buffer).getBigUint64(64, true) +
+      (before ? burn.amountRaw : 0n)).toString(), decimals: burn.decimals } }));
+  const innerInstructions = burns.map((burn) => {
+    const data = new Uint8Array(10); data[0] = 15; putU64(data, 1, burn.amountRaw); data[9] = burn.decimals;
+    return { index: burn.outerInstructionIndex, instructions: [{ programIdIndex: message.staticAccounts.indexOf(burn.tokenProgram),
+      accounts: [burn.sourceTokenAccount, burn.mint, burn.authority].map((a) => message.staticAccounts.indexOf(a)), data: bs58.encode(data) }] };
+  });
+  if (burns.length) {
+    const core = writes.filter((write) => write.proof.kind === "account" && write.proof.after.exists &&
+      write.proof.after.data.kind === "sdk-codec" && /mpl-core-(asset|collection)-v1/.test(write.proof.after.data.codec));
+    innerInstructions.push({ index: 0, instructions: [{ programIdIndex: message.staticAccounts.indexOf(captured.get(core[0]!.address)!.owner),
+      accounts: core.map((write) => message.staticAccounts.indexOf(write.address)), data: bs58.encode(Uint8Array.of(20)) }] });
+  }
   const rawTransaction = { slot: Number(slot), blockTime: Number(blockTime), version: 1,
     transaction: [base64(signedBytes), "base64"], meta: { err: null, fee: Number(fee), preBalances: preBalances.map(Number),
-      postBalances: postBalances.map(Number), preTokenBalances: [], postTokenBalances: [],
-      loadedAddresses: { writable: [], readonly: [] }, innerInstructions: null } };
+      postBalances: postBalances.map(Number), preTokenBalances: tokenBalances(true), postTokenBalances: tokenBalances(false),
+      loadedAddresses: { writable: [], readonly: [] }, innerInstructions } };
   const calls = { transactions: 0, accountReads: 0 };
   const rpc: Parameters<typeof observeMimirBetaReceipt>[0]["rpc"] = {
     getTransaction(signature) {
@@ -1626,6 +1643,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     ...(resume.stagedExecution ? { stagedExecution: true } : {}) };
   for (const receipt of resume.receipts ?? []) {
     if (receipt.stepId !== "composite:init") continue;
+    if (resume.observations?.some((o) => o.signature === receipt.signature && o.state === "expired")) continue;
     const ixs = receipt.reviewedStep.review.instructions.map((ix) => ({ data: fromBase64(ix.dataBase64), accounts: ix.accounts.map((a) => a.address) }));
     const begin = ixs.find((ix) => ix.data[0] === 88 && ix.data[1] === 0)!;
     const seal = ixs.find((ix) => ix.data[0] === 88 && ix.data[1] === 2)!;
@@ -2884,7 +2902,7 @@ const stagedObservation2 = { ...stagedObservation, stepId: stagedReceipt2.stepId
       getFirstAvailableBlock() { return { send: async () => 0n }; },
       getAccountInfo() { throw new Error("unexpected single-account read"); },
       getMultipleAccounts(addresses: readonly Address[], config: { commitment: string; minContextSlot: bigint }) {
-        assert.equal(config.commitment, "finalized"); assert.equal(config.minContextSlot, compositeSimulationSlot + 116n);
+        assert.equal(config.commitment, "finalized"); assert.equal(config.minContextSlot, compositeSimulationSlot + 108n);
         processedTip += 8n; finalizedRoot += 8n;
         return { send: async () => {
           if (finalizedRoot < config.minContextSlot) throw Object.assign(new Error("Minimum context slot has not been reached"), { code: -32016 });
@@ -2931,7 +2949,8 @@ assert.deepEqual([stagedTx3.plan.draftHash, stagedTx3.next, stagedTx3.reconcilia
   const args = { successfulCompositeActivation: true as const, componentCount: 2 as const, stagedExecution: true as const };
   const tags = (prepared: typeof stagedN5) => decodeMimirInstructions(base64(prepared.next!.transaction.serializedTransaction))
     .filter(({ data }) => data[0] === 81 || data[0] === 87 || data[0] === 88).map(({ data }) => data[0] === 88 ? `88.${data[1]}` : String(data[0]));
-  const s1 = await creationFixture(1, [creator], "composite", addr(9), args);
+  const activationCapture = { addresses: [] as Address[], accounts: [] as Array<{ owner: Address; executable: boolean; lamports: bigint; data: Uint8Array } | null> };
+  const s1 = await creationFixture(1, [creator], "composite", addr(9), { ...args, simulationCapture: activationCapture });
   const exec = s1.fusedComposite!.execution;
   assert.deepEqual(s1.plan.steps.map((step) => step.stepId), ["composite:activate", "composite:init", "composite:publish"]);
   assert.deepEqual(s1.plan.steps.map((step) => step.prerequisiteStepIds), [[], ["composite:activate"], ["composite:init"]]);
@@ -2955,6 +2974,76 @@ assert.deepEqual([stagedTx3.plan.draftHash, stagedTx3.next, stagedTx3.reconcilia
     configuredStateReceipt: r1, observations: [observe(r1)] });
   assert.equal(spent.next!.step.stepId, "composite:init", "continuation needs no repeated activation collateral");
   const r2 = await signedStageReceipt(s2.next!);
+  // N2374: processed status context stays ahead of finalized; an expired, never-landed init must resume once.
+  {
+    const finalizedTip = compositeSimulationSlot + 100n; const processedTip = finalizedTip + 32n;
+    const activation = finalizedActivationRpc(s1.next!, r1, activationCapture, compositeSimulationSlot, compositeSimulationUnixTs);
+    const baseline = new Map(servedAccounts); const floors: bigint[] = [];
+    const rpc = { ...activation.rpc,
+      getTransaction: (signature: string, config: Parameters<typeof activation.rpc.getTransaction>[1]) => signature === r1.signature
+        ? activation.rpc.getTransaction(signature, config) : { send: async () => null },
+      getSignatureStatuses: () => ({ send: async () => ({ context: { slot: processedTip }, value: [null] }) }),
+      isBlockhashValid: (_hash: string, config: { commitment: string }) => ({ send: async () => ({
+        context: { slot: config.commitment === "finalized" ? finalizedTip : processedTip - 1n }, value: false }) }),
+      getFirstAvailableBlock: () => ({ send: async () => 0n }),
+      getMultipleAccounts: (addresses: readonly Address[], config: { commitment?: string; minContextSlot?: bigint }) => ({ send: async () => {
+        const tip = config.commitment === "finalized" ? finalizedTip : processedTip;
+        if (config.commitment === "finalized") floors.push(config.minContextSlot ?? 0n);
+        if ((config.minContextSlot ?? 0n) > tip) throw Object.assign(new Error("Minimum context slot has not been reached"), { code: -32016 });
+        const value = addresses.includes(exec) ? addresses.map((a) => baseline.get(a) ?? null)
+          : (await activation.rpc.getMultipleAccounts(addresses, config).send() as { value: unknown[] }).value;
+        return { context: { slot: tip }, value };
+      } }),
+    };
+    const receipts = [r1, r2];
+    for (const rooted of [{ slot: compositeSimulationSlot - 1n, value: false }, { slot: finalizedTip, value: true }]) {
+      const pending = await observeMimirBetaReceipt({ rpc: { ...rpc, isBlockhashValid: (_hash, config) => ({ send: async () =>
+        config.commitment === "finalized" ? { context: { slot: rooted.slot }, value: rooted.value }
+          : { context: { slot: processedTip - 1n }, value: false } }) }, receipt: r2, finalityAttempts: 1 });
+      assert.equal(pending.state, "pending", "a rooted invalidity witness must cover the reviewed blockhash");
+    }
+    assert.equal(floors.length, 0, "no baseline read before proven expiry");
+    const chain = await observeMimirBetaReceiptChain({ rpc, receipts, finalityAttempts: 1 });
+    assert.deepEqual(chain.map(({ state }) => state), ["finalized", "expired"]);
+    const confirmed = await observeMimirBetaConfirmedReceiptChain({ rpc, receipts, finalityAttempts: 1 });
+    assert.deepEqual(confirmed.map(({ state }) => state), ["finalized", "expired"], "expired successor must release the finalized paid prerequisite");
+    assert.equal(reconcileMimirBetaConfirmedPreparationReceipts({ draftHash: s1.draftHash, steps: s2.plan.steps, receipts,
+      observations: [{ ...chain[0]!, state: "confirmed" } as never, chain[1]!], observedSlot: finalizedTip }).action, "blocked",
+    "confirmed-only activation cannot authorize an expired init retry");
+    const retryArgs = { ...args, receipts, configuredStateReceipt: r1, observations: chain,
+      retryBlockhash: bs58.encode(new Uint8Array(32).fill(92)) };
+    const retry = await creationFixture(1, [creator], "composite", addr(9), retryArgs);
+    assert.deepEqual([retry.reconciliation.action, retry.next!.step.stepId, tags(retry)],
+      ["retry-once", "composite:init", ["88.0", ...Array(s1.fusedComposite!.growCount).fill("88.1"), "88.2"]]);
+    assert.equal(retry.next!.review.expectedWritesHash, r2.expectedWritesHash);
+    assert.notEqual(retry.next!.transaction.recentBlockhash, s2.next!.transaction.recentBlockhash);
+    assert.ok(!retry.next!.step.expectedWrites.some(({ proof }) => proof.kind === "spl-token-burn-checked"));
+    const confirmedRetry = await creationFixture(1, [creator], "composite", addr(9), { ...retryArgs, slot: processedTip,
+      confirmedRpc: rpc });
+    assert.deepEqual([confirmedRetry.reconciliation.action, confirmedRetry.next!.step.stepId], ["retry-once", "composite:init"]);
+    const stalePrefixRpc = { ...rpc, getMultipleAccounts: (addresses: readonly Address[], config: { commitment?: string; minContextSlot?: bigint }) => ({ send: async () => {
+      const response = await rpc.getMultipleAccounts(addresses, config).send();
+      if (config.commitment === "confirmed") response.value = response.value.map((account, i) => addresses[i] === s1.plan.feed ? null : account);
+      return response;
+    } }) };
+    await assert.rejects(() => observeMimirBetaConfirmedReceiptChain({ rpc: stalePrefixRpc, receipts,
+      minContextSlot: processedTip, finalityAttempts: 1 }), code("RECONCILIATION_CONFLICT"), "confirmed floor covers prerequisite postconditions too");
+    const driftCalls = { blockhash: 0, simulation: 0 };
+    const driftedRpc = { ...rpc, getMultipleAccounts: (addresses: readonly Address[], config: { commitment?: string; minContextSlot?: bigint }) => ({ send: async () => {
+      const response = await rpc.getMultipleAccounts(addresses, config).send();
+      if (driftCalls.simulation > 0 && config.commitment === "confirmed" && (config.minContextSlot ?? 0n) > finalizedTip && addresses.includes(exec)) {
+        response.value = response.value.map((account, i) => addresses[i] === exec ? baseline.get(creator) : account);
+      }
+      return response;
+    } }) };
+    await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { ...retryArgs, slot: processedTip,
+      confirmedRpc: driftedRpc, preparationCalls: driftCalls }), /expired stage baseline changed/, "refresh divergence withholds the prepared retry");
+    assert.ok(floors.every((floor) => floor <= finalizedTip));
+    const second = await signedStageReceipt(retry.next!, 2, r2.signature);
+    const exhausted = await observeMimirBetaReceiptChain({ rpc, receipts: [...receipts, second], finalityAttempts: 1 });
+    assert.equal(reconcileStepReceipts({ draftHash: s1.draftHash, steps: retry.plan.steps, receipts: [...receipts, second],
+      observations: exhausted, observedSlot: finalizedTip }).action, "blocked", "no third attempt");
+  }
   const capture = { addresses: [] as Address[], accounts: [] as Array<{ owner: Address; executable: boolean; lamports: bigint; data: Uint8Array } | null> };
   await creationFixture(1, [creator], "composite", addr(9), { ...args, receipts: [r1], configuredStateReceipt: r1, observations: [observe(r1)], simulationCapture: capture });
   const sealed = capture.accounts[capture.addresses.indexOf(exec)]!;

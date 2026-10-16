@@ -1150,6 +1150,7 @@ export async function observeMimirBetaConfirmedReceipt(args: {
 type ReceiptChainArgs = {
   readonly rpc: MimirBetaReconciliationRpc;
   readonly receipts: readonly MimirBetaStageReceipt[];
+  /** Account freshness floor at the collector's commitment. */
   readonly minContextSlot?: bigint;
   readonly finalityAttempts?: number;
 };
@@ -1214,7 +1215,8 @@ async function proposalSupersessionEvidence(
   return evidence;
 }
 
-async function observeReceiptChain(args: ReceiptChainArgs, commitment: "confirmed" | "finalized"):
+async function observeReceiptChain(args: ReceiptChainArgs, commitment: "confirmed" | "finalized",
+  expired?: Extract<MimirBetaProvenObservation, { state: "expired" }>):
   Promise<readonly (MimirBetaProvenObservation | MimirBetaConfirmedObservation)[]> {
   const lineages = await Promise.all(args.receipts.map(authenticateMimirBetaReviewedStep));
   const subject = (lineage: MimirBetaReviewedStepLineage) => {
@@ -1247,6 +1249,10 @@ async function observeReceiptChain(args: ReceiptChainArgs, commitment: "confirme
   for (let index = args.receipts.length - 1; index >= 0; index--) {
     const receipt = args.receipts[index]!;
     const lineage = lineages[index]!;
+    if (expired && index === args.receipts.length - 1) {
+      observations[index] = expired;
+      continue;
+    }
     const transaction = decodeMimirBetaFinalizedTransactionResponse(receipt.signature, await args.rpc.getTransaction(receipt.signature, {
       commitment, encoding: "base64", maxSupportedTransactionVersion: 1,
     }).send());
@@ -1273,25 +1279,51 @@ async function observeReceiptChain(args: ReceiptChainArgs, commitment: "confirme
 }
 
 export async function observeMimirBetaConfirmedReceiptChain(args: ReceiptChainArgs): Promise<readonly MimirBetaConfirmedObservation[]> {
-  return await observeReceiptChain(args, "confirmed") as readonly MimirBetaConfirmedObservation[];
+  return await observeReceiptChainWithExpiry(args, "confirmed") as readonly MimirBetaConfirmedObservation[];
 }
 
 export async function observeMimirBetaReceiptChain(args: ReceiptChainArgs): Promise<readonly MimirBetaProvenObservation[]> {
-  const observations = await observeReceiptChain(args, "finalized") as readonly MimirBetaProvenObservation[];
+  return await observeReceiptChainWithExpiry(args, "finalized") as readonly MimirBetaProvenObservation[];
+}
+
+async function observeReceiptChainWithExpiry(args: ReceiptChainArgs, commitment: "confirmed" | "finalized") {
+  const observations = await observeReceiptChain(args, commitment);
   const receipt = args.receipts.at(-1);
   if (!receipt || observations.at(-1)?.state !== "pending") return observations;
+  if (commitment === "confirmed" && (!args.rpc.getSignatureStatuses || !args.rpc.isBlockhashValid)) return observations;
   const latest = await observeMimirBetaReceipt({
     rpc: args.rpc, receipt,
-    ...(args.minContextSlot === undefined ? {} : { minContextSlot: args.minContextSlot }),
+    ...(commitment === "finalized" && args.minContextSlot !== undefined ? { minContextSlot: args.minContextSlot } : {}),
     ...(args.finalityAttempts === undefined ? {} : { finalityAttempts: args.finalityAttempts }),
   });
   if (latest.state !== "expired") return observations;
-  const predecessors = await observeReceiptChain({
+  if (commitment === "confirmed" && args.minContextSlot !== undefined && latest.rollback === "baseline-matched") {
+    // Keep a confirmed caller's freshness floor on confirmed reads; expiry itself is proven at a rooted bank.
+    const lineage = await authenticateMimirBetaReviewedStep(receipt);
+    const addresses = proofAddresses(lineage.step.expectedWrites);
+    const floor = args.minContextSlot > latest.accountContextSlot ? args.minContextSlot : latest.accountContextSlot;
+    const current = await new FinalizedRpcReader(args.rpc, "confirmed").accounts(addresses, floor);
+    if (await baselineRollback(lineage.step.expectedWrites, addresses, current, null, 0n) !== "baseline-matched") {
+      conflict("expired stage baseline changed during confirmed preparation");
+    }
+  }
+  const finalized = await observeReceiptChain({
     ...args,
-    receipts: args.receipts.slice(0, -1),
-    minContextSlot: latest.accountContextSlot,
-  }, "finalized") as readonly MimirBetaProvenObservation[];
-  return Object.freeze([...predecessors, latest]);
+    minContextSlot: commitment === "finalized" && args.minContextSlot !== undefined && args.minContextSlot > latest.accountContextSlot
+      ? args.minContextSlot : latest.accountContextSlot,
+  }, "finalized", latest);
+  if (commitment === "confirmed" && args.minContextSlot !== undefined) {
+    const current = await observeReceiptChain({ ...args, minContextSlot: args.minContextSlot > latest.accountContextSlot
+      ? args.minContextSlot : latest.accountContextSlot }, "confirmed", latest);
+    for (const [index, prior] of finalized.entries()) {
+      const fresh = current[index]!;
+      if (prior.state === "finalized" && (fresh.state !== "confirmed" || fresh.observedSlot !== prior.observedSlot ||
+        fresh.messageHash !== prior.messageHash || fresh.accountContextSlot < prior.accountContextSlot)) {
+        conflict("finalized prerequisite changed during confirmed preparation");
+      }
+    }
+  }
+  return Object.freeze(finalized);
 }
 
 const MIMIR_BETA_EXPIRY_FINALITY_ATTEMPTS = 120;
@@ -1344,8 +1376,13 @@ export async function observeMimirBetaReceipt(args: {
   }
   const validity = decodeMimirBetaBlockhashValidityResponse(await isBlockhashValid(message.blockhash, { commitment: "confirmed" }).send());
   if (validity.valid) return { state: "pending", stepId: args.receipt.stepId, signature: args.receipt.signature };
+  // A finalized bank must have reached the reviewed message before absence means expiry, not an unrooted blockhash.
+  const rootedValidity = decodeMimirBetaBlockhashValidityResponse(await isBlockhashValid(message.blockhash, { commitment: "finalized" }).send());
+  if (rootedValidity.valid || rootedValidity.slot < reviewedStep.review.simulation.contextSlot) {
+    return { state: "pending", stepId: args.receipt.stepId, signature: args.receipt.signature };
+  }
   const status2 = decodeMimirBetaSignatureStatusResponse(await getSignatureStatuses([args.receipt.signature], { searchTransactionHistory: true }).send());
-  if (status2.slot < validity.slot || status2.slot < status1.slot) betaError("RPC_CONTEXT_MISMATCH", "post-invalidity signature status context regressed");
+  if (status2.slot < validity.slot || status2.slot < rootedValidity.slot || status2.slot < status1.slot) betaError("RPC_CONTEXT_MISMATCH", "post-invalidity signature status context regressed");
   if (status2.status) {
     if (status2.status.confirmationStatus !== "finalized") return { state: "pending", stepId: args.receipt.stepId, signature: args.receipt.signature };
     transaction = await getTransaction();
@@ -1373,8 +1410,7 @@ export async function observeMimirBetaReceipt(args: {
     betaError("CREATION_CONTEXT_REQUIRED", historyUnavailableMessage);
   }
   const addresses = proofAddresses(reviewedStep.step.expectedWrites);
-  const reviewFloor = status2.slot > reviewedStep.review.simulation.contextSlot ? status2.slot : reviewedStep.review.simulation.contextSlot;
-  const floor = args.minContextSlot !== undefined && args.minContextSlot > reviewFloor ? args.minContextSlot : reviewFloor;
+  const floor = args.minContextSlot !== undefined && args.minContextSlot > rootedValidity.slot ? args.minContextSlot : rootedValidity.slot;
   const reader = new FinalizedRpcReader(args.rpc);
   let postAccounts: Awaited<ReturnType<FinalizedRpcReader["accounts"]>>;
   for (let attempt = 1; ; attempt++) {
@@ -1393,8 +1429,8 @@ export async function observeMimirBetaReceipt(args: {
   assertPostAccountOrder(addresses, postAccounts, floor);
   const rollback = await baselineRollback(reviewedStep.step.expectedWrites, addresses, postAccounts, null, 0n);
   const evidenceHash = await domainHash("MIMIR_BETA_EXPIRED_EVIDENCE_V1\0", canonicalJson({ stepId: args.receipt.stepId,
-    signature: args.receipt.signature, messageHash: args.receipt.messageHash, blockhash: message.blockhash, observedSlot: status2.slot,
+    signature: args.receipt.signature, messageHash: args.receipt.messageHash, blockhash: message.blockhash, observedSlot: rootedValidity.slot,
     accountContextSlot: postAccounts.slot, rollback }));
-  return sealMimirBetaExpiredObservation({ state: "expired", stepId: args.receipt.stepId, signature: args.receipt.signature, observedSlot: status2.slot,
+  return sealMimirBetaExpiredObservation({ state: "expired", stepId: args.receipt.stepId, signature: args.receipt.signature, observedSlot: rootedValidity.slot,
     messageHash: args.receipt.messageHash, blockhash: message.blockhash, accountContextSlot: postAccounts.slot, rollback, evidenceHash });
 }

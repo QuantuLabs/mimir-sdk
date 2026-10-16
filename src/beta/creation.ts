@@ -1939,7 +1939,7 @@ async function prepareConfirmedCreation<T extends PrepareSimpleFeedArgs | Prepar
 ): Promise<MimirBetaPreparedCreation> {
   const receipts = args.receipts ?? [];
   const observations = await observeMimirBetaConfirmedReceiptChain({ rpc, receipts });
-  const floor = observations.reduce((slot, observation) => observation.state === "confirmed"
+  const floor = observations.reduce((slot, observation) => observation.state === "confirmed" || observation.state === "finalized" || observation.state === "expired"
     ? [slot, observation.observedSlot, observation.accountContextSlot].reduce((a, b) => a > b ? a : b) : slot, 0n);
   const planningRpc = new Proxy(dependencies.rpc, {
     get(target, key) {
@@ -1978,7 +1978,11 @@ async function prepareConfirmedCreation<T extends PrepareSimpleFeedArgs | Prepar
       minContextSlot: prepared.next.review.simulation.contextSlot });
     for (let index = 0; index < observations.length; index += 1) {
       const prior = observations[index]!; const current = refreshed[index]!;
-      if (prior.state === "confirmed" && (current.state !== "confirmed" || current.observedSlot !== prior.observedSlot ||
+      if (prior.state === "expired" && (current.state !== "expired" || current.rollback !== prior.rollback ||
+        current.messageHash !== prior.messageHash || current.accountContextSlot < prior.accountContextSlot)) {
+        betaError("RECONCILIATION_CONFLICT", "expired stage changed during next-stage preparation");
+      }
+      if ((prior.state === "confirmed" || prior.state === "finalized") && (current.state !== prior.state || current.observedSlot !== prior.observedSlot ||
         current.messageHash !== prior.messageHash || current.accountContextSlot < prior.accountContextSlot)) {
         betaError("RECONCILIATION_CONFLICT", "confirmed prerequisite changed during next-stage preparation");
       }

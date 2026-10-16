@@ -327,8 +327,8 @@ const expiryRpc = {
     const slot = expiryCalls.filter((entry) => entry === "status").length === 1 ? 120 : 121;
     return { send: async () => ({ context: { slot }, value: [null] }) };
   },
-  isBlockhashValid(blockhash: string, config: { commitment: "confirmed" }) {
-    assert.equal(blockhash, transaction.recentBlockhash); assert.deepEqual(config, { commitment: "confirmed" }); expiryCalls.push("validity");
+  isBlockhashValid(blockhash: string, config: { commitment: "confirmed" | "finalized" }) {
+    assert.equal(blockhash, transaction.recentBlockhash); assert.ok(["confirmed", "finalized"].includes(config.commitment)); expiryCalls.push("validity");
     return { send: async () => ({ context: { slot: 110 }, value: false }) };
   },
   getFirstAvailableBlock() { expiryCalls.push("firstAvailableBlock"); return { send: async () => 10n }; },
@@ -341,11 +341,11 @@ const expiryRpc = {
 };
 const expired = await observeMimirBetaReceipt({ rpc: expiryRpc, receipt });
 assert.equal(expired.state, "expired");
-assert.deepEqual(expiryCalls, ["transaction", "status", "validity", "status", "transaction", "firstAvailableBlock"]);
+assert.deepEqual(expiryCalls, ["transaction", "status", "validity", "validity", "status", "transaction", "firstAvailableBlock"]);
 if (expired.state === "expired") {
   assert.equal(expired.blockhash, transaction.recentBlockhash);
-  assert.equal(expired.accountContextSlot, 121n);
-  assert.deepEqual(calls.at(-1)!.args[1], { commitment: "finalized", encoding: "base64", minContextSlot: 121n });
+  assert.equal(expired.observedSlot, 110n); assert.equal(expired.accountContextSlot, 110n);
+  assert.deepEqual(calls.at(-1)!.args[1], { commitment: "finalized", encoding: "base64", minContextSlot: 110n });
   const reconciled = (await import("../src/beta/review.js")).reconcileStepReceipts({ draftHash, steps: [step], receipts: [receipt],
     observations: [expired], observedSlot: expired.observedSlot });
   assert.equal(expired.rollback, "baseline-matched");
@@ -383,9 +383,9 @@ const kitLag = () => Object.assign(new Error("Minimum context slot has not been 
 const caughtUp = laggingFinality(40, kitLag);
 const caughtUpExpiry = await observeMimirBetaReceipt({ rpc: caughtUp.rpc, receipt, finalityDelayMs: 0 });
 assert.equal(caughtUpExpiry.state, "expired");
-assert.deepEqual(caughtUp.requested, [201n, 201n, 201n]);
+assert.deepEqual(caughtUp.requested, [161n, 161n]);
 if (caughtUpExpiry.state === "expired") {
-  assert.equal(caughtUpExpiry.observedSlot, 201n); assert.equal(caughtUpExpiry.accountContextSlot, 209n);
+  assert.equal(caughtUpExpiry.observedSlot, 161n); assert.equal(caughtUpExpiry.accountContextSlot, 169n);
   assert.equal(caughtUpExpiry.rollback, "baseline-matched");
   assert.equal((await import("../src/beta/review.js")).reconcileStepReceipts({ draftHash, steps: [step], receipts: [receipt],
     observations: [caughtUpExpiry], observedSlot: caughtUpExpiry.observedSlot }).action, "retry-once");
@@ -394,12 +394,12 @@ const adapterLag = laggingFinality(40, () => new Error('getMultipleAccounts fail
 assert.equal((await observeMimirBetaReceipt({ rpc: adapterLag.rpc, receipt, finalityDelayMs: 0 })).state, "expired");
 const stalled = laggingFinality(0, kitLag);
 await assert.rejects(() => observeMimirBetaReceipt({ rpc: stalled.rpc, receipt, finalityDelayMs: 0 }), (error: unknown) => (error as { code?: number }).code === -32016);
-assert.equal(stalled.requested.length, 120); assert(stalled.requested.every((floor) => floor === 201n));
+assert.equal(stalled.requested.length, 120); assert(stalled.requested.every((floor) => floor === 161n));
 const interactive = laggingFinality(0, kitLag);
 await assert.rejects(() => observeMimirBetaReceipt({ rpc: interactive.rpc, receipt, finalityDelayMs: 0, finalityAttempts: 2 }),
-  (error: unknown) => error instanceof MimirBetaExpiryFinalizingError && error.code === "EXPIRY_FINALIZING" && error.floor === 201n &&
+  (error: unknown) => error instanceof MimirBetaExpiryFinalizingError && error.code === "EXPIRY_FINALIZING" && error.floor === 161n &&
     error.signature === receipt.signature);
-assert.deepEqual(interactive.requested, [201n, 201n], "an interactive bound keeps the exact expiry floor and stops early");
+assert.deepEqual(interactive.requested, [161n, 161n], "an interactive bound keeps the exact expiry floor and stops early");
 const interactiveCaughtUp = laggingFinality(40, kitLag);
 assert.equal((await observeMimirBetaReceipt({ rpc: interactiveCaughtUp.rpc, receipt, finalityDelayMs: 0, finalityAttempts: 3 })).state, "expired");
 for (const finalityAttempts of [0, 121, 1.5]) {
@@ -520,7 +520,7 @@ const confirmedPending = await observeMimirBetaReceipt({ rpc: await kitStatusRpc
   { slot: 120, confirmations: 2, err: null, confirmationStatus: "confirmed", status: { Ok: null } },
 ], false, confirmedCalls), receipt });
 assert.equal(confirmedPending.state, "pending");
-assert.deepEqual(confirmedCalls, ["getTransaction", "getSignatureStatuses", "isBlockhashValid", "getSignatureStatuses"],
+assert.deepEqual(confirmedCalls, ["getTransaction", "getSignatureStatuses", "isBlockhashValid", "isBlockhashValid", "getSignatureStatuses"],
   "confirmed status after false validity skips final transaction read");
 
 let lateTransactionRead = 0;
@@ -988,6 +988,14 @@ async function balanceFixture(args: {
     assert.equal(floors.length, 0);
     const failing = await expiringChain({ accountsError: () => new Error("HTTP 503 Service Unavailable") });
     await assert.rejects(() => observeMimirBetaReceiptChain({ rpc: failing.rpc, receipts: failing.f.receipts }), /503/);
+  }
+  {
+    const { f, rpc } = await expiringChain();
+    const chain = await observeMimirBetaConfirmedReceiptChain({ rpc, receipts: f.receipts, minContextSlot: 90n });
+    assert.deepEqual(chain.map((o) => o.state), ["finalized", "finalized", "expired"],
+      "confirmed refresh retains chain-aware proposal supersession and rooted retry authority");
+    assert.equal(reconcileMimirBetaConfirmedPreparationReceipts({ draftHash, steps: f.receipts.map((r) => r.reviewedStep.step),
+      receipts: f.receipts, observations: chain, observedSlot: 90n }).action, "retry-once");
   }
 }
 

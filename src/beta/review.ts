@@ -503,7 +503,7 @@ export type MimirBetaProvenObservation =
     };
 
 export type MimirBetaConfirmedObservation =
-  | Extract<MimirBetaProvenObservation, { state: "pending" }>
+  | MimirBetaProvenObservation
   | (Omit<Extract<MimirBetaProvenObservation, { state: "finalized" }>, "state"> & { readonly state: "confirmed" })
   | (Omit<Extract<MimirBetaProvenObservation, { state: "failed" }>, "state"> & { readonly state: "confirmed-failed" });
 
@@ -957,6 +957,7 @@ function reconcileReceipts(args: {
       } else if (observation.state === "expired") {
         state = !validExpiredObservation(receipt, observation) ? "conflict"
           : observation.rollback === "baseline-matched" && receipt.attempt === 1 && prerequisitesMet &&
+            step.prerequisiteStepIds.every((id) => states.some((prior) => prior.stepId === id && prior.state === "finalized")) &&
             typeof observation.accountContextSlot === "bigint" && observation.accountContextSlot >= observation.observedSlot &&
             observation.accountContextSlot >= receipt.reviewedStep.review.simulation.contextSlot &&
             isSealedMimirBetaExpiredObservation(observation) ? "failed" : "blocked";
