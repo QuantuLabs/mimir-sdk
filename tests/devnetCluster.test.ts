@@ -149,7 +149,7 @@ assert.deepEqual(devnetPins.dlmm, ["LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"
 assert.deepEqual(devnetPins.damm, ["cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG", "AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH", 503_166_267n]);
 assert.equal(mimirExecutableGenerationPins("localnet"), mainnetPins);
 assert.deepEqual(mimirVenueDeploymentUnix("devnet"), { orca: 1_770_107_735n, dlmm: 1_780_277_719n });
-assert.deepEqual(mimirVenueDeploymentUnix("mainnet"), { orca: 1_787_102_934n, dlmm: 1_780_470_187n });
+assert.deepEqual(mimirVenueDeploymentUnix("mainnet"), { orca: 1_792_048_925n, dlmm: 1_780_470_187n });
 assert.equal(mimirOrcaWhirlpoolsConfigAddress("devnet"), "FcrweFY1G9HJAHG5inkGB6pKg1HZ6x9UC2WioAfWrGkR");
 assert.equal(mimirOrcaWhirlpoolsConfigAddress("mainnet"), MIMIR_BETA_ORCA_WHIRLPOOLS_CONFIG_MAINNET);
 for (const [verify, key] of [[verifyCpmmExecutableGeneration, "cpmm"], [verifyOrcaExecutableGeneration, "orca"],

@@ -326,10 +326,15 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
   const cases = [];
   for (const name of fixtureNames) {
     const fx = JSON.parse(readFileSync(new URL(`./fixtures/exportedRefresh/${name}`, import.meta.url), "utf8"));
+    // N2368 attested headers for admission only; preserve historical execution receipts.
+    const generationHeaders: Record<string, string> = name === "classic-orca-e9.json" || name === "composite-mode3-orca-damm.json" ? {
+      CtXfPzz36dH5Ws4UYKZvrQ1Xqzn42ecDW6y8NKuiN8nD: "AwAAACiXPxsAAAAAAezGza8ikrL73BJf2nvfj0M3epeaxgn4Is0mUqub30T8",
+      AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH: "AwAAAM58PhsAAAAAAf7zIERSwsjzdXXYp+ML0Up9cSrp+/GpLweE+SsvY2H6",
+    } : {};
     type Account = { owner: Address; executable: boolean; data: Uint8Array };
     const accountMap = new Map<Address, Account>(Object.entries(fx.accounts).filter(([, value]) => value !== null).map(([address, value]) => {
       const a = value as { owner: Address; executable: boolean; data: string };
-      return [address as Address, { owner: a.owner, executable: a.executable, data: Uint8Array.from(Buffer.from(a.data, "base64")) }];
+      return [address as Address, { owner: a.owner, executable: a.executable, data: Uint8Array.from(Buffer.from(generationHeaders[address] ?? a.data, "base64")) }];
     }));
     const info = (key: { toString(): string }) => {
       const a = accountMap.get(key.toString() as Address);
