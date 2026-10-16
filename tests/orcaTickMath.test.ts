@@ -18,4 +18,10 @@ validateSqrtTick(orcaBoundary, -6912, orcaSqrtPriceX64FromTickIndex);
 assert.throws(() => validateSqrtTick(orcaBoundary, -6912), /CLMM sqrt price\/tick mismatch/);
 validateSqrtTick(13056748947194648240n, -6912);
 assert.throws(() => validateSqrtTick(orcaBoundary - 1n, -6912, orcaSqrtPriceX64FromTickIndex), /mismatch/);
+// A zero-for-one crossing that ends exactly on an initialized tick keeps sqrt(next) with tick = next - 1 (both families).
+validateSqrtTick(orcaBoundary, -6913, orcaSqrtPriceX64FromTickIndex);
+assert.throws(() => validateSqrtTick(orcaBoundary + 1n, -6913, orcaSqrtPriceX64FromTickIndex), /mismatch/);
+assert.throws(() => validateSqrtTick(orcaSqrtPriceX64FromTickIndex(-6913) - 1n, -6913, orcaSqrtPriceX64FromTickIndex), /mismatch/);
+validateSqrtTick(13056748947194648240n, -6913);
+assert.throws(() => validateSqrtTick(13056748947194648241n, -6913), /mismatch/);
 console.log("orcaTickMath: ok");

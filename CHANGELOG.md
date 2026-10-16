@@ -3,6 +3,7 @@
 ## 0.4.0-onetx.93
 
 - A resumed Classic or Composite creation checks native/Orca-marker readiness only when reconciliation has a next step to prepare; a landed activation now reconciles (`complete`, same draft hash) instead of failing with `CLASSIC_NATIVE_NOT_READY`.
+- A CLMM/Orca pool whose sqrt price sits exactly on the next tick after a zero-for-one crossing (tick = next - 1) is accepted; it was refused as a sqrt/tick mismatch.
 - `MimirClassicNativeNotReadyError.activated` is set when activation already landed and only the first publication is waiting; the message reads `activation done; waiting for a fresh swap to publish`.
 
 ## 0.4.0-onetx.92

@@ -916,7 +916,7 @@ export function validateSqrtTick(
 ): void {
   const lower = tickToSqrt(currentTick);
   const upper = currentTick === 443_636 ? U128_MAX : tickToSqrt(currentTick + 1);
-  if (sqrtPrice < lower || sqrtPrice >= upper) fail("CLMM sqrt price/tick mismatch");
+  if (sqrtPrice < lower || sqrtPrice > upper) fail("CLMM sqrt price/tick mismatch");
 }
 
 function legacyOrcaLiquidityNet(data: Uint8Array, start: number, spacing: number, tick: number): bigint {
