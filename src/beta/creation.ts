@@ -1,4 +1,4 @@
-import { admitMimirTxV1Packet, assertMimirAbi1Capable, assertMimirStrictSimulation, mimirCompositeWitnessA2, verifyMimirCuEvidenceA2, type MimirCuEvidenceA2, mimirClassicCellSignature, mimirCompositeCellSignature, preflightMimirConsumerAdmissionV1, type MimirConsumerAdmissionInputsV1, type MimirAbi1Capability } from "./abi1Release.js";
+import { admitMimirTxV1Packet, assertMimirAbi1Capable, assertMimirStrictSimulation, mimirCompositeWitnessA2, verifyMimirCuEvidenceA2, type MimirCuEvidenceA2, mimirClassicCellSignature, mimirCompositeCellSignature, preflightMimirConsumerAdmissionV1, type MimirConsumerAdmissionInputsV1, type MimirConsumerAdmissionV1, type MimirAbi1Capability } from "./abi1Release.js";
 import { buildMimirFusedCompositeRefreshInstruction, buildMimirInitFusedCompositeClosure, deriveMimirCompositeExecutionAddress,
   mimirCompositeExecutionLayout, mimirFusedRecipeNeedsWarmup, mimirFusedRow, type MimirFusedRowSource } from "./compositeExecution.js";
 import { buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure, decodeMimirClassicExecutionAccount, deriveMimirClassicExecutionAddress, mimirClassicExecutionLayout, mimirClassicMinSources, assertMimirClassicBoundedMajorityPossible, assertMimirClassicConverterAdmitted,
@@ -100,9 +100,10 @@ import {
   createMimirBetaReconciliationSemanticHash,
   fingerprintMimirBetaAccount,
   observeMimirBetaConfirmedReceiptChain,
+  observeMimirBetaReceiptChain,
   sharedAccountRole,
 } from "./reconciliation.js";
-import { decodeMimirBetaRpcAccount, FinalizedRpcReader } from "./rpc.js";
+import { decodeMimirBetaRpcAccount, decodeMimirBetaSignatureStatusResponse, FinalizedRpcReader } from "./rpc.js";
 import type { MimirBetaReconciliationRpc } from "./rpc.js";
 import { collectionBaseEnd, decodeMimirBetaCoreAsset, decodeMimirBetaCoreCollection } from "./mplCore.js";
 import type { MimirBetaAccount, MimirBetaInstruction, MimirBetaSourceFamily } from "./types.js";
@@ -604,6 +605,7 @@ function throwCollateralFundingRequired(args: {
   readonly feedId?: Address;
   readonly selectedPools?: readonly MimirBetaEligiblePool[];
   readonly fullPurchase?: boolean;
+  readonly compositeJourney?: MimirBetaCompositeJourneyPreviewV1;
 }): never {
   if (args.requiredAmountRaw < 0n || args.requiredAmountRaw > U64_MAX) {
     betaError("INVALID_ARGUMENT", "remaining activation tariffs overflow u64");
@@ -630,6 +632,7 @@ function throwCollateralFundingRequired(args: {
     ...(args.resolvedVariant !== undefined ? { resolvedVariant: args.resolvedVariant } : {}),
     ...(args.feedId !== undefined ? { feedId: args.feedId } : {}),
     ...(args.selectedPools !== undefined ? { selectedPools: args.selectedPools } : {}),
+    ...(args.compositeJourney !== undefined ? { compositeJourney: args.compositeJourney } : {}),
   });
 }
 
@@ -1239,6 +1242,9 @@ async function estimateFundingCosts(args: {
   readonly identities: readonly MimirBetaIdentityDraft[];
   readonly externallyCreatedCollateralAccount?: Address;
   readonly protocolFeeLamports?: bigint;
+  /** One identity probe per group (one per journey operation); omitted keeps the single all-identities probe. */
+  readonly identityGroups?: readonly (readonly MimirBetaIdentityDraft[])[];
+  readonly rentBreakdown?: { retainedLamports: bigint; peakTemporaryLamports: bigint };
 }): Promise<MimirBetaFundingCosts> {
   const { rpc, deployment, identity } = args.dependencies;
   if (!rpc.getFeeForMessage) {
@@ -1302,13 +1308,20 @@ async function estimateFundingCosts(args: {
   for (const [value, size] of requiredSizes) {
     const rent = computeMimirRentExemptLamports(rentSysvar, size);
     const balance = initialLamports.get(value) ?? 0n;
-    accountRentLamports = add(accountRentLamports, rent > balance ? rent - balance : 0n, "account rent reserve");
+    const due = rent > balance ? rent - balance : 0n;
+    accountRentLamports = add(accountRentLamports, due, "account rent reserve");
+    if (!args.rentBreakdown) continue;
+    if (current.get(value) === null) {
+      if (due > args.rentBreakdown.peakTemporaryLamports) args.rentBreakdown.peakTemporaryLamports = due;
+    } else args.rentBreakdown.retainedLamports = add(args.rentBreakdown.retainedLamports, due, "retained rent");
   }
 
   const blockhash = parseBlockhash(await rpc.getLatestBlockhash({ commitment: "confirmed" }).send());
   let identityLamports = 0n;
-  if (uniqueIdentities.length > 0) {
-    const instructions = (await Promise.all(uniqueIdentities.map((value) => identityInstructions(args.dependencies, value, args.authority)))).flat();
+  for (const group of args.identityGroups ?? [uniqueIdentities]) {
+    if (!group.length) continue;
+    const identityRowsOf = identityRows.filter(({ value }) => group.some((entry) => entry.asset === value.asset));
+    const instructions = (await Promise.all(group.map((value) => identityInstructions(args.dependencies, value, args.authority)))).flat();
     const addresses = uniqueAddresses([args.authority, ...instructions.flatMap((instruction) => instruction.accounts
       .filter((account) => account.isWritable).map((account) => account.address))]);
     const transaction = await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: blockhash.blockhash,
@@ -1318,7 +1331,7 @@ async function estimateFundingCosts(args: {
     const prior = new Map(addresses.map((value, index) => [value, before.value[index] ?? null]));
     if (!prior.get(args.authority)) betaError("SIMULATION_FAILED", "identity probe payer account is missing", args.authority);
     for (const [value, account] of prior) if (account) u64(account.lamports, "identity probe account balance");
-    for (const { value, agent: agentAddress } of identityRows) {
+    for (const { value, agent: agentAddress } of identityRowsOf) {
       if (!isAbsentPostAccount(prior.get(value.asset) ?? null) || !isAbsentPostAccount(prior.get(agentAddress) ?? null)) {
         betaError("RECONCILIATION_CONFLICT", "remaining identity already has finalized asset or agent state", value.asset);
       }
@@ -1331,7 +1344,7 @@ async function estimateFundingCosts(args: {
     observedSlot = simulated.facts.contextSlot;
     const after = new Map(addresses.map((value, index) => [value, simulated.accounts[index] ?? null]));
     for (const [value, account] of after) if (account) u64(account.lamports, "identity probe post-balance");
-    for (const { value, agent: agentAddress } of identityRows) {
+    for (const { value, agent: agentAddress } of identityRowsOf) {
       const assetAccount = after.get(value.asset); const agentAccount = after.get(agentAddress);
       if (!assetAccount || assetAccount.owner !== deployment.mplCoreProgramId || assetAccount.executable || assetAccount.data.length === 0 ||
         !agentAccount || agentAccount.owner !== deployment.agentRegistryProgramId || agentAccount.executable || agentAccount.data.length !== 748) {
@@ -1413,6 +1426,7 @@ interface OnePoolClassicAssembly {
   readonly specs: readonly ExpectedTransitionSpec[];
   readonly proposalSpecs: readonly ExpectedTransitionSpec[];
   readonly transientAddresses: readonly Address[];
+  readonly observedRows: ReadonlyMap<Address, MimirBetaAccount | null>;
   readonly assertNativeReady: (activated: boolean) => void;
 }
 
@@ -1898,7 +1912,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       sourceRing: sourceArtifacts.artifacts[0]!.sourceRing, rowSources, currentPoint: pointMode,
       tickerPda, ticker: args.ticker, identity: args.identity,
       canonicalDraftJson: draft.canonicalDraftJson, draftHash: draft.draftHash, instructions, specs,
-      proposalSpecs, transientAddresses, assertNativeReady };
+      proposalSpecs, transientAddresses, observedRows: context.captureAccounts, assertNativeReady };
   }
   const activationRemaining = steps.slice(step.ordinal).some((candidate) => candidate.stepId === "classic:activate");
   if (oneCharFunding && activationRemaining) requireOneCharAllowance(context, 1);
@@ -2275,6 +2289,11 @@ export function mimirDlmmVisibleFitOrder(legs: readonly Readonly<{ componentInde
  * Still too large: the pre-payment `MimirBetaPacketRefusalError`. The switched legs are `fusedComposite.visibleDlmmLegs`.
  */
 export async function prepareMimirBetaCompositeFeed(dependencies: CreationDependencies, args: PrepareCompositeFeedArgs): Promise<MimirBetaPreparedCreation> {
+  return prepareCompositeFeedFit(dependencies, args);
+}
+
+async function prepareCompositeFeedFit(dependencies: CreationDependencies, args: PrepareCompositeFeedArgs,
+  projection?: CompositeRootProjection): Promise<MimirBetaPreparedCreation> {
   const fit: { legs?: MimirBetaVisibleDlmmLeg[] } = {};
   for (let k = 0; ; k += 1) {
     const legs = fit.legs?.slice(0, k) ?? [];
@@ -2282,7 +2301,7 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
     const attempt = !visible.size ? args : { ...args, components: args.components.map((component, index) => !visible.has(index) ? component
       : { ...component, createClassic: { ...component.createClassic!, pool: withMimirBetaPoolBindingVariant(component.createClassic!.pool, "direct") } }) };
     try {
-      const prepared = await prepareMimirBetaCompositeFeedOnce(dependencies, attempt, fit);
+      const prepared = await prepareMimirBetaCompositeFeedOnce(dependencies, attempt, fit, projection);
       return !legs.length || !prepared.fusedComposite ? prepared : { ...prepared, fusedComposite: { ...prepared.fusedComposite, visibleDlmmLegs: legs } };
     } catch (error) {
       if (!(error instanceof MimirBetaPacketRefusalError) || (error.stage !== "composite:publish" && error.stage !== "composite:init") ||
@@ -2291,8 +2310,63 @@ export async function prepareMimirBetaCompositeFeed(dependencies: CreationDepend
   }
 }
 
+interface CompositeRootProjection {
+  result?: Readonly<{
+    children: readonly Readonly<{ componentIndex: number; packet: Omit<MimirBetaCompositeJourneyPacketV1, "operationId" | "stepId">;
+      funding: FundingStepSelection; assembly: OnePoolClassicAssembly }>[];
+    root: readonly Readonly<{ stepId: MimirBetaStepId; packet: Omit<MimirBetaCompositeJourneyPacketV1, "operationId" | "stepId">; funding: FundingStepSelection }>[];
+    feedId: Address; feed: Address; fusedComposite: MimirBetaFusedCompositeCreation; protocolFeeLamports: bigint; contextSlot: bigint;
+  }>;
+}
+
+const packetOf = (compiled: Awaited<ReturnType<typeof compileMimirBetaTransactionV1>>) => ({ bytes: compiled.serializedTransaction.length,
+  accounts: compiled.packet.accountCount, instructions: compiled.packet.instructionCount, signatures: compiled.packet.signatureCount });
+
+function compositeChildAssembly(dependencies: CreationDependencies, args: PrepareCompositeFeedArgs, componentIndex: number,
+  preserveInputPools: boolean): Promise<OnePoolClassicAssembly> {
+  const component = args.components[componentIndex]!; const create = component.createClassic!;
+  if (create.variant !== undefined && typeof create.variant !== "number") betaError("INVALID_ARGUMENT", "inline Classic variant must be numeric");
+  const explicit = args.componentRecipes?.[componentIndex] ?? null;
+  const recipe = explicit ?? (component.sourceConfig !== args.solConversionSourceConfig && create.temporalMode !== "current-point" &&
+    create.pool.creation.adapterType === 2 && mimirCompositeDualCapable(dependencies, create.pool) ? "dual-native-point" as const : null);
+  return prepareMimirBetaSimpleFeedInternal(dependencies, { ...(recipe ? { recipes: [recipe] } : {}),
+    authority: args.authority, baseMint: create.baseMint, quoteMint: create.pool.quoteMint, ticker: create.ticker,
+    pools: [create.pool], identity: create.identity, variant: create.variant ?? 0, feedId: component.feedId,
+    ...(create.temporalMode !== undefined ? { temporalMode: create.temporalMode } : {}),
+    creatorCollateralTokenAccount: args.creatorCollateralTokenAccount, policy: create.policy,
+    preserveDraftPoolEvidence: args.preserveDraftPoolEvidence, allowCollateralFunding: args.allowCollateralFunding,
+  }, { preserveInputPools });
+}
+
+/** `"absent"`, `"match"` (canonical tuple of this exact child) or `"differs"`; partial or malformed tuples are conflicts. */
+async function classicTupleOccupancy(dependencies: CreationDependencies, tuple: Readonly<{ feed: Address; sourceConfig: Address; tickerPda: Address;
+  feedId: Address; contextSlot: bigint; create: NonNullable<MimirBetaCompositeComponentInput["createClassic"]> }>): Promise<"absent" | "match" | "differs"> {
+  const { create } = tuple;
+  const occupied = await new FinalizedRpcReader(dependencies.rpc).accounts([tuple.feed, tuple.sourceConfig, tuple.tickerPda], tuple.contextSlot);
+  const present = occupied.value.map((account) => account !== null);
+  if (!present.some(Boolean)) return "absent";
+  if (!present.every(Boolean)) betaError("RECONCILIATION_CONFLICT", "missing Classic tuple is only partially present", tuple.feed);
+  const [feedAccount, sourceAccount, tickerAccount] = occupied.value as readonly [MimirBetaAccount, MimirBetaAccount, MimirBetaAccount];
+  try {
+    const feed = decodeMimirClassicConfig(feedAccount.data);
+    const source = decodeMimirBetaLiveSource(sourceAccount.data);
+    const claim = decodeMimirTickerClaim(tickerAccount.data);
+    const [, tickerBump] = await deriveMimirBetaTickerPda(dependencies.deployment.mimirProgramId, create.ticker);
+    return feedAccount.owner !== dependencies.deployment.mimirProgramId || feedAccount.executable ||
+      sourceAccount.owner !== dependencies.deployment.mimirProgramId || sourceAccount.executable ||
+      tickerAccount.owner !== dependencies.deployment.mimirProgramId || tickerAccount.executable ||
+      feed.version !== 1 || feed.feedId !== tuple.feedId || feed.baseMint !== create.baseMint ||
+      feed.quoteMint !== create.pool.quoteMint || feed.identityAsset !== create.identity.asset || feed.ticker !== create.ticker ||
+      !bytesEqual(source.feedId, addressBytes(tuple.feedId)) || source.sourceIndex !== 0 ||
+      claim.config !== tuple.feed || claim.bump !== tickerBump ? "differs" : "match";
+  } catch {
+    return betaError("RECONCILIATION_CONFLICT", "occupied Classic tuple is malformed", tuple.feed);
+  }
+}
+
 async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependencies, args: PrepareCompositeFeedArgs,
-  fit: { legs?: MimirBetaVisibleDlmmLeg[] }): Promise<MimirBetaPreparedCreation> {
+  fit: { legs?: MimirBetaVisibleDlmmLeg[] }, projection?: CompositeRootProjection): Promise<MimirBetaPreparedCreation> {
+  const separate = projection !== undefined;
   args = { ...args, ticker: canonicalizeMimirBetaTicker(args.ticker) };
   validateCommonInput(args); validateCompositePolicy(args.policy);
   if (args.quoteMint === "So11111111111111111111111111111111111111112" && args.solConversionSourceConfig) {
@@ -2351,18 +2425,8 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
   const receiptCreatedAccounts = new Set(authenticatedReceipts
     .flatMap(({ step }) => step.expectedWrites.flatMap((write) =>
       write.proof.kind === "account" && write.proof.transition === "create" ? [write.address] : [])));
-  const inputAssemblies = await Promise.all(missingInputs.map(async ({ component, componentIndex, create }) => {
-    if (create.variant !== undefined && typeof create.variant !== "number") betaError("INVALID_ARGUMENT", "inline Classic variant must be numeric");
-    const explicit = args.componentRecipes?.[componentIndex] ?? null;
-    const recipe = explicit ?? (component.sourceConfig !== args.solConversionSourceConfig && create.temporalMode !== "current-point" && dualCapable(create.pool)
-      ? "dual-native-point" as const : null);
-    const assembly = await prepareMimirBetaSimpleFeedInternal(dependencies, { ...(recipe ? { recipes: [recipe] } : {}),
-      authority: args.authority, baseMint: create.baseMint, quoteMint: create.pool.quoteMint, ticker: create.ticker,
-      pools: [create.pool], identity: create.identity, variant: create.variant ?? 0, feedId: component.feedId,
-      ...(create.temporalMode !== undefined ? { temporalMode: create.temporalMode } : {}),
-      creatorCollateralTokenAccount: args.creatorCollateralTokenAccount, policy: create.policy,
-      preserveDraftPoolEvidence: args.preserveDraftPoolEvidence, allowCollateralFunding: args.allowCollateralFunding,
-    }, { preserveInputPools: (args.receipts ?? []).length > 0 });
+  const inputAssemblies = await Promise.all(missingInputs.map(async ({ component, componentIndex }) => {
+    const assembly = await compositeChildAssembly(dependencies, args, componentIndex, (args.receipts ?? []).length > 0);
     if (assembly.feedId !== component.feedId || assembly.sourceConfig !== component.sourceConfig) {
       betaError("INVALID_ARGUMENT", "missing Classic feedId/sourceConfig must match canonical derivation", component.sourceConfig);
     }
@@ -2372,33 +2436,12 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
   for (const { componentIndex, assembly } of inputAssemblies) {
     const create = args.components[componentIndex]!.createClassic!;
     if (![assembly.feed, assembly.sourceConfig, assembly.tickerPda].every((address) => receiptCreatedAccounts.has(address))) {
-      const occupied = await new FinalizedRpcReader(dependencies.rpc).accounts(
-        [assembly.feed, assembly.sourceConfig, assembly.tickerPda], assembly.contextSlot);
-      const present = occupied.value.map((account) => account !== null);
-      if (present.some(Boolean)) {
-        if (!present.every(Boolean)) betaError("RECONCILIATION_CONFLICT", "missing Classic tuple is only partially present", assembly.feed);
-        const [feedAccount, sourceAccount, tickerAccount] = occupied.value as readonly [MimirBetaAccount, MimirBetaAccount, MimirBetaAccount];
-        try {
-          const feed = decodeMimirClassicConfig(feedAccount.data);
-          const source = decodeMimirBetaLiveSource(sourceAccount.data);
-          const claim = decodeMimirTickerClaim(tickerAccount.data);
-          const [, tickerBump] = await deriveMimirBetaTickerPda(dependencies.deployment.mimirProgramId, create.ticker);
-          if (feedAccount.owner !== dependencies.deployment.mimirProgramId || feedAccount.executable ||
-            sourceAccount.owner !== dependencies.deployment.mimirProgramId || sourceAccount.executable ||
-            tickerAccount.owner !== dependencies.deployment.mimirProgramId || tickerAccount.executable ||
-            feed.version !== 1 || feed.feedId !== assembly.feedId || feed.baseMint !== create.baseMint ||
-            feed.quoteMint !== create.pool.quoteMint || feed.identityAsset !== create.identity.asset || feed.ticker !== create.ticker ||
-            !bytesEqual(source.feedId, addressBytes(assembly.feedId)) || source.sourceIndex !== 0 ||
-            claim.config !== assembly.feed || claim.bump !== tickerBump) {
-            if (assembly.resolvedVariant !== 0) betaError("VARIANT_TAKEN", "inline Classic variant is activated by another identity", assembly.feedId);
-            betaError("RECONCILIATION_CONFLICT", "occupied Classic tuple differs from the requested canonical activation", assembly.feed);
-          }
-        } catch (error) {
-          if (error instanceof MimirBetaError && (error.code === "RECONCILIATION_CONFLICT" || error.code === "VARIANT_TAKEN")) throw error;
-          betaError("RECONCILIATION_CONFLICT", "occupied Classic tuple is malformed", assembly.feed);
-        }
-        continue;
+      const occupancy = await classicTupleOccupancy(dependencies, { ...assembly, create });
+      if (occupancy === "differs") {
+        if (assembly.resolvedVariant !== 0) betaError("VARIANT_TAKEN", "inline Classic variant is activated by another identity", assembly.feedId);
+        betaError("RECONCILIATION_CONFLICT", "occupied Classic tuple differs from the requested canonical activation", assembly.feed);
       }
+      if (occupancy === "match") continue;
     }
     assemblies.push({ componentIndex, assembly });
   }
@@ -2694,7 +2737,7 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
     accounts: [instructionAccount(args.authority, true, true), instructionAccount(args.authority, true), instructionAccount(context.registry.address),
       instructionAccount(encoded.configAddress, false, true), instructionAccount(context.admin.address), instructionAccount(feeVault, false, true),
       instructionAccount(dependencies.deployment.systemProgramId),
-      ...componentSources.map((address) => instructionAccount(address, false, missingSources.has(address))),
+      ...componentSources.map((address) => instructionAccount(address, false, !separate && missingSources.has(address))),
       instructionAccount(collateralLock, false, true), instructionAccount(rootOneCharFunding ?? args.creatorCollateralTokenAccount, false, true),
       instructionAccount(compositeCollateralMint, false, true), instructionAccount(dependencies.deployment.tokenProgramId),
       instructionAccount(tickerPda, false, true), instructionAccount(agent, false, true), instructionAccount(root),
@@ -2727,7 +2770,7 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
   const publication = !temporalWarmupRequired ? [firstPublication] : sampleOnly ? [sampleOnly] : [];
   const publishes = !temporalWarmupRequired;
   const finalActivationInstructions = [...await identityInstructions(dependencies, args.identity, args.authority), displayNameInstruction, activation];
-  const activationInstructions = [...assemblies.flatMap(({ assembly }) => assembly.instructions), ...finalActivationInstructions];
+  const activationInstructions = [...(separate ? [] : assemblies.flatMap(({ assembly }) => assembly.instructions)), ...finalActivationInstructions];
   const executionInstructions = [...initializer, ...publication];
   const freshInstructions = [...activationInstructions, ...executionInstructions];
   const tickers = [...assemblies.map(({ assembly }) => assembly.ticker), args.ticker];
@@ -2856,7 +2899,7 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
     ...executionSpecs.slice(1)]
     : [accountTransition(execution, "write", program, layout.exactLength, "record the first composite execution samples", "composite-execution-v1")];
   let helperPrefix = 0;
-  const classicSpecs = assemblies.flatMap(({ assembly }) => {
+  const classicSpecs = separate ? [] : assemblies.flatMap(({ assembly }) => {
     const prefix = helperPrefix; helperPrefix += assembly.instructions.length;
     return assembly.specs.map((spec): ExpectedTransitionSpec =>
       spec.kind === "spl-token-burn-checked" ? { ...spec, outerInstructionIndex: spec.outerInstructionIndex + prefix } : spec);
@@ -2873,10 +2916,29 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
     tickerTransition(context, tickerPda, dependencies),
     ...rootFundingSpecs(helperPrefix + finalActivationInstructions.indexOf(activation)),
   ];
-  const transientAddresses = assemblies.flatMap(({ assembly }) => assembly.transientAddresses);
-  const rentSpecs = assemblies.flatMap(({ assembly }) => assembly.transientAddresses.length ? assembly.proposalSpecs : []);
-  const identities = [args.identity, ...assemblies.map(({ assembly }) => assembly.identity)];
+  const transientAddresses = separate ? [] : assemblies.flatMap(({ assembly }) => assembly.transientAddresses);
+  const rentSpecs = separate ? [] : assemblies.flatMap(({ assembly }) => assembly.transientAddresses.length ? assembly.proposalSpecs : []);
+  const identities = [args.identity, ...(separate ? [] : assemblies.map(({ assembly }) => assembly.identity))];
   const activationContextSlot = [context.slot, payoutRead?.slot ?? 0n].reduce((latest, slot) => slot > latest ? slot : latest, 0n);
+  const protocolFeeLamports = componentActivationAccounts.reduce((total, entry) => total + (entry.owner === args.authority ? 0n : COMPOSITE_ACTIVATION_OWNER_FEE_LAMPORTS), 0n) +
+    (context.admin.feeTreasury === args.authority ? 0n :
+      COMPOSITE_ACTIVATION_TREASURY_FEE_LAMPORTS * BigInt(componentActivationAccounts.length) + COMPOSITE_ACTIVATION_CREATION_FEE_LAMPORTS) +
+    (publishes ? context.admin.compositeRefreshFeeLamports : 0n);
+  if (projection) {
+    const rootSteps: { stepId: MimirBetaStepId; funding: FundingStepSelection }[] = stagedExecution
+      ? [{ stepId: "composite:activate", funding: { instructions: activationInstructions, specs, identities } },
+        { stepId: "composite:init", funding: { instructions: initializer, specs: initSpecs } },
+        ...(publication.length ? [{ stepId: "composite:publish" as const, funding: { instructions: publication, specs: publishSpecs } }] : [])]
+      : staged ? [{ stepId: "composite:activate", funding: { instructions: activationInstructions, specs, identities } },
+        { stepId: "composite:execution", funding: { instructions: executionInstructions, specs: executionSpecs } }]
+      : [{ stepId: "composite:activate", funding: { instructions: freshInstructions, specs, identities } }];
+    projection.result = { feedId: encoded.feedId, feed: encoded.configAddress, fusedComposite, protocolFeeLamports, contextSlot: activationContextSlot,
+      root: await Promise.all(rootSteps.map(async (entry) => ({ ...entry, packet: packetOf(await probe(entry.funding.instructions)) }))),
+      children: await Promise.all(assemblies.map(async ({ componentIndex, assembly }) => ({ componentIndex, assembly,
+        packet: packetOf(await probe(assembly.instructions)),
+        funding: { instructions: assembly.instructions, specs: assembly.specs, rentSpecs: assembly.proposalSpecs, identities: [assembly.identity] } }))) };
+    return { ...preparedBase({ draft, selectedPools, plan, reconciliation, next: null }), ...attached };
+  }
   const fullPurchase = args.fullCollateralPurchase === true && collateralRequired > 0n;
   if (args.allowCollateralFunding && (fullPurchase || (context.collateralAccount?.amount ?? 0n) < collateralRequired)) {
     const fundingCosts = args.estimateFundingCosts && collateralRequired > 0n
@@ -2886,10 +2948,7 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
           : staged ? [{ instructions: activationInstructions, specs, rentSpecs, identities }, { instructions: executionInstructions, specs: executionSpecs }]
           : [{ instructions: freshInstructions, specs, rentSpecs, identities }], identities,
         ...(context.collateralAccount === null ? { externallyCreatedCollateralAccount: args.creatorCollateralTokenAccount } : {}),
-        protocolFeeLamports: componentActivationAccounts.reduce((total, entry) => total + (entry.owner === args.authority ? 0n : COMPOSITE_ACTIVATION_OWNER_FEE_LAMPORTS), 0n) +
-          (context.admin.feeTreasury === args.authority ? 0n :
-            COMPOSITE_ACTIVATION_TREASURY_FEE_LAMPORTS * BigInt(componentActivationAccounts.length) + COMPOSITE_ACTIVATION_CREATION_FEE_LAMPORTS) +
-          (publishes ? context.admin.compositeRefreshFeeLamports : 0n) })
+        protocolFeeLamports })
       : undefined;
     throwCollateralFundingRequired({ context, authority: args.authority, tokenAccount: args.creatorCollateralTokenAccount,
       draftHash: draft.draftHash, requiredAmountRaw: collateralRequired, ...(fundingCosts ? { fundingCosts } : {}),
@@ -2910,4 +2969,394 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
   assertRetryReviewBinding({ action: reconciliation.action, receipts: args.receipts ?? [], next });
   const reviewedPlan = { ...plan, steps: plan.steps.map((candidate) => candidate.stepId === next.step.stepId ? next.step : candidate) };
   return { ...preparedBase({ draft, selectedPools, plan: reviewedPlan, reconciliation, next }), ...attached };
+}
+
+export type MimirBetaCompositeJourneyOperationId = `child:${0 | 1 | 2 | 3 | 4}` | "root";
+
+export interface MimirBetaCompositeJourneyOperationV1 {
+  readonly operationId: MimirBetaCompositeJourneyOperationId;
+  readonly definitionHash: string;
+  readonly identity: MimirBetaIdentityDraft;
+  readonly canonicalDraftJson: string | null;
+  readonly receipts: readonly MimirBetaStageReceipt[];
+}
+
+export interface MimirBetaCompositeJourneyStateV1 {
+  readonly schema: "mimir-beta-composite-journey-state";
+  readonly version: 1;
+  readonly intentHash: string;
+  readonly inputRevision: number;
+  readonly operations: readonly MimirBetaCompositeJourneyOperationV1[];
+}
+
+export interface PrepareCompositeFeedJourneyArgs {
+  readonly input: Omit<PrepareCompositeFeedArgs, "receipts" | "observations">;
+  readonly state?: MimirBetaCompositeJourneyStateV1;
+  readonly preparationCommitment?: "processed" | "confirmed" | "finalized";
+  readonly reviewMode?: "next" | "child-batch";
+}
+
+export interface MimirBetaCompositeJourneyNextV1 {
+  readonly operationId: MimirBetaCompositeJourneyOperationId;
+  readonly canonicalDraftJson: string;
+  readonly draftHash: string;
+  readonly plan: MimirBetaUnsignedPlan;
+  readonly selectedPools: readonly MimirBetaEligiblePool[] | null;
+  readonly preparedStep: MimirBetaPreparedStep;
+  readonly provisional: boolean;
+  readonly prerequisites: readonly Readonly<{ signature: string; slot: bigint; commitment: "processed" | "confirmed" | "finalized" }>[];
+  readonly fusedComposite?: MimirBetaFusedCompositeCreation;
+  readonly consumerAdmission?: MimirConsumerAdmissionV1;
+}
+
+export interface MimirBetaCompositeJourneyPacketV1 {
+  readonly operationId: MimirBetaCompositeJourneyOperationId;
+  readonly stepId: MimirBetaStepId;
+  readonly bytes: number;
+  readonly accounts: number;
+  readonly instructions: number;
+  readonly signatures: number;
+}
+
+export interface MimirBetaCompositeJourneyRootV1 {
+  readonly feedId: Address;
+  readonly feed: Address;
+  readonly identityAsset: Address;
+  readonly ticker: string;
+  readonly stepIds: readonly MimirBetaStepId[];
+  readonly fusedComposite: MimirBetaFusedCompositeCreation;
+}
+
+export interface MimirBetaCompositeJourneyPreviewV1 {
+  readonly intentHash: string;
+  readonly state: MimirBetaCompositeJourneyStateV1;
+  readonly root: MimirBetaCompositeJourneyRootV1;
+  readonly packets: readonly MimirBetaCompositeJourneyPacketV1[];
+}
+
+export interface MimirBetaPreparedCompositeJourney extends Omit<MimirBetaCompositeJourneyPreviewV1, "root"> {
+  /** `null` only while `blocked` before any root definition could be projected. */
+  readonly root: MimirBetaCompositeJourneyRootV1 | null;
+  readonly schema: "mimir-beta-prepared-composite-journey";
+  readonly version: 1;
+  readonly canonicalIntentJson: string;
+  readonly action: "review-next-step" | "await-prerequisites" | "await-finality" | "retry-once" | "complete" | "blocked";
+  readonly reusedComponentIndexes: readonly number[];
+  readonly remainingCollateralRaw: bigint;
+  readonly remainingOneCharActivations: number;
+  /** Authoritative remaining SOL estimate over every remaining packet; `null` unless `input.estimateFundingCosts`. */
+  readonly fundingCosts: MimirBetaFundingCosts | null;
+  readonly peakTemporaryLamports: bigint | null;
+  readonly retainedAccountRentLamports: bigint | null;
+  readonly next: MimirBetaCompositeJourneyNextV1 | null;
+  readonly childBatch: readonly MimirBetaCompositeJourneyNextV1[] | null;
+}
+
+type JourneyPrerequisite = MimirBetaCompositeJourneyNextV1["prerequisites"][number];
+
+const JOURNEY_OPERATION_ID = /^(?:child:[0-4]|root)$/;
+
+/** Raw error-aware processed status of one landed receipt; `null` when absent, failed or malformed. */
+async function journeyLandedStatus(rpc: MimirBetaReconciliationRpc, signature: string): Promise<JourneyPrerequisite | null> {
+  if (!rpc.getSignatureStatuses) betaError("CREATION_CONTEXT_REQUIRED", "processed preparation needs getSignatureStatuses");
+  const response = await rpc.getSignatureStatuses([signature], { searchTransactionHistory: true }).send();
+  const decoded = decodeMimirBetaSignatureStatusResponse(response);
+  const raw = ((response as { value: unknown[] }).value[0] ?? null) as { err?: unknown } | null;
+  if (!decoded.status || !raw || raw.err !== null) return null;
+  return { signature, slot: decoded.status.slot, commitment: decoded.status.confirmationStatus };
+}
+
+/** Processed planning scope: reads and exact simulation at `processed`, never below the landed prerequisites' floor. */
+function processedPlanning(dependencies: CreationDependencies, floor: bigint): CreationDependencies {
+  const rpc = new Proxy(dependencies.rpc, {
+    get(target, key) {
+      if (key === "getAccountInfo" || key === "getMultipleAccounts" || key === "simulateTransaction") {
+        return (input: never, config: { minContextSlot?: bigint }) => {
+          const pinned = { ...config, commitment: "processed", minContextSlot: config.minContextSlot !== undefined && config.minContextSlot > floor ? config.minContextSlot : floor };
+          const request = (target[key] as (input: never, config: never) => { send(): Promise<unknown> })(input, pinned as never);
+          return { send: async () => {
+            const response = await request.send();
+            const rawSlot = (response as { context?: { slot?: unknown } } | null)?.context?.slot;
+            const slot = typeof rawSlot === "bigint" ? rawSlot : typeof rawSlot === "number" && Number.isSafeInteger(rawSlot) ? BigInt(rawSlot) : -1n;
+            if (slot < pinned.minContextSlot) betaError("RPC_CONTEXT_MISMATCH", "processed preparation context is below its prerequisite floor");
+            return response;
+          } };
+        };
+      }
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const discovery = { ...dependencies.discovery,
+    listPoolSources: () => dependencies.discovery.listPoolSources(),
+    searchSpotPools: (request: Parameters<MimirBetaPoolDiscovery["searchSpotPools"]>[0]) => dependencies.discovery.searchSpotPools(request),
+    revalidateSelectedPools: async (request: Parameters<MimirBetaPoolDiscovery["revalidateSelectedPools"]>[0]) => {
+      const result = await dependencies.discovery.revalidateSelectedPools({ ...request, minContextSlot: request.minContextSlot > floor ? request.minContextSlot : floor });
+      if (result.slot < floor) betaError("RPC_CONTEXT_MISMATCH", "processed pool revalidation is below its prerequisite floor");
+      return result;
+    } };
+  return { ...dependencies, rpc, discovery };
+}
+
+/** One child's own atomic Classic activation core (identity + proposal + source + tag 80) as its own reviewed draft. */
+async function prepareCompositeChildActivation(dependencies: CreationDependencies, args: PrepareCompositeFeedArgs, componentIndex: number,
+  parentIntentHash: string): Promise<MimirBetaPreparedCreation> {
+  const receipts = args.receipts ?? [];
+  const component = args.components[componentIndex]!; const create = component.createClassic!;
+  const assembly = await compositeChildAssembly(dependencies, args, componentIndex, receipts.length > 0);
+  if (assembly.feedId !== component.feedId || assembly.sourceConfig !== component.sourceConfig) {
+    betaError("INVALID_ARGUMENT", "missing Classic feedId/sourceConfig must match canonical derivation", component.sourceConfig);
+  }
+  assembly.assertNativeReady(false);
+  const draftSteps = stepsFromIds(args.authority, [{ id: "classic:activate", stage: "mimir-create", signers: [create.identity.asset], writes: [] }]);
+  const draft = await createDraftHash({ schema: "mimir-beta-draft", version: 1, kind: "composite-child", parentIntentHash, componentIndex,
+    deployment: dependencies.deployment, authority: args.authority, identity: create.identity, collateralTokenAccount: args.creatorCollateralTokenAccount,
+    normalizedDefinitionAndArtifacts: JSON.parse(assembly.canonicalDraftJson), artifactCommitment: assembly.draftHash, steps: draftSteps });
+  const target: ReviewTarget = { kind: "classic", feedId: assembly.feedId, feed: assembly.feed, identityAsset: create.identity.asset,
+    ticker: assembly.ticker, displayName: null, displayNameInstruction: null };
+  const steps = await hydrateReviewedSteps({ draftHash: draft.draftHash, steps: draftSteps, receipts, targets: new Map([["classic:activate", target]]) });
+  const plan: MimirBetaUnsignedPlan = { schema: "mimir-beta-unsigned-plan", version: 1, kind: "classic", draftHash: draft.draftHash,
+    cluster: dependencies.deployment.cluster, programId: dependencies.deployment.mimirProgramId, authority: args.authority,
+    feedId: assembly.feedId, feed: assembly.feed, identityAsset: create.identity.asset, ticker: assembly.ticker, displayName: null, steps,
+    ...(assembly.resolvedVariant !== 0 ? { variant: assembly.resolvedVariant } : {}) };
+  const reconciliation = reconcileCreation(dependencies, { draftHash: draft.draftHash, steps, receipts,
+    observations: args.observations ?? [], observedSlot: assembly.contextSlot });
+  const step = steps.find((candidate) => candidate.stepId === reconciliation.nextStepId) ?? null;
+  if (!step || reconciliation.action !== "review-next-step" && reconciliation.action !== "retry-once") {
+    return preparedBase({ draft, selectedPools: assembly.selectedPools, plan, reconciliation, next: null });
+  }
+  const next = await prepareReview({ dependencies, contextSlot: assembly.contextSlot, strictSimulation: assembly.currentPoint, draftHash: draft.draftHash,
+    plan, step, instructions: assembly.instructions, specs: assembly.specs, transientAddresses: assembly.transientAddresses, target,
+    observedRows: assembly.observedRows });
+  assertRetryReviewBinding({ action: reconciliation.action, receipts, next });
+  return preparedBase({ draft, selectedPools: assembly.selectedPools, plan: { ...plan, steps: plan.steps.map((candidate) =>
+    candidate.stepId === next.step.stepId ? next.step : candidate) }, reconciliation, next });
+}
+
+/**
+ * Multi-transaction Composite creation: every missing one-pool Classic is its own atomic, reviewed activation, then the Composite is
+ * prepared from live existing references only. One operation is materialized at a time (or the currently preparable child group);
+ * `state` is evidence, re-authenticated against the input and live accounts. Never one atomic journey and never one wallet prompt.
+ */
+export async function prepareMimirBetaCompositeFeedJourney(dependencies: CreationDependencies, args: PrepareCompositeFeedJourneyArgs,
+  rpc: MimirBetaReconciliationRpc): Promise<MimirBetaPreparedCompositeJourney> {
+  requiredObject(args, "composite journey arguments"); requiredObject(args.input, "composite journey input");
+  const raw = args.input as PrepareCompositeFeedArgs;
+  if (raw.receipts !== undefined || raw.observations !== undefined) betaError("INVALID_ARGUMENT", "journey receipts belong to state.operations");
+  const commitment = args.preparationCommitment ?? "confirmed";
+  if (!["processed", "confirmed", "finalized"].includes(commitment)) betaError("INVALID_ARGUMENT", "preparationCommitment is invalid");
+  const reviewMode = args.reviewMode ?? "next";
+  if (reviewMode !== "next" && reviewMode !== "child-batch") betaError("INVALID_ARGUMENT", "reviewMode is invalid");
+  validateCommonInput(raw); validateCompositePolicy(raw.policy);
+  if (!Array.isArray(raw.components) || raw.components.length < 1 || raw.components.length > 5) betaError("POOL_COUNT_OUT_OF_RANGE", "composite components must total 1..5");
+  const input: PrepareCompositeFeedArgs = { ...raw, ticker: canonicalizeMimirBetaTicker(raw.ticker), components: raw.components.map((component) => {
+    if (!component || !component.feedId || !component.sourceConfig || typeof component.quantityX64 !== "bigint") betaError("CREATION_CONTEXT_REQUIRED", "composite component context missing");
+    if (component.createClassic) validateClassicPolicy(component.createClassic.policy);
+    return component.createClassic ? { ...component, createClassic: { ...component.createClassic, ticker: canonicalizeMimirBetaTicker(component.createClassic.ticker) } } : component;
+  }) };
+  const childDefinition = (index: number) => {
+    const { feedId, sourceConfig, quantityX64, createClassic: create } = input.components[index]!;
+    return { feedId, sourceConfig, quantityX64, baseMint: create!.baseMint, ticker: create!.ticker,
+      pool: { pool: create!.pool.pool, programId: create!.pool.programId, family: create!.pool.family, quoteMint: create!.pool.quoteMint },
+      policy: create!.policy, variant: create!.variant ?? 0, temporalMode: create!.temporalMode ?? null, recipe: input.componentRecipes?.[index] ?? null };
+  };
+  const childIndexes = input.components.flatMap((component, index) => component.createClassic ? [index] : [])
+    .sort((left, right) => Number(input.components[right]!.sourceConfig === input.solConversionSourceConfig) -
+      Number(input.components[left]!.sourceConfig === input.solConversionSourceConfig) || left - right);
+  const intent = await createDraftHash({ schema: "mimir-beta-composite-journey-intent", version: 1, deployment: dependencies.deployment,
+    authority: input.authority, ticker: input.ticker, displayName: validateMimirBetaDisplayName(input.displayName), quoteMint: input.quoteMint,
+    solConversionSourceConfig: input.solConversionSourceConfig ?? null, policy: input.policy, collateralTokenAccount: input.creatorCollateralTokenAccount,
+    componentRecipes: input.componentRecipes ?? null, converterRecipes: input.converterRecipes ?? null, stagedExecution: input.stagedExecution === true,
+    components: input.components.map((component, index) => component.createClassic ? { create: childDefinition(index) }
+      : { feedId: component.feedId, sourceConfig: component.sourceConfig, quantityX64: component.quantityX64 }) });
+  const definitionHash = async (id: MimirBetaCompositeJourneyOperationId) => id === "root" ? intent.draftHash
+    : (await createDraftHash({ schema: "mimir-beta-composite-journey-child", version: 1, ...childDefinition(Number(id.slice(6))) })).draftHash;
+  const childId = (index: number): MimirBetaCompositeJourneyOperationId => `child:${index}` as MimirBetaCompositeJourneyOperationId;
+  const ids: readonly MimirBetaCompositeJourneyOperationId[] = [...childIndexes.map(childId), "root"];
+  const saved = new Map<MimirBetaCompositeJourneyOperationId, MimirBetaCompositeJourneyOperationV1>();
+  const state = args.state;
+  if (state !== undefined) {
+    requiredObject(state, "composite journey state");
+    if (state.schema !== "mimir-beta-composite-journey-state" || state.version !== 1 || !Number.isSafeInteger(state.inputRevision) ||
+      state.inputRevision < 0 || !Array.isArray(state.operations) || state.operations.length > 6) betaError("INVALID_ARGUMENT", "composite journey state is malformed");
+    if (state.intentHash !== intent.draftHash) betaError("RECONCILIATION_CONFLICT", "composite journey intent changed; a new intent needs a new review");
+    for (const operation of state.operations as readonly MimirBetaCompositeJourneyOperationV1[]) {
+      requiredObject(operation, "composite journey operation");
+      if (typeof operation.operationId !== "string" || !JOURNEY_OPERATION_ID.test(operation.operationId) || !(ids as readonly string[]).includes(operation.operationId) ||
+        saved.has(operation.operationId) || !Array.isArray(operation.receipts) || !operation.identity || operation.receipts.length > (operation.operationId === "root" ? 6 : 2)) {
+        betaError("INVALID_ARGUMENT", "composite journey operation is malformed or out of bounds");
+      }
+      saved.set(operation.operationId, operation);
+      const identity = operation.operationId === "root" ? input.identity : input.components[Number(operation.operationId.slice(6))]!.createClassic!.identity;
+      if (operation.receipts.length && (operation.definitionHash !== await definitionHash(operation.operationId) ||
+        operation.identity.asset !== identity.asset || operation.identity.agentUri !== identity.agentUri || typeof operation.canonicalDraftJson !== "string" ||
+        operation.receipts.some((receipt) => receipt.draftHash !== operation.receipts[0]!.draftHash))) {
+        betaError("RECONCILIATION_CONFLICT", "a journey operation with receipts keeps its original identity and definition");
+      }
+    }
+    const signatures = [...saved.values()].flatMap(({ receipts }) => receipts.map(({ signature }) => signature));
+    if (new Set(signatures).size !== signatures.length) betaError("RECONCILIATION_CONFLICT", "a receipt signature appears in two journey operations");
+  }
+  const receiptsOf = (id: MimirBetaCompositeJourneyOperationId) => saved.get(id)?.receipts ?? [];
+  const inner: PrepareCompositeFeedArgs = { ...input, ...(input.allowCollateralFunding ? { allowCollateralFunding: true } : {}) };
+  delete (inner as { fullCollateralPurchase?: boolean }).fullCollateralPurchase; delete (inner as { estimateFundingCosts?: boolean }).estimateFundingCosts;
+  let provisional = false; let floor = 0n;
+  type Prepare = (deps: CreationDependencies, a: PrepareCompositeFeedArgs) => Promise<MimirBetaPreparedCreation>;
+  const prepareWithReceipts = async (receipts: readonly MimirBetaStageReceipt[], prepare: Prepare) => commitment === "finalized"
+    ? prepare(dependencies, { ...inner, receipts, observations: receipts.length ? await observeMimirBetaReceiptChain({ rpc, receipts }) : [] })
+    : provisional && !receipts.length ? prepare(processedPlanning(dependencies, floor), { ...inner, receipts: [] })
+    : prepareConfirmedCreation(dependencies, { ...inner, receipts }, rpc, prepare);
+  const inScope = async <T>(work: (deps: CreationDependencies) => Promise<T>): Promise<T> => {
+    let out: T | undefined;
+    await prepareWithReceipts([], async (deps) => { out = await work(deps); return { next: null } as unknown as MimirBetaPreparedCreation; });
+    return out as T;
+  };
+  const drafts = new Map<MimirBetaCompositeJourneyOperationId, string>();
+  const created: number[] = []; const reused: number[] = []; const missing: number[] = [];
+  const pending: { index: number; signature: string }[] = []; const retries = new Map<number, MimirBetaPreparedCreation>();
+  let blocked = false; let allFinal = true;
+  const program = dependencies.deployment.mimirProgramId;
+  for (const index of childIndexes) {
+    const id = childId(index); const receipts = receiptsOf(id);
+    const create = input.components[index]!.createClassic!;
+    if (receipts.length) {
+      const prepared = await prepareWithReceipts(receipts, (deps, a) => prepareCompositeChildActivation(deps, a, index, intent.draftHash));
+      if (prepared.draftHash !== receipts[0]!.draftHash) betaError("RECONCILIATION_CONFLICT", "child receipts are bound to another child draft", create.identity.asset);
+      drafts.set(id, prepared.canonicalDraftJson);
+      const stateOf = prepared.reconciliation.steps[0]!.state;
+      if (stateOf === "finalized" || stateOf === "confirmed") { created.push(index); if (stateOf !== "finalized") allFinal = false; }
+      else if (prepared.next) retries.set(index, prepared);
+      else if (stateOf === "pending") { pending.push({ index, signature: receipts.at(-1)!.signature }); allFinal = false; }
+      else blocked = true;
+      continue;
+    }
+    const feedPdas = await deriveMimirBetaFeedPdas({ programId: program, feedId: input.components[index]!.feedId });
+    const [tickerPda] = await deriveMimirBetaTickerPda(program, create.ticker);
+    const occupancy = await classicTupleOccupancy(dependencies, { feed: feedPdas.feed[0], sourceConfig: input.components[index]!.sourceConfig,
+      tickerPda, feedId: input.components[index]!.feedId, contextSlot: 0n, create });
+    if (occupancy === "absent") { missing.push(index); continue; }
+    if (occupancy === "differs") {
+      const [sourceAccount] = (await new FinalizedRpcReader(dependencies.rpc, "confirmed").accounts([input.components[index]!.sourceConfig], 0n)).value;
+      const { loaded } = await resolveExistingSource(dependencies, input.components[index]!.sourceConfig, sourceAccount!, 0n);
+      if (loaded.pools.length !== 1 || loaded.pools[0]!.pool !== create.pool.pool) {
+        betaError("RECONCILIATION_CONFLICT", "this Classic already exists with another source definition; select the existing feed explicitly", feedPdas.feed[0]);
+      }
+    }
+    reused.push(index);
+  }
+  const prerequisites: JourneyPrerequisite[] = [];
+  if (pending.length && commitment === "processed" && !blocked) {
+    for (const { signature } of pending) {
+      const landed = await journeyLandedStatus(rpc, signature);
+      if (!landed) { prerequisites.length = 0; break; }
+      prerequisites.push(landed);
+    }
+  }
+  provisional = pending.length > 0 && prerequisites.length === pending.length;
+  floor = prerequisites.reduce((slot, { slot: landed }) => landed > slot ? landed : slot, 0n);
+  const stripped = (keep: readonly number[]): PrepareCompositeFeedArgs => ({ ...inner, components: inner.components.map((component, index) =>
+    component.createClassic && !keep.includes(index) ? { feedId: component.feedId, sourceConfig: component.sourceConfig, quantityX64: component.quantityX64 } : component) });
+  const remainingChildren = [...retries.keys(), ...missing];
+  const rootReceipts = receiptsOf("root");
+  const projection: CompositeRootProjection = {};
+  const unfinished = [...remainingChildren, ...pending.map(({ index }) => index)];
+  if (!rootReceipts.length && !blocked) await inScope((deps) => prepareCompositeFeedFit(deps, stripped(unfinished), projection));
+  const preview = projection.result;
+  const packets: MimirBetaCompositeJourneyPacketV1[] = preview ? [
+    ...remainingChildren.flatMap((index) => preview.children.filter((entry) => entry.componentIndex === index)
+      .map(({ packet }) => ({ operationId: childId(index), stepId: "classic:activate" as const, ...packet }))),
+    ...preview.root.map(({ stepId, packet }) => ({ operationId: "root" as const, stepId, ...packet }))] : [];
+  const tickers = [...remainingChildren.map((index) => input.components[index]!.createClassic!.ticker),
+    ...(rootReceipts.some(({ stepId }) => stepId === "composite:activate") ? [] : [input.ticker])];
+  const { context, fundingCosts, rentBreakdown } = await inScope(async (scoped) => {
+    const context = await loadGlobalContext({ dependencies: scoped, minContextSlot: preview?.contextSlot ?? floor, authority: input.authority,
+    quoteMint: input.quoteMint, collateralAccount: input.creatorCollateralTokenAccount, allowCollateralFunding: input.allowCollateralFunding,
+    oneCharTickers: tickers.some(isOneCharTicker), collateralOptional: tickers.every(isOneCharTicker), extraAddresses: [] });
+  const fundingSteps = preview ? [...remainingChildren.flatMap((index) => preview.children.filter((entry) => entry.componentIndex === index).map(({ funding }) => funding)),
+    ...preview.root.map(({ funding }) => funding)] : [];
+  const rentBreakdown = { retainedLamports: 0n, peakTemporaryLamports: 0n };
+  const fundingCosts = input.estimateFundingCosts && preview ? await estimateFundingCosts({ dependencies: scoped, authority: input.authority,
+    minContextSlot: preview.contextSlot, steps: fundingSteps, identities: fundingSteps.flatMap(({ identities }) => identities ?? []),
+    identityGroups: fundingSteps.map(({ identities }) => identities ?? []), rentBreakdown, protocolFeeLamports: preview.protocolFeeLamports,
+    ...(context.collateralAccount === null ? { externallyCreatedCollateralAccount: input.creatorCollateralTokenAccount } : {}) }) : null;
+    return { context, fundingCosts, rentBreakdown };
+  });
+  let remainingCollateralRaw = 0n; let remainingOneCharActivations = 0;
+  for (const ticker of tickers) {
+    if (isOneCharTicker(ticker)) { remainingOneCharActivations += 1; continue; }
+    const tariff = computeMimirBetaTickerTariff(context.admin.collateralAmountRaw, ticker);
+    if (remainingCollateralRaw > U64_MAX - tariff) betaError("INVALID_ARGUMENT", "remaining activation tariffs overflow u64");
+    remainingCollateralRaw += tariff;
+  }
+  if (remainingOneCharActivations > 0) requireOneCharAllowance(context, remainingOneCharActivations);
+  const operations = async (): Promise<MimirBetaCompositeJourneyOperationV1[]> => Promise.all(ids.map(async (id) => ({ operationId: id,
+    definitionHash: await definitionHash(id),
+    identity: id === "root" ? input.identity : input.components[Number(id.slice(6))]!.createClassic!.identity,
+    canonicalDraftJson: drafts.get(id) ?? saved.get(id)?.canonicalDraftJson ?? null, receipts: receiptsOf(id) })));
+  const rebound = state !== undefined && state.operations.some((operation) => !operation.receipts.length &&
+    operation.identity.asset !== (operation.operationId === "root" ? input.identity : input.components[Number(operation.operationId.slice(6))]!.createClassic!.identity).asset);
+  const journeyState = async (): Promise<MimirBetaCompositeJourneyStateV1> => ({ schema: "mimir-beta-composite-journey-state", version: 1,
+    intentHash: intent.draftHash, inputRevision: (state?.inputRevision ?? 0) + (rebound ? 1 : 0), operations: await operations() });
+  const rootPreview = (prepared: MimirBetaPreparedCreation | null): MimirBetaCompositeJourneyRootV1 => prepared
+    ? { feedId: prepared.plan.feedId, feed: prepared.plan.feed, identityAsset: input.identity.asset, ticker: input.ticker,
+      stepIds: prepared.plan.steps.map(({ stepId }) => stepId), fusedComposite: (prepared as { fusedComposite?: MimirBetaFusedCompositeCreation }).fusedComposite! }
+    : { feedId: preview!.feedId, feed: preview!.feed, identityAsset: input.identity.asset, ticker: input.ticker,
+      stepIds: preview!.root.map(({ stepId }) => stepId), fusedComposite: preview!.fusedComposite };
+  const fullPurchase = input.fullCollateralPurchase === true && remainingCollateralRaw > 0n;
+  const balance = context.collateralAccount?.amount ?? 0n;
+  if (!blocked && (fullPurchase || balance < remainingCollateralRaw)) {
+    if (!input.allowCollateralFunding) betaError("SIMULATION_FAILED", "creator balance cannot cover activation burns for all remaining feeds", input.creatorCollateralTokenAccount);
+    const compositeJourney: MimirBetaCompositeJourneyPreviewV1 | undefined = preview
+      ? { intentHash: intent.draftHash, state: await journeyState(), root: rootPreview(null), packets } : undefined;
+    throwCollateralFundingRequired({ context, authority: input.authority, tokenAccount: input.creatorCollateralTokenAccount,
+      draftHash: intent.draftHash, requiredAmountRaw: remainingCollateralRaw, ...(fundingCosts ? { fundingCosts } : {}),
+      ...(fullPurchase ? { fullPurchase } : {}), ...(compositeJourney ? { compositeJourney } : {}) });
+  }
+  const wrap = (id: MimirBetaCompositeJourneyOperationId, prepared: MimirBetaPreparedCreation, isProvisional: boolean): MimirBetaCompositeJourneyNextV1 => {
+    const extra = prepared as { fusedComposite?: MimirBetaFusedCompositeCreation; consumerAdmission?: MimirConsumerAdmissionV1 };
+    return { operationId: id, canonicalDraftJson: prepared.canonicalDraftJson, draftHash: prepared.draftHash, plan: prepared.plan,
+      selectedPools: prepared.selectedPools, preparedStep: prepared.next!, provisional: isProvisional, prerequisites: isProvisional ? prerequisites : [],
+      ...(extra.fusedComposite ? { fusedComposite: extra.fusedComposite } : {}), ...(extra.consumerAdmission ? { consumerAdmission: extra.consumerAdmission } : {}) };
+  };
+  const recheck = async () => {
+    for (const prior of prerequisites) {
+      const current = await journeyLandedStatus(rpc, prior.signature);
+      if (!current || current.slot !== prior.slot) betaError("RECONCILIATION_CONFLICT", "processed prerequisite changed during preparation");
+    }
+  };
+  let action: MimirBetaPreparedCompositeJourney["action"] = blocked ? "blocked" : "await-prerequisites";
+  let next: MimirBetaCompositeJourneyNextV1 | null = null; let childBatch: MimirBetaCompositeJourneyNextV1[] | null = null;
+  let rootPrepared: MimirBetaPreparedCreation | null = null;
+  if (!blocked && (!pending.length || provisional)) {
+    const retry = childIndexes.find((index) => retries.has(index));
+    if (retry !== undefined) {
+      action = "retry-once"; next = wrap(childId(retry), retries.get(retry)!, false);
+    } else if (missing.length) {
+      const order = childIndexes.filter((index) => missing.includes(index));
+      const batch = reviewMode === "child-batch" && !provisional ? order : order.slice(0, 1);
+      const prepared = await settledInOrder(batch.map(async (index) => {
+        const child = await prepareWithReceipts([], (deps, a) => prepareCompositeChildActivation(deps, a, index, intent.draftHash));
+        drafts.set(childId(index), child.canonicalDraftJson);
+        return wrap(childId(index), child, provisional);
+      }));
+      action = "review-next-step"; next = prepared[0]!; childBatch = reviewMode === "child-batch" ? prepared : null;
+    } else {
+      rootPrepared = await prepareWithReceipts(rootReceipts, prepareMimirBetaCompositeFeed);
+      if (rootReceipts.length && rootPrepared.draftHash !== rootReceipts[0]!.draftHash) betaError("RECONCILIATION_CONFLICT", "root receipts are bound to another root draft");
+      drafts.set("root", rootPrepared.canonicalDraftJson);
+      const finalRoot = rootPrepared.reconciliation.steps.every(({ state: stepState }) => stepState === "finalized");
+      action = rootPrepared.reconciliation.action === "complete" ? finalRoot && allFinal && !provisional ? "complete" : "await-finality"
+        : rootPrepared.reconciliation.action;
+      if (rootPrepared.next) next = wrap("root", rootPrepared, provisional);
+    }
+    if (provisional && next) await recheck();
+  } else if (!blocked) action = "await-finality";
+  return { schema: "mimir-beta-prepared-composite-journey", version: 1, canonicalIntentJson: intent.canonicalDraftJson, intentHash: intent.draftHash,
+    state: await journeyState(), root: rootPrepared ? rootPreview(rootPrepared) : preview ? rootPreview(null) : null, packets: rootPrepared?.next
+      ? [{ operationId: "root", stepId: rootPrepared.next.step.stepId, bytes: rootPrepared.next.transaction.serializedTransaction.length,
+        accounts: rootPrepared.next.transaction.packet.accountCount, instructions: rootPrepared.next.transaction.packet.instructionCount,
+        signatures: rootPrepared.next.transaction.packet.signatureCount }] : packets,
+    action, reusedComponentIndexes: reused.sort((left, right) => left - right), remainingCollateralRaw, remainingOneCharActivations,
+    fundingCosts, peakTemporaryLamports: fundingCosts ? rentBreakdown.peakTemporaryLamports : null,
+    retainedAccountRentLamports: fundingCosts ? rentBreakdown.retainedLamports : null, next, childBatch };
 }

@@ -14,6 +14,8 @@ import {
   compileMimirBetaTransactionV1,
   isMimirBetaFeeOnlyWalletRewriteV1,
   isMimirBetaWalletRewriteV1,
+  admitMimirBetaWalletSignedBatchV1,
+  admitMimirBetaWalletSignedTransactionV1,
   mimirBetaReviewedMessageOfWalletV1,
   mimirBetaReviewCollateralTokenAccountV1,
   mimirBetaReviewedToWalletInstructionIndexesV1,
@@ -1032,6 +1034,32 @@ console.log("beta Transaction v1 tests passed");
   // Final caps include the guard: a 64-account review plus the guard key is 65 accounts.
   const wideGuard = rewrite(wide.serializedMessage, (m) => addGuard(m));
   assert.equal(isMimirBetaWalletRewriteV1(wide.serializedMessage, wideGuard), false);
+  // No-sign admission: wallet-only output admitted with every local slot still empty; never signs.
+  const admit = (walletSignedTransaction: Uint8Array, transaction = multi, collateralTokenAccount?: Address) =>
+    admitMimirBetaWalletSignedTransactionV1({ transaction, walletAddress: wallet, walletSignedTransaction, collateralTokenAccount });
+  for (const message of [multi.serializedMessage, multiRewrite((m) => insertCbAt(m, cuPrice, 0, 1)), guarded]) {
+    const wire = await walletOnly(message); const admitted = await admit(wire);
+    assert.deepEqual([admitted.serializedMessage, admitted.messageHash, admitted.requiredSigners], [message, hex(await sha256(message)), [wallet, asset]]);
+    assert.ok(wire.subarray(message.length + 64).every((byte) => byte === 0), "asset slot untouched");
+  }
+  await assert.rejects(() => admit(filled), /wallet filled a local signer slot/);
+  await assert.rejects(() => admit(forged), /signature is invalid for/);
+  await assert.rejects(async () => admit(await walletOnly(rewrite(multi.serializedMessage, (m) => ({ ...m, lifetimeToken: "22222222222222222222222222222222" as never })))), code("RECEIPT_MISMATCH"));
+  await assert.rejects(async () => admit(await walletOnly(multiRewrite((m) => ixData(m, 0, Uint8Array.of(8))))), code("RECEIPT_MISMATCH"));
+  await assert.rejects(async () => admit(await walletOnly(multiRewrite((m) => addGuard(m, guardData, lighthouse, [1])))), code("RECEIPT_MISMATCH"));
+  await assert.rejects(async () => admit(await walletOnly(wideGuard), wide), (e: unknown) => e instanceof MimirBetaError);
+  await assert.rejects(async () => admitMimirBetaWalletSignedTransactionV1({ transaction: multi, walletAddress: asset,
+    walletSignedTransaction: await walletOnly(guarded) }), code("RECEIPT_MISMATCH"));
+  // Batch: every output correlates to its own review in order; any defect rejects the whole group before any local signature.
+  const second = await compileMimirBetaTransactionV1({ feePayer: wallet, recentBlockhash: addr(77), lastValidBlockHeight: 50n,
+    instructions: [{ programAddress: program, accounts: [{ address: wallet, isSigner: true, isWritable: true },
+      { address: asset, isSigner: true, isWritable: true }, { address: addr(11), isSigner: false, isWritable: false }], data: Uint8Array.of(7) }] });
+  const batch = (outputs: readonly Uint8Array[]) => admitMimirBetaWalletSignedBatchV1({ walletAddress: wallet,
+    reviews: [{ transaction: multi }, { transaction: second }], walletSignedTransactions: outputs });
+  const [w1, w2] = [await walletOnly(guarded), await walletOnly(second.serializedMessage)];
+  assert.deepEqual((await batch([w1, w2])).map(({ messageHash }) => messageHash), [hex(await sha256(guarded)), second.messageHash]);
+  const tampered = Uint8Array.from(w2); tampered[w2.length - 1] = 1;
+  for (const outputs of [[w1], [w1, w2, w2], [w2, w1], [w1, w1], [w1, tampered]]) await assert.rejects(() => batch(outputs), code("RECEIPT_MISMATCH"));
   console.log("beta Transaction v1 wallet-first guard tests passed");
 }
 

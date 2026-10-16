@@ -439,6 +439,35 @@ an earlier proposal effect can be reconciled. Singleton receipt observation
 retains its original finalized expiry/retry behavior. All-confirmed preparation
 remains `await-finality`.
 
+### Several new components: the multi-transaction journey
+
+`client.prepareCompositeFeedJourney({ input, state, preparationCommitment, reviewMode }, rpc)`
+creates a composite whose missing components are new one-pool Classics. Each
+missing child is its own atomic `classic:activate` (8004 register + collection
+pointer + proposal + source append + tag 80, signed by the wallet and that
+child's asset) with its own draft and receipts; the root is prepared afterwards
+from the live, canonically verified children without any child instruction.
+A child that already exists canonically is reused, never recreated or charged.
+
+- Persist the returned `state` (public operations, identities, drafts, receipts;
+  no keys or signed wires) and pass it back with each new receipt appended to
+  its own operation. Pass back `next.selectedPools[0]` as that child's `pool`.
+  A receipt-bound operation keeps its identity and definition.
+- Funding is one aggregate `MimirBetaCollateralRequiredError` over every remaining
+  tariff (`draftHash` is the journey `intentHash`; `compositeJourney` lists the
+  operations and every remaining packet), so one SOL purchase covers the journey.
+- `preparationCommitment: "processed"` prepares the next child provisionally once
+  its predecessor has a successful processed status (`next.provisional`,
+  `next.prerequisites`); every receipt must still reach finality before
+  `action: "complete"`.
+- `reviewMode: "child-batch"` returns every currently preparable child core
+  (`childBatch`) for a wallet batch; admit the returned wires with
+  `admitMimirBetaWalletSignedBatchV1` before any asset signs. A batch is not one
+  approval, and later outputs may need a fresh review after earlier burns.
+- Each transaction follows wallet-first signing: unsigned wire -> wallet ->
+  exact rewrite/guard + wallet signature admission -> asset signs the final bytes
+  -> durable receipt -> one send. The journey is not atomic across transactions.
+
 ## 6. Inspect ownership, not entitlements
 
 ```ts

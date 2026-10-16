@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.97
+
+- `prepareMimirBetaCompositeFeedJourney` / `client.prepareCompositeFeedJourney(args, rpc)`: an explicitly multi-transaction Composite creation. Each missing one-pool Classic is its own atomic `classic:activate` (identity + proposal + source + tag 80, two signers) with its own draft and receipts; the Composite is then prepared from live existing references only. An existing canonical child is reused, never recreated. Returns one next operation (or the preparable child group with `reviewMode: "child-batch"`), the parent intent hash, per-operation state and every remaining packet. Funding is one aggregate `MimirBetaCollateralRequiredError` (`draftHash` = intent hash, `compositeJourney` preview). `preparationCommitment: "processed"` chains a landed child provisionally (raw error-aware status, processed reads/simulation at its slot floor, recheck after simulation); completion still needs finalized receipts. The single-transaction packet policy is unchanged: `prepareCompositeFeed` still refuses an oversize inline packet.
+- `admitMimirBetaWalletSignedTransactionV1` admits a wallet-only returned wire (exact rewrite/guard predicate, caps, ordered signers, wallet signature) with every local slot still empty and signs nothing; `admitMimirBetaWalletSignedBatchV1` admits an ordered wallet batch all-or-nothing against its own reviews and collateral accounts.
+
 ## 0.4.0-onetx.94
 
 - Raydium CLMM sqrt price and tick are validated with Raydium's own tick math; a zero-for-one crossing that ends exactly on an initialized tick is no longer rejected as a sqrt/tick mismatch.

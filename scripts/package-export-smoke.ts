@@ -45,6 +45,9 @@ for (const [format, betaSdk] of [["ESM", beta], ["CJS", cjsBeta]] as const) {
     "parseMimirBetaIntegerQuantityX64",
     "observeMimirBetaReceipt",
     "verifyMimirBetaFinalizedReceiptEvidence",
+    "prepareMimirBetaCompositeFeedJourney",
+    "admitMimirBetaWalletSignedTransactionV1",
+    "admitMimirBetaWalletSignedBatchV1",
     "parseToken2022PumpSwapMetadataMint",
     "parseToken2022PumpSwapVault",
   ]) {

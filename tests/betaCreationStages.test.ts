@@ -30,7 +30,9 @@ import {
   prepareMimirBetaSimpleFeed,
   prepareMimirBetaSimpleFeedConfirmed,
   prepareMimirBetaCompositeFeedConfirmed,
+  prepareMimirBetaCompositeFeedJourney,
   type MimirBetaCompositeComponentInput,
+  type PrepareCompositeFeedJourneyArgs,
 } from "../src/beta/creation.js";
 import { assertMimirBetaSourceAdapterVersions } from "../src/beta/context.js";
 import {
@@ -698,6 +700,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     nativeConverter?: OfflineNativeConverter;
     existingAuthenticated?: true;
     existingDammRing784?: true;
+    journey?: Omit<PrepareCompositeFeedJourneyArgs, "input"> & { rpc?: Partial<Parameters<typeof observeMimirBetaReceipt>[0]["rpc"]>;
+      simulations?: { commitment: string; minContextSlot: bigint }[]; childPools?: ReadonlyMap<number, MimirBetaEligiblePool> };
     existingDammRingAddress?: Address;
     existingDammRingLamports?: bigint;
     useExistingSentinelConversion?: true;
@@ -1660,6 +1664,18 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       data: compositeExecutionImageFromSeal(seal.data, begin.accounts[2]!, seal.accounts, (key) => accounts.get(key)!.data) });
   }
   void defaultReconciliationRpc;
+  if (resume.journey) {
+    const { rpc: journeyRpc, simulations, childPools, ...journeyArgs } = resume.journey;
+    const { receipts: _receipts, observations: _observations, ...input } = compositeArgs;
+    const simulate = planning.rpc.simulateTransaction;
+    const journeyPlanning = { ...planning, rpc: { ...planning.rpc, simulateTransaction: (wire: string, config: { commitment: string; minContextSlot: bigint; accounts: { addresses: readonly Address[] } }) => {
+      if (config.accounts?.addresses.length) simulations?.push({ commitment: config.commitment, minContextSlot: config.minContextSlot });
+      return simulate(wire, { ...config, commitment: config.commitment === "processed" ? "confirmed" : config.commitment });
+    } } };
+    return prepareMimirBetaCompositeFeedJourney({ ...journeyPlanning, ...resume.extraDependencies } as never, { ...journeyArgs, input: { ...input,
+      components: input.components.map((component, index) => childPools?.has(index) ? { ...component, createClassic: { ...component.createClassic!, pool: childPools.get(index)! } } : component) } as never },
+      { ...defaultReconciliationRpc, ...journeyRpc }) as never;
+  }
   if (resume.extraDependencies?.viaClient) {
     const facadeRpc = { ...dependencies.rpc, getAccountInfo: (a: Address, config: never) => a === MIMIR_BETA_TRANSACTION_V1_FEATURE
       ? pending({ context: { slot: 5 }, value: { owner: MIMIR_BETA_TRANSACTION_V1_FEATURE_OWNER, executable: false,
@@ -3893,3 +3909,112 @@ console.log("N2195 repro tests passed");
   assert.match(waiting.message, /^CLASSIC_NATIVE_NOT_READY:activation done; waiting for a fresh swap to publish: row 0/);
 }
 console.log("N2451 creation resume tests passed");
+
+// N2528: multi-transaction composite journey — one atomic child activation core per missing Classic, then the root from live references.
+{
+  const { MimirBetaCollateralRequiredError } = await import("../src/beta/errors.js");
+  const childPools = (count: number) => Array.from({ length: count }, (_, index) => ({ ...liveCapacityPool, baseMint: addr(74 + index) }));
+  type Journey = Awaited<ReturnType<typeof prepareMimirBetaCompositeFeedJourney>>;
+  const journey = (count: number, extra: Parameters<typeof creationFixture>[4] = {}) => creationFixture(1, [creator], "composite", addr(9),
+    { componentCount: count as 2, compositeCreateClassicPools: childPools(count), journey: {}, ...extra }) as unknown as Promise<Journey>;
+  const tagsOf = (j: Journey) => j.next!.preparedStep.review.instructions.filter((ix) => ix.programAddress === addr(10)).map((ix) => fromBase64(ix.dataBase64)[0]);
+  for (const count of [2, 4, 5]) {
+    const prepared = await journey(count);
+    assert.equal(prepared.action, "review-next-step", `${count}`);
+    assert.deepEqual(prepared.state.operations.map(({ operationId }) => operationId), [...Array.from({ length: count }, (_, i) => `child:${i}`), "root"]);
+    assert.equal(prepared.next!.operationId, "child:0");
+    assert.deepEqual(tagsOf(prepared), [78, 78, 80], "core: proposal + source append + tag 80, never tag 81");
+    assert.equal(prepared.next!.preparedStep.review.instructions.length, 5);
+    assert.deepEqual(prepared.next!.preparedStep.step.requiredSigners, [creator, addr(50)]);
+    assert.equal(prepared.next!.provisional, false);
+    assert.deepEqual(prepared.packets.map(({ operationId, stepId }) => `${operationId}/${stepId}`).slice(0, count),
+      Array.from({ length: count }, (_, i) => `child:${i}/classic:activate`));
+    const rootPackets = prepared.packets.filter(({ operationId }) => operationId === "root");
+    assert.ok(rootPackets.length >= 1 && prepared.packets.every(({ bytes, accounts }) => bytes <= 4_096 && accounts <= 64), JSON.stringify(prepared.packets));
+    assert.ok(rootPackets.every(({ stepId, signatures }) => signatures === (stepId === "composite:activate" ? 2 : 1)), "root activation signs payer + root asset only");
+    assert.equal(prepared.remainingCollateralRaw, computeMimirBetaTickerTariff(5n, common.ticker) +
+      Array.from({ length: count }, (_, i) => computeMimirBetaTickerTariff(5n, `CHILD${i}`)).reduce((a, b) => a + b, 0n));
+    assert.equal(prepared.root!.identityAsset, asset);
+    // The same child core is reproducible: identical draft for an unchanged input.
+    assert.equal((await journey(count)).next!.draftHash, prepared.next!.draftHash);
+  }
+  const batch = await journey(3, { journey: { reviewMode: "child-batch" } });
+  assert.deepEqual(batch.childBatch!.map(({ operationId }) => operationId), ["child:0", "child:1", "child:2"]);
+  assert.equal(new Set(batch.childBatch!.map(({ draftHash }) => draftHash)).size, 3);
+  assert.ok(batch.childBatch!.every((entry) => entry.preparedStep.step.requiredSigners.length === 2));
+  // Inline path still refuses two new children in one transaction (unchanged single-packet policy).
+  const inline = await creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, compositeCreateClassicPools: childPools(2) }).catch((e: unknown) => e);
+  assert.ok(inline instanceof MimirBetaError && inline.code === "TRANSACTION_TOO_LARGE");
+  // Journey input rejects legacy receipts/observations and malformed state.
+  await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, compositeCreateClassicPools: childPools(2),
+    journey: { state: { schema: "mimir-beta-composite-journey-state", version: 1, intentHash: "0".repeat(64), inputRevision: 0, operations: [] } } }), code("RECONCILIATION_CONFLICT"));
+  const fresh = await journey(2);
+  const tooMany = { ...fresh.state, operations: [...fresh.state.operations, ...fresh.state.operations, ...fresh.state.operations, fresh.state.operations[0]!] };
+  await assert.rejects(() => journey(2, { journey: { state: tooMany } }), code("INVALID_ARGUMENT"));
+  await assert.rejects(() => journey(2, { journey: { state: { ...fresh.state, operations: [fresh.state.operations[0]!, fresh.state.operations[0]!] } } }), code("INVALID_ARGUMENT"));
+  await assert.rejects(() => journey(2, { journey: { state: { ...fresh.state, operations: [{ ...fresh.state.operations[0]!, operationId: "child:4" }] } } }), code("INVALID_ARGUMENT"));
+  // Funding: one aggregate requirement over every remaining child + root, bound to the parent intent, with the whole approval count.
+  const funding = await journey(3, { allowCollateralFunding: true, collateralBalanceRaw: 0n }).catch((e: unknown) => e);
+  assert.ok(funding instanceof MimirBetaCollateralRequiredError, String(funding));
+  assert.equal(funding.draftHash, fresh.state.intentHash === funding.draftHash ? funding.draftHash : funding.compositeJourney!.intentHash);
+  assert.equal(funding.draftHash, funding.compositeJourney!.intentHash);
+  assert.equal(funding.requiredAmountRaw, computeMimirBetaTickerTariff(5n, common.ticker) + [0, 1, 2].reduce((a, i) => a + computeMimirBetaTickerTariff(5n, `CHILD${i}`), 0n));
+  assert.deepEqual(funding.compositeJourney!.state.operations.map(({ operationId, receipts }) => [operationId, receipts.length]),
+    [["child:0", 0], ["child:1", 0], ["child:2", 0], ["root", 0]]);
+  assert.ok(Object.isFrozen(funding.compositeJourney) && funding.compositeJourney!.packets.length >= 4);
+  assert.equal(JSON.stringify(funding.compositeJourney, (_, v) => typeof v === "bigint" ? v.toString() : v).includes("serializedTransaction"), false);
+  console.log("N2528 composite journey preparation tests passed");
+
+  // Receipt-bound continuation: a pending child blocks; processed status only provisionally unlocks the next child.
+  const first = await journey(2);
+  const receipt = await signedStageReceipt(first.next!.preparedStep);
+  const pools = new Map([[0, first.next!.selectedPools![0]!]]);
+  const withReceipt = { ...first.state, operations: first.state.operations.map((operation) => operation.operationId === "child:0"
+    ? { ...operation, canonicalDraftJson: first.next!.canonicalDraftJson, receipts: [receipt] } : operation) };
+  const awaiting = await journey(2, { journey: { state: withReceipt, childPools: pools } });
+  assert.deepEqual([awaiting.action, awaiting.next], ["await-finality", null]);
+  const statuses = (...values: unknown[]) => { let call = 0;
+    return { getSignatureStatuses: () => ({ send: async () => ({ context: { slot: 9 }, value: [values[Math.min(call++, values.length - 1)]] }) }) }; };
+  const landed = { slot: 5, confirmations: 0, err: null, confirmationStatus: "processed" };
+  for (const status of [null, { ...landed, err: { InstructionError: [4, { Custom: 1 }] } }]) {
+    const blocked = await journey(2, { journey: { state: withReceipt, childPools: pools, preparationCommitment: "processed", rpc: statuses(status) } });
+    assert.deepEqual([blocked.action, blocked.next], ["await-finality", null], "missing or failed processed status never unlocks");
+  }
+  const simulations: { commitment: string; minContextSlot: bigint }[] = [];
+  const provisional = await journey(2, { journey: { state: withReceipt, childPools: pools, preparationCommitment: "processed", rpc: statuses(landed), simulations } });
+  assert.equal(provisional.next!.operationId, "child:1");
+  assert.equal(provisional.next!.provisional, true);
+  assert.deepEqual(provisional.next!.prerequisites, [{ signature: receipt.signature, slot: 5n, commitment: "processed" }]);
+  assert.ok(simulations.length > 0 && simulations.every(({ commitment, minContextSlot }) => commitment === "processed" && minContextSlot >= 5n), JSON.stringify(simulations, (_, v) => typeof v === "bigint" ? `${v}` : v));
+  assert.notEqual(provisional.action, "complete");
+  await assert.rejects(() => journey(2, { journey: { state: withReceipt, childPools: pools, preparationCommitment: "processed",
+    rpc: statuses({ ...landed, slot: 6 }) } }), code("RPC_CONTEXT_MISMATCH"), "planning context below the landed floor");
+  const relocated: { commitment: string; minContextSlot: bigint }[] = [];
+  await assert.rejects(() => journey(2, { journey: { state: withReceipt, childPools: pools, preparationCommitment: "processed", simulations: relocated,
+    rpc: { getSignatureStatuses: () => ({ send: async () => ({ context: { slot: 9 }, value: [{ ...landed, slot: relocated.length ? 4 : 5 }] }) }) } } }),
+  code("RECONCILIATION_CONFLICT"), "relocated prerequisite after the exact simulation");
+  // A receipt-bound child keeps its identity and definition; a mutated identity or a swapped receipt is refused.
+  await assert.rejects(() => journey(2, { journey: { state: { ...withReceipt, operations: withReceipt.operations.map((operation) =>
+    operation.operationId === "child:0" ? { ...operation, identity: { ...operation.identity, asset: addr(99) } } : operation) }, childPools: pools } }), code("RECONCILIATION_CONFLICT"));
+  await assert.rejects(() => journey(2, { journey: { state: { ...withReceipt, operations: withReceipt.operations.map((operation) =>
+    operation.operationId === "root" ? { ...operation, receipts: [receipt], canonicalDraftJson: "{}" } : operation) }, childPools: pools } }), code("RECONCILIATION_CONFLICT"));
+  await assert.rejects(() => journey(2, { journey: { state: { ...withReceipt, operations: withReceipt.operations.map((operation) =>
+    operation.operationId === "child:1" ? { ...operation, receipts: [receipt], canonicalDraftJson: first.next!.canonicalDraftJson } : operation) }, childPools: pools } }),
+    (e: unknown) => e instanceof MimirBetaError && ["RECONCILIATION_CONFLICT", "RECEIPT_MISMATCH"].includes(e.code));
+  // Existing canonical child tuple: reused (no child op prepared, no child tariff); the root is prepared from live references only.
+  const reusedJourney = await creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, compositeCreateClassicPool: liveCapacityPool,
+    occupiedCompositeClassic: true, successfulCompositeActivation: true, journey: {} }) as unknown as Journey;
+  assert.deepEqual([reusedJourney.reusedComponentIndexes, reusedJourney.next!.operationId], [[0], "root"]);
+  assert.equal(reusedJourney.remainingCollateralRaw, computeMimirBetaTickerTariff(5n, common.ticker));
+  const rootTags = tagsOf(reusedJourney);
+  assert.ok(rootTags.includes(81) && !rootTags.includes(80) && !rootTags.includes(78), JSON.stringify(rootTags));
+  assert.equal(reusedJourney.next!.preparedStep.review.identityAsset, asset);
+  // Funding estimate covers every remaining packet (children + root), one identity probe per operation.
+  const capture = { rentReads: 0, feeMessages: [] as string[] };
+  const estimated = await journey(2, { allowCollateralFunding: true, estimateFundingCosts: true, collateralBalanceRaw: 0n,
+    fundingCostCapture: capture, fundingPayerLamports: 30_000_000n, simulationAccountOverrides: await identityProbePoststate([addr(50), addr(51), asset]) }).catch((e: unknown) => e);
+  assert.ok(estimated instanceof MimirBetaCollateralRequiredError && estimated.fundingCosts, String(estimated));
+  assert.equal(capture.feeMessages.length, estimated.compositeJourney!.packets.length, "one message fee per remaining packet");
+  assert.ok(estimated.fundingCosts.identityLamports > 0n && estimated.fundingCosts.accountRentLamports > 0n);
+  console.log("N2528 composite journey continuation tests passed");
+}

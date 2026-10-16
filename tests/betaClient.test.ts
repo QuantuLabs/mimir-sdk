@@ -49,7 +49,7 @@ const client = createMimirBetaClient({ deployment, rpc, discovery, identity });
 assert.deepEqual(Object.keys(client).sort(), [
   "authenticateCompositeRevenueClaimReceipt", "createCompositeRevenueClaimReceipt", "inspectCompositeRevenue", "inspectConverterEligibility",
   "inspectFeedOwnership", "inspectNativeReadiness", "listPoolSources", "prepareClassicExecutionAttach", "prepareClassicQuietPrime", "prepareClassicRefresh", "prepareCompositeFeed",
-  "prepareCompositeFeedConfirmed", "prepareCompositeRevenueClaim", "prepareSimpleFeed", "prepareSimpleFeedConfirmed", "reconcileCompositeRevenueClaim", "searchSpotPools",
+  "prepareCompositeFeedConfirmed", "prepareCompositeFeedJourney", "prepareCompositeRevenueClaim", "prepareSimpleFeed", "prepareSimpleFeedConfirmed", "reconcileCompositeRevenueClaim", "searchSpotPools",
   "verifyClassicQuietPrime",
 ]);
 assert.equal(Object.isFrozen(client), true);
@@ -65,6 +65,7 @@ assert.throws(() => createMimirBetaClient({ deployment, rpc, discovery,
   identity: { ...identity, physicalCollection: addr(10) } }));
 await assert.rejects(() => client.prepareSimpleFeed({} as never));
 await assert.rejects(() => client.prepareCompositeFeed({} as never));
+await assert.rejects(() => client.prepareCompositeFeedJourney({} as never, rpc as never));
 await assert.rejects(() => client.prepareClassicRefresh({} as never));
 await assert.rejects(() => client.prepareClassicExecutionAttach({} as never));
 assert.equal(featureReads, 1);
@@ -76,6 +77,7 @@ const failedFeatureClient = createMimirBetaClient({ deployment, discovery, ident
 } });
 await assert.rejects(() => failedFeatureClient.prepareSimpleFeed({} as never));
 await assert.rejects(() => failedFeatureClient.prepareCompositeFeed({} as never));
+await assert.rejects(() => failedFeatureClient.prepareCompositeFeedJourney({} as never, rpc as never), /TRANSACTION_V1|feature/i);
 await assert.rejects(() => failedFeatureClient.prepareClassicRefresh({} as never));
 assert.equal(failedFeatureReads, 1);
 const staleData = featureData.slice(); new DataView(staleData.buffer).setBigUint64(1, 9n, true);

@@ -348,7 +348,17 @@ design; those are consumed through the in-transaction proof path.
   in the next slot.
 - Composite creation: a transaction carries at most 64 account keys; a composite
   whose children are all new (e.g. 3 new children = 70 keys) cannot be created in
-  one transaction. Create the children first, then the composite on existing feeds.
+  one transaction, and `prepareCompositeFeed` still refuses it (never splits).
+  `client.prepareCompositeFeedJourney(args, rpc)` is the explicit multi-transaction
+  path: each missing child is its own atomic Classic activation, then the
+  composite is created on the existing children. It is not atomic across
+  transactions (created children stay usable if a later step stops) and does not
+  promise one wallet prompt.
+- Wallet-first signing: the wallet signs the unsigned reviewed wire first; the SDK
+  admits only its exact fee/guard rewrite and wallet signature
+  (`verifyMimirBetaWalletSignedTransactionV1`, or the no-sign
+  `admitMimirBetaWalletSignedTransactionV1` / `admitMimirBetaWalletSignedBatchV1`),
+  then the local asset signs those final bytes.
 - `damm-onlyb-interval-v1` and `damm-reserve-interval-v3` require the DAMM v2 pool
   to hold permanently locked liquidity; the SDK refuses creation otherwise. Default
   DAMM v2 creation uses spot.

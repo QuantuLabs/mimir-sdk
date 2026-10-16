@@ -71,6 +71,8 @@ try {
       createMimirBetaClient,
       partiallySignMimirBetaTransactionV1,
       verifyMimirBetaWalletSignedTransactionV1,
+      admitMimirBetaWalletSignedTransactionV1,
+      admitMimirBetaWalletSignedBatchV1,
       type MimirBetaPlanningRpc,
       type MimirBetaPoolDiscovery,
     } from "@quantulabs/mimir-sdk/beta";
@@ -85,7 +87,8 @@ try {
     const discovery = { listPoolSources: async () => [], searchSpotPools: async () => { throw new Error("inert"); },
       revalidateSelectedPools: async () => { throw new Error("inert"); } } as unknown as MimirBetaPoolDiscovery;
     export const client = createMimirBetaClient({ deployment, rpc, discovery, identity: createMimir8004IdentityAdapter(deployment) });
-    export const rawHelpers = [compileMimirBetaTransactionV1, partiallySignMimirBetaTransactionV1, verifyMimirBetaWalletSignedTransactionV1];
+    export const rawHelpers = [compileMimirBetaTransactionV1, partiallySignMimirBetaTransactionV1, verifyMimirBetaWalletSignedTransactionV1,
+      admitMimirBetaWalletSignedTransactionV1, admitMimirBetaWalletSignedBatchV1];
     const transaction = await compileMimirBetaTransactionV1({ feePayer: a("11111111111111111111111111111111"),
       recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1n,
       instructions: [{ programAddress: a("11111111111111111111111111111112"), accounts: [], data: Uint8Array.of(7) }] });
@@ -116,7 +119,8 @@ try {
 
   const betaDeclarations = join(installedSdk, "dist/src/beta");
   const declarationText = filesBelow(betaDeclarations).filter((path) => path.endsWith(".d.ts")).map((path) => readFileSync(path, "utf8")).join("\n");
-  for (const required of ["compileMimirBetaTransactionV1", "partiallySignMimirBetaTransactionV1", "verifyMimirBetaWalletSignedTransactionV1"]) {
+  for (const required of ["compileMimirBetaTransactionV1", "partiallySignMimirBetaTransactionV1", "verifyMimirBetaWalletSignedTransactionV1",
+    "admitMimirBetaWalletSignedTransactionV1", "prepareMimirBetaCompositeFeedJourney", "prepareCompositeFeedJourney"]) {
     if (!declarationText.includes(required)) throw new Error(`Packed declaration missing ${required}`);
   }
   for (const forbidden of ["legacyV0Adapter", "SuppliedLookupTableAccount", "lookupTableProgramId"]) {
@@ -126,7 +130,7 @@ try {
     const esm = await import("@quantulabs/mimir-sdk/beta");
     const { createRequire } = await import("node:module");
     const cjs = createRequire(import.meta.url)("@quantulabs/mimir-sdk/beta");
-    for (const sdk of [esm, cjs]) for (const name of ["createMimirBetaClient", "compileMimirBetaTransactionV1", "partiallySignMimirBetaTransactionV1", "verifyMimirBetaWalletSignedTransactionV1"]) {
+    for (const sdk of [esm, cjs]) for (const name of ["createMimirBetaClient", "compileMimirBetaTransactionV1", "partiallySignMimirBetaTransactionV1", "verifyMimirBetaWalletSignedTransactionV1", "admitMimirBetaWalletSignedTransactionV1", "admitMimirBetaWalletSignedBatchV1", "prepareMimirBetaCompositeFeedJourney"]) {
       if (typeof sdk[name] !== "function") throw new Error("packed beta export missing: " + name);
     }
   `], { cwd: app, stdio: "inherit" });

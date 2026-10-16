@@ -580,6 +580,73 @@ export async function partiallySignMimirBetaTransactionV1(args: Readonly<{
   return { serializedTransaction, signature: { address: args.signerAddress, signature: new Uint8Array(signature) } };
 }
 
+export interface MimirBetaWalletAdmissionV1 {
+  readonly serializedMessage: Uint8Array;
+  readonly messageHash: string;
+  readonly walletAddress: Address;
+  readonly requiredSigners: readonly Address[];
+}
+
+async function admitWalletMessage(args: Readonly<{ transaction: MimirBetaUnsignedTransaction; walletAddress: Address;
+  walletSignedTransaction: Uint8Array; collateralTokenAccount?: Address | null }>) {
+  const expected = signerAddresses(args.transaction);
+  if (args.walletAddress !== args.transaction.feePayer || expected[0] !== args.walletAddress) {
+    betaError("RECEIPT_MISMATCH", "wallet is not the reviewed Transaction v1 fee payer");
+  }
+  const decoded = decodeCanonicalV1(args.walletSignedTransaction, "wallet result");
+  const walletMessage = new Uint8Array(decoded.messageBytes);
+  let walletCompiled: CompiledV1Message;
+  try { walletCompiled = getCompiledTransactionMessageDecoder().decode(walletMessage) as CompiledV1Message; }
+  catch { return betaError("RECEIPT_MISMATCH", "wallet changed the reviewed Transaction v1 message"); }
+  assertCaps(walletCompiled.staticAccounts.length, walletCompiled.instructionHeaders.length,
+    walletCompiled.header.numSignerAccounts, args.walletSignedTransaction.length);
+  if (!isMimirBetaWalletRewriteV1(args.transaction.serializedMessage, walletMessage, args.collateralTokenAccount)) {
+    betaError("RECEIPT_MISMATCH", "wallet changed the reviewed Transaction v1 message");
+  }
+  const walletSignature = decoded.signatures[address(args.walletAddress)];
+  if (!walletSignature || !(await verifySignature(await getPublicKeyFromAddress(address(args.walletAddress)), signatureBytes(new Uint8Array(walletSignature)), walletMessage))) {
+    betaError("RECEIPT_MISMATCH", `Transaction v1 signature is invalid for ${args.walletAddress}`);
+  }
+  return { expected, decoded, walletMessage, rewritten: !bytesEqual(walletMessage, args.transaction.serializedMessage) };
+}
+
+/** Wallet-only admission of a returned wire: exact reviewed rewrite and wallet signature, every local slot still empty; never signs. */
+export async function admitMimirBetaWalletSignedTransactionV1(args: Readonly<{
+  transaction: MimirBetaUnsignedTransaction;
+  walletAddress: Address;
+  walletSignedTransaction: Uint8Array;
+  collateralTokenAccount?: Address | null;
+}>): Promise<MimirBetaWalletAdmissionV1> {
+  const { expected, decoded, walletMessage } = await admitWalletMessage(args);
+  const returned = Object.keys(decoded.signatures) as Address[];
+  if (returned.length !== expected.length || returned.some((value, index) => value !== expected[index])) {
+    betaError("RECEIPT_MISMATCH", "wallet changed the ordered Transaction v1 signer vector");
+  }
+  if (expected.slice(1).some((signer) => decoded.signatures[address(signer)])) {
+    betaError("RECEIPT_MISMATCH", "wallet filled a local signer slot");
+  }
+  return Object.freeze({ serializedMessage: walletMessage, messageHash: hex(await sha256(walletMessage)),
+    walletAddress: args.walletAddress, requiredSigners: Object.freeze([...expected]) });
+}
+
+/** Ordered all-or-nothing admission of one wallet batch: output i must admit against review i and its own collateral account. */
+export async function admitMimirBetaWalletSignedBatchV1(args: Readonly<{
+  walletAddress: Address;
+  reviews: readonly Readonly<{ transaction: MimirBetaUnsignedTransaction; collateralTokenAccount?: Address | null }>[];
+  walletSignedTransactions: readonly Uint8Array[];
+}>): Promise<readonly MimirBetaWalletAdmissionV1[]> {
+  if (!args.reviews.length || args.walletSignedTransactions.length !== args.reviews.length) {
+    betaError("RECEIPT_MISMATCH", "wallet batch output count differs from the reviewed inputs");
+  }
+  const admitted: MimirBetaWalletAdmissionV1[] = [];
+  for (const [index, review] of args.reviews.entries()) {
+    admitted.push(await admitMimirBetaWalletSignedTransactionV1({ ...review, walletAddress: args.walletAddress,
+      walletSignedTransaction: args.walletSignedTransactions[index]! }));
+  }
+  if (new Set(admitted.map(({ messageHash }) => messageHash)).size !== admitted.length) betaError("RECEIPT_MISMATCH", "wallet batch repeats a message");
+  return Object.freeze(admitted);
+}
+
 export async function verifyMimirBetaWalletSignedTransactionV1(args: Readonly<{
   transaction: MimirBetaUnsignedTransaction;
   walletAddress: Address;
@@ -605,21 +672,9 @@ export async function verifyMimirBetaWalletSignedTransactionV1(args: Readonly<{
     args.preservedSignatures.some((entry) => entry.address === args.walletAddress || !expected.includes(entry.address) || entry.signature.length !== 64)) {
     betaError("RECEIPT_MISMATCH", "preserved signature evidence is invalid");
   }
-  let decoded = decodeCanonicalV1(args.walletSignedTransaction, "wallet result");
-  const walletMessage = new Uint8Array(decoded.messageBytes);
-  let walletCompiled: CompiledV1Message;
-  try { walletCompiled = getCompiledTransactionMessageDecoder().decode(walletMessage) as CompiledV1Message; }
-  catch { return betaError("RECEIPT_MISMATCH", "wallet changed the reviewed Transaction v1 message"); }
-  assertCaps(walletCompiled.staticAccounts.length, walletCompiled.instructionHeaders.length,
-    walletCompiled.header.numSignerAccounts, args.walletSignedTransaction.length);
-  if (!isMimirBetaWalletRewriteV1(args.transaction.serializedMessage, walletMessage, args.collateralTokenAccount)) {
-    betaError("RECEIPT_MISMATCH", "wallet changed the reviewed Transaction v1 message");
-  }
-  const rewritten = !bytesEqual(walletMessage, args.transaction.serializedMessage);
-  const walletSignature = decoded.signatures[address(args.walletAddress)];
-  if (!walletSignature || !(await verifySignature(await getPublicKeyFromAddress(address(args.walletAddress)), signatureBytes(new Uint8Array(walletSignature)), walletMessage))) {
-    betaError("RECEIPT_MISMATCH", `Transaction v1 signature is invalid for ${args.walletAddress}`);
-  }
+  const admitted = await admitWalletMessage(args);
+  let { decoded } = admitted;
+  const { walletMessage, rewritten } = admitted;
   if ((rewritten || args.preservedSignatures.length === 0) && args.localSigners?.length) {
     if (args.localSigners.some((entry) => entry.address === args.walletAddress || !expected.includes(entry.address))) {
       betaError("RECEIPT_MISMATCH", "local signer is not required by the reviewed message");

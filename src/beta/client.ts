@@ -20,9 +20,12 @@ import {
   prepareMimirBetaSimpleFeed,
   prepareMimirBetaSimpleFeedConfirmed,
   prepareMimirBetaCompositeFeedConfirmed,
+  prepareMimirBetaCompositeFeedJourney,
   inspectMimirBetaConverterEligibility,
   inspectMimirBetaClassicNativeReadiness,
+  type MimirBetaPreparedCompositeJourney,
   type PrepareCompositeFeedArgs,
+  type PrepareCompositeFeedJourneyArgs,
   type PrepareSimpleFeedArgs,
 } from "./creation.js";
 import type { MimirBetaPreparedCreation } from "./review.js";
@@ -93,6 +96,7 @@ export interface MimirBetaClient {
   prepareSimpleFeedConfirmed(args: PrepareSimpleFeedArgs, rpc: MimirBetaReconciliationRpc): Promise<MimirBetaPreparedCreation>;
   prepareCompositeFeedConfirmed(args: PrepareCompositeFeedArgs, rpc: MimirBetaReconciliationRpc): Promise<MimirBetaPreparedCreation>;
   prepareCompositeFeed(args: PrepareCompositeFeedArgs): Promise<MimirBetaPreparedCreation>;
+  prepareCompositeFeedJourney(args: PrepareCompositeFeedJourneyArgs, rpc: MimirBetaReconciliationRpc): Promise<MimirBetaPreparedCompositeJourney>;
   inspectConverterEligibility(args: Readonly<{ feedId: Address }>): Promise<MimirBetaConverterEligibility>;
   prepareClassicRefresh(args: PrepareMimirBetaClassicRefreshArgs): Promise<MimirBetaPreparedClassicRefresh>;
   inspectNativeReadiness(args: Readonly<{ feedId: Address }>): ReturnType<typeof inspectMimirBetaClassicNativeReadiness>;
@@ -154,6 +158,7 @@ export function createMimirBetaClient(args: CreateMimirBetaClientArgs): MimirBet
     prepareCompositeFeed: async (input) => { await requireFeature(); return prepareMimirBetaCompositeFeed(dependencies, input); },
     prepareSimpleFeedConfirmed: async (input, rpc) => { await requireFeature(); return prepareMimirBetaSimpleFeedConfirmed(dependencies, input, rpc); },
     prepareCompositeFeedConfirmed: async (input, rpc) => { await requireFeature(); return prepareMimirBetaCompositeFeedConfirmed(dependencies, input, rpc); },
+    prepareCompositeFeedJourney: async (input, rpc) => { await requireFeature(); return prepareMimirBetaCompositeFeedJourney(dependencies, input, rpc); },
     inspectConverterEligibility: (input) => inspectMimirBetaConverterEligibility(dependencies, input),
     prepareClassicRefresh: async (input) => { await requireFeature(); return prepareMimirBetaClassicRefresh(dependencies, input); },
     inspectNativeReadiness: (input) => inspectMimirBetaClassicNativeReadiness(dependencies, input),
