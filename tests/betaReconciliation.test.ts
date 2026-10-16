@@ -7,7 +7,7 @@ import { createSolanaRpcFromTransport, signature as kitSignature } from "@solana
 import { addressBytes, base64, bytesAddress, hex, sha256 } from "../src/beta/bytes.js";
 import { MimirBetaExpiryFinalizingError } from "../src/beta/errors.js";
 import { getCompiledTransactionMessageDecoder, getCompiledTransactionMessageEncoder } from "@solana/transaction-messages";
-import { assertMimirBetaReviewedMessageV1, compileMimirBetaTransactionV1, mimirBetaReviewedMessageOfWalletV1,
+import { assertMimirBetaReviewedMessageV1, compileMimirBetaTransactionV1, isMimirBetaWalletRewriteV1, mimirBetaReviewedMessageOfWalletV1,
   mimirBetaReviewedToWalletInstructionIndexesV1, partiallySignMimirBetaTransactionV1, verifyMimirBetaWalletSignedTransactionV1 } from "../src/beta/transactionV1.js";
 import {
   assertMimirBetaNativeRefreshTrios,
@@ -237,6 +237,62 @@ for (const [label, budgetMessage, prepared] of budgetCases) {
     transaction: budgetFinalized, postAccounts: { slot: 11n, addresses: [stateAddress], value: [stateAccount] } });
   assert.equal(budgetProven.state, "finalized", label);
   assert.equal(budgetProven.messageHash, budgetReceipt.messageHash, label);
+}
+
+// Solflare COLA-paid shape on a two-signer activation: fee ComputeBudget prefix, payer guard, collateral token guard.
+{
+  const lighthouse = "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95" as typeof programId;
+  const solflare = (message: Uint8Array, collateral: typeof programId) => reEncode(message, (m) => {
+    const fee = insertCbAt(m, cuPrice, 0, 0);
+    const staticAccounts = [...fee.staticAccounts, lighthouse];
+    const payerGuard = Uint8Array.from(Buffer.from("06050300a87cde1f000000000403000001000000000000000000", "hex"));
+    const tokenGuard = Uint8Array.from(Buffer.from(`0a05060802ff9f65cf544f1d00040300000600000000000000000001${"00".repeat(32)}00070000`, "hex"));
+    tokenGuard.set(addressBytes(payer), 28);
+    const guards = [[0, payerGuard], [staticAccounts.indexOf(collateral), tokenGuard]] as const;
+    return { ...fee, staticAccounts, numStaticAccounts: staticAccounts.length, numInstructions: fee.numInstructions + 2,
+      header: { ...fee.header, numReadonlyNonSignerAccounts: fee.header.numReadonlyNonSignerAccounts + 1 },
+      instructionHeaders: [...fee.instructionHeaders, ...guards.map(([, data]) => ({ programAccountIndex: staticAccounts.length - 1,
+        numInstructionAccounts: 1, numInstructionDataBytes: data.length }))],
+      instructionPayloads: [...fee.instructionPayloads, ...guards.map(([target, data]) => ({ instructionAccountIndices: [target], instructionData: data }))] };
+  });
+  const action = fixtureAccount(addr(90), 5n, 90), created = fixtureAccount(addr(91), 10n, 91);
+  const shape = { kind: "composite" as const, stepId: "composite:activate" as const, fee: 3n,
+    transitions: [{ address: action.address, transition: "write" as const, before: action, after: { ...action, data: Uint8Array.of(92) } },
+      { address: created.address, transition: "create" as const, before: null, after: created }],
+    lamports: [{ address: payer, beforeLamports: 1_000n, programDeltaLamports: -10n }] };
+  const plain = await balanceFixture(shape);
+  const plainProven = await plain.verify();
+  assert.equal(plainProven.state, "finalized", "unguarded two-signer activation");
+  const guarded = await balanceFixture({ ...shape, walletRewrite: solflare });
+  const reviewed = guarded.preparedStep.transaction.serializedMessage;
+  assert.notDeepEqual(guarded.finalMessage, reviewed);
+  assert.equal(isMimirBetaWalletRewriteV1(reviewed, guarded.finalMessage), false);
+  assert.equal(isMimirBetaWalletRewriteV1(reviewed, guarded.finalMessage, guarded.burnSource), true);
+  assert.deepEqual([...mimirBetaReviewedToWalletInstructionIndexesV1(reviewed, guarded.finalMessage, guarded.burnSource)], [[0, 1], [1, 2], [2, 3], [3, 4]]);
+  assert.equal(guarded.reviewHash, plain.reviewHash, "review hash unchanged by the wallet rewrite");
+  assert.equal(guarded.review.messageHash, plain.review.messageHash);
+  assert.equal(guarded.receipt.signature, guarded.signature);
+  assert.equal(guarded.receipt.messageHash, hex(await sha256(guarded.finalMessage)));
+  assert.equal(guarded.receipt.messageBase64, base64(guarded.finalMessage));
+  const persisted = JSON.parse(JSON.stringify(guarded.receipt)) as MimirBetaStageReceipt;
+  const revived = await authenticateMimirBetaReviewedStep(persisted);
+  assert.equal(revived.reviewHash, plain.reviewHash);
+  assert.equal(revived.review.identityAsset, plain.review.identityAsset);
+  for (const options of [{}, { receipt: persisted, receiptOnly: true }]) {
+    const proven = await guarded.verify(new Map(), options);
+    assert.equal(proven.state, "finalized", "guarded final wire reconciles");
+    if (proven.state !== "finalized" || plainProven.state !== "finalized") throw new Error("missing proof");
+    assert.equal(proven.messageHash, guarded.receipt.messageHash);
+    assert.deepEqual(proven.writes, plainProven.writes, "account/burn/lamport proofs remapped to the final wire");
+  }
+  const confirmed = await guarded.verify(new Map(), { receipt: persisted, receiptOnly: true, confirmed: true });
+  assert.equal(confirmed.state, "confirmed", "guarded final wire, confirmed consumer");
+  await assert.rejects(() => guarded.verify(new Map(), { burnOuterIndex: 3 }), "burn CPI under the unmapped outer index");
+  const tampered = guarded.finalMessage.slice(); tampered[tampered.length - 1] ^= 1;
+  await assert.rejects(() => authenticateMimirBetaReviewedStep({ ...persisted, messageBase64: base64(tampered),
+    messageHash: hex(createHash("sha256").update(tampered).digest()) }), /RECEIPT_MISMATCH|not an admitted|authority invalid|not authentic/);
+  await assert.rejects(() => authenticateMimirBetaReviewedStep({ ...persisted, messageHash: plain.receipt.messageHash }));
+  console.log("beta reconciliation Solflare COLA guard chain passed");
 }
 
 const failedTransaction = decodeMimirBetaFinalizedTransactionResponse(signature, rawResponse({ InstructionError: [0, "Custom"] }));
@@ -561,6 +617,7 @@ async function balanceFixture(args: {
   transitions: readonly AccountTransitionFixture[];
   lamports: readonly LamportFixture[];
   fee: bigint;
+  walletRewrite?: (message: Uint8Array, collateral: ReturnType<typeof addr>) => Uint8Array;
 }) {
   const fixtureIdentityAsset = addr(232); const ticker = "MIMIR"; const feedAddress = addr(231); const feedId = addr(230);
   const burnSource = addr(226); const burnMint = addr(227);
@@ -685,11 +742,11 @@ async function balanceFixture(args: {
       ], data: args.kind === "composite" ? encodeMimirBetaIdentityCompositeData(configData) : Uint8Array.of(80) },
     ],
   });
-  const fixtureSignatureBytes = new Uint8Array(await webcrypto.subtle.sign("Ed25519", payerKeys.privateKey, fixtureTransaction.serializedMessage));
+  const finalMessage = args.walletRewrite?.(fixtureTransaction.serializedMessage, burnSource) ?? fixtureTransaction.serializedMessage;
+  const fixtureSignatureBytes = new Uint8Array(await webcrypto.subtle.sign("Ed25519", payerKeys.privateKey, finalMessage));
   const fixtureSignature = bs58.encode(fixtureSignatureBytes);
-  const fixtureSignedBytes = fixtureTransaction.serializedTransaction.slice();
-  fixtureSignedBytes.set(fixtureSignatureBytes, fixtureTransaction.serializedMessage.length);
-  fixtureSignedBytes.set(Uint8Array.from({ length: 64 }, () => args.kind === "classic" ? 24 : 25), fixtureTransaction.serializedMessage.length + 64);
+  const fixtureSignedBytes = Uint8Array.from([...finalMessage, ...fixtureSignatureBytes,
+    ...Array.from({ length: 64 }, () => args.kind === "classic" ? 24 : 25)]);
   const fixtureDraftHash = args.kind === "classic" ? "a".repeat(64) : "b".repeat(64);
   const fixtureStepId = args.stepId;
   const fixtureStep: MimirBetaPlanStep = {
@@ -718,9 +775,10 @@ async function balanceFixture(args: {
     step: fixtureStep, transaction: fixtureTransaction, review: fixtureReviewBase, ...fixtureReview,
   };
   const fixtureReceipt: MimirBetaStageReceipt = createMimirBetaStageReceipt({
-    preparedStep: fixturePreparedStep, signature: fixtureSignature, attempt: 1, retryOfSignature: null,
+    preparedStep: fixturePreparedStep, signature: fixtureSignature, attempt: 1, retryOfSignature: null, signedMessage: finalMessage,
   });
-  const keys = staticMessageKeys(fixtureTransaction.serializedMessage);
+  const keys = staticMessageKeys(finalMessage);
+  const burnOuterIndex = mimirBetaReviewedToWalletInstructionIndexesV1(fixtureTransaction.serializedMessage, finalMessage, burnSource).get(3) ?? 3;
   const transitionByAddress = new Map(allTransitions.map((entry) => [entry.address, entry]));
   const lamportByAddress = new Map(lamports.map((entry) => [entry.address, entry]));
   const proofAddresses = [...new Set(writes.flatMap((write) => write.proof.kind === "spl-token-burn-checked"
@@ -728,8 +786,8 @@ async function balanceFixture(args: {
 
   const verify = async (
     adjustments: ReadonlyMap<ReturnType<typeof addr>, bigint> = new Map(),
-    options: Readonly<{ receiptOnly?: boolean; receipt?: MimirBetaStageReceipt; review?: MimirBetaCreationReviewV1 }> = {},
-  ) => {
+    options: Readonly<{ receiptOnly?: boolean; receipt?: MimirBetaStageReceipt; review?: MimirBetaCreationReviewV1; confirmed?: boolean; burnOuterIndex?: number }> = {},
+  ): Promise<Awaited<ReturnType<typeof verifyMimirBetaFinalizedReceiptEvidence>> | Awaited<ReturnType<typeof observeMimirBetaConfirmedReceipt>>> => {
     const preBalances = keys.map((address) => {
       const transition = transitionByAddress.get(address);
       const lamport = lamportByAddress.get(address);
@@ -749,7 +807,7 @@ async function balanceFixture(args: {
         programId, uiTokenAmount: { amount: "10", decimals: 0 } }] : [],
       postTokenBalances: args.kind === "composite" ? [{ accountIndex: keys.indexOf(burnSource), mint: burnMint, owner: payer,
         programId, uiTokenAmount: { amount: "9", decimals: 0 } }] : [], loadedAddresses: { writable: [], readonly: [] },
-      innerInstructions: args.kind === "composite" ? [{ index: 3, instructions: [{ programIdIndex: keys.indexOf(programId),
+      innerInstructions: args.kind === "composite" ? [{ index: options.burnOuterIndex ?? burnOuterIndex, instructions: [{ programIdIndex: keys.indexOf(programId),
         accounts: [keys.indexOf(burnSource), keys.indexOf(burnMint), keys.indexOf(payer)],
         data: bs58.encode(Uint8Array.of(15, 1, 0, 0, 0, 0, 0, 0, 0, 0)) }] }] : null,
     } };
@@ -778,14 +836,23 @@ async function balanceFixture(args: {
       const selectedReviewHash = await createReviewHash(options.review);
       selectedPreparedStep = { ...fixturePreparedStep, review: options.review, ...selectedReviewHash };
       selectedReceipt = createMimirBetaStageReceipt({ preparedStep: selectedPreparedStep,
-        signature: fixtureSignature, attempt: 1, retryOfSignature: null });
+        signature: fixtureSignature, attempt: 1, retryOfSignature: null, signedMessage: finalMessage });
+    }
+    if (options.confirmed) {
+      return observeMimirBetaConfirmedReceipt({ receipt: selectedReceipt, ...(options.receiptOnly ? {} : { preparedStep: selectedPreparedStep }), rpc: {
+        getTransaction: (_signature: string, config: { commitment: string }) => ({ send: async () => config.commitment === "confirmed" ? response : null }),
+        getMultipleAccounts: () => ({ send: async () => ({ context: { slot: 71 }, value: postAccounts.map((account) => account && {
+          data: [base64(account.data), "base64"], owner: account.owner, executable: account.executable, lamports: Number(account.lamports) }) }) }),
+        getSignatureStatuses: () => ({ send: async () => ({ context: { slot: 71 }, value: [{ slot: 71, confirmationStatus: "confirmed", confirmations: 1, err: null }] }) }),
+        isBlockhashValid: () => ({ send: async () => ({ context: { slot: 71 }, value: true }) }),
+      } as never });
     }
     return verifyMimirBetaFinalizedReceiptEvidence({ receipt: selectedReceipt,
       ...(options.receiptOnly ? {} : { preparedStep: selectedPreparedStep }), transaction: decoded,
       postAccounts: { slot: 71n, addresses: proofAddresses, value: postAccounts } });
   };
   return { writes, review: fixtureReviewBase, reviewHash: fixtureReview.reviewHash, receipt: fixtureReceipt,
-    preparedStep: fixturePreparedStep, verify };
+    preparedStep: fixturePreparedStep, verify, finalMessage, signature: fixtureSignature, burnSource };
 }
 
 // R1: exercise the real RPC verifier with authenticated signed packet fixtures. These are

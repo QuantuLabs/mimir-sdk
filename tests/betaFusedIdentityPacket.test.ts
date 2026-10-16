@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import bs58 from "bs58";
-import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
+import { getCompiledTransactionMessageDecoder, getCompiledTransactionMessageEncoder } from "@solana/transaction-messages";
 import { getTransactionDecoder } from "@solana/transactions";
 import {
   buildMimirBetaIdentityActivationInstruction,
@@ -239,6 +239,29 @@ for (const { kind, ticker, conversion, adapterType, externalWidth } of signedCas
   const walletSigned = await packaged(feeOnly.serializedMessage);
   await assert.doesNotReject(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: walletSigned.signed,
     signatures: walletSigned.supplied }), `${kind} fee-only wallet rewrite`);
+  // Solflare guards on top of the fee rewrite: payer assertion, then (with a reviewed burn) the collateral token assertion.
+  const withGuards = (message: Uint8Array, targets: readonly number[]) => {
+    const m = getCompiledTransactionMessageDecoder().decode(message) as Extract<ReturnType<ReturnType<typeof getCompiledTransactionMessageDecoder>["decode"]>, { version: 1 }>;
+    const staticAccounts = [...m.staticAccounts, "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95" as typeof authority];
+    const tokenGuard = Uint8Array.from(Buffer.from(`0a05060802ff9f65cf544f1d00040300000600000000000000000001${"00".repeat(32)}00070000`, "hex"));
+    tokenGuard.set(addressBytes(authority), 28);
+    const guards = targets.map((target, index) => [target, index === 0
+      ? Uint8Array.from(Buffer.from("06050300a87cde1f000000000403000001000000000000000000", "hex")) : tokenGuard] as const);
+    return new Uint8Array(getCompiledTransactionMessageEncoder().encode({ ...m, staticAccounts, numStaticAccounts: staticAccounts.length,
+      numInstructions: m.numInstructions + guards.length,
+      header: { ...m.header, numReadonlyNonSignerAccounts: m.header.numReadonlyNonSignerAccounts + 1 },
+      instructionHeaders: [...m.instructionHeaders, ...guards.map(([, data]) => ({ programAccountIndex: staticAccounts.length - 1,
+        numInstructionAccounts: 1, numInstructionDataBytes: data.length }))],
+      instructionPayloads: [...m.instructionPayloads, ...guards.map(([target, data]) => ({ instructionAccountIndices: [target], instructionData: data }))] }));
+  };
+  const guardedSigned = await packaged(withGuards(feeOnly.serializedMessage, kind === "composite" ? [0, 0] : [0]));
+  await assert.doesNotReject(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: guardedSigned.signed,
+    signatures: guardedSigned.supplied }), `${kind} fee + Solflare guards`);
+  if (kind === "classic") {
+    const unreviewed = await packaged(withGuards(feeOnly.serializedMessage, [0, 0]));
+    await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: unreviewed.signed,
+      signatures: unreviewed.supplied }), /differs from reviewed bytes/, "token guard without a reviewed collateral burn");
+  }
   const overReviewed = await packaged(feeOnly.serializedMessage, transaction.serializedMessage);
   await assert.rejects(() => assertMimirBetaFusedSignedTransaction({ preparedStep, signedTransaction: overReviewed.signed,
     signatures: overReviewed.supplied }), /mutated fused signature/, `${kind} signature over reviewed bytes`);

@@ -1,4 +1,4 @@
-import { address, getAddressFromPublicKey, getPublicKeyFromAddress, type Address } from "@solana/addresses";
+import { address, getAddressEncoder, getAddressFromPublicKey, getPublicKeyFromAddress, type Address } from "@solana/addresses";
 import { AccountRole, type Instruction } from "@solana/instructions";
 import { signatureBytes, verifySignature } from "@solana/keys";
 import { blockhash } from "@solana/rpc-types";
@@ -83,7 +83,7 @@ export function assertMimirBetaReviewedMessageV1(
   let reviewedBytes: Uint8Array;
   try { reviewedBytes = mimirBetaReviewedMessageOfWalletV1(messageBytes, reviewedStep.review); }
   catch { return reviewedMessageError(errorCode, "Transaction v1 message is malformed"); }
-  if (!isMimirBetaWalletRewriteV1(reviewedBytes, messageBytes)) return reviewedMessageError(errorCode, "wallet message is not an admitted rewrite of the review");
+  if (!isMimirBetaWalletRewriteV1(reviewedBytes, messageBytes, mimirBetaReviewCollateralTokenAccountV1(reviewedStep.review))) return reviewedMessageError(errorCode, "wallet message is not an admitted rewrite of the review");
   const message = decodeStrictV1Message(reviewedBytes);
   if (message.version !== 1 ||
     !isMimirBetaTransactionV1ConfigEnvelope(message) ||
@@ -181,47 +181,98 @@ export function isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage: Uint8Array, w
 // The old fee-only predicate keeps its existing meaning.
 const LIGHTHOUSE_ASSERTION_PROGRAM = "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95";
 
-/** Fee-only, or fee-only plus one exact supplemental payer assertion on multi-signer creation. */
-export function isMimirBetaWalletRewriteV1(reviewedMessage: Uint8Array, walletMessage: Uint8Array): boolean {
-  if (isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage, walletMessage)) return true;
+/** The reviewed creator collateral token account: the payer-authorized SPL BurnChecked source, if exactly one. */
+export function mimirBetaReviewCollateralTokenAccountV1(review: Readonly<{
+  authority: Address;
+  expectedWrites: readonly Readonly<{ proof: Readonly<{ kind: string; sourceTokenAccount?: Address; authority?: Address }> }>[];
+}>): Address | null {
+  const sources = new Set(review.expectedWrites.flatMap((write) => write.proof.kind === "spl-token-burn-checked" &&
+    write.proof.authority === review.authority && write.proof.sourceTokenAccount ? [write.proof.sourceTokenAccount] : []));
+  return sources.size === 1 ? [...sources][0]! : null;
+}
+
+/**
+ * Fee-only, or fee-only plus the exact supplemental tail on multi-signer creation: one payer assertion, optionally
+ * followed by one token-account assertion on the reviewed creator collateral token account.
+ */
+export function isMimirBetaWalletRewriteV1(reviewedMessage: Uint8Array, walletMessage: Uint8Array,
+  collateralTokenAccount?: Address | null): boolean {
+  return walletGuardTailLength(reviewedMessage, walletMessage, collateralTokenAccount) >= 0;
+}
+
+// Borsh 0.10: AssertAccountInfoMulti, FailedEncodedMessage, 3 assertions:
+// Lamports >= u64; KnownOwner == System; DataLength == 0. Floor is supplemental.
+function isPayerGuardData(data: ArrayLike<number>): boolean {
+  return data.length === 26 && data[0] === 6 && data[1] === 5 && data[2] === 3 && data[3] === 0 &&
+    data[12] === 4 && data[13] === 3 && data[14] === 0 && data[15] === 0 && data[16] === 1 &&
+    Array.from(data).slice(17).every((byte) => byte === 0);
+}
+
+// Borsh 0.10: AssertTokenAccountMulti, FailedEncodedMessage, 6 assertions: OwnerIsDerived; Amount >= u64;
+// Delegate == None; DelegatedAmount == 0; Owner == payer; CloseAuthority == None. Floor is supplemental.
+const TOKEN_GUARD_HEAD = [10, 5, 6, 8, 2];
+const TOKEN_GUARD_MIDDLE = [4, 3, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+const TOKEN_GUARD_TAIL = [0, 7, 0, 0];
+function isTokenGuardData(data: ArrayLike<number>, payer: Address): boolean {
+  const bytes = Array.from(data);
+  const owner = Array.from(getAddressEncoder().encode(payer));
+  return bytes.length === 64 && TOKEN_GUARD_HEAD.every((byte, index) => bytes[index] === byte) &&
+    TOKEN_GUARD_MIDDLE.every((byte, index) => bytes[13 + index] === byte) &&
+    owner.every((byte, index) => bytes[28 + index] === byte) && TOKEN_GUARD_TAIL.every((byte, index) => bytes[60 + index] === byte);
+}
+
+/** Number of admitted terminal guard instructions (0 for fee-only), or -1 when the rewrite is not admitted. */
+function walletGuardTailLength(reviewedMessage: Uint8Array, walletMessage: Uint8Array,
+  collateralTokenAccount?: Address | null): number {
+  if (isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage, walletMessage)) return 0;
   try {
     const reviewed = decodeStrictV1Message(reviewedMessage);
     const wallet = decodeStrictV1Message(walletMessage);
-    if (reviewed.header.numSignerAccounts < 2 || reviewed.staticAccounts.includes(LIGHTHOUSE_ASSERTION_PROGRAM as Address)) return false;
-    const last = wallet.instructionHeaders.length - 1;
-    const header = wallet.instructionHeaders[last];
-    const payload = wallet.instructionPayloads[last];
-    if (!header || !payload || wallet.staticAccounts[header.programAccountIndex] !== LIGHTHOUSE_ASSERTION_PROGRAM ||
-      header.programAccountIndex < wallet.header.numSignerAccounts ||
-      header.programAccountIndex < wallet.staticAccounts.length - wallet.header.numReadonlyNonSignerAccounts ||
-      payload.instructionAccountIndices.length !== 1 || payload.instructionAccountIndices[0] !== 0) return false;
-    const data = payload.instructionData;
-    // Borsh 0.10: AssertAccountInfoMulti, FailedEncodedMessage, 3 assertions:
-    // Lamports >= u64; KnownOwner == System; DataLength == 0. Floor is supplemental.
-    if (data.length !== 26 || data[0] !== 6 || data[1] !== 5 || data[2] !== 3 || data[3] !== 0 ||
-      data[12] !== 4 || data[13] !== 3 || data[14] !== 0 || data[15] !== 0 || data[16] !== 1 ||
-      Array.from(data).slice(17).some((byte) => byte !== 0)) return false;
-    const guardProgramIndex = header.programAccountIndex;
+    if (reviewed.header.numSignerAccounts < 2 || reviewed.staticAccounts.includes(LIGHTHOUSE_ASSERTION_PROGRAM as Address)) return -1;
+    const count = wallet.instructionHeaders.length;
+    const guardAt = (index: number) => {
+      const header = wallet.instructionHeaders[index];
+      const payload = wallet.instructionPayloads[index];
+      return header && payload && wallet.staticAccounts[header.programAccountIndex] === LIGHTHOUSE_ASSERTION_PROGRAM &&
+        header.programAccountIndex >= wallet.staticAccounts.length - wallet.header.numReadonlyNonSignerAccounts &&
+        payload.instructionAccountIndices.length === 1 ? { header, payload, target: payload.instructionAccountIndices[0]! } : null;
+    };
+    const payerGuard = (index: number) => {
+      const guard = guardAt(index);
+      return guard && guard.target === 0 && isPayerGuardData(guard.payload.instructionData) ? guard : null;
+    };
+    let tail: number;
+    const lastPayer = payerGuard(count - 1);
+    if (lastPayer) tail = 1;
+    else {
+      const token = guardAt(count - 1);
+      if (!collateralTokenAccount || !token || !payerGuard(count - 2) || !reviewed.staticAccounts.includes(collateralTokenAccount) ||
+        wallet.staticAccounts[token.target] !== collateralTokenAccount ||
+        !isTokenGuardData(token.payload.instructionData, wallet.staticAccounts[0]!)) return -1;
+      tail = 2;
+    }
+    const guardProgramIndex = wallet.instructionHeaders[count - 1]!.programAccountIndex;
     const remap = (index: number) => {
       if (index === guardProgramIndex) throw new Error("guard program is referenced by a core instruction");
       return index > guardProgramIndex ? index - 1 : index;
     };
+    const kept = count - tail;
     const stripped: CompiledV1Message = {
       ...wallet,
       header: { ...wallet.header, numReadonlyNonSignerAccounts: wallet.header.numReadonlyNonSignerAccounts - 1 },
       numStaticAccounts: wallet.numStaticAccounts - 1,
-      numInstructions: wallet.numInstructions - 1,
+      numInstructions: wallet.numInstructions - tail,
       staticAccounts: wallet.staticAccounts.filter((_, index) => index !== guardProgramIndex),
-      instructionHeaders: wallet.instructionHeaders.slice(0, last).map((entry) => ({
+      instructionHeaders: wallet.instructionHeaders.slice(0, kept).map((entry) => ({
         ...entry, programAccountIndex: remap(entry.programAccountIndex),
       })),
-      instructionPayloads: wallet.instructionPayloads.slice(0, last).map((entry) => ({
+      instructionPayloads: wallet.instructionPayloads.slice(0, kept).map((entry) => ({
         ...entry, instructionAccountIndices: entry.instructionAccountIndices.map(remap),
       })),
     };
     return isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage,
-      new Uint8Array(getCompiledTransactionMessageEncoder().encode(stripped)));
-  } catch { return false; }
+      new Uint8Array(getCompiledTransactionMessageEncoder().encode(stripped))) ? tail : -1;
+  } catch { return -1; }
 }
 
 function isWalletFeeInstruction(programKey: string, accountCount: number, data: ArrayLike<number>): boolean {
@@ -249,12 +300,13 @@ function nonFeeInstructionIndexes(messageBytes: Uint8Array): number[] {
  * Maps each reviewed non-fee outer instruction index to its index in an admitted wallet rewrite;
  * throws unless the wallet message is such a rewrite.
  */
-export function mimirBetaReviewedToWalletInstructionIndexesV1(reviewedMessage: Uint8Array, walletMessage: Uint8Array): ReadonlyMap<number, number> {
-  if (!isMimirBetaWalletRewriteV1(reviewedMessage, walletMessage)) throw new Error("wallet message is not an admitted rewrite of the review");
+export function mimirBetaReviewedToWalletInstructionIndexesV1(reviewedMessage: Uint8Array, walletMessage: Uint8Array,
+  collateralTokenAccount?: Address | null): ReadonlyMap<number, number> {
+  const tail = walletGuardTailLength(reviewedMessage, walletMessage, collateralTokenAccount);
+  if (tail < 0) throw new Error("wallet message is not an admitted rewrite of the review");
   const reviewed = nonFeeInstructionIndexes(reviewedMessage);
-  const guarded = !isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage, walletMessage);
-  const last = decodeStrictV1Message(walletMessage).instructionHeaders.length - 1;
-  const wallet = nonFeeInstructionIndexes(walletMessage).filter((index) => !guarded || index !== last);
+  const kept = decodeStrictV1Message(walletMessage).instructionHeaders.length - tail;
+  const wallet = nonFeeInstructionIndexes(walletMessage).filter((index) => index < kept);
   if (reviewed.length !== wallet.length) throw new Error("non-fee instruction counts differ");
   return new Map(reviewed.map((index, position) => [index, wallet[position]!]));
 }
@@ -535,6 +587,8 @@ export async function verifyMimirBetaWalletSignedTransactionV1(args: Readonly<{
   preservedSignatures: readonly MimirBetaSignerSignature[];
   /** Local identities completed only on the admitted final wallet message; empty preserved evidence supports wallet-first. */
   localSigners?: readonly Readonly<{ address: Address; keyPair: CryptoKeyPair }>[];
+  /** Reviewed creator collateral token account a supplemental wallet token-account assertion may target. */
+  collateralTokenAccount?: Address | null;
 }>): Promise<Readonly<{
   serializedTransaction: Uint8Array;
   /** The wallet message is the record: receipts and reconciliation bind these bytes and hash. */
@@ -558,7 +612,7 @@ export async function verifyMimirBetaWalletSignedTransactionV1(args: Readonly<{
   catch { return betaError("RECEIPT_MISMATCH", "wallet changed the reviewed Transaction v1 message"); }
   assertCaps(walletCompiled.staticAccounts.length, walletCompiled.instructionHeaders.length,
     walletCompiled.header.numSignerAccounts, args.walletSignedTransaction.length);
-  if (!isMimirBetaWalletRewriteV1(args.transaction.serializedMessage, walletMessage)) {
+  if (!isMimirBetaWalletRewriteV1(args.transaction.serializedMessage, walletMessage, args.collateralTokenAccount)) {
     betaError("RECEIPT_MISMATCH", "wallet changed the reviewed Transaction v1 message");
   }
   const rewritten = !bytesEqual(walletMessage, args.transaction.serializedMessage);

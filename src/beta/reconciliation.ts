@@ -54,7 +54,7 @@ import {
   type MimirBetaReconciliationRpc,
 } from "./rpc.js";
 import { assertMimirBetaReviewedMessageV1, isMimirBetaWalletRewriteV1, mimirBetaReviewedMessageOfWalletV1,
-  mimirBetaReviewedToWalletInstructionIndexesV1, validMimirBetaWalletConfigV1 } from "./transactionV1.js";
+  mimirBetaReviewedToWalletInstructionIndexesV1, mimirBetaReviewCollateralTokenAccountV1, validMimirBetaWalletConfigV1 } from "./transactionV1.js";
 import type {
   MimirBetaAccount,
   MimirBetaAccountFingerprint,
@@ -938,7 +938,8 @@ async function verifySuccess(
   let walletInstructionIndexes: ReadonlyMap<number, number>;
   try {
     walletInstructionIndexes = mimirBetaReviewedToWalletInstructionIndexesV1(
-      mimirBetaReviewedMessageOfWalletV1(parsed.messageBytes, reviewedStep.review), parsed.messageBytes);
+      mimirBetaReviewedMessageOfWalletV1(parsed.messageBytes, reviewedStep.review), parsed.messageBytes,
+      mimirBetaReviewCollateralTokenAccountV1(reviewedStep.review));
   } catch { return conflict("reviewed outer instructions cannot be mapped to the wallet message"); }
   const programDeltaExpectations = new Map<number, bigint>();
   const preToken = tokenMaps(transaction.meta.preTokenBalances);
@@ -1096,7 +1097,8 @@ async function verifyReceiptEvidence(args: {
   const parsed = parseRawV1Transaction(transaction.transactionBytes);
   if (transaction.version !== 1 || transaction.signature !== receipt.signature || parsed.signatures[0] !== receipt.signature ||
     !sameStrings(parsed.signatures, transaction.signatures) || !bytesEqual(parsed.messageBytes, transaction.messageBytes) ||
-    args.preparedStep && !isMimirBetaWalletRewriteV1(args.preparedStep.transaction.serializedMessage, parsed.messageBytes)) conflict("raw transaction signature/message differs from receipt");
+    args.preparedStep && !isMimirBetaWalletRewriteV1(args.preparedStep.transaction.serializedMessage, parsed.messageBytes,
+      mimirBetaReviewCollateralTokenAccountV1(args.preparedStep.review))) conflict("raw transaction signature/message differs from receipt");
   const messageHash = hex(await sha256(parsed.messageBytes));
   if (messageHash !== receipt.messageHash) conflict("raw transaction message hash differs from receipt");
   const resolved = assertFinalizedMessageEnvelope(parsed, reviewedStep, transaction);

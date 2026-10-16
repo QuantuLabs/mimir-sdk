@@ -15,6 +15,7 @@ import {
   isMimirBetaFeeOnlyWalletRewriteV1,
   isMimirBetaWalletRewriteV1,
   mimirBetaReviewedMessageOfWalletV1,
+  mimirBetaReviewCollateralTokenAccountV1,
   mimirBetaReviewedToWalletInstructionIndexesV1,
   partiallySignMimirBetaTransactionV1,
   verifyMimirBetaWalletSignedTransactionV1,
@@ -1032,4 +1033,54 @@ console.log("beta Transaction v1 tests passed");
   const wideGuard = rewrite(wide.serializedMessage, (m) => addGuard(m));
   assert.equal(isMimirBetaWalletRewriteV1(wide.serializedMessage, wideGuard), false);
   console.log("beta Transaction v1 wallet-first guard tests passed");
+}
+
+// Solflare COLA-paid creation (real N2515 bytes): payer guard, then a token-account guard on the reviewed collateral account.
+{
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/solflareGuardColaCreation.json", import.meta.url), "utf8"));
+  const messageOf = (b64: string) => new Uint8Array(getTransactionDecoder().decode(Buffer.from(b64, "base64")).messageBytes);
+  const reviewed = messageOf(fixture.reviewedWireBase64), final = messageOf(fixture.enrichedTxBase64);
+  const collateral = fixture.collateralTokenAccount as Address, payer = fixture.payer as Address;
+  assert.equal(isMimirBetaFeeOnlyWalletRewriteV1(reviewed, final), false);
+  assert.equal(isMimirBetaWalletRewriteV1(reviewed, final), false, "token guard needs the reviewed collateral account");
+  assert.equal(isMimirBetaWalletRewriteV1(reviewed, final, payer), false, "token guard on another account");
+  assert.equal(isMimirBetaWalletRewriteV1(reviewed, final, collateral), true, "observed Solflare COLA guards");
+  assert.deepEqual([...mimirBetaReviewedToWalletInstructionIndexesV1(reviewed, final, collateral)], Array.from({ length: 8 }, (_, i) => [i, i]));
+  assert.throws(() => mimirBetaReviewedToWalletInstructionIndexesV1(reviewed, final));
+  const W = getCompiledTransactionMessageDecoder().decode(final) as CompiledV1;
+  const last = W.instructionHeaders.length - 1, collateralIndex = W.staticAccounts.indexOf(collateral);
+  const encode = (m: CompiledV1) => new Uint8Array(getCompiledTransactionMessageEncoder().encode(m));
+  const setGuard = (at: number, patch: (p: CompiledV1["instructionPayloads"][number]) => CompiledV1["instructionPayloads"][number]) =>
+    encode({ ...W, instructionPayloads: W.instructionPayloads.map((p, i) => i === at ? patch(p) : p) });
+  const tokenData = (at: number, value: number) => setGuard(last, (p) => { const d = Uint8Array.from(p.instructionData); d[at] = value; return { ...p, instructionData: d }; });
+  const order = (indexes: number[]) => encode({ ...W, numInstructions: indexes.length,
+    instructionHeaders: indexes.map((i) => W.instructionHeaders[i]!), instructionPayloads: indexes.map((i) => W.instructionPayloads[i]!) });
+  const core = Array.from({ length: last - 1 }, (_, i) => i);
+  for (const floor of [0, 0xff]) {
+    const m = setGuard(last, (p) => { const d = Uint8Array.from(p.instructionData); d.fill(floor, 5, 13); return { ...p, instructionData: d }; });
+    assert.equal(isMimirBetaWalletRewriteV1(reviewed, m, collateral), true, `token floor ${floor}`);
+  }
+  for (let at = 0; at < 64; at += 1) {
+    if (at >= 5 && at < 13) continue;
+    const original = W.instructionPayloads[last]!.instructionData[at]!;
+    assert.equal(isMimirBetaWalletRewriteV1(reviewed, tokenData(at, original ^ 1), collateral), false, `token guard byte ${at}`);
+  }
+  const rejected: Array<[string, Uint8Array]> = [
+    ["token guard on the asset", setGuard(last, (p) => ({ ...p, instructionAccountIndices: [1] }))],
+    ["token guard on another writable account", setGuard(last, (p) => ({ ...p, instructionAccountIndices: [collateralIndex === 2 ? 3 : 2] }))],
+    ["token guard extra account", setGuard(last, (p) => ({ ...p, instructionAccountIndices: [collateralIndex, collateralIndex] }))],
+    ["token guard trailing byte", setGuard(last, (p) => ({ ...p, instructionData: Uint8Array.from([...p.instructionData, 0]) }))],
+    ["payer guard byte", setGuard(last - 1, (p) => { const d = Uint8Array.from(p.instructionData); d[13] ^= 1; return { ...p, instructionData: d }; })],
+    ["token guard only", order([...core, last])],
+    ["token guard first", order([...core, last, last - 1])],
+    ["token guard twice", order([...core, last - 1, last, last])],
+    ["payer guard twice", order([...core, last - 1, last - 1])],
+    ["guards before core", order([last - 1, last, ...core])],
+  ];
+  for (const [label, m] of rejected) assert.equal(isMimirBetaWalletRewriteV1(reviewed, m, collateral), false, label);
+  const burn = (source: Address, authority: Address) => ({ proof: { kind: "spl-token-burn-checked", sourceTokenAccount: source, authority } });
+  assert.equal(mimirBetaReviewCollateralTokenAccountV1({ authority: payer, expectedWrites: [burn(collateral, payer), burn(collateral, payer)] }), collateral);
+  assert.equal(mimirBetaReviewCollateralTokenAccountV1({ authority: payer, expectedWrites: [burn(collateral, asset)] }), null);
+  assert.equal(mimirBetaReviewCollateralTokenAccountV1({ authority: payer, expectedWrites: [burn(collateral, payer), burn(asset, payer)] }), null);
+  console.log("beta Transaction v1 Solflare COLA guard tests passed");
 }

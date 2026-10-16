@@ -7,7 +7,7 @@ import { sha256 as sha256Sync } from "@noble/hashes/sha2.js";
 import { getPublicKeyFromAddress } from "@solana/addresses";
 import { signatureBytes, verifySignature } from "@solana/keys";
 import bs58 from "bs58";
-import { assertMimirBetaReviewedMessageV1, isMimirBetaWalletRewriteV1, validMimirBetaTransactionV1Limits, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, mimirBetaReviewedMessageOfWalletV1 } from "./transactionV1.js";
+import { assertMimirBetaReviewedMessageV1, isMimirBetaWalletRewriteV1, mimirBetaReviewCollateralTokenAccountV1, validMimirBetaTransactionV1Limits, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, mimirBetaReviewedMessageOfWalletV1 } from "./transactionV1.js";
 import type { MimirBetaCluster } from "./deployment.js";
 import type { MimirBetaEligiblePool } from "./discovery.js";
 import { betaError } from "./errors.js";
@@ -427,7 +427,7 @@ export async function assertMimirBetaFusedSignedTransaction(args: {
   catch { return betaError("RECEIPT_MISMATCH", "signed transaction message differs from reviewed bytes"); }
   if (!bytesEqual(reviewedBytes, preparedStep.transaction.serializedMessage) ||
     !bytesEqual(preparedStep.transaction.serializedTransaction.subarray(0, reviewedBytes.length), reviewedBytes) ||
-    !isMimirBetaWalletRewriteV1(reviewedBytes, walletMessage)) {
+    !isMimirBetaWalletRewriteV1(reviewedBytes, walletMessage, mimirBetaReviewCollateralTokenAccountV1(preparedStep.review))) {
     betaError("RECEIPT_MISMATCH", "signed transaction message differs from reviewed bytes");
   }
   assertMimirBetaReviewedMessageV1(walletMessage, preparedStep, "RECEIPT_MISMATCH");
@@ -731,7 +731,8 @@ export function createMimirBetaStageReceipt(args: {
   readonly signedMessage?: Uint8Array;
 }): MimirBetaStageReceipt {
   const signedMessage = args.signedMessage ?? args.preparedStep.transaction.serializedMessage;
-  if (!isMimirBetaWalletRewriteV1(args.preparedStep.transaction.serializedMessage, signedMessage)) {
+  if (!isMimirBetaWalletRewriteV1(args.preparedStep.transaction.serializedMessage, signedMessage,
+    mimirBetaReviewCollateralTokenAccountV1(args.preparedStep.review))) {
     betaError("RECEIPT_MISMATCH", "wallet changed the reviewed Transaction v1 message");
   }
   if (args.preparedStep.step.stepId !== args.preparedStep.review.stepId ||
@@ -866,7 +867,7 @@ function reviewedMessageHashOf(receipt: MimirBetaStageReceipt): string | null {
   try {
     const walletMessage = fromBase64(receipt.messageBase64);
     const reviewed = mimirBetaReviewedMessageOfWalletV1(walletMessage, receipt.reviewedStep.review);
-    return isMimirBetaWalletRewriteV1(reviewed, walletMessage) ? hex(sha256Sync(reviewed)) : null;
+    return isMimirBetaWalletRewriteV1(reviewed, walletMessage, mimirBetaReviewCollateralTokenAccountV1(receipt.reviewedStep.review)) ? hex(sha256Sync(reviewed)) : null;
   } catch { return null; }
 }
 
