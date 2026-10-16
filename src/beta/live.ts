@@ -1364,8 +1364,8 @@ export async function mimirClassicExecutionAttachFromState(a: Readonly<{
 }
 
 export class MimirClassicNativeNotReadyError extends MimirBetaError {
-  constructor(readonly readiness: MimirClassicNativeReadiness) {
-    super("CLASSIC_NATIVE_NOT_READY", `row ${readiness.row} native history not ready (age ${readiness.ageSecs}s, ` +
+  constructor(readonly readiness: MimirClassicNativeReadiness, readonly activated = false) {
+    super("CLASSIC_NATIVE_NOT_READY", `${activated ? "activation done; waiting for a fresh swap to publish: " : ""}row ${readiness.row} native history not ready (age ${readiness.ageSecs}s, ` +
       `eligible span ${readiness.maxEligibleSpanSecs ?? "none"}, oldest span ${readiness.oldestSpanSecs}s)`, readiness.observation);
     this.name = "MimirClassicNativeNotReadyError";
   }

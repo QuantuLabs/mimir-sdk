@@ -1413,6 +1413,7 @@ interface OnePoolClassicAssembly {
   readonly specs: readonly ExpectedTransitionSpec[];
   readonly proposalSpecs: readonly ExpectedTransitionSpec[];
   readonly transientAddresses: readonly Address[];
+  readonly assertNativeReady: (activated: boolean) => void;
 }
 
 interface ReviewTarget {
@@ -1637,16 +1638,6 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
         instructionAccount(dependencies.deployment.physicalCollection, false, true), instructionAccount(args.identity.asset, true, true)],
       sourceBundleAccountCount: sourceAccounts.length, ticker: args.ticker });
   };
-  if (nativeTails.some(Boolean)) {
-    const nowUnix = mimirAuthenticClockUnix(context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), context.slot, "classic native Clock is not authentic");
-    for (const [row, tail] of nativeTails.entries()) {
-      if (!tail) continue;
-      const pool = selectedPools[row]!; const observation = nativeObservation(row);
-      const readiness = mimirClassicNativeRowReadiness({ row, pool, poolAccount: context.captureAccounts.get(pool.pool), observation,
-        observationAccount: context.captureAccounts.get(observation), nowUnix, cluster: generationCluster(dependencies.deployment.cluster), dual: duals[row] });
-      if (!readiness.ready && !duals[row]) throw new MimirClassicNativeNotReadyError(readiness);
-    }
-  }
   const intervalNowUnix = intervals.some(Boolean)
     ? mimirAuthenticClockUnix(context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), context.slot, "classic interval Clock is not authentic") : 0n;
   intervals.forEach((r, row) => { if (r === "damm-onlyb-interval-v1" || r === "damm-reserve-interval-v3") assertMimirClassicDammRecipePolicy({ row,
@@ -1683,12 +1674,6 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       recipes: [...rows, ...converterRows].map(({ recipe }) => recipe), action: "fresh-creation", executionKind: "classic", converterSourceCount: converterRows.length });
     const [execution] = await deriveMimirClassicExecutionAddress(dependencies.deployment.mimirProgramId, addressBytes(feedId));
     const mode = mimirClassicSampleOnlyRows(layout, minSources).some((row) => mimirFusedRecipeNeedsWarmup(layout.descriptors[row]!)) ? "sample" as const : "publish" as const;
-    if (mode === "publish") intervals.forEach((r, row) => {
-      if (r !== "orca-marker-quiet") return;
-      const marker = mimirClassicOrcaMarkerReadiness({ row, pool: selectedPools[row]!.pool, poolAccount: context.captureAccounts.get(selectedPools[row]!.pool),
-        nowUnix: intervalNowUnix, cluster });
-      if (!marker.ready) throw new MimirClassicNativeNotReadyError(marker);
-    });
     const closure = buildMimirInitFusedClassicClosure({ programId: dependencies.deployment.mimirProgramId, payer: args.authority, execution, collateralLock: pdas.collateralLock[0],
       snapshot: pdas.snapshot[0], feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0], registry: context.registry.address,
       feedId: addressBytes(feedId), layout, witnesses: [...rows, ...converterRows].map(({ witness }) => witness), primary: rows,
@@ -1702,6 +1687,24 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
         converterSourceCount: converterRows.length, feedConfigRevision: 1n, ringNewestSlots: [...rows, ...converterRows].map(() => 0n) } });
     return { layout, execution, mode, closure, refresh };
   })();
+  const assertNativeReady = (activated: boolean) => {
+    if (nativeTails.some(Boolean)) {
+      const nowUnix = mimirAuthenticClockUnix(context.captureAccounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), context.slot, "classic native Clock is not authentic");
+      for (const [row, tail] of nativeTails.entries()) {
+        if (!tail) continue;
+        const pool = selectedPools[row]!; const observation = nativeObservation(row);
+        const readiness = mimirClassicNativeRowReadiness({ row, pool, poolAccount: context.captureAccounts.get(pool.pool), observation,
+          observationAccount: context.captureAccounts.get(observation), nowUnix, cluster: generationCluster(dependencies.deployment.cluster), dual: duals[row] });
+        if (!readiness.ready && !duals[row]) throw new MimirClassicNativeNotReadyError(readiness, activated);
+      }
+    }
+    if (classic?.mode === "publish") intervals.forEach((r, row) => {
+      if (r !== "orca-marker-quiet") return;
+      const marker = mimirClassicOrcaMarkerReadiness({ row, pool: selectedPools[row]!.pool, poolAccount: context.captureAccounts.get(selectedPools[row]!.pool),
+        nowUnix: intervalNowUnix, cluster });
+      if (!marker.ready) throw new MimirClassicNativeNotReadyError(marker, activated);
+    });
+  };
   const readyInstructions = classic?.closure ?? [];
   const readySnapshotInstructions = classic ? [classic.refresh] : [];
   const sampledWarming = classic?.mode === "sample";
@@ -1846,6 +1849,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   const step = steps.find((candidate) => candidate.stepId === reconciliation.nextStepId) ?? null;
   if (!step || reconciliation.action !== "review-next-step" && reconciliation.action !== "retry-once") return { ...preparedBase({ draft, selectedPools: draftPools, plan, reconciliation, next: null }), ...warming, ...classicAdmission, resolvedVariant: variant, feedId,
     ...(temporalMode ? { temporalMode } : {}) };
+  if (assemblyMode === false) assertNativeReady(step.stepId === "classic:ready");
   const selectClassicStep = (candidate: MimirBetaPlanStep): FundingStepSelection & { readonly transientAddresses: readonly Address[] } => {
     let instructions: readonly MimirBetaInstruction[];
     let specs: readonly ExpectedTransitionSpec[];
@@ -1894,7 +1898,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       sourceRing: sourceArtifacts.artifacts[0]!.sourceRing, rowSources, currentPoint: pointMode,
       tickerPda, ticker: args.ticker, identity: args.identity,
       canonicalDraftJson: draft.canonicalDraftJson, draftHash: draft.draftHash, instructions, specs,
-      proposalSpecs, transientAddresses };
+      proposalSpecs, transientAddresses, assertNativeReady };
   }
   const activationRemaining = steps.slice(step.ordinal).some((candidate) => candidate.stepId === "classic:activate");
   if (oneCharFunding && activationRemaining) requireOneCharAllowance(context, 1);
@@ -2821,6 +2825,7 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
   if (!step || reconciliation.action !== "review-next-step" && reconciliation.action !== "retry-once") {
     return { ...preparedBase({ draft, selectedPools, plan, reconciliation, next: null }), ...attached };
   }
+  assemblies.forEach(({ assembly }) => assembly.assertNativeReady(step.stepId !== "composite:activate"));
   const rootFundingSpecs = (outerInstructionIndex: number): readonly ExpectedTransitionSpec[] => rootOneCharFunding
     ? [oneCharAllowanceTransition(rootOneCharFunding, program)] : [
       accountTransition(args.creatorCollateralTokenAccount, "write", dependencies.deployment.tokenProgramId, 165,

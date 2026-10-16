@@ -1053,6 +1053,10 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       if (index === 9) data.set(collateralLockData(resume.slot ?? compositeSimulationSlot, compositeSimulationUnixTs));
       if (index === 10) data.set(tickerClaimData(addresses[5]!));
       if (index === 8) data.set(atomicSnapshot(resume.slot ?? compositeSimulationSlot, resume.pools?.length ?? 1));
+      if (index === 8 && resume.recipes?.[0] === "native-bounded") {
+        data[OFFSETS.snapshotSource] = 5; putU64(data, OFFSETS.snapshotRevision, 1n);
+        for (const offset of [OFFSETS.priceX64, OFFSETS.priceLowerX64, OFFSETS.priceUpperX64]) putU128(data, offset, 1n);
+      }
       return { owner: mimirProgramId, executable: false, lamports: 1n, data };
     }
     return accounts.get(address) ?? null;
@@ -3845,3 +3849,47 @@ console.log("beta creation-stage tests passed");
   assert.equal(calls.simulation, 0);
 }
 console.log("N2195 repro tests passed");
+
+
+// N2451: a landed native-bounded activation resumes to its own reconciliation; the pre-sign gates never refuse our own landed state.
+{
+  const observationData = (pool: Address, age: bigint) => { const d = new Uint8Array(4_075); const v = new DataView(d.buffer);
+    d.set([122, 174, 197, 53, 129, 9, 165, 132]); d[8] = 1; v.setUint16(9, 1, true); d.set(addressBytes(pool), 11);
+    v.setBigUint64(43, 700n, true); v.setBigUint64(83, 1000n - age, true); v.setBigUint64(4_043, 1000n - age, true); return d; };
+  const native = (age: bigint, extra: Readonly<{ address: Address; owner: Address; data: Uint8Array<ArrayBuffer> }>[] = []) => ({ pools: [cpmmPool],
+    recipes: ["native-bounded" as const], nativeAccounts: [{ address: cpmmObservation, owner: cpmmProgram, data: observationData(cpmmPoolAddress, age) }, ...extra] });
+  const first = await creationFixture(1, [governanceAuthority], "classic", addr(9), native(5n));
+  assert.deepEqual(first.plan.steps.map((step) => step.stepId), ["classic:activate"]);
+  const receipt = await signedStageReceipt(first.next!);
+  const landed = { state: "finalized" as const, stepId: receipt.stepId, signature: receipt.signature, observedSlot: 5n, accountContextSlot: 5n,
+    messageHash: receipt.messageHash, evidenceHash: "e".repeat(64), writes: receipt.reviewedStep.step.expectedWrites.map((write, index) => ({
+      index, address: write.address, kind: write.proof.kind, evidenceHash: "f".repeat(64) })) };
+  for (const age of [100n, 5n]) {
+    const resumed = await creationFixture(1, [governanceAuthority], "classic", addr(9), { ...native(age), pools: first.selectedPools!,
+      receipts: [receipt], observations: [landed as never], assignedTickerConfig: first.plan.feed });
+    assert.deepEqual([resumed.draftHash, resumed.reconciliation.action, resumed.next], [first.draftHash, "complete", null],
+      `own landed activation and ticker reconcile (pool age ${age}s)`);
+  }
+  const [tickerPda] = await deriveMimirBetaTickerPda(addr(10), common.ticker);
+  for (const ticker of [{ assignedTickerConfig: addr(99) }, { nativeAccounts: native(5n, [{ address: tickerPda, owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, data: new Uint8Array(5) }]).nativeAccounts }]) {
+    await assert.rejects(creationFixture(1, [governanceAuthority], "classic", addr(9), { ...native(5n), ...ticker }),
+      (error: unknown) => error instanceof MimirBetaError && error.code === "ACCOUNT_MALFORMED", "a foreign or malformed ticker is still refused");
+  }
+  const split = await Promise.all([0, 1, 2, 3, 4].map(async (i) => {
+    if (i === 0) return { pool: cpmmPool, observation: cpmmObservation };
+    const pool = addr(240 + i);
+    const staticAccounts = cpmmPool.creation.staticAccounts.map((a, j) => a.role === "pool" ? { ...a, address: pool } : a.role === "amm-config" ? a : { ...a, address: addr(244 + 2 * i + j) });
+    const [observation] = await deriveMimirBetaPda({ programId: cpmmProgram, seed: "observation", values: [addressBytes(pool)] });
+    return { pool: { ...cpmmPool, pool, descriptorId: `cpmm-${i}`, canonicalPairKey: `cpmm-${i}`, baseVault: staticAccounts[0]!.address,
+      quoteVault: staticAccounts[1]!.address, creation: { ...cpmmPool.creation, staticAccounts, observationState: observation } } as MimirBetaEligiblePool, observation };
+  }));
+  const splitArgs = (age: bigint) => ({ pools: split.map(({ pool }) => pool), recipes: split.map(() => "native-bounded" as const),
+    nativeAccounts: split.map(({ pool, observation }) => ({ address: observation, owner: cpmmProgram, data: observationData(pool.pool, age) })) });
+  const splitPlan = await creationFixture(1, [governanceAuthority], "classic", addr(9), splitArgs(5n));
+  assert.deepEqual(splitPlan.plan.steps.map((step) => step.stepId), ["classic:proposal-init", "classic:activate", "classic:ready"]);
+  const notReady = await creationFixture(1, [governanceAuthority], "classic", addr(9), splitArgs(100n)).catch((error: unknown) => error);
+  assert.ok(notReady instanceof MimirClassicNativeNotReadyError && !notReady.activated && /^CLASSIC_NATIVE_NOT_READY:row 0/.test(notReady.message), String(notReady));
+  const waiting = new MimirClassicNativeNotReadyError(notReady.readiness, true);
+  assert.match(waiting.message, /^CLASSIC_NATIVE_NOT_READY:activation done; waiting for a fresh swap to publish: row 0/);
+}
+console.log("N2451 creation resume tests passed");
