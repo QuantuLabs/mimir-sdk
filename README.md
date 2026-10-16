@@ -306,25 +306,39 @@ sequence for integrating Mimir with another Solana program:
 
 ```ts
 const instructions = createMimirRefreshReadConsumerInstructions({
-  preReadInstructions: [refreshIx],
+  preReadInstructions: [fusedPublishIx], // tag 89
   snapshot,
   feedConfig,
   registry,
   sourcingPlan,
-  feedTwap,
-  policy: {
-    ...policy,
-    expectedSnapshotRevision,
-    expectedTwapRevision,
-  },
+  policy: { ...policy, expectedSnapshotRevision },
   consumerInstruction,
 });
 ```
 
-The returned order is `preReadInstructions -> consumer`. By default the helper
-requires an exact snapshot revision, requires an exact TWAP revision when
-`RequireLiveTwapState` is set, requires the consumer instruction to read the
-verified `FeedSnapshot`, and rejects consumer instructions that write verified
-oracle accounts. Accepted pre-read shapes are the fused
-`RefreshFeedTwapFromRingsAndSnapshot` instruction, optionally preceded by
-`RefreshSourceRingV1` refreshes of its own source rings.
+The returned order is `preReadInstructions -> consumer`. The only accepted
+classic pre-read is the immediately preceding fused publish (tag 89) over the
+canonical snapshot/execution pair. `createMimirCompositeRefreshReadConsumerInstructions`
+does the same for composites: the fused composite producer (tag 87), optionally
+preceded by one tag-89 component publish. By default the helpers require an
+exact snapshot revision, require the consumer instruction to read the verified
+snapshot, and reject consumer instructions that write verified oracle accounts.
+Do not set `RequireLiveTwapState`: on mainnet v1 VerifySnapshot always refuses
+it, because the public TWAP account is never allocated.
+
+VerifySnapshot (the generic reader) accepts `ATOMIC_LITE` (spot) snapshots. It
+rejects `MIXED_BOUNDED`, `SAMPLED_INTERVAL` and `CURRENT_POINT` snapshots by
+design; those are consumed through the in-transaction proof path.
+
+## Mainnet v1 integrator notes
+
+- Activation no longer allocates the public feed TWAP account, the public source
+  rings or the CPMM public native proof. Their PDAs (`findFeedTwapPda`,
+  `findSourceRingPda`, `findNativeTwapProofPda`, `SourcingPlan.twap_state`) stay
+  reserved in the activation account list and remain empty System accounts.
+  Live ring/TWAP state lives privately in the fused execution account.
+- Legacy refreshers (`RefreshFeedTwapFromRingsAndSnapshot`, `RefreshSourceRingV1`,
+  `CloseStaleProofOrBucketV1` tag 74) are refused on mainnet. Refresh through the
+  fused producers (tag 89 classic, tag 87 composite).
+- The generic reader accepts `ATOMIC_LITE` snapshots only; see above.
+- Do not pass the reserved accounts to `ReclaimExcessRentV1` (tag 91).

@@ -1,6 +1,7 @@
 # Mimir Feed Diagnostics Spec
 
-Status: draft v0
+Status: draft v0 — not implemented. Mainnet v1 has no public ring, bucket or
+TWAP writer.
 
 Goal: every Mimir feed exposes rich market information, including long-tail
 asset risk signals, while the hot refresh path stays cheap enough to run inside

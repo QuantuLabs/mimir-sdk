@@ -207,6 +207,7 @@ export function findSourceConfigPda(
   );
 }
 
+/** Reserved address in the activation account list; never allocated by mainnet v1 activation. */
 export function findFeedTwapPda(
   feedId: Uint8Array,
   twapVersion = 0,
@@ -220,6 +221,7 @@ export function findFeedTwapPda(
   );
 }
 
+/** Reserved address in the activation account list; never allocated by mainnet v1 activation. */
 export function findSourceRingPda(
   feedId: Uint8Array,
   sourceIndex: number,
@@ -255,6 +257,7 @@ export function findOnlyBWitnessPda(feedId: Uint8Array, programId = CANONICAL_MI
   return findProgramAddressCached([Buffer.from("onlyb_witness"), Buffer.from(feedId)], programId);
 }
 
+/** Reserved address in the activation account list; never allocated by mainnet v1 activation. */
 export function findNativeTwapProofPda(
   feedId: Uint8Array,
   twapVersion: number,
