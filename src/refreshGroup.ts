@@ -68,7 +68,7 @@ export async function mimirCompositeBelowFloorPublication(connection: Connection
     : betaError("SOURCE_RING_REFUSED", `composite rows ${a.belowFloorSources.join(",")} are below their configured floor and the program refused a source ring for another reason (Custom 54: a condition other than DEPTH_BELOW_FLOOR, or a malformed, identity or generation failure)`, a.snapshot));
   try {
     return mimirCompositePublicationOutcome(post, a.belowFloorSources, { feedId: request.compositeFeedId, config, configRevision: request.expectedConfigRevision,
-      minRevision: request.nextSnapshotRevision, contextSlot, ...a.ageLimits });
+      minRevision: request.previousSnapshotRevision, contextSlot, ...a.ageLimits });
   } catch (error) {
     return betaError("COMPOSITE_PUBLICATION_NOT_FRESH", `composite refresh simulation would not publish a Fresh or valid Degraded snapshot: ${(error as Error).message}`, a.snapshot);
   }
@@ -86,7 +86,7 @@ export async function mimirClassicBelowFloorPublication(connection: Connection, 
     () => betaError("SOURCE_BELOW_FLOOR_UNPUBLISHABLE", `classic rows ${a.belowFloorSources.join(",")} are below their configured floor`, a.snapshot));
   try {
     return mimirClassicPublicationOutcome(post, a.belowFloorSources, { feedId: request.feedId, feedConfig: a.feedConfig, configRevision: request.feedConfigRevision,
-      planHash: request.planHash, minRevision: request.nextSnapshotRevision, floorSlot: a.minContextSlot, contextSlot });
+      planHash: request.planHash, minRevision: request.previousSnapshotRevision, floorSlot: a.minContextSlot, contextSlot });
   } catch (error) {
     return betaError("CLASSIC_PUBLICATION_NOT_FRESH", `classic refresh simulation would not publish a Fresh or valid Degraded snapshot: ${(error as Error).message}`, a.snapshot);
   }

@@ -149,7 +149,7 @@ export interface MimirCompositePublicationBinding {
   readonly feedId: Uint8Array;
   readonly config: Address;
   readonly configRevision: bigint;
-  /** The signed `nextSnapshotRevision`: the minimum landed revision (a reused Fresh publication may exceed it). */
+  /** The signed `previousSnapshotRevision`: the minimum landed revision (a same-slot re-observation returns Ok without writing; a reused Fresh publication may exceed it). */
   readonly minRevision: bigint;
   readonly contextSlot: bigint;
   readonly maxSnapshotAgeSlots: number;

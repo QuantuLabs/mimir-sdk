@@ -413,7 +413,8 @@ for (const [family, variant] of [...(["orca-whirlpool", "raydium-clmm", "raydium
     for (const [mutate, expected] of [
       [(d: Uint8Array) => { d[104] = 1; return d; }, "CLASSIC_PUBLICATION_NOT_FRESH"],
       [(d: Uint8Array) => { d[104] = 2; return d; }, "CLASSIC_PUBLICATION_NOT_FRESH"],
-      [(d: Uint8Array) => { new DataView(d.buffer).setBigUint64(96, 0n, true); return d; }, "CLASSIC_PUBLICATION_NOT_FRESH"],
+      [(d: Uint8Array) => { new DataView(d.buffer).setBigUint64(96, 0n, true); return d; }, null],
+      [(d: Uint8Array) => { const v = new DataView(d.buffer); v.setBigUint64(96, 0n, true); v.setBigUint64(116, 50n, true); return d; }, "CLASSIC_PUBLICATION_NOT_FRESH"],
       [(d: Uint8Array) => { new DataView(d.buffer).setBigUint64(96, 2n, true); return d; }, null],
       [(d: Uint8Array) => { d[104] = 1; new DataView(d.buffer).setBigUint64(96, 2n, true); return d; }, "CLASSIC_PUBLICATION_NOT_FRESH"],
       [(d: Uint8Array) => { new DataView(d.buffer).setBigInt64(132, 0n, true); return d; }, "CLASSIC_PUBLICATION_NOT_FRESH"],

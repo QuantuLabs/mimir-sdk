@@ -250,6 +250,8 @@ for (const [family, variant] of [["orca-whirlpool", "direct"]] as [Exclude<Mimir
     ["wrong-config-revision-fresh", false, (d: Uint8Array) => { d[88]! ^= 1; return d; }],
     ["future-fresh", false, (d: Uint8Array) => { new DataView(d.buffer).setBigUint64(116, 201n, true); return d; }],
     ["expired-fresh", false, (d: Uint8Array) => { new DataView(d.buffer).setBigUint64(124, 199n, true); return d; }],
+    ["same-slot-unchanged-fresh", false, (d: Uint8Array) => { new DataView(d.buffer).setBigUint64(96, 0n, true); return d; }],
+    ["unchanged-fresh-older-than-floor", false, (d: Uint8Array) => { const v = new DataView(d.buffer); v.setBigUint64(96, 0n, true); v.setBigUint64(116, 50n, true); return d; }],
   ] as const;
   const out: Record<string, unknown>[] = [];
   for (const [name, change, post] of cases) {
@@ -266,5 +268,6 @@ for (const [family, variant] of [["orca-whirlpool", "direct"]] as [Exclude<Mimir
   assert.deepEqual(out[1]!.calls, [1, 1]);
   assert.equal(out[2]!.result, "CLASSIC_PUBLICATION_NOT_FRESH");
   assert.deepEqual(out[3]!.publication, { status: "fresh" });
-  for (const result of out.slice(4)) assert.equal(result.result, "CLASSIC_PUBLICATION_NOT_FRESH", String(result.name));
+  assert.deepEqual(out.at(-2)!.publication, { status: "fresh" }, "same-slot-unchanged-fresh");
+  for (const result of [...out.slice(4, -2), out.at(-1)!]) assert.equal(result.result, "CLASSIC_PUBLICATION_NOT_FRESH", String(result.name));
 }

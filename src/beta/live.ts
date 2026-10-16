@@ -93,7 +93,7 @@ export type MimirBetaClassicPublicationOutcome =
 /** The signed tag-89 publish and planning/simulation slots a simulated classic snapshot post-state must match. */
 export interface MimirClassicPublicationBinding {
   readonly feedId: Uint8Array; readonly feedConfig: Address; readonly configRevision: bigint; readonly planHash: Uint8Array;
-  /** The signed `nextSnapshotRevision`. */
+  /** The signed `previousSnapshotRevision`: a same-slot re-observation returns Ok without writing. */
   readonly minRevision: bigint;
   /** Planning read slot (the simulation's minContextSlot) and the simulation's actual context slot. */
   readonly floorSlot: bigint; readonly contextSlot: bigint;
@@ -792,7 +792,7 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
         const request = decodeMimirFusedClassicData(instruction.data);
         try {
           publication = mimirClassicPublicationOutcome(data, loaded.belowFloorSources, { feedId: addressBytes(feedId), feedConfig: loaded.pdas.feed[0],
-            configRevision: request.feedConfigRevision, planHash: request.planHash, minRevision: request.nextSnapshotRevision,
+            configRevision: request.feedConfigRevision, planHash: request.planHash, minRevision: request.previousSnapshotRevision,
             floorSlot: contextSlot, contextSlot: simulation.contextSlot });
         } catch (error) {
           betaError("CLASSIC_PUBLICATION_NOT_FRESH", `classic refresh simulation would not publish a Fresh or valid Degraded snapshot: ${(error as Error).message}`, loaded.pdas.snapshot[0]);
