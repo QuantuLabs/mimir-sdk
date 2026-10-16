@@ -342,3 +342,13 @@ design; those are consumed through the in-transaction proof path.
   fused producers (tag 89 classic, tag 87 composite).
 - The generic reader accepts `ATOMIC_LITE` snapshots only; see above.
 - Do not pass the reserved accounts to `ReclaimExcessRentV1` (tag 91).
+- Same slot: a feed has at most one publication per slot. A later refresh in that
+  slot re-observes: identical → Ok and nothing is written (revision unchanged, no
+  refresh fee); any change of price, depth, status or condition → Custom 56; retry
+  in the next slot.
+- Composite creation: a transaction carries at most 64 account keys; a composite
+  whose children are all new (e.g. 3 new children = 70 keys) cannot be created in
+  one transaction. Create the children first, then the composite on existing feeds.
+- `damm-onlyb-interval-v1` and `damm-reserve-interval-v3` require the DAMM v2 pool
+  to hold permanently locked liquidity; the SDK refuses creation otherwise. Default
+  DAMM v2 creation uses spot.
