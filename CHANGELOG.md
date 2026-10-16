@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.91
+
+- A reserved source-ring PDA that is an empty System account (any lamport balance) loads as absent instead of malformed.
+
 ## 0.4.0-onetx.90
 
 - Classic activation no longer allocates the public source ring; live-refresh loads a feed with or without its rings and checks a ring only when present.

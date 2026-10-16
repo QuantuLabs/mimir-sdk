@@ -26,6 +26,7 @@ import { assertMimirAbi1Capable, assertMimirStrictSimulation, mimirClassicCellSi
   type MimirConsumerAdmissionInputsV1 } from "./abi1Release.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan,
   decodeMimirBetaLiveRing, decodeMimirBetaLiveSource } from "./liveAbi.js";
+import { isMimirBetaLifecycleUninitialized } from "./pairFeeds.js";
 import { decodeMimirBetaCaptureRpcAccount, decodeMimirBetaRpcAccount, FinalizedRpcReader, readMimirBetaAccountCohort, MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA } from "./rpc.js";
 import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
@@ -653,7 +654,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
   ]));
   const sourceStates = sourcePdas.map((entry, index) => {
     const ringRow = rows.get(entry.sourceRing[0]);
-    const ringAccount = ringRow ? exactProgramAccount(ringRow, program, 544, `source ring ${index}`) : null;
+    const ringAccount = ringRow && !isMimirBetaLifecycleUninitialized(ringRow) ? exactProgramAccount(ringRow, program, 544, `source ring ${index}`) : null;
     const source = sourceHeaders[index]!; let ring: ReturnType<typeof decodeMimirBetaLiveRing> | null = null;
     try { if (ringAccount) ring = decodeMimirBetaLiveRing(ringAccount.data); }
     catch { return betaError("PLAN_STALE", `source ${index} codec rejected state`); }

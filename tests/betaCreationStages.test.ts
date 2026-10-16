@@ -690,6 +690,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     existingSentinelPools?: readonly MimirBetaEligiblePool[];
     existingComponentAccounts?: readonly OfflineNativeAccount[];
     omitExistingRings?: true;
+    existingRingOwner?: Address;
+    prefundedAddresses?: readonly Address[];
     missingComponentCoreAsset?: true;
     existingComponentPool?: (pool: MimirBetaEligiblePool, index: number) => MimirBetaEligiblePool;
     qualityCaps?: { maxComponentConfidenceBps: number; maxComponentDispersionBps: number };
@@ -1448,7 +1450,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       if (options.authenticated) ring[RING_OFFSETS.windowFlags] |= 2;
       const ringData = resume.existingDammRing784 && stale && artifact.source.adapterType === 7
         ? extendedDammRing(ring, 1n) : ring;
-      if (!resume.omitExistingRings) add(artifact.sourceRing, mimirProgramId, ringData);
+      if (!resume.omitExistingRings) add(artifact.sourceRing, resume.existingRingOwner ?? mimirProgramId,
+        resume.existingRingOwner === MIMIR_BETA_SYSTEM_PROGRAM_ID ? new Uint8Array() : ringData);
       if (resume.existingDammRingLamports !== undefined &&
           (resume.existingDammRingAddress === undefined || resume.existingDammRingAddress === artifact.sourceRing)) {
         accounts.get(artifact.sourceRing)!.lamports = resume.existingDammRingLamports;
@@ -1540,6 +1543,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       data: vault(pool.quoteMint, pool.creation.vaultAuthority) });
   }
   for (const account of resume.existingComponentAccounts ?? []) accounts.set(account.address, account);
+  for (const address of resume.prefundedAddresses ?? []) accounts.set(address, { owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, executable: false, lamports: 7_000_000n, data: new Uint8Array() });
   if (resume.reverseComponents) components.reverse();
   if (resume.compositeCreateClassicPool) {
     const pool = resume.compositeCreateClassicPool as MimirBetaEligiblePool;
@@ -2027,6 +2031,16 @@ await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", 
 const onePoolClassic = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
   simulationCapture: fusedSimulationCapture, simulatedRingLength: 544,
 });
+{
+  const pool = onePoolClassic.selectedPools![0]!;
+  const feedId = await deriveMimirBetaClassicFeedId(pool.baseMint, pool.quoteMint, 0);
+  const [ring] = await deriveMimirBetaPda({ programId: addr(10), seed: "source_ring", values: [addressBytes(feedId), Uint8Array.of(0), Uint8Array.of(1, 0)] });
+  const prefunded = await creationFixture(1, [governanceAuthority], "classic", addr(9), { simulatedRingLength: 544,
+    prefundedAddresses: [(await deriveMimirBetaFeedPdas({ programId: addr(10), feedId })).twap[0], ring] });
+  assert.equal(prefunded.plan.draftHash, onePoolClassic.plan.draftHash, "pre-funded reserved TWAP/ring placeholders stage the same plan");
+  assert.ok(prefunded.next!.step.expectedWrites.every((write) => write.proof.kind !== "account" || (write.address !== ring && !write.description.includes("TWAP"))),
+    "pre-funded placeholders stay unmodelled empty accounts");
+}
 assert.equal(onePoolClassic.selectedPools?.[0]!.minLiquidityNative, 2n);
 const liveCapacityPool = { ...onePoolClassic.selectedPools![0]!, minLiquidityNative: 43_167_377n,
   minDepthTo50BpsNative: 107_783n };
@@ -2456,6 +2470,18 @@ await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), {
 }), /captured activation simulation/);
 assert.deepEqual(decodeMimirInstructions(ringlessCpmmWire.value!), decodeMimirInstructions(existingCpmmWire.value!),
   "a component without public source rings builds the same Composite activation");
+for (const [authenticated, label] of [[false, "windowFlags 0"], [true, "windowFlags 2"]] as const) {
+  const fundedRingWire = { value: null as string | null };
+  await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, componentRecipes: ["spot", "spot"],
+    existingSentinelPools: [cpmmPool], existingAtomicStale: true, slot: 1000n, simulationWire: fundedRingWire,
+    existingRingOwner: MIMIR_BETA_SYSTEM_PROGRAM_ID, existingDammRingLamports: 5_000_000n, ...(authenticated ? { existingAuthenticated: true } : {}),
+  }), /captured activation simulation/);
+  assert.deepEqual(decodeMimirInstructions(fundedRingWire.value!), decodeMimirInstructions(ringlessCpmmWire.value!),
+    `a lamport-funded empty System source ring loads as absent (${label} sibling)`);
+}
+await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, componentRecipes: ["spot", "spot"],
+  existingSentinelPools: [cpmmPool], existingAtomicStale: true, slot: 1000n, existingRingOwner: addr(99),
+}), code("ACCOUNT_MALFORMED"), "a foreign-owned source ring is still refused");
 assert.deepEqual(liveCapacityClassic.selectedPools!.map(({ minLiquidityNative, minDepthTo50BpsNative }) =>
   ({ minLiquidityNative, minDepthTo50BpsNative })), [{ minLiquidityNative: 43_167_378n, minDepthTo50BpsNative: 107_783n }],
 "selected revalidation evidence remains raw");
