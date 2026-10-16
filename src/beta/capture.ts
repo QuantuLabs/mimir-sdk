@@ -823,7 +823,7 @@ async function requirePda(programId: Address, seeds: readonly Uint8Array[], expe
   if (derived !== expected) betaError("PDA_MISMATCH", "capacity account PDA mismatch", expected);
 }
 
-function clmmSqrtPriceX64FromTickIndex(tickIndex: number): bigint {
+export function clmmSqrtPriceX64FromTickIndex(tickIndex: number): bigint {
   if (!Number.isInteger(tickIndex) || tickIndex < -443_636 || tickIndex > 443_636) fail("CLMM tick out of range");
   const absTick = Math.abs(tickIndex);
   let ratio = (absTick & 1) !== 0 ? 0xfffcb933bd6fad37aa2d162d1a594001n : 0x100000000000000000000000000000000n;
@@ -839,6 +839,31 @@ function clmmSqrtPriceX64FromTickIndex(tickIndex: number): bigint {
   multiply(0x20000, 0x5d6af8dedb81196699c329225ee604n); multiply(0x40000, 0x2216e584f5fa1ea926041bedfe98n);
   if (tickIndex > 0) ratio = U256_MAX / ratio;
   return assertU128(ratio >> 64n);
+}
+
+export function orcaSqrtPriceX64FromTickIndex(tickIndex: number): bigint {
+  if (!Number.isInteger(tickIndex) || tickIndex < -443_636 || tickIndex > 443_636) fail("Orca tick out of range");
+  const tick = Math.abs(tickIndex);
+  const positive = tickIndex > 0;
+  const shift = positive ? 96n : 64n;
+  const factors = positive ? [
+    79232123823359799118286999567n, 79236085330515764027303304731n, 79244008939048815603706035061n,
+    79259858533276714757314932305n, 79291567232598584799939703904n, 79355022692464371645785046466n,
+    79482085999252804386437311141n, 79736823300114093921829183326n, 80248749790819932309965073892n,
+    81282483887344747381513967011n, 83390072131320151908154831281n, 87770609709833776024991924138n,
+    97234110755111693312479820773n, 119332217159966728226237229890n, 179736315981702064433883588727n,
+    407748233172238350107850275304n, 2098478828474011932436660412517n, 55581415166113811149459800483533n,
+    38992368544603139932233054999993551n,
+  ] : [
+    18445821805675392311n, 18444899583751176498n, 18443055278223354162n, 18439367220385604838n,
+    18431993317065449817n, 18417254355718160513n, 18387811781193591352n, 18329067761203520168n,
+    18212142134806087854n, 17980523815641551639n, 17526086738831147013n, 16651378430235024244n,
+    15030750278693429944n, 12247334978882834399n, 8131365268884726200n, 3584323654723342297n,
+    696457651847595233n, 26294789957452057n, 37481735321082n,
+  ];
+  let ratio = (tick & 1) !== 0 ? factors[0]! : 1n << shift;
+  for (let bit = 1; bit < factors.length; bit += 1) if ((tick & (1 << bit)) !== 0) ratio = (ratio * factors[bit]!) >> shift;
+  return positive ? ratio >> 32n : ratio;
 }
 
 function firstDownTick(current: number, spacing: number): number { return floorDiv(current, spacing) * spacing; }
@@ -886,9 +911,11 @@ function clmmDepth(args: {
   return assertU128(depth);
 }
 
-function validateSqrtTick(sqrtPrice: bigint, currentTick: number): void {
-  const lower = clmmSqrtPriceX64FromTickIndex(currentTick);
-  const upper = currentTick === 443_636 ? U128_MAX : clmmSqrtPriceX64FromTickIndex(currentTick + 1);
+export function validateSqrtTick(
+  sqrtPrice: bigint, currentTick: number, tickToSqrt: (tick: number) => bigint = clmmSqrtPriceX64FromTickIndex,
+): void {
+  const lower = tickToSqrt(currentTick);
+  const upper = currentTick === 443_636 ? U128_MAX : tickToSqrt(currentTick + 1);
   if (sqrtPrice < lower || sqrtPrice >= upper) fail("CLMM sqrt price/tick mismatch");
 }
 
@@ -919,7 +946,7 @@ async function decodeOrca(
   requireDiscriminator(configData, Uint8Array.of(157, 20, 49, 224, 217, 87, 193, 254), config);
   const spacing = u16(data, 41); const liquidity = u128(data, 49); const sqrtPrice = u128(data, 65); const currentTick = i32(data, 81);
   if (spacing <= 0 || liquidity <= 0n || sqrtPrice <= 0n) fail("invalid Orca capacity state", pool);
-  validateSqrtTick(sqrtPrice, currentTick);
+  validateSqrtTick(sqrtPrice, currentTick, orcaSqrtPriceX64FromTickIndex);
   const activeStart = tickArrayStart(currentTick, spacing, 88); const span = spacing * 88;
   const starts = [checkedTick(activeStart - span), activeStart, checkedTick(activeStart + span)];
   const arrays = new Map<number, Uint8Array>();
