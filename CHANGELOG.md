@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.87
+
+- Composite activation fees halved to match the program: 4m lamports per current component owner, 3.5m per component plus 5m creation to Treasury (simulation enforcement and `estimateFundingCosts` follow).
+
 ## 0.4.0-onetx.80
 
 - Mainnet program ID `MIMIR_MAINNET_PROGRAM_ID` is `dGJWYdFVUT8tVsH8CJLrfGwCyy9BzdELa46h3oMiMir` (redeploy at a new address; program, ABI and PDA seeds unchanged).

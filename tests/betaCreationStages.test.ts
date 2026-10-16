@@ -1195,13 +1195,13 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         const componentCount = resume.componentCount ?? 5;
         const treasuryIndex = 16 + sourceCount;
         const ownerCredit = Array.from({ length: componentCount }, (_, component) =>
-          tag81!.accounts[treasuryIndex + 1 + component * 3 + 2] === address ? 8_000_000n : 0n)
+          tag81!.accounts[treasuryIndex + 1 + component * 3 + 2] === address ? 4_000_000n : 0n)
           .reduce<bigint>((sum, value) => sum + value, 0n);
         const refreshCredit = decoded.some(({ data }) => data[0] === 87) && !tag87SampleOnly
           ? resume.feeTreasuryPostLamports === undefined ? 200n :
             resume.feeTreasuryPostLamports - (accounts.get(address)?.lamports ?? 10n) : 0n;
         const treasuryCredit = tag81.accounts[treasuryIndex] === address
-          ? 7_000_000n * BigInt(componentCount) + 10_000_000n +
+          ? 3_500_000n * BigInt(componentCount) + 5_000_000n +
             refreshCredit : 0n;
         if (ownerCredit || treasuryCredit) {
           const prior = accounts.get(address);
@@ -2242,8 +2242,8 @@ const existingCompositeCost = await creationFixture(1, [creator], "composite", a
 assert.ok(existingCompositeCost instanceof MimirBetaCollateralRequiredError);
 assert.equal(existingCompositeCost.fundingCosts?.identityLamports, 9_044_640n,
   "already existing component identities are excluded from the remaining identity probe");
-assert.equal(existingCompositeCost.fundingCosts?.protocolFeeLamports, 40_001_000n,
-  "N2 pays 8m to each current owner, 7m/component plus 10m to Treasury, and one 1k root refresh");
+assert.equal(existingCompositeCost.fundingCosts?.protocolFeeLamports, 20_001_000n,
+  "N2 pays 4m to each current owner, 3.5m/component plus 5m to Treasury, and one 1k root refresh");
 assert.ok(existingCompositeCost.fundingCosts!.accountRentLamports >= 460n * 100n, "Composite display-name metadata rent has one accounting owner");
 const missingExistingCompositeCost = await creationFixture(1, [creator], "composite", addr(9), {
   componentCount: 2, allowCollateralFunding: true, estimateFundingCosts: true, collateralAccountMissing: true,
@@ -3193,15 +3193,15 @@ assert.equal(compositeFeeVault.proof.kind === "account" && compositeFeeVault.pro
   ? compositeFeeVault.proof.after.lamports : null, 801n);
 assert.equal(compositeLock.proof.kind === "account" && compositeLock.proof.after.exists
   ? compositeLock.proof.after.lamports : null, 1n);
-assert.equal(componentOwnerFee.proof.kind === "lamports" ? componentOwnerFee.proof.programDeltaLamports : null, 16_000_000n,
-  "N2 coalesces both 8m owner payouts to the authenticated current owner");
+assert.equal(componentOwnerFee.proof.kind === "lamports" ? componentOwnerFee.proof.programDeltaLamports : null, 8_000_000n,
+  "N2 coalesces both 4m owner payouts to the authenticated current owner");
 const missingOwnerIndex = activationFeeSimulation.addresses.indexOf(addr(95));
 assert.ok(missingOwnerIndex >= 0);
 assert.deepEqual(activationFeeSimulation.accounts[missingOwnerIndex], { owner: MIMIR_BETA_SYSTEM_PROGRAM_ID,
-  executable: false, lamports: 16_000_000n, data: new Uint8Array() },
+  executable: false, lamports: 8_000_000n, data: new Uint8Array() },
   "two transfers create the initially absent system account for the live component owner");
-assert.equal(treasuryFee.proof.kind === "lamports" ? treasuryFee.proof.programDeltaLamports : null, 24_000_200n,
-  "N2 activation Treasury receives 7m/component plus 10m creation and the configured 200-lamport refresh share");
+assert.equal(treasuryFee.proof.kind === "lamports" ? treasuryFee.proof.programDeltaLamports : null, 12_000_200n,
+  "N2 activation Treasury receives 3.5m/component plus 5m creation and the configured 200-lamport refresh share");
 await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { successfulCompositeActivation: true,
   componentCount: 2, feeTreasuryPostLamports: 211n }),
   /Composite activation owner\/Treasury payment delta differs from fixed policy/);
