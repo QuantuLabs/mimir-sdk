@@ -866,6 +866,20 @@ export function orcaSqrtPriceX64FromTickIndex(tickIndex: number): bigint {
   return positive ? ratio >> 32n : ratio;
 }
 
+export function raydiumSqrtPriceX64FromTickIndex(tickIndex: number): bigint {
+  if (!Number.isInteger(tickIndex) || tickIndex < -443_636 || tickIndex > 443_636) fail("Raydium CLMM tick out of range");
+  const tick = Math.abs(tickIndex);
+  const factors = [
+    0xfffcb933bd6fb800n, 0xfff97272373d4000n, 0xfff2e50f5f657000n, 0xffe5caca7e10f000n, 0xffcb9843d60f7000n,
+    0xff973b41fa98e800n, 0xff2ea16466c9b000n, 0xfe5dee046a9a3800n, 0xfcbe86c7900bb000n, 0xf987a7253ac65800n,
+    0xf3392b0822bb6000n, 0xe7159475a2caf000n, 0xd097f3bdfd2f2000n, 0xa9f746462d9f8000n, 0x70d869a156f31c00n,
+    0x31be135f97ed3200n, 0x9aa508b5b85a500n, 0x5d6af8dedc582cn, 0x2216e584f5fan,
+  ];
+  let ratio = (tick & 1) !== 0 ? factors[0]! : 1n << 64n;
+  for (let bit = 1; bit < factors.length; bit += 1) if ((tick & (1 << bit)) !== 0) ratio = (ratio * factors[bit]!) >> 64n;
+  return tickIndex > 0 ? U128_MAX / ratio : ratio;
+}
+
 function firstDownTick(current: number, spacing: number): number { return floorDiv(current, spacing) * spacing; }
 function firstUpTick(current: number, spacing: number): number {
   const floor = firstDownTick(current, spacing); return checkedTick(floor === current ? floor + spacing : floor + spacing);
@@ -988,7 +1002,7 @@ async function decodeRaydiumClmm(
     expectedPoolState: addressBytes(pool), currentTimestamp: now });
   const spacing = u16(data, 235); const liquidity = u128(data, 237); const sqrtPrice = u128(data, 253); const currentTick = i32(data, 269);
   if (spacing <= 0 || u16(configData, 51) !== spacing || liquidity <= 0n || sqrtPrice <= 0n) fail("invalid Raydium CLMM capacity state", pool);
-  validateSqrtTick(sqrtPrice, currentTick);
+  validateSqrtTick(sqrtPrice, currentTick, raydiumSqrtPriceX64FromTickIndex);
   const activeStart = tickArrayStart(currentTick, spacing, 60); const span = spacing * 60;
   const starts = [checkedTick(activeStart - span), activeStart, checkedTick(activeStart + span)];
   const arrays = new Map<number, Uint8Array>();
