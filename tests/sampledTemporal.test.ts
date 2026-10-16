@@ -9,6 +9,13 @@ import { runSampledTemporalVectorParity } from "./sampledTemporalVectors.mjs";
 const checks = runSampledTemporalVectorParity(api, new URL("./fixtures/n536", import.meta.url).pathname);
 assert.equal(checks, 182);
 console.log(`sampled temporal vectors: ${checks} checks`);
+{
+  const P = 1n << 70n, at = (i: number, priceX64: bigint) => ({ slot: 100n + BigInt(i), unixTs: 1000n + 10n * BigInt(i), priceX64, observationHash: new Uint8Array(32) });
+  const wide = Array.from({ length: 16 }, (_, i) => at(i, i < 2 ? P : P / 100n));
+  assert.equal(api.projectMimirSampledHistory(wide, at(16, P / 100n)).observedBandBps, 65536n);
+  const s = api.summarizeMimirSampledState({ records: wide, close: at(16, P / 100n), sequence: 16n, nextIndex: 0, depthFloor: 1n, bandLimitBps: 100, closeLimitBps: 100 } as any);
+  assert.equal(s.observedBandBps, 65536n); assert.equal(s.ready, false);
+}
 
 import { PublicKey } from "@solana/web3.js";
 import { address } from "@solana/kit";

@@ -104,7 +104,7 @@ export function projectMimirSampledHistory(records: readonly MimirSampledRecord[
   }
   check(mean > 0n, "ZERO_PRICE");
   check(0n < lower && lower <= mean && mean <= upper, "INVALID_BOUNDS");
-  const observedBandBps = uint(ceilDiv(uint((upper - lower) * 10000n, 256), mean), 16);
+  const band = uint(ceilDiv(uint((upper - lower) * 10000n, 256), mean)), observedBandBps = band > 65535n ? 65536n : band;
   const spread = mean - lower > upper - mean ? mean - lower : upper - mean;
   const confidence = ceilDiv(uint(spread * 10000n, 256), mean);
   const closeDistance = close.priceX64 > mean ? close.priceX64 - mean : mean - close.priceX64;
