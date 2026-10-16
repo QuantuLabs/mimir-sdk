@@ -638,12 +638,6 @@ function accountTransition(address: Address, transition: "create" | "write" | "c
   return { kind: "account", address, transition, ownerAfter, dataLengthAfter, description, ...(codec ? { codec } : {}) };
 }
 
-function sourceRingTransition(address: Address, transition: "create" | "write", owner: Address, adapterType: number,
-  description: string, ready = true): ExpectedTransitionSpec {
-  return accountTransition(address, transition, owner, 544,
-    description, ready ? "source-ring-v1" : undefined);
-}
-
 function matchesExpectedDataLength(expected: ExpectedAccountDataLength, observed: number): boolean {
   return expected === null || (typeof expected === "number" ? expected === observed : expected.includes(observed));
 }
@@ -1727,8 +1721,6 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     ...sourceArtifacts.artifacts.flatMap((artifact): ExpectedTransitionSpec[] => [
       accountTransition(artifact.sourceConfig, "create", dependencies.deployment.mimirProgramId, 384,
         `create source config ${artifact.source.sourceIndex}`, "source-config-v0"),
-      sourceRingTransition(artifact.sourceRing, "create", dependencies.deployment.mimirProgramId, artifact.source.adapterType,
-        `create awaiting-refresh source ring ${artifact.source.sourceIndex}`, false),
     ]),
     ...(ready && classic ? [accountTransition(classic.execution, "create", dependencies.deployment.mimirProgramId, classic.layout.exactLength,
       "create sealed classic execution", "classic-execution-v1")] : []),
@@ -2127,7 +2119,7 @@ function existingRowSource(loaded: ExistingLiveFeed, index: number, cluster: Mim
   return { adapterType: artifact.source.adapterType, adapterVersion: artifact.source.adapterVersion, currentPoint: point,
     ...(point && artifact.source.adapterType === 3 ? { temporal: mimirDlmmPointTemporal(generationCluster(cluster)) } : {}),
     cluster: generationCluster(cluster), accountsBindingVersion: loaded.plan.accountsBindingVersion, sourceConfig: artifact.sourceConfig, feedConfig: loaded.pdas.feed[0], sourcingPlan: loaded.pdas.sourcingPlan[0],
-    adapterAccounts: artifact.source.adapterType === 2 && (state.ring.windowFlags & 2) === 0
+    adapterAccounts: artifact.source.adapterType === 2 && ((state.ring?.windowFlags ?? 0) & 2) === 0
       ? loaded.adapterAccounts[index]!.slice(0, 4) : loaded.adapterAccounts[index]!,
     witness: { feedId: addressBytes(loaded.feedId), sourceIndex: index, ringVersion: loaded.plan.ringVersion, minSlotGap: point ? 0 : 1,
       expectedSourceConfigRevision: state.source.sourceConfigRevision, expectedSourceSetRevision: state.source.sourceSetRevision,

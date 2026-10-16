@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.90
+
+- Classic activation no longer allocates the public source ring; live-refresh loads a feed with or without its rings and checks a ring only when present.
+
 ## 0.4.0-onetx.89
 
 - Classic activation leaves the public TWAP and CPMM native proof PDAs as empty System placeholders; creation postconditions and live-refresh cohorts no longer expect them.

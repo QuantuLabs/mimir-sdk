@@ -502,7 +502,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     ? pool.readPlan.allAddresses : []);
   const requiredAddresses = new Set<Address>([canonical.registry[0], pdas.feed[0], pdas.sourcingPlan[0],
     ...(includeSnapshot || monoSourceIndex !== undefined ? [pdas.snapshot[0]] : []),
-    ...sourcePdas.flatMap((entry) => [entry.sourceConfig[0], entry.sourceRing[0]]), ...physicalAddresses,
+    ...sourcePdas.map((entry) => entry.sourceConfig[0]), ...physicalAddresses,
     ...observations.filter((entry): entry is Address => entry !== null),
     ...(onlyBTemporalRequested ? [METEORA_DAMM_V2_PROGRAM, METEORA_DAMM_V2_PROGRAMDATA] : []),
     ...(cpmmQuietTemporalRequested ? [RAYDIUM_CPMM_PROGRAM, RAYDIUM_CPMM_PROGRAMDATA] : []),
@@ -514,7 +514,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     ? await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId, seed: "onlyb_witness", values: [addressBytes(feedId)] })
     : undefined;
   const optionalAddressSet = new Set([...(temporalModulePda === undefined ? [] : [temporalModulePda[0]]), ...mixedMarkerAddresses, ...routeableEdges,
-    ...(witnessPda === undefined ? [] : [witnessPda[0]])]);
+    ...(witnessPda === undefined ? [] : [witnessPda[0]]), ...sourcePdas.map((entry) => entry.sourceRing[0])]);
   mixedTemporalCandidates.forEach(entry => { if (entry) { optionalAddressSet.add(entry.module[0]);
     if (entry.reserveModule) optionalAddressSet.add(entry.reserveModule[0]); } });
   const addresses = [...new Set<Address>([canonical.registry[0], pdas.feed[0], pdas.sourcingPlan[0],
@@ -652,21 +652,24 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
       : []),
   ]));
   const sourceStates = sourcePdas.map((entry, index) => {
-    const ringAccount = exactProgramAccount(rows.get(entry.sourceRing[0]), program, 544, `source ring ${index}`);
-    const source = sourceHeaders[index]!; let ring;
-    try { ring = decodeMimirBetaLiveRing(ringAccount.data); }
+    const ringRow = rows.get(entry.sourceRing[0]);
+    const ringAccount = ringRow ? exactProgramAccount(ringRow, program, 544, `source ring ${index}`) : null;
+    const source = sourceHeaders[index]!; let ring: ReturnType<typeof decodeMimirBetaLiveRing> | null = null;
+    try { if (ringAccount) ring = decodeMimirBetaLiveRing(ringAccount.data); }
     catch { return betaError("PLAN_STALE", `source ${index} codec rejected state`); }
     const pool = pools[index]!; const artifact = artifacts.artifacts[index]!;
     const rawVersionMask = registry.supportedAdapterVersionMasks[source.adapterType] ?? 0;
     const effectiveVersionMask = rawVersionMask === 0 ? 1 : rawVersionMask;
-    if (source.status !== 0 || (ring.status !== 0 && ring.status !== 2) || source.bump !== entry.sourceConfig[1] || ring.bump !== entry.sourceRing[1] || source.sourceIndex !== index || ring.sourceIndex !== index ||
+    if (source.status !== 0 || source.bump !== entry.sourceConfig[1] || source.sourceIndex !== index ||
         !sourceAdapterSupportsVersion(source.adapterType, source.adapterVersion) || source.adapterVersion !== pool.creation.adapterVersion || source.sourceConfigRevision <= 0n || source.sourceSetRevision <= 0n ||
         (registry.supportedAdapterMask & (1n << BigInt(source.adapterType))) === 0n ||
         (effectiveVersionMask & (1 << source.adapterVersion)) === 0 ||
-        ring.ringVersion !== plan.ringVersion || ring.adapterType !== source.adapterType || ring.sourceConfigRevision !== source.sourceConfigRevision ||
-        ring.sourceSetRevision !== source.sourceSetRevision || !bytesEqual(source.feedId, addressBytes(feedId)) ||
-        !bytesEqual(ring.feedId, addressBytes(feedId)) || !bytesEqual(ring.sourceConfig, addressBytes(entry.sourceConfig[0])) ||
-        !bytesEqual(ring.poolOrMarket, addressBytes(pool.pool)) || !bytesEqual(ring.selectedPlanHash, plan.planHash) ||
+        (ring && ((ring.status !== 0 && ring.status !== 2) || ring.bump !== entry.sourceRing[1] || ring.sourceIndex !== index ||
+          ring.ringVersion !== plan.ringVersion || ring.adapterType !== source.adapterType || ring.sourceConfigRevision !== source.sourceConfigRevision ||
+          ring.sourceSetRevision !== source.sourceSetRevision || !bytesEqual(ring.feedId, addressBytes(feedId)) ||
+          !bytesEqual(ring.sourceConfig, addressBytes(entry.sourceConfig[0])) ||
+          !bytesEqual(ring.poolOrMarket, addressBytes(pool.pool)) || !bytesEqual(ring.selectedPlanHash, plan.planHash))) ||
+        !bytesEqual(source.feedId, addressBytes(feedId)) ||
         source.adapterType !== pool.creation.adapterType || source.direction !== artifact.source.direction ||
         source.venueGroup !== artifact.source.venueGroup || source.operatorGroup !== artifact.source.operatorGroup ||
         source.liquidityOwnerGroup !== artifact.source.liquidityOwnerGroup || source.routeCorrelationGroup !== artifact.source.routeCorrelationGroup ||

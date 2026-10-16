@@ -689,6 +689,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     componentInputCapture?: MimirBetaCompositeComponentInput[];
     existingSentinelPools?: readonly MimirBetaEligiblePool[];
     existingComponentAccounts?: readonly OfflineNativeAccount[];
+    omitExistingRings?: true;
     missingComponentCoreAsset?: true;
     existingComponentPool?: (pool: MimirBetaEligiblePool, index: number) => MimirBetaEligiblePool;
     qualityCaps?: { maxComponentConfidenceBps: number; maxComponentDispersionBps: number };
@@ -1038,8 +1039,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       return { ...account, data };
     }
     const lengths = [357, 320, 640, 512, 160, 43] as const;
-    const sourceRow = index - 11; const isRing = sourceRow >= 0 && sourceRow % 2 === 1;
-    const length = index < 11 ? lengths[index - 5] : sourceRow < 2 * (resume.pools?.length ?? 1) ? (isRing ? resume.simulatedRingLength ?? 544 : 384) : undefined;
+    const length = index < 11 ? lengths[index - 5] : index - 11 < (resume.pools?.length ?? 1) ? 384 : undefined;
     if (length !== undefined) {
       const data = new Uint8Array(length);
       if (index === 5) {
@@ -1051,14 +1051,6 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       if (index === 9) data.set(collateralLockData(resume.slot ?? compositeSimulationSlot, compositeSimulationUnixTs));
       if (index === 10) data.set(tickerClaimData(addresses[5]!));
       if (index === 8) data.set(atomicSnapshot(resume.slot ?? compositeSimulationSlot, resume.pools?.length ?? 1));
-      if (isRing) {
-        const slot = resume.slot ?? compositeSimulationSlot;
-        if (resume.simulatedRingLength === 784) data.set(extendedDammRing(atomicRing(slot), slot,
-          resume.simulatedRingAdapterType ?? 7, resume.malformedSimulatedRingTail));
-        else if (resume.simulatedRingLength === 785) {
-          const ring = atomicRing(slot); ring[8] = 1; putU16(ring, 10, 785); data.set(ring);
-        } else data.set(resume.simulatedPointOnlyRing ? pointOnlyAtomicRing(slot) : atomicRing(slot));
-      }
       return { owner: mimirProgramId, executable: false, lamports: 1n, data };
     }
     return accounts.get(address) ?? null;
@@ -1235,7 +1227,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         return resume.simulationAccountOverrides?.get(address) ?? nativePost ??
             (finalizedClassicAssets.has(address) ? accounts.get(address)! :
               ((kind === "classic" && !resume.receipts?.length && classicFused) ||
-                (kind === "composite" && !!(resume.compositeCreateClassicPool || resume.compositeCreateClassicPools) && (!tag81 || index < 13) &&
+                (kind === "composite" && !!(resume.compositeCreateClassicPool || resume.compositeCreateClassicPools) && (!tag81 || index < 12) &&
                   decoded.some(({ data }) => data[0] === 80))
                 ? fusedClassicPost(address, index, legacyAddresses) :
               resume.successfulCompositeActivation ? compositePost(address, index) :
@@ -1456,7 +1448,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       if (options.authenticated) ring[RING_OFFSETS.windowFlags] |= 2;
       const ringData = resume.existingDammRing784 && stale && artifact.source.adapterType === 7
         ? extendedDammRing(ring, 1n) : ring;
-      add(artifact.sourceRing, mimirProgramId, ringData);
+      if (!resume.omitExistingRings) add(artifact.sourceRing, mimirProgramId, ringData);
       if (resume.existingDammRingLamports !== undefined &&
           (resume.existingDammRingAddress === undefined || resume.existingDammRingAddress === artifact.sourceRing)) {
         accounts.get(artifact.sourceRing)!.lamports = resume.existingDammRingLamports;
@@ -1730,8 +1722,8 @@ const pumpswapV1Prepared = await creationFixture(1, [governanceAuthority], "clas
 assert.equal(pumpswapV1Prepared.selectedPools?.[0]!.creation.adapterType, 6);
 assert.equal(pumpswapV1Prepared.selectedPools?.[0]!.creation.adapterVersion, 1);
 assert.equal(pumpswapV1Prepared.selectedPools?.[0]!.creation.token2022Mint, addr(6));
-assert.equal(pumpswapV1Prepared.next!.step.expectedWrites.find((write) => write.description.includes("awaiting-refresh source ring"))
-  ?.dataLengthAfter, 544, "non-DAMM adapter retains its exact 544-byte ring");
+assert.ok(pumpswapV1Prepared.plan.steps.flatMap((step) => step.expectedWrites).every((write) => !write.description.includes("source ring")),
+  "activation leaves the public source ring unallocated");
 assert.deepEqual(pumpswapV1Prepared.selectedPools?.[0]!.creation.staticAccounts.map((entry) => entry.role),
   ["base-mint", "quote-mint", "base-vault", "quote-vault", "pool", "global-config", "fee-config"]);
 assert.ok(pumpswapV1Prepared.plan.steps.length > 0, "prepared PumpSwap V1 Simple feed with bound metadata base");
@@ -1959,11 +1951,6 @@ await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", 
 
 const fusedSimulationCapture = { addresses: [] as Address[],
   accounts: [] as Array<{ owner: Address; executable: boolean; lamports: bigint; data: Uint8Array } | null> };
-await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), { simulatedRingLength: 784,
-  malformedSimulatedRingTail: true }));
-await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), { simulatedRingLength: 784,
-  simulatedRingAdapterType: 6 }));
-await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), { simulatedRingLength: 785 }), code("SIMULATION_FAILED"));
 await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), {
   simulationErr: { InstructionError: [8, { Custom: 33 }] },
 }), (error: unknown) => error instanceof MimirBetaSimulationError && error.code === "SIMULATION_FAILED" &&
@@ -2463,6 +2450,12 @@ await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), {
 }), /captured activation simulation/);
 assert.deepEqual(decodeMimirInstructions(existingAuthenticatedCpmmWire.value!).at(-1)!.accounts,
   decodeMimirInstructions(existingCpmmWire.value!).at(-1)!.accounts, "native-window ring state does not change the fused spot projection");
+const ringlessCpmmWire = { value: null as string | null };
+await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, componentRecipes: ["spot", "spot"],
+  existingSentinelPools: [cpmmPool], existingAtomicStale: true, slot: 1000n, simulationWire: ringlessCpmmWire, omitExistingRings: true,
+}), /captured activation simulation/);
+assert.deepEqual(decodeMimirInstructions(ringlessCpmmWire.value!), decodeMimirInstructions(existingCpmmWire.value!),
+  "a component without public source rings builds the same Composite activation");
 assert.deepEqual(liveCapacityClassic.selectedPools!.map(({ minLiquidityNative, minDepthTo50BpsNative }) =>
   ({ minLiquidityNative, minDepthTo50BpsNative })), [{ minLiquidityNative: 43_167_378n, minDepthTo50BpsNative: 107_783n }],
 "selected revalidation evidence remains raw");
@@ -2478,17 +2471,12 @@ assert.deepEqual(onePoolClassic.plan.steps.map((step) => ({ id: step.stepId, ord
 assert.equal(onePoolClassic.next!.transaction.instructions.length, 8);
 assert.equal(onePoolClassic.next!.transaction.packet.instructionCount, 8);
 assert.equal(onePoolClassic.next!.transaction.packet.signatureCount, 2);
-const onePoolRingWrite = onePoolClassic.next!.step.expectedWrites.find((write) => write.description.includes("awaiting-refresh source ring"))!;
-assert.equal(onePoolRingWrite.dataLengthAfter, 544);
-assert.equal(onePoolRingWrite.proof.kind === "account" && onePoolRingWrite.proof.after.exists
-  ? onePoolRingWrite.proof.after.data.length : null, 544);
-assert.equal(onePoolRingWrite.proof.kind === "account" && onePoolRingWrite.proof.after.exists
-  ? onePoolRingWrite.proof.after.lamports : null, 1n);
+assert.ok(onePoolClassic.next!.step.expectedWrites.every((write) => !write.description.includes("source ring")));
 assert.equal(onePoolClassic.next!.step.expectedWrites.find((write) => write.description.includes("first fused classic snapshot"))
   ?.dataLengthAfter, 512, "spot classic publishes its first snapshot through tag 89");
 const spotOnlyDammClassic = await creationFixture(1, [governanceAuthority], "classic", addr(9));
-assert.equal(spotOnlyDammClassic.next!.step.expectedWrites.find((write) => write.description.includes("awaiting-refresh source ring"))
-  ?.dataLengthAfter, 544, "nonqualified DAMM remains price-of-now at 544 bytes");
+assert.ok(spotOnlyDammClassic.next!.step.expectedWrites.every((write) => !write.description.includes("source ring")),
+  "nonqualified DAMM leaves the public source ring unallocated");
 assert.deepEqual(onePoolClassic.next!.transaction.requiredSigners, [creator, asset]);
 const fusedData = onePoolClassic.next!.review.instructions.map((instruction) => fromBase64(instruction.dataBase64));
 assert.deepEqual([...fusedData[2]!.subarray(0, 2)], [78, 2]);
@@ -2626,11 +2614,12 @@ assert.equal(onePoolObservation.state, "finalized");
     assignedTickerConfig: onePoolClassic.plan.feed });
   assert.deepEqual([terminal.next, terminal.reconciliation.action, terminal.reconciliation.steps[0]!.state], [null, "await-finality", "confirmed"]);
 }
-const shortenedOnePoolRing = finalizedOnePoolAccounts.slice();
-const onePoolRingIndex = onePoolProofAddresses.indexOf(onePoolRingWrite.address);
-shortenedOnePoolRing[onePoolRingIndex] = { ...shortenedOnePoolRing[onePoolRingIndex]!,
-  data: shortenedOnePoolRing[onePoolRingIndex]!.data.subarray(0, 543) };
-await assert.rejects(() => verifyOnePool(shortenedOnePoolRing), /account data length postcondition mismatch/);
+const shortenedOnePoolSource = finalizedOnePoolAccounts.slice();
+const onePoolSourceIndex = onePoolProofAddresses.indexOf(onePoolClassic.next!.step.expectedWrites
+  .find((write) => write.description.includes("create source config"))!.address);
+shortenedOnePoolSource[onePoolSourceIndex] = { ...shortenedOnePoolSource[onePoolSourceIndex]!,
+  data: shortenedOnePoolSource[onePoolSourceIndex]!.data.subarray(0, 383) };
+await assert.rejects(() => verifyOnePool(shortenedOnePoolSource), /account data length postcondition mismatch/);
 const onePoolLockIndex = onePoolProofAddresses.indexOf(classicCollateralLock.address);
 const onePoolLockAccount = finalizedOnePoolAccounts[onePoolLockIndex]!;
 const wrongOnePoolLockSlot = finalizedOnePoolAccounts.slice(); wrongOnePoolLockSlot[onePoolLockIndex] = {
@@ -2893,6 +2882,16 @@ const stagedTx2 = await creationFixture(1, [creator], "composite", addr(9), { ..
 assert.equal(stagedTx2.plan.draftHash, stagedN5.plan.draftHash, "the staged topology is frozen by the tx-1 receipt");
 assert.deepEqual([stagedTx2.reconciliation.steps[0]!.state, stagedTx2.next!.step.stepId], ["finalized", "composite:execution"]);
 const stagedTx2Ixs = decodeMimirInstructions(base64(stagedTx2.next!.transaction.serializedTransaction)).filter(({ data }) => data[0] === 87 || data[0] === 88);
+{
+  const ringless = { ...stagedArgs, omitExistingRings: true as const };
+  const ringlessN5 = await creationFixture(1, [creator], "composite", addr(9), ringless);
+  assert.equal(ringlessN5.plan.draftHash, stagedN5.plan.draftHash, "ringless components prepare the same staged Composite");
+  const ringlessReceipt = await signedStageReceipt(ringlessN5.next!);
+  const ringlessTx2 = await creationFixture(1, [creator], "composite", addr(9), { ...ringless, receipts: [ringlessReceipt],
+    configuredStateReceipt: ringlessReceipt, observations: [{ ...stagedObservation, signature: ringlessReceipt.signature } as never] });
+  assert.deepEqual([ringlessTx2.reconciliation.steps[0]!.state, ringlessTx2.next!.step.stepId], ["finalized", "composite:execution"],
+    "Composite creation resumes over ringless components");
+}
 const grows = stagedN5.fusedComposite!.growCount;
 assert.deepEqual(stagedTx2Ixs.map(({ data }) => data[0] === 88 ? `88.${data[1]}` : String(data[0])), ["88.0", ...Array(grows).fill("88.1"), "88.2", "87"]);
 assert.ok(stagedTx2.next!.transaction.packet.fitsPacketLimit && stagedTx2.next!.transaction.requiredSigners.length === 1, "tx 2 is payer-only");
