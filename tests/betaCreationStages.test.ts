@@ -1216,11 +1216,20 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
         }
         return activationPost(address, index, compositeConfig, config.accounts.addresses);
       };
-      const simulatedAccounts = config.accounts.addresses.map((address, index) => {
+      const activation = decodeMimirInstructions(wire, mimirProgramId).find(({ accounts: keys }) => keys.length > 12 && keys[0] === keys[2]);
+      const twapPlaceholder = activation?.accounts[5];
+      const legacyOrder = (list: readonly Address[]) => {
+        if (!twapPlaceholder || !list.includes(twapPlaceholder)) return list;
+        const rest = list.filter((key) => key !== twapPlaceholder); const plan = rest.indexOf(activation!.accounts[4]!);
+        return plan < 0 ? list : [...rest.slice(0, plan + 1), twapPlaceholder, ...rest.slice(plan + 1)];
+      };
+      const simulatedAccounts = config.accounts.addresses.map((address) => {
+        if (address === twapPlaceholder) return accounts.get(address) ?? null;
+        const legacyAddresses = legacyOrder(config.accounts.addresses); const index = legacyAddresses.indexOf(address);
         const nativePost = nativeProofSimulation ? resume.nativeConverter?.after.get(address) : undefined;
         if (resume.confirmedRpc && resume.activationProposalPost && kind === "classic") {
           if (address === resume.activationProposalPost.address) return null;
-          const remaining = config.accounts.addresses.filter((key) => key !== resume.activationProposalPost!.address);
+          const remaining = legacyOrder(config.accounts.addresses.filter((key) => key !== resume.activationProposalPost!.address));
           return fusedClassicPost(address, remaining.indexOf(address), remaining);
         }
         return resume.simulationAccountOverrides?.get(address) ?? nativePost ??
@@ -1228,9 +1237,9 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
               ((kind === "classic" && !resume.receipts?.length && classicFused) ||
                 (kind === "composite" && !!(resume.compositeCreateClassicPool || resume.compositeCreateClassicPools) && (!tag81 || index < 13) &&
                   decoded.some(({ data }) => data[0] === 80))
-                ? fusedClassicPost(address, index, config.accounts.addresses) :
+                ? fusedClassicPost(address, index, legacyAddresses) :
               resume.successfulCompositeActivation ? compositePost(address, index) :
-              resume.activationProposalPost ? activationPost(address, index, compositeConfig, config.accounts.addresses) : accounts.get(address) ??
+              resume.activationProposalPost ? activationPost(address, index, compositeConfig, legacyAddresses) : accounts.get(address) ??
               (index === 0 ? postCreated(address) : null)));
       });
       if (resume.simulationCapture) {
@@ -1710,6 +1719,7 @@ for (const token2022Side of ["base", "quote"] as const) {
   });
   assert.equal(prepared.selectedPools?.[0]!.creation.adapterType, 1);
   assert.equal(prepared.selectedPools?.[0]!.creation.adapterVersion, 1);
+  assert.ok(prepared.plan.steps.flatMap((step) => step.expectedWrites).every((write) => !write.description?.includes("TWAP")));
   assert.equal(prepared.selectedPools?.[0]!.creation.token2022Mint, token2022Side === "base" ? addr(6) : addr(2));
   assert.ok(prepared.plan.steps.length > 0, `prepared CLMM V1 creation with Token-2022 on ${token2022Side}`);
   assert.equal(prepared.temporalMode, undefined, "non-point families keep their mode");

@@ -501,7 +501,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
   const dynamicAddresses = pools.flatMap((pool) => pool.creation.adapterType === 0 || pool.creation.adapterType === 1 || pool.creation.adapterType === 3
     ? pool.readPlan.allAddresses : []);
   const requiredAddresses = new Set<Address>([canonical.registry[0], pdas.feed[0], pdas.sourcingPlan[0],
-    ...(includeSnapshot || monoSourceIndex !== undefined ? [pdas.snapshot[0]] : []), ...(monoSourceIndex === undefined && !nativeSourceSet ? [] : [pdas.twap[0]]),
+    ...(includeSnapshot || monoSourceIndex !== undefined ? [pdas.snapshot[0]] : []),
     ...sourcePdas.flatMap((entry) => [entry.sourceConfig[0], entry.sourceRing[0]]), ...physicalAddresses,
     ...observations.filter((entry): entry is Address => entry !== null),
     ...(onlyBTemporalRequested ? [METEORA_DAMM_V2_PROGRAM, METEORA_DAMM_V2_PROGRAMDATA] : []),
@@ -518,7 +518,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
   mixedTemporalCandidates.forEach(entry => { if (entry) { optionalAddressSet.add(entry.module[0]);
     if (entry.reserveModule) optionalAddressSet.add(entry.reserveModule[0]); } });
   const addresses = [...new Set<Address>([canonical.registry[0], pdas.feed[0], pdas.sourcingPlan[0],
-    ...(includeSnapshot || monoSourceIndex !== undefined ? [pdas.snapshot[0]] : []), ...(monoSourceIndex === undefined && !nativeSourceSet ? [] : [pdas.twap[0]]),
+    ...(includeSnapshot || monoSourceIndex !== undefined ? [pdas.snapshot[0]] : []),
     ...sourcePdas.flatMap((entry) => [entry.sourceConfig[0], entry.sourceRing[0]]), ...physicalAddresses,
     ...observations.filter((entry): entry is Address => entry !== null), ...dynamicAddresses,
     ...(temporalModulePda === undefined ? [] : [temporalModulePda[0],

@@ -1715,7 +1715,6 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   const activationOutputSpecs = (ready = true, snapshotReady = ready && !sampledWarming): readonly ExpectedTransitionSpec[] => [
     accountTransition(pdas.feed[0], "create", dependencies.deployment.mimirProgramId, 357, "create immutable-identity classic feed", "classic-feed-v1"),
     accountTransition(pdas.sourcingPlan[0], "create", dependencies.deployment.mimirProgramId, 320, "create canonical sourcing plan"),
-    accountTransition(pdas.twap[0], "create", dependencies.deployment.mimirProgramId, 640, "create awaiting-refresh TWAP sentinel", "feed-twap-sentinel-v0"),
     accountTransition(pdas.snapshot[0], "create", dependencies.deployment.mimirProgramId, 512,
       snapshotReady ? "create first fused classic snapshot" : "create awaiting-refresh snapshot sentinel",
       snapshotReady ? mimirClassicSnapshotCodec(nativeTails, intervals, duals) : undefined),
@@ -1730,8 +1729,6 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
         `create source config ${artifact.source.sourceIndex}`, "source-config-v0"),
       sourceRingTransition(artifact.sourceRing, "create", dependencies.deployment.mimirProgramId, artifact.source.adapterType,
         `create awaiting-refresh source ring ${artifact.source.sourceIndex}`, false),
-      ...(artifact.nativeProof ? [accountTransition(artifact.nativeProof, "create", dependencies.deployment.mimirProgramId, 384,
-        `create awaiting-refresh native TWAP proof ${artifact.source.sourceIndex}`)] : []),
     ]),
     ...(ready && classic ? [accountTransition(classic.execution, "create", dependencies.deployment.mimirProgramId, classic.layout.exactLength,
       "create sealed classic execution", "classic-execution-v1")] : []),

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.89
+
+- Classic activation leaves the public TWAP and CPMM native proof PDAs as empty System placeholders; creation postconditions and live-refresh cohorts no longer expect them.
+
 ## 0.4.0-onetx.88
 
 - Composite activation fees set to 10 % of the original to match the program: 0.8m lamports per current component owner, 0.7m per component plus 1m creation to Treasury.
