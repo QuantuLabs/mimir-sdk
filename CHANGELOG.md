@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0-onetx.92
+
+- Orca Whirlpool sqrt price and tick are validated with Orca's own tick math.
+- `damm-onlyb-interval-v1` and `damm-reserve-interval-v3` require permanently locked DAMM v2 liquidity (`0 < locked <= liquidity`); creation is refused otherwise.
+- A same-slot refresh that the program accepts without writing (revision unchanged) is no longer rejected as `*_PUBLICATION_NOT_FRESH`; the publication-slot window still bounds freshness.
+
 ## 0.4.0-onetx.91
 
 - A reserved source-ring PDA that is an empty System account (any lamport balance) loads as absent instead of malformed.
