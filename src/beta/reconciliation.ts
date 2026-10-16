@@ -53,7 +53,7 @@ import {
   FinalizedRpcReader,
   type MimirBetaReconciliationRpc,
 } from "./rpc.js";
-import { assertMimirBetaReviewedMessageV1, isMimirBetaFeeOnlyWalletRewriteV1, mimirBetaReviewedMessageOfWalletV1,
+import { assertMimirBetaReviewedMessageV1, isMimirBetaWalletRewriteV1, mimirBetaReviewedMessageOfWalletV1,
   mimirBetaReviewedToWalletInstructionIndexesV1, validMimirBetaWalletConfigV1 } from "./transactionV1.js";
 import type {
   MimirBetaAccount,
@@ -1096,7 +1096,7 @@ async function verifyReceiptEvidence(args: {
   const parsed = parseRawV1Transaction(transaction.transactionBytes);
   if (transaction.version !== 1 || transaction.signature !== receipt.signature || parsed.signatures[0] !== receipt.signature ||
     !sameStrings(parsed.signatures, transaction.signatures) || !bytesEqual(parsed.messageBytes, transaction.messageBytes) ||
-    args.preparedStep && !isMimirBetaFeeOnlyWalletRewriteV1(args.preparedStep.transaction.serializedMessage, parsed.messageBytes)) conflict("raw transaction signature/message differs from receipt");
+    args.preparedStep && !isMimirBetaWalletRewriteV1(args.preparedStep.transaction.serializedMessage, parsed.messageBytes)) conflict("raw transaction signature/message differs from receipt");
   const messageHash = hex(await sha256(parsed.messageBytes));
   if (messageHash !== receipt.messageHash) conflict("raw transaction message hash differs from receipt");
   const resolved = assertFinalizedMessageEnvelope(parsed, reviewedStep, transaction);

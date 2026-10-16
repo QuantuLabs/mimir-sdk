@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import { getAddressFromPublicKey, type Address } from "@solana/addresses";
 import { getCompiledTransactionMessageDecoder, getCompiledTransactionMessageEncoder } from "@solana/transaction-messages";
-import { getTransactionEncoder, partiallySignTransaction, type Transaction } from "@solana/transactions";
+import { getTransactionDecoder, getTransactionEncoder, partiallySignTransaction, type Transaction } from "@solana/transactions";
+import { readFileSync } from "node:fs";
 import { PublicKey, SystemProgram } from "@solana/web3.js";
 import { addressBytes, base64, bytesAddress, hex, sha256 } from "../src/beta/bytes.js";
 import { MimirBetaError, MimirBetaStalePreparationError } from "../src/beta/errors.js";
@@ -12,7 +13,9 @@ import {
   MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS,
   compileMimirBetaTransactionV1,
   isMimirBetaFeeOnlyWalletRewriteV1,
+  isMimirBetaWalletRewriteV1,
   mimirBetaReviewedMessageOfWalletV1,
+  mimirBetaReviewedToWalletInstructionIndexesV1,
   partiallySignMimirBetaTransactionV1,
   verifyMimirBetaWalletSignedTransactionV1,
 } from "../src/beta/transactionV1.js";
@@ -932,4 +935,101 @@ console.log("beta Transaction v1 tests passed");
     ["row 45: 13 signers", signers(base, 13), false],
     ["row 47: 65 instructions", instructions(base, 65), false],
   ] as const) assert.equal(same(bytes), accepted, label);
+}
+
+// Wallet-first: Solflare may append one exact payer Lighthouse assertion; the asset signs the final bytes after the wallet.
+{
+  const lighthouse = "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95" as Address;
+  const guardData = Uint8Array.from(Buffer.from("06050300801c5a02000000000403000001000000000000000000", "hex"));
+  const addGuard = (m: CompiledV1, data = guardData, program: Address = lighthouse, accounts = [0]): CompiledV1 => {
+    const staticAccounts = [...m.staticAccounts, program];
+    return { ...m, staticAccounts, numStaticAccounts: staticAccounts.length, numInstructions: m.numInstructions + 1,
+      header: { ...m.header, numReadonlyNonSignerAccounts: m.header.numReadonlyNonSignerAccounts + 1 },
+      instructionHeaders: [...m.instructionHeaders, { programAccountIndex: staticAccounts.length - 1, numInstructionAccounts: accounts.length, numInstructionDataBytes: data.length }],
+      instructionPayloads: [...m.instructionPayloads, { instructionAccountIndices: accounts, instructionData: data }] };
+  };
+  const flip = (at: number, value: number) => { const data = Uint8Array.from(guardData); data[at] = value; return data; };
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/solflareGuardRegistry.json", import.meta.url), "utf8"));
+  const messageOf = (b64: string) => new Uint8Array(getTransactionDecoder().decode(Buffer.from(b64, "base64")).messageBytes);
+  const solflareReviewed = messageOf(fixture.reviewedWireBase64), solflareFinal = messageOf(fixture.enrichedTxBase64);
+  assert.equal(isMimirBetaFeeOnlyWalletRewriteV1(solflareReviewed, solflareFinal), false, "fee-only keeps rejecting guards");
+  assert.equal(isMimirBetaWalletRewriteV1(solflareReviewed, solflareFinal), true, "observed Solflare guard");
+  assert.deepEqual([...mimirBetaReviewedToWalletInstructionIndexesV1(solflareReviewed, solflareFinal)], [[0, 0], [1, 1]]);
+
+  const guarded = multiRewrite((m) => addGuard(insertCbAt(m, cuPrice, 0, 1)));
+  assert.equal(isMimirBetaWalletRewriteV1(multi.serializedMessage, guarded), true);
+  assert.deepEqual([...mimirBetaReviewedToWalletInstructionIndexesV1(multi.serializedMessage, guarded)], [[0, 1], [1, 2]]);
+  const result = await verifyMimirBetaWalletSignedTransactionV1({ transaction: multi, walletAddress: wallet,
+    walletSignedTransaction: await walletOnly(guarded), preservedSignatures: [], localSigners: [{ address: asset, keyPair: assetKeyPair }] });
+  assert.deepEqual(result.serializedMessage, guarded);
+  assert.deepEqual(result.signatures.map((entry) => entry.address), [wallet, asset]);
+  // Unchanged message, wallet-first: asset signs after the wallet with empty preserved evidence.
+  const unchanged = await verifyMimirBetaWalletSignedTransactionV1({ transaction: multi, walletAddress: wallet,
+    walletSignedTransaction: await walletOnly(multi.serializedMessage), preservedSignatures: [], localSigners: [{ address: asset, keyPair: assetKeyPair }] });
+  assert.deepEqual(unchanged.serializedMessage, multi.serializedMessage);
+  // No local signer → asset slot stays empty → rejected.
+  await assert.rejects(async () => verifyMimirBetaWalletSignedTransactionV1({ transaction: multi, walletAddress: wallet,
+    walletSignedTransaction: await walletOnly(guarded), preservedSignatures: [] }), code("RECEIPT_MISMATCH"));
+  // Invalid wallet signature is rejected before any local signing.
+  const forged = await walletOnly(guarded); forged[guarded.length] ^= 1;
+  await assert.rejects(() => verifyMimirBetaWalletSignedTransactionV1({ transaction: multi, walletAddress: wallet,
+    walletSignedTransaction: forged, preservedSignatures: [], localSigners: [{ address: asset, keyPair: assetKeyPair }] }),
+  /signature is invalid for/);
+  // Wallet-first: a wallet-filled asset slot is rejected, never overwritten.
+  const filled = await walletOnly(guarded); filled[guarded.length + 64] = 1;
+  await assert.rejects(() => verifyMimirBetaWalletSignedTransactionV1({ transaction: multi, walletAddress: wallet,
+    walletSignedTransaction: filled, preservedSignatures: [], localSigners: [{ address: asset, keyPair: assetKeyPair }] }),
+  /wallet filled a local signer slot/);
+  // Local key must derive to the reviewed signer; duplicates rejected.
+  await assert.rejects(async () => verifyMimirBetaWalletSignedTransactionV1({ transaction: multi, walletAddress: wallet,
+    walletSignedTransaction: await walletOnly(guarded), preservedSignatures: [], localSigners: [{ address: asset, keyPair: walletKeyPair }] }), code("RECEIPT_MISMATCH"));
+  await assert.rejects(async () => verifyMimirBetaWalletSignedTransactionV1({ transaction: multi, walletAddress: wallet,
+    walletSignedTransaction: await walletOnly(guarded), preservedSignatures: [],
+    localSigners: [{ address: asset, keyPair: assetKeyPair }, { address: asset, keyPair: assetKeyPair }] }), code("RECEIPT_MISMATCH"));
+
+  const oneSignerReview = await compileMimirBetaTransactionV1({
+    feePayer: wallet, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 50n,
+    instructions: [{ programAddress: program, accounts: [{ address: wallet, isSigner: true, isWritable: true }], data: Uint8Array.of(1) }],
+  });
+  const guardRejected: Array<[string, Uint8Array, Uint8Array]> = [
+    ["other program", multi.serializedMessage, multiRewrite((m) => addGuard(m, guardData, addr(77)))],
+    ["other account", multi.serializedMessage, multiRewrite((m) => addGuard(m, guardData, lighthouse, [1]))],
+    ["extra account", multi.serializedMessage, multiRewrite((m) => addGuard(m, guardData, lighthouse, [0, 0]))],
+    ["no account", multi.serializedMessage, multiRewrite((m) => addGuard(m, guardData, lighthouse, []))],
+    ["opcode", multi.serializedMessage, multiRewrite((m) => addGuard(m, flip(0, 7)))],
+    ["log mode", multi.serializedMessage, multiRewrite((m) => addGuard(m, flip(1, 0)))],
+    ["count", multi.serializedMessage, multiRewrite((m) => addGuard(m, flip(2, 4)))],
+    ["first assertion kind", multi.serializedMessage, multiRewrite((m) => addGuard(m, flip(3, 1)))],
+    ["lamports operator", multi.serializedMessage, multiRewrite((m) => addGuard(m, flip(12, 0)))],
+    ["owner kind", multi.serializedMessage, multiRewrite((m) => addGuard(m, flip(13, 2)))],
+    ["owner value", multi.serializedMessage, multiRewrite((m) => addGuard(m, flip(14, 1)))],
+    ["owner operator", multi.serializedMessage, multiRewrite((m) => addGuard(m, flip(15, 1)))],
+    ["length kind", multi.serializedMessage, multiRewrite((m) => addGuard(m, flip(16, 2)))],
+    ["length value", multi.serializedMessage, multiRewrite((m) => addGuard(m, flip(17, 1)))],
+    ["length operator", multi.serializedMessage, multiRewrite((m) => addGuard(m, flip(25, 1)))],
+    ["trailing data", multi.serializedMessage, multiRewrite((m) => addGuard(m, Uint8Array.from([...guardData, 0])))],
+    ["short data", multi.serializedMessage, multiRewrite((m) => addGuard(m, guardData.subarray(0, 25)))],
+    ["two guards", multi.serializedMessage, multiRewrite((m) => { const g = addGuard(m); return { ...g, numInstructions: g.numInstructions + 1,
+      instructionHeaders: [...g.instructionHeaders, g.instructionHeaders.at(-1)!], instructionPayloads: [...g.instructionPayloads, g.instructionPayloads.at(-1)!] }; })],
+    ["guard not last", multi.serializedMessage, multiRewrite((m) => { const g = addGuard(m);
+      const order = [0, 2, 1]; return { ...g, instructionHeaders: order.map((i) => g.instructionHeaders[i]!), instructionPayloads: order.map((i) => g.instructionPayloads[i]!) }; })],
+    ["writable guard program", multi.serializedMessage, multiRewrite((m) => { const g = addGuard(m);
+      return { ...g, header: { ...g.header, numReadonlyNonSignerAccounts: g.header.numReadonlyNonSignerAccounts - 1 } }; })],
+    ["core references guard program", multi.serializedMessage, multiRewrite((m) => { const g = addGuard(m);
+      return { ...g, instructionPayloads: g.instructionPayloads.map((p, i) => i === 1 ? { ...p, instructionAccountIndices: [g.staticAccounts.length - 1] } : p) }; })],
+    ["guard + lifetime change", multi.serializedMessage, multiRewrite((m) => addGuard({ ...m, lifetimeToken: "22222222222222222222222222222222" as never }))],
+    ["guard + extra key", multi.serializedMessage, multiRewrite((m) => addGuard({ ...m, staticAccounts: [...m.staticAccounts, addr(13)],
+      numStaticAccounts: m.numStaticAccounts + 1, header: { ...m.header, numReadonlyNonSignerAccounts: m.header.numReadonlyNonSignerAccounts + 1 } }))],
+    ["one-signer review", oneSignerReview.serializedMessage, rewrite(oneSignerReview.serializedMessage, (m) => addGuard(m))],
+  ];
+  for (const [label, reviewed, walletMessage] of guardRejected) {
+    assert.equal(isMimirBetaWalletRewriteV1(reviewed, walletMessage), false, label);
+  }
+  await assert.rejects(async () => verifyMimirBetaWalletSignedTransactionV1({ transaction: multi, walletAddress: wallet,
+    walletSignedTransaction: await walletOnly(guardRejected[1]![2]), preservedSignatures: [], localSigners: [{ address: asset, keyPair: assetKeyPair }] }),
+  code("RECEIPT_MISMATCH"));
+  // Final caps include the guard: a 64-account review plus the guard key is 65 accounts.
+  const wideGuard = rewrite(wide.serializedMessage, (m) => addGuard(m));
+  assert.equal(isMimirBetaWalletRewriteV1(wide.serializedMessage, wideGuard), false);
+  console.log("beta Transaction v1 wallet-first guard tests passed");
 }

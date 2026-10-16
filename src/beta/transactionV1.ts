@@ -83,7 +83,7 @@ export function assertMimirBetaReviewedMessageV1(
   let reviewedBytes: Uint8Array;
   try { reviewedBytes = mimirBetaReviewedMessageOfWalletV1(messageBytes, reviewedStep.review); }
   catch { return reviewedMessageError(errorCode, "Transaction v1 message is malformed"); }
-  if (!isMimirBetaFeeOnlyWalletRewriteV1(reviewedBytes, messageBytes)) return reviewedMessageError(errorCode, "wallet message is not a fee-only rewrite of the review");
+  if (!isMimirBetaWalletRewriteV1(reviewedBytes, messageBytes)) return reviewedMessageError(errorCode, "wallet message is not an admitted rewrite of the review");
   const message = decodeStrictV1Message(reviewedBytes);
   if (message.version !== 1 ||
     !isMimirBetaTransactionV1ConfigEnvelope(message) ||
@@ -178,6 +178,52 @@ export function isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage: Uint8Array, w
   } catch { return false; }
 }
 
+// The old fee-only predicate keeps its existing meaning.
+const LIGHTHOUSE_ASSERTION_PROGRAM = "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95";
+
+/** Fee-only, or fee-only plus one exact supplemental payer assertion on multi-signer creation. */
+export function isMimirBetaWalletRewriteV1(reviewedMessage: Uint8Array, walletMessage: Uint8Array): boolean {
+  if (isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage, walletMessage)) return true;
+  try {
+    const reviewed = decodeStrictV1Message(reviewedMessage);
+    const wallet = decodeStrictV1Message(walletMessage);
+    if (reviewed.header.numSignerAccounts < 2 || reviewed.staticAccounts.includes(LIGHTHOUSE_ASSERTION_PROGRAM as Address)) return false;
+    const last = wallet.instructionHeaders.length - 1;
+    const header = wallet.instructionHeaders[last];
+    const payload = wallet.instructionPayloads[last];
+    if (!header || !payload || wallet.staticAccounts[header.programAccountIndex] !== LIGHTHOUSE_ASSERTION_PROGRAM ||
+      header.programAccountIndex < wallet.header.numSignerAccounts ||
+      header.programAccountIndex < wallet.staticAccounts.length - wallet.header.numReadonlyNonSignerAccounts ||
+      payload.instructionAccountIndices.length !== 1 || payload.instructionAccountIndices[0] !== 0) return false;
+    const data = payload.instructionData;
+    // Borsh 0.10: AssertAccountInfoMulti, FailedEncodedMessage, 3 assertions:
+    // Lamports >= u64; KnownOwner == System; DataLength == 0. Floor is supplemental.
+    if (data.length !== 26 || data[0] !== 6 || data[1] !== 5 || data[2] !== 3 || data[3] !== 0 ||
+      data[12] !== 4 || data[13] !== 3 || data[14] !== 0 || data[15] !== 0 || data[16] !== 1 ||
+      Array.from(data).slice(17).some((byte) => byte !== 0)) return false;
+    const guardProgramIndex = header.programAccountIndex;
+    const remap = (index: number) => {
+      if (index === guardProgramIndex) throw new Error("guard program is referenced by a core instruction");
+      return index > guardProgramIndex ? index - 1 : index;
+    };
+    const stripped: CompiledV1Message = {
+      ...wallet,
+      header: { ...wallet.header, numReadonlyNonSignerAccounts: wallet.header.numReadonlyNonSignerAccounts - 1 },
+      numStaticAccounts: wallet.numStaticAccounts - 1,
+      numInstructions: wallet.numInstructions - 1,
+      staticAccounts: wallet.staticAccounts.filter((_, index) => index !== guardProgramIndex),
+      instructionHeaders: wallet.instructionHeaders.slice(0, last).map((entry) => ({
+        ...entry, programAccountIndex: remap(entry.programAccountIndex),
+      })),
+      instructionPayloads: wallet.instructionPayloads.slice(0, last).map((entry) => ({
+        ...entry, instructionAccountIndices: entry.instructionAccountIndices.map(remap),
+      })),
+    };
+    return isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage,
+      new Uint8Array(getCompiledTransactionMessageEncoder().encode(stripped)));
+  } catch { return false; }
+}
+
 function isWalletFeeInstruction(programKey: string, accountCount: number, data: ArrayLike<number>): boolean {
   return programKey.startsWith(`${COMPUTE_BUDGET_PROGRAM}:`) && accountCount === 0 &&
     ((data[0] === 2 && data.length === 5) || (data[0] === 3 && data.length === 9));
@@ -200,13 +246,15 @@ function nonFeeInstructionIndexes(messageBytes: Uint8Array): number[] {
 }
 
 /**
- * Maps each reviewed non-fee outer instruction index to its index in a verified fee-only wallet rewrite;
+ * Maps each reviewed non-fee outer instruction index to its index in an admitted wallet rewrite;
  * throws unless the wallet message is such a rewrite.
  */
 export function mimirBetaReviewedToWalletInstructionIndexesV1(reviewedMessage: Uint8Array, walletMessage: Uint8Array): ReadonlyMap<number, number> {
-  if (!isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage, walletMessage)) throw new Error("wallet message is not a fee-only rewrite of the review");
+  if (!isMimirBetaWalletRewriteV1(reviewedMessage, walletMessage)) throw new Error("wallet message is not an admitted rewrite of the review");
   const reviewed = nonFeeInstructionIndexes(reviewedMessage);
-  const wallet = nonFeeInstructionIndexes(walletMessage);
+  const guarded = !isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage, walletMessage);
+  const last = decodeStrictV1Message(walletMessage).instructionHeaders.length - 1;
+  const wallet = nonFeeInstructionIndexes(walletMessage).filter((index) => !guarded || index !== last);
   if (reviewed.length !== wallet.length) throw new Error("non-fee instruction counts differ");
   return new Map(reviewed.map((index, position) => [index, wallet[position]!]));
 }
@@ -485,7 +533,7 @@ export async function verifyMimirBetaWalletSignedTransactionV1(args: Readonly<{
   walletAddress: Address;
   walletSignedTransaction: Uint8Array;
   preservedSignatures: readonly MimirBetaSignerSignature[];
-  /** Local signers re-signed over the wallet message when the wallet made a fee-only rewrite. */
+  /** Local identities completed only on the admitted final wallet message; empty preserved evidence supports wallet-first. */
   localSigners?: readonly Readonly<{ address: Address; keyPair: CryptoKeyPair }>[];
 }>): Promise<Readonly<{
   serializedTransaction: Uint8Array;
@@ -510,13 +558,29 @@ export async function verifyMimirBetaWalletSignedTransactionV1(args: Readonly<{
   catch { return betaError("RECEIPT_MISMATCH", "wallet changed the reviewed Transaction v1 message"); }
   assertCaps(walletCompiled.staticAccounts.length, walletCompiled.instructionHeaders.length,
     walletCompiled.header.numSignerAccounts, args.walletSignedTransaction.length);
-  if (!isMimirBetaFeeOnlyWalletRewriteV1(args.transaction.serializedMessage, walletMessage)) {
+  if (!isMimirBetaWalletRewriteV1(args.transaction.serializedMessage, walletMessage)) {
     betaError("RECEIPT_MISMATCH", "wallet changed the reviewed Transaction v1 message");
   }
   const rewritten = !bytesEqual(walletMessage, args.transaction.serializedMessage);
-  if (rewritten && args.localSigners?.length) {
+  const walletSignature = decoded.signatures[address(args.walletAddress)];
+  if (!walletSignature || !(await verifySignature(await getPublicKeyFromAddress(address(args.walletAddress)), signatureBytes(new Uint8Array(walletSignature)), walletMessage))) {
+    betaError("RECEIPT_MISMATCH", `Transaction v1 signature is invalid for ${args.walletAddress}`);
+  }
+  if ((rewritten || args.preservedSignatures.length === 0) && args.localSigners?.length) {
     if (args.localSigners.some((entry) => entry.address === args.walletAddress || !expected.includes(entry.address))) {
       betaError("RECEIPT_MISMATCH", "local signer is not required by the reviewed message");
+    }
+    if (new Set(args.localSigners.map((entry) => entry.address)).size !== args.localSigners.length) {
+      betaError("RECEIPT_MISMATCH", "duplicate local signer");
+    }
+    if (args.preservedSignatures.length === 0 && args.localSigners.some((entry) => decoded.signatures[entry.address])) {
+      betaError("RECEIPT_MISMATCH", "wallet filled a local signer slot");
+    }
+    for (const entry of args.localSigners) {
+      let derived: Address;
+      try { derived = await getAddressFromPublicKey(entry.keyPair.publicKey); }
+      catch { return betaError("INVALID_ARGUMENT", "asset CryptoKeyPair is invalid"); }
+      if (derived !== entry.address) betaError("RECEIPT_MISMATCH", "asset CryptoKeyPair address differs from reviewed signer");
     }
     decoded = await partiallySignTransaction(args.localSigners.map((entry) => entry.keyPair), {
       ...decoded,
