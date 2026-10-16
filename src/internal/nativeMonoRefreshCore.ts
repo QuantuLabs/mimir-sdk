@@ -81,7 +81,7 @@ const view = (data: Uint8Array) => new DataView(data.buffer, data.byteOffset, da
 const readU16 = (data: Uint8Array, offset: number) => view(data).getUint16(offset, true);
 const readU32 = (data: Uint8Array, offset: number) => view(data).getUint32(offset, true);
 const readU64 = (data: Uint8Array, offset: number) => view(data).getBigUint64(offset, true);
-const readU128 = (data: Uint8Array, offset: number) => readU64(data, offset) | (readU64(data, offset + 8) << 64n);
+export const readU128 = (data: Uint8Array, offset: number) => readU64(data, offset) | (readU64(data, offset + 8) << 64n);
 const readI128 = (data: Uint8Array, offset: number) => {
   const value = readU128(data, offset);
   return value >= 1n << 127n ? value - (1n << 128n) : value;

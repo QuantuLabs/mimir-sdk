@@ -33,11 +33,19 @@ assert.throws(() => withMimirBetaPoolBindingVariant(pool("raydium-cpmm"), "route
 // DAMM temporal recipe must equal the pool policy: OnlyB mode1 -> v1, reserve mode0/layout1/compounding0 -> v3; anything else refuses.
 const DAMM = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG" as Address;
 const damm = (mode: number, layout = 1, compounding = 0) => { const d = new Uint8Array(1112); d.set([241, 154, 109, 4, 17, 177, 109, 188]);
+  d[360] = 2; d[552] = 1; // Eligible total/permanently locked liquidity.
   d[484] = mode; d[696] = layout; d[54] = compounding; return { address: key(5), owner: DAMM, executable: false, lamports: 1n, data: d }; };
 const policy = (version: number, poolAccount: unknown) => assertMimirClassicDammRecipePolicy({ row: 0, version, pool: key(5), poolAccount: poolAccount as never });
 const unsupported = (e: Error & { code?: string }) => e.code === "CLASSIC_RECIPE_UNSUPPORTED" && /v3 does not match pool policy (v1|unsupported)/.test(e.message);
 assert.throws(() => policy(3, damm(1)), unsupported);
 policy(3, damm(0)); policy(1, damm(1));
+for (const [version, mode] of [[1, 1], [3, 0]] as const) {
+  for (const locked of [0, 3]) {
+    const pool = damm(mode); pool.data[552] = locked;
+    assert.throws(() => policy(version, pool), (e: Error & { code?: string }) => e.code === "CLASSIC_RECIPE_UNSUPPORTED");
+  }
+  const pool = damm(mode); pool.data[552] = 2; policy(version, pool);
+}
 assert.throws(() => policy(1, damm(0)), (e: Error & { code?: string }) => e.code === "CLASSIC_RECIPE_UNSUPPORTED");
 for (const pool of [damm(0, 0), damm(0, 1, 1), damm(2)]) assert.throws(() => policy(3, pool), unsupported);
 assert.throws(() => policy(1, { ...damm(1), owner: key(9) }), (e: Error & { code?: string }) => e.code === "ACCOUNT_MALFORMED");

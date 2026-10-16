@@ -33,7 +33,7 @@ import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAccount, type MimirBetaAdapterVersion, type MimirBetaInstruction } from "./types.js";
 import type { MimirBetaSimulationFacts, MimirBetaUnsignedTransaction } from "./review.js";
 import { decodeFeedConfigHeader, decodeFeedSnapshotHeader, MIMIR_NATIVE_CLOCK_ADDRESS,
-  selectMimirDammTemporalVersion, MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE, extractMeteoraDlmmNativeTwapSample, classifyMeteoraDlmmDualReadiness, extractRaydiumClmmNativeTwapObservationSample,
+  readU128, selectMimirDammTemporalVersion, MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE, extractMeteoraDlmmNativeTwapSample, classifyMeteoraDlmmDualReadiness, extractRaydiumClmmNativeTwapObservationSample,
   readRaydiumClmmPoolCurrentTick, MimirNativeTwapUnavailableError, MimirNativeObservationUnavailableError, mimirExecutableGenerationPins, type MimirGenerationCluster,
   mimirOrcaMarkerQuietInterval, mimirOrcaWhirlpoolsConfigAddress, mimirVenueDeploymentUnix, verifyCpmmExecutableGeneration, verifyDammExecutableGeneration,
   verifyOrcaExecutableGeneration, decodeMimirBrowserCpmmQuietTemporalModuleV2, decodeMimirBrowserSourceRingV1, METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS,
@@ -953,6 +953,9 @@ export function assertMimirClassicDammRecipePolicy(a: Readonly<{ row: number; ve
   try { actual = `v${selectMimirDammTemporalVersion(data)}`; } catch { actual = "unsupported"; }
   if (actual !== `v${a.version}`) betaError("CLASSIC_RECIPE_UNSUPPORTED",
     `row ${a.row} DAMM temporal recipe v${a.version} does not match pool policy ${actual}`, a.pool);
+  const locked = readU128(data, 552);
+  if (locked === 0n || locked > readU128(data, 360)) betaError("CLASSIC_RECIPE_UNSUPPORTED",
+    `row ${a.row} DAMM interval requires permanent locked liquidity greater than zero and no greater than pool liquidity`, a.pool);
 }
 
 /** Orca marker-quiet readiness at chain `nowUnix`: the marker interval must have matured before a publish. */

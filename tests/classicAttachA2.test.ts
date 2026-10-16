@@ -109,6 +109,7 @@ assert.deepEqual(classicRowExternals(spot.descriptors, loaded), [[B, Q, P, C]]);
 {
   const DAMM = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG" as Address;
   const pool = new Uint8Array(1112); pool.set([241, 154, 109, 4, 17, 177, 109, 188]); pool[484] = 1;
+  pool[360] = 2; pool[552] = 1; // Preserve this test's eligible OnlyB premise.
   const dammLoaded = { ...(loaded as object), pools: [{ pool: P, programId: DAMM, creation: { adapterType: 7, adapterVersion: 0 } }] } as never;
   const dammAttach = (recipe: string) => mimirClassicExecutionAttachFromState({ loaded: dammLoaded, read: { slot: 900n, value: [...read(null).value,
     null, null, account(DAMM, pool)] } as never, lock: LOCKED as never, program: PROGRAM, payer: key(40), recipes: [recipe as never], declaredMaxSnapshotAge: 150 });
