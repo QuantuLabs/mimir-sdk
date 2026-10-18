@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.102
+
+- Wallet guard admission: `collateralTokenAccount` on `isMimirBetaWalletRewriteV1`, `mimirBetaReviewedToWalletInstructionIndexesV1`, `admitMimirBetaWalletSignedTransactionV1`, `admitMimirBetaWalletSignedBatchV1` and `verifyMimirBetaWalletSignedTransactionV1` also accepts `{ tokenAccounts }` (`MimirBetaWalletGuardAccountsV1`). The declared form admits, under any signer count, one payer assertion followed by token-account assertions (`Owner == payer`), each on a distinct declared account that is a writable non-signer key of the reviewed message. A one-signer review can now be admitted with a wallet's payer + token-account guard tail. The single-address form is unchanged.
+
 ## 0.4.0-onetx.101
 
 - `evaluateMimirBetaConverterLegs`: the native age is converted with the epoch's measured slots per Clock second, read from the Clock and EpochSchedule sysvars in the same cohort `getMultipleAccounts`, instead of a fixed 400 ms. Without an authentic EpochSchedule the transaction proof decides. After a newer-proof re-read, legs already proven natively keep their verdict.
