@@ -65,7 +65,7 @@ const guardIx = (target: Address, data: Uint8Array): MimirBetaInstruction => ({ 
 const [gPayer, gFirst, gSecond] = realGuards.map((g: { target: Address; data: Uint8Array }) => guardIx(g.target, g.data)) as MimirBetaInstruction[];
 const [firstAccount, secondAccount] = [realGuards[1].target, realGuards[2].target] as Address[];
 const declared = { tokenAccounts: [firstAccount!, secondAccount!] } as const;
-const flipped = (ix: MimirBetaInstruction, at: number, xor: number) => { const d = new Uint8Array(ix.data); d[at] ^= xor; return { ...ix, data: d }; };
+const flipped = (ix: MimirBetaInstruction, at: number, xor: number): MimirBetaInstruction => { const d = new Uint8Array(ix.data); d[at] ^= xor; return { ...ix, data: d }; };
 
 const buyTx = await compile(buy.blockhash, swap(buy.instructions), buy.priorityFee);
 assert.equal(buyTx.packet.signatureCount, 1);
@@ -73,7 +73,7 @@ const buyGuarded = substitute(fixture("buyWalletGuarded.message.bin"));
 const mergedIx = [...swap(buy.instructions), ...swap(core.instructions)];
 const merged = await compile(core.blockhash, mergedIx, core.priorityFee);
 assert.equal(merged.packet.signatureCount, 2);
-const walletMsg = async (extra: MimirBetaInstruction[], ixs = mergedIx) => (await compile(core.blockhash, [...ixs, ...extra], 140_000n)).serializedMessage;
+const walletMsg = async (extra: MimirBetaInstruction[], ixs: readonly MimirBetaInstruction[] = mergedIx) => (await compile(core.blockhash, [...ixs, ...extra], 140_000n)).serializedMessage;
 const vault = buy.instructions[4]!.accounts.find((a) => a.isWritable && ![payer, firstAccount, secondAccount].includes(a.address))!.address;
 const readonlyKey = buy.instructions.flatMap((ix) => ix.accounts).find((a) => !a.isWritable && !a.isSigner)!.address;
 const absentKey = address("Sysvar1nstructions1111111111111111111111111");
