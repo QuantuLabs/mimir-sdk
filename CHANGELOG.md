@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.101
+
+- `evaluateMimirBetaConverterLegs`: the native age is converted with the epoch's measured slots per Clock second, read from the Clock and EpochSchedule sysvars in the same cohort `getMultipleAccounts`, instead of a fixed 400 ms. Without an authentic EpochSchedule the transaction proof decides. After a newer-proof re-read, legs already proven natively keep their verdict.
+
 ## 0.4.0-onetx.100
 
 - `evaluateMimirBetaConverterLegs`: a ready native observation whose age, rounded up to 400 ms slots, is within `maxActivityAgeSlots` proves the recent pool trade with no transaction-history RPC. The 25-signature proof runs only for a ready leg whose observation is older, after the cohort read. `lastActivitySlot` / `activityAgeSlots` / `headroomSlots` then come from that rounded age. `native-not-ready` and `recipe-unsupported` are unchanged.
