@@ -2137,10 +2137,10 @@ function oneCharAllowanceData(bump: number, remaining: bigint, revision: bigint)
   const data = new Uint8Array(26); data.set(utf8("MIMIR1CH")); data[8] = 1; data[9] = bump;
   putU64(data, 10, remaining); putU64(data, 18, revision); return data;
 }
-async function identityProbePoststate(assets: readonly Address[], payerBalance = 30_000_000n) {
+async function identityProbePoststate(assets: readonly Address[], payerBalance = 30_000_000n, debitedAssets = assets.length) {
   const accounts = new Map<Address, { owner: Address; executable: boolean; lamports: bigint; data: Uint8Array }>();
-  const identityTotal = 9_044_640n * BigInt(assets.length);
-  const payerDebit = identityTotal + 5_000n * BigInt(assets.length + 1);
+  const identityTotal = 9_044_640n * BigInt(debitedAssets);
+  const payerDebit = identityTotal + 5_000n * BigInt(debitedAssets + 1);
   accounts.set(creator, { owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, executable: false,
     lamports: payerBalance - payerDebit, data: new Uint8Array() });
   accounts.set(addr(12), { owner: MIMIR_BETA_MPL_CORE_PROGRAM_ID, executable: false, lamports: 10n, data: Uint8Array.of(1) });
@@ -4016,5 +4016,10 @@ console.log("N2451 creation resume tests passed");
   assert.ok(estimated instanceof MimirBetaCollateralRequiredError && estimated.fundingCosts, String(estimated));
   assert.equal(capture.feeMessages.length, estimated.compositeJourney!.packets.length, "one message fee per remaining packet");
   assert.ok(estimated.fundingCosts.identityLamports > 0n && estimated.fundingCosts.accountRentLamports > 0n);
+  // Each identity probe debits the payer for its own group only; the debit check is per group, the reserve is the sum.
+  const perGroup = await journey(2, { allowCollateralFunding: true, estimateFundingCosts: true, collateralBalanceRaw: 0n,
+    fundingPayerLamports: 30_000_000n, simulationAccountOverrides: await identityProbePoststate([addr(50), addr(51), asset], 30_000_000n, 1) }).catch((e: unknown) => e);
+  assert.ok(perGroup instanceof MimirBetaCollateralRequiredError && perGroup.fundingCosts, String(perGroup));
+  assert.equal(perGroup.fundingCosts.identityLamports, estimated.fundingCosts.identityLamports);
   console.log("N2528 composite journey continuation tests passed");
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.98
+
+- Composite journey funding estimate: each identity probe checks the payer debit against its own group's lamport deltas; the identity reserve is still the sum over groups. Journeys with 2+ new components no longer fail with `SIMULATION_FAILED`.
+
 ## 0.4.0-onetx.97
 
 - `prepareMimirBetaCompositeFeedJourney` / `client.prepareCompositeFeedJourney(args, rpc)`: an explicitly multi-transaction Composite creation. Each missing one-pool Classic is its own atomic `classic:activate` (identity + proposal + source + tag 80, two signers) with its own draft and receipts; the Composite is then prepared from live existing references only. An existing canonical child is reused, never recreated. Returns one next operation (or the preparable child group with `reviewMode: "child-batch"`), the parent intent hash, per-operation state and every remaining packet. Funding is one aggregate `MimirBetaCollateralRequiredError` (`draftHash` = intent hash, `compositeJourney` preview). `preparationCommitment: "processed"` chains a landed child provisionally (raw error-aware status, processed reads/simulation at its slot floor, recheck after simulation); completion still needs finalized receipts. The single-transaction packet policy is unchanged: `prepareCompositeFeed` still refuses an oversize inline packet.

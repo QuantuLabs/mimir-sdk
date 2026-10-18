@@ -1355,16 +1355,18 @@ async function estimateFundingCosts(args: {
     if (!collectionAfter || collectionAfter.owner !== deployment.mplCoreProgramId || collectionAfter.executable) {
       betaError("SIMULATION_FAILED", "identity probe returned malformed collection state", deployment.physicalCollection);
     }
+    let groupLamports = 0n;
     for (const value of addresses) {
       if (value === args.authority) continue;
       const delta = (after.get(value)?.lamports ?? 0n) - (prior.get(value)?.lamports ?? 0n);
       if (delta < 0n) betaError("SIMULATION_FAILED", "identity probe returned a negative program lamport delta", value);
-      identityLamports = add(identityLamports, delta, "identity reserve");
+      groupLamports = add(groupLamports, delta, "identity reserve");
     }
     const payerAfter = after.get(args.authority);
     if (!payerAfter) betaError("SIMULATION_FAILED", "identity probe omitted payer poststate", args.authority);
     const payerDebit = prior.get(args.authority)!.lamports - payerAfter.lamports;
-    if (payerDebit < identityLamports) betaError("SIMULATION_FAILED", "identity probe payer debit does not cover program lamport deltas", args.authority);
+    if (payerDebit < groupLamports) betaError("SIMULATION_FAILED", "identity probe payer debit does not cover program lamport deltas", args.authority);
+    identityLamports = add(identityLamports, groupLamports, "identity reserve");
   }
 
   let networkFeeLamports = 0n;
