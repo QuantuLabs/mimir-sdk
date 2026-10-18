@@ -3237,13 +3237,7 @@ export async function prepareMimirBetaCompositeFeedJourney(dependencies: Creatio
     const occupancy = await classicTupleOccupancy(dependencies, { feed: feedPdas.feed[0], sourceConfig: input.components[index]!.sourceConfig,
       tickerPda, feedId: input.components[index]!.feedId, contextSlot: 0n, create });
     if (occupancy === "absent") { missing.push(index); continue; }
-    if (occupancy === "differs") {
-      const [sourceAccount] = (await new FinalizedRpcReader(dependencies.rpc, "confirmed").accounts([input.components[index]!.sourceConfig], 0n)).value;
-      const { loaded } = await resolveExistingSource(dependencies, input.components[index]!.sourceConfig, sourceAccount!, 0n);
-      if (loaded.pools.length !== 1 || loaded.pools[0]!.pool !== create.pool.pool) {
-        betaError("RECONCILIATION_CONFLICT", "this Classic already exists with another source definition; select the existing feed explicitly", feedPdas.feed[0]);
-      }
-    }
+    if (occupancy === "differs") betaError("RECONCILIATION_CONFLICT", "this Classic already exists under another identity; select the existing feed explicitly", feedPdas.feed[0]);
     reused.push(index);
   }
   const prerequisites: JourneyPrerequisite[] = [];
@@ -3262,7 +3256,10 @@ export async function prepareMimirBetaCompositeFeedJourney(dependencies: Creatio
   const rootReceipts = receiptsOf("root");
   const projection: CompositeRootProjection = {};
   const unfinished = [...remainingChildren, ...pending.map(({ index }) => index)];
-  if (!rootReceipts.length && !blocked) await inScope((deps) => prepareCompositeFeedFit(deps, stripped(unfinished), projection));
+  const projected = !rootReceipts.length && !blocked ? await inScope((deps) => prepareCompositeFeedFit(deps, stripped(unfinished), projection)) : undefined;
+  if ((projected as { fusedComposite?: MimirBetaFusedCompositeCreation } | undefined)?.fusedComposite?.visibleDlmmLegs?.length) {
+    betaError("TRANSACTION_TOO_LARGE", "this basket fits only if a new DLMM feed is created native visible; create that feed first or choose its direct binding");
+  }
   const preview = projection.result;
   const packets: MimirBetaCompositeJourneyPacketV1[] = preview ? [
     ...remainingChildren.flatMap((index) => preview.children.filter((entry) => entry.componentIndex === index)

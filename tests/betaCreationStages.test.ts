@@ -679,6 +679,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     extraDependencies?: Readonly<Record<string, unknown>>;
     compositeCreateClassicPool?: unknown;
     occupiedCompositeClassic?: true;
+    occupiedIdentity?: Address;
     compositeCreateClassicIndex?: number;
     compositeCreateClassicVariant?: number;
     compositeCreateClassicTemporalMode?: "current-point" | "sampled-interval";
@@ -1570,8 +1571,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       const feedData = accounts.get(feedPdas.feed[0])!.data;
       new DataView(feedData.buffer, feedData.byteOffset, feedData.byteLength).setUint32(12, 1, true);
       feedData.set(encodeMimirBetaTicker("CHILD"), 313);
-      feedData.set(addressBytes(addr(50)), 325);
-      add(addr(50), deployment.mplCoreProgramId, Uint8Array.from(coreAssetData(creator, deployment.physicalCollection)));
+      feedData.set(addressBytes(resume.occupiedIdentity ?? addr(50)), 325);
+      add(resume.occupiedIdentity ?? addr(50), deployment.mplCoreProgramId, Uint8Array.from(coreAssetData(creator, deployment.physicalCollection)));
       const [childTicker, childTickerBump] = await deriveMimirBetaTickerPda(mimirProgramId, "CHILD");
       const claim = new Uint8Array(43); claim.set(utf8("MIMIRTIK")); claim[8] = 1; claim[9] = 2; claim[10] = childTickerBump;
       claim.set(addressBytes(feedPdas.feed[0]), 11); add(childTicker, mimirProgramId, claim);
@@ -4009,6 +4010,12 @@ console.log("N2451 creation resume tests passed");
   const rootTags = tagsOf(reusedJourney);
   assert.ok(rootTags.includes(81) && !rootTags.includes(80) && !rootTags.includes(78), JSON.stringify(rootTags));
   assert.equal(reusedJourney.next!.preparedStep.review.identityAsset, asset);
+  // An occupied tuple under another identity is refused before any child is prepared.
+  const simulatedOther: { commitment: string; minContextSlot: bigint }[] = [];
+  await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, compositeCreateClassicPool: liveCapacityPool,
+    occupiedCompositeClassic: true, occupiedIdentity: addr(61), successfulCompositeActivation: true, journey: { simulations: simulatedOther } }),
+  (e: unknown) => e instanceof MimirBetaError && e.code === "RECONCILIATION_CONFLICT" && /under another identity/.test(e.message));
+  assert.equal(simulatedOther.length, 0, "no child or root simulation before the refusal");
   // Funding estimate covers every remaining packet (children + root), one identity probe per operation.
   const capture = { rentReads: 0, feeMessages: [] as string[] };
   const estimated = await journey(2, { allowCollateralFunding: true, estimateFundingCosts: true, collateralBalanceRaw: 0n,

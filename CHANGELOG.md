@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-onetx.99
+
+- Composite journey: an existing Classic tuple under another identity is refused (`RECONCILIATION_CONFLICT`) before any child is prepared, instead of being reused.
+- Composite journey: a root that fits only with a new DLMM feed created native visible fails closed (`TRANSACTION_TOO_LARGE`) before any child is prepared.
+
 ## 0.4.0-onetx.98
 
 - Composite journey funding estimate: each identity probe checks the payer debit against its own group's lamport deltas; the identity reserve is still the sum over groups. Journeys with 2+ new components no longer fail with `SIMULATION_FAILED`.
