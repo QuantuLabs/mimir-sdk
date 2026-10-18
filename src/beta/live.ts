@@ -1044,7 +1044,10 @@ export interface MimirBetaConverterLegEligibility {
   readonly eligible: boolean;
   readonly reason: MimirBetaConverterLegRefusal | null;
   readonly nativeAgeSecs: bigint | null;
-  /** Slot of the newest verified successful DEX transaction writing this pool. */
+  /**
+   * Slot of the newest recent pool trade: the cohort slot minus the ready native observation age rounded up to 400 ms slots when that is
+   * within the bound, else the newest verified successful DEX transaction writing this pool.
+   */
   readonly lastActivitySlot: bigint | null;
   readonly activityAgeSlots: bigint | null;
 }
@@ -1062,6 +1065,7 @@ export interface MimirBetaConverterEligibility {
 
 const DEX_ACTIVITY_SIGNATURES = 25;
 const DEX_ACTIVITY_VERIFICATIONS = 3;
+const NATIVE_ACTIVITY_SLOT_MS = 400n;
 
 type DexActivityEvidence = Readonly<{ slot: bigint | null }> | null;
 
@@ -1125,38 +1129,47 @@ async function provenDexActivitySlot(rpc: MimirBetaDexActivityRpc, pool: MimirBe
 }
 
 /**
- * Every-leg eligibility of an embedded SOL/USDC converter: admitted native recipe, ready native history at chain time, and a verified
- * successful DEX transaction writing the pool within `maxActivityAgeSlots` of the evaluation slot. Readiness is not a reservation.
+ * Every-leg eligibility of an embedded SOL/USDC converter: admitted native recipe, ready native history at chain time, and a recent pool
+ * trade within `maxActivityAgeSlots` of the evaluation slot. The trade is proven by the ready native observation when its age, rounded up
+ * to 400 ms slots, is within the bound; otherwise by a verified successful DEX transaction writing the pool. Readiness is not a reservation.
  */
 export async function evaluateMimirBetaConverterLegs(a: Readonly<{ rpc: MimirBetaPlanningRpc & MimirBetaDexActivityRpc; cluster: MimirGenerationCluster;
   feedId: Address; sourceConfig: Address; pools: readonly MimirBetaEligiblePool[]; maxActivityAgeSlots: number; minContextSlot: bigint }>): Promise<MimirBetaConverterEligibility> {
   const admitted = (pool: MimirBetaEligiblePool) => MIMIR_CLASSIC_ADMITTED_CONVERTER_RECIPES.some((recipe) =>
     recipe.adapterType === pool.creation.adapterType && recipe.adapterVersion === pool.creation.adapterVersion);
-  const activity = await Promise.all(a.pools.map((pool) => admitted(pool) ? provenDexActivitySlot(a.rpc, pool) : null));
   const observations = await Promise.all(a.pools.map(async (pool) => admitted(pool) ? (await mimirClassicNativeTail(pool))[0]! : null));
-  const floor = activity.reduce<bigint>((slot, value) => value !== null && value > slot ? value : slot, a.minContextSlot);
   const reads = [...new Set([MIMIR_NATIVE_CLOCK_ADDRESS, ...a.pools.map(({ pool }) => pool),
     ...observations.filter((value): value is Address => value !== null)])];
-  const cohort = await new FinalizedRpcReader(a.rpc).accounts(reads, floor);
-  const rows = new Map(reads.map((entry, i) => [entry, cohort.value[i] ?? null] as const));
-  const nowUnix = mimirAuthenticClockUnix(rows.get(MIMIR_NATIVE_CLOCK_ADDRESS), cohort.slot, "converter eligibility Clock is not authentic");
   const limit = BigInt(a.maxActivityAgeSlots);
-  const legs = a.pools.map((pool, row): MimirBetaConverterLegEligibility => {
-    const base = { row, pool: pool.pool, family: pool.family };
-    if (!admitted(pool)) return { ...base, eligible: false, reason: "recipe-unsupported", nativeAgeSecs: null, lastActivitySlot: null, activityAgeSlots: null };
-    let readiness: MimirClassicNativeReadiness | null = null;
-    try {
-      readiness = mimirClassicNativeRowReadiness({ row, pool, poolAccount: rows.get(pool.pool), observation: observations[row]!,
-        observationAccount: rows.get(observations[row]!), nowUnix, cluster: a.cluster });
-    } catch (error) { if (!(error instanceof MimirBetaError)) throw error; }
-    const last = activity[row]!; const age = last === null ? null : cohort.slot - last;
-    const reason = !readiness?.ready || readiness.ageSecs < 0n ? "native-not-ready" as const : last === null ? "activity-unproven" as const
-      : age! < 0n || age! > limit ? "activity-stale" as const : null;
-    return { ...base, eligible: reason === null, reason, nativeAgeSecs: readiness?.ageSecs ?? null, lastActivitySlot: last, activityAgeSlots: age };
-  });
-  const eligible = legs.length > 0 && legs.every((leg) => leg.eligible);
-  return { feedId: a.feedId, sourceConfig: a.sourceConfig, slot: cohort.slot, maxActivityAgeSlots: limit, eligible, legs,
-    headroomSlots: eligible ? legs.reduce((min, leg) => limit - leg.activityAgeSlots! < min ? limit - leg.activityAgeSlots! : min, limit) : null };
+  const judge = (cohort: Awaited<ReturnType<FinalizedRpcReader["accounts"]>>, activity: readonly (bigint | null)[]): MimirBetaConverterEligibility => {
+    const rows = new Map(reads.map((entry, i) => [entry, cohort.value[i] ?? null] as const));
+    const nowUnix = mimirAuthenticClockUnix(rows.get(MIMIR_NATIVE_CLOCK_ADDRESS), cohort.slot, "converter eligibility Clock is not authentic");
+    const legs = a.pools.map((pool, row): MimirBetaConverterLegEligibility => {
+      const base = { row, pool: pool.pool, family: pool.family };
+      if (!admitted(pool)) return { ...base, eligible: false, reason: "recipe-unsupported", nativeAgeSecs: null, lastActivitySlot: null, activityAgeSlots: null };
+      let readiness: MimirClassicNativeReadiness | null = null;
+      try {
+        readiness = mimirClassicNativeRowReadiness({ row, pool, poolAccount: rows.get(pool.pool), observation: observations[row]!,
+          observationAccount: rows.get(observations[row]!), nowUnix, cluster: a.cluster });
+      } catch (error) { if (!(error instanceof MimirBetaError)) throw error; }
+      const nativeSlots = readiness?.ready && readiness.ageSecs >= 0n ? (readiness.ageSecs * 1000n + NATIVE_ACTIVITY_SLOT_MS - 1n) / NATIVE_ACTIVITY_SLOT_MS : null;
+      const last = nativeSlots !== null && nativeSlots <= limit ? cohort.slot - nativeSlots : activity[row] ?? null;
+      const age = last === null ? null : cohort.slot - last;
+      const reason = !readiness?.ready || readiness.ageSecs < 0n ? "native-not-ready" as const : last === null ? "activity-unproven" as const
+        : age! < 0n || age! > limit ? "activity-stale" as const : null;
+      return { ...base, eligible: reason === null, reason, nativeAgeSecs: readiness?.ageSecs ?? null, lastActivitySlot: last, activityAgeSlots: age };
+    });
+    const eligible = legs.length > 0 && legs.every((leg) => leg.eligible);
+    return { feedId: a.feedId, sourceConfig: a.sourceConfig, slot: cohort.slot, maxActivityAgeSlots: limit, eligible, legs,
+      headroomSlots: eligible ? legs.reduce((min, leg) => limit - leg.activityAgeSlots! < min ? limit - leg.activityAgeSlots! : min, limit) : null };
+  };
+  let cohort = await new FinalizedRpcReader(a.rpc).accounts(reads, a.minContextSlot);
+  const native = judge(cohort, []);
+  if (!native.legs.some((leg) => leg.reason === "activity-unproven")) return native;
+  const activity = await Promise.all(a.pools.map((pool, row) => native.legs[row]!.reason === "activity-unproven" ? provenDexActivitySlot(a.rpc, pool) : null));
+  const floor = activity.reduce<bigint>((slot, value) => value !== null && value > slot ? value : slot, a.minContextSlot);
+  if (floor > cohort.slot) cohort = await new FinalizedRpcReader(a.rpc).accounts(reads, floor);
+  return judge(cohort, activity);
 }
 
 /** Converter choice order: eligible first, single-source first, then weakest-leg activity headroom, then feed identity. */
