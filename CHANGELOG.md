@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.100
+
+- `evaluateMimirBetaConverterLegs`: a ready native observation whose age, rounded up to 400 ms slots, is within `maxActivityAgeSlots` proves the recent pool trade with no transaction-history RPC. The 25-signature proof runs only for a ready leg whose observation is older, after the cohort read. `lastActivitySlot` / `activityAgeSlots` / `headroomSlots` then come from that rounded age. `native-not-ready` and `recipe-unsupported` are unchanged.
+
 ## 0.4.0-onetx.99
 
 - Composite journey: an existing Classic tuple under another identity is refused (`RECONCILIATION_CONFLICT`) before any child is prepared, instead of being reused.
