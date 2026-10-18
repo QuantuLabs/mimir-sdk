@@ -191,12 +191,21 @@ export function mimirBetaReviewCollateralTokenAccountV1(review: Readonly<{
   return sources.size === 1 ? [...sources][0]! : null;
 }
 
+/** Token accounts a wallet token-account guard may target: the reviewed burn source, or an explicit caller-declared set. */
+export type MimirBetaWalletGuardAccountsV1 = Address | null | undefined | Readonly<{ tokenAccounts: readonly Address[] }>;
+
+function walletGuardSpec(guards: MimirBetaWalletGuardAccountsV1): { tokens: readonly Address[]; declared: boolean } {
+  if (guards && typeof guards === "object") return { tokens: guards.tokenAccounts, declared: true };
+  return { tokens: guards ? [guards] : [], declared: false };
+}
+
 /**
- * Fee-only, or fee-only plus the exact supplemental tail on multi-signer creation: one payer assertion, optionally
- * followed by one token-account assertion on the reviewed creator collateral token account.
+ * Fee-only, or fee-only plus the exact supplemental tail: one payer assertion followed by token-account assertions, each on a
+ * distinct admitted token account. Legacy single-account form: multi-signer reviews, at most the reviewed burn source.
+ * Declared form: any signer count, each target a writable non-signer key of the reviewed message.
  */
 export function isMimirBetaWalletRewriteV1(reviewedMessage: Uint8Array, walletMessage: Uint8Array,
-  collateralTokenAccount?: Address | null): boolean {
+  collateralTokenAccount?: MimirBetaWalletGuardAccountsV1): boolean {
   return walletGuardTailLength(reviewedMessage, walletMessage, collateralTokenAccount) >= 0;
 }
 
@@ -223,12 +232,13 @@ function isTokenGuardData(data: ArrayLike<number>, payer: Address): boolean {
 
 /** Number of admitted terminal guard instructions (0 for fee-only), or -1 when the rewrite is not admitted. */
 function walletGuardTailLength(reviewedMessage: Uint8Array, walletMessage: Uint8Array,
-  collateralTokenAccount?: Address | null): number {
+  collateralTokenAccount?: MimirBetaWalletGuardAccountsV1): number {
   if (isMimirBetaFeeOnlyWalletRewriteV1(reviewedMessage, walletMessage)) return 0;
+  const spec = walletGuardSpec(collateralTokenAccount);
   try {
     const reviewed = decodeStrictV1Message(reviewedMessage);
     const wallet = decodeStrictV1Message(walletMessage);
-    if (reviewed.header.numSignerAccounts < 2 || reviewed.staticAccounts.includes(LIGHTHOUSE_ASSERTION_PROGRAM as Address)) return -1;
+    if ((!spec.declared && reviewed.header.numSignerAccounts < 2) || reviewed.staticAccounts.includes(LIGHTHOUSE_ASSERTION_PROGRAM as Address)) return -1;
     const count = wallet.instructionHeaders.length;
     const guardAt = (index: number) => {
       const header = wallet.instructionHeaders[index];
@@ -241,16 +251,20 @@ function walletGuardTailLength(reviewedMessage: Uint8Array, walletMessage: Uint8
       const guard = guardAt(index);
       return guard && guard.target === 0 && isPayerGuardData(guard.payload.instructionData) ? guard : null;
     };
-    let tail: number;
-    const lastPayer = payerGuard(count - 1);
-    if (lastPayer) tail = 1;
-    else {
-      const token = guardAt(count - 1);
-      if (!collateralTokenAccount || !token || !payerGuard(count - 2) || !reviewed.staticAccounts.includes(collateralTokenAccount) ||
-        wallet.staticAccounts[token.target] !== collateralTokenAccount ||
+    let first = count - 1;
+    const guarded = new Set<Address>();
+    while (first >= 0 && !payerGuard(first)) {
+      const token = guardAt(first);
+      const target = token ? wallet.staticAccounts[token.target]! : undefined;
+      const at = target ? reviewed.staticAccounts.indexOf(target) : -1;
+      const writable = at >= 0 && (!spec.declared ||
+        at >= reviewed.header.numSignerAccounts && at < reviewed.staticAccounts.length - reviewed.header.numReadonlyNonSignerAccounts);
+      if (!token || !target || !spec.tokens.includes(target) || guarded.has(target) || !writable ||
         !isTokenGuardData(token.payload.instructionData, wallet.staticAccounts[0]!)) return -1;
-      tail = 2;
+      guarded.add(target); first -= 1;
     }
+    if (first < 0) return -1;
+    const tail = count - first;
     const guardProgramIndex = wallet.instructionHeaders[count - 1]!.programAccountIndex;
     const remap = (index: number) => {
       if (index === guardProgramIndex) throw new Error("guard program is referenced by a core instruction");
@@ -301,7 +315,7 @@ function nonFeeInstructionIndexes(messageBytes: Uint8Array): number[] {
  * throws unless the wallet message is such a rewrite.
  */
 export function mimirBetaReviewedToWalletInstructionIndexesV1(reviewedMessage: Uint8Array, walletMessage: Uint8Array,
-  collateralTokenAccount?: Address | null): ReadonlyMap<number, number> {
+  collateralTokenAccount?: MimirBetaWalletGuardAccountsV1): ReadonlyMap<number, number> {
   const tail = walletGuardTailLength(reviewedMessage, walletMessage, collateralTokenAccount);
   if (tail < 0) throw new Error("wallet message is not an admitted rewrite of the review");
   const reviewed = nonFeeInstructionIndexes(reviewedMessage);
@@ -588,7 +602,7 @@ export interface MimirBetaWalletAdmissionV1 {
 }
 
 async function admitWalletMessage(args: Readonly<{ transaction: MimirBetaUnsignedTransaction; walletAddress: Address;
-  walletSignedTransaction: Uint8Array; collateralTokenAccount?: Address | null }>) {
+  walletSignedTransaction: Uint8Array; collateralTokenAccount?: MimirBetaWalletGuardAccountsV1 }>) {
   const expected = signerAddresses(args.transaction);
   if (args.walletAddress !== args.transaction.feePayer || expected[0] !== args.walletAddress) {
     betaError("RECEIPT_MISMATCH", "wallet is not the reviewed Transaction v1 fee payer");
@@ -615,7 +629,7 @@ export async function admitMimirBetaWalletSignedTransactionV1(args: Readonly<{
   transaction: MimirBetaUnsignedTransaction;
   walletAddress: Address;
   walletSignedTransaction: Uint8Array;
-  collateralTokenAccount?: Address | null;
+  collateralTokenAccount?: MimirBetaWalletGuardAccountsV1;
 }>): Promise<MimirBetaWalletAdmissionV1> {
   const { expected, decoded, walletMessage } = await admitWalletMessage(args);
   const returned = Object.keys(decoded.signatures) as Address[];
@@ -632,7 +646,7 @@ export async function admitMimirBetaWalletSignedTransactionV1(args: Readonly<{
 /** Ordered all-or-nothing admission of one wallet batch: output i must admit against review i and its own collateral account. */
 export async function admitMimirBetaWalletSignedBatchV1(args: Readonly<{
   walletAddress: Address;
-  reviews: readonly Readonly<{ transaction: MimirBetaUnsignedTransaction; collateralTokenAccount?: Address | null }>[];
+  reviews: readonly Readonly<{ transaction: MimirBetaUnsignedTransaction; collateralTokenAccount?: MimirBetaWalletGuardAccountsV1 }>[];
   walletSignedTransactions: readonly Uint8Array[];
 }>): Promise<readonly MimirBetaWalletAdmissionV1[]> {
   if (!args.reviews.length || args.walletSignedTransactions.length !== args.reviews.length) {
@@ -654,8 +668,8 @@ export async function verifyMimirBetaWalletSignedTransactionV1(args: Readonly<{
   preservedSignatures: readonly MimirBetaSignerSignature[];
   /** Local identities completed only on the admitted final wallet message; empty preserved evidence supports wallet-first. */
   localSigners?: readonly Readonly<{ address: Address; keyPair: CryptoKeyPair }>[];
-  /** Reviewed creator collateral token account a supplemental wallet token-account assertion may target. */
-  collateralTokenAccount?: Address | null;
+  /** Token accounts supplemental wallet token-account assertions may target: the reviewed burn source, or a declared set. */
+  collateralTokenAccount?: MimirBetaWalletGuardAccountsV1;
 }>): Promise<Readonly<{
   serializedTransaction: Uint8Array;
   /** The wallet message is the record: receipts and reconciliation bind these bytes and hash. */
