@@ -27,3 +27,20 @@ const forbidden = inputs.filter((path) =>
   nodeBuiltins.has(path) || path.includes(`${sep}node_modules${sep}@solana${sep}web3.js${sep}`)
 );
 if (forbidden.length > 0) throw new Error(`Beta browser bundle reached forbidden inputs: ${JSON.stringify(forbidden)}`);
+
+// The v1 entry's eager graph (the lazily imported refresh preparers excluded) must stay browser-safe too.
+const v1 = await build({
+  absWorkingDir: packageRoot,
+  bundle: true,
+  entryPoints: ["src/v1/index.ts"],
+  format: "esm",
+  metafile: true,
+  platform: "browser",
+  plugins: [{ name: "lazy-v1-refresh", setup: (b) => b.onResolve({ filter: /^\.\/refresh\.js$/ }, (a) => ({ path: a.path, external: true })) }],
+  target: "es2022",
+  write: false,
+});
+const v1Forbidden = Object.keys(v1.metafile.inputs).filter((path) =>
+  nodeBuiltins.has(path) || path.includes(`node_modules${sep}@solana${sep}web3.js${sep}`) || /src[\\/](existingFeedRows|sourceGraph)\.ts$/.test(path)
+);
+if (v1Forbidden.length > 0) throw new Error(`V1 entry reached Node-only inputs: ${JSON.stringify(v1Forbidden)}`);

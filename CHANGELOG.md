@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0-v1.5
+
+- CREATE_COMPOSITE with converter rows: `planMimirV1CompositeCreationFromFeeds` takes the decoded children (ascending feed_id) and the
+  SOL feed (`findMimirV1SolFeedPda(programId, quote)`); a SOL-quoted child sets `s` = the SOL feed's n, appends the SOL feed meta after
+  the children, and the SOL feed may itself be a component. `mimirV1CompositeShape` returns `s`, the SOL feed meta and the exact
+  account length (LAYOUT_V1_COMPOSITE B7: + 1,797 + 944·s + the SOL feed's memberships; CPMM non-DUAL children as the derived
+  component spot row), so BEGIN/GROW/SEAL sizes are exact. `deriveMimirV1CompositeFeedIdFromFeeds` derives the feed_id, which with
+  a SOL-quoted child includes the converter source (the SOL feed's row-0 SourceConfig address), as on chain.
+- The `./v1` entry is browser-safe: the refresh preparers (`prepareMimirV1ClassicRefresh`, `prepareMimirV1CompositeRefresh`,
+  `mimirV1RowVectors`) load `@solana/web3.js` lazily on first call; `./v1/refresh` exports them directly. The build fails if the
+  eager `./v1` graph reaches web3.js or a Node builtin.
+
 ## 0.5.0-v1.4
 
 - CREATE_CLASSIC: a PumpSwap row appends its boost vault (`ATA(find(["boost_vault", pool], PumpSwap), quote mint)`, the v1 tag78

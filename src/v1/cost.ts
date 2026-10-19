@@ -67,3 +67,8 @@ export function createV1RentReader(rpc: Pick<MimirBetaFinalizedRpc, "getAccountI
     creationRentLamports: async (accountLen: number) => v1CreationRentLamports(await rent(), accountLen),
   };
 }
+
+/** CU hint: 40k plus 120k per row (V1 harness: 37k-129k per feed; the worst measured CPMM history row ~132k). */
+export function mimirV1RefreshComputeUnitLimit(rows: number): number {
+  return Math.min(1_400_000, 40_000 + 120_000 * rows);
+}

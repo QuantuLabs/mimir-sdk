@@ -14,6 +14,7 @@ import { discoverExactExistingPool } from "../existingFeedRows.js";
 import { decodeSourceConfigHeader, mimirExecutableGenerationPins, type MimirGenerationCluster } from "../internal/nativeMonoRefreshCore.js";
 import * as C from "./layout/common.js";
 import * as K from "./layout/classic.js";
+import { mimirV1RefreshComputeUnitLimit } from "./cost.js";
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, type V1Descriptor, type V1Membership } from "./decoders.js";
 import { buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction, findMimirV1AdminConfigPda, findMimirV1RegistryPda,
   MIMIR_V1_MAINNET_PROGRAM_ID } from "./build.js";
@@ -44,10 +45,7 @@ export interface MimirV1PreparedRefresh {
   readonly mode: "publish" | "sample";
 }
 
-/** CU hint: 40k plus 120k per row (V1 harness: 37k-129k per feed; the worst measured CPMM history row ~132k). */
-export function mimirV1RefreshComputeUnitLimit(rows: number): number {
-  return Math.min(1_400_000, 40_000 + 120_000 * rows);
-}
+export { mimirV1RefreshComputeUnitLimit };
 
 const u64 = (b: Uint8Array, at: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).getBigUint64(at, true);
 const u16 = (b: Uint8Array, at: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).getUint16(at, true);
