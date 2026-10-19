@@ -25,7 +25,7 @@ const physicalAccounts = fixture.creation.staticAccounts.map(({ address }) => {
   return { address, owner: account.owner, executable: account.executable };
 });
 const recipe = deriveMimirClassicRecipe({ role: "primary", adapterType: 1, adapterVersion: c.adapterVersion, externalWidth: 7, minSlotGap: 1 });
-const policy = { profile: 0, riskTier: 3, priceExponent: -8, maxDispersionBps: 100, maxSourceActivityAgeSlots: 150, minCoverageRatioBps: 10_000,
+const policy = { profile: 0, riskTier: 1, priceExponent: -8, maxDispersionBps: 100, maxSourceActivityAgeSlots: 150, minCoverageRatioBps: 10_000,
   maxConfidenceBps: 500, maxSnapshotAgeSlots: 150, anchorPolicyHash: new Uint8Array(32).fill(7), nativeExceptionHash: new Uint8Array(32).fill(8) };
 const args = { programId, baseMint: c.baseMint, quoteMint: c.quoteMint, baseDecimals: 9, quoteDecimals: 6, ticker: "SOLX", variant: 1,
   registryEpoch: 3n, policy, pools: [pool], physicalAccounts, rows: [{ recipe }] };
@@ -74,7 +74,7 @@ assert.equal(ix.accounts.length, 10 + 7);
 assert.equal(ix.accounts[1]!.address, def.feed);
 
 // Refusals: variant/feed mismatch is impossible by construction; quote wSOL needs the SOL feed; tier floors.
-await assert.rejects(buildMimirV1ClassicDefinition({ ...args, policy: { ...policy, riskTier: 1 } }), /risk-tier floors/);
+await assert.rejects(buildMimirV1ClassicDefinition({ ...args, policy: { ...policy, riskTier: 3 } }), /risk-tier floors/);
 await assert.rejects(buildMimirV1ClassicDefinition({ ...args, rows: [] }), /1-5 pools/);
 
 // RPC preparer: one coherent read → the same definition (spot row over the captured CLMM closure).

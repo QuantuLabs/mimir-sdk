@@ -23,7 +23,7 @@ import { conservativeMintOracleSourceConfigFloor } from "../math.js";
 const SPL_NATIVE_MINT = "So11111111111111111111111111111111111111112" as Address;
 const FEED_LIFECYCLE_ACTIVE = 3;
 const PRIMARY_TICKER_PRESENT = 1;
-const TIER_FLOORS: Readonly<Record<number, readonly [number, number, number]>> = { 1: [4, 3, 3], 2: [3, 2, 2], 3: [1, 1, 1] };
+const TIER_FLOORS: Readonly<Record<number, readonly [number, number, number]>> = { 3: [4, 3, 3], 2: [3, 2, 2], 1: [1, 1, 1] };
 
 class Image {
   readonly bytes: Uint8Array; private readonly v: DataView;
