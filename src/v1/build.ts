@@ -123,8 +123,9 @@ function createHead(tag: 93 | 95, mode: MimirV1CreateMode, h: MimirV1CreateHead)
     byte(h.targetBump, 0, 255, "target bump"), byte(h.tickerBump, 0, 255, "ticker bump"), byte(h.counterBump, 0, 255, "counter bump"));
 }
 
-function colaAmount(v: bigint): Uint8Array {
-  if (v <= 0n || v >= 1n << 64n) betaError("INVALID_ARGUMENT", "V1 COLA amount out of range");
+/** `computeMimirV1TickerTariff(admin base, ticker)`: 0 iff the ticker is 1 char (the one-char allowance pays instead). */
+function colaAmount(v: bigint, oneChar: boolean): Uint8Array {
+  if (v < 0n || v >= 1n << 64n || (v === 0n) !== oneChar) betaError("INVALID_ARGUMENT", "V1 COLA amount must be the ticker tariff (0 iff 1-char ticker)");
   return u64le(v);
 }
 
@@ -138,6 +139,9 @@ export function encodeMimirV1GrowData(newLen: number): Uint8Array {
   if (!Number.isInteger(newLen) || newLen <= MIMIR_V1_MAX_CREATE_LEN || newLen > 0xffff_ffff) betaError("INVALID_ARGUMENT", "V1 GROW length out of range");
   return concatBytes(Uint8Array.of(MIMIR_V1_TAG.GROW_CONSTRUCTING, MIMIR_V1_WIRE_VERSION), u32le(newLen));
 }
+
+/** V0 feed image ticker @313, v1 codec: a 1-11 length byte, or 12 raw ASCII bytes. */
+const FEED_IMAGE_TICKER = 313;
 
 type SingleOrSeal = typeof MIMIR_V1_CREATE_MODE.SINGLE | typeof MIMIR_V1_CREATE_MODE.SEAL;
 
@@ -155,7 +159,7 @@ export function encodeMimirV1CreateClassicData(mode: SingleOrSeal, head: MimirV1
       def.rows.length !== head.n || def.rows.some((x) => x.descriptor.length !== MIMIR_V1_DESCRIPTOR_LEN || x.sourceImage.length !== MIMIR_V1_SOURCE_IMAGE_LEN)) {
     betaError("INVALID_ARGUMENT", "V1 Classic definition does not match the frozen wire");
   }
-  return concatBytes(createHead(93, mode, head), colaAmount(colaAmountRaw), def.feedImage, def.planImage,
+  return concatBytes(createHead(93, mode, head), colaAmount(colaAmountRaw, def.feedImage[FEED_IMAGE_TICKER] === 1), def.feedImage, def.planImage,
     ...def.rows.flatMap((x) => [x.descriptor, x.sourceImage]), u16le(byte(def.variant, 0, 0xffff, "variant")));
 }
 
@@ -174,7 +178,7 @@ export function encodeMimirV1CreateCompositeData(mode: SingleOrSeal, head: Mimir
   if (!/^[A-Z0-9]{1,12}$/.test(p.ticker)) betaError("INVALID_ARGUMENT", "V1 ticker must be 1-12 uppercase ASCII");
   if (!Number.isInteger(p.priceExponent) || p.priceExponent < -36 || p.priceExponent > 19) betaError("INVALID_ARGUMENT", "V1 composite price exponent out of range");
   const exponent = new Uint8Array(4); new DataView(exponent.buffer).setInt32(0, p.priceExponent, true);
-  return concatBytes(createHead(95, mode, head), colaAmount(colaAmountRaw), exponent,
+  return concatBytes(createHead(95, mode, head), colaAmount(colaAmountRaw, p.ticker.length === 1), exponent,
     Uint8Array.of(byte(p.riskTier, 0, 255, "risk tier"), byte(p.routeabilityCap, 0, 255, "routeability cap")),
     ...[p.maxSnapshotAgeSlots, p.maxComponentSnapshotAgeSlots, p.maxComponentConfidenceBps, p.maxComponentDispersionBps].map((v) => u16le(byte(v, 0, 0xffff, "policy"))),
     encodeMimirBetaTicker(p.ticker), addressBytes(p.quoteMint),
@@ -216,9 +220,6 @@ const oneCharMeta = (a: MimirV1CreateCommonAccounts, oneChar: boolean) => {
   if (oneChar !== (a.oneCharAllowance !== undefined)) betaError("ONE_CHAR_ALLOWANCE_REQUIRED", "V1 one-char allowance account is required iff the ticker is 1 char");
   return a.oneCharAllowance ? [w(a.oneCharAllowance)] : [];
 };
-/** V0 feed image ticker @313, v1 codec: a 1-11 length byte, or 12 raw ASCII bytes. */
-const FEED_IMAGE_TICKER = 313;
-
 export function buildMimirV1CreateClassicInstruction(a: MimirV1CreateClassicAccounts & Readonly<{
   mode: SingleOrSeal; head: MimirV1CreateHead; colaAmountRaw: bigint; definition: MimirV1ClassicDefinition;
 }>): MimirBetaInstruction {

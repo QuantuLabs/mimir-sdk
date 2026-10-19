@@ -228,11 +228,18 @@ for (const [n, width] of [[2, 17], [3, 16], [3, 17], [4, 16]] as const) {
   const [allowance] = await findMimirV1OneCharAllowancePda(program, key(10));
   assert.equal(allowance, web3Pda(enc("one-char"), new PublicKey(key(10)).toBytes())[0].toBase58());
   const oneChar = { ...refDefinition, feedImage: Uint8Array.from(refDefinition.feedImage) }; oneChar.feedImage.set([1, 88, 0], 313);
-  const base = { ...shape(1, 4, 1), solFeed: key(18), mode: MIMIR_V1_CREATE_MODE.SEAL as 2 };
+  const base = { ...shape(1, 4, 1), solFeed: key(18), mode: MIMIR_V1_CREATE_MODE.SEAL as 2, colaAmountRaw: computeMimirV1TickerTariff(cola, "X") };
+  assert.equal(base.colaAmountRaw, 0n);
   const seal = buildMimirV1CreateClassicInstruction({ ...base, definition: oneChar, oneCharAllowance: allowance });
   assert.deepEqual(seal.accounts.slice(-3).map((m) => [m.address, m.isWritable]), [[key(18), false], ["Sysvar1nstructions1111111111111111111111111", false], [allowance, true]]);
   assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, definition: oneChar }), /ONE_CHAR_ALLOWANCE_REQUIRED/);
   assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, definition: refDefinition, oneCharAllowance: allowance }), /ONE_CHAR_ALLOWANCE_REQUIRED/);
+  assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, colaAmountRaw: cola, definition: oneChar, oneCharAllowance: allowance }), /ticker tariff/);
+  assert.throws(() => encodeMimirV1CreateClassicData(MIMIR_V1_CREATE_MODE.SINGLE, head, 0n, refDefinition), /ticker tariff/);
+  for (const mode of [MIMIR_V1_CREATE_MODE.SINGLE, MIMIR_V1_CREATE_MODE.SEAL] as const) {
+    assert.equal(new DataView(encodeMimirV1CreateCompositeData(mode, { ...head, n: 2 }, 0n, { ...compositeParams, ticker: "X" }).buffer).getBigUint64(8, true), 0n);
+  }
+  assert.throws(() => encodeMimirV1CreateCompositeData(0, { ...head, n: 2 }, cola, { ...compositeParams, ticker: "X" }), /ticker tariff/);
 }
 
 // Next free variant ≥ 1, one batched existence read.
