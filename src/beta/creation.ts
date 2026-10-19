@@ -68,7 +68,8 @@ import {
 import { decodeMimirClassicConfig, decodeMimirCompositeConfig, decodeMimirTickerClaim } from "./codecs.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { MIMIR_NATIVE_CLOCK_ADDRESS, mimirExecutableGenerationPins } from "../internal/nativeMonoRefreshCore.js";
-import { compileMimirBetaTransactionV1, mimirBetaCallerPrefixViolationV1 } from "./transactionV1.js";
+import { mimirBetaCallerPrefixViolationV1 } from "./callerPrefixIsolation.js";
+import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
 import { conservativeMintOracleSourceConfigFloor } from "../math.js";
 import {
   authenticateMimirBetaReviewedStep,
@@ -1012,15 +1013,15 @@ async function buildExpectedWrites(args: {
     emptySystemAccount(left) && emptySystemAccount(right) || left !== null && right !== null &&
       left.owner === right.owner && left.executable === right.executable && bytesEqual(left.data, right.data);
   const lamportWrites: MimirBetaExpectedWrite[] = [];
-  const prefixWrites: Promise<MimirBetaExpectedWrite>[] = [];
+  const prefixWrites: MimirBetaExpectedWrite[] = [];
   for (const address of args.writableAddresses) {
     if (accountAddresses.has(address)) continue;
     const pre = before.get(address) ?? null;
     const post = after.get(address) ?? null;
     if (args.callerPrefixAccounts?.has(address)) {
-      prefixWrites.push(fingerprintMimirBetaAccount(pre).then((baseline): MimirBetaExpectedWrite => ({ address, effect: "caller-prefix", ownerAfter: null,
-        dataLengthAfter: null, discriminatorHex: null, description: "caller-prefix write: reviewed baseline and simulated lamport delta, no exact postcondition",
-        proof: { kind: "caller-prefix", before: baseline, simulatedLamportDelta: (post?.lamports ?? 0n) - (pre?.lamports ?? 0n) } })));
+      prefixWrites.push({ address, effect: "caller-prefix", ownerAfter: null, dataLengthAfter: null, discriminatorHex: null,
+        description: "caller-prefix write: reviewed baseline and simulated lamport delta, no exact postcondition",
+        proof: { kind: "caller-prefix", before: await fingerprintMimirBetaAccount(pre), simulatedLamportDelta: (post?.lamports ?? 0n) - (pre?.lamports ?? 0n) } });
       continue;
     }
     if (!sameAccountState(pre, post)) {
@@ -1112,7 +1113,7 @@ async function buildExpectedWrites(args: {
       betaError("SIMULATION_FAILED", "composite refresh fee split differs from configured owner/treasury policy");
     }
   }
-  return [...writes, ...lamportWrites, ...await Promise.all(prefixWrites)];
+  return [...writes, ...lamportWrites, ...prefixWrites];
 }
 
 function isAbsentPostAccount(account: MimirBetaAccount | null): boolean {

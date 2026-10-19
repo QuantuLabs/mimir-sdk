@@ -7,7 +7,8 @@ import { sha256 as sha256Sync } from "@noble/hashes/sha2.js";
 import { getPublicKeyFromAddress } from "@solana/addresses";
 import { signatureBytes, verifySignature } from "@solana/keys";
 import bs58 from "bs58";
-import { assertMimirBetaReviewedMessageV1, isMimirBetaWalletRewriteV1, mimirBetaCallerPrefixViolationV1, mimirBetaReviewCollateralTokenAccountV1,
+import { mimirBetaCallerPrefixViolationV1 } from "./callerPrefixIsolation.js";
+import { assertMimirBetaReviewedMessageV1, isMimirBetaWalletRewriteV1, mimirBetaReviewCollateralTokenAccountV1,
   mimirBetaReviewWalletGuardAccountsV1, validMimirBetaTransactionV1Limits, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, mimirBetaReviewedMessageOfWalletV1 } from "./transactionV1.js";
 import type { MimirBetaCluster } from "./deployment.js";
 import type { MimirBetaEligiblePool } from "./discovery.js";
@@ -445,7 +446,7 @@ export async function assertMimirBetaFusedSignedTransaction(args: {
     preparedStep.transaction.instructions.at(-1)?.data);
   const expectedSignerCount = preparedStep.step.stepId === "composite:activate" ? compositeActivationCount(preparedStep.step) + 1 : 2;
   if ((!isClassicActivationStep(preparedStep.step.stepId) && preparedStep.step.stepId !== "composite:activate") ||
-    preparedStep.transaction.instructions.length - (preparedStep.review.callerPrefix?.instructionCount ?? 0) !== expectedInstructionCount ||
+    coreInstructionCount(preparedStep.review) !== expectedInstructionCount ||
     !validCallerPrefix(preparedStep.step.stepId, preparedStep.review) ||
     !sameStringVector(expectedSigners, preparedStep.step.requiredSigners) ||
     !sameStringVector(expectedSigners, preparedStep.review.requiredSigners) ||
@@ -762,7 +763,7 @@ export async function createExpectedWritesHash(writes: readonly MimirBetaExpecte
   return domainHash("MIMIR_BETA_EXPECTED_WRITES_V1\0", canonicalJson(writes as never));
 }
 
-/** A reviewed caller prefix binds its count and declared terms into the intent; its simulated token display stays review-only. */
+/** A reviewed caller prefix binds its whole review, simulated token balances included, into the intent. */
 export async function createStepIntentHash(args: {
   readonly draftHash: string;
   readonly step: MimirBetaPlanStep;
@@ -770,9 +771,7 @@ export async function createStepIntentHash(args: {
   readonly callerPrefix?: MimirBetaCallerPrefixReview;
 }): Promise<string> {
   const { callerPrefix, ...intent } = args;
-  if (!callerPrefix) return domainHash("MIMIR_BETA_STEP_INTENT_V1\0", canonicalJson(intent as never));
-  const { tokenDeltas: _display, ...terms } = callerPrefix;
-  return domainHash("MIMIR_BETA_STEP_INTENT_V1\0", canonicalJson({ ...intent, callerPrefix: terms } as never));
+  return domainHash("MIMIR_BETA_STEP_INTENT_V1\0", canonicalJson((callerPrefix ? { ...intent, callerPrefix } : intent) as never));
 }
 
 /**

@@ -2,16 +2,18 @@
 // Transaction v1. A mocked activation core behind a stand-in purchase (an opaque swap that credits the burn source), its
 // typed refusals, the D4 opcode scope, and the no-prefix flow pinned to golden captures from SDK 0.4.0-onetx.102.
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createKeyPairFromPrivateKeyBytes, signBytes } from "@solana/keys";
 import { getAddressFromPublicKey, type Address } from "@solana/addresses";
 import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
+import { getTransactionDecoder } from "@solana/transactions";
 import bs58 from "bs58";
 import { prepareMimirBetaCompositeFeed, prepareMimirBetaSimpleFeed, prepareReview } from "../src/beta/creation.js";
-import { assertMimirBetaFusedSignedTransaction, authenticateMimirBetaReviewedStep, createMimirBetaStageReceipt, createStepIntentHash,
+import { assertMimirBetaFusedSignedTransaction, authenticateMimirBetaReviewedStep, createMimirBetaStageReceipt, createReviewHash, createStepIntentHash,
   type MimirBetaCallerPrefixReview, type MimirBetaPreparedStep, type MimirBetaStageReceipt } from "../src/beta/review.js";
 import { observeMimirBetaConfirmedReceipt } from "../src/beta/reconciliation.js";
 import * as txv1 from "../src/beta/transactionV1.js";
+import { mimirBetaCallerPrefixViolationV1 } from "../src/beta/callerPrefixIsolation.js";
 import * as errors from "../src/beta/errors.js";
 import { freshNumberRecord } from "../src/internal/canonicalAuthority.js";
 import { deriveMimirBetaTickerPda, encodeMimirBetaTicker } from "../src/beta/abi.js";
@@ -164,11 +166,6 @@ await section("legacy golden (no prefix)", async () => {
     stepIntentHash: legacy.review.stepIntentHash, expectedWritesHash: legacy.review.expectedWritesHash, receiptSignature: landed.receipt.signature,
     success, failure, fused });
   const goldenFile = new URL("./fixtures/callerPrefixLegacyGolden.json", import.meta.url);
-  if (process.env.CALLER_PREFIX_GOLDEN === "write") {
-    writeFileSync(goldenFile, `${JSON.stringify(golden, null, 2)}\n`);
-    console.log("callerPrefix legacy golden written");
-    process.exit(0);
-  }
   assert.deepEqual(golden, JSON.parse(readFileSync(goldenFile, "utf8")));
   assert.equal(golden.success.state, "confirmed"); assert.equal(golden.failure.rollback, "baseline-matched"); assert.equal(golden.fused, "ok");
   assert.equal("callerPrefix" in legacy.review, false);
@@ -218,8 +215,7 @@ await section("positive review: prefix compiled ahead, burn index shifted, prefi
   const intent = (callerPrefix: MimirBetaCallerPrefixReview | undefined) => createStepIntentHash({ draftHash: DRAFT, step: prefixed!.step,
     expectedWritesHash: review.expectedWritesHash, ...(callerPrefix ? { callerPrefix } : {}) });
   assert.equal(await intent(terms), review.stepIntentHash);
-  assert.equal(await intent({ ...terms, tokenDeltas: [] }), review.stepIntentHash, "the simulated token display is review-only");
-  for (const tampered of [undefined, { ...terms, instructionCount: 3 }, { ...terms, guardTokenAccounts: [] }, { ...terms, maxAuthorityDebitLamports: 10_001n },
+  for (const tampered of [undefined, { ...terms, tokenDeltas: [] }, { ...terms, instructionCount: 3 }, { ...terms, guardTokenAccounts: [] }, { ...terms, maxAuthorityDebitLamports: 10_001n },
     { ...terms, funding: { ...terms.funding!, minimumCreditRaw: BURN + 1n } }, { ...terms, funding: null }]) {
     assert.notEqual(await intent(tampered), review.stepIntentHash);
   }
@@ -352,6 +348,181 @@ await section("D4 Mimir-like opcode byte in a foreign instruction no longer trip
 await section("D4 a tag 87 inside the Mimir core is still refused", async () =>
   assert.equal(await d4([agentIx(1), { programAddress: program, accounts: [meta(payer, true, true)], data: Uint8Array.of(87) }, agentIx(3), stagedActivation]),
     "RECEIPT_MISMATCH"));
+
+// Isolation is message-wide: the runtime derives every top-level account role from the message, so a prefix reference inherits the core's
+// writability and signatures whatever role the prefix instruction lists.
+const tokenTransferIx = (source: Address, destination: Address, amount: bigint, sourceWritable: boolean): MimirBetaInstruction => {
+  const data = new Uint8Array(9); data[0] = 3; view(data).setBigUint64(1, amount, true);
+  return { programAddress: tokenProgram, accounts: [meta(source, false, sourceWritable), meta(destination, false, true), meta(payer, true, false)], data };
+};
+const attacker = fixed(40), attackerToken = fixed(41), userStake = fixed(43), stakeProgram = fixed(44), userBurnMint2 = fixed(45);
+const userAsset = fixed(46), assetProgram = fixed(47);
+await section("a read-only prefix reference to the core-writable burn source is refused", async () => {
+  const before = new Map<Address, State | null>([...coreBefore(7n), [attackerToken, token(tokenAccount(mint, attacker, 0n))]]);
+  const after = new Map<Address, State | null>([...coreAfter(7n - BURN - 2n), [attackerToken, token(tokenAccount(mint, attacker, 2n))]]);
+  const prefix = { instructions: [tokenTransferIx(funding, attackerToken, 2n, false)], maxAuthorityDebitLamports: 0n };
+  assert.equal(await verdict(() => reviewWith(before, after, { callerPrefix: prefix })), "REFUSE core-account-overlap");
+});
+await section("lamports pushed into a core-writable account through a read-only reference are refused", async () => {
+  const after = new Map<Address, State | null>([...coreAfter(7n - BURN), [feed, { owner: program, executable: false, lamports: 3_375_360n + 1_000_000n, data: feedData() }]]);
+  const prefix = { instructions: [{ ...transferIx(feed, 1_000_000n), accounts: [meta(payer, true, true), meta(feed, false, false)] }], maxAuthorityDebitLamports: 0n };
+  assert.equal(await verdict(() => reviewWith(coreBefore(7n), after, { callerPrefix: prefix })), "REFUSE core-account-overlap");
+});
+await section("a core signer referenced by the prefix as a non-signer is refused", async () => {
+  const prefix = { ...purchase, instructions: [transferIx(poolFee, 5_000n), swapIx([meta(asset)])] };
+  assert.match(await verdict(() => reviewWith(prefixBefore([held(7n)]), prefixAfter([held(7n)]), { callerPrefix: prefix })), /^REFUSE (foreign-signer|core-account-overlap)$/);
+});
+await section("a purchase route that reads the burn mint stays admitted", async () => {
+  const prefix = { ...purchase, instructions: [transferIx(poolFee, 5_000n), swapIx([meta(mint)])] };
+  assert.equal(await verdict(() => reviewWith(prefixBefore(), prefixAfter(), { callerPrefix: prefix })), "ACCEPT");
+});
+await section("an extra burn through the read-only burn mint is refused", async () => {
+  const before = new Map<Address, State | null>([...coreBefore(7n), [userBurnMint2, token(tokenAccount(mint, payer, 9n))]]);
+  const after = new Map<Address, State | null>([...coreAfter(7n - BURN), [userBurnMint2, token(tokenAccount(mint, payer, 6n))],
+    [mint, { owner: tokenProgram, executable: false, lamports: 1_461_600n, data: mintData(1_000n - BURN - 3n) }]]);
+  const data = new Uint8Array(9); data[0] = 8; view(data).setBigUint64(1, 3n, true);
+  const burnIx: MimirBetaInstruction = { programAddress: tokenProgram, accounts: [meta(userBurnMint2, false, true), meta(mint), meta(payer, true, false)], data };
+  assert.equal(await verdict(() => reviewWith(before, after, { callerPrefix: { instructions: [burnIx], maxAuthorityDebitLamports: 0n } })), "REFUSE core-account-overlap");
+});
+await section("lamports pushed into the declared funding account are refused", async () => {
+  const after = prefixAfter([[funding, { ...token(tokenAccount(mint, payer, 2n)), lamports: 2_039_280n + 1_000_000n }]]);
+  const prefix = { ...purchase, instructions: [...purchase.instructions, transferIx(funding, 1_000_000n)] };
+  assert.equal(await verdict(() => reviewWith(prefixBefore(), after, { callerPrefix: prefix })), "REFUSE core-account-overlap");
+});
+await section("the recorded purchase wire ahead of the recorded activation core passes isolation, and needs the burn-mint exemption", async () => {
+  const decompile = (name: string) => {
+    const m = getCompiledTransactionMessageDecoder().decode(new Uint8Array(getTransactionDecoder()
+      .decode(new Uint8Array(readFileSync(new URL(`./fixtures/walletGuards/${name}`, import.meta.url)))).messageBytes)) as never as {
+      header: { numSignerAccounts: number; numReadonlySignerAccounts: number; numReadonlyNonSignerAccounts: number }; staticAccounts: Address[];
+      instructionHeaders: { programAccountIndex: number }[]; instructionPayloads: { instructionAccountIndices: number[] }[] };
+    const { header: h, staticAccounts: keys } = m;
+    const writable = (i: number) => i < h.numSignerAccounts ? i < h.numSignerAccounts - h.numReadonlySignerAccounts : i < keys.length - h.numReadonlyNonSignerAccounts;
+    return { payer: keys[0]!, instructions: m.instructionHeaders.map((header, i) => ({ programAddress: keys[header.programAccountIndex]!,
+      accounts: m.instructionPayloads[i]!.instructionAccountIndices.map((k) => ({ address: keys[k]!, isSigner: k < h.numSignerAccounts, isWritable: writable(k) })) })) };
+  };
+  const buy = decompile("buy.wire.bin"), activation = decompile("core.wire.bin");
+  const keys = (wire: typeof buy, isWritable: boolean) => new Set(wire.instructions.flatMap((ix) => ix.accounts.filter((a) => a.isWritable === isWritable).map((a) => a.address)));
+  const coreWritable = keys(activation, true);
+  const funding = [...keys(buy, true)].find((a) => a !== buy.payer && coreWritable.has(a)) ?? null;
+  const mints = [...keys(buy, false)].filter((a) => a !== buy.payer && coreWritable.has(a));
+  const run = (readonlyCoreAccounts?: Address[]) => mimirBetaCallerPrefixViolationV1({ authority: activation.payer,
+    programId: activation.instructions.at(-1)!.programAddress, fundingTokenAccount: funding, readonlyCoreAccounts, prefix: buy.instructions, core: activation.instructions });
+  assert.equal(buy.payer, activation.payer); assert.notEqual(funding, null); assert.equal(mints.length, 1);
+  assert.equal(run(mints), null);
+  assert.equal(run()?.reason, "core-account-overlap");
+});
+
+// The prefix may not touch the authority's non-token state: any prefix-only account whose data names the authority may only change as a
+// token account balance.
+const namesAuthority = (owner: Address) => { const data = new Uint8Array(200); data[0] = 2; data.set(addressBytes(payer), 12); return { owner, executable: false, data }; };
+await section("lamports withdrawn from an authority-controlled non-payer account are refused", async () => {
+  const before = new Map<Address, State | null>([...coreBefore(7n), [userStake, { ...namesAuthority(stakeProgram), lamports: 1_000_000_000n }], [attacker, system(0n)]]);
+  const after = new Map<Address, State | null>([...coreAfter(7n - BURN), [userStake, { ...namesAuthority(stakeProgram), lamports: 950_000_000n }],
+    [attacker, system(50_000_000n)]]);
+  const prefix = { instructions: [{ programAddress: stakeProgram, accounts: [meta(userStake, false, true), meta(attacker, false, true), meta(payer, true, false)],
+    data: Uint8Array.of(4) }], maxAuthorityDebitLamports: 0n };
+  assert.equal(await verdict(() => reviewWith(before, after, { callerPrefix: prefix })), "REFUSE authority-account");
+});
+await section("an authority record reassigned to a third party is refused", async () => {
+  const reassigned = namesAuthority(assetProgram); reassigned.data.set(addressBytes(attacker), 12);
+  const before = new Map<Address, State | null>([...coreBefore(7n), [userAsset, { ...namesAuthority(assetProgram), lamports: 3_000_000n }]]);
+  const after = new Map<Address, State | null>([...coreAfter(7n - BURN), [userAsset, { ...reassigned, lamports: 3_000_000n }]]);
+  const prefix = { instructions: [{ programAddress: assetProgram, accounts: [meta(userAsset, false, true), meta(payer, true, false), meta(attacker)], data: Uint8Array.of(14) }],
+    maxAuthorityDebitLamports: 0n };
+  assert.equal(await verdict(() => reviewWith(before, after, { callerPrefix: prefix })), "REFUSE authority-account");
+});
+await section("an authority token account closed to a third party is refused", async () => {
+  const before = new Map<Address, State | null>([...prefixBefore([held(7n)]), [userBurnMint2, token(tokenAccount(inputMint, payer, 0n))], [attacker, system(0n)]]);
+  const after = new Map<Address, State | null>([...prefixAfter([held(7n)]), [userBurnMint2, null], [attacker, system(2_039_280n)]]);
+  const prefix = { ...purchase, instructions: [...purchase.instructions, { programAddress: tokenProgram,
+    accounts: [meta(userBurnMint2, false, true), meta(attacker, false, true), meta(payer, true, false)], data: Uint8Array.of(9) }] };
+  assert.match(await verdict(() => reviewWith(before, after, { callerPrefix: prefix })), /^REFUSE /);
+});
+
+// coversBurn means the credit is bought: it may not come from another authority balance of the burn mint.
+await section("a covering credit drawn from another authority burn-mint account is refused", async () => {
+  const before = new Map<Address, State | null>([...coreBefore(2n), [userBurnMint2, token(tokenAccount(mint, payer, 9n))]]);
+  const after = new Map<Address, State | null>([...coreAfter(2n), [userBurnMint2, token(tokenAccount(mint, payer, 9n - BURN))]]);
+  const prefix = { instructions: [tokenTransferIx(userBurnMint2, funding, BURN, true)], funding: { tokenAccount: funding, minimumCreditRaw: BURN, coversBurn: true },
+    maxAuthorityDebitLamports: 0n };
+  assert.equal(await verdict(() => reviewWith(before, after, { callerPrefix: prefix })), "REFUSE funding-from-authority");
+});
+await section("a landed covering credit drawn from another authority burn-mint account conflicts at reconciliation", async () => {
+  const before = prefixBefore([[userBurnMint2, token(tokenAccount(mint, payer, 9n))]]);
+  const after = prefixAfter([[userBurnMint2, token(tokenAccount(mint, payer, 9n))]]);
+  const prepared = await reviewWith(before, after, { callerPrefix: { ...purchase, instructions: [transferIx(poolFee, 5_000n), swapIx([meta(userBurnMint2, false, true)])] } });
+  const tokens: TokenRow[] = [...purchaseTokens().map((row) => row.address === poolOut ? { ...row, post: row.pre } : row),
+    { address: userBurnMint2, mint, owner: payer, pre: 9n, post: 9n - BURN }];
+  assert.equal(await observe(prepared, await receiptOf(prepared), [before], [after], tokens).then((o) => o.state, (e: errors.MimirBetaError) => String(e.code)),
+    "RECONCILIATION_CONFLICT");
+});
+
+await section("a prefixed step admits wallet guards on the burn source and declared accounts only", async () => {
+  const prepared = await reviewWith(prefixBefore(), prefixAfter(), { callerPrefix: purchase });
+  const payerGuard = () => { const data = new Uint8Array(26); data.set([6, 5, 3, 0]); data.set([4, 3, 0, 0, 1], 12); return data; };
+  const tokenGuard = () => { const data = new Uint8Array(64); data.set([10, 5, 6, 8, 2]); data.set([4, 3, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 13);
+    data.set(addressBytes(payer), 28); data.set([0, 7, 0, 0], 60); return data; };
+  const guard = (target: Address): MimirBetaInstruction => ({ programAddress: LIGHTHOUSE,
+    accounts: [meta(target, target === payer, true)], data: target === payer ? payerGuard() : tokenGuard() });
+  const walletMessage = async (targets: readonly Address[]) => (await txv1.compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: BLOCKHASH,
+    lastValidBlockHeight: 99n, instructions: [...prepared.transaction.instructions, ...[payer, ...targets].map(guard)] })).serializedMessage;
+  const guards = txv1.mimirBetaReviewWalletGuardAccountsV1(prepared.review);
+  const admitted = async (targets: readonly Address[]) => txv1.isMimirBetaWalletRewriteV1(prepared.transaction.serializedMessage, await walletMessage(targets), guards);
+  assert.equal(await admitted([funding, userInput]), true, "burn source + declared guard");
+  for (const target of [poolIn, feed, mint]) assert.equal(await admitted([funding, target]), false, `undeclared ${target}`);
+  assert.equal(txv1.mimirBetaReviewWalletGuardAccountsV1((await reviewWith(coreBefore(7n), coreAfter(7n - BURN))).review), funding, "legacy guard set unchanged");
+});
+
+// Resealed receipts: a forger can recompute every public hash, so only the signed bytes and the structural checks bind the prefix.
+const reseal = async (prepared: MimirBetaPreparedStep, mutate: (review: MimirBetaPreparedStep["review"]) => MimirBetaPreparedStep["review"]) => {
+  const mutated = mutate({ ...prepared.review });
+  const stepIntentHash = await createStepIntentHash({ draftHash: mutated.draftHash, step: prepared.step, expectedWritesHash: mutated.expectedWritesHash,
+    ...(mutated.callerPrefix ? { callerPrefix: mutated.callerPrefix } : {}) });
+  const review = { ...mutated, stepIntentHash };
+  const { canonicalReviewJson, reviewHash } = await createReviewHash(review);
+  const { signatures } = await signedWire(prepared);
+  const receipt = createMimirBetaStageReceipt({ preparedStep: { ...prepared, review, canonicalReviewJson, reviewHash }, signature: bs58.encode(signatures[0]!.signature),
+    attempt: 1, retryOfSignature: null });
+  return JSON.parse(JSON.stringify(receipt)) as MimirBetaStageReceipt;
+};
+const authVerdict = (receipt: MimirBetaStageReceipt) => authenticateMimirBetaReviewedStep(receipt).then(() => "ACCEPT", (e: errors.MimirBetaError) => String(e.code));
+await section("receipts: resealing an unchanged prefixed receipt authenticates", async () => {
+  const prepared = await reviewWith(prefixBefore(), prefixAfter(), { callerPrefix: purchase });
+  assert.equal(await authVerdict(await reseal(prepared, (review) => review)), "ACCEPT");
+});
+await section("receipts: a resealed instructionCount off by one is refused", async () => {
+  const prepared = await reviewWith(prefixBefore(), prefixAfter(), { callerPrefix: purchase });
+  for (const count of [1, 3]) {
+    const forged = await reseal(prepared, (review) => ({ ...review, callerPrefix: { ...review.callerPrefix!, instructionCount: count } }));
+    assert.equal(await authVerdict(forged), "RECEIPT_MISMATCH", `instructionCount ${count}`);
+  }
+});
+await section("receipts: a resealed receipt without its callerPrefix is refused", async () => {
+  const prepared = await reviewWith(prefixBefore(), prefixAfter(), { callerPrefix: purchase });
+  assert.equal(await authVerdict(await reseal(prepared, (review) => { const { callerPrefix: _drop, ...rest } = review; return rest; })), "RECEIPT_MISMATCH");
+});
+await section("receipts: core instructions resealed as a prefix of a legacy receipt are refused", async () => {
+  const legacy = await reviewWith(coreBefore(7n), coreAfter(7n - BURN));
+  for (const count of [1, 2]) {
+    const forged = await reseal(legacy, (review) => ({ ...review, callerPrefix: { instructionCount: count, funding: null, guardTokenAccounts: [],
+      maxAuthorityDebitLamports: 0n, tokenDeltas: [] } }));
+    assert.equal(await authVerdict(forged), "RECEIPT_MISMATCH", `count ${count}`);
+  }
+});
+await section("receipts: tampered tokenDeltas without resealing are refused", async () => {
+  const prepared = await reviewWith(prefixBefore(), prefixAfter(), { callerPrefix: purchase });
+  const json = JSON.parse(JSON.stringify((await receiptOf(prepared)).receipt));
+  json.reviewedStep.review.callerPrefix.tokenDeltas[1].postAmountRaw = "10";
+  assert.equal(await authVerdict(json), "RECEIPT_MISMATCH");
+});
+await section("fused assert: an in-memory instructionCount off by one is refused", async () => {
+  const prepared = await reviewWith(prefixBefore(), prefixAfter(), { callerPrefix: purchase });
+  const { wire, signatures } = await signedWire(prepared);
+  for (const count of [1, 3]) {
+    const forged = { ...prepared, review: { ...prepared.review, callerPrefix: { ...prepared.review.callerPrefix!, instructionCount: count } } };
+    assert.equal(await verdict(() => assertMimirBetaFusedSignedTransaction({ preparedStep: forged, signedTransaction: wire, signatures })), "RECEIPT_MISMATCH");
+  }
+});
 
 if (failures.length) {
   console.error(`callerPrefix: ${failures.length} failing section(s): ${failures.join("; ")}`);
