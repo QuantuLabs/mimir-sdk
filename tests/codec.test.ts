@@ -4718,6 +4718,15 @@ assert.equal(adminConfigHeader.compositeRefreshFeeLamports, 1_000n);
 assert.equal(adminConfigHeader.configRevision, 9n);
 assert.equal(adminConfigHeader.status, 1);
 assert.equal(adminConfigHeader.bump, 252);
+assert.equal(adminConfigHeader.closePower, false);
+assert.equal(adminConfigHeader.creationOpen, false);
+for (const [flags, closePower, creationOpen] of [[1, true, false], [3, true, true]] as const) {
+  const flagged = decodeAdminConfigHeader(buildTestAdminConfigHeader((data) => { data[89] = flags; }));
+  assert.equal(flagged.closePower, closePower);
+  assert.equal(flagged.creationOpen, creationOpen);
+}
+assert.throws(() => decodeAdminConfigHeader(buildTestAdminConfigHeader((data) => { data[89] = 4; })), /InvalidAdminConfig/);
+assert.throws(() => decodeAdminConfigHeader(buildTestAdminConfigHeader((data) => { data[89] = 1; data[90] = 1; })), /InvalidAdminConfig/);
 assert.equal(
   isMimirAdmittedFeedCreationCollateralMint(MIMIR_MAINNET_COLA_MINT, "localnet"),
   true,

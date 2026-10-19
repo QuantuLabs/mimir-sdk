@@ -682,8 +682,9 @@ export function decodeAdminConfigHeader(input: Uint8Array): AdminConfigHeader {
     data
       .subarray(ADMIN_CONFIG_OFFSETS.reserved1, ADMIN_CONFIG_OFFSETS.feeTreasury)
       .some((byte) => byte !== 0) ||
+    data[89] > 3 ||
     data
-      .subarray(89, ADMIN_CONFIG_OFFSETS.compositeRefreshFeeLamports)
+      .subarray(90, ADMIN_CONFIG_OFFSETS.compositeRefreshFeeLamports)
       .some((byte) => byte !== 0)
   ) {
     throw new Error("InvalidAdminConfig");
@@ -701,6 +702,8 @@ export function decodeAdminConfigHeader(input: Uint8Array): AdminConfigHeader {
       ADMIN_CONFIG_OFFSETS.collateralAmountRaw,
     ),
     feedCreationCollateralRequired: data[ADMIN_CONFIG_OFFSETS.collateralRequired],
+    closePower: (data[89] & 1) !== 0,
+    creationOpen: (data[89] & 2) !== 0,
     compositeRefreshFeeLamports: readU64(
       data,
       ADMIN_CONFIG_OFFSETS.compositeRefreshFeeLamports,

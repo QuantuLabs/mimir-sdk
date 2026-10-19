@@ -28,6 +28,8 @@ export interface MimirBetaAdminContext {
   readonly collateralMint: Address | null;
   readonly collateralAmountRaw: bigint;
   readonly collateralRequired: boolean;
+  readonly closePower: boolean;
+  readonly creationOpen: boolean;
   readonly compositeOwnerShareBps: number;
   readonly compositeRefreshFeeLamports: bigint;
   readonly feeTreasury: Address;
@@ -92,7 +94,8 @@ export async function decodeMimirBetaRegistryContext(address: Address, data: Uin
 
 export async function decodeMimirBetaAdminContext(address: Address, data: Uint8Array): Promise<MimirBetaAdminContext> {
   exact(data, 192, ADMIN_MAGIC, 1, "admin");
-  zero(data, 89, 96, "admin collateral padding"); zero(data, 104, 120, "admin reserved");
+  if (data[89]! > 3) malformed("admin flags invalid");
+  zero(data, 90, 96, "admin collateral padding"); zero(data, 104, 120, "admin reserved");
   const status = data[12]!;
   const collateral = data[88]!;
   if (status !== 1 || collateral > 1) malformed("admin status or collateral flag invalid");
@@ -110,6 +113,8 @@ export async function decodeMimirBetaAdminContext(address: Address, data: Uint8A
     collateralMint,
     collateralAmountRaw,
     collateralRequired: collateral === 1,
+    closePower: (data[89]! & 1) !== 0,
+    creationOpen: (data[89]! & 2) !== 0,
     compositeOwnerShareBps: ownerShareBps,
     compositeRefreshFeeLamports: compositeFee,
     feeTreasury: addressAt(data, 120, "fee treasury")!,

@@ -138,6 +138,8 @@ export interface AdminConfigHeader {
   feedCreationCollateralMint: Bytes32;
   feedCreationCollateralAmountRaw: bigint;
   feedCreationCollateralRequired: number;
+  closePower: boolean;
+  creationOpen: boolean;
   compositeRefreshFeeLamports: bigint;
   feeTreasury: Bytes32;
   configRevision: bigint;
