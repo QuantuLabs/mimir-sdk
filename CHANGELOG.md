@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0-v1.1
+
+- V1 release candidate: `@quantulabs/mimir-sdk/v1` subpath (also `MimirV1`) with V1 decoders, discovery, consumer pin, live-rent cost, builders, tx measure and creation planner for program `hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR`.
+
 ## 0.4.0-onetx.106
 
 - Plan sessions serve a multi-account read from the caller's prefetched accounts and the learned batch only when every key is

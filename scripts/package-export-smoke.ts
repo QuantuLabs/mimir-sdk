@@ -337,4 +337,24 @@ for (const [format, packageSdk] of [
   }
 }
 
+const v1 = (await import("@quantulabs/mimir-sdk/v1")) as Record<string, unknown>;
+const cjsV1 = createRequire(import.meta.url)("@quantulabs/mimir-sdk/v1") as Record<string, unknown>;
+for (const [format, v1Sdk] of [["ESM", v1], ["CJS", cjsV1], ["MimirV1", sdk.MimirV1 as Record<string, unknown>]] as const) {
+  if (v1Sdk.MIMIR_V1_MAINNET_PROGRAM_ID !== "hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR") {
+    throw new Error(`Missing ${format} v1 export: MIMIR_V1_MAINNET_PROGRAM_ID`);
+  }
+  for (const exportName of [
+    "decodeV1ClassicFeed",
+    "decodeV1CompositeFeed",
+    "listV1ClassicFeeds",
+    "checkV1ConsumerPin",
+    "createV1RentReader",
+    "buildMimirV1CreateClassicInstruction",
+    "planMimirV1ClassicCreation",
+    "measureMimirV1Transaction",
+  ]) {
+    if (typeof v1Sdk[exportName] !== "function") throw new Error(`Missing ${format} v1 export: ${exportName}`);
+  }
+}
+
 export {};

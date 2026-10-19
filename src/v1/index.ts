@@ -3,3 +3,5 @@ export * from "./decoders.js";
 export * from "./consumer.js";
 export * from "./discovery.js";
 export * from "./cost.js";
+export * from "./build.js";
+export * from "./tx.js";

@@ -1,6 +1,6 @@
 {
   "name": "@quantulabs/mimir-sdk",
-  "version": "0.4.0-onetx.106",
+  "version": "0.5.0-v1.1",
   "description": "TypeScript SDK for Mimir Solana-native oracle snapshots.",
   "type": "module",
   "workspaces": [
@@ -34,6 +34,11 @@
       "browser": "./dist/browser/beta.js",
       "import": "./dist/src/beta/index.js",
       "require": "./dist/cjs/src/beta/index.js"
+    },
+    "./v1": {
+      "types": "./dist/src/v1/index.d.ts",
+      "import": "./dist/src/v1/index.js",
+      "require": "./dist/cjs/src/v1/index.js"
     },
     "./package.json": "./package.json"
   },
