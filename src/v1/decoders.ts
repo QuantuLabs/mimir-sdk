@@ -3,22 +3,9 @@ import bs58 from "bs58";
 import * as C from "./layout/common.js";
 import * as K from "./layout/classic.js";
 import * as X from "./layout/composite.js";
+import { betaError } from "../beta/errors.js";
 
-export type MimirV1ErrorCode =
-  | "ACCOUNT_MISSING" | "ACCOUNT_SYSTEM_OWNED" | "ACCOUNT_WRONG_OWNER" | "ACCOUNT_MALFORMED" | "GENERATION_MISMATCH" | "RPC_MALFORMED";
-
-export class MimirV1Error extends Error {
-  constructor(readonly code: MimirV1ErrorCode, message: string) {
-    super(`${code}: ${message}`);
-    this.name = "MimirV1Error";
-  }
-}
-
-export function v1Error(code: MimirV1ErrorCode, message: string): never {
-  throw new MimirV1Error(code, message);
-}
-
-const malformed = (message: string): never => v1Error("ACCOUNT_MALFORMED", message);
+const malformed = (message: string): never => betaError("ACCOUNT_MALFORMED", message);
 const ascii = (text: string) => Uint8Array.from(text, (c) => c.charCodeAt(0));
 export const V1_CLASSIC_MAGIC = ascii(K.CLASSIC_MAGIC);
 export const V1_SNAPSHOT_MAGIC = ascii(K.FEED_SNAPSHOT_MAGIC);
@@ -545,14 +532,18 @@ export function decodeV1CompositeFeed(data: Uint8Array, address?: Address): V1Co
   if (rows.some((row) => row.descriptor.temporalKind === C.TEMPORAL_DUAL_NATIVE_POINT_V1)) {
     const len = X.DUAL_PROOF_HEADER_LEN + X.DUAL_PROOF_ROW_LEN * count + (s === 0 ? 0 : X.DUAL_PROOF_CONVERTER_LEN);
     const d = r.at(end).need(len);
-    if (!d.magic(X.DUAL_PROOF_MAGIC_AT, ascii(X.DUAL_PROOF_MAGIC))) malformed("DUAL proof magic is not MIMIRCDP");
-    const proofRows: Uint8Array[] = [];
-    for (let i = 0; i < count; i++) proofRows.push(d.bytes(X.DUAL_PROOF_HEADER_LEN + X.DUAL_PROOF_ROW_LEN * i, X.DUAL_PROOF_ROW_LEN));
-    dualProof = {
-      version: d.u16(X.DUAL_PROOF_VERSION), len: d.u16(X.DUAL_PROOF_LEN), flags: d.u32(X.DUAL_PROOF_FLAGS),
-      revision: d.u64(X.DUAL_PROOF_REVISION), slot: d.u64(X.DUAL_PROOF_SLOT), commitment: d.bytes(X.DUAL_PROOF_COMMITMENT, 32),
-      rows: proofRows, converter: s === 0 ? null : d.bytes(X.DUAL_PROOF_HEADER_LEN + X.DUAL_PROOF_ROW_LEN * count, X.DUAL_PROOF_CONVERTER_LEN),
-    };
+    // All zero until the first tag87 publish_dual.
+    if (!isZero(d.bytes(0, len))) {
+      if (!d.magic(X.DUAL_PROOF_MAGIC_AT, ascii(X.DUAL_PROOF_MAGIC))) malformed("DUAL proof magic is not MIMIRCDP");
+      const proofRows: Uint8Array[] = [];
+      for (let i = 0; i < count; i++) proofRows.push(d.bytes(X.DUAL_PROOF_HEADER_LEN + X.DUAL_PROOF_ROW_LEN * i, X.DUAL_PROOF_ROW_LEN));
+      dualProof = {
+        version: d.u16(X.DUAL_PROOF_VERSION), len: d.u16(X.DUAL_PROOF_LEN), flags: d.u32(X.DUAL_PROOF_FLAGS),
+        revision: d.u64(X.DUAL_PROOF_REVISION), slot: d.u64(X.DUAL_PROOF_SLOT), commitment: d.bytes(X.DUAL_PROOF_COMMITMENT, 32),
+        rows: proofRows, converter: s === 0 ? null : d.bytes(X.DUAL_PROOF_HEADER_LEN + X.DUAL_PROOF_ROW_LEN * count, X.DUAL_PROOF_CONVERTER_LEN),
+      };
+      if (dualProof.version !== X.DUAL_PROOF_VERSION_VALUE || dualProof.len !== len) malformed(`DUAL proof version ${dualProof.version} len ${dualProof.len}`);
+    }
     end += len;
   }
   if (end !== data.length) malformed(`layout ends at ${end}, data is ${data.length} B`);

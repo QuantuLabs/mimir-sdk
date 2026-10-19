@@ -5,9 +5,10 @@ import bs58 from "bs58";
 import type { Address } from "@solana/kit";
 import {
   checkV1ConsumerPin, createV1RentReader, decodeV1ClassicFeed, decodeV1CompositeFeed, listV1ClassicFeeds, listV1Composites,
-  MimirV1Error, readV1ConsumerPin, v1ClassicAccountLen, v1CompositeAccountLen, v1CreationRentLamports, V1_CONSUMER_READ_LEN,
+  readV1ConsumerPin, v1ClassicAccountLen, v1CompositeAccountLen, v1CreationRentLamports, V1_CONSUMER_READ_LEN,
   type V1RowShape,
 } from "../src/v1/index.js";
+import { MimirBetaError } from "../src/beta/errors.js";
 import { computeMimirRentExemptLamports, decodeMimirRentSysvar, MIMIR_RENT_SYSVAR } from "../src/beta/rent.js";
 
 const fixture = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/layout_v1/${name}`, import.meta.url)));
@@ -22,7 +23,7 @@ const bytes = (d: Uint8Array, o: number, n: number) => d.subarray(o, o + n);
 const addr = (d: Uint8Array, o: number) => bs58.encode(bytes(d, o, 32)) as Address;
 const text = (d: Uint8Array, o: number) => Buffer.from(bytes(d, o, 8)).toString("latin1");
 const pat = (tag: number, n: number) => Uint8Array.from({ length: n }, (_, i) => (i % 2 === 0 ? tag : i & 0xff));
-const isErr = (code: string) => (e: unknown) => e instanceof MimirV1Error && e.code === code;
+const isErr = (code: string) => (e: unknown) => e instanceof MimirBetaError && e.code === code;
 
 // Rent is mainnet (5,080 lamports/byte-year, threshold 1, burn 50%), asserted first.
 const rentData = new Uint8Array(17); view(rentData).setBigUint64(0, 5_080n, true); view(rentData).setFloat64(8, 1, true); rentData[16] = 50;
@@ -98,6 +99,7 @@ for (const [name, n, s] of [["reference_usdc_cpmm_m0", 1, 0], ["sol_quoted_cpmm_
   const degraded = d.slice(); degraded.fill(0, 657, 913);
   assert.deepEqual(decodeV1ClassicFeed(degraded, addr(d, 48)), { ...f, proof: null });
   const blank = degraded.slice(); blank.fill(0, 1958, 2502);
+  if (s === 1) blank.fill(0, 3147, 4299).fill(0, 4699, 5243);
   assert.equal(decodeV1ClassicFeed(blank).proof, null);
   // A non-zero proof still needs MIMIRCPR, version 1|2 and len 256.
   for (const [at, value] of [[657, 0], [665, 3], [668, 0]] as const) {
@@ -196,6 +198,24 @@ for (const g of COMPOSITES) {
     assert.throws(() => decodeV1CompositeFeed(bad), isErr("ACCOUNT_MALFORMED"), `byte @${at}`);
   }
   assert.throws(() => decodeV1CompositeFeed(d, addr(d, 16)), isErr("ACCOUNT_MALFORMED"));
+
+  // B11 blank image: CSP never published (revision 0) and rings zero still decode.
+  const blankCsp = d.slice(); blankCsp.fill(0, 96, 104);
+  for (let i = 0; i < n; i++) blankCsp.fill(0, rows + 1145 * i + 601, rows + 1145 * (i + 1));
+  assert.equal(decodeV1CompositeFeed(blankCsp).snapshot.revision, 0n);
+
+  // DUAL row 0 (temporal kind 6): the 64 + 84N proof is zero until the first tag87 -> null; stamped -> decoded.
+  const dualLen = 64 + 84 * n;
+  const dual = new Uint8Array(d.length + dualLen); dual.set(d); dual[rows + 3] = 6;
+  view(dual).setUint32(hdr + 12, dual.length, true);
+  assert.equal(decodeV1CompositeFeed(dual).dualProof, null);
+  const stamped = dual.slice(); stamped.set(Buffer.from("MIMIRCDP"), d.length);
+  view(stamped).setUint16(d.length + 8, 2, true); view(stamped).setUint16(d.length + 10, dualLen, true);
+  assert.deepEqual(decodeV1CompositeFeed(stamped).dualProof?.len, dualLen);
+  for (const [at, value] of [[0, 0], [8, 1], [10, 0]] as const) {
+    const bad = stamped.slice(); bad[d.length + at] = value;
+    assert.throws(() => decodeV1CompositeFeed(bad), isErr("ACCOUNT_MALFORMED"), `DUAL proof byte +${at}`);
+  }
 }
 
 // ---- Exact byte table and live-rent lamports (LAYOUT rent tables).
@@ -258,9 +278,9 @@ const classicGen = u64(classicGold, 512);
 const pin = { programId: PROGRAM, address: classicAddr, generation: classicGen };
 const ok = checkV1ConsumerPin(pin, { owner: PROGRAM, data: classicGold });
 assert.deepEqual(ok, { kind: "classic", prefixLen: 512, generation: classicGen, closeAfterSlot: u64(classicGold, 520), noticeKind: classicGold[528], notice: ["none", "wind-down", "keep"][classicGold[528]!] });
-assert.throws(() => checkV1ConsumerPin(pin, null), isErr("ACCOUNT_MISSING"));
+assert.throws(() => checkV1ConsumerPin(pin, null), isErr("ACCOUNT_NOT_FOUND"));
 assert.throws(() => checkV1ConsumerPin(pin, { owner: "11111111111111111111111111111111" as Address, data: new Uint8Array(0) }), isErr("ACCOUNT_SYSTEM_OWNED"));
-assert.throws(() => checkV1ConsumerPin(pin, { owner: MIMIR_RENT_SYSVAR, data: classicGold }), isErr("ACCOUNT_WRONG_OWNER"));
+assert.throws(() => checkV1ConsumerPin(pin, { owner: MIMIR_RENT_SYSVAR, data: classicGold }), isErr("ACCOUNT_OWNER_MISMATCH"));
 assert.throws(() => checkV1ConsumerPin({ ...pin, generation: classicGen + 1n }, { owner: PROGRAM, data: classicGold }), isErr("GENERATION_MISMATCH"));
 assert.throws(() => checkV1ConsumerPin({ ...pin, address: addr(compGolds[0]!, 48) }, { owner: PROGRAM, data: classicGold }), isErr("ACCOUNT_MALFORMED"));
 assert.throws(() => checkV1ConsumerPin(pin, { owner: PROGRAM, data: classicGold.subarray(0, 528) }), isErr("ACCOUNT_MALFORMED"));
@@ -279,6 +299,6 @@ const pinRpc = (value: unknown) => ({ getAccountInfo: (address: string, config: 
   return { context: { slot: 1n }, value };
 } }) }) as never;
 assert.equal((await readV1ConsumerPin(pinRpc({ owner: PROGRAM, data: [Buffer.from(classicGold.subarray(0, 737)).toString("base64"), "base64"] }), pin)).generation, classicGen);
-await assert.rejects(readV1ConsumerPin(pinRpc(null), pin), isErr("ACCOUNT_MISSING"));
+await assert.rejects(readV1ConsumerPin(pinRpc(null), pin), isErr("ACCOUNT_NOT_FOUND"));
 
 console.log("v1Decoders ok");
