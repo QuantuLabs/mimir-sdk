@@ -9,15 +9,15 @@ import {
   mimirBetaMinPriorityFeeLamports, normalizeMimirBetaComputeBudgetV1,
 } from "../beta/transactionV1.js";
 import {
-  buildMimirV1CreateClassicBeginInstruction, buildMimirV1CreateClassicInstruction, buildMimirV1GrowInstruction,
+  buildMimirV1CreateBeginInstruction, buildMimirV1CreateClassicInstruction, buildMimirV1CreateCompositeInstruction, buildMimirV1GrowInstruction,
   MIMIR_V1_CREATE_MODE, MIMIR_V1_MAX_CREATE_LEN,
-  type MimirV1ClassicDefinition, type MimirV1CreateClassicAccounts, type MimirV1CreateClassicHead,
+  type MimirV1ClassicDefinition, type MimirV1CompositeParams, type MimirV1CreateClassicAccounts, type MimirV1CreateCompositeAccounts, type MimirV1CreateHead,
 } from "./build.js";
 
 /** A shape whose single creation transaction exceeds Transaction v1 (4,096 B or 64 keys). */
 export class MimirV1CreationTooLargeError extends MimirBetaError {
-  constructor(readonly bytes: number, readonly keys: number) {
-    super("CREATION_TOO_LARGE", `V1 creation transaction is ${bytes} B / ${keys} keys; Transaction v1 allows ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} B / ${MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS} keys`);
+  constructor(readonly bytes: number | undefined, readonly keys: number) {
+    super("CREATION_TOO_LARGE", `V1 creation transaction is ${bytes ?? "unserializable"} B / ${keys} keys; Transaction v1 allows ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} B / ${MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS} keys`);
     this.name = "MimirV1CreationTooLargeError";
   }
 }
@@ -31,7 +31,8 @@ function kitInstruction(i: MimirBetaInstruction): Instruction {
   })) };
 }
 
-export interface MimirV1TransactionSize { readonly bytes: number; readonly keys: number; readonly fits: boolean }
+/** `bytes` is absent when the key count alone already exceeds 64 (Kit refuses to serialize it). */
+export interface MimirV1TransactionSize { readonly bytes?: number; readonly keys: number; readonly fits: boolean }
 
 /**
  * Exact Transaction v1 size: the same message `compileMimirBetaTransactionV1` signs (ComputeBudget folded into config,
@@ -39,6 +40,9 @@ export interface MimirV1TransactionSize { readonly bytes: number; readonly keys:
  */
 export function measureMimirV1Transaction(feePayer: Address, instructions: readonly MimirBetaInstruction[]): MimirV1TransactionSize {
   const budget = normalizeMimirBetaComputeBudgetV1(instructions);
+  const keys = new Set<string>([feePayer]);
+  for (const i of budget.instructions) { keys.add(i.programAddress); for (const m of i.accounts) keys.add(m.address); }
+  if (keys.size > MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS) return { keys: keys.size, fits: false };
   const computeUnitLimit = budget.computeUnitLimit ?? MIMIR_BETA_TRANSACTION_V1_CONFIG.computeUnitLimit;
   const floor = mimirBetaMinPriorityFeeLamports(computeUnitLimit);
   const fee = budget.priorityFeeLamports !== undefined && budget.priorityFeeLamports > floor ? budget.priorityFeeLamports : floor;
@@ -50,8 +54,6 @@ export function measureMimirV1Transaction(feePayer: Address, instructions: reado
       loadedAccountsDataSizeLimit: budget.loadedAccountsDataSizeLimit ?? MIMIR_BETA_TRANSACTION_V1_CONFIG.loadedAccountsDataSizeLimit,
       ...(budget.heapSize !== undefined ? { heapSize: budget.heapSize } : {}), priorityFeeLamports: fee },
   } as Parameters<typeof compileTransaction>[0]);
-  const keys = new Set<string>([feePayer]);
-  for (const i of budget.instructions) { keys.add(i.programAddress); for (const m of i.accounts) keys.add(m.address); }
   const bytes = getTransactionEncoder().encode(transaction).length;
   return { bytes, keys: keys.size, fits: bytes <= MIMIR_BETA_TRANSACTION_V1_MAX_BYTES && keys.size <= MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS };
 }
@@ -63,27 +65,44 @@ export function assertMimirV1Creatable(feePayer: Address, instructions: readonly
   return size;
 }
 
+export interface MimirV1CreationPlan {
+  readonly instructions: readonly MimirBetaInstruction[];
+  readonly grows: number;
+  readonly size: MimirV1TransactionSize;
+}
+
 /**
- * The one Classic creation transaction: final len ≤ 10,240 → SINGLE; otherwise BEGIN (10,240) + GROW × k + SEAL,
- * all in one tx so a CONSTRUCTING account never outlives it. `prefix` (e.g. a ComputeBudget ix) leads the tx.
+ * The one creation transaction: final len ≤ 10,240 → SINGLE; otherwise BEGIN (10,240) + GROW × k + SEAL, all in one tx
+ * so a CONSTRUCTING account never outlives it. `prefix` (e.g. a ComputeBudget ix) leads the tx. Refuses `CREATION_TOO_LARGE`.
  */
-export function planMimirV1ClassicCreation(a: MimirV1CreateClassicAccounts & Readonly<{
-  head: MimirV1CreateClassicHead; definition: MimirV1ClassicDefinition; finalLen: number; feedId: Address;
-  prefix?: readonly MimirBetaInstruction[];
-}>): Readonly<{ instructions: readonly MimirBetaInstruction[]; grows: number; size: MimirV1TransactionSize }> {
+function planCreation(a: Readonly<{
+  tag: 93 | 95; programId: Address; payer: Address; target: Address; adminConfig: Address; registry: Address;
+  head: MimirV1CreateHead; finalLen: number; feedId: Address; prefix?: readonly MimirBetaInstruction[];
+  build: (mode: typeof MIMIR_V1_CREATE_MODE.SINGLE | typeof MIMIR_V1_CREATE_MODE.SEAL) => MimirBetaInstruction;
+}>): MimirV1CreationPlan {
   const body: MimirBetaInstruction[] = [];
   if (a.finalLen <= MIMIR_V1_MAX_CREATE_LEN) {
-    body.push(buildMimirV1CreateClassicInstruction({ ...a, mode: MIMIR_V1_CREATE_MODE.SINGLE }));
+    body.push(a.build(MIMIR_V1_CREATE_MODE.SINGLE));
   } else {
-    body.push(buildMimirV1CreateClassicBeginInstruction({ programId: a.programId, payer: a.payer, feed: a.feed, head: a.head, targetLen: a.finalLen, feedId: a.feedId }));
+    body.push(buildMimirV1CreateBeginInstruction({ ...a, targetLen: a.finalLen }));
     for (let len = MIMIR_V1_MAX_CREATE_LEN; len < a.finalLen;) {
       len = Math.min(len + MIMIR_V1_MAX_CREATE_LEN, a.finalLen);
-      body.push(buildMimirV1GrowInstruction({ programId: a.programId, payer: a.payer, target: a.feed, newLen: len }));
+      body.push(buildMimirV1GrowInstruction({ programId: a.programId, payer: a.payer, target: a.target, newLen: len }));
     }
-    body.push(buildMimirV1CreateClassicInstruction({ ...a, mode: MIMIR_V1_CREATE_MODE.SEAL }));
+    body.push(a.build(MIMIR_V1_CREATE_MODE.SEAL));
   }
   const instructions = [...(a.prefix ?? []), ...body];
   return { instructions, grows: body.length === 1 ? 0 : body.length - 2, size: assertMimirV1Creatable(a.payer, instructions) };
+}
+
+type PlanArgs = Readonly<{ head: MimirV1CreateHead; colaAmountRaw: bigint; finalLen: number; feedId: Address; prefix?: readonly MimirBetaInstruction[] }>;
+
+export function planMimirV1ClassicCreation(a: MimirV1CreateClassicAccounts & PlanArgs & Readonly<{ definition: MimirV1ClassicDefinition }>): MimirV1CreationPlan {
+  return planCreation({ ...a, tag: 93, target: a.feed, build: (mode) => buildMimirV1CreateClassicInstruction({ ...a, mode }) });
+}
+
+export function planMimirV1CompositeCreation(a: MimirV1CreateCompositeAccounts & PlanArgs & Readonly<{ params: MimirV1CompositeParams }>): MimirV1CreationPlan {
+  return planCreation({ ...a, tag: 95, target: a.composite, build: (mode) => buildMimirV1CreateCompositeInstruction({ ...a, mode }) });
 }
 
 /** All-new composites (I-7): each child is its own creation tx, then the composite; every tx must fit on its own. */

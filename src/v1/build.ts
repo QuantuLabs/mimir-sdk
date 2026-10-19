@@ -3,7 +3,7 @@ import { addressBytes, concatBytes, utf8 } from "../beta/bytes.js";
 import { betaError } from "../beta/errors.js";
 import { getProgramDerivedAddressCached } from "../beta/pdaMemo.js";
 import type { MimirBetaInstruction, MimirBetaInstructionAccount } from "../beta/types.js";
-import { deriveMimirBetaClassicFeedId, deriveMimirBetaCompositeFeedId } from "../beta/abi.js";
+import { deriveMimirBetaClassicFeedId, deriveMimirBetaCompositeFeedId, encodeMimirBetaTicker } from "../beta/abi.js";
 import { encodeMimirFusedClassicData, type MimirFusedClassicRequest } from "../beta/classicExecution.js";
 import { encodeMimirFusedRefreshData, MIMIR_INSTRUCTIONS_SYSVAR_ID, type MimirFusedRefreshRequest } from "../beta/compositeExecution.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "../beta/deployment.js";
@@ -86,42 +86,32 @@ export function mimirV1ClassicExactLen(primaryDescriptors: readonly Uint8Array[]
   return [...primaryDescriptors, ...converterDescriptors].reduce((len, d) => len + rowTailLen(d), rowsEnd);
 }
 
-// ---- 93 CREATE_CLASSIC / 94 GROW_CONSTRUCTING (SPEC §4.3) ----
-export interface MimirV1ClassicDefinition {
-  readonly feedImage: Uint8Array;
-  readonly planImage: Uint8Array;
-  readonly rows: readonly Readonly<{ descriptor: Uint8Array; sourceImage: Uint8Array }>[];
-}
-
-export interface MimirV1CreateClassicHead {
+// ---- 93 CREATE_CLASSIC / 95 CREATE_COMPOSITE / 94 GROW_CONSTRUCTING (docs/V1_WIRE.md §2.1-2.3) ----
+/** `[0..8)` shared by every CREATE mode: tag, version, mode, n|N, s, target bump, ticker-claim bump, counter bump. */
+export interface MimirV1CreateHead {
   readonly n: number; readonly s: number;
-  readonly feedBump: number; readonly tickerBump: number; readonly counterBump: number;
-  readonly colaAmountRaw: bigint;
+  readonly targetBump: number; readonly tickerBump: number; readonly counterBump: number;
 }
 
-function classicHead(mode: MimirV1CreateMode, h: MimirV1CreateClassicHead): Uint8Array {
-  const byte = (v: number, max: number, label: string) => {
-    if (!Number.isInteger(v) || v < 0 || v > max) betaError("INVALID_ARGUMENT", `V1 CREATE_CLASSIC ${label} out of range`);
-    return v;
-  };
-  if (h.colaAmountRaw <= 0n || h.colaAmountRaw >= 1n << 64n) betaError("INVALID_ARGUMENT", "V1 COLA amount out of range");
-  return concatBytes(Uint8Array.of(MIMIR_V1_TAG.CREATE_CLASSIC, MIMIR_V1_WIRE_VERSION, mode, byte(h.n, 5, "n"), byte(h.s, 5, "s"),
-    byte(h.feedBump, 255, "feed bump"), byte(h.tickerBump, 255, "ticker bump"), byte(h.counterBump, 255, "counter bump")), u64le(h.colaAmountRaw));
+const byte = (v: number, min: number, max: number, label: string) => {
+  if (!Number.isInteger(v) || v < min || v > max) betaError("INVALID_ARGUMENT", `V1 CREATE ${label} out of range`);
+  return v;
+};
+
+function createHead(tag: 93 | 95, mode: MimirV1CreateMode, h: MimirV1CreateHead): Uint8Array {
+  return Uint8Array.of(tag, MIMIR_V1_WIRE_VERSION, mode, byte(h.n, tag === 93 ? 1 : 2, 5, "n"), byte(h.s, 0, 5, "s"),
+    byte(h.targetBump, 0, 255, "target bump"), byte(h.tickerBump, 0, 255, "ticker bump"), byte(h.counterBump, 0, 255, "counter bump"));
 }
 
-export function encodeMimirV1CreateClassicData(mode: typeof MIMIR_V1_CREATE_MODE.SINGLE | typeof MIMIR_V1_CREATE_MODE.SEAL,
-  head: MimirV1CreateClassicHead, def: MimirV1ClassicDefinition): Uint8Array {
-  if (def.feedImage.length !== MIMIR_V1_FEED_IMAGE_LEN || def.planImage.length !== MIMIR_V1_PLAN_IMAGE_LEN ||
-      def.rows.length !== head.n || def.rows.some((x) => x.descriptor.length !== MIMIR_V1_DESCRIPTOR_LEN || x.sourceImage.length !== MIMIR_V1_SOURCE_IMAGE_LEN)) {
-    betaError("INVALID_ARGUMENT", "V1 Classic definition does not match the frozen wire");
-  }
-  return concatBytes(classicHead(mode, head), def.feedImage, def.planImage, ...def.rows.flatMap((x) => [x.descriptor, x.sourceImage]));
+function colaAmount(v: bigint): Uint8Array {
+  if (v <= 0n || v >= 1n << 64n) betaError("INVALID_ARGUMENT", "V1 COLA amount out of range");
+  return u64le(v);
 }
 
-/** BEGIN: `[0..16]` head + target_len u32 + feed_id (the PDA seed the program signs with). */
-export function encodeMimirV1CreateClassicBeginData(head: MimirV1CreateClassicHead, targetLen: number, feedId: Address): Uint8Array {
+/** BEGIN (both kinds): `[0..8)` with mode 1 ‖ target_len u32 (> 10,240) ‖ feed_id. 44 B. */
+export function encodeMimirV1CreateBeginData(tag: 93 | 95, head: MimirV1CreateHead, targetLen: number, feedId: Address): Uint8Array {
   if (!Number.isInteger(targetLen) || targetLen <= MIMIR_V1_MAX_CREATE_LEN || targetLen > 0xffff_ffff) betaError("INVALID_ARGUMENT", "V1 BEGIN target length must exceed 10,240");
-  return concatBytes(classicHead(MIMIR_V1_CREATE_MODE.BEGIN, head), u32le(targetLen), addressBytes(feedId));
+  return concatBytes(createHead(tag, MIMIR_V1_CREATE_MODE.BEGIN, head), u32le(targetLen), addressBytes(feedId));
 }
 
 export function encodeMimirV1GrowData(newLen: number): Uint8Array {
@@ -129,37 +119,109 @@ export function encodeMimirV1GrowData(newLen: number): Uint8Array {
   return concatBytes(Uint8Array.of(MIMIR_V1_TAG.GROW_CONSTRUCTING, MIMIR_V1_WIRE_VERSION), u32le(newLen));
 }
 
-export interface MimirV1CreateClassicAccounts {
-  readonly programId: Address; readonly payer: Address; readonly feed: Address; readonly tickerClaim: Address;
-  readonly generationCounter: Address; readonly adminConfig: Address; readonly registry: Address;
-  readonly colaMint: Address; readonly payerColaAta: Address;
-  /** Per primary source, its w vector accounts in definition order. */
-  readonly sourceAccounts: readonly (readonly Address[])[];
+type SingleOrSeal = typeof MIMIR_V1_CREATE_MODE.SINGLE | typeof MIMIR_V1_CREATE_MODE.SEAL;
+
+export interface MimirV1ClassicDefinition {
+  readonly feedImage: Uint8Array;
+  readonly planImage: Uint8Array;
+  readonly rows: readonly Readonly<{ descriptor: Uint8Array; sourceImage: Uint8Array }>[];
+  /** feed_id variant (S-6); 0 is admin-only on chain. */
+  readonly variant: number;
+}
+
+/** Single / seal: head ‖ COLA u64 ‖ feed image 325 ‖ plan 320 ‖ n × (descriptor 16 ‖ source 384) ‖ variant u16. `663 + 400n` B. */
+export function encodeMimirV1CreateClassicData(mode: SingleOrSeal, head: MimirV1CreateHead, colaAmountRaw: bigint, def: MimirV1ClassicDefinition): Uint8Array {
+  if (def.feedImage.length !== MIMIR_V1_FEED_IMAGE_LEN || def.planImage.length !== MIMIR_V1_PLAN_IMAGE_LEN ||
+      def.rows.length !== head.n || def.rows.some((x) => x.descriptor.length !== MIMIR_V1_DESCRIPTOR_LEN || x.sourceImage.length !== MIMIR_V1_SOURCE_IMAGE_LEN)) {
+    betaError("INVALID_ARGUMENT", "V1 Classic definition does not match the frozen wire");
+  }
+  return concatBytes(createHead(93, mode, head), colaAmount(colaAmountRaw), def.feedImage, def.planImage,
+    ...def.rows.flatMap((x) => [x.descriptor, x.sourceImage]), u16le(byte(def.variant, 0, 0xffff, "variant")));
+}
+
+export interface MimirV1CompositeParams {
+  readonly priceExponent: number; readonly riskTier: number; readonly routeabilityCap: number;
+  readonly maxSnapshotAgeSlots: number; readonly maxComponentSnapshotAgeSlots: number;
+  readonly maxComponentConfidenceBps: number; readonly maxComponentDispersionBps: number;
+  readonly ticker: string; readonly quoteMint: Address;
+  /** Per component: quantity and which optional metas follow the child (bit0 owner destination, bit1 Core asset). */
+  readonly components: readonly Readonly<{ quantityX64: bigint; ownerDestination: boolean; coreAsset: boolean }>[];
+}
+
+/** Single / seal: head ‖ COLA u64 ‖ exponent i32 ‖ risk ‖ cap ‖ 4 × u16 ‖ ticker 12 ‖ quote 32 ‖ N × (quantity u128 ‖ flags). `74 + 17N` B. */
+export function encodeMimirV1CreateCompositeData(mode: SingleOrSeal, head: MimirV1CreateHead, colaAmountRaw: bigint, p: MimirV1CompositeParams): Uint8Array {
+  if (p.components.length !== head.n) betaError("INVALID_ARGUMENT", "V1 composite components must match N");
+  if (!/^[A-Z0-9]{1,12}$/.test(p.ticker)) betaError("INVALID_ARGUMENT", "V1 ticker must be 1-12 uppercase ASCII");
+  if (!Number.isInteger(p.priceExponent) || p.priceExponent < -36 || p.priceExponent > 19) betaError("INVALID_ARGUMENT", "V1 composite price exponent out of range");
+  const exponent = new Uint8Array(4); new DataView(exponent.buffer).setInt32(0, p.priceExponent, true);
+  return concatBytes(createHead(95, mode, head), colaAmount(colaAmountRaw), exponent,
+    Uint8Array.of(byte(p.riskTier, 0, 255, "risk tier"), byte(p.routeabilityCap, 0, 255, "routeability cap")),
+    ...[p.maxSnapshotAgeSlots, p.maxComponentSnapshotAgeSlots, p.maxComponentConfidenceBps, p.maxComponentDispersionBps].map((v) => u16le(byte(v, 0, 0xffff, "policy"))),
+    encodeMimirBetaTicker(p.ticker), addressBytes(p.quoteMint),
+    ...p.components.flatMap((c) => {
+      if (c.quantityX64 <= 0n || c.quantityX64 >= 1n << 128n) betaError("INVALID_ARGUMENT", "V1 component quantity out of range");
+      const q = new Uint8Array(16); new DataView(q.buffer).setBigUint64(0, c.quantityX64 & 0xffff_ffff_ffff_ffffn, true);
+      new DataView(q.buffer).setBigUint64(8, c.quantityX64 >> 64n, true);
+      return [q, Uint8Array.of((c.ownerDestination ? 1 : 0) | (c.coreAsset ? 2 : 0))];
+    }));
+}
+
+export interface MimirV1CreateCommonAccounts {
+  readonly programId: Address; readonly payer: Address; readonly tickerClaim: Address; readonly generationCounter: Address;
+  readonly adminConfig: Address; readonly registry: Address; readonly colaMint: Address; readonly payerColaAta: Address;
   /** Required iff s ≥ 1. */
   readonly solFeed?: Address;
 }
 
-function classicCreateMetas(a: MimirV1CreateClassicAccounts, s: number, withSysvar: boolean): MimirBetaInstructionAccount[] {
-  if ((s > 0) !== (a.solFeed !== undefined)) betaError("INVALID_ARGUMENT", "V1 SOL feed account is required iff s ≥ 1");
-  return [w(a.payer, true), w(a.feed), w(a.tickerClaim), w(a.generationCounter), r(a.adminConfig), r(a.registry),
-    w(a.colaMint), w(a.payerColaAta), r(MIMIR_V1_SPL_TOKEN_PROGRAM_ID), r(MIMIR_BETA_SYSTEM_PROGRAM_ID),
-    ...a.sourceAccounts.flat().map((x) => r(x)), ...(a.solFeed ? [r(a.solFeed)] : []),
-    ...(withSysvar ? [r(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : [])];
+export interface MimirV1CreateClassicAccounts extends MimirV1CreateCommonAccounts {
+  readonly feed: Address;
+  /** Per primary row, its `external_width` vector accounts in row order. */
+  readonly sourceAccounts: readonly (readonly Address[])[];
 }
+
+export interface MimirV1CreateCompositeAccounts extends MimirV1CreateCommonAccounts {
+  readonly composite: Address; readonly treasury: Address;
+  /** Per component, in data order; `ownerDestination` / `coreAsset` present iff the data flags say so. */
+  readonly children: readonly Readonly<{ feed: Address; f2CreditConsumed?: boolean; ownerDestination?: Address; coreAsset?: Address }>[];
+}
+
+const solFeedMeta = (a: MimirV1CreateCommonAccounts, s: number) => {
+  if ((s > 0) !== (a.solFeed !== undefined)) betaError("INVALID_ARGUMENT", "V1 SOL feed account is required iff s ≥ 1");
+  return a.solFeed ? [r(a.solFeed)] : [];
+};
+const sealSysvar = (mode: SingleOrSeal) => mode === MIMIR_V1_CREATE_MODE.SEAL ? [r(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : [];
 
 export function buildMimirV1CreateClassicInstruction(a: MimirV1CreateClassicAccounts & Readonly<{
-  mode: typeof MIMIR_V1_CREATE_MODE.SINGLE | typeof MIMIR_V1_CREATE_MODE.SEAL; head: MimirV1CreateClassicHead; definition: MimirV1ClassicDefinition;
+  mode: SingleOrSeal; head: MimirV1CreateHead; colaAmountRaw: bigint; definition: MimirV1ClassicDefinition;
 }>): MimirBetaInstruction {
   if (a.sourceAccounts.length !== a.head.n) betaError("INVALID_ARGUMENT", "V1 source vectors must match n");
-  return ix(a.programId, classicCreateMetas(a, a.head.s, a.mode !== MIMIR_V1_CREATE_MODE.SINGLE), encodeMimirV1CreateClassicData(a.mode, a.head, a.definition));
+  return ix(a.programId, [w(a.payer, true), w(a.feed), w(a.tickerClaim), w(a.generationCounter), r(a.adminConfig), r(a.registry),
+    w(a.colaMint), w(a.payerColaAta), r(MIMIR_V1_SPL_TOKEN_PROGRAM_ID), r(MIMIR_BETA_SYSTEM_PROGRAM_ID),
+    ...a.sourceAccounts.flat().map((x) => r(x)), ...solFeedMeta(a, a.head.s), ...sealSysvar(a.mode)],
+  encodeMimirV1CreateClassicData(a.mode, a.head, a.colaAmountRaw, a.definition));
 }
 
-/** BEGIN: payer(s,w), feed(w), System, instructions sysvar. */
-export function buildMimirV1CreateClassicBeginInstruction(a: Readonly<{
-  programId: Address; payer: Address; feed: Address; head: MimirV1CreateClassicHead; targetLen: number; feedId: Address;
+export function buildMimirV1CreateCompositeInstruction(a: MimirV1CreateCompositeAccounts & Readonly<{
+  mode: SingleOrSeal; head: MimirV1CreateHead; colaAmountRaw: bigint; params: MimirV1CompositeParams;
 }>): MimirBetaInstruction {
-  return ix(a.programId, [w(a.payer, true), w(a.feed), r(MIMIR_BETA_SYSTEM_PROGRAM_ID), r(MIMIR_INSTRUCTIONS_SYSVAR_ID)],
-    encodeMimirV1CreateClassicBeginData(a.head, a.targetLen, a.feedId));
+  if (a.children.length !== a.head.n || a.children.some((c, i) =>
+    (c.ownerDestination !== undefined) !== a.params.components[i]!.ownerDestination || (c.coreAsset !== undefined) !== a.params.components[i]!.coreAsset)) {
+    betaError("INVALID_ARGUMENT", "V1 composite child metas must match the data flags");
+  }
+  return ix(a.programId, [w(a.payer, true), w(a.composite), w(a.tickerClaim), w(a.generationCounter), r(a.adminConfig), r(a.registry),
+    w(a.treasury), w(a.colaMint), w(a.payerColaAta), r(MIMIR_V1_SPL_TOKEN_PROGRAM_ID), r(MIMIR_BETA_SYSTEM_PROGRAM_ID),
+    ...a.children.flatMap((c) => [c.f2CreditConsumed ? w(c.feed) : r(c.feed), ...(c.ownerDestination ? [w(c.ownerDestination)] : []), ...(c.coreAsset ? [r(c.coreAsset)] : [])]),
+    ...solFeedMeta(a, a.head.s), ...sealSysvar(a.mode)],
+  encodeMimirV1CreateCompositeData(a.mode, a.head, a.colaAmountRaw, a.params));
+}
+
+/** BEGIN: payer(s,w), target(w), admin_config, registry, System, instructions sysvar. */
+export function buildMimirV1CreateBeginInstruction(a: Readonly<{
+  tag: 93 | 95; programId: Address; payer: Address; target: Address; adminConfig: Address; registry: Address;
+  head: MimirV1CreateHead; targetLen: number; feedId: Address;
+}>): MimirBetaInstruction {
+  return ix(a.programId, [w(a.payer, true), w(a.target), r(a.adminConfig), r(a.registry), r(MIMIR_BETA_SYSTEM_PROGRAM_ID), r(MIMIR_INSTRUCTIONS_SYSVAR_ID)],
+    encodeMimirV1CreateBeginData(a.tag, a.head, a.targetLen, a.feedId));
 }
 
 /** GROW: payer(s,w), feed or composite(w), System, instructions sysvar. */
@@ -167,15 +229,15 @@ export function buildMimirV1GrowInstruction(a: Readonly<{ programId: Address; pa
   return ix(a.programId, [w(a.payer, true), w(a.target), r(MIMIR_BETA_SYSTEM_PROGRAM_ID), r(MIMIR_INSTRUCTIONS_SYSVAR_ID)], encodeMimirV1GrowData(a.newLen));
 }
 
-// ---- 96-103, V1 63/91 (SPEC §4.2) ----
+// ---- 96-103, V1 63/91 (docs/V1_WIRE.md §2.4-2.13) ----
 const tagOnly = (tag: number, ...rest: number[]) => Uint8Array.of(tag, MIMIR_V1_WIRE_VERSION, ...rest);
 
 export function buildMimirV1TransferFeedInstruction(a: Readonly<{
-  programId: Address; creator: Address; target: Address; identityClaim: Address; asset: Address;
-  agent: Address; root: Address; collection: Address;
+  programId: Address; creator: Address; target: Address; identityClaim: Address; identityClaimBump: number; asset: Address;
+  agent: Address; rootConfig: Address; collection: Address;
 }>): MimirBetaInstruction {
-  return ix(a.programId, [w(a.creator, true), w(a.target), w(a.identityClaim), r(a.asset), r(a.agent), r(a.root), r(a.collection),
-    r(MIMIR_V1_MPL_CORE_PROGRAM_ID), r(MIMIR_BETA_SYSTEM_PROGRAM_ID)], tagOnly(MIMIR_V1_TAG.TRANSFER_FEED));
+  return ix(a.programId, [w(a.creator, true), w(a.target), w(a.identityClaim), r(a.asset), r(a.agent), r(a.rootConfig), r(a.collection),
+    r(MIMIR_V1_MPL_CORE_PROGRAM_ID), r(MIMIR_BETA_SYSTEM_PROGRAM_ID)], tagOnly(MIMIR_V1_TAG.TRANSFER_FEED, byte(a.identityClaimBump, 0, 255, "identity bump")));
 }
 
 export const MIMIR_V1_NOTICE_KIND = Object.freeze({ DISCRETIONARY: 1, ABANDONED: 2 } as const);
@@ -196,29 +258,29 @@ export function buildMimirV1CloseFeedInstruction(a: Readonly<{
     ...(a.identityClaim ? [w(a.identityClaim)] : [])], tagOnly(MIMIR_V1_TAG.CLOSE_FEED));
 }
 export function buildMimirV1CloseCompositeInstruction(a: Readonly<{
-  programId: Address; admin: Address; adminConfig: Address; composite: Address; tickerClaim: Address; creator: Address;
-  ownerDestination: Address; treasury: Address; identity?: Readonly<{ claim: Address; asset: Address }>;
+  programId: Address; admin: Address; adminConfig: Address; composite: Address; tickerClaim: Address; creator: Address; treasury: Address;
+  identity?: Readonly<{ ownerDestination: Address; asset: Address; claim: Address }>;
 }>): MimirBetaInstruction {
-  return ix(a.programId, [r(a.admin, true), r(a.adminConfig), w(a.composite), w(a.tickerClaim), w(a.creator), w(a.ownerDestination), w(a.treasury),
-    ...(a.identity ? [w(a.identity.claim), r(a.identity.asset)] : [])], tagOnly(MIMIR_V1_TAG.CLOSE_COMPOSITE));
+  return ix(a.programId, [r(a.admin, true), r(a.adminConfig), w(a.composite), w(a.tickerClaim), w(a.creator), w(a.treasury),
+    ...(a.identity ? [w(a.identity.ownerDestination), r(a.identity.asset), w(a.identity.claim)] : [])], tagOnly(MIMIR_V1_TAG.CLOSE_COMPOSITE));
 }
 export function buildMimirV1RenounceClosePowerInstruction(a: Readonly<{ programId: Address; admin: Address; adminConfig: Address }>): MimirBetaInstruction {
   return ix(a.programId, [r(a.admin, true), w(a.adminConfig)], tagOnly(MIMIR_V1_TAG.RENOUNCE_CLOSE_POWER));
 }
-export function buildMimirV1InitGenerationCounterInstruction(a: Readonly<{ programId: Address; admin: Address; adminConfig: Address; counter: Address; counterBump: number }>): MimirBetaInstruction {
-  return ix(a.programId, [w(a.admin, true), r(a.adminConfig), w(a.counter), r(MIMIR_BETA_SYSTEM_PROGRAM_ID)],
-    tagOnly(MIMIR_V1_TAG.INIT_GENERATION_COUNTER, a.counterBump));
+export function buildMimirV1InitGenerationCounterInstruction(a: Readonly<{ programId: Address; admin: Address; adminConfig: Address; counter: Address }>): MimirBetaInstruction {
+  return ix(a.programId, [w(a.admin, true), r(a.adminConfig), w(a.counter), r(MIMIR_BETA_SYSTEM_PROGRAM_ID)], tagOnly(MIMIR_V1_TAG.INIT_GENERATION_COUNTER));
 }
-/** V1 tag63: payout fixed to the live resolved owner (or the treasury when OWNERLESS). */
+/** V1 tag63: `[63] ‖ expected_owner_claimed u64 ‖ amount u64`; destination = the resolved payee (owner or treasury). */
 export function buildMimirV1ClaimRefreshFeesInstruction(a: Readonly<{
-  programId: Address; composite: Address; destination: Address; asset?: Address; treasury?: Address; maxLamports: bigint;
+  programId: Address; composite: Address; destination: Address; asset?: Address; expectedOwnerClaimed: bigint; amount: bigint;
 }>): MimirBetaInstruction {
-  if (a.maxLamports <= 0n || a.maxLamports >= 1n << 64n) betaError("INVALID_ARGUMENT", "V1 claim amount out of range");
-  return ix(a.programId, [w(a.composite), w(a.destination), ...(a.asset ? [r(a.asset)] : []), ...(a.treasury ? [w(a.treasury)] : [])],
-    concatBytes(tagOnly(MIMIR_V1_TAG.CLAIM_REFRESH_FEES), u64le(a.maxLamports)));
+  if (a.amount <= 0n || a.amount >= 1n << 64n || a.expectedOwnerClaimed < 0n || a.expectedOwnerClaimed >= 1n << 64n) betaError("INVALID_ARGUMENT", "V1 claim amount out of range");
+  return ix(a.programId, [w(a.composite), w(a.destination), ...(a.asset ? [r(a.asset)] : [])],
+    concatBytes(Uint8Array.of(MIMIR_V1_TAG.CLAIM_REFRESH_FEES), u64le(a.expectedOwnerClaimed), u64le(a.amount)));
 }
-export function buildMimirV1ReclaimExcessRentInstruction(a: Readonly<{ programId: Address; target: Address; creator: Address }>): MimirBetaInstruction {
-  return ix(a.programId, [w(a.target), w(a.creator)], tagOnly(MIMIR_V1_TAG.RECLAIM_EXCESS_RENT));
+/** V1 tag91 `[91]`: target, creator, and the owning feed/composite when the target is a ticker claim. */
+export function buildMimirV1ReclaimExcessRentInstruction(a: Readonly<{ programId: Address; target: Address; creator: Address; tickerClaimOwner?: Address }>): MimirBetaInstruction {
+  return ix(a.programId, [w(a.target), w(a.creator), ...(a.tickerClaimOwner ? [r(a.tickerClaimOwner)] : [])], Uint8Array.of(MIMIR_V1_TAG.RECLAIM_EXCESS_RENT));
 }
 
 // ---- tag89 / tag87 refresh metas on the V1 accounts (SPEC §4.4; data as 9bea223) ----
