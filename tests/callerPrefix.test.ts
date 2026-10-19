@@ -141,7 +141,12 @@ const unchanged = (rows: readonly TokenRow[]) => rows.map((row) => ({ ...row, po
 const failures: string[] = [];
 const section = async (name: string, run: () => Promise<void>) => {
   try { await run(); console.log(`ok ${name}`); }
-  catch (error) { failures.push(name); console.log(`FAIL ${name}: ${String((error as Error)?.message ?? error).split("\n")[0]}`); }
+  catch (error) {
+    failures.push(name);
+    const detail = error instanceof assert.AssertionError && typeof error.actual === "string" ? `${error.actual} (expected ${String(error.expected)})`
+      : String((error as Error)?.message ?? error).split("\n")[0];
+    console.log(`FAIL ${name}: ${detail}`);
+  }
 };
 
 // Legacy: no caller prefix, every review hash, compiled byte and reconciliation verdict equals the 0.4.0-onetx.102 capture.
@@ -274,10 +279,13 @@ await section("refuse landed funding credit below the declared minimum (reconcil
 });
 
 // Typed refusals: each returns `REFUSE <reason>` (MimirBetaCallerPrefixError) or the packet code, so a caller falls back to two transactions.
+// The burn source already holds the burn here, so without caller-prefix support the core alone would be prepared and the prefix dropped.
 const verdict = (run: () => Promise<unknown>) => run().then(() => "ACCEPT", (error: errors.MimirBetaError & { reason?: string }) =>
   error?.code === "CALLER_PREFIX_REFUSED" && errors.MimirBetaCallerPrefixError && error instanceof errors.MimirBetaCallerPrefixError
     ? `REFUSE ${error.reason}` : String(error?.code ?? error));
-const refused = (name: string, expected: string, prefix: Record<string, unknown>, before = prefixBefore(), after = prefixAfter(), stepId?: string) =>
+const held = (amount: bigint): [Address, State] => [funding, token(tokenAccount(mint, payer, amount))];
+const refused = (name: string, expected: string, prefix: Record<string, unknown>, before = prefixBefore([held(7n)]), after = prefixAfter([held(7n)]),
+  stepId?: string) =>
   section(`refuse ${name}`, async () => assert.equal(await verdict(() => reviewWith(before, after, { callerPrefix: { ...purchase, ...prefix } }, stepId)), expected));
 const computeUnitLimit = Uint8Array.of(2, 0x40, 0x42, 0x0f, 0);
 await refused("foreign signer in the prefix", "REFUSE foreign-signer", { instructions: [transferIx(poolFee, 5_000n), swapIx([], true)] });
@@ -295,17 +303,17 @@ await refused("funding declared on a token account the core does not burn", "REF
   { instructions: [{ ...swapIx(), accounts: swapIx().accounts.filter(({ address }) => address !== funding) }], funding: { tokenAccount: userInput, minimumCreditRaw: BURN } });
 await refused("funding redirected while the prefix writes the burn source", "REFUSE core-account-overlap", { funding: { tokenAccount: userInput, minimumCreditRaw: BURN } });
 await refused("funding account absent before the transaction", "REFUSE funding-account", {}, prefixBefore([[funding, null]]));
-await refused("simulated funding credit below the declared minimum", "REFUSE funding-shortfall", {}, prefixBefore(),
-  prefixAfter([[poolOut, token(tokenAccount(mint, poolAuthority, 96n))], [funding, token(tokenAccount(mint, payer, 1n))]]));
+await refused("simulated funding credit below the declared minimum", "REFUSE funding-shortfall", {}, undefined,
+  prefixAfter([[poolOut, token(tokenAccount(mint, poolAuthority, 96n))], held(6n)]));
 await refused("simulated authority debit above the bound", "REFUSE authority-debit-above-bound", { maxAuthorityDebitLamports: 4_999n });
 await refused("guard declared on a non-authority-owned token account", "REFUSE foreign-token-account", { guardTokenAccounts: [poolIn] });
-await refused("prefix moving an authority token account to another owner", "REFUSE foreign-token-account", {}, prefixBefore(),
-  prefixAfter([[userInput, token(tokenAccount(inputMint, poolAuthority, 0n))]]));
-await refused("prefix leaving a delegate on the burn source", "REFUSE foreign-token-account", {}, prefixBefore(), prefixAfter([[funding,
-  token((() => { const data = tokenAccount(mint, payer, 2n); data[72] = 1; data.set(addressBytes(poolAuthority), 76); return data; })())]]));
+await refused("prefix moving an authority token account to another owner", "REFUSE foreign-token-account", {}, undefined,
+  prefixAfter([held(7n), [userInput, token(tokenAccount(inputMint, poolAuthority, 0n))]]));
+await refused("prefix leaving a delegate on the burn source", "REFUSE foreign-token-account", {}, undefined, prefixAfter([[funding,
+  token((() => { const data = tokenAccount(mint, payer, 7n); data[72] = 1; data.set(addressBytes(poolAuthority), 76); return data; })())]]));
 await refused("oversize transaction", "TRANSACTION_TOO_LARGE", { instructions: [transferIx(poolFee, 5_000n),
   swapIx(Array.from({ length: 50 }, (_, index) => meta(fixed(100 + index))))] });
-await refused("prefix on a step other than the Classic activation", "REFUSE step", {}, prefixBefore(), prefixAfter(), "classic:ready");
+await refused("prefix on a step other than the Classic activation", "REFUSE step", {}, undefined, undefined, "classic:ready");
 
 const classicPolicy = { profile: 0, riskTier: 1, priceExponent: -8, maxDispersionBps: 100, maxSourceActivityAgeSlots: 10, minCoverageRatioBps: 10_000,
   maxConfidenceBps: 500, maxSnapshotAgeSlots: 20, anchorPolicyHash: new Uint8Array(32).fill(1), nativeExceptionHash: new Uint8Array(32).fill(2) };
