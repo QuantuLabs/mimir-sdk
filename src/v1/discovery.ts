@@ -2,7 +2,7 @@ import type { Address } from "@solana/kit";
 import * as C from "./layout/common.js";
 import * as K from "./layout/classic.js";
 import * as X from "./layout/composite.js";
-import { decodeV1OwnerRecord, v1CompositePrefixLen, v1Error, V1_CLASSIC_MAGIC, V1_COMPOSITE_MAGIC, type V1OwnerRecord } from "./decoders.js";
+import { decodeV1OwnerRecord, v1CompositePrefixLen, v1Error, V1_CLASSIC_MAGIC, V1_COMPOSITE_MAGIC, V1_SNAPSHOT_MAGIC, type V1OwnerRecord } from "./decoders.js";
 import { base64, fromBase64 } from "../beta/bytes.js";
 import type { MimirBetaProgramAccountsRpc } from "../beta/pairFeeds.js";
 
@@ -27,9 +27,9 @@ async function programAccounts(rpc: MimirBetaProgramAccountsRpc, programId: Addr
   });
 }
 
-/** Every V1 Classic feed: one gPA filtered on the `MIMIRCLX` header magic, sliced to the 81-B owner record. */
+/** Every V1 Classic feed: one gPA filtered on the `MIMIRSNP` and `MIMIRCLX` magics, sliced to the 81-B owner record. */
 export async function listV1ClassicFeeds(rpc: MimirBetaProgramAccountsRpc, programId: Address): Promise<V1FeedListing[]> {
-  const rows = await programAccounts(rpc, programId, [memcmp(K.CLASSIC_HEADER + K.H_MAGIC, V1_CLASSIC_MAGIC)],
+  const rows = await programAccounts(rpc, programId, [memcmp(K.OFFSET_MAGIC, V1_SNAPSHOT_MAGIC), memcmp(K.CLASSIC_HEADER + K.H_MAGIC, V1_CLASSIC_MAGIC)],
     { offset: K.CLASSIC_OWNER, length: C.OWNER_CLASSIC_LEN });
   return rows.map(({ address, data }) => ({ kind: "classic" as const, address, owner: decodeV1OwnerRecord(data, "classic") }));
 }
