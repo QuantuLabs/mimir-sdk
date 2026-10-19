@@ -7,7 +7,8 @@ import { sha256 as sha256Sync } from "@noble/hashes/sha2.js";
 import { getPublicKeyFromAddress } from "@solana/addresses";
 import { signatureBytes, verifySignature } from "@solana/keys";
 import bs58 from "bs58";
-import { assertMimirBetaReviewedMessageV1, isMimirBetaWalletRewriteV1, mimirBetaReviewCollateralTokenAccountV1, validMimirBetaTransactionV1Limits, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, mimirBetaReviewedMessageOfWalletV1 } from "./transactionV1.js";
+import { assertMimirBetaReviewedMessageV1, isMimirBetaWalletRewriteV1, mimirBetaCallerPrefixViolationV1, mimirBetaReviewCollateralTokenAccountV1,
+  mimirBetaReviewWalletGuardAccountsV1, validMimirBetaTransactionV1Limits, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, mimirBetaReviewedMessageOfWalletV1 } from "./transactionV1.js";
 import type { MimirBetaCluster } from "./deployment.js";
 import type { MimirBetaEligiblePool } from "./discovery.js";
 import { betaError } from "./errors.js";
@@ -39,7 +40,7 @@ export type MimirBetaStepId =
 
 export interface MimirBetaExpectedWrite {
   readonly address: Address;
-  readonly effect: "create" | "write" | "close" | "lamports" | "token-burn";
+  readonly effect: "create" | "write" | "close" | "lamports" | "token-burn" | "caller-prefix";
   readonly ownerAfter: Address | null;
   readonly dataLengthAfter: number | null;
   readonly discriminatorHex: string | null;
@@ -105,7 +106,9 @@ export type MimirBetaExpectedWriteProof =
       readonly amountRaw: bigint;
       readonly decimals: number;
       readonly outerInstructionIndex: number;
-    };
+    }
+  /** Writable only in the caller prefix: reviewed baseline and simulated lamport delta, no exact postcondition. */
+  | { readonly kind: "caller-prefix"; readonly before: MimirBetaAccountFingerprint; readonly simulatedLamportDelta: bigint };
 
 export interface MimirBetaPlanStep {
   readonly stepId: MimirBetaStepId;
@@ -205,6 +208,18 @@ export interface MimirBetaCreationReviewV1 {
   readonly packet: MimirBetaPacketProfile;
   readonly simulation: MimirBetaSimulationFacts;
   readonly warnings: readonly string[];
+  /** Present only when caller-owned instructions lead the reviewed core in the same transaction. */
+  readonly callerPrefix?: MimirBetaCallerPrefixReview;
+}
+
+/** The reviewed caller prefix: its leading instruction count and declared terms, plus the simulated authority token balances it writes. */
+export interface MimirBetaCallerPrefixReview {
+  readonly instructionCount: number;
+  readonly funding: Readonly<{ tokenAccount: Address; minimumCreditRaw: bigint; coversBurn: boolean }> | null;
+  readonly guardTokenAccounts: readonly Address[];
+  readonly maxAuthorityDebitLamports: bigint;
+  /** Display only: simulated pre/post amounts of authority-owned token accounts the prefix writes (0 when absent). */
+  readonly tokenDeltas: readonly Readonly<{ address: Address; mint: Address; preAmountRaw: bigint; postAmountRaw: bigint }>[];
 }
 
 export interface MimirBetaPreparedStep {
@@ -284,6 +299,26 @@ function isClassicActivationStep(stepId: MimirBetaStepId): boolean {
   return stepId === "classic:activate";
 }
 
+/** Reviewed instructions after the caller prefix: the core every terminal count describes. */
+function coreInstructionCount(review: MimirBetaCreationReviewV1): number {
+  return review.instructions.length - (review.callerPrefix?.instructionCount ?? 0);
+}
+
+/** A caller prefix leads only the Classic activation, funds only its burn source (covering every burn when declared so) and stays isolated from the core. */
+function validCallerPrefix(stepId: MimirBetaStepId, review: MimirBetaCreationReviewV1): boolean {
+  const prefix = review.callerPrefix;
+  if (prefix === undefined) return true;
+  const count = prefix.instructionCount;
+  const funding = prefix.funding;
+  const burned = review.expectedWrites.reduce((sum, write) => write.proof.kind === "spl-token-burn-checked" &&
+    write.proof.sourceTokenAccount === funding?.tokenAccount ? sum + write.proof.amountRaw : sum, 0n);
+  return isClassicActivationStep(stepId) && Number.isSafeInteger(count) && count >= 1 && count < review.instructions.length &&
+    (funding === null || funding.tokenAccount === mimirBetaReviewCollateralTokenAccountV1(review) && typeof funding.coversBurn === "boolean" &&
+      (!funding.coversBurn || funding.minimumCreditRaw >= burned)) &&
+    mimirBetaCallerPrefixViolationV1({ authority: review.authority, programId: review.programId, fundingTokenAccount: funding?.tokenAccount ?? null,
+      prefix: review.instructions.slice(0, count), core: review.instructions.slice(count) }) === null;
+}
+
 /**
  * Tag 81 is followed by the contiguous complete tag-88 closure and, when the CSP is created, the first tag 87, ending the transaction.
  * Without a CSP creation the only admitted tail tag 87 is the post-Seal `0/0` fee-zero sample-only call (A1 §5).
@@ -296,7 +331,8 @@ function validFusedCompositeTail(step: MimirBetaPlanStep, review: MimirBetaCreat
     // Staged ABI-1 launch, tx 1: identity + tag 81 only; the tag-88 closure and first tag 87 are `composite:execution`.
     try {
       const data = review.instructions.map((instruction) => fromBase64(instruction.dataBase64));
-      return data.at(-1)?.[0] === 81 && review.instructions.at(-1)!.programAddress === review.programId && !data.some((d) => d[0] === 87 || d[0] === 88);
+      return data.at(-1)?.[0] === 81 && review.instructions.at(-1)!.programAddress === review.programId &&
+        !data.some((d, i) => review.instructions[i]!.programAddress === review.programId && (d[0] === 87 || d[0] === 88));
     } catch { return false; }
   }
   const length = execution.length === 1 ? step.expectedWrites.find(({ address }) => address === execution[0]!.address)?.dataLengthAfter ?? 0 : 0;
@@ -311,7 +347,7 @@ function validFusedCompositeTail(step: MimirBetaPlanStep, review: MimirBetaCreat
     if ((standalone ? begin !== 0 : begin < 1 || data[begin - 1]![0] !== 81) || tail.length !== expected.length ||
         tail.some((d, i) => d[0] !== expected[i]![0] || (expected[i]![1] !== undefined && d[1] !== expected[i]![1])) ||
         review.instructions.slice(begin).some((instruction) => instruction.programAddress !== review.programId) ||
-        data.slice(0, begin).some((d) => d[0] === 87 || d[0] === 88)) return false;
+        data.slice(0, begin).some((d, i) => review.instructions[i]!.programAddress === review.programId && (d[0] === 87 || d[0] === 88))) return false;
     const beginIx = review.instructions[begin]!;
     if (beginIx.accounts[1]?.address !== execution[0]!.address || !beginIx.accounts[1].isWritable ||
         new DataView(tail[0]!.buffer, tail[0]!.byteOffset).getUint32(36, true) !== length) return false;
@@ -366,7 +402,7 @@ function validCompositeActivationEnvelope(step: MimirBetaPlanStep, review: Mimir
     burn.tokenProgram === first!.tokenProgram && burn.sourceTokenAccount === first!.sourceTokenAccount && burn.mint === first!.mint &&
     burn.authority === first!.authority && burn.decimals === first!.decimals) ||
     (first && first.authority !== review.authority) ||
-    review.instructions.length !== terminalInstructionCount(step, 0, fromBase64(review.instructions.at(-1)?.dataBase64 ?? ""))) return false;
+    coreInstructionCount(review) !== terminalInstructionCount(step, 0, fromBase64(review.instructions.at(-1)?.dataBase64 ?? ""))) return false;
   try {
     if (burnIndexes.some((outerIndex, index) => {
       const instruction = review.instructions[outerIndex];
@@ -408,7 +444,8 @@ export async function assertMimirBetaFusedSignedTransaction(args: {
     preparedStep.transaction.instructions.at(-1)?.data);
   const expectedSignerCount = preparedStep.step.stepId === "composite:activate" ? compositeActivationCount(preparedStep.step) + 1 : 2;
   if ((!isClassicActivationStep(preparedStep.step.stepId) && preparedStep.step.stepId !== "composite:activate") ||
-    preparedStep.transaction.instructions.length !== expectedInstructionCount ||
+    preparedStep.transaction.instructions.length - (preparedStep.review.callerPrefix?.instructionCount ?? 0) !== expectedInstructionCount ||
+    !validCallerPrefix(preparedStep.step.stepId, preparedStep.review) ||
     !sameStringVector(expectedSigners, preparedStep.step.requiredSigners) ||
     !sameStringVector(expectedSigners, preparedStep.review.requiredSigners) ||
     expectedSigners.length !== expectedSignerCount || expectedSigners[0] !== preparedStep.review.authority ||
@@ -427,7 +464,7 @@ export async function assertMimirBetaFusedSignedTransaction(args: {
   catch { return betaError("RECEIPT_MISMATCH", "signed transaction message differs from reviewed bytes"); }
   if (!bytesEqual(reviewedBytes, preparedStep.transaction.serializedMessage) ||
     !bytesEqual(preparedStep.transaction.serializedTransaction.subarray(0, reviewedBytes.length), reviewedBytes) ||
-    !isMimirBetaWalletRewriteV1(reviewedBytes, walletMessage, mimirBetaReviewCollateralTokenAccountV1(preparedStep.review))) {
+    !isMimirBetaWalletRewriteV1(reviewedBytes, walletMessage, mimirBetaReviewWalletGuardAccountsV1(preparedStep.review))) {
     betaError("RECEIPT_MISMATCH", "signed transaction message differs from reviewed bytes");
   }
   assertMimirBetaReviewedMessageV1(walletMessage, preparedStep, "RECEIPT_MISMATCH");
@@ -658,7 +695,20 @@ function reviveExpectedWrite(write: MimirBetaExpectedWrite): MimirBetaExpectedWr
   } };
   if (proof.kind === "lamports") return { ...write, proof: { ...proof,
     programDeltaLamports: receiptSignedBigint(proof.programDeltaLamports, "program lamport delta") } };
+  if (proof.kind === "caller-prefix") return { ...write, proof: { ...proof,
+    before: { ...proof.before, lamports: receiptBigint(proof.before.lamports, "caller-prefix baseline lamports") },
+    simulatedLamportDelta: receiptSignedBigint(proof.simulatedLamportDelta, "caller-prefix lamport delta") } };
   return { ...write, proof: { ...proof, amountRaw: receiptBigint(proof.amountRaw, "burn amount") } };
+}
+
+function reviveCallerPrefix(prefix: MimirBetaCallerPrefixReview): MimirBetaCallerPrefixReview {
+  if (!prefix || typeof prefix !== "object" || !Array.isArray(prefix.guardTokenAccounts) || !Array.isArray(prefix.tokenDeltas) ||
+    prefix.funding !== null && (!prefix.funding || typeof prefix.funding !== "object")) betaError("RECEIPT_MISMATCH", "reviewed caller prefix is malformed");
+  return { ...prefix,
+    funding: prefix.funding && { ...prefix.funding, minimumCreditRaw: receiptBigint(prefix.funding.minimumCreditRaw, "caller-prefix minimum credit") },
+    maxAuthorityDebitLamports: receiptBigint(prefix.maxAuthorityDebitLamports, "caller-prefix debit bound"),
+    tokenDeltas: prefix.tokenDeltas.map((delta) => ({ ...delta, preAmountRaw: receiptBigint(delta.preAmountRaw, "caller-prefix token balance"),
+      postAmountRaw: receiptBigint(delta.postAmountRaw, "caller-prefix token balance") })) };
 }
 
 function reviveReviewedStep(lineage: MimirBetaReviewedStepLineage): MimirBetaReviewedStepLineage {
@@ -669,6 +719,7 @@ function reviveReviewedStep(lineage: MimirBetaReviewedStepLineage): MimirBetaRev
       contextSlot: receiptBigint(lineage.review.simulation.contextSlot, "simulation slot"),
       unitsConsumed: lineage.review.simulation.unitsConsumed === null ? null : receiptBigint(lineage.review.simulation.unitsConsumed, "simulation units"),
     },
+    ...(lineage.review.callerPrefix === undefined ? {} : { callerPrefix: reviveCallerPrefix(lineage.review.callerPrefix) }),
   };
   return { ...lineage, step, review };
 }
@@ -710,12 +761,17 @@ export async function createExpectedWritesHash(writes: readonly MimirBetaExpecte
   return domainHash("MIMIR_BETA_EXPECTED_WRITES_V1\0", canonicalJson(writes as never));
 }
 
+/** A reviewed caller prefix binds its count and declared terms into the intent; its simulated token display stays review-only. */
 export async function createStepIntentHash(args: {
   readonly draftHash: string;
   readonly step: MimirBetaPlanStep;
   readonly expectedWritesHash: string;
+  readonly callerPrefix?: MimirBetaCallerPrefixReview;
 }): Promise<string> {
-  return domainHash("MIMIR_BETA_STEP_INTENT_V1\0", canonicalJson(args as never));
+  const { callerPrefix, ...intent } = args;
+  if (!callerPrefix) return domainHash("MIMIR_BETA_STEP_INTENT_V1\0", canonicalJson(intent as never));
+  const { tokenDeltas: _display, ...terms } = callerPrefix;
+  return domainHash("MIMIR_BETA_STEP_INTENT_V1\0", canonicalJson({ ...intent, callerPrefix: terms } as never));
 }
 
 /**
@@ -732,7 +788,7 @@ export function createMimirBetaStageReceipt(args: {
 }): MimirBetaStageReceipt {
   const signedMessage = args.signedMessage ?? args.preparedStep.transaction.serializedMessage;
   if (!isMimirBetaWalletRewriteV1(args.preparedStep.transaction.serializedMessage, signedMessage,
-    mimirBetaReviewCollateralTokenAccountV1(args.preparedStep.review))) {
+    mimirBetaReviewWalletGuardAccountsV1(args.preparedStep.review))) {
     betaError("RECEIPT_MISMATCH", "wallet changed the reviewed Transaction v1 message");
   }
   if (args.preparedStep.step.stepId !== args.preparedStep.review.stepId ||
@@ -798,7 +854,7 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
   const revived = reviveReviewedStep(receipt.reviewedStep);
   const { step, review, canonicalReviewJson, reviewHash } = revived;
   const expectedWritesHash = await createExpectedWritesHash(step.expectedWrites);
-  const stepIntentHash = await createStepIntentHash({ draftHash: receipt.draftHash, step, expectedWritesHash });
+  const stepIntentHash = await createStepIntentHash({ draftHash: receipt.draftHash, step, expectedWritesHash, callerPrefix: review.callerPrefix });
   const recomputedReview = await createReviewHash(review);
   const instructionsValid = review.instructions.every((instruction) => {
     if (!instruction || typeof instruction !== "object" || typeof instruction.programAddress !== "string" ||
@@ -835,7 +891,8 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
     !/^[A-Z0-9]{1,12}$/.test(review.ticker) ||
     (terminal && (review.requiredSigners.length !== expectedSignerCount ||
       isClassicActivationStep(step.stepId) && review.requiredSigners.at(-1) !== review.identityAsset ||
-      review.instructions.length !== expectedInstructionCount || review.packet.signatureCount !== expectedSignerCount)) ||
+      coreInstructionCount(review) !== expectedInstructionCount || review.packet.signatureCount !== expectedSignerCount)) ||
+    !validCallerPrefix(step.stepId, review) ||
     (step.stepId === "composite:activate" && !validCompositeActivationEnvelope(step, review)) ||
     ((step.stepId === "composite:execution" || step.stepId === "composite:init") && !validFusedCompositeTail(step, review, true)) ||
     (step.stepId === "composite:publish" && !validCompositeFirstPublication(step, review)) ||
@@ -867,7 +924,7 @@ function reviewedMessageHashOf(receipt: MimirBetaStageReceipt): string | null {
   try {
     const walletMessage = fromBase64(receipt.messageBase64);
     const reviewed = mimirBetaReviewedMessageOfWalletV1(walletMessage, receipt.reviewedStep.review);
-    return isMimirBetaWalletRewriteV1(reviewed, walletMessage, mimirBetaReviewCollateralTokenAccountV1(receipt.reviewedStep.review)) ? hex(sha256Sync(reviewed)) : null;
+    return isMimirBetaWalletRewriteV1(reviewed, walletMessage, mimirBetaReviewWalletGuardAccountsV1(receipt.reviewedStep.review)) ? hex(sha256Sync(reviewed)) : null;
   } catch { return null; }
 }
 

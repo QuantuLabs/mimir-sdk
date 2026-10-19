@@ -118,6 +118,6 @@ export interface MimirBetaFinalizedTransactionEvidence {
 export interface MimirBetaWriteEvidence {
   readonly index: number;
   readonly address: Address;
-  readonly kind: "account" | "lamports" | "spl-token-burn-checked";
+  readonly kind: "account" | "lamports" | "spl-token-burn-checked" | "caller-prefix";
   readonly evidenceHash: string;
 }

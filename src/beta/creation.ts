@@ -60,7 +60,7 @@ import { classifyToken2022Mint, classifyToken2022PumpSwapMetadataMint, isToken20
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID, type MimirBetaDeployment } from "./deployment.js";
 import { decodeMimirOneCharAllowance, deriveMimirOneCharAllowancePda, MIMIR_ONE_CHAR_ALLOWANCE_LEN, resolveMimirOneCharAllowance, type MimirOneCharAllowance } from "./oneChar.js";
-import { betaError, MimirBetaCollateralRequiredError, MimirBetaCompositeQualityError, MimirBetaConverterIneligibleError, MimirBetaError, MimirBetaIdentityAssetMissingError, MimirBetaPacketRefusalError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaCompositeQualityViolation, type MimirBetaFundingCosts } from "./errors.js";
+import { betaError, MimirBetaCallerPrefixError, MimirBetaCollateralRequiredError, MimirBetaCompositeQualityError, MimirBetaConverterIneligibleError, MimirBetaError, MimirBetaIdentityAssetMissingError, MimirBetaPacketRefusalError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaCompositeQualityViolation, type MimirBetaFundingCosts } from "./errors.js";
 import {
   validateMimirBetaDisplayName,
   type Mimir8004IdentityAdapter,
@@ -68,7 +68,7 @@ import {
 import { decodeMimirClassicConfig, decodeMimirCompositeConfig, decodeMimirTickerClaim } from "./codecs.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { MIMIR_NATIVE_CLOCK_ADDRESS, mimirExecutableGenerationPins } from "../internal/nativeMonoRefreshCore.js";
-import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
+import { compileMimirBetaTransactionV1, mimirBetaCallerPrefixViolationV1 } from "./transactionV1.js";
 import { conservativeMintOracleSourceConfigFloor } from "../math.js";
 import {
   authenticateMimirBetaReviewedStep,
@@ -78,6 +78,7 @@ import {
   createStepIntentHash,
   reconcileStepReceipts,
   reconcileMimirBetaConfirmedPreparationReceipts,
+  type MimirBetaCallerPrefixReview,
   type MimirBetaConfirmedObservation,
   type MimirBetaCreationReviewV1,
   type MimirBetaExpectedWrite,
@@ -157,6 +158,22 @@ export interface MimirBetaResumeInput {
   readonly allowCollateralFunding?: boolean;
   readonly estimateFundingCosts?: boolean;
   readonly fullCollateralPurchase?: boolean;
+  /** Classic only: caller-owned instructions compiled ahead of the activation in the same atomic transaction. */
+  readonly callerPrefix?: MimirBetaCallerPrefix;
+}
+
+/**
+ * Caller-owned instructions (for example a purchase that funds the burn) leading one Classic activation in a single transaction. Signed by the
+ * authority alone, isolated from the core, and refused with `MimirBetaCallerPrefixError` (or `TRANSACTION_TOO_LARGE`) whenever it cannot lead it.
+ */
+export interface MimirBetaCallerPrefix {
+  readonly instructions: readonly MimirBetaInstruction[];
+  /** The prefix credits at least `minimumCreditRaw` to the burn source `tokenAccount`; `coversBurn` asserts that credit alone pays the burn. */
+  readonly funding?: Readonly<{ tokenAccount: Address; minimumCreditRaw: bigint; coversBurn?: boolean }>;
+  /** Authority-owned token accounts the prefix writes that a wallet token-account guard may target, beside the burn source. */
+  readonly guardTokenAccounts?: readonly Address[];
+  /** Most lamports the prefix may take from the authority beyond the reviewed core debit and the network fee. */
+  readonly maxAuthorityDebitLamports: bigint;
 }
 
 export interface MimirBetaClassicPolicy {
@@ -333,7 +350,9 @@ function requiredObject(value: unknown, label: string): asserts value is Record<
 }
 
 function validateCommonInput(args: PrepareSimpleFeedArgs | PrepareCompositeFeedArgs): void {
-  requiredObject(args, "creation arguments"); requiredObject(args.identity, "identity");
+  requiredObject(args, "creation arguments");
+  if (args.callerPrefix !== undefined && "components" in args) betaError("INVALID_ARGUMENT", "callerPrefix leads only a Classic activation");
+  requiredObject(args.identity, "identity");
   requiredObject(args.policy, "policy");
   if (args.preserveDraftPoolEvidence !== undefined && typeof args.preserveDraftPoolEvidence !== "boolean") {
     betaError("INVALID_ARGUMENT", "preserveDraftPoolEvidence must be boolean");
@@ -363,6 +382,21 @@ function validateCommonInput(args: PrepareSimpleFeedArgs | PrepareCompositeFeedA
       `agent URI must be canonical and at most ${MIMIR_BETA_AGENT_URI_MAX_UTF8_BYTES} UTF-8 bytes`);
   }
   encodeMimirBetaTicker(args.ticker);
+}
+
+function validateCallerPrefix(prefix: MimirBetaCallerPrefix | undefined): void {
+  if (prefix === undefined) return;
+  const u64 = (value: unknown) => typeof value === "bigint" && value >= 0n && value <= U64_MAX;
+  const guards = prefix?.guardTokenAccounts;
+  if (!prefix || typeof prefix !== "object" || !Array.isArray(prefix.instructions) || prefix.instructions.length === 0 ||
+    prefix.instructions.some((instruction) => !instruction || typeof instruction.programAddress !== "string" || !(instruction.data instanceof Uint8Array) ||
+      !Array.isArray(instruction.accounts) || instruction.accounts.some((account: MimirBetaInstruction["accounts"][number]) => !account || typeof account.address !== "string" ||
+        typeof account.isSigner !== "boolean" || typeof account.isWritable !== "boolean")) ||
+    !u64(prefix.maxAuthorityDebitLamports) || prefix.funding !== undefined && (!prefix.funding || typeof prefix.funding.tokenAccount !== "string" ||
+      !u64(prefix.funding.minimumCreditRaw) || prefix.funding.coversBurn !== undefined && typeof prefix.funding.coversBurn !== "boolean") ||
+    guards !== undefined && (!Array.isArray(guards) || guards.some((guard) => typeof guard !== "string") || new Set(guards).size !== guards.length)) {
+    betaError("INVALID_ARGUMENT", "callerPrefix is malformed");
+  }
 }
 
 function requireInteger(value: number, minimum: number, maximum: number, label: string): void {
@@ -798,6 +832,8 @@ async function buildExpectedWrites(args: {
   readonly compositeFee?: Readonly<{ feeVault: Address; collateralLock: Address; treasury: Address; total: bigint; ownerShareBps: number }>;
   readonly compositeActivationFee?: Readonly<{ treasury: Address; owners: readonly Address[];
     assets: readonly Readonly<{ address: Address; owner: Address }>[] }>;
+  /** Writable only in a caller prefix: a `caller-prefix` proof instead of an exact transition. */
+  readonly callerPrefixAccounts?: ReadonlySet<Address>;
 }): Promise<readonly MimirBetaExpectedWrite[]> {
   const before = new Map(args.addresses.map((address, index) => [address, args.before[index] ?? null]));
   const after = new Map(args.addresses.map((address, index) => [address, args.after[index] ?? null]));
@@ -976,10 +1012,17 @@ async function buildExpectedWrites(args: {
     emptySystemAccount(left) && emptySystemAccount(right) || left !== null && right !== null &&
       left.owner === right.owner && left.executable === right.executable && bytesEqual(left.data, right.data);
   const lamportWrites: MimirBetaExpectedWrite[] = [];
+  const prefixWrites: Promise<MimirBetaExpectedWrite>[] = [];
   for (const address of args.writableAddresses) {
     if (accountAddresses.has(address)) continue;
     const pre = before.get(address) ?? null;
     const post = after.get(address) ?? null;
+    if (args.callerPrefixAccounts?.has(address)) {
+      prefixWrites.push(fingerprintMimirBetaAccount(pre).then((baseline): MimirBetaExpectedWrite => ({ address, effect: "caller-prefix", ownerAfter: null,
+        dataLengthAfter: null, discriminatorHex: null, description: "caller-prefix write: reviewed baseline and simulated lamport delta, no exact postcondition",
+        proof: { kind: "caller-prefix", before: baseline, simulatedLamportDelta: (post?.lamports ?? 0n) - (pre?.lamports ?? 0n) } })));
+      continue;
+    }
     if (!sameAccountState(pre, post)) {
       betaError("PROGRAM_ABI_MISMATCH", "writable account has an unmodelled non-lamport transition", address);
     }
@@ -1069,7 +1112,7 @@ async function buildExpectedWrites(args: {
       betaError("SIMULATION_FAILED", "composite refresh fee split differs from configured owner/treasury policy");
     }
   }
-  return [...writes, ...lamportWrites];
+  return [...writes, ...lamportWrites, ...await Promise.all(prefixWrites)];
 }
 
 function isAbsentPostAccount(account: MimirBetaAccount | null): boolean {
@@ -1077,6 +1120,44 @@ function isAbsentPostAccount(account: MimirBetaAccount | null): boolean {
     account.data.length === 0 && !account.executable;
 }
 
+/** Review-time caller-prefix terms from the exact simulation: debit bound, funding credit and authority token accounts. */
+function reviewCallerPrefix(args: Readonly<{ prefix: MimirBetaCallerPrefix; authority: Address; tokenProgramId: Address; burned: bigint;
+  writes: readonly MimirBetaExpectedWrite[]; prefixOnly: ReadonlySet<Address>;
+  state: (address: Address, side: "before" | "after") => MimirBetaAccount | null }>): MimirBetaCallerPrefixReview {
+  const { prefix, authority } = args; const funding = prefix.funding;
+  const debit = args.writes.reduce((sum, write) => write.proof.kind === "caller-prefix" ? sum + write.proof.simulatedLamportDelta : sum, 0n);
+  if (debit > prefix.maxAuthorityDebitLamports) {
+    throw new MimirBetaCallerPrefixError("authority-debit-above-bound", `simulated caller-prefix authority debit ${debit} exceeds ${prefix.maxAuthorityDebitLamports} lamports`, authority);
+  }
+  const tokenOf = (account: MimirBetaAccount | null) => account && !account.executable &&
+    (account.owner === args.tokenProgramId || account.owner === MIMIR_BETA_TOKEN_2022_PROGRAM_ID) &&
+    (account.data.length === 165 || account.data.length > 165 && account.data[165] === 2) && (account.data[108] === 1 || account.data[108] === 2)
+    ? { mint: bytesAddress(account.data.subarray(0, 32)), owner: bytesAddress(account.data.subarray(32, 64)),
+      amount: new DataView(account.data.buffer, account.data.byteOffset, account.data.byteLength).getBigUint64(64, true),
+      // owner, delegate and close-authority fields
+      control: hex(Uint8Array.from([...account.data.subarray(32, 64), ...account.data.subarray(72, 108), ...account.data.subarray(129, 165)])) } : null;
+  const uncontrolled = (owner: Address) => hex(Uint8Array.from([...addressBytes(owner), ...new Uint8Array(72)]));
+  const tokenDeltas: { address: Address; mint: Address; preAmountRaw: bigint; postAmountRaw: bigint }[] = [];
+  for (const address of [...(funding ? [funding.tokenAccount] : []), ...args.prefixOnly]) {
+    const pre = tokenOf(args.state(address, "before")); const post = tokenOf(args.state(address, "after"));
+    if (pre?.owner !== authority && post?.owner !== authority) continue;
+    if (post && post.control !== (pre?.control ?? uncontrolled(authority))) {
+      throw new MimirBetaCallerPrefixError("foreign-token-account", "caller prefix changes the owner, delegate or close authority of an authority token account", address);
+    }
+    tokenDeltas.push({ address, mint: (post ?? pre)!.mint, preAmountRaw: pre?.amount ?? 0n, postAmountRaw: post?.amount ?? 0n });
+  }
+  const foreign = [...(funding ? [funding.tokenAccount] : []), ...(prefix.guardTokenAccounts ?? [])].find((address) =>
+    !tokenDeltas.some((delta) => delta.address === address) || tokenOf(args.state(address, "after"))?.owner !== authority);
+  if (foreign) throw new MimirBetaCallerPrefixError("foreign-token-account", "a declared caller-prefix token account is not an authority token account the prefix writes", foreign);
+  const funded = funding && tokenDeltas.find((delta) => delta.address === funding.tokenAccount)!;
+  if (funding && funded && funded.postAmountRaw - funded.preAmountRaw + args.burned < funding.minimumCreditRaw) {
+    throw new MimirBetaCallerPrefixError("funding-shortfall", `simulated funding credit ${funded.postAmountRaw - funded.preAmountRaw + args.burned} is below the declared ${funding.minimumCreditRaw}`,
+      funding.tokenAccount);
+  }
+  return { instructionCount: prefix.instructions.length,
+    funding: funding ? { tokenAccount: funding.tokenAccount, minimumCreditRaw: funding.minimumCreditRaw, coversBurn: funding.coversBurn === true } : null,
+    guardTokenAccounts: [...(prefix.guardTokenAccounts ?? [])], maxAuthorityDebitLamports: prefix.maxAuthorityDebitLamports, tokenDeltas };
+}
 
 export async function prepareReview(args: {
   readonly dependencies: CreationDependencies;
@@ -1094,31 +1175,52 @@ export async function prepareReview(args: {
   readonly compositeFee?: Readonly<{ feeVault: Address; collateralLock: Address; treasury: Address; total: bigint; ownerShareBps: number }>;
   readonly compositeActivationFee?: Readonly<{ treasury: Address; owners: readonly Address[];
     assets: readonly Readonly<{ address: Address; owner: Address }>[] }>;
+  /** Caller-owned instructions compiled ahead of `instructions`; only the Classic activation step takes one. */
+  readonly callerPrefix?: MimirBetaCallerPrefix;
 }): Promise<MimirBetaPreparedStep> {
+  const prefix = args.callerPrefix; const funding = prefix?.funding; const authority = args.plan.authority;
+  const burned = args.specs.reduce((sum, spec) => spec.kind === "spl-token-burn-checked" && spec.address === funding?.tokenAccount ? sum + spec.amountRaw : sum, 0n);
+  if (prefix) {
+    if (args.step.stepId !== "classic:activate") throw new MimirBetaCallerPrefixError("step", "a caller prefix leads only the Classic activation step");
+    const violation = mimirBetaCallerPrefixViolationV1({ authority, programId: args.dependencies.deployment.mimirProgramId,
+      fundingTokenAccount: funding?.tokenAccount ?? null, prefix: prefix.instructions, core: args.instructions });
+    if (violation) throw new MimirBetaCallerPrefixError(violation.reason, `caller prefix ${violation.reason}`, violation.address);
+    if (funding && burned === 0n) throw new MimirBetaCallerPrefixError("funding-account", "declared funding token account is not this step's burn source", funding.tokenAccount);
+    if (funding?.coversBurn && funding.minimumCreditRaw < burned) {
+      throw new MimirBetaCallerPrefixError("funding-below-burn", "declared funding credit does not cover the burn", funding.tokenAccount);
+    }
+  }
+  const instructions = prefix ? [...prefix.instructions, ...args.instructions] : args.instructions;
+  const specs = prefix ? args.specs.map((spec) => spec.kind === "spl-token-burn-checked"
+    ? { ...spec, outerInstructionIndex: spec.outerInstructionIndex + prefix.instructions.length } : spec) : args.specs;
   const blockhash = parseBlockhash(await args.dependencies.rpc.getLatestBlockhash({ commitment: "confirmed" }).send());
-  const transaction = await compileMimirBetaTransactionV1({ feePayer: args.plan.authority, recentBlockhash: blockhash.blockhash,
-    lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions: args.instructions,
+  const transaction = await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: blockhash.blockhash,
+    lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions,
   });
-  if (args.specs.length === 0) betaError("PROGRAM_ABI_MISMATCH", "reviewable step has no proof-complete transition specs");
-  const writableAddresses = uniqueAddresses([args.plan.authority, ...args.instructions.flatMap((instruction) =>
+  if (specs.length === 0) betaError("PROGRAM_ABI_MISMATCH", "reviewable step has no proof-complete transition specs");
+  const writableAddresses = uniqueAddresses([authority, ...instructions.flatMap((instruction) =>
     instruction.accounts.filter((account) => account.isWritable).map((account) => account.address))]);
-  const addresses = uniqueAddresses([...specAddresses(args.specs), ...(args.transientAddresses ?? []), ...writableAddresses,
+  const addresses = uniqueAddresses([...specAddresses(specs), ...(args.transientAddresses ?? []), ...writableAddresses,
     ...(args.compositeActivationFee?.assets.map(({ address }) => address) ?? [])]);
   const before = await new FinalizedRpcReader(args.dependencies.rpc, "confirmed").accounts(addresses, args.contextSlot);
   const burnTotals = new Map<Address, bigint>();
-  for (const spec of args.specs) {
+  for (const spec of specs) {
     if (spec.kind !== "spl-token-burn-checked") continue;
     const total = (burnTotals.get(spec.address) ?? 0n) + spec.amountRaw;
     const source = before.value[addresses.indexOf(spec.address)];
-    if (!source || total > U64_MAX || decodeMimirBetaSplTokenAccount(source, spec.tokenProgram).amount < total) {
+    if (!source && spec.address === funding?.tokenAccount) {
+      throw new MimirBetaCallerPrefixError("funding-account", "declared funding token account must exist before the transaction", spec.address);
+    }
+    if (!source || total > U64_MAX ||
+      decodeMimirBetaSplTokenAccount(source, spec.tokenProgram).amount + (spec.address === funding?.tokenAccount ? funding.minimumCreditRaw : 0n) < total) {
       betaError("SIMULATION_FAILED", "creator balance cannot cover activation burns", spec.address);
     }
     burnTotals.set(spec.address, total);
   }
   const observed = new Map([...args.observedRows ?? []].flatMap(([key, account]) => account ? [[key, account] as const] : []));
-  const simulated = await simulateExact(args.dependencies.rpc, transaction.serializedTransaction, before.slot, addresses, args.dependencies.deployment.mimirProgramId, args.instructions)
+  const simulated = await simulateExact(args.dependencies.rpc, transaction.serializedTransaction, before.slot, addresses, args.dependencies.deployment.mimirProgramId, instructions)
     .catch((error: unknown) => error instanceof MimirBetaSimulationError && error.customCode === 46 && observed.size
-      ? proveMimirBetaPreparationDrift(args.dependencies.rpc, observed, args.contextSlot, args.dependencies.deployment.mimirProgramId, "confirmed", error, args.instructions)
+      ? proveMimirBetaPreparationDrift(args.dependencies.rpc, observed, args.contextSlot, args.dependencies.deployment.mimirProgramId, "confirmed", error, instructions)
       : Promise.reject(error));
   if (args.dependencies.deployment.cluster === "mainnet-beta" || confirmedPreparation.has(args.dependencies.rpc) || args.strictSimulation === true) assertMimirStrictSimulation(transaction, { err: null, unitsConsumed: simulated.facts.unitsConsumed });
   for (const address of args.transientAddresses ?? []) {
@@ -1129,17 +1231,21 @@ export async function prepareReview(args: {
   }
   const transientAddresses = new Set(args.transientAddresses ?? []);
   const after = simulated.accounts.map((account, index) => transientAddresses.has(addresses[index]!) ? null : account);
-  const moduleSpecs = await sampledModuleSpecs({ specified: specAddresses(args.specs), addresses, writableAddresses, before: before.value, after,
-    payer: args.plan.authority, programId: args.dependencies.deployment.mimirProgramId, rpc: args.dependencies.rpc });
-  const expectedWrites = await buildExpectedWrites({ specs: [...args.specs, ...moduleSpecs], before: before.value, after,
-    addresses, writableAddresses, feePayer: args.plan.authority, simulationSlot: simulated.facts.contextSlot,
+  const moduleSpecs = await sampledModuleSpecs({ specified: specAddresses(specs), addresses, writableAddresses, before: before.value, after,
+    payer: authority, programId: args.dependencies.deployment.mimirProgramId, rpc: args.dependencies.rpc });
+  const prefixOnly = prefix && new Set(prefix.instructions.flatMap((instruction) => instruction.accounts.flatMap((account) =>
+    account.isWritable && account.address !== authority && account.address !== funding?.tokenAccount ? [account.address] : [])));
+  const expectedWrites = await buildExpectedWrites({ specs: [...specs, ...moduleSpecs], before: before.value, after,
+    addresses, writableAddresses, feePayer: authority, simulationSlot: simulated.facts.contextSlot,
     deployment: args.dependencies.deployment, compositeFee: args.compositeFee,
-    compositeActivationFee: args.compositeActivationFee });
+    compositeActivationFee: args.compositeActivationFee, ...(prefixOnly ? { callerPrefixAccounts: prefixOnly } : {}) });
+  const callerPrefix = prefix && reviewCallerPrefix({ prefix, authority, tokenProgramId: args.dependencies.deployment.tokenProgramId, burned,
+    writes: expectedWrites, prefixOnly: prefixOnly!, state: (address, side) => (side === "before" ? before.value : after)[addresses.indexOf(address)] ?? null });
   const step: MimirBetaPlanStep = { ...args.step, expectedWrites };
-  const instructionReviews = await Promise.all(args.instructions.map(async (instruction) => ({ programAddress: instruction.programAddress,
+  const instructionReviews = await Promise.all(instructions.map(async (instruction) => ({ programAddress: instruction.programAddress,
     accounts: instruction.accounts, dataBase64: base64(instruction.data), dataSha256: hex(await sha256(instruction.data)) })));
   const expectedWritesHash = await createExpectedWritesHash(expectedWrites);
-  const stepIntentHash = await createStepIntentHash({ draftHash: args.draftHash, step, expectedWritesHash });
+  const stepIntentHash = await createStepIntentHash({ draftHash: args.draftHash, step, expectedWritesHash, ...(callerPrefix ? { callerPrefix } : {}) });
   const review: MimirBetaCreationReviewV1 = {
     schema: "mimir-beta-creation-review", version: 1, draftHash: args.draftHash, stepId: args.step.stepId,
     kind: args.target.kind, cluster: args.plan.cluster, programId: args.plan.programId, authority: args.plan.authority,
@@ -1148,7 +1254,7 @@ export async function prepareReview(args: {
     requiredSigners: transaction.requiredSigners, instructions: instructionReviews,
     expectedWrites, messageHash: transaction.messageHash,
     stepIntentHash, expectedWritesHash,
-    packet: transaction.packet, simulation: simulated.facts, warnings: [],
+    packet: transaction.packet, simulation: simulated.facts, warnings: [], ...(callerPrefix ? { callerPrefix } : {}),
   };
   const hashes = await createReviewHash(review);
   const renewalWitnesses = await createMimirBetaRenewalWitnesses(expectedWrites,
@@ -1452,7 +1558,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
   assemblyMode: false): Promise<MimirBetaPreparedCreation>;
 async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependencies, args: PrepareSimpleFeedArgs,
   assemblyMode: false | OnePoolClassicAssemblyMode): Promise<MimirBetaPreparedCreation | OnePoolClassicAssembly> {
-  validateCommonInput(args); validateClassicPolicy(args.policy);
+  validateCommonInput(args); validateClassicPolicy(args.policy); validateCallerPrefix(args.callerPrefix);
   if (!Array.isArray(args.pools) || args.pools.length === 0) betaError("NO_ELIGIBLE_POOLS", "simple feed needs an eligible pool");
   if (args.pools.length > 5) betaError("POOL_COUNT_OUT_OF_RANGE", "simple feed pools must total 1..5");
   const minEvidenceSlot = args.pools.reduce((slot, pool) => pool.observedSlot > slot ? pool.observedSlot : slot, 0n);
@@ -1922,7 +2028,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     const requiredAmountRaw = activationRemaining
       ? computeMimirBetaTickerTariff(context.admin.collateralAmountRaw, args.ticker) : 0n;
     const fullPurchase = args.fullCollateralPurchase === true && requiredAmountRaw > 0n;
-    if (fullPurchase || (context.collateralAccount?.amount ?? 0n) < requiredAmountRaw) {
+    const funding = args.callerPrefix?.funding;
+    if (fullPurchase && !funding?.coversBurn || (context.collateralAccount?.amount ?? 0n) + (funding?.minimumCreditRaw ?? 0n) < requiredAmountRaw) {
       const fundingCosts = args.estimateFundingCosts && requiredAmountRaw > 0n
         ? await estimateFundingCosts({ dependencies, authority: args.authority, minContextSlot: context.slot,
           steps: steps.slice(step.ordinal).map(selectClassicStep),
@@ -1935,7 +2042,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     }
   }
   const next = await prepareReview({ dependencies, contextSlot: context.slot, strictSimulation: pointMode, draftHash: draft.draftHash, plan, step, instructions, specs,
-    transientAddresses, target, observedRows: context.captureAccounts });
+    transientAddresses, target, observedRows: context.captureAccounts, ...(args.callerPrefix ? { callerPrefix: args.callerPrefix } : {}) });
   assertRetryReviewBinding({ action: reconciliation.action, receipts: args.receipts ?? [], next });
   const reviewedPlan = { ...plan, steps: plan.steps.map((candidate) => candidate.stepId === next.step.stepId ? next.step : candidate) };
   return { ...preparedBase({ draft, selectedPools: draftPools, plan: reviewedPlan, reconciliation, next }), ...warming, ...classicAdmission, resolvedVariant: variant, feedId,

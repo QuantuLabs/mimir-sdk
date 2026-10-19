@@ -614,6 +614,7 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
     allowCollateralFunding?: boolean;
     estimateFundingCosts?: boolean;
     fullCollateralPurchase?: boolean;
+    callerPrefix?: import("../src/beta/creation.js").MimirBetaCallerPrefix;
     abi1Capability?: import("../src/beta/abi1Release.js").MimirAbi1Capability;
     collateralAccountMissing?: boolean;
     collateralAccountAddress?: Address;
@@ -1360,7 +1361,8 @@ async function creationFixture(threshold: 1 | 2, signers: readonly Address[], ki
       preserveDraftPoolEvidence: resume.preserveDraftPoolEvidence,
       creatorCollateralTokenAccount: collateralTokenAccount, allowCollateralFunding: resume.allowCollateralFunding,
       estimateFundingCosts: resume.estimateFundingCosts,
-      ...(resume.fullCollateralPurchase !== undefined ? { fullCollateralPurchase: resume.fullCollateralPurchase } : {}) });
+      ...(resume.fullCollateralPurchase !== undefined ? { fullCollateralPurchase: resume.fullCollateralPurchase } : {}),
+      ...(resume.callerPrefix ? { callerPrefix: resume.callerPrefix } : {}) });
   }
   const components: MimirBetaCompositeComponentInput[] = [];
   let solConversionSourceConfig = resume.solConversionSourceConfig;
@@ -2118,6 +2120,31 @@ const unchangedFull = await creationFixture(1, [creator], "classic", addr(9), { 
   fullCollateralPurchase: false });
 assert.deepEqual(unchangedFull.next!.review.instructions,
   (await creationFixture(1, [creator], "classic", addr(9), { allowCollateralFunding: true })).next!.review.instructions);
+// Caller prefix: a same-transaction credit covering the burn satisfies the full-purchase gate and leads the reviewed activation.
+{
+  const source = addr(48);
+  const tokenData = (amount: bigint) => { const data = new Uint8Array(165); data.set(addressBytes(addr(42))); data.set(addressBytes(creator), 32);
+    putU64(data, 64, amount); data[108] = 1; return data; };
+  const prefix = (coversBurn: boolean, minimumCreditRaw = classicCollateralTariff) => ({ maxAuthorityDebitLamports: 0n, guardTokenAccounts: [source],
+    funding: { tokenAccount: canonicalCreatorCollateralAta, minimumCreditRaw, coversBurn },
+    instructions: [{ programAddress: addr(14), data: Uint8Array.of(3), accounts: [{ address: creator, isSigner: true, isWritable: true },
+      { address: source, isSigner: false, isWritable: true }, { address: canonicalCreatorCollateralAta, isSigner: false, isWritable: true }] }] });
+  const funded = (callerPrefix: ReturnType<typeof prefix>, collateralBalanceRaw = 10n, fullCollateralPurchase = true) =>
+    creationFixture(1, [creator], "classic", addr(9), { allowCollateralFunding: true, fullCollateralPurchase, callerPrefix, collateralBalanceRaw,
+      nativeAccounts: [{ address: source, owner: addr(14), data: tokenData(100n) }],
+      simulationAccountOverrides: new Map([[canonicalCreatorCollateralAta, { owner: addr(14), executable: false, lamports: 10n, data: tokenData(collateralBalanceRaw) }],
+        [source, { owner: addr(14), executable: false, lamports: 10n, data: tokenData(100n - classicCollateralTariff) }]]) });
+  const covered = await funded(prefix(true));
+  assert.deepEqual(covered.next!.review.callerPrefix?.funding, { tokenAccount: canonicalCreatorCollateralAta, minimumCreditRaw: classicCollateralTariff, coversBurn: true });
+  assert.equal(covered.next!.review.instructions[0]!.programAddress, addr(14));
+  assert.equal(covered.next!.review.instructions.length, unchangedFull.next!.review.instructions.length + 1);
+  const partial = await funded(prefix(false), 0n, false);
+  assert.equal(partial.next!.review.callerPrefix?.funding?.coversBurn, false, "an empty burn source funded in the same transaction passes the balance gate");
+  const uncovered = await funded(prefix(false)).catch((error: unknown) => error);
+  assert.ok(uncovered instanceof MimirBetaCollateralRequiredError, "a full purchase still needs a credit declared to cover the burn");
+  const short = await funded(prefix(false, classicCollateralTariff - 1n), 0n, false).catch((error: unknown) => error);
+  assert.ok(short instanceof MimirBetaCollateralRequiredError, "balance plus declared credit must reach the tariff");
+}
 await assert.rejects(async () => creationFixture(1, [creator], "classic", addr(9), { ticker: "q" }),
   code("ONE_CHAR_ALLOWANCE_REQUIRED"), "absent allowance PDA is a zero count");
 await assert.rejects(async () => creationFixture(1, [creator], "classic", addr(9), { ticker: "Q", oneCharAllowanceRemaining: 0n,

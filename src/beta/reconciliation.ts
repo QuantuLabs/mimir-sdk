@@ -54,7 +54,7 @@ import {
   type MimirBetaReconciliationRpc,
 } from "./rpc.js";
 import { assertMimirBetaReviewedMessageV1, isMimirBetaWalletRewriteV1, mimirBetaReviewedMessageOfWalletV1,
-  mimirBetaReviewedToWalletInstructionIndexesV1, mimirBetaReviewCollateralTokenAccountV1, validMimirBetaWalletConfigV1 } from "./transactionV1.js";
+  mimirBetaReviewedToWalletInstructionIndexesV1, mimirBetaReviewWalletGuardAccountsV1, validMimirBetaWalletConfigV1 } from "./transactionV1.js";
 import type {
   MimirBetaAccount,
   MimirBetaAccountFingerprint,
@@ -367,6 +367,12 @@ function proofAddresses(writes: readonly MimirBetaExpectedWrite[]): readonly Add
         betaError("PROGRAM_ABI_MISMATCH", "lamport proof is incoherent", write.address);
       }
       lamportProofs.add(write.address);
+      add(write.address);
+    } else if (proof.kind === "caller-prefix") {
+      if (accountProofs.has(write.address) || lamportProofs.has(write.address) || write.effect !== "caller-prefix" || write.ownerAfter !== null ||
+        write.dataLengthAfter !== null || write.discriminatorHex !== null || !fingerprintShape(proof.before) || typeof proof.simulatedLamportDelta !== "bigint") {
+        betaError("PROGRAM_ABI_MISMATCH", "caller-prefix proof is incoherent", write.address);
+      }
       add(write.address);
     } else {
       if (write.effect !== "token-burn" || write.address !== proof.sourceTokenAccount || proof.amountRaw <= 0n ||
@@ -939,8 +945,10 @@ async function verifySuccess(
   try {
     walletInstructionIndexes = mimirBetaReviewedToWalletInstructionIndexesV1(
       mimirBetaReviewedMessageOfWalletV1(parsed.messageBytes, reviewedStep.review), parsed.messageBytes,
-      mimirBetaReviewCollateralTokenAccountV1(reviewedStep.review));
+      mimirBetaReviewWalletGuardAccountsV1(reviewedStep.review));
   } catch { return conflict("reviewed outer instructions cannot be mapped to the wallet message"); }
+  const callerPrefix = reviewedStep.review.callerPrefix;
+  const prefixOnly = new Set(writes.flatMap((write) => write.proof.kind === "caller-prefix" ? [write.address] : []));
   const programDeltaExpectations = new Map<number, bigint>();
   const preToken = tokenMaps(transaction.meta.preTokenBalances);
   const postToken = tokenMaps(transaction.meta.postTokenBalances);
@@ -986,6 +994,11 @@ async function verifySuccess(
       if (keyIndex < 0 || programDeltaExpectations.has(keyIndex)) conflict("lamport expectation address is absent, duplicated, or conflicting", write.address);
       programDeltaExpectations.set(keyIndex, proof.programDeltaLamports);
       evidenceHash = await domainHash("MIMIR_BETA_LAMPORT_EVIDENCE_V1\0", canonicalJson({ address: write.address, delta: proof.programDeltaLamports }));
+    } else if (proof.kind === "caller-prefix") {
+      const keyIndex = resolved.indexOf(write.address);
+      if (keyIndex <= 0 || programDeltaExpectations.has(keyIndex)) conflict("caller-prefix address is absent, the fee payer, or a core write", write.address);
+      evidenceHash = await domainHash("MIMIR_BETA_CALLER_PREFIX_EVIDENCE_V1\0", canonicalJson({ address: write.address,
+        preLamports: transaction.meta.preBalances[keyIndex]!, postLamports: transaction.meta.postBalances[keyIndex]! }));
     } else {
       const walletIndex = walletInstructionIndexes.get(proof.outerInstructionIndex);
       if (walletIndex === undefined) conflict("BurnChecked CPI proof outer instruction is not a reviewed non-fee instruction", write.address);
@@ -999,7 +1012,9 @@ async function verifySuccess(
       const before = preToken.get(key); const after = postToken.get(key);
       if (aggregateAmountRaw === undefined || !before || !after) conflict("BurnChecked token balance evidence missing", write.address);
       if (!consumedTokenKeys.has(key)) {
-        if (before.amountRaw < aggregateAmountRaw || before.amountRaw - after.amountRaw !== aggregateAmountRaw) {
+        const funding = callerPrefix?.funding?.tokenAccount === proof.sourceTokenAccount ? callerPrefix.funding : null;
+        if (funding ? after.amountRaw - before.amountRaw + aggregateAmountRaw < funding.minimumCreditRaw
+          : before.amountRaw < aggregateAmountRaw || before.amountRaw - after.amountRaw !== aggregateAmountRaw) {
           conflict("aggregate BurnChecked token amount delta mismatch", write.address);
         }
         const source = accounts.get(proof.sourceTokenAccount); const mint = accounts.get(proof.mint);
@@ -1030,13 +1045,17 @@ async function verifySuccess(
     let delta = transaction.meta.postBalances[index]! - transaction.meta.preBalances[index]!;
     if (index === 0) delta += transaction.meta.fee;
     adjustedSum += delta;
+    if (prefixOnly.has(resolved[index]!)) continue;
     const expected = programDeltaExpectations.get(index) ?? 0n;
-    if (delta !== expected) conflict("lamport delta differs from review or is unmodelled", resolved[index]);
+    if (index === 0 && callerPrefix) {
+      if (delta < expected - callerPrefix.maxAuthorityDebitLamports) conflict("authority lamport debit exceeds the reviewed caller-prefix bound", resolved[0]);
+    } else if (delta !== expected) conflict("lamport delta differs from review or is unmodelled", resolved[index]);
   }
   if (adjustedSum !== 0n) conflict("fee-adjusted lamport conservation failed");
   const allTokenKeys = new Set([...preToken.keys(), ...postToken.keys()]);
   for (const key of allTokenKeys) {
     const before = preToken.get(key); const after = postToken.get(key);
+    if (prefixOnly.has(resolved[(before ?? after)!.accountIndex]!)) continue;
     if (!before || !after) conflict("token balance identity appeared or disappeared");
     if (before.amountRaw !== after.amountRaw && !consumedTokenKeys.has(key)) conflict("unmodelled token balance delta");
   }
@@ -1098,7 +1117,7 @@ async function verifyReceiptEvidence(args: {
   if (transaction.version !== 1 || transaction.signature !== receipt.signature || parsed.signatures[0] !== receipt.signature ||
     !sameStrings(parsed.signatures, transaction.signatures) || !bytesEqual(parsed.messageBytes, transaction.messageBytes) ||
     args.preparedStep && !isMimirBetaWalletRewriteV1(args.preparedStep.transaction.serializedMessage, parsed.messageBytes,
-      mimirBetaReviewCollateralTokenAccountV1(args.preparedStep.review))) conflict("raw transaction signature/message differs from receipt");
+      mimirBetaReviewWalletGuardAccountsV1(args.preparedStep.review))) conflict("raw transaction signature/message differs from receipt");
   const messageHash = hex(await sha256(parsed.messageBytes));
   if (messageHash !== receipt.messageHash) conflict("raw transaction message hash differs from receipt");
   const resolved = assertFinalizedMessageEnvelope(parsed, reviewedStep, transaction);

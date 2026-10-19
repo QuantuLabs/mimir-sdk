@@ -59,7 +59,8 @@ export type MimirBetaErrorCode =
   | "CONVERTER_INELIGIBLE"
   | "COMPOSITE_ALREADY_EXISTS"
   | "CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT"
-  | "DLMM_POINT_UNQUALIFIED";
+  | "DLMM_POINT_UNQUALIFIED"
+  | "CALLER_PREFIX_REFUSED";
 
 export class MimirBetaError extends Error {
   constructor(
@@ -79,6 +80,17 @@ export class MimirBetaDlmmPointError extends MimirBetaError {
   constructor(readonly reason: MimirBetaDlmmPointRefusal, message: string, address?: string) {
     super("DLMM_POINT_UNQUALIFIED", message, address);
     this.name = "MimirBetaDlmmPointError";
+  }
+}
+
+export type MimirBetaCallerPrefixRefusal = "step" | "foreign-signer" | "reserved-program" | "core-account-overlap" | "funding-account"
+  | "funding-below-burn" | "funding-shortfall" | "authority-debit-above-bound" | "foreign-token-account";
+
+/** Caller-prefix instructions that cannot lead this reviewed step in one transaction; refused before any signature, so the caller keeps its separate transaction. */
+export class MimirBetaCallerPrefixError extends MimirBetaError {
+  constructor(readonly reason: MimirBetaCallerPrefixRefusal, message: string, address?: string) {
+    super("CALLER_PREFIX_REFUSED", message, address);
+    this.name = "MimirBetaCallerPrefixError";
   }
 }
 

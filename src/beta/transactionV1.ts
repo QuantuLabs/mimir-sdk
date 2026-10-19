@@ -19,7 +19,7 @@ import {
 import { sha256 as sha256Sync } from "@noble/hashes/sha2.js";
 import bs58 from "bs58";
 import { bytesEqual, fromBase64, hex, sha256 } from "./bytes.js";
-import { betaError, type MimirBetaErrorCode } from "./errors.js";
+import { betaError, type MimirBetaCallerPrefixRefusal, type MimirBetaErrorCode } from "./errors.js";
 import type { MimirBetaInstruction } from "./types.js";
 import type {
   MimirBetaPacketProfile,
@@ -83,7 +83,7 @@ export function assertMimirBetaReviewedMessageV1(
   let reviewedBytes: Uint8Array;
   try { reviewedBytes = mimirBetaReviewedMessageOfWalletV1(messageBytes, reviewedStep.review); }
   catch { return reviewedMessageError(errorCode, "Transaction v1 message is malformed"); }
-  if (!isMimirBetaWalletRewriteV1(reviewedBytes, messageBytes, mimirBetaReviewCollateralTokenAccountV1(reviewedStep.review))) return reviewedMessageError(errorCode, "wallet message is not an admitted rewrite of the review");
+  if (!isMimirBetaWalletRewriteV1(reviewedBytes, messageBytes, mimirBetaReviewWalletGuardAccountsV1(reviewedStep.review))) return reviewedMessageError(errorCode, "wallet message is not an admitted rewrite of the review");
   const message = decodeStrictV1Message(reviewedBytes);
   if (message.version !== 1 ||
     !isMimirBetaTransactionV1ConfigEnvelope(message) ||
@@ -193,6 +193,39 @@ export function mimirBetaReviewCollateralTokenAccountV1(review: Readonly<{
 
 /** Token accounts a wallet token-account guard may target: the reviewed burn source, or an explicit caller-declared set. */
 export type MimirBetaWalletGuardAccountsV1 = Address | null | undefined | Readonly<{ tokenAccounts: readonly Address[] }>;
+
+/** Guard targets of a review: its burn source, or with a caller prefix the declared set of that source and the prefix's guardable token accounts. */
+export function mimirBetaReviewWalletGuardAccountsV1(review: Parameters<typeof mimirBetaReviewCollateralTokenAccountV1>[0] &
+  Readonly<{ callerPrefix?: Readonly<{ guardTokenAccounts: readonly Address[] }> }>): MimirBetaWalletGuardAccountsV1 {
+  const source = mimirBetaReviewCollateralTokenAccountV1(review);
+  if (!review.callerPrefix) return source;
+  return { tokenAccounts: [...new Set([...(source ? [source] : []), ...review.callerPrefix.guardTokenAccounts])] };
+}
+
+type PrefixIsolationInstruction = Readonly<{ programAddress: Address; accounts: readonly Readonly<{ address: Address; isSigner: boolean; isWritable: boolean }>[] }>;
+
+/**
+ * First isolation breach of caller-prefix instructions against the core they lead, or null: a signer other than the authority, the Mimir,
+ * ComputeBudget or Lighthouse program as a prefix program or account, or a prefix-writable account the core references other than the
+ * authority and the declared funding token account.
+ */
+export function mimirBetaCallerPrefixViolationV1(args: Readonly<{ authority: Address; programId: Address; fundingTokenAccount: Address | null;
+  prefix: readonly PrefixIsolationInstruction[]; core: readonly PrefixIsolationInstruction[] }>):
+  Readonly<{ reason: Extract<MimirBetaCallerPrefixRefusal, "foreign-signer" | "reserved-program" | "core-account-overlap">; address: Address }> | null {
+  const reserved = new Set<string>([args.programId, COMPUTE_BUDGET_PROGRAM, LIGHTHOUSE_ASSERTION_PROGRAM]);
+  const core = new Set<string>(args.core.flatMap((instruction) => [instruction.programAddress, ...instruction.accounts.map(({ address }) => address)]));
+  for (const instruction of args.prefix) {
+    const reservedKey = [instruction.programAddress, ...instruction.accounts.map(({ address }) => address)].find((key) => reserved.has(key));
+    if (reservedKey) return { reason: "reserved-program", address: reservedKey };
+    for (const account of instruction.accounts) {
+      if (account.isSigner && account.address !== args.authority) return { reason: "foreign-signer", address: account.address };
+      if (account.isWritable && core.has(account.address) && account.address !== args.authority && account.address !== args.fundingTokenAccount) {
+        return { reason: "core-account-overlap", address: account.address };
+      }
+    }
+  }
+  return null;
+}
 
 function walletGuardSpec(guards: MimirBetaWalletGuardAccountsV1): { tokens: readonly Address[]; declared: boolean } {
   if (guards && typeof guards === "object") return { tokens: guards.tokenAccounts, declared: true };

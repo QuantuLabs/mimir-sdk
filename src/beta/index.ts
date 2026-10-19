@@ -26,6 +26,8 @@ export {
   MimirBetaPoolIneligibleError,
   MimirBetaDlmmPointError,
   type MimirBetaDlmmPointRefusal,
+  MimirBetaCallerPrefixError,
+  type MimirBetaCallerPrefixRefusal,
   explainMimirBetaTokenRefusal,
   type MimirBetaIneligibleReason,
   mimirBetaSimulationFailure,
