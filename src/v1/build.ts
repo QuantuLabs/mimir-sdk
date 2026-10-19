@@ -3,7 +3,7 @@ import { addressBytes, concatBytes, utf8 } from "../beta/bytes.js";
 import { betaError } from "../beta/errors.js";
 import { getProgramDerivedAddressCached } from "../beta/pdaMemo.js";
 import type { MimirBetaInstruction, MimirBetaInstructionAccount } from "../beta/types.js";
-import { deriveMimirBetaClassicFeedId, deriveMimirBetaCompositeFeedId, encodeMimirBetaTicker } from "../beta/abi.js";
+import { computeMimirBetaTickerTariff, deriveMimirBetaClassicFeedId, deriveMimirBetaCompositeFeedId, encodeMimirBetaTicker } from "../beta/abi.js";
 import { encodeMimirFusedClassicData, type MimirFusedClassicRequest } from "../beta/classicExecution.js";
 import { encodeMimirFusedRefreshData, MIMIR_INSTRUCTIONS_SYSVAR_ID, type MimirFusedRefreshRequest } from "../beta/compositeExecution.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "../beta/deployment.js";
@@ -84,6 +84,12 @@ export async function findMimirV1FreeClassicVariant(a: Readonly<{
 }
 /** Composite feed_id: v1 rule over the R-08 SourceConfig addresses under the V1 program id. */
 export const deriveMimirV1CompositeFeedId = deriveMimirBetaCompositeFeedId;
+
+/** COLA amount raw CREATE_CLASSIC / CREATE_COMPOSITE require (v1 checked_ticker_tariff): 1 char 0, 2 15x, 3 3x, 4 /2, 5-12 /5; base 0 refused. */
+export function computeMimirV1TickerTariff(baseAmountRaw: bigint, ticker: string): bigint {
+  if (baseAmountRaw === 0n) betaError("INVALID_ARGUMENT", "V1 ticker tariff base must be nonzero");
+  return computeMimirBetaTickerTariff(baseAmountRaw, ticker);
+}
 
 // ---- Classic exact length (LAYOUT_V1_CLASSIC §1, §1.4) ----
 /** Membership + module bytes a row adds after `rows_end`, from its 16-B descriptor. */

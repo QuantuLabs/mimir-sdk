@@ -11,7 +11,7 @@ import {
   buildMimirV1RenounceClosePowerInstruction, buildMimirV1InitGenerationCounterInstruction, buildMimirV1ClaimRefreshFeesInstruction, buildMimirV1ReclaimExcessRentInstruction,
   findMimirV1AdminConfigPda, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1GenerationCounterPda, findMimirV1IdentityClaimPda,
   findMimirV1RegistryPda, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, findMimirV1SourceConfigAddress, deriveMimirV1ClassicFeedId, findMimirV1OneCharAllowancePda, findMimirV1FreeClassicVariant,
-  buildMimirV1CreateClassicInstruction,
+  buildMimirV1CreateClassicInstruction, computeMimirV1TickerTariff,
   mimirV1ClassicExactLen, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction,
   type MimirV1ClassicDefinition, type MimirV1CreateClassicAccounts,
 } from "../src/v1/build.js";
@@ -243,5 +243,12 @@ for (const [n, width] of [[2, 17], [3, 16], [3, 17], [4, 16]] as const) {
   assert.equal(got.feedId, await deriveMimirV1ClassicFeedId(key(3), key(4), 3));
   assert.deepEqual([got.feed, got.feedBump], await findMimirV1ClassicFeedPda(program, got.feedId));
   await assert.rejects(findMimirV1FreeClassicVariant({ programId: program, baseMint: key(3), quoteMint: key(4), maxVariant: 2, accountsExist: async (xs) => xs.map(() => true) }), /VARIANT_UNAVAILABLE/);
+}
+// Ticker tariff = v1 checked_ticker_tariff.
+{
+  assert.deepEqual(["A", "AB", "SOL", "ABCD", "ABCDE", "ABCDEFGHIJKL"].map((t) => computeMimirV1TickerTariff(10n, t)), [0n, 150n, 30n, 5n, 2n, 2n]);
+  assert.throws(() => computeMimirV1TickerTariff(0n, "A"), /INVALID_ARGUMENT/);
+  assert.throws(() => computeMimirV1TickerTariff(3n, "ABCD"), /INVALID_ARGUMENT/);
+  assert.throws(() => computeMimirV1TickerTariff(4n, "ABCDE"), /INVALID_ARGUMENT/);
 }
 console.log("v1Builders ok");
