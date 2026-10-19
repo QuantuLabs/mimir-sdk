@@ -1,6 +1,6 @@
 {
   "name": "@quantulabs/mimir-sdk",
-  "version": "0.5.0-v1.1",
+  "version": "0.5.0-v1.2",
   "description": "TypeScript SDK for Mimir Solana-native oracle snapshots.",
   "type": "module",
   "workspaces": [

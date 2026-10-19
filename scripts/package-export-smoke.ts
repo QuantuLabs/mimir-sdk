@@ -352,6 +352,9 @@ for (const [format, v1Sdk] of [["ESM", v1], ["CJS", cjsV1], ["MimirV1", sdk.Mimi
     "buildMimirV1CreateClassicInstruction",
     "planMimirV1ClassicCreation",
     "measureMimirV1Transaction",
+    "buildMimirV1ClassicDefinition",
+    "planMimirV1ClassicCreationFromPools",
+    "prepareMimirV1ClassicCreation",
   ]) {
     if (typeof v1Sdk[exportName] !== "function") throw new Error(`Missing ${format} v1 export: ${exportName}`);
   }

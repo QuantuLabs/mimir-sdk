@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0-v1.2
+
+- V1 CREATE_CLASSIC definition producer: `buildMimirV1ClassicDefinition` (V0 feed image, plan image, descriptors, source images as the v1
+  lifecycle built them on chain, would-be v0 PDAs and canonical bumps under the V1 program id), `planMimirV1ClassicCreationFromPools`
+  (definition → SINGLE or BEGIN/GROW/SEAL tx, ticker tariff) and the RPC preparer `prepareMimirV1ClassicCreation`.
+
 ## 0.5.0-v1.1
 
 - V1 release candidate: `@quantulabs/mimir-sdk/v1` subpath (also `MimirV1`) with V1 decoders, discovery, consumer pin, live-rent cost, builders, tx measure and creation planner for program `hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR`.
