@@ -1052,10 +1052,15 @@ async function verifySuccess(
     } else if (delta !== expected) conflict("lamport delta differs from review or is unmodelled", resolved[index]);
   }
   if (adjustedSum !== 0n) conflict("fee-adjusted lamport conservation failed");
+  const covered = callerPrefix?.funding?.coversBurn ? writes.flatMap((write) => write.proof.kind === "spl-token-burn-checked" &&
+    write.proof.sourceTokenAccount === callerPrefix.funding!.tokenAccount ? [write.proof] : [])[0] : undefined;
   const allTokenKeys = new Set([...preToken.keys(), ...postToken.keys()]);
   for (const key of allTokenKeys) {
     const before = preToken.get(key); const after = postToken.get(key);
-    if (prefixOnly.has(resolved[(before ?? after)!.accountIndex]!)) continue;
+    const row = (before ?? after)!;
+    if (covered && row.mint === covered.mint && row.owner === covered.authority && resolved[row.accountIndex] !== covered.sourceTokenAccount &&
+      (after?.amountRaw ?? 0n) < (before?.amountRaw ?? 0n)) conflict("covered caller-prefix burn drew on another authority balance of the burn mint", resolved[row.accountIndex]);
+    if (prefixOnly.has(resolved[row.accountIndex]!)) continue;
     if (!before || !after) conflict("token balance identity appeared or disappeared");
     if (before.amountRaw !== after.amountRaw && !consumedTokenKeys.has(key)) conflict("unmodelled token balance delta");
   }

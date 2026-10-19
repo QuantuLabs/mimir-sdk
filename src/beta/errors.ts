@@ -84,7 +84,7 @@ export class MimirBetaDlmmPointError extends MimirBetaError {
 }
 
 export type MimirBetaCallerPrefixRefusal = "step" | "foreign-signer" | "reserved-program" | "core-account-overlap" | "funding-account"
-  | "funding-below-burn" | "funding-shortfall" | "authority-debit-above-bound" | "foreign-token-account";
+  | "funding-below-burn" | "funding-shortfall" | "funding-from-authority" | "authority-debit-above-bound" | "foreign-token-account" | "authority-account";
 
 /** Caller-prefix instructions that cannot lead this reviewed step in one transaction; refused before any signature, so the caller keeps its separate transaction. */
 export class MimirBetaCallerPrefixError extends MimirBetaError {

@@ -1122,7 +1122,7 @@ function isAbsentPostAccount(account: MimirBetaAccount | null): boolean {
 
 /** Review-time caller-prefix terms from the exact simulation: debit bound, funding credit and authority token accounts. */
 function reviewCallerPrefix(args: Readonly<{ prefix: MimirBetaCallerPrefix; authority: Address; tokenProgramId: Address; burned: bigint;
-  writes: readonly MimirBetaExpectedWrite[]; prefixOnly: ReadonlySet<Address>;
+  mintBurns: ReadonlyMap<Address, bigint>; writes: readonly MimirBetaExpectedWrite[]; prefixOnly: ReadonlySet<Address>;
   state: (address: Address, side: "before" | "after") => MimirBetaAccount | null }>): MimirBetaCallerPrefixReview {
   const { prefix, authority } = args; const funding = prefix.funding;
   const debit = args.writes.reduce((sum, write) => write.proof.kind === "caller-prefix" ? sum + write.proof.simulatedLamportDelta : sum, 0n);
@@ -1154,6 +1154,32 @@ function reviewCallerPrefix(args: Readonly<{ prefix: MimirBetaCallerPrefix; auth
     throw new MimirBetaCallerPrefixError("funding-shortfall", `simulated funding credit ${funded.postAmountRaw - funded.preAmountRaw + args.burned} is below the declared ${funding.minimumCreditRaw}`,
       funding.tokenAccount);
   }
+  if (funding?.coversBurn && tokenDeltas.some((delta) => delta.address !== funding.tokenAccount && delta.mint === funded?.mint && delta.postAmountRaw < delta.preAmountRaw)) {
+    throw new MimirBetaCallerPrefixError("funding-from-authority", "caller prefix pays the covered burn from another authority balance of the burn mint", funding.tokenAccount);
+  }
+  const authorityBytes = addressBytes(authority);
+  const names = (account: MimirBetaAccount | null) => account !== null &&
+    account.data.some((_, index) => authorityBytes.every((byte, offset) => account.data[index + offset] === byte));
+  for (const address of args.prefixOnly) {
+    const before = args.state(address, "before"); const after = args.state(address, "after");
+    if (!names(before) && !names(after)) continue;
+    if (tokenOf(after) ? tokenOf(before) !== null && before!.data[108] !== after!.data[108]
+      : before === null || after === null || before.owner !== after.owner || before.lamports !== after.lamports || !bytesEqual(before.data, after.data)) {
+      throw new MimirBetaCallerPrefixError("authority-account", "caller prefix changes authority state other than a token balance", address);
+    }
+  }
+  if (funding && args.state(funding.tokenAccount, "before")?.lamports !== args.state(funding.tokenAccount, "after")?.lamports) {
+    throw new MimirBetaCallerPrefixError("core-account-overlap", "caller prefix moves lamports into the funding token account", funding.tokenAccount);
+  }
+  for (const [mint, total] of args.mintBurns) {
+    const before = args.state(mint, "before"); const after = args.state(mint, "after");
+    const supply = (account: MimirBetaAccount) => new DataView(account.data.buffer, account.data.byteOffset, account.data.byteLength).getBigUint64(36, true);
+    const rest = (account: MimirBetaAccount) => Uint8Array.from(account.data, (byte, index) => index >= 36 && index < 44 ? 0 : byte);
+    if (!before || !after || before.owner !== after.owner || before.lamports !== after.lamports || before.data.length < 82 ||
+      before.data.length !== after.data.length || supply(before) - supply(after) !== total || !bytesEqual(rest(before), rest(after))) {
+      throw new MimirBetaCallerPrefixError("core-account-overlap", "caller prefix changes a burn mint beyond the reviewed burn", mint);
+    }
+  }
   return { instructionCount: prefix.instructions.length,
     funding: funding ? { tokenAccount: funding.tokenAccount, minimumCreditRaw: funding.minimumCreditRaw, coversBurn: funding.coversBurn === true } : null,
     guardTokenAccounts: [...(prefix.guardTokenAccounts ?? [])], maxAuthorityDebitLamports: prefix.maxAuthorityDebitLamports, tokenDeltas };
@@ -1180,10 +1206,12 @@ export async function prepareReview(args: {
 }): Promise<MimirBetaPreparedStep> {
   const prefix = args.callerPrefix; const funding = prefix?.funding; const authority = args.plan.authority;
   const burned = args.specs.reduce((sum, spec) => spec.kind === "spl-token-burn-checked" && spec.address === funding?.tokenAccount ? sum + spec.amountRaw : sum, 0n);
+  const mintBurns = new Map<Address, bigint>();
+  for (const spec of args.specs) if (spec.kind === "spl-token-burn-checked") mintBurns.set(spec.mint, (mintBurns.get(spec.mint) ?? 0n) + spec.amountRaw);
   if (prefix) {
     if (args.step.stepId !== "classic:activate") throw new MimirBetaCallerPrefixError("step", "a caller prefix leads only the Classic activation step");
     const violation = mimirBetaCallerPrefixViolationV1({ authority, programId: args.dependencies.deployment.mimirProgramId,
-      fundingTokenAccount: funding?.tokenAccount ?? null, prefix: prefix.instructions, core: args.instructions });
+      fundingTokenAccount: funding?.tokenAccount ?? null, readonlyCoreAccounts: [...mintBurns.keys()], prefix: prefix.instructions, core: args.instructions });
     if (violation) throw new MimirBetaCallerPrefixError(violation.reason, `caller prefix ${violation.reason}`, violation.address);
     if (funding && burned === 0n) throw new MimirBetaCallerPrefixError("funding-account", "declared funding token account is not this step's burn source", funding.tokenAccount);
     if (funding?.coversBurn && funding.minimumCreditRaw < burned) {
@@ -1239,7 +1267,7 @@ export async function prepareReview(args: {
     addresses, writableAddresses, feePayer: authority, simulationSlot: simulated.facts.contextSlot,
     deployment: args.dependencies.deployment, compositeFee: args.compositeFee,
     compositeActivationFee: args.compositeActivationFee, ...(prefixOnly ? { callerPrefixAccounts: prefixOnly } : {}) });
-  const callerPrefix = prefix && reviewCallerPrefix({ prefix, authority, tokenProgramId: args.dependencies.deployment.tokenProgramId, burned,
+  const callerPrefix = prefix && reviewCallerPrefix({ prefix, authority, tokenProgramId: args.dependencies.deployment.tokenProgramId, burned, mintBurns,
     writes: expectedWrites, prefixOnly: prefixOnly!, state: (address, side) => (side === "before" ? before.value : after)[addresses.indexOf(address)] ?? null });
   const step: MimirBetaPlanStep = { ...args.step, expectedWrites };
   const instructionReviews = await Promise.all(instructions.map(async (instruction) => ({ programAddress: instruction.programAddress,

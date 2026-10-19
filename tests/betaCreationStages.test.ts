@@ -2123,17 +2123,17 @@ assert.deepEqual(unchangedFull.next!.review.instructions,
 // Caller prefix: a same-transaction credit covering the burn satisfies the full-purchase gate and leads the reviewed activation.
 {
   const source = addr(48);
-  const tokenData = (amount: bigint) => { const data = new Uint8Array(165); data.set(addressBytes(addr(42))); data.set(addressBytes(creator), 32);
+  const tokenData = (amount: bigint, owner = creator) => { const data = new Uint8Array(165); data.set(addressBytes(addr(42))); data.set(addressBytes(owner), 32);
     putU64(data, 64, amount); data[108] = 1; return data; };
-  const prefix = (coversBurn: boolean, minimumCreditRaw = classicCollateralTariff) => ({ maxAuthorityDebitLamports: 0n, guardTokenAccounts: [source],
+  const prefix = (coversBurn: boolean, minimumCreditRaw = classicCollateralTariff) => ({ maxAuthorityDebitLamports: 0n,
     funding: { tokenAccount: canonicalCreatorCollateralAta, minimumCreditRaw, coversBurn },
     instructions: [{ programAddress: addr(14), data: Uint8Array.of(3), accounts: [{ address: creator, isSigner: true, isWritable: true },
       { address: source, isSigner: false, isWritable: true }, { address: canonicalCreatorCollateralAta, isSigner: false, isWritable: true }] }] });
   const funded = (callerPrefix: ReturnType<typeof prefix>, collateralBalanceRaw = 10n, fullCollateralPurchase = true) =>
     creationFixture(1, [creator], "classic", addr(9), { allowCollateralFunding: true, fullCollateralPurchase, callerPrefix, collateralBalanceRaw,
-      nativeAccounts: [{ address: source, owner: addr(14), data: tokenData(100n) }],
+      nativeAccounts: [{ address: source, owner: addr(14), data: tokenData(100n, addr(49)) }],
       simulationAccountOverrides: new Map([[canonicalCreatorCollateralAta, { owner: addr(14), executable: false, lamports: 10n, data: tokenData(collateralBalanceRaw) }],
-        [source, { owner: addr(14), executable: false, lamports: 10n, data: tokenData(100n - classicCollateralTariff) }]]) });
+        [source, { owner: addr(14), executable: false, lamports: 10n, data: tokenData(100n - classicCollateralTariff, addr(49)) }]]) });
   const covered = await funded(prefix(true));
   assert.deepEqual(covered.next!.review.callerPrefix?.funding, { tokenAccount: canonicalCreatorCollateralAta, minimumCreditRaw: classicCollateralTariff, coversBurn: true });
   assert.equal(covered.next!.review.instructions[0]!.programAddress, addr(14));

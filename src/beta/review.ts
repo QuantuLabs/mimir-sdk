@@ -316,6 +316,7 @@ function validCallerPrefix(stepId: MimirBetaStepId, review: MimirBetaCreationRev
     (funding === null || funding.tokenAccount === mimirBetaReviewCollateralTokenAccountV1(review) && typeof funding.coversBurn === "boolean" &&
       (!funding.coversBurn || funding.minimumCreditRaw >= burned)) &&
     mimirBetaCallerPrefixViolationV1({ authority: review.authority, programId: review.programId, fundingTokenAccount: funding?.tokenAccount ?? null,
+      readonlyCoreAccounts: review.expectedWrites.flatMap((write) => write.proof.kind === "spl-token-burn-checked" ? [write.proof.mint] : []),
       prefix: review.instructions.slice(0, count), core: review.instructions.slice(count) }) === null;
 }
 
