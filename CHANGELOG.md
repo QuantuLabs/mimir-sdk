@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0-onetx.106
+
+- Plan sessions serve a multi-account read from the caller's prefetched accounts and the learned batch only when every key is
+  served at one slot, the read carries the session commitment (explicitly, or no config) and no other option, and no
+  `minContextSlot` is above that slot; any other read stays live as before. Sysvars are served only from the prefetched set at its
+  newest slot, and Clock only when it is an authentic Clock of that slot.
+- Classic creation (and inline composite `createClassic`) refuses an explicit `temporalMode: "current-point"` with `INVALID_ARGUMENT`
+  when no selected source supports it (only AMM v4, PumpSwap and current-point DLMM rows do), instead of silently creating a sampled feed.
+
 ## 0.4.0-onetx.105
 
 - `verifyMimirConsumerBudgetContractV1` (and so `preflightMimirConsumerAdmissionV1`) no longer requires the consumer budget contract to be listed in the manifest's `consumerBudgets`. The contract is still bound by its hash pin (`contract_sha256` and the caller's pinned sha both equal the payload hash), the verified deployment's genesis and program id, the schema, the limits and the cell domains. `verifyMimirAbi1Capability`'s optional `consumerContractSha256` check is unchanged.
