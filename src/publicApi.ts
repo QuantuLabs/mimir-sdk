@@ -70,3 +70,5 @@ export type {
   DammOnlyBAnchorV1,
   DammOnlyBIntervalTailV1,
 } from "./types.js";
+
+export * as MimirV1 from "./v1/index.js";
