@@ -170,3 +170,11 @@ export const DUAL_PROOF_REVISION = 16;
 export const DUAL_PROOF_SLOT = 24;
 export const DUAL_PROOF_COMMITMENT = 32;
 export const DUAL_CSP_DOMAIN = "MIMIR_DUAL_COMPOSITE_CSP_V2\0";
+
+// Consumer-readable identity (written only by CREATE_COMPOSITE). Row i of N at
+// ROWS_AT_FIXED + ROWS_AT_PER_COMPONENT * N + stride * i, stride = ROW_COMPACT_LEN or ROW_FULL_LEN
+// by header row_format; D_comp(N, row_format) = row N (CSP, owner, cfc, header, fees, N rows).
+export const ROW_COMPACT_BASE_DECIMALS = 406;
+export const ROW_COMPACT_QUOTE_DECIMALS = 407;
+export const ROW_FULL_BASE_DECIMALS = 518;
+export const ROW_FULL_QUOTE_DECIMALS = 519;
