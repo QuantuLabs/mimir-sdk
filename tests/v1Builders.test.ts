@@ -245,11 +245,11 @@ for (const [n, width] of [[2, 17], [3, 16], [3, 17], [4, 16]] as const) {
 // Next free variant ≥ 1, one batched existence read.
 {
   let reads = 0;
-  const got = await findMimirV1FreeClassicVariant({ programId: program, baseMint: key(3), quoteMint: key(4), accountsExist: async (xs) => { reads++; return xs.map((_, i) => i < 2); } });
+  const got = await findMimirV1FreeClassicVariant({ programId: program, baseMint: key(3), quoteMint: key(4), accountOwners: async (xs) => { reads++; return xs.map((_, i) => i < 2 ? program : i === 2 ? "11111111111111111111111111111111" as Address : null); } });
   assert.equal(reads, 1); assert.equal(got.variant, 3);
   assert.equal(got.feedId, await deriveMimirV1ClassicFeedId(key(3), key(4), 3));
   assert.deepEqual([got.feed, got.feedBump], await findMimirV1ClassicFeedPda(program, got.feedId));
-  await assert.rejects(findMimirV1FreeClassicVariant({ programId: program, baseMint: key(3), quoteMint: key(4), maxVariant: 2, accountsExist: async (xs) => xs.map(() => true) }), /VARIANT_UNAVAILABLE/);
+  await assert.rejects(findMimirV1FreeClassicVariant({ programId: program, baseMint: key(3), quoteMint: key(4), maxVariant: 2, accountOwners: async (xs) => xs.map(() => program) }), /VARIANT_UNAVAILABLE/);
 }
 // Ticker tariff = v1 checked_ticker_tariff.
 {

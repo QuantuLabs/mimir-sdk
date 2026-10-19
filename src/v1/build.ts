@@ -70,16 +70,19 @@ export const findMimirV1AssociatedTokenAddress = (owner: Address, mint: Address)
 /** CORE feed_id (S-6): v1 mint-pair rule; variant 0 is admin-only on chain. */
 export const deriveMimirV1ClassicFeedId = deriveMimirBetaClassicFeedId;
 
-/** First variant ≥ 1 whose feed PDA does not exist yet (user creations; variant 0 is the admin's). One batched existence read. */
+/**
+ * First variant ≥ 1 whose feed PDA is not owned by the Mimir program (user creations; variant 0 is the admin's). A pre-funded
+ * System-owned PDA is still free. One batched read; `accountOwners` returns each owner or null (a zero-length `dataSlice` suffices).
+ */
 export async function findMimirV1FreeClassicVariant(a: Readonly<{
-  programId: Address; baseMint: Address; quoteMint: Address; accountsExist: (addresses: readonly Address[]) => Promise<readonly boolean[]>; maxVariant?: number;
+  programId: Address; baseMint: Address; quoteMint: Address; accountOwners: (addresses: readonly Address[]) => Promise<readonly (Address | null)[]>; maxVariant?: number;
 }>): Promise<Readonly<{ variant: number; feedId: Address; feed: Address; feedBump: number }>> {
   const variants = Array.from({ length: a.maxVariant ?? 16 }, (_, i) => i + 1);
   const ids = await Promise.all(variants.map((v) => deriveMimirV1ClassicFeedId(a.baseMint, a.quoteMint, v)));
   const pdas = await Promise.all(ids.map((id) => findMimirV1ClassicFeedPda(a.programId, id)));
-  const exists = await a.accountsExist(pdas.map(([x]) => x));
-  const i = exists.findIndex((x) => !x);
-  if (i < 0 || exists.length !== pdas.length) return betaError("VARIANT_UNAVAILABLE", "no free V1 Classic variant in range");
+  const owners = await a.accountOwners(pdas.map(([x]) => x));
+  const i = owners.findIndex((x) => x !== a.programId);
+  if (i < 0 || owners.length !== pdas.length) return betaError("VARIANT_UNAVAILABLE", "no free V1 Classic variant in range");
   return { variant: variants[i]!, feedId: ids[i]!, feed: pdas[i]![0], feedBump: pdas[i]![1] };
 }
 /** Composite feed_id: v1 rule over the R-08 SourceConfig addresses under the V1 program id. */
