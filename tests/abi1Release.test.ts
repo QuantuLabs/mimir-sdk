@@ -475,7 +475,7 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
         await refuse({ readAccount: async (a: Address) => a === address ? { ...original, owner: key(999) } : accountMap.get(a) ?? null }, /external/);
         if (k === recipe.externalWidth - 1 && original.data.length >= 45 && new DataView(original.data.buffer, original.data.byteOffset).getUint32(0, true) === 3) {
           const data = Uint8Array.from(original.data); data[4] ^= 1;
-          await refuse({ readAccount: async (a: Address) => a === address ? { ...original, data } : accountMap.get(a) ?? null }, /external executable generation/);
+          await prepareMimirStandalonePublication({ ...args, readAccount: async (a: Address) => a === address ? { ...original, data } : accountMap.get(a) ?? null });
         }
       }
       if (recipe.adapterType === 4) {
@@ -527,7 +527,7 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
       await throwsCode(prepareMimirStandalonePublication({ ...main, capability: policy }), /canonical mainnet-beta genesis/);
       const { mimirExecutableGenerationPins } = await import("../src/internal/nativeMonoRefreshCore.js");
       const devnetPins = Object.values(mimirExecutableGenerationPins("devnet"));
-      const hasOtherProgram = recipes.some((r) => r.adapterType === 4 || r.mode === 3 && (r.adapterType === 2 || r.adapterType === 7));
+      const hasOtherProgram = recipes.some((r) => r.adapterType === 4 || r.mode === 3 && r.adapterType === 2);
       if (hasOtherProgram) await refuse({ cluster: "devnet", capability: policy }, /external executable generation|external capture plan|external account missing/);
       else {
         const devnetRead = async (address: Address) => {

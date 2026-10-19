@@ -69,6 +69,8 @@ export interface MimirV1ClassicDefinitionResult {
   readonly definition: MimirV1ClassicDefinition;
   readonly n: number; readonly s: number; readonly exactLen: number;
   readonly planHash: Uint8Array;
+  /** Per row: the PumpSwap boost vault appended after its vector (v1 tag78 8th account), else null. */
+  readonly boostVaults: readonly (Address | null)[];
 }
 
 /**
@@ -156,7 +158,7 @@ export async function buildMimirV1ClassicDefinition(a: BuildMimirV1ClassicDefini
   });
   const exactLen = mimirV1ClassicExactLen(descriptors, converterDescriptors);
   if (exactLen !== cursor) betaError("PROGRAM_ABI_MISMATCH", "V1 Classic geometry mismatch");
-  return { feedId, feed, feedBump, n, s, exactLen, planHash,
+  return { feedId, feed, feedBump, n, s, exactLen, planHash, boostVaults: art.artifacts.map((x) => x.boostVault),
     definition: { feedImage, planImage, rows: descriptors.map((descriptor, i) => ({ descriptor, sourceImage: sourceImages[i]! })), variant: a.variant } };
 }
 
@@ -182,7 +184,7 @@ export async function planMimirV1ClassicCreationFromPools(a: PlanMimirV1ClassicC
   const colaAmountRaw = computeMimirV1TickerTariff(a.colaBaseAmountRaw, a.ticker);
   const plan = planMimirV1ClassicCreation({ programId: a.programId, payer: a.payer, feed: def.feed, tickerClaim, generationCounter, adminConfig, registry,
     colaMint: a.colaMint, payerColaAta, ...(a.solFeed ? { solFeed: a.solFeed } : {}), ...(oneChar ? { oneCharAllowance: oneChar[0] } : {}),
-    sourceAccounts: a.rows.map((r) => r.externals), head: { n: def.n, s: def.s, targetBump: def.feedBump, tickerBump, counterBump },
+    sourceAccounts: a.rows.map((r, i) => [...r.externals, ...(def.boostVaults[i] ? [def.boostVaults[i]!] : [])]), head: { n: def.n, s: def.s, targetBump: def.feedBump, tickerBump, counterBump },
     colaAmountRaw, finalLen: def.exactLen, feedId: def.feedId, definition: def.definition, ...(a.prefix ? { prefix: a.prefix } : {}) });
   return { ...def, plan, colaAmountRaw };
 }

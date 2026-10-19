@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0-v1.4
+
+- CREATE_CLASSIC: a PumpSwap row appends its boost vault (`ATA(find(["boost_vault", pool], PumpSwap), quote mint)`, the v1 tag78
+  8th account) right after its vector accounts; `MimirV1ClassicDefinitionResult.boostVaults` lists it per row. Byte parity with the
+  program `usdc_pumpswap_sampled` vector (data and metas).
+- A DEX upgrade on the same program id no longer blocks a source: executable-generation checks keep the program id, the ProgramData
+  address and loader shape, and drop the deployment-slot pin (Orca, CPMM, DLMM, DAMM, AMM v4, PumpSwap). The CPMM quiet context hash
+  drops the slot bytes and the mixed DAMM anchor-slot floor is gone, as on chain.
+
 ## 0.5.0-v1.3
 
 - V1 refresh preparers: `prepareMimirV1ClassicRefresh(connection, feed, opts)` (tag89) and `prepareMimirV1CompositeRefresh(connection,

@@ -862,7 +862,7 @@ const MIMIR_DEVNET_EXECUTABLE_GENERATION_PINS = {
   dlmm: [METEORA_DLMM_PROGRAM, METEORA_DLMM_PROGRAMDATA_ADDRESS, 466305525n],
 } as const;
 export type MimirGenerationCluster = "mainnet" | "localnet" | "devnet";
-/** Venue executable-generation pins the program checks on this cluster: [program, ProgramData, deployment slot]. */
+/** Venue executable generations on this cluster: [program, ProgramData, known deployment slot]. Only program and ProgramData are checked. */
 export function mimirExecutableGenerationPins(cluster: MimirGenerationCluster = "mainnet"): typeof MIMIR_EXECUTABLE_GENERATION_PINS {
   return cluster === "devnet" ? MIMIR_DEVNET_EXECUTABLE_GENERATION_PINS : MIMIR_EXECUTABLE_GENERATION_PINS;
 }
@@ -880,12 +880,12 @@ const ORCA_WHIRLPOOL_DISCRIMINATOR = Uint8Array.from([0x3f, 0x95, 0xd1, 0x0c, 0x
 const ORCA_WHIRLPOOL_MARKER_OFFSET = 261;
 
 function verifyExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount,
-  expectedProgram: Address, expectedProgramData: Address, deploymentSlot: bigint): boolean {
+  [expectedProgram, expectedProgramData]: readonly [Address, Address, bigint]): boolean {
   if (program.address !== expectedProgram || programData.address !== expectedProgramData ||
       program.owner !== UPGRADEABLE_LOADER_ADDRESS || !program.executable || program.data.length !== 36 ||
       programData.owner !== UPGRADEABLE_LOADER_ADDRESS || programData.executable || programData.data.length < 45 ||
       readU32(program.data, 0) !== 2 || !eqBytes(program.data.subarray(4, 36), addressBytes(programData.address)) ||
-      readU32(programData.data, 0) !== 3 || readU64(programData.data, 4) !== deploymentSlot ||
+      readU32(programData.data, 0) !== 3 ||
       programData.data[12]! > 1 || (programData.data[12] === 0 && programData.data.subarray(13, 45).some(Boolean)) ||
       (programData.data[12] === 1 && !programData.data.subarray(13, 45).some(Boolean))) return false;
   return true;
@@ -893,17 +893,17 @@ function verifyExecutableGeneration(program: MonoGenerationAccount, programData:
 
 export function verifyDammExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount,
   cluster: MimirGenerationCluster = "mainnet"): boolean {
-  return verifyExecutableGeneration(program, programData, ...mimirExecutableGenerationPins(cluster).damm);
+  return verifyExecutableGeneration(program, programData, mimirExecutableGenerationPins(cluster).damm);
 }
 
 export function verifyOrcaExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount,
   cluster: MimirGenerationCluster = "mainnet"): boolean {
-  return verifyExecutableGeneration(program, programData, ...mimirExecutableGenerationPins(cluster).orca);
+  return verifyExecutableGeneration(program, programData, mimirExecutableGenerationPins(cluster).orca);
 }
 
 export function verifyDlmmExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount,
   cluster: MimirGenerationCluster = "mainnet"): boolean {
-  return verifyExecutableGeneration(program, programData, ...mimirExecutableGenerationPins(cluster).dlmm);
+  return verifyExecutableGeneration(program, programData, mimirExecutableGenerationPins(cluster).dlmm);
 }
 
 /** Kind-7 marker-quiet interval: start = max(M + 1, D + 1); ready once now - start >= 120. */
@@ -920,7 +920,7 @@ export function mimirOrcaMarkerQuietInterval(whirlpoolData: Uint8Array, official
 
 export function verifyCpmmExecutableGeneration(program: MonoGenerationAccount, programData: MonoGenerationAccount,
   cluster: MimirGenerationCluster = "mainnet"): boolean {
-  return verifyExecutableGeneration(program, programData, ...mimirExecutableGenerationPins(cluster).cpmm);
+  return verifyExecutableGeneration(program, programData, mimirExecutableGenerationPins(cluster).cpmm);
 }
 
 /** Same source-context preimage as the normal CPMM quiet writer. */
@@ -935,7 +935,7 @@ export function computeMimirCpmmQuietContextHash(input: { sourceConfig: Address;
     feed.sourceSetHash, u64(feed.feedConfigRevision), u64(feed.registryEpoch), input.planHash,
     source.programId, source.poolOrMarket, source.baseVault, source.quoteVault, source.poolOrMarket,
     addressBytes(input.ammConfig), addressBytes(input.oracle), addressBytes(input.sourceProgram), addressBytes(input.sourceProgramData),
-    u64(mimirExecutableGenerationPins(input.cluster).cpmm[2]), source.baseMint, source.quoteMint, source.tokenProgram,
+    source.baseMint, source.quoteMint, source.tokenProgram,
     Uint8Array.of(feed.baseDecimals, feed.quoteDecimals, source.direction), version, Uint8Array.of(Number(input.token0IsBase))));
 }
 

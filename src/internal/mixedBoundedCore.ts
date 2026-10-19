@@ -195,8 +195,6 @@ export function projectMimirMixedBoundedV1(input: {
         const module = proof.kind === 6 ? decodeMimirBrowserDammReserveTemporalModuleV3(quiet.module.data, ring) :
           decodeMimirBrowserSourceTemporalModuleV1(quiet.module.data, ring);
         const tail = "dammReserveTail" in module ? module.dammReserveTail : module.dammOnlyBTail;
-        const dammSlot = mimirExecutableGenerationPins(input.cluster).damm[2];
-        if (proof.kind === 6 && (tail.anchor.slot < dammSlot || tail.pendingAnchor !== null && tail.pendingAnchor.slot < dammSlot)) fail();
         const publication = tail.publication ?? fail("MixedBoundedWarming");
         if (module.lastModuleRefreshSlot !== ring.newestSlot || tail.invalidated || source.direction !== 1) fail();
         startUnixTs = tail.anchor.unixTs; endUnixTs = publication.endUnixTs; endSlot = publication.endSlot;

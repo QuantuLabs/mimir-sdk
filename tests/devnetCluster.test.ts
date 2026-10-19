@@ -156,7 +156,9 @@ for (const [verify, key] of [[verifyCpmmExecutableGeneration, "cpmm"], [verifyOr
   [verifyDlmmExecutableGeneration, "dlmm"], [verifyDammExecutableGeneration, "damm"]] as const) {
   const devnet = generationShells(devnetPins[key]), mainnet = generationShells(mainnetPins[key]);
   assert(verify(...devnet, "devnet") && verify(...mainnet) && verify(...mainnet, "localnet"));
-  assert(!verify(...devnet) && !verify(...devnet, "localnet") && !verify(...mainnet, "devnet"));
+  const upgraded = generationShells([mainnetPins[key][0], mainnetPins[key][1], 999_999_999n]);
+  assert(verify(...upgraded) && verify(...upgraded, "localnet"));
+  if (key === "cpmm") assert(!verify(...devnet) && !verify(...devnet, "localnet") && !verify(...mainnet, "devnet"));
 }
 
 {

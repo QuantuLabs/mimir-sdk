@@ -251,12 +251,12 @@ export function applyMimirSampledObservation(previous: MimirSampledState | null,
 }
 
 type ExecutableShell = Readonly<{ address: string; executable: boolean; data: Uint8Array }>;
-/** Loader-v3 generation pin: Program(tag2)->ProgramData(tag3) at the admitted deployment slot. */
-export function verifyMimirSampledExecutableGeneration(adapter: Readonly<{ program: string; programData: string; deploymentSlot: bigint }>,
+/** Loader-v3 generation: Program(tag2)->ProgramData(tag3), any deployment slot. */
+export function verifyMimirSampledExecutableGeneration(adapter: Readonly<{ program: string; programData: string }>,
   program: ExecutableShell, programData: ExecutableShell): boolean {
   return program.address === adapter.program && program.executable && program.data.length === 36 && readUint(program.data, 0, 4) === 2n &&
     programData.address === adapter.programData && !programData.executable && programData.data.length >= 45 &&
-    readUint(programData.data, 0, 4) === 3n && readUint(programData.data, 4, 8) === adapter.deploymentSlot &&
+    readUint(programData.data, 0, 4) === 3n &&
     equal(program.data.subarray(4, 36), getAddressEncoder().encode(address(adapter.programData)) as Uint8Array);
 }
 
