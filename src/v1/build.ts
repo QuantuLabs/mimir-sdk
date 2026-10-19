@@ -36,7 +36,7 @@ const CONVERTER_FIXED_LEN = 1_797;
 const SEED = Object.freeze({
   feed: utf8("feed_snapshot"), composite: utf8("composite_snapshot"), ticker: utf8("ticker"), generation: utf8("generation"),
   identity: utf8("identity_claim"), admin: utf8("admin_config"), registry: utf8("mimir_registry"), treasury: utf8("protocol_treasury"),
-  sourceConfig: utf8("source_config"),
+  sourceConfig: utf8("source_config"), oneChar: utf8("one-char"),
 });
 const u16le = (v: number) => Uint8Array.of(v & 0xff, v >> 8);
 const u32le = (v: number) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v, true); return b; };
@@ -63,11 +63,25 @@ export const findMimirV1TreasuryPda = (programId: Address): Pda => pda(programId
 /** R-08 address rule: the canonical would-be SourceConfig PDA, never materialised. */
 export const findMimirV1SourceConfigAddress = (programId: Address, feedId: Address, index: number): Pda =>
   pda(programId, SEED.sourceConfig, addressBytes(feedId), Uint8Array.of(index));
+export const findMimirV1OneCharAllowancePda = (programId: Address, wallet: Address): Pda => pda(programId, SEED.oneChar, addressBytes(wallet));
 export const findMimirV1AssociatedTokenAddress = (owner: Address, mint: Address): Pda =>
   pda(MIMIR_V1_ATA_PROGRAM_ID, addressBytes(owner), addressBytes(MIMIR_V1_SPL_TOKEN_PROGRAM_ID), addressBytes(mint));
 
 /** CORE feed_id (S-6): v1 mint-pair rule; variant 0 is admin-only on chain. */
 export const deriveMimirV1ClassicFeedId = deriveMimirBetaClassicFeedId;
+
+/** First variant ≥ 1 whose feed PDA does not exist yet (user creations; variant 0 is the admin's). One batched existence read. */
+export async function findMimirV1FreeClassicVariant(a: Readonly<{
+  programId: Address; baseMint: Address; quoteMint: Address; accountsExist: (addresses: readonly Address[]) => Promise<readonly boolean[]>; maxVariant?: number;
+}>): Promise<Readonly<{ variant: number; feedId: Address; feed: Address; feedBump: number }>> {
+  const variants = Array.from({ length: a.maxVariant ?? 16 }, (_, i) => i + 1);
+  const ids = await Promise.all(variants.map((v) => deriveMimirV1ClassicFeedId(a.baseMint, a.quoteMint, v)));
+  const pdas = await Promise.all(ids.map((id) => findMimirV1ClassicFeedPda(a.programId, id)));
+  const exists = await a.accountsExist(pdas.map(([x]) => x));
+  const i = exists.findIndex((x) => !x);
+  if (i < 0 || exists.length !== pdas.length) return betaError("VARIANT_UNAVAILABLE", "no free V1 Classic variant in range");
+  return { variant: variants[i]!, feedId: ids[i]!, feed: pdas[i]![0], feedBump: pdas[i]![1] };
+}
 /** Composite feed_id: v1 rule over the R-08 SourceConfig addresses under the V1 program id. */
 export const deriveMimirV1CompositeFeedId = deriveMimirBetaCompositeFeedId;
 
@@ -171,6 +185,8 @@ export interface MimirV1CreateCommonAccounts {
   readonly adminConfig: Address; readonly registry: Address; readonly colaMint: Address; readonly payerColaAta: Address;
   /** Required iff s ≥ 1. */
   readonly solFeed?: Address;
+  /** v1 one-char allowance `["one-char", payer]`, required iff the ticker is 1 char; the very last meta (P2/P4c). */
+  readonly oneCharAllowance?: Address;
 }
 
 export interface MimirV1CreateClassicAccounts extends MimirV1CreateCommonAccounts {
@@ -190,6 +206,12 @@ const solFeedMeta = (a: MimirV1CreateCommonAccounts, s: number) => {
   return a.solFeed ? [r(a.solFeed)] : [];
 };
 const sealSysvar = (mode: SingleOrSeal) => mode === MIMIR_V1_CREATE_MODE.SEAL ? [r(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : [];
+const oneCharMeta = (a: MimirV1CreateCommonAccounts, oneChar: boolean) => {
+  if (oneChar !== (a.oneCharAllowance !== undefined)) betaError("ONE_CHAR_ALLOWANCE_REQUIRED", "V1 one-char allowance account is required iff the ticker is 1 char");
+  return a.oneCharAllowance ? [w(a.oneCharAllowance)] : [];
+};
+/** V0 feed image ticker @313, v1 codec: a 1-11 length byte, or 12 raw ASCII bytes. */
+const FEED_IMAGE_TICKER = 313;
 
 export function buildMimirV1CreateClassicInstruction(a: MimirV1CreateClassicAccounts & Readonly<{
   mode: SingleOrSeal; head: MimirV1CreateHead; colaAmountRaw: bigint; definition: MimirV1ClassicDefinition;
@@ -197,7 +219,8 @@ export function buildMimirV1CreateClassicInstruction(a: MimirV1CreateClassicAcco
   if (a.sourceAccounts.length !== a.head.n) betaError("INVALID_ARGUMENT", "V1 source vectors must match n");
   return ix(a.programId, [w(a.payer, true), w(a.feed), w(a.tickerClaim), w(a.generationCounter), r(a.adminConfig), r(a.registry),
     w(a.colaMint), w(a.payerColaAta), r(MIMIR_V1_SPL_TOKEN_PROGRAM_ID), r(MIMIR_BETA_SYSTEM_PROGRAM_ID),
-    ...a.sourceAccounts.flat().map((x) => r(x)), ...solFeedMeta(a, a.head.s), ...sealSysvar(a.mode)],
+    ...a.sourceAccounts.flat().map((x) => r(x)), ...solFeedMeta(a, a.head.s), ...sealSysvar(a.mode),
+    ...oneCharMeta(a, a.definition.feedImage[FEED_IMAGE_TICKER] === 1)],
   encodeMimirV1CreateClassicData(a.mode, a.head, a.colaAmountRaw, a.definition));
 }
 
@@ -211,7 +234,7 @@ export function buildMimirV1CreateCompositeInstruction(a: MimirV1CreateComposite
   return ix(a.programId, [w(a.payer, true), w(a.composite), w(a.tickerClaim), w(a.generationCounter), r(a.adminConfig), r(a.registry),
     w(a.treasury), w(a.colaMint), w(a.payerColaAta), r(MIMIR_V1_SPL_TOKEN_PROGRAM_ID), r(MIMIR_BETA_SYSTEM_PROGRAM_ID),
     ...a.children.flatMap((c) => [c.f2CreditConsumed ? w(c.feed) : r(c.feed), ...(c.ownerDestination ? [w(c.ownerDestination)] : []), ...(c.coreAsset ? [r(c.coreAsset)] : [])]),
-    ...solFeedMeta(a, a.head.s), ...sealSysvar(a.mode)],
+    ...solFeedMeta(a, a.head.s), ...sealSysvar(a.mode), ...oneCharMeta(a, a.params.ticker.length === 1)],
   encodeMimirV1CreateCompositeData(a.mode, a.head, a.colaAmountRaw, a.params));
 }
 

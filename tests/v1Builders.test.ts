@@ -10,7 +10,8 @@ import {
   buildMimirV1CancelCloseInstruction, buildMimirV1ClearRescuedNoticeInstruction, buildMimirV1CloseFeedInstruction, buildMimirV1CloseCompositeInstruction,
   buildMimirV1RenounceClosePowerInstruction, buildMimirV1InitGenerationCounterInstruction, buildMimirV1ClaimRefreshFeesInstruction, buildMimirV1ReclaimExcessRentInstruction,
   findMimirV1AdminConfigPda, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1GenerationCounterPda, findMimirV1IdentityClaimPda,
-  findMimirV1RegistryPda, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, findMimirV1SourceConfigAddress, deriveMimirV1ClassicFeedId,
+  findMimirV1RegistryPda, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, findMimirV1SourceConfigAddress, deriveMimirV1ClassicFeedId, findMimirV1OneCharAllowancePda, findMimirV1FreeClassicVariant,
+  buildMimirV1CreateClassicInstruction,
   mimirV1ClassicExactLen, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction,
   type MimirV1ClassicDefinition, type MimirV1CreateClassicAccounts,
 } from "../src/v1/build.js";
@@ -220,5 +221,27 @@ for (const [n, width] of [[2, 17], [3, 16], [3, 17], [4, 16]] as const) {
     assert.equal(n, 4);
     console.log(`MTP4 N=${n} w=${width}: ${e.keys} keys ${e.bytes} B CREATION_TOO_LARGE`);
   }
+}
+
+// One-char ticker: the v1 allowance `["one-char", payer]` is the very last meta (w), iff the ticker is 1 char.
+{
+  const [allowance] = await findMimirV1OneCharAllowancePda(program, key(10));
+  assert.equal(allowance, web3Pda(enc("one-char"), new PublicKey(key(10)).toBytes())[0].toBase58());
+  const oneChar = { ...refDefinition, feedImage: Uint8Array.from(refDefinition.feedImage) }; oneChar.feedImage.set([1, 88, 0], 313);
+  const base = { ...shape(1, 4, 1), solFeed: key(18), mode: MIMIR_V1_CREATE_MODE.SEAL as 2 };
+  const seal = buildMimirV1CreateClassicInstruction({ ...base, definition: oneChar, oneCharAllowance: allowance });
+  assert.deepEqual(seal.accounts.slice(-3).map((m) => [m.address, m.isWritable]), [[key(18), false], ["Sysvar1nstructions1111111111111111111111111", false], [allowance, true]]);
+  assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, definition: oneChar }), /ONE_CHAR_ALLOWANCE_REQUIRED/);
+  assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, definition: refDefinition, oneCharAllowance: allowance }), /ONE_CHAR_ALLOWANCE_REQUIRED/);
+}
+
+// Next free variant ≥ 1, one batched existence read.
+{
+  let reads = 0;
+  const got = await findMimirV1FreeClassicVariant({ programId: program, baseMint: key(3), quoteMint: key(4), accountsExist: async (xs) => { reads++; return xs.map((_, i) => i < 2); } });
+  assert.equal(reads, 1); assert.equal(got.variant, 3);
+  assert.equal(got.feedId, await deriveMimirV1ClassicFeedId(key(3), key(4), 3));
+  assert.deepEqual([got.feed, got.feedBump], await findMimirV1ClassicFeedPda(program, got.feedId));
+  await assert.rejects(findMimirV1FreeClassicVariant({ programId: program, baseMint: key(3), quoteMint: key(4), maxVariant: 2, accountsExist: async (xs) => xs.map(() => true) }), /VARIANT_UNAVAILABLE/);
 }
 console.log("v1Builders ok");
