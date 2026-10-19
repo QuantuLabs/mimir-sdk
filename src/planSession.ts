@@ -1,4 +1,4 @@
-import { PublicKey, type AccountInfo, type BlockhashWithExpiryBlockHeight, type Commitment, type Connection } from "@solana/web3.js";
+import { PublicKey, type AccountInfo, type BlockhashWithExpiryBlockHeight, type Commitment, type Connection, type RpcResponseAndContext } from "@solana/web3.js";
 import { getMultipleAccountsInfoAndContextChunked } from "./chunkedAccounts.js";
 import type { MimirPlanningReuse, MimirPrefetchedAccount } from "./beta/refreshPlanner.js";
 
@@ -10,6 +10,8 @@ type SessionConnection = Connection & { readonly [SESSION]: true };
 const SESSION = Symbol("mimirPlanSession");
 const learned = new Map<string, Set<string>>();
 const SYSVAR_PREFIX = "Sysvar";
+const CLOCK = "SysvarC1ock11111111111111111111111111111111";
+const SYSVAR_OWNER = "Sysvar1111111111111111111111111111111111111";
 
 function remember(key: string, address: string): void {
   let set = learned.get(key);
@@ -30,6 +32,11 @@ function prefetchedInfo(entry: MimirPrefetchedAccount): AccountInfo<Buffer> {
     lamports: Number(entry.lamports ?? 0) };
 }
 
+function authenticClock(entry: MimirPrefetchedAccount): boolean {
+  const data = Buffer.from(entry.data);
+  return entry.owner === SYSVAR_OWNER && !entry.executable && data.length === 40 && data.readBigUInt64LE(0) === entry.slot && data.readBigInt64LE(32) >= 0n;
+}
+
 function plainCommitment(config: unknown, commitment: Commitment): boolean {
   if (config === undefined || config === commitment) return true;
   if (!config || typeof config !== "object") return false;
@@ -39,7 +46,9 @@ function plainCommitment(config: unknown, commitment: Commitment): boolean {
 
 /**
  * A per-plan view of `connection`: program-owned and executable accounts this target read last time are fetched in one
- * coherent read and served to single-account reads; one blockhash serves every simulation. Sysvars and other accounts stay live.
+ * coherent read and served to single-account reads; a plain multi-account read is served only when every key is served at one
+ * slot; one blockhash serves every simulation. Sysvars are served only to such multi-account reads, from the caller's prefetched
+ * accounts at their slot (Clock only when authentic at it). Other accounts stay live.
  */
 export function mimirPlanSession(connection: Connection, args: Readonly<{ programId: PublicKey; commitment: Commitment; key: string }> & MimirPlanningReuse): Connection {
   if ((connection as Partial<SessionConnection>)[SESSION]) return connection;
@@ -47,10 +56,12 @@ export function mimirPlanSession(connection: Connection, args: Readonly<{ progra
   const learnKey = `${program}|${args.commitment}|${args.key}`;
   const base = connection;
   const served = new Map<string, Served>();
+  const sysvars = new Map<string, Served>();
   const provided = args.prefetchedAccounts ? [...args.prefetchedAccounts] : [];
   const floor = provided.reduce((max, [, entry]) => entry.slot > max ? entry.slot : max, -1n);
   for (const [address, entry] of provided) {
-    if (entry.slot === floor && !address.startsWith(SYSVAR_PREFIX)) served.set(address, { slot: Number(entry.slot), info: prefetchedInfo(entry) });
+    if (entry.slot !== floor || (address === CLOCK && !authenticClock(entry))) continue;
+    (address.startsWith(SYSVAR_PREFIX) ? sysvars : served).set(address, { slot: Number(entry.slot), info: prefetchedInfo(entry) });
   }
   let ready: Promise<void> | null = null;
   const prefetch = () => ready ??= (async () => {
@@ -72,6 +83,15 @@ export function mimirPlanSession(connection: Connection, args: Readonly<{ progra
   };
   const eligible = (address: string, info: AccountInfo<Buffer> | null) =>
     !!info && !address.startsWith(SYSVAR_PREFIX) && (info.executable || info.owner.toBase58() === program);
+  const servedAll = (keys: PublicKey[], config: unknown): RpcResponseAndContext<(AccountInfo<Buffer> | null)[]> | null => {
+    const object = typeof config === "object" && config !== null
+      ? Object.fromEntries(Object.entries(config).filter(([, value]) => value !== undefined)) as { minContextSlot?: number } : undefined;
+    if (keys.length === 0 || !plainCommitment(object ?? config, args.commitment)) return null;
+    const hits = keys.map((key) => served.get(key.toBase58()) ?? sysvars.get(key.toBase58()));
+    const slot = hits[0]?.slot;
+    if (slot === undefined || hits.some((hit) => hit?.slot !== slot) || (object?.minContextSlot ?? 0) > slot) return null;
+    return { context: { slot }, value: hits.map((hit) => copy(hit!.info)) };
+  };
   let blockhash: Promise<BlockhashWithExpiryBlockHeight> | null = args.recentBlockhash ? Promise.resolve({
     blockhash: args.recentBlockhash.blockhash, lastValidBlockHeight: Number(args.recentBlockhash.lastValidBlockHeight) }) : null;
 
@@ -106,6 +126,9 @@ export function mimirPlanSession(connection: Connection, args: Readonly<{ progra
   } as Connection["getAccountInfoAndContext"];
   if (floor >= 0n) {
     session.getMultipleAccountsInfoAndContext = async function (this: Connection, keys: PublicKey[], config?: Parameters<Connection["getMultipleAccountsInfoAndContext"]>[1]) {
+      await prefetch();
+      const hit = servedAll(keys, config);
+      if (hit) return hit;
       const live = floored("", config);
       const response = await base.getMultipleAccountsInfoAndContext.call(this, keys, live);
       if (response.context.slot < (live as { minContextSlot: number }).minContextSlot) throw new Error("MimirPlanSessionContextBelowFloor");

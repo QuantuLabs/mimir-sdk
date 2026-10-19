@@ -8,6 +8,7 @@ import {
   mimirComputeUnitLimitInstruction,
   planMimirRefresh,
   type MimirConsumer,
+  type MimirPrefetchedAccount,
   type MimirRefreshGroup,
   type MimirRefreshPlan,
   type MimirRefreshUnit,
@@ -437,4 +438,143 @@ console.log("refreshPlanner tests passed");
   assert.equal((await getMultipleAccountsInfoAndContextChunked(plain, [b], { commitment: "confirmed" })).context.slot, 8);
   assert.deepEqual(configs.at(-1), { commitment: "confirmed" });
   console.log("plan session floor tests passed");
+}
+
+// Plan session multi reads: the RPC answers every read that reaches it at `slot` (0xee bytes, an authentic Clock) and records its config.
+const sysvarClock = new PublicKey("SysvarC1ock11111111111111111111111111111111");
+const sysvarOwner = address("Sysvar1111111111111111111111111111111111111");
+const clockData = (slot: number, unixTimestamp = 20n) => {
+  const data = Buffer.alloc(40); data.writeBigUInt64LE(BigInt(slot)); data.writeBigInt64LE(unixTimestamp, 32); return data;
+};
+const clockEntry = { data: clockData(9), owner: sysvarOwner };
+async function multiReadSession(name: string, prefetched: readonly (readonly [PublicKey, Partial<MimirPrefetchedAccount>?])[], slot = 9) {
+  const { mimirPlanSession } = await import("../src/planSession.js");
+  const owner = new PublicKey(program), live: unknown[] = [];
+  const answer = (k: PublicKey) => k.equals(sysvarClock) ? { data: clockData(slot), owner: new PublicKey(sysvarOwner), executable: false, lamports: 1 }
+    : { data: Buffer.of(0xee), owner, executable: false, lamports: 1 };
+  const connection = {
+    getAccountInfo: async (k: PublicKey) => answer(k),
+    getMultipleAccountsInfoAndContext: async (ks: PublicKey[], config: unknown) => { live.push(config); return { context: { slot }, value: ks.map(answer) }; },
+  } as never;
+  const prefetchedAccounts = new Map(prefetched.map(([k, entry]): [string, MimirPrefetchedAccount] =>
+    [k.toBase58(), { data: Uint8Array.of(7), slot: 9n, owner: program, ...entry }]));
+  return { live, session: mimirPlanSession(connection, { programId: owner, commitment: "confirmed", key: name, prefetchedAccounts }) };
+}
+
+// Plan session multi reads: keys all served at one slot, the caller's authentic Clock included, are served as copies through every reader shape.
+{
+  const { getMultipleAccountsInfoAndContextChunked } = await import("../src/chunkedAccounts.js");
+  const { createConnectionPlanningRpc } = await import("../src/existingFeedRows.js");
+  const { readMimirBetaAccountCohort } = await import("../src/beta/rpc.js");
+  const a = PublicKey.unique(), b = PublicKey.unique();
+  const { live, session } = await multiReadSession("multi-served", [[a, { data: Uint8Array.of(1) }], [b, { data: Uint8Array.of(2) }], [sysvarClock, clockEntry]]);
+  const read = await session.getMultipleAccountsInfoAndContext([a, b, sysvarClock], "confirmed");
+  assert.equal(read.context.slot, 9);
+  assert.deepEqual(read.value.map((x) => x!.data), [Buffer.of(1), Buffer.of(2), clockData(9)]);
+  assert.ok(read.value[0]!.owner.equals(new PublicKey(program)) && read.value[2]!.owner.equals(new PublicKey(sysvarOwner)));
+  read.value[0]!.data[0] = 99;
+  assert.deepEqual((await session.getMultipleAccountsInfo([a, b], "confirmed")).map((x) => x!.data), [Buffer.of(1), Buffer.of(2)]);
+  assert.equal((await getMultipleAccountsInfoAndContextChunked(session, [b, sysvarClock], { commitment: "confirmed", minContextSlot: 9 })).context.slot, 9);
+  const cohort = await readMimirBetaAccountCohort(createConnectionPlanningRpc(session), [address(a.toBase58()), address(sysvarClock.toBase58())], "confirmed");
+  assert.equal(cohort.slot, 9n); assert.deepEqual(cohort.value.map((x) => Buffer.from(x!.data)), [Buffer.of(1), clockData(9)]);
+  assert.deepEqual(live, []);
+  console.log("plan session served multi-read tests passed");
+}
+
+// Plan session multi reads: keys served at two slots (the caller's set at 9, the learned batch at 10) or a missing key read live.
+{
+  const a = PublicKey.unique(), c = PublicKey.unique(), missing = PublicKey.unique();
+  await (await multiReadSession("multi-mixed", [])).session.getAccountInfo(c, "confirmed");
+  const { live, session } = await multiReadSession("multi-mixed", [[a]], 10);
+  assert.equal((await session.getMultipleAccountsInfoAndContext([c], "confirmed")).context.slot, 10);
+  assert.equal((await session.getMultipleAccountsInfoAndContext([a], "confirmed")).context.slot, 9);
+  assert.equal(live.length, 1);
+  for (const keys of [[a, c], [c, a], [a, missing], [missing, a]]) {
+    const response = await session.getMultipleAccountsInfoAndContext(keys, "confirmed");
+    assert.equal(response.context.slot, 10); assert.ok(response.value.every((x) => x!.data[0] === 0xee));
+  }
+  assert.deepEqual(live, Array(5).fill({ commitment: "confirmed", minContextSlot: 9 }));
+  console.log("plan session mixed-slot multi-read tests passed");
+}
+
+// Plan session multi reads: a dataSlice read goes live; the planning RPC's sliced ProgramData partition, ahead of the served one, converges in one atomic live read.
+{
+  const { createConnectionPlanningRpc } = await import("../src/existingFeedRows.js");
+  const { readMimirBetaAccountCohort, MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA } = await import("../src/beta/rpc.js");
+  const a = PublicKey.unique(), header = [...MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA][0]!;
+  const { live, session } = await multiReadSession("multi-slice", [[a], [new PublicKey(header)]], 10);
+  assert.equal((await session.getMultipleAccountsInfoAndContext([a], { commitment: "confirmed", dataSlice: undefined })).context.slot, 9);
+  const sliced = await session.getMultipleAccountsInfoAndContext([a], { commitment: "confirmed", dataSlice: { offset: 0, length: 1 } });
+  assert.equal(sliced.context.slot, 10); assert.equal(sliced.value[0]!.data[0], 0xee);
+  const cohort = await readMimirBetaAccountCohort(createConnectionPlanningRpc(session), [address(a.toBase58()), header], "confirmed");
+  assert.equal(cohort.slot, 10n); assert.ok(cohort.value.every((x) => x!.data[0] === 0xee));
+  const slice45 = { offset: 0, length: 45 };
+  assert.deepEqual(live, [{ commitment: "confirmed", dataSlice: { offset: 0, length: 1 }, minContextSlot: 9 }, { commitment: "confirmed", minContextSlot: 9, dataSlice: slice45 },
+    { commitment: "confirmed", minContextSlot: 10, dataSlice: slice45 }]);
+  console.log("plan session dataSlice multi-read tests passed");
+}
+
+// Plan session multi reads: a minContextSlot above the served slot reads live at that floor.
+{
+  const { getMultipleAccountsInfoAndContextChunked } = await import("../src/chunkedAccounts.js");
+  const a = PublicKey.unique(), b = PublicKey.unique();
+  const { live, session } = await multiReadSession("multi-min", [[a], [b], [sysvarClock, clockEntry]], 10);
+  assert.equal((await session.getMultipleAccountsInfoAndContext([a, b], { commitment: "confirmed", minContextSlot: 9 })).context.slot, 9);
+  const above = await session.getMultipleAccountsInfoAndContext([a, b], { commitment: "confirmed", minContextSlot: 10 });
+  assert.equal(above.context.slot, 10); assert.ok(above.value.every((x) => x!.data[0] === 0xee));
+  const cohort = await getMultipleAccountsInfoAndContextChunked(session, [a, sysvarClock], { commitment: "confirmed", minContextSlot: 10 });
+  assert.equal(cohort.context.slot, 10); assert.deepEqual(cohort.value[1]!.data, clockData(10));
+  assert.deepEqual(live, Array(2).fill({ commitment: "confirmed", minContextSlot: 10 }));
+  console.log("plan session minContextSlot multi-read tests passed");
+}
+
+// Plan session multi reads: a sysvar is served only from the caller's set at its slot; one not supplied there reads live.
+{
+  const { getMultipleAccountsInfoAndContextChunked } = await import("../src/chunkedAccounts.js");
+  const a = PublicKey.unique(), rent = new PublicKey("SysvarRent111111111111111111111111111111111");
+  const supplied = await multiReadSession("multi-sysvar", [[a], [sysvarClock, clockEntry]], 10);
+  assert.equal((await supplied.session.getMultipleAccountsInfoAndContext([a, sysvarClock], "confirmed")).context.slot, 9);
+  assert.deepEqual(supplied.live, []);
+  const unsupplied: (readonly [PublicKey, Partial<MimirPrefetchedAccount>?])[][] = [[[a]], [[a], [sysvarClock, { ...clockEntry, data: clockData(8), slot: 8n }]]];
+  for (const prefetched of unsupplied) {
+    const { live, session } = await multiReadSession("multi-sysvar", prefetched, 10);
+    const cohort = await getMultipleAccountsInfoAndContextChunked(session, [a, sysvarClock], { commitment: "confirmed" });
+    assert.equal(cohort.context.slot, 10); assert.deepEqual(cohort.value[1]!.data, clockData(10));
+    assert.equal((await session.getMultipleAccountsInfoAndContext([sysvarClock], "confirmed")).context.slot, 10);
+    assert.equal((await session.getMultipleAccountsInfoAndContext([a, rent], "confirmed")).context.slot, 10);
+    assert.equal(live.length, 3);
+  }
+  console.log("plan session sysvar multi-read tests passed");
+}
+
+// Plan session multi reads: only the session commitment, explicit or by an absent config, is served; any other config or option reads live.
+{
+  const a = PublicKey.unique(), b = PublicKey.unique();
+  const { live, session } = await multiReadSession("multi-commitment", [[a], [b]], 10);
+  const served: unknown[] = [undefined, "confirmed", { commitment: "confirmed" }, { commitment: "confirmed", minContextSlot: 9, dataSlice: undefined }];
+  for (const config of served) assert.equal((await session.getMultipleAccountsInfoAndContext([a, b], config as never)).context.slot, 9);
+  assert.deepEqual(live, []);
+  const unserved: unknown[] = [{ minContextSlot: 9 }, { commitment: undefined }, {}, "finalized", { commitment: "finalized" }, { commitment: "confirmed", encoding: "jsonParsed" }];
+  for (const config of unserved) assert.equal((await session.getMultipleAccountsInfoAndContext([a, b], config as never)).context.slot, 10);
+  assert.deepEqual(live, [{ minContextSlot: 9 }, { commitment: undefined, minContextSlot: 9 }, { minContextSlot: 9 }, { commitment: "finalized", minContextSlot: 9 },
+    { commitment: "finalized", minContextSlot: 9 }, { commitment: "confirmed", encoding: "jsonParsed", minContextSlot: 9 }]);
+  console.log("plan session multi-read commitment tests passed");
+}
+
+// Plan session multi reads: a supplied Clock that is not an authentic Clock of its slot is never served; the cohort reads it live.
+{
+  const { getMultipleAccountsInfoAndContextChunked } = await import("../src/chunkedAccounts.js");
+  const a = PublicKey.unique(), negative = clockData(9);
+  negative.writeBigInt64LE(-1n, 32);
+  const authentic = await multiReadSession("multi-clock", [[a], [sysvarClock, clockEntry]]);
+  assert.equal((await getMultipleAccountsInfoAndContextChunked(authentic.session, [a, sysvarClock], { commitment: "confirmed" })).context.slot, 9);
+  assert.deepEqual(authentic.live, []);
+  const forged: Partial<MimirPrefetchedAccount>[] = [{ data: clockData(8) }, { owner: program }, { executable: true }, { data: clockData(9).subarray(0, 39) }, { data: negative }];
+  for (const clock of forged) {
+    const { live, session } = await multiReadSession("multi-clock", [[a], [sysvarClock, { ...clockEntry, ...clock }]]);
+    const cohort = await getMultipleAccountsInfoAndContextChunked(session, [a, sysvarClock], { commitment: "confirmed" });
+    assert.equal(cohort.context.slot, 9); assert.deepEqual(cohort.value[1]!.data, clockData(9)); assert.equal(cohort.value[1]!.executable, false);
+    assert.deepEqual(live, [{ commitment: "confirmed", minContextSlot: 9 }]);
+  }
+  console.log("plan session supplied-Clock multi-read tests passed");
 }
