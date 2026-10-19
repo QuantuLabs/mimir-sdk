@@ -1,0 +1,247 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { PublicKey } from "@solana/web3.js";
+import type { Address } from "@solana/kit";
+import { bytesAddress } from "../src/beta/bytes.js";
+import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
+import {
+  MIMIR_V1_MAINNET_PROGRAM_ID, MIMIR_V1_CREATE_MODE, encodeMimirV1CreateClassicData, encodeMimirV1CreateBeginData, encodeMimirV1GrowData,
+  encodeMimirV1CreateCompositeData, buildMimirV1CreateCompositeInstruction, buildMimirV1TransferFeedInstruction, buildMimirV1NoticeCloseInstruction,
+  buildMimirV1CancelCloseInstruction, buildMimirV1ClearRescuedNoticeInstruction, buildMimirV1CloseFeedInstruction, buildMimirV1CloseCompositeInstruction,
+  buildMimirV1RenounceClosePowerInstruction, buildMimirV1InitGenerationCounterInstruction, buildMimirV1ClaimRefreshFeesInstruction, buildMimirV1ReclaimExcessRentInstruction,
+  findMimirV1AdminConfigPda, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1GenerationCounterPda, findMimirV1IdentityClaimPda,
+  findMimirV1RegistryPda, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, findMimirV1SourceConfigAddress, deriveMimirV1ClassicFeedId, findMimirV1OneCharAllowancePda, findMimirV1FreeClassicVariant,
+  buildMimirV1CreateClassicInstruction,
+  mimirV1ClassicExactLen, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction,
+  type MimirV1ClassicDefinition, type MimirV1CreateClassicAccounts,
+} from "../src/v1/build.js";
+import { MimirV1CreationTooLargeError, measureMimirV1Transaction, planMimirV1ClassicCreation, planMimirV1CompositeCreation, planMimirV1StagedCompositeCreation } from "../src/v1/tx.js";
+
+const program = MIMIR_V1_MAINNET_PROGRAM_ID;
+const programKey = new PublicKey(program);
+const golden = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/layout_v1/${name}.bin`, import.meta.url)));
+const key = (i: number) => bytesAddress(Uint8Array.from({ length: 32 }, (_, j) => j < 2 ? (i >> (8 * j)) & 0xff : (j * 7 + 1) & 0xff));
+const web3Pda = (...seeds: Uint8Array[]) => PublicKey.findProgramAddressSync(seeds.map((s) => Buffer.from(s)), programKey);
+const enc = (s: string) => new TextEncoder().encode(s);
+
+// PDAs: seeds from docs/LAYOUT_V1_CLASSIC.md §2.1.
+{
+  const feedId = key(1); const asset = key(2); const fid = new PublicKey(feedId).toBytes();
+  const cases: [Promise<readonly [Address, number]>, Uint8Array[]][] = [
+    [findMimirV1ClassicFeedPda(program, feedId), [enc("feed_snapshot"), fid]],
+    [findMimirV1CompositePda(program, feedId), [enc("composite_snapshot"), fid]],
+    [findMimirV1TickerClaimPda(program, "SOL"), [enc("ticker"), enc("SOL")]],
+    [findMimirV1GenerationCounterPda(program), [enc("generation")]],
+    [findMimirV1IdentityClaimPda(program, asset), [enc("identity_claim"), new PublicKey(asset).toBytes()]],
+    [findMimirV1AdminConfigPda(program), [enc("admin_config"), Uint8Array.of(1, 0)]],
+    [findMimirV1RegistryPda(program), [enc("mimir_registry"), Uint8Array.of(0, 0)]],
+    [findMimirV1TreasuryPda(program), [enc("protocol_treasury"), Uint8Array.of(1, 0)]],
+    [findMimirV1SourceConfigAddress(program, feedId, 2), [enc("source_config"), fid, Uint8Array.of(2)]],
+  ];
+  for (const [got, seeds] of cases) {
+    const [addr, bump] = await got; const [want, wantBump] = web3Pda(...seeds);
+    assert.equal(addr, want.toBase58()); assert.equal(bump, wantBump);
+  }
+  assert.throws(() => findMimirV1TickerClaimPda(program, "sol"));
+  assert.throws(() => findMimirV1TickerClaimPda(program, "ABCDEFGHIJKLM"));
+}
+
+// feed_id (S-6): v1 mint-pair rule, variant 0 = `0x00`, variant v = `0x01 ‖ v u16`.
+{
+  const { createHash } = await import("node:crypto");
+  const base = key(3); const quote = key(4);
+  const want = createHash("sha256").update("MIMIR_MINT_PAIR_FEED_ID_V1").update(Buffer.of(0))
+    .update(new PublicKey(base).toBytes()).update(new PublicKey(quote).toBytes()).digest();
+  assert.equal(await deriveMimirV1ClassicFeedId(base, quote), new PublicKey(want).toBase58());
+}
+
+// Exact length = the frozen goldens (reference 2,506 B, SOL-quoted 5,251 B) and the MTP4 example (4,046 B).
+const ref = golden("reference_usdc_cpmm_m0"); const solq = golden("sol_quoted_cpmm_m0");
+const refDescriptor = ref.subarray(1558, 1574);
+assert.equal(mimirV1ClassicExactLen([refDescriptor]), ref.length);
+assert.equal(mimirV1ClassicExactLen([solq.subarray(1558, 1574)], [solq.subarray(4299, 4315)]), solq.length);
+const mtp4 = Uint8Array.from(refDescriptor); mtp4[15] = 1; mtp4[14] = 4; mtp4[8] = 1280 & 0xff; mtp4[9] = 1280 >> 8;
+assert.equal(mimirV1ClassicExactLen([mtp4]), 4046);
+
+// CREATE_CLASSIC data, byte-exact (V1_WIRE §2.1): head 8 ‖ COLA u64 ‖ definition 645 ‖ n × 400 ‖ variant u16 = 663 + 400n.
+const refDefinition: MimirV1ClassicDefinition = {
+  feedImage: ref.slice(913, 1238), planImage: ref.slice(1238, 1558), rows: [{ descriptor: ref.slice(1558, 1574), sourceImage: ref.slice(1574, 1958) }], variant: 3,
+};
+const head = { n: 1, s: 0, targetBump: 254, tickerBump: 253, counterBump: 252 };
+const cola = 1_000_000n;
+{
+  const data = encodeMimirV1CreateClassicData(MIMIR_V1_CREATE_MODE.SINGLE, head, cola, refDefinition);
+  assert.deepEqual([...data.subarray(0, 16)], [93, 1, 0, 1, 0, 254, 253, 252, 0x40, 0x42, 0x0f, 0, 0, 0, 0, 0]);
+  assert.equal(data.length, 663 + 400);
+  assert.deepEqual(data.subarray(16, 1061), ref.subarray(913, 1958));
+  assert.deepEqual([...data.subarray(1061)], [3, 0]);
+  assert.equal(encodeMimirV1CreateClassicData(MIMIR_V1_CREATE_MODE.SEAL, head, cola, refDefinition)[2], 2);
+  const begin = encodeMimirV1CreateBeginData(93, head, 16_567, key(9));
+  assert.equal(begin.length, 44); assert.deepEqual([...begin.subarray(0, 12)], [93, 1, 1, 1, 0, 254, 253, 252, 0xb7, 0x40, 0, 0]);
+  assert.deepEqual(begin.subarray(12), new PublicKey(key(9)).toBytes());
+  assert.deepEqual([...encodeMimirV1GrowData(20_480)], [94, 1, 0x00, 0x50, 0, 0]);
+  assert.throws(() => encodeMimirV1CreateClassicData(MIMIR_V1_CREATE_MODE.SINGLE, { ...head, n: 2 }, cola, refDefinition));
+  assert.throws(() => encodeMimirV1CreateBeginData(93, head, 10_240, key(9)));
+}
+
+// CREATE_COMPOSITE data, byte-exact (V1_WIRE §2.3): 74 + 17N.
+const compositeParams = {
+  priceExponent: -8, riskTier: 2, routeabilityCap: 1, maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 300,
+  maxComponentConfidenceBps: 500, maxComponentDispersionBps: 700, ticker: "MAG2", quoteMint: key(30),
+  components: [{ quantityX64: 1n << 64n, ownerDestination: false, coreAsset: false }, { quantityX64: (3n << 64n) | 5n, ownerDestination: true, coreAsset: true }],
+};
+{
+  const cHead = { n: 2, s: 0, targetBump: 250, tickerBump: 249, counterBump: 252 };
+  const data = encodeMimirV1CreateCompositeData(MIMIR_V1_CREATE_MODE.SINGLE, cHead, cola, compositeParams);
+  assert.equal(data.length, 74 + 17 * 2);
+  assert.deepEqual([...data.subarray(0, 42)], [95, 1, 0, 2, 0, 250, 249, 252, 0x40, 0x42, 0x0f, 0, 0, 0, 0, 0, 0xf8, 0xff, 0xff, 0xff, 2, 1,
+    150, 0, 0x2c, 1, 0xf4, 1, 0xbc, 2, 4, 77, 65, 71, 50, 0, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(data.subarray(42, 74), new PublicKey(key(30)).toBytes());
+  assert.deepEqual([...data.subarray(74, 108)], [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 3]);
+  const accounts = { programId: program, payer: key(10), composite: key(20), tickerClaim: key(12), generationCounter: key(13), adminConfig: key(14), registry: key(15),
+    treasury: key(21), colaMint: key(16), payerColaAta: key(17),
+    children: [{ feed: key(31) }, { feed: key(32), f2CreditConsumed: true, ownerDestination: key(33), coreAsset: key(34) }] };
+  const built = buildMimirV1CreateCompositeInstruction({ ...accounts, mode: MIMIR_V1_CREATE_MODE.SINGLE, head: cHead, colaAmountRaw: cola, params: compositeParams });
+  assert.deepEqual(built.accounts.map((m) => [m.address, m.isSigner, m.isWritable]), [
+    [key(10), true, true], [key(20), false, true], [key(12), false, true], [key(13), false, true], [key(14), false, false], [key(15), false, false],
+    [key(21), false, true], [key(16), false, true], [key(17), false, true], ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", false, false],
+    ["11111111111111111111111111111111", false, false], [key(31), false, false], [key(32), false, true], [key(33), false, true], [key(34), false, false]]);
+  assert.throws(() => buildMimirV1CreateCompositeInstruction({ ...accounts, children: [{ feed: key(31) }, { feed: key(32) }], mode: 0, head: cHead, colaAmountRaw: cola, params: compositeParams }));
+  const plan = planMimirV1CompositeCreation({ ...accounts, head: cHead, colaAmountRaw: cola, params: compositeParams, finalLen: 3_288, feedId: key(35) });
+  assert.equal(plan.grows, 0); assert.equal(plan.instructions.length, 1);
+  // SPEC §4.3: N=5, 5 foreign attached children, grow (17,135 B) fits: 29 keys, < 1,500 B.
+  const five = { ...accounts, children: Array.from({ length: 5 }, (_, i) => ({ feed: key(40 + i), ownerDestination: key(50 + i), coreAsset: key(60 + i) })) };
+  const p5 = { ...compositeParams, components: Array.from({ length: 5 }, () => ({ quantityX64: 1n << 64n, ownerDestination: true, coreAsset: true })) };
+  const big = planMimirV1CompositeCreation({ ...five, head: { ...cHead, n: 5 }, colaAmountRaw: cola, params: p5, finalLen: 17_135, feedId: key(35) });
+  assert.equal(big.grows, 1); assert.equal(big.instructions[0]!.data[0], 95); assert.equal(big.instructions[0]!.data[2], 1); assert.equal(big.instructions[2]!.data[2], 2);
+  assert.ok(big.size.keys <= 29 && big.size.bytes! < 1_500, JSON.stringify(big.size));
+  console.log(`composite N=5 foreign attached grow: ${big.size.keys} keys ${big.size.bytes} B`);
+  assert.equal(planMimirV1StagedCompositeCreation({ feePayer: key(10), childTransactions: [plan.instructions, plan.instructions], compositeTransaction: big.instructions }).length, 3);
+}
+
+// 96-103, 63, 91: data bytes and metas (V1_WIRE §2.4-2.13).
+{
+  const flags = (i: { accounts: readonly { address: string; isSigner: boolean; isWritable: boolean }[] }) => i.accounts.map((m) => `${m.isSigner ? "s" : ""}${m.isWritable ? "w" : "r"}`).join(",");
+  const t96 = buildMimirV1TransferFeedInstruction({ programId: program, creator: key(1), target: key(2), identityClaim: key(3), identityClaimBump: 251, asset: key(4), agent: key(5), rootConfig: key(6), collection: key(7) });
+  assert.deepEqual([...t96.data], [96, 1, 251]); assert.equal(flags(t96), "sw,w,w,r,r,r,r,r,r"); assert.equal(t96.accounts[7]!.address, "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d");
+  const t97 = buildMimirV1NoticeCloseInstruction({ programId: program, admin: key(1), adminConfig: key(2), target: key(3), kind: 2 });
+  assert.deepEqual([...t97.data], [97, 1, 2]); assert.equal(flags(t97), "sr,r,w");
+  assert.deepEqual([...buildMimirV1CancelCloseInstruction({ programId: program, admin: key(1), adminConfig: key(2), target: key(3) }).data], [98, 1]);
+  const t99 = buildMimirV1ClearRescuedNoticeInstruction({ programId: program, target: key(3) }); assert.deepEqual([...t99.data], [99, 1]); assert.equal(flags(t99), "w");
+  const t100 = buildMimirV1CloseFeedInstruction({ programId: program, admin: key(1), adminConfig: key(2), feed: key(3), tickerClaim: key(4), creator: key(5), identityClaim: key(6) });
+  assert.deepEqual([...t100.data], [100, 1]); assert.equal(flags(t100), "sr,r,w,w,w,w");
+  const t101 = buildMimirV1CloseCompositeInstruction({ programId: program, admin: key(1), adminConfig: key(2), composite: key(3), tickerClaim: key(4), creator: key(5), treasury: key(6),
+    identity: { ownerDestination: key(7), asset: key(8), claim: key(9) } });
+  assert.deepEqual([...t101.data], [101, 1]); assert.equal(flags(t101), "sr,r,w,w,w,w,w,r,w"); assert.equal(t101.accounts[5]!.address, key(6));
+  assert.equal(buildMimirV1CloseCompositeInstruction({ programId: program, admin: key(1), adminConfig: key(2), composite: key(3), tickerClaim: key(4), creator: key(5), treasury: key(6) }).accounts.length, 6);
+  const t102 = buildMimirV1RenounceClosePowerInstruction({ programId: program, admin: key(1), adminConfig: key(2) }); assert.deepEqual([...t102.data], [102, 1]); assert.equal(flags(t102), "sr,w");
+  const t103 = buildMimirV1InitGenerationCounterInstruction({ programId: program, admin: key(1), adminConfig: key(2), counter: key(3) });
+  assert.deepEqual([...t103.data], [103, 1]); assert.equal(flags(t103), "sw,r,w,r");
+  const t63 = buildMimirV1ClaimRefreshFeesInstruction({ programId: program, composite: key(1), destination: key(2), asset: key(3), expectedOwnerClaimed: 258n, amount: 7n });
+  assert.deepEqual([...t63.data], [63, 2, 1, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0]); assert.equal(flags(t63), "w,w,r");
+  const t91 = buildMimirV1ReclaimExcessRentInstruction({ programId: program, target: key(1), creator: key(2), tickerClaimOwner: key(3) });
+  assert.deepEqual([...t91.data], [91]); assert.equal(flags(t91), "w,w,r");
+}
+
+// Budgets of SPEC §4.3 with the exact serializer. ComputeBudget is message config in TxV1, so it is not a key here.
+let next = 100;
+function shape(n: number, width: number, s: number): MimirV1CreateClassicAccounts & { definition: MimirV1ClassicDefinition; head: typeof head; colaAmountRaw: bigint } {
+  return {
+    programId: program, payer: key(10), feed: key(11), tickerClaim: key(12), generationCounter: key(13), adminConfig: key(14), registry: key(15),
+    colaMint: key(16), payerColaAta: key(17), sourceAccounts: Array.from({ length: n }, () => Array.from({ length: width }, () => key(next++))),
+    ...(s > 0 ? { solFeed: key(18) } : {}),
+    definition: { ...refDefinition, rows: Array.from({ length: n }, () => refDefinition.rows[0]!) }, head: { ...head, n, s }, colaAmountRaw: cola,
+  };
+}
+const cuIx = { programAddress: "ComputeBudget111111111111111111111111111111" as Address, accounts: [], data: Uint8Array.of(2, 0x40, 0x5d, 0x15, 0) };
+const table: [number, number, number, number, number, number][] = [
+  // n, w, s, final len, expected keys (SPEC − ComputeBudget), expected grows
+  [1, 4, 0, 2_506, 15, 0], [3, 8, 1, 9_227, 36, 0], [4, 8, 1, 10_695, 45, 1], [4, 8, 5, 16_567, 45, 1],
+  [5, 4, 0, 7_598, 31, 0], [5, 4, 1, 10_603, 33, 1], [5, 4, 5, 15_435, 33, 1],
+];
+const report: string[] = [];
+for (const [n, width, s, finalLen, keys, grows] of table) {
+  const a = shape(n, width, s);
+  const plan = planMimirV1ClassicCreation({ ...a, finalLen, feedId: key(19), prefix: [cuIx] });
+  assert.equal(plan.grows, grows, `grows N=${n} w=${width} S=${s}`);
+  assert.equal(plan.size.keys, keys, `keys N=${n} w=${width} S=${s}`);
+  assert.ok(plan.size.bytes! <= 4_096);
+  report.push(`N=${n} w=${width} S=${s}: ${plan.size.keys} keys ${plan.size.bytes} B grows ${plan.grows}`);
+}
+for (const width of [7, 8]) {
+  assert.throws(() => planMimirV1ClassicCreation({ ...shape(5, width, 0), finalLen: 8_573, feedId: key(19), prefix: [cuIx] }),
+    (e: unknown) => e instanceof MimirV1CreationTooLargeError && e.code === "CREATION_TOO_LARGE" && (e.bytes ?? 0) > 4_096);
+}
+console.log(report.join("\n"));
+
+// The measure is the bytes compileMimirBetaTransactionV1 produces.
+{
+  const plan = planMimirV1ClassicCreation({ ...shape(1, 4, 0), finalLen: 2_506, feedId: key(19), prefix: [cuIx] });
+  const compiled = await compileMimirBetaTransactionV1({ feePayer: key(10), recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n, instructions: plan.instructions });
+  assert.equal(compiled.serializedTransaction.length, plan.size.bytes);
+  assert.equal(compiled.packet.accountCount, plan.size.keys);
+  assert.equal(measureMimirV1Transaction(key(10), plan.instructions).bytes, plan.size.bytes);
+}
+
+// Sequence: ≤ 10,240 one ix; 16,567 → BEGIN, GROW 20,480→capped 16,567, SEAL; BEGIN/GROW carry the instructions sysvar.
+{
+  const single = planMimirV1ClassicCreation({ ...shape(1, 4, 0), finalLen: 10_240, feedId: key(19) });
+  assert.equal(single.instructions.length, 1); assert.equal(single.instructions[0]!.data[2], 0);
+  const big = planMimirV1ClassicCreation({ ...shape(4, 8, 5), finalLen: 16_567, feedId: key(19) });
+  assert.deepEqual(big.instructions.map((i) => [i.data[0], i.data[0] === 94 ? new DataView(i.data.buffer).getUint32(2, true) : i.data[2]]), [[93, 1], [94, 16_567], [93, 2]]);
+  assert.equal(big.instructions[2]!.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111");
+}
+
+// Refresh metas (SPEC §4.4): tag89 1 src = 6, SOL-quoted = 10; tag87 N=2 = 14, N=5 = 26.
+{
+  const req89 = (c: number, s: number) => ({ feedId: new Uint8Array(32).fill(7), declaredMaxSnapshotAge: 150, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
+    componentCount: c, sourceSetRevision: 1n, planHash: new Uint8Array(32).fill(9), converterSourceCount: s, feedConfigRevision: 1n, ringNewestSlots: Array(c + s).fill(0n) });
+  const vec = (k: number) => Array.from({ length: k }, () => Array.from({ length: 4 }, () => key(next++)));
+  const t89 = buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), sourceAccounts: vec(1), requiresInstructionsSysvar: false, request: req89(1, 0) });
+  assert.equal(t89.accounts.length, 6); assert.deepEqual(t89.accounts[0], { address: key(11), isSigner: false, isWritable: true }); assert.equal(t89.data[0], 89);
+  assert.equal(buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), sourceAccounts: vec(2), requiresInstructionsSysvar: false, request: req89(1, 1) }).accounts.length, 10);
+  const req87 = (n: number) => ({ compositeFeedId: new Uint8Array(32).fill(8), expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
+    componentSourceConfigRevisions: Array(n).fill(1n), maxRefreshFeeLamports: 0n, componentRingNewestSlots: Array(n).fill(0n), converterRingNewestSlots: [] });
+  for (const [n, metas] of [[2, 14], [5, 26]] as const) {
+    const t87 = buildMimirV1FusedCompositeRefreshInstruction({ programId: program, payer: key(10), composite: key(20), registry: key(15), adminConfig: key(14), treasury: key(21),
+      componentAccounts: vec(n), converterAccounts: [], requiresInstructionsSysvar: false, request: { ...req87(n), maxRefreshFeeLamports: 1n } });
+    assert.equal(t87.accounts.length, metas); assert.deepEqual(t87.accounts[1], { address: key(20), isSigner: false, isWritable: true }); assert.equal(t87.data[0], 87);
+  }
+}
+
+// MTP4 vectors (16-17 accounts per source), SPEC §4.3 "N ≤ 3 by keys; confirm with the exact serializer".
+for (const [n, width] of [[2, 17], [3, 16], [3, 17], [4, 16]] as const) {
+  const finalLen = mimirV1ClassicExactLen(Array(n).fill(mtp4));
+  try {
+    const p = planMimirV1ClassicCreation({ ...shape(n, width, 0), finalLen, feedId: key(19), prefix: [cuIx] });
+    assert.ok(n <= 3);
+    console.log(`MTP4 N=${n} w=${width}: ${p.size.keys} keys ${p.size.bytes} B fits`);
+  } catch (e) {
+    assert.ok(e instanceof MimirV1CreationTooLargeError, String(e));
+    assert.equal(n, 4);
+    console.log(`MTP4 N=${n} w=${width}: ${e.keys} keys ${e.bytes} B CREATION_TOO_LARGE`);
+  }
+}
+
+// One-char ticker: the v1 allowance `["one-char", payer]` is the very last meta (w), iff the ticker is 1 char.
+{
+  const [allowance] = await findMimirV1OneCharAllowancePda(program, key(10));
+  assert.equal(allowance, web3Pda(enc("one-char"), new PublicKey(key(10)).toBytes())[0].toBase58());
+  const oneChar = { ...refDefinition, feedImage: Uint8Array.from(refDefinition.feedImage) }; oneChar.feedImage.set([1, 88, 0], 313);
+  const base = { ...shape(1, 4, 1), solFeed: key(18), mode: MIMIR_V1_CREATE_MODE.SEAL as 2 };
+  const seal = buildMimirV1CreateClassicInstruction({ ...base, definition: oneChar, oneCharAllowance: allowance });
+  assert.deepEqual(seal.accounts.slice(-3).map((m) => [m.address, m.isWritable]), [[key(18), false], ["Sysvar1nstructions1111111111111111111111111", false], [allowance, true]]);
+  assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, definition: oneChar }), /ONE_CHAR_ALLOWANCE_REQUIRED/);
+  assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, definition: refDefinition, oneCharAllowance: allowance }), /ONE_CHAR_ALLOWANCE_REQUIRED/);
+}
+
+// Next free variant ≥ 1, one batched existence read.
+{
+  let reads = 0;
+  const got = await findMimirV1FreeClassicVariant({ programId: program, baseMint: key(3), quoteMint: key(4), accountsExist: async (xs) => { reads++; return xs.map((_, i) => i < 2); } });
+  assert.equal(reads, 1); assert.equal(got.variant, 3);
+  assert.equal(got.feedId, await deriveMimirV1ClassicFeedId(key(3), key(4), 3));
+  assert.deepEqual([got.feed, got.feedBump], await findMimirV1ClassicFeedPda(program, got.feedId));
+  await assert.rejects(findMimirV1FreeClassicVariant({ programId: program, baseMint: key(3), quoteMint: key(4), maxVariant: 2, accountsExist: async (xs) => xs.map(() => true) }), /VARIANT_UNAVAILABLE/);
+}
+console.log("v1Builders ok");
