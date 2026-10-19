@@ -257,6 +257,19 @@ export interface V1ClassicProof {
   readonly converterValidUntil: bigint; readonly converterFeedId: Uint8Array; readonly dual: Uint8Array;
 }
 
+function decodeClassicProof(p: Reader): V1ClassicProof {
+  if (!p.magic(K.P_MAGIC, ascii(K.PROOF_MAGIC))) malformed("proof magic is not MIMIRCPR");
+  const proof: V1ClassicProof = {
+    version: p.u16(K.P_VERSION), len: p.u16(K.P_LEN), flags: p.u32(K.P_FLAGS), revision: p.u64(K.P_REVISION), slot: p.u64(K.P_SLOT),
+    primary: decodeEvidence(p.at(K.P_PRIMARY)), converter: decodeEvidence(p.at(K.P_CONVERTER)),
+    converterRevision: p.u64(K.P_CONV_REVISION), converterSlot: p.u64(K.P_CONV_SLOT), converterValidUntil: p.u64(K.P_CONV_VALID_UNTIL),
+    converterFeedId: p.bytes(K.P_CONV_FEED_ID, 32), dual: p.bytes(K.P_DUAL, 4),
+  };
+  if (proof.version !== K.PROOF_VERSION && proof.version !== K.PROOF_VERSION_DUAL) malformed(`proof version ${proof.version}`);
+  if (proof.len !== K.PROOF_LEN) malformed(`proof len ${proof.len}`);
+  return proof;
+}
+
 export interface V1ClassicFeed {
   /** Public v1 `MIMIRSNP` snapshot (512 B), decodable with `decodeFeedSnapshotHeader`; consumers hash exactly these bytes. */
   readonly prefix: Uint8Array;
@@ -264,7 +277,8 @@ export interface V1ClassicFeed {
   readonly selfAddress: Address;
   readonly owner: V1OwnerRecord;
   readonly header: V1ClassicHeader;
-  readonly proof: V1ClassicProof;
+  /** Null while all zero: before the first Fresh tag89 and after every non-Fresh publication. */
+  readonly proof: V1ClassicProof | null;
   readonly definition: V1Definition;
   readonly rows: readonly V1Row[];
   readonly converter: V1ConverterBlock | null;
@@ -291,14 +305,7 @@ export function decodeV1ClassicFeed(data: Uint8Array, address?: Address): V1Clas
   if (header.n < 1 || header.n > K.CLASSIC_MAX_PRIMARY_ROWS || header.s > K.CLASSIC_MAX_CONVERTER_ROWS) malformed("row counts");
   if (header.status > C.STATUS_ACTIVE || header.f2Credit > K.F2_CREDIT_AVAILABLE || h.u16(K.H_RESERVED) !== 0) malformed("header status/f2/reserved");
   const p = r.at(K.CLASSIC_PROOF);
-  if (!p.magic(K.P_MAGIC, ascii(K.PROOF_MAGIC))) malformed("proof magic is not MIMIRCPR");
-  const proof: V1ClassicProof = {
-    version: p.u16(K.P_VERSION), len: p.u16(K.P_LEN), flags: p.u32(K.P_FLAGS), revision: p.u64(K.P_REVISION), slot: p.u64(K.P_SLOT),
-    primary: decodeEvidence(p.at(K.P_PRIMARY)), converter: decodeEvidence(p.at(K.P_CONVERTER)),
-    converterRevision: p.u64(K.P_CONV_REVISION), converterSlot: p.u64(K.P_CONV_SLOT), converterValidUntil: p.u64(K.P_CONV_VALID_UNTIL),
-    converterFeedId: p.bytes(K.P_CONV_FEED_ID, 32), dual: p.bytes(K.P_DUAL, 4),
-  };
-  if (proof.len !== K.PROOF_LEN) malformed(`proof len ${proof.len}`);
+  const proof = isZero(p.bytes(0, K.PROOF_LEN)) ? null : decodeClassicProof(p);
   const rows: V1Row[] = [];
   for (let i = 0; i < header.n; i++) rows.push(decodeRow944(r.at(K.CLASSIC_ROWS + C.SOURCE_ROW_LEN * i)));
   let rowsEnd = K.CLASSIC_ROWS + C.SOURCE_ROW_LEN * header.n;
