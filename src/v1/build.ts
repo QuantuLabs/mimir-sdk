@@ -4,9 +4,10 @@ import { betaError } from "../beta/errors.js";
 import { getProgramDerivedAddressCached } from "../beta/pdaMemo.js";
 import type { MimirBetaInstruction, MimirBetaInstructionAccount } from "../beta/types.js";
 import { computeMimirBetaTickerTariff, deriveMimirBetaClassicFeedId, deriveMimirBetaCompositeFeedId, encodeMimirBetaTicker } from "../beta/abi.js";
-import { encodeMimirFusedClassicData, type MimirFusedClassicRequest } from "../beta/classicExecution.js";
+import { assertMimirClassicConverterAdmitted, encodeMimirFusedClassicData, type MimirFusedClassicRequest } from "../beta/classicExecution.js";
 import { encodeMimirFusedRefreshData, MIMIR_INSTRUCTIONS_SYSVAR_ID, type MimirFusedRefreshRequest } from "../beta/compositeExecution.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "../beta/deployment.js";
+import type { V1Descriptor } from "./decoders.js";
 
 /** V1 mainnet program id (public); builders take the id from config. */
 export const MIMIR_V1_MAINNET_PROGRAM_ID = "hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR" as Address;
@@ -317,29 +318,49 @@ export function buildMimirV1ReclaimExcessRentInstruction(a: Readonly<{ programId
 }
 
 // ---- tag89 / tag87 refresh metas on the V1 accounts (SPEC §4.4; data as 9bea223) ----
-/** tag89: feed(w) = meta 0, registry, per-source vectors, instructions sysvar when a descriptor needs it. */
+/** The decoded V1 feed (`decodeV1ClassicFeed` / `decodeV1CompositeFeed`): primary rows, then converter rows. */
+export type MimirV1RefreshRows = Readonly<{ rows: readonly Readonly<{ descriptor: V1Descriptor }>[]; converter: Readonly<{ rows: readonly Readonly<{ descriptor: V1Descriptor }>[] }> | null }>;
+
+/** Vectors vs the decoded descriptors (width, no duplicate role), converter admission; sysvar iff any row (converter included) has byte 11 == 1. */
+function refreshVectors(tag: 87 | 89, feed: MimirV1RefreshRows, primary: readonly (readonly Address[])[], converter: readonly (readonly Address[])[]) {
+  const ps = feed.rows.map((x) => x.descriptor); const cs = (feed.converter?.rows ?? []).map((x) => x.descriptor);
+  if (primary.length !== ps.length || converter.length !== cs.length) betaError("INVALID_ARGUMENT", `V1 tag${tag} vector count`);
+  assertMimirClassicConverterAdmitted(cs as Parameters<typeof assertMimirClassicConverterAdmitted>[0]);
+  const descriptors = [...ps, ...cs]; const vectors = [...primary, ...converter];
+  vectors.forEach((v, i) => {
+    const d = descriptors[i]!;
+    if (v.length !== d.externalWidth) betaError("INVALID_ARGUMENT", `V1 tag${tag} external vector width`);
+    const roles = v.filter((x, j) => !(x === MIMIR_BETA_SYSTEM_PROGRAM_ID && d.adapterType === 4 && j === 3));
+    if (new Set(roles).size !== roles.length) betaError("INVALID_ARGUMENT", `V1 tag${tag} duplicate role inside one external vector`);
+  });
+  return { descriptors, externals: vectors.flat(), sysvar: descriptors.some((d) => d.requiresIxSysvar === 1) ? [r(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : [] };
+}
+
+/** tag89: feed(w) = meta 0, registry, per-source vectors (primary then converter), instructions sysvar when a descriptor needs it. */
 export function buildMimirV1FusedClassicRefreshInstruction(a: Readonly<{
-  programId: Address; feed: Address; registry: Address; sourceAccounts: readonly (readonly Address[])[];
-  requiresInstructionsSysvar: boolean; request: MimirFusedClassicRequest;
+  programId: Address; feed: Address; registry: Address; decoded: MimirV1RefreshRows; sourceAccounts: readonly (readonly Address[])[]; request: MimirFusedClassicRequest;
 }>): MimirBetaInstruction {
-  if (a.sourceAccounts.length !== a.request.componentCount + a.request.converterSourceCount) betaError("INVALID_ARGUMENT", "V1 tag89 vector count");
-  if (a.sourceAccounts.flat().includes(a.feed)) betaError("INVALID_ARGUMENT", "V1 tag89 writable alias");
-  return ix(a.programId, [w(a.feed), r(a.registry), ...a.sourceAccounts.flat().map((x) => r(x)),
-    ...(a.requiresInstructionsSysvar ? [r(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : [])], encodeMimirFusedClassicData(a.request));
+  const n = a.request.componentCount;
+  if (a.sourceAccounts.length !== n + a.request.converterSourceCount) betaError("INVALID_ARGUMENT", "V1 tag89 vector count");
+  const { externals, sysvar } = refreshVectors(89, a.decoded, a.sourceAccounts.slice(0, n), a.sourceAccounts.slice(n));
+  if (externals.includes(a.feed)) betaError("INVALID_ARGUMENT", "V1 tag89 writable alias");
+  return ix(a.programId, [w(a.feed), r(a.registry), ...externals.map((x) => r(x)), ...sysvar], encodeMimirFusedClassicData(a.request));
 }
 
 /** tag87: payer(s,w), composite(w) = meta 1, registry, admin_config, treasury(w), System, N×w (+s), instructions sysvar when needed. */
 export function buildMimirV1FusedCompositeRefreshInstruction(a: Readonly<{
-  programId: Address; payer: Address; composite: Address; registry: Address; adminConfig: Address; treasury: Address;
-  componentAccounts: readonly (readonly Address[])[]; converterAccounts: readonly (readonly Address[])[];
-  requiresInstructionsSysvar: boolean; request: MimirFusedRefreshRequest;
+  programId: Address; payer: Address; composite: Address; registry: Address; adminConfig: Address; treasury: Address; decoded: MimirV1RefreshRows;
+  componentAccounts: readonly (readonly Address[])[]; converterAccounts: readonly (readonly Address[])[]; request: MimirFusedRefreshRequest;
 }>): MimirBetaInstruction {
-  const externals = [...a.componentAccounts, ...a.converterAccounts].flat();
   if (a.componentAccounts.length !== a.request.componentSourceConfigRevisions.length ||
       a.converterAccounts.length !== a.request.converterRingNewestSlots.length) betaError("INVALID_ARGUMENT", "V1 tag87 vector count");
+  const { descriptors, externals, sysvar } = refreshVectors(87, a.decoded, a.componentAccounts, a.converterAccounts);
+  if (a.request.nextSnapshotRevision === a.request.previousSnapshotRevision && !descriptors.some((d) => d.mode === 4)) {
+    betaError("INVALID_ARGUMENT", "V1 sample-only tag87 requires a mode-4 row");
+  }
   if (new Set([a.payer, a.composite, a.treasury]).size !== 3 || externals.some((x) => x === a.composite || x === a.treasury)) {
     betaError("INVALID_ARGUMENT", "V1 tag87 writable alias");
   }
   return ix(a.programId, [w(a.payer, true), w(a.composite), r(a.registry), r(a.adminConfig), w(a.treasury), r(MIMIR_BETA_SYSTEM_PROGRAM_ID),
-    ...externals.map((x) => r(x)), ...(a.requiresInstructionsSysvar ? [r(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : [])], encodeMimirFusedRefreshData(a.request));
+    ...externals.map((x) => r(x)), ...sysvar], encodeMimirFusedRefreshData(a.request));
 }
