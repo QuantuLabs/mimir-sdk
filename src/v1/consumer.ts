@@ -2,7 +2,8 @@ import type { Address } from "@solana/kit";
 import * as C from "./layout/common.js";
 import * as X from "./layout/composite.js";
 import bs58 from "bs58";
-import { v1CompositePrefixLen, v1Error, V1_COMPOSITE_MAGIC, V1_SNAPSHOT_MAGIC, type V1NoticeKind } from "./decoders.js";
+import { betaError } from "../beta/errors.js";
+import { v1CompositePrefixLen, V1_COMPOSITE_MAGIC, V1_SNAPSHOT_MAGIC, type V1NoticeKind } from "./decoders.js";
 import { fromBase64 } from "../beta/bytes.js";
 import type { MimirBetaFinalizedRpc } from "../beta/rpc.js";
 
@@ -46,9 +47,9 @@ export interface V1ConsumerView {
  * foreign-owned or malformed account and on a generation mismatch (closed and recreated at the same address).
  */
 export function checkV1ConsumerPin(pin: V1ConsumerPin, account: V1ConsumerAccount | null): V1ConsumerView {
-  if (account === null) v1Error("ACCOUNT_MISSING", `${pin.address} does not exist`);
-  if (account.owner === SYSTEM_PROGRAM) v1Error("ACCOUNT_SYSTEM_OWNED", `${pin.address} is System-owned (closed)`);
-  if (account.owner !== pin.programId) v1Error("ACCOUNT_WRONG_OWNER", `${pin.address} is not owned by ${pin.programId}`);
+  if (account === null) betaError("ACCOUNT_NOT_FOUND", `${pin.address} does not exist`);
+  if (account.owner === SYSTEM_PROGRAM) betaError("ACCOUNT_SYSTEM_OWNED", `${pin.address} is System-owned (closed)`);
+  if (account.owner !== pin.programId) betaError("ACCOUNT_OWNER_MISMATCH", `${pin.address} is not owned by ${pin.programId}`);
   const data = account.data;
   const magic = (m: Uint8Array) => data.length >= 8 && m.every((b, i) => data[i] === b);
   let kind: "classic" | "composite";
@@ -57,20 +58,20 @@ export function checkV1ConsumerPin(pin: V1ConsumerPin, account: V1ConsumerAccoun
     kind = "classic"; prefixLen = C.CLASSIC_PREFIX_LEN;
   } else if (magic(V1_COMPOSITE_MAGIC) && data.length > X.CSP_COUNT) {
     const count = data[X.CSP_COUNT]!;
-    if (count < 1 || count > 5) v1Error("ACCOUNT_MALFORMED", `composite count ${count}`);
+    if (count < 1 || count > 5) betaError("ACCOUNT_MALFORMED", `composite count ${count}`);
     kind = "composite"; prefixLen = v1CompositePrefixLen(count);
   } else {
-    return v1Error("ACCOUNT_MALFORMED", `${pin.address} is not a V1 feed`);
+    return betaError("ACCOUNT_MALFORMED", `${pin.address} is not a V1 feed`);
   }
-  if (data.length < prefixLen + OWNER_HEAD_LEN) v1Error("ACCOUNT_MALFORMED", `${pin.address} read is shorter than ${prefixLen + OWNER_HEAD_LEN} B`);
+  if (data.length < prefixLen + OWNER_HEAD_LEN) betaError("ACCOUNT_MALFORMED", `${pin.address} read is shorter than ${prefixLen + OWNER_HEAD_LEN} B`);
   if (bs58.encode(data.subarray(C.PREFIX_SELF_ADDRESS, C.PREFIX_SELF_ADDRESS + 32)) !== pin.address) {
-    v1Error("ACCOUNT_MALFORMED", "prefix @48 is not this account");
+    betaError("ACCOUNT_MALFORMED", "prefix @48 is not this account");
   }
   const view = new DataView(data.buffer, data.byteOffset + prefixLen, OWNER_HEAD_LEN);
   const generation = view.getBigUint64(C.OWNER_GENERATION, true);
   const noticeKind = data[prefixLen + C.OWNER_NOTICE_KIND]!;
-  if (noticeKind > C.NOTICE_ABANDONED) v1Error("ACCOUNT_MALFORMED", `notice_kind ${noticeKind}`);
-  if (generation !== pin.generation) v1Error("GENERATION_MISMATCH", `${pin.address} generation ${generation} != pinned ${pin.generation}`);
+  if (noticeKind > C.NOTICE_ABANDONED) betaError("ACCOUNT_MALFORMED", `notice_kind ${noticeKind}`);
+  if (generation !== pin.generation) betaError("GENERATION_MISMATCH", `${pin.address} generation ${generation} != pinned ${pin.generation}`);
   return {
     kind, prefixLen, generation, closeAfterSlot: view.getBigUint64(C.OWNER_CLOSE_AFTER_SLOT, true),
     noticeKind: noticeKind as V1NoticeKind, notice: v1NoticePolicy(noticeKind as V1NoticeKind),
@@ -86,7 +87,7 @@ export async function readV1ConsumerPin(rpc: Pick<MimirBetaFinalizedRpc, "getAcc
   const value = response?.value;
   if (value === null || value === undefined) return checkV1ConsumerPin(pin, null);
   if (typeof value.owner !== "string" || !Array.isArray(value.data) || typeof value.data[0] !== "string") {
-    v1Error("RPC_MALFORMED", "getAccountInfo returned a malformed account");
+    betaError("RPC_CONTEXT_MISMATCH", "getAccountInfo returned a malformed account");
   }
   return checkV1ConsumerPin(pin, { owner: value.owner as Address, data: fromBase64(value.data[0] as string) });
 }

@@ -61,7 +61,9 @@ export type MimirBetaErrorCode =
   | "COMPOSITE_ALREADY_EXISTS"
   | "CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT"
   | "DLMM_POINT_UNQUALIFIED"
-  | "CALLER_PREFIX_REFUSED";
+  | "CALLER_PREFIX_REFUSED"
+  | "ACCOUNT_SYSTEM_OWNED"
+  | "GENERATION_MISMATCH";
 
 export class MimirBetaError extends Error {
   constructor(

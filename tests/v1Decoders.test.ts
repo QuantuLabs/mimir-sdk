@@ -5,9 +5,10 @@ import bs58 from "bs58";
 import type { Address } from "@solana/kit";
 import {
   checkV1ConsumerPin, createV1RentReader, decodeV1ClassicFeed, decodeV1CompositeFeed, listV1ClassicFeeds, listV1Composites,
-  MimirV1Error, readV1ConsumerPin, v1ClassicAccountLen, v1CompositeAccountLen, v1CreationRentLamports, V1_CONSUMER_READ_LEN,
+  readV1ConsumerPin, v1ClassicAccountLen, v1CompositeAccountLen, v1CreationRentLamports, V1_CONSUMER_READ_LEN,
   type V1RowShape,
 } from "../src/v1/index.js";
+import { MimirBetaError } from "../src/beta/errors.js";
 import { computeMimirRentExemptLamports, decodeMimirRentSysvar, MIMIR_RENT_SYSVAR } from "../src/beta/rent.js";
 
 const fixture = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/layout_v1/${name}`, import.meta.url)));
@@ -22,7 +23,7 @@ const bytes = (d: Uint8Array, o: number, n: number) => d.subarray(o, o + n);
 const addr = (d: Uint8Array, o: number) => bs58.encode(bytes(d, o, 32)) as Address;
 const text = (d: Uint8Array, o: number) => Buffer.from(bytes(d, o, 8)).toString("latin1");
 const pat = (tag: number, n: number) => Uint8Array.from({ length: n }, (_, i) => (i % 2 === 0 ? tag : i & 0xff));
-const isErr = (code: string) => (e: unknown) => e instanceof MimirV1Error && e.code === code;
+const isErr = (code: string) => (e: unknown) => e instanceof MimirBetaError && e.code === code;
 
 // Rent is mainnet (5,080 lamports/byte-year, threshold 1, burn 50%), asserted first.
 const rentData = new Uint8Array(17); view(rentData).setBigUint64(0, 5_080n, true); view(rentData).setFloat64(8, 1, true); rentData[16] = 50;
@@ -271,9 +272,9 @@ const classicGen = u64(classicGold, 512);
 const pin = { programId: PROGRAM, address: classicAddr, generation: classicGen };
 const ok = checkV1ConsumerPin(pin, { owner: PROGRAM, data: classicGold });
 assert.deepEqual(ok, { kind: "classic", prefixLen: 512, generation: classicGen, closeAfterSlot: u64(classicGold, 520), noticeKind: classicGold[528], notice: ["none", "wind-down", "keep"][classicGold[528]!] });
-assert.throws(() => checkV1ConsumerPin(pin, null), isErr("ACCOUNT_MISSING"));
+assert.throws(() => checkV1ConsumerPin(pin, null), isErr("ACCOUNT_NOT_FOUND"));
 assert.throws(() => checkV1ConsumerPin(pin, { owner: "11111111111111111111111111111111" as Address, data: new Uint8Array(0) }), isErr("ACCOUNT_SYSTEM_OWNED"));
-assert.throws(() => checkV1ConsumerPin(pin, { owner: MIMIR_RENT_SYSVAR, data: classicGold }), isErr("ACCOUNT_WRONG_OWNER"));
+assert.throws(() => checkV1ConsumerPin(pin, { owner: MIMIR_RENT_SYSVAR, data: classicGold }), isErr("ACCOUNT_OWNER_MISMATCH"));
 assert.throws(() => checkV1ConsumerPin({ ...pin, generation: classicGen + 1n }, { owner: PROGRAM, data: classicGold }), isErr("GENERATION_MISMATCH"));
 assert.throws(() => checkV1ConsumerPin({ ...pin, address: addr(compGolds[0]!, 48) }, { owner: PROGRAM, data: classicGold }), isErr("ACCOUNT_MALFORMED"));
 assert.throws(() => checkV1ConsumerPin(pin, { owner: PROGRAM, data: classicGold.subarray(0, 528) }), isErr("ACCOUNT_MALFORMED"));
@@ -292,6 +293,6 @@ const pinRpc = (value: unknown) => ({ getAccountInfo: (address: string, config: 
   return { context: { slot: 1n }, value };
 } }) }) as never;
 assert.equal((await readV1ConsumerPin(pinRpc({ owner: PROGRAM, data: [Buffer.from(classicGold.subarray(0, 737)).toString("base64"), "base64"] }), pin)).generation, classicGen);
-await assert.rejects(readV1ConsumerPin(pinRpc(null), pin), isErr("ACCOUNT_MISSING"));
+await assert.rejects(readV1ConsumerPin(pinRpc(null), pin), isErr("ACCOUNT_NOT_FOUND"));
 
 console.log("v1Decoders ok");

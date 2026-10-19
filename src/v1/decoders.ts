@@ -3,22 +3,9 @@ import bs58 from "bs58";
 import * as C from "./layout/common.js";
 import * as K from "./layout/classic.js";
 import * as X from "./layout/composite.js";
+import { betaError } from "../beta/errors.js";
 
-export type MimirV1ErrorCode =
-  | "ACCOUNT_MISSING" | "ACCOUNT_SYSTEM_OWNED" | "ACCOUNT_WRONG_OWNER" | "ACCOUNT_MALFORMED" | "GENERATION_MISMATCH" | "RPC_MALFORMED";
-
-export class MimirV1Error extends Error {
-  constructor(readonly code: MimirV1ErrorCode, message: string) {
-    super(`${code}: ${message}`);
-    this.name = "MimirV1Error";
-  }
-}
-
-export function v1Error(code: MimirV1ErrorCode, message: string): never {
-  throw new MimirV1Error(code, message);
-}
-
-const malformed = (message: string): never => v1Error("ACCOUNT_MALFORMED", message);
+const malformed = (message: string): never => betaError("ACCOUNT_MALFORMED", message);
 const ascii = (text: string) => Uint8Array.from(text, (c) => c.charCodeAt(0));
 export const V1_CLASSIC_MAGIC = ascii(K.CLASSIC_MAGIC);
 export const V1_SNAPSHOT_MAGIC = ascii(K.FEED_SNAPSHOT_MAGIC);
