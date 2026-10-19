@@ -113,7 +113,9 @@ For a fresh AMM v4 or PumpSwap source, an omitted `temporalMode` resolves to
 history) and `prepared.temporalMode` reports it. Pass `"sampled-interval"`
 explicitly to opt into the sampled profile. When resuming with receipts, pass
 the bound `prepared.temporalMode`; an omitted mode on a point-capable resume is
-refused. Inline composite `createClassic` components resolve the same way.
+refused. An explicit `"current-point"` when no selected source supports it is
+refused with `INVALID_ARGUMENT`. Inline composite `createClassic` components
+resolve the same way.
 
 For a standalone Raydium CPMM pool, an omitted or `null` recipe resolves to
 `"native-bounded"`; pass `"spot"` or `"cpmm-quiet-interval-v2"` explicitly to

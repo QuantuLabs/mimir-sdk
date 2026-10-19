@@ -1743,6 +1743,8 @@ for (const token2022Side of ["base", "quote"] as const) {
   assert.ok(prepared.plan.steps.length > 0, `prepared CLMM V1 creation with Token-2022 on ${token2022Side}`);
   assert.equal(prepared.temporalMode, undefined, "non-point families keep their mode");
 }
+await assert.rejects(creationFixture(1, [governanceAuthority], "classic", addr(9), { creationBoundary: { source: "clmm-v1", token2022Side: "base" },
+  temporalMode: "current-point" }), /INVALID_ARGUMENT:temporalMode current-point is unsupported by the selected sources/);
 const pumpswapV1Prepared = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
   creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, temporalMode: "sampled-interval",
 });

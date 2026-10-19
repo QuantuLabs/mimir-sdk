@@ -1663,6 +1663,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     : !selectedPools.some((pool) => pool.creation.adapterType !== 3 && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion))
     ? undefined : committed ? betaError("INVALID_ARGUMENT", "resuming a point-capable source needs its bound temporalMode") : "current-point" as const);
   if (dlmmPoints.includes(true) && temporalMode !== "current-point") betaError("INVALID_ARGUMENT", "a current-point DLMM row needs temporalMode current-point");
+  if (args.temporalMode === "current-point" && !selectedPools.some((pool, i) => (pool.creation.adapterType !== 3 || dlmmPoints[i])
+    && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion))) betaError("INVALID_ARGUMENT", "temporalMode current-point is unsupported by the selected sources");
   const depthFloorBps = args.policy.depthFloorBps ?? 900;
   const sealedFloors = committed ? await Promise.all(selectedPools.map(async (pool, i) => {
     if (!(duals[i] || dlmmPoints[i] || pool.creation.bindingVariant === "routeable") || pool.creation.adapterType !== 3) return undefined;
