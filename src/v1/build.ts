@@ -124,7 +124,7 @@ function createHead(tag: 93 | 95, mode: MimirV1CreateMode, h: MimirV1CreateHead)
 }
 
 function colaAmount(v: bigint): Uint8Array {
-  if (v <= 0n || v >= 1n << 64n) betaError("INVALID_ARGUMENT", "V1 COLA amount out of range");
+  if (v < 0n || v >= 1n << 64n) betaError("INVALID_ARGUMENT", "V1 COLA amount out of range");
   return u64le(v);
 }
 

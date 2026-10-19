@@ -5,3 +5,4 @@ export * from "./discovery.js";
 export * from "./cost.js";
 export * from "./build.js";
 export * from "./tx.js";
+export * from "./definition.js";
