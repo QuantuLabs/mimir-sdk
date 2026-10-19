@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0-v1.3
+
+- V1 refresh preparers: `prepareMimirV1ClassicRefresh(connection, feed, opts)` (tag89) and `prepareMimirV1CompositeRefresh(connection,
+  composite, payer, opts)` (tag87) read the one V1 account (composite: + AdminConfig for the fee cap and treasury), rebuild every row's
+  vector (primary/component, then converter) from its sealed source image (exact pool rediscovery, live tick/bin arrays, native and
+  temporal tails, generation pins; full-membership prefixes checked against the sealed tuples) and return the instruction, a
+  compute-unit limit (`mimirV1RefreshComputeUnitLimit`) and the read slot. `mode: "sample"` signs a sample-only refresh.
+- `mimirV1RowVectors` exposes the per-row vectors on their own.
+
 ## 0.5.0-v1.2
 
 - V1 CREATE_CLASSIC definition producer: `buildMimirV1ClassicDefinition` (V0 feed image, plan image, descriptors, source images as the v1
