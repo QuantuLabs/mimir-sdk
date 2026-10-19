@@ -196,6 +196,19 @@ for (const g of COMPOSITES) {
     assert.throws(() => decodeV1CompositeFeed(bad), isErr("ACCOUNT_MALFORMED"), `byte @${at}`);
   }
   assert.throws(() => decodeV1CompositeFeed(d, addr(d, 16)), isErr("ACCOUNT_MALFORMED"));
+
+  // DUAL row 0 (temporal kind 6): the 64 + 84N proof is zero until the first tag87 -> null; stamped -> decoded.
+  const dualLen = 64 + 84 * n;
+  const dual = new Uint8Array(d.length + dualLen); dual.set(d); dual[rows + 3] = 6;
+  view(dual).setUint32(hdr + 12, dual.length, true);
+  assert.equal(decodeV1CompositeFeed(dual).dualProof, null);
+  const stamped = dual.slice(); stamped.set(Buffer.from("MIMIRCDP"), d.length);
+  view(stamped).setUint16(d.length + 8, 2, true); view(stamped).setUint16(d.length + 10, dualLen, true);
+  assert.deepEqual(decodeV1CompositeFeed(stamped).dualProof?.len, dualLen);
+  for (const [at, value] of [[0, 0], [8, 1], [10, 0]] as const) {
+    const bad = stamped.slice(); bad[d.length + at] = value;
+    assert.throws(() => decodeV1CompositeFeed(bad), isErr("ACCOUNT_MALFORMED"), `DUAL proof byte +${at}`);
+  }
 }
 
 // ---- Exact byte table and live-rent lamports (LAYOUT rent tables).
