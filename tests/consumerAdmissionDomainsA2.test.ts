@@ -24,7 +24,14 @@ const malformed = (p: Promise<unknown>, label: string) => assert.rejects(p, /ver
 const good = payload([cell("A"), cell("B")]);
 assert.deepEqual((await run(good)).reasons, ["SETUP_VIEW_MISSING"], "valid contract: only the setup views are missing");
 await malformed(run(good, null), "no capability");
-await malformed(run(good, { consumerBudgets: [] }), "sha absent from consumerBudgets");
+assert.deepEqual((await run(good, { consumerBudgets: [] })).reasons, ["SETUP_VIEW_MISSING"], "pinned contract absent from consumerBudgets: accepted");
+const goodSha = await mimirSortedJsonSha256(good);
+const pinned = (contractSha: string, pinnedSha: string) => preflightMimirConsumerAdmissionV1({ contract: { contract_sha256: contractSha, payload: good },
+  contractSha256: pinnedSha, cell: CELL, capability: capabilityFor(goodSha, { consumerBudgets: [] }) });
+await malformed(pinned(goodSha, "0".repeat(64)), "actual != pinned");
+await malformed(pinned("0".repeat(64), goodSha), "contract_sha256 != actual");
+await malformed(run(payload([cell("A"), cell("B")], { schema: "mimir-consumer-budget-a1-v1" as never })), "schema");
+await malformed(run(payload([cell("A"), cell("B")], { limits: { keys: 64, targetMaxKeys: 54, bytes: 4096, instructions: 64, cu: 1_400_001 } })), "limits");
 await malformed(run(good, { clusterGenesisHash: "x" }), "wrong genesis");
 await malformed(run(good, { programId: OTHER }), "wrong program");
 await malformed(run(payload([cell("A"), cell("B")], { mimir_program_id: OTHER }), { programId: PROGRAM }), "contract names another deployment");

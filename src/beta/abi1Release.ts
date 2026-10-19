@@ -742,14 +742,13 @@ const consumerCellValid = (c: MimirConsumerBudgetCellV1) => typeof c.case === "s
   inRange(c.instructions, MIMIR_ABI1_LIMITS.outerInstructions) && CONSUMER_STATUS.includes(c.status) &&
   (c.status === "measured" ? inRange(c.cu, MIMIR_ABI1_LIMITS.cu) && c.cu! > 0 : c.cu === null);
 
-/** Hash-pinned contract bound to the verified deployment: listed in its `consumerBudgets`, same genesis/program, and every cell in domain. */
+/** Hash-pinned contract bound to the verified deployment: same genesis/program, and every cell in domain. */
 export async function verifyMimirConsumerBudgetContractV1(contract: MimirConsumerBudgetContractV1, pinnedSha256: string,
   capability: MimirAbi1Capability | undefined): Promise<string> {
   const actual = await mimirSortedJsonSha256(contract.payload);
   const { cases, cells } = contract.payload;
   const m = capability?.manifest;
-  if (!m || !m.consumerBudgets.some((b) => b.schema === "mimir-consumer-budget-a2-v1" && b.sha256 === actual) ||
-      contract.payload.cluster_genesis_hash !== m.clusterGenesisHash || contract.payload.mimir_program_id !== m.programId ||
+  if (!m || contract.payload.cluster_genesis_hash !== m.clusterGenesisHash || contract.payload.mimir_program_id !== m.programId ||
       contract.payload.schema !== "mimir-consumer-budget-a2-v1" || contract.contract_sha256 !== actual || actual !== pinnedSha256 ||
       !cases?.length || new Set(cases).size !== cases.length || !Array.isArray(cells) || cells.some((c) => !cases.includes(c.case) || !consumerCellValid(c)) ||
       new Set(cells.map((c) => JSON.stringify([c.case, c.cell]))).size !== cells.length ||
@@ -801,7 +800,7 @@ export interface MimirConsumerAdmissionV1 {
  */
 export async function preflightMimirConsumerAdmissionV1(args: Readonly<{
   contract?: MimirConsumerBudgetContractV1; contractSha256?: string; cell: string;
-  /** Verified capability of the active deployment; the contract must be one of its `consumerBudgets`. */
+  /** Verified capability of the active deployment; the contract must name its genesis and program. */
   capability?: MimirAbi1Capability;
   /** Applicable setup views: the execution initializer and the fresh-creation packet. Each one absent is a rejection. */
   initializer?: Readonly<{ payer: Address; instructions: readonly MimirBetaInstruction[]; cu: number | null }>;

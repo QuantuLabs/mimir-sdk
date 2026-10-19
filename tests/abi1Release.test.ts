@@ -274,6 +274,8 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
   const views = { initializer: { payer: roles.payer, instructions: initializer, cu: 60_000 }, freshCreation: { payer: roles.payer, instructions: initializer, cu: 70_000 } };
   const ok = await preflightMimirConsumerAdmissionV1({ contract: banked.contract, contractSha256: banked.sha, capability: capFor(banked.sha), cell: cellId, ...views });
   assert.deepEqual([ok.admitted, ok.ownerTargetMet, ok.contractSha256, ok.witness, ok.freshCreation!.cu], [true, true, banked.sha, null, 70_000]);
+  const unlisted = await preflightMimirConsumerAdmissionV1({ contract: banked.contract, contractSha256: banked.sha, capability: { ...capability, manifest: { ...manifest, consumerBudgets: [] } }, cell: cellId, ...views });
+  assert.deepEqual([unlisted.admitted, unlisted.contractSha256], [true, banked.sha], "a pinned contract need not be listed in the manifest");
   // Each applicable setup view is mandatory; a composite cell also needs its five-role witness.
   for (const missing of ["initializer", "freshCreation"] as const) {
     const { [missing]: _, ...rest } = views;
