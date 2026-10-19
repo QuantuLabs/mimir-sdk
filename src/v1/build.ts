@@ -4,9 +4,10 @@ import { betaError } from "../beta/errors.js";
 import { getProgramDerivedAddressCached } from "../beta/pdaMemo.js";
 import type { MimirBetaInstruction, MimirBetaInstructionAccount } from "../beta/types.js";
 import { computeMimirBetaTickerTariff, deriveMimirBetaClassicFeedId, deriveMimirBetaCompositeFeedId, encodeMimirBetaTicker } from "../beta/abi.js";
-import { encodeMimirFusedClassicData, type MimirFusedClassicRequest } from "../beta/classicExecution.js";
+import { assertMimirClassicConverterAdmitted, encodeMimirFusedClassicData, type MimirFusedClassicRequest } from "../beta/classicExecution.js";
 import { encodeMimirFusedRefreshData, MIMIR_INSTRUCTIONS_SYSVAR_ID, type MimirFusedRefreshRequest } from "../beta/compositeExecution.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "../beta/deployment.js";
+import type { V1Descriptor } from "./decoders.js";
 
 /** V1 mainnet program id (public); builders take the id from config. */
 export const MIMIR_V1_MAINNET_PROGRAM_ID = "hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR" as Address;
@@ -70,16 +71,19 @@ export const findMimirV1AssociatedTokenAddress = (owner: Address, mint: Address)
 /** CORE feed_id (S-6): v1 mint-pair rule; variant 0 is admin-only on chain. */
 export const deriveMimirV1ClassicFeedId = deriveMimirBetaClassicFeedId;
 
-/** First variant ≥ 1 whose feed PDA does not exist yet (user creations; variant 0 is the admin's). One batched existence read. */
+/**
+ * First variant ≥ 1 whose feed PDA is not owned by the Mimir program (user creations; variant 0 is the admin's). A pre-funded
+ * System-owned PDA is still free. One batched read; `accountOwners` returns each owner or null (a zero-length `dataSlice` suffices).
+ */
 export async function findMimirV1FreeClassicVariant(a: Readonly<{
-  programId: Address; baseMint: Address; quoteMint: Address; accountsExist: (addresses: readonly Address[]) => Promise<readonly boolean[]>; maxVariant?: number;
+  programId: Address; baseMint: Address; quoteMint: Address; accountOwners: (addresses: readonly Address[]) => Promise<readonly (Address | null)[]>; maxVariant?: number;
 }>): Promise<Readonly<{ variant: number; feedId: Address; feed: Address; feedBump: number }>> {
   const variants = Array.from({ length: a.maxVariant ?? 16 }, (_, i) => i + 1);
   const ids = await Promise.all(variants.map((v) => deriveMimirV1ClassicFeedId(a.baseMint, a.quoteMint, v)));
   const pdas = await Promise.all(ids.map((id) => findMimirV1ClassicFeedPda(a.programId, id)));
-  const exists = await a.accountsExist(pdas.map(([x]) => x));
-  const i = exists.findIndex((x) => !x);
-  if (i < 0 || exists.length !== pdas.length) return betaError("VARIANT_UNAVAILABLE", "no free V1 Classic variant in range");
+  const owners = await a.accountOwners(pdas.map(([x]) => x));
+  const i = owners.findIndex((x) => x !== a.programId);
+  if (i < 0 || owners.length !== pdas.length) return betaError("VARIANT_UNAVAILABLE", "no free V1 Classic variant in range");
   return { variant: variants[i]!, feedId: ids[i]!, feed: pdas[i]![0], feedBump: pdas[i]![1] };
 }
 /** Composite feed_id: v1 rule over the R-08 SourceConfig addresses under the V1 program id. */
@@ -123,8 +127,9 @@ function createHead(tag: 93 | 95, mode: MimirV1CreateMode, h: MimirV1CreateHead)
     byte(h.targetBump, 0, 255, "target bump"), byte(h.tickerBump, 0, 255, "ticker bump"), byte(h.counterBump, 0, 255, "counter bump"));
 }
 
-function colaAmount(v: bigint): Uint8Array {
-  if (v <= 0n || v >= 1n << 64n) betaError("INVALID_ARGUMENT", "V1 COLA amount out of range");
+/** `computeMimirV1TickerTariff(admin base, ticker)`: 0 iff the ticker is 1 char (the one-char allowance pays instead). */
+function colaAmount(v: bigint, oneChar: boolean): Uint8Array {
+  if (v < 0n || v >= 1n << 64n || (v === 0n) !== oneChar) betaError("INVALID_ARGUMENT", "V1 COLA amount must be the ticker tariff (0 iff 1-char ticker)");
   return u64le(v);
 }
 
@@ -138,6 +143,9 @@ export function encodeMimirV1GrowData(newLen: number): Uint8Array {
   if (!Number.isInteger(newLen) || newLen <= MIMIR_V1_MAX_CREATE_LEN || newLen > 0xffff_ffff) betaError("INVALID_ARGUMENT", "V1 GROW length out of range");
   return concatBytes(Uint8Array.of(MIMIR_V1_TAG.GROW_CONSTRUCTING, MIMIR_V1_WIRE_VERSION), u32le(newLen));
 }
+
+/** V0 feed image ticker @313, v1 codec: a 1-11 length byte, or 12 raw ASCII bytes. */
+const FEED_IMAGE_TICKER = 313;
 
 type SingleOrSeal = typeof MIMIR_V1_CREATE_MODE.SINGLE | typeof MIMIR_V1_CREATE_MODE.SEAL;
 
@@ -155,7 +163,7 @@ export function encodeMimirV1CreateClassicData(mode: SingleOrSeal, head: MimirV1
       def.rows.length !== head.n || def.rows.some((x) => x.descriptor.length !== MIMIR_V1_DESCRIPTOR_LEN || x.sourceImage.length !== MIMIR_V1_SOURCE_IMAGE_LEN)) {
     betaError("INVALID_ARGUMENT", "V1 Classic definition does not match the frozen wire");
   }
-  return concatBytes(createHead(93, mode, head), colaAmount(colaAmountRaw), def.feedImage, def.planImage,
+  return concatBytes(createHead(93, mode, head), colaAmount(colaAmountRaw, def.feedImage[FEED_IMAGE_TICKER] === 1), def.feedImage, def.planImage,
     ...def.rows.flatMap((x) => [x.descriptor, x.sourceImage]), u16le(byte(def.variant, 0, 0xffff, "variant")));
 }
 
@@ -174,7 +182,7 @@ export function encodeMimirV1CreateCompositeData(mode: SingleOrSeal, head: Mimir
   if (!/^[A-Z0-9]{1,12}$/.test(p.ticker)) betaError("INVALID_ARGUMENT", "V1 ticker must be 1-12 uppercase ASCII");
   if (!Number.isInteger(p.priceExponent) || p.priceExponent < -36 || p.priceExponent > 19) betaError("INVALID_ARGUMENT", "V1 composite price exponent out of range");
   const exponent = new Uint8Array(4); new DataView(exponent.buffer).setInt32(0, p.priceExponent, true);
-  return concatBytes(createHead(95, mode, head), colaAmount(colaAmountRaw), exponent,
+  return concatBytes(createHead(95, mode, head), colaAmount(colaAmountRaw, p.ticker.length === 1), exponent,
     Uint8Array.of(byte(p.riskTier, 0, 255, "risk tier"), byte(p.routeabilityCap, 0, 255, "routeability cap")),
     ...[p.maxSnapshotAgeSlots, p.maxComponentSnapshotAgeSlots, p.maxComponentConfidenceBps, p.maxComponentDispersionBps].map((v) => u16le(byte(v, 0, 0xffff, "policy"))),
     encodeMimirBetaTicker(p.ticker), addressBytes(p.quoteMint),
@@ -216,9 +224,6 @@ const oneCharMeta = (a: MimirV1CreateCommonAccounts, oneChar: boolean) => {
   if (oneChar !== (a.oneCharAllowance !== undefined)) betaError("ONE_CHAR_ALLOWANCE_REQUIRED", "V1 one-char allowance account is required iff the ticker is 1 char");
   return a.oneCharAllowance ? [w(a.oneCharAllowance)] : [];
 };
-/** V0 feed image ticker @313, v1 codec: a 1-11 length byte, or 12 raw ASCII bytes. */
-const FEED_IMAGE_TICKER = 313;
-
 export function buildMimirV1CreateClassicInstruction(a: MimirV1CreateClassicAccounts & Readonly<{
   mode: SingleOrSeal; head: MimirV1CreateHead; colaAmountRaw: bigint; definition: MimirV1ClassicDefinition;
 }>): MimirBetaInstruction {
@@ -313,29 +318,49 @@ export function buildMimirV1ReclaimExcessRentInstruction(a: Readonly<{ programId
 }
 
 // ---- tag89 / tag87 refresh metas on the V1 accounts (SPEC §4.4; data as 9bea223) ----
-/** tag89: feed(w) = meta 0, registry, per-source vectors, instructions sysvar when a descriptor needs it. */
+/** The decoded V1 feed (`decodeV1ClassicFeed` / `decodeV1CompositeFeed`): primary rows, then converter rows. */
+export type MimirV1RefreshRows = Readonly<{ rows: readonly Readonly<{ descriptor: V1Descriptor }>[]; converter: Readonly<{ rows: readonly Readonly<{ descriptor: V1Descriptor }>[] }> | null }>;
+
+/** Vectors vs the decoded descriptors (width, no duplicate role), converter admission; sysvar iff any row (converter included) has byte 11 == 1. */
+function refreshVectors(tag: 87 | 89, feed: MimirV1RefreshRows, primary: readonly (readonly Address[])[], converter: readonly (readonly Address[])[]) {
+  const ps = feed.rows.map((x) => x.descriptor); const cs = (feed.converter?.rows ?? []).map((x) => x.descriptor);
+  if (primary.length !== ps.length || converter.length !== cs.length) betaError("INVALID_ARGUMENT", `V1 tag${tag} vector count`);
+  assertMimirClassicConverterAdmitted(cs as Parameters<typeof assertMimirClassicConverterAdmitted>[0]);
+  const descriptors = [...ps, ...cs]; const vectors = [...primary, ...converter];
+  vectors.forEach((v, i) => {
+    const d = descriptors[i]!;
+    if (v.length !== d.externalWidth) betaError("INVALID_ARGUMENT", `V1 tag${tag} external vector width`);
+    const roles = v.filter((x, j) => !(x === MIMIR_BETA_SYSTEM_PROGRAM_ID && d.adapterType === 4 && j === 3));
+    if (new Set(roles).size !== roles.length) betaError("INVALID_ARGUMENT", `V1 tag${tag} duplicate role inside one external vector`);
+  });
+  return { descriptors, externals: vectors.flat(), sysvar: descriptors.some((d) => d.requiresIxSysvar === 1) ? [r(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : [] };
+}
+
+/** tag89: feed(w) = meta 0, registry, per-source vectors (primary then converter), instructions sysvar when a descriptor needs it. */
 export function buildMimirV1FusedClassicRefreshInstruction(a: Readonly<{
-  programId: Address; feed: Address; registry: Address; sourceAccounts: readonly (readonly Address[])[];
-  requiresInstructionsSysvar: boolean; request: MimirFusedClassicRequest;
+  programId: Address; feed: Address; registry: Address; decoded: MimirV1RefreshRows; sourceAccounts: readonly (readonly Address[])[]; request: MimirFusedClassicRequest;
 }>): MimirBetaInstruction {
-  if (a.sourceAccounts.length !== a.request.componentCount + a.request.converterSourceCount) betaError("INVALID_ARGUMENT", "V1 tag89 vector count");
-  if (a.sourceAccounts.flat().includes(a.feed)) betaError("INVALID_ARGUMENT", "V1 tag89 writable alias");
-  return ix(a.programId, [w(a.feed), r(a.registry), ...a.sourceAccounts.flat().map((x) => r(x)),
-    ...(a.requiresInstructionsSysvar ? [r(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : [])], encodeMimirFusedClassicData(a.request));
+  const n = a.request.componentCount;
+  if (a.sourceAccounts.length !== n + a.request.converterSourceCount) betaError("INVALID_ARGUMENT", "V1 tag89 vector count");
+  const { externals, sysvar } = refreshVectors(89, a.decoded, a.sourceAccounts.slice(0, n), a.sourceAccounts.slice(n));
+  if (externals.includes(a.feed)) betaError("INVALID_ARGUMENT", "V1 tag89 writable alias");
+  return ix(a.programId, [w(a.feed), r(a.registry), ...externals.map((x) => r(x)), ...sysvar], encodeMimirFusedClassicData(a.request));
 }
 
 /** tag87: payer(s,w), composite(w) = meta 1, registry, admin_config, treasury(w), System, N×w (+s), instructions sysvar when needed. */
 export function buildMimirV1FusedCompositeRefreshInstruction(a: Readonly<{
-  programId: Address; payer: Address; composite: Address; registry: Address; adminConfig: Address; treasury: Address;
-  componentAccounts: readonly (readonly Address[])[]; converterAccounts: readonly (readonly Address[])[];
-  requiresInstructionsSysvar: boolean; request: MimirFusedRefreshRequest;
+  programId: Address; payer: Address; composite: Address; registry: Address; adminConfig: Address; treasury: Address; decoded: MimirV1RefreshRows;
+  componentAccounts: readonly (readonly Address[])[]; converterAccounts: readonly (readonly Address[])[]; request: MimirFusedRefreshRequest;
 }>): MimirBetaInstruction {
-  const externals = [...a.componentAccounts, ...a.converterAccounts].flat();
   if (a.componentAccounts.length !== a.request.componentSourceConfigRevisions.length ||
       a.converterAccounts.length !== a.request.converterRingNewestSlots.length) betaError("INVALID_ARGUMENT", "V1 tag87 vector count");
+  const { descriptors, externals, sysvar } = refreshVectors(87, a.decoded, a.componentAccounts, a.converterAccounts);
+  if (a.request.nextSnapshotRevision === a.request.previousSnapshotRevision && !descriptors.some((d) => d.mode === 4)) {
+    betaError("INVALID_ARGUMENT", "V1 sample-only tag87 requires a mode-4 row");
+  }
   if (new Set([a.payer, a.composite, a.treasury]).size !== 3 || externals.some((x) => x === a.composite || x === a.treasury)) {
     betaError("INVALID_ARGUMENT", "V1 tag87 writable alias");
   }
   return ix(a.programId, [w(a.payer, true), w(a.composite), r(a.registry), r(a.adminConfig), w(a.treasury), r(MIMIR_BETA_SYSTEM_PROGRAM_ID),
-    ...externals.map((x) => r(x)), ...(a.requiresInstructionsSysvar ? [r(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : [])], encodeMimirFusedRefreshData(a.request));
+    ...externals.map((x) => r(x)), ...sysvar], encodeMimirFusedRefreshData(a.request));
 }

@@ -93,6 +93,19 @@ for (const [name, n, s] of [["reference_usdc_cpmm_m0", 1, 0], ["sol_quoted_cpmm_
     assert.throws(() => decodeV1ClassicFeed(bad), isErr("ACCOUNT_MALFORMED"), `byte @${at}`);
   }
   assert.throws(() => decodeV1ClassicFeed(d.subarray(0, d.length - 4)), isErr("ACCOUNT_MALFORMED"));
+
+  // Proof @657: all zero (degraded publication; blank before the first Fresh tag89, rings zero too) -> null, rest unchanged.
+  const degraded = d.slice(); degraded.fill(0, 657, 913);
+  assert.deepEqual(decodeV1ClassicFeed(degraded, addr(d, 48)), { ...f, proof: null });
+  const blank = degraded.slice(); blank.fill(0, 1958, 2502);
+  assert.equal(decodeV1ClassicFeed(blank).proof, null);
+  // A non-zero proof still needs MIMIRCPR, version 1|2 and len 256.
+  for (const [at, value] of [[657, 0], [665, 3], [668, 0]] as const) {
+    const bad = d.slice(); bad[at] = value;
+    assert.throws(() => decodeV1ClassicFeed(bad), isErr("ACCOUNT_MALFORMED"), `proof byte @${at}`);
+  }
+  const stray = degraded.slice(); stray[700] = 1;
+  assert.throws(() => decodeV1ClassicFeed(stray), isErr("ACCOUNT_MALFORMED"));
 }
 
 // ---- Composite goldens: every field against make_goldens.py values (LAYOUT_V1_COMPOSITE.md).

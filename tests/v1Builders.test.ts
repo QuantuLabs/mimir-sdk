@@ -15,6 +15,7 @@ import {
   mimirV1ClassicExactLen, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction,
   type MimirV1ClassicDefinition, type MimirV1CreateClassicAccounts,
 } from "../src/v1/build.js";
+import type { V1Descriptor } from "../src/v1/decoders.js";
 import { MimirV1CreationTooLargeError, measureMimirV1Transaction, planMimirV1ClassicCreation, planMimirV1CompositeCreation, planMimirV1StagedCompositeCreation } from "../src/v1/tx.js";
 
 const program = MIMIR_V1_MAINNET_PROGRAM_ID;
@@ -197,16 +198,30 @@ console.log(report.join("\n"));
   const req89 = (c: number, s: number) => ({ feedId: new Uint8Array(32).fill(7), declaredMaxSnapshotAge: 150, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
     componentCount: c, sourceSetRevision: 1n, planHash: new Uint8Array(32).fill(9), converterSourceCount: s, feedConfigRevision: 1n, ringNewestSlots: Array(c + s).fill(0n) });
   const vec = (k: number) => Array.from({ length: k }, () => Array.from({ length: 4 }, () => key(next++)));
-  const t89 = buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), sourceAccounts: vec(1), requiresInstructionsSysvar: false, request: req89(1, 0) });
+  const desc = (o: Partial<V1Descriptor> = {}): { descriptor: V1Descriptor } => ({ descriptor: { minSlotGap: 0, externalWidth: 4, temporalKind: 0, moduleOffset: 0, moduleLen: 0,
+    mode: 0, requiresIxSysvar: 0, adapterType: 2, adapterVersion: 0, bindingWidth: 4, bindingVersion: 0, derived: false, ...o } });
+  const conv = (o: Partial<V1Descriptor> = {}) => desc({ adapterType: 3, mode: 2, ...o });
+  const feed = (n: number, c: { descriptor: V1Descriptor }[] = []) => ({ rows: Array.from({ length: n }, () => desc()), converter: c.length ? { rows: c } : null });
+  const t89 = buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(1), sourceAccounts: vec(1), request: req89(1, 0) });
   assert.equal(t89.accounts.length, 6); assert.deepEqual(t89.accounts[0], { address: key(11), isSigner: false, isWritable: true }); assert.equal(t89.data[0], 89);
-  assert.equal(buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), sourceAccounts: vec(2), requiresInstructionsSysvar: false, request: req89(1, 1) }).accounts.length, 10);
+  assert.equal(buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(1, [conv()]), sourceAccounts: vec(2), request: req89(1, 1) }).accounts.length, 10);
+  // Sysvar iff any row, converter rows included, has descriptor byte 11 == 1.
+  const sysvar = buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(1, [conv({ requiresIxSysvar: 1 })]), sourceAccounts: vec(2), request: req89(1, 1) });
+  assert.equal(sysvar.accounts.length, 11); assert.equal(sysvar.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111");
+  assert.throws(() => buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(1, [conv({ externalWidth: 7 })]), sourceAccounts: vec(2), request: req89(1, 1) }), /vector width/);
+  assert.throws(() => buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(1, [desc()]), sourceAccounts: vec(2), request: req89(1, 1) }), /CLASSIC_CONVERTER_UNSUPPORTED/);
+  assert.throws(() => buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(2), sourceAccounts: vec(2), request: req89(1, 1) }), /vector count/);
   const req87 = (n: number) => ({ compositeFeedId: new Uint8Array(32).fill(8), expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
     componentSourceConfigRevisions: Array(n).fill(1n), maxRefreshFeeLamports: 0n, componentRingNewestSlots: Array(n).fill(0n), converterRingNewestSlots: [] });
+  const base87 = { programId: program, payer: key(10), composite: key(20), registry: key(15), adminConfig: key(14), treasury: key(21), converterAccounts: [] };
   for (const [n, metas] of [[2, 14], [5, 26]] as const) {
-    const t87 = buildMimirV1FusedCompositeRefreshInstruction({ programId: program, payer: key(10), composite: key(20), registry: key(15), adminConfig: key(14), treasury: key(21),
-      componentAccounts: vec(n), converterAccounts: [], requiresInstructionsSysvar: false, request: { ...req87(n), maxRefreshFeeLamports: 1n } });
+    const t87 = buildMimirV1FusedCompositeRefreshInstruction({ ...base87, decoded: feed(n), componentAccounts: vec(n), request: { ...req87(n), maxRefreshFeeLamports: 1n } });
     assert.equal(t87.accounts.length, metas); assert.deepEqual(t87.accounts[1], { address: key(20), isSigner: false, isWritable: true }); assert.equal(t87.data[0], 87);
   }
+  const s87 = buildMimirV1FusedCompositeRefreshInstruction({ ...base87, decoded: feed(2, [conv({ requiresIxSysvar: 1 })]), componentAccounts: vec(2), converterAccounts: vec(1),
+    request: { ...req87(2), converterRingNewestSlots: [0n], maxRefreshFeeLamports: 1n } });
+  assert.equal(s87.accounts.length, 19); assert.equal(s87.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111");
+  assert.throws(() => buildMimirV1FusedCompositeRefreshInstruction({ ...base87, decoded: feed(2), componentAccounts: vec(2), request: { ...req87(2), nextSnapshotRevision: 0n } }), /mode-4/);
 }
 
 // MTP4 vectors (16-17 accounts per source), SPEC §4.3 "N ≤ 3 by keys; confirm with the exact serializer".
@@ -228,21 +243,28 @@ for (const [n, width] of [[2, 17], [3, 16], [3, 17], [4, 16]] as const) {
   const [allowance] = await findMimirV1OneCharAllowancePda(program, key(10));
   assert.equal(allowance, web3Pda(enc("one-char"), new PublicKey(key(10)).toBytes())[0].toBase58());
   const oneChar = { ...refDefinition, feedImage: Uint8Array.from(refDefinition.feedImage) }; oneChar.feedImage.set([1, 88, 0], 313);
-  const base = { ...shape(1, 4, 1), solFeed: key(18), mode: MIMIR_V1_CREATE_MODE.SEAL as 2 };
+  const base = { ...shape(1, 4, 1), solFeed: key(18), mode: MIMIR_V1_CREATE_MODE.SEAL as 2, colaAmountRaw: computeMimirV1TickerTariff(cola, "X") };
+  assert.equal(base.colaAmountRaw, 0n);
   const seal = buildMimirV1CreateClassicInstruction({ ...base, definition: oneChar, oneCharAllowance: allowance });
   assert.deepEqual(seal.accounts.slice(-3).map((m) => [m.address, m.isWritable]), [[key(18), false], ["Sysvar1nstructions1111111111111111111111111", false], [allowance, true]]);
   assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, definition: oneChar }), /ONE_CHAR_ALLOWANCE_REQUIRED/);
   assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, definition: refDefinition, oneCharAllowance: allowance }), /ONE_CHAR_ALLOWANCE_REQUIRED/);
+  assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, colaAmountRaw: cola, definition: oneChar, oneCharAllowance: allowance }), /ticker tariff/);
+  assert.throws(() => encodeMimirV1CreateClassicData(MIMIR_V1_CREATE_MODE.SINGLE, head, 0n, refDefinition), /ticker tariff/);
+  for (const mode of [MIMIR_V1_CREATE_MODE.SINGLE, MIMIR_V1_CREATE_MODE.SEAL] as const) {
+    assert.equal(new DataView(encodeMimirV1CreateCompositeData(mode, { ...head, n: 2 }, 0n, { ...compositeParams, ticker: "X" }).buffer).getBigUint64(8, true), 0n);
+  }
+  assert.throws(() => encodeMimirV1CreateCompositeData(0, { ...head, n: 2 }, cola, { ...compositeParams, ticker: "X" }), /ticker tariff/);
 }
 
 // Next free variant ≥ 1, one batched existence read.
 {
   let reads = 0;
-  const got = await findMimirV1FreeClassicVariant({ programId: program, baseMint: key(3), quoteMint: key(4), accountsExist: async (xs) => { reads++; return xs.map((_, i) => i < 2); } });
+  const got = await findMimirV1FreeClassicVariant({ programId: program, baseMint: key(3), quoteMint: key(4), accountOwners: async (xs) => { reads++; return xs.map((_, i) => i < 2 ? program : i === 2 ? "11111111111111111111111111111111" as Address : null); } });
   assert.equal(reads, 1); assert.equal(got.variant, 3);
   assert.equal(got.feedId, await deriveMimirV1ClassicFeedId(key(3), key(4), 3));
   assert.deepEqual([got.feed, got.feedBump], await findMimirV1ClassicFeedPda(program, got.feedId));
-  await assert.rejects(findMimirV1FreeClassicVariant({ programId: program, baseMint: key(3), quoteMint: key(4), maxVariant: 2, accountsExist: async (xs) => xs.map(() => true) }), /VARIANT_UNAVAILABLE/);
+  await assert.rejects(findMimirV1FreeClassicVariant({ programId: program, baseMint: key(3), quoteMint: key(4), maxVariant: 2, accountOwners: async (xs) => xs.map(() => program) }), /VARIANT_UNAVAILABLE/);
 }
 // Ticker tariff = v1 checked_ticker_tariff.
 {
