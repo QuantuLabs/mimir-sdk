@@ -99,6 +99,7 @@ for (const [name, n, s] of [["reference_usdc_cpmm_m0", 1, 0], ["sol_quoted_cpmm_
   const degraded = d.slice(); degraded.fill(0, 657, 913);
   assert.deepEqual(decodeV1ClassicFeed(degraded, addr(d, 48)), { ...f, proof: null });
   const blank = degraded.slice(); blank.fill(0, 1958, 2502);
+  if (s === 1) blank.fill(0, 3147, 4299).fill(0, 4699, 5243);
   assert.equal(decodeV1ClassicFeed(blank).proof, null);
   // A non-zero proof still needs MIMIRCPR, version 1|2 and len 256.
   for (const [at, value] of [[657, 0], [665, 3], [668, 0]] as const) {
@@ -197,6 +198,11 @@ for (const g of COMPOSITES) {
     assert.throws(() => decodeV1CompositeFeed(bad), isErr("ACCOUNT_MALFORMED"), `byte @${at}`);
   }
   assert.throws(() => decodeV1CompositeFeed(d, addr(d, 16)), isErr("ACCOUNT_MALFORMED"));
+
+  // B11 blank image: CSP never published (revision 0) and rings zero still decode.
+  const blankCsp = d.slice(); blankCsp.fill(0, 96, 104);
+  for (let i = 0; i < n; i++) blankCsp.fill(0, rows + 1145 * i + 601, rows + 1145 * (i + 1));
+  assert.equal(decodeV1CompositeFeed(blankCsp).snapshot.revision, 0n);
 
   // DUAL row 0 (temporal kind 6): the 64 + 84N proof is zero until the first tag87 -> null; stamped -> decoded.
   const dualLen = 64 + 84 * n;
