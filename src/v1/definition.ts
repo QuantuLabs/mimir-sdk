@@ -9,11 +9,16 @@ import type { MimirBetaClassicPolicy } from "../beta/creation.js";
 import { mimirSourceFlagsFromTemporalMode, type MimirTemporalMode } from "../internal/currentPointCore.js";
 import * as K from "./layout/classic.js";
 import { decodeV1ClassicFeed, v1MembershipLen } from "./decoders.js";
-import { computeMimirV1TickerTariff, deriveMimirV1ClassicFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda,
+import { computeMimirV1TickerTariff, deriveMimirV1ClassicFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1FreeClassicVariant,
   findMimirV1GenerationCounterPda, findMimirV1OneCharAllowancePda, findMimirV1RegistryPda, findMimirV1TickerClaimPda, mimirV1ClassicExactLen,
   MIMIR_V1_FEED_IMAGE_LEN, MIMIR_V1_PLAN_IMAGE_LEN, MIMIR_V1_SOURCE_IMAGE_LEN, type MimirV1ClassicDefinition } from "./build.js";
 import { planMimirV1ClassicCreation, type MimirV1CreationPlan } from "./tx.js";
 import type { MimirBetaInstruction } from "../beta/types.js";
+import { FinalizedRpcReader, type MimirBetaFinalizedRpc } from "../beta/rpc.js";
+import { decodeMimirBetaAdminContext, decodeMimirBetaRegistryContext } from "../beta/context.js";
+import { freshAdapterAccounts } from "../beta/live.js";
+import { mimirClassicRow } from "../beta/classicExecution.js";
+import { conservativeMintOracleSourceConfigFloor } from "../math.js";
 
 const SPL_NATIVE_MINT = "So11111111111111111111111111111111111111112" as Address;
 const FEED_LIFECYCLE_ACTIVE = 3;
@@ -180,4 +185,53 @@ export async function planMimirV1ClassicCreationFromPools(a: PlanMimirV1ClassicC
     sourceAccounts: a.rows.map((r) => r.externals), head: { n: def.n, s: def.s, targetBump: def.feedBump, tickerBump, counterBump },
     colaAmountRaw, finalLen: def.exactLen, feedId: def.feedId, definition: def.definition, ...(a.prefix ? { prefix: a.prefix } : {}) });
   return { ...def, plan, colaAmountRaw };
+}
+
+export interface PrepareMimirV1ClassicCreationArgs {
+  readonly programId: Address; readonly payer: Address; readonly ticker: string;
+  readonly baseMint: Address; readonly quoteMint: Address;
+  /** Discovery-selected pools, row order. Floors: `minLiquidityNative = 1`, depth = `conservativeMintOracleSourceConfigFloor(depth, policy.depthFloorBps ?? 900)`. */
+  readonly pools: readonly MimirBetaEligiblePool[];
+  readonly policy: BuildMimirV1ClassicDefinitionArgs["policy"];
+  /** A fixed variant, or `"new"` = the first variant ≥ 1 whose feed is not a Mimir account. Variant 0 is admin-only. */
+  readonly variant: number | "new";
+  /** Override the default spot rows (recipe + live vector); default: `mimirClassicRow` spot over the captured adapter accounts. */
+  readonly rows?: PlanMimirV1ClassicCreationArgs["rows"];
+  /** The variant-0 SOL feed, required iff the quote is wSOL. */
+  readonly solFeed?: Address;
+  readonly cluster?: "mainnet" | "devnet" | "localnet";
+  readonly prefix?: readonly MimirBetaInstruction[];
+}
+
+/** RPC preparer: one coherent read (admin, registry, mints, pool closures, SOL feed) → `planMimirV1ClassicCreationFromPools`. */
+export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, a: PrepareMimirV1ClassicCreationArgs) {
+  const reader = new FinalizedRpcReader(rpc, "confirmed");
+  const variant = a.variant === "new" ? (await findMimirV1FreeClassicVariant({ programId: a.programId, baseMint: a.baseMint, quoteMint: a.quoteMint,
+    accountOwners: async (xs) => (await reader.accounts(xs)).value.map((x) => x?.owner ?? null) })).variant : a.variant;
+  const [[adminConfig], [registry]] = await Promise.all([findMimirV1AdminConfigPda(a.programId), findMimirV1RegistryPda(a.programId)]);
+  const addresses = [...new Set([adminConfig, registry, a.baseMint, a.quoteMint, ...(a.solFeed ? [a.solFeed] : []),
+    ...a.pools.flatMap((pool) => [...pool.creation.staticAccounts.map((x) => x.address), ...pool.readPlan.allAddresses,
+      ...(pool.creation.observationState ? [pool.creation.observationState] : [])])])];
+  const read = await reader.accounts(addresses);
+  const accounts = new Map(addresses.map((x, i) => [x, read.value[i] ?? null]));
+  const need = (x: Address) => accounts.get(x) ?? betaError("CREATION_CONTEXT_REQUIRED", "V1 creation account missing", x);
+  const admin = await decodeMimirBetaAdminContext(adminConfig, need(adminConfig).data);
+  const epoch = (await decodeMimirBetaRegistryContext(registry, need(registry).data)).registryEpoch;
+  const pools = a.pools.map((pool) => ({ ...pool, minLiquidityNative: 1n,
+    minDepthTo50BpsNative: conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative, a.policy.depthFloorBps ?? 900) }));
+  const rows = a.rows ?? await Promise.all(pools.map(async (pool) => {
+    const live = await freshAdapterAccounts(pool, accounts, true);
+    return mimirClassicRow({ role: "primary", adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion, currentPoint: false,
+      sourceConfig: a.programId, feedConfig: a.programId, sourcingPlan: a.programId, cluster: a.cluster ?? "mainnet",
+      adapterAccounts: pool.creation.adapterType === 2 ? live.slice(0, 4) : live,
+      witness: { feedId: new Uint8Array(32), sourceIndex: 0, ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n,
+        expectedPlanHash: new Uint8Array(32), sourceSetSiblings: [], accountsSiblings: [] } });
+  }));
+  const facts = [...new Set([a.baseMint, a.quoteMint, ...pools.flatMap((pool) => pool.creation.staticAccounts.map((x) => x.address))])]
+    .map((address) => { const x = need(address); return { address, owner: x.owner, executable: x.executable }; });
+  return planMimirV1ClassicCreationFromPools({ programId: a.programId, payer: a.payer, ticker: a.ticker, baseMint: a.baseMint, quoteMint: a.quoteMint,
+    baseDecimals: need(a.baseMint).data[44]!, quoteDecimals: need(a.quoteMint).data[44]!, variant, registryEpoch: epoch, policy: a.policy, pools,
+    physicalAccounts: facts, rows, colaMint: admin.collateralMint ?? betaError("CREATION_CONTEXT_REQUIRED", "V1 admin has no COLA mint"),
+    colaBaseAmountRaw: admin.collateralAmountRaw, ...(a.solFeed ? { solFeed: a.solFeed, solFeedData: need(a.solFeed).data } : {}),
+    ...(a.prefix ? { prefix: a.prefix } : {}) });
 }

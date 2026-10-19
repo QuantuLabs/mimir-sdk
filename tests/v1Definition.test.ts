@@ -76,4 +76,29 @@ assert.equal(ix.accounts[1]!.address, def.feed);
 // Refusals: variant/feed mismatch is impossible by construction; quote wSOL needs the SOL feed; tier floors.
 await assert.rejects(buildMimirV1ClassicDefinition({ ...args, policy: { ...policy, riskTier: 1 } }), /risk-tier floors/);
 await assert.rejects(buildMimirV1ClassicDefinition({ ...args, rows: [] }), /1-5 pools/);
+
+// RPC preparer: one coherent read → the same definition (spot row over the captured CLMM closure).
+const { findMimirV1AdminConfigPda, findMimirV1RegistryPda, prepareMimirV1ClassicCreation } = await import("../src/v1/index.js");
+const [adminAddress] = await findMimirV1AdminConfigPda(programId); const [registryAddress] = await findMimirV1RegistryPda(programId);
+const admin = new Uint8Array(192); const av = view(admin);
+admin.set(new TextEncoder().encode("MIMIRCFG")); av.setUint16(8, 1, true); av.setUint16(10, 192, true); admin[12] = 1; admin[13] = 255;
+admin.fill(1, 16, 48); admin.set(new Uint8Array(32).fill(51), 48); av.setBigUint64(80, 1_000n, true); admin[88] = 1; admin[89] = 3;
+admin.fill(2, 120, 152); av.setBigUint64(152, 1n, true); admin.fill(3, 160, 192);
+const registry = new Uint8Array(128); const rv = view(registry);
+registry.set(new TextEncoder().encode("MIMIRREG")); rv.setUint16(10, 128, true); registry.fill(4, 16, 48); rv.setBigUint64(96, 3n, true);
+const store = new Map<Address, { owner: Address; executable: boolean; data: Uint8Array }>(fixture.fixtureAccounts.map((x) => [x.address, x]));
+store.set(adminAddress, { owner: programId, executable: false, data: admin }); store.set(registryAddress, { owner: programId, executable: false, data: registry });
+const mint = (decimals: number) => { const d = new Uint8Array(82); d[44] = decimals; d[45] = 1; return { owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address, executable: false, data: d }; };
+if (!store.has(c.baseMint)) store.set(c.baseMint, mint(9));
+if (!store.has(c.quoteMint)) store.set(c.quoteMint, mint(6));
+const rpcAccount = (x: Address) => { const a = store.get(x); return a ? { owner: a.owner, executable: a.executable, lamports: 1n, rentEpoch: 0n,
+  space: BigInt(a.data.length), data: [Buffer.from(a.data).toString("base64"), "base64"] } : null; };
+const rpc = { getAccountInfo: (x: Address) => ({ send: async () => ({ context: { slot: 9n }, value: rpcAccount(x) }) }),
+  getMultipleAccounts: (xs: readonly Address[]) => ({ send: async () => ({ context: { slot: 9n }, value: xs.map(rpcAccount) }) }) };
+const prepared = await prepareMimirV1ClassicCreation(rpc, { programId, payer: addr(50), ticker: "SOLX", baseMint: c.baseMint, quoteMint: c.quoteMint,
+  pools: [pool], policy, variant: "new" });
+assert.equal(prepared.definition.variant, 1);
+assert.equal(prepared.colaAmountRaw, 500n);
+assert.equal(prepared.plan.instructions.length, 1);
+assert.equal(decodeV1Descriptor(prepared.definition.rows[0]!.descriptor).mode, d.mode);
 console.log("v1Definition ok");
