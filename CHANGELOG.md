@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-onetx.105
+
+- `verifyMimirConsumerBudgetContractV1` (and so `preflightMimirConsumerAdmissionV1`) no longer requires the consumer budget contract to be listed in the manifest's `consumerBudgets`. The contract is still bound by its hash pin (`contract_sha256` and the caller's pinned sha both equal the payload hash), the verified deployment's genesis and program id, the schema, the limits and the cell domains. `verifyMimirAbi1Capability`'s optional `consumerContractSha256` check is unchanged.
+
 ## 0.4.0-onetx.104
 
 - Caller prefix isolation is message-wide: the runtime gives every account the union of its roles across the message, so a prefix may not reference a core signer in any role, may not write an account the core references, and may reference an account the core writes only read-only and only if it is the authority, the declared funding token account or a burn mint. The funding account's lamports must be unchanged and each burn mint's simulated transition must be exactly the core burn.
