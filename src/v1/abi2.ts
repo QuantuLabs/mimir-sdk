@@ -16,9 +16,9 @@ export const MIMIR_V1_CAPABILITY_MANIFEST_SCHEMA = "mimir-capability-manifest-v1
 export const MIMIR_V1_ABI = "ABI-2";
 /** Tags the V1 program dispatches. */
 export const MIMIR_V1_CAPABILITY_TAGS = MIMIR_V1_TAG;
-/** Tags ABI-1 consumers knew that the V1 program refuses: the deleted ABI-1 tags and the ABI-1 execution initializers 88/90. */
+/** Tags the V1 program refuses: the deleted ABI-1 tags, the ABI-1 execution initializers 88/90 and the feed-closing tags 97-102. */
 export const MIMIR_V1_REMOVED_TAGS = Object.freeze([...MIMIR_DELETED_CLASSIC_TAGS, ...MIMIR_REMOVED_COMPOSITE_TAGS,
-  MIMIR_INIT_FUSED_COMPOSITE_TAG, MIMIR_INIT_FUSED_CLASSIC_TAG].sort((a, b) => a - b));
+  MIMIR_INIT_FUSED_COMPOSITE_TAG, MIMIR_INIT_FUSED_CLASSIC_TAG, 97, 98, 99, 100, 101, 102].sort((a, b) => a - b));
 /** Transaction v1 limits (unchanged from ABI-1); realloc growth is the V1 create/grow step. */
 export const MIMIR_V1_LIMITS = Object.freeze({ ...MIMIR_ABI1_LIMITS, reallocGrowth: MIMIR_V1_MAX_CREATE_LEN });
 /** V1 account layout the manifest pins, from `./layout`. Composite prefix P = prefixFixed + prefixPerComponent × N. */

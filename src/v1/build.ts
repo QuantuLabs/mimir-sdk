@@ -17,8 +17,7 @@ export const MIMIR_V1_MPL_CORE_PROGRAM_ID = "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94r
 
 export const MIMIR_V1_TAG = Object.freeze({
   CLAIM_REFRESH_FEES: 63, REFRESH_FUSED_COMPOSITE: 87, REFRESH_FUSED_CLASSIC: 89, RECLAIM_EXCESS_RENT: 91,
-  CREATE_CLASSIC: 93, GROW_CONSTRUCTING: 94, CREATE_COMPOSITE: 95, TRANSFER_FEED: 96, NOTICE_CLOSE: 97, CANCEL_CLOSE: 98,
-  CLEAR_RESCUED_NOTICE: 99, CLOSE_FEED: 100, CLOSE_COMPOSITE: 101, RENOUNCE_CLOSE_POWER: 102, INIT_GENERATION_COUNTER: 103,
+  CREATE_CLASSIC: 93, GROW_CONSTRUCTING: 94, CREATE_COMPOSITE: 95, TRANSFER_FEED: 96, INIT_GENERATION_COUNTER: 103,
 } as const);
 export const MIMIR_V1_WIRE_VERSION = 1;
 export const MIMIR_V1_CREATE_MODE = Object.freeze({ SINGLE: 0, BEGIN: 1, SEAL: 2 } as const);
@@ -275,32 +274,6 @@ export function buildMimirV1TransferFeedInstruction(a: Readonly<{
 }
 
 export const MIMIR_V1_NOTICE_KIND = Object.freeze({ DISCRETIONARY: 1, ABANDONED: 2 } as const);
-export function buildMimirV1NoticeCloseInstruction(a: Readonly<{ programId: Address; admin: Address; adminConfig: Address; target: Address; kind: 1 | 2 }>): MimirBetaInstruction {
-  if (a.kind !== 1 && a.kind !== 2) betaError("INVALID_ARGUMENT", "V1 notice kind must be 1 or 2");
-  return ix(a.programId, [r(a.admin, true), r(a.adminConfig), w(a.target)], tagOnly(MIMIR_V1_TAG.NOTICE_CLOSE, a.kind));
-}
-export function buildMimirV1CancelCloseInstruction(a: Readonly<{ programId: Address; admin: Address; adminConfig: Address; target: Address }>): MimirBetaInstruction {
-  return ix(a.programId, [r(a.admin, true), r(a.adminConfig), w(a.target)], tagOnly(MIMIR_V1_TAG.CANCEL_CLOSE));
-}
-export function buildMimirV1ClearRescuedNoticeInstruction(a: Readonly<{ programId: Address; target: Address }>): MimirBetaInstruction {
-  return ix(a.programId, [w(a.target)], tagOnly(MIMIR_V1_TAG.CLEAR_RESCUED_NOTICE));
-}
-export function buildMimirV1CloseFeedInstruction(a: Readonly<{
-  programId: Address; admin: Address; adminConfig: Address; feed: Address; tickerClaim: Address; creator: Address; identityClaim?: Address; treasury?: Address;
-}>): MimirBetaInstruction {
-  return ix(a.programId, [r(a.admin, true), r(a.adminConfig), w(a.feed), w(a.tickerClaim), w(a.creator),
-    ...(a.identityClaim ? [w(a.identityClaim)] : []), ...(a.treasury ? [w(a.treasury)] : [])], tagOnly(MIMIR_V1_TAG.CLOSE_FEED));
-}
-export function buildMimirV1CloseCompositeInstruction(a: Readonly<{
-  programId: Address; admin: Address; adminConfig: Address; composite: Address; tickerClaim: Address; creator: Address; treasury: Address;
-  identity?: Readonly<{ ownerDestination: Address; asset: Address; claim: Address }>;
-}>): MimirBetaInstruction {
-  return ix(a.programId, [r(a.admin, true), r(a.adminConfig), w(a.composite), w(a.tickerClaim), w(a.creator), w(a.treasury),
-    ...(a.identity ? [w(a.identity.ownerDestination), r(a.identity.asset), w(a.identity.claim)] : [])], tagOnly(MIMIR_V1_TAG.CLOSE_COMPOSITE));
-}
-export function buildMimirV1RenounceClosePowerInstruction(a: Readonly<{ programId: Address; admin: Address; adminConfig: Address }>): MimirBetaInstruction {
-  return ix(a.programId, [r(a.admin, true), w(a.adminConfig)], tagOnly(MIMIR_V1_TAG.RENOUNCE_CLOSE_POWER));
-}
 export function buildMimirV1InitGenerationCounterInstruction(a: Readonly<{ programId: Address; admin: Address; adminConfig: Address; counter: Address }>): MimirBetaInstruction {
   return ix(a.programId, [w(a.admin, true), r(a.adminConfig), w(a.counter), r(MIMIR_BETA_SYSTEM_PROGRAM_ID)], tagOnly(MIMIR_V1_TAG.INIT_GENERATION_COUNTER));
 }

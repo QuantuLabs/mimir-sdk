@@ -71,7 +71,7 @@ const capability = await verify(manifest, { consumerContractSha256: h("4"), reci
 assert.equal(capability.manifestSha256, await mimirSortedJsonSha256(manifest));
 assert.equal(capability.cells.get("damm-publish")?.cuAfter, 42_000);
 assert.deepEqual(MIMIR_V1_CAPABILITY_TAGS, MIMIR_V1_TAG);
-assert.deepEqual(MIMIR_V1_REMOVED_TAGS, [59, 60, 65, 66, 67, 68, 69, 70, 71, 72, 77, 82, 83, 88, 90]);
+assert.deepEqual(MIMIR_V1_REMOVED_TAGS, [59, 60, 65, 66, 67, 68, 69, 70, 71, 72, 77, 82, 83, 88, 90, 97, 98, 99, 100, 101, 102]);
 assert.deepEqual([MIMIR_V1_STATE.classic.rowsOffset, MIMIR_V1_STATE.classic.prefixLength, MIMIR_V1_STATE.composite.prefixFixed,
   MIMIR_V1_STATE.composite.prefixPerComponent, MIMIR_V1_STATE.classic.rowLength, MIMIR_V1_STATE.classic.converterFixedLength], [1_558, 512, 320, 80, 944, 1_797]);
 
@@ -99,14 +99,10 @@ await fails(verify(manifest, { recipes: [damm as never], packet: { action: "samp
 await assert.rejects(verifyMimirAbi1Capability({ manifest: manifest as unknown as MimirCapabilityManifestV1,
   expectedManifestSha256: await mimirSortedJsonSha256(manifest), observed }), /ABI-1 capability mismatch: schema/);
 
-// The draft mainnet manifest (scripts/v1-abi2-manifest.mjs) passes against its recorded live observation.
+// The pinned manifest of the previous mainnet program still lists the feed-closing tags 97-102, so this SDK refuses it.
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/v1/${name}`, import.meta.url), "utf8");
 const draft = JSON.parse(fixture("abi2-mainnet-draft-manifest.json")) as MimirV1CapabilityManifest;
-const draftObserved = JSON.parse(fixture("abi2-mainnet-draft-observation.json"));
-const draftCapability = await verifyMimirAbi2Capability({ manifest: draft, expectedManifestSha256: fixture("abi2-mainnet-draft-manifest.sha256").trim(), observed: draftObserved });
-assert.deepEqual([draft.programId, draft.elfSha256, draft.elfLength, draft.consumerBudgets.length, draftCapability.cells.size],
-  ["hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR", "cf93adcd3d58798a3bebd729f25a85e0572c99ce91513b1b6c1e05110d13ee55", 1_260_696, 0, 52]);
 await fails(verifyMimirAbi2Capability({ manifest: draft, expectedManifestSha256: fixture("abi2-mainnet-draft-manifest.sha256").trim(),
-  observed: { ...draftObserved, deploymentSlot: draftObserved.deploymentSlot + 1 } }), "deployment/ELF");
+  observed: JSON.parse(fixture("abi2-mainnet-draft-observation.json")) }), "tags");
 
 console.log("v1Abi2Capability ok");

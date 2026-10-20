@@ -6,9 +6,8 @@ import { bytesAddress } from "../src/beta/bytes.js";
 import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
 import {
   MIMIR_V1_MAINNET_PROGRAM_ID, MIMIR_V1_CREATE_MODE, encodeMimirV1CreateClassicData, encodeMimirV1CreateBeginData, encodeMimirV1GrowData,
-  encodeMimirV1CreateCompositeData, buildMimirV1CreateCompositeInstruction, buildMimirV1TransferFeedInstruction, buildMimirV1NoticeCloseInstruction,
-  buildMimirV1CancelCloseInstruction, buildMimirV1ClearRescuedNoticeInstruction, buildMimirV1CloseFeedInstruction, buildMimirV1CloseCompositeInstruction,
-  buildMimirV1RenounceClosePowerInstruction, buildMimirV1InitGenerationCounterInstruction, buildMimirV1ClaimRefreshFeesInstruction, buildMimirV1ReclaimExcessRentInstruction,
+  encodeMimirV1CreateCompositeData, buildMimirV1CreateCompositeInstruction, buildMimirV1TransferFeedInstruction,
+  buildMimirV1InitGenerationCounterInstruction, buildMimirV1ClaimRefreshFeesInstruction, buildMimirV1ReclaimExcessRentInstruction,
   findMimirV1AdminConfigPda, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1GenerationCounterPda, findMimirV1IdentityClaimPda,
   findMimirV1RegistryPda, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, findMimirV1SourceConfigAddress, deriveMimirV1ClassicFeedId, findMimirV1OneCharAllowancePda, findMimirV1FreeClassicVariant,
   buildMimirV1CreateClassicInstruction, computeMimirV1TickerTariff,
@@ -120,26 +119,11 @@ const compositeParams = {
   assert.equal(planMimirV1StagedCompositeCreation({ feePayer: key(10), childTransactions: [plan.instructions, plan.instructions], compositeTransaction: big.instructions }).length, 3);
 }
 
-// 96-103, 63, 91: data bytes and metas (V1_WIRE §2.4-2.13).
+// 96, 103, 63, 91: data bytes and metas (V1_WIRE §2.4-2.13).
 {
   const flags = (i: { accounts: readonly { address: string; isSigner: boolean; isWritable: boolean }[] }) => i.accounts.map((m) => `${m.isSigner ? "s" : ""}${m.isWritable ? "w" : "r"}`).join(",");
   const t96 = buildMimirV1TransferFeedInstruction({ programId: program, creator: key(1), target: key(2), identityClaim: key(3), identityClaimBump: 251, asset: key(4), agent: key(5), rootConfig: key(6), collection: key(7) });
   assert.deepEqual([...t96.data], [96, 1, 251]); assert.equal(flags(t96), "sw,w,w,r,r,r,r,r,r"); assert.equal(t96.accounts[7]!.address, "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d");
-  const t97 = buildMimirV1NoticeCloseInstruction({ programId: program, admin: key(1), adminConfig: key(2), target: key(3), kind: 2 });
-  assert.deepEqual([...t97.data], [97, 1, 2]); assert.equal(flags(t97), "sr,r,w");
-  assert.deepEqual([...buildMimirV1CancelCloseInstruction({ programId: program, admin: key(1), adminConfig: key(2), target: key(3) }).data], [98, 1]);
-  const t99 = buildMimirV1ClearRescuedNoticeInstruction({ programId: program, target: key(3) }); assert.deepEqual([...t99.data], [99, 1]); assert.equal(flags(t99), "w");
-  const t100 = buildMimirV1CloseFeedInstruction({ programId: program, admin: key(1), adminConfig: key(2), feed: key(3), tickerClaim: key(4), creator: key(5), identityClaim: key(6) });
-  assert.deepEqual([...t100.data], [100, 1]); assert.equal(flags(t100), "sr,r,w,w,w,w");
-  const t100t = buildMimirV1CloseFeedInstruction({ programId: program, admin: key(1), adminConfig: key(2), feed: key(3), tickerClaim: key(4), creator: key(5), identityClaim: key(6), treasury: key(7) });
-  assert.equal(flags(t100t), "sr,r,w,w,w,w,w"); assert.equal(t100t.accounts[6]!.address, key(7));
-  const t100n = buildMimirV1CloseFeedInstruction({ programId: program, admin: key(1), adminConfig: key(2), feed: key(3), tickerClaim: key(4), creator: key(5), treasury: key(7) });
-  assert.equal(flags(t100n), "sr,r,w,w,w,w"); assert.equal(t100n.accounts[5]!.address, key(7));
-  const t101 = buildMimirV1CloseCompositeInstruction({ programId: program, admin: key(1), adminConfig: key(2), composite: key(3), tickerClaim: key(4), creator: key(5), treasury: key(6),
-    identity: { ownerDestination: key(7), asset: key(8), claim: key(9) } });
-  assert.deepEqual([...t101.data], [101, 1]); assert.equal(flags(t101), "sr,r,w,w,w,w,w,r,w"); assert.equal(t101.accounts[5]!.address, key(6));
-  assert.equal(buildMimirV1CloseCompositeInstruction({ programId: program, admin: key(1), adminConfig: key(2), composite: key(3), tickerClaim: key(4), creator: key(5), treasury: key(6) }).accounts.length, 6);
-  const t102 = buildMimirV1RenounceClosePowerInstruction({ programId: program, admin: key(1), adminConfig: key(2) }); assert.deepEqual([...t102.data], [102, 1]); assert.equal(flags(t102), "sr,w");
   const t103 = buildMimirV1InitGenerationCounterInstruction({ programId: program, admin: key(1), adminConfig: key(2), counter: key(3) });
   assert.deepEqual([...t103.data], [103, 1]); assert.equal(flags(t103), "sw,r,w,r");
   const t63 = buildMimirV1ClaimRefreshFeesInstruction({ programId: program, composite: key(1), destination: key(2), asset: key(3), expectedOwnerClaimed: 258n, amount: 7n });
