@@ -42,6 +42,14 @@ for (const name of names) {
   assert.equal(v.getBigUint64(35, true), v.getBigUint64(43, true), "sample: new == previous");
   assert.equal(p.instruction.data[93], 1, "sample: ensure floors by default");
 }
+// Sample-only needs a temporal-module, converter or q<N row; an all-required S=0 feed without modules requires publish.
+for (const [name, ok] of [["usdc_ammv4_sampled.json", true], ["sol_quoted_orca.json", true], ["sol_usdc_clmm.json", false], ["usdc_2src_clmm_orca.json", false]] as const) {
+  const f = load(name);
+  for (const exactSample of [false, true]) {
+    const run = prepareMimirV1ClassicRefresh(staticConnection(f.slot, f.accounts), f.request.feed, { programId: f.programId, cluster: f.cluster, mode: "sample", exactSample });
+    if (ok) assert.equal((await run).mode, "sample", name); else await assert.rejects(run, (e: { code?: string; message: string }) => e.code === "INVALID_ARGUMENT" && /requires publish/.test(e.message), name);
+  }
+}
 
 // Wrong owner, and a full-membership row whose sealed tuple no longer matches the live vector.
 {

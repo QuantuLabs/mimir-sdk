@@ -105,6 +105,8 @@ export async function prepareMimirV1ClassicRefresh(connection: Connection, feed:
   const account = await readProgramAccount(connection, feed, programId, opts.commitment ?? "confirmed");
   const decoded = decodeV1ClassicFeed(account.data, feed);
   if (decoded.header.status !== C.STATUS_ACTIVE) betaError("PLAN_STALE", "V1 Classic feed is not active", feed);
+  if (mode === "sample" && decoded.header.s === 0 && decoded.definition.planImage[K.PLAN_OFFSET_MIN_SOURCES]! >= decoded.header.n &&
+      decoded.rows.every((r) => r.descriptor.moduleLen === 0)) betaError("INVALID_ARGUMENT", "V1 Classic feed has no sample-eligible row: this feed requires publish", feed);
   const rows = [...decoded.rows, ...(decoded.converter?.rows ?? [])];
   const [vectors, [registry]] = await Promise.all([mimirV1RowVectors(connection, rows, decoded.memberships, opts), findMimirV1RegistryPda(programId)]);
   const { feedImage, planImage } = decoded.definition;
