@@ -169,8 +169,8 @@ export async function buildMimirV1ClassicDefinition(a: BuildMimirV1ClassicDefini
 
 export interface PlanMimirV1ClassicCreationArgs extends BuildMimirV1ClassicDefinitionArgs {
   readonly payer: Address;
-  /** AdminConfig `feed_creation_collateral_mint` / `feed_creation_collateral_amount_raw` (the tariff base). */
-  readonly colaMint: Address; readonly colaBaseAmountRaw: bigint;
+  /** AdminConfig `feed_creation_collateral_mint` / `feed_creation_collateral_amount_raw` (the tariff base) / `ticker_tier_*_tenths`. */
+  readonly colaMint: Address; readonly colaBaseAmountRaw: bigint; readonly tickerTierTenths: readonly number[];
   /** Per row its recipe and live `external_width` vector (`mimirClassicRow(...)`). */
   readonly rows: readonly (MimirV1ClassicRowRecipe & Readonly<{ externals: readonly Address[] }>)[];
   /** The variant-0 SOL feed account, required iff the quote is wSOL. */
@@ -186,7 +186,7 @@ export async function planMimirV1ClassicCreationFromPools(a: PlanMimirV1ClassicC
     findMimirV1TickerClaimPda(a.programId, a.ticker), findMimirV1GenerationCounterPda(a.programId), findMimirV1AdminConfigPda(a.programId),
     findMimirV1RegistryPda(a.programId), findMimirV1AssociatedTokenAddress(a.payer, a.colaMint),
     a.ticker.length === 1 ? findMimirV1OneCharAllowancePda(a.programId, a.payer) : undefined]);
-  const colaAmountRaw = computeMimirV1TickerTariff(a.colaBaseAmountRaw, a.ticker);
+  const colaAmountRaw = computeMimirV1TickerTariff(a.colaBaseAmountRaw, a.ticker, a.tickerTierTenths);
   const plan = planMimirV1ClassicCreation({ programId: a.programId, payer: a.payer, feed: def.feed, tickerClaim, generationCounter, adminConfig, registry,
     colaMint: a.colaMint, payerColaAta, ...(a.solFeed ? { solFeed: a.solFeed } : {}), ...(oneChar ? { oneCharAllowance: oneChar[0] } : {}),
     sourceAccounts: a.rows.map((r, i) => [...r.externals, ...(def.boostVaults[i] ? [def.boostVaults[i]!] : [])]), head: { n: def.n, s: def.s, targetBump: def.feedBump, tickerBump, counterBump },
@@ -300,6 +300,6 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
   return planMimirV1ClassicCreationFromPools({ programId: a.programId, payer: a.payer, ticker: a.ticker, baseMint: a.baseMint, quoteMint: a.quoteMint,
     baseDecimals: need(a.baseMint).data[44]!, quoteDecimals: need(a.quoteMint).data[44]!, variant, registryEpoch: epoch, policy: a.policy, pools,
     physicalAccounts: facts, rows, colaMint: admin.collateralMint ?? betaError("CREATION_CONTEXT_REQUIRED", "V1 admin has no COLA mint"),
-    colaBaseAmountRaw: admin.collateralAmountRaw, ...(temporalMode ? { temporalMode, dlmmPointRows: dlmmPoints } : {}),
+    colaBaseAmountRaw: admin.collateralAmountRaw, tickerTierTenths: admin.tickerTierTenths, ...(temporalMode ? { temporalMode, dlmmPointRows: dlmmPoints } : {}),
     ...(a.solFeed ? { solFeed: a.solFeed, solFeedData: need(a.solFeed).data } : {}), ...(a.prefix ? { prefix: a.prefix } : {}) });
 }

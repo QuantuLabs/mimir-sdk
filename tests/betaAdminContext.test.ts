@@ -26,4 +26,12 @@ assert.equal(both.closePower, true); assert.equal(both.creationOpen, true);
 await assert.rejects(decodeMimirBetaAdminContext(address, admin(4)), /admin flags invalid/);
 const tail = admin(1); tail[90] = 1;
 await assert.rejects(decodeMimirBetaAdminContext(address, tail), /admin collateral padding/);
+const fees = admin(3); new DataView(fees.buffer).setUint32(104, 800_000, true); new DataView(fees.buffer).setUint32(108, 700_000, true);
+new DataView(fees.buffer).setUint32(112, 1_000_000, true); fees.set([150, 30, 5, 2], 116);
+const decodedFees = await decodeMimirBetaAdminContext(address, fees);
+assert.deepEqual([decodedFees.compositeActivationOwnerFeeLamports, decodedFees.compositeActivationTreasuryComponentFeeLamports,
+  decodedFees.compositeActivationTreasuryCreationFeeLamports, decodedFees.tickerTierTenths], [800_000n, 700_000n, 1_000_000n, [150, 30, 5, 2]]);
+assert.deepEqual(legacy.tickerTierTenths, [0, 0, 0, 0]); assert.equal(legacy.compositeActivationOwnerFeeLamports, 0n);
+new DataView(fees.buffer).setUint32(108, 100_000_001, true);
+await assert.rejects(decodeMimirBetaAdminContext(address, fees), /activation fee above cap/);
 console.log("betaAdminContext ok");

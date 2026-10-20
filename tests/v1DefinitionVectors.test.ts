@@ -42,7 +42,7 @@ for (const name of ["usdc_pumpswap_sampled"]) {
     return { recipe, externals: r.vector };
   });
   const planned = await planMimirV1ClassicCreationFromPools({ programId: v.program_id, payer: "11111111111111111111111111111112" as Address,
-    colaMint: "11111111111111111111111111111113" as Address, colaBaseAmountRaw: BigInt(i.admin_collateral_amount_raw),
+    colaMint: "11111111111111111111111111111113" as Address, colaBaseAmountRaw: BigInt(i.admin_collateral_amount_raw), tickerTierTenths: [150, 30, 5, 2],
     baseMint: i.base_mint, quoteMint: i.quote_mint, baseDecimals: i.base_decimals, quoteDecimals: i.quote_decimals, ticker: i.ticker, variant: i.variant,
     registryEpoch: BigInt(i.registry_epoch), policy, pools, physicalAccounts: physical, rows, authoritativeSources: sources });
   assert.equal(hex(addressBytes(planned.feedId)), o.feed_id);

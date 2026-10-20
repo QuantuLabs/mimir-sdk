@@ -4764,11 +4764,18 @@ assert.throws(
   () =>
     decodeAdminConfigHeader(
       buildTestAdminConfigHeader((data) => {
-        data[ADMIN_CONFIG_OFFSETS.reserved1] = 1;
+        data.writeUInt32LE(100_000_001, ADMIN_CONFIG_OFFSETS.compositeActivationTreasuryCreationFeeLamports);
       }),
     ),
   /InvalidAdminConfig/,
 );
+{
+  const fees = decodeAdminConfigHeader(buildTestAdminConfigHeader((data) => {
+    data.writeUInt32LE(800_000, 104); data.writeUInt32LE(700_000, 108); data.writeUInt32LE(100_000_000, 112); data.set([150, 30, 5, 2], 116);
+  }));
+  assert.deepEqual([fees.compositeActivationOwnerFeeLamports, fees.compositeActivationTreasuryComponentFeeLamports,
+    fees.compositeActivationTreasuryCreationFeeLamports, fees.tickerTierTenths], [800_000n, 700_000n, 100_000_000n, [150, 30, 5, 2]]);
+}
 assert.throws(
   () =>
     decodeAdminConfigHeader(

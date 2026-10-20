@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { PublicKey } from "@solana/web3.js";
 import type { Address } from "@solana/kit";
 import { bytesAddress } from "../src/beta/bytes.js";
+import { computeMimirBetaTickerTariff } from "../src/beta/abi.js";
 import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
 import {
   MIMIR_V1_MAINNET_PROGRAM_ID, MIMIR_V1_CREATE_MODE, encodeMimirV1CreateClassicData, encodeMimirV1CreateBeginData, encodeMimirV1GrowData,
@@ -10,7 +11,7 @@ import {
   buildMimirV1InitGenerationCounterInstruction, buildMimirV1ClaimRefreshFeesInstruction, buildMimirV1ReclaimExcessRentInstruction,
   findMimirV1AdminConfigPda, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1GenerationCounterPda, findMimirV1IdentityClaimPda,
   findMimirV1RegistryPda, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, findMimirV1SourceConfigAddress, deriveMimirV1ClassicFeedId, findMimirV1OneCharAllowancePda, findMimirV1FreeClassicVariant,
-  buildMimirV1CreateClassicInstruction, computeMimirV1TickerTariff,
+  buildMimirV1CreateClassicInstruction, computeMimirV1TickerTariff, computeMimirV1CompositeActivationFeeLamports, MIMIR_V1_DEFAULT_TICKER_TIER_TENTHS as tiers,
   mimirV1ClassicExactLen, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction,
   type MimirV1ClassicDefinition, type MimirV1CreateClassicAccounts,
 } from "../src/v1/build.js";
@@ -231,14 +232,14 @@ for (const [n, width] of [[2, 17], [3, 16], [3, 17], [4, 16]] as const) {
   const [allowance] = await findMimirV1OneCharAllowancePda(program, key(10));
   assert.equal(allowance, web3Pda(enc("one-char"), new PublicKey(key(10)).toBytes())[0].toBase58());
   const oneChar = { ...refDefinition, feedImage: Uint8Array.from(refDefinition.feedImage) }; oneChar.feedImage.set([1, 88, 0], 313);
-  const base = { ...shape(1, 4, 1), solFeed: key(18), mode: MIMIR_V1_CREATE_MODE.SEAL as 2, colaAmountRaw: computeMimirV1TickerTariff(cola, "X") };
+  const base = { ...shape(1, 4, 1), solFeed: key(18), mode: MIMIR_V1_CREATE_MODE.SEAL as 2, colaAmountRaw: computeMimirV1TickerTariff(cola, "X", tiers) };
   assert.equal(base.colaAmountRaw, 0n);
   const seal = buildMimirV1CreateClassicInstruction({ ...base, definition: oneChar, oneCharAllowance: allowance });
   assert.deepEqual(seal.accounts.slice(-3).map((m) => [m.address, m.isWritable]), [[key(18), false], ["Sysvar1nstructions1111111111111111111111111", false], [allowance, true]]);
   assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, definition: oneChar }), /ONE_CHAR_ALLOWANCE_REQUIRED/);
   assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, definition: refDefinition, oneCharAllowance: allowance }), /ONE_CHAR_ALLOWANCE_REQUIRED/);
   assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, colaAmountRaw: cola, definition: oneChar, oneCharAllowance: allowance }), /ticker tariff/);
-  assert.throws(() => encodeMimirV1CreateClassicData(MIMIR_V1_CREATE_MODE.SINGLE, head, 0n, refDefinition), /ticker tariff/);
+  encodeMimirV1CreateClassicData(MIMIR_V1_CREATE_MODE.SINGLE, head, 0n, refDefinition);
   for (const mode of [MIMIR_V1_CREATE_MODE.SINGLE, MIMIR_V1_CREATE_MODE.SEAL] as const) {
     assert.equal(new DataView(encodeMimirV1CreateCompositeData(mode, { ...head, n: 2 }, 0n, { ...compositeParams, ticker: "X" }).buffer).getBigUint64(8, true), 0n);
   }
@@ -256,9 +257,25 @@ for (const [n, width] of [[2, 17], [3, 16], [3, 17], [4, 16]] as const) {
 }
 // Ticker tariff = v1 checked_ticker_tariff.
 {
-  assert.deepEqual(["A", "AB", "SOL", "ABCD", "ABCDE", "ABCDEFGHIJKL"].map((t) => computeMimirV1TickerTariff(10n, t)), [0n, 150n, 30n, 5n, 2n, 2n]);
-  assert.throws(() => computeMimirV1TickerTariff(0n, "A"), /INVALID_ARGUMENT/);
-  assert.throws(() => computeMimirV1TickerTariff(3n, "ABCD"), /INVALID_ARGUMENT/);
-  assert.throws(() => computeMimirV1TickerTariff(4n, "ABCDE"), /INVALID_ARGUMENT/);
+  assert.deepEqual(["A", "AB", "SOL", "ABCD", "ABCDE", "ABCDEFGHIJKL"].map((t) => computeMimirV1TickerTariff(10n, t, tiers)), [0n, 150n, 30n, 5n, 2n, 2n]);
+  assert.throws(() => computeMimirV1TickerTariff(0n, "A", tiers), /INVALID_ARGUMENT/);
+  assert.throws(() => computeMimirV1TickerTariff(3n, "ABCD", tiers), /INVALID_ARGUMENT/);
+  assert.throws(() => computeMimirV1TickerTariff(4n, "ABCDE", tiers), /INVALID_ARGUMENT/);
+  assert.throws(() => computeMimirV1TickerTariff(10n, "AB", [150, 30, 5]), /INVALID_ARGUMENT/);
+  // Defaults reproduce the beta constants for every length 1..12, including their refusals and the u64 edge.
+  for (const base of [10n, 50_000n, 1_000_000_000_000_000n, 7n, 3n, 4n, (1n << 64n) / 15n, (1n << 64n) / 15n + 1n]) {
+    for (let length = 1; length <= 12; length++) {
+      const t = "A".repeat(length); const run = (f: () => bigint) => { try { return f(); } catch { return "refused"; } };
+      assert.equal(run(() => computeMimirV1TickerTariff(base, t, tiers)), run(() => computeMimirBetaTickerTariff(base, t)), `${base} ${length}`);
+    }
+  }
+  assert.deepEqual(["AB", "SOL", "ABCD", "ABCDE"].map((t) => computeMimirV1TickerTariff(10n, t, [0, 10, 25, 1])), [0n, 10n, 25n, 1n]);
+  assert.equal(new DataView(encodeMimirV1CreateCompositeData(0, { ...head, n: 2 }, 0n, { ...compositeParams, ticker: "AB" }).buffer).getBigUint64(8, true), 0n);
+  const fees = { compositeActivationOwnerFeeLamports: 800_000n, compositeActivationTreasuryComponentFeeLamports: 700_000n, compositeActivationTreasuryCreationFeeLamports: 1_000_000n };
+  for (let n = 2; n <= 5; n++) {
+    assert.deepEqual(computeMimirV1CompositeActivationFeeLamports(fees, n), { owners: 800_000n * BigInt(n), treasury: 700_000n * BigInt(n) + 1_000_000n, total: 1_500_000n * BigInt(n) + 1_000_000n });
+  }
+  assert.equal(computeMimirV1CompositeActivationFeeLamports(fees, 3, 1).total, 800_000n + 3n * 700_000n + 1_000_000n);
+  assert.throws(() => computeMimirV1CompositeActivationFeeLamports(fees, 1), /INVALID_ARGUMENT/);
 }
 console.log("v1Builders ok");

@@ -199,7 +199,9 @@ const RECORDS = {
     magic: 0, version: 8, headerLen: 10, status: 12, bump: 13,
     compositeOwnerShareBps: 14, adminAuthority: 16, collateralMint: 48,
     collateralAmountRaw: 80, collateralRequired: 88,
-    compositeRefreshFeeLamports: 96, reserved1: 104, feeTreasury: 120,
+    compositeRefreshFeeLamports: 96, reserved1: 104,
+    compositeActivationOwnerFeeLamports: 104, compositeActivationTreasuryComponentFeeLamports: 108,
+    compositeActivationTreasuryCreationFeeLamports: 112, tickerTierTenths: 116, feeTreasury: 120,
     configRevision: 152, rentRecoveryDestination: 160,
   },
   FEED_COLLATERAL_LOCK_OFFSETS: {

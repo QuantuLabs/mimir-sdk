@@ -3,7 +3,7 @@ import { addressBytes, concatBytes, utf8 } from "../beta/bytes.js";
 import { betaError } from "../beta/errors.js";
 import { getProgramDerivedAddressCached } from "../beta/pdaMemo.js";
 import type { MimirBetaInstruction, MimirBetaInstructionAccount } from "../beta/types.js";
-import { computeMimirBetaTickerTariff, deriveMimirBetaClassicFeedId, deriveMimirBetaCompositeFeedId, encodeMimirBetaTicker } from "../beta/abi.js";
+import { canonicalizeMimirBetaTicker, deriveMimirBetaClassicFeedId, deriveMimirBetaCompositeFeedId, encodeMimirBetaTicker } from "../beta/abi.js";
 import { assertMimirClassicConverterAdmitted, encodeMimirFusedClassicData, type MimirFusedClassicRequest } from "../beta/classicExecution.js";
 import { encodeMimirFusedRefreshData, MIMIR_INSTRUCTIONS_SYSVAR_ID, type MimirFusedRefreshRequest } from "../beta/compositeExecution.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "../beta/deployment.js";
@@ -88,10 +88,33 @@ export async function findMimirV1FreeClassicVariant(a: Readonly<{
 /** Composite feed_id: v1 rule over the R-08 SourceConfig addresses under the V1 program id. */
 export const deriveMimirV1CompositeFeedId = deriveMimirBetaCompositeFeedId;
 
-/** COLA amount raw CREATE_CLASSIC / CREATE_COMPOSITE require (v1 checked_ticker_tariff): 1 char 0, 2 15x, 3 3x, 4 /2, 5-12 /5; base 0 refused. */
-export function computeMimirV1TickerTariff(baseAmountRaw: bigint, ticker: string): bigint {
-  if (baseAmountRaw === 0n) betaError("INVALID_ARGUMENT", "V1 ticker tariff base must be nonzero");
-  return computeMimirBetaTickerTariff(baseAmountRaw, ticker);
+/** AdminConfig `ticker_tier_*_tenths` defaults (lengths 2, 3, 4, 5-12): 15x, 3x, /2, /5. */
+export const MIMIR_V1_DEFAULT_TICKER_TIER_TENTHS = [150, 30, 5, 2] as const;
+
+/**
+ * COLA amount raw CREATE_CLASSIC / CREATE_COMPOSITE require (v1 checked_ticker_tariff): 1 char 0, else base × AdminConfig tenths / 10,
+ * exact and u64; base 0 refused.
+ */
+export function computeMimirV1TickerTariff(baseAmountRaw: bigint, ticker: string, tickerTierTenths: readonly number[]): bigint {
+  const length = canonicalizeMimirBetaTicker(ticker).length;
+  if (typeof baseAmountRaw !== "bigint" || baseAmountRaw <= 0n || baseAmountRaw >= 1n << 64n) betaError("INVALID_ARGUMENT", "V1 ticker tariff base must be a nonzero u64");
+  if (tickerTierTenths.length !== 4 || tickerTierTenths.some((t) => !Number.isInteger(t) || t < 0 || t > 255)) betaError("INVALID_ARGUMENT", "V1 ticker tiers must be four u8");
+  if (length === 1) return 0n;
+  const scaled = baseAmountRaw * BigInt(tickerTierTenths[Math.min(length, 5) - 2]!);
+  if (scaled % 10n !== 0n || scaled / 10n >= 1n << 64n) betaError("INVALID_ARGUMENT", "V1 ticker tariff is not an exact u64");
+  return scaled / 10n;
+}
+
+/** CREATE_COMPOSITE activation lamports from AdminConfig: the owner fee per `ownerPaidComponents` (components whose foreign owner is paid; default all), the treasury fee per component, plus the per-creation treasury fee. */
+export function computeMimirV1CompositeActivationFeeLamports(admin: Readonly<{
+  compositeActivationOwnerFeeLamports: bigint; compositeActivationTreasuryComponentFeeLamports: bigint; compositeActivationTreasuryCreationFeeLamports: bigint;
+}>, components: number, ownerPaidComponents = components): Readonly<{ owners: bigint; treasury: bigint; total: bigint }> {
+  if (!Number.isInteger(components) || components < 2 || components > 5 || !Number.isInteger(ownerPaidComponents) || ownerPaidComponents < 0 || ownerPaidComponents > components) {
+    betaError("INVALID_ARGUMENT", "V1 composite activation needs 2-5 components");
+  }
+  const owners = admin.compositeActivationOwnerFeeLamports * BigInt(ownerPaidComponents);
+  const treasury = admin.compositeActivationTreasuryComponentFeeLamports * BigInt(components) + admin.compositeActivationTreasuryCreationFeeLamports;
+  return { owners, treasury, total: owners + treasury };
 }
 
 // ---- Classic exact length (LAYOUT_V1_CLASSIC §1, §1.4) ----
@@ -126,9 +149,9 @@ function createHead(tag: 93 | 95, mode: MimirV1CreateMode, h: MimirV1CreateHead)
     byte(h.targetBump, 0, 255, "target bump"), byte(h.tickerBump, 0, 255, "ticker bump"), byte(h.counterBump, 0, 255, "counter bump"));
 }
 
-/** `computeMimirV1TickerTariff(admin base, ticker)`: 0 iff the ticker is 1 char (the one-char allowance pays instead). */
+/** `computeMimirV1TickerTariff(admin base, ticker, admin tiers)`: 0 for a 1-char ticker (the one-char allowance pays instead). */
 function colaAmount(v: bigint, oneChar: boolean): Uint8Array {
-  if (v < 0n || v >= 1n << 64n || (v === 0n) !== oneChar) betaError("INVALID_ARGUMENT", "V1 COLA amount must be the ticker tariff (0 iff 1-char ticker)");
+  if (v < 0n || v >= 1n << 64n || (oneChar && v !== 0n)) betaError("INVALID_ARGUMENT", "V1 COLA amount must be the ticker tariff (0 for a 1-char ticker)");
   return u64le(v);
 }
 

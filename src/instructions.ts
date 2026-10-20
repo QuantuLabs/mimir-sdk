@@ -8,6 +8,7 @@ import { mixedExecutionNativeTailWidth } from "./internal/mixedExecutionTail.js"
 export { mixedExecutionNativeTailWidth };
 import {
   ADMIN_CONFIG_OFFSETS,
+  ADMIN_MAX_COMPOSITE_REFRESH_FEE_LAMPORTS,
   APPROVE_GOVERNANCE_ACTION_LEN,
   APPROVE_GOVERNANCE_ACTION_TAG,
   CLAIM_REFRESH_FEES_V1_LEN,
@@ -407,7 +408,7 @@ export function createUpsertAdminConfigV1Instruction(args: {
   if (bounded) {
     const base = header.feedCreationCollateralAmountRaw;
     if (
-      header.compositeRefreshFeeLamports > 1_000_000n ||
+      header.compositeRefreshFeeLamports > ADMIN_MAX_COMPOSITE_REFRESH_FEE_LAMPORTS ||
       header.compositeOwnerShareBps > 10_000 ||
       base === 0n ||
       base % 10n !== 0n ||
@@ -423,6 +424,8 @@ export function createUpsertAdminConfigV1Instruction(args: {
         current.compositeRefreshFeeLamports === header.compositeRefreshFeeLamports &&
         current.compositeOwnerShareBps === header.compositeOwnerShareBps &&
         current.feedCreationCollateralAmountRaw === header.feedCreationCollateralAmountRaw &&
+        Buffer.from(args.currentAdminConfigHeader).subarray(104, 120)
+          .equals(Buffer.from(args.adminConfigHeader).subarray(104, 120)) &&
         current.closePower === header.closePower &&
         current.creationOpen === header.creationOpen
       ) {

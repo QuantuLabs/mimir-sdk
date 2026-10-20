@@ -63,7 +63,7 @@ assert.equal(def.exactLen, 1558 + 944 + 4 + 65 * d.bindingWidth);
 
 // Planner: one SINGLE CREATE_CLASSIC tx, `663 + 400n` B of data, 10 fixed metas + the vector, 4-char tariff = base / 2.
 const externals = Array.from({ length: 7 }, (_, i) => addr(60 + i));
-const planned = await planMimirV1ClassicCreationFromPools({ ...args, rows: [{ recipe, externals }], payer: addr(50), colaMint: addr(51), colaBaseAmountRaw: 1_000n });
+const planned = await planMimirV1ClassicCreationFromPools({ ...args, rows: [{ recipe, externals }], payer: addr(50), colaMint: addr(51), colaBaseAmountRaw: 1_000n, tickerTierTenths: [150, 30, 5, 2] });
 const ix = planned.plan.instructions.at(-1)!;
 assert.equal(planned.plan.instructions.length, 1);
 assert.equal(ix.data.length, 663 + 400);
@@ -83,7 +83,7 @@ const [adminAddress] = await findMimirV1AdminConfigPda(programId); const [regist
 const admin = new Uint8Array(192); const av = view(admin);
 admin.set(new TextEncoder().encode("MIMIRCFG")); av.setUint16(8, 1, true); av.setUint16(10, 192, true); admin[12] = 1; admin[13] = 255;
 admin.fill(1, 16, 48); admin.set(new Uint8Array(32).fill(51), 48); av.setBigUint64(80, 1_000n, true); admin[88] = 1; admin[89] = 3;
-admin.fill(2, 120, 152); av.setBigUint64(152, 1n, true); admin.fill(3, 160, 192);
+admin.set([150, 30, 5, 2], 116); admin.fill(2, 120, 152); av.setBigUint64(152, 1n, true); admin.fill(3, 160, 192);
 const registry = new Uint8Array(128); const rv = view(registry);
 registry.set(new TextEncoder().encode("MIMIRREG")); rv.setUint16(10, 128, true); registry.fill(4, 16, 48); rv.setBigUint64(96, 3n, true);
 const store = new Map<Address, { owner: Address; executable: boolean; data: Uint8Array }>(fixture.fixtureAccounts.map((x) => [x.address, x]));

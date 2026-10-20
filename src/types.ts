@@ -141,6 +141,11 @@ export interface AdminConfigHeader {
   closePower: boolean;
   creationOpen: boolean;
   compositeRefreshFeeLamports: bigint;
+  compositeActivationOwnerFeeLamports: bigint;
+  compositeActivationTreasuryComponentFeeLamports: bigint;
+  compositeActivationTreasuryCreationFeeLamports: bigint;
+  /** Ticker tariff tenths of the base for lengths 2, 3, 4 and 5-12. */
+  tickerTierTenths: readonly [number, number, number, number];
   feeTreasury: Bytes32;
   configRevision: bigint;
   rentRecoveryDestination: Bytes32;

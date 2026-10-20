@@ -6,6 +6,7 @@ import { sourceAdapterSupportsVersion, type MimirBetaAccount } from "./types.js"
 
 const REGISTRY_MAGIC = utf8("MIMIRREG");
 const ADMIN_MAGIC = utf8("MIMIRCFG");
+const MAX_ACTIVATION_FEE_LAMPORTS = 100_000_000n;
 
 export interface MimirBetaRegistryContext {
   readonly address: Address;
@@ -32,6 +33,12 @@ export interface MimirBetaAdminContext {
   readonly creationOpen: boolean;
   readonly compositeOwnerShareBps: number;
   readonly compositeRefreshFeeLamports: bigint;
+  /** CREATE_COMPOSITE activation fees: per component to each child owner, per component to the treasury, per creation to the treasury. */
+  readonly compositeActivationOwnerFeeLamports: bigint;
+  readonly compositeActivationTreasuryComponentFeeLamports: bigint;
+  readonly compositeActivationTreasuryCreationFeeLamports: bigint;
+  /** Ticker tariff tenths of the base for lengths 2, 3, 4 and 5-12 (`@116..120`). */
+  readonly tickerTierTenths: readonly [number, number, number, number];
   readonly feeTreasury: Address;
   readonly rentRecoveryDestination: Address;
   readonly configRevision: bigint;
@@ -95,7 +102,7 @@ export async function decodeMimirBetaRegistryContext(address: Address, data: Uin
 export async function decodeMimirBetaAdminContext(address: Address, data: Uint8Array): Promise<MimirBetaAdminContext> {
   exact(data, 192, ADMIN_MAGIC, 1, "admin");
   if (data[89]! > 3) malformed("admin flags invalid");
-  zero(data, 90, 96, "admin collateral padding"); zero(data, 104, 120, "admin reserved");
+  zero(data, 90, 96, "admin collateral padding");
   const status = data[12]!;
   const collateral = data[88]!;
   if (status !== 1 || collateral > 1) malformed("admin status or collateral flag invalid");
@@ -103,6 +110,8 @@ export async function decodeMimirBetaAdminContext(address: Address, data: Uint8A
   const collateralAmountRaw = u64(data, 80);
   const ownerShareBps = u16(data, 14); const compositeFee = u64(data, 96);
   const revision = u64(data, 152);
+  const activation = [104, 108, 112].map((offset) => BigInt(view(data).getUint32(offset, true)));
+  if (activation.some((fee) => fee > MAX_ACTIVATION_FEE_LAMPORTS)) malformed("admin activation fee above cap");
   if (ownerShareBps > 10_000 || revision === 0n ||
     (collateral === 1 && (collateralMint === null || collateralAmountRaw === 0n)) ||
     (collateral === 0 && (collateralMint !== null || collateralAmountRaw !== 0n))) malformed("admin economic fields invalid");
@@ -117,6 +126,10 @@ export async function decodeMimirBetaAdminContext(address: Address, data: Uint8A
     creationOpen: (data[89]! & 2) !== 0,
     compositeOwnerShareBps: ownerShareBps,
     compositeRefreshFeeLamports: compositeFee,
+    compositeActivationOwnerFeeLamports: activation[0]!,
+    compositeActivationTreasuryComponentFeeLamports: activation[1]!,
+    compositeActivationTreasuryCreationFeeLamports: activation[2]!,
+    tickerTierTenths: [data[116]!, data[117]!, data[118]!, data[119]!],
     feeTreasury: addressAt(data, 120, "fee treasury")!,
     rentRecoveryDestination: addressAt(data, 160, "rent recovery destination")!,
     configRevision: revision,

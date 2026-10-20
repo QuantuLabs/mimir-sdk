@@ -93,6 +93,11 @@ for (const [edit, ok] of [
   [(d: Buffer) => d.writeBigUInt64LE(1_000_000_000_000_010n, ADMIN_CONFIG_OFFSETS.collateralAmountRaw), false],
   [(d: Buffer) => d.writeBigUInt64LE(15n, ADMIN_CONFIG_OFFSETS.collateralAmountRaw), false],
   [(d: Buffer) => { d[ADMIN_CONFIG_OFFSETS.collateralRequired] = 0; d.writeBigUInt64LE(0n, ADMIN_CONFIG_OFFSETS.collateralAmountRaw); }, false],
+  ...[104, 108, 112].flatMap((o) => [
+    [(d: Buffer) => d.writeUInt32LE(100_000_000, o), true],
+    [(d: Buffer) => d.writeUInt32LE(100_000_001, o), false],
+  ] as const),
+  ...[116, 117, 118, 119].flatMap((o) => [[(d: Buffer) => { d[o] = 255; }, true]] as const),
 ] as const) {
   if (ok) adminUpdate(edit);
   else assert.throws(() => adminUpdate(edit), /InvalidAdminConfig/);
@@ -128,6 +133,14 @@ assert.throws(
 );
 assert.throws(
   () => rotate((d) => { rotation(d); d.writeBigUInt64LE(2_000n, ADMIN_CONFIG_OFFSETS.compositeRefreshFeeLamports); }),
+  /InvalidAdminRotation/,
+);
+assert.throws(
+  () => rotate((d) => { rotation(d); d[ADMIN_CONFIG_OFFSETS.tickerTierTenths] = 150; }),
+  /InvalidAdminRotation/,
+);
+assert.throws(
+  () => rotate((d) => { rotation(d); d.writeUInt32LE(800_000, ADMIN_CONFIG_OFFSETS.compositeActivationOwnerFeeLamports); }),
   /InvalidAdminRotation/,
 );
 assert.throws(

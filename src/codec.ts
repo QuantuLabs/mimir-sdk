@@ -19,6 +19,7 @@ import {
   GOVERNANCE_POLICY_HEADER_LEN,
   EXECUTABLE_SOURCE_ADAPTER_MASK_V0,
   ADMIN_CONFIG_HEADER_LEN,
+  ADMIN_MAX_COMPOSITE_ACTIVATION_FEE_LAMPORTS,
   FEED_FEE_VAULT_HEADER_LEN,
   COMPOSITE_COMPONENT_CONFIG_LEN,
   COMPOSITE_FEED_CONFIG_HEADER_LEN,
@@ -679,9 +680,6 @@ export function decodeAdminConfigHeader(input: Uint8Array): AdminConfigHeader {
     throw new Error("InvalidHeaderLength");
   }
   if (
-    data
-      .subarray(ADMIN_CONFIG_OFFSETS.reserved1, ADMIN_CONFIG_OFFSETS.feeTreasury)
-      .some((byte) => byte !== 0) ||
     data[89] > 3 ||
     data
       .subarray(90, ADMIN_CONFIG_OFFSETS.compositeRefreshFeeLamports)
@@ -708,6 +706,16 @@ export function decodeAdminConfigHeader(input: Uint8Array): AdminConfigHeader {
       data,
       ADMIN_CONFIG_OFFSETS.compositeRefreshFeeLamports,
     ),
+    compositeActivationOwnerFeeLamports: BigInt(
+      data.readUInt32LE(ADMIN_CONFIG_OFFSETS.compositeActivationOwnerFeeLamports),
+    ),
+    compositeActivationTreasuryComponentFeeLamports: BigInt(
+      data.readUInt32LE(ADMIN_CONFIG_OFFSETS.compositeActivationTreasuryComponentFeeLamports),
+    ),
+    compositeActivationTreasuryCreationFeeLamports: BigInt(
+      data.readUInt32LE(ADMIN_CONFIG_OFFSETS.compositeActivationTreasuryCreationFeeLamports),
+    ),
+    tickerTierTenths: [116, 117, 118, 119].map((i) => data[i]) as unknown as readonly [number, number, number, number],
     feeTreasury: bytes32(data, ADMIN_CONFIG_OFFSETS.feeTreasury),
     configRevision: readU64(data, ADMIN_CONFIG_OFFSETS.configRevision),
     rentRecoveryDestination: bytes32(
@@ -729,7 +737,10 @@ export function decodeAdminConfigHeader(input: Uint8Array): AdminConfigHeader {
     isZeroBytes(header.rentRecoveryDestination) ||
     header.configRevision === 0n ||
     header.feedCreationCollateralRequired > 1 ||
-    header.compositeOwnerShareBps > 10_000
+    header.compositeOwnerShareBps > 10_000 ||
+    header.compositeActivationOwnerFeeLamports > ADMIN_MAX_COMPOSITE_ACTIVATION_FEE_LAMPORTS ||
+    header.compositeActivationTreasuryComponentFeeLamports > ADMIN_MAX_COMPOSITE_ACTIVATION_FEE_LAMPORTS ||
+    header.compositeActivationTreasuryCreationFeeLamports > ADMIN_MAX_COMPOSITE_ACTIVATION_FEE_LAMPORTS
   ) {
     throw new Error("InvalidAdminConfig");
   }
