@@ -86,9 +86,22 @@ for (const [cell, k, c, carry, kind, status, price] of composite) {
   assert.deepEqual([o.status, o.price, o.revision], [status, price, u64(post, 96)], `${name} outcome`);
   if (o.status === "degraded") assert.deepEqual([o.conditionFlags, o.rowsMask, o.conditionedSources], [c![0], c![2], c![2]], `${name} conditions`);
   assert.throws(() => mimirV1CompositePublicationOutcome(post, [], { ...b, configRevision: b.configRevision + 1n }), /binding/, name);
-  for (const [o, v] of [[104, 2], [105, 3], [319, 1], [109, 6]] as const) {
+  for (const [o, v] of [[104, 2], [105, 3], [319, 1], [109, 6], [108, 255], [110, 255]] as const) {
     const bad = Uint8Array.from(post); bad[o] = v;
     assert.throws(() => mimirV1CompositePublicationOutcome(bad, [], b), /InvalidCompositePublication/, `${name} @${o}=${v}`);
+  }
+  const noEpoch = Uint8Array.from(post).fill(0, 80, 88);
+  assert.throws(() => mimirV1CompositePublicationOutcome(noEpoch, [], b), /InvalidCompositePublication/, `${name} registry_epoch 0`);
+}
+// A Buffer, or a Buffer view at an offset, predicts the same prefix and is left unchanged.
+{
+  const { states } = load("flip_clmm_twap_dev100"), pre = bytes(states[0]!);
+  const i = { clock: clock(states[1]!), conditions: { conditionFlags: NR, powersMask: 0, conditionedSources: 1 } };
+  const want = predictMimirV1ClassicPublication(pre, i), backing = Buffer.alloc(pre.length + 16);
+  backing.set(pre, 16);
+  for (const input of [Uint8Array.from(pre), Buffer.from(pre), backing.subarray(16)]) {
+    assert.deepEqual(predictMimirV1ClassicPublication(input, i), want);
+    assert.deepEqual(Uint8Array.from(input), pre);
   }
 }
 // A Fresh CSP past its expiry or age at the context is refused.

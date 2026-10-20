@@ -107,7 +107,8 @@ function validateCompositePrefix(d: Uint8Array): number {
   need(n >= X.COMPOSITE_MIN_COMPONENTS && n <= X.COMPOSITE_MAX_COMPONENTS && d.length >= len, "count");
   const degraded = d[X.CSP_STATUS] === 1, conditions = u16(d, X.CSP_CONDITIONS), priceState = d[X.CSP_PRICE_STATE]!;
   need(d[X.CSP_STATUS]! <= 1 && d[X.CSP_ROUTEABILITY] === (degraded ? 5 : 4) && d[X.CSP_RISK_TIER] === 0 && d[X.CSP_SNAPSHOT_SOURCE] === 4 &&
-    d[X.CSP_ANCHOR_PROVIDER] === 0 && d[X.CSP_ANCHOR_STATUS] === 1 && !zero(d, X.CSP_FEED_ID, X.CSP_REGISTRY_EPOCH + 8) &&
+    d[X.CSP_ANCHOR_PROVIDER] === 0 && d[X.CSP_ANCHOR_STATUS] === 1 && d[X.CSP_FRESHNESS]! <= 5 && d[X.CSP_QUOTE_STATUS]! <= 2 &&
+    !zero(d, X.CSP_FEED_ID, X.CSP_CONFIG) && !zero(d, X.CSP_CONFIG, X.CSP_REGISTRY_EPOCH) && u64(d, X.CSP_REGISTRY_EPOCH) > 0n &&
     u64(d, X.CSP_REVISION) > 0n && u64(d, X.CSP_CONFIG_REVISION) > 0n && u64(d, X.CSP_SNAPSHOT_SLOT) > 0n &&
     !zero(d, X.CSP_COMPONENT_SET_HASH, X.CSP_COMPONENT_SET_HASH + 32), "identity");
   if (degraded) {
@@ -116,7 +117,7 @@ function validateCompositePrefix(d: Uint8Array): number {
       ((conditions & MIMIR_NO_PRICE_CLASS) === 0 || priceState === 2) && zero(d, X.CSP_MAX_RECOMMENDED_NOTIONAL, X.CSP_COMPONENT_SET_HASH), "liveness");
   } else need(zero(d, X.CSP_CONDITIONS, X.CSP_COMPONENTS), "fresh liveness");
   if (degraded && priceState === 2 && u128(d, X.CSP_PRICE_X64) === 0n) {
-    need(zero(d, X.CSP_FLAGS, X.CSP_FEED_ID) && d[X.CSP_RESERVED0] === 0 && zero(d, X.CSP_VALID_UNTIL_SLOT, X.CSP_UNIX_TS) &&
+    need(zero(d, X.CSP_FLAGS, X.CSP_FEED_ID) && d[X.CSP_FRESHNESS] === 0 && d[X.CSP_QUOTE_STATUS] === 0 && d[X.CSP_RESERVED0] === 0 && zero(d, X.CSP_VALID_UNTIL_SLOT, X.CSP_UNIX_TS) &&
       zero(d, X.CSP_OLDEST_COMPONENT_SNAPSHOT_SLOT, X.CSP_PRICE_EXPONENT) && zero(d, X.CSP_CONFIDENCE_BPS, X.CSP_COMPONENT_SET_HASH) &&
       zero(d, X.CSP_COMPONENT_SNAPSHOT_HASH, X.CSP_ANCHOR_PROVIDER) && zero(d, X.CSP_COMPONENTS, len), "never-priced");
     return len;
@@ -213,7 +214,7 @@ export function predictMimirV1ClassicPublication(pre: Uint8Array, i: MimirV1Publ
     if (base[K.OFFSET_SNAPSHOT_SOURCE] === 2) { base[K.OFFSET_SNAPSHOT_SOURCE] = 5; base[K.OFFSET_SOURCE_COUNT] = n; }
     snapshotSource = (base[K.OFFSET_SNAPSHOT_SOURCE] === 1 ? 5 : base[K.OFFSET_SNAPSHOT_SOURCE]) as 5 | 6 | 7;
   }
-  return { kind: "degraded", prefix: predictMimirDegradedSnapshot(base, { newRevision: revision + 1n, minSources: n, sourceCount: n, snapshotSource,
+  return { kind: "degraded", prefix: predictMimirDegradedSnapshot(Uint8Array.from(base), { newRevision: revision + 1n, minSources: n, sourceCount: n, snapshotSource,
     clock: i.clock, conditionFlags: i.conditions.conditionFlags, powersMask: i.conditions.powersMask, conditionedSources: i.conditions.conditionedSources }) };
 }
 
