@@ -286,10 +286,10 @@ export function buildMimirV1ClearRescuedNoticeInstruction(a: Readonly<{ programI
   return ix(a.programId, [w(a.target)], tagOnly(MIMIR_V1_TAG.CLEAR_RESCUED_NOTICE));
 }
 export function buildMimirV1CloseFeedInstruction(a: Readonly<{
-  programId: Address; admin: Address; adminConfig: Address; feed: Address; tickerClaim: Address; creator: Address; identityClaim?: Address;
+  programId: Address; admin: Address; adminConfig: Address; feed: Address; tickerClaim: Address; creator: Address; identityClaim?: Address; treasury?: Address;
 }>): MimirBetaInstruction {
   return ix(a.programId, [r(a.admin, true), r(a.adminConfig), w(a.feed), w(a.tickerClaim), w(a.creator),
-    ...(a.identityClaim ? [w(a.identityClaim)] : [])], tagOnly(MIMIR_V1_TAG.CLOSE_FEED));
+    ...(a.identityClaim ? [w(a.identityClaim)] : []), ...(a.treasury ? [w(a.treasury)] : [])], tagOnly(MIMIR_V1_TAG.CLOSE_FEED));
 }
 export function buildMimirV1CloseCompositeInstruction(a: Readonly<{
   programId: Address; admin: Address; adminConfig: Address; composite: Address; tickerClaim: Address; creator: Address; treasury: Address;

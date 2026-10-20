@@ -131,6 +131,10 @@ const compositeParams = {
   const t99 = buildMimirV1ClearRescuedNoticeInstruction({ programId: program, target: key(3) }); assert.deepEqual([...t99.data], [99, 1]); assert.equal(flags(t99), "w");
   const t100 = buildMimirV1CloseFeedInstruction({ programId: program, admin: key(1), adminConfig: key(2), feed: key(3), tickerClaim: key(4), creator: key(5), identityClaim: key(6) });
   assert.deepEqual([...t100.data], [100, 1]); assert.equal(flags(t100), "sr,r,w,w,w,w");
+  const t100t = buildMimirV1CloseFeedInstruction({ programId: program, admin: key(1), adminConfig: key(2), feed: key(3), tickerClaim: key(4), creator: key(5), identityClaim: key(6), treasury: key(7) });
+  assert.equal(flags(t100t), "sr,r,w,w,w,w,w"); assert.equal(t100t.accounts[6]!.address, key(7));
+  const t100n = buildMimirV1CloseFeedInstruction({ programId: program, admin: key(1), adminConfig: key(2), feed: key(3), tickerClaim: key(4), creator: key(5), treasury: key(7) });
+  assert.equal(flags(t100n), "sr,r,w,w,w,w"); assert.equal(t100n.accounts[5]!.address, key(7));
   const t101 = buildMimirV1CloseCompositeInstruction({ programId: program, admin: key(1), adminConfig: key(2), composite: key(3), tickerClaim: key(4), creator: key(5), treasury: key(6),
     identity: { ownerDestination: key(7), asset: key(8), claim: key(9) } });
   assert.deepEqual([...t101.data], [101, 1]); assert.equal(flags(t101), "sr,r,w,w,w,w,w,r,w"); assert.equal(t101.accounts[5]!.address, key(6));
