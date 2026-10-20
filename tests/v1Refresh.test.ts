@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import bs58 from "bs58";
 import type { Address } from "@solana/kit";
-import { decodeV1ClassicFeed, prepareMimirV1ClassicRefresh, prepareMimirV1CompositeRefresh } from "../src/v1/index.js";
+import { buildMimirV1FusedCompositeRefreshInstruction, decodeV1ClassicFeed, decodeV1CompositeFeed, mimirV1RefreshComputeUnitLimit,
+  prepareMimirV1ClassicRefresh, prepareMimirV1CompositeRefresh } from "../src/v1/index.js";
 import { mimirV1RowVectors } from "../src/v1/refresh.js";
 import { mimirExecutableGenerationPins } from "../src/internal/nativeMonoRefreshCore.js";
 import { getProgramDerivedAddress } from "@solana/kit";
@@ -84,9 +85,8 @@ for (const name of ["sol_quoted_orca.json", "usdc_2src_clmm_orca.json"]) {
 }
 // Edge arrays: a pool in the venue's outermost array keeps three distinct L/A/U metas; the out-of-domain neighbour is its exact,
 // absent (null RPC) PDA; a real array at that role is refused.
-for (const [name, venue, tick] of [["sol_quoted_orca.json", "whir", -443_600], ["sol_quoted_orca.json", "whir", 443_600],
-  ["sol_usdc_clmm.json", "CAMM", -443_630], ["sol_usdc_clmm.json", "CAMM", 443_630]] as const) {
-  const f = load(name), orca = venue === "whir";
+const edgeWorld = async (f: ReturnType<typeof load>, venue: "whir" | "CAMM", tick: number) => {
+  const orca = venue === "whir";
   const [pool, row] = Object.entries<{ owner: string; data: string }>(f.accounts).find(([, v]) => v?.owner.startsWith(venue) && Buffer.from(v.data, "base64").length === (orca ? 653 : 1_544))!;
   const data = Buffer.from(row.data, "base64"), [spacingAt, sqrtAt, tickAt, per] = orca ? [41, 65, 81, 88] : [235, 253, 269, 60];
   const span = data.readUInt16LE(spacingAt) * per, owner = row.owner as Address;
@@ -98,6 +98,11 @@ for (const [name, venue, tick] of [["sol_quoted_orca.json", "whir", -443_600], [
   const sqrt = (orca ? orcaSqrtPriceX64FromTickIndex : raydiumSqrtPriceX64FromTickIndex)(tick);
   data.writeBigUInt64LE(sqrt & ((1n << 64n) - 1n), sqrtAt); data.writeBigUInt64LE(sqrt >> 64n, sqrtAt + 8);
   const accounts = { ...f.accounts, [pool]: { ...row, data: data.toString("base64") }, ...Object.fromEntries(after.map((a) => [a, null])) };
+  return { accounts, before, after };
+};
+for (const [name, venue, tick] of [["sol_quoted_orca.json", "whir", -443_600], ["sol_quoted_orca.json", "whir", 443_600],
+  ["sol_usdc_clmm.json", "CAMM", -443_630], ["sol_usdc_clmm.json", "CAMM", 443_630]] as const) {
+  const f = load(name), { accounts, before, after } = await edgeWorld(f, venue, tick);
   const p = await prepare(f, accounts);
   const swap = (a: string) => before.includes(a as Address) ? after[before.indexOf(a as Address)]! : a;
   assert.deepEqual(p.instruction.accounts.map((a) => ({ address: a.address, isSigner: a.isSigner, isWritable: a.isWritable })),
@@ -105,5 +110,30 @@ for (const [name, venue, tick] of [["sol_quoted_orca.json", "whir", -443_600], [
   assert.equal(p.computeUnitLimit, f.expected.computeUnitLimit, `${name} ${tick} edge CU`);
   const outer = after[tick < 0 ? 0 : 2]!;
   await assert.rejects(prepare(f, { ...accounts, [outer]: f.accounts[before[1]!] }), `${name} ${tick} real array at the out-of-domain role`);
+}
+// Composite fused-row edge plan: the N2 composite with its first row replaced by the Orca raw row at the bottom edge tick.
+{
+  const f = load("composite_n2.json"), o = load("sol_quoted_orca.json");
+  const c = decodeV1CompositeFeed(Buffer.from(f.accounts[f.request.composite].data, "base64"), f.request.composite);
+  const od = decodeV1ClassicFeed(Buffer.from(o.accounts[o.request.feed].data, "base64"));
+  const i = od.rows.findIndex((r) => r.descriptor.adapterType === 0);
+  const rows = [od.rows[i]!, ...c.rows.slice(1)], memberships = [od.memberships[i]!, ...c.memberships.slice(1)];
+  const { accounts, before, after } = await edgeWorld(o, "whir", -443_600);
+  const plan = async (world: Record<string, unknown>) => {
+    const vectors = await mimirV1RowVectors(staticConnection(o.slot, { ...f.accounts, ...world }), rows, memberships, { cluster: f.cluster });
+    const ix = buildMimirV1FusedCompositeRefreshInstruction({ programId: f.programId, payer: f.request.payer, composite: f.request.composite,
+      registry: f.expected.accounts[2].address, adminConfig: f.expected.accounts[3].address, treasury: f.expected.accounts[4].address,
+      decoded: { rows, converter: null }, componentAccounts: vectors, converterAccounts: [],
+      request: { compositeFeedId: c.config.feedId, expectedConfigRevision: c.config.configRevision, previousSnapshotRevision: 1n, nextSnapshotRevision: 2n,
+        componentSourceConfigRevisions: rows.map(() => 1n), maxRefreshFeeLamports: 0n, componentRingNewestSlots: rows.map(() => 0n), converterRingNewestSlots: [] } });
+    return { vectors, metas: ix.accounts.map((a) => a.address), cu: mimirV1RefreshComputeUnitLimit(vectors.length) };
+  };
+  const [base, edge] = [await plan(o.accounts), await plan(accounts)];
+  assert.deepEqual(base.vectors[0]!.slice(4, 7), before, "composite control: interior L/A/U");
+  assert.equal(accounts[after[0]!], null, "composite edge: out-of-domain neighbour is an absent PDA");
+  assert.deepEqual(edge.vectors[0]!.slice(4, 7), after, "composite edge: three derived L/A/U metas");
+  assert.deepEqual(edge.metas, base.metas.map((a) => before.includes(a as Address) ? after[before.indexOf(a as Address)]! : a), "composite edge metas");
+  assert.equal(edge.cu, base.cu, "composite edge CU hint");
+  assert.equal(edge.cu, f.expected.computeUnitLimit, "composite edge CU hint = N2 hint");
 }
 console.log(`v1Refresh: ${names.length} fixtures ok`);
