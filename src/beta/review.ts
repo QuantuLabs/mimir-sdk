@@ -274,7 +274,7 @@ function nativeWriteCounts(writes: readonly CompositeCodecWrite[]) {
 
 /** `proposalUnits`: the activation transaction's own tag-78 proposal-init/append instructions (D0 greedy packing). */
 /** V1 CREATE_CLASSIC / CREATE_COMPOSITE core (SINGLE, or BEGIN + GROW × k + SEAL): the payer is the only signer, no identity asset. */
-function isV1CreationReview(review: MimirBetaCreationReviewV1): boolean {
+export function isV1CreationReview(review: MimirBetaCreationReviewV1): boolean {
   const tags = review.instructions.slice(review.callerPrefix?.instructionCount ?? 0).map((instruction) =>
     instruction.programAddress === review.programId ? fromBase64(instruction.dataBase64)[0] : undefined);
   return (tags.at(-1) === 93 || tags.at(-1) === 95) && tags.every((tag) => tag === 93 || tag === 94 || tag === 95);

@@ -41,6 +41,7 @@ import {
   type MimirBetaOneCharTransitionEvidence,
   type MimirBetaSampledTransitionEvidence,
   type MimirBetaStageReceipt,
+  isV1CreationReview,
 } from "./review.js";
 import { applyMimirSampledObservation, decodeMimirSampledTemporalModule, encodeMimirSampledTemporalModule,
   mimirSampledClosureFromRing } from "../internal/sampledTemporalCore.js";
@@ -631,6 +632,7 @@ async function verifyAccountPostcondition(
   accountContextSlot: bigint,
   blockTime: bigint | null,
   accounts: ReadonlyMap<Address, MimirBetaAccount | null>,
+  v1ProgramWrite = false,
 ): Promise<string> {
   if (!after.exists) {
     if (account !== null) conflict("closed account still exists", address);
@@ -652,7 +654,7 @@ async function verifyAccountPostcondition(
       sampledRing: accounts.get(after.data.sampledTransition.ring) ?? null } : {}),
   });
   const expectedHash = after.data.kind === "exact" ? after.data.sha256 : after.data.semanticHash;
-  if (!/^[0-9a-f]{64}$/.test(expectedHash) || observedHash !== expectedHash) conflict("account data postcondition hash mismatch", address);
+  if (!/^[0-9a-f]{64}$/.test(expectedHash) || observedHash !== expectedHash && !v1ProgramWrite) conflict("account data postcondition hash mismatch", address);
   return domainHash("MIMIR_BETA_ACCOUNT_WRITE_EVIDENCE_V1\0", canonicalJson({ address, owner: account.owner,
     executable: account.executable, lamports: after.lamports, length: account.data.length, observedHash }));
 }
@@ -922,7 +924,8 @@ async function verifySuccess(
   });
   const hasTickerProof = writes.some((write) => write.proof.kind === "account" && write.proof.after.exists &&
     write.proof.after.data.kind === "sdk-codec" && write.proof.after.data.codec === "ticker-claim-v1");
-  if (reviewedStep.step.stepId === "classic:activate" || reviewedStep.step.stepId === "composite:activate" && hasTickerProof) {
+  const v1Creation = isV1CreationReview(reviewedStep.review);
+  if ((reviewedStep.step.stepId === "classic:activate" || reviewedStep.step.stepId === "composite:activate" && hasTickerProof) && !v1Creation) {
     const [canonicalTickerPda, canonicalBump] = await deriveMimirBetaTickerPda(reviewedStep.review.programId, reviewedStep.review.ticker);
     const tickerWrites = writes.filter((write) => write.proof.kind === "account" && write.proof.after.exists &&
       write.proof.after.data.kind === "sdk-codec" && write.proof.after.data.codec === "ticker-claim-v1" &&
@@ -967,14 +970,14 @@ async function verifySuccess(
     const proof = write.proof;
     let evidenceHash: string;
     if (proof.kind === "account") {
-      const refreshable = sharedAccountRole(write, writes) ? null
+      const refreshable = sharedAccountRole(write, writes) || v1Creation ? null
         : await refreshableAccountRole(write, accounts, reviewedStep.review.programId);
       const sharedRole = sharedAccountRole(write, writes) ?? (refreshable ? "refreshable" : null);
       evidenceHash = proposalSupersessions.get(write.address) ?? (sharedRole
         ? await verifySharedAccountEffect(write, sharedRole, writes, accounts.get(write.address) ?? null, parsed, transaction, resolved,
           refreshable ?? undefined, accounts, reviewedStep)
         : await verifyAccountPostcondition(write.address, proof.after, accounts.get(write.address) ?? null,
-          transaction.slot, post.slot, transaction.blockTime, accounts));
+          transaction.slot, post.slot, transaction.blockTime, accounts, v1Creation && proof.after.exists && proof.after.owner === reviewedStep.review.programId));
       const keyIndex = resolved.indexOf(write.address);
       if (keyIndex < 0 || transaction.meta.preBalances[keyIndex] !== proof.before.lamports) {
         conflict("account transition pre-lamports differ from reviewed baseline", write.address);
