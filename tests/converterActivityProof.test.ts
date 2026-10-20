@@ -27,7 +27,7 @@ const tx = (t: Tx) => ({ slot: t.slot ?? 895n, version: 1, meta: { err: t.err ??
     instructions: t.outer.map(([p, accounts]) => ({ programIdIndex: p, accounts, data: "" })) } } });
 const swap: Tx = { outer: [[4, [1, 0]]], logs: [`Program ${DEX} invoke [1]`, `Program log: success`, `Program ${DEX} success`] };
 const refresh: Tx = { outer: [[3, [1, 0]]], logs: [`Program ${MIMIR} invoke [1]`, `Program ${MIMIR} success`] };
-// The default native observation is 10 s old, at most (10 + 1) s × 2.5 = 28 slots, outside the default 20-slot bound: the transaction proof decides.
+// A ready native observation proves readiness only; the trade slot always comes from a verified DEX transaction.
 async function run(seq: Tx[], limit = 20, obs = at(10n), feedId = key(9), clockData = clock, epochSchedule: Uint8Array | null = schedule) {
   let reads = 0; const calls: string[] = [];
   const rpc = { getSignaturesForAddress: () => ({ send: async () => { calls.push("gsfa"); return seq.map((_, i) => ({ signature: `s${i}`, err: null })); } }),
@@ -52,30 +52,22 @@ const budget = await run([caught, caught, caught, swap]);
 assert.deepEqual([budget.leg.reason, budget.reads], ["activity-unproven", 3]);
 const window = await run([...Array(25).fill(refresh), swap]);
 assert.deepEqual([window.leg.reason, window.reads], ["activity-unproven", 25]);
-const fresh = await run([], 50);
-assert.deepEqual([fresh.leg.eligible, fresh.leg.nativeAgeSecs, fresh.leg.lastActivitySlot, fresh.leg.activityAgeSlots, fresh.r.headroomSlots, fresh.reads, fresh.calls],
-  [true, 10n, 872n, 28n, 22n, 0, ["cohort"]], "a fresh native observation proves the trade without transaction history");
-const edge = await run([], 28), past = await run([], 27);
-assert.deepEqual([edge.leg.eligible, edge.leg.activityAgeSlots, edge.calls, past.leg.reason], [true, 28n, ["cohort"], "activity-unproven"],
-  "10 s is at most 28 slots at 2.5 slots per Clock second: inside a 28-slot bound, not a 27-slot one");
+const fresh = await run([], 50, at(0n));
+assert.deepEqual([fresh.leg.eligible, fresh.leg.reason, fresh.leg.nativeAgeSecs, fresh.leg.lastActivitySlot, fresh.calls],
+  [false, "activity-unproven", 0n, null, ["cohort", "gsfa"]], "a fresh native observation alone never proves the trade slot");
 const fallback = await run([swap]);
 assert.deepEqual([fallback.leg.eligible, fallback.leg.lastActivitySlot, fallback.leg.activityAgeSlots, fallback.reads, fallback.calls],
-  [true, 895n, 5n, 1, ["cohort", "gsfa"]], "a ready but too old native observation falls back to the transaction proof after the cohort");
+  [true, 895n, 5n, 1, ["cohort", "gsfa"]], "a ready native observation is judged on the transaction proof after the cohort");
 const notReady = await run([swap], 50, oracleAt([[400n, 300n], [250n, 150n], [130n, 90n]]));
 assert.deepEqual([notReady.leg.reason, notReady.reads, notReady.calls], ["native-not-ready", 0, ["cohort"]], "native-not-ready needs no transaction history");
 const unproven = await run([]);
-assert.deepEqual([unproven.leg.reason, unproven.calls], ["activity-unproven", ["cohort", "gsfa"]], "too old native and no proof stays unproven");
-const nativeTie = await run([], 20, at(2n), key(21)), proofTie = await run([{ ...swap, slot: 892n }], 20, at(10n), key(20)), nativeLow = await run([], 20, at(4n), key(19));
-assert.deepEqual([nativeTie.r.headroomSlots, proofTie.r.headroomSlots, nativeLow.r.headroomSlots], [12n, 12n, 7n]);
-assert.deepEqual(rankMimirBetaConverterEligibility([nativeLow.r, nativeTie.r, proofTie.r, unproven.r]).map(({ feedId }) => feedId), [key(20), key(21), key(19), key(9)],
-  "native and transaction evidence rank by the same headroom, then feed identity");
-// Mainnet epoch 1061 (2026-10-18) ran 170772 slots in 36995 Clock seconds, about 217 ms per slot: 150 slots are about 32 s, not 60 s.
-const fast = clockAt(195n), fastOld = await run([], 150, at(40n), key(9), fast), fastFresh = await run([], 150, at(20n), key(9), fast);
-assert.deepEqual([fastOld.leg.reason, fastOld.calls], ["activity-unproven", ["cohort", "gsfa"]], "a 40 s observation is about 190 slots at 217 ms, not proof within 150");
-assert.deepEqual([fastFresh.leg.eligible, fastFresh.leg.activityAgeSlots, fastFresh.r.headroomSlots, fastFresh.calls], [true, 97n, 53n, ["cohort"]],
-  "a 20 s observation is at most (20 + 1) × 900 / 195 = 97 slots at 217 ms");
+assert.deepEqual([unproven.leg.reason, unproven.calls], ["activity-unproven", ["cohort", "gsfa"]], "no proof stays unproven");
+const tieA = await run([{ ...swap, slot: 892n }], 20, at(2n), key(21)), tieB = await run([{ ...swap, slot: 892n }], 20, at(10n), key(20)), low = await run([{ ...swap, slot: 887n }], 20, at(4n), key(19));
+assert.deepEqual([tieA.r.headroomSlots, tieB.r.headroomSlots, low.r.headroomSlots], [12n, 12n, 7n]);
+assert.deepEqual(rankMimirBetaConverterEligibility([low.r, tieA.r, tieB.r, unproven.r]).map(({ feedId }) => feedId), [key(20), key(21), key(19), key(9)],
+  "transaction evidence ranks by headroom, then feed identity");
 const unscheduled = await run([swap], 50, at(10n), key(9), clock, null);
-assert.deepEqual([unscheduled.leg.lastActivitySlot, unscheduled.calls], [895n, ["cohort", "gsfa"]], "without an authentic EpochSchedule the transaction proof decides");
+assert.deepEqual([unscheduled.leg.lastActivitySlot, unscheduled.calls], [895n, ["cohort", "gsfa"]], "EpochSchedule plays no part");
 // Mixed CLMM + DLMM converter. CLMM leg: pool PC, observation OC (newest write 11 s ago); DLMM leg: pool P (oracle 20 s ago).
 // A transaction proof newer than the first cohort raises the floor: the second cohort is 5 slots and 2 Clock seconds later.
 const CLMM = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK", PC = key(15), OC = key(16);
@@ -100,11 +92,11 @@ async function runPair(limit: number) {
   return { r, calls };
 }
 const mixed = await runPair(150);
-assert.deepEqual([mixed.r.eligible, mixed.r.legs.map((l) => l.activityAgeSlots), mixed.r.headroomSlots, mixed.calls], [true, [30n, 53n], 97n, ["cohort@900"]],
-  "a mixed CLMM + DLMM converter with fresh native legs needs one cohort read; headroom is the weakest leg");
+assert.deepEqual([mixed.r.eligible, mixed.r.legs.map((l) => l.activityAgeSlots), mixed.r.headroomSlots], [true, [4n, 3n], 146n],
+  "a mixed CLMM + DLMM converter: each leg on its transaction proof; headroom is the weakest leg");
 const pair = await runPair(30);
 assert.deepEqual([pair.r.eligible, pair.r.slot, pair.r.legs.map((l) => [l.reason, l.lastActivitySlot, l.activityAgeSlots]), pair.r.headroomSlots],
   [true, 905n, [[null, 901n, 4n], [null, 902n, 3n]], 26n],
-  "a natively proven leg that ages past the bound on the re-read cohort is judged on its transaction proof, not left unproven");
+  "each leg is judged on its transaction proof against the re-read cohort");
 assert.deepEqual(pair.calls.filter((c) => c.startsWith("cohort")), ["cohort@900", "cohort@902"], "the floor rises to the newest proof and the cohort is re-read once");
 console.log("converterActivityProof ok");

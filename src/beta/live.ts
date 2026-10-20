@@ -1060,10 +1060,7 @@ export interface MimirBetaConverterLegEligibility {
   readonly eligible: boolean;
   readonly reason: MimirBetaConverterLegRefusal | null;
   readonly nativeAgeSecs: bigint | null;
-  /**
-   * Slot of a recent pool trade: the cohort slot minus the ready native observation age as an upper bound in slots when that is within the
-   * bound, else the newest verified successful DEX transaction writing this pool.
-   */
+  /** Slot of a recent pool trade: the newest verified successful DEX transaction writing this pool (its authenticated slot). */
   readonly lastActivitySlot: bigint | null;
   readonly activityAgeSlots: bigint | null;
 }
@@ -1081,20 +1078,6 @@ export interface MimirBetaConverterEligibility {
 
 const DEX_ACTIVITY_SIGNATURES = 25;
 const DEX_ACTIVITY_VERIFICATIONS = 3;
-const MIMIR_EPOCH_SCHEDULE_ADDRESS = "SysvarEpochSchedu1e111111111111111111111111" as Address;
-
-/**
- * Upper bound on the slots in `ageSecs` whole Clock seconds at the cohort epoch's slots per Clock second (authenticated Clock plus
- * EpochSchedule; both whole-second spans rounded against the estimate). Null without an authentic EpochSchedule or a second of epoch.
- */
-function mimirNativeAgeSlots(ageSecs: bigint, clock: MimirBetaAccount, schedule: MimirBetaAccount | null | undefined): bigint | null {
-  if (!schedule || schedule.owner !== "Sysvar1111111111111111111111111111111111111" || schedule.executable || schedule.data.length !== 33) return null;
-  const c = new DataView(clock.data.buffer, clock.data.byteOffset, 40), s = new DataView(schedule.data.buffer, schedule.data.byteOffset, 33);
-  const epoch = c.getBigUint64(16, true), firstNormalEpoch = s.getBigUint64(17, true);
-  const first = epoch <= firstNormalEpoch ? ((1n << epoch) - 1n) * 32n : (epoch - firstNormalEpoch) * s.getBigUint64(0, true) + s.getBigUint64(25, true);
-  const slots = c.getBigUint64(0, true) - first, secs = c.getBigInt64(32, true) - c.getBigInt64(8, true) - 1n;
-  return slots > 0n && secs > 0n ? ((ageSecs + 1n) * slots + secs - 1n) / secs : null;
-}
 
 type DexActivityEvidence = Readonly<{ slot: bigint | null }> | null;
 
@@ -1159,8 +1142,8 @@ async function provenDexActivitySlot(rpc: MimirBetaDexActivityRpc, pool: MimirBe
 
 /**
  * Every-leg eligibility of an embedded SOL/USDC converter: admitted native recipe, ready native history at chain time, and a recent pool
- * trade within `maxActivityAgeSlots` of the evaluation slot. The trade is proven by the ready native observation when its age, bounded in
- * slots at the epoch's measured slot rate, is within the bound; otherwise by a verified successful DEX transaction writing the pool.
+ * trade within `maxActivityAgeSlots` of the evaluation slot, proven by a verified successful DEX transaction writing the pool. Whole Clock
+ * seconds do not bound slots (a second may span any number of slots), so a native observation age never stands in for the trade slot.
  * Readiness is not a reservation.
  */
 export async function evaluateMimirBetaConverterLegs(a: Readonly<{ rpc: MimirBetaPlanningRpc & MimirBetaDexActivityRpc; cluster: MimirGenerationCluster;
@@ -1168,7 +1151,7 @@ export async function evaluateMimirBetaConverterLegs(a: Readonly<{ rpc: MimirBet
   const admitted = (pool: MimirBetaEligiblePool) => MIMIR_CLASSIC_ADMITTED_CONVERTER_RECIPES.some((recipe) =>
     recipe.adapterType === pool.creation.adapterType && recipe.adapterVersion === pool.creation.adapterVersion);
   const observations = await Promise.all(a.pools.map(async (pool) => admitted(pool) ? (await mimirClassicNativeTail(pool))[0]! : null));
-  const reads = [...new Set([MIMIR_NATIVE_CLOCK_ADDRESS, MIMIR_EPOCH_SCHEDULE_ADDRESS, ...a.pools.map(({ pool }) => pool),
+  const reads = [...new Set([MIMIR_NATIVE_CLOCK_ADDRESS, ...a.pools.map(({ pool }) => pool),
     ...observations.filter((value): value is Address => value !== null)])];
   const limit = BigInt(a.maxActivityAgeSlots);
   const judge = (cohort: Awaited<ReturnType<FinalizedRpcReader["accounts"]>>, activity: readonly (bigint | null)[]): MimirBetaConverterEligibility => {
@@ -1182,9 +1165,7 @@ export async function evaluateMimirBetaConverterLegs(a: Readonly<{ rpc: MimirBet
         readiness = mimirClassicNativeRowReadiness({ row, pool, poolAccount: rows.get(pool.pool), observation: observations[row]!,
           observationAccount: rows.get(observations[row]!), nowUnix, cluster: a.cluster });
       } catch (error) { if (!(error instanceof MimirBetaError)) throw error; }
-      const nativeSlots = readiness?.ready && readiness.ageSecs >= 0n
-        ? mimirNativeAgeSlots(readiness.ageSecs, rows.get(MIMIR_NATIVE_CLOCK_ADDRESS)!, rows.get(MIMIR_EPOCH_SCHEDULE_ADDRESS)) : null;
-      const last = nativeSlots !== null && nativeSlots <= limit ? cohort.slot - nativeSlots : activity[row] ?? null;
+      const last = activity[row] ?? null;
       const age = last === null ? null : cohort.slot - last;
       const reason = !readiness?.ready || readiness.ageSecs < 0n ? "native-not-ready" as const : last === null ? "activity-unproven" as const
         : age! < 0n || age! > limit ? "activity-stale" as const : null;
