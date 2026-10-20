@@ -1,25 +1,48 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import type { Address } from "@solana/kit";
+import { getProgramDerivedAddress, type Address } from "@solana/kit";
 import {
   MIMIR_V1_ABI, MIMIR_V1_CAPABILITY_MANIFEST_SCHEMA, MIMIR_V1_CAPABILITY_TAGS, MIMIR_V1_LIMITS, MIMIR_V1_REMOVED_TAGS, MIMIR_V1_STATE, MIMIR_V1_TAG,
-  observeMimirV1Deployment, verifyMimirAbi2Capability, type MimirV1CapabilityManifest,
+  assertMimirV1BankGates, observeMimirV1Deployment, verifyMimirAbi2Capability, type MimirV1CapabilityManifest,
 } from "../src/v1/index.js";
 import { MIMIR_CAPABILITY_MANIFEST_SCHEMA, mimirRecipeTupleKey, mimirSortedJsonSha256, verifyMimirAbi1Capability, type MimirCapabilityManifestV1 } from "../src/beta/abi1Release.js";
 import { addressBytes, bytesAddress, hex, sha256 } from "../src/beta/bytes.js";
 
 const key = (n: number) => bytesAddress(Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? n : 9)));
-const PROGRAM = key(1); const PROGRAM_DATA = key(2); const GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+const LOADER = "BPFLoaderUpgradeab1e11111111111111111111111" as Address;
+const PROGRAM = key(1); const [PROGRAM_DATA] = await getProgramDerivedAddress({ programAddress: LOADER, seeds: [addressBytes(PROGRAM)] }); const GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const elf = Uint8Array.from({ length: 100 }, (_, i) => i + 1);
 const elfSha = hex(await sha256(elf));
 const programAccount = new Uint8Array(36); new DataView(programAccount.buffer).setUint32(0, 2, true); programAccount.set(addressBytes(PROGRAM_DATA), 4);
 const programData = new Uint8Array(45 + elf.length + 8); const pdView = new DataView(programData.buffer);
 pdView.setUint32(0, 3, true); pdView.setBigUint64(4, 777n, true); programData.set(elf, 45);
-const accounts = new Map<Address, Uint8Array>([[PROGRAM, programAccount], [PROGRAM_DATA, programData]]);
-const readAccount = async (address: Address) => accounts.has(address) ? { owner: key(3), data: accounts.get(address)! } : null;
+const accounts = new Map<Address, { owner: Address; executable: boolean; data: Uint8Array }>([
+  [PROGRAM, { owner: LOADER, executable: true, data: programAccount }], [PROGRAM_DATA, { owner: LOADER, executable: false, data: programData }]]);
+const readAccount = async (address: Address) => accounts.get(address) ?? null;
 const observed = await observeMimirV1Deployment({ programId: PROGRAM, elfLength: elf.length, clusterGenesisHash: GENESIS, readAccount });
 assert.deepEqual(observed, { clusterGenesisHash: GENESIS, programId: PROGRAM, programDataAddress: PROGRAM_DATA, deploymentSlot: 777, elfSha256: elfSha });
 await assert.rejects(observeMimirV1Deployment({ programId: PROGRAM, elfLength: elf.length - 1, clusterGenesisHash: GENESIS, readAccount }), /ELF length/);
+
+// The V1 observer authenticates both accounts: loader owner, executable flags, canonical ProgramData.
+const observeWith = (address: Address, patch: object, programId = PROGRAM) => observeMimirV1Deployment({ programId, elfLength: elf.length,
+  clusterGenesisHash: GENESIS, readAccount: async (a) => a === address ? { ...accounts.get(a)!, ...patch } : readAccount(a) });
+const identity = (what: string) => (e: Error) => e.message === `PROGRAM_ABI_MISMATCH:ABI-2 capability mismatch: ${what} account identity`;
+await assert.rejects(observeWith(PROGRAM, { owner: key(3) }), identity("program"));
+await assert.rejects(observeWith(PROGRAM_DATA, { owner: key(3) }), identity("ProgramData"));
+await assert.rejects(observeWith(PROGRAM, { executable: false }), identity("program"));
+await assert.rejects(observeWith(PROGRAM_DATA, { executable: true }), identity("ProgramData"));
+const foreignProgram = new Uint8Array(programAccount); foreignProgram.set(addressBytes(key(2)), 4);
+accounts.set(key(2), accounts.get(PROGRAM_DATA)!);
+await assert.rejects(observeWith(PROGRAM, { data: foreignProgram }), identity("ProgramData"));
+
+// The manifest generator refuses a bank report whose mandatory gates are missing, failing or regressed; accepted exceptions pass.
+const gate = { pass: true, regressions: [] };
+const gates = { t1: gate, cu: { ...gate, accepted_increases: ["CU-1"] }, tsub: gate, ref05_no_abort: gate };
+assertMimirV1BankGates({ gates });
+for (const [name, patch] of [["t1", { t1: { ...gate, pass: false } }], ["cu", { cu: { pass: true, regressions: ["x"] } }],
+  ["tsub", { tsub: undefined }], ["ref05_no_abort", { ref05_no_abort: { pass: true } }]] as const) {
+  assert.throws(() => assertMimirV1BankGates({ gates: { ...gates, ...patch } }), (e: Error) => e.message === `PROGRAM_ABI_MISMATCH:ABI-2 capability mismatch: bank gate ${name}`);
+}
 
 const damm = { adapterType: 7, adapterVersion: 0, mode: 0, temporalKind: 0, externalWidth: 3, bindingWidth: 3, accountsBindingVersion: 3 };
 const clmm = { adapterType: 1, adapterVersion: 0, mode: 2, temporalKind: 0, externalWidth: 8, bindingWidth: 4, accountsBindingVersion: 3 };

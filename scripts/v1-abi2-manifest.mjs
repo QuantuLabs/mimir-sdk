@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import {
   MIMIR_V1_CAPABILITY_MANIFEST_SCHEMA, MIMIR_V1_ABI, MIMIR_V1_CAPABILITY_TAGS, MIMIR_V1_REMOVED_TAGS, MIMIR_V1_LIMITS, MIMIR_V1_STATE,
-  decodeV1ClassicFeed, decodeV1CompositeFeed, measureMimirV1Transaction, observeMimirV1Deployment, verifyMimirAbi2Capability,
+  assertMimirV1BankGates, decodeV1ClassicFeed, decodeV1CompositeFeed, measureMimirV1Transaction, observeMimirV1Deployment, verifyMimirAbi2Capability,
 } from "../dist/src/v1/index.js";
 import {
   MIMIR_FUSED_CLASSIC_TAG, decodeMimirFusedClassicData, decodeMimirFusedRefreshData, mimirFusedRecipeBindingVariant, mimirInstructionsSha256,
@@ -36,7 +36,7 @@ const rpc = async (method, params = []) => {
 };
 const readAccount = async (address) => {
   const v = (await rpc("getAccountInfo", [address, { encoding: "base64", commitment: "finalized" }])).value;
-  return v && { owner: v.owner, data: Uint8Array.from(Buffer.from(v.data[0], "base64")) };
+  return v && { owner: v.owner, executable: v.executable, data: Uint8Array.from(Buffer.from(v.data[0], "base64")) };
 };
 
 const cutover = json(a.cutover);
@@ -46,6 +46,7 @@ if (observed.programDataAddress !== cutover.programData || String(observed.deplo
 }
 
 const report = json(a.bank);
+assertMimirV1BankGates(report);
 const fixtures = join(dirname(a.bank), "recipes");
 const recipeOf = (d) => ({ adapterType: d.adapterType, adapterVersion: d.adapterVersion, mode: d.mode, temporalKind: d.temporalKind,
   externalWidth: d.externalWidth, bindingWidth: d.bindingWidth, accountsBindingVersion: d.bindingVersion });

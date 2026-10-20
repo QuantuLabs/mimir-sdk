@@ -1,6 +1,8 @@
+import { getProgramDerivedAddress, type Address } from "@solana/kit";
+import { addressBytes } from "../beta/bytes.js";
 import { betaError } from "../beta/errors.js";
 import {
-  MIMIR_ABI1_LIMITS, verifyMimirCapabilityManifest, type MimirAbi1DeploymentObservation, type MimirBankCellV1, type MimirCapabilityManifestV1,
+  MIMIR_ABI1_LIMITS, observeMimirAbi1Deployment, verifyMimirCapabilityManifest, type MimirAbi1DeploymentObservation, type MimirBankCellV1, type MimirCapabilityManifestV1,
   type MimirCapabilityPacketV1,
 } from "../beta/abi1Release.js";
 import { MIMIR_DELETED_CLASSIC_TAGS, MIMIR_INIT_FUSED_CLASSIC_TAG } from "../beta/classicExecution.js";
@@ -9,8 +11,6 @@ import { MIMIR_V1_MAX_CREATE_LEN, MIMIR_V1_TAG } from "./build.js";
 import * as C from "./layout/common.js";
 import * as K from "./layout/classic.js";
 import * as X from "./layout/composite.js";
-
-export { observeMimirAbi1Deployment as observeMimirV1Deployment } from "../beta/abi1Release.js";
 
 export const MIMIR_V1_CAPABILITY_MANIFEST_SCHEMA = "mimir-capability-manifest-v1-abi2";
 export const MIMIR_V1_ABI = "ABI-2";
@@ -51,6 +51,33 @@ export interface MimirV1Capability {
 }
 
 const mismatch = (what: string): never => betaError("PROGRAM_ABI_MISMATCH", `ABI-2 capability mismatch: ${what}`);
+const UPGRADEABLE_LOADER = "BPFLoaderUpgradeab1e11111111111111111111111" as Address;
+
+/**
+ * Reads the V1 deployment (program + ProgramData, two account reads) and authenticates it: both accounts owned by the Upgradeable Loader,
+ * the program executable, ProgramData non-executable and equal to the loader PDA of the program id.
+ */
+export async function observeMimirV1Deployment(args: Readonly<{ programId: Address; elfLength: number; clusterGenesisHash: string;
+  readAccount: (address: Address) => Promise<Readonly<{ owner: Address; executable: boolean; data: Uint8Array }> | null> }>): Promise<MimirAbi1DeploymentObservation> {
+  const read = new Map<Address, Readonly<{ owner: Address; executable: boolean }>>();
+  const observed = await observeMimirAbi1Deployment({ ...args, readAccount: async (address) => {
+    const account = await args.readAccount(address); if (account) read.set(address, account); return account;
+  } });
+  const program = read.get(args.programId)!; const pd = read.get(observed.programDataAddress)!;
+  const [canonical] = await getProgramDerivedAddress({ programAddress: UPGRADEABLE_LOADER, seeds: [addressBytes(args.programId)] });
+  if (program.owner !== UPGRADEABLE_LOADER || program.executable !== true) mismatch("program account identity");
+  if (observed.programDataAddress !== canonical || pd.owner !== UPGRADEABLE_LOADER || pd.executable !== false) mismatch("ProgramData account identity");
+  return observed;
+}
+
+/** Bank gates a V1 manifest requires: each present, passing and without regressions (the bank's accepted exceptions are not regressions). */
+export const MIMIR_V1_BANK_GATES = Object.freeze(["t1", "cu", "tsub", "ref05_no_abort"] as const);
+export function assertMimirV1BankGates(report: Readonly<{ gates?: Readonly<Record<string, unknown>> }>): void {
+  for (const gate of MIMIR_V1_BANK_GATES) {
+    const g = report.gates?.[gate] as Readonly<{ pass?: unknown; regressions?: unknown }> | undefined;
+    if (g?.pass !== true || !Array.isArray(g.regressions) || g.regressions.length !== 0) mismatch(`bank gate ${gate}`);
+  }
+}
 
 /**
  * Fail-closed V1 (ABI-2) gate, the ABI-1 checks with the V1 constants: manifest hash, schema/abi, tags, state/limits, deployment/ELF identity
