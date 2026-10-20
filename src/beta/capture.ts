@@ -481,6 +481,12 @@ function rawQuotePerBaseX64(rawPriceX64: bigint, baseIsA: boolean): bigint {
   return baseIsA ? rawPriceX64 : assertU128((Q64 * Q64) / rawPriceX64);
 }
 
+/** CLMM range price: 0 when the depth is 0 (not computed), null when it is unrepresentable (SCALE_UNREPRESENTABLE). */
+function clmmRangeQuotePerBaseX64(sqrtPrice: bigint, baseIsA: boolean, depth: bigint): bigint | null {
+  if (depth === 0n) return 0n;
+  try { return rawQuotePerBaseX64(squareQ64ToX64(sqrtPrice), baseIsA); } catch { return null; }
+}
+
 function compareAddressBytes(left: Address, right: Address): number {
   const a = addressBytes(left); const b = addressBytes(right);
   for (let index = 0; index < 32; index += 1) {
@@ -884,6 +890,20 @@ function firstUpTick(current: number, spacing: number): number {
   const floor = firstDownTick(current, spacing); return checkedTick(floor === current ? floor + spacing : floor + spacing);
 }
 
+const CLMM_MIN_TICK = -443_636; const CLMM_MAX_TICK = 443_636;
+/** Program `clmm_tick_array_start_is_valid`: in the venue domain, or the partial bottom array. */
+const clmmTickArrayStartValid = (start: number, span: number) =>
+  start <= CLMM_MAX_TICK && ((start >= CLMM_MIN_TICK && start % span === 0) || start === Math.floor(CLMM_MIN_TICK / span) * span);
+
+/** A window role: the exact PDA, absent (System, empty, non-executable) when outside the venue domain; the active array must be in it. */
+function clmmBoundaryRole(account: CapacityAccount, start: number, span: number, active: boolean, pool: Address): boolean {
+  const valid = clmmTickArrayStartValid(start, span);
+  if (active && !valid) fail("CLMM active tick array outside the venue domain", pool);
+  const absent = account.owner === SYSTEM_PROGRAM_ID && !account.executable && account.data.length === 0;
+  if (!valid && !absent) fail("CLMM out-of-domain tick array must be absent", account.address);
+  return absent;
+}
+
 function clmmDepth(args: {
   currentTick: number; spacing: number; liquidity: bigint; sqrtPrice: bigint; token0IsBase: boolean;
   liquidityNet(tick: number): bigint;
@@ -892,6 +912,7 @@ function clmmDepth(args: {
   const maxLiquidity = (1n << 127n) - 1n;
   if (args.liquidity < 0n || args.liquidity > maxLiquidity) fail("CLMM liquidity outside i128");
   const delta = Math.ceil(50 / args.spacing) * args.spacing;
+  if (args.currentTick - delta < CLMM_MIN_TICK || args.currentTick + delta > CLMM_MAX_TICK) return 0n;
   let minimum = args.liquidity;
   for (const direction of [-1, 1] as const) {
     let running = args.liquidity;
@@ -950,7 +971,7 @@ function dynamicOrcaLiquidityNet(data: Uint8Array, start: number, spacing: numbe
 
 async function decodeOrca(
   program: Address, roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean,
-): Promise<{ authority: Address; config: Address; depth: bigint; rawQuotePerBaseX64: bigint }> {
+): Promise<{ authority: Address; config: Address; depth: bigint; rawQuotePerBaseX64: bigint | null }> {
   
   const config = key(data, 8);
   if (isZeroBytes(addressBytes(config))) fail("invalid Orca config address", pool);
@@ -965,7 +986,7 @@ async function decodeOrca(
   for (const start of starts) {
     const account = requiredAccount(roles, "tick-array", start);
     await requirePda(program, [utf8("tick_array"), addressBytes(pool), utf8(start.toString())], account.address);
-    if (account.owner === SYSTEM_PROGRAM_ID && !account.executable && account.data.length === 0) {
+    if (clmmBoundaryRole(account, start, span, start === activeStart, pool)) {
       arrays.set(start, account.data);
       continue;
     }
@@ -988,13 +1009,13 @@ async function decodeOrca(
       ? dynamicOrcaLiquidityNet(array, start, spacing, tick)
       : legacyOrcaLiquidityNet(array, start, spacing, tick);
   };
-  return { authority: pool, config, depth: clmmDepth({ currentTick, spacing, liquidity, sqrtPrice, token0IsBase: baseIsA, liquidityNet: readNet }),
-    rawQuotePerBaseX64: rawQuotePerBaseX64(squareQ64ToX64(sqrtPrice), baseIsA) };
+  const depth = clmmDepth({ currentTick, spacing, liquidity, sqrtPrice, token0IsBase: baseIsA, liquidityNet: readNet });
+  return { authority: pool, config, depth, rawQuotePerBaseX64: clmmRangeQuotePerBaseX64(sqrtPrice, baseIsA, depth) };
 }
 
 async function decodeRaydiumClmm(
   program: Address, roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean, now: bigint,
-): Promise<{ authority: Address; config: Address; depth: bigint; rawQuotePerBaseX64: bigint }> {
+): Promise<{ authority: Address; config: Address; depth: bigint; rawQuotePerBaseX64: bigint | null }> {
    const config = key(data, 9);
   const configData = requireEnvelope(requiredAccount(roles, "family-config"), config, program, 117);
   requireDiscriminator(configData, AMM_CONFIG_DISCRIMINATOR, config);
@@ -1012,7 +1033,7 @@ async function decodeRaydiumClmm(
   for (const start of starts) {
     const account = requiredAccount(roles, "tick-array", start);
     await requirePda(program, [utf8("tick_array"), addressBytes(pool), i32Be(start)], account.address);
-    if (account.owner === SYSTEM_PROGRAM_ID && !account.executable && account.data.length === 0) {
+    if (clmmBoundaryRole(account, start, span, start === activeStart, pool)) {
       arrays.set(start, account.data);
       continue;
     }
@@ -1031,8 +1052,8 @@ async function decodeRaydiumClmm(
     if (i32(array, offset) !== tick) fail("Raydium CLMM stored tick mismatch", pool);
     return i128(array, offset + 4);
   };
-  return { authority: pool, config, depth: clmmDepth({ currentTick, spacing, liquidity, sqrtPrice, token0IsBase: baseIsA, liquidityNet: readNet }),
-    rawQuotePerBaseX64: rawQuotePerBaseX64(squareQ64ToX64(sqrtPrice), baseIsA) };
+  const depth = clmmDepth({ currentTick, spacing, liquidity, sqrtPrice, token0IsBase: baseIsA, liquidityNet: readNet });
+  return { authority: pool, config, depth, rawQuotePerBaseX64: clmmRangeQuotePerBaseX64(sqrtPrice, baseIsA, depth) };
 }
 
 async function decodeRaydiumCpmm(
@@ -1506,12 +1527,15 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
   switch (descriptor.family) {
     case "orca-whirlpool": {
       const decoded = await decodeOrca(descriptor.programId, roles, pool, data, baseIsA); authority = decoded.authority; familyConfig = decoded.config;
-      depth = decoded.depth; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64; break;
+      depth = decoded.depth; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64 ?? 0n;
+      if (decoded.rawQuotePerBaseX64 === null) conditions |= MIMIR_COND.SCALE_UNREPRESENTABLE;
+      break;
     }
     case "raydium-clmm": {
       if (data[baseIsA ? 233 : 234] !== baseDecimals || data[baseIsA ? 234 : 233] !== quoteDecimals) fail("CLMM mint decimals mismatch", pool);
       const decoded = await decodeRaydiumClmm(descriptor.programId, roles, pool, data, baseIsA, input.context.observedUnixTimestamp); authority = decoded.authority; familyConfig = decoded.config;
-      depth = decoded.depth; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64;
+      depth = decoded.depth; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64 ?? 0n;
+      if (decoded.rawQuotePerBaseX64 === null) conditions |= MIMIR_COND.SCALE_UNREPRESENTABLE;
       const baseMintAccount = requiredAccount(roles, "base-mint");
       const quoteMintAccount = requiredAccount(roles, "quote-mint");
       const classicPair = baseMintAccount.owner === MIMIR_BETA_SPL_TOKEN_PROGRAM_ID && quoteMintAccount.owner === MIMIR_BETA_SPL_TOKEN_PROGRAM_ID;
@@ -1611,7 +1635,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     : min(depth, min(quoteReserve, assertU128((baseReserve * rangeRawQuotePerBaseX64) / Q64)));
   for (const role of ["base-vault", "quote-vault"] as const) if (requiredAccount(roles, role).data[108] === 2) conditions |= MIMIR_COND.VAULT_FROZEN;
   if ((descriptor.family === "raydium-cpmm" || descriptor.family === "orca-whirlpool" || descriptor.family === "raydium-clmm" ||
-    descriptor.family === "meteora-damm-v2") && depth <= 0n) {
+    descriptor.family === "meteora-damm-v2") && (depth <= 0n || minLiquidityNative <= 0n)) {
     conditions |= MIMIR_COND.DEPTH_BELOW_FLOOR;
   }
   if (conditions === 0 && (minLiquidityNative <= 0n || depth <= 0n)) fail("zero capacity metric", pool);

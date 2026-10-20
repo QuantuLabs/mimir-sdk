@@ -7,6 +7,7 @@
 - The beta composite below-floor outcome ages only a Degraded CSP's publication clock, not its carried price clocks.
 - `mimirV1PriceClocks(account, contextSlot)`: the held price's own clocks (Classic @116/@124, composite @120/@136/@144), age and expiry; null for NO_PRICE.
 - Capture: CLMM dust liquidity whose 50 bps depth rounds to 0, and a DAMM v2 pool with zero liquidity, are depth 0 with `DEPTH_BELOW_FLOOR` instead of POOL_INELIGIBLE.
+- CLMM edge arrays (Orca, Raydium): a window neighbour outside the venue tick domain must be its exact absent PDA (System, empty, non-executable); a real array there, or an out-of-domain active array, is refused. A 50 bps interval outside [-443636, 443636] is depth 0 with `DEPTH_BELOW_FLOOR`; an unrepresentable CLMM range price is `SCALE_UNREPRESENTABLE`; zero minimum liquidity on CLMM/CPMM/DAMM v2 is `DEPTH_BELOW_FLOOR` instead of POOL_INELIGIBLE. Refresh metas are unchanged.
 - Program error 129 `PriceUnrepresentable`.
 
 ## 0.5.0-v1.14.2

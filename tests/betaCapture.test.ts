@@ -19,6 +19,7 @@ import {
   deriveMimirBetaCaptureReadPlan,
   mimirBetaCaptureScanDescriptors,
   orcaSqrtPriceX64FromTickIndex,
+  raydiumSqrtPriceX64FromTickIndex,
   revalidateMimirBetaCapture,
   revalidateMimirBetaCaptureCandidate,
   selectMimirBetaCaptureCohort,
@@ -1813,3 +1814,33 @@ for (const activeId of [0, 70]) for (const reverseStorage of [false, true]) {
   await assert.rejects(mimirBetaDlmmRouteableLegacyDepth({ ...args, binArrays: [arrays[0], arrays[1], arrays[1]] }));
   await assert.rejects(mimirBetaDlmmRouteableLegacyDepth({ ...args, baseMint: fixtureAddress(242) }));
 }
+
+// Edge arrays (program fix-edge): the out-of-domain neighbour is its exact absent PDA; a full 50 bps interval outside the venue
+// domain is depth 0 / DEPTH_BELOW_FLOOR; an interval inside it keeps its depth; a real array at the out-of-domain role is refused.
+for (const [family, sqrtAt, tick, spacing, outer, inDomain] of [
+  ["orca-whirlpool", 65, -443_550, 64, 0, false], ["orca-whirlpool", 65, 443_550, 64, 2, false],
+  ["raydium-clmm", 253, -443_630, 1, 0, false], ["raydium-clmm", 253, 443_630, 1, 2, false],
+  ["orca-whirlpool", 65, -443_521, 4, 0, true],
+] as const) {
+  for (const curveLiquidity of [0n, inDomain ? 1n << 60n : 1_000_000_000_000n]) {
+    const raw = await makeBetaCaptureFixture(family, { seed: 230, currentTick: tick, tickSpacing: spacing, curveLiquidity });
+    const primary = { ...poolRow(raw), data: poolRow(raw).data.slice() };
+    const sqrt = (family === "orca-whirlpool" ? orcaSqrtPriceX64FromTickIndex : raydiumSqrtPriceX64FromTickIndex)(tick);
+    for (let i = 0; i < 16; i += 1) primary.data[sqrtAt + i] = Number((sqrt >> BigInt(8 * i)) & 0xffn);
+    const fixture = { ...raw, input: { ...raw.input, expectedPlan: planFor(raw, raw.input.pair, primary),
+      accounts: raw.input.accounts.map((row) => row.address === primary.address ? primary : row) } };
+    const nodes = fixture.input.expectedPlan.auxiliary.filter((node) => node.role.startsWith("tick-array-"));
+    const node = nodes.find((n) => n.role === (["tick-array-lower", "tick-array-active", "tick-array-upper"] as const)[outer])!;
+    const name = `${family} ${tick} L=${curveLiquidity}`;
+    await rejects(fixture.input, ["POOL_INELIGIBLE"]);
+    const absent = replaceRow(fixture, node.address, (row) => ({ ...row, owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, executable: false, data: new Uint8Array() }));
+    const c = await decodeMimirBetaCaptureCandidate(absent);
+    if (inDomain && curveLiquidity > 0n) assert.ok(c.minDepthTo50BpsNative > 0n, name);
+    else { assert.equal(c.minDepthTo50BpsNative, 0n, name); assert.equal(c.conditions! & MIMIR_COND.DEPTH_BELOW_FLOOR, MIMIR_COND.DEPTH_BELOW_FLOOR, name); }
+    await rejects({ ...absent, accounts: absent.accounts.map((row) => row.address === node.address ? { ...row, address: fixtureAddress(246) } : row) },
+      ["CAPTURE_PLAN_MISMATCH", "PDA_MISMATCH"]);
+    const active = nodes.find((n) => n.role === "tick-array-active")!;
+    await rejects(replaceRow({ ...fixture, input: absent }, active.address, (row) => ({ ...row, data: Uint8Array.from(row.data).fill(9, 8, 12) })));
+  }
+}
+console.log("beta capture edge-array tests passed");

@@ -5,6 +5,8 @@ import type { Address } from "@solana/kit";
 import { decodeV1ClassicFeed, prepareMimirV1ClassicRefresh, prepareMimirV1CompositeRefresh } from "../src/v1/index.js";
 import { mimirV1RowVectors } from "../src/v1/refresh.js";
 import { mimirExecutableGenerationPins } from "../src/internal/nativeMonoRefreshCore.js";
+import { getProgramDerivedAddress } from "@solana/kit";
+import { orcaSqrtPriceX64FromTickIndex, raydiumSqrtPriceX64FromTickIndex } from "../src/beta/capture.js";
 import { staticConnection } from "./helpers/staticConnection.js";
 
 // V1 worlds dumped by the v1-harness (`tests/v1_sdk_refresh.rs`, ELF f051ea1) after CREATE_CLASSIC / CREATE_COMPOSITE on captured
@@ -79,5 +81,29 @@ for (const name of ["sol_quoted_orca.json", "usdc_2src_clmm_orca.json"]) {
   }
   const config = spot[3]!;
   await assert.rejects(prepare(f, { ...f.accounts, [config]: null }));
+}
+// Edge arrays: a pool in the venue's outermost array keeps three distinct L/A/U metas; the out-of-domain neighbour is its exact,
+// absent (null RPC) PDA; a real array at that role is refused.
+for (const [name, venue, tick] of [["sol_quoted_orca.json", "whir", -443_600], ["sol_quoted_orca.json", "whir", 443_600],
+  ["sol_usdc_clmm.json", "CAMM", -443_630], ["sol_usdc_clmm.json", "CAMM", 443_630]] as const) {
+  const f = load(name), orca = venue === "whir";
+  const [pool, row] = Object.entries<{ owner: string; data: string }>(f.accounts).find(([, v]) => v?.owner.startsWith(venue) && Buffer.from(v.data, "base64").length === (orca ? 653 : 1_544))!;
+  const data = Buffer.from(row.data, "base64"), [spacingAt, sqrtAt, tickAt, per] = orca ? [41, 65, 81, 88] : [235, 253, 269, 60];
+  const span = data.readUInt16LE(spacingAt) * per, owner = row.owner as Address;
+  const pda = async (start: number) => (await getProgramDerivedAddress({ programAddress: owner, seeds: ["tick_array", bs58.decode(pool),
+    orca ? start.toString() : (() => { const b = Buffer.alloc(4); b.writeInt32BE(start); return b; })()] }))[0];
+  const window = (t: number) => { const a = Math.floor(t / span) * span; return Promise.all([a - span, a, a + span].map(pda)); };
+  const [before, after] = [await window(data.readInt32LE(tickAt)), await window(tick)];
+  data.writeInt32LE(tick, tickAt);
+  const sqrt = (orca ? orcaSqrtPriceX64FromTickIndex : raydiumSqrtPriceX64FromTickIndex)(tick);
+  data.writeBigUInt64LE(sqrt & ((1n << 64n) - 1n), sqrtAt); data.writeBigUInt64LE(sqrt >> 64n, sqrtAt + 8);
+  const accounts = { ...f.accounts, [pool]: { ...row, data: data.toString("base64") }, ...Object.fromEntries(after.map((a) => [a, null])) };
+  const p = await prepare(f, accounts);
+  const swap = (a: string) => before.includes(a as Address) ? after[before.indexOf(a as Address)]! : a;
+  assert.deepEqual(p.instruction.accounts.map((a) => ({ address: a.address, isSigner: a.isSigner, isWritable: a.isWritable })),
+    f.expected.accounts.map((a: { address: string }) => ({ ...a, address: swap(a.address) })), `${name} ${tick} edge metas`);
+  assert.equal(p.computeUnitLimit, f.expected.computeUnitLimit, `${name} ${tick} edge CU`);
+  const outer = after[tick < 0 ? 0 : 2]!;
+  await assert.rejects(prepare(f, { ...accounts, [outer]: f.accounts[before[1]!] }), `${name} ${tick} real array at the out-of-domain role`);
 }
 console.log(`v1Refresh: ${names.length} fixtures ok`);
