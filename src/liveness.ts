@@ -120,6 +120,7 @@ export function validateDegradedSnapshot(input: Uint8Array): MimirDegradedSnapsh
   const s = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
   need(s.length === 512 && same(s.subarray(0, 8), enc("MIMIRSNP")) && u16(s, 8) === 0 && u16(s, 10) === 512, "header");
   need(s[104] === 1 && s[105] === 5 && [5, 6, 7].includes(s[107]!), "status/route/source");
+  need(s[106]! <= 3 && s[108]! <= 5 && s[109]! <= 4 && s[257]! <= 2 && s[334]! <= 4 && s[335]! <= 5, "header enums");
   const publicationSlot = le(s, 156, 8), publicationUnix = i64(s, 164), degradedSinceSlot = le(s, 172, 8);
   const conditionFlags = u16(s, 180), powersMask = u16(s, 182), priceState = s[185]!, conditionedSources = s[186]!;
   need(s[184] === 1 && s[187] === 0, "liveness version/reserved");

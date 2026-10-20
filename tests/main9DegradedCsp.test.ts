@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { PublicKey } from "@solana/web3.js";
 import { decodeCompositePublication } from "../src/codec.js";
 import { decodeFeedSnapshotHeader } from "../src/internal/nativeMonoRefreshCore.js";
-import { mimirV1CompositePublicationOutcome } from "../src/v1/index.js";
+import { mimirV1ClassicPublicationOutcome, mimirV1CompositePublicationOutcome } from "../src/v1/index.js";
+import { validateDegradedSnapshot } from "../src/liveness.js";
 import bs58 from "bs58";
 import type { Address } from "@solana/kit";
 
@@ -60,4 +61,9 @@ for (const [name, d] of bad) {
   // The V1 reader binds the CSP to its own address, not the codec's config PDA.
   if (name !== "wrong config") assert.throws(() => v1(d), `v1 ${name}`);
 }
+// An undefined risk tier is refused before the degraded rules, as main9 unpack_feed_snapshot_header does.
+const badRisk = snp("snap_src5_carried_with_price"); badRisk[106] = 255;
+assert.throws(() => validateDegradedSnapshot(badRisk), /header enums/);
+assert.throws(() => mimirV1ClassicPublicationOutcome(badRisk, [], { feedId: badRisk.subarray(16, 48), feed: bs58.encode(badRisk.subarray(48, 80)) as Address,
+  configRevision: badRisk.readBigUInt64LE(88), planHash: badRisk.subarray(262, 294), minRevision: 0n, floorSlot: 0n, contextSlot: badRisk.readBigUInt64LE(156) }), /shape/);
 console.log(`main9DegradedCsp: ${classic.length + 1} classic + ${composites.length} composite shapes, ${bad.length} refusals ok`);
