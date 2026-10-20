@@ -422,7 +422,9 @@ export function createUpsertAdminConfigV1Instruction(args: {
         !legacyBinding &&
         current.compositeRefreshFeeLamports === header.compositeRefreshFeeLamports &&
         current.compositeOwnerShareBps === header.compositeOwnerShareBps &&
-        current.feedCreationCollateralAmountRaw === header.feedCreationCollateralAmountRaw
+        current.feedCreationCollateralAmountRaw === header.feedCreationCollateralAmountRaw &&
+        current.closePower === header.closePower &&
+        current.creationOpen === header.creationOpen
       ) {
         throw new Error("AdminConfigNoOp");
       }

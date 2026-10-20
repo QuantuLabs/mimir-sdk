@@ -98,6 +98,9 @@ for (const [edit, ok] of [
   else assert.throws(() => adminUpdate(edit), /InvalidAdminConfig/);
 }
 assert.throws(() => adminUpdate(() => {}), /AdminConfigNoOp/);
+const flagged = (flags: number, revision: bigint) => (d: Buffer) => { d[89] = flags; d.writeBigUInt64LE(revision, ADMIN_CONFIG_OFFSETS.configRevision); };
+assert.equal(adminUpdate(flagged(3, 10n), header(flagged(1, 9n))).data[1 + 89], 3);
+assert.throws(() => adminUpdate(flagged(1, 10n), header(flagged(1, 9n))), /AdminConfigNoOp/);
 assert.throws(
   () => adminUpdate((d) => d.writeBigUInt64LE(10n, ADMIN_CONFIG_OFFSETS.configRevision)),
   /AdminConfigNoOp/,
