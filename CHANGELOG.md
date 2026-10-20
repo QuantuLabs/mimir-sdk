@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0-v1.14.4
+
+- V1 Classic refresh: `mode: "sample"` is refused with `INVALID_ARGUMENT` when no row is sample-eligible (S = 0, min_sources ≥ N, no temporal module): the feed requires publish.
+- Orca adaptive CREATE witness: an `orca-oracle` capture role for adaptive primaries (canonical Oracle PDA, envelope, discriminator, embedded pool, `trade_enable_timestamp` ≤ the authentic Clock; a future enablement is POOL_INELIGIBLE) and an optional CREATE-only `orcaAdmissionOracles` meta tail after the source groups, before the SOL feed, Instructions sysvar and allowance. Legacy pools and refresh are unchanged.
+- Converter activity: the trade slot is proven only by verified DEX transaction slots; the seconds-to-slots age estimate is removed.
+- DLMM direct refresh: an absent planned non-active bin-array PDA is admitted (the direct vector never reads it); the active array and routeable neighbours stay required.
+- Creation defaults: an omitted or `null` CPMM recipe resolves to economic spot (V1 Classic, simple feed, inline composite child and existing component). Native-bounded, DUAL, current-point and interval recipes stay explicit; AMM v4 and PumpSwap keep their current-point resolution; converters stay native-only.
+
 ## 0.5.0-v1.14.3
 
 - A Degraded carry keeps a priced predecessor's price under any defined condition, including `MIMIR_NO_PRICE_CLASS` (0x0488) and a retained component window expiry: decoders and validators accept Degraded WITH_PRICE with any `MIMIR_V1_COND_MASK` bits; the Classic and composite predictors keep the price. NO_PRICE stays for never-priced images; undefined bits stay refused.
