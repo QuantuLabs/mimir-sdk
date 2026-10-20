@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0-v1.7
+
+- V1 CREATE_CLASSIC / CREATE_COMPOSITE receipts authenticate as one-signer terminal steps (payer only, no identity asset).
+
 ## 0.5.0-v1.6
 
 - `createUpsertAdminConfigV1Instruction`: a change of the @89 flags alone (e.g. opening creation 0x01 → 0x03) is no longer
