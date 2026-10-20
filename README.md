@@ -363,7 +363,7 @@ design; those are consumed through the in-transaction proof path.
   to hold permanently locked liquidity; the SDK refuses creation otherwise. Default
   DAMM v2 creation uses spot.
 - V1 Classic creation (`prepareMimirV1ClassicCreation`, `@quantulabs/mimir-sdk/v1`)
-  defaults a CLMM row to `"spot"`. A SOL converter feed (the SOL/USDC feed a
+  defaults every row, CPMM included, to `"spot"`. A SOL converter feed (the SOL/USDC feed a
   SOL-quoted feed converts through) must pass `recipes: ["native-bounded", ...]`
   explicitly; a spot SOL feed is not an admitted converter and the dependent
   creation fails closed.

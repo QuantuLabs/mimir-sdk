@@ -176,4 +176,18 @@ for (const family of ["raydium-amm-v4", "pumpswap"] as const) {
   store.set(MIMIR_NATIVE_CLOCK_ADDRESS, { ...store.get(MIMIR_NATIVE_CLOCK_ADDRESS)!, data: new Uint8Array(40) });
   await assert.rejects(run(adaptive.p), (e: { code?: string }) => e.code === "RPC_CONTEXT_MISMATCH", "Clock must be authentic");
 }
+// CPMM: an omitted recipe is economic spot (mode 0, E4); explicit native-bounded stays mode 2.
+{
+  const f = await makeBetaCaptureFixture("raydium-cpmm", { seed: 13 });
+  const fc = await decodeMimirBetaCaptureCandidate(f.input);
+  const p: MimirBetaEligiblePool = { ...pool, family: "raydium-cpmm", programId: fc.programId, pool: fc.pool, descriptorId: fc.descriptorId, descriptorHash: fc.descriptorHash,
+    readPlan: f.input.expectedPlan, canonicalMint0: fc.canonicalMint0, canonicalMint1: fc.canonicalMint1, canonicalPairKey: fc.canonicalPairKey,
+    baseMint: fc.baseMint, quoteMint: fc.quoteMint, baseVault: fc.baseVault, quoteVault: fc.quoteVault, adapterVersion: fc.adapterVersion,
+    token2022Mint: fc.token2022Mint, token2022PolicyHash: fc.token2022PolicyHash, creation: f.creation };
+  for (const x of f.fixtureAccounts) store.set(x.address, x);
+  const base = { programId, payer: addr(50), ticker: "SOLX", baseMint: p.baseMint, quoteMint: p.quoteMint, pools: [p], policy, variant: 1 };
+  const desc = async (recipes?: ("native-bounded" | null)[]) => decodeV1Descriptor((await prepareMimirV1ClassicCreation(rpc, { ...base, ...(recipes ? { recipes } : {}) })).definition.rows[0]!.descriptor);
+  for (const r of [undefined, [null]]) { const x = await desc(r); assert.equal(x.mode, 0); assert.equal(x.externalWidth, 4); }
+  assert.equal((await desc(["native-bounded"])).mode, 2);
+}
 console.log("v1Definition ok");

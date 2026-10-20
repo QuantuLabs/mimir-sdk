@@ -2459,10 +2459,17 @@ const cpmmDefault = await creationFixture(1, [governanceAuthority], "classic", a
   allowCollateralFunding: true, nativeAccounts: [{ address: cpmmObservation, owner: cpmmProgram, data: staleCpmmObservation }] }).then(() => null, (error: unknown) => error);
 assert.ok(cpmmDefault instanceof MimirClassicNativeNotReadyError && cpmmDefault.readiness.observation === cpmmObservation,
   "an explicit native-bounded CPMM recipe with a not-ready history is refused before funding or any instruction");
-const cpmmDual = await creationFixture(1, [governanceAuthority], "classic", addr(9), { pools: [cpmmPool], simulationWire: { value: null as string | null },
+const cpmmOmittedWire = { value: null as string | null };
+const cpmmOmitted = await creationFixture(1, [governanceAuthority], "classic", addr(9), { pools: [cpmmPool], simulationWire: cpmmOmittedWire,
   allowCollateralFunding: true, nativeAccounts: [{ address: cpmmObservation, owner: cpmmProgram, data: staleCpmmObservation }] }).then(() => null, (error: unknown) => error);
-assert.ok(cpmmDual instanceof Error && /captured activation simulation/.test(cpmmDual.message),
-  "an omitted single-pool CPMM recipe is DUAL: a not-ready native history is not refused and creation reaches the exact simulation");
+assert.ok(cpmmOmitted instanceof Error && /captured activation simulation/.test(cpmmOmitted.message),
+  "an omitted single-pool CPMM recipe is spot: a not-ready native history is not consulted and creation reaches the exact simulation");
+assert.deepEqual(decodeMimirInstructions(cpmmOmittedWire.value!).find(({ data }) => data[0] === 89)!.accounts.slice(3),
+  cpmmPool.creation.staticAccounts.map(({ address }) => address), "omitted CPMM recipe = spot tag89 over the four static roles");
+const cpmmExplicitDual = await creationFixture(1, [governanceAuthority], "classic", addr(9), { pools: [cpmmPool], recipes: ["dual-native-point"],
+  simulationWire: { value: null as string | null }, allowCollateralFunding: true,
+  nativeAccounts: [{ address: cpmmObservation, owner: cpmmProgram, data: staleCpmmObservation }] }).then(() => null, (error: unknown) => error);
+assert.ok(cpmmExplicitDual instanceof Error && /captured activation simulation/.test(cpmmExplicitDual.message), "an explicit DUAL CPMM recipe is still honoured");
 assert.equal(cpmmDefaultWire.value, null);
 const cpmmWire = { value: null as string | null };
 await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9),
@@ -2478,10 +2485,19 @@ const existingCpmmWire = { value: null as string | null };
 await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, componentRecipes: ["spot", "spot"],
   existingSentinelPools: [cpmmPool], existingAtomicStale: true, slot: 1000n, simulationWire: existingCpmmWire,
 }), /captured activation simulation/);
-// Omitted recipe on a single-source CPMM v0 component (localnet admits CEF V2): DUAL row; a cold Observation is not refused.
+// Omitted recipe on a single-source CPMM v0 component: the 4-role spot projection, no DUAL row; an explicit DUAL recipe seals DUAL_NATIVE_POINT_V1.
+const existingOmittedWire = { value: null as string | null };
+await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2,
+  existingSentinelPools: [cpmmPool], existingAtomicStale: true, slot: 1000n, simulationWire: existingOmittedWire }), /captured activation simulation/);
+{
+  const seal = decodeMimirInstructions(existingOmittedWire.value!).find(({ data }) => data[0] === 88 && data[1] === 2)!;
+  assert.deepEqual(Array.from({ length: seal.data[34]! }, (_, r) => `${seal.data[36 + 16 * r + 3]}.${seal.data[36 + 16 * r + 2]}`).filter((k) => k.startsWith("6.")), [],
+    "an omitted CPMM component recipe seals no DUAL row");
+  assert.equal(decodeMimirInstructions(existingOmittedWire.value!).at(-1)!.accounts.includes(cpmmObservation), false, "spot projection: no Observation tail");
+}
 const coldCpmmObservation = new Uint8Array(4_075); coldCpmmObservation.set([122, 174, 197, 53, 129, 9, 165, 132]); coldCpmmObservation.set(addressBytes(cpmmPoolAddress), 11);
 const existingDualWire = { value: null as string | null };
-await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2,
+await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), { componentCount: 2, componentRecipes: ["dual-native-point", null],
   existingSentinelPools: [cpmmPool], existingAtomicStale: true, slot: 1000n, simulationWire: existingDualWire,
   nativeAccounts: [{ address: cpmmObservation, owner: cpmmProgram, data: coldCpmmObservation }] }), /captured activation simulation/);
 {

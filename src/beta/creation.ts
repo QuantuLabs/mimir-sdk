@@ -115,7 +115,7 @@ import { MIMIR_COND } from "../liveness.js";
 import { freshDynamicAccounts, freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirDlmmPointPreflight, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
   MimirClassicNativeNotReadyError, mimirAuthenticClockUnix, type MimirClassicRowRecipe, isMimirClassicIntervalRecipe, mimirClassicIntervalRow,
   mimirClassicIntervalPins, assertMimirClassicIntervalGeneration, assertMimirClassicDammRecipePolicy, mimirClassicOrcaMarkerReadiness, type MimirClassicIntervalRecipe,
-  mimirDlmmRouteableEdgeArrays, evaluateMimirBetaConverterLegs, mimirDualVenue, mimirDlmmPointAdmitted, mimirDlmmPointTemporal, mimirClassicDualAdmitted, type MimirBetaConverterEligibility, mimirClassicNativeRebuild, type MimirClassicNativeReadiness,
+  mimirDlmmRouteableEdgeArrays, evaluateMimirBetaConverterLegs, mimirDlmmPointAdmitted, mimirDlmmPointTemporal, mimirClassicDualAdmitted, type MimirBetaConverterEligibility, mimirClassicNativeRebuild, type MimirClassicNativeReadiness,
   type MimirClassicNativeRebuildState, proveMimirBetaPreparationDrift } from "./live.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
 import { initialMimirSampledReadiness } from "../internal/sampledTemporalCore.js";
@@ -213,7 +213,7 @@ export interface PrepareSimpleFeedArgs extends MimirBetaResumeInput {
   /** SourceConfig0 of an existing SOL/USDC classic feed embedded as the private converter (`S>0`); SOL-quoted feeds only. */
   readonly solConversionSourceConfig?: Address;
   /**
-   * Per-pool classic recipe: omitted or `null` means `"native-bounded"` for a standalone CPMM pool and `"spot"` otherwise; `"native-bounded"`
+   * Per-pool classic recipe: omitted or `null` means `"spot"` (CPMM included); `"native-bounded"`
    * only for CLMM, CPMM and DLMM and requires ready native history (refused before any payment when not ready);
    * a mode-3 arm (`"cpmm-quiet-interval-v2"`, `"orca-marker-quiet"`, `"damm-onlyb-interval-v1"`, `"damm-reserve-interval-v3"`) only for its v0 family.
    */
@@ -1614,10 +1614,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
           : r !== "native-bounded" || !mimirClassicNativeAdmitted(args.pools[i]!.creation.adapterType))))) {
     betaError("INVALID_ARGUMENT", "classic recipes must be spot, native-bounded (CLMM, CPMM, DLMM), dual-native-point (one CPMM v0 or DLMM pool), current-point (direct DLMM) or a mode-3 arm, one per pool");
   }
-  const dualDefault = args.pools[0]!.creation.adapterType === 2 && mimirClassicDualAdmitted(args.pools, 0) && mimirClassicDualCapable(dependencies, args.pools[0]!);
-  const recipes = assemblyMode === false
-    ? args.pools.map((pool, i) => args.recipes?.[i] ?? (dualDefault ? "dual-native-point" as const : pool.creation.adapterType === 2 ? "native-bounded" as const : null))
-    : args.recipes;
+  const recipes = assemblyMode === false ? args.pools.map((_, i) => args.recipes?.[i] ?? null) : args.recipes;
   const duals = selectedPools.map((_, i) => recipes?.[i] === "dual-native-point");
   const dlmmPoints = selectedPools.map((_, i) => recipes?.[i] === "current-point");
   const cluster = generationCluster(dependencies.deployment.cluster);
@@ -2320,24 +2317,6 @@ export async function inspectMimirBetaConverterEligibility(dependencies: Creatio
   return converterEligibility(dependencies, loaded, sourceConfig, read.slot);
 }
 
-/** The pool's DUAL arm as `(adapter, version, E)`: CPMM E7; DLMM native vector E7/E8 visible, E9/E10 routeable. */
-const mimirDualArm = (x: Readonly<{ clusterEnabled: boolean; adapterType: number; adapterVersion: number; mode: number; temporalKind: number; externalWidth: number }>,
-  pool: MimirBetaEligiblePool) => x.clusterEnabled && x.mode === 2 && x.temporalKind === 6 && x.adapterType === pool.creation.adapterType &&
-  x.adapterVersion === pool.creation.adapterVersion && x.externalWidth === (pool.creation.adapterType === 2 ? 7
-    : 7 + pool.creation.adapterVersion + (pool.creation.bindingVariant === "routeable" ? 2 : 0));
-
-/** CompositeExecutionV2 DUAL default needs a program that admits it: localnet, or a verified capability listing the cluster-enabled DUAL arm with a measured composite fresh-creation cell. */
-function mimirCompositeDualCapable(dependencies: CreationDependencies, pool: MimirBetaEligiblePool): boolean {
-  const manifest = dependencies.abi1Capability?.manifest;
-  return mimirDualVenue(pool) && (dependencies.deployment.cluster === "localnet" || (manifest?.recipes.some((x) => mimirDualArm(x, pool) &&
-    (x.exactElfCells["fresh-creation"] ?? []).some((id) => manifest.bank.cells.find((c) => c.id === id)?.executionKind === "composite")) ?? false));
-}
-
-/** The DUAL default needs a program that admits it: localnet, or a verified capability listing the cluster-enabled DUAL arm. */
-function mimirClassicDualCapable(dependencies: CreationDependencies, pool: MimirBetaEligiblePool): boolean {
-  return dependencies.deployment.cluster === "localnet" || (dependencies.abi1Capability?.manifest.recipes.some((x) => mimirDualArm(x, pool)) ?? false);
-}
-
 export interface MimirBetaClassicNativeRowStatus {
   readonly row: number;
   readonly pool: Address;
@@ -2451,9 +2430,7 @@ function compositeChildAssembly(dependencies: CreationDependencies, args: Prepar
   preserveInputPools: boolean): Promise<OnePoolClassicAssembly> {
   const component = args.components[componentIndex]!; const create = component.createClassic!;
   if (create.variant !== undefined && typeof create.variant !== "number") betaError("INVALID_ARGUMENT", "inline Classic variant must be numeric");
-  const explicit = args.componentRecipes?.[componentIndex] ?? null;
-  const recipe = explicit ?? (component.sourceConfig !== args.solConversionSourceConfig && create.temporalMode !== "current-point" &&
-    create.pool.creation.adapterType === 2 && mimirCompositeDualCapable(dependencies, create.pool) ? "dual-native-point" as const : null);
+  const recipe = args.componentRecipes?.[componentIndex] ?? null;
   return prepareMimirBetaSimpleFeedInternal(dependencies, { ...(recipe ? { recipes: [recipe] } : {}),
     authority: args.authority, baseMint: create.baseMint, quoteMint: create.pool.quoteMint, ticker: create.ticker,
     pools: [create.pool], identity: create.identity, variant: create.variant ?? 0, feedId: component.feedId,
@@ -2529,7 +2506,6 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
   distinct([args.identity.asset, ...missingInputs.map(({ create }) => create.identity.asset)], "identity assets");
   distinct([args.ticker, ...missingInputs.map(({ create }) => create.ticker)], "tickers");
   distinct(missingInputs.map(({ create }) => create.baseMint), "Classic base mints");
-  const dualCapable = (pool: MimirBetaEligiblePool) => pool.creation.adapterType === 2 && mimirCompositeDualCapable(dependencies, pool);
   const discovery = dependencies.discovery;
   const searches = new Map<string, ReturnType<MimirBetaPoolDiscovery["searchSpotPools"]>>();
   dependencies = { ...dependencies, discovery: {
@@ -2718,10 +2694,7 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
     const resolved = resolvedBySource.get(component.sourceConfig) ?? betaError("CREATION_CONTEXT_REQUIRED", "existing component closure missing", component.sourceConfig);
     if (resolved.loaded.feedId !== component.feedId) betaError("ACCOUNT_MALFORMED", "component source config feed binding mismatch", component.sourceConfig);
     const index = decodeMimirBetaLiveSource(context.accounts.get(component.sourceConfig)!.data).sourceIndex;
-    const pool = resolved.loaded.pools[index];
-    return existingRow(resolved.loaded, index, "component", recipeOf(component.sourceConfig) ?? (pool?.creation.adapterType === 2 && dualCapable(pool) &&
-      pool.creation.adapterVersion === 0 && resolved.loaded.pools.length === 1 && resolved.loaded.plan.minSources === 1 &&
-      resolved.loaded.sourceStates[index]!.source.flags === 0 ? "dual-native-point" : null));
+    return existingRow(resolved.loaded, index, "component", recipeOf(component.sourceConfig));
   }));
   const converterRows = !args.solConversionSourceConfig ? [] : await (async () => {
     const assembly = assemblies.find(({ assembly }) => assembly.sourceConfig === args.solConversionSourceConfig)?.assembly;

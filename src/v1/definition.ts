@@ -205,7 +205,7 @@ export interface PrepareMimirV1ClassicCreationArgs {
   /** A fixed variant, or `"new"` = the first variant ≥ 1 whose feed is not a Mimir account. Variant 0 is admin-only. */
   readonly variant: number | "new";
   /**
-   * Per-pool classic recipe, as v1 `prepareMimirBetaSimpleFeedConfirmed`: omitted or `null` = `"native-bounded"` for CPMM, `"spot"` otherwise;
+   * Per-pool classic recipe, as v1 `prepareMimirBetaSimpleFeedConfirmed`: omitted or `null` = `"spot"` (CPMM mode0/E4);
    * `"native-bounded"` (CLMM, CPMM, DLMM), `"dual-native-point"` (one CPMM v0 or DLMM pool), `"current-point"` (direct DLMM) or a mode-3 arm.
    * A SOL converter feed must pass `"native-bounded"` explicitly: a default spot CLMM SOL feed is not an admitted converter.
    */
@@ -235,7 +235,7 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
           : r !== "native-bounded" || !mimirClassicNativeAdmitted(a.pools[i]!.creation.adapterType))))) {
     betaError("INVALID_ARGUMENT", "classic recipes must be spot, native-bounded (CLMM, CPMM, DLMM), dual-native-point (one CPMM v0 or DLMM pool), current-point (direct DLMM) or a mode-3 arm, one per pool");
   }
-  const recipes = a.pools.map((pool, i) => a.recipes?.[i] ?? (pool.creation.adapterType === 2 ? "native-bounded" as const : "spot" as const));
+  const recipes = a.pools.map((_, i) => a.recipes?.[i] ?? "spot" as const);
   const duals = recipes.map((r) => r === "dual-native-point");
   const dlmmPoints = recipes.map((r) => r === "current-point");
   const intervals = recipes.map((r, i) => {

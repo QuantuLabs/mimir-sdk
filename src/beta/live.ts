@@ -976,7 +976,7 @@ export function mimirClassicOrcaMarkerReadiness(a: Readonly<{ row: number; pool:
     maxEligibleSpanSecs: interval.ready ? span : null, oldestSpanSecs: span < 0n ? 0n : span };
 }
 
-/** DUAL is the default only where the venue has no robust idle mechanism: CPMM v0 and DLMM (classic primary or composite component). */
+/** Venues admitting the explicit DUAL recipe: CPMM v0 and DLMM (classic primary or composite component). */
 export const mimirDualVenue = (pool: MimirBetaEligiblePool) => pool.creation.adapterType === 2 && pool.creation.adapterVersion === 0 || pool.creation.adapterType === 3;
 /** Explicit DLMM compact point (`m5.k5`): direct binding only; tail is the pinned DLMM program and ProgramData (MTP4 module v4). */
 export const mimirDlmmPointAdmitted = (pool: MimirBetaEligiblePool) => pool.creation.adapterType === 3 && pool.creation.bindingVariant !== "routeable" &&

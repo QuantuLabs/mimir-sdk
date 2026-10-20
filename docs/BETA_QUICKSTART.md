@@ -117,12 +117,22 @@ refused. An explicit `"current-point"` when no selected source supports it is
 refused with `INVALID_ARGUMENT`. Inline composite `createClassic` components
 resolve the same way.
 
-For a standalone Raydium CPMM pool, an omitted or `null` recipe resolves to
-`"native-bounded"`; pass `"spot"` or `"cpmm-quiet-interval-v2"` explicitly to
-choose otherwise (a resume must repeat the same choice). Native history that is
-not ready throws `CLASSIC_NATIVE_NOT_READY` (`MimirClassicNativeNotReadyError`)
-before any collateral funding facts or instruction. Quiet interval suits pools
-that stay unchanged for 120 s at a time.
+An omitted or `null` recipe resolves to the economic spot recipe for every
+family that admits it, including a standalone Raydium CPMM pool (mode 0, E4)
+and a CPMM composite component (its mode-6 spot projection). AMM v4 and
+PumpSwap keep their `temporalMode` resolution above. Every other recipe is an
+explicit opt-in with its own preflights: `"native-bounded"`,
+`"dual-native-point"`, `"current-point"` or a quiet/sampled interval arm (a
+resume must repeat the same choice). Native history that is not ready throws
+`CLASSIC_NATIVE_NOT_READY` (`MimirClassicNativeNotReadyError`) before any
+collateral funding facts or instruction. Quiet interval suits pools that stay
+unchanged for 120 s at a time. A SOL converter feed stays native-only and must
+pass `"native-bounded"` explicitly.
+
+Confidence presets (`maxConfidenceBps`, chosen by the caller, never widened by
+the SDK): 250 bps for volatile assets, 100 bps for liquid assets whose evidence
+supports it, 500 bps or 1000 bps as explicit wider options with lower exposure.
+`maxDispersionBps` is a separate choice for a multi-venue spot set.
 
 When a CPMM quiet feed's publish refresh is refused as not Fresh, prime it:
 `client.prepareClassicQuietPrime(...)` returns an exact sample-only refresh;
