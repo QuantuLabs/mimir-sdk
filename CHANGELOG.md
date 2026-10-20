@@ -3,6 +3,7 @@
 ## 0.5.0-v1.14.1
 
 - Orca Whirlpool capture and live refresh accept a canonical uninitialized (System-owned, empty) lower/active/upper tick array as zero tick liquidity deltas, as for Raydium CLMM; the three L/A/U metas are unchanged.
+- Orca Whirlpool and Raydium CLMM capture treat a coherent zero-liquidity window (a crossing that exhausts liquidity, or zero current liquidity) as depth 0 with `DEPTH_BELOW_FLOOR`, instead of POOL_INELIGIBLE; negative, overflowing or inconsistent tick state is still rejected across the whole window.
 
 ## 0.5.0-v1.14
 

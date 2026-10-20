@@ -613,6 +613,91 @@ for (const [currentTick, reverseStorage] of [[0, false], [0, true], [-89, false]
   }
 }
 
+{
+  const ZERO_GAP_CONTROL_DEPTH = 2_496_882_788n; const ZERO_GAP_HALF_DEPTH = 1_248_441_394n;
+  const L = 1_000_000_000_000n;
+  const putI128 = (data: Uint8Array, offset: number, value: bigint) => {
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength); const raw = BigInt.asUintN(128, value);
+    view.setBigUint64(offset, raw & ((1n << 64n) - 1n), true); view.setBigUint64(offset + 8, raw >> 64n, true);
+  };
+  const withNets = (fixture: BetaCaptureFixture, nets: Readonly<Record<number, bigint>>, layout: "fixed" | "dynamic" | "raydium", sparse = false) => {
+    const span = layout === "raydium" ? 60 : 88;
+    const nodes = fixture.input.expectedPlan.auxiliary.filter((node) => node.role.startsWith("tick-array-"));
+    return { ...fixture.input, accounts: fixture.input.accounts.map((row) => {
+      const node = nodes.find((entry) => entry.address === row.address); if (!node) return row;
+      const start = Number(node.index);
+      const ticks = Object.keys(nets).map(Number).filter((tick) => tick >= start && tick < start + span);
+      if (ticks.length === 0 && sparse) return { ...row, owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, executable: false, data: new Uint8Array() };
+      if (layout === "raydium") {
+        const data = row.data.slice();
+        for (const tick of ticks) {
+          const offset = 44 + (tick - start) * 168; new DataView(data.buffer).setInt32(offset, tick, true);
+          putI128(data, offset + 4, nets[tick]!); putI128(data, offset + 20, nets[tick]! < 0n ? -nets[tick]! : nets[tick]!);
+        }
+        return { ...row, data };
+      }
+      if (layout === "fixed") {
+        const data = row.data.slice();
+        for (const tick of ticks) { const offset = 12 + (tick - start) * 113; data[offset] = 1; putI128(data, offset + 1, nets[tick]!); }
+        return { ...row, data };
+      }
+      const indexes = ticks.map((tick) => tick - start).sort((a, b) => a - b);
+      const data = new Uint8Array(60 + 88 + indexes.length * 112); data.set([17, 216, 246, 142, 225, 199, 218, 56]);
+      new DataView(data.buffer).setInt32(8, start, true); data.set(addressBytes(fixture.input.expectedPlan.pool), 12);
+      putI128(data, 44, indexes.reduce((bitmap, index) => bitmap | (1n << BigInt(index)), 0n));
+      let offset = 60;
+      for (let index = 0; index < 88; index += 1) {
+        if (!indexes.includes(index)) { offset += 1; continue; }
+        data[offset] = 1; putI128(data, offset + 1, nets[start + index]!); offset += 113;
+      }
+      return { ...row, data };
+    }) };
+  };
+  const gapShapes: Readonly<Record<string, Readonly<Record<number, bigint>>>> = {
+    down: { [-10]: L, [-20]: -2n * L, [-40]: 2n * L },
+    up: { 10: -L },
+    both: { [-40]: 2n * L, [-20]: -2n * L, [-10]: L, 10: -L },
+  };
+  const invalidShapes: Readonly<Record<string, Readonly<Record<number, bigint>>>> = {
+    negativeDown: { [-10]: 2n * L },
+    negativeUp: { 10: -2n * L },
+    negativeAfterZeroDown: { [-10]: L, [-20]: 1n },
+    negativeAfterZeroUp: { 10: -L, 20: -1n },
+    overflowAfterZero: { 10: -L, 20: (1n << 127n) - 1n, 30: 1n },
+  };
+  for (const [family, layouts] of [["orca-whirlpool", ["fixed", "dynamic"]], ["raydium-clmm", ["raydium"]]] as const) {
+    for (const reverseStorage of [false, true]) {
+      const fixture = await makeBetaCaptureFixture(family, { seed: 171 + Number(reverseStorage), reverseStorage });
+      const baseline = await decodeMimirBetaCaptureCandidate(fixture.input);
+      assert.equal(baseline.minDepthTo50BpsNative, ZERO_GAP_CONTROL_DEPTH); assert.equal(baseline.conditions, undefined);
+      for (const layout of layouts) {
+        for (const sparse of [false, true]) {
+          const control = await decodeMimirBetaCaptureCandidate(withNets(fixture, { [-10]: L / 2n, 10: -L / 2n }, layout, sparse));
+          assert.equal(control.minDepthTo50BpsNative, ZERO_GAP_HALF_DEPTH); assert.equal(control.conditions, undefined);
+          for (const [shape, nets] of Object.entries(gapShapes)) {
+            const gap = await decodeMimirBetaCaptureCandidate(withNets(fixture, nets, layout, sparse));
+            assert.equal(gap.minDepthTo50BpsNative, 0n, `${family} ${layout} ${shape}`); assert.equal(gap.minLiquidityNative, 0n);
+            assert.equal(gap.conditions, MIMIR_COND.DEPTH_BELOW_FLOOR, `${family} ${layout} ${shape}`);
+          }
+          for (const [shape, nets] of Object.entries(invalidShapes)) {
+            await assert.rejects(() => decodeMimirBetaCaptureCandidate(withNets(fixture, nets, layout, sparse)),
+              (error) => (error as { code?: string }).code === "POOL_INELIGIBLE", `${family} ${layout} ${shape}`);
+          }
+        }
+      }
+    }
+    const empty = await makeBetaCaptureFixture(family, { seed: 186, curveLiquidity: 0n });
+    const emptyCandidate = await decodeMimirBetaCaptureCandidate(empty.input);
+    assert.equal(emptyCandidate.minDepthTo50BpsNative, 0n); assert.equal(emptyCandidate.conditions, MIMIR_COND.DEPTH_BELOW_FLOOR);
+  }
+  const raydium = await makeBetaCaptureFixture("raydium-clmm", { seed: 187 });
+  const mismatched = withNets(raydium, { [-10]: L }, "raydium");
+  const lower = raydium.input.expectedPlan.auxiliary.find((node) => node.role === "tick-array-lower")!;
+  const lowerRow = mismatched.accounts.find((row) => row.address === lower.address)!;
+  const badTick = lowerRow.data.slice(); new DataView(badTick.buffer).setInt32(44 + 50 * 168, -9, true);
+  await rejects({ ...mismatched, accounts: mismatched.accounts.map((row) => row === lowerRow ? { ...row, data: badTick } : row) }, ["POOL_INELIGIBLE"]);
+}
+
 const outOfBitmapFixture = await makeBetaCaptureFixture("raydium-clmm", { seed: 203 });
 const outOfBitmapTick = 30_779;
 const outOfBitmapPoolData = poolRow(outOfBitmapFixture).data.slice();

@@ -730,8 +730,7 @@ export function deriveMimirBetaCaptureReadPlan(input: Readonly<{
       fail("unsupported Orca Whirlpools config", pool);
     }
     const spacing = u16(data, rule.tickSpacingOffset); const tick = i32(data, rule.tickOffset);
-    if (spacing <= 0 || (rule.kind === "orca-whirlpool" ? (u128(data, 49) <= 0n || u128(data, 65) <= 0n) :
-      (u128(data, 237) <= 0n || u128(data, 253) <= 0n))) fail("invalid concentrated-liquidity primary state", pool);
+    if (spacing <= 0 || u128(data, rule.kind === "orca-whirlpool" ? 65 : 253) <= 0n) fail("invalid concentrated-liquidity primary state", pool);
     const active = tickArrayStart(tick, spacing, rule.tickArraySize); const span = spacing * rule.tickArraySize;
     const starts = [checkedTick(active - span), active, checkedTick(active + span)];
     nodes.push(captureNode(config, rule.kind === "orca-whirlpool" ? "whirlpools-config" : "amm-config", null, pool));
@@ -891,7 +890,8 @@ function clmmDepth(args: {
 }): bigint {
   // Match processor min-liquidity crossings and core math's conservative rounding.
   const maxLiquidity = (1n << 127n) - 1n;
-  if (args.liquidity <= 0n || args.liquidity > maxLiquidity) fail("CLMM liquidity outside i128");
+  if (args.liquidity < 0n || args.liquidity > maxLiquidity) fail("CLMM liquidity outside i128");
+  if (args.liquidity === 0n) return 0n;
   const delta = Math.ceil(50 / args.spacing) * args.spacing;
   let minimum = args.liquidity;
   for (const direction of [-1, 1] as const) {
@@ -900,11 +900,12 @@ function clmmDepth(args: {
     let tick = direction === -1 ? firstDownTick(args.currentTick, args.spacing) : firstUpTick(args.currentTick, args.spacing);
     for (; direction === -1 ? tick >= limit : tick <= limit; tick = checkedTick(tick + direction * args.spacing)) {
       running += BigInt(direction) * args.liquidityNet(tick);
-      if (running <= 0n || running > maxLiquidity) fail("CLMM crossing liquidity outside i128");
+      if (running < 0n || running > maxLiquidity) fail("CLMM crossing liquidity outside i128");
       minimum = min(minimum, running);
       if (tick === limit) break;
     }
   }
+  if (minimum === 0n) return 0n;
   const targetDown = assertU128(ceilDiv(args.sqrtPrice * (SQRT_DOWN_50_BPS_X64 + 1n), Q64));
   const targetUp = assertU128((args.sqrtPrice * (SQRT_UP_50_BPS_X64 - 1n)) / Q64);
   if (targetDown >= args.sqrtPrice || targetUp <= args.sqrtPrice || targetDown <= 0n) fail("invalid CLMM depth window");
@@ -959,7 +960,7 @@ async function decodeOrca(
   const configData = requireEnvelope(requiredAccount(roles, "family-config"), config, program, 108);
   requireDiscriminator(configData, Uint8Array.of(157, 20, 49, 224, 217, 87, 193, 254), config);
   const spacing = u16(data, 41); const liquidity = u128(data, 49); const sqrtPrice = u128(data, 65); const currentTick = i32(data, 81);
-  if (spacing <= 0 || liquidity <= 0n || sqrtPrice <= 0n) fail("invalid Orca capacity state", pool);
+  if (spacing <= 0 || sqrtPrice <= 0n) fail("invalid Orca capacity state", pool);
   validateSqrtTick(sqrtPrice, currentTick, orcaSqrtPriceX64FromTickIndex);
   const activeStart = tickArrayStart(currentTick, spacing, 88); const span = spacing * 88;
   const starts = [checkedTick(activeStart - span), activeStart, checkedTick(activeStart + span)];
@@ -1006,7 +1007,7 @@ async function decodeRaydiumClmm(
   parseRaydiumClmmNativeTwapObservationState({ observationState: observationData,
     expectedPoolState: addressBytes(pool), currentTimestamp: now });
   const spacing = u16(data, 235); const liquidity = u128(data, 237); const sqrtPrice = u128(data, 253); const currentTick = i32(data, 269);
-  if (spacing <= 0 || u16(configData, 51) !== spacing || liquidity <= 0n || sqrtPrice <= 0n) fail("invalid Raydium CLMM capacity state", pool);
+  if (spacing <= 0 || u16(configData, 51) !== spacing || sqrtPrice <= 0n) fail("invalid Raydium CLMM capacity state", pool);
   validateSqrtTick(sqrtPrice, currentTick, raydiumSqrtPriceX64FromTickIndex);
   const activeStart = tickArrayStart(currentTick, spacing, 60); const span = spacing * 60;
   const starts = [checkedTick(activeStart - span), activeStart, checkedTick(activeStart + span)];
@@ -1612,7 +1613,9 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     ? descriptor.family === "meteora-damm-v2" ? min(depth, min(baseReserve, quoteReserve)) : min(baseReserve, quoteReserve)
     : min(depth, min(quoteReserve, assertU128((baseReserve * rangeRawQuotePerBaseX64) / Q64)));
   for (const role of ["base-vault", "quote-vault"] as const) if (requiredAccount(roles, role).data[108] === 2) conditions |= MIMIR_COND.VAULT_FROZEN;
-  if (descriptor.family === "raydium-cpmm" && depth <= 0n) conditions |= MIMIR_COND.DEPTH_BELOW_FLOOR;
+  if ((descriptor.family === "raydium-cpmm" || descriptor.family === "orca-whirlpool" || descriptor.family === "raydium-clmm") && depth <= 0n) {
+    conditions |= MIMIR_COND.DEPTH_BELOW_FLOOR;
+  }
   if (conditions === 0 && (minLiquidityNative <= 0n || depth <= 0n)) fail("zero capacity metric", pool);
   if (roles.size !== actualPlan.allAddresses.length) {
     fail("unexpected capacity closure role", pool);
