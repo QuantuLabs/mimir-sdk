@@ -85,7 +85,7 @@ const cola = 1_000_000n;
   assert.throws(() => encodeMimirV1CreateBeginData(93, head, 10_240, key(9)));
 }
 
-// CREATE_COMPOSITE data, byte-exact (V1_WIRE §2.3): 74 + 17N.
+// CREATE_COMPOSITE data, byte-exact (V1_WIRE §2.3): 82 + 17N, the expected AdminConfig revision u64 LE at [74..82).
 const compositeParams = {
   priceExponent: -8, riskTier: 2, routeabilityCap: 1, maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 300,
   maxComponentConfidenceBps: 500, maxComponentDispersionBps: 700, ticker: "MAG2", quoteMint: key(30),
@@ -93,31 +93,42 @@ const compositeParams = {
 };
 {
   const cHead = { n: 2, s: 0, targetBump: 250, tickerBump: 249, counterBump: 252 };
-  const data = encodeMimirV1CreateCompositeData(MIMIR_V1_CREATE_MODE.SINGLE, cHead, cola, compositeParams);
-  assert.equal(data.length, 74 + 17 * 2);
+  const data = encodeMimirV1CreateCompositeData(MIMIR_V1_CREATE_MODE.SINGLE, cHead, cola, 0x0807_0605_0403_0201n, compositeParams);
+  assert.equal(data.length, 82 + 17 * 2);
   assert.deepEqual([...data.subarray(0, 42)], [95, 1, 0, 2, 0, 250, 249, 252, 0x40, 0x42, 0x0f, 0, 0, 0, 0, 0, 0xf8, 0xff, 0xff, 0xff, 2, 1,
     150, 0, 0x2c, 1, 0xf4, 1, 0xbc, 2, 4, 77, 65, 71, 50, 0, 0, 0, 0, 0, 0, 0]);
   assert.deepEqual(data.subarray(42, 74), new PublicKey(key(30)).toBytes());
-  assert.deepEqual([...data.subarray(74, 108)], [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 3]);
+  assert.deepEqual([...data.subarray(74, 82)], [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual([...data.subarray(82, 116)], [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 3]);
   const accounts = { programId: program, payer: key(10), composite: key(20), tickerClaim: key(12), generationCounter: key(13), adminConfig: key(14), registry: key(15),
     treasury: key(21), colaMint: key(16), payerColaAta: key(17),
     children: [{ feed: key(31) }, { feed: key(32), f2CreditConsumed: true, ownerDestination: key(33), coreAsset: key(34) }] };
-  const built = buildMimirV1CreateCompositeInstruction({ ...accounts, mode: MIMIR_V1_CREATE_MODE.SINGLE, head: cHead, colaAmountRaw: cola, params: compositeParams });
+  for (const bad of [undefined, -1n, 1n << 64n, 7]) {
+    assert.throws(() => encodeMimirV1CreateCompositeData(MIMIR_V1_CREATE_MODE.SINGLE, cHead, cola, bad as bigint, compositeParams), /AdminConfig revision/);
+  }
+  assert.equal(encodeMimirV1CreateCompositeData(MIMIR_V1_CREATE_MODE.SINGLE, cHead, cola, (1n << 64n) - 1n, compositeParams).length, 116);
+  const built = buildMimirV1CreateCompositeInstruction({ ...accounts, mode: MIMIR_V1_CREATE_MODE.SINGLE, head: cHead, colaAmountRaw: cola, expectedAdminConfigRevision: 1n, params: compositeParams });
   assert.deepEqual(built.accounts.map((m) => [m.address, m.isSigner, m.isWritable]), [
     [key(10), true, true], [key(20), false, true], [key(12), false, true], [key(13), false, true], [key(14), false, false], [key(15), false, false],
     [key(21), false, true], [key(16), false, true], [key(17), false, true], ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", false, false],
     ["11111111111111111111111111111111", false, false], [key(31), false, false], [key(32), false, true], [key(33), false, true], [key(34), false, false]]);
-  assert.throws(() => buildMimirV1CreateCompositeInstruction({ ...accounts, children: [{ feed: key(31) }, { feed: key(32) }], mode: 0, head: cHead, colaAmountRaw: cola, params: compositeParams }));
-  const plan = planMimirV1CompositeCreation({ ...accounts, head: cHead, colaAmountRaw: cola, params: compositeParams, finalLen: 3_288, feedId: key(35) });
+  assert.throws(() => buildMimirV1CreateCompositeInstruction({ ...accounts, children: [{ feed: key(31) }, { feed: key(32) }], mode: 0, head: cHead, colaAmountRaw: cola, expectedAdminConfigRevision: 1n, params: compositeParams }));
+  // The planner signs the revision of the AdminConfig it was priced from.
+  const admin = { configRevision: 7n };
+  const plan = planMimirV1CompositeCreation({ ...accounts, head: cHead, colaAmountRaw: cola, admin, params: compositeParams, finalLen: 3_288, feedId: key(35) });
   assert.equal(plan.grows, 0); assert.equal(plan.instructions.length, 1);
+  assert.deepEqual([...plan.instructions[0]!.data.subarray(74, 82)], [7, 0, 0, 0, 0, 0, 0, 0]);
   // SPEC §4.3: N=5, 5 foreign attached children, grow (17,135 B) fits: 29 keys, < 1,500 B.
   const five = { ...accounts, children: Array.from({ length: 5 }, (_, i) => ({ feed: key(40 + i), ownerDestination: key(50 + i), coreAsset: key(60 + i) })) };
   const p5 = { ...compositeParams, components: Array.from({ length: 5 }, () => ({ quantityX64: 1n << 64n, ownerDestination: true, coreAsset: true })) };
-  const big = planMimirV1CompositeCreation({ ...five, head: { ...cHead, n: 5 }, colaAmountRaw: cola, params: p5, finalLen: 17_135, feedId: key(35) });
+  const big = planMimirV1CompositeCreation({ ...five, head: { ...cHead, n: 5 }, colaAmountRaw: cola, admin, params: p5, finalLen: 17_135, feedId: key(35) });
   assert.equal(big.grows, 1); assert.equal(big.instructions[0]!.data[0], 95); assert.equal(big.instructions[0]!.data[2], 1); assert.equal(big.instructions[2]!.data[2], 2);
+  assert.equal(big.instructions[0]!.data.length, 44); assert.equal(big.instructions[2]!.data.length, 82 + 17 * 5);
+  assert.deepEqual([...big.instructions[2]!.data.subarray(74, 82)], [7, 0, 0, 0, 0, 0, 0, 0]);
   assert.ok(big.size.keys <= 29 && big.size.bytes! < 1_500, JSON.stringify(big.size));
   console.log(`composite N=5 foreign attached grow: ${big.size.keys} keys ${big.size.bytes} B`);
-  assert.equal(planMimirV1StagedCompositeCreation({ feePayer: key(10), childTransactions: [plan.instructions, plan.instructions], compositeTransaction: big.instructions }).length, 3);
+  const staged = planMimirV1StagedCompositeCreation({ feePayer: key(10), childTransactions: [plan.instructions, plan.instructions], compositeTransaction: big.instructions });
+  assert.equal(staged.length, 3); assert.deepEqual([...staged[2]!.at(-1)!.data.subarray(74, 82)], [7, 0, 0, 0, 0, 0, 0, 0]);
 }
 
 // 96, 103, 63, 91: data bytes and metas (V1_WIRE §2.4-2.13).
@@ -241,9 +252,9 @@ for (const [n, width] of [[2, 17], [3, 16], [3, 17], [4, 16]] as const) {
   assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, colaAmountRaw: cola, definition: oneChar, oneCharAllowance: allowance }), /ticker tariff/);
   encodeMimirV1CreateClassicData(MIMIR_V1_CREATE_MODE.SINGLE, head, 0n, refDefinition);
   for (const mode of [MIMIR_V1_CREATE_MODE.SINGLE, MIMIR_V1_CREATE_MODE.SEAL] as const) {
-    assert.equal(new DataView(encodeMimirV1CreateCompositeData(mode, { ...head, n: 2 }, 0n, { ...compositeParams, ticker: "X" }).buffer).getBigUint64(8, true), 0n);
+    assert.equal(new DataView(encodeMimirV1CreateCompositeData(mode, { ...head, n: 2 }, 0n, 1n, { ...compositeParams, ticker: "X" }).buffer).getBigUint64(8, true), 0n);
   }
-  assert.throws(() => encodeMimirV1CreateCompositeData(0, { ...head, n: 2 }, cola, { ...compositeParams, ticker: "X" }), /ticker tariff/);
+  assert.throws(() => encodeMimirV1CreateCompositeData(0, { ...head, n: 2 }, cola, 1n, { ...compositeParams, ticker: "X" }), /ticker tariff/);
 }
 
 // Next free variant ≥ 1, one batched existence read.
@@ -270,7 +281,7 @@ for (const [n, width] of [[2, 17], [3, 16], [3, 17], [4, 16]] as const) {
     }
   }
   assert.deepEqual(["AB", "SOL", "ABCD", "ABCDE"].map((t) => computeMimirV1TickerTariff(10n, t, [0, 10, 25, 1])), [0n, 10n, 25n, 1n]);
-  assert.equal(new DataView(encodeMimirV1CreateCompositeData(0, { ...head, n: 2 }, 0n, { ...compositeParams, ticker: "AB" }).buffer).getBigUint64(8, true), 0n);
+  assert.equal(new DataView(encodeMimirV1CreateCompositeData(0, { ...head, n: 2 }, 0n, 1n, { ...compositeParams, ticker: "AB" }).buffer).getBigUint64(8, true), 0n);
   const fees = { compositeActivationOwnerFeeLamports: 800_000n, compositeActivationTreasuryComponentFeeLamports: 700_000n, compositeActivationTreasuryCreationFeeLamports: 1_000_000n };
   for (let n = 2; n <= 5; n++) {
     assert.deepEqual(computeMimirV1CompositeActivationFeeLamports(fees, n), { owners: 800_000n * BigInt(n), treasury: 700_000n * BigInt(n) + 1_000_000n, total: 1_500_000n * BigInt(n) + 1_000_000n });

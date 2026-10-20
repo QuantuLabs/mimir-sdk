@@ -3,6 +3,7 @@ import { AccountRole, type Instruction } from "@solana/instructions";
 import { blockhash } from "@solana/rpc-types";
 import { compileTransaction, getTransactionEncoder } from "@solana/transactions";
 import { MimirBetaError } from "../beta/errors.js";
+import type { MimirBetaAdminContext } from "../beta/context.js";
 import type { MimirBetaInstruction } from "../beta/types.js";
 import {
   MIMIR_BETA_TRANSACTION_V1_CONFIG, MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES,
@@ -101,8 +102,12 @@ export function planMimirV1ClassicCreation(a: MimirV1CreateClassicAccounts & Pla
   return planCreation({ ...a, tag: 93, target: a.feed, build: (mode) => buildMimirV1CreateClassicInstruction({ ...a, mode }) });
 }
 
-export function planMimirV1CompositeCreation(a: MimirV1CreateCompositeAccounts & PlanArgs & Readonly<{ params: MimirV1CompositeParams }>): MimirV1CreationPlan {
-  return planCreation({ ...a, tag: 95, target: a.composite, build: (mode) => buildMimirV1CreateCompositeInstruction({ ...a, mode }) });
+/** `admin`: the decoded AdminConfig `colaAmountRaw` and the activation fees were priced from; its revision is signed into the data. */
+export function planMimirV1CompositeCreation(a: MimirV1CreateCompositeAccounts & PlanArgs & Readonly<{
+  params: MimirV1CompositeParams; admin: Pick<MimirBetaAdminContext, "configRevision">;
+}>): MimirV1CreationPlan {
+  return planCreation({ ...a, tag: 95, target: a.composite,
+    build: (mode) => buildMimirV1CreateCompositeInstruction({ ...a, mode, expectedAdminConfigRevision: a.admin.configRevision }) });
 }
 
 /** All-new composites (I-7): each child is its own creation tx, then the composite; every tx must fit on its own. */

@@ -205,16 +205,23 @@ export interface MimirV1CompositeParams {
   readonly components: readonly Readonly<{ quantityX64: bigint; ownerDestination: boolean; coreAsset: boolean }>[];
 }
 
-/** Single / seal: head ‖ COLA u64 ‖ exponent i32 ‖ risk ‖ cap ‖ 4 × u16 ‖ ticker 12 ‖ quote 32 ‖ N × (quantity u128 ‖ flags). `74 + 17N` B. */
-export function encodeMimirV1CreateCompositeData(mode: SingleOrSeal, head: MimirV1CreateHead, colaAmountRaw: bigint, p: MimirV1CompositeParams): Uint8Array {
+/**
+ * Single / seal: head ‖ COLA u64 ‖ exponent i32 ‖ risk ‖ cap ‖ 4 × u16 ‖ ticker 12 ‖ quote 32 ‖ expected AdminConfig revision u64 ‖
+ * N × (quantity u128 ‖ flags). `82 + 17N` B. A revision other than AdminConfig.config_revision is CreationAmountMismatch (99).
+ */
+export function encodeMimirV1CreateCompositeData(mode: SingleOrSeal, head: MimirV1CreateHead, colaAmountRaw: bigint, expectedAdminConfigRevision: bigint,
+  p: MimirV1CompositeParams): Uint8Array {
   if (p.components.length !== head.n) betaError("INVALID_ARGUMENT", "V1 composite components must match N");
+  if (typeof expectedAdminConfigRevision !== "bigint" || expectedAdminConfigRevision < 0n || expectedAdminConfigRevision >= 1n << 64n) {
+    betaError("INVALID_ARGUMENT", "V1 expected AdminConfig revision must be a u64");
+  }
   if (!/^[A-Z0-9]{1,12}$/.test(p.ticker)) betaError("INVALID_ARGUMENT", "V1 ticker must be 1-12 uppercase ASCII");
   if (!Number.isInteger(p.priceExponent) || p.priceExponent < -36 || p.priceExponent > 19) betaError("INVALID_ARGUMENT", "V1 composite price exponent out of range");
   const exponent = new Uint8Array(4); new DataView(exponent.buffer).setInt32(0, p.priceExponent, true);
   return concatBytes(createHead(95, mode, head), colaAmount(colaAmountRaw, p.ticker.length === 1), exponent,
     Uint8Array.of(byte(p.riskTier, 0, 255, "risk tier"), byte(p.routeabilityCap, 0, 255, "routeability cap")),
     ...[p.maxSnapshotAgeSlots, p.maxComponentSnapshotAgeSlots, p.maxComponentConfidenceBps, p.maxComponentDispersionBps].map((v) => u16le(byte(v, 0, 0xffff, "policy"))),
-    encodeMimirBetaTicker(p.ticker), addressBytes(p.quoteMint),
+    encodeMimirBetaTicker(p.ticker), addressBytes(p.quoteMint), u64le(expectedAdminConfigRevision),
     ...p.components.flatMap((c) => {
       if (c.quantityX64 <= 0n || c.quantityX64 >= 1n << 128n) betaError("INVALID_ARGUMENT", "V1 component quantity out of range");
       const q = new Uint8Array(16); new DataView(q.buffer).setBigUint64(0, c.quantityX64 & 0xffff_ffff_ffff_ffffn, true);
@@ -265,7 +272,7 @@ export function buildMimirV1CreateClassicInstruction(a: MimirV1CreateClassicAcco
 }
 
 export function buildMimirV1CreateCompositeInstruction(a: MimirV1CreateCompositeAccounts & Readonly<{
-  mode: SingleOrSeal; head: MimirV1CreateHead; colaAmountRaw: bigint; params: MimirV1CompositeParams;
+  mode: SingleOrSeal; head: MimirV1CreateHead; colaAmountRaw: bigint; expectedAdminConfigRevision: bigint; params: MimirV1CompositeParams;
 }>): MimirBetaInstruction {
   if (a.children.length !== a.head.n || a.children.some((c, i) =>
     (c.ownerDestination !== undefined) !== a.params.components[i]!.ownerDestination || (c.coreAsset !== undefined) !== a.params.components[i]!.coreAsset)) {
@@ -275,7 +282,7 @@ export function buildMimirV1CreateCompositeInstruction(a: MimirV1CreateComposite
     w(a.treasury), w(a.colaMint), w(a.payerColaAta), r(MIMIR_V1_SPL_TOKEN_PROGRAM_ID), r(MIMIR_BETA_SYSTEM_PROGRAM_ID),
     ...a.children.flatMap((c) => [c.f2CreditConsumed ? w(c.feed) : r(c.feed), ...(c.ownerDestination ? [w(c.ownerDestination)] : []), ...(c.coreAsset ? [r(c.coreAsset)] : [])]),
     ...solFeedMeta(a, a.head.s), ...sealSysvar(a.mode), ...oneCharMeta(a, a.params.ticker.length === 1)],
-  encodeMimirV1CreateCompositeData(a.mode, a.head, a.colaAmountRaw, a.params));
+  encodeMimirV1CreateCompositeData(a.mode, a.head, a.colaAmountRaw, a.expectedAdminConfigRevision, a.params));
 }
 
 /** BEGIN: payer(s,w), target(w), admin_config, registry, System, instructions sysvar. */

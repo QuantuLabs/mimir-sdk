@@ -41,14 +41,15 @@ const SPL = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"; const SYSTEM = "11111
 const fixedMetas = [[key(10), true, true], [key(20), false, true], [key(12), false, true], [key(13), false, true], [key(14), false, false], [key(15), false, false],
   [key(21), false, true], [key(16), false, true], [key(17), false, true], [SPL, false, false], [SYSTEM, false, false]];
 const metas = (i: { accounts: readonly { address: string; isSigner: boolean; isWritable: boolean }[] }) => i.accounts.map((m) => [m.address, m.isSigner, m.isWritable]);
-/** Wire bytes [0..74) for s = 1, then 17 B per component (1.0 quantity, flags 0). */
+/** Wire bytes [0..82) for s = 1 (AdminConfig revision 7 at 74), then 17 B per component (1.0 quantity, flags 0). */
 const wire = (n: number) => [95, 1, 0, n, 1, 250, 249, 252, 0x40, 0x42, 0x0f, 0, 0, 0, 0, 0, 0xf8, 0xff, 0xff, 0xff, 0, 4, 150, 0, 120, 0, 200, 0, 0x2c, 1,
-  4, 83, 79, 76, 88, 0, 0, 0, 0, 0, 0, 0, ...bytes(USDC), ...Array.from({ length: n }, () => [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]).flat()];
+  4, 83, 79, 76, 88, 0, 0, 0, 0, 0, 0, 0, ...bytes(USDC), 7, 0, 0, 0, 0, 0, 0, 0, ...Array.from({ length: n }, () => [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]).flat()];
 const cola = 1_000_000n;
+const admin = { configRevision: 7n };
 
 // N2S1: the SOL feed is component 0 and the converter (fix-j); the SOL-quoted child brings s = 1. 670 + 2·160 + 2·1,145 + 1,797 + 944 + 3·4 = 6,033 B.
 {
-  const plan = planMimirV1CompositeCreationFromFeeds({ ...accounts, children: [{ feed: solFeedAddress }, { feed: key(101), f2CreditConsumed: true }], head, colaAmountRaw: cola,
+  const plan = planMimirV1CompositeCreationFromFeeds({ ...accounts, children: [{ feed: solFeedAddress }, { feed: key(101), f2CreditConsumed: true }], head, colaAmountRaw: cola, admin,
     feedId: key(35), params: params(2), childFeeds: [solFeed, solQuoted], solFeed: { address: solFeedAddress, feed: solFeed } });
   assert.deepEqual(plan.shape, { s: 1, solFeed: solFeedAddress, finalLen: 6_033 });
   assert.equal(plan.instructions.length, 1);
@@ -62,7 +63,7 @@ const cola = 1_000_000n;
   const usdc = [feed(key(102), 3, USDC, { d: { adapterType: 0 } }), feed(key(103), 4, USDC, { d: { adapterType: 2, temporalKind: 1, bindingVersion: 0, derived: false, bindingWidth: 7 } }),
     feed(key(104), 5, USDC, { d: { adapterType: 3 } }), feed(key(105), 6, USDC, { d: { adapterType: 7 } })];
   const children = [solQuoted, ...usdc];
-  const plan = planMimirV1CompositeCreationFromFeeds({ ...accounts, children: children.map((f) => ({ feed: f.selfAddress })), head, colaAmountRaw: cola,
+  const plan = planMimirV1CompositeCreationFromFeeds({ ...accounts, children: children.map((f) => ({ feed: f.selfAddress })), head, colaAmountRaw: cola, admin,
     feedId: key(35), params: params(5), childFeeds: children, solFeed: { address: solFeedAddress, feed: solFeed } });
   assert.deepEqual(plan.shape, { s: 1, solFeed: solFeedAddress, finalLen: 9_960 });
   assert.deepEqual([...plan.instructions[0]!.data], wire(5));
@@ -79,7 +80,7 @@ const cola = 1_000_000n;
 {
   const a = feed(key(102), 3, USDC); const b = feed(key(104), 5, USDC, { d: { adapterType: 3 } });
   assert.deepEqual(mimirV1CompositeShape({ quoteMint: USDC, children: [a, b], solFeed: { address: solFeedAddress, feed: solFeed } }), { s: 0, finalLen: 3_288 });
-  const s0 = planMimirV1CompositeCreationFromFeeds({ ...accounts, children: [{ feed: key(102) }, { feed: key(104) }], head, colaAmountRaw: cola, feedId: key(35),
+  const s0 = planMimirV1CompositeCreationFromFeeds({ ...accounts, children: [{ feed: key(102) }, { feed: key(104) }], head, colaAmountRaw: cola, admin, feedId: key(35),
     params: params(2), childFeeds: [a, b], solFeed: { address: solFeedAddress, feed: solFeed } });
   assert.equal(s0.instructions[0]!.data[4], 0); assert.equal(s0.instructions[0]!.accounts.length, 13);
   assert.throws(() => mimirV1CompositeShape({ quoteMint: USDC, children: [a, solQuoted] }), /needs the SOL feed/);
@@ -87,7 +88,7 @@ const cola = 1_000_000n;
   assert.throws(() => mimirV1CompositeShape({ quoteMint: USDC, children: [a, feed(key(108), 9, USDC, { n: 2 })] }), /one-row Classic/);
   assert.throws(() => mimirV1CompositeShape({ quoteMint: USDC, children: [a, solQuoted], solFeed: { address: key(109), feed: feed(key(109), 10, key(901), { base: MIMIR_V1_NATIVE_MINT, d: { adapterType: 1, mode: 2 } }) } }), /SOL feed/);
   assert.throws(() => mimirV1CompositeShape({ quoteMint: USDC, children: [a, solQuoted], solFeed: { address: solFeedAddress, feed: feed(solFeedAddress, 1, USDC, { base: MIMIR_V1_NATIVE_MINT, d: { adapterType: 0, mode: 1 } }) } }), /converter/i);
-  assert.throws(() => planMimirV1CompositeCreationFromFeeds({ ...accounts, children: [{ feed: key(104) }, { feed: key(102) }], head, colaAmountRaw: cola, feedId: key(35),
+  assert.throws(() => planMimirV1CompositeCreationFromFeeds({ ...accounts, children: [{ feed: key(104) }, { feed: key(102) }], head, colaAmountRaw: cola, admin, feedId: key(35),
     params: params(2), childFeeds: [b, a] }), /ascending/);
 }
 // feed_id: with a SOL-quoted child the SOL feed's row-0 SourceConfig address is part of the identity (cfc sol_conversion_source_config).

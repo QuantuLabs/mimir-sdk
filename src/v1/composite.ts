@@ -2,6 +2,7 @@ import type { Address } from "@solana/kit";
 import bs58 from "bs58";
 import { betaError } from "../beta/errors.js";
 import { assertMimirClassicConverterAdmitted } from "../beta/classicExecution.js";
+import type { MimirBetaAdminContext } from "../beta/context.js";
 import type { MimirBetaInstruction } from "../beta/types.js";
 import * as C from "./layout/common.js";
 import * as K from "./layout/classic.js";
@@ -96,7 +97,8 @@ export function mimirV1CompositeShape(a: Readonly<{
  * `mimirV1CompositeShape`; children in strictly ascending feed_id, `childFeeds[i]` decoding `children[i].feed`.
  */
 export function planMimirV1CompositeCreationFromFeeds(a: Omit<MimirV1CreateCompositeAccounts, "solFeed"> & Readonly<{
-  head: Omit<MimirV1CreateHead, "n" | "s">; colaAmountRaw: bigint; feedId: Address; params: MimirV1CompositeParams; prefix?: readonly MimirBetaInstruction[];
+  head: Omit<MimirV1CreateHead, "n" | "s">; colaAmountRaw: bigint; admin: Pick<MimirBetaAdminContext, "configRevision">; feedId: Address; params: MimirV1CompositeParams;
+  prefix?: readonly MimirBetaInstruction[];
   childFeeds: readonly V1ClassicFeed[]; solFeed?: Readonly<{ address: Address; feed: V1ClassicFeed }>;
 }>): MimirV1CreationPlan & Readonly<{ shape: MimirV1CompositeShape }> {
   if (a.childFeeds.length !== a.children.length || a.childFeeds.some((f, i) => f.selfAddress !== a.children[i]!.feed)) {

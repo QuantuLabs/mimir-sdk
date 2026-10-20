@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0-v1.14
+
+- V1 CREATE_COMPOSITE (tag 95 single/seal) signs `u64 expected_admin_config_revision` at [74..82) (`82 + 17N` B); the composite planners take the priced AdminConfig as `admin` and write its `configRevision`; a mismatch is CreationAmountMismatch (99).
+
 ## 0.5.0-v1.11
 
 - `prepareMimirV1ClassicCreation` with supplied `rows` no longer infers current-point from the AMMv4/PumpSwap pool family; supplied sampled rows keep source flags 0.

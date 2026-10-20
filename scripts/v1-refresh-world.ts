@@ -40,7 +40,7 @@ async function createComposite(r: { payer: Address; children: Address[]; ticker:
   const plan = planMimirV1CompositeCreationFromFeeds({ programId, payer: r.payer, composite, tickerClaim, generationCounter, adminConfig, registry,
     treasury: admin.feeTreasury, colaMint: r.colaMint, payerColaAta: r.colaAta, children: children.map(({ feed }) => ({ feed, f2CreditConsumed: true })),
     childFeeds: children.map(({ decoded }) => decoded), ...(solFeed ? { solFeed } : {}), feedId,
-    head: { targetBump, tickerBump, counterBump }, colaAmountRaw: computeMimirV1TickerTariff(admin.collateralAmountRaw, r.ticker, admin.tickerTierTenths),
+    head: { targetBump, tickerBump, counterBump }, colaAmountRaw: computeMimirV1TickerTariff(admin.collateralAmountRaw, r.ticker, admin.tickerTierTenths), admin,
     params: { priceExponent: -8, riskTier: 0, routeabilityCap: 4, maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 120, maxComponentConfidenceBps: 200,
       maxComponentDispersionBps: 300, ticker: r.ticker, quoteMint, components: children.map(() => ({ quantityX64: 1n << 64n, ownerDestination: false, coreAsset: false })) } });
   return { instructions: plan.instructions, computeUnitLimit: 1_400_000, mode: "create", composite, finalLen: plan.shape.finalLen };
