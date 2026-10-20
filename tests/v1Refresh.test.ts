@@ -144,4 +144,34 @@ for (const [name, venue, tick] of [["sol_quoted_orca.json", "whir", -443_600], [
   assert.equal(edge.cu, base.cu, "composite edge CU hint");
   assert.equal(edge.cu, f.expected.computeUnitLimit, "composite edge CU hint = N2 hint");
 }
+// DLMM direct at an array edge (preserved bin-70 capture; its upper-edge mirror at bin 139): the planned non-active neighbour bin array
+// is an absent PDA; the direct vector keeps the same four accounts (Classic and composite). A missing active array, or a routeable row
+// needing that neighbour, is refused.
+const bin70 = JSON.parse(readFileSync(new URL("./fixtures/dlmmBin70Boundary.json", import.meta.url), "utf8"));
+const [dlmmPool, dlmmActive] = ["9d9mb8kooFfaD3SctgZtkxQypkshx6ezhbKio89ixyy2", "3MysKYcjD3Lxf9TfqpSXLD2sMZoMxgmkzoXpAYfq8uFc"];
+const upperEdge = (() => {
+  const pool = Buffer.from(bin70[dlmmPool].data, "base64"), array = Buffer.from(bin70[dlmmActive].data, "base64");
+  pool.writeInt32LE(139, 76); array.copy(array, 56 + 69 * 144, 56, 56 + 144); array.fill(0, 56 + 69 * 144 + 16, 56 + 69 * 144 + 32);
+  return { [dlmmPool]: { ...bin70[dlmmPool], data: pool.toString("base64") }, [dlmmActive]: { ...bin70[dlmmActive], data: array.toString("base64") } };
+})();
+for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
+  const f = load(name);
+  const d = f.request.kind === "classic" ? decodeV1ClassicFeed(Buffer.from(f.accounts[f.request.feed].data, "base64"))
+    : decodeV1CompositeFeed(Buffer.from(f.accounts[f.request.composite].data, "base64"), f.request.composite);
+  const i = d.rows.findIndex((r) => r.descriptor.adapterType === 3);
+  const vectors = (accounts: typeof f.accounts, memberships = d.memberships) =>
+    mimirV1RowVectors(staticConnection(f.slot, accounts), d.rows, memberships, { cluster: f.cluster });
+  const base = (await vectors(f.accounts))[i]!;
+  assert.equal(base.length, 4, name);
+  for (const [edge, overlay] of [["lower", { [dlmmPool]: bin70[dlmmPool], [dlmmActive]: bin70[dlmmActive] }], ["upper", upperEdge]] as const) {
+    const accounts = { ...f.accounts, ...overlay };
+    assert.deepEqual((await vectors(accounts))[i], base, `${name} ${edge} edge direct vector`);
+    if (f.request.kind === "classic") {
+      const p = await prepare(f, accounts);
+      assert.deepEqual(p.instruction.accounts.map((a) => a.address), f.expected.accounts.map((a: { address: string }) => a.address), `${name} ${edge} edge metas`);
+    }
+    await assert.rejects(vectors({ ...accounts, [dlmmActive]: null }), /ACCOUNT_OWNER_MISMATCH/, `${name} ${edge} edge missing active array`);
+    await assert.rejects(vectors(accounts, d.memberships.map((m, j) => j === i ? { ...m, bindingVariant: 1, derived: true } : m)), /PLAN_STALE/, `${name} ${edge} edge routeable neighbour`);
+  }
+}
 console.log(`v1Refresh: ${names.length} fixtures ok`);

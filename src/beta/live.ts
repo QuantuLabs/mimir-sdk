@@ -306,10 +306,15 @@ function currentCaptureReadPlan(pool: MimirBetaEligiblePool, descriptor: MimirBe
 export async function freshDynamicAccounts(pool: MimirBetaEligiblePool, rows: ReadonlyMap<Address, MimirBetaAccount | null>,
   captureAlreadyRevalidated = false, context?: MimirBetaCaptureReadPlan["context"]): Promise<readonly Address[]> {
   if (pool.creation.adapterType !== 0 && pool.creation.adapterType !== 1 && pool.creation.adapterType !== 3) return [];
+  const directPrimary = pool.creation.adapterType === 3 && pool.creation.bindingVariant === "direct" ? rows.get(pool.pool) : null;
+  const directActiveIndex = directPrimary && directPrimary.data.length >= 80
+    ? Math.floor(new DataView(directPrimary.data.buffer, directPrimary.data.byteOffset).getInt32(76, true) / 70).toString() : null;
+  const sparse = (node: MimirBetaCaptureReadPlan["auxiliary"][number]) => pool.creation.adapterType === 3
+    ? directActiveIndex !== null && node.role === "depth-bin-array" && node.index !== directActiveIndex
+    : node.role.startsWith("tick-array-");
   const captureRows = pool.readPlan.allAddresses.map((entry) => {
     const account = rows.get(entry);
-    if (account === undefined || (account === null && (pool.creation.adapterType === 3 ||
-        !pool.readPlan.auxiliary.some((node) => node.address === entry && node.role.startsWith("tick-array-"))))) {
+    if (account === undefined || (account === null && !pool.readPlan.auxiliary.some((node) => node.address === entry && sparse(node)))) {
       betaError("PLAN_STALE", "dynamic account missing", entry);
     }
     return account;
