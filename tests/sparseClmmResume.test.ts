@@ -7,6 +7,9 @@ import { decodeMimirBetaCaptureRpcAccount } from "../src/beta/rpc.js";
 import { deriveMimirBetaCaptureReadPlan, mimirBetaAllCaptureScanDescriptors } from "../src/beta/capture.js";
 import { SourceAdapterType } from "../src/constants.js";
 import type { Address } from "@solana/kit";
+import { decodeV1ClassicFeed } from "../src/v1/index.js";
+import { decodeSourceConfigHeader } from "../src/internal/nativeMonoRefreshCore.js";
+import { staticConnection } from "./helpers/staticConnection.js";
 
 // Public mainnet CMG/SOL Raydium CLMM closure whose upper tick array is naturally absent.
 const fx = JSON.parse(readFileSync(new URL("./fixtures/cmgSolSparseClmm.json", import.meta.url), "utf8"));
@@ -48,4 +51,36 @@ const drifted = new Map(rows); const primary = rows.get(fx.pool)!; const data = 
 new DataView(data.buffer).setInt32(269, new DataView(data.buffer).getInt32(269, true) + 7_200, true);
 drifted.set(fx.pool, { ...primary, data });
 await assert.rejects(freshDynamicAccounts(frozen, drifted, true, at(fx.unixTimestamp)));
+// Orca: a null (uninitialized) lower/active/upper array is kept as an empty system row in discovery and resume.
+{
+  const of = JSON.parse(readFileSync(new URL("./fixtures/v1Refresh/sol_quoted_orca.json", import.meta.url), "utf8"));
+  const header = decodeV1ClassicFeed(Buffer.from(of.accounts[of.request.feed].data, "base64")).rows.map((r) => decodeSourceConfigHeader(r.source))
+    .find((h) => h.adapterType === SourceAdapterType.OrcaWhirlpool)!;
+  const discoverOrca = (accounts: typeof of.accounts) => discoverExactExistingPool(staticConnection(of.slot, accounts), { cluster: "mainnet" } as never, header, "confirmed");
+  const { pool: orca } = await discoverOrca(of.accounts);
+  const ticks = ["tick-array-lower", "tick-array-active", "tick-array-upper"].map((role) => orca.readPlan.auxiliary.find((n) => n.role === role)!.address);
+  const rowsOf = (accounts: typeof of.accounts) => new Map<Address, null | ReturnType<typeof decodeMimirBetaCaptureRpcAccount>>(orca.readPlan.allAddresses.map((key) =>
+    [key, accounts[key] ? decodeMimirBetaCaptureRpcAccount(key, { ...accounts[key], data: [accounts[key].data, "base64"] }) : null]));
+  const now = orca.readPlan.context;
+  for (const tick of ticks) {
+    const sparse = { ...of.accounts, [tick]: null };
+    const { pool: rediscovered } = await discoverOrca(sparse);
+    assert.ok(rediscovered.readPlan.allAddresses.includes(tick));
+    const rows = rowsOf(sparse);
+    for (const revalidated of [false, true]) {
+      assert.deepEqual(await freshDynamicAccounts(orca, rows, revalidated), ticks);
+      assert.deepEqual(await freshDynamicAccounts(orca, rows, revalidated, now), ticks);
+      const primary = rows.get(orca.pool)!; const data = Uint8Array.from(primary.data); const view = new DataView(data.buffer);
+      view.setInt32(81, view.getInt32(81, true) + 88 * view.getUint16(41, true) * 2, true);
+      const drifted = new Map(rows); drifted.set(orca.pool, { ...primary, data });
+      await assert.rejects(freshDynamicAccounts(orca, drifted, revalidated, now), /capture closure changed/);
+      await assert.rejects(freshDynamicAccounts(orca, drifted, revalidated, { ...now, observedSlot: now.observedSlot + 1n }), (e: { reason?: string }) => e.reason === "source-drift");
+      const missing = new Map(rows); missing.delete(tick);
+      await assert.rejects(freshDynamicAccounts(orca, missing, revalidated), /PLAN_STALE/);
+    }
+  }
+  const config = orca.readPlan.auxiliary.find((n) => n.role === "whirlpools-config")!.address;
+  await assert.rejects(discoverOrca({ ...of.accounts, [config]: null }));
+  await assert.rejects(freshDynamicAccounts(orca, rowsOf({ ...of.accounts, [config]: null }), true), /PLAN_STALE/);
+}
 console.log("sparse CLMM resume ok");

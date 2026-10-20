@@ -18,6 +18,7 @@ import {
   decodeUpgradeableProgramRelation,
   deriveMimirBetaCaptureReadPlan,
   mimirBetaCaptureScanDescriptors,
+  orcaSqrtPriceX64FromTickIndex,
   revalidateMimirBetaCapture,
   revalidateMimirBetaCaptureCandidate,
   selectMimirBetaCaptureCohort,
@@ -536,6 +537,81 @@ await rejects(replaceRow(sparseRaydium, sparseRaydiumNode.address, (row) => ({ .
 await rejects({ ...sparseRaydium.input, accounts: sparseRaydium.input.accounts.filter((row) => row.address !== sparseRaydiumNode.address) }, ["CAPTURE_PLAN_MISMATCH"]);
 await rejects({ ...sparseRaydium.input, accounts: sparseRaydium.input.accounts.map((row) => row.address === sparseRaydiumNode.address ?
   { ...row, address: fixtureAddress(245) } : row) }, ["CAPTURE_PLAN_MISMATCH"]);
+
+const orcaTickRoles = ["tick-array-lower", "tick-array-active", "tick-array-upper"] as const;
+for (const [currentTick, reverseStorage] of [[0, false], [0, true], [-89, false], [-89, true]] as const) {
+  const raw = await makeBetaCaptureFixture("orca-whirlpool", { seed: 160 + Math.abs(currentTick) + Number(reverseStorage), currentTick, reverseStorage });
+  const primary = { ...poolRow(raw), data: poolRow(raw).data.slice() };
+  const sqrt = orcaSqrtPriceX64FromTickIndex(currentTick); for (let i = 0; i < 16; i += 1) primary.data[65 + i] = Number((sqrt >> BigInt(8 * i)) & 0xffn);
+  const fixture = { ...raw, input: { ...raw.input, expectedPlan: planFor(raw, raw.input.pair, primary),
+    accounts: raw.input.accounts.map((row) => row.address === primary.address ? primary : row) } };
+  const nodes = fixture.input.expectedPlan.auxiliary.filter((node) => node.role.startsWith("tick-array-"));
+  if (currentTick < 0) assert.ok(nodes.every((node) => Number(node.index) < 0));
+  const sparseRows = (input: MimirBetaCaptureCandidateInput, sparse: typeof nodes) => ({ ...input, accounts: input.accounts.map((row) =>
+    sparse.some((node) => node.address === row.address) ? { ...row, owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, executable: false, data: new Uint8Array() } : row) });
+  const initialized = await decodeMimirBetaCaptureCandidate(fixture.input);
+  assert.ok(initialized.minDepthTo50BpsNative > 0n);
+  const dynamicRows = { ...fixture.input, accounts: fixture.input.accounts.map((row) => {
+    const node = nodes.find((entry) => entry.address === row.address); if (!node) return row;
+    const data = new Uint8Array(148); data.set([17, 216, 246, 142, 225, 199, 218, 56]);
+    new DataView(data.buffer).setInt32(8, Number(node.index), true); data.set(addressBytes(fixture.input.expectedPlan.pool), 12);
+    return { ...row, data };
+  }) };
+  assert.equal((await decodeMimirBetaCaptureCandidate(dynamicRows)).minDepthTo50BpsNative, initialized.minDepthTo50BpsNative);
+  for (const role of orcaTickRoles) {
+    const node = nodes.find((entry) => entry.role === role)!;
+    assert.equal((await decodeMimirBetaCaptureCandidate(sparseRows(fixture.input, [node]))).minDepthTo50BpsNative, initialized.minDepthTo50BpsNative, role);
+    assert.equal((await decodeMimirBetaCaptureCandidate(sparseRows(dynamicRows, [node]))).minDepthTo50BpsNative, initialized.minDepthTo50BpsNative, role);
+    const absent = decodeMimirBetaCaptureRpcAccount(node.address, null);
+    assert.equal((await decodeMimirBetaCaptureCandidate({ ...fixture.input, accounts: fixture.input.accounts.map((row) => row.address === node.address
+      ? { address: absent.address, owner: absent.owner, executable: absent.executable, data: absent.data } : row) })).minDepthTo50BpsNative, initialized.minDepthTo50BpsNative);
+    await rejects(replaceRow(fixture, node.address, (row) => ({ ...row, owner: fixtureAddress(244) })), ["ACCOUNT_OWNER_MISMATCH"]);
+    await rejects(replaceRow(fixture, node.address, (row) => ({ ...row, owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, data: Uint8Array.of(1) })), ["ACCOUNT_OWNER_MISMATCH"]);
+    await rejects(replaceRow(fixture, node.address, (row) => ({ ...row, owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, executable: true, data: new Uint8Array() })));
+    await rejects(replaceRow(fixture, node.address, (row) => ({ ...row, data: new Uint8Array() })), ["POOL_INELIGIBLE"]);
+    await rejects(replaceRow(fixture, node.address, (row) => { const data = row.data.slice(); new DataView(data.buffer).setInt32(8, Number(node.index) + 88, true); return { ...row, data }; }), ["POOL_INELIGIBLE"]);
+    await rejects({ ...fixture.input, accounts: fixture.input.accounts.filter((row) => row.address !== node.address) }, ["CAPTURE_PLAN_MISMATCH"]);
+    await rejects({ ...fixture.input, accounts: fixture.input.accounts.map((row) => row.address === node.address
+      ? { ...row, address: fixtureAddress(245), owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, data: new Uint8Array() } : row) }, ["CAPTURE_PLAN_MISMATCH"]);
+  }
+  assert.equal((await decodeMimirBetaCaptureCandidate(sparseRows(fixture.input, nodes))).minDepthTo50BpsNative, initialized.minDepthTo50BpsNative);
+}
+{
+  const fixture = await makeBetaCaptureFixture("orca-whirlpool", { seed: 170, currentTick: 0 });
+  const nodes = fixture.input.expectedPlan.auxiliary.filter((node) => node.role.startsWith("tick-array-"));
+  const active = nodes.find((node) => node.role === "tick-array-active")!;
+  const crossing = replaceRow(fixture, active.address, (row) => {
+    const data = row.data.slice(); const offset = 12 + 10 * 113; data[offset] = 1;
+    const view = new DataView(data.buffer); view.setBigInt64(offset + 1, -100_000_000_000n, true); view.setBigInt64(offset + 9, -1n, true);
+    return { ...row, data };
+  });
+  const initializedCrossing = await decodeMimirBetaCaptureCandidate(crossing);
+  assert(initializedCrossing.minDepthTo50BpsNative < (await decodeMimirBetaCaptureCandidate(fixture.input)).minDepthTo50BpsNative);
+  const sparseOthers = { ...crossing, accounts: crossing.accounts.map((row) => nodes.some((node) => node.address === row.address && node !== active)
+    ? { ...row, owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, executable: false, data: new Uint8Array() } : row) };
+  assert.equal((await decodeMimirBetaCaptureCandidate(sparseOthers)).minDepthTo50BpsNative, initializedCrossing.minDepthTo50BpsNative);
+  const orcaPool = { ...sparseRaydiumPool, creation: fixture.creation, readPlan: fixture.input.expectedPlan, pool: fixture.input.expectedPlan.pool,
+    descriptorId: fixture.input.descriptor.descriptorId, descriptorHash: fixture.input.descriptor.descriptorHash,
+    baseMint: fixture.input.pair.baseMint, quoteMint: fixture.input.pair.quoteMint };
+  const rows = new Map<Address, MimirBetaAccount | null>(fixture.input.accounts.map((row) => [row.address, { ...row, lamports: 1n }]));
+  const present = await freshAdapterAccounts(orcaPool, rows, true);
+  for (const node of nodes) {
+    const sparse = new Map(rows); sparse.set(node.address, null);
+    assert.deepEqual(await freshAdapterAccounts(orcaPool, sparse, true), present);
+    assert.deepEqual(await freshAdapterAccounts(orcaPool, sparse, false), present);
+    const missing = new Map(rows); missing.delete(node.address);
+    await assert.rejects(() => freshAdapterAccounts(orcaPool, missing, true), (error) => (error as { code?: string }).code === "PLAN_STALE");
+    const fake = new Map(rows); fake.set(node.address, { ...rows.get(node.address)!, owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, data: Uint8Array.of(1) });
+    await assert.rejects(() => freshAdapterAccounts(orcaPool, fake, false), (error) => (error as { code?: string }).code === "ACCOUNT_OWNER_MISMATCH");
+  }
+  const allSparse = new Map(rows); for (const node of nodes) allSparse.set(node.address, null);
+  assert.deepEqual(await freshAdapterAccounts(orcaPool, allSparse, true), present);
+  for (const role of ["pool", "whirlpools-config"] as const) {
+    const address = role === "pool" ? orcaPool.pool : fixture.input.expectedPlan.auxiliary.find((node) => node.role === role)!.address;
+    const nulled = new Map(rows); nulled.set(address, null);
+    await assert.rejects(() => freshAdapterAccounts(orcaPool, nulled, true), (error) => (error as { code?: string }).code === "PLAN_STALE");
+  }
+}
 
 const outOfBitmapFixture = await makeBetaCaptureFixture("raydium-clmm", { seed: 203 });
 const outOfBitmapTick = 30_779;

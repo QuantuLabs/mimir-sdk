@@ -308,7 +308,7 @@ export async function freshDynamicAccounts(pool: MimirBetaEligiblePool, rows: Re
   if (pool.creation.adapterType !== 0 && pool.creation.adapterType !== 1 && pool.creation.adapterType !== 3) return [];
   const captureRows = pool.readPlan.allAddresses.map((entry) => {
     const account = rows.get(entry);
-    if (account === undefined || (account === null && (pool.creation.adapterType !== 1 ||
+    if (account === undefined || (account === null && (pool.creation.adapterType === 3 ||
         !pool.readPlan.auxiliary.some((node) => node.address === entry && node.role.startsWith("tick-array-"))))) {
       betaError("PLAN_STALE", "dynamic account missing", entry);
     }

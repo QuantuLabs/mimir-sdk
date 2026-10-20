@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0-v1.14.1
+
+- Orca Whirlpool capture and live refresh accept a canonical uninitialized (System-owned, empty) lower/active/upper tick array as zero tick liquidity deltas, as for Raydium CLMM; the three L/A/U metas are unchanged.
+
 ## 0.5.0-v1.14
 
 - V1 CREATE_COMPOSITE (tag 95 single/seal) signs `u64 expected_admin_config_revision` at [74..82) (`82 + 17N` B); the composite planners take the priced AdminConfig as `admin` and write its `configRevision`; a mismatch is CreationAmountMismatch (99).

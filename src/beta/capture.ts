@@ -967,6 +967,10 @@ async function decodeOrca(
   for (const start of starts) {
     const account = requiredAccount(roles, "tick-array", start);
     await requirePda(program, [utf8("tick_array"), addressBytes(pool), utf8(start.toString())], account.address);
+    if (account.owner === SYSTEM_PROGRAM_ID && !account.executable && account.data.length === 0) {
+      arrays.set(start, account.data);
+      continue;
+    }
     if (account.owner !== program) betaError("ACCOUNT_OWNER_MISMATCH", "Orca tick owner mismatch", account.address);
     const discriminator = account.data.subarray(0, 8);
     if (bytesEqual(discriminator, Uint8Array.of(69, 97, 189, 190, 110, 7, 66, 187))) {
@@ -981,6 +985,7 @@ async function decodeOrca(
   const readNet = (tick: number): bigint => {
     const start = tickArrayStart(tick, spacing, 88); const array = arrays.get(start);
     if (!array) fail("Orca tick closure incomplete", pool);
+    if (array.length === 0) return 0n;
     return bytesEqual(array.subarray(0, 8), Uint8Array.of(17, 216, 246, 142, 225, 199, 218, 56))
       ? dynamicOrcaLiquidityNet(array, start, spacing, tick)
       : legacyOrcaLiquidityNet(array, start, spacing, tick);

@@ -483,7 +483,7 @@ for (const [family, variant] of [...(["orca-whirlpool", "raydium-clmm", "raydium
     const dynamicAddress = pool.readPlan.auxiliary.find((node) => node.role.startsWith("tick-array-") || node.role === "depth-bin-array")!.address;
     const dynamicRow = accountRows.get(dynamicAddress)!; accountRows.delete(dynamicAddress);
     try {
-      if (pool.creation.adapterType === 1) assert.equal((await prepare()).mode, sampledFamilyMode);
+      if (pool.creation.adapterType === 0 || pool.creation.adapterType === 1) assert.equal((await prepare()).mode, sampledFamilyMode);
       else await assert.rejects(prepare, code("PLAN_STALE"));
     } finally { accountRows.set(dynamicAddress, dynamicRow); }
     accountRows.set(dynamicAddress, { ...dynamicRow, owner: addr(241) });
