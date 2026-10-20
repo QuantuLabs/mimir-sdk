@@ -891,7 +891,6 @@ function clmmDepth(args: {
   // Match processor min-liquidity crossings and core math's conservative rounding.
   const maxLiquidity = (1n << 127n) - 1n;
   if (args.liquidity < 0n || args.liquidity > maxLiquidity) fail("CLMM liquidity outside i128");
-  if (args.liquidity === 0n) return 0n;
   const delta = Math.ceil(50 / args.spacing) * args.spacing;
   let minimum = args.liquidity;
   for (const direction of [-1, 1] as const) {

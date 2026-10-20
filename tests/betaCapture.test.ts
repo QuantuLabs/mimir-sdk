@@ -689,6 +689,18 @@ for (const [currentTick, reverseStorage] of [[0, false], [0, true], [-89, false]
     const empty = await makeBetaCaptureFixture(family, { seed: 186, curveLiquidity: 0n });
     const emptyCandidate = await decodeMimirBetaCaptureCandidate(empty.input);
     assert.equal(emptyCandidate.minDepthTo50BpsNative, 0n); assert.equal(emptyCandidate.conditions, MIMIR_COND.DEPTH_BELOW_FLOOR);
+    for (const [shape, nets] of Object.entries({ coherent: { 10: L, 20: -L, [-10]: -L, [-20]: L } })) {
+      const zero = await decodeMimirBetaCaptureCandidate(withNets(empty, nets, layouts[0]));
+      assert.equal(zero.minDepthTo50BpsNative, 0n, `${family} empty ${shape}`); assert.equal(zero.conditions, MIMIR_COND.DEPTH_BELOW_FLOOR);
+    }
+    for (const initial of [0n, 1n]) {
+      const fixture = initial === 0n ? empty : await makeBetaCaptureFixture(family, { seed: 186, curveLiquidity: initial });
+      for (const [shape, nets] of Object.entries({ negativeUp: { 10: -2n }, negativeDown: { [-10]: 2n },
+        overflowUp: { 10: (1n << 127n) - 1n, 20: 1n }, overflowDown: { [-10]: -((1n << 127n) - 1n), [-20]: -1n } } as Readonly<Record<string, Readonly<Record<number, bigint>>>>)) {
+        await assert.rejects(() => decodeMimirBetaCaptureCandidate(withNets(fixture, nets, layouts[0])),
+          (error) => (error as { code?: string }).code === "POOL_INELIGIBLE", `${family} initial ${initial} ${shape}`);
+      }
+    }
   }
   const raydium = await makeBetaCaptureFixture("raydium-clmm", { seed: 187 });
   const mismatched = withNets(raydium, { [-10]: L }, "raydium");

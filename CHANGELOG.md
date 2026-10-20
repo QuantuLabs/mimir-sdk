@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0-v1.14.2
+
+- Orca Whirlpool and Raydium CLMM capture with zero current liquidity still validate both crossing walks: negative or overflowing tick state is POOL_INELIGIBLE, not depth 0.
+
 ## 0.5.0-v1.14.1
 
 - Orca Whirlpool capture and live refresh accept a canonical uninitialized (System-owned, empty) lower/active/upper tick array as zero tick liquidity deltas, as for Raydium CLMM; the three L/A/U metas are unchanged.
