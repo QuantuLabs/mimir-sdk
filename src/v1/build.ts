@@ -105,15 +105,22 @@ export function computeMimirV1TickerTariff(baseAmountRaw: bigint, ticker: string
   return scaled / 10n;
 }
 
-/** CREATE_COMPOSITE activation lamports from AdminConfig: the owner fee per `ownerPaidComponents` (components whose foreign owner is paid; default all), the treasury fee per component, plus the per-creation treasury fee. */
+/**
+ * CREATE_COMPOSITE activation lamports from AdminConfig: the owner fee per `ownerPaidComponents` (foreign owner wallets paid; default all),
+ * the treasury fee per component not covered by one of `credits` consumed F2 credits, the per-creation treasury fee, and the owner fee of
+ * each `redirectedComponents` (OWNERLESS or undeliverable owner) redirected to the treasury.
+ */
 export function computeMimirV1CompositeActivationFeeLamports(admin: Readonly<{
   compositeActivationOwnerFeeLamports: bigint; compositeActivationTreasuryComponentFeeLamports: bigint; compositeActivationTreasuryCreationFeeLamports: bigint;
-}>, components: number, ownerPaidComponents = components): Readonly<{ owners: bigint; treasury: bigint; total: bigint }> {
-  if (!Number.isInteger(components) || components < 2 || components > 5 || !Number.isInteger(ownerPaidComponents) || ownerPaidComponents < 0 || ownerPaidComponents > components) {
-    betaError("INVALID_ARGUMENT", "V1 composite activation needs 2-5 components");
+}>, components: number, ownerPaidComponents = components, credits = 0, redirectedComponents = 0): Readonly<{ owners: bigint; treasury: bigint; total: bigint }> {
+  const count = (v: number, max: number) => Number.isInteger(v) && v >= 0 && v <= max;
+  if (!Number.isInteger(components) || components < 2 || components > 5 || !count(credits, components)
+    || !count(ownerPaidComponents, components) || !count(redirectedComponents, components - ownerPaidComponents)) {
+    betaError("INVALID_ARGUMENT", "V1 composite activation needs 2-5 components and counts within them");
   }
   const owners = admin.compositeActivationOwnerFeeLamports * BigInt(ownerPaidComponents);
-  const treasury = admin.compositeActivationTreasuryComponentFeeLamports * BigInt(components) + admin.compositeActivationTreasuryCreationFeeLamports;
+  const treasury = admin.compositeActivationTreasuryComponentFeeLamports * BigInt(components - credits) + admin.compositeActivationTreasuryCreationFeeLamports
+    + admin.compositeActivationOwnerFeeLamports * BigInt(redirectedComponents);
   return { owners, treasury, total: owners + treasury };
 }
 

@@ -277,5 +277,13 @@ for (const [n, width] of [[2, 17], [3, 16], [3, 17], [4, 16]] as const) {
   }
   assert.equal(computeMimirV1CompositeActivationFeeLamports(fees, 3, 1).total, 800_000n + 3n * 700_000n + 1_000_000n);
   assert.throws(() => computeMimirV1CompositeActivationFeeLamports(fees, 1), /INVALID_ARGUMENT/);
+  for (const [credits, treasury] of [[0, 3_100_000n], [2, 1_700_000n], [3, 1_000_000n]] as const) {
+    assert.deepEqual(computeMimirV1CompositeActivationFeeLamports(fees, 3, 0, credits), { owners: 0n, treasury, total: treasury });
+  }
+  assert.deepEqual(computeMimirV1CompositeActivationFeeLamports(fees, 2, 0, 0, 1), { owners: 0n, treasury: 3_200_000n, total: 3_200_000n });
+  assert.deepEqual(computeMimirV1CompositeActivationFeeLamports(fees, 4, 1, 1, 2), { owners: 800_000n, treasury: 4_700_000n, total: 5_500_000n });
+  for (const args of [[3, 0, 4], [3, 0, -1], [3, 2, 0, 2], [2, 3]] as const) {
+    assert.throws(() => computeMimirV1CompositeActivationFeeLamports(fees, ...(args as unknown as [number])), /INVALID_ARGUMENT/);
+  }
 }
 console.log("v1Builders ok");
