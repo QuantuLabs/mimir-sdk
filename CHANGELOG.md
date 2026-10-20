@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0-v1.10
+
+- V1 CREATE_CLASSIC / CREATE_COMPOSITE receipts are bound to the created feed, feed_id and ticker (rebinding is `RECEIPT_MISMATCH`).
+
 ## 0.5.0-v1.7
 
 - V1 CREATE_CLASSIC / CREATE_COMPOSITE receipts authenticate as one-signer terminal steps (payer only, no identity asset).
