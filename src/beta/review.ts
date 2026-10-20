@@ -2,7 +2,8 @@ import type { MimirConsumerAdmissionV1 } from "./abi1Release.js";
 import type { MimirSampledReadiness } from "../internal/sampledTemporalCore.js";
 import type { MimirTemporalMode } from "../internal/currentPointCore.js";
 import type { Address } from "@solana/kit";
-import { bytesEqual, canonicalJson, concatBytes, domainHash, fromBase64, base64, hex, sha256, utf8 } from "./bytes.js";
+import { addressBytes, bytesEqual, canonicalJson, concatBytes, domainHash, fromBase64, base64, hex, sha256, utf8 } from "./bytes.js";
+import { decodeMimirBetaTicker, deriveMimirBetaPda, deriveMimirBetaTickerPda } from "./abi.js";
 import { sha256 as sha256Sync } from "@noble/hashes/sha2.js";
 import { getPublicKeyFromAddress } from "@solana/addresses";
 import { signatureBytes, verifySignature } from "@solana/keys";
@@ -278,6 +279,32 @@ export function isV1CreationReview(review: MimirBetaCreationReviewV1): boolean {
   const tags = review.instructions.slice(review.callerPrefix?.instructionCount ?? 0).map((instruction) =>
     instruction.programAddress === review.programId ? fromBase64(instruction.dataBase64)[0] : undefined);
   return (tags.at(-1) === 93 || tags.at(-1) === 95) && tags.every((tag) => tag === 93 || tag === 94 || tag === 95);
+}
+
+/** V1 CREATE envelope: SINGLE, or BEGIN + GROW × k + SEAL, every core ix on `review.feed`, ticker claim and signed feed_id / ticker bound to the review. */
+async function validV1CreationEnvelope(stepId: MimirBetaStepId, review: MimirBetaCreationReviewV1): Promise<boolean> {
+  const classic = review.kind === "classic";
+  if (stepId !== (classic ? "classic:activate" : "composite:activate")) return false;
+  const tag = classic ? 93 : 95;
+  const core = review.instructions.slice(review.callerPrefix?.instructionCount ?? 0);
+  const data = core.map((instruction) => fromBase64(instruction.dataBase64));
+  const last = data.at(-1)!;
+  const begin = data[0]!;
+  const shape = core.length === 1 ? last[2] === 0
+    : begin[0] === tag && begin[1] === 1 && begin[2] === 1 && begin.length === 44 && last[2] === 2 &&
+      data.slice(1, -1).every((grow) => grow[0] === 94 && grow[1] === 1 && grow.length === 6) &&
+      bytesEqual(begin.subarray(12, 44), addressBytes(review.feedId));
+  if (!shape || last[0] !== tag || last[1] !== 1 || core.some((instruction) => instruction.programAddress !== review.programId ||
+    instruction.accounts[1]?.address !== review.feed)) return false;
+  const [feed] = await deriveMimirBetaPda({ programId: review.programId, seed: classic ? "feed_snapshot" : "composite_snapshot",
+    values: [addressBytes(review.feedId)] });
+  const [ticker] = await deriveMimirBetaTickerPda(review.programId, review.ticker);
+  if (feed !== review.feed || core.at(-1)!.accounts[2]?.address !== ticker) return false;
+  const tickerAt = classic ? 16 + 313 : 30;
+  try {
+    return decodeMimirBetaTicker(last.subarray(tickerAt, tickerAt + 12)) === review.ticker &&
+      (!classic || bytesEqual(last.subarray(32, 64), addressBytes(review.feedId)));
+  } catch { return false; }
 }
 
 function terminalInstructionCount(step: MimirBetaPlanStep, proposalUnits = 0, lastData?: Uint8Array): number {
@@ -897,7 +924,7 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
     !validMimirBetaTransactionV1Limits(review.packet.config) ||
     review.authority !== review.requiredSigners[0] ||
     !/^[A-Z0-9]{1,12}$/.test(review.ticker) ||
-    (v1 && (review.requiredSigners.length !== 1 || review.packet.signatureCount !== 1)) ||
+    (v1 && (review.requiredSigners.length !== 1 || review.packet.signatureCount !== 1 || !(await validV1CreationEnvelope(step.stepId, review)))) ||
     (terminal && !v1 && (review.requiredSigners.length !== expectedSignerCount ||
       isClassicActivationStep(step.stepId) && review.requiredSigners.at(-1) !== review.identityAsset ||
       coreInstructionCount(review) !== expectedInstructionCount || review.packet.signatureCount !== expectedSignerCount)) ||

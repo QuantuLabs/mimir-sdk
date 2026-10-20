@@ -22,7 +22,8 @@ import { decodeMimirClassicConfig, decodeMimirCompositeConfig, decodeMimirTicker
 import { decodeFeedSnapshotHeader, decodeFeedTwapStateHeader, decodeLifecycleFeedSnapshotSentinel,
   decodeMimirBrowserCompositeSnapshotHeader, decodeMimirBrowserSourceRingV1 } from "../internal/nativeMonoRefreshCore.js";
 import { computeMimirBetaCompositeComponentSetHash, deriveMimirBetaCompositeFeedId, deriveMimirBetaFeedPdas, deriveMimirBetaPda,
-  deriveMimirBetaTickerPda } from "./abi.js";
+  deriveMimirBetaTickerPda, decodeMimirBetaTicker } from "./abi.js";
+import { decodeV1ClassicFeed, decodeV1CompositeFeed } from "../v1/decoders.js";
 import { decodeMimirBetaSplMint, decodeMimirBetaSplTokenAccount } from "./context.js";
 import { assertMimirBetaCompositeFeeVaultBinding } from "./revenue.js";
 import { betaError, MimirBetaExpiryFinalizingError } from "./errors.js";
@@ -942,6 +943,26 @@ async function verifySuccess(
     if (tickerWrite.address !== canonicalTickerPda || claim.bump !== canonicalBump || claim.config !== reviewedStep.review.feed ||
       config.ticker !== reviewedStep.review.ticker) {
       conflict("ticker PDA, bump, config back-reference, or decoded ticker mismatch", tickerWrite.address);
+    }
+  }
+  if (v1Creation) {
+    const { review } = reviewedStep;
+    const feed = accounts.get(review.feed);
+    if (!feed || feed.owner !== review.programId || !writes.some((write) => write.address === review.feed && write.proof.kind === "account")) {
+      conflict("V1 created feed post-state missing or not program-owned", review.feed);
+    }
+    let identity: { feedId: Uint8Array; ticker: Uint8Array };
+    try {
+      if (review.kind === "classic") {
+        const decoded = decodeV1ClassicFeed(feed.data, review.feed);
+        identity = { feedId: decoded.feedId, ticker: decoded.definition.ticker };
+      } else {
+        const decoded = decodeV1CompositeFeed(feed.data, review.feed);
+        identity = { feedId: decoded.snapshot.feedId, ticker: decoded.config.ticker };
+      }
+    } catch { return conflict("V1 created feed does not decode", review.feed); }
+    if (!bytesEqual(identity.feedId, addressBytes(review.feedId)) || decodeMimirBetaTicker(identity.ticker) !== review.ticker) {
+      conflict("V1 created feed identity differs from the review", review.feed);
     }
   }
   let walletInstructionIndexes: ReadonlyMap<number, number>;
