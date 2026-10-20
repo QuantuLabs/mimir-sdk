@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0-v1.6
+
+- `createUpsertAdminConfigV1Instruction`: a change of the @89 flags alone (e.g. opening creation 0x01 → 0x03) is no longer
+  rejected as `AdminConfigNoOp` when the current header is supplied.
+- `buildMimirV1CloseFeedInstruction` takes an optional `treasury`, appended last, for closes whose creator is undeliverable.
+- `MIMIR_ERROR_NAMES` covers the V1 program errors 95-128.
+
 ## 0.5.0-v1.5
 
 - CREATE_COMPOSITE with converter rows: `planMimirV1CompositeCreationFromFeeds` takes the decoded children (ascending feed_id) and the
