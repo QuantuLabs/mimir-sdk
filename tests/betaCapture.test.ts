@@ -689,6 +689,10 @@ for (const [currentTick, reverseStorage] of [[0, false], [0, true], [-89, false]
     const empty = await makeBetaCaptureFixture(family, { seed: 186, curveLiquidity: 0n });
     const emptyCandidate = await decodeMimirBetaCaptureCandidate(empty.input);
     assert.equal(emptyCandidate.minDepthTo50BpsNative, 0n); assert.equal(emptyCandidate.conditions, MIMIR_COND.DEPTH_BELOW_FLOOR);
+    for (const dust of [1n, 100n]) {
+      const c = await decodeMimirBetaCaptureCandidate((await makeBetaCaptureFixture(family, { seed: 186, curveLiquidity: dust })).input);
+      assert.equal(c.minDepthTo50BpsNative, 0n, `${family} dust ${dust}`); assert.equal(c.conditions, MIMIR_COND.DEPTH_BELOW_FLOOR);
+    }
     for (const [shape, nets] of Object.entries({ coherent: { 10: L, 20: -L, [-10]: -L, [-20]: L } })) {
       const zero = await decodeMimirBetaCaptureCandidate(withNets(empty, nets, layouts[0]));
       assert.equal(zero.minDepthTo50BpsNative, 0n, `${family} empty ${shape}`); assert.equal(zero.conditions, MIMIR_COND.DEPTH_BELOW_FLOOR);
@@ -1041,6 +1045,10 @@ for (const activeId of [62, -62, 35]) {
     reverse.minDepthTo50BpsNative);
 }
 const damm = await makeBetaCaptureFixture("meteora-damm-v2", { seed: 203 });
+{
+  const c = await decodeMimirBetaCaptureCandidate((await makeBetaCaptureFixture("meteora-damm-v2", { seed: 203, curveLiquidity: 0n })).input);
+  assert.equal(c.minDepthTo50BpsNative, 0n, "DAMM-v2 L=0"); assert.equal(c.conditions, MIMIR_COND.DEPTH_BELOW_FLOOR);
+}
 assert.deepEqual(new Set(damm.input.expectedPlan.auxiliary.map((node) => node.role)),
   new Set(["base-mint", "quote-mint", "base-vault", "quote-vault"]));
 const zeroDlmmStep = await makeBetaCaptureFixture("meteora-dlmm", { seed: 202 });

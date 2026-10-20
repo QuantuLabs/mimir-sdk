@@ -158,8 +158,8 @@ export interface MimirCompositePublicationBinding {
 
 /**
  * Fresh CSP, or the program's Degraded CSP (status 1, routeability 5, DEPTH_BELOW_FLOOR only, capacity 0, price kept), bound to
- * the request (feed id, config, config revision, revision ≥ signed minimum) and current at the simulation context; else throws.
- * A Degraded NO_PRICE CSP carries its predecessor's expired clocks, so it is bound but not aged.
+ * the request (feed id, config, config revision, revision ≥ signed minimum) and published at the simulation context; else throws.
+ * A Degraded CSP carries its predecessor's (possibly expired) price clocks: only its publication clock is aged.
  */
 export function mimirCompositePublicationOutcome(post: Uint8Array, belowFloorSources: readonly number[], b: MimirCompositePublicationBinding): MimirCompositePublicationOutcome {
   const need = (ok: boolean, why: string) => { if (!ok) throw new Error(`InvalidCompositePublication: ${why}`); };
@@ -170,8 +170,8 @@ export function mimirCompositePublicationOutcome(post: Uint8Array, belowFloorSou
   try { ({ degraded } = decodeMimirBrowserCompositePublication(post)); } catch { return need(false, "shape") as never; }
   if (!degraded?.noPrice) {
     const c = b.contextSlot, p = u64(post, 112);
-    need(p <= c && c - p <= BigInt(b.maxSnapshotAgeSlots) && c <= u64(post, 120), "publication age/expiry");
-    for (const a of [u64(post, 136), u64(post, 144)]) need(a === 0n || (a <= c && c - a <= BigInt(b.maxComponentSnapshotAgeSlots)), "component age");
+    need(p <= c && c - p <= BigInt(b.maxSnapshotAgeSlots) && (degraded !== null || c <= u64(post, 120)), "publication age/expiry");
+    if (!degraded) for (const a of [u64(post, 136), u64(post, 144)]) need(a === 0n || (a <= c && c - a <= BigInt(b.maxComponentSnapshotAgeSlots)), "component age");
   }
   if (!degraded) return { status: "fresh" };
   const { conditionFlags, rowsMask, powersMask } = degraded;

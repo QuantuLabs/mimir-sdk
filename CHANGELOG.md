@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0-v1.14.3
+
+- A Degraded carry keeps a priced predecessor's price under any defined condition, including `MIMIR_NO_PRICE_CLASS` (0x0488) and a retained component window expiry: decoders and validators accept Degraded WITH_PRICE with any `MIMIR_V1_COND_MASK` bits; the Classic and composite predictors keep the price. NO_PRICE stays for never-priced images; undefined bits stay refused.
+- The beta composite below-floor outcome ages only a Degraded CSP's publication clock, not its carried price clocks.
+- `mimirV1PriceClocks(account, contextSlot)`: the held price's own clocks (Classic @116/@124, composite @120/@136/@144), age and expiry; null for NO_PRICE.
+- Capture: CLMM dust liquidity whose 50 bps depth rounds to 0, and a DAMM v2 pool with zero liquidity, are depth 0 with `DEPTH_BELOW_FLOOR` instead of POOL_INELIGIBLE.
+- Program error 129 `PriceUnrepresentable`.
+
 ## 0.5.0-v1.14.2
 
 - Orca Whirlpool and Raydium CLMM capture with zero current liquidity still validate both crossing walks: negative or overflowing tick state is POOL_INELIGIBLE, not depth 0.

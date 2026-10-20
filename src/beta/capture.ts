@@ -787,7 +787,7 @@ export function deriveMimirBetaCaptureReadPlan(input: Readonly<{
         "depth-bin-array", index.toString(), pool));
     }
   } else if (rule.kind === "meteora-damm-v2") {
-    if (u128(data, 360) <= 0n || u128(data, 456) <= 0n) fail("invalid DAMM-v2 primary curve state", pool);
+    if (u128(data, 456) <= 0n) fail("invalid DAMM-v2 primary curve state", pool);
   } else {
     betaError("INCOMPLETE_CAPTURE_DESCRIPTOR", "unsupported capture plan rule", pool);
   }
@@ -920,9 +920,7 @@ function clmmDepth(args: {
   const inversePriceFloor = assertU128(q128 / priceCeil);
   const upQuote = args.token0IsBase ? amountB : assertU128((amountB * inversePriceFloor) / Q64);
   const downQuote = args.token0IsBase ? assertU128((amountA * priceFloor) / Q64) : amountA;
-  const depth = min(upQuote, downQuote);
-  if (depth <= 0n) fail("zero CLMM depth");
-  return assertU128(depth);
+  return assertU128(min(upQuote, downQuote));
 }
 
 export function validateSqrtTick(
@@ -1385,14 +1383,14 @@ export async function mimirBetaDlmmRouteableLegacyDepth(args: Readonly<{
 
 function cpAmmDepth(data: Uint8Array, baseIsA: boolean): bigint {
   const liquidityX64 = u128(data, 360); const sqrtMin = u128(data, 424); const sqrtMax = u128(data, 440); const sqrt = u128(data, 456);
-  if (liquidityX64 <= 0n || sqrtMin <= 0n || sqrtMax <= sqrtMin || sqrt < sqrtMin || sqrt > sqrtMax) fail("invalid DAMM-v2 curve state");
+  if (sqrtMin <= 0n || sqrtMax <= sqrtMin || sqrt < sqrtMin || sqrt > sqrtMax) fail("invalid DAMM-v2 curve state");
   const lower = (sqrt * SQRT_DOWN_50_BPS_X64) / Q64 < sqrtMin ? sqrtMin : (sqrt * SQRT_DOWN_50_BPS_X64) / Q64;
   const targetUp = ceilDiv(sqrt * SQRT_UP_50_BPS_X64, Q64); const upper = targetUp > sqrtMax ? sqrtMax : targetUp;
   const amountA = ceilDiv(liquidityX64 * (sqrt - lower), lower * sqrt);
   const amountB = ceilDiv(liquidityX64 * (upper - sqrt), Q64 * Q64);
   const rawPrice = squareQ64ToX64(sqrt);
   const upQuote = baseIsA ? amountB : amountA; const downQuote = baseIsA ? (amountA * rawPrice) / Q64 : (amountB * Q64) / rawPrice;
-  const depth = min(upQuote, downQuote); if (depth <= 0n) fail("zero DAMM-v2 depth"); return assertU128(depth);
+  return assertU128(min(upQuote, downQuote));
 }
 
 async function capacityEvidence(plan: MimirBetaCaptureReadPlan, accounts: ReadonlyMap<Address, MimirBetaCapturedAccount>): Promise<readonly MimirBetaCaptureEvidenceAccount[]> {
@@ -1612,7 +1610,8 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     ? descriptor.family === "meteora-damm-v2" ? min(depth, min(baseReserve, quoteReserve)) : min(baseReserve, quoteReserve)
     : min(depth, min(quoteReserve, assertU128((baseReserve * rangeRawQuotePerBaseX64) / Q64)));
   for (const role of ["base-vault", "quote-vault"] as const) if (requiredAccount(roles, role).data[108] === 2) conditions |= MIMIR_COND.VAULT_FROZEN;
-  if ((descriptor.family === "raydium-cpmm" || descriptor.family === "orca-whirlpool" || descriptor.family === "raydium-clmm") && depth <= 0n) {
+  if ((descriptor.family === "raydium-cpmm" || descriptor.family === "orca-whirlpool" || descriptor.family === "raydium-clmm" ||
+    descriptor.family === "meteora-damm-v2") && depth <= 0n) {
     conditions |= MIMIR_COND.DEPTH_BELOW_FLOOR;
   }
   if (conditions === 0 && (minLiquidityNative <= 0n || depth <= 0n)) fail("zero capacity metric", pool);

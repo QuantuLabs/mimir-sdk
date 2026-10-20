@@ -30,7 +30,7 @@ const flip = (b: Uint8Array, at: number) => { const x = Uint8Array.from(b); x[at
     { payer: f.payer, programId: f.programId, commitment: "confirmed", instruction, snapshot: f.snapshot, belowFloorSources: [7], minContextSlot: BigInt(f.slot), ageLimits: ages });
   assert.equal((await probe(post, BigInt(f.slot))).status, "degraded");
   assert.equal(requested.minContextSlot, f.slot);
-  assert.equal(await code(probe(post, u64(post, 120) + 1n)), "COMPOSITE_PUBLICATION_NOT_FRESH", "expired");
+  assert.equal(await code(probe(post, u64(post, 120) + 1n)), "accepted", "expired price, Degraded carry");
   assert.equal(await code(probe(flip(post, 16), BigInt(f.slot))), "COMPOSITE_PUBLICATION_NOT_FRESH", "wrong feed");
   assert.equal(await code(probe(post, BigInt(f.slot) - 1n)), "SIMULATION_FAILED", "context below planning floor");
   assert.equal(await code(probe(post, BigInt(f.slot), f.payer)), "COMPOSITE_PUBLICATION_NOT_FRESH", "wrong owner");
@@ -54,9 +54,9 @@ const flip = (b: Uint8Array, at: number) => { const x = Uint8Array.from(b); x[at
   for (const [name, got, want] of [
     ["nominal-degraded", await call(post, p), "accepted"],
     ["fresh-noop-reuse", await call(fresh, u64(fresh, 112)), "accepted"],
-    ["expired-degraded", await call(post, u64(post, 120) + 1n), refused],
+    ["expired-degraded", await call(post, u64(post, 120) + 1n), "accepted"],
     ["future-price-at-regressed-context", await call(post, 1n), refused],
-    ["stale-component", await call(post, p, {}, 0n, { ...ages, maxComponentSnapshotAgeSlots: 5 }), refused],
+    ["stale-component-degraded", await call(post, p, {}, 0n, { ...ages, maxComponentSnapshotAgeSlots: 5 }), "accepted"],
     ["too-old-publication", await call(post, p + 11n, {}, 0n, { ...ages, maxSnapshotAgeSlots: 10 }), refused],
     ["wrong-feed-id", await call(flip(post, 16), p), refused],
     ["wrong-config-address", await call(flip(post, 48), p), refused],

@@ -1670,7 +1670,7 @@ export function decodeMimirBrowserCompositeSnapshotHeader(input: Uint8Array): Co
 
 /**
  * Composite publication: Fresh, or the program's Degraded CSP (status 1, routeability 5, DEPTH_BELOW_FLOOR only, capacity 0).
- * `noPrice` (byte 319 = 2): the retained price aged out; the predecessor's price and clocks are carried and must not be used.
+ * `noPrice` (byte 319 = 2): no usable price (never priced). Otherwise the predecessor's price and clocks are carried, possibly expired.
  */
 export type CompositePublicationHeader = CompositeSnapshotHeader & {
   degraded: Readonly<{ conditionFlags: number; powersMask: number; rowsMask: number; noPrice: boolean }> | null;

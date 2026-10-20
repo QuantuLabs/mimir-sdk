@@ -45,7 +45,7 @@ export function mimirRefreshWarmingRecovery(error: unknown) {
 
 /**
  * @internal A below-floor tag 87 is publishable only when its simulated CSP post-state is Fresh or the program's valid Degraded
- * (price kept, or NO_PRICE once the retained price aged out). A ring refusal (Custom 54) is refused: below floor with a retained
+ * (price kept with its clocks, even once the retained price aged out). A ring refusal (Custom 54) is refused: below floor with a retained
  * price older than `maxComponentSnapshotAgeSlots` (a program without Degraded NO_PRICE), or any other ring refusal.
  */
 export async function mimirCompositeBelowFloorPublication(connection: Connection, a: Readonly<{ payer: Address; programId: Address;

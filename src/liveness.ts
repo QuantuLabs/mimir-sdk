@@ -22,6 +22,10 @@ export const MIMIR_POWER = Object.freeze({
   CONFIDENTIAL_MINT: 1 << 9,
 } as const);
 export const MIMIR_V1_COND_MASK = 0x07af;
+/**
+ * VAULT_SHORTFALL | CP_RATIO_UNDEFINED | SCALE_UNREPRESENTABLE: current source conditions that prevent a new price. A carry over a
+ * priced predecessor keeps that price (Degraded, WITH_PRICE, these bits visible); only a never-priced image publishes NO_PRICE.
+ */
 export const MIMIR_NO_PRICE_CLASS = 0x0488;
 export const MIMIR_V1_POWERS_MASK = 0x039f;
 export const MIMIR_PRICE_STATE = Object.freeze({ WITH_PRICE: 1, NO_PRICE: 2 } as const);
@@ -122,7 +126,6 @@ export function validateDegradedSnapshot(input: Uint8Array): MimirDegradedSnapsh
   need(conditionFlags !== 0 && (conditionFlags & ~MIMIR_V1_COND_MASK) === 0 && (powersMask & ~MIMIR_V1_POWERS_MASK) === 0, "flags");
   need(degradedSinceSlot > 0n && degradedSinceSlot <= publicationSlot && publicationUnix > 0n, "clocks");
   need(priceState === 1 || priceState === 2, "price_state");
-  need((conditionFlags & MIMIR_NO_PRICE_CLASS) === 0 || priceState === 2, "no-price class must publish NO_PRICE");
   need(zero(s, 302, 334) && zero(s, 440, 472), "increase capacity");
   need(le(s, 96, 8) >= 1n, "revision");
   const sourceCount = s[252]!;
@@ -149,7 +152,10 @@ export class MimirSourceConditionedError extends Error {
   }
 }
 
-/** The program's DEGRADED writer: the predecessor snapshot with the liveness block, cleared capacity and the predecessor's degraded-since. */
+/**
+ * The program's DEGRADED writer: the predecessor snapshot with the liveness block, cleared capacity and the predecessor's degraded-since.
+ * Any condition keeps a priced predecessor's price; NO_PRICE only from the sentinel or a NO_PRICE predecessor.
+ */
 export function predictMimirDegradedSnapshot(pre: Uint8Array, args: {
   readonly newRevision: bigint; readonly minSources: number; readonly sourceCount: number; readonly snapshotSource: 5 | 6 | 7;
   readonly clock: Readonly<{ slot: bigint; unixTs: bigint }>;
@@ -169,7 +175,7 @@ export function predictMimirDegradedSnapshot(pre: Uint8Array, args: {
   view.setBigUint64(156, args.clock.slot, true); view.setBigInt64(164, args.clock.unixTs, true); view.setBigUint64(172, since, true);
   view.setUint16(180, args.conditionFlags, true); view.setUint16(182, args.powersMask, true);
   out[184] = 1;
-  out[185] = noPrice || (args.conditionFlags & MIMIR_NO_PRICE_CLASS) !== 0 ? MIMIR_PRICE_STATE.NO_PRICE : MIMIR_PRICE_STATE.WITH_PRICE;
+  out[185] = noPrice ? MIMIR_PRICE_STATE.NO_PRICE : MIMIR_PRICE_STATE.WITH_PRICE;
   out[186] = args.conditionedSources; out[187] = 0;
   out.fill(0, 302, 334); out.fill(0, 440, 472);
   validateDegradedSnapshot(out);

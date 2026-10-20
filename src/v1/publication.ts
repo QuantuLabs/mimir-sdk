@@ -1,6 +1,6 @@
 import type { Address } from "@solana/kit";
 import bs58 from "bs58";
-import { MIMIR_NO_PRICE_CLASS, MIMIR_PRICE_STATE, MIMIR_V1_COND_MASK, MIMIR_V1_POWERS_MASK, predictMimirDegradedSnapshot,
+import { MIMIR_PRICE_STATE, MIMIR_V1_COND_MASK, MIMIR_V1_POWERS_MASK, predictMimirDegradedSnapshot,
   validateDegradedSnapshot } from "../liveness.js";
 import { decodeFeedSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, V1_COMPOSITE_MAGIC, v1CompositePrefixLen } from "./decoders.js";
@@ -114,7 +114,7 @@ function validateCompositePrefix(d: Uint8Array): number {
   if (degraded) {
     need(conditions !== 0 && (conditions & ~MIMIR_V1_COND_MASK) === 0 && (u16(d, X.CSP_POWERS) & ~MIMIR_V1_POWERS_MASK) === 0 &&
       d[X.CSP_CONDITIONED_ROWS] !== 0 && (d[X.CSP_CONDITIONED_ROWS]! & ~(0x80 | ((1 << n) - 1))) === 0 && (priceState === 0 || priceState === 2) &&
-      ((conditions & MIMIR_NO_PRICE_CLASS) === 0 || priceState === 2) && zero(d, X.CSP_MAX_RECOMMENDED_NOTIONAL, X.CSP_COMPONENT_SET_HASH), "liveness");
+      zero(d, X.CSP_MAX_RECOMMENDED_NOTIONAL, X.CSP_COMPONENT_SET_HASH), "liveness");
   } else need(zero(d, X.CSP_CONDITIONS, X.CSP_COMPONENTS), "fresh liveness");
   if (degraded && priceState === 2 && u128(d, X.CSP_PRICE_X64) === 0n) {
     need(zero(d, X.CSP_FLAGS, X.CSP_FEED_ID) && d[X.CSP_FRESHNESS] === 0 && d[X.CSP_QUOTE_STATUS] === 0 && d[X.CSP_RESERVED0] === 0 && zero(d, X.CSP_VALID_UNTIL_SLOT, X.CSP_UNIX_TS) &&
@@ -222,7 +222,7 @@ export function predictMimirV1ClassicPublication(pre: Uint8Array, i: MimirV1Publ
 export interface MimirV1CompositeCarry {
   /** A row or converter is NOT_READY (blank or immature ring, confidence/dispersion over the cap). */
   readonly notReady?: boolean;
-  /** A retained row price, or the converter, aged out: the carry is NO_PRICE. */
+  /** A retained row price, or the converter, aged out: the carry keeps the price and its expired clocks. */
   readonly expired?: boolean;
   /** A point row keeps its retained depth: publication clocks advance, price kept. */
   readonly pointRetained?: boolean;
@@ -230,8 +230,10 @@ export interface MimirV1CompositeCarry {
 
 /**
  * What a tag-87 publish built from this V1 composite pre-state writes: same-slot no-op, Fresh, a recomputed price published
- * Degraded, or the program's exact Degraded carry (the predecessor CSP, NO_PRICE when expired, the never-priced image on a
- * revision-0 composite, no-op when it would change nothing).
+ * Degraded, or the program's exact Degraded carry (the predecessor CSP with its price state under any condition or expiry, the
+ * never-priced image on a revision-0 composite, no-op when it would change nothing). A converter stamped with a
+ * `MIMIR_NO_PRICE_CLASS` bit is a carry (`notReady`); any other defined converter condition keeps the computed conversion
+ * (`degraded-recomputed`).
  */
 export function predictMimirV1CompositePublication(pre: Uint8Array, i: MimirV1PublicationInputs & Readonly<{ carry?: MimirV1CompositeCarry }>): MimirV1PublicationPrediction {
   const feed = decodeV1CompositeFeed(pre), len = feed.prefixLen, revision = feed.snapshot.revision, slot = i.clock.slot;
@@ -260,11 +262,41 @@ export function predictMimirV1CompositePublication(pre: Uint8Array, i: MimirV1Pu
   } else if (carry.pointRetained && !carry.notReady && !carry.expired && out[X.CSP_PRICE_STATE] === 0) {
     stamp(); v.setBigUint64(X.CSP_REVISION, revision + 1n, true); degrade();
   } else {
-    if (carry.expired || (c!.conditionFlags & MIMIR_NO_PRICE_CLASS) !== 0) out[X.CSP_PRICE_STATE] = MIMIR_PRICE_STATE.NO_PRICE;
     degrade();
     if (equal(out, pre.subarray(0, len))) return { kind: "noop" };
     v.setBigUint64(X.CSP_REVISION, revision + 1n, true); stamp();
   }
   validateCompositePrefix(out);
   return { kind: "degraded", prefix: out };
+}
+
+/** The price's own clocks, which a carry keeps while the publication clock advances. */
+export interface MimirV1PriceClocks {
+  /** Classic `valid_until` @124; composite `valid_until` @120. */
+  readonly validUntilSlot: bigint;
+  /** Classic `snapshot_slot` @116; composite oldest component snapshot slot @136. */
+  readonly priceSlot: bigint;
+  /** Composite oldest component activity slot @144 (0 = current point); Classic 0. */
+  readonly activitySlot: bigint;
+  /** `context - priceSlot`, floored at 0. */
+  readonly ageSlots: bigint;
+  /** `context - validUntilSlot` when past expiry, else 0. */
+  readonly expiredBySlots: bigint;
+}
+
+/**
+ * The clocks of the price a V1 Classic (MIMIRSNP prefix) or composite (MIMIRCSP) publication holds, Fresh or carried; null when
+ * it holds no price (Degraded NO_PRICE). Never the publication clock (Classic @156, composite @112).
+ */
+export function mimirV1PriceClocks(account: Uint8Array, contextSlot: bigint): MimirV1PriceClocks | null {
+  const composite = at(account, 0, V1_COMPOSITE_MAGIC);
+  if (account.length < (composite ? X.CSP_COMPONENTS : C.CLASSIC_PREFIX_LEN) ||
+    !(composite || new TextDecoder().decode(account.subarray(0, 8)) === K.FEED_SNAPSHOT_MAGIC)) fail("Price", "account");
+  const degraded = account[composite ? X.CSP_STATUS : K.OFFSET_STATUS] === 1;
+  if (degraded && account[composite ? X.CSP_PRICE_STATE : K.OFFSET_LB_PRICE_STATE] === MIMIR_PRICE_STATE.NO_PRICE) return null;
+  const validUntilSlot = u64(account, composite ? X.CSP_VALID_UNTIL_SLOT : 124);
+  const priceSlot = u64(account, composite ? X.CSP_OLDEST_COMPONENT_SNAPSHOT_SLOT : K.OFFSET_SNAPSHOT_SLOT);
+  const pos = (x: bigint) => (x > 0n ? x : 0n);
+  return { validUntilSlot, priceSlot, activitySlot: composite ? u64(account, X.CSP_OLDEST_COMPONENT_ACTIVITY_SLOT) : 0n,
+    ageSlots: pos(contextSlot - priceSlot), expiredBySlots: pos(contextSlot - validUntilSlot) };
 }

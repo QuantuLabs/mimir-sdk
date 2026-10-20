@@ -127,6 +127,7 @@ export const MIMIR_ERROR_NAMES: Readonly<Record<number, string>> = {
   126: "FeedNotAbandoned",
   127: "DuplicateWritableAccount",
   128: "InvalidProgramAccount",
+  129: "PriceUnrepresentable",
 };
 
 export interface MimirProgramError {
