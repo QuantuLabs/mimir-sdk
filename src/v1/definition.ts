@@ -205,6 +205,7 @@ export interface PrepareMimirV1ClassicCreationArgs {
   /**
    * Per-pool classic recipe, as v1 `prepareMimirBetaSimpleFeedConfirmed`: omitted or `null` = `"native-bounded"` for CPMM, `"spot"` otherwise;
    * `"native-bounded"` (CLMM, CPMM, DLMM), `"dual-native-point"` (one CPMM v0 or DLMM pool), `"current-point"` (direct DLMM) or a mode-3 arm.
+   * A SOL converter feed must pass `"native-bounded"` explicitly: a default spot CLMM SOL feed is not an admitted converter.
    */
   readonly recipes?: readonly (MimirClassicRowRecipe | null)[];
   /** Defaults to `"current-point"` when a `current-point` DLMM row, or (without `rows`) an AMMv4/PumpSwap source, is selected. */

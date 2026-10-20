@@ -7,6 +7,7 @@ export * from "./build.js";
 export * from "./tx.js";
 export * from "./definition.js";
 export * from "./composite.js";
+export * from "./abi2.js";
 export type { MimirV1PreparedRefresh, MimirV1RefreshOptions } from "./refresh.js";
 
 // The refresh preparers read through @solana/web3.js: loaded on first call so this entry stays browser-safe (also `./v1/refresh`).

@@ -91,11 +91,16 @@ export interface MimirAbi1DeploymentObservation {
   readonly clusterGenesisHash: string; readonly programId: Address; readonly programDataAddress: Address; readonly deploymentSlot: number;
   readonly elfSha256: string;
 }
+/** The verified manifest recipes and bank cells a recipe check reads, for any capability ABI. */
+export interface MimirCapabilityCells {
+  readonly manifest: Readonly<{ recipes: readonly MimirRecipeCapabilityV1[] }>; readonly cells: ReadonlyMap<string, MimirBankCellV1>;
+}
 export interface MimirAbi1Capability {
   readonly manifest: MimirCapabilityManifestV1; readonly manifestSha256: string; readonly cells: ReadonlyMap<string, MimirBankCellV1>;
 }
 
 const mismatch = (what: string): never => betaError("PROGRAM_ABI_MISMATCH", `ABI-1 capability mismatch: ${what}; tags 87/88 are not sent and there is no tag 65-72 fallback`);
+const abi1Mismatch = mismatch;
 
 /** Upgradeable-loader observation of the deployed program: genesis, ProgramData, deployment slot, and exact ELF hash. */
 export async function observeMimirAbi1Deployment(args: Readonly<{ programId: Address; elfLength: number; clusterGenesisHash: string;
@@ -119,13 +124,31 @@ export async function verifyMimirAbi1Capability(args: Readonly<{
   manifest: MimirCapabilityManifestV1; expectedManifestSha256: string; observed: MimirAbi1DeploymentObservation;
   consumerContractSha256?: string; recipes?: readonly MimirFusedRecipe[]; packet?: MimirCapabilityPacketV1;
 }>): Promise<MimirAbi1Capability> {
-  const m = args.manifest;
+  if (STATE.componentRowLength !== MIMIR_COMPOSITE_EXECUTION.componentRowLength) mismatch("SDK layout");
+  return verifyMimirCapabilityManifest(args, { schema: MIMIR_CAPABILITY_MANIFEST_SCHEMA, abi: "ABI-1+A2", tags: TAGS, removedTags: REMOVED_TAGS,
+    state: STATE, limits: MIMIR_ABI1_LIMITS, fail: mismatch });
+}
+
+/** Manifest fields shared by every capability ABI; each ABI pins its own schema, abi, tags and review. */
+export type MimirCapabilityManifestCore = Omit<MimirCapabilityManifestV1, "schema" | "abi" | "tags" | "review"> &
+  Readonly<{ schema: string; abi: string; tags: Readonly<Record<string, number>> }>;
+/** Frozen release constants a manifest is checked against, and the release's mismatch failure. */
+export interface MimirCapabilityRelease {
+  readonly schema: string; readonly abi: string; readonly tags: Readonly<Record<string, number>>; readonly removedTags: readonly number[];
+  readonly state: unknown; readonly limits: unknown; readonly fail: (what: string) => never;
+}
+
+/** The shared fail-closed manifest gate behind `verifyMimirAbi1Capability` and the V1 `verifyMimirAbi2Capability`. */
+export async function verifyMimirCapabilityManifest<M extends MimirCapabilityManifestCore>(args: Readonly<{
+  manifest: M; expectedManifestSha256: string; observed: MimirAbi1DeploymentObservation;
+  consumerContractSha256?: string; recipes?: readonly MimirFusedRecipe[]; packet?: MimirCapabilityPacketV1;
+}>, release: MimirCapabilityRelease): Promise<Readonly<{ manifest: M; manifestSha256: string; cells: ReadonlyMap<string, MimirBankCellV1> }>> {
+  const m = args.manifest; const mismatch = release.fail;
   const manifestSha256 = await mimirSortedJsonSha256(m);
   if (manifestSha256 !== args.expectedManifestSha256) mismatch("manifest hash");
-  if (m.schema !== MIMIR_CAPABILITY_MANIFEST_SCHEMA || m.abi !== "ABI-1+A2") mismatch("schema");
-  if (mimirSortedJson(m.tags) !== mimirSortedJson(TAGS) || mimirSortedJson(m.removedTags) !== mimirSortedJson(REMOVED_TAGS)) mismatch("tags");
-  if (mimirSortedJson(m.state) !== mimirSortedJson(STATE) || mimirSortedJson(m.limits) !== mimirSortedJson(MIMIR_ABI1_LIMITS)) mismatch("state/limits");
-  if (STATE.componentRowLength !== MIMIR_COMPOSITE_EXECUTION.componentRowLength) mismatch("SDK layout");
+  if (m.schema !== release.schema || m.abi !== release.abi) mismatch("schema");
+  if (mimirSortedJson(m.tags) !== mimirSortedJson(release.tags) || mimirSortedJson(m.removedTags) !== mimirSortedJson(release.removedTags)) mismatch("tags");
+  if (mimirSortedJson(m.state) !== mimirSortedJson(release.state) || mimirSortedJson(m.limits) !== mimirSortedJson(release.limits)) mismatch("state/limits");
   const o = args.observed;
   if (m.clusterGenesisHash !== o.clusterGenesisHash || m.programId !== o.programId || m.programDataAddress !== o.programDataAddress ||
       m.deploymentSlot !== o.deploymentSlot || m.elfSha256 !== o.elfSha256 || m.bank.candidateElfSha256 !== m.elfSha256) mismatch("deployment/ELF");
@@ -147,7 +170,7 @@ export async function verifyMimirAbi1Capability(args: Readonly<{
   })))) mismatch("referenced cell evidence");
   if (args.consumerContractSha256 !== undefined && !m.consumerBudgets.some((b) => b.sha256 === args.consumerContractSha256)) mismatch("consumer budget contract hash");
   const capability = { manifest: m, manifestSha256, cells: new Map(m.bank.cells.map((c) => [c.id, c])) };
-  if (args.recipes?.length) assertMimirAbi1RecipesCapable(capability, args.recipes, args.packet ?? { action: "publish", executionKind: "composite", converterSourceCount: 0 });
+  if (args.recipes?.length) assertMimirAbi1RecipesCapable(capability, args.recipes, args.packet ?? { action: "publish", executionKind: "composite", converterSourceCount: 0 }, mismatch);
   return capability;
 }
 
@@ -169,7 +192,8 @@ const measuredFor = (cell: MimirBankCellV1 | undefined, packet: MimirCapabilityP
  * domains. Cells need not be common to all rows nor match the requested multiplicities. Returns the unique cell whose kind, N/S and
  * primary/converter tuple multisets match exactly, or `null` when none does; ambiguity fails closed.
  */
-export function assertMimirAbi1RecipesCapable(capability: MimirAbi1Capability, recipes: readonly MimirFusedRecipe[], packet: MimirCapabilityPacketV1): string | null {
+export function assertMimirAbi1RecipesCapable(capability: MimirCapabilityCells, recipes: readonly MimirFusedRecipe[], packet: MimirCapabilityPacketV1,
+  mismatch: (what: string) => never = abi1Mismatch): string | null {
   const keys = recipes.map(mimirRecipeTupleKey);
   const s = packet.converterSourceCount; const n = recipes.length - s;
   if (!Number.isSafeInteger(s) || s < MIMIR_ABI1_CONVERTER_ROWS.min || s > MIMIR_ABI1_CONVERTER_ROWS.max ||
@@ -205,7 +229,7 @@ export function assertMimirAbi1RecipesCapable(capability: MimirAbi1Capability, r
  * Release recipe scope: every row's full tuple must be cluster-enabled in the pinned capability manifest, independent of action and packet.
  * A missing capability fails closed. Refusal is `RELEASE_SCOPE_UNSUPPORTED`.
  */
-export function assertMimirAbi1ReleaseRecipeScope(capability: MimirAbi1Capability | undefined, recipes: readonly MimirFusedRecipe[]): void {
+export function assertMimirAbi1ReleaseRecipeScope(capability: MimirCapabilityCells | undefined, recipes: readonly MimirFusedRecipe[]): void {
   if (!capability) betaError("RELEASE_SCOPE_UNSUPPORTED", "no pinned release capability manifest for the release recipe scope");
   for (const r of recipes) {
     if (r.mode === 4) betaError("RELEASE_SCOPE_UNSUPPORTED", `recipe ${mimirRecipeTupleKey(r)} is a sampled mode-4 arm outside the release recipe scope`);

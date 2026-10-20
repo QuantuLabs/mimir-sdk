@@ -362,3 +362,12 @@ design; those are consumed through the in-transaction proof path.
 - `damm-onlyb-interval-v1` and `damm-reserve-interval-v3` require the DAMM v2 pool
   to hold permanently locked liquidity; the SDK refuses creation otherwise. Default
   DAMM v2 creation uses spot.
+- V1 Classic creation (`prepareMimirV1ClassicCreation`, `@quantulabs/mimir-sdk/v1`)
+  defaults a CLMM row to `"spot"`. A SOL converter feed (the SOL/USDC feed a
+  SOL-quoted feed converts through) must pass `recipes: ["native-bounded", ...]`
+  explicitly; a spot SOL feed is not an admitted converter and the dependent
+  creation fails closed.
+- V1 (ABI-2) capability gate: `observeMimirV1Deployment` reads the deployed
+  program (ProgramData, slot, ELF SHA-256); `verifyMimirAbi2Capability` checks a
+  pinned `mimir-capability-manifest-v1-abi2` manifest against it, fail closed.
+  ABI-1 manifests do not pass it, and V1 manifests do not pass `verifyMimirAbi1Capability`.
