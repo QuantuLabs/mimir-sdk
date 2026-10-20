@@ -1,3 +1,4 @@
+import { mimirCurrentPointAdmitted } from "../internal/currentPointCore.js";
 import { address, type Address } from "@solana/kit";
 import {
   buildMimirBetaClassicSourceArtifacts,
@@ -968,6 +969,21 @@ export function mimirClassicOrcaMarkerReadiness(a: Readonly<{ row: number; pool:
   const span = a.nowUnix - interval.startUnixTs;
   return { row: a.row, observation: a.pool, ready: interval.ready, ...(interval.markerUnixTs <= a.nowUnix ? { readyAtUnixTs: interval.readyAtUnixTs } : {}), lastUpdate: interval.markerUnixTs, ageSecs: a.nowUnix - interval.markerUnixTs,
     maxEligibleSpanSecs: interval.ready ? span : null, oldestSpanSecs: span < 0n ? 0n : span };
+}
+
+/** DUAL is the default only where the venue has no robust idle mechanism: CPMM v0 and DLMM (classic primary or composite component). */
+export const mimirDualVenue = (pool: MimirBetaEligiblePool) => pool.creation.adapterType === 2 && pool.creation.adapterVersion === 0 || pool.creation.adapterType === 3;
+/** Explicit DLMM compact point (`m5.k5`): direct binding only; tail is the pinned DLMM program and ProgramData (MTP4 module v4). */
+export const mimirDlmmPointAdmitted = (pool: MimirBetaEligiblePool) => pool.creation.adapterType === 3 && pool.creation.bindingVariant !== "routeable" &&
+  mimirCurrentPointAdmitted(3, pool.creation.adapterVersion);
+export const mimirDlmmPointTemporal = (cluster: MimirGenerationCluster) => {
+  const [sourceProgram, sourceProgramData] = mimirExecutableGenerationPins(cluster).dlmm;
+  return { version: 4, sourceProgram: sourceProgram as Address, sourceProgramData: sourceProgramData as Address };
+};
+
+/** `DUAL_NATIVE_POINT_V1` shape: exactly one CPMM v0 or DLMM pool (N = Q = 1 classic primary). */
+export function mimirClassicDualAdmitted(pools: readonly MimirBetaEligiblePool[], row: number): boolean {
+  return pools.length === 1 && row === 0 && mimirDualVenue(pools[0]!);
 }
 
 /** Families with an admitted classic native-bounded arm: CLMM (1), CPMM (2), DLMM (3). */

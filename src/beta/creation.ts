@@ -115,7 +115,7 @@ import { MIMIR_COND } from "../liveness.js";
 import { freshDynamicAccounts, freshAdapterAccounts, loadMimirBetaExistingLiveFeed, mimirClassicNativeAdmitted, mimirDlmmPointPreflight, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
   MimirClassicNativeNotReadyError, mimirAuthenticClockUnix, type MimirClassicRowRecipe, isMimirClassicIntervalRecipe, mimirClassicIntervalRow,
   mimirClassicIntervalPins, assertMimirClassicIntervalGeneration, assertMimirClassicDammRecipePolicy, mimirClassicOrcaMarkerReadiness, type MimirClassicIntervalRecipe,
-  mimirDlmmRouteableEdgeArrays, evaluateMimirBetaConverterLegs, type MimirBetaConverterEligibility, mimirClassicNativeRebuild, type MimirClassicNativeReadiness,
+  mimirDlmmRouteableEdgeArrays, evaluateMimirBetaConverterLegs, mimirDualVenue, mimirDlmmPointAdmitted, mimirDlmmPointTemporal, mimirClassicDualAdmitted, type MimirBetaConverterEligibility, mimirClassicNativeRebuild, type MimirClassicNativeReadiness,
   type MimirClassicNativeRebuildState, proveMimirBetaPreparationDrift } from "./live.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
 import { initialMimirSampledReadiness } from "../internal/sampledTemporalCore.js";
@@ -2320,8 +2320,6 @@ export async function inspectMimirBetaConverterEligibility(dependencies: Creatio
   return converterEligibility(dependencies, loaded, sourceConfig, read.slot);
 }
 
-/** DUAL is the default only where the venue has no robust idle mechanism: CPMM v0 and DLMM (classic primary or composite component). */
-const mimirDualVenue = (pool: MimirBetaEligiblePool) => pool.creation.adapterType === 2 && pool.creation.adapterVersion === 0 || pool.creation.adapterType === 3;
 /** The pool's DUAL arm as `(adapter, version, E)`: CPMM E7; DLMM native vector E7/E8 visible, E9/E10 routeable. */
 const mimirDualArm = (x: Readonly<{ clusterEnabled: boolean; adapterType: number; adapterVersion: number; mode: number; temporalKind: number; externalWidth: number }>,
   pool: MimirBetaEligiblePool) => x.clusterEnabled && x.mode === 2 && x.temporalKind === 6 && x.adapterType === pool.creation.adapterType &&
@@ -2333,19 +2331,6 @@ function mimirCompositeDualCapable(dependencies: CreationDependencies, pool: Mim
   const manifest = dependencies.abi1Capability?.manifest;
   return mimirDualVenue(pool) && (dependencies.deployment.cluster === "localnet" || (manifest?.recipes.some((x) => mimirDualArm(x, pool) &&
     (x.exactElfCells["fresh-creation"] ?? []).some((id) => manifest.bank.cells.find((c) => c.id === id)?.executionKind === "composite")) ?? false));
-}
-
-/** Explicit DLMM compact point (`m5.k5`): direct binding only; tail is the pinned DLMM program and ProgramData (MTP4 module v4). */
-const mimirDlmmPointAdmitted = (pool: MimirBetaEligiblePool) => pool.creation.adapterType === 3 && pool.creation.bindingVariant !== "routeable" &&
-  mimirCurrentPointAdmitted(3, pool.creation.adapterVersion);
-const mimirDlmmPointTemporal = (cluster: ReturnType<typeof generationCluster>) => {
-  const [sourceProgram, sourceProgramData] = mimirExecutableGenerationPins(cluster).dlmm;
-  return { version: 4, sourceProgram: sourceProgram as Address, sourceProgramData: sourceProgramData as Address };
-};
-
-/** `DUAL_NATIVE_POINT_V1` shape: exactly one CPMM v0 or DLMM pool (N = Q = 1 classic primary). */
-function mimirClassicDualAdmitted(pools: readonly MimirBetaEligiblePool[], row: number): boolean {
-  return pools.length === 1 && row === 0 && mimirDualVenue(pools[0]!);
 }
 
 /** The DUAL default needs a program that admits it: localnet, or a verified capability listing the cluster-enabled DUAL arm. */

@@ -3,7 +3,7 @@ import { getAddressDecoder, type Address } from "@solana/kit";
 import { decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "../src/beta/liveAbi.js";
 import { decodeMimirBetaCaptureCandidate, deriveMimirBetaFeedPdas,
   type MimirBetaEligiblePool } from "../src/beta/index.js";
-import { deriveMimirClassicRecipe } from "../src/beta/classicExecution.js";
+import { assertMimirClassicConverterAdmitted, deriveMimirClassicRecipe } from "../src/beta/classicExecution.js";
 import { makeBetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
 import { buildMimirV1ClassicDefinition, decodeV1Descriptor, deriveMimirV1ClassicFeedId, MIMIR_V1_MAINNET_PROGRAM_ID,
   planMimirV1ClassicCreationFromPools } from "../src/v1/index.js";
@@ -101,4 +101,15 @@ assert.equal(prepared.definition.variant, 1);
 assert.equal(prepared.colaAmountRaw, 500n);
 assert.equal(prepared.plan.instructions.length, 1);
 assert.equal(decodeV1Descriptor(prepared.definition.rows[0]!.descriptor).mode, d.mode);
+// Recipes as v1: native-bounded CLMM = mode 2, spot vector + the CLMM observation, derived membership; a converter-admitted SOL row.
+const native = await prepareMimirV1ClassicCreation(rpc, { programId, payer: addr(50), ticker: "SOLX", baseMint: c.baseMint, quoteMint: c.quoteMint,
+  pools: [pool], policy, variant: 1, recipes: ["native-bounded"] });
+const nd = decodeV1Descriptor(native.definition.rows[0]!.descriptor);
+assert.equal(nd.mode, 2); assert.equal(nd.temporalKind, 0); assert.equal(nd.externalWidth, d.externalWidth + 1);
+assert.equal(native.definition.rows[0]!.descriptor[15]! & 2, 2);
+assert.equal(native.plan.instructions.at(-1)!.accounts.at(10 + nd.externalWidth - 1)!.address,
+  pool.readPlan.auxiliary.find((x) => x.role === "clmm-observation")!.address);
+assertMimirClassicConverterAdmitted([nd as unknown as Parameters<typeof assertMimirClassicConverterAdmitted>[0][number]]);
+await assert.rejects(prepareMimirV1ClassicCreation(rpc, { programId, payer: addr(50), ticker: "SOLX", baseMint: c.baseMint, quoteMint: c.quoteMint,
+  pools: [pool], policy, variant: 1, recipes: ["current-point"] }), /classic recipes must be/);
 console.log("v1Definition ok");

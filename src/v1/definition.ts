@@ -6,7 +6,8 @@ import { buildMimirBetaClassicSourceArtifacts, computeMimirBetaClassicPlanHash, 
 import { encodeMimirFusedDescriptor, MIMIR_FUSED_TEMPORAL_MODULE_LENGTH, type MimirFusedRecipe } from "../beta/compositeExecution.js";
 import type { MimirBetaEligiblePool } from "../beta/discovery.js";
 import type { MimirBetaClassicPolicy } from "../beta/creation.js";
-import { mimirSourceFlagsFromTemporalMode, type MimirTemporalMode } from "../internal/currentPointCore.js";
+import { mimirCurrentPointAdmitted, mimirSourceFlagsFromTemporalMode, type MimirTemporalMode } from "../internal/currentPointCore.js";
+import * as C from "./layout/common.js";
 import * as K from "./layout/classic.js";
 import { decodeV1ClassicFeed, v1MembershipLen } from "./decoders.js";
 import { computeMimirV1TickerTariff, deriveMimirV1ClassicFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1FreeClassicVariant,
@@ -16,8 +17,11 @@ import { planMimirV1ClassicCreation, type MimirV1CreationPlan } from "./tx.js";
 import type { MimirBetaInstruction } from "../beta/types.js";
 import { FinalizedRpcReader, type MimirBetaFinalizedRpc } from "../beta/rpc.js";
 import { decodeMimirBetaAdminContext, decodeMimirBetaRegistryContext } from "../beta/context.js";
-import { freshAdapterAccounts } from "../beta/live.js";
-import { mimirClassicRow } from "../beta/classicExecution.js";
+import { assertMimirClassicDammRecipePolicy, assertMimirClassicIntervalGeneration, freshAdapterAccounts, isMimirClassicIntervalRecipe, mimirAuthenticClockUnix,
+  mimirClassicDualAdmitted, mimirClassicIntervalPins, mimirClassicIntervalRow, mimirClassicNativeAdmitted, mimirClassicNativeTail, mimirDlmmPointAdmitted,
+  mimirDlmmPointPreflight, mimirDlmmPointTemporal, type MimirClassicRowRecipe } from "../beta/live.js";
+import { assertMimirClassicConverterAdmitted, mimirClassicRow } from "../beta/classicExecution.js";
+import { MIMIR_NATIVE_CLOCK_ADDRESS, mimirExecutableGenerationPins } from "../internal/nativeMonoRefreshCore.js";
 import { conservativeMintOracleSourceConfigFloor } from "../math.js";
 
 const SPL_NATIVE_MINT = "So11111111111111111111111111111111111111112" as Address;
@@ -144,6 +148,7 @@ export async function buildMimirV1ClassicDefinition(a: BuildMimirV1ClassicDefini
   if ((a.quoteMint === SPL_NATIVE_MINT) !== (a.solFeedData !== undefined)) betaError("INVALID_ARGUMENT", "V1 SOL feed data is required iff the quote is wSOL");
   const sol = a.solFeedData ? decodeV1ClassicFeed(a.solFeedData) : null;
   if (sol && (sol.header.s !== 0 || sol.rows.some((r) => r.descriptor.moduleLen !== 0))) betaError("INVALID_ARGUMENT", "V1 SOL feed rows are not copyable converter rows");
+  if (sol) assertMimirClassicConverterAdmitted(sol.rows.map((r) => r.descriptor) as unknown as Parameters<typeof assertMimirClassicConverterAdmitted>[0]);
   const s = sol?.header.n ?? 0;
   const converterDescriptors = sol ? sol.rows.map((_, k) => a.solFeedData!.subarray(K.CLASSIC_ROWS + 944 * k, K.CLASSIC_ROWS + 944 * k + 16)) : [];
   let cursor = K.CLASSIC_ROWS + 944 * n + (s === 0 ? 0 : 1_797 + 944 * s)
@@ -197,7 +202,14 @@ export interface PrepareMimirV1ClassicCreationArgs {
   readonly policy: BuildMimirV1ClassicDefinitionArgs["policy"];
   /** A fixed variant, or `"new"` = the first variant ≥ 1 whose feed is not a Mimir account. Variant 0 is admin-only. */
   readonly variant: number | "new";
-  /** Override the default spot rows (recipe + live vector); default: `mimirClassicRow` spot over the captured adapter accounts. */
+  /**
+   * Per-pool classic recipe, as v1 `prepareMimirBetaSimpleFeedConfirmed`: omitted or `null` = `"native-bounded"` for CPMM, `"spot"` otherwise;
+   * `"native-bounded"` (CLMM, CPMM, DLMM), `"dual-native-point"` (one CPMM v0 or DLMM pool), `"current-point"` (direct DLMM) or a mode-3 arm.
+   */
+  readonly recipes?: readonly (MimirClassicRowRecipe | null)[];
+  /** Defaults to `"current-point"` when an AMMv4/PumpSwap source or a `current-point` DLMM row is selected. */
+  readonly temporalMode?: MimirTemporalMode;
+  /** Override the recipe rows (recipe + live vector); default: one `mimirClassicRow` per resolved recipe. */
   readonly rows?: PlanMimirV1ClassicCreationArgs["rows"];
   /** The variant-0 SOL feed, required iff the quote is wSOL. */
   readonly solFeed?: Address;
@@ -205,13 +217,42 @@ export interface PrepareMimirV1ClassicCreationArgs {
   readonly prefix?: readonly MimirBetaInstruction[];
 }
 
-/** RPC preparer: one coherent read (admin, registry, mints, pool closures, SOL feed) → `planMimirV1ClassicCreationFromPools`. */
+/** Program `derived_membership_eligible` under the static binding: CPMM/DAMM v2 always, Orca/CLMM/DLMM static, never MTP4 or DUAL. */
+export const mimirV1DerivedMembershipEligible = (adapterType: number, temporalKind: number) =>
+  temporalKind !== C.TEMPORAL_MTP4_SAMPLED && temporalKind !== C.TEMPORAL_MTP4_POINT && temporalKind !== C.TEMPORAL_DUAL_NATIVE_POINT_V1
+  && [0, 1, 2, 3, 7].includes(adapterType);
+
+/** RPC preparer: one coherent read (admin, registry, mints, pool closures, recipe tails, SOL feed) → `planMimirV1ClassicCreationFromPools`. */
 export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, a: PrepareMimirV1ClassicCreationArgs) {
   const reader = new FinalizedRpcReader(rpc, "confirmed");
+  const cluster = a.cluster ?? "mainnet";
+  if (a.recipes !== undefined && (!Array.isArray(a.recipes) || a.recipes.length !== a.pools.length ||
+      a.recipes.some((r, i) => r !== null && r !== "spot" && !isMimirClassicIntervalRecipe(r) &&
+        (r === "dual-native-point" ? !mimirClassicDualAdmitted(a.pools, i) : r === "current-point" ? !mimirDlmmPointAdmitted(a.pools[i]!)
+          : r !== "native-bounded" || !mimirClassicNativeAdmitted(a.pools[i]!.creation.adapterType))))) {
+    betaError("INVALID_ARGUMENT", "classic recipes must be spot, native-bounded (CLMM, CPMM, DLMM), dual-native-point (one CPMM v0 or DLMM pool), current-point (direct DLMM) or a mode-3 arm, one per pool");
+  }
+  const recipes = a.pools.map((pool, i) => a.recipes?.[i] ?? (pool.creation.adapterType === 2 ? "native-bounded" as const : "spot" as const));
+  const duals = recipes.map((r) => r === "dual-native-point");
+  const dlmmPoints = recipes.map((r) => r === "current-point");
+  const intervals = recipes.map((r, i) => {
+    if (!isMimirClassicIntervalRecipe(r)) return null;
+    const pool = a.pools[i]!;
+    mimirClassicIntervalRow({ adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion, adapterAccounts: [], recipe: r, cluster, pool: pool.pool });
+    return r;
+  });
+  const tails = await Promise.all(a.pools.map((pool, i) => recipes[i] === "native-bounded" || duals[i] ? mimirClassicNativeTail(pool) : null));
+  if (a.temporalMode !== undefined && a.temporalMode !== "current-point" && a.temporalMode !== "sampled-interval") betaError("INVALID_ARGUMENT", "temporalMode invalid");
+  const temporalMode = a.temporalMode ?? (dlmmPoints.includes(true) || a.pools.some((pool) => pool.creation.adapterType !== 3
+    && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion)) ? "current-point" as const : undefined);
+  if (dlmmPoints.includes(true) && temporalMode !== "current-point") betaError("INVALID_ARGUMENT", "a current-point DLMM row needs temporalMode current-point");
+
   const variant = a.variant === "new" ? (await findMimirV1FreeClassicVariant({ programId: a.programId, baseMint: a.baseMint, quoteMint: a.quoteMint,
     accountOwners: async (xs) => (await reader.accounts(xs)).value.map((x) => x?.owner ?? null) })).variant : a.variant;
   const [[adminConfig], [registry]] = await Promise.all([findMimirV1AdminConfigPda(a.programId), findMimirV1RegistryPda(a.programId)]);
-  const addresses = [...new Set([adminConfig, registry, a.baseMint, a.quoteMint, ...(a.solFeed ? [a.solFeed] : []),
+  const pointRows = duals.includes(true) || dlmmPoints.includes(true);
+  const addresses = [...new Set([adminConfig, registry, a.baseMint, a.quoteMint, ...(pointRows ? [MIMIR_NATIVE_CLOCK_ADDRESS] : []), ...(a.solFeed ? [a.solFeed] : []),
+    ...intervals.flatMap((r) => r ? mimirClassicIntervalPins(r, cluster) : []),
     ...a.pools.flatMap((pool) => [...pool.creation.staticAccounts.map((x) => x.address), ...pool.readPlan.allAddresses,
       ...(pool.creation.observationState ? [pool.creation.observationState] : [])])])];
   const read = await reader.accounts(addresses);
@@ -219,21 +260,45 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
   const need = (x: Address) => accounts.get(x) ?? betaError("CREATION_CONTEXT_REQUIRED", "V1 creation account missing", x);
   const admin = await decodeMimirBetaAdminContext(adminConfig, need(adminConfig).data);
   const epoch = (await decodeMimirBetaRegistryContext(registry, need(registry).data)).registryEpoch;
-  const pools = a.pools.map((pool) => ({ ...pool, minLiquidityNative: 1n,
-    minDepthTo50BpsNative: conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative, a.policy.depthFloorBps ?? 900) }));
-  const rows = a.rows ?? await Promise.all(pools.map(async (pool) => {
+  intervals.forEach((r, row) => {
+    if (!r) return;
+    if (r === "damm-onlyb-interval-v1" || r === "damm-reserve-interval-v3") assertMimirClassicDammRecipePolicy({ row,
+      version: r === "damm-onlyb-interval-v1" ? 1 : 3, pool: a.pools[row]!.pool, poolAccount: accounts.get(a.pools[row]!.pool) });
+    assertMimirClassicIntervalGeneration(r, accounts, cluster);
+  });
+  const depthFloorBps = a.policy.depthFloorBps ?? 900;
+  const nowUnix = pointRows ? mimirAuthenticClockUnix(accounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), read.slot, "DLMM point Clock is not authentic") : 0n;
+  const pools = await Promise.all(a.pools.map(async (pool, i) => {
+    const floor = conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative, depthFloorBps);
+    const point = pool.creation.adapterType === 3 && (duals[i] || dlmmPoints[i])
+      ? await mimirDlmmPointPreflight(pool, accounts, read.slot, nowUnix, undefined, depthFloorBps) : null;
+    const depth = point === null ? floor : duals[i] && floor > point
+      ? await mimirDlmmPointPreflight(pool, accounts, read.slot, nowUnix, floor, depthFloorBps) : point;
+    return { ...pool, minLiquidityNative: 1n, minDepthTo50BpsNative: depth };
+  }));
+  const rows = a.rows ?? await Promise.all(pools.map(async (pool, i) => {
     const live = await freshAdapterAccounts(pool, accounts, true);
-    return mimirClassicRow({ role: "primary", adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion, currentPoint: false,
-      sourceConfig: a.programId, feedConfig: a.programId, sourcingPlan: a.programId, cluster: a.cluster ?? "mainnet",
-      adapterAccounts: pool.creation.adapterType === 2 ? live.slice(0, 4) : live,
-      witness: { feedId: new Uint8Array(32), sourceIndex: 0, ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n,
+    const point = temporalMode === "current-point" && (pool.creation.adapterType !== 3 || dlmmPoints[i]!)
+      && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion);
+    const interval = intervals[i] ? mimirClassicIntervalRow({ adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion,
+      adapterAccounts: live, recipe: intervals[i]!, cluster, pool: pool.pool }) : null;
+    const tail = tails[i];
+    const row = mimirClassicRow({ role: "primary", adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion, currentPoint: point,
+      ...(duals[i] ? { dual: true } : {}), ...(interval?.temporal ? { temporal: interval.temporal } : {}),
+      ...(point && pool.creation.adapterType === 3 ? { temporal: mimirDlmmPointTemporal(cluster) } : {}),
+      sourceConfig: a.programId, feedConfig: a.programId, sourcingPlan: a.programId, cluster,
+      adapterAccounts: interval ? interval.adapterAccounts : duals[i] && pool.creation.adapterType === 2
+        ? [...live.slice(0, 5), ...mimirExecutableGenerationPins(cluster).cpmm.slice(0, 2) as Address[]]
+        : tail ? [...live, ...tail] : pool.creation.adapterType === 2 ? live.slice(0, 4) : live,
+      witness: { feedId: new Uint8Array(32), sourceIndex: 0, ringVersion: 1, minSlotGap: point ? 0 : 1, expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n,
         expectedPlanHash: new Uint8Array(32), sourceSetSiblings: [], accountsSiblings: [] } });
+    return { ...row, derived: mimirV1DerivedMembershipEligible(row.recipe.adapterType, row.recipe.temporalKind) };
   }));
   const facts = [...new Set([a.baseMint, a.quoteMint, ...pools.flatMap((pool) => pool.creation.staticAccounts.map((x) => x.address))])]
     .map((address) => { const x = need(address); return { address, owner: x.owner, executable: x.executable }; });
   return planMimirV1ClassicCreationFromPools({ programId: a.programId, payer: a.payer, ticker: a.ticker, baseMint: a.baseMint, quoteMint: a.quoteMint,
     baseDecimals: need(a.baseMint).data[44]!, quoteDecimals: need(a.quoteMint).data[44]!, variant, registryEpoch: epoch, policy: a.policy, pools,
     physicalAccounts: facts, rows, colaMint: admin.collateralMint ?? betaError("CREATION_CONTEXT_REQUIRED", "V1 admin has no COLA mint"),
-    colaBaseAmountRaw: admin.collateralAmountRaw, ...(a.solFeed ? { solFeed: a.solFeed, solFeedData: need(a.solFeed).data } : {}),
-    ...(a.prefix ? { prefix: a.prefix } : {}) });
+    colaBaseAmountRaw: admin.collateralAmountRaw, ...(temporalMode ? { temporalMode, dlmmPointRows: dlmmPoints } : {}),
+    ...(a.solFeed ? { solFeed: a.solFeed, solFeedData: need(a.solFeed).data } : {}), ...(a.prefix ? { prefix: a.prefix } : {}) });
 }
