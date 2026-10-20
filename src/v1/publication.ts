@@ -113,7 +113,7 @@ function validateCompositePrefix(d: Uint8Array): number {
     !zero(d, X.CSP_COMPONENT_SET_HASH, X.CSP_COMPONENT_SET_HASH + 32), "identity");
   if (degraded) {
     need(conditions !== 0 && (conditions & ~MIMIR_V1_COND_MASK) === 0 && (u16(d, X.CSP_POWERS) & ~MIMIR_V1_POWERS_MASK) === 0 &&
-      d[X.CSP_CONDITIONED_ROWS] !== 0 && (d[X.CSP_CONDITIONED_ROWS]! & ~(0x80 | ((1 << n) - 1))) === 0 && (priceState === 0 || priceState === 2) &&
+      d[X.CSP_CONDITIONED_ROWS] !== 0 && (priceState === 0 || priceState === 2) &&
       zero(d, X.CSP_MAX_RECOMMENDED_NOTIONAL, X.CSP_COMPONENT_SET_HASH), "liveness");
   } else need(zero(d, X.CSP_CONDITIONS, X.CSP_COMPONENTS), "fresh liveness");
   if (degraded && priceState === 2 && u128(d, X.CSP_PRICE_X64) === 0n) {

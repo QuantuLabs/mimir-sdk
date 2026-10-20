@@ -23,7 +23,7 @@ import type { DammReserveTemporalModuleV3, CpmmQuietTemporalAnchorV2, CpmmQuietT
 import type { MimirMixedBoundedProofV1 } from "../types.js";
 import { Q64, squareQ64ToX64, ratioToX64, pow10U128 } from "../math.js";
 import { classifyToken2022Mint, classifyToken2022Vault, type Token2022ClmmAccount } from "../token2022Clmm.js";
-import { MIMIR_COND, MIMIR_V1_POWERS_MASK, MimirSourceConditionedError, readMimirRingStamp, validateDegradedSnapshot, withoutMimirRingStamp } from "../liveness.js";
+import { MIMIR_COND, MIMIR_V1_COND_MASK, MIMIR_V1_POWERS_MASK, MimirSourceConditionedError, readMimirRingStamp, validateDegradedSnapshot, withoutMimirRingStamp } from "../liveness.js";
 const SOURCE_RING_V1_HEADER_LEN = 544;
 const SOURCE_RING_MAGIC = utf8("MIMIRRNG");
 const VERSION_V0 = 0;
@@ -1669,7 +1669,8 @@ export function decodeMimirBrowserCompositeSnapshotHeader(input: Uint8Array): Co
 }
 
 /**
- * Composite publication: Fresh, or the program's Degraded CSP (status 1, routeability 5, DEPTH_BELOW_FLOOR only, capacity 0).
+ * Composite publication: Fresh, or the program's Degraded CSP (status 1, routeability 5, any V1 condition, nonzero conditioned rows,
+ * capacity 0), including the never-priced image. A Degraded CSP may carry an expired or zero `valid_until`.
  * `noPrice` (byte 319 = 2): no usable price (never priced). Otherwise the predecessor's price and clocks are carried, possibly expired.
  */
 export type CompositePublicationHeader = CompositeSnapshotHeader & {
@@ -1686,13 +1687,33 @@ export function decodeMimirBrowserCompositePublication(input: Uint8Array): Compo
     if (!zero(314, 320)) throw new Error("InvalidCompositeSnapshot");
     return { ...header, degraded: null };
   }
-  if (data[COMPOSITE_SNAPSHOT_OFFSETS.status] !== 1 || data[COMPOSITE_SNAPSHOT_OFFSETS.routeabilityStatus] !== RouteabilityStatus.Disabled) throw new Error("InvalidCompositeSnapshot");
+  const conditionFlags = readU16(data, 314), powersMask = readU16(data, 316), rowsMask = data[318]!, noPrice = data[319] === 2;
+  if (data[COMPOSITE_SNAPSHOT_OFFSETS.status] !== 1 || data[COMPOSITE_SNAPSHOT_OFFSETS.routeabilityStatus] !== RouteabilityStatus.Disabled ||
+      conditionFlags === 0 || (conditionFlags & ~MIMIR_V1_COND_MASK) !== 0 || (powersMask & ~MIMIR_V1_POWERS_MASK) !== 0 ||
+      (data[319] !== 0 && !noPrice) || rowsMask === 0 || !zero(216, 248)) throw new Error("InvalidCompositeSnapshot");
+  const degraded = { conditionFlags, powersMask, rowsMask, noPrice };
+  const n = data[COMPOSITE_SNAPSHOT_OFFSETS.componentCount]!;
+  if (noPrice && zero(168, 184)) {
+    if (!eqBytes(data.subarray(0, 8), COMPOSITE_SNAPSHOT_MAGIC) || readU16(data, 8) !== VERSION_V0 || readU16(data, 10) !== COMPOSITE_SNAPSHOT_HEADER_LEN ||
+        n < MIN_COMPOSITE_COMPONENTS || n > MAX_COMPOSITE_COMPONENTS || !zero(12, 16) || data[106] !== RiskTier.Unrated ||
+        data[107] !== SnapshotSource.Composite || data[108] !== FreshnessProfile.Hot0 || data[110] !== QuoteStatus.Ok || data[111] !== 0 ||
+        !zero(120, 128) || !zero(136, 160) || !zero(164, 216) || !zero(280, 312) || data[312] !== AnchorProvider.None ||
+        data[313] !== AnchorStatus.Missing || !zero(320, data.length) || zero(16, 48) || zero(48, 80) || readU64(data, 80) === 0n ||
+        zero(248, 280) || readU64(data, 96) === 0n || readU64(data, 88) === 0n || readU64(data, 112) === 0n) throw new Error("InvalidCompositeSnapshot");
+    return { flags: 0, compositeFeedId: bytes32(data, 16), compositeConfig: bytes32(data, 48), registryEpoch: readU64(data, 80),
+      configRevision: readU64(data, 88), snapshotRevision: readU64(data, 96), status: 1, routeabilityStatus: RouteabilityStatus.Disabled,
+      riskTier: RiskTier.Unrated, snapshotSource: SnapshotSource.Composite, freshnessProfile: FreshnessProfile.Hot0, componentCount: n,
+      quoteStatus: QuoteStatus.Ok, snapshotSlot: readU64(data, 112), validUntilSlot: 0n, snapshotUnixTs: readI64(data, 128),
+      oldestComponentSnapshotSlot: 0n, oldestComponentActivitySlot: 0n, priceMantissa: 0n, priceExponent: view(data).getInt32(160, true),
+      confidenceBps: 0, dispersionBps: 0, priceX64: 0n, priceLowerX64: 0n, priceUpperX64: 0n, componentMinCapitalFloor: 0n,
+      componentMinFeeLossFloor: 0n, componentSetHash: bytes32(data, 248), componentSnapshotHash: new Uint8Array(32),
+      anchorProvider: AnchorProvider.None, anchorStatus: AnchorStatus.Missing, components: [], degraded };
+  }
   const asFresh = Uint8Array.from(data); asFresh[COMPOSITE_SNAPSHOT_OFFSETS.status] = SnapshotStatus.Fresh; asFresh[COMPOSITE_SNAPSHOT_OFFSETS.routeabilityStatus] = RouteabilityStatus.SafetyOnly;
+  const validUntilSlot = readU64(data, 120);
+  if (validUntilSlot < readU64(data, 112)) asFresh.set(data.subarray(112, 120), 120);
   const header = decodeMimirBrowserCompositeSnapshotHeader(asFresh);
-  const conditionFlags = readU16(data, 314), powersMask = readU16(data, 316), rowsMask = data[318]!;
-  if (conditionFlags !== MIMIR_COND.DEPTH_BELOW_FLOOR || (powersMask & ~MIMIR_V1_POWERS_MASK) !== 0 || (data[319] !== 0 && data[319] !== 2) || rowsMask === 0 ||
-      (rowsMask & ~(0x80 | ((1 << header.componentCount) - 1))) !== 0 || !zero(216, 248)) throw new Error("InvalidCompositeSnapshot");
-  return { ...header, status: 1, routeabilityStatus: RouteabilityStatus.Disabled, degraded: { conditionFlags, powersMask, rowsMask, noPrice: data[319] === 2 } };
+  return { ...header, status: 1, routeabilityStatus: RouteabilityStatus.Disabled, validUntilSlot, degraded };
 }
 
 export function bitCountU64(value: bigint): number {

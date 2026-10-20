@@ -28,7 +28,7 @@ for (const [name, c] of Object.entries(fixture.cases)) {
     assert.deepEqual(mimirCompositePublicationOutcome(post, below, bind(post, rev(pre) + 1n)), { status: "degraded", conditionFlags: 0x20, rowsMask: mask,
       powersMask: Buffer.from(post).readUInt16LE(316), priceState: "with-price", conditionedSources: mask, belowFloorSources: below }, name);
     assert.throws(() => mimirCompositePublicationOutcome(post, below, bind(post, rev(post) + 1n)), /revision/, `${name} unadvanced`);
-    for (const [at, value] of [[105, 4], [314, 0x21], [318, 0], [318, 0x40], [319, 1], [216, 1], [232, 1], [168, 0]] as const) {
+    for (const [at, value] of [[105, 4], [314, 0x40], [318, 0], [319, 1], [216, 1], [232, 1], [168, 0]] as const) {
       const bad = Uint8Array.from(post); bad[at] = value;
       if (at === 168) bad.fill(0, 168, 184);
       assert.throws(() => mimirCompositePublicationOutcome(bad, below, bind(post, rev(pre) + 1n)), `${name} mutation @${at}`);
