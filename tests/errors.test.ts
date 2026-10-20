@@ -23,6 +23,9 @@ const dispersionError = makeMimirCustomError(33);
 const parsedDispersion = parseMimirProgramError(dispersionError);
 assert.equal(parsedDispersion?.code, 33);
 assert.equal(parsedDispersion?.name, "DispersionTooWide");
+for (const [code, name] of [[96, "CreationClosed"], [114, "InvalidPayoutDestination"], [123, "NoticeNotElapsed"], [127, "DuplicateWritableAccount"]] as const) {
+  assert.equal(parseMimirProgramError(makeMimirCustomError(code))?.name, name);
+}
 
 const activationMessage = formatMimirProgramErrorForUser(dispersionError, {
   action: "activation",
