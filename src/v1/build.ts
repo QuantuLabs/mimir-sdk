@@ -243,6 +243,8 @@ export interface MimirV1CreateClassicAccounts extends MimirV1CreateCommonAccount
   readonly feed: Address;
   /** Per primary row, its `external_width` vector accounts in row order. */
   readonly sourceAccounts: readonly (readonly Address[])[];
+  /** CREATE-only: the canonical Oracle of each adaptive Orca primary row, row order; after the source groups, before SOL / sysvar / allowance. */
+  readonly orcaAdmissionOracles?: readonly Address[];
 }
 
 export interface MimirV1CreateCompositeAccounts extends MimirV1CreateCommonAccounts {
@@ -266,7 +268,7 @@ export function buildMimirV1CreateClassicInstruction(a: MimirV1CreateClassicAcco
   if (a.sourceAccounts.length !== a.head.n) betaError("INVALID_ARGUMENT", "V1 source vectors must match n");
   return ix(a.programId, [w(a.payer, true), w(a.feed), w(a.tickerClaim), w(a.generationCounter), r(a.adminConfig), r(a.registry),
     w(a.colaMint), w(a.payerColaAta), r(MIMIR_V1_SPL_TOKEN_PROGRAM_ID), r(MIMIR_BETA_SYSTEM_PROGRAM_ID),
-    ...a.sourceAccounts.flat().map((x) => r(x)), ...solFeedMeta(a, a.head.s), ...sealSysvar(a.mode),
+    ...a.sourceAccounts.flat().map((x) => r(x)), ...(a.orcaAdmissionOracles ?? []).map((x) => r(x)), ...solFeedMeta(a, a.head.s), ...sealSysvar(a.mode),
     ...oneCharMeta(a, a.definition.feedImage[FEED_IMAGE_TICKER] === 1)],
   encodeMimirV1CreateClassicData(a.mode, a.head, a.colaAmountRaw, a.definition));
 }

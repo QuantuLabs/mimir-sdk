@@ -108,7 +108,8 @@ export type MimirBetaCaptureReadNodeRole =
   | "tick-array-lower"
   | "tick-array-active"
   | "tick-array-upper"
-  | "depth-bin-array";
+  | "depth-bin-array"
+  | "orca-oracle";
 
 export interface MimirBetaCapturedAccount {
   readonly address: Address;
@@ -355,7 +356,7 @@ function descriptorSources(cluster: MimirBetaCluster): DescriptorSource[] {
     descriptorId: "orca-whirlpool-653-v1", family: "orca-whirlpool", programId: PROGRAMS["orca-whirlpool"], allocationSize: 653,
     discriminatorOffset: 0, discriminator: Uint8Array.of(63, 149, 209, 12, 225, 128, 99, 9),
     mintAOffset: 101, mintBOffset: 181, vaultAOffset: 133, vaultBOffset: 213,
-    planRule: { kind: "orca-whirlpool", configOffset: 8, tickOffset: 81, tickSpacingOffset: 41, tickArraySize: 88, ...orcaConfig }, maxAuxiliaryAccounts: 8, maxResults: 5,
+    planRule: { kind: "orca-whirlpool", configOffset: 8, tickOffset: 81, tickSpacingOffset: 41, tickArraySize: 88, ...orcaConfig }, maxAuxiliaryAccounts: 9, maxResults: 5,
   },
   {
     descriptorId: "raydium-clmm-1544-v1", family: "raydium-clmm", programId: PROGRAMS["raydium-clmm"], allocationSize: 1_544,
@@ -497,7 +498,7 @@ function compareAddressBytes(left: Address, right: Address): number {
 
 type CapacityAccountRole = "pool" | "base-mint" | "quote-mint" | "base-vault" | "quote-vault" |
   "family-config" | "observation-state" | "clmm-observation" | "open-orders" | "market" | "market-program" |
-  "global-config" | "fee-config" | "tick-array" | "bin-array";
+  "global-config" | "fee-config" | "tick-array" | "bin-array" | "orca-oracle";
 
 interface CapacityAccount extends MimirBetaCapturedAccount {
   readonly role: CapacityAccountRole;
@@ -746,6 +747,9 @@ export function deriveMimirBetaCaptureReadPlan(input: Readonly<{
         rule.kind === "orca-whirlpool" ? utf8(start.toString()) : i32Be(start)]);
       nodes.push(captureNode(derived, (["tick-array-lower", "tick-array-active", "tick-array-upper"] as const)[index]!, start.toString(), pool));
     }
+    if (rule.kind === "orca-whirlpool" && mimirOrcaAdaptive(data)) {
+      nodes.push(captureNode(derivePdaSync(descriptor.programId, [utf8("oracle"), addressBytes(pool)]), "orca-oracle", null, pool));
+    }
     if (rule.kind === "raydium-clmm") {
       const observation = key(data, rule.observationOffset);
       if (isZeroBytes(addressBytes(observation)) ||
@@ -969,10 +973,27 @@ function dynamicOrcaLiquidityNet(data: Uint8Array, start: number, spacing: numbe
   return i128(data, offset + 1);
 }
 
+/** Orca adaptive-fee pool: `tick_spacing_seed` (u16 @43) differs from `tick_spacing` (u16 @41). */
+export function mimirOrcaAdaptive(pool: Uint8Array): boolean { return u16(pool, 43) !== u16(pool, 41); }
+
+/**
+ * CREATE admission of an adaptive Orca pool: its canonical Oracle `["oracle", pool]` (Orca-owned, 254 bytes, Oracle discriminator,
+ * embedded pool @8) and `trade_enable_timestamp` (u64 @40) ≤ the authentic Clock `nowUnix`; a future enablement is `POOL_INELIGIBLE`.
+ */
+export function mimirOrcaAdmissionOracle(oracle: MimirBetaCapturedAccount | null | undefined, pool: Address, program: Address, nowUnix: bigint): void {
+  const expected = derivePdaSync(program, [utf8("oracle"), addressBytes(pool)]);
+  if (!oracle) betaError("ACCOUNT_MALFORMED", "Orca adaptive Oracle is missing", expected);
+  if (oracle.address !== expected) betaError("PDA_MISMATCH", "Orca Oracle PDA mismatch", oracle.address);
+  const data = requireEnvelope({ ...oracle, role: "orca-oracle" }, expected, program, 254);
+  requireDiscriminator(data, Uint8Array.of(139, 194, 131, 179, 140, 179, 229, 244), expected);
+  if (key(data, 8) !== pool) betaError("ACCOUNT_MALFORMED", "Orca Oracle whirlpool mismatch", expected);
+  if (u64(data, 40) > nowUnix) fail("Orca adaptive pool trading is not enabled yet (future trade_enable_timestamp)", pool);
+}
+
 async function decodeOrca(
-  program: Address, roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean,
+  program: Address, roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean, now: bigint,
 ): Promise<{ authority: Address; config: Address; depth: bigint; rawQuotePerBaseX64: bigint | null }> {
-  
+  if (mimirOrcaAdaptive(data)) mimirOrcaAdmissionOracle(roles.get(roleKey("orca-oracle")), pool, program, now);
   const config = key(data, 8);
   if (isZeroBytes(addressBytes(config))) fail("invalid Orca config address", pool);
   const configData = requireEnvelope(requiredAccount(roles, "family-config"), config, program, 108);
@@ -1469,6 +1490,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
       node.role === "global-config" || node.role === "fee-config") addRole(node.role, node.address);
     else if (node.role.startsWith("tick-array-")) addRole("tick-array", node.address, Number(node.index));
     else if (node.role === "depth-bin-array") addRole("bin-array", node.address, Number(node.index));
+    else if (node.role === "orca-oracle") addRole("orca-oracle", node.address);
     else betaError("CAPTURE_PLAN_MISMATCH", "unknown capture plan role", node.address);
   }
   const pool = actualPlan.pool; const programId = actualPlan.program;
@@ -1526,7 +1548,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
   let conditions = 0; let powersMask = 0;
   switch (descriptor.family) {
     case "orca-whirlpool": {
-      const decoded = await decodeOrca(descriptor.programId, roles, pool, data, baseIsA); authority = decoded.authority; familyConfig = decoded.config;
+      const decoded = await decodeOrca(descriptor.programId, roles, pool, data, baseIsA, input.context.observedUnixTimestamp); authority = decoded.authority; familyConfig = decoded.config;
       depth = decoded.depth; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64 ?? 0n;
       if (decoded.rawQuotePerBaseX64 === null) conditions |= MIMIR_COND.SCALE_UNREPRESENTABLE;
       break;

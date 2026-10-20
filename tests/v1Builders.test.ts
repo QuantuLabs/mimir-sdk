@@ -248,6 +248,12 @@ for (const [n, width] of [[2, 17], [3, 16], [3, 17], [4, 16]] as const) {
   const seal = buildMimirV1CreateClassicInstruction({ ...base, definition: oneChar, oneCharAllowance: allowance });
   assert.deepEqual(seal.accounts.slice(-3).map((m) => [m.address, m.isWritable]), [[key(18), false], ["Sysvar1nstructions1111111111111111111111111", false], [allowance, true]]);
   assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, definition: oneChar }), /ONE_CHAR_ALLOWANCE_REQUIRED/);
+  // CREATE-only Orca admission Oracles: read-only, after the source groups, before SOL / sysvar / allowance; source metas unchanged.
+  const witnessed = buildMimirV1CreateClassicInstruction({ ...base, definition: oneChar, oneCharAllowance: allowance, orcaAdmissionOracles: [key(30), key(31)] });
+  assert.deepEqual(witnessed.accounts.slice(-5).map((m) => [m.address, m.isWritable, m.isSigner]),
+    [[key(30), false, false], [key(31), false, false], [key(18), false, false], ["Sysvar1nstructions1111111111111111111111111", false, false], [allowance, true, false]]);
+  assert.deepEqual(witnessed.accounts.slice(0, -5), seal.accounts.slice(0, -3));
+  assert.deepEqual(witnessed.data, seal.data);
   assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, definition: refDefinition, oneCharAllowance: allowance }), /ONE_CHAR_ALLOWANCE_REQUIRED/);
   assert.throws(() => buildMimirV1CreateClassicInstruction({ ...base, colaAmountRaw: cola, definition: oneChar, oneCharAllowance: allowance }), /ticker tariff/);
   encodeMimirV1CreateClassicData(MIMIR_V1_CREATE_MODE.SINGLE, head, 0n, refDefinition);

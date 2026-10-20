@@ -23,6 +23,7 @@ import { assertMimirClassicDammRecipePolicy, assertMimirClassicIntervalGeneratio
 import { assertMimirClassicConverterAdmitted, mimirClassicRow } from "../beta/classicExecution.js";
 import { MIMIR_NATIVE_CLOCK_ADDRESS, mimirExecutableGenerationPins } from "../internal/nativeMonoRefreshCore.js";
 import { conservativeMintOracleSourceConfigFloor } from "../math.js";
+import { mimirOrcaAdaptive, mimirOrcaAdmissionOracle } from "../beta/capture.js";
 
 const SPL_NATIVE_MINT = "So11111111111111111111111111111111111111112" as Address;
 const FEED_LIFECYCLE_ACTIVE = 3;
@@ -187,8 +188,9 @@ export async function planMimirV1ClassicCreationFromPools(a: PlanMimirV1ClassicC
     findMimirV1RegistryPda(a.programId), findMimirV1AssociatedTokenAddress(a.payer, a.colaMint),
     a.ticker.length === 1 ? findMimirV1OneCharAllowancePda(a.programId, a.payer) : undefined]);
   const colaAmountRaw = computeMimirV1TickerTariff(a.colaBaseAmountRaw, a.ticker, a.tickerTierTenths);
+  const orcaAdmissionOracles = a.pools.flatMap((pool) => (pool.readPlan?.auxiliary ?? []).filter((node) => node.role === "orca-oracle").map((node) => node.address));
   const plan = planMimirV1ClassicCreation({ programId: a.programId, payer: a.payer, feed: def.feed, tickerClaim, generationCounter, adminConfig, registry,
-    colaMint: a.colaMint, payerColaAta, ...(a.solFeed ? { solFeed: a.solFeed } : {}), ...(oneChar ? { oneCharAllowance: oneChar[0] } : {}),
+    colaMint: a.colaMint, payerColaAta, ...(a.solFeed ? { solFeed: a.solFeed } : {}), ...(orcaAdmissionOracles.length ? { orcaAdmissionOracles } : {}), ...(oneChar ? { oneCharAllowance: oneChar[0] } : {}),
     sourceAccounts: a.rows.map((r, i) => [...r.externals, ...(def.boostVaults[i] ? [def.boostVaults[i]!] : [])]), head: { n: def.n, s: def.s, targetBump: def.feedBump, tickerBump, counterBump },
     colaAmountRaw, finalLen: def.exactLen, feedId: def.feedId, definition: def.definition, ...(a.prefix ? { prefix: a.prefix } : {}) });
   return { ...def, plan, colaAmountRaw };
@@ -252,7 +254,9 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
     accountOwners: async (xs) => (await reader.accounts(xs)).value.map((x) => x?.owner ?? null) })).variant : a.variant;
   const [[adminConfig], [registry]] = await Promise.all([findMimirV1AdminConfigPda(a.programId), findMimirV1RegistryPda(a.programId)]);
   const pointRows = duals.includes(true) || dlmmPoints.includes(true);
-  const addresses = [...new Set([adminConfig, registry, a.baseMint, a.quoteMint, ...(pointRows ? [MIMIR_NATIVE_CLOCK_ADDRESS] : []), ...(a.solFeed ? [a.solFeed] : []),
+  const orcaOracles = a.pools.map((pool) => pool.readPlan.auxiliary.find((node) => node.role === "orca-oracle")?.address);
+  const clockRows = pointRows || orcaOracles.some(Boolean);
+  const addresses = [...new Set([adminConfig, registry, a.baseMint, a.quoteMint, ...(clockRows ? [MIMIR_NATIVE_CLOCK_ADDRESS] : []), ...(a.solFeed ? [a.solFeed] : []),
     ...intervals.flatMap((r) => r ? mimirClassicIntervalPins(r, cluster) : []),
     ...a.pools.flatMap((pool) => [...pool.creation.staticAccounts.map((x) => x.address), ...pool.readPlan.allAddresses,
       ...(pool.creation.observationState ? [pool.creation.observationState] : [])])])];
@@ -268,7 +272,12 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
     assertMimirClassicIntervalGeneration(r, accounts, cluster);
   });
   const depthFloorBps = a.policy.depthFloorBps ?? 900;
-  const nowUnix = pointRows ? mimirAuthenticClockUnix(accounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), read.slot, "DLMM point Clock is not authentic") : 0n;
+  const nowUnix = clockRows ? mimirAuthenticClockUnix(accounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), read.slot, "DLMM point Clock is not authentic") : 0n;
+  a.pools.forEach((pool, i) => {
+    if (pool.creation.adapterType !== 0) return;
+    if (mimirOrcaAdaptive(need(pool.pool).data) !== (orcaOracles[i] !== undefined)) betaError("PLAN_STALE", "Orca adaptive tier differs from its capture plan", pool.pool);
+    if (orcaOracles[i]) mimirOrcaAdmissionOracle(accounts.get(orcaOracles[i]!), pool.pool, pool.programId, nowUnix);
+  });
   const pools = await Promise.all(a.pools.map(async (pool, i) => {
     const floor = conservativeMintOracleSourceConfigFloor(pool.minDepthTo50BpsNative, depthFloorBps);
     const point = pool.creation.adapterType === 3 && (duals[i] || dlmmPoints[i])

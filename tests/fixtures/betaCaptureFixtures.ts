@@ -62,6 +62,8 @@ export interface BetaCaptureFixtureOptions {
   readonly pumpPoolIndex?: number;
   readonly currentTick?: number;
   readonly tickSpacing?: number;
+  /** Orca: an adaptive-fee pool (tier seed @43 ≠ spacing) whose canonical Oracle carries this `trade_enable_timestamp`. */
+  readonly orcaTradeEnableTimestamp?: bigint;
   readonly activeId?: number;
   readonly binStep?: number;
   readonly cluster?: "mainnet-beta" | "devnet";
@@ -101,9 +103,15 @@ export async function makeBetaCaptureFixture(
   if (family === "orca-whirlpool") {
     adapterType = 0; bindingVariant = "routeable"; config = (descriptor.planRule.kind === "orca-whirlpool" ? descriptor.planRule.whirlpoolsConfig : undefined) ?? MIMIR_BETA_ORCA_WHIRLPOOLS_CONFIG_MAINNET; putKey(data, 8, config);
     const spacing = options.tickSpacing ?? 1; const current = options.currentTick ?? 0;
-    putU16(data, 41, spacing); putU128(data, 49, options.curveLiquidity ?? 1_000_000_000_000n); putU128(data, 65, Q64); putI32(data, 81, current);
+    putU16(data, 41, spacing); putU16(data, 43, options.orcaTradeEnableTimestamp === undefined ? spacing : spacing + 1); putU128(data, 49, options.curveLiquidity ?? 1_000_000_000_000n); putU128(data, 65, Q64); putI32(data, 81, current);
     const configData = new Uint8Array(108); configData.set([157, 20, 49, 224, 217, 87, 193, 254]);
     accounts.push({ fixtureRole: "whirlpools-config", address: config, owner: programId, executable: false, data: configData });
+    if (options.orcaTradeEnableTimestamp !== undefined) {
+      const [oracle] = await getProgramDerivedAddress({ programAddress: programId, seeds: [utf8("oracle"), addressBytes(pool)] });
+      const oracleData = new Uint8Array(254); oracleData.set([139, 194, 131, 179, 140, 179, 229, 244]); putKey(oracleData, 8, pool);
+      putU64(oracleData, 40, options.orcaTradeEnableTimestamp);
+      accounts.push({ fixtureRole: "orca-oracle", address: oracle, owner: programId, executable: false, data: oracleData });
+    }
     const span = spacing * 88; const active = Math.floor(current / span) * span;
     for (const [position, start] of [active - span, active, active + span].entries()) {
       const [tickAddress] = await getProgramDerivedAddress({ programAddress: programId, seeds: [utf8("tick_array"), addressBytes(pool), utf8(start.toString())] });

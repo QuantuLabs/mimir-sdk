@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { getAddressDecoder, type Address } from "@solana/kit";
+import { getAddressDecoder, getAddressEncoder, type Address } from "@solana/kit";
 import { decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "../src/beta/liveAbi.js";
 import { decodeMimirBetaCaptureCandidate, deriveMimirBetaFeedPdas,
   type MimirBetaEligiblePool } from "../src/beta/index.js";
@@ -138,5 +138,42 @@ for (const family of ["raydium-amm-v4", "pumpswap"] as const) {
   assert.equal(flags(kept), 0, family);
   const kd = decodeV1Descriptor(kept.definition.rows[0]!.descriptor);
   assert.equal(kd.mode, 4, family); assert.equal(kd.temporalKind, 4, family);
+}
+// Orca adaptive CREATE witness: legacy plans unchanged; an adaptive pool's canonical Oracle follows the source group, re-validated against
+// the authentic Clock (T ≤ now admits, a future enablement is POOL_INELIGIBLE), never in the stored definition.
+{
+  const { MIMIR_NATIVE_CLOCK_ADDRESS } = await import("../src/internal/nativeMonoRefreshCore.js");
+  const clock = new Uint8Array(40); view(clock).setBigUint64(0, 9n, true); view(clock).setBigInt64(32, 100n, true);
+  store.set(MIMIR_NATIVE_CLOCK_ADDRESS, { owner: "Sysvar1111111111111111111111111111111111111" as Address, executable: false, data: clock });
+  const orcaPool = async (t?: bigint) => {
+    const f = await makeBetaCaptureFixture("orca-whirlpool", { seed: 12, ...(t === undefined ? {} : { orcaTradeEnableTimestamp: t }) });
+    const fc = await decodeMimirBetaCaptureCandidate(f.input);
+    for (const x of f.fixtureAccounts) store.set(x.address, x);
+    const p: MimirBetaEligiblePool = { ...pool, family: "orca-whirlpool", programId: fc.programId, pool: fc.pool, descriptorId: fc.descriptorId, descriptorHash: fc.descriptorHash,
+      readPlan: f.input.expectedPlan, canonicalMint0: fc.canonicalMint0, canonicalMint1: fc.canonicalMint1, canonicalPairKey: fc.canonicalPairKey,
+      baseMint: fc.baseMint, quoteMint: fc.quoteMint, baseVault: fc.baseVault, quoteVault: fc.quoteVault, adapterVersion: fc.adapterVersion,
+      token2022Mint: fc.token2022Mint, token2022PolicyHash: fc.token2022PolicyHash, creation: f.creation };
+    return { p, oracle: f.input.expectedPlan.auxiliary.find((x) => x.role === "orca-oracle")?.address };
+  };
+  const run = (p: MimirBetaEligiblePool) => prepareMimirV1ClassicCreation(rpc, { programId, payer: addr(50), ticker: "SOLX", baseMint: p.baseMint, quoteMint: p.quoteMint, pools: [p], policy, variant: 1 });
+  const legacy = await orcaPool();
+  assert.equal(legacy.oracle, undefined);
+  const lp = await run(legacy.p), lix = lp.plan.instructions.at(-1)!;
+  const width = decodeV1Descriptor(lp.definition.rows[0]!.descriptor).externalWidth;
+  assert.equal(lix.accounts.length, 10 + width, "legacy Orca: original metas");
+  const adaptive = await orcaPool(0n);
+  const setT = (t: bigint) => view(store.get(adaptive.oracle!)!.data).setBigUint64(40, t, true);
+  for (const t of [0n, 99n, 100n]) {
+    setT(t);
+    const got = await run(adaptive.p), aix = got.plan.instructions.at(-1)!;
+    assert.equal(aix.accounts.length, 10 + width + 1, `T=${t}`);
+    assert.deepEqual(aix.accounts.at(-1), { ...aix.accounts.at(-1)!, address: adaptive.oracle, isSigner: false, isWritable: false });
+    assert.ok(!got.definition.rows.some((r) => Buffer.from(r.sourceImage).includes(Buffer.from(getAddressEncoder().encode(adaptive.oracle!)))));
+  }
+  setT(101n);
+  await assert.rejects(run(adaptive.p), (e: { code?: string }) => e.code === "POOL_INELIGIBLE", "future enablement at CREATE");
+  setT(0n);
+  store.set(MIMIR_NATIVE_CLOCK_ADDRESS, { ...store.get(MIMIR_NATIVE_CLOCK_ADDRESS)!, data: new Uint8Array(40) });
+  await assert.rejects(run(adaptive.p), (e: { code?: string }) => e.code === "RPC_CONTEXT_MISMATCH", "Clock must be authentic");
 }
 console.log("v1Definition ok");

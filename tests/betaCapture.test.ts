@@ -32,6 +32,7 @@ import {
   type MimirBetaCaptureRole,
   type MimirBetaCaptureRoleNode,
   type MimirBetaCaptureSelectedPoolPlan,
+  mimirOrcaAdmissionOracle,
 } from "../src/beta/capture.js";
 import { buildMimirBetaPoolCreationBinding } from "../src/beta/discovery.js";
 import { PUMPSWAP_REAL_287_ACCOUNTS, PUMPSWAP_REAL_287_POOL } from "./fixtures/pumpswapReal287.js";
@@ -207,7 +208,7 @@ assert.equal(new Set(descriptors.map((descriptor) => descriptor.family)).size, 7
 assert.equal(new Set(descriptors.map((descriptor) => descriptor.descriptorId)).size, 9);
 assert.equal(new Set(descriptors.map((descriptor) => descriptor.descriptorHash)).size, 9);
 assert(descriptors.every((descriptor) => descriptor.descriptorHash.length === 64 && descriptor.maxResults === 5 &&
-  descriptor.maxAuxiliaryAccounts <= (descriptor.family === "raydium-clmm" ? 9 : 8)));
+  descriptor.maxAuxiliaryAccounts <= (descriptor.family === "raydium-clmm" || descriptor.family === "orca-whirlpool" ? 9 : 8)));
 assert.deepEqual(descriptors.filter((descriptor) => descriptor.family === "raydium-cpmm").map((descriptor) => descriptor.allocationSize), [637]);
 
 const fakePrimary = { address: fixtureAddress(1), owner: descriptors[0]!.programId, executable: false,
@@ -381,6 +382,32 @@ const overflowOrcaTick = { ...poolRow(orca), data: poolRow(orca).data.slice() };
 new DataView(overflowOrcaTick.data.buffer).setInt32(81, 2_147_483_647, true);
 assert.throws(() => planFor(orca, orca.input.pair, overflowOrcaTick));
 
+// Adaptive Orca (tier seed @43 ≠ spacing): the canonical Oracle is a plan role; trade_enable_timestamp ≤ capture Clock (20).
+assert.equal(orca.input.expectedPlan.auxiliary.some((node) => node.role === "orca-oracle"), false, "legacy Orca: no Oracle role");
+{
+  const code = (c: string) => (error: unknown) => (error as { code?: string }).code === c;
+  for (const t of [0n, 19n, 20n]) {
+    const f = await makeBetaCaptureFixture("orca-whirlpool", { seed: 152, orcaTradeEnableTimestamp: t });
+    assert.equal(f.input.expectedPlan.allAddresses.length, 10, "adaptive capture count");
+    assert.equal((await decodeMimirBetaCaptureCandidate(f.input)).family, "orca-whirlpool", `T=${t} admitted`);
+  }
+  const f = await makeBetaCaptureFixture("orca-whirlpool", { seed: 152, orcaTradeEnableTimestamp: 21n });
+  await assert.rejects(decodeMimirBetaCaptureCandidate(f.input), code("POOL_INELIGIBLE"), "future enablement");
+  const ok = await makeBetaCaptureFixture("orca-whirlpool", { seed: 152, orcaTradeEnableTimestamp: 0n });
+  const oracle = ok.input.expectedPlan.auxiliary.find((node) => node.role === "orca-oracle")!.address;
+  const row = ok.input.accounts.find((a) => a.address === oracle)!, pool = ok.input.expectedPlan.pool, program = ok.input.descriptor.programId;
+  const forge = (edit: (d: Uint8Array) => Uint8Array, patch = {}) => ({ ...ok.input, accounts: ok.input.accounts.map((a) => a.address === oracle ? { ...a, data: edit(a.data.slice()), ...patch } : a) });
+  await assert.rejects(decodeMimirBetaCaptureCandidate(forge((d) => d, { owner: MIMIR_BETA_SYSTEM_PROGRAM_ID })), code("ACCOUNT_OWNER_MISMATCH"));
+  await assert.rejects(decodeMimirBetaCaptureCandidate(forge((d) => d, { executable: true })), code("ACCOUNT_MALFORMED"));
+  await assert.rejects(decodeMimirBetaCaptureCandidate(forge((d) => { d[0]! ^= 1; return d; })), code("ACCOUNT_MALFORMED"), "discriminator");
+  await assert.rejects(decodeMimirBetaCaptureCandidate(forge((d) => { d[8]! ^= 1; return d; })), code("ACCOUNT_MALFORMED"), "embedded pool");
+  await assert.rejects(decodeMimirBetaCaptureCandidate(forge((d) => d.slice(0, 253))), code("ACCOUNT_MALFORMED"), "truncated");
+  await assert.rejects(decodeMimirBetaCaptureCandidate(forge(() => new Uint8Array(), { owner: MIMIR_BETA_SYSTEM_PROGRAM_ID })), code("ACCOUNT_OWNER_MISMATCH"), "absent");
+  await assert.rejects(decodeMimirBetaCaptureCandidate({ ...ok.input, accounts: ok.input.accounts.filter((a) => a.address !== oracle) }), code("CAPTURE_PLAN_MISMATCH"), "omitted");
+  assert.throws(() => mimirOrcaAdmissionOracle(null, pool, program, 20n), code("ACCOUNT_MALFORMED"));
+  assert.throws(() => mimirOrcaAdmissionOracle({ ...row, address: fixtureAddress(246) }, pool, program, 20n), code("PDA_MISMATCH"));
+  assert.throws(() => mimirOrcaAdmissionOracle({ ...row, data: Uint8Array.from([...row.data, 0]) }, pool, program, 20n), code("ACCOUNT_MALFORMED"), "oversized");
+}
 for (const tick of [-89, -1, 0, 89]) {
   const fixture = await makeBetaCaptureFixture("orca-whirlpool", { seed: 40 + Math.abs(tick), currentTick: tick });
   const active = Math.floor(tick / 88) * 88;
@@ -596,6 +623,11 @@ for (const [currentTick, reverseStorage] of [[0, false], [0, true], [-89, false]
     baseMint: fixture.input.pair.baseMint, quoteMint: fixture.input.pair.quoteMint };
   const rows = new Map<Address, MimirBetaAccount | null>(fixture.input.accounts.map((row) => [row.address, { ...row, lamports: 1n }]));
   const present = await freshAdapterAccounts(orcaPool, rows, true);
+  {
+    const adaptive = await makeBetaCaptureFixture("orca-whirlpool", { seed: 170, currentTick: 0, orcaTradeEnableTimestamp: 0n });
+    const arows = new Map<Address, MimirBetaAccount | null>(adaptive.input.accounts.map((row) => [row.address, { ...row, lamports: 1n }]));
+    assert.deepEqual(await freshAdapterAccounts({ ...orcaPool, readPlan: adaptive.input.expectedPlan }, arows, false), present, "adaptive Oracle stays out of the refresh vector");
+  }
   for (const node of nodes) {
     const sparse = new Map(rows); sparse.set(node.address, null);
     assert.deepEqual(await freshAdapterAccounts(orcaPool, sparse, true), present);
