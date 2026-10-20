@@ -128,6 +128,7 @@ function validateCompositePrefix(d: Uint8Array): number {
     u128(d, X.CSP_PRICE_LOWER_X64) <= price && price <= u128(d, X.CSP_PRICE_UPPER_X64) && u16(d, X.CSP_CONFIDENCE_BPS) <= 10_000 &&
     u16(d, X.CSP_DISPERSION_BPS) <= 10_000 && !zero(d, X.CSP_COMPONENT_SNAPSHOT_HASH, X.CSP_COMPONENT_SNAPSHOT_HASH + 32), "price");
   need(flags === 0 || (zero(d, X.CSP_MAX_RECOMMENDED_NOTIONAL, X.CSP_COMPONENT_SET_HASH) && u64(d, X.CSP_OLDEST_COMPONENT_ACTIVITY_SLOT) === 0n), "current point");
+  need(u64(d, X.CSP_OLDEST_COMPONENT_ACTIVITY_SLOT) !== 0n || (d[X.CSP_FRESHNESS] === 0 && d[X.CSP_QUOTE_STATUS] === 0), "zero activity");
   for (let i = 0; i < n; i++) {
     const c = X.CSP_COMPONENTS + X.CSP_COMPONENT_LEN * i;
     need(!zero(d, c, c + 32) && u64(d, c + 32) > 0n && u64(d, c + 40) > 0n && u128(d, c + 48) > 0n && u128(d, c + 64) > 0n, `component ${i}`);

@@ -31,13 +31,13 @@ const classic = [...["snap_src5_carried_with_price", "snap_src5_carried_no_price
 const composites = [csp("composite-degraded-priced"), csp("composite-no-price"), carried(), expired, neverPriced(), zeroUntil, rows];
 for (const [i, d] of classic.entries()) assert.equal(decodeFeedSnapshotHeader(d).liveness?.conditionFlags, d.readUInt16LE(180), `classic ${i}`);
 assert.equal(decodeFeedSnapshotHeader(csp("classic-degraded")).status, 1);
+const v1 = (d: Buffer) => mimirV1CompositePublicationOutcome(d, [], { feedId: d.subarray(16, 48), composite: bs58.encode(d.subarray(48, 80)) as Address,
+  configRevision: d.readBigUInt64LE(88), previous: new Uint8Array(0), contextSlot: d.readBigUInt64LE(112), maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150 });
 for (const [i, d] of composites.entries()) {
   const h = decodeCompositePublication(d, program);
   assert.deepEqual([h.status, h.degraded?.conditionFlags, h.degraded?.rowsMask, h.validUntilSlot], [1, d.readUInt16LE(314), d[318], d.readBigUInt64LE(120)], `composite ${i}`);
   // The V1 CSP reader (any N) admits the same shapes.
-  const o = mimirV1CompositePublicationOutcome(d, [], { feedId: d.subarray(16, 48), composite: bs58.encode(d.subarray(48, 80)) as Address, configRevision: d.readBigUInt64LE(88),
-    previous: new Uint8Array(0), contextSlot: d.readBigUInt64LE(112), maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150 });
-  assert.equal(o.status, "degraded", `v1 composite ${i}`);
+  assert.equal(v1(d).status, "degraded", `v1 composite ${i}`);
 }
 assert.equal(decodeCompositePublication(neverPriced(), program).degraded?.noPrice, true);
 // Still refused: zero rows, zero price with a price, undefined bit, capacity, wrong config PDA, a never-priced image with a stray clock.
@@ -54,5 +54,10 @@ m("wrong config", (d) => { d[48] ^= 1; });
 m("never-priced valid_until", (d) => { d.writeBigUInt64LE(1n, 120); }, neverPriced);
 m("never-priced component", (d) => { d[320] = 1; }, neverPriced);
 m("never-priced rows 0", (d) => { d[318] = 0; }, neverPriced);
-for (const [name, d] of bad) assert.throws(() => decodeCompositePublication(d, program), name);
+m("zero activity, freshness 1", (d) => { d.writeBigUInt64LE(0n, 144); d[108] = 1; });
+for (const [name, d] of bad) {
+  assert.throws(() => decodeCompositePublication(d, program), name);
+  // The V1 reader binds the CSP to its own address, not the codec's config PDA.
+  if (name !== "wrong config") assert.throws(() => v1(d), `v1 ${name}`);
+}
 console.log(`main9DegradedCsp: ${classic.length + 1} classic + ${composites.length} composite shapes, ${bad.length} refusals ok`);
