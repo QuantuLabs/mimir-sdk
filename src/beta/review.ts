@@ -273,6 +273,13 @@ function nativeWriteCounts(writes: readonly CompositeCodecWrite[]) {
 }
 
 /** `proposalUnits`: the activation transaction's own tag-78 proposal-init/append instructions (D0 greedy packing). */
+/** V1 CREATE_CLASSIC / CREATE_COMPOSITE core (SINGLE, or BEGIN + GROW × k + SEAL): the payer is the only signer, no identity asset. */
+function isV1CreationReview(review: MimirBetaCreationReviewV1): boolean {
+  const tags = review.instructions.slice(review.callerPrefix?.instructionCount ?? 0).map((instruction) =>
+    instruction.programAddress === review.programId ? fromBase64(instruction.dataBase64)[0] : undefined);
+  return (tags.at(-1) === 93 || tags.at(-1) === 95) && tags.every((tag) => tag === 93 || tag === 94 || tag === 95);
+}
+
 function terminalInstructionCount(step: MimirBetaPlanStep, proposalUnits = 0, lastData?: Uint8Array): number {
   const writes = compositeCodecWrites(step);
   const native = nativeWriteCounts(writes);
@@ -869,6 +876,7 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
   const instructionHashes = await Promise.all(review.instructions.map(async (instruction) =>
     hex(await sha256(fromBase64(instruction.dataBase64)))));
   const terminal = isClassicActivationStep(step.stepId) || step.stepId === "composite:activate";
+  const v1 = terminal && isV1CreationReview(review);
   const expectedInstructionCount = terminalInstructionCount(step, review.instructions.filter((instruction) =>
     instruction.programAddress === review.programId && fromBase64(instruction.dataBase64)[0] === 78).length,
     review.instructions.at(-1) ? fromBase64(review.instructions.at(-1)!.dataBase64) : undefined);
@@ -889,11 +897,12 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
     !validMimirBetaTransactionV1Limits(review.packet.config) ||
     review.authority !== review.requiredSigners[0] ||
     !/^[A-Z0-9]{1,12}$/.test(review.ticker) ||
-    (terminal && (review.requiredSigners.length !== expectedSignerCount ||
+    (v1 && (review.requiredSigners.length !== 1 || review.packet.signatureCount !== 1)) ||
+    (terminal && !v1 && (review.requiredSigners.length !== expectedSignerCount ||
       isClassicActivationStep(step.stepId) && review.requiredSigners.at(-1) !== review.identityAsset ||
       coreInstructionCount(review) !== expectedInstructionCount || review.packet.signatureCount !== expectedSignerCount)) ||
     !validCallerPrefix(step.stepId, review) ||
-    (step.stepId === "composite:activate" && !validCompositeActivationEnvelope(step, review)) ||
+    (step.stepId === "composite:activate" && !v1 && !validCompositeActivationEnvelope(step, review)) ||
     ((step.stepId === "composite:execution" || step.stepId === "composite:init") && !validFusedCompositeTail(step, review, true)) ||
     (step.stepId === "composite:publish" && !validCompositeFirstPublication(step, review)) ||
     (review.kind === "classic" ? review.displayName !== null : typeof review.displayName !== "string")) {
