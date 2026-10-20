@@ -207,7 +207,7 @@ export interface PrepareMimirV1ClassicCreationArgs {
    * `"native-bounded"` (CLMM, CPMM, DLMM), `"dual-native-point"` (one CPMM v0 or DLMM pool), `"current-point"` (direct DLMM) or a mode-3 arm.
    */
   readonly recipes?: readonly (MimirClassicRowRecipe | null)[];
-  /** Defaults to `"current-point"` when an AMMv4/PumpSwap source or a `current-point` DLMM row is selected. */
+  /** Defaults to `"current-point"` when a `current-point` DLMM row, or (without `rows`) an AMMv4/PumpSwap source, is selected. */
   readonly temporalMode?: MimirTemporalMode;
   /** Override the recipe rows (recipe + live vector); default: one `mimirClassicRow` per resolved recipe. */
   readonly rows?: PlanMimirV1ClassicCreationArgs["rows"];
@@ -243,7 +243,7 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
   });
   const tails = await Promise.all(a.pools.map((pool, i) => recipes[i] === "native-bounded" || duals[i] ? mimirClassicNativeTail(pool) : null));
   if (a.temporalMode !== undefined && a.temporalMode !== "current-point" && a.temporalMode !== "sampled-interval") betaError("INVALID_ARGUMENT", "temporalMode invalid");
-  const temporalMode = a.temporalMode ?? (dlmmPoints.includes(true) || a.pools.some((pool) => pool.creation.adapterType !== 3
+  const temporalMode = a.temporalMode ?? (dlmmPoints.includes(true) || !a.rows && a.pools.some((pool) => pool.creation.adapterType !== 3
     && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion)) ? "current-point" as const : undefined);
   if (dlmmPoints.includes(true) && temporalMode !== "current-point") betaError("INVALID_ARGUMENT", "a current-point DLMM row needs temporalMode current-point");
 

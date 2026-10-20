@@ -112,4 +112,31 @@ assert.equal(native.plan.instructions.at(-1)!.accounts.at(10 + nd.externalWidth 
 assertMimirClassicConverterAdmitted([nd as unknown as Parameters<typeof assertMimirClassicConverterAdmitted>[0][number]]);
 await assert.rejects(prepareMimirV1ClassicCreation(rpc, { programId, payer: addr(50), ticker: "SOLX", baseMint: c.baseMint, quoteMint: c.quoteMint,
   pools: [pool], policy, variant: 1, recipes: ["current-point"] }), /classic recipes must be/);
+// Supplied sampled rows keep their semantics over AMMv4/PumpSwap (flags 0, mode 4); the default rows infer current-point (flags 1).
+const { mimirClassicRow } = await import("../src/beta/classicExecution.js");
+const { freshAdapterAccounts } = await import("../src/beta/live.js");
+for (const family of ["raydium-amm-v4", "pumpswap"] as const) {
+  const f = await makeBetaCaptureFixture(family, { seed: 11 });
+  const fc = await decodeMimirBetaCaptureCandidate(f.input);
+  const fp: MimirBetaEligiblePool = { ...pool, family, programId: fc.programId, pool: fc.pool, descriptorId: fc.descriptorId, descriptorHash: fc.descriptorHash,
+    readPlan: f.input.expectedPlan, canonicalMint0: fc.canonicalMint0, canonicalMint1: fc.canonicalMint1, canonicalPairKey: fc.canonicalPairKey,
+    baseMint: fc.baseMint, quoteMint: fc.quoteMint, baseVault: fc.baseVault, quoteVault: fc.quoteVault, adapterVersion: fc.adapterVersion,
+    token2022Mint: fc.token2022Mint, token2022PolicyHash: fc.token2022PolicyHash, creation: f.creation };
+  for (const x of f.fixtureAccounts) store.set(x.address, x);
+  if (!store.has(fc.baseMint)) store.set(fc.baseMint, mint(9));
+  if (!store.has(fc.quoteMint)) store.set(fc.quoteMint, mint(6));
+  const base = { programId, payer: addr(50), ticker: "SOLX", baseMint: fc.baseMint, quoteMint: fc.quoteMint, pools: [fp], policy, variant: 1 };
+  const flags = (x: Awaited<ReturnType<typeof prepareMimirV1ClassicCreation>>) =>
+    view(x.definition.rows[0]!.sourceImage).getUint32(K.SRC_OFFSET_FLAGS, true);
+  const point = await prepareMimirV1ClassicCreation(rpc, base);
+  assert.equal(flags(point), 1, family);
+  const sampled = mimirClassicRow({ role: "primary", adapterType: f.creation.adapterType, adapterVersion: f.creation.adapterVersion, currentPoint: false,
+    sourceConfig: programId, feedConfig: programId, sourcingPlan: programId, adapterAccounts: await freshAdapterAccounts(fp, new Map([...store].map(([address, x]) => [address, { ...x, address, lamports: 1n }])), true),
+    witness: { feedId: new Uint8Array(32), sourceIndex: 0, ringVersion: 1, minSlotGap: 1, expectedSourceConfigRevision: 1n, expectedSourceSetRevision: 1n,
+      expectedPlanHash: new Uint8Array(32), sourceSetSiblings: [], accountsSiblings: [] } });
+  const kept = await prepareMimirV1ClassicCreation(rpc, { ...base, rows: [sampled] });
+  assert.equal(flags(kept), 0, family);
+  const kd = decodeV1Descriptor(kept.definition.rows[0]!.descriptor);
+  assert.equal(kd.mode, 4, family); assert.equal(kd.temporalKind, 4, family);
+}
 console.log("v1Definition ok");

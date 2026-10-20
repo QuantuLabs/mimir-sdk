@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0-v1.11
+
+- `prepareMimirV1ClassicCreation` with supplied `rows` no longer infers current-point from the AMMv4/PumpSwap pool family; supplied sampled rows keep source flags 0.
+
 ## 0.5.0-v1.10
 
 - V1 CREATE_CLASSIC / CREATE_COMPOSITE receipts are bound to the created feed, feed_id and ticker (rebinding is `RECEIPT_MISMATCH`).
