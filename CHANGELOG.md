@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0-v1.14.5
+
+- V1 existing-feed refresh: an authenticated auxiliary in an unsupported schema (canonical address, venue owner) is venue-unavailable like main9c: a Raydium CLMM or CPMM observation discriminator, a Raydium CLMM tick-array discriminator, and a DLMM bin-array discriminator, declared version outside 1..=3 or nonzero padding (including arrays discovery accepted and routeable neighbours). The row keeps its vector and is reported in `unavailableRows` as `venue-schema` with the `ring_takes_not_ready` stamp. A wrong owner, a substituted identity or a missing required account still refuses.
+- V1 refresh, unsupported primary with stored roles: the sealed membership tuples (address, owner, executable) and the required vaults (token-program owner; SPL token-account length beside a same-length DAMM v2 pool) are checked first; an invalid one refuses instead of planning a `venue-schema` row.
+- Orca adaptive Oracle admission is CREATE-only: existing-feed rediscovery (`existingFeed` discovery/capture option) neither plans, reads nor requires the Oracle; CREATE stays strict.
+- `MimirV1PreparedRefresh.unavailableRows` is optional on the exported type (source compatible with existing producers); the preparers still return it.
+
 ## 0.5.0-v1.14.4
 
 - V1 Classic refresh: `mode: "sample"` is refused with `INVALID_ARGUMENT` when no row is sample-eligible (S = 0, min_sources ≥ N, no temporal module): the feed requires publish.
