@@ -205,6 +205,15 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
   const schema = await prepare(damm, patch(damm, "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG", 1_112, (d) => { d[0]! ^= 1; }));
   assert.deepEqual(metas(schema), damm.expected.accounts, "DAMM v2 unsupported schema: stored static roles");
   assert.deepEqual(schema.unavailableRows, [{ row: 0, reason: "venue-schema", cond: PAUSED }]);
+  // ... but an invalid required vault (null, wrong owner, short beside the same-length pool) keeps the structural refusal.
+  {
+    const unsupported = patch(damm, "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG", 1_112, (d) => { d[0]! ^= 1; });
+    const vault = damm.expected.accounts.find((a: { address: string }) => damm.accounts[a.address]?.owner === "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")!.address;
+    for (const bad of [null, { ...damm.accounts[vault], owner: "11111111111111111111111111111111" }, { ...damm.accounts[vault], data: "AQ==" }]) {
+      await assert.rejects(prepare(damm, { ...unsupported, [vault]: bad }), /ACCOUNT_(OWNER_MISMATCH|MALFORMED)/, "DAMM v2 unsupported schema, invalid vault");
+      await assert.rejects(prepare(damm, { ...damm.accounts, [vault]: bad }), "DAMM v2 healthy, invalid vault");
+    }
+  }
   const cpmm = load("usdc_cpmm_dual.json");
   await assert.rejects(prepare(cpmm, patch(cpmm, "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C", 637, (d) => { d[0]! ^= 1; })), /discriminator mismatch/,
     "a derived CPMM row in an unsupported schema has no stored vector");

@@ -131,6 +131,26 @@ const withVenueEnabled = (connection: Connection, enable: ReadonlyMap<string, Ui
   } });
 };
 
+/** The structural checks the program makes before an unsupported primary's error 130: the sealed membership tuples (address, owner,
+ * executable), the source vaults owned by its token program and, beside a same-length DAMM v2 pool, of SPL token-account length. */
+async function requireStoredRolesStructural(connection: Connection, source: ReturnType<typeof decodeSourceConfigHeader>, membership: V1Membership,
+  stored: readonly Address[], commitment: "confirmed" | "finalized") {
+  const key = (x: Uint8Array) => address(new PublicKey(x).toBase58());
+  const pool = key(source.poolOrMarket), vaults = [key(source.baseVault), key(source.quoteVault)];
+  const keys = [...new Set([pool, ...vaults, ...stored])];
+  const read = await getMultipleAccountsInfoAndContextChunked(connection, keys.map((k) => new PublicKey(k)), { commitment });
+  const at = (k: Address) => read.value[keys.indexOf(k)];
+  for (const t of membership.tuples) {
+    const a = at(t.address);
+    if (!a || a.owner.toBase58() !== t.owner || a.executable !== t.executable) betaError("ACCOUNT_OWNER_MISMATCH", "V1 sealed membership account changed", t.address);
+  }
+  for (const v of vaults) {
+    const a = at(v);
+    if (!a || a.owner.toBase58() !== key(source.tokenProgram)) betaError("ACCOUNT_OWNER_MISMATCH", "capacity account owner mismatch", v);
+    if (source.adapterType === 7 && at(pool)?.data.length === 1_112 && a.data.length !== 165) betaError("ACCOUNT_MALFORMED", "capacity account allocation mismatch", v);
+  }
+}
+
 /** Exact rediscovery through `patch`, adding the supported-schema repair of every authenticated venue auxiliary discovery refuses
  * (program `VenueSourceUnavailable`: the row keeps its vector). Any other refusal throws. */
 async function rediscover(connection: Connection, profile: Parameters<typeof discoverExactExistingPool>[1], source: ReturnType<typeof decodeSourceConfigHeader>,
@@ -178,6 +198,7 @@ async function mimirV1RowPlan(connection: Connection, rows: readonly Readonly<{ 
       const stored = !m.derived && m.tuples.length === width ? m.tuples.map((t) => t.address)
         : source.adapterType === 7 && width === 3 ? [source.baseVault, source.quoteVault, source.poolOrMarket].map((x) => address(new PublicKey(x).toBase58())) : null;
       if (!stored) throw error;
+      await requireStoredRolesStructural(connection, source, m, stored, commitment);
       return { pool: null, patch: new Map<string, Uint8Array>(), unavailable, stored };
     }
   }));
