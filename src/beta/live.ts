@@ -37,7 +37,7 @@ import { decodeFeedConfigHeader, decodeFeedSnapshotHeader, MIMIR_NATIVE_CLOCK_AD
   readU128, selectMimirDammTemporalVersion, MIMIR_METEORA_DAMM_V2_ADAPTER_TYPE, extractMeteoraDlmmNativeTwapSample, classifyMeteoraDlmmDualReadiness, extractRaydiumClmmNativeTwapObservationSample,
   readRaydiumClmmPoolCurrentTick, MimirNativeTwapUnavailableError, MimirNativeObservationUnavailableError, mimirExecutableGenerationPins, type MimirGenerationCluster,
   mimirOrcaMarkerQuietInterval, mimirOrcaWhirlpoolsConfigAddress, mimirVenueDeploymentUnix, verifyCpmmExecutableGeneration, verifyDammExecutableGeneration,
-  verifyOrcaExecutableGeneration, decodeMimirBrowserCpmmQuietTemporalModuleV2, decodeMimirBrowserSourceRingV1, METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS,
+  verifyOrcaExecutableGeneration, verifyDlmmExecutableGeneration, decodeMimirBrowserCpmmQuietTemporalModuleV2, decodeMimirBrowserSourceRingV1, METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS,
   METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS, type MimirNativeTwapUnavailableReason } from "../internal/nativeMonoRefreshCore.js";
 
 const METEORA_DLMM_PROGRAM = address("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
@@ -185,7 +185,7 @@ async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minCon
 export async function proveMimirBetaPreparationDrift(rpc: MimirBetaPlanningRpc, rows: ReadonlyMap<Address, MimirBetaAccount>,
   observedSlot: bigint, mimirProgram: Address, commitment: "confirmed" | "finalized", failure: unknown,
   instructions: readonly MimirBetaInstruction[], plannedPools: readonly MimirBetaEligiblePool[] = [],
-  absentAddresses: readonly Address[] = []): Promise<never> {
+  diagnosticCohort?: ReadonlyMap<Address, MimirBetaAccount | null | undefined>): Promise<never> {
   if (!(failure instanceof MimirBetaSimulationError) || failure.programId !== mimirProgram ||
       (failure.customCode !== 3 && failure.customCode !== 46 && failure.customCode !== 54 && failure.customCode !== 56)) throw failure;
   const relevant = new Set(instructions.filter((instruction) => instruction.programAddress === mimirProgram)
@@ -198,10 +198,13 @@ export async function proveMimirBetaPreparationDrift(rpc: MimirBetaPlanningRpc, 
     const supplied = failed.accounts.map((meta) => meta.address);
     const pools = plannedPools.filter((pool) => pool.creation.adapterType === 3 && supplied.includes(pool.pool));
     if (!pools.length) throw failure;
-    const keys = [...new Set([...rows.keys(), ...absentAddresses])].filter((key) => relevant.has(key));
-    const current = await readMimirBetaAccountCohort(rpc, keys, commitment, observedSlot);
+    const cohort = diagnosticCohort ?? rows;
+    const keys = [...cohort.keys()].filter((key) => supplied.includes(key));
+    // Undefined means a supplied role was not captured; it cannot authorize recovery.
+    if (keys.some((key) => cohort.get(key) === undefined)) throw failure;
+    const current = await readMimirBetaAccountCohort(rpc, keys, commitment, observedSlot, !!diagnosticCohort).catch(() => { throw failure; });
     if (keys.some((key, i) => {
-      const before = rows.get(key), after = current.value[i];
+      const before = cohort.get(key), after = current.value[i];
       // A supplied role prepared as absent has no authenticated envelope; it must remain absent.
       if (!before) return after !== null;
       return !after || after.owner !== before.owner || after.executable !== before.executable || after.data.length !== before.data.length;
@@ -215,6 +218,17 @@ export async function proveMimirBetaPreparationDrift(rpc: MimirBetaPlanningRpc, 
         if (!before || !after || !descriptor || pool.programId !== METEORA_DLMM_PROGRAM) throw failure;
         const plan = (primary: MimirBetaAccount) => deriveMimirBetaCaptureReadPlan({ descriptor, primary,
           pair: { baseMint: pool.baseMint, quoteMint: pool.quoteMint }, context: pool.readPlan.context, existingFeed: true });
+        const [oracleKey] = await deriveMimirBetaPda({ programId: pool.programId, seed: "oracle", values: [addressBytes(pool.pool)] });
+        if (supplied.includes(oracleKey)) {
+          for (const image of [rows, now]) {
+            const primary = image.get(pool.pool), oracle = image.get(oracleKey);
+            const program = image.get(METEORA_DLMM_PROGRAM), programData = image.get(METEORA_DLMM_PROGRAMDATA);
+            if (!primary || !oracle || oracle.owner !== pool.programId || oracle.executable || oracle.data.length < 32 ||
+                !bytesEqual(primary.data.subarray(552, 584), addressBytes(oracleKey)) ||
+                !bytesEqual(oracle.data.subarray(0, 8), Uint8Array.of(139, 194, 131, 179, 140, 179, 229, 244)) ||
+                !program || !programData || !verifyDlmmExecutableGeneration(program, programData)) throw failure;
+          }
+        }
         const oldPlan = plan(before), newPlan = plan(after);
         const statics = (p: MimirBetaCaptureReadPlan) => canonicalJson(p.auxiliary.filter((n) => n.role !== "depth-bin-array") as never);
         if (statics(oldPlan) !== statics(pool.readPlan) || statics(oldPlan) !== statics(newPlan) || !bytesEqual(before.data.subarray(80, 88), after.data.subarray(80, 88))) throw failure;

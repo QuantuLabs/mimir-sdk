@@ -18,8 +18,8 @@ import * as K from "../src/v1/layout/classic.js";
 // mainnet pools; `expected` is the instruction that published Fresh there. Only the accounts the preparer read are kept.
 const dir = new URL("./fixtures/v1Refresh/", import.meta.url);
 const load = (name: string) => JSON.parse(readFileSync(new URL(name, dir), "utf8"));
-const prepare = (f: ReturnType<typeof load>, accounts = f.accounts) => {
-  const connection = staticConnection(f.slot, accounts);
+const prepare = (f: ReturnType<typeof load>, accounts = f.accounts, read = new Set<string>()) => {
+  const connection = staticConnection(f.slot, accounts, read);
   const opts = { programId: f.programId as Address, cluster: f.cluster };
   return f.request.kind === "classic" ? prepareMimirV1ClassicRefresh(connection, f.request.feed, opts)
     : prepareMimirV1CompositeRefresh(connection, f.request.composite, f.request.payer, opts);
@@ -29,7 +29,11 @@ const names = readdirSync(dir).filter((n) => n.endsWith(".json")).sort();
 assert.equal(names.length, 8, "7 Classic families + 1 N2 composite");
 for (const name of names) {
   const f = load(name);
-  const p = await prepare(f);
+  const read = new Set<string>(), p = await prepare(f, f.accounts, read);
+  for (const { address } of p.instruction.accounts) {
+    if (address !== "11111111111111111111111111111111" && address !== "Sysvar1nstructions1111111111111111111111111")
+      assert.ok(read.has(address), `${name} captures every final instruction account`);
+  }
   assert.equal(p.instruction.programAddress, f.expected.programId, name);
   assert.deepEqual(p.instruction.accounts.map((a) => ({ address: a.address, isSigner: a.isSigner, isWritable: a.isWritable })), f.expected.accounts, `${name} metas`);
   assert.equal(Buffer.from(p.instruction.data).toString("hex"), f.expected.data, `${name} data`);
@@ -209,6 +213,13 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
     data.writeInt32LE(active, 76); data.writeUInt16LE(1, 80);
     return { ...dlmm.accounts[dlmmPool], data: data.toString("base64") };
   };
+  // This converter is native: keep its oracle and generation pins authentic in movement controls.
+  const nativeCapture = JSON.parse(readFileSync(new URL("./fixtures/exportedRefresh/classic-dlmm-native-routeable-e9.json", import.meta.url), "utf8"));
+  const nativePins = mimirExecutableGenerationPins(converter.cluster).dlmm;
+  const [nativeOracle] = await getProgramDerivedAddress({ programAddress: nativePins[0], seeds: ["oracle", bs58.decode(dlmmPool)] });
+  const oracleData = Buffer.alloc(64); oracleData.set([139, 194, 131, 179, 140, 179, 229, 244]); oracleData.writeBigUInt64LE(1n, 24);
+  converter.accounts[nativeOracle] = { owner: nativePins[0], executable: false, lamports: 1, data: oracleData.toString("base64") };
+  for (const key of nativePins.slice(0, 2) as Address[]) converter.accounts[key] = { ...nativeCapture.accounts[key], lamports: Number(nativeCapture.accounts[key].lamports) };
   for (const [label, f] of [["Classic primary", dlmm], ["Composite component", load("composite_n2.json")], ["Classic converter", converter]] as const) {
     for (const [before, after] of [[0, 1], [1, 0]]) {
       const accounts = { ...f.accounts, ...Object.fromEntries(worlds.map((w) => [w.key, w.account])),
@@ -231,9 +242,15 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
       // Every present supplied row role: primary/companion pools, converter rows, vaults, mints and arrays.
       for (const companion of new Set(p.instruction.accounts.map((a) => a.address))) {
         const good = accounts[companion];
-        if (!good || good.owner === f.programId || good.executable || good.owner.startsWith("BPFLoader")) continue;
+        if (companion === "11111111111111111111111111111111" || companion === "Sysvar1nstructions1111111111111111111111111") continue;
+        if (!good) {
+          accounts[companion] = { owner: f.programId, executable: false, lamports: 1, data: "" };
+          await assert.rejects(fail(), MimirBetaSimulationError, `${label} supplied absent role appeared`);
+          accounts[companion] = good;
+          continue;
+        }
         for (const [kind, bad] of [
-          ["owner", { ...good, owner: "11111111111111111111111111111111" }], ["missing", null],
+          ["owner", { ...good, owner: good.owner === f.programId ? "11111111111111111111111111111111" : f.programId }], ["missing", null],
           ["executable", { ...good, executable: !good.executable }],
           ["shorter", { ...good, data: Buffer.from(good.data, "base64").subarray(1).toString("base64") }],
           ["longer", { ...good, data: Buffer.concat([Buffer.from(good.data, "base64"), Buffer.alloc(1)]).toString("base64") }],

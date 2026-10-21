@@ -324,10 +324,10 @@ const CLOCK_ADDRESS = "SysvarC1ock11111111111111111111111111111111" as Address;
 const MAX_COHORT_PREFIX_BYTES = 65_536;
 
 export async function readMimirBetaAccountCohort(rpc: MimirBetaFinalizedRpc, addresses: readonly Address[],
-  commitment: "confirmed" | "finalized", minContextSlot?: bigint): Promise<MimirBetaContext<readonly (MimirBetaAccount | null)[]>> {
+  commitment: "confirmed" | "finalized", minContextSlot?: bigint, fullEnvelopes = false): Promise<MimirBetaContext<readonly (MimirBetaAccount | null)[]>> {
   if (new Set(addresses).size !== addresses.length) betaError("INVALID_ARGUMENT", "duplicate coherent-read address");
-  const headers = addresses.filter((entry) => MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry));
-  const full = addresses.filter((entry) => !MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry));
+  const headers = addresses.filter((entry) => !fullEnvelopes && MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry));
+  const full = addresses.filter((entry) => fullEnvelopes || !MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(entry));
   let observed = minContextSlot, fullLength = 0;
   const readChunk = async (chunk: readonly Address[], floor: bigint | undefined, length?: number) => {
     const response = contextRecord(await rpc.getMultipleAccounts(chunk, {

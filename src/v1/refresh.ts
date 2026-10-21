@@ -181,7 +181,7 @@ const dlmmBinArraySchemaRefused = (d: Uint8Array) => d.length !== 10_136 || DLMM
 
 /** The row vectors plus the rows the program will refuse as venue-unavailable (see `MimirV1PreparedRefresh.unavailableRows`). */
 async function mimirV1RowPlan(connection: Connection, rows: readonly Readonly<{ descriptor: V1Descriptor; source: Uint8Array; ring?: Uint8Array }>[],
-  memberships: readonly V1Membership[], opts: Pick<MimirV1RefreshOptions, "cluster" | "commitment"> = {}) {
+  memberships: readonly V1Membership[], opts: Pick<MimirV1RefreshOptions, "cluster" | "commitment"> = {}, headerAccounts: readonly Address[] = []) {
   const cluster = opts.cluster ?? "mainnet"; const commitment = opts.commitment ?? "confirmed";
   const rpc = createConnectionPlanningRpc(connection);
   if (memberships.length !== rows.length) betaError("ACCOUNT_MALFORMED", "V1 memberships do not match the rows");
@@ -222,16 +222,21 @@ async function mimirV1RowPlan(connection: Connection, rows: readonly Readonly<{ 
     return (await deriveMimirBetaPda({ programId: pool.programId, seed: "oracle", values: [addressBytes(pool.pool)] }))[0];
   }));
   const edges = await Promise.all(pools.map(mimirDlmmRouteableEdgeArrays));
+  const descriptors = live.map(({ i }) => rows[i]!.descriptor as unknown as MimirFusedDescriptor);
+  const nativeTails = observations.map((key, i) => key ? [key, ...(pools[i]!.creation.adapterType === 3 ? [pins.dlmm[0], pins.dlmm[1]] : [])] : []);
+  const externals = (adapterAccounts: Address[][]) => classicRowExternals(descriptors,
+    { adapterAccounts, cpmmPins: [pins.cpmm[0], pins.cpmm[1]], generationCluster: cluster });
+  // Use the instruction vector builder itself for derived tail roles (including temporal/marker generation pins).
   const keys = [...new Set([...pools.flatMap((pool) => [pool.pool, ...pool.readPlan.allAddresses, ...(pool.creation.observationState ? [pool.creation.observationState] : [])]),
-    ...edges.flat()])];
+    ...edges.flat(), ...discovered.flatMap((d) => "stored" in d ? d.stored! : []), ...headerAccounts, ...externals(nativeTails).flat()])];
   const read = await getMultipleAccountsInfoAndContextChunked(connection, keys.map((k) => new PublicKey(k)), { commitment });
   const accounts = new Map<Address, MimirBetaAccount | null>(keys.map((k, i) => {
     const x = read.value[i];
     return [k, x ? { address: k, owner: address(x.owner.toBase58()), executable: x.executable, lamports: BigInt(x.lamports), data: Uint8Array.from(x.data) } : null];
   }));
   const adapterAccounts = await Promise.all(pools.map(async (pool, i) => [...await freshAdapterAccounts(pool, accounts, true),
-    ...(observations[i] ? [observations[i]!, ...(pool.creation.adapterType === 3 ? [pins.dlmm[0], pins.dlmm[1]] : [])] : [])]));
-  const built = classicRowExternals(live.map(({ i }) => rows[i]!.descriptor as unknown as MimirFusedDescriptor), { adapterAccounts, cpmmPins: [pins.cpmm[0], pins.cpmm[1]], generationCluster: cluster });
+    ...nativeTails[i]!]));
+  const built = externals(adapterAccounts);
   const vectors = discovered.map((d) => "stored" in d ? [...d.stored!] : []);
   built.forEach((v, k) => {
     const i = live[k]!.i, m = memberships[i]!;
@@ -251,12 +256,15 @@ async function mimirV1RowPlan(connection: Connection, rows: readonly Readonly<{ 
     const notReadyForm = [1, 2, 3].includes(adapter) && new DataView(ring.buffer, ring.byteOffset).getUint32(K.RING_OFFSET_FLAGS, true) === 0;
     return [{ row, reason, cond: notReadyForm ? MIMIR_COND.NOT_READY : MIMIR_COND.PAUSED }];
   });
-  const preparationDrift = (instruction: MimirBetaInstruction) => (err: unknown, logs: unknown) =>
-    proveMimirBetaPreparationDrift(rpc,
+  const preparationDrift = (instruction: MimirBetaInstruction) => {
+    // Retry authority follows the final instruction, never a manually maintained subset of source roles.
+    const cohort = new Map(instruction.accounts.filter((meta) => meta.address !== "11111111111111111111111111111111" &&
+      meta.address !== "Sysvar1nstructions1111111111111111111111111").map(({ address }) => [address, accounts.get(address)]));
+    return (err: unknown, logs: unknown) => proveMimirBetaPreparationDrift(rpc,
       new Map([...accounts].filter((entry): entry is [Address, MimirBetaAccount] => entry[1] !== null)),
       BigInt(read.context.slot), instruction.programAddress, commitment,
-      new MimirBetaSimulationError(mimirBetaSimulationFailure(err, logs, instruction.programAddress, [instruction])), [instruction], pools,
-      [...accounts].flatMap(([address, account]) => account === null ? [address] : []));
+      new MimirBetaSimulationError(mimirBetaSimulationFailure(err, logs, instruction.programAddress, [instruction])), [instruction], pools, cohort);
+  };
   return { vectors, unavailableRows, preparationDrift };
 }
 
@@ -272,7 +280,8 @@ export async function prepareMimirV1ClassicRefresh(connection: Connection, feed:
   if (mode === "sample" && decoded.header.s === 0 && decoded.definition.planImage[K.PLAN_OFFSET_MIN_SOURCES]! >= decoded.header.n &&
       decoded.rows.every((r) => r.descriptor.moduleLen === 0)) betaError("INVALID_ARGUMENT", "V1 Classic feed has no sample-eligible row: this feed requires publish", feed);
   const rows = [...decoded.rows, ...(decoded.converter?.rows ?? [])];
-  const [{ vectors, unavailableRows, preparationDrift }, [registry]] = await Promise.all([mimirV1RowPlan(connection, rows, decoded.memberships, opts), findMimirV1RegistryPda(programId)]);
+  const [registry] = await findMimirV1RegistryPda(programId);
+  const { vectors, unavailableRows, preparationDrift } = await mimirV1RowPlan(connection, rows, decoded.memberships, opts, [feed, registry]);
   const { feedImage, planImage } = decoded.definition;
   const previous = u64(decoded.prefix, K.OFFSET_SNAPSHOT_REVISION);
   const request: MimirFusedClassicRequest = {
@@ -301,7 +310,8 @@ export async function prepareMimirV1CompositeRefresh(connection: Connection, com
   if (decoded.header.status !== C.STATUS_ACTIVE) betaError("PLAN_STALE", "V1 composite is not active", composite);
   const admin = await decodeMimirBetaAdminContext(adminConfig, adminAccount.data);
   const converterRows = decoded.converter?.rows ?? [];
-  const { vectors, unavailableRows, preparationDrift } = await mimirV1RowPlan(connection, [...decoded.rows, ...converterRows], decoded.memberships, opts);
+  const { vectors, unavailableRows, preparationDrift } = await mimirV1RowPlan(connection, [...decoded.rows, ...converterRows], decoded.memberships, opts,
+    [payer, composite, registry, adminConfig, admin.feeTreasury]);
   const previous = decoded.snapshot.revision;
   const request: MimirFusedRefreshRequest = {
     compositeFeedId: decoded.config.feedId, expectedConfigRevision: decoded.config.configRevision,

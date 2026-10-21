@@ -398,7 +398,7 @@ console.log("beta preparation drift tests passed");
     value: keys.map((key) => { const a = current.get(key); return a ? { ...rpcAccount(a), executable: a.executable } : null; }) }) }) };
   const failure = new MimirBetaSimulationError(mimirBetaSimulationFailure({ InstructionError: [0, { Custom: 3 }] },
     [`Program ${program} invoke [1]`, `Program ${program} failed: custom program error: 0x3`], program, [instruction]));
-  const prove = () => proveMimirBetaPreparationDrift(client as never, retained, 12n, program, "confirmed", failure, [instruction], [pool], [absent]);
+  const prove = () => proveMimirBetaPreparationDrift(client as never, retained, 12n, program, "confirmed", failure, [instruction], [pool], new Map([...retained, [absent, null]]));
   await assert.rejects(prove(), MimirBetaStalePreparationError, "unchanged pins and absence permit movement");
   for (const key of [oracle, programData]) {
     const good = current.get(key)!;
