@@ -208,6 +208,30 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
   const cpmm = load("usdc_cpmm_dual.json");
   await assert.rejects(prepare(cpmm, patch(cpmm, "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C", 637, (d) => { d[0]! ^= 1; })), /discriminator mismatch/,
     "a derived CPMM row in an unsupported schema has no stored vector");
+  // Authenticated auxiliaries in an unsupported schema (canonical address, venue owner): the same vector, NOT_READY; a wrong owner or a
+  // missing auxiliary still throws.
+  for (const [name, owner, len, label, mutate] of [
+    ["usdc_cpmm_dual.json", "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C", 4_075, "CPMM observation discriminator", (d: Buffer) => { d[0]! ^= 1; }],
+    ["sol_usdc_clmm.json", "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK", 4_483, "CLMM observation discriminator", (d: Buffer) => { d[0]! ^= 1; }],
+    ["sol_usdc_clmm.json", "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK", 10_240, "CLMM tick-array discriminator", (d: Buffer) => { d[0]! ^= 1; }],
+    ["usdc_dlmm.json", "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", 10_136, "DLMM array discriminator", (d: Buffer) => { d[0]! ^= 1; }],
+    ["usdc_dlmm.json", "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", 10_136, "DLMM array version 0", (d: Buffer) => { d[16] = 0; }],
+    ["usdc_dlmm.json", "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", 10_136, "DLMM array padding 17", (d: Buffer) => { d[17] = 1; }],
+    ["usdc_dlmm.json", "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", 10_136, "DLMM array padding 23", (d: Buffer) => { d[23] = 1; }],
+    ["composite_n2.json", "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", 10_136, "composite DLMM array version 0", (d: Buffer) => { d[16] = 0; }],
+  ] as const) {
+    const f = load(name), row = name === "composite_n2.json" ? 1 : 0;
+    const p = await prepare(f, patch(f, owner, len, mutate));
+    assert.deepEqual(metas(p), f.expected.accounts, `${label} metas`);
+    assert.equal(Buffer.from(p.instruction.data).toString("hex"), f.expected.data, `${label} data`);
+    assert.deepEqual(p.unavailableRows, [{ row, reason: "venue-schema", cond: NR }], `${label} stamp`);
+    await assert.rejects(prepare(f, patch(f, owner, len, mutate, { owner: "11111111111111111111111111111111" })), `${label} wrong owner`);
+  }
+  {
+    const f = load("sol_usdc_clmm.json");
+    const [k] = Object.entries<{ owner: string; data: string }>(f.accounts).find(([, v]) => v?.owner === "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK" && Buffer.from(v.data, "base64").length === 4_483)!;
+    await assert.rejects(prepare(f, { ...f.accounts, [k]: null }), "CLMM observation missing");
+  }
   // Composite: the N2 composite with its DLMM component disabled plans the same tag87.
   const c = load("composite_n2.json");
   const cp = await prepare(c, patch(c, "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", 904, (d) => { d[82] = 1; }));

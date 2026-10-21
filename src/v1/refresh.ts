@@ -1,7 +1,7 @@
 import { PublicKey, type Connection } from "@solana/web3.js";
 import { address, type Address } from "@solana/kit";
 import { addressBytes } from "../beta/bytes.js";
-import { betaError } from "../beta/errors.js";
+import { betaError, type MimirBetaError } from "../beta/errors.js";
 import { deriveMimirBetaPda } from "../beta/abi.js";
 import { decodeMimirBetaAdminContext } from "../beta/context.js";
 import { withMimirBetaPoolBindingVariant } from "../beta/discovery.js";
@@ -11,7 +11,7 @@ import type { MimirFusedDescriptor, MimirFusedRefreshRequest } from "../beta/com
 import type { MimirBetaAccount, MimirBetaInstruction } from "../beta/types.js";
 import { getMultipleAccountsInfoAndContextChunked } from "../chunkedAccounts.js";
 import { discoverExactExistingPool } from "../existingFeedRows.js";
-import { derivePdaSync, mimirBetaCaptureScanDescriptors } from "../beta/capture.js";
+import { derivePdaSync, mimirBetaCaptureScanDescriptors, type MimirVenueSchemaRepair } from "../beta/capture.js";
 import { MIMIR_COND } from "../liveness.js";
 import { decodeSourceConfigHeader, mimirExecutableGenerationPins, type MimirGenerationCluster } from "../internal/nativeMonoRefreshCore.js";
 import * as C from "./layout/common.js";
@@ -131,6 +131,29 @@ const withVenueEnabled = (connection: Connection, enable: ReadonlyMap<string, Ui
   } });
 };
 
+/** Exact rediscovery through `patch`, adding the supported-schema repair of every authenticated venue auxiliary discovery refuses
+ * (program `VenueSourceUnavailable`: the row keeps its vector). Any other refusal throws. */
+async function rediscover(connection: Connection, profile: Parameters<typeof discoverExactExistingPool>[1], source: ReturnType<typeof decodeSourceConfigHeader>,
+  commitment: "confirmed" | "finalized", patch: Map<string, Uint8Array>) {
+  for (;;) {
+    try { return (await discoverExactExistingPool(patch.size ? withVenueEnabled(connection, patch) : connection, profile, source, commitment)).pool; }
+    catch (error) {
+      const repair = (error as { venueSchemaRepair?: MimirVenueSchemaRepair }).venueSchemaRepair, key = (error as MimirBetaError).address;
+      const current = repair && key ? patch.get(key) ?? (await connection.getAccountInfo(new PublicKey(key), commitment))?.data : undefined;
+      if (!current) throw error;
+      const data = Uint8Array.from(current);
+      for (const [at, bytes] of repair!) data.set(bytes, at);
+      if (data.every((b, i) => b === current[i])) throw error;
+      patch.set(key!, data);
+    }
+  }
+}
+
+const DLMM_BIN_ARRAY_DISCRIMINATOR = Uint8Array.of(92, 142, 92, 220, 5, 148, 70, 181);
+/** Program `validate_meteora_dlmm_bin_array_data_v1` schema: allocation, discriminator, declared version 1..=3, zero padding. */
+const dlmmBinArraySchemaRefused = (d: Uint8Array) => d.length !== 10_136 || DLMM_BIN_ARRAY_DISCRIMINATOR.some((b, i) => d[i] !== b) ||
+  d[16]! < 1 || d[16]! > 3 || d.subarray(17, 24).some((b) => b !== 0);
+
 /** The row vectors plus the rows the program will refuse as venue-unavailable (see `MimirV1PreparedRefresh.unavailableRows`). */
 async function mimirV1RowPlan(connection: Connection, rows: readonly Readonly<{ descriptor: V1Descriptor; source: Uint8Array; ring?: Uint8Array }>[],
   memberships: readonly V1Membership[], opts: Pick<MimirV1RefreshOptions, "cluster" | "commitment"> = {}) {
@@ -140,31 +163,27 @@ async function mimirV1RowPlan(connection: Connection, rows: readonly Readonly<{ 
   const pins = mimirExecutableGenerationPins(cluster);
   const sources = rows.map((row) => decodeSourceConfigHeader(row.source));
   const discovered = await Promise.all(sources.map(async (source, i) => {
-    try { return { pool: (await discoverExactExistingPool(connection, profile, source, commitment)).pool, unavailable: null }; }
-    catch (error) {
+    const patch = new Map<string, Uint8Array>();
+    try {
+      const pool = await rediscover(connection, profile, source, commitment, patch);
+      return { pool, patch, unavailable: patch.size ? { reason: "venue-schema" as const } : null };
+    } catch (error) {
       const unavailable = await venueUnavailable(connection, cluster, source, commitment);
       if (!unavailable) throw error;
       if (unavailable.reason === "venue-disabled") {
-        return { pool: (await discoverExactExistingPool(withVenueEnabled(connection, unavailable.enable), profile, source, commitment)).pool, unavailable };
+        const enable = new Map(unavailable.enable);
+        return { pool: await rediscover(connection, profile, source, commitment, enable), patch: enable, unavailable };
       }
       const m = memberships[i]!, width = rows[i]!.descriptor.externalWidth;
       const stored = !m.derived && m.tuples.length === width ? m.tuples.map((t) => t.address)
         : source.adapterType === 7 && width === 3 ? [source.baseVault, source.quoteVault, source.poolOrMarket].map((x) => address(new PublicKey(x).toBase58())) : null;
       if (!stored) throw error;
-      return { pool: null, unavailable, stored };
+      return { pool: null, patch: new Map<string, Uint8Array>(), unavailable, stored };
     }
   }));
-  const enable = new Map(discovered.flatMap((d) => d.unavailable?.reason === "venue-disabled" ? [...d.unavailable.enable] : []));
-  if (enable.size > 0) connection = withVenueEnabled(connection, enable);
-  const unavailableRows: MimirV1UnavailableRow[] = discovered.flatMap((d, row) => {
-    if (!d.unavailable) return [];
-    // Program `ring_takes_not_ready` on the ring as the refusal leaves it: a blank private ring takes the source adapter type, a blank MTP4 ring stays blank.
-    const ring = rows[row]!.ring ?? new Uint8Array(C.RING_LEN), mode = rows[row]!.descriptor.mode;
-    const blank = ring.subarray(0, 8).every((b) => b === 0);
-    const adapter = blank ? (mode === C.MODE_SAMPLED_INTERVAL || mode === C.MODE_CURRENT_POINT ? 0 : sources[row]!.adapterType) : ring[K.RING_OFFSET_ADAPTER_TYPE]!;
-    const notReadyForm = [1, 2, 3].includes(adapter) && new DataView(ring.buffer, ring.byteOffset).getUint32(K.RING_OFFSET_FLAGS, true) === 0;
-    return [{ row, reason: d.unavailable.reason, cond: notReadyForm ? MIMIR_COND.NOT_READY : MIMIR_COND.PAUSED }];
-  });
+  const patch = new Map(discovered.flatMap((d) => [...d.patch]));
+  if (patch.size > 0) connection = withVenueEnabled(connection, patch);
+  const reasons = discovered.map((d) => d.unavailable?.reason ?? null);
   const live = discovered.flatMap((d, i) => d.pool ? [{ i, pool: d.pool }] : []);
   const pools = live.map(({ i, pool }) =>
     pool.creation.adapterType === 3 && memberships[i]!.bindingVariant === 1 ? withMimirBetaPoolBindingVariant(pool, "routeable") : pool);
@@ -175,8 +194,9 @@ async function mimirV1RowPlan(connection: Connection, rows: readonly Readonly<{ 
     }
     return (await deriveMimirBetaPda({ programId: pool.programId, seed: "oracle", values: [addressBytes(pool.pool)] }))[0];
   }));
+  const edges = await Promise.all(pools.map(mimirDlmmRouteableEdgeArrays));
   const keys = [...new Set([...pools.flatMap((pool) => [pool.pool, ...pool.readPlan.allAddresses, ...(pool.creation.observationState ? [pool.creation.observationState] : [])]),
-    ...(await Promise.all(pools.map(mimirDlmmRouteableEdgeArrays))).flat()])];
+    ...edges.flat()])];
   const read = await getMultipleAccountsInfoAndContextChunked(connection, keys.map((k) => new PublicKey(k)), { commitment });
   const accounts = new Map<Address, MimirBetaAccount | null>(keys.map((k, i) => {
     const x = read.value[i];
@@ -190,6 +210,19 @@ async function mimirV1RowPlan(connection: Connection, rows: readonly Readonly<{ 
     const i = live[k]!.i, m = memberships[i]!;
     if (!m.derived && m.tuples.some((t, j) => v[j] !== t.address)) betaError("PLAN_STALE", `V1 row ${i} vector differs from its sealed membership`, pools[k]!.pool);
     vectors[i] = v;
+    const arrays = new Set([...pools[k]!.readPlan.auxiliary.flatMap((x) => x.role === "depth-bin-array" ? [x.address] : []), ...edges[k]!]);
+    if (!reasons[i] && v.some((x) => { const a = arrays.has(x) ? accounts.get(x) : null; return a?.owner === pools[k]!.programId && dlmmBinArraySchemaRefused(a.data); })) {
+      reasons[i] = "venue-schema";
+    }
+  });
+  const unavailableRows: MimirV1UnavailableRow[] = reasons.flatMap((reason, row) => {
+    if (!reason) return [];
+    // Program `ring_takes_not_ready` on the ring as the refusal leaves it: a blank private ring takes the source adapter type, a blank MTP4 ring stays blank.
+    const ring = rows[row]!.ring ?? new Uint8Array(C.RING_LEN), mode = rows[row]!.descriptor.mode;
+    const blank = ring.subarray(0, 8).every((b) => b === 0);
+    const adapter = blank ? (mode === C.MODE_SAMPLED_INTERVAL || mode === C.MODE_CURRENT_POINT ? 0 : sources[row]!.adapterType) : ring[K.RING_OFFSET_ADAPTER_TYPE]!;
+    const notReadyForm = [1, 2, 3].includes(adapter) && new DataView(ring.buffer, ring.byteOffset).getUint32(K.RING_OFFSET_FLAGS, true) === 0;
+    return [{ row, reason, cond: notReadyForm ? MIMIR_COND.NOT_READY : MIMIR_COND.PAUSED }];
   });
   return { vectors, unavailableRows };
 }

@@ -26,7 +26,7 @@ import {
   sha256,
   utf8,
 } from "./bytes.js";
-import { betaError, MimirBetaPoolIneligibleError } from "./errors.js";
+import { betaError, MimirBetaError, MimirBetaPoolIneligibleError } from "./errors.js";
 import { MIMIR_BETA_CLUSTER_TABLES } from "./cluster.js";
 import type { MimirBetaCluster } from "./deployment.js";
 import {
@@ -537,9 +537,15 @@ function requireEnvelope(account: CapacityAccount, addressValue: Address, owner:
   return account.data;
 }
 
-function requireDiscriminator(data: Uint8Array, discriminator: Uint8Array | null, account: Address): void {
+/** @internal Bytes restoring an authenticated venue auxiliary's supported schema (see `requireDiscriminator`'s `auxiliary`). */
+export type MimirVenueSchemaRepair = readonly (readonly [offset: number, bytes: Uint8Array])[];
+
+/** `auxiliary`: an authenticated venue auxiliary (canonical address, venue owner, allocation) the program refuses at refresh as
+ * `VenueSourceUnavailable`; the error carries `venueSchemaRepair` so an existing feed still plans the row's unchanged vector. */
+function requireDiscriminator(data: Uint8Array, discriminator: Uint8Array | null, account: Address, auxiliary = false): void {
   if (discriminator !== null && !bytesEqual(data.subarray(0, discriminator.length), discriminator)) {
-    betaError("ACCOUNT_MALFORMED", "capacity discriminator mismatch", account);
+    const error = new MimirBetaError("ACCOUNT_MALFORMED", "capacity discriminator mismatch", account);
+    throw auxiliary ? Object.assign(error, { venueSchemaRepair: [[0, discriminator]] satisfies MimirVenueSchemaRepair }) : error;
   }
 }
 
@@ -1042,7 +1048,7 @@ async function decodeRaydiumClmm(
   requireDiscriminator(configData, AMM_CONFIG_DISCRIMINATOR, config);
   const observation = key(data, 201);
   const observationData = requireEnvelope(requiredAccount(roles, "clmm-observation"), observation, program, 4_483);
-  requireDiscriminator(observationData, Uint8Array.of(122, 174, 197, 53, 129, 9, 165, 132), observation);
+  requireDiscriminator(observationData, Uint8Array.of(122, 174, 197, 53, 129, 9, 165, 132), observation, true);
   parseRaydiumClmmNativeTwapObservationState({ observationState: observationData,
     expectedPoolState: addressBytes(pool), currentTimestamp: now });
   const spacing = u16(data, 235); const liquidity = u128(data, 237); const sqrtPrice = u128(data, 253); const currentTick = i32(data, 269);
@@ -1059,7 +1065,7 @@ async function decodeRaydiumClmm(
       continue;
     }
     const tickData = requireEnvelope(account, account.address, program, 10_240);
-    requireDiscriminator(tickData, Uint8Array.of(192, 155, 85, 205, 49, 249, 129, 42), account.address);
+    requireDiscriminator(tickData, Uint8Array.of(192, 155, 85, 205, 49, 249, 129, 42), account.address, true);
     if (key(tickData, 8) !== pool || i32(tickData, 40) !== start) fail("invalid Raydium CLMM tick relation", account.address);
     arrays.set(start, tickData);
   }
@@ -1085,7 +1091,7 @@ async function decodeRaydiumCpmm(
   const configData = requireEnvelope(requiredAccount(roles, "family-config"), config, program, 236);
   requireDiscriminator(configData, AMM_CONFIG_DISCRIMINATOR, config);
   const observationData = requireEnvelope(requiredAccount(roles, "observation-state"), observation, program, 4_075);
-  requireDiscriminator(observationData, Uint8Array.of(122, 174, 197, 53, 129, 9, 165, 132), observation);
+  requireDiscriminator(observationData, Uint8Array.of(122, 174, 197, 53, 129, 9, 165, 132), observation, true);
   if (observationData[8] === 0 || key(observationData, 11) !== pool) fail("invalid CPMM observation state", observation);
   await requirePda(program, [utf8("observation"), addressBytes(pool)], observation);
   const [authority] = await getProgramDerivedAddressCached(program, [utf8("vault_and_lp_mint_auth_seed")]);
@@ -1370,7 +1376,7 @@ async function decodeMeteoraDlmm(
     const account = requiredAccount(roles, "bin-array", index);
     await requirePda(program, [utf8("bin_array"), addressBytes(pool), i64Le(index)], account.address);
     const array = requireEnvelope(account, account.address, program, 10_136);
-    requireDiscriminator(array, Uint8Array.of(92, 142, 92, 220, 5, 148, 70, 181), account.address);
+    requireDiscriminator(array, Uint8Array.of(92, 142, 92, 220, 5, 148, 70, 181), account.address, true);
     if (i64(array, 8) !== BigInt(index) || key(array, 24) !== pool) fail("invalid DLMM bin relation", account.address);
     if (routeableLegacy && (array[16]! < 1 || array[16]! > 3 || array.subarray(17, 24).some((byte) => byte !== 0))) {
       fail("invalid DLMM bin array header", account.address);
