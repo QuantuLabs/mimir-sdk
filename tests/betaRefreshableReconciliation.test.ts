@@ -8,6 +8,7 @@ const revive = (_key: string, value: any) => value?.$mimir === "bigint" ? BigInt
   : value?.$mimir === "bytes" ? Uint8Array.from(value.value) : value;
 const load = (name: string) => fs.readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 const composite = JSON.parse(load("compositeConcurrentReconciliation.json"));
+// Shared fixture has synthetic 12-byte ticker postconditions/hash bindings; not a new transaction capture.
 const classic = JSON.parse(load("sharedCreationReconciliation.json"), revive).qa2;
 
 type Tamper = {

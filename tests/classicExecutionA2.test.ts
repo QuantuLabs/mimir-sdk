@@ -6,6 +6,7 @@ import * as beta from "../src/beta/index.js";
 import * as publicApi from "../src/publicApi.js";
 import * as instructionsEntry from "../src/instructions.js";
 import * as v1Entry from "../src/v1/index.js";
+import * as refreshEntry from "../src/v1/refresh.js";
 import {
   MIMIR_CLASSIC_EXECUTION, MIMIR_DELETED_CLASSIC_TAGS, buildMimirFusedClassicInstruction, buildMimirInitFusedClassicClosure,
   decodeMimirClassicExecution, decodeMimirClassicExecutionAccount, decodeMimirClassicPublicationProof, decodeMimirFusedClassicData, deriveMimirClassicExecutionAddress,
@@ -491,7 +492,7 @@ assert.equal(golden, pinned.sha256, "A2 golden vector");
 assert.deepEqual([...MIMIR_DELETED_CLASSIC_TAGS], [59, 60, 77, 82, 83]);
 assert.equal(MIMIR_CLASSIC_EXECUTION.headerLength, 384);
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { exports: Record<string, unknown> };
-const entries: Record<string, Record<string, unknown>> = { ".": publicApi, "./beta": beta, "./internal/instructions": instructionsEntry, "./v1": v1Entry };
+const entries: Record<string, Record<string, unknown>> = { ".": publicApi, "./beta": beta, "./internal/instructions": instructionsEntry, "./v1": v1Entry, "./v1/refresh": refreshEntry };
 assert.deepEqual(Object.keys(pkg.exports).filter((k) => k !== "./package.json").sort(), Object.keys(entries).sort(), "ratchet scans every package entry point");
 const exported = Object.values(entries).flatMap((m) => Object.keys(m));
 const forbidden = /RefreshSourceRing|RefreshFeedTwap|ClassicAtomicLite|ClassicMixedBounded|Tag77|Tag83|Tag82|Tag60|Tag59|tag77|tag83|tag82|tag60|tag59|StrongOnlyB|MonoPoolRefresh|IntervalProvenance|PointProvenance|PrefixGrammar|PublisherOk|ColadaMimirBudgetContractV1|preflightColadaCreationV1|LiveRefresh|ConditionedRefresh/;

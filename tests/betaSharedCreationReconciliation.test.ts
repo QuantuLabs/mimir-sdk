@@ -8,6 +8,7 @@ type Lane = { receipt: MimirBetaStageReceipt; transaction: any; accounts: any };
 
 const revive = (_key: string, value: any) => value?.$mimir === "bigint" ? BigInt(value.value)
   : value?.$mimir === "bytes" ? Uint8Array.from(value.value) : value;
+// Shared fixture has synthetic 12-byte ticker postconditions/hash bindings; not a new transaction capture.
 const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/sharedCreationReconciliation.json", import.meta.url), "utf8"), revive) as Record<string, Lane>;
 const collection = "DbjsWo7iUs7QZyJxLgNyVxvAAjQZCXroJHoGok8h8Umg";
 const mint = "CoLAyH8CRuBLyr2BRDozka3dJ5XH97BSa6WpZL9NAqWL";
