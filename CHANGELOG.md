@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0-v1.14.7
+
+- `mimirV1RefreshComputeUnitLimit`: 40k + 150k per row (was 120k), capped at 1.4M, so the hint covers 1.15x the main9g measured maxima (1 row 161,879 CPMM near-max history; 6 rows 302,730).
+
 ## 0.5.0-v1.14.6
 
 - `prepareMimirV1ClassicRefresh` and `prepareMimirV1CompositeRefresh` return `MimirV1PreparedRefreshResult` (`MimirV1PreparedRefresh` with a required `unavailableRows`): direct readers written against v1.14.4 compile unchanged, while `unavailableRows` stays optional on `MimirV1PreparedRefresh` for other producers. No runtime change.

@@ -268,6 +268,10 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
     assert.ok(!read.has(oracle), `adaptive Orca T=${t}: Oracle not read`);
   }
 }
+// CU hint >= the main9g maxima (a-main9g fuzz and bank parity) by row count.
+for (const [rows, cu] of [[1, 161_879], [2, 175_794], [3, 217_239], [4, 307_970], [5, 248_803], [6, 302_730]] as const) {
+  assert.ok(mimirV1RefreshComputeUnitLimit(rows) >= cu, `CU hint ${rows} rows`);
+}
 // Source compatibility (strict tsc): a producer without `unavailableRows` still assigns; direct preparer readers need no optional chaining.
 execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", "--module", "NodeNext",
   "--moduleResolution", "NodeNext", "tests/fixtures/v1PreparedRefreshCompat.ts"], { stdio: "inherit" });
