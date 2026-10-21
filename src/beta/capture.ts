@@ -192,6 +192,8 @@ export interface MimirBetaCaptureCandidateInput {
   readonly expectedPlan: MimirBetaCaptureReadPlan;
   readonly accounts: readonly MimirBetaCapturedAccount[];
   readonly pumpSwapBoostVault?: MimirBetaCapturedAccount | null;
+  /** Existing-feed rediscovery: no CREATE-only admission witness (the adaptive Orca Oracle) is planned, read or required. */
+  readonly existingFeed?: boolean;
 }
 
 export interface MimirBetaCaptureEvidenceAccount {
@@ -708,6 +710,8 @@ export function deriveMimirBetaCaptureReadPlan(input: Readonly<{
   primary: Readonly<{ address: Address; owner: Address; executable: boolean; data: Uint8Array }>;
   pair: Readonly<{ baseMint: Address; quoteMint: Address }>;
   context: Readonly<{ observedSlot: bigint; observedUnixTimestamp: bigint }>;
+  /** See `MimirBetaCaptureCandidateInput.existingFeed`. */
+  existingFeed?: boolean;
 }>): MimirBetaCaptureReadPlan {
   const descriptor = descriptorForInput(input.descriptor);
   const pool = checkedAddress(input.primary.address, "primary pool");
@@ -753,7 +757,7 @@ export function deriveMimirBetaCaptureReadPlan(input: Readonly<{
         rule.kind === "orca-whirlpool" ? utf8(start.toString()) : i32Be(start)]);
       nodes.push(captureNode(derived, (["tick-array-lower", "tick-array-active", "tick-array-upper"] as const)[index]!, start.toString(), pool));
     }
-    if (rule.kind === "orca-whirlpool" && mimirOrcaAdaptive(data)) {
+    if (rule.kind === "orca-whirlpool" && mimirOrcaAdaptive(data) && input.existingFeed !== true) {
       nodes.push(captureNode(derivePdaSync(descriptor.programId, [utf8("oracle"), addressBytes(pool)]), "orca-oracle", null, pool));
     }
     if (rule.kind === "raydium-clmm") {
@@ -999,7 +1003,7 @@ export function mimirOrcaAdmissionOracle(oracle: MimirBetaCapturedAccount | null
 async function decodeOrca(
   program: Address, roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean, now: bigint,
 ): Promise<{ authority: Address; config: Address; depth: bigint; rawQuotePerBaseX64: bigint | null }> {
-  if (mimirOrcaAdaptive(data)) mimirOrcaAdmissionOracle(roles.get(roleKey("orca-oracle")), pool, program, now);
+  if (roles.has(roleKey("orca-oracle"))) mimirOrcaAdmissionOracle(roles.get(roleKey("orca-oracle")), pool, program, now);
   const config = key(data, 8);
   if (isZeroBytes(addressBytes(config))) fail("invalid Orca config address", pool);
   const configData = requireEnvelope(requiredAccount(roles, "family-config"), config, program, 108);
@@ -1473,7 +1477,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
       [...expectedAddresses].some((value) => !rows.has(value))) betaError("CAPTURE_PLAN_MISMATCH", "captured address set differs from frozen plan");
   const primary = rows.get(input.expectedPlan.pool);
   if (!primary) betaError("CAPTURE_PLAN_MISMATCH", "captured primary is missing", input.expectedPlan.pool);
-  const actualPlan = deriveMimirBetaCaptureReadPlan({ descriptor, primary, pair: input.pair, context: input.context });
+  const actualPlan = deriveMimirBetaCaptureReadPlan({ descriptor, primary, pair: input.pair, context: input.context, existingFeed: input.existingFeed === true });
   if (actualPlan.planHash !== input.expectedPlan.planHash || actualPlan.descriptorId !== input.expectedPlan.descriptorId ||
       actualPlan.descriptorHash !== input.expectedPlan.descriptorHash ||
       actualPlan.baseMint !== input.expectedPlan.baseMint || actualPlan.quoteMint !== input.expectedPlan.quoteMint ||

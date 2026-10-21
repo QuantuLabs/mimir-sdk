@@ -160,6 +160,7 @@ export async function discoverExactExistingPool(
     cluster: profile.cluster === "mainnet" ? "mainnet-beta" : profile.cluster,
     evidenceTtlSlots: 32n,
     maxScanResultsPerFamily: 1,
+    existingFeed: true,
     sources: [{
       layouts: serializedLayouts,
       loadProgram: async () => canonicalJson({ executable: (await accountAt(program)).executable }),

@@ -286,11 +286,15 @@ function exactProgramAccount(account: MimirBetaAccount | null | undefined,
 }
 
 /** Rebinds a frozen capture plan to a current Clock cohort; the authenticated closure must be unchanged. */
+/** An Orca pool rediscovered for an existing feed: its plan carries no CREATE-only adaptive Oracle witness. */
+const mimirExistingFeedPlan = (pool: MimirBetaEligiblePool) => pool.creation.adapterType === 0 &&
+  !pool.readPlan.auxiliary.some((node) => node.role === "orca-oracle");
+
 function currentCaptureReadPlan(pool: MimirBetaEligiblePool, descriptor: MimirBetaCaptureScanDescriptor,
   primary: MimirBetaAccount | null | undefined, context: MimirBetaCaptureReadPlan["context"]): MimirBetaCaptureReadPlan {
   if (!primary) betaError("PLAN_STALE", "live-refresh pool is missing", pool.pool);
   const readPlan = deriveMimirBetaCaptureReadPlan({ descriptor, primary,
-    pair: { baseMint: pool.baseMint, quoteMint: pool.quoteMint }, context });
+    pair: { baseMint: pool.baseMint, quoteMint: pool.quoteMint }, context, existingFeed: mimirExistingFeedPlan(pool) });
   const closure = (plan: typeof readPlan) => canonicalJson({ all: [...plan.allAddresses],
     auxiliary: plan.auxiliary.map((node) => [node.address, node.role, node.index]) } as never);
   if (closure(readPlan) !== closure(pool.readPlan)) {
@@ -325,7 +329,7 @@ export async function freshDynamicAccounts(pool: MimirBetaEligiblePool, rows: Re
     if (descriptors.length !== 1) betaError("PLAN_STALE", "live-refresh capture descriptor is no longer exact", pool.pool);
     const plan = context ? currentCaptureReadPlan(pool, descriptors[0]!, rows.get(pool.pool), context) : pool.readPlan;
     await decodeMimirBetaCaptureCandidate({ descriptor: descriptors[0]!, pair: { baseMint: pool.baseMint, quoteMint: pool.quoteMint },
-      context: plan.context, expectedPlan: plan,
+      context: plan.context, expectedPlan: plan, existingFeed: mimirExistingFeedPlan(pool),
       accounts: captureRows.map((account, index) => account ?? decodeMimirBetaCaptureRpcAccount(pool.readPlan.allAddresses[index]!, null)) });
   }
   const role = (name: string, index?: string): Address => {

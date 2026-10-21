@@ -248,4 +248,23 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
   assert.equal(cp.unavailableRows.length, 1);
   assert.equal(cp.unavailableRows[0]!.reason, "venue-disabled");
 }
+// Adaptive Orca refresh: the CREATE-only Oracle admission is neither read nor required (vector [B,Q,P,C,L,A,U]); whatever the Oracle's
+// trade_enable_timestamp, or with no Oracle at all, the row plans the same metas.
+{
+  const f = load("sol_quoted_orca.json");
+  const [pool, a] = Object.entries<{ owner: string; data: string; executable: boolean; lamports: number }>(f.accounts)
+    .find(([, v]) => v?.owner.startsWith("whir") && Buffer.from(v.data, "base64").length === 653)!;
+  const data = Buffer.from(a.data, "base64"); data.writeUInt16LE(data.readUInt16LE(41) ^ 1, 43);
+  const [oracle] = await getProgramDerivedAddress({ programAddress: a.owner as Address, seeds: [Buffer.from("oracle"), bs58.decode(pool)] });
+  const now = Buffer.from(f.accounts["SysvarC1ock11111111111111111111111111111111"].data, "base64").readBigInt64LE(32);
+  for (const t of [0n, now + 1n, null]) {
+    const o = Buffer.alloc(254); o.set([139, 194, 131, 179, 140, 179, 229, 244]); o.set(bs58.decode(pool), 8); o.writeBigUInt64LE(t ?? 0n, 40);
+    const accounts = { ...f.accounts, [pool]: { ...a, data: data.toString("base64") },
+      [oracle]: t === null ? null : { owner: a.owner, data: o.toString("base64"), executable: false, lamports: 1 } };
+    const read = new Set<string>();
+    const p = await prepareMimirV1ClassicRefresh(staticConnection(f.slot, accounts, read), f.request.feed, { programId: f.programId, cluster: f.cluster });
+    assert.deepEqual(p.instruction.accounts.map((x) => ({ address: x.address, isSigner: x.isSigner, isWritable: x.isWritable })), f.expected.accounts, `adaptive Orca T=${t}`);
+    assert.ok(!read.has(oracle), `adaptive Orca T=${t}: Oracle not read`);
+  }
+}
 console.log(`v1Refresh: ${names.length} fixtures ok`);

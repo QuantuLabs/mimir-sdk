@@ -170,6 +170,8 @@ export interface CreateInjectedPoolDiscoveryConfig extends MimirBetaCapturePlanA
   readonly evidenceTtlSlots: bigint;
   readonly maxScanResultsPerFamily: number;
   readonly maxConfidenceBps?: number;
+  /** Existing-feed rediscovery: see `MimirBetaCaptureCandidateInput.existingFeed`. */
+  readonly existingFeed?: true;
   getContext(): Promise<Readonly<{ slot: bigint; unixTimestamp: bigint }> | string>;
 }
 
@@ -941,8 +943,11 @@ function canonicalLayoutsForFamily(family: MimirBetaSourceFamily, cluster: Mimir
 
 export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryConfig): MimirBetaInjectedPoolDiscovery {
   const hasMaxConfidenceBps = config !== null && typeof config === "object" && Object.prototype.hasOwnProperty.call(config, "maxConfidenceBps");
+  const hasExistingFeed = config !== null && typeof config === "object" && Object.prototype.hasOwnProperty.call(config, "existingFeed");
   const configValues = dataRecord(config, ["cluster", "evidenceTtlSlots", "getContext", "loadCapturePlanAccounts", "maxScanResultsPerFamily",
-    ...(hasMaxConfidenceBps ? ["maxConfidenceBps"] : []), "sources"], "discovery config");
+    ...(hasMaxConfidenceBps ? ["maxConfidenceBps"] : []), ...(hasExistingFeed ? ["existingFeed"] : []), "sources"], "discovery config");
+  if (hasExistingFeed && configValues.existingFeed !== true) betaError("INVALID_ARGUMENT", "discovery existingFeed must be true when present");
+  const existingFeed = hasExistingFeed;
   const cluster = configValues.cluster as MimirBetaCluster; const evidenceTtlSlots = configValues.evidenceTtlSlots as bigint;
   const maxScanResultsPerFamily = configValues.maxScanResultsPerFamily as number;
   const maxConfidenceBps = configValues.maxConfidenceBps;
@@ -1074,7 +1079,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
       try {
         const plan = deriveMimirBetaCaptureReadPlan({ descriptor,
           primary: { address: account.address as Address, owner: account.owner as Address, executable: false, data: account.data },
-          pair, context: { observedSlot: minimum.slot, observedUnixTimestamp: minimum.unixTimestamp } });
+          pair, context: { observedSlot: minimum.slot, observedUnixTimestamp: minimum.unixTimestamp }, existingFeed });
         planned.push(Object.freeze({ source, descriptor, plan, ...boostVaultOf(descriptor, account) }));
       } catch (error) {
         const exclusionCode = searchRefusalCode(error);
@@ -1157,7 +1162,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
     const frozen = entry.plan;
     const plan = deriveMimirBetaCaptureReadPlan({ descriptor: entry.descriptor, primary: loaded.accounts.get(frozen.pool)!,
       pair: { baseMint: frozen.baseMint, quoteMint: frozen.quoteMint },
-      context: { observedSlot: loaded.contextSlot, observedUnixTimestamp: loaded.unixTimestamp } });
+      context: { observedSlot: loaded.contextSlot, observedUnixTimestamp: loaded.unixTimestamp }, existingFeed });
     if (canonicalJson(plan.allAddresses as never) !== canonicalJson(frozen.allAddresses as never)) {
       if (loaded.contextSlot <= frozen.context.observedSlot) betaError("CAPTURE_PLAN_MISMATCH", "capture closure changed within one context", frozen.pool);
       throw new MimirBetaStalePreparationError({ reason: "source-drift", address: frozen.pool,
@@ -1192,7 +1197,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
         plan = rebindPlan(entry, loaded);
         const planAccounts = plan.allAddresses.map((address) => loaded.accounts.get(address)!);
         const candidate = await decodeMimirBetaCaptureCandidate({ descriptor, pair: { baseMint: plan.baseMint, quoteMint: plan.quoteMint },
-          context: plan.context, expectedPlan: plan, accounts: planAccounts,
+          context: plan.context, expectedPlan: plan, accounts: planAccounts, existingFeed,
           ...(entry.boostVault ? { pumpSwapBoostVault: loaded.accounts.get(entry.boostVault) ?? null } : {}) });
         if (maxConfidenceBps !== undefined && descriptor.planRule.kind === "meteora-dlmm") {
           const primary = planAccounts.find((row) => row.address === plan.pool)!;
@@ -1324,7 +1329,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
           bindingVariant: snapshot.pools[index]!.creation.bindingVariant,
           ...boostVaultOf(descriptor, primaries.accounts.get(snapshot.pools[index]!.pool)!),
           plan: deriveMimirBetaCaptureReadPlan({ descriptor, primary: primaries.accounts.get(snapshot.pools[index]!.pool)!, pair,
-            context: { observedSlot: primaries.contextSlot, observedUnixTimestamp: primaries.unixTimestamp } }),
+            context: { observedSlot: primaries.contextSlot, observedUnixTimestamp: primaries.unixTimestamp }, existingFeed }),
         }));
         return resolveCapacities(currentEntries, primaries.contextSlot, snapshot.maxConfidenceBps);
       })();
