@@ -174,4 +174,45 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
     await assert.rejects(vectors(accounts, d.memberships.map((m, j) => j === i ? { ...m, bindingVariant: 1, derived: true } : m)), /PLAN_STALE/, `${name} ${edge} edge routeable neighbour`);
   }
 }
+// Venue-unavailable rows (program 130, never terminal at refresh): a venue-disabled status plans the same vector, stamped NOT_READY on a
+// CLMM/CPMM/DLMM private ring (blank rings take the source adapter) and PAUSED otherwise; an authenticated primary in an unsupported
+// schema plans the stored static roles where they are the whole vector (DAMM v2 spot), and throws otherwise. Wrong identity still throws.
+{
+  const metas = (p: { instruction: { accounts: readonly { address: string; isSigner: boolean; isWritable: boolean }[] } }) =>
+    p.instruction.accounts.map((a) => ({ address: a.address, isSigner: a.isSigner, isWritable: a.isWritable }));
+  const patch = (f: ReturnType<typeof load>, owner: string, len: number, fn: (d: Buffer) => void, envelope: Record<string, unknown> = {}) => {
+    const [k, v] = Object.entries<{ owner: string; data: string }>(f.accounts).find(([, v]) => v?.owner === owner && Buffer.from(v.data, "base64").length === len)!;
+    const d = Buffer.from(v.data, "base64"); fn(d);
+    return { ...f.accounts, [k]: { ...v, data: d.toString("base64"), ...envelope } };
+  };
+  const NR = 0x100, PAUSED = 0x1;
+  for (const [name, owner, len, disable, cond] of [
+    ["usdc_cpmm_dual.json", "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C", 637, (d: Buffer) => { d[329]! |= 4; }, NR],
+    ["sol_usdc_clmm.json", "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK", 1_544, (d: Buffer) => { d[389]! |= 16; }, NR],
+    ["usdc_dlmm.json", "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", 904, (d: Buffer) => { d[82] = 1; }, NR],
+    ["usdc_ammv4_sampled.json", "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8", 752, (d: Buffer) => { d.writeBigUInt64LE(2n, 0); }, PAUSED],
+    ["usdc_damm_v2_spot.json", "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG", 1_112, (d: Buffer) => { d[481] = 1; }, PAUSED],
+  ] as const) {
+    const f = load(name);
+    assert.deepEqual((await prepare(f)).unavailableRows, [], `${name} healthy`);
+    const p = await prepare(f, patch(f, owner, len, disable));
+    assert.deepEqual(metas(p), f.expected.accounts, `${name} disabled metas`);
+    assert.equal(Buffer.from(p.instruction.data).toString("hex"), f.expected.data, `${name} disabled data`);
+    assert.deepEqual(p.unavailableRows, [{ row: 0, reason: "venue-disabled", cond }], `${name} disabled stamp`);
+    await assert.rejects(prepare(f, patch(f, owner, len, disable, { owner: "11111111111111111111111111111111" })), `${name} disabled wrong owner`);
+  }
+  const damm = load("usdc_damm_v2_spot.json");
+  const schema = await prepare(damm, patch(damm, "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG", 1_112, (d) => { d[0]! ^= 1; }));
+  assert.deepEqual(metas(schema), damm.expected.accounts, "DAMM v2 unsupported schema: stored static roles");
+  assert.deepEqual(schema.unavailableRows, [{ row: 0, reason: "venue-schema", cond: PAUSED }]);
+  const cpmm = load("usdc_cpmm_dual.json");
+  await assert.rejects(prepare(cpmm, patch(cpmm, "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C", 637, (d) => { d[0]! ^= 1; })), /discriminator mismatch/,
+    "a derived CPMM row in an unsupported schema has no stored vector");
+  // Composite: the N2 composite with its DLMM component disabled plans the same tag87.
+  const c = load("composite_n2.json");
+  const cp = await prepare(c, patch(c, "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", 904, (d) => { d[82] = 1; }));
+  assert.deepEqual(metas(cp), c.expected.accounts, "composite disabled component metas");
+  assert.equal(cp.unavailableRows.length, 1);
+  assert.equal(cp.unavailableRows[0]!.reason, "venue-disabled");
+}
 console.log(`v1Refresh: ${names.length} fixtures ok`);

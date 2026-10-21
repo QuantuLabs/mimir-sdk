@@ -128,6 +128,7 @@ export const MIMIR_ERROR_NAMES: Readonly<Record<number, string>> = {
   127: "DuplicateWritableAccount",
   128: "InvalidProgramAccount",
   129: "PriceUnrepresentable",
+  130: "VenueSourceUnavailable",
 };
 
 export interface MimirProgramError {
@@ -312,6 +313,8 @@ export function mimirProgramErrorUserMessage(
           : "Mimir oracle refresh cannot finish yet";
       return `${subject}: the Mimir TWAP state is not usable for the just-built refresh. This can happen when the feed TWAP revision changes while the transaction is being built, or when a single-source native TWAP window is temporarily invalid on the selected pool. Rebuild the oracle refresh from the latest Mimir accounts and retry.`;
     }
+    case 130:
+      return "A selected pool cannot be used: its venue account is in an unsupported layout, or the venue has disabled it. Choose another pool or retry once the venue re-enables it.";
     default:
       return null;
   }

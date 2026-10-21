@@ -197,7 +197,8 @@ export type MimirV1PublicationPrediction =
  * What a tag-89 publish built from this V1 Classic pre-state writes: same-slot no-op, Fresh, or the program's exact Degraded
  * prefix (predecessor price carried in its original family, NO_PRICE from a blank or NO_PRICE predecessor, degraded-since kept).
  * A quorum feed (`min_sources < N`) predicts the quorum shortfall carry; `conditions` must then be its stamped rows. A
- * conditioned converter is folded in by the caller (its conditions, every primary row); on a quorum feed whose primaries
+ * conditioned converter is folded in by the caller (its conditions, every primary row); a venue-unavailable row
+ * (`MimirV1PreparedRefresh.unavailableRows`) is a stamped row with its `cond`; on a quorum feed whose primaries
  * price Fresh that publication takes the recipe family instead, which this does not predict.
  */
 export function predictMimirV1ClassicPublication(pre: Uint8Array, i: MimirV1PublicationInputs): MimirV1PublicationPrediction {
@@ -221,7 +222,11 @@ export function predictMimirV1ClassicPublication(pre: Uint8Array, i: MimirV1Publ
 
 /** Why a composite publication keeps the predecessor price instead of recomputing it (any may combine). */
 export interface MimirV1CompositeCarry {
-  /** A row or converter is NOT_READY (blank or immature ring, confidence/dispersion over the cap). */
+  /**
+   * A row or converter is NOT_READY (blank or immature ring, confidence/dispersion over the cap), a component row is venue-unavailable
+   * (`MimirV1PreparedRefresh.unavailableRows`, NOT_READY or PAUSED), or a positive row price, conversion or composite contribution
+   * rounds to 0 (SCALE_UNREPRESENTABLE).
+   */
   readonly notReady?: boolean;
   /** A retained row price, or the converter, aged out: the carry keeps the price and its expired clocks. */
   readonly expired?: boolean;

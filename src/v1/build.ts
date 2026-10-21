@@ -209,6 +209,14 @@ export interface MimirV1CompositeParams {
  * Single / seal: head ‖ COLA u64 ‖ exponent i32 ‖ risk ‖ cap ‖ 4 × u16 ‖ ticker 12 ‖ quote 32 ‖ expected AdminConfig revision u64 ‖
  * N × (quantity u128 ‖ flags). `82 + 17N` B. A revision other than AdminConfig.config_revision is CreationAmountMismatch (99).
  */
+/** Program `mantissa_domain_is_feasible`: some positive component prices publish at `exponent` (CREATE_COMPOSITE otherwise InvalidExponent). */
+export function mimirV1CompositeMantissaDomainFeasible(quantitiesX64: readonly bigint[], exponent: number): boolean {
+  const max = (1n << 128n) - 1n; let low = 0n, high = 0n;
+  for (const q of quantitiesX64) { const whole = q >> 64n; low += whole > 1n ? whole : 1n; high += whole === 0n ? (q << 64n) - 1n : max; }
+  const scale = 10n ** BigInt(Math.abs(exponent));
+  return exponent >= 0 ? (high > max ? max : high) >> 64n >= scale : low * scale <= max;
+}
+
 export function encodeMimirV1CreateCompositeData(mode: SingleOrSeal, head: MimirV1CreateHead, colaAmountRaw: bigint, expectedAdminConfigRevision: bigint,
   p: MimirV1CompositeParams): Uint8Array {
   if (p.components.length !== head.n) betaError("INVALID_ARGUMENT", "V1 composite components must match N");
@@ -217,6 +225,10 @@ export function encodeMimirV1CreateCompositeData(mode: SingleOrSeal, head: Mimir
   }
   if (!/^[A-Z0-9]{1,12}$/.test(p.ticker)) betaError("INVALID_ARGUMENT", "V1 ticker must be 1-12 uppercase ASCII");
   if (!Number.isInteger(p.priceExponent) || p.priceExponent < -36 || p.priceExponent > 19) betaError("INVALID_ARGUMENT", "V1 composite price exponent out of range");
+  if (p.components.every((c) => c.quantityX64 > 0n && c.quantityX64 < 1n << 128n) &&
+      !mimirV1CompositeMantissaDomainFeasible(p.components.map((c) => c.quantityX64), p.priceExponent)) {
+    betaError("INVALID_ARGUMENT", "V1 composite quantities and price exponent admit no representable price (InvalidExponent)");
+  }
   const exponent = new Uint8Array(4); new DataView(exponent.buffer).setInt32(0, p.priceExponent, true);
   return concatBytes(createHead(95, mode, head), colaAmount(colaAmountRaw, p.ticker.length === 1), exponent,
     Uint8Array.of(byte(p.riskTier, 0, 255, "risk tier"), byte(p.routeabilityCap, 0, 255, "routeability cap")),

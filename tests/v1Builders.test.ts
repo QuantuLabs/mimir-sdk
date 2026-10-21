@@ -303,4 +303,14 @@ for (const [n, width] of [[2, 17], [3, 16], [3, 17], [4, 16]] as const) {
     assert.throws(() => computeMimirV1CompositeActivationFeeLamports(fees, ...(args as unknown as [number])), /INVALID_ARGUMENT/);
   }
 }
+// CREATE_COMPOSITE representability (program mantissa_domain_is_feasible → InvalidExponent), refused before any effect.
+{
+  const { mimirV1CompositeMantissaDomainFeasible: feasible } = await import("../src/v1/build.js");
+  const Q = 1n << 64n;
+  assert.deepEqual([feasible([1n, 1n], 19), feasible([1n, 1n], 0), feasible([Q, Q], 19), feasible([1n, 1n], -36), feasible([1n << 120n, 1n << 120n], -36)],
+    [false, true, true, true, false]);
+  const head2 = { n: 2, s: 0, targetBump: 250, tickerBump: 249, counterBump: 252 };
+  const tiny = { ...compositeParams, priceExponent: 19, components: compositeParams.components.map((c) => ({ ...c, quantityX64: 1n })) };
+  assert.throws(() => encodeMimirV1CreateCompositeData(MIMIR_V1_CREATE_MODE.SINGLE, head2, cola, 1n, tiny), /InvalidExponent/);
+}
 console.log("v1Builders ok");
