@@ -49,9 +49,9 @@ export interface MimirV1PreparedRefresh {
    * Rows (primary/component rows, then converter rows) the program refuses at this refresh as venue-unavailable (error 130, never
    * terminal): the venue's own disabled status, or an authenticated primary in an unsupported schema. The row keeps its ring and is
    * stamped `cond` (NOT_READY on a CLMM/CPMM/DLMM ring that is not point-only, else PAUSED); quorum, carry and NO_PRICE follow the feed
-   * policy. Fold them into the publication prediction's `conditions`.
+   * policy. Fold them into the publication prediction's `conditions`. Always set by the preparers; optional for other producers.
    */
-  readonly unavailableRows: readonly MimirV1UnavailableRow[];
+  readonly unavailableRows?: readonly MimirV1UnavailableRow[];
 }
 
 export interface MimirV1UnavailableRow {
