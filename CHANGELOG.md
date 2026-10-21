@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0-v1.14.8
+
+- V1 refresh exposes authenticated DLMM active-array drift diagnosis (Custom 3). Readiness rebuilds a proven stale vector once with a fresh blockhash; structural and unrelated failures stay hard. No extra instruction accounts, bytes or on-chain CU; diagnosis reads only on failure.
+
 ## 0.5.0-v1.14.7
 
 - `mimirV1RefreshComputeUnitLimit`: 40k + 150k per row (was 120k), capped at 1.4M, so the hint covers 1.15x the main9g measured maxima (1 row 161,879 CPMM near-max history; 6 rows 302,730).

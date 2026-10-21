@@ -1,7 +1,7 @@
 import type { Address } from "@solana/kit";
 import { addressBytes, base64, fromBase64 } from "./bytes.js";
 import { mimirBetaRpcAccountBytes } from "./rpc.js";
-import { betaError } from "./errors.js";
+import { MimirBetaStalePreparationError, betaError } from "./errors.js";
 import type { MimirBetaPlanningRpc } from "./client.js";
 import {
   buildMimirBetaComputeUnitLimitInstruction,
@@ -134,7 +134,7 @@ export interface MimirRefreshGroup {
   readonly abi1ConverterSourceCount?: number;
   /** Publish with a row below its depth floor: the simulated tag-87/89 post-state (Fresh, or program-written Degraded), bound to the request. */
   readonly publication?: MimirCompositePublicationOutcome | MimirBetaClassicPublicationOutcome;
-  /** Composite tag 87: classify a failed send's `err`/`logs`; a moved CLMM window (Custom 46) rejects PREPARATION_STALE, anything else the hard failure. */
+  /** Classify this refresh instruction's failure; authenticated account-vector drift rejects PREPARATION_STALE. A sent failure must first be terminally reconciled. */
   readonly preparationDrift?: (err: unknown, logs: unknown) => Promise<never>;
 }
 
@@ -590,7 +590,7 @@ const MIMIR_REPLAN_CUSTOM_CODES = new Set([36, 37, 50, 54, 56, 58, 59]);
  * group does not fit one tx (bytes, accounts or CU): those groups are judged by the split plan alone.
  */
 async function simulateVerdict(args: PlanMimirRefreshArgs, instructions: readonly MimirBetaInstruction[],
-  blockhash: () => Promise<Blockhash>): Promise<MimirRefreshNotReady | null> {
+  blockhash: () => Promise<Blockhash>, group: MimirRefreshGroup): Promise<MimirRefreshNotReady | null> {
   const sim = await simulateRaw(args.rpc!, args.payer, instructions, blockhash);
   const err = sim?.err;
   if (err === null || err === undefined) return null;
@@ -599,6 +599,15 @@ async function simulateVerdict(args: PlanMimirRefreshArgs, instructions: readonl
   const code = ie && typeof ie[1] === "object" && ie[1] !== null ? (ie[1] as { Custom?: number | bigint }).Custom : undefined;
   const custom = code === undefined ? undefined : Number(code);
   const index = ie ? Number(ie[0]) : 0;
+  const failed = instructions[index];
+  if (ie && failed?.programAddress === args.programId && group.preparationDrift) {
+    // The callback is bound to one refresh instruction, so normalize the whole-message index only after exact identity checks.
+    const refresh = [...group.updates, group.publish].flatMap((unit) => unit.instructions);
+    if (refresh.length === 1 && refresh[0] === failed) {
+      try { await group.preparationDrift({ InstructionError: [0, ie[1]] }, sim?.logs); }
+      catch (error) { if (error instanceof MimirBetaStalePreparationError) throw error; }
+    }
+  }
   const reason = custom === 15 ? "stale-source-activity" : custom !== undefined ? `custom-${custom}` : "simulation-failed";
   const dependency = custom === 15 ? "dex-activity" : custom !== undefined && MIMIR_REPLAN_CUSTOM_CODES.has(custom) ? "replan" : "external-state";
   return { state: "not-ready", reason, retryAfter: null, dependency,
@@ -658,7 +667,8 @@ export async function assessMimirRefresh(args: AssessMimirRefreshArgs): Promise<
     const ready = await storedReadiness(args, k);
     if (ready) return ready;
   }
-  const blockhash = planBlockhash(args);
+  let planningArgs = args;
+  let blockhash = planBlockhash(planningArgs);
   let group: MimirRefreshGroup;
   if (args.rpc) blockhash().catch(() => {});
   try { group = await args.buildRefreshGroup(args.target, planningReuse(args)); } catch (error) {
@@ -667,11 +677,22 @@ export async function assessMimirRefresh(args: AssessMimirRefreshArgs): Promise<
     throw error;
   }
   if (args.rpc) {
-    const verdict = await simulateVerdict(args, [...group.updates, group.publish].flatMap((u) => u.instructions), blockhash);
-    if (verdict) return verdict;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const verdict = await simulateVerdict(planningArgs, [...group.updates, group.publish].flatMap((u) => u.instructions), blockhash, group);
+        if (verdict) return verdict;
+        break;
+      } catch (error) {
+        if (!(error instanceof MimirBetaStalePreparationError) || attempt !== 0) throw error;
+        // Drop every retained plan input and the old message's blockhash before the one permitted rebuild.
+        planningArgs = { ...args, recentBlockhash: undefined, prefetchedAccounts: undefined };
+        group = await planningArgs.buildRefreshGroup(planningArgs.target);
+        blockhash = planBlockhash(planningArgs);
+      }
+    }
   }
-  const recentBlockhash = args.recentBlockhash ?? (args.rpc ? await blockhash().catch(() => undefined) : undefined);
-  return { state: "needs-full-refresh", plan: await planMimirRefresh({ ...args, ...(recentBlockhash ? { recentBlockhash } : {}), buildRefreshGroup: async () => group }) };
+  const recentBlockhash = planningArgs.recentBlockhash ?? (args.rpc ? await blockhash().catch(() => undefined) : undefined);
+  return { state: "needs-full-refresh", plan: await planMimirRefresh({ ...planningArgs, ...(recentBlockhash ? { recentBlockhash } : {}), buildRefreshGroup: async () => group }) };
 }
 
 

@@ -11,10 +11,10 @@ import {
 } from "./abi.js";
 import { mimirSampledSourceAdapters } from "../internal/sampledTemporalCore.js";
 import { meteoraDlmmFeeRatePpm, meteoraDlmmPointDepth, meteoraDlmmPointEconFloor, meteoraDlmmPointFloor } from "../internal/dlmmPointCore.js";
-import { classifyToken2022Mint } from "../token2022Clmm.js";
+import { classifyToken2022Mint, classifyToken2022Vault } from "../token2022Clmm.js";
 import { addressBytes, base64, bytesAddress, bytesEqual, canonicalJson, domainHash, fromBase64, hex, sha256, utf8 } from "./bytes.js";
 import type { MimirBetaFacadeDeployment, MimirBetaPlanningRpc } from "./client.js";
-import { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan, mimirBetaAllCaptureScanDescriptors, type MimirBetaCaptureReadPlan, type MimirBetaCaptureScanDescriptor } from "./capture.js";
+import { decodeMimirBetaCaptureCandidate, deriveMimirBetaCaptureReadPlan, mimirBetaAllCaptureScanDescriptors, type MimirBetaCaptureReadPlan, type MimirBetaCaptureScanDescriptor, MIMIR_BETA_TOKEN_2022_PROGRAM_ID } from "./capture.js";
 import { decodeMimirBetaRegistryContext } from "./context.js";
 import { mimirBetaEligiblePoolConditions, type MimirBetaEligiblePool, type MimirBetaPoolDiscovery } from "./discovery.js";
 import { MIMIR_COND, validateDegradedSnapshot } from "../liveness.js";
@@ -184,11 +184,86 @@ async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minCon
 
 export async function proveMimirBetaPreparationDrift(rpc: MimirBetaPlanningRpc, rows: ReadonlyMap<Address, MimirBetaAccount>,
   observedSlot: bigint, mimirProgram: Address, commitment: "confirmed" | "finalized", failure: unknown,
-  instructions: readonly MimirBetaInstruction[]): Promise<never> {
+  instructions: readonly MimirBetaInstruction[], plannedPools: readonly MimirBetaEligiblePool[] = []): Promise<never> {
   if (!(failure instanceof MimirBetaSimulationError) || failure.programId !== mimirProgram ||
-      (failure.customCode !== 46 && failure.customCode !== 54 && failure.customCode !== 56)) throw failure;
+      (failure.customCode !== 3 && failure.customCode !== 46 && failure.customCode !== 54 && failure.customCode !== 56)) throw failure;
   const relevant = new Set(instructions.filter((instruction) => instruction.programAddress === mimirProgram)
     .flatMap((instruction) => instruction.accounts.map((meta) => meta.address)));
+  if (failure.customCode === 3) {
+    // Custom 3 is structural unless this exact instruction supplied an authenticated, now obsolete DLMM vector.
+    const failed = failure.instructionIndex === null ? undefined : instructions[failure.instructionIndex];
+    const origin = failure.logs.map((line) => /^Program (\S+) failed: custom program error: (0x[0-9a-f]+|\d+)$/i.exec(line)).find(Boolean);
+    if (!failed || failed.programAddress !== mimirProgram || origin?.[1] !== mimirProgram || Number(origin[2]) !== 3) throw failure;
+    const supplied = failed.accounts.map((meta) => meta.address);
+    const pools = plannedPools.filter((pool) => pool.creation.adapterType === 3 && supplied.includes(pool.pool));
+    if (!pools.length) throw failure;
+    const keys = [...rows.keys()].filter((key) => relevant.has(key));
+    const current = await readMimirBetaAccountCohort(rpc, keys, commitment, observedSlot);
+    const now = new Map(keys.map((key, i) => [key, current.value[i]]));
+    let moved: Address | undefined;
+    try {
+      for (const pool of pools) {
+        const before = rows.get(pool.pool), after = now.get(pool.pool);
+        const descriptor = mimirBetaAllCaptureScanDescriptors().find((d) => d.descriptorId === pool.descriptorId && d.descriptorHash === pool.descriptorHash);
+        if (!before || !after || !descriptor || pool.programId !== METEORA_DLMM_PROGRAM) throw failure;
+        const plan = (primary: MimirBetaAccount) => deriveMimirBetaCaptureReadPlan({ descriptor, primary,
+          pair: { baseMint: pool.baseMint, quoteMint: pool.quoteMint }, context: pool.readPlan.context, existingFeed: true });
+        const oldPlan = plan(before), newPlan = plan(after);
+        const statics = (p: MimirBetaCaptureReadPlan) => canonicalJson(p.auxiliary.filter((n) => n.role !== "depth-bin-array") as never);
+        if (statics(oldPlan) !== statics(pool.readPlan) || statics(oldPlan) !== statics(newPlan) || !bytesEqual(before.data.subarray(80, 88), after.data.subarray(80, 88))) throw failure;
+        const active = (a: MimirBetaAccount) => Math.floor(new DataView(a.data.buffer, a.data.byteOffset).getInt32(76, true) / 70);
+        const oldIndex = active(before), newIndex = active(after);
+        const indices = (index: number) => pool.creation.bindingVariant === "direct" ? [index] : [index - 1, index, index + 1];
+        const oldKeys = await Promise.all(indices(oldIndex).map((index) => mimirDlmmBinArrayAddress(pool, index)));
+        const newKeys = await Promise.all(indices(newIndex).map((index) => mimirDlmmBinArrayAddress(pool, index)));
+        const vector = [...pool.creation.staticAccounts.map((a) => a.address), ...oldKeys];
+        if (!supplied.some((_, i) => vector.every((key, j) => supplied[i + j] === key))) throw failure;
+        for (const binding of pool.creation.staticAccounts) {
+          const old = rows.get(binding.address), fresh = now.get(binding.address);
+          if (!old || !fresh || old.executable || fresh.executable || fresh.owner !== old.owner || fresh.data.length !== old.data.length) throw failure;
+          if (binding.role === "pool") {
+            if (old.owner !== pool.programId) throw failure;
+          } else if (binding.role === "token2022-mint") {
+            if (old.owner !== pool.creation.tokenProgramId || !bytesEqual(old.data, fresh.data)) throw failure;
+          } else {
+            const mint = binding.address === pool.baseVault ? pool.baseMint : pool.quoteMint;
+            if (old.owner !== rows.get(mint)?.owner || old.data.length < 165 ||
+                (old.owner !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID && old.data.length !== 165) ||
+                bytesAddress(old.data.subarray(0, 32)) !== mint || bytesAddress(old.data.subarray(32, 64)) !== pool.creation.vaultAuthority ||
+                !bytesEqual(old.data.subarray(0, 64), fresh.data.subarray(0, 64))) throw failure;
+            if (old.owner === MIMIR_BETA_TOKEN_2022_PROGRAM_ID) {
+              const mintAccount = rows.get(mint)!;
+              const { policy } = classifyToken2022Mint({ account: mintAccount, expectedMint: mint,
+                expectedDecimals: mintAccount.data[44]!, nowUnix: pool.readPlan.context.observedUnixTimestamp });
+              for (const account of [old, fresh]) classifyToken2022Vault({ account, expectedVault: binding.address,
+                expectedMint: mint, expectedAuthority: pool.creation.vaultAuthority, mintPolicy: policy });
+            }
+          }
+        }
+        const authentic = (a: MimirBetaAccount | null | undefined, key: Address, index: number) => {
+          if (!a || a.address !== key || a.owner !== pool.programId || a.executable || a.data.length !== 10_136) throw failure;
+          const v = new DataView(a.data.buffer, a.data.byteOffset);
+          if (!bytesEqual(a.data.subarray(0, 8), Uint8Array.of(92, 142, 92, 220, 5, 148, 70, 181)) ||
+              v.getBigInt64(8, true) !== BigInt(index) || a.data[16]! < 1 || a.data[16]! > 3 ||
+              a.data.subarray(17, 24).some((b) => b !== 0) || bytesAddress(a.data.subarray(24, 56)) !== pool.pool) throw failure;
+        };
+        oldKeys.forEach((key, i) => {
+          authentic(rows.get(key), key, indices(oldIndex)[i]!);
+          authentic(now.get(key), key, indices(oldIndex)[i]!);
+        });
+        if (oldIndex === newIndex || oldKeys.every((key, i) => key === newKeys[i])) continue;
+        const closure = await readMimirBetaAccountCohort(rpc, [pool.pool, ...newKeys], commitment, current.slot);
+        const latest = closure.value[0];
+        if (!latest || active(latest) !== newIndex || statics(plan(latest)) !== statics(newPlan) ||
+            !bytesEqual(after.data.subarray(80, 88), latest.data.subarray(80, 88))) throw failure;
+        newKeys.forEach((key, i) => authentic(closure.value[i + 1], key, indices(newIndex)[i]!));
+        moved = pool.pool;
+      }
+    } catch { throw failure; }
+    if (!moved) throw failure;
+    throw new MimirBetaStalePreparationError({ reason: "source-drift", address: moved, observedSlot, currentSlot: current.slot,
+      observedUnixTimestamp: null, currentUnixTimestamp: null });
+  }
   if (failure.customCode === 46) {
     const clmm = new Set(mimirBetaAllCaptureScanDescriptors().filter((d) => d.family === "raydium-clmm").map((d) => d.programId as string));
     const pools = [...rows.keys()].filter((entry) => relevant.has(entry) && clmm.has(rows.get(entry)!.owner) && rows.get(entry)!.data.length === 1544);

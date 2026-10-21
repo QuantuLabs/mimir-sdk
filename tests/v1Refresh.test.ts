@@ -10,6 +10,9 @@ import { mimirExecutableGenerationPins } from "../src/internal/nativeMonoRefresh
 import { getProgramDerivedAddress } from "@solana/kit";
 import { orcaSqrtPriceX64FromTickIndex, raydiumSqrtPriceX64FromTickIndex } from "../src/beta/capture.js";
 import { staticConnection } from "./helpers/staticConnection.js";
+import { MimirBetaStalePreparationError, MimirBetaSimulationError } from "../src/beta/errors.js";
+import * as C from "../src/v1/layout/common.js";
+import * as K from "../src/v1/layout/classic.js";
 
 // V1 worlds dumped by the v1-harness (`tests/v1_sdk_refresh.rs`, ELF f051ea1) after CREATE_CLASSIC / CREATE_COMPOSITE on captured
 // mainnet pools; `expected` is the instruction that published Fresh there. Only the accounts the preparer read are kept.
@@ -174,6 +177,122 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
     await assert.rejects(vectors({ ...accounts, [dlmmActive]: null }), /ACCOUNT_OWNER_MISMATCH/, `${name} ${edge} edge missing active array`);
     await assert.rejects(vectors(accounts, d.memberships.map((m, j) => j === i ? { ...m, bindingVariant: 1, derived: true } : m)), /PLAN_STALE/, `${name} ${edge} edge routeable neighbour`);
   }
+}
+// Custom3 after preparation: crossing DLMM array -321/-320 must discard the prepared vector, including converter rows.
+{
+  const dlmm = load("usdc_dlmm.json"), converter = load("sol_quoted_orca.json");
+  const raw = Buffer.from(dlmm.accounts[dlmm.request.feed].data, "base64");
+  const image = Buffer.from(converter.accounts[converter.request.feed].data, "base64");
+  const converterRow = K.CLASSIC_ROWS + C.SOURCE_ROW_LEN + C.CONVERTER_FIXED_LEN;
+  raw.copy(image, converterRow, K.CLASSIC_ROWS, K.CLASSIC_ROWS + C.SOURCE_ROW_LEN);
+  image[converterRow + C.D_MODE] = C.MODE_NATIVE_BOUNDED;
+  image[converterRow + C.D_EXTERNAL_WIDTH] = 7;
+  raw.copy(image, image.length - C.MEMBERSHIP_HEADER_LEN, raw.length - C.MEMBERSHIP_HEADER_LEN);
+  converter.accounts = { ...dlmm.accounts, ...converter.accounts,
+    [converter.request.feed]: { ...converter.accounts[converter.request.feed], data: image.toString("base64") } };
+  const worlds = await Promise.all([-321, -320].map(async (index) => {
+    const seed = Buffer.alloc(8); seed.writeBigInt64LE(BigInt(index));
+    const [key] = await getProgramDerivedAddress({ programAddress: dlmm.accounts[dlmmPool].owner,
+      seeds: ["bin_array", bs58.decode(dlmmPool), seed] });
+    const data = Buffer.from(dlmm.accounts[dlmmActive].data, "base64");
+    data.writeBigInt64LE(BigInt(index), 8);
+    // Keep all required bins initialized with two-sided liquidity; zero cached prices use the live bin-id price.
+    for (let bin = 0; bin < 70; bin++) {
+      const at = 56 + bin * 144;
+      data.writeBigUInt64LE(1_000_000_000_000n, at); data.writeBigUInt64LE(1_000_000_000_000n, at + 8);
+      data.fill(0, at + 16, at + 32);
+    }
+    return { key, account: { ...dlmm.accounts[dlmmActive], data: data.toString("base64") } };
+  }));
+  const poolAt = (active: number) => {
+    const data = Buffer.from(dlmm.accounts[dlmmPool].data, "base64");
+    data.writeInt32LE(active, 76); data.writeUInt16LE(1, 80);
+    return { ...dlmm.accounts[dlmmPool], data: data.toString("base64") };
+  };
+  for (const [label, f] of [["Classic primary", dlmm], ["Composite component", load("composite_n2.json")], ["Classic converter", converter]] as const) {
+    for (const [before, after] of [[0, 1], [1, 0]]) {
+      const accounts = { ...f.accounts, ...Object.fromEntries(worlds.map((w) => [w.key, w.account])),
+        [dlmmPool]: poolAt(before === 0 ? -22_402 : -22_398) };
+      const p = await prepare(f, accounts);
+      assert.equal(typeof p.preparationDrift, "function", `${label} callback`);
+      const fail = (err = { InstructionError: [0, { Custom: 3 }] }, programId = f.programId, code = "3") => p.preparationDrift!(err,
+        [`Program ${programId} invoke [1]`, `Program ${programId} failed: custom program error: 0x${code}`]);
+      await assert.rejects(fail(), MimirBetaSimulationError, `${label} unchanged Custom3 is hard`);
+      accounts[dlmmPool] = poolAt(after === 0 ? -22_402 : -22_398);
+      await assert.rejects(fail(), MimirBetaStalePreparationError, `${label} ${before}->${after} stale`);
+      await assert.rejects(fail(undefined, "11111111111111111111111111111111"), MimirBetaSimulationError, `${label} unrelated program stays hard`);
+      await assert.rejects(fail({ InstructionError: [0, { Custom: 7 }] }), MimirBetaSimulationError, `${label} unrelated code stays hard`);
+      await assert.rejects(fail(undefined, f.programId, "7"), MimirBetaSimulationError, `${label} mismatched log code stays hard`);
+      const movedPool = accounts[dlmmPool], oldKey = worlds[before]!.key, oldArray = accounts[oldKey];
+      const rebound = Buffer.from(movedPool.data, "base64"); rebound[152] ^= 1;
+      for (const bad of [{ ...movedPool, owner: "11111111111111111111111111111111" },
+        { ...movedPool, data: rebound.toString("base64") }]) {
+        accounts[dlmmPool] = bad;
+        await assert.rejects(fail(), MimirBetaSimulationError, `${label} moved, invalid pool identity/binding stays hard`);
+        accounts[dlmmPool] = movedPool;
+      }
+      accounts[oldKey] = { ...oldArray, owner: "11111111111111111111111111111111" };
+      await assert.rejects(fail(), MimirBetaSimulationError, `${label} moved, wrong old-array owner stays hard`);
+      accounts[oldKey] = oldArray;
+      const nextKey = worlds[after]!.key, nextGood = accounts[nextKey];
+      for (const bad of [null, { ...nextGood, data: Buffer.alloc(10_136).toString("base64") }]) {
+        accounts[nextKey] = bad;
+        await assert.rejects(fail(), MimirBetaSimulationError, `${label} moved, invalid required new array is hard`);
+      }
+      accounts[nextKey] = nextGood;
+      const fresh = await prepare(f, accounts);
+      assert.deepEqual(fresh.instruction.accounts, p.instruction.accounts.map((a) =>
+        a.address === worlds[before]!.key ? { ...a, address: worlds[after]!.key } : a), `${label} fresh canonical PDA`);
+      assert.deepEqual(fresh.instruction.data, p.instruction.data, `${label} same instruction bytes`);
+      assert.equal(fresh.instruction.accounts.length, p.instruction.accounts.length, `${label} same account count`);
+      assert.equal(fresh.computeUnitLimit, p.computeUnitLimit, `${label} same CU`);
+      accounts[dlmmPool] = poolAt(before === 0 ? -22_402 : -22_398);
+      const key = worlds[before]!.key, good = accounts[key];
+      const wrongRelation = Buffer.from(good.data, "base64"); wrongRelation.writeBigInt64LE(1n, 8);
+      for (const [kind, bad] of [
+        ["owner", { ...good, owner: "11111111111111111111111111111111" }],
+        ["PDA relation", { ...good, data: wrongRelation.toString("base64") }],
+        ["missing", null], ["uninitialized", { ...good, data: Buffer.alloc(10_136).toString("base64") }],
+      ] as const) {
+        accounts[key] = bad;
+        await assert.rejects(fail(), MimirBetaSimulationError, `${label} unchanged ${kind} is hard`);
+      }
+      accounts[key] = good;
+    }
+  }
+  // Exercise the planner's one automatic rebuild with the real preparer and its retained-cohort classifier.
+  const { assessMimirRefresh } = await import("../src/beta/refreshPlanner.js");
+  const { getCompiledTransactionMessageDecoder } = await import("@solana/transaction-messages");
+  const accounts = { ...dlmm.accounts, ...Object.fromEntries(worlds.map((w) => [w.key, w.account])), [dlmmPool]: poolAt(-22_402) };
+  let builds = 0, simulations = 0, hashes = 0;
+  const readiness = await assessMimirRefresh({ programId: dlmm.programId, payer: dlmm.request.feed,
+    target: { kind: "classic", feedConfig: dlmm.request.feed },
+    consumer: { instructions: [{ programAddress: "11111111111111111111111111111111" as Address, accounts: [], data: Uint8Array.of(0) }], computeUnits: 1_000 },
+    rpc: {
+      getLatestBlockhash: () => ({ send: async () => ({ value: { blockhash: worlds[hashes++ % 2]!.key, lastValidBlockHeight: 99n } }) }),
+      simulateTransaction: (wire: string) => ({ send: async () => {
+        const message = getCompiledTransactionMessageDecoder().decode(Buffer.from(wire, "base64"));
+        assert.ok(message.staticAccounts.includes(worlds[simulations === 0 ? 0 : 1]!.key), "simulation uses current prepared vector");
+        if (++simulations === 1) {
+          accounts[dlmmPool] = poolAt(-22_398);
+          return { value: { err: { InstructionError: [0, { Custom: 3 }] },
+            logs: [`Program ${dlmm.programId} invoke [1]`, `Program ${dlmm.programId} failed: custom program error: 0x3`] } };
+        }
+        assert.ok(!message.staticAccounts.includes(worlds[0]!.key), "rebuilt simulation excludes stale PDA");
+        return { value: { err: null, unitsConsumed: 1_000n } };
+      } }),
+    } as never,
+    buildRefreshGroup: async () => {
+      builds++;
+      const p = await prepare(dlmm, accounts);
+      return { updates: [], publish: { instructions: [p.instruction], computeUnitBound: p.computeUnitLimit }, preparationDrift: p.preparationDrift,
+        check: { account: dlmm.request.feed, kind: "classic-snapshot", slotOffset: 116, revisionOffset: 96, statusOffset: 104,
+          expectedStatus: 0, validUntilSlotOffset: 124, snapshotSourceOffset: 107, expectedSnapshotSource: 5, config: dlmm.request.feed } };
+    } });
+  assert.equal(readiness.state, "needs-full-refresh");
+  assert.equal(builds, 2, "normal V1 preparer rebuilt once");
+  assert.equal(simulations, 3, "stale refresh, rebuilt refresh and final inline consumer simulated");
+  assert.ok(hashes >= 2, "rebuild gets a new blockhash");
 }
 // Venue-unavailable rows (program 130, never terminal at refresh): a venue-disabled status plans the same vector, stamped NOT_READY on a
 // CLMM/CPMM/DLMM private ring (blank rings take the source adapter) and PAUSED otherwise; an authenticated primary in an unsupported

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import type { Address } from "@solana/kit";
-import { createInjectedPoolDiscovery } from "../src/beta/discovery.js";
-import { mimirBetaCapturePoolCoreLayout, mimirBetaCaptureScanDescriptors, type MimirBetaCapturedAccount } from "../src/beta/capture.js";
+import { buildMimirBetaPoolCreationBinding, createInjectedPoolDiscovery, type MimirBetaEligiblePool } from "../src/beta/discovery.js";
+import { decodeMimirBetaCaptureCandidate, MIMIR_BETA_TOKEN_2022_PROGRAM_ID, mimirBetaCapturePoolCoreLayout, mimirBetaCaptureScanDescriptors, type MimirBetaCapturedAccount } from "../src/beta/capture.js";
 import { base64, fromBase64 } from "../src/beta/bytes.js";
-import { MimirBetaError, MimirBetaSimulationError, MimirBetaStalePreparationError } from "../src/beta/errors.js";
+import { MimirBetaError, MimirBetaSimulationError, MimirBetaStalePreparationError, mimirBetaSimulationFailure } from "../src/beta/errors.js";
 import { proveMimirBetaPreparationDrift, runMimirBetaRefreshEvidenceCohort, simulateExactPostAccounts } from "../src/beta/live.js";
 import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
 import type { MimirBetaAccount } from "../src/beta/types.js";
@@ -108,7 +108,8 @@ for (const client of [rpc(106n, Uint8Array.of(1, 2)), rpc(100n, Uint8Array.of(1,
   await assert.rejects(() => simulate(client), (error) => error instanceof MimirBetaSimulationError && !(error instanceof MimirBetaStalePreparationError) &&
     error.customCode === 54 && error.instructionIndex === 0 && error.programId === program && error.logs.length === 2);
 }
-for (const [code, failedProgram] of [[99_999, program], [1, fixtureAddress(82)]] as const) {
+// No retained authenticated DLMM pool closure means Custom 3 stays structural.
+for (const [code, failedProgram] of [[3, program], [99_999, program], [1, fixtureAddress(82)]] as const) {
   await assert.rejects(() => simulate(rpc(106n, Uint8Array.of(1, 3), code, failedProgram)), (error) =>
     error instanceof MimirBetaSimulationError && error.code === "SIMULATION_FAILED" && error.customCode === code && error.programId === failedProgram);
 }
@@ -337,4 +338,41 @@ console.log("beta preparation drift tests passed");
   assert.ok(wide.calls.every((call) => call.addresses.length <= 100) && wide.calls.length < 10);
   const down = { getMultipleAccounts: () => ({ send: async () => { throw new Error("rpc down"); } }) };
   await assert.rejects(readMimirBetaAccountCohort(down as never, requested, "confirmed"), /rpc down/);
+}
+
+// Supported Token2022 DLMM vault allocations use the canonical extension parser during drift authentication.
+{
+  const f = await makeBetaCaptureFixture("meteora-dlmm", { seed: 979, activeId: -22_402, binStep: 1 });
+  for (const length of [165, 170]) {
+    const retained = new Map(f.input.accounts.map((a) => [a.address, { ...a, lamports: 1n, data: a.data.slice() }]));
+    const mint = f.input.pair.baseMint, vault = f.input.expectedPlan.baseVault;
+    const m = retained.get(mint)!, md = new Uint8Array(226); md.set(m.data); md[165] = 1;
+    const mv = new DataView(md.buffer); mv.setUint16(166, 25, true); mv.setUint16(168, 56, true);
+    mv.setBigUint64(202, 0x3ff0000000000000n, true); mv.setBigUint64(218, 0x3ff0000000000000n, true);
+    retained.set(mint, { ...m, owner: MIMIR_BETA_TOKEN_2022_PROGRAM_ID, data: md });
+    const v = retained.get(vault)!, vd = new Uint8Array(length); vd.set(v.data);
+    if (length === 170) { vd[165] = 2; new DataView(vd.buffer).setUint16(166, 7, true); }
+    retained.set(vault, { ...v, owner: MIMIR_BETA_TOKEN_2022_PROGRAM_ID, data: vd });
+    for (const a of retained.values()) if (a.data.length === 10_136) a.data[16] = 1;
+    const candidate = await decodeMimirBetaCaptureCandidate({ ...f.input, accounts: [...retained.values()] });
+    assert.equal(candidate.adapterVersion, 1);
+    const pool = { ...candidate, readPlan: f.input.expectedPlan,
+      creation: buildMimirBetaPoolCreationBinding(candidate) } as unknown as MimirBetaEligiblePool;
+    const old = f.input.expectedPlan.auxiliary.find((n) => n.role === "depth-bin-array" && n.index === "-321")!.address;
+    const instruction = { programAddress: program, data: Uint8Array.of(89), accounts: [...pool.creation.staticAccounts.map((a) => a.address), old]
+      .map((address) => ({ address, isSigner: false, isWritable: false })) };
+    const current = new Map(retained), primary = retained.get(pool.pool)!, data = primary.data.slice();
+    new DataView(data.buffer).setInt32(76, -22_398, true); current.set(pool.pool, { ...primary, data });
+    const client = { getMultipleAccounts: (keys: readonly Address[]) => ({ send: async () => ({ context: { slot: 13n },
+      value: keys.map((key) => current.has(key) ? rpcAccount(current.get(key)!) : null) }) }) };
+    const failure = new MimirBetaSimulationError(mimirBetaSimulationFailure({ InstructionError: [0, { Custom: 3 }] },
+      [`Program ${program} invoke [1]`, `Program ${program} failed: custom program error: 0x3`], program, [instruction]));
+    const prove = () => proveMimirBetaPreparationDrift(client as never, retained, 12n, program, "confirmed", failure, [instruction], [pool]);
+    await assert.rejects(prove(), MimirBetaStalePreparationError, `Token2022 vault length ${length}`);
+    if (length === 170) {
+      const invalid = vd.slice(); new DataView(invalid.buffer).setUint16(166, 99, true);
+      current.set(vault, { ...current.get(vault)!, data: invalid });
+      await assert.rejects(prove(), (error) => error === failure, "unsupported fresh TLV stays hard");
+    }
+  }
 }

@@ -578,3 +578,54 @@ async function multiReadSession(name: string, prefetched: readonly (readonly [Pu
   }
   console.log("plan session supplied-Clock multi-read tests passed");
 }
+
+// A proven exact-instruction vector drift discards the plan/blockhash and rebuilds once; no sends occur here.
+{
+  const { assessMimirRefresh } = await import("../src/beta/refreshPlanner.js");
+  const { MimirBetaStalePreparationError } = await import("../src/beta/errors.js");
+  const { getCompiledTransactionMessageDecoder } = await import("@solana/transaction-messages");
+  const stale = () => new MimirBetaStalePreparationError({ reason: "source-drift", address: key(), observedSlot: 1n,
+    currentSlot: 2n, observedUnixTimestamp: null, currentUnixTimestamp: null });
+  for (const scenario of ["recover", "twice", "structural", "consumer", "other-code"] as const) {
+    let builds = 0, hashes = 0, diagnoses = 0, simulations = 0;
+    const old = key(), fresh = key(), seen: string[] = [];
+    const mock = {
+      getLatestBlockhash: () => ({ send: async () => ({ value: { blockhash: key(), lastValidBlockHeight: BigInt(++hashes) } }) }),
+      simulateTransaction: (wire: string) => ({ send: async () => {
+        const msg = getCompiledTransactionMessageDecoder().decode(Buffer.from(wire, "base64"));
+        seen.push(msg.lifetimeToken);
+        if (++simulations > 1 && scenario === "recover") return { value: { err: null, unitsConsumed: 1_000n } };
+        const code = scenario === "other-code" ? 99 : 3;
+        return { value: { err: { InstructionError: [scenario === "consumer" ? 1 : 0, { Custom: code }] },
+          logs: [`Program ${scenario === "consumer" ? consumerProgram : program} invoke [1]`,
+            `Program ${scenario === "consumer" ? consumerProgram : program} failed: custom program error: 0x${code.toString(16)}`] } };
+      } }),
+    };
+    const run = assessMimirRefresh({ programId: program, payer, target: { kind: "classic", feedConfig: key() }, consumer: consumer([key()], 1, 100),
+      rpc: mock as never, buildRefreshGroup: async (_target, reuse) => {
+        builds++;
+        if (builds === 2) assert.equal(reuse, undefined, "fresh preparation discards cached inputs");
+        return { updates: [], publish: unit([ix(89, [builds === 1 ? old : fresh], 96)], 100_000), check,
+          preparationDrift: async (err) => {
+            diagnoses++;
+            assert.deepEqual((err as { InstructionError: unknown }).InstructionError, [0, { Custom: scenario === "other-code" ? 99 : 3 }]);
+            if (scenario === "structural" || scenario === "other-code") throw new Error("hard failure");
+            throw stale();
+          } };
+      } });
+    if (scenario === "twice") await assert.rejects(run, MimirBetaStalePreparationError);
+    else {
+      const result = await run;
+      if (scenario === "recover") {
+        assert.equal(result.state, "needs-full-refresh");
+        if (result.state === "needs-full-refresh" && result.plan.mode === "inline") {
+          assert.ok(result.plan.instructions.some((i) => i.accounts.some((a) => a.address === fresh)));
+          assert.ok(result.plan.instructions.every((i) => i.accounts.every((a) => a.address !== old)));
+        }
+      } else assert.equal(result.state, "not-ready");
+    }
+    assert.equal(builds, scenario === "recover" || scenario === "twice" ? 2 : 1);
+    assert.equal(diagnoses, scenario === "consumer" ? 0 : scenario === "twice" ? 2 : 1);
+    if (builds === 2) { assert.ok(hashes >= 2); assert.notEqual(seen[0], seen[1], "new message uses fresh blockhash"); }
+  }
+}
