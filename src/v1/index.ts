@@ -9,7 +9,7 @@ export * from "./definition.js";
 export * from "./composite.js";
 export * from "./abi2.js";
 export * from "./publication.js";
-export type { MimirV1PreparedRefresh, MimirV1RefreshOptions } from "./refresh.js";
+export type { MimirV1PreparedRefresh, MimirV1PreparedRefreshResult, MimirV1RefreshOptions } from "./refresh.js";
 
 // The refresh preparers read through @solana/web3.js: loaded on first call so this entry stays browser-safe (also `./v1/refresh`).
 type Refresh = typeof import("./refresh.js");

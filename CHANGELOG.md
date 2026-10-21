@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0-v1.14.6
+
+- `prepareMimirV1ClassicRefresh` and `prepareMimirV1CompositeRefresh` return `MimirV1PreparedRefreshResult` (`MimirV1PreparedRefresh` with a required `unavailableRows`): direct readers written against v1.14.4 compile unchanged, while `unavailableRows` stays optional on `MimirV1PreparedRefresh` for other producers. No runtime change.
+
 ## 0.5.0-v1.14.5
 
 - V1 existing-feed refresh: an authenticated auxiliary in an unsupported schema (canonical address, venue owner) is venue-unavailable like main9c: a Raydium CLMM or CPMM observation discriminator, a Raydium CLMM tick-array discriminator, and a DLMM bin-array discriminator, declared version outside 1..=3 or nonzero padding (including arrays discovery accepted and routeable neighbours). The row keeps its vector and is reported in `unavailableRows` as `venue-schema` with the `ring_takes_not_ready` stamp. A wrong owner, a substituted identity or a missing required account still refuses.

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import bs58 from "bs58";
 import type { Address } from "@solana/kit";
 import { buildMimirV1FusedCompositeRefreshInstruction, decodeV1ClassicFeed, decodeV1CompositeFeed, mimirV1RefreshComputeUnitLimit,
-  prepareMimirV1ClassicRefresh, prepareMimirV1CompositeRefresh, type MimirV1PreparedRefresh } from "../src/v1/index.js";
+  prepareMimirV1ClassicRefresh, prepareMimirV1CompositeRefresh } from "../src/v1/index.js";
 import { mimirV1RowVectors } from "../src/v1/refresh.js";
 import { mimirExecutableGenerationPins } from "../src/internal/nativeMonoRefreshCore.js";
 import { getProgramDerivedAddress } from "@solana/kit";
@@ -245,8 +246,8 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
   const c = load("composite_n2.json");
   const cp = await prepare(c, patch(c, "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", 904, (d) => { d[82] = 1; }));
   assert.deepEqual(metas(cp), c.expected.accounts, "composite disabled component metas");
-  assert.equal(cp.unavailableRows?.length, 1);
-  assert.equal(cp.unavailableRows?.[0]?.reason, "venue-disabled");
+  assert.equal(cp.unavailableRows.length, 1);
+  assert.equal(cp.unavailableRows[0]!.reason, "venue-disabled");
 }
 // Adaptive Orca refresh: the CREATE-only Oracle admission is neither read nor required (vector [B,Q,P,C,L,A,U]); whatever the Oracle's
 // trade_enable_timestamp, or with no Oracle at all, the row plans the same metas.
@@ -267,7 +268,7 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
     assert.ok(!read.has(oracle), `adaptive Orca T=${t}: Oracle not read`);
   }
 }
-// Source compatibility (tsc): an existing producer of the exported result, without `unavailableRows`, still assigns.
-export const legacyPreparedRefresh = (p: MimirV1PreparedRefresh): MimirV1PreparedRefresh =>
-  ({ instruction: p.instruction, computeUnitLimit: 1, contextSlot: 1n, mode: "publish" });
+// Source compatibility (strict tsc): a producer without `unavailableRows` still assigns; direct preparer readers need no optional chaining.
+execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", "--module", "NodeNext",
+  "--moduleResolution", "NodeNext", "tests/fixtures/v1PreparedRefreshCompat.ts"], { stdio: "inherit" });
 console.log(`v1Refresh: ${names.length} fixtures ok`);

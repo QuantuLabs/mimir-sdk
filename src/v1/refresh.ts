@@ -54,6 +54,9 @@ export interface MimirV1PreparedRefresh {
   readonly unavailableRows?: readonly MimirV1UnavailableRow[];
 }
 
+/** What the preparers return: `unavailableRows` is always set. */
+export type MimirV1PreparedRefreshResult = MimirV1PreparedRefresh & { readonly unavailableRows: readonly MimirV1UnavailableRow[] };
+
 export interface MimirV1UnavailableRow {
   readonly row: number;
   readonly reason: "venue-disabled" | "venue-schema";
@@ -252,7 +255,7 @@ async function mimirV1RowPlan(connection: Connection, rows: readonly Readonly<{ 
 export async function prepareMimirV1ClassicRefresh(connection: Connection, feed: Address, opts: MimirV1RefreshOptions & Readonly<{
   /** Proof `EV_AGE`; default the feed's `max_snapshot_age_slots`. */
   declaredMaxSnapshotAge?: number;
-}> = {}): Promise<MimirV1PreparedRefresh> {
+}> = {}): Promise<MimirV1PreparedRefreshResult> {
   const programId = opts.programId ?? MIMIR_V1_MAINNET_PROGRAM_ID; const mode = opts.mode ?? "publish";
   const account = await readProgramAccount(connection, feed, programId, opts.commitment ?? "confirmed");
   const decoded = decodeV1ClassicFeed(account.data, feed);
@@ -279,7 +282,7 @@ export async function prepareMimirV1ClassicRefresh(connection: Connection, feed:
 
 /** tag87 for a V1 composite: one read of the composite + AdminConfig (fee cap, treasury), then the per-row vectors. `payer` signs and pays the fee. */
 export async function prepareMimirV1CompositeRefresh(connection: Connection, composite: Address, payer: Address,
-  opts: MimirV1RefreshOptions = {}): Promise<MimirV1PreparedRefresh> {
+  opts: MimirV1RefreshOptions = {}): Promise<MimirV1PreparedRefreshResult> {
   const programId = opts.programId ?? MIMIR_V1_MAINNET_PROGRAM_ID; const mode = opts.mode ?? "publish";
   const commitment = opts.commitment ?? "confirmed";
   const [[adminConfig], [registry]] = await Promise.all([findMimirV1AdminConfigPda(programId), findMimirV1RegistryPda(programId)]);
