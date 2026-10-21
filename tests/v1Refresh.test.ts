@@ -223,6 +223,25 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
       await assert.rejects(fail(undefined, "11111111111111111111111111111111"), MimirBetaSimulationError, `${label} unrelated program stays hard`);
       await assert.rejects(fail({ InstructionError: [0, { Custom: 7 }] }), MimirBetaSimulationError, `${label} unrelated code stays hard`);
       await assert.rejects(fail(undefined, f.programId, "7"), MimirBetaSimulationError, `${label} mismatched log code stays hard`);
+      const vault = "81BadRGfaHFpAmuXpJ65k8tYtUWsZ54EFSmsVo1rbDTV", goodVault = accounts[vault];
+      accounts[vault] = { ...goodVault, owner: "11111111111111111111111111111111" };
+      await assert.rejects(fail(), (error) => error instanceof MimirBetaSimulationError && error.code === "SIMULATION_FAILED",
+        `${label} moved, wrong DLMM vault owner stays hard`);
+      accounts[vault] = goodVault;
+      if (label === "Composite component") {
+        const companion = "CP222Ubb6wY2J3EnMbMmEGGQdgGWDcUADa358LDN7HxX", good = accounts[companion];
+        assert.ok(p.instruction.accounts.some((a) => a.address === companion), "companion is supplied by the failed instruction");
+        for (const [kind, bad] of [
+          ["owner", { ...good, owner: "11111111111111111111111111111111" }], ["missing", null],
+          ["executable", { ...good, executable: !good.executable }],
+          ["length", { ...good, data: Buffer.from(good.data, "base64").subarray(1).toString("base64") }],
+        ] as const) {
+          accounts[companion] = bad;
+          await assert.rejects(fail(), (error) => error instanceof MimirBetaSimulationError && error.code === "SIMULATION_FAILED",
+            `${label} moved, companion ${kind} stays hard`);
+        }
+        accounts[companion] = good;
+      }
       const movedPool = accounts[dlmmPool], oldKey = worlds[before]!.key, oldArray = accounts[oldKey];
       const rebound = Buffer.from(movedPool.data, "base64"); rebound[152] ^= 1;
       for (const bad of [{ ...movedPool, owner: "11111111111111111111111111111111" },

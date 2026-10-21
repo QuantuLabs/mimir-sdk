@@ -199,6 +199,10 @@ export async function proveMimirBetaPreparationDrift(rpc: MimirBetaPlanningRpc, 
     if (!pools.length) throw failure;
     const keys = [...rows.keys()].filter((key) => relevant.has(key));
     const current = await readMimirBetaAccountCohort(rpc, keys, commitment, observedSlot);
+    if (keys.some((key, i) => {
+      const before = rows.get(key)!, after = current.value[i];
+      return !after || after.owner !== before.owner || after.executable !== before.executable || after.data.length !== before.data.length;
+    })) throw failure;
     const now = new Map(keys.map((key, i) => [key, current.value[i]]));
     let moved: Address | undefined;
     try {
