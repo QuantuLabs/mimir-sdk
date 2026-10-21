@@ -184,7 +184,8 @@ async function simulateExact(rpc: MimirBetaPlanningRpc, wire: Uint8Array, minCon
 
 export async function proveMimirBetaPreparationDrift(rpc: MimirBetaPlanningRpc, rows: ReadonlyMap<Address, MimirBetaAccount>,
   observedSlot: bigint, mimirProgram: Address, commitment: "confirmed" | "finalized", failure: unknown,
-  instructions: readonly MimirBetaInstruction[], plannedPools: readonly MimirBetaEligiblePool[] = []): Promise<never> {
+  instructions: readonly MimirBetaInstruction[], plannedPools: readonly MimirBetaEligiblePool[] = [],
+  absentAddresses: readonly Address[] = []): Promise<never> {
   if (!(failure instanceof MimirBetaSimulationError) || failure.programId !== mimirProgram ||
       (failure.customCode !== 3 && failure.customCode !== 46 && failure.customCode !== 54 && failure.customCode !== 56)) throw failure;
   const relevant = new Set(instructions.filter((instruction) => instruction.programAddress === mimirProgram)
@@ -197,10 +198,12 @@ export async function proveMimirBetaPreparationDrift(rpc: MimirBetaPlanningRpc, 
     const supplied = failed.accounts.map((meta) => meta.address);
     const pools = plannedPools.filter((pool) => pool.creation.adapterType === 3 && supplied.includes(pool.pool));
     if (!pools.length) throw failure;
-    const keys = [...rows.keys()].filter((key) => relevant.has(key));
+    const keys = [...new Set([...rows.keys(), ...absentAddresses])].filter((key) => relevant.has(key));
     const current = await readMimirBetaAccountCohort(rpc, keys, commitment, observedSlot);
     if (keys.some((key, i) => {
-      const before = rows.get(key)!, after = current.value[i];
+      const before = rows.get(key), after = current.value[i];
+      // A supplied role prepared as absent has no authenticated envelope; it must remain absent.
+      if (!before) return after !== null;
       return !after || after.owner !== before.owner || after.executable !== before.executable || after.data.length !== before.data.length;
     })) throw failure;
     const now = new Map(keys.map((key, i) => [key, current.value[i]]));

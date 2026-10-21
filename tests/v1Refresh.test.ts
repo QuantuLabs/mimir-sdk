@@ -228,17 +228,19 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
       await assert.rejects(fail(), (error) => error instanceof MimirBetaSimulationError && error.code === "SIMULATION_FAILED",
         `${label} moved, wrong DLMM vault owner stays hard`);
       accounts[vault] = goodVault;
-      if (label === "Composite component") {
-        const companion = "CP222Ubb6wY2J3EnMbMmEGGQdgGWDcUADa358LDN7HxX", good = accounts[companion];
-        assert.ok(p.instruction.accounts.some((a) => a.address === companion), "companion is supplied by the failed instruction");
+      // Every present supplied row role: primary/companion pools, converter rows, vaults, mints and arrays.
+      for (const companion of new Set(p.instruction.accounts.map((a) => a.address))) {
+        const good = accounts[companion];
+        if (!good || good.owner === f.programId || good.executable || good.owner.startsWith("BPFLoader")) continue;
         for (const [kind, bad] of [
           ["owner", { ...good, owner: "11111111111111111111111111111111" }], ["missing", null],
           ["executable", { ...good, executable: !good.executable }],
-          ["length", { ...good, data: Buffer.from(good.data, "base64").subarray(1).toString("base64") }],
+          ["shorter", { ...good, data: Buffer.from(good.data, "base64").subarray(1).toString("base64") }],
+          ["longer", { ...good, data: Buffer.concat([Buffer.from(good.data, "base64"), Buffer.alloc(1)]).toString("base64") }],
         ] as const) {
           accounts[companion] = bad;
           await assert.rejects(fail(), (error) => error instanceof MimirBetaSimulationError && error.code === "SIMULATION_FAILED",
-            `${label} moved, companion ${kind} stays hard`);
+            `${label} moved, companion ${companion} ${kind} stays hard`);
         }
         accounts[companion] = good;
       }
@@ -278,6 +280,31 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
       }
       accounts[key] = good;
     }
+  }
+  // R2: real Classic Orca primary + DLMM converter, with a supplied sparse tick absent at preparation.
+  {
+    const [tick, tickAccount] = Object.entries<any>(converter.accounts).find(([, a]) =>
+      a?.owner.startsWith("whir") && Buffer.from(a.data, "base64").length === 9988)!;
+    const accounts = { ...converter.accounts, ...Object.fromEntries(worlds.map((w) => [w.key, w.account])),
+      [dlmmPool]: poolAt(-22_402), [tick]: null };
+    const p = await prepare(converter, accounts);
+    assert.ok(p.instruction.accounts.some((a) => a.address === tick), "sparse companion is supplied");
+    const fail = () => p.preparationDrift!({ InstructionError: [0, { Custom: 3 }] },
+      [`Program ${converter.programId} invoke [1]`, `Program ${converter.programId} failed: custom program error: 0x3`]);
+    accounts[dlmmPool] = poolAt(-22_398);
+    await assert.rejects(fail(), MimirBetaStalePreparationError, "unchanged absence permits authenticated movement");
+    for (const [kind, account] of [["authentic", tickAccount],
+      ["foreign owner", { ...tickAccount, owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" }],
+      ["executable", { ...tickAccount, executable: true }],
+      ["empty System", { ...tickAccount, owner: "11111111111111111111111111111111", data: "" }]] as const) {
+      accounts[tick] = account;
+      await assert.rejects(fail(), (e) => e instanceof MimirBetaSimulationError && e.code === "SIMULATION_FAILED",
+        `formerly absent ${kind} companion stays hard`);
+    }
+    accounts[tick] = { ...tickAccount, owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" };
+    await assert.rejects(prepare(converter, accounts), /ACCOUNT_OWNER_MISMATCH:Orca tick owner mismatch/);
+    accounts[dlmmPool] = poolAt(-22_402);
+    await assert.rejects(fail(), MimirBetaSimulationError, "foreign owner without movement stays hard");
   }
   // Exercise the planner's one automatic rebuild with the real preparer and its retained-cohort classifier.
   const { assessMimirRefresh } = await import("../src/beta/refreshPlanner.js");

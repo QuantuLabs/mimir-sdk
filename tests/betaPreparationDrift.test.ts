@@ -376,3 +376,53 @@ console.log("beta preparation drift tests passed");
     }
   }
 }
+
+// Custom3 class closure: pin envelopes, absence, and every DLMM array authentication field.
+{
+  const f = await makeBetaCaptureFixture("meteora-dlmm", { seed: 980, activeId: -22_402, binStep: 1 });
+  const retained = new Map(f.input.accounts.map((a) => [a.address, { ...a, lamports: 1n, data: a.data.slice() }]));
+  for (const a of retained.values()) if (a.data.length === 10_136) a.data[16] = 1;
+  const candidate = await decodeMimirBetaCaptureCandidate({ ...f.input, accounts: [...retained.values()] });
+  const pool = { ...candidate, readPlan: f.input.expectedPlan, creation: buildMimirBetaPoolCreationBinding(candidate) } as unknown as MimirBetaEligiblePool;
+  const oldKey = f.input.expectedPlan.auxiliary.find((n) => n.role === "depth-bin-array" && n.index === "-321")!.address;
+  const newKey = f.input.expectedPlan.auxiliary.find((n) => n.role === "depth-bin-array" && n.index === "-320")!.address;
+  const oracle = fixtureAddress(2001), programData = "DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU" as Address;
+  for (const key of [oracle, programData]) retained.set(key, { address: key, owner: program, executable: false, lamports: 1n, data: new Uint8Array(45) });
+  const absent = fixtureAddress(2002);
+  const instruction = { programAddress: program, data: Uint8Array.of(89), accounts:
+    [...pool.creation.staticAccounts.map((a) => a.address), oldKey, oracle, programData, absent]
+      .map((address) => ({ address, isSigner: false, isWritable: false })) };
+  const current = new Map<Address, MimirBetaAccount | null>(retained), primary = retained.get(pool.pool)!, moved = primary.data.slice();
+  new DataView(moved.buffer).setInt32(76, -22_398, true); current.set(pool.pool, { ...primary, data: moved });
+  const client = { getMultipleAccounts: (keys: readonly Address[]) => ({ send: async () => ({ context: { slot: 13n },
+    value: keys.map((key) => { const a = current.get(key); return a ? { ...rpcAccount(a), executable: a.executable } : null; }) }) }) };
+  const failure = new MimirBetaSimulationError(mimirBetaSimulationFailure({ InstructionError: [0, { Custom: 3 }] },
+    [`Program ${program} invoke [1]`, `Program ${program} failed: custom program error: 0x3`], program, [instruction]));
+  const prove = () => proveMimirBetaPreparationDrift(client as never, retained, 12n, program, "confirmed", failure, [instruction], [pool], [absent]);
+  await assert.rejects(prove(), MimirBetaStalePreparationError, "unchanged pins and absence permit movement");
+  for (const key of [oracle, programData]) {
+    const good = current.get(key)!;
+    for (const bad of [null, { ...good, owner: SYSVAR }, { ...good, executable: true }, { ...good, data: new Uint8Array(44) }]) {
+      current.set(key, bad);
+      await assert.rejects(prove(), (e) => e === failure, `pin ${key} envelope keeps original failure`);
+    }
+    current.set(key, good);
+  }
+  for (const account of [primary, { ...primary, owner: SYSVAR }, { ...primary, data: new Uint8Array(0) }]) {
+    current.set(absent, { ...account, address: absent });
+    await assert.rejects(prove(), (e) => e === failure, "newly present role always keeps original failure");
+  }
+  current.set(absent, null);
+  for (const key of [oldKey, newKey]) {
+    const good = current.get(key)!;
+    const corrupt = (offset: number) => { const data = good.data.slice(); data[offset] ^= 0xff; return { ...good, data }; };
+    for (const bad of [null, { ...good, owner: SYSVAR }, { ...good, executable: true },
+      { ...good, data: good.data.slice(1) }, { ...good, data: new Uint8Array(10_137) },
+      ...[0, 8, 16, 17, 24].map(corrupt)]) {
+      current.set(key, bad);
+      await assert.rejects(prove(), (e) => e === failure, `array ${key} metadata/schema/PDA binding keeps original failure`);
+    }
+    current.set(key, good);
+  }
+  await assert.rejects(prove(), MimirBetaStalePreparationError, "restored closure permits movement");
+}

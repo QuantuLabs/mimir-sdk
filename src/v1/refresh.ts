@@ -255,7 +255,8 @@ async function mimirV1RowPlan(connection: Connection, rows: readonly Readonly<{ 
     proveMimirBetaPreparationDrift(rpc,
       new Map([...accounts].filter((entry): entry is [Address, MimirBetaAccount] => entry[1] !== null)),
       BigInt(read.context.slot), instruction.programAddress, commitment,
-      new MimirBetaSimulationError(mimirBetaSimulationFailure(err, logs, instruction.programAddress, [instruction])), [instruction], pools);
+      new MimirBetaSimulationError(mimirBetaSimulationFailure(err, logs, instruction.programAddress, [instruction])), [instruction], pools,
+      [...accounts].flatMap(([address, account]) => account === null ? [address] : []));
   return { vectors, unavailableRows, preparationDrift };
 }
 
