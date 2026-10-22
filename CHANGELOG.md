@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0-v1.14.9
+
+- V1 DLMM refresh appends the canonical neighbour bin arrays on demand; CLMM depth window aligned to 50 ticks.
+- V1 mirrors the program's native lag confidence envelope; sampled refreshes are scheduled at `nextEligibleUnixTs`.
+
 ## 0.5.0-v1.14.8
 
 - V1 refresh exposes authenticated DLMM active-array drift diagnosis (Custom 3). Readiness rebuilds a proven stale vector once with a fresh blockhash; structural and unrelated failures stay hard. No extra instruction accounts, bytes or on-chain CU; diagnosis reads only on failure.
