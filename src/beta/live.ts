@@ -496,9 +496,14 @@ export async function mimirDlmmPointPreflight(pool: MimirBetaEligiblePool, rows:
   return sealedFloor ?? meteoraDlmmPointFloor(r.depth, fee, depthFloorBps) ?? refuse("econ-floor", "DLMM point depth cannot carry a non-zero fee floor");
 }
 
-/** DLMM bin arrays just outside the capture plan's depth window, so a routeable `active ± 1` vector is always in the coherent read. */
-export async function mimirDlmmRouteableEdgeArrays(pool: MimirBetaEligiblePool): Promise<readonly Address[]> {
+/**
+ * DLMM bin arrays just outside the capture plan's depth window, so a routeable `active ± 1` vector is always in the coherent read.
+ * With `activeId`, exactly the canonical arrays `floor(activeId/70) + offset` for the requested `offsets` (direct on-demand neighbours).
+ */
+export async function mimirDlmmRouteableEdgeArrays(pool: MimirBetaEligiblePool, activeId?: number,
+  offsets: readonly (-1 | 1)[] = [-1, 1]): Promise<readonly Address[]> {
   if (pool.creation.adapterType !== 3) return [];
+  if (activeId !== undefined) return Promise.all(offsets.map((offset) => mimirDlmmBinArrayAddress(pool, Math.floor(activeId / 70) + offset)));
   const indices = pool.readPlan.auxiliary.filter((entry) => entry.role === "depth-bin-array").map((entry) => Number(entry.index));
   if (indices.length === 0) return [];
   return Promise.all([Math.min(...indices) - 1, Math.max(...indices) + 1].map((index) => mimirDlmmBinArrayAddress(pool, index)));
@@ -616,7 +621,7 @@ export async function loadMimirBetaExistingLiveFeed(dependencies: MimirBetaLiveD
     ...mixedTemporalCandidates.flatMap(entry => entry ? [entry.sourceProgram, entry.sourceProgramData] : []), ...mixedDlmmAddresses,
     ...(proofRequirement === "mixed-bounded-v1" || dynamicAddresses.length > 0 ? [MIMIR_NATIVE_CLOCK_ADDRESS] : []), ...extraAddresses]);
   const dynamicAddressSet = new Set(dynamicAddresses);
-  const routeableEdges = (await Promise.all(pools.map(mimirDlmmRouteableEdgeArrays))).flat().filter((entry) => !dynamicAddressSet.has(entry));
+  const routeableEdges = (await Promise.all(pools.map((pool) => mimirDlmmRouteableEdgeArrays(pool)))).flat().filter((entry) => !dynamicAddressSet.has(entry));
   const witnessPda = strongOnlyB && onlyBTemporalRequested
     ? await deriveMimirBetaPda({ programId: dependencies.deployment.mimirProgramId, seed: "onlyb_witness", values: [addressBytes(feedId)] })
     : undefined;

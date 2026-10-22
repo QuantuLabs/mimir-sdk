@@ -345,7 +345,21 @@ export function buildMimirV1ReclaimExcessRentInstruction(a: Readonly<{ programId
 /** The decoded V1 feed (`decodeV1ClassicFeed` / `decodeV1CompositeFeed`): primary rows, then converter rows. */
 export type MimirV1RefreshRows = Readonly<{ rows: readonly Readonly<{ descriptor: V1Descriptor }>[]; converter: Readonly<{ rows: readonly Readonly<{ descriptor: V1Descriptor }>[] }> | null }>;
 
-/** Vectors vs the decoded descriptors (width, no duplicate role), converter admission; sysvar iff any row (converter included) has byte 11 == 1. */
+/**
+ * Window of an already-admitted direct DLMM recipe (program `families.rs`), the only rows that accept up to two row-local canonical
+ * neighbour bin arrays after their sealed `externalWidth` base: visible spot / native `legacy`, compact `point`, `dual` (native when
+ * ready and within the confidence cap, else point). `null` for every other recipe, routeable and legacy-binding rows included.
+ */
+export function mimirV1DirectDlmmWindow(d: Pick<V1Descriptor, "adapterType" | "adapterVersion" | "mode" | "externalWidth" | "temporalKind" | "bindingVersion">):
+  "legacy" | "point" | "dual" | null {
+  if (d.adapterType !== 3 || (d.adapterVersion !== 0 && d.adapterVersion !== 1) || d.bindingVersion === 0) return null;
+  const e = d.externalWidth - d.adapterVersion;
+  if (d.temporalKind === 0 && (d.mode === 1 && e === 4 || d.mode === 2 && e === 7)) return "legacy";
+  if (d.temporalKind === 6 && d.mode === 2 && e === 7) return "dual";
+  return d.temporalKind === 5 && d.mode === 5 && e === 6 ? "point" : null;
+}
+
+/** Vectors vs the decoded descriptors (base width plus 0..2 direct DLMM neighbours, no duplicate role), converter admission; sysvar iff any row (converter included) has byte 11 == 1. */
 function refreshVectors(tag: 87 | 89, feed: MimirV1RefreshRows, primary: readonly (readonly Address[])[], converter: readonly (readonly Address[])[]) {
   const ps = feed.rows.map((x) => x.descriptor); const cs = (feed.converter?.rows ?? []).map((x) => x.descriptor);
   if (primary.length !== ps.length || converter.length !== cs.length) betaError("INVALID_ARGUMENT", `V1 tag${tag} vector count`);
@@ -353,7 +367,7 @@ function refreshVectors(tag: 87 | 89, feed: MimirV1RefreshRows, primary: readonl
   const descriptors = [...ps, ...cs]; const vectors = [...primary, ...converter];
   vectors.forEach((v, i) => {
     const d = descriptors[i]!;
-    if (v.length !== d.externalWidth) betaError("INVALID_ARGUMENT", `V1 tag${tag} external vector width`);
+    if (v.length < d.externalWidth || v.length > d.externalWidth + (mimirV1DirectDlmmWindow(d) ? 2 : 0)) betaError("INVALID_ARGUMENT", `V1 tag${tag} external vector width`);
     const roles = v.filter((x, j) => !(x === MIMIR_BETA_SYSTEM_PROGRAM_ID && d.adapterType === 4 && j === 3));
     if (new Set(roles).size !== roles.length) betaError("INVALID_ARGUMENT", `V1 tag${tag} duplicate role inside one external vector`);
   });

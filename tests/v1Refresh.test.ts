@@ -182,6 +182,33 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
     await assert.rejects(vectors(accounts, d.memberships.map((m, j) => j === i ? { ...m, bindingVariant: 1, derived: true } : m)), /PLAN_STALE/, `${name} ${edge} edge routeable neighbour`);
   }
 }
+// On-demand canonical neighbour (bin 70, step 50, Legacy t=1, lower arm clipped): a visible window that passes appends nothing; a failing
+// one appends only the authentic lower array -1 -> 0 when it repairs the floor; thin, malformed or opted-out neighbours keep the base vector.
+{
+  const f = load("usdc_dlmm.json"), d = decodeV1ClassicFeed(Buffer.from(f.accounts[f.request.feed].data, "base64"));
+  const lowerKey = "2JGdvbwbKnfNTJhTDcrm9shbWiTqVgpKNvzxBGiF9FqW";
+  const thin = Buffer.from(bin70[dlmmActive].data, "base64"); thin.writeBigUInt64LE(100_000_000n, 64);
+  const neighbour = (y: bigint, index = 0n) => {
+    const a = Buffer.from(bin70[dlmmActive].data, "base64"); a.fill(0, 56); a.writeBigInt64LE(index, 8); a.writeBigUInt64LE(y, 64 + 69 * 144);
+    return { ...bin70[dlmmActive], data: a.toString("base64") };
+  };
+  const world = (active: string, lower: unknown) => ({ ...f.accounts, [dlmmPool]: bin70[dlmmPool], [dlmmActive]: { ...bin70[dlmmActive], data: active }, [lowerKey]: lower });
+  const vectors = async (accounts: typeof f.accounts, dlmmOptionalNeighbours?: boolean) =>
+    (await mimirV1RowVectors(staticConnection(f.slot, accounts), d.rows, d.memberships, { cluster: f.cluster, dlmmOptionalNeighbours }))[0]!;
+  const base = await vectors(world(bin70[dlmmActive].data, null));
+  assert.equal(base.length, 4);
+  assert.deepEqual(await vectors(world(bin70[dlmmActive].data, neighbour(10n ** 9n))), base, "clipped but passing: no neighbour");
+  assert.deepEqual(await vectors(world(thin.toString("base64"), neighbour(10n ** 9n))), [...base, lowerKey], "failing + clipped: lower only");
+  assert.deepEqual(await vectors(world(thin.toString("base64"), neighbour(10n ** 9n)), false), base, "opt-out: base only");
+  assert.deepEqual(await vectors(world(thin.toString("base64"), neighbour(1n))), base, "thin neighbour: base only");
+  assert.deepEqual(await vectors(world(thin.toString("base64"), neighbour(10n ** 9n, 1n))), base, "wrong stored index: base only");
+  assert.deepEqual(await vectors(world(thin.toString("base64"), null)), base, "absent neighbour: base only");
+  const p = await prepare(f, world(thin.toString("base64"), neighbour(10n ** 9n)));
+  const metas = p.instruction.accounts.map((a) => a.address);
+  assert.deepEqual(metas.slice(0, metas.length), [...f.expected.accounts.map((a: { address: string }) => a.address).slice(0, 2 + d.rows[0]!.descriptor.externalWidth),
+    lowerKey, ...f.expected.accounts.map((a: { address: string }) => a.address).slice(2 + d.rows[0]!.descriptor.externalWidth)], "tag89 trailer follows its own row");
+  assert.equal(Buffer.from(p.instruction.data).toString("hex"), f.expected.data, "trailer leaves instruction data unchanged");
+}
 // Custom3 after preparation: crossing DLMM array -321/-320 must discard the prepared vector, including converter rows.
 {
   const dlmm = load("usdc_dlmm.json"), converter = load("sol_quoted_orca.json");

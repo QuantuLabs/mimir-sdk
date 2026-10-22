@@ -28,6 +28,18 @@ const ex = meteoraDlmmPointDepth({ activeArray: array(35, { "-5": [0n, 1000n], "
   1: [5n, 0n], 2: [5n, 0n], 3: [5n, 0n], 4: [5n, 0n], 5: [1000n, 0n] }), active: 35, binStep: 10, tokenXIsBase: true, baseDecimals: 6, quoteDecimals: 6,
   token2022: null, baseReserve: 10n ** 9n, quoteReserve: 10n ** 9n });
 assert.deepEqual([ex.window, ex.sumX, ex.sumY, ex.twoSided], [4, 25n, 25n, true]);
+// Optional canonical neighbours: absent arrays clip their arm; a supplied lower/upper array credits only its own arm inside the same radius.
+{
+  const base = { active: 0, binStep: 10, tokenXIsBase: true, baseDecimals: 6, quoteDecimals: 6, token2022: null, baseReserve: 10n ** 9n, quoteReserve: 10n ** 9n };
+  const activeArray = array(0, { 0: [5n, 5n], 1: [5n, 0n] }), lowerArray = array(69, { "-5": [0n, 1000n], "-4": [0n, 7n], 0: [0n, 3n] });
+  const visible = meteoraDlmmPointDepth({ ...base, activeArray, legacy: true });
+  assert.deepEqual([visible.window, visible.sumX, visible.sumY, visible.ySide, visible.clippedLower, visible.clippedUpper], [5, 10n, 5n, 5n, true, false]);
+  const lower = meteoraDlmmPointDepth({ ...base, activeArray, lowerArray, legacy: true });
+  assert.deepEqual([lower.sumX, lower.sumY, lower.clippedLower], [10n, 15n, false], "bin -6 lies outside the Legacy radius");
+  assert.deepEqual([meteoraDlmmPointDepth({ ...base, activeArray, lowerArray }).sumY, meteoraDlmmPointDepth({ ...base, activeArray, upperArray: lowerArray }).sumX], [8n, 10n]);
+  const xOnly = meteoraDlmmPointDepth({ ...base, activeArray: array(0, { 0: [5n, 0n] }), legacy: true });
+  assert.deepEqual([xOnly.depth, xOnly.xSide > 0n, xOnly.ySide], [0n, true, 0n]);
+}
 // One-sided active bin is not qualified.
 assert.equal(meteoraDlmmPointDepth({ activeArray: array(0, { 0: [5n, 0n], 1: [5n, 0n] }), active: 0, binStep: 100, tokenXIsBase: true, baseDecimals: 6, quoteDecimals: 6,
   token2022: null, baseReserve: 10n, quoteReserve: 10n }).twoSided, false);

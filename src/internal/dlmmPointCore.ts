@@ -50,34 +50,47 @@ export interface MeteoraDlmmPointDepth {
   readonly twoSided: boolean;
   /** Point scale floor (`p_n, p >= 2^24`) and the per-bin 50 bps window guard (endpoint form, §2.2.1). */
   readonly guardOk: boolean;
+  /** Directional quote values of each arm, independent of the other arm being empty. */
+  readonly xSide: bigint; readonly ySide: bigint;
+  /** The window reaches past the supplied arrays: missing Y arm (`lower`) / X arm (`upper`). */
+  readonly clippedLower: boolean; readonly clippedUpper: boolean;
 }
 
 /**
- * Exact program mirror of the single-array compact point window (`observe_meteora_dlmm(…, DlmmDepthWindow::Point)`):
- * `activeArray` is the authenticated canonical bin array holding `active`; reserves are the oriented vault amounts.
+ * Exact program mirror of the compact point window (`observe_meteora_dlmm(…, DlmmDepthWindow::Point)`), or the Legacy window
+ * (`legacy`, radius `ceil(50/s)`, no guard): `activeArray` is the authenticated canonical bin array holding `active`, `lowerArray` /
+ * `upperArray` its optional canonical neighbours; reserves are the oriented vault amounts.
  */
 export function meteoraDlmmPointDepth(a: Readonly<{ activeArray: Uint8Array; active: number; binStep: number; tokenXIsBase: boolean;
-  baseDecimals: number; quoteDecimals: number; token2022: MeteoraDlmmToken2022Binding | null; baseReserve: bigint; quoteReserve: bigint }>): MeteoraDlmmPointDepth {
-  const d = meteoraDlmmPointWindowBins(a.binStep);
+  baseDecimals: number; quoteDecimals: number; token2022: MeteoraDlmmToken2022Binding | null; baseReserve: bigint; quoteReserve: bigint;
+  lowerArray?: Uint8Array | null; upperArray?: Uint8Array | null; legacy?: boolean }>): MeteoraDlmmPointDepth {
+  const d = meteoraDlmmPointWindowBins(a.binStep) + (a.legacy ? 1 : 0);
   const first = floorDiv(a.active, BINS_PER_ARRAY) * BINS_PER_ARRAY; const local = a.active - first;
-  const bin = (i: number) => ({ x: u64(a.activeArray, 56 + i * 144), y: u64(a.activeArray, 56 + i * 144 + 8) });
+  const lo = -(a.lowerArray ? BINS_PER_ARRAY : 0), hi = BINS_PER_ARRAY - 1 + (a.upperArray ? BINS_PER_ARRAY : 0);
+  const bin = (i: number) => {
+    const [data, at] = i < 0 ? [a.lowerArray!, i + BINS_PER_ARRAY] : i >= BINS_PER_ARRAY ? [a.upperArray!, i - BINS_PER_ARRAY] : [a.activeArray, i];
+    return { x: u64(data, 56 + at * 144), y: u64(data, 56 + at * 144 + 8) };
+  };
   let sumX = 0n; let sumY = 0n;
-  for (let i = Math.max(local - d, 0); i <= local; i += 1) sumY += bin(i).y;
-  for (let i = local; i <= Math.min(local + d, BINS_PER_ARRAY - 1); i += 1) sumX += bin(i).x;
+  for (let i = Math.max(local - d, lo); i <= local; i += 1) sumY += bin(i).y;
+  for (let i = local; i <= Math.min(local + d, hi); i += 1) sumX += bin(i).x;
+  if (sumX > U128_MAX || sumY > U128_MAX) throw new Error("ArithmeticOverflow");
   const activeBin = bin(local); const twoSided = activeBin.x > 0n && activeBin.y > 0n;
   const raw = meteoraDlmmPriceFromIdX64(a.active, a.binStep);
   const rawQuotePerBase = a.tokenXIsBase ? raw : (1n << 128n) / raw;
-  const [xQuote, yQuote] = sumX === 0n || sumY === 0n ? [0n, 0n] : a.tokenXIsBase ? [mulQ64(sumX, raw), sumY] : [sumX, mulQ64(sumY, rawQuotePerBase)];
+  const [xSide, ySide] = a.tokenXIsBase ? [mulQ64(sumX, raw), sumY] : [sumX, mulQ64(sumY, rawQuotePerBase)];
+  const [xQuote, yQuote] = sumX === 0n || sumY === 0n ? [0n, 0n] : [xSide, ySide];
   const depth = xQuote < yQuote ? xQuote : yQuote;
   const baseValue = (a.baseReserve * rawQuotePerBase) >> 64n;
   const liquidity = [depth, a.quoteReserve, baseValue].reduce((m, v) => v < m ? v : m);
   const price = (id: number, t22 = a.token2022) => publishedPrice(id, a.binStep, a.tokenXIsBase, a.baseDecimals, a.quoteDecimals, t22);
   const pA = price(a.active); const normalized = price(a.active, null) ?? 0n;
   const guardOk = pA !== null && pA >= 1n << 24n && normalized >= 1n << 24n &&
-    [Math.max(a.active - d, first), Math.min(a.active + d, first + BINS_PER_ARRAY - 1)].every((id) => {
+    [Math.max(a.active - d, first + lo), Math.min(a.active + d, first + hi)].every((id) => {
       const p = price(id); return p !== null && p !== 0n && meteoraDlmmWithin50Bps(p, pA);
     });
-  return { window: d, sumX, sumY, xQuote, yQuote, depth, liquidity, twoSided, guardOk };
+  return { window: d, sumX, sumY, xQuote, yQuote, depth, liquidity, twoSided, guardOk, xSide, ySide,
+    clippedLower: local - d < lo, clippedUpper: local + d > hi };
 }
 
 /** Smallest depth floor with a non-zero internal econ floor: `ceil(10^6/fee)`. */

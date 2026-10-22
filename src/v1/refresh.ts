@@ -5,10 +5,15 @@ import { betaError, MimirBetaSimulationError, mimirBetaSimulationFailure, type M
 import { deriveMimirBetaPda } from "../beta/abi.js";
 import { decodeMimirBetaAdminContext } from "../beta/context.js";
 import { withMimirBetaPoolBindingVariant } from "../beta/discovery.js";
-import { classicRowExternals, freshAdapterAccounts, mimirDlmmRouteableEdgeArrays, nativeTailed, proveMimirBetaPreparationDrift } from "../beta/live.js";
+import { classicRowExternals, freshAdapterAccounts, mimirClassicNativeRowReadiness, mimirDlmmRouteableEdgeArrays, nativeTailed,
+  proveMimirBetaPreparationDrift } from "../beta/live.js";
 import { MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS, type MimirFusedClassicRequest } from "../beta/classicExecution.js";
 import type { MimirFusedDescriptor, MimirFusedRefreshRequest } from "../beta/compositeExecution.js";
 import type { MimirBetaAccount, MimirBetaInstruction } from "../beta/types.js";
+import type { MimirBetaEligiblePool } from "../beta/discovery.js";
+import { meteoraDlmmFeeRatePpm, meteoraDlmmPointDepth, type MeteoraDlmmToken2022Binding } from "../internal/dlmmPointCore.js";
+import { meteoraDlmmPriceFromIdX64 } from "../math.js";
+import { classifyToken2022Mint } from "../token2022Clmm.js";
 import { getMultipleAccountsInfoAndContextChunked } from "../chunkedAccounts.js";
 import { createConnectionPlanningRpc, discoverExactExistingPool } from "../existingFeedRows.js";
 import { derivePdaSync, mimirBetaCaptureScanDescriptors, type MimirVenueSchemaRepair } from "../beta/capture.js";
@@ -19,7 +24,7 @@ import * as K from "./layout/classic.js";
 import { mimirV1RefreshComputeUnitLimit } from "./cost.js";
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, type V1Descriptor, type V1Membership } from "./decoders.js";
 import { buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction, findMimirV1AdminConfigPda, findMimirV1RegistryPda,
-  MIMIR_V1_MAINNET_PROGRAM_ID } from "./build.js";
+  MIMIR_V1_MAINNET_PROGRAM_ID, mimirV1DirectDlmmWindow } from "./build.js";
 
 const RING_NEWEST_SLOT = 64;
 
@@ -36,7 +41,16 @@ export interface MimirV1RefreshOptions {
   readonly exactSample?: boolean;
   /** Publish reuse window in slots; default `MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS`, capped on chain at the max snapshot age. */
   readonly maxReuseAgeSlots?: number;
+  /**
+   * Default `true`: a direct DLMM row whose visible window is clipped by its array edge and fails its floor gets the minimal canonical
+   * neighbour array(s) appended after its base vector when they repair it locally. `false`: base-only vectors (programs or consumers
+   * without row-local neighbour support). Mandatory routeable accounts are never affected.
+   */
+  readonly dlmmOptionalNeighbours?: boolean;
 }
+
+/** Planner row: `maxConfidenceBps` is the row's sealed feed policy, needed to plan a DLMM DUAL row's window (absent: base-only). */
+export type MimirV1PlannerRow = Readonly<{ descriptor: V1Descriptor; source: Uint8Array; ring?: Uint8Array; maxConfidenceBps?: number }>;
 
 export interface MimirV1PreparedRefresh {
   readonly instruction: MimirBetaInstruction;
@@ -81,9 +95,10 @@ async function readProgramAccount(connection: Connection, key: Address, programI
  * The tag89/tag87 external vector of every row (primary/component rows, then converter rows), rebuilt from the row's sealed source
  * image: exact pool rediscovery, the family's live dynamic accounts (tick/bin arrays around the current price), the native tail and
  * the temporal/generation pins the descriptor needs. A full-membership row's bound prefix must equal its sealed tuples.
+ * A direct DLMM row may carry up to two canonical neighbour bin arrays after its `externalWidth` base (see `dlmmOptionalNeighbours`).
  */
-export async function mimirV1RowVectors(connection: Connection, rows: readonly Readonly<{ descriptor: V1Descriptor; source: Uint8Array }>[],
-  memberships: readonly V1Membership[], opts: Pick<MimirV1RefreshOptions, "cluster" | "commitment"> = {}): Promise<Address[][]> {
+export async function mimirV1RowVectors(connection: Connection, rows: readonly MimirV1PlannerRow[],
+  memberships: readonly V1Membership[], opts: Pick<MimirV1RefreshOptions, "cluster" | "commitment" | "dlmmOptionalNeighbours"> = {}): Promise<Address[][]> {
   return (await mimirV1RowPlan(connection, rows, memberships, opts)).vectors;
 }
 
@@ -179,9 +194,81 @@ const DLMM_BIN_ARRAY_DISCRIMINATOR = Uint8Array.of(92, 142, 92, 220, 5, 148, 70,
 const dlmmBinArraySchemaRefused = (d: Uint8Array) => d.length !== 10_136 || DLMM_BIN_ARRAY_DISCRIMINATOR.some((b, i) => d[i] !== b) ||
   d[16]! < 1 || d[16]! > 3 || d.subarray(17, 24).some((b) => b !== 0);
 
+const CLOCK = "SysvarC1ock11111111111111111111111111111111" as Address;
+const i32 = (b: Uint8Array, at: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).getInt32(at, true);
+const i64 = (b: Uint8Array, at: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).getBigInt64(at, true);
+
+/**
+ * On-demand canonical neighbours of one direct DLMM row from one coherent cohort: `need` lists cohort keys still to read; otherwise
+ * `suffix` is the minimal clipped deficient side(s) (lower before upper) when the visible window fails its floor and the authenticated
+ * neighbours repair it locally without failing a known independent check, else empty.
+ */
+async function dlmmNeighbours(a: Readonly<{ kind: "legacy" | "point" | "dual"; pool: MimirBetaEligiblePool; vector: readonly Address[];
+  source: ReturnType<typeof decodeSourceConfigHeader>; accounts: ReadonlyMap<Address, MimirBetaAccount | null>; observation: Address | null;
+  maxConfidenceBps?: number; row: number; cluster: MimirGenerationCluster }>): Promise<Readonly<{ need: Address[] } | { suffix: Address[] }>> {
+  const none = { suffix: [] }, { pool, accounts, source } = a;
+  const pair = accounts.get(pool.pool), activeArray = accounts.get(a.vector[3 + pool.creation.adapterVersion]!);
+  const [base, quote] = [accounts.get(a.vector[0]!), accounts.get(a.vector[1]!)];
+  if (!pair || pair.data.length !== 904 || !activeArray || !base || !quote || base.data.length < 165 || quote.data.length < 165) return none;
+  const active = i32(pair.data, 76), step = u16(pair.data, 80);
+  const point = a.kind === "point" || a.kind === "dual" && (() => {
+    const clock = accounts.get(CLOCK), observation = a.observation && accounts.get(a.observation);
+    if (!clock) return undefined;
+    try {
+      return !(mimirClassicNativeRowReadiness({ row: a.row, pool, poolAccount: pair, observation: a.observation!, observationAccount: observation,
+        nowUnix: i64(clock.data, 32), cluster: a.cluster, dual: true }).ready && Math.min(step, 10_000) <= a.maxConfidenceBps!);
+    } catch { return undefined; }
+  })();
+  if (point === undefined) return none;
+  const amount = (x: MimirBetaAccount) => new DataView(x.data.buffer, x.data.byteOffset).getBigUint64(64, true);
+  if (base.data[108] === 2 || quote.data[108] === 2) return none;
+  let fee: bigint;
+  try { fee = meteoraDlmmFeeRatePpm(pair.data); } catch { return none; }
+  const tokenXIsBase = addressBytes(pool.baseMint).every((b, i) => b === pair.data[88 + i]);
+  const decimals = (mint: Address) => accounts.get(mint)?.data[44] ?? 0;
+  const depth = (lowerArray: Uint8Array | null, upperArray: Uint8Array | null, token2022: MeteoraDlmmToken2022Binding | null = null) => meteoraDlmmPointDepth({
+    activeArray: activeArray.data, active, binStep: step, tokenXIsBase, baseDecimals: decimals(pool.baseMint), quoteDecimals: decimals(pool.quoteMint),
+    token2022, baseReserve: amount(base), quoteReserve: amount(quote), lowerArray, upperArray, legacy: !point });
+  const floor = source.minDepthTo50BpsNative, minLiquidity = source.minLiquidityNative;
+  const passes = (r: ReturnType<typeof depth>) => r.depth > 0n && r.depth >= floor && r.liquidity > 0n && r.liquidity >= minLiquidity &&
+    r.depth * fee / 1_000_000n > 0n;
+  let visible: ReturnType<typeof depth>, baseValue: bigint;
+  try {
+    visible = depth(null, null);
+    const raw = meteoraDlmmPriceFromIdX64(active, step); baseValue = amount(base) * (tokenXIsBase ? raw : (1n << 128n) / raw) >> 64n;
+  } catch { return none; }
+  const local = active - Math.floor(active / 70) * 70, bin = (o: number) => new DataView(activeArray.data.buffer, activeArray.data.byteOffset).getBigUint64(56 + local * 144 + o, true);
+  if (passes(visible) || (point ? !visible.twoSided : bin(0) === 0n && bin(8) === 0n) || amount(quote) < minLiquidity || baseValue < minLiquidity) return none;
+  const target = [floor, minLiquidity, (1_000_000n + fee - 1n) / fee, 1n].reduce((m, v) => v > m ? v : m);
+  const sides = [...(visible.clippedLower && visible.ySide < target ? [-1 as const] : []), ...(visible.clippedUpper && visible.xSide < target ? [1 as const] : [])];
+  if (!sides.length) return none;
+  const keys = await mimirDlmmRouteableEdgeArrays(pool, active, sides), t22 = pool.token2022Mint;
+  // The Point guard of the enlarged window reads the mints' decimals (and the Token-2022 multiplier at chain time).
+  const absent = [...keys, ...(point ? [pool.baseMint, pool.quoteMint, ...(t22 ? [CLOCK] : [])] : [])].filter((k) => !accounts.has(k));
+  if (absent.length) return { need: absent };
+  const arrays = keys.map((k, i) => {
+    const x = accounts.get(k), index = Math.floor(active / 70) + sides[i]!;
+    return x && x.owner === pool.programId && !x.executable && !dlmmBinArraySchemaRefused(x.data) && i64(x.data, 8) === BigInt(index) &&
+      addressBytes(pool.pool).every((b, j) => b === x.data[24 + j]) ? x.data : null;
+  });
+  if (arrays.some((x) => !x)) return none;
+  try {
+    let token2022: MeteoraDlmmToken2022Binding | null = null;
+    if (point && t22) {
+      const c = classifyToken2022Mint({ account: accounts.get(t22)!, expectedMint: t22, expectedDecimals: decimals(t22), nowUnix: i64(accounts.get(CLOCK)!.data, 32) });
+      if (c.conditions !== 0) return none;
+      token2022 = { selectedBase: t22 === pool.baseMint, multiplierQ64: c.multiplierQ64 ?? 1n << 64n };
+    }
+    const r = depth(sides[0] === -1 ? arrays[0]! : null, sides.at(-1) === 1 ? arrays.at(-1)! : null, token2022);
+    const [reserveX, reserveY] = tokenXIsBase ? [amount(base), amount(quote)] : [amount(quote), amount(base)];
+    return passes(r) && reserveX >= r.sumX && reserveY >= r.sumY && (!point || r.guardOk) ? { suffix: keys as Address[] } : none;
+  } catch { return none; }
+}
+
 /** The row vectors plus the rows the program will refuse as venue-unavailable (see `MimirV1PreparedRefresh.unavailableRows`). */
-async function mimirV1RowPlan(connection: Connection, rows: readonly Readonly<{ descriptor: V1Descriptor; source: Uint8Array; ring?: Uint8Array }>[],
-  memberships: readonly V1Membership[], opts: Pick<MimirV1RefreshOptions, "cluster" | "commitment"> = {}, headerAccounts: readonly Address[] = []) {
+async function mimirV1RowPlan(connection: Connection, rows: readonly MimirV1PlannerRow[],
+  memberships: readonly V1Membership[], opts: Pick<MimirV1RefreshOptions, "cluster" | "commitment" | "dlmmOptionalNeighbours"> = {},
+  headerAccounts: readonly Address[] = []) {
   const cluster = opts.cluster ?? "mainnet"; const commitment = opts.commitment ?? "confirmed";
   const rpc = createConnectionPlanningRpc(connection);
   if (memberships.length !== rows.length) betaError("ACCOUNT_MALFORMED", "V1 memberships do not match the rows");
@@ -221,31 +308,47 @@ async function mimirV1RowPlan(connection: Connection, rows: readonly Readonly<{ 
     }
     return (await deriveMimirBetaPda({ programId: pool.programId, seed: "oracle", values: [addressBytes(pool.pool)] }))[0];
   }));
-  const edges = await Promise.all(pools.map(mimirDlmmRouteableEdgeArrays));
+  const edges = await Promise.all(pools.map((pool) => pool.creation.bindingVariant === "routeable" ? mimirDlmmRouteableEdgeArrays(pool) : []));
+  const kinds = live.map(({ i }) => {
+    const kind = opts.dlmmOptionalNeighbours === false || memberships[i]!.bindingVariant === 1 ? null : mimirV1DirectDlmmWindow(rows[i]!.descriptor);
+    return kind === "dual" && rows[i]!.maxConfidenceBps === undefined ? null : kind;
+  });
   const descriptors = live.map(({ i }) => rows[i]!.descriptor as unknown as MimirFusedDescriptor);
   const nativeTails = observations.map((key, i) => key ? [key, ...(pools[i]!.creation.adapterType === 3 ? [pins.dlmm[0], pins.dlmm[1]] : [])] : []);
   const externals = (adapterAccounts: Address[][]) => classicRowExternals(descriptors,
     { adapterAccounts, cpmmPins: [pins.cpmm[0], pins.cpmm[1]], generationCluster: cluster });
   // Use the instruction vector builder itself for derived tail roles (including temporal/marker generation pins).
   const keys = [...new Set([...pools.flatMap((pool) => [pool.pool, ...pool.readPlan.allAddresses, ...(pool.creation.observationState ? [pool.creation.observationState] : [])]),
-    ...edges.flat(), ...discovered.flatMap((d) => "stored" in d ? d.stored! : []), ...headerAccounts, ...externals(nativeTails).flat()])];
-  const read = await getMultipleAccountsInfoAndContextChunked(connection, keys.map((k) => new PublicKey(k)), { commitment });
-  const accounts = new Map<Address, MimirBetaAccount | null>(keys.map((k, i) => {
-    const x = read.value[i];
-    return [k, x ? { address: k, owner: address(x.owner.toBase58()), executable: x.executable, lamports: BigInt(x.lamports), data: Uint8Array.from(x.data) } : null];
-  }));
-  const adapterAccounts = await Promise.all(pools.map(async (pool, i) => [...await freshAdapterAccounts(pool, accounts, true),
-    ...nativeTails[i]!]));
-  const built = externals(adapterAccounts);
+    ...edges.flat(), ...discovered.flatMap((d) => "stored" in d ? d.stored! : []), ...headerAccounts, ...externals(nativeTails).flat(),
+    ...(kinds.includes("dual") ? [CLOCK] : [])])];
+  const cohort = async (keys: readonly Address[]) => {
+    const read = await getMultipleAccountsInfoAndContextChunked(connection, keys.map((k) => new PublicKey(k)), { commitment });
+    const accounts = new Map<Address, MimirBetaAccount | null>(keys.map((k, i) => {
+      const x = read.value[i];
+      return [k, x ? { address: k, owner: address(x.owner.toBase58()), executable: x.executable, lamports: BigInt(x.lamports), data: Uint8Array.from(x.data) } : null];
+    }));
+    const built = externals(await Promise.all(pools.map(async (pool, i) => [...await freshAdapterAccounts(pool, accounts, true), ...nativeTails[i]!])));
+    const neighbours = await Promise.all(kinds.map((kind, k) => kind ? dlmmNeighbours({ kind, pool: pools[k]!, vector: built[k]!, source: sources[live[k]!.i]!,
+      accounts, observation: observations[k] ?? null, maxConfidenceBps: rows[live[k]!.i]!.maxConfidenceBps, row: live[k]!.i, cluster }) : { suffix: [] }));
+    return { read, accounts, built, neighbours };
+  };
+  let { read, accounts, built, neighbours } = await cohort(keys);
+  const need = [...new Set(neighbours.flatMap((x) => "need" in x ? x.need : []))];
+  if (need.length) {
+    // One expanded coherent read: the whole original cohort plus the requested neighbours, replanned from scratch.
+    ({ read, accounts, built, neighbours } = await cohort([...keys, ...need]));
+    if (neighbours.some((x) => "need" in x)) betaError("PLAN_STALE", "DLMM active bin array moved during neighbour acquisition; refresh the plan");
+  }
   const vectors = discovered.map((d) => "stored" in d ? [...d.stored!] : []);
   built.forEach((v, k) => {
     const i = live[k]!.i, m = memberships[i]!;
     if (!m.derived && m.tuples.some((t, j) => v[j] !== t.address)) betaError("PLAN_STALE", `V1 row ${i} vector differs from its sealed membership`, pools[k]!.pool);
-    vectors[i] = v;
     const arrays = new Set([...pools[k]!.readPlan.auxiliary.flatMap((x) => x.role === "depth-bin-array" ? [x.address] : []), ...edges[k]!]);
     if (!reasons[i] && v.some((x) => { const a = arrays.has(x) ? accounts.get(x) : null; return a?.owner === pools[k]!.programId && dlmmBinArraySchemaRefused(a.data); })) {
       reasons[i] = "venue-schema";
     }
+    const n = neighbours[k]!;
+    vectors[i] = !reasons[i] && "suffix" in n && n.suffix.length ? [...v, ...n.suffix] : v;
   });
   const unavailableRows: MimirV1UnavailableRow[] = reasons.flatMap((reason, row) => {
     if (!reason) return [];
@@ -279,7 +382,9 @@ export async function prepareMimirV1ClassicRefresh(connection: Connection, feed:
   if (decoded.header.status !== C.STATUS_ACTIVE) betaError("PLAN_STALE", "V1 Classic feed is not active", feed);
   if (mode === "sample" && decoded.header.s === 0 && decoded.definition.planImage[K.PLAN_OFFSET_MIN_SOURCES]! >= decoded.header.n &&
       decoded.rows.every((r) => r.descriptor.moduleLen === 0)) betaError("INVALID_ARGUMENT", "V1 Classic feed has no sample-eligible row: this feed requires publish", feed);
-  const rows = [...decoded.rows, ...(decoded.converter?.rows ?? [])];
+  const confidence = (feedImage: Uint8Array) => u16(feedImage, K.CFG_OFFSET_MAX_CONFIDENCE_BPS);
+  const rows = [...decoded.rows.map((r) => ({ ...r, maxConfidenceBps: confidence(decoded.definition.feedImage) })),
+    ...(decoded.converter?.rows ?? []).map((r) => ({ ...r, maxConfidenceBps: confidence(decoded.converter!.definition.feedImage) }))];
   const [registry] = await findMimirV1RegistryPda(programId);
   const { vectors, unavailableRows, preparationDrift } = await mimirV1RowPlan(connection, rows, decoded.memberships, opts, [feed, registry]);
   const { feedImage, planImage } = decoded.definition;
@@ -310,7 +415,10 @@ export async function prepareMimirV1CompositeRefresh(connection: Connection, com
   if (decoded.header.status !== C.STATUS_ACTIVE) betaError("PLAN_STALE", "V1 composite is not active", composite);
   const admin = await decodeMimirBetaAdminContext(adminConfig, adminAccount.data);
   const converterRows = decoded.converter?.rows ?? [];
-  const { vectors, unavailableRows, preparationDrift } = await mimirV1RowPlan(connection, [...decoded.rows, ...converterRows], decoded.memberships, opts,
+  const confidence = (feedImage: Uint8Array) => u16(feedImage, K.CFG_OFFSET_MAX_CONFIDENCE_BPS);
+  const planned = [...decoded.rows.map((r) => ({ ...r, maxConfidenceBps: r.rowDef?.maxConfidenceBps ?? confidence(r.feedImage!) })),
+    ...converterRows.map((r) => ({ ...r, maxConfidenceBps: confidence(decoded.converter!.definition.feedImage) }))];
+  const { vectors, unavailableRows, preparationDrift } = await mimirV1RowPlan(connection, planned, decoded.memberships, opts,
     [payer, composite, registry, adminConfig, admin.feeTreasury]);
   const previous = decoded.snapshot.revision;
   const request: MimirFusedRefreshRequest = {

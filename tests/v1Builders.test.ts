@@ -12,7 +12,7 @@ import {
   findMimirV1AdminConfigPda, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1GenerationCounterPda, findMimirV1IdentityClaimPda,
   findMimirV1RegistryPda, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, findMimirV1SourceConfigAddress, deriveMimirV1ClassicFeedId, findMimirV1OneCharAllowancePda, findMimirV1FreeClassicVariant,
   buildMimirV1CreateClassicInstruction, computeMimirV1TickerTariff, computeMimirV1CompositeActivationFeeLamports, MIMIR_V1_DEFAULT_TICKER_TIER_TENTHS as tiers,
-  mimirV1ClassicExactLen, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction,
+  mimirV1ClassicExactLen, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction, mimirV1DirectDlmmWindow,
   type MimirV1ClassicDefinition, type MimirV1CreateClassicAccounts,
 } from "../src/v1/build.js";
 import type { V1Descriptor } from "../src/v1/decoders.js";
@@ -222,6 +222,21 @@ console.log(report.join("\n"));
     request: { ...req87(2), converterRingNewestSlots: [0n], maxRefreshFeeLamports: 1n } });
   assert.equal(s87.accounts.length, 19); assert.equal(s87.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111");
   assert.throws(() => buildMimirV1FusedCompositeRefreshInstruction({ ...base87, decoded: feed(2), componentAccounts: vec(2), request: { ...req87(2), nextSnapshotRevision: 0n } }), /mode-4/);
+  // Direct DLMM rows (static/derived binding) accept 1-2 row-local neighbour trailers after their exact base; every other recipe keeps exact E.
+  const dlmm = (e: number, o: Partial<V1Descriptor> = {}) => desc({ adapterType: 3, mode: 1, externalWidth: e, bindingVersion: 3, ...o });
+  assert.deepEqual([dlmm(4), dlmm(5, { adapterVersion: 1 }), dlmm(7, { mode: 2 }), dlmm(7, { mode: 2, temporalKind: 6 }), dlmm(7, { mode: 5, temporalKind: 5, adapterVersion: 1 }),
+    dlmm(6, { mode: 0 }), dlmm(9, { mode: 2 }), dlmm(4, { bindingVersion: 0 }), desc()].map((r) => mimirV1DirectDlmmWindow(r.descriptor)),
+    ["legacy", "legacy", "legacy", "dual", "point", null, null, null, null]);
+  const wide = (k: number) => Array.from({ length: k }, () => key(next++));
+  const t89n = (decoded: ReturnType<typeof feed>, v: string[]) => buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15),
+    decoded, sourceAccounts: [v as Address[]], request: req89(1, 0) });
+  const trailed = wide(6);
+  assert.deepEqual(t89n({ rows: [dlmm(4)], converter: null }, trailed).accounts.slice(2).map((a) => a.address), trailed, "row-local trailers keep order");
+  assert.throws(() => t89n({ rows: [dlmm(4)], converter: null }, wide(7)), /vector width/);
+  assert.throws(() => t89n({ rows: [dlmm(6, { mode: 0 })], converter: null }, wide(7)), /vector width/);
+  assert.throws(() => t89n(feed(1), wide(5)), /vector width/);
+  assert.throws(() => t89n({ rows: [dlmm(4)], converter: null }, [...trailed.slice(0, 5), trailed[3]!]), /duplicate role/);
+  assert.throws(() => t89n({ rows: [dlmm(4)], converter: null }, [...trailed.slice(0, 5), key(11)]), /writable alias/);
 }
 
 // MTP4 vectors (16-17 accounts per source), SPEC §4.3 "N ≤ 3 by keys; confirm with the exact serializer".
