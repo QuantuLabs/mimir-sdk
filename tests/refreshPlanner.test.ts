@@ -211,7 +211,7 @@ console.log("refreshPlanner tests passed");
   const d = mimirSampledRefreshReadiness(initialMimirSampledReadiness(), [ix(77, keys(4))]);
   assert.equal(d?.state, "needs-spaced-refreshes");
   if (d?.state !== "needs-spaced-refreshes") throw new Error("unreachable");
-  assert.deepEqual([d.count, d.countIsLowerBound, d.minSpacingSeconds, d.bucketSeconds, d.maxSpacingSeconds, d.minSupportSeconds], [13, true, 8, 10, 15, 120]);
+  assert.deepEqual([d.count, d.countIsLowerBound, d.minSpacingSeconds, d.bucketSeconds, d.maxSpacingSeconds, d.minSupportSeconds], [13, true, 10, 10, 15, 120]);
   assert.equal(mimirSampledRefreshReadiness({ ...initialMimirSampledReadiness(), status: "quality-hold" }, [])?.state, "not-ready");
   assert.equal(mimirSampledRefreshReadiness({ ...initialMimirSampledReadiness(), status: "ready" }, []), null);
 

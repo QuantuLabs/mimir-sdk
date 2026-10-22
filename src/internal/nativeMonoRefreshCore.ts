@@ -21,7 +21,7 @@ import { bytesEqual as eqBytes, utf8, addressBytes, bytesAddress, concatBytes } 
 import type { DammOnlyBAnchorV1, DammOnlyBIntervalTailV1, SourceObservationRingHeader, SourceObservationRingV1Header, SourceTemporalModuleV1 } from "../types.js";
 import type { DammReserveTemporalModuleV3, CpmmQuietTemporalAnchorV2, CpmmQuietTemporalModuleV2 } from "../types.js";
 import type { MimirMixedBoundedProofV1 } from "../types.js";
-import { Q64, squareQ64ToX64, ratioToX64, pow10U128 } from "../math.js";
+import { Q64, squareQ64ToX64, ratioToX64, pow10U128, meteoraDlmmPriceFromIdX64 } from "../math.js";
 import { classifyToken2022Mint, classifyToken2022Vault, type Token2022ClmmAccount } from "../token2022Clmm.js";
 import { MIMIR_COND, MIMIR_V1_COND_MASK, MIMIR_V1_POWERS_MASK, MimirSourceConditionedError, readMimirRingStamp, validateDegradedSnapshot, withoutMimirRingStamp } from "../liveness.js";
 const SOURCE_RING_V1_HEADER_LEN = 544;
@@ -234,7 +234,11 @@ function requireUnconditionedToken2022(mint: Token2022ClmmAccount, vault: Token2
   if (vaultClass.amount === 0n) throw new Error("InvalidToken2022VaultReserve");
 }
 
-export function computeMeteoraDlmmNativeTwapPriceX64(params: {
+export function computeMeteoraDlmmNativeTwapPriceX64(params: Parameters<typeof computeMeteoraDlmmNativeTwapQuality>[0]): bigint {
+  return computeMeteoraDlmmNativeTwapQuality(params).priceX64;
+}
+
+export function computeMeteoraDlmmNativeTwapQuality(params: {
   poolStateData: Uint8Array;
   sourceConfig: SourceConfigHeader;
   feedConfig: FeedConfigHeader;
@@ -242,7 +246,7 @@ export function computeMeteoraDlmmNativeTwapPriceX64(params: {
   token2022MintAccount?: Token2022ClmmAccount;
   token2022SelectedVaultAccount?: Token2022ClmmAccount;
   nowTimestamp?: bigint;
-}): bigint {
+}): MimirNativeTwapQuality {
   const data = new Uint8Array(params.poolStateData.buffer, params.poolStateData.byteOffset, params.poolStateData.byteLength);
   const { sourceConfig: source, feedConfig: feed, sample } = params;
   if (data.length !== 904 || !eqBytes(data.subarray(0, 8), METEORA_DLMM_POOL_DISCRIMINATOR)) {
@@ -298,11 +302,14 @@ export function computeMeteoraDlmmNativeTwapPriceX64(params: {
       cumulativeDelta < -443_636n * window || cumulativeDelta > 443_636n * window) {
     throw new Error("InvalidMeteoraDlmmNativeTwapSample");
   }
-  const rawPrice = meteoraDlmmPriceFromCumulativeBinX64(cumulativeDelta, window, binStep);
-  const normalizedPrice = xIsBase ? normalizedDirectQ64PriceX64(rawPrice, feed.baseDecimals, feed.quoteDecimals)
-    : normalizedInverseQ64PriceX64(rawPrice, feed.baseDecimals, feed.quoteDecimals);
-  return economicBinding ? token2022EconomicPriceX64(normalizedPrice, economicBinding.selectedBase, economicBinding.multiplierQ64)
-    : normalizedPrice;
+  const economic = (raw: bigint) => {
+    const normalized = xIsBase ? normalizedDirectQ64PriceX64(raw, feed.baseDecimals, feed.quoteDecimals)
+      : normalizedInverseQ64PriceX64(raw, feed.baseDecimals, feed.quoteDecimals);
+    return economicBinding ? token2022EconomicPriceX64(normalized, economicBinding.selectedBase, economicBinding.multiplierQ64) : normalized;
+  };
+  const priceX64 = economic(meteoraDlmmPriceFromCumulativeBinX64(cumulativeDelta, window, binStep));
+  const spotX64 = economic(meteoraDlmmPriceFromIdX64(view(data).getInt32(76, true), binStep));
+  return nativeTwapQuality(priceX64, spotX64, Math.min(binStep, 10_000), feed.maxConfidenceBps, "DispersionTooWide");
 }
 
 const RING_OFFSETS = {
@@ -985,13 +992,14 @@ export function computeRaydiumCpmmNativeTwapObservationFingerprint(params: {
 
 export function dlmmMonoFingerprint(oracle: Address, sourceConfig: Address, pool: Address, planHash: Uint8Array,
   oldTimestamp: bigint, newTimestamp: bigint, oldCumulative: bigint, newCumulative: bigint,
-  token2022Binding?: { mintAddress: Uint8Array; selectedBase: boolean; selectedMultiplierQ64: bigint }): Uint8Array {
+  token2022Binding?: { mintAddress: Uint8Array; selectedBase: boolean; selectedMultiplierQ64: bigint },
+  lagEnvelope?: Pick<MimirNativeLagEnvelope, "spotX64" | "confidenceBps"> | null): Uint8Array {
   const values = new Uint8Array(48); const data = new DataView(values.buffer);
   data.setBigUint64(0, oldTimestamp, true); data.setBigUint64(8, newTimestamp, true);
   data.setBigUint64(16, oldCumulative & U64_MAX, true); data.setBigUint64(24, (oldCumulative >> 64n) & U64_MAX, true);
   data.setBigUint64(32, newCumulative & U64_MAX, true); data.setBigUint64(40, (newCumulative >> 64n) & U64_MAX, true);
-  const fingerprint = sha256(concatBytes(utf8("MIMIR_METEORA_DLMM_NATIVE_RING_V1"), addressBytes(oracle),
-    addressBytes(sourceConfig), addressBytes(pool), planHash, values));
+  const fingerprint = mimirNativeLagEnvelopeFingerprint(sha256(concatBytes(utf8("MIMIR_METEORA_DLMM_NATIVE_RING_V1"),
+    addressBytes(oracle), addressBytes(sourceConfig), addressBytes(pool), planHash, values)), lagEnvelope);
   if (!token2022Binding) return fingerprint;
   const multiplier = new Uint8Array(16), multiplierView = new DataView(multiplier.buffer);
   multiplierView.setBigUint64(0, token2022Binding.selectedMultiplierQ64 & U64_MAX, true);
@@ -2851,7 +2859,56 @@ function token2022EconomicPriceX64(rawPriceX64: bigint, selectedBase: boolean, m
   return quotient;
 }
 
-export function computeRaydiumClmmNativeTwapPriceX64(params: {
+/** Native mean published against live economic spot: `envelope` is set only on the former >50 bps refusal branch. */
+export interface MimirNativeTwapQuality {
+  readonly priceX64: bigint; readonly confidenceBps: number; readonly spotX64: bigint;
+  readonly envelope: MimirNativeLagEnvelope | null;
+}
+export interface MimirNativeLagEnvelope {
+  readonly spotX64: bigint; readonly confidenceBps: number; readonly lowerX64: bigint; readonly upperX64: bigint;
+}
+
+/** Program `native_lag_envelope`: null keeps the healthy record (gap <= 50 bps or spot inside the base bounds). */
+export function mimirNativeLagEnvelope(meanX64: bigint, spotX64: bigint, baseConfidenceBps: number,
+  maxConfidenceBps: number): MimirNativeLagEnvelope | null {
+  if (meanX64 <= 0n || spotX64 <= 0n || meanX64 > MAX_U128 || spotX64 > MAX_U128) throw new Error("InvalidTwapState");
+  if (absBigInt(spotX64 - meanX64) * 10_000n / meanX64 <= 50n) return null;
+  const delta = (meanX64 * BigInt(baseConfidenceBps) + 9_999n) / 10_000n;
+  if (baseConfidenceBps < 0 || baseConfidenceBps > 10_000 || meanX64 <= delta || meanX64 + delta > MAX_U128) {
+    throw new Error("DispersionTooWide");
+  }
+  const lower0 = meanX64 - delta, upper0 = meanX64 + delta;
+  if (lower0 <= spotX64 && spotX64 <= upper0) return null;
+  const lowerX64 = spotX64 < lower0 ? spotX64 : lower0, upperX64 = spotX64 > upper0 ? spotX64 : upper0;
+  const width = meanX64 - lowerX64 > upperX64 - meanX64 ? meanX64 - lowerX64 : upperX64 - meanX64;
+  const confidenceBps = (width * 10_000n + meanX64 - 1n) / meanX64;
+  if (confidenceBps > 0xffffn || confidenceBps > BigInt(maxConfidenceBps)) throw new Error("DispersionTooWide");
+  return { spotX64, confidenceBps: Number(confidenceBps), lowerX64, upperX64 };
+}
+
+/** Envelope rings only: `sha256(fp || "MIMIR_NATIVE_LAG_ENVELOPE_V1" || S u128 LE || c u16 LE)`, before any Token-2022 wrap. */
+export function mimirNativeLagEnvelopeFingerprint(fingerprint: Uint8Array,
+  envelope?: Pick<MimirNativeLagEnvelope, "spotX64" | "confidenceBps"> | null): Uint8Array {
+  if (!envelope) return fingerprint;
+  const tail = new Uint8Array(18), tailView = new DataView(tail.buffer);
+  tailView.setBigUint64(0, envelope.spotX64 & U64_MAX, true); tailView.setBigUint64(8, envelope.spotX64 >> 64n, true);
+  tailView.setUint16(16, envelope.confidenceBps, true);
+  return sha256(concatBytes(fingerprint, utf8("MIMIR_NATIVE_LAG_ENVELOPE_V1"), tail));
+}
+
+function nativeTwapQuality(priceX64: bigint, spotX64: bigint, baseConfidenceBps: number, maxConfidenceBps: number,
+  refusal: string): MimirNativeTwapQuality {
+  let envelope: MimirNativeLagEnvelope | null;
+  try { envelope = mimirNativeLagEnvelope(priceX64, spotX64, baseConfidenceBps, maxConfidenceBps); }
+  catch { throw new Error(refusal); }
+  return { priceX64, confidenceBps: envelope?.confidenceBps ?? baseConfidenceBps, spotX64, envelope };
+}
+
+export function computeRaydiumClmmNativeTwapPriceX64(params: Parameters<typeof computeRaydiumClmmNativeTwapQuality>[0]): bigint {
+  return computeRaydiumClmmNativeTwapQuality(params).priceX64;
+}
+
+export function computeRaydiumClmmNativeTwapQuality(params: {
   poolStateData: Uint8Array;
   sourceConfig: SourceConfigHeader;
   feedConfig: FeedConfigHeader;
@@ -2860,7 +2917,7 @@ export function computeRaydiumClmmNativeTwapPriceX64(params: {
   token2022SelectedVaultAccount?: Token2022ClmmAccount;
   nowTimestamp?: bigint;
   cluster?: MimirGenerationCluster;
-}): bigint {
+}): MimirNativeTwapQuality {
   const data = new Uint8Array(params.poolStateData.buffer, params.poolStateData.byteOffset, params.poolStateData.byteLength);
   const { sourceConfig: source, feedConfig: feed, sample } = params;
   if (data.length !== 1_544 || !eqBytes(data.subarray(0, 8), RAYDIUM_CPMM_POOL_STATE_DISCRIMINATOR) ||
@@ -2913,10 +2970,8 @@ export function computeRaydiumClmmNativeTwapPriceX64(params: {
     nativePrice = token2022EconomicPriceX64(rawNativePrice, isSelectedBase, multiplier);
     spotPrice = token2022EconomicPriceX64(normalizedSpotPrice, isSelectedBase, multiplier);
   }
-  if (nativePrice === 0n || spotPrice === 0n || (absBigInt(nativePrice - spotPrice) * 10_000n) / nativePrice > 50n) {
-    throw new Error("RaydiumClmmNativeSpotDeviationTooWide");
-  }
-  return nativePrice;
+  if (nativePrice === 0n || spotPrice === 0n) throw new Error("RaydiumClmmNativeSpotDeviationTooWide");
+  return nativeTwapQuality(nativePrice, spotPrice, 5, feed.maxConfidenceBps, "RaydiumClmmNativeSpotDeviationTooWide");
 }
 
 export function computeRaydiumClmmNativeTwapObservationFingerprint(params: {
@@ -2929,6 +2984,7 @@ export function computeRaydiumClmmNativeTwapObservationFingerprint(params: {
   adapterVersion: number;
   sample: RaydiumClmmNativeTwapObservationSample;
   token2022Binding?: { mintAddress: Uint8Array; selectedBase: boolean; selectedMultiplierQ64: bigint };
+  lagEnvelope?: Pick<MimirNativeLagEnvelope, "spotX64" | "confidenceBps"> | null;
 }): Uint8Array {
   const { sample } = params;
   const addresses = [params.observationState, params.sourceConfig, params.pool, params.selectedPlanHash];
@@ -2974,7 +3030,8 @@ export function computeRaydiumClmmNativeTwapObservationFingerprint(params: {
   data.setBigInt64(offset, sample.endCumulativeTick, true); offset += 8;
   data.setBigInt64(offset, sample.delta, true); offset += 8;
   data.setBigUint64(offset, sample.span, true);
-  const fingerprint = sha256(concatBytes(utf8("MIMIR_RAYDIUM_CLMM_NATIVE_Q64_STEP1_V1"), ...addresses, values));
+  const fingerprint = mimirNativeLagEnvelopeFingerprint(sha256(concatBytes(utf8("MIMIR_RAYDIUM_CLMM_NATIVE_Q64_STEP1_V1"),
+    ...addresses, values)), params.lagEnvelope);
   const binding = params.token2022Binding;
   if (params.adapterVersion === 0 && binding === undefined) return fingerprint;
   if (params.adapterVersion !== 1 || !binding || !(binding.mintAddress instanceof Uint8Array) || binding.mintAddress.length !== 32 ||

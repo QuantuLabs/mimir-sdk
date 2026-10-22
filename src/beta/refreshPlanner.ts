@@ -572,13 +572,14 @@ export type MimirRefreshReadiness =
 
 export type MimirRefreshNotReady = Extract<MimirRefreshReadiness, { state: "not-ready" | "needs-spaced-refreshes" }>;
 
-/** Kind-9 sampled projection → spaced refreshes (chain seconds, accepted records); quality hold is not a timing problem. */
+/** Kind-9 sampled projection → spaced refreshes (chain seconds, accepted records); quality hold is not a timing problem.
+ * Schedule each refresh at the re-read `nextEligibleUnixTs`: one per 10 s bucket; a fixed 8-9 s cadence never reaches 120 s support. */
 export function mimirSampledRefreshReadiness(sampled: Readonly<{ status: string; observationsRemaining: number; spanSecondsRemaining: bigint;
   nextEligibleUnixTs: bigint }>, refreshOnlyStage: readonly MimirBetaInstruction[], minSlotGap = 1): MimirRefreshNotReady | null {
   if (sampled.status === "ready") return null;
   if (sampled.status === "quality-hold") return { state: "not-ready", reason: "sampled-quality-hold", retryAfter: null, dependency: "dex-activity", evidence: { ...sampled } };
   return { state: "needs-spaced-refreshes", count: sampled.observationsRemaining, countIsLowerBound: true, minSpacingSlots: minSlotGap,
-    minSpacingSeconds: 8, maxSpacingSeconds: 15, bucketSeconds: 10, minSupportSeconds: Number(sampled.spanSecondsRemaining),
+    minSpacingSeconds: 10, maxSpacingSeconds: 15, bucketSeconds: 10, minSupportSeconds: Number(sampled.spanSecondsRemaining),
     ...(sampled.status === "history-reset-required" ? {} : { nextEligibleUnixTs: sampled.nextEligibleUnixTs }), refreshOnlyStage };
 }
 

@@ -7,13 +7,15 @@ import { computeRaydiumClmmNativeTwapObservationFingerprint, computeRaydiumCpmmN
   verifyOrcaExecutableGeneration, mimirOrcaMarkerQuietInterval, mimirExecutableGenerationPins, mimirOrcaWhirlpoolsConfigAddress,
   mimirVenueDeploymentUnix, type MimirGenerationCluster,
   decodeMimirBrowserDammReserveTemporalModuleV3, dlmmMonoFingerprint, decodeMimirBrowserSourceTemporalModuleV1, decodeMimirBrowserCpmmQuietTemporalModuleV2,
-  verifyDammExecutableGeneration, verifyCpmmExecutableGeneration, deriveMimirMixedClmmSample } from "./nativeMonoRefreshCore.js";
+  verifyDammExecutableGeneration, verifyCpmmExecutableGeneration, deriveMimirMixedClmmSample, mimirNativeLagEnvelope } from "./nativeMonoRefreshCore.js";
 import { mimirSampledSourceAdapters, decodeMimirSampledTemporalModule, projectMimirSampledHistory, summarizeMimirSampledState,
   verifyMimirSampledExecutableGeneration, mimirSampledQualityLimits, type MimirSampledState } from "./sampledTemporalCore.js";
 import { decodeMimirCurrentPointModule } from "./currentPointCore.js";
 
 export type MimirMixedNativeOpeningV1 = Exclude<MimirMixedBoundedProofV1, { openingMode: "execution" }> &
-  Readonly<{ finalLowerX64?: bigint; finalUpperX64?: bigint }>;
+  Readonly<{ finalLowerX64?: bigint; finalUpperX64?: bigint;
+    /** Kind 1/3 envelope rings: live economic spot re-read with the writer's normalization, and the family base confidence. */
+    lagEnvelope?: Readonly<{ spotX64: bigint; baseConfidenceBps: number }> }>;
 const fail = (message = "InvalidMixedBoundedProof"): never => { throw new Error(message); };
 const equal = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b));
 type Endpoint = bigint | null; // null is +infinity; never an arithmetic operand.
@@ -220,6 +222,9 @@ export function projectMimirMixedBoundedV1(input: {
       if (binding && (!equal(binding.selectedMint, binding.selectedBase ? source.baseMint : source.quoteMint) ||
           binding.selectedMultiplierQ64 < 1n << 32n || binding.selectedMultiplierQ64 > 1n << 96n)) fail();
       let fingerprint: Uint8Array;
+      const envelope = proof.kind !== 2 && proof.lagEnvelope ? mimirNativeLagEnvelope(ring.completedPriceX64,
+        proof.lagEnvelope.spotX64, proof.lagEnvelope.baseConfidenceBps, feed.maxConfidenceBps) : null;
+      if (envelope) { lower = envelope.lowerX64; upper = envelope.upperX64; }
       if (proof.kind === 1) {
         const publication = execution ? clock.unixTs : input.publicationUnixTs ?? clock.unixTs;
         if (publication < 0n || publication > clock.unixTs) fail();
@@ -227,7 +232,7 @@ export function projectMimirMixedBoundedV1(input: {
         fingerprint = computeRaydiumClmmNativeTwapObservationFingerprint({ observationState: proof.oraclePubkey,
           sourceConfig: row.sourceConfig.toBytes(), pool: source.poolOrMarket, selectedPlanHash: plan.planHash,
           sourceConfigRevision: source.sourceConfigRevision, sourceSetRevision: source.sourceSetRevision, adapterVersion: source.adapterVersion,
-          sample,
+          sample, lagEnvelope: envelope,
           ...(binding ? { token2022Binding: { mintAddress: binding.selectedMint, selectedBase: binding.selectedBase,
             selectedMultiplierQ64: binding.selectedMultiplierQ64 } } : {}) });
         startUnixTs = proof.oldTimestamp; endUnixTs = sample.endTimestamp;
@@ -250,7 +255,7 @@ export function projectMimirMixedBoundedV1(input: {
         fingerprint = dlmmMonoFingerprint(address(new PublicKey(proof.oraclePubkey).toBase58()), address(row.sourceConfig.toBase58()),
           address(new PublicKey(source.poolOrMarket).toBase58()), plan.planHash, proof.oldTimestamp, proof.newTimestamp,
           proof.oldCumulativeBin, proof.newCumulativeBin, binding ? { mintAddress: binding.selectedMint,
-            selectedBase: binding.selectedBase, selectedMultiplierQ64: binding.selectedMultiplierQ64 } : undefined);
+            selectedBase: binding.selectedBase, selectedMultiplierQ64: binding.selectedMultiplierQ64 } : undefined, envelope);
         startUnixTs = proof.oldTimestamp; endUnixTs = proof.newTimestamp;
       }
       if (!equal(fingerprint, ring.lastObservationHash)) fail("InvalidMixedNativeOpening");
