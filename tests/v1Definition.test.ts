@@ -117,6 +117,11 @@ assert.deepEqual([autoNative.policy.maxConfidenceBps, autoNative.policy.maxSnaps
   [300, 188, 188, 8_000]);
 assert.equal(view(autoNative.definition.feedImage).getUint16(126, true), 300);
 await assert.rejects(prepareMimirV1ClassicCreation(rpc, { ...autoArgs, auto: { slotMs: 400, overrides: { maxConfidenceBps: 4 } } }), /FEED_UNPRICEABLE:Source 1 \(raydium-clmm/);
+// `observe` reads the preparer's own pool accounts: its observed price sets the exponent, and its throw refuses the creation.
+const observedAuto = await prepareMimirV1ClassicCreation(rpc, { ...autoArgs, auto: { slotMs: 400, observe: async (accounts) => {
+  assert.ok(accounts.get(pool.pool)); return { observedPrice: 4e-9 }; } } });
+assert.equal(observedAuto.policy.priceExponent, -16); assert.deepEqual(observedAuto.widenedBy, autoNative.widenedBy);
+await assert.rejects(prepareMimirV1ClassicCreation(rpc, { ...autoArgs, auto: { slotMs: 400, observe: async () => { throw new Error("pools apart"); } } }), /pools apart/);
 await assert.rejects(prepareMimirV1ClassicCreation(rpc, { programId, payer: addr(50), ticker: "SOLX", baseMint: c.baseMint, quoteMint: c.quoteMint,
   pools: [pool], policy, variant: 1, recipes: ["current-point"] }), /classic recipes must be/);
 // Supplied sampled rows keep their semantics over AMMv4/PumpSwap (flags 0, mode 4); the default rows infer current-point (flags 1).

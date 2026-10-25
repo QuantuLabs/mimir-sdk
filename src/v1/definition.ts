@@ -14,7 +14,7 @@ import { computeMimirV1TickerTariff, deriveMimirV1ClassicFeedId, findMimirV1Admi
   findMimirV1GenerationCounterPda, findMimirV1OneCharAllowancePda, findMimirV1RegistryPda, findMimirV1TickerClaimPda, mimirV1ClassicExactLen,
   MIMIR_V1_FEED_IMAGE_LEN, MIMIR_V1_PLAN_IMAGE_LEN, MIMIR_V1_SOURCE_IMAGE_LEN, type MimirV1ClassicDefinition } from "./build.js";
 import { planMimirV1ClassicCreation, type MimirV1CreationPlan } from "./tx.js";
-import type { MimirBetaInstruction } from "../beta/types.js";
+import type { MimirBetaAccount, MimirBetaInstruction } from "../beta/types.js";
 import { FinalizedRpcReader, type MimirBetaFinalizedRpc } from "../beta/rpc.js";
 import { decodeMimirBetaAdminContext, decodeMimirBetaRegistryContext } from "../beta/context.js";
 import { assertMimirClassicDammRecipePolicy, assertMimirClassicIntervalGeneration, freshAdapterAccounts, isMimirClassicIntervalRecipe, mimirAuthenticClockUnix,
@@ -223,7 +223,11 @@ export interface PrepareMimirV1ClassicCreationArgs {
    * Auto tolerances (`mimirAutoClassicPolicy`) from the selected pools read here: `policy` then supplies profile, risk tier, exponent,
    * hashes and `minSources`; `overrides` are the expert values, checked against the program bounds. The sealed policy is returned.
    */
-  readonly auto?: Readonly<{ slotMs: number; overrides?: MimirClassicPolicyOverrides; observedConfidenceBps?: readonly number[]; observedDispersionBps?: readonly number[] }>;
+  readonly auto?: Readonly<{ slotMs: number; overrides?: MimirClassicPolicyOverrides; observedConfidenceBps?: readonly number[]; observedDispersionBps?: readonly number[];
+    observedPrice?: number;
+    /** Observations from this preparer's own coherent read (no extra RPC call); they replace the fields above. A throw refuses the creation. */
+    observe?: (accounts: ReadonlyMap<Address, MimirBetaAccount | null>) => Promise<Readonly<{ observedPrice?: number; observedDispersionBps?: readonly number[] }>>;
+  }>;
 }
 
 /** Program `derived_membership_eligible` under the static binding: CPMM/DAMM v2 always, Orca/CLMM/DLMM static, never MTP4 or DUAL. */
@@ -278,7 +282,8 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
     assertMimirClassicIntervalGeneration(r, accounts, cluster);
   });
   const qualityRows = a.pools.map((pool, i) => ({ family: pool.family, pool: pool.pool, poolData: accounts.get(pool.pool)?.data, recipe: recipes[i] }));
-  const policy: PrepareMimirV1ClassicCreationArgs["policy"] = a.auto ? mimirAutoClassicPolicy({ ...a.auto, rows: qualityRows, base: a.policy }).policy : a.policy;
+  const sealed = a.auto ? mimirAutoClassicPolicy({ ...a.auto, ...await a.auto.observe?.(accounts), rows: qualityRows, base: a.policy }) : undefined;
+  const policy: PrepareMimirV1ClassicCreationArgs["policy"] = sealed?.policy ?? a.policy;
   assertMimirPriceable({ kind: "classic", policy, rows: qualityRows });
   const depthFloorBps = policy.depthFloorBps ?? MIMIR_PARAM_MARGINS.depthFloorBps;
   const nowUnix = clockRows ? mimirAuthenticClockUnix(accounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), read.slot, "DLMM point Clock is not authentic") : 0n;
@@ -315,7 +320,7 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
   }));
   const facts = [...new Set([a.baseMint, a.quoteMint, ...pools.flatMap((pool) => pool.creation.staticAccounts.map((x) => x.address))])]
     .map((address) => { const x = need(address); return { address, owner: x.owner, executable: x.executable }; });
-  return { policy, ...await planMimirV1ClassicCreationFromPools({ programId: a.programId, payer: a.payer, ticker: a.ticker, baseMint: a.baseMint, quoteMint: a.quoteMint,
+  return { policy, widenedBy: sealed?.widenedBy ?? [], ...await planMimirV1ClassicCreationFromPools({ programId: a.programId, payer: a.payer, ticker: a.ticker, baseMint: a.baseMint, quoteMint: a.quoteMint,
     baseDecimals: need(a.baseMint).data[44]!, quoteDecimals: need(a.quoteMint).data[44]!, variant, registryEpoch: epoch, policy, pools,
     physicalAccounts: facts, rows, colaMint: admin.collateralMint ?? betaError("CREATION_CONTEXT_REQUIRED", "V1 admin has no COLA mint"),
     colaBaseAmountRaw: admin.collateralAmountRaw, tickerTierTenths: admin.tickerTierTenths, ...(temporalMode ? { temporalMode, dlmmPointRows: dlmmPoints } : {}),
