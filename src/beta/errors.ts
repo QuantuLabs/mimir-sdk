@@ -128,6 +128,8 @@ export interface MimirBetaQualityViolation {
   readonly metric: "confidence" | "dispersion";
   readonly valueBps: number;
   readonly capBps: number;
+  /** The cap is the automatic maximum (`MIMIR_PARAM_MARGINS.autoRaiseMaxBps`), which an explicit override lifts. */
+  readonly autoMax?: true;
 }
 
 /** One composite row whose program-fixed source quality exceeds the immutable composite policy. */
@@ -141,7 +143,7 @@ export const mimirBetaQualityParameter = (v: Pick<MimirBetaQualityViolation, "ro
 export class MimirBetaUnpriceableError extends MimirBetaError {
   readonly explanation: string;
   constructor(readonly violations: readonly MimirBetaQualityViolation[], code: MimirBetaErrorCode = "FEED_UNPRICEABLE") {
-    const lines = violations.map((v) => `${v.role === "component" ? "Component" : v.role === "converter" ? "SOL conversion source" : "Source"} ${v.position} (${v.family} ${v.pool}) has a ${v.valueBps} bps source ${v.metric === "confidence" ? "confidence" : "spread"}; this ${v.role === "source" ? "feed" : "basket"} allows ${v.capBps} bps (${mimirBetaQualityParameter(v)})`);
+    const lines = violations.map((v) => `${v.role === "component" ? "Component" : v.role === "converter" ? "SOL conversion source" : "Source"} ${v.position} (${v.family} ${v.pool}) has a ${v.valueBps} bps source ${v.metric === "confidence" ? "confidence" : "spread"}; this ${v.role === "source" ? "feed" : "basket"} allows ${v.capBps} bps (${mimirBetaQualityParameter(v)}${v.autoMax ? ", automatic maximum" : ""})`);
     const explanation = `${lines.join(". ")}. It could never price: raise that limit or choose a compatible source. Nothing was sent.`;
     super(code, explanation, violations[0]?.pool);
     this.name = "MimirBetaUnpriceableError";

@@ -386,22 +386,27 @@ const index = mimirAutoCompositePolicy({ rows: quality.rows, converter: quality.
 
 | Parameter | Auto value (margins in `MIMIR_PARAM_MARGINS`) | Program bounds |
 |---|---|---|
-| Classic `maxConfidenceBps` | max(100, row floor × 1.25, 300 for windowed rows, observed p99 × 2) | 1–9,999 |
-| Classic `maxDispersionBps` | one pool: 100 (dispersion is 0); several: max(200, spread floor × 1.25, observed p99 × 2) | 1–10,000 |
+| Classic `maxConfidenceBps` | spot rows: max(100, row floor × 1.25); windowed (native) rows: 300 without samples, else clamp(ceil(1.5 × p99), max(100, floor + 50), 500) | 1–9,999 |
+| Classic `maxDispersionBps` | one pool: 100 (dispersion is 0); several: max(200, spread floor × 1.25, observed p99 × 1.5) | 1–10,000 |
 | Classic `maxSnapshotAgeSlots`, `maxSourceActivityAgeSlots` | 60 s × 1.25 at the fastest measured slot duration (activity ≥ 5) | 1 (5)–65,535 |
 | Classic `minCoverageRatioBps` | 8,000: every row is required, 20 % margin | 1–10,000 |
 | Classic `depthFloorBps` | 900: the sealed depth floor is 9 % of the creation depth (a 91 % withdrawal stays priceable) | 1–10,000 |
+| `priceExponent` | from `observedPrice`: ≥ 6 significant digits after a 100× fall (`mimirAutoPriceExponent`); else the caller's | −36–19 |
 | Index `maxComponentConfidenceBps` | max(100, row floor × 1.25, every child's own cap, the SOL feed's cap) | 0–10,000 |
 | Index `maxComponentDispersionBps` | max(100, row spread floor × 1.25, the SOL feed's dispersion cap) | 0–10,000 |
 | Index `maxSnapshotAgeSlots`, `maxComponentSnapshotAgeSlots` | 60 s × 1.25 at the measured slot duration; components ≥ every child's activity age | 1–65,535 |
 
+The × 1.25 geometry headroom stops at the owner maximum, 300 bps (`autoRaiseMaxBps`). A row whose own floor is above
+300 bps (DLMM bin step 400, an Orca splash pool) is refused, naming the row, unless the expert overrides that cap.
+
 Row floors are program-fixed (`mimirBetaSourceQualityFloorBps`): CLMM/Orca spread = tick spacing, DLMM confidence
 and spread = bin step, DAMM v2 5/5, CPMM-family 1/0. A CLMM pool with tick spacing 120 therefore needs an index
-spread cap of at least 120 bps; auto seals 150.
+spread cap of at least 120 bps; auto seals 150. Mainnet slots measure about 212 ms (October 2026), so auto ages
+are about 358 slots where the fixed 150 slots covered only about 32 s.
 
 - `overrides` replaces any parameter above after a program-bounds check (`INVALID_ARGUMENT` names the field, the
-  value and the range). Price exponent, profile and risk tier stay caller choices (the index exponent is part of
-  its identity).
+  value and the range); an exponent override below the observed price's precision is refused (SCALE_UNREPRESENTABLE).
+  Profile and risk tier stay caller choices; the index exponent is part of its identity.
 - `prepareMimirV1ClassicCreation(rpc, { ..., auto: { slotMs, overrides } })` applies the Classic rule to the pools it
   reads and returns the sealed `policy`.
 - `assertMimirPriceable(plan)` runs before any transaction is built (`prepareMimirV1ClassicCreation`,
@@ -412,6 +417,8 @@ spread cap of at least 120 bps; auto seals 150.
 - Trade-off: the program has ONE confidence and ONE spread cap per index, not per row. A wide pool lifts the cap for
   every row (`widenedBy` lists the rows that did), and a wider confidence cap means less manipulation protection.
 - Jumps: a spot row's confidence is its fixed floor, so a price jump never degrades it. A windowed (native) row's
-  confidence is the distance to its window bounds, J/(1+J) for a jump J: +10 % = 910 bps, +20 % = 1,667,
+  confidence is the distance to its window bounds, J/(1+J) for a jump J: +5 % = 477 bps, +10 % = 910, +20 % = 1,667,
   +50 % = 3,334. Above the cap the feed is NOT_READY until the window no longer holds the pre-jump price (at least
-  the 120 s minimum span). Pass observed widths (`observedConfidenceBps`) to size the cap for a volatile token.
+  the 120 s minimum span). At the auto maximum of 500 bps a +5 % move stays priceable and +10 % does not; an expert
+  override (e.g. 2,000) keeps +20 % priceable at the cost of manipulation protection. Pass observed gaps
+  (`observedConfidenceBps`) to size the cap; the indexer does not expose them yet, so callers without data get 300.
