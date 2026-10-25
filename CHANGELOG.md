@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0-v1.14.10-autoparams
+
+- Auto creation parameters (`mimirAutoClassicPolicy`, `mimirAutoCompositePolicy`, `prepareMimirV1ClassicCreation({ auto })`): caps from the selected rows' program-fixed floors and observed samples with the `MIMIR_PARAM_MARGINS` headrooms, ages from the measured slot duration (`mimirMeasureSlotMs`), coverage and depth floor from the same table; `overrides` checked against `MIMIR_PARAM_BOUNDS`.
+- `assertMimirPriceable` runs before any V1 Classic or composite transaction is built and throws `MimirBetaUnpriceableError` (`FEED_UNPRICEABLE`) or `MimirBetaCompositeQualityError` naming row, value, cap and parameter. `planMimirV1CompositeCreationFromFeeds` requires `quality` (`mimirV1CompositeParamRows`).
+- Token-2022 family refusal carried from the `appsolwait.1` app patch: `MimirBetaPoolIneligibleError` reason `TOKEN_2022_FAMILY_UNSUPPORTED`, discovery `exclusionReason`, `explainMimirBetaTokenRefusal` copy.
+
 ## 0.5.0-v1.14.9
 
 - V1 DLMM refresh appends the canonical neighbour bin arrays on demand; CLMM depth window aligned to 50 ticks.

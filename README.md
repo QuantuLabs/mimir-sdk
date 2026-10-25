@@ -371,3 +371,47 @@ design; those are consumed through the in-transaction proof path.
   program (ProgramData, slot, ELF SHA-256); `verifyMimirAbi2Capability` checks a
   pinned `mimir-capability-manifest-v1-abi2` manifest against it, fail closed.
   ABI-1 manifests do not pass it, and V1 manifests do not pass `verifyMimirAbi1Capability`.
+
+## Parameters: auto by default, overrides for experts
+
+Every pricing parameter sealed at creation is immutable. `@quantulabs/mimir-sdk/beta` computes them from the
+chosen sources, always as the observed value plus an explicit margin, never the exact measurement:
+
+```ts
+const slotMs = await mimirMeasureSlotMs(rpc); // fastest recent performance sample
+const classic = mimirAutoClassicPolicy({ rows, slotMs, base: { profile, riskTier, priceExponent, anchorPolicyHash, nativeExceptionHash } });
+const quality = await mimirV1CompositeParamRows({ programId, quoteMint, children, solFeed, pools }); // `@quantulabs/mimir-sdk/v1`
+const index = mimirAutoCompositePolicy({ rows: quality.rows, converter: quality.converter, slotMs, priceExponent, overrides });
+```
+
+| Parameter | Auto value (margins in `MIMIR_PARAM_MARGINS`) | Program bounds |
+|---|---|---|
+| Classic `maxConfidenceBps` | max(100, row floor × 1.25, 300 for windowed rows, observed p99 × 2) | 1–9,999 |
+| Classic `maxDispersionBps` | one pool: 100 (dispersion is 0); several: max(200, spread floor × 1.25, observed p99 × 2) | 1–10,000 |
+| Classic `maxSnapshotAgeSlots`, `maxSourceActivityAgeSlots` | 60 s × 1.25 at the fastest measured slot duration (activity ≥ 5) | 1 (5)–65,535 |
+| Classic `minCoverageRatioBps` | 8,000: every row is required, 20 % margin | 1–10,000 |
+| Classic `depthFloorBps` | 900: the sealed depth floor is 9 % of the creation depth (a 91 % withdrawal stays priceable) | 1–10,000 |
+| Index `maxComponentConfidenceBps` | max(100, row floor × 1.25, every child's own cap, the SOL feed's cap) | 0–10,000 |
+| Index `maxComponentDispersionBps` | max(100, row spread floor × 1.25, the SOL feed's dispersion cap) | 0–10,000 |
+| Index `maxSnapshotAgeSlots`, `maxComponentSnapshotAgeSlots` | 60 s × 1.25 at the measured slot duration; components ≥ every child's activity age | 1–65,535 |
+
+Row floors are program-fixed (`mimirBetaSourceQualityFloorBps`): CLMM/Orca spread = tick spacing, DLMM confidence
+and spread = bin step, DAMM v2 5/5, CPMM-family 1/0. A CLMM pool with tick spacing 120 therefore needs an index
+spread cap of at least 120 bps; auto seals 150.
+
+- `overrides` replaces any parameter above after a program-bounds check (`INVALID_ARGUMENT` names the field, the
+  value and the range). Price exponent, profile and risk tier stay caller choices (the index exponent is part of
+  its identity).
+- `prepareMimirV1ClassicCreation(rpc, { ..., auto: { slotMs, overrides } })` applies the Classic rule to the pools it
+  reads and returns the sealed `policy`.
+- `assertMimirPriceable(plan)` runs before any transaction is built (`prepareMimirV1ClassicCreation`,
+  `planMimirV1CompositeCreationFromFeeds`; beta `prepareCompositeFeed` keeps the same check through
+  `assertMimirBetaCompositeQuality`). A row that could never price throws
+  `MimirBetaUnpriceableError` (`FEED_UNPRICEABLE`, Classic) or `MimirBetaCompositeQualityError`
+  (`COMPOSITE_QUALITY_INCOMPATIBLE`, index); `explanation` names the row, its value, the cap and the parameter.
+- Trade-off: the program has ONE confidence and ONE spread cap per index, not per row. A wide pool lifts the cap for
+  every row (`widenedBy` lists the rows that did), and a wider confidence cap means less manipulation protection.
+- Jumps: a spot row's confidence is its fixed floor, so a price jump never degrades it. A windowed (native) row's
+  confidence is the distance to its window bounds, J/(1+J) for a jump J: +10 % = 910 bps, +20 % = 1,667,
+  +50 % = 3,334. Above the cap the feed is NOT_READY until the window no longer holds the pre-jump price (at least
+  the 120 s minimum span). Pass observed widths (`observedConfidenceBps`) to size the cap for a volatile token.

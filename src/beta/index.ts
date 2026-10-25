@@ -21,6 +21,8 @@ export {
   MimirBetaExpiryFinalizingError,
   MimirBetaPacketRefusalError,
   MimirBetaCompositeQualityError,
+  MimirBetaUnpriceableError,
+  mimirBetaQualityParameter,
   MimirBetaConverterIneligibleError,
   MimirBetaIdentityAssetMissingError,
   MimirBetaPoolIneligibleError,
@@ -38,6 +40,7 @@ export {
   type MimirBetaFundingCosts,
   type MimirBetaErrorCode,
   type MimirBetaCompositeQualityViolation,
+  type MimirBetaQualityViolation,
 } from "./errors.js";
 export {
   createMimir8004IdentityAdapter,
@@ -95,6 +98,7 @@ export {
   type MimirBetaUpgradeableAccount, decodeUpgradeableProgramRelation,
 } from "./capture.js";
 export * from "./creation.js";
+export * from "./params.js";
 export * from "./live.js";
 export * from "./revenue.js";
 export * from "./discovery.js";

@@ -24,6 +24,7 @@ import { assertMimirClassicConverterAdmitted, mimirClassicRow } from "../beta/cl
 import { MIMIR_NATIVE_CLOCK_ADDRESS, mimirExecutableGenerationPins } from "../internal/nativeMonoRefreshCore.js";
 import { conservativeMintOracleSourceConfigFloor } from "../math.js";
 import { mimirOrcaAdaptive, mimirOrcaAdmissionOracle } from "../beta/capture.js";
+import { assertMimirPriceable, mimirAutoClassicPolicy, MIMIR_PARAM_MARGINS, type MimirClassicPolicyOverrides } from "../beta/params.js";
 
 const SPL_NATIVE_MINT = "So11111111111111111111111111111111111111112" as Address;
 const FEED_LIFECYCLE_ACTIVE = 3;
@@ -218,6 +219,11 @@ export interface PrepareMimirV1ClassicCreationArgs {
   readonly solFeed?: Address;
   readonly cluster?: "mainnet" | "devnet" | "localnet";
   readonly prefix?: readonly MimirBetaInstruction[];
+  /**
+   * Auto tolerances (`mimirAutoClassicPolicy`) from the selected pools read here: `policy` then supplies profile, risk tier, exponent,
+   * hashes and `minSources`; `overrides` are the expert values, checked against the program bounds. The sealed policy is returned.
+   */
+  readonly auto?: Readonly<{ slotMs: number; overrides?: MimirClassicPolicyOverrides; observedConfidenceBps?: readonly number[]; observedDispersionBps?: readonly number[] }>;
 }
 
 /** Program `derived_membership_eligible` under the static binding: CPMM/DAMM v2 always, Orca/CLMM/DLMM static, never MTP4 or DUAL. */
@@ -271,7 +277,10 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
       version: r === "damm-onlyb-interval-v1" ? 1 : 3, pool: a.pools[row]!.pool, poolAccount: accounts.get(a.pools[row]!.pool) });
     assertMimirClassicIntervalGeneration(r, accounts, cluster);
   });
-  const depthFloorBps = a.policy.depthFloorBps ?? 900;
+  const qualityRows = a.pools.map((pool, i) => ({ family: pool.family, pool: pool.pool, poolData: accounts.get(pool.pool)?.data, recipe: recipes[i] }));
+  const policy: PrepareMimirV1ClassicCreationArgs["policy"] = a.auto ? mimirAutoClassicPolicy({ ...a.auto, rows: qualityRows, base: a.policy }).policy : a.policy;
+  assertMimirPriceable({ kind: "classic", policy, rows: qualityRows });
+  const depthFloorBps = policy.depthFloorBps ?? MIMIR_PARAM_MARGINS.depthFloorBps;
   const nowUnix = clockRows ? mimirAuthenticClockUnix(accounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), read.slot, "DLMM point Clock is not authentic") : 0n;
   a.pools.forEach((pool, i) => {
     if (pool.creation.adapterType !== 0) return;
@@ -306,9 +315,9 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
   }));
   const facts = [...new Set([a.baseMint, a.quoteMint, ...pools.flatMap((pool) => pool.creation.staticAccounts.map((x) => x.address))])]
     .map((address) => { const x = need(address); return { address, owner: x.owner, executable: x.executable }; });
-  return planMimirV1ClassicCreationFromPools({ programId: a.programId, payer: a.payer, ticker: a.ticker, baseMint: a.baseMint, quoteMint: a.quoteMint,
-    baseDecimals: need(a.baseMint).data[44]!, quoteDecimals: need(a.quoteMint).data[44]!, variant, registryEpoch: epoch, policy: a.policy, pools,
+  return { policy, ...await planMimirV1ClassicCreationFromPools({ programId: a.programId, payer: a.payer, ticker: a.ticker, baseMint: a.baseMint, quoteMint: a.quoteMint,
+    baseDecimals: need(a.baseMint).data[44]!, quoteDecimals: need(a.quoteMint).data[44]!, variant, registryEpoch: epoch, policy, pools,
     physicalAccounts: facts, rows, colaMint: admin.collateralMint ?? betaError("CREATION_CONTEXT_REQUIRED", "V1 admin has no COLA mint"),
     colaBaseAmountRaw: admin.collateralAmountRaw, tickerTierTenths: admin.tickerTierTenths, ...(temporalMode ? { temporalMode, dlmmPointRows: dlmmPoints } : {}),
-    ...(a.solFeed ? { solFeed: a.solFeed, solFeedData: need(a.solFeed).data } : {}), ...(a.prefix ? { prefix: a.prefix } : {}) });
+    ...(a.solFeed ? { solFeed: a.solFeed, solFeedData: need(a.solFeed).data } : {}), ...(a.prefix ? { prefix: a.prefix } : {}) }) };
 }

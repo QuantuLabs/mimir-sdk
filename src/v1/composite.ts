@@ -10,6 +10,8 @@ import * as X from "./layout/composite.js";
 import { v1MembershipLen, v1TemporalModuleLen, type V1ClassicFeed } from "./decoders.js";
 import { deriveMimirV1ClassicFeedId, deriveMimirV1CompositeFeedId, findMimirV1ClassicFeedPda, findMimirV1SourceConfigAddress, type MimirV1CompositeParams, type MimirV1CreateCompositeAccounts, type MimirV1CreateHead } from "./build.js";
 import { planMimirV1CompositeCreation, type MimirV1CreationPlan } from "./tx.js";
+import { assertMimirPriceable, type MimirCompositeParamConverter, type MimirCompositeParamRow, type MimirParamRow } from "../beta/params.js";
+import type { MimirBetaSourceFamily } from "../beta/types.js";
 
 export const MIMIR_V1_NATIVE_MINT = "So11111111111111111111111111111111111111112" as Address;
 const ADAPTER = Object.freeze({ ORCA: 0, CLMM: 1, CPMM: 2, DLMM: 3, DAMM_V2: 7 } as const);
@@ -21,6 +23,31 @@ export async function findMimirV1SolFeedPda(programId: Address, quoteMint: Addre
 
 const mint = (bytes: Uint8Array, at: number) => bs58.encode(bytes.subarray(at, at + 32)) as Address;
 const rowQuote = (f: V1ClassicFeed) => mint(f.rows[0]!.source, K.SRC_OFFSET_QUOTE_MINT);
+const FAMILY_BY_ADAPTER: readonly (MimirBetaSourceFamily | undefined)[] =
+  ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora-dlmm", "raydium-amm-v4", undefined, "pumpswap", "meteora-damm-v2"];
+const u16 = (bytes: Uint8Array, at: number) => bytes[at]! | bytes[at + 1]! << 8;
+
+/** Quality rows of a V1 composite: children rows 0 and, with a SOL-quoted child, the SOL feed rows; `pools` holds each row's pool account. */
+export async function mimirV1CompositeParamRows(a: Readonly<{
+  programId: Address; quoteMint: Address; children: readonly V1ClassicFeed[]; solFeed?: Readonly<{ address: Address; feed: V1ClassicFeed }>;
+  pools: ReadonlyMap<Address, Uint8Array | null | undefined>;
+  /** 1-based position of each child as entered (defaults to data order). */
+  positions?: readonly number[];
+}>): Promise<Readonly<{ rows: readonly MimirCompositeParamRow[]; converter?: MimirCompositeParamConverter }>> {
+  const row = (f: V1ClassicFeed, index: number): MimirParamRow => {
+    const { descriptor: d, source } = f.rows[index]!;
+    const family = FAMILY_BY_ADAPTER[d.adapterType] ?? betaError("INVALID_ARGUMENT", "V1 row has an unknown pool family", f.selfAddress);
+    const pool = mint(source, K.SRC_OFFSET_POOL_OR_MARKET);
+    return { family, pool, poolData: a.pools.get(pool), recipe: d.mode === C.MODE_ROUTEABLE_SPOT && d.temporalKind === C.TEMPORAL_NONE ? "spot" : "native-bounded" };
+  };
+  const policy = (f: V1ClassicFeed, at: number) => u16(f.definition.feedImage, at);
+  const sourceConfig = async (f: V1ClassicFeed) => (await findMimirV1SourceConfigAddress(a.programId, bs58.encode(f.feedId) as Address, 0))[0];
+  const rows = await Promise.all(a.children.map(async (f, i) => ({ ...row(f, 0), position: a.positions?.[i] ?? i + 1, sourceConfig: await sourceConfig(f),
+    child: { maxConfidenceBps: policy(f, K.CFG_OFFSET_MAX_CONFIDENCE_BPS), maxSourceActivityAgeSlots: policy(f, K.CFG_OFFSET_MAX_SOURCE_ACTIVITY_AGE_SLOTS) } })));
+  const sol = a.children.some((f) => rowQuote(f) !== a.quoteMint) ? a.solFeed ?? betaError("INVALID_ARGUMENT", "a SOL-quoted V1 composite child needs the SOL feed") : undefined;
+  return { rows, ...(sol ? { converter: { sourceConfig: await sourceConfig(sol.feed), rows: sol.feed.rows.map((_, i) => row(sol.feed, i)),
+    maxConfidenceBps: policy(sol.feed, K.CFG_OFFSET_MAX_CONFIDENCE_BPS), maxDispersionBps: policy(sol.feed, K.CFG_OFFSET_MAX_DISPERSION_BPS) } } : {}) };
+}
 
 /**
  * Composite feed_id from the decoded children: components at their R-08 SourceConfig addresses; with a SOL-quoted child the
@@ -94,12 +121,14 @@ export function mimirV1CompositeShape(a: Readonly<{
 
 /**
  * The composite creation tx from decoded children: `head.n`, `head.s`, the SOL feed meta and the exact length come from
- * `mimirV1CompositeShape`; children in strictly ascending feed_id, `childFeeds[i]` decoding `children[i].feed`.
+ * `mimirV1CompositeShape`; children in strictly ascending feed_id, `childFeeds[i]` decoding `children[i].feed`. `quality`
+ * (`mimirV1CompositeParamRows` over the same children) passes `assertMimirPriceable` against `params` before anything is built.
  */
 export function planMimirV1CompositeCreationFromFeeds(a: Omit<MimirV1CreateCompositeAccounts, "solFeed"> & Readonly<{
   head: Omit<MimirV1CreateHead, "n" | "s">; colaAmountRaw: bigint; admin: Pick<MimirBetaAdminContext, "configRevision">; feedId: Address; params: MimirV1CompositeParams;
   prefix?: readonly MimirBetaInstruction[];
   childFeeds: readonly V1ClassicFeed[]; solFeed?: Readonly<{ address: Address; feed: V1ClassicFeed }>;
+  quality: Awaited<ReturnType<typeof mimirV1CompositeParamRows>>;
 }>): MimirV1CreationPlan & Readonly<{ shape: MimirV1CompositeShape }> {
   if (a.childFeeds.length !== a.children.length || a.childFeeds.some((f, i) => f.selfAddress !== a.children[i]!.feed)) {
     betaError("INVALID_ARGUMENT", "V1 composite child feeds must decode the child metas in order");
@@ -107,8 +136,13 @@ export function planMimirV1CompositeCreationFromFeeds(a: Omit<MimirV1CreateCompo
   if (a.childFeeds.some((f, i) => i > 0 && compare(a.childFeeds[i - 1]!.feedId, f.feedId) >= 0)) {
     betaError("INVALID_ARGUMENT", "V1 composite children must be in strictly ascending feed_id");
   }
-  const { childFeeds, solFeed, ...rest } = a;
+  const { childFeeds, solFeed, quality, ...rest } = a;
   const shape = mimirV1CompositeShape({ quoteMint: a.params.quoteMint, children: childFeeds, ...(solFeed ? { solFeed } : {}) });
+  if (quality?.rows.length !== childFeeds.length || quality.rows.some((r, i) => r.pool !== mint(childFeeds[i]!.rows[0]!.source, K.SRC_OFFSET_POOL_OR_MARKET))
+    || (quality.converter?.rows.length ?? 0) !== shape.s) {
+    betaError("INVALID_ARGUMENT", "V1 composite quality rows must cover the same children and SOL conversion rows");
+  }
+  assertMimirPriceable({ kind: "composite", policy: a.params, rows: quality.rows, ...(quality.converter ? { converter: quality.converter } : {}) });
   const plan = planMimirV1CompositeCreation({ ...rest, head: { ...a.head, n: a.children.length, s: shape.s }, finalLen: shape.finalLen,
     ...(shape.solFeed ? { solFeed: shape.solFeed } : {}) });
   return { ...plan, shape };

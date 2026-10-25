@@ -110,6 +110,13 @@ assert.equal(native.definition.rows[0]!.descriptor[15]! & 2, 2);
 assert.equal(native.plan.instructions.at(-1)!.accounts.at(10 + nd.externalWidth - 1)!.address,
   pool.readPlan.auxiliary.find((x) => x.role === "clmm-observation")!.address);
 assertMimirClassicConverterAdmitted([nd as unknown as Parameters<typeof assertMimirClassicConverterAdmitted>[0][number]]);
+// Auto tolerances from the pools read here: native-bounded → the 300 bps window floor, ages from the measured 400 ms slot; a cap under a row is refused.
+const autoArgs = { programId, payer: addr(50), ticker: "SOLX", baseMint: c.baseMint, quoteMint: c.quoteMint, pools: [pool], policy, variant: 1, recipes: ["native-bounded" as const] };
+const autoNative = await prepareMimirV1ClassicCreation(rpc, { ...autoArgs, auto: { slotMs: 400 } });
+assert.deepEqual([autoNative.policy.maxConfidenceBps, autoNative.policy.maxSnapshotAgeSlots, autoNative.policy.maxSourceActivityAgeSlots, autoNative.policy.minCoverageRatioBps],
+  [300, 188, 188, 8_000]);
+assert.equal(view(autoNative.definition.feedImage).getUint16(126, true), 300);
+await assert.rejects(prepareMimirV1ClassicCreation(rpc, { ...autoArgs, auto: { slotMs: 400, overrides: { maxConfidenceBps: 4 } } }), /FEED_UNPRICEABLE:Source 1 \(raydium-clmm/);
 await assert.rejects(prepareMimirV1ClassicCreation(rpc, { programId, payer: addr(50), ticker: "SOLX", baseMint: c.baseMint, quoteMint: c.quoteMint,
   pools: [pool], policy, variant: 1, recipes: ["current-point"] }), /classic recipes must be/);
 // Supplied sampled rows keep their semantics over AMMv4/PumpSwap (flags 0, mode 4); the default rows infer current-point (flags 1).

@@ -12,7 +12,7 @@ import bs58 from "bs58";
 import { prepareMimirV1ClassicRefresh, prepareMimirV1CompositeRefresh } from "../src/v1/refresh.js";
 import { decodeV1ClassicFeed } from "../src/v1/decoders.js";
 import { decodeMimirBetaAdminContext } from "../src/beta/context.js";
-import { deriveMimirV1CompositeFeedIdFromFeeds, planMimirV1CompositeCreationFromFeeds } from "../src/v1/composite.js";
+import { deriveMimirV1CompositeFeedIdFromFeeds, mimirV1CompositeParamRows, planMimirV1CompositeCreationFromFeeds } from "../src/v1/composite.js";
 import { prepareMimirV1ClassicCreation } from "../src/v1/definition.js";
 import { discoverExactExistingPool } from "../src/existingFeedRows.js";
 import { computeMimirV1TickerTariff, findMimirV1AdminConfigPda, findMimirV1CompositePda,
@@ -37,7 +37,9 @@ async function createComposite(r: { payer: Address; children: Address[]; ticker:
     findMimirV1CompositePda(programId, feedId), findMimirV1TickerClaimPda(programId, r.ticker), findMimirV1GenerationCounterPda(programId),
     findMimirV1AdminConfigPda(programId), findMimirV1RegistryPda(programId)]);
   const admin = await decodeMimirBetaAdminContext(adminConfig, bytes(adminConfig));
-  const plan = planMimirV1CompositeCreationFromFeeds({ programId, payer: r.payer, composite, tickerClaim, generationCounter, adminConfig, registry,
+  const quality = await mimirV1CompositeParamRows({ programId, quoteMint, children: children.map(({ decoded }) => decoded), ...(solFeed ? { solFeed } : {}),
+    pools: new Map(Object.keys(world.accounts).map((k) => [k as Address, bytes(k)])) });
+  const plan = planMimirV1CompositeCreationFromFeeds({ quality, programId, payer: r.payer, composite, tickerClaim, generationCounter, adminConfig, registry,
     treasury: admin.feeTreasury, colaMint: r.colaMint, payerColaAta: r.colaAta, children: children.map(({ feed }) => ({ feed, f2CreditConsumed: true })),
     childFeeds: children.map(({ decoded }) => decoded), ...(solFeed ? { solFeed } : {}), feedId,
     head: { targetBump, tickerBump, counterBump }, colaAmountRaw: computeMimirV1TickerTariff(admin.collateralAmountRaw, r.ticker, admin.tickerTierTenths), admin,

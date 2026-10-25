@@ -57,6 +57,7 @@ export type MimirBetaErrorCode =
   | "RELEASE_SCOPE_UNSUPPORTED"
   | "EXPIRY_FINALIZING"
   | "COMPOSITE_QUALITY_INCOMPATIBLE"
+  | "FEED_UNPRICEABLE"
   | "CONVERTER_INELIGIBLE"
   | "COMPOSITE_ALREADY_EXISTS"
   | "CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT"
@@ -115,12 +116,13 @@ export class MimirBetaPacketRefusalError extends MimirBetaError {
   }
 }
 
-/** One composite row whose program-fixed source quality exceeds the immutable composite policy. */
-export interface MimirBetaCompositeQualityViolation {
-  readonly role: "component" | "converter";
-  /** 1-based position as entered (components) or converter source order. */
+/** One row whose program-fixed source quality exceeds an immutable sealed cap. */
+export interface MimirBetaQualityViolation {
+  /** `source`: a Classic row; `component` / `converter`: a composite row. */
+  readonly role: "component" | "converter" | "source";
+  /** 1-based position as entered (components, Classic pools) or converter source order. */
   readonly position: number;
-  readonly sourceConfig: Address;
+  readonly sourceConfig?: Address;
   readonly pool: Address;
   readonly family: string;
   readonly metric: "confidence" | "dispersion";
@@ -128,15 +130,31 @@ export interface MimirBetaCompositeQualityViolation {
   readonly capBps: number;
 }
 
-/** A composite whose selected rows can never pass its publication quality caps; refused before any payable review. */
-export class MimirBetaCompositeQualityError extends MimirBetaError {
+/** One composite row whose program-fixed source quality exceeds the immutable composite policy. */
+export type MimirBetaCompositeQualityViolation = MimirBetaQualityViolation & Readonly<{ role: "component" | "converter"; sourceConfig: Address }>;
+
+/** The sealed policy field a violation refers to. */
+export const mimirBetaQualityParameter = (v: Pick<MimirBetaQualityViolation, "role" | "metric">) =>
+  v.role === "source" ? "maxConfidenceBps" : v.metric === "confidence" ? "maxComponentConfidenceBps" : "maxComponentDispersionBps";
+
+/** A feed whose selected rows can never pass its sealed quality caps; refused before any transaction is built. */
+export class MimirBetaUnpriceableError extends MimirBetaError {
   readonly explanation: string;
-  constructor(readonly violations: readonly MimirBetaCompositeQualityViolation[]) {
-    const lines = violations.map((v) => `${v.role === "component" ? "Component" : "SOL conversion source"} ${v.position} (${v.family} ${v.pool}) has a ${v.valueBps} bps source ${v.metric === "confidence" ? "confidence" : "spread"}; this basket allows ${v.capBps} bps`);
-    const explanation = `${lines.join(". ")}. Choose a compatible source. Nothing was sent.`;
-    super("COMPOSITE_QUALITY_INCOMPATIBLE", explanation, violations[0]?.pool);
-    this.name = "MimirBetaCompositeQualityError";
+  constructor(readonly violations: readonly MimirBetaQualityViolation[], code: MimirBetaErrorCode = "FEED_UNPRICEABLE") {
+    const lines = violations.map((v) => `${v.role === "component" ? "Component" : v.role === "converter" ? "SOL conversion source" : "Source"} ${v.position} (${v.family} ${v.pool}) has a ${v.valueBps} bps source ${v.metric === "confidence" ? "confidence" : "spread"}; this ${v.role === "source" ? "feed" : "basket"} allows ${v.capBps} bps (${mimirBetaQualityParameter(v)})`);
+    const explanation = `${lines.join(". ")}. It could never price: raise that limit or choose a compatible source. Nothing was sent.`;
+    super(code, explanation, violations[0]?.pool);
+    this.name = "MimirBetaUnpriceableError";
     this.explanation = explanation;
+  }
+}
+
+/** A composite whose selected rows can never pass its publication quality caps; refused before any payable review. */
+export class MimirBetaCompositeQualityError extends MimirBetaUnpriceableError {
+  declare readonly violations: readonly MimirBetaCompositeQualityViolation[];
+  constructor(violations: readonly MimirBetaCompositeQualityViolation[]) {
+    super(violations, "COMPOSITE_QUALITY_INCOMPATIBLE");
+    this.name = "MimirBetaCompositeQualityError";
   }
 }
 

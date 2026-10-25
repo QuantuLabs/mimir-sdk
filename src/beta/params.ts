@@ -1,0 +1,211 @@
+import type { Address } from "@solana/kit";
+import { betaError, MimirBetaCompositeQualityError, MimirBetaUnpriceableError, type MimirBetaCompositeQualityViolation, type MimirBetaQualityViolation } from "./errors.js";
+import { mimirBetaSourceQualityFloorBps, type MimirBetaClassicPolicy, type MimirBetaCompositePolicy } from "./creation.js";
+import type { MimirClassicRowRecipe } from "./live.js";
+import type { MimirBetaSourceFamily } from "./types.js";
+
+/**
+ * Every margin of the auto creation parameters, in one place. A sealed parameter is never the exact measurement: it is the
+ * observed value times a headroom (or a floor), clamped to the program bounds (`MIMIR_PARAM_BOUNDS`).
+ */
+export const MIMIR_PARAM_MARGINS = Object.freeze({
+  /** Minimum confidence and dispersion cap (bps); auto never seals below it. */
+  capFloorBps: 100,
+  /** Pool-geometry floors (CLMM/Orca tick spacing, DLMM bin step, DAMM v2 5, CPMM-family 1/0) × this. They are immutable per pool. */
+  geometryHeadroom: 1.25,
+  /** Classic rows whose confidence carries the native window width (any recipe other than spot): at least this cap. */
+  windowConfidenceFloorBps: 300,
+  /** Observed confidence / dispersion samples: their p99 × this. */
+  observedHeadroom: 2,
+  observedPercentile: 0.99,
+  /** Two or more Classic pools: minimum cross-pool dispersion cap (bps). */
+  multiSourceDispersionFloorBps: 200,
+  /** Ages cover this many seconds (the program's native-proof bound, engine.rs `age > 60`) × `ageHeadroom`, in slots at the fastest measured slot duration. */
+  ageTargetSeconds: 60,
+  ageHeadroom: 1.25,
+  /** Coverage: every row is required (`minSources = n`, 10,000 bps), sealed with a 20 % margin. */
+  coverageRatioBps: 8_000,
+  /** Depth floor = this share of the depth to 50 bps measured at creation: a 91 % liquidity withdrawal stays priceable. */
+  depthFloorBps: 900,
+});
+
+/** Program bounds of the overridable parameters (processor.rs `validate_lifecycle_init_args`, state.rs composite header). */
+export const MIMIR_PARAM_BOUNDS = Object.freeze({
+  classic: { maxConfidenceBps: [1, 9_999], maxDispersionBps: [1, 10_000], maxSnapshotAgeSlots: [1, 0xffff],
+    maxSourceActivityAgeSlots: [5, 0xffff], minCoverageRatioBps: [1, 10_000], depthFloorBps: [1, 10_000] },
+  composite: { maxComponentConfidenceBps: [0, 10_000], maxComponentDispersionBps: [0, 10_000], maxSnapshotAgeSlots: [1, 0xffff],
+    maxComponentSnapshotAgeSlots: [1, 0xffff] },
+} as const);
+
+export type MimirClassicPolicyOverrides = Partial<Pick<MimirBetaClassicPolicy, keyof typeof MIMIR_PARAM_BOUNDS.classic>>;
+export type MimirCompositePolicyOverrides = Partial<Pick<MimirBetaCompositePolicy, keyof typeof MIMIR_PARAM_BOUNDS.composite>>;
+
+/** One selected source row. */
+export interface MimirParamRow {
+  readonly family: MimirBetaSourceFamily;
+  readonly pool: Address;
+  /** Pool account bytes; the tick-spacing / bin-step floors read them. */
+  readonly poolData: Uint8Array | null | undefined;
+  /** Classic recipe; omitted or `"spot"` observes a fixed quality, any other recipe adds the native window width. */
+  readonly recipe?: MimirClassicRowRecipe | null;
+}
+
+/** One composite component row, with its child Classic's sealed policy when the child exists. */
+export interface MimirCompositeParamRow extends MimirParamRow {
+  /** 1-based position as entered. */
+  readonly position: number;
+  readonly sourceConfig: Address;
+  readonly child?: Readonly<{ maxConfidenceBps: number; maxSourceActivityAgeSlots: number }>;
+}
+
+/** SOL conversion of SOL-quoted children: the SOL feed's rows and its sealed caps. */
+export interface MimirCompositeParamConverter {
+  readonly sourceConfig: Address;
+  readonly rows: readonly MimirParamRow[];
+  readonly maxConfidenceBps: number;
+  readonly maxDispersionBps: number;
+}
+
+/** A row that lifts a cap above `capFloorBps`: the cap is feed-wide, so it loosens every other row too. */
+export interface MimirParamWidening {
+  readonly parameter: string;
+  readonly position: number;
+  readonly pool: Address;
+  readonly valueBps: number;
+  readonly capBps: number;
+}
+
+export interface MimirPerformanceSampleRpc {
+  getRecentPerformanceSamples(limit?: number): { send(): Promise<readonly Readonly<{ numSlots: bigint | number; samplePeriodSecs: number }>[]> };
+}
+
+/** Fastest slot duration (ms) over the node's recent performance samples; ages sized from it keep at least their target in seconds. */
+export async function mimirMeasureSlotMs(rpc: MimirPerformanceSampleRpc, limit = 30): Promise<number> {
+  const ms = (await rpc.getRecentPerformanceSamples(limit).send())
+    .filter((s) => Number(s.numSlots) > 0 && s.samplePeriodSecs > 0).map((s) => s.samplePeriodSecs * 1_000 / Number(s.numSlots));
+  return ms.length ? Math.min(...ms) : betaError("CREATION_CONTEXT_REQUIRED", "no recent performance sample to measure the slot duration");
+}
+
+/** Slots covering `ageTargetSeconds × ageHeadroom` at `slotMs`, within the u16 program field. */
+export function mimirAgeSlots(slotMs: number, minimum = 1): number {
+  if (!Number.isFinite(slotMs) || slotMs <= 0) betaError("CREATION_CONTEXT_REQUIRED", "a measured slot duration (ms) is required");
+  return Math.min(0xffff, Math.max(minimum, Math.ceil(MIMIR_PARAM_MARGINS.ageTargetSeconds * MIMIR_PARAM_MARGINS.ageHeadroom * 1_000 / slotMs)));
+}
+
+/** p99 of observed bps samples × `observedHeadroom`; 0 without samples. */
+export function mimirObservedCapBps(samples: readonly number[] | undefined): number {
+  const sorted = (samples ?? []).filter((x) => Number.isFinite(x) && x >= 0).sort((x, y) => x - y);
+  if (!sorted.length) return 0;
+  return Math.ceil(sorted[Math.ceil(MIMIR_PARAM_MARGINS.observedPercentile * sorted.length) - 1]! * MIMIR_PARAM_MARGINS.observedHeadroom);
+}
+
+const geometry = (bps: number) => Math.ceil(bps * MIMIR_PARAM_MARGINS.geometryHeadroom);
+const windowed = (row: MimirParamRow) => (row.recipe ?? "spot") !== "spot";
+
+function applyOverrides<T extends object>(auto: T, overrides: Partial<T> | undefined, bounds: Readonly<Record<string, readonly [number, number]>>, kind: string): T {
+  if (overrides === undefined) return auto;
+  if (!overrides || typeof overrides !== "object") betaError("INVALID_ARGUMENT", `${kind} overrides must be an object`);
+  for (const [key, value] of Object.entries(overrides)) {
+    const range = bounds[key] ?? betaError("INVALID_ARGUMENT", `${kind} override ${key} is not an overridable parameter`);
+    if (value !== undefined && (typeof value !== "number" || !Number.isSafeInteger(value) || value < range[0] || value > range[1])) {
+      betaError("INVALID_ARGUMENT", `${kind} override ${key}=${String(value)} is outside the program range ${range[0]}..${range[1]}`);
+    }
+  }
+  return { ...auto, ...Object.fromEntries(Object.entries(overrides).filter(([, value]) => value !== undefined)) };
+}
+
+function widening(parameter: string, cap: number, rows: readonly Readonly<{ position: number; pool: Address; valueBps: number }>[]): MimirParamWidening[] {
+  return rows.filter((row) => cap > MIMIR_PARAM_MARGINS.capFloorBps && row.valueBps > MIMIR_PARAM_MARGINS.capFloorBps)
+    .map((row) => ({ parameter, position: row.position, pool: row.pool, valueBps: row.valueBps, capBps: cap }));
+}
+
+/**
+ * Classic policy from the selected pools: confidence and dispersion caps from the row floors and observed samples with their
+ * headrooms, ages from the measured slot duration, coverage and depth floor from `MIMIR_PARAM_MARGINS`. `overrides` replaces any
+ * of them after a program-bounds check; `assertMimirPriceable` still refuses a cap a row can never meet.
+ */
+export function mimirAutoClassicPolicy(a: Readonly<{
+  rows: readonly MimirParamRow[];
+  slotMs: number;
+  base: Omit<MimirBetaClassicPolicy, keyof MimirClassicPolicyOverrides>;
+  /** Observed confidence of windowed rows (native window widths, bps) over a recent window. */
+  observedConfidenceBps?: readonly number[];
+  /** Observed cross-pool dispersion (bps) over a recent window. */
+  observedDispersionBps?: readonly number[];
+  overrides?: MimirClassicPolicyOverrides;
+}>): Readonly<{ policy: MimirBetaClassicPolicy; widenedBy: readonly MimirParamWidening[] }> {
+  if (!a.rows.length) betaError("POOL_COUNT_OUT_OF_RANGE", "auto Classic policy needs at least one pool");
+  const floors = a.rows.map((row, i) => ({ ...mimirBetaSourceQualityFloorBps(row.family, row.poolData), position: i + 1, pool: row.pool }));
+  const confidence = Math.min(9_999, Math.max(MIMIR_PARAM_MARGINS.capFloorBps, ...floors.map((f) => geometry(f.confidenceBps)),
+    a.rows.some(windowed) ? Math.max(MIMIR_PARAM_MARGINS.windowConfidenceFloorBps, mimirObservedCapBps(a.observedConfidenceBps)) : 0));
+  const dispersion = a.rows.length === 1 ? MIMIR_PARAM_MARGINS.capFloorBps : Math.min(10_000, Math.max(MIMIR_PARAM_MARGINS.multiSourceDispersionFloorBps,
+    ...floors.map((f) => geometry(f.spreadBps)), mimirObservedCapBps(a.observedDispersionBps)));
+  const policy = applyOverrides<MimirBetaClassicPolicy>({ ...a.base, maxConfidenceBps: confidence, maxDispersionBps: dispersion,
+    maxSnapshotAgeSlots: mimirAgeSlots(a.slotMs), maxSourceActivityAgeSlots: mimirAgeSlots(a.slotMs, 5),
+    minCoverageRatioBps: MIMIR_PARAM_MARGINS.coverageRatioBps, depthFloorBps: MIMIR_PARAM_MARGINS.depthFloorBps }, a.overrides, MIMIR_PARAM_BOUNDS.classic, "Classic");
+  return { policy, widenedBy: widening("maxConfidenceBps", policy.maxConfidenceBps, floors.map((f) => ({ ...f, valueBps: f.confidenceBps }))) };
+}
+
+/**
+ * Composite root policy from its rows: each cap admits every row floor × `geometryHeadroom` and every child's own sealed cap (the
+ * index never refuses what its child accepts), plus the SOL feed's caps for SOL-quoted children; ages from the measured slot
+ * duration and no shorter than any child's activity age. The program has one cap per index, not per row: a wide pool loosens it for all.
+ */
+export function mimirAutoCompositePolicy(a: Readonly<{
+  rows: readonly MimirCompositeParamRow[];
+  converter?: MimirCompositeParamConverter;
+  slotMs: number;
+  priceExponent: number;
+  overrides?: MimirCompositePolicyOverrides;
+}>): Readonly<{ policy: MimirBetaCompositePolicy; widenedBy: readonly MimirParamWidening[] }> {
+  if (!a.rows.length) betaError("INVALID_ARGUMENT", "auto composite policy needs its components");
+  const floors = a.rows.map((row) => ({ ...mimirBetaSourceQualityFloorBps(row.family, row.poolData), position: row.position, pool: row.pool }));
+  const converter = (a.converter?.rows ?? []).map((row) => mimirBetaSourceQualityFloorBps(row.family, row.poolData));
+  const confidence = Math.min(10_000, Math.max(MIMIR_PARAM_MARGINS.capFloorBps, ...floors.map((f) => geometry(f.confidenceBps)),
+    ...converter.map((f) => geometry(f.confidenceBps)), ...a.rows.map((row) => row.child?.maxConfidenceBps ?? 0), a.converter?.maxConfidenceBps ?? 0));
+  const dispersion = Math.min(10_000, Math.max(MIMIR_PARAM_MARGINS.capFloorBps, ...floors.map((f) => geometry(f.spreadBps)), a.converter?.maxDispersionBps ?? 0));
+  const age = Math.max(mimirAgeSlots(a.slotMs), ...a.rows.map((row) => row.child?.maxSourceActivityAgeSlots ?? 0));
+  const policy = applyOverrides<MimirBetaCompositePolicy>({ priceExponent: a.priceExponent, maxSnapshotAgeSlots: mimirAgeSlots(a.slotMs),
+    maxComponentSnapshotAgeSlots: age, maxComponentConfidenceBps: confidence, maxComponentDispersionBps: dispersion },
+  a.overrides, MIMIR_PARAM_BOUNDS.composite, "Composite");
+  return { policy, widenedBy: [...widening("maxComponentDispersionBps", policy.maxComponentDispersionBps, floors.map((f) => ({ ...f, valueBps: f.spreadBps }))),
+    ...widening("maxComponentConfidenceBps", policy.maxComponentConfidenceBps, floors.map((f) => ({ ...f, valueBps: f.confidenceBps })))] };
+}
+
+/** CPMM native-bounded / DUAL creation floor (families.rs `seal_floor_ok`, RAYDIUM_CPMM_NATIVE_MIN_CONFIDENCE_BPS). */
+const CPMM_NATIVE_MIN_CONFIDENCE_BPS = 40;
+
+export type MimirPriceablePlan =
+  | Readonly<{ kind: "classic"; policy: Pick<MimirBetaClassicPolicy, "maxConfidenceBps">; rows: readonly MimirParamRow[] }>
+  | Readonly<{ kind: "composite"; policy: Pick<MimirBetaCompositePolicy, "maxComponentConfidenceBps" | "maxComponentDispersionBps">;
+    rows: readonly MimirCompositeParamRow[]; converter?: Pick<MimirCompositeParamConverter, "sourceConfig" | "rows"> }>;
+
+/**
+ * Refuses, before any transaction is built, a plan with a row that could never price under its sealed caps: a Classic pool whose
+ * fixed confidence (DLMM bin step, CPMM native floor) exceeds `maxConfidenceBps`; a composite row whose fixed confidence or spread
+ * (tick spacing, bin step) exceeds the index caps; a SOL conversion row above the confidence cap.
+ * Throws `MimirBetaUnpriceableError` (Classic) or `MimirBetaCompositeQualityError` (composite), naming row, parameter, value and cap.
+ */
+export function assertMimirPriceable(plan: MimirPriceablePlan): void {
+  if (plan.kind === "classic") {
+    const cap = plan.policy.maxConfidenceBps;
+    const violations: MimirBetaQualityViolation[] = plan.rows.flatMap((row, i) => {
+      const floor = mimirBetaSourceQualityFloorBps(row.family, row.poolData).confidenceBps;
+      const value = Math.max(floor, row.recipe === "native-bounded" && row.family === "raydium-cpmm" ? CPMM_NATIVE_MIN_CONFIDENCE_BPS : 0);
+      return value > cap ? [{ role: "source" as const, position: i + 1, pool: row.pool, family: row.family, metric: "confidence" as const, valueBps: value, capBps: cap }] : [];
+    });
+    if (violations.length) throw new MimirBetaUnpriceableError(violations);
+    return;
+  }
+  const { maxComponentConfidenceBps: confidence, maxComponentDispersionBps: dispersion } = plan.policy;
+  const violations: MimirBetaCompositeQualityViolation[] = [];
+  const check = (row: MimirParamRow, role: "component" | "converter", position: number, sourceConfig: Address) => {
+    const floor = mimirBetaSourceQualityFloorBps(row.family, row.poolData);
+    const base = { role, position, sourceConfig, pool: row.pool, family: row.family };
+    if (floor.confidenceBps > confidence) violations.push({ ...base, metric: "confidence", valueBps: floor.confidenceBps, capBps: confidence });
+    if (role === "component" && floor.spreadBps > dispersion) violations.push({ ...base, metric: "dispersion", valueBps: floor.spreadBps, capBps: dispersion });
+  };
+  plan.rows.forEach((row) => check(row, "component", row.position, row.sourceConfig));
+  plan.converter?.rows.forEach((row, i) => check(row, "converter", i + 1, plan.converter!.sourceConfig));
+  if (violations.length) throw new MimirBetaCompositeQualityError(violations);
+}
