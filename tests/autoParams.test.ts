@@ -80,6 +80,11 @@ assert.throws(() => assertMimirPriceable({ kind: "composite", policy: { maxCompo
   converter: { sourceConfig: pool(80), rows: [dlmm(81, 150)] } }), (e: unknown) => e instanceof MimirBetaCompositeQualityError && e.violations[0]!.role === "converter");
 assert.throws(() => assertMimirPriceable({ kind: "composite", policy: { maxComponentConfidenceBps: 100, maxComponentDispersionBps: 100 }, rows: [component({ ...clmm(1, 1), poolData: null }, 1)] }),
   code("CREATION_CONTEXT_REQUIRED"));
+// A SOL conversion row is held to the confidence cap only: a CLMM converter needs no pool state (fixed 5 bps), a DLMM one does.
+assertMimirPriceable({ kind: "composite", policy: { maxComponentConfidenceBps: 100, maxComponentDispersionBps: 100 }, rows: [component(clmm(1, 60), 1)],
+  converter: { sourceConfig: pool(80), rows: [{ ...clmm(81, 500), poolData: null }] } });
+assert.throws(() => assertMimirPriceable({ kind: "composite", policy: { maxComponentConfidenceBps: 100, maxComponentDispersionBps: 100 }, rows: [component(clmm(1, 60), 1)],
+  converter: { sourceConfig: pool(80), rows: [{ ...dlmm(81, 50), poolData: null }] } }), code("CREATION_CONTEXT_REQUIRED"));
 
 // Overrides: applied within the program bounds, refused outside them or on unknown fields; a cap under a row floor is still refused by the guard.
 assert.equal(mimirAutoCompositePolicy({ rows: wallst, slotMs: SLOT_MS, priceExponent: -8, overrides: { maxComponentDispersionBps: 130, maxSnapshotAgeSlots: 300 } }).policy.maxComponentDispersionBps, 130);

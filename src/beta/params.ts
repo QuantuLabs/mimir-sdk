@@ -100,6 +100,9 @@ export function mimirObservedCapBps(samples: readonly number[] | undefined): num
 }
 
 const geometry = (bps: number) => Math.ceil(bps * MIMIR_PARAM_MARGINS.geometryHeadroom);
+/** A SOL conversion row is held to the confidence cap only; CLMM/Orca confidence is fixed, so their pool state is not needed. */
+const converterConfidenceBps = (row: MimirParamRow) => row.family === "raydium-clmm" || row.family === "orca-whirlpool" ? 5
+  : mimirBetaSourceQualityFloorBps(row.family, row.poolData).confidenceBps;
 const windowed = (row: MimirParamRow) => (row.recipe ?? "spot") !== "spot";
 
 function applyOverrides<T extends object>(auto: T, overrides: Partial<T> | undefined, bounds: Readonly<Record<string, readonly [number, number]>>, kind: string): T {
@@ -160,9 +163,9 @@ export function mimirAutoCompositePolicy(a: Readonly<{
 }>): Readonly<{ policy: MimirBetaCompositePolicy; widenedBy: readonly MimirParamWidening[] }> {
   if (!a.rows.length) betaError("INVALID_ARGUMENT", "auto composite policy needs its components");
   const floors = a.rows.map((row) => ({ ...mimirBetaSourceQualityFloorBps(row.family, row.poolData), position: row.position, pool: row.pool }));
-  const converter = (a.converter?.rows ?? []).map((row) => mimirBetaSourceQualityFloorBps(row.family, row.poolData));
+  const converter = (a.converter?.rows ?? []).map(converterConfidenceBps);
   const confidence = Math.min(10_000, Math.max(MIMIR_PARAM_MARGINS.capFloorBps, ...floors.map((f) => geometry(f.confidenceBps)),
-    ...converter.map((f) => geometry(f.confidenceBps)), ...a.rows.map((row) => row.child?.maxConfidenceBps ?? 0), a.converter?.maxConfidenceBps ?? 0));
+    ...converter.map(geometry), ...a.rows.map((row) => row.child?.maxConfidenceBps ?? 0), a.converter?.maxConfidenceBps ?? 0));
   const dispersion = Math.min(10_000, Math.max(MIMIR_PARAM_MARGINS.capFloorBps, ...floors.map((f) => geometry(f.spreadBps)), a.converter?.maxDispersionBps ?? 0));
   const age = Math.max(mimirAgeSlots(a.slotMs), ...a.rows.map((row) => row.child?.maxSourceActivityAgeSlots ?? 0));
   const policy = applyOverrides<MimirBetaCompositePolicy>({ priceExponent: a.priceExponent, maxSnapshotAgeSlots: mimirAgeSlots(a.slotMs),
@@ -200,10 +203,10 @@ export function assertMimirPriceable(plan: MimirPriceablePlan): void {
   const { maxComponentConfidenceBps: confidence, maxComponentDispersionBps: dispersion } = plan.policy;
   const violations: MimirBetaCompositeQualityViolation[] = [];
   const check = (row: MimirParamRow, role: "component" | "converter", position: number, sourceConfig: Address) => {
-    const floor = mimirBetaSourceQualityFloorBps(row.family, row.poolData);
+    const floor = role === "component" ? mimirBetaSourceQualityFloorBps(row.family, row.poolData) : { confidenceBps: converterConfidenceBps(row), spreadBps: 0 };
     const base = { role, position, sourceConfig, pool: row.pool, family: row.family };
     if (floor.confidenceBps > confidence) violations.push({ ...base, metric: "confidence", valueBps: floor.confidenceBps, capBps: confidence });
-    if (role === "component" && floor.spreadBps > dispersion) violations.push({ ...base, metric: "dispersion", valueBps: floor.spreadBps, capBps: dispersion });
+    if (floor.spreadBps > dispersion) violations.push({ ...base, metric: "dispersion", valueBps: floor.spreadBps, capBps: dispersion });
   };
   plan.rows.forEach((row) => check(row, "component", row.position, row.sourceConfig));
   plan.converter?.rows.forEach((row, i) => check(row, "converter", i + 1, plan.converter!.sourceConfig));
