@@ -97,12 +97,12 @@ export class MimirBetaCallerPrefixError extends MimirBetaError {
   }
 }
 
-export type MimirBetaIneligibleReason = "PUMPSWAP_POOL_BASE_SUPPLY_ZERO";
+export type MimirBetaIneligibleReason = "PUMPSWAP_POOL_BASE_SUPPLY_ZERO" | Readonly<{ kind: "TOKEN_2022_FAMILY_UNSUPPORTED"; family: string }>;
 
 /** Pool refused by a named capture policy, so search can keep the reason on the ineligible entry. */
 export class MimirBetaPoolIneligibleError extends MimirBetaError {
-  constructor(readonly reason: MimirBetaIneligibleReason, message: string, address?: string) {
-    super("POOL_INELIGIBLE", message, address);
+  constructor(readonly reason: MimirBetaIneligibleReason, message: string, address?: string, code: MimirBetaErrorCode = "POOL_INELIGIBLE") {
+    super(code, message, address);
   }
 }
 
@@ -397,6 +397,10 @@ export function betaError(
 }
 
 export function explainMimirBetaTokenRefusal(code: string | null | undefined, reason?: MimirBetaIneligibleReason | null): string | null {
+  if (typeof reason === "object" && reason?.kind === "TOKEN_2022_FAMILY_UNSUPPORTED") {
+    const family = ({ "meteora-damm-v2": "Meteora DAMM v2", "raydium-amm-v4": "Raydium AMM v4", "raydium-cpmm": "Raydium CPMM" } as Record<string, string>)[reason.family] ?? reason.family;
+    return `${family} does not support Token-2022 pricing. Choose a supported pool.`;
+  }
   if (reason === "PUMPSWAP_POOL_BASE_SUPPLY_ZERO") {
     return "This PumpSwap pool's native base token has zero supply, so this pair orientation isn't supported. Choose another pool.";
   }

@@ -1541,7 +1541,8 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     for (const [role, expected] of [["base-mint", baseMint], ["quote-mint", quoteMint]] as const) {
       const account = requiredAccount(roles, role);
       if (account.address === expected && !account.executable && account.owner === MIMIR_BETA_TOKEN_2022_PROGRAM_ID) {
-        betaError("TOKEN_PROGRAM_PAIR_UNSUPPORTED", `${descriptor.family} does not support Token-2022 mints`, pool);
+        throw new MimirBetaPoolIneligibleError({ kind: "TOKEN_2022_FAMILY_UNSUPPORTED", family: descriptor.family }, `${descriptor.family} does not support Token-2022 mints`, pool,
+          "TOKEN_PROGRAM_PAIR_UNSUPPORTED");
       }
     }
     baseDecimals = decodeMint(requiredAccount(roles, "base-mint"), baseMint);

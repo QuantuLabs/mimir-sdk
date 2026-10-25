@@ -1084,7 +1084,8 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
       } catch (error) {
         const exclusionCode = searchRefusalCode(error);
         ineligible.push(Object.freeze({ eligibility: "ineligible" as const, family: descriptor.family, programId: descriptor.programId,
-          pool: account.address as Address, baseMint: pair.baseMint, quoteMint: pair.quoteMint, exclusionCode }));
+          pool: account.address as Address, baseMint: pair.baseMint, quoteMint: pair.quoteMint, exclusionCode,
+          ...(error instanceof MimirBetaPoolIneligibleError ? { exclusionReason: error.reason } : {}) }));
       }
     }
     return { planned, ineligible };
