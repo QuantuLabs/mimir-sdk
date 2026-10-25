@@ -28,30 +28,33 @@ assert.deepEqual(auto.policy, { priceExponent: -9, maxSnapshotAgeSlots: 188, max
 assert.deepEqual(auto.widenedBy, [{ parameter: "maxComponentDispersionBps", position: 4, pool: pool(3), valueBps: 120, capBps: 150 }]);
 assertMimirPriceable({ kind: "composite", policy: auto.policy, rows: wallst });
 
-// Wide pools (index): CLMM 200 → 250; Orca 128 → 160, Orca 256 → 300 (headroom stops at the 300 bps owner maximum); DLMM 125/200 lift both caps;
+// Wide pools (index): CLMM 200 → 250; Orca 128 → 160, Orca 256 → 320; DLMM 125/200 lift both caps;
 // a SOL-quoted index inherits the SOL feed's sealed caps; child caps and ages are kept.
 const index = (rows: MimirParamRow[], extra = {}) => mimirAutoCompositePolicy({ rows: rows.map((r, i) => component(r, i + 1)), slotMs: SLOT_MS, priceExponent: -8, ...extra }).policy;
 assert.deepEqual([[clmm(1, 200)], [orca(1, 128)], [orca(1, 256)], [dlmm(1, 125)], [dlmm(1, 200)]].map((r) => {
-  const p = index([...r, clmm(2, 1)]); return [p.maxComponentConfidenceBps, p.maxComponentDispersionBps]; }), [[100, 250], [100, 160], [100, 300], [157, 157], [250, 250]]);
+  const p = index([...r, clmm(2, 1)]); return [p.maxComponentConfidenceBps, p.maxComponentDispersionBps]; }), [[100, 250], [100, 160], [100, 320], [157, 157], [250, 250]]);
 const wideDlmm = mimirAutoCompositePolicy({ rows: [component(dlmm(1, 250), 1), component(clmm(2, 1), 2, { maxConfidenceBps: 313, maxSourceActivityAgeSlots: 400 })],
   slotMs: SLOT_MS, priceExponent: -8, converter: { sourceConfig: pool(80), rows: [{ family: "raydium-cpmm", pool: pool(81), poolData: null }], maxConfidenceBps: 300, maxDispersionBps: 120 } });
-assert.deepEqual([wideDlmm.policy.maxComponentConfidenceBps, wideDlmm.policy.maxComponentDispersionBps, wideDlmm.policy.maxComponentSnapshotAgeSlots], [313, 300, 400]);
+assert.deepEqual([wideDlmm.policy.maxComponentConfidenceBps, wideDlmm.policy.maxComponentDispersionBps, wideDlmm.policy.maxComponentSnapshotAgeSlots], [313, 313, 400]);
 assert.equal(index([clmm(1, 1), clmm(2, 1)], { converter: { sourceConfig: pool(80), rows: [], maxConfidenceBps: 300, maxDispersionBps: 100 } }).maxComponentConfidenceBps, 300);
-// Above the owner maximum (DLMM 400, an Orca splash pool read as 10,000): refused with the row named, unless the expert overrides that cap.
-const splash = (() => { try { index([orca(1, 32_896), clmm(2, 1)]); } catch (e) { return e; } })();
-assert.ok(splash instanceof MimirBetaCompositeQualityError);
-assert.deepEqual(splash.violations.map((v) => [v.position, v.metric, v.valueBps, v.capBps, v.autoMax]), [[1, "dispersion", 10_000, 300, true]]);
-assert.match(splash.explanation, /has a 10000 bps source spread; this basket allows 300 bps \(maxComponentDispersionBps, automatic maximum\)/);
-assert.throws(() => index([dlmm(1, 400), clmm(2, 1)]), (e: unknown) => e instanceof MimirBetaCompositeQualityError && e.violations.length === 2);
+// Every pool the program can admit is sealed: DLMM 400 → 500, an Orca splash pool (read as 10,000) → 10,000 (the program maximum).
+assert.deepEqual([index([dlmm(1, 400), clmm(2, 1)]), index([orca(1, 32_896), clmm(2, 1)])].map((p) => [p.maxComponentConfidenceBps, p.maxComponentDispersionBps]),
+  [[500, 500], [100, 10_000]]);
 assert.deepEqual(index([dlmm(1, 400), clmm(2, 1)], { overrides: { maxComponentConfidenceBps: 400, maxComponentDispersionBps: 400 } }).maxComponentDispersionBps, 400);
+// Row floors are capped at the program maximum, so an index row is never refused for its geometry; a bin step beyond it seals 10,000.
+assert.deepEqual(index([dlmm(1, 12_000), clmm(2, 1)]).maxComponentConfidenceBps, 10_000);
 
 // Classic: spot CLMM keeps 100; a wide DLMM bin step lifts confidence; windowed (native) rows get the volatile floor or observed p99 × 2.
 const spot = mimirAutoClassicPolicy({ rows: [clmm(1, 120)], slotMs: SLOT_MS, base });
 assert.deepEqual({ ...spot.policy, anchorPolicyHash: undefined, nativeExceptionHash: undefined }, { ...base, anchorPolicyHash: undefined, nativeExceptionHash: undefined,
   maxConfidenceBps: 100, maxDispersionBps: 100, maxSnapshotAgeSlots: 188, maxSourceActivityAgeSlots: 188, minCoverageRatioBps: 8_000, depthFloorBps: 900 });
-assert.deepEqual([125, 200, 250].map((step) => mimirAutoClassicPolicy({ rows: [dlmm(1, step)], slotMs: SLOT_MS, base }).policy.maxConfidenceBps), [157, 250, 300]);
-assert.throws(() => mimirAutoClassicPolicy({ rows: [dlmm(1, 400)], slotMs: SLOT_MS, base }),
-  (e: unknown) => e instanceof MimirBetaUnpriceableError && /^Source 1 \(meteora-dlmm Pool1\w+\) has a 400 bps source confidence; this feed allows 300 bps \(maxConfidenceBps, automatic maximum\)/.test(e.explanation));
+assert.deepEqual([125, 200, 250].map((step) => mimirAutoClassicPolicy({ rows: [dlmm(1, step)], slotMs: SLOT_MS, base }).policy.maxConfidenceBps), [157, 250, 313]);
+assert.equal(mimirAutoClassicPolicy({ rows: [dlmm(1, 400)], slotMs: SLOT_MS, base }).policy.maxConfidenceBps, 500);
+// Only a floor no legal cap admits is refused: a Classic DLMM confidence of 10,000 (bin step ≥ 10,000) above the program's 9,999.
+const beyond = mimirAutoClassicPolicy({ rows: [dlmm(1, 12_000)], slotMs: SLOT_MS, base }).policy;
+assert.equal(beyond.maxConfidenceBps, 9_999);
+assert.throws(() => assertMimirPriceable({ kind: "classic", policy: beyond, rows: [dlmm(1, 12_000)] }),
+  (e: unknown) => e instanceof MimirBetaUnpriceableError && /^Source 1 \(meteora-dlmm Pool1\w+\) has a 10000 bps source confidence; this feed allows 9999 bps \(maxConfidenceBps\)/.test(e.explanation));
 assert.equal(mimirAutoClassicPolicy({ rows: [dlmm(1, 400)], slotMs: SLOT_MS, base, overrides: { maxConfidenceBps: 450 } }).policy.maxConfidenceBps, 450);
 assert.equal(mimirAutoClassicPolicy({ rows: [dlmm(1, 20, "native-bounded")], slotMs: SLOT_MS, base }).policy.maxConfidenceBps, MIMIR_PARAM_MARGINS.windowConfidenceFloorBps);
 // Windowed rows with observed |spot − TWAP| / TWAP samples: clamp(ceil(1.5 × p99), max(100, floor + 50), 500).

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0-v1.14.10-autoparams.1
+
+- `autoRaiseMaxBps` = the program maximum, 10,000: every pool the program can admit is sealed with its headroom (DLMM bin step 400 → 500, an Orca splash pool → 10,000); only a floor no legal cap admits is refused.
+- `prepareMimirV1ClassicCreation({ auto: { observe } })`: observations (price, cross-pool dispersion) from the preparer's own coherent read, no extra RPC call; `auto.observedPrice`; the result carries `widenedBy`.
+
 ## 0.5.0-v1.14.10-autoparams
 
 - Auto creation parameters (`mimirAutoClassicPolicy`, `mimirAutoCompositePolicy`, `prepareMimirV1ClassicCreation({ auto })`): caps from the selected rows' program-fixed floors and observed samples with the `MIMIR_PARAM_MARGINS` headrooms, ages from the measured slot duration (`mimirMeasureSlotMs`), coverage and depth floor from the same table; `overrides` checked against `MIMIR_PARAM_BOUNDS`.

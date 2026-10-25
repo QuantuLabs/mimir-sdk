@@ -13,8 +13,8 @@ export const MIMIR_PARAM_MARGINS = Object.freeze({
   capFloorBps: 100,
   /** Pool-geometry floors (CLMM/Orca tick spacing, DLMM bin step, DAMM v2 5, CPMM-family 1/0) × this. They are immutable per pool. */
   geometryHeadroom: 1.25,
-  /** Owner maximum of a geometry-driven cap: the headroom stops here, and a row whose own floor is above it is refused unless that cap is overridden. */
-  autoRaiseMaxBps: 300,
+  /** Maximum of a geometry-driven cap: the program maximum, so every pool the program can admit is sealed with its headroom; a row whose own floor is above it is refused unless that cap is overridden. */
+  autoRaiseMaxBps: 10_000,
   /** Classic rows whose confidence carries the native window gap (any recipe other than spot), without observed samples: this cap (the live SOL feed's). */
   windowConfidenceFloorBps: 300,
   /** With samples: clamp(ceil(p99 × observedHeadroom), max(capFloorBps, row floor + windowFloorMarginBps), windowConfidenceMaxBps). */

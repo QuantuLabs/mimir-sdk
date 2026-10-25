@@ -396,8 +396,10 @@ const index = mimirAutoCompositePolicy({ rows: quality.rows, converter: quality.
 | Index `maxComponentDispersionBps` | max(100, row spread floor × 1.25, the SOL feed's dispersion cap) | 0–10,000 |
 | Index `maxSnapshotAgeSlots`, `maxComponentSnapshotAgeSlots` | 60 s × 1.25 at the measured slot duration; components ≥ every child's activity age | 1–65,535 |
 
-The × 1.25 geometry headroom stops at the owner maximum, 300 bps (`autoRaiseMaxBps`). A row whose own floor is above
-300 bps (DLMM bin step 400, an Orca splash pool) is refused, naming the row, unless the expert overrides that cap.
+The × 1.25 geometry headroom stops at the program maximum, 10,000 bps (`autoRaiseMaxBps`), so every pool the program can admit is
+sealed and priceable: DLMM bin step 400 seals 500, an Orca splash pool 10,000. Only a floor no legal cap admits is refused, naming the
+row (a Classic DLMM confidence of 10,000 against the program's 9,999). One wide row loosens the index cap for every row: `widenedBy`
+names the rows that lifted a cap, so a review can show the sealed limits.
 
 Row floors are program-fixed (`mimirBetaSourceQualityFloorBps`): CLMM/Orca spread = tick spacing, DLMM confidence
 and spread = bin step, DAMM v2 5/5, CPMM-family 1/0. A CLMM pool with tick spacing 120 therefore needs an index
