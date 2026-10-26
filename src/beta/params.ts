@@ -80,6 +80,8 @@ export interface MimirParamWidening {
   readonly position: number;
   readonly pool: Address;
   readonly valueBps: number;
+  /** This row's own requirement: `valueBps` × `geometryHeadroom`, clamped like the cap. The row set the cap when it equals `capBps`. */
+  readonly requiredBps: number;
   readonly capBps: number;
 }
 
@@ -143,9 +145,9 @@ function applyOverrides<T extends object>(auto: T, overrides: Partial<T> | undef
   return { ...auto, ...Object.fromEntries(Object.entries(overrides).filter(([, value]) => value !== undefined)) };
 }
 
-function widening(parameter: string, cap: number, rows: readonly Readonly<{ position: number; pool: Address; valueBps: number }>[]): MimirParamWidening[] {
+function widening(parameter: string, cap: number, max: number, rows: readonly Readonly<{ position: number; pool: Address; valueBps: number }>[]): MimirParamWidening[] {
   return rows.filter((row) => cap > MIMIR_PARAM_MARGINS.capFloorBps && row.valueBps > MIMIR_PARAM_MARGINS.capFloorBps)
-    .map((row) => ({ parameter, position: row.position, pool: row.pool, valueBps: row.valueBps, capBps: cap }));
+    .map((row) => ({ parameter, position: row.position, pool: row.pool, valueBps: row.valueBps, requiredBps: Math.min(max, geometry(row.valueBps)), capBps: cap }));
 }
 
 /**
@@ -183,7 +185,7 @@ export function mimirAutoClassicPolicy(a: Readonly<{
     maxConfidenceBps: confidence, maxDispersionBps: dispersion,
     maxSnapshotAgeSlots: mimirAgeSlots(a.slotMs), maxSourceActivityAgeSlots: MIMIR_PARAM_BOUNDS.classic.maxSourceActivityAgeSlots[1],
     minCoverageRatioBps: MIMIR_PARAM_MARGINS.coverageRatioBps, depthFloorBps: MIMIR_PARAM_MARGINS.depthFloorBps }, a.overrides, MIMIR_PARAM_BOUNDS.classic, "Classic");
-  return { policy, widenedBy: widening("maxConfidenceBps", policy.maxConfidenceBps, floors.map((f) => ({ ...f, valueBps: f.confidenceBps }))) };
+  return { policy, widenedBy: widening("maxConfidenceBps", policy.maxConfidenceBps, 9_999, floors.map((f) => ({ ...f, valueBps: f.confidenceBps }))) };
 }
 
 /**
@@ -222,8 +224,8 @@ export function mimirAutoCompositePolicy(a: Readonly<{
     maxSnapshotAgeSlots: mimirAgeSlots(a.slotMs),
     maxComponentSnapshotAgeSlots: age, maxComponentConfidenceBps: confidence, maxComponentDispersionBps: dispersion },
   a.overrides, MIMIR_PARAM_BOUNDS.composite, "Composite");
-  return { policy, widenedBy: [...widening("maxComponentDispersionBps", policy.maxComponentDispersionBps, floors.map((f) => ({ ...f, valueBps: f.spreadBps }))),
-    ...widening("maxComponentConfidenceBps", policy.maxComponentConfidenceBps, floors.map((f) => ({ ...f, valueBps: f.confidenceBps })))] };
+  return { policy, widenedBy: [...widening("maxComponentDispersionBps", policy.maxComponentDispersionBps, 10_000, floors.map((f) => ({ ...f, valueBps: f.spreadBps }))),
+    ...widening("maxComponentConfidenceBps", policy.maxComponentConfidenceBps, 10_000, floors.map((f) => ({ ...f, valueBps: f.confidenceBps })))] };
 }
 
 /** CPMM native-bounded / DUAL creation floor (families.rs `seal_floor_ok`, RAYDIUM_CPMM_NATIVE_MIN_CONFIDENCE_BPS). */

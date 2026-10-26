@@ -25,8 +25,18 @@ assert.deepEqual(refused.violations.map((v) => [v.position, v.metric, v.valueBps
 assert.match(refused.explanation, /^Component 4 \(raydium-clmm Pool3\w+\) has a 120 bps source spread; this basket allows 100 bps \(maxComponentDispersionBps\)\. It could never price/);
 const auto = mimirAutoCompositePolicy({ rows: wallst, slotMs: SLOT_MS, priceExponent: -9 });
 assert.deepEqual(auto.policy, { priceExponent: -9, maxSnapshotAgeSlots: 188, maxComponentSnapshotAgeSlots: 188, maxComponentConfidenceBps: 100, maxComponentDispersionBps: 150 });
-assert.deepEqual(auto.widenedBy, [{ parameter: "maxComponentDispersionBps", position: 4, pool: pool(3), valueBps: 120, capBps: 150 }]);
+assert.deepEqual(auto.widenedBy, [{ parameter: "maxComponentDispersionBps", position: 4, pool: pool(3), valueBps: 120, requiredBps: 150, capBps: 150 }]);
 assertMimirPriceable({ kind: "composite", policy: auto.policy, rows: wallst });
+// Each widening row carries its own requirement; only the one equal to the sealed cap set it (GTA 400 → 500, not 256/120/125).
+const gta = mimirAutoCompositePolicy({ rows: [256, 120, 125, 400].map((b, i) => component(dlmm(i, b), i + 1, { maxConfidenceBps: Math.ceil(b * 1.25), maxSourceActivityAgeSlots: 150 })),
+  slotMs: SLOT_MS, priceExponent: -8 }).widenedBy;
+assert.deepEqual(gta.map((w) => [w.parameter, w.position, w.requiredBps, w.capBps]), 
+  ["maxComponentDispersionBps", "maxComponentConfidenceBps"].flatMap((p) => [[p, 1, 320, 500], [p, 2, 150, 500], [p, 3, 157, 500], [p, 4, 500, 500]]));
+// A converter-set confidence (300) is no row's requirement; a Classic native window (300) is not the row's either.
+const converted = mimirAutoCompositePolicy({ rows: [component(dlmm(1, 120), 1, { maxConfidenceBps: 150, maxSourceActivityAgeSlots: 150 }), component(clmm(2, 1), 2)],
+  slotMs: SLOT_MS, priceExponent: -8, converter: { sourceConfig: pool(80), rows: [], maxConfidenceBps: 300, maxDispersionBps: 100 } });
+assert.deepEqual(converted.widenedBy.filter((w) => w.parameter === "maxComponentConfidenceBps").map((w) => [w.requiredBps, w.capBps]), [[150, 300]]);
+assert.deepEqual(mimirAutoClassicPolicy({ rows: [dlmm(1, 120, "native-bounded")], slotMs: SLOT_MS, base }).widenedBy.map((w) => [w.requiredBps, w.capBps]), [[150, 300]]);
 
 // Wide pools (index): CLMM 200 → 250; Orca 128 → 160, Orca 256 → 320; DLMM 125/200 lift both caps;
 // a SOL-quoted index inherits the SOL feed's sealed caps; child caps and ages are kept.
