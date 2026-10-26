@@ -12,16 +12,30 @@ Node.js 20.18 or later. The package works with `import` and `require`.
 
 ```ts
 import { getPrice } from "@quantulabs/mimir-sdk";
-const p = await getPrice("COLA");
-console.log(p.price, p.quote, p.status);
+const price = await getPrice("COLA");
+console.log(price.ticker, price.price, price.quote, price.status, `live=${price.live}`);
+// COLA 0.0000018058293218325213 SOL fresh live=true
 ```
 
-- `getPrice(feedOrTicker, { rpc? })` takes a ticker (`"COLA"`) or a feed account address. The ticker resolves through its onchain ticker account.
-- `getPrices(list, { rpc? })` reads several feeds and returns the prices in the same order.
-- Both read mainnet through `https://api.mainnet-beta.solana.com` by default. That endpoint is rate-limited: pass `{ rpc: "<your RPC URL>" }` in production.
-- Both use `getAccountInfo` and `getMultipleAccounts` only.
+- `getPrice(feedOrTicker, { rpc?, live?, payer? })` takes a ticker (`"COLA"`) or a feed account address. The ticker resolves through its onchain ticker account.
+- `getPrices(list, { rpc?, live?, payer? })` reads several feeds and returns the prices in the same order.
+- Both read mainnet through `https://api.mainnet-beta.solana.com` by default. That endpoint is rate-limited: for more than one feed, and in production, pass `{ rpc: "<your RPC URL>" }`. On the public RPC, `getPrices` over several feeds can get HTTP 429 while it prepares the refreshes, and then returns the stored prices (`live: false`).
+- No `getProgramAccounts`.
 
-A read returns the price recorded by the feed's last refresh. To act on a current price, refresh it in your transaction (below).
+### `live`
+
+- Default (`live: true`): feeds whose stored price is not `"fresh"` get their refresh simulated, with signature verification off and nothing sent. The result is what the refresh would record now, with `live: true`. `payer` is the simulation's fee payer (default: the feed's creator).
+- When a simulation cannot run, that feed keeps its stored price, with `live: false`. The live part never throws.
+- `{ live: false }`: the stored account only.
+
+### `status`
+
+| `status` | Meaning | What to do |
+|---|---|---|
+| `"fresh"` | Valid at the slot of the read | Use it |
+| `"needs-refresh"` | The last price, past `validUntilSlot` | Display it; to act on it onchain, refresh in the same transaction (`withFreshPrice`, below) |
+| `"degraded"` | The last good price, carried forward by a refresh that could not calculate a new one | Display it; do not act on it |
+| `"none"` | No price (`price` is `null`); `WALLST` reads `none` as of 0.6.0 | Nothing to show |
 
 ## The `Price` object
 
@@ -31,7 +45,8 @@ A read returns the price recorded by the feed's last refresh. To act on a curren
 | `ticker` | Ticker, e.g. `COLA` |
 | `kind` | `"token"` (Source Feed) or `"index"` (Composite Feed) |
 | `quote` | `"USDC"`, `"SOL"`, or the quote mint address |
-| `status` | `"fresh"`: valid at the slot of the read. `"degraded"`: a price to display, not to act on (the last good price carried forward, or a price past `validUntilSlot`). `"none"`: no price |
+| `status` | `"fresh"`, `"needs-refresh"`, `"degraded"` or `"none"` (above) |
+| `live` | `true`: simulated refresh result. `false`: stored account |
 | `price` | `number` for display; `null` when `status` is `"none"` |
 | `priceX64`, `lowerX64`, `upperX64` | Exact price and its bounds, Q64.64 (`bigint`) |
 | `mantissa`, `exponent` | Exact price: `mantissa × 10^exponent` |
@@ -57,7 +72,7 @@ const p = await decodePrice(
 );
 ```
 
-Pass `generation` in the second argument to pin a specific feed generation.
+Pass `generation` in the second argument to pin a specific feed generation. `decodePrice` returns `live: false`.
 
 ## Use a fresh price onchain
 
@@ -111,7 +126,7 @@ import { simulatePrice } from "@quantulabs/mimir-sdk";
 const [p] = await simulatePrice("COLA");
 ```
 
-`simulatePrice` simulates the refresh with signature verification off and returns the `Price` it would record now. Nothing is signed or sent.
+`simulatePrice` simulates the refresh with signature verification off and returns the `Price` it would record now (`live: true`). Nothing is signed or sent.
 
 ## Errors
 

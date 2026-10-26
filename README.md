@@ -16,13 +16,28 @@ Node.js 20.18 or later.
 
 ```ts
 import { getPrice } from "@quantulabs/mimir-sdk";
-const p = await getPrice("COLA");
-console.log(p.price, p.quote, p.status);
+const price = await getPrice("COLA");
+console.log(price.ticker, price.price, price.quote, price.status, `live=${price.live}`);
 ```
 
-`getPrice` takes a ticker or a feed address. It reads mainnet through Solana's public RPC by default; pass `{ rpc }` to use your own. `getPrices([...])` reads several feeds at once.
+Save it as `first-price.mjs` and run `node first-price.mjs`:
 
-`status` is `"fresh"` while the recorded price is valid at the slot of the read, `"degraded"` for a price to display but not to act on, and `"none"` when the feed has no price. `price` is a JavaScript number for display; use `priceX64` or `mantissa` × 10^`exponent` for exact math. More in [docs/QUICKSTART.md](./docs/QUICKSTART.md).
+```
+COLA 0.0000018058293218325213 SOL fresh live=true
+```
+
+`getPrice` takes a ticker or a feed address. It reads mainnet through Solana's public RPC by default; pass `{ rpc }` to use your own. `getPrices([...])` reads several feeds at once. For more than one feed, pass your own RPC: on the public one, `getPrices` can be rate-limited (HTTP 429) and return the stored prices (`live: false`).
+
+By default the read is live: when the stored price is not `fresh`, the SDK simulates the feed's refresh (never sent) and returns what it would record now, with `live: true`. If the simulation fails, you get the stored price with `live: false`. `{ live: false }` reads the stored account only.
+
+| `status` | Meaning | What to do |
+|---|---|---|
+| `"fresh"` | Valid at the slot of the read | Use it |
+| `"needs-refresh"` | The last price, past its validity window | Display it; to act on it, refresh in your transaction (`withFreshPrice`) |
+| `"degraded"` | The last good price, carried forward by a refresh that could not calculate a new one | Display it; do not act on it |
+| `"none"` | No price | Nothing to show |
+
+`price` is a JavaScript number for display; use `priceX64` or `mantissa` × 10^`exponent` for exact math. More in [docs/QUICKSTART.md](./docs/QUICKSTART.md).
 
 ## Use a fresh price in your program
 
