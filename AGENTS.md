@@ -1,13 +1,59 @@
-# AGENTS.md - mimir-sdk
+# AGENTS.md: integrating Mimir with `@quantulabs/mimir-sdk`
 
-## Source of truth boundaries
+For coding agents adding Mimir prices to an application or a Solana program.
 
-`mimir-sdk` is the source of truth for Mimir protocol semantics.
+## Facts
 
-- Own Mimir program error codes, names, parsing, retry classifications, and Mimir-specific user-facing explanations.
-- Own Mimir account layouts, instruction layouts, PDA derivations, source adapters, oracle math, TWAP/depth calculations, and on-chain compatibility constants.
-- When another repo needs to understand a Mimir error or behavior, expose a typed helper from `mimir-sdk` instead of duplicating the mapping elsewhere.
-- Keep workflow/product context out of this package except as explicit, narrow options on exported helpers, for example `action: "activation"` when formatting a Mimir error.
-- Do not encode Colada activation/trading workflow policy here. Mimir helpers should explain Mimir conditions; Colada decides how those conditions affect its flows.
+- Mainnet program id: `hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR` (`MIMIR_PROGRAM_IDS.mainnet`). Do not use any other id for mainnet.
+- Package: `@quantulabs/mimir-sdk`, Node.js 20.18+, ESM and CJS.
+- Use the root entry only. `./beta` and `./v1` are advanced and may change.
+- Prices are quoted in `"USDC"`, `"SOL"` or another quote mint. Read `price.quote`; never assume USDC.
 
-If a change updates the meaning of a Mimir program error, account field, instruction, source adapter, native TWAP rule, or oracle policy invariant, make the canonical change here first, add focused tests here, then update consumers.
+## Read a price (offchain)
+
+```ts
+import { getPrice, getPrices } from "@quantulabs/mimir-sdk";
+const p = await getPrice("COLA", { rpc: RPC_URL }); // ticker or feed address
+```
+
+- Check `p.status` before using `p.price`: `"fresh"` (valid now), `"degraded"` (display only, do not act on it), `"none"` (no price).
+- `p.price` is a `number` for display. For math, use `p.priceX64` (Q64.64) or `p.mantissa × 10^p.exponent`.
+- With your own account reads, call `decodePrice(account, { slot })`. Do not decode feed bytes by hand.
+
+## Use a price in a transaction (onchain)
+
+```ts
+import { withFreshPrice } from "@quantulabs/mimir-sdk";
+const { instructions } = await withFreshPrice({ feeds: ["COLA"], instructions: [yourIx], payer, rpc: RPC_URL });
+```
+
+- Keep the returned order. Do not insert any instruction (compute budget, ATA creation, another refresh) between the last refresh and the consumer instruction.
+- For `@solana/web3.js` instructions, build the list from `refreshInstructions(feeds, { payer })` and `toWeb3Instruction`: compute budget, refreshes, your instruction.
+- In the consumer program: check the feed account owner equals the program id, check through the Instructions sysvar that the previous instruction is the Mimir refresh of that feed, then read the feed account. Examples: https://github.com/QuantuLabs/mimir-cookbook.
+- `simulatePrice(feeds)` previews the refresh without sending.
+
+## Errors
+
+Catch errors and call `MimirError.from(error)`. Act on `retry`:
+
+- `"now"`: rebuild from fresh reads, resend.
+- `"after-refresh"`: the refresh is missing before your instruction.
+- `"later"`: retry in a few slots.
+- `"never"`: stop; show `hint`.
+
+## Do not
+
+- Do not call `getProgramAccounts` to find feeds; resolve tickers with `getPrice`.
+- Do not treat `"degraded"` as fresh.
+- Do not hardcode byte offsets.
+
+## Working on this repository
+
+```bash
+npm ci
+npm run build
+npm test
+npm run typecheck
+```
+
+Docs: https://mimirfeeds.io/docs/ · App: https://app.mimirfeeds.io

@@ -29,7 +29,7 @@ try {
   assert.ok(packedFiles.has("dist/browser/beta.js"));
   assert.ok(packedFiles.has("dist/browser/beta.js.map"));
   const packedDocs = [...packedFiles].filter((path) => path === "docs" || path.startsWith("docs/"));
-  assert.deepEqual(packedDocs, ["docs/BETA_QUICKSTART.md"]);
+  assert.deepEqual(packedDocs.sort(), ["docs/ADVANCED.md", "docs/QUICKSTART.md"]);
   const tarball = join(smokeRoot, packed[0].filename);
   execFileSync("npm", ["install", "--prefix", smokeRoot, tarball, "--ignore-scripts", "--offline", "--no-audit", "--no-fund"], { stdio: "inherit" });
   const installedSdk = join(smokeRoot, "node_modules/@quantulabs/mimir-sdk");
@@ -37,8 +37,8 @@ try {
     throw new Error("Persona must consume a copied packed SDK");
   }
   const readme = readFileSync(join(installedSdk, "README.md"), "utf8");
-  const quickstart = readme.match(/\[[^\]]*BETA_QUICKSTART\.md[^\]]*\]\((\.\/docs\/BETA_QUICKSTART\.md)\)/)?.[1];
-  if (!quickstart || resolve(installedSdk, quickstart) !== join(installedSdk, "docs/BETA_QUICKSTART.md")) {
+  const quickstart = readme.match(/\[[^\]]*\]\((\.\/docs\/QUICKSTART\.md)\)/)?.[1];
+  if (!quickstart || resolve(installedSdk, quickstart) !== join(installedSdk, "docs/QUICKSTART.md")) {
     throw new Error("Packed README quickstart link is invalid");
   }
 

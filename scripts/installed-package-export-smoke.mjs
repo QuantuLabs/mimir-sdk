@@ -36,8 +36,8 @@ try {
     (packResult[0].files ?? []).map((entry) => entry.path),
   );
   const packedDocs = [...packedFiles].filter((path) => path === "docs" || path.startsWith("docs/"));
-  if (packedDocs.length !== 1 || packedDocs[0] !== "docs/BETA_QUICKSTART.md") {
-    throw new Error("Packed tarball must contain only docs/BETA_QUICKSTART.md from the docs tree");
+  if (packedDocs.sort().join() !== "docs/ADVANCED.md,docs/QUICKSTART.md") {
+    throw new Error("Packed tarball must contain only docs/QUICKSTART.md and docs/ADVANCED.md from the docs tree");
   }
   for (const requiredPackagePath of [
     "dist/cjs/src/constants.js",
@@ -48,7 +48,7 @@ try {
     "dist/src/instructions.d.ts",
     "dist/src/publicApi.d.ts",
     "dist/src/beta/index.d.ts",
-    "docs/BETA_QUICKSTART.md",
+    "docs/QUICKSTART.md",
   ]) {
     if (!packedFiles.has(requiredPackagePath)) {
       throw new Error(`Packed tarball is missing ${requiredPackagePath}`);
@@ -106,10 +106,10 @@ try {
     }
   }
   const readme = readFileSync(join(installedPackageRoot, "README.md"), "utf8");
-  const quickstartLink = readme.match(/\[[^\]]*BETA_QUICKSTART\.md[^\]]*\]\((\.\/docs\/BETA_QUICKSTART\.md)\)/)?.[1];
-  if (!quickstartLink || resolve(installedPackageRoot, quickstartLink) !== join(installedPackageRoot, "docs/BETA_QUICKSTART.md") ||
+  const quickstartLink = readme.match(/\[[^\]]*\]\((\.\/docs\/QUICKSTART\.md)\)/)?.[1];
+  if (!quickstartLink || resolve(installedPackageRoot, quickstartLink) !== join(installedPackageRoot, "docs/QUICKSTART.md") ||
     !packedFiles.has(quickstartLink.slice(2))) {
-    throw new Error("Packed README beta quickstart link does not resolve inside the tarball");
+    throw new Error("Packed README quickstart link does not resolve inside the tarball");
   }
   const forbiddenPackedText = ["/Users/", "~/.config/solana", "id.json"];
   const pending = [installedPackageRoot];

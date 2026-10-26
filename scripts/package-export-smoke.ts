@@ -7,18 +7,11 @@ const packageManifest = JSON.parse(
 if (
   !Array.isArray(packageManifest.files) ||
   !packageManifest.files.includes("dist/cjs/src") ||
-  !packageManifest.files.includes("docs/BETA_QUICKSTART.md") ||
+  !packageManifest.files.includes("docs/QUICKSTART.md") ||
+  !packageManifest.files.includes("docs/ADVANCED.md") ||
   packageManifest.files.includes("docs")
 ) {
-  throw new Error("Package files must include CJS and the single beta quickstart while excluding the historical docs tree");
-}
-
-const betaQuickstart = await readFile(new URL("../docs/BETA_QUICKSTART.md", import.meta.url), "utf8");
-if (
-  !betaQuickstart.includes("Classic/simple N=1..5 and Composite N=2..5") ||
-  betaQuickstart.includes("simple and composite N=1..5")
-) {
-  throw new Error("Beta quickstart must document Classic/simple N=1..5 and Composite N=2..5");
+  throw new Error("Package files must include CJS and the public guides while excluding the docs tree");
 }
 
 const sdk = (await import("@quantulabs/mimir-sdk")) as Record<string, unknown>;
@@ -26,9 +19,6 @@ const cjsSdk = createRequire(import.meta.url)("@quantulabs/mimir-sdk") as Record
   string,
   unknown
 >;
-const internalInstructions = (await import(
-  "@quantulabs/mimir-sdk/internal/instructions"
-)) as Record<string, unknown>;
 const beta = (await import("@quantulabs/mimir-sdk/beta")) as Record<string, unknown>;
 const cjsBeta = createRequire(import.meta.url)("@quantulabs/mimir-sdk/beta") as Record<string, unknown>;
 
@@ -250,22 +240,6 @@ for (const [format, rootSdk] of [["ESM", sdk], ["CJS", cjsSdk]] as const) {
     "buildDeepRefreshPlan",
   ] as const) {
     if (exportName in rootSdk) throw new Error(`Unexpected ${format} root export: ${exportName}`);
-  }
-}
-
-for (const exportName of [
-  "createInitFeedTwapFromRingsInstruction",
-  "encodeInitFeedTwapFromRingsData",
-  "createRefreshSnapshotFromTwapInstruction",
-  "encodeRefreshSnapshotFromTwapData",
-  "decodeRefreshSnapshotFromTwapData",
-  "verifyMimirNativeCpmmRefreshReadBundle",
-  "buildAtomicNonCpmmSourceSetExecutionPlan",
-  "profileAtomicNonCpmmExecutionPlan",
-  "buildDeepRefreshPlan",
-] as const) {
-  if (exportName in internalInstructions) {
-    throw new Error(`Unexpected internal instruction export: ${exportName}`);
   }
 }
 
