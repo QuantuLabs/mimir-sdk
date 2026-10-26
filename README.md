@@ -388,7 +388,8 @@ const index = mimirAutoCompositePolicy({ rows: quality.rows, converter: quality.
 |---|---|---|
 | Classic `maxConfidenceBps` | spot rows: max(100, row floor × 1.25); windowed (native) rows: 300 without samples, else clamp(ceil(1.5 × p99), max(100, floor + 50), 500) | 1–9,999 |
 | Classic `maxDispersionBps` | one pool: 100 (dispersion is 0); several: max(200, spread floor × 1.25, observed p99 × 1.5) | 1–10,000 |
-| Classic `maxSnapshotAgeSlots`, `maxSourceActivityAgeSlots` | 60 s × 1.25 at the fastest measured slot duration (activity ≥ 5) | 1 (5)–65,535 |
+| Classic `maxSnapshotAgeSlots` | 60 s × 1.25 at the fastest measured slot duration | 1–65,535 |
+| Classic `maxSourceActivityAgeSlots` | 65,535, the u16 maximum: a quiet pool is never refused for activity age | 5–65,535 |
 | Classic `minCoverageRatioBps` | 8,000: every row is required, 20 % margin | 1–10,000 |
 | Classic `depthFloorBps` | 900: the sealed depth floor is 9 % of the creation depth (a 91 % withdrawal stays priceable) | 1–10,000 |
 | `priceExponent` | from `observedPrice`: ≥ 6 significant digits after a 100× fall (`mimirAutoPriceExponent`); else the caller's | −36–19 |

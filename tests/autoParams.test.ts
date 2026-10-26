@@ -47,7 +47,7 @@ assert.deepEqual(index([dlmm(1, 12_000), clmm(2, 1)]).maxComponentConfidenceBps,
 // Classic: spot CLMM keeps 100; a wide DLMM bin step lifts confidence; windowed (native) rows get the volatile floor or observed p99 × 2.
 const spot = mimirAutoClassicPolicy({ rows: [clmm(1, 120)], slotMs: SLOT_MS, base });
 assert.deepEqual({ ...spot.policy, anchorPolicyHash: undefined, nativeExceptionHash: undefined }, { ...base, anchorPolicyHash: undefined, nativeExceptionHash: undefined,
-  maxConfidenceBps: 100, maxDispersionBps: 100, maxSnapshotAgeSlots: 188, maxSourceActivityAgeSlots: 188, minCoverageRatioBps: 8_000, depthFloorBps: 900 });
+  maxConfidenceBps: 100, maxDispersionBps: 100, maxSnapshotAgeSlots: 188, maxSourceActivityAgeSlots: 65_535, minCoverageRatioBps: 8_000, depthFloorBps: 900 });
 assert.deepEqual([125, 200, 250].map((step) => mimirAutoClassicPolicy({ rows: [dlmm(1, step)], slotMs: SLOT_MS, base }).policy.maxConfidenceBps), [157, 250, 313]);
 assert.equal(mimirAutoClassicPolicy({ rows: [dlmm(1, 400)], slotMs: SLOT_MS, base }).policy.maxConfidenceBps, 500);
 // Only a floor no legal cap admits is refused: a Classic DLMM confidence of 10,000 (bin step ≥ 10,000) above the program's 9,999.
@@ -83,7 +83,8 @@ assert.ok(width(0.05) <= meme.policy.maxConfidenceBps && width(0.05) > 100);
 // (b) Liquidity withdrawal: the sealed depth floor is 9 % of the creation depth, so a 90 % withdrawal stays above it, 92 % does not.
 const depth = 2_047_840_816n; const floor = conservativeMintOracleSourceConfigFloor(depth, MIMIR_PARAM_MARGINS.depthFloorBps);
 assert.ok(depth / 10n >= floor && depth * 8n / 100n < floor);
-// (c) Temporarily quiet pool: the native proof may be 60 s old (engine.rs); auto ages cover 75 s at the measured rate, the fixed 150 slots only 37.5 s at 250 ms.
+// (c) Temporarily quiet pool: never refused for activity age (the u16 maximum, 65,535 slots); the native proof may be 60 s old (engine.rs) and the
+//     snapshot age covers 75 s at the measured rate, the fixed 150 slots only 37.5 s at 250 ms.
 const quietSlots = Math.ceil(59_000 / 250);
 assert.ok(quietSlots > 150 && quietSlots <= mimirAgeSlots(250));
 assert.deepEqual([mimirAgeSlots(400), mimirAgeSlots(250), mimirAgeSlots(0.5, 5)], [188, 300, 65_535]);

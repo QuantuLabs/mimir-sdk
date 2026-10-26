@@ -25,7 +25,7 @@ export const MIMIR_PARAM_MARGINS = Object.freeze({
   observedPercentile: 0.99,
   /** Two or more Classic pools: minimum cross-pool dispersion cap (bps). */
   multiSourceDispersionFloorBps: 200,
-  /** Ages cover this many seconds (the program's native-proof bound, engine.rs `age > 60`) × `ageHeadroom`, in slots at the fastest measured slot duration. */
+  /** Snapshot ages cover this many seconds (the program's native-proof bound, engine.rs `age > 60`) × `ageHeadroom`, in slots at the fastest measured slot duration. */
   ageTargetSeconds: 60,
   ageHeadroom: 1.25,
   /** Coverage: every row is required (`minSources = n`, 10,000 bps), sealed with a 20 % margin. */
@@ -150,7 +150,8 @@ function widening(parameter: string, cap: number, rows: readonly Readonly<{ posi
 
 /**
  * Classic policy from the selected pools: confidence and dispersion caps from the row floors and observed samples with their
- * headrooms, ages from the measured slot duration, coverage and depth floor from `MIMIR_PARAM_MARGINS`. `overrides` replaces any
+ * headrooms, snapshot age from the measured slot duration, source-activity age the u16 maximum 65,535 (a quiet pool is never
+ * refused for activity age), coverage and depth floor from `MIMIR_PARAM_MARGINS`. `overrides` replaces any
  * of them after a program-bounds check; `assertMimirPriceable` still refuses a cap a row can never meet.
  */
 export function mimirAutoClassicPolicy(a: Readonly<{
@@ -180,7 +181,7 @@ export function mimirAutoClassicPolicy(a: Readonly<{
     ...floors.map((f) => geometry(f.spreadBps)), mimirObservedCapBps(a.observedDispersionBps)));
   const policy = applyOverrides<MimirBetaClassicPolicy>({ ...a.base, priceExponent: priceExponent(a.observedPrice, a.base.priceExponent, a.overrides?.priceExponent),
     maxConfidenceBps: confidence, maxDispersionBps: dispersion,
-    maxSnapshotAgeSlots: mimirAgeSlots(a.slotMs), maxSourceActivityAgeSlots: mimirAgeSlots(a.slotMs, 5),
+    maxSnapshotAgeSlots: mimirAgeSlots(a.slotMs), maxSourceActivityAgeSlots: MIMIR_PARAM_BOUNDS.classic.maxSourceActivityAgeSlots[1],
     minCoverageRatioBps: MIMIR_PARAM_MARGINS.coverageRatioBps, depthFloorBps: MIMIR_PARAM_MARGINS.depthFloorBps }, a.overrides, MIMIR_PARAM_BOUNDS.classic, "Classic");
   return { policy, widenedBy: widening("maxConfidenceBps", policy.maxConfidenceBps, floors.map((f) => ({ ...f, valueBps: f.confidenceBps }))) };
 }

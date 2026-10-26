@@ -110,12 +110,15 @@ assert.equal(native.definition.rows[0]!.descriptor[15]! & 2, 2);
 assert.equal(native.plan.instructions.at(-1)!.accounts.at(10 + nd.externalWidth - 1)!.address,
   pool.readPlan.auxiliary.find((x) => x.role === "clmm-observation")!.address);
 assertMimirClassicConverterAdmitted([nd as unknown as Parameters<typeof assertMimirClassicConverterAdmitted>[0][number]]);
-// Auto tolerances from the pools read here: native-bounded → the 300 bps window floor, ages from the measured 400 ms slot; a cap under a row is refused.
+// Auto tolerances from the pools read here: native-bounded → the 300 bps window floor, snapshot age from the measured 400 ms slot, activity age the
+// u16 maximum (a quiet pool is never refused for activity age); a cap under a row is refused.
 const autoArgs = { programId, payer: addr(50), ticker: "SOLX", baseMint: c.baseMint, quoteMint: c.quoteMint, pools: [pool], policy, variant: 1, recipes: ["native-bounded" as const] };
 const autoNative = await prepareMimirV1ClassicCreation(rpc, { ...autoArgs, auto: { slotMs: 400 } });
 assert.deepEqual([autoNative.policy.maxConfidenceBps, autoNative.policy.maxSnapshotAgeSlots, autoNative.policy.maxSourceActivityAgeSlots, autoNative.policy.minCoverageRatioBps],
-  [300, 188, 188, 8_000]);
+  [300, 188, 65_535, 8_000]);
 assert.equal(view(autoNative.definition.feedImage).getUint16(126, true), 300);
+assert.deepEqual([view(autoNative.definition.feedImage).getUint16(K.CFG_OFFSET_MAX_SOURCE_ACTIVITY_AGE_SLOTS, true),
+  view(autoNative.definition.planImage).getUint16(K.PLAN_OFFSET_MAX_SOURCE_ACTIVITY_AGE_SLOTS, true)], [65_535, 65_535]);
 await assert.rejects(prepareMimirV1ClassicCreation(rpc, { ...autoArgs, auto: { slotMs: 400, overrides: { maxConfidenceBps: 4 } } }), /FEED_UNPRICEABLE:Source 1 \(raydium-clmm/);
 // `observe` reads the preparer's own pool accounts: its observed price sets the exponent, and its throw refuses the creation.
 const observedAuto = await prepareMimirV1ClassicCreation(rpc, { ...autoArgs, auto: { slotMs: 400, observe: async (accounts) => {

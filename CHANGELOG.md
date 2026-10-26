@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0-v1.14.10-autoparams.2
+
+- Classic auto `maxSourceActivityAgeSlots` = 65,535, the u16 maximum (was 60 s × 1.25 at the measured slot): a quiet pool is never refused for activity age. The snapshot age stays 60 s × 1.25 at the measured slot; an index's component age still covers every child's activity age.
+
 ## 0.5.0-v1.14.10-autoparams.1
 
 - `autoRaiseMaxBps` = the program maximum, 10,000: every pool the program can admit is sealed with its headroom (DLMM bin step 400 → 500, an Orca splash pool → 10,000); only a floor no legal cap admits is refused.
