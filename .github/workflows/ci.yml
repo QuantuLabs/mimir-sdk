@@ -19,8 +19,10 @@ jobs:
           cache: npm
       - name: Closed program id guard
         run: |
-          if git grep -n "hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR" -- . ':!tests/fixtures/**' ':!CHANGELOG.md'; then
-            echo "The closed program id hMuPD... may appear only in tests/fixtures and CHANGELOG.md"
+          hits=$(git grep -n "hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR" -- . ':!tests/fixtures/**' ':!CHANGELOG.md' ':!.github/workflows/ci.yml' | grep -v CLOSED || true)
+          if [ -n "$hits" ]; then
+            echo "$hits"
+            echo "The closed program id hMuPD... may appear only in tests/fixtures, CHANGELOG.md and a CLOSED denylist"
             exit 1
           fi
       - run: npm ci
