@@ -1,0 +1,267 @@
+import type { Address } from "@solana/kit";
+import bs58 from "bs58";
+import { parseMimirProgramError, mimirProgramErrorUserMessage } from "../errors.js";
+import { MIMIR_PRICE_STATE, validateDegradedSnapshot } from "../liveness.js";
+import { decodeFeedSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
+import { decodeMimirTickerClaim } from "../beta/codecs.js";
+import { decodeV1ClassicFeed, decodeV1CompositeFeed, V1_COMPOSITE_MAGIC, V1_SNAPSHOT_MAGIC } from "../v1/decoders.js";
+import { findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1TickerClaimPda, MIMIR_V1_MAINNET_PROGRAM_ID } from "../v1/build.js";
+import { MIMIR_V1_NATIVE_MINT } from "../v1/composite.js";
+import * as C from "../v1/layout/common.js";
+import * as K from "../v1/layout/classic.js";
+
+/** Deployed Mimir programs. Devnet has no live Mimir deployment. */
+export const MIMIR_PROGRAM_IDS = Object.freeze({ mainnet: MIMIR_V1_MAINNET_PROGRAM_ID });
+/** Closed deployments: nothing may resolve to them. */
+const CLOSED_PROGRAM_IDS: readonly string[] = ["hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR"];
+const DEFAULT_RPC = "https://api.mainnet-beta.solana.com";
+const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+/** A Mimir price: one shape for token feeds and indexes. */
+export type Price = {
+  /** The feed account address. */
+  feed: string;
+  ticker: string;
+  kind: "token" | "index";
+  /** "USDC", "SOL", or the quote mint. */
+  quote: "USDC" | "SOL" | string;
+  /** Display only; use `priceX64` or `mantissa`/`exponent` for exact math. Null when `status` is "none". */
+  price: number | null;
+  priceX64: bigint | null;
+  lowerX64: bigint | null;
+  upperX64: bigint | null;
+  /** `price = mantissa × 10^exponent`. */
+  mantissa: bigint | null;
+  exponent: number;
+  /**
+   * "fresh": a Fresh publication valid at the read slot.
+   * "degraded": a price to display, not to trade on: a Degraded carry of the last good price, or a Fresh publication past `validUntilSlot`.
+   * "none": no price.
+   */
+  status: "fresh" | "degraded" | "none";
+  confidenceBps: number;
+  dispersionBps: number;
+  /** Slot of the price (an index: its oldest component). */
+  slot: bigint;
+  validUntilSlot: bigint;
+  /** Read slot − `slot`, floored at 0. */
+  ageSlots: bigint;
+  unixTs: number;
+  /** Indexes only. */
+  components?: { feed: string; quantity: number; priceX64: bigint; slot: bigint }[];
+};
+
+/** An account as read from the RPC: base58 `owner`, raw `data`. */
+export type MimirAccount = { address: string; owner: string; executable: boolean; data: Uint8Array };
+
+export type MimirErrorCode =
+  | "NOT_FOUND" | "TICKER_NOT_FOUND" | "TICKER_MISMATCH" | "NOT_A_FEED" | "WRONG_OWNER" | "EXECUTABLE" | "WRONG_ADDRESS"
+  | "GENERATION_MISMATCH" | "CLOSED_PROGRAM" | "MALFORMED" | "INVALID_INPUT" | "RPC" | "UNKNOWN";
+
+/** What to do next: retry now (rebuild from fresh reads), after an in-tx refresh, later, or never. */
+export type MimirRetry = "now" | "after-refresh" | "later" | "never";
+
+/** `isRetryableMimirHotStateDrift({ fusedPublish: true })`, which parses against the legacy default program id. */
+const NOW_CODES = new Set([15, 50, 56, 59]);
+const LATER_CODES = new Set([16, 28, 29, 30, 31, 32, 33, 93, 129, 130]);
+const HINTS: Record<MimirRetry, string> = {
+  now: "Rebuild the transaction from fresh reads and retry.",
+  "after-refresh": "Put the Mimir refresh before your instruction in the same transaction (withFreshPrice).",
+  later: "The price is unavailable right now; retry in a few slots.",
+  never: "Retrying will not help; check the feed, program id and accounts.",
+};
+
+/** Every error the easy API throws. `code` is a Mimir program error number or an SDK code. */
+export class MimirError extends Error {
+  override readonly name: string;
+  readonly hint: string;
+  constructor(readonly code: number | MimirErrorCode, message: string, readonly retry: MimirRetry, options?: { name?: string; hint?: string; cause?: unknown }) {
+    super(message, { cause: options?.cause });
+    this.name = options?.name ?? String(code);
+    this.hint = options?.hint ?? HINTS[retry];
+  }
+
+  /** Classifies any error (a failed send or simulation, an RPC error) into a `MimirError`. */
+  static from(error: unknown, options: { program?: string } = {}): MimirError {
+    if (error instanceof MimirError) return error;
+    const parsed = parseMimirProgramError(error, { programId: options.program ?? MIMIR_V1_MAINNET_PROGRAM_ID });
+    if (!parsed) return new MimirError("UNKNOWN", String((error as Error)?.message ?? error), "never", { cause: error });
+    const retry: MimirRetry = NOW_CODES.has(parsed.code) ? "now"
+      : parsed.code === 14 ? "after-refresh" : LATER_CODES.has(parsed.code) ? "later" : "never";
+    const name = parsed.name ?? `Custom${parsed.code}`;
+    return new MimirError(parsed.code, `Mimir program error ${parsed.code} (${name})`, retry,
+      { name, hint: mimirProgramErrorUserMessage(parsed) ?? HINTS[retry], cause: error });
+  }
+}
+
+const fail = (code: MimirErrorCode, message: string, retry: MimirRetry = "never", cause?: unknown): never => {
+  throw new MimirError(code, message, retry, { cause });
+};
+
+const text = (bytes: Uint8Array) => String.fromCharCode(...bytes.subarray(1, 1 + Math.min(bytes[0] ?? 0, bytes.length - 1)));
+const quoteName = (mint: string) => (mint === USDC_MINT ? "USDC" : mint === MIMIR_V1_NATIVE_MINT ? "SOL" : mint);
+const startsWith = (data: Uint8Array, magic: Uint8Array) => data.length >= 8 && magic.every((b, i) => data[i] === b);
+const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLength);
+const display = (x64: bigint | null) => (x64 === null ? null : Number(x64) / 2 ** 64);
+const ageOf = (slot: bigint, at: bigint) => (slot > at ? slot - at : 0n);
+
+type Quote = { priceX64: bigint; lowerX64: bigint; upperX64: bigint; mantissa: bigint; slot: bigint; validUntilSlot: bigint };
+
+/** Fresh only when published, quote-ok, bounded and inside [slot, validUntil] at the read slot. Routeability is the consumer's policy. */
+const isFreshAt = (q: Quote, s: { revision: bigint; quoteStatus: number }, slot: bigint) =>
+  s.revision > 0n && s.quoteStatus === 0 && q.lowerX64 > 0n && q.slot <= slot && slot <= q.validUntilSlot;
+
+function priceFields(status: Price["status"], q: Quote | null, readSlot: bigint, publicationSlot: bigint) {
+  const slot = q?.slot ?? publicationSlot;
+  return {
+    status, price: display(q?.priceX64 ?? null), priceX64: q?.priceX64 ?? null, lowerX64: q?.lowerX64 ?? null,
+    upperX64: q?.upperX64 ?? null, mantissa: q?.mantissa ?? null, slot, validUntilSlot: q?.validUntilSlot ?? 0n, ageSlots: ageOf(readSlot, slot),
+  };
+}
+
+/**
+ * The one authenticated read of a Mimir feed account: owner == the program (never a closed one), not executable, self-address and
+ * PDA re-derived, generation when pinned, then the status from the snapshot (a Degraded carry is never "fresh") and the age at `slot`.
+ */
+export async function decodePrice(account: MimirAccount, ctx: { slot: bigint | number; program?: string; generation?: bigint }): Promise<Price> {
+  const program = ctx.program ?? MIMIR_V1_MAINNET_PROGRAM_ID;
+  const readSlot = BigInt(ctx.slot);
+  if (CLOSED_PROGRAM_IDS.includes(program) || CLOSED_PROGRAM_IDS.includes(account.owner)) {
+    fail("CLOSED_PROGRAM", `${account.owner === program ? program : account.owner} is a closed Mimir deployment`);
+  }
+  if (account.owner !== program) fail("WRONG_OWNER", `${account.address} is owned by ${account.owner}, not ${program}`);
+  if (account.executable) fail("EXECUTABLE", `${account.address} is executable`);
+  const data = account.data;
+  const composite = startsWith(data, V1_COMPOSITE_MAGIC);
+  if (!composite && !startsWith(data, V1_SNAPSHOT_MAGIC)) fail("NOT_A_FEED", `${account.address} is not a Mimir feed`);
+  if (data.length < C.PREFIX_SELF_ADDRESS + 32 || bs58.encode(data.subarray(C.PREFIX_SELF_ADDRESS, C.PREFIX_SELF_ADDRESS + 32)) !== account.address) {
+    fail("WRONG_ADDRESS", `${account.address} holds another feed's snapshot`);
+  }
+  const decode = <T>(f: () => T): T => { try { return f(); } catch (e) { return fail("MALFORMED", `${account.address}: ${(e as Error).message}`, "never", e); } };
+  const p = program as Address;
+  if (!composite) {
+    const feed = decode(() => decodeV1ClassicFeed(data, account.address as Address));
+    const [pda, bump] = await findMimirV1ClassicFeedPda(p, bs58.encode(feed.feedId) as Address);
+    if (pda !== account.address || bump !== feed.header.bump) fail("WRONG_ADDRESS", `${account.address} is not the feed PDA of its feed id`);
+    if (ctx.generation !== undefined && feed.owner.generation !== ctx.generation) {
+      fail("GENERATION_MISMATCH", `${account.address} generation ${feed.owner.generation} != pinned ${ctx.generation}`);
+    }
+    const s = feed.prefix;
+    const h = decodeFeedSnapshotHeader(s);
+    const base = { feed: account.address, ticker: text(feed.definition.ticker), kind: "token" as const,
+      quote: quoteName(bs58.encode(feed.definition.feedImage.subarray(K.CFG_OFFSET_QUOTE_MINT, K.CFG_OFFSET_QUOTE_MINT + 32))),
+      exponent: h.priceExponent, unixTs: Number(h.snapshotUnixTs) };
+    const q: Quote = { priceX64: h.priceX64, lowerX64: h.priceLowerX64, upperX64: h.priceUpperX64, mantissa: h.priceMantissa,
+      slot: h.snapshotSlot, validUntilSlot: h.validUntilSlot };
+    const none = { ...base, ...priceFields("none", null, readSlot, h.snapshotSlot), confidenceBps: 0, dispersionBps: 0 };
+    if (feed.header.status !== C.STATUS_ACTIVE) return none;
+    if (s[K.OFFSET_STATUS] === 1) {
+      const degraded = decode(() => validateDegradedSnapshot(s));
+      if (!degraded.lastUsable || degraded.liveness.priceState === MIMIR_PRICE_STATE.NO_PRICE) {
+        return { ...none, ...priceFields("none", null, readSlot, degraded.liveness.publicationSlot) };
+      }
+      const u = degraded.lastUsable;
+      return { ...base, ...priceFields("degraded", { ...q, priceX64: u.priceX64, lowerX64: u.lowerX64, upperX64: u.upperX64, slot: u.slot }, readSlot, u.slot),
+        unixTs: Number(u.unix), confidenceBps: h.confidenceBps, dispersionBps: h.dispersionBps };
+    }
+    if (s[K.OFFSET_STATUS] !== 0 || h.snapshotRevision === 0n || h.priceX64 === 0n) return none;
+    const fresh = isFreshAt(q, { revision: h.snapshotRevision, quoteStatus: h.quoteStatus }, readSlot);
+    return { ...base, ...priceFields(fresh ? "fresh" : "degraded", q, readSlot, h.snapshotSlot), confidenceBps: h.confidenceBps, dispersionBps: h.dispersionBps };
+  }
+  const feed = decode(() => decodeV1CompositeFeed(data, account.address as Address));
+  const [pda, bump] = await findMimirV1CompositePda(p, bs58.encode(feed.config.feedId) as Address);
+  if (pda !== account.address || bump !== feed.header.bump) fail("WRONG_ADDRESS", `${account.address} is not the index PDA of its feed id`);
+  if (ctx.generation !== undefined && feed.owner.generation !== ctx.generation) {
+    fail("GENERATION_MISMATCH", `${account.address} generation ${feed.owner.generation} != pinned ${ctx.generation}`);
+  }
+  const s = feed.snapshot;
+  const components = await Promise.all(feed.config.components.map(async (c, i) => ({
+    feed: (await findMimirV1ClassicFeedPda(p, bs58.encode(c.feedId) as Address))[0] as string,
+    quantity: Number(c.quantityX64) / 2 ** 64, priceX64: s.components[i]!.priceX64, slot: s.components[i]!.snapshotSlot,
+  })));
+  const base = { feed: account.address, ticker: text(feed.config.ticker), kind: "index" as const, quote: quoteName(feed.config.quoteMint),
+    exponent: s.priceExponent, unixTs: Number(s.unixTs), components };
+  const q: Quote = { priceX64: s.priceX64, lowerX64: s.priceLowerX64, upperX64: s.priceUpperX64, mantissa: s.priceMantissa,
+    slot: s.oldestComponentSnapshotSlot, validUntilSlot: s.validUntilSlot };
+  const none = { ...base, ...priceFields("none", null, readSlot, s.snapshotSlot), confidenceBps: 0, dispersionBps: 0 };
+  if (feed.header.status !== C.STATUS_ACTIVE || s.revision === 0n || s.priceX64 === 0n) return none;
+  if (s.status === 1 && s.priceState === MIMIR_PRICE_STATE.NO_PRICE) return none;
+  if (s.status !== 0 && s.status !== 1) return none;
+  const fresh = s.status === 0 && isFreshAt(q, { revision: s.revision, quoteStatus: s.quoteStatus }, readSlot);
+  return { ...base, ...priceFields(fresh ? "fresh" : "degraded", q, readSlot, q.slot), confidenceBps: s.confidenceBps, dispersionBps: s.dispersionBps };
+}
+
+export type PriceOptions = { rpc?: string; program?: string };
+
+type RpcAccount = { data: [string, string]; owner: string; executable: boolean } | null;
+
+const fromBase64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+/** One JSON-RPC call; transport and RPC errors become a `MimirError` "RPC". Internal to the easy API. */
+export async function rpcCall<T>(rpc: string, method: string, params: unknown[]): Promise<T> {
+  let body: { result?: T; error?: { code: number; message: string } };
+  try {
+    const res = await fetch(rpc, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+    if (!res.ok) return fail("RPC", `${rpc} answered HTTP ${res.status}`, res.status === 429 || res.status >= 500 ? "later" : "never");
+    body = await res.json();
+  } catch (e) {
+    if (e instanceof MimirError) throw e;
+    return fail("RPC", `${rpc}: ${(e as Error).message}`, "later", e);
+  }
+  return body.result ?? fail("RPC", `${method}: ${body.error?.message ?? "no result"}`, "later");
+}
+
+async function getMultipleAccounts(rpc: string, keys: readonly string[]): Promise<{ slot: bigint; accounts: (MimirAccount | null)[] }> {
+  let slot = 0n;
+  const accounts: (MimirAccount | null)[] = [];
+  for (let i = 0; i < keys.length; i += 100) {
+    const chunk = keys.slice(i, i + 100);
+    const result = await rpcCall<{ context: { slot: number }; value: RpcAccount[] }>(rpc, "getMultipleAccounts", [chunk, { encoding: "base64", commitment: "confirmed" }]);
+    if (BigInt(result.context.slot) > slot) slot = BigInt(result.context.slot);
+    result.value.forEach((a, j) => accounts.push(a && { address: chunk[j]!, owner: a.owner, executable: a.executable, data: fromBase64(a.data[0]) }));
+  }
+  return { slot, accounts };
+}
+
+const isAddress = (s: string) => { try { return s.length >= 32 && bs58.decode(s).length === 32; } catch { return false; } };
+
+/** Feed or ticker → the feed account, in one `getMultipleAccounts` for the tickers and one for the feeds. Internal to the easy API. */
+export async function readFeeds(list: readonly string[], opts: PriceOptions = {}) {
+  const rpc = opts.rpc ?? DEFAULT_RPC;
+  const program = opts.program ?? MIMIR_V1_MAINNET_PROGRAM_ID;
+  if (CLOSED_PROGRAM_IDS.includes(program)) fail("CLOSED_PROGRAM", `${program} is a closed Mimir deployment`);
+  const tickers = list.map((x) => (isAddress(x) ? null : x.trim().toUpperCase()));
+  const claims = await Promise.all(tickers.map(async (t) => {
+    if (t === null) return null;
+    try { return (await findMimirV1TickerClaimPda(program as Address, t))[0] as string; } catch (e) { return fail("INVALID_INPUT", `"${t}" is neither a feed address nor a ticker`, "never", e); }
+  }));
+  const claimKeys = claims.filter((c): c is string => c !== null);
+  const read = claimKeys.length ? await getMultipleAccounts(rpc, claimKeys) : { slot: 0n, accounts: [] };
+  const byClaim = new Map(claimKeys.map((k, i) => [k, read.accounts[i]!] as const));
+  const addresses = list.map((x, i) => {
+    if (claims[i] === null) return x;
+    const claim = byClaim.get(claims[i]!);
+    if (!claim) return fail("TICKER_NOT_FOUND", `No Mimir ticker ${tickers[i]}`);
+    if (claim.owner !== program) return fail("WRONG_OWNER", `ticker ${tickers[i]} account is owned by ${claim.owner}`);
+    try { return decodeMimirTickerClaim(claim.data).config as string; } catch (e) { return fail("MALFORMED", `ticker ${tickers[i]}: ${(e as Error).message}`, "never", e); }
+  });
+  const unique = [...new Set(addresses)];
+  const feeds = await getMultipleAccounts(rpc, unique);
+  const byFeed = new Map(unique.map((k, i) => [k, feeds.accounts[i]!] as const));
+  return { program, rpc, slot: feeds.slot, tickers, accounts: addresses.map((a) => byFeed.get(a) ?? fail("NOT_FOUND", `No account at ${a}`)) };
+}
+
+/** Latest prices of several feeds or tickers, read in one slot. */
+export async function getPrices(list: readonly string[], opts: PriceOptions = {}): Promise<Price[]> {
+  const { program, slot, tickers, accounts } = await readFeeds(list, opts);
+  return Promise.all(accounts.map(async (account, i) => {
+    const price = await decodePrice(account, { slot, program });
+    if (tickers[i] !== null && price.ticker !== tickers[i]) fail("TICKER_MISMATCH", `ticker ${tickers[i]} points at ${account.address} (${price.ticker})`);
+    return price;
+  }));
+}
+
+/** Latest price of one feed address or ticker (`getPrice("SOL")`). Mainnet, no key; `{ rpc }` to use your own endpoint. */
+export async function getPrice(feedOrTicker: string, opts: PriceOptions = {}): Promise<Price> {
+  return (await getPrices([feedOrTicker], opts))[0]!;
+}
