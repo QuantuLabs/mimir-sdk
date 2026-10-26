@@ -6,8 +6,8 @@
   "workspaces": [
     "packages/mimir-shadow"
   ],
-  "main": "dist/cjs/src/publicApi.js",
-  "types": "dist/src/publicApi.d.ts",
+  "main": "dist/cjs/src/easy/root.js",
+  "types": "dist/src/easy/root.d.ts",
   "typesVersions": {
     "*": {
       "internal/instructions": [
@@ -26,9 +26,9 @@
   },
   "exports": {
     ".": {
-      "types": "./dist/src/publicApi.d.ts",
-      "import": "./dist/src/publicApi.js",
-      "require": "./dist/cjs/src/publicApi.js"
+      "types": "./dist/src/easy/root.d.ts",
+      "import": "./dist/src/easy/root.js",
+      "require": "./dist/cjs/src/easy/root.js"
     },
     "./internal/instructions": {
       "types": "./dist/src/instructions.d.ts",
