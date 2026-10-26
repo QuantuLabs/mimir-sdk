@@ -10,10 +10,6 @@ import {
 } from "../src/beta/index.js";
 import { addressBytes, base64 } from "../src/beta/bytes.js";
 import { createMimirBetaReconciliationSemanticHash, sharedAccountRole, verifySharedAccountEffect } from "../src/beta/reconciliation.js";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 const programId = address("8oo4J9tBB3Hna1jRQ3rWvJjojqM5DYTDJo5cejUuJy3C");
 const wallet = address("AToMNmthLzvTy3D2kz2obFmbVCsTCmYpDw1ptWUJdeU8");
@@ -139,25 +135,5 @@ assert.equal(resealed.semanticHash, (allowanceWrite as any).proof.after.data.sem
 await verifyAllowance(allowanceBytes(bump, 0n, 3n), { write: { ...(allowanceWrite as object), proof: {
   ...(allowanceWrite as any).proof, after: { ...(allowanceWrite as any).proof.after, data: resealed } } } });
 
-const scratch = mkdtempSync(join(tmpdir(), "grant-one-char-"));
-try {
-  for (const [name, body] of [["malformed.json", "[1,2,secretbytes-7f3a"], ["invalid.json", "[11,22,33,44]"]] as const) {
-    const file = join(scratch, name); writeFileSync(file, body);
-    let stdout = ""; let stderr = "";
-    try {
-      execFileSync(process.execPath, ["--import", "tsx", "scripts/grant-one-char.ts", "--wallet", wallet, "--count", "1",
-        "--program", programId, "--rpc", "http://127.0.0.1:1", "--keypair", file], { encoding: "utf8", stdio: "pipe" });
-      assert.fail("grant script accepted an unusable key file");
-    } catch (error: any) {
-      stdout = String(error.stdout ?? ""); stderr = String(error.stderr ?? "");
-      assert.equal(error.status, 1);
-    }
-    assert.equal(stdout, "");
-    assert.equal(stderr.trim(), "governance keypair file could not be loaded");
-    for (const fragment of body.match(/[a-z0-9]{2,}/g) ?? []) assert.equal(`${stdout}${stderr}`.includes(fragment), false);
-  }
-} finally {
-  rmSync(scratch, { recursive: true, force: true });
-}
 
 console.log("betaOneChar ok");

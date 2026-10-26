@@ -251,7 +251,7 @@ assert.equal((await reader.creationRentLamports(7215)).account, 37_302_440n);
 assert.equal(rentReads, 2);
 
 // ---- Discovery: one gPA per kind, magic memcmp, owner-record dataSlice, notice decoded from the same read.
-const PROGRAM = "hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR" as Address;
+const PROGRAM = (JSON.parse(readFileSync(new URL("./fixtures/v1/abi2-mainnet-draft-manifest.json", import.meta.url), "utf8")) as { programId: Address }).programId;
 const classicGold = fixture("classic/sol_quoted_cpmm_m0.bin");
 const compGolds = COMPOSITES.map((g) => fixture(`composite/${g.name}.bin`));
 const gpaCalls: { config: { dataSlice: { offset: number; length: number }; filters: { memcmp: { offset: bigint; bytes: string } }[] } }[] = [];
