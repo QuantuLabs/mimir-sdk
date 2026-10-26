@@ -1,0 +1,187 @@
+import { Connection, PublicKey, TransactionInstruction } from "@solana/web3.js";
+import type { Address } from "@solana/kit";
+import { buildMimirBetaComputeUnitLimitInstruction, MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID } from "../beta/liveAbi.js";
+import type { MimirBetaInstruction } from "../beta/types.js";
+import { compileMimirBetaTransactionV1 } from "../beta/transactionV1.js";
+import { decodeV1ClassicFeed, decodeV1CompositeFeed, V1_COMPOSITE_MAGIC } from "../v1/decoders.js";
+import { prepareMimirV1ClassicRefresh, prepareMimirV1CompositeRefresh } from "../v1/refresh.js";
+import { decodePrice, MimirError, readFeeds, rpcCall, type MimirAccount, type Price, type PriceOptions } from "./price.js";
+
+const MAX_COMPUTE_UNITS = 1_400_000;
+const DEFAULT_IX_COMPUTE_UNITS = 200_000;
+
+export type RefreshOptions = PriceOptions & { payer: string };
+
+export type MimirRefresh = {
+  /** Refresh instructions, in order, without any compute-budget instruction. */
+  instructions: MimirBetaInstruction[];
+  /** Compute units the refreshes need. */
+  computeUnitLimit: number;
+  /** Oldest slot the refreshes were planned at. */
+  contextSlot: bigint;
+};
+
+const isComposite = (data: Uint8Array) => V1_COMPOSITE_MAGIC.every((b, i) => data[i] === b);
+
+type Prepared = Awaited<ReturnType<typeof prepareMimirV1ClassicRefresh>>;
+
+const prepareRefresh = (connection: Connection, program: string, account: MimirAccount, payer: string): Promise<Prepared> =>
+  (isComposite(account.data)
+    ? prepareMimirV1CompositeRefresh(connection, account.address as Address, payer as Address, { programId: program as Address })
+    : prepareMimirV1ClassicRefresh(connection, account.address as Address, { programId: program as Address })
+  ).catch((e) => { throw MimirError.from(e, { program }); });
+
+/** The in-tx refresh of one or several feeds (addresses or tickers), deduplicated, in the given order. Anyone can refresh. */
+export async function refreshInstructions(feeds: string | readonly string[], opts: RefreshOptions): Promise<MimirRefresh> {
+  const read = await readFeeds(typeof feeds === "string" ? [feeds] : feeds, opts);
+  const connection = new Connection(read.rpc, "confirmed");
+  const unique = [...new Map(read.accounts.map((a) => [a.address, a])).values()];
+  const prepared = await Promise.all(unique.map((account) => prepareRefresh(connection, read.program, account, opts.payer)));
+  return {
+    instructions: prepared.map((p) => p.instruction),
+    computeUnitLimit: prepared.reduce((sum, p) => sum + p.computeUnitLimit, 0),
+    contextSlot: prepared.reduce((min, p) => (p.contextSlot < min ? p.contextSlot : min), prepared[0]!.contextSlot),
+  };
+}
+
+/**
+ * Your instructions behind a fresh Mimir price: one compute budget first, the refreshes, then your instructions with nothing in
+ * between, so the consumer that follows the last refresh sees it at a fixed position. Your SetComputeUnitLimit is merged
+ * (default 200,000 per instruction); your other compute-budget instructions move to the front.
+ */
+export async function withFreshPrice(args: RefreshOptions & { feeds: string | readonly string[]; instructions: readonly MimirBetaInstruction[] }):
+  Promise<{ instructions: MimirBetaInstruction[]; computeUnitLimit: number; contextSlot: bigint }> {
+  return mergeFreshPrice(await refreshInstructions(args.feeds, args), args.instructions);
+}
+
+/** The pure part of `withFreshPrice`. */
+export function mergeFreshPrice(refresh: MimirRefresh, instructions: readonly MimirBetaInstruction[]) {
+  const isBudget = (ix: MimirBetaInstruction) => ix.programAddress === MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID;
+  const limit = instructions.find((ix) => isBudget(ix) && ix.data[0] === 2);
+  const own = instructions.filter((ix) => !isBudget(ix));
+  const userUnits = limit ? new DataView(limit.data.buffer, limit.data.byteOffset).getUint32(1, true) : DEFAULT_IX_COMPUTE_UNITS * own.length;
+  const computeUnitLimit = Math.min(MAX_COMPUTE_UNITS, refresh.computeUnitLimit + userUnits);
+  const budget = instructions.filter((ix) => isBudget(ix) && ix.data[0] !== 2);
+  return { instructions: [buildMimirBetaComputeUnitLimitInstruction(computeUnitLimit), ...budget, ...refresh.instructions, ...own],
+    computeUnitLimit, contextSlot: refresh.contextSlot };
+}
+
+/** A web3.js `TransactionInstruction` from an SDK instruction. */
+export function toWeb3Instruction(ix: MimirBetaInstruction): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: new PublicKey(ix.programAddress),
+    keys: ix.accounts.map((a) => ({ pubkey: new PublicKey(a.address), isSigner: a.isSigner, isWritable: a.isWritable })),
+    data: Buffer.from(ix.data),
+  });
+}
+
+type Simulation = { context: { slot: number }; value: { err: unknown; logs: string[] | null;
+  accounts: ({ owner: string; executable: boolean; data: [string, string] } | null)[] | null } };
+type Blockhash = { blockhash: string; lastValidBlockHeight: number };
+type Read = { rpc: string; program: string };
+
+const creatorOf = (account: MimirAccount) =>
+  (isComposite(account.data) ? decodeV1CompositeFeed(account.data).config.creator : decodeV1ClassicFeed(account.data).owner.creator!) as string;
+const latestBlockhash = async (rpc: string) =>
+  (await rpcCall<{ value: Blockhash }>(rpc, "getLatestBlockhash", [{ commitment: "confirmed" }])).value;
+
+/** One Transaction v1 holding these refreshes, simulated with sigVerify off; the post-state of each feed, `live: true`. */
+async function simulateRefreshes(read: Read, latest: Blockhash, payer: string, batch: readonly { account: MimirAccount; refresh: Prepared }[]): Promise<Price[]> {
+  let bytes: Uint8Array;
+  try {
+    const units = batch.reduce((sum, b) => sum + b.refresh.computeUnitLimit, 0);
+    bytes = (await compileMimirBetaTransactionV1({ feePayer: payer as Address, recentBlockhash: latest.blockhash,
+      lastValidBlockHeight: BigInt(latest.lastValidBlockHeight),
+      instructions: [buildMimirBetaComputeUnitLimitInstruction(Math.min(MAX_COMPUTE_UNITS, units)), ...batch.map((b) => b.refresh.instruction)] })).serializedTransaction;
+  } catch (e) {
+    throw MimirError.from(e, { program: read.program });
+  }
+  const addresses = batch.map((b) => b.account.address);
+  const sim = await rpcCall<Simulation>(read.rpc, "simulateTransaction", [btoa(String.fromCharCode(...bytes)), { encoding: "base64", sigVerify: false,
+    replaceRecentBlockhash: true, commitment: "confirmed", accounts: { encoding: "base64", addresses } }]);
+  if (sim.value.err) throw MimirError.from({ message: JSON.stringify(sim.value.err), logs: sim.value.logs ?? [] }, { program: read.program });
+  return Promise.all(addresses.map(async (address, i) => {
+    const post = sim.value.accounts?.[i];
+    if (!post) throw new MimirError("RPC", "simulation returned no post-state", "later");
+    const price = await decodePrice({ address, owner: post.owner, executable: post.executable, data: Uint8Array.from(atob(post.data[0]), (c) => c.charCodeAt(0)) },
+      { slot: sim.context.slot, program: read.program });
+    return { ...price, live: true };
+  }));
+}
+
+/**
+ * What the in-tx refresh would publish now, per feed: a Transaction v1 simulated with sigVerify off, never sent, no signature,
+ * no fee. The payer defaults to the feed's creator, which always exists.
+ */
+export async function simulatePrice(feeds: string | readonly string[], opts: PriceOptions & { payer?: string } = {}): Promise<Price[]> {
+  const read = await readFeeds(typeof feeds === "string" ? [feeds] : feeds, opts);
+  const latest = await latestBlockhash(read.rpc);
+  const connection = new Connection(read.rpc, "confirmed");
+  return Promise.all(read.accounts.map(async (account) => {
+    const payer = opts.payer ?? creatorOf(account);
+    const refresh = await prepareRefresh(connection, read.program, account, payer);
+    return (await simulateRefreshes(read, latest, payer, [{ account, refresh }]))[0]!;
+  }));
+}
+
+/**
+ * Live prices of these feeds, keyed by address: their refreshes simulated in as few transactions as the compute and size limits
+ * allow. A batch that fails is split; a feed whose refresh cannot be simulated is left out. Never throws.
+ */
+async function livePrices(read: Read, accounts: readonly MimirAccount[], payerOpt?: string): Promise<Map<string, Price>> {
+  const out = new Map<string, Price>();
+  try {
+    const payer = payerOpt ?? creatorOf(accounts[0]!);
+    const connection = new Connection(read.rpc, { commitment: "confirmed", disableRetryOnRateLimit: true });
+    const [latest, prepared] = await Promise.all([latestBlockhash(read.rpc), Promise.all(accounts.map((account) =>
+      prepareRefresh(connection, read.program, account, payer).then((refresh) => ({ account, refresh }), () => null)))]);
+    const batches: { account: MimirAccount; refresh: Prepared }[][] = [];
+    let units = MAX_COMPUTE_UNITS;
+    for (const p of prepared) {
+      if (!p) continue;
+      if (units + p.refresh.computeUnitLimit > MAX_COMPUTE_UNITS) { batches.push([]); units = 0; }
+      batches.at(-1)!.push(p); units += p.refresh.computeUnitLimit;
+    }
+    const run = async (batch: typeof batches[number]): Promise<void> => {
+      try {
+        for (const price of await simulateRefreshes(read, latest, payer, batch)) out.set(price.feed, price);
+      } catch {
+        if (batch.length > 1) await Promise.all([run(batch.slice(0, batch.length >> 1)), run(batch.slice(batch.length >> 1))]);
+      }
+    };
+    await Promise.all(batches.map(run));
+  } catch { /* the stored prices stand */ }
+  return out;
+}
+
+export type GetPriceOptions = PriceOptions & {
+  /** Default true: a feed not "fresh" in storage is returned as its refresh would publish it now (`live: true`). False reads storage only. */
+  live?: boolean;
+  /** Fee payer of the simulation; default the first feed's creator. */
+  payer?: string;
+};
+
+/**
+ * Current prices of several feeds or tickers, read in one slot. A feed not "fresh" in storage is simulated live; if that
+ * simulation fails, its stored price and status are returned.
+ */
+export async function getPrices(list: readonly string[], opts: GetPriceOptions = {}): Promise<Price[]> {
+  const read = await readFeeds(list, opts);
+  const stored = await Promise.all(read.accounts.map(async (account, i) => {
+    const price = await decodePrice(account, { slot: read.slot, program: read.program });
+    if (read.tickers[i] !== null && price.ticker !== read.tickers[i]) {
+      throw new MimirError("TICKER_MISMATCH", `ticker ${read.tickers[i]} points at ${account.address} (${price.ticker})`, "never");
+    }
+    return price;
+  }));
+  if (opts.live === false) return stored;
+  const todo = [...new Map(read.accounts.filter((_, i) => stored[i]!.status !== "fresh").map((a) => [a.address, a])).values()];
+  if (!todo.length) return stored;
+  const live = await livePrices(read, todo, opts.payer);
+  return stored.map((p) => live.get(p.feed) ?? p);
+}
+
+/** Current price of one feed address or ticker (`getPrice("SOL")`). Mainnet, no key; `{ rpc }` to use your own endpoint. */
+export async function getPrice(feedOrTicker: string, opts: GetPriceOptions = {}): Promise<Price> {
+  return (await getPrices([feedOrTicker], opts))[0]!;
+}
