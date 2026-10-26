@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { mock } from "node:test";
+
+// getPrices live path: stored reads and the simulation mocked at the RPC; refresh planning mocked at the module.
+const fx = JSON.parse(readFileSync(new URL("../fixtures/hbyr/accounts.json", import.meta.url), "utf8")) as {
+  slot: number; accounts: Record<string, { magic: string; owner: string; executable: boolean; data: string }> };
+const HBYR = "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR";
+const SOL = "F5fXuWuVFwBF3eBVtFkxXS5PMY651uVQ1bL4W4mse5Qj";
+const OTHER = Object.keys(fx.accounts).find((k) => k !== SOL && fx.accounts[k]!.magic === "MIMIRSNP")!;
+const refreshUrl = new URL("../../src/v1/refresh.ts", import.meta.url), refresh = await import(refreshUrl.href);
+const prepared = async () => ({ instruction: { programAddress: HBYR, accounts: [], data: Uint8Array.of(89) }, computeUnitLimit: 300_000, contextSlot: 1n });
+mock.module(refreshUrl.href, { namedExports: { ...refresh, prepareMimirV1ClassicRefresh: prepared, prepareMimirV1CompositeRefresh: prepared } });
+const { getPrice, getPrices } = await import("../../src/easy/index.js");
+
+let simulate: "ok" | "fail" = "ok";
+const sims: string[][] = [];
+const rpc = async (method: string, params: any[]) => {
+  if (method === "getMultipleAccounts") return { context: { slot: fx.slot }, value: params[0].map((k: string) => fx.accounts[k] ? { ...fx.accounts[k], data: [fx.accounts[k]!.data, "base64"] } : null) };
+  if (method === "getLatestBlockhash") return { context: { slot: fx.slot }, value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1 } };
+  sims.push(params[1].accounts.addresses);
+  return { context: { slot: 460423200 }, value: simulate === "fail" ? { err: { InstructionError: [1, { Custom: 14 }] }, logs: [], accounts: null }
+    : { err: null, logs: [], accounts: params[1].accounts.addresses.map((k: string) => ({ ...fx.accounts[k], data: [fx.accounts[k]!.data, "base64"] })) } };
+};
+globalThis.fetch = (async (_: unknown, init: { body: string }) => {
+  const { method, params } = JSON.parse(init.body);
+  return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: await rpc(method, params) }));
+}) as typeof fetch;
+
+const stored = await getPrice(SOL, { live: false });
+assert.deepEqual([stored.status, stored.live, sims.length], ["needs-refresh", false, 0]);
+
+const live = await getPrice(SOL);
+assert.deepEqual([live.status, live.live, live.priceX64, sims.length], ["fresh", true, stored.priceX64, 1]);
+
+sims.length = 0;
+const both = await getPrices([SOL, OTHER, SOL]);
+assert.deepEqual(sims, [[SOL, OTHER]], "one batched simulation, deduplicated");
+assert.ok(both.every((p) => p.live));
+
+sims.length = 0;
+simulate = "fail";
+const fallback = await getPrices([SOL, OTHER]);
+assert.deepEqual(fallback.map((p) => [p.status, p.live]), [["needs-refresh", false], ["needs-refresh", false]]);
+assert.deepEqual(sims, [[SOL, OTHER], [SOL], [OTHER]], "a failed batch is split before falling back");
+console.log("easy live: ok");

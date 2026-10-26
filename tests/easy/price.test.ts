@@ -22,15 +22,16 @@ const tickers = Object.values(fx.accounts).filter((a) => a.magic === "MIMIRTIK")
 assert.equal(feeds.length, 16);
 assert.deepEqual([...tickers].sort(), [...feeds].sort(), "every feed has its ticker");
 
-// All 16 at the capture slot: every token feed is past validUntil (degraded, still priced); WALLST is a Degraded NO_PRICE index.
+// All 16 at the capture slot: every token feed is past validUntil (needs-refresh, still priced); WALLST is a Degraded NO_PRICE index.
 for (const feed of feeds) {
   const p = await decodePrice(account(feed), { slot: fx.slot });
   assert.equal(p.feed, feed);
   assert.match(p.ticker, /^[A-Z0-9]{1,12}$/);
+  assert.equal(p.live, false);
   if (feed === WALLST) {
     assert.equal(p.status, "none"); assert.equal(p.price, null); assert.equal(p.priceX64, null); assert.equal(p.components?.length, 5);
   } else {
-    assert.equal(p.status, "degraded", p.ticker);
+    assert.equal(p.status, "needs-refresh", p.ticker);
     assert.ok(p.price! > 0 && p.lowerX64! <= p.priceX64! && p.priceX64! <= p.upperX64! && p.validUntilSlot < BigInt(fx.slot), p.ticker);
     assert.equal(p.ageSlots, BigInt(fx.slot) - p.slot);
   }

@@ -35,10 +35,14 @@ export type Price = {
   exponent: number;
   /**
    * "fresh": a Fresh publication valid at the read slot.
-   * "degraded": a price to display, not to trade on: a Degraded carry of the last good price, or a Fresh publication past `validUntilSlot`.
+   * "needs-refresh": the last Fresh publication, past its validity window. To use it onchain, put the refresh in the same
+   *   transaction (`withFreshPrice`).
+   * "degraded": a Degraded carry of the last good price: display it, do not trade on it.
    * "none": no price.
    */
-  status: "fresh" | "degraded" | "none";
+  status: "fresh" | "needs-refresh" | "degraded" | "none";
+  /** True when the price is what an in-tx refresh publishes now (simulated, never sent); false for a read of the stored account. */
+  live: boolean;
   confidenceBps: number;
   dispersionBps: number;
   /** Slot of the price (an index: its oldest component). */
@@ -114,7 +118,7 @@ const isFreshAt = (q: Quote, s: { revision: bigint; quoteStatus: number }, slot:
 function priceFields(status: Price["status"], q: Quote | null, readSlot: bigint, publicationSlot: bigint) {
   const slot = q?.slot ?? publicationSlot;
   return {
-    status, price: display(q?.priceX64 ?? null), priceX64: q?.priceX64 ?? null, lowerX64: q?.lowerX64 ?? null,
+    status, live: false, price: display(q?.priceX64 ?? null), priceX64: q?.priceX64 ?? null, lowerX64: q?.lowerX64 ?? null,
     upperX64: q?.upperX64 ?? null, mantissa: q?.mantissa ?? null, slot, validUntilSlot: q?.validUntilSlot ?? 0n, ageSlots: ageOf(readSlot, slot),
   };
 }
@@ -166,7 +170,7 @@ export async function decodePrice(account: MimirAccount, ctx: { slot: bigint | n
     }
     if (s[K.OFFSET_STATUS] !== 0 || h.snapshotRevision === 0n || h.priceX64 === 0n) return none;
     const fresh = isFreshAt(q, { revision: h.snapshotRevision, quoteStatus: h.quoteStatus }, readSlot);
-    return { ...base, ...priceFields(fresh ? "fresh" : "degraded", q, readSlot, h.snapshotSlot), confidenceBps: h.confidenceBps, dispersionBps: h.dispersionBps };
+    return { ...base, ...priceFields(fresh ? "fresh" : "needs-refresh", q, readSlot, h.snapshotSlot), confidenceBps: h.confidenceBps, dispersionBps: h.dispersionBps };
   }
   const feed = decode(() => decodeV1CompositeFeed(data, account.address as Address));
   const [pda, bump] = await findMimirV1CompositePda(p, bs58.encode(feed.config.feedId) as Address);
@@ -187,8 +191,8 @@ export async function decodePrice(account: MimirAccount, ctx: { slot: bigint | n
   if (feed.header.status !== C.STATUS_ACTIVE || s.revision === 0n || s.priceX64 === 0n) return none;
   if (s.status === 1 && s.priceState === MIMIR_PRICE_STATE.NO_PRICE) return none;
   if (s.status !== 0 && s.status !== 1) return none;
-  const fresh = s.status === 0 && isFreshAt(q, { revision: s.revision, quoteStatus: s.quoteStatus }, readSlot);
-  return { ...base, ...priceFields(fresh ? "fresh" : "degraded", q, readSlot, q.slot), confidenceBps: s.confidenceBps, dispersionBps: s.dispersionBps };
+  const status = s.status === 1 ? "degraded" : isFreshAt(q, { revision: s.revision, quoteStatus: s.quoteStatus }, readSlot) ? "fresh" : "needs-refresh";
+  return { ...base, ...priceFields(status, q, readSlot, q.slot), confidenceBps: s.confidenceBps, dispersionBps: s.dispersionBps };
 }
 
 export type PriceOptions = { rpc?: string; program?: string };
@@ -249,19 +253,4 @@ export async function readFeeds(list: readonly string[], opts: PriceOptions = {}
   const feeds = await getMultipleAccounts(rpc, unique);
   const byFeed = new Map(unique.map((k, i) => [k, feeds.accounts[i]!] as const));
   return { program, rpc, slot: feeds.slot, tickers, accounts: addresses.map((a) => byFeed.get(a) ?? fail("NOT_FOUND", `No account at ${a}`)) };
-}
-
-/** Latest prices of several feeds or tickers, read in one slot. */
-export async function getPrices(list: readonly string[], opts: PriceOptions = {}): Promise<Price[]> {
-  const { program, slot, tickers, accounts } = await readFeeds(list, opts);
-  return Promise.all(accounts.map(async (account, i) => {
-    const price = await decodePrice(account, { slot, program });
-    if (tickers[i] !== null && price.ticker !== tickers[i]) fail("TICKER_MISMATCH", `ticker ${tickers[i]} points at ${account.address} (${price.ticker})`);
-    return price;
-  }));
-}
-
-/** Latest price of one feed address or ticker (`getPrice("SOL")`). Mainnet, no key; `{ rpc }` to use your own endpoint. */
-export async function getPrice(feedOrTicker: string, opts: PriceOptions = {}): Promise<Price> {
-  return (await getPrices([feedOrTicker], opts))[0]!;
 }
