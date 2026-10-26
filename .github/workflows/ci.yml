@@ -1,0 +1,29 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Closed program id guard
+        run: |
+          if git grep -n "hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR" -- . ':!tests/fixtures/**' ':!CHANGELOG.md'; then
+            echo "The closed program id hMuPD... may appear only in tests/fixtures and CHANGELOG.md"
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
