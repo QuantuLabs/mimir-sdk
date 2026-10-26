@@ -5,12 +5,12 @@ import type { MimirBetaAccount } from "../src/beta/types.js";
 
 const revive = (_key: string, value: any) => value?.$mimir === "bigint" ? BigInt(value.value)
   : value?.$mimir === "bytes" ? Uint8Array.from(value.value) : value;
-const lane = JSON.parse(fs.readFileSync(new URL("./fixtures/sharedCreationReconciliation.json", import.meta.url), "utf8"), revive).qa2;
+const run = JSON.parse(fs.readFileSync(new URL("./fixtures/sharedCreationReconciliation.json", import.meta.url), "utf8"), revive).qa2;
 const collection = "DbjsWo7iUs7QZyJxLgNyVxvAAjQZCXroJHoGok8h8Umg";
 const mint = "CoLAyH8CRuBLyr2BRDozka3dJ5XH97BSa6WpZL9NAqWL";
-const writes = lane.receipt.reviewedStep.step.expectedWrites;
+const writes = run.receipt.reviewedStep.step.expectedWrites;
 const raw = (predicate: (data: Buffer) => boolean) => {
-  const entry = lane.accounts.value.find((value: any) => predicate(Buffer.from(value.data[0], "base64")));
+  const entry = run.accounts.value.find((value: any) => predicate(Buffer.from(value.data[0], "base64")));
   return { entry, data: Buffer.from(entry.data[0], "base64") };
 };
 const core = raw((data) => data[0] === 5 && data.length === 68);

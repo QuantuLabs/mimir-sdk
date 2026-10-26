@@ -5,8 +5,7 @@ import type { Address } from "@solana/kit";
 import { mimirV1ClassicPublicationOutcome, mimirV1CompositePublicationOutcome, predictMimirV1ClassicPublication, predictMimirV1CompositePublication,
   type MimirV1CompositeCarry, type MimirV1PublicationPrice } from "../src/v1/index.js";
 
-// Real LiteSVM pre/post pairs of the d89aa1b ELF: bank-run2 recipes replayed by the v1-harness `v1-dump`, one appended
-// tag89/tag87 per state (the step-1 posts equal bank-report `prefix_hex` byte for byte). Generator: lane sdk-predict tools/gen_vectors.py.
+// Real LiteSVM pre/post pairs of the d89aa1b ELF, one appended tag89/tag87 per state.
 type State = { advance: number | null; clock: { slot: number; unixTs: number }; account: string };
 const load = (cell: string) => JSON.parse(readFileSync(new URL(`./fixtures/v1Publication/${cell}.json`, import.meta.url), "utf8")) as { states: State[] };
 const bytes = (s: State) => new Uint8Array(Buffer.from(s.account, "base64"));

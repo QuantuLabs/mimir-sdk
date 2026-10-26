@@ -4,15 +4,15 @@ import bs58 from "bs58";
 import { observeMimirBetaConfirmedReceipt, observeMimirBetaReceipt } from "../src/beta/reconciliation.js";
 import type { MimirBetaStageReceipt } from "../src/beta/review.js";
 
-type Lane = { receipt: MimirBetaStageReceipt; transaction: any; accounts: any };
+type Run = { receipt: MimirBetaStageReceipt; transaction: any; accounts: any };
 
 const revive = (_key: string, value: any) => value?.$mimir === "bigint" ? BigInt(value.value)
   : value?.$mimir === "bytes" ? Uint8Array.from(value.value) : value;
 // Shared fixture has synthetic 12-byte ticker postconditions/hash bindings; not a new transaction capture.
-const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/sharedCreationReconciliation.json", import.meta.url), "utf8"), revive) as Record<string, Lane>;
+const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/sharedCreationReconciliation.json", import.meta.url), "utf8"), revive) as Record<string, Run>;
 const collection = "DbjsWo7iUs7QZyJxLgNyVxvAAjQZCXroJHoGok8h8Umg";
 const mint = "CoLAyH8CRuBLyr2BRDozka3dJ5XH97BSa6WpZL9NAqWL";
-const feedOf = (lane: Lane) => lane.receipt.reviewedStep.step.expectedWrites
+const feedOf = (run: Run) => run.receipt.reviewedStep.step.expectedWrites
   .find((write: any) => write.proof.kind === "account" && write.proof.after.data?.codec === "classic-feed-v1")!.address;
 const burnPerCreation = 10_000_000_000_000n;
 const liveSupply = 1010142043503199018n;
@@ -24,14 +24,14 @@ type Tamper = {
 };
 
 function observe(name: string, tamper: Tamper = {}, confirmed = false) {
-  const lane = fixture[name]!;
+  const run = fixture[name]!;
   const creations = tamper.creations ?? 2;
-  const transaction = structuredClone(lane.transaction);
+  const transaction = structuredClone(run.transaction);
   tamper.transaction?.(transaction);
   const rpc = {
     getTransaction: () => ({ send: async () => structuredClone(transaction) }),
     getMultipleAccounts: (addresses: readonly string[]) => ({ send: async () => {
-      const response = structuredClone(lane.accounts);
+      const response = structuredClone(run.accounts);
       response.value.forEach((entry: any, index: number) => {
         const data = Buffer.from(entry.data[0], "base64");
         if (addresses[index] === collection) {
@@ -43,7 +43,7 @@ function observe(name: string, tamper: Tamper = {}, confirmed = false) {
       return response;
     } }),
   };
-  return (confirmed ? observeMimirBetaConfirmedReceipt : observeMimirBetaReceipt)({ rpc: rpc as never, receipt: lane.receipt });
+  return (confirmed ? observeMimirBetaConfirmedReceipt : observeMimirBetaReceipt)({ rpc: rpc as never, receipt: run.receipt });
 }
 
 for (const name of ["qa2", "qa3"]) {
@@ -88,7 +88,7 @@ for (const name of ["qa2", "qa3"]) {
   } }), /postcondition|SDK codec rejected/);
 }
 
-const creatorOf = (lane: Lane) => lane.receipt.reviewedStep.step.expectedWrites.find((write: any) => write.proof.kind === "spl-token-burn-checked")!.proof as any;
+const creatorOf = (run: Run) => run.receipt.reviewedStep.step.expectedWrites.find((write: any) => write.proof.kind === "spl-token-burn-checked")!.proof as any;
 const sameWalletLater = (name: string) => {
   const burn = creatorOf(fixture[name]!);
   return { accounts: (address: string, entry: any, data: Buffer) => {
