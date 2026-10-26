@@ -10,7 +10,7 @@ import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "../beta/deployment.js";
 import type { V1Descriptor } from "./decoders.js";
 
 /** V1 mainnet program id (public); builders take the id from config. */
-export const MIMIR_V1_MAINNET_PROGRAM_ID = "hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR" as Address;
+export const MIMIR_V1_MAINNET_PROGRAM_ID = "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR" as Address;
 export const MIMIR_V1_SPL_TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address;
 export const MIMIR_V1_ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL" as Address;
 export const MIMIR_V1_MPL_CORE_PROGRAM_ID = "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d" as Address;
