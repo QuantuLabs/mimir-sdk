@@ -401,7 +401,7 @@ type SimulationRpc = { simulateTransaction(wire: string, config: object): { send
 
 /**
  * CREATE + its first refresh in one unsigned simulation (one RPC call); returns the post-state of `target`. A CREATE failure (e.g.
- * collateral not bought yet) and a pair too large for one transaction give no verdict here: the review simulation still runs.
+ * collateral not bought yet) and a pair too large or out of compute for one transaction give no verdict here: the review simulation still runs.
  */
 async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, authority: Address, core: readonly MimirBetaInstruction[],
   refresh: MimirBetaInstruction, rowCount: number, target: Address): Promise<Uint8Array | null> {
@@ -412,7 +412,8 @@ async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, 
   const { value } = await (deps.rpc as unknown as SimulationRpc).simulateTransaction(btoa(String.fromCharCode(...tx.serializedTransaction)), { commitment: 'confirmed',
     encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, accounts: { encoding: 'base64', addresses: [target] } }).send();
   const failed = (value.err as { InstructionError?: readonly [number, unknown] } | null)?.InstructionError;
-  if (value.err && failed?.[0] !== tx.instructions.length - 1) return null;
+  if (value.err && (failed?.[0] !== tx.instructions.length - 1 || failed[1] === 'ComputationalBudgetExceeded'
+    || (Array.isArray(value.logs) && value.logs.some((log) => /exceeded CUs meter|Computational budget exceeded/.test(String(log)))))) return null;
   if (value.err) {
     const why = mimirBetaSimulationFailure(value.err, value.logs, programOf(deps), tx.instructions);
     throw new UnpriceableFeedError(`${ticker}: its first price fails (${why.rejection ?? why.customCode ?? why.errorKind}). Choose other pools. Nothing was sent.`);

@@ -128,6 +128,19 @@ it.each([['TRANSACTION_TOO_LARGE'], ['CREATION_TOO_LARGE'], ['compute']] as cons
   expect(plain.instructions).toBe(merged.instructions);
 });
 
+it('(b2) a pair out of compute at the first-price gate is no verdict: today\'s 2-transaction review follows', async () => {
+  const { getTransactionDecoder } = await import('@solana/transactions');
+  const { getCompiledTransactionMessageDecoder } = await import('@solana/transaction-messages');
+  const { rpc, args } = await classicPool('raydium-clmm');
+  (rpc as { simulateTransaction: unknown }).simulateTransaction = (wire: string) => ({ send: async () => {
+    const at = (getCompiledTransactionMessageDecoder().decode(getTransactionDecoder().decode(Buffer.from(wire, "base64")).messageBytes) as unknown as { instructionHeaders: unknown[] }).instructionHeaders.length - 1;
+    return { context: { slot: 9n }, value: { err: { InstructionError: [at, 'ComputationalBudgetExceeded'] }, logs: [] } }; } });
+  const { calls, spy } = capture((a) => { if (a.firstPrice) throw new Sim({ instructionIndex: 1, customCode: null, programId: null, outerProgramId: null, mimirTag: null,
+    rejection: null, logs: ['Program x failed: exceeded CUs meter at BPF instruction'], errorKind: 'InstructionError' }); });
+  await prepareV1SimpleFeed(deps(rpc), args as never).finally(() => spy.mockRestore());
+  expect(calls.map((c) => !!c.firstPrice)).toEqual([true, false]);
+});
+
 it('(c) an interval recipe gets no first-price suffix', async () => {
   const { rpc, args } = await classicPool('raydium-cpmm', 21);
   const { calls, spy } = capture();
