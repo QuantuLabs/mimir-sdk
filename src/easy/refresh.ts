@@ -134,12 +134,23 @@ async function simulateRefreshes(read: Read, payer: string, batch: readonly { ac
   const addresses = batch.map((b) => b.account.address);
   const sim = await simulateTransaction(read, payer, instructions, addresses);
   return Promise.all(addresses.map(async (address, i) => {
-    const post = sim.value.accounts?.[i];
-    if (!post) throw new MimirError("RPC", "simulation returned no post-state", "later");
-    const price = await decodePrice({ address, owner: post.owner, executable: post.executable, data: Uint8Array.from(atob(post.data[0]), (c) => c.charCodeAt(0)) },
-      { slot: sim.context.slot, program: read.program });
+    const price = await decodePrice(postAccount(sim, address, i), { slot: sim.context.slot, program: read.program });
     return { ...price, live: true };
   }));
+}
+
+const postAccount = (sim: Simulation, address: string, i: number): MimirAccount => {
+  const post = sim.value.accounts?.[i];
+  if (!post) throw new MimirError("RPC", "simulation returned no post-state", "later");
+  return { address, owner: post.owner, executable: post.executable, data: Uint8Array.from(atob(post.data[0]), (c) => c.charCodeAt(0)) };
+};
+
+/** The feed account as its in-tx refresh would leave it now (simulated, never sent), with the simulation slot. Payer default: the creator. */
+export async function simulateRefreshedAccount(read: Read, account: MimirAccount, payer = creatorOf(account)): Promise<{ account: MimirAccount; slot: bigint }> {
+  const refresh = await prepareRefresh(new Connection(read.rpc, "confirmed"), read.program, account, payer);
+  const instructions = [buildMimirBetaComputeUnitLimitInstruction(Math.min(MAX_COMPUTE_UNITS, refresh.computeUnitLimit)), refresh.instruction];
+  const sim = await simulateTransaction(read, payer, instructions, [account.address]);
+  return { account: postAccount(sim, account.address, 0), slot: BigInt(sim.context.slot) };
 }
 
 /**

@@ -265,7 +265,7 @@ export async function rpcCall<T>(rpc: string, method: string, params: unknown[])
   return body.result ?? fail("RPC", `${method}: ${body.error?.message ?? "no result"}`, "later");
 }
 
-async function getMultipleAccounts(rpc: string, keys: readonly string[]): Promise<{ slot: bigint; accounts: (MimirAccount | null)[] }> {
+export async function getMultipleAccounts(rpc: string, keys: readonly string[]): Promise<{ slot: bigint; accounts: (MimirAccount | null)[] }> {
   let slot = 0n;
   const accounts: (MimirAccount | null)[] = [];
   for (let i = 0; i < keys.length; i += 100) {
