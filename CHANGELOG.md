@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.1 - 2026-10-27
+
+### Changed
+
+- Beta errors are `instanceof`-safe across entries.
+- `./create` loads no beta code until a creation runs.
+- Post-swap draft reuse and one-simulation purchase.
+- Composite CREATE carries the media memo.
+
 ## 0.7.0 - 2026-10-27
 
 ### Added
