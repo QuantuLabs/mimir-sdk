@@ -69,3 +69,6 @@ export const api = {
     (await apiGet<{ v: 1; items: (Omit<PoolItem, "quoteReserveRaw"> & { quoteReserveRaw: string })[] }>(base, `/v1/pools?mint=${mint}&quote=${quote}`, f)).items
       .map((x) => ({ ...x, quoteReserveRaw: BigInt(x.quoteReserveRaw) })),
 };
+
+/** Token search on the Mimir API (Jupiter-verified flag included), ≤ 8 ranked items. A UI helper: creation takes the mint. */
+export const searchTokens = (q: string, opts: { api?: string } = {}): Promise<TokenItem[]> => api.tokens(opts.api, q);

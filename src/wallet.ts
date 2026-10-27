@@ -66,7 +66,8 @@ export function normaliseWallet(w: WalletInput): MimirSigner {
   const bytes = Array.isArray(w) ? Uint8Array.from(w as number[]) : w instanceof Uint8Array ? w : typeof w === "string" ? (() => { try { return bs58.decode(w); } catch { return unsupported("the string is not a base58 secret key"); } })() : null;
   if (bytes) {
     if (bytes.length !== 64) unsupported(`a secret key is 64 bytes, got ${bytes.length}`);
-    return lazy(seedSigner(bytes), bs58.encode(bytes.subarray(32, 64)), false);
+    const signer = seedSigner(bytes), address = bs58.encode(bytes.subarray(32, 64));
+    return { address: () => address, prompts: false, sign: async (t, step) => (await signer).sign(t, step) };
   }
   if (!isObj(w)) return unsupported("unknown wallet shape");
   if (w.secretKey instanceof Uint8Array && w.secretKey.length === 64 && w.publicKey) return normaliseWallet(w.secretKey);
@@ -114,8 +115,4 @@ export function normaliseWallet(w: WalletInput): MimirSigner {
   }
   if (typeof w.signTransaction === "function") return unsupported("a legacy adapter cannot sign Transaction v1: pass useWallet().wallet");
   return unsupported("unknown wallet shape");
-}
-
-function lazy(signer: Promise<MimirSigner>, address: string, prompts: boolean): MimirSigner {
-  return { address: () => address, prompts, sign: async (t, step) => (await signer).sign(t, step) };
 }
