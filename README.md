@@ -31,6 +31,8 @@ Save it as `first-price.mjs` and run `node first-price.mjs`:
 SOL 101.08 USDC fresh live=true
 ```
 
+On the default RPC, a feed can come back as its stored price: `live: false`, with `ageSlots` saying how old it is (we saw ≈ 4 days). Show `ageSlots` next to the price, or don't display a `live: false` price as live.
+
 `getPrice("COLA")` works the same way (COLA is SOL-quoted, so its price is a small number of SOL).
 
 `getPrice` takes a ticker or a feed address. Find feeds at https://app.mimirfeeds.io, or pass feed addresses. Tickers that resolve today include `SOL`, `COLA`, `WETH`, `NVDAX` (tokens) and `BTCVSETH` (index). It reads mainnet through Solana's public RPC by default; pass `{ rpc }` to use your own. `getPrices([...])` reads several feeds at once; `watchPrices(feeds, onPrice, { rpc })` polls them (default every 5 s; about 10 RPC calls per non-fresh feed per poll, so use `live: false` or your own RPC for many feeds) and returns the unsubscribe function; `listFeeds({ rpc })` lists every feed (`{ feed, ticker, kind }`) and uses `getProgramAccounts`, which some RPCs refuse. The public RPC is rate-limited: the SDK waits and retries an HTTP 429 twice, but after a few calls in a row even a single feed can come back as its stored price (`live: false`). In production, pass your own RPC. In a browser you must: the public RPC refuses requests from web pages (HTTP 403). In a public web app the RPC URL ships to every visitor, so use a provider key restricted to your domain, or proxy reads through your own server.
@@ -47,6 +49,20 @@ By default the read is live: when the stored price is not `fresh`, the SDK simul
 `mode: "current-point"`: one pool's price at this slot, no history; cap what you risk on it. Otherwise `mode` is `"standard"`.
 
 `price` is a JavaScript number for display; `priceX64` is the exact value. `mantissa` × 10^`exponent` is the program's fixed-exponent form, coarse for small prices. More in [docs/QUICKSTART.md](./docs/QUICKSTART.md).
+
+## In a browser
+
+Solana's public RPC refuses web pages (HTTP 403), so pass your own:
+
+```ts
+import { watchPrices } from "@quantulabs/mimir-sdk";
+const stop = watchPrices(["SOL"], render, {
+  rpc: import.meta.env.VITE_RPC_URL,
+  onError: (error) => console.warn(error.code, error.hint), // a "never" error (the 403) stops the polling
+});
+```
+
+The RPC URL ships in your bundle: use a provider key restricted to your domain, or a proxy.
 
 ## Use a fresh price in your program
 
@@ -77,6 +93,23 @@ What a consumer program checks, in this order (the cookbook's Pinocchio program,
 3. **Refresh in this transaction.** Load the Instructions sysvar. With k feeds, the k instructions just before yours (relative positions −k..−1, in the order given to `withFreshPrice`) are Mimir refreshes: for a classic feed, program id = Mimir, first data byte = `89`, and account 0 = the feed. A composite refresh is `87` with the composite at account 1 (account 0 = the payer), and its layout differs; the cookbook has no composite consumer yet, so the steps here are for classic feeds.
 4. **Fresh now.** Read `Clock::get()?.slot` and accept the price only if all hold: the snapshot revision is non-zero, the status byte is `0` (not degraded) and the quote status is `0`, the routeability byte is below `4`, `valid_from_slot ≤ slot ≤ valid_until_slot`, and the lower bound is non-zero. Otherwise refuse (the cookbook returns `NOT_FRESH`).
 5. **Use the bound that protects you.** The cookbook lender values collateral at the lower bound (Q64.64).
+
+Classic snapshot offsets, as the cookbook reads them ([`programs/mimir-cookbook/src/lib.rs#L61-L80`](https://github.com/QuantuLabs/mimir-cookbook/blob/main/programs/mimir-cookbook/src/lib.rs#L61-L80)); integers are little-endian:
+
+| field | offset | size | type |
+|---|---|---|---|
+| magic `MIMIRSNP` | 0 | 8 | bytes |
+| feed_id | 16 | 32 | address |
+| revision | 96 | 8 | u64 |
+| status | 104 | 1 | u8 |
+| routeability | 105 | 1 | u8 |
+| valid_from_slot | 116 | 8 | u64 |
+| valid_until_slot | 124 | 8 | u64 |
+| lower bound | 216 | 16 | u128 Q64.64 |
+| upper bound | 232 | 16 | u128 Q64.64 |
+| quote status | 257 | 1 | u8 |
+
+The cookbook reads neither the generation nor the mid price; the SDK's `src/v1/layout/classic.ts` owns the full layout. A composite account's layout differs and is not documented yet.
 
 Until the Rust crate ships, take the offsets from the cookbook program's `feed` module rather than writing your own. A Rust consumer crate is coming. An Anchor program applies the same checks; the cookbook's Pinocchio program is the reference today.
 
