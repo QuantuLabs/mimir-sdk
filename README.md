@@ -110,6 +110,8 @@ while (r.state === "sign") r = await post({ mint, skipSend: true, payer: mimir.a
 
 Each step is JSON-safe data (no secret, no RPC URL). The server re-admits the signed wire against the step (any change beyond the network fee is `REVIEW_CHANGED` and nothing is sent), proves every earlier receipt on chain, sends, waits for `finalized`, then returns the next step or `ready`.
 
+The server only relays steps that call the creation programs (Mimir, compute budget, system, SPL Token, Token-2022, associated token, Jupiter, Memo), decides `ready` from the feed on chain, and re-plans before sending a `buy-cola`. One call can wait up to 120 s for `finalized`: give the endpoint a timeout above that and cap its concurrency per payer.
+
 ### What it costs
 
 - Creation is paid in SOL: the SDK buys the ticker's COLA with SOL in its own transaction (`buy-cola`) and the program burns it. Every wallet buys the full ticker COLA, even one that already holds COLA.

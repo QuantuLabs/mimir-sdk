@@ -1,7 +1,7 @@
 import { createSolanaRpc, getAddressDecoder, getAddressFromPublicKey, type Address } from '@solana/kit';
 import { decodeMimirTickerClaim } from '../beta/codecs.js';
 import { decodeMimirBetaTicker } from '../beta/abi.js';
-import { decodeV1ClassicFeed } from '../v1/decoders.js';
+import { decodeV1ClassicFeed, decodeV1CompositeFeed } from '../v1/decoders.js';
 import { getCompiledTransactionMessageDecoder } from '@solana/transaction-messages';
 import { MimirError, DEFAULT_RPC, decodePrice, type MimirErrorCode, type Price } from '../easy/price.js';
 import { refreshInstructions } from '../easy/refresh.js';
@@ -217,6 +217,18 @@ async function ownUnpricedFeed(c: Context, payer: string, claim: Uint8Array) {
   try { v1 = decodeV1ClassicFeed(fromBase64(read.data[0]), feed); } catch { return null; }
   return v1.owner.creator === payer && v1.proof === null
     ? { feed, feedId: getAddressDecoder().decode(v1.feedId) as string, rows: v1.header.n + v1.header.s } : null;
+}
+
+/** @internal The feed at finalized is a Mimir account created by `payer` and priced: the server split's `ready`, decided from chain state only. */
+export async function createdAndPriced(rpc: Rpc, feed: string, payer: string): Promise<boolean> {
+  const read = (await rpc.getAccountInfo(feed as Address, { commitment: 'finalized', encoding: 'base64' }).send()).value;
+  if (!read || read.owner !== MIMIR_MAINNET_DEPLOYMENT.mimirProgramId) return false;
+  const data = fromBase64(read.data[0]);
+  try { const v1 = decodeV1ClassicFeed(data, feed as Address); return v1.owner.creator === payer && v1.proof !== null; } catch { /* not a classic */ }
+  try {
+    const v1 = decodeV1CompositeFeed(data, feed as Address);
+    return v1.config.creator === payer && (await decodePrice({ address: feed, owner: read.owner, executable: read.executable, data }, { slot: 0n })).status !== 'none';
+  } catch { return false; }
 }
 
 /** The plan: steps, estimated SOL, prompts, recipe trade-offs and warnings. Builds and signs nothing. */
