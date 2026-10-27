@@ -141,6 +141,7 @@ async function context(args: FeedArgs): Promise<Context> {
   const rpcUrl = rpcOf(args) ?? DEFAULT_RPC, rpc = monotonic(createSolanaRpc(rpcUrl));
   const quoteMint = args.quote === 'SOL' ? SOL_QUOTE_MINT : USDC_QUOTE_MINT, authority = args.payer as Address;
   const wanted = (args.pools ?? await dexScreenerPools(args.baseMint, quoteMint).catch((e) => fail('NOT_FOUND', 'pool discovery failed; pass `pools`', e))) as Address[];
+  if (!wanted.length) fail('NOT_FOUND', `no eligible pool for ${args.baseMint}/${args.quote}`);
   const eligible = await fresh(() => resolveEligiblePools(rpc as never, args.baseMint as Address, quoteMint, wanted), 10);
   const pools = args.pools ? eligible : eligible.slice(0, 1);
   if (!pools.length || (args.pools && pools.length !== args.pools.length)) fail('NOT_FOUND', `no eligible pool for ${args.baseMint}/${args.quote}${args.pools ? ` among ${args.pools.join(', ')}` : ''}`);
