@@ -112,22 +112,11 @@ Each step is JSON-safe data (no secret, no RPC URL). The server re-admits the si
 
 ### What it costs
 
-- Ticker tariff, paid in COLA and burned (`plan.tariffColaRaw`, `plan.tariffCola`). `plan.totalLamports` excludes it: the flow buys the COLA with SOL in the buy-cola step, whose review shows the SOL amount.
-- Account rent for the feed and its ticker claim. It stays locked: V1 feeds cannot be closed.
-- Network fees for each transaction.
-- The classic first price and later refreshes carry no Mimir fee.
-- Composite (index) feeds: activation 0.001 SOL + 0.0007 SOL per component to the treasury, plus 0.0008 SOL per foreign component to its owner. Each new composite price costs 20,000 lamports: 80 % to the owner, 20 % to the treasury.
-
-Ticker tariff:
-
-| letters | standard COLA |
-|---|---|
-| 2 | 200,000 |
-| 3 | 40,000 |
-| 4 | 10,000 |
-| 5+ | 4,000 |
-
-Set by governance; `plan.tariffCola` is the live value.
+- Creation is paid in SOL: the SDK buys the ticker's COLA with SOL in its own transaction (`buy-cola`) and the program burns it. Every wallet buys the full ticker COLA, even one that already holds COLA.
+- The ticker fee is the protocol's base amount times a multiplier set by the ticker's length (a 1-character ticker needs an allowance only). The composite activation and price fees work the same way.
+- The protocol admin sets all of them on chain (AdminConfig), and the SDK reads them at each creation: if they change, the next plan follows.
+- `createFeed({ mint, dryRun: true })` returns the exact live amounts: `tariffCola` and `totalLamports` (`totalLamports` excludes the tariff; the buy-cola review shows its SOL amount). `createIndex({ ..., dryRun: true })` adds `activationFeeLamports`.
+- Account rent for the feed and its ticker claim stays locked: V1 feeds cannot be closed. Each transaction pays its network fee. The classic first price and later refreshes carry no Mimir fee.
 
 Metadata (display name, image, categories) is managed in the Mimir App: https://app.mimirfeeds.io
 

@@ -88,9 +88,6 @@ export async function findMimirV1FreeClassicVariant(a: Readonly<{
 /** Composite feed_id: v1 rule over the R-08 SourceConfig addresses under the V1 program id. */
 export const deriveMimirV1CompositeFeedId = deriveMimirBetaCompositeFeedId;
 
-/** AdminConfig `ticker_tier_*_tenths` defaults (lengths 2, 3, 4, 5-12): 15x, 3x, /2, /5. */
-export const MIMIR_V1_DEFAULT_TICKER_TIER_TENTHS = [150, 30, 5, 2] as const;
-
 /**
  * COLA amount raw CREATE_CLASSIC / CREATE_COMPOSITE require (v1 checked_ticker_tariff): 1 char 0, else base × AdminConfig tenths / 10,
  * exact and u64; base 0 refused.

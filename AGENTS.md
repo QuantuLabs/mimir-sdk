@@ -92,8 +92,8 @@ const ixs = await mimir.withFreshPrice("COLA", [yourIx]); // [compute budget, re
 - An existing feed for the mint → `FEED_EXISTS` with `error.feeds` (read it with `mimir.price(ticker)`); `variant: "new"` creates another one on purpose.
 - `WALLET_REJECTED` or `PENDING`: call `createFeed` again with the same arguments; it checks the chain first and never buys COLA twice. Never re-sign a `PENDING` step by hand.
 - Server + browser: `createFeed({ mint, skipSend: true, payer })` on the server, `mimir.sign(step)` in the browser, then post `{ resume, signed }` back (README).
-- Costs: ticker tariff in COLA (2 letters 200,000, 3 letters 40,000, 4 letters 10,000, 5+ 4,000; set by governance, the plan returns the live value), locked rent (V1 feeds cannot be closed), network fees. No Mimir fee on the classic first price or refreshes.
-- Index: `mimir.createIndex({ ticker, components: { WIF: 100, BONK: 1_000_000 } })`, 2 to 5 existing feeds; activation 0.001 SOL + 0.0007 SOL per component.
+- Costs: ticker fee in COLA (base × a multiplier by ticker length, set on chain by the protocol admin in AdminConfig and read at each creation; `dryRun` returns the live `tariffCola`/`totalLamports`), bought with SOL in its own transaction and burned, always in full, locked rent (V1 feeds cannot be closed), network fees. No Mimir fee on the classic first price or refreshes.
+- Index: `mimir.createIndex({ ticker, components: { WIF: 100, BONK: 1_000_000 } })`, 2 to 5 existing feeds; the activation and price fees come from AdminConfig too (`dryRun` → `activationFeeLamports`).
 - Metadata (display name, image, categories) is managed in the Mimir App: https://app.mimirfeeds.io
 
 ## Errors

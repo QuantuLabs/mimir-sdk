@@ -11,10 +11,11 @@ import {
   buildMimirV1InitGenerationCounterInstruction, buildMimirV1ClaimRefreshFeesInstruction, buildMimirV1ReclaimExcessRentInstruction,
   findMimirV1AdminConfigPda, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1GenerationCounterPda, findMimirV1IdentityClaimPda,
   findMimirV1RegistryPda, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, findMimirV1SourceConfigAddress, deriveMimirV1ClassicFeedId, findMimirV1OneCharAllowancePda, findMimirV1FreeClassicVariant,
-  buildMimirV1CreateClassicInstruction, computeMimirV1TickerTariff, computeMimirV1CompositeActivationFeeLamports, MIMIR_V1_DEFAULT_TICKER_TIER_TENTHS as tiers,
+  buildMimirV1CreateClassicInstruction, computeMimirV1TickerTariff, computeMimirV1CompositeActivationFeeLamports,
   mimirV1ClassicExactLen, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction, mimirV1DirectDlmmWindow,
   type MimirV1ClassicDefinition, type MimirV1CreateClassicAccounts,
 } from "../src/v1/build.js";
+const tiers = [150, 30, 5, 2] as const;
 import type { V1Descriptor } from "../src/v1/decoders.js";
 import { MimirV1CreationTooLargeError, measureMimirV1Transaction, planMimirV1ClassicCreation, planMimirV1CompositeCreation, planMimirV1StagedCompositeCreation } from "../src/v1/tx.js";
 
