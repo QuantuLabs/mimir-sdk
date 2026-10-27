@@ -14,6 +14,8 @@ globalThis.fetch = (async (_: unknown, init: { body: string }) => {
     gpa.push(params[1]);
     const composite = params[1].filters.length === 1;
     assert.equal(typeof params[1].filters[0].memcmp.offset, "number");
+    assert.equal(params[1].filters[0].memcmp.encoding, undefined);
+    assert.equal(params[1].filters[0].memcmp.bytes, composite ? "DvmuduF1nab" : "DvmuduF79uR");
     const keys = Object.keys(fx.accounts).filter((k) => fx.accounts[k]!.magic === (composite ? "MIMIRCSP" : "MIMIRSNP"));
     return new Response(JSON.stringify({ result: keys.map((k) => row(k, params[1].dataSlice)) }));
   }

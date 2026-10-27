@@ -1,3 +1,4 @@
+import bs58 from "bs58";
 import type { Address } from "@solana/kit";
 import { listV1ClassicFeeds, listV1Composites } from "../v1/discovery.js";
 import type { MimirBetaProgramAccountsRpc } from "../beta/pairFeeds.js";
@@ -11,7 +12,8 @@ import { getPrices, type GetPriceOptions } from "./refresh.js";
 export async function listFeeds(opts: PriceOptions & { rpc: string }): Promise<{ feed: string; ticker: string; kind: "token" | "index" }[]> {
   const program = (opts.program ?? MIMIR_PROGRAM_IDS.mainnet) as Address;
   const gpa = { getProgramAccounts: (p: string, cfg: object) => ({ send: () =>
-    rpcCall(opts.rpc, "getProgramAccounts", [p, JSON.parse(JSON.stringify(cfg, (_, v) => (typeof v === "bigint" ? Number(v) : v)))]) }) };
+    rpcCall(opts.rpc, "getProgramAccounts", [p, JSON.parse(JSON.stringify(cfg, (k, v) => (typeof v === "bigint" ? Number(v)
+      : k === "memcmp" ? { offset: Number(v.offset), bytes: bs58.encode(Uint8Array.from(atob(v.bytes), (c) => c.charCodeAt(0))) } : v)))]) }) };
   const rows = await Promise.all([listV1ClassicFeeds, listV1Composites].map((list) =>
     list(gpa as unknown as MimirBetaProgramAccountsRpc, program).catch((e) => { throw MimirError.from(e, { program }); })));
   const addresses = rows.flat().map((r) => r.address as string);
