@@ -66,7 +66,7 @@ import {
   type Mimir8004IdentityAdapter,
 } from "./identity8004.js";
 import { decodeMimirClassicConfig, decodeMimirCompositeConfig, decodeMimirTickerClaim } from "./codecs.js";
-import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./liveAbi.js";
+import { buildMimirBetaComputeUnitLimitInstruction, decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { MIMIR_NATIVE_CLOCK_ADDRESS, mimirExecutableGenerationPins } from "../internal/nativeMonoRefreshCore.js";
 import { mimirBetaCallerPrefixViolationV1 } from "./callerPrefixIsolation.js";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
@@ -1207,6 +1207,8 @@ export async function prepareReview(args: {
   /** The created feed's first price, compiled after `instructions` in the same transaction: one tag 89 (classic) or tag 87
    *  (composite) on `target.feed`. Activation steps only. */
   readonly firstPrice?: Readonly<{ instructions: readonly MimirBetaInstruction[] }>;
+  /** TxV1 config compute-unit limit of the simulated and reviewed message (default: the TxV1 maximum). */
+  readonly computeUnitLimit?: number;
 }): Promise<MimirBetaPreparedStep> {
   const prefix = args.callerPrefix; const funding = prefix?.funding; const authority = args.plan.authority;
   const burned = args.specs.reduce((sum, spec) => spec.kind === "spl-token-burn-checked" && spec.address === funding?.tokenAccount ? sum + spec.amountRaw : sum, 0n);
@@ -1234,7 +1236,8 @@ export async function prepareReview(args: {
     ? { ...spec, outerInstructionIndex: spec.outerInstructionIndex + prefix.instructions.length } : spec) : args.specs;
   const blockhash = parseBlockhash(await args.dependencies.rpc.getLatestBlockhash({ commitment: "confirmed" }).send());
   const transaction = await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: blockhash.blockhash,
-    lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions,
+    lastValidBlockHeight: blockhash.lastValidBlockHeight,
+    instructions: args.computeUnitLimit === undefined ? instructions : [buildMimirBetaComputeUnitLimitInstruction(args.computeUnitLimit), ...instructions],
   });
   if (specs.length === 0) betaError("PROGRAM_ABI_MISMATCH", "reviewable step has no proof-complete transition specs");
   const writableAddresses = uniqueAddresses([authority, ...instructions.flatMap((instruction) =>

@@ -182,11 +182,14 @@ export async function prepareStep(plan: FeedPlan, index: number): Promise<StepTo
     const block = (await c.rpc.getLatestBlockhash({ commitment: 'confirmed' }).send()).value;
     const compile = (cu: number) => compileMimirBetaTransactionV1({ feePayer: plan.args.payer as Address, recentBlockhash: block.blockhash,
       lastValidBlockHeight: block.lastValidBlockHeight, instructions: [buildMimirBetaComputeUnitLimitInstruction(cu), ...refresh.instructions as never[]] });
-    const draft = await compile(1_400_000);
-    const sim = (await c.rpc.simulateTransaction(Buffer.from(draft.serializedTransaction).toString('base64') as never,
-      { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: false, commitment: 'confirmed' } as never).send()) as unknown as { context: { slot: bigint }; value: { err: unknown; unitsConsumed?: bigint } };
-    if (sim.value.err) fail('UNPRICEABLE', `${plan.ticker}: its first price fails (${JSON.stringify(sim.value.err)})`);
-    const t = await compile(tightComputeUnitLimit(sim.value.unitsConsumed, mimirV1RefreshComputeUnitLimit(refresh.instructions.length)));
+    const simulate = async (tx: MimirBetaUnsignedTransaction) => {
+      const sim = (await c.rpc.simulateTransaction(Buffer.from(tx.serializedTransaction).toString('base64') as never,
+        { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: false, commitment: 'confirmed' } as never).send()) as unknown as { context: { slot: bigint }; value: { err: unknown; unitsConsumed?: bigint } };
+      if (sim.value.err) fail('UNPRICEABLE', `${plan.ticker}: its first price fails (${JSON.stringify(sim.value.err)})`);
+      return sim;
+    };
+    const t = await compile(tightComputeUnitLimit((await simulate(await compile(1_400_000))).value.unitsConsumed, mimirV1RefreshComputeUnitLimit(refresh.instructions.length)));
+    const sim = await simulate(t);
     return { kind, index, transaction: t, review: { debitLamports: networkFee(t.config.computeUnitLimit), networkFeeLamports: networkFee(t.config.computeUnitLimit),
       writes: [], firstPrice: true, reviewHash: t.messageHash,
       simulation: { slot: BigInt(sim.context.slot), unitsConsumed: sim.value.unitsConsumed ?? null, computeUnitLimit: t.config.computeUnitLimit, bytes: t.serializedTransaction.length } } };
