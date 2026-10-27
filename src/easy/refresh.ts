@@ -40,9 +40,13 @@ export async function refreshInstructions(feeds: string | readonly string[], opt
   const connection = new Connection(read.rpc, "confirmed");
   const unique = [...new Map(read.accounts.map((a) => [a.address, a])).values()];
   const prepared = await Promise.all(unique.map((account) => prepareRefresh(connection, read.program, account, opts.payer)));
+  const computeUnitLimit = prepared.reduce((sum, p) => sum + p.computeUnitLimit, 0);
+  if (computeUnitLimit > MAX_COMPUTE_UNITS) {
+    throw new MimirError("INVALID_INPUT", `these refreshes need ${computeUnitLimit} compute units, above the ${MAX_COMPUTE_UNITS} a transaction allows; split the feeds`, "never");
+  }
   return {
     instructions: prepared.map((p) => p.instruction),
-    computeUnitLimit: prepared.reduce((sum, p) => sum + p.computeUnitLimit, 0),
+    computeUnitLimit,
     contextSlot: prepared.reduce((min, p) => (p.contextSlot < min ? p.contextSlot : min), prepared[0]!.contextSlot),
   };
 }
@@ -80,29 +84,26 @@ export function toWeb3Instruction(ix: MimirBetaInstruction): TransactionInstruct
 
 type Simulation = { context: { slot: number }; value: { err: unknown; logs: string[] | null;
   accounts: ({ owner: string; executable: boolean; data: [string, string] } | null)[] | null } };
-type Blockhash = { blockhash: string; lastValidBlockHeight: number };
 type Read = { rpc: string; program: string };
 
 const creatorOf = (account: MimirAccount) =>
   (isComposite(account.data) ? decodeV1CompositeFeed(account.data).config.creator : decodeV1ClassicFeed(account.data).owner.creator!) as string;
-const latestBlockhash = async (rpc: string) =>
-  (await rpcCall<{ value: Blockhash }>(rpc, "getLatestBlockhash", [{ commitment: "confirmed" }])).value;
 
 /** One Transaction v1 holding these refreshes, simulated with sigVerify off; the post-state of each feed, `live: true`. */
-async function simulateRefreshes(read: Read, latest: Blockhash, payer: string, batch: readonly { account: MimirAccount; refresh: Prepared }[]): Promise<Price[]> {
+async function simulateRefreshes(read: Read, payer: string, batch: readonly { account: MimirAccount; refresh: Prepared }[]): Promise<Price[]> {
   let bytes: Uint8Array;
+  const units = batch.reduce((sum, b) => sum + b.refresh.computeUnitLimit, 0);
+  const instructions = [buildMimirBetaComputeUnitLimitInstruction(Math.min(MAX_COMPUTE_UNITS, units)), ...batch.map((b) => b.refresh.instruction)];
   try {
-    const units = batch.reduce((sum, b) => sum + b.refresh.computeUnitLimit, 0);
-    bytes = (await compileMimirBetaTransactionV1({ feePayer: payer as Address, recentBlockhash: latest.blockhash,
-      lastValidBlockHeight: BigInt(latest.lastValidBlockHeight),
-      instructions: [buildMimirBetaComputeUnitLimitInstruction(Math.min(MAX_COMPUTE_UNITS, units)), ...batch.map((b) => b.refresh.instruction)] })).serializedTransaction;
+    bytes = (await compileMimirBetaTransactionV1({ feePayer: payer as Address, recentBlockhash: "11111111111111111111111111111111",
+      lastValidBlockHeight: 0n, instructions })).serializedTransaction;
   } catch (e) {
     throw MimirError.from(e, { program: read.program });
   }
   const addresses = batch.map((b) => b.account.address);
   const sim = await rpcCall<Simulation>(read.rpc, "simulateTransaction", [btoa(String.fromCharCode(...bytes)), { encoding: "base64", sigVerify: false,
     replaceRecentBlockhash: true, commitment: "confirmed", accounts: { encoding: "base64", addresses } }]);
-  if (sim.value.err) throw MimirError.from({ message: JSON.stringify(sim.value.err), logs: sim.value.logs ?? [] }, { program: read.program });
+  if (sim.value.err) throw MimirError.from({ message: JSON.stringify(sim.value.err), logs: sim.value.logs ?? [] }, { program: read.program, instructions });
   return Promise.all(addresses.map(async (address, i) => {
     const post = sim.value.accounts?.[i];
     if (!post) throw new MimirError("RPC", "simulation returned no post-state", "later");
@@ -118,12 +119,11 @@ async function simulateRefreshes(read: Read, latest: Blockhash, payer: string, b
  */
 export async function simulatePrice(feeds: string | readonly string[], opts: PriceOptions & { payer?: string } = {}): Promise<Price[]> {
   const read = await readFeeds(typeof feeds === "string" ? [feeds] : feeds, opts);
-  const latest = await latestBlockhash(read.rpc);
   const connection = new Connection(read.rpc, "confirmed");
   return Promise.all(read.accounts.map(async (account) => {
     const payer = opts.payer ?? creatorOf(account);
     const refresh = await prepareRefresh(connection, read.program, account, payer);
-    return (await simulateRefreshes(read, latest, payer, [{ account, refresh }]))[0]!;
+    return (await simulateRefreshes(read, payer, [{ account, refresh }]))[0]!;
   }));
 }
 
@@ -136,8 +136,8 @@ async function livePrices(read: Read, accounts: readonly MimirAccount[], payerOp
   try {
     const payer = payerOpt ?? creatorOf(accounts[0]!);
     const connection = new Connection(read.rpc, { commitment: "confirmed", disableRetryOnRateLimit: true });
-    const [latest, prepared] = await Promise.all([latestBlockhash(read.rpc), Promise.all(accounts.map((account) =>
-      prepareRefresh(connection, read.program, account, payer).then((refresh) => ({ account, refresh }), () => null)))]);
+    const prepared = await Promise.all(accounts.map((account) =>
+      prepareRefresh(connection, read.program, account, payer).then((refresh) => ({ account, refresh }), () => null)));
     const batches: { account: MimirAccount; refresh: Prepared }[][] = [];
     let units = MAX_COMPUTE_UNITS;
     for (const p of prepared) {
@@ -147,9 +147,9 @@ async function livePrices(read: Read, accounts: readonly MimirAccount[], payerOp
     }
     const run = async (batch: typeof batches[number]): Promise<void> => {
       try {
-        for (const price of await simulateRefreshes(read, latest, payer, batch)) out.set(price.feed, price);
-      } catch {
-        if (batch.length > 1) await Promise.all([run(batch.slice(0, batch.length >> 1)), run(batch.slice(batch.length >> 1))]);
+        for (const price of await simulateRefreshes(read, payer, batch)) out.set(price.feed, price);
+      } catch (e) {
+        if ((e as MimirError).code !== "RPC" && batch.length > 1) await Promise.all([run(batch.slice(0, batch.length >> 1)), run(batch.slice(batch.length >> 1))]);
       }
     };
     await Promise.all(batches.map(run));

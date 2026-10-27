@@ -1,7 +1,7 @@
 import type { Address } from "@solana/kit";
 import bs58 from "bs58";
 import { parseMimirProgramError, mimirProgramErrorUserMessage } from "../errors.js";
-import { MIMIR_PRICE_STATE, validateDegradedSnapshot } from "../liveness.js";
+import { MIMIR_PRICE_STATE, mimirSnapshotPricingMode, validateDegradedSnapshot } from "../liveness.js";
 import { decodeFeedSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
 import { decodeMimirTickerClaim } from "../beta/codecs.js";
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, V1_COMPOSITE_MAGIC, V1_SNAPSHOT_MAGIC } from "../v1/decoders.js";
@@ -37,11 +37,20 @@ export type Price = {
    * "fresh": a Fresh publication valid at the read slot.
    * "needs-refresh": the last Fresh publication, past its validity window. To use it onchain, put the refresh in the same
    *   transaction (`withFreshPrice`).
-   * "degraded": a Degraded carry of the last good price: display it, do not trade on it.
+   * "degraded": a Degraded carry of the last good price, or a price whose quote asset is off peg or unknown: display it, do
+   *   not trade on it.
    * "none": no price.
    */
   status: "fresh" | "needs-refresh" | "degraded" | "none";
-  /** True when the price is what an in-tx refresh publishes now (simulated, never sent); false for a read of the stored account. */
+  /**
+   * "current-point": one pool's price at this slot, no history; cap what you risk on it. "standard": the feed's recipe (TWAP or
+   * several sources). Read from the Fresh publication; "standard" when there is none.
+   */
+  mode: "standard" | "current-point";
+  /**
+   * True when the price is what an in-tx refresh would record now (simulated, never sent), not onchain state: onchain, put the
+   * refresh in your transaction (`withFreshPrice`). False for a read of the stored account.
+   */
   live: boolean;
   confidenceBps: number;
   dispersionBps: number;
@@ -60,7 +69,7 @@ export type MimirAccount = { address: string; owner: string; executable: boolean
 
 export type MimirErrorCode =
   | "NOT_FOUND" | "TICKER_NOT_FOUND" | "TICKER_MISMATCH" | "NOT_A_FEED" | "WRONG_OWNER" | "EXECUTABLE" | "WRONG_ADDRESS"
-  | "GENERATION_MISMATCH" | "CLOSED_PROGRAM" | "MALFORMED" | "INVALID_INPUT" | "RPC" | "UNKNOWN";
+  | "GENERATION_MISMATCH" | "CLOSED_PROGRAM" | "MALFORMED" | "INVALID_INPUT" | "RPC" | "EXPIRED" | "PLAN_STALE" | "UNKNOWN";
 
 /** What to do next: retry now (rebuild from fresh reads), after an in-tx refresh, later, or never. */
 export type MimirRetry = "now" | "after-refresh" | "later" | "never";
@@ -71,7 +80,7 @@ const LATER_CODES = new Set([16, 28, 29, 30, 31, 32, 33, 93, 129, 130]);
 const HINTS: Record<MimirRetry, string> = {
   now: "Rebuild the transaction from fresh reads and retry.",
   "after-refresh": "Put the Mimir refresh before your instruction in the same transaction (withFreshPrice).",
-  later: "The price is unavailable right now; retry in a few slots.",
+  later: "Unavailable right now; retry in a few seconds (an HTTP 429 says how long in Retry-After).",
   never: "Retrying will not help; check the feed, program id and accounts.",
 };
 
@@ -85,11 +94,21 @@ export class MimirError extends Error {
     this.hint = options?.hint ?? HINTS[retry];
   }
 
-  /** Classifies any error (a failed send or simulation, an RPC error) into a `MimirError`. */
-  static from(error: unknown, options: { program?: string } = {}): MimirError {
+  /**
+   * Classifies any error (a failed send or simulation, an RPC error) into a `MimirError`. Without program logs naming Mimir, a
+   * custom error is Mimir's only when `instructions` (the transaction's) puts Mimir at the failing index.
+   */
+  static from(error: unknown, options: { program?: string; instructions?: readonly { programAddress: string }[] } = {}): MimirError {
     if (error instanceof MimirError) return error;
-    const parsed = parseMimirProgramError(error, { programId: options.program ?? MIMIR_V1_MAINNET_PROGRAM_ID });
-    if (!parsed) return new MimirError("UNKNOWN", String((error as Error)?.message ?? error), "never", { cause: error });
+    const program = options.program ?? MIMIR_V1_MAINNET_PROGRAM_ID;
+    const message = String((error as Error)?.message ?? error);
+    const other = (code: MimirErrorCode, retry: MimirRetry) => new MimirError(code, message, retry, { cause: error });
+    if ((error as { code?: unknown })?.code === "PLAN_STALE") return other("PLAN_STALE", "now");
+    if ((error as Error)?.name === "TransactionExpiredBlockheightExceededError" || /block ?height exceeded/i.test(message)) return other("EXPIRED", "now");
+    if (/too many requests/i.test(message)) return other("RPC", "later");
+    const parsed = parseMimirProgramError(error, { programId: program });
+    const named = parsed !== null && `${parsed.rawMessage}\n${parsed.logs.join("\n")}`.includes(program);
+    if (!parsed || (!named && options.instructions?.[parsed.instructionIndex ?? -1]?.programAddress !== program)) return other("UNKNOWN", "never");
     const retry: MimirRetry = NOW_CODES.has(parsed.code) ? "now"
       : parsed.code === 14 ? "after-refresh" : LATER_CODES.has(parsed.code) ? "later" : "never";
     const name = parsed.name ?? `Custom${parsed.code}`;
@@ -143,6 +162,7 @@ export async function decodePrice(account: MimirAccount, ctx: { slot: bigint | n
   }
   const decode = <T>(f: () => T): T => { try { return f(); } catch (e) { return fail("MALFORMED", `${account.address}: ${(e as Error).message}`, "never", e); } };
   const p = program as Address;
+  const mode = mimirSnapshotPricingMode(data) ?? "standard";
   if (!composite) {
     const feed = decode(() => decodeV1ClassicFeed(data, account.address as Address));
     const [pda, bump] = await findMimirV1ClassicFeedPda(p, bs58.encode(feed.feedId) as Address);
@@ -154,7 +174,7 @@ export async function decodePrice(account: MimirAccount, ctx: { slot: bigint | n
     const h = decodeFeedSnapshotHeader(s);
     const base = { feed: account.address, ticker: text(feed.definition.ticker), kind: "token" as const,
       quote: quoteName(bs58.encode(feed.definition.feedImage.subarray(K.CFG_OFFSET_QUOTE_MINT, K.CFG_OFFSET_QUOTE_MINT + 32))),
-      exponent: h.priceExponent, unixTs: Number(h.snapshotUnixTs) };
+      exponent: h.priceExponent, unixTs: Number(h.snapshotUnixTs), mode };
     const q: Quote = { priceX64: h.priceX64, lowerX64: h.priceLowerX64, upperX64: h.priceUpperX64, mantissa: h.priceMantissa,
       slot: h.snapshotSlot, validUntilSlot: h.validUntilSlot };
     const none = { ...base, ...priceFields("none", null, readSlot, h.snapshotSlot), confidenceBps: 0, dispersionBps: 0 };
@@ -168,9 +188,9 @@ export async function decodePrice(account: MimirAccount, ctx: { slot: bigint | n
       return { ...base, ...priceFields("degraded", { ...q, priceX64: u.priceX64, lowerX64: u.lowerX64, upperX64: u.upperX64, slot: u.slot }, readSlot, u.slot),
         unixTs: Number(u.unix), confidenceBps: h.confidenceBps, dispersionBps: h.dispersionBps };
     }
-    if (s[K.OFFSET_STATUS] !== 0 || h.snapshotRevision === 0n || h.priceX64 === 0n) return none;
-    const fresh = isFreshAt(q, { revision: h.snapshotRevision, quoteStatus: h.quoteStatus }, readSlot);
-    return { ...base, ...priceFields(fresh ? "fresh" : "needs-refresh", q, readSlot, h.snapshotSlot), confidenceBps: h.confidenceBps, dispersionBps: h.dispersionBps };
+    if (s[K.OFFSET_STATUS] !== 0 || h.snapshotRevision === 0n || h.priceX64 === 0n || h.priceLowerX64 === 0n) return none;
+    const status = h.quoteStatus !== 0 ? "degraded" : isFreshAt(q, { revision: h.snapshotRevision, quoteStatus: h.quoteStatus }, readSlot) ? "fresh" : "needs-refresh";
+    return { ...base, ...priceFields(status, q, readSlot, h.snapshotSlot), confidenceBps: h.confidenceBps, dispersionBps: h.dispersionBps };
   }
   const feed = decode(() => decodeV1CompositeFeed(data, account.address as Address));
   const [pda, bump] = await findMimirV1CompositePda(p, bs58.encode(feed.config.feedId) as Address);
@@ -184,14 +204,14 @@ export async function decodePrice(account: MimirAccount, ctx: { slot: bigint | n
     quantity: Number(c.quantityX64) / 2 ** 64, priceX64: s.components[i]!.priceX64, slot: s.components[i]!.snapshotSlot,
   })));
   const base = { feed: account.address, ticker: text(feed.config.ticker), kind: "index" as const, quote: quoteName(feed.config.quoteMint),
-    exponent: s.priceExponent, unixTs: Number(s.unixTs), components };
+    exponent: s.priceExponent, unixTs: Number(s.unixTs), mode, components };
   const q: Quote = { priceX64: s.priceX64, lowerX64: s.priceLowerX64, upperX64: s.priceUpperX64, mantissa: s.priceMantissa,
     slot: s.oldestComponentSnapshotSlot, validUntilSlot: s.validUntilSlot };
   const none = { ...base, ...priceFields("none", null, readSlot, s.snapshotSlot), confidenceBps: 0, dispersionBps: 0 };
   if (feed.header.status !== C.STATUS_ACTIVE || s.revision === 0n || s.priceX64 === 0n) return none;
   if (s.status === 1 && s.priceState === MIMIR_PRICE_STATE.NO_PRICE) return none;
-  if (s.status !== 0 && s.status !== 1) return none;
-  const status = s.status === 1 ? "degraded" : isFreshAt(q, { revision: s.revision, quoteStatus: s.quoteStatus }, readSlot) ? "fresh" : "needs-refresh";
+  if ((s.status !== 0 && s.status !== 1) || (s.status === 0 && s.priceLowerX64 === 0n)) return none;
+  const status = s.status === 1 || s.quoteStatus !== 0 ? "degraded" : isFreshAt(q, { revision: s.revision, quoteStatus: s.quoteStatus }, readSlot) ? "fresh" : "needs-refresh";
   return { ...base, ...priceFields(status, q, readSlot, q.slot), confidenceBps: s.confidenceBps, dispersionBps: s.dispersionBps };
 }
 
@@ -201,16 +221,32 @@ type RpcAccount = { data: [string, string]; owner: string; executable: boolean }
 
 const fromBase64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
-/** One JSON-RPC call; transport and RPC errors become a `MimirError` "RPC". Internal to the easy API. */
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * One read-only JSON-RPC call; transport and RPC errors become a `MimirError` "RPC". HTTP 429/503 is retried twice, after
+ * `min(Retry-After, 10)` s or else 1 s then 2 s. Internal to the easy API.
+ */
 export async function rpcCall<T>(rpc: string, method: string, params: unknown[]): Promise<T> {
   let body: { result?: T; error?: { code: number; message: string } };
-  try {
-    const res = await fetch(rpc, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
-    if (!res.ok) return fail("RPC", `${rpc} answered HTTP ${res.status}`, res.status === 429 || res.status >= 500 ? "later" : "never");
-    body = await res.json();
-  } catch (e) {
-    if (e instanceof MimirError) throw e;
-    return fail("RPC", `${rpc}: ${(e as Error).message}`, "later", e);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await fetch(rpc, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+      if ((res.status === 429 || res.status === 503) && attempt < 2) {
+        const after = Number(res.headers.get("retry-after") ?? NaN);
+        await sleep(Number.isFinite(after) && after >= 0 ? Math.min(after, 10) * 1000 : 1000 * 2 ** attempt);
+        continue;
+      }
+      if (res.status === 403) {
+        throw new MimirError("RPC", `${rpc} answered HTTP 403`, "never", { hint: "This RPC refuses the request. Solana's public mainnet RPC refuses browser origins: pass your own { rpc }." });
+      }
+      if (!res.ok) return fail("RPC", `${rpc} answered HTTP ${res.status}`, res.status === 429 || res.status >= 500 ? "later" : "never");
+      body = await res.json();
+      break;
+    } catch (e) {
+      if (e instanceof MimirError) throw e;
+      return fail("RPC", `${rpc}: ${(e as Error).message}`, "later", e);
+    }
   }
   return body.result ?? fail("RPC", `${method}: ${body.error?.message ?? "no result"}`, "later");
 }

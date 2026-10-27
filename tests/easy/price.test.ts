@@ -44,6 +44,7 @@ assert.ok(Math.abs(sol.price! - 103.898) < 0.001);
 const index = await decodePrice(account("EjccovzYj9TW7xAYRV13TLPdqzFtfBgpprshXos2T6J1"), { slot: 461584944n });
 assert.deepEqual([index.ticker, index.kind, index.status, index.components?.length], ["LAPEACE", "index", "fresh", 3]);
 assert.ok(index.components!.every((c) => feeds.includes(c.feed) && c.quantity > 0));
+assert.deepEqual([sol.mode, index.mode], ["standard", "current-point"]);
 
 // Degraded: the program's carry of SOL keeps the old price and valid_until; never "fresh", even inside that window.
 const degradedSol = account(SOL);
@@ -69,6 +70,13 @@ const err = (code: number) => MimirError.from({ message: `Program ${HBYR} failed
 assert.deepEqual([14, 56, 130, 3].map((c) => [err(c).name, err(c).retry]),
   [["StaleSnapshot", "after-refresh"], ["NonMonotonicSourceRing", "now"], ["VenueSourceUnavailable", "later"], ["InvalidAccountOwner", "never"]]);
 assert.match(err(130).hint, /venue/);
+assert.deepEqual([84, 88].map((c) => err(c).name), ["InvalidIdentityOwner", "PumpSwapBoostPending"]);
+const logless = { message: JSON.stringify({ InstructionError: [1, { Custom: 14 }] }), logs: [] };
+assert.equal(MimirError.from(logless).code, "UNKNOWN", "a log-less custom error is not attributed by default");
+assert.equal(MimirError.from(logless, { instructions: [{ programAddress: "x" }, { programAddress: HBYR }] }).name, "StaleSnapshot");
+assert.equal(MimirError.from(logless, { instructions: [{ programAddress: HBYR }, { programAddress: "x" }] }).code, "UNKNOWN");
+assert.deepEqual([MimirError.from(new Error("429 Too Many Requests: {}")), MimirError.from(new Error("Signature x has expired: block height exceeded.")),
+  MimirError.from(Object.assign(new Error("PLAN_STALE:moved"), { code: "PLAN_STALE" }))].map((e) => [e.code, e.retry]), [["RPC", "later"], ["EXPIRED", "now"], ["PLAN_STALE", "now"]]);
 
 // withFreshPrice: one merged budget first, refresh, then the consumer with nothing in between.
 const ix = (tag: number) => ({ programAddress: "Consumer111111111111111111111111111111111111" as never, accounts: [], data: Uint8Array.of(tag) });

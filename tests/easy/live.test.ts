@@ -17,12 +17,13 @@ let simulate: "ok" | "fail" = "ok";
 const sims: string[][] = [];
 const rpc = async (method: string, params: any[]) => {
   if (method === "getMultipleAccounts") return { context: { slot: fx.slot }, value: params[0].map((k: string) => fx.accounts[k] ? { ...fx.accounts[k], data: [fx.accounts[k]!.data, "base64"] } : null) };
-  if (method === "getLatestBlockhash") return { context: { slot: fx.slot }, value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1 } };
   sims.push(params[1].accounts.addresses);
   return { context: { slot: 460423200 }, value: simulate === "fail" ? { err: { InstructionError: [1, { Custom: 14 }] }, logs: [], accounts: null }
     : { err: null, logs: [], accounts: params[1].accounts.addresses.map((k: string) => ({ ...fx.accounts[k], data: [fx.accounts[k]!.data, "base64"] })) } };
 };
+let busy = 0;
 globalThis.fetch = (async (_: unknown, init: { body: string }) => {
+  if (busy > 0 && busy--) return new Response("", { status: 429, headers: { "retry-after": "0" } });
   const { method, params } = JSON.parse(init.body);
   return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: await rpc(method, params) }));
 }) as typeof fetch;
@@ -43,4 +44,11 @@ simulate = "fail";
 const fallback = await getPrices([SOL, OTHER]);
 assert.deepEqual(fallback.map((p) => [p.status, p.live]), [["needs-refresh", false], ["needs-refresh", false]]);
 assert.deepEqual(sims, [[SOL, OTHER], [SOL], [OTHER]], "a failed batch is split before falling back");
+
+sims.length = 0;
+simulate = "ok";
+busy = 2;
+assert.equal((await getPrice(SOL)).live, true, "HTTP 429 is retried");
+busy = 3;
+await assert.rejects(getPrice(SOL, { live: false }), (e: any) => e.code === "RPC" && e.retry === "later", "at most 2 retries");
 console.log("easy live: ok");
