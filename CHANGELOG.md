@@ -4,26 +4,31 @@
 
 ### Added
 
-- `@quantulabs/mimir-sdk/create`: `prepareFeed` (a plan: steps, estimated SOL, prompts, recipe trade-offs, warnings; signs nothing) and `createFeed(plan, { sign })` (each step built just in time with its exact review, sent and awaited at `finalized`). Default classic: 2 approvals, the COLA purchase then CREATE with the first price in one transaction.
-- `planComposite` / `prepareComposite` / `createComposite`: a composite (index) over 2 to 5 existing classic feeds (ticker or feed id, decimal quantity), on the same plan → review → sign → confirm contract as `createFeed`, built on `prepareV1CompositeFeedJourney`. The plan carries `activationFeeLamports`.
+- `@quantulabs/mimir-sdk/create`: `planFeed` (a plan: steps, estimated SOL, prompts, recipe trade-offs, warnings; signs nothing) and `createFeed(plan, { sign })` (each step built just in time with its exact review, sent and awaited at `finalized`). Default classic: 2 approvals, the COLA purchase then CREATE with the first price in one transaction.
+- `planComposite` / `prepareCompositeStep` / `createComposite`: a composite (index) over 2 to 5 existing classic feeds (ticker or feed id, decimal quantity), on the same plan → review → sign → confirm contract as `createFeed`. The plan carries `activationFeeLamports`.
+- Plans carry the ticker tariff (`tariffColaRaw`, `tariffCola`); `totalLamports` excludes it.
+- `prepareFeed` and `prepareComposite` stay as deprecated aliases of `planFeed` and `prepareCompositeStep`.
+- `Price.liveError`: set when a live read fell back to the stored price; `watchPrices` reports it through `onError` once per failure burst.
+- Error hints per code (`TICKER_NOT_FOUND`, `INVALID_INPUT`, `TICKER_TAKEN`).
 - `jupiterSwapBuild({ apiKey? })`: Jupiter's keyless `GET /swap/v2/build`, public and rate-limited; `buildSwap` is injectable. Every build is validated and simulated.
 - `keyPairSigner(keyPair)` for Node bots.
-- `prepareReview({ firstPrice })`: one tag 89 / 87 compiled after the CREATE core; recorded as `review.firstPrice` and authenticated. Reviews without it hash and authenticate as before.
-- `./beta` exports the creation modules (`prepareV1SimpleFeed`, `prepareCollateralPurchase`, `observeV1Operation`, recipes, …).
+- The first price can ride in the CREATE transaction; the review records it as `review.firstPrice`.
+- `./beta` exports the creation modules.
 - `MimirErrorCode`: `TICKER_TAKEN`, `UNPRICEABLE`, `INSUFFICIENT_SOL`, `SWAP_UNAVAILABLE`, `REVIEW_CHANGED`, `NOT_SUPPORTED`.
 
-- `FeedReceipt.state: "pending"`: a step was sent and its outcome is unknown; resume with `prepareFeed`.
+- `FeedReceipt.state: "pending"`: a step was sent and its outcome is unknown; resume with `planFeed`.
 
 ### Changed
 
 - `createFeed` waits with the caller's RPC only (`rpc` in the plan args or in its options), polls at most once per second, and retries 429 and transport errors with backoff (Retry-After honoured).
 - `FeedPlan.args` no longer carries the RPC URL.
-- RPC transport errors in the price gate map to `RPC` (retry later), not `PLAN_STALE`.
+- RPC failures in `/create` (HTTP 429 retried first) map to `RPC` with `retry: "later"`; an unfunded payer is `INSUFFICIENT_SOL`.
+- Public type declarations no longer need `@types/node`.
 - The COLA purchase asks Jupiter for `transactionVersion=1` and keeps the first-price network fee in reserve.
 
 ### Not yet
 
-- Interval recipes and `prepareIndex` in the facade.
+- Interval recipes.
 
 ## 0.6.1 - 2026-10-27
 

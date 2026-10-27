@@ -7,7 +7,7 @@ Glossary:
 - composite = index = Composite Feed = `kind: "index"`: a weighted basket of classic feeds.
 - `feed` = the feed account address (base58); `feedId` = the feed's 32-byte id (encoded as an address).
 
-Status: beta. The subpaths `./advanced`, `./beta` and `./v1` are advanced and may change ([docs/ADVANCED.md](./docs/ADVANCED.md)).
+Status: beta. The subpaths `./advanced`, `./beta` and `./v1` are advanced and may change ([docs/ADVANCED.md](https://github.com/QuantuLabs/mimir-sdk/blob/main/docs/ADVANCED.md)).
 
 ## Install
 
@@ -21,17 +21,19 @@ Node.js 20.18 or later, or any browser bundler: the root entry uses no Node buil
 
 ```ts
 import { getPrice } from "@quantulabs/mimir-sdk";
-const price = await getPrice("COLA");
+const price = await getPrice("SOL");
 console.log(price.ticker, price.price, price.quote, price.status, `live=${price.live}`);
 ```
 
 Save it as `first-price.mjs` and run `node first-price.mjs`:
 
 ```
-COLA 0.0000018058293218325213 SOL fresh live=true
+SOL 101.08 USDC fresh live=true
 ```
 
-`getPrice` takes a ticker or a feed address. Find feeds at https://app.mimirfeeds.io, or pass feed addresses. Tickers that resolve today: `SOL` (token), `NVDAX` (token), `BTCVSETH` (index). It reads mainnet through Solana's public RPC by default; pass `{ rpc }` to use your own. `getPrices([...])` reads several feeds at once; `watchPrices(feeds, onPrice, { rpc })` polls them (default every 5 s; about 10 RPC calls per non-fresh feed per poll, so use `live: false` or your own RPC for many feeds) and returns the unsubscribe function; `listFeeds({ rpc })` lists every feed (`{ feed, ticker, kind }`) and uses `getProgramAccounts`, which some RPCs refuse. The public RPC is rate-limited: the SDK waits and retries an HTTP 429 twice, but after a few calls in a row even a single feed can come back as its stored price (`live: false`). In production, pass your own RPC. In a browser you must: the public RPC refuses requests from web pages (HTTP 403).
+`getPrice("COLA")` works the same way (COLA is SOL-quoted, so its price is a small number of SOL).
+
+`getPrice` takes a ticker or a feed address. Find feeds at https://app.mimirfeeds.io, or pass feed addresses. Tickers that resolve today include `SOL`, `COLA`, `WETH`, `NVDAX` (tokens) and `BTCVSETH` (index). It reads mainnet through Solana's public RPC by default; pass `{ rpc }` to use your own. `getPrices([...])` reads several feeds at once; `watchPrices(feeds, onPrice, { rpc })` polls them (default every 5 s; about 10 RPC calls per non-fresh feed per poll, so use `live: false` or your own RPC for many feeds) and returns the unsubscribe function; `listFeeds({ rpc })` lists every feed (`{ feed, ticker, kind }`) and uses `getProgramAccounts`, which some RPCs refuse. The public RPC is rate-limited: the SDK waits and retries an HTTP 429 twice, but after a few calls in a row even a single feed can come back as its stored price (`live: false`). In production, pass your own RPC. In a browser you must: the public RPC refuses requests from web pages (HTTP 403).
 
 By default the read is live: when the stored price is not `fresh`, the SDK simulates the feed's refresh (never sent) and returns what it would record now, with `live: true`. If the simulation fails, you get the stored price with `live: false` and `liveError` set (`watchPrices` also calls `onError` once per failure burst). On the public RPC, prices are often stored (`live: false`): check `ageSlots`. `{ live: false }` reads the stored account only. `live: true` is what a refresh would record, not onchain state: onchain, put the refresh in your transaction.
 
@@ -44,7 +46,7 @@ By default the read is live: when the stored price is not `fresh`, the SDK simul
 
 `mode: "current-point"`: one pool's price at this slot, no history; cap what you risk on it. Otherwise `mode` is `"standard"`.
 
-`price` is a JavaScript number for display; `priceX64` is the exact value. `mantissa` × 10^`exponent` is the program's fixed-exponent form, coarse for small prices. More in [docs/QUICKSTART.md](./docs/QUICKSTART.md).
+`price` is a JavaScript number for display; `priceX64` is the exact value. `mantissa` × 10^`exponent` is the program's fixed-exponent form, coarse for small prices. More in [docs/QUICKSTART.md](https://github.com/QuantuLabs/mimir-sdk/blob/main/docs/QUICKSTART.md).
 
 ## Use a fresh price in your program
 
