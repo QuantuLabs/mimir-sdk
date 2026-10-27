@@ -211,9 +211,7 @@ export async function decodePrice(account: MimirAccount, ctx: { slot: bigint | n
   const none = { ...base, ...priceFields("none", null, readSlot, s.snapshotSlot), confidenceBps: 0, dispersionBps: 0 };
   if (feed.header.status !== C.STATUS_ACTIVE || s.revision === 0n) return none;
   decode(() => validateCompositePrefix(data));
-  if (s.priceX64 === 0n) return none;
   if (s.status === 1 && s.priceState === MIMIR_PRICE_STATE.NO_PRICE) return none;
-  if ((s.status !== 0 && s.status !== 1) || (s.status === 0 && s.priceLowerX64 === 0n)) return none;
   const status = s.status === 1 || s.quoteStatus !== 0 ? "degraded" : isFreshAt(q, { revision: s.revision, quoteStatus: s.quoteStatus }, readSlot) ? "fresh" : "needs-refresh";
   return { ...base, ...priceFields(status, q, readSlot, q.slot), confidenceBps: s.confidenceBps, dispersionBps: s.dispersionBps };
 }
