@@ -6,8 +6,7 @@ import { decodePrice, MimirError, MIMIR_PROGRAM_IDS, readFeeds, rpcCall, type Pr
 import { getPrices, type GetPriceOptions } from "./refresh.js";
 
 /**
- * Every Mimir feed: address, ticker and kind. Needs an RPC that allows `getProgramAccounts` (Solana's public RPC does not):
- * pass `{ rpc }`.
+ * Every Mimir feed: address, ticker and kind. Uses `getProgramAccounts`, which some RPCs refuse: pass `{ rpc }`.
  */
 export async function listFeeds(opts: PriceOptions & { rpc: string }): Promise<{ feed: string; ticker: string; kind: "token" | "index" }[]> {
   const program = (opts.program ?? MIMIR_PROGRAM_IDS.mainnet) as Address;
@@ -26,7 +25,8 @@ export async function listFeeds(opts: PriceOptions & { rpc: string }): Promise<{
 
 /**
  * Polls `getPrices` every `intervalMs` (default 5,000) and calls `onPrice` with each price. A failed poll is passed to
- * `onError` when given. Returns the unsubscribe function.
+ * `onError` when given. Returns the unsubscribe function. Each poll costs about 10 RPC calls per non-fresh feed (its refresh
+ * is simulated); for many feeds or a short interval use `live: false` or your own RPC.
  */
 export function watchPrices(feeds: readonly string[], onPrice: (price: Price) => void,
   opts: GetPriceOptions & { intervalMs?: number; onError?: (error: unknown) => void } = {}): () => void {

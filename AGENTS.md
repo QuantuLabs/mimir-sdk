@@ -52,7 +52,7 @@ Catch errors and call `MimirError.from(error)`. Act on `retry`:
 
 ## Do not
 
-- Do not call `getProgramAccounts` yourself; resolve tickers with `getPrice`, or list every feed with `listFeeds({ rpc })` (needs an RPC that allows `getProgramAccounts`).
+- Do not call `getProgramAccounts` yourself; resolve tickers with `getPrice`, or list every feed with `listFeeds({ rpc })` (uses `getProgramAccounts`, which some RPCs refuse).
 - Do not treat `"needs-refresh"` or `"degraded"` as fresh offchain; a `live: true` result is a simulation, not an onchain state.
 - Do not hardcode byte offsets.
 
