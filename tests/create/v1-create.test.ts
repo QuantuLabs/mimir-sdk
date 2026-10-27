@@ -142,7 +142,7 @@ it('V1 composite draft is one CREATE_COMPOSITE over existing V1 Classics', async
 const SOL = 'So11111111111111111111111111111111111111112' as Address;
 const compositePolicy = { priceExponent: -8, maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150, maxComponentConfidenceBps: 500, maxComponentDispersionBps: 100 };
 
-it('composite CREATE carries the media memo: [memo, 95, 87], burn index unchanged', async () => {
+it('composite CREATE carries the media memo: the real review simulates [memo, 95, 87] in one wire', async () => {
   const data = new Uint8Array(readFileSync('tests/fixtures/layout_v1/classic/reference_usdc_cpmm_m0.bin'));
   const store = new Map<Address, Acc>();
   const ids = [addr(60), addr(61)];
@@ -152,19 +152,29 @@ it('composite CREATE carries the media memo: [memo, 95, 87], burn index unchange
     bytes.set(getAddressEncoder().encode(id), 16);
     store.set(feed, { owner: programId, executable: false, data: bytes });
   }
-  const rpc = await chain(store);
-  const sha = 'cd'.repeat(32);
-  const calls: { instructions: { data: Uint8Array }[]; specs: unknown; callerPrefix?: { instructions: { programAddress: string; data: Uint8Array }[] }; firstPrice?: { instructions: { data: Uint8Array }[] } }[] = [];
-  const spy = vi.spyOn(review, 'prepareReview').mockImplementation(async (a) => { calls.push(a as never); return { step: a.step, review: { simulation: { contextSlot: 9n } } } as never; });
+  const rpc = { ...await chain(store), getLatestBlockhash: () => ({ send: async () => ({ context: { slot: 9n }, value: { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 99n } }) }) };
+  const [admin] = await V1.findMimirV1AdminConfigPda(programId), [treasury] = await V1.findMimirV1TreasuryPda(programId);
+  store.get(admin)!.data.set(getAddressEncoder().encode(treasury), 120);
+  const [ata] = await V1.findMimirV1AssociatedTokenAddress(payer, cola), funded = new Uint8Array(165);
+  funded.set(getAddressEncoder().encode(cola)); funded.set(getAddressEncoder().encode(payer), 32); new DataView(funded.buffer).setBigUint64(64, 10n ** 15n, true); funded[108] = 1;
+  store.set(ata, { owner: TOKEN, executable: false, data: funded });
+  const sha = 'cd'.repeat(32), stop = new Error('simulated');
+  let wire: Uint8Array | undefined;
+  const gate = rpc.simulateTransaction as (w: string, o: unknown) => { send: () => Promise<unknown> };
+  rpc.simulateTransaction = ((w: string, o: unknown) => Buffer.from(w, 'base64').includes(Buffer.from('mimir-media:v1:'))
+    ? { send: async () => { wire = Buffer.from(w, 'base64'); throw stop; } } : gate(w, o)) as never;
+  const calls: Parameters<typeof review.prepareReview>[0][] = [];
+  const spy = vi.spyOn(review, 'prepareReview').mockImplementation(async (a) => { calls.push(a); return tightReview(a); });
   const input = { authority: payer, ticker: 'PAIR', quoteMint: USDC_QUOTE_MINT, displayName: '', policy: compositePolicy,
-    components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) };
-  await prepareV1CompositeFeed(deps(rpc), { ...input, mediaMemoSha: sha } as never);
-  await prepareV1CompositeFeed(deps(rpc), input as never).finally(() => spy.mockRestore());
-  const [memo, plain] = calls;
-  expect([memo!.callerPrefix!.instructions[0]!.programAddress, new TextDecoder().decode(memo!.callerPrefix!.instructions[0]!.data),
-    memo!.instructions.at(-1)!.data[0], memo!.firstPrice!.instructions[0]!.data[0]]).toEqual([MEDIA_MEMO_PROGRAM, `mimir-media:v1:${sha}`, 95, 87]);
-  expect(plain!.callerPrefix).toBeUndefined();
-  expect(memo!.specs).toEqual(plain!.specs);
+    components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })), mediaMemoSha: sha };
+  await expect(prepareV1CompositeFeed(deps(rpc), input as never).finally(() => spy.mockRestore())).rejects.toBe(stop);
+  // The real review passed its prefix guard and simulates one wire: memo, then CREATE_COMPOSITE (95), then the first price (87).
+  const [a] = calls, at = (data: Uint8Array) => Buffer.from(wire!).indexOf(Buffer.from(data));
+  const memo = a!.callerPrefix!.instructions[0]!, create = a!.instructions.at(-1)!, first = a!.firstPrice!.instructions[0]!;
+  expect([calls.length, memo.programAddress, create.data[0], first.data[0]]).toEqual([1, MEDIA_MEMO_PROGRAM, 95, 87]);
+  expect(0 <= at(memo.data) && at(memo.data) < at(create.data) && at(create.data) < at(first.data)).toBe(true);
+  const burn = a!.specs.find((s) => s.kind === 'spl-token-burn-checked') as { outerInstructionIndex: number } | undefined;
+  if (burn) expect(a!.instructions[burn.outerInstructionIndex]!.data[0]).toBe(95);
 });
 /** A fixture Classic re-addressed under `feedId`; with `base`, re-based (feed image @48) as a CLMM mode-2 converter row. */
 async function classicAt(store: Map<Address, Acc>, file: string, feedId: Address, base?: Address) {

@@ -1203,7 +1203,7 @@ export async function prepareReview(args: {
   readonly compositeFee?: Readonly<{ feeVault: Address; collateralLock: Address; treasury: Address; total: bigint; ownerShareBps: number }>;
   readonly compositeActivationFee?: Readonly<{ treasury: Address; owners: readonly Address[];
     assets: readonly Readonly<{ address: Address; owner: Address }>[] }>;
-  /** Caller-owned instructions compiled ahead of `instructions`; only the Classic activation step takes one. */
+  /** Caller-owned instructions compiled ahead of `instructions`; only the Classic and composite activation steps take one. */
   readonly callerPrefix?: MimirBetaCallerPrefix;
   /** The created feed's first price, compiled after `instructions` in the same transaction: one tag 89 (classic) or tag 87
    *  (composite) on `target.feed`. Activation steps only. */
@@ -1216,7 +1216,9 @@ export async function prepareReview(args: {
   const mintBurns = new Map<Address, bigint>();
   for (const spec of args.specs) if (spec.kind === "spl-token-burn-checked") mintBurns.set(spec.mint, (mintBurns.get(spec.mint) ?? 0n) + spec.amountRaw);
   if (prefix) {
-    if (args.step.stepId !== "classic:activate") throw new MimirBetaCallerPrefixError("step", "a caller prefix leads only the Classic activation step");
+    if (args.step.stepId !== "classic:activate" && args.step.stepId !== "composite:activate") {
+      throw new MimirBetaCallerPrefixError("step", "a caller prefix leads only an activation step");
+    }
     const violation = mimirBetaCallerPrefixViolationV1({ authority, programId: args.dependencies.deployment.mimirProgramId,
       fundingTokenAccount: funding?.tokenAccount ?? null, readonlyCoreAccounts: [...mintBurns.keys()], prefix: prefix.instructions, core: args.instructions });
     if (violation) throw new MimirBetaCallerPrefixError(violation.reason, `caller prefix ${violation.reason}`, violation.address);
