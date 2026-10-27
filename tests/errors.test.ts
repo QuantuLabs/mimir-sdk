@@ -64,3 +64,11 @@ for (const code of [54, 58]) assert.equal(isRetryableMimirHotStateDrift(makeMimi
 assert.equal(isRetryableMimirHotStateDrift(makeMimirCustomError(56), { fusedPublish: true }), true);
 assert.equal(isRetryableMimirRevisionDrift(makeMimirCustomError(58), { fusedPublish: true }), false);
 assert.equal(isRetryableMimirRevisionDrift(makeMimirCustomError(58)), true);
+
+{
+  const { MimirError: E } = await import("../src/easy/price.js");
+  assert.match(new E("TICKER_NOT_FOUND", "No Mimir ticker X", "never").hint, /listFeeds/);
+  assert.match(new E("TICKER_TAKEN", "taken", "never").hint, /another ticker/);
+  assert.match(new E("INVALID_INPUT", "quantity 0: a number above 0", "never").hint, /quantity 0/);
+  console.log("errors code hints: ok");
+}

@@ -39,6 +39,14 @@ for (const [bad, code] of [[[{ feed: 'AAA', quantity: '0' }, { feed: 'BBB', quan
 }
 assert.equal(journeys, 0);
 
+// A rate-limited RPC is retried, then surfaces as MimirError RPC "later", never a raw SolanaError.
+let hits = 0;
+globalThis.fetch = (async () => { hits++; return new Response('busy', { status: 429, headers: { 'retry-after': '0' } }); }) as never;
+await assert.rejects(planComposite(args), (e: { code?: string; retry?: string; name?: string }) => e.code === 'RPC' && e.retry === 'later');
+assert.equal(hits, 3);
+globalThis.fetch = reads;
+assert.equal((await planComposite({ ...args, ticker: 'x' }).catch((e) => e)).hint.startsWith('Fix this input: ticker'), true);
+
 // Plan shape and costs: buy-cola, then CREATE_COMPOSITE + first price carrying the activation fee; the plan holds no RPC URL.
 const fundingCosts = { observedSlot: 1n, identityLamports: 0n, accountRentLamports: 20_000_000n, networkFeeLamports: 10_000n, protocolFeeLamports: 3_200_000n, totalLamports: 23_210_000n };
 outcome = () => { throw new MimirBetaCollateralRequiredError({ authority: payer, mint: 'CoLAyH8CRuBLyr2BRDozka3dJ5XH97BSa6WpZL9NAqWL', tokenAccount: payer, decimals: 6,

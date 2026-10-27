@@ -162,7 +162,7 @@ try {
 }
 ```
 
-`retry` says what to do next: `"now"` (rebuild from fresh reads and resend), `"after-refresh"` (add the refresh before your instruction), `"later"` (unavailable right now; retry in a few seconds) or `"never"`.
+`hint` is specific where it can be: `TICKER_NOT_FOUND` points to `listFeeds` and the app, `INVALID_INPUT` names the field, `TICKER_TAKEN` asks for another ticker. In `/create`, RPC failures (HTTP 429 included, retried twice first) are `MimirError` `RPC` with `retry: "later"`, and an unfunded payer is `INSUFFICIENT_SOL`. `retry` says what to do next: `"now"` (rebuild from fresh reads and resend), `"after-refresh"` (add the refresh before your instruction), `"later"` (unavailable right now; retry in a few seconds) or `"never"`.
 
 ## Links
 

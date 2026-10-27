@@ -143,6 +143,7 @@ export async function prepareCollateralPurchase(args: {
     [args.authority, sourceTokenAccount, expectedCollateral], args.costs.observedSlot
   );
   const [payerBefore, sourceBeforeAccount, collateralBeforeAccount] = accountContext.value;
+  if (accountContext.value.length === 3 && !payerBefore) throw new InsufficientSolError(args.costs.totalLamports + PROBE_LAMPORTS, 0n);
   if (accountContext.value.length !== 3 || accountContext.slot < args.costs.observedSlot || !payerBefore || payerBefore.executable || payerBefore.data.length !== 0 ||
       payerBefore.owner !== address('11111111111111111111111111111111')) throw new Error('Confirmed wallet evidence is invalid');
   const sourceBefore = tokenAmount(sourceBeforeAccount, args.authority, SOL_QUOTE_MINT, 'WSOL account');

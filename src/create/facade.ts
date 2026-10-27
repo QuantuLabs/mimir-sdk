@@ -47,7 +47,7 @@ export type StepEvent = { kind: StepKind; state: 'prepared' | 'signed' | 'sent';
 /** `pending`: a step was sent but its outcome is unknown (RPC unreachable); call `prepareFeed` again later to resume. */
 export type FeedReceipt = { state: 'ready' | 'failed' | 'pending'; feed: string; signatures: { kind: StepKind; signature: string; slot: bigint }[]; price: Price | null; error?: MimirError };
 
-const fail = (code: MimirErrorCode, message: string, cause?: unknown): never => { throw new MimirError(code, message, 'never', { cause }); };
+const fail = (code: MimirErrorCode, message: string, cause?: unknown, retry: 'never' | 'later' = 'never'): never => { throw new MimirError(code, message, retry, { cause }); };
 const SIGNATURE_FEE = 5_000n, PRIORITY_MICRO_LAMPORTS = 10_000n;
 const networkFee = (cu: number, signatures = 1) => SIGNATURE_FEE * BigInt(signatures) + BigInt(cu) * PRIORITY_MICRO_LAMPORTS / 1_000_000n;
 const NO_TARIFF: Tariff = { tariffColaRaw: 0n, tariffCola: '0' };
@@ -79,7 +79,8 @@ const CONFIG_AT: Record<string, number> = { getLatestBlockhash: 0, getSlot: 0, g
 function monotonic(rpc: Rpc): Rpc {
   let seen = 0n;
   return new Proxy(rpc, { get: (target, method: string) => {
-    const call = (target as unknown as Record<string, (...a: unknown[]) => { send(): Promise<unknown> }>)[method]!;
+    const raw = (target as unknown as Record<string, (...a: unknown[]) => { send(): Promise<unknown> }>)[method]!;
+    const call = (...a: unknown[]) => ({ send: () => limited(() => raw(...a).send()) });
     if (!FENCED.has(method)) return call;
     return (...args: unknown[]) => ({ send: async () => {
       for (let attempt = 1; ; attempt++) {
@@ -96,6 +97,18 @@ function monotonic(rpc: Rpc): Rpc {
       }
     } });
   } });
+}
+/** HTTP 429/503 retried twice, after Retry-After or 1 s then 2 s, within 20 s, like the price path. */
+async function limited<T>(send: () => Promise<T>): Promise<T> {
+  for (let attempt = 0, waited = 0; ; attempt++) {
+    try { return await send(); } catch (e) {
+      const status = (e as { context?: { statusCode?: number } })?.context?.statusCode ?? Number(/HTTP error \((\d+)\)/.exec(String((e as Error)?.message))?.[1]);
+      const delay = retryAfter(e) ?? 1_000 * 2 ** attempt;
+      if (attempt >= 2 || (status !== 429 && status !== 503) || waited + delay > 20_000) throw e;
+      await new Promise((r) => setTimeout(r, delay));
+      waited += delay;
+    }
+  }
 }
 type Context = { rpc: Rpc; rpcUrl: string; deps: V1CreationDependencies; base: Parameters<typeof prepareV1SimpleFeed>[1]; pools: MimirBetaEligiblePool[] };
 
@@ -153,6 +166,7 @@ async function fresh<T>(run: () => Promise<T>, attempts = 6): Promise<T> {
 
 const typed = (error: unknown): never => {
   if (error instanceof MimirError) throw error;
+  if ((error as Error)?.name === 'SolanaError' || /fetch failed|HTTP error \(/.test(String((error as Error)?.message))) fail('RPC', String((error as Error)?.message ?? error), error, 'later');
   if (error instanceof UnpriceableFeedError) fail('UNPRICEABLE', error.message, error);
   if (error instanceof InsufficientSolError) fail('INSUFFICIENT_SOL', error.message, error);
   throw MimirError.from(error);
@@ -189,7 +203,10 @@ async function ownUnpricedFeed(c: Context, payer: string, claim: Uint8Array) {
 }
 
 /** The plan: steps, estimated SOL, prompts, recipe trade-offs and warnings. Builds and signs nothing. */
-export async function prepareFeed(args: FeedArgs): Promise<FeedPlan> {
+export function prepareFeed(args: FeedArgs): Promise<FeedPlan> {
+  return prepareFeedRaw(args).catch(typed);
+}
+async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
   const c = await context(args);
   const [claim] = await findMimirV1TickerClaimPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, args.ticker);
   const held = (await c.rpc.getAccountInfo(claim, { commitment: 'confirmed', encoding: 'base64' }).send()).value;
@@ -227,7 +244,10 @@ const samePlan = (plan: FeedPlan, feedId: string | undefined, feed = plan.feed) 
 };
 
 /** Builds step `index` just in time with its exact simulation. Internal to `createFeed` and the simulate-only smoke. */
-export async function prepareStep(plan: FeedPlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
+export function prepareStep(plan: FeedPlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
+  return prepareStepRaw(plan, index).catch(typed);
+}
+async function prepareStepRaw(plan: FeedPlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
   const c = await context(plan.args), kind = plan.steps[index]!.kind;
   if (kind === 'buy-cola') {
     const purchase = await fresh(async () => { const e = collateral(await fundingFacts(c)); samePlan(plan, e.feedId); return prepareCollateralPurchase({ cluster: 'mainnet-beta', rpc: c.rpc as never, authority: e.authority, collateralMint: e.mint,
@@ -439,7 +459,10 @@ async function compositeFunding(c: CompositeContext) {
 }
 
 /** The composite plan: steps, estimated SOL (activation fee included), prompts and warnings. Builds and signs nothing. */
-export async function planComposite(args: CompositeArgs): Promise<CompositePlan> {
+export function planComposite(args: CompositeArgs): Promise<CompositePlan> {
+  return planCompositeRaw(args).catch(typed);
+}
+async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
   const c = await compositeContext(args);
   const [claim] = await findMimirV1TickerClaimPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, args.ticker);
   if ((await c.rpc.getAccountInfo(claim, { commitment: 'confirmed', encoding: 'base64' }).send()).value) fail('TICKER_TAKEN', `${args.ticker} is already claimed (ticker claim ${claim})`);
@@ -461,7 +484,10 @@ export async function planComposite(args: CompositeArgs): Promise<CompositePlan>
 }
 
 /** Builds composite step `index` just in time with its exact simulation. */
-export async function prepareComposite(plan: CompositePlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
+export function prepareComposite(plan: CompositePlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
+  return prepareCompositeRaw(plan, index).catch(typed);
+}
+async function prepareCompositeRaw(plan: CompositePlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
   const c = await compositeContext(plan.args), kind = plan.steps[index]!.kind;
   const same = (feed: string | undefined) => { if (feed !== plan.feed) fail('PLAN_STALE', `${plan.ticker}: the planned composite ${plan.feed} changed; plan again`); };
   if (kind === 'buy-cola') {

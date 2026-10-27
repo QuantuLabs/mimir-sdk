@@ -91,6 +91,12 @@ const HINTS: Record<MimirRetry, string> = {
   never: "Retrying will not help; check the feed, program id and accounts.",
 };
 
+const CODE_HINTS: Partial<Record<MimirErrorCode, (message: string) => string>> = {
+  TICKER_NOT_FOUND: () => "List feeds with listFeeds({ rpc }) or browse https://app.mimirfeeds.io, or pass a feed address.",
+  INVALID_INPUT: (message) => `Fix this input: ${message}.`,
+  TICKER_TAKEN: () => "Choose another ticker.",
+};
+
 /** Every error the easy API throws. `code` is a Mimir program error number or an SDK code. */
 export class MimirError extends Error {
   override readonly name: string;
@@ -98,7 +104,7 @@ export class MimirError extends Error {
   constructor(readonly code: number | MimirErrorCode, message: string, readonly retry: MimirRetry, options?: { name?: string; hint?: string; cause?: unknown }) {
     super(message, { cause: options?.cause });
     this.name = options?.name ?? String(code);
-    this.hint = options?.hint ?? HINTS[retry];
+    this.hint = options?.hint ?? (typeof code === "string" ? CODE_HINTS[code]?.(message) : undefined) ?? HINTS[retry];
   }
 
   /**
