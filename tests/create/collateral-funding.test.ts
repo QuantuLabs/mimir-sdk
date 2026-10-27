@@ -249,6 +249,35 @@ describe('Jupiter SOL collateral admission', () => {
     }
   });
 
+  it('admits an existing WSOL account whose syncNative re-prices the reserve, and still refuses a WSOL spend', async () => {
+    const wsol = (lamports: bigint, amount: bigint) => ({ owner: tokenProgram, executable: false, lamports, data: [tokenAccountData(wsolMint, authority, amount), 'base64'] });
+    const getMultipleAccounts = vi.fn(() => ({ send: async () => ({ context: { slot: 20 }, value: [
+      { owner: systemProgram, executable: false, lamports: 1_000_000_000n, data: ['', 'base64'] }, wsol(13_985_774n, 11_946_494n), null
+    ] }) }));
+    const simulated = (source: ReturnType<typeof wsol>) => vi.fn(() => ({ send: async () => ({ context: { slot: 30n }, value: { err: null, accounts: [
+      { owner: systemProgram, executable: false, lamports: 900_000_000n, data: ['', 'base64'] }, source,
+      { owner: tokenProgram, executable: false, lamports: 2_000_000n, data: [tokenAccountData(collateralMint, authority, 20_000n), 'base64'] }
+    ] } }) }));
+    const rpc = { getMultipleAccounts, getAccountInfo: rentSysvar(0n),
+      getLatestBlockhash: () => ({ send: async () => ({ context: { slot: 22 }, value: { blockhash: authority, lastValidBlockHeight: 200n } }) }),
+      getFeeForMessage: () => ({ send: async () => ({ context: { slot: 23 }, value: 5_000 }) }) };
+    stubQuotes(() => 11_001n, []);
+    const args = { cluster: 'localnet' as const, authority, collateralMint, collateralTokenAccount: await ata(authority, collateralMint), decimals: 6,
+      shortfallRaw: 1_000n, draftHash: 'b'.repeat(64), observedBalanceRaw: 0n, accountMissing: true,
+      costs: { observedSlot: 10n, identityLamports: 0n, accountRentLamports: 0n, networkFeeLamports: 0n, protocolFeeLamports: 0n, totalLamports: 1_000_000n },
+      fingerprints: {}, buildSwap: backend('http://localhost:19204') };
+    try {
+      await expect(prepareCollateralPurchase({ ...args, rpc: { ...rpc, simulateTransaction: simulated(wsol(13_985_774n, 12_497_334n)) } as never }))
+        .resolves.toMatchObject({ minimumOutputRaw: expect.any(BigInt) });
+      for (const spent of [wsol(13_985_773n, 12_497_333n), wsol(13_985_774n, 11_946_493n)]) {
+        await expect(prepareCollateralPurchase({ ...args, rpc: { ...rpc, simulateTransaction: simulated(spent) } as never }))
+          .rejects.toThrow(/does not guarantee the reviewed COLA minimum/);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('adds one lamport after ratio rounding and rejects u64 overflow', () => {
     expect(amountFor(434_691n, 1_000n, 451_000_000n)).toBe(2n);
     expect(() => amountFor((1n << 64n) - 1n, 1n, 1n)).toThrow('SOL purchase amount exceeds u64');
