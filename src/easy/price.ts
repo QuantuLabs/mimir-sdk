@@ -232,6 +232,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * Retry-After (seconds or HTTP-date) or else after 1 s then 2 s, within 20 s in total; a longer requested wait fails at once. Internal to the easy API.
  */
 export async function rpcCall<T>(rpc: string, method: string, params: unknown[]): Promise<T> {
+  const host = (() => { try { return new URL(rpc).host; } catch { return "rpc"; } })();
   let body: { result?: T; error?: { code: number; message: string } };
   let waited = 0;
   for (let attempt = 0; ; attempt++) {
@@ -242,21 +243,21 @@ export async function rpcCall<T>(rpc: string, method: string, params: unknown[])
         const asked = /^\d+$/.test(h) ? Number(h) * 1000 : h ? Date.parse(h) - Date.now() : NaN;
         const delay = Number.isFinite(asked) ? Math.max(asked, 0) : 1000 * 2 ** attempt;
         if (waited + delay > RETRY_BUDGET_MS) {
-          throw new MimirError("RPC", `${rpc} answered HTTP ${res.status}`, "later", { hint: `The RPC asked to wait ${Math.ceil(delay / 1000)} s before retrying; retry then, or pass your own { rpc }.` });
+          throw new MimirError("RPC", `${host} answered HTTP ${res.status}`, "later", { hint: `The RPC asked to wait ${Math.ceil(delay / 1000)} s before retrying; retry then, or pass your own { rpc }.` });
         }
         await sleep(delay);
         waited += delay;
         continue;
       }
       if (res.status === 403) {
-        throw new MimirError("RPC", `${rpc} answered HTTP 403`, "never", { hint: "This RPC refuses the request. Solana's public mainnet RPC refuses browser origins: pass your own { rpc }." });
+        throw new MimirError("RPC", `${host} answered HTTP 403`, "never", { hint: "This RPC refuses the request. Solana's public mainnet RPC refuses browser origins: pass your own { rpc }." });
       }
-      if (!res.ok) return fail("RPC", `${rpc} answered HTTP ${res.status}`, res.status === 429 || res.status >= 500 ? "later" : "never");
+      if (!res.ok) return fail("RPC", `${host} answered HTTP ${res.status}`, res.status === 429 || res.status >= 500 ? "later" : "never");
       body = await res.json();
       break;
     } catch (e) {
       if (e instanceof MimirError) throw e;
-      return fail("RPC", `${rpc}: ${(e as Error).message}`, "later", e);
+      return fail("RPC", `${host}: ${(e as Error).message}`, "later", e);
     }
   }
   return body.result ?? fail("RPC", `${method}: ${body.error?.message ?? "no result"}`, "later");

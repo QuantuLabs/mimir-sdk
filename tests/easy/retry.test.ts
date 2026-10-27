@@ -29,6 +29,11 @@ assert.ok(dated.result === 7 && dated.gaps.every((g) => g >= 2000 && g <= 3500),
 assert.deepEqual(await run(() => null), { gaps: [1000, 2000], result: 7 });
 mock.timers.reset();
 
+// Never an RPC URL (keys) in an error: host only.
+globalThis.fetch = (async () => new Response("", { status: 403 })) as typeof fetch;
+await assert.rejects(rpcCall("https://x.test/v2/SECRET?key=SECRET", "getSlot", []),
+  (e: unknown) => e instanceof MimirError && !e.message.includes("SECRET") && e.message.includes("x.test"));
+
 // Cohort not converged (load-balanced RPC): one retry of the refresh planning, then MimirError RPC "now".
 const fx = JSON.parse(readFileSync(new URL("../fixtures/hbyr/accounts.json", import.meta.url), "utf8")) as {
   slot: number; accounts: Record<string, { owner: string; executable: boolean; data: string }> };
