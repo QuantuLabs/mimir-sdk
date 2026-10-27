@@ -102,6 +102,11 @@ function planArgs<A extends Endpoints>(args: A, extra: Partial<A>): A {
   return out;
 }
 
+const rowVectorsOf = (rpcUrl: string): V1CreationDependencies['rowVectors'] => async (rows, memberships, opts) => {
+  const [{ Connection }, { mimirV1RowVectors }] = await Promise.all([import('@solana/web3.js'), import('../v1/refresh.js')]);
+  return mimirV1RowVectors(new Connection(rpcUrl, 'confirmed'), rows, memberships, opts);
+};
+
 async function context(args: FeedArgs): Promise<Context> {
   if (!/^[A-Z0-9]{1,12}$/.test(args.ticker)) fail('INVALID_INPUT', 'ticker must be 1-12 of A-Z0-9');
   const rpcUrl = rpcOf(args) ?? DEFAULT_RPC, rpc = monotonic(createSolanaRpc(rpcUrl));
@@ -114,11 +119,7 @@ async function context(args: FeedArgs): Promise<Context> {
   const bad = chosen.find((r) => INTERVAL.includes(r));
   if (bad) fail('NOT_SUPPORTED', `${bad}: interval recipes are not supported yet in @quantulabs/mimir-sdk/create; use default, native-bounded or current-point`);
   const recipes = chosen.map((r) => r === 'default' ? null : r as MimirClassicRowRecipe);
-  const rowVectors: V1CreationDependencies['rowVectors'] = async (rows, memberships, opts) => {
-    const [{ Connection }, { mimirV1RowVectors }] = await Promise.all([import('@solana/web3.js'), import('../v1/refresh.js')]);
-    return mimirV1RowVectors(new Connection(rpcUrl, 'confirmed'), rows, memberships, opts);
-  };
-  const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, rowVectors, isTransportError } as unknown as V1CreationDependencies;
+  const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, rowVectors: rowVectorsOf(rpcUrl), isTransportError } as unknown as V1CreationDependencies;
   const [ata] = await findMimirV1AssociatedTokenAddress(authority, MIMIR_MAINNET_COLLATERAL_MINT);
   const base = { authority, ticker: args.ticker, baseMint: args.baseMint as Address, quoteMint, pools, policy: MIMIR_MAINNET_CLASSIC_POLICY,
     identity: { asset: authority, agentUri: '' } as never, creatorCollateralTokenAccount: ata, variant: 'new' as const,
@@ -411,7 +412,7 @@ async function compositeContext(args: CompositeArgs): Promise<CompositeContext> 
       quantityX64: quantities[i]! };
   });
   if (new Set(components.map((c) => c.feedId)).size !== components.length) fail('INVALID_INPUT', 'a component appears twice');
-  const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, isTransportError } as unknown as V1CreationDependencies;
+  const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, rowVectors: rowVectorsOf(rpcUrl), isTransportError } as unknown as V1CreationDependencies;
   const authority = args.payer as Address, quoteMint = args.quote === 'SOL' ? SOL_QUOTE_MINT : USDC_QUOTE_MINT;
   const [ata] = await findMimirV1AssociatedTokenAddress(authority, MIMIR_MAINNET_COLLATERAL_MINT);
   const input = { authority, ticker: args.ticker, displayName: args.displayName ?? args.ticker, quoteMint, identity: { asset: authority, agentUri: '' },
