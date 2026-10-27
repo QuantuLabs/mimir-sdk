@@ -244,8 +244,10 @@ export async function prepareCollateralPurchase(args: {
     }
     const sourceAfter = tokenAmount(sourceAfterAccount, args.authority, SOL_QUOTE_MINT, 'Simulated WSOL account');
     const collateralAfter = tokenAmount(collateralAfterAccount, args.authority, args.collateralMint, 'Simulated COLA account');
-    if (sourceBefore === sourceAfter && collateralAfter - collateralBefore < route.minimumOutputRaw && fresh) return undefined;
-    if (sourceBefore !== sourceAfter || collateralAfter - collateralBefore < route.minimumOutputRaw) {
+    const sourceKept = sourceBeforeAccount
+      ? sourceAfterAccount.lamports === sourceBeforeAccount.lamports && sourceAfter >= sourceBefore : sourceAfter === 0n;
+    if (sourceKept && collateralAfter - collateralBefore < route.minimumOutputRaw && fresh) return undefined;
+    if (!sourceKept || collateralAfter - collateralBefore < route.minimumOutputRaw) {
       throw new Error('Purchase simulation does not guarantee the reviewed COLA minimum');
     }
     return { transaction, networkFeeLamports, simulationSlot,
