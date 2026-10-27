@@ -27,6 +27,15 @@ const bundle = await build({
   target: "es2022",
   write: false,
 });
+const priceOnly = await build({
+  absWorkingDir: packageRoot, bundle: true, format: "esm", splitting: true, outdir: "price-only", minify: true, metafile: true, platform: "browser",
+  stdin: { contents: `import { getPrice } from "@quantulabs/mimir-sdk"; globalThis.getPrice = getPrice;`, resolveDir: packageRoot, loader: "js" },
+  target: "es2022", write: false,
+});
+const loaded = new Set(["price-only/stdin.js"]);
+for (const path of loaded) for (const i of priceOnly.metafile.outputs[path].imports) if (i.kind === "import-statement") loaded.add(i.path);
+const kb = (paths) => Math.round([...paths].reduce((n, p) => n + priceOnly.metafile.outputs[p].bytes, 0) / 1024);
+console.log(`getPrice-only bundle (minified): ${kb(loaded)} KB at load, ${kb(Object.keys(priceOnly.metafile.outputs))} KB with lazy chunks`);
 const builtins = Object.keys(bundle.metafile.inputs).filter((path) => nodeBuiltins.has(path));
 if (builtins.length > 0) throw new Error(`Browser bundle reached Node built-ins: ${JSON.stringify(builtins)}`);
 const code = bundle.outputFiles[0].text;
