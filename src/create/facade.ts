@@ -139,6 +139,8 @@ const rowVectorsOf = (rpcUrl: string): V1CreationDependencies['rowVectors'] => a
   return mimirV1RowVectors(new Connection(rpcUrl, 'confirmed'), rows, memberships, opts);
 };
 
+/** The RPC alone, no pool discovery: the own-unpriced resume and its first price need nothing else. */
+const lightContext = (args: FeedArgs) => { const rpcUrl = rpcOf(args) ?? DEFAULT_RPC; return { rpc: monotonic(createSolanaRpc(rpcUrl)), rpcUrl }; };
 async function context(args: FeedArgs): Promise<Context> {
   if (!/^[A-Z0-9]{1,12}$/.test(args.ticker)) fail('INVALID_INPUT', 'ticker must be 1-12 of A-Z0-9');
   const rpcUrl = rpcOf(args) ?? DEFAULT_RPC, rpc = monotonic(createSolanaRpc(rpcUrl));
@@ -209,7 +211,7 @@ const debitOf = (next: MimirBetaPreparedStep, payer: string) => {
 };
 
 /** The claimed feed when the payer created it and it was never priced (a CREATE whose separate first price failed), else null. */
-async function ownUnpricedFeed(c: Context, payer: string, claim: Uint8Array) {
+async function ownUnpricedFeed(c: { rpc: Rpc }, payer: string, claim: Uint8Array) {
   const feed = decodeMimirTickerClaim(claim).config;
   const read = (await c.rpc.getAccountInfo(feed, { commitment: 'confirmed', encoding: 'base64' }).send()).value;
   if (!read || read.owner !== MIMIR_MAINNET_DEPLOYMENT.mimirProgramId) return null;
@@ -236,18 +238,20 @@ export function prepareFeed(args: FeedArgs): Promise<FeedPlan> {
   return prepareFeedRaw(upperTickers(args)).catch(typed);
 }
 async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
-  const c = await context(args);
+  if (!/^[A-Z0-9]{1,12}$/.test(args.ticker)) fail('INVALID_INPUT', 'ticker must be 1-12 of A-Z0-9');
+  const light = lightContext(args);
   const [claim] = await findMimirV1TickerClaimPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, args.ticker);
-  const held = (await c.rpc.getAccountInfo(claim, { commitment: 'confirmed', encoding: 'base64' }).send()).value;
-  const pools = c.pools.map((p) => ({ pool: p.pool, venue: venueLabel(p.family), recipes: recipesOf(p, c.pools.length) }));
-  const chosen = pools.map((p, i) => [args.recipe ?? []].flat()[i] ?? p.recipes[0]!.recipe);
+  const held = (await light.rpc.getAccountInfo(claim, { commitment: 'confirmed', encoding: 'base64' }).send()).value;
   if (held) {
-    const own = await ownUnpricedFeed(c, args.payer, fromBase64(held.data[0]))
+    const own = await ownUnpricedFeed(light, args.payer, fromBase64(held.data[0]))
       ?? fail('TICKER_TAKEN', `${args.ticker} is already claimed (ticker claim ${claim})`);
     const steps: PlannedStep[] = [{ kind: 'first-price', costLamports: networkFee(mimirV1RefreshComputeUnitLimit(own.rows)) }];
-    return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen }), feed: own.feed, feedId: own.feedId, ticker: args.ticker, pools, steps,
+    return { kind: 'feed', args: planArgs(args, {}), feed: own.feed, feedId: own.feedId, ticker: args.ticker, pools: [], steps,
       prompts: 1, totalLamports: steps[0]!.costLamports, warnings: [`${args.ticker} is your feed without a price yet: only its first price remains`], ...NO_TARIFF };
   }
+  const c = await context(args);
+  const pools = c.pools.map((p) => ({ pool: p.pool, venue: venueLabel(p.family), recipes: recipesOf(p, c.pools.length) }));
+  const chosen = pools.map((p, i) => [args.recipe ?? []].flat()[i] ?? p.recipes[0]!.recipe);
   const facts = await fundingFacts(c);
   const rows = c.pools.length;
   if (!(facts instanceof MimirBetaCollateralRequiredError)) {
@@ -277,7 +281,9 @@ export function prepareStep(plan: FeedPlan, index: number): Promise<StepToSign &
   return prepareStepRaw(plan, index).catch(typed);
 }
 async function prepareStepRaw(plan: FeedPlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
-  const c = await context(plan.args), kind = plan.steps[index]!.kind;
+  const kind = plan.steps[index]!.kind;
+  if (kind === 'first-price') return firstPriceStep(lightContext(plan.args), plan, index);
+  const c = await context(plan.args);
   if (kind === 'buy-cola') {
     const purchase = await fresh(async () => { const e = collateral(await fundingFacts(c)); samePlan(plan, e.feedId); return prepareCollateralPurchase({ cluster: 'mainnet-beta', rpc: c.rpc as never, authority: e.authority, collateralMint: e.mint,
       collateralTokenAccount: e.tokenAccount, decimals: e.decimals, shortfallRaw: e.shortfallRaw, draftHash: e.draftHash, observedBalanceRaw: e.balanceRaw,
@@ -288,7 +294,6 @@ async function prepareStepRaw(plan: FeedPlan, index: number): Promise<StepToSign
       simulation: { slot: purchase.simulationSlot, unitsConsumed: null, computeUnitLimit: t.config.computeUnitLimit, bytes: t.serializedTransaction.length },
       cola: { minimumOutRaw: purchase.minimumOutputRaw, inputLamports: purchase.inputLamports } } };
   }
-  if (kind === 'first-price') return firstPriceStep(c, plan, index);
   const prepared = await fresh(() => prepareV1SimpleFeed(c.deps, c.base)).catch(typed);
   const next = prepared.next ?? fail('PLAN_STALE', `${plan.ticker} is already created`);
   samePlan(plan, prepared.plan.feedId, prepared.plan.feed);
@@ -485,7 +490,6 @@ async function compositeContext(args: CompositeArgs): Promise<CompositeContext> 
   const [ata] = await findMimirV1AssociatedTokenAddress(authority, MIMIR_MAINNET_COLLATERAL_MINT);
   const input = { authority, ticker: args.ticker, displayName: args.displayName ?? args.ticker, quoteMint, identity: { asset: authority, agentUri: '' },
     creatorCollateralTokenAccount: ata, policy: MIMIR_MAINNET_COMPOSITE_POLICY,
-    ...(quoteMint === SOL_QUOTE_MINT ? { solConversionSourceConfig: MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG } : {}),
     components: await Promise.all(components.map(async (c) => ({ feedId: c.feedId as Address,
       sourceConfig: (await findMimirV1SourceConfigAddress(program, c.feedId as Address, 0))[0], quantityX64: c.quantityX64 }))) };
   return { rpc, rpcUrl, deps, input, components };
@@ -547,7 +551,6 @@ async function prepareCompositeRaw(plan: CompositePlan, index: number): Promise<
       simulation: { slot: purchase.simulationSlot, unitsConsumed: null, computeUnitLimit: t.config.computeUnitLimit, bytes: t.serializedTransaction.length },
       cola: { minimumOutRaw: purchase.minimumOutputRaw, inputLamports: purchase.inputLamports } } };
   }
-  if (kind === 'first-price') return firstPriceStep(c, plan, index);
   const j = await journey(c).catch(typed);
   same(j.root?.feed);
   const next = j.next?.operationId === 'root' ? j.next.preparedStep : fail('PLAN_STALE', `${plan.ticker} is already created`);

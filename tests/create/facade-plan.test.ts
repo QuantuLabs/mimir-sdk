@@ -84,7 +84,7 @@ console.log('create facade 429 wait + rpc out of plan: ok');
 
 // No candidate from the pool API (a mock answering an empty list) is NO_POOL for the pair, not UNKNOWN.
 const before = globalThis.fetch;
-globalThis.fetch = (async () => new Response(JSON.stringify({ v: 1, items: [] }), { headers: { 'content-type': 'application/json' } })) as typeof fetch;
+globalThis.fetch = (async (_u: unknown, init?: { body?: string }) => new Response(JSON.stringify(init?.body ? { jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } } : { v: 1, items: [] }), { headers: { 'content-type': 'application/json' } })) as typeof fetch;
 await assert.rejects(prepareFeed({ payer, ticker: 'ABC', baseMint: other, quote: 'USDC', rpc: 'http://127.0.0.1:1', api: 'http://mock.test' } as never),
   (e: { code?: string; message?: string }) => e.code === 'NO_POOL' && e.message === `no eligible pool for ${other}/USDC`).finally(() => { globalThis.fetch = before; });
 console.log('create facade no candidates: ok');

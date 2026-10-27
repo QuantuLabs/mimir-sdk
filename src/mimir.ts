@@ -200,7 +200,7 @@ export class Mimir {
     if (!args || typeof args !== "object" || typeof args.mint !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(args.mint)) throw new MimirError("INVALID_INPUT", "createFeed takes { mint }", "never", { hint: "Pass the token's mint address: createFeed({ mint })." });
     const f = await facade();
     try {
-      if (args.dryRun) return await this.#plan(args, args.payer ?? this.address ?? FRESH_PAYER);
+      if (args.dryRun) return await this.#plan(args, args.payer ?? this.address ?? await freshPayer());
       if (args.skipSend) return await this.#server(args as CreateFeedArgs & SplitArgs, (payer) => this.#plan(args, payer),
         (plan, i) => f.prepareStep(plan as Facade.FeedPlan, i));
       const payer = this.#payer();
@@ -226,7 +226,7 @@ export class Mimir {
       throw e;
     });
     try {
-      if (args.dryRun) return await plan(args.payer ?? this.address ?? FRESH_PAYER);
+      if (args.dryRun) return await plan(args.payer ?? this.address ?? await freshPayer());
       if (args.skipSend) return await this.#server(args as IndexArgs & SplitArgs, plan, (p, i) => f.prepareComposite(p as Facade.CompositePlan, i));
       const payer = this.#payer();
       return await this.#run(() => plan(payer), (p, opts) => f.createComposite(p as Facade.CompositePlan, opts), args.onStep);
@@ -311,8 +311,8 @@ export class Mimir {
   }
 }
 
-/** A planning payer with no SOL, no COLA and no token account: the upper bound of the cost. */
-const FRESH_PAYER = "3vmo5mJPU2xkSrFWy6sAnumEs9UmFhCxtFmABhiXtRp4";
+/** A fresh random planning payer with no SOL, no COLA and no token account: the upper bound of the cost. */
+const freshPayer = async () => (await import("bs58")).default.encode(crypto.getRandomValues(new Uint8Array(32)));
 
 /** The only programs a creation step calls: Mimir, compute budget, system, SPL Token, Token-2022, associated token, Jupiter, Memo. */
 const STEP_PROGRAMS = new Set(["hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR", "ComputeBudget111111111111111111111111111111", "11111111111111111111111111111111",
