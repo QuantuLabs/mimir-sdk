@@ -4,6 +4,8 @@
 
 Root API: `getPrice(feedOrTicker, { rpc?, live? })`, `getPrices(list, { rpc?, live? })` (live by default: a non-fresh feed's refresh is simulated, never sent; `{ live: false }` reads storage only), `decodePrice(account, { slot, generation? })`, `refreshInstructions(feeds, { payer, rpc? })`, `withFreshPrice({ feeds, instructions, payer, rpc? })`, `simulatePrice(feeds)`, `toWeb3Instruction(ix)`, `MimirError` (`code`, `name`, `retry`: "now" | "after-refresh" | "later" | "never", `hint`), `MIMIR_PROGRAM_IDS`, `type Price` (`status`: "fresh" | "needs-refresh" | "degraded" | "none"; `mode`: "standard" | "current-point"; `live`: boolean). The root entry runs in Node and in a browser; in a browser, pass your own `rpc`.
 
+Find feeds at https://app.mimirfeeds.io, or pass feed addresses. Tickers that resolve today: `SOL` (token), `NVDAX` (token), `BTCVSETH` (index).
+
 ## Docs
 
 - [README](README.md): install, first price, onchain pattern, program ids, errors

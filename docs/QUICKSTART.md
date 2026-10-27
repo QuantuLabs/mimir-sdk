@@ -18,8 +18,9 @@ console.log(price.ticker, price.price, price.quote, price.status, `live=${price.
 ```
 
 - `getPrice(feedOrTicker, { rpc?, live?, payer? })` takes a ticker (`"COLA"`) or a feed account address. The ticker resolves through its onchain ticker account.
+- Find feeds at https://app.mimirfeeds.io, or pass feed addresses. Tickers that resolve today: `SOL` (token), `NVDAX` (token), `BTCVSETH` (index).
 - `getPrices(list, { rpc?, live?, payer? })` reads several feeds and returns the prices in the same order.
-- Both read mainnet through `https://api.mainnet-beta.solana.com` by default. That endpoint is rate-limited: in production, pass `{ rpc: "<your RPC URL>" }`. The SDK waits and retries an HTTP 429 or 503 twice (`Retry-After`, at most 10 s). Past that, a read throws `MimirError` `RPC` with `retry: "later"`, and a refresh that cannot be prepared leaves the feed at its stored price (`live: false`): after a few calls in a row, this can happen even for a single feed.
+- Both read mainnet through `https://api.mainnet-beta.solana.com` by default. That endpoint is rate-limited: in production, pass `{ rpc: "<your RPC URL>" }`. The SDK waits and retries an HTTP 429 or 503 twice (`Retry-After`): retried twice, within 20 s in total. Past that, a read throws `MimirError` `RPC` with `retry: "later"`, and a refresh that cannot be prepared leaves the feed at its stored price (`live: false`): after a few calls in a row, this can happen even for a single feed.
 - In a browser, pass your own `rpc`: the public RPC refuses requests from web pages (HTTP 403).
 - No `getProgramAccounts`.
 
