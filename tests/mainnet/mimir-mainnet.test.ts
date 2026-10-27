@@ -41,6 +41,12 @@ log(`dryRun WIF: ${plan.ticker} (${plan.symbol}) ${plan.args.quote} pools ${plan
 assert.ok(plan.steps.length >= 1 && plan.pools.length >= 1 && /^[A-Z0-9]{1,12}$/.test(plan.ticker));
 calls.clear();
 
+const solPlan = await reader.createFeed({ mint: WIF, dryRun: true, payer: PAYER, variant: 'new', quote: 'SOL' });
+log(`dryRun WIF SOL-quoted: ${solPlan.ticker} ${solPlan.args.quote} pools ${solPlan.pools.map((p) => `${p.venue}:${p.pool}`).join(',')} steps ${solPlan.steps.map((s) => s.kind)} total ${solPlan.totalLamports} + ${solPlan.tariffCola} COLA`);
+assert.equal(solPlan.args.quote, 'SOL');
+assert.ok(solPlan.steps.length >= 1 && solPlan.pools.length >= 1);
+calls.clear();
+
 const creator = new Mimir({ wallet: rejecting, rpc: RPC });
 const events: string[] = [];
 await assert.rejects(creator.createFeed({ mint: WIF, variant: 'new', onStep: (e) => { events.push(`${e.kind}:${e.state}`); } }),

@@ -11,7 +11,7 @@ import { MIMIR_V1_NATIVE_MINT } from "../v1/composite.js";
 import { validateCompositePrefix } from "../v1/publication.js";
 import * as C from "../v1/layout/common.js";
 import * as K from "../v1/layout/classic.js";
-import { DEFAULT_RPC, HINTS, MimirError, registerMimirErrorClassifier, type MimirErrorCode, type MimirRetry } from "./error.js";
+import { DEFAULT_RPC, HINTS, MimirError, registerMimirErrorClassifier, retryOfProgramCode, type MimirErrorCode, type MimirRetry } from "./error.js";
 
 /** Deployed Mimir programs. Devnet has no live Mimir deployment. */
 export const MIMIR_PROGRAM_IDS = Object.freeze({ mainnet: MIMIR_V1_MAINNET_PROGRAM_ID });
@@ -83,8 +83,6 @@ export type MimirAccount = { address: string; owner: string; executable: boolean
 
 export { MimirError, DEFAULT_API } from "./error.js";
 export type { MimirErrorCode, MimirRetry } from "./error.js";
-const NOW_CODES = new Set([15, 50, 56, 59]);
-const LATER_CODES = new Set([16, 28, 29, 30, 31, 32, 33, 93, 129, 130]);
 registerMimirErrorClassifier((error: unknown, options: { program?: string; instructions?: readonly { programAddress: string }[] } = {}): MimirError => {
   const program = options.program ?? MIMIR_V1_MAINNET_PROGRAM_ID;
   const message = String((error as Error)?.message ?? error);
@@ -96,8 +94,7 @@ registerMimirErrorClassifier((error: unknown, options: { program?: string; instr
   const parsed = parseMimirProgramError(error, { programId: program });
   const named = parsed !== null && `${parsed.rawMessage}\n${parsed.logs.join("\n")}`.includes(program);
   if (!parsed || (!named && options.instructions?.[parsed.instructionIndex ?? -1]?.programAddress !== program)) return other("UNKNOWN", "never");
-  const retry: MimirRetry = NOW_CODES.has(parsed.code) ? "now"
-    : parsed.code === 14 ? "after-refresh" : LATER_CODES.has(parsed.code) ? "later" : "never";
+  const retry = retryOfProgramCode(parsed.code);
   const name = parsed.name ?? `Custom${parsed.code}`;
   return new MimirError(parsed.code, `Mimir program error ${parsed.code} (${name})`, retry,
     { name, hint: mimirProgramErrorUserMessage(parsed) ?? HINTS[retry], cause: error });
