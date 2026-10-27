@@ -25,7 +25,7 @@ for (const [format, root] of [["ESM", await import("@quantulabs/mimir-sdk")], ["
   }
 }
 for (const [format, entry] of [["ESM", await import("@quantulabs/mimir-sdk/create")], ["CJS", createRequire(import.meta.url)("@quantulabs/mimir-sdk/create")]] as const) {
-  for (const name of ["prepareFeed", "createFeed", "jupiterSwapBuild", "keyPairSigner", "toleranceLine", "validateJupiterCollateralBuild", "confirmSignature"]) {
+  for (const name of ["planFeed", "prepareFeed", "prepareCompositeStep", "createFeed", "jupiterSwapBuild", "keyPairSigner", "toleranceLine", "validateJupiterCollateralBuild", "confirmSignature"]) {
     if (typeof (entry as Record<string, unknown>)[name] !== "function") throw new Error(`${format} ./create must export ${name}`);
   }
 }

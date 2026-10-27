@@ -2,6 +2,11 @@
 
 TypeScript SDK for [Mimir](https://mimirfeeds.io/docs/), a Solana oracle that calculates token and index prices onchain from liquidity-pool accounts. Each feed stores its latest price in a feed account. A refresh instruction, which anyone can send, recalculates it from the pools. A program that needs a current price puts that refresh in its own transaction, just before the instruction that reads it.
 
+Glossary:
+- classic feed = Source Feed = `kind: "token"`: a price from liquidity pools.
+- composite = index = Composite Feed = `kind: "index"`: a weighted basket of classic feeds.
+- `feed` = the feed account address (base58); `feedId` = the feed's 32-byte id (encoded as an address).
+
 Status: beta. The subpaths `./advanced`, `./beta` and `./v1` are advanced and may change ([docs/ADVANCED.md](./docs/ADVANCED.md)).
 
 ## Install
@@ -76,11 +81,11 @@ const s = scoreFeed({ pools: info.pools, capBps: info.maxDispersionBps }); // { 
 
 ```ts
 import { generateKeyPairSigner } from "@solana/kit";
-import { prepareFeed, createFeed, keyPairSigner } from "@quantulabs/mimir-sdk/create";
+import { planFeed, createFeed, keyPairSigner } from "@quantulabs/mimir-sdk/create";
 
 const rpc = "https://your-rpc.example"; // your own mainnet RPC
 const { address: payer, keyPair } = await generateKeyPairSigner(); // a script; fund this address with SOL first
-const plan = await prepareFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", rpc });
+const plan = await planFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", rpc });
 console.log(plan.steps.map((s) => s.kind), plan.totalLamports, plan.tariffCola, plan.warnings); // ["buy-cola", "create+price"]; totalLamports excludes the COLA tariff
 const receipt = await createFeed(plan, { sign: await keyPairSigner(keyPair), rpc }); // or (s) => wallet.signTransaction(s.transaction.serializedTransaction)
 console.log(receipt.state, receipt.feed, receipt.price?.price); // "ready" | "failed" | "pending"
@@ -88,14 +93,16 @@ console.log(receipt.state, receipt.feed, receipt.price?.price); // "ready" | "fa
 
 In an app, the user's wallet signs: pass `payer` = the wallet address and `sign: (step) => wallet.signTransaction(step.transaction.serializedTransaction)`; `sign(step)` is called once per transaction with its review.
 
-A classic feed on chosen pools: `prepareFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", pools: [POOL], recipe: "native-bounded", rpc })`.
+A classic feed on chosen pools: `planFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", pools: [POOL], recipe: "native-bounded", rpc })`.
 
-`prepareFeed` builds and signs nothing: it returns the steps, the estimated SOL, the prompts, each pool's recipes with their trade-off, and warnings. `createFeed` builds each step just in time, hands its exact review (simulated debit, network fee, writes, compute, bytes) to `sign`, sends the same bytes every second until processed, and waits for `finalized` before the next step. Two wallet approvals by default: the SOL→COLA purchase in its own transaction, then CREATE with the first price in the same transaction (a pair too large for one transaction falls back to CREATE, then the first price). A wallet that changes anything but the network fee is refused with `REVIEW_CHANGED`; nothing is sent.
+Naming: `plan*` returns a plan (`planFeed`, `planComposite`); `prepare*Step` builds one step to sign (`prepareStep`, `prepareCompositeStep`); `create*` runs the plan. `prepareFeed` and `prepareComposite` remain as deprecated aliases.
+
+`planFeed` builds and signs nothing: it returns the steps, the estimated SOL, the prompts, each pool's recipes with their trade-off, and warnings. `createFeed` builds each step just in time, hands its exact review (simulated debit, network fee, writes, compute, bytes) to `sign`, sends the same bytes every second until processed, and waits for `finalized` before the next step. Two wallet approvals by default: the SOL→COLA purchase in its own transaction, then CREATE with the first price in the same transaction (a pair too large for one transaction falls back to CREATE, then the first price). A wallet that changes anything but the network fee is refused with `REVIEW_CHANGED`; nothing is sent.
 
 - Recipes: `default` (spot; never pauses), `native-bounded` (Raydium CLMM/CPMM, Meteora DLMM; market-eligible, may pause on a sharp jump), `current-point` (Meteora DLMM). Interval recipes throw `NOT_SUPPORTED` for now.
 - Pools: pass `pools`, or the deepest eligible DexScreener pool is used (addresses only, never prices).
 - The COLA purchase defaults to Jupiter's keyless `GET /swap/v2/build` (public, rate-limited); pass `jupiterSwapBuild({ apiKey })` with a free key or your own `buildSwap`. Every build is validated and simulated before you sign.
-- Pass your own `rpc` (required by `createFeed`; it is kept out of the plan): a load-balanced RPC is read monotonically (`minContextSlot`). After a send, the wait polls once per second and rides out 429 and transport errors (Retry-After honoured). If the outcome stays unknown, the receipt is `pending`: check later and call `prepareFeed` again to resume. Errors: `TICKER_TAKEN`, `UNPRICEABLE`, `INSUFFICIENT_SOL`, `SWAP_UNAVAILABLE`, `REVIEW_CHANGED`, `NOT_SUPPORTED`.
+- Pass your own `rpc` (required by `createFeed`; it is kept out of the plan): a load-balanced RPC is read monotonically (`minContextSlot`). After a send, the wait polls once per second and rides out 429 and transport errors (Retry-After honoured). If the outcome stays unknown, the receipt is `pending`: check later and call `planFeed` again to resume. Errors: `TICKER_TAKEN`, `UNPRICEABLE`, `INSUFFICIENT_SOL`, `SWAP_UNAVAILABLE`, `REVIEW_CHANGED`, `NOT_SUPPORTED`.
 
 ### What it costs
 

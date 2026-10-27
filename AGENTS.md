@@ -45,8 +45,8 @@ const { instructions } = await withFreshPrice({ feeds: ["COLA"], instructions: [
 ## Create a feed (from code)
 
 ```ts
-import { prepareFeed, createFeed } from "@quantulabs/mimir-sdk/create";
-const plan = await prepareFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", rpc: RPC_URL });
+import { planFeed, createFeed } from "@quantulabs/mimir-sdk/create";
+const plan = await planFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", rpc: RPC_URL });
 const receipt = await createFeed(plan, { sign: (s) => wallet.signTransaction(s.transaction.serializedTransaction), rpc: RPC_URL });
 // a script: const { address: payer, keyPair } = await generateKeyPairSigner(); // @solana/kit; sign: await keyPairSigner(keyPair)
 ```
@@ -54,7 +54,7 @@ const receipt = await createFeed(plan, { sign: (s) => wallet.signTransaction(s.t
 - Show `plan.steps`, `plan.totalLamports` and `plan.warnings` before asking for any approval; show each `step.review` before its signature.
 - Two approvals by default: the COLA purchase (own transaction, paid in SOL), then CREATE with the first price. Never merge them.
 - Interval recipes throw `NOT_SUPPORTED`; use `default`, `native-bounded` or `current-point`.
-- `createFeed` needs your own RPC. A `pending` receipt means a step was sent and its outcome is unknown: never re-sign; call `prepareFeed` again later to resume.
+- `createFeed` needs your own RPC. A `pending` receipt means a step was sent and its outcome is unknown: never re-sign; call `planFeed` again later to resume.
 - Costs: ticker tariff in COLA (standard COLA by ticker length: 2 letters 200,000, 3 letters 40,000, 4 letters 10,000, 5+ 4,000; set by governance, the plan returns the live value as `tariffColaRaw` / `tariffCola`; `plan.totalLamports` excludes it: the buy-cola step buys it with SOL and its review shows the SOL amount), locked rent (V1 feeds cannot be closed), network fees. No Mimir fee on the classic first price or refreshes.
 - Ticker tariff (standard COLA; set by governance, the plan returns the live value):
 

@@ -44,7 +44,7 @@ export type StepReview = { debitLamports: bigint; networkFeeLamports: bigint; wr
 export type StepToSign = { kind: StepKind; index: number; transaction: MimirBetaUnsignedTransaction; review: StepReview };
 export type SignStep = (step: StepToSign) => Promise<Uint8Array>;
 export type StepEvent = { kind: StepKind; state: 'prepared' | 'signed' | 'sent'; signature?: string } | { kind: StepKind; state: 'finalized'; signature: string; slot: bigint };
-/** `pending`: a step was sent but its outcome is unknown (RPC unreachable); call `prepareFeed` again later to resume. */
+/** `pending`: a step was sent but its outcome is unknown (RPC unreachable); call `planFeed` again later to resume. */
 export type FeedReceipt = { state: 'ready' | 'failed' | 'pending'; feed: string; signatures: { kind: StepKind; signature: string; slot: bigint }[]; price: Price | null; error?: MimirError };
 
 const fail = (code: MimirErrorCode, message: string, cause?: unknown, retry: 'never' | 'later' = 'never'): never => { throw new MimirError(code, message, retry, { cause }); };
@@ -338,7 +338,7 @@ function backoff() {
 
 /** Signs, sends (same bytes rebroadcast each second until processed or expired) and waits for `finalized`, step by step. */
 export function createFeed(plan: FeedPlan, opts: CreateOptions): Promise<FeedReceipt> {
-  return runPlan(plan, prepareStep, opts, ['createFeed', 'prepareFeed']);
+  return runPlan(plan, prepareStep, opts, ['createFeed', 'planFeed']);
 }
 
 export type CreateOptions = { sign: SignStep; onStep?: (event: StepEvent) => void; rpc?: string; wsUrl?: string };
