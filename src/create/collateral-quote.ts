@@ -17,11 +17,13 @@ export const ASSOCIATED_TOKEN_PROGRAM = address('ATokenGPvbdGVxr1b2hvZbsiqW5xWH2
 export const SYSTEM_PROGRAM = address('11111111111111111111111111111111');
 export const JUPITER_PROGRAM = address('JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4');
 export const U64_MAX = (1n << 64n) - 1n;
+/** @internal */
 export const PROBE_LAMPORTS = 1_000n;
 export const SLIPPAGE_BPS = 100;
 const BUILD_RATE_LIMIT_RETRIES = 12;
 let rateLimitedUntil = 0;
 
+/** @internal */
 export class QuoteRateLimitedError extends Error {
   constructor(readonly retryAt: number) { super('Collateral quote provider is rate limited'); }
 }
@@ -50,6 +52,7 @@ export interface PreparedCollateralPurchase {
   readonly fingerprints: unknown;
 }
 
+/** @internal */
 export function assertMessageInput(transaction: Pick<MimirBetaUnsignedTransaction, 'instructions'>, authority: Address, source: Address, inputLamports: bigint): void {
   const transfers = transaction.instructions.filter(({ programAddress, accounts, data }) =>
     programAddress === SYSTEM_PROGRAM && accounts[0]?.address === authority && accounts[1]?.address === source &&
@@ -152,6 +155,7 @@ export function retryAfterMs(value: string | null, cap = 5_000): number {
   return Math.min(cap, Math.max(0, Number.isFinite(delay) ? delay : 2_000));
 }
 
+/** @internal */
 export function amountFor(required: bigint, input: bigint, guaranteedOutput: bigint): bigint {
   if (required <= 0n || input <= 0n || guaranteedOutput <= 0n) throw new Error('COLA quote cannot cover the required amount');
   const amount = (required * input + guaranteedOutput - 1n) / guaranteedOutput + 1n;
@@ -191,6 +195,7 @@ export function simulationAccount(accountAddress: Address, value: unknown): Mimi
     lamports: uint(row.lamports, 'simulated account lamports'), data });
 }
 
+/** @internal */
 export async function buildQuote(args: {
   url: URL;
   /** The app backend wraps the build in `{ success, data }`; Jupiter returns it bare. */
@@ -236,6 +241,7 @@ export interface SizedCollateralRoute {
 export type EstimateCollateralRoute = SizedCollateralRoute & Readonly<{ authority: Address; collateralMint: Address;
   collateralTokenAccount: Address; shortfallRaw: bigint; expiresAt: number }>;
 
+/** @internal */
 export async function sizeCollateralPurchaseQuote(args: {
   readonly buildSwap: BuildSwap;
   readonly authority: Address;

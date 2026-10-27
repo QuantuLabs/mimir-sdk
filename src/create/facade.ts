@@ -300,7 +300,7 @@ function computeUnitLimit(message: Uint8Array): number | null {
   return Number(m.configValues[(m.configMask & 3) === 3 ? 1 : 0]!.value);
 }
 
-/** The wallet admission of a signed step and its fee-payer signature: TxV1 is message-first, the signature slots trail the message. */
+/** @internal The wallet admission of a signed step and its fee-payer signature: TxV1 is message-first, the signature slots trail the message. */
 export async function admitSigned(transaction: MimirBetaUnsignedTransaction, payer: string, signed: Uint8Array) {
   const admission = await admitMimirBetaWalletSignedTransactionV1({ transaction, walletAddress: payer as Address, walletSignedTransaction: signed })
     .catch((e) => fail('REVIEW_CHANGED', 'the wallet changed this transaction beyond the network fee; nothing was sent', e));
@@ -343,7 +343,7 @@ export function createFeed(plan: FeedPlan, opts: CreateOptions): Promise<FeedRec
 
 export type CreateOptions = { sign: SignStep; onStep?: (event: StepEvent) => void; rpc?: string; wsUrl?: string };
 type RunnablePlan = { feed: string; args: Endpoints & { payer: string }; steps: PlannedStep[] };
-/** The shared sign/send/wait loop of `createFeed` and `createComposite`. */
+/** @internal The shared sign/send/wait loop of `createFeed` and `createComposite`. */
 export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P, index: number) => Promise<StepToSign & { prepared?: MimirBetaPreparedStep }>,
   opts: CreateOptions, [create, resume]: [string, string]): Promise<FeedReceipt> {
   const rpcUrl = opts.rpc ?? rpcOf(plan.args);
