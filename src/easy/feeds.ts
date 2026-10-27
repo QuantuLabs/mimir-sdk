@@ -1,7 +1,8 @@
 import type { Address } from "@solana/kit";
 import { listV1ClassicFeeds, listV1Composites } from "../v1/discovery.js";
 import type { MimirBetaProgramAccountsRpc } from "../beta/pairFeeds.js";
-import { decodePrice, MimirError, MIMIR_PROGRAM_IDS, readFeeds, rpcCall, type PriceOptions } from "./price.js";
+import { decodePrice, MimirError, MIMIR_PROGRAM_IDS, readFeeds, rpcCall, type Price, type PriceOptions } from "./price.js";
+import { getPrices, type GetPriceOptions } from "./refresh.js";
 
 /**
  * Every Mimir feed: address, ticker and kind. Needs an RPC that allows `getProgramAccounts` (Solana's public RPC does not):
@@ -19,4 +20,25 @@ export async function listFeeds(opts: PriceOptions & { rpc: string }): Promise<{
   const out = await Promise.all(read.accounts.map((a) => decodePrice(a, { slot: read.slot, program }).then(
     (p) => ({ feed: p.feed, ticker: p.ticker, kind: p.kind }), () => null)));
   return out.filter((x) => x !== null);
+}
+
+/**
+ * Polls `getPrices` every `intervalMs` (default 5,000) and calls `onPrice` with each price. A failed poll is passed to
+ * `onError` when given. Returns the unsubscribe function.
+ */
+export function watchPrices(feeds: readonly string[], onPrice: (price: Price) => void,
+  opts: GetPriceOptions & { intervalMs?: number; onError?: (error: unknown) => void } = {}): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tick = async () => {
+    try {
+      const prices = await getPrices(feeds, opts);
+      if (!stopped) prices.forEach(onPrice);
+    } catch (e) {
+      if (!stopped) opts.onError?.(e);
+    }
+    if (!stopped) timer = setTimeout(tick, opts.intervalMs ?? 5000);
+  };
+  void tick();
+  return () => { stopped = true; clearTimeout(timer); };
 }
