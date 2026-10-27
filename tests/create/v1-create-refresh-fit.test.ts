@@ -251,7 +251,7 @@ it('the first-price gate refuses a Classic whose CREATE + first refresh is not F
   r.simulateTransaction = simulated({ err: null, accounts: [null] });
   await expect(d.gate()).rejects.toMatchObject({ code: 'SIMULATION_FAILED' });
   r.simulateTransaction = simulated({ err: { InstructionError: [d.core.length - 1, { Custom: 1 }] }, logs: [] });
-  await expect(d.gate()).resolves.toBeUndefined();
+  await expect(d.gate()).resolves.toMatchObject({ instruction: { data: expect.any(Uint8Array) }, rows: 2 });
   expect(rpc.sendTransaction).not.toHaveBeenCalled();
 });
 

@@ -131,7 +131,7 @@ it('V1 composite draft is one CREATE_COMPOSITE over existing V1 Classics', async
   // I6: CREATE_COMPOSITE + its first tag87 must simulate Fresh; a degraded first price is refused before any approval.
   expect(d.tolerance).toBe(`Tolerance: spread ${d.policy.maxComponentDispersionBps / 100}% · confidence ${d.policy.maxComponentConfidenceBps / 100}%.`);
   const simulate = await d.gate();
-  await expect(simulate()).resolves.toBeUndefined();
+  await expect(simulate()).resolves.toMatchObject({ instruction: { data: expect.any(Uint8Array) }, rows: 2 });
   const degraded = firstPriceComposite(d.composite);
   degraded[104] = 1; degraded[319] = 2; new DataView(degraded.buffer).setUint16(314, 4, true);
   (rpc as { simulateTransaction: unknown }).simulateTransaction = () => ({ send: async () => ({ context: { slot: 9n },
@@ -233,8 +233,10 @@ it('V1 all-new composite journey reviews the first child CREATE_CLASSIC and proj
   expect([prefix.instructions.length, prefix.instructions[0]!.programAddress, prefix.instructions[0]!.accounts.length, prefix.maxAuthorityDebitLamports])
     .toEqual([1, MEDIA_MEMO_PROGRAM, 0, 0n]);
   expect(new TextDecoder().decode(prefix.instructions[0]!.data)).toBe(`mimir-media:v1:${sha}`);
-  expect([!!memoArgs[1]!.callerPrefix, !!memoArgs[2]!.callerPrefix]).toEqual([true, false]);
-  expect((memoArgs[2] as { instructions: { data: Uint8Array }[] }).instructions.at(-1)!.data[0]).toBe(93);
+  // The merged review with the memo is too large: today's path runs unchanged, memo first, then without it.
+  const merged = (i: number) => !!(memoArgs[i] as { firstPrice?: object }).firstPrice;
+  expect([!!memoArgs[1]!.callerPrefix, merged(1), !!memoArgs[2]!.callerPrefix, merged(2), !!memoArgs[3]!.callerPrefix, merged(3)]).toEqual([true, true, true, false, false, false]);
+  expect((memoArgs[3] as { instructions: { data: Uint8Array }[] }).instructions.at(-1)!.data[0]).toBe(93);
   expect(j.state.operations.map((o) => o.operationId)).toEqual(['child:0', 'root']);
   expect(j.root?.stepIds).toEqual(['composite:activate']);
   expect(j.packets.map((p) => p.operationId)).toEqual(['child:0', 'root']);

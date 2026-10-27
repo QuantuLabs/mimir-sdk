@@ -12,6 +12,7 @@ import { decodeMimirBetaAdminContext, decodeMimirBetaSplTokenAccount } from '../
 import { FinalizedRpcReader, type MimirBetaReconciliationRpc } from '../beta/rpc.js';
 import { MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaExpiryFinalizingError } from '../beta/errors.js';
 import { mimirAutoCompositePolicy, mimirMeasureSlotMs } from '../beta/params.js';
+import { isMimirClassicIntervalRecipe } from '../beta/live.js';
 import { buildMimirBetaComputeUnitLimitInstruction as mimirComputeUnitLimitInstruction } from '../beta/liveAbi.js';
 import { observeMimirBetaReceipt, observeMimirBetaReceiptChain } from '../beta/reconciliation.js';
 import { type MimirBetaCompositeJourneyNextV1, type MimirBetaCompositeJourneyOperationId, type MimirBetaPreparedCompositeJourney, type PrepareCompositeFeedArgs, type PrepareCompositeFeedJourneyArgs, type PrepareSimpleFeedArgs } from '../beta/creation.js';
@@ -95,7 +96,7 @@ function createSpecs(deps: V1CreationDependencies, a: Readonly<{ target: Address
 async function reviewed(deps: V1CreationDependencies, a: Readonly<{ kind: 'classic' | 'composite'; authority: Address; feedId: Address; feed: Address;
   ticker: string; displayName: string | null; variant?: number; coherence?: FundingFrame; contextSlot?: bigint; core: readonly MimirBetaInstruction[]; specs: Spec[]; draft: object;
   selectedPools: MimirBetaPreparedCreation['selectedPools']; landed?: string; landedSlot?: bigint;
-  funding?: Pick<PrepareSimpleFeedArgs, 'authority' | 'creatorCollateralTokenAccount' | 'allowCollateralFunding' | 'estimateFundingCosts' | 'fullCollateralPurchase'>; protocolFeeLamports?: bigint; definition?: (data: Uint8Array) => boolean; memo?: string; gate?: () => Promise<void>; tolerance?: string }>): Promise<MimirBetaPreparedCreation> {
+  funding?: Pick<PrepareSimpleFeedArgs, 'authority' | 'creatorCollateralTokenAccount' | 'allowCollateralFunding' | 'estimateFundingCosts' | 'fullCollateralPurchase'>; protocolFeeLamports?: bigint; definition?: (data: Uint8Array) => boolean; memo?: string; gate?: () => Promise<FirstPrice | void>; tolerance?: string }>): Promise<MimirBetaPreparedCreation> {
   const { canonicalDraftJson, draftHash } = await createDraftHash(a.draft);
   const stepId = a.kind === 'classic' ? 'classic:activate' as const : 'composite:activate' as const;
   const step = { stepId, stage: 'mimir-create' as const, ordinal: 0, prerequisiteStepIds: [], requiredSigners: [a.authority], expectedWrites: [] };
@@ -116,18 +117,31 @@ async function reviewed(deps: V1CreationDependencies, a: Readonly<{ kind: 'class
   if (a.landedSlot !== undefined) throw new Error(DEFINITION_CHANGED);
   if (a.funding) await requireFunding(deps, a.funding, { draftHash, feedId: a.feedId, resolvedVariant: a.variant,
     selectedPools: a.selectedPools ?? undefined }, [{ core: a.core, specs: a.specs, protocolFeeLamports: a.protocolFeeLamports ?? 0n }], contextSlot, a.coherence, a.tolerance);
-  await a.gate?.();
-  const review = (memo?: string) => prepareReview({ dependencies: deps, contextSlot, strictSimulation: true, draftHash, plan, step, instructions: a.core,
-    specs: a.specs, target, ...(memo ? { callerPrefix: { instructions: [mediaMemoInstruction(memo)], maxAuthorityDebitLamports: 0n } } : {}) });
-  const next = await review(a.memo).catch((error: unknown) => {
+  const first = await a.gate?.();
+  const review = (memo?: string, merged?: FirstPrice) => prepareReview({ dependencies: deps, contextSlot, strictSimulation: true, draftHash, plan, step, instructions: a.core,
+    specs: a.specs, target, ...(memo ? { callerPrefix: { instructions: [mediaMemoInstruction(memo)], maxAuthorityDebitLamports: 0n } } : {}),
+    ...(merged ? { firstPrice: { instructions: [merged.instruction] }, refreshRows: merged.rows } : {}) });
+  const today = () => review(a.memo).catch((error: unknown) => {
     if (!a.memo || !(error instanceof MimirBetaError && ['TRANSACTION_TOO_LARGE', 'CREATION_TOO_LARGE', 'CALLER_PREFIX_REFUSED'].includes(error.code))) throw error;
     return review();
   });
+  // CREATE + first price in one transaction, all or nothing: too large or out of compute is today's 2-transaction path, memo rule included.
+  const next = first ? await review(a.memo, first).catch((error: unknown) => {
+    if (error instanceof MimirBetaError && ['TRANSACTION_TOO_LARGE', 'CREATION_TOO_LARGE', 'CALLER_PREFIX_REFUSED'].includes(error.code)) return today();
+    if (error instanceof MimirBetaSimulationError && error.logs.some((log) => /exceeded CUs meter|Computational budget exceeded/.test(log))) return today();
+    if (error instanceof MimirBetaSimulationError && error.instructionIndex === (a.memo ? 1 : 0) + a.core.length) {
+      throw new UnpriceableFeedError(`${a.ticker}: its first price fails (${error.rejection ?? error.customCode ?? error.errorKind}). Choose other pools. Nothing was sent.`);
+    }
+    throw error;
+  }) : await today();
   a.coherence?.context.observe(next.review.simulation.contextSlot);
   return { ...base, plan: { ...plan, steps: [next.step] }, next,
     reconciliation: { steps: [{ stepId, state: 'reviewable', finalizedSignature: null, observedSlot: null }], action: 'review-next-step',
       nextStepId: stepId, observedSlot: next.review.simulation.contextSlot }, ...(a.tolerance ? { tolerance: a.tolerance } : {}) };
 }
+
+/** The created feed's first tag 89 / 87, built from the definition, and the row count its compute reserve covers. */
+type FirstPrice = Readonly<{ instruction: MimirBetaInstruction; rows: number }>;
 
 type FundingStep = Readonly<{ core: readonly MimirBetaInstruction[]; specs: readonly Spec[]; protocolFeeLamports: bigint }>;
 
@@ -376,7 +390,11 @@ async function assertV1ClassicRefreshFits(deps: V1CreationDependencies, args: Pr
       sourceSetRevision: 1n, planHash: v1.planHash, converterSourceCount: sol?.rows.length ?? 0, feedConfigRevision: 1n, ringNewestSlots: rows.map(() => 0n), maxReuseAgeSlots: 0 } });
   await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: NO_IDENTITY, lastValidBlockHeight: 0n,
     instructions: [mimirComputeUnitLimitInstruction(mimirV1RefreshComputeUnitLimit(rows.length)), instruction] });
-  return () => assertFirstPriceFresh(deps, args, v1, instruction, rows.length);
+  const interval = args.recipes?.some((recipe) => isMimirClassicIntervalRecipe(recipe)) ?? false;
+  return async (): Promise<FirstPrice | void> => {
+    await assertFirstPriceFresh(deps, args, v1, instruction, rows.length);
+    if (!interval) return { instruction, rows: rows.length };
+  };
 }
 
 type SimulationRpc = { simulateTransaction(wire: string, config: object): { send(): Promise<{ value: { err: unknown; logs?: unknown; accounts?: readonly ({ data: readonly string[] } | null)[] | null } }> } };
@@ -440,11 +458,11 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
     request: { compositeFeedId: Uint8Array.from(getAddressEncoder().encode(a.feedId)), expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
       componentSourceConfigRevisions: rows.map(() => 1n), maxRefreshFeeLamports: a.admin.compositeRefreshFeeLamports,
       componentRingNewestSlots: rows.map(() => 0n), converterRingNewestSlots: converterRows.map(() => 0n), maxReuseAgeSlots: 0 } });
-  return async () => {
+  return async (): Promise<FirstPrice | void> => {
     const bytes = await simulateFirstPrice(deps, args.ticker, args.authority, a.core, refresh, vectors.length, a.composite);
     if (!bytes) return;
     const after = decodeV1CompositeFeed(bytes, a.composite), s = after.snapshot;
-    if (s.status === 0 && s.priceState === 0 && s.conditions === 0 && s.conditionedRows === 0 && s.priceMantissa > 0n) return;
+    if (s.status === 0 && s.priceState === 0 && s.conditions === 0 && s.conditionedRows === 0 && s.priceMantissa > 0n) return { instruction: refresh, rows: vectors.length };
     const named = after.rows.flatMap((row, i) => {
       const ring = ringOf(row.ring), who = a.feeds[i] ? decodeV1Ticker(a.feeds[i]!.definition.ticker) ?? `Component ${i + 1}` : `Component ${i + 1}`;
       return !ring ? [] : [...(ring.lastConfidenceBps > a.policy.maxComponentConfidenceBps ? [`${who}: pool confidence ${pct(ring.lastConfidenceBps)} · limit ${pct(a.policy.maxComponentConfidenceBps)}`] : []),
@@ -685,9 +703,9 @@ type StatusRpc = { getSignatureStatuses(s: readonly string[]): { send(): Promise
 type ReviewedCreate = Awaited<ReturnType<typeof authenticateMimirBetaReviewedStep>>['review'];
 const NOT_SAME_CREATE = 'The replacement is not the same reviewed V1 CREATE; a new intent needs a new review';
 
-/** Subject and core CREATE instructions (caller prefix and compute-budget config excluded); only runtime-dependent hashes may move. */
+/** Subject and core CREATE instructions (caller prefix, first-price suffix and compute-budget config excluded); only runtime-dependent hashes may move. */
 const createIntent = (r: ReviewedCreate) => JSON.stringify([r.cluster, r.programId, r.authority, r.draftHash, r.stepId, r.kind, r.feedId, r.feed,
-  r.identityAsset, r.ticker, r.instructions.slice(r.callerPrefix?.instructionCount ?? 0)]);
+  r.identityAsset, r.ticker, r.instructions.slice(r.callerPrefix?.instructionCount ?? 0, r.instructions.length - (r.firstPrice?.instructionCount ?? 0))]);
 
 async function assertV1Replacement(prior: MimirBetaStageReceipt, next: ReviewedCreate) {
   if (createIntent((await authenticateMimirBetaReviewedStep(prior)).review) !== createIntent(next)) throw new Error(NOT_SAME_CREATE);

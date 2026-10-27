@@ -113,7 +113,7 @@ function matchers(actual: unknown, negate: boolean) {
 }
 type Matchers = ReturnType<typeof matchers>;
 type Async = { [K in keyof Matchers]: (...a: Parameters<Matchers[K]>) => Promise<void> };
-expect.any = (type: Fn) => new Any(type) as never;
+expect.any = (type: Function) => new Any(type as Fn) as never;
 expect.soft = (actual: unknown, _label?: string) => expect(actual);
 expect.objectContaining = (value: object) => new Containing(value) as never;
 export function expect(actual: unknown, _message?: string): any {
