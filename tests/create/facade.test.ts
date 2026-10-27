@@ -5,7 +5,9 @@ import { createKeyPairFromPrivateKeyBytes } from "@solana/keys";
 import { getAddressFromPublicKey, type Address } from "@solana/addresses";
 import * as create from "../../src/create/index.js";
 import { jupiterSwapBuild, keyPairSigner, prepareFeed } from "../../src/create/index.js";
-import { admitSigned } from "../../src/create/facade.js";
+import { admitSigned, typed } from "../../src/create/facade.js";
+import { InsufficientSolError } from "../../src/create/errors.js";
+import { MimirBetaError } from "../../src/beta/errors.js";
 import { getTransactionDecoder } from "@solana/transactions";
 import bs58 from "bs58";
 import { validateJupiterCollateralBuild } from "../../src/create/collateral-funding.js";
@@ -52,6 +54,16 @@ assert.equal(marketEligible("current-point", { adapterType: 3, adapterVersion: 0
 
 // Refusal before any RPC: a malformed ticker.
 await assert.rejects(prepareFeed({ payer: taker, ticker: "bad-t", baseMint: SOL, quote: "USDC", pools: [] }), (e: MimirError) => e.code === "INVALID_INPUT");
+
+// Per-code hints: funding is retried later and says what it covers; an unsupported recipe names the supported ones; a bad mint names the field.
+const short = (() => { try { return typed(new InsufficientSolError(14_256_900n, 1_000_000n)); } catch (e) { return e as MimirError; } })();
+assert.equal(short.code, "INSUFFICIENT_SOL"); assert.equal(short.retry, "later");
+assert.match(short.message, /0\.0142569 SOL for this step and the next \(the COLA purchase/);
+assert.equal(short.hint, "Fund the payer with the amount in the message, then call createFeed again.");
+assert.equal(new MimirError("NOT_SUPPORTED", "x", "never").hint, "Use recipe default, native-bounded or current-point.");
+const mint = (() => { try { return typed(new MimirBetaError("INVALID_ARGUMENT", "base mint address invalid")); } catch (e) { return e as MimirError; } })();
+assert.equal(mint.code, "INVALID_INPUT"); assert.equal(mint.message, "baseMint is not a valid mint address");
+assert.equal(mint.hint, "Fix this input: baseMint is not a valid mint address.");
 
 // (b) The wallet admission: the signed reviewed bytes pass; a non-fee rewrite is refused (createFeed maps it to REVIEW_CHANGED).
 const pair = await createKeyPairFromPrivateKeyBytes(new Uint8Array(32).fill(3));

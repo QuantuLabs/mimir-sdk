@@ -95,6 +95,8 @@ const CODE_HINTS: Partial<Record<MimirErrorCode, (message: string) => string>> =
   TICKER_NOT_FOUND: () => "List feeds with listFeeds({ rpc }) or browse https://app.mimirfeeds.io, or pass a feed address.",
   INVALID_INPUT: (message) => `Fix this input: ${message}.`,
   TICKER_TAKEN: () => "Choose another ticker.",
+  INSUFFICIENT_SOL: () => "Fund the payer with the amount in the message, then call createFeed again.",
+  NOT_SUPPORTED: () => "Use recipe default, native-bounded or current-point.",
 };
 
 /** Every error the easy API throws. `code` is a Mimir program error number or an SDK code. */

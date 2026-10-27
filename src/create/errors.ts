@@ -24,7 +24,7 @@ export function exactSol(lamports: bigint): string {
 }
 export class InsufficientSolError extends Error {
   constructor(readonly requiredLamports: bigint, readonly balanceLamports: bigint) {
-    super(`You need ${exactSol(requiredLamports)} SOL for this step (you have ${exactSol(balanceLamports)} SOL). Add ${exactSol(requiredLamports - balanceLamports)} SOL, then try again. Nothing was sent.`);
+    super(`You need ${exactSol(requiredLamports)} SOL for this step and the next (the COLA purchase, then the feed creation and its first price; you have ${exactSol(balanceLamports)} SOL). Add ${exactSol(requiredLamports - balanceLamports)} SOL, then try again. Nothing was sent.`);
   }
 }
 brand('InsufficientSolError', InsufficientSolError);

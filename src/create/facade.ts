@@ -6,7 +6,7 @@ import { getCompiledTransactionMessageDecoder } from '@solana/transaction-messag
 import { MimirError, DEFAULT_RPC, decodePrice, type MimirErrorCode, type Price } from '../easy/price.js';
 import { refreshInstructions } from '../easy/refresh.js';
 import { base64, fromBase64 } from '../beta/bytes.js';
-import { MimirBetaCollateralRequiredError } from '../beta/errors.js';
+import { MimirBetaCollateralRequiredError, MimirBetaError } from '../beta/errors.js';
 import { compileMimirBetaTransactionV1, admitMimirBetaWalletSignedTransactionV1, partiallySignMimirBetaTransactionV1 } from '../beta/transactionV1.js';
 import { createMimirBetaStageReceipt, type MimirBetaExpectedWrite, type MimirBetaPreparedStep, type MimirBetaUnsignedTransaction } from '../beta/review.js';
 import { buildMimirBetaComputeUnitLimitInstruction } from '../beta/liveAbi.js';
@@ -164,11 +164,15 @@ async function fresh<T>(run: () => Promise<T>, attempts = 6): Promise<T> {
   }
 }
 
-const typed = (error: unknown): never => {
+export const typed = (error: unknown): never => {
   if (error instanceof MimirError) throw error;
   if ((error as Error)?.name === 'SolanaError' || /fetch failed|HTTP error \(/.test(String((error as Error)?.message))) fail('RPC', String((error as Error)?.message ?? error), error, 'later');
   if (error instanceof UnpriceableFeedError) fail('UNPRICEABLE', error.message, error);
-  if (error instanceof InsufficientSolError) fail('INSUFFICIENT_SOL', error.message, error);
+  if (error instanceof InsufficientSolError) fail('INSUFFICIENT_SOL', error.message, error, 'later');
+  if (error instanceof MimirBetaError && error.code === 'INVALID_ARGUMENT') {
+    const reason = error.message.replace(/^INVALID_ARGUMENT:/, ''), mint = /^(base|quote) mint address invalid$/.exec(reason);
+    fail('INVALID_INPUT', mint ? `${mint[1]}Mint is not a valid mint address` : reason, error);
+  }
   throw MimirError.from(error);
 };
 
