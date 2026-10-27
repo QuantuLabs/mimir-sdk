@@ -25,6 +25,7 @@ const p = await getPrice("COLA", { rpc: RPC_URL }); // ticker or feed address
 - Pass your own `rpc` in production, and always in a browser (the public RPC answers 403 to web pages). On the public RPC, the SDK retries HTTP 429 twice; after a few calls in a row a feed can still fall back to its stored price (`live: false`).
 - `p.mode === "current-point"`: one pool's price at this slot, no history; cap what you risk on it.
 - `p.price` is a `number` for display. For math, use `p.priceX64` (exact, Q64.64); `p.mantissa × 10^p.exponent` is coarse for small prices.
+- `watchPrices(feeds, onPrice, { rpc })` polls `getPrices` (default every 5 s) and returns the unsubscribe function.
 - With your own account reads, call `decodePrice(account, { slot })`. Do not decode feed bytes by hand.
 
 ## Use a price in a transaction (onchain)
@@ -35,7 +36,8 @@ const { instructions } = await withFreshPrice({ feeds: ["COLA"], instructions: [
 ```
 
 - Keep the returned order. Do not insert any instruction (compute budget, ATA creation, another refresh) between the last refresh and the consumer instruction.
-- For `@solana/web3.js` instructions, build the list from `refreshInstructions(feeds, { payer })` and `toWeb3Instruction`: compute budget, refreshes, your instruction.
+- `withFreshPrice` takes SDK or `@solana/web3.js` `TransactionInstruction`s and returns the same type. `simulate: true` sets the compute limit from a simulation, +10%.
+- Pin `(p.feed, p.generation)` in your program.
 - In the consumer program: check the feed account owner equals the program id, check through the Instructions sysvar that the Mimir refreshes sit just before it (with k feeds, at relative positions -k to -1, in the order given), then read the feed account. Examples: https://github.com/QuantuLabs/mimir-cookbook.
 - `simulatePrice(feeds)` previews the refresh without sending.
 
@@ -50,7 +52,7 @@ Catch errors and call `MimirError.from(error)`. Act on `retry`:
 
 ## Do not
 
-- Do not call `getProgramAccounts` to find feeds; resolve tickers with `getPrice`.
+- Do not call `getProgramAccounts` yourself; resolve tickers with `getPrice`, or list every feed with `listFeeds({ rpc })` (needs an RPC that allows `getProgramAccounts`).
 - Do not treat `"needs-refresh"` or `"degraded"` as fresh offchain; a `live: true` result is a simulation, not an onchain state.
 - Do not hardcode byte offsets.
 

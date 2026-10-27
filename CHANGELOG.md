@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.1 - 2026-10-27
+
+### Added
+
+- `listFeeds({ rpc })`: every feed as `{ feed, ticker, kind }`. Needs an RPC that allows `getProgramAccounts`.
+- `watchPrices(feeds, onPrice, { rpc, intervalMs = 5000 })`: polls `getPrices`; returns the unsubscribe function.
+- `Price.generation`: the feed account generation to pin.
+- `withFreshPrice({ simulate: true })` sets the compute-unit limit from a simulation, +10%. `withFreshPrice` also takes web3.js `TransactionInstruction`s and returns the same type.
+
+### Fixed
+
+- A load-balanced RPC whose reads do not converge on one slot: the refresh planning is retried once, then throws `MimirError` `RPC` with `retry: "now"`.
+- Error messages show the RPC host only, never the URL (keys).
+
 ## 0.6.0 - 2026-10-27
 
 First public release.
