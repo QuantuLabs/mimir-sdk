@@ -57,6 +57,7 @@
     "dist/cjs/src",
     "!dist/cjs/src/index.js",
     "!dist/cjs/src/fixtures.js",
+    "dist/cjs/package.json",
     "dist/browser",
     "README.md",
     "LICENSE",
