@@ -37,6 +37,13 @@ it('reports a failure slot only once the failed status is confirmed', async () =
 });
 
 describe('confirmSignature', () => {
+  it('keeps a finalized wait open across a processed-only failure, then re-checks finalized', async () => {
+    const statuses: SignatureStatus[] = [{ err: 'x', confirmationStatus: 'processed', slot: 9 }, null, { err: null, confirmationStatus: 'finalized', slot: 11 }];
+    const outcome = confirmSignature({ ...base(async () => statuses.length > 1 ? statuses.shift()! : statuses[0]!), wsUrl: undefined, commitment: 'finalized' });
+    await expect(outcome).resolves.toBe('confirmed');
+    await expect(confirmSignature({ ...base(async () => ({ err: 'x', confirmationStatus: 'finalized', slot: 12 })), wsUrl: undefined, commitment: 'finalized' })).resolves.toBe('failed');
+  });
+
   it('confirms over WebSocket, reporting processed before confirmed', async () => {
     const getStatus = vi.fn(async () => null);
     const onProcessed = vi.fn();

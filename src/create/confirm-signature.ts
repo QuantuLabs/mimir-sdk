@@ -67,7 +67,10 @@ export function confirmSignature(args: ConfirmSignatureArgs): Promise<SignatureO
     const apply = (status: SignatureStatus): boolean => {
       if (done) return true;
       if (landed(status)) land();
-      if (status && status.err != null) { finish('failed'); return true; }
+      if (status && status.err != null) {
+        if (args.commitment === 'finalized' && status.confirmationStatus !== 'finalized') return false;
+        finish('failed'); return true;
+      }
       if (status?.err === null && observedSlot(status) && ['processed', 'confirmed', 'finalized'].includes(status.confirmationStatus ?? '')) {
         if (!processedSlotNotified) { processedSlotNotified = true; args.onProcessedSlot?.(Number(status.slot)); }
         if (args.commitment === 'processed') { finish('processed'); return true; }
