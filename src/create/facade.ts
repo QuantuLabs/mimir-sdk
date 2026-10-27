@@ -34,8 +34,10 @@ export type FeedArgs = { payer: string; ticker: string; baseMint: string; quote:
   rpc?: string; wsUrl?: string; buildSwap?: BuildSwap };
 export type StepKind = 'buy-cola' | 'create+price' | 'create' | 'first-price';
 export type PlannedStep = { kind: StepKind; costLamports: bigint };
+/** Ticker tariff in COLA (AdminConfig), burned at CREATE; `totalLamports` excludes it: the buy-cola step buys it with SOL and its review shows the SOL amount. */
+export type Tariff = { tariffColaRaw: bigint; tariffCola: string };
 export type FeedPlan = { kind: 'feed'; args: FeedArgs; feed: string; feedId: string; ticker: string; pools: PoolChoice[]; steps: PlannedStep[];
-  prompts: number; totalLamports: bigint; warnings: string[] };
+  prompts: number; totalLamports: bigint; warnings: string[] } & Tariff;
 export type StepReview = { debitLamports: bigint; networkFeeLamports: bigint; writes: readonly MimirBetaExpectedWrite[];
   simulation: { slot: bigint; unitsConsumed: bigint | null; computeUnitLimit: number; bytes: number };
   cola?: { minimumOutRaw: bigint; inputLamports: bigint }; firstPrice: boolean; reviewHash: string };
@@ -48,6 +50,11 @@ export type FeedReceipt = { state: 'ready' | 'failed' | 'pending'; feed: string;
 const fail = (code: MimirErrorCode, message: string, cause?: unknown): never => { throw new MimirError(code, message, 'never', { cause }); };
 const SIGNATURE_FEE = 5_000n, PRIORITY_MICRO_LAMPORTS = 10_000n;
 const networkFee = (cu: number, signatures = 1) => SIGNATURE_FEE * BigInt(signatures) + BigInt(cu) * PRIORITY_MICRO_LAMPORTS / 1_000_000n;
+const NO_TARIFF: Tariff = { tariffColaRaw: 0n, tariffCola: '0' };
+const tariffOf = (e: MimirBetaCollateralRequiredError): Tariff => {
+  const raw = e.requiredAmountRaw, unit = 10n ** BigInt(e.decimals), frac = (raw % unit).toString().padStart(e.decimals, '0').replace(/0+$/, '');
+  return { tariffColaRaw: raw, tariffCola: `${raw / unit}${frac ? `.${frac}` : ''}` };
+};
 const INTERVAL: readonly Recipe[] = ['orca-marker-quiet', 'cpmm-quiet-interval-v2', 'damm-onlyb-interval-v1', 'damm-reserve-interval-v3'];
 
 /** Jupiter's keyless `GET /swap/v2/build` (public default, rate-limited: 0.5 RPS keyless, 1 RPS with a free key). Never a paid API. */
@@ -193,7 +200,7 @@ export async function prepareFeed(args: FeedArgs): Promise<FeedPlan> {
       ?? fail('TICKER_TAKEN', `${args.ticker} is already claimed (ticker claim ${claim})`);
     const steps: PlannedStep[] = [{ kind: 'first-price', costLamports: networkFee(mimirV1RefreshComputeUnitLimit(own.rows)) }];
     return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen }), feed: own.feed, feedId: own.feedId, ticker: args.ticker, pools, steps,
-      prompts: 1, totalLamports: steps[0]!.costLamports, warnings: [`${args.ticker} is your feed without a price yet: only its first price remains`] };
+      prompts: 1, totalLamports: steps[0]!.costLamports, warnings: [`${args.ticker} is your feed without a price yet: only its first price remains`], ...NO_TARIFF };
   }
   const facts = await fundingFacts(c);
   const rows = c.pools.length;
@@ -201,7 +208,7 @@ export async function prepareFeed(args: FeedArgs): Promise<FeedPlan> {
     const next = facts.next ?? fail('PLAN_STALE', `${args.ticker} is already created`);
     const steps: PlannedStep[] = [{ kind: 'create+price', costLamports: debitOf(next, args.payer) + (next.review.firstPrice ? 0n : networkFee(mimirV1RefreshComputeUnitLimit(rows))) }];
     return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen }), feed: facts.plan.feed, feedId: facts.plan.feedId, ticker: args.ticker, pools, steps,
-      prompts: 1, totalLamports: steps[0]!.costLamports, warnings: [] };
+      prompts: 1, totalLamports: steps[0]!.costLamports, warnings: [], ...NO_TARIFF };
   }
   const feedId = facts.feedId!, [feed] = await findMimirV1ClassicFeedPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, feedId);
   const ataRent = facts.accountMissing ? await readRentExemptLamports(c.rpc as never, 165n) : 0n;
@@ -209,9 +216,9 @@ export async function prepareFeed(args: FeedArgs): Promise<FeedPlan> {
     { kind: 'create+price', costLamports: (facts.fundingCosts?.totalLamports ?? 0n) + networkFee(mimirV1RefreshComputeUnitLimit(rows)) }];
   const warnings = [...pools.flatMap((p, i) => p.recipes.find((r) => r.recipe === chosen[i])?.marketEligible ? []
       : [`${p.venue} ${p.pool}: ${chosen[i]} is not market-eligible (a 1-pool spot feed); native-bounded is, but may pause on a sharp jump`]),
-    'buy-cola cost excludes the COLA tariff in SOL; the purchase review shows it exactly'];
+    'totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount'];
   return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen }), feed, feedId, ticker: args.ticker, pools, steps,
-    prompts: steps.length, totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), warnings };
+    prompts: steps.length, totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), warnings, ...tariffOf(facts) };
 }
 
 /** Another creator took the planned variant since: the SDK would now build a different feed. */
@@ -378,7 +385,7 @@ export type CompositeArgs = { payer: string; ticker: string; components: Composi
   rpc?: string; wsUrl?: string; buildSwap?: BuildSwap };
 export type CompositePlan = { kind: 'composite'; args: CompositeArgs; feed: string; feedId: string; ticker: string;
   components: { feed: string; feedId: string; ticker: string; quantityX64: bigint }[]; steps: PlannedStep[]; prompts: number; totalLamports: bigint;
-  activationFeeLamports: bigint; warnings: string[] };
+  activationFeeLamports: bigint; warnings: string[] } & Tariff;
 
 const Q64 = 1n << 64n;
 function quantityX64(text: string): bigint {
@@ -437,9 +444,9 @@ export async function planComposite(args: CompositeArgs): Promise<CompositePlan>
   const [claim] = await findMimirV1TickerClaimPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, args.ticker);
   if ((await c.rpc.getAccountInfo(claim, { commitment: 'confirmed', encoding: 'base64' }).send()).value) fail('TICKER_TAKEN', `${args.ticker} is already claimed (ticker claim ${claim})`);
   const facts = await compositeFunding(c), firstPrice = networkFee(mimirV1RefreshComputeUnitLimit(c.components.length));
-  const plan = (feed: string, feedId: string, steps: PlannedStep[], activationFeeLamports: bigint, warnings: string[]): CompositePlan => ({ kind: 'composite',
+  const plan = (feed: string, feedId: string, steps: PlannedStep[], activationFeeLamports: bigint, warnings: string[], tariff = NO_TARIFF): CompositePlan => ({ kind: 'composite',
     args: planArgs(args, {}), feed, feedId, ticker: args.ticker, components: c.components, steps, prompts: steps.length,
-    totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), activationFeeLamports, warnings });
+    totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), activationFeeLamports, warnings, ...tariff });
   if (!(facts instanceof MimirBetaCollateralRequiredError)) {
     const next = facts.next?.operationId === 'root' ? facts.next.preparedStep : fail('PLAN_STALE', `${args.ticker} is already created`);
     const root = facts.root ?? fail('PLAN_STALE', `${args.ticker}: no composite root`);
@@ -450,7 +457,7 @@ export async function planComposite(args: CompositeArgs): Promise<CompositePlan>
   const ataRent = facts.accountMissing ? await readRentExemptLamports(c.rpc as never, 165n) : 0n;
   return plan(root.feed, root.feedId, [{ kind: 'buy-cola', costLamports: networkFee(49_000) + ataRent },
     { kind: 'create+price', costLamports: (facts.fundingCosts?.totalLamports ?? 0n) + firstPrice }], facts.fundingCosts?.protocolFeeLamports ?? 0n,
-    ['buy-cola cost excludes the COLA tariff in SOL; the purchase review shows it exactly']);
+    ['totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount'], tariffOf(facts));
 }
 
 /** Builds composite step `index` just in time with its exact simulation. */

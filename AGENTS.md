@@ -53,7 +53,15 @@ const receipt = await createFeed(plan, { sign: (s) => wallet.signTransaction(s.t
 - Two approvals by default: the COLA purchase (own transaction, paid in SOL), then CREATE with the first price. Never merge them.
 - Interval recipes throw `NOT_SUPPORTED`; use `default`, `native-bounded` or `current-point`.
 - `createFeed` needs your own RPC. A `pending` receipt means a step was sent and its outcome is unknown: never re-sign; call `prepareFeed` again later to resume.
-- Costs: ticker tariff in COLA (the ticker tariff is set by governance (AdminConfig); the standard tariff is base 20,000 COLA × tier (2 letters 200,000, 3 letters 40,000, 4 letters 10,000, 5+ 4,000); `prepareFeed` / `planComposite` always return the live cost), locked rent (V1 feeds cannot be closed), network fees. No Mimir fee on the classic first price or refreshes.
+- Costs: ticker tariff in COLA (standard COLA by ticker length: 2 letters 200,000, 3 letters 40,000, 4 letters 10,000, 5+ 4,000; set by governance, the plan returns the live value as `tariffColaRaw` / `tariffCola`; `plan.totalLamports` excludes it: the buy-cola step buys it with SOL and its review shows the SOL amount), locked rent (V1 feeds cannot be closed), network fees. No Mimir fee on the classic first price or refreshes.
+- Ticker tariff (standard COLA; set by governance, the plan returns the live value):
+
+  | letters | standard COLA |
+  |---|---|
+  | 2 | 200,000 |
+  | 3 | 40,000 |
+  | 4 | 10,000 |
+  | 5+ | 4,000 |
 - Composite (index): `planComposite({ payer, ticker, quote, components: [{ feed: ticker | feedId, quantity }], rpc })` then `createComposite(plan, { sign })`, same contract as `createFeed`. 2 to 5 existing classic feeds; invalid components are refused before any purchase. `plan.activationFeeLamports` is the activation fee (foreign-owner fees included); `pending`: never re-sign, `planComposite` later returns `TICKER_TAKEN` once it landed.
 - Metadata (display name, image, categories) is managed in the Mimir App: https://app.mimirfeeds.io
 

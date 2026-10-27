@@ -78,7 +78,7 @@ const s = scoreFeed({ pools: info.pools, capBps: info.maxDispersionBps }); // { 
 import { prepareFeed, createFeed, keyPairSigner } from "@quantulabs/mimir-sdk/create";
 
 const plan = await prepareFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", rpc });
-console.log(plan.steps.map((s) => s.kind), plan.totalLamports, plan.warnings); // ["buy-cola", "create+price"]
+console.log(plan.steps.map((s) => s.kind), plan.totalLamports, plan.tariffCola, plan.warnings); // ["buy-cola", "create+price"]; totalLamports excludes the COLA tariff
 const receipt = await createFeed(plan, { sign: await keyPairSigner(keyPair) }); // or (s) => wallet.signTransaction(s.transaction.serializedTransaction)
 console.log(receipt.state, receipt.feed, receipt.price?.price); // "ready" | "failed" | "pending"
 ```
@@ -94,11 +94,22 @@ A classic feed on chosen pools: `prepareFeed({ payer, ticker: "MYTOK", baseMint:
 
 ### What it costs
 
-- Ticker tariff, paid in COLA and burned. The flow buys the COLA with SOL in its first step. The ticker tariff is set by governance (AdminConfig); the standard tariff is base 20,000 COLA × tier (2 letters 200,000, 3 letters 40,000, 4 letters 10,000, 5+ 4,000); `prepareFeed` / `planComposite` always return the live cost.
+- Ticker tariff, paid in COLA and burned (`plan.tariffColaRaw`, `plan.tariffCola`). `plan.totalLamports` excludes it: the flow buys the COLA with SOL in the buy-cola step, whose review shows the SOL amount.
 - Account rent for the feed and its ticker claim. It stays locked: V1 feeds cannot be closed.
 - Network fees for each transaction.
 - The classic first price and later refreshes carry no Mimir fee.
 - Composite (index) feeds: activation 0.001 SOL + 0.0007 SOL per component to the treasury, plus 0.0008 SOL per foreign component to its owner. Each new composite price costs 20,000 lamports: 80 % to the owner, 20 % to the treasury.
+
+Ticker tariff:
+
+| letters | standard COLA |
+|---|---|
+| 2 | 200,000 |
+| 3 | 40,000 |
+| 4 | 10,000 |
+| 5+ | 4,000 |
+
+Set by governance; the plan returns the live value (`plan.tariffCola`).
 
 Metadata (display name, image, categories) is managed in the Mimir App: https://app.mimirfeeds.io
 
@@ -115,7 +126,7 @@ const plan = await planComposite({ payer, ticker: "MYIDX", quote: "USDC", rpc,
 const receipt = await createComposite(plan, { sign: await keyPairSigner(keyPair) });
 ```
 
-Costs: the ticker tariff in COLA, the activation fee (0.001 SOL + 0.0007 SOL per component to the treasury, plus 0.0008 SOL per foreign component to its owner), locked rent and network fees; `plan.totalLamports` sums them. Invalid components are refused before any purchase. A `pending` receipt means the CREATE was sent with an unknown outcome: never re-sign; `planComposite` later returns `TICKER_TAKEN` once it landed.
+Costs: the ticker tariff in COLA, the activation fee (0.001 SOL + 0.0007 SOL per component to the treasury, plus 0.0008 SOL per foreign component to its owner), locked rent and network fees; `plan.totalLamports` sums all but the ticker tariff, which the buy-cola step buys with SOL (its review shows the SOL amount). Invalid components are refused before any purchase. A `pending` receipt means the CREATE was sent with an unknown outcome: never re-sign; `planComposite` later returns `TICKER_TAKEN` once it landed.
 
 ### Known limits
 

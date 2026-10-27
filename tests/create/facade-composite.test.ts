@@ -42,11 +42,12 @@ assert.equal(journeys, 0);
 // Plan shape and costs: buy-cola, then CREATE_COMPOSITE + first price carrying the activation fee; the plan holds no RPC URL.
 const fundingCosts = { observedSlot: 1n, identityLamports: 0n, accountRentLamports: 20_000_000n, networkFeeLamports: 10_000n, protocolFeeLamports: 3_200_000n, totalLamports: 23_210_000n };
 outcome = () => { throw new MimirBetaCollateralRequiredError({ authority: payer, mint: 'CoLAyH8CRuBLyr2BRDozka3dJ5XH97BSa6WpZL9NAqWL', tokenAccount: payer, decimals: 6,
-  requiredAmountRaw: 1n, balanceRaw: 0n, shortfallRaw: 1n, accountMissing: false, draftHash: 'd', fundingCosts, compositeJourney: { root: { feed: composite, feedId: payer } } } as never); };
+  requiredAmountRaw: 4_000_000_000n, balanceRaw: 0n, shortfallRaw: 1n, accountMissing: false, draftHash: 'd', fundingCosts, compositeJourney: { root: { feed: composite, feedId: payer } } } as never); };
 const plan = await planComposite(args);
 assert.deepEqual([plan.kind, plan.feed, plan.feedId, plan.steps.map((s) => s.kind), plan.prompts, plan.activationFeeLamports, plan.components.map((c) => c.quantityX64)],
   ['composite', composite, payer, ['buy-cola', 'create+price'], 2, 3_200_000n, [1n << 64n, 1n << 63n]]);
 assert.ok(plan.steps[1]!.costLamports > fundingCosts.totalLamports && plan.totalLamports === plan.steps[0]!.costLamports + plan.steps[1]!.costLamports);
+assert.deepEqual([plan.tariffColaRaw, plan.tariffCola], [4_000_000_000n, '4000']);
 assert.doesNotMatch(JSON.stringify(plan, (_k, v) => typeof v === 'bigint' ? String(v) : v), /SECRET|127\.0\.0\.1/);
 console.log('composite plan: ok');
 
