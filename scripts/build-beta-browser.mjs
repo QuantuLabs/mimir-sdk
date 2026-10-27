@@ -34,7 +34,7 @@ const v1 = await build({
   format: "esm",
   metafile: true,
   platform: "browser",
-  plugins: [{ name: "lazy-v1-refresh", setup: (b) => b.onResolve({ filter: /^\.\/refresh\.js$/ }, (a) => ({ path: a.path, external: true })) }],
+  plugins: [{ name: "lazy-v1-refresh", setup: (b) => b.onResolve({ filter: /^\.\/refresh\.js$/ }, (a) => a.kind === "dynamic-import" ? { path: a.path, external: true } : undefined) }],
   target: "es2022",
   write: false,
 });
@@ -51,7 +51,7 @@ const create = await build({
   format: "esm",
   metafile: true,
   platform: "browser",
-  plugins: [{ name: "lazy-create-facade", setup: (b) => b.onResolve({ filter: /^\.\/facade\.js$/ }, (a) => ({ path: a.path, external: true })) }],
+  plugins: [{ name: "lazy-create-facade", setup: (b) => b.onResolve({ filter: /^\.\/facade\.js$/ }, (a) => a.kind === "dynamic-import" ? { path: a.path, external: true } : undefined) }],
   target: "es2022",
   write: false,
 });
