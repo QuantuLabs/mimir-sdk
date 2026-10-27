@@ -2,6 +2,7 @@ import { createSolanaRpc, getAddressFromPublicKey, type Address } from '@solana/
 import { getCompiledTransactionMessageDecoder } from '@solana/transaction-messages';
 import { MimirError, DEFAULT_RPC, decodePrice, type MimirErrorCode, type Price } from '../easy/price.js';
 import { refreshInstructions } from '../easy/refresh.js';
+import { base64, fromBase64 } from '../beta/bytes.js';
 import { MimirBetaCollateralRequiredError, MimirBetaError } from '../beta/errors.js';
 import { compileMimirBetaTransactionV1, admitMimirBetaWalletSignedTransactionV1, partiallySignMimirBetaTransactionV1 } from '../beta/transactionV1.js';
 import { createMimirBetaStageReceipt, type MimirBetaExpectedWrite, type MimirBetaPreparedStep, type MimirBetaUnsignedTransaction } from '../beta/review.js';
@@ -188,7 +189,7 @@ export async function prepareStep(plan: FeedPlan, index: number): Promise<StepTo
     const compile = (cu: number) => compileMimirBetaTransactionV1({ feePayer: plan.args.payer as Address, recentBlockhash: block.blockhash,
       lastValidBlockHeight: block.lastValidBlockHeight, instructions: [buildMimirBetaComputeUnitLimitInstruction(cu), ...refresh.instructions as never[]] });
     const simulate = async (tx: MimirBetaUnsignedTransaction) => {
-      const sim = (await c.rpc.simulateTransaction(Buffer.from(tx.serializedTransaction).toString('base64') as never,
+      const sim = (await c.rpc.simulateTransaction(base64(tx.serializedTransaction) as never,
         { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: false, commitment: 'confirmed' } as never).send()) as unknown as { context: { slot: bigint }; value: { err: unknown; unitsConsumed?: bigint } };
       if (sim.value.err) fail('UNPRICEABLE', `${plan.ticker}: its first price fails (${JSON.stringify(sim.value.err)})`);
       return sim;
@@ -245,7 +246,7 @@ export async function createFeed(plan: FeedPlan, opts: { sign: SignStep; onStep?
       const signed = await opts.sign(step);
       const { admission, signature } = await admitSigned(step.transaction, plan.args.payer, signed);
       opts.onStep?.({ kind: step.kind, state: 'signed', signature });
-      const wire = Buffer.from(signed).toString('base64');
+      const wire = base64(signed);
       const send = async () => { await rpc.sendTransaction(wire as never, { encoding: 'base64', skipPreflight: true, maxRetries: 0n } as never).send().catch(() => undefined); };
       await send();
       opts.onStep?.({ kind: step.kind, state: 'sent', signature });
@@ -265,7 +266,7 @@ export async function createFeed(plan: FeedPlan, opts: { sign: SignStep; onStep?
     }
     const read = await rpc.getAccountInfo(plan.feed as Address, { commitment: 'finalized', encoding: 'base64' }).send();
     const price = read.value ? await decodePrice({ address: plan.feed, owner: read.value.owner, executable: read.value.executable,
-      data: Buffer.from(read.value.data[0], 'base64') }, { slot: read.context.slot }) : null;
+      data: fromBase64(read.value.data[0]) }, { slot: read.context.slot }) : null;
     return { state: price?.status === 'fresh' ? 'ready' : 'failed', feed: plan.feed, signatures, price };
   } catch (error) {
     return { state: 'failed', feed: plan.feed, signatures, price: null, error: MimirError.from(error) };
