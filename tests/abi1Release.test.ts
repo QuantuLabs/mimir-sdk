@@ -17,10 +17,9 @@ import { MimirBetaSimulationError } from "../src/beta/errors.js";
 const key = (n: number) => bytesAddress(Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? n & 255 : i === 1 ? n >> 8 : 7)));
 const PROGRAM = "4kxKWPhWUZMj1x2D2BaCBW9BfeBZ6po4WagfzkUCsAt4" as Address;
 const throwsCode = async (p: Promise<unknown>, re: RegExp) => assert.rejects(p, (e: Error) => re.test(e.message));
-// The frozen devnet ELF (program 1fdb497, pinned build): every capability/cell below is about these exact bytes.
-const elf = Uint8Array.from(readFileSync(new URL("./fixtures/abi1/mimir_oracle-devnet-f3d8e5f4.so", import.meta.url)));
+// Synthetic ELF bytes exercising the gate logic only (non-zero last byte); the PHONES bank cell was measured on ELF f3d8e5f4 (see PROVENANCE.json).
+const elf = Uint8Array.from({ length: 4096 }, (_, i) => ((i * 31 + 7) & 255) || 1);
 const elfSha = hex(await sha256(elf));
-assert.deepEqual([elfSha, elf.length], ["f3d8e5f4a26100b2c54800a560c9174426fa56d7196ef713cb4e4f851f76839e", 1_503_720]);
 const FROZEN_SOURCE_COMMIT = "1fdb4970eccb27516d3fd6d83b5588d7074dc052";
 // A bank replay of a fused PHONES creation on that ELF: tag-88 BEGIN+SEAL for PHONES (N3 CPMM), 97,048 CU; census is the SDK TxV1 compile.
 const phonesInit = JSON.parse(readFileSync(new URL("./fixtures/abi1/phones-init-packet.json", import.meta.url), "utf8")) as

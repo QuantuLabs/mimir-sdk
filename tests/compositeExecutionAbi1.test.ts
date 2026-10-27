@@ -182,9 +182,8 @@ throwsAbi(() => buildMimirFusedCompositeRefreshInstruction({ ...fixed, component
 const frozen = (name: string) => fromHex(readFileSync(new URL(`./fixtures/abi1/${name}.hex`, import.meta.url), "utf8"));
 const sealed = frozen("phones-execution-post-seal"), image = frozen("phones-execution-post-tag87");
 const provenance = JSON.parse(readFileSync(new URL("./fixtures/abi1/PROVENANCE.json", import.meta.url), "utf8"));
-const frozenElf = readFileSync(new URL(`./fixtures/abi1/${provenance.elf.file}`, import.meta.url));
-assert.deepEqual([hex(await sha256(Uint8Array.from(frozenElf))), frozenElf.length, provenance.elf.sourceCommit],
-  ["f3d8e5f4a26100b2c54800a560c9174426fa56d7196ef713cb4e4f851f76839e", 1_503_720, "1fdb4970eccb27516d3fd6d83b5588d7074dc052"]);
+assert.deepEqual([provenance.elf.sha256, provenance.elf.length, provenance.elf.sourceCommit, provenance.elf.inPublicTree],
+  ["f3d8e5f4a26100b2c54800a560c9174426fa56d7196ef713cb4e4f851f76839e", 1_503_720, "1fdb4970eccb27516d3fd6d83b5588d7074dc052", false]);
 assert.equal(hex(await sha256(sealed)), "70222f33fd20f628c9d67c39c1c0d40bee12883012b62404a694297ee9b3b7d2");
 assert.equal(hex(await sha256(image)), "bf754188752b78d5bea8eeae96137e1970407af11ecfe2f00db6ae1328ea653f");
 for (const [state, slot] of [[sealed, 0n], [image, 508_831_055n]] as const) {

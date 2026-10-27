@@ -28,6 +28,12 @@ jobs:
             echo "The closed program id hMuPD... may appear only in tests/fixtures, CHANGELOG.md and a CLOSED denylist"
             exit 1
           fi
+          paths=$(git grep -a -n -E '/(Users|home|Volumes)/[A-Za-z]' -- . ':!.github/workflows/ci.yml' || true)
+          if [ -n "$paths" ]; then
+            echo "$paths"
+            echo "Local filesystem paths in tracked files (binaries included)"
+            exit 1
+          fi
       - run: npm ci
       - run: npm run build
       - run: npm run typecheck
