@@ -41,6 +41,7 @@ const { instructions } = await withFreshPrice({ feeds: ["COLA"], instructions: [
 - Pin `(p.feed, p.generation)` in your program.
 - In the consumer program: check the feed account owner equals the program id, check through the Instructions sysvar that the Mimir refreshes sit just before it (with k feeds, at relative positions -k to -1, in the order given), then read the feed account. Examples: https://github.com/QuantuLabs/mimir-cookbook.
 - `simulatePrice(feeds)` previews the refresh without sending.
+- Onchain freshness (cookbook `fresh_at`): snapshot revision non-zero, status byte 0, quote status 0, routeability below 4, `valid_from_slot <= Clock.slot <= valid_until_slot`, lower bound non-zero. The refresh at −k..−1 has program id = Mimir, data[0] = 89 (classic) or 87 (composite), account 0 = the feed. A Rust consumer crate is coming.
 
 ## Create a feed (from code)
 
@@ -80,7 +81,7 @@ Catch errors and call `MimirError.from(error)`. Act on `retry`:
 
 - Do not call `getProgramAccounts` yourself; resolve tickers with `getPrice`, or list every feed with `listFeeds({ rpc })` (uses `getProgramAccounts`, which some RPCs refuse).
 - Do not treat `"needs-refresh"` or `"degraded"` as fresh offchain; a `live: true` result is a simulation, not an onchain state.
-- Do not hardcode byte offsets.
+- Do not hardcode byte offsets offchain (use `decodePrice`). Onchain, until the Rust crate ships, copy the cookbook program's `feed` offsets and its `fresh_at` rule (README "Read the price onchain").
 
 ## Working on this repository
 
