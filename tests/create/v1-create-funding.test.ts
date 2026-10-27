@@ -37,7 +37,7 @@ async function chain(store: Map<Address, Acc>, balance: bigint | null, archive =
   a.set(new TextEncoder().encode('MIMIRCFG')); av.setUint16(8, 1, true); av.setUint16(10, 192, true); a[12] = 1; a[13] = 255;
   a.fill(1, 16, 48); a.set(new Uint8Array(32).fill(51), 48); av.setBigUint64(80, 1_000n, true); a[88] = 1; a[89] = 3;
   av.setUint32(104, 11, true); av.setUint32(108, 13, true); av.setUint32(112, 17, true);
-  a.set([150, 30, 5, 2], 116); a.fill(2, 120, 152); av.setBigUint64(152, 1n, true); a.fill(3, 160, 192);
+  a.set([150, 30, 5, 2], 116); a.set(getAddressEncoder().encode((await V1.findMimirV1TreasuryPda(programId))[0]), 120); av.setBigUint64(152, 1n, true); a.fill(3, 160, 192);
   const r = new Uint8Array(128), rv = new DataView(r.buffer);
   r.set(new TextEncoder().encode('MIMIRREG')); rv.setUint16(10, 128, true); r.fill(4, 16, 48); rv.setBigUint64(96, 3n, true);
   store.set(admin, { owner: programId, executable: false, data: a }); store.set(registry, { owner: programId, executable: false, data: r });

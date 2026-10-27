@@ -13,6 +13,7 @@ import { deriveMimirBetaPda, deriveMimirBetaTickerPda, encodeMimirBetaTicker } f
 import { addressBytes, base64, bytesAddress } from "../src/beta/bytes.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "../src/beta/deployment.js";
 import type { MimirBetaInstruction } from "../src/beta/types.js";
+import { encodeMimirFusedClassicData } from "../src/beta/classicExecution.js";
 
 // (5) Suffix-free V1 CREATE receipts authenticate with an identical reviewHash.
 const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/v1CreateClassicReceipt.json", import.meta.url), "utf8"),
@@ -37,8 +38,10 @@ const [ticker] = await deriveMimirBetaTickerPda(program, "MIMIR");
 const createData = new Uint8Array(16 + 313 + 12); createData.set([93, 1, 0]); createData.set(addressBytes(feedId), 32);
 createData.set(encodeMimirBetaTicker("MIMIR"), 16 + 313);
 const create: MimirBetaInstruction = { programAddress: program, accounts: [meta(payer, true, true), meta(feed, false, true), meta(ticker, false, true)], data: createData };
+const firstPriceData = (patch: object = {}) => encodeMimirFusedClassicData({ feedId: addressBytes(feedId), declaredMaxSnapshotAge: 150, previousSnapshotRevision: 0n,
+  nextSnapshotRevision: 1n, componentCount: 1, sourceSetRevision: 1n, planHash: new Uint8Array(32), converterSourceCount: 0, feedConfigRevision: 1n, ringNewestSlots: [0n], ...patch });
 const tag89 = (patch: Partial<MimirBetaInstruction> = {}): MimirBetaInstruction =>
-  ({ programAddress: program, accounts: [meta(feed, false, true), meta(registry)], data: Uint8Array.of(89, 1), ...patch });
+  ({ programAddress: program, accounts: [meta(feed, false, true), meta(registry)], data: firstPriceData(), ...patch });
 
 const deployment = { cluster: "localnet", mimirProgramId: program, systemProgramId: MIMIR_BETA_SYSTEM_PROGRAM_ID };
 type State = { owner: Address; executable: boolean; lamports: bigint; data: Uint8Array };
@@ -46,7 +49,9 @@ const rpcValue = (s: State | null) => s ? { owner: s.owner, executable: s.execut
 const payerState: State = { owner: MIMIR_BETA_SYSTEM_PROGRAM_ID, executable: false, lamports: 1_000_000_000n, data: new Uint8Array() };
 const feedState: State = { owner: program, executable: false, lamports: 3_000_000n, data: new Uint8Array(64) };
 const tickerState: State = { owner: program, executable: false, lamports: 1_000_000n, data: new Uint8Array(43) };
-const after = (a: Address) => a === feed ? feedState : a === ticker ? tickerState : a === payer ? { ...payerState, lamports: payerState.lamports - 4_000_000n } : null;
+// Malicious RPC: it reports `other` (a system account) receiving lamports, as if the suffix moved the payer's SOL there.
+const after = (a: Address) => a === feed ? feedState : a === ticker ? tickerState : a === payer ? { ...payerState, lamports: payerState.lamports - 4_000_000n }
+  : a === other ? { ...payerState, lamports: 1_000_000n } : null;
 const review = (extra: Record<string, unknown>, stepId = "classic:activate", instructions = [create]) => prepareReview({
   dependencies: { deployment, rpc: {
     getLatestBlockhash: () => ({ send: async () => ({ context: { slot: 100 }, value: { blockhash: fixed(99), lastValidBlockHeight: 99n } }) }),
@@ -96,6 +101,11 @@ for (const [extra, stepId] of [
   [{ firstPrice: { instructions: [tag89({ accounts: [meta(registry, false, true)] })] } }],
   [{ firstPrice: { instructions: [tag89({ accounts: [meta(feed)] })] } }],
   [{ firstPrice: { instructions: [tag89({ accounts: [meta(feed, false, true), meta(other, true)] })] } }],
+  [{ firstPrice: { instructions: [tag89({ data: Uint8Array.of(89, 1) })] } }],
+  [{ firstPrice: { instructions: [tag89({ data: firstPriceData({ feedId: addressBytes(other) }) })] } }],
+  [{ firstPrice: { instructions: [tag89({ data: firstPriceData({ previousSnapshotRevision: 1n, nextSnapshotRevision: 2n }) })] } }],
+  [{ firstPrice: { instructions: [tag89({ accounts: [meta(feed, false, true), meta(registry), meta(other, false, true)] })] } }],
+  [{ firstPrice: { instructions: [tag89({ accounts: [meta(feed, false, true), meta(registry), meta(payer, true, true)] })] } }],
 ] as [Record<string, unknown>, string?][]) await assert.rejects(review(extra, stepId), /firstPrice must be one/);
 
 await authenticateMimirBetaReviewedStep(await rebound(mergedReceipt, {}));
@@ -104,7 +114,7 @@ for (const patch of [{ firstPrice: { instructionCount: 2 } }, { firstPrice: { in
   await assert.rejects(authenticateMimirBetaReviewedStep(await rebound(mergedReceipt, patch)), /RECEIPT_MISMATCH/);
 }
 for (const bad of [tag89({ programAddress: other }), tag89({ data: Uint8Array.of(88) }), tag89({ accounts: [meta(other, false, true)] }),
-  tag89({ accounts: [meta(feed)] })]) {
+  tag89({ accounts: [meta(feed)] }), tag89({ data: Uint8Array.of(89, 1) }), tag89({ accounts: [meta(feed, false, true), meta(registry), meta(other, false, true)] })]) {
   const unrecorded = await receiptOf(await review({}, "classic:activate", [create, bad]));
   await assert.rejects(authenticateMimirBetaReviewedStep(unrecorded), /RECEIPT_MISMATCH/);
   await assert.rejects(authenticateMimirBetaReviewedStep(await rebound(unrecorded, { firstPrice: { instructionCount: 1 } })), /RECEIPT_MISMATCH/);
@@ -113,5 +123,5 @@ await assert.rejects(authenticateMimirBetaReviewedStep({ ...mergedReceipt, revie
   review: { ...mergedReceipt.reviewedStep.review, firstPrice: { instructionCount: 0 } } } } as MimirBetaStageReceipt), /RECEIPT_MISMATCH/);
 
 // (4) Oversize suffix.
-await assert.rejects(review({ firstPrice: { instructions: [tag89({ data: new Uint8Array(4_200).fill(89) })] } }), /TRANSACTION_TOO_LARGE|4096|too large/i);
+await assert.rejects(review({ firstPrice: { instructions: [tag89({ accounts: [meta(feed, false, true), ...Array.from({ length: 120 }, (_, i) => meta(fixed(100 + i)))] })] } }), /TRANSACTION_TOO_LARGE|4096|too large/i);
 console.log("v1CreateFirstPrice: ok");

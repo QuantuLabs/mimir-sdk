@@ -15,7 +15,8 @@ import type { MimirBetaCluster } from "./deployment.js";
 import type { MimirBetaEligiblePool } from "./discovery.js";
 import { betaError } from "./errors.js";
 import { freshNumberRecord } from "../internal/canonicalAuthority.js";
-import { isMimirFusedSampleOnlyData } from "./compositeExecution.js";
+import { decodeMimirFusedRefreshData, isMimirFusedSampleOnlyData } from "./compositeExecution.js";
+import { decodeMimirFusedClassicData } from "./classicExecution.js";
 import { isSealedMimirBetaExpiredObservation } from "../internal/expiredObservationSeal.js";
 import { validateMimirBetaDisplayName } from "./identity8004.js";
 import type {
@@ -288,13 +289,31 @@ function v1CreationCore(review: MimirBetaCreationReviewV1): MimirBetaCreationRev
   return review.instructions.slice(review.callerPrefix?.instructionCount ?? 0, review.instructions.length - (review.firstPrice?.instructionCount ?? 0));
 }
 
-/** First-price suffix: absent, or one tag 89 (classic, feed at meta 0) / 87 (composite, feed at meta 1) writing `review.feed`, signed by the authority only. */
-function validV1FirstPrice(review: MimirBetaCreationReviewV1): boolean {
+/** First-price suffix: absent, or one canonical first-price instruction (see `isMimirV1FirstPriceSuffix`). */
+async function validV1FirstPrice(review: MimirBetaCreationReviewV1): Promise<boolean> {
   if (review.firstPrice === undefined) return true;
   if (review.firstPrice.instructionCount !== 1) return false;
-  const ix = review.instructions.at(-1)!, classic = review.kind === "classic", meta = ix.accounts[classic ? 0 : 1];
-  return ix.programAddress === review.programId && fromBase64(ix.dataBase64)[0] === (classic ? 89 : 87) &&
-    meta?.address === review.feed && meta.isWritable && !ix.accounts.some((a) => a.isSigner && a.address !== review.authority);
+  const ix = review.instructions.at(-1)!;
+  return isMimirV1FirstPriceSuffix({ kind: review.kind, programId: review.programId, feedId: review.feedId, feed: review.feed, authority: review.authority },
+    { programAddress: ix.programAddress, accounts: ix.accounts, data: fromBase64(ix.dataBase64) });
+}
+
+/**
+ * The created feed's first price, and nothing else: canonical tag-89 (classic) / tag-87 (composite) data on `feedId`, its first publication
+ * (revision 0 -> 1); writable only the feed (tag 89: meta 0) or the payer, the composite and the protocol treasury (tag 87: metas 0, 1, 4); the
+ * authority, at tag-87 meta 0, the only signer.
+ */
+export async function isMimirV1FirstPriceSuffix(t: Readonly<{ kind: string; programId: Address; feedId: Address; feed: Address; authority: Address }>,
+  ix: Readonly<{ programAddress: string; accounts: readonly Readonly<{ address: string; isSigner: boolean; isWritable: boolean }>[]; data: Uint8Array }>): Promise<boolean> {
+  const classic = t.kind === "classic";
+  if (ix.programAddress !== t.programId) return false;
+  let request: { feedId?: Uint8Array; compositeFeedId?: Uint8Array; previousSnapshotRevision: bigint; nextSnapshotRevision: bigint };
+  try { request = classic ? decodeMimirFusedClassicData(ix.data) : decodeMimirFusedRefreshData(ix.data); } catch { return false; }
+  if (!bytesEqual(classic ? request.feedId! : request.compositeFeedId!, addressBytes(t.feedId)) || request.previousSnapshotRevision !== 0n || request.nextSnapshotRevision !== 1n) return false;
+  const writes = classic ? [t.feed] : [t.authority, t.feed, (await deriveMimirBetaPda({ programId: t.programId, seed: "protocol_treasury", values: [Uint8Array.of(1, 0)] }))[0]];
+  const at = classic ? [0] : [0, 1, 4];
+  return at.every((i, k) => ix.accounts[i]?.address === writes[k]) &&
+    ix.accounts.every((a, i) => a.isWritable === at.includes(i) && a.isSigner === (!classic && i === 0));
 }
 
 /** V1 CREATE envelope: SINGLE, or BEGIN + GROW × k + SEAL, every core ix on `review.feed`, ticker claim and signed feed_id / ticker bound to the review. */
@@ -303,7 +322,7 @@ async function validV1CreationEnvelope(stepId: MimirBetaStepId, review: MimirBet
   if (stepId !== (classic ? "classic:activate" : "composite:activate")) return false;
   const tag = classic ? 93 : 95;
   const core = v1CreationCore(review);
-  if (!validV1FirstPrice(review)) return false;
+  if (!await validV1FirstPrice(review)) return false;
   const data = core.map((instruction) => fromBase64(instruction.dataBase64));
   const last = data.at(-1)!;
   const begin = data[0]!;

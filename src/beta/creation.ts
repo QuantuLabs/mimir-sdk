@@ -96,6 +96,7 @@ import {
   type MimirBetaStepId,
   type MimirBetaUnsignedPlan,
   type ReconciliationObservation,
+  isMimirV1FirstPriceSuffix,
 } from "./review.js";
 import {
   assertMimirBetaNativeRefreshTrios,
@@ -1226,10 +1227,10 @@ export async function prepareReview(args: {
   }
   const suffix = args.firstPrice?.instructions ?? [];
   if (suffix.length) {
-    const tag = args.target.kind === "classic" ? 89 : 87, at = tag === 89 ? 0 : 1, ix = suffix[0]!;
-    if (args.step.stepId !== `${args.target.kind}:activate` || suffix.length !== 1 || ix.programAddress !== args.dependencies.deployment.mimirProgramId
-      || ix.data[0] !== tag || ix.accounts[at]?.address !== args.target.feed || !ix.accounts[at]!.isWritable
-      || ix.accounts.some((a) => a.isSigner && a.address !== authority)) betaError("INVALID_ARGUMENT", "firstPrice must be one tag-89/87 on the created feed");
+    if (args.step.stepId !== `${args.target.kind}:activate` || suffix.length !== 1 || !await isMimirV1FirstPriceSuffix({ kind: args.target.kind,
+      programId: args.dependencies.deployment.mimirProgramId, feedId: args.target.feedId, feed: args.target.feed, authority }, suffix[0]!)) {
+      betaError("INVALID_ARGUMENT", "firstPrice must be one tag-89/87 on the created feed");
+    }
   }
   const instructions = [...(prefix?.instructions ?? []), ...args.instructions, ...suffix];
   const specs = prefix ? args.specs.map((spec) => spec.kind === "spl-token-burn-checked"
