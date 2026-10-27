@@ -61,6 +61,17 @@ Instructions use the SDK shape `{ programAddress, accounts: [{ address, isSigner
 
 A program reading the feed account must check that its owner is the Mimir program id below. The [cookbook](https://github.com/QuantuLabs/mimir-cookbook) has consumer programs to start from.
 
+## Check a feed
+
+```ts
+import { getFeedInfo, scoreFeed } from "@quantulabs/mimir-sdk";
+
+const info = await getFeedInfo("SOL");
+const s = scoreFeed({ pools: info.pools, capBps: info.maxDispersionBps }); // { score: 0-100, band, costToMove, pauseCost, factors }
+```
+
+`info.pools` lists each source pool with its venue, exchange and depth to move it 50 bps in USDC (a SOL-quoted feed converts with Mimir's own SOL price). The score is information only: depth 50%, then staying priced, exchanges and activity. `recommendPools(candidates)` picks the best set of pools to create a feed from.
+
 ## Program ids
 
 | Cluster | Program id |
