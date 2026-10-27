@@ -169,17 +169,24 @@ export async function simulatePrice(feeds: string | readonly string[], opts: Pri
   }));
 }
 
+const LIVE_CONCURRENCY = 4;
+
 /**
  * Live prices of these feeds, keyed by address: their refreshes simulated in as few transactions as the compute and size limits
- * allow. A batch that fails is split; a feed whose refresh cannot be simulated is left out. Never throws.
+ * allow, at most 4 refreshes planned at once. A batch that fails is split; a feed whose refresh cannot be simulated is left out. Never throws.
  */
 async function livePrices(read: Read, accounts: readonly MimirAccount[], payerOpt?: string): Promise<Map<string, Price>> {
   const out = new Map<string, Price>();
   try {
     const payer = payerOpt ?? creatorOf(accounts[0]!);
     const connection = new Connection(read.rpc, { commitment: "confirmed", disableRetryOnRateLimit: true });
-    const prepared = await Promise.all(accounts.map((account) =>
-      prepareRefresh(connection, read.program, account, payer).then((refresh) => ({ account, refresh }), () => null)));
+    const prepared: ({ account: MimirAccount; refresh: Prepared } | null)[] = [];
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(LIVE_CONCURRENCY, accounts.length) }, async () => {
+      for (let i = next++; i < accounts.length; i = next++) {
+        prepared[i] = await prepareRefresh(connection, read.program, accounts[i]!, payer).then((refresh) => ({ account: accounts[i]!, refresh }), () => null);
+      }
+    }));
     const batches: { account: MimirAccount; refresh: Prepared }[][] = [];
     let units = MAX_COMPUTE_UNITS;
     for (const p of prepared) {
