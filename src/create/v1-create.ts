@@ -707,7 +707,7 @@ export async function prepareV1CompositeFeed(deps: V1CreationDependencies, args:
   return reviewed(d.coherence?.dependencies ?? deps, { coherence: d.coherence, contextSlot: d.contextSlot, kind: 'composite', authority: args.authority, feedId: d.feedId, feed: d.composite, ticker: args.ticker,
     displayName: args.displayName || null, core: d.core, specs: d.specs, draft: d.draft, selectedPools: null, funding: args, protocolFeeLamports: d.protocolFeeLamports, landed: landedOf(args), landedSlot: landedSlotOf(args),
     definition: v1CompositeDefinition(d.composite, { feedId: d.feedId, creator: args.authority, priceExponent: args.policy.priceExponent, components: d.draft.components }),
-    gate: async () => (await d.gate())(), tolerance: d.tolerance }).catch(async (error: unknown) => {
+    memo: (args as PrepareCompositeFeedArgs & { mediaMemoSha?: string }).mediaMemoSha, gate: async () => (await d.gate())(), tolerance: d.tolerance }).catch(async (error: unknown) => {
     if (!(error instanceof MimirBetaSimulationError && error.customCode === 65 && error.programId === program)) throw error;
     const [account] = (await new FinalizedRpcReader((d.coherence?.dependencies ?? deps).rpc as never, 'confirmed').accounts([d.composite]).catch(() => undefined))?.value ?? [];
     existingComposite(program, d.composite, account?.owner === program ? account : { owner: program, lamports: 0n, data: new Uint8Array() });

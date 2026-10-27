@@ -35,7 +35,7 @@ mock.module(new URL('../../src/v1/definition.ts', import.meta.url).href, { named
   seen.classic.push(args[1] as never); return Definition.prepareMimirV1ClassicCreation(...args); } } });
 mock.module(new URL('../../src/v1/decoders.ts', import.meta.url).href, { namedExports: { ...Decoders,
   decodeV1CompositeFeed: (...args: Parameters<typeof Decoders.decodeV1CompositeFeed>) => seen.composite ? seen.composite(args[0]) as never : Decoders.decodeV1CompositeFeed(...args) } });
-const { draftV1Classic, draftV1Composite, prepareV1CompositeFeedJourney, prepareV1SimpleFeed } = await import('../../src/create/v1-create.js');
+const { draftV1Classic, draftV1Composite, prepareV1CompositeFeed, prepareV1CompositeFeedJourney, prepareV1SimpleFeed } = await import('../../src/create/v1-create.js');
 
 const addr = (byte: number): Address => getAddressDecoder().decode(Uint8Array.from({ length: 32 }, () => byte));
 const TOKEN = MIMIR_BETA_SPL_TOKEN_PROGRAM_ID as Address;
@@ -141,6 +141,31 @@ it('V1 composite draft is one CREATE_COMPOSITE over existing V1 Classics', async
 
 const SOL = 'So11111111111111111111111111111111111111112' as Address;
 const compositePolicy = { priceExponent: -8, maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150, maxComponentConfidenceBps: 500, maxComponentDispersionBps: 100 };
+
+it('composite CREATE carries the media memo: [memo, 95, 87], burn index unchanged', async () => {
+  const data = new Uint8Array(readFileSync('tests/fixtures/layout_v1/classic/reference_usdc_cpmm_m0.bin'));
+  const store = new Map<Address, Acc>();
+  const ids = [addr(60), addr(61)];
+  for (const id of ids) {
+    const [feed] = await V1.findMimirV1ClassicFeedPda(programId, id), bytes = data.slice();
+    bytes.set(getAddressEncoder().encode(feed), 48);
+    bytes.set(getAddressEncoder().encode(id), 16);
+    store.set(feed, { owner: programId, executable: false, data: bytes });
+  }
+  const rpc = await chain(store);
+  const sha = 'cd'.repeat(32);
+  const calls: { instructions: { data: Uint8Array }[]; specs: unknown; callerPrefix?: { instructions: { programAddress: string; data: Uint8Array }[] }; firstPrice?: { instructions: { data: Uint8Array }[] } }[] = [];
+  const spy = vi.spyOn(review, 'prepareReview').mockImplementation(async (a) => { calls.push(a as never); return { step: a.step, review: { simulation: { contextSlot: 9n } } } as never; });
+  const input = { authority: payer, ticker: 'PAIR', quoteMint: USDC_QUOTE_MINT, displayName: '', policy: compositePolicy,
+    components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) };
+  await prepareV1CompositeFeed(deps(rpc), { ...input, mediaMemoSha: sha } as never);
+  await prepareV1CompositeFeed(deps(rpc), input as never).finally(() => spy.mockRestore());
+  const [memo, plain] = calls;
+  expect([memo!.callerPrefix!.instructions[0]!.programAddress, new TextDecoder().decode(memo!.callerPrefix!.instructions[0]!.data),
+    memo!.instructions.at(-1)!.data[0], memo!.firstPrice!.instructions[0]!.data[0]]).toEqual([MEDIA_MEMO_PROGRAM, `mimir-media:v1:${sha}`, 95, 87]);
+  expect(plain!.callerPrefix).toBeUndefined();
+  expect(memo!.specs).toEqual(plain!.specs);
+});
 /** A fixture Classic re-addressed under `feedId`; with `base`, re-based (feed image @48) as a CLMM mode-2 converter row. */
 async function classicAt(store: Map<Address, Acc>, file: string, feedId: Address, base?: Address) {
   const bytes = new Uint8Array(readFileSync(`tests/fixtures/layout_v1/classic/${file}.bin`));
