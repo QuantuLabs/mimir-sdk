@@ -74,7 +74,7 @@ What a consumer program checks, in this order (the cookbook's Pinocchio program,
 2. **Pin.** Store `(feed, generation)` when you first bind a feed (`price.feed`, `price.generation` from the SDK) and refuse any other feed.
 3. **Refresh in this transaction.** Load the Instructions sysvar. With k feeds, the k instructions just before yours (relative positions −k..−1, in the order given to `withFreshPrice`) are Mimir refreshes: program id = Mimir, first data byte = `89` (classic refresh; `87` for a composite), and account 0 = the feed.
 4. **Fresh now.** Read `Clock::get()?.slot` and accept the price only if all hold: the snapshot revision is non-zero, the status byte is `0` (not degraded) and the quote status is `0`, the routeability byte is below `4`, `valid_from_slot ≤ slot ≤ valid_until_slot`, and the lower bound is non-zero. Otherwise refuse (the cookbook returns `NOT_FRESH`).
-5. **Use the bound that protects you.** Value collateral at the lower bound and debt at the upper bound (`price_lower_x64` / `price_upper_x64`, Q64.64).
+5. **Use the bound that protects you.** The cookbook lender values collateral at the lower bound (Q64.64).
 
 Until the Rust crate ships, take the offsets from the cookbook program's `feed` module rather than writing your own. A Rust consumer crate is coming. An Anchor program applies the same checks; the cookbook's Pinocchio program is the reference today.
 
