@@ -233,7 +233,12 @@ export async function getPrices(list: readonly string[], opts: GetPriceOptions =
   const todo = [...new Map(read.accounts.filter((_, i) => stored[i]!.status !== "fresh").map((a) => [a.address, a])).values()];
   if (!todo.length) return stored;
   const { out, failed } = await livePrices(read, todo, opts.payer);
-  return stored.map((p) => out.get(p.feed) ?? { ...p, liveError: failed.get(p.feed) ?? "UNKNOWN" });
+  return mergeLivePrices(stored, new Set(todo.map((a) => a.address)), out, failed);
+}
+
+/** @internal Live results over stored prices: only a feed that was read live can carry a `liveError`. */
+export function mergeLivePrices(stored: readonly Price[], asked: ReadonlySet<string>, out: ReadonlyMap<string, Price>, failed: ReadonlyMap<string, MimirErrorCode>): Price[] {
+  return stored.map((p) => out.get(p.feed) ?? (asked.has(p.feed) ? { ...p, liveError: failed.get(p.feed) ?? "UNKNOWN" } : p));
 }
 
 /** Current price of one feed address or ticker (`getPrice("SOL")`). Mainnet, no key; `{ rpc }` to use your own endpoint. */

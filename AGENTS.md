@@ -41,7 +41,7 @@ const { instructions } = await withFreshPrice({ feeds: ["COLA"], instructions: [
 - Pin `(p.feed, p.generation)` in your program.
 - In the consumer program: check the feed account owner equals the program id, check through the Instructions sysvar that the Mimir refreshes sit just before it (with k feeds, at relative positions -k to -1, in the order given), then read the feed account. Examples: https://github.com/QuantuLabs/mimir-cookbook.
 - `simulatePrice(feeds)` previews the refresh without sending.
-- Onchain freshness (cookbook `fresh_at`): snapshot revision non-zero, status byte 0, quote status 0, routeability below 4, `valid_from_slot <= Clock.slot <= valid_until_slot`, lower bound non-zero. The refresh at −k..−1 has program id = Mimir, data[0] = 89 (classic) or 87 (composite), account 0 = the feed. A Rust consumer crate is coming.
+- Onchain freshness (cookbook `fresh_at`): snapshot revision non-zero, status byte 0, quote status 0, routeability below 4, `valid_from_slot <= Clock.slot <= valid_until_slot`, lower bound non-zero. For a classic feed the refresh at −k..−1 has program id = Mimir, data[0] = 89, account 0 = the feed. A composite refresh is 87 with the composite at account 1 (account 0 = payer) and a different layout; no composite consumer example yet. A Rust consumer crate is coming.
 
 ## Create a feed (from code)
 

@@ -48,6 +48,12 @@ assert.ok(fallback.every((p) => typeof p.liveError === "string"), "a failed live
 assert.equal(live.liveError, undefined);
 assert.deepEqual(sims, [[SOL, OTHER], [SOL], [OTHER]], "a failed batch is split before falling back");
 
+// A fresh stored price that was never read live carries no liveError, even next to a failed one.
+const { mergeLivePrices } = await import("../../src/easy/refresh.js");
+const fresh = { ...stored, feed: "FRESH", status: "fresh" as const }, stale = { ...stored, feed: "STALE" };
+const merged = mergeLivePrices([fresh, stale], new Set(["STALE"]), new Map(), new Map([["STALE", "RPC" as const]]));
+assert.deepEqual(merged.map((p) => p.liveError), [undefined, "RPC"]);
+
 sims.length = 0;
 simulate = "ok";
 busy = 2;
