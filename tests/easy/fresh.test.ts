@@ -24,14 +24,14 @@ globalThis.fetch = (async (_: unknown, init: { body: string }) => {
 const memo: MimirBetaInstruction = { programAddress: MEMO as MimirBetaInstruction["programAddress"], accounts: [], data: Uint8Array.of(1) };
 const base = { feeds: SOL, payer: PAYER, rpc: "http://rpc", instructions: [memo] };
 
-// simulate: limit = unitsConsumed + 10%, in the leading compute budget instruction.
+// simulate: limit = unitsConsumed + the planned refresh units, in the leading compute budget instruction.
 const plain = await withFreshPrice(base);
 assert.equal(plain.computeUnitLimit, 500_000);
 assert.equal(sims.length, 0);
 const simulated = await withFreshPrice({ ...base, simulate: true });
 assert.equal(sims.length, 1);
-assert.equal(simulated.computeUnitLimit, 110_000);
-assert.deepEqual(simulated.instructions[0], buildMimirBetaComputeUnitLimitInstruction(110_000));
+assert.equal(simulated.computeUnitLimit, 400_000);
+assert.deepEqual(simulated.instructions[0], buildMimirBetaComputeUnitLimitInstruction(400_000));
 assert.deepEqual(simulated.instructions.slice(1), plain.instructions.slice(1));
 
 // web3.js TransactionInstruction in, the same type out, same instructions as the SDK path.
