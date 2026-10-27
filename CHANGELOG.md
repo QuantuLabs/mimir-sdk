@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.0 - 2026-10-27
+
+### Added
+
+- `@quantulabs/mimir-sdk/create`: `prepareFeed` (a plan: steps, estimated SOL, prompts, recipe trade-offs, warnings; signs nothing) and `createFeed(plan, { sign })` (each step built just in time with its exact review, sent and awaited at `finalized`). Default classic: 2 approvals, the COLA purchase then CREATE with the first price in one transaction.
+- `jupiterSwapBuild({ apiKey? })`: Jupiter's keyless `GET /swap/v2/build`, public and rate-limited; `buildSwap` is injectable. Every build is validated and simulated.
+- `keyPairSigner(keyPair)` for Node bots.
+- `prepareReview({ firstPrice })`: one tag 89 / 87 compiled after the CREATE core; recorded as `review.firstPrice` and authenticated. Reviews without it hash and authenticate as before.
+- `./beta` exports the creation modules (`prepareV1SimpleFeed`, `prepareCollateralPurchase`, `observeV1Operation`, recipes, …).
+- `MimirErrorCode`: `TICKER_TAKEN`, `UNPRICEABLE`, `INSUFFICIENT_SOL`, `SWAP_UNAVAILABLE`, `REVIEW_CHANGED`, `NOT_SUPPORTED`.
+
+### Not yet
+
+- Interval recipes and `prepareIndex` in the facade.
+
 ## 0.6.1 - 2026-10-27
 
 ### Added
