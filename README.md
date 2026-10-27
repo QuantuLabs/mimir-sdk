@@ -7,7 +7,7 @@ Glossary:
 - composite = index = Composite Feed = `kind: "index"`: a weighted basket of classic feeds.
 - `feed` = the feed account address (base58); `feedId` = the feed's 32-byte id (encoded as an address).
 
-Status: beta. The subpaths `./advanced`, `./beta` and `./v1` are advanced and may change ([docs/ADVANCED.md](./docs/ADVANCED.md)).
+Status: beta. The root exports one client, `Mimir`, and `MimirError`. Everything else lives under `@quantulabs/mimir-sdk/advanced` and may change ([docs/ADVANCED.md](./docs/ADVANCED.md)). Field-by-field guide: [docs/QUICKSTART.md](./docs/QUICKSTART.md).
 
 ## Install
 
@@ -15,74 +15,143 @@ Status: beta. The subpaths `./advanced`, `./beta` and `./v1` are advanced and ma
 npm install @quantulabs/mimir-sdk
 ```
 
-Node.js 20.18 or later, or any browser bundler: the root entry uses no Node built-in. Types: the SDK's own declarations need no `@types/node`, but those of `@solana/kit` and `@solana/web3.js` (its dependencies) do with `skipLibCheck: false`, so `@types/node` is an optional peer: `npm i -D @types/node` if `tsc` reports a missing `node:url` or `Buffer`.
+Node.js 20.18 or later, or any browser bundler: the root entry uses no Node built-in. Every snippet is ESM (`.mjs`, or `"type": "module"`).
 
-## First price
+## Quickstart
+
+**1. First price**
 
 ```ts
-import { getPrice } from "@quantulabs/mimir-sdk";
-const price = await getPrice("SOL");
-console.log(price.ticker, price.price, price.quote, price.status, `live=${price.live}`);
+import { Mimir } from "@quantulabs/mimir-sdk";
+const mimir = new Mimir();
+const sol = await mimir.price("SOL");
+console.log(sol.price, sol.quote, sol.status); // e.g. 182.41 USDC fresh
 ```
 
-Save it as `first-price.mjs` and run `node first-price.mjs`:
+**2. Live**
 
+```ts
+import { Mimir } from "@quantulabs/mimir-sdk";
+const mimir = new Mimir();
+const stop = mimir.watch(["SOL", "WIF"], (p) => console.log(p.ticker, p.price, p.quote));
+setTimeout(stop, 60_000);
 ```
-SOL 101.08 USDC fresh live=true
+
+**3. Create a feed** (Node; in a browser pass the connected wallet: `new Mimir({ wallet })`)
+
+```ts
+import { Mimir } from "@quantulabs/mimir-sdk";
+import { readFileSync } from "node:fs";
+const mimir = new Mimir({ wallet: JSON.parse(readFileSync("wallet.json", "utf8")), rpc: process.env.RPC });
+const feed = await mimir.createFeed({ mint: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm" }); // WIF; 2 approvals
+console.log(feed.ticker, feed.price.price, feed.price.quote);
 ```
 
-On the default RPC, a feed can come back as its stored price: `live: false`, with `ageSlots` saying how old it is (we saw ≈ 4 days). Show `ageSlots` next to the price, or don't display a `live: false` price as live.
+**4. Create an index**
 
-`getPrice("COLA")` works the same way (COLA is SOL-quoted, so its price is a small number of SOL).
+```ts
+import { Mimir } from "@quantulabs/mimir-sdk";
+import { readFileSync } from "node:fs";
+const mimir = new Mimir({ wallet: JSON.parse(readFileSync("wallet.json", "utf8")), rpc: process.env.RPC });
+const index = await mimir.createIndex({ ticker: "MEME3", components: { WIF: 100, BONK: 1_000_000, POPCAT: 50 } });
+console.log(index.ticker, index.price.price);
+```
 
-`getPrice` takes a ticker or a feed address. Find feeds at https://app.mimirfeeds.io, or pass feed addresses. Tickers that resolve today include `SOL`, `COLA`, `WETH`, `NVDAX` (tokens) and `BTCVSETH` (index). It reads mainnet through Solana's public RPC by default; pass `{ rpc }` to use your own. `getPrices([...])` reads several feeds at once; `watchPrices(feeds, onPrice, { rpc })` polls them (default every 5 s; about 10 RPC calls per non-fresh feed per poll, so use `live: false` or your own RPC for many feeds) and returns the unsubscribe function; `listFeeds({ rpc })` lists every feed (`{ feed, ticker, kind }`) and uses `getProgramAccounts`, which some RPCs refuse. The public RPC is rate-limited: the SDK waits and retries an HTTP 429 twice, but after a few calls in a row even a single feed can come back as its stored price (`live: false`). In production, pass your own RPC. In a browser you must: the public RPC refuses requests from web pages (HTTP 403). In a public web app the RPC URL ships to every visitor, so use a provider key restricted to your domain, or proxy reads through your own server.
+**5. On-chain** (refresh, then your instruction, in one transaction)
 
-By default the read is live: when the stored price is not `fresh`, the SDK simulates the feed's refresh (never sent) and returns what it would record now, with `live: true`. If the simulation fails, you get the stored price with `live: false` and `liveError` set (`watchPrices` also calls `onError` once per failure burst). On the public RPC, prices are often stored (`live: false`): check `ageSlots`. `{ live: false }` reads the stored account only. `live: true` is what a refresh would record, not onchain state: onchain, put the refresh in your transaction.
+```ts
+import { Mimir } from "@quantulabs/mimir-sdk";
+import { Transaction } from "@solana/web3.js";
+const mimir = new Mimir({ wallet, rpc: process.env.RPC });
+const tx = new Transaction().add(...await mimir.withFreshPrice("SOL", [yourInstruction]));
+// your program reads the SOL feed account after the refresh: see "Read the price onchain"
+```
 
-| `status` | Meaning | What to do |
+Variants, one line each:
+- **Dry run:** `await mimir.createFeed({ mint, dryRun: true })` returns the steps, the approvals and the full SOL cost; it needs no wallet and signs nothing.
+- **RPC mode:** `new Mimir({ rpc })` reads and finds pools on your RPC only, with zero Mimir API calls.
+- **Server + browser:** the server calls `createFeed({ mint, skipSend: true, payer })` and returns the next unsigned step; the browser signs it with `mimir.sign(step)` and posts it back with `resume` and `signed` (below).
+
+## Two modes, one switch: `rpc`
+
+| | No `rpc` (default) | `new Mimir({ rpc })` |
 |---|---|---|
-| `"fresh"` | Valid at the slot of the read | Use it |
-| `"needs-refresh"` | The last price, past its validity window | Display it; to act on it, refresh in your transaction (`withFreshPrice`) |
-| `"degraded"` | The last good price, carried forward by a refresh that could not calculate a new one | Display it; do not act on it |
-| `"none"` | No price | Nothing to show |
+| `price`, `prices`, `watch` | the free, keyless Mimir API (`https://api.mimirfeeds.io`) | on chain from your RPC (stored, or simulated live when not fresh) |
+| Pools for `createFeed` | the Mimir API's pool candidates | a bounded scan of the venue programs on your RPC (15 `getProgramAccounts` per quote, then 1–3 reserve reads) |
+| Transactions (`createFeed`, `createIndex`, `withFreshPrice`) | Solana's public RPC, which refuses browsers and rate-limits: pass your own `rpc` to send transactions | your RPC |
 
-`mode: "current-point"`: one pool's price at this slot, no history; cap what you risk on it. Otherwise `mode` is `"standard"`.
+- Prices are in **USDC**. A SOL-quoted feed is converted through Mimir's own SOL/USDC feed, and `price.native` holds its SOL price. The exact fields (`priceX64`, `lowerX64`, `upperX64`, `mantissa`) stay in the feed's own quote.
+- Every pool is checked on chain before use, whichever mode found it. The Mimir program checks everything again on chain.
+- No silent fallback: an unreachable API is an error with the hint « pass your own rpc », never a switch to another endpoint.
+- `watch` polls one batch request per tick, every 5 s by default (minimum 2 s). A `MimirError` with `retry: "never"` stops it.
 
-`price` is a JavaScript number for display; `priceX64` is the exact value. `mantissa` × 10^`exponent` is the program's fixed-exponent form, coarse for small prices. More in [docs/QUICKSTART.md](./docs/QUICKSTART.md).
+## Create a feed
 
-## In a browser
+`createFeed({ mint })` resolves the token's symbol (verified list, else its on-chain metadata), refuses a token that already has a feed (`FEED_EXISTS`, unless `variant: "new"`), finds the candidate pools, checks them on chain, picks the same set the Mimir App would (USDC pools unless the SOL pools score at least 5 higher), takes the first free ticker from the symbol (`WIF`, `WIF1` … `WIF19`), buys the COLA for the ticker tariff, creates the feed with its first price and waits for `finalized`. It returns `{ state: "ready", ticker, feed, price, signatures, cost }`.
 
-Solana's public RPC refuses web pages (HTTP 403), so pass your own:
+Options: `ticker` (override), `quote` (`"USDC"` or `"SOL"` forces the pool quote), `pools`, `recipe`, `require: "market-grade" | { minScore }`, `variant: "new"`, `onStep` (awaited progress events: `prepared` means « approve `index` of `of` in your wallet »), `dryRun`.
 
-```ts
-import { watchPrices } from "@quantulabs/mimir-sdk";
-const stop = watchPrices(["SOL"], render, {
-  rpc: import.meta.env.VITE_RPC_URL,
-  onError: (error) => console.warn(error.code, error.hint), // a "never" error (the 403) stops the polling
-});
-```
+Wallets: a 64-byte secret key (a Solana CLI key file as JSON, a `Uint8Array` or base58), a web3.js `Keypair`, a WebCrypto Ed25519 `CryptoKeyPair`, a `@solana/kit` signer, a Wallet Standard wallet, a wallet-adapter (`useWallet().wallet`), or `{ address, sign(step) }`. Mimir create transactions are Transaction v1: a wallet that cannot sign them is refused with `WALLET_UNSUPPORTED`. A secret key stays inside the instance: `JSON.stringify(mimir)` is `{ mode, cluster, address }`.
 
-The RPC URL ships in your bundle: use a provider key restricted to your domain, or a proxy.
+A classic SOL-paid feed takes 2 approvals: `buy-cola`, then `create+price`. If the wallet declines the second, calling `createFeed` again resumes at `create+price`: COLA is never bought twice.
 
-## Use a fresh price in your program
-
-Put the Mimir refresh right before your instruction, in the same transaction. Your program reads the feed account after the refresh has written it.
+### Server + browser
 
 ```ts
-import { withFreshPrice } from "@quantulabs/mimir-sdk";
-
-const { instructions } = await withFreshPrice({
-  feeds: ["COLA"],
-  instructions: [yourInstruction],
-  payer: walletAddress, // base58
-});
+import { Mimir, type ServerStep } from "@quantulabs/mimir-sdk";
+declare const post: (body: object) => Promise<ServerStep>;
+declare const wallet: unknown;
+const server = new Mimir({ rpc: process.env.RPC }); // no wallet, no secret
+export const handle = (body: Parameters<typeof server.createFeed>[0] & { skipSend: true; payer: string }) => server.createFeed(body);
+const mimir = new Mimir({ wallet }), mint = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
+let r = await post({ mint, skipSend: true, payer: mimir.address });
+while (r.state === "sign") r = await post({ mint, skipSend: true, payer: mimir.address, resume: r, signed: await mimir.sign(r.step) });
 ```
 
-`instructions` is, in order: one compute-budget instruction sized for the refreshes plus yours, the refreshes, then your instructions. Nothing is inserted between the last refresh and your first instruction, so your program can check the refresh at a fixed position through the Instructions sysvar. `refreshInstructions(feeds, { payer })` returns the refreshes alone; `simulatePrice(feeds)` shows what a refresh would record now, without sending anything.
+Each step is JSON-safe data (no secret, no RPC URL). The server re-admits the signed wire against the step (any change beyond the network fee is `REVIEW_CHANGED` and nothing is sent), proves every earlier receipt on chain, sends, waits for `finalized`, then returns the next step or `ready`.
 
-Instructions use the SDK shape `{ programAddress, accounts: [{ address, isSigner, isWritable }], data }`; `toWeb3Instruction` converts one for `@solana/web3.js`, and `withFreshPrice` also takes web3.js `TransactionInstruction`s and returns the same type. `simulate: true` sets the compute limit to the simulated units plus the planned refresh units. Pin `(price.feed, price.generation)` in your program. Refreshing a Source Feed carries no Mimir fee; a Composite Feed refresh that records a new price pays a refresh fee in SOL ([Fees](https://mimirfeeds.io/docs/guides/fees.html)).
+### What it costs
 
-A program reading the feed account must check that its owner is the Mimir program id below. The [cookbook](https://github.com/QuantuLabs/mimir-cookbook) has consumer programs to start from.
+- Ticker tariff, paid in COLA and burned (`plan.tariffColaRaw`, `plan.tariffCola`). `plan.totalLamports` excludes it: the flow buys the COLA with SOL in the buy-cola step, whose review shows the SOL amount.
+- Account rent for the feed and its ticker claim. It stays locked: V1 feeds cannot be closed.
+- Network fees for each transaction.
+- The classic first price and later refreshes carry no Mimir fee.
+- Composite (index) feeds: activation 0.001 SOL + 0.0007 SOL per component to the treasury, plus 0.0008 SOL per foreign component to its owner. Each new composite price costs 20,000 lamports: 80 % to the owner, 20 % to the treasury.
+
+Ticker tariff:
+
+| letters | standard COLA |
+|---|---|
+| 2 | 200,000 |
+| 3 | 40,000 |
+| 4 | 10,000 |
+| 5+ | 4,000 |
+
+Set by governance; `plan.tariffCola` is the live value.
+
+Metadata (display name, image, categories) is managed in the Mimir App: https://app.mimirfeeds.io
+
+## Errors
+
+Every error is a `MimirError` with `code`, `message`, one `hint` and `retry` (`"now"`, `"later"`, `"never"` or `"after-refresh"`).
+
+| Code | When |
+|---|---|
+| `NO_WALLET` | a write without a wallet, or a browser wallet not connected |
+| `WALLET_UNSUPPORTED` | an unknown wallet shape, or no Transaction v1 signing |
+| `WALLET_REJECTED` | the wallet declined; nothing was sent for this step |
+| `REVIEW_CHANGED` | the wallet edited the transaction; nothing was sent |
+| `EXPIRED` | the approval was too slow |
+| `NOT_FOUND` | an unknown feed or ticker, or a mint that is not a token |
+| `FEED_EXISTS` | the token already has a feed (`error.feeds`) |
+| `NO_POOL` | no eligible pool, or no set meets `require` |
+| `UNPRICEABLE` | the pools cannot make a price right now |
+| `TICKER_TAKEN` | the ticker, or all 20 automatic candidates, are claimed |
+| `INSUFFICIENT_SOL` | the payer cannot fund this step and the next |
+| `PENDING` | a step was sent and its outcome is unknown; call again, it checks the chain first |
+| `RATE_LIMITED`, `CAPACITY`, `UPSTREAM_UNAVAILABLE`, `RPC` | the API or the RPC is unavailable; the message carries `Retry-After` |
+
+`MimirError.from(error)` classifies a failed send or simulation, including Mimir program errors.
 
 ## Read the price onchain
 
@@ -113,110 +182,15 @@ The cookbook reads neither the generation nor the mid price; the SDK's `src/v1/l
 
 Until the Rust crate ships, take the offsets from the cookbook program's `feed` module rather than writing your own. A Rust consumer crate is coming. An Anchor program applies the same checks; the cookbook's Pinocchio program is the reference today.
 
-## Check a feed
+## Advanced
 
-```ts
-import { getFeedInfo, scoreFeed } from "@quantulabs/mimir-sdk";
-
-const info = await getFeedInfo("SOL");
-const s = scoreFeed({ pools: info.pools, capBps: info.maxDispersionBps }); // { score, band, costToMove, pauseCost, factors, marketFit } or null
-```
-
-`info.pools` lists each source pool with its venue, exchange, depth to move it 50 bps in USDC (live: a ring older than 150 slots is replaced by a simulated refresh; a SOL-quoted feed converts with Mimir's live SOL price), fee, confidence and recipe mode. The score is information only: depth 50%, then staying priced, exchanges and activity; it is `null` when a depth is unknown. `s.marketFit` (`{ fit, eligible, confFloorBps, reason }`) says whether the feed fits a market (e.g. a lending/perps market) as created (2+ pools or a native-bounded/interval/sampled/point recipe, and conf ≤ `marketMaxConfBps`, default 100); `fit: false` scales the score by 0.6. `recommendPools(candidates)` picks the best set of pools to create a feed from; give routeable DLMM candidates `dlmmRouteableDepth` and the mode the SDK will seal.
-
-## Create a feed (on-chain)
-
-```ts
-import { generateKeyPairSigner } from "@solana/kit";
-import { planFeed, createFeed, keyPairSigner } from "@quantulabs/mimir-sdk/create";
-
-const rpc = "https://your-rpc.example"; // your own mainnet RPC
-const { address: payer, keyPair } = await generateKeyPairSigner(); // a script; fund this address with SOL first
-const plan = await planFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", rpc });
-console.log(plan.steps.map((s) => s.kind), plan.totalLamports, plan.tariffCola, plan.warnings); // ["buy-cola", "create+price"]; totalLamports excludes the COLA tariff
-const receipt = await createFeed(plan, { sign: await keyPairSigner(keyPair), rpc }); // or (s) => wallet.signTransaction(s.transaction.serializedTransaction)
-console.log(receipt.state, receipt.feed, receipt.price?.price); // "ready" | "failed" | "pending"
-```
-
-In an app, the user's wallet signs: pass `payer` = the wallet address and `sign: (step) => wallet.signTransaction(step.transaction.serializedTransaction)`; `sign(step)` is called once per transaction with its review.
-
-A classic feed on chosen pools: `planFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", pools: [POOL], recipe: "native-bounded", rpc })`.
-
-Naming: `plan*` returns a plan (`planFeed`, `planComposite`); `prepare*Step` builds one step to sign (`prepareFeedStep`, `prepareCompositeStep`); `create*` runs the plan. Deprecated aliases: `prepareFeed` → `planFeed`, `prepareComposite` → `prepareCompositeStep`, `prepareStep` → `prepareFeedStep`.
-
-`planFeed` builds and signs nothing: it returns the steps, the estimated SOL, the prompts, each pool's recipes with their trade-off, and warnings. `createFeed` builds each step just in time, hands its exact review (simulated debit, network fee, writes, compute, bytes) to `sign`, sends the same bytes every second until processed, and waits for `finalized` before the next step. Two wallet approvals by default: the SOL→COLA purchase in its own transaction, then CREATE with the first price in the same transaction (a pair too large for one transaction falls back to CREATE, then the first price). A wallet that changes anything but the network fee is refused with `REVIEW_CHANGED`; nothing is sent.
-
-- Recipes: `default` (spot; never pauses), `native-bounded` (Raydium CLMM/CPMM, Meteora DLMM; market-eligible, may pause on a sharp jump), `current-point` (Meteora DLMM). Interval recipes throw `NOT_SUPPORTED` for now.
-- Pools: pass `pools`, or the deepest eligible DexScreener pool is used (addresses only, never prices).
-- The COLA purchase defaults to Jupiter's keyless `GET /swap/v2/build` (public, rate-limited); pass `jupiterSwapBuild({ apiKey })` with a free key or your own `buildSwap`. Every build is validated and simulated before you sign.
-- Pass your own `rpc` (required by `createFeed`; it is kept out of the plan): a load-balanced RPC is read monotonically (`minContextSlot`). After a send, the wait polls once per second and rides out 429 and transport errors (Retry-After honoured). If the outcome stays unknown, the receipt is `pending`: check later and call `planFeed` again to resume. Errors: `TICKER_TAKEN`, `UNPRICEABLE`, `INSUFFICIENT_SOL`, `SWAP_UNAVAILABLE`, `REVIEW_CHANGED`, `NOT_SUPPORTED`.
-
-### What it costs
-
-- Ticker tariff, paid in COLA and burned (`plan.tariffColaRaw`, `plan.tariffCola`). `plan.totalLamports` excludes it: the flow buys the COLA with SOL in the buy-cola step, whose review shows the SOL amount.
-- Account rent for the feed and its ticker claim. It stays locked: V1 feeds cannot be closed.
-- Network fees for each transaction.
-- The classic first price and later refreshes carry no Mimir fee.
-- Composite (index) feeds: activation 0.001 SOL + 0.0007 SOL per component to the treasury, plus 0.0008 SOL per foreign component to its owner. Each new composite price costs 20,000 lamports: 80 % to the owner, 20 % to the treasury.
-
-Ticker tariff:
-
-| letters | standard COLA |
-|---|---|
-| 2 | 200,000 |
-| 3 | 40,000 |
-| 4 | 10,000 |
-| 5+ | 4,000 |
-
-Set by governance; `plan.tariffCola` is the live value.
-
-Metadata (display name, image, categories) is managed in the Mimir App: https://app.mimirfeeds.io
-
-### Composite (index) feeds
-
-An index over 2 to 5 existing classic feeds, by ticker or feed id, each with a quantity (up to 9 decimals):
-
-```ts
-import { planComposite, createComposite, keyPairSigner } from "@quantulabs/mimir-sdk/create";
-
-const plan = await planComposite({ payer, ticker: "MYIDX", quote: "USDC", rpc,
-  components: [{ feed: "SOL", quantity: "1" }, { feed: "WETH", quantity: "0.05" }] });
-// plan.steps: buy-cola, then create+price (CREATE_COMPOSITE with its first price); plan.activationFeeLamports
-const receipt = await createComposite(plan, { sign: await keyPairSigner(keyPair), rpc });
-```
-
-Costs: the ticker tariff in COLA, the activation fee (0.001 SOL + 0.0007 SOL per component to the treasury, plus 0.0008 SOL per foreign component to its owner), locked rent and network fees; `plan.totalLamports` sums all but the ticker tariff, which the buy-cola step buys with SOL (its review shows the SOL amount). Invalid components are refused before any purchase. A `pending` receipt means the CREATE was sent with an unknown outcome: never re-sign; `planComposite` later returns `TICKER_TAKEN` once it landed.
-
-### Known limits
-
-- With a COLA purchase, the Fresh first-price check can only run after the purchase (CREATE cannot be simulated without COLA), so a pool that cannot be priced is refused after the COLA is bought. The COLA stays in your wallet.
-- If pools move between the check and the send, CREATE can land with a degraded first price; the feed exists and the next refresh fixes it.
-- Row vectors are read through a plain web3.js `Connection` without a context-slot fence; a wrong-cluster RPC fails at simulation, before anything is signed.
+`@quantulabs/mimir-sdk/advanced` keeps every 0.7 name: `getPrice`, `getPrices`, `watchPrices`, `withFreshPrice`, `refreshInstructions`, `simulatePrice`, `listFeeds`, `getFeedInfo`, `scoreFeed`, `recommendPools`, `planFeed`, `createFeed(plan, { sign })`, `planComposite`, `createComposite`, `keyPairSigner`, `jupiterSwapBuild`, and the client's parts: `recommend`, `poolCandidates`, `resolveToken`, `searchTokens`, `autoTicker`. `@quantulabs/mimir-sdk/create` still re-exports the create names for 0.7 code.
 
 ## Program ids
 
 | Cluster | Program id |
 |---|---|
 | mainnet | `hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR` |
-
-Exported as `MIMIR_PROGRAM_IDS`.
-
-## Errors
-
-The SDK throws `MimirError`:
-
-```ts
-import { MimirError } from "@quantulabs/mimir-sdk";
-
-try {
-  await sendTransaction(tx);
-} catch (error) {
-  const e = MimirError.from(error);
-  console.log(e.code, e.name, e.retry, e.hint);
-}
-```
-
-`hint` is specific where it can be: `TICKER_NOT_FOUND` points to `listFeeds` and the app, `INVALID_INPUT` names the field, `TICKER_TAKEN` asks for another ticker. In `/create`, RPC failures (HTTP 429 included, retried twice first) are `MimirError` `RPC` with `retry: "later"`, and an unfunded payer is `INSUFFICIENT_SOL`. `retry` says what to do next: `"now"` (rebuild from fresh reads and resend), `"after-refresh"` (add the refresh before your instruction), `"later"` (unavailable right now; retry in a few seconds) or `"never"`.
 
 ## Links
 

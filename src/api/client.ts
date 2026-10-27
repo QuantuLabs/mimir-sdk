@@ -1,4 +1,5 @@
-import { DEFAULT_API, MimirError, type MimirErrorCode, type MimirRetry, type Price } from "../easy/price.js";
+import { DEFAULT_API, MimirError, type MimirErrorCode, type MimirRetry } from "../easy/error.js";
+import type { Price } from "../easy/price.js";
 
 const TIMEOUT_MS = 10_000, RETRY_BUDGET_MS = 20_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

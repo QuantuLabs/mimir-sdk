@@ -1,0 +1,85 @@
+/** Deployed Mimir program on mainnet. */
+export const MIMIR_MAINNET_PROGRAM = "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR";
+export const DEFAULT_RPC = "https://api.mainnet-beta.solana.com";
+/** Mimir's free keyless read API (no RPC): prices, token search, pool candidates. */
+export const DEFAULT_API = "https://api.mimirfeeds.io";
+
+export type MimirErrorCode =
+  | "NOT_FOUND" | "TICKER_NOT_FOUND" | "TICKER_MISMATCH" | "NOT_A_FEED" | "WRONG_OWNER" | "EXECUTABLE" | "WRONG_ADDRESS"
+  | "GENERATION_MISMATCH" | "CLOSED_PROGRAM" | "MALFORMED" | "INVALID_INPUT" | "RPC" | "EXPIRED" | "PLAN_STALE" | "UNKNOWN"
+  | "TICKER_TAKEN" | "UNPRICEABLE" | "INSUFFICIENT_SOL" | "SWAP_UNAVAILABLE" | "REVIEW_CHANGED" | "NOT_SUPPORTED"
+  | "NO_WALLET" | "WALLET_UNSUPPORTED" | "WALLET_REJECTED" | "TOKEN_AMBIGUOUS" | "FEED_EXISTS" | "NO_POOL" | "PENDING" | "INSUFFICIENT_COLA"
+  | "RATE_LIMITED" | "CAPACITY" | "UPSTREAM_UNAVAILABLE";
+
+/** What to do next: retry now (rebuild from fresh reads), after an in-tx refresh, later, or never. */
+export type MimirRetry = "now" | "after-refresh" | "later" | "never";
+
+export const HINTS: Record<MimirRetry, string> = {
+  now: "Rebuild the transaction from fresh reads and retry.",
+  "after-refresh": "Put the Mimir refresh before your instruction in the same transaction (withFreshPrice).",
+  later: "Unavailable right now; retry in a few seconds (an HTTP 429 says how long in Retry-After).",
+  never: "Retrying will not help; check the feed, program id and accounts.",
+};
+
+const CODE_HINTS: Partial<Record<MimirErrorCode, (message: string) => string>> = {
+  TICKER_NOT_FOUND: () => "List feeds with listFeeds({ rpc }) or browse https://app.mimirfeeds.io, or pass a feed address.",
+  INVALID_INPUT: (message) => `Fix this input: ${message}.`,
+  TICKER_TAKEN: () => "Choose another ticker, or omit ticker to get a free one.",
+  INSUFFICIENT_SOL: () => "Fund the payer with the amount in the message, then call createFeed again. Nothing was sent.",
+  NOT_SUPPORTED: () => "Use recipe default, native-bounded or current-point.",
+  NO_WALLET: () => "Pass a wallet: new Mimir({ wallet }). To only see the plan and cost: createFeed({ mint, dryRun: true }).",
+  WALLET_UNSUPPORTED: () => "Use a key pair, a @solana/kit signer, or a Wallet Standard wallet that signs Transaction v1 (wallet-adapter: pass useWallet().wallet).",
+  WALLET_REJECTED: () => "Nothing was sent for this step. Call createFeed again to continue; COLA is never bought twice.",
+  REVIEW_CHANGED: () => "Nothing was sent. Approve the transaction as shown, without edits.",
+  EXPIRED: () => "Nothing was sent. Approve within about 25 s, then call createFeed again.",
+  NOT_FOUND: () => "Check the ticker at app.mimirfeeds.io, or create it: createFeed({ mint }).",
+  TOKEN_AMBIGUOUS: () => "Pass the mint you mean: createFeed({ mint: '<mint>' }).",
+  FEED_EXISTS: () => "Read it with mimir.price('<ticker>'), or pass variant: 'new' to create your own.",
+  NO_POOL: () => "Mimir prices pools on Orca, Raydium (CLMM, CPMM, AMM v4), Meteora (DLMM, DAMM v2) and PumpSwap; none can price this token.",
+  UNPRICEABLE: () => "The pools disagree right now; retry in a minute or choose pools.",
+  PENDING: () => "Call createFeed again with the same arguments: it checks the chain first and never buys COLA twice.",
+  RATE_LIMITED: () => "Retry after the wait in the message, or pass your own { rpc } to read on chain.",
+  CAPACITY: () => "Retry in a few seconds, or pass your own { rpc } to read on chain.",
+  UPSTREAM_UNAVAILABLE: () => "Retry later, or read on chain with your own { rpc }.",
+};
+
+/** Every error the easy API throws. `code` is a Mimir program error number or an SDK code. */
+export class MimirError extends Error {
+  override readonly name: string;
+  readonly hint: string;
+  /** Token search: the verified tokens that share the symbol (`TOKEN_AMBIGUOUS`) or the nearest ones (`NOT_FOUND`). */
+  readonly candidates?: readonly { mint: string; symbol: string; name: string; verified: boolean }[];
+  /** `FEED_EXISTS`: the feeds already priced for this token. */
+  readonly feeds?: readonly { feed: string; ticker: string; quote: string }[];
+  /** Creation: the steps that landed before this error. */
+  readonly signatures?: readonly { kind: string; signature: string; slot: bigint }[];
+  constructor(readonly code: number | MimirErrorCode, message: string, readonly retry: MimirRetry,
+    options?: { name?: string; hint?: string; cause?: unknown; candidates?: MimirError["candidates"]; feeds?: MimirError["feeds"]; signatures?: MimirError["signatures"] }) {
+    super(message, { cause: options?.cause });
+    this.name = options?.name ?? String(code);
+    this.hint = options?.hint ?? (typeof code === "string" ? CODE_HINTS[code]?.(message) : undefined) ?? HINTS[retry];
+    for (const k of ["candidates", "feeds", "signatures"] as const) if (options?.[k]) Object.defineProperty(this, k, { value: options[k], enumerable: true });
+  }
+
+  /**
+   * Classifies any error (a failed send or simulation, an RPC error) into a `MimirError`. Without program logs naming Mimir, a
+   * custom error is Mimir's only when `instructions` (the transaction's) puts Mimir at the failing index.
+   */
+  static from(error: unknown, options: { program?: string; instructions?: readonly { programAddress: string }[] } = {}): MimirError {
+    if (error instanceof MimirError) return error;
+    return classify(error, options);
+  }
+}
+
+type Classify = (error: unknown, options: { program?: string; instructions?: readonly { programAddress: string }[] }) => MimirError;
+/** Without the program-error parser loaded (any send, simulation or RPC read loads it): transport and expiry only. */
+let classify: Classify = (error) => {
+  const message = String((error as Error)?.message ?? error);
+  const other = (code: MimirErrorCode, retry: MimirRetry) => new MimirError(code, message, retry, { cause: error });
+  if ((error as { code?: unknown })?.code === "PLAN_STALE") return other("PLAN_STALE", "now");
+  if ((error as Error)?.name === "TransactionExpiredBlockheightExceededError" || /block ?height exceeded/i.test(message)) return other("EXPIRED", "now");
+  if (/too many requests/i.test(message)) return other("RPC", "later");
+  return other("UNKNOWN", "never");
+};
+/** @internal */
+export const registerMimirErrorClassifier = (fn: Classify) => { classify = fn; };

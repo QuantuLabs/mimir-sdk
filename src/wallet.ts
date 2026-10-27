@@ -1,5 +1,5 @@
 import bs58 from "bs58";
-import { MimirError } from "./easy/price.js";
+import { MimirError } from "./easy/error.js";
 import type { MimirBetaUnsignedTransaction } from "./beta/review.js";
 
 /** Signs one reviewed Transaction v1 and returns the signed wire. */

@@ -76,6 +76,7 @@ export * as MimirV1 from "./v1/index.js";
 // The 0.7 easy and create names, the client's internals, and their types.
 export * from "./easy/index.js";
 export { DEFAULT_API } from "./easy/price.js";
+export { mergeFreshPrice } from "./easy/refresh.js";
 export { planFeed, prepareFeed, prepareFeedStep, prepareStep, planComposite, prepareCompositeStep, prepareComposite, createComposite, jupiterSwapBuild, keyPairSigner,
   createFeed } from "./create/index.js";
 export type { CompositeArgs, CompositeComponent, CompositePlan, CreateOptions, FeedArgs, FeedPlan, FeedReceipt, PlannedStep, PoolChoice, Recipe, RecipeChoice, SignStep, StepEvent,

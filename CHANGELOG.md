@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.2 - 2026-10-27
+
+### Added
+
+- `new Mimir(opts?)`: one client with `price`, `prices`, `watch`, `createFeed`, `createIndex`, `withFreshPrice` and `sign`. The root exports `Mimir` and `MimirError`; every 0.7 name moves to `./advanced` unchanged.
+- Reads default to the free keyless Mimir API (`https://api.mimirfeeds.io`, option `api`); `rpc` switches everything to your RPC, with zero API calls. `watch` polls one batch request per tick (default 5 s, minimum 2 s).
+- Prices in USDC: a SOL-quoted feed is converted through Mimir's own SOL/USDC feed and carries `native`; `Price.source`.
+- `createFeed({ mint })`: the ticker comes from the token's verified symbol (first free of `SYMBOL` … `SYMBOL19`), pools from the API or a bounded scan of the venue programs on your RPC, checked on chain and picked by the app's recommender. `dryRun`, `skipSend` + `sign` (stateless server split), `require`, `variant: "new"`.
+- Wallet inputs: secret-key bytes or base58, web3.js `Keypair`, `CryptoKeyPair`, `@solana/kit` signers, Wallet Standard, wallet-adapter, `{ address, sign }`; Transaction v1 only.
+- Codes `NO_WALLET`, `WALLET_UNSUPPORTED`, `WALLET_REJECTED`, `TOKEN_AMBIGUOUS`, `FEED_EXISTS`, `NO_POOL`, `PENDING`, `INSUFFICIENT_COLA`, `RATE_LIMITED`, `CAPACITY`, `UPSTREAM_UNAVAILABLE`, one hint each.
+- `./advanced`: `recommend`, `poolCandidates`, `resolveToken`, `searchTokens`, `autoTicker`, `existingFeeds`, `normaliseWallet`.
+
+### Changed
+
+- A SOL-quoted classic or composite draft carries the SOL/USDC conversion source; a USDC-quoted one does not.
+- `createFeed` without `pools` takes the candidates from the Mimir API or the on-chain scan; a refused eligibility chunk splits down to single pools.
+- `onStep` is awaited and its events carry `index` and `of`.
+
 ## 0.7.1 - 2026-10-27
 
 ### Changed

@@ -1,10 +1,12 @@
 # Advanced entry points
 
-The root entry (`@quantulabs/mimir-sdk`) covers reading prices and refreshing them in your transaction, and bundles for a browser. Three subpaths expose the lower layers. They are advanced and **may change in any release**, including a minor one.
+The root entry (`@quantulabs/mimir-sdk`) exports the `Mimir` client and `MimirError`, and bundles for a browser. Three subpaths expose the lower layers. They are advanced and **may change in any release**, including a minor one.
 
 ## `@quantulabs/mimir-sdk/advanced`
 
-Moved from the root in 0.6.0: the V0 account codecs, instruction builders, PDAs, source graph, routeable depth, mint oracle and consumer helpers that earlier versions exported from `@quantulabs/mimir-sdk`. It expects a global `Buffer` (Node, or a polyfill in a browser). Replace `from "@quantulabs/mimir-sdk"` with `from "@quantulabs/mimir-sdk/advanced"` for these names.
+Every 0.7 root and `./create` name, unchanged: `getPrice`, `getPrices`, `watchPrices`, `withFreshPrice`, `refreshInstructions`, `mergeFreshPrice`, `toWeb3Instruction`, `simulatePrice`, `listFeeds`, `decodePrice`, `getFeedInfo`, `scoreFeed`, `recommendPools`, `dlmmRouteableDepth`, `venueLabel`, `MIMIR_PROGRAM_IDS`, `planFeed`, `createFeed(plan, opts)`, `planComposite`, `createComposite`, `prepareFeedStep`, `prepareCompositeStep`, `keyPairSigner`, `jupiterSwapBuild`; and the client's parts: `recommend`, `poolCandidates`, `resolveToken`, `searchTokens`, `autoTicker`, `existingFeeds`, `normaliseWallet`. `./create` still re-exports the create names for 0.7 code.
+
+Also, moved from the root in 0.6.0: the V0 account codecs, instruction builders, PDAs, source graph, routeable depth, mint oracle and consumer helpers that earlier versions exported from `@quantulabs/mimir-sdk`. It expects a global `Buffer` (Node, or a polyfill in a browser). Replace `from "@quantulabs/mimir-sdk"` with `from "@quantulabs/mimir-sdk/advanced"` for these names.
 
 ## `@quantulabs/mimir-sdk/v1`
 

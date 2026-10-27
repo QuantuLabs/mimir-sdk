@@ -111,7 +111,7 @@ try {
     !packedFiles.has(quickstartLink.slice(2))) {
     throw new Error("Packed README quickstart link does not resolve inside the tarball");
   }
-  const forbiddenPackedText = ["/Users/", "~/.config/solana", "id.json"];
+  const forbiddenPackedText = ["/Users/", "~/.config/solana", "id.json", ["dex", "screener"].join(""), ["Dex", "Screener"].join("")];
   const pending = [installedPackageRoot];
   while (pending.length > 0) {
     const current = pending.pop();

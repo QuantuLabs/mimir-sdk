@@ -15,13 +15,19 @@ if (
 }
 
 const sdk = (await import("@quantulabs/mimir-sdk/advanced")) as Record<string, unknown>;
+for (const name of ["getPrice", "getPrices", "watchPrices", "withFreshPrice", "refreshInstructions", "mergeFreshPrice", "toWeb3Instruction", "simulatePrice", "listFeeds", "decodePrice",
+  "getFeedInfo", "decodeFeedInfo", "scoreFeed", "recommendPools", "dlmmRouteableDepth", "venueLabel", "planFeed", "prepareFeed", "createFeed", "planComposite", "createComposite",
+  "prepareFeedStep", "prepareCompositeStep", "keyPairSigner", "jupiterSwapBuild", "recommend", "poolCandidates", "resolveToken", "searchTokens", "autoTicker", "Mimir", "MimirError"]) {
+  if (typeof sdk[name] !== "function") throw new Error(`./advanced must export ${name}`);
+}
+if (typeof sdk.MIMIR_PROGRAM_IDS !== "object") throw new Error("./advanced must export MIMIR_PROGRAM_IDS");
 const cjsSdk = createRequire(import.meta.url)("@quantulabs/mimir-sdk/advanced") as Record<
   string,
   unknown
 >;
 for (const [format, root] of [["ESM", await import("@quantulabs/mimir-sdk")], ["CJS", createRequire(import.meta.url)("@quantulabs/mimir-sdk")]] as const) {
-  if (typeof root.getPrice !== "function" || typeof root.withFreshPrice !== "function" || "MimirV1" in root) {
-    throw new Error(`${format} root must be the easy API only`);
+  if (Object.keys(root).filter((k) => k !== "default" && k !== "__esModule").sort().join() !== "Mimir,MimirError") {
+    throw new Error(`${format} root must export exactly Mimir and MimirError`);
   }
 }
 for (const [format, entry] of [["ESM", await import("@quantulabs/mimir-sdk/create")], ["CJS", createRequire(import.meta.url)("@quantulabs/mimir-sdk/create")]] as const) {

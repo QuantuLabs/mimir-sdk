@@ -1,4 +1,5 @@
-import { DEFAULT_API, DEFAULT_RPC, MimirError, type Price } from "./easy/price.js";
+import { DEFAULT_API, DEFAULT_RPC, MimirError } from "./easy/error.js";
+import type { Price } from "./easy/price.js";
 import { api, priceFromJson } from "./api/client.js";
 import { normaliseWallet, type MimirSigner, type WalletInput } from "./wallet.js";
 import type * as Facade from "./create/facade.js";

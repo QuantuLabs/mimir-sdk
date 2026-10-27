@@ -1,6 +1,7 @@
 const sdk = await import("@quantulabs/mimir-sdk/advanced");
 const root = await import("@quantulabs/mimir-sdk");
-if (typeof root.getPrice !== "function" || "MimirV1" in root) throw new Error("Installed ESM root is not the easy API");
+if (Object.keys(root).filter((k) => k !== "default" && k !== "__esModule").sort().join() !== "Mimir,MimirError" || typeof new root.Mimir().price !== "function") throw new Error("Installed ESM root must export exactly Mimir and MimirError");
+if (typeof sdk.getPrice !== "function" || typeof sdk.planFeed !== "function" || typeof sdk.poolCandidates !== "function") throw new Error("Installed ESM ./advanced must keep the 0.7 names");
 const beta = await import("@quantulabs/mimir-sdk/beta");
 
 if (typeof beta.createMimir8004IdentityAdapter !== "function" || typeof beta.buildMimirBetaCoreTransferV1 !== "function" ||
