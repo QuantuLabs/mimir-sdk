@@ -5,7 +5,7 @@ import { getCompiledTransactionMessageDecoder } from '@solana/transaction-messag
 import { MimirError, DEFAULT_RPC, decodePrice, type MimirErrorCode, type Price } from '../easy/price.js';
 import { refreshInstructions } from '../easy/refresh.js';
 import { base64, fromBase64 } from '../beta/bytes.js';
-import { MimirBetaCollateralRequiredError, MimirBetaError } from '../beta/errors.js';
+import { MimirBetaCollateralRequiredError } from '../beta/errors.js';
 import { compileMimirBetaTransactionV1, admitMimirBetaWalletSignedTransactionV1, partiallySignMimirBetaTransactionV1 } from '../beta/transactionV1.js';
 import { createMimirBetaStageReceipt, type MimirBetaExpectedWrite, type MimirBetaPreparedStep, type MimirBetaUnsignedTransaction } from '../beta/review.js';
 import { buildMimirBetaComputeUnitLimitInstruction } from '../beta/liveAbi.js';
@@ -138,13 +138,24 @@ const typed = (error: unknown): never => {
   throw MimirError.from(error);
 };
 
-/** The funding facts the SDK refuses with: feed, variant, exact remaining costs. Builds no transaction for signing. */
+/**
+ * The funding facts the SDK refuses with: feed, variant, exact remaining costs. Builds no transaction for signing. A creation that burns no COLA
+ * (a one-character ticker spends its allowance) returns its prepared CREATE instead.
+ */
 async function fundingFacts(c: Context) {
-  const error = await fresh(() => prepareV1SimpleFeed(c.deps, { ...c.base, allowCollateralFunding: true, estimateFundingCosts: true, fullCollateralPurchase: true } as never)
-    .then(() => undefined, (e: unknown) => { if (lagging(e)) throw e; return e; })).catch((e: unknown) => e);
-  if (!(error instanceof MimirBetaCollateralRequiredError)) return typed(error ?? new MimirBetaError('PROGRAM_ABI_MISMATCH', 'creation did not ask for collateral'));
-  return error;
+  const result = await fresh(() => prepareV1SimpleFeed(c.deps, { ...c.base, allowCollateralFunding: true, estimateFundingCosts: true, fullCollateralPurchase: true } as never)
+    .then((prepared) => ({ prepared }), (e: unknown) => { if (lagging(e)) throw e; return { error: e }; })).catch((e: unknown) => ({ error: e }));
+  if ('prepared' in result) return result.prepared;
+  if (!(result.error instanceof MimirBetaCollateralRequiredError)) return typed(result.error);
+  return result.error;
 }
+const collateral = (facts: Awaited<ReturnType<typeof fundingFacts>>) =>
+  facts instanceof MimirBetaCollateralRequiredError ? facts : fail('PLAN_STALE', 'this creation burns no COLA: no purchase step');
+/** Payer debit of a prepared CREATE: its network fee plus what the program takes from the payer (rent, fees). */
+const debitOf = (next: MimirBetaPreparedStep, payer: string) => {
+  const program = next.review.expectedWrites.find((w) => w.address === payer && w.proof.kind === 'lamports')?.proof as { programDeltaLamports?: bigint } | undefined;
+  return networkFee(next.transaction.config.computeUnitLimit) - (program?.programDeltaLamports ?? 0n);
+};
 
 /** The claimed feed when the payer created it and it was never priced (a CREATE whose separate first price failed), else null. */
 async function ownUnpricedFeed(c: Context, payer: string, claim: Uint8Array) {
@@ -172,9 +183,15 @@ export async function prepareFeed(args: FeedArgs): Promise<FeedPlan> {
       prompts: 1, totalLamports: steps[0]!.costLamports, warnings: [`${args.ticker} is your feed without a price yet: only its first price remains`] };
   }
   const facts = await fundingFacts(c);
+  const rows = c.pools.length;
+  if (!(facts instanceof MimirBetaCollateralRequiredError)) {
+    const next = facts.next ?? fail('PLAN_STALE', `${args.ticker} is already created`);
+    const steps: PlannedStep[] = [{ kind: 'create+price', costLamports: debitOf(next, args.payer) + (next.review.firstPrice ? 0n : networkFee(mimirV1RefreshComputeUnitLimit(rows))) }];
+    return { kind: 'feed', args: { ...args, pools: c.pools.map((p) => p.pool), recipe: chosen }, feed: facts.plan.feed, feedId: facts.plan.feedId, ticker: args.ticker, pools, steps,
+      prompts: 1, totalLamports: steps[0]!.costLamports, warnings: [] };
+  }
   const feedId = facts.feedId!, [feed] = await findMimirV1ClassicFeedPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, feedId);
   const ataRent = facts.accountMissing ? await readRentExemptLamports(c.rpc as never, 165n) : 0n;
-  const rows = c.pools.length + (args.quote === 'SOL' ? 0 : 0);
   const steps: PlannedStep[] = [{ kind: 'buy-cola', costLamports: networkFee(49_000) + ataRent },
     { kind: 'create+price', costLamports: (facts.fundingCosts?.totalLamports ?? 0n) + networkFee(mimirV1RefreshComputeUnitLimit(rows)) }];
   const warnings = [...pools.flatMap((p, i) => p.recipes.find((r) => r.recipe === chosen[i])?.marketEligible ? []
@@ -193,7 +210,7 @@ const samePlan = (plan: FeedPlan, feedId: string | undefined, feed = plan.feed) 
 export async function prepareStep(plan: FeedPlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
   const c = await context(plan.args), kind = plan.steps[index]!.kind;
   if (kind === 'buy-cola') {
-    const purchase = await fresh(async () => { const e = await fundingFacts(c); samePlan(plan, e.feedId); return prepareCollateralPurchase({ cluster: 'mainnet-beta', rpc: c.rpc as never, authority: e.authority, collateralMint: e.mint,
+    const purchase = await fresh(async () => { const e = collateral(await fundingFacts(c)); samePlan(plan, e.feedId); return prepareCollateralPurchase({ cluster: 'mainnet-beta', rpc: c.rpc as never, authority: e.authority, collateralMint: e.mint,
       collateralTokenAccount: e.tokenAccount, decimals: e.decimals, shortfallRaw: e.shortfallRaw, draftHash: e.draftHash, observedBalanceRaw: e.balanceRaw,
       accountMissing: e.accountMissing, costs: e.fundingCosts!, fingerprints: plan.feed, buildSwap: plan.args.buildSwap ?? jupiterSwapBuild() }); }).catch(typed);
     const t = purchase.transaction;
@@ -224,9 +241,7 @@ export async function prepareStep(plan: FeedPlan, index: number): Promise<StepTo
   samePlan(plan, prepared.plan.feedId, prepared.plan.feed);
   const t = next.transaction, merged = !!next.review.firstPrice;
   const fee = networkFee(t.config.computeUnitLimit);
-  const program = next.review.expectedWrites.find((w) => w.address === plan.args.payer && w.proof.kind === 'lamports')?.proof as { programDeltaLamports?: bigint } | undefined;
-  const debit = fee - (program?.programDeltaLamports ?? 0n);
-  return { kind: merged ? 'create+price' : 'create', index, transaction: t, prepared: next, review: { debitLamports: debit, networkFeeLamports: fee,
+  return { kind: merged ? 'create+price' : 'create', index, transaction: t, prepared: next, review: { debitLamports: debitOf(next, plan.args.payer), networkFeeLamports: fee,
     writes: next.review.expectedWrites, firstPrice: merged, reviewHash: next.reviewHash,
     simulation: { slot: next.review.simulation.contextSlot, unitsConsumed: next.review.simulation.unitsConsumed, computeUnitLimit: t.config.computeUnitLimit,
       bytes: t.serializedTransaction.length } } };

@@ -49,3 +49,10 @@ const resumed = await resume(payer);
 assert.deepEqual([resumed.feed, resumed.steps.map((s) => s.kind)], [mine, ['first-price']]);
 await assert.rejects(resume(other), (e: { code?: string }) => e.code === 'TICKER_TAKEN');
 console.log('create facade resume: ok');
+
+// Blocker 10: a creation that burns no COLA (one-character ticker, tariff 0) plans CREATE alone, no purchase and no refusal.
+globalThis.fetch = (async (_u: unknown, init: { body: string }) => Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } })) as never;
+const oneChar = await prepareFeed({ payer, ticker: 'A', baseMint: other, quote: 'USDC', pools: [other], recipe: 'native-bounded', rpc: 'http://127.0.0.1:1' })
+  .finally(() => { globalThis.fetch = fetched; });
+assert.deepEqual([oneChar.feed, oneChar.feedId, oneChar.steps.map((s) => s.kind)], [built.plan.feed, built.plan.feedId, ['create+price']]);
+console.log('create facade one-char: ok');
