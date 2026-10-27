@@ -7,18 +7,6 @@ import { MIMIR_MAINNET_EVIDENCE_TTL_SLOTS, MIMIR_MAINNET_MAX_SCAN_RESULTS_PER_FA
 type Rpc = { getMultipleAccounts(xs: readonly Address[], c: object): { send(): Promise<{ context: { slot: bigint }; value: readonly unknown[] }> };
   getAccountInfo(x: Address, c: object): { send(): Promise<{ context: { slot: bigint }; value: unknown }> } };
 
-/** DexScreener pool addresses for the pair, deepest first (addresses only, never prices). */
-export async function dexScreenerPools(baseMint: string, quoteMint: string, fetcher: typeof fetch = fetch): Promise<string[]> {
-  const response = await fetcher(`https://api.dexscreener.com/token-pairs/v1/solana/${baseMint}`, { redirect: 'error' });
-  if (!response.ok) throw new Error('DexScreener lookup failed');
-  const pairs = await response.json() as { chainId?: string; pairAddress?: string; baseToken?: { address?: string }; quoteToken?: { address?: string }; liquidity?: { usd?: number } }[];
-  if (!Array.isArray(pairs)) throw new Error('DexScreener lookup is malformed');
-  const mints = [baseMint, quoteMint].sort().join();
-  return pairs.filter((p) => p?.chainId === 'solana' && typeof p.pairAddress === 'string' && [p.baseToken?.address, p.quoteToken?.address].map(String).sort().join() === mints)
-    .sort((a, b) => (Number(b.liquidity?.usd) || 0) - (Number(a.liquidity?.usd) || 0))
-    .map((p) => p.pairAddress!).filter((x, i, all) => all.indexOf(x) === i).slice(0, 24);
-}
-
 async function accounts(rpc: Rpc, xs: readonly Address[], minContextSlot?: bigint) {
   let slot = 0n; const out: ReturnType<typeof decodeMimirBetaCaptureRpcAccount>[] = [];
   for (let i = 0; i < xs.length; i += 100) {
@@ -55,4 +43,17 @@ export async function resolveEligiblePools(rpc: Rpc, baseMint: Address, quoteMin
   const result = await discovery.searchSpotPools({ baseMint, quoteMint, query: '', maxPools: 5 });
   const eligible = result.pools.filter((p): p is MimirBetaEligiblePool => p.eligibility === 'eligible');
   return pools.flatMap((x) => eligible.filter((p) => p.pool === x));
+}
+
+/** `resolveEligiblePools` in chunks of 4; a refused chunk (one missing account) splits in halves down to single pools, so one bad pool never hides the others. */
+export async function resolveEligiblePoolsSplit(rpc: Rpc, baseMint: Address, quoteMint: Address, pools: readonly Address[]): Promise<MimirBetaEligiblePool[]> {
+  const run = async (chunk: readonly Address[]): Promise<MimirBetaEligiblePool[]> => {
+    try { return await resolveEligiblePools(rpc, baseMint, quoteMint, chunk); } catch (e) {
+      if (chunk.length === 1) { if (/Minimum context slot|context regressed|RPC_CONTEXT_MISMATCH|fetch failed|HTTP error|Too many requests|ECONN|ETIMEDOUT/i.test(String((e as Error)?.message))) throw e; return []; }
+      const half = chunk.length >> 1;
+      return [...await run(chunk.slice(0, half)), ...await run(chunk.slice(half))];
+    }
+  };
+  const chunks = Array.from({ length: Math.ceil(pools.length / 4) }, (_, i) => pools.slice(i * 4, i * 4 + 4));
+  return (await Promise.all(chunks.map(run))).flat();
 }

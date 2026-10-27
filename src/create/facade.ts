@@ -21,7 +21,8 @@ import { confirmSignature } from './confirm-signature.js';
 import { admittedRecipes, marketEligible } from './recipes.js';
 import { InsufficientSolError, ReviewIntentChangedError, UnpriceableFeedError } from './errors.js';
 import { readRentExemptLamports, SOL_QUOTE_MINT, tightComputeUnitLimit, USDC_QUOTE_MINT, venueLabel } from './helpers.js';
-import { dexScreenerPools, resolveEligiblePools } from './discovery.js';
+import { resolveEligiblePoolsSplit } from './discovery.js';
+import { poolCandidates } from './candidates.js';
 import { MIMIR_MAINNET_CLASSIC_POLICY, MIMIR_MAINNET_COLLATERAL_MINT, MIMIR_MAINNET_COMPOSITE_POLICY, MIMIR_MAINNET_DEPLOYMENT, MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG } from './policy.js';
 
 /** Sealing recipe of one pool row. "default" = spot (current-point on PumpSwap / Raydium AMM v4). */
@@ -30,8 +31,9 @@ export type Recipe = 'default' | 'native-bounded' | 'current-point'
 /** The trade-off of one recipe on one pool. A native row may pause on a sharp jump; spot never does. */
 export type RecipeChoice = { recipe: Recipe; marketEligible: boolean; mimirTransactions: 1 | 2 | 3; firstPriceAfterSeconds: number; supported: boolean };
 export type PoolChoice = { pool: string; venue: string; recipes: RecipeChoice[] };
+/** Without `pools`, candidates come from the Mimir API (`api`, default) or a bounded scan of the venue programs on `rpc` (`discovery: 'rpc'`). */
 export type FeedArgs = { payer: string; ticker: string; baseMint: string; quote: 'USDC' | 'SOL'; pools?: string[]; recipe?: Recipe | Recipe[];
-  rpc?: string; wsUrl?: string; buildSwap?: BuildSwap };
+  rpc?: string; wsUrl?: string; buildSwap?: BuildSwap; api?: string; discovery?: 'api' | 'rpc' };
 export type StepKind = 'buy-cola' | 'create+price' | 'create' | 'first-price';
 export type PlannedStep = { kind: StepKind; costLamports: bigint };
 /** Ticker tariff in COLA (AdminConfig), burned at CREATE; `totalLamports` excludes it: the buy-cola step buys it with SOL and its review shows the SOL amount. */
@@ -43,7 +45,8 @@ export type StepReview = { debitLamports: bigint; networkFeeLamports: bigint; wr
   cola?: { minimumOutRaw: bigint; inputLamports: bigint }; firstPrice: boolean; reviewHash: string };
 export type StepToSign = { kind: StepKind; index: number; transaction: MimirBetaUnsignedTransaction; review: StepReview };
 export type SignStep = (step: StepToSign) => Promise<Uint8Array>;
-export type StepEvent = { kind: StepKind; state: 'prepared' | 'signed' | 'sent'; signature?: string } | { kind: StepKind; state: 'finalized'; signature: string; slot: bigint };
+export type StepEvent = { kind: StepKind; state: 'prepared' | 'signed' | 'sent' | 'expired'; signature?: string; index?: number; of?: number }
+  | { kind: StepKind; state: 'finalized'; signature: string; slot: bigint; index?: number; of?: number };
 /** `pending`: a step was sent but its outcome is unknown (RPC unreachable); call `planFeed` again later to resume. */
 export type FeedReceipt = { state: 'ready' | 'failed' | 'pending'; feed: string; signatures: { kind: StepKind; signature: string; slot: bigint }[]; price: Price | null; error?: MimirError };
 
@@ -140,11 +143,11 @@ async function context(args: FeedArgs): Promise<Context> {
   if (!/^[A-Z0-9]{1,12}$/.test(args.ticker)) fail('INVALID_INPUT', 'ticker must be 1-12 of A-Z0-9');
   const rpcUrl = rpcOf(args) ?? DEFAULT_RPC, rpc = monotonic(createSolanaRpc(rpcUrl));
   const quoteMint = args.quote === 'SOL' ? SOL_QUOTE_MINT : USDC_QUOTE_MINT, authority = args.payer as Address;
-  const wanted = (args.pools ?? await dexScreenerPools(args.baseMint, quoteMint).catch((e) => fail('NOT_FOUND', 'pool discovery failed; pass `pools`', e))) as Address[];
-  if (!wanted.length) fail('NOT_FOUND', `no eligible pool for ${args.baseMint}/${args.quote}`);
-  const eligible = await fresh(() => resolveEligiblePools(rpc as never, args.baseMint as Address, quoteMint, wanted), 10);
+  const wanted = (args.pools ?? (await poolCandidates(args.baseMint, args.quote, args.discovery === 'rpc' ? { rpc: rpcUrl } : { ...(args.api ? { api: args.api } : {}) })).map((c) => c.pool)) as Address[];
+  if (!wanted.length) fail('NO_POOL', `no eligible pool for ${args.baseMint}/${args.quote}`);
+  const eligible = await fresh(() => resolveEligiblePoolsSplit(rpc as never, args.baseMint as Address, quoteMint, wanted), 10);
   const pools = args.pools ? eligible : eligible.slice(0, 1);
-  if (!pools.length || (args.pools && pools.length !== args.pools.length)) fail('NOT_FOUND', `no eligible pool for ${args.baseMint}/${args.quote}${args.pools ? ` among ${args.pools.join(', ')}` : ''}`);
+  if (!pools.length || (args.pools && pools.length !== args.pools.length)) fail('NO_POOL', `no eligible pool for ${args.baseMint}/${args.quote}${args.pools ? ` among ${args.pools.join(', ')}` : ''}`);
   const chosen = pools.map((pool, i) => [args.recipe ?? []].flat()[i] ?? recipesOf(pool, pools.length)[0]!.recipe);
   const bad = chosen.find((r) => INTERVAL.includes(r));
   if (bad) fail('NOT_SUPPORTED', `${bad}: interval recipes are not supported yet in @quantulabs/mimir-sdk/create; use default, native-bounded or current-point`);
@@ -153,7 +156,7 @@ async function context(args: FeedArgs): Promise<Context> {
   const [ata] = await findMimirV1AssociatedTokenAddress(authority, MIMIR_MAINNET_COLLATERAL_MINT);
   const base = { authority, ticker: args.ticker, baseMint: args.baseMint as Address, quoteMint, pools, policy: MIMIR_MAINNET_CLASSIC_POLICY,
     identity: { asset: authority, agentUri: '' } as never, creatorCollateralTokenAccount: ata, variant: 'new' as const,
-    ...(recipes.some((r) => r !== null) ? { recipes } : {}), ...(quoteMint === SOL_QUOTE_MINT ? {} : { solConversionSourceConfig: MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG }) };
+    ...(recipes.some((r) => r !== null) ? { recipes } : {}), ...(quoteMint === SOL_QUOTE_MINT ? { solConversionSourceConfig: MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG } : {}) };
   return { rpc, rpcUrl, deps, base: base as never, pools };
 }
 
@@ -306,7 +309,7 @@ async function firstPriceStep(c: { rpc: Rpc; rpcUrl: string }, plan: { feed: str
 }
 
 /** The TxV1 config compute-unit limit (mask bit 2, after the u64 priority fee); a ComputeBudget SetComputeUnitLimit instruction counts as a change. */
-function computeUnitLimit(message: Uint8Array): number | null {
+export function computeUnitLimitOf(message: Uint8Array): number | null {
   const m = getCompiledTransactionMessageDecoder().decode(message) as unknown as { version: number; configMask: number; configValues: { value: unknown }[];
     staticAccounts: string[]; instructionHeaders: { programAccountIndex: number }[]; instructionPayloads: { instructionData: Uint8Array }[] };
   if (m.version !== 1 || !(m.configMask & 4) || m.instructionHeaders.some((h, i) => m.staticAccounts[h.programAccountIndex] === 'ComputeBudget111111111111111111111111111111'
@@ -318,7 +321,7 @@ function computeUnitLimit(message: Uint8Array): number | null {
 export async function admitSigned(transaction: MimirBetaUnsignedTransaction, payer: string, signed: Uint8Array) {
   const admission = await admitMimirBetaWalletSignedTransactionV1({ transaction, walletAddress: payer as Address, walletSignedTransaction: signed })
     .catch((e) => fail('REVIEW_CHANGED', 'the wallet changed this transaction beyond the network fee; nothing was sent', e));
-  if (computeUnitLimit(admission.serializedMessage) !== transaction.config.computeUnitLimit) {
+  if (computeUnitLimitOf(admission.serializedMessage) !== transaction.config.computeUnitLimit) {
     fail('REVIEW_CHANGED', 'the wallet changed the compute-unit limit; nothing was sent');
   }
   const at = admission.serializedMessage.length;
@@ -350,12 +353,36 @@ function backoff() {
   };
 }
 
+/** @internal Sends a signed wire (the same bytes rebroadcast until processed or expired) and waits for `finalized`. */
+export async function submit(rpc: Rpc, wsUrl: string, signed: Uint8Array, signature: string, lastValidBlockHeight: bigint, patient = backoff(),
+  rebroadcastMs = 1_000, sent?: () => unknown) {
+  const wire = base64(signed);
+  const send = async () => { await rpc.sendTransaction(wire as never, { encoding: 'base64', skipPreflight: true, maxRetries: 0n } as never).send().catch(() => undefined); };
+  await send();
+  await sent?.();
+  let slot = 0n;
+  const outcome = await confirmSignature({ wsUrl, signature, commitment: 'finalized', rebroadcast: send, rebroadcastMs, timeoutMs: 120_000, pollMs: 1_000,
+    getStatus: async (s, history) => {
+      const status = (await patient(() => rpc.getSignatureStatuses([s as never], history ? { searchTransactionHistory: true } : {}).send()))?.value[0] ?? null;
+      if (status?.slot) slot = BigInt(status.slot);
+      return status as never;
+    },
+    expired: async () => {
+      const height = await patient(() => rpc.getBlockHeight({ commitment: 'confirmed' }).send());
+      return height !== undefined && height > lastValidBlockHeight;
+    } });
+  return { outcome, slot };
+}
+/** @internal A monotonic kit RPC with the facade's 429 handling. */
+export const facadeRpc = (url: string) => monotonic(createSolanaRpc(url));
+
 /** Signs, sends (same bytes rebroadcast each second until processed or expired) and waits for `finalized`, step by step. */
 export function createFeed(plan: FeedPlan, opts: CreateOptions): Promise<FeedReceipt> {
   return runPlan(plan, prepareStep, opts, ['createFeed', 'planFeed']);
 }
 
-export type CreateOptions = { sign: SignStep; onStep?: (event: StepEvent) => void; rpc?: string; wsUrl?: string };
+/** `onStep` is awaited: a throw on `signed` stops before the send. `rebroadcastMs` (default 1,000) paces the resend of the same wire. */
+export type CreateOptions = { sign: SignStep; onStep?: (event: StepEvent) => unknown; rpc?: string; wsUrl?: string; rebroadcastMs?: number };
 type RunnablePlan = { feed: string; args: Endpoints & { payer: string }; steps: PlannedStep[] };
 /** @internal The shared sign/send/wait loop of `createFeed` and `createComposite`. */
 export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P, index: number) => Promise<StepToSign & { prepared?: MimirBetaPreparedStep }>,
@@ -373,26 +400,14 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
     for (let i = 0; i < steps.length; i++) {
       const step = await prepare({ ...plan, steps }, i);
       if (step.kind === 'create') steps.splice(i, 1, { kind: 'create', costLamports: steps[i]!.costLamports }, { kind: 'first-price', costLamports: step.review.networkFeeLamports });
-      opts.onStep?.({ kind: step.kind, state: 'prepared' });
+      const at = { index: i + 1, of: steps.length };
+      await opts.onStep?.({ kind: step.kind, state: 'prepared', ...at });
       const signed = await opts.sign(step);
       const { admission, signature } = await admitSigned(step.transaction, plan.args.payer, signed);
-      opts.onStep?.({ kind: step.kind, state: 'signed', signature });
-      const wire = base64(signed);
-      const send = async () => { await rpc.sendTransaction(wire as never, { encoding: 'base64', skipPreflight: true, maxRetries: 0n } as never).send().catch(() => undefined); };
-      await send();
+      await opts.onStep?.({ kind: step.kind, state: 'signed', signature, ...at });
       inFlight = signature;
-      opts.onStep?.({ kind: step.kind, state: 'sent', signature });
-      let slot = 0n;
-      const outcome = await confirmSignature({ wsUrl, signature, commitment: 'finalized', rebroadcast: send, rebroadcastMs: 1_000, timeoutMs: 120_000, pollMs: 1_000,
-        getStatus: async (s, history) => {
-          const status = (await patient(() => rpc.getSignatureStatuses([s as never], history ? { searchTransactionHistory: true } : {}).send()))?.value[0] ?? null;
-          if (status?.slot) slot = BigInt(status.slot);
-          return status as never;
-        },
-        expired: async () => {
-          const height = await patient(() => rpc.getBlockHeight({ commitment: 'confirmed' }).send());
-          return height !== undefined && height > step.transaction.lastValidBlockHeight;
-        } });
+      const { outcome, slot } = await submit(rpc, wsUrl, signed, signature, step.transaction.lastValidBlockHeight, patient, opts.rebroadcastMs,
+        () => opts.onStep?.({ kind: step.kind, state: 'sent', signature, ...at }));
       if (outcome === 'timeout') fail('RPC', `${step.kind} ${signature}: outcome unknown`);
       if (outcome !== 'confirmed') inFlight = undefined;
       if (outcome !== 'confirmed') fail(outcome === 'expired' ? 'EXPIRED' : 'RPC', `${step.kind} ${signature} ${outcome}`);
@@ -400,7 +415,7 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
         retryOfSignature: null, signedMessage: admission.serializedMessage })]);
       signatures.push({ kind: step.kind, signature, slot });
       inFlight = undefined;
-      opts.onStep?.({ kind: step.kind, state: 'finalized', signature, slot });
+      await opts.onStep?.({ kind: step.kind, state: 'finalized', signature, slot, ...at });
     }
     const read = await rpc.getAccountInfo(plan.feed as Address, { commitment: 'finalized', encoding: 'base64' }).send();
     const price = read.value ? await decodePrice({ address: plan.feed, owner: read.value.owner, executable: read.value.executable,
@@ -458,7 +473,7 @@ async function compositeContext(args: CompositeArgs): Promise<CompositeContext> 
   const [ata] = await findMimirV1AssociatedTokenAddress(authority, MIMIR_MAINNET_COLLATERAL_MINT);
   const input = { authority, ticker: args.ticker, displayName: args.displayName ?? args.ticker, quoteMint, identity: { asset: authority, agentUri: '' },
     creatorCollateralTokenAccount: ata, policy: MIMIR_MAINNET_COMPOSITE_POLICY,
-    ...(quoteMint === SOL_QUOTE_MINT ? {} : { solConversionSourceConfig: MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG }),
+    ...(quoteMint === SOL_QUOTE_MINT ? { solConversionSourceConfig: MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG } : {}),
     components: await Promise.all(components.map(async (c) => ({ feedId: c.feedId as Address,
       sourceConfig: (await findMimirV1SourceConfigAddress(program, c.feedId as Address, 0))[0], quantityX64: c.quantityX64 }))) };
   return { rpc, rpcUrl, deps, input, components };

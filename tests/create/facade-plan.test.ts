@@ -5,8 +5,8 @@ import * as Discovery from '../../src/create/discovery.js';
 import * as V1Create from '../../src/create/v1-create.js';
 const payer = '6Ba7yenKXHuauCn451XN8UotWgKtZyvxPMFwcPZza2Kz', other = 'So11111111111111111111111111111111111111112';
 const built = { plan: { feedId: payer, feed: payer }, next: {} };
-mock.module(new URL('../../src/create/discovery.ts', import.meta.url).href, { namedExports: { ...Discovery, dexScreenerPools: async () => [],
-  resolveEligiblePools: async () => [{ pool: other, family: 'raydium-clmm', creation: { adapterType: 1, adapterVersion: 0 } }] } });
+const eligible = async () => [{ pool: other, family: 'raydium-clmm', creation: { adapterType: 1, adapterVersion: 0 } }];
+mock.module(new URL('../../src/create/discovery.ts', import.meta.url).href, { namedExports: { ...Discovery, resolveEligiblePools: eligible, resolveEligiblePoolsSplit: eligible } });
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create, prepareV1SimpleFeed: async () => built, observeV1Operation: async () => undefined } });
 const Review = await import('../../src/beta/review.js');
 mock.module(new URL('../../src/beta/review.ts', import.meta.url).href, { namedExports: { ...Review, createMimirBetaStageReceipt: () => ({}) } });
@@ -82,7 +82,9 @@ const noRpc = await createFeed({ ...planned, args: { ...planned.args } }, { sign
 assert.equal(noRpc.error?.code, 'INVALID_INPUT');
 console.log('create facade 429 wait + rpc out of plan: ok');
 
-// No discovered candidate is NOT_FOUND for the pair, not UNKNOWN.
-await assert.rejects(prepareFeed({ payer, ticker: 'ABC', baseMint: other, quote: 'USDC', rpc: 'http://127.0.0.1:1' } as never),
-  (e: { code?: string; message?: string }) => e.code === 'NOT_FOUND' && e.message === `no eligible pool for ${other}/USDC`);
+// No candidate from the pool API (a mock answering an empty list) is NO_POOL for the pair, not UNKNOWN.
+const before = globalThis.fetch;
+globalThis.fetch = (async () => new Response(JSON.stringify({ v: 1, items: [] }), { headers: { 'content-type': 'application/json' } })) as typeof fetch;
+await assert.rejects(prepareFeed({ payer, ticker: 'ABC', baseMint: other, quote: 'USDC', rpc: 'http://127.0.0.1:1', api: 'http://mock.test' } as never),
+  (e: { code?: string; message?: string }) => e.code === 'NO_POOL' && e.message === `no eligible pool for ${other}/USDC`).finally(() => { globalThis.fetch = before; });
 console.log('create facade no candidates: ok');

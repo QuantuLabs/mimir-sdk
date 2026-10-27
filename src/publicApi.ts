@@ -72,3 +72,21 @@ export type {
 } from "./types.js";
 
 export * as MimirV1 from "./v1/index.js";
+
+// The 0.7 easy and create names, the client's internals, and their types.
+export * from "./easy/index.js";
+export { DEFAULT_API } from "./easy/price.js";
+export { planFeed, prepareFeed, prepareFeedStep, prepareStep, planComposite, prepareCompositeStep, prepareComposite, createComposite, jupiterSwapBuild, keyPairSigner,
+  createFeed } from "./create/index.js";
+export type { CompositeArgs, CompositeComponent, CompositePlan, CreateOptions, FeedArgs, FeedPlan, FeedReceipt, PlannedStep, PoolChoice, Recipe, RecipeChoice, SignStep, StepEvent,
+  StepKind, StepReview, StepToSign, Tariff } from "./create/facade.js";
+export { recommend, autoChoice, recipeMode, depthUsdc, scoreInput, isCurrentPointPool, CONF_BPS } from "./create/recommend.js";
+export type { Recommendation, RecommendRequire, ScoredPool } from "./create/recommend.js";
+export { poolCandidates } from "./create/candidates.js";
+export type { PoolCandidate, CandidateSource } from "./create/candidates.js";
+export { resolveToken, autoTicker, tickerCandidates, existingFeeds, readMintSymbol } from "./create/token.js";
+export type { ResolvedToken, ExistingFeed } from "./create/token.js";
+export { searchTokens } from "./api/search.js";
+export { normaliseWallet } from "./wallet.js";
+export type { MimirSigner, WalletInput } from "./wallet.js";
+export { Mimir } from "./mimir.js";

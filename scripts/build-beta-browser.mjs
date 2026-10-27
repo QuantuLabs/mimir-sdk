@@ -62,7 +62,7 @@ if (createBeta.length > 0) throw new Error(`./create static graph reached beta i
 const root = await build({
   absWorkingDir: packageRoot,
   bundle: true,
-  entryPoints: ["src/easy/index.ts"],
+  entryPoints: ["src/root.ts"],
   format: "esm",
   metafile: true,
   platform: "browser",

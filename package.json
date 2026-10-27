@@ -1,10 +1,10 @@
 {
   "name": "@quantulabs/mimir-sdk",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "TypeScript SDK for Mimir, the Solana oracle that calculates prices onchain from liquidity pools.",
   "type": "module",
-  "main": "dist/cjs/src/easy/index.js",
-  "types": "dist/src/easy/index.d.ts",
+  "main": "dist/cjs/src/root.js",
+  "types": "dist/src/root.d.ts",
   "typesVersions": {
     "*": {
       "advanced": [
@@ -26,9 +26,9 @@
   },
   "exports": {
     ".": {
-      "types": "./dist/src/easy/index.d.ts",
-      "import": "./dist/src/easy/index.js",
-      "require": "./dist/cjs/src/easy/index.js"
+      "types": "./dist/src/root.d.ts",
+      "import": "./dist/src/root.js",
+      "require": "./dist/cjs/src/root.js"
     },
     "./advanced": {
       "types": "./dist/src/publicApi.d.ts",
