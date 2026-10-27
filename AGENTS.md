@@ -52,6 +52,10 @@ const receipt = await createFeed(plan, { sign: (s) => wallet.signTransaction(s.t
 - Show `plan.steps`, `plan.totalLamports` and `plan.warnings` before asking for any approval; show each `step.review` before its signature.
 - Two approvals by default: the COLA purchase (own transaction, paid in SOL), then CREATE with the first price. Never merge them.
 - Interval recipes throw `NOT_SUPPORTED`; use `default`, `native-bounded` or `current-point`.
+- `createFeed` needs your own RPC. A `pending` receipt means a step was sent and its outcome is unknown: never re-sign; call `prepareFeed` again later to resume.
+- Costs: ticker tariff in COLA (base 20,000 × tier: 2 letters 200,000, 3 letters 40,000, 4 letters 10,000, 5+ 4,000), locked rent (V1 feeds cannot be closed), network fees. No Mimir fee on the classic first price or refreshes.
+- Composite (index) creation is not in `./create` yet; the low-level builders are in `./beta`.
+- Metadata (display name, image, categories) is managed in the Mimir App: https://app.mimirfeeds.io
 
 ## Errors
 

@@ -72,7 +72,7 @@ const s = scoreFeed({ pools: info.pools, capBps: info.maxDispersionBps }); // { 
 
 `info.pools` lists each source pool with its venue, exchange, depth to move it 50 bps in USDC (live: a ring older than 150 slots is replaced by a simulated refresh; a SOL-quoted feed converts with Mimir's live SOL price), fee, confidence and recipe mode. The score is information only: depth 50%, then staying priced, exchanges and activity; it is `null` when a depth is unknown. `s.marketFit` (`{ fit, eligible, confFloorBps, reason }`) says whether the feed fits a market (e.g. a lending/perps market) as created (2+ pools or a native-bounded/interval/sampled/point recipe, and conf ≤ `marketMaxConfBps`, default 100); `fit: false` scales the score by 0.6. `recommendPools(candidates)` picks the best set of pools to create a feed from; give routeable DLMM candidates `dlmmRouteableDepth` and the mode the SDK will seal.
 
-## Create a feed
+## Create a feed (on-chain)
 
 ```ts
 import { prepareFeed, createFeed, keyPairSigner } from "@quantulabs/mimir-sdk/create";
@@ -80,15 +80,37 @@ import { prepareFeed, createFeed, keyPairSigner } from "@quantulabs/mimir-sdk/cr
 const plan = await prepareFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", rpc });
 console.log(plan.steps.map((s) => s.kind), plan.totalLamports, plan.warnings); // ["buy-cola", "create+price"]
 const receipt = await createFeed(plan, { sign: await keyPairSigner(keyPair) }); // or (s) => wallet.signTransaction(s.transaction.serializedTransaction)
-console.log(receipt.state, receipt.feed, receipt.price?.price);
+console.log(receipt.state, receipt.feed, receipt.price?.price); // "ready" | "failed" | "pending"
 ```
+
+A classic feed on chosen pools: `prepareFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", pools: [POOL], recipe: "native-bounded", rpc })`.
 
 `prepareFeed` builds and signs nothing: it returns the steps, the estimated SOL, the prompts, each pool's recipes with their trade-off, and warnings. `createFeed` builds each step just in time, hands its exact review (simulated debit, network fee, writes, compute, bytes) to `sign`, sends the same bytes every second until processed, and waits for `finalized` before the next step. Two wallet approvals by default: the SOL→COLA purchase in its own transaction, then CREATE with the first price in the same transaction (a pair too large for one transaction falls back to CREATE, then the first price). A wallet that changes anything but the network fee is refused with `REVIEW_CHANGED`; nothing is sent.
 
 - Recipes: `default` (spot; never pauses), `native-bounded` (Raydium CLMM/CPMM, Meteora DLMM; market-eligible, may pause on a sharp jump), `current-point` (Meteora DLMM). Interval recipes throw `NOT_SUPPORTED` for now.
 - Pools: pass `pools`, or the deepest eligible DexScreener pool is used (addresses only, never prices).
 - The COLA purchase defaults to Jupiter's keyless `GET /swap/v2/build` (public, rate-limited); pass `jupiterSwapBuild({ apiKey })` with a free key or your own `buildSwap`. Every build is validated and simulated before you sign.
-- Pass your own `rpc`: a load-balanced RPC is read monotonically (`minContextSlot`). Errors: `TICKER_TAKEN`, `UNPRICEABLE`, `INSUFFICIENT_SOL`, `SWAP_UNAVAILABLE`, `REVIEW_CHANGED`, `NOT_SUPPORTED`.
+- Pass your own `rpc` (required by `createFeed`; it is kept out of the plan): a load-balanced RPC is read monotonically (`minContextSlot`). After a send, the wait polls once per second and rides out 429 and transport errors (Retry-After honoured). If the outcome stays unknown, the receipt is `pending`: check later and call `prepareFeed` again to resume. Errors: `TICKER_TAKEN`, `UNPRICEABLE`, `INSUFFICIENT_SOL`, `SWAP_UNAVAILABLE`, `REVIEW_CHANGED`, `NOT_SUPPORTED`.
+
+### What it costs
+
+- Ticker tariff, paid in COLA and burned. The flow buys the COLA with SOL in its first step. Base 20,000 COLA × the length tier: 2 letters 200,000 COLA, 3 letters 40,000, 4 letters 10,000, 5+ letters 4,000.
+- Account rent for the feed and its ticker claim. It stays locked: V1 feeds cannot be closed.
+- Network fees for each transaction.
+- The classic first price and later refreshes carry no Mimir fee.
+- Composite (index) feeds: activation 0.001 SOL + 0.0007 SOL per component to the treasury, plus 0.0008 SOL per foreign component to its owner. Each new composite price costs 20,000 lamports: 80 % to the owner, 20 % to the treasury.
+
+Metadata (display name, image, categories) is managed in the Mimir App: https://app.mimirfeeds.io
+
+### Composite (index) feeds
+
+`./create` does not build composite feeds yet. The low-level builders are in `@quantulabs/mimir-sdk/beta` (`prepareV1CompositeFeed`, `prepareV1CompositeFeedJourney`), which may change; the Mimir App creates them today.
+
+### Known limits
+
+- With a COLA purchase, the Fresh first-price check can only run after the purchase (CREATE cannot be simulated without COLA), so a pool that cannot be priced is refused after the COLA is bought. The COLA stays in your wallet.
+- If pools move between the check and the send, CREATE can land with a degraded first price; the feed exists and the next refresh fixes it.
+- Row vectors are read through a plain web3.js `Connection` without a context-slot fence; a wrong-cluster RPC fails at simulation, before anything is signed.
 
 ## Program ids
 

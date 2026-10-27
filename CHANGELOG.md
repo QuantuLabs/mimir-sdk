@@ -11,6 +11,15 @@
 - `./beta` exports the creation modules (`prepareV1SimpleFeed`, `prepareCollateralPurchase`, `observeV1Operation`, recipes, …).
 - `MimirErrorCode`: `TICKER_TAKEN`, `UNPRICEABLE`, `INSUFFICIENT_SOL`, `SWAP_UNAVAILABLE`, `REVIEW_CHANGED`, `NOT_SUPPORTED`.
 
+- `FeedReceipt.state: "pending"`: a step was sent and its outcome is unknown; resume with `prepareFeed`.
+
+### Changed
+
+- `createFeed` waits with the caller's RPC only (`rpc` in the plan args or in its options), polls at most once per second, and retries 429 and transport errors with backoff (Retry-After honoured).
+- `FeedPlan.args` no longer carries the RPC URL.
+- RPC transport errors in the price gate map to `RPC` (retry later), not `PLAN_STALE`.
+- The COLA purchase asks Jupiter for `transactionVersion=1` and keeps the first-price network fee in reserve.
+
 ### Not yet
 
 - Interval recipes and `prepareIndex` in the facade.
