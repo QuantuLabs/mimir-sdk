@@ -206,7 +206,7 @@ export async function buildQuote(args: {
     if (args.failFast && Date.now() < rateLimitedUntil) throw new QuoteRateLimitedError(rateLimitedUntil);
     const url = new URL(args.url);
     for (const [key, value] of Object.entries({ taker: args.authority, inputMint: SOL_QUOTE_MINT,
-      outputMint: args.collateralMint, amount: args.amount.toString(), slippageBps: String(SLIPPAGE_BPS) })) {
+      outputMint: args.collateralMint, amount: args.amount.toString(), slippageBps: String(SLIPPAGE_BPS), ...(args.envelope ? {} : { transactionVersion: '1' }) })) {
       url.searchParams.set(key, value);
     }
     const response = await globalThis.fetch(url, { method: 'GET', ...(args.headers ? { headers: args.headers } : {}), ...(args.signal ? { signal: args.signal } : {}) });

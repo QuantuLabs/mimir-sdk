@@ -116,7 +116,7 @@ async function context(args: FeedArgs): Promise<Context> {
     const [{ Connection }, { mimirV1RowVectors }] = await Promise.all([import('@solana/web3.js'), import('../v1/refresh.js')]);
     return mimirV1RowVectors(new Connection(rpcUrl, 'confirmed'), rows, memberships, opts);
   };
-  const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, rowVectors } as unknown as V1CreationDependencies;
+  const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, rowVectors, isTransportError } as unknown as V1CreationDependencies;
   const [ata] = await findMimirV1AssociatedTokenAddress(authority, MIMIR_MAINNET_COLLATERAL_MINT);
   const base = { authority, ticker: args.ticker, baseMint: args.baseMint as Address, quoteMint, pools, policy: MIMIR_MAINNET_CLASSIC_POLICY,
     identity: { asset: authority, agentUri: '' } as never, creatorCollateralTokenAccount: ata, variant: 'new' as const,
