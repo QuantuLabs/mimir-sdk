@@ -45,7 +45,7 @@ globalThis.fetch = (async () => { hits++; return new Response('busy', { status: 
 await assert.rejects(planComposite(args), (e: { code?: string; retry?: string; name?: string }) => e.code === 'RPC' && e.retry === 'later');
 assert.equal(hits, 3);
 globalThis.fetch = reads;
-assert.equal((await planComposite({ ...args, ticker: 'x' }).catch((e) => e)).hint.startsWith('Fix this input: ticker'), true);
+assert.equal((await planComposite({ ...args, ticker: 'x-y' }).catch((e) => e)).hint.startsWith('Fix this input: ticker'), true);
 
 // Plan shape and costs: buy-cola, then CREATE_COMPOSITE + first price carrying the activation fee; the plan holds no RPC URL.
 const fundingCosts = { observedSlot: 1n, identityLamports: 0n, accountRentLamports: 20_000_000n, networkFeeLamports: 10_000n, protocolFeeLamports: 3_200_000n, totalLamports: 23_210_000n };
@@ -57,6 +57,9 @@ assert.deepEqual([plan.kind, plan.feed, plan.feedId, plan.steps.map((s) => s.kin
 assert.ok(plan.steps[1]!.costLamports > fundingCosts.totalLamports && plan.totalLamports === plan.steps[0]!.costLamports + plan.steps[1]!.costLamports);
 assert.deepEqual([plan.tariffColaRaw, plan.tariffCola], [4_000_000_000n, '4000']);
 assert.doesNotMatch(JSON.stringify(plan, (_k, v) => typeof v === 'bigint' ? String(v) : v), /SECRET|127\.0\.0\.1/);
+// Tickers are case-insensitive: the plan's ticker and component tickers come back upper-cased.
+const lower = await planComposite({ ...args, ticker: 'myidx', components: [{ feed: 'aaa', quantity: '1' }, { feed: 'bbb', quantity: '0.5' }] });
+assert.deepEqual([lower.args.ticker, lower.args.components.map((c) => c.feed), lower.feed], ['MYIDX', ['AAA', 'BBB'], composite]);
 console.log('composite plan: ok');
 
 // The CREATE step: its review hash is the journey's, stable across rebuilds; another composite is PLAN_STALE.

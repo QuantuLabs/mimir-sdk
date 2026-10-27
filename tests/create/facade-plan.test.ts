@@ -54,9 +54,9 @@ console.log('create facade resume: ok');
 
 // Blocker 10: a creation that burns no COLA (one-character ticker, tariff 0) plans CREATE alone, no purchase and no refusal.
 globalThis.fetch = (async (_u: unknown, init: { body: string }) => Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } })) as never;
-const oneChar = await prepareFeed({ payer, ticker: 'A', baseMint: other, quote: 'USDC', pools: [other], recipe: 'native-bounded', rpc: 'http://127.0.0.1:1' })
+const oneChar = await prepareFeed({ payer, ticker: 'a', baseMint: other, quote: 'USDC', pools: [other], recipe: 'native-bounded', rpc: 'http://127.0.0.1:1' })
   .finally(() => { globalThis.fetch = fetched; });
-assert.deepEqual([oneChar.feed, oneChar.feedId, oneChar.steps.map((s) => s.kind), oneChar.tariffColaRaw, oneChar.tariffCola], [built.plan.feed, built.plan.feedId, ['create+price'], 0n, '0']);
+assert.deepEqual([oneChar.ticker, oneChar.feed, oneChar.feedId, oneChar.steps.map((s) => s.kind), oneChar.tariffColaRaw, oneChar.tariffCola], ['A', built.plan.feed, built.plan.feedId, ['create+price'], 0n, '0']);
 console.log('create facade one-char: ok');
 
 // The post-send wait rides out a 429 burst (Retry-After honoured) and still finalizes; the plan carries no RPC URL.

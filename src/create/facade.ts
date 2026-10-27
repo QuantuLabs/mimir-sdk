@@ -121,6 +121,15 @@ function planArgs<A extends Endpoints>(args: A, extra: Partial<A>): A {
   endpoints.set(out, { ...(rpc ? { rpc } : {}), ...(wsUrl ? { wsUrl } : {}) });
   return out;
 }
+/** Tickers are case-insensitive like `getPrice`: upper-cased, keeping the args' bound endpoints. */
+const tickerCase = /^[a-z0-9]{1,12}$/i;
+function upperTickers<A extends Endpoints & { ticker: string; components?: CompositeComponent[] }>(args: A): A {
+  const out = { ...args, ticker: typeof args.ticker === 'string' ? args.ticker.toUpperCase() : args.ticker,
+    ...(Array.isArray(args.components) ? { components: args.components.map((c) => typeof c?.feed === 'string' && tickerCase.test(c.feed) ? { ...c, feed: c.feed.toUpperCase() } : c) } : {}) };
+  const bound = endpoints.get(args);
+  if (bound) endpoints.set(out, bound);
+  return out;
+}
 
 const rowVectorsOf = (rpcUrl: string): V1CreationDependencies['rowVectors'] => async (rows, memberships, opts) => {
   const [{ Connection }, { mimirV1RowVectors }] = await Promise.all([import('@solana/web3.js'), import('../v1/refresh.js')]);
@@ -208,7 +217,7 @@ async function ownUnpricedFeed(c: Context, payer: string, claim: Uint8Array) {
 
 /** The plan: steps, estimated SOL, prompts, recipe trade-offs and warnings. Builds and signs nothing. */
 export function prepareFeed(args: FeedArgs): Promise<FeedPlan> {
-  return prepareFeedRaw(args).catch(typed);
+  return prepareFeedRaw(upperTickers(args)).catch(typed);
 }
 async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
   const c = await context(args);
@@ -464,7 +473,7 @@ async function compositeFunding(c: CompositeContext) {
 
 /** The composite plan: steps, estimated SOL (activation fee included), prompts and warnings. Builds and signs nothing. */
 export function planComposite(args: CompositeArgs): Promise<CompositePlan> {
-  return planCompositeRaw(args).catch(typed);
+  return planCompositeRaw(upperTickers(args)).catch(typed);
 }
 async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
   const c = await compositeContext(args);
