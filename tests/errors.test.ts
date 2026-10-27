@@ -72,3 +72,19 @@ assert.equal(isRetryableMimirRevisionDrift(makeMimirCustomError(58)), true);
   assert.match(new E("INVALID_INPUT", "quantity 0: a number above 0", "never").hint, /quantity 0/);
   console.log("errors code hints: ok");
 }
+
+{
+  const { brand } = await import("../src/brand.js");
+  const { MimirBetaError, MimirBetaUnpriceableError, MimirBetaCompositeQualityError } = await import("../src/beta/errors.js");
+  class CopyBase extends Error {}
+  brand("@quantulabs/mimir-sdk/beta:MimirBetaError", CopyBase);
+  class CopyUnpriceable extends CopyBase {}
+  brand("@quantulabs/mimir-sdk/beta:MimirBetaUnpriceableError", CopyUnpriceable);
+  class CopyQuality extends CopyUnpriceable {}
+  brand("@quantulabs/mimir-sdk/beta:MimirBetaCompositeQualityError", CopyQuality);
+  assert.ok(new CopyQuality() instanceof MimirBetaCompositeQualityError);
+  assert.ok(new CopyQuality() instanceof MimirBetaUnpriceableError);
+  assert.ok(new CopyBase() instanceof MimirBetaError);
+  assert.ok(!(new CopyBase() instanceof MimirBetaUnpriceableError));
+  console.log("beta errors brand across copies: ok");
+}

@@ -1,3 +1,4 @@
+import { brand } from "../brand.js";
 import type { Address } from "@solana/kit";
 import type { MimirBetaEligiblePool } from "./discovery.js";
 import type { MimirBetaCompositeJourneyPreviewV1 } from "./creation.js";
@@ -76,6 +77,7 @@ export class MimirBetaError extends Error {
     this.name = "MimirBetaError";
   }
 }
+brand("@quantulabs/mimir-sdk/beta:MimirBetaError", MimirBetaError);
 
 export type MimirBetaDlmmPointRefusal = "disabled" | "not-activated" | "one-sided" | "zero-depth" | "window-guard" | "vault-frozen" | "vault-shortfall" | "econ-floor";
 
@@ -86,6 +88,7 @@ export class MimirBetaDlmmPointError extends MimirBetaError {
     this.name = "MimirBetaDlmmPointError";
   }
 }
+brand("@quantulabs/mimir-sdk/beta:MimirBetaDlmmPointError", MimirBetaDlmmPointError);
 
 export type MimirBetaCallerPrefixRefusal = "step" | "foreign-signer" | "reserved-program" | "core-account-overlap" | "funding-account"
   | "funding-below-burn" | "funding-shortfall" | "funding-from-authority" | "authority-debit-above-bound" | "foreign-token-account" | "authority-account";
@@ -97,6 +100,7 @@ export class MimirBetaCallerPrefixError extends MimirBetaError {
     this.name = "MimirBetaCallerPrefixError";
   }
 }
+brand("@quantulabs/mimir-sdk/beta:MimirBetaCallerPrefixError", MimirBetaCallerPrefixError);
 
 export type MimirBetaIneligibleReason = "PUMPSWAP_POOL_BASE_SUPPLY_ZERO" | Readonly<{ kind: "TOKEN_2022_FAMILY_UNSUPPORTED"; family: string }>;
 
@@ -106,6 +110,7 @@ export class MimirBetaPoolIneligibleError extends MimirBetaError {
     super(code, message, address);
   }
 }
+brand("@quantulabs/mimir-sdk/beta:MimirBetaPoolIneligibleError", MimirBetaPoolIneligibleError);
 
 /** Staged creation packet that still exceeds one Transaction v1: the refused stage and its limiting roles (most keys first). */
 export class MimirBetaPacketRefusalError extends MimirBetaError {
@@ -115,6 +120,7 @@ export class MimirBetaPacketRefusalError extends MimirBetaError {
     this.name = "MimirBetaPacketRefusalError";
   }
 }
+brand("@quantulabs/mimir-sdk/beta:MimirBetaPacketRefusalError", MimirBetaPacketRefusalError);
 
 /** One row whose program-fixed source quality exceeds an immutable sealed cap. */
 export interface MimirBetaQualityViolation {
@@ -150,6 +156,7 @@ export class MimirBetaUnpriceableError extends MimirBetaError {
     this.explanation = explanation;
   }
 }
+brand("@quantulabs/mimir-sdk/beta:MimirBetaUnpriceableError", MimirBetaUnpriceableError);
 
 /** A composite whose selected rows can never pass its publication quality caps; refused before any payable review. */
 export class MimirBetaCompositeQualityError extends MimirBetaUnpriceableError {
@@ -159,6 +166,7 @@ export class MimirBetaCompositeQualityError extends MimirBetaUnpriceableError {
     this.name = "MimirBetaCompositeQualityError";
   }
 }
+brand("@quantulabs/mimir-sdk/beta:MimirBetaCompositeQualityError", MimirBetaCompositeQualityError);
 
 export interface MimirBetaCollateralFundingFacts {
   readonly authority: Address;
@@ -226,6 +234,7 @@ export class MimirBetaCollateralRequiredError extends MimirBetaError implements 
     Object.freeze(this);
   }
 }
+brand("@quantulabs/mimir-sdk/beta:MimirBetaCollateralRequiredError", MimirBetaCollateralRequiredError);
 
 function frozenCopy<T>(value: T): T {
   if (typeof value !== "object" || value === null) return value;
@@ -286,6 +295,7 @@ export class MimirBetaConverterIneligibleError extends MimirBetaError {
     this.explanation = explanation;
   }
 }
+brand("@quantulabs/mimir-sdk/beta:MimirBetaConverterIneligibleError", MimirBetaConverterIneligibleError);
 
 /** An existing component feed whose Core identity asset is absent on this network: its payout cannot be built. */
 export class MimirBetaIdentityAssetMissingError extends MimirBetaError {
@@ -298,6 +308,7 @@ export class MimirBetaIdentityAssetMissingError extends MimirBetaError {
     this.explanation = explanation;
   }
 }
+brand("@quantulabs/mimir-sdk/beta:MimirBetaIdentityAssetMissingError", MimirBetaIdentityAssetMissingError);
 
 export interface MimirBetaSimulationFailure {
   readonly instructionIndex: number | null;
@@ -342,6 +353,7 @@ export class MimirBetaSimulationError extends MimirBetaError implements MimirBet
       programId: this.programId, outerProgramId: this.outerProgramId, mimirTag: this.mimirTag, rejection: this.rejection, logs: this.logs, errorKind: this.errorKind };
   }
 }
+brand("@quantulabs/mimir-sdk/beta:MimirBetaSimulationError", MimirBetaSimulationError);
 
 function safeInteger(value: unknown): number | null {
   const number = typeof value === "bigint" ? Number(value) : value;
@@ -398,6 +410,7 @@ export class MimirBetaStalePreparationError extends MimirBetaError implements Mi
     Object.freeze(this);
   }
 }
+brand("@quantulabs/mimir-sdk/beta:MimirBetaStalePreparationError", MimirBetaStalePreparationError);
 
 /** The receipt's blockhash expired with no history, but its rollback floor is not finalized within the caller's bound; neither expired nor retryable yet. */
 export class MimirBetaExpiryFinalizingError extends MimirBetaError {
@@ -407,6 +420,7 @@ export class MimirBetaExpiryFinalizingError extends MimirBetaError {
     Object.freeze(this);
   }
 }
+brand("@quantulabs/mimir-sdk/beta:MimirBetaExpiryFinalizingError", MimirBetaExpiryFinalizingError);
 
 export function betaError(
   code: MimirBetaErrorCode,

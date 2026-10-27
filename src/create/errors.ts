@@ -1,11 +1,7 @@
-/** `instanceof` holds across the ESM `./create` copy and the `./beta` browser-bundle copy of these classes. */
+import { brand as brandKey } from '../brand.js';
+
 function brand<T extends abstract new (...args: never[]) => object>(name: string, type: T): T {
-  const key = Symbol.for(`@quantulabs/mimir-sdk/create:${name}`);
-  Object.defineProperty(type.prototype, key, { value: true });
-  Object.defineProperty(type, Symbol.hasInstance, { value: function (this: T, item: unknown) {
-    return typeof item === 'object' && item !== null && (item as Record<symbol, unknown>)[key] === true && (this === type || Function.prototype[Symbol.hasInstance].call(this, item));
-  } });
-  return type;
+  return brandKey(`@quantulabs/mimir-sdk/create:${name}`, type);
 }
 
 /** Refused before any approval: the feed could never price. The message names the row, metric, value and limit. */

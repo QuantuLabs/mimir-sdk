@@ -1,3 +1,4 @@
+import { brand } from "../brand.js";
 import { mimirCurrentPointAdmitted } from "../internal/currentPointCore.js";
 import { address, type Address } from "@solana/kit";
 import {
@@ -1506,6 +1507,7 @@ export class MimirClassicNativeNotReadyError extends MimirBetaError {
     this.name = "MimirClassicNativeNotReadyError";
   }
 }
+brand("@quantulabs/mimir-sdk/beta:MimirClassicNativeNotReadyError", MimirClassicNativeNotReadyError);
 
 /** @internal Gather ordered mono/multi preparations into one exact post-account simulation. */
 export async function runMimirBetaRefreshEvidenceCohort<T>(
