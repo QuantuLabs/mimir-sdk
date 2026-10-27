@@ -262,7 +262,7 @@ export class Mimir {
   /** One server call of the split: send the signed step if given, then return the next unsigned step or `ready`. */
   async #server(args: SplitArgs & { onStep?: unknown }, plan: (payer: string) => Promise<Facade.FeedPlan | Facade.CompositePlan>,
     prepare: (plan: Facade.FeedPlan | Facade.CompositePlan, index: number) => Promise<Facade.StepToSign>): Promise<ServerStep> {
-    const { submit, facadeRpc, admitSigned, createdAndPriced } = await facade();
+    const { submit, facadeRpc, admitSigned, createdAndPriced, stepJson } = await facade();
     const { fromBase64 } = await import("./beta/bytes.js");
     const payer = args.payer ?? this.#noWallet("skipSend needs payer: the browser wallet's address");
     const rpc = facadeRpc(this.#txRpc), after: StepReceiptJson[] = [];
@@ -271,19 +271,12 @@ export class Mimir {
       if (!status || status.err || status.confirmationStatus !== "finalized") throw new MimirError("INVALID_INPUT", `receipt ${r.signature} is not a finalized success on chain`, "never");
       after.push({ kind: r.kind, signature: r.signature, slot: String(status.slot) });
     }
-    const next = async (p: Facade.FeedPlan | Facade.CompositePlan): Promise<ServerStep> => {
-      const step = await prepare(p, 0);
-      const { base64 } = await import("./beta/bytes.js");
-      return { state: "sign", after, step: { kind: step.kind, index: after.length + 1, of: after.length + p.steps.length, payer, feed: p.feed,
-        transaction: base64(step.transaction.serializedTransaction), lastValidBlockHeight: String(step.transaction.lastValidBlockHeight),
-        review: { debitSol: SOL(step.review.debitLamports), networkFeeSol: SOL(step.review.networkFeeLamports), firstPrice: step.review.firstPrice, reviewHash: step.review.reviewHash,
-          ...(step.review.cola ? { colaMinOutRaw: String(step.review.cola.minimumOutRaw) } : {}) } } };
-    };
+    const next = async (p: Facade.FeedPlan | Facade.CompositePlan): Promise<ServerStep> => ({ state: "sign", after, step: stepJson(await prepare(p, 0), p, after.length, payer) });
     if (args.resume?.state === "sign" && args.signed) {
       const step = args.resume.step;
       if (step.payer !== payer) throw new MimirError("INVALID_INPUT", "the step's payer is not this payer", "never");
       if (step.kind === "buy-cola") { const p = await plan(payer); if (!p.steps.some((s) => s.kind === "buy-cola")) return next(p); }
-      const tx = await unsignedFromWire(step);
+      const tx = await (await facade()).unsignedFromWire(step);
       const signed = fromBase64(args.signed);
       const { signature } = await admitSigned(tx, payer, signed);
       const { outcome, slot } = await submit(rpc, this.#txRpc.replace(/^http/, "ws"), signed, signature, tx.lastValidBlockHeight, undefined, this.#rpc ? 1_000 : 2_000);
@@ -304,7 +297,7 @@ export class Mimir {
   async sign(step: UnsignedStep): Promise<string> {
     const payer = this.#payer();
     if (step?.payer !== payer) throw new MimirError("INVALID_INPUT", `this step is for ${step?.payer}, not the wallet ${payer}`, "never");
-    const tx = await unsignedFromWire(step);
+    const tx = await (await facade()).unsignedFromWire(step);
     const signed = await this.#signer!.sign(tx, { ...step, transaction: tx });
     await (await facade()).admitSigned(tx, payer, signed);
     return (await import("./beta/bytes.js")).base64(signed);
@@ -313,31 +306,3 @@ export class Mimir {
 
 /** A fresh random planning payer with no SOL, no COLA and no token account: the upper bound of the cost. */
 const freshPayer = async () => (await import("bs58")).default.encode(crypto.getRandomValues(new Uint8Array(32)));
-
-/** The only programs a creation step calls: Mimir, compute budget, system, SPL Token, Token-2022, associated token, Jupiter, Memo. */
-const STEP_PROGRAMS = new Set(["hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR", "ComputeBudget111111111111111111111111111111", "11111111111111111111111111111111",
-  "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
-  "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4", "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"]);
-
-/** The reviewed unsigned transaction behind a JSON step, rebuilt from its wire. */
-async function unsignedFromWire(step: UnsignedStep) {
-  const [{ fromBase64 }, { getTransactionDecoder }, { getCompiledTransactionMessageDecoder }, { sha256 }, { computeUnitLimitOf }] = await Promise.all([import("./beta/bytes.js"),
-    import("@solana/transactions"), import("@solana/transaction-messages"), import("@noble/hashes/sha256"), facade()]);
-  const wire = fromBase64(step.transaction);
-  let message: Uint8Array, signers: string[], programs: string[];
-  try {
-    const tx = getTransactionDecoder().decode(wire);
-    message = new Uint8Array(tx.messageBytes);
-    const compiled = getCompiledTransactionMessageDecoder().decode(message) as { staticAccounts: string[]; header: { numSignerAccounts: number }; instructionHeaders: { programAccountIndex: number }[] };
-    signers = compiled.staticAccounts.slice(0, compiled.header.numSignerAccounts);
-    programs = compiled.instructionHeaders.map((h) => compiled.staticAccounts[h.programAccountIndex]!);
-  } catch (e) { throw new MimirError("INVALID_INPUT", "the step's transaction is not a Transaction v1 wire", "never", { cause: e }); }
-  if (wire[0] !== 0x81 || signers[0] !== step.payer) throw new MimirError("INVALID_INPUT", "the step's transaction is not a Transaction v1 paid by its payer", "never");
-  const foreign = programs.find((p) => !STEP_PROGRAMS.has(p));
-  if (foreign) throw new MimirError("INVALID_INPUT", `the step's transaction calls ${foreign}, not a Mimir creation program`, "never");
-  const cu = computeUnitLimitOf(message);
-  if (cu === null) throw new MimirError("INVALID_INPUT", "the step's transaction has no compute-unit limit in its config", "never");
-  return { messageVersion: 1, feePayer: step.payer, recentBlockhash: "", lastValidBlockHeight: BigInt(step.lastValidBlockHeight), instructions: [], requiredSigners: signers,
-    serializedMessage: message, serializedTransaction: wire, messageHash: Array.from(sha256(message), (b) => b.toString(16).padStart(2, "0")).join(""),
-    config: { computeUnitLimit: cu }, packet: {} } as never as Facade.StepToSign["transaction"];
-}

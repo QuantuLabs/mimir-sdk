@@ -19,7 +19,7 @@ import { prepareCollateralPurchase } from './collateral-purchase.js';
 import { buildQuote, type BuildSwap } from './collateral-quote.js';
 import { confirmSignature } from './confirm-signature.js';
 import { admittedRecipes, marketEligible } from './recipes.js';
-import { CompositeExistsError, InsufficientSolError, ReviewIntentChangedError, UnpriceableFeedError } from './errors.js';
+import { CompositeExistsError, exactSol, InsufficientSolError, ReviewIntentChangedError, UnpriceableFeedError } from './errors.js';
 import { readRentExemptLamports, SOL_QUOTE_MINT, tightComputeUnitLimit, USDC_QUOTE_MINT, venueLabel } from './helpers.js';
 import { resolveEligiblePoolsSplit } from './discovery.js';
 import { poolCandidates } from './candidates.js';
@@ -331,6 +331,11 @@ async function firstPriceStep(c: { rpc: Rpc; rpcUrl: string }, plan: { feed: str
     simulation: { slot: BigInt(sim.context.slot), unitsConsumed: sim.value.unitsConsumed ?? null, computeUnitLimit: t.config.computeUnitLimit, bytes: t.serializedTransaction.length } } };
 }
 
+/** The only programs a creation step calls: Mimir, compute budget, system, SPL Token, Token-2022, associated token, Jupiter, Memo. */
+const STEP_PROGRAMS = new Set(["hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR", "ComputeBudget111111111111111111111111111111", "11111111111111111111111111111111",
+  "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+  "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4", "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"]);
+
 /** The TxV1 config compute-unit limit (mask bit 2, after the u64 priority fee); a ComputeBudget SetComputeUnitLimit instruction counts as a change. */
 export function computeUnitLimitOf(message: Uint8Array): number | null {
   const m = getCompiledTransactionMessageDecoder().decode(message) as unknown as { version: number; configMask: number; configValues: { value: unknown }[];
@@ -571,3 +576,31 @@ async function prepareCompositeRaw(plan: CompositePlan, index: number): Promise<
 export function createComposite(plan: CompositePlan, opts: CreateOptions): Promise<FeedReceipt> {
   return runPlan(plan, prepareComposite, opts, ['createComposite', 'planComposite']);
 }
+
+/** @internal The reviewed unsigned transaction behind a JSON step, rebuilt from its wire. */
+export async function unsignedFromWire(step: { transaction: string; payer: string; lastValidBlockHeight: string }): Promise<MimirBetaUnsignedTransaction> {
+  const [{ getTransactionDecoder }, { sha256 }] = await Promise.all([import("@solana/transactions"), import("@noble/hashes/sha256")]);
+  const wire = fromBase64(step.transaction);
+  let message: Uint8Array, signers: string[], programs: string[];
+  try {
+    const tx = getTransactionDecoder().decode(wire);
+    message = new Uint8Array(tx.messageBytes);
+    const compiled = getCompiledTransactionMessageDecoder().decode(message) as { staticAccounts: string[]; header: { numSignerAccounts: number }; instructionHeaders: { programAccountIndex: number }[] };
+    signers = compiled.staticAccounts.slice(0, compiled.header.numSignerAccounts);
+    programs = compiled.instructionHeaders.map((h) => compiled.staticAccounts[h.programAccountIndex]!);
+  } catch (e) { throw new MimirError("INVALID_INPUT", "the step's transaction is not a Transaction v1 wire", "never", { cause: e }); }
+  if (wire[0] !== 0x81 || signers[0] !== step.payer) throw new MimirError("INVALID_INPUT", "the step's transaction is not a Transaction v1 paid by its payer", "never");
+  const foreign = programs.find((p) => !STEP_PROGRAMS.has(p));
+  if (foreign) throw new MimirError("INVALID_INPUT", `the step's transaction calls ${foreign}, not a Mimir creation program`, "never");
+  const cu = computeUnitLimitOf(message);
+  if (cu === null) throw new MimirError("INVALID_INPUT", "the step's transaction has no compute-unit limit in its config", "never");
+  return { messageVersion: 1, feePayer: step.payer, recentBlockhash: "", lastValidBlockHeight: BigInt(step.lastValidBlockHeight), instructions: [], requiredSigners: signers,
+    serializedMessage: message, serializedTransaction: wire, messageHash: Array.from(sha256(message), (b) => b.toString(16).padStart(2, "0")).join(""),
+    config: { computeUnitLimit: cu }, packet: {} } as never;
+}
+
+/** @internal A prepared step as the server split's JSON-safe `UnsignedStep`: no secret, no RPC URL. */
+export const stepJson = (step: StepToSign, p: { feed: string; steps: PlannedStep[] }, done: number, payer: string) => ({ kind: step.kind, index: done + 1, of: done + p.steps.length,
+  payer, feed: p.feed, transaction: base64(step.transaction.serializedTransaction), lastValidBlockHeight: String(step.transaction.lastValidBlockHeight),
+  review: { debitSol: exactSol(step.review.debitLamports), networkFeeSol: exactSol(step.review.networkFeeLamports), firstPrice: step.review.firstPrice, reviewHash: step.review.reviewHash,
+    ...(step.review.cola ? { colaMinOutRaw: String(step.review.cola.minimumOutRaw) } : {}) } });

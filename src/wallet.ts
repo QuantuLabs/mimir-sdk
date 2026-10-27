@@ -48,8 +48,8 @@ async function seedSigner(secret: Uint8Array): Promise<MimirSigner> {
   return { address: () => address, prompts: false, sign: (t) => cryptoSign(t, address, keys()) };
 }
 async function cryptoSign(t: MimirBetaUnsignedTransaction, address: string, keys: Promise<CryptoKeyPair>) {
-  const { partiallySignMimirBetaTransactionV1 } = await import("./beta/transactionV1.js");
-  return (await partiallySignMimirBetaTransactionV1({ transaction: t, signerAddress: address as never, keyPair: await keys })).serializedTransaction;
+  const [keyPair, { partiallySignMimirBetaTransactionV1 }] = await Promise.all([keys, import("./beta/transactionV1.js")]);
+  return (await partiallySignMimirBetaTransactionV1({ transaction: t, signerAddress: address as never, keyPair })).serializedTransaction;
 }
 
 /** The Wallet Standard wallet under a wallet-adapter value, or the value itself. */
