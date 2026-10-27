@@ -108,7 +108,13 @@
   },
   "sideEffects": false,
   "peerDependencies": {
-    "@solana/web3.js": "^1.95.0"
+    "@solana/web3.js": "^1.95.0",
+    "@types/node": ">=20"
+  },
+  "peerDependenciesMeta": {
+    "@types/node": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@coral-xyz/anchor": "^0.32.1",

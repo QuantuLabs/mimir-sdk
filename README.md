@@ -15,7 +15,7 @@ Status: beta. The subpaths `./advanced`, `./beta` and `./v1` are advanced and ma
 npm install @quantulabs/mimir-sdk
 ```
 
-Node.js 20.18 or later, or any browser bundler: the root entry uses no Node built-in.
+Node.js 20.18 or later, or any browser bundler: the root entry uses no Node built-in. Types: the SDK's own declarations need no `@types/node`, but those of `@solana/kit` and `@solana/web3.js` (its dependencies) do with `skipLibCheck: false`, so `@types/node` is an optional peer: `npm i -D @types/node` if `tsc` reports a missing `node:url` or `Buffer`.
 
 ## First price
 
