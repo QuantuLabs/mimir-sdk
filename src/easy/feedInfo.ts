@@ -84,7 +84,7 @@ export async function decodeFeedInfo(account: MimirAccount, ctx: PriceOptions & 
 /**
  * Feed robustness inputs, read from chain: pools with their depth in USDC, components, the sealed dispersion cap. Read only.
  * A ring older than 150 slots is replaced by what the in-tx refresh would record now (simulated); if that fails, the stored ring
- * stands and `slot − depthSlot` shows its age.
+ * stands, `slot − depthSlot` shows its age and `scoreFeed` returns null.
  */
 export async function getFeedInfo(feedOrTicker: string, opts: PriceOptions & { payer?: string } = {}): Promise<FeedInfo> {
   const read = await readFeeds([feedOrTicker], opts);
@@ -102,10 +102,15 @@ export async function getFeedInfo(feedOrTicker: string, opts: PriceOptions & { p
 }
 
 /**
- * Depth to 50 bps (quote native units) of a routeable Meteora DLMM candidate, as creation seals it (the active bin array and its
- * two neighbours). Use it as a DLMM candidate's `depth50Usdc` source in `recommendPools`, not the search depth. Read only.
+ * Depth to 50 bps of a routeable Meteora DLMM candidate, as creation seals it (the active bin array and its two neighbours), in
+ * quote native units (a `bigint`): divide by 10^quote decimals, and for a SOL quote multiply by the SOL price, to get the USDC
+ * `depth50Usdc` of a DLMM candidate in `recommendPools` (not the search depth). Read only. Errors are `MimirError`s.
  */
 export async function dlmmRouteableDepth(args: { pool: string; baseMint: string; quoteMint: string; rpc?: string }): Promise<bigint> {
+  return dlmmDepth(args).catch((e) => { throw MimirError.from(e); });
+}
+
+async function dlmmDepth(args: { pool: string; baseMint: string; quoteMint: string; rpc?: string }): Promise<bigint> {
   const rpc = args.rpc ?? DEFAULT_RPC;
   const [pair] = (await readAccounts(rpc, [args.pool])).accounts;
   if (!pair) throw new MimirError("INVALID_INPUT", `no DLMM pair ${args.pool}`, "never");
@@ -122,7 +127,9 @@ export async function dlmmRouteableDepth(args: { pool: string; baseMint: string;
 }
 
 /** One pool of `scoreFeed`. `exchange` groups pools (same exchange counts once); `getFeedInfo` pools fit as is. */
-export type ScorePool = { exchange: string; depth50Usdc: number | null; trades24h?: number | null; lastTradeMin?: number | null; feePpm?: number;
+export type ScorePool = { exchange: string; depth50Usdc: number | null;
+  /** Slot of the depth; with `slot` in the input, a depth older than 150 slots counts as unknown. */
+  depthSlot?: bigint; trades24h?: number | null; lastTradeMin?: number | null; feePpm?: number;
   /** Pool confidence in bps and the row mode the feed seals (see `FeedPool`); unknown → no market-fit factor. */
   confBps?: number; mode?: number };
 
@@ -153,11 +160,13 @@ const activityOf = (p: ScorePool) => {
 
 /**
  * Feed score v2: depth 50%, then (gated until 1,000 USDC to move) stays priced 20%, exchanges 15%, activity 15% (unknown = 0.5);
- * ×0.6 when not market-fit as created. Null when any depth is unknown (no score).
+ * ×0.6 when not market-fit as created. Null when any depth is unknown, not a finite non-negative number, or older than 150 slots.
  */
-export function scoreFeed(input: { pools: readonly ScorePool[]; capBps?: number; marketMaxConfBps?: number }): FeedScore | null {
+export function scoreFeed(input: { pools: readonly ScorePool[]; capBps?: number; marketMaxConfBps?: number; slot?: bigint }): FeedScore | null {
   const pools = input.pools;
-  if (!pools.length || pools.some((p) => p.depth50Usdc == null)) return null;
+  const unknown = (p: ScorePool) => p.depth50Usdc == null || !Number.isFinite(p.depth50Usdc) || p.depth50Usdc < 0
+    || (input.slot != null && p.depthSlot != null && input.slot - p.depthSlot > 150n);
+  if (!pools.length || pools.some(unknown)) return null;
   const capBps = input.capBps ?? (pools.length > 1 ? 200 : 100);
   const d = (p: ScorePool) => p.depth50Usdc!;
   const feeKnown = new Map<string, boolean>();

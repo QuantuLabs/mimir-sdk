@@ -48,4 +48,7 @@ const jitosol = v2([one("Orca", 1709, 0, 5)]), jlp = v2([one("Orca", 4663, 0, 5)
 assert.deepEqual([jitosol.score, jlp.score, jitosol.marketFit.reason], [29, 32, "single spot pool: use the interval/point recipe"]);
 assert.equal(scoreFeed({ pools: [A, { exchange: "Meteora", depth50Usdc: null }] }), null);
 assert.equal(recommendPools([{ exchange: "Orca", depth50Usdc: null }]), null);
+for (const bad of [NaN, -1, Infinity]) assert.equal(scoreFeed({ pools: [{ ...A, depth50Usdc: bad }] }), null, `depth ${bad}`);
+assert.equal(scoreFeed({ pools: [{ ...A, depthSlot: 1000n }], slot: 1151n }), null, "depth older than 150 slots");
+assert.ok(scoreFeed({ pools: [{ ...A, depthSlot: 1000n }], slot: 1150n }));
 console.log("feedInfo OK");
