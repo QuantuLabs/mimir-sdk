@@ -1,5 +1,6 @@
 import type { Address } from "@solana/kit";
 import bs58 from "bs58";
+import { isMimirBetaCohortNotConverged } from "../chunkedAccounts.js";
 import { parseMimirProgramError, mimirProgramErrorUserMessage } from "../errors.js";
 import { MIMIR_PRICE_STATE, mimirSnapshotPricingMode, validateDegradedSnapshot } from "../liveness.js";
 import { decodeFeedSnapshotHeader } from "../internal/nativeMonoRefreshCore.js";
@@ -107,6 +108,7 @@ export class MimirError extends Error {
     if ((error as { code?: unknown })?.code === "PLAN_STALE") return other("PLAN_STALE", "now");
     if ((error as Error)?.name === "TransactionExpiredBlockheightExceededError" || /block ?height exceeded/i.test(message)) return other("EXPIRED", "now");
     if (/too many requests/i.test(message)) return other("RPC", "later");
+    if (isMimirBetaCohortNotConverged(error)) return other("RPC", "now");
     const parsed = parseMimirProgramError(error, { programId: program });
     const named = parsed !== null && `${parsed.rawMessage}\n${parsed.logs.join("\n")}`.includes(program);
     if (!parsed || (!named && options.instructions?.[parsed.instructionIndex ?? -1]?.programAddress !== program)) return other("UNKNOWN", "never");

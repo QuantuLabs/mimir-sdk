@@ -3,6 +3,7 @@ import { Connection, PublicKey, TransactionInstruction } from "@solana/web3.js";
 import type { Address } from "@solana/kit";
 import { buildMimirBetaComputeUnitLimitInstruction, MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID } from "../beta/liveAbi.js";
 import type { MimirBetaInstruction } from "../beta/types.js";
+import { isMimirBetaCohortNotConverged } from "../chunkedAccounts.js";
 import { compileMimirBetaTransactionV1 } from "../beta/transactionV1.js";
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, V1_COMPOSITE_MAGIC } from "../v1/decoders.js";
 import type { prepareMimirV1ClassicRefresh } from "../v1/refresh.js";
@@ -28,10 +29,11 @@ type Prepared = Awaited<ReturnType<typeof prepareMimirV1ClassicRefresh>>;
 
 const prepareRefresh = async (connection: Connection, program: string, account: MimirAccount, payer: string): Promise<Prepared> => {
   const { prepareMimirV1ClassicRefresh, prepareMimirV1CompositeRefresh } = await import("../v1/refresh.js");
-  return (isComposite(account.data)
+  const run = () => (isComposite(account.data)
     ? prepareMimirV1CompositeRefresh(connection, account.address as Address, payer as Address, { programId: program as Address })
-    : prepareMimirV1ClassicRefresh(connection, account.address as Address, { programId: program as Address })
-  ).catch((e) => { throw MimirError.from(e, { program }); });
+    : prepareMimirV1ClassicRefresh(connection, account.address as Address, { programId: program as Address }));
+  return run().catch((e) => (isMimirBetaCohortNotConverged(e) ? run() : Promise.reject(e)))
+    .catch((e) => { throw MimirError.from(e, { program }); });
 };
 
 /** The in-tx refresh of one or several feeds (addresses or tickers), deduplicated, in the given order. Anyone can refresh. */
