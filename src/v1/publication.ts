@@ -99,7 +99,7 @@ export function mimirV1ClassicPublicationOutcome(post: Uint8Array, belowFloorSou
 }
 
 /** The program's CSP shape checks (`unpack_composite_snapshot_header`, never-priced form included); returns the prefix length. */
-function validateCompositePrefix(d: Uint8Array): number {
+export function validateCompositePrefix(d: Uint8Array): number {
   const need = (ok: boolean, why: string) => { if (!ok) fail("Composite", why); };
   need(d.length >= X.CSP_COMPONENTS && at(d, 0, V1_COMPOSITE_MAGIC) && u16(d, X.CSP_VERSION) === X.CSP_VERSION_VALUE &&
     u16(d, X.CSP_HEADER_LEN) === X.CSP_HEADER_LEN_VALUE, "header");

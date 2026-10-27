@@ -7,6 +7,7 @@ import { decodeMimirTickerClaim } from "../beta/codecs.js";
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, V1_COMPOSITE_MAGIC, V1_SNAPSHOT_MAGIC } from "../v1/decoders.js";
 import { findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1TickerClaimPda, MIMIR_V1_MAINNET_PROGRAM_ID } from "../v1/build.js";
 import { MIMIR_V1_NATIVE_MINT } from "../v1/composite.js";
+import { validateCompositePrefix } from "../v1/publication.js";
 import * as C from "../v1/layout/common.js";
 import * as K from "../v1/layout/classic.js";
 
@@ -171,7 +172,7 @@ export async function decodePrice(account: MimirAccount, ctx: { slot: bigint | n
       fail("GENERATION_MISMATCH", `${account.address} generation ${feed.owner.generation} != pinned ${ctx.generation}`);
     }
     const s = feed.prefix;
-    const h = decodeFeedSnapshotHeader(s);
+    const h = decode(() => decodeFeedSnapshotHeader(s));
     const base = { feed: account.address, ticker: text(feed.definition.ticker), kind: "token" as const,
       quote: quoteName(bs58.encode(feed.definition.feedImage.subarray(K.CFG_OFFSET_QUOTE_MINT, K.CFG_OFFSET_QUOTE_MINT + 32))),
       exponent: h.priceExponent, unixTs: Number(h.snapshotUnixTs), mode };
@@ -208,7 +209,9 @@ export async function decodePrice(account: MimirAccount, ctx: { slot: bigint | n
   const q: Quote = { priceX64: s.priceX64, lowerX64: s.priceLowerX64, upperX64: s.priceUpperX64, mantissa: s.priceMantissa,
     slot: s.oldestComponentSnapshotSlot, validUntilSlot: s.validUntilSlot };
   const none = { ...base, ...priceFields("none", null, readSlot, s.snapshotSlot), confidenceBps: 0, dispersionBps: 0 };
-  if (feed.header.status !== C.STATUS_ACTIVE || s.revision === 0n || s.priceX64 === 0n) return none;
+  if (feed.header.status !== C.STATUS_ACTIVE || s.revision === 0n) return none;
+  decode(() => validateCompositePrefix(data));
+  if (s.priceX64 === 0n) return none;
   if (s.status === 1 && s.priceState === MIMIR_PRICE_STATE.NO_PRICE) return none;
   if ((s.status !== 0 && s.status !== 1) || (s.status === 0 && s.priceLowerX64 === 0n)) return none;
   const status = s.status === 1 || s.quoteStatus !== 0 ? "degraded" : isFreshAt(q, { revision: s.revision, quoteStatus: s.quoteStatus }, readSlot) ? "fresh" : "needs-refresh";
@@ -221,20 +224,28 @@ type RpcAccount = { data: [string, string]; owner: string; executable: boolean }
 
 const fromBase64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
+const RETRY_BUDGET_MS = 20_000;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * One read-only JSON-RPC call; transport and RPC errors become a `MimirError` "RPC". HTTP 429/503 is retried twice, after
- * `min(Retry-After, 10)` s or else 1 s then 2 s. Internal to the easy API.
+ * One read-only JSON-RPC call; transport and RPC errors become a `MimirError` "RPC". HTTP 429/503 is retried twice, never before
+ * Retry-After (seconds or HTTP-date) or else after 1 s then 2 s, within 20 s in total; a longer requested wait fails at once. Internal to the easy API.
  */
 export async function rpcCall<T>(rpc: string, method: string, params: unknown[]): Promise<T> {
   let body: { result?: T; error?: { code: number; message: string } };
+  let waited = 0;
   for (let attempt = 0; ; attempt++) {
     try {
       const res = await fetch(rpc, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
       if ((res.status === 429 || res.status === 503) && attempt < 2) {
-        const after = Number(res.headers.get("retry-after") ?? NaN);
-        await sleep(Number.isFinite(after) && after >= 0 ? Math.min(after, 10) * 1000 : 1000 * 2 ** attempt);
+        const h = res.headers.get("retry-after")?.trim() ?? "";
+        const asked = /^\d+$/.test(h) ? Number(h) * 1000 : h ? Date.parse(h) - Date.now() : NaN;
+        const delay = Number.isFinite(asked) ? Math.max(asked, 0) : 1000 * 2 ** attempt;
+        if (waited + delay > RETRY_BUDGET_MS) {
+          throw new MimirError("RPC", `${rpc} answered HTTP ${res.status}`, "later", { hint: `The RPC asked to wait ${Math.ceil(delay / 1000)} s before retrying; retry then, or pass your own { rpc }.` });
+        }
+        await sleep(delay);
+        waited += delay;
         continue;
       }
       if (res.status === 403) {

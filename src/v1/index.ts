@@ -8,7 +8,11 @@ export * from "./tx.js";
 export * from "./definition.js";
 export * from "./composite.js";
 export * from "./abi2.js";
-export * from "./publication.js";
+export { mimirV1ClassicPublicationOutcome, mimirV1CompositePublicationOutcome, predictMimirV1ClassicPublication, predictMimirV1CompositePublication,
+  mimirV1PriceClocks } from "./publication.js";
+export type { MimirV1PublicationPrice, MimirV1ClassicPublicationOutcome, MimirV1CompositePublicationOutcome, MimirV1ClassicPublicationBinding,
+  MimirV1CompositePublicationBinding, MimirV1PublicationConditions, MimirV1PublicationInputs, MimirV1PublicationPrediction, MimirV1CompositeCarry,
+  MimirV1PriceClocks } from "./publication.js";
 export type { MimirV1PreparedRefresh, MimirV1PreparedRefreshResult, MimirV1RefreshOptions } from "./refresh.js";
 
 // The refresh preparers read through @solana/web3.js: loaded on first call so this entry stays browser-safe (also `./v1/refresh`).

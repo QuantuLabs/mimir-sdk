@@ -59,6 +59,11 @@ await rejects(decodePrice({ ...account(SOL), owner: "111111111111111111111111111
 await rejects(decodePrice({ ...account(SOL), executable: true }, { slot: fx.slot }), "EXECUTABLE");
 await rejects(decodePrice({ ...account(SOL), address: "ApksDEdELjtXmbu7p8Jrvskx8YMbdWBkHNBijvxYSwEo" }, { slot: fx.slot }), "WRONG_ADDRESS");
 await rejects(decodePrice({ ...account(SOL), data: account(SOL).data.subarray(0, 600) }, { slot: fx.slot }), "MALFORMED");
+const LAPEACE = "EjccovzYj9TW7xAYRV13TLPdqzFtfBgpprshXos2T6J1";
+const mutate = (address: string, f: (d: Buffer) => void) => { const a = account(address); a.data = Buffer.from(a.data); f(a.data as Buffer); return a; };
+for (const f of [(d: Buffer) => { d[8] = 1; }, (d: Buffer) => { d.fill(0, 200, 216); }]) await rejects(decodePrice(mutate(LAPEACE, f), { slot: 461584944n }), "MALFORMED");
+for (const f of [(d: Buffer) => { d[8] = 1; }, (d: Buffer) => { d.fill(0, 216, 232); }, (d: Buffer) => { d.fill(0, 232, 248); }]) await rejects(decodePrice(mutate(SOL, f), { slot: 460423200n }), "MALFORMED");
+assert.equal((await decodePrice(mutate(LAPEACE, (d) => { d.fill(0, 96, 104); }), { slot: 461584944n })).status, "none", "revision zero = constructing");
 await rejects(decodePrice(account(SOL), { slot: fx.slot, generation: 1n }), "GENERATION_MISMATCH");
 assert.equal((await decodePrice(account(SOL), { slot: fx.slot, generation: 482788690100224n })).ticker, "SOL");
 await rejects(decodePrice({ ...account(SOL), owner: CLOSED }, { slot: fx.slot, program: CLOSED }), "CLOSED_PROGRAM");
