@@ -86,5 +86,11 @@ assert.equal(isRetryableMimirRevisionDrift(makeMimirCustomError(58)), true);
   assert.ok(new CopyQuality() instanceof MimirBetaUnpriceableError);
   assert.ok(new CopyBase() instanceof MimirBetaError);
   assert.ok(!(new CopyBase() instanceof MimirBetaUnpriceableError));
+  const { MimirV1CreationTooLargeError } = await import("../src/v1/tx.js");
+  class CopyTooLarge extends CopyBase {}
+  brand("@quantulabs/mimir-sdk/v1:MimirV1CreationTooLargeError", CopyTooLarge);
+  assert.ok(new CopyTooLarge() instanceof MimirV1CreationTooLargeError);
+  assert.ok(new MimirV1CreationTooLargeError(1, 1) instanceof CopyTooLarge && new MimirV1CreationTooLargeError(1, 1) instanceof MimirBetaError);
+  assert.ok(!(new CopyBase() instanceof MimirV1CreationTooLargeError));
   console.log("beta errors brand across copies: ok");
 }

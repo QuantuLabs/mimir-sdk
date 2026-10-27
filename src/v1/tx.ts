@@ -3,6 +3,7 @@ import { AccountRole, type Instruction } from "@solana/instructions";
 import { blockhash } from "@solana/rpc-types";
 import { compileTransaction, getTransactionEncoder } from "@solana/transactions";
 import { MimirBetaError } from "../beta/errors.js";
+import { brand } from "../brand.js";
 import type { MimirBetaAdminContext } from "../beta/context.js";
 import type { MimirBetaInstruction } from "../beta/types.js";
 import {
@@ -22,6 +23,7 @@ export class MimirV1CreationTooLargeError extends MimirBetaError {
     this.name = "MimirV1CreationTooLargeError";
   }
 }
+brand("@quantulabs/mimir-sdk/v1:MimirV1CreationTooLargeError", MimirV1CreationTooLargeError);
 
 const MEASURE_BLOCKHASH = "11111111111111111111111111111111";
 
