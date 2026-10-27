@@ -1204,6 +1204,9 @@ export async function prepareReview(args: {
     assets: readonly Readonly<{ address: Address; owner: Address }>[] }>;
   /** Caller-owned instructions compiled ahead of `instructions`; only the Classic activation step takes one. */
   readonly callerPrefix?: MimirBetaCallerPrefix;
+  /** The created feed's first price, compiled after `instructions` in the same transaction: one tag 89 (classic) or tag 87
+   *  (composite) on `target.feed`. Activation steps only. */
+  readonly firstPrice?: Readonly<{ instructions: readonly MimirBetaInstruction[] }>;
 }): Promise<MimirBetaPreparedStep> {
   const prefix = args.callerPrefix; const funding = prefix?.funding; const authority = args.plan.authority;
   const burned = args.specs.reduce((sum, spec) => spec.kind === "spl-token-burn-checked" && spec.address === funding?.tokenAccount ? sum + spec.amountRaw : sum, 0n);
@@ -1219,7 +1222,14 @@ export async function prepareReview(args: {
       throw new MimirBetaCallerPrefixError("funding-below-burn", "declared funding credit does not cover the burn", funding.tokenAccount);
     }
   }
-  const instructions = prefix ? [...prefix.instructions, ...args.instructions] : args.instructions;
+  const suffix = args.firstPrice?.instructions ?? [];
+  if (suffix.length) {
+    const tag = args.target.kind === "classic" ? 89 : 87, at = tag === 89 ? 0 : 1, ix = suffix[0]!;
+    if (args.step.stepId !== `${args.target.kind}:activate` || suffix.length !== 1 || ix.programAddress !== args.dependencies.deployment.mimirProgramId
+      || ix.data[0] !== tag || ix.accounts[at]?.address !== args.target.feed || !ix.accounts[at]!.isWritable
+      || ix.accounts.some((a) => a.isSigner && a.address !== authority)) betaError("INVALID_ARGUMENT", "firstPrice must be one tag-89/87 on the created feed");
+  }
+  const instructions = [...(prefix?.instructions ?? []), ...args.instructions, ...suffix];
   const specs = prefix ? args.specs.map((spec) => spec.kind === "spl-token-burn-checked"
     ? { ...spec, outerInstructionIndex: spec.outerInstructionIndex + prefix.instructions.length } : spec) : args.specs;
   const blockhash = parseBlockhash(await args.dependencies.rpc.getLatestBlockhash({ commitment: "confirmed" }).send());
@@ -1284,6 +1294,7 @@ export async function prepareReview(args: {
     expectedWrites, messageHash: transaction.messageHash,
     stepIntentHash, expectedWritesHash,
     packet: transaction.packet, simulation: simulated.facts, warnings: [], ...(callerPrefix ? { callerPrefix } : {}),
+    ...(suffix.length ? { firstPrice: { instructionCount: suffix.length } } : {}),
   };
   const hashes = await createReviewHash(review);
   const renewalWitnesses = await createMimirBetaRenewalWitnesses(expectedWrites,

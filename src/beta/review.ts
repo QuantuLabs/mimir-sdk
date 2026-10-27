@@ -212,6 +212,8 @@ export interface MimirBetaCreationReviewV1 {
   readonly warnings: readonly string[];
   /** Present only when caller-owned instructions lead the reviewed core in the same transaction. */
   readonly callerPrefix?: MimirBetaCallerPrefixReview;
+  /** Present only when the created feed's first price (one tag 89 / 87) follows the CREATE core in the same transaction. */
+  readonly firstPrice?: Readonly<{ instructionCount: number }>;
 }
 
 /** The reviewed caller prefix: its leading instruction count and declared terms, plus the simulated authority token balances it writes. */
@@ -276,9 +278,23 @@ function nativeWriteCounts(writes: readonly CompositeCodecWrite[]) {
 /** `proposalUnits`: the activation transaction's own tag-78 proposal-init/append instructions (D0 greedy packing). */
 /** V1 CREATE_CLASSIC / CREATE_COMPOSITE core (SINGLE, or BEGIN + GROW × k + SEAL): the payer is the only signer, no identity asset. */
 export function isV1CreationReview(review: MimirBetaCreationReviewV1): boolean {
-  const tags = review.instructions.slice(review.callerPrefix?.instructionCount ?? 0).map((instruction) =>
+  const tags = v1CreationCore(review).map((instruction) =>
     instruction.programAddress === review.programId ? fromBase64(instruction.dataBase64)[0] : undefined);
   return (tags.at(-1) === 93 || tags.at(-1) === 95) && tags.every((tag) => tag === 93 || tag === 94 || tag === 95);
+}
+
+/** Reviewed instructions between the caller prefix and the first-price suffix. */
+function v1CreationCore(review: MimirBetaCreationReviewV1): MimirBetaCreationReviewV1["instructions"] {
+  return review.instructions.slice(review.callerPrefix?.instructionCount ?? 0, review.instructions.length - (review.firstPrice?.instructionCount ?? 0));
+}
+
+/** First-price suffix: absent, or one tag 89 (classic, feed at meta 0) / 87 (composite, feed at meta 1) writing `review.feed`, signed by the authority only. */
+function validV1FirstPrice(review: MimirBetaCreationReviewV1): boolean {
+  if (review.firstPrice === undefined) return true;
+  if (review.firstPrice.instructionCount !== 1) return false;
+  const ix = review.instructions.at(-1)!, classic = review.kind === "classic", meta = ix.accounts[classic ? 0 : 1];
+  return ix.programAddress === review.programId && fromBase64(ix.dataBase64)[0] === (classic ? 89 : 87) &&
+    meta?.address === review.feed && meta.isWritable && !ix.accounts.some((a) => a.isSigner && a.address !== review.authority);
 }
 
 /** V1 CREATE envelope: SINGLE, or BEGIN + GROW × k + SEAL, every core ix on `review.feed`, ticker claim and signed feed_id / ticker bound to the review. */
@@ -286,7 +302,8 @@ async function validV1CreationEnvelope(stepId: MimirBetaStepId, review: MimirBet
   const classic = review.kind === "classic";
   if (stepId !== (classic ? "classic:activate" : "composite:activate")) return false;
   const tag = classic ? 93 : 95;
-  const core = review.instructions.slice(review.callerPrefix?.instructionCount ?? 0);
+  const core = v1CreationCore(review);
+  if (!validV1FirstPrice(review)) return false;
   const data = core.map((instruction) => fromBase64(instruction.dataBase64));
   const last = data.at(-1)!;
   const begin = data[0]!;
@@ -336,7 +353,7 @@ function isClassicActivationStep(stepId: MimirBetaStepId): boolean {
 
 /** Reviewed instructions after the caller prefix: the core every terminal count describes. */
 function coreInstructionCount(review: MimirBetaCreationReviewV1): number {
-  return review.instructions.length - (review.callerPrefix?.instructionCount ?? 0);
+  return review.instructions.length - (review.callerPrefix?.instructionCount ?? 0) - (review.firstPrice?.instructionCount ?? 0);
 }
 
 /** A caller prefix leads only the Classic activation, funds only its burn source (covering every burn when declared so) and stays isolated from the core. */
@@ -928,7 +945,7 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
     (terminal && !v1 && (review.requiredSigners.length !== expectedSignerCount ||
       isClassicActivationStep(step.stepId) && review.requiredSigners.at(-1) !== review.identityAsset ||
       coreInstructionCount(review) !== expectedInstructionCount || review.packet.signatureCount !== expectedSignerCount)) ||
-    !validCallerPrefix(step.stepId, review) ||
+    !validCallerPrefix(step.stepId, review) || (review.firstPrice !== undefined && !v1) ||
     (step.stepId === "composite:activate" && !v1 && !validCompositeActivationEnvelope(step, review)) ||
     ((step.stepId === "composite:execution" || step.stepId === "composite:init") && !validFusedCompositeTail(step, review, true)) ||
     (step.stepId === "composite:publish" && !validCompositeFirstPublication(step, review)) ||
