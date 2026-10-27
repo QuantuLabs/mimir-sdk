@@ -80,7 +80,7 @@ Variants, one line each:
 | Pools for `createFeed` | the Mimir API's pool candidates | a bounded scan of the venue programs on your RPC (15 `getProgramAccounts` per quote, then 1–3 reserve reads) |
 | Transactions (`createFeed`, `createIndex`, `withFreshPrice`) | Solana's public RPC, which refuses browsers and rate-limits: pass your own `rpc` to send transactions | your RPC |
 
-- Prices are in **USDC**. A SOL-quoted feed is converted through Mimir's own SOL/USDC feed, and `price.native` holds its SOL price. The exact fields (`priceX64`, `lowerX64`, `upperX64`, `mantissa`) stay in the feed's own quote.
+- Prices are in **USDC**. A SOL-quoted feed is converted through Mimir's own SOL/USDC feed, and `price.native` holds its SOL price. The top-level exact fields (`priceX64`, `lowerX64`, `upperX64`, `mantissa`) are then null: `price.native` carries them in the feed's own quote. The conversion runs only while Mimir's SOL feed is fresh or needs a refresh, and the result takes the worse status and older age of the two.
 - Every pool is checked on chain before use, whichever mode found it. The Mimir program checks everything again on chain.
 - No silent fallback: an unreachable API is an error with the hint « pass your own rpc », never a switch to another endpoint.
 - `watch` polls one batch request per tick, every 5 s by default (minimum 2 s). A `MimirError` with `retry: "never"` stops it.

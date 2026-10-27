@@ -26,7 +26,7 @@ const inputs: [string, unknown][] = [
 ];
 for (const [name, w] of inputs) {
   const s = normaliseWallet(w);
-  await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 200 && s.address() === null; i++) await new Promise((r) => setTimeout(r, 10));
   assert.equal(s.address(), address, name);
   assert.ok(await valid(await s.sign(tx)), name);
 }

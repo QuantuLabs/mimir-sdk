@@ -3,7 +3,7 @@ import type { Price } from "../easy/price.js";
 
 const TIMEOUT_MS = 10_000, RETRY_BUDGET_MS = 20_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const CODES = new Set<string>(["NOT_FOUND", "TICKER_NOT_FOUND", "INVALID_INPUT", "RATE_LIMITED", "CAPACITY", "UPSTREAM_UNAVAILABLE", "TOKEN_AMBIGUOUS"]);
+export const CODES = new Set<string>(["NOT_FOUND", "TICKER_NOT_FOUND", "INVALID_INPUT", "RATE_LIMITED", "CAPACITY", "UPSTREAM_UNAVAILABLE", "TOKEN_AMBIGUOUS"]);
 
 /**
  * One GET to the Mimir API. HTTP 429/503 is retried twice, never before Retry-After, within 20 s; the error JSON
@@ -43,7 +43,16 @@ export function priceFromJson(json: PriceJson): Price {
     slot: BigInt(p.slot ?? 0), validUntilSlot: BigInt(p.validUntilSlot ?? 0), ageSlots: BigInt(p.ageSlots ?? 0), unixTs: Number(p.unixTs ?? 0),
     source: p.source === "shadow" ? "shadow" : "storage",
     ...(Array.isArray(p.components) ? { components: p.components.map((c: any) => ({ feed: c.feed, quantity: Number(c.quantity), priceX64: BigInt(c.priceX64), slot: BigInt(c.slot) })) } : {}) };
-  return json.usdc && price.quote !== "USDC" ? { ...price, price: json.usdc.price, quote: "USDC", native: { price: price.price, quote: price.quote } } : price;
+  return json.usdc && price.quote !== "USDC" ? inUsdc(price, json.usdc.price) : price;
+}
+
+const RANK: Price["status"][] = ["fresh", "needs-refresh", "degraded", "none"];
+/** A price converted to USDC: the exact fields move under `native`; with the SOL feed, the worse status and the older age of the two. */
+export function inUsdc(p: Price, usdc: number | null, sol?: Price): Price {
+  const { price, quote, priceX64, lowerX64, upperX64, mantissa, exponent } = p;
+  return { ...p, price: usdc, quote: "USDC", priceX64: null, lowerX64: null, upperX64: null, mantissa: null,
+    ...(sol ? { status: RANK[Math.max(RANK.indexOf(p.status), RANK.indexOf(sol.status))]!, ageSlots: sol.ageSlots > p.ageSlots ? sol.ageSlots : p.ageSlots } : {}),
+    native: { price, quote, priceX64, lowerX64, upperX64, mantissa, exponent } };
 }
 
 export type TokenItem = { mint: string; symbol: string; name: string; verified: boolean };
@@ -51,9 +60,8 @@ export type PoolItem = { pool: string; venue: string; programId: string; quoteRe
 
 /** The API routes the SDK reads: the only place their names and shapes live. */
 export const api = {
-  price: async (base: string | undefined, feed: string, f?: typeof fetch) => (await apiGet<{ v: 1; price: PriceJson }>(base, `/v1/prices/${encodeURIComponent(feed)}`, f)).price,
   prices: async (base: string | undefined, feeds: readonly string[], f?: typeof fetch) =>
-    (await apiGet<{ v: 1; observedSlot: string; items: ({ input: string; price: PriceJson } | { input: string; error: { code: string; message?: string; hint?: string } })[] }>(
+    (await apiGet<{ v: 1; observedSlot: string; items: ({ input: string; price: PriceJson } | { input: string; error: { code: string; message?: string; retry?: MimirRetry; hint?: string } })[] }>(
       base, `/v1/prices?feeds=${feeds.map(encodeURIComponent).join(",")}`, f)).items,
   tokens: async (base: string | undefined, q: string, f?: typeof fetch) =>
     (await apiGet<{ v: 1; items: TokenItem[] }>(base, `/v1/tokens/search?q=${encodeURIComponent(q)}`, f)).items,

@@ -70,10 +70,10 @@ export type Price = {
   /** Where it came from: the Mimir API's live shadow or stored snapshot, an RPC read of storage, or a simulated refresh. */
   source?: "shadow" | "storage" | "simulation";
   /**
-   * Set when the feed's own quote is not USDC: `price` and `quote` are then in USDC (through Mimir's own SOL/USDC feed), and this is the
-   * feed's native price. The exact fields (`priceX64`, `lowerX64`, `upperX64`, `mantissa`) stay in `native.quote`.
+   * Set when the feed's own quote is not USDC: `price` and `quote` are then in USDC (through Mimir's own SOL/USDC feed), the top-level
+   * exact fields are null, and this holds the feed's native price with its exact fields.
    */
-  native?: { price: number | null; quote: "SOL" | string };
+  native?: { price: number | null; quote: "SOL" | string; priceX64: bigint | null; lowerX64: bigint | null; upperX64: bigint | null; mantissa: bigint | null; exponent: number };
   /** Indexes only. */
   components?: { feed: string; quantity: number; priceX64: bigint; slot: bigint }[];
 };

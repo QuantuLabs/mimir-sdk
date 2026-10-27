@@ -14,7 +14,7 @@ try {
   assert.equal(api.requests.at(-1), 'GET /v1/prices?feeds=sol');
 
   const [wif, again] = await mimir.prices(['WIF', FEEDS.SOL!.feed]);
-  assert.deepEqual([wif!.price, wif!.quote, wif!.native], [0.7479, 'USDC', { price: 0.0041, quote: 'SOL' }]);
+  assert.deepEqual([wif!.price, wif!.quote, wif!.native?.price, wif!.native?.quote, wif!.priceX64, typeof wif!.native?.priceX64], [0.7479, 'USDC', 0.0041, 'SOL', null, 'bigint'], 'converted: exact fields only under native');
   assert.equal(again!.ticker, 'SOL');
   // A SOL-quoted feed without the API's usdc field is converted through Mimir's own SOL feed (one more batch request).
   const before = api.requests.length;
@@ -52,6 +52,9 @@ try {
   const ticks = api.requests.slice(start).filter((r) => r.startsWith('GET /v1/prices?feeds=SOL,WIF'));
   assert.equal(ticks.length, 2, `two ticks in 2.3 s at the 2 s minimum, got ${ticks.length}`);
   assert.deepEqual(seen, ['SOL', 'WIF', 'SOL', 'WIF']);
+  const nan = api.requests.length, stopNaN = mimir.watch(['SOL'], () => {}, undefined, { intervalMs: NaN });
+  await new Promise((r) => setTimeout(r, 300)); stopNaN();
+  assert.equal(api.requests.length - nan, 1, 'a NaN interval falls back to the default');
   const errors: MimirError[] = [];
   const stop2 = mimir.watch(['NOPE'], () => {}, (e) => errors.push(e));
   await new Promise((r) => setTimeout(r, 300)); stop2();

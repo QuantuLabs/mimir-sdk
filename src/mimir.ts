@@ -1,6 +1,6 @@
 import { DEFAULT_API, DEFAULT_RPC, MimirError } from "./easy/error.js";
 import type { Price } from "./easy/price.js";
-import { api, priceFromJson } from "./api/client.js";
+import { api, CODES, inUsdc, priceFromJson } from "./api/client.js";
 import { normaliseWallet, type MimirSigner, type WalletInput } from "./wallet.js";
 import type * as Facade from "./create/facade.js";
 import type { BuildSwap } from "./create/collateral-quote.js";
@@ -52,12 +52,6 @@ const facade = () => import("./create/facade.js");
 const fail = (code: "RPC" | "TICKER_MISMATCH", message: string): never => { throw new MimirError(code, message, code === "RPC" ? "later" : "never"); };
 const MIN_WATCH_MS = 2_000;
 
-/** USDC first: a SOL-quoted price converted through Mimir's own SOL/USDC feed, the native price alongside. */
-function inUsdc(p: Price, solUsdc: number | null): Price {
-  if (p.quote !== "SOL" || p.native) return p;
-  return { ...p, price: p.price === null || solUsdc === null ? null : p.price * solUsdc, quote: solUsdc === null ? p.quote : "USDC", native: { price: p.price, quote: "SOL" } };
-}
-
 /**
  * The Mimir client. `new Mimir()` reads prices from the free Mimir API; `new Mimir({ rpc })` reads on chain from your RPC only.
  * With a `wallet` it also creates feeds and indexes; transactions go to your `rpc`, else Solana's public RPC.
@@ -105,19 +99,17 @@ export class Mimir {
       const unique = [...new Set(list)], got = new Map<string, Price>();
       for (let i = 0; i < unique.length; i += 30) {
         for (const item of await api.prices(this.#api, unique.slice(i, i + 30))) {
-          if ("error" in item) throw new MimirError((item.error.code as never) ?? "NOT_FOUND", item.error.message ?? `${item.input}: no price`, "never", item.error.hint ? { hint: item.error.hint } : undefined);
+          if ("error" in item) throw new MimirError(CODES.has(item.error.code) ? item.error.code as never : "NOT_FOUND", item.error.message ?? `${item.input}: no price`, item.error.retry ?? "never", item.error.hint ? { hint: item.error.hint } : undefined);
           got.set(item.input, priceFromJson(item.price));
         }
       }
       out = list.map((x) => {
         const p = got.get(x) ?? fail("RPC", `the Mimir API answered no item for ${x}`);
-        if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x) && p.ticker !== x.trim().toUpperCase()) fail("TICKER_MISMATCH", `ticker ${x} points at ${p.feed} (${p.ticker})`);
+        if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x) ? p.feed !== x : p.ticker !== x.trim().toUpperCase()) fail("TICKER_MISMATCH", `${x} answered ${p.feed} (${p.ticker})`);
         return p;
       });
     }
-    if (!out.some((p) => p.quote === "SOL")) return out;
-    const sol = out.find((p) => p.ticker === "SOL" && p.quote === "USDC") ?? (await this.prices(["SOL"]))[0]!;
-    return out.map((p) => inUsdc(p, sol.quote === "USDC" ? sol.price : null));
+    return this.#toUsdc(out);
   }
 
   /**
@@ -126,7 +118,7 @@ export class Mimir {
    */
   watch(feeds: readonly string[], onPrice: (price: Price) => void, onError?: (error: MimirError) => void, opts: { intervalMs?: number } = {}): () => void {
     let stopped = false, timer: ReturnType<typeof setTimeout> | undefined;
-    const every = Math.max(opts.intervalMs ?? 5_000, MIN_WATCH_MS);
+    const every = Number.isFinite(opts.intervalMs) ? Math.min(Math.max(opts.intervalMs!, MIN_WATCH_MS), 2_147_483_647) : 5_000;
     const tick = async () => {
       try { const prices = await this.prices(feeds); if (!stopped) prices.forEach(onPrice); } catch (e) {
         const error = MimirError.from(e);
@@ -250,7 +242,7 @@ export class Mimir {
         sign: async (step) => { const wire = await this.#sign(step); spent += step.review.debitLamports; return wire; } });
       const signatures = receipt.signatures;
       if (receipt.state === "ready" && receipt.price) {
-        return { state: "ready", ticker: p.ticker, feed: p.feed, price: (await this.#usdc([receipt.price]))[0]!, signatures, cost: { sol: SOL(spent), lamports: spent } };
+        return { state: "ready", ticker: p.ticker, feed: p.feed, price: (await this.#toUsdc([receipt.price]))[0]!, signatures, cost: { sol: SOL(spent), lamports: spent } };
       }
       const e = receipt.error ?? new MimirError("UNPRICEABLE", `${p.ticker} was created but has no fresh price yet`, "later");
       if (e.code === "PLAN_STALE" && attempt === 0 && !signatures.length) continue;
@@ -259,10 +251,12 @@ export class Mimir {
     }
   }
 
-  async #usdc(prices: Price[]): Promise<Price[]> {
-    if (!prices.some((p) => p.quote === "SOL")) return prices;
-    const sol = await this.price("SOL").catch(() => null);
-    return prices.map((p) => inUsdc(p, sol?.quote === "USDC" ? sol.price : null));
+  /** SOL-quoted prices in USDC through Mimir's own SOL feed, only while that feed is fresh or needs a refresh. */
+  async #toUsdc(prices: Price[]): Promise<Price[]> {
+    if (!prices.some((p) => p.quote === "SOL" && !p.native)) return prices;
+    const sol = prices.find((p) => p.ticker === "SOL" && p.quote === "USDC") ?? await this.price("SOL").catch(() => null);
+    if (sol?.quote !== "USDC" || sol.price === null || (sol.status !== "fresh" && sol.status !== "needs-refresh")) return prices;
+    return prices.map((p) => p.quote !== "SOL" || p.native ? p : inUsdc(p, p.price === null ? null : p.price * sol.price!, sol));
   }
 
   /** One server call of the split: send the signed step if given, then return the next unsigned step or `ready`. */
@@ -300,7 +294,7 @@ export class Mimir {
     const feed = args.resume?.state === "sign" ? args.resume.step.feed : args.resume?.state === "ready" ? args.resume.feed : null;
     if (feed && after.some((r) => r.kind === "create+price" || r.kind === "first-price") && await createdAndPriced(rpc, feed, payer)) {
       const { getPrice } = await import("./easy/refresh.js");
-      const price = (await this.#usdc([await getPrice(feed, { rpc: this.#txRpc, live: false })]))[0]!;
+      const price = (await this.#toUsdc([await getPrice(feed, { rpc: this.#txRpc, live: false })]))[0]!;
       return { state: "ready", ticker: price.ticker, feed, price: json(price) as unknown as PriceJson, signatures: after, cost: { sol: "0" }, after };
     }
     return next(await plan(payer));

@@ -6,7 +6,7 @@ Root exports: `Mimir` and `MimirError`. Options: `wallet?` (64-byte secret key, 
 
 Methods: `price(tickerOrFeed)`, `prices(list)` (input order), `watch(list, onPrice, onError?, { intervalMs? })` (polls one batch request, default 5 s, min 2 s; returns unsubscribe), `createFeed({ mint, ticker?, quote?, pools?, require?, variant?, onStep?, dryRun?, skipSend?, payer?, resume?, signed? })` → `{ state: "ready", ticker, feed, price, signatures, cost }`, `createIndex({ ticker, components: { TICKER: quantity }, dryRun? })`, `withFreshPrice(feeds, instructions, { payer?, simulate? })` (same instruction type back), `sign(step)` (browser half of `skipSend`).
 
-Prices are in USDC (`price.quote`); a SOL-quoted feed carries `price.native: { price, quote: "SOL" }`, converted through Mimir's own SOL/USDC feed. `status`: "fresh" | "needs-refresh" | "degraded" | "none". `source`: "shadow" | "storage" | "simulation". Exact math: `priceX64` (Q64.64, the feed's own quote).
+Prices are in USDC (`price.quote`); a SOL-quoted feed carries `price.native: { price, quote: "SOL" }`, converted through Mimir's own SOL/USDC feed. `status`: "fresh" | "needs-refresh" | "degraded" | "none". `source`: "shadow" | "storage" | "simulation". Exact math: `priceX64` (Q64.64); for a converted SOL-quoted feed it is null at top level and lives in `price.native.priceX64` (SOL units).
 
 Errors: `MimirError` with `code`, `message`, one `hint`, `retry` ("now" | "later" | "never" | "after-refresh"). Codes: NO_WALLET, WALLET_UNSUPPORTED, WALLET_REJECTED, REVIEW_CHANGED, EXPIRED, NOT_FOUND, FEED_EXISTS (`error.feeds`), NO_POOL, UNPRICEABLE, TICKER_TAKEN, INSUFFICIENT_SOL, PENDING, RATE_LIMITED, CAPACITY, UPSTREAM_UNAVAILABLE, RPC.
 

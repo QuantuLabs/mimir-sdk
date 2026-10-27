@@ -7,7 +7,7 @@ For coding agents adding Mimir prices to an application or a Solana program.
 - Mainnet program id: `hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR`. Do not use any other id for mainnet.
 - Package: `@quantulabs/mimir-sdk`, Node.js 20.18+, ESM and CJS. The root exports one client, `Mimir`, and `MimirError`; it also runs in a browser. Everything else is in `@quantulabs/mimir-sdk/advanced` and may change.
 - `new Mimir()` reads from the free keyless Mimir API (no RPC, no key). `new Mimir({ rpc })` reads on chain from your RPC only. Transactions always go to your `rpc`, else Solana's public RPC (rate-limited, refuses browsers): pass your own `rpc` to send transactions.
-- Prices are in USDC. A SOL-quoted feed is converted through Mimir's own SOL/USDC feed and carries `price.native` (`{ price, quote: "SOL" }`). Mimir uses no external price feed.
+- Prices are in USDC. A SOL-quoted feed is converted through Mimir's own SOL/USDC feed and carries `price.native` (`{ price, quote: "SOL", priceX64, lowerX64, upperX64, mantissa, exponent }`); the top-level exact fields are then null. Mimir uses no external price feed.
 
 ## The 5 snippets
 
