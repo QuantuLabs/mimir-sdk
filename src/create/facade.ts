@@ -41,7 +41,8 @@ export type StepReview = { debitLamports: bigint; networkFeeLamports: bigint; wr
 export type StepToSign = { kind: StepKind; index: number; transaction: MimirBetaUnsignedTransaction; review: StepReview };
 export type SignStep = (step: StepToSign) => Promise<Uint8Array>;
 export type StepEvent = { kind: StepKind; state: 'prepared' | 'signed' | 'sent'; signature?: string } | { kind: StepKind; state: 'finalized'; signature: string; slot: bigint };
-export type FeedReceipt = { state: 'ready' | 'failed'; feed: string; signatures: { kind: StepKind; signature: string; slot: bigint }[]; price: Price | null; error?: MimirError };
+/** `pending`: a step was sent but its outcome is unknown (RPC unreachable); call `prepareFeed` again later to resume. */
+export type FeedReceipt = { state: 'ready' | 'failed' | 'pending'; feed: string; signatures: { kind: StepKind; signature: string; slot: bigint }[]; price: Price | null; error?: MimirError };
 
 const fail = (code: MimirErrorCode, message: string, cause?: unknown): never => { throw new MimirError(code, message, 'never', { cause }); };
 const SIGNATURE_FEE = 5_000n, PRIORITY_MICRO_LAMPORTS = 10_000n;
@@ -90,9 +91,18 @@ function monotonic(rpc: Rpc): Rpc {
 }
 type Context = { rpc: Rpc; rpcUrl: string; deps: V1CreationDependencies; base: Parameters<typeof prepareV1SimpleFeed>[1]; pools: MimirBetaEligiblePool[] };
 
+/** The plan carries no RPC URL (it may hold a key): it stays here, bound to the plan's args. */
+const endpoints = new WeakMap<FeedArgs, { rpc?: string; wsUrl?: string }>();
+const rpcOf = (args: FeedArgs) => endpoints.get(args)?.rpc ?? args.rpc;
+function planArgs(args: FeedArgs, extra: Partial<FeedArgs>): FeedArgs {
+  const { rpc, wsUrl, ...rest } = args, out = { ...rest, ...extra } as FeedArgs;
+  endpoints.set(out, { ...(rpc ? { rpc } : {}), ...(wsUrl ? { wsUrl } : {}) });
+  return out;
+}
+
 async function context(args: FeedArgs): Promise<Context> {
   if (!/^[A-Z0-9]{1,12}$/.test(args.ticker)) fail('INVALID_INPUT', 'ticker must be 1-12 of A-Z0-9');
-  const rpcUrl = args.rpc ?? DEFAULT_RPC, rpc = monotonic(createSolanaRpc(rpcUrl));
+  const rpcUrl = rpcOf(args) ?? DEFAULT_RPC, rpc = monotonic(createSolanaRpc(rpcUrl));
   const quoteMint = args.quote === 'SOL' ? SOL_QUOTE_MINT : USDC_QUOTE_MINT, authority = args.payer as Address;
   const wanted = (args.pools ?? await dexScreenerPools(args.baseMint, quoteMint).catch((e) => fail('NOT_FOUND', 'pool discovery failed; pass `pools`', e))) as Address[];
   const eligible = await fresh(() => resolveEligiblePools(rpc as never, args.baseMint as Address, quoteMint, wanted), 10);
@@ -179,7 +189,7 @@ export async function prepareFeed(args: FeedArgs): Promise<FeedPlan> {
     const own = await ownUnpricedFeed(c, args.payer, fromBase64(held.data[0]))
       ?? fail('TICKER_TAKEN', `${args.ticker} is already claimed (ticker claim ${claim})`);
     const steps: PlannedStep[] = [{ kind: 'first-price', costLamports: networkFee(mimirV1RefreshComputeUnitLimit(own.rows)) }];
-    return { kind: 'feed', args: { ...args, pools: c.pools.map((p) => p.pool), recipe: chosen }, feed: own.feed, feedId: own.feedId, ticker: args.ticker, pools, steps,
+    return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen }), feed: own.feed, feedId: own.feedId, ticker: args.ticker, pools, steps,
       prompts: 1, totalLamports: steps[0]!.costLamports, warnings: [`${args.ticker} is your feed without a price yet: only its first price remains`] };
   }
   const facts = await fundingFacts(c);
@@ -187,7 +197,7 @@ export async function prepareFeed(args: FeedArgs): Promise<FeedPlan> {
   if (!(facts instanceof MimirBetaCollateralRequiredError)) {
     const next = facts.next ?? fail('PLAN_STALE', `${args.ticker} is already created`);
     const steps: PlannedStep[] = [{ kind: 'create+price', costLamports: debitOf(next, args.payer) + (next.review.firstPrice ? 0n : networkFee(mimirV1RefreshComputeUnitLimit(rows))) }];
-    return { kind: 'feed', args: { ...args, pools: c.pools.map((p) => p.pool), recipe: chosen }, feed: facts.plan.feed, feedId: facts.plan.feedId, ticker: args.ticker, pools, steps,
+    return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen }), feed: facts.plan.feed, feedId: facts.plan.feedId, ticker: args.ticker, pools, steps,
       prompts: 1, totalLamports: steps[0]!.costLamports, warnings: [] };
   }
   const feedId = facts.feedId!, [feed] = await findMimirV1ClassicFeedPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, feedId);
@@ -197,7 +207,7 @@ export async function prepareFeed(args: FeedArgs): Promise<FeedPlan> {
   const warnings = [...pools.flatMap((p, i) => p.recipes.find((r) => r.recipe === chosen[i])?.marketEligible ? []
       : [`${p.venue} ${p.pool}: ${chosen[i]} is not market-eligible (a 1-pool spot feed); native-bounded is, but may pause on a sharp jump`]),
     'buy-cola cost excludes the COLA tariff in SOL; the purchase review shows it exactly'];
-  return { kind: 'feed', args: { ...args, pools: c.pools.map((p) => p.pool), recipe: chosen }, feed, feedId, ticker: args.ticker, pools, steps,
+  return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen }), feed, feedId, ticker: args.ticker, pools, steps,
     prompts: steps.length, totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), warnings };
 }
 
@@ -267,10 +277,41 @@ export async function admitSigned(transaction: MimirBetaUnsignedTransaction, pay
   return { admission, signature: (await import('bs58')).default.encode(signed.subarray(at, at + 64)) };
 }
 
+/** RPC/transport failures (429, 5xx, network), never a program or review refusal. */
+function isTransportError(e: unknown): boolean {
+  const ctx = (e as { context?: { statusCode?: number } })?.context;
+  if (typeof ctx?.statusCode === 'number') return ctx.statusCode === 429 || ctx.statusCode >= 500;
+  return e instanceof TypeError || /fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket hang up|network|HTTP error \((429|5\d\d)\)/i.test(String((e as Error)?.message ?? e));
+}
+const retryAfter = (e: unknown) => {
+  const h = (e as { context?: { headers?: Headers | Record<string, string> } })?.context?.headers;
+  const v = h ? (typeof (h as Headers).get === 'function' ? (h as Headers).get('retry-after') : (h as Record<string, string>)['retry-after']) : null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n * 1_000 : undefined;
+};
+/** A wait read that rides out 429/transport errors: undefined while backing off (exponential, or Retry-After), so the wait keeps going. */
+function backoff() {
+  let until = 0, delay = 1_000;
+  return async <T>(read: () => Promise<T>): Promise<T | undefined> => {
+    if (Date.now() < until) return undefined;
+    try { const v = await read(); delay = 1_000; return v; } catch (e) {
+      if (!isTransportError(e)) throw e;
+      until = Date.now() + (retryAfter(e) ?? delay); delay = Math.min(delay * 2, 16_000);
+      return undefined;
+    }
+  };
+}
+
 /** Signs, sends (same bytes rebroadcast each second until processed or expired) and waits for `finalized`, step by step. */
-export async function createFeed(plan: FeedPlan, opts: { sign: SignStep; onStep?: (event: StepEvent) => void }): Promise<FeedReceipt> {
-  const rpc = monotonic(createSolanaRpc(plan.args.rpc ?? DEFAULT_RPC)), wsUrl = plan.args.wsUrl ?? (plan.args.rpc ?? DEFAULT_RPC).replace(/^http/, 'ws');
+export async function createFeed(plan: FeedPlan, opts: { sign: SignStep; onStep?: (event: StepEvent) => void; rpc?: string; wsUrl?: string }): Promise<FeedReceipt> {
+  const rpcUrl = opts.rpc ?? rpcOf(plan.args);
+  if (!rpcUrl) return { state: 'failed', feed: plan.feed, signatures: [], price: null,
+    error: new MimirError('INVALID_INPUT', 'createFeed needs your own RPC (`rpc` in prepareFeed or createFeed); the public endpoint cannot carry the wait', 'never') };
+  if (opts.rpc) plan = { ...plan, args: planArgs({ ...plan.args, rpc: opts.rpc, ...(opts.wsUrl ? { wsUrl: opts.wsUrl } : {}) }, {}) };
+  const rpc = monotonic(createSolanaRpc(rpcUrl)), wsUrl = opts.wsUrl ?? endpoints.get(plan.args)?.wsUrl ?? plan.args.wsUrl ?? rpcUrl.replace(/^http/, 'ws');
+  const patient = backoff();
   const signatures: FeedReceipt['signatures'] = [];
+  let inFlight: string | undefined;
   const steps = [...plan.steps];
   try {
     for (let i = 0; i < steps.length; i++) {
@@ -283,19 +324,26 @@ export async function createFeed(plan: FeedPlan, opts: { sign: SignStep; onStep?
       const wire = base64(signed);
       const send = async () => { await rpc.sendTransaction(wire as never, { encoding: 'base64', skipPreflight: true, maxRetries: 0n } as never).send().catch(() => undefined); };
       await send();
+      inFlight = signature;
       opts.onStep?.({ kind: step.kind, state: 'sent', signature });
       let slot = 0n;
-      const outcome = await confirmSignature({ wsUrl, signature, commitment: 'finalized', rebroadcast: send, rebroadcastMs: 1_000, timeoutMs: 120_000,
+      const outcome = await confirmSignature({ wsUrl, signature, commitment: 'finalized', rebroadcast: send, rebroadcastMs: 1_000, timeoutMs: 120_000, pollMs: 1_000,
         getStatus: async (s, history) => {
-          const status = (await rpc.getSignatureStatuses([s as never], history ? { searchTransactionHistory: true } : {}).send()).value[0] ?? null;
+          const status = (await patient(() => rpc.getSignatureStatuses([s as never], history ? { searchTransactionHistory: true } : {}).send()))?.value[0] ?? null;
           if (status?.slot) slot = BigInt(status.slot);
           return status as never;
         },
-        expired: async () => (await rpc.getBlockHeight({ commitment: 'confirmed' }).send()) > step.transaction.lastValidBlockHeight });
+        expired: async () => {
+          const height = await patient(() => rpc.getBlockHeight({ commitment: 'confirmed' }).send());
+          return height !== undefined && height > step.transaction.lastValidBlockHeight;
+        } });
+      if (outcome === 'timeout') fail('RPC', `${step.kind} ${signature}: outcome unknown`);
+      if (outcome !== 'confirmed') inFlight = undefined;
       if (outcome !== 'confirmed') fail(outcome === 'expired' ? 'EXPIRED' : 'RPC', `${step.kind} ${signature} ${outcome}`);
       if (step.prepared) await observeV1Operation(rpc as never, [createMimirBetaStageReceipt({ preparedStep: step.prepared, signature, attempt: 1,
         retryOfSignature: null, signedMessage: admission.serializedMessage })]);
       signatures.push({ kind: step.kind, signature, slot });
+      inFlight = undefined;
       opts.onStep?.({ kind: step.kind, state: 'finalized', signature, slot });
     }
     const read = await rpc.getAccountInfo(plan.feed as Address, { commitment: 'finalized', encoding: 'base64' }).send();
@@ -303,6 +351,8 @@ export async function createFeed(plan: FeedPlan, opts: { sign: SignStep; onStep?
       data: fromBase64(read.value.data[0]) }, { slot: read.context.slot }) : null;
     return { state: price?.status === 'fresh' ? 'ready' : 'failed', feed: plan.feed, signatures, price };
   } catch (error) {
+    if (inFlight) return { state: 'pending', feed: plan.feed, signatures, price: null,
+      error: new MimirError('RPC', `${inFlight} was sent; its outcome is unknown. Check it later, then call prepareFeed again to resume`, 'later', { cause: error }) };
     return { state: 'failed', feed: plan.feed, signatures, price: null, error: MimirError.from(error) };
   }
 }

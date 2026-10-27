@@ -7,7 +7,9 @@ const payer = '6Ba7yenKXHuauCn451XN8UotWgKtZyvxPMFwcPZza2Kz', other = 'So1111111
 const built = { plan: { feedId: payer, feed: payer }, next: {} };
 mock.module(new URL('../../src/create/discovery.ts', import.meta.url).href, { namedExports: { ...Discovery,
   resolveEligiblePools: async () => [{ pool: other, family: 'raydium-clmm', creation: { adapterType: 1, adapterVersion: 0 } }] } });
-mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create, prepareV1SimpleFeed: async () => built } });
+mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create, prepareV1SimpleFeed: async () => built, observeV1Operation: async () => undefined } });
+const Review = await import('../../src/beta/review.js');
+mock.module(new URL('../../src/beta/review.ts', import.meta.url).href, { namedExports: { ...Review, createMimirBetaStageReceipt: () => ({}) } });
 const { prepareStep } = await import('../../src/create/facade.js');
 const plan = { kind: 'feed', args: { payer, ticker: 'ABC', baseMint: other, quote: 'USDC', pools: [other], recipe: ['native-bounded'], rpc: 'http://127.0.0.1:1' },
   feed: payer, feedId: other, ticker: 'ABC', pools: [], steps: [{ kind: 'create+price', costLamports: 0n }], prompts: 1, totalLamports: 0n, warnings: [] } as never;
@@ -26,8 +28,8 @@ const saved = globalThis.Buffer, fetched = globalThis.fetch; delete (globalThis 
 globalThis.fetch = async () => { throw new Error('offline'); };
 const receipt = await createFeed({ ...(plan as object), args: { ...(plan as { args: object }).args, payer: await signer } } as never, { sign: await keyPairSigner(pair) })
   .finally(() => { globalThis.Buffer = saved; globalThis.fetch = fetched; });
-assert.equal(receipt.state, 'failed');
-assert.match(String(receipt.error?.message), /offline/);
+assert.equal(receipt.state, 'pending');
+assert.match(String((receipt.error?.cause as Error)?.message ?? receipt.error?.message), /offline|outcome unknown/);
 console.log('create facade browser globals: ok');
 
 // Blocker 9: the payer's own claimed feed without a price resumes as [first-price]; anyone else's claim stays TICKER_TAKEN.
@@ -56,3 +58,26 @@ const oneChar = await prepareFeed({ payer, ticker: 'A', baseMint: other, quote: 
   .finally(() => { globalThis.fetch = fetched; });
 assert.deepEqual([oneChar.feed, oneChar.feedId, oneChar.steps.map((s) => s.kind)], [built.plan.feed, built.plan.feedId, ['create+price']]);
 console.log('create facade one-char: ok');
+
+// The post-send wait rides out a 429 burst (Retry-After honoured) and still finalizes; the plan carries no RPC URL.
+globalThis.fetch = (async (_u: unknown, init: { body: string }) => Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } })) as never;
+const planned = await prepareFeed({ payer, ticker: 'A', baseMint: other, quote: 'USDC', pools: [other], recipe: 'native-bounded', rpc: 'http://127.0.0.1:1/?key=SECRET' })
+  .finally(() => { globalThis.fetch = fetched; });
+assert.doesNotMatch(JSON.stringify(planned, (_k, v) => typeof v === 'bigint' ? String(v) : v), /SECRET|127\.0\.0\.1/);
+let limited = 0;
+globalThis.fetch = (async (_u: unknown, init: { body: string }) => {
+  const { id, method } = JSON.parse(init.body);
+  if (method === 'sendTransaction') return Response.json({ jsonrpc: '2.0', id, result: '1'.repeat(64) });
+  if (method === 'getSignatureStatuses' && limited++ < 3) return new Response('busy', { status: 429, headers: { 'retry-after': '1' } });
+  if (method === 'getSignatureStatuses') return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 9 }, value: [{ slot: 9, err: null, confirmationStatus: 'finalized', confirmations: null }] } });
+  if (method === 'getBlockHeight') return new Response('busy', { status: 429 });
+  return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 9 }, value: null } });
+}) as never;
+const events: string[] = [];
+const landed = await createFeed({ ...planned, args: { ...planned.args, payer: await signer } }, { sign: await keyPairSigner(pair), rpc: 'http://127.0.0.1:1', onStep: (e) => events.push(e.state) })
+  .finally(() => { globalThis.fetch = fetched; });
+assert.ok(limited > 3);
+assert.deepEqual([events.at(-1), landed.signatures.length, landed.state === 'pending'], ['finalized', 1, false]);
+const noRpc = await createFeed({ ...planned, args: { ...planned.args } }, { sign: await keyPairSigner(pair) });
+assert.equal(noRpc.error?.code, 'INVALID_INPUT');
+console.log('create facade 429 wait + rpc out of plan: ok');
