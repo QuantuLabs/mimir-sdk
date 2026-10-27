@@ -130,7 +130,7 @@ const ageOf = (slot: bigint, at: bigint) => (slot > at ? slot - at : 0n);
 
 type Quote = { priceX64: bigint; lowerX64: bigint; upperX64: bigint; mantissa: bigint; slot: bigint; validUntilSlot: bigint };
 
-/** Fresh only when published, quote-ok, bounded and inside [slot, validUntil] at the read slot. Routeability is the consumer's policy. */
+/** Fresh only when recorded, quote-ok, bounded and inside [slot, validUntil] at the read slot. Routeability is the consumer's policy. */
 const isFreshAt = (q: Quote, s: { revision: bigint; quoteStatus: number }, slot: bigint) =>
   s.revision > 0n && s.quoteStatus === 0 && q.lowerX64 > 0n && q.slot <= slot && slot <= q.validUntilSlot;
 

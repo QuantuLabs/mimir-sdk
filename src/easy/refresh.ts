@@ -114,7 +114,7 @@ async function simulateRefreshes(read: Read, payer: string, batch: readonly { ac
 }
 
 /**
- * What the in-tx refresh would publish now, per feed: a Transaction v1 simulated with sigVerify off, never sent, no signature,
+ * What the in-tx refresh would record now, per feed: a Transaction v1 simulated with sigVerify off, never sent, no signature,
  * no fee. The payer defaults to the feed's creator, which always exists.
  */
 export async function simulatePrice(feeds: string | readonly string[], opts: PriceOptions & { payer?: string } = {}): Promise<Price[]> {
@@ -158,7 +158,7 @@ async function livePrices(read: Read, accounts: readonly MimirAccount[], payerOp
 }
 
 export type GetPriceOptions = PriceOptions & {
-  /** Default true: a feed not "fresh" in storage is returned as its refresh would publish it now (`live: true`). False reads storage only. */
+  /** Default true: a feed not "fresh" in storage is returned as its refresh would record it now (`live: true`). False reads storage only. */
   live?: boolean;
   /** Fee payer of the simulation; default the first feed's creator. */
   payer?: string;

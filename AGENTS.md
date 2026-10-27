@@ -6,7 +6,7 @@ For coding agents adding Mimir prices to an application or a Solana program.
 
 - Mainnet program id: `hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR` (`MIMIR_PROGRAM_IDS.mainnet`). Do not use any other id for mainnet.
 - Package: `@quantulabs/mimir-sdk`, Node.js 20.18+, ESM and CJS.
-- Use the root entry only. `./beta` and `./v1` are advanced and may change.
+- Use the root entry only. It also runs in a browser. `./advanced`, `./beta` and `./v1` are advanced and may change.
 - Prices are quoted in `"USDC"`, `"SOL"` or another quote mint. Read `price.quote`; never assume USDC.
 
 ## Read a price (offchain)
@@ -22,8 +22,9 @@ const p = await getPrice("COLA", { rpc: RPC_URL }); // ticker or feed address
   - `"degraded"`: display only, do not act on it;
   - `"none"`: no price.
 - `getPrice` is live by default: a non-`fresh` feed gets its refresh simulated (never sent), and `p.live` is `true` when the price comes from that simulation. `{ live: false }` reads the stored account only.
-- For more than one feed, pass your own `rpc`: on the public RPC, `getPrices` can hit HTTP 429 and fall back to the stored prices (`live: false`).
-- `p.price` is a `number` for display. For math, use `p.priceX64` (Q64.64) or `p.mantissa × 10^p.exponent`.
+- Pass your own `rpc` in production, and always in a browser (the public RPC answers 403 to web pages). On the public RPC, the SDK retries HTTP 429 twice; after a few calls in a row a feed can still fall back to its stored price (`live: false`).
+- `p.mode === "current-point"`: one pool's price at this slot, no history; cap what you risk on it.
+- `p.price` is a `number` for display. For math, use `p.priceX64` (exact, Q64.64); `p.mantissa × 10^p.exponent` is coarse for small prices.
 - With your own account reads, call `decodePrice(account, { slot })`. Do not decode feed bytes by hand.
 
 ## Use a price in a transaction (onchain)
@@ -35,7 +36,7 @@ const { instructions } = await withFreshPrice({ feeds: ["COLA"], instructions: [
 
 - Keep the returned order. Do not insert any instruction (compute budget, ATA creation, another refresh) between the last refresh and the consumer instruction.
 - For `@solana/web3.js` instructions, build the list from `refreshInstructions(feeds, { payer })` and `toWeb3Instruction`: compute budget, refreshes, your instruction.
-- In the consumer program: check the feed account owner equals the program id, check through the Instructions sysvar that the previous instruction is the Mimir refresh of that feed, then read the feed account. Examples: https://github.com/QuantuLabs/mimir-cookbook.
+- In the consumer program: check the feed account owner equals the program id, check through the Instructions sysvar that the Mimir refreshes sit just before it (with k feeds, at relative positions -k to -1, in the order given), then read the feed account. Examples: https://github.com/QuantuLabs/mimir-cookbook.
 - `simulatePrice(feeds)` previews the refresh without sending.
 
 ## Errors
@@ -44,7 +45,7 @@ Catch errors and call `MimirError.from(error)`. Act on `retry`:
 
 - `"now"`: rebuild from fresh reads, resend.
 - `"after-refresh"`: the refresh is missing before your instruction.
-- `"later"`: retry in a few slots.
+- `"later"`: retry in a few seconds.
 - `"never"`: stop; show `hint`.
 
 ## Do not

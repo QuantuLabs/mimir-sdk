@@ -6,7 +6,7 @@
 npm install @quantulabs/mimir-sdk
 ```
 
-Node.js 20.18 or later. The package works with `import` and `require`.
+Node.js 20.18 or later. The package works with `import` and `require`. The root entry uses no Node built-in, so it also bundles for a browser.
 
 ## Read a price
 
@@ -19,12 +19,13 @@ console.log(price.ticker, price.price, price.quote, price.status, `live=${price.
 
 - `getPrice(feedOrTicker, { rpc?, live?, payer? })` takes a ticker (`"COLA"`) or a feed account address. The ticker resolves through its onchain ticker account.
 - `getPrices(list, { rpc?, live?, payer? })` reads several feeds and returns the prices in the same order.
-- Both read mainnet through `https://api.mainnet-beta.solana.com` by default. That endpoint is rate-limited: for more than one feed, and in production, pass `{ rpc: "<your RPC URL>" }`. On the public RPC, `getPrices` over several feeds can get HTTP 429 while it prepares the refreshes, and then returns the stored prices (`live: false`).
+- Both read mainnet through `https://api.mainnet-beta.solana.com` by default. That endpoint is rate-limited: in production, pass `{ rpc: "<your RPC URL>" }`. The SDK waits and retries an HTTP 429 or 503 twice (`Retry-After`, at most 10 s). Past that, a read throws `MimirError` `RPC` with `retry: "later"`, and a refresh that cannot be prepared leaves the feed at its stored price (`live: false`): after a few calls in a row, this can happen even for a single feed.
+- In a browser, pass your own `rpc`: the public RPC refuses requests from web pages (HTTP 403).
 - No `getProgramAccounts`.
 
 ### `live`
 
-- Default (`live: true`): feeds whose stored price is not `"fresh"` get their refresh simulated, with signature verification off and nothing sent. The result is what the refresh would record now, with `live: true`. `payer` is the simulation's fee payer (default: the feed's creator).
+- Default (`live: true`): feeds whose stored price is not `"fresh"` get their refresh simulated, with signature verification off and nothing sent. The result is what the refresh would record now, with `live: true`. `payer` is the simulation's fee payer (default: the first feed's creator, for every feed).
 - When a simulation cannot run, that feed keeps its stored price, with `live: false`. The live part never throws.
 - `{ live: false }`: the stored account only.
 
@@ -37,6 +38,9 @@ console.log(price.ticker, price.price, price.quote, price.status, `live=${price.
 | `"degraded"` | The last good price, carried forward by a refresh that could not calculate a new one | Display it; do not act on it |
 | `"none"` | No price (`price` is `null`); `WALLST` reads `none` as of 0.6.0 | Nothing to show |
 
+- `mode: "current-point"`: one pool's price at this slot, no history; cap what you risk on it. `"standard"`: the feed's recipe.
+- `live: true` is what a refresh would record, not onchain state: onchain, put the refresh in your transaction.
+
 ## The `Price` object
 
 | Field | Meaning |
@@ -46,10 +50,11 @@ console.log(price.ticker, price.price, price.quote, price.status, `live=${price.
 | `kind` | `"token"` (Source Feed) or `"index"` (Composite Feed) |
 | `quote` | `"USDC"`, `"SOL"`, or the quote mint address |
 | `status` | `"fresh"`, `"needs-refresh"`, `"degraded"` or `"none"` (above) |
-| `live` | `true`: simulated refresh result. `false`: stored account |
+| `mode` | `"standard"` or `"current-point"` (above) |
+| `live` | `true`: what a refresh would record now (simulated). `false`: stored account |
 | `price` | `number` for display; `null` when `status` is `"none"` |
 | `priceX64`, `lowerX64`, `upperX64` | Exact price and its bounds, Q64.64 (`bigint`) |
-| `mantissa`, `exponent` | Exact price: `mantissa × 10^exponent` |
+| `mantissa`, `exponent` | `mantissa × 10^exponent`: the program's fixed-exponent form, coarse for small prices; `priceX64` is the exact value |
 | `confidenceBps`, `dispersionBps` | Confidence and dispersion between sources, in basis points |
 | `slot`, `validUntilSlot`, `ageSlots`, `unixTs` | When the price was recorded, until when it is valid, its age at the read |
 | `components` | Composite Feeds only: each component's feed, quantity, price and slot |
@@ -112,7 +117,7 @@ Refreshes of feeds with many pools can be too large for a legacy or v0 transacti
 Your program, on its side, should:
 
 1. check the feed account's owner is the Mimir program id;
-2. check through the Instructions sysvar that the instruction just before it is the Mimir refresh of that feed;
+2. check through the Instructions sysvar that the Mimir refreshes sit just before it: with k feeds, at relative positions -k to -1, in the order given;
 3. read the price and its status from the feed account, and apply its own limits.
 
 The [cookbook](https://github.com/QuantuLabs/mimir-cookbook) has consumer programs that do this.
@@ -136,10 +141,12 @@ Every error the SDK throws is a `MimirError` with `code`, `name`, `retry` and `h
 |---|---|
 | `"now"` | Rebuild the transaction from fresh reads and resend |
 | `"after-refresh"` | Put the Mimir refresh before your instruction in the same transaction |
-| `"later"` | The price is not available right now; retry in a few slots |
+| `"later"` | Unavailable right now; retry in a few seconds (an HTTP 429 gives the wait in `Retry-After`) |
 | `"never"` | Retrying will not help; check the feed, the program id and the accounts |
 
-SDK codes: `NOT_FOUND`, `TICKER_NOT_FOUND`, `TICKER_MISMATCH`, `NOT_A_FEED`, `WRONG_OWNER`, `EXECUTABLE`, `WRONG_ADDRESS`, `GENERATION_MISMATCH`, `CLOSED_PROGRAM`, `MALFORMED`, `INVALID_INPUT`, `RPC`, `UNKNOWN`. Program errors keep their numeric code and name.
+SDK codes: `NOT_FOUND`, `TICKER_NOT_FOUND`, `TICKER_MISMATCH`, `NOT_A_FEED`, `WRONG_OWNER`, `EXECUTABLE`, `WRONG_ADDRESS`, `GENERATION_MISMATCH`, `CLOSED_PROGRAM`, `MALFORMED`, `INVALID_INPUT`, `RPC`, `EXPIRED` (blockhash expired), `PLAN_STALE` (a pool moved while the refresh was prepared), `UNKNOWN`. Program errors keep their numeric code and name. Without program logs, `MimirError.from(error, { instructions })` attributes a custom error to Mimir only when Mimir is the instruction at the failing index.
+
+`refreshInstructions` and `withFreshPrice` throw `INVALID_INPUT` when the refreshes alone need more than 1,400,000 compute units; split the feeds over several transactions.
 
 ## Program ids
 

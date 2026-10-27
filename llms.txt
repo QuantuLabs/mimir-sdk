@@ -2,14 +2,14 @@
 
 > TypeScript SDK (`@quantulabs/mimir-sdk`) for Mimir, a Solana oracle that calculates token and index prices onchain from liquidity-pool accounts. Read a price with `getPrice`; use a current price in a program by putting the Mimir refresh right before your instruction in the same transaction (`withFreshPrice`). Mainnet program id: `hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR`. Status: beta.
 
-Root API: `getPrice(feedOrTicker, { rpc?, live? })`, `getPrices(list, { rpc?, live? })` (live by default: a non-fresh feed's refresh is simulated, never sent; `{ live: false }` reads storage only), `decodePrice(account, { slot, generation? })`, `refreshInstructions(feeds, { payer, rpc? })`, `withFreshPrice({ feeds, instructions, payer, rpc? })`, `simulatePrice(feeds)`, `toWeb3Instruction(ix)`, `MimirError` (`code`, `name`, `retry`: "now" | "after-refresh" | "later" | "never", `hint`), `MIMIR_PROGRAM_IDS`, `type Price` (`status`: "fresh" | "needs-refresh" | "degraded" | "none"; `live`: boolean).
+Root API: `getPrice(feedOrTicker, { rpc?, live? })`, `getPrices(list, { rpc?, live? })` (live by default: a non-fresh feed's refresh is simulated, never sent; `{ live: false }` reads storage only), `decodePrice(account, { slot, generation? })`, `refreshInstructions(feeds, { payer, rpc? })`, `withFreshPrice({ feeds, instructions, payer, rpc? })`, `simulatePrice(feeds)`, `toWeb3Instruction(ix)`, `MimirError` (`code`, `name`, `retry`: "now" | "after-refresh" | "later" | "never", `hint`), `MIMIR_PROGRAM_IDS`, `type Price` (`status`: "fresh" | "needs-refresh" | "degraded" | "none"; `mode`: "standard" | "current-point"; `live`: boolean). The root entry runs in Node and in a browser; in a browser, pass your own `rpc`.
 
 ## Docs
 
 - [README](README.md): install, first price, onchain pattern, program ids, errors
 - [Quickstart](docs/QUICKSTART.md): the `Price` fields, own-connection reads, web3.js and SDK instruction paths, errors
 - [AGENTS.md](AGENTS.md): rules for coding agents integrating Mimir
-- [Advanced entry points](docs/ADVANCED.md): `./v1` and `./beta`, which may change
+- [Advanced entry points](docs/ADVANCED.md): `./advanced`, `./v1` and `./beta`, which may change
 
 ## Optional
 

@@ -2,7 +2,7 @@
 
 TypeScript SDK for [Mimir](https://mimirfeeds.io/docs/), a Solana oracle that calculates token and index prices onchain from liquidity-pool accounts. Each feed stores its latest price in a feed account. A refresh instruction, which anyone can send, recalculates it from the pools. A program that needs a current price puts that refresh in its own transaction, just before the instruction that reads it.
 
-Status: beta. The subpaths `./beta` and `./v1` are advanced and may change ([docs/ADVANCED.md](./docs/ADVANCED.md)).
+Status: beta. The subpaths `./advanced`, `./beta` and `./v1` are advanced and may change ([docs/ADVANCED.md](./docs/ADVANCED.md)).
 
 ## Install
 
@@ -10,7 +10,7 @@ Status: beta. The subpaths `./beta` and `./v1` are advanced and may change ([doc
 npm install @quantulabs/mimir-sdk
 ```
 
-Node.js 20.18 or later.
+Node.js 20.18 or later, or any browser bundler: the root entry uses no Node built-in.
 
 ## First price
 
@@ -26,9 +26,9 @@ Save it as `first-price.mjs` and run `node first-price.mjs`:
 COLA 0.0000018058293218325213 SOL fresh live=true
 ```
 
-`getPrice` takes a ticker or a feed address. It reads mainnet through Solana's public RPC by default; pass `{ rpc }` to use your own. `getPrices([...])` reads several feeds at once. For more than one feed, pass your own RPC: on the public one, `getPrices` can be rate-limited (HTTP 429) and return the stored prices (`live: false`).
+`getPrice` takes a ticker or a feed address. It reads mainnet through Solana's public RPC by default; pass `{ rpc }` to use your own. `getPrices([...])` reads several feeds at once. The public RPC is rate-limited: the SDK waits and retries an HTTP 429 twice, but after a few calls in a row even a single feed can come back as its stored price (`live: false`). In production, pass your own RPC. In a browser you must: the public RPC refuses requests from web pages (HTTP 403).
 
-By default the read is live: when the stored price is not `fresh`, the SDK simulates the feed's refresh (never sent) and returns what it would record now, with `live: true`. If the simulation fails, you get the stored price with `live: false`. `{ live: false }` reads the stored account only.
+By default the read is live: when the stored price is not `fresh`, the SDK simulates the feed's refresh (never sent) and returns what it would record now, with `live: true`. If the simulation fails, you get the stored price with `live: false`. `{ live: false }` reads the stored account only. `live: true` is what a refresh would record, not onchain state: onchain, put the refresh in your transaction.
 
 | `status` | Meaning | What to do |
 |---|---|---|
@@ -37,7 +37,9 @@ By default the read is live: when the stored price is not `fresh`, the SDK simul
 | `"degraded"` | The last good price, carried forward by a refresh that could not calculate a new one | Display it; do not act on it |
 | `"none"` | No price | Nothing to show |
 
-`price` is a JavaScript number for display; use `priceX64` or `mantissa` × 10^`exponent` for exact math. More in [docs/QUICKSTART.md](./docs/QUICKSTART.md).
+`mode: "current-point"`: one pool's price at this slot, no history; cap what you risk on it. Otherwise `mode` is `"standard"`.
+
+`price` is a JavaScript number for display; `priceX64` is the exact value. `mantissa` × 10^`exponent` is the program's fixed-exponent form, coarse for small prices. More in [docs/QUICKSTART.md](./docs/QUICKSTART.md).
 
 ## Use a fresh price in your program
 
@@ -82,7 +84,7 @@ try {
 }
 ```
 
-`retry` says what to do next: `"now"` (rebuild from fresh reads and resend), `"after-refresh"` (add the refresh before your instruction), `"later"` (the price is not available yet; retry in a few slots) or `"never"`.
+`retry` says what to do next: `"now"` (rebuild from fresh reads and resend), `"after-refresh"` (add the refresh before your instruction), `"later"` (unavailable right now; retry in a few seconds) or `"never"`.
 
 ## Links
 
