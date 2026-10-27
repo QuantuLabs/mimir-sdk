@@ -29,3 +29,23 @@ const receipt = await createFeed({ ...(plan as object), args: { ...(plan as { ar
 assert.equal(receipt.state, 'failed');
 assert.match(String(receipt.error?.message), /offline/);
 console.log('create facade browser globals: ok');
+
+// Blocker 9: the payer's own claimed feed without a price resumes as [first-price]; anyone else's claim stays TICKER_TAKEN.
+const { readFileSync } = await import('node:fs');
+const C = await import('../../src/v1/layout/common.js'), K = await import('../../src/v1/layout/classic.js');
+const { getAddressEncoder } = await import('@solana/kit');
+const { prepareFeed } = await import('../../src/create/facade.js');
+const mine = 'Bb4vQ7vh6ftkZqHpZ7zFNu3eDeGHQzVdcBbSxLfzNJ2E', enc = getAddressEncoder();
+const unpriced = (creator: string) => { const b = new Uint8Array(readFileSync('tests/fixtures/layout_v1/classic/reference_usdc_cpmm_m0.bin'));
+  b.set(enc.encode(mine as never), 48); b.set(enc.encode(creator as never), K.CLASSIC_OWNER + C.OWNER_CLASSIC_CREATOR); b.fill(0, K.CLASSIC_PROOF, K.CLASSIC_PROOF + K.PROOF_LEN); return b; };
+const claimBytes = new Uint8Array(43); claimBytes.set(new TextEncoder().encode('MIMIRTIK')); claimBytes.set([1, 2, 255], 8); claimBytes.set(enc.encode(mine as never), 11);
+const account = (data: Uint8Array) => ({ owner: 'hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR', executable: false, lamports: 1, rentEpoch: 0, space: data.length, data: [Buffer.from(data).toString('base64'), 'base64'] });
+const resume = async (creator: string) => {
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => { const { id, params } = JSON.parse(init.body);
+    return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 1 }, value: account(params[0] === mine ? unpriced(creator) : claimBytes) } }); }) as never;
+  return prepareFeed({ payer, ticker: 'ABC', baseMint: other, quote: 'USDC', pools: [other], recipe: 'native-bounded', rpc: 'http://127.0.0.1:1' }).finally(() => { globalThis.fetch = fetched; });
+};
+const resumed = await resume(payer);
+assert.deepEqual([resumed.feed, resumed.steps.map((s) => s.kind)], [mine, ['first-price']]);
+await assert.rejects(resume(other), (e: { code?: string }) => e.code === 'TICKER_TAKEN');
+console.log('create facade resume: ok');

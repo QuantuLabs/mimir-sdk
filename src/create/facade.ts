@@ -1,4 +1,6 @@
-import { createSolanaRpc, getAddressFromPublicKey, type Address } from '@solana/kit';
+import { createSolanaRpc, getAddressDecoder, getAddressFromPublicKey, type Address } from '@solana/kit';
+import { decodeMimirTickerClaim } from '../beta/codecs.js';
+import { decodeV1ClassicFeed } from '../v1/decoders.js';
 import { getCompiledTransactionMessageDecoder } from '@solana/transaction-messages';
 import { MimirError, DEFAULT_RPC, decodePrice, type MimirErrorCode, type Price } from '../easy/price.js';
 import { refreshInstructions } from '../easy/refresh.js';
@@ -144,20 +146,37 @@ async function fundingFacts(c: Context) {
   return error;
 }
 
+/** The claimed feed when the payer created it and it was never priced (a CREATE whose separate first price failed), else null. */
+async function ownUnpricedFeed(c: Context, payer: string, claim: Uint8Array) {
+  const feed = decodeMimirTickerClaim(claim).config;
+  const read = (await c.rpc.getAccountInfo(feed, { commitment: 'confirmed', encoding: 'base64' }).send()).value;
+  if (!read || read.owner !== MIMIR_MAINNET_DEPLOYMENT.mimirProgramId) return null;
+  let v1: ReturnType<typeof decodeV1ClassicFeed>;
+  try { v1 = decodeV1ClassicFeed(fromBase64(read.data[0]), feed); } catch { return null; }
+  return v1.owner.creator === payer && v1.proof === null
+    ? { feed, feedId: getAddressDecoder().decode(v1.feedId) as string, rows: v1.header.n + v1.header.s } : null;
+}
+
 /** The plan: steps, estimated SOL, prompts, recipe trade-offs and warnings. Builds and signs nothing. */
 export async function prepareFeed(args: FeedArgs): Promise<FeedPlan> {
   const c = await context(args);
   const [claim] = await findMimirV1TickerClaimPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, args.ticker);
   const held = (await c.rpc.getAccountInfo(claim, { commitment: 'confirmed', encoding: 'base64' }).send()).value;
-  if (held) fail('TICKER_TAKEN', `${args.ticker} is already claimed (ticker claim ${claim})`);
+  const pools = c.pools.map((p) => ({ pool: p.pool, venue: venueLabel(p.family), recipes: recipesOf(p, c.pools.length) }));
+  const chosen = pools.map((p, i) => [args.recipe ?? []].flat()[i] ?? p.recipes[0]!.recipe);
+  if (held) {
+    const own = await ownUnpricedFeed(c, args.payer, fromBase64(held.data[0]))
+      ?? fail('TICKER_TAKEN', `${args.ticker} is already claimed (ticker claim ${claim})`);
+    const steps: PlannedStep[] = [{ kind: 'first-price', costLamports: networkFee(mimirV1RefreshComputeUnitLimit(own.rows)) }];
+    return { kind: 'feed', args: { ...args, pools: c.pools.map((p) => p.pool), recipe: chosen }, feed: own.feed, feedId: own.feedId, ticker: args.ticker, pools, steps,
+      prompts: 1, totalLamports: steps[0]!.costLamports, warnings: [`${args.ticker} is your feed without a price yet: only its first price remains`] };
+  }
   const facts = await fundingFacts(c);
   const feedId = facts.feedId!, [feed] = await findMimirV1ClassicFeedPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, feedId);
   const ataRent = facts.accountMissing ? await readRentExemptLamports(c.rpc as never, 165n) : 0n;
   const rows = c.pools.length + (args.quote === 'SOL' ? 0 : 0);
   const steps: PlannedStep[] = [{ kind: 'buy-cola', costLamports: networkFee(49_000) + ataRent },
     { kind: 'create+price', costLamports: (facts.fundingCosts?.totalLamports ?? 0n) + networkFee(mimirV1RefreshComputeUnitLimit(rows)) }];
-  const pools = c.pools.map((p) => ({ pool: p.pool, venue: venueLabel(p.family), recipes: recipesOf(p, c.pools.length) }));
-  const chosen = pools.map((p, i) => [args.recipe ?? []].flat()[i] ?? p.recipes[0]!.recipe);
   const warnings = [...pools.flatMap((p, i) => p.recipes.find((r) => r.recipe === chosen[i])?.marketEligible ? []
       : [`${p.venue} ${p.pool}: ${chosen[i]} is not market-eligible (a 1-pool spot feed); native-bounded is, but may pause on a sharp jump`]),
     'buy-cola cost excludes the COLA tariff in SOL; the purchase review shows it exactly'];
