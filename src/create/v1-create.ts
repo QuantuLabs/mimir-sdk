@@ -718,7 +718,7 @@ export async function prepareV1CompositeFeed(deps: V1CreationDependencies, args:
 type OperationId = MimirBetaCompositeJourneyOperationId;
 type JourneyComponent = PrepareCompositeFeedArgs['components'][number];
 
-type StatusRpc = { getSignatureStatuses(s: readonly string[]): { send(): Promise<{ value: readonly ({ err: unknown; confirmationStatus?: string } | null)[] }> } };
+type StatusRpc = { getSignatureStatuses(s: readonly string[], c: { searchTransactionHistory: boolean }): { send(): Promise<{ value: readonly ({ err: unknown; confirmationStatus?: string } | null)[] }> } };
 
 type ReviewedCreate = Awaited<ReturnType<typeof authenticateMimirBetaReviewedStep>>['review'];
 const NOT_SAME_CREATE = 'The replacement is not the same reviewed V1 CREATE; a new intent needs a new review';
@@ -777,7 +777,7 @@ async function receiptState(rpc: MimirBetaReconciliationRpc, receipts: readonly 
   const observed = observations.at(-1);
   if (observed?.state === 'finalized') return { state: 'finalized' as const, slot: observed.observedSlot };
   if (observed?.state === 'expired' || observed?.state === 'failed') return { state: receipts.length < 2 ? 'retry' as const : 'blocked' as const };
-  const status = (await (rpc as unknown as StatusRpc).getSignatureStatuses([last.signature]).send().catch(() => undefined))?.value[0];
+  const status = (await (rpc as unknown as StatusRpc).getSignatureStatuses([last.signature], { searchTransactionHistory: false }).send().catch(() => undefined))?.value[0];
   if (context && context.paidSlot(last.signature) === undefined) return { state: 'pending' as const };
   return { state: status && status.err === null && status.confirmationStatus !== 'processed' ? 'confirmed' as const : 'pending' as const };
 }

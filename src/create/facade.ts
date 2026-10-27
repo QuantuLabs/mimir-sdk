@@ -363,7 +363,7 @@ export async function submit(rpc: Rpc, wsUrl: string, signed: Uint8Array, signat
   let slot = 0n;
   const outcome = await confirmSignature({ wsUrl, signature, commitment: 'finalized', rebroadcast: send, rebroadcastMs, timeoutMs: 120_000, pollMs: 1_000,
     getStatus: async (s, history) => {
-      const status = (await patient(() => rpc.getSignatureStatuses([s as never], history ? { searchTransactionHistory: true } : {}).send()))?.value[0] ?? null;
+      const status = (await patient(() => rpc.getSignatureStatuses([s as never], { searchTransactionHistory: !!history }).send()))?.value[0] ?? null;
       if (status?.slot) slot = BigInt(status.slot);
       return status as never;
     },
