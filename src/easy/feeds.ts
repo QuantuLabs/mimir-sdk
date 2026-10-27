@@ -25,11 +25,11 @@ export async function listFeeds(opts: PriceOptions & { rpc: string }): Promise<{
 
 /**
  * Polls `getPrices` every `intervalMs` (default 5,000) and calls `onPrice` with each price. A failed poll is passed to
- * `onError` when given. Returns the unsubscribe function. Each poll costs about 10 RPC calls per non-fresh feed (its refresh
+ * `onError` when given; an error whose `retry` is "never" (an RPC answering 403, say) is passed once and stops the polling. Returns the unsubscribe function. Each poll costs about 10 RPC calls per non-fresh feed (its refresh
  * is simulated); for many feeds or a short interval use `live: false` or your own RPC.
  */
 export function watchPrices(feeds: readonly string[], onPrice: (price: Price) => void,
-  opts: GetPriceOptions & { intervalMs?: number; onError?: (error: unknown) => void } = {}): () => void {
+  opts: GetPriceOptions & { intervalMs?: number; onError?: (error: MimirError) => void } = {}): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let failing = false;
@@ -42,7 +42,9 @@ export function watchPrices(feeds: readonly string[], onPrice: (price: Price) =>
       failing = !!missed;
       prices.forEach(onPrice);
     } catch (e) {
-      if (!stopped) opts.onError?.(e);
+      const error = MimirError.from(e);
+      if (!stopped) opts.onError?.(error);
+      if (error.retry === "never") stopped = true;
     }
     if (!stopped) timer = setTimeout(tick, opts.intervalMs ?? 5000);
   };

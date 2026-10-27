@@ -29,4 +29,13 @@ for (let i = 0; i < 200 && lived.length < 3; i++) await new Promise((r) => setTi
 stop2();
 assert.ok(lived.length >= 2 && lived.every((c) => typeof c === "string"));
 assert.equal(errors.length, 1);
+// A "never" error (the browser 403) reaches onError once and stops the polling.
+let calls = 0;
+globalThis.fetch = (async () => { calls++; return new Response("", { status: 403 }); }) as typeof fetch;
+const refused: { code: unknown; retry: string }[] = [];
+const stop3 = watchPrices([SOL], () => {}, { rpc: "http://rpc", live: false, intervalMs: 10, onError: (e) => refused.push({ code: e.code, retry: e.retry }) });
+await new Promise((r) => setTimeout(r, 200));
+stop3();
+assert.deepEqual(refused, [{ code: "RPC", retry: "never" }]);
+assert.equal(calls, 1);
 console.log("easy watch: ok");
