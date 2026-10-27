@@ -30,7 +30,7 @@ const body = await jupiterSwapBuild()({ taker, inputMint: SOL, outputMint: COLA,
 assert.deepEqual(body, keyless);
 assert.equal(seen.length, 2);
 assert.equal(seen[1]!.url.origin + seen[1]!.url.pathname, "https://api.jup.ag/swap/v2/build");
-assert.deepEqual(Object.fromEntries(seen[1]!.url.searchParams), { taker, inputMint: SOL, outputMint: COLA, amount: "20000", slippageBps: "100" });
+assert.deepEqual(Object.fromEntries(seen[1]!.url.searchParams), { taker, inputMint: SOL, outputMint: COLA, amount: "20000", slippageBps: "100", transactionVersion: "1" });
 assert.equal(seen[1]!.headers, undefined);
 await jupiterSwapBuild({ apiKey: "free" })({ taker, inputMint: SOL, outputMint: COLA, amount: 1n, slippageBps: 100 });
 assert.deepEqual(seen.at(-1)!.headers, { "x-api-key": "free" });
