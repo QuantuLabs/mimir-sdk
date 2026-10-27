@@ -109,7 +109,7 @@ In an app, the user's wallet signs: pass `payer` = the wallet address and `sign:
 
 A classic feed on chosen pools: `planFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", pools: [POOL], recipe: "native-bounded", rpc })`.
 
-Naming: `plan*` returns a plan (`planFeed`, `planComposite`); `prepare*Step` builds one step to sign (`prepareStep`, `prepareCompositeStep`); `create*` runs the plan. `prepareFeed` and `prepareComposite` remain as deprecated aliases.
+Naming: `plan*` returns a plan (`planFeed`, `planComposite`); `prepare*Step` builds one step to sign (`prepareFeedStep`, `prepareCompositeStep`); `create*` runs the plan. Deprecated aliases: `prepareFeed` → `planFeed`, `prepareComposite` → `prepareCompositeStep`, `prepareStep` → `prepareFeedStep`.
 
 `planFeed` builds and signs nothing: it returns the steps, the estimated SOL, the prompts, each pool's recipes with their trade-off, and warnings. `createFeed` builds each step just in time, hands its exact review (simulated debit, network fee, writes, compute, bytes) to `sign`, sends the same bytes every second until processed, and waits for `finalized` before the next step. Two wallet approvals by default: the SOL→COLA purchase in its own transaction, then CREATE with the first price in the same transaction (a pair too large for one transaction falls back to CREATE, then the first price). A wallet that changes anything but the network fee is refused with `REVIEW_CHANGED`; nothing is sent.
 

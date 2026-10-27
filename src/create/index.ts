@@ -19,7 +19,9 @@ export const createFeed = async (plan: Facade.FeedPlan, opts: Parameters<typeof 
 /** The composite (index) plan over existing classic feeds: steps, estimated SOL with the activation fee, prompts. Builds and signs nothing. */
 export const planComposite = async (args: Facade.CompositeArgs) => (await facade()).planComposite(args);
 /** Builds step `index` of a classic plan just in time with its exact simulation (what `createFeed` hands to `sign`). */
-export const prepareStep = async (plan: Facade.FeedPlan, index: number) => (await facade()).prepareStep(plan, index);
+export const prepareFeedStep = async (plan: Facade.FeedPlan, index: number) => (await facade()).prepareStep(plan, index);
+/** @deprecated use prepareFeedStep */
+export const prepareStep = prepareFeedStep;
 /** Builds composite step `index` just in time with its exact simulation (what `createComposite` hands to `sign`). */
 export const prepareCompositeStep = async (plan: Facade.CompositePlan, index: number) => (await facade()).prepareComposite(plan, index);
 /** @deprecated use prepareCompositeStep */
