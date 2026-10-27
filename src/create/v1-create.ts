@@ -509,8 +509,27 @@ export async function prepareV1SimpleFeed(deps: V1CreationDependencies, args: Pr
       core: [], specs: [], draft, selectedPools: args.pools, landed: landedOf(args), landedSlot: landedSlotOf(args),
       definition: data => addressOf(decodeV1ClassicFeed(data, feed).feedId) === feedId });
   }
+  const key = JSON.stringify([programOf(deps), args.authority, args.ticker, args.baseMint, args.quoteMint, args.pools.map((pool) => pool.pool), args.variant ?? 'new',
+    args.policy, args.recipes ?? null, args.temporalMode ?? null, args.solConversionSourceConfig ?? null], (_key, value) => typeof value === 'bigint' ? value.toString() : value);
+  const kept = (args as { reusePurchaseDraft?: boolean }).reusePurchaseDraft ? purchaseDrafts.get(key) : undefined;
+  purchaseDrafts.delete(key);
+  if (kept && Date.now() - kept.at < PURCHASE_DRAFT_TTL_MS) {
+    const coherence = await fundingFrame(deps, true, contextOf(args));
+    return reviewedClassic(coherence?.dependencies ?? deps, args, { ...kept.d, coherence });
+  }
   const d = await draftV1Classic(deps, args);
-  return reviewed(d.coherence?.dependencies ?? deps, { coherence: d.coherence, contextSlot: d.contextSlot, kind: 'classic', authority: args.authority, feedId: d.v1.feedId, feed: d.v1.feed, ticker: args.ticker, displayName: null,
+  return reviewedClassic(d.coherence?.dependencies ?? deps, args, d).catch((error: unknown) => {
+    if (error instanceof MimirBetaCollateralRequiredError && args.allowCollateralFunding) purchaseDrafts.set(key, { d, at: Date.now() });
+    throw error;
+  });
+}
+
+/** Pre-swap classic drafts kept for the post-swap review: one use, within the purchase window. */
+const purchaseDrafts = new Map<string, { d: Awaited<ReturnType<typeof draftV1Classic>>; at: number }>();
+const PURCHASE_DRAFT_TTL_MS = 60_000;
+
+function reviewedClassic(deps: V1CreationDependencies, args: PrepareSimpleFeedArgs, d: Awaited<ReturnType<typeof draftV1Classic>>) {
+  return reviewed(deps, { coherence: d.coherence, contextSlot: d.contextSlot, kind: 'classic', authority: args.authority, feedId: d.v1.feedId, feed: d.v1.feed, ticker: args.ticker, displayName: null,
     variant: d.v1.definition.variant, core: d.core, specs: d.specs, draft: d.draft, selectedPools: args.pools, funding: args, landed: landedOf(args),
     landedSlot: landedSlotOf(args), definition: (data) => addressOf(decodeV1ClassicFeed(data, d.v1.feed).feedId) === d.v1.feedId,
     memo: (args as PrepareSimpleFeedArgs & { mediaMemoSha?: string }).mediaMemoSha, gate: d.gate,

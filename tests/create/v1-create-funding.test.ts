@@ -117,6 +117,24 @@ it('APP-SOL-01 Classic: full SOL funding cannot be bypassed by a caller prefix; 
   await expect(prepareV1SimpleFeed(deps(rpc), { ...args, ticker: 'S', ...FULL_SOL } as never)).rejects.toThrow('RPC simulation reached');
 });
 
+it('the post-swap classic review reuses the pre-swap draft: one draft per journey', async () => {
+  const { c, pool, store } = await classicCase(21);
+  const { ata, rpc } = await chain(store, null);
+  const args = { authority: payer, ticker: 'SOLX', baseMint: c.baseMint, quoteMint: c.quoteMint, pools: [pool], policy, creatorCollateralTokenAccount: ata };
+  let drafts = 0;
+  const counted = { ...(deps(rpc) as object), rowVectors: (...a: Parameters<typeof rowVectors>) => { drafts += 1; return rowVectors(...a); } } as never;
+  await facts(prepareV1SimpleFeed(counted, { ...args, ...FULL_SOL } as never));
+  const t = new Uint8Array(165), tv = new DataView(t.buffer);
+  t.set(getAddressEncoder().encode(cola), 0); t.set(getAddressEncoder().encode(payer), 32); tv.setBigUint64(64, 500n, true); t[108] = 1;
+  store.set(ata, { owner: TOKEN, executable: false, data: t });
+  const after = { ...args, allowCollateralFunding: true, estimateFundingCosts: true, fullCollateralPurchase: false, reusePurchaseDraft: true };
+  const first = drafts;
+  await expect(prepareV1SimpleFeed(counted, after as never)).rejects.toThrow('RPC simulation reached');
+  expect(drafts).toBe(first);
+  await expect(prepareV1SimpleFeed(counted, after as never)).rejects.toThrow('RPC simulation reached');
+  expect(drafts).toBeGreaterThan(first);
+});
+
 it('APP-SOL-01 Composite with the current priced revision under the full-SOL intent returns typed funding facts', async () => {
   const store = new Map<Address, Acc>();
   for (const id of [addr(60), addr(61)]) await classicAt(store, id);
