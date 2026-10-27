@@ -17,9 +17,9 @@ console.log(s?.score, s?.band, s?.marketFit);
 ## Docs
 
 - [README](README.md): install, first price, onchain pattern, program ids, errors
-- [Quickstart](https://github.com/QuantuLabs/mimir-sdk/blob/main/docs/QUICKSTART.md): the `Price` fields, own-connection reads, web3.js and SDK instruction paths, errors
+- [Quickstart](docs/QUICKSTART.md): the `Price` fields, own-connection reads, web3.js and SDK instruction paths, errors
 - [AGENTS.md](AGENTS.md): rules for coding agents integrating Mimir
-- [Advanced entry points](https://github.com/QuantuLabs/mimir-sdk/blob/main/docs/ADVANCED.md): `./advanced`, `./v1` and `./beta`, which may change
+- [Advanced entry points](docs/ADVANCED.md): `./advanced`, `./v1` and `./beta`, which may change
 
 ## Optional
 

@@ -7,7 +7,7 @@ Glossary:
 - composite = index = Composite Feed = `kind: "index"`: a weighted basket of classic feeds.
 - `feed` = the feed account address (base58); `feedId` = the feed's 32-byte id (encoded as an address).
 
-Status: beta. The subpaths `./advanced`, `./beta` and `./v1` are advanced and may change ([docs/ADVANCED.md](https://github.com/QuantuLabs/mimir-sdk/blob/main/docs/ADVANCED.md)).
+Status: beta. The subpaths `./advanced`, `./beta` and `./v1` are advanced and may change ([docs/ADVANCED.md](./docs/ADVANCED.md)).
 
 ## Install
 
@@ -46,7 +46,7 @@ By default the read is live: when the stored price is not `fresh`, the SDK simul
 
 `mode: "current-point"`: one pool's price at this slot, no history; cap what you risk on it. Otherwise `mode` is `"standard"`.
 
-`price` is a JavaScript number for display; `priceX64` is the exact value. `mantissa` × 10^`exponent` is the program's fixed-exponent form, coarse for small prices. More in [docs/QUICKSTART.md](https://github.com/QuantuLabs/mimir-sdk/blob/main/docs/QUICKSTART.md).
+`price` is a JavaScript number for display; `priceX64` is the exact value. `mantissa` × 10^`exponent` is the program's fixed-exponent form, coarse for small prices. More in [docs/QUICKSTART.md](./docs/QUICKSTART.md).
 
 ## Use a fresh price in your program
 
