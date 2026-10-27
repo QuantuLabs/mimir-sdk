@@ -43,6 +43,21 @@ const v1Forbidden = Object.keys(v1.metafile.inputs).filter((path) =>
 );
 if (v1Forbidden.length > 0) throw new Error(`V1 entry reached Node-only inputs: ${JSON.stringify(v1Forbidden)}`);
 
+// The ./create entry's static graph (the lazily imported facade excluded) must load no beta file.
+const create = await build({
+  absWorkingDir: packageRoot,
+  bundle: true,
+  entryPoints: ["src/create/index.ts"],
+  format: "esm",
+  metafile: true,
+  platform: "browser",
+  plugins: [{ name: "lazy-create-facade", setup: (b) => b.onResolve({ filter: /^\.\/facade\.js$/ }, (a) => ({ path: a.path, external: true })) }],
+  target: "es2022",
+  write: false,
+});
+const createBeta = Object.keys(create.metafile.inputs).filter((path) => /src[\\/]beta[\\/]/.test(path));
+if (createBeta.length > 0) throw new Error(`./create static graph reached beta inputs: ${JSON.stringify(createBeta)}`);
+
 // The package root (the easy API) must bundle for a browser with no Node built-in, its lazy refresh path included.
 const root = await build({
   absWorkingDir: packageRoot,

@@ -6,11 +6,25 @@ import { MimirBetaError } from '../beta/errors.js';
 import { buildMimirBetaComputeUnitLimitInstruction as mimirComputeUnitLimitInstruction } from '../beta/liveAbi.js';
 import type { MimirBetaPlanningRpc } from '../beta/client.js';
 import { address, type Address } from '@solana/kit';
+import { decodeMimirBetaSplTokenAccount } from '../beta/context.js';
+import type { MimirBetaAccount } from '../beta/types.js';
 import { PURCHASE_COMPUTE_UNIT_LIMIT, readRentExemptLamports, SOL_QUOTE_MINT, tightComputeUnitLimit } from './helpers.js';
 import { validateJupiterCollateralBuild } from './collateral-funding.js';
 import { assertMessageInput, associatedTokenAddress, base64, confirmedFrom, JUPITER_PROGRAM, object, PROBE_LAMPORTS, rpcContext, simulationAccount,
-  sizeCollateralPurchaseQuote, SLIPPAGE_BPS, tokenAmount, U64_MAX, uint, type BuildSwap, type EstimateCollateralRoute, type MimirCluster,
+  sizeCollateralPurchaseQuote, SLIPPAGE_BPS, TOKEN_PROGRAM, U64_MAX, uint, type BuildSwap, type EstimateCollateralRoute, type MimirCluster,
   type PreparedCollateralPurchase, type SizedCollateralRoute } from './collateral-quote.js';
+
+function tokenAmount(
+  accountValue: MimirBetaAccount | null,
+  authority: Address,
+  mint: Address,
+  name: string
+): bigint {
+  if (!accountValue) return 0n;
+  const token = decodeMimirBetaSplTokenAccount(accountValue, TOKEN_PROGRAM);
+  if (token.owner !== authority || token.mint !== mint) throw new Error(`${name} is not the expected wallet token account`);
+  return token.amount;
+}
 
 function littleEndian(bytes: Uint8Array, offset: number, length: number): bigint {
   let value = 0n;

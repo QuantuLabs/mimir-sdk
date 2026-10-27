@@ -1,7 +1,6 @@
 import type { MimirBetaAccount } from '../beta/types.js';
 import type { MimirBetaUnsignedTransaction } from '../beta/review.js';
 import { address, getAddressEncoder, getProgramDerivedAddress, type Address } from '@solana/kit';
-import { decodeMimirBetaSplTokenAccount } from '../beta/context.js';
 import { SOL_QUOTE_MINT } from './helpers.js';
 import { validateJupiterCollateralBuild } from './collateral-funding.js';
 import { brandMimirCreateError } from './errors.js';
@@ -169,18 +168,6 @@ export async function associatedTokenAddress(owner: Address, mint: Address): Pro
   const [ata] = await getProgramDerivedAddress({ programAddress: ASSOCIATED_TOKEN_PROGRAM,
     seeds: [encode.encode(owner), encode.encode(TOKEN_PROGRAM), encode.encode(mint)] });
   return ata;
-}
-
-export function tokenAmount(
-  accountValue: MimirBetaAccount | null,
-  authority: Address,
-  mint: Address,
-  name: string
-): bigint {
-  if (!accountValue) return 0n;
-  const token = decodeMimirBetaSplTokenAccount(accountValue, TOKEN_PROGRAM);
-  if (token.owner !== authority || token.mint !== mint) throw new Error(`${name} is not the expected wallet token account`);
-  return token.amount;
 }
 
 export function simulationAccount(accountAddress: Address, value: unknown): MimirBetaAccount | null {
