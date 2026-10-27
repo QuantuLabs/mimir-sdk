@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash } from "./internal/sha256.js";
 import { getMultipleAccountsInfoChunked } from "./chunkedAccounts.js";
 import { address } from "@solana/kit";
 import { mimirBetaClusterTable, mimirBetaVenueProgram } from "./beta/cluster.js";

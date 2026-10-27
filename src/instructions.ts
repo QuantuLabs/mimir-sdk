@@ -3,7 +3,7 @@ import {
   TransactionInstruction as Web3TransactionInstruction,
   type AccountMeta,
 } from "@solana/web3.js";
-import { createHash } from "node:crypto";
+import { createHash } from "./internal/sha256.js";
 import { mixedExecutionNativeTailWidth } from "./internal/mixedExecutionTail.js";
 export { mixedExecutionNativeTailWidth };
 import {

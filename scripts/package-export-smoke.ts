@@ -14,11 +14,16 @@ if (
   throw new Error("Package files must include CJS and the public guides while excluding the docs tree");
 }
 
-const sdk = (await import("@quantulabs/mimir-sdk")) as Record<string, unknown>;
-const cjsSdk = createRequire(import.meta.url)("@quantulabs/mimir-sdk") as Record<
+const sdk = (await import("@quantulabs/mimir-sdk/advanced")) as Record<string, unknown>;
+const cjsSdk = createRequire(import.meta.url)("@quantulabs/mimir-sdk/advanced") as Record<
   string,
   unknown
 >;
+for (const [format, root] of [["ESM", await import("@quantulabs/mimir-sdk")], ["CJS", createRequire(import.meta.url)("@quantulabs/mimir-sdk")]] as const) {
+  if (typeof root.getPrice !== "function" || typeof root.withFreshPrice !== "function" || "MimirV1" in root) {
+    throw new Error(`${format} root must be the easy API only`);
+  }
+}
 const beta = (await import("@quantulabs/mimir-sdk/beta")) as Record<string, unknown>;
 const cjsBeta = createRequire(import.meta.url)("@quantulabs/mimir-sdk/beta") as Record<string, unknown>;
 

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash } from "./internal/sha256.js";
 import { freshNumberRecord } from "./internal/canonicalAuthority.js";
 
 const AnchorProvider = freshNumberRecord("AnchorProvider");

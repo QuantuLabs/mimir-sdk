@@ -1,4 +1,6 @@
-const sdk = await import("@quantulabs/mimir-sdk");
+const sdk = await import("@quantulabs/mimir-sdk/advanced");
+const root = await import("@quantulabs/mimir-sdk");
+if (typeof root.getPrice !== "function" || "MimirV1" in root) throw new Error("Installed ESM root is not the easy API");
 const beta = await import("@quantulabs/mimir-sdk/beta");
 
 if (typeof beta.createMimir8004IdentityAdapter !== "function" || typeof beta.buildMimirBetaCoreTransferV1 !== "function" ||

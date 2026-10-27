@@ -256,6 +256,7 @@ function assertCompositeAtomicPreReadInstructions(
   }
 }
 
+/** @deprecated No known user (legacy V0 consumer model). Use `withFreshPrice`. */
 export function createMimirRefreshReadConsumerInstructions(
   args: CreateMimirRefreshReadConsumerInstructionsArgs,
 ): TransactionInstruction[] {
@@ -303,6 +304,7 @@ export function createMimirRefreshReadConsumerInstructions(
   ];
 }
 
+/** @deprecated No known user (legacy V0 consumer model). Use `withFreshPrice`. */
 export function createMimirAuditedDirectReadConsumerInstructions(
   args: CreateMimirAuditedDirectReadConsumerInstructionsArgs,
 ): TransactionInstruction[] {
@@ -340,6 +342,7 @@ export function createMimirAuditedDirectReadConsumerInstructions(
   return [...args.preReadInstructions, args.consumerInstruction];
 }
 
+/** @deprecated No known user (legacy V0 consumer model). Use `withFreshPrice`. */
 export function createMimirCompositeRefreshReadConsumerInstructions(
   args: CreateMimirCompositeRefreshReadConsumerInstructionsArgs,
 ): TransactionInstruction[] {

@@ -1,3 +1,4 @@
+import { Buffer } from "buffer";
 import type { PublicKey } from "@solana/web3.js";
 
 interface PublicKeyConstructor {

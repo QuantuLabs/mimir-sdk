@@ -1,3 +1,4 @@
+import { Buffer } from "buffer";
 import { decodeFeedSnapshotHeader, decodeMimirBrowserCompositePublication, decodeMimirBrowserCompositeSnapshotHeader, validateEnum, decodeSourcingPlanHeader, raydiumCpmmPoolToken0IsBaseForFeed, raydiumCpmmObservationOffset, assertRaydiumCpmmNativeTwapSampleMatchesPool } from "./internal/nativeMonoRefreshCore.js";
 export { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeFeedTwapStateHeader, decodeLifecycleFeedConfigHeader, decodeFeedConfigHeader, decodeOracleRegistryHeader, decodeSourcingPlanHeader, decodeSourceConfigHeader, decodeLifecycleFeedTwapSentinel, decodeLifecycleFeedSnapshotSentinel, readRaydiumCpmmPoolObservationKey, readMeteoraDlmmPoolObservationKey, readRaydiumCpmmPoolAmmConfig, raydiumCpmmPoolToken0IsBaseForFeed, raydiumCpmmPoolToken0IsBase, extractRaydiumCpmmNativeTwapObservationSample, computeRaydiumCpmmNativeTwapPriceX64, extractMeteoraDlmmNativeTwapSample, computeMeteoraDlmmNativeTwapPriceX64, METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS, METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS, METEORA_DLMM_PROGRAMDATA_ADDRESS, ACCEPTED_METEORA_DLMM_DEPLOYMENT_UNIX } from "./internal/nativeMonoRefreshCore.js";
 export type { MeteoraDlmmNativeTwapSample } from "./internal/nativeMonoRefreshCore.js";
@@ -12,7 +13,7 @@ export function decodeMixedBoundedSnapshotV1(input: Uint8Array) {
 import { decodeMimirBrowserSourceRingV1,
   decodeMimirBrowserDammReserveTemporalModuleV3, decodeMimirBrowserSourceTemporalModuleV1, decodeMimirBrowserCpmmQuietTemporalModuleV2 } from "./internal/nativeMonoRefreshCore.js";
 export { SOURCE_RING_DAMM_ONLYB_V1, SOURCE_TEMPORAL_MODULE_V1 } from "./internal/nativeMonoRefreshCore.js";
-import { createHash } from "node:crypto";
+import { createHash } from "./internal/sha256.js";
 import {
   FEED_RESERVATION_HEADER_LEN,
   GOVERNANCE_ACTION_HEADER_LEN,

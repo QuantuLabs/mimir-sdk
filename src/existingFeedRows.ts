@@ -1,3 +1,4 @@
+import { Buffer } from "buffer";
 import { PublicKey, type AccountInfo, type Commitment, type Connection } from "@solana/web3.js";
 import { address } from "@solana/kit";
 import { getMultipleAccountsInfoAndContextChunked } from "./chunkedAccounts.js";

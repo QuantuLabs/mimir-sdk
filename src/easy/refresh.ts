@@ -1,10 +1,11 @@
+import { Buffer } from "buffer";
 import { Connection, PublicKey, TransactionInstruction } from "@solana/web3.js";
 import type { Address } from "@solana/kit";
 import { buildMimirBetaComputeUnitLimitInstruction, MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID } from "../beta/liveAbi.js";
 import type { MimirBetaInstruction } from "../beta/types.js";
 import { compileMimirBetaTransactionV1 } from "../beta/transactionV1.js";
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, V1_COMPOSITE_MAGIC } from "../v1/decoders.js";
-import { prepareMimirV1ClassicRefresh, prepareMimirV1CompositeRefresh } from "../v1/refresh.js";
+import type { prepareMimirV1ClassicRefresh } from "../v1/refresh.js";
 import { decodePrice, MimirError, readFeeds, rpcCall, type MimirAccount, type Price, type PriceOptions } from "./price.js";
 
 const MAX_COMPUTE_UNITS = 1_400_000;
@@ -25,11 +26,13 @@ const isComposite = (data: Uint8Array) => V1_COMPOSITE_MAGIC.every((b, i) => dat
 
 type Prepared = Awaited<ReturnType<typeof prepareMimirV1ClassicRefresh>>;
 
-const prepareRefresh = (connection: Connection, program: string, account: MimirAccount, payer: string): Promise<Prepared> =>
-  (isComposite(account.data)
+const prepareRefresh = async (connection: Connection, program: string, account: MimirAccount, payer: string): Promise<Prepared> => {
+  const { prepareMimirV1ClassicRefresh, prepareMimirV1CompositeRefresh } = await import("../v1/refresh.js");
+  return (isComposite(account.data)
     ? prepareMimirV1CompositeRefresh(connection, account.address as Address, payer as Address, { programId: program as Address })
     : prepareMimirV1ClassicRefresh(connection, account.address as Address, { programId: program as Address })
   ).catch((e) => { throw MimirError.from(e, { program }); });
+};
 
 /** The in-tx refresh of one or several feeds (addresses or tickers), deduplicated, in the given order. Anyone can refresh. */
 export async function refreshInstructions(feeds: string | readonly string[], opts: RefreshOptions): Promise<MimirRefresh> {

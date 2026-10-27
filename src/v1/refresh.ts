@@ -1,3 +1,4 @@
+import { Buffer } from "buffer";
 import { PublicKey, type Connection } from "@solana/web3.js";
 import { address, type Address } from "@solana/kit";
 import { addressBytes } from "../beta/bytes.js";

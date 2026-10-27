@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash } from "./internal/sha256.js";
 import { PublicKey } from "@solana/web3.js";
 import { freshCanonicalAuthority } from "./internal/canonicalAuthority.js";
 import {

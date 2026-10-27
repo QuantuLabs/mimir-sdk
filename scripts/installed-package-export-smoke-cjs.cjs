@@ -1,4 +1,6 @@
-const sdk = require("@quantulabs/mimir-sdk");
+const sdk = require("@quantulabs/mimir-sdk/advanced");
+const root = require("@quantulabs/mimir-sdk");
+if (typeof root.getPrice !== "function" || "MimirV1" in root) throw new Error("Installed CJS root is not the easy API");
 const beta = require("@quantulabs/mimir-sdk/beta");
 
 if (typeof beta.createMimir8004IdentityAdapter !== "function" || typeof beta.buildMimirBetaCoreTransferV1 !== "function" ||

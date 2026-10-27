@@ -46,15 +46,9 @@ for (const [format, target] of [["esm", betaExport.import], ["cjs", betaExport.r
 }
 
 const browserArtifact = resolve(packageRoot, betaExport.browser);
-const [browserSource, browserMapSource] = await Promise.all([
-  readFile(browserArtifact, "utf8"),
-  readFile(`${browserArtifact}.map`, "utf8"),
-]);
+const browserSource = await readFile(browserArtifact, "utf8");
 assert.doesNotMatch(browserSource, /(?:from|import)\s*["'](?:@solana\/|node:)/);
 assert.doesNotMatch(browserSource, /@solana\/web3\.js/);
-const browserMap = JSON.parse(browserMapSource);
-assert.ok(browserMap.sources.some((path) => path.endsWith("node_modules/@solana/transaction-messages/src/codecs/v1/message.ts")));
-assert.ok(browserMap.sources.some((path) => path.endsWith("node_modules/@solana/transactions/src/codecs/transaction-codec.ts")));
 for (const name of ["transaction-messages", "transactions"]) {
   const dependency = JSON.parse(await readFile(resolve(packageRoot, `node_modules/@solana/${name}/package.json`), "utf8"));
   assert.equal(dependency.version, "7.0.0");
@@ -87,6 +81,6 @@ assert.deepEqual(transaction.packet, {
 
 console.log(JSON.stringify({
   betaRuntimeGraph: results,
-  browser: { target: betaExport.browser, sourceCount: browserMap.sources.length, receipt: "txv1:1:129:129" },
+  browser: { target: betaExport.browser, receipt: "txv1:1:129:129" },
   violationCount: 0,
 }));

@@ -27,7 +27,7 @@ try {
   }));
   const packedFiles = new Set((packed[0].files ?? []).map((entry) => entry.path));
   assert.ok(packedFiles.has("dist/browser/beta.js"));
-  assert.ok(packedFiles.has("dist/browser/beta.js.map"));
+  assert.ok(![...packedFiles].some((path) => path.endsWith(".map")), "no source or declaration maps ship");
   const packedDocs = [...packedFiles].filter((path) => path === "docs" || path.startsWith("docs/"));
   assert.deepEqual(packedDocs.sort(), ["docs/ADVANCED.md", "docs/QUICKSTART.md"]);
   const tarball = join(smokeRoot, packed[0].filename);

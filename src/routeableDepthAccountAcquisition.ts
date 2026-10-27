@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash } from "./internal/sha256.js";
 import { PublicKey, type Commitment } from "@solana/web3.js";
 
 export const ROUTEABLE_DEPTH_ACCOUNT_DATA_HASH_DOMAIN =

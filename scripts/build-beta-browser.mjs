@@ -16,8 +16,6 @@ const result = await build({
   metafile: true,
   outfile: "dist/browser/beta.js",
   platform: "browser",
-  sourcemap: "external",
-  sourcesContent: false,
   target: "es2022",
 });
 const inputs = Object.keys(result.metafile.inputs).map((path) =>
@@ -44,3 +42,17 @@ const v1Forbidden = Object.keys(v1.metafile.inputs).filter((path) =>
   nodeBuiltins.has(path) || path.includes(`node_modules${sep}@solana${sep}web3.js${sep}`) || /src[\\/](existingFeedRows|sourceGraph)\.ts$/.test(path)
 );
 if (v1Forbidden.length > 0) throw new Error(`V1 entry reached Node-only inputs: ${JSON.stringify(v1Forbidden)}`);
+
+// The package root (the easy API) must bundle for a browser with no Node built-in, its lazy refresh path included.
+const root = await build({
+  absWorkingDir: packageRoot,
+  bundle: true,
+  entryPoints: ["src/easy/index.ts"],
+  format: "esm",
+  metafile: true,
+  platform: "browser",
+  target: "es2022",
+  write: false,
+});
+const rootForbidden = Object.keys(root.metafile.inputs).filter((path) => nodeBuiltins.has(path));
+if (rootForbidden.length > 0) throw new Error(`Package root reached Node built-ins: ${JSON.stringify(rootForbidden)}`);

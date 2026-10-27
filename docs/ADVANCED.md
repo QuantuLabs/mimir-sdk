@@ -1,6 +1,10 @@
 # Advanced entry points
 
-The root entry (`@quantulabs/mimir-sdk`) covers reading prices and refreshing them in your transaction. Two subpaths expose the lower layers. They are advanced and **may change in any release**, including a minor one.
+The root entry (`@quantulabs/mimir-sdk`) covers reading prices and refreshing them in your transaction, and bundles for a browser. Three subpaths expose the lower layers. They are advanced and **may change in any release**, including a minor one.
+
+## `@quantulabs/mimir-sdk/advanced`
+
+Moved from the root in 0.6.0: the V0 account codecs, instruction builders, PDAs, source graph, routeable depth, mint oracle and consumer helpers that earlier versions exported from `@quantulabs/mimir-sdk`. It expects a global `Buffer` (Node, or a polyfill in a browser). Replace `from "@quantulabs/mimir-sdk"` with `from "@quantulabs/mimir-sdk/advanced"` for these names.
 
 ## `@quantulabs/mimir-sdk/v1`
 
@@ -21,6 +25,6 @@ Feed creation and ownership, as used by the [Mimir app](https://app.mimirfeeds.i
 
 Creating a feed costs a ticker fee and account rent: see [Fees](https://mimirfeeds.io/docs/guides/fees.html).
 
-## Deprecated root exports
+## Deprecated exports
 
-`createMimirRefreshReadConsumerInstructions`, `createMimirAuditedDirectReadConsumerInstructions` and `createMimirCompositeRefreshReadConsumerInstructions` remain exported for compatibility and are deprecated. Use `withFreshPrice`.
+In `./advanced`: `createMimirRefreshReadConsumerInstructions`, `createMimirAuditedDirectReadConsumerInstructions` and `createMimirCompositeRefreshReadConsumerInstructions` remain exported for compatibility and are deprecated. Use `withFreshPrice`.
