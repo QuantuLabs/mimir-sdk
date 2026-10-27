@@ -1,5 +1,5 @@
 {
- "source": "Synthetic 12-byte ticker postcondition/hash rebase; not a new transaction capture. Original: N1955 C95502 paid composite activate + expired init (archived receipts, activation wire, absent statuses, invalid blockhash, first available block, finalized account closures)",
+ "source": "Synthetic 12-byte ticker postcondition/hash rebase; not a new transaction capture. Original: a paid composite activate + expired init (archived receipts, activation wire, absent statuses, invalid blockhash, first available block, finalized account closures)",
  "receipts": [
   {
    "schema": "mimir-beta-stage-receipt",

@@ -7,7 +7,7 @@ import { encodeMimirFusedRefreshData } from "../src/beta/compositeExecution.js";
 import { bytesAddress } from "../src/beta/bytes.js";
 import { MimirBetaError } from "../src/beta/errors.js";
 
-// N2188-R boundary probes: the simulated CSP post-state must be current at the simulation context and bound to the signed request.
+// Boundary probes: the simulated CSP post-state must be current at the simulation context and bound to the signed request.
 const ages = { maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150 };
 let requested: { minContextSlot?: number } = {};
 const connection = (data: Uint8Array, slot: bigint, account: object) => ({
@@ -23,7 +23,7 @@ const flip = (b: Uint8Array, at: number) => { const x = Uint8Array.from(b); x[at
 
 // Parent probe: the complete 32-account tag-87 executed on the 0adaf281 ELF and its authentic Degraded CSP.
 {
-  const f = JSON.parse(readFileSync(new URL("./fixtures/n2188CompositeTag87Degraded0adaf281.json", import.meta.url), "utf8"));
+  const f = JSON.parse(readFileSync(new URL("./fixtures/compositeTag87Degraded0adaf281.json", import.meta.url), "utf8"));
   const post = Uint8Array.from(Buffer.from(f.postAccount.data[0], "base64"));
   const instruction = { programAddress: f.programId as Address, accounts: f.instruction.accounts, data: Uint8Array.from(Buffer.from(f.instruction.dataHex, "hex")) };
   const probe = (data: Uint8Array, slot: bigint, owner = f.programId) => mimirCompositeBelowFloorPublication(connection(data, slot, { owner }),
@@ -36,9 +36,9 @@ const flip = (b: Uint8Array, at: number) => { const x = Uint8Array.from(b); x[at
   assert.equal(await code(probe(post, BigInt(f.slot), f.payer)), "COMPOSITE_PUBLICATION_NOT_FRESH", "wrong owner");
 }
 
-// Independent reproduction over the N2187 converter cell.
+// Independent reproduction over the 0adaf281 converter cell.
 {
-  const c = JSON.parse(readFileSync(new URL("./fixtures/n2187CompositeDegraded0adaf281.json", import.meta.url), "utf8")).cases["197-clmm-converter"];
+  const c = JSON.parse(readFileSync(new URL("./fixtures/compositeDegraded0adaf281.json", import.meta.url), "utf8")).cases["197-clmm-converter"];
   const b = (s: string) => Uint8Array.from(Buffer.from(s, "base64"));
   const pre = b(c.belowFloor.pre), post = b(c.belowFloor.post), fresh = b(c.recovered.post), p = u64(post, 112);
   const data = encodeMimirFusedRefreshData({ compositeFeedId: pre.subarray(16, 48), expectedConfigRevision: 1n, previousSnapshotRevision: u64(pre, 96),

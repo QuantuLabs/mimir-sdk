@@ -22,7 +22,7 @@ const elf = Uint8Array.from(readFileSync(new URL("./fixtures/abi1/mimir_oracle-d
 const elfSha = hex(await sha256(elf));
 assert.deepEqual([elfSha, elf.length], ["f3d8e5f4a26100b2c54800a560c9174426fa56d7196ef713cb4e4f851f76839e", 1_503_720]);
 const FROZEN_SOURCE_COMMIT = "1fdb4970eccb27516d3fd6d83b5588d7074dc052";
-// bank-r3 fused-phones-onetx-open on that ELF: tag-88 BEGIN+SEAL for PHONES (N3 CPMM), 97,048 CU; census is the SDK TxV1 compile.
+// A bank replay of a fused PHONES creation on that ELF: tag-88 BEGIN+SEAL for PHONES (N3 CPMM), 97,048 CU; census is the SDK TxV1 compile.
 const phonesInit = JSON.parse(readFileSync(new URL("./fixtures/abi1/phones-init-packet.json", import.meta.url), "utf8")) as
   { payer: Address; instructions: { programAddress: Address; accounts: MimirBetaInstruction["accounts"]; dataHex: string }[] };
 const phonesInitIxs: MimirBetaInstruction[] = phonesInit.instructions.map((ix) => ({ ...ix, data: fromHex(ix.dataHex) }));
@@ -328,7 +328,7 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
   const cases = [];
   for (const name of fixtureNames) {
     const fx = JSON.parse(readFileSync(new URL(`./fixtures/exportedRefresh/${name}`, import.meta.url), "utf8"));
-    // N2368 attested headers for admission only; preserve historical execution receipts.
+    // Attested headers for admission only; preserve historical execution receipts.
     const generationHeaders: Record<string, string> = name === "classic-orca-e9.json" || name === "composite-mode3-orca-damm.json" ? {
       CtXfPzz36dH5Ws4UYKZvrQ1Xqzn42ecDW6y8NKuiN8nD: "AwAAACiXPxsAAAAAAezGza8ikrL73BJf2nvfj0M3epeaxgn4Is0mUqub30T8",
       AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH: "AwAAAM58PhsAAAAAAf7zIERSwsjzdXXYp+ML0Up9cSrp+/GpLweE+SsvY2H6",

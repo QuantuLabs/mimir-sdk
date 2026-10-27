@@ -1,6 +1,6 @@
 // Generic caller prefix: caller-owned instructions compiled ahead of one reviewed Classic activation in the same atomic
 // Transaction v1. A mocked activation core behind a stand-in purchase (an opaque swap that credits the burn source), its
-// typed refusals, the D4 opcode scope, and the no-prefix flow pinned to golden captures from SDK 0.4.0-onetx.102.
+// typed refusals, the D4 opcode scope, and the no-prefix flow pinned to golden captures from SDK 0.4.0.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createKeyPairFromPrivateKeyBytes, signBytes } from "@solana/keys";
@@ -151,7 +151,7 @@ const section = async (name: string, run: () => Promise<void>) => {
   }
 };
 
-// Legacy: no caller prefix, every review hash, compiled byte and reconciliation verdict equals the 0.4.0-onetx.102 capture.
+// Legacy: no caller prefix, every review hash, compiled byte and reconciliation verdict equals the SDK 0.4.0 capture.
 await section("legacy golden (no prefix)", async () => {
   const before = coreBefore(7n), after = coreAfter(7n - BURN);
   const legacy = await reviewWith(before, after);

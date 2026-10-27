@@ -99,20 +99,20 @@ console.log("current point: module review transitions ok");
 
 import { readFileSync } from "node:fs";
 import { decodeSourceObservationRingV1Header } from "../src/codec.js";
-const n618 = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/n618/${name}`, import.meta.url)));
-const nativeRing = n618("point-ring.bin");
+const pointFixture = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/current-point/${name}`, import.meta.url)));
+const nativeRing = pointFixture("point-ring.bin");
 assert.equal(decodeSourceObservationRingV1Header(nativeRing).minSlotGap, 0);
 const gap2Ring = nativeRing.slice(); new DataView(gap2Ring.buffer).setUint16(60, 2, true);
 assert.throws(() => decodeSourceObservationRingV1Header(gap2Ring), /InvalidSourceRing/);
 import { decodeFeedSnapshotHeader } from "../src/codec.js";
-const nativeSnapshot = n618("point-snapshot.bin");
+const nativeSnapshot = pointFixture("point-snapshot.bin");
 const nativeDecoded = api.decodeMimirCurrentPointSource7Snapshot(nativeSnapshot);
 assert.equal(nativeDecoded.status === "fresh" && nativeDecoded.floorBudgetNative, 400n);
 assert.equal(decodeFeedSnapshotHeader(nativeSnapshot).capModelVersion, 2);
 const v0Snapshot = nativeSnapshot.slice(); v0Snapshot[420] = 0;
 assert.throws(() => api.decodeMimirCurrentPointSource7Snapshot(v0Snapshot), /InvalidCurrentPointSource7Snapshot/);
 assert.throws(() => decodeFeedSnapshotHeader(v0Snapshot));
-const nativePoint = api.decodeMimirCurrentPointModule(n618("point-module.bin"));
+const nativePoint = api.decodeMimirCurrentPointModule(pointFixture("point-module.bin"));
 const zeroed = new Uint8Array(32);
 for (const patch of [{ context: zeroed }, { sourceConfig: zeroed }, { planHash: zeroed }, { record: { ...nativePoint.record, fingerprint: zeroed } }])
   assert.throws(() => api.encodeMimirCurrentPointModule({ ...nativePoint, ...patch }), /INVALID_IDENTITY/);

@@ -175,7 +175,7 @@ for (const [verify, key] of [[verifyCpmmExecutableGeneration, "cpmm"], [verifyOr
 }
 
 {
-  const capture = JSON.parse(readFileSync(new URL("./fixtures/devnet-raydium-amm-v4-1wC1zR8P-n1457.json", import.meta.url), "utf8"));
+  const capture = JSON.parse(readFileSync(new URL("./fixtures/devnet-raydium-amm-v4-1wC1zR8P-coherent.json", import.meta.url), "utf8"));
   const rows = Object.entries(capture.accounts as Record<string, { owner: Address; executable: boolean; data: [string] }>).map(([address, row]) =>
     ({ address: address as Address, owner: row.owner, executable: row.executable, data: new Uint8Array(Buffer.from(row.data[0], "base64")) }));
   const descriptor = mimirBetaCaptureScanDescriptors("devnet").find((d) => d.family === "raydium-amm-v4")!;

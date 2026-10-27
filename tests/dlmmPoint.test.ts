@@ -12,7 +12,7 @@ const array = (local: number, bins: Readonly<Record<number, [bigint, bigint]>>) 
   for (const [i, [x, y]] of Object.entries(bins)) { v.setBigUint64(56 + (local + Number(i)) * 144, x, true); v.setBigUint64(56 + (local + Number(i)) * 144 + 8, y, true); }
   return a;
 };
-// AUDIT.v1 B1 regression tuple (§2.2.1, H2a): s=1, a=-404 923 (array -5785, local 27), X = base 12/6, v0.
+// Regression tuple: s=1, a=-404 923 (array -5785, local 27), X = base 12/6, v0.
 const a = -404_923;
 assert.deepEqual([meteoraDlmmPriceFromIdX64(a, 1), meteoraDlmmPriceFromIdX64(a + 1, 1), meteoraDlmmPriceFromIdX64(a + 49, 1)], [47n, 48n, 48n]);
 const b1 = meteoraDlmmPointDepth({ activeArray: array(27, { 0: [1n, 25n], 1: [9_999_999_999_999_999_999n, 0n] }), active: a, binStep: 1, tokenXIsBase: true,

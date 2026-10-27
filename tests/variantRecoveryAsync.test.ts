@@ -4,7 +4,7 @@ import { deriveMimirBetaClassicFeedId, recoverMimirBetaFeedVariant, recoverMimir
 import type { Address } from "@solana/kit";
 
 const mint = (seed: number) => {
-  const bytes = createHash("sha256").update(`n994-${seed}`).digest();
+  const bytes = createHash("sha256").update(`variant-${seed}`).digest();
   const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
   let n = BigInt(`0x${bytes.toString("hex")}`), out = "";
   while (n > 0n) { out = alphabet[Number(n % 58n)] + out; n /= 58n; }

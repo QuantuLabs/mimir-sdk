@@ -1,5 +1,5 @@
 {
-  "schema": "n1514-exported-refresh-fixture-v1",
+  "schema": "exported-refresh-fixture-v1",
   "label": "tag89-exported-recurring-publish",
   "target": {
     "kind": "classic",

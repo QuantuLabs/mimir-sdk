@@ -8,7 +8,7 @@ import { mimirDlmmVisibleFitOrder } from "../src/beta/creation.js";
 import { bytesAddress } from "../src/beta/bytes.js";
 import type { MimirBetaEligiblePool } from "../src/beta/discovery.js";
 
-// Tag-87 producer keys per N2147/N2152: DLMM routeable (3 arrays) vs native visible (1 array); G/PD pins shared by every DLMM row.
+// Tag-87 producer keys: DLMM routeable (3 arrays) vs native visible (1 array); G/PD pins shared by every DLMM row.
 const key = (s: string) => bytesAddress(new Uint8Array(createHash("sha256").update(`role:${s}`).digest())) as Address;
 type Row = readonly [adapterType: number, version: number, width: number, dlmm?: boolean, point?: boolean];
 const Oq: Row = [0, 0, 9], M: Row = [7, 0, 3], C1n: Row = [1, 1, 9], Pc: Row = [2, 0, 4], P1: Row = [6, 1, 9, false, true];

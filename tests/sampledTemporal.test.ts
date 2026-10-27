@@ -6,7 +6,7 @@ import { decodeFeedSnapshotHeader as decodeCodecSnapshotHeader, verifySnapshotHe
 import * as api from "../src/internal/sampledTemporalCore.js";
 import { runSampledTemporalVectorParity } from "./sampledTemporalVectors.mjs";
 
-const checks = runSampledTemporalVectorParity(api, new URL("./fixtures/n536", import.meta.url).pathname);
+const checks = runSampledTemporalVectorParity(api, new URL("./fixtures/sampled-temporal", import.meta.url).pathname);
 assert.equal(checks, 182);
 console.log(`sampled temporal vectors: ${checks} checks`);
 {
@@ -83,7 +83,7 @@ const band50 = pointOnlyRing(4); new DataView(band50.buffer).setUint16(RING_OFFS
 assert.throws(() => decodeMimirBrowserSourceRingV1(band50), /InvalidSourceRing/);
 const economicPointOnly = pointOnlyRing(4); new DataView(economicPointOnly.buffer).setBigUint64(RING_OFFSETS.lastEconLossFloorNative, 1n, true);
 assert.throws(() => decodeMimirBrowserSourceRingV1(economicPointOnly), /InvalidSourceRing/);
-for (const fixture of JSON.parse(readFileSync(new URL("./fixtures/n536/captured_abi.json", import.meta.url), "utf8"))) {
+for (const fixture of JSON.parse(readFileSync(new URL("./fixtures/sampled-temporal/captured_abi.json", import.meta.url), "utf8"))) {
   const ring = Uint8Array.from(Buffer.from(fixture.ring_point_only_hex, "hex"));
   assert.equal(decodeMimirBrowserSourceRingV1(ring).pointOnly, true, fixture.id);
   const ordinary = ring.slice(); ordinary[12] = 0;
@@ -146,7 +146,7 @@ assert.throws(() => decodeMimirBrowserSourceRingV1(authenticated), /InvalidSourc
 }
 console.log("sampled mixed CLMM+AMMv4 / zero-fee readiness ok");
 
-for (const fixture of JSON.parse(readFileSync(new URL("./fixtures/n536/captured_abi.json", import.meta.url), "utf8"))) {
+for (const fixture of JSON.parse(readFileSync(new URL("./fixtures/sampled-temporal/captured_abi.json", import.meta.url), "utf8"))) {
   const snapshot = Uint8Array.from(Buffer.from(fixture.source6_snapshot_hex, "hex"));
   assert.equal(decodeFeedSnapshotHeader(snapshot).snapshotSource, 6, fixture.id);
   const economic = snapshot.slice(); economic[440] = 1;

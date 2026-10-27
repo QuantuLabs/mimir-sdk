@@ -1808,7 +1808,7 @@ assert.ok(pointIxs.some((instruction) => instruction.data[0] === 78 && instructi
   const overflow = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
     creationBoundary: { source: "pumpswap-v1", token2022Side: "base" }, pools, simulatedPointOnlyRing: true, temporalMode: "current-point", pointProbe: "err" });
   assert.deepEqual(overflow.plan.steps.map((step) => step.stepId), ["classic:proposal-init", "classic:activate", "classic:ready"]);
-  // N2195 S-A: 3-4 point sources stage the proposal ahead, so no fused probe runs against its absent account (was tag 80 Custom 2 escaping).
+  // 3-4 point sources stage the proposal ahead, so no fused probe runs against its absent account (was tag 80 Custom 2 escaping).
   for (const count of [3, 4]) {
     const absentProbe = { value: null as string | null };
     const staged = await creationFixture(1, [governanceAuthority], "classic", addr(9), {
@@ -2859,7 +2859,7 @@ await proveSignerVectorLineage("classic", r35Classic.plan.steps, [
     } }) };
     await assert.rejects(() => creationFixture(2, [governanceAuthority, approver], "classic", addr(9), { ...resume, confirmedRpc: bad }), /postcondition/);
   }
-  // N2195 B-U02: the paid proposal-init confirmed after the frozen pool evidence expired; resume re-proves fresh evidence for the
+  // The paid proposal-init confirmed after the frozen pool evidence expired; resume re-proves fresh evidence for the
   // same frozen pools (draft unchanged, no second proposal-init) instead of POOL_STALE.
   const late = r35Classic.selectedPools!.reduce((slot, pool) => pool.validThroughSlot > slot ? pool.validThroughSlot : slot, 0n) + 2n;
   const lateRpc = { ...rpc,
@@ -3075,7 +3075,7 @@ assert.deepEqual([stagedTx3.plan.draftHash, stagedTx3.next, stagedTx3.reconcilia
     configuredStateReceipt: r1, observations: [observe(r1)] });
   assert.equal(spent.next!.step.stepId, "composite:init", "continuation needs no repeated activation collateral");
   const r2 = await signedStageReceipt(s2.next!);
-  // N2374: processed status context stays ahead of finalized; an expired, never-landed init must resume once.
+  // Processed status context stays ahead of finalized; an expired, never-landed init must resume once.
   {
     const finalizedTip = compositeSimulationSlot + 100n; const processedTip = finalizedTip + 32n;
     const activation = finalizedActivationRpc(s1.next!, r1, activationCapture, compositeSimulationSlot, compositeSimulationUnixTs);
@@ -3872,32 +3872,32 @@ console.log("beta creation-stage tests passed");
   assert.deepEqual(floors, [5n, 9n, 9n], "root global context uses the maximum independently assembled slot");
 }
 
-// N2195 S-A wire (R030 class): the refused probe packet activates (tag 80) a proposal that no earlier instruction in it creates.
+// Wire: the refused probe packet activates (tag 80) a proposal that no earlier instruction in it creates.
 {
-  const wire = fs.readFileSync(new URL("./fixtures/n2195-sa-classic-c63f9a22653d7377.b64", import.meta.url), "utf8").trim();
+  const wire = fs.readFileSync(new URL("./fixtures/point-proposal-classic-c63f9a22653d7377.b64", import.meta.url), "utf8").trim();
   const mimir = decodeMimirInstructions(wire, address("TYo5SEVfHyFzpjsbFVzNFKTnmLdBvdYjLxmnv32iQ9r"));
   assert.deepEqual(mimir.map(({ data }) => data[0]), [80, 90, 90, 89]);
   assert.equal(mimir.some(({ data }) => data[0] === 78), false, "no proposal-init/append ahead of the activation");
   assert.equal(mimir[0]!.accounts[1], address("5crmah34Fm25LndUiWJzCwZxihggd8pExQktDiKxSHxP"));
 }
 
-// N2195 S-C: compositions whose non-spot venue groups can never exceed 5000 bps refuse typed; R079-like data readiness passes admission.
+// Compositions whose non-spot venue groups can never exceed 5000 bps refuse typed; data readiness passes admission.
 {
   const m = (...modes: number[]) => modes.map((mode) => ({ mode: mode as 0 }));
   const refuse = (modes: number[], groups: number[]) => assert.throws(() => assertMimirClassicBoundedMajorityPossible(m(...modes), groups, modes.length),
     code("CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT"));
-  refuse([2, 0, 2], [1, 0, 1]); // R069 CLMM native + Orca spot + CPMM native
-  refuse([2, 0], [1, 2]); // R242 CPMM native + DAMM spot
-  refuse([0, 2, 0], [1, 2, 2]); // R243 CLMM spot + DLMM native + DAMM spot
+  refuse([2, 0, 2], [1, 0, 1]);  // CLMM native + Orca spot + CPMM native
+  refuse([2, 0], [1, 2]);  // CPMM native + DAMM spot
+  refuse([0, 2, 0], [1, 2, 2]);  // CLMM spot + DLMM native + DAMM spot
   refuse([5, 0, 1], [1, 0, 2]); // point leg in one of three groups
   refuse([2, 0, 2, 0], [0, 1, 2, 3]);
-  assertMimirClassicBoundedMajorityPossible(m(2, 0, 2), [2, 1, 1], 3); // R079 DLMM native + CLMM spot + CPMM native
+  assertMimirClassicBoundedMajorityPossible(m(2, 0, 2), [2, 1, 1], 3); // DLMM native + CLMM spot + CPMM native
   assertMimirClassicBoundedMajorityPossible(m(0, 0), [0, 1], 2); // all spot: atomic-lite path
   assertMimirClassicBoundedMajorityPossible(m(5, 2, 0), [1, 2, 0], 3);
   assertMimirClassicBoundedMajorityPossible(m(2, 0), [1, 2], 1); // quorum shapes are not mixed-majority bound here
 }
 
-// N2195 S-B: a fresh composite whose canonical root already exists refuses typed with the existing address and ticker, before simulation.
+// A fresh composite whose canonical root already exists refuses typed with the existing address and ticker, before simulation.
 {
   const args = { successfulCompositeActivation: true as const, componentCount: 2 as const };
   const created = await creationFixture(1, [creator], "composite", addr(9), args);
@@ -3910,10 +3910,10 @@ console.log("beta creation-stage tests passed");
   assert.match(duplicate.message, new RegExp(`\\(${common.ticker}\\)`));
   assert.equal(calls.simulation, 0);
 }
-console.log("N2195 repro tests passed");
+console.log("probe and composition refusal tests passed");
 
 
-// N2451: a landed native-bounded activation resumes to its own reconciliation; the pre-sign gates never refuse our own landed state.
+// A landed native-bounded activation resumes to its own reconciliation; the pre-sign gates never refuse our own landed state.
 {
   const observationData = (pool: Address, age: bigint) => { const d = new Uint8Array(4_075); const v = new DataView(d.buffer);
     d.set([122, 174, 197, 53, 129, 9, 165, 132]); d[8] = 1; v.setUint16(9, 1, true); d.set(addressBytes(pool), 11);
@@ -3954,9 +3954,9 @@ console.log("N2195 repro tests passed");
   const waiting = new MimirClassicNativeNotReadyError(notReady.readiness, true);
   assert.match(waiting.message, /^CLASSIC_NATIVE_NOT_READY:activation done; waiting for a fresh swap to publish: row 0/);
 }
-console.log("N2451 creation resume tests passed");
+console.log("creation resume tests passed");
 
-// N2528: multi-transaction composite journey — one atomic child activation core per missing Classic, then the root from live references.
+// Multi-transaction composite journey — one atomic child activation core per missing Classic, then the root from live references.
 {
   const { MimirBetaCollateralRequiredError } = await import("../src/beta/errors.js");
   const childPools = (count: number) => Array.from({ length: count }, (_, index) => ({ ...liveCapacityPool, baseMint: addr(74 + index) }));
@@ -4009,7 +4009,7 @@ console.log("N2451 creation resume tests passed");
     [["child:0", 0], ["child:1", 0], ["child:2", 0], ["root", 0]]);
   assert.ok(Object.isFrozen(funding.compositeJourney) && funding.compositeJourney!.packets.length >= 4);
   assert.equal(JSON.stringify(funding.compositeJourney, (_, v) => typeof v === "bigint" ? v.toString() : v).includes("serializedTransaction"), false);
-  console.log("N2528 composite journey preparation tests passed");
+  console.log("composite journey preparation tests passed");
 
   // Receipt-bound continuation: a pending child blocks; processed status only provisionally unlocks the next child.
   const first = await journey(2);
@@ -4073,5 +4073,5 @@ console.log("N2451 creation resume tests passed");
     fundingPayerLamports: 30_000_000n, simulationAccountOverrides: await identityProbePoststate([addr(50), addr(51), asset], 30_000_000n, 1) }).catch((e: unknown) => e);
   assert.ok(perGroup instanceof MimirBetaCollateralRequiredError && perGroup.fundingCosts, String(perGroup));
   assert.equal(perGroup.fundingCosts.identityLamports, estimated.fundingCosts.identityLamports);
-  console.log("N2528 composite journey continuation tests passed");
+  console.log("composite journey continuation tests passed");
 }

@@ -10,7 +10,7 @@ const spot = deriveMimirFusedRecipe({ role: "component", adapterType: 2, adapter
 assert.deepEqual([dual.temporalKind, dual.mode, dual.externalWidth, dual.bindingWidth, dual.requiresInstructionsSysvar, mimirStaticSealWidth(dual)], [6, 2, 7, 4, true, 4]);
 assert.equal(mimirAdmittedRecipe({ ...dual, converterRow: false }).tag77Roles, 5);
 throwsAbi(() => deriveMimirFusedRecipe({ role: "converter", adapterType: 2, adapterVersion: 0, externalWidth: 7, minSlotGap: 1, accountsBindingVersion: 1, dual: true }), /Unsupported/);
-// V2 geometry (N2168 §7.2): Cu×5 10,037 / proof 484, Cu×2 4,130 / 232; V1 unchanged.
+// V2 geometry: Cu×5 10,037 / proof 484, Cu×2 4,130 / 232; V1 unchanged.
 const l5 = mimirCompositeExecutionLayout(Array(5).fill(dual), []);
 assert.deepEqual([l5.version, l5.exactLength, l5.proofLength, l5.growCount], [2, 10_037, 484, 0]);
 assert.deepEqual([mimirCompositeExecutionLayout([dual, dual], []).exactLength, mimirCompositeExecutionLayout([dual, dual], []).proofLength], [4_130, 232]);

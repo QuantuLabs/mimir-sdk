@@ -1,6 +1,6 @@
 {
  "elfSha256": "0adaf281ad67d40de3190195054694e71f58972bec99d1aaad7399f27ff48c3d",
- "source": "N2187 n2187_cells.py rerun with raw CSP dump (CELLS-RAW-0adaf281.json)",
+ "source": "exact-ELF 0adaf281 cell replay with raw CSP dump",
  "cases": {
   "148-orca-component": {
    "cell": 148,

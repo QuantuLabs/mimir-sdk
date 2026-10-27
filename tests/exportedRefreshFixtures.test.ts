@@ -4,7 +4,7 @@ import { PublicKey, type Connection } from "@solana/web3.js";
 import { MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS } from "../src/beta/classicExecution.js";
 import { createMimirRefreshGroupBuilder } from "../src/refreshGroup.js";
 
-// Recurring tag-89/tag-87 from real sealed executions (N1514 bank runs): the exported builder must reproduce the instructions the program accepted.
+// Recurring tag-89/tag-87 from real sealed executions (bank runs): the exported builder must reproduce the instructions the program accepted.
 const dir = new URL("./fixtures/exportedRefresh/", import.meta.url);
 for (const name of fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort()) {
   const fx = JSON.parse(fs.readFileSync(new URL(name, dir), "utf8"));

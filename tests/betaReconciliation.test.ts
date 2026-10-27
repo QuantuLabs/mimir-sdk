@@ -1066,7 +1066,7 @@ async function balanceFixture(args: {
   }
 }
 
-// Paid composite activate + expired init (archived N1955 C95502 receipts, activation wire and finalized closures).
+// Paid composite activate + expired init (archived receipts, activation wire and finalized closures).
 // Account context metadata is mocked above the caller floor; archived bytes are not a historical proof at that slot.
 {
   const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/compositeExpiredInitChain.json", import.meta.url), "utf8"),

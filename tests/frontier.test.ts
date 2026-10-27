@@ -38,9 +38,9 @@ assert.throws(() => decodeFeedSnapshotHeader(hex(vectors.find(v => v.name === "n
 const row = (index: number, kind: number, group: number, window: [bigint, bigint] | null, times: bigint[] = [], score: [bigint, bigint] = [1n, 1n]): MimirFrontierRow =>
   ({ index, kind, group, window, score: kind === 9 ? [0n, 0n, index] : [...score, index], rowFloor: window ? 32n : null, times });
 const lo = 1_799_999_880n, hi = 1_800_000_000n, t13 = Array.from({ length: 13 }, (_, i) => lo + 10n * BigInt(i));
-const n693 = (g: number[]) => [row(0, 0, g[0]!, null, [], [0n, 0n]), row(1, 9, g[1]!, [lo, hi], t13), row(2, 4, g[2]!, [lo, hi]), row(3, 5, g[3]!, [lo, hi])];
-assert.ok(!frontierSelectedClipOk(n693([1, 1, 2, 3]), 15n));
-assert.ok(frontierSelectedClipOk(n693([1, 4, 2, 3]), 15n));
+const cohort = (g: number[]) => [row(0, 0, g[0]!, null, [], [0n, 0n]), row(1, 9, g[1]!, [lo, hi], t13), row(2, 4, g[2]!, [lo, hi]), row(3, 5, g[3]!, [lo, hi])];
+assert.ok(!frontierSelectedClipOk(cohort([1, 1, 2, 3]), 15n));
+assert.ok(frontierSelectedClipOk(cohort([1, 4, 2, 3]), 15n));
 const t16 = Array.from({ length: 16 }, (_, i) => 1_000n + 10n * BigInt(i));
 assert.ok(!frontierSelectedClipOk([row(0, 9, 1, [1_000n, 1_119n], t16)], 1n) && frontierSelectedClipOk([row(0, 9, 1, [1_000n, 1_120n], t16)], 1n));
 assert.ok(!frontierSelectedClipOk([row(0, 9, 1, [1_000n, 1_150n], t16.slice(0, 12))], 1n) && frontierSelectedClipOk([row(0, 9, 1, [1_000n, 1_150n], t16.slice(0, 13))], 1n));

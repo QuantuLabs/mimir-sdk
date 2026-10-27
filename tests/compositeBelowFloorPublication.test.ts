@@ -10,10 +10,10 @@ import { encodeMimirFusedRefreshData } from "../src/beta/compositeExecution.js";
 import { bytesAddress } from "../src/beta/bytes.js";
 import { decodeMimirBrowserCompositePublication, decodeMimirBrowserCompositeSnapshotHeader } from "../src/internal/nativeMonoRefreshCore.js";
 
-// Exact-ELF 0adaf281 tag-87 CSP pre/post states (N2187 cells 148/197), liquidity/4 at the same price.
+// Exact-ELF 0adaf281 tag-87 CSP pre/post states (cells 148/197), liquidity/4 at the same price.
 type Step = { pre: string; post: string | null; result: string };
 type Case = { programId: Address; payer: Address; snapshot: Address; belowFloor: Step; sustained: Step; recovered: Step; malformed: Step };
-const fixture = JSON.parse(readFileSync(new URL("./fixtures/n2187CompositeDegraded0adaf281.json", import.meta.url), "utf8")) as { cases: Record<string, Case> };
+const fixture = JSON.parse(readFileSync(new URL("./fixtures/compositeDegraded0adaf281.json", import.meta.url), "utf8")) as { cases: Record<string, Case> };
 const bytes = (b64: string) => Uint8Array.from(Buffer.from(b64, "base64"));
 const rev = (b: Uint8Array) => Buffer.from(b).readBigUInt64LE(96);
 const slot = (b: Uint8Array) => Buffer.from(b).readBigUInt64LE(112);
@@ -47,8 +47,8 @@ for (const [name, c] of Object.entries(fixture.cases)) {
   assert.equal(c.malformed.post, null); assert.match(c.malformed.result, /Custom\(54\)/);
 }
 
-// Exact-ELF 97df1a34 Degraded NO_PRICE CSPs (N2207 cells): retained price aged out, predecessor carried, byte 319 = 2, clocks expired.
-const noPrice = JSON.parse(readFileSync(new URL("./fixtures/n2207CompositeNoPrice97df1a34.json", import.meta.url), "utf8")) as
+// Exact-ELF 97df1a34 Degraded NO_PRICE CSPs (cell replay): retained price aged out, predecessor carried, byte 319 = 2, clocks expired.
+const noPrice = JSON.parse(readFileSync(new URL("./fixtures/compositeNoPrice97df1a34.json", import.meta.url), "utf8")) as
   { cases: Record<string, { post: string; contextSlot: string; rowsMask: number }> };
 for (const [name, n] of Object.entries(noPrice.cases)) {
   const post = bytes(n.post), at = { ...bind(post, rev(post)), contextSlot: BigInt(n.contextSlot) };

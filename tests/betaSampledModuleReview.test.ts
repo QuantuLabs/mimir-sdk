@@ -108,7 +108,7 @@ const tightRun = (feed: MimirBetaAccount) => sampledModuleSpecs({ specified: [ri
     module(tightBytes), feed, planAccount], payer, programId, rpc });
 assert.equal((await tightRun(feedAccount(80)))[0]!.sampledTransition.bandLimitBps, 80);
 await assert.rejects(tightRun(feedAccount()), /codec/);
-for (const fixture of JSON.parse(readFileSync(new URL("./fixtures/n536/captured_abi.json", import.meta.url), "utf8"))) {
+for (const fixture of JSON.parse(readFileSync(new URL("./fixtures/sampled-temporal/captured_abi.json", import.meta.url), "utf8"))) {
   const pointOnly = Uint8Array.from(Buffer.from(fixture.ring_point_only_hex, "hex"));
   await createMimirBetaReconciliationSemanticHash({ codec: "source-ring-v1", address: ringAddress, account: { ...ring(0n), data: pointOnly },
     transactionSlot: new DataView(pointOnly.buffer).getBigUint64(64, true), blockTime: null });

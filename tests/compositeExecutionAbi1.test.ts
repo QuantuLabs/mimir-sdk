@@ -177,7 +177,7 @@ assert.equal(sampleIx.accounts.at(-1)!.address, MIMIR_INSTRUCTIONS_SYSVAR_ID); a
 throwsAbi(() => buildMimirFusedCompositeRefreshInstruction({ ...fixed, componentExternals: [comp[0]!.externals, comp[1]!.externals],
   request: { ...req, nextSnapshotRevision: 7n, maxRefreshFeeLamports: 0n } }), /mode-4/);
 
-// Execution-state decoder over exact frozen-ELF images (f3d8e5f4…, 1fdb497; bank-r3 fused-phones-onetx-open, PHONES N3 CPMM):
+// Execution-state decoder over exact frozen-ELF images (f3d8e5f4…, 1fdb497; bank replay of a fused PHONES creation, N3 CPMM):
 // post-Seal (rings/modules zero = absent) and post-tag-87 (rings written), then one mutation per embedded field.
 const frozen = (name: string) => fromHex(readFileSync(new URL(`./fixtures/abi1/${name}.hex`, import.meta.url), "utf8"));
 const sealed = frozen("phones-execution-post-seal"), image = frozen("phones-execution-post-tag87");

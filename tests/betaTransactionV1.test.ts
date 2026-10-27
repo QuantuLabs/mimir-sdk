@@ -1063,7 +1063,7 @@ console.log("beta Transaction v1 tests passed");
   console.log("beta Transaction v1 wallet-first guard tests passed");
 }
 
-// Solflare COLA-paid creation (real N2515 bytes): payer guard, then a token-account guard on the reviewed collateral account.
+// Solflare COLA-paid creation (real bytes): payer guard, then a token-account guard on the reviewed collateral account.
 {
   const fixture = JSON.parse(readFileSync(new URL("./fixtures/solflareGuardColaCreation.json", import.meta.url), "utf8"));
   const messageOf = (b64: string) => new Uint8Array(getTransactionDecoder().decode(Buffer.from(b64, "base64")).messageBytes);

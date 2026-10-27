@@ -1,5 +1,5 @@
 export const PUMPSWAP_REAL_287_SOURCE =
-  "pool and vaults: mimir-n631-audit-launchpad-spec-sol61max-20261002/evidence/pump-migration-replay-boost-tail.json post (migrate_v2 exact-ELF replay); mints and global config: mimir-n620-opusmax-launchpad-spec-20261002/sim/accounts_completed";
+  "pool and vaults: post-state of a migrate_v2 exact-ELF replay; mints and global config: mainnet reads of the same migration";
 
 export const PUMPSWAP_REAL_287_ACCOUNTS = [
   { address: "FiywuXr9JSXsHLsw22ThFbMerYmJohXCp2JJ2sjV3Xqn", owner: "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA", data: Buffer.from("f19a6d0411b16dbcfe00007ce52a7525e8a5f62a2a0663137cfba6a71dde4dfbba21778d06d16ef469c63bcbe52e4e504864e0814f258afde28c805e0b7e40bd059cdeb426f7a41465d01f069b8857feab8184fb687f634618c035dac439dc1aeb3b5598a0f00000000001ef5996f499ea3003d6036b16570e0c83f30f8431fdf88dd3fca5ea9784b501582ab62c231e9bbeb5443913b7fbb83593aa952b47e106ef17cd3db066835cd05551af313883197b1031c30249244f1e12a5a23df3878b1707df019231c09ea578ffcf6d59d003000093bd4f509b0977a8a07332e392350775d63078ac2b64d3e9be69f85e6429b6da000042471e180400000000000000000000000000000000000000000000000000000000000000000000000000", "hex") },

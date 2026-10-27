@@ -10,8 +10,8 @@ import type { Address } from "@solana/kit";
 
 // The indexer's 13 main9 Degraded shapes (wt-v1w3-idx-b4 display-stream-main9-compat): the SDK must read exactly what main9 state.rs reads.
 const fx = (n: string) => JSON.parse(readFileSync(new URL(`./fixtures/main9Degraded/${n}`, import.meta.url), "utf8"));
-const launch = fx("n2224Launch11396fa4.json") as { programId: string; cases: Record<string, { data: string }> };
-const vectors = fx("n673-liveness-snapshot-vectors.json") as Array<{ name: string; hex: string }>;
+const launch = fx("launch11396fa4.json") as { programId: string; cases: Record<string, { data: string }> };
+const vectors = fx("liveness-snapshot-vectors.json") as Array<{ name: string; hex: string }>;
 const program = new PublicKey(launch.programId);
 const csp = (name: string) => Buffer.from(launch.cases[name]!.data, "base64");
 const snp = (name: string) => Buffer.from(vectors.find((v) => v.name === name)!.hex, "hex");

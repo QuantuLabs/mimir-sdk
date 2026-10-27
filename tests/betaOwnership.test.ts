@@ -473,7 +473,7 @@ const claimFinalized = (wire: Uint8Array, err: unknown, preBalances: readonly nu
 });
 const rewrittenClaims: Array<[string, Uint8Array]> = [
   ["unchanged", preparedClaim.transaction.serializedMessage],
-  ["N1729 config priority fee 14000 -> 28000", encodeClaim({ ...claimCompiled,
+  ["config priority fee 14000 -> 28000", encodeClaim({ ...claimCompiled,
     configValues: claimCompiled.configValues.map((value, at) => at === 0 ? { ...value, value: 28000n } : value) as ClaimV1["configValues"] })],
   ["config CU limit", encodeClaim({ ...claimCompiled, configValues: claimCompiled.configValues.map((value, at) =>
     at === claimCompiled.configValues.length - 2 ? { kind: "u32", value: 200_000 } : value) as ClaimV1["configValues"] })],

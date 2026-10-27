@@ -108,7 +108,7 @@ const verify = (data: Uint8Array, cfg = config(), readerPolicy: MimirConsumerRea
   const boundsVerdict = verify(bounds);
   assert.equal(!boundsVerdict.ok && "error" in boundsVerdict && boundsVerdict.error, "InvalidAccountData");
   const { readFileSync } = await import("node:fs");
-  const point = new Uint8Array(readFileSync(new URL("./fixtures/n618/point-snapshot.bin", import.meta.url))), h = decodeFeedSnapshotHeader(point), pointCfg = config();
+  const point = new Uint8Array(readFileSync(new URL("./fixtures/current-point/point-snapshot.bin", import.meta.url))), h = decodeFeedSnapshotHeader(point), pointCfg = config();
   pointCfg.set(h.feedId, 16); pointCfg[116] = h.riskTier; pointCfg[120] = h.sourceCount; pointCfg[121] = h.venueCount; pointCfg[122] = h.correlationGroupCount;
   u16(pointCfg, 124, 0); pointCfg.set(h.anchorPolicyHash, 232); pointCfg.set(h.nativeExceptionHash, 264);
   const pointArgs = { data: point, config: pointCfg, check: { ...check, expectedSnapshotSource: 7 } as never, clockSlot: h.snapshotSlot, maxPublicationAgeSlots: 0 };

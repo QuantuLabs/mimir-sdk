@@ -15,7 +15,7 @@ assert.equal(mimirClassicSnapshotCodec([["obs"]], [null]), "bounded-feed-snapsho
 
 const programId = "MiMiR11111111111111111111111111111111111111" as Address;
 const snapshotAddress = "SnapShot1111111111111111111111111111111111" as Address;
-const pointSnapshot = new Uint8Array(readFileSync(new URL("./fixtures/n618/point-snapshot.bin", import.meta.url)));
+const pointSnapshot = new Uint8Array(readFileSync(new URL("./fixtures/current-point/point-snapshot.bin", import.meta.url)));
 const header = decodeFeedSnapshotHeader(pointSnapshot);
 const slot = header.snapshotSlot; const revision = header.snapshotRevision;
 // The same publication on a ready pool: native bounded source 5.
