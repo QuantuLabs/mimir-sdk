@@ -94,3 +94,8 @@ assert.equal(merged.computeUnitLimit, 450_000);
 assert.deepEqual(merged.instructions.map((i) => i.data[0]), [2, 89, 7]);
 assert.equal(mergeFreshPrice(refresh, [ix(7), ix(8)]).computeUnitLimit, 700_000);
 console.log("easy price: ok");
+
+// An RPC error never carries the URL or its secret: host only, or "rpc".
+for (const [rpc, host] of [["https://u:SECRET@x.test", "x.test"], ["x.test/?key=SECRET", "rpc"], ["SECRETONLY", "rpc"]] as const) {
+  await assert.rejects(getPrice(SOL, { rpc }), (e: unknown) => e instanceof MimirError && e.code === "RPC" && !e.message.includes("SECRET") && e.message.startsWith(host) ? true : assert.fail(String(e)));
+}

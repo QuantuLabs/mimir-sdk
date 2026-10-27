@@ -22,13 +22,15 @@
 - `listFeeds({ rpc })`: every feed as `{ feed, ticker, kind }`. Needs an RPC that allows `getProgramAccounts`.
 - `watchPrices(feeds, onPrice, { rpc, intervalMs = 5000 })`: polls `getPrices`; returns the unsubscribe function.
 - `Price.generation`: the feed account generation to pin.
-- `withFreshPrice({ simulate: true })` sets the compute-unit limit from a simulation, +10%. `withFreshPrice` also takes web3.js `TransactionInstruction`s and returns the same type.
+- `withFreshPrice({ simulate: true })` sets the compute-unit limit to the simulated units plus the planned refresh units, so a refresh that lands later and needs a full publish still fits. `withFreshPrice` also takes web3.js `TransactionInstruction`s and returns the same type.
 - Root API: `getFeedInfo` (a feed's pools, venues, depth to move each pool 50 bps in USDC, components, sealed dispersion cap; SOL-quoted depth converted with Mimir's own SOL price), `decodeFeedInfo`, `scoreFeed` (feed score 0-100 and band, information only), `recommendPools` (Auto pool pick with per-candidate score deltas) and `venueLabel`.
+- Feed score v2: `scoreFeed` returns `marketFit` (`{ fit, eligible, confFloorBps, reason }`, option `marketMaxConfBps`, default 100) and scales the score by 0.6 when the feed does not fit a market (e.g. a lending/perps market) as created; `null` when any depth is unknown, not a finite non-negative number, or older than 150 slots (pass the `FeedInfo` as is). `FeedPool` adds `feePpm`, `confBps`, `mode`, `depthSlot`; `FeedInfo` adds `slot`. `dlmmRouteableDepth` gives a routeable DLMM candidate the depth creation seals.
 
 ### Fixed
 
 - A load-balanced RPC whose reads do not converge on one slot: the refresh planning is retried once, then throws `MimirError` `RPC` with `retry: "now"`.
 - Error messages show the RPC host only, never the URL (keys).
+- `getFeedInfo`: a ring older than 150 slots is replaced by a simulated refresh (the stored ring stands if it fails); SOL-quoted depth uses the live SOL price. `scoreFeed` uses fees only when every pool of an exchange has one.
 
 ## 0.6.0 - 2026-10-27
 

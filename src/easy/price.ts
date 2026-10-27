@@ -260,13 +260,13 @@ export async function rpcCall<T>(rpc: string, method: string, params: unknown[])
       break;
     } catch (e) {
       if (e instanceof MimirError) throw e;
-      return fail("RPC", `${host}: ${(e as Error).message}`, "later", e);
+      return fail("RPC", `${host}: request failed`, "later", e);
     }
   }
   return body.result ?? fail("RPC", `${method}: ${body.error?.message ?? "no result"}`, "later");
 }
 
-async function getMultipleAccounts(rpc: string, keys: readonly string[]): Promise<{ slot: bigint; accounts: (MimirAccount | null)[] }> {
+export async function getMultipleAccounts(rpc: string, keys: readonly string[]): Promise<{ slot: bigint; accounts: (MimirAccount | null)[] }> {
   let slot = 0n;
   const accounts: (MimirAccount | null)[] = [];
   for (let i = 0; i < keys.length; i += 100) {

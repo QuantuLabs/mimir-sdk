@@ -36,7 +36,7 @@ const { instructions } = await withFreshPrice({ feeds: ["COLA"], instructions: [
 ```
 
 - Keep the returned order. Do not insert any instruction (compute budget, ATA creation, another refresh) between the last refresh and the consumer instruction.
-- `withFreshPrice` takes SDK or `@solana/web3.js` `TransactionInstruction`s and returns the same type. `simulate: true` sets the compute limit from a simulation, +10%.
+- `withFreshPrice` takes SDK or `@solana/web3.js` `TransactionInstruction`s and returns the same type. `simulate: true` sets the compute limit to the simulated units plus the planned refresh units.
 - Pin `(p.feed, p.generation)` in your program.
 - In the consumer program: check the feed account owner equals the program id, check through the Instructions sysvar that the Mimir refreshes sit just before it (with k feeds, at relative positions -k to -1, in the order given), then read the feed account. Examples: https://github.com/QuantuLabs/mimir-cookbook.
 - `simulatePrice(feeds)` previews the refresh without sending.
@@ -64,7 +64,7 @@ Catch errors and call `MimirError.from(error)`. Act on `retry`:
 
 ## Do not
 
-- Do not call `getProgramAccounts` yourself; resolve tickers with `getPrice`, or list every feed with `listFeeds({ rpc })` (needs an RPC that allows `getProgramAccounts`).
+- Do not call `getProgramAccounts` yourself; resolve tickers with `getPrice`, or list every feed with `listFeeds({ rpc })` (uses `getProgramAccounts`, which some RPCs refuse).
 - Do not treat `"needs-refresh"` or `"degraded"` as fresh offchain; a `live: true` result is a simulation, not an onchain state.
 - Do not hardcode byte offsets.
 

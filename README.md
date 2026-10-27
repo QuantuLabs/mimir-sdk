@@ -26,7 +26,7 @@ Save it as `first-price.mjs` and run `node first-price.mjs`:
 COLA 0.0000018058293218325213 SOL fresh live=true
 ```
 
-`getPrice` takes a ticker or a feed address. Find feeds at https://app.mimirfeeds.io, or pass feed addresses. Tickers that resolve today: `SOL` (token), `NVDAX` (token), `BTCVSETH` (index). It reads mainnet through Solana's public RPC by default; pass `{ rpc }` to use your own. `getPrices([...])` reads several feeds at once; `watchPrices(feeds, onPrice, { rpc })` polls them (default every 5 s) and returns the unsubscribe function; `listFeeds({ rpc })` lists every feed (`{ feed, ticker, kind }`) and needs an RPC that allows `getProgramAccounts`. The public RPC is rate-limited: the SDK waits and retries an HTTP 429 twice, but after a few calls in a row even a single feed can come back as its stored price (`live: false`). In production, pass your own RPC. In a browser you must: the public RPC refuses requests from web pages (HTTP 403).
+`getPrice` takes a ticker or a feed address. Find feeds at https://app.mimirfeeds.io, or pass feed addresses. Tickers that resolve today: `SOL` (token), `NVDAX` (token), `BTCVSETH` (index). It reads mainnet through Solana's public RPC by default; pass `{ rpc }` to use your own. `getPrices([...])` reads several feeds at once; `watchPrices(feeds, onPrice, { rpc })` polls them (default every 5 s; about 10 RPC calls per non-fresh feed per poll, so use `live: false` or your own RPC for many feeds) and returns the unsubscribe function; `listFeeds({ rpc })` lists every feed (`{ feed, ticker, kind }`) and uses `getProgramAccounts`, which some RPCs refuse. The public RPC is rate-limited: the SDK waits and retries an HTTP 429 twice, but after a few calls in a row even a single feed can come back as its stored price (`live: false`). In production, pass your own RPC. In a browser you must: the public RPC refuses requests from web pages (HTTP 403).
 
 By default the read is live: when the stored price is not `fresh`, the SDK simulates the feed's refresh (never sent) and returns what it would record now, with `live: true`. If the simulation fails, you get the stored price with `live: false`. `{ live: false }` reads the stored account only. `live: true` is what a refresh would record, not onchain state: onchain, put the refresh in your transaction.
 
@@ -57,7 +57,7 @@ const { instructions } = await withFreshPrice({
 
 `instructions` is, in order: one compute-budget instruction sized for the refreshes plus yours, the refreshes, then your instructions. Nothing is inserted between the last refresh and your first instruction, so your program can check the refresh at a fixed position through the Instructions sysvar. `refreshInstructions(feeds, { payer })` returns the refreshes alone; `simulatePrice(feeds)` shows what a refresh would record now, without sending anything.
 
-Instructions use the SDK shape `{ programAddress, accounts: [{ address, isSigner, isWritable }], data }`; `toWeb3Instruction` converts one for `@solana/web3.js`, and `withFreshPrice` also takes web3.js `TransactionInstruction`s and returns the same type. `simulate: true` sets the compute limit from a simulation, +10%. Pin `(price.feed, price.generation)` in your program. Refreshing a Source Feed carries no Mimir fee; a Composite Feed refresh that records a new price pays a refresh fee in SOL ([Fees](https://mimirfeeds.io/docs/guides/fees.html)).
+Instructions use the SDK shape `{ programAddress, accounts: [{ address, isSigner, isWritable }], data }`; `toWeb3Instruction` converts one for `@solana/web3.js`, and `withFreshPrice` also takes web3.js `TransactionInstruction`s and returns the same type. `simulate: true` sets the compute limit to the simulated units plus the planned refresh units. Pin `(price.feed, price.generation)` in your program. Refreshing a Source Feed carries no Mimir fee; a Composite Feed refresh that records a new price pays a refresh fee in SOL ([Fees](https://mimirfeeds.io/docs/guides/fees.html)).
 
 A program reading the feed account must check that its owner is the Mimir program id below. The [cookbook](https://github.com/QuantuLabs/mimir-cookbook) has consumer programs to start from.
 
@@ -67,10 +67,10 @@ A program reading the feed account must check that its owner is the Mimir progra
 import { getFeedInfo, scoreFeed } from "@quantulabs/mimir-sdk";
 
 const info = await getFeedInfo("SOL");
-const s = scoreFeed({ pools: info.pools, capBps: info.maxDispersionBps }); // { score: 0-100, band, costToMove, pauseCost, factors }
+const s = scoreFeed({ pools: info.pools, capBps: info.maxDispersionBps }); // { score, band, costToMove, pauseCost, factors, marketFit } or null
 ```
 
-`info.pools` lists each source pool with its venue, exchange and depth to move it 50 bps in USDC (a SOL-quoted feed converts with Mimir's own SOL price). The score is information only: depth 50%, then staying priced, exchanges and activity. `recommendPools(candidates)` picks the best set of pools to create a feed from.
+`info.pools` lists each source pool with its venue, exchange, depth to move it 50 bps in USDC (live: a ring older than 150 slots is replaced by a simulated refresh; a SOL-quoted feed converts with Mimir's live SOL price), fee, confidence and recipe mode. The score is information only: depth 50%, then staying priced, exchanges and activity; it is `null` when a depth is unknown. `s.marketFit` (`{ fit, eligible, confFloorBps, reason }`) says whether the feed fits a market (e.g. a lending/perps market) as created (2+ pools or a native-bounded/interval/sampled/point recipe, and conf ≤ `marketMaxConfBps`, default 100); `fit: false` scales the score by 0.6. `recommendPools(candidates)` picks the best set of pools to create a feed from; give routeable DLMM candidates `dlmmRouteableDepth` and the mode the SDK will seal.
 
 ## Create a feed
 

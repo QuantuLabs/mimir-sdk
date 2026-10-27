@@ -5,11 +5,11 @@ import { decodeFeedInfo, recommendPools, scoreFeed, type ScorePool } from "../..
 // Spec v1 CHECK cases (recommender-audit calib/run.mjs).
 const pool = (exchange: string, depth50Usdc: number): ScorePool => ({ exchange, depth50Usdc, trades24h: 2000, lastTradeMin: 1 });
 const A = pool("Orca", 100_000);
-assert.deepEqual([scoreFeed({ pools: [A] }).score, scoreFeed({ pools: [A] }).band, scoreFeed({ pools: [A] }).pauseCost], [78, "Strong", null]);
-assert.equal(scoreFeed({ pools: [A, pool("Orca", 1000)] }).score, 53, "a same-exchange thin pool lowers the score");
-assert.equal(scoreFeed({ pools: [A, pool("Meteora", 100_000)] }).score, 86);
-assert.equal(scoreFeed({ pools: [A, pool("Meteora", 100_000), pool("Raydium", 100_000)] }).score, 89);
-assert.equal(scoreFeed({ pools: [pool("Meteora", 18)] }).band, "Thin");
+assert.deepEqual([scoreFeed({ pools: [A] })!.score, scoreFeed({ pools: [A] })!.band, scoreFeed({ pools: [A] })!.pauseCost], [78, "Strong", null]);
+assert.equal(scoreFeed({ pools: [A, pool("Orca", 1000)] })!.score, 53, "a same-exchange thin pool lowers the score");
+assert.equal(scoreFeed({ pools: [A, pool("Meteora", 100_000)] })!.score, 86);
+assert.equal(scoreFeed({ pools: [A, pool("Meteora", 100_000), pool("Raydium", 100_000)] })!.score, 89);
+assert.equal(scoreFeed({ pools: [pool("Meteora", 18)] })!.band, "Thin");
 
 // Auto keeps two exchanges for HYPE (SOL): 108,144 + 53,429 → 74; unknown activity = 0.5.
 const hype = [{ exchange: "Orca", depth50Usdc: 108_144 }, { exchange: "Raydium", depth50Usdc: 53_429 }, { exchange: "Orca", depth50Usdc: 900 }];
@@ -27,10 +27,28 @@ const all = await Promise.all(Object.keys(fx.accounts).filter((k) => /^MIMIRSNP|
 const COLA = all.find((i) => i.ticker === "COLA")!.feed;
 const cola = await decodeFeedInfo(account(COLA), { slot: fx.slot });
 assert.deepEqual([cola.ticker, cola.kind, cola.quote, cola.maxDispersionBps, cola.components], ["COLA", "token", "SOL", 100, []]);
-assert.deepEqual(cola.pools, [{ pool: "67MdiDhic5bNb1Y6TX2EZyViGwdoQxFEVz5rr6SKSSXh", venue: "Meteora DAMM v2", exchange: "Meteora", adapterType: 7, depth50Usdc: null }]);
+const { feePpm: _f, confBps: _c, mode: _m, depthSlot: _s, ...colaPool } = cola.pools[0]!;
+assert.deepEqual(colaPool, { pool: "67MdiDhic5bNb1Y6TX2EZyViGwdoQxFEVz5rr6SKSSXh", venue: "Meteora DAMM v2", exchange: "Meteora", adapterType: 7, depth50Usdc: null });
+assert.equal(cola.slot, BigInt(fx.slot));
 assert.ok((await decodeFeedInfo(account(COLA), { slot: fx.slot, solUsdc: 100 })).pools[0]!.depth50Usdc! > 0);
 const sol = await decodeFeedInfo(account("F5fXuWuVFwBF3eBVtFkxXS5PMY651uVQ1bL4W4mse5Qj"), { slot: fx.slot });
 assert.deepEqual([sol.ticker, sol.quote, sol.pools.map((p) => [p.venue, Math.round(p.depth50Usdc!)])], ["SOL", "USDC", [["Meteora DLMM", 1075]]]);
 const index = await decodeFeedInfo(account("EjccovzYj9TW7xAYRV13TLPdqzFtfBgpprshXos2T6J1"), { slot: fx.slot });
 assert.deepEqual([index.kind, index.pools.length, index.components.length], ["index", 0, 3]);
+assert.deepEqual([sol.pools[0]!.mode, sol.pools[0]!.confBps], [2, 1]);
+
+// Spec v2 (score-check §2): unknown activity, Colada fit ×0.6.
+const v2 = (pools: ScorePool[], capBps?: number) => scoreFeed({ pools, capBps })!;
+const one = (exchange: string, depth50Usdc: number, mode: number, confBps: number): ScorePool => ({ exchange, depth50Usdc, mode, confBps });
+assert.deepEqual([v2([one("Meteora", 1075, 2, 1)]).score, v2([one("Meteora", 5462, 2, 1)]).score, v2([one("Meteora", 5462, 2, 1)]).band], [45, 54, "Good"]);
+assert.deepEqual([v2([one("Raydium", 34_590, 0, 5)]).score, v2([one("Raydium", 34_590, 3, 5)]).score], [38, 64]);
+const pengu = v2([one("Meteora", 3226, 3, 125)], 157);
+assert.deepEqual([pengu.score, pengu.marketFit.fit, v2([{ exchange: "Meteora", depth50Usdc: 3226 }], 157).score], [31, false, 51]);
+const jitosol = v2([one("Orca", 1709, 0, 5)]), jlp = v2([one("Orca", 4663, 0, 5), one("Orca", 3124, 0, 5), one("Meteora", 353, 0, 5)]);
+assert.deepEqual([jitosol.score, jlp.score, jitosol.marketFit.reason], [29, 32, "single spot pool: use the interval/point recipe"]);
+assert.equal(scoreFeed({ pools: [A, { exchange: "Meteora", depth50Usdc: null }] }), null);
+assert.equal(recommendPools([{ exchange: "Orca", depth50Usdc: null }]), null);
+for (const bad of [NaN, -1, Infinity]) assert.equal(scoreFeed({ pools: [{ ...A, depth50Usdc: bad }] }), null, `depth ${bad}`);
+assert.equal(scoreFeed({ pools: [{ ...A, depthSlot: 1000n }], slot: 1151n }), null, "depth older than 150 slots");
+assert.ok(scoreFeed({ pools: [{ ...A, depthSlot: 1000n }], slot: 1150n }));
 console.log("feedInfo OK");

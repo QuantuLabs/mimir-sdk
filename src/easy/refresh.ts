@@ -54,7 +54,8 @@ export async function refreshInstructions(feeds: string | readonly string[], opt
 }
 
 type FreshPriceArgs<I> = RefreshOptions & { feeds: string | readonly string[]; instructions: readonly I[];
-  /** Set the compute-unit limit from a simulation of the whole transaction (sigVerify off, never sent), +10%. */
+  /** Set the compute-unit limit from a simulation of the whole transaction (sigVerify off, never sent): the simulated units plus
+   *  the planned refresh units, so a refresh that lands later and needs a full publish still fits. */
   simulate?: boolean };
 type FreshPrice<I> = { instructions: I[]; computeUnitLimit: number; contextSlot: bigint };
 
@@ -73,12 +74,13 @@ export async function withFreshPrice(args: FreshPriceArgs<MimirBetaInstruction |
     programAddress: ix.programId.toBase58() as Address, data: Uint8Array.from(ix.data),
     accounts: ix.keys.map((k) => ({ address: k.pubkey.toBase58() as Address, isSigner: k.isSigner, isWritable: k.isWritable })),
   } : ix));
-  let out = mergeFreshPrice(await refreshInstructions(args.feeds, args), own);
+  const refresh = await refreshInstructions(args.feeds, args);
+  let out = mergeFreshPrice(refresh, own);
   if (args.simulate) {
     const read = { rpc: args.rpc ?? DEFAULT_RPC, program: args.program ?? MIMIR_PROGRAM_IDS.mainnet };
     const sim = await simulateTransaction(read, args.payer, out.instructions, []);
     if (sim.value.unitsConsumed === undefined) throw new MimirError("RPC", "simulation returned no unitsConsumed", "later");
-    const computeUnitLimit = Math.min(MAX_COMPUTE_UNITS, Math.ceil(sim.value.unitsConsumed * 11 / 10));
+    const computeUnitLimit = Math.min(MAX_COMPUTE_UNITS, sim.value.unitsConsumed + refresh.computeUnitLimit);
     out = { ...out, computeUnitLimit, instructions: [buildMimirBetaComputeUnitLimitInstruction(computeUnitLimit), ...out.instructions.slice(1)] };
   }
   return web3 ? { ...out, instructions: out.instructions.map(toWeb3Instruction) } : out;
@@ -134,12 +136,23 @@ async function simulateRefreshes(read: Read, payer: string, batch: readonly { ac
   const addresses = batch.map((b) => b.account.address);
   const sim = await simulateTransaction(read, payer, instructions, addresses);
   return Promise.all(addresses.map(async (address, i) => {
-    const post = sim.value.accounts?.[i];
-    if (!post) throw new MimirError("RPC", "simulation returned no post-state", "later");
-    const price = await decodePrice({ address, owner: post.owner, executable: post.executable, data: Uint8Array.from(atob(post.data[0]), (c) => c.charCodeAt(0)) },
-      { slot: sim.context.slot, program: read.program });
+    const price = await decodePrice(postAccount(sim, address, i), { slot: sim.context.slot, program: read.program });
     return { ...price, live: true };
   }));
+}
+
+const postAccount = (sim: Simulation, address: string, i: number): MimirAccount => {
+  const post = sim.value.accounts?.[i];
+  if (!post) throw new MimirError("RPC", "simulation returned no post-state", "later");
+  return { address, owner: post.owner, executable: post.executable, data: Uint8Array.from(atob(post.data[0]), (c) => c.charCodeAt(0)) };
+};
+
+/** The feed account as its in-tx refresh would leave it now (simulated, never sent), with the simulation slot. Payer default: the creator. */
+export async function simulateRefreshedAccount(read: Read, account: MimirAccount, payer = creatorOf(account)): Promise<{ account: MimirAccount; slot: bigint }> {
+  const refresh = await prepareRefresh(new Connection(read.rpc, "confirmed"), read.program, account, payer);
+  const instructions = [buildMimirBetaComputeUnitLimitInstruction(Math.min(MAX_COMPUTE_UNITS, refresh.computeUnitLimit)), refresh.instruction];
+  const sim = await simulateTransaction(read, payer, instructions, [account.address]);
+  return { account: postAccount(sim, account.address, 0), slot: BigInt(sim.context.slot) };
 }
 
 /**
@@ -156,17 +169,24 @@ export async function simulatePrice(feeds: string | readonly string[], opts: Pri
   }));
 }
 
+const LIVE_CONCURRENCY = 4;
+
 /**
  * Live prices of these feeds, keyed by address: their refreshes simulated in as few transactions as the compute and size limits
- * allow. A batch that fails is split; a feed whose refresh cannot be simulated is left out. Never throws.
+ * allow, at most 4 refreshes planned at once. A batch that fails is split; a feed whose refresh cannot be simulated is left out. Never throws.
  */
 async function livePrices(read: Read, accounts: readonly MimirAccount[], payerOpt?: string): Promise<Map<string, Price>> {
   const out = new Map<string, Price>();
   try {
     const payer = payerOpt ?? creatorOf(accounts[0]!);
     const connection = new Connection(read.rpc, { commitment: "confirmed", disableRetryOnRateLimit: true });
-    const prepared = await Promise.all(accounts.map((account) =>
-      prepareRefresh(connection, read.program, account, payer).then((refresh) => ({ account, refresh }), () => null)));
+    const prepared: ({ account: MimirAccount; refresh: Prepared } | null)[] = [];
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(LIVE_CONCURRENCY, accounts.length) }, async () => {
+      for (let i = next++; i < accounts.length; i = next++) {
+        prepared[i] = await prepareRefresh(connection, read.program, accounts[i]!, payer).then((refresh) => ({ account: accounts[i]!, refresh }), () => null);
+      }
+    }));
     const batches: { account: MimirAccount; refresh: Prepared }[][] = [];
     let units = MAX_COMPUTE_UNITS;
     for (const p of prepared) {
