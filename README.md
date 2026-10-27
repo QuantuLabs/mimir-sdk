@@ -104,7 +104,7 @@ Metadata (display name, image, categories) is managed in the Mimir App: https://
 
 ### Composite (index) feeds
 
-An index over 1 to 5 existing classic feeds, by ticker or feed id, each with a quantity (up to 9 decimals):
+An index over 2 to 5 existing classic feeds, by ticker or feed id, each with a quantity (up to 9 decimals):
 
 ```ts
 import { planComposite, createComposite, keyPairSigner } from "@quantulabs/mimir-sdk/create";

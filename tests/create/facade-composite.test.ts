@@ -33,8 +33,8 @@ globalThis.fetch = reads;
 const args = { payer, ticker: 'MYIDX', quote: 'USDC' as const, rpc: 'http://127.0.0.1:1/?key=SECRET', components: [{ feed: 'AAA', quantity: '1' }, { feed: 'BBB', quantity: '0.5' }] };
 
 // Invalid components are refused before the journey (so before any purchase).
-for (const [bad, code] of [[[{ feed: 'AAA', quantity: '0' }], 'INVALID_INPUT'], [[], 'INVALID_INPUT'], [Array(6).fill({ feed: 'AAA', quantity: '1' }), 'INVALID_INPUT'],
-  [[{ feed: 'NOPE', quantity: '1' }], 'NOT_FOUND'], [[{ feed: composite, quantity: '1' }], 'INVALID_INPUT'], [[{ feed: 'AAA', quantity: '1' }, { feed: 'AAA', quantity: '2' }], 'INVALID_INPUT']] as const) {
+for (const [bad, code] of [[[{ feed: 'AAA', quantity: '0' }, { feed: 'BBB', quantity: '1' }], 'INVALID_INPUT'], [[], 'INVALID_INPUT'], [[{ feed: 'AAA', quantity: '1' }], 'INVALID_INPUT'], [Array(6).fill({ feed: 'AAA', quantity: '1' }), 'INVALID_INPUT'],
+  [[{ feed: 'NOPE', quantity: '1' }, { feed: 'BBB', quantity: '1' }], 'NOT_FOUND'], [[{ feed: composite, quantity: '1' }, { feed: 'BBB', quantity: '1' }], 'INVALID_INPUT'], [[{ feed: 'AAA', quantity: '1' }, { feed: 'AAA', quantity: '2' }], 'INVALID_INPUT']] as const) {
   await assert.rejects(planComposite({ ...args, components: bad as never }), (e: { code?: string }) => e.code === code, JSON.stringify(bad));
 }
 assert.equal(journeys, 0);
