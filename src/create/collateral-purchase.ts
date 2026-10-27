@@ -166,12 +166,13 @@ export async function prepareCollateralPurchase(args: {
       args.shortfallRaw <= 0n || args.costs.totalLamports > U64_MAX) {
     throw new Error('Confirmed COLA balance differs from the SDK funding facts');
   }
-  const rentValue = sourceBeforeAccount && collateralBeforeAccount
-    ? 0n
-    : await readRentExemptLamports(args.rpc, 165n);
+  const [rentValue, baseRent] = await Promise.all([
+    sourceBeforeAccount && collateralBeforeAccount ? 0n : readRentExemptLamports(args.rpc, 165n),
+    readRentExemptLamports(args.rpc, 0n)
+  ]);
   const ataRentLamports = rentValue * BigInt(Number(sourceBeforeAccount === null) + Number(collateralBeforeAccount === null));
   const remainingCreationLamports = args.costs.totalLamports;
-  const keptLamports = await readRentExemptLamports(args.rpc, 0n) + (args.firstPriceLamports ?? 0n);
+  const keptLamports = baseRent + (args.firstPriceLamports ?? 0n);
   const maxInputLamports = payerBefore.lamports - remainingCreationLamports - keptLamports - ataRentLamports;
   if (maxInputLamports < PROBE_LAMPORTS) throw new InsufficientSolError(remainingCreationLamports + keptLamports + ataRentLamports + PROBE_LAMPORTS, payerBefore.lamports);
 
@@ -205,7 +206,7 @@ export async function prepareCollateralPurchase(args: {
   const recentBlockhash = blockhashValue.blockhash;
   const lastValidBlockHeight = uint(blockhashValue.lastValidBlockHeight, 'last valid block height');
   if (blockhashResponse.slot < accountContext.slot) throw new MimirBetaError('RPC_CONTEXT_MISMATCH', 'Confirmed blockhash context regressed');
-  const priced = async (computeUnitLimit?: number) => {
+  const priced = async (computeUnitLimit?: number, simulated?: { simulationSlot: bigint }) => {
     const transaction = await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash, lastValidBlockHeight,
       instructions: computeUnitLimit === undefined ? route.instructions : [mimirComputeUnitLimitInstruction(computeUnitLimit), ...route.instructions] });
     assertMessageInput(transaction, args.authority, sourceTokenAccount, route.inputLamports);
@@ -222,6 +223,7 @@ export async function prepareCollateralPurchase(args: {
     if (route.inputLamports + networkFeeLamports + ataRentLamports + remainingCreationLamports + keptLamports > payerBefore.lamports) {
       throw new InsufficientSolError(route.inputLamports + networkFeeLamports + ataRentLamports + remainingCreationLamports + keptLamports, payerBefore.lamports);
     }
+    if (simulated) return { transaction, networkFeeLamports, simulationSlot: simulated.simulationSlot, unitsConsumed: null };
 
     const simulation = object(await args.rpc.simulateTransaction(base64(transaction.serializedTransaction), {
       commitment: 'confirmed', encoding: 'base64', sigVerify: false, replaceRecentBlockhash: false,
@@ -251,7 +253,7 @@ export async function prepareCollateralPurchase(args: {
   };
   const ceiling = await priced(existing?.transaction.config.computeUnitLimit);
   const limit = ceiling && !existing ? tightComputeUnitLimit(ceiling.unitsConsumed, ceiling.transaction.config.computeUnitLimit) : undefined;
-  const exact = limit === undefined || limit === ceiling!.transaction.config.computeUnitLimit ? ceiling : await priced(limit);
+  const exact = limit === undefined || limit === ceiling!.transaction.config.computeUnitLimit ? ceiling : await priced(limit, ceiling!);
   if (!exact) return fresh!();
   const { transaction, networkFeeLamports, simulationSlot } = exact;
   return Object.freeze({ transaction, cluster: args.cluster, authority: args.authority, collateralMint: args.collateralMint,

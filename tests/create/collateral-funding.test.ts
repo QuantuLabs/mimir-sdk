@@ -238,6 +238,11 @@ describe('Jupiter SOL collateral admission', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(getLatestBlockhash).toHaveBeenCalledTimes(2);
       expect(simulateTransaction).toHaveBeenCalledTimes(2);
+
+      const sims = vi.fn(async () => { const response = await simulateTransaction().send(); return { ...response, value: { ...response.value, unitsConsumed: 31_941n } }; });
+      const tight = await prepareCollateralPurchase({ ...args, rpc: { ...(args.rpc as object), simulateTransaction: () => ({ send: sims }),
+        getFeeForMessage: () => ({ send: async () => ({ context: { slot: blockhashSlot + 2n }, value: 5_000 }) }) } as never });
+      expect([tight.transaction.config.computeUnitLimit, sims.mock.calls.length]).toEqual([49_000, 1]);
     } finally {
       vi.unstubAllGlobals();
       vi.useRealTimers();
