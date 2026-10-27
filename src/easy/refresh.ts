@@ -7,7 +7,7 @@ import { isMimirBetaCohortNotConverged } from "../chunkedAccounts.js";
 import { compileMimirBetaTransactionV1 } from "../beta/transactionV1.js";
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, V1_COMPOSITE_MAGIC } from "../v1/decoders.js";
 import type { prepareMimirV1ClassicRefresh } from "../v1/refresh.js";
-import { decodePrice, MimirError, readFeeds, rpcCall, type MimirAccount, type Price, type PriceOptions } from "./price.js";
+import { decodePrice, DEFAULT_RPC, MimirError, MIMIR_PROGRAM_IDS, readFeeds, rpcCall, type MimirAccount, type Price, type PriceOptions } from "./price.js";
 
 const MAX_COMPUTE_UNITS = 1_400_000;
 const DEFAULT_IX_COMPUTE_UNITS = 200_000;
@@ -58,9 +58,16 @@ export async function refreshInstructions(feeds: string | readonly string[], opt
  * between, so the consumer that follows the last refresh sees it at a fixed position. Your SetComputeUnitLimit is merged
  * (default 200,000 per instruction); your other compute-budget instructions move to the front.
  */
-export async function withFreshPrice(args: RefreshOptions & { feeds: string | readonly string[]; instructions: readonly MimirBetaInstruction[] }):
-  Promise<{ instructions: MimirBetaInstruction[]; computeUnitLimit: number; contextSlot: bigint }> {
-  return mergeFreshPrice(await refreshInstructions(args.feeds, args), args.instructions);
+export async function withFreshPrice(args: RefreshOptions & { feeds: string | readonly string[]; instructions: readonly MimirBetaInstruction[];
+  /** Set the compute-unit limit from a simulation of the whole transaction (sigVerify off, never sent), +10%. */
+  simulate?: boolean }): Promise<{ instructions: MimirBetaInstruction[]; computeUnitLimit: number; contextSlot: bigint }> {
+  const merged = mergeFreshPrice(await refreshInstructions(args.feeds, args), args.instructions);
+  if (!args.simulate) return merged;
+  const read = { rpc: args.rpc ?? DEFAULT_RPC, program: args.program ?? MIMIR_PROGRAM_IDS.mainnet };
+  const sim = await simulateTransaction(read, args.payer, merged.instructions, []);
+  if (sim.value.unitsConsumed === undefined) throw new MimirError("RPC", "simulation returned no unitsConsumed", "later");
+  const computeUnitLimit = Math.min(MAX_COMPUTE_UNITS, Math.ceil(sim.value.unitsConsumed * 11 / 10));
+  return { ...merged, computeUnitLimit, instructions: [buildMimirBetaComputeUnitLimitInstruction(computeUnitLimit), ...merged.instructions.slice(1)] };
 }
 
 /** The pure part of `withFreshPrice`. */
@@ -84,28 +91,34 @@ export function toWeb3Instruction(ix: MimirBetaInstruction): TransactionInstruct
   });
 }
 
-type Simulation = { context: { slot: number }; value: { err: unknown; logs: string[] | null;
+type Simulation = { context: { slot: number }; value: { err: unknown; logs: string[] | null; unitsConsumed?: number;
   accounts: ({ owner: string; executable: boolean; data: [string, string] } | null)[] | null } };
 type Read = { rpc: string; program: string };
 
 const creatorOf = (account: MimirAccount) =>
   (isComposite(account.data) ? decodeV1CompositeFeed(account.data).config.creator : decodeV1ClassicFeed(account.data).owner.creator!) as string;
 
-/** One Transaction v1 holding these refreshes, simulated with sigVerify off; the post-state of each feed, `live: true`. */
-async function simulateRefreshes(read: Read, payer: string, batch: readonly { account: MimirAccount; refresh: Prepared }[]): Promise<Price[]> {
+/** One Transaction v1 of these instructions, simulated with sigVerify off and never sent; the post-state of `addresses`. */
+async function simulateTransaction(read: Read, payer: string, instructions: readonly MimirBetaInstruction[], addresses: readonly string[]): Promise<Simulation> {
   let bytes: Uint8Array;
-  const units = batch.reduce((sum, b) => sum + b.refresh.computeUnitLimit, 0);
-  const instructions = [buildMimirBetaComputeUnitLimitInstruction(Math.min(MAX_COMPUTE_UNITS, units)), ...batch.map((b) => b.refresh.instruction)];
   try {
     bytes = (await compileMimirBetaTransactionV1({ feePayer: payer as Address, recentBlockhash: "11111111111111111111111111111111",
-      lastValidBlockHeight: 0n, instructions })).serializedTransaction;
+      lastValidBlockHeight: 0n, instructions: [...instructions] })).serializedTransaction;
   } catch (e) {
     throw MimirError.from(e, { program: read.program });
   }
-  const addresses = batch.map((b) => b.account.address);
   const sim = await rpcCall<Simulation>(read.rpc, "simulateTransaction", [btoa(String.fromCharCode(...bytes)), { encoding: "base64", sigVerify: false,
-    replaceRecentBlockhash: true, commitment: "confirmed", accounts: { encoding: "base64", addresses } }]);
+    replaceRecentBlockhash: true, commitment: "confirmed", ...(addresses.length ? { accounts: { encoding: "base64", addresses } } : {}) }]);
   if (sim.value.err) throw MimirError.from({ message: JSON.stringify(sim.value.err), logs: sim.value.logs ?? [] }, { program: read.program, instructions });
+  return sim;
+}
+
+/** One Transaction v1 holding these refreshes, simulated with sigVerify off; the post-state of each feed, `live: true`. */
+async function simulateRefreshes(read: Read, payer: string, batch: readonly { account: MimirAccount; refresh: Prepared }[]): Promise<Price[]> {
+  const units = batch.reduce((sum, b) => sum + b.refresh.computeUnitLimit, 0);
+  const instructions = [buildMimirBetaComputeUnitLimitInstruction(Math.min(MAX_COMPUTE_UNITS, units)), ...batch.map((b) => b.refresh.instruction)];
+  const addresses = batch.map((b) => b.account.address);
+  const sim = await simulateTransaction(read, payer, instructions, addresses);
   return Promise.all(addresses.map(async (address, i) => {
     const post = sim.value.accounts?.[i];
     if (!post) throw new MimirError("RPC", "simulation returned no post-state", "later");

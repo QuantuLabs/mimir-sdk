@@ -16,7 +16,7 @@ import * as K from "../v1/layout/classic.js";
 export const MIMIR_PROGRAM_IDS = Object.freeze({ mainnet: MIMIR_V1_MAINNET_PROGRAM_ID });
 /** Closed deployments: nothing may resolve to them. */
 const CLOSED_PROGRAM_IDS: readonly string[] = ["hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR"];
-const DEFAULT_RPC = "https://api.mainnet-beta.solana.com";
+export const DEFAULT_RPC = "https://api.mainnet-beta.solana.com";
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
 /** A Mimir price: one shape for token feeds and indexes. */
