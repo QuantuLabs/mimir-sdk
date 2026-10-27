@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.3 - 2026-10-27
+
+### Fixed
+
+- Sending works on Agave 4.3.2 and the mainnet RPCs: `getSignatureStatuses` always carries `searchTransactionHistory`.
+- Server split (`skipSend`): `ready` comes from the feed on chain (Mimir-owned, created by the payer, priced), never from the receipts' labels; a signed `buy-cola` is re-planned before it is sent; only steps that call the creation programs are relayed.
+- A payer that already holds WSOL can buy the ticker COLA.
+- An existing index is `FEED_EXISTS` with its feed; a DLMM current point that cannot publish is `UNPRICEABLE` with a hint. Mimir program errors classify before the price code loads.
+- `watch` keeps its 2 s floor for a NaN or huge interval; one failed batch item keeps the API's code and retry; an address answer is checked against the request.
+- The SOL to USDC conversion runs only while Mimir's SOL feed is fresh or needs a refresh, and takes the worse status and older age of the two.
+- A walletless dry run plans with a fresh random payer; resuming your own unpriced feed skips pool discovery.
+
+### Changed
+
+- A converted price no longer has SOL-unit exact fields at top level: `priceX64`, `lowerX64`, `upperX64` and `mantissa` are null there and live in `price.native`.
+- The tariff and fees are read only from AdminConfig at each creation; the docs no longer list figures. `MIMIR_V1_DEFAULT_TICKER_TIER_TENTHS` is removed.
+- `./advanced` exports `recommend` without its internal helpers.
+
 ## 0.7.2 - 2026-10-27
 
 ### Added
