@@ -5,6 +5,7 @@
 ### Added
 
 - `@quantulabs/mimir-sdk/create`: `prepareFeed` (a plan: steps, estimated SOL, prompts, recipe trade-offs, warnings; signs nothing) and `createFeed(plan, { sign })` (each step built just in time with its exact review, sent and awaited at `finalized`). Default classic: 2 approvals, the COLA purchase then CREATE with the first price in one transaction.
+- `planComposite` / `prepareComposite` / `createComposite`: a composite (index) over 1 to 5 existing classic feeds (ticker or feed id, decimal quantity), on the same plan → review → sign → confirm contract as `createFeed`, built on `prepareV1CompositeFeedJourney`. The plan carries `activationFeeLamports`.
 - `jupiterSwapBuild({ apiKey? })`: Jupiter's keyless `GET /swap/v2/build`, public and rate-limited; `buildSwap` is injectable. Every build is validated and simulated.
 - `keyPairSigner(keyPair)` for Node bots.
 - `prepareReview({ firstPrice })`: one tag 89 / 87 compiled after the CREATE core; recorded as `review.firstPrice` and authenticated. Reviews without it hash and authenticate as before.

@@ -104,7 +104,18 @@ Metadata (display name, image, categories) is managed in the Mimir App: https://
 
 ### Composite (index) feeds
 
-`./create` does not build composite feeds yet. The low-level builders are in `@quantulabs/mimir-sdk/beta` (`prepareV1CompositeFeed`, `prepareV1CompositeFeedJourney`), which may change; the Mimir App creates them today.
+An index over 1 to 5 existing classic feeds, by ticker or feed id, each with a quantity (up to 9 decimals):
+
+```ts
+import { planComposite, createComposite, keyPairSigner } from "@quantulabs/mimir-sdk/create";
+
+const plan = await planComposite({ payer, ticker: "MYIDX", quote: "USDC", rpc,
+  components: [{ feed: "SOL", quantity: "1" }, { feed: "WETH", quantity: "0.05" }] });
+// plan.steps: buy-cola, then create+price (CREATE_COMPOSITE with its first price); plan.activationFeeLamports
+const receipt = await createComposite(plan, { sign: await keyPairSigner(keyPair) });
+```
+
+Costs: the ticker tariff in COLA, the activation fee (0.001 SOL + 0.0007 SOL per component to the treasury, plus 0.0008 SOL per foreign component to its owner), locked rent and network fees; `plan.totalLamports` sums them. Invalid components are refused before any purchase. A `pending` receipt means the CREATE was sent with an unknown outcome: never re-sign; `planComposite` later returns `TICKER_TAKEN` once it landed.
 
 ### Known limits
 
