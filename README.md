@@ -168,7 +168,7 @@ Ticker tariff:
 | 4 | 10,000 |
 | 5+ | 4,000 |
 
-Set by governance; the plan returns the live value (`plan.tariffCola`).
+Set by governance; `plan.tariffCola` is the live value.
 
 Metadata (display name, image, categories) is managed in the Mimir App: https://app.mimirfeeds.io
 
