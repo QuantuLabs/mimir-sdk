@@ -24,6 +24,11 @@ for (const [format, root] of [["ESM", await import("@quantulabs/mimir-sdk")], ["
     throw new Error(`${format} root must be the easy API only`);
   }
 }
+for (const [format, entry] of [["ESM", await import("@quantulabs/mimir-sdk/create")], ["CJS", createRequire(import.meta.url)("@quantulabs/mimir-sdk/create")]] as const) {
+  for (const name of ["prepareFeed", "createFeed", "jupiterSwapBuild", "keyPairSigner", "toleranceLine", "validateJupiterCollateralBuild", "confirmSignature"]) {
+    if (typeof (entry as Record<string, unknown>)[name] !== "function") throw new Error(`${format} ./create must export ${name}`);
+  }
+}
 const beta = (await import("@quantulabs/mimir-sdk/beta")) as Record<string, unknown>;
 const cjsBeta = createRequire(import.meta.url)("@quantulabs/mimir-sdk/beta") as Record<string, unknown>;
 

@@ -28,3 +28,5 @@ console.log(s.score, s.band);
 - [Freshness and invalid data](https://mimirfeeds.io/docs/reference/freshness.html)
 - [Cookbook](https://github.com/QuantuLabs/mimir-cookbook): consumer programs and recipes
 - [Mimir app](https://app.mimirfeeds.io)
+
+Create a feed: `import { prepareFeed, createFeed } from "@quantulabs/mimir-sdk/create"`. `prepareFeed({ payer, ticker, baseMint, quote: "USDC" | "SOL", pools?, recipe?, rpc?, buildSwap? })` returns a plan `{ feed, steps: [{ kind: "buy-cola" | "create+price", costLamports }], prompts, totalLamports, pools: { pool, venue, recipes: { recipe, marketEligible }[] }[], warnings }` and signs nothing; `createFeed(plan, { sign, onStep? })` calls `sign(step)` once per transaction with the exact review and returns `{ state, feed, signatures, price }`. Interval recipes throw `NOT_SUPPORTED`.

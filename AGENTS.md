@@ -41,6 +41,18 @@ const { instructions } = await withFreshPrice({ feeds: ["COLA"], instructions: [
 - In the consumer program: check the feed account owner equals the program id, check through the Instructions sysvar that the Mimir refreshes sit just before it (with k feeds, at relative positions -k to -1, in the order given), then read the feed account. Examples: https://github.com/QuantuLabs/mimir-cookbook.
 - `simulatePrice(feeds)` previews the refresh without sending.
 
+## Create a feed (from code)
+
+```ts
+import { prepareFeed, createFeed } from "@quantulabs/mimir-sdk/create";
+const plan = await prepareFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", rpc: RPC_URL });
+const receipt = await createFeed(plan, { sign: (s) => wallet.signTransaction(s.transaction.serializedTransaction) });
+```
+
+- Show `plan.steps`, `plan.totalLamports` and `plan.warnings` before asking for any approval; show each `step.review` before its signature.
+- Two approvals by default: the COLA purchase (own transaction, paid in SOL), then CREATE with the first price. Never merge them.
+- Interval recipes throw `NOT_SUPPORTED`; use `default`, `native-bounded` or `current-point`.
+
 ## Errors
 
 Catch errors and call `MimirError.from(error)`. Act on `retry`:

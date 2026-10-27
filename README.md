@@ -72,6 +72,24 @@ const s = scoreFeed({ pools: info.pools, capBps: info.maxDispersionBps }); // { 
 
 `info.pools` lists each source pool with its venue, exchange and depth to move it 50 bps in USDC (a SOL-quoted feed converts with Mimir's own SOL price). The score is information only: depth 50%, then staying priced, exchanges and activity. `recommendPools(candidates)` picks the best set of pools to create a feed from.
 
+## Create a feed
+
+```ts
+import { prepareFeed, createFeed, keyPairSigner } from "@quantulabs/mimir-sdk/create";
+
+const plan = await prepareFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", rpc });
+console.log(plan.steps.map((s) => s.kind), plan.totalLamports, plan.warnings); // ["buy-cola", "create+price"]
+const receipt = await createFeed(plan, { sign: await keyPairSigner(keyPair) }); // or (s) => wallet.signTransaction(s.transaction.serializedTransaction)
+console.log(receipt.state, receipt.feed, receipt.price?.price);
+```
+
+`prepareFeed` builds and signs nothing: it returns the steps, the estimated SOL, the prompts, each pool's recipes with their trade-off, and warnings. `createFeed` builds each step just in time, hands its exact review (simulated debit, network fee, writes, compute, bytes) to `sign`, sends the same bytes every second until processed, and waits for `finalized` before the next step. Two wallet approvals by default: the SOL→COLA purchase in its own transaction, then CREATE with the first price in the same transaction (a pair too large for one transaction falls back to CREATE, then the first price). A wallet that changes anything but the network fee is refused with `REVIEW_CHANGED`; nothing is sent.
+
+- Recipes: `default` (spot; never pauses), `native-bounded` (Raydium CLMM/CPMM, Meteora DLMM; market-eligible, may pause on a sharp jump), `current-point` (Meteora DLMM). Interval recipes throw `NOT_SUPPORTED` for now.
+- Pools: pass `pools`, or the deepest eligible DexScreener pool is used (addresses only, never prices).
+- The COLA purchase defaults to Jupiter's keyless `GET /swap/v2/build` (public, rate-limited); pass `jupiterSwapBuild({ apiKey })` with a free key or your own `buildSwap`. Every build is validated and simulated before you sign.
+- Pass your own `rpc`: a load-balanced RPC is read monotonically (`minContextSlot`). Errors: `TICKER_TAKEN`, `UNPRICEABLE`, `INSUFFICIENT_SOL`, `SWAP_UNAVAILABLE`, `REVIEW_CHANGED`, `NOT_SUPPORTED`.
+
 ## Program ids
 
 | Cluster | Program id |

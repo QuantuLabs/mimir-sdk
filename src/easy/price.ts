@@ -73,7 +73,8 @@ export type MimirAccount = { address: string; owner: string; executable: boolean
 
 export type MimirErrorCode =
   | "NOT_FOUND" | "TICKER_NOT_FOUND" | "TICKER_MISMATCH" | "NOT_A_FEED" | "WRONG_OWNER" | "EXECUTABLE" | "WRONG_ADDRESS"
-  | "GENERATION_MISMATCH" | "CLOSED_PROGRAM" | "MALFORMED" | "INVALID_INPUT" | "RPC" | "EXPIRED" | "PLAN_STALE" | "UNKNOWN";
+  | "GENERATION_MISMATCH" | "CLOSED_PROGRAM" | "MALFORMED" | "INVALID_INPUT" | "RPC" | "EXPIRED" | "PLAN_STALE" | "UNKNOWN"
+  | "TICKER_TAKEN" | "UNPRICEABLE" | "INSUFFICIENT_SOL" | "SWAP_UNAVAILABLE" | "REVIEW_CHANGED" | "NOT_SUPPORTED";
 
 /** What to do next: retry now (rebuild from fresh reads), after an in-tx refresh, later, or never. */
 export type MimirRetry = "now" | "after-refresh" | "later" | "never";

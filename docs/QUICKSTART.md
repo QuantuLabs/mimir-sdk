@@ -134,6 +134,24 @@ const [p] = await simulatePrice("COLA");
 
 `simulatePrice` simulates the refresh with signature verification off and returns the `Price` it would record now (`live: true`). Nothing is signed or sent.
 
+## Create a feed
+
+```ts
+import { prepareFeed, createFeed, keyPairSigner } from "@quantulabs/mimir-sdk/create";
+
+const plan = await prepareFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", rpc });
+console.log(plan.steps.map((s) => s.kind), plan.totalLamports, plan.warnings); // ["buy-cola", "create+price"]
+const receipt = await createFeed(plan, { sign: await keyPairSigner(keyPair) }); // or (s) => wallet.signTransaction(s.transaction.serializedTransaction)
+console.log(receipt.state, receipt.feed, receipt.price?.price);
+```
+
+`prepareFeed` builds and signs nothing: it returns the steps, the estimated SOL, the prompts, each pool's recipes with their trade-off, and warnings. `createFeed` builds each step just in time, hands its exact review (simulated debit, network fee, writes, compute, bytes) to `sign`, sends the same bytes every second until processed, and waits for `finalized` before the next step. Two wallet approvals by default: the SOL→COLA purchase in its own transaction, then CREATE with the first price in the same transaction (a pair too large for one transaction falls back to CREATE, then the first price). A wallet that changes anything but the network fee is refused with `REVIEW_CHANGED`; nothing is sent.
+
+- Recipes: `default` (spot; never pauses), `native-bounded` (Raydium CLMM/CPMM, Meteora DLMM; market-eligible, may pause on a sharp jump), `current-point` (Meteora DLMM). Interval recipes throw `NOT_SUPPORTED` for now.
+- Pools: pass `pools`, or the deepest eligible DexScreener pool is used (addresses only, never prices).
+- The COLA purchase defaults to Jupiter's keyless `GET /swap/v2/build` (public, rate-limited); pass `jupiterSwapBuild({ apiKey })` with a free key or your own `buildSwap`. Every build is validated and simulated before you sign.
+- Pass your own `rpc`: a load-balanced RPC is read monotonically (`minContextSlot`). Errors: `TICKER_TAKEN`, `UNPRICEABLE`, `INSUFFICIENT_SOL`, `SWAP_UNAVAILABLE`, `REVIEW_CHANGED`, `NOT_SUPPORTED`.
+
 ## Errors
 
 Every error the SDK throws is a `MimirError` with `code`, `name`, `retry` and `hint`. `MimirError.from(error)` classifies any error from a failed send or simulation.
@@ -145,7 +163,7 @@ Every error the SDK throws is a `MimirError` with `code`, `name`, `retry` and `h
 | `"later"` | Unavailable right now; retry in a few seconds (an HTTP 429 gives the wait in `Retry-After`) |
 | `"never"` | Retrying will not help; check the feed, the program id and the accounts |
 
-SDK codes: `NOT_FOUND`, `TICKER_NOT_FOUND`, `TICKER_MISMATCH`, `NOT_A_FEED`, `WRONG_OWNER`, `EXECUTABLE`, `WRONG_ADDRESS`, `GENERATION_MISMATCH`, `CLOSED_PROGRAM`, `MALFORMED`, `INVALID_INPUT`, `RPC`, `EXPIRED` (blockhash expired), `PLAN_STALE` (a pool moved while the refresh was prepared), `UNKNOWN`. Program errors keep their numeric code and name. Without program logs, `MimirError.from(error, { instructions })` attributes a custom error to Mimir only when Mimir is the instruction at the failing index.
+SDK codes: `NOT_FOUND`, `TICKER_NOT_FOUND`, `TICKER_MISMATCH`, `NOT_A_FEED`, `WRONG_OWNER`, `EXECUTABLE`, `WRONG_ADDRESS`, `GENERATION_MISMATCH`, `CLOSED_PROGRAM`, `MALFORMED`, `INVALID_INPUT`, `RPC`, `EXPIRED` (blockhash expired), `PLAN_STALE` (a pool moved while the refresh was prepared), `UNKNOWN`; creation adds `TICKER_TAKEN`, `UNPRICEABLE`, `INSUFFICIENT_SOL`, `SWAP_UNAVAILABLE`, `REVIEW_CHANGED`, `NOT_SUPPORTED`. Program errors keep their numeric code and name. Without program logs, `MimirError.from(error, { instructions })` attributes a custom error to Mimir only when Mimir is the instruction at the failing index.
 
 `refreshInstructions` and `withFreshPrice` throw `INVALID_INPUT` when the refreshes alone need more than 1,400,000 compute units; split the feeds over several transactions.
 

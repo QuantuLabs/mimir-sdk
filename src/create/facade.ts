@@ -1,0 +1,245 @@
+import { createSolanaRpc, getAddressFromPublicKey, type Address } from '@solana/kit';
+import { MimirError, DEFAULT_RPC, decodePrice, type MimirErrorCode, type Price } from '../easy/price.js';
+import { refreshInstructions } from '../easy/refresh.js';
+import { MimirBetaCollateralRequiredError, MimirBetaError } from '../beta/errors.js';
+import { compileMimirBetaTransactionV1, admitMimirBetaWalletSignedTransactionV1, partiallySignMimirBetaTransactionV1 } from '../beta/transactionV1.js';
+import { createMimirBetaStageReceipt, type MimirBetaExpectedWrite, type MimirBetaPreparedStep, type MimirBetaUnsignedTransaction } from '../beta/review.js';
+import { buildMimirBetaComputeUnitLimitInstruction } from '../beta/liveAbi.js';
+import { isMimirClassicIntervalRecipe, type MimirClassicRowRecipe } from '../beta/live.js';
+import type { MimirBetaEligiblePool } from '../beta/discovery.js';
+import { findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1TickerClaimPda } from '../v1/build.js';
+import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
+import { prepareV1SimpleFeed, observeV1Operation, type V1CreationDependencies } from './v1-create.js';
+import { prepareCollateralPurchase } from './collateral-purchase.js';
+import { buildQuote, type BuildSwap } from './collateral-quote.js';
+import { confirmSignature } from './confirm-signature.js';
+import { admittedRecipes, marketEligible } from './recipes.js';
+import { InsufficientSolError, ReviewIntentChangedError, UnpriceableFeedError } from './errors.js';
+import { readRentExemptLamports, SOL_QUOTE_MINT, tightComputeUnitLimit, USDC_QUOTE_MINT, venueLabel } from './helpers.js';
+import { dexScreenerPools, resolveEligiblePools } from './discovery.js';
+import { MIMIR_MAINNET_CLASSIC_POLICY, MIMIR_MAINNET_COLLATERAL_MINT, MIMIR_MAINNET_DEPLOYMENT, MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG } from './policy.js';
+
+/** Sealing recipe of one pool row. "default" = spot (current-point on PumpSwap / Raydium AMM v4). */
+export type Recipe = 'default' | 'native-bounded' | 'current-point'
+  | 'orca-marker-quiet' | 'cpmm-quiet-interval-v2' | 'damm-onlyb-interval-v1' | 'damm-reserve-interval-v3';
+/** The trade-off of one recipe on one pool. A native row may pause on a sharp jump; spot never does. */
+export type RecipeChoice = { recipe: Recipe; marketEligible: boolean; mimirTransactions: 1 | 2 | 3; firstPriceAfterSeconds: number; supported: boolean };
+export type PoolChoice = { pool: string; venue: string; recipes: RecipeChoice[] };
+export type FeedArgs = { payer: string; ticker: string; baseMint: string; quote: 'USDC' | 'SOL'; pools?: string[]; recipe?: Recipe | Recipe[];
+  rpc?: string; wsUrl?: string; buildSwap?: BuildSwap };
+export type StepKind = 'buy-cola' | 'create+price' | 'create' | 'first-price';
+export type PlannedStep = { kind: StepKind; costLamports: bigint };
+export type FeedPlan = { kind: 'feed'; args: FeedArgs; feed: string; feedId: string; ticker: string; pools: PoolChoice[]; steps: PlannedStep[];
+  prompts: number; totalLamports: bigint; warnings: string[] };
+export type StepReview = { debitLamports: bigint; networkFeeLamports: bigint; writes: readonly MimirBetaExpectedWrite[];
+  simulation: { slot: bigint; unitsConsumed: bigint | null; computeUnitLimit: number; bytes: number };
+  cola?: { minimumOutRaw: bigint; inputLamports: bigint }; firstPrice: boolean; reviewHash: string };
+export type StepToSign = { kind: StepKind; index: number; transaction: MimirBetaUnsignedTransaction; review: StepReview };
+export type SignStep = (step: StepToSign) => Promise<Uint8Array>;
+export type StepEvent = { kind: StepKind; state: 'prepared' | 'signed' | 'sent'; signature?: string } | { kind: StepKind; state: 'finalized'; signature: string; slot: bigint };
+export type FeedReceipt = { state: 'ready' | 'failed'; feed: string; signatures: { kind: StepKind; signature: string; slot: bigint }[]; price: Price | null; error?: MimirError };
+
+const fail = (code: MimirErrorCode, message: string, cause?: unknown): never => { throw new MimirError(code, message, 'never', { cause }); };
+const SIGNATURE_FEE = 5_000n, PRIORITY_MICRO_LAMPORTS = 10_000n;
+const networkFee = (cu: number, signatures = 1) => SIGNATURE_FEE * BigInt(signatures) + BigInt(cu) * PRIORITY_MICRO_LAMPORTS / 1_000_000n;
+const INTERVAL: readonly Recipe[] = ['orca-marker-quiet', 'cpmm-quiet-interval-v2', 'damm-onlyb-interval-v1', 'damm-reserve-interval-v3'];
+
+/** Jupiter's keyless `GET /swap/v2/build` (public default, rate-limited: 0.5 RPS keyless, 1 RPS with a free key). Never a paid API. */
+export function jupiterSwapBuild(opts: { apiKey?: string } = {}): BuildSwap {
+  return (q) => buildQuote({ url: new URL('https://api.jup.ag/swap/v2/build'), envelope: false, ...(opts.apiKey ? { headers: { 'x-api-key': opts.apiKey } } : {}),
+    authority: q.taker as Address, collateralMint: q.outputMint as Address, amount: q.amount, ...(q.signal ? { signal: q.signal } : {}), ...(q.failFast ? { failFast: true } : {}) });
+}
+
+/** Node/bot signer over `partiallySignMimirBetaTransactionV1`. */
+export async function keyPairSigner(keyPair: CryptoKeyPair): Promise<SignStep> {
+  const signerAddress = await getAddressFromPublicKey(keyPair.publicKey);
+  return async (step) => (await partiallySignMimirBetaTransactionV1({ transaction: step.transaction, signerAddress, keyPair })).serializedTransaction;
+}
+
+type Rpc = ReturnType<typeof createSolanaRpc>;
+const FENCED = new Set(['getAccountInfo', 'getMultipleAccounts', 'getLatestBlockhash', 'simulateTransaction', 'getSlot', 'getBalance', 'getBlockHeight']);
+const CONFIG_AT: Record<string, number> = { getLatestBlockhash: 0, getSlot: 0, getBlockHeight: 0 };
+/**
+ * A load-balanced RPC never answers behind a slot it already showed: each read carries `minContextSlot` = the highest context seen, and a node
+ * that has not reached it (-32016) is asked again at once, a bounded number of times.
+ */
+function monotonic(rpc: Rpc): Rpc {
+  let seen = 0n;
+  return new Proxy(rpc, { get: (target, method: string) => {
+    const call = (target as unknown as Record<string, (...a: unknown[]) => { send(): Promise<unknown> }>)[method]!;
+    if (!FENCED.has(method)) return call;
+    return (...args: unknown[]) => ({ send: async () => {
+      for (let attempt = 1; ; attempt++) {
+        const a = [...args], at = CONFIG_AT[method] ?? 1, config = (a[at] ?? {}) as { minContextSlot?: bigint };
+        if (seen > 0n && (config.minContextSlot ?? 0n) < seen) a[at] = { ...config, minContextSlot: seen };
+        try {
+          const result = await call(...a).send() as { context?: { slot?: bigint } };
+          const slot = method === 'getSlot' ? BigInt(result as unknown as bigint) : result?.context?.slot;
+          if (slot !== undefined && BigInt(slot) > seen) seen = BigInt(slot);
+          return result;
+        } catch (e) {
+          if (attempt >= 30 || !/Minimum context slot has not been reached/.test(String((e as Error)?.message))) throw e;
+        }
+      }
+    } });
+  } });
+}
+type Context = { rpc: Rpc; rpcUrl: string; deps: V1CreationDependencies; base: Parameters<typeof prepareV1SimpleFeed>[1]; pools: MimirBetaEligiblePool[] };
+
+async function context(args: FeedArgs): Promise<Context> {
+  if (!/^[A-Z0-9]{1,12}$/.test(args.ticker)) fail('INVALID_INPUT', 'ticker must be 1-12 of A-Z0-9');
+  const rpcUrl = args.rpc ?? DEFAULT_RPC, rpc = monotonic(createSolanaRpc(rpcUrl));
+  const quoteMint = args.quote === 'SOL' ? SOL_QUOTE_MINT : USDC_QUOTE_MINT, authority = args.payer as Address;
+  const wanted = (args.pools ?? await dexScreenerPools(args.baseMint, quoteMint).catch((e) => fail('NOT_FOUND', 'pool discovery failed; pass `pools`', e))) as Address[];
+  const eligible = await fresh(() => resolveEligiblePools(rpc as never, args.baseMint as Address, quoteMint, wanted), 10);
+  const pools = args.pools ? eligible : eligible.slice(0, 1);
+  if (!pools.length || (args.pools && pools.length !== args.pools.length)) fail('NOT_FOUND', `no eligible pool for ${args.baseMint}/${args.quote}${args.pools ? ` among ${args.pools.join(', ')}` : ''}`);
+  const chosen = pools.map((pool, i) => [args.recipe ?? []].flat()[i] ?? recipesOf(pool, pools.length)[0]!.recipe);
+  const bad = chosen.find((r) => INTERVAL.includes(r));
+  if (bad) fail('NOT_SUPPORTED', `${bad}: interval recipes are not supported yet in @quantulabs/mimir-sdk/create; use default, native-bounded or current-point`);
+  const recipes = chosen.map((r) => r === 'default' ? null : r as MimirClassicRowRecipe);
+  const rowVectors: V1CreationDependencies['rowVectors'] = async (rows, memberships, opts) => {
+    const [{ Connection }, { mimirV1RowVectors }] = await Promise.all([import('@solana/web3.js'), import('../v1/refresh.js')]);
+    return mimirV1RowVectors(new Connection(rpcUrl, 'confirmed'), rows, memberships, opts);
+  };
+  const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, rowVectors } as unknown as V1CreationDependencies;
+  const [ata] = await findMimirV1AssociatedTokenAddress(authority, MIMIR_MAINNET_COLLATERAL_MINT);
+  const base = { authority, ticker: args.ticker, baseMint: args.baseMint as Address, quoteMint, pools, policy: MIMIR_MAINNET_CLASSIC_POLICY,
+    identity: { asset: authority, agentUri: '' } as never, creatorCollateralTokenAccount: ata, variant: 'new' as const,
+    ...(recipes.some((r) => r !== null) ? { recipes } : {}), ...(quoteMint === SOL_QUOTE_MINT ? {} : { solConversionSourceConfig: MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG }) };
+  return { rpc, rpcUrl, deps, base: base as never, pools };
+}
+
+function recipesOf(pool: MimirBetaEligiblePool, poolCount: number): RecipeChoice[] {
+  return admittedRecipes(pool.creation.adapterType, pool.creation.adapterVersion).map((r) => {
+    const recipe = (r ?? 'default') as Recipe, interval = INTERVAL.includes(recipe);
+    return { recipe, marketEligible: marketEligible(r, pool.creation, poolCount), supported: !interval,
+      mimirTransactions: !interval ? 1 : recipe === 'orca-marker-quiet' ? 2 : 3, firstPriceAfterSeconds: interval ? 120 : 0 };
+  });
+}
+
+/** A load-balanced RPC answers a node or a slot behind the frame: re-run from fresh reads, a bounded few times, no wait. */
+const lagging = (e: unknown) => e instanceof ReviewIntentChangedError && (e.refusal as { origin?: string } | undefined)?.origin === 'context-regression'
+  || /Minimum context slot has not been reached|context regressed|RPC_CONTEXT_MISMATCH|not authentic for the context slot/.test(String((e as Error)?.message ?? e));
+async function fresh<T>(run: () => Promise<T>, attempts = 6): Promise<T> {
+  for (let i = 1; ; i++) {
+    try { return await run(); } catch (e) { if (i >= attempts || !lagging(e)) throw e; }
+  }
+}
+
+const typed = (error: unknown): never => {
+  if (error instanceof MimirError) throw error;
+  if (error instanceof UnpriceableFeedError) fail('UNPRICEABLE', error.message, error);
+  if (error instanceof InsufficientSolError) fail('INSUFFICIENT_SOL', error.message, error);
+  throw MimirError.from(error);
+};
+
+/** The funding facts the SDK refuses with: feed, variant, exact remaining costs. Builds no transaction for signing. */
+async function fundingFacts(c: Context) {
+  const error = await fresh(() => prepareV1SimpleFeed(c.deps, { ...c.base, allowCollateralFunding: true, estimateFundingCosts: true, fullCollateralPurchase: true } as never)
+    .then(() => undefined, (e: unknown) => { if (lagging(e)) throw e; return e; })).catch((e: unknown) => e);
+  if (!(error instanceof MimirBetaCollateralRequiredError)) return typed(error ?? new MimirBetaError('PROGRAM_ABI_MISMATCH', 'creation did not ask for collateral'));
+  return error;
+}
+
+/** The plan: steps, estimated SOL, prompts, recipe trade-offs and warnings. Builds and signs nothing. */
+export async function prepareFeed(args: FeedArgs): Promise<FeedPlan> {
+  const c = await context(args);
+  const [claim] = await findMimirV1TickerClaimPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, args.ticker);
+  const held = (await c.rpc.getAccountInfo(claim, { commitment: 'confirmed', encoding: 'base64' }).send()).value;
+  if (held) fail('TICKER_TAKEN', `${args.ticker} is already claimed (ticker claim ${claim})`);
+  const facts = await fundingFacts(c);
+  const feedId = facts.feedId!, [feed] = await findMimirV1ClassicFeedPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, feedId);
+  const ataRent = facts.accountMissing ? await readRentExemptLamports(c.rpc as never, 165n) : 0n;
+  const rows = c.pools.length + (args.quote === 'SOL' ? 0 : 0);
+  const steps: PlannedStep[] = [{ kind: 'buy-cola', costLamports: networkFee(49_000) + ataRent },
+    { kind: 'create+price', costLamports: (facts.fundingCosts?.totalLamports ?? 0n) + networkFee(mimirV1RefreshComputeUnitLimit(rows)) }];
+  const pools = c.pools.map((p) => ({ pool: p.pool, venue: venueLabel(p.family), recipes: recipesOf(p, c.pools.length) }));
+  const chosen = pools.map((p, i) => [args.recipe ?? []].flat()[i] ?? p.recipes[0]!.recipe);
+  const warnings = [...pools.flatMap((p, i) => p.recipes.find((r) => r.recipe === chosen[i])?.marketEligible ? []
+      : [`${p.venue} ${p.pool}: ${chosen[i]} is not market-eligible (a 1-pool spot feed); native-bounded is, but may pause on a sharp jump`]),
+    'buy-cola cost excludes the COLA tariff in SOL; the purchase review shows it exactly'];
+  return { kind: 'feed', args: { ...args, pools: c.pools.map((p) => p.pool), recipe: chosen }, feed, feedId, ticker: args.ticker, pools, steps,
+    prompts: steps.length, totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), warnings };
+}
+
+/** Builds step `index` just in time with its exact simulation. Internal to `createFeed` and the simulate-only smoke. */
+export async function prepareStep(plan: FeedPlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
+  const c = await context(plan.args), kind = plan.steps[index]!.kind;
+  if (kind === 'buy-cola') {
+    const purchase = await fresh(async () => { const e = await fundingFacts(c); return prepareCollateralPurchase({ cluster: 'mainnet-beta', rpc: c.rpc as never, authority: e.authority, collateralMint: e.mint,
+      collateralTokenAccount: e.tokenAccount, decimals: e.decimals, shortfallRaw: e.shortfallRaw, draftHash: e.draftHash, observedBalanceRaw: e.balanceRaw,
+      accountMissing: e.accountMissing, costs: e.fundingCosts!, fingerprints: plan.feed, buildSwap: plan.args.buildSwap ?? jupiterSwapBuild() }); }).catch(typed);
+    const t = purchase.transaction;
+    return { kind, index, transaction: t, review: { debitLamports: purchase.inputLamports + purchase.networkFeeLamports + purchase.ataRentLamports,
+      networkFeeLamports: purchase.networkFeeLamports, writes: [], firstPrice: false, reviewHash: t.messageHash,
+      simulation: { slot: purchase.simulationSlot, unitsConsumed: null, computeUnitLimit: t.config.computeUnitLimit, bytes: t.serializedTransaction.length },
+      cola: { minimumOutRaw: purchase.minimumOutputRaw, inputLamports: purchase.inputLamports } } };
+  }
+  if (kind === 'first-price') {
+    const refresh = await refreshInstructions(plan.feed, { rpc: c.rpcUrl, payer: plan.args.payer });
+    const block = (await c.rpc.getLatestBlockhash({ commitment: 'confirmed' }).send()).value;
+    const compile = (cu: number) => compileMimirBetaTransactionV1({ feePayer: plan.args.payer as Address, recentBlockhash: block.blockhash,
+      lastValidBlockHeight: block.lastValidBlockHeight, instructions: [buildMimirBetaComputeUnitLimitInstruction(cu), ...refresh.instructions as never[]] });
+    const draft = await compile(1_400_000);
+    const sim = (await c.rpc.simulateTransaction(Buffer.from(draft.serializedTransaction).toString('base64') as never,
+      { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: false, commitment: 'confirmed' } as never).send()) as unknown as { context: { slot: bigint }; value: { err: unknown; unitsConsumed?: bigint } };
+    if (sim.value.err) fail('UNPRICEABLE', `${plan.ticker}: its first price fails (${JSON.stringify(sim.value.err)})`);
+    const t = await compile(tightComputeUnitLimit(sim.value.unitsConsumed, mimirV1RefreshComputeUnitLimit(refresh.instructions.length)));
+    return { kind, index, transaction: t, review: { debitLamports: networkFee(t.config.computeUnitLimit), networkFeeLamports: networkFee(t.config.computeUnitLimit),
+      writes: [], firstPrice: true, reviewHash: t.messageHash,
+      simulation: { slot: BigInt(sim.context.slot), unitsConsumed: sim.value.unitsConsumed ?? null, computeUnitLimit: t.config.computeUnitLimit, bytes: t.serializedTransaction.length } } };
+  }
+  const prepared = await fresh(() => prepareV1SimpleFeed(c.deps, c.base)).catch(typed);
+  const next = prepared.next ?? fail('PLAN_STALE', `${plan.ticker} is already created`);
+  const t = next.transaction, merged = !!next.review.firstPrice;
+  const fee = networkFee(t.config.computeUnitLimit);
+  const program = next.review.expectedWrites.find((w) => w.address === plan.args.payer && w.proof.kind === 'lamports')?.proof as { programDeltaLamports?: bigint } | undefined;
+  const debit = fee - (program?.programDeltaLamports ?? 0n);
+  return { kind: merged ? 'create+price' : 'create', index, transaction: t, prepared: next, review: { debitLamports: debit, networkFeeLamports: fee,
+    writes: next.review.expectedWrites, firstPrice: merged, reviewHash: next.reviewHash,
+    simulation: { slot: next.review.simulation.contextSlot, unitsConsumed: next.review.simulation.unitsConsumed, computeUnitLimit: t.config.computeUnitLimit,
+      bytes: t.serializedTransaction.length } } };
+}
+
+/** Signs, sends (same bytes rebroadcast each second until processed or expired) and waits for `finalized`, step by step. */
+export async function createFeed(plan: FeedPlan, opts: { sign: SignStep; onStep?: (event: StepEvent) => void }): Promise<FeedReceipt> {
+  const rpc = monotonic(createSolanaRpc(plan.args.rpc ?? DEFAULT_RPC)), wsUrl = plan.args.wsUrl ?? (plan.args.rpc ?? DEFAULT_RPC).replace(/^http/, 'ws');
+  const signatures: FeedReceipt['signatures'] = [];
+  const steps = [...plan.steps];
+  try {
+    for (let i = 0; i < steps.length; i++) {
+      const step = await prepareStep({ ...plan, steps }, i);
+      if (step.kind === 'create') steps.splice(i, 1, { kind: 'create', costLamports: steps[i]!.costLamports }, { kind: 'first-price', costLamports: step.review.networkFeeLamports });
+      opts.onStep?.({ kind: step.kind, state: 'prepared' });
+      const signed = await opts.sign(step);
+      const admission = await admitMimirBetaWalletSignedTransactionV1({ transaction: step.transaction, walletAddress: plan.args.payer as Address, walletSignedTransaction: signed })
+        .catch((e) => fail('REVIEW_CHANGED', 'the wallet changed this transaction beyond the network fee; nothing was sent', e));
+      const signature = (await import('bs58')).default.encode(signed.subarray(1, 65));
+      opts.onStep?.({ kind: step.kind, state: 'signed', signature });
+      const wire = Buffer.from(signed).toString('base64');
+      const send = async () => { await rpc.sendTransaction(wire as never, { encoding: 'base64', skipPreflight: true, maxRetries: 0n } as never).send().catch(() => undefined); };
+      await send();
+      opts.onStep?.({ kind: step.kind, state: 'sent', signature });
+      let slot = 0n;
+      const outcome = await confirmSignature({ wsUrl, signature, commitment: 'finalized', rebroadcast: send, rebroadcastMs: 1_000, timeoutMs: 120_000,
+        getStatus: async (s, history) => {
+          const status = (await rpc.getSignatureStatuses([s as never], history ? { searchTransactionHistory: true } : {}).send()).value[0] ?? null;
+          if (status?.slot) slot = BigInt(status.slot);
+          return status as never;
+        },
+        expired: async () => (await rpc.getBlockHeight({ commitment: 'confirmed' }).send()) > step.transaction.lastValidBlockHeight });
+      if (outcome !== 'confirmed') fail(outcome === 'expired' ? 'EXPIRED' : 'RPC', `${step.kind} ${signature} ${outcome}`);
+      if (step.prepared) await observeV1Operation(rpc as never, [createMimirBetaStageReceipt({ preparedStep: step.prepared, signature, attempt: 1,
+        retryOfSignature: null, signedMessage: admission.serializedMessage })]);
+      signatures.push({ kind: step.kind, signature, slot });
+      opts.onStep?.({ kind: step.kind, state: 'finalized', signature, slot });
+    }
+    const read = await rpc.getAccountInfo(plan.feed as Address, { commitment: 'finalized', encoding: 'base64' }).send();
+    const price = read.value ? await decodePrice({ address: plan.feed, owner: read.value.owner, executable: read.value.executable,
+      data: Buffer.from(read.value.data[0], 'base64') }, { slot: read.context.slot }) : null;
+    return { state: price?.status === 'fresh' ? 'ready' : 'failed', feed: plan.feed, signatures, price };
+  } catch (error) {
+    return { state: 'failed', feed: plan.feed, signatures, price: null, error: MimirError.from(error) };
+  }
+}
