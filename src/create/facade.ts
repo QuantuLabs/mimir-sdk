@@ -164,11 +164,16 @@ export async function prepareFeed(args: FeedArgs): Promise<FeedPlan> {
     prompts: steps.length, totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), warnings };
 }
 
+/** Another creator took the planned variant since: the SDK would now build a different feed. */
+const samePlan = (plan: FeedPlan, feedId: string | undefined, feed = plan.feed) => {
+  if (feedId !== plan.feedId || feed !== plan.feed) fail('PLAN_STALE', `${plan.ticker}: the planned feed ${plan.feed} is no longer the next free variant; prepare a new plan`);
+};
+
 /** Builds step `index` just in time with its exact simulation. Internal to `createFeed` and the simulate-only smoke. */
 export async function prepareStep(plan: FeedPlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
   const c = await context(plan.args), kind = plan.steps[index]!.kind;
   if (kind === 'buy-cola') {
-    const purchase = await fresh(async () => { const e = await fundingFacts(c); return prepareCollateralPurchase({ cluster: 'mainnet-beta', rpc: c.rpc as never, authority: e.authority, collateralMint: e.mint,
+    const purchase = await fresh(async () => { const e = await fundingFacts(c); samePlan(plan, e.feedId); return prepareCollateralPurchase({ cluster: 'mainnet-beta', rpc: c.rpc as never, authority: e.authority, collateralMint: e.mint,
       collateralTokenAccount: e.tokenAccount, decimals: e.decimals, shortfallRaw: e.shortfallRaw, draftHash: e.draftHash, observedBalanceRaw: e.balanceRaw,
       accountMissing: e.accountMissing, costs: e.fundingCosts!, fingerprints: plan.feed, buildSwap: plan.args.buildSwap ?? jupiterSwapBuild() }); }).catch(typed);
     const t = purchase.transaction;
@@ -196,6 +201,7 @@ export async function prepareStep(plan: FeedPlan, index: number): Promise<StepTo
   }
   const prepared = await fresh(() => prepareV1SimpleFeed(c.deps, c.base)).catch(typed);
   const next = prepared.next ?? fail('PLAN_STALE', `${plan.ticker} is already created`);
+  samePlan(plan, prepared.plan.feedId, prepared.plan.feed);
   const t = next.transaction, merged = !!next.review.firstPrice;
   const fee = networkFee(t.config.computeUnitLimit);
   const program = next.review.expectedWrites.find((w) => w.address === plan.args.payer && w.proof.kind === 'lamports')?.proof as { programDeltaLamports?: bigint } | undefined;
