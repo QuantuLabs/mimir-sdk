@@ -6,8 +6,8 @@ import { getAddressFromPublicKey, type Address } from "@solana/addresses";
 import * as create from "../../src/create/index.js";
 import { jupiterSwapBuild, keyPairSigner, prepareFeed } from "../../src/create/index.js";
 import { admitSigned, typed } from "../../src/create/facade.js";
-import { InsufficientSolError } from "../../src/create/errors.js";
-import { MimirBetaError } from "../../src/beta/errors.js";
+import { CompositeExistsError, InsufficientSolError } from "../../src/create/errors.js";
+import { MimirBetaDlmmPointError, MimirBetaError } from "../../src/beta/errors.js";
 import { getTransactionDecoder } from "@solana/transactions";
 import bs58 from "bs58";
 import { validateJupiterCollateralBuild } from "../../src/create/collateral-funding.js";
@@ -86,4 +86,8 @@ const starved = await sign({ kind: "buy-cola", index: 0, transaction: await rewr
 await admitMimirBetaWalletSignedTransactionV1({ transaction, walletAddress: payer, walletSignedTransaction: starved });
 await assert.rejects(admitSigned(transaction, payer, starved), (e: MimirError) => e.code === "REVIEW_CHANGED");
 await admitSigned(transaction, payer, await sign({ kind: "buy-cola", index: 0, transaction: await rewrite(50_000, 100_000n), review: {} as never }));
+assert.throws(() => typed(new CompositeExistsError("Idx1111111111111111111111111111111111111111", "IDX")),
+  (e: MimirError) => e.code === "FEED_EXISTS" && e.feeds?.[0]?.feed === "Idx1111111111111111111111111111111111111111" && e.feeds[0].ticker === "IDX");
+assert.throws(() => typed(new MimirBetaDlmmPointError("one-sided", "DLMM active bin is not two-sided")),
+  (e: MimirError) => e.code === "UNPRICEABLE" && e.retry === "later" && /native-bounded/.test(e.hint) && !/^DLMM_POINT/.test(e.message));
 console.log("create facade: ok");

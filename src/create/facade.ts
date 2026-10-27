@@ -19,7 +19,7 @@ import { prepareCollateralPurchase } from './collateral-purchase.js';
 import { buildQuote, type BuildSwap } from './collateral-quote.js';
 import { confirmSignature } from './confirm-signature.js';
 import { admittedRecipes, marketEligible } from './recipes.js';
-import { InsufficientSolError, ReviewIntentChangedError, UnpriceableFeedError } from './errors.js';
+import { CompositeExistsError, InsufficientSolError, ReviewIntentChangedError, UnpriceableFeedError } from './errors.js';
 import { readRentExemptLamports, SOL_QUOTE_MINT, tightComputeUnitLimit, USDC_QUOTE_MINT, venueLabel } from './helpers.js';
 import { resolveEligiblePoolsSplit } from './discovery.js';
 import { poolCandidates } from './candidates.js';
@@ -184,6 +184,12 @@ export const typed = (error: unknown): never => {
   if ((error as Error)?.name === 'SolanaError' || /fetch failed|HTTP error \(/.test(String((error as Error)?.message))) fail('RPC', String((error as Error)?.message ?? error), error, 'later');
   if (error instanceof UnpriceableFeedError) fail('UNPRICEABLE', error.message, error);
   if (error instanceof InsufficientSolError) fail('INSUFFICIENT_SOL', error.message, error, 'later');
+  if (error instanceof CompositeExistsError) throw new MimirError('FEED_EXISTS', error.message, 'never', { cause: error, hint: 'Read it with mimir.price(), or change a quantity or a component.',
+    feeds: [{ feed: error.feed, ticker: error.ticker ?? '', quote: '' }] });
+  if (error instanceof MimirBetaError && error.code === 'DLMM_POINT_UNQUALIFIED') {
+    throw new MimirError('UNPRICEABLE', error.message.replace(/^DLMM_POINT_UNQUALIFIED:/, ''), 'later', { cause: error,
+      hint: 'The pool cannot publish a current point now (market state): retry later, or pass recipe: "native-bounded" or "default".' });
+  }
   if (error instanceof MimirBetaError && error.code === 'INVALID_ARGUMENT') {
     const reason = error.message.replace(/^INVALID_ARGUMENT:/, ''), mint = /^(base|quote) mint address invalid$/.exec(reason);
     fail('INVALID_INPUT', mint ? `${mint[1]}Mint is not a valid mint address` : reason, error);
