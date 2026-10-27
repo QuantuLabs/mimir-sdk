@@ -1,4 +1,5 @@
 import { createSolanaRpc, getAddressFromPublicKey, type Address } from '@solana/kit';
+import { getCompiledTransactionMessageDecoder } from '@solana/transaction-messages';
 import { MimirError, DEFAULT_RPC, decodePrice, type MimirErrorCode, type Price } from '../easy/price.js';
 import { refreshInstructions } from '../easy/refresh.js';
 import { MimirBetaCollateralRequiredError, MimirBetaError } from '../beta/errors.js';
@@ -202,10 +203,22 @@ export async function prepareStep(plan: FeedPlan, index: number): Promise<StepTo
       bytes: t.serializedTransaction.length } } };
 }
 
+/** The TxV1 config compute-unit limit (mask bit 2, after the u64 priority fee); a ComputeBudget SetComputeUnitLimit instruction counts as a change. */
+function computeUnitLimit(message: Uint8Array): number | null {
+  const m = getCompiledTransactionMessageDecoder().decode(message) as unknown as { version: number; configMask: number; configValues: { value: unknown }[];
+    staticAccounts: string[]; instructionHeaders: { programAccountIndex: number }[]; instructionPayloads: { instructionData: Uint8Array }[] };
+  if (m.version !== 1 || !(m.configMask & 4) || m.instructionHeaders.some((h, i) => m.staticAccounts[h.programAccountIndex] === 'ComputeBudget111111111111111111111111111111'
+    && m.instructionPayloads[i]!.instructionData[0] === 2)) return null;
+  return Number(m.configValues[(m.configMask & 3) === 3 ? 1 : 0]!.value);
+}
+
 /** The wallet admission of a signed step and its fee-payer signature: TxV1 is message-first, the signature slots trail the message. */
 export async function admitSigned(transaction: MimirBetaUnsignedTransaction, payer: string, signed: Uint8Array) {
   const admission = await admitMimirBetaWalletSignedTransactionV1({ transaction, walletAddress: payer as Address, walletSignedTransaction: signed })
     .catch((e) => fail('REVIEW_CHANGED', 'the wallet changed this transaction beyond the network fee; nothing was sent', e));
+  if (computeUnitLimit(admission.serializedMessage) !== transaction.config.computeUnitLimit) {
+    fail('REVIEW_CHANGED', 'the wallet changed the compute-unit limit; nothing was sent');
+  }
   const at = admission.serializedMessage.length;
   return { admission, signature: (await import('bs58')).default.encode(signed.subarray(at, at + 64)) };
 }

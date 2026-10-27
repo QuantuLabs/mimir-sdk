@@ -67,4 +67,11 @@ await assert.rejects(admitMimirBetaWalletSignedTransactionV1({ transaction, wall
 const { signature } = await admitSigned(transaction, payer, signed);
 assert.equal(signature, bs58.encode(new Uint8Array(getTransactionDecoder().decode(signed).signatures[payer]!)));
 assert.notEqual(signature, bs58.encode(signed.subarray(1, 65)));
+// Blocker 2: same fee, CU limit 50,000 -> 1 is admitted by the fee-only predicate but refused by the facade; a fee-only raise passes.
+const rewrite = (cu: number, fee: bigint) => compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 9n,
+  priorityFeeLamports: fee, instructions: [buildMimirBetaComputeUnitLimitInstruction(cu), { programAddress: COLA as Address, accounts: [{ address: payer, isSigner: true, isWritable: true }], data: Uint8Array.of(1) }] });
+const starved = await sign({ kind: "buy-cola", index: 0, transaction: await rewrite(1, transaction.config.priorityFeeLamports!), review: {} as never });
+await admitMimirBetaWalletSignedTransactionV1({ transaction, walletAddress: payer, walletSignedTransaction: starved });
+await assert.rejects(admitSigned(transaction, payer, starved), (e: MimirError) => e.code === "REVIEW_CHANGED");
+await admitSigned(transaction, payer, await sign({ kind: "buy-cola", index: 0, transaction: await rewrite(50_000, 100_000n), review: {} as never }));
 console.log("create facade: ok");
