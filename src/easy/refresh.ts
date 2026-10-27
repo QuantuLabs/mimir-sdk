@@ -53,21 +53,35 @@ export async function refreshInstructions(feeds: string | readonly string[], opt
   };
 }
 
+type FreshPriceArgs<I> = RefreshOptions & { feeds: string | readonly string[]; instructions: readonly I[];
+  /** Set the compute-unit limit from a simulation of the whole transaction (sigVerify off, never sent), +10%. */
+  simulate?: boolean };
+type FreshPrice<I> = { instructions: I[]; computeUnitLimit: number; contextSlot: bigint };
+
 /**
  * Your instructions behind a fresh Mimir price: one compute budget first, the refreshes, then your instructions with nothing in
  * between, so the consumer that follows the last refresh sees it at a fixed position. Your SetComputeUnitLimit is merged
- * (default 200,000 per instruction); your other compute-budget instructions move to the front.
+ * (default 200,000 per instruction); your other compute-budget instructions move to the front. Takes SDK or web3.js
+ * `TransactionInstruction`s and returns the same type.
  */
-export async function withFreshPrice(args: RefreshOptions & { feeds: string | readonly string[]; instructions: readonly MimirBetaInstruction[];
-  /** Set the compute-unit limit from a simulation of the whole transaction (sigVerify off, never sent), +10%. */
-  simulate?: boolean }): Promise<{ instructions: MimirBetaInstruction[]; computeUnitLimit: number; contextSlot: bigint }> {
-  const merged = mergeFreshPrice(await refreshInstructions(args.feeds, args), args.instructions);
-  if (!args.simulate) return merged;
-  const read = { rpc: args.rpc ?? DEFAULT_RPC, program: args.program ?? MIMIR_PROGRAM_IDS.mainnet };
-  const sim = await simulateTransaction(read, args.payer, merged.instructions, []);
-  if (sim.value.unitsConsumed === undefined) throw new MimirError("RPC", "simulation returned no unitsConsumed", "later");
-  const computeUnitLimit = Math.min(MAX_COMPUTE_UNITS, Math.ceil(sim.value.unitsConsumed * 11 / 10));
-  return { ...merged, computeUnitLimit, instructions: [buildMimirBetaComputeUnitLimitInstruction(computeUnitLimit), ...merged.instructions.slice(1)] };
+export async function withFreshPrice(args: FreshPriceArgs<MimirBetaInstruction>): Promise<FreshPrice<MimirBetaInstruction>>;
+export async function withFreshPrice(args: FreshPriceArgs<TransactionInstruction>): Promise<FreshPrice<TransactionInstruction>>;
+export async function withFreshPrice(args: FreshPriceArgs<MimirBetaInstruction | TransactionInstruction>):
+  Promise<FreshPrice<MimirBetaInstruction | TransactionInstruction>> {
+  const web3 = args.instructions.some((ix) => "programId" in ix);
+  const own = args.instructions.map((ix): MimirBetaInstruction => ("programId" in ix ? {
+    programAddress: ix.programId.toBase58() as Address, data: Uint8Array.from(ix.data),
+    accounts: ix.keys.map((k) => ({ address: k.pubkey.toBase58() as Address, isSigner: k.isSigner, isWritable: k.isWritable })),
+  } : ix));
+  let out = mergeFreshPrice(await refreshInstructions(args.feeds, args), own);
+  if (args.simulate) {
+    const read = { rpc: args.rpc ?? DEFAULT_RPC, program: args.program ?? MIMIR_PROGRAM_IDS.mainnet };
+    const sim = await simulateTransaction(read, args.payer, out.instructions, []);
+    if (sim.value.unitsConsumed === undefined) throw new MimirError("RPC", "simulation returned no unitsConsumed", "later");
+    const computeUnitLimit = Math.min(MAX_COMPUTE_UNITS, Math.ceil(sim.value.unitsConsumed * 11 / 10));
+    out = { ...out, computeUnitLimit, instructions: [buildMimirBetaComputeUnitLimitInstruction(computeUnitLimit), ...out.instructions.slice(1)] };
+  }
+  return web3 ? { ...out, instructions: out.instructions.map(toWeb3Instruction) } : out;
 }
 
 /** The pure part of `withFreshPrice`. */

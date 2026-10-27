@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mock } from "node:test";
+import { TransactionInstruction } from "@solana/web3.js";
 import type { MimirBetaInstruction } from "../../src/beta/types.js";
 
 // withFreshPrice: refresh planning mocked at the module, reads and the simulation mocked at the RPC.
@@ -11,7 +12,7 @@ const PAYER = "11111111111111111111111111111112", MEMO = "MemoSq4gqABAXKb96qnH8T
 const refreshUrl = new URL("../../src/v1/refresh.ts", import.meta.url), refresh = await import(refreshUrl.href);
 const prepared = async () => ({ instruction: { programAddress: HBYR, accounts: [], data: Uint8Array.of(89) }, computeUnitLimit: 300_000, contextSlot: 1n });
 mock.module(refreshUrl.href, { namedExports: { ...refresh, prepareMimirV1ClassicRefresh: prepared, prepareMimirV1CompositeRefresh: prepared } });
-const { withFreshPrice } = await import("../../src/easy/index.js");
+const { toWeb3Instruction, withFreshPrice } = await import("../../src/easy/index.js");
 const { buildMimirBetaComputeUnitLimitInstruction } = await import("../../src/beta/liveAbi.js");
 
 const sims: unknown[] = [];
@@ -32,4 +33,9 @@ assert.equal(sims.length, 1);
 assert.equal(simulated.computeUnitLimit, 110_000);
 assert.deepEqual(simulated.instructions[0], buildMimirBetaComputeUnitLimitInstruction(110_000));
 assert.deepEqual(simulated.instructions.slice(1), plain.instructions.slice(1));
+
+// web3.js TransactionInstruction in, the same type out, same instructions as the SDK path.
+const web3 = await withFreshPrice({ ...base, instructions: [toWeb3Instruction(memo)] });
+assert.ok(web3.instructions.every((ix) => ix instanceof TransactionInstruction));
+assert.deepEqual(web3.instructions, plain.instructions.map(toWeb3Instruction));
 console.log("easy fresh: ok");
