@@ -94,7 +94,7 @@ A classic feed on chosen pools: `prepareFeed({ payer, ticker: "MYTOK", baseMint:
 
 ### What it costs
 
-- Ticker tariff, paid in COLA and burned. The flow buys the COLA with SOL in its first step. Base 20,000 COLA × the length tier: 2 letters 200,000 COLA, 3 letters 40,000, 4 letters 10,000, 5+ letters 4,000.
+- Ticker tariff, paid in COLA and burned. The flow buys the COLA with SOL in its first step. The ticker tariff is set by governance (AdminConfig); the standard tariff is base 20,000 COLA × tier (2 letters 200,000, 3 letters 40,000, 4 letters 10,000, 5+ 4,000); `prepareFeed` / `planComposite` always return the live cost.
 - Account rent for the feed and its ticker claim. It stays locked: V1 feeds cannot be closed.
 - Network fees for each transaction.
 - The classic first price and later refreshes carry no Mimir fee.
