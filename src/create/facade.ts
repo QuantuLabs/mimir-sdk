@@ -222,7 +222,7 @@ export async function prepareStep(plan: FeedPlan, index: number): Promise<StepTo
   if (kind === 'buy-cola') {
     const purchase = await fresh(async () => { const e = collateral(await fundingFacts(c)); samePlan(plan, e.feedId); return prepareCollateralPurchase({ cluster: 'mainnet-beta', rpc: c.rpc as never, authority: e.authority, collateralMint: e.mint,
       collateralTokenAccount: e.tokenAccount, decimals: e.decimals, shortfallRaw: e.shortfallRaw, draftHash: e.draftHash, observedBalanceRaw: e.balanceRaw,
-      accountMissing: e.accountMissing, costs: e.fundingCosts!, fingerprints: plan.feed, buildSwap: plan.args.buildSwap ?? jupiterSwapBuild() }); }).catch(typed);
+      accountMissing: e.accountMissing, costs: e.fundingCosts!, firstPriceLamports: networkFee(mimirV1RefreshComputeUnitLimit(c.pools.length)), fingerprints: plan.feed, buildSwap: plan.args.buildSwap ?? jupiterSwapBuild() }); }).catch(typed);
     const t = purchase.transaction;
     return { kind, index, transaction: t, review: { debitLamports: purchase.inputLamports + purchase.networkFeeLamports + purchase.ataRentLamports,
       networkFeeLamports: purchase.networkFeeLamports, writes: [], firstPrice: false, reviewHash: t.messageHash,
