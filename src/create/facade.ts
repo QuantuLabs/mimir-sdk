@@ -116,12 +116,12 @@ async function limited<T>(send: () => Promise<T>): Promise<T> {
 type Context = { rpc: Rpc; rpcUrl: string; deps: V1CreationDependencies; base: Parameters<typeof prepareV1SimpleFeed>[1]; pools: MimirBetaEligiblePool[] };
 
 /** The plan carries no RPC URL (it may hold a key): it stays here, bound to the plan's args. */
-type Endpoints = { rpc?: string; wsUrl?: string };
+type Endpoints = { rpc?: string; wsUrl?: string; api?: string };
 const endpoints = new WeakMap<object, Endpoints>();
 const rpcOf = (args: Endpoints) => endpoints.get(args)?.rpc ?? args.rpc;
 function planArgs<A extends Endpoints>(args: A, extra: Partial<A>): A {
-  const { rpc, wsUrl, ...rest } = args, out = { ...rest, ...extra } as A;
-  endpoints.set(out, { ...(rpc ? { rpc } : {}), ...(wsUrl ? { wsUrl } : {}) });
+  const { rpc, wsUrl, api, ...rest } = args, bound = endpoints.get(args), out = { ...rest, ...extra } as A;
+  endpoints.set(out, { ...bound, ...(rpc ? { rpc } : {}), ...(wsUrl ? { wsUrl } : {}), ...(api ? { api } : {}) });
   return out;
 }
 /** Tickers are case-insensitive like `getPrice`: upper-cased, keeping the args' bound endpoints. */
@@ -143,7 +143,7 @@ async function context(args: FeedArgs): Promise<Context> {
   if (!/^[A-Z0-9]{1,12}$/.test(args.ticker)) fail('INVALID_INPUT', 'ticker must be 1-12 of A-Z0-9');
   const rpcUrl = rpcOf(args) ?? DEFAULT_RPC, rpc = monotonic(createSolanaRpc(rpcUrl));
   const quoteMint = args.quote === 'SOL' ? SOL_QUOTE_MINT : USDC_QUOTE_MINT, authority = args.payer as Address;
-  const wanted = (args.pools ?? (await poolCandidates(args.baseMint, args.quote, args.discovery === 'rpc' ? { rpc: rpcUrl } : { ...(args.api ? { api: args.api } : {}) })).map((c) => c.pool)) as Address[];
+  const wanted = (args.pools ?? (await poolCandidates(args.baseMint, args.quote, args.discovery === 'rpc' ? { rpc: rpcUrl } : { ...(endpoints.get(args)?.api ?? args.api ? { api: endpoints.get(args)?.api ?? args.api! } : {}) })).map((c) => c.pool)) as Address[];
   if (!wanted.length) fail('NO_POOL', `no eligible pool for ${args.baseMint}/${args.quote}`);
   const eligible = await fresh(() => resolveEligiblePoolsSplit(rpc as never, args.baseMint as Address, quoteMint, wanted), 10);
   const pools = args.pools ? eligible : eligible.slice(0, 1);

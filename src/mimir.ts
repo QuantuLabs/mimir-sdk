@@ -48,6 +48,7 @@ type SplitArgs = { skipSend: true; payer: string; resume?: ServerStep; signed?: 
 const SOL = (l: bigint) => { const s = (l < 0n ? -l : l).toString().padStart(10, "0"); return `${l < 0n ? "-" : ""}${s.slice(0, -9)}.${s.slice(-9)}`.replace(/\.?0+$/, ""); };
 const json = <T>(x: T): T => JSON.parse(JSON.stringify(x, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
 const facade = () => import("./create/facade.js");
+const fail = (code: "RPC" | "TICKER_MISMATCH", message: string): never => { throw new MimirError(code, message, code === "RPC" ? "later" : "never"); };
 const MIN_WATCH_MS = 2_000;
 
 /** USDC first: a SOL-quoted price converted through Mimir's own SOL/USDC feed, the native price alongside. */
@@ -100,13 +101,18 @@ export class Mimir {
       const { getPrices } = await import("./easy/refresh.js");
       out = (await getPrices(list, { rpc: this.#rpc! })).map((p) => ({ ...p, source: p.live ? "simulation" as const : "storage" as const }));
     } else {
-      out = [];
-      for (let i = 0; i < list.length; i += 30) {
-        for (const item of await api.prices(this.#api, list.slice(i, i + 30))) {
+      const unique = [...new Set(list)], got = new Map<string, Price>();
+      for (let i = 0; i < unique.length; i += 30) {
+        for (const item of await api.prices(this.#api, unique.slice(i, i + 30))) {
           if ("error" in item) throw new MimirError((item.error.code as never) ?? "NOT_FOUND", item.error.message ?? `${item.input}: no price`, "never", item.error.hint ? { hint: item.error.hint } : undefined);
-          out.push(priceFromJson(item.price));
+          got.set(item.input, priceFromJson(item.price));
         }
       }
+      out = list.map((x) => {
+        const p = got.get(x) ?? fail("RPC", `the Mimir API answered no item for ${x}`);
+        if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x) && p.ticker !== x.trim().toUpperCase()) fail("TICKER_MISMATCH", `ticker ${x} points at ${p.feed} (${p.ticker})`);
+        return p;
+      });
     }
     if (!out.some((p) => p.quote === "SOL")) return out;
     const sol = out.find((p) => p.ticker === "SOL" && p.quote === "USDC") ?? (await this.prices(["SOL"]))[0]!;
@@ -198,7 +204,7 @@ export class Mimir {
   createFeed(args: CreateFeedArgs): Promise<CreatedFeed>;
   async createFeed(args: CreateFeedArgs & { dryRun?: boolean; skipSend?: boolean; payer?: string; resume?: ServerStep; signed?: string }): Promise<FeedPlan | ServerStep | CreatedFeed> {
     this.#devnet();
-    if (!args || typeof args !== "object" || typeof args.mint !== "string") throw new MimirError("INVALID_INPUT", "createFeed takes { mint }", "never", { hint: "Pass the token's mint address: createFeed({ mint })." });
+    if (!args || typeof args !== "object" || typeof args.mint !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(args.mint)) throw new MimirError("INVALID_INPUT", "createFeed takes { mint }", "never", { hint: "Pass the token's mint address: createFeed({ mint })." });
     const f = await facade();
     try {
       if (args.dryRun) return await this.#plan(args, args.payer ?? this.address ?? FRESH_PAYER);
