@@ -32,10 +32,15 @@ export function watchPrices(feeds: readonly string[], onPrice: (price: Price) =>
   opts: GetPriceOptions & { intervalMs?: number; onError?: (error: unknown) => void } = {}): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let failing = false;
   const tick = async () => {
     try {
       const prices = await getPrices(feeds, opts);
-      if (!stopped) prices.forEach(onPrice);
+      if (stopped) return;
+      const missed = prices.find((p) => p.liveError);
+      if (missed && !failing) opts.onError?.(new MimirError(missed.liveError!, `${missed.ticker}: live simulation failed; returning the stored price (live: false)`, "later"));
+      failing = !!missed;
+      prices.forEach(onPrice);
     } catch (e) {
       if (!stopped) opts.onError?.(e);
     }

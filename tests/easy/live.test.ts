@@ -44,6 +44,8 @@ sims.length = 0;
 simulate = "fail";
 const fallback = await getPrices([SOL, OTHER]);
 assert.deepEqual(fallback.map((p) => [p.status, p.live]), [["needs-refresh", false], ["needs-refresh", false]]);
+assert.ok(fallback.every((p) => typeof p.liveError === "string"), "a failed live read says so");
+assert.equal(live.liveError, undefined);
 assert.deepEqual(sims, [[SOL, OTHER], [SOL], [OTHER]], "a failed batch is split before falling back");
 
 sims.length = 0;

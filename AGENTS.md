@@ -26,6 +26,7 @@ const p = await getPrice("COLA", { rpc: RPC_URL }); // ticker or feed address
 - `p.mode === "current-point"`: one pool's price at this slot, no history; cap what you risk on it.
 - `p.price` is a `number` for display. For math, use `p.priceX64` (exact, Q64.64); `p.mantissa × 10^p.exponent` is coarse for small prices.
 - `watchPrices(feeds, onPrice, { rpc })` polls `getPrices` (default every 5 s) and returns the unsubscribe function.
+- When a live simulation fails, the stored price comes back with `live: false` and `liveError` set; `watchPrices` calls `onError` once per failure burst. On the public RPC, prices are often stored: check `ageSlots`.
 - With your own account reads, call `decodePrice(account, { slot })`. Do not decode feed bytes by hand.
 
 ## Use a price in a transaction (onchain)

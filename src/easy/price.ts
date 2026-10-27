@@ -56,6 +56,8 @@ export type Price = {
    * refresh in your transaction (`withFreshPrice`). False for a read of the stored account.
    */
   live: boolean;
+  /** Set when a live read was asked but its simulation failed: this is the stored price (`live: false`). Check `ageSlots`. */
+  liveError?: MimirErrorCode;
   confidenceBps: number;
   dispersionBps: number;
   /** Slot of the price (an index: its oldest component). */

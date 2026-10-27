@@ -21,4 +21,12 @@ assert.deepEqual(seen, ["SOL", "SOL"]);
 stop();
 mock.timers.tick(5000); await flush();
 assert.equal(seen.length, 2);
+// live requested but the simulation fails: stored prices carry liveError, onError fires once per failure burst.
+const errors: unknown[] = [], lived: (string | undefined)[] = [];
+mock.timers.reset();
+const stop2 = watchPrices([SOL], (p) => lived.push(p.liveError), { rpc: "http://rpc", intervalMs: 20, onError: (e) => errors.push(e) });
+for (let i = 0; i < 200 && lived.length < 3; i++) await new Promise((r) => setTimeout(r, 20));
+stop2();
+assert.ok(lived.length >= 2 && lived.every((c) => typeof c === "string"));
+assert.equal(errors.length, 1);
 console.log("easy watch: ok");

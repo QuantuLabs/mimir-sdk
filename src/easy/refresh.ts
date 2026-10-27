@@ -7,7 +7,7 @@ import { isMimirBetaCohortNotConverged } from "../chunkedAccounts.js";
 import { compileMimirBetaTransactionV1 } from "../beta/transactionV1.js";
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, V1_COMPOSITE_MAGIC } from "../v1/decoders.js";
 import type { prepareMimirV1ClassicRefresh } from "../v1/refresh.js";
-import { decodePrice, DEFAULT_RPC, MimirError, MIMIR_PROGRAM_IDS, readFeeds, rpcCall, type MimirAccount, type Price, type PriceOptions } from "./price.js";
+import { decodePrice, DEFAULT_RPC, MimirError, MIMIR_PROGRAM_IDS, readFeeds, rpcCall, type MimirAccount, type MimirErrorCode, type Price, type PriceOptions } from "./price.js";
 
 const MAX_COMPUTE_UNITS = 1_400_000;
 const DEFAULT_IX_COMPUTE_UNITS = 200_000;
@@ -175,8 +175,9 @@ const LIVE_CONCURRENCY = 4;
  * Live prices of these feeds, keyed by address: their refreshes simulated in as few transactions as the compute and size limits
  * allow, at most 4 refreshes planned at once. A batch that fails is split; a feed whose refresh cannot be simulated is left out. Never throws.
  */
-async function livePrices(read: Read, accounts: readonly MimirAccount[], payerOpt?: string): Promise<Map<string, Price>> {
-  const out = new Map<string, Price>();
+async function livePrices(read: Read, accounts: readonly MimirAccount[], payerOpt?: string): Promise<{ out: Map<string, Price>; failed: Map<string, MimirErrorCode> }> {
+  const out = new Map<string, Price>(), failed = new Map<string, MimirErrorCode>();
+  const fault = (feeds: readonly string[], e: unknown) => { const code = MimirError.from(e).code; feeds.forEach((f) => failed.set(f, typeof code === "string" ? code : "UNKNOWN")); };
   try {
     const payer = payerOpt ?? creatorOf(accounts[0]!);
     const connection = new Connection(read.rpc, { commitment: "confirmed", disableRetryOnRateLimit: true });
@@ -184,7 +185,8 @@ async function livePrices(read: Read, accounts: readonly MimirAccount[], payerOp
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(LIVE_CONCURRENCY, accounts.length) }, async () => {
       for (let i = next++; i < accounts.length; i = next++) {
-        prepared[i] = await prepareRefresh(connection, read.program, accounts[i]!, payer).then((refresh) => ({ account: accounts[i]!, refresh }), () => null);
+        prepared[i] = await prepareRefresh(connection, read.program, accounts[i]!, payer).then((refresh) => ({ account: accounts[i]!, refresh }),
+          (e) => { fault([accounts[i]!.address], e); return null; });
       }
     }));
     const batches: { account: MimirAccount; refresh: Prepared }[][] = [];
@@ -199,11 +201,12 @@ async function livePrices(read: Read, accounts: readonly MimirAccount[], payerOp
         for (const price of await simulateRefreshes(read, payer, batch)) out.set(price.feed, price);
       } catch (e) {
         if ((e as MimirError).code !== "RPC" && batch.length > 1) await Promise.all([run(batch.slice(0, batch.length >> 1)), run(batch.slice(batch.length >> 1))]);
+        else fault(batch.map((b) => b.account.address), e);
       }
     };
     await Promise.all(batches.map(run));
-  } catch { /* the stored prices stand */ }
-  return out;
+  } catch (e) { fault(accounts.map((a) => a.address).filter((a) => !out.has(a)), e); }
+  return { out, failed };
 }
 
 export type GetPriceOptions = PriceOptions & {
@@ -215,7 +218,7 @@ export type GetPriceOptions = PriceOptions & {
 
 /**
  * Current prices of several feeds or tickers, read in one slot. A feed not "fresh" in storage is simulated live; if that
- * simulation fails, its stored price and status are returned.
+ * simulation fails, its stored price and status are returned with `liveError`.
  */
 export async function getPrices(list: readonly string[], opts: GetPriceOptions = {}): Promise<Price[]> {
   const read = await readFeeds(list, opts);
@@ -229,8 +232,8 @@ export async function getPrices(list: readonly string[], opts: GetPriceOptions =
   if (opts.live === false) return stored;
   const todo = [...new Map(read.accounts.filter((_, i) => stored[i]!.status !== "fresh").map((a) => [a.address, a])).values()];
   if (!todo.length) return stored;
-  const live = await livePrices(read, todo, opts.payer);
-  return stored.map((p) => live.get(p.feed) ?? p);
+  const { out, failed } = await livePrices(read, todo, opts.payer);
+  return stored.map((p) => out.get(p.feed) ?? { ...p, liveError: failed.get(p.feed) ?? "UNKNOWN" });
 }
 
 /** Current price of one feed address or ticker (`getPrice("SOL")`). Mainnet, no key; `{ rpc }` to use your own endpoint. */
