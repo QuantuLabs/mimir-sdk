@@ -25,6 +25,8 @@ export type Price = {
   feed: string;
   ticker: string;
   kind: "token" | "index";
+  /** Generation of the feed account; pin (feed, generation) onchain. */
+  generation: bigint;
   /** "USDC", "SOL", or the quote mint. */
   quote: "USDC" | "SOL" | string;
   /** Display only; use `priceX64` or `mantissa`/`exponent` for exact math. Null when `status` is "none". */
@@ -175,7 +177,7 @@ export async function decodePrice(account: MimirAccount, ctx: { slot: bigint | n
     }
     const s = feed.prefix;
     const h = decode(() => decodeFeedSnapshotHeader(s));
-    const base = { feed: account.address, ticker: text(feed.definition.ticker), kind: "token" as const,
+    const base = { feed: account.address, ticker: text(feed.definition.ticker), kind: "token" as const, generation: feed.owner.generation,
       quote: quoteName(bs58.encode(feed.definition.feedImage.subarray(K.CFG_OFFSET_QUOTE_MINT, K.CFG_OFFSET_QUOTE_MINT + 32))),
       exponent: h.priceExponent, unixTs: Number(h.snapshotUnixTs), mode };
     const q: Quote = { priceX64: h.priceX64, lowerX64: h.priceLowerX64, upperX64: h.priceUpperX64, mantissa: h.priceMantissa,
@@ -206,7 +208,7 @@ export async function decodePrice(account: MimirAccount, ctx: { slot: bigint | n
     feed: (await findMimirV1ClassicFeedPda(p, bs58.encode(c.feedId) as Address))[0] as string,
     quantity: Number(c.quantityX64) / 2 ** 64, priceX64: s.components[i]!.priceX64, slot: s.components[i]!.snapshotSlot,
   })));
-  const base = { feed: account.address, ticker: text(feed.config.ticker), kind: "index" as const, quote: quoteName(feed.config.quoteMint),
+  const base = { feed: account.address, ticker: text(feed.config.ticker), kind: "index" as const, generation: feed.owner.generation, quote: quoteName(feed.config.quoteMint),
     exponent: s.priceExponent, unixTs: Number(s.unixTs), mode, components };
   const q: Quote = { priceX64: s.priceX64, lowerX64: s.priceLowerX64, upperX64: s.priceUpperX64, mantissa: s.priceMantissa,
     slot: s.oldestComponentSnapshotSlot, validUntilSlot: s.validUntilSlot };

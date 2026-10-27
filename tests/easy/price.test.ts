@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { decodePrice, getPrice, MimirError, MIMIR_PROGRAM_IDS, type MimirAccount } from "../../src/easy/index.js";
 import { mergeFreshPrice } from "../../src/easy/refresh.js";
+import { decodeV1ClassicFeed, decodeV1CompositeFeed } from "../../src/v1/decoders.js";
 import { decodeMimirTickerClaim } from "../../src/beta/codecs.js";
 import { buildMimirBetaComputeUnitLimitInstruction } from "../../src/beta/liveAbi.js";
 import { MIMIR_COND, predictMimirDegradedSnapshot } from "../../src/liveness.js";
@@ -28,6 +29,8 @@ for (const feed of feeds) {
   assert.equal(p.feed, feed);
   assert.match(p.ticker, /^[A-Z0-9]{1,12}$/);
   assert.equal(p.live, false);
+  const raw = account(feed).data;
+  assert.equal(p.generation, (p.kind === "index" ? decodeV1CompositeFeed(raw) : decodeV1ClassicFeed(raw)).owner.generation);
   if (feed === WALLST) {
     assert.equal(p.status, "none"); assert.equal(p.price, null); assert.equal(p.priceX64, null); assert.equal(p.components?.length, 5);
   } else {
