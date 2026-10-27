@@ -75,13 +75,18 @@ const s = scoreFeed({ pools: info.pools, capBps: info.maxDispersionBps }); // { 
 ## Create a feed (on-chain)
 
 ```ts
+import { generateKeyPairSigner } from "@solana/kit";
 import { prepareFeed, createFeed, keyPairSigner } from "@quantulabs/mimir-sdk/create";
 
+const rpc = "https://your-rpc.example"; // your own mainnet RPC
+const { address: payer, keyPair } = await generateKeyPairSigner(); // a script; fund this address with SOL first
 const plan = await prepareFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", rpc });
 console.log(plan.steps.map((s) => s.kind), plan.totalLamports, plan.tariffCola, plan.warnings); // ["buy-cola", "create+price"]; totalLamports excludes the COLA tariff
-const receipt = await createFeed(plan, { sign: await keyPairSigner(keyPair) }); // or (s) => wallet.signTransaction(s.transaction.serializedTransaction)
+const receipt = await createFeed(plan, { sign: await keyPairSigner(keyPair), rpc }); // or (s) => wallet.signTransaction(s.transaction.serializedTransaction)
 console.log(receipt.state, receipt.feed, receipt.price?.price); // "ready" | "failed" | "pending"
 ```
+
+In an app, the user's wallet signs: pass `payer` = the wallet address and `sign: (step) => wallet.signTransaction(step.transaction.serializedTransaction)`; `sign(step)` is called once per transaction with its review.
 
 A classic feed on chosen pools: `prepareFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", pools: [POOL], recipe: "native-bounded", rpc })`.
 
@@ -123,7 +128,7 @@ import { planComposite, createComposite, keyPairSigner } from "@quantulabs/mimir
 const plan = await planComposite({ payer, ticker: "MYIDX", quote: "USDC", rpc,
   components: [{ feed: "SOL", quantity: "1" }, { feed: "WETH", quantity: "0.05" }] });
 // plan.steps: buy-cola, then create+price (CREATE_COMPOSITE with its first price); plan.activationFeeLamports
-const receipt = await createComposite(plan, { sign: await keyPairSigner(keyPair) });
+const receipt = await createComposite(plan, { sign: await keyPairSigner(keyPair), rpc });
 ```
 
 Costs: the ticker tariff in COLA, the activation fee (0.001 SOL + 0.0007 SOL per component to the treasury, plus 0.0008 SOL per foreign component to its owner), locked rent and network fees; `plan.totalLamports` sums all but the ticker tariff, which the buy-cola step buys with SOL (its review shows the SOL amount). Invalid components are refused before any purchase. A `pending` receipt means the CREATE was sent with an unknown outcome: never re-sign; `planComposite` later returns `TICKER_TAKEN` once it landed.

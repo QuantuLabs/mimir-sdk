@@ -46,7 +46,8 @@ const { instructions } = await withFreshPrice({ feeds: ["COLA"], instructions: [
 ```ts
 import { prepareFeed, createFeed } from "@quantulabs/mimir-sdk/create";
 const plan = await prepareFeed({ payer, ticker: "MYTOK", baseMint: MINT, quote: "USDC", rpc: RPC_URL });
-const receipt = await createFeed(plan, { sign: (s) => wallet.signTransaction(s.transaction.serializedTransaction) });
+const receipt = await createFeed(plan, { sign: (s) => wallet.signTransaction(s.transaction.serializedTransaction), rpc: RPC_URL });
+// a script: const { address: payer, keyPair } = await generateKeyPairSigner(); // @solana/kit; sign: await keyPairSigner(keyPair)
 ```
 
 - Show `plan.steps`, `plan.totalLamports` and `plan.warnings` before asking for any approval; show each `step.review` before its signature.
@@ -62,7 +63,7 @@ const receipt = await createFeed(plan, { sign: (s) => wallet.signTransaction(s.t
   | 3 | 40,000 |
   | 4 | 10,000 |
   | 5+ | 4,000 |
-- Composite (index): `planComposite({ payer, ticker, quote, components: [{ feed: ticker | feedId, quantity }], rpc })` then `createComposite(plan, { sign })`, same contract as `createFeed`. 2 to 5 existing classic feeds; invalid components are refused before any purchase. `plan.activationFeeLamports` is the activation fee (foreign-owner fees included); `pending`: never re-sign, `planComposite` later returns `TICKER_TAKEN` once it landed.
+- Composite (index): `planComposite({ payer, ticker, quote, components: [{ feed: ticker | feedId, quantity }], rpc })` then `createComposite(plan, { sign, rpc })`, same contract as `createFeed`. 2 to 5 existing classic feeds; invalid components are refused before any purchase. `plan.activationFeeLamports` is the activation fee (foreign-owner fees included); `pending`: never re-sign, `planComposite` later returns `TICKER_TAKEN` once it landed.
 - Metadata (display name, image, categories) is managed in the Mimir App: https://app.mimirfeeds.io
 
 ## Errors
