@@ -1,6 +1,7 @@
 // CREATE + first price in one TxV1: the `firstPrice` suffix of `prepareReview` and its review authentication.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { gunzipSync } from "node:zlib";
 import type { Address } from "@solana/addresses";
 import { getAddressFromPublicKey } from "@solana/addresses";
 import { createKeyPairFromPrivateKeyBytes, signBytes } from "@solana/keys";
@@ -17,9 +18,14 @@ import type { MimirBetaInstruction } from "../src/beta/types.js";
 const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/v1CreateClassicReceipt.json", import.meta.url), "utf8"),
   (_key, value) => value && value.$mimir === "bigint" ? BigInt(value.value) : value);
 const captured = fixture.receipt as MimirBetaStageReceipt;
+// App-signed receipts archived from journey storage (localnet MAG5: the dropped attempt and its replacement).
+const mag5 = JSON.parse(gunzipSync(fs.readFileSync(new URL("./create/fixtures/v1-mag5-replacement.json.gz", import.meta.url))).toString("utf8"));
+for (const receipt of [captured, ...mag5.receipts as MimirBetaStageReceipt[]]) {
+  const lineage = await authenticateMimirBetaReviewedStep(receipt);
+  assert.equal((await createReviewHash(lineage.review)).reviewHash, receipt.reviewHash);
+  assert.equal(lineage.review.firstPrice, undefined);
+}
 const capturedLineage = await authenticateMimirBetaReviewedStep(captured);
-assert.equal((await createReviewHash(capturedLineage.review)).reviewHash, captured.reviewHash);
-assert.equal(capturedLineage.review.firstPrice, undefined);
 
 const fixed = (byte: number) => bytesAddress(new Uint8Array(32).fill(byte));
 const meta = (address: Address, isSigner = false, isWritable = false) => ({ address, isSigner, isWritable });
