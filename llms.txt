@@ -6,12 +6,12 @@ Root API: `getPrice(feedOrTicker, { rpc?, live? })`, `getPrices(list, { rpc?, li
 
 Find feeds at https://app.mimirfeeds.io, or pass feed addresses. Tickers that resolve today: `SOL` (token), `NVDAX` (token), `BTCVSETH` (index).
 
-Check a feed: `getFeedInfo(feedOrTicker, { rpc? })` returns `{ feed, ticker, kind, quote, generation, creator, pools: { pool, venue, exchange, adapterType, depth50Usdc | null }[], components, maxDispersionBps }`; `scoreFeed({ pools, capBps })` returns `{ score, band, costToMove, pauseCost, exchanges, factors }` (information only, never a gate); `recommendPools(candidates)` returns the Auto pool set and per-candidate score deltas.
+Check a feed: `getFeedInfo(feedOrTicker, { rpc? })` returns `{ feed, ticker, kind, quote, generation, creator, slot, pools: { pool, venue, exchange, adapterType, depth50Usdc | null, feePpm, confBps, mode, depthSlot }[], components, maxDispersionBps }` (depth live: a ring older than 150 slots is simulated); `scoreFeed({ pools, capBps, marketMaxConfBps = 100 })` returns `{ score, band, costToMove, pauseCost, exchanges, factors, marketFit: { fit, eligible, confFloorBps, reason } }` or `null` when a depth is unknown (information only, never a gate; `fit: false` = ×0.6); `recommendPools(candidates)` returns the Auto pool set and per-candidate score deltas.
 
 ```ts
 const info = await getFeedInfo("SOL");
 const s = scoreFeed({ pools: info.pools, capBps: info.maxDispersionBps });
-console.log(s.score, s.band);
+console.log(s?.score, s?.band, s?.marketFit);
 ```
 
 ## Docs

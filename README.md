@@ -67,10 +67,10 @@ A program reading the feed account must check that its owner is the Mimir progra
 import { getFeedInfo, scoreFeed } from "@quantulabs/mimir-sdk";
 
 const info = await getFeedInfo("SOL");
-const s = scoreFeed({ pools: info.pools, capBps: info.maxDispersionBps }); // { score: 0-100, band, costToMove, pauseCost, factors }
+const s = scoreFeed({ pools: info.pools, capBps: info.maxDispersionBps }); // { score, band, costToMove, pauseCost, factors, marketFit } or null
 ```
 
-`info.pools` lists each source pool with its venue, exchange and depth to move it 50 bps in USDC (a SOL-quoted feed converts with Mimir's own SOL price). The score is information only: depth 50%, then staying priced, exchanges and activity. `recommendPools(candidates)` picks the best set of pools to create a feed from.
+`info.pools` lists each source pool with its venue, exchange, depth to move it 50 bps in USDC (live: a ring older than 150 slots is replaced by a simulated refresh; a SOL-quoted feed converts with Mimir's live SOL price), fee, confidence and recipe mode. The score is information only: depth 50%, then staying priced, exchanges and activity; it is `null` when a depth is unknown. `s.marketFit` (`{ fit, eligible, confFloorBps, reason }`) says whether the feed is a Colada market as created (2+ pools or a native-bounded/interval/sampled/point recipe, and conf ≤ `marketMaxConfBps`, default 100); `fit: false` scales the score by 0.6. `recommendPools(candidates)` picks the best set of pools to create a feed from; give routeable DLMM candidates `dlmmRouteableDepth` and the mode the SDK will seal.
 
 ## Program ids
 
