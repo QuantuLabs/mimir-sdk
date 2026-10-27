@@ -202,6 +202,14 @@ export async function prepareStep(plan: FeedPlan, index: number): Promise<StepTo
       bytes: t.serializedTransaction.length } } };
 }
 
+/** The wallet admission of a signed step and its fee-payer signature: TxV1 is message-first, the signature slots trail the message. */
+export async function admitSigned(transaction: MimirBetaUnsignedTransaction, payer: string, signed: Uint8Array) {
+  const admission = await admitMimirBetaWalletSignedTransactionV1({ transaction, walletAddress: payer as Address, walletSignedTransaction: signed })
+    .catch((e) => fail('REVIEW_CHANGED', 'the wallet changed this transaction beyond the network fee; nothing was sent', e));
+  const at = admission.serializedMessage.length;
+  return { admission, signature: (await import('bs58')).default.encode(signed.subarray(at, at + 64)) };
+}
+
 /** Signs, sends (same bytes rebroadcast each second until processed or expired) and waits for `finalized`, step by step. */
 export async function createFeed(plan: FeedPlan, opts: { sign: SignStep; onStep?: (event: StepEvent) => void }): Promise<FeedReceipt> {
   const rpc = monotonic(createSolanaRpc(plan.args.rpc ?? DEFAULT_RPC)), wsUrl = plan.args.wsUrl ?? (plan.args.rpc ?? DEFAULT_RPC).replace(/^http/, 'ws');
@@ -213,9 +221,7 @@ export async function createFeed(plan: FeedPlan, opts: { sign: SignStep; onStep?
       if (step.kind === 'create') steps.splice(i, 1, { kind: 'create', costLamports: steps[i]!.costLamports }, { kind: 'first-price', costLamports: step.review.networkFeeLamports });
       opts.onStep?.({ kind: step.kind, state: 'prepared' });
       const signed = await opts.sign(step);
-      const admission = await admitMimirBetaWalletSignedTransactionV1({ transaction: step.transaction, walletAddress: plan.args.payer as Address, walletSignedTransaction: signed })
-        .catch((e) => fail('REVIEW_CHANGED', 'the wallet changed this transaction beyond the network fee; nothing was sent', e));
-      const signature = (await import('bs58')).default.encode(signed.subarray(1, 65));
+      const { admission, signature } = await admitSigned(step.transaction, plan.args.payer, signed);
       opts.onStep?.({ kind: step.kind, state: 'signed', signature });
       const wire = Buffer.from(signed).toString('base64');
       const send = async () => { await rpc.sendTransaction(wire as never, { encoding: 'base64', skipPreflight: true, maxRetries: 0n } as never).send().catch(() => undefined); };

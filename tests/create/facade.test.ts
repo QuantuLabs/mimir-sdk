@@ -5,6 +5,9 @@ import { createKeyPairFromPrivateKeyBytes } from "@solana/keys";
 import { getAddressFromPublicKey, type Address } from "@solana/addresses";
 import * as create from "../../src/create/index.js";
 import { jupiterSwapBuild, keyPairSigner, prepareFeed } from "../../src/create/index.js";
+import { admitSigned } from "../../src/create/facade.js";
+import { getTransactionDecoder } from "@solana/transactions";
+import bs58 from "bs58";
 import { validateJupiterCollateralBuild } from "../../src/create/collateral-funding.js";
 import { marketEligible } from "../../src/create/recipes.js";
 import { compileMimirBetaTransactionV1, admitMimirBetaWalletSignedTransactionV1 } from "../../src/beta/transactionV1.js";
@@ -60,4 +63,8 @@ const signed = await sign({ kind: "buy-cola", index: 0, transaction, review: {} 
 await admitMimirBetaWalletSignedTransactionV1({ transaction, walletAddress: payer, walletSignedTransaction: signed });
 const tampered = signed.slice(); tampered[tampered.length - 1] ^= 1;
 await assert.rejects(admitMimirBetaWalletSignedTransactionV1({ transaction, walletAddress: payer, walletSignedTransaction: tampered }));
+// Blocker 1: the tracked signature is the fee payer's trailing TxV1 slot, not bytes 1..65 of the message.
+const { signature } = await admitSigned(transaction, payer, signed);
+assert.equal(signature, bs58.encode(new Uint8Array(getTransactionDecoder().decode(signed).signatures[payer]!)));
+assert.notEqual(signature, bs58.encode(signed.subarray(1, 65)));
 console.log("create facade: ok");
