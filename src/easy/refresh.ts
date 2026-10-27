@@ -160,7 +160,7 @@ async function livePrices(read: Read, accounts: readonly MimirAccount[], payerOp
 export type GetPriceOptions = PriceOptions & {
   /** Default true: a feed not "fresh" in storage is returned as its refresh would record it now (`live: true`). False reads storage only. */
   live?: boolean;
-  /** Fee payer of the simulation; default the first feed's creator. */
+  /** Fee payer of the simulation; default the creator of the first feed that needs a live simulation (`simulatePrice`: each feed's own creator). */
   payer?: string;
 };
 

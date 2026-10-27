@@ -25,7 +25,7 @@ console.log(price.ticker, price.price, price.quote, price.status, `live=${price.
 
 ### `live`
 
-- Default (`live: true`): feeds whose stored price is not `"fresh"` get their refresh simulated, with signature verification off and nothing sent. The result is what the refresh would record now, with `live: true`. `payer` is the simulation's fee payer (default: the first feed's creator, for every feed).
+- Default (`live: true`): feeds whose stored price is not `"fresh"` get their refresh simulated, with signature verification off and nothing sent. The result is what the refresh would record now, with `live: true`. `payer` is the simulation's fee payer for every feed (default: in `getPrices`, the creator of the first feed that needs a live simulation in that call; in `simulatePrice`, each feed's own creator).
 - When a simulation cannot run, that feed keeps its stored price, with `live: false`. The live part never throws.
 - `{ live: false }`: the stored account only.
 
