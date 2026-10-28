@@ -2,6 +2,7 @@ import { getAddressEncoder } from '@solana/addresses';
 import { getCompiledTransactionMessageDecoder } from '@solana/transaction-messages';
 import bs58 from 'bs58';
 import { base64 } from '../beta/bytes.js';
+import { betaError } from '../beta/errors.js';
 import type { MimirBetaUnsignedTransaction } from '../beta/review.js';
 
 const PRECOMPILES = new Set(['Ed25519SigVerify111111111111111111111111111', 'KeccakSecp256k11111111111111111111111111111',
@@ -44,12 +45,12 @@ export async function quoteTxV1Fee(rpc: FeeRpc, tx: Pick<MimirBetaUnsignedTransa
   config: { commitment: 'confirmed'; minContextSlot?: bigint }): Promise<Quote> {
   if (!rpc.getFeeForMessage) throw new Error('Fee estimation is unavailable');
   const response = await rpc.getFeeForMessage(base64(txV1FeeProxyMessage(tx)) as never, config as never).send() as { context?: { slot?: unknown }; value?: unknown };
-  if (!response || typeof response !== 'object' || !response.context || typeof response.context !== 'object') throw new Error('Message fee response is malformed');
+  if (!response || typeof response !== 'object' || !response.context || typeof response.context !== 'object') betaError('RPC_CONTEXT_MISMATCH', 'Message fee response is malformed');
   const slot = response.context.slot;
-  if ((typeof slot !== 'bigint' && !Number.isSafeInteger(slot)) || BigInt(slot as bigint) < 0n) throw new Error('Message fee context is malformed');
+  if ((typeof slot !== 'bigint' && !Number.isSafeInteger(slot)) || BigInt(slot as bigint) < 0n) betaError('RPC_CONTEXT_MISMATCH', 'Message fee context is malformed');
   if (response.value === null) return { context: { slot: BigInt(slot as bigint) }, value: null };
-  if ((typeof response.value !== 'bigint' && !Number.isSafeInteger(response.value)) || BigInt(response.value as bigint) < 0n) throw new Error('Message fee is malformed');
+  if ((typeof response.value !== 'bigint' && !Number.isSafeInteger(response.value)) || BigInt(response.value as bigint) < 0n) betaError('RPC_CONTEXT_MISMATCH', 'Message fee is malformed');
   const value = BigInt(response.value as bigint) + (tx.config.priorityFeeLamports ?? 0n);
-  if (value > U64_MAX) throw new Error('Message fee overflows u64');
+  if (value > U64_MAX) betaError('RPC_CONTEXT_MISMATCH', 'Message fee overflows u64');
   return { context: { slot: BigInt(slot as bigint) }, value };
 }

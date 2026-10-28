@@ -50,7 +50,7 @@ import { assertMimirClassicBoundedMajorityPossible } from "../src/beta/classicEx
 import { createMimir8004IdentityAdapter } from "../src/beta/identity8004.js";
 import { observeMimirBetaConfirmedReceiptChain, observeMimirBetaReceiptChain, observeMimirBetaReceipt, verifyMimirBetaFinalizedReceiptEvidence } from "../src/beta/reconciliation.js";
 import { decodeMimirBetaFinalizedTransactionResponse } from "../src/beta/rpc.js";
-import { compileMimirBetaTransactionV1, MIMIR_BETA_TRANSACTION_V1_CONFIG } from "../src/beta/transactionV1.js";
+import { compileMimirBetaTransactionV1, MIMIR_BETA_TRANSACTION_V1_CONFIG, MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS } from "../src/beta/transactionV1.js";
 import {
   assertMimirBetaFusedSignedTransaction,
   authenticateMimirBetaReviewedStep,
@@ -2205,10 +2205,10 @@ const onePoolCost = await creationFixture(1, [creator], "classic", addr(9), {
 assert.ok(onePoolCost instanceof MimirBetaCollateralRequiredError);
 assert.equal(onePoolCost.fundingCosts?.identityLamports, 9_044_640n,
   "identity probe sums observed asset and agent account deltas, including Core protocol charge");
-assert.equal(onePoolCost.fundingCosts?.networkFeeLamports, 12_345n, "message fee is not a fixed 5000-lamport assumption");
+assert.equal(onePoolCost.fundingCosts?.networkFeeLamports, 12_345n + MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS, "message fee is not a fixed 5000-lamport assumption");
 assert.equal(onePoolCost.fundingCosts?.protocolFeeLamports, 0n);
 assert.equal(onePoolCost.fundingCosts?.totalLamports,
-  onePoolCost.fundingCosts!.identityLamports + onePoolCost.fundingCosts!.accountRentLamports + 12_345n);
+  onePoolCost.fundingCosts!.identityLamports + onePoolCost.fundingCosts!.accountRentLamports + 12_345n + MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS);
 assert.equal(onePoolCost.fundingCosts?.observedSlot, 5n);
 assert.ok(Object.isFrozen(onePoolCost.fundingCosts));
 assert.ok(onePoolCost.fundingCosts!.accountRentLamports > 0n);
@@ -2342,7 +2342,7 @@ assert.ok(fivePoolCost instanceof MimirBetaCollateralRequiredError);
 assert.ok(fivePoolCost.fundingCosts!.accountRentLamports >= 2_696n * 100n, "five-pool Classic reserves its proposal allocation");
 assert.ok(fivePoolCostCapture.feeMessages.length > 1, "remaining five-pool packets are quoted independently");
 assert.equal(fivePoolCost.fundingCosts?.networkFeeLamports,
-  fivePoolCostFees.slice(0, fivePoolCostCapture.feeMessages.length).reduce((sum, fee) => sum + fee, 0n));
+  fivePoolCostFees.slice(0, fivePoolCostCapture.feeMessages.length).reduce((sum, fee) => sum + fee + MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS, 0n));
 for (let count = 1; count <= 5; count += 1) {
   const calls = { count: 0 };
   const pools = renewalPools.slice(0, count);
