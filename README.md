@@ -33,7 +33,7 @@ console.log(sol.price, sol.slot, sol.confidenceBps); // e.g. 182.41 462544186n 1
 ```ts
 import { Mimir } from "@quantulabs/mimir-sdk";
 const mimir = new Mimir();
-const stop = mimir.watch(["SOL", "WIF"], (p) => console.log(p.ticker, p.price, p.quote.symbol));
+const stop = mimir.watch(["SOL", "WIF"], (p) => console.log(p.ticker, p.price, p.quote?.symbol));
 setTimeout(stop, 60_000);
 ```
 
@@ -80,8 +80,8 @@ Variants, one line each:
 | Pools for `createFeed` | the Mimir API's pool candidates | a bounded scan of the venue programs on your RPC (15 `getProgramAccounts` per quote, then 1–3 reserve reads) |
 | Transactions (`createFeed`, `createIndex`, `withFreshPrice`) | Solana's public RPC, which refuses browsers and rate-limits: pass your own `rpc` to send transactions | your RPC |
 
-- A price is `{ ticker, kind, address, token, quote, sources | components, price, confidenceBps, dispersionBps, slot, updatedAt, reason? }`. `price` is in **USDC**, also for a SOL-quoted feed (`quote` names the pools' quote). It is `null` when the feed cannot be priced, and `reason` says why. `slot` is the Solana slot whose pool states produced the price: anyone can replay it. An index lists its `components` and their weights; a token feed, its `token` and its `sources` (pools).
-- RPC mode reads the feed account: priced while its publication is fresh or needs a refresh, a SOL-quoted feed through Mimir's own SOL/USDC feed. It omits `token`, `sources` and `components`. Exact onchain fields (`priceX64`, status): `getPrice` under `/advanced`.
+- A price is `{ ticker, kind, address, token, quote, sources | components, score, price, confidenceBps, dispersionBps, slot, updatedAt, reason? }`. `price` is in **USDC**, also for a SOL-quoted feed (`quote` names the pools' quote). It is `null` when the feed cannot be priced, and `reason` says why. `slot` is the Solana slot whose pool states produced the price: anyone can replay it. An index lists its `components` and their weights; a token feed, its `token`, its `sources` (pools, each with `liquidityUsdc`) and its `score` (`{ value, band }` out of 100). Wire fields the API cannot fill are `null` (for example `token.symbol`, a component `weight` without a price).
+- RPC mode reads the feed account: priced while its publication is fresh or needs a refresh, a SOL-quoted feed through Mimir's own SOL/USDC feed. It omits `token`, `sources`, `components` and `score`. Exact onchain fields (`priceX64`, status): `getPrice` under `/advanced`.
 - Every pool is checked on chain before use, whichever mode found it. The Mimir program checks everything again on chain.
 - No silent fallback: an unreachable API is an error with the hint « pass your own rpc », never a switch to another endpoint.
 - `watch` polls one batch request per tick, every 5 s by default (minimum 2 s). A `MimirError` with `retry: "never"` stops it.

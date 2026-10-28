@@ -59,7 +59,7 @@ export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, pre
   if (feed && after.some((r) => r.kind === "create+price" || r.kind === "first-price") && await createdAndPriced(rpc, feed, payer) && await bound(feed, payer)) {
     const { getPrice } = await import("./easy/refresh.js");
     const price = (await toUsdc([await getPrice(feed, { rpc: rpcUrl, live: false })]))[0]!;
-    return { state: "ready", ticker: price.ticker, feed, price: JSON.parse(JSON.stringify(price, (_k, v) => (typeof v === "bigint" ? v.toString() : v))), signatures: after, cost: { sol: "0" }, after };
+    return { state: "ready", ticker: price.ticker!, feed, price: JSON.parse(JSON.stringify(price, (_k, v) => (typeof v === "bigint" ? v.toString() : v))), signatures: after, cost: { sol: "0" }, after };
   }
   return next(await plan(payer));
 }

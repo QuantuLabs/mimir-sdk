@@ -35,19 +35,21 @@ const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", SOL_MINT = "So
 
 /** A Mimir feed and its price, the same object in API and RPC mode. `price` is in USDC, null when the feed cannot be priced (`reason` says why). */
 export type Price = {
-  ticker: string;
+  ticker: string | null;
   /** "token": one token priced from its pools; "index": built from other feeds. */
   kind: "token" | "index";
   /** The feed account a Solana program reads. */
-  address: string;
+  address: string | null;
   /** The priced token (token feeds; null for an index; absent in RPC mode). */
-  token?: { mint: string; symbol: string; name: string } | null;
+  token?: { mint: string; symbol: string | null; name: string | null } | null;
   /** The quote of the feed's pools. `price` is always in USDC. */
-  quote: { mint: string; symbol: string };
-  /** Token feeds: the pools it reads (API mode). */
-  sources?: { pool: string; venue: string }[];
-  /** Indexes: the component feeds and their share of the index, 0–1 (API mode). */
-  components?: { ticker: string; address: string; weight: number }[];
+  quote: { mint: string; symbol: string | null } | null;
+  /** Token feeds: the pools it reads and their USDC liquidity, null when unknown (API mode). */
+  sources?: { pool: string; venue: string | null; liquidityUsdc: number | null }[];
+  /** Indexes: the component feeds and their share of the index, 0–1, null without a price (API mode). */
+  components?: { ticker: string | null; address: string | null; weight: number | null }[];
+  /** Token feeds: the pools' recommendation score out of 100; null for an index or while unknown (API mode). */
+  score?: { value: number; band: "Excellent" | "Strong" | "Good" | "Fair" | "Thin" } | null;
   price: number | null;
   confidenceBps: number | null;
   dispersionBps: number | null;

@@ -11,13 +11,13 @@ try {
   const mimir = new Mimir({ api: api.url });
   assert.equal(mimir.mode, 'api');
   const sol = await mimir.price('sol');
-  assert.deepEqual([sol.ticker, sol.kind, sol.price, sol.quote.symbol, sol.token?.mint, sol.sources?.[0]?.venue, sol.confidenceBps, sol.dispersionBps, sol.slot, sol.updatedAt, sol.reason],
+  assert.deepEqual([sol.ticker, sol.kind, sol.price, sol.quote?.symbol, sol.token?.mint, sol.sources?.[0]?.venue, sol.confidenceBps, sol.dispersionBps, sol.slot, sol.updatedAt, sol.reason],
     ['SOL', 'token', 182.41, 'USDC', SOL_MINT, 'orca-whirlpool', 12, 8, 462544186n, 1793136000, undefined]);
   for (const k of ['status', 'mode', 'live', 'priceX64', 'native', 'observedSlot', 'v', 'feed']) assert.equal(k in sol, false, k);
   assert.equal(api.requests.at(-1), 'POST /v1/feeds {"feeds":["sol"]}');
 
   const [wif, again] = await mimir.prices(['WIF', FEEDS.SOL!.address]);
-  assert.deepEqual([wif!.price, wif!.quote.symbol], [0.7479, 'SOL'], 'a SOL-quoted feed is priced in USDC by the API');
+  assert.deepEqual([wif!.price, wif!.quote?.symbol], [0.7479, 'SOL'], 'a SOL-quoted feed is priced in USDC by the API');
   assert.equal(again!.ticker, 'SOL');
   const before = api.requests.length;
   const cola = await mimir.price('COLA');
@@ -56,7 +56,7 @@ try {
 
   // watch: one batch request per tick, never faster than 2 s; a "never" error stops it.
   const seen: string[] = [], start = api.requests.length;
-  const stop = mimir.watch(['SOL', 'WIF'], (p) => seen.push(p.ticker), undefined, { intervalMs: 10 });
+  const stop = mimir.watch(['SOL', 'WIF'], (p) => seen.push(p.ticker!), undefined, { intervalMs: 10 });
   await new Promise((r) => setTimeout(r, 2_300));
   stop();
   const ticks = api.requests.slice(start).filter((r) => r.startsWith('POST /v1/feeds {"feeds":["SOL","WIF"]'));
