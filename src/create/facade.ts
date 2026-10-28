@@ -1,4 +1,4 @@
-import { createSolanaRpc, getAddressDecoder, getAddressFromPublicKey, type Address } from '@solana/kit';
+import { createSolanaRpc, getAddressDecoder, getAddressEncoder, getAddressFromPublicKey, isAddress, type Address } from '@solana/kit';
 import { decodeMimirTickerClaim } from '../beta/codecs.js';
 import { decodeMimirBetaTicker } from '../beta/abi.js';
 import { decodeV1ClassicFeed, decodeV1CompositeFeed } from '../v1/decoders.js';
@@ -162,6 +162,19 @@ async function context(args: FeedArgs): Promise<Context> {
   return { rpc, rpcUrl, deps, base: base as never, pools };
 }
 
+const TOKEN_PROGRAMS = ['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'];
+/** The base mint is a mint account, and every given pool holds it: typed before pool resolution. */
+async function checkMint(rpc: Rpc, mint: string, pools?: readonly string[]) {
+  if (typeof mint !== 'string' || !isAddress(mint)) fail('INVALID_INPUT', `${mint}: baseMint is not a valid mint address`);
+  if (pools?.some((p) => typeof p !== 'string' || !isAddress(p))) fail('INVALID_INPUT', 'pools must be pool addresses');
+  const read = (await rpc.getMultipleAccounts([mint, ...pools ?? []] as Address[], { commitment: 'confirmed', encoding: 'base64' }).send()).value;
+  const m = read[0], data = m ? fromBase64(m.data[0]) : null;
+  if (!m || !TOKEN_PROGRAMS.includes(m.owner) || !(data!.length === 82 || (m.owner === TOKEN_PROGRAMS[1] && data!.length > 165 && data![165] === 1))) fail('NOT_FOUND', `${mint} is not a token mint`);
+  const key = getAddressEncoder().encode(mint as Address);
+  const wrong = (pools ?? []).find((_, i) => { const d = read[i + 1] ? fromBase64(read[i + 1]!.data[0]) : null; return !d || !d.some((_, at) => key.every((b, j) => d[at + j] === b)); });
+  if (wrong) fail('NOT_FOUND', `${wrong} is not a pool of ${mint}`);
+}
+
 function recipesOf(pool: MimirBetaEligiblePool, poolCount: number): RecipeChoice[] {
   return admittedRecipes(pool.creation.adapterType, pool.creation.adapterVersion).map((r) => {
     const recipe = (r ?? 'default') as Recipe, interval = INTERVAL.includes(recipe);
@@ -255,6 +268,7 @@ async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
     return { kind: 'feed', args: planArgs(args, {}), feed: own.feed, feedId: own.feedId, ticker: args.ticker, pools: [], steps,
       prompts: 1, totalLamports: steps[0]!.costLamports, warnings: [`${args.ticker} is your feed without a price yet: only its first price remains`], ...NO_TARIFF };
   }
+  await checkMint(light.rpc, args.baseMint, args.pools);
   const c = await context(args);
   const pools = c.pools.map((p) => ({ pool: p.pool, venue: venueLabel(p.family), recipes: recipesOf(p, c.pools.length) }));
   const chosen = pools.map((p, i) => [args.recipe ?? []].flat()[i] ?? p.recipes[0]!.recipe);

@@ -52,15 +52,21 @@ assert.deepEqual([resumed.feed, resumed.steps.map((s) => s.kind)], [mine, ['firs
 await assert.rejects(resume(other), (e: { code?: string }) => e.code === 'TICKER_TAKEN');
 console.log('create facade resume: ok');
 
+// The base mint (So11…, an SPL mint) and its pool (the same address here): both hold the mint's key.
+const mintRead = (body: string) => { const { id, params } = JSON.parse(body), d = new Uint8Array(82); d.set(enc.encode(other as never));
+  return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 1 }, value: params[0].map(() => ({ ...account(d), owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' })) } }); };
+
 // Blocker 10: a creation that burns no COLA (one-character ticker, tariff 0) plans CREATE alone, no purchase and no refusal.
-globalThis.fetch = (async (_u: unknown, init: { body: string }) => Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } })) as never;
+globalThis.fetch = (async (_u: unknown, init: { body: string }) => JSON.parse(init.body).method === 'getMultipleAccounts' ? mintRead(init.body)
+  : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } })) as never;
 const oneChar = await prepareFeed({ payer, ticker: 'a', baseMint: other, quote: 'USDC', pools: [other], recipe: 'native-bounded', rpc: 'http://127.0.0.1:1' })
   .finally(() => { globalThis.fetch = fetched; });
 assert.deepEqual([oneChar.ticker, oneChar.feed, oneChar.feedId, oneChar.steps.map((s) => s.kind), oneChar.tariffColaRaw, oneChar.tariffCola], ['A', built.plan.feed, built.plan.feedId, ['create+price'], 0n, '0']);
 console.log('create facade one-char: ok');
 
 // The post-send wait rides out a 429 burst (Retry-After honoured) and still finalizes; the plan carries no RPC URL.
-globalThis.fetch = (async (_u: unknown, init: { body: string }) => Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } })) as never;
+globalThis.fetch = (async (_u: unknown, init: { body: string }) => JSON.parse(init.body).method === 'getMultipleAccounts' ? mintRead(init.body)
+  : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } })) as never;
 const planned = await prepareFeed({ payer, ticker: 'A', baseMint: other, quote: 'USDC', pools: [other], recipe: 'native-bounded', rpc: 'http://127.0.0.1:1/?key=SECRET' })
   .finally(() => { globalThis.fetch = fetched; });
 assert.doesNotMatch(JSON.stringify(planned, (_k, v) => typeof v === 'bigint' ? String(v) : v), /SECRET|127\.0\.0\.1/);
@@ -84,7 +90,17 @@ console.log('create facade 429 wait + rpc out of plan: ok');
 
 // No candidate from the pool API (a mock answering an empty list) is NO_POOL for the pair, not UNKNOWN.
 const before = globalThis.fetch;
-globalThis.fetch = (async (_u: unknown, init?: { body?: string }) => new Response(JSON.stringify(init?.body ? { jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } } : { v: 1, items: [] }), { headers: { 'content-type': 'application/json' } })) as typeof fetch;
+globalThis.fetch = (async (_u: unknown, init?: { body?: string }) => init?.body && JSON.parse(init.body).method === 'getMultipleAccounts' ? mintRead(init.body) : new Response(JSON.stringify(init?.body ? { jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } } : { v: 1, items: [] }), { headers: { 'content-type': 'application/json' } })) as typeof fetch;
 await assert.rejects(prepareFeed({ payer, ticker: 'ABC', baseMint: other, quote: 'USDC', rpc: 'http://127.0.0.1:1', api: 'http://mock.test' } as never),
   (e: { code?: string; message?: string }) => e.code === 'NO_POOL' && e.message === `no eligible pool for ${other}/USDC`).finally(() => { globalThis.fetch = before; });
 console.log('create facade no candidates: ok');
+
+// The base mint is typed before pool resolution, pools given or not: a bad string, a non-mint, a pool of another mint.
+const mintCase = (baseMint: string, accounts: (unknown | null)[]) => {
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => { const { id, method } = JSON.parse(init.body);
+    return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 1 }, value: method === 'getMultipleAccounts' ? accounts : null } }); }) as never;
+  return prepareFeed({ payer, ticker: 'ABC', baseMint, quote: 'USDC', pools: [other], rpc: 'http://127.0.0.1:1' }).then(() => 'ok', (e) => e.code).finally(() => { globalThis.fetch = before; });
+};
+const wallet = { ...account(new Uint8Array(0)), owner: '11111111111111111111111111111111' }, mintOnly = { ...account(new Uint8Array(82)), owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' };
+assert.deepEqual([await mintCase('not-a-mint', []), await mintCase(payer, [wallet, mintOnly]), await mintCase(other, [mintOnly, mintOnly])], ['INVALID_INPUT', 'NOT_FOUND', 'NOT_FOUND']);
+console.log('create facade mint typed before pools: ok');
