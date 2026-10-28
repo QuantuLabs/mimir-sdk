@@ -97,7 +97,7 @@ A classic SOL-paid feed takes 2 approvals: `buy-cola`, then `create+price`.
 
 ### Resume after an interruption
 
-If a creation stops after the COLA purchase (the wallet declines the second approval, the network drops, the app closes), the error carries `signatures`. Pass them back as `after`: the COLA already bought is reused, and only the remaining steps are signed.
+If a creation stops after the COLA purchase (the wallet declines the second approval, the network drops), the error carries `signatures`. Pass them back as `after`: the COLA already bought is reused, and only the remaining steps are signed.
 
 ```ts
 import { Mimir, MimirError } from "@quantulabs/mimir-sdk";

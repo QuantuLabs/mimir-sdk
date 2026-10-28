@@ -13,7 +13,7 @@ export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, pre
   const rpc = facadeRpc(rpcUrl), after: StepReceiptJson[] = [];
   const finalized = async (signature: string) => (await rpc.getSignatureStatuses([signature as never], { searchTransactionHistory: true }).send()).value[0];
   // A buy-cola receipt may be unverified (sent, then PENDING or EXPIRED): it counts once it landed; one that never landed is bought again.
-  const reused = await landedBuy(rpc, args.resume?.after ?? [], payer);
+  const reused = await landedBuy(rpc, args.resume?.after ?? [], payer).catch((cause: MimirError) => { throw new MimirError("PENDING", cause.message, "later", { cause, signatures: args.resume?.after }); });
   if (reused) after.push({ kind: "buy-cola", signature: reused.signature, slot: String(reused.slot) });
   let bought = !!reused;
   for (const r of args.resume?.after ?? []) {

@@ -18,7 +18,14 @@ async function first(txn: string | null, status: unknown = fin, ctx = 9) {
 }
 assert.deepEqual(await first(await wire('JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4')), ['create+price', [BUY]], 'a landed buy is reused');
 assert.deepEqual(await first(await wire('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr')), ['buy-cola', []], 'not a purchase: it still buys');
-assert.deepEqual(await first(null), ['PENDING', []], 'L2 finalized, transaction not readable yet: PENDING, no buy');
-assert.deepEqual(await first(null, null, 8), ['PENDING', []], 'L3 null below the fence: PENDING, no buy');
+assert.deepEqual(await first(null), ['PENDING', [BUY]], 'L2 finalized, transaction not readable yet: PENDING, no buy');
+assert.deepEqual(await first(null, null, 8), ['PENDING', [BUY]], 'L3 null below the fence: PENDING, no buy');
 assert.deepEqual(await first(null, null, 9), ['buy-cola', []], 'null at the fence: never landed, it buys');
+for (const reply of [{ error: { code: -32005, message: 'behind' } }, null]) {
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => { if (!reply) throw new TypeError('fetch failed');
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: JSON.parse(init.body).id, ...reply }), { headers: { 'content-type': 'application/json' } }); }) as never;
+  const plan = { feed: payer, args: { payer, rpc: 'http://127.0.0.1:1' }, steps: [{ kind: 'buy-cola', costLamports: 1n }] } as never;
+  const r = await runPlan(plan, async () => { throw new Error('planned a buy'); }, { sign: async () => new Uint8Array(), after: [{ kind: 'buy-cola', signature: BUY }] }, ['createFeed', 'planFeed']);
+  assert.deepEqual([r.state, r.error?.code, r.error?.retry, r.signatures.map((s) => s.signature)], ['pending', 'PENDING', 'later', [BUY]], 'IP2/IP4 read error: PENDING later, the buy kept');
+}
 console.log('create resume after: ok');

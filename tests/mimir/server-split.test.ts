@@ -9,7 +9,7 @@ import type { MimirError } from '../../src/easy/price.js';
 
 const kp = Keypair.fromSeed(new Uint8Array(32).fill(9)), PAYER = kp.publicKey.toBase58(), FEED = 'Feed111111111111111111111111111111111111111';
 const landed = new Map<string, number>(), wires = new Map<string, string>(), sends: string[] = [];
-let created = false, unpriced = false, nonFused = false, pendingOnce: boolean | 'throw' = false;
+let readFails = false, created = false, unpriced = false, nonFused = false, pendingOnce: boolean | 'throw' = false;
 mock.module(new URL('../../src/create/token.ts', import.meta.url).href, { namedExports: {
   resolveToken: async (mint: string) => ({ mint, symbol: 'WIF', verified: true, warnings: [] }), existingFeeds: async (mint: string) => (created || unpriced) && mint === WIF_MINT ? [{ feed: FEED, ticker: 'WIF', quote: 'USDC', creator: PAYER, priced: created }] : [], autoTicker: async () => 'WIF' } });
 mock.module(new URL('../../src/create/candidates.ts', import.meta.url).href, { namedExports: { poolCandidates: async (_m: string, q: string) => q === 'USDC' ? [{ pool: 'P1' }] : [] } });
@@ -20,7 +20,7 @@ const tx = (memo: number) => compileMimirBetaTransactionV1({ feePayer: PAYER as 
   instructions: [{ programAddress: (memo === 3 ? 'Vote111111111111111111111111111111111111111' : memo === 1 ? 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4' : 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr') as never, accounts: [{ address: PAYER as never, isSigner: true, isWritable: true }], data: Uint8Array.of(memo) }] });
 mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { namedExports: { ...Facade,
   createdAndPriced: async (_r: unknown, feed: string, payer: string) => created && feed === FEED && payer === PAYER,
-  facadeRpc: () => ({ getSlot: () => ({ send: async () => 10 }), getSignatureStatuses: ([s]: string[]) => ({ send: async () => ({ context: { slot: 10 }, value: [landed.has(s) ? { slot: landed.get(s), err: null, confirmationStatus: 'finalized' } : null] }) }),
+  facadeRpc: () => ({ getSlot: () => ({ send: async () => 10 }), getSignatureStatuses: ([s]: string[]) => ({ send: async () => readFails ? Promise.reject(new Error('Node is behind')) : ({ context: { slot: 10 }, value: [landed.has(s) ? { slot: landed.get(s), err: null, confirmationStatus: 'finalized' } : null] }) }),
     getTransaction: (s: string) => ({ send: async () => wires.has(s) ? { transaction: [wires.get(s), 'base64'] } : null }) }),
   submit: async (_r: unknown, _w: string, signed: Uint8Array, signature: string) => { sends.push(signature); landed.set(signature, 5); wires.set(signature, Buffer.from(signed).toString('base64'));
     if (sends.length > 1) { if (nonFused && sends.length === 2) unpriced = true; else created = true; }
@@ -93,4 +93,9 @@ const thrown = await post({ mint: WIF_MINT, skipSend: true, payer: browser.addre
 assert.deepEqual([thrown.code, thrown.retry, JSON.parse(JSON.stringify(thrown.signatures))], ['PENDING', 'later', [{ kind: 'buy-cola', signature: sends[0], slot: '0' }]], 'a thrown wait is PENDING with the buy');
 const resumed2 = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...start2, after: thrown.signatures! } });
 assert.deepEqual([resumed2.step.kind, sends.length], ['create+price', 1], 'no second buy');
+// B4 (SP2/SP3): the reuse check cannot read the chain -> PENDING later with the buy kept, never a new buy.
+readFails = true;
+const unread = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...start2, after: thrown.signatures! } }).catch((e: MimirError) => e) as MimirError;
+readFails = false;
+assert.deepEqual([unread.code, unread.retry, unread.signatures?.map((s) => s.signature), sends.length], ['PENDING', 'later', [sends[0]], 1], 'an unreadable buy stays in the error');
 console.log('mimir server split: ok');

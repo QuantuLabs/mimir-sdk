@@ -90,7 +90,7 @@ const ixs = await mimir.withFreshPrice("COLA", [yourIx]); // [compute budget, re
 - Run `createFeed({ mint, dryRun: true })` first and show `plan.steps`, `plan.totalLamports`, `plan.tariffCola` and `plan.warnings` before asking for any approval. It needs no wallet.
 - Two approvals by default: the COLA purchase (`buy-cola`), then CREATE with the first price (`create+price`). Never merge them.
 - An existing feed for the mint → `FEED_EXISTS` with `error.feeds` (read it with `mimir.price(ticker)`); `variant: "new"` creates another one on purpose.
-- `WALLET_REJECTED` or `PENDING`: call `createFeed` again with the same arguments; it checks the chain first and never buys COLA twice. Never re-sign a `PENDING` step by hand.
+- `WALLET_REJECTED` or `PENDING`: call `createFeed` again with `after: error.signatures`: it checks the chain first and reuses the COLA already bought. Never re-sign a `PENDING` step by hand.
 - Server + browser: `createFeed({ mint, skipSend: true, payer })` on the server, `mimir.sign(step)` in the browser, then post `{ resume, signed }` back (README).
 - Costs: ticker fee in COLA (base × a multiplier by ticker length, set on chain by the protocol admin in AdminConfig and read at each creation; `dryRun` returns the live `tariffCola`/`totalLamports`), bought with SOL in its own transaction and burned, always in full, locked rent (V1 feeds cannot be closed), network fees. No Mimir fee on the classic first price or refreshes.
 - Index: `mimir.createIndex({ ticker, components: { WIF: 100, BONK: 1_000_000 } })`, 2 to 5 existing feeds; the activation and price fees come from AdminConfig too (`dryRun` → `activationFeeLamports`).

@@ -402,7 +402,7 @@ export async function submit(rpc: Rpc, wsUrl: string, signed: Uint8Array, signat
   const wire = base64(signed);
   const send = async () => { await rpc.sendTransaction(wire as never, { encoding: 'base64', skipPreflight: true, maxRetries: 0n } as never).send().catch(() => undefined); };
   await send();
-  await sent?.();
+  const hook = await Promise.resolve().then(sent).then(() => undefined, (error: unknown) => ({ error }));
   let slot = 0n, fence = 0n;
   const outcome = await confirmSignature({ wsUrl, signature, commitment: 'finalized', rebroadcast: send, rebroadcastMs, timeoutMs: 120_000, pollMs: 1_000,
     getStatus: async (s, history) => {
@@ -421,6 +421,7 @@ export async function submit(rpc: Rpc, wsUrl: string, signed: Uint8Array, signat
       fence = BigInt(at);
       return true;
     } });
+  if (hook) throw hook.error;
   return { outcome, slot };
 }
 /** @internal A monotonic kit RPC with the facade's 429 handling. */
@@ -448,8 +449,10 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
   const signatures: FeedReceipt['signatures'] = [];
   let inFlight: string | undefined, sent: { kind: StepKind; signature: string } | undefined;
   const steps = [...plan.steps];
+  const reused = opts.after?.length && steps[0]?.kind === 'buy-cola' ? await landedBuy(rpc, opts.after, plan.args.payer).catch((error: MimirError) => error) : undefined;
+  if (reused instanceof MimirError) return { state: 'pending', feed: plan.feed, price: null, error: reused,
+    signatures: opts.after!.map((r) => ({ kind: r.kind as StepKind, signature: r.signature, slot: 0n })) };
   try {
-    const reused = opts.after?.length && steps[0]?.kind === 'buy-cola' ? await landedBuy(rpc, opts.after, plan.args.payer) : undefined;
     if (reused) signatures.push(reused);
     for (let i = reused ? 1 : 0; i < steps.length; i++) {
       const step = await prepare({ ...plan, steps }, i);
@@ -642,6 +645,11 @@ export async function boughtBy(rpc: Rpc, signature: string, payer: string): Prom
 
 /** @internal `payer`'s landed COLA purchase in `after` (finalized success + `boughtBy`); one landed but not finalized yet throws PENDING. */
 export async function landedBuy(rpc: Rpc, after: readonly { kind: string; signature: string }[], payer: string) {
+  try { return await readLandedBuy(rpc, after, payer); } catch (cause) {
+    throw cause instanceof MimirError && cause.code === 'PENDING' ? cause : new MimirError('PENDING', 'the COLA purchase in after could not be read; its outcome is unknown', 'later', { cause });
+  }
+}
+async function readLandedBuy(rpc: Rpc, after: readonly { kind: string; signature: string }[], payer: string) {
   for (const r of after) {
     if (r.kind !== 'buy-cola') continue;
     const status = () => rpc.getSignatureStatuses([r.signature as never], { searchTransactionHistory: true }).send();
