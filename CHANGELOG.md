@@ -30,10 +30,10 @@ First public release.
 - The server split (`skipSend`) returns its signatures on every error, so a retry reuses the COLA. A malformed `after` is a `MimirError`.
 - The `PENDING`, `EXPIRED` and `WALLET_REJECTED` hints, and AGENTS.md, say to call again with `after: error.signatures`.
 
-### Works on every RPC (checked on Alchemy, Flux and the public mainnet RPC)
+### RPC compatibility (checked on Alchemy, Flux and the public mainnet RPC)
 
 - Creation works with an RPC whose clock is sometimes a slot apart from the accounts it returns. The SDK reads the whole set again after a short pause, up to four times, and never mixes two reads. If the RPC stays out of step, the error says so and can be retried.
-- The network fee is quoted the same way on every RPC, including the ones that cannot quote a Transaction v1 directly. The quote includes the transaction's own priority fee.
+- The network fee is quoted the same way on every RPC, including the ones that cannot quote a Transaction v1 directly. The quote includes the transaction's own priority fee. A wallet that raises the priority fee itself makes the network fee higher than the quote.
 - A creation that landed is confirmed even when the RPC returns the transaction in the older format. The SDK checks it against the transaction you signed, signature by signature, and otherwise keeps waiting.
 - Feed list items (`GET /v1/feeds`) carry no `score` or `reason`; the API sends them only with a price.
 
