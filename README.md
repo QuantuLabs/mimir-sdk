@@ -110,7 +110,14 @@ try {
 }
 ```
 
-Save `signatures` if you want to resume later. A new creation always buys its own COLA. With the server split, pass the error's `signatures` as `resume.after`.
+Save `signatures` if you want to resume later. A new creation always buys its own COLA. With the server split, the error's `signatures` (JSON-safe) go back as `resume.after`:
+
+```ts
+import { MimirError, type ServerStep } from "@quantulabs/mimir-sdk";
+declare const post: (body: object) => Promise<ServerStep>;
+declare const r: ServerStep, e: unknown, mint: string, payer: string;
+if (e instanceof MimirError && e.signatures) await post({ mint, skipSend: true, payer, resume: { ...r, after: e.signatures } });
+```
 
 ### Server + browser
 
@@ -149,14 +156,14 @@ Every error is a `MimirError` with `code`, `message`, one `hint` and `retry` (`"
 | `WALLET_UNSUPPORTED` | an unknown wallet shape, or no Transaction v1 signing |
 | `WALLET_REJECTED` | the wallet declined; nothing was sent for this step |
 | `REVIEW_CHANGED` | the wallet edited the transaction; nothing was sent |
-| `EXPIRED` | the approval was too slow |
+| `EXPIRED` | the approval was too slow; call again with `after: error.signatures` |
 | `NOT_FOUND` | an unknown feed or ticker, or a mint that is not a token |
 | `FEED_EXISTS` | the token already has a feed (`error.feeds`) |
 | `NO_POOL` | no eligible pool, or no set meets `require` |
 | `UNPRICEABLE` | the pools cannot make a price right now |
 | `TICKER_TAKEN` | the ticker, or all 20 automatic candidates, are claimed |
 | `INSUFFICIENT_SOL` | the payer cannot fund this step and the next |
-| `PENDING` | a step was sent and its outcome is unknown; call again, it checks the chain first |
+| `PENDING` | a step was sent and its outcome is unknown; call `createFeed` again with `after: error.signatures`: the COLA already bought is reused |
 | `RATE_LIMITED`, `CAPACITY`, `UPSTREAM_UNAVAILABLE`, `RPC` | the API or the RPC is unavailable; the message carries `Retry-After` |
 
 `MimirError.from(error)` classifies a failed send or simulation, including Mimir program errors.

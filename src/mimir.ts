@@ -252,8 +252,9 @@ export class Mimir {
       }
       const e = receipt.error ?? new MimirError("UNPRICEABLE", `${p.ticker} was created but has no fresh price yet`, "later");
       if (e.code === "PLAN_STALE" && attempt === 0 && !signatures.length) continue;
-      if (receipt.state === "pending") throw new MimirError("PENDING", e.message, "later", { cause: e, signatures });
-      throw new MimirError(e.code, e.message, e.retry, { hint: e.code === "RPC" && !this.#rpc ? "Pass your own { rpc } to send transactions: Solana's public RPC refuses browsers and rate-limits." : e.hint, cause: e.cause ?? e, signatures });
+      const sent = signatures.map((s) => ({ ...s, slot: String(s.slot) }));
+      if (receipt.state === "pending") throw new MimirError("PENDING", e.message, "later", { cause: e, signatures: sent });
+      throw new MimirError(e.code, e.message, e.retry, { hint: e.code === "RPC" && !this.#rpc ? "Pass your own { rpc } to send transactions: Solana's public RPC refuses browsers and rate-limits." : e.hint, cause: e.cause ?? e, signatures: sent });
     }
   }
 

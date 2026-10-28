@@ -1,3 +1,4 @@
+import type { StepReceiptJson } from "../mimir.js";
 /** Deployed Mimir program on mainnet. */
 export const MIMIR_MAINNET_PROGRAM = "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR";
 export const DEFAULT_RPC = "https://api.mainnet-beta.solana.com";
@@ -29,15 +30,15 @@ const CODE_HINTS: Partial<Record<MimirErrorCode, (message: string) => string>> =
   NOT_SUPPORTED: () => "Use recipe default, native-bounded or current-point.",
   NO_WALLET: () => "Pass a wallet: new Mimir({ wallet }). To only see the plan and cost: createFeed({ mint, dryRun: true }).",
   WALLET_UNSUPPORTED: () => "Use a key pair, a @solana/kit signer, or a Wallet Standard wallet that signs Transaction v1 (wallet-adapter: pass useWallet().wallet).",
-  WALLET_REJECTED: () => "Nothing was sent for this step. Call createFeed again to continue; COLA is never bought twice.",
+  WALLET_REJECTED: () => "Nothing was sent for this step. Call createFeed again with `after: error.signatures`.",
   REVIEW_CHANGED: () => "Nothing was sent. Approve the transaction as shown, without edits.",
-  EXPIRED: () => "Nothing was sent. Approve within about 25 s, then call createFeed again.",
+  EXPIRED: () => "Approve within about 25 s, then call createFeed again with `after: error.signatures`.",
   NOT_FOUND: () => "Check the ticker at app.mimirfeeds.io, or create it: createFeed({ mint }).",
   TOKEN_AMBIGUOUS: () => "Pass the mint you mean: createFeed({ mint: '<mint>' }).",
   FEED_EXISTS: () => "Read it with mimir.price('<ticker>'), or pass variant: 'new' to create your own.",
   NO_POOL: () => "Mimir prices pools on Orca, Raydium (CLMM, CPMM, AMM v4), Meteora (DLMM, DAMM v2) and PumpSwap; none can price this token.",
   UNPRICEABLE: () => "The pools disagree right now; retry in a minute or choose pools.",
-  PENDING: () => "Call createFeed again with the same arguments: it checks the chain first and never buys COLA twice.",
+  PENDING: () => "Call createFeed again with `after: error.signatures`: the COLA bought is reused.",
   RATE_LIMITED: () => "Retry after the wait in the message, or pass your own { rpc } to read on chain.",
   CAPACITY: () => "Retry in a few seconds, or pass your own { rpc } to read on chain.",
   UPSTREAM_UNAVAILABLE: () => "Retry later, or read on chain with your own { rpc }.",
@@ -52,7 +53,7 @@ export class MimirError extends Error {
   /** `FEED_EXISTS`: the feeds already priced for this token. */
   readonly feeds?: readonly { feed: string; ticker: string; quote: string }[];
   /** Creation: the steps that landed before this error. */
-  readonly signatures?: readonly { kind: string; signature: string; slot: bigint }[];
+  readonly signatures?: StepReceiptJson[];
   constructor(readonly code: number | MimirErrorCode, message: string, readonly retry: MimirRetry,
     options?: { name?: string; hint?: string; cause?: unknown; candidates?: MimirError["candidates"]; feeds?: MimirError["feeds"]; signatures?: MimirError["signatures"] }) {
     super(message, { cause: options?.cause });

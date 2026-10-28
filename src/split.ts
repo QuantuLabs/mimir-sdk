@@ -42,11 +42,12 @@ export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, pre
     let slot: bigint | number;
     if (landed && !landed.err && landed.confirmationStatus === "finalized") slot = landed.slot;
     else {
-      const sent = await submit(rpc, rpcUrl.replace(/^http/, "ws"), signed, signature, tx.lastValidBlockHeight, undefined, rebroadcastMs);
       // A sent purchase comes back unverified (slot 0) in `signatures`: pass them as `resume.after` and the next call checks it on chain before any new buy.
-      const signatures = buy ? [...after, { kind, signature, slot: 0n }].map((r) => ({ ...r, slot: BigInt(r.slot) })) : undefined;
-      if (sent.outcome === "timeout") throw new MimirError("PENDING", `${kind} ${signature} was sent; its outcome is unknown`, "later", signatures ? { signatures } : undefined);
-      if (sent.outcome !== "confirmed") throw new MimirError(sent.outcome === "expired" ? "EXPIRED" : "RPC", `${kind} ${signature} ${sent.outcome}`, sent.outcome === "expired" ? "now" : "later", signatures ? { signatures } : undefined);
+      const signatures = buy ? [...after, { kind, signature, slot: "0" }] : undefined;
+      const sent = await submit(rpc, rpcUrl.replace(/^http/, "ws"), signed, signature, tx.lastValidBlockHeight, undefined, rebroadcastMs)
+        .catch((cause) => { throw new MimirError("PENDING", `${kind} ${signature} was sent; its outcome is unknown`, "later", { cause, signatures }); });
+      if (sent.outcome === "timeout") throw new MimirError("PENDING", `${kind} ${signature} was sent; its outcome is unknown`, "later", { signatures });
+      if (sent.outcome !== "confirmed") throw new MimirError(sent.outcome === "expired" ? "EXPIRED" : "RPC", `${kind} ${signature} ${sent.outcome}`, sent.outcome === "expired" ? "now" : "later", { signatures });
       slot = sent.slot;
     }
     after.push({ kind, signature, slot: String(slot) });

@@ -9,7 +9,7 @@ import type { MimirError } from '../../src/easy/price.js';
 
 const kp = Keypair.fromSeed(new Uint8Array(32).fill(9)), PAYER = kp.publicKey.toBase58(), FEED = 'Feed111111111111111111111111111111111111111';
 const landed = new Map<string, number>(), wires = new Map<string, string>(), sends: string[] = [];
-let created = false, unpriced = false, nonFused = false, pendingOnce = false;
+let created = false, unpriced = false, nonFused = false, pendingOnce: boolean | 'throw' = false;
 mock.module(new URL('../../src/create/token.ts', import.meta.url).href, { namedExports: {
   resolveToken: async (mint: string) => ({ mint, symbol: 'WIF', verified: true, warnings: [] }), existingFeeds: async (mint: string) => (created || unpriced) && mint === WIF_MINT ? [{ feed: FEED, ticker: 'WIF', quote: 'USDC', creator: PAYER, priced: created }] : [], autoTicker: async () => 'WIF' } });
 mock.module(new URL('../../src/create/candidates.ts', import.meta.url).href, { namedExports: { poolCandidates: async (_m: string, q: string) => q === 'USDC' ? [{ pool: 'P1' }] : [] } });
@@ -20,11 +20,11 @@ const tx = (memo: number) => compileMimirBetaTransactionV1({ feePayer: PAYER as 
   instructions: [{ programAddress: (memo === 3 ? 'Vote111111111111111111111111111111111111111' : memo === 1 ? 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4' : 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr') as never, accounts: [{ address: PAYER as never, isSigner: true, isWritable: true }], data: Uint8Array.of(memo) }] });
 mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { namedExports: { ...Facade,
   createdAndPriced: async (_r: unknown, feed: string, payer: string) => created && feed === FEED && payer === PAYER,
-  facadeRpc: () => ({ getSignatureStatuses: ([s]: string[]) => ({ send: async () => ({ value: [landed.has(s) ? { slot: landed.get(s), err: null, confirmationStatus: 'finalized' } : null] }) }),
+  facadeRpc: () => ({ getSlot: () => ({ send: async () => 10 }), getSignatureStatuses: ([s]: string[]) => ({ send: async () => ({ context: { slot: 10 }, value: [landed.has(s) ? { slot: landed.get(s), err: null, confirmationStatus: 'finalized' } : null] }) }),
     getTransaction: (s: string) => ({ send: async () => wires.has(s) ? { transaction: [wires.get(s), 'base64'] } : null }) }),
   submit: async (_r: unknown, _w: string, signed: Uint8Array, signature: string) => { sends.push(signature); landed.set(signature, 5); wires.set(signature, Buffer.from(signed).toString('base64'));
     if (sends.length > 1) { if (nonFused && sends.length === 2) unpriced = true; else created = true; }
-    if (pendingOnce) { pendingOnce = false; return { outcome: 'timeout' }; } return { outcome: 'confirmed', slot: 5n }; },
+    if (pendingOnce) { const t = pendingOnce; pendingOnce = false; if (t === 'throw') throw new Error('Node is behind'); return { outcome: 'timeout' }; } return { outcome: 'confirmed', slot: 5n }; },
   prepareFeed: async (args: Facade.FeedArgs) => { const steps = unpriced && !created ? [{ kind: 'first-price', costLamports: 1n }] : [{ kind: 'buy-cola', costLamports: 1n }, { kind: 'create+price', costLamports: 2n }];
     return { kind: 'feed', args, feed: FEED, feedId: FEED, ticker: args.ticker, pools: [], steps, prompts: steps.length, totalLamports: 3n, warnings: [], tariffColaRaw: 0n, tariffCola: '0' }; },
   prepareStep: async (plan: Facade.FeedPlan, i: number) => ({ kind: nonFused && plan.steps[i]!.kind === 'create+price' ? 'create' : plan.steps[i]!.kind, index: i, transaction: await tx(plan.steps[i]!.kind === 'buy-cola' ? 1 : plan.steps[i]!.kind === 'first-price' ? 4 : 2),
@@ -81,8 +81,16 @@ const start = await post({ mint: WIF_MINT, skipSend: true, payer: browser.addres
 pendingOnce = true;
 const pending = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: start, signed: await browser.sign(start.step) }).catch((e: MimirError) => e);
 assert.deepEqual([(pending as MimirError).code, (pending as MimirError).signatures?.map((s) => [s.kind, s.signature])], ['PENDING', [['buy-cola', sends[0]]]], 'a PENDING buy returns its signature');
-const resumed = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...start, after: (pending as MimirError).signatures!.map((s) => ({ ...s, slot: String(s.slot) })) } });
+const resumed = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...start, after: (pending as MimirError).signatures! } });
 assert.deepEqual([resumed.step.kind, resumed.after.map((a: { kind: string }) => a.kind), sends.length], ['create+price', ['buy-cola'], 1], 'the landed buy is reused');
 const done = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: resumed, signed: await browser.sign(resumed.step) });
 assert.deepEqual([done.state, sends.length], ['ready', 2], 'one buy, then CREATE');
+// R3 variant: the wait throws after the buy was sent -> PENDING with the JSON-safe signature, and the resume reuses it.
+sends.length = 0; landed.clear(); wires.clear(); created = false;
+const start2 = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address });
+pendingOnce = 'throw';
+const thrown = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: start2, signed: await browser.sign(start2.step) }).catch((e: MimirError) => e) as MimirError;
+assert.deepEqual([thrown.code, thrown.retry, JSON.parse(JSON.stringify(thrown.signatures))], ['PENDING', 'later', [{ kind: 'buy-cola', signature: sends[0], slot: '0' }]], 'a thrown wait is PENDING with the buy');
+const resumed2 = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...start2, after: thrown.signatures! } });
+assert.deepEqual([resumed2.step.kind, sends.length], ['create+price', 1], 'no second buy');
 console.log('mimir server split: ok');

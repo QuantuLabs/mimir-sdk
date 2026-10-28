@@ -4,12 +4,14 @@
 
 ### Fixed
 
-- A landed transaction is no longer reported `EXPIRED`: a lagging node or a rate-limited status read counts as unknown, and `expired` needs a status read at or past the expiry slot. A finalized wait polls at once instead of waiting for the WebSocket.
+- A landed transaction is no longer reported `EXPIRED`: a lagging node, a rate-limited or a failed read during the wait counts as unknown, and `expired` needs a status read at or past the expiry slot. The wait ends confirmed, failed, expired or, after 120 s, `PENDING` with the signatures. A finalized wait polls at once instead of waiting for the WebSocket.
+- The `PENDING`, `EXPIRED` and `WALLET_REJECTED` hints say to call again with `after: error.signatures`; calling again without it buys the COLA again.
 
 ### Added
 
-- Resume without buying COLA twice: `createFeed` / `createIndex` take `after` (or `resume.after`); a COLA purchase that landed there is reused. Receipts and errors carry every sent signature (slot `0` while unconfirmed).
-- Server split: a `buy-cola` that ends `PENDING` or `EXPIRED` returns its signature on the error; passed back in `resume.after`, it is checked on chain before any new purchase.
+- Resume without buying COLA twice: `createFeed` / `createIndex` take `after` (or `resume.after`); a COLA purchase that landed there is reused. One whose status or transaction cannot be read yet (a lagging node) is `PENDING`, never bought again; one absent at a confirmed slot fence never landed and is bought again (it was `INVALID_INPUT` in the split).
+- Errors carry every sent signature, JSON-safe (`{ kind, signature, slot }`, slot a string, `"0"` while unconfirmed), usable as `after` or `resume.after`.
+- Server split: a `buy-cola` that ends `PENDING` (including a wait that throws) or `EXPIRED` returns its signature on the error; passed back in `resume.after`, it is checked on chain before any new purchase.
 
 ## 0.7.5 - 2026-10-28
 

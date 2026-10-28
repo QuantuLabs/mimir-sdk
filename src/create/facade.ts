@@ -406,7 +406,7 @@ export async function submit(rpc: Rpc, wsUrl: string, signed: Uint8Array, signat
   let slot = 0n, fence = 0n;
   const outcome = await confirmSignature({ wsUrl, signature, commitment: 'finalized', rebroadcast: send, rebroadcastMs, timeoutMs: 120_000, pollMs: 1_000,
     getStatus: async (s, history) => {
-      const read = await patient(() => rpc.getSignatureStatuses([s as never], { searchTransactionHistory: !!history }).send());
+      const read = await patient(() => rpc.getSignatureStatuses([s as never], { searchTransactionHistory: !!history }).send()).catch(() => undefined);
       if (!read) return undefined;
       const status = read.value[0] ?? null;
       if (!status && history && BigInt(read.context.slot) < fence) return undefined;
@@ -414,9 +414,9 @@ export async function submit(rpc: Rpc, wsUrl: string, signed: Uint8Array, signat
       return status as never;
     },
     expired: async () => {
-      const height = await patient(() => rpc.getBlockHeight({ commitment: 'confirmed' }).send());
+      const height = await patient(() => rpc.getBlockHeight({ commitment: 'confirmed' }).send()).catch(() => undefined);
       if (height === undefined || height <= lastValidBlockHeight) return false;
-      const at = await patient(() => rpc.getSlot({ commitment: 'confirmed' }).send());
+      const at = await patient(() => rpc.getSlot({ commitment: 'confirmed' }).send()).catch(() => undefined);
       if (at === undefined) return false;
       fence = BigInt(at);
       return true;
@@ -479,7 +479,7 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
   } catch (error) {
     if (sent) signatures.push({ ...sent, slot: 0n });
     if (inFlight) return { state: 'pending', feed: plan.feed, signatures, price: null,
-      error: new MimirError('RPC', `${inFlight} was sent; its outcome is unknown. Check it later, then call ${resume} again to resume`, 'later', { cause: error }) };
+      error: new MimirError('RPC', `${inFlight} was sent; its outcome is unknown. Call ${create} again with after: error.signatures: the COLA already bought is reused`, 'later', { cause: error }) };
     return { state: 'failed', feed: plan.feed, signatures, price: null, error: MimirError.from(error) };
   }
 }
@@ -633,10 +633,10 @@ export async function wireFacts(wire: Uint8Array) {
 }
 
 const JUPITER = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
-/** @internal The finalized transaction `signature` is signed first by `payer` and calls Jupiter: a landed COLA purchase. */
-export async function boughtBy(rpc: Rpc, signature: string, payer: string): Promise<boolean> {
+/** @internal The finalized transaction `signature` is signed first by `payer` and calls Jupiter: a landed COLA purchase (undefined: not readable yet). */
+export async function boughtBy(rpc: Rpc, signature: string, payer: string): Promise<boolean | undefined> {
   const t = (await rpc.getTransaction(signature as never, { commitment: 'finalized', encoding: 'base64', maxSupportedTransactionVersion: 1 } as never).send()) as { transaction: [string, string] } | null;
-  if (!t) return false;
+  if (!t) return undefined;
   try { const { signers, programs } = await wireFacts(fromBase64(t.transaction[0])); return signers[0] === payer && programs.includes(JUPITER); } catch { return false; }
 }
 
@@ -644,10 +644,19 @@ export async function boughtBy(rpc: Rpc, signature: string, payer: string): Prom
 export async function landedBuy(rpc: Rpc, after: readonly { kind: string; signature: string }[], payer: string) {
   for (const r of after) {
     if (r.kind !== 'buy-cola') continue;
-    const s = (await rpc.getSignatureStatuses([r.signature as never], { searchTransactionHistory: true }).send()).value[0];
+    const status = () => rpc.getSignatureStatuses([r.signature as never], { searchTransactionHistory: true }).send();
+    let read = await status();
+    if (!read.value[0]) {
+      const fence = await rpc.getSlot({ commitment: 'confirmed' }).send().then(BigInt, () => undefined);
+      read = await status();
+      if (!read.value[0] && (fence === undefined || BigInt(read.context.slot) < fence)) throw new MimirError('PENDING', `buy-cola ${r.signature}: the node is behind, its outcome is unknown`, 'later');
+    }
+    const s = read.value[0];
     if (!s || s.err) continue;
     if (s.confirmationStatus !== 'finalized') throw new MimirError('PENDING', `buy-cola ${r.signature} landed but is not finalized yet`, 'later');
-    if (await boughtBy(rpc, r.signature, payer)) return { kind: 'buy-cola' as const, signature: r.signature, slot: BigInt(s.slot) };
+    const bought = await boughtBy(rpc, r.signature, payer);
+    if (bought === undefined) throw new MimirError('PENDING', `buy-cola ${r.signature} is finalized but not readable yet`, 'later');
+    if (bought) return { kind: 'buy-cola' as const, signature: r.signature, slot: BigInt(s.slot) };
   }
   return undefined;
 }
