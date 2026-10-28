@@ -1,8 +1,8 @@
 import { address, type Address } from "@solana/kit";
 import { COHORT_NOT_CONVERGED, isMimirBetaCohortNotConverged, MAX_MULTIPLE_ACCOUNTS, readCoherentPartitions, requireChunkLength } from "../chunkedAccounts.js";
 import bs58 from "bs58";
-import { bytesEqual, canonicalJson, fromBase64 } from "./bytes.js";
-import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
+import { base64 as toBase64, bytesEqual, canonicalJson, fromBase64 } from "./bytes.js";
+import { getCompiledTransactionMessageDecoder, getCompiledTransactionMessageEncoder } from "@solana/transaction-messages";
 import { getTransactionDecoder, getTransactionEncoder } from "@solana/transactions";
 import { betaError } from "./errors.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
@@ -238,6 +238,75 @@ export function decodeMimirBetaFinalizedTransactionResponse(
     resolvedAccountKeys,
     meta,
   };
+}
+
+function legacyInstructionsEqual(v1: Extract<ReturnType<ReturnType<typeof getCompiledTransactionMessageDecoder>["decode"]>, { version: 1 }>,
+  legacy: ReturnType<ReturnType<typeof getCompiledTransactionMessageDecoder>["decode"]>): boolean {
+  if (legacy.version === 1 || !("instructions" in legacy) || legacy.instructions.length !== v1.instructionHeaders.length) return false;
+  return legacy.instructions.every((instruction, index) => {
+    const header = v1.instructionHeaders[index]!, payload = v1.instructionPayloads[index]!;
+    return instruction.programAddressIndex === header.programAccountIndex &&
+      canonicalJson([...(instruction.accountIndices ?? [])] as never) === canonicalJson([...payload.instructionAccountIndices] as never) &&
+      bytesEqual(new Uint8Array(instruction.data ?? []), new Uint8Array(payload.instructionData));
+  });
+}
+
+/** Rebuilds the canonical Transaction v1 wire from an RPC answer that re-encoded it as legacy, bound to the receipt's signed message. */
+async function legacyAsReceiptV1Wire(signature: string, legacyWire: Uint8Array, receiptMessage: Uint8Array): Promise<Uint8Array> {
+  let legacyTransaction, legacy, v1;
+  try {
+    legacyTransaction = getTransactionDecoder().decode(legacyWire);
+    legacy = getCompiledTransactionMessageDecoder().decode(new Uint8Array(legacyTransaction.messageBytes));
+    v1 = getCompiledTransactionMessageDecoder().decode(receiptMessage);
+  } catch { return transactionMalformed("legacy transaction or receipt message is malformed"); }
+  if (!bytesEqual(new Uint8Array(getTransactionEncoder().encode(legacyTransaction)), legacyWire) || legacy.version === 1 ||
+    ("addressTableLookups" in legacy && (legacy.addressTableLookups?.length ?? 0) !== 0) || v1.version !== 1 ||
+    !bytesEqual(new Uint8Array(getCompiledTransactionMessageEncoder().encode(v1)), receiptMessage)) {
+    transactionMalformed("legacy transaction or receipt message encoding is unsupported");
+  }
+  if (canonicalJson(legacy.header as never) !== canonicalJson(v1.header as never) || legacy.staticAccounts.join() !== v1.staticAccounts.join() ||
+    legacy.lifetimeToken !== v1.lifetimeToken || !legacyInstructionsEqual(v1, legacy)) {
+    transactionMalformed("legacy transaction differs from the receipt Transaction v1 message");
+  }
+  const signers = v1.staticAccounts.slice(0, v1.header.numSignerAccounts);
+  const signatures = signers.map((signer) => legacyTransaction.signatures[signer]);
+  if (signatures.length < 1 || Object.keys(legacyTransaction.signatures).join() !== signers.join() ||
+    signatures.some((entry) => !entry || entry.length !== 64) || bs58.encode(new Uint8Array(signatures[0]!)) !== signature) {
+    transactionMalformed("legacy transaction signatures do not match the receipt signer order");
+  }
+  for (const [index, signer] of signers.entries()) {
+    let valid = false;
+    try {
+      const key = await crypto.subtle.importKey("raw", new Uint8Array(bs58.decode(signer)), { name: "Ed25519" }, false, ["verify"]);
+      valid = await crypto.subtle.verify("Ed25519", key, new Uint8Array(signatures[index]!), new Uint8Array(receiptMessage));
+    } catch { valid = false; }
+    if (!valid) transactionMalformed("legacy transaction signature does not verify over the receipt Transaction v1 message");
+  }
+  const wire = new Uint8Array(receiptMessage.length + signatures.length * 64);
+  wire.set(receiptMessage);
+  signatures.forEach((entry, index) => wire.set(new Uint8Array(entry!), receiptMessage.length + index * 64));
+  return wire;
+}
+
+/** As decodeMimirBetaFinalizedTransactionResponse; a `legacy` answer is verified against the stored signed receipt message, never relabelled. */
+export async function decodeMimirBetaReceiptTransactionResponse(
+  signature: string,
+  value: unknown,
+  receiptMessage: Uint8Array,
+): Promise<MimirBetaFinalizedTransactionEvidence | null> {
+  if (!value || typeof value !== "object" || (value as Record<string, unknown>).version !== "legacy") {
+    return decodeMimirBetaFinalizedTransactionResponse(signature, value);
+  }
+  const record = value as Record<string, unknown>;
+  const wire = record.transaction;
+  if (!Array.isArray(wire) || wire.length !== 2 || wire[1] !== "base64" || typeof wire[0] !== "string") {
+    return transactionMalformed("finalized transaction is not canonical base64");
+  }
+  let legacyWire: Uint8Array;
+  try { legacyWire = fromBase64(wire[0]); }
+  catch { return transactionMalformed("finalized transaction base64 is invalid"); }
+  const v1Wire = await legacyAsReceiptV1Wire(signature, legacyWire, receiptMessage);
+  return decodeMimirBetaFinalizedTransactionResponse(signature, { ...record, version: 1, transaction: [toBase64(v1Wire), "base64"] });
 }
 
 export function decodeMimirBetaRpcAccount(accountAddress: Address, value: unknown): MimirBetaAccount | null {
