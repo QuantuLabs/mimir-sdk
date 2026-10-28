@@ -49,7 +49,7 @@ import { applyMimirSampledObservation, decodeMimirSampledTemporalModule, encodeM
 import { applyMimirCurrentPointObservation, decodeMimirCurrentPointModule, decodeMimirCurrentPointSource7Snapshot,
   encodeMimirCurrentPointModule, MIMIR_CURRENT_POINT_SNAPSHOT_SOURCE_KIND } from "../internal/currentPointCore.js";
 import {
-  decodeMimirBetaFinalizedTransactionResponse,
+  decodeMimirBetaReceiptTransactionResponse,
   decodeMimirBetaBlockhashValidityResponse,
   decodeMimirBetaSignatureStatusResponse,
   FinalizedRpcReader,
@@ -1185,9 +1185,9 @@ export async function observeMimirBetaConfirmedReceipt(args: {
   readonly minContextSlot?: bigint;
 }): Promise<MimirBetaConfirmedObservation> {
   const reviewedStep = await authenticateMimirBetaReviewedStep(args.receipt);
-  const transaction = decodeMimirBetaFinalizedTransactionResponse(args.receipt.signature, await args.rpc.getTransaction(args.receipt.signature, {
+  const transaction = await decodeMimirBetaReceiptTransactionResponse(args.receipt.signature, await args.rpc.getTransaction(args.receipt.signature, {
     commitment: "confirmed", encoding: "base64", maxSupportedTransactionVersion: 1,
-  }).send());
+  }).send(), fromBase64(args.receipt.messageBase64));
   if (!transaction) return { state: "pending", stepId: args.receipt.stepId, signature: args.receipt.signature };
   if (transaction.slot < reviewedStep.review.simulation.contextSlot) conflict("confirmed transaction precedes reviewed context");
   const proofs = proofAddresses(reviewedStep.step.expectedWrites);
@@ -1303,9 +1303,9 @@ async function observeReceiptChain(args: ReceiptChainArgs, commitment: "confirme
       observations[index] = expired;
       continue;
     }
-    const transaction = decodeMimirBetaFinalizedTransactionResponse(receipt.signature, await args.rpc.getTransaction(receipt.signature, {
+    const transaction = await decodeMimirBetaReceiptTransactionResponse(receipt.signature, await args.rpc.getTransaction(receipt.signature, {
       commitment, encoding: "base64", maxSupportedTransactionVersion: 1,
-    }).send());
+    }).send(), fromBase64(receipt.messageBase64));
     const successorIndex = latestByOrdinal.get(lineage.step.ordinal + 1);
     const successor = successorIndex === undefined ? undefined : verified.get(successorIndex);
     const pendingSuccessor = successorIndex !== undefined && observations[successorIndex]?.state === "pending" &&
@@ -1400,11 +1400,11 @@ export async function observeMimirBetaReceipt(args: {
   }
   const reviewedStep = await authenticateMimirBetaReviewedStep(args.receipt);
   const message = assertMimirBetaReviewedMessageV1(fromBase64(args.receipt.messageBase64), reviewedStep);
-  const getTransaction = async () => decodeMimirBetaFinalizedTransactionResponse(args.receipt.signature, await args.rpc.getTransaction(args.receipt.signature, {
+  const getTransaction = async () => decodeMimirBetaReceiptTransactionResponse(args.receipt.signature, await args.rpc.getTransaction(args.receipt.signature, {
     commitment: "finalized",
     encoding: "base64",
     maxSupportedTransactionVersion: 1,
-  }).send());
+  }).send(), fromBase64(args.receipt.messageBase64));
   const verify = async (transaction: MimirBetaFinalizedTransactionEvidence) => {
     const proofs = proofAddresses(reviewedStep.step.expectedWrites);
     const addresses = transaction.meta.err === null ? successReadAddresses(proofs, reviewedStep) : proofs;

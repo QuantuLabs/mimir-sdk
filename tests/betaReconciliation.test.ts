@@ -1454,3 +1454,83 @@ await assert.rejects(() => assertMimirBetaNativeRefreshTrios({ writes: nativeWri
 }
 
 console.log("beta reconciliation tests passed");
+
+// A finalized TxV1 an RPC re-encodes as `legacy` is accepted only when bound to the stored signed receipt message.
+{
+  const { getTransactionEncoder, getTransactionDecoder } = await import("@solana/transactions");
+  const { decodeMimirBetaReceiptTransactionResponse } = await import("../src/beta/rpc.js");
+  type Patch = { blockhash?: string; data?: number; signers?: (keys: Address[]) => Address[] };
+  type Address = ReturnType<typeof addr>;
+  const legacyOf = (message: Uint8Array, signatures: readonly Uint8Array[], patch: Patch = {}) => {
+    const v1 = getCompiledTransactionMessageDecoder().decode(message);
+    if (v1.version !== 1) throw new Error("fixture is not v1");
+    const signers = v1.staticAccounts.slice(0, v1.header.numSignerAccounts);
+    const order = patch.signers ? patch.signers([...signers]) : signers;
+    const messageBytes = getCompiledTransactionMessageEncoder().encode({ version: "legacy", header: v1.header,
+      staticAccounts: [...order, ...v1.staticAccounts.slice(signers.length)], lifetimeToken: patch.blockhash ?? v1.lifetimeToken,
+      instructions: v1.instructionHeaders.map((header, index) => ({ programAddressIndex: header.programAccountIndex,
+        accountIndices: [...v1.instructionPayloads[index]!.instructionAccountIndices],
+        data: patch.data === undefined ? v1.instructionPayloads[index]!.instructionData : Uint8Array.of(patch.data) })) } as never);
+    return new Uint8Array(getTransactionEncoder().encode({ messageBytes,
+      signatures: Object.fromEntries(order.map((key) => [key, signatures[signers.indexOf(key)]!])) } as never));
+  };
+  const legacyResponse = (wire: Uint8Array) => ({ ...rawResponse(null), version: "legacy", transaction: [base64(wire), "base64"] });
+  const receiptMessage = new Uint8Array(Buffer.from(receipt.messageBase64, "base64"));
+  const legacyWire = legacyOf(receiptMessage, [signatureBytes]);
+  assert.notDeepEqual(legacyWire, signedBytes);
+  const adapted = await decodeMimirBetaReceiptTransactionResponse(signature, legacyResponse(legacyWire), receiptMessage);
+  assert(adapted);
+  assert.deepEqual(adapted.transactionBytes, signedBytes, "reconstructs the original TxV1 bytes");
+  assert.deepEqual(adapted.signatures, [signature]);
+  assert.deepEqual(adapted.meta, finalized.meta, "meta passes through unchanged");
+  assert.deepEqual(await decodeMimirBetaReceiptTransactionResponse(signature, rawResponse(null), receiptMessage), finalized, "v1 path unchanged");
+  assert.equal(await decodeMimirBetaReceiptTransactionResponse(signature, null, receiptMessage), null, "history gap stays null");
+  const legacyRpc = { ...rpc, getTransaction: () => ({ send: async () => legacyResponse(legacyWire) }) };
+  assert.equal((await observeMimirBetaReceipt({ rpc: legacyRpc, receipt, preparedStep })).state, "finalized");
+  assert.equal((await observeMimirBetaConfirmedReceipt({ rpc: { ...rpc, getTransaction: () => ({ send: async () => null }) }, receipt })).state, "pending");
+  assert.throws(() => decodeMimirBetaFinalizedTransactionResponse(signature, legacyResponse(legacyWire)), /not Transaction v1/, "absent receipt rejects");
+  const reject = (wire: Uint8Array, message = receiptMessage, response: object = legacyResponse(wire), sig = signature) =>
+    assert.rejects(() => decodeMimirBetaReceiptTransactionResponse(sig, response, message), /TRANSACTION_MALFORMED|transaction|Transaction/);
+  const substitutedMessage = receiptMessage.slice(); substitutedMessage[substitutedMessage.length - 1] ^= 1;
+  await reject(legacyWire, substitutedMessage);
+  const badSignature = signatureBytes.slice(); badSignature[5] ^= 1;
+  await reject(legacyOf(receiptMessage, [badSignature]), receiptMessage, legacyResponse(legacyOf(receiptMessage, [badSignature])), bs58.encode(badSignature));
+  await reject(legacyWire, receiptMessage, legacyResponse(legacyWire), bs58.encode(badSignature));
+  await reject(legacyOf(receiptMessage, [signatureBytes], { blockhash: bs58.encode(Uint8Array.from({ length: 32 }, () => 5)) }));
+  await reject(legacyOf(receiptMessage, [signatureBytes], { data: 8 }));
+  await reject(legacyWire, receiptMessage, { ...legacyResponse(legacyWire), meta: { ...rawResponse(null).meta, fee: -1 } });
+  await reject(legacyWire, receiptMessage, { ...legacyResponse(legacyWire), transaction: [base64(legacyWire), "base58"] });
+  await assert.rejects(() => observeMimirBetaReceipt({ rpc: { ...rpc, getTransaction: () => ({ send: async () =>
+    legacyResponse(legacyOf(receiptMessage, [signatureBytes], { data: 8 })) }) }, receipt }));
+
+  // Two signers, built through the SDK's own TxV1 builder with deterministic keys.
+  const seeded = async (byte: number) => {
+    const pkcs8 = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.alloc(32, byte)]);
+    const privateKey = await webcrypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, true, ["sign"]);
+    const jwk = await webcrypto.subtle.exportKey("jwk", privateKey);
+    const publicKey = await webcrypto.subtle.importKey("jwk", { kty: "OKP", crv: "Ed25519", x: jwk.x }, { name: "Ed25519" }, true, ["verify"]);
+    return { privateKey, address: await getAddressFromPublicKey(publicKey) };
+  };
+  const [first, second] = [await seeded(41), await seeded(42)];
+  const two = await compileMimirBetaTransactionV1({ feePayer: first.address, recentBlockhash: bs58.encode(Uint8Array.from({ length: 32 }, () => 4)),
+    lastValidBlockHeight: 50n, instructions: [{ programAddress: programId, data: Uint8Array.of(7), accounts: [
+      { address: second.address, isSigner: true, isWritable: false }, { address: stateAddress, isSigner: false, isWritable: true }] }] });
+  const twoMessage = new Uint8Array(two.serializedMessage);
+  const twoSigners = getCompiledTransactionMessageDecoder().decode(twoMessage).staticAccounts.slice(0, 2);
+  assert.deepEqual(twoSigners, [first.address, second.address]);
+  const twoSignatures = [new Uint8Array(await webcrypto.subtle.sign("Ed25519", first.privateKey, twoMessage)),
+    new Uint8Array(await webcrypto.subtle.sign("Ed25519", second.privateKey, twoMessage))];
+  const twoOriginal = new Uint8Array([...twoMessage, ...twoSignatures[0]!, ...twoSignatures[1]!]);
+  assert.equal(Object.keys(getTransactionDecoder().decode(twoOriginal).signatures).length, 2);
+  const twoAdapted = await decodeMimirBetaReceiptTransactionResponse(bs58.encode(twoSignatures[0]!),
+    legacyResponse(legacyOf(twoMessage, twoSignatures)), twoMessage);
+  assert.deepEqual(twoAdapted?.transactionBytes, twoOriginal);
+  assert.deepEqual(twoAdapted?.signatures, twoSignatures.map((entry) => bs58.encode(entry)));
+  const forged = twoSignatures[1]!.slice(); forged[0] ^= 1;
+  await reject(legacyOf(twoMessage, [twoSignatures[0]!, forged]), twoMessage, legacyResponse(legacyOf(twoMessage, [twoSignatures[0]!, forged])),
+    bs58.encode(twoSignatures[0]!));
+  const swapped = legacyOf(twoMessage, twoSignatures, { signers: (keys) => keys.reverse() });
+  await reject(swapped, twoMessage, legacyResponse(swapped), bs58.encode(twoSignatures[0]!));
+  await reject(legacyOf(twoMessage, [twoSignatures[1]!, twoSignatures[0]!]), twoMessage,
+    legacyResponse(legacyOf(twoMessage, [twoSignatures[1]!, twoSignatures[0]!])), bs58.encode(twoSignatures[1]!));
+}
