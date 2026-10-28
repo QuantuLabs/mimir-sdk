@@ -4,6 +4,11 @@ import { betaError, MimirBetaError } from "./beta/errors.js";
 export const MAX_MULTIPLE_ACCOUNTS = 100;
 export const MAX_COHORT_ATTEMPTS = 4;
 export const COHORT_NOT_CONVERGED = "chunked read contexts did not converge";
+/** Waits before cohort attempts 2, 3 and 4 after a Clock that disagrees with its own response context. */
+export const COHORT_CLOCK_RETRY_DELAYS_MS = [200, 400, 800] as const;
+let cohortSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** @internal Test hook: replaces the cohort retry wait. */
+export const setCohortSleepForTests = (sleep: (ms: number) => Promise<void>) => { cohortSleep = sleep; };
 
 /** Exact convergence-exhaustion refusal: the only RPC_CONTEXT_MISMATCH that a fresh preparation may resolve. */
 export function isMimirBetaCohortNotConverged(error: unknown): error is MimirBetaError {
@@ -29,14 +34,15 @@ export async function readCoherentChunks<K, V>(keys: readonly K[], minContextSlo
 }
 
 export async function readCoherentPartitions<K, V>(partitions: readonly (readonly K[])[], minContextSlot: bigint | undefined,
-  read: (chunk: K[], minContextSlot: bigint | undefined, partition: number) => Promise<{ slot: bigint; value: unknown; coherent?: boolean }>,
+  read: (chunk: K[], minContextSlot: bigint | undefined, partition: number) => Promise<{ slot: bigint; value: unknown; coherent?: boolean; clockSlot?: bigint }>,
   handOffOnSlotDisagreement?: () => boolean): Promise<{ slot: bigint; value: V[][] }> {
   const active = partitions.map((keys, index) => ({ keys, index })).filter(({ keys }) => keys.length > 0);
   const plan = (active.length ? active : partitions.slice(0, 1).map((keys) => ({ keys, index: 0 })))
     .flatMap(({ keys, index }) => chunkAddresses(keys).map((chunk) => ({ chunk, index })));
   let floor = minContextSlot;
-  const responses: { slot: bigint; value: unknown; coherent?: boolean }[] = [];
+  let responses: { slot: bigint; value: unknown; coherent?: boolean; clockSlot?: bigint }[] = [];
   for (let attempt = 0; attempt < MAX_COHORT_ATTEMPTS; attempt++) {
+    if (attempt > 0 && !responses.length) await cohortSleep(COHORT_CLOCK_RETRY_DELAYS_MS[attempt - 1]!);
     await Promise.all(plan.map(async ({ chunk, index }, ordinal) => {
       const previous = responses[ordinal];
       if (previous && previous.slot === floor && previous.coherent !== false) return;
@@ -55,7 +61,10 @@ export async function readCoherentPartitions<K, V>(partitions: readonly (readonl
       return { slot: max, value };
     }
     if (handOffOnSlotDisagreement && responses.some((response) => response.slot !== max) && handOffOnSlotDisagreement()) break;
-    floor = max;
+    if (floor === undefined || max > floor) floor = max;
+    const clocks = responses.filter((response) => response.coherent === false);
+    for (const { clockSlot } of clocks) if (clockSlot !== undefined && clockSlot > floor) floor = clockSlot;
+    if (clocks.length) responses = [];
   }
   betaError("RPC_CONTEXT_MISMATCH", COHORT_NOT_CONVERGED);
 }
@@ -81,7 +90,7 @@ export async function getMultipleAccountsInfoAndContextChunked(connection: Pick<
         { ...config, ...(floor === undefined ? {} : { minContextSlot: Number(floor) }) });
       requireChunkLength(response.value, chunk);
       const index = chunk.findIndex((key) => key.toBase58() === clockAddress);
-      let coherent = true;
+      let coherent = true, clockSlot: bigint | undefined;
       if (index !== -1) {
         const clock = response.value[index];
         if (!clock || clock.executable || clock.owner.toBase58() !== "Sysvar1111111111111111111111111111111111111" || clock.data.length !== 40 ||
@@ -89,9 +98,10 @@ export async function getMultipleAccountsInfoAndContextChunked(connection: Pick<
           betaError("RPC_CONTEXT_MISMATCH", "cohort Clock is not authentic", clockAddress);
         }
         // Retry the entire cohort, including Clock; never relabel bytes with another call's context.
-        coherent = clock.data.readBigUInt64LE(0) === BigInt(response.context.slot);
+        clockSlot = clock.data.readBigUInt64LE(0);
+        coherent = clockSlot === BigInt(response.context.slot);
       }
-      return { slot: BigInt(response.context.slot), value: response.value, coherent };
+      return { slot: BigInt(response.context.slot), value: response.value, coherent, clockSlot };
     });
   return { context: { slot: Number(result.slot) }, value: result.value };
 }

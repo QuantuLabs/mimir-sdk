@@ -341,7 +341,8 @@ export async function readMimirBetaAccountCohort(rpc: MimirBetaFinalizedRpc, add
     const view = clock ? new DataView(clock.data.buffer, clock.data.byteOffset, clock.data.byteLength) : null;
     if (!clock || !view || clock.executable || clock.owner !== "Sysvar1111111111111111111111111111111111111" || clock.data.length !== 40 ||
       view.getBigInt64(32, true) < 0n) betaError("RPC_CONTEXT_MISMATCH", "cohort Clock is not authentic", CLOCK_ADDRESS);
-    return { ...response, coherent: view.getBigUint64(0, true) === response.slot };
+    const clockSlot = view.getBigUint64(0, true);
+    return { ...response, coherent: clockSlot === response.slot, clockSlot };
   };
   let read;
   try {
