@@ -10,7 +10,7 @@ const { program, targets, recorded } = JSON.parse(readFileSync(new URL("./fixtur
 const initial = recorded[0].response.result;
 const connection = new Connection("http://127.0.0.1:1", "finalized");
 const CLOCK = "SysvarC1ock11111111111111111111111111111111";
-let next = 1, calls = 0, serial = 0, skew = 0, skipped = 0, elided = 0, forge: ((value: { owner: string; executable: boolean }[]) => void) | undefined;
+let next = 1, calls = 0, serial = 0, skew = 0, ahead = false, skipped = 0, elided = 0, forge: ((value: { owner: string; executable: boolean }[]) => void) | undefined;
 (connection as unknown as { _rpcRequest: unknown })._rpcRequest = async (method: string, params: unknown) => {
   calls++;
   const [clock, program, pool] = recorded.slice(next, next + 3);
@@ -22,7 +22,11 @@ let next = 1, calls = 0, serial = 0, skew = 0, skipped = 0, elided = 0, forge: (
     forge?.(value);
     let slot = clock.response.result.context.slot;
     if (config.minContextSlot !== undefined) slot = Math.max(slot, config.minContextSlot);
-    if (skew > 0) { skew--; slot -= 1; } else next += 3;
+    if (ahead) {
+      const clockData = Buffer.from((value[2] as { data: [string, string] }).data[0], "base64");
+      clockData.writeBigUInt64LE(BigInt(slot) + 1n);
+      (value[2] as { data: [string, string] }).data[0] = clockData.toString("base64");
+    } else if (skew > 0) { skew--; slot -= 1; } else next += 3;
     return { ...clock.response, result: { context: { ...clock.response.result.context, slot }, value } };
   }
   serial++;
@@ -83,12 +87,13 @@ console.log(`classicExistingFeedRows: round trips ${serial} serial -> ${calls} b
 assert.equal(serial - calls, 5, "batched program/pool/Clock cohort and the same-action capture floor elides the Clock/primary/capture revalidation wave");
 assert.deepEqual([elided, skipped], [1, 0], "the live load reuses the discovery capture floor and keeps its coherent protocol read");
 
-// A skewed cohort Clock retries the whole cohort; persistent skew fails closed.
+// A skewed cohort Clock retries the whole cohort; an RPC that honours the floor but keeps its Clock a slot ahead fails closed as not converged.
 next = 1; skew = 1;
 await buildMimirExistingFeedFusedRows({ connection, profile, feedId: Buffer.from(targets[0].feedIdHex, "hex"), role: "component", commitment: "finalized" });
-next = 1; skew = 99;
-await assert.rejects(buildMimirExistingFeedFusedRows({ connection, profile, feedId: Buffer.from(targets[0].feedIdHex, "hex"), role: "component", commitment: "finalized" }), (e) => !(e instanceof assert.AssertionError));
-skew = 0;
+next = 1; ahead = true;
+await assert.rejects(buildMimirExistingFeedFusedRows({ connection, profile, feedId: Buffer.from(targets[0].feedIdHex, "hex"), role: "component", commitment: "finalized" }),
+  (e: Error) => (e as { code?: string }).code === "RPC_CONTEXT_MISMATCH" && e.message === "RPC_CONTEXT_MISMATCH:chunked read contexts did not converge");
+ahead = false;
 
 // Forged program executable or pool owner in the batched cohort are still rejected.
 for (const mutate of [(v: { executable: boolean }[]) => { v[0]!.executable = false; }, (v: { owner: string }[]) => { v[1]!.owner = CLOCK; }]) {

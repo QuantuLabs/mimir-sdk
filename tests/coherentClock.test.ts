@@ -81,4 +81,33 @@ for (const mutate of [
   await assert.rejects(getMultipleAccountsInfoAndContextChunked(connection, [clock], { commitment: "confirmed" }), mismatch);
   assert.equal(calls, 1);
 }
+// Split-header handoff: the atomic fallback starts at the observed future Clock and retries an incoherent Clock on the paced schedule.
+{
+  const { readMimirBetaAccountCohort } = await import("../src/beta/rpc.js");
+  const CLOCK = clock.toBase58(), PROGRAM_DATA = "DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU";
+  const respond = (keys: string[], slot: bigint, clockSlot: bigint) => ({ context: { slot }, value: keys.map((key) => {
+    const data = Buffer.alloc(key === CLOCK ? 40 : 45);
+    if (key === CLOCK) { data.writeBigUInt64LE(clockSlot); data.writeBigInt64LE(20n, 32); }
+    return { owner: owner.toBase58(), executable: false, lamports: 1n, data: [data.toString("base64"), "base64"] };
+  }) });
+  const floors: (bigint | undefined)[] = [];
+  let atomic = 0;
+  const paced = { getMultipleAccounts: (keys: string[], config: { minContextSlot?: bigint }) => ({ send: async () => {
+    if (keys.length === 2) { floors.push(config.minContextSlot); return atomic++ ? respond(keys, 103n, 103n) : respond(keys, 102n, 103n); }
+    return keys.includes(CLOCK) ? respond(keys, 101n, 102n) : respond(keys, 100n, 0n);
+  } }) };
+  sleeps.length = 0;
+  assert.equal((await readMimirBetaAccountCohort(paced as never, [PROGRAM_DATA, CLOCK] as never, "confirmed", 99n)).slot, 103n);
+  assert.deepEqual([floors, sleeps], [[102n, 103n], [200]]);
+  const behind = { getMultipleAccounts: (keys: string[]) => ({ send: async () =>
+    keys.length === 2 ? respond(keys, 101n, 101n) : keys.includes(CLOCK) ? respond(keys, 101n, 102n) : respond(keys, 100n, 0n) }) };
+  await assert.rejects(readMimirBetaAccountCohort(behind as never, [PROGRAM_DATA, CLOCK] as never, "confirmed", 99n), /context regressed/);
+  let reads = 0; sleeps.length = 0;
+  const never = { getMultipleAccounts: (keys: string[], config: { minContextSlot?: bigint }) => ({ send: async () => {
+    if (keys.length !== 2) return keys.includes(CLOCK) ? respond(keys, 101n, 102n) : respond(keys, 100n, 0n);
+    reads++; const slot = config.minContextSlot!; return respond(keys, slot, slot + 1n);
+  } }) };
+  await assert.rejects(readMimirBetaAccountCohort(never as never, [PROGRAM_DATA, CLOCK] as never, "confirmed", 99n), /did not converge/);
+  assert.deepEqual([reads, sleeps], [MAX_COHORT_ATTEMPTS, [200, 400, 800]]);
+}
 console.log("coherentClock: OK");

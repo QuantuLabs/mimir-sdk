@@ -9,6 +9,8 @@ export const COHORT_CLOCK_RETRY_DELAYS_MS = [200, 400, 800] as const;
 let cohortSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 /** @internal Test hook: replaces the cohort retry wait. */
 export const setCohortSleepForTests = (sleep: (ms: number) => Promise<void>) => { cohortSleep = sleep; };
+/** Wait before cohort attempt `attempt` (1-based retry index) after an incoherent Clock. */
+export const cohortClockRetryWait = (attempt: number) => cohortSleep(COHORT_CLOCK_RETRY_DELAYS_MS[attempt - 1]!);
 
 /** Exact convergence-exhaustion refusal: the only RPC_CONTEXT_MISMATCH that a fresh preparation may resolve. */
 export function isMimirBetaCohortNotConverged(error: unknown): error is MimirBetaError {
@@ -42,7 +44,7 @@ export async function readCoherentPartitions<K, V>(partitions: readonly (readonl
   let floor = minContextSlot;
   let responses: { slot: bigint; value: unknown; coherent?: boolean; clockSlot?: bigint }[] = [];
   for (let attempt = 0; attempt < MAX_COHORT_ATTEMPTS; attempt++) {
-    if (attempt > 0 && !responses.length) await cohortSleep(COHORT_CLOCK_RETRY_DELAYS_MS[attempt - 1]!);
+    if (attempt > 0 && !responses.length) await cohortClockRetryWait(attempt);
     await Promise.all(plan.map(async ({ chunk, index }, ordinal) => {
       const previous = responses[ordinal];
       if (previous && previous.slot === floor && previous.coherent !== false) return;

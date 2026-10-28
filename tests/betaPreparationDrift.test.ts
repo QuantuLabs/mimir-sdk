@@ -9,6 +9,7 @@ import { compileMimirBetaTransactionV1 } from "../src/beta/transactionV1.js";
 import type { MimirBetaAccount } from "../src/beta/types.js";
 import { readMimirBetaAccountCohort } from "../src/beta/rpc.js";
 import { isMimirBetaCohortNotConverged } from "../src/beta/index.js";
+import { MAX_COHORT_ATTEMPTS } from "../src/chunkedAccounts.js";
 import { fixtureAddress, makeBetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
 
 const CLOCK = "SysvarC1ock11111111111111111111111111111111" as Address;
@@ -278,7 +279,7 @@ console.log("beta preparation drift tests passed");
   assert.equal(unpinnable.calls.length, 3);
   const staleClock = cohort(() => 11n, 1n);
   await assert.rejects(staleClock.read, (error) => (error as { code?: string }).code === "RPC_CONTEXT_MISMATCH");
-  assert.deepEqual(staleClock.calls, [[false, 5n], [true, 5n], [false, 11n], [true, 11n], [false, 11n], [true, 11n], [false, 11n], [true, 11n], [false, 11n]]);
+  assert.deepEqual(staleClock.calls, [[false, 5n], [true, 5n], [false, 11n], [true, 11n], [false, 11n], [true, 11n], [false, 11n], [true, 11n], [false, 11n], [false, 11n], [false, 11n], [false, 11n]]);
 }
 
 {
@@ -331,7 +332,7 @@ console.log("beta preparation drift tests passed");
   for (const [atomicSlot, lag] of [[(floor: bigint) => floor - 1n, 0n], [(floor: bigint) => floor, 1n]] as const) {
     const refused = cohort(requested, atomicSlot, lag, 64);
     await assert.rejects(refused.read(), (error) => error instanceof MimirBetaError && error.code === "RPC_CONTEXT_MISMATCH");
-    assert.equal(refused.calls.length, 3);
+    assert.equal(refused.calls.length, lag ? 3 + MAX_COHORT_ATTEMPTS - 1 : 3);
   }
   const wide = cohort([...Array.from({ length: 100 }, (_, index) => fixtureAddress(index + 100)), programData, clock], (floor) => floor + 1n, 0n, 64);
   await assert.rejects(wide.read(), (error) => error instanceof MimirBetaError && /did not converge/.test(error.message));
