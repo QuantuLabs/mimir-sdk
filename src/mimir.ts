@@ -156,9 +156,9 @@ export class Mimir {
     const existing = (await existingFeeds(args.mint, rpc)).filter((e) => quotes.includes(e.quote));
     const own = existing.find((e) => e.creator === payer && !e.priced);
     if (!own && existing.length && args.variant !== "new") {
-      const first = existing[0]!;
+      const first = existing[0]!, mine = existing.find((e) => e.creator === payer);
       throw new MimirError("FEED_EXISTS", `${args.mint} already has a Mimir feed: ${existing.map((e) => `${e.ticker} (${e.feed}, ${e.quote})`).join(", ")}`, "never",
-        { hint: `Read it with mimir.price('${first.ticker}'), or pass variant: 'new' to create your own.`, feeds: existing.map(({ feed, ticker, quote }) => ({ feed, ticker, quote })) });
+        { hint: mine ? `This is your feed: read it with mimir.price('${mine.ticker}').` : `Read it with mimir.price('${first.ticker}'), or pass variant: 'new' to create your own.`, feeds: existing.map(({ feed, ticker, quote }) => ({ feed, ticker, quote })) });
     }
     let quote: "USDC" | "SOL", pools: string[] | undefined = args.pools, recipe = args.recipe, warnings = [...token.warnings];
     if (own) { quote = own.quote; }

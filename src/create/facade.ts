@@ -145,7 +145,8 @@ async function context(args: FeedArgs): Promise<Context> {
   if (!/^[A-Z0-9]{1,12}$/.test(args.ticker)) fail('INVALID_INPUT', 'ticker must be 1-12 of A-Z0-9');
   const rpcUrl = rpcOf(args) ?? DEFAULT_RPC, rpc = monotonic(createSolanaRpc(rpcUrl));
   const quoteMint = args.quote === 'SOL' ? SOL_QUOTE_MINT : USDC_QUOTE_MINT, authority = args.payer as Address;
-  const wanted = (args.pools ?? (await poolCandidates(args.baseMint, args.quote, args.discovery === 'rpc' ? { rpc: rpcUrl } : { ...(endpoints.get(args)?.api ?? args.api ? { api: endpoints.get(args)?.api ?? args.api! } : {}) })).map((c) => c.pool)) as Address[];
+  const wanted = (args.pools ?? (await poolCandidates(args.baseMint, args.quote, args.discovery === 'rpc' ? { rpc: rpcUrl } : { ...(endpoints.get(args)?.api ?? args.api ? { api: endpoints.get(args)?.api ?? args.api! } : {}) }).catch((e) => {
+    throw rpcOf(args) && e instanceof MimirError && e.hint.includes('new Mimir({ rpc })') ? new MimirError(e.code, e.message, e.retry, { cause: e, hint: "Retry in a few seconds, or discover pools on your rpc: discovery: 'rpc'." }) : e; })).map((c) => c.pool)) as Address[];
   if (!wanted.length) fail('NO_POOL', `no eligible pool for ${args.baseMint}/${args.quote}`);
   const eligible = await fresh(() => resolveEligiblePoolsSplit(rpc as never, args.baseMint as Address, quoteMint, wanted), 10);
   const pools = args.pools ? eligible : eligible.slice(0, 1);

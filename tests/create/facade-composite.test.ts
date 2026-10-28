@@ -116,7 +116,8 @@ globalThis.fetch = (async (u: unknown, init: { body: string }) => {
   return (reads as typeof fetch)(u as never, init as never);
 }) as never;
 priced = true;
-const split = await createComposite({ ...createOnly, args: { ...createOnly.args, payer: signer } }, { sign: await keyPairSigner(pair), rpc: 'http://127.0.0.1:1' });
+const split = await Promise.race([createComposite({ ...createOnly, args: { ...createOnly.args, payer: signer } }, { sign: await keyPairSigner(pair), rpc: 'http://127.0.0.1:1' }),
+  new Promise<never>((_, no) => setTimeout(() => no(new Error('createComposite did not finish in 10 s')), 10_000).unref())]);
 assert.deepEqual([split.state, split.signatures.map((x) => x.kind)], ['ready', ['create', 'first-price']], String(split.error?.message));
 globalThis.fetch = fetched;
 console.log('composite create then first-price: ok');

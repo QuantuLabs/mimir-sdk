@@ -30,9 +30,9 @@ export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, pre
     if (step.payer !== payer) throw new MimirError("INVALID_INPUT", "the step's payer is not this payer", "never");
     const tx = await unsignedFromWire(step);
     const buy = (await wireFacts(fromBase64(step.transaction))).programs.includes("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
-    const kind = buy ? "buy-cola" : step.kind === "buy-cola" ? null : step.kind;
-    const p = await plan(payer);
-    if (kind !== p.steps[skip(p)]?.kind) return next(p);
+    const kind = buy ? "buy-cola" : step.kind;
+    if (buy) { const p = await plan(payer); if (p.steps[skip(p)]?.kind !== "buy-cola") return next(p); }
+    else if (step.kind === "buy-cola") return next(await plan(payer));
     const signed = fromBase64(args.signed);
     const { signature } = await admitSigned(tx, payer, signed);
     const landed = await finalized(signature);
@@ -44,7 +44,7 @@ export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, pre
       if (sent.outcome !== "confirmed") throw new MimirError(sent.outcome === "expired" ? "EXPIRED" : "RPC", `${kind} ${signature} ${sent.outcome}`, sent.outcome === "expired" ? "now" : "later");
       slot = sent.slot;
     }
-    after.push({ kind: kind!, signature, slot: String(slot) });
+    after.push({ kind, signature, slot: String(slot) });
     if (buy) bought = true;
   }
   const feed = args.resume?.state === "sign" ? args.resume.step.feed : args.resume?.state === "ready" ? args.resume.feed : null;

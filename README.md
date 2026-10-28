@@ -93,7 +93,7 @@ Options: `ticker` (override), `quote` (`"USDC"` or `"SOL"` forces the pool quote
 
 Wallets: a 64-byte secret key (a Solana CLI key file as JSON, a `Uint8Array` or base58), a web3.js `Keypair`, a WebCrypto Ed25519 `CryptoKeyPair`, a `@solana/kit` signer, a Wallet Standard wallet, a wallet-adapter (`useWallet().wallet`), or `{ address, sign(step) }`. Mimir create transactions are Transaction v1: a wallet that cannot sign them is refused with `WALLET_UNSUPPORTED`. A secret key stays inside the instance: `JSON.stringify(mimir)` is `{ mode, cluster, address }`.
 
-A classic SOL-paid feed takes 2 approvals: `buy-cola`, then `create+price`. If the wallet declines the second, calling `createFeed` again resumes at `create+price`: COLA is never bought twice.
+A classic SOL-paid feed takes 2 approvals: `buy-cola`, then `create+price`. If the wallet declines the second, calling `createFeed` again starts over and buys the ticker COLA again; the server split resumes from `after`.
 
 ### Server + browser
 
@@ -179,7 +179,7 @@ Until the Rust crate ships, take the offsets from the cookbook program's `feed` 
 
 ## Migrating from 0.6
 
-The root exports only `Mimir` and `MimirError` (0.8.0). The 0.6 functions are unchanged under `/advanced`:
+The root exports only `Mimir` and `MimirError` since 0.7. The 0.6 functions are unchanged under `/advanced`:
 
 ```ts
 import { getPrice } from "@quantulabs/mimir-sdk/advanced";

@@ -1,4 +1,4 @@
-// skipSend: 3 JSON-round-tripped POSTs → ready under the full-purchase rule (1 buy, then create+price); a lying `after` and a tampered `signed` are refused with 0 sends; a re-POST re-sends the same signature.
+// skipSend: 3 JSON-round-tripped POSTs → ready under the full-purchase rule (1 buy, then create+price); a lying `after` and a tampered `signed` are refused with 0 sends; a re-POST or a PENDING retry of the landed create+price answers ready; a non-fused create is sent, then first-price.
 import assert from 'node:assert/strict';
 import { mock } from 'node:test';
 import { Keypair } from '@solana/web3.js';
@@ -9,9 +9,9 @@ import type { MimirError } from '../../src/easy/price.js';
 
 const kp = Keypair.fromSeed(new Uint8Array(32).fill(9)), PAYER = kp.publicKey.toBase58(), FEED = 'Feed111111111111111111111111111111111111111';
 const landed = new Map<string, number>(), wires = new Map<string, string>(), sends: string[] = [];
-let created = false;
+let created = false, unpriced = false, nonFused = false, pendingOnce = false;
 mock.module(new URL('../../src/create/token.ts', import.meta.url).href, { namedExports: {
-  resolveToken: async (mint: string) => ({ mint, symbol: 'WIF', verified: true, warnings: [] }), existingFeeds: async (mint: string) => created && mint === WIF_MINT ? [{ feed: FEED, ticker: 'WIF', quote: 'USDC', creator: PAYER, priced: true }] : [], autoTicker: async () => 'WIF' } });
+  resolveToken: async (mint: string) => ({ mint, symbol: 'WIF', verified: true, warnings: [] }), existingFeeds: async (mint: string) => (created || unpriced) && mint === WIF_MINT ? [{ feed: FEED, ticker: 'WIF', quote: 'USDC', creator: PAYER, priced: created }] : [], autoTicker: async () => 'WIF' } });
 mock.module(new URL('../../src/create/candidates.ts', import.meta.url).href, { namedExports: { poolCandidates: async (_m: string, q: string) => q === 'USDC' ? [{ pool: 'P1' }] : [] } });
 mock.module(new URL('../../src/create/discovery.ts', import.meta.url).href, { namedExports: { resolveEligiblePoolsSplit: async () => [{ pool: 'P1', quoteMint: USDC_MINT }] } });
 mock.module(new URL('../../src/create/recommend.ts', import.meta.url).href, { namedExports: { recommend: (pools: unknown[]) => ({ pools, choices: {}, score: {} }) } });
@@ -23,10 +23,11 @@ mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { named
   facadeRpc: () => ({ getSignatureStatuses: ([s]: string[]) => ({ send: async () => ({ value: [landed.has(s) ? { slot: landed.get(s), err: null, confirmationStatus: 'finalized' } : null] }) }),
     getTransaction: (s: string) => ({ send: async () => wires.has(s) ? { transaction: [wires.get(s), 'base64'] } : null }) }),
   submit: async (_r: unknown, _w: string, signed: Uint8Array, signature: string) => { sends.push(signature); landed.set(signature, 5); wires.set(signature, Buffer.from(signed).toString('base64'));
-    if (sends.length > 1) created = true; return { outcome: 'confirmed', slot: 5n }; },
-  prepareFeed: async (args: Facade.FeedArgs) => { const steps = [{ kind: 'buy-cola', costLamports: 1n }, { kind: 'create+price', costLamports: 2n }];
+    if (sends.length > 1) { if (nonFused && sends.length === 2) unpriced = true; else created = true; }
+    if (pendingOnce) { pendingOnce = false; return { outcome: 'timeout' }; } return { outcome: 'confirmed', slot: 5n }; },
+  prepareFeed: async (args: Facade.FeedArgs) => { const steps = unpriced && !created ? [{ kind: 'first-price', costLamports: 1n }] : [{ kind: 'buy-cola', costLamports: 1n }, { kind: 'create+price', costLamports: 2n }];
     return { kind: 'feed', args, feed: FEED, feedId: FEED, ticker: args.ticker, pools: [], steps, prompts: steps.length, totalLamports: 3n, warnings: [], tariffColaRaw: 0n, tariffCola: '0' }; },
-  prepareStep: async (plan: Facade.FeedPlan, i: number) => ({ kind: plan.steps[i]!.kind, index: i, transaction: await tx(plan.steps[i]!.kind === 'buy-cola' ? 1 : 2),
+  prepareStep: async (plan: Facade.FeedPlan, i: number) => ({ kind: nonFused && plan.steps[i]!.kind === 'create+price' ? 'create' : plan.steps[i]!.kind, index: i, transaction: await tx(plan.steps[i]!.kind === 'buy-cola' ? 1 : plan.steps[i]!.kind === 'first-price' ? 4 : 2),
     review: { debitLamports: 1_000_000n, networkFeeLamports: 5_000n, writes: [], firstPrice: plan.steps[i]!.kind !== 'buy-cola', reviewHash: 'h', simulation: {} } }) } });
 const { Mimir } = await import('../../src/mimir.js');
 const server = new Mimir({ rpc: 'http://127.0.0.1:1/?api-key=SEKRET' }), browser = new Mimir({ wallet: kp });
@@ -54,11 +55,22 @@ await assert.rejects(post({ mint: WIF_MINT, skipSend: true, payer: browser.addre
   (e: MimirError) => e.code === 'INVALID_INPUT' && /calls/.test(e.message));
 const relabelled = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...r, step: { ...first.step, kind: 'create+price', index: 2 } }, signed: signed1 });
 assert.deepEqual([sends.length, relabelled.step.kind], [1, 'create+price'], 'a buy wire relabelled create+price is read from its programs and never bought twice');
-r = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: r, signed: await browser.sign(r.step) });
+const finalBody = { mint: WIF_MINT, skipSend: true, payer: browser.address, resume: r, signed: await browser.sign(r.step) };
+pendingOnce = true;
+await assert.rejects(post(finalBody), (e: MimirError) => e.code === 'PENDING');
+r = await post(finalBody);
 assert.deepEqual([r.state, r.ticker, r.feed, r.price.price, r.signatures.map((s: { kind: string }) => s.kind)], ['ready', 'WIF', FEED, 0.75, ['buy-cola', 'create+price']]);
 assert.equal(sends.length, 2, 'exactly 1 buy-cola, then create+price');
+const replay = await post(finalBody);
+assert.deepEqual([replay.state, replay.signatures, sends.length], ['ready', r.signatures, 2], 'a re-POST of the landed create+price answers ready with the same signatures');
 // S1: the payer's priced WIF feed is not `ready` for a request on another mint (an SPCX request pointing at it).
 const SPCX = 'XsoBhf2ufR8fTyNSjqfU71DYGaE6Z3SUGAidpzriAA4';
 const spcx = JSON.parse(JSON.stringify(await server.createFeed({ mint: SPCX, skipSend: true, payer: PAYER, resume: { state: 'ready', feed: FEED, after: r.signatures } } as never)));
 assert.equal(spcx.state, 'sign', 'ready is bound to the requested mint');
+// R2: a non-fused create is sent, then first-price, then ready.
+sends.length = 0; landed.clear(); wires.clear(); created = false; nonFused = true;
+let n = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address });
+const kinds: string[] = [];
+while (n.state === 'sign' && kinds.length < 5) { kinds.push(n.step.kind); n = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: n, signed: await browser.sign(n.step) }); }
+assert.deepEqual([kinds, n.state, sends.length], [['buy-cola', 'create', 'first-price'], 'ready', 3], 'a non-fused create is sent once, then first-price');
 console.log('mimir server split: ok');

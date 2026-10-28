@@ -74,10 +74,10 @@ export async function autoTicker(symbol: string, rpc: string, fallback = "FEED")
 
 export type ExistingFeed = { feed: string; ticker: string; quote: "USDC" | "SOL"; creator: string; priced: boolean };
 
-/** The classic feeds of `mint` against USDC and SOL, variants 0–7, in one `getMultipleAccounts` of 16 PDAs. */
+/** The classic feeds of `mint` against USDC and SOL, variants 0–16, in one `getMultipleAccounts` of 34 PDAs. */
 export async function existingFeeds(mint: string, rpc: string): Promise<ExistingFeed[]> {
   const program = MIMIR_V1_MAINNET_PROGRAM_ID as Address;
-  const keys = await Promise.all((["USDC", "SOL"] as const).flatMap((quote) => Array.from({ length: 8 }, async (_, v) => ({ quote,
+  const keys = await Promise.all((["USDC", "SOL"] as const).flatMap((quote) => Array.from({ length: 17 }, async (_, v) => ({ quote,
     pda: (await findMimirV1ClassicFeedPda(program, await deriveMimirV1ClassicFeedId(mint as Address, (quote === "SOL" ? SOL_QUOTE_MINT : USDC_QUOTE_MINT), v)))[0] as string }))));
   const read = await getMultipleAccounts(rpc, keys.map((k) => k.pda));
   const out: ExistingFeed[] = [];

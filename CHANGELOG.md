@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.5 - 2026-10-28
+
+### Fixed
+
+- Server split (`skipSend`): only a purchase is re-planned. Retrying a landed `create+price` or `first-price` (after `PENDING` or a lost response) answers `ready` again, and a non-fused `create` step is sent, then `first-price`.
+- `FEED_EXISTS` for the payer's own feed says "this is your feed".
+- Existing feeds are read over variants 0–16, every variant creation can pick.
+- `planFeed` with `rpc`: the unreachable-API hint says `discovery: 'rpc'`.
+
+### Docs
+
+- Calling `createFeed` again starts over and buys the ticker COLA again; the server split resumes from `after`.
+
 ## 0.7.4 - 2026-10-28
 
 ### Fixed
