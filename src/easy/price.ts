@@ -37,6 +37,7 @@ export type Price = {
   upperX64: bigint | null;
   /** `price = mantissa × 10^exponent`. */
   mantissa: bigint | null;
+  /** The exponent of `mantissa`; on a converted price (`mantissa` null), of `native.mantissa`. */
   exponent: number;
   /**
    * "fresh": a Fresh publication valid at the read slot.

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.4 - 2026-10-28
+
+### Fixed
+
+- Server split (`skipSend`): after a landed `buy-cola` (its finalized transaction signed by the payer and calling Jupiter), the next step is `create+price`; a second signed `buy-cola` is never sent, and an already-landed signed step is not re-sent. A step counts as a purchase from its wire's programs, not its label.
+- Server split: `ready` also requires the feed to be the payer's feed for the requested mint (`createFeed`) or the ticker's claimed feed (`createIndex`).
+- A composite CREATE without a fused first price gets its `first-price` step again.
+- The base mint is checked before pool resolution, also with `pools`: an invalid string is `INVALID_INPUT`, a non-mint or a pool of another mint is `NOT_FOUND`.
+- The relay refuses a step whose program index is out of range; a batch item's `retry` outside the four values becomes `never`.
+- The unreachable-API hint says to pass `{ rpc }` for on-chain reads and pool discovery.
+
+### Docs
+
+- `exponent` describes `native.mantissa` on a converted price; API-mode conversion wording.
+- Migrating from 0.6 (for 0.8.0): `import { getPrice } from '@quantulabs/mimir-sdk/advanced'`; the root exports `Mimir` and `MimirError`.
+
 ## 0.7.3 - 2026-10-27
 
 ### Fixed

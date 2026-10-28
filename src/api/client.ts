@@ -15,7 +15,7 @@ export async function apiGet<T>(api: string | undefined, path: string, fetcher: 
   for (let attempt = 0; ; attempt++) {
     let res: Response;
     try { res = await fetcher(url, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) }); }
-    catch (e) { throw new MimirError("RPC", `the Mimir API is unreachable`, "later", { cause: e, hint: "Retry in a few seconds, or pass your own rpc: new Mimir({ rpc })." }); }
+    catch (e) { throw new MimirError("RPC", `the Mimir API is unreachable`, "later", { cause: e, hint: "Retry in a few seconds, or pass your own rpc for on-chain reads and pool discovery: new Mimir({ rpc })." }); }
     if ((res.status === 429 || res.status === 503) && attempt < 2) {
       const h = res.headers.get("retry-after")?.trim() ?? "";
       const delay = /^\d+$/.test(h) ? Number(h) * 1000 : 1000 * 2 ** attempt;

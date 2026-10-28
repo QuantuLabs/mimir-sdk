@@ -126,8 +126,11 @@ import { computeMimirRentExemptLamports, readMimirRentSysvar } from "./rent.js";
 
 const U64_MAX = (1n << 64n) - 1n;
 const U128_MAX = (1n << 128n) - 1n;
+/** beta program only */
 const COMPOSITE_ACTIVATION_OWNER_FEE_LAMPORTS = 800_000n;
+/** beta program only */
 const COMPOSITE_ACTIVATION_TREASURY_FEE_LAMPORTS = 700_000n;
+/** beta program only */
 const COMPOSITE_ACTIVATION_CREATION_FEE_LAMPORTS = 1_000_000n;
 const MIMIR_BETA_PUMPSWAP_BOOST_MAX_DRIFT_BPS = 50n;
 const SPL_ASSOCIATED_TOKEN_PROGRAM_ID = address(canonicalAddress("SPL_ASSOCIATED_TOKEN"));
