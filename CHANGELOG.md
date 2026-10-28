@@ -2,6 +2,10 @@
 
 ## 0.7.6 - 2026-10-28
 
+### Changed
+
+- API mode reads prices with `POST /v1/feeds` (the final API routes); `/v1/prices` is no longer used. Public types and results are unchanged.
+
 ### Fixed
 
 - A landed transaction is no longer reported `EXPIRED`: a lagging node, a rate-limited or a failed read during the wait counts as unknown, and `expired` needs a status read at or past the expiry slot. The wait ends confirmed, failed, expired or, after 120 s, `PENDING` with the signatures. A finalized wait polls at once instead of waiting for the WebSocket.

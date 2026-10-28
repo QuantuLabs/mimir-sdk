@@ -105,7 +105,7 @@ export class Mimir {
       for (let i = 0; i < unique.length; i += 30) {
         for (const item of await api.prices(this.#api, unique.slice(i, i + 30))) {
           if ("error" in item) throw new MimirError(CODES.has(item.error.code) ? item.error.code as never : "NOT_FOUND", item.error.message ?? `${item.input}: no price`, RETRIES.has(item.error.retry as never) ? item.error.retry as MimirRetry : "never", item.error.hint ? { hint: item.error.hint } : undefined);
-          got.set(item.input, priceFromJson(item.price));
+          got.set(item.input, priceFromJson(item.feed));
         }
       }
       out = list.map((x) => {

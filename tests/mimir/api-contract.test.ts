@@ -11,7 +11,7 @@ try {
   const sol = await mimir.price('sol');
   assert.deepEqual([sol.ticker, sol.price, sol.quote, sol.status, sol.source, sol.native], ['SOL', 182.41, 'USDC', 'fresh', 'shadow', undefined]);
   assert.equal(typeof sol.priceX64, 'bigint'); assert.equal(sol.slot, 462179898n);
-  assert.equal(api.requests.at(-1), 'GET /v1/prices?feeds=sol');
+  assert.equal(api.requests.at(-1), 'POST /v1/feeds {"feeds":["sol"]}');
 
   const [wif, again] = await mimir.prices(['WIF', FEEDS.SOL!.feed]);
   assert.deepEqual([wif!.price, wif!.quote, wif!.native?.price, wif!.native?.quote, wif!.priceX64, typeof wif!.native?.priceX64], [0.7479, 'USDC', 0.0041, 'SOL', null, 'bigint'], 'converted: exact fields only under native');
@@ -20,7 +20,7 @@ try {
   const before = api.requests.length;
   const cola = await mimir.price('COLA');
   assert.deepEqual([cola.quote, cola.native?.quote, Math.abs(cola.price! - 0.0001 * 182.41) < 1e-12], ['USDC', 'SOL', true]);
-  assert.deepEqual(api.requests.slice(before), ['GET /v1/prices?feeds=COLA', 'GET /v1/prices?feeds=SOL']);
+  assert.deepEqual(api.requests.slice(before), ['POST /v1/feeds {"feeds":["COLA"]}', 'POST /v1/feeds {"feeds":["SOL"]}']);
 
   const many = [...Array.from({ length: 30 }, (_, i) => (i % 2 ? 'SOL' : 'sol')), 'WIF', ...Object.values(FEEDS).map((f) => f.feed)];
   const n = api.requests.length;
@@ -49,7 +49,7 @@ try {
   const stop = mimir.watch(['SOL', 'WIF'], (p) => seen.push(p.ticker), undefined, { intervalMs: 10 });
   await new Promise((r) => setTimeout(r, 2_300));
   stop();
-  const ticks = api.requests.slice(start).filter((r) => r.startsWith('GET /v1/prices?feeds=SOL,WIF'));
+  const ticks = api.requests.slice(start).filter((r) => r.startsWith('POST /v1/feeds {"feeds":["SOL","WIF"]'));
   assert.equal(ticks.length, 2, `two ticks in 2.3 s at the 2 s minimum, got ${ticks.length}`);
   assert.deepEqual(seen, ['SOL', 'WIF', 'SOL', 'WIF']);
   const nan = api.requests.length, stopNaN = mimir.watch(['SOL'], () => {}, undefined, { intervalMs: NaN });

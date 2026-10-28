@@ -30,22 +30,26 @@ export type MockApi = { url: string; requests: string[]; limitOnce: (retryAfter:
 export async function mockApi(): Promise<MockApi> {
   const requests: string[] = [];
   let limit: number | null = null;
-  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+  const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url!, 'http://x');
-    requests.push(`${req.method} ${url.pathname}${url.search}`);
-    if (req.method !== 'GET') return send(res, 405, err('INVALID_INPUT', 'GET only'));
+    let body = ''; for await (const c of req) body += c;
+    requests.push(`${req.method} ${url.pathname}${url.search}${body ? ` ${body}` : ''}`);
+    const post = req.method === 'POST' && url.pathname === '/v1/feeds';
+    if (req.method !== 'GET' && !post) return send(res, 405, err('INVALID_INPUT', 'method'));
     if (limit !== null) { const s = limit; limit = null; return send(res, 429, { error: { code: 'RATE_LIMITED', name: 'RateLimited', retry: 'later', hint: 'mock', retryAfterMs: s * 1000 } }, { 'retry-after': String(s) }); }
-    const one = /^\/v1\/prices\/([^/]+)$/.exec(url.pathname);
+    const one = /^\/v1\/feed\/([^/]+)$/.exec(url.pathname);
     if (one) {
       const x = decodeURIComponent(one[1]!);
       if (!TICKER.test(x) && !ADDRESS.test(x)) return send(res, 400, err('INVALID_INPUT', 'bad feed'));
       const f = lookup(x);
-      return f ? send(res, 200, { v: 1, price: f }) : send(res, 404, err('NOT_FOUND', `no feed ${x}`));
+      return f ? send(res, 200, { v: 1, feed: f }) : send(res, 404, err('NOT_FOUND', `no feed ${x}`));
     }
-    if (url.pathname === '/v1/prices') {
-      const list = [...new Set((url.searchParams.get('feeds') ?? '').split(',').filter(Boolean))];
+    if (post) {
+      if (req.headers['content-type'] !== 'application/json') return send(res, 415, err('INVALID_INPUT', 'json only'));
+      const feeds = (() => { try { return JSON.parse(body).feeds; } catch { return null; } })();
+      const list: string[] = Array.isArray(feeds) ? [...new Set(feeds as string[])] : [];
       if (!list.length || list.length > 30 || list.some((x) => !TICKER.test(x) && !ADDRESS.test(x))) return send(res, 400, err('INVALID_INPUT', 'feeds: 1-30 tickers or addresses'));
-      return send(res, 200, { v: 1, observedSlot: '462179900', items: list.map((input) => { const f = lookup(input); return f ? { input, price: f } : { input, error: err('NOT_FOUND', `no feed ${input}`).error }; }) });
+      return send(res, 200, { v: 1, observedSlot: '462179900', items: list.map((input) => { const f = lookup(input); return f ? { input, feed: f } : { input, error: err('NOT_FOUND', `no feed ${input}`).error }; }) });
     }
     if (url.pathname === '/v1/tokens/search') {
       const q = url.searchParams.get('q') ?? '';
