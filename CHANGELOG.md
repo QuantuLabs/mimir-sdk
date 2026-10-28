@@ -2,7 +2,7 @@
 
 ## 0.8.0 - 2026-10-28
 
-First stable release of the 0.7.x line.
+First public release.
 
 ### The surface
 
