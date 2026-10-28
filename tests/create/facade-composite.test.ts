@@ -83,6 +83,20 @@ assert.deepEqual([a.review.networkFeeLamports, a.review.debitLamports], [5_000n 
 root = payer;
 await assert.rejects(prepareComposite(createOnly, 0), (e: { code?: string }) => e.code === 'PLAN_STALE');
 root = composite;
+// One fee quote per review, at or after the reviewed simulation slot; a quote from an older bank is refused as retryable.
+{
+  let feeCalls = 0, feeSlot = 1;
+  const configs: { minContextSlot?: number }[] = [];
+  globalThis.fetch = (async (u: unknown, init: { body: string }) => { const { id, method, params } = JSON.parse(init.body);
+    if (method !== 'getFeeForMessage') return (reads as typeof fetch)(u as never, init as never);
+    configs.push(params[1]);
+    return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: feeSlot }, value: feeCalls++ ? 8000 : 5000 } }); }) as never;
+  const once = await prepareComposite(createOnly, 0);
+  assert.deepEqual([feeCalls, once.review.debitLamports === once.review.networkFeeLamports, Number(configs[0]!.minContextSlot)], [1, true, 1]);
+  feeSlot = 0;
+  await assert.rejects(prepareComposite(createOnly, 0), (e: { code?: string; retry?: string }) => e.code === 'RPC' && e.retry === 'later');
+  globalThis.fetch = reads;
+}
 console.log('composite review hash: ok');
 
 // A 429 burst after send still resolves the step; no RPC is refused before anything is signed.
@@ -113,6 +127,7 @@ globalThis.fetch = (async (u: unknown, init: { body: string }) => {
   if (method === 'sendTransaction') return ok('1'.repeat(64));
   if (method === 'getSignatureStatuses') return ok({ context: { slot: 9 }, value: [{ slot: 9, err: null, confirmationStatus: 'finalized', confirmations: null }] });
   if (method === 'getBlockHeight') return ok(1);
+  if (method === 'getFeeForMessage') return ok({ context: { slot: 9 }, value: 5000 });
   if (method === 'getAccountInfo' && JSON.parse(init.body).params[0] === composite) return ok({ context: { slot: 9 }, value: wire(new Uint8Array(8)) });
   return (reads as typeof fetch)(u as never, init as never);
 }) as never;
