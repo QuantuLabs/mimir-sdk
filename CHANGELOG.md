@@ -1,24 +1,31 @@
 # Changelog
 
-## 0.7.6 - 2026-10-28
+## 0.8.0 - 2026-10-28
 
-### Changed
+First stable release of the 0.7.x line.
 
-- API mode reads prices with `POST /v1/feeds` (the final API routes); `/v1/prices` is no longer used. Public types and results are unchanged.
+### The surface
 
-### Fixed
+- One client: the root exports `Mimir` and `MimirError`.
+- Creation by mint: `createFeed({ mint })` finds the symbol, the pools and the ticker, then creates the feed with its first price; `createIndex` creates an index.
+- Discovery through the Mimir API (default) or your own RPC (`new Mimir({ rpc })`).
+- The 0.6/0.7 functions live under `@quantulabs/mimir-sdk/advanced`.
+- Creation is paid in SOL: the SDK buys the COLA it needs with SOL (`buy-cola`), then creates.
+- No fixed prices for creation: fees are read on chain at each creation; `dryRun` shows the live amounts.
 
-- A landed transaction is no longer reported `EXPIRED`: a lagging node, a rate-limited or a failed read during the wait counts as unknown, and `expired` needs a status read at or past the expiry slot. The wait ends confirmed, failed, expired or, after 120 s, `PENDING` with the signatures. A finalized wait polls at once instead of waiting for the WebSocket.
-- A throw from `onStep` on `sent` no longer ends the wait: it is rethrown once the step is confirmed, failed, expired or timed out, so an in-flight purchase never reaches `after`.
-- AGENTS.md says to call again with `after: error.signatures`.
-- An error raised before any step on a resume call (a planning read, discovery) keeps the `after` it was given in `signatures`.
-- The `PENDING`, `EXPIRED` and `WALLET_REJECTED` hints say to call again with `after: error.signatures`; calling again without it buys the COLA again.
+### Changed since 0.7.5
 
-### Added
+- API mode reads prices with `POST /v1/feeds` and feed details with `/v1/feed/{feed}`.
 
-- Resume without buying COLA twice: `createFeed` / `createIndex` take `after` (or `resume.after`); a COLA purchase that landed there is reused. One whose status or transaction cannot be read (a lagging node, a read error) is `PENDING` (`later`) with the signatures kept on the error, never bought again. The purchase is read as standard JSON (`getTransaction` `json`, any transaction version, as legacy, v0 or v1), so it is recognised on any RPC. Absence counts as "never landed" only for an unconfirmed send whose blockhash expired, absent at a confirmed slot fence on a node whose ledger covers its send slot; a verified purchase that a node does not show, or one older than the node's history, is `PENDING` (`later`): resume through an RPC with transaction history.
-- Errors carry every sent signature, JSON-safe (`{ kind, signature, slot }`, slot a string, `"0"` while unconfirmed, with `lastValidBlockHeight` and, for an in-process purchase, `sentSlot`), usable as `after` or `resume.after`. A purchase absent on chain whose `lastValidBlockHeight` is not passed yet may still land: `PENDING`, never bought again.
-- Server split: a `buy-cola` that ends `PENDING` (including a wait that throws) or `EXPIRED` returns its signature on the error; passed back in `after` or `resume.after` (both are read), it is checked on chain before any new purchase. Every split step error carries the verified signatures so far (a sent `buy-cola` included), so resuming with them after a failed `create+price` re-plans it and reuses the COLA. A malformed `after` is a `MimirError`.
+### Fixed since 0.7.5
+
+- A transaction that landed is no longer reported as expired. A slow or failing node during the wait counts as "unknown". The wait ends confirmed, failed, expired, or `PENDING` after 120 s with the signatures.
+- An error thrown by your `onStep` callback no longer stops the wait; it is rethrown once the step is settled.
+- Safe retry without paying twice: pass `after: error.signatures` (or `resume.after`) to `createFeed` / `createIndex`. A COLA purchase that already landed is reused. If its status cannot be read, the call ends `PENDING` and never buys again.
+- Errors carry every signature sent, as plain JSON (`{ kind, signature, slot }`), ready to pass back as `after`.
+- The purchase check works on any RPC and any transaction format.
+- The server split (`skipSend`) returns its signatures on every error, so a retry reuses the COLA. A malformed `after` is a `MimirError`.
+- The `PENDING`, `EXPIRED` and `WALLET_REJECTED` hints, and AGENTS.md, say to call again with `after: error.signatures`.
 
 ## 0.7.5 - 2026-10-28
 
