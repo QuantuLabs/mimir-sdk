@@ -18,7 +18,7 @@
 
 - Resume without buying COLA twice: `createFeed` / `createIndex` take `after` (or `resume.after`); a COLA purchase that landed there is reused. One whose status or transaction cannot be read (a lagging node, a read error) is `PENDING` (`later`) with the signatures kept on the error, never bought again; one absent at a confirmed slot fence never landed and is bought again (it was `INVALID_INPUT` in the split).
 - Errors carry every sent signature, JSON-safe (`{ kind, signature, slot }`, slot a string, `"0"` while unconfirmed, with `lastValidBlockHeight`), usable as `after` or `resume.after`. A purchase absent on chain whose `lastValidBlockHeight` is not passed yet may still land: `PENDING`, never bought again.
-- Server split: a `buy-cola` that ends `PENDING` (including a wait that throws) or `EXPIRED` returns its signature on the error; passed back in `after` or `resume.after` (both are read), it is checked on chain before any new purchase. Every split step error carries the signatures so far.
+- Server split: a `buy-cola` that ends `PENDING` (including a wait that throws) or `EXPIRED` returns its signature on the error; passed back in `after` or `resume.after` (both are read), it is checked on chain before any new purchase. Every split step error carries the verified signatures so far (a sent `buy-cola` included), so resuming with them after a failed `create+price` re-plans it and reuses the COLA. A malformed `after` is a `MimirError`.
 
 ## 0.7.5 - 2026-10-28
 

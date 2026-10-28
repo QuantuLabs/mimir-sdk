@@ -196,7 +196,7 @@ async function fresh<T>(run: () => Promise<T>, attempts = 6): Promise<T> {
 /** `typedError`, keeping a resume call's `after` on an error raised before any step was sent. */
 export const typed = (error: unknown, after?: CreateOptions['after']): never => {
   try { return typedError(error); } catch (e) {
-    throw after?.length && e instanceof MimirError && !e.signatures ? new MimirError(e.code, e.message, e.retry, { hint: e.hint, cause: e.cause ?? e, signatures: after.map((r) => ({ slot: '0', ...r, kind: r.kind as StepKind })) }) : e;
+    throw Array.isArray(after) && after.length && e instanceof MimirError && !e.signatures ? new MimirError(e.code, e.message, e.retry, { hint: e.hint, cause: e.cause ?? e, signatures: after.filter((r) => r && typeof r === 'object').map((r) => ({ slot: '0', ...r, kind: r.kind as StepKind })) }) : e;
   }
 };
 const typedError = (error: unknown): never => {

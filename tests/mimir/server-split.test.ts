@@ -9,7 +9,7 @@ import type { MimirError } from '../../src/easy/price.js';
 
 const kp = Keypair.fromSeed(new Uint8Array(32).fill(9)), PAYER = kp.publicKey.toBase58(), FEED = 'Feed111111111111111111111111111111111111111';
 const landed = new Map<string, number>(), wires = new Map<string, string>(), sends: string[] = [];
-let readFails = false, created = false, unpriced = false, nonFused = false, pendingOnce: boolean | 'throw' = false;
+let readFails = false, created = false, unpriced = false, nonFused = false, pendingOnce: boolean | 'throw' | 'expired' = false;
 mock.module(new URL('../../src/create/token.ts', import.meta.url).href, { namedExports: {
   resolveToken: async (mint: string) => ({ mint, symbol: 'WIF', verified: true, warnings: [] }), existingFeeds: async (mint: string) => (created || unpriced) && mint === WIF_MINT ? [{ feed: FEED, ticker: 'WIF', quote: 'USDC', creator: PAYER, priced: created }] : [], autoTicker: async () => 'WIF' } });
 mock.module(new URL('../../src/create/candidates.ts', import.meta.url).href, { namedExports: { poolCandidates: async (_m: string, q: string) => q === 'USDC' ? [{ pool: 'P1' }] : [] } });
@@ -24,7 +24,7 @@ mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { named
     getTransaction: (s: string) => ({ send: async () => wires.has(s) ? { transaction: [wires.get(s), 'base64'] } : null }) }),
   submit: async (_r: unknown, _w: string, signed: Uint8Array, signature: string) => { sends.push(signature); landed.set(signature, 5); wires.set(signature, Buffer.from(signed).toString('base64'));
     if (sends.length > 1) { if (nonFused && sends.length === 2) unpriced = true; else created = true; }
-    if (pendingOnce) { const t = pendingOnce; pendingOnce = false; if (t === 'throw') throw new Error('Node is behind'); return { outcome: 'timeout' }; } return { outcome: 'confirmed', slot: 5n }; },
+    if (pendingOnce) { const t = pendingOnce; pendingOnce = false; if (t === 'throw') throw new Error('Node is behind'); if (t === 'expired') { landed.delete(signature); return { outcome: 'expired' }; } return { outcome: 'timeout' }; } return { outcome: 'confirmed', slot: 5n }; },
   prepareFeed: async (args: Facade.FeedArgs) => { const steps = unpriced && !created ? [{ kind: 'first-price', costLamports: 1n }] : [{ kind: 'buy-cola', costLamports: 1n }, { kind: 'create+price', costLamports: 2n }];
     return { kind: 'feed', args, feed: FEED, feedId: FEED, ticker: args.ticker, pools: [], steps, prompts: steps.length, totalLamports: 3n, warnings: [], tariffColaRaw: 0n, tariffCola: '0' }; },
   prepareStep: async (plan: Facade.FeedPlan, i: number) => ({ kind: nonFused && plan.steps[i]!.kind === 'create+price' ? 'create' : plan.steps[i]!.kind, index: i, transaction: await tx(plan.steps[i]!.kind === 'buy-cola' ? 1 : plan.steps[i]!.kind === 'first-price' ? 4 : 2),
@@ -103,4 +103,17 @@ const top = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address,
 assert.deepEqual([top.step.kind, top.after.map((a: { kind: string }) => a.kind), sends.length], ['create+price', ['buy-cola'], 1], 'top-level after reuses the buy');
 const both = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: start2, after: thrown.signatures! });
 assert.deepEqual([both.step.kind, both.after.length, sends.length], ['create+price', 1, 1], 'resume + top-level after reuses the buy once');
+// B8 (X1/X2): a create+price that times out or expires after a landed buy carries only the verified buy; resuming with it re-plans create+price, never INVALID_INPUT, never a second buy.
+for (const t of [true, 'expired'] as const) {
+  pendingOnce = t;
+  const e = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: top, signed: await browser.sign(top.step) }).catch((x: MimirError) => x) as MimirError;
+  assert.deepEqual([e.code, e.signatures?.map((s) => s.kind)], [t === true ? 'PENDING' : 'EXPIRED', ['buy-cola']], `a ${t} create+price keeps only the buy`);
+  created = false; landed.delete(sends.at(-1)!); const bought = sends.filter((s) => s === sends[0]).length;
+  for (const body of [{ resume: { ...top, after: e.signatures! } }, { after: e.signatures! }]) {
+    const back = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, ...body });
+    assert.deepEqual([back.step.kind, back.after.map((a: { kind: string }) => a.kind), bought], ['create+price', ['buy-cola'], 1], 'the resume re-plans create+price with the buy reused');
+  }
+}
+// S4: a malformed browser `after` is a MimirError, never a raw TypeError.
+for (const after of ['abc', [null]]) await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, after }).then(() => {}, (e: MimirError) => assert.ok(!(e instanceof TypeError) && typeof e.code === 'string', String(e)));
 console.log('mimir server split: ok');
