@@ -2,6 +2,7 @@ import { InsufficientSolError } from './errors.js';
 import { SolCreationContext, type MimirBetaFundingCosts } from './creation-context.js';
 import { compileMimirBetaTransactionV1 } from '../beta/transactionV1.js';
 import { FinalizedRpcReader } from '../beta/rpc.js';
+import { quoteTxV1Fee } from './txv1-fee.js';
 import { MimirBetaError } from '../beta/errors.js';
 import { buildMimirBetaComputeUnitLimitInstruction as mimirComputeUnitLimitInstruction } from '../beta/liveAbi.js';
 import type { MimirBetaPlanningRpc } from '../beta/client.js';
@@ -115,7 +116,7 @@ export async function purchaseNetworkFeeLamports(rpc: MimirBetaPlanningRpc, auth
   const transaction = await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: block.blockhash,
     lastValidBlockHeight: uint(block.lastValidBlockHeight, 'last valid block height'),
     instructions: [mimirComputeUnitLimitInstruction(PURCHASE_COMPUTE_UNIT_LIMIT), ...instructions] });
-  const fee = rpcContext(await rpc.getFeeForMessage(base64(transaction.serializedMessage), { commitment: 'confirmed' }).send()).value;
+  const fee = (await quoteTxV1Fee(rpc as never, transaction, { commitment: 'confirmed' })).value;
   if (fee === null) throw new Error('Confirmed purchase fee is unavailable');
   return uint(fee, 'network fee');
 }
@@ -213,7 +214,8 @@ export async function prepareCollateralPurchase(args: {
     if (transaction.feePayer !== args.authority || transaction.requiredSigners.length !== 1 ||
         transaction.requiredSigners[0] !== args.authority) throw new Error('Purchase transaction admits an unsupported signer');
 
-    const feeResponse = rpcContext(await args.rpc.getFeeForMessage!(base64(transaction.serializedMessage), confirmedFrom(blockhashResponse.slot)).send());
+    const feeQuote = await quoteTxV1Fee(args.rpc as never, transaction, confirmedFrom(blockhashResponse.slot) as never);
+    const feeResponse = { slot: feeQuote.context.slot, value: feeQuote.value };
     if (feeResponse.slot < blockhashResponse.slot) throw new MimirBetaError('RPC_CONTEXT_MISMATCH', 'Confirmed purchase fee context regressed');
     if (feeResponse.value === null) throw new Error('Confirmed purchase fee is unavailable');
     const networkFeeLamports = uint(feeResponse.value, 'network fee');

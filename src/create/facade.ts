@@ -16,6 +16,7 @@ import { findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimir
 import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
 import { prepareV1SimpleFeed, prepareV1CompositeFeedJourney, observeV1Operation, type V1CreationDependencies } from './v1-create.js';
 import { prepareCollateralPurchase } from './collateral-purchase.js';
+import { quoteTxV1Fee } from './txv1-fee.js';
 import { buildQuote, type BuildSwap } from './collateral-quote.js';
 import { confirmSignature } from './confirm-signature.js';
 import { admittedRecipes, marketEligible } from './recipes.js';
@@ -231,10 +232,13 @@ async function fundingFacts(c: Context) {
 const collateral = (facts: Awaited<ReturnType<typeof fundingFacts>>) =>
   facts instanceof MimirBetaCollateralRequiredError ? facts : fail('PLAN_STALE', 'this creation burns no COLA: no purchase step');
 /** Payer debit of a prepared CREATE: its network fee plus what the program takes from the payer (rent, fees). */
-const debitOf = (next: MimirBetaPreparedStep, payer: string) => {
+const debitOf = async (rpc: Rpc, next: MimirBetaPreparedStep, payer: string) => {
   const program = next.review.expectedWrites.find((w) => w.address === payer && w.proof.kind === 'lamports')?.proof as { programDeltaLamports?: bigint } | undefined;
-  return networkFee(next.transaction.config.computeUnitLimit) - (program?.programDeltaLamports ?? 0n);
+  return await exactFee(rpc, next.transaction) - (program?.programDeltaLamports ?? 0n);
 };
+/** The confirmed fee of a built step's own message. */
+const exactFee = async (rpc: Rpc, t: MimirBetaUnsignedTransaction) =>
+  (await quoteTxV1Fee(rpc as never, t, { commitment: 'confirmed' })).value ?? fail('PLAN_STALE', 'the step blockhash expired', undefined, 'later');
 
 /** The claimed feed when the payer created it and it was never priced (a CREATE whose separate first price failed), else null. */
 async function ownUnpricedFeed(c: { rpc: Rpc }, payer: string, claim: Uint8Array) {
@@ -283,7 +287,7 @@ async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
   const rows = c.pools.length;
   if (!(facts instanceof MimirBetaCollateralRequiredError)) {
     const next = facts.next ?? fail('PLAN_STALE', `${args.ticker} is already created`);
-    const steps: PlannedStep[] = [{ kind: 'create+price', costLamports: debitOf(next, args.payer) + (next.review.firstPrice ? 0n : networkFee(mimirV1RefreshComputeUnitLimit(rows))) }];
+    const steps: PlannedStep[] = [{ kind: 'create+price', costLamports: await debitOf(c.rpc, next, args.payer) + (next.review.firstPrice ? 0n : networkFee(mimirV1RefreshComputeUnitLimit(rows))) }];
     return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen }), feed: facts.plan.feed, feedId: facts.plan.feedId, ticker: args.ticker, pools, steps,
       prompts: 1, totalLamports: steps[0]!.costLamports, warnings: [], ...NO_TARIFF };
   }
@@ -325,8 +329,8 @@ async function prepareStepRaw(plan: FeedPlan, index: number): Promise<StepToSign
   const next = prepared.next ?? fail('PLAN_STALE', `${plan.ticker} is already created`);
   samePlan(plan, prepared.plan.feedId, prepared.plan.feed);
   const t = next.transaction, merged = !!next.review.firstPrice;
-  const fee = networkFee(t.config.computeUnitLimit);
-  return { kind: merged ? 'create+price' : 'create', index, transaction: t, prepared: next, review: { debitLamports: debitOf(next, plan.args.payer), networkFeeLamports: fee,
+  const fee = await exactFee(c.rpc, t);
+  return { kind: merged ? 'create+price' : 'create', index, transaction: t, prepared: next, review: { debitLamports: await debitOf(c.rpc, next, plan.args.payer), networkFeeLamports: fee,
     writes: next.review.expectedWrites, firstPrice: merged, reviewHash: next.reviewHash,
     simulation: { slot: next.review.simulation.contextSlot, unitsConsumed: next.review.simulation.unitsConsumed, computeUnitLimit: t.config.computeUnitLimit,
       bytes: t.serializedTransaction.length } } };
@@ -347,7 +351,8 @@ async function firstPriceStep(c: { rpc: Rpc; rpcUrl: string }, plan: { feed: str
   };
   const t = await compile(tightComputeUnitLimit((await simulate(await compile(1_400_000))).value.unitsConsumed, mimirV1RefreshComputeUnitLimit(refresh.instructions.length)));
   const sim = await simulate(t);
-  return { kind, index, transaction: t, review: { debitLamports: networkFee(t.config.computeUnitLimit), networkFeeLamports: networkFee(t.config.computeUnitLimit),
+  const fee = await exactFee(c.rpc, t);
+  return { kind, index, transaction: t, review: { debitLamports: fee, networkFeeLamports: fee,
     writes: [], firstPrice: true, reviewHash: t.messageHash,
     simulation: { slot: BigInt(sim.context.slot), unitsConsumed: sim.value.unitsConsumed ?? null, computeUnitLimit: t.config.computeUnitLimit, bytes: t.serializedTransaction.length } } };
 }
@@ -567,7 +572,7 @@ async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
   if (!(facts instanceof MimirBetaCollateralRequiredError)) {
     const next = facts.next?.operationId === 'root' ? facts.next.preparedStep : fail('PLAN_STALE', `${args.ticker} is already created`);
     const root = facts.root ?? fail('PLAN_STALE', `${args.ticker}: no composite root`);
-    return plan(root.feed, root.feedId, [{ kind: 'create+price', costLamports: debitOf(next, args.payer) + (next.review.firstPrice ? 0n : firstPrice) }],
+    return plan(root.feed, root.feedId, [{ kind: 'create+price', costLamports: await debitOf(c.rpc, next, args.payer) + (next.review.firstPrice ? 0n : firstPrice) }],
       facts.fundingCosts?.protocolFeeLamports ?? 0n, []);
   }
   const root = facts.compositeJourney?.root ?? fail('PLAN_STALE', `${args.ticker}: no composite root in the funding facts`);
@@ -605,8 +610,8 @@ async function prepareCompositeRaw(plan: CompositePlan, index: number): Promise<
   same(j.root?.feed);
   const next = j.next?.operationId === 'root' ? j.next.preparedStep : fail('PLAN_STALE', `${plan.ticker} is already created`);
   const t = next.transaction, merged = !!next.review.firstPrice;
-  return { kind: merged ? 'create+price' : 'create', index, transaction: t, prepared: next, review: { debitLamports: debitOf(next, plan.args.payer),
-    networkFeeLamports: networkFee(t.config.computeUnitLimit), writes: next.review.expectedWrites, firstPrice: merged, reviewHash: next.reviewHash,
+  return { kind: merged ? 'create+price' : 'create', index, transaction: t, prepared: next, review: { debitLamports: await debitOf(c.rpc, next, plan.args.payer),
+    networkFeeLamports: await exactFee(c.rpc, t), writes: next.review.expectedWrites, firstPrice: merged, reviewHash: next.reviewHash,
     simulation: { slot: next.review.simulation.contextSlot, unitsConsumed: next.review.simulation.unitsConsumed, computeUnitLimit: t.config.computeUnitLimit,
       bytes: t.serializedTransaction.length } } };
 }

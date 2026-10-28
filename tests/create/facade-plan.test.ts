@@ -25,7 +25,12 @@ const transaction = await compileMimirBetaTransactionV1({ feePayer: await signer
   instructions: [{ programAddress: other as never, accounts: [{ address: await signer, isSigner: true, isWritable: true }], data: Uint8Array.of(1) }] });
 Object.assign(built, { plan: { feedId: other, feed: payer }, next: { transaction, reviewHash: 'h', review: { firstPrice: { instructionCount: 1 }, expectedWrites: [], simulation: { contextSlot: 1n, unitsConsumed: 1n } } } });
 const saved = globalThis.Buffer, fetched = globalThis.fetch; delete (globalThis as { Buffer?: unknown }).Buffer;
-globalThis.fetch = async () => { throw new Error('offline'); };
+globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
+  const body = JSON.parse(init.body);
+  if (body.method !== 'getFeeForMessage') throw new Error('offline');
+  const text = JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { context: { slot: 1 }, value: 5000 } });
+  return { ok: true, status: 200, headers: new Headers(), text: async () => text, json: async () => JSON.parse(text) };
+}) as unknown as typeof fetch;
 const receipt = await createFeed({ ...(plan as object), args: { ...(plan as { args: object }).args, payer: await signer } } as never, { sign: await keyPairSigner(pair) })
   .finally(() => { globalThis.Buffer = saved; globalThis.fetch = fetched; });
 assert.equal(receipt.state, 'pending');
@@ -58,7 +63,7 @@ const mintRead = (body: string) => { const { id, params } = JSON.parse(body), d 
 
 // Blocker 10: a creation that burns no COLA (one-character ticker, tariff 0) plans CREATE alone, no purchase and no refusal.
 globalThis.fetch = (async (_u: unknown, init: { body: string }) => JSON.parse(init.body).method === 'getMultipleAccounts' ? mintRead(init.body)
-  : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } })) as never;
+  : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: JSON.parse(init.body).method === 'getFeeForMessage' ? 5000 : null } })) as never;
 const oneChar = await prepareFeed({ payer, ticker: 'a', baseMint: other, quote: 'USDC', pools: [other], recipe: 'native-bounded', rpc: 'http://127.0.0.1:1' })
   .finally(() => { globalThis.fetch = fetched; });
 assert.deepEqual([oneChar.ticker, oneChar.feed, oneChar.feedId, oneChar.steps.map((s) => s.kind), oneChar.tariffColaRaw, oneChar.tariffCola], ['A', built.plan.feed, built.plan.feedId, ['create+price'], 0n, '0']);
@@ -66,7 +71,7 @@ console.log('create facade one-char: ok');
 
 // The post-send wait rides out a 429 burst (Retry-After honoured) and still finalizes; the plan carries no RPC URL.
 globalThis.fetch = (async (_u: unknown, init: { body: string }) => JSON.parse(init.body).method === 'getMultipleAccounts' ? mintRead(init.body)
-  : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } })) as never;
+  : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: JSON.parse(init.body).method === 'getFeeForMessage' ? 5000 : null } })) as never;
 const planned = await prepareFeed({ payer, ticker: 'A', baseMint: other, quote: 'USDC', pools: [other], recipe: 'native-bounded', rpc: 'http://127.0.0.1:1/?key=SECRET' })
   .finally(() => { globalThis.fetch = fetched; });
 assert.doesNotMatch(JSON.stringify(planned, (_k, v) => typeof v === 'bigint' ? String(v) : v), /SECRET|127\.0\.0\.1/);
@@ -77,7 +82,7 @@ globalThis.fetch = (async (_u: unknown, init: { body: string }) => {
   if (method === 'getSignatureStatuses' && limited++ < 3) return new Response('busy', { status: 429, headers: { 'retry-after': '1' } });
   if (method === 'getSignatureStatuses') return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 9 }, value: [{ slot: 9, err: null, confirmationStatus: 'finalized', confirmations: null }] } });
   if (method === 'getBlockHeight') return new Response('busy', { status: 429 });
-  return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 9 }, value: null } });
+  return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 9 }, value: method === 'getFeeForMessage' ? 5000 : null } });
 }) as never;
 const events: string[] = [];
 const landed = await createFeed({ ...planned, args: { ...planned.args, payer: await signer } }, { sign: await keyPairSigner(pair), rpc: 'http://127.0.0.1:1', onStep: (e) => events.push(e.state) })
