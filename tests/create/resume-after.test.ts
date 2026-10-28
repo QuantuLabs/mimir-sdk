@@ -30,4 +30,8 @@ for (const reply of [{ error: { code: -32005, message: 'behind' } }, null]) {
   const r = await runPlan(plan, async () => { throw new Error('planned a buy'); }, { sign: async () => new Uint8Array(), after: [{ kind: 'buy-cola', signature: BUY }] }, ['createFeed', 'planFeed']);
   assert.deepEqual([r.state, r.error?.code, r.error?.retry, r.signatures.map((s) => s.signature)], ['pending', 'PENDING', 'later', [BUY]], 'IP2/IP4 read error: PENDING later, the buy kept');
 }
+// S2: an error raised before any step on a resume call keeps its `after`.
+const { typed } = await import('../../src/create/facade.js');
+const pre = (() => { try { typed(new Error('fetch failed'), [{ kind: 'buy-cola', signature: BUY, lastValidBlockHeight: '9' }]); } catch (e) { return e as { code: string; signatures?: unknown }; } })()!;
+assert.deepEqual([pre.code, pre.signatures], ['RPC', [{ slot: '0', kind: 'buy-cola', signature: BUY, lastValidBlockHeight: '9' }]], 'a pre-plan error keeps after');
 console.log('create resume after: ok');

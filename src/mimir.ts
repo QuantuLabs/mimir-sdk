@@ -211,7 +211,7 @@ export class Mimir {
         async (feed, payer) => (await (await import("./create/token.js")).existingFeeds(args.mint, this.#txRpc)).some((e) => e.feed === feed && e.creator === payer));
       const payer = this.#payer();
       return await this.#run(() => this.#plan(args, payer), (plan, opts) => f.createFeed(plan as Facade.FeedPlan, opts), args.onStep, args.after ?? args.resume?.after);
-    } catch (e) { return f.typed(e); }
+    } catch (e) { return f.typed(e, args.after ?? args.resume?.after); }
   }
 
   /** Creates and prices an index over existing Mimir feeds: `components` maps a ticker or feed address to a quantity (2–5). */
@@ -237,7 +237,7 @@ export class Mimir {
         (feed) => f.claimsFeed(f.facadeRpc(this.#txRpc), args.ticker, feed));
       const payer = this.#payer();
       return await this.#run(() => plan(payer), (p, opts) => f.createComposite(p as Facade.CompositePlan, opts), args.onStep, args.after ?? args.resume?.after);
-    } catch (e) { return f.typed(e); }
+    } catch (e) { return f.typed(e, args.after ?? args.resume?.after); }
   }
 
   async #run(plan: () => Promise<Facade.FeedPlan | Facade.CompositePlan>, run: (plan: Facade.FeedPlan | Facade.CompositePlan, opts: Facade.CreateOptions) => Promise<Facade.FeedReceipt>,

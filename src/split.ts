@@ -5,7 +5,7 @@ import type { CompositePlan, FeedPlan, StepToSign } from "./create/facade.js";
 import type { ServerStep, StepReceiptJson } from "./mimir.js";
 
 /** One server call of the split: send the signed step if given, then return the next unsigned step or `ready`. */
-export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, prepare, bound, toUsdc }: { args: { resume?: ServerStep; signed?: string }; payer: string; rpcUrl: string;
+export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, prepare, bound, toUsdc }: { args: { resume?: ServerStep; signed?: string; after?: readonly StepReceiptJson[] }; payer: string; rpcUrl: string;
   rebroadcastMs: number; plan: (payer: string) => Promise<FeedPlan | CompositePlan>; prepare: (plan: FeedPlan | CompositePlan, index: number) => Promise<StepToSign>;
   bound: (feed: string, payer: string) => Promise<boolean>; toUsdc: (prices: Price[]) => Promise<Price[]> }): Promise<ServerStep> {
   const { submit, facadeRpc, admitSigned, createdAndPriced, stepJson, unsignedFromWire, wireFacts, landedBuy } = await import("./create/facade.js");
@@ -13,10 +13,11 @@ export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, pre
   const rpc = facadeRpc(rpcUrl), after: StepReceiptJson[] = [];
   const finalized = async (signature: string) => (await rpc.getSignatureStatuses([signature as never], { searchTransactionHistory: true }).send()).value[0];
   // A buy-cola receipt may be unverified (sent, then PENDING or EXPIRED): it counts once it landed; one that never landed is bought again.
-  const reused = await landedBuy(rpc, args.resume?.after ?? [], payer).catch((cause: MimirError) => { throw new MimirError("PENDING", cause.message, "later", { cause, signatures: args.resume?.after }); });
+  const prior = [...new Map([...(args.resume?.after ?? []), ...(args.after ?? [])].map((r) => [r.signature, r])).values()];
+  const reused = await landedBuy(rpc, prior, payer).catch((cause: MimirError) => { throw new MimirError("PENDING", cause.message, "later", { cause, signatures: prior }); });
   if (reused) after.push({ kind: "buy-cola", signature: reused.signature, slot: String(reused.slot) });
   let bought = !!reused;
-  for (const r of args.resume?.after ?? []) {
+  for (const r of prior) {
     if (r.kind === "buy-cola") continue;
     const status = await finalized(r.signature);
     if (!status || status.err || status.confirmationStatus !== "finalized") throw new MimirError("INVALID_INPUT", `receipt ${r.signature} is not a finalized success on chain`, "never");
@@ -43,7 +44,7 @@ export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, pre
     if (landed && !landed.err && landed.confirmationStatus === "finalized") slot = landed.slot;
     else {
       // A sent purchase comes back unverified (slot 0) in `signatures`: pass them as `resume.after` and the next call checks it on chain before any new buy.
-      const signatures = buy ? [...after, { kind, signature, slot: "0", lastValidBlockHeight: String(tx.lastValidBlockHeight) }] : undefined;
+      const signatures = [...after, { kind, signature, slot: "0", lastValidBlockHeight: String(tx.lastValidBlockHeight) }];
       const sent = await submit(rpc, rpcUrl.replace(/^http/, "ws"), signed, signature, tx.lastValidBlockHeight, undefined, rebroadcastMs)
         .catch((cause) => { throw new MimirError("PENDING", `${kind} ${signature} was sent; its outcome is unknown`, "later", { cause, signatures }); });
       if (sent.outcome === "timeout") throw new MimirError("PENDING", `${kind} ${signature} was sent; its outcome is unknown`, "later", { signatures });

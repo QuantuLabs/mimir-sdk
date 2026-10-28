@@ -11,13 +11,14 @@
 - A landed transaction is no longer reported `EXPIRED`: a lagging node, a rate-limited or a failed read during the wait counts as unknown, and `expired` needs a status read at or past the expiry slot. The wait ends confirmed, failed, expired or, after 120 s, `PENDING` with the signatures. A finalized wait polls at once instead of waiting for the WebSocket.
 - A throw from `onStep` on `sent` no longer ends the wait: it is rethrown once the step is confirmed, failed, expired or timed out, so an in-flight purchase never reaches `after`.
 - AGENTS.md says to call again with `after: error.signatures`.
+- An error raised before any step on a resume call (a planning read, discovery) keeps the `after` it was given in `signatures`.
 - The `PENDING`, `EXPIRED` and `WALLET_REJECTED` hints say to call again with `after: error.signatures`; calling again without it buys the COLA again.
 
 ### Added
 
 - Resume without buying COLA twice: `createFeed` / `createIndex` take `after` (or `resume.after`); a COLA purchase that landed there is reused. One whose status or transaction cannot be read (a lagging node, a read error) is `PENDING` (`later`) with the signatures kept on the error, never bought again; one absent at a confirmed slot fence never landed and is bought again (it was `INVALID_INPUT` in the split).
 - Errors carry every sent signature, JSON-safe (`{ kind, signature, slot }`, slot a string, `"0"` while unconfirmed, with `lastValidBlockHeight`), usable as `after` or `resume.after`. A purchase absent on chain whose `lastValidBlockHeight` is not passed yet may still land: `PENDING`, never bought again.
-- Server split: a `buy-cola` that ends `PENDING` (including a wait that throws) or `EXPIRED` returns its signature on the error; passed back in `resume.after`, it is checked on chain before any new purchase.
+- Server split: a `buy-cola` that ends `PENDING` (including a wait that throws) or `EXPIRED` returns its signature on the error; passed back in `after` or `resume.after` (both are read), it is checked on chain before any new purchase. Every split step error carries the signatures so far.
 
 ## 0.7.5 - 2026-10-28
 

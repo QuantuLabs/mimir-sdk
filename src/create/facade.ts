@@ -193,7 +193,13 @@ async function fresh<T>(run: () => Promise<T>, attempts = 6): Promise<T> {
   }
 }
 
-export const typed = (error: unknown): never => {
+/** `typedError`, keeping a resume call's `after` on an error raised before any step was sent. */
+export const typed = (error: unknown, after?: CreateOptions['after']): never => {
+  try { return typedError(error); } catch (e) {
+    throw after?.length && e instanceof MimirError && !e.signatures ? new MimirError(e.code, e.message, e.retry, { hint: e.hint, cause: e.cause ?? e, signatures: after.map((r) => ({ slot: '0', ...r, kind: r.kind as StepKind })) }) : e;
+  }
+};
+const typedError = (error: unknown): never => {
   if (error instanceof MimirError) throw error;
   if ((error as Error)?.name === 'SolanaError' || /fetch failed|HTTP error \(/.test(String((error as Error)?.message))) fail('RPC', String((error as Error)?.message ?? error), error, 'later');
   if (error instanceof UnpriceableFeedError) fail('UNPRICEABLE', error.message, error);

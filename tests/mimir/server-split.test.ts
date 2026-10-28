@@ -98,4 +98,9 @@ readFails = true;
 const unread = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...start2, after: thrown.signatures! } }).catch((e: MimirError) => e) as MimirError;
 readFails = false;
 assert.deepEqual([unread.code, unread.retry, unread.signatures?.map((s) => s.signature), sends.length], ['PENDING', 'later', [sends[0]], 1], 'an unreadable buy stays in the error');
+// B6 (N14/N15): the hint's top-level `after` is honoured: no resume, or `resume` without `after`, never plans a second buy.
+const top = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, after: thrown.signatures! });
+assert.deepEqual([top.step.kind, top.after.map((a: { kind: string }) => a.kind), sends.length], ['create+price', ['buy-cola'], 1], 'top-level after reuses the buy');
+const both = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: start2, after: thrown.signatures! });
+assert.deepEqual([both.step.kind, both.after.length, sends.length], ['create+price', 1, 1], 'resume + top-level after reuses the buy once');
 console.log('mimir server split: ok');

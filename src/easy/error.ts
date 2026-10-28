@@ -23,7 +23,7 @@ export const HINTS: Record<MimirRetry, string> = {
 };
 
 const CODE_HINTS: Partial<Record<MimirErrorCode, (message: string) => string>> = {
-  TICKER_NOT_FOUND: () => "List feeds with listFeeds({ rpc }) or browse https://app.mimirfeeds.io, or pass a feed address.",
+  TICKER_NOT_FOUND: () => "List feeds with listFeeds({ rpc }) or browse app.mimirfeeds.io, or pass a feed address.",
   INVALID_INPUT: (message) => `Fix this input: ${message}.`,
   TICKER_TAKEN: () => "Choose another ticker, or omit ticker to get a free one.",
   INSUFFICIENT_SOL: () => "Fund the payer with the amount in the message, then call createFeed again. Nothing was sent.",
@@ -36,7 +36,7 @@ const CODE_HINTS: Partial<Record<MimirErrorCode, (message: string) => string>> =
   NOT_FOUND: () => "Check the ticker at app.mimirfeeds.io, or create it: createFeed({ mint }).",
   TOKEN_AMBIGUOUS: () => "Pass the mint you mean: createFeed({ mint: '<mint>' }).",
   FEED_EXISTS: () => "Read it with mimir.price('<ticker>'), or pass variant: 'new' to create your own.",
-  NO_POOL: () => "Mimir prices pools on Orca, Raydium (CLMM, CPMM, AMM v4), Meteora (DLMM, DAMM v2) and PumpSwap; none can price this token.",
+  NO_POOL: () => "No Orca, Raydium, Meteora or PumpSwap pool can price this token.",
   UNPRICEABLE: () => "The pools disagree right now; retry in a minute or choose pools.",
   PENDING: () => "Call createFeed again with `after: error.signatures`: the COLA bought is reused.",
   RATE_LIMITED: () => "Retry after the wait in the message, or pass your own { rpc } to read on chain.",
@@ -82,12 +82,11 @@ let classify: Classify = (error, options) => {
   if (/too many requests/i.test(message)) return other("RPC", "later");
   const e = error as { logs?: unknown; context?: { logs?: unknown } } | null;
   const logs = [message, ...[e?.logs, e?.context?.logs].flat().filter((l): l is string => typeof l === "string")].join("\n");
-  const custom = new RegExp(`Program ${options.program ?? MIMIR_PROGRAM} failed: custom program error: 0x([0-9a-f]+)`, "i").exec(logs);
+  const custom = new RegExp(`Program ${options.program ?? MIMIR_MAINNET_PROGRAM} failed: custom program error: 0x([0-9a-f]+)`, "i").exec(logs);
   if (!custom) return other("UNKNOWN", "never");
   const code = parseInt(custom[1]!, 16), retry = retryOfProgramCode(code);
   return new MimirError(code, `Mimir program error ${code} (Custom${code})`, retry, { name: `Custom${code}`, cause: error });
 };
-const MIMIR_PROGRAM = "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR";
 const NOW_CODES = new Set([15, 50, 56, 59]), LATER_CODES = new Set([16, 28, 29, 30, 31, 32, 33, 93, 129, 130]);
 /** @internal The retry of a Mimir program error number. */
 export const retryOfProgramCode = (code: number): MimirRetry => NOW_CODES.has(code) ? "now" : code === 14 ? "after-refresh" : LATER_CODES.has(code) ? "later" : "never";

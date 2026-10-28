@@ -14,8 +14,8 @@ export async function apiGet<T>(api: string | undefined, path: string, fetcher: 
   let waited = 0;
   for (let attempt = 0; ; attempt++) {
     let res: Response;
-    try { res = await fetcher(url, { ...(payload === undefined ? { headers: { accept: "application/json" } } : { method: "POST", headers: { accept: "application/json", "content-type": "application/json" }, body: JSON.stringify(payload) }), redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) }); }
-    catch (e) { throw new MimirError("RPC", `the Mimir API is unreachable`, "later", { cause: e, hint: "Retry in a few seconds, or pass your own rpc for on-chain reads and pool discovery: new Mimir({ rpc })." }); }
+    try { res = await fetcher(url, { method: payload ? "POST" : "GET", headers: payload ? { accept: "application/json", "content-type": "application/json" } : { accept: "application/json" }, body: payload ? JSON.stringify(payload) : null, redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) }); }
+    catch (e) { throw new MimirError("RPC", `the Mimir API is unreachable`, "later", { cause: e, hint: "Retry in a few seconds, or pass your own rpc: new Mimir({ rpc })." }); }
     if ((res.status === 429 || res.status === 503) && attempt < 2) {
       const h = res.headers.get("retry-after")?.trim() ?? "";
       const delay = /^\d+$/.test(h) ? Number(h) * 1000 : 1000 * 2 ** attempt;
@@ -30,9 +30,6 @@ export async function apiGet<T>(api: string | undefined, path: string, fetcher: 
       e?.hint ? { hint: e.hint } : retry === "later" ? { hint: `Retry in ${wait ?? "a few"} s, or pass your own rpc: new Mimir({ rpc }).` } : undefined);
   }
 }
-
-/** `apiGet` as a POST with a JSON body. */
-export const apiPost = <T>(api: string | undefined, path: string, body: unknown, fetcher: typeof fetch = fetch): Promise<T> => apiGet<T>(api, path, fetcher, body);
 
 type PriceJson = Record<string, unknown> & { usdc?: { price: number } | null };
 const big = (x: unknown) => (x === null || x === undefined ? null : BigInt(x as string));
@@ -64,8 +61,8 @@ export type PoolItem = { pool: string; venue: string; programId: string; quoteRe
 /** The API routes the SDK reads: the only place their names and shapes live. */
 export const api = {
   prices: async (base: string | undefined, feeds: readonly string[], f?: typeof fetch) =>
-    (await apiPost<{ v: 1; observedSlot: string | null; items: ({ input: string; feed: PriceJson } | { input: string; error: { code: string; message?: string; retry?: MimirRetry; hint?: string } })[] }>(
-      base, "/v1/feeds", { feeds }, f)).items,
+    (await apiGet<{ v: 1; observedSlot: string | null; items: ({ input: string; feed: PriceJson } | { input: string; error: { code: string; message?: string; retry?: MimirRetry; hint?: string } })[] }>(
+      base, "/v1/feeds", f, { feeds })).items,
   tokens: async (base: string | undefined, q: string, f?: typeof fetch) =>
     (await apiGet<{ v: 1; items: TokenItem[] }>(base, `/v1/tokens/search?q=${encodeURIComponent(q)}`, f)).items,
   pools: async (base: string | undefined, mint: string, quote: "USDC" | "SOL", f?: typeof fetch): Promise<PoolItem[]> =>
