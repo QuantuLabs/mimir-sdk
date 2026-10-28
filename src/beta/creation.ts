@@ -70,6 +70,7 @@ import { buildMimirBetaComputeUnitLimitInstruction, decodeMimirBetaLiveFeed, dec
 import { MIMIR_NATIVE_CLOCK_ADDRESS, mimirExecutableGenerationPins } from "../internal/nativeMonoRefreshCore.js";
 import { mimirBetaCallerPrefixViolationV1 } from "./callerPrefixIsolation.js";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
+import { quoteTxV1Fee } from "../create/txv1-fee.js";
 import { conservativeMintOracleSourceConfigFloor } from "../math.js";
 import {
   authenticateMimirBetaReviewedStep,
@@ -1528,7 +1529,7 @@ async function estimateFundingCosts(args: {
   for (const { instructions } of args.steps) {
     const transaction = await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: blockhash.blockhash,
       lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions });
-    const response = await rpc.getFeeForMessage(base64(transaction.serializedMessage), { commitment: "confirmed" }).send();
+    const response = await quoteTxV1Fee(rpc as never, transaction, { commitment: "confirmed" });
     if (!response || typeof response !== "object") betaError("RPC_CONTEXT_MISMATCH", "message fee response malformed");
     const record = response as Record<string, unknown>;
     const context = record.context && typeof record.context === "object" ? record.context as Record<string, unknown> : null;

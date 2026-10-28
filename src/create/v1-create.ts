@@ -1,4 +1,5 @@
 import { getAddressDecoder, getAddressEncoder, type Address } from '@solana/kit';
+import { quoteTxV1Fee } from './txv1-fee.js';
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, decodeV1Descriptor } from '../v1/decoders.js';
 import { deriveMimirV1ClassicFeedId, deriveMimirV1CompositeFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1FreeClassicVariant, findMimirV1GenerationCounterPda, findMimirV1OneCharAllowancePda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, computeMimirV1CompositeActivationFeeLamports, computeMimirV1TickerTariff, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction } from '../v1/build.js';
 import { findMimirV1SolFeedPda, planMimirV1CompositeCreationFromFeeds, mimirV1CompositeParamRows } from '../v1/composite.js';
@@ -181,7 +182,7 @@ async function fundingCosts(deps: V1CreationDependencies, authority: Address, st
     const tx = await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: block.value.blockhash,
       lastValidBlockHeight: BigInt(block.value.lastValidBlockHeight), instructions: [mimirComputeUnitLimitInstruction(CREATE_COMPUTE_UNIT_LIMIT), ...step.core] });
     if (!rpc.getFeeForMessage) throw new Error('Creation fee estimation is unavailable');
-    const fee = await rpc.getFeeForMessage(btoa(String.fromCharCode(...tx.serializedMessage)), { commitment: 'confirmed' }).send() as { context: { slot: bigint }; value: bigint | null };
+    const fee = await quoteTxV1Fee(rpc as never, tx, { commitment: 'confirmed' });
     if (fee.value === null || BigInt(fee.value) < 0n || BigInt(fee.context.slot) < read.slot) throw new Error('Creation fee estimate is unavailable or stale');
     networkFeeLamports += BigInt(fee.value);
     observedSlot = BigInt(fee.context.slot) > observedSlot ? BigInt(fee.context.slot) : observedSlot;

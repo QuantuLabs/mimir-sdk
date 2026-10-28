@@ -648,7 +648,7 @@ describe('confirmed context floors on the SOL purchase build', () => {
     const purchase = await prepareCollateralPurchase({ ...args, rpc: { ...(args.rpc as object), getLatestBlockhash, getFeeForMessage } as never });
     expect(getLatestBlockhash).toHaveBeenCalledWith({ commitment: 'confirmed', minContextSlot: 20n });
     expect(getFeeForMessage).toHaveBeenCalledWith(expect.any(String), { commitment: 'confirmed', minContextSlot: 20n });
-    expect(purchase.networkFeeLamports).toBe(5_000n);
+    expect(purchase.networkFeeLamports).toBe(5_000n + purchase.transaction.config.priorityFeeLamports!);
   });
 
   it('refuses a blockhash below the journey floor through the current-terms path', async () => {

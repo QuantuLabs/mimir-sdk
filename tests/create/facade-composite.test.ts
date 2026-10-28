@@ -32,7 +32,7 @@ const accounts = new Map<string, Uint8Array>([...claims, [feeds.AAA!, classic(fe
 const wire = (data?: Uint8Array) => data ? { owner: program, executable: false, lamports: 1, rentEpoch: 0, space: data.length, data: [Buffer.from(data).toString('base64'), 'base64'] } : null;
 const fetched = globalThis.fetch;
 const reads = (async (_u: unknown, init: { body: string }) => { const { id, method, params } = JSON.parse(init.body);
-  const value = method === 'getMultipleAccounts' ? params[0].map((a: string) => wire(accounts.get(a))) : wire(accounts.get(params[0]));
+  const value = method === 'getFeeForMessage' ? 5000 : method === 'getMultipleAccounts' ? params[0].map((a: string) => wire(accounts.get(a))) : wire(accounts.get(params[0]));
   return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 1 }, value } }); }) as never;
 globalThis.fetch = reads;
 const args = { payer, ticker: 'MYIDX', quote: 'USDC' as const, rpc: 'http://127.0.0.1:1/?key=SECRET', components: [{ feed: 'AAA', quantity: '1' }, { feed: 'BBB', quantity: '0.5' }] };
@@ -79,6 +79,7 @@ outcome = () => ({ root: { feed: root, feedId: payer }, next: { operationId: 'ro
 const createOnly = { ...plan, steps: [plan.steps[1]!] };
 const [a, b] = [await prepareComposite(createOnly, 0), await prepareComposite(createOnly, 0)];
 assert.deepEqual([a.kind, a.review.reviewHash, b.review.reviewHash, a.review.firstPrice], ['create+price', 'h1', 'h1', true]);
+assert.deepEqual([a.review.networkFeeLamports, a.review.debitLamports], [5_000n + transaction.config.priorityFeeLamports!, 5_000n + transaction.config.priorityFeeLamports!]);
 root = payer;
 await assert.rejects(prepareComposite(createOnly, 0), (e: { code?: string }) => e.code === 'PLAN_STALE');
 root = composite;
