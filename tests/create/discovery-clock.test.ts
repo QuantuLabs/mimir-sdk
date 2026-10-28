@@ -68,4 +68,18 @@ for (const bad of [(n: number) => n >= 1 ? 1 : 0, (n: number) => n >= 2 ? -1 : 0
   const split = await resolveEligiblePoolsSplit(rpc(bad) as never, fixtureAddress(180), fixtureAddress(220), [pool]).catch((e) => e);
   assert.ok(split instanceof MimirError && split.retry === 'later', 'the split path surfaces the skew error, never an empty list');
 }
+// A Clock entry that does not decode is the inauthentic-Clock refusal, mapped to the same retryable RPC error; the split path never answers [].
+{
+  const bad = rpc(() => 0), original = bad.getMultipleAccounts;
+  bad.getMultipleAccounts = (xs, c) => ({ send: async () => {
+    const result = await original(xs, c).send(), index = xs.indexOf(CLOCK);
+    if (index !== -1) (result.value[index] as { owner: string }).owner = 'not-a-base58-address';
+    return result;
+  } });
+  const error = await resolve(bad).catch((e) => e);
+  assert.ok(error instanceof MimirError && error.code === 'RPC' && error.retry === 'later', String(error));
+  assert.match(String((error.cause as Error).message), /cohort Clock is not authentic/);
+  const split = await resolveEligiblePoolsSplit(bad as never, fixtureAddress(180), fixtureAddress(220), [pool]).catch((e) => e);
+  assert.ok(split instanceof MimirError && split.code === 'RPC' && split.retry === 'later', 'malformed Clock surfaces, never an empty list');
+}
 console.log('discovery-clock: OK');

@@ -1498,6 +1498,12 @@ console.log("beta reconciliation tests passed");
   await reject(legacyWire, receiptMessage, legacyResponse(legacyWire), bs58.encode(badSignature));
   await reject(legacyOf(receiptMessage, [signatureBytes], { blockhash: bs58.encode(Uint8Array.from({ length: 32 }, () => 5)) }));
   await reject(legacyOf(receiptMessage, [signatureBytes], { data: 8 }));
+  // Only a canonical `legacy` message: a redundant-zero account-count shortvec and a lookup-free v0 labeled legacy are refused.
+  const countOffset = 1 + getCompiledTransactionMessageDecoder().decode(receiptMessage).header.numSignerAccounts * 64 + 3;
+  await reject(Uint8Array.from([...legacyWire.slice(0, countOffset), legacyWire[countOffset]! | 0x80, 0, ...legacyWire.slice(countOffset + 1)]));
+  const decodedLegacy = getTransactionDecoder().decode(legacyWire);
+  const asV0 = { ...getCompiledTransactionMessageDecoder().decode(decodedLegacy.messageBytes), version: 0, addressTableLookups: [] };
+  await reject(new Uint8Array(getTransactionEncoder().encode({ ...decodedLegacy, messageBytes: getCompiledTransactionMessageEncoder().encode(asV0 as never) } as never)));
   await reject(legacyWire, receiptMessage, { ...legacyResponse(legacyWire), meta: { ...rawResponse(null).meta, fee: -1 } });
   await reject(legacyWire, receiptMessage, { ...legacyResponse(legacyWire), transaction: [base64(legacyWire), "base58"] });
   await assert.rejects(() => observeMimirBetaReceipt({ rpc: { ...rpc, getTransaction: () => ({ send: async () =>

@@ -3,6 +3,7 @@ import { createInjectedPoolDiscovery, type MimirBetaEligiblePool } from '../beta
 import { mimirBetaCapturePoolCoreLayout, mimirBetaCaptureScanDescriptors } from '../beta/capture.js';
 import { decodeMimirBetaCaptureRpcAccount, readMimirBetaAccountCohort, type MimirBetaFinalizedRpc } from '../beta/rpc.js';
 import { isMimirBetaCohortNotConverged } from '../chunkedAccounts.js';
+import { MimirBetaError } from '../beta/errors.js';
 import { MimirError } from '../easy/error.js';
 import { MIMIR_MAINNET_EVIDENCE_TTL_SLOTS, MIMIR_MAINNET_MAX_SCAN_RESULTS_PER_FAMILY } from './policy.js';
 
@@ -16,8 +17,11 @@ async function accounts(rpc: Rpc, xs: readonly Address[], minContextSlot?: bigin
 
 const CLOCK = 'SysvarC1ock11111111111111111111111111111111' as Address;
 const SKEW_HINT = "Your RPC provider's clock stayed a slot out of step with the accounts it returned, over four paced reads. Retry in a few seconds, or use another RPC.";
+const CLOCK_HINT = "Your RPC provider returned a malformed Clock account. Retry in a few seconds, or use another RPC.";
 const skew = <T>(p: Promise<T>) => p.catch((e) => {
-  throw isMimirBetaCohortNotConverged(e) ? new MimirError('RPC', 'RPC clock out of step with its accounts', 'later', { hint: SKEW_HINT, cause: e }) : e;
+  if (isMimirBetaCohortNotConverged(e)) throw new MimirError('RPC', 'RPC clock out of step with its accounts', 'later', { hint: SKEW_HINT, cause: e });
+  if (e instanceof MimirBetaError && e.message === 'RPC_CONTEXT_MISMATCH:cohort Clock is not authentic') throw new MimirError('RPC', 'RPC Clock account is not authentic', 'later', { hint: CLOCK_HINT, cause: e });
+  throw e;
 });
 
 /** The SDK's own eligibility (captured layouts, read plans, evidence) over the given pool addresses, read from `rpc`. */
