@@ -41,8 +41,9 @@ export type CreateFeedArgs = {
 };
 export type FeedPlan = Facade.FeedPlan & { symbol: string };
 export type IndexArgs = { ticker: string; components: Record<string, number | string> | Facade.CompositeComponent[]; quote?: "USDC" | "SOL"; onStep?: (event: CreateEvent) => unknown; after?: Resume };
-type Resume = readonly { kind: string; signature: string }[];
-export type StepReceiptJson = { kind: StepKind; signature: string; slot: string };
+type Resume = Facade.CreateOptions["after"];
+/** `lastValidBlockHeight`: set on a sent step whose outcome is unknown (slot "0"); until the chain passes it, the step may still land. */
+export type StepReceiptJson = { kind: StepKind; signature: string; slot: string; lastValidBlockHeight?: string };
 /** The next unsigned step of a server-built creation, JSON-safe: no secret, no RPC URL. */
 export type UnsignedStep = { kind: StepKind; index: number; of: number; payer: string; feed: string; transaction: string; lastValidBlockHeight: string;
   review: { debitSol: string; networkFeeSol: string; colaMinOutRaw?: string; firstPrice: boolean; reviewHash: string } };

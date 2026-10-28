@@ -43,7 +43,7 @@ export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, pre
     if (landed && !landed.err && landed.confirmationStatus === "finalized") slot = landed.slot;
     else {
       // A sent purchase comes back unverified (slot 0) in `signatures`: pass them as `resume.after` and the next call checks it on chain before any new buy.
-      const signatures = buy ? [...after, { kind, signature, slot: "0" }] : undefined;
+      const signatures = buy ? [...after, { kind, signature, slot: "0", lastValidBlockHeight: String(tx.lastValidBlockHeight) }] : undefined;
       const sent = await submit(rpc, rpcUrl.replace(/^http/, "ws"), signed, signature, tx.lastValidBlockHeight, undefined, rebroadcastMs)
         .catch((cause) => { throw new MimirError("PENDING", `${kind} ${signature} was sent; its outcome is unknown`, "later", { cause, signatures }); });
       if (sent.outcome === "timeout") throw new MimirError("PENDING", `${kind} ${signature} was sent; its outcome is unknown`, "later", { signatures });

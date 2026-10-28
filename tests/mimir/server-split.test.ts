@@ -90,7 +90,7 @@ sends.length = 0; landed.clear(); wires.clear(); created = false;
 const start2 = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address });
 pendingOnce = 'throw';
 const thrown = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: start2, signed: await browser.sign(start2.step) }).catch((e: MimirError) => e) as MimirError;
-assert.deepEqual([thrown.code, thrown.retry, JSON.parse(JSON.stringify(thrown.signatures))], ['PENDING', 'later', [{ kind: 'buy-cola', signature: sends[0], slot: '0' }]], 'a thrown wait is PENDING with the buy');
+assert.deepEqual([thrown.code, thrown.retry, JSON.parse(JSON.stringify(thrown.signatures))], ['PENDING', 'later', [{ kind: 'buy-cola', signature: sends[0], slot: '0', lastValidBlockHeight: '99' }]], 'a thrown wait is PENDING with the buy');
 const resumed2 = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...start2, after: thrown.signatures! } });
 assert.deepEqual([resumed2.step.kind, sends.length], ['create+price', 1], 'no second buy');
 // B4 (SP2/SP3): the reuse check cannot read the chain -> PENDING later with the buy kept, never a new buy.
