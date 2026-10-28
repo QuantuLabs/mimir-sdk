@@ -36,9 +36,12 @@ export type CreateFeedArgs = {
   /** "new": create another feed when one exists for this token. */
   variant?: "new";
   onStep?: (event: CreateEvent) => unknown;
+  /** Resume: the `signatures` of an interrupted run (or its error's); a COLA purchase that landed there is reused, never bought again. */
+  after?: Resume;
 };
 export type FeedPlan = Facade.FeedPlan & { symbol: string };
-export type IndexArgs = { ticker: string; components: Record<string, number | string> | Facade.CompositeComponent[]; quote?: "USDC" | "SOL"; onStep?: (event: CreateEvent) => unknown };
+export type IndexArgs = { ticker: string; components: Record<string, number | string> | Facade.CompositeComponent[]; quote?: "USDC" | "SOL"; onStep?: (event: CreateEvent) => unknown; after?: Resume };
+type Resume = readonly { kind: string; signature: string }[];
 export type StepReceiptJson = { kind: StepKind; signature: string; slot: string };
 /** The next unsigned step of a server-built creation, JSON-safe: no secret, no RPC URL. */
 export type UnsignedStep = { kind: StepKind; index: number; of: number; payer: string; feed: string; transaction: string; lastValidBlockHeight: string;
@@ -206,7 +209,7 @@ export class Mimir {
         (plan, i) => f.prepareStep(plan as Facade.FeedPlan, i),
         async (feed, payer) => (await (await import("./create/token.js")).existingFeeds(args.mint, this.#txRpc)).some((e) => e.feed === feed && e.creator === payer));
       const payer = this.#payer();
-      return await this.#run(() => this.#plan(args, payer), (plan, opts) => f.createFeed(plan as Facade.FeedPlan, opts), args.onStep);
+      return await this.#run(() => this.#plan(args, payer), (plan, opts) => f.createFeed(plan as Facade.FeedPlan, opts), args.onStep, args.after ?? args.resume?.after);
     } catch (e) { return f.typed(e); }
   }
 
@@ -232,16 +235,16 @@ export class Mimir {
       if (args.skipSend) return await this.#server(args as IndexArgs & SplitArgs, plan, (p, i) => f.prepareComposite(p as Facade.CompositePlan, i),
         (feed) => f.claimsFeed(f.facadeRpc(this.#txRpc), args.ticker, feed));
       const payer = this.#payer();
-      return await this.#run(() => plan(payer), (p, opts) => f.createComposite(p as Facade.CompositePlan, opts), args.onStep);
+      return await this.#run(() => plan(payer), (p, opts) => f.createComposite(p as Facade.CompositePlan, opts), args.onStep, args.after ?? args.resume?.after);
     } catch (e) { return f.typed(e); }
   }
 
   async #run(plan: () => Promise<Facade.FeedPlan | Facade.CompositePlan>, run: (plan: Facade.FeedPlan | Facade.CompositePlan, opts: Facade.CreateOptions) => Promise<Facade.FeedReceipt>,
-    onStep?: (event: CreateEvent) => unknown): Promise<CreatedFeed> {
+    onStep?: (event: CreateEvent) => unknown, after?: Resume): Promise<CreatedFeed> {
     for (let attempt = 0; ; attempt++) {
       const p = await plan();
       let spent = 0n;
-      const receipt = await run(p, { rpc: this.#txRpc, rebroadcastMs: this.#rpc ? 1_000 : 2_000, ...(onStep ? { onStep } : {}),
+      const receipt = await run(p, { rpc: this.#txRpc, rebroadcastMs: this.#rpc ? 1_000 : 2_000, ...(onStep ? { onStep } : {}), ...(after?.length ? { after } : {}),
         sign: async (step) => { const wire = await this.#sign(step); spent += step.review.debitLamports; return wire; } });
       const signatures = receipt.signatures;
       if (receipt.state === "ready" && receipt.price) {

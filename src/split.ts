@@ -8,16 +8,19 @@ import type { ServerStep, StepReceiptJson } from "./mimir.js";
 export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, prepare, bound, toUsdc }: { args: { resume?: ServerStep; signed?: string }; payer: string; rpcUrl: string;
   rebroadcastMs: number; plan: (payer: string) => Promise<FeedPlan | CompositePlan>; prepare: (plan: FeedPlan | CompositePlan, index: number) => Promise<StepToSign>;
   bound: (feed: string, payer: string) => Promise<boolean>; toUsdc: (prices: Price[]) => Promise<Price[]> }): Promise<ServerStep> {
-  const { submit, facadeRpc, admitSigned, createdAndPriced, stepJson, unsignedFromWire, wireFacts, boughtBy } = await import("./create/facade.js");
+  const { submit, facadeRpc, admitSigned, createdAndPriced, stepJson, unsignedFromWire, wireFacts, landedBuy } = await import("./create/facade.js");
   const { fromBase64 } = await import("./beta/bytes.js");
   const rpc = facadeRpc(rpcUrl), after: StepReceiptJson[] = [];
-  let bought = false;
   const finalized = async (signature: string) => (await rpc.getSignatureStatuses([signature as never], { searchTransactionHistory: true }).send()).value[0];
+  // A buy-cola receipt may be unverified (sent, then PENDING or EXPIRED): it counts once it landed; one that never landed is bought again.
+  const reused = await landedBuy(rpc, args.resume?.after ?? [], payer);
+  if (reused) after.push({ kind: "buy-cola", signature: reused.signature, slot: String(reused.slot) });
+  let bought = !!reused;
   for (const r of args.resume?.after ?? []) {
+    if (r.kind === "buy-cola") continue;
     const status = await finalized(r.signature);
     if (!status || status.err || status.confirmationStatus !== "finalized") throw new MimirError("INVALID_INPUT", `receipt ${r.signature} is not a finalized success on chain`, "never");
     after.push({ kind: r.kind, signature: r.signature, slot: String(status.slot) });
-    if (r.kind === "buy-cola" && !bought) bought = await boughtBy(rpc, r.signature, payer);
   }
   // The full-purchase rule starts every pre-CREATE plan with buy-cola: once one landed, the next step is the one after it.
   const skip = (p: FeedPlan | CompositePlan) => bought && p.steps[0]?.kind === "buy-cola" ? 1 : 0;
@@ -40,8 +43,10 @@ export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, pre
     if (landed && !landed.err && landed.confirmationStatus === "finalized") slot = landed.slot;
     else {
       const sent = await submit(rpc, rpcUrl.replace(/^http/, "ws"), signed, signature, tx.lastValidBlockHeight, undefined, rebroadcastMs);
-      if (sent.outcome === "timeout") throw new MimirError("PENDING", `${kind} ${signature} was sent; its outcome is unknown`, "later");
-      if (sent.outcome !== "confirmed") throw new MimirError(sent.outcome === "expired" ? "EXPIRED" : "RPC", `${kind} ${signature} ${sent.outcome}`, sent.outcome === "expired" ? "now" : "later");
+      // A sent purchase comes back unverified (slot 0) in `signatures`: pass them as `resume.after` and the next call checks it on chain before any new buy.
+      const signatures = buy ? [...after, { kind, signature, slot: 0n }].map((r) => ({ ...r, slot: BigInt(r.slot) })) : undefined;
+      if (sent.outcome === "timeout") throw new MimirError("PENDING", `${kind} ${signature} was sent; its outcome is unknown`, "later", signatures ? { signatures } : undefined);
+      if (sent.outcome !== "confirmed") throw new MimirError(sent.outcome === "expired" ? "EXPIRED" : "RPC", `${kind} ${signature} ${sent.outcome}`, sent.outcome === "expired" ? "now" : "later", signatures ? { signatures } : undefined);
       slot = sent.slot;
     }
     after.push({ kind, signature, slot: String(slot) });

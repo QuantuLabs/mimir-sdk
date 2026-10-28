@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.6 - 2026-10-28
+
+### Fixed
+
+- A landed transaction is no longer reported `EXPIRED`: a lagging node or a rate-limited status read counts as unknown, and `expired` needs a status read at or past the expiry slot. A finalized wait polls at once instead of waiting for the WebSocket.
+
+### Added
+
+- Resume without buying COLA twice: `createFeed` / `createIndex` take `after` (or `resume.after`); a COLA purchase that landed there is reused. Receipts and errors carry every sent signature (slot `0` while unconfirmed).
+- Server split: a `buy-cola` that ends `PENDING` or `EXPIRED` returns its signature on the error; passed back in `resume.after`, it is checked on chain before any new purchase.
+
 ## 0.7.5 - 2026-10-28
 
 ### Fixed

@@ -12,7 +12,8 @@ type Socket = Pick<WebSocket, 'send' | 'close'> & {
 export interface ConfirmSignatureArgs {
   readonly wsUrl: string | undefined;
   readonly signature: string;
-  readonly getStatus: (signature: string, searchTransactionHistory?: true) => Promise<SignatureStatus>;
+  /** `undefined` = unknown (transport error, a read behind the expiry fence): never taken as absent. */
+  readonly getStatus: (signature: string, searchTransactionHistory?: true) => Promise<SignatureStatus | undefined>;
   readonly expired?: () => Promise<boolean>;
   readonly onProcessed?: () => void;
   readonly commitment?: 'processed' | 'confirmed' | 'finalized';
@@ -84,11 +85,12 @@ export function confirmSignature(args: ConfirmSignatureArgs): Promise<SignatureO
     };
     const check = async (): Promise<void> => {
       try {
-        if (apply(await args.getStatus(args.signature)) || done) return;
+        if (apply(await args.getStatus(args.signature) ?? null) || done) return;
         if (args.expired && await args.expired()) {
           disarm();
-          if (apply(await args.getStatus(args.signature, true)) || done) return;
-          if (!processed) finish('expired');
+          const history = await args.getStatus(args.signature, true);
+          if (apply(history ?? null) || done) return;
+          if (!processed && history === null) finish('expired');
         }
       } catch (error) { finish({ error }); }
     };
@@ -114,6 +116,7 @@ export function confirmSignature(args: ConfirmSignatureArgs): Promise<SignatureO
     try {
       socket = (args.socketFactory ?? ((url) => new WebSocket(url) as unknown as Socket))(args.wsUrl);
     } catch { void poll(); return; }
+    if (args.commitment === 'finalized' && args.expired) void poll();
     const subscriptions = new Map<number, 'processed' | 'confirmed' | 'finalized'>();
     const fallback = () => { if (!done) void poll(); };
     socket.onerror = fallback;
@@ -122,7 +125,7 @@ export function confirmSignature(args: ConfirmSignatureArgs): Promise<SignatureO
       for (const [id, commitment] of [[1, 'processed'], [2, 'confirmed'], ...(args.commitment === 'finalized' ? [[3, 'finalized'] as const] : [])] as const) {
         socket!.send(JSON.stringify({ jsonrpc: '2.0', id, method: 'signatureSubscribe', params: [args.signature, { commitment }] }));
       }
-      if (args.commitment === 'finalized' && args.expired) void poll(); else void check();
+      if (!(args.commitment === 'finalized' && args.expired)) void check();
     };
     socket.onmessage = ({ data }) => {
       let message: { id?: number; result?: unknown; error?: unknown; method?: string; params?: { subscription?: number; result?: { context?: { slot?: unknown }; value?: { err?: unknown } | string } } };

@@ -45,7 +45,9 @@ r = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume:
 assert.deepEqual([r.state, r.step.kind, r.step.index, r.step.of, r.after.map((a: { kind: string }) => a.kind)], ['sign', 'create+price', 2, 2, ['buy-cola']]);
 const again = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: first, signed: signed1 });
 assert.deepEqual([sends.length, again.step.kind], [1, 'create+price'], 'a re-POST of a landed buy-cola re-plans and is not sent again');
-await assert.rejects(post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...r, after: [{ kind: 'buy-cola', signature: 'lie', slot: '1' }] }, signed: await browser.sign(r.step) }),
+const lie = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...r, after: [{ kind: 'buy-cola', signature: 'lie', slot: '1' }] } });
+assert.deepEqual([lie.step.kind, lie.after, sends.length], ['buy-cola', [], 1], 'a buy-cola receipt that never landed gives no credit: the buy is planned again');
+await assert.rejects(post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...r, after: [{ kind: 'create+price', signature: 'lie', slot: '1' }] }, signed: await browser.sign(r.step) }),
   (e: MimirError) => e.code === 'INVALID_INPUT' && /not a finalized success/.test(e.message));
 await assert.rejects(new Mimir({ wallet: Keypair.generate() }).sign(r.step), (e: MimirError) => e.code === 'INVALID_INPUT', 'another wallet cannot sign this step');
 const foreign = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { state: 'ready', feed: 'Other11111111111111111111111111111111111111', after: [{ kind: 'create+price', signature: sends[0], slot: '5' }] } });
@@ -73,4 +75,14 @@ let n = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address });
 const kinds: string[] = [];
 while (n.state === 'sign' && kinds.length < 5) { kinds.push(n.step.kind); n = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: n, signed: await browser.sign(n.step) }); }
 assert.deepEqual([kinds, n.state, sends.length], [['buy-cola', 'create', 'first-price'], 'ready', 3], 'a non-fused create is sent once, then first-price');
+// R3: a buy-cola that ends PENDING returns its signature; once it lands, the re-POST with it in `after` goes to CREATE, never a second buy.
+sends.length = 0; landed.clear(); wires.clear(); created = unpriced = nonFused = false;
+const start = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address });
+pendingOnce = true;
+const pending = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: start, signed: await browser.sign(start.step) }).catch((e: MimirError) => e);
+assert.deepEqual([(pending as MimirError).code, (pending as MimirError).signatures?.map((s) => [s.kind, s.signature])], ['PENDING', [['buy-cola', sends[0]]]], 'a PENDING buy returns its signature');
+const resumed = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...start, after: (pending as MimirError).signatures!.map((s) => ({ ...s, slot: String(s.slot) })) } });
+assert.deepEqual([resumed.step.kind, resumed.after.map((a: { kind: string }) => a.kind), sends.length], ['create+price', ['buy-cola'], 1], 'the landed buy is reused');
+const done = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: resumed, signed: await browser.sign(resumed.step) });
+assert.deepEqual([done.state, sends.length], ['ready', 2], 'one buy, then CREATE');
 console.log('mimir server split: ok');

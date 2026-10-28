@@ -93,7 +93,24 @@ Options: `ticker` (override), `quote` (`"USDC"` or `"SOL"` forces the pool quote
 
 Wallets: a 64-byte secret key (a Solana CLI key file as JSON, a `Uint8Array` or base58), a web3.js `Keypair`, a WebCrypto Ed25519 `CryptoKeyPair`, a `@solana/kit` signer, a Wallet Standard wallet, a wallet-adapter (`useWallet().wallet`), or `{ address, sign(step) }`. Mimir create transactions are Transaction v1: a wallet that cannot sign them is refused with `WALLET_UNSUPPORTED`. A secret key stays inside the instance: `JSON.stringify(mimir)` is `{ mode, cluster, address }`.
 
-A classic SOL-paid feed takes 2 approvals: `buy-cola`, then `create+price`. If the wallet declines the second, calling `createFeed` again starts over and buys the ticker COLA again; the server split resumes from `after`.
+A classic SOL-paid feed takes 2 approvals: `buy-cola`, then `create+price`.
+
+### Resume after an interruption
+
+If a creation stops after the COLA purchase (the wallet declines the second approval, the network drops, the app closes), the error carries `signatures`. Pass them back as `after`: the COLA already bought is reused, and only the remaining steps are signed.
+
+```ts
+import { Mimir, MimirError } from "@quantulabs/mimir-sdk";
+declare const wallet: unknown;
+const mimir = new Mimir({ wallet, rpc: process.env.RPC }), mint = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
+try {
+  await mimir.createFeed({ mint });
+} catch (e) {
+  if (e instanceof MimirError && e.signatures?.length) await mimir.createFeed({ mint, after: e.signatures });
+}
+```
+
+Save `signatures` if you want to resume later. A new creation always buys its own COLA. With the server split, pass the error's `signatures` as `resume.after`.
 
 ### Server + browser
 
