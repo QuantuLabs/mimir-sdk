@@ -634,3 +634,44 @@ it('explicit current-terms preparation replaces refused terms while retaining th
   expect(context.slot).toBe(101n);
   expect(() => context.observe(100n)).toThrow(ReviewIntentChangedError);
 });
+
+it('S3 the facade plan reads its tariff from the AdminConfig account, and the split starts on that full-purchase plan', async () => {
+  const { mock } = await import('node:test'), { fakeRpc } = await import('../mimir/fixtures.js'), Policy = await import('../../src/create/policy.js');
+  const Discovery = await import('../../src/create/discovery.js');
+  const { c, pool, store } = await classicCase(23);
+  const { rpc } = await chain(store, 10_000n);
+  const plain = (v: unknown): unknown => typeof v === 'bigint' ? Number(v) : Array.isArray(v) ? v.map(plain) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plain(x)])) : v;
+  const server = await fakeRpc(async (method, params) => plain(await (rpc as Record<string, (...a: unknown[]) => { send: () => Promise<unknown> }>)[method]!(...params).send()));
+  mock.module(new URL('../../src/create/policy.ts', import.meta.url).href, { namedExports: { ...Policy, MIMIR_MAINNET_COLLATERAL_MINT: cola,
+    MIMIR_MAINNET_DEPLOYMENT: { ...Policy.MIMIR_MAINNET_DEPLOYMENT, mimirProgramId: programId } } });
+  mock.module(new URL('../../src/create/discovery.ts', import.meta.url).href, { namedExports: { ...Discovery, resolveEligiblePoolsSplit: async () => [pool] } });
+  const Refresh = await import('../../src/v1/refresh.js');
+  mock.module(new URL('../../src/v1/refresh.ts', import.meta.url).href, { namedExports: { ...Refresh, mimirV1RowVectors: async (_c: unknown, rows: never) => rowVectors(rows) } });
+  const { prepareFeed } = await import('../../src/create/facade.js');
+  try {
+    const plan = await prepareFeed({ payer, ticker: 'SOLX', baseMint: c.baseMint, quote: 'USDC', pools: [pool.pool], recipe: 'native-bounded', rpc: server.url });
+    expect([plan.steps.map((s) => s.kind), plan.tariffColaRaw]).toEqual([['buy-cola', 'create+price'], 500n]);
+    // The server split on that real plan: one buy, then create+price, also when the landed buy is replayed from `after`.
+    const Facade = await import('../../src/create/facade.js'), Token = await import('../../src/create/token.js');
+    const { Keypair } = await import('@solana/web3.js'), { compileMimirBetaTransactionV1 } = await import('../../src/beta/transactionV1.js');
+    const kp = Keypair.fromSeed(new Uint8Array(32).fill(5)), me = kp.publicKey.toBase58(), sends: string[] = [], wires = new Map<string, string>();
+    const wire = (program: string) => compileMimirBetaTransactionV1({ feePayer: me as never, recentBlockhash: '11111111111111111111111111111111', lastValidBlockHeight: 99n,
+      instructions: [{ programAddress: program as never, accounts: [{ address: me as never, isSigner: true, isWritable: true }], data: Uint8Array.of(1) }] });
+    mock.module(new URL('../../src/create/token.ts', import.meta.url).href, { namedExports: { ...Token,
+      resolveToken: async (mint: string) => ({ mint, symbol: 'SOLX', verified: true, warnings: [] }), existingFeeds: async () => [] } });
+    mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { namedExports: { ...Facade,
+      facadeRpc: () => ({ getSignatureStatuses: ([x]: string[]) => ({ send: async () => ({ value: [wires.has(x) ? { slot: 5, err: null, confirmationStatus: 'finalized' } : null] }) }),
+        getTransaction: (x: string) => ({ send: async () => wires.has(x) ? { transaction: [wires.get(x), 'base64'] } : null }) }),
+      submit: async (_r: unknown, _w: string, signed: Uint8Array, signature: string) => { sends.push(signature); wires.set(signature, Buffer.from(signed).toString('base64')); return { outcome: 'confirmed', slot: 5n }; },
+      prepareStep: async (p: { steps: { kind: string }[] }, i: number) => ({ kind: p.steps[i]!.kind, index: i,
+        transaction: await wire(p.steps[i]!.kind === 'buy-cola' ? 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4' : 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr'),
+        review: { debitLamports: 1n, networkFeeLamports: 1n, writes: [], firstPrice: i > 0, reviewHash: 'h', simulation: {} } }) } });
+    const { Mimir } = await import('../../src/mimir.js');
+    const srv = new Mimir({ rpc: server.url }), browser = new Mimir({ wallet: kp });
+    const post = async (body: object) => JSON.parse(JSON.stringify(await srv.createFeed({ mint: c.baseMint, pools: [pool.pool], ticker: 'SOLX', skipSend: true, payer: me, ...body } as never)));
+    const first = await post({});
+    const second = await post({ resume: first, signed: await browser.sign(first.step) });
+    const replay = await post({ resume: { ...second, state: 'ready', feed: second.step.feed } });
+    expect([first.step.kind, second.step.kind, replay.step.kind, sends.length]).toEqual(['buy-cola', 'create+price', 'create+price', 1]);
+  } finally { await server.close(); }
+});

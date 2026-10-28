@@ -579,24 +579,43 @@ export function createComposite(plan: CompositePlan, opts: CreateOptions): Promi
 
 /** @internal The reviewed unsigned transaction behind a JSON step, rebuilt from its wire. */
 export async function unsignedFromWire(step: { transaction: string; payer: string; lastValidBlockHeight: string }): Promise<MimirBetaUnsignedTransaction> {
-  const [{ getTransactionDecoder }, { sha256 }] = await Promise.all([import("@solana/transactions"), import("@noble/hashes/sha256")]);
+  const { sha256 } = await import("@noble/hashes/sha256");
   const wire = fromBase64(step.transaction);
-  let message: Uint8Array, signers: string[], programs: string[];
-  try {
-    const tx = getTransactionDecoder().decode(wire);
-    message = new Uint8Array(tx.messageBytes);
-    const compiled = getCompiledTransactionMessageDecoder().decode(message) as { staticAccounts: string[]; header: { numSignerAccounts: number }; instructionHeaders: { programAccountIndex: number }[] };
-    signers = compiled.staticAccounts.slice(0, compiled.header.numSignerAccounts);
-    programs = compiled.instructionHeaders.map((h) => compiled.staticAccounts[h.programAccountIndex]!);
-  } catch (e) { throw new MimirError("INVALID_INPUT", "the step's transaction is not a Transaction v1 wire", "never", { cause: e }); }
+  let message: Uint8Array, signers: string[], programs: (string | undefined)[];
+  try { ({ message, signers, programs } = await wireFacts(wire)); }
+  catch (e) { throw new MimirError("INVALID_INPUT", "the step's transaction is not a Transaction v1 wire", "never", { cause: e }); }
   if (wire[0] !== 0x81 || signers[0] !== step.payer) throw new MimirError("INVALID_INPUT", "the step's transaction is not a Transaction v1 paid by its payer", "never");
-  const foreign = programs.find((p) => !STEP_PROGRAMS.has(p));
-  if (foreign) throw new MimirError("INVALID_INPUT", `the step's transaction calls ${foreign}, not a Mimir creation program`, "never");
+  const foreign = programs.findIndex((p) => !p || !STEP_PROGRAMS.has(p));
+  if (foreign >= 0) throw new MimirError("INVALID_INPUT", `the step's transaction calls ${programs[foreign] ?? "an out-of-range program"}, not a Mimir creation program`, "never");
   const cu = computeUnitLimitOf(message);
   if (cu === null) throw new MimirError("INVALID_INPUT", "the step's transaction has no compute-unit limit in its config", "never");
   return { messageVersion: 1, feePayer: step.payer, recentBlockhash: "", lastValidBlockHeight: BigInt(step.lastValidBlockHeight), instructions: [], requiredSigners: signers,
     serializedMessage: message, serializedTransaction: wire, messageHash: Array.from(sha256(message), (b) => b.toString(16).padStart(2, "0")).join(""),
     config: { computeUnitLimit: cu }, packet: {} } as never;
+}
+
+/** @internal A wire's message, signers and called programs (undefined: an out-of-range index). */
+export async function wireFacts(wire: Uint8Array) {
+  const { getTransactionDecoder } = await import("@solana/transactions");
+  const message = new Uint8Array(getTransactionDecoder().decode(wire).messageBytes);
+  const compiled = getCompiledTransactionMessageDecoder().decode(message) as { staticAccounts: string[]; header: { numSignerAccounts: number }; instructionHeaders: { programAccountIndex: number }[] };
+  return { message, signers: compiled.staticAccounts.slice(0, compiled.header.numSignerAccounts),
+    programs: compiled.instructionHeaders.map((h) => compiled.staticAccounts[h.programAccountIndex] as string | undefined) };
+}
+
+const JUPITER = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+/** @internal The finalized transaction `signature` is signed first by `payer` and calls Jupiter: a landed COLA purchase. */
+export async function boughtBy(rpc: Rpc, signature: string, payer: string): Promise<boolean> {
+  const t = (await rpc.getTransaction(signature as never, { commitment: 'finalized', encoding: 'base64', maxSupportedTransactionVersion: 1 } as never).send()) as { transaction: [string, string] } | null;
+  if (!t) return false;
+  try { const { signers, programs } = await wireFacts(fromBase64(t.transaction[0])); return signers[0] === payer && programs.includes(JUPITER); } catch { return false; }
+}
+
+/** @internal The ticker claim of `ticker` points at `feed` (finalized). */
+export async function claimsFeed(rpc: Rpc, ticker: string, feed: string): Promise<boolean> {
+  const [claim] = await findMimirV1TickerClaimPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, ticker.toUpperCase());
+  const held = (await rpc.getAccountInfo(claim, { commitment: 'finalized', encoding: 'base64' }).send()).value;
+  return !!held && held.owner === MIMIR_MAINNET_DEPLOYMENT.mimirProgramId && decodeMimirTickerClaim(fromBase64(held.data[0])).config === feed;
 }
 
 /** @internal A prepared step as the server split's JSON-safe `UnsignedStep`: no secret, no RPC URL. */

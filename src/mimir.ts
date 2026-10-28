@@ -1,10 +1,12 @@
-import { DEFAULT_API, DEFAULT_RPC, MimirError } from "./easy/error.js";
+import { DEFAULT_API, DEFAULT_RPC, MimirError, type MimirRetry } from "./easy/error.js";
 import type { Price } from "./easy/price.js";
 import { api, CODES, inUsdc, priceFromJson } from "./api/client.js";
 import { normaliseWallet, type MimirSigner, type WalletInput } from "./wallet.js";
 import type * as Facade from "./create/facade.js";
 import type { BuildSwap } from "./create/collateral-quote.js";
 import type { RecommendRequire } from "./create/recommend.js";
+
+const RETRIES = new Set<MimirRetry>(["now", "after-refresh", "later", "never"]);
 
 export type MimirOptions = {
   /** Signs the create steps; omit for read-only. */
@@ -47,7 +49,6 @@ export type PriceJson = Record<string, string | number | boolean | null | object
 type SplitArgs = { skipSend: true; payer: string; resume?: ServerStep; signed?: string };
 
 const SOL = (l: bigint) => { const s = (l < 0n ? -l : l).toString().padStart(10, "0"); return `${l < 0n ? "-" : ""}${s.slice(0, -9)}.${s.slice(-9)}`.replace(/\.?0+$/, ""); };
-const json = <T>(x: T): T => JSON.parse(JSON.stringify(x, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
 const facade = () => import("./create/facade.js");
 const fail = (code: "RPC" | "TICKER_MISMATCH", message: string): never => { throw new MimirError(code, message, code === "RPC" ? "later" : "never"); };
 const MIN_WATCH_MS = 2_000;
@@ -99,7 +100,7 @@ export class Mimir {
       const unique = [...new Set(list)], got = new Map<string, Price>();
       for (let i = 0; i < unique.length; i += 30) {
         for (const item of await api.prices(this.#api, unique.slice(i, i + 30))) {
-          if ("error" in item) throw new MimirError(CODES.has(item.error.code) ? item.error.code as never : "NOT_FOUND", item.error.message ?? `${item.input}: no price`, item.error.retry ?? "never", item.error.hint ? { hint: item.error.hint } : undefined);
+          if ("error" in item) throw new MimirError(CODES.has(item.error.code) ? item.error.code as never : "NOT_FOUND", item.error.message ?? `${item.input}: no price`, RETRIES.has(item.error.retry as never) ? item.error.retry as MimirRetry : "never", item.error.hint ? { hint: item.error.hint } : undefined);
           got.set(item.input, priceFromJson(item.price));
         }
       }
@@ -202,7 +203,8 @@ export class Mimir {
     try {
       if (args.dryRun) return await this.#plan(args, args.payer ?? this.address ?? await freshPayer());
       if (args.skipSend) return await this.#server(args as CreateFeedArgs & SplitArgs, (payer) => this.#plan(args, payer),
-        (plan, i) => f.prepareStep(plan as Facade.FeedPlan, i));
+        (plan, i) => f.prepareStep(plan as Facade.FeedPlan, i),
+        async (feed, payer) => (await (await import("./create/token.js")).existingFeeds(args.mint, this.#txRpc)).some((e) => e.feed === feed && e.creator === payer));
       const payer = this.#payer();
       return await this.#run(() => this.#plan(args, payer), (plan, opts) => f.createFeed(plan as Facade.FeedPlan, opts), args.onStep);
     } catch (e) { return f.typed(e); }
@@ -227,7 +229,8 @@ export class Mimir {
     });
     try {
       if (args.dryRun) return await plan(args.payer ?? this.address ?? await freshPayer());
-      if (args.skipSend) return await this.#server(args as IndexArgs & SplitArgs, plan, (p, i) => f.prepareComposite(p as Facade.CompositePlan, i));
+      if (args.skipSend) return await this.#server(args as IndexArgs & SplitArgs, plan, (p, i) => f.prepareComposite(p as Facade.CompositePlan, i),
+        (feed) => f.claimsFeed(f.facadeRpc(this.#txRpc), args.ticker, feed));
       const payer = this.#payer();
       return await this.#run(() => plan(payer), (p, opts) => f.createComposite(p as Facade.CompositePlan, opts), args.onStep);
     } catch (e) { return f.typed(e); }
@@ -261,36 +264,9 @@ export class Mimir {
 
   /** One server call of the split: send the signed step if given, then return the next unsigned step or `ready`. */
   async #server(args: SplitArgs & { onStep?: unknown }, plan: (payer: string) => Promise<Facade.FeedPlan | Facade.CompositePlan>,
-    prepare: (plan: Facade.FeedPlan | Facade.CompositePlan, index: number) => Promise<Facade.StepToSign>): Promise<ServerStep> {
-    const { submit, facadeRpc, admitSigned, createdAndPriced, stepJson } = await facade();
-    const { fromBase64 } = await import("./beta/bytes.js");
+    prepare: (plan: Facade.FeedPlan | Facade.CompositePlan, index: number) => Promise<Facade.StepToSign>, bound: (feed: string, payer: string) => Promise<boolean>): Promise<ServerStep> {
     const payer = args.payer ?? this.#noWallet("skipSend needs payer: the browser wallet's address");
-    const rpc = facadeRpc(this.#txRpc), after: StepReceiptJson[] = [];
-    for (const r of args.resume?.after ?? []) {
-      const status = (await rpc.getSignatureStatuses([r.signature as never], { searchTransactionHistory: true }).send()).value[0];
-      if (!status || status.err || status.confirmationStatus !== "finalized") throw new MimirError("INVALID_INPUT", `receipt ${r.signature} is not a finalized success on chain`, "never");
-      after.push({ kind: r.kind, signature: r.signature, slot: String(status.slot) });
-    }
-    const next = async (p: Facade.FeedPlan | Facade.CompositePlan): Promise<ServerStep> => ({ state: "sign", after, step: stepJson(await prepare(p, 0), p, after.length, payer) });
-    if (args.resume?.state === "sign" && args.signed) {
-      const step = args.resume.step;
-      if (step.payer !== payer) throw new MimirError("INVALID_INPUT", "the step's payer is not this payer", "never");
-      if (step.kind === "buy-cola") { const p = await plan(payer); if (!p.steps.some((s) => s.kind === "buy-cola")) return next(p); }
-      const tx = await (await facade()).unsignedFromWire(step);
-      const signed = fromBase64(args.signed);
-      const { signature } = await admitSigned(tx, payer, signed);
-      const { outcome, slot } = await submit(rpc, this.#txRpc.replace(/^http/, "ws"), signed, signature, tx.lastValidBlockHeight, undefined, this.#rpc ? 1_000 : 2_000);
-      if (outcome === "timeout") throw new MimirError("PENDING", `${step.kind} ${signature} was sent; its outcome is unknown`, "later");
-      if (outcome !== "confirmed") throw new MimirError(outcome === "expired" ? "EXPIRED" : "RPC", `${step.kind} ${signature} ${outcome}`, outcome === "expired" ? "now" : "later");
-      after.push({ kind: step.kind, signature, slot: String(slot) });
-    }
-    const feed = args.resume?.state === "sign" ? args.resume.step.feed : args.resume?.state === "ready" ? args.resume.feed : null;
-    if (feed && after.some((r) => r.kind === "create+price" || r.kind === "first-price") && await createdAndPriced(rpc, feed, payer)) {
-      const { getPrice } = await import("./easy/refresh.js");
-      const price = (await this.#toUsdc([await getPrice(feed, { rpc: this.#txRpc, live: false })]))[0]!;
-      return { state: "ready", ticker: price.ticker, feed, price: json(price) as unknown as PriceJson, signatures: after, cost: { sol: "0" }, after };
-    }
-    return next(await plan(payer));
+    return (await import("./split.js")).serverStep({ args, payer, rpcUrl: this.#txRpc, rebroadcastMs: this.#rpc ? 1_000 : 2_000, plan, prepare, bound, toUsdc: (p) => this.#toUsdc(p) }) as Promise<ServerStep>;
   }
 
   /** The browser half of `skipSend`: checks the payer, signs once with the wallet, admits the result, returns the signed wire as base64. */
