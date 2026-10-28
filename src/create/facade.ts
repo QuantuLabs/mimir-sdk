@@ -48,7 +48,7 @@ export type SignStep = (step: StepToSign) => Promise<Uint8Array>;
 export type StepEvent = { kind: StepKind; state: 'prepared' | 'signed' | 'sent' | 'expired'; signature?: string; index?: number; of?: number }
   | { kind: StepKind; state: 'finalized'; signature: string; slot: bigint; index?: number; of?: number };
 /** `pending`: a step was sent but its outcome is unknown (RPC unreachable); call `planFeed` again later to resume. `signatures` holds every sent step (slot 0n: not confirmed). */
-export type FeedReceipt = { state: 'ready' | 'failed' | 'pending'; feed: string; signatures: { kind: StepKind; signature: string; slot: bigint; lastValidBlockHeight?: string }[]; price: Price | null; error?: MimirError };
+export type FeedReceipt = { state: 'ready' | 'failed' | 'pending'; feed: string; signatures: { kind: StepKind; signature: string; slot: bigint; lastValidBlockHeight?: string; sentSlot?: string }[]; price: Price | null; error?: MimirError };
 
 const fail = (code: MimirErrorCode, message: string, cause?: unknown, retry: 'never' | 'later' = 'never'): never => { throw new MimirError(code, message, retry, { cause }); };
 const SIGNATURE_FEE = 5_000n, PRIORITY_MICRO_LAMPORTS = 10_000n;
@@ -441,7 +441,7 @@ export function createFeed(plan: FeedPlan, opts: CreateOptions): Promise<FeedRec
 /** `onStep` is awaited: a throw on `signed` stops before the send. `rebroadcastMs` (default 1,000) paces the resend of the same wire. */
 /** `after`: the signatures of an interrupted run (its receipt's or error's `signatures`); a COLA purchase that landed there is reused, never bought again. */
 export type CreateOptions = { sign: SignStep; onStep?: (event: StepEvent) => unknown; rpc?: string; wsUrl?: string; rebroadcastMs?: number;
-  after?: readonly { kind: string; signature: string; lastValidBlockHeight?: string }[] };
+  after?: readonly { kind: string; signature: string; lastValidBlockHeight?: string; sentSlot?: string }[] };
 type RunnablePlan = { feed: string; args: Endpoints & { payer: string }; steps: PlannedStep[] };
 /** @internal The shared sign/send/wait loop of `createFeed` and `createComposite`. */
 export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P, index: number) => Promise<StepToSign & { prepared?: MimirBetaPreparedStep }>,
@@ -453,11 +453,11 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
   const rpc = monotonic(createSolanaRpc(rpcUrl)), wsUrl = opts.wsUrl ?? endpoints.get(plan.args)?.wsUrl ?? plan.args.wsUrl ?? rpcUrl.replace(/^http/, 'ws');
   const patient = backoff();
   const signatures: FeedReceipt['signatures'] = [];
-  let inFlight: string | undefined, sent: { kind: StepKind; signature: string; lastValidBlockHeight: string } | undefined;
+  let inFlight: string | undefined, sent: { kind: StepKind; signature: string; lastValidBlockHeight: string; sentSlot?: string } | undefined;
   const steps = [...plan.steps];
   const reused = opts.after?.length && steps[0]?.kind === 'buy-cola' ? await landedBuy(rpc, opts.after, plan.args.payer).catch((error: MimirError) => error) : undefined;
   if (reused instanceof MimirError) return { state: 'pending', feed: plan.feed, price: null, error: reused,
-    signatures: opts.after!.map((r) => ({ kind: r.kind as StepKind, signature: r.signature, slot: 0n, ...(r.lastValidBlockHeight ? { lastValidBlockHeight: r.lastValidBlockHeight } : {}) })) };
+    signatures: opts.after!.map((r) => ({ kind: r.kind as StepKind, signature: r.signature, slot: 0n, ...(r.lastValidBlockHeight ? { lastValidBlockHeight: r.lastValidBlockHeight } : {}), ...(r.sentSlot ? { sentSlot: r.sentSlot } : {}) })) };
   try {
     if (reused) signatures.push(reused);
     for (let i = reused ? 1 : 0; i < steps.length; i++) {
@@ -465,11 +465,12 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
       if (step.kind === 'create') steps.splice(i, 1, { kind: 'create', costLamports: steps[i]!.costLamports }, { kind: 'first-price', costLamports: step.review.networkFeeLamports });
       const at = { index: i + 1, of: steps.length };
       await opts.onStep?.({ kind: step.kind, state: 'prepared', ...at });
+      const sentSlot = step.kind === 'buy-cola' ? await Promise.resolve().then(() => rpc.getSlot({ commitment: 'confirmed' }).send()).then(String, () => undefined) : undefined;
       const signed = await opts.sign(step);
       const { admission, signature } = await admitSigned(step.transaction, plan.args.payer, signed);
       await opts.onStep?.({ kind: step.kind, state: 'signed', signature, ...at });
       inFlight = signature;
-      sent = { kind: step.kind, signature, lastValidBlockHeight: String(step.transaction.lastValidBlockHeight) };
+      sent = { kind: step.kind, signature, lastValidBlockHeight: String(step.transaction.lastValidBlockHeight), ...(sentSlot ? { sentSlot } : {}) };
       const { outcome, slot } = await submit(rpc, wsUrl, signed, signature, step.transaction.lastValidBlockHeight, patient, opts.rebroadcastMs,
         () => opts.onStep?.({ kind: step.kind, state: 'sent', signature, ...at }));
       if (outcome === 'timeout') fail('RPC', `${step.kind} ${signature}: outcome unknown`);
@@ -642,20 +643,25 @@ export async function wireFacts(wire: Uint8Array) {
 }
 
 const JUPITER = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
-/** @internal The finalized transaction `signature` is signed first by `payer` and calls Jupiter: a landed COLA purchase (undefined: not readable yet). */
+/** @internal The finalized transaction `signature` is signed first by `payer` and calls Jupiter: a landed COLA purchase (undefined: not readable yet). Any transaction version, json or jsonParsed. */
 export async function boughtBy(rpc: Rpc, signature: string, payer: string): Promise<boolean | undefined> {
-  const t = (await rpc.getTransaction(signature as never, { commitment: 'finalized', encoding: 'base64', maxSupportedTransactionVersion: 1 } as never).send()) as { transaction: [string, string] } | null;
-  if (!t) return undefined;
-  try { const { signers, programs } = await wireFacts(fromBase64(t.transaction[0])); return signers[0] === payer && programs.includes(JUPITER); } catch { return false; }
+  const t = (await rpc.getTransaction(signature as never, { commitment: 'finalized', encoding: 'json', maxSupportedTransactionVersion: 1 } as never).send()) as
+    { transaction?: { message?: { accountKeys?: (string | { pubkey?: string })[]; instructions?: { programIdIndex?: number; programId?: string }[] } } } | null;
+  const m = t?.transaction?.message;
+  if (!Array.isArray(m?.accountKeys) || !Array.isArray(m.instructions)) return undefined;
+  const key = (k: unknown) => (typeof k === 'string' ? k : (k as { pubkey?: string } | undefined)?.pubkey);
+  return key(m.accountKeys[0]) === payer && m.instructions.some((i) => (i.programId ?? key(m.accountKeys![i.programIdIndex ?? -1])) === JUPITER);
 }
 
+type BuyReceipt = { kind: string; signature: string; slot?: string | bigint; lastValidBlockHeight?: string; sentSlot?: string };
 /** @internal `payer`'s landed COLA purchase in `after` (finalized success + `boughtBy`); one landed but not finalized yet throws PENDING. */
-export async function landedBuy(rpc: Rpc, after: readonly { kind: string; signature: string; lastValidBlockHeight?: string }[], payer: string) {
+export async function landedBuy(rpc: Rpc, after: readonly BuyReceipt[], payer: string) {
   try { return await readLandedBuy(rpc, after, payer); } catch (cause) {
     throw cause instanceof MimirError && cause.code === 'PENDING' ? cause : new MimirError('PENDING', 'the COLA purchase in after could not be read; its outcome is unknown', 'later', { cause });
   }
 }
-async function readLandedBuy(rpc: Rpc, after: readonly { kind: string; signature: string; lastValidBlockHeight?: string }[], payer: string) {
+// Absent counts as never landed only for an unverified send whose blockhash expired, on a node whose ledger starts at or before its send slot (else its blockhash height, a lower bound).
+async function readLandedBuy(rpc: Rpc, after: readonly BuyReceipt[], payer: string) {
   for (const r of after) {
     if (r.kind !== 'buy-cola') continue;
     const status = () => rpc.getSignatureStatuses([r.signature as never], { searchTransactionHistory: true }).send();
@@ -665,6 +671,13 @@ async function readLandedBuy(rpc: Rpc, after: readonly { kind: string; signature
       read = await status();
       if (!read.value[0] && (fence === undefined || BigInt(read.context.slot) < fence)) throw new MimirError('PENDING', `buy-cola ${r.signature}: the node is behind, its outcome is unknown`, 'later');
       if (!read.value[0] && r.lastValidBlockHeight && await rpc.getBlockHeight({ commitment: 'confirmed' }).send() <= BigInt(r.lastValidBlockHeight)) throw new MimirError('PENDING', `buy-cola ${r.signature} may still land`, 'later');
+      if (!read.value[0]) {
+        const start = r.slot !== undefined && String(r.slot) !== '0' || !r.lastValidBlockHeight ? undefined : BigInt(r.sentSlot ?? BigInt(r.lastValidBlockHeight) - 150n);
+        const first = start === undefined ? undefined : await Promise.all([rpc.getFirstAvailableBlock().send(), rpc.minimumLedgerSlot().send()])
+          .then(([a, b]) => (BigInt(a) > BigInt(b) ? BigInt(a) : BigInt(b)), () => undefined);
+        if (start === undefined || first === undefined || first > start) throw new MimirError('PENDING',
+          `buy-cola ${r.signature} is not on this node and its ledger does not cover the purchase; resume with an RPC that keeps transaction history`, 'later');
+      }
     }
     const s = read.value[0];
     if (!s || s.err) continue;

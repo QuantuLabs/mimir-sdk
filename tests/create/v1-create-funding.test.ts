@@ -661,7 +661,7 @@ it('S3 the facade plan reads its tariff from the AdminConfig account, and the sp
       resolveToken: async (mint: string) => ({ mint, symbol: 'SOLX', verified: true, warnings: [] }), existingFeeds: async () => [] } });
     mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { namedExports: { ...Facade,
       facadeRpc: () => ({ getSignatureStatuses: ([x]: string[]) => ({ send: async () => ({ value: [wires.has(x) ? { slot: 5, err: null, confirmationStatus: 'finalized' } : null] }) }),
-        getTransaction: (x: string) => ({ send: async () => wires.has(x) ? { transaction: [wires.get(x), 'base64'] } : null }) }),
+        getTransaction: (x: string) => ({ send: async () => { if (!wires.has(x)) return null; const f = await Facade.wireFacts(Buffer.from(wires.get(x)!, 'base64')); return { version: 'legacy', transaction: { message: { accountKeys: [f.signers[0], ...f.programs], instructions: f.programs.map((_, i) => ({ programIdIndex: i + 1 })) } } }; } }) }),
       submit: async (_r: unknown, _w: string, signed: Uint8Array, signature: string) => { sends.push(signature); wires.set(signature, Buffer.from(signed).toString('base64')); return { outcome: 'confirmed', slot: 5n }; },
       prepareStep: async (p: { steps: { kind: string }[] }, i: number) => ({ kind: p.steps[i]!.kind, index: i,
         transaction: await wire(p.steps[i]!.kind === 'buy-cola' ? 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4' : 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr'),
