@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { getAddressDecoder, type Address } from '@solana/kit';
 import { getCompiledTransactionMessageDecoder } from '@solana/transaction-messages';
 import { compileMimirBetaTransactionV1 } from '../../src/beta/transactionV1.js';
-import { quoteTxV1Fee } from '../../src/create/txv1-fee.js';
+import { quoteTxV1Fee, txV1FeeProxyMessage } from '../../src/create/txv1-fee.js';
+import bs58 from 'bs58';
 import { purchaseNetworkFeeLamports } from '../../src/create/collateral-purchase.js';
 
 const addr = (b: number) => getAddressDecoder().decode(new Uint8Array(32).fill(b)) as Address;
@@ -86,5 +87,29 @@ const fakeRpc = (opts: { slot?: bigint; value?: (fee: bigint) => unknown; error?
     instructions: [{ programAddress: 'ComputeBudget111111111111111111111111111111' as Address, accounts: [], data: Uint8Array.of(2, 0x68, 0xbf, 0, 0) }, ix()] as never });
   assert.equal(fee, 5_000n + tx.config.priorityFeeLamports!);
   await assert.rejects(purchaseNetworkFeeLamports({ ...full, ...fakeRpc({ value: () => null }).rpc } as never, payer, [ix()] as never), /unavailable/);
+}
+// The codec-built proxy is byte-identical to the former hand-built v0 encoding.
+{
+  const compactU16 = (n: number) => n < 0x80 ? [n] : n < 0x4000 ? [n & 0x7f | 0x80, n >> 7] : [n & 0x7f | 0x80, (n >> 7) & 0x7f | 0x80, n >> 14];
+  const handBuilt = (tx: { serializedMessage: Uint8Array; recentBlockhash: string }) => {
+    const m = getCompiledTransactionMessageDecoder().decode(tx.serializedMessage) as never as { header: { numSignerAccounts: number }; staticAccounts: string[];
+      instructionHeaders: { programAccountIndex: number }[]; instructionPayloads: { instructionData: Uint8Array }[] };
+    const signers = m.staticAccounts.slice(0, m.header.numSignerAccounts), keys = [...signers], ixs: number[] = [];
+    let count = 0;
+    for (const [i, h] of m.instructionHeaders.entries()) {
+      const p = m.staticAccounts[h.programAccountIndex]!;
+      if (p !== ED25519) continue;
+      if (!keys.includes(p)) keys.push(p);
+      const data = m.instructionPayloads[i]!.instructionData;
+      ixs.push(keys.indexOf(p), 0, ...compactU16(data.length), ...data); count++;
+    }
+    return new Uint8Array([0x80, signers.length, 0, keys.length - signers.length, ...compactU16(keys.length), ...keys.flatMap((k) => [...bs58.decode(k)]),
+      ...bs58.decode(tx.recentBlockhash), ...compactU16(count), ...ixs, 0]);
+  };
+  for (const tx of [await compile([ix()] as never), await compile([ix([cosigner])] as never),
+    await compile([ix(), { programAddress: ED25519, accounts: [], data: Uint8Array.of(3, 0, 9, 9) }] as never, 3_000n),
+    await compile([ix([cosigner]), { programAddress: ED25519, accounts: [], data: new Uint8Array(200).fill(1) }, { programAddress: ED25519, accounts: [], data: Uint8Array.of(1) }] as never)]) {
+    assert.deepEqual(txV1FeeProxyMessage(tx), handBuilt(tx));
+  }
 }
 console.log('txv1 fee: ok');

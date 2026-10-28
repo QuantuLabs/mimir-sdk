@@ -1,6 +1,4 @@
-import { getAddressEncoder } from '@solana/addresses';
-import { getCompiledTransactionMessageDecoder } from '@solana/transaction-messages';
-import bs58 from 'bs58';
+import { getCompiledTransactionMessageDecoder, getCompiledTransactionMessageEncoder } from '@solana/transaction-messages';
 import { base64 } from '../beta/bytes.js';
 import { betaError } from '../beta/errors.js';
 import type { MimirBetaUnsignedTransaction } from '../beta/review.js';
@@ -12,8 +10,6 @@ const U64_MAX = (1n << 64n) - 1n;
 type FeeRpc = { getFeeForMessage?: (message: never, config?: never) => { send(): Promise<unknown> } };
 type Quote = { context: { slot: bigint }; value: bigint | null };
 
-const compactU16 = (n: number) => n < 0x80 ? [n] : n < 0x4000 ? [n & 0x7f | 0x80, n >> 7] : [n & 0x7f | 0x80, (n >> 7) & 0x7f | 0x80, n >> 14];
-
 /** The v0 base-fee-only proxy of a TxV1 message: same payer, signers, blockhash and signature precompiles; no compute budget. */
 export function txV1FeeProxyMessage(tx: Pick<MimirBetaUnsignedTransaction, 'serializedMessage' | 'requiredSigners' | 'feePayer' | 'recentBlockhash'>): Uint8Array {
   const compiled = getCompiledTransactionMessageDecoder().decode(tx.serializedMessage) as unknown as { version: number;
@@ -24,20 +20,17 @@ export function txV1FeeProxyMessage(tx: Pick<MimirBetaUnsignedTransaction, 'seri
   if (compiled.version !== 1 || signers[0] !== tx.feePayer || compiled.lifetimeToken !== tx.recentBlockhash ||
     signers.length !== tx.requiredSigners.length || signers.some((s, i) => s !== tx.requiredSigners[i])) throw new Error('TxV1 fee proxy cannot represent this message');
   const keys: string[] = [...signers];
-  const ixs: number[] = [];
-  let count = 0;
+  const ixs: { programAddressIndex: number; accountIndices: number[]; data: Uint8Array }[] = [];
   for (const [i, ix] of compiled.instructionHeaders.entries()) {
     const program = compiled.staticAccounts[ix.programAccountIndex]!;
     if (!PRECOMPILES.has(program)) continue;
     if (ix.numInstructionAccounts) throw new Error('TxV1 fee proxy cannot represent a precompile with accounts');
     if (!keys.includes(program)) keys.push(program);
-    const data = compiled.instructionPayloads[i]!.instructionData;
-    ixs.push(keys.indexOf(program), 0, ...compactU16(data.length), ...data);
-    count++;
+    ixs.push({ programAddressIndex: keys.indexOf(program), accountIndices: [], data: compiled.instructionPayloads[i]!.instructionData });
   }
-  const enc = getAddressEncoder();
-  return new Uint8Array([0x80, signers.length, 0, keys.length - signers.length, ...compactU16(keys.length),
-    ...keys.flatMap((k) => [...enc.encode(k as never)]), ...bs58.decode(tx.recentBlockhash), ...compactU16(count), ...ixs, 0]);
+  return new Uint8Array(getCompiledTransactionMessageEncoder().encode({ version: 0, header: { numSignerAccounts: signers.length,
+    numReadonlySignerAccounts: 0, numReadonlyNonSignerAccounts: keys.length - signers.length }, staticAccounts: keys,
+    lifetimeToken: tx.recentBlockhash, instructions: ixs, addressTableLookups: [] } as never));
 }
 
 /** TxV1 fee on any RPC: `getFeeForMessage` of the v0 base-only proxy plus the TxV1's own absolute priority fee. Same response shape. */
