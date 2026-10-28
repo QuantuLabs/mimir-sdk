@@ -21,8 +21,8 @@ let next = 1, calls = 0, serial = 0, skew = 0, skipped = 0, elided = 0, forge: (
     const value = structuredClone([program.response.result.value, pool.response.result.value, clock.response.result.value]);
     forge?.(value);
     let slot = clock.response.result.context.slot;
-    if (skew > 0) { skew--; slot -= 1; } else next += 3;
     if (config.minContextSlot !== undefined) slot = Math.max(slot, config.minContextSlot);
+    if (skew > 0) { skew--; slot -= 1; } else next += 3;
     return { ...clock.response, result: { context: { ...clock.response.result.context, slot }, value } };
   }
   serial++;

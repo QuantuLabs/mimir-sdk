@@ -278,7 +278,7 @@ console.log("beta preparation drift tests passed");
   assert.equal(unpinnable.calls.length, 3);
   const staleClock = cohort(() => 11n, 1n);
   await assert.rejects(staleClock.read, (error) => (error as { code?: string }).code === "RPC_CONTEXT_MISMATCH");
-  assert.equal(staleClock.calls.length, 6);
+  assert.deepEqual(staleClock.calls, [[false, 5n], [true, 5n], [false, 11n], [true, 11n], [false, 11n], [true, 11n], [false, 11n], [true, 11n], [false, 11n]]);
 }
 
 {
