@@ -1,12 +1,10 @@
 import { DEFAULT_API, DEFAULT_RPC, MimirError, type MimirRetry } from "./easy/error.js";
-import type { Price } from "./easy/price.js";
-import { api, CODES, inUsdc, priceFromJson } from "./api/client.js";
+import type { Price as ChainPrice } from "./easy/price.js";
+import { api, CODES, fromChain, priceFromJson, retryOf, type Price } from "./api/client.js";
 import { normaliseWallet, type MimirSigner, type WalletInput } from "./wallet.js";
 import type * as Facade from "./create/facade.js";
 import type { BuildSwap } from "./create/collateral-quote.js";
 import type { RecommendRequire } from "./create/recommend.js";
-
-const RETRIES = new Set<MimirRetry>(["now", "after-refresh", "later", "never"]);
 
 export type MimirOptions = {
   /** Signs the create steps; omit for read-only. */
@@ -89,7 +87,7 @@ export class Mimir {
   get #txRpc() { return this.#rpc ?? DEFAULT_RPC; }
   #devnet() { if (this.cluster === "devnet") throw new MimirError("NOT_SUPPORTED", "Mimir has no published devnet deployment yet", "never"); }
 
-  /** One price, in USDC (`native` holds a SOL-quoted feed's own price). A ticker or a feed address. */
+  /** One price, in USDC. A ticker or a feed address. */
   async price(feedOrTicker: string): Promise<Price> { return (await this.prices([feedOrTicker]))[0]!; }
 
   /** Several prices in input order, in USDC. API mode: one request per 30 feeds. RPC mode: read in one slot, simulated live when not fresh. */
@@ -99,22 +97,22 @@ export class Mimir {
     let out: Price[];
     if (this.mode === "rpc") {
       const { getPrices } = await import("./easy/refresh.js");
-      out = (await getPrices(list, { rpc: this.#rpc! })).map((p) => ({ ...p, source: p.live ? "simulation" as const : "storage" as const }));
+      out = await this.#toUsdc(await getPrices(list, { rpc: this.#rpc! }));
     } else {
       const unique = [...new Set(list)], got = new Map<string, Price>();
       for (let i = 0; i < unique.length; i += 30) {
         for (const item of await api.prices(this.#api, unique.slice(i, i + 30))) {
-          if ("error" in item) throw new MimirError(CODES.has(item.error.code) ? item.error.code as never : "NOT_FOUND", item.error.message ?? `${item.input}: no price`, RETRIES.has(item.error.retry as never) ? item.error.retry as MimirRetry : "never", item.error.hint ? { hint: item.error.hint } : undefined);
+          if ("error" in item) { const code = item.error.code ?? ""; throw new MimirError(CODES.has(code) ? code as never : "NOT_FOUND", `${item.input}: ${code || "no price"}`, retryOf(code), item.error.hint ? { hint: item.error.hint } : undefined); }
           got.set(item.input, priceFromJson(item.feed));
         }
       }
       out = list.map((x) => {
         const p = got.get(x) ?? fail("RPC", `the Mimir API answered no item for ${x}`);
-        if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x) ? p.feed !== x : p.ticker !== x.trim().toUpperCase()) fail("TICKER_MISMATCH", `${x} answered ${p.feed} (${p.ticker})`);
+        if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x) ? p.address !== x : p.ticker !== x.trim().toUpperCase()) fail("TICKER_MISMATCH", `${x} answered ${p.address} (${p.ticker})`);
         return p;
       });
     }
-    return this.#toUsdc(out);
+    return out;
   }
 
   /**
@@ -178,7 +176,7 @@ export class Mimir {
         return c.length ? resolveEligiblePoolsSplit(kit as never, args.mint as never, (q === "SOL" ? SOL_QUOTE_MINT : USDC_QUOTE_MINT), c.map((x) => x.pool) as never) : [];
       }))).flat();
       const sol = eligible.some((p) => p.quoteMint === SOL_QUOTE_MINT) ? (await this.price("SOL").catch(() => null)) : null;
-      const rec = recommend(eligible, { usdcMint: USDC_QUOTE_MINT, ...(sol?.priceX64 ? { solUsdcX64: sol.priceX64 } : {}), ...(args.require ? { require: args.require } : {}) });
+      const rec = recommend(eligible, { usdcMint: USDC_QUOTE_MINT, ...(sol?.price ? { solUsdcX64: BigInt(Math.round(sol.price * 2 ** 32)) << 32n } : {}), ...(args.require ? { require: args.require } : {}) });
       if (!rec) throw new MimirError("NO_POOL", eligible.length ? `no pool set of ${args.mint} meets ${JSON.stringify(args.require)}` : `no eligible pool for ${args.mint}`, "never",
         { hint: `Mimir prices pools on Orca, Raydium (CLMM, CPMM, AMM v4), Meteora (DLMM, DAMM v2) and PumpSwap; none can price this token${args.quote === "USDC" ? " in USDC: try quote: 'SOL'" : ""}.` });
       quote = rec.pools[0]!.quoteMint === SOL_QUOTE_MINT ? "SOL" : "USDC";
@@ -259,12 +257,10 @@ export class Mimir {
     }
   }
 
-  /** SOL-quoted prices in USDC through Mimir's own SOL feed, only while that feed is fresh or needs a refresh. */
-  async #toUsdc(prices: Price[]): Promise<Price[]> {
-    if (!prices.some((p) => p.quote === "SOL" && !p.native)) return prices;
-    const sol = prices.find((p) => p.ticker === "SOL" && p.quote === "USDC") ?? await this.price("SOL").catch(() => null);
-    if (sol?.quote !== "USDC" || sol.price === null || (sol.status !== "fresh" && sol.status !== "needs-refresh")) return prices;
-    return prices.map((p) => p.quote !== "SOL" || p.native ? p : inUsdc(p, p.price === null ? null : p.price * sol.price!, sol));
+  /** Onchain prices as `Price`s in USDC, SOL-quoted ones through Mimir's own SOL feed. */
+  async #toUsdc(prices: ChainPrice[]): Promise<Price[]> {
+    const sol = !prices.some((p) => p.quote === "SOL") ? null : prices.find((p) => p.ticker === "SOL" && p.quote === "USDC") ? fromChain(prices.find((p) => p.ticker === "SOL" && p.quote === "USDC")!) : await this.price("SOL").catch(() => null);
+    return prices.map((p) => fromChain(p, sol?.price));
   }
 
   /** One server call of the split: send the signed step if given, then return the next unsigned step or `ready`. */

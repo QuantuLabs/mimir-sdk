@@ -14,7 +14,7 @@ Node.js 20.18 or later. The package works with `import` and `require`. The root 
 import { Mimir } from "@quantulabs/mimir-sdk";
 const mimir = new Mimir();
 const price = await mimir.price("COLA");
-console.log(price.ticker, price.price, price.quote, price.status, price.native); // COLA 0.00033 USDC fresh { price: 0.0000018, quote: "SOL", priceX64, lowerX64, upperX64, mantissa, exponent }
+console.log(price.ticker, price.price, price.quote.symbol, price.slot, price.reason); // COLA 0.00033 SOL 462544186n undefined (price in USDC; null with a reason when not priced)
 ```
 
 - `price(feedOrTicker)` takes a ticker (`"COLA"`, case-insensitive) or a feed account address; `prices(list)` returns several in input order.

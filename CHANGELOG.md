@@ -16,6 +16,9 @@ First public release.
 ### Changed since 0.7.5
 
 - API mode reads prices with `POST /v1/feeds` and feed details with `/v1/feed/{feed}`.
+- A price is now the API's feed object: `ticker`, `kind`, `address`, `token`, `quote`, its pools (`sources`) or an index's `components` with weights, `price` in USDC, `confidenceBps`, `dispersionBps`, the `slot` it was computed at, `updatedAt`, and `reason` when there is no price.
+- Gone from the price: `status`, `mode`, `live`, `source`, `ageSlots`, `native`, the exact X64 fields and `feed` (now `address`). Priced means `price` is not null. Exact onchain fields stay in `getPrice` under `/advanced`.
+- API errors read `{ error: { code, hint, retryAfterMs } }`; pools drop `origin`.
 
 ### Fixed since 0.7.5
 

@@ -25,7 +25,7 @@ Node.js 20.18 or later, or any browser bundler: the root entry uses no Node buil
 import { Mimir } from "@quantulabs/mimir-sdk";
 const mimir = new Mimir();
 const sol = await mimir.price("SOL");
-console.log(sol.price, sol.quote, sol.status); // e.g. 182.41 USDC fresh
+console.log(sol.price, sol.slot, sol.confidenceBps); // e.g. 182.41 462544186n 12
 ```
 
 **2. Live**
@@ -33,7 +33,7 @@ console.log(sol.price, sol.quote, sol.status); // e.g. 182.41 USDC fresh
 ```ts
 import { Mimir } from "@quantulabs/mimir-sdk";
 const mimir = new Mimir();
-const stop = mimir.watch(["SOL", "WIF"], (p) => console.log(p.ticker, p.price, p.quote));
+const stop = mimir.watch(["SOL", "WIF"], (p) => console.log(p.ticker, p.price, p.quote.symbol));
 setTimeout(stop, 60_000);
 ```
 
@@ -44,7 +44,7 @@ import { Mimir } from "@quantulabs/mimir-sdk";
 import { readFileSync } from "node:fs";
 const mimir = new Mimir({ wallet: JSON.parse(readFileSync("wallet.json", "utf8")), rpc: process.env.RPC });
 const feed = await mimir.createFeed({ mint: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm" }); // WIF; 2 approvals
-console.log(feed.ticker, feed.price.price, feed.price.quote);
+console.log(feed.ticker, feed.price.price, feed.price.address);
 ```
 
 **4. Create an index**
@@ -80,7 +80,8 @@ Variants, one line each:
 | Pools for `createFeed` | the Mimir API's pool candidates | a bounded scan of the venue programs on your RPC (15 `getProgramAccounts` per quote, then 1–3 reserve reads) |
 | Transactions (`createFeed`, `createIndex`, `withFreshPrice`) | Solana's public RPC, which refuses browsers and rate-limits: pass your own `rpc` to send transactions | your RPC |
 
-- Prices are in **USDC**. A SOL-quoted feed is converted through Mimir's own SOL/USDC feed, and `price.native` holds its SOL price. The top-level exact fields (`priceX64`, `lowerX64`, `upperX64`, `mantissa`) are then null: `price.native` carries them in the feed's own quote. The top-level `exponent` then describes `native.mantissa`. In RPC mode the conversion runs only while Mimir's SOL feed is fresh or needs a refresh, and the result takes the worse status and older age of the two; in API mode the API converts and sets the status and age.
+- A price is `{ ticker, kind, address, token, quote, sources | components, price, confidenceBps, dispersionBps, slot, updatedAt, reason? }`. `price` is in **USDC**, also for a SOL-quoted feed (`quote` names the pools' quote). It is `null` when the feed cannot be priced, and `reason` says why. `slot` is the Solana slot whose pool states produced the price: anyone can replay it. An index lists its `components` and their weights; a token feed, its `token` and its `sources` (pools).
+- RPC mode reads the feed account: priced while its publication is fresh or needs a refresh, a SOL-quoted feed through Mimir's own SOL/USDC feed. It omits `token`, `sources` and `components`. Exact onchain fields (`priceX64`, status): `getPrice` under `/advanced`.
 - Every pool is checked on chain before use, whichever mode found it. The Mimir program checks everything again on chain.
 - No silent fallback: an unreachable API is an error with the hint « pass your own rpc », never a switch to another endpoint.
 - `watch` polls one batch request per tick, every 5 s by default (minimum 2 s). A `MimirError` with `retry: "never"` stops it.
@@ -173,7 +174,7 @@ Every error is a `MimirError` with `code`, `message`, one `hint` and `retry` (`"
 What a consumer program checks, in this order (the cookbook's Pinocchio program, [`programs/mimir-cookbook/src/lib.rs`](https://github.com/QuantuLabs/mimir-cookbook/blob/main/programs/mimir-cookbook/src/lib.rs), does exactly this for a classic feed; start from it):
 
 1. **Owner and identity.** The feed account is owned by the Mimir program id (`hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR`) and is not a signer. A classic feed starts with `MIMIRSNP` and its address is the PDA `["feed_snapshot", feed_id]` of the Mimir program (`feed_id` = the 32 bytes at offset 16).
-2. **Pin.** Store `(feed, generation)` when you first bind a feed (`price.feed`, `price.generation` from the SDK) and refuse any other feed.
+2. **Pin.** Store `(feed, generation)` when you first bind a feed (`getPrice(...).feed`, `.generation` from `/advanced`) and refuse any other feed.
 3. **Refresh in this transaction.** Load the Instructions sysvar. With k feeds, the k instructions just before yours (relative positions −k..−1, in the order given to `withFreshPrice`) are Mimir refreshes: for a classic feed, program id = Mimir, first data byte = `89`, and account 0 = the feed. A composite refresh is `87` with the composite at account 1 (account 0 = the payer), and its layout differs; the cookbook has no composite consumer yet, so the steps here are for classic feeds.
 4. **Fresh now.** Read `Clock::get()?.slot` and accept the price only if all hold: the snapshot revision is non-zero, the status byte is `0` (not degraded) and the quote status is `0`, the routeability byte is below `4`, `valid_from_slot ≤ slot ≤ valid_until_slot`, and the lower bound is non-zero. Otherwise refuse (the cookbook returns `NOT_FRESH`).
 5. **Use the bound that protects you.** The cookbook lender values collateral at the lower bound (Q64.64).

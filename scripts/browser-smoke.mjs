@@ -16,11 +16,11 @@ globalThis.run = async (rpc) => {
   const price = await mimir.price("COLA");
   const memo = { programAddress: "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr", accounts: [], data: new TextEncoder().encode("mimir") };
   const ixs = await mimir.withFreshPrice("COLA", [memo], { payer: "11111111111111111111111111111111" });
-  return { api: [viaApi.ticker, viaApi.price, viaApi.quote, viaApi.source], ticker: price.ticker, price: price.price, quote: price.quote, status: price.status, live: price.live, ixs: ixs.length };
+  return { api: [viaApi.ticker, viaApi.price, viaApi.quote.symbol, String(viaApi.slot)], ticker: price.ticker, price: price.price, quote: price.quote.symbol, reason: price.reason ?? null, ixs: ixs.length };
 };`;
-const API_SOL = { v: 1, observedSlot: "1", items: [{ input: "SOL", price: { feed: "9vNf1NDAbcvmEDtFJB7sCLdPUTXc9GYRzyVgF8yXDL7Y", ticker: "SOL", kind: "token", generation: "1", quote: "USDC",
-  price: 182.41, priceX64: "3364780000000000000000", lowerX64: null, upperX64: null, mantissa: null, exponent: -9, status: "fresh", mode: "standard", live: false, confidenceBps: 1,
-  dispersionBps: 1, slot: "1", validUntilSlot: "2", ageSlots: "0", unixTs: 1, usdc: null, source: "shadow", observedSlot: "1", expiresAtMs: 1 } }] };
+const API_SOL = { items: [{ input: "SOL", feed: { ticker: "SOL", kind: "token", address: "9vNf1NDAbcvmEDtFJB7sCLdPUTXc9GYRzyVgF8yXDL7Y",
+  token: { mint: "So11111111111111111111111111111111111111112", symbol: "SOL", name: "Wrapped SOL" }, quote: { mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", symbol: "USDC" },
+  sources: [], price: 182.41, confidenceBps: 1, dispersionBps: 1, slot: "1", updatedAt: 1 } }] };
 const nodeBuiltins = new Set([...builtinModules, ...builtinModules.map((name) => `node:${name}`)]);
 const bundle = await build({
   absWorkingDir: packageRoot,
@@ -69,9 +69,9 @@ try {
   await page.addScriptTag({ content: code });
   if (errors.length) throw errors[0];
   const result = await page.evaluate((rpc) => globalThis.run(rpc), process.env.MIMIR_RPC ?? null);
-  console.log(`browser ${await page.evaluate(() => location.origin)}: api ${result.api.join(" ")}; rpc ${result.ticker} ${result.price} ${result.quote} ${result.status} live=${result.live} withFreshPrice=${result.ixs} ixs`);
-  if (result.api.join() !== "SOL,182.41,USDC,shadow") throw new Error("expected the API price of SOL");
-  if (result.status !== "fresh" || result.ixs < 3) throw new Error("expected a fresh price and refresh + memo instructions");
+  console.log(`browser ${await page.evaluate(() => location.origin)}: api ${result.api.join(" ")}; rpc ${result.ticker} ${result.price} ${result.quote} reason=${result.reason} withFreshPrice=${result.ixs} ixs`);
+  if (result.api.join() !== "SOL,182.41,USDC,1") throw new Error("expected the API price of SOL");
+  if (result.price === null || result.ixs < 3) throw new Error("expected a priced feed and refresh + memo instructions");
 } finally {
   await browser.close();
 }

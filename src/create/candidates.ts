@@ -44,7 +44,7 @@ async function scan(rpc: string, mint: string, quote: "USDC" | "SOL"): Promise<P
     r.value.forEach((a, j) => { const d = a ? fromB64(a.data[0]) : null; if (d?.length === 8) reserves.set(chunk[j]!, new DataView(d.buffer, d.byteOffset).getBigUint64(0, true)); });
   }
   const ranked = hits.filter((h, i) => hits.findIndex((x) => x.pool === h.pool) === i).map((h) => ({ pool: h.pool, venue: h.family, programId: h.programId,
-    quoteReserveRaw: reserves.get(h.vault) ?? 0n, origin: "chain" as const })).filter((h) => h.quoteReserveRaw > 0n)
+    quoteReserveRaw: reserves.get(h.vault) ?? 0n })).filter((h) => h.quoteReserveRaw > 0n)
     .sort((a, b) => (b.quoteReserveRaw > a.quoteReserveRaw ? 1 : b.quoteReserveRaw < a.quoteReserveRaw ? -1 : 0));
   const perVenue = new Map<string, number>();
   return ranked.filter((h) => { const n = perVenue.get(h.venue) ?? 0; perVenue.set(h.venue, n + 1); return n < PER_VENUE; }).slice(0, 8);

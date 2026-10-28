@@ -1,13 +1,14 @@
 // The server half of `skipSend`, loaded only by a split call.
 import { MimirError } from "./easy/error.js";
-import type { Price } from "./easy/price.js";
+import type { Price as ChainPrice } from "./easy/price.js";
+import type { Price } from "./api/client.js";
 import type { CompositePlan, FeedPlan, StepToSign } from "./create/facade.js";
 import type { ServerStep, StepReceiptJson } from "./mimir.js";
 
 /** One server call of the split: send the signed step if given, then return the next unsigned step or `ready`. */
 export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, prepare, bound, toUsdc }: { args: { resume?: ServerStep; signed?: string; after?: readonly StepReceiptJson[] }; payer: string; rpcUrl: string;
   rebroadcastMs: number; plan: (payer: string) => Promise<FeedPlan | CompositePlan>; prepare: (plan: FeedPlan | CompositePlan, index: number) => Promise<StepToSign>;
-  bound: (feed: string, payer: string) => Promise<boolean>; toUsdc: (prices: Price[]) => Promise<Price[]> }): Promise<ServerStep> {
+  bound: (feed: string, payer: string) => Promise<boolean>; toUsdc: (prices: ChainPrice[]) => Promise<Price[]> }): Promise<ServerStep> {
   const { submit, facadeRpc, admitSigned, createdAndPriced, stepJson, unsignedFromWire, wireFacts, landedBuy } = await import("./create/facade.js");
   const { fromBase64 } = await import("./beta/bytes.js");
   const rpc = facadeRpc(rpcUrl), after: StepReceiptJson[] = [];

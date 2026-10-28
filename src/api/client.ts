@@ -1,5 +1,5 @@
 import { DEFAULT_API, MimirError, type MimirErrorCode, type MimirRetry } from "../easy/error.js";
-import type { Price } from "../easy/price.js";
+import type { Price as ChainPrice } from "../easy/price.js";
 
 const TIMEOUT_MS = 10_000, RETRY_BUDGET_MS = 20_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -7,7 +7,7 @@ export const CODES = new Set<string>(["NOT_FOUND", "TICKER_NOT_FOUND", "INVALID_
 
 /**
  * One GET (or JSON POST) to the Mimir API. HTTP 429/503 is retried twice, never before Retry-After, within 20 s; the error JSON
- * (`{ error: { code, retry, hint } }`) becomes a `MimirError`. No fallback to any RPC.
+ * (`{ error: { code, hint, retryAfterMs } }`) becomes a `MimirError`. No fallback to any RPC.
  */
 export async function apiGet<T>(api: string | undefined, path: string, fetcher: typeof fetch = fetch, payload?: unknown): Promise<T> {
   const url = `${(api ?? DEFAULT_API).replace(/\/+$/, "")}${path}`;
@@ -21,53 +21,79 @@ export async function apiGet<T>(api: string | undefined, path: string, fetcher: 
       const delay = /^\d+$/.test(h) ? Number(h) * 1000 : 1000 * 2 ** attempt;
       if (waited + delay <= RETRY_BUDGET_MS) { await sleep(delay); waited += delay; continue; }
     }
-    const body = await res.json().catch(() => null) as { error?: { code?: string; message?: string; retry?: MimirRetry; hint?: string } } | null;
+    const body = await res.json().catch(() => null) as { error?: ErrorJson } | null;
     if (res.ok && body) return body as T;
     const e = body?.error, wait = res.headers.get("retry-after");
     const code = (e?.code && CODES.has(e.code) ? e.code : res.status === 404 ? "NOT_FOUND" : res.status === 400 ? "INVALID_INPUT" : res.status === 429 ? "RATE_LIMITED" : "RPC") as MimirErrorCode;
-    const retry: MimirRetry = e?.retry ?? (res.status === 429 || res.status >= 500 ? "later" : "never");
-    throw new MimirError(code, `${e?.message ?? `the Mimir API answered HTTP ${res.status}`}${wait ? ` (Retry-After ${wait} s)` : ""}`, retry,
+    const retry: MimirRetry = res.status === 429 || res.status >= 500 ? "later" : retryOf(code);
+    throw new MimirError(code, `the Mimir API answered ${e?.code ?? `HTTP ${res.status}`}${wait ? ` (Retry-After ${wait} s)` : ""}`, retry,
       e?.hint ? { hint: e.hint } : retry === "later" ? { hint: `Retry in ${wait ?? "a few"} s, or pass your own rpc: new Mimir({ rpc }).` } : undefined);
   }
 }
 
-type PriceJson = Record<string, unknown> & { usdc?: { price: number } | null };
-const big = (x: unknown) => (x === null || x === undefined ? null : BigInt(x as string));
+const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", SOL_MINT = "So11111111111111111111111111111111111111112";
 
-/** An API price object (exact integers as decimal strings) as a `Price`, in USDC with the native quote alongside. */
-export function priceFromJson(json: PriceJson): Price {
-  const p = json as Record<string, any>;
-  const price: Price = { feed: p.feed, ticker: p.ticker, kind: p.kind, generation: BigInt(p.generation ?? 0), quote: p.quote, price: p.price ?? null,
-    priceX64: big(p.priceX64), lowerX64: big(p.lowerX64), upperX64: big(p.upperX64), mantissa: big(p.mantissa), exponent: Number(p.exponent ?? 0),
-    status: p.status, mode: p.mode ?? "standard", live: !!p.live, confidenceBps: Number(p.confidenceBps ?? 0), dispersionBps: Number(p.dispersionBps ?? 0),
-    slot: BigInt(p.slot ?? 0), validUntilSlot: BigInt(p.validUntilSlot ?? 0), ageSlots: BigInt(p.ageSlots ?? 0), unixTs: Number(p.unixTs ?? 0),
-    source: p.source === "shadow" ? "shadow" : "storage",
-    ...(Array.isArray(p.components) ? { components: p.components.map((c: any) => ({ feed: c.feed, quantity: Number(c.quantity), priceX64: BigInt(c.priceX64), slot: BigInt(c.slot) })) } : {}) };
-  return json.usdc && price.quote !== "USDC" ? inUsdc(price, json.usdc.price) : price;
-}
+/** A Mimir feed and its price, the same object in API and RPC mode. `price` is in USDC, null when the feed cannot be priced (`reason` says why). */
+export type Price = {
+  ticker: string;
+  /** "token": one token priced from its pools; "index": built from other feeds. */
+  kind: "token" | "index";
+  /** The feed account a Solana program reads. */
+  address: string;
+  /** The priced token (token feeds; null for an index; absent in RPC mode). */
+  token?: { mint: string; symbol: string; name: string } | null;
+  /** The quote of the feed's pools. `price` is always in USDC. */
+  quote: { mint: string; symbol: string };
+  /** Token feeds: the pools it reads (API mode). */
+  sources?: { pool: string; venue: string }[];
+  /** Indexes: the component feeds and their share of the index, 0–1 (API mode). */
+  components?: { ticker: string; address: string; weight: number }[];
+  price: number | null;
+  confidenceBps: number | null;
+  dispersionBps: number | null;
+  /** The Solana slot whose pool states produced this price (or the slot evaluated, when not priced). */
+  slot: bigint;
+  /** Unix seconds of the price. */
+  updatedAt: number;
+  reason?: string;
+};
+export type FeedJson = Omit<Price, "slot"> & { slot: string };
+export type HistoryPoint = [unixSeconds: number, usdc: number];
+type ErrorJson = { code?: string; hint?: string; retryAfterMs?: number };
 
-const RANK: Price["status"][] = ["fresh", "needs-refresh", "degraded", "none"];
-/** A price converted to USDC: the exact fields move under `native`; with the SOL feed, the worse status and the older age of the two. */
-export function inUsdc(p: Price, usdc: number | null, sol?: Price): Price {
-  const { price, quote, priceX64, lowerX64, upperX64, mantissa, exponent } = p;
-  return { ...p, price: usdc, quote: "USDC", priceX64: null, lowerX64: null, upperX64: null, mantissa: null,
-    ...(sol ? { status: RANK[Math.max(RANK.indexOf(p.status), RANK.indexOf(sol.status))]!, ageSlots: sol.ageSlots > p.ageSlots ? sol.ageSlots : p.ageSlots } : {}),
-    native: { price, quote, priceX64, lowerX64, upperX64, mantissa, exponent } };
+/** An API feed object as a `Price`. */
+export const priceFromJson = (j: FeedJson): Price => ({ ...j, slot: BigInt(j.slot ?? 0) });
+
+/** The retry class of an API error code. */
+export const retryOf = (code: string): MimirRetry => (code === "RATE_LIMITED" || code === "CAPACITY" || code === "UPSTREAM_UNAVAILABLE" ? "later" : "never");
+
+/** An onchain-decoded price as a `Price`: priced while fresh or needing a refresh, in USDC through `solUsdc` for a SOL-quoted feed. */
+export function fromChain(p: ChainPrice, solUsdc?: number | null): Price {
+  const sol = p.quote === "SOL", usable = p.status === "fresh" || p.status === "needs-refresh";
+  const price = !usable || p.price === null ? null : sol ? (solUsdc ?? null) === null ? null : p.price * solUsdc! : p.price;
+  return { ticker: p.ticker, kind: p.kind, address: p.feed, quote: { mint: sol ? SOL_MINT : p.quote === "USDC" ? USDC_MINT : p.quote, symbol: sol ? "SOL" : p.quote === "USDC" ? "USDC" : p.quote },
+    price, confidenceBps: price === null ? null : p.confidenceBps, dispersionBps: price === null ? null : p.dispersionBps, slot: p.slot, updatedAt: p.unixTs,
+    ...(price === null ? { reason: !usable ? (p.status === "none" ? "NO_PRICE" : "DEGRADED") : sol ? "NO_SOL_PRICE" : "NO_PRICE" } : {}) };
 }
 
 export type TokenItem = { mint: string; symbol: string; name: string; verified: boolean };
-export type PoolItem = { pool: string; venue: string; programId: string; quoteReserveRaw: bigint; origin: "chain" | "index" };
+export type PoolItem = { pool: string; venue: string; programId: string; quoteReserveRaw: bigint };
 
 /** The API routes the SDK reads: the only place their names and shapes live. */
 export const api = {
   prices: async (base: string | undefined, feeds: readonly string[], f?: typeof fetch) =>
-    (await apiGet<{ v: 1; observedSlot: string | null; items: ({ input: string; feed: PriceJson } | { input: string; error: { code: string; message?: string; retry?: MimirRetry; hint?: string } })[] }>(
-      base, "/v1/feeds", f, { feeds })).items,
+    (await apiGet<{ items: ({ input: string; feed: FeedJson } | { input: string; error: ErrorJson })[] }>(base, "/v1/feeds", f, { feeds })).items,
+  feed: async (base: string | undefined, feed: string, f?: typeof fetch) =>
+    priceFromJson((await apiGet<{ feed: FeedJson }>(base, `/v1/feed/${encodeURIComponent(feed)}`, f)).feed),
+  list: (base: string | undefined, cursor?: string, f?: typeof fetch) =>
+    apiGet<{ items: Omit<FeedJson, "price" | "confidenceBps" | "dispersionBps" | "slot" | "updatedAt">[]; nextCursor: string | null }>(base, `/v1/feeds${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`, f),
+  history: (base: string | undefined, feed: string, range: string, f?: typeof fetch) =>
+    apiGet<{ ticker: string; address: string; range: string; points: HistoryPoint[] }>(base, `/v1/feed/${encodeURIComponent(feed)}/history?range=${encodeURIComponent(range)}`, f),
   tokens: async (base: string | undefined, q: string, f?: typeof fetch) =>
-    (await apiGet<{ v: 1; items: TokenItem[] }>(base, `/v1/tokens/search?q=${encodeURIComponent(q)}`, f)).items,
+    (await apiGet<{ items: TokenItem[] }>(base, `/v1/tokens/search?q=${encodeURIComponent(q)}`, f)).items,
   pools: async (base: string | undefined, mint: string, quote: "USDC" | "SOL", f?: typeof fetch): Promise<PoolItem[]> =>
-    (await apiGet<{ v: 1; items: (Omit<PoolItem, "quoteReserveRaw"> & { quoteReserveRaw: string })[] }>(base, `/v1/pools?mint=${mint}&quote=${quote}`, f)).items
-      .map((x) => ({ ...x, quoteReserveRaw: BigInt(x.quoteReserveRaw) })),
+    (await apiGet<{ items: (Omit<PoolItem, "quoteReserveRaw"> & { quoteReserveRaw: string })[] }>(base, `/v1/pools?mint=${mint}&quote=${quote}`, f)).items
+      .map((x) => ({ pool: x.pool, venue: x.venue, programId: x.programId, quoteReserveRaw: BigInt(x.quoteReserveRaw) })),
 };
 
 /** Token search on the Mimir API (Jupiter-verified flag included), ≤ 8 ranked items. A UI helper: creation takes the mint. */
