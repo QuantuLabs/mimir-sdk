@@ -544,6 +544,7 @@ export function prepareComposite(plan: CompositePlan, index: number): Promise<St
   return prepareCompositeRaw(plan, index).catch(typed);
 }
 async function prepareCompositeRaw(plan: CompositePlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
+  if (plan.steps[index]!.kind === 'first-price') return firstPriceStep(lightContext(plan.args as never), plan, index);
   const c = await compositeContext(plan.args), kind = plan.steps[index]!.kind;
   const same = (feed: string | undefined) => { if (feed !== plan.feed) fail('PLAN_STALE', `${plan.ticker}: the planned composite ${plan.feed} changed; plan again`); };
   if (kind === 'buy-cola') {

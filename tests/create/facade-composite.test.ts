@@ -12,6 +12,11 @@ const feeds: Record<string, string> = { AAA: 'So11111111111111111111111111111111
 let journeys = 0, outcome: () => unknown;
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
   prepareV1CompositeFeedJourney: async () => { journeys++; return outcome(); }, observeV1Operation: async () => undefined } });
+mock.module(new URL('../../src/easy/refresh.ts', import.meta.url).href, { namedExports: { refreshInstructions: async () => ({ instructions: [{ programAddress: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr', accounts: [], data: Uint8Array.of(1) }] }) } });
+const Price = await import('../../src/easy/price.js');
+let priced = false;
+mock.module(new URL('../../src/easy/price.ts', import.meta.url).href, { namedExports: { ...Price,
+  decodePrice: async (a: never, o: never) => priced ? { feed: composite, ticker: 'MYIDX', status: 'fresh' } : Price.decodePrice(a, o) } });
 const Review = await import('../../src/beta/review.js');
 mock.module(new URL('../../src/beta/review.ts', import.meta.url).href, { namedExports: { ...Review, createMimirBetaStageReceipt: () => ({}) } });
 const { planComposite, prepareComposite, createComposite, keyPairSigner } = await import('../../src/create/facade.js');
@@ -97,3 +102,21 @@ globalThis.fetch = fetched;
 const noRpc = await createComposite({ ...createOnly, args: { ...createOnly.args } }, { sign: await keyPairSigner(pair) });
 assert.equal(noRpc.error?.code, 'INVALID_INPUT');
 console.log('composite 429 wait: ok');
+
+// A composite CREATE without the fused first price: create, then the first-price step from its own builder, then ready.
+outcome = () => ({ root: { feed: composite, feedId: payer }, next: { operationId: 'root', preparedStep: { ...step, review: { ...step.review, firstPrice: null } } } });
+globalThis.fetch = (async (u: unknown, init: { body: string }) => {
+  const { id, method } = JSON.parse(init.body), ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id, result });
+  if (method === 'getLatestBlockhash') return ok({ context: { slot: 9 }, value: { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 99 } });
+  if (method === 'simulateTransaction') return ok({ context: { slot: 9 }, value: { err: null, unitsConsumed: 1000, logs: [] } });
+  if (method === 'sendTransaction') return ok('1'.repeat(64));
+  if (method === 'getSignatureStatuses') return ok({ context: { slot: 9 }, value: [{ slot: 9, err: null, confirmationStatus: 'finalized', confirmations: null }] });
+  if (method === 'getBlockHeight') return ok(1);
+  if (method === 'getAccountInfo' && JSON.parse(init.body).params[0] === composite) return ok({ context: { slot: 9 }, value: wire(new Uint8Array(8)) });
+  return (reads as typeof fetch)(u as never, init as never);
+}) as never;
+priced = true;
+const split = await createComposite({ ...createOnly, args: { ...createOnly.args, payer: signer } }, { sign: await keyPairSigner(pair), rpc: 'http://127.0.0.1:1' });
+assert.deepEqual([split.state, split.signatures.map((x) => x.kind)], ['ready', ['create', 'first-price']], String(split.error?.message));
+globalThis.fetch = fetched;
+console.log('composite create then first-price: ok');
