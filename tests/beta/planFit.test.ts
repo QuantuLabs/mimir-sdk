@@ -7,6 +7,8 @@ import { composeConfBps } from "../../src/easy/marketFit.js";
 import { extractMeteoraDlmmNativeTwapSample, mimirNativeLagEnvelope } from "../../src/internal/nativeMonoRefreshCore.js";
 import { meteoraDlmmPriceFromCumulativeBinX64, meteoraDlmmPriceFromIdX64 } from "../../src/math.js";
 import type { MimirBetaAccount } from "../../src/beta/types.js";
+import { addressBytes } from "../../src/beta/bytes.js";
+import { marketFit } from "../../src/easy/marketFit.js";
 import type { MimirBetaEligiblePool } from "../../src/beta/discovery.js";
 
 const fx = JSON.parse(readFileSync(new URL("../fixtures/plan-fit-jup.json", import.meta.url), "utf8"));
@@ -23,22 +25,38 @@ const pool = (o: Partial<{ family: string; adapterType: number; adapterVersion: 
 }) as unknown as MimirBetaEligiblePool;
 const JUP: PlanFitPlan = { pools: [pool({})], recipes: ["native-bounded"], quote: "SOL", programId: HBYR, variant: "new" };
 const run = async (plan: PlanFitPlan, accounts: Map<string, MimirBetaAccount | null> | undefined = recorded, rules?: MarketRules) =>
-  marketFitForPlan(await planFit({ ...plan, accounts, slot, ...(rules ? { rules } : {}) }), rules);
+  marketFitForPlan(await planFit({ ...plan, accounts, slot, ...(rules ? { rules } : {}) }));
+/** Test-made pool accounts owned by the planned program (binding read); the pool bytes themselves are not used by these families. */
+const boundTo = (plan: PlanFitPlan, m = new Map<string, MimirBetaAccount | null>()) => {
+  for (const p of plan.pools) m.set(p.pool, { address: p.pool, owner: p.programId, executable: false, data: new Uint8Array(0) } as unknown as MimirBetaAccount);
+  return m;
+};
+/** Test-made: the recorded converter's stored snapshot extended to be fresh at the read slot (valid_until @124). */
+const freshSol = (m: Map<string, MimirBetaAccount | null>) => {
+  const d = recorded.get(SOLFEED)!.data.slice(); new DataView(d.buffer).setBigUint64(124, slot + 100n, true);
+  m.set(SOLFEED, { ...recorded.get(SOLFEED)!, data: d }); return m;
+};
 
-// Reads the preview adds: oracle, SOL converter, Clock.
+// Reads the preview adds: oracle, SOL converter, Clock; once the converter is read, its DLMM source pool and oracle.
 assert.deepEqual(await planFitReads(JUP), [ORACLE, SOLFEED, CLOCK]);
+const reads2 = await planFitReads(JUP, recorded);
+assert.equal(reads2.length, 5);
+const [CPOOL, CORACLE] = reads2.slice(2, 4) as string[] as [string, string];
+assert.deepEqual([reads2[0], reads2[1], reads2[4]], [ORACLE, SOLFEED, CLOCK]);
 
 // P11: DLMM row confidence = bin step 80 on the C8Gr6 bytes.
 assert.equal(mimirBetaSourceQualityFloorBps("meteora-dlmm", recorded.get(fx.pool)!.data).confidenceBps, 80, "P11");
 
-// P1 / J1′: as recorded, variant "new" → not as is, approval needed.
+// P1 / J1′: as recorded, variant "new" → not as is, approval needed. The recorded converter expired at slot 460423333 (read at
+// 462887589) and its sources were not in that read: its fresh price is not proved (MISSING_CONVERTER), so no bound either.
 const p1 = await run(JUP);
 assert.equal(p1.verdict.status, "not-as-is", "P1");
 assert.ok(p1.verdict.failures.includes("FEED_OI_UNADMITTED"), "P1 approval");
 assert.equal(p1.verdict.profile.name, "lending-standard-volatile");
 const stale = p1.verdict.failures.includes("HISTORY_NOT_READY");
-if (stale) assert.deepEqual(p1.verdict.missing, ["MISSING_BOUNDS"], "P1 stale");
-else assert.deepEqual([p1.verdict.failures, p1.verdict.missing], [["FEED_OI_UNADMITTED"], []], "J1′ approval only");
+if (stale) assert.deepEqual([p1.verdict.failures, p1.verdict.missing], [["FEED_OI_UNADMITTED", "HISTORY_NOT_READY", "PROOF_INVALID"],
+  ["MISSING_CONVERTER", "MISSING_BOUNDS"]], "P1 stale");
+else assert.deepEqual([p1.verdict.failures, p1.verdict.missing], [["FEED_OI_UNADMITTED"], ["MISSING_CONVERTER", "MISSING_BOUNDS"]], "J1′ approval");
 
 // P2: the pool traded steadily (test-made copy of the recorded oracle: its last 5 records 60 s apart at the active bin, Clock = last + 10 s),
 // spot on the window mean, variant 0 → ready at 82 = 80 ⊕ the converter's 1.
@@ -62,7 +80,7 @@ const withBin = (bin: number) => {
   const m = new Map(recorded);
   const p = pair.slice(); new DataView(p.buffer).setInt32(76, bin, true);
   m.set(fx.pool, { ...recorded.get(fx.pool)!, data: p }); m.set(ORACLE, { ...recorded.get(ORACLE)!, data: steady });
-  return m;
+  return freshSol(m);
 };
 const live = withBin(meanBin);
 const V0: PlanFitPlan = { ...JUP, variant: 0 };
@@ -88,7 +106,7 @@ assert.equal(p3.verdict.status, composeConfBps(c, 1) <= 300 ? "ready" : "not-as-
 assert.equal(p3.other.failures.includes("CONFIDENCE"), composeConfBps(c, 1) > 100, "P3 stable");
 
 // P4: oracle not read → history and bounds missing.
-const noOracle = new Map(recorded); noOracle.delete(ORACLE);
+const noOracle = freshSol(new Map(recorded)); noOracle.delete(ORACLE);
 const p4 = await run(JUP, noOracle);
 assert.equal(p4.verdict.status, "not-as-is");
 assert.ok(p4.verdict.failures.includes("FEED_OI_UNADMITTED") && ["MISSING_HISTORY", "MISSING_BOUNDS"].every((m) => p4.verdict.missing.includes(m as never)), "P4");
@@ -110,26 +128,66 @@ const fit7 = await planFit({ ...V0, accounts: live, slot });
 assert.deepEqual([fit7.intents.default.policy!.minCoverageBps, fit7.intents.default.policy!.maxDispersionBps], [9000, 50], "P7 clamp");
 assert.ok(!p2.verdict.failures.includes("POLICY_INVALID"), "P7");
 
-// P8: PumpSwap USDC point; position cap F/10 = 0.5 USDC vs 2 USDC (F = 9 % D50).
+// P8: PumpSwap USDC point. Live budget min(3·D50, LP cap seed × min(kappa 1000, maxTraderOi 2000)) and market 10·D50, never F/10
+// (mixed_bounded.rs:34-35, lib.rs:2005, collateral_vnext.rs:5555-5567; wrapper state.rs:3823-3843). At the reference seed 2 the LP cap
+// is 0.2 USDC < the 1 USDC trade: every point market is Not as is under the 2/1 reference (SPEC §3b), whatever its depth.
 const pump = (depth: bigint): PlanFitPlan => ({ pools: [pool({ family: "pumpswap", adapterType: 6, depth })], quote: "USDC", programId: HBYR, variant: 0 });
-const p8a = await run(pump(55_555_556n), new Map()), p8b = await run(pump(222_222_223n), new Map());
-assert.deepEqual([p8a.verdict.status, p8a.verdict.reason, p8a.verdict.limits.positionCapUsdc6], ["not-as-is", "TRADE_CAPACITY", 500_000n], "P8 small");
-assert.deepEqual([p8b.verdict.status, p8b.verdict.profile.collateral], ["ready", "stable"], "P8 ready");
-assert.equal((await planFit({ ...pump(222_222_223n), accounts: new Map(), slot })).cohort.capacity!.positionUsdc6, 2_000_000n, "P8 assessment cap");
+const p8a = await run(pump(55_555_556n), boundTo(pump(0n))), p8b = await run(pump(222_222_223n), boundTo(pump(0n)));
+assert.deepEqual([p8a.verdict.status, p8a.verdict.failures, p8a.verdict.missing, p8a.verdict.limits.positionCapUsdc6, p8a.verdict.limits.marketCapUsdc6],
+  ["not-as-is", ["TRADE_CAPACITY"], [], 200_000n, 555_555_560n], "P8 seed 2");
+assert.deepEqual([p8b.verdict.status, p8b.verdict.reason, p8b.verdict.profile.collateral], ["not-as-is", "TRADE_CAPACITY", "stable"], "P8 any depth");
+const fit8 = await planFit({ ...pump(55_555_556n), accounts: boundTo(pump(0n)), slot });
+assert.deepEqual([fit8.intents.default.seedUsdc, fit8.intents.default.tradeUsdc, fit8.cohort.capacity], [2, 1, { d50Usdc6: 55_555_556n }], "P8 reference, live D50");
+const seed10 = marketFit(fit8.definition, fit8.cohort, { ...fit8.intents.default, seedUsdc: 10 });
+assert.deepEqual([seed10.status, seed10.limits.positionCapUsdc6], ["ready", 1_000_000n], "P8 seed 10: 3·D50 = 166.67, LP 1 → ready (not F/10 = 0.5)");
+const tiny = marketFit(fit8.definition, { ...fit8.cohort, capacity: { d50Usdc6: 166_666n } }, { ...fit8.intents.default, seedUsdc: 10, tradeUsdc: 0.1 });
+assert.deepEqual([tiny.reason, tiny.limits.activationDepthUsdc6], ["ACTIVATION_CAPACITY", 499_998n], "P8 activation clamps to 3·D50 = 0.499998 < 1");
+// Null vs unread: a known-absent pool fails; an unread one is MISSING, never Ready.
+const p8null = await run(pump(222_222_223n), new Map([[fx.pool, null]]));
+assert.ok(p8null.verdict.failures.includes("SOURCE_LIQUIDITY") && p8null.verdict.failures.includes("SOURCE_CONDITION"), "P8 known absent");
+for (const acc of [undefined, new Map()]) {
+  const v = marketFitForPlan(await planFit({ ...pump(222_222_223n), accounts: acc, slot })).verdict;
+  assert.ok(v.status !== "ready" && v.missing.includes("MISSING_BINDING") && v.missing.includes("MISSING_PUBLICATION"), `P8 unread ${acc ? "map" : "read failed"}`);
+}
 
 // P9: two spot pools on two exchanges → aggregate bounds not projectable.
 const p9plan: PlanFitPlan = { pools: [pool({ family: "raydium-cpmm", adapterType: 2, pool: "P9a" }), pool({ family: "meteora-damm-v2", adapterType: 7, pool: "P9b" })],
   quote: "USDC", programId: HBYR, variant: 0 };
-const fit9 = await planFit({ ...p9plan, accounts: new Map(), slot });
+const fit9 = await planFit({ ...p9plan, accounts: boundTo(p9plan), slot });
 const p9 = marketFitForPlan(fit9);
 assert.deepEqual([p9.verdict.status, p9.verdict.missing, fit9.cohort.publication!.qualifiedSources, fit9.cohort.publication!.qualifiedVenues],
   ["unknown", ["MISSING_BOUNDS"], 2, 2], "P9");
 
 // P10: CPMM quiet interval → history only after creation.
-const fit10 = await planFit({ pools: [pool({ family: "raydium-cpmm", adapterType: 2 })], recipes: ["cpmm-quiet-interval-v2"], quote: "USDC", programId: HBYR, variant: 0,
-  accounts: new Map(), slot });
+const p10plan: PlanFitPlan = { pools: [pool({ family: "raydium-cpmm", adapterType: 2 })], recipes: ["cpmm-quiet-interval-v2"], quote: "USDC", programId: HBYR, variant: 0 };
+const fit10 = await planFit({ ...p10plan, accounts: boundTo(p10plan), slot });
 const p10 = marketFitForPlan(fit10);
 assert.deepEqual([fit10.definition.rows[0]!.mode, fit10.definition.rows[0]!.temporalKind, fit10.cohort.history], [3, 1, { afterCreation: true }]);
 assert.deepEqual([p10.verdict.status, p10.verdict.reason], ["unknown", "MISSING_HISTORY"], "P10");
 
-console.log(`planFit: P1–P11, J1′${stale ? " (stale oracle at record)" : ""}, J2 ok`);
+// P12: converter freshness. Stored price expired at the read slot → a refresh projection from its own DLMM source (test-made: the C8Gr6
+// bytes at the converter pool's address, bound to its oracle PDA). Ready sources → fresh, bound = max(bin step, envelope) = 80; a stale
+// oracle → EXPIRED; sources not read → MISSING_CONVERTER. Never Ready on the expired stored price alone.
+const conv = (oracleBytes: Uint8Array) => {
+  const m = withBin(meanBin); m.set(SOLFEED, recorded.get(SOLFEED)!);
+  const cp = pair.slice(); cp.set(addressBytes(CORACLE as never), 552);
+  m.set(CPOOL, { ...recorded.get(fx.pool)!, address: CPOOL, data: cp } as MimirBetaAccount);
+  m.set(CORACLE, { ...recorded.get(ORACLE)!, address: CORACLE, data: oracleBytes } as MimirBetaAccount);
+  return m;
+};
+const p12 = await run(V0, conv(steady));
+assert.deepEqual([p12.verdict.status, p12.verdict.limits.confBps, p12.other.reason], ["ready", composeConfBps(80, 80), "CONFIDENCE"], "P12 projected converter");
+const p12x = await run(V0, conv(oracle));
+assert.deepEqual([p12x.verdict.status, p12x.verdict.reason], ["not-as-is", "EXPIRED"], "P12 converter expired, refresh not ready");
+const unproved = withBin(meanBin); unproved.set(SOLFEED, recorded.get(SOLFEED)!);
+assert.deepEqual([(await run(V0, unproved)).verdict.status, (await run(V0, unproved)).verdict.reason], ["unknown", "MISSING_CONVERTER"], "P12 not proved");
+
+// P13: the plan carries its rules; layout versions are compared, not only lengths.
+const noPoint = { ...MARKET_RULES, revision: "reject-point", recipes: MARKET_RULES.recipes.filter((r) => r.mode !== 5) };
+const p13 = marketFitForPlan(await planFit({ ...pump(222_222_223n), accounts: boundTo(pump(0n)), slot, rules: noPoint }));
+assert.deepEqual([p13.verdict.reason, p13.verdict.rules], ["RECIPE_UNSUPPORTED", "reject-point"], "P13 rules bound to the plan");
+const v1 = { ...MARKET_RULES, layout: { ...MARKET_RULES.layout, snapshotVersion: 1 } };
+const p13l = await planFit({ ...pump(222_222_223n), accounts: boundTo(pump(0n)), slot, rules: v1 });
+assert.deepEqual([p13l.cohort.target!.layout, marketFitForPlan(p13l).verdict.reason], [false, "LAYOUT_VERSION"], "P13 layout version");
+
+console.log(`planFit: P1–P13, J1′${stale ? " (stale oracle at record)" : ""}, J2 ok`);

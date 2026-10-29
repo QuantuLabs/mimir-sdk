@@ -8,13 +8,15 @@ import { MIMIR_CLASSIC_ADMITTED_CONVERTER_RECIPES } from "../../src/beta/classic
 // SPEC §6a L1 vectors (R1–R6) plus the capacity / afterCreation / recipe additions.
 type Case = { d: MarketFitDefinition; c: MarketFitCohort; i: MarketFitIntent };
 const target = { program: true, layout: true, lifecycle: true };
+// A read, bound source: liquidity, condition word and binding are evidence, never assumed.
+const SRC = { liquidity: 1n, condition: 0, binding: true } as const;
 const B = (): Case => ({
-  d: { kind: "classic", quote: "USDC", variant: 0, rows: [0, 0].map((mode) => ({ mode, confBps: 5, depthNative: 10_000_000_000n, floorNative: 9_000_000_000n })) },
+  d: { kind: "classic", quote: "USDC", variant: 0, rows: [0, 0].map((mode) => ({ mode, confBps: 5, depthNative: 10_000_000_000n, floorNative: 9_000_000_000n, ...SRC })) },
   c: { target, publication: { qualifiedSources: 2, qualifiedVenues: 2, coverageBps: 10_000, dispersionBps: 0, confBps: 5, ageSlots: 0 } },
   i: { policy: { maxDispersionBps: 200, minCoverageBps: 5000, deviationBps: 50, minSources: 2, minVenues: 1, ageSlots: 10 }, seedUsdc: 25_000, tradeUsdc: 50 } });
 const single = (mode: number, adapterType = 3, temporalKind?: number): Case => ({
   d: { kind: "classic", quote: "USDC", variant: 0, rows: [{ mode, adapterType, ...(mode === 2 ? { temporalKind: temporalKind ?? 0 } : temporalKind != null ? { temporalKind } : {}),
-    confBps: 1, depthNative: 10_000_000_000n, floorNative: 9_000_000_000n }] },
+    confBps: 1, depthNative: 10_000_000_000n, floorNative: 9_000_000_000n, ...SRC }] },
   c: { target, history: { supportSec: 600, rawSpanSec: 600, records: 20 },
     publication: { qualifiedSources: 1, qualifiedVenues: 1, coverageBps: 10_000, dispersionBps: 0, confBps: 5, ageSlots: 0, proofValid: true } },
   i: { policy: { maxDispersionBps: 50, minCoverageBps: 9000, deviationBps: 50, minSources: 1, minVenues: 1, ageSlots: 10 }, seedUsdc: 25_000, tradeUsdc: 50 } });
@@ -53,12 +55,13 @@ assert.equal(MARKET_RULES.converterRecipes, MIMIR_CLASSIC_ADMITTED_CONVERTER_REC
 assert.equal(fit(N()).rules, "87607828");
 assert.equal(fit(N(), withRules((r) => { r.revision = "next"; })).rules, "next");
 
-// Authenticated caps win over 3× / 10× D50.
+// Authenticated caps are intersected with 3× / 10× D50, never a replacement (mixed_bounded.rs:34-35; collateral_vnext.rs:5555-5567).
 const capped = fit(edit(PT(), (k) => { k.c.capacity = { d50Usdc6: 100_000_000n, positionUsdc6: 500_000n, marketUsdc6: 2_000_000n }; }));
-assert.deepEqual([capped.status, capped.reason, capped.limits.positionCapUsdc6, capped.limits.marketCapUsdc6], ["not-as-is", "TRADE_CAPACITY", 500_000n, 2_000_000n]);
-const caps = (pos: bigint) => edit(PT(), (k) => { k.c.capacity = { positionUsdc6: pos, marketUsdc6: 2_000_000n }; });
-assert.deepEqual(status(caps(500_000n)), ["not-as-is", "TRADE_CAPACITY"], "0.5 USDC cap < 1 USDC trade");
-assert.deepEqual(status(caps(2_000_000n)), ["ready", "READY_PROJECTED"], "caps without D50");
+assert.deepEqual([capped.status, capped.failures, capped.limits.positionCapUsdc6, capped.limits.marketCapUsdc6],
+  ["not-as-is", ["ACTIVATION_CAPACITY", "TRADE_CAPACITY"], 500_000n, 2_000_000n], "0.5 USDC cap: activation 0.5 < 1, trade 1 > 0.5");
+const over = fit(edit(PT(), (k) => { k.c.capacity = { d50Usdc6: 100_000_000n, positionUsdc6: 500_000_000n }; k.i.tradeUsdc = 301; }));
+assert.deepEqual([over.reason, over.limits.positionCapUsdc6], ["TRADE_CAPACITY", 300_000_000n], "a 500 cap does not lift 3·D50 = 300");
+assert.deepEqual(status(edit(PT(), (k) => { k.c.capacity = { positionUsdc6: 2_000_000n, marketUsdc6: 2_000_000n }; })), ["unknown", "MISSING_CAPACITY"], "point needs the live D50");
 // afterCreation: interval history is checked only after creation.
 const interval = () => edit(single(3, 2, 1), (k) => { k.c.history = { afterCreation: true }; });
 assert.deepEqual(status(interval()), ["unknown", "MISSING_HISTORY"]);

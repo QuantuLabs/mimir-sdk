@@ -157,6 +157,8 @@ const clamp = (x: number) => Math.max(0, Math.min(1, x));
 const logScale = (usdc: number) => clamp(Math.log10(Math.max(usdc, 1) / 100) / 4);
 const band = (s: number): FeedScore["band"] => s >= 80 ? "Excellent" : s >= 65 ? "Strong" : s >= 50 ? "Good" : s >= 35 ? "Fair" : "Thin";
 const num = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0;
+/** A slot as a bigint (a safe non-negative integer number is accepted); undefined when invalid. */
+const slotOf = (x: unknown) => typeof x === "bigint" ? (x >= 0n ? x : undefined) : Number.isSafeInteger(x) && (x as number) >= 0 ? BigInt(x as number) : undefined;
 const activityOf = (p: ScorePool) => {
   if (!num(p.trades24h)) return 0.5;
   const t = clamp(Math.log10(1 + p.trades24h) / 3);
@@ -172,10 +174,13 @@ const activityOf = (p: ScorePool) => {
  */
 export function scoreFeed(input: { pools: readonly ScorePool[]; capBps?: number; marketMaxConfBps?: number; slot?: bigint; quote?: string;
     fit?: { cohort?: MarketFitCohort; intent?: MarketFitIntent; variant?: number } }): FeedScore | null {
-  const pools = input.pools;
-  const unknown = (p: ScorePool) => !num(p.depth50Usdc) || (input.slot != null && p.depthSlot != null && input.slot - p.depthSlot > 150n);
+  const pools = Array.isArray(input?.pools) ? input.pools.filter((p) => p && typeof p === "object") : [];
+  const slot = input?.slot == null ? null : slotOf(input.slot);
+  const unknown = (p: ScorePool) => !num(p.depth50Usdc)
+    || (slot != null && p.depthSlot != null && (slotOf(p.depthSlot) === undefined || slot - slotOf(p.depthSlot)! > 150n));
   const positive = (x: number | undefined) => x == null || (num(x) && x > 0);
-  if (!pools.length || pools.some(unknown) || !positive(input.capBps) || !positive(input.marketMaxConfBps)) return null;
+  if (!pools.length || pools.length !== input.pools.length || slot === undefined || pools.some(unknown) || !positive(input.capBps)
+    || !positive(input.marketMaxConfBps)) return null;
   const capBps = input.capBps ?? (pools.length > 1 ? 200 : 100);
   const d = (p: ScorePool) => p.depth50Usdc!;
   const conf = (p: ScorePool) => num(p.confBps) ? p.confBps : undefined;

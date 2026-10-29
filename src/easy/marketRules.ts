@@ -23,10 +23,12 @@ export type MarketRules = Readonly<{
   singleProof: Readonly<{ minCoverageBps: number; maxDispersionBps: number; deviationBps: number }>;
   history: Readonly<{ minSupportSec: number; minSampledRecords: number }>;
   age: Readonly<{ liveSlots: number; storedSlots: number; componentSkewSlots: number }>;
-  highRisk: Readonly<{ imBps: number; maxConfBps: number; maxStalenessSec: number }>;
+  /** Admissible (IM, MM) pairs: the standard pair, and the high-leverage pair only with max confidence / staleness within its bounds. */
+  margins: Readonly<{ imBps: number; mmBps: number }>;
+  highRisk: Readonly<{ imBps: number; mmBps: number; maxConfBps: number; maxStalenessSec: number }>;
   /** Market profiles; `stable` / `volatile` are the app's Standard terms by collateral. */
   profiles: Readonly<Record<"stable" | "volatile", MarketProfile>>;
-  /** Smallest market the app opens, per cap regime. Point: the LP cap (seed × min(kappa, maxTraderOi)) must cover the 1 USDC trade. */
+  /** Smallest market the app opens, per cap regime (SPEC §3b: band 500/50, point 2/1). */
   terms: Readonly<{ band: Readonly<{ seedUsdc: number; tradeUsdc: number }>; point: Readonly<{ seedUsdc: number; tradeUsdc: number }> }>;
 }>;
 
@@ -50,7 +52,8 @@ export const MARKET_RULES: MarketRules = Object.freeze<MarketRules>({
   singleProof: { minCoverageBps: 9000, maxDispersionBps: 50, deviationBps: 50 },
   history: { minSupportSec: 120, minSampledRecords: 13 },
   age: { liveSlots: 2, storedSlots: 8, componentSkewSlots: 2 },
-  highRisk: { imBps: 200, maxConfBps: 100, maxStalenessSec: 2 },
+  margins: { imBps: 500, mmBps: 250 },
+  highRisk: { imBps: 200, mmBps: 100, maxConfBps: 100, maxStalenessSec: 2 },
   profiles: { stable: MARKET_STANDARD_STABLE, volatile: MARKET_STANDARD_VOLATILE },
-  terms: { band: { seedUsdc: 500, tradeUsdc: 50 }, point: { seedUsdc: 10, tradeUsdc: 1 } },
+  terms: { band: { seedUsdc: 500, tradeUsdc: 50 }, point: { seedUsdc: 2, tradeUsdc: 1 } },
 });

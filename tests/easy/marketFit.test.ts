@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
-import { MARKET_STANDARD_VOLATILE, marketFit, normalizeSolToUsdc6, scoreFeed, type MarketFitCohort, type MarketFitDefinition,
+import { MARKET_RULES, MARKET_STANDARD_VOLATILE, marketFit, normalizeSolToUsdc6, scoreFeed, type MarketFitCohort, type MarketFitDefinition,
   type MarketFitIntent } from "../../src/easy/index.js";
 
 // FIT.md §5 vectors. B: two spot sources; N: single native proof; PT: current point D=100; SA: sampled F=100.
 type Case = { d: MarketFitDefinition; c: MarketFitCohort; i: MarketFitIntent };
 const target = { program: true, layout: true, lifecycle: true };
+// A read, bound source: liquidity, condition word and binding are evidence, never assumed.
+const SRC = { liquidity: 1n, condition: 0, binding: true } as const;
 const pub = { qualifiedSources: 2, qualifiedVenues: 2, coverageBps: 10_000, dispersionBps: 0, confBps: 5, ageSlots: 0 };
 const B = (): Case => ({
-  d: { kind: "classic", quote: "USDC", variant: 0, rows: [0, 0].map((mode) => ({ mode, confBps: 5, depthNative: 10_000_000_000n, floorNative: 9_000_000_000n })) },
+  d: { kind: "classic", quote: "USDC", variant: 0, rows: [0, 0].map((mode) => ({ mode, confBps: 5, depthNative: 10_000_000_000n, floorNative: 9_000_000_000n, ...SRC })) },
   c: { target, publication: { ...pub } },
   i: { policy: { maxDispersionBps: 200, minCoverageBps: 5000, deviationBps: 50, minSources: 2, minVenues: 1, ageSlots: 10 }, seedUsdc: 25_000, tradeUsdc: 50 } });
 const single = (mode: number, adapterType = 3): Case => ({
-  d: { kind: "classic", quote: "USDC", variant: 0, rows: [{ mode, adapterType, ...(mode === 2 ? { temporalKind: 0 } : {}), confBps: 1, depthNative: 10_000_000_000n, floorNative: 9_000_000_000n }] },
+  d: { kind: "classic", quote: "USDC", variant: 0, rows: [{ mode, adapterType, ...(mode === 2 ? { temporalKind: 0 } : {}), confBps: 1, depthNative: 10_000_000_000n, floorNative: 9_000_000_000n, ...SRC }] },
   c: { target, history: { supportSec: 600, rawSpanSec: 600, records: 20 },
     publication: { qualifiedSources: 1, qualifiedVenues: 1, coverageBps: 10_000, dispersionBps: 0, confBps: 5, ageSlots: 0, proofValid: true } },
   i: { policy: { maxDispersionBps: 50, minCoverageBps: 9000, deviationBps: 50, minSources: 1, minVenues: 1, ageSlots: 10 }, seedUsdc: 25_000, tradeUsdc: 50 } });
@@ -19,6 +21,7 @@ const N = () => single(2);
 const PT = (): Case => { const k = single(5); k.c.capacity = { d50Usdc6: 100_000_000n }; k.i = { ...k.i, profile: { minActivationUsdc: 1 }, tradeUsdc: 1 }; return k; };
 const SA = (): Case => { const k = single(4); k.c.capacity = { floorUsdc6: 100_000_000n }; k.i = { ...k.i, profile: { minActivationUsdc: 1 }, tradeUsdc: 1 }; return k; };
 const run = (k: Case) => marketFit(k.d, k.c, k.i);
+const status = (k: Case, rules: unknown) => { const r = marketFit(k.d, k.c, k.i, rules as never); return [r.status, r.reason]; };
 const is = (k: Case, status: string, reason: string, label: string) => {
   const r = run(k);
   assert.deepEqual([r.status, r.reason], [status, reason], `${label}: ${JSON.stringify([r.failures, r.missing])}`);
@@ -97,13 +100,13 @@ t("V31", () => {
 const V = n;
 
 // JUP DLMM/SOL C8Gr…NNwg: bin step 80, one exchange; J2/J3 are conditional on a full native publication.
-const jup = (): Case => edit(N(), (k) => { k.d.quote = "SOL"; k.d.rows = [{ ...k.d.rows[0]!, confBps: 80 }]; k.c.publication!.confBps = 80; k.c.converter = { valid: true, confBps: 5 }; });
+const jup = (): Case => edit(N(), (k) => { k.d.quote = "SOL"; k.d.rows = [{ ...k.d.rows[0]!, confBps: 80 }]; k.c.publication!.confBps = 80; k.c.converter = { valid: true, fresh: true, confBps: 5 }; });
 t("J1", () => {
   const r = is({ d: { kind: "classic", quote: "SOL", variant: 0, rows: [{ mode: 2, adapterType: 3, temporalKind: 0, confBps: 80 }] }, c: { target }, i: {} }, "unknown", "MISSING_POLICY", "J1");
   for (const m of ["MISSING_HISTORY", "MISSING_CONVERTER", "MISSING_PUBLICATION"] as const) assert.ok(r.missing.includes(m), m);
 });
 t("J2", () => assert.equal(ready(jup(), "J2").limits.confBps, 86));
-t("J3", () => assert.equal(no(edit(jup(), (k) => { k.c.converter = { valid: true, confBps: 20 }; }), "CONFIDENCE", "J3").limits.confBps, 101));
+t("J3", () => assert.equal(no(edit(jup(), (k) => { k.c.converter = { valid: true, fresh: true, confBps: 20 }; }), "CONFIDENCE", "J3").limits.confBps, 101));
 t("converter", () => {
   no(edit(jup(), (k) => { k.c.converter = null; }), "CONVERTER_REQUIRED", "no converter selected");
   is(edit(jup(), (k) => { delete k.c.converter; }), "unknown", "MISSING_CONVERTER", "converter not inspected");
@@ -140,8 +143,11 @@ t("F2 multi-pool proven conf", () => {
 });
 t("F3 DUAL 3·D50", () => {
   const dual = () => edit(N(), (k) => { (k.d.rows[0] as { temporalKind?: number }).temporalKind = 6; k.c.capacity = { d50Usdc6: 10_000_000n }; });
-  const r = no(dual(), "TRADE_CAPACITY", "F3 trade 50 > 30");
-  assert.equal(r.limits.positionCapUsdc6, 30_000_000n);
+  // Activation is clamped to the normalized cap too: min(12,500, 30) < 250 (collateral_vnext_oracle.rs:193-219).
+  const r = no(dual(), "ACTIVATION_CAPACITY", "F3 activation 30 < 250");
+  assert.ok(r.failures.includes("TRADE_CAPACITY") && r.missing.includes("MISSING_CAPACITY"), "F3 trade 50 > 30; DUAL native arm cap unknown");
+  assert.deepEqual([r.limits.positionCapUsdc6, r.limits.activationDepthUsdc6], [30_000_000n, 30_000_000n]);
+  ready(edit(dual(), (k) => { k.c.capacity = { d50Usdc6: 100_000_000n, positionUsdc6: 300_000_000n }; k.i.profile = { minActivationUsdc: 1 }; }), "F3 native arm cap known");
   is(edit(dual(), (k) => { delete k.c.capacity; }), "unknown", "MISSING_CAPACITY", "F3 no D50");
 });
 t("F4 tuple not guessed", () => {
@@ -195,7 +201,8 @@ t("R2-3 composite skew required", () => {
 t("R3-1 non-finite composite policy, row condition", () => {
   for (const d of [{ cfcMaxConfBps: NaN, cfcMaxDispersionBps: 100 }, { cfcMaxConfBps: 5, cfcMaxDispersionBps: NaN }, { cfcMaxConfBps: 5.5 }])
     is(edit(B(), (k) => { k.d = { ...k.d, kind: "composite", ...d }; k.c.publication!.componentSkewSlots = 0; }), "unknown", "MISSING_POLICY", JSON.stringify(d));
-  for (const c of [NaN, 1, -1]) no(edit(B(), (k) => { k.d.rows[0]!.condition = c; }), "SOURCE_CONDITION", `condition ${c}`);
+  no(edit(B(), (k) => { k.d.rows[0]!.condition = 1; }), "SOURCE_CONDITION", "condition 1");
+  for (const c of [NaN, -1, 0.5]) is(edit(B(), (k) => { k.d.rows[0]!.condition = c; }), "unknown", "MISSING_BINDING", `invalid condition ${c} = not inspected`);
   ready(edit(B(), (k) => { k.d.rows[0]!.condition = 0; }), "condition 0");
 });
 t("R3-2 huge finite USDC term", () => {
@@ -212,5 +219,69 @@ t("R3-3 profile checked without market terms; integer policy", () => {
   for (const f of ["maxDispersionBps", "minCoverageBps", "deviationBps", "minSources", "minVenues", "ageSlots", "feedMaxConfBps"] as const)
     no(edit(B(), (k) => { (k.i.policy as Record<string, number>)[f] = ((k.i.policy as Record<string, number>)[f] ?? 99) + 0.5; }), "POLICY_INVALID", `fractional ${f}`);
   ready(B(), "default profile");
+});
+// Codex 4188e475 counterexamples (each was Ready or threw there).
+t("C1 converter freshness", () => {
+  is(edit(jup(), (k) => { k.c.converter = { valid: true, confBps: 5 }; }), "unknown", "MISSING_CONVERTER", "fresh not proved");
+  no(edit(jup(), (k) => { k.c.converter = { valid: true, fresh: false, confBps: 5 }; }), "EXPIRED", "expired, refresh not ready");
+});
+t("C2 null vs unread", () => {
+  for (const f of ["liquidity", "condition", "binding"] as const) {
+    const r = run(edit(B(), (k) => { delete (k.d.rows[0] as Record<string, unknown>)[f]; }));
+    assert.equal(r.status, "unknown", `${f} unread`);
+  }
+  no(edit(B(), (k) => { k.d.rows[0]!.liquidity = null; }), "SOURCE_LIQUIDITY", "liquidity known absent");
+  no(edit(B(), (k) => { k.d.rows[0]!.condition = null; }), "SOURCE_CONDITION", "condition known absent");
+  no(edit(B(), (k) => { k.d.rows[0]!.binding = false; }), "SOURCE_CONDITION", "binding refused");
+});
+t("C5 activation clamped to the normalized cap", () => {
+  no(edit(B(), (k) => { k.i.seedUsdc = 500; k.i.tradeUsdc = 0; k.c.capacity = { positionUsdc6: 1_000_000n }; }), "ACTIVATION_CAPACITY", "band, 1 USDC cap");
+  no(edit(PT(), (k) => { k.i.seedUsdc = 10; k.i.tradeUsdc = 0.1; k.c.capacity = { d50Usdc6: 166_666n }; }), "ACTIVATION_CAPACITY", "point 3·D50 0.499998 < 1");
+});
+t("C6 profile", () => {
+  for (const profile of [{ mmBps: 500 }, { mmBps: NaN }, { imBps: 500.5 }, { kappaBps: 10_001 }, { kappaBps: 0 }, { stalenessSec: 0 }, { maxTraderOiBps: 10_001 },
+    { collateral: "gold" }, { maxPositionUsdc: 2 ** 44 }, { minActivationUsdc: 0 }])
+    no(edit(B(), (k) => { k.i.profile = profile as never; }), "POLICY_INVALID", JSON.stringify(profile));
+  no(edit(B(), (k) => { k.i.profile = { imBps: 600, mmBps: 300 }; }), "RISK_PROFILE", "inadmissible margin pair");
+  ready(edit(N(), (k) => { k.i.profile = { imBps: 200, mmBps: 100, maxConfBps: 100, stalenessSec: 2 }; }), "high-leverage pair within bounds");
+  // FAIL beats MISSING: a bad profile is reported even with nothing else supplied.
+  assert.equal(marketFit({ kind: "classic", rows: [{ mode: 2 }] }, {}, { profile: { mmBps: 900 } }).status, "not-as-is");
+});
+t("C7 numbers", () => {
+  const bad = [NaN, Infinity, -1, 0.5, Number.MAX_VALUE, "1" as never];
+  for (const v of bad) {
+    assert.equal(run(edit(B(), (k) => { k.d.variant = v; k.c.feedOi = { admitted: true }; })).status, "unknown", `variant ${String(v)}`);
+    assert.notEqual(run(edit(B(), (k) => { (k.c.publication as Record<string, unknown>).qualifiedSources = v; })).status, "ready", `sources ${String(v)}`);
+    assert.notEqual(run(edit(B(), (k) => { (k.c.publication as Record<string, unknown>).coverageBps = v === 0.5 ? 10_001 : v; })).status, "ready", `coverage ${String(v)}`);
+    no(edit(B(), (k) => { k.c.publication!.ageSlots = 9; }), "STALE", "age 9 > 2");
+    assert.deepEqual(status(edit(B(), (k) => { k.c.publication!.ageSlots = 9; }), { ...MARKET_RULES, age: { ...MARKET_RULES.age, liveSlots: v } }),
+      ["not-as-is", "POLICY_INVALID"], `rules age ${String(v)}`);
+  }
+  for (const v of [-1n, 1n << 64n, 0.5, NaN, Infinity, 100]) {
+    assert.notEqual(run(edit(B(), (k) => { (k.d.rows[0] as Record<string, unknown>).floorNative = v; })).status, "ready", `floor ${String(v)}`);
+    for (const f of ["d50Usdc6", "positionUsdc6", "marketUsdc6"]) {
+      const r = run(edit(PT(), (k) => { (k.c.capacity as Record<string, unknown>)[f] = v; }));
+      assert.ok(r.status !== "ready" || f !== "d50Usdc6", `${f} ${String(v)}`);
+    }
+  }
+  for (const rules of [null, {}, { ...MARKET_RULES, recipes: [null] }] as never[]) assert.equal(marketFit(B().d, B().c, B().i, rules).reason, "POLICY_INVALID");
+  for (const args of [[null, null, null], [{ kind: "classic" }, 5, "x"], [{ kind: "classic", rows: [null, 3] }]] as never[][])
+    assert.doesNotThrow(() => (marketFit as (...a: unknown[]) => unknown)(...args));
+  for (const slot of [5, NaN, -1, 1.5, "x"]) assert.doesNotThrow(() => scoreFeed({ pools: [p({ depthSlot: 1n }), p({ depthSlot: 3 as never })], slot: slot as never }));
+  assert.equal(scoreFeed({ pools: [p({ depthSlot: 1n })], slot: 100 as never })!.costToMove, 10_000, "numeric slot accepted");
+  assert.equal(scoreFeed({ pools: [p({ depthSlot: 1n })], slot: NaN as never }), null, "NaN slot");
+});
+t("C9 single proof shape", () => {
+  no(edit(N(), (k) => { delete k.c.publication; k.i.policy!.minSources = 2; }), "POLICY_INVALID", "native, minSources 2, no publication");
+  no(edit(single(3, 2, ), (k) => { k.d.rows = [{ ...k.d.rows[0]!, temporalKind: 1 }]; Object.assign(k.i.policy!, { minCoverageBps: 5000, maxDispersionBps: 200 }); }),
+    "POLICY_INVALID", "interval, coverage 5000 / dispersion 200");
+  ready(edit(single(3, 2), (k) => { k.d.rows = [{ ...k.d.rows[0]!, temporalKind: 1 }]; }), "interval, 9000 / 50");
+  no(edit(N(), (k) => { k.c.publication!.qualifiedVenues = 2; k.i.policy!.minVenues = 1; }), "QUORUM", "single proof publishes 1/1");
+});
+t("C10 composite dispersion required", () => {
+  const c = () => edit(B(), (k) => { k.d = { ...k.d, kind: "composite", cfcMaxConfBps: 100 }; k.c.publication!.componentSkewSlots = 0; });
+  is(c(), "unknown", "MISSING_POLICY", "omitted");
+  no(edit(c(), (k) => { k.d.cfcMaxDispersionBps = 201; }), "POLICY_INVALID", "201 > 200");
+  ready(edit(c(), (k) => { k.d.cfcMaxDispersionBps = 200; }), "200");
 });
 console.log(`marketFit OK: ${V} V vectors (FIT V01-V31), ${n - V} more (J1-J3, converter, audit 2/6/13)`);

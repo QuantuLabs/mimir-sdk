@@ -49,9 +49,12 @@ export type MarketFitRow = {
   confBps?: number;
   /** Recipe-bound D50 and the sealed source floor, in quote native atoms. */
   depthNative?: bigint; floorNative?: bigint;
-  liquidity?: bigint;
-  /** Source condition bits; nonzero fails. */
-  condition?: number;
+  /** Undefined: not read. Null: the source is known absent. */
+  liquidity?: bigint | null;
+  /** Source condition bits; nonzero or null (known absent) fails, undefined is not inspected. */
+  condition?: number | null;
+  /** The source account was read and is the planned program's account (true), known absent or another account (false), not read (undefined). */
+  binding?: boolean;
 };
 
 export type MarketFitDefinition = {
@@ -59,9 +62,9 @@ export type MarketFitDefinition = {
   /** Undefined: not known (the converter need is then missing). */
   quote?: string;
   rows: readonly MarketFitRow[];
-  /** Classic variant: 0 canonical (permissionless FeedOI), other values are governed. */
+  /** Classic variant (u16): 0 canonical (permissionless FeedOI), other values are governed. */
   variant?: number;
-  /** Composite CFC configured maxima. */
+  /** Composite CFC configured maxima: both required. */
   cfcMaxConfBps?: number; cfcMaxDispersionBps?: number;
 };
 
@@ -73,15 +76,17 @@ export type MarketFitCohort = {
   /** Governed variants: admin admission of the FeedOI. */
   feedOi?: { admitted: boolean };
   /** SOL quote: the embedded SOL/USDC converter, or null when none is selected.
-   * `valid` = every row in `rules.converterRecipes` ∧ (canonical or admitted FeedOI) ∧ USDC quote. */
-  converter?: { valid: boolean; confBps?: number } | null;
+   * `valid` = identity, ACTIVE lifecycle, every row in `rules.converterRecipes`, canonical id, USDC quote.
+   * `fresh` = it publishes a fresh price in the trade transaction: stored snapshot fresh at the read slot, or an authenticated refresh
+   * projection from its own source reads; false = expired and its refresh is known not ready (EXPIRED); undefined = not proved (MISSING). */
+  converter?: { valid: boolean; fresh?: boolean; confBps?: number } | null;
   /** Native/interval/sampled support. `rawSpanSec` is the CPMM native opening span. */
   history?: { supportSec?: number; rawSpanSec?: number; records?: number; afterCreation?: true };
   /** Projected (or read) publication. Symmetric bounds. */
   publication?: { qualifiedSources?: number; qualifiedVenues?: number; coverageBps?: number; dispersionBps?: number; confBps?: number;
     ageSlots?: number; stored?: boolean; proofValid?: boolean; componentSkewSlots?: number };
-  /** Authenticated capacity in USDC6: point live D50, sampled floor F. */
-  /** `positionUsdc6` / `marketUsdc6`: caps already authenticated (e.g. a point assessment); used before the 3× / 10× D50 rule. */
+  /** Authenticated capacity in USDC6 (u64). Point/DUAL: `d50Usdc6` = live D50 (position 3×, market 10×); sampled: `floorUsdc6` = F (F/10, F/4).
+   * `positionUsdc6` / `marketUsdc6`: other authenticated caps, always intersected, never a replacement; DUAL needs `positionUsdc6` (its native arm). */
   capacity?: { d50Usdc6?: bigint; floorUsdc6?: bigint; positionUsdc6?: bigint; marketUsdc6?: bigint };
 };
 
@@ -107,12 +112,34 @@ export type MarketFitVerdict = {
 };
 
 const SPOT = new Set([0, 1, 6]);
-const ok = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0;
-const int = (x: unknown): x is number => ok(x) && Number.isInteger(x);
-const money = (x: unknown): x is number => ok(x) && Number.isFinite(x * 1e6);
+const U8 = 0xff, U16 = 0xffff, U32 = 0xffff_ffff, U64 = (1n << 64n) - 1n, U128 = (1n << 128n) - 1n;
+/** Unsigned integer ≤ max. */
+const uint = (x: unknown, max = Number.MAX_SAFE_INTEGER): x is number => typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= max;
+const pos = (x: unknown, max?: number): x is number => uint(x, max) && x > 0;
+const big = (x: unknown, max = U64): x is bigint => typeof x === "bigint" && x >= 0n && x <= max;
+/** USDC amount whose USDC6 value is an exact integer below 2^53. */
+const money = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0 && x * 1e6 <= Number.MAX_SAFE_INTEGER;
 const usdc6 = (x: number) => BigInt(Math.round(x * 1e6));
-const clean = <T extends object>(o: T | null | undefined) =>
-  o && Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === "number" && !ok(v) ? undefined : v])) as T;
+const min = (xs: bigint[]) => xs.reduce((a, b) => (b < a ? b : a));
+const obj = <T extends object>(o: unknown): T | undefined => (o && typeof o === "object" ? o as T : undefined);
+/** Evidence object with each listed field kept only when valid (invalid = not supplied); null and undefined pass through. */
+const clean = <T extends object>(o: T | null | undefined, valid: Record<string, (x: unknown) => boolean>): T | null | undefined =>
+  o === null || o === undefined ? o : typeof o !== "object" ? undefined
+    : Object.fromEntries(Object.entries(o).map(([k, v]) => [k, valid[k] && v != null && !valid[k]!(v) ? undefined : v])) as T;
+const u8 = (x: unknown): x is number => uint(x, U8), u16 = (x: unknown): x is number => uint(x, U16);
+const bps = (x: unknown): x is number => uint(x, 10_000), u = (x: unknown): x is number => uint(x), u64 = (x: unknown): x is bigint => big(x);
+/** Every number the evaluator reads from the rules object; a malformed rules object is POLICY_INVALID. */
+function rulesValid(r: MarketRules): boolean {
+  try {
+    const { deviationBps: d, singleProof: s, history: h, age: a, margins: m, highRisk: x, layout: l } = r;
+    return [d.min, d.max, d.market, s.deviationBps, s.maxDispersionBps, m.imBps, m.mmBps, x.imBps, x.mmBps, x.maxConfBps].every(u16) && bps(s.minCoverageBps)
+      && [h.minSupportSec, h.minSampledRecords, a.liveSlots, a.storedSlots, a.componentSkewSlots, x.maxStalenessSec].every(u)
+      && [l.snapshotVersion, l.prefixBytes, l.configImageVersion, l.configImageBytes, l.planImageBytes].every(u)
+      && typeof r.revision === "string" && Array.isArray(r.quotes.classic) && Array.isArray(r.quotes.composite)
+      && Array.isArray(r.recipes) && r.recipes.every((x) => obj(x) && u8(x.mode) && u8(x.kind) && (x.adapters == null || Array.isArray(x.adapters)))
+      && !!obj(r.profiles.stable) && !!obj(r.profiles.volatile) && !!obj(r.feedOi);
+  } catch { return false; }
+}
 
 /** Composed confidence of two symmetric bounds, rounded outward: a + b + ceil(a·b / 10000). */
 export const composeConfBps = (a: number, b: number) => a + b + Math.ceil(a * b / 10_000);
@@ -123,76 +150,110 @@ export const normalizeSolToUsdc6 = (native: bigint, lowerX64: bigint, decimals =
 
 export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCohort = {}, intent: MarketFitIntent = {},
   rules: MarketRules = MARKET_RULES): MarketFitVerdict {
-  const profile: MarketProfile = { ...rules.profiles.stable, ...intent.profile };
+  const d = obj<MarketFitDefinition>(definition) ?? ({} as MarketFitDefinition);
+  const co = obj<MarketFitCohort>(cohort) ?? {}, it = obj<MarketFitIntent>(intent) ?? {};
   const fail = new Set<MarketFitFailure>(), miss = new Set<MarketFitMissing>();
-  const rows = definition.rows, pol = intent.policy;
-  const pub = clean(cohort.publication), h = clean(cohort.history), converter = clean(cohort.converter);
-  const profileMax = ok(profile.maxConfBps) ? profile.maxConfBps : 0;
-  const parentMaxConfBps = Math.min(ok(pol?.feedMaxConfBps) ? pol.feedMaxConfBps : profileMax, profileMax);
-  const limits: MarketFitVerdict["limits"] = { parentMaxConfBps, confBps: null, activationDepthUsdc6: null, positionCapUsdc6: null, marketCapUsdc6: null };
+  const limits: MarketFitVerdict["limits"] = { parentMaxConfBps: 0, confBps: null, activationDepthUsdc6: null, positionCapUsdc6: null, marketCapUsdc6: null };
+  const done = (profile: MarketProfile, revision: string): MarketFitVerdict => {
+    const failures = MARKET_FIT_FAIL.filter((r) => fail.has(r)), missing = MARKET_FIT_MISSING.filter((r) => miss.has(r));
+    const status = failures.length ? "not-as-is" : missing.length ? "unknown" : "ready";
+    const reason = failures[0] ?? missing[0] ?? (co.existing === true ? "READY_VERIFIED" : "READY_PROJECTED");
+    return { status, reason, failures, missing, profile, rules: revision, limits };
+  };
+  if (!obj(rules) || !rulesValid(rules)) {
+    fail.add("POLICY_INVALID");
+    return done({ ...MARKET_STANDARD_STABLE, ...obj<Partial<MarketProfile>>(it.profile) }, String(obj<MarketRules>(rules)?.revision ?? ""));
+  }
+  const profile: MarketProfile = { ...rules.profiles.stable, ...obj<Partial<MarketProfile>>(it.profile) };
+  const rowsKnown = Array.isArray(d.rows);
+  const rows: MarketFitRow[] = rowsKnown ? d.rows.map((r) => clean(obj<MarketFitRow>(r) ?? {}, { mode: u8, temporalKind: u8, adapterType: u8 })!) : [];
+  const pol = obj<NonNullable<MarketFitIntent["policy"]>>(it.policy);
+  const pub = clean(obj<NonNullable<MarketFitCohort["publication"]>>(co.publication), { qualifiedSources: u8, qualifiedVenues: u8, coverageBps: bps,
+    dispersionBps: u16, confBps: u16, ageSlots: u, componentSkewSlots: u });
+  const h = clean(obj<NonNullable<MarketFitCohort["history"]>>(co.history), { supportSec: u, rawSpanSec: u, records: u });
+  const converter = co.converter === null ? null : clean(obj<NonNullable<MarketFitCohort["converter"]>>(co.converter), { confBps: u16 });
+  const profileMax = pos(profile.maxConfBps, 10_000) ? profile.maxConfBps : 0;
+  const polOk = !!pol && [pol.maxDispersionBps, pol.deviationBps].every(u16) && bps(pol.minCoverageBps) && [pol.minSources, pol.minVenues].every(u8)
+    && u16(pol.ageSlots) && (pol.feedMaxConfBps == null || pos(pol.feedMaxConfBps, 10_000));
+  const parentMaxConfBps = limits.parentMaxConfBps = Math.min(polOk && pol!.feedMaxConfBps != null ? pol!.feedMaxConfBps : profileMax, profileMax);
 
   // 1. Target, layout, kind, lifecycle.
-  if (!cohort.target) miss.add("MISSING_TARGET").add("MISSING_LAYOUT_PROJECTION");
+  const target = obj<NonNullable<MarketFitCohort["target"]>>(co.target);
+  if (!target) miss.add("MISSING_TARGET").add("MISSING_LAYOUT_PROJECTION");
   else {
-    if (!cohort.target.program) fail.add("TARGET_PROGRAM");
-    if (!cohort.target.layout) fail.add("LAYOUT_VERSION");
-    if (!cohort.target.lifecycle) fail.add("LIFECYCLE");
+    if (target.program !== true) fail.add("TARGET_PROGRAM");
+    if (target.layout !== true) fail.add("LAYOUT_VERSION");
+    if (target.lifecycle !== true) fail.add("LIFECYCLE");
   }
-  if (rows.length < 1 || rows.length > 5) fail.add("FEED_KIND");
+  if (!rowsKnown) miss.add("MISSING_RECIPE");
+  else if (rows.length < 1 || rows.length > 5) fail.add("FEED_KIND");
 
   // 2. Recipe, risk profile, policy.
   const modes = rows.map((r) => r.mode);
   const single = rows.length === 1, m0 = modes[0];
   const point = modes.includes(5), sampled = modes.includes(4);
-  const tupleKnown = rows.every((r) => r.mode != null && (r.mode !== 2 || (r.temporalKind != null && r.adapterType != null)));
+  const tupleKnown = rowsKnown && rows.every((r) => r.mode != null && (r.mode !== 2 || (r.temporalKind != null && r.adapterType != null)));
   const dual = tupleKnown && single && m0 === 2 && rows[0]!.temporalKind === 6;
-  const singleProof = tupleKnown && single && m0 === 2 && !dual;
+  // Single-source proof policy (the market's single-source flag): one native-bounded row, or interval rows only.
+  const singleProof = tupleKnown && !dual && rows.length > 0 && ((single && m0 === 2) || modes.every((m) => m === 3));
   if (!tupleKnown) miss.add("MISSING_RECIPE");
   else if (single && SPOT.has(m0!)) fail.add("RECIPE_UNSUPPORTED");
   if (rows.some((r) => r.mode != null && (r.mode !== 2 || r.temporalKind != null) && !rules.recipes.some((x) => x.mode === r.mode && (r.temporalKind == null || x.kind === r.temporalKind)
       && (r.adapterType == null || !x.adapters || x.adapters.includes(r.adapterType))))) fail.add("RECIPE_UNSUPPORTED");
-  const hr = rules.highRisk;
-  if (profile.imBps <= hr.imBps && (profile.maxConfBps > hr.maxConfBps || profile.stalenessSec > hr.maxStalenessSec)) fail.add("RISK_PROFILE");
-  const profileOk = profile.maxConfBps > 0 && profile.maxConfBps <= 10_000 && [profile.imBps, profile.stalenessSec].every(ok)
-    && [profile.kappaBps, profile.maxTraderOiBps].every(int) && [profile.minActivationUsdc, profile.maxPositionUsdc].every(money);
+  const marginShape = bps(profile.imBps) && bps(profile.mmBps) && profile.mmBps < profile.imBps;
+  const profileOk = marginShape && profileMax > 0 && pos(profile.stalenessSec) && pos(profile.kappaBps, 10_000) && pos(profile.maxTraderOiBps, 10_000)
+    && money(profile.maxPositionUsdc) && usdc6(profile.maxPositionUsdc) > 0n && usdc6(profile.maxPositionUsdc) <= 1n << 44n
+    && money(profile.minActivationUsdc) && usdc6(profile.minActivationUsdc) > 0n && (profile.collateral === "stable" || profile.collateral === "volatile")
+    && typeof profile.name === "string";
   if (!profileOk) fail.add("POLICY_INVALID");
-  if (definition.kind === "composite") {
-    if (!int(definition.cfcMaxConfBps) || (definition.cfcMaxDispersionBps != null && !int(definition.cfcMaxDispersionBps))) miss.add("MISSING_POLICY");
-    else if (definition.cfcMaxConfBps > parentMaxConfBps || (pol && (definition.cfcMaxDispersionBps ?? 0) > pol.maxDispersionBps)) fail.add("POLICY_INVALID");
-  }
+  const hr = rules.highRisk, std = rules.margins;
+  if (marginShape && !(profile.imBps === std.imBps && profile.mmBps === std.mmBps) && !(profile.imBps === hr.imBps && profile.mmBps === hr.mmBps
+      && profileMax <= hr.maxConfBps && pos(profile.stalenessSec) && profile.stalenessSec <= hr.maxStalenessSec)) fail.add("RISK_PROFILE");
+  if (d.kind === "composite") {
+    const cc = d.cfcMaxConfBps, cd = d.cfcMaxDispersionBps;
+    if (!u16(cc) || !u16(cd)) miss.add("MISSING_POLICY");
+    if ((u16(cc) && cc > parentMaxConfBps) || (u16(cd) && polOk && cd > pol!.maxDispersionBps)) fail.add("POLICY_INVALID");
+  } else if (d.kind !== "classic") fail.add("FEED_KIND");
   if (!pol) miss.add("MISSING_POLICY");
   else {
-    if (![pol.maxDispersionBps, pol.minCoverageBps, pol.deviationBps, pol.minSources, pol.minVenues, pol.ageSlots].every(int)
-        || (pol.feedMaxConfBps != null && !int(pol.feedMaxConfBps))) fail.add("POLICY_INVALID");
-    if (pol.deviationBps < rules.deviationBps.min || pol.deviationBps > rules.deviationBps.max || pol.maxDispersionBps <= 0 || pol.ageSlots <= 0 || pol.minCoverageBps > 10_000
+    if (!polOk) fail.add("POLICY_INVALID");
+    if (pol.deviationBps < rules.deviationBps.min || pol.deviationBps > rules.deviationBps.max || pol.maxDispersionBps <= 0 || pol.ageSlots <= 0
         || pol.minSources < 1 || pol.minVenues < 1) fail.add("POLICY_INVALID");
-    if (singleProof && (pol.minCoverageBps < rules.singleProof.minCoverageBps
+    // Single proof: counts 1/1/1, coverage, dispersion and deviation, each checked on its own.
+    if (singleProof && (rows.length !== 1 || pol.minSources !== 1 || pol.minVenues !== 1 || pol.minCoverageBps < rules.singleProof.minCoverageBps
         || pol.maxDispersionBps > rules.singleProof.maxDispersionBps || pol.deviationBps !== rules.singleProof.deviationBps)) fail.add("POLICY_INVALID");
   }
 
   // 3. Quote, converter, FeedOI.
-  const sol = definition.quote === "SOL";
-  if (definition.quote == null) miss.add("MISSING_CONVERTER");
-  else if (!(definition.kind === "composite" ? rules.quotes.composite : rules.quotes.classic).includes(definition.quote as "USDC")) fail.add("QUOTE_UNSUPPORTED");
+  const sol = d.quote === "SOL";
+  if (d.quote == null) miss.add("MISSING_CONVERTER");
+  else if (!(d.kind === "composite" ? rules.quotes.composite : rules.quotes.classic).includes(d.quote as "USDC")) fail.add("QUOTE_UNSUPPORTED");
   if (sol) {
     if (converter === null) fail.add("CONVERTER_REQUIRED");
-    else if (converter === undefined) miss.add("MISSING_CONVERTER");
+    else if (!converter || typeof converter.valid !== "boolean") miss.add("MISSING_CONVERTER");
     else if (!converter.valid) fail.add("CONVERTER_INVALID");
+    else if (converter.fresh === false) fail.add("EXPIRED");
+    else if (converter.fresh !== true) miss.add("MISSING_CONVERTER");
   }
-  if (definition.kind === "classic") {
-    if (definition.variant == null) miss.add("MISSING_OI");
-    else if (definition.variant !== 0 && rules.feedOi.permissionless !== "any") {
-      if (!cohort.feedOi) miss.add("MISSING_OI");
-      else if (!cohort.feedOi.admitted) fail.add("FEED_OI_UNADMITTED");
+  if (d.kind === "classic") {
+    const feedOi = obj<NonNullable<MarketFitCohort["feedOi"]>>(co.feedOi);
+    if (!uint(d.variant, U16)) miss.add("MISSING_OI");
+    else if (d.variant !== 0 && rules.feedOi.permissionless !== "any") {
+      if (typeof feedOi?.admitted !== "boolean") miss.add("MISSING_OI");
+      else if (!feedOi.admitted) fail.add("FEED_OI_UNADMITTED");
     }
   }
 
-  // 4. Sources, history, quorum, coverage.
+  // 4. Sources (null = known absent, undefined = not read), history, quorum, coverage.
   for (const r of rows) {
-    if (r.depthNative == null || r.floorNative == null) miss.add("MISSING_SOURCE_DEPTH");
+    if (!big(r.depthNative) || !big(r.floorNative)) miss.add("MISSING_SOURCE_DEPTH");
     else if (r.depthNative < r.floorNative) fail.add("SOURCE_DEPTH");
-    if (r.liquidity === 0n) fail.add("SOURCE_LIQUIDITY");
-    if (r.condition != null && r.condition !== 0) fail.add("SOURCE_CONDITION");
+    if (r.liquidity === null || r.liquidity === 0n) fail.add("SOURCE_LIQUIDITY");
+    else if (!big(r.liquidity, U128)) miss.add("MISSING_SOURCE_DEPTH");
+    if (r.condition === null || (uint(r.condition, U32) && r.condition !== 0)) fail.add("SOURCE_CONDITION");
+    else if (!uint(r.condition, U32)) miss.add("MISSING_BINDING");
+    if (r.binding === false) fail.add("SOURCE_CONDITION");
+    else if (r.binding !== true) miss.add("MISSING_BINDING");
   }
   const nativeRows = rows.filter((r) => r.mode === 2 && r.temporalKind !== 6);
   if (nativeRows.length || modes.includes(3) || sampled) {
@@ -211,12 +272,11 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
     }
   }
   if (!pub) miss.add("MISSING_PUBLICATION");
-  else if (pol) {
-    if (pub.qualifiedSources == null || pub.qualifiedVenues == null || pub.coverageBps == null) miss.add("MISSING_PUBLICATION");
-    else {
-      if (pub.qualifiedSources < pol.minSources || pub.qualifiedVenues < pol.minVenues) fail.add("QUORUM");
-      if (pub.coverageBps < pol.minCoverageBps) fail.add("COVERAGE");
-    }
+  else if (pub.qualifiedSources == null || pub.qualifiedVenues == null || pub.coverageBps == null) miss.add("MISSING_PUBLICATION");
+  else {
+    if ((polOk && (pub.qualifiedSources < pol!.minSources || pub.qualifiedVenues < pol!.minVenues))
+        || (singleProof && (pub.qualifiedSources !== 1 || pub.qualifiedVenues !== 1))) fail.add("QUORUM");
+    if (polOk && pub.coverageBps < pol!.minCoverageBps) fail.add("COVERAGE");
   }
 
   // 5. Confidence, dispersion, freshness, proof.
@@ -224,60 +284,59 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
   if (conf != null && sol && converter) conf = converter.confBps == null ? null : composeConfBps(conf, converter.confBps);
   limits.confBps = conf;
   const confs = rows.map((r) => r.confBps);
-  const known = rows.length && confs.every(ok) ? Math.min(...(confs as number[])) : undefined;
-  if ((conf != null && conf > parentMaxConfBps) || (ok(known) && known > parentMaxConfBps)) fail.add("CONFIDENCE");
+  if (confs.some((c) => c != null && !u16(c))) miss.add("MISSING_BOUNDS");
+  const known = rows.length && confs.every(u16) ? Math.min(...(confs as number[])) : undefined;
+  if ((conf != null && conf > parentMaxConfBps) || (known !== undefined && known > parentMaxConfBps)) fail.add("CONFIDENCE");
   else if (conf == null) miss.add("MISSING_BOUNDS");
-  if (pub?.dispersionBps != null && pol && pub.dispersionBps > pol.maxDispersionBps) fail.add("DISPERSION");
+  if (pub?.dispersionBps != null && polOk && pub.dispersionBps > pol!.maxDispersionBps) fail.add("DISPERSION");
   else if (pub && pub.dispersionBps == null && rows.length > 1) miss.add("MISSING_BOUNDS");
   if (pub) {
     if (pub.ageSlots == null) miss.add("MISSING_CLOCK");
-    else if (point ? pub.ageSlots > 0 : pub.ageSlots > Math.min(pol?.ageSlots ?? Infinity, pub.stored ? rules.age.storedSlots : rules.age.liveSlots)) fail.add("STALE");
+    else if (point ? pub.ageSlots > 0 : pub.ageSlots > Math.min(polOk ? pol!.ageSlots : Infinity, pub.stored ? rules.age.storedSlots : rules.age.liveSlots)) fail.add("STALE");
     if (single && m0 != null && !SPOT.has(m0)) {
-      if (pub.proofValid == null) miss.add("MISSING_PROOF");
+      if (typeof pub.proofValid !== "boolean") miss.add("MISSING_PROOF");
       else if (!pub.proofValid) fail.add("PROOF_INVALID");
     }
-    if (definition.kind === "composite") {
+    if (d.kind === "composite") {
       if (pub.componentSkewSlots == null) miss.add("MISSING_CLOCK");
       else if (pub.componentSkewSlots > rules.age.componentSkewSlots) fail.add("COMPONENT_SKEW");
     }
   }
 
-  // 6. Activation and trade capacity.
-  const { seedUsdc, tradeUsdc } = intent;
-  const termsOk = money(seedUsdc) && money(tradeUsdc) && [intent.usedMarketUsdc, intent.sharedUsdc].every((x) => x == null || money(x));
+  // 6. Activation and trade capacity. Known parts of a cap only lower it: a FAIL on them stands, the rest is MISSING_CAPACITY.
+  const { seedUsdc, tradeUsdc } = it;
+  const termsOk = money(seedUsdc) && money(tradeUsdc) && [it.usedMarketUsdc, it.sharedUsdc].every((x) => x == null || money(x));
   if (!termsOk) miss.add("MISSING_MARKET_TERMS");
   else if (profileOk) {
     const seed = usdc6(seedUsdc), trade = usdc6(tradeUsdc);
-    limits.activationDepthUsdc6 = seed / 2n;
-    if (seed / 2n < usdc6(profile.minActivationUsdc)) fail.add("ACTIVATION_CAPACITY");
-    const lp = seed * BigInt(Math.min(profile.kappaBps, profile.maxTraderOiBps)) / 10_000n;
-    let cap = lp < usdc6(profile.maxPositionUsdc) ? lp : usdc6(profile.maxPositionUsdc);
-    const c = cohort.capacity;
+    const c = clean(obj<NonNullable<MarketFitCohort["capacity"]>>(co.capacity), { d50Usdc6: u64, floorUsdc6: u64, positionUsdc6: u64, marketUsdc6: u64 });
+    // Matcher normalized cap: market max position, any authenticated cap, then the regime's own (live 3·D50, sampled F/10).
+    const caps = [usdc6(profile.maxPositionUsdc), ...(c?.positionUsdc6 != null ? [c.positionUsdc6] : [])];
+    let capMissing = false;
     if (point || dual) {
-      const pos = c?.positionUsdc6 ?? (c?.d50Usdc6 == null ? undefined : 3n * c.d50Usdc6);
-      const mkt = c?.marketUsdc6 ?? (c?.d50Usdc6 == null ? undefined : 10n * c.d50Usdc6);
-      if (pos == null || (point && mkt == null)) miss.add("MISSING_CAPACITY");
-      else {
-        if (pos < cap) cap = pos;
-        if (point) {
-          limits.marketCapUsdc6 = mkt!;
-          if (usdc6(intent.usedMarketUsdc ?? 0) + trade > limits.marketCapUsdc6) fail.add("TRADE_CAPACITY");
-        }
+      if (c?.d50Usdc6 == null) capMissing = true; else caps.push(3n * c.d50Usdc6);
+      if (dual && c?.positionUsdc6 == null) capMissing = true;
+      const market = [...(c?.d50Usdc6 != null ? [10n * c.d50Usdc6] : []), ...(c?.marketUsdc6 != null ? [c.marketUsdc6] : [])];
+      if (market.length) {
+        limits.marketCapUsdc6 = min(market);
+        if (usdc6(it.usedMarketUsdc ?? 0) + trade > limits.marketCapUsdc6) fail.add("TRADE_CAPACITY");
       }
     } else if (sampled) {
-      if (c?.floorUsdc6 == null) miss.add("MISSING_CAPACITY");
+      if (c?.floorUsdc6 == null) capMissing = true;
       else {
-        if (c.floorUsdc6 / 10n < cap) cap = c.floorUsdc6 / 10n;
+        caps.push(c.floorUsdc6 / 10n);
         limits.marketCapUsdc6 = c.floorUsdc6 / 4n;
-        if (usdc6(intent.sharedUsdc ?? tradeUsdc) > limits.marketCapUsdc6) fail.add("OI_CAPACITY");
+        if (usdc6(it.sharedUsdc ?? tradeUsdc) > limits.marketCapUsdc6) fail.add("OI_CAPACITY");
       }
     }
-    limits.positionCapUsdc6 = cap;
-    if (trade > cap) fail.add("TRADE_CAPACITY");
+    if (capMissing) miss.add("MISSING_CAPACITY");
+    const normalized = min(caps);
+    // Activation depth = min(half the seed, normalized cap) ≥ the market minimum.
+    limits.activationDepthUsdc6 = min([seed / 2n, normalized]);
+    if (limits.activationDepthUsdc6 < usdc6(profile.minActivationUsdc)) fail.add("ACTIVATION_CAPACITY");
+    // Position: the normalized cap ∩ the wrapper LP cap floor(equity × min(kappa, maxTraderOi) / 10000).
+    limits.positionCapUsdc6 = min([normalized, seed * BigInt(Math.min(profile.kappaBps, profile.maxTraderOiBps)) / 10_000n]);
+    if (trade > limits.positionCapUsdc6) fail.add("TRADE_CAPACITY");
   }
-
-  const failures = MARKET_FIT_FAIL.filter((r) => fail.has(r)), missing = MARKET_FIT_MISSING.filter((r) => miss.has(r));
-  const status = failures.length ? "not-as-is" : missing.length ? "unknown" : "ready";
-  const reason = failures[0] ?? missing[0] ?? (cohort.existing ? "READY_VERIFIED" : "READY_PROJECTED");
-  return { status, reason, failures, missing, profile, rules: rules.revision, limits };
+  return done(profile, rules.revision);
 }
