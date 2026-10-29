@@ -109,6 +109,8 @@ const SPOT = new Set([0, 1, 6]);
 const ok = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0;
 const usdc6 = (x: number) => BigInt(Math.round(x * 1e6));
 const fin = (x: number | undefined) => x == null || ok(x) ? x : NaN;
+const clean = <T extends object>(o: T | null | undefined) =>
+  o && { ...o, ...Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === "number" && !ok(v) ? undefined : v])) } as T;
 
 /** Composed confidence of two symmetric bounds, rounded outward: a + b + ceil(a·b / 10000). */
 export const composeConfBps = (a: number, b: number) => a + b + Math.ceil(a * b / 10_000);
@@ -121,9 +123,9 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
   const profile: MarketProfile = { ...MARKET_DEFAULT_PROFILE, ...intent.profile };
   const fail = new Set<MarketFitFailure>(), miss = new Set<MarketFitMissing>();
   const rows = definition.rows, pol = intent.policy;
-  const rawPub = cohort.publication;
-  const pub = rawPub && { ...rawPub, ...Object.fromEntries(Object.entries(rawPub).map(([k, v]) => [k, typeof v === "number" && !ok(v) ? undefined : v])) };
-  const parentMaxConfBps = Math.min(pol?.feedMaxConfBps ?? profile.maxConfBps, profile.maxConfBps);
+  const pub = clean(cohort.publication), h = clean(cohort.history), converter = clean(cohort.converter);
+  const profileMax = ok(profile.maxConfBps) ? profile.maxConfBps : 0;
+  const parentMaxConfBps = Math.min(ok(pol?.feedMaxConfBps) ? pol.feedMaxConfBps : profileMax, profileMax);
   const limits: MarketFitVerdict["limits"] = { parentMaxConfBps, confBps: null, activationDepthUsdc6: null, positionCapUsdc6: null, marketCapUsdc6: null };
 
   // 1. Target, layout, kind, lifecycle.
@@ -146,12 +148,14 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
   else if (single && SPOT.has(m0!)) fail.add("RECIPE_UNSUPPORTED");
   const high = profile.imBps <= 200;
   if (high && (profile.maxConfBps > 100 || profile.stalenessSec > 2)) fail.add("RISK_PROFILE");
-  if (!(profile.maxConfBps > 0 && profile.maxConfBps <= 10_000)) fail.add("POLICY_INVALID");
+  if (!(profile.maxConfBps > 0 && profile.maxConfBps <= 10_000) || ![profile.imBps, profile.stalenessSec].every(ok)) fail.add("POLICY_INVALID");
   if (definition.kind === "composite" && definition.cfcMaxConfBps == null) miss.add("MISSING_POLICY");
   if (definition.kind === "composite" && ((definition.cfcMaxConfBps ?? 0) > parentMaxConfBps
       || (pol && (definition.cfcMaxDispersionBps ?? 0) > pol.maxDispersionBps))) fail.add("POLICY_INVALID");
   if (!pol) miss.add("MISSING_POLICY");
   else {
+    if (![pol.maxDispersionBps, pol.minCoverageBps, pol.deviationBps, pol.minSources, pol.minVenues, pol.ageSlots].every(Number.isFinite)
+        || (pol.feedMaxConfBps != null && !ok(pol.feedMaxConfBps))) fail.add("POLICY_INVALID");
     if (pol.deviationBps < 50 || pol.deviationBps > 500 || pol.maxDispersionBps <= 0 || pol.ageSlots <= 0 || pol.minCoverageBps > 10_000
         || pol.minSources < 1 || pol.minVenues < 1) fail.add("POLICY_INVALID");
     if (singleProof && (pol.minCoverageBps < 9000 || pol.maxDispersionBps > 50 || pol.deviationBps !== 50)) fail.add("POLICY_INVALID");
@@ -162,9 +166,9 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
   if (definition.quote == null) miss.add("MISSING_CONVERTER");
   else if (definition.kind === "composite" ? definition.quote !== "USDC" : !sol && definition.quote !== "USDC") fail.add("QUOTE_UNSUPPORTED");
   if (sol) {
-    if (cohort.converter === null) fail.add("CONVERTER_REQUIRED");
-    else if (cohort.converter === undefined) miss.add("MISSING_CONVERTER");
-    else if (!cohort.converter.valid) fail.add("CONVERTER_INVALID");
+    if (converter === null) fail.add("CONVERTER_REQUIRED");
+    else if (converter === undefined) miss.add("MISSING_CONVERTER");
+    else if (!converter.valid) fail.add("CONVERTER_INVALID");
   }
   if (definition.kind === "classic") {
     if (definition.variant == null) miss.add("MISSING_OI");
@@ -181,7 +185,6 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
     if (r.liquidity === 0n) fail.add("SOURCE_LIQUIDITY");
     if (r.condition) fail.add("SOURCE_CONDITION");
   }
-  const h = cohort.history;
   const nativeRows = rows.filter((r) => r.mode === 2 && r.temporalKind !== 6);
   if (nativeRows.length || modes.includes(3) || sampled) {
     if (!h || h.supportSec == null) miss.add("MISSING_HISTORY");
@@ -208,7 +211,7 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
 
   // 5. Confidence, dispersion, freshness, proof.
   let conf = pub?.confBps ?? null;
-  if (conf != null && sol && cohort.converter) conf = cohort.converter.confBps == null ? null : composeConfBps(conf, cohort.converter.confBps);
+  if (conf != null && sol && converter) conf = converter.confBps == null ? null : composeConfBps(conf, converter.confBps);
   limits.confBps = conf;
   const confs = rows.map((r) => r.confBps);
   const known = rows.length && confs.every(ok) ? Math.min(...(confs as number[])) : undefined;
@@ -223,14 +226,18 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
       if (pub.proofValid == null) miss.add("MISSING_PROOF");
       else if (!pub.proofValid) fail.add("PROOF_INVALID");
     }
-    if (definition.kind === "composite" && pub.componentSkewSlots != null && pub.componentSkewSlots > 2) fail.add("COMPONENT_SKEW");
+    if (definition.kind === "composite") {
+      if (pub.componentSkewSlots == null) miss.add("MISSING_CLOCK");
+      else if (pub.componentSkewSlots > 2) fail.add("COMPONENT_SKEW");
+    }
   }
 
   // 6. Activation and trade capacity.
   const terms = [intent.seedUsdc, intent.tradeUsdc, intent.usedMarketUsdc, intent.sharedUsdc].map(fin);
   const [seedUsdc, tradeUsdc] = terms;
   if (!ok(seedUsdc) || !ok(tradeUsdc) || terms.some((x) => Number.isNaN(x))) miss.add("MISSING_MARKET_TERMS");
-  else if (![profile.minActivationUsdc, profile.kappaBps, profile.maxTraderOiBps, profile.maxPositionUsdc].every(ok)) fail.add("POLICY_INVALID");
+  else if (![profile.minActivationUsdc, profile.kappaBps, profile.maxTraderOiBps, profile.maxPositionUsdc].every(ok)
+      || !Number.isInteger(profile.kappaBps) || !Number.isInteger(profile.maxTraderOiBps)) fail.add("POLICY_INVALID");
   else {
     const seed = usdc6(seedUsdc), trade = usdc6(tradeUsdc);
     limits.activationDepthUsdc6 = seed / 2n;

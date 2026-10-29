@@ -165,4 +165,31 @@ t("F5 non-finite", () => {
     assert.equal(run(edit(B(), (k) => { k.i.profile = { maxPositionUsdc: bad }; })).status, "not-as-is");
   }
 });
+t("R2-1 non-finite policy/history/converter/profile", () => {
+  const notReady = (k: Case, label: string) => {
+    const r = run(k);
+    assert.notEqual(r.status, "ready", label);
+    assert.ok(Object.values(r.limits).every((v) => typeof v !== "number" || Number.isFinite(v)), `${label} limits`);
+  };
+  for (const f of ["maxDispersionBps", "minCoverageBps", "deviationBps", "minSources", "minVenues", "ageSlots", "feedMaxConfBps"] as const)
+    no(edit(B(), (k) => { (k.i.policy as Record<string, number>)[f] = NaN; }), "POLICY_INVALID", `policy ${f}`);
+  for (const f of ["supportSec", "rawSpanSec", "records"] as const)
+    is(edit(f === "rawSpanSec" ? single(2, 2) : f === "records" ? SA() : N(), (k) => { (k.c.history as Record<string, number>)[f] = NaN; }), "unknown", "MISSING_HISTORY", `history ${f}`);
+  is(edit(jup(), (k) => { k.c.converter!.confBps = NaN; }), "unknown", "MISSING_BOUNDS", "converter conf");
+  for (const f of ["imBps", "stalenessSec", "maxConfBps"] as const)
+    notReady(edit(B(), (k) => { k.i.profile = { [f]: NaN }; }), `profile ${f}`);
+  no(edit(B(), (k) => { k.i.profile = { imBps: NaN }; }), "POLICY_INVALID", "profile imBps");
+});
+t("R2-2 fractional profile term", () => {
+  for (const profile of [{ kappaBps: 100.5 }, { maxTraderOiBps: 0.5 }]) {
+    const s = scoreFeed({ pools: [p({})], fit: { intent: { seedUsdc: 25_000, tradeUsdc: 50, profile } } })!;
+    assert.ok(s.fitVerdict.failures.includes("POLICY_INVALID"), JSON.stringify(profile));
+  }
+});
+t("R2-3 composite skew required", () => {
+  const c = () => edit(B(), (k) => { k.d = { ...k.d, kind: "composite", cfcMaxConfBps: 5, cfcMaxDispersionBps: 100 }; });
+  is(c(), "unknown", "MISSING_CLOCK", "R2-3 no skew");
+  no(edit(c(), (k) => { k.c.publication!.componentSkewSlots = 3; }), "COMPONENT_SKEW", "R2-3 skew 3");
+  ready(edit(c(), (k) => { k.c.publication!.componentSkewSlots = 2; }), "R2-3 skew 2");
+});
 console.log(`marketFit OK: ${V} V vectors (FIT V01-V31), ${n - V} more (J1-J3, converter, audit 2/6/13)`);

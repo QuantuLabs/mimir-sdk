@@ -15,6 +15,12 @@
 - Point and sampled rows of one exchange are represented by the first row in source order, as the program does. Spot keeps the fee comparator.
 - `decodeFeedInfo` / `getFeedInfo`: a ring older than 150 slots at the read slot has a null depth, so `scoreFeed({ pools: info.pools })` is null without passing `slot`.
 - `scoreFeed` ignores invalid activity, fees and confidences (non-finite or negative count as unknown), and returns null for an invalid `capBps` or `marketMaxConfBps`.
+- `marketFit` treats a non-finite publication, history or converter number as not supplied ("unknown"), and a non-finite or fractional policy or profile number as `POLICY_INVALID`. `limits` never holds NaN.
+- A proven multi-pool confidence above the ceiling is "not-as-is".
+- DUAL rows cap a position at 3·D50.
+- A mode 2 row without `adapterType` and `temporalKind` is "unknown" (`MISSING_RECIPE`), never guessed. `ScorePool` takes optional `adapterType` and `temporalKind`.
+- A composite without `componentSkewSlots` is "unknown" (`MISSING_CLOCK`); above 2 slots it fails `COMPONENT_SKEW`.
+- `recommend({ require: "market-grade" })` keeps its 0.8.0 meaning, without a ×1.25 margin.
 
 ## 0.8.0 - 2026-10-28
 
