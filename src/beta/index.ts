@@ -148,3 +148,5 @@ export * from "../create/creation-context.js";
 export { prepareCollateralPurchase, purchaseNetworkFeeLamports, sameInstructions } from "../create/collateral-purchase.js";
 export { prepareReview as prepareMimirTightReview } from "../create/review.js";
 export * from "../create/recipes.js";
+
+export { planFitReads, planFit, marketFitForPlan, type PlanFitPlan, type PlanFitResult } from "./planFit.js";

@@ -26,7 +26,7 @@ export type MarketRules = Readonly<{
   highRisk: Readonly<{ imBps: number; maxConfBps: number; maxStalenessSec: number }>;
   /** Market profiles; `stable` / `volatile` are the app's Standard terms by collateral. */
   profiles: Readonly<Record<"stable" | "volatile", MarketProfile>>;
-  /** Smallest market the app opens, per cap regime. */
+  /** Smallest market the app opens, per cap regime. Point: the LP cap (seed × min(kappa, maxTraderOi)) must cover the 1 USDC trade. */
   terms: Readonly<{ band: Readonly<{ seedUsdc: number; tradeUsdc: number }>; point: Readonly<{ seedUsdc: number; tradeUsdc: number }> }>;
 }>;
 
@@ -52,5 +52,5 @@ export const MARKET_RULES: MarketRules = Object.freeze<MarketRules>({
   age: { liveSlots: 2, storedSlots: 8, componentSkewSlots: 2 },
   highRisk: { imBps: 200, maxConfBps: 100, maxStalenessSec: 2 },
   profiles: { stable: MARKET_STANDARD_STABLE, volatile: MARKET_STANDARD_VOLATILE },
-  terms: { band: { seedUsdc: 500, tradeUsdc: 50 }, point: { seedUsdc: 2, tradeUsdc: 1 } },
+  terms: { band: { seedUsdc: 500, tradeUsdc: 50 }, point: { seedUsdc: 10, tradeUsdc: 1 } },
 });

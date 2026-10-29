@@ -821,7 +821,7 @@ async function merkleProof(treeKind: 1 | 2, leaves: readonly Uint8Array[], leafI
   return proof;
 }
 
-function lifecycleDomain(adapterType: MimirBetaAdapterType): 0 | 1 | 2 | 3 {
+export function lifecycleDomain(adapterType: MimirBetaAdapterType): 0 | 1 | 2 | 3 {
   if (adapterType === 0) return 0;
   if (adapterType === 1 || adapterType === 2 || adapterType === 4) return 1;
   if (adapterType === 3 || adapterType === 7) return 2;

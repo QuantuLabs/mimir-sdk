@@ -7,6 +7,7 @@
 - `marketFit(definition, cohort, intent)`: can this feed back a lending market (Colada matcher/wrapper 87607828) as created, under a named profile. Returns `status` ("ready", "not-as-is" or "unknown"), the first `reason`, every `failures` and `missing` code, the `profile` and the `limits`. A known broken rule is "not-as-is"; a fact not supplied is "unknown", never guessed.
 - Profiles `MARKET_STANDARD_STABLE` (default: IM/MM 500/250, max confidence 100, 45 s, BAND+VAULT, activation 250 USDC) and `MARKET_STANDARD_VOLATILE` (max confidence 300). Reason codes in `MARKET_FIT_FAIL` and `MARKET_FIT_MISSING`.
 - `composeConfBps` and `normalizeSolToUsdc6` helpers.
+- Market fit from a create plan: `MARKET_RULES` (the lending market's parameters as data, revision 87607828; `marketFit` takes it as a last argument), and in `/beta` `planFitReads(plan)` (the extra accounts to read), `planFit(plan + accounts)` (definition, cohort and intents from the V1 create path's own functions) and `marketFitForPlan(fit)` (the verdict for the feed's quote as collateral, and for the other one).
 - `scoreFeed` returns `fitVerdict` next to `marketFit`, and takes `quote` and `fit: { cohort, intent, variant }` for the facts pools do not carry.
 
 ### Changed
