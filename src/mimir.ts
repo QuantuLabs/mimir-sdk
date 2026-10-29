@@ -177,7 +177,7 @@ export class Mimir {
       }))).flat();
       const sol = eligible.some((p) => p.quoteMint === SOL_QUOTE_MINT) ? (await this.price("SOL").catch(() => null)) : null;
       const rec = recommend(eligible, { usdcMint: USDC_QUOTE_MINT, ...(sol?.price ? { solUsdcX64: BigInt(Math.round(sol.price * 2 ** 32)) << 32n } : {}), ...(args.require ? { require: args.require } : {}) });
-      if (!rec) throw new MimirError("NO_POOL", eligible.length ? `no pool set of ${args.mint} meets ${JSON.stringify(args.require)}` : `no eligible pool for ${args.mint}`, "never",
+      if (!rec) throw new MimirError("NO_POOL", eligible.length ? `no pool set of ${args.mint} ${args.require ? `meets ${JSON.stringify(args.require)}` : "can be scored"}` : `no eligible pool for ${args.mint}`, "never",
         { hint: `Mimir prices pools on Orca, Raydium (CLMM, CPMM, AMM v4), Meteora (DLMM, DAMM v2) and PumpSwap; none can price this token${args.quote === "USDC" ? " in USDC: try quote: 'SOL'" : ""}.` });
       quote = rec.pools[0]!.quoteMint === SOL_QUOTE_MINT ? "SOL" : "USDC";
       pools = rec.pools.map((p) => p.pool);

@@ -46,7 +46,7 @@ import { MimirBetaCollateralRequiredError, MimirBetaConverterIneligibleError, Mi
 import { MimirClassicNativeNotReadyError, rankMimirBetaConverterEligibility, type MimirBetaConverterEligibility } from "../src/beta/live.js";
 import { decodeMimirCompositeConfig } from "../src/beta/codecs.js";
 import type { MimirBetaEligiblePool } from "../src/beta/discovery.js";
-import { assertMimirClassicBoundedMajorityPossible } from "../src/beta/classicExecution.js";
+import { assertMimirClassicBoundedMajorityPossible, assertMimirV1MixedMajorityPossible } from "../src/beta/classicExecution.js";
 import { createMimir8004IdentityAdapter } from "../src/beta/identity8004.js";
 import { observeMimirBetaConfirmedReceiptChain, observeMimirBetaReceiptChain, observeMimirBetaReceipt, verifyMimirBetaFinalizedReceiptEvidence } from "../src/beta/reconciliation.js";
 import { decodeMimirBetaFinalizedTransactionResponse } from "../src/beta/rpc.js";
@@ -3895,6 +3895,16 @@ console.log("beta creation-stage tests passed");
   assertMimirClassicBoundedMajorityPossible(m(0, 0), [0, 1], 2); // all spot: atomic-lite path
   assertMimirClassicBoundedMajorityPossible(m(5, 2, 0), [1, 2, 0], 3);
   assertMimirClassicBoundedMajorityPossible(m(2, 0), [1, 2], 1); // quorum shapes are not mixed-majority bound here
+  // V1 mixed_majority_ok: the worst representative per domain counts; a domain holding a spot row is not bounded.
+  const v1Refuse = (modes: number[], domains: number[]) => assert.throws(() => assertMimirV1MixedMajorityPossible(m(...modes), domains, modes.length),
+    code("CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT"));
+  v1Refuse([2, 0], [0, 1]);
+  v1Refuse([2, 0, 2], [1, 0, 0]); // DLMM native, CLMM spot + CPMM native share a domain
+  v1Refuse([2, 2, 0, 0], [0, 1, 2, 3]);
+  assertMimirV1MixedMajorityPossible(m(2, 2, 0), [0, 1, 2], 3);
+  assertMimirV1MixedMajorityPossible(m(2, 0), [0, 0], 1); // quorum
+  assertMimirV1MixedMajorityPossible(m(5, 0), [0, 1], 2); // a point row exempts it
+  assertMimirV1MixedMajorityPossible(m(0, 0), [0, 1], 2);
 }
 
 // A fresh composite whose canonical root already exists refuses typed with the existing address and ticker, before simulation.

@@ -59,6 +59,8 @@ const plan = await planComposite(args);
 assert.deepEqual(plan.components.map((c) => c.feed), [solOne, btcOne]);
 // By mint: the same one-row classics.
 assert.deepEqual((await planComposite({ ...args, components: [{ feed: SOL, quantity: '1' }, { feed: CBBTC, quantity: '1' }] })).components.map((c) => c.feed), [solOne, btcOne]);
+// By feed account address: a one-row account is the component itself.
+assert.deepEqual((await planComposite({ ...args, components: [{ feed: solOne, quantity: '1' }, { feed: 'BTC', quantity: '1' }] })).components.map((c) => c.feed), [solOne, btcOne]);
 console.log('one-row component resolution: ok');
 
 // An explicit multi-row feed id: COMPOSITE_CHILD_MULTI_ROW naming the feed, before the journey and any write.
@@ -67,6 +69,10 @@ await assert.rejects(planComposite({ ...args, components: [{ feed: explicitId, q
   (e: { code?: string; message: string; hint: string }) => e.code === 'COMPOSITE_CHILD_MULTI_ROW' && e.message.includes(explicitFeed) && /createFeed/.test(e.hint));
 assert.equal(journeys, before);
 assert.ok(methods.every((m) => m === 'getMultipleAccounts' || m === 'getAccountInfo'), methods.join());
+// An explicit multi-row feed account address: the same named refusal, before any write.
+await assert.rejects(planComposite({ ...args, components: [{ feed: solMulti, quantity: '1' }, { feed: 'BTC', quantity: '1' }] }),
+  (e: { code?: string; message: string }) => e.code === 'COMPOSITE_CHILD_MULTI_ROW' && e.message.includes(solMulti));
+assert.equal(journeys, before);
 // A token with no one-row classic: COMPOSITE_CHILD_MULTI_ROW (create its one-row feed with createFeed first), never INVALID_ARGUMENT.
 await assert.rejects(planComposite({ ...args, components: [{ feed: 'LONE', quantity: '1' }, { feed: 'BTC', quantity: '1' }] }),
   (e: { code?: string; message: string }) => e.code === 'COMPOSITE_CHILD_MULTI_ROW' && e.message.includes(LONE));

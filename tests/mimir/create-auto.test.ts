@@ -17,8 +17,9 @@ mock.module(new URL('../../src/create/candidates.ts', import.meta.url).href, { n
   poolCandidates: async (_m: string, q: string) => { log.push(`pools ${q}`); return q === 'USDC' ? [{ pool: 'P1' }] : []; } } });
 mock.module(new URL('../../src/create/discovery.ts', import.meta.url).href, { namedExports: {
   resolveEligiblePoolsSplit: async (_r: unknown, _b: unknown, _q: unknown, pools: string[]) => { log.push(`eligible ${pools}`); return pools.map((pool) => ({ pool, quoteMint: USDC_MINT })); } } });
+let noSet = false;
 mock.module(new URL('../../src/create/recommend.ts', import.meta.url).href, { namedExports: {
-  recommend: (pools: { pool: string }[]) => { log.push('recommend'); return { pools, choices: { P1: { recipe: 'native-bounded', routeable: false } }, score: {} }; } } });
+  recommend: (pools: { pool: string }[]) => { log.push('recommend'); if (noSet) return null; return { pools, choices: { P1: { recipe: 'native-bounded', routeable: false } }, score: {} }; } } });
 const step = (kind: string) => ({ kind, index: 0, transaction: {}, review: { debitLamports: kind === 'buy-cola' ? 10_000_000n : 6_000_000n } });
 mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { namedExports: { ...Facade, facadeRpc: () => ({}),
   prepareFeed: async (args: Facade.FeedArgs) => { log.push(`plan ${args.ticker} ${args.quote} ${args.pools} ${args.recipe} ${args.payer === PAYER}`);
@@ -71,4 +72,7 @@ bought = false; pending = true;
 await assert.rejects(mimir.createFeed({ mint: WIF_MINT }), (e: MimirError) => e.code === 'PENDING' && e.retry === 'later');
 pending = false;
 await assert.rejects(mimir.createFeed({ mint: 'not-a-mint' }), (e: MimirError) => e.code === 'INVALID_INPUT' || e.code === 'NOT_FOUND');
+noSet = true;
+await assert.rejects(new Mimir({ api: 'http://127.0.0.1:1' }).createFeed({ mint: WIF_MINT, dryRun: true }), (e: MimirError) => e.code === 'NO_POOL' && !/undefined/.test(e.message));
+noSet = false;
 console.log('mimir createFeed auto path: ok');

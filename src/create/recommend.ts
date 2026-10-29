@@ -71,6 +71,7 @@ export function recommend(pools: readonly MimirBetaEligiblePool[], opts: { usdcM
   const usdc = pick(usdcMint), sol = pick(SOL_QUOTE_MINT);
   const chosen = sol && (!usdc || sol.score.score >= usdc.score.score + 5) ? sol : usdc;
   if (!chosen) return null;
-  const score = final(chosen.pools);
-  return score ? { pools: chosen.pools.map((e) => e.pool), choices: Object.fromEntries(chosen.pools.flatMap((e) => e.choice ? [[e.pool.pool, e.choice]] : [])), score } : null;
+  const entries = chosen.pools.every((e) => e.choice) ? chosen.pools : chosen.pools.map((e) => ({ ...e, choice: null }));
+  const score = final(entries);
+  return score ? { pools: entries.map((e) => e.pool), choices: Object.fromEntries(entries.flatMap((e) => e.choice ? [[e.pool.pool, e.choice]] : [])), score } : null;
 }

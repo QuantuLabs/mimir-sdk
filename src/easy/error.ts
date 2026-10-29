@@ -10,7 +10,8 @@ export type MimirErrorCode =
   | "GENERATION_MISMATCH" | "CLOSED_PROGRAM" | "MALFORMED" | "INVALID_INPUT" | "RPC" | "EXPIRED" | "PLAN_STALE" | "UNKNOWN"
   | "TICKER_TAKEN" | "UNPRICEABLE" | "INSUFFICIENT_SOL" | "SWAP_UNAVAILABLE" | "REVIEW_CHANGED" | "NOT_SUPPORTED"
   | "NO_WALLET" | "WALLET_UNSUPPORTED" | "WALLET_REJECTED" | "TOKEN_AMBIGUOUS" | "FEED_EXISTS" | "NO_POOL" | "PENDING" | "INSUFFICIENT_COLA"
-  | "RATE_LIMITED" | "CAPACITY" | "UPSTREAM_UNAVAILABLE" | "COMPOSITE_CHILD_MULTI_ROW";
+  | "RATE_LIMITED" | "CAPACITY" | "UPSTREAM_UNAVAILABLE" | "COMPOSITE_CHILD_MULTI_ROW"
+  | "CLASSIC_NATIVE_NOT_READY" | "CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT";
 
 /** What to do next: retry now (rebuild from fresh reads), after an in-tx refresh, later, or never. */
 export type MimirRetry = "now" | "after-refresh" | "later" | "never";
@@ -43,6 +44,16 @@ const CODE_HINTS: Partial<Record<MimirErrorCode, (message: string) => string>> =
   CAPACITY: () => "Retry in a few seconds, or pass your own { rpc } to read on chain.",
   COMPOSITE_CHILD_MULTI_ROW: () => "Pass the token's one-row feed, or create one first: createFeed({ mint }).",
   UPSTREAM_UNAVAILABLE: () => "Retry later, or read on chain with your own { rpc }.",
+  CLASSIC_NATIVE_NOT_READY: () => "The pool's native price history is not ready; retry after a fresh swap, or choose recipe default.",
+  CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT: () => "Use the same recipe on every pool: all default, or native-bounded on every venue.",
+};
+
+const SDK_CODES: Partial<Record<MimirErrorCode, MimirRetry>> = { CLASSIC_NATIVE_NOT_READY: "later", CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT: "never" };
+/** @internal A typed SDK refusal carried by a lower-level error, or null. */
+export const sdkCodeError = (error: unknown): MimirError | null => {
+  const code = (error as { code?: unknown })?.code as MimirErrorCode;
+  const retry = typeof code === "string" ? SDK_CODES[code] : undefined;
+  return retry ? new MimirError(code, String((error as Error).message ?? error), retry, { cause: error }) : null;
 };
 
 /** Every error the easy API throws. `code` is a Mimir program error number or an SDK code. */
@@ -79,6 +90,7 @@ let classify: Classify = (error, options) => {
   const message = String((error as Error)?.message ?? error);
   const other = (code: MimirErrorCode, retry: MimirRetry) => new MimirError(code, message, retry, { cause: error });
   if ((error as { code?: unknown })?.code === "PLAN_STALE") return other("PLAN_STALE", "now");
+  const typed = sdkCodeError(error); if (typed) return typed;
   if ((error as Error)?.name === "TransactionExpiredBlockheightExceededError" || /block ?height exceeded/i.test(message)) return other("EXPIRED", "now");
   if (/too many requests/i.test(message)) return other("RPC", "later");
   const e = error as { logs?: unknown; context?: { logs?: unknown } } | null;

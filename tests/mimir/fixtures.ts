@@ -57,10 +57,6 @@ export async function mockApi(): Promise<MockApi> {
     }
     const hist = /^\/v1\/feed\/([^/]+)\/history$/.exec(url.pathname);
     if (hist) { const f = lookup(decodeURIComponent(hist[1]!)); return f ? send(res, 200, { ticker: f.ticker, address: f.address, range: url.searchParams.get('range'), points: [[1793132400, 181.9], [1793136000, 182.41]] }) : send(res, 404, err('NOT_FOUND', 'no feed')); }
-    if (req.method === 'GET' && url.pathname === '/v1/feeds') {
-      const all = Object.values(FEEDS).map(({ price: _p, confidenceBps: _c, dispersionBps: _d, slot: _s, updatedAt: _u, reason: _r, ...f }) => f);
-      return url.searchParams.get('cursor') ? send(res, 200, { items: all.slice(2), nextCursor: null }) : send(res, 200, { items: all.slice(0, 2), nextCursor: 'c2' });
-    }
     if (url.pathname === '/v1/tokens/search') {
       const q = url.searchParams.get('q') ?? '';
       if (!/^[A-Za-z0-9 ._$-]{2,44}$/.test(q)) return send(res, 400, err('INVALID_INPUT', 'q: 2-44 of [A-Za-z0-9 ._$-]'));

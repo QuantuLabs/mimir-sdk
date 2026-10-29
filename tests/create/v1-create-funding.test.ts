@@ -683,3 +683,19 @@ it('an explicit native-bounded DLMM row is refused before any COLA purchase when
     expect([error.readiness.ready, error.readiness.reason, error.readiness.readyAtUnixTs]).toEqual([false, 'stale-oracle', undefined]);
   }
 });
+
+it('a mixed V1 set the program refuses (DLMM native + CLMM spot: bounded 5000 bps) is refused typed before any COLA purchase', async () => {
+  const rec = JSON.parse(readFileSync('tests/create/fixtures/native-ready-dlmm-oracles.json', 'utf8'));
+  const a = await classicCase(41, undefined, 'meteora-dlmm'), b = await classicCase(42, a.c.baseMint);
+  const store = new Map([...b.store, ...a.store]);
+  const [oracle] = await beta.deriveMimirBetaPda({ programId: a.c.programId, seed: 'oracle', values: [getAddressEncoder().encode(a.c.pool) as Uint8Array] });
+  const poolData = Uint8Array.from(store.get(a.c.pool)!.data); poolData.set(getAddressEncoder().encode(oracle), 552);
+  store.set(a.c.pool, { ...store.get(a.c.pool)!, data: poolData });
+  store.set(oracle, { owner: a.c.programId, executable: false, data: Uint8Array.from(Buffer.from(rec.oracles.HTvjz, 'base64')) });
+  const clock = new Uint8Array(40); new DataView(clock.buffer).setBigUint64(0, 1525n, true); new DataView(clock.buffer).setBigInt64(32, BigInt(rec.clockUnix), true);
+  store.set('SysvarC1ock11111111111111111111111111111111' as Address, { owner: 'Sysvar1111111111111111111111111111111111111' as Address, executable: false, data: clock });
+  const { ata, rpc } = await chain(store, null);
+  const error = await prepareV1SimpleFeed(deps(rpc), { authority: payer, ticker: 'MIXD', baseMint: a.c.baseMint, quoteMint: a.c.quoteMint, pools: [a.pool, b.pool],
+    recipes: ['native-bounded', null], policy, creatorCollateralTokenAccount: ata, ...FULL_SOL } as never).then(() => undefined, (e: unknown) => e) as beta.MimirBetaError;
+  expect([error?.code, error instanceof beta.MimirBetaCollateralRequiredError, error?.message]).toEqual(['CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT', false, error?.message]);
+});

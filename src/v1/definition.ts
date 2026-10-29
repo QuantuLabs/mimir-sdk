@@ -21,7 +21,7 @@ import { assertMimirClassicDammRecipePolicy, assertMimirClassicIntervalGeneratio
   mimirClassicDualAdmitted, mimirClassicIntervalPins, mimirClassicIntervalRow, mimirClassicNativeAdmitted, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
   MimirClassicNativeNotReadyError, mimirDlmmPointAdmitted,
   mimirDlmmPointPreflight, mimirDlmmPointTemporal, type MimirClassicRowRecipe } from "../beta/live.js";
-import { assertMimirClassicConverterAdmitted, mimirClassicRow } from "../beta/classicExecution.js";
+import { assertMimirClassicConverterAdmitted, assertMimirV1MixedMajorityPossible, mimirClassicRow } from "../beta/classicExecution.js";
 import { MIMIR_NATIVE_CLOCK_ADDRESS, mimirExecutableGenerationPins } from "../internal/nativeMonoRefreshCore.js";
 import { conservativeMintOracleSourceConfigFloor } from "../math.js";
 import { mimirOrcaAdaptive, mimirOrcaAdmissionOracle } from "../beta/capture.js";
@@ -95,6 +95,7 @@ export async function buildMimirV1ClassicDefinition(a: BuildMimirV1ClassicDefini
     pools: a.pools, physicalAccounts: a.physicalAccounts, ...(a.authoritativeSources ? { authoritativeSources: a.authoritativeSources } : {}),
     ...(a.temporalMode ? { temporalMode: a.temporalMode } : {}), ...(a.dlmmPointRows ? { dlmmPointRows: a.dlmmPointRows } : {}) });
   const minSources = p.minSources ?? n; const groups = art.lifecycleGroupCount;
+  assertMimirV1MixedMajorityPossible(a.rows.map((r) => r.recipe), art.artifacts.map((x) => x.source.routeCorrelationGroup), minSources);
   const floors = TIER_FLOORS[p.riskTier] ?? betaError("INVALID_ARGUMENT", "V1 risk tier must be A, B or C");
   if (minSources < floors[0] || groups < floors[1] || minSources > n) betaError("INVALID_ARGUMENT", "V1 plan is below its risk-tier floors");
   if (a.registryEpoch <= 0n) betaError("INVALID_ARGUMENT", "V1 registry epoch must be nonzero");

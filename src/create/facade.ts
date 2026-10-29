@@ -536,7 +536,11 @@ async function compositeContext(args: CompositeArgs): Promise<CompositeContext> 
   }));
   const decode = (account: { owner: string; data: [string, string] } | null | undefined, address: Address) => {
     try { return account?.owner === program ? decodeV1ClassicFeed(fromBase64(account.data[0]), address) : undefined; } catch { return undefined; } };
-  const read = (await rpc.getMultipleAccounts(feeds, { commitment: 'confirmed', encoding: 'base64' }).send()).value;
+  const direct = args.components.map((c, i) => !claims[i] && isAddress(c.feed) ? c.feed as Address : null).filter((x): x is Address => !!x);
+  const both = (await rpc.getMultipleAccounts([...feeds, ...direct], { commitment: 'confirmed', encoding: 'base64' }).send()).value;
+  const read = both.slice(0, feeds.length);
+  direct.forEach((address, k) => { const i = args.components.findIndex((c) => c.feed === address), account = both[feeds.length + k];
+    if (decode(account, address)) { feeds[i] = address; read[i] = account; } });
   const quotes = args.quote === 'SOL' ? [SOL_QUOTE_MINT] : [USDC_QUOTE_MINT, SOL_QUOTE_MINT];
   /** A one-row classic of `mint`: the composite quote first, then SOL (the converter). */
   const oneRow = async (mint: Address) => {

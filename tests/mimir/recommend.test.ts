@@ -37,4 +37,7 @@ assert.deepEqual(recommend([dlmm], { usdcMint: USDC_MINT })!.choices, {}, 'a DLM
 assert.deepEqual(recommend([clmm], { usdcMint: USDC_MINT })!.choices, { A1: { recipe: 'native-bounded', routeable: false } });
 assert.deepEqual([scoreInput(dlmm, null, USDC_MINT).adapterType, scoreInput(clmm, autoChoice(clmm), USDC_MINT).mode], [3, 2], 'scoreInput passes the adapter type');
 assert.equal(recommend([usdc], { usdcMint: USDC_MINT, require: { minScore: 101 } }), null);
+// One recipe class per set: CLMM native beside a Default DLMM would be a bounded minority the program refuses, so the set seals Default.
+const mixed = recommend([clmm, dlmm], { usdcMint: USDC_MINT })!;
+assert.deepEqual([mixed.pools.length, mixed.choices], [2, {}], 'a mixed set seals Default on every pool');
 console.log('mimir recommend: ok');

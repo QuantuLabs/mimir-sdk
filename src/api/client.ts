@@ -87,8 +87,6 @@ export const api = {
     (await apiGet<{ items: ({ input: string; feed: FeedJson } | { input: string; error: ErrorJson })[] }>(base, "/v1/feeds", f, { feeds })).items,
   feed: async (base: string | undefined, feed: string, f?: typeof fetch) =>
     priceFromJson((await apiGet<{ feed: FeedJson }>(base, `/v1/feed/${encodeURIComponent(feed)}`, f)).feed),
-  list: (base: string | undefined, cursor?: string, f?: typeof fetch) =>
-    apiGet<{ items: Omit<FeedJson, "price" | "confidenceBps" | "dispersionBps" | "slot" | "updatedAt" | "score" | "reason">[]; nextCursor: string | null }>(base, `/v1/feeds${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`, f),
   history: (base: string | undefined, feed: string, range: string, f?: typeof fetch) =>
     apiGet<{ ticker: string; address: string; range: string; points: HistoryPoint[] }>(base, `/v1/feed/${encodeURIComponent(feed)}/history?range=${encodeURIComponent(range)}`, f),
   tokens: async (base: string | undefined, q: string, f?: typeof fetch) =>

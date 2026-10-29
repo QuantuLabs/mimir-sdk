@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.2 - 2026-10-29
+
+### Fixed
+
+- Index components accept a feed account address as well as a feed id. A multi-row account is refused with `COMPOSITE_CHILD_MULTI_ROW` and its address, before any write.
+- V1 classic: a set mixing spot rows with a bounded minority that the deployed program refuses (`mixed_majority_ok`) is refused with `CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT` while planning, before any COLA purchase.
+- The recommender never mixes recipe classes in a set: native-bounded only when every pool takes it, Default otherwise.
+- `MimirError.from` keeps `CLASSIC_NATIVE_NOT_READY` (retry later) and `CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT` as typed codes instead of `UNKNOWN`.
+- `createFeed` without `require` no longer says « meets undefined » when no pool set scores.
+
+### Removed
+
+- The internal `api.list` client and its fixtures: GET /v1/feeds no longer takes `cursor`.
+
 ## 0.8.1 - 2026-10-29
 
 ### Added

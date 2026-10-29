@@ -6,4 +6,7 @@ const failed = (program: string, hex: string) => Object.assign(new Error('Simula
 const e = MimirError.from(failed('hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR', '1f'));
 assert.deepEqual([e.code, e.retry, e.name], [31, 'later', 'Custom31']);
 assert.equal(MimirError.from(failed('JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4', '1f')).code, 'UNKNOWN');
+const notReady = MimirError.from(Object.assign(new Error('CLASSIC_NATIVE_NOT_READY:row 0 native history not ready'), { code: 'CLASSIC_NATIVE_NOT_READY' }));
+assert.deepEqual([notReady.code, notReady.retry], ['CLASSIC_NATIVE_NOT_READY', 'later']);
+assert.equal(MimirError.from(Object.assign(new Error('x'), { code: 'CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT' })).code, 'CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT');
 console.log('MimirError light classifier: ok');

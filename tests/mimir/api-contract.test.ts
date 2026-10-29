@@ -29,8 +29,6 @@ try {
   assert.deepEqual(await api_.feed(api.url, 'SOL').then((f) => [f.address, f.slot]), [FEEDS.SOL!.address, 462544186n]);
   const h = await api_.history(api.url, 'SOL', '1d');
   assert.deepEqual([h.address, h.range, h.points], [FEEDS.SOL!.address, '1d', [[1793132400, 181.9], [1793136000, 182.41]]]);
-  const page = await api_.list(api.url);
-  assert.deepEqual([page.items.length, 'price' in page.items[0]!, page.nextCursor, (await api_.list(api.url, page.nextCursor!)).nextCursor], [2, false, 'c2', null]);
 
   const many = [...Array.from({ length: 30 }, (_, i) => (i % 2 ? 'SOL' : 'sol')), 'WIF', ...Object.values(FEEDS).map((f) => f.address)];
   const n = api.requests.length;

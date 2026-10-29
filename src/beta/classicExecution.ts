@@ -186,6 +186,23 @@ export function assertMimirClassicBoundedMajorityPossible(primary: readonly Pick
   }
 }
 
+/**
+ * The deployed V1 program's `mixed_majority_ok`: with `Q = N`, a set mixing spot (modes 0/1/6) and bounded rows publishes only when
+ * every choice of one representative per lifecycle domain gives the bounded rows strictly more than 5000 bps. Sampled or point rows exempt it.
+ */
+export function assertMimirV1MixedMajorityPossible(primary: readonly Pick<MimirFusedRecipe, "mode">[], domains: readonly number[], minSources: number): void {
+  const spot = (r: Pick<MimirFusedRecipe, "mode">) => r.mode === 0 || r.mode === 1 || r.mode === 6;
+  if (minSources < primary.length || primary.every(spot) || !primary.some(spot) || primary.some((r) => r.mode === 4 || r.mode === 5)) return;
+  const all = new Set(domains).size;
+  const bounded = new Set(domains.filter((d) => domains.every((e, j) => e !== d || !spot(primary[j]!)))).size;
+  const share = Math.floor(10_000 / all), extra = 10_000 - share * all;
+  const minBps = bounded * share + Math.max(0, extra - (all - bounded));
+  if (minBps <= 5_000) {
+    betaError("CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT", `this source composition can leave bounded evidence at ${minBps} bps ` +
+      `(${bounded} of ${all} venue domains are bounded only); more than 5000 bps is required, so the program refuses it`);
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // §2.3 `ClassicPublicationProofV1` and `EvidenceV1`.
 
