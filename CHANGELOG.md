@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.3 - 2026-10-29
+
+### Fixed
+
+- Pre-send check of the signed transaction: a creation that went stale during approval is rebuilt instead of reverting (`PLAN_STALE`, nothing sent, one re-plan).
+
 ## 0.8.2 - 2026-10-29
 
 ### Fixed
