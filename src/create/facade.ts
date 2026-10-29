@@ -2,6 +2,7 @@ import { createSolanaRpc, getAddressDecoder, getAddressEncoder, getAddressFromPu
 import { decodeMimirTickerClaim } from '../beta/codecs.js';
 import { decodeMimirBetaTicker } from '../beta/abi.js';
 import { decodeV1ClassicFeed, decodeV1CompositeFeed } from '../v1/decoders.js';
+import * as K from '../v1/layout/classic.js';
 import { getCompiledTransactionMessageDecoder } from '@solana/transaction-messages';
 import { MimirError, DEFAULT_RPC, decodePrice, type MimirErrorCode, type Price } from '../easy/price.js';
 import { refreshInstructions } from '../easy/refresh.js';
@@ -12,7 +13,7 @@ import { createMimirBetaStageReceipt, type MimirBetaExpectedWrite, type MimirBet
 import { buildMimirBetaComputeUnitLimitInstruction } from '../beta/liveAbi.js';
 import { isMimirClassicIntervalRecipe, type MimirClassicRowRecipe } from '../beta/live.js';
 import type { MimirBetaEligiblePool } from '../beta/discovery.js';
-import { findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda } from '../v1/build.js';
+import { deriveMimirV1ClassicFeedId, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda } from '../v1/build.js';
 import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
 import { prepareV1SimpleFeed, prepareV1CompositeFeedJourney, observeV1Operation, type V1CreationDependencies } from './v1-create.js';
 import { prepareCollateralPurchase } from './collateral-purchase.js';
@@ -529,18 +530,33 @@ async function compositeContext(args: CompositeArgs): Promise<CompositeContext> 
   const claimed = claims.some(Boolean) ? (await rpc.getMultipleAccounts(claims.filter((x): x is Address => !!x), { commitment: 'confirmed', encoding: 'base64' }).send()).value : [];
   let at = 0;
   const feeds = await Promise.all(args.components.map(async (c, i) => {
-    if (!claims[i]) return (await findMimirV1ClassicFeedPda(program, c.feed as Address).catch(() => fail('INVALID_INPUT', `${c.feed}: not a ticker or a feed id`)))[0];
+    if (!claims[i]) return isAddress(c.feed) ? (await findMimirV1ClassicFeedPda(program, c.feed as Address))[0] : fail('INVALID_INPUT', `${c.feed}: not a ticker, a mint or a feed id`);
     const claim = claimed[at++];
     return claim ? decodeMimirTickerClaim(fromBase64(claim.data[0])).config as Address : fail('NOT_FOUND', `${c.feed}: no feed with this ticker`);
   }));
+  const decode = (account: { owner: string; data: [string, string] } | null | undefined, address: Address) => {
+    try { return account?.owner === program ? decodeV1ClassicFeed(fromBase64(account.data[0]), address) : undefined; } catch { return undefined; } };
   const read = (await rpc.getMultipleAccounts(feeds, { commitment: 'confirmed', encoding: 'base64' }).send()).value;
-  const components = read.map((account, i) => {
-    let v1: ReturnType<typeof decodeV1ClassicFeed> | undefined;
-    try { if (account?.owner === program) v1 = decodeV1ClassicFeed(fromBase64(account.data[0]), feeds[i]!); } catch { /* refused below */ }
-    if (!v1) fail('INVALID_INPUT', `${args.components[i]!.feed}: not a live classic feed`);
-    return { feed: feeds[i]! as string, feedId: getAddressDecoder().decode(v1!.feedId) as string, ticker: (() => { try { return decodeMimirBetaTicker(v1!.definition.ticker); } catch { return args.components[i]!.feed; } })(),
-      quantityX64: quantities[i]! };
-  });
+  const quotes = args.quote === 'SOL' ? [SOL_QUOTE_MINT] : [USDC_QUOTE_MINT, SOL_QUOTE_MINT];
+  /** A one-row classic of `mint`: the composite quote first, then SOL (the converter). */
+  const oneRow = async (mint: Address) => {
+    const keys = await Promise.all(quotes.filter((q) => q !== mint).flatMap((q) => Array.from({ length: 17 }, async (_, v) => (await findMimirV1ClassicFeedPda(program, await deriveMimirV1ClassicFeedId(mint, q, v)))[0])));
+    const value = (await rpc.getMultipleAccounts(keys, { commitment: 'confirmed', encoding: 'base64' }).send()).value;
+    const found = keys.map((k, i) => ({ k, v1: decode(value[i], k) })).filter((x) => x.v1);
+    return { any: found.length > 0, pick: found.find((x) => x.v1!.header.n === 1) };
+  };
+  const v1s = await Promise.all(read.map(async (account, i) => {
+    const given = args.components[i]!.feed, v1 = decode(account, feeds[i]!);
+    if (v1?.header.n === 1) return v1;
+    if (v1 && !claims[i]) fail('COMPOSITE_CHILD_MULTI_ROW', `${given}: feed ${feeds[i]} has ${v1.header.n} rows; an index component must be a one-row classic`);
+    const mint = v1 ? getAddressDecoder().decode(v1.definition.feedImage.subarray(K.CFG_OFFSET_BASE_MINT, K.CFG_OFFSET_BASE_MINT + 32)) : given as Address;
+    const { any, pick } = await oneRow(mint);
+    if (pick) { feeds[i] = pick.k; return pick.v1!; }
+    if (!v1 && !any) fail('INVALID_INPUT', `${given}: not a live classic feed`);
+    return fail('COMPOSITE_CHILD_MULTI_ROW', `${given}: no one-row classic for ${mint}; an index component must be a one-row classic`);
+  }));
+  const components = v1s.map((v1, i) => ({ feed: feeds[i]! as string, feedId: getAddressDecoder().decode(v1.feedId) as string,
+    ticker: (() => { try { return decodeMimirBetaTicker(v1.definition.ticker); } catch { return args.components[i]!.feed; } })(), quantityX64: quantities[i]! }));
   if (new Set(components.map((c) => c.feedId)).size !== components.length) fail('INVALID_INPUT', 'a component appears twice');
   const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, rowVectors: rowVectorsOf(rpcUrl), isTransportError } as unknown as V1CreationDependencies;
   const authority = args.payer as Address, quoteMint = args.quote === 'SOL' ? SOL_QUOTE_MINT : USDC_QUOTE_MINT;

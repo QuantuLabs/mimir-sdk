@@ -10,7 +10,7 @@ export type MimirErrorCode =
   | "GENERATION_MISMATCH" | "CLOSED_PROGRAM" | "MALFORMED" | "INVALID_INPUT" | "RPC" | "EXPIRED" | "PLAN_STALE" | "UNKNOWN"
   | "TICKER_TAKEN" | "UNPRICEABLE" | "INSUFFICIENT_SOL" | "SWAP_UNAVAILABLE" | "REVIEW_CHANGED" | "NOT_SUPPORTED"
   | "NO_WALLET" | "WALLET_UNSUPPORTED" | "WALLET_REJECTED" | "TOKEN_AMBIGUOUS" | "FEED_EXISTS" | "NO_POOL" | "PENDING" | "INSUFFICIENT_COLA"
-  | "RATE_LIMITED" | "CAPACITY" | "UPSTREAM_UNAVAILABLE";
+  | "RATE_LIMITED" | "CAPACITY" | "UPSTREAM_UNAVAILABLE" | "COMPOSITE_CHILD_MULTI_ROW";
 
 /** What to do next: retry now (rebuild from fresh reads), after an in-tx refresh, later, or never. */
 export type MimirRetry = "now" | "after-refresh" | "later" | "never";
@@ -41,6 +41,7 @@ const CODE_HINTS: Partial<Record<MimirErrorCode, (message: string) => string>> =
   PENDING: () => "Call createFeed again with `after: error.signatures`: the COLA bought is reused.",
   RATE_LIMITED: () => "Retry after the wait in the message, or pass your own { rpc } to read on chain.",
   CAPACITY: () => "Retry in a few seconds, or pass your own { rpc } to read on chain.",
+  COMPOSITE_CHILD_MULTI_ROW: () => "Pass the token's one-row feed, or create one first: createFeed({ mint }).",
   UPSTREAM_UNAVAILABLE: () => "Retry later, or read on chain with your own { rpc }.",
 };
 

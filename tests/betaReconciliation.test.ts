@@ -1394,11 +1394,11 @@ await assert.rejects(() => assertMimirBetaNativeRefreshTrios({ writes: nativeWri
     { address: mint, owner: tokenProgram, executable: false, lamports: 1n, data: mintData },
   ] };
   type Ix = typeof burnIx | typeof price;
-  const run = async (reviewedInstructions: Ix[], walletInstructions: Ix[], reviewedIndex: number, groupIndexes: number[]) => {
+  const run = async (reviewedInstructions: Ix[], walletInstructions: Ix[], reviewedIndex: number, groupIndexes: number[], amount = 1) => {
     const reviewedTx = await compileMimirBetaTransactionV1({ ...lifetime, instructions: reviewedInstructions });
     const expectedWrites: MimirBetaExpectedWrite[] = [{ address: source, effect: "token-burn", ownerAfter: tokenProgram, dataLengthAfter: 165,
       discriminatorHex: null, description: "coherent collateral burn proof", proof: { kind: "spl-token-burn-checked",
-        tokenProgram, mint, sourceTokenAccount: source, authority: payer, amountRaw: 1n, decimals: 0, outerInstructionIndex: reviewedIndex } }] as never;
+        tokenProgram, mint, sourceTokenAccount: source, authority: payer, amountRaw: BigInt(amount), decimals: 0, outerInstructionIndex: reviewedIndex } }] as never;
     const step = { stepId: "classic:source-append:0", stage: "mimir-create", ordinal: 0, prerequisiteStepIds: [],
       requiredSigners: [payer], expectedWrites } as unknown as MimirBetaPlanStep;
     const draftHash = "1".repeat(64); const expectedWritesHash = await createExpectedWritesHash(expectedWrites);
@@ -1423,10 +1423,10 @@ await assert.rejects(() => assertMimirBetaNativeRefreshTrios({ writes: nativeWri
       uiTokenAmount: { amount: String(amount), decimals: 0 } });
     const preBalances = accountKeys.map((_, index): number => index === 0 ? 100 : 1); const postBalances = [...preBalances]; postBalances[0] = 99;
     const response = { slot: 11, blockTime: 20, version: 1, transaction: [base64(signed.serializedTransaction), "base64"], meta: {
-      err: null, fee: 1, preBalances, postBalances, preTokenBalances: [tokenBalance(10)], postTokenBalances: [tokenBalance(9)],
+      err: null, fee: 1, preBalances, postBalances, preTokenBalances: [tokenBalance(10)], postTokenBalances: [tokenBalance(10 - amount)],
       loadedAddresses: { writable: [], readonly: [] }, innerInstructions: groupIndexes.map((index) => ({ index, instructions: [{
         programIdIndex: accountKeys.indexOf(tokenProgram), accounts: [accountKeys.indexOf(source), accountKeys.indexOf(mint), accountKeys.indexOf(payer)],
-        data: bs58.encode(Uint8Array.of(15, 1, 0, 0, 0, 0, 0, 0, 0, 0)) }] })) } };
+        data: bs58.encode(Uint8Array.of(15, amount, 0, 0, 0, 0, 0, 0, 0, 0)) }] })) } };
     const finalized = decodeMimirBetaFinalizedTransactionResponse(signed.firstSignature, response as never);
     assert.ok(finalized);
     return verifyMimirBetaFinalizedReceiptEvidence({ receipt, transaction: finalized, postAccounts: postAccounts as never });
@@ -1441,6 +1441,8 @@ await assert.rejects(() => assertMimirBetaNativeRefreshTrios({ writes: nativeWri
   for (const [reviewed, wallet, reviewedIndex, walletIndex] of cases) {
     assert.equal((await run(reviewed, wallet, reviewedIndex, [walletIndex])).state, "finalized");
   }
+  // Tariff 0: the program still CPIs BurnChecked with amount 0 (mainnet Z1), so a landed 0-amount burn finalizes.
+  assert.equal((await run([burnIx], [burnIx], 0, [0], 0)).state, "finalized");
   const rejectsConflict = (promise: Promise<unknown>, message: RegExp) =>
     assert.rejects(promise, (error: { code?: string; message: string }) => error.code === "RECONCILIATION_CONFLICT" && message.test(error.message));
   await rejectsConflict(run([burnIx], [price, burnIx], 0, [1]), /BurnChecked CPI proof is missing or duplicated/);

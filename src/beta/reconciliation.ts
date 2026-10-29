@@ -377,7 +377,7 @@ function proofAddresses(writes: readonly MimirBetaExpectedWrite[]): readonly Add
       }
       add(write.address);
     } else {
-      if (write.effect !== "token-burn" || write.address !== proof.sourceTokenAccount || proof.amountRaw <= 0n ||
+      if (write.effect !== "token-burn" || write.address !== proof.sourceTokenAccount || proof.amountRaw < 0n ||
         proof.decimals < 0 || proof.decimals > 255 || !Number.isInteger(proof.outerInstructionIndex)) {
         betaError("PROGRAM_ABI_MISMATCH", "BurnChecked proof is incoherent", write.address);
       }

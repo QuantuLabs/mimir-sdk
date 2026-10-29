@@ -902,7 +902,7 @@ async function buildExpectedWrites(args: {
       const key = canonicalJson({ tokenProgram: burn.tokenProgram, sourceTokenAccount: burn.address, mint: burn.mint,
         authority: burn.authority, decimals: burn.decimals });
       const group = groups.get(key) ?? { proof: burn, total: 0n };
-      if (burn.amountRaw <= 0n || group.total > U64_MAX - burn.amountRaw) {
+      if (burn.amountRaw < 0n || group.total > U64_MAX - burn.amountRaw) {
         betaError("PROGRAM_ABI_MISMATCH", "aggregate BurnChecked amount overflows u64", burn.address);
       }
       group.total += burn.amountRaw; groups.set(key, group);
