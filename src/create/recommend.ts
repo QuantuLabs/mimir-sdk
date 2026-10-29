@@ -47,7 +47,9 @@ export function scoreInput(pool: MimirBetaEligiblePool, choice: RowChoice | null
 const passes = (score: FeedScore, require?: RecommendRequire) => {
   if (!require) return true;
   const r = require === "market-grade" ? { marketGrade: true } : require;
-  return (!r.marketGrade || score.marketFit.fit) && score.score >= (r.minScore ?? 0);
+  const m = score.marketFit;
+  const grade = m.fit !== false && m.eligible === true && m.confFloorBps !== null && m.confFloorBps <= score.fitVerdict.limits.parentMaxConfBps;
+  return (!r.marketGrade || grade) && score.score >= (r.minScore ?? 0);
 };
 
 /**

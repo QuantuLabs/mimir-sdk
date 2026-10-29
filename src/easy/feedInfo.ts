@@ -134,7 +134,7 @@ export type ScorePool = { exchange: string; depth50Usdc: number | null;
   /** Slot of the depth; with `slot` in the input, a depth older than 150 slots counts as unknown. */
   depthSlot?: bigint; trades24h?: number | null; lastTradeMin?: number | null; feePpm?: number;
   /** Pool confidence in bps and the row mode the feed seals (see `FeedPool`); unknown → no market-fit factor. */
-  confBps?: number; mode?: number };
+  confBps?: number; mode?: number; adapterType?: number; temporalKind?: number };
 
 export type FeedScore = {
   /** 0–100. Information only: it never refuses anything. */
@@ -200,7 +200,7 @@ export function scoreFeed(input: { pools: readonly ScorePool[]; capBps?: number;
   const gate = clamp(factors.depth / 0.25);
   const intent = input.fit?.intent ?? {};
   const verdict = marketFit({ kind: "classic", quote: input.quote, variant: input.fit?.variant,
-    rows: pools.map((p) => ({ mode: p.mode, confBps: conf(p) })) }, input.fit?.cohort,
+    rows: pools.map((p) => ({ mode: p.mode, adapterType: p.adapterType, temporalKind: p.temporalKind, confBps: conf(p) })) }, input.fit?.cohort,
     input.marketMaxConfBps == null ? intent : { ...intent, profile: { ...intent.profile, maxConfBps: input.marketMaxConfBps } });
   const mode = pools[0]!.mode;
   const eligible = pools.length >= 2 ? true : mode == null ? null : mode >= 2 && mode <= 5;

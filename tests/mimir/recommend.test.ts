@@ -29,6 +29,6 @@ assert.ok(gaps.some((g) => g < 5) && gaps.some((g) => g >= 5), `both sides of th
 assert.equal(recommend([sol(10n ** 12n)], { usdcMint: USDC_MINT }), null, 'SOL depth unknown without the SOL price');
 assert.equal(recommend([], { usdcMint: USDC_MINT }), null);
 const grade = recommend([usdc], { usdcMint: USDC_MINT, require: 'market-grade' });
-assert.ok(grade === null || grade.score.marketFit.fit === true);
+assert.deepEqual([grade?.pools.map((p) => p.pool), grade?.score.marketFit.confFloorBps], [['U1'], 1], 'market-grade keeps the CPMM 20k pick');
 assert.equal(recommend([usdc], { usdcMint: USDC_MINT, require: { minScore: 101 } }), null);
 console.log('mimir recommend: ok');

@@ -11,7 +11,7 @@ const B = (): Case => ({
   c: { target, publication: { ...pub } },
   i: { policy: { maxDispersionBps: 200, minCoverageBps: 5000, deviationBps: 50, minSources: 2, minVenues: 1, ageSlots: 10 }, seedUsdc: 25_000, tradeUsdc: 50 } });
 const single = (mode: number, adapterType = 3): Case => ({
-  d: { kind: "classic", quote: "USDC", variant: 0, rows: [{ mode, adapterType, confBps: 1, depthNative: 10_000_000_000n, floorNative: 9_000_000_000n }] },
+  d: { kind: "classic", quote: "USDC", variant: 0, rows: [{ mode, adapterType, ...(mode === 2 ? { temporalKind: 0 } : {}), confBps: 1, depthNative: 10_000_000_000n, floorNative: 9_000_000_000n }] },
   c: { target, history: { supportSec: 600, rawSpanSec: 600, records: 20 },
     publication: { qualifiedSources: 1, qualifiedVenues: 1, coverageBps: 10_000, dispersionBps: 0, confBps: 5, ageSlots: 0, proofValid: true } },
   i: { policy: { maxDispersionBps: 50, minCoverageBps: 9000, deviationBps: 50, minSources: 1, minVenues: 1, ageSlots: 10 }, seedUsdc: 25_000, tradeUsdc: 50 } });
@@ -99,7 +99,7 @@ const V = n;
 // JUP DLMM/SOL C8Gr…NNwg: bin step 80, one exchange; J2/J3 are conditional on a full native publication.
 const jup = (): Case => edit(N(), (k) => { k.d.quote = "SOL"; k.d.rows = [{ ...k.d.rows[0]!, confBps: 80 }]; k.c.publication!.confBps = 80; k.c.converter = { valid: true, confBps: 5 }; });
 t("J1", () => {
-  const r = is({ d: { kind: "classic", quote: "SOL", variant: 0, rows: [{ mode: 2, adapterType: 3, confBps: 80 }] }, c: { target }, i: {} }, "unknown", "MISSING_POLICY", "J1");
+  const r = is({ d: { kind: "classic", quote: "SOL", variant: 0, rows: [{ mode: 2, adapterType: 3, temporalKind: 0, confBps: 80 }] }, c: { target }, i: {} }, "unknown", "MISSING_POLICY", "J1");
   for (const m of ["MISSING_HISTORY", "MISSING_CONVERTER", "MISSING_PUBLICATION"] as const) assert.ok(r.missing.includes(m), m);
 });
 t("J2", () => assert.equal(ready(jup(), "J2").limits.confBps, 86));
@@ -132,5 +132,37 @@ t("A13", () => {
   assert.equal(scoreFeed({ pools: [p({ confBps: NaN })] })!.fitVerdict.status, "unknown");
   assert.equal(scoreFeed({ pools: [p({ feePpm: NaN }), p({ depth50Usdc: 1000, feePpm: 5 })] })!.costToMove, 1000);
   assert.ok(Number.isFinite(scoreFeed({ pools: [p({ lastTradeMin: Infinity, trades24h: 100 })] })!.score));
+});
+t("F2 multi-pool proven conf", () => {
+  no(edit(B(), (k) => { for (const r of k.d.rows as { confBps?: number }[]) r.confBps = 125; }), "CONFIDENCE", "F2 [125,125]");
+  assert.equal(run(edit(B(), (k) => { (k.d.rows[0] as { confBps?: number }).confBps = 125; })).status, "ready", "F2 [125,5]");
+  assert.equal(scoreFeed({ pools: [p({ confBps: 125, mode: 2 }), p({ exchange: "Orca", confBps: 125, mode: 2 })] })!.marketFit.fit, false);
+});
+t("F3 DUAL 3·D50", () => {
+  const dual = () => edit(N(), (k) => { (k.d.rows[0] as { temporalKind?: number }).temporalKind = 6; k.c.capacity = { d50Usdc6: 10_000_000n }; });
+  const r = no(dual(), "TRADE_CAPACITY", "F3 trade 50 > 30");
+  assert.equal(r.limits.positionCapUsdc6, 30_000_000n);
+  is(edit(dual(), (k) => { delete k.c.capacity; }), "unknown", "MISSING_CAPACITY", "F3 no D50");
+});
+t("F4 tuple not guessed", () => {
+  const a = run(edit(single(2, 2), (k) => { delete (k.d.rows[0] as { adapterType?: number }).adapterType; delete k.c.history!.rawSpanSec; }));
+  assert.deepEqual([a.status, a.reason], ["unknown", "MISSING_RECIPE"]);
+  const b = run(edit(N(), (k) => { delete (k.d.rows[0] as { temporalKind?: number }).temporalKind; Object.assign(k.i.policy!, { minCoverageBps: 5000, maxDispersionBps: 200 }); }));
+  assert.deepEqual([b.status, b.reason], ["unknown", "MISSING_RECIPE"]);
+  assert.equal(scoreFeed({ pools: [p({ mode: 2, adapterType: 7 })] })!.fitVerdict.status, "unknown");
+  const cpmm = scoreFeed({ pools: [p({ mode: 2, adapterType: 2, temporalKind: 0 })], fit: { cohort: { history: { supportSec: 120 } } } })!;
+  assert.ok(cpmm.fitVerdict.missing.includes("MISSING_HISTORY") && !cpmm.fitVerdict.missing.includes("MISSING_RECIPE"));
+});
+t("F5 non-finite", () => {
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    for (const f of ["qualifiedSources", "coverageBps", "confBps", "ageSlots", "dispersionBps"] as const)
+      assert.notEqual(run(edit(B(), (k) => { (k.c.publication as Record<string, number>)[f] = bad; })).status, "ready", `pub ${f} ${bad}`);
+    for (const f of ["seedUsdc", "tradeUsdc", "usedMarketUsdc"] as const) {
+      const r = run(edit(PT(), (k) => { (k.i as Record<string, number>)[f] = bad; }));
+      assert.deepEqual([r.status, r.reason], ["unknown", "MISSING_MARKET_TERMS"], `${f} ${bad}`);
+    }
+    assert.doesNotThrow(() => scoreFeed({ pools: [p({})], fit: { intent: { seedUsdc: bad, tradeUsdc: bad } } }));
+    assert.equal(run(edit(B(), (k) => { k.i.profile = { maxPositionUsdc: bad }; })).status, "not-as-is");
+  }
 });
 console.log(`marketFit OK: ${V} V vectors (FIT V01-V31), ${n - V} more (J1-J3, converter, audit 2/6/13)`);
