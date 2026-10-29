@@ -42,15 +42,17 @@ const index = await decodeFeedInfo(account("EjccovzYj9TW7xAYRV13TLPdqzFtfBgpprsh
 assert.deepEqual([index.kind, index.pools.length, index.components.length], ["index", 0, 3]);
 assert.deepEqual([sol.pools[0]!.mode, sol.pools[0]!.confBps], [2, 1]);
 
-// Spec v2 (score-check §2): unknown activity, Colada fit ×0.6.
+// Spec v2 (score-check §2): unknown activity, Colada fit reported, never applied to the score.
 const v2 = (pools: ScorePool[], capBps?: number) => scoreFeed({ pools, capBps })!;
 const one = (exchange: string, depth50Usdc: number, mode: number, confBps: number): ScorePool => ({ exchange, depth50Usdc, mode, confBps });
 assert.deepEqual([v2([one("Meteora", 1075, 2, 1)]).score, v2([one("Meteora", 5462, 2, 1)]).score, v2([one("Meteora", 5462, 2, 1)]).band], [45, 54, "Good"]);
-assert.deepEqual([v2([one("Raydium", 34_590, 0, 5)]).score, v2([one("Raydium", 34_590, 3, 5)]).score], [38, 64]);
+assert.deepEqual([v2([one("Raydium", 34_590, 0, 5)]).score, v2([one("Raydium", 34_590, 3, 5)]).score], [64, 64]);
 const pengu = v2([one("Meteora", 3226, 3, 125)], 157);
-assert.deepEqual([pengu.score, pengu.marketFit.fit, v2([{ exchange: "Meteora", depth50Usdc: 3226 }], 157).score], [31, false, 51]);
+assert.deepEqual([pengu.score, pengu.marketFit.fit, v2([{ exchange: "Meteora", depth50Usdc: 3226 }], 157).score], [51, false, 51]);
 const jitosol = v2([one("Orca", 1709, 0, 5)]), jlp = v2([one("Orca", 4663, 0, 5), one("Orca", 3124, 0, 5), one("Meteora", 353, 0, 5)]);
-assert.deepEqual([jitosol.score, jlp.score, jitosol.marketFit.reason], [29, 32, "single spot pool: use the interval/point recipe"]);
+assert.deepEqual([jitosol.score, jlp.score, jitosol.marketFit.reason], [48, 32, "single spot pool: use the interval/point recipe"]);
+const spot = v2([one("Raydium", 34_590, 0, 5)]), spotNoFit = v2([{ exchange: "Raydium", depth50Usdc: 34_590 }]);
+assert.deepEqual([spot.fitVerdict.status, spot.fitVerdict.reason, spot.score], ["not-as-is", "RECIPE_UNSUPPORTED", spotNoFit.score], "a not-as-is spot pool keeps its score");
 assert.equal(scoreFeed({ pools: [A, { exchange: "Meteora", depth50Usdc: null }] }), null);
 assert.equal(recommendPools([{ exchange: "Orca", depth50Usdc: null }]), null);
 for (const bad of [NaN, -1, Infinity]) assert.equal(scoreFeed({ pools: [{ ...A, depth50Usdc: bad }] }), null, `depth ${bad}`);

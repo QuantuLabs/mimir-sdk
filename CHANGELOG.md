@@ -11,7 +11,7 @@
 
 ### Changed
 
-- `scoreFeed` applies ×0.6 only on "not-as-is". `marketFit.fit` is true, false or null for "ready", "not-as-is" or "unknown". A single pool with a known confidence above the ceiling now fails, even with its mode unknown.
+- `scoreFeed`: the market fit no longer lowers the score; read `fitVerdict` / `marketFit` for it. `marketFit.fit` is true, false or null for "ready", "not-as-is" or "unknown". A single pool with a known confidence above the ceiling now fails, even with its mode unknown.
 - Point and sampled rows of one exchange are represented by the first row in source order, as the program does. Spot keeps the fee comparator.
 - `decodeFeedInfo` / `getFeedInfo`: a ring older than 150 slots at the read slot has a null depth, so `scoreFeed({ pools: info.pools })` is null without passing `slot`.
 - `scoreFeed` ignores invalid activity, fees and confidences (non-finite or negative count as unknown), and returns null for an invalid `capBps` or `marketMaxConfBps`.

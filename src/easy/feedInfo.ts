@@ -147,7 +147,7 @@ export type FeedScore = {
   exchanges: number;
   /** Each in [0, 1]. */
   factors: { depth: number; stays: number; exchanges: number; activity: number };
-  /** Market fit summary: `fit` is `verdict.status` as true ("ready"), false ("not-as-is", score ×0.6) or null ("unknown", no factor). */
+  /** Market fit summary: `fit` is `verdict.status` as true ("ready"), false ("not-as-is") or null ("unknown"); reported, never applied to `score`. */
   marketFit: { fit: boolean | null; eligible: boolean | null; confFloorBps: number | null; reason: string | null };
   /** The market-fit verdict under `fitVerdict.profile` (see `marketFit`). */
   fitVerdict: MarketFitVerdict;
@@ -165,7 +165,7 @@ const activityOf = (p: ScorePool) => {
 
 /**
  * Feed score v2: depth 50%, then (gated until 1,000 USDC to move) stays priced 20%, exchanges 15%, activity 15% (unknown or invalid
- * = 0.5); ×0.6 when `marketFit` says "not-as-is" under the profile ("unknown" applies nothing). Null when any depth is unknown, not a
+ * = 0.5). The market-fit verdict under the profile is reported in `marketFit` / `fitVerdict`, never applied to the score. Null when any depth is unknown, not a
  * finite non-negative number, or older than 150 slots, or when `capBps` / `marketMaxConfBps` is not a finite positive number.
  * Invalid fees and confidences count as unknown. `marketMaxConfBps` overrides the profile's max confidence; `quote` and `fit`
  * pass the facts the pools do not carry.
@@ -209,8 +209,7 @@ export function scoreFeed(input: { pools: readonly ScorePool[]; capBps?: number;
   const reason = verdict.reason === "RECIPE_UNSUPPORTED" ? "single spot pool: use the interval/point recipe"
     : verdict.reason === "CONFIDENCE" ? `conf ${verdict.limits.confBps ?? pools[0]!.confBps} > ${verdict.limits.parentMaxConfBps}`
     : fit === false ? verdict.reason : null;
-  const v1 = Math.round(100 * (0.5 * factors.depth + gate * (0.2 * factors.stays + 0.15 * factors.exchanges + 0.15 * factors.activity)));
-  const score = fit === false ? Math.round(0.6 * v1) : v1;
+  const score = Math.round(100 * (0.5 * factors.depth + gate * (0.2 * factors.stays + 0.15 * factors.exchanges + 0.15 * factors.activity)));
   return { score, band: band(score), costToMove: M, pauseCost: Number.isFinite(P) ? P : null, exchanges: G, factors,
     marketFit: { fit, eligible, confFloorBps, reason }, fitVerdict: verdict };
 }

@@ -113,8 +113,8 @@ t("converter", () => {
 const p = (o: object) => ({ exchange: "Meteora", depth50Usdc: 10_000, ...o });
 t("A2", () => {
   const s = scoreFeed({ pools: [p({ confBps: 125 })] })!;
-  assert.deepEqual([s.score, s.marketFit.fit, s.fitVerdict.reason], [34, false, "CONFIDENCE"]);
-  assert.equal(scoreFeed({ pools: [p({ confBps: 125, mode: 2 })] })!.score, 34);
+  assert.deepEqual([s.score, s.marketFit.fit, s.fitVerdict.reason], [57, false, "CONFIDENCE"]);
+  assert.equal(scoreFeed({ pools: [p({ confBps: 125, mode: 2 })] })!.score, 57);
   assert.equal(scoreFeed({ pools: [p({ confBps: 100 })] })!.marketFit.fit, null);
 });
 t("A6", () => {
