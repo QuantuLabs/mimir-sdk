@@ -6,9 +6,9 @@
 
 - `marketFit(definition, cohort, intent)`: can this feed back a lending market (Colada matcher/wrapper 87607828) as created, under a named profile. Returns `status` ("ready", "not-as-is" or "unknown"), the first `reason`, every `failures` and `missing` code, the `profile` and the `limits`. A known broken rule is "not-as-is"; a fact not supplied is "unknown", never guessed.
 - Profiles `MARKET_STANDARD_STABLE` (default: IM/MM 500/250, max confidence 100, 45 s, BAND+VAULT, activation 250 USDC) and `MARKET_STANDARD_VOLATILE` (max confidence 300). Reason codes in `MARKET_FIT_FAIL` and `MARKET_FIT_MISSING`.
-- `composeConfBps` and `normalizeSolToUsdc6` helpers.
+- `composeConfBps` and `normalizeSolToUsdc6` helpers. `normalizeSolToUsdc6` returns undefined for an invalid input (not a u64/u128 BigInt, decimals not an integer 0..18).
 - Market fit from a create plan: `MARKET_RULES` (the lending market's parameters as data, revision 87607828; `marketFit` takes it as a last argument), and in `/beta` `planFitReads(plan, accounts?)` (the extra accounts to read; for a SOL quote call it again once the converter feed is read, to add its DLMM source pool and oracle), `planFit(plan + accounts)` (definition, cohort and intents from the V1 create path's own functions; the result carries its `rules`) and `marketFitForPlan(fit)` (the verdict under the plan's own rules, for the feed's quote as collateral and for the other one). Reference market: band seed/trade 500/50 USDC, point 2/1 USDC. At 2 USDC the LP cap (seed × min(kappa 1000, max trader OI 2000)) is 0.2 USDC, so every point plan is "not-as-is" `TRADE_CAPACITY` under this reference.
-- `scoreFeed` returns `fitVerdict` next to `marketFit`, and takes `quote` and `fit: { cohort, intent, variant }` for the facts pools do not carry.
+- `scoreFeed` returns `fitVerdict` next to `marketFit`, and takes `quote` and `fit: { cohort, intent, variant, definition }` for the facts pools do not carry. `fit.definition` (authenticated rows with depth, floor, liquidity, condition and binding) is passed to `marketFit` unchanged; the score never depends on the fit.
 
 ### Changed
 
@@ -26,9 +26,19 @@
 - `planFit` compares the rules' snapshot and config image versions, not only lengths.
 - A proven multi-pool confidence above the ceiling is "not-as-is".
 - DUAL rows cap a position at 3·D50.
-- A mode 2 row without `adapterType` and `temporalKind` is "unknown" (`MISSING_RECIPE`), never guessed. `ScorePool` takes optional `adapterType` and `temporalKind`.
+- A non-spot row without its temporal kind, or without its adapter when a recipe of its mode lists adapters (native, interval, point), is "unknown" (`MISSING_RECIPE`), never guessed; a known unsupported tuple fails `RECIPE_UNSUPPORTED`. `ScorePool` takes optional `adapterType` and `temporalKind`.
 - A composite without `componentSkewSlots` is "unknown" (`MISSING_CLOCK`); above 2 slots it fails `COMPONENT_SKEW`.
 - `recommend({ require: "market-grade" })` keeps its 0.8.0 meaning, without a ×1.25 margin.
+- A fact that cannot be authenticated is "unknown", never "ready":
+  - `planFit` authenticates every read pool, primary and converter source, with the SDK capture reader (owner, allocation, discriminator, status, oriented mints, the expected vaults). Another account fails (`SOURCE_CONDITION`, or `CONVERTER_INVALID` for a converter source); no Clock or no reader is `MISSING_BINDING`.
+  - The SOL converter is refreshed in the trade transaction, so only its sources prove it: a stored price fresh at the read slot no longer does. A source known absent is `CONVERTER_INVALID`; not ready, `EXPIRED`; not read, `MISSING_CONVERTER`.
+  - SOL quote, except live point: the converter's cap (F/10 of its publication floor) is intersected through `capacity.converterUsdc6`; absent is `MISSING_CAPACITY`. `planFit` does not project it.
+  - The converter's dispersion is composed with the primary's (as the bounds) against the policy maximum; `converter.dispersionBps` absent is `MISSING_BOUNDS`.
+  - Point usage (`usedMarketUsdc`) and sampled shared OI (`sharedUsdc`) unknown are `MISSING_CAPACITY`, except for a new feed (`cohort.existing === false`).
+  - A supplied capacity that is not a u64 is `MISSING_CAPACITY`, never dropped. A zero trade (after rounding to micro-USDC) fails `TRADE_CAPACITY`.
+  - `target.program` / `layout` / `lifecycle`: each false fails, anything else is `MISSING_TARGET` / `MISSING_LAYOUT_PROJECTION`.
+  - Quorum, venues and coverage are checked one by one, so a known failure is not hidden by a missing sibling.
+  - The rules object is validated in full (quotes, recipes and their adapters, converter recipes, the FeedOI enum, terms); an invalid policy stops every policy comparison (`POLICY_INVALID`, no throw).
 
 ## 0.8.0 - 2026-10-28
 

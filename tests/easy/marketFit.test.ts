@@ -13,13 +13,14 @@ const B = (): Case => ({
   c: { target, publication: { ...pub } },
   i: { policy: { maxDispersionBps: 200, minCoverageBps: 5000, deviationBps: 50, minSources: 2, minVenues: 1, ageSlots: 10 }, seedUsdc: 25_000, tradeUsdc: 50 } });
 const single = (mode: number, adapterType = 3): Case => ({
-  d: { kind: "classic", quote: "USDC", variant: 0, rows: [{ mode, adapterType, ...(mode === 2 ? { temporalKind: 0 } : {}), confBps: 1, depthNative: 10_000_000_000n, floorNative: 9_000_000_000n, ...SRC }] },
+  d: { kind: "classic", quote: "USDC", variant: 0, rows: [{ mode, adapterType, ...({ 2: { temporalKind: 0 }, 4: { temporalKind: 4 }, 5: { temporalKind: 5 } }[mode] ?? {}), confBps: 1, depthNative: 10_000_000_000n, floorNative: 9_000_000_000n, ...SRC }] },
   c: { target, history: { supportSec: 600, rawSpanSec: 600, records: 20 },
     publication: { qualifiedSources: 1, qualifiedVenues: 1, coverageBps: 10_000, dispersionBps: 0, confBps: 5, ageSlots: 0, proofValid: true } },
   i: { policy: { maxDispersionBps: 50, minCoverageBps: 9000, deviationBps: 50, minSources: 1, minVenues: 1, ageSlots: 10 }, seedUsdc: 25_000, tradeUsdc: 50 } });
 const N = () => single(2);
-const PT = (): Case => { const k = single(5); k.c.capacity = { d50Usdc6: 100_000_000n }; k.i = { ...k.i, profile: { minActivationUsdc: 1 }, tradeUsdc: 1 }; return k; };
-const SA = (): Case => { const k = single(4); k.c.capacity = { floorUsdc6: 100_000_000n }; k.i = { ...k.i, profile: { minActivationUsdc: 1 }, tradeUsdc: 1 }; return k; };
+// A new feed: its market has no usage yet (input completion; an existing market's usage is evidence).
+const PT = (): Case => { const k = single(5); k.c.existing = false; k.c.capacity = { d50Usdc6: 100_000_000n }; k.i = { ...k.i, profile: { minActivationUsdc: 1 }, tradeUsdc: 1 }; return k; };
+const SA = (): Case => { const k = single(4); k.c.existing = false; k.c.capacity = { floorUsdc6: 100_000_000n }; k.i = { ...k.i, profile: { minActivationUsdc: 1 }, tradeUsdc: 1 }; return k; };
 const run = (k: Case) => marketFit(k.d, k.c, k.i);
 const status = (k: Case, rules: unknown) => { const r = marketFit(k.d, k.c, k.i, rules as never); return [r.status, r.reason]; };
 const is = (k: Case, status: string, reason: string, label: string) => {
@@ -100,13 +101,14 @@ t("V31", () => {
 const V = n;
 
 // JUP DLMM/SOL C8Gr…NNwg: bin step 80, one exchange; J2/J3 are conditional on a full native publication.
-const jup = (): Case => edit(N(), (k) => { k.d.quote = "SOL"; k.d.rows = [{ ...k.d.rows[0]!, confBps: 80 }]; k.c.publication!.confBps = 80; k.c.converter = { valid: true, fresh: true, confBps: 5 }; });
+const jup = (): Case => edit(N(), (k) => { k.d.quote = "SOL"; k.d.rows = [{ ...k.d.rows[0]!, confBps: 80 }]; k.c.publication!.confBps = 80;
+  k.c.converter = { valid: true, fresh: true, confBps: 5, dispersionBps: 0 }; k.c.capacity = { converterUsdc6: 10_000_000_000n }; });
 t("J1", () => {
   const r = is({ d: { kind: "classic", quote: "SOL", variant: 0, rows: [{ mode: 2, adapterType: 3, temporalKind: 0, confBps: 80 }] }, c: { target }, i: {} }, "unknown", "MISSING_POLICY", "J1");
   for (const m of ["MISSING_HISTORY", "MISSING_CONVERTER", "MISSING_PUBLICATION"] as const) assert.ok(r.missing.includes(m), m);
 });
 t("J2", () => assert.equal(ready(jup(), "J2").limits.confBps, 86));
-t("J3", () => assert.equal(no(edit(jup(), (k) => { k.c.converter = { valid: true, fresh: true, confBps: 20 }; }), "CONFIDENCE", "J3").limits.confBps, 101));
+t("J3", () => assert.equal(no(edit(jup(), (k) => { k.c.converter = { valid: true, fresh: true, confBps: 20, dispersionBps: 0 }; }), "CONFIDENCE", "J3").limits.confBps, 101));
 t("converter", () => {
   no(edit(jup(), (k) => { k.c.converter = null; }), "CONVERTER_REQUIRED", "no converter selected");
   is(edit(jup(), (k) => { delete k.c.converter; }), "unknown", "MISSING_CONVERTER", "converter not inspected");
@@ -142,7 +144,7 @@ t("F2 multi-pool proven conf", () => {
   assert.equal(scoreFeed({ pools: [p({ confBps: 125, mode: 2 }), p({ exchange: "Orca", confBps: 125, mode: 2 })] })!.marketFit.fit, false);
 });
 t("F3 DUAL 3·D50", () => {
-  const dual = () => edit(N(), (k) => { (k.d.rows[0] as { temporalKind?: number }).temporalKind = 6; k.c.capacity = { d50Usdc6: 10_000_000n }; });
+  const dual = () => edit(N(), (k) => { (k.d.rows[0] as { temporalKind?: number }).temporalKind = 6; k.c.existing = false; k.c.capacity = { d50Usdc6: 10_000_000n }; });
   // Activation is clamped to the normalized cap too: min(12,500, 30) < 250 (collateral_vnext_oracle.rs:193-219).
   const r = no(dual(), "ACTIVATION_CAPACITY", "F3 activation 30 < 250");
   assert.ok(r.failures.includes("TRADE_CAPACITY") && r.missing.includes("MISSING_CAPACITY"), "F3 trade 50 > 30; DUAL native arm cap unknown");
@@ -283,5 +285,66 @@ t("C10 composite dispersion required", () => {
   is(c(), "unknown", "MISSING_POLICY", "omitted");
   no(edit(c(), (k) => { k.d.cfcMaxDispersionBps = 201; }), "POLICY_INVALID", "201 > 200");
   ready(edit(c(), (k) => { k.d.cfcMaxDispersionBps = 200; }), "200");
+});
+// Codex 4c81841a counterexamples (each was Ready or threw there).
+t("D3 SOL converter cap", () => {
+  is(edit(jup(), (k) => { delete k.c.capacity; }), "unknown", "MISSING_CAPACITY", "converter cap not proved");
+  const r = no(edit(jup(), (k) => { k.c.capacity = { converterUsdc6: 1_000_000n }; }), "ACTIVATION_CAPACITY", "F/10 = 1 USDC");
+  assert.ok(r.failures.includes("TRADE_CAPACITY"));
+  ready(edit(PT(), (k) => { k.d.quote = "SOL"; k.c.converter = { valid: true, fresh: true, confBps: 1, dispersionBps: 0 }; }), "live point: no converter cap");
+});
+t("D4 converted dispersion", () => {
+  no(edit(jup(), (k) => { k.c.converter = { valid: true, fresh: true, confBps: 51, dispersionBps: 51 }; k.i.profile = MARKET_STANDARD_VOLATILE; }), "DISPERSION", "0 ⊕ 51 > 50 (conf 132 ≤ 300)");
+  is(edit(jup(), (k) => { delete k.c.converter!.dispersionBps; }), "unknown", "MISSING_BOUNDS", "converter dispersion uninspected");
+});
+t("D5 point adapter tuple", () => {
+  for (const a of [undefined, NaN]) is(edit(PT(), (k) => { k.d.rows[0]!.adapterType = a as never; }), "unknown", "MISSING_RECIPE", `adapter ${a}`);
+  is(edit(PT(), (k) => { delete k.d.rows[0]!.temporalKind; }), "unknown", "MISSING_RECIPE", "temporal kind unread");
+  no(edit(PT(), (k) => { k.d.rows[0]!.adapterType = 2; }), "RECIPE_UNSUPPORTED", "CPMM point");
+});
+t("D6 existing market usage", () => {
+  const low = () => edit(PT(), (k) => { k.c.capacity = { d50Usdc6: 1_000_000n }; k.i = { ...k.i, seedUsdc: 20, tradeUsdc: 2 }; });
+  is(edit(low(), (k) => { k.c.existing = true; }), "unknown", "MISSING_CAPACITY", "existing, usage unread");
+  is(edit(low(), (k) => { delete k.c.existing; }), "unknown", "MISSING_CAPACITY", "unknown market, usage unread");
+  no(edit(low(), (k) => { k.c.existing = true; k.i.usedMarketUsdc = 9; }), "TRADE_CAPACITY", "9 + 2 > 10");
+  ready(low(), "new feed: no usage");
+  is(edit(SA(), (k) => { k.c.existing = true; }), "unknown", "MISSING_CAPACITY", "sampled shared OI unread");
+});
+t("D7 invalid caps", () => {
+  for (const v of [500_000, NaN, -1n, null, "1"]) for (const f of ["positionUsdc6", "marketUsdc6", "converterUsdc6"])
+    is(edit(PT(), (k) => { (k.c.capacity as Record<string, unknown>)[f] = v; k.i.seedUsdc = 10; }), "unknown", "MISSING_CAPACITY", `${f} ${String(v)}`);
+});
+t("D8 zero trade", () => {
+  for (const tradeUsdc of [0, 0.0000004]) no(edit(PT(), (k) => { k.i = { ...k.i, seedUsdc: 10, tradeUsdc }; }), "TRADE_CAPACITY", `trade ${tradeUsdc}`);
+});
+t("D10 quorum independent", () => {
+  no(edit(N(), (k) => { k.c.publication!.qualifiedSources = 0; delete k.c.publication!.coverageBps; }), "QUORUM", "0 sources, coverage unread");
+  no(edit(B(), (k) => { k.c.publication!.coverageBps = 1; delete k.c.publication!.qualifiedVenues; }), "COVERAGE", "coverage known, venues unread");
+});
+t("D11 target per field", () => {
+  const r = is(edit(B(), (k) => { k.c.target = { layout: true, lifecycle: true }; }), "unknown", "MISSING_TARGET", "program uninspected");
+  assert.deepEqual(r.failures, []);
+  is(edit(B(), (k) => { k.c.target = { program: true, lifecycle: true, layout: "x" as never }; }), "unknown", "MISSING_LAYOUT_PROJECTION", "layout invalid");
+  no(edit(B(), (k) => { k.c.target = { program: false }; }), "TARGET_PROGRAM", "program refused, rest uninspected");
+});
+t("D12 rules schema", () => {
+  for (const bad of [{ converterRecipes: undefined }, { converterRecipes: [{ adapterType: 3 }] }, { feedOi: { permissionless: "invalid" } },
+    { recipes: [{ mode: 5, kind: 5, adapters: ["x"] }] }, { quotes: { classic: ["EUR"], composite: ["USDC"] } }, { terms: { band: {}, point: {} } }, { mimirProgram: 1 }])
+    assert.deepEqual(status(PT(), { ...MARKET_RULES, ...bad }), ["not-as-is", "POLICY_INVALID"], JSON.stringify(bad));
+});
+t("D13 no throw", () => {
+  for (const bad of [Symbol("x"), JSON.parse('{"valueOf":null,"toString":null}')])
+    for (const f of ["deviationBps", "minSources", "maxDispersionBps", "ageSlots"])
+      assert.deepEqual(status(edit(PT(), (k) => { (k.i.policy as Record<string, unknown>)[f] = bad; }), undefined), ["not-as-is", "POLICY_INVALID"], f);
+  for (const args of [[1n, 1n, -1], [1n, 1n, 1.5], [-1n, 1n], [1n, 1n << 128n], [1, 1n]] as never[][])
+    assert.equal((normalizeSolToUsdc6 as (...a: unknown[]) => unknown)(...args), undefined, JSON.stringify(args.map(String)));
+});
+t("D14 scoreFeed forwards the caller's definition", () => {
+  const k = edit(PT(), (k) => { k.i.seedUsdc = 10; });
+  const pools = [{ exchange: "Pumpswap", depth50Usdc: 1000, mode: 5, adapterType: 6, temporalKind: 5, confBps: 1 }];
+  const a = scoreFeed({ pools, quote: "USDC", fit: { definition: k.d, cohort: k.c, intent: k.i } })!;
+  const b = scoreFeed({ pools, quote: "USDC", fit: { definition: k.d, cohort: { ...k.c, target: { ...target, program: false } }, intent: k.i } })!;
+  assert.deepEqual([a.fitVerdict.status, a.marketFit.fit, b.marketFit.fit, a.score], ["ready", true, false, b.score]);
+  assert.deepEqual(a.fitVerdict, marketFit(k.d, k.c, k.i));
 });
 console.log(`marketFit OK: ${V} V vectors (FIT V01-V31), ${n - V} more (J1-J3, converter, audit 2/6/13)`);

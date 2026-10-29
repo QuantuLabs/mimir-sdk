@@ -5,7 +5,7 @@ import * as K from "../v1/layout/classic.js";
 import { decodePrice, DEFAULT_RPC, getMultipleAccounts as readAccounts, MimirError, readFeeds, type MimirAccount, type PriceOptions } from "./price.js";
 import { getPrice, simulateRefreshedAccount } from "./refresh.js";
 import { derivePdaSync, mimirBetaDlmmRouteableLegacyDepth } from "../beta/capture.js";
-import { marketFit, type MarketFitVerdict, type MarketFitCohort, type MarketFitIntent } from "./marketFit.js";
+import { marketFit, type MarketFitVerdict, type MarketFitCohort, type MarketFitDefinition, type MarketFitIntent } from "./marketFit.js";
 
 const FAMILY = ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora-dlmm", "raydium-amm-v4", undefined, "pumpswap", "meteora-damm-v2"] as const;
 const VENUE: Record<string, string> = { "orca-whirlpool": "Orca Whirlpool", "raydium-clmm": "Raydium CLMM", "raydium-cpmm": "Raydium CPMM",
@@ -170,10 +170,11 @@ const activityOf = (p: ScorePool) => {
  * = 0.5). The market-fit verdict under the profile is reported in `marketFit` / `fitVerdict`, never applied to the score. Null when any depth is unknown, not a
  * finite non-negative number, or older than 150 slots, or when `capBps` / `marketMaxConfBps` is not a finite positive number.
  * Invalid fees and confidences count as unknown. `marketMaxConfBps` overrides the profile's max confidence; `quote` and `fit`
- * pass the facts the pools do not carry.
+ * pass the facts the pools do not carry. `fit.definition`: the caller's authenticated definition (rows with depth, floor, liquidity,
+ * condition, binding), forwarded unchanged instead of the one built from `pools` / `quote` / `fit.variant`; it never changes `score`.
  */
 export function scoreFeed(input: { pools: readonly ScorePool[]; capBps?: number; marketMaxConfBps?: number; slot?: bigint; quote?: string;
-    fit?: { cohort?: MarketFitCohort; intent?: MarketFitIntent; variant?: number } }): FeedScore | null {
+    fit?: { cohort?: MarketFitCohort; intent?: MarketFitIntent; variant?: number; definition?: MarketFitDefinition } }): FeedScore | null {
   const pools = Array.isArray(input?.pools) ? input.pools.filter((p) => p && typeof p === "object") : [];
   const slot = input?.slot == null ? null : slotOf(input.slot);
   const unknown = (p: ScorePool) => !num(p.depth50Usdc)
@@ -204,7 +205,7 @@ export function scoreFeed(input: { pools: readonly ScorePool[]; capBps?: number;
   const factors = { depth: logScale(M), stays: G === 1 ? 1 : logScale(P), exchanges: Math.min(G, 3) / 3, activity: Math.min(...pools.map(activityOf)) };
   const gate = clamp(factors.depth / 0.25);
   const intent = input.fit?.intent ?? {};
-  const verdict = marketFit({ kind: "classic", quote: input.quote, variant: input.fit?.variant,
+  const verdict = marketFit(input.fit?.definition ?? { kind: "classic", quote: input.quote, variant: input.fit?.variant,
     rows: pools.map((p) => ({ mode: p.mode, adapterType: p.adapterType, temporalKind: p.temporalKind, confBps: conf(p) })) }, input.fit?.cohort,
     input.marketMaxConfBps == null ? intent : { ...intent, profile: { ...intent.profile, maxConfBps: input.marketMaxConfBps } });
   const mode = pools[0]!.mode;

@@ -15,9 +15,9 @@ const B = (): Case => ({
   c: { target, publication: { qualifiedSources: 2, qualifiedVenues: 2, coverageBps: 10_000, dispersionBps: 0, confBps: 5, ageSlots: 0 } },
   i: { policy: { maxDispersionBps: 200, minCoverageBps: 5000, deviationBps: 50, minSources: 2, minVenues: 1, ageSlots: 10 }, seedUsdc: 25_000, tradeUsdc: 50 } });
 const single = (mode: number, adapterType = 3, temporalKind?: number): Case => ({
-  d: { kind: "classic", quote: "USDC", variant: 0, rows: [{ mode, adapterType, ...(mode === 2 ? { temporalKind: temporalKind ?? 0 } : temporalKind != null ? { temporalKind } : {}),
+  d: { kind: "classic", quote: "USDC", variant: 0, rows: [{ mode, adapterType, ...(temporalKind != null ? { temporalKind } : ({ 2: { temporalKind: 0 }, 4: { temporalKind: 4 }, 5: { temporalKind: 5 } }[mode] ?? {})),
     confBps: 1, depthNative: 10_000_000_000n, floorNative: 9_000_000_000n, ...SRC }] },
-  c: { target, history: { supportSec: 600, rawSpanSec: 600, records: 20 },
+  c: { target, existing: false, history: { supportSec: 600, rawSpanSec: 600, records: 20 },
     publication: { qualifiedSources: 1, qualifiedVenues: 1, coverageBps: 10_000, dispersionBps: 0, confBps: 5, ageSlots: 0, proofValid: true } },
   i: { policy: { maxDispersionBps: 50, minCoverageBps: 9000, deviationBps: 50, minSources: 1, minVenues: 1, ageSlots: 10 }, seedUsdc: 25_000, tradeUsdc: 50 } });
 const N = () => single(2);
@@ -68,7 +68,7 @@ assert.deepEqual(status(interval()), ["unknown", "MISSING_HISTORY"]);
 assert.deepEqual(status(edit(interval(), (k) => { k.c.history = { supportSec: 600, afterCreation: true }; })), ["unknown", "MISSING_HISTORY"]);
 // Recipe tuples: known parts only.
 assert.deepEqual(status(single(3, 3, 1)), ["not-as-is", "RECIPE_UNSUPPORTED"], "DLMM is not a quiet-interval adapter");
-assert.deepEqual(status(edit(single(3, 2, 1), (k) => { delete (k.d.rows[0] as { adapterType?: number }).adapterType; })), ["ready", "READY_PROJECTED"], "unknown adapter never fails");
+assert.deepEqual(status(edit(single(3, 2, 1), (k) => { delete (k.d.rows[0] as { adapterType?: number }).adapterType; })), ["unknown", "MISSING_RECIPE"], "unknown adapter of a constrained recipe is missing, never ready");
 assert.deepEqual(status(single(5, 4)), ["unknown", "MISSING_CAPACITY"]);
 assert.deepEqual(status(edit(single(5, 4), (k) => { k.c.capacity = { d50Usdc6: 100_000_000n }; k.i = { ...k.i, profile: { minActivationUsdc: 1 }, tradeUsdc: 1 }; }),
   withRules((r) => { r.recipes = r.recipes.filter((x) => x.mode !== 5); })), ["not-as-is", "RECIPE_UNSUPPORTED"], "a removed recipe is data");

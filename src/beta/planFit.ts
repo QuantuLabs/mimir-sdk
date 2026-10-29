@@ -13,7 +13,9 @@ import { decodeFeedSnapshotHeader, extractMeteoraDlmmNativeTwapSample, mimirNati
 import { findMimirV1SolFeedPda } from "../v1/composite.js";
 import { decodeV1ClassicFeed } from "../v1/decoders.js";
 import { MIMIR_V1_FEED_IMAGE_LEN, MIMIR_V1_PLAN_IMAGE_LEN } from "../v1/build.js";
-import { CFG_OFFSET_QUOTE_MINT, CLASSIC_OWNER, OFFSET_STATUS, RING_OFFSET_LAST_CONFIDENCE_BPS, SRC_OFFSET_POOL_OR_MARKET } from "../v1/layout/classic.js";
+import { CFG_OFFSET_QUOTE_MINT, CLASSIC_OWNER, OFFSET_STATUS, SRC_OFFSET_BASE_MINT, SRC_OFFSET_BASE_VAULT, SRC_OFFSET_POOL_OR_MARKET, SRC_OFFSET_PROGRAM_ID, SRC_OFFSET_QUOTE_MINT,
+  SRC_OFFSET_QUOTE_VAULT } from "../v1/layout/classic.js";
+import { deriveMimirBetaCaptureReadPlan, mimirBetaCaptureScanDescriptors } from "./capture.js";
 import { NOTICE_NONE, STATUS_ACTIVE } from "../v1/layout/common.js";
 import { MIMIR_MAINNET_CLASSIC_POLICY } from "../create/policy.js";
 import { addressBytes, bytesAddress, bytesEqual } from "./bytes.js";
@@ -51,16 +53,39 @@ async function observationOf(pool: MimirBetaEligiblePool): Promise<Address | und
   return (await mimirClassicNativeTail(pool))[0];
 }
 
-/** DLMM converter rows read from the converter feed: pool and oracle; null when a row is not a DLMM row. */
+/** DLMM converter rows read from the converter feed: pool, oracle, and the sealed mints/vaults; null when a row is not a DLMM row. */
 async function converterSources(feed: MimirBetaAccount | null | undefined) {
   try {
     if (!feed) return undefined;
     return await Promise.all(decodeV1ClassicFeed(feed.data, feed.address).rows.map(async (r) => {
       if (r.descriptor.adapterType !== 3) return null;
-      const pool = bytesAddress(r.source.subarray(SRC_OFFSET_POOL_OR_MARKET, SRC_OFFSET_POOL_OR_MARKET + 32));
-      return { pool, oracle: (await mimirClassicNativeTail({ pool, creation: { adapterType: 3 } } as MimirBetaEligiblePool))[0]! };
+      const key = (at: number) => bytesAddress(r.source.subarray(at, at + 32));
+      const pool = key(SRC_OFFSET_POOL_OR_MARKET);
+      return { pool, programId: key(SRC_OFFSET_PROGRAM_ID), oracle: (await mimirClassicNativeTail({ pool, creation: { adapterType: 3 } } as MimirBetaEligiblePool))[0]!,
+        baseMint: key(SRC_OFFSET_BASE_MINT), quoteMint: key(SRC_OFFSET_QUOTE_MINT), baseVault: key(SRC_OFFSET_BASE_VAULT), quoteVault: key(SRC_OFFSET_QUOTE_VAULT) };
     }));
   } catch { return undefined; }
+}
+
+/**
+ * Pool authentication with the SDK's capture reader: owner, allocation, discriminator, active status, oriented mints, then the expected
+ * vaults. True = this pool; false = known absent or another account; undefined = not read, or no reader/clock to authenticate it.
+ */
+function poolBinding(acc: ReadonlyMap<string, MimirBetaAccount | null> | undefined, p: Readonly<{ family: string; programId: Address; pool: Address;
+  descriptorId?: string; baseMint: Address; quoteMint: Address; baseVault?: Address; quoteVault?: Address }>, slot: bigint, nowUnix: bigint | undefined,
+  cluster: MimirGenerationCluster): boolean | undefined {
+  if (!acc?.has(p.pool)) return undefined;
+  const a = acc.get(p.pool);
+  if (!a) return false;
+  const ds = mimirBetaCaptureScanDescriptors(cluster === "mainnet" ? "mainnet-beta" : cluster)
+    .filter((d) => d.family === p.family && d.programId === p.programId && (p.descriptorId == null || d.descriptorId === p.descriptorId));
+  if (!ds.length || nowUnix === undefined || !p.baseVault || !p.quoteVault) return undefined;
+  try {
+    const r = deriveMimirBetaCaptureReadPlan({ descriptor: ds.find((d) => d.allocationSize === a.data.length) ?? ds[0]!,
+      primary: { address: p.pool, owner: a.owner, executable: a.executable, data: a.data }, pair: { baseMint: p.baseMint, quoteMint: p.quoteMint },
+      context: { observedSlot: slot, observedUnixTimestamp: nowUnix } });
+    return r.baseVault === p.baseVault && r.quoteVault === p.quoteVault;
+  } catch { return false; }
 }
 
 /**
@@ -116,12 +141,8 @@ export async function planFit(plan: PlanFitPlan & Readonly<{ accounts: ReadonlyM
   const points = plan.pools.map((p, i) => recipes[i] === "current-point" || (pointPlan && recipes[i] === "spot" && p.creation.adapterType !== 3
     && mimirCurrentPointAdmitted(p.creation.adapterType, p.creation.adapterVersion)));
   const floorConf = (p: MimirBetaEligiblePool) => { try { return mimirBetaSourceQualityFloorBps(p.family, acc?.get(p.pool)?.data).confidenceBps; } catch { return undefined; } };
-  // Binding: the pool account read in the same batch is the planned program's account; null = known absent.
-  const binding = (p: MimirBetaEligiblePool) => {
-    if (!acc?.has(p.pool)) return undefined;
-    const a = acc.get(p.pool);
-    return !!a && a.owner === p.programId && !a.executable;
-  };
+  // Binding: the pool account read in the same batch authenticates as the planned pool; null = known absent.
+  const binding = (p: MimirBetaEligiblePool) => poolBinding(acc, p, plan.slot, nowUnix, cluster);
 
   const rows: MarketFitRow[] = plan.pools.map((p, i) => {
     const tuple = tupleOf(p, recipes[i]!, points[i]!, cluster), bound = binding(p);
@@ -156,7 +177,8 @@ export async function planFit(plan: PlanFitPlan & Readonly<{ accounts: ReadonlyM
     : undefined;
 
   // Converter (SOL quote): identity, lifecycle, recipes and USDC quote, then a fresh price in the trade transaction. The matcher reads the
-  // converter embedded in the new feed, refreshed with it: a stored price fresh at the read slot, or every converter source ready now.
+  // converter embedded in the new feed, refreshed in the same transaction (skew ≤ 2): every converter source authenticated and ready now.
+  // A stored price alone proves nothing; it only gives the lower bound for a point D50 while fresh.
   let converter: MarketFitCohort["converter"], solLowerX64: bigint | undefined;
   if (sol && acc) {
     const address = await solFeed(plan.programId), a = acc.get(address);
@@ -169,21 +191,21 @@ export async function planFit(plan: PlanFitPlan & Readonly<{ accounts: ReadonlyM
         const recipeOk = f.rows.every((r) => rules.converterRecipes.some((x) => x.adapterType === r.descriptor.adapterType
           && x.adapterVersion === r.descriptor.adapterVersion && x.mode === r.descriptor.mode));
         const valid = a.owner === plan.programId && !a.executable && f.header.status === STATUS_ACTIVE && f.owner.noticeKind === NOTICE_NONE && recipeOk && usdc;
-        const ringConfs = f.rows.map((r) => r.ring[RING_OFFSET_LAST_CONFIDENCE_BPS]! | r.ring[RING_OFFSET_LAST_CONFIDENCE_BPS + 1]! << 8);
         // Stored price usable as is: recorded, not degraded, quote OK, bounded, and the read slot inside [snapshot, valid until] (as `decodePrice`).
         const p = h.priceX64, lo = h.priceLowerX64, hi = h.priceUpperX64;
         const storedFresh = valid && f.prefix[OFFSET_STATUS] === 0 && h.snapshotRevision > 0n && h.quoteStatus === 0 && lo > 0n && lo <= p && p <= hi
           && h.snapshotSlot <= plan.slot && plan.slot <= h.validUntilSlot;
-        let fresh: boolean | undefined, confBps: number | undefined;
-        if (storedFresh) {
-          fresh = true; solLowerX64 = lo;
-          confBps = Math.max(Number(((p - lo > hi - p ? p - lo : hi - p) * 10_000n + p - 1n) / p), ...ringConfs);
-        } else if (valid && nowUnix !== undefined) {
-          // Refresh projection from the converter's own DLMM sources; any other family is not projected (MISSING).
+        let fresh: boolean | undefined, confBps: number | undefined, dispersionBps: number | undefined, sourcesValid = true;
+        if (valid && nowUnix !== undefined) {
+          // Refresh projection from the converter's own DLMM sources; any other family is not projected (MISSING). A source known
+          // absent or not the sealed pool invalidates the converter.
           const sources = await converterSources(a);
           const ready: (number | false | undefined)[] = (sources ?? [undefined]).map((c) => {
-            const pa = c && acc.get(c.pool), oa = c && acc.get(c.oracle);
-            if (!c || !acc.has(c.pool) || !acc.has(c.oracle) || !pa || !oa || pa.owner !== oa.owner || pa.executable) return undefined;
+            if (!c || !acc.has(c.pool) || !acc.has(c.oracle)) return undefined;
+            const pa = acc.get(c.pool), oa = acc.get(c.oracle);
+            const bound = poolBinding(acc, { ...c, family: "meteora-dlmm" }, plan.slot, nowUnix, cluster);
+            if (!pa || !oa || bound === false || oa.owner !== pa.owner) { sourcesValid = false; return undefined; }
+            if (bound !== true) return undefined;
             try {
               const r = mimirClassicNativeRowReadiness({ row: 0, pool: { pool: c.pool, programId: pa.owner, creation: { adapterType: 3 } } as MimirBetaEligiblePool,
                 poolAccount: pa, observation: c.oracle, observationAccount: oa, nowUnix, cluster });
@@ -193,9 +215,15 @@ export async function planFit(plan: PlanFitPlan & Readonly<{ accounts: ReadonlyM
             } catch { return undefined; }
           });
           fresh = ready.includes(false) ? false : ready.every((x) => typeof x === "number") ? true : undefined;
-          if (fresh) confBps = Math.max(...(ready as number[]));
+          if (fresh) {
+            confBps = Math.max(...(ready as number[]));
+            // One row: its publication has no dispersion; several rows are not projected.
+            if (ready.length === 1) dispersionBps = 0;
+            if (storedFresh) solLowerX64 = lo;
+          }
         }
-        converter = { valid, ...(fresh !== undefined ? { fresh } : {}), ...(confBps !== undefined ? { confBps } : {}) };
+        converter = { valid: valid && sourcesValid, ...(fresh !== undefined ? { fresh } : {}), ...(confBps !== undefined ? { confBps } : {}),
+          ...(dispersionBps !== undefined ? { dispersionBps } : {}) };
       } catch { converter = { valid: false }; }
     }
   }
