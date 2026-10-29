@@ -1,3 +1,5 @@
+import { MARKET_RULES, MARKET_STANDARD_STABLE, MARKET_STANDARD_VOLATILE, type MarketRules } from "./marketRules.js";
+
 /**
  * Market fit: can this feed back a lending market (matcher/wrapper 87607828) as created, under a named profile?
  * Pure. Each check is PASS, FAIL (a known fact breaks a rule) or MISSING (the fact was not supplied). Any FAIL → "not-as-is";
@@ -34,12 +36,7 @@ export type MarketProfile = {
   minActivationUsdc: number;
 };
 
-/** Mobile standard create terms, stable collateral. */
-export const MARKET_STANDARD_STABLE: MarketProfile = { name: "lending-standard-stable", imBps: 500, mmBps: 250, maxConfBps: 100,
-  stalenessSec: 45, collateral: "stable", kappaBps: 1000, maxTraderOiBps: 2000, maxPositionUsdc: 10_000, minActivationUsdc: 250 };
-/** Same, volatile collateral: max confidence 300. */
-export const MARKET_STANDARD_VOLATILE: MarketProfile = { ...MARKET_STANDARD_STABLE, name: "lending-standard-volatile",
-  maxConfBps: 300, collateral: "volatile" };
+export { MARKET_STANDARD_STABLE, MARKET_STANDARD_VOLATILE };
 export const MARKET_DEFAULT_PROFILE = MARKET_STANDARD_STABLE;
 
 export type MarketFitRow = {
@@ -75,15 +72,17 @@ export type MarketFitCohort = {
   existing?: boolean;
   /** Governed variants: admin admission of the FeedOI. */
   feedOi?: { admitted: boolean };
-  /** SOL quote: the embedded SOL/USDC converter, or null when none is selected. */
+  /** SOL quote: the embedded SOL/USDC converter, or null when none is selected.
+   * `valid` = every row in `rules.converterRecipes` ∧ (canonical or admitted FeedOI) ∧ USDC quote. */
   converter?: { valid: boolean; confBps?: number } | null;
   /** Native/interval/sampled support. `rawSpanSec` is the CPMM native opening span. */
-  history?: { supportSec?: number; rawSpanSec?: number; records?: number };
+  history?: { supportSec?: number; rawSpanSec?: number; records?: number; afterCreation?: true };
   /** Projected (or read) publication. Symmetric bounds. */
   publication?: { qualifiedSources?: number; qualifiedVenues?: number; coverageBps?: number; dispersionBps?: number; confBps?: number;
     ageSlots?: number; stored?: boolean; proofValid?: boolean; componentSkewSlots?: number };
   /** Authenticated capacity in USDC6: point live D50, sampled floor F. */
-  capacity?: { d50Usdc6?: bigint; floorUsdc6?: bigint };
+  /** `positionUsdc6` / `marketUsdc6`: caps already authenticated (e.g. a point assessment); used before the 3× / 10× D50 rule. */
+  capacity?: { d50Usdc6?: bigint; floorUsdc6?: bigint; positionUsdc6?: bigint; marketUsdc6?: bigint };
 };
 
 export type MarketFitIntent = {
@@ -101,6 +100,8 @@ export type MarketFitVerdict = {
   failures: MarketFitFailure[];
   missing: MarketFitMissing[];
   profile: MarketProfile;
+  /** The rules revision checked against. */
+  rules: string;
   limits: { parentMaxConfBps: number; confBps: number | null; activationDepthUsdc6: bigint | null; positionCapUsdc6: bigint | null;
     marketCapUsdc6: bigint | null };
 };
@@ -120,8 +121,9 @@ export const composeConfBps = (a: number, b: number) => a + b + Math.ceil(a * b 
 export const normalizeSolToUsdc6 = (native: bigint, lowerX64: bigint, decimals = 9) =>
   native * lowerX64 * 1_000_000n / (10n ** BigInt(decimals) << 64n);
 
-export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCohort = {}, intent: MarketFitIntent = {}): MarketFitVerdict {
-  const profile: MarketProfile = { ...MARKET_DEFAULT_PROFILE, ...intent.profile };
+export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCohort = {}, intent: MarketFitIntent = {},
+  rules: MarketRules = MARKET_RULES): MarketFitVerdict {
+  const profile: MarketProfile = { ...rules.profiles.stable, ...intent.profile };
   const fail = new Set<MarketFitFailure>(), miss = new Set<MarketFitMissing>();
   const rows = definition.rows, pol = intent.policy;
   const pub = clean(cohort.publication), h = clean(cohort.history), converter = clean(cohort.converter);
@@ -147,8 +149,10 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
   const singleProof = tupleKnown && single && m0 === 2 && !dual;
   if (!tupleKnown) miss.add("MISSING_RECIPE");
   else if (single && SPOT.has(m0!)) fail.add("RECIPE_UNSUPPORTED");
-  const high = profile.imBps <= 200;
-  if (high && (profile.maxConfBps > 100 || profile.stalenessSec > 2)) fail.add("RISK_PROFILE");
+  if (rows.some((r) => r.mode != null && (r.mode !== 2 || r.temporalKind != null) && !rules.recipes.some((x) => x.mode === r.mode && (r.temporalKind == null || x.kind === r.temporalKind)
+      && (r.adapterType == null || !x.adapters || x.adapters.includes(r.adapterType))))) fail.add("RECIPE_UNSUPPORTED");
+  const hr = rules.highRisk;
+  if (profile.imBps <= hr.imBps && (profile.maxConfBps > hr.maxConfBps || profile.stalenessSec > hr.maxStalenessSec)) fail.add("RISK_PROFILE");
   const profileOk = profile.maxConfBps > 0 && profile.maxConfBps <= 10_000 && [profile.imBps, profile.stalenessSec].every(ok)
     && [profile.kappaBps, profile.maxTraderOiBps].every(int) && [profile.minActivationUsdc, profile.maxPositionUsdc].every(money);
   if (!profileOk) fail.add("POLICY_INVALID");
@@ -160,15 +164,16 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
   else {
     if (![pol.maxDispersionBps, pol.minCoverageBps, pol.deviationBps, pol.minSources, pol.minVenues, pol.ageSlots].every(int)
         || (pol.feedMaxConfBps != null && !int(pol.feedMaxConfBps))) fail.add("POLICY_INVALID");
-    if (pol.deviationBps < 50 || pol.deviationBps > 500 || pol.maxDispersionBps <= 0 || pol.ageSlots <= 0 || pol.minCoverageBps > 10_000
+    if (pol.deviationBps < rules.deviationBps.min || pol.deviationBps > rules.deviationBps.max || pol.maxDispersionBps <= 0 || pol.ageSlots <= 0 || pol.minCoverageBps > 10_000
         || pol.minSources < 1 || pol.minVenues < 1) fail.add("POLICY_INVALID");
-    if (singleProof && (pol.minCoverageBps < 9000 || pol.maxDispersionBps > 50 || pol.deviationBps !== 50)) fail.add("POLICY_INVALID");
+    if (singleProof && (pol.minCoverageBps < rules.singleProof.minCoverageBps
+        || pol.maxDispersionBps > rules.singleProof.maxDispersionBps || pol.deviationBps !== rules.singleProof.deviationBps)) fail.add("POLICY_INVALID");
   }
 
   // 3. Quote, converter, FeedOI.
   const sol = definition.quote === "SOL";
   if (definition.quote == null) miss.add("MISSING_CONVERTER");
-  else if (definition.kind === "composite" ? definition.quote !== "USDC" : !sol && definition.quote !== "USDC") fail.add("QUOTE_UNSUPPORTED");
+  else if (!(definition.kind === "composite" ? rules.quotes.composite : rules.quotes.classic).includes(definition.quote as "USDC")) fail.add("QUOTE_UNSUPPORTED");
   if (sol) {
     if (converter === null) fail.add("CONVERTER_REQUIRED");
     else if (converter === undefined) miss.add("MISSING_CONVERTER");
@@ -176,7 +181,7 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
   }
   if (definition.kind === "classic") {
     if (definition.variant == null) miss.add("MISSING_OI");
-    else if (definition.variant !== 0) {
+    else if (definition.variant !== 0 && rules.feedOi.permissionless !== "any") {
       if (!cohort.feedOi) miss.add("MISSING_OI");
       else if (!cohort.feedOi.admitted) fail.add("FEED_OI_UNADMITTED");
     }
@@ -191,17 +196,18 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
   }
   const nativeRows = rows.filter((r) => r.mode === 2 && r.temporalKind !== 6);
   if (nativeRows.length || modes.includes(3) || sampled) {
-    if (!h || h.supportSec == null) miss.add("MISSING_HISTORY");
-    else if (h.supportSec < 120) fail.add("HISTORY_NOT_READY");
-    // CPMM native opening: raw span ≥ 134 s (the start shifts 14 s).
+    const minSupport = rules.history.minSupportSec;
+    if (!h || h.supportSec == null || h.afterCreation) miss.add("MISSING_HISTORY");
+    else if (h.supportSec < minSupport) fail.add("HISTORY_NOT_READY");
+    // CPMM native opening: raw span ≥ support + 14 s (the start shifts 14 s).
     if (!tupleKnown && rows.some((r) => r.mode === 2)) miss.add("MISSING_HISTORY");
     else if (nativeRows.some((r) => r.adapterType === 2)) {
       if (h?.rawSpanSec == null) miss.add("MISSING_HISTORY");
-      else if (h.rawSpanSec < 134) fail.add("HISTORY_NOT_READY");
+      else if (h.rawSpanSec < minSupport + 14) fail.add("HISTORY_NOT_READY");
     }
     if (sampled) {
       if (h?.records == null) miss.add("MISSING_HISTORY");
-      else if (h.records < 13) fail.add("HISTORY_NOT_READY");
+      else if (h.records < rules.history.minSampledRecords) fail.add("HISTORY_NOT_READY");
     }
   }
   if (!pub) miss.add("MISSING_PUBLICATION");
@@ -225,14 +231,14 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
   else if (pub && pub.dispersionBps == null && rows.length > 1) miss.add("MISSING_BOUNDS");
   if (pub) {
     if (pub.ageSlots == null) miss.add("MISSING_CLOCK");
-    else if (point ? pub.ageSlots > 0 : pub.ageSlots > Math.min(pol?.ageSlots ?? Infinity, pub.stored ? 8 : 2)) fail.add("STALE");
+    else if (point ? pub.ageSlots > 0 : pub.ageSlots > Math.min(pol?.ageSlots ?? Infinity, pub.stored ? rules.age.storedSlots : rules.age.liveSlots)) fail.add("STALE");
     if (single && m0 != null && !SPOT.has(m0)) {
       if (pub.proofValid == null) miss.add("MISSING_PROOF");
       else if (!pub.proofValid) fail.add("PROOF_INVALID");
     }
     if (definition.kind === "composite") {
       if (pub.componentSkewSlots == null) miss.add("MISSING_CLOCK");
-      else if (pub.componentSkewSlots > 2) fail.add("COMPONENT_SKEW");
+      else if (pub.componentSkewSlots > rules.age.componentSkewSlots) fail.add("COMPONENT_SKEW");
     }
   }
 
@@ -248,11 +254,13 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
     let cap = lp < usdc6(profile.maxPositionUsdc) ? lp : usdc6(profile.maxPositionUsdc);
     const c = cohort.capacity;
     if (point || dual) {
-      if (c?.d50Usdc6 == null) miss.add("MISSING_CAPACITY");
+      const pos = c?.positionUsdc6 ?? (c?.d50Usdc6 == null ? undefined : 3n * c.d50Usdc6);
+      const mkt = c?.marketUsdc6 ?? (c?.d50Usdc6 == null ? undefined : 10n * c.d50Usdc6);
+      if (pos == null || (point && mkt == null)) miss.add("MISSING_CAPACITY");
       else {
-        if (3n * c.d50Usdc6 < cap) cap = 3n * c.d50Usdc6;
+        if (pos < cap) cap = pos;
         if (point) {
-          limits.marketCapUsdc6 = 10n * c.d50Usdc6;
+          limits.marketCapUsdc6 = mkt!;
           if (usdc6(intent.usedMarketUsdc ?? 0) + trade > limits.marketCapUsdc6) fail.add("TRADE_CAPACITY");
         }
       }
@@ -271,5 +279,5 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
   const failures = MARKET_FIT_FAIL.filter((r) => fail.has(r)), missing = MARKET_FIT_MISSING.filter((r) => miss.has(r));
   const status = failures.length ? "not-as-is" : missing.length ? "unknown" : "ready";
   const reason = failures[0] ?? missing[0] ?? (cohort.existing ? "READY_VERIFIED" : "READY_PROJECTED");
-  return { status, reason, failures, missing, profile, limits };
+  return { status, reason, failures, missing, profile, rules: rules.revision, limits };
 }
