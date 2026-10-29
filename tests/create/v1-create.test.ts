@@ -19,7 +19,7 @@ import { USDC_QUOTE_MINT } from '../../src/create/helpers.js';
 import { MEDIA_MEMO_PROGRAM } from '../../src/create/helpers.js';
 import { firstPriceComposite, freshFirstPrice, slotSamples } from './first-price-sim.js';
 
-const seen = { classic: [] as { recipes?: unknown; temporalMode?: unknown }[], composite: undefined as ((data: Uint8Array) => unknown) | undefined };
+const seen = { classic: [] as { recipes?: unknown; temporalMode?: unknown }[], composite: undefined as ((data: Uint8Array) => unknown) | undefined, rows: undefined as number | undefined };
 let next = 1;
 const rowVectors = async (rows: readonly { descriptor: { externalWidth: number } }[]) =>
   rows.map((r) => Array.from({ length: r.descriptor.externalWidth }, () => {
@@ -35,7 +35,8 @@ mock.module(new URL('../../src/beta/reconciliation.ts', import.meta.url).href, {
 mock.module(new URL('../../src/v1/definition.ts', import.meta.url).href, { namedExports: { ...Definition, prepareMimirV1ClassicCreation: (...args: Parameters<typeof Definition.prepareMimirV1ClassicCreation>) => {
   seen.classic.push(args[1] as never); return Definition.prepareMimirV1ClassicCreation(...args); } } });
 mock.module(new URL('../../src/v1/decoders.ts', import.meta.url).href, { namedExports: { ...Decoders,
-  decodeV1CompositeFeed: (...args: Parameters<typeof Decoders.decodeV1CompositeFeed>) => seen.composite ? seen.composite(args[0]) as never : Decoders.decodeV1CompositeFeed(...args) } });
+  decodeV1CompositeFeed: (...args: Parameters<typeof Decoders.decodeV1CompositeFeed>) => seen.composite ? seen.composite(args[0]) as never : Decoders.decodeV1CompositeFeed(...args),
+  decodeV1ClassicFeed: (...args: Parameters<typeof Decoders.decodeV1ClassicFeed>) => { const f = Decoders.decodeV1ClassicFeed(...args); return seen.rows ? { ...f, header: { ...f.header, n: seen.rows } } : f; } } });
 const { draftV1Classic, draftV1Composite, prepareV1CompositeFeed, prepareV1CompositeFeedJourney, prepareV1SimpleFeed } = await import('../../src/create/v1-create.js');
 
 const addr = (byte: number): Address => getAddressDecoder().decode(Uint8Array.from({ length: 32 }, () => byte));
@@ -138,6 +139,28 @@ it('V1 composite draft is one CREATE_COMPOSITE over existing V1 Classics', async
   (rpc as { simulateTransaction: unknown }).simulateTransaction = () => ({ send: async () => ({ context: { slot: 9n },
     value: { err: null, accounts: [{ data: [Buffer.from(degraded).toString('base64'), 'base64'] }] } }) });
   await expect(simulate()).rejects.toThrow('PAIR: its first price would not be fresh (conditions 4, rows 0). Choose other components. Nothing was sent.');
+});
+
+it('a multi-row child is refused by name before any pool is read', async () => {
+  const data = new Uint8Array(readFileSync('tests/fixtures/layout_v1/classic/reference_usdc_cpmm_m0.bin'));
+  const store = new Map<Address, Acc>();
+  const ids = [addr(62), addr(63)];
+  for (const id of ids) {
+    const [feed] = await V1.findMimirV1ClassicFeedPda(programId, id), bytes = data.slice();
+    bytes.set(getAddressEncoder().encode(feed), 48);
+    bytes.set(getAddressEncoder().encode(id), 16);
+    store.set(feed, { owner: programId, executable: false, data: bytes });
+  }
+  const rpc = await chain(store), gma = rpc.getMultipleAccounts;
+  const asked: Address[] = [];
+  rpc.getMultipleAccounts = (xs: readonly Address[]) => { asked.push(...xs); return gma(xs); };
+  seen.rows = 2;
+  try {
+    await expect(draftV1Composite(deps(rpc), { authority: payer, ticker: 'PAIR', quoteMint: USDC_QUOTE_MINT, displayName: '',
+      policy: { priceExponent: -8, maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150, maxComponentConfidenceBps: 500, maxComponentDispersionBps: 100 },
+      components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) } as never)).rejects.toThrow('V1 composite child must be a one-row Classic');
+  } finally { seen.rows = undefined; }
+  expect(asked).not.toContain(cola);
 });
 
 const SOL = 'So11111111111111111111111111111111111111112' as Address;
