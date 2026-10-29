@@ -1152,7 +1152,8 @@ export function mimirClassicNativeRowReadiness(a: Readonly<{ row: number; pool: 
     const { latestUnixTs, olderUnixTs, connectedUnixTs } = (error as MimirNativeTwapUnavailableError).timestamps;
     const last = latestUnixTs ?? 0n;
     // DLMM with a fresh endpoint: ready once the connected history spans 240 s, assuming trading continues; none when stale.
-    const readyAt = dlmm && connectedUnixTs !== undefined && nowUnix - last <= 120n ? connectedUnixTs + BigInt(METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS) : undefined;
+    const estimate = dlmm && connectedUnixTs !== undefined ? connectedUnixTs + BigInt(METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS) : undefined;
+    const readyAt = estimate !== undefined && nowUnix - last <= 60n && estimate < last + 61n ? last + 61n : estimate;
     return { ...base, ready: false, ...(readyAt === undefined ? {} : { readyAtUnixTs: readyAt }), lastUpdate: last, ageSecs: nowUnix - last, maxEligibleSpanSecs: null,
       oldestSpanSecs: olderUnixTs === null ? 0n : last - olderUnixTs, reason: (error as MimirNativeTwapUnavailableError).reason };
   }
@@ -1337,6 +1338,7 @@ export type MimirClassicNativeRebuildState = "ready" | "history-rebuilding" | "w
 export function mimirClassicNativeRebuild(adapterType: number, readiness: MimirClassicNativeReadiness):
   Readonly<{ state: MimirClassicNativeRebuildState; aboutSecs: bigint | null }> {
   if (readiness.ready && readiness.ageSecs >= 0n) return { state: "ready", aboutSecs: 0n };
+  if (readiness.readyAtUnixTs !== undefined) return { state: "history-rebuilding", aboutSecs: readiness.readyAtUnixTs - readiness.lastUpdate - readiness.ageSecs };
   if (readiness.reason === "stale-oracle" || readiness.reason === "missing-oracle" ||
       readiness.ageSecs > (adapterType === 3 ? 120n : BigInt(METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS))) return { state: "waiting-for-activity", aboutSecs: null };
   if (adapterType !== 3) return { state: "history-rebuilding", aboutSecs: null };
@@ -1376,7 +1378,8 @@ export function mimirClassicCpmmNativeReadiness(data: Uint8Array, nowUnix: bigin
     if (span < 134n && recent === null) recent = t;
     previous = t;
   }
-  return { ready: maxEligible !== null, ...(maxEligible === null && recent !== null ? { readyAtUnixTs: recent + 134n } : {}),
+  const readyAt = recent === null ? null : end === lastUpdate && recent + 134n < lastUpdate + 61n ? lastUpdate + 61n : recent + 134n;
+  return { ready: maxEligible !== null, ...(maxEligible === null && readyAt !== null ? { readyAtUnixTs: readyAt } : {}),
     lastUpdate, ageSecs: nowUnix - lastUpdate, maxEligibleSpanSecs: maxEligible, oldestSpanSecs: end - oldest };
 }
 

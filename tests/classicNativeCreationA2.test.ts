@@ -66,7 +66,7 @@ assert.deepEqual([cpmm.row, cpmm.ready, cpmm.maxEligibleSpanSecs], [1, true, 295
   assert.deepEqual([1_195n, 1_196n, 2_935n, 2_936n].map((now) => ready(base, 1_135n, now)), [true, true, true, false], "ready at +61 s … +1800 s, not +1801 s");
   assert.equal(ready([1_000n, 1_001n, 1_134n], 1_134n, 1_134n), true);
   const fresh = mimirClassicCpmmNativeReadiness(obs([1_001n, 1_134n], 1_134n), 1_134n);
-  assert.deepEqual([fresh.ready, fresh.readyAtUnixTs], [false, 1_135n], "short history: ready at the oldest recent entry + 134 s");
+  assert.deepEqual([fresh.ready, fresh.readyAtUnixTs], [false, 1_195n], "short history: oldest recent entry + 134 s, never before the last update + 61 s");
   assert.equal(mimirClassicCpmmNativeReadiness(obs(base, 1_135n), 2_936n).readyAtUnixTs, undefined, "no entry within 1800 s: no estimate");
   const ring: bigint[] = [];
   for (let step = 0n; step < 150n; step += 1n) { ring.push(1_000n + step * 15n); if (ring.length > 100) ring.shift(); }
@@ -108,8 +108,8 @@ console.log("classic native creation A2 ok");
   const { mimirClassicNativeRebuild } = await import("../src/beta/live.js");
   assert.deepEqual(mimirClassicNativeRebuild(3, ready), { state: "ready", aboutSecs: 0n });
   const short = dlmmReadiness(oracle([[100n, 80n], [70n, 10n]]));
-  assert.deepEqual([short.reason, mimirClassicNativeRebuild(3, short)], ["history-too-short", { state: "history-rebuilding", aboutSecs: 170n }]);
-  assert.deepEqual(mimirClassicNativeRebuild(3, gap), { state: "history-rebuilding", aboutSecs: 240n }, "after a gap the whole 240 s window rebuilds");
+  assert.deepEqual([short.reason, mimirClassicNativeRebuild(3, short)], ["history-too-short", { state: "history-rebuilding", aboutSecs: 160n }]);
+  assert.deepEqual(mimirClassicNativeRebuild(3, gap), { state: "history-rebuilding", aboutSecs: 230n }, "after a gap: readyAt − now");
   assert.deepEqual([short.readyAtUnixTs, gap.readyAtUnixTs], [NOW + 160n, NOW + 230n], "fresh endpoint: ready once the connected history spans 240 s");
   assert.deepEqual(mimirClassicNativeRebuild(3, staleDlmm),
     { state: "waiting-for-activity", aboutSecs: null }, "a stale oracle waits for a DEX update, no countdown");

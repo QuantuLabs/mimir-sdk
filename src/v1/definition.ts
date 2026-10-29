@@ -291,12 +291,13 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
   assertMimirPriceable({ kind: "classic", policy, rows: qualityRows });
   const depthFloorBps = policy.depthFloorBps ?? MIMIR_PARAM_MARGINS.depthFloorBps;
   const nowUnix = clockRows ? mimirAuthenticClockUnix(accounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), read.slot, "DLMM point Clock is not authentic") : 0n;
-  nativeObservations.forEach((observation, row) => {
-    if (!observation) return;
+  const notReady = nativeObservations.flatMap((observation, row) => {
+    if (!observation) return [];
     const readiness = mimirClassicNativeRowReadiness({ row, pool: a.pools[row]!, poolAccount: accounts.get(a.pools[row]!.pool), observation,
       observationAccount: accounts.get(observation), nowUnix, cluster });
-    if (!readiness.ready) throw new MimirClassicNativeNotReadyError(readiness);
+    return readiness.ready ? [] : [readiness];
   });
+  if (notReady.length && a.pools.length - notReady.length < (policy.minSources ?? a.pools.length)) throw new MimirClassicNativeNotReadyError(notReady[0]!);
   a.pools.forEach((pool, i) => {
     if (pool.creation.adapterType !== 0) return;
     if (mimirOrcaAdaptive(need(pool.pool).data) !== (orcaOracles[i] !== undefined)) betaError("PLAN_STALE", "Orca adaptive tier differs from its capture plan", pool.pool);

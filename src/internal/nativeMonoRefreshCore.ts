@@ -128,7 +128,7 @@ export class MimirNativeObservationUnavailableError extends Error {
 }
 
 // Byte parsing only; omission makes no freshness claim. The caller authenticates owner, PDA, pool identity, and freshness.
-// With `currentTimestamp`, a 60–120 s old latest record is extended to now with `activeId` (the LbPair active bin; 0 when omitted), as the program does.
+// With `currentTimestamp`, a 60–120 s old latest record is extended to now with `activeId` (the LbPair active bin), as the program does; without `activeId` it throws `stale-oracle`.
 export function extractMeteoraDlmmNativeTwapSample(params: {
   oracleData: Uint8Array;
   currentTimestamp?: bigint;
@@ -169,8 +169,9 @@ export function extractMeteoraDlmmNativeTwapSample(params: {
   const tail = currentTimestamp === undefined ? 0n : currentTimestamp - latest.updated;
   if (tail > METEORA_DLMM_NATIVE_MAX_CREATION_GAP_SECS_BIGINT) throw unavailable("stale-oracle", null);
   const extended = tail > METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT;
+  if (extended && params.activeId === undefined) throw unavailable("stale-oracle", null);
   const endTimestamp = extended ? currentTimestamp! : latest.updated;
-  const endCumulative = extended ? latest.cumulative + BigInt(params.activeId ?? 0) * tail : latest.cumulative;
+  const endCumulative = extended ? latest.cumulative + BigInt(params.activeId!) * tail : latest.cumulative;
   let newerTimestamp = latest.updated;
   let newerCreated = latest.created;
   const maxWalk = Number(activeSize < BigInt(METEORA_DLMM_ORACLE_MAX_READ_SAMPLES)

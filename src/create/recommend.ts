@@ -40,7 +40,7 @@ export const CONF_BPS: Readonly<Record<number, number>> = { 0: 5, 1: 5, 2: 1, 4:
 export function scoreInput(pool: MimirBetaEligiblePool, choice: RowChoice | null, usdcMint: string, solUsdcX64?: bigint): ScoredPool {
   const confBps = pool.creation ? CONF_BPS[pool.creation.adapterType] : undefined;
   return { pool, choice, exchange: venueDomain(pool.family ?? ""), depth50Usdc: depthUsdc(pool, usdcMint, solUsdcX64), mode: recipeMode(choice?.recipe ?? undefined, pool),
-    ...(pool.creation ? { adapterType: pool.creation.adapterType } : {}), ...(confBps === undefined ? {} : { confBps }) };
+    ...(pool.creation ? { adapterType: pool.creation.adapterType } : {}), ...(choice?.recipe === "dual-native-point" ? { temporalKind: 6 } : {}), ...(confBps === undefined ? {} : { confBps }) };
 }
 
 const passes = (score: FeedScore, require?: RecommendRequire) => {
