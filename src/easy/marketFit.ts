@@ -107,10 +107,11 @@ export type MarketFitVerdict = {
 
 const SPOT = new Set([0, 1, 6]);
 const ok = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0;
+const int = (x: unknown): x is number => ok(x) && Number.isInteger(x);
+const money = (x: unknown): x is number => ok(x) && Number.isFinite(x * 1e6);
 const usdc6 = (x: number) => BigInt(Math.round(x * 1e6));
-const fin = (x: number | undefined) => x == null || ok(x) ? x : NaN;
 const clean = <T extends object>(o: T | null | undefined) =>
-  o && { ...o, ...Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === "number" && !ok(v) ? undefined : v])) } as T;
+  o && Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === "number" && !ok(v) ? undefined : v])) as T;
 
 /** Composed confidence of two symmetric bounds, rounded outward: a + b + ceil(a·b / 10000). */
 export const composeConfBps = (a: number, b: number) => a + b + Math.ceil(a * b / 10_000);
@@ -148,14 +149,17 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
   else if (single && SPOT.has(m0!)) fail.add("RECIPE_UNSUPPORTED");
   const high = profile.imBps <= 200;
   if (high && (profile.maxConfBps > 100 || profile.stalenessSec > 2)) fail.add("RISK_PROFILE");
-  if (!(profile.maxConfBps > 0 && profile.maxConfBps <= 10_000) || ![profile.imBps, profile.stalenessSec].every(ok)) fail.add("POLICY_INVALID");
-  if (definition.kind === "composite" && definition.cfcMaxConfBps == null) miss.add("MISSING_POLICY");
-  if (definition.kind === "composite" && ((definition.cfcMaxConfBps ?? 0) > parentMaxConfBps
-      || (pol && (definition.cfcMaxDispersionBps ?? 0) > pol.maxDispersionBps))) fail.add("POLICY_INVALID");
+  const profileOk = profile.maxConfBps > 0 && profile.maxConfBps <= 10_000 && [profile.imBps, profile.stalenessSec].every(ok)
+    && [profile.kappaBps, profile.maxTraderOiBps].every(int) && [profile.minActivationUsdc, profile.maxPositionUsdc].every(money);
+  if (!profileOk) fail.add("POLICY_INVALID");
+  if (definition.kind === "composite") {
+    if (!int(definition.cfcMaxConfBps) || (definition.cfcMaxDispersionBps != null && !int(definition.cfcMaxDispersionBps))) miss.add("MISSING_POLICY");
+    else if (definition.cfcMaxConfBps > parentMaxConfBps || (pol && (definition.cfcMaxDispersionBps ?? 0) > pol.maxDispersionBps)) fail.add("POLICY_INVALID");
+  }
   if (!pol) miss.add("MISSING_POLICY");
   else {
-    if (![pol.maxDispersionBps, pol.minCoverageBps, pol.deviationBps, pol.minSources, pol.minVenues, pol.ageSlots].every(Number.isFinite)
-        || (pol.feedMaxConfBps != null && !ok(pol.feedMaxConfBps))) fail.add("POLICY_INVALID");
+    if (![pol.maxDispersionBps, pol.minCoverageBps, pol.deviationBps, pol.minSources, pol.minVenues, pol.ageSlots].every(int)
+        || (pol.feedMaxConfBps != null && !int(pol.feedMaxConfBps))) fail.add("POLICY_INVALID");
     if (pol.deviationBps < 50 || pol.deviationBps > 500 || pol.maxDispersionBps <= 0 || pol.ageSlots <= 0 || pol.minCoverageBps > 10_000
         || pol.minSources < 1 || pol.minVenues < 1) fail.add("POLICY_INVALID");
     if (singleProof && (pol.minCoverageBps < 9000 || pol.maxDispersionBps > 50 || pol.deviationBps !== 50)) fail.add("POLICY_INVALID");
@@ -183,7 +187,7 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
     if (r.depthNative == null || r.floorNative == null) miss.add("MISSING_SOURCE_DEPTH");
     else if (r.depthNative < r.floorNative) fail.add("SOURCE_DEPTH");
     if (r.liquidity === 0n) fail.add("SOURCE_LIQUIDITY");
-    if (r.condition) fail.add("SOURCE_CONDITION");
+    if (r.condition != null && r.condition !== 0) fail.add("SOURCE_CONDITION");
   }
   const nativeRows = rows.filter((r) => r.mode === 2 && r.temporalKind !== 6);
   if (nativeRows.length || modes.includes(3) || sampled) {
@@ -233,12 +237,10 @@ export function marketFit(definition: MarketFitDefinition, cohort: MarketFitCoho
   }
 
   // 6. Activation and trade capacity.
-  const terms = [intent.seedUsdc, intent.tradeUsdc, intent.usedMarketUsdc, intent.sharedUsdc].map(fin);
-  const [seedUsdc, tradeUsdc] = terms;
-  if (!ok(seedUsdc) || !ok(tradeUsdc) || terms.some((x) => Number.isNaN(x))) miss.add("MISSING_MARKET_TERMS");
-  else if (![profile.minActivationUsdc, profile.kappaBps, profile.maxTraderOiBps, profile.maxPositionUsdc].every(ok)
-      || !Number.isInteger(profile.kappaBps) || !Number.isInteger(profile.maxTraderOiBps)) fail.add("POLICY_INVALID");
-  else {
+  const { seedUsdc, tradeUsdc } = intent;
+  const termsOk = money(seedUsdc) && money(tradeUsdc) && [intent.usedMarketUsdc, intent.sharedUsdc].every((x) => x == null || money(x));
+  if (!termsOk) miss.add("MISSING_MARKET_TERMS");
+  else if (profileOk) {
     const seed = usdc6(seedUsdc), trade = usdc6(tradeUsdc);
     limits.activationDepthUsdc6 = seed / 2n;
     if (seed / 2n < usdc6(profile.minActivationUsdc)) fail.add("ACTIVATION_CAPACITY");

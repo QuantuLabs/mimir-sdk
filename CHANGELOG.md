@@ -15,7 +15,7 @@
 - Point and sampled rows of one exchange are represented by the first row in source order, as the program does. Spot keeps the fee comparator.
 - `decodeFeedInfo` / `getFeedInfo`: a ring older than 150 slots at the read slot has a null depth, so `scoreFeed({ pools: info.pools })` is null without passing `slot`.
 - `scoreFeed` ignores invalid activity, fees and confidences (non-finite or negative count as unknown), and returns null for an invalid `capBps` or `marketMaxConfBps`.
-- `marketFit` treats a non-finite publication, history or converter number as not supplied ("unknown"), and a non-finite or fractional policy or profile number as `POLICY_INVALID`. `limits` never holds NaN.
+- `marketFit` checks every number it reads once, before the rules: a non-finite or negative publication, history or converter number is not supplied ("unknown"); a bad composite `cfcMaxConfBps` / `cfcMaxDispersionBps` (non-finite, negative or fractional) is `MISSING_POLICY`; a bad seed, trade, used or shared USDC term (non-finite, negative or too large for micro-USDC) is `MISSING_MARKET_TERMS`; a non-integer or negative policy field, a non-finite or negative profile number it uses, a fractional `kappaBps` / `maxTraderOiBps`, or a profile USDC term too large for micro-USDC is `POLICY_INVALID`, even when market terms are missing. A source `condition` other than 0 fails `SOURCE_CONDITION`. Nothing throws and `limits` never holds NaN.
 - A proven multi-pool confidence above the ceiling is "not-as-is".
 - DUAL rows cap a position at 3·D50.
 - A mode 2 row without `adapterType` and `temporalKind` is "unknown" (`MISSING_RECIPE`), never guessed. `ScorePool` takes optional `adapterType` and `temporalKind`.

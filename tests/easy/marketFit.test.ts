@@ -192,4 +192,25 @@ t("R2-3 composite skew required", () => {
   no(edit(c(), (k) => { k.c.publication!.componentSkewSlots = 3; }), "COMPONENT_SKEW", "R2-3 skew 3");
   ready(edit(c(), (k) => { k.c.publication!.componentSkewSlots = 2; }), "R2-3 skew 2");
 });
+t("R3-1 non-finite composite policy, row condition", () => {
+  for (const d of [{ cfcMaxConfBps: NaN, cfcMaxDispersionBps: 100 }, { cfcMaxConfBps: 5, cfcMaxDispersionBps: NaN }, { cfcMaxConfBps: 5.5 }])
+    is(edit(B(), (k) => { k.d = { ...k.d, kind: "composite", ...d }; k.c.publication!.componentSkewSlots = 0; }), "unknown", "MISSING_POLICY", JSON.stringify(d));
+  for (const c of [NaN, 1, -1]) no(edit(B(), (k) => { k.d.rows[0]!.condition = c; }), "SOURCE_CONDITION", `condition ${c}`);
+  ready(edit(B(), (k) => { k.d.rows[0]!.condition = 0; }), "condition 0");
+});
+t("R3-2 huge finite USDC term", () => {
+  for (const f of ["seedUsdc", "tradeUsdc", "usedMarketUsdc", "sharedUsdc"] as const)
+    is(edit(PT(), (k) => { (k.i as Record<string, number>)[f] = Number.MAX_VALUE; }), "unknown", "MISSING_MARKET_TERMS", f);
+  for (const f of ["maxPositionUsdc", "minActivationUsdc"] as const)
+    no(edit(B(), (k) => { k.i.profile = { [f]: Number.MAX_VALUE }; }), "POLICY_INVALID", f);
+  const s = scoreFeed({ pools: [p({})], fit: { intent: { seedUsdc: Number.MAX_VALUE, tradeUsdc: 50, profile: { maxPositionUsdc: Number.MAX_VALUE } } } })!;
+  assert.ok(s.fitVerdict.failures.includes("POLICY_INVALID") && s.fitVerdict.missing.includes("MISSING_MARKET_TERMS"));
+});
+t("R3-3 profile checked without market terms; integer policy", () => {
+  for (const profile of [{ kappaBps: 100.5 }, { kappaBps: NaN }])
+    no(edit(B(), (k) => { delete k.i.seedUsdc; k.i.profile = profile; }), "POLICY_INVALID", JSON.stringify(profile));
+  for (const f of ["maxDispersionBps", "minCoverageBps", "deviationBps", "minSources", "minVenues", "ageSlots", "feedMaxConfBps"] as const)
+    no(edit(B(), (k) => { (k.i.policy as Record<string, number>)[f] = ((k.i.policy as Record<string, number>)[f] ?? 99) + 0.5; }), "POLICY_INVALID", `fractional ${f}`);
+  ready(B(), "default profile");
+});
 console.log(`marketFit OK: ${V} V vectors (FIT V01-V31), ${n - V} more (J1-J3, converter, audit 2/6/13)`);
