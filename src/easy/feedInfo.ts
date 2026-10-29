@@ -5,6 +5,7 @@ import * as K from "../v1/layout/classic.js";
 import { decodePrice, DEFAULT_RPC, getMultipleAccounts as readAccounts, MimirError, readFeeds, type MimirAccount, type PriceOptions } from "./price.js";
 import { getPrice, simulateRefreshedAccount } from "./refresh.js";
 import { derivePdaSync, mimirBetaDlmmRouteableLegacyDepth } from "../beta/capture.js";
+import { marketFit, type MarketFitVerdict, type MarketFitCohort, type MarketFitIntent } from "./marketFit.js";
 
 const FAMILY = ["orca-whirlpool", "raydium-clmm", "raydium-cpmm", "meteora-dlmm", "raydium-amm-v4", undefined, "pumpswap", "meteora-damm-v2"] as const;
 const VENUE: Record<string, string> = { "orca-whirlpool": "Orca Whirlpool", "raydium-clmm": "Raydium CLMM", "raydium-cpmm": "Raydium CPMM",
@@ -22,7 +23,8 @@ export type FeedPool = {
   /** Exchange group: pools on the same exchange count once ("Orca", "Raydium", "Meteora", "PumpSwap"). */
   exchange: string;
   adapterType: number;
-  /** Quote needed to move this pool 50 bps (ring completed window), in USDC. Null when unknown (empty ring, or a SOL quote with no SOL price). */
+  /** Quote needed to move this pool 50 bps (ring completed window), in USDC. Null when unknown (empty ring, a SOL quote with no SOL
+   *  price, or a ring older than 150 slots at `FeedInfo.slot`). */
   depth50Usdc: number | null;
   /** Last fee rate of the pool, in ppm. */
   feePpm: number;
@@ -74,17 +76,18 @@ export async function decodeFeedInfo(account: MimirAccount, ctx: PriceOptions & 
       const adapterType = row.source[K.SRC_OFFSET_ADAPTER_TYPE]!;
       const family = FAMILY[adapterType] ?? String(adapterType);
       const native = u128(row.ring, K.RING_OFFSET_COMPLETED_MIN_DEPTH_TO_50BPS_NATIVE);
+      const depthSlot = view(row.ring).getBigUint64(K.RING_OFFSET_NEWEST_SLOT, true);
       return { pool: bs58.encode(row.source.subarray(K.SRC_OFFSET_POOL_OR_MARKET, K.SRC_OFFSET_POOL_OR_MARKET + 32)), venue: venueLabel(family),
-        exchange: EXCHANGE[family] ?? family, adapterType, depth50Usdc: native === 0n || toUsdc === null ? null : Number(native) / unit * toUsdc,
+        exchange: EXCHANGE[family] ?? family, adapterType, depth50Usdc: native === 0n || toUsdc === null || BigInt(ctx.slot) - depthSlot > 150n ? null : Number(native) / unit * toUsdc,
         feePpm: view(row.ring).getUint32(K.RING_OFFSET_LAST_FEE_RATE_PPM, true), confBps: u16(row.ring, K.RING_OFFSET_LAST_CONFIDENCE_BPS),
-        mode: row.descriptor.mode, depthSlot: view(row.ring).getBigUint64(K.RING_OFFSET_NEWEST_SLOT, true) };
+        mode: row.descriptor.mode, depthSlot };
     }) };
 }
 
 /**
  * Feed robustness inputs, read from chain: pools with their depth in USDC, components, the sealed dispersion cap. Read only.
  * A ring older than 150 slots is replaced by what the in-tx refresh would record now (simulated); if that fails, the stored ring
- * stands, `slot − depthSlot` shows its age and `scoreFeed` returns null.
+ * stands, `slot − depthSlot` shows its age, its depth is null and `scoreFeed` returns null.
  */
 export async function getFeedInfo(feedOrTicker: string, opts: PriceOptions & { payer?: string } = {}): Promise<FeedInfo> {
   const read = await readFeeds([feedOrTicker], opts);
@@ -144,39 +147,49 @@ export type FeedScore = {
   exchanges: number;
   /** Each in [0, 1]. */
   factors: { depth: number; stays: number; exchanges: number; activity: number };
-  /** Lending-market fit as created: eligible (2+ pools, or a native-bounded/interval/sampled/point recipe) and conf ≤ the market max conf.
-   *  `fit: false` scales the score by 0.6; `fit: null` (mode or conf unknown) applies nothing. */
+  /** Market fit summary: `fit` is `verdict.status` as true ("ready"), false ("not-as-is", score ×0.6) or null ("unknown", no factor). */
   marketFit: { fit: boolean | null; eligible: boolean | null; confFloorBps: number | null; reason: string | null };
+  /** The market-fit verdict under `fitVerdict.profile` (see `marketFit`). */
+  fitVerdict: MarketFitVerdict;
 };
 
 const clamp = (x: number) => Math.max(0, Math.min(1, x));
 const logScale = (usdc: number) => clamp(Math.log10(Math.max(usdc, 1) / 100) / 4);
 const band = (s: number): FeedScore["band"] => s >= 80 ? "Excellent" : s >= 65 ? "Strong" : s >= 50 ? "Good" : s >= 35 ? "Fair" : "Thin";
+const num = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0;
 const activityOf = (p: ScorePool) => {
-  if (p.trades24h == null) return 0.5;
+  if (!num(p.trades24h)) return 0.5;
   const t = clamp(Math.log10(1 + p.trades24h) / 3);
-  return p.lastTradeMin != null && p.lastTradeMin > 60 ? t * 0.5 : t;
+  return num(p.lastTradeMin) && p.lastTradeMin > 60 ? t * 0.5 : t;
 };
 
 /**
- * Feed score v2: depth 50%, then (gated until 1,000 USDC to move) stays priced 20%, exchanges 15%, activity 15% (unknown = 0.5);
- * ×0.6 when not market-fit as created. Null when any depth is unknown, not a finite non-negative number, or older than 150 slots.
+ * Feed score v2: depth 50%, then (gated until 1,000 USDC to move) stays priced 20%, exchanges 15%, activity 15% (unknown or invalid
+ * = 0.5); ×0.6 when `marketFit` says "not-as-is" under the profile ("unknown" applies nothing). Null when any depth is unknown, not a
+ * finite non-negative number, or older than 150 slots, or when `capBps` / `marketMaxConfBps` is not a finite positive number.
+ * Invalid fees and confidences count as unknown. `marketMaxConfBps` overrides the profile's max confidence; `quote` and `fit`
+ * pass the facts the pools do not carry.
  */
-export function scoreFeed(input: { pools: readonly ScorePool[]; capBps?: number; marketMaxConfBps?: number; slot?: bigint }): FeedScore | null {
+export function scoreFeed(input: { pools: readonly ScorePool[]; capBps?: number; marketMaxConfBps?: number; slot?: bigint; quote?: string;
+    fit?: { cohort?: MarketFitCohort; intent?: MarketFitIntent; variant?: number } }): FeedScore | null {
   const pools = input.pools;
-  const unknown = (p: ScorePool) => p.depth50Usdc == null || !Number.isFinite(p.depth50Usdc) || p.depth50Usdc < 0
-    || (input.slot != null && p.depthSlot != null && input.slot - p.depthSlot > 150n);
-  if (!pools.length || pools.some(unknown)) return null;
+  const unknown = (p: ScorePool) => !num(p.depth50Usdc) || (input.slot != null && p.depthSlot != null && input.slot - p.depthSlot > 150n);
+  const positive = (x: number | undefined) => x == null || (num(x) && x > 0);
+  if (!pools.length || pools.some(unknown) || !positive(input.capBps) || !positive(input.marketMaxConfBps)) return null;
   const capBps = input.capBps ?? (pools.length > 1 ? 200 : 100);
   const d = (p: ScorePool) => p.depth50Usdc!;
+  const conf = (p: ScorePool) => num(p.confBps) ? p.confBps : undefined;
   const feeKnown = new Map<string, boolean>();
-  for (const p of pools) feeKnown.set(p.exchange, (feeKnown.get(p.exchange) ?? true) && p.feePpm != null);
+  for (const p of pools) feeKnown.set(p.exchange, (feeKnown.get(p.exchange) ?? true) && num(p.feePpm));
   const key = (p: ScorePool) => d(p) * (feeKnown.get(p.exchange) ? p.feePpm! : 1);
+  // Point/sampled rows: the program takes the group's first row in source order; spot keeps the fee comparator.
+  const ordered = (p: ScorePool) => p.mode === 4 || p.mode === 5;
   const byGroup = new Map<string, ScorePool>();
   for (const p of pools) {
     const cur = byGroup.get(p.exchange);
+    if (cur && ordered(cur)) continue;
     const k = key(p), kc = cur && key(cur);
-    if (!cur || k < kc! || (k === kc && d(p) < d(cur))) byGroup.set(p.exchange, p);
+    if (!cur || ordered(p) || k < kc! || (k === kc && d(p) < d(cur))) byGroup.set(p.exchange, p);
   }
   const reps = [...byGroup.values()].map(d).sort((a, b) => a - b);
   const G = reps.length;
@@ -185,17 +198,21 @@ export function scoreFeed(input: { pools: readonly ScorePool[]; capBps?: number;
   const P = G === 1 ? Infinity : reps[0]! * (G === 2 ? 2 : 1) * capBps / 50;
   const factors = { depth: logScale(M), stays: G === 1 ? 1 : logScale(P), exchanges: Math.min(G, 3) / 3, activity: Math.min(...pools.map(activityOf)) };
   const gate = clamp(factors.depth / 0.25);
-  const maxConf = input.marketMaxConfBps ?? 100;
+  const intent = input.fit?.intent ?? {};
+  const verdict = marketFit({ kind: "classic", quote: input.quote, variant: input.fit?.variant,
+    rows: pools.map((p) => ({ mode: p.mode, confBps: conf(p) })) }, input.fit?.cohort,
+    input.marketMaxConfBps == null ? intent : { ...intent, profile: { ...intent.profile, maxConfBps: input.marketMaxConfBps } });
   const mode = pools[0]!.mode;
   const eligible = pools.length >= 2 ? true : mode == null ? null : mode >= 2 && mode <= 5;
-  const confFloorBps = pools.every((p) => p.confBps != null) ? Math.max(...pools.map((p) => p.confBps!)) : null;
-  const fit = eligible === false ? false : eligible === null || confFloorBps === null ? null : confFloorBps <= maxConf;
-  const reason = eligible === false ? "single spot pool: use the interval/point recipe"
-    : fit === false ? `conf ${confFloorBps} > ${maxConf}: needs market maxConf ≥ ${Math.ceil(confFloorBps! * 1.25)}` : null;
+  const confFloorBps = pools.every((p) => conf(p) != null) ? Math.max(...pools.map((p) => p.confBps!)) : null;
+  const fit = verdict.status === "not-as-is" ? false : verdict.status === "ready" ? true : null;
+  const reason = verdict.reason === "RECIPE_UNSUPPORTED" ? "single spot pool: use the interval/point recipe"
+    : verdict.reason === "CONFIDENCE" ? `conf ${verdict.limits.confBps ?? pools[0]!.confBps} > ${verdict.limits.parentMaxConfBps}`
+    : fit === false ? verdict.reason : null;
   const v1 = Math.round(100 * (0.5 * factors.depth + gate * (0.2 * factors.stays + 0.15 * factors.exchanges + 0.15 * factors.activity)));
   const score = fit === false ? Math.round(0.6 * v1) : v1;
   return { score, band: band(score), costToMove: M, pauseCost: Number.isFinite(P) ? P : null, exchanges: G, factors,
-    marketFit: { fit, eligible, confFloorBps, reason } };
+    marketFit: { fit, eligible, confFloorBps, reason }, fitVerdict: verdict };
 }
 
 /**

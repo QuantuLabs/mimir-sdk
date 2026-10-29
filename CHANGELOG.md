@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.1 - 2026-10-29
+
+### Added
+
+- `marketFit(definition, cohort, intent)`: can this feed back a lending market (Colada matcher/wrapper 87607828) as created, under a named profile. Returns `status` ("ready", "not-as-is" or "unknown"), the first `reason`, every `failures` and `missing` code, the `profile` and the `limits`. A known broken rule is "not-as-is"; a fact not supplied is "unknown", never guessed.
+- Profiles `MARKET_STANDARD_STABLE` (default: IM/MM 500/250, max confidence 100, 45 s, BAND+VAULT, activation 250 USDC) and `MARKET_STANDARD_VOLATILE` (max confidence 300). Reason codes in `MARKET_FIT_FAIL` and `MARKET_FIT_MISSING`.
+- `composeConfBps` and `normalizeSolToUsdc6` helpers.
+- `scoreFeed` returns `fitVerdict` next to `marketFit`, and takes `quote` and `fit: { cohort, intent, variant }` for the facts pools do not carry.
+
+### Changed
+
+- `scoreFeed` applies ×0.6 only on "not-as-is". `marketFit.fit` is true, false or null for "ready", "not-as-is" or "unknown". A single pool with a known confidence above the ceiling now fails, even with its mode unknown.
+- Point and sampled rows of one exchange are represented by the first row in source order, as the program does. Spot keeps the fee comparator.
+- `decodeFeedInfo` / `getFeedInfo`: a ring older than 150 slots at the read slot has a null depth, so `scoreFeed({ pools: info.pools })` is null without passing `slot`.
+- `scoreFeed` ignores invalid activity, fees and confidences (non-finite or negative count as unknown), and returns null for an invalid `capBps` or `marketMaxConfBps`.
+
 ## 0.8.0 - 2026-10-28
 
 First public release.

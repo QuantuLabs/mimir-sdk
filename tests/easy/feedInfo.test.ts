@@ -30,8 +30,13 @@ assert.deepEqual([cola.ticker, cola.kind, cola.quote, cola.maxDispersionBps, col
 const { feePpm: _f, confBps: _c, mode: _m, depthSlot: _s, ...colaPool } = cola.pools[0]!;
 assert.deepEqual(colaPool, { pool: "67MdiDhic5bNb1Y6TX2EZyViGwdoQxFEVz5rr6SKSSXh", venue: "Meteora DAMM v2", exchange: "Meteora", adapterType: 7, depth50Usdc: null });
 assert.equal(cola.slot, BigInt(fx.slot));
-assert.ok((await decodeFeedInfo(account(COLA), { slot: fx.slot, solUsdc: 100 })).pools[0]!.depth50Usdc! > 0);
-const sol = await decodeFeedInfo(account("F5fXuWuVFwBF3eBVtFkxXS5PMY651uVQ1bL4W4mse5Qj"), { slot: fx.slot });
+const fresh = cola.pools[0]!.depthSlot + 150n;
+assert.ok((await decodeFeedInfo(account(COLA), { slot: fresh, solUsdc: 100 })).pools[0]!.depth50Usdc! > 0);
+// A ring older than 150 slots at the read slot has no depth: scoreFeed({ pools: info.pools }) is null without passing `slot`.
+const staleCola = await decodeFeedInfo(account(COLA), { slot: fresh + 1n, solUsdc: 100 });
+assert.deepEqual([staleCola.pools[0]!.depth50Usdc, scoreFeed({ pools: staleCola.pools })], [null, null]);
+const SOLF = "F5fXuWuVFwBF3eBVtFkxXS5PMY651uVQ1bL4W4mse5Qj";
+const sol = await decodeFeedInfo(account(SOLF), { slot: (await decodeFeedInfo(account(SOLF), { slot: fx.slot })).pools[0]!.depthSlot });
 assert.deepEqual([sol.ticker, sol.quote, sol.pools.map((p) => [p.venue, Math.round(p.depth50Usdc!)])], ["SOL", "USDC", [["Meteora DLMM", 1075]]]);
 const index = await decodeFeedInfo(account("EjccovzYj9TW7xAYRV13TLPdqzFtfBgpprshXos2T6J1"), { slot: fx.slot });
 assert.deepEqual([index.kind, index.pools.length, index.components.length], ["index", 0, 3]);
