@@ -477,6 +477,8 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
       const sentSlot = step.kind === 'buy-cola' ? await Promise.resolve().then(() => rpc.getSlot({ commitment: 'confirmed' }).send()).then(String, () => undefined) : undefined;
       const signed = await opts.sign(step);
       const { admission, signature } = await admitSigned(step.transaction, plan.args.payer, signed);
+      const err = (await rpc.simulateTransaction(base64(signed) as never, { encoding: 'base64', sigVerify: true, commitment: 'confirmed' } as never).send().catch(() => undefined))?.value?.err;
+      if (err) fail('PLAN_STALE', `${step.kind}: the signed transaction no longer simulates (${JSON.stringify(err, (_k, v) => typeof v === 'bigint' ? Number(v) : v)}); nothing was sent, call ${create} again`);
       await opts.onStep?.({ kind: step.kind, state: 'signed', signature, ...at });
       inFlight = signature;
       sent = { kind: step.kind, signature, lastValidBlockHeight: String(step.transaction.lastValidBlockHeight), ...(sentSlot ? { sentSlot } : {}) };
