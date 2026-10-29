@@ -91,7 +91,7 @@ function poolBinding(acc: ReadonlyMap<string, MimirBetaAccount | null> | undefin
 /**
  * Accounts the verdict needs beyond the pool accounts: native observations, the SOL converter feed (SOL quote) and the Clock.
  * SOL quote: call again with the accounts read so far; once the converter feed is read, its DLMM source pools and oracles are added
- * (they prove a refresh when the stored converter price is no longer fresh).
+ * (the converter's refresh projection reads them; its bin arrays and vaults are not read).
  */
 export async function planFitReads(plan: PlanFitPlan, accounts?: ReadonlyMap<string, MimirBetaAccount | null>): Promise<Address[]> {
   const recipes = recipesOf(plan);
@@ -178,7 +178,8 @@ export async function planFit(plan: PlanFitPlan & Readonly<{ accounts: ReadonlyM
 
   // Converter (SOL quote): identity, lifecycle, recipes and USDC quote, then a fresh price in the trade transaction. The matcher reads the
   // converter embedded in the new feed, refreshed in the same transaction (skew ≤ 2): every converter source authenticated and ready now.
-  // A stored price alone proves nothing; it only gives the lower bound for a point D50 while fresh.
+  // A stored price alone proves nothing; it only gives the lower bound for a point D50 while fresh. The refresh's depth, liquidity and
+  // vault conditions (bin arrays, vaults) are not read here: `condition` stays undefined (MISSING_CONVERTER) unless the caller proves it.
   let converter: MarketFitCohort["converter"], solLowerX64: bigint | undefined;
   if (sol && acc) {
     const address = await solFeed(plan.programId), a = acc.get(address);
@@ -201,6 +202,7 @@ export async function planFit(plan: PlanFitPlan & Readonly<{ accounts: ReadonlyM
           // absent or not the sealed pool invalidates the converter.
           const sources = await converterSources(a);
           const ready: (number | false | undefined)[] = (sources ?? [undefined]).map((c) => {
+            if (c && [c.pool, c.oracle].some((x) => acc.has(x) && !acc.get(x))) { sourcesValid = false; return undefined; }
             if (!c || !acc.has(c.pool) || !acc.has(c.oracle)) return undefined;
             const pa = acc.get(c.pool), oa = acc.get(c.oracle);
             const bound = poolBinding(acc, { ...c, family: "meteora-dlmm" }, plan.slot, nowUnix, cluster);
@@ -268,8 +270,9 @@ export async function planFit(plan: PlanFitPlan & Readonly<{ accounts: ReadonlyM
       deviationBps: rules.deviationBps.market, minSources: n, minVenues: venues, ageSlots: sealed.maxSnapshotAgeSlots };
   } catch { policy = undefined; }
   const pointTerms = points.some(Boolean) || modes.includes(4) || rows.some((r) => r.temporalKind === 6), terms = (pointTerms ? rules.terms?.point : rules.terms?.band) ?? {};
-  // Point markets activate at min(cap, smallest trade).
-  const intent = (profile: "stable" | "volatile"): MarketFitIntent => ({ profile: { ...rules.profiles?.[profile], ...(pointTerms ? { minActivationUsdc: terms.tradeUsdc } : {}) },
+  // Point markets: minimum position and activation at min(cap, smallest trade).
+  const intent = (profile: "stable" | "volatile"): MarketFitIntent => ({ profile: { ...rules.profiles?.[profile],
+    ...(pointTerms ? { minActivationUsdc: terms.tradeUsdc, minPositionUsdc: terms.tradeUsdc } : {}) },
     ...(policy ? { policy } : {}), ...terms, usedMarketUsdc: 0 });
   return { definition, cohort, intents: { default: intent(sol ? "volatile" : "stable"), other: intent(sol ? "stable" : "volatile") }, asOfSlot: plan.slot, rules };
 }

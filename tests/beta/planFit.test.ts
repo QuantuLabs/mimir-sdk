@@ -55,11 +55,20 @@ async function made(family: "pumpswap" | "raydium-cpmm" | "meteora-damm-v2", tag
 const JUP: PlanFitPlan = { pools: [pool({})], recipes: ["native-bounded"], quote: "SOL", programId: HBYR, variant: "new" };
 const run = async (plan: PlanFitPlan, accounts: Map<string, MimirBetaAccount | null> | undefined = recorded, rules?: MarketRules) =>
   marketFitForPlan(await planFit({ ...plan, accounts, slot, ...(rules ? { rules } : {}) }));
+const runE = async (plan: PlanFitPlan, accounts: Map<string, MimirBetaAccount | null> | undefined = recorded) =>
+  marketFitForPlan(evidence(await planFit({ ...plan, accounts, slot })));
 /** The made pool accounts and the Clock the authentication reads. */
 const boundTo = (...made: { account: MimirBetaAccount }[]) => new Map<string, MimirBetaAccount | null>([[CLOCK, recorded.get(CLOCK)!],
   ...made.map((x) => [x.account.address, x.account] as [string, MimirBetaAccount])]);
-/** The SOL converter cap is the converter publication's floor F/10 (lib.rs classic_converter_sample): runtime evidence planFit does not
- * project, so a SOL band plan stays MISSING_CAPACITY; these checks supply an authenticated cap to reach the other verdicts. */
+/** Evidence planFit does not read, supplied as the caller would after authenticating it: the SOL converter cap (its publication floor
+ * F/10, lib.rs classic_converter_sample), the converter refresh's source condition (bin arrays and vaults, P processor.rs:29066-29092) and
+ * the FeedOI headroom, primary and conversion (lib.rs:1694-1760). Without it a plan stays MISSING_CAPACITY / MISSING_CONVERTER / MISSING_OI. */
+const OI = { feedOiHeadroomUsdc6: 1_000_000_000_000n, conversionOiHeadroomUsdc6: 1_000_000_000_000n };
+const evidence = (fit: Awaited<ReturnType<typeof planFit>>, cap = true): typeof fit => ({ ...fit, cohort: { ...fit.cohort,
+  capacity: { ...fit.cohort.capacity, ...OI, ...(cap ? { converterUsdc6: 10_000_000_000n } : {}) },
+  ...(fit.cohort.converter ? { converter: { ...fit.cohort.converter, condition: 0 } } : {}) } });
+const withEvidence = (fit: Awaited<ReturnType<typeof planFit>>) => marketFitForPlan(evidence(fit));
+/** Only the converter cap: the pre-round-3 completion, no longer enough. */
 const withConverterCap = (fit: Awaited<ReturnType<typeof planFit>>) =>
   marketFitForPlan({ ...fit, cohort: { ...fit.cohort, capacity: { ...fit.cohort.capacity, converterUsdc6: 10_000_000_000n } } });
 /** Test-made: the recorded converter's stored snapshot extended to be fresh at the read slot (valid_until @124). */
@@ -85,10 +94,11 @@ assert.equal(p1.verdict.status, "not-as-is", "P1");
 assert.ok(p1.verdict.failures.includes("FEED_OI_UNADMITTED"), "P1 approval");
 assert.equal(p1.verdict.profile.name, "lending-standard-volatile");
 const stale = p1.verdict.failures.includes("HISTORY_NOT_READY");
-// The SOL converter cap (F/10 of the converter publication's floor) is not projected: MISSING_CAPACITY.
+// The SOL converter cap (F/10 of the converter publication's floor) is not projected: MISSING_CAPACITY. The FeedOI headroom (primary
+// and conversion) is not read: MISSING_OI (lib.rs:1694-1760).
 if (stale) assert.deepEqual([p1.verdict.failures, p1.verdict.missing], [["FEED_OI_UNADMITTED", "HISTORY_NOT_READY", "PROOF_INVALID"],
-  ["MISSING_CONVERTER", "MISSING_BOUNDS", "MISSING_CAPACITY"]], "P1 stale");
-else assert.deepEqual([p1.verdict.failures, p1.verdict.missing], [["FEED_OI_UNADMITTED"], ["MISSING_CONVERTER", "MISSING_BOUNDS", "MISSING_CAPACITY"]], "J1′ approval");
+  ["MISSING_CONVERTER", "MISSING_OI", "MISSING_BOUNDS", "MISSING_CAPACITY"]], "P1 stale");
+else assert.deepEqual([p1.verdict.failures, p1.verdict.missing], [["FEED_OI_UNADMITTED"], ["MISSING_CONVERTER", "MISSING_OI", "MISSING_BOUNDS", "MISSING_CAPACITY"]], "J1′ approval");
 
 // P2: the pool traded steadily (test-made copy of the recorded oracle: its last 5 records 60 s apart at the active bin, Clock = last + 10 s),
 // spot on the window mean, variant 0. The converter is refreshed in the trade transaction (skew ≤ 2, mixed_bounded.rs:426), so its bound
@@ -128,25 +138,29 @@ const withBin = (bin: number) => {
 const live = withBin(meanBin);
 const V0: PlanFitPlan = { ...JUP, variant: 0 };
 const fit2 = await planFit({ ...V0, accounts: live, slot });
-assert.deepEqual([marketFitForPlan(fit2).verdict.status, marketFitForPlan(fit2).verdict.missing], ["unknown", ["MISSING_CAPACITY"]], "P2 converter cap");
-const p2 = withConverterCap(fit2);
+assert.deepEqual([marketFitForPlan(fit2).verdict.status, marketFitForPlan(fit2).verdict.missing], ["unknown", ["MISSING_CONVERTER", "MISSING_OI", "MISSING_CAPACITY"]],
+  "P2 planFit alone: converter refresh condition, FeedOI headroom and converter cap not read");
+// Round 3, finding 1: the converter cap alone was Ready on 84d40d65; its refresh's depth/vault condition is still unproved.
+assert.deepEqual([withConverterCap(fit2).verdict.status, withConverterCap(fit2).verdict.missing], ["unknown", ["MISSING_CONVERTER", "MISSING_OI"]], "P2 cap only");
+assert.deepEqual(marketFitForPlan(evidence(fit2, false)).verdict.missing, ["MISSING_CAPACITY"], "P2 converter cap");
+const p2 = withEvidence(fit2);
 assert.deepEqual([p2.verdict.status, p2.verdict.reason, p2.verdict.limits.confBps, p2.verdict.profile.collateral], ["ready", "READY_PROJECTED", composeConfBps(80, 80), "volatile"], "P2");
 assert.equal(p2.other.reason, "CONFIDENCE", "P2 other (stable)");
 
 // J1′ when the pool traded steadily: approval is the only failure; the converter cap is the only gap.
 const j1 = await run(JUP, live);
-assert.deepEqual([j1.verdict.status, j1.verdict.failures, j1.verdict.missing], ["not-as-is", ["FEED_OI_UNADMITTED"], ["MISSING_CAPACITY"]], "J1′ approval");
-assert.deepEqual(withConverterCap(await planFit({ ...JUP, accounts: live, slot })).verdict.failures, ["FEED_OI_UNADMITTED"], "J1′ approval only");
+assert.deepEqual([j1.verdict.status, j1.verdict.failures, j1.verdict.missing], ["not-as-is", ["FEED_OI_UNADMITTED"], ["MISSING_CONVERTER", "MISSING_OI", "MISSING_CAPACITY"]], "J1′ approval");
+assert.deepEqual(withEvidence(await planFit({ ...JUP, accounts: live, slot })).verdict.failures, ["FEED_OI_UNADMITTED"], "J1′ approval only");
 
 // J2: the governed variant is Ready once the market admits any variant (data flip).
 const any = { ...MARKET_RULES, feedOi: { permissionless: "any" as const } };
-assert.equal(withConverterCap(await planFit({ ...JUP, accounts: live, slot, rules: any })).verdict.status, "ready", "J2");
+assert.equal(withEvidence(await planFit({ ...JUP, accounts: live, slot, rules: any })).verdict.status, "ready", "J2");
 
 // P3: spot > 50 bps off the mean → the lag envelope widens the row.
 const mean = meteoraDlmmPriceFromCumulativeBinX64(sample.newCumulativeBin - sample.oldCumulativeBin, sample.newTimestamp - sample.oldTimestamp, step);
 const off = meanBin + 3;
 const c = mimirNativeLagEnvelope(mean, meteoraDlmmPriceFromIdX64(off, step), step, 0xffff)!.confidenceBps;
-const p3 = withConverterCap(await planFit({ ...V0, accounts: withBin(off), slot }));
+const p3 = withEvidence(await planFit({ ...V0, accounts: withBin(off), slot }));
 assert.ok(c > 80);
 assert.equal(p3.verdict.status, composeConfBps(c, 80) <= 300 ? "ready" : "not-as-is", "P3 volatile");
 assert.equal(p3.other.failures.includes("CONFIDENCE"), composeConfBps(c, 80) > 100, "P3 stable");
@@ -156,7 +170,7 @@ const noOracle = withBin(meanBin); noOracle.delete(ORACLE);
 const p4 = await run(JUP, noOracle);
 assert.equal(p4.verdict.status, "not-as-is");
 assert.ok(p4.verdict.failures.includes("FEED_OI_UNADMITTED") && ["MISSING_HISTORY", "MISSING_BOUNDS"].every((m) => p4.verdict.missing.includes(m as never)), "P4");
-const p4v0 = await run(V0, noOracle);
+const p4v0 = await runE(V0, noOracle);
 assert.deepEqual([p4v0.verdict.status, p4v0.verdict.reason], ["unknown", "MISSING_HISTORY"], "P4 v0");
 
 // P5: converter known absent → CONVERTER_REQUIRED; read failed → MISSING_CONVERTER.
@@ -181,11 +195,11 @@ const PUMP = await made("pumpswap", 10);
 const pump = (depth: bigint): PlanFitPlan => ({ pools: [{ ...PUMP.pool, minDepthTo50BpsNative: depth }], quote: "USDC", programId: HBYR, variant: 0 });
 const p8a = await run(pump(55_555_556n), boundTo(PUMP)), p8b = await run(pump(222_222_223n), boundTo(PUMP));
 assert.deepEqual([p8a.verdict.status, p8a.verdict.failures, p8a.verdict.missing, p8a.verdict.limits.positionCapUsdc6, p8a.verdict.limits.marketCapUsdc6],
-  ["not-as-is", ["TRADE_CAPACITY"], [], 200_000n, 555_555_560n], "P8 seed 2");
+  ["not-as-is", ["TRADE_CAPACITY"], ["MISSING_OI"], 200_000n, 555_555_560n], "P8 seed 2");
 assert.deepEqual([p8b.verdict.status, p8b.verdict.reason, p8b.verdict.profile.collateral], ["not-as-is", "TRADE_CAPACITY", "stable"], "P8 any depth");
 const fit8 = await planFit({ ...pump(55_555_556n), accounts: boundTo(PUMP), slot });
 assert.deepEqual([fit8.intents.default.seedUsdc, fit8.intents.default.tradeUsdc, fit8.cohort.capacity], [2, 1, { d50Usdc6: 55_555_556n }], "P8 reference, live D50");
-const seed10 = marketFit(fit8.definition, fit8.cohort, { ...fit8.intents.default, seedUsdc: 10 });
+const seed10 = marketFit(fit8.definition, evidence(fit8).cohort, { ...fit8.intents.default, seedUsdc: 10 });
 assert.deepEqual([seed10.status, seed10.limits.positionCapUsdc6], ["ready", 1_000_000n], "P8 seed 10: 3·D50 = 166.67, LP 1 → ready (not F/10 = 0.5)");
 const tiny = marketFit(fit8.definition, { ...fit8.cohort, capacity: { d50Usdc6: 166_666n } }, { ...fit8.intents.default, seedUsdc: 10, tradeUsdc: 0.1 });
 assert.deepEqual([tiny.reason, tiny.limits.activationDepthUsdc6], ["ACTIVATION_CAPACITY", 499_998n], "P8 activation clamps to 3·D50 = 0.499998 < 1");
@@ -201,21 +215,21 @@ for (const acc of [undefined, new Map()]) {
 const CPMM = await made("raydium-cpmm", 20), DAMM = await made("meteora-damm-v2", 30);
 const p9plan: PlanFitPlan = { pools: [CPMM.pool, DAMM.pool], quote: "USDC", programId: HBYR, variant: 0 };
 const fit9 = await planFit({ ...p9plan, accounts: boundTo(CPMM, DAMM), slot });
-const p9 = marketFitForPlan(fit9);
+const p9 = marketFitForPlan(evidence(fit9));
 assert.deepEqual([p9.verdict.status, p9.verdict.missing, fit9.cohort.publication!.qualifiedSources, fit9.cohort.publication!.qualifiedVenues],
   ["unknown", ["MISSING_BOUNDS"], 2, 2], "P9");
 
 // P10: CPMM quiet interval → history only after creation.
 const p10plan: PlanFitPlan = { pools: [CPMM.pool], recipes: ["cpmm-quiet-interval-v2"], quote: "USDC", programId: HBYR, variant: 0 };
 const fit10 = await planFit({ ...p10plan, accounts: boundTo(CPMM), slot });
-const p10 = marketFitForPlan(fit10);
+const p10 = marketFitForPlan(evidence(fit10));
 assert.deepEqual([fit10.definition.rows[0]!.mode, fit10.definition.rows[0]!.temporalKind, fit10.cohort.history], [3, 1, { afterCreation: true }]);
 assert.deepEqual([p10.verdict.status, p10.verdict.reason], ["unknown", "MISSING_HISTORY"], "P10");
 
 // P12: converter freshness. The converter is refreshed in the trade transaction from its own DLMM source, whatever its stored price:
 // ready sources → fresh, bound = max(bin step, envelope) = 80; a stale oracle → EXPIRED; sources not read → MISSING_CONVERTER.
 const conv = (oracleBytes: Uint8Array) => { const m = withBin(meanBin); m.set(SOLFEED, recorded.get(SOLFEED)!); return converterSource(m, oracleBytes); };
-const p12 = withConverterCap(await planFit({ ...V0, accounts: conv(steady), slot }));
+const p12 = withEvidence(await planFit({ ...V0, accounts: conv(steady), slot }));
 assert.deepEqual([p12.verdict.status, p12.verdict.limits.confBps, p12.other.reason], ["ready", composeConfBps(80, 80), "CONFIDENCE"], "P12 projected converter");
 const p12x = await run(V0, conv(oracle));
 assert.deepEqual([p12x.verdict.status, p12x.verdict.reason], ["not-as-is", "EXPIRED"], "P12 converter expired, refresh not ready");
@@ -234,7 +248,7 @@ assert.deepEqual([p13l.cohort.target!.layout, marketFitForPlan(p13l).verdict.rea
 const never = (v: { status: string }, label: string) => assert.notEqual(v.status, "ready", label);
 // 1. Pool authentication: a present account that is not the planned pool fails; unread or unauthenticatable is missing.
 const badDisc = withBin(meanBin); { const d = badDisc.get(fx.pool)!.data.slice(); d[0]! ^= 1; badDisc.set(fx.pool, { ...badDisc.get(fx.pool)!, data: d }); }
-const q1 = withConverterCap(await planFit({ ...V0, accounts: badDisc, slot }));
+const q1 = withEvidence(await planFit({ ...V0, accounts: badDisc, slot }));
 assert.ok(q1.verdict.failures.includes("SOURCE_CONDITION"), "primary bad discriminator");
 const wrongPair = withBin(meanBin); wrongPair.set(CPOOL, { ...wrongPair.get(CPOOL)!, data: (() => { const d = pair.slice(); d.set(addressBytes(CORACLE as never), 552); return d; })() });
 assert.equal(withConverterCap(await planFit({ ...V0, accounts: wrongPair, slot })).verdict.reason, "CONVERTER_INVALID", "converter pool JUP/SOL, sealed SOL/USDC");
@@ -252,10 +266,22 @@ never(withConverterCap(await planFit({ ...V0, accounts: converterSource(withBin(
 assert.equal(withConverterCap(await planFit({ ...V0, accounts: converterSource(withBin(meanBin), oracle), slot })).verdict.reason, "EXPIRED");
 const storedOnly = withBin(meanBin); storedOnly.delete(CPOOL); storedOnly.delete(CORACLE);
 assert.equal(withConverterCap(await planFit({ ...V0, accounts: storedOnly, slot })).verdict.reason, "MISSING_CONVERTER", "fresh stored, sources unread");
-// 9. A converter source known absent fails.
+// 9. A converter source known absent fails, its sibling read or not (round 3, 4b).
 for (const k of [CPOOL, CORACLE]) {
   const m = withBin(meanBin); m.set(k, null);
-  assert.equal(withConverterCap(await planFit({ ...V0, accounts: m, slot })).verdict.reason, "CONVERTER_INVALID", `converter source ${k} null`);
+  assert.equal(withEvidence(await planFit({ ...V0, accounts: m, slot })).verdict.reason, "CONVERTER_INVALID", `converter source ${k} null`);
+  m.delete(k === CPOOL ? CORACLE : CPOOL);
+  assert.equal(withEvidence(await planFit({ ...V0, accounts: m, slot })).verdict.reason, "CONVERTER_INVALID", `converter source ${k} null, sibling unread`);
 }
+// Round 3, finding 1: a projected-fresh converter whose refresh condition is unread is MISSING; a known nonzero condition fails.
+const fresh1 = await planFit({ ...V0, accounts: live, slot });
+assert.equal(fresh1.cohort.converter!.condition, undefined, "planFit reads no bin arrays or vaults");
+const cond = (c: number | null) => marketFitForPlan({ ...evidence(fresh1), cohort: { ...evidence(fresh1).cohort, converter: { ...fresh1.cohort.converter!, condition: c } } }).verdict.reason;
+assert.deepEqual([cond(32), cond(null)], ["CONVERTER_INVALID", "CONVERTER_INVALID"], "converter refresh condition known bad");
+// Round 3, finding 2: no FeedOI headroom → MISSING_OI; a known insufficient headroom (primary or conversion) fails OI_CAPACITY.
+const oi = (o: object) => marketFitForPlan({ ...evidence(fresh1), cohort: { ...evidence(fresh1).cohort, capacity: { ...evidence(fresh1).cohort.capacity, ...o } } }).verdict;
+assert.deepEqual([oi({ feedOiHeadroomUsdc6: undefined }).reason, oi({ conversionOiHeadroomUsdc6: undefined }).reason], ["MISSING_OI", "MISSING_OI"], "headroom unread");
+assert.deepEqual([oi({ feedOiHeadroomUsdc6: 49_999_999n }).reason, oi({ conversionOiHeadroomUsdc6: 49_999_999n }).reason], ["OI_CAPACITY", "OI_CAPACITY"], "headroom < 50 USDC");
+assert.equal(oi({ conversionOiHeadroomUsdc6: 50_000_000n }).status, "ready", "headroom = trade");
 
 console.log(`planFit: P1–P13, J1′${stale ? " (stale oracle at record)" : ""}, J2 ok`);

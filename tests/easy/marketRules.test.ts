@@ -10,18 +10,20 @@ type Case = { d: MarketFitDefinition; c: MarketFitCohort; i: MarketFitIntent };
 const target = { program: true, layout: true, lifecycle: true };
 // A read, bound source: liquidity, condition word and binding are evidence, never assumed.
 const SRC = { liquidity: 1n, condition: 0, binding: true } as const;
+// Authenticated FeedOI headroom (primary and SOL conversion): evidence, never assumed.
+const OI = { feedOiHeadroomUsdc6: 1_000_000_000_000n, conversionOiHeadroomUsdc6: 1_000_000_000_000n };
 const B = (): Case => ({
   d: { kind: "classic", quote: "USDC", variant: 0, rows: [0, 0].map((mode) => ({ mode, confBps: 5, depthNative: 10_000_000_000n, floorNative: 9_000_000_000n, ...SRC })) },
-  c: { target, publication: { qualifiedSources: 2, qualifiedVenues: 2, coverageBps: 10_000, dispersionBps: 0, confBps: 5, ageSlots: 0 } },
+  c: { target, capacity: { ...OI }, publication: { qualifiedSources: 2, qualifiedVenues: 2, coverageBps: 10_000, dispersionBps: 0, confBps: 5, ageSlots: 0 } },
   i: { policy: { maxDispersionBps: 200, minCoverageBps: 5000, deviationBps: 50, minSources: 2, minVenues: 1, ageSlots: 10 }, seedUsdc: 25_000, tradeUsdc: 50 } });
 const single = (mode: number, adapterType = 3, temporalKind?: number): Case => ({
   d: { kind: "classic", quote: "USDC", variant: 0, rows: [{ mode, adapterType, ...(temporalKind != null ? { temporalKind } : ({ 2: { temporalKind: 0 }, 4: { temporalKind: 4 }, 5: { temporalKind: 5 } }[mode] ?? {})),
     confBps: 1, depthNative: 10_000_000_000n, floorNative: 9_000_000_000n, ...SRC }] },
-  c: { target, existing: false, history: { supportSec: 600, rawSpanSec: 600, records: 20 },
+  c: { target, existing: false, capacity: { ...OI }, history: { supportSec: 600, rawSpanSec: 600, records: 20 },
     publication: { qualifiedSources: 1, qualifiedVenues: 1, coverageBps: 10_000, dispersionBps: 0, confBps: 5, ageSlots: 0, proofValid: true } },
   i: { policy: { maxDispersionBps: 50, minCoverageBps: 9000, deviationBps: 50, minSources: 1, minVenues: 1, ageSlots: 10 }, seedUsdc: 25_000, tradeUsdc: 50 } });
 const N = () => single(2);
-const PT = (): Case => { const k = single(5); k.c.capacity = { d50Usdc6: 100_000_000n }; k.i = { ...k.i, profile: { minActivationUsdc: 1 }, tradeUsdc: 1 }; return k; };
+const PT = (): Case => { const k = single(5); k.c.capacity = { ...OI, d50Usdc6: 100_000_000n }; k.i = { ...k.i, profile: { minActivationUsdc: 1, minPositionUsdc: 1 }, tradeUsdc: 1 }; return k; };
 const edit = (k: Case, f: (k: Case) => void) => { f(k); return k; };
 const fit = (k: Case, rules?: MarketRules) => marketFit(k.d, k.c, k.i, rules);
 const status = (k: Case, rules?: MarketRules) => { const r = fit(k, rules); return [r.status, r.reason]; };
@@ -56,12 +58,12 @@ assert.equal(fit(N()).rules, "87607828");
 assert.equal(fit(N(), withRules((r) => { r.revision = "next"; })).rules, "next");
 
 // Authenticated caps are intersected with 3× / 10× D50, never a replacement (mixed_bounded.rs:34-35; collateral_vnext.rs:5555-5567).
-const capped = fit(edit(PT(), (k) => { k.c.capacity = { d50Usdc6: 100_000_000n, positionUsdc6: 500_000n, marketUsdc6: 2_000_000n }; }));
+const capped = fit(edit(PT(), (k) => { k.c.capacity = { ...OI, d50Usdc6: 100_000_000n, positionUsdc6: 500_000n, marketUsdc6: 2_000_000n }; }));
 assert.deepEqual([capped.status, capped.failures, capped.limits.positionCapUsdc6, capped.limits.marketCapUsdc6],
   ["not-as-is", ["ACTIVATION_CAPACITY", "TRADE_CAPACITY"], 500_000n, 2_000_000n], "0.5 USDC cap: activation 0.5 < 1, trade 1 > 0.5");
-const over = fit(edit(PT(), (k) => { k.c.capacity = { d50Usdc6: 100_000_000n, positionUsdc6: 500_000_000n }; k.i.tradeUsdc = 301; }));
+const over = fit(edit(PT(), (k) => { k.c.capacity = { ...OI, d50Usdc6: 100_000_000n, positionUsdc6: 500_000_000n }; k.i.tradeUsdc = 301; }));
 assert.deepEqual([over.reason, over.limits.positionCapUsdc6], ["TRADE_CAPACITY", 300_000_000n], "a 500 cap does not lift 3·D50 = 300");
-assert.deepEqual(status(edit(PT(), (k) => { k.c.capacity = { positionUsdc6: 2_000_000n, marketUsdc6: 2_000_000n }; })), ["unknown", "MISSING_CAPACITY"], "point needs the live D50");
+assert.deepEqual(status(edit(PT(), (k) => { k.c.capacity = { ...OI, positionUsdc6: 2_000_000n, marketUsdc6: 2_000_000n }; })), ["unknown", "MISSING_CAPACITY"], "point needs the live D50");
 // afterCreation: interval history is checked only after creation.
 const interval = () => edit(single(3, 2, 1), (k) => { k.c.history = { afterCreation: true }; });
 assert.deepEqual(status(interval()), ["unknown", "MISSING_HISTORY"]);
@@ -69,7 +71,7 @@ assert.deepEqual(status(edit(interval(), (k) => { k.c.history = { supportSec: 60
 // Recipe tuples: known parts only.
 assert.deepEqual(status(single(3, 3, 1)), ["not-as-is", "RECIPE_UNSUPPORTED"], "DLMM is not a quiet-interval adapter");
 assert.deepEqual(status(edit(single(3, 2, 1), (k) => { delete (k.d.rows[0] as { adapterType?: number }).adapterType; })), ["unknown", "MISSING_RECIPE"], "unknown adapter of a constrained recipe is missing, never ready");
-assert.deepEqual(status(single(5, 4)), ["unknown", "MISSING_CAPACITY"]);
-assert.deepEqual(status(edit(single(5, 4), (k) => { k.c.capacity = { d50Usdc6: 100_000_000n }; k.i = { ...k.i, profile: { minActivationUsdc: 1 }, tradeUsdc: 1 }; }),
+assert.deepEqual(status(edit(single(5, 4), (k) => { k.i.profile = { minPositionUsdc: 1 }; })), ["unknown", "MISSING_CAPACITY"]);
+assert.deepEqual(status(edit(single(5, 4), (k) => { k.c.capacity = { ...OI, d50Usdc6: 100_000_000n }; k.i = { ...k.i, profile: { minActivationUsdc: 1, minPositionUsdc: 1 }, tradeUsdc: 1 }; }),
   withRules((r) => { r.recipes = r.recipes.filter((x) => x.mode !== 5); })), ["not-as-is", "RECIPE_UNSUPPORTED"], "a removed recipe is data");
 console.log("marketRules OK: R1-R6, caps, afterCreation, recipes");

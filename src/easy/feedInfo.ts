@@ -209,7 +209,7 @@ export function scoreFeed(input: { pools: readonly ScorePool[]; capBps?: number;
     rows: pools.map((p) => ({ mode: p.mode, adapterType: p.adapterType, temporalKind: p.temporalKind, confBps: conf(p) })) }, input.fit?.cohort,
     input.marketMaxConfBps == null ? intent : { ...intent, profile: { ...intent.profile, maxConfBps: input.marketMaxConfBps } });
   const mode = pools[0]!.mode;
-  const eligible = pools.length >= 2 ? true : mode == null ? null : mode >= 2 && mode <= 5;
+  const eligible = pools.length >= 2 ? true : typeof mode !== "number" ? null : mode >= 2 && mode <= 5;
   const confFloorBps = pools.every((p) => conf(p) != null) ? Math.max(...pools.map((p) => p.confBps!)) : null;
   const fit = verdict.status === "not-as-is" ? false : verdict.status === "ready" ? true : null;
   const reason = verdict.reason === "RECIPE_UNSUPPORTED" ? "single spot pool: use the interval/point recipe"
