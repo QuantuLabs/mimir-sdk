@@ -110,7 +110,9 @@ export type MimirNativeTwapUnavailableReason = "stale-oracle" | "interval-too-sp
 
 export class MimirNativeTwapUnavailableError extends Error {
   constructor(readonly adapter: "meteora-dlmm" | "raydium-clmm" | "raydium-cpmm", readonly reason: MimirNativeTwapUnavailableReason,
-    readonly timestamps: Readonly<{ latestUnixTs: bigint | null; olderUnixTs: bigint | null; currentUnixTs: bigint | null }>,
+    readonly timestamps: Readonly<{ latestUnixTs: bigint | null; olderUnixTs: bigint | null; currentUnixTs: bigint | null;
+      /** DLMM: the oldest update of the history connected to the latest record (after the last gap). */
+      connectedUnixTs?: bigint }>,
     message: string) {
     super(message);
     this.name = "MimirNativeTwapUnavailableError";
@@ -126,9 +128,11 @@ export class MimirNativeObservationUnavailableError extends Error {
 }
 
 // Byte parsing only; omission makes no freshness claim. The caller authenticates owner, PDA, pool identity, and freshness.
+// With `currentTimestamp`, a 60–120 s old latest record is extended to now with `activeId` (the LbPair active bin; 0 when omitted), as the program does.
 export function extractMeteoraDlmmNativeTwapSample(params: {
   oracleData: Uint8Array;
   currentTimestamp?: bigint;
+  activeId?: number;
   cluster?: MimirGenerationCluster;
 }): MeteoraDlmmNativeTwapSample {
 
@@ -154,17 +158,19 @@ export function extractMeteoraDlmmNativeTwapSample(params: {
     return { cumulative: readI128(data, offset), created: readU64(data, offset + 16), updated: readU64(data, offset + 24) };
   };
   const latest = entry(latestIndex);
-  const unavailable = (reason: MimirNativeTwapUnavailableReason, olderUnixTs: bigint | null) =>
+  const unavailable = (reason: MimirNativeTwapUnavailableReason, olderUnixTs: bigint | null, connectedUnixTs?: bigint) =>
     new MimirNativeTwapUnavailableError("meteora-dlmm", reason,
-      { latestUnixTs: latest.updated, olderUnixTs, currentUnixTs: currentTimestamp ?? null }, "InvalidTwapState");
+      { latestUnixTs: latest.updated, olderUnixTs, currentUnixTs: currentTimestamp ?? null, ...(connectedUnixTs === undefined ? {} : { connectedUnixTs }) }, "InvalidTwapState");
   if (latest.created === 0n) throw unavailable("history-too-short", null);
   if (latest.updated < latest.created || (currentTimestamp !== undefined && latest.updated > currentTimestamp)) {
     throw new Error("InvalidTwapState");
   }
   if (latest.updated - latest.created >= METEORA_DLMM_NATIVE_MAX_RECORD_SPAN_SECS_BIGINT) throw unavailable("interval-too-sparse", null);
-  if (currentTimestamp !== undefined && currentTimestamp - latest.updated > METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT) {
-    throw unavailable("stale-oracle", null);
-  }
+  const tail = currentTimestamp === undefined ? 0n : currentTimestamp - latest.updated;
+  if (tail > METEORA_DLMM_NATIVE_MAX_CREATION_GAP_SECS_BIGINT) throw unavailable("stale-oracle", null);
+  const extended = tail > METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT;
+  const endTimestamp = extended ? currentTimestamp! : latest.updated;
+  const endCumulative = extended ? latest.cumulative + BigInt(params.activeId ?? 0) * tail : latest.cumulative;
   let newerTimestamp = latest.updated;
   let newerCreated = latest.created;
   const maxWalk = Number(activeSize < BigInt(METEORA_DLMM_ORACLE_MAX_READ_SAMPLES)
@@ -177,18 +183,18 @@ export function extractMeteoraDlmmNativeTwapSample(params: {
     if (old.updated < old.created || old.updated >= newerTimestamp) throw new Error("InvalidTwapState");
     if (old.updated - old.created >= METEORA_DLMM_NATIVE_MAX_RECORD_SPAN_SECS_BIGINT) throw unavailable("interval-too-sparse", old.updated);
     if (newerCreated <= old.updated) throw new Error("InvalidTwapState");
-    if (newerCreated - old.updated > METEORA_DLMM_NATIVE_MAX_CREATION_GAP_SECS_BIGINT) throw unavailable("interval-too-sparse", old.updated);
-    if (latest.updated - old.updated >= METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS_BIGINT) {
+    if (newerCreated - old.updated > METEORA_DLMM_NATIVE_MAX_CREATION_GAP_SECS_BIGINT) throw unavailable("interval-too-sparse", old.updated, newerTimestamp);
+    if (endTimestamp - old.updated >= METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS_BIGINT) {
       if (old.updated <= deploymentUnix) throw unavailable("history-too-short", old.updated);
-      const delta = latest.cumulative - old.cumulative;
+      const delta = endCumulative - old.cumulative;
       if (delta < -(1n << 127n) || delta > (1n << 127n) - 1n) throw new Error("ArithmeticOverflow");
-      return { oldTimestamp: old.updated, newTimestamp: latest.updated,
-        oldCumulativeBin: old.cumulative, newCumulativeBin: latest.cumulative };
+      return { oldTimestamp: old.updated, newTimestamp: endTimestamp,
+        oldCumulativeBin: old.cumulative, newCumulativeBin: endCumulative };
     }
     newerTimestamp = old.updated;
     newerCreated = old.created;
   }
-  throw unavailable("history-too-short", newerTimestamp);
+  throw unavailable("history-too-short", newerTimestamp, newerTimestamp);
 }
 
 /** Closed DUAL readiness of a Meteora DLMM oracle (program `classify_dlmm_dual_readiness`); every program error is `INVALID`, never a fallback. */
@@ -204,7 +210,8 @@ export function classifyMeteoraDlmmDualReadiness(data: Uint8Array, now: bigint, 
   const latest = entry(latestIndex);
   if (latest.created === 0n || latest.updated < latest.created || latest.updated - latest.created >= METEORA_DLMM_NATIVE_MAX_RECORD_SPAN_SECS_BIGINT ||
       latest.updated > now) return "INVALID";
-  if (now - latest.updated > METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT) return "STALE";
+  if (now - latest.updated > METEORA_DLMM_NATIVE_MAX_CREATION_GAP_SECS_BIGINT) return "STALE";
+  const end = now - latest.updated > METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS_BIGINT ? now : latest.updated;
   const maxWalk = activeSize < BigInt(METEORA_DLMM_ORACLE_MAX_READ_SAMPLES) ? activeSize : BigInt(METEORA_DLMM_ORACLE_MAX_READ_SAMPLES);
   let newerUpdated = latest.updated; let newerCreated = latest.created;
   for (let d = 1n; d < maxWalk; d += 1n) {
@@ -212,7 +219,7 @@ export function classifyMeteoraDlmmDualReadiness(data: Uint8Array, now: bigint, 
     if (old.created === 0n || old.updated < old.created || old.updated >= newerUpdated ||
         old.updated - old.created >= METEORA_DLMM_NATIVE_MAX_RECORD_SPAN_SECS_BIGINT || newerCreated <= old.updated) return "INVALID";
     if (newerCreated - old.updated > METEORA_DLMM_NATIVE_MAX_CREATION_GAP_SECS_BIGINT) return "GAP";
-    if (latest.updated - old.updated >= METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS_BIGINT) {
+    if (end - old.updated >= METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS_BIGINT) {
       return old.updated <= mimirVenueDeploymentUnix(cluster).dlmm ? "INVALID" : "ready";
     }
     newerUpdated = old.updated; newerCreated = old.created;

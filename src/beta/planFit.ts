@@ -122,8 +122,8 @@ function tupleOf(pool: MimirBetaEligiblePool, recipe: MimirClassicRowRecipe, poi
 
 /** DLMM native quality from the same oracle read: bin step, widened by the lag envelope when spot is > 50 bps off the window mean. */
 function dlmmNativeConfBps(pool: Uint8Array, oracle: Uint8Array, nowUnix: bigint, cluster: MimirGenerationCluster): number {
-  const s = extractMeteoraDlmmNativeTwapSample({ oracleData: oracle, currentTimestamp: nowUnix, cluster });
   const v = new DataView(pool.buffer, pool.byteOffset, pool.byteLength), step = v.getUint16(80, true);
+  const s = extractMeteoraDlmmNativeTwapSample({ oracleData: oracle, currentTimestamp: nowUnix, activeId: v.getInt32(76, true), cluster });
   const mean = meteoraDlmmPriceFromCumulativeBinX64(s.newCumulativeBin - s.oldCumulativeBin, s.newTimestamp - s.oldTimestamp, step);
   return mimirNativeLagEnvelope(mean, meteoraDlmmPriceFromIdX64(v.getInt32(76, true), step), Math.min(step, 10_000), 0xffff)?.confidenceBps ?? Math.min(step, 10_000);
 }

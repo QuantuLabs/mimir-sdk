@@ -18,7 +18,8 @@ import type { MimirBetaAccount, MimirBetaInstruction } from "../beta/types.js";
 import { FinalizedRpcReader, type MimirBetaFinalizedRpc } from "../beta/rpc.js";
 import { decodeMimirBetaAdminContext, decodeMimirBetaRegistryContext } from "../beta/context.js";
 import { assertMimirClassicDammRecipePolicy, assertMimirClassicIntervalGeneration, freshAdapterAccounts, isMimirClassicIntervalRecipe, mimirAuthenticClockUnix,
-  mimirClassicDualAdmitted, mimirClassicIntervalPins, mimirClassicIntervalRow, mimirClassicNativeAdmitted, mimirClassicNativeTail, mimirDlmmPointAdmitted,
+  mimirClassicDualAdmitted, mimirClassicIntervalPins, mimirClassicIntervalRow, mimirClassicNativeAdmitted, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
+  MimirClassicNativeNotReadyError, mimirDlmmPointAdmitted,
   mimirDlmmPointPreflight, mimirDlmmPointTemporal, type MimirClassicRowRecipe } from "../beta/live.js";
 import { assertMimirClassicConverterAdmitted, mimirClassicRow } from "../beta/classicExecution.js";
 import { MIMIR_NATIVE_CLOCK_ADDRESS, mimirExecutableGenerationPins } from "../internal/nativeMonoRefreshCore.js";
@@ -265,8 +266,11 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
   const [[adminConfig], [registry]] = await Promise.all([findMimirV1AdminConfigPda(a.programId), findMimirV1RegistryPda(a.programId)]);
   const pointRows = duals.includes(true) || dlmmPoints.includes(true);
   const orcaOracles = a.pools.map((pool) => pool.readPlan.auxiliary.find((node) => node.role === "orca-oracle")?.address);
-  const clockRows = pointRows || orcaOracles.some(Boolean);
+  const nativeObservations = a.pools.map((pool, i) => recipes[i] !== "native-bounded" ? null
+    : pool.creation.adapterType === 2 ? pool.creation.observationState! : tails[i]![0]!);
+  const clockRows = pointRows || orcaOracles.some(Boolean) || nativeObservations.some(Boolean);
   const addresses = [...new Set([adminConfig, registry, a.baseMint, a.quoteMint, ...(clockRows ? [MIMIR_NATIVE_CLOCK_ADDRESS] : []), ...(a.solFeed ? [a.solFeed] : []),
+    ...nativeObservations.filter((x): x is Address => x !== null),
     ...intervals.flatMap((r) => r ? mimirClassicIntervalPins(r, cluster) : []),
     ...a.pools.flatMap((pool) => [...pool.creation.staticAccounts.map((x) => x.address), ...pool.readPlan.allAddresses,
       ...(pool.creation.observationState ? [pool.creation.observationState] : [])])])];
@@ -287,6 +291,12 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
   assertMimirPriceable({ kind: "classic", policy, rows: qualityRows });
   const depthFloorBps = policy.depthFloorBps ?? MIMIR_PARAM_MARGINS.depthFloorBps;
   const nowUnix = clockRows ? mimirAuthenticClockUnix(accounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), read.slot, "DLMM point Clock is not authentic") : 0n;
+  nativeObservations.forEach((observation, row) => {
+    if (!observation) return;
+    const readiness = mimirClassicNativeRowReadiness({ row, pool: a.pools[row]!, poolAccount: accounts.get(a.pools[row]!.pool), observation,
+      observationAccount: accounts.get(observation), nowUnix, cluster });
+    if (!readiness.ready) throw new MimirClassicNativeNotReadyError(readiness);
+  });
   a.pools.forEach((pool, i) => {
     if (pool.creation.adapterType !== 0) return;
     if (mimirOrcaAdaptive(need(pool.pool).data) !== (orcaOracles[i] !== undefined)) betaError("PLAN_STALE", "Orca adaptive tier differs from its capture plan", pool.pool);

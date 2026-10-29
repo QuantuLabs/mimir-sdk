@@ -5,6 +5,7 @@ import { decodeMimirBetaCaptureCandidate, deriveMimirBetaFeedPdas,
   type MimirBetaEligiblePool } from "../src/beta/index.js";
 import { assertMimirClassicConverterAdmitted, deriveMimirClassicRecipe } from "../src/beta/classicExecution.js";
 import { makeBetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
+import { withReadyNativeHistory } from "./fixtures/nativeReadyHistory.js";
 import { buildMimirV1ClassicDefinition, decodeV1Descriptor, deriveMimirV1ClassicFeedId, MIMIR_V1_MAINNET_PROGRAM_ID,
   planMimirV1ClassicCreationFromPools } from "../src/v1/index.js";
 import * as K from "../src/v1/layout/classic.js";
@@ -91,6 +92,7 @@ store.set(adminAddress, { owner: programId, executable: false, data: admin }); s
 const mint = (decimals: number) => { const d = new Uint8Array(82); d[44] = decimals; d[45] = 1; return { owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address, executable: false, data: d }; };
 if (!store.has(c.baseMint)) store.set(c.baseMint, mint(9));
 if (!store.has(c.quoteMint)) store.set(c.quoteMint, mint(6));
+withReadyNativeHistory(store, 9n);
 const rpcAccount = (x: Address) => { const a = store.get(x); return a ? { owner: a.owner, executable: a.executable, lamports: 1n, rentEpoch: 0n,
   space: BigInt(a.data.length), data: [Buffer.from(a.data).toString("base64"), "base64"] } : null; };
 const rpc = { getAccountInfo: (x: Address) => ({ send: async () => ({ context: { slot: 9n }, value: rpcAccount(x) }) }),
@@ -200,6 +202,7 @@ for (const family of ["raydium-amm-v4", "pumpswap"] as const) {
     baseMint: fc.baseMint, quoteMint: fc.quoteMint, baseVault: fc.baseVault, quoteVault: fc.quoteVault, adapterVersion: fc.adapterVersion,
     token2022Mint: fc.token2022Mint, token2022PolicyHash: fc.token2022PolicyHash, creation: f.creation };
   for (const x of f.fixtureAccounts) store.set(x.address, x);
+  withReadyNativeHistory(store, 9n);
   const base = { programId, payer: addr(50), ticker: "SOLX", baseMint: p.baseMint, quoteMint: p.quoteMint, pools: [p], policy, variant: 1 };
   const desc = async (recipes?: ("native-bounded" | null)[]) => decodeV1Descriptor((await prepareMimirV1ClassicCreation(rpc, { ...base, ...(recipes ? { recipes } : {}) })).definition.rows[0]!.descriptor);
   for (const r of [undefined, [null]]) { const x = await desc(r); assert.equal(x.mode, 0); assert.equal(x.externalWidth, 4); }

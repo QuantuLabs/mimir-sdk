@@ -28,11 +28,10 @@ export function depthUsdc(pool: MimirBetaEligiblePool, usdcMint: string, solUsdc
   return pool.quoteMint === SOL_QUOTE_MINT && solUsdcX64 ? native / 1e9 * Number(solUsdcX64) / Q64 : null;
 }
 
-/** Market-grade recipe that adds no wait: native-bounded, else current-point; Default otherwise. */
+/** Native-bounded (direct) only on Raydium CLMM, the one family whose native price stays priced when the pool is quiet; Default otherwise. */
 export function autoChoice(pool: MimirBetaEligiblePool): RowChoice | null {
-  if (!pool.creation) return null;
-  const choices = admittedRowChoices(pool).filter((choice) => !choice.routeable);
-  return choices.find((choice) => choice.recipe === "native-bounded") ?? choices.find((choice) => choice.recipe === "current-point") ?? null;
+  if (pool.creation?.adapterType !== 1) return null;
+  return admittedRowChoices(pool).find((choice) => choice.recipe === "native-bounded" && !choice.routeable) ?? null;
 }
 
 /** Program-fixed pool confidence: CPMM family 1, Orca/CLMM/DAMM 5; DLMM (bin step) is not on the search result. */
@@ -41,7 +40,7 @@ export const CONF_BPS: Readonly<Record<number, number>> = { 0: 5, 1: 5, 2: 1, 4:
 export function scoreInput(pool: MimirBetaEligiblePool, choice: RowChoice | null, usdcMint: string, solUsdcX64?: bigint): ScoredPool {
   const confBps = pool.creation ? CONF_BPS[pool.creation.adapterType] : undefined;
   return { pool, choice, exchange: venueDomain(pool.family ?? ""), depth50Usdc: depthUsdc(pool, usdcMint, solUsdcX64), mode: recipeMode(choice?.recipe ?? undefined, pool),
-    ...(confBps === undefined ? {} : { confBps }) };
+    ...(pool.creation ? { adapterType: pool.creation.adapterType } : {}), ...(confBps === undefined ? {} : { confBps }) };
 }
 
 const passes = (score: FeedScore, require?: RecommendRequire) => {

@@ -5,7 +5,7 @@ import {
   createHash,
   sign as signMessage,
   } from "node:crypto";
-import { decodeMimirBrowserCompositeSnapshotHeader, decodeMimirBrowserSourceRingFields } from "../src/internal/nativeMonoRefreshCore.js";
+import { classifyMeteoraDlmmDualReadiness, decodeMimirBrowserCompositeSnapshotHeader, decodeMimirBrowserSourceRingFields } from "../src/internal/nativeMonoRefreshCore.js";
 import { createMimirBetaReconciliationSemanticHash } from "../src/beta/reconciliation.js";
 import { bytesAddress } from "../src/beta/bytes.js";
 import { sourceAdapterSupportsVersion as betaSourceAdapterSupportsVersion } from "../src/beta/types.js";
@@ -2386,7 +2386,16 @@ assert.deepEqual(
   extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: nativeDlmmT + 300n }),
   nativeDlmmSample,
 );
-assert.throws(() => extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: nativeDlmmT + 301n }));
+// e9e904e `classify_native_dlmm_readiness`: a 61–120 s tail extends to now with the active bin; > 120 s is stale.
+for (const [tail, old, oldCumulative] of [[61n, nativeDlmmT, 0n], [120n, nativeDlmmT + 120n, 60n]] as const) {
+  assert.deepEqual(extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: nativeDlmmT + 240n + tail, activeId: 3 }),
+    { oldTimestamp: old, oldCumulativeBin: oldCumulative, newTimestamp: nativeDlmmT + 240n + tail, newCumulativeBin: nativeDlmmSample.newCumulativeBin + 3n * tail },
+    `tail ${tail}s extends to now; the window is measured from now`);
+  assert.equal(classifyMeteoraDlmmDualReadiness(nativeDlmmOracle, nativeDlmmT + 240n + tail), "ready");
+}
+assert.throws(() => extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: nativeDlmmT + 361n }),
+  (error: unknown) => error instanceof MimirNativeTwapUnavailableError && error.reason === "stale-oracle", "tail 121s is stale");
+assert.equal(classifyMeteoraDlmmDualReadiness(nativeDlmmOracle, nativeDlmmT + 361n), "STALE");
 assert.throws(() => extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: nativeDlmmT + 239n }));
 assert.throws(() => extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: -1n }));
 assert.throws(() => extractMeteoraDlmmNativeTwapSample({
@@ -2454,7 +2463,7 @@ assert.throws(() => extractMeteoraDlmmNativeTwapSample({
     assert.equal(eventBound / 240, 5); assert.equal(strictBound, 0);
     assert.ok(Math.abs(mu - m) <= eventBound / 240 && strictBound / 240 < 5);
   }
-  const stale = (() => { try { extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: nativeDlmmT + 301n }); }
+  const stale = (() => { try { extractMeteoraDlmmNativeTwapSample({ oracleData: nativeDlmmOracle, currentTimestamp: nativeDlmmT + 361n }); }
     catch (error) { return error; } })();
   assert.ok(stale instanceof MimirNativeTwapUnavailableError && stale.reason === "stale-oracle" && stale.timestamps.latestUnixTs === nativeDlmmT + 240n);
   const short = (() => { try { extractMeteoraDlmmNativeTwapSample({ oracleData: buildNativeDlmmOracle({ oldUpdated: nativeDlmmT + 1n }) }); }

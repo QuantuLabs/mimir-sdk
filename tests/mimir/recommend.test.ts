@@ -28,7 +28,13 @@ const gaps = [1n, 10n, 150n, 10_000n, 1_000_000n].map((k) => rule(sol(10n ** 9n 
 assert.ok(gaps.some((g) => g < 5) && gaps.some((g) => g >= 5), `both sides of the +5 rule exercised: ${gaps}`);
 assert.equal(recommend([sol(10n ** 12n)], { usdcMint: USDC_MINT }), null, 'SOL depth unknown without the SOL price');
 assert.equal(recommend([], { usdcMint: USDC_MINT }), null);
-const grade = recommend([usdc], { usdcMint: USDC_MINT, require: 'market-grade' });
-assert.deepEqual([grade?.pools.map((p) => p.pool), grade?.score.marketFit.confFloorBps], [['U1'], 1], 'market-grade keeps the CPMM 20k pick');
+assert.equal(recommend([usdc], { usdcMint: USDC_MINT, require: 'market-grade' }), null, 'a single CPMM pool under Default is not market-grade');
+// The auto recipe follows the deployed program: native-bounded only on Raydium CLMM (it prices a quiet pool); DLMM and CPMM get Default.
+const [dlmm, cpmm, clmm] = [3, 2, 1].map((t) => pool(`A${t}`, t === 3 ? 'meteora-dlmm' : t === 2 ? 'raydium-cpmm' : 'raydium-clmm', USDC_MINT, 20_000n * 10n ** 6n, t));
+assert.deepEqual([autoChoice(dlmm), autoChoice(cpmm)], [null, null], 'DLMM/CPMM: no native auto choice');
+assert.deepEqual(autoChoice(clmm), { recipe: 'native-bounded', routeable: false }, 'CLMM: native-bounded:direct');
+assert.deepEqual(recommend([dlmm], { usdcMint: USDC_MINT })!.choices, {}, 'a DLMM pick seals Default');
+assert.deepEqual(recommend([clmm], { usdcMint: USDC_MINT })!.choices, { A1: { recipe: 'native-bounded', routeable: false } });
+assert.deepEqual([scoreInput(dlmm, null, USDC_MINT).adapterType, scoreInput(clmm, autoChoice(clmm), USDC_MINT).mode], [3, 2], 'scoreInput passes the adapter type');
 assert.equal(recommend([usdc], { usdcMint: USDC_MINT, require: { minScore: 101 } }), null);
 console.log('mimir recommend: ok');

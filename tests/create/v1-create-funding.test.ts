@@ -66,10 +66,10 @@ async function chain(store: Map<Address, Acc>, balance: bigint | null, archive =
 }
 const deps = (rpc: object) => ({ deployment: { mimirProgramId: programId, cluster: 'mainnet-beta', mplCoreProgramId: V1.MIMIR_V1_MPL_CORE_PROGRAM_ID }, rpc, rpcUrl: 'http://127.0.0.1:8899', rowVectors }) as never;
 
-async function classicCase(seed: number, baseMint?: Address) {
-  const fixture = await makeBetaCaptureFixture('raydium-clmm', { seed, quoteMint: USDC_QUOTE_MINT, ...(baseMint ? { baseMint } : {}) });
+async function classicCase(seed: number, baseMint?: Address, family: 'raydium-clmm' | 'meteora-dlmm' = 'raydium-clmm') {
+  const fixture = await makeBetaCaptureFixture(family, { seed, quoteMint: USDC_QUOTE_MINT, ...(baseMint ? { baseMint } : {}) });
   const c = await decodeMimirBetaCaptureCandidate(fixture.input);
-  const pool = { eligibility: 'eligible', family: 'raydium-clmm', programId: c.programId, pool: c.pool, descriptorId: c.descriptorId,
+  const pool = { eligibility: 'eligible', family, programId: c.programId, pool: c.pool, descriptorId: c.descriptorId,
     descriptorHash: c.descriptorHash, readPlan: fixture.input.expectedPlan, canonicalMint0: c.canonicalMint0, canonicalMint1: c.canonicalMint1,
     canonicalPairKey: c.canonicalPairKey, direction: 'quote-per-base', baseMint: c.baseMint, quoteMint: c.quoteMint, baseVault: c.baseVault,
     quoteVault: c.quoteVault, adapterVersion: c.adapterVersion, token2022Mint: c.token2022Mint, token2022PolicyHash: c.token2022PolicyHash,
@@ -637,7 +637,7 @@ it('S3 the facade plan reads its tariff from the AdminConfig account, and the sp
   mock.module(new URL('../../src/v1/refresh.ts', import.meta.url).href, { namedExports: { ...Refresh, mimirV1RowVectors: async (_c: unknown, rows: never) => rowVectors(rows) } });
   const { prepareFeed } = await import('../../src/create/facade.js');
   try {
-    const plan = await prepareFeed({ payer, ticker: 'SOLX', baseMint: c.baseMint, quote: 'USDC', pools: [pool.pool], recipe: 'native-bounded', rpc: server.url });
+    const plan = await prepareFeed({ payer, ticker: 'SOLX', baseMint: c.baseMint, quote: 'USDC', pools: [pool.pool], recipe: 'default', rpc: server.url });
     expect([plan.steps.map((s) => s.kind), plan.tariffColaRaw]).toEqual([['buy-cola', 'create+price'], 500n]);
     // The server split on that real plan: one buy, then create+price, also when the landed buy is replayed from `after`.
     const Facade = await import('../../src/create/facade.js'), Token = await import('../../src/create/token.js');
@@ -662,4 +662,24 @@ it('S3 the facade plan reads its tariff from the AdminConfig account, and the sp
     const replay = await post({ resume: { ...second, state: 'ready', feed: second.step.feed } });
     expect([first.step.kind, second.step.kind, replay.step.kind, sends.length]).toEqual(['buy-cola', 'create+price', 'create+price', 1]);
   } finally { await server.close(); }
+});
+
+it('an explicit native-bounded DLMM row is refused before any COLA purchase when its oracle is not ready (recorded C8Gr), and reaches funding when dense (HTvjz)', async () => {
+  const rec = JSON.parse(readFileSync('tests/create/fixtures/native-ready-dlmm-oracles.json', 'utf8'));
+  for (const [name, ready] of [['C8Gr', false], ['HTvjz', true]] as const) {
+    const { c, pool, store } = await classicCase(23, undefined, 'meteora-dlmm');
+    const [oracle] = await beta.deriveMimirBetaPda({ programId: c.programId, seed: 'oracle', values: [getAddressEncoder().encode(c.pool) as Uint8Array] });
+    const poolData = Uint8Array.from(store.get(c.pool)!.data); poolData.set(getAddressEncoder().encode(oracle), 552);
+    store.set(c.pool, { ...store.get(c.pool)!, data: poolData });
+    store.set(oracle, { owner: c.programId, executable: false, data: Uint8Array.from(Buffer.from(rec.oracles[name], 'base64')) });
+    const clock = new Uint8Array(40); new DataView(clock.buffer).setBigUint64(0, 1525n, true); new DataView(clock.buffer).setBigInt64(32, BigInt(rec.clockUnix), true);
+    store.set('SysvarC1ock11111111111111111111111111111111' as Address, { owner: 'Sysvar1111111111111111111111111111111111111' as Address, executable: false, data: clock });
+    const { ata, rpc } = await chain(store, null);
+    const run = prepareV1SimpleFeed(deps(rpc), { authority: payer, ticker: 'SOLX', baseMint: c.baseMint, quoteMint: c.quoteMint, pools: [pool], recipes: ['native-bounded'],
+      policy, creatorCollateralTokenAccount: ata, ...FULL_SOL } as never);
+    if (ready) { await facts(run); continue; }
+    const error = await run.then(() => undefined, (e: unknown) => e) as beta.MimirClassicNativeNotReadyError;
+    expect(error).toBeInstanceOf(beta.MimirClassicNativeNotReadyError);
+    expect([error.readiness.ready, error.readiness.reason, error.readiness.readyAtUnixTs]).toEqual([false, 'stale-oracle', undefined]);
+  }
 });

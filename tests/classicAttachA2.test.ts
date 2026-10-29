@@ -84,7 +84,7 @@ const oneChar = await attach("native-bounded", ready, null, account(PROGRAM, loc
 assert.deepEqual(oneChar.instructions.map((ix) => [...ix.data]), native.instructions.map((ix) => [...ix.data]));
 for (const lock of [null, account(SYSTEM, lockData(key(40))), account(PROGRAM, new Uint8Array(160)),
   account(PROGRAM, lockData(key(40), 1, 0n)), account(PROGRAM, lockData(key(40), 2, 1n))]) await rejects(attach("native-bounded", ready, null, lock), "ACCOUNT_MALFORMED");
-for (const obs of [observation(NOW - 61n, [600n, 0n]), observation(NOW - 5n, [133n, 0n]), observation(NOW - 5n, [1_801n, 0n])]) {
+for (const obs of [observation(NOW - 1_801n, [600n, 0n]), observation(NOW - 5n, [133n, 0n]), observation(NOW - 5n, [1_801n, 0n])]) {
   await assert.rejects(attach("native-bounded", obs), (e: Error) => e instanceof MimirClassicNativeNotReadyError && e.code === "CLASSIC_NATIVE_NOT_READY");
 }
 await rejects(attach("bogus", ready), "INVALID_ARGUMENT");

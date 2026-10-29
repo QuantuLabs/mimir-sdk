@@ -2453,7 +2453,7 @@ await assert.rejects(() => creationFixture(1, [creator], "composite", addr(9), {
 assert.equal(cpmmNativeConversionWire.value, null, "a CPMM-native SOL conversion row is refused before any instruction is built");
 const staleCpmmObservation = new Uint8Array(4_075); { const v = new DataView(staleCpmmObservation.buffer);
   staleCpmmObservation.set([122, 174, 197, 53, 129, 9, 165, 132]); staleCpmmObservation[8] = 1; v.setUint16(9, 1, true);
-  staleCpmmObservation.set(addressBytes(cpmmPoolAddress), 11); v.setBigUint64(43, 600n, true); v.setBigUint64(83, 895n, true); v.setBigUint64(4_043, 900n, true); }
+  staleCpmmObservation.set(addressBytes(cpmmPoolAddress), 11); v.setBigUint64(43, 880n, true); v.setBigUint64(83, 895n, true); v.setBigUint64(4_043, 900n, true); }
 const cpmmDefaultWire = { value: null as string | null };
 const cpmmDefault = await creationFixture(1, [governanceAuthority], "classic", addr(9), { pools: [cpmmPool], simulationWire: cpmmDefaultWire, recipes: ["native-bounded"],
   allowCollateralFunding: true, nativeAccounts: [{ address: cpmmObservation, owner: cpmmProgram, data: staleCpmmObservation }] }).then(() => null, (error: unknown) => error);
@@ -3915,9 +3915,9 @@ console.log("probe and composition refusal tests passed");
 
 // A landed native-bounded activation resumes to its own reconciliation; the pre-sign gates never refuse our own landed state.
 {
-  const observationData = (pool: Address, age: bigint) => { const d = new Uint8Array(4_075); const v = new DataView(d.buffer);
+  const observationData = (pool: Address, age: bigint, oldest = 700n) => { const d = new Uint8Array(4_075); const v = new DataView(d.buffer);
     d.set([122, 174, 197, 53, 129, 9, 165, 132]); d[8] = 1; v.setUint16(9, 1, true); d.set(addressBytes(pool), 11);
-    v.setBigUint64(43, 700n, true); v.setBigUint64(83, 1000n - age, true); v.setBigUint64(4_043, 1000n - age, true); return d; };
+    v.setBigUint64(43, oldest, true); v.setBigUint64(83, 1000n - age, true); v.setBigUint64(4_043, 1000n - age, true); return d; };
   const native = (age: bigint, extra: Readonly<{ address: Address; owner: Address; data: Uint8Array<ArrayBuffer> }>[] = []) => ({ pools: [cpmmPool],
     recipes: ["native-bounded" as const], nativeAccounts: [{ address: cpmmObservation, owner: cpmmProgram, data: observationData(cpmmPoolAddress, age) }, ...extra] });
   const first = await creationFixture(1, [governanceAuthority], "classic", addr(9), native(5n));
@@ -3945,11 +3945,11 @@ console.log("probe and composition refusal tests passed");
     return { pool: { ...cpmmPool, pool, descriptorId: `cpmm-${i}`, canonicalPairKey: `cpmm-${i}`, baseVault: staticAccounts[0]!.address,
       quoteVault: staticAccounts[1]!.address, creation: { ...cpmmPool.creation, staticAccounts, observationState: observation } } as MimirBetaEligiblePool, observation };
   }));
-  const splitArgs = (age: bigint) => ({ pools: split.map(({ pool }) => pool), recipes: split.map(() => "native-bounded" as const),
-    nativeAccounts: split.map(({ pool, observation }) => ({ address: observation, owner: cpmmProgram, data: observationData(pool.pool, age) })) });
+  const splitArgs = (age: bigint, oldest?: bigint) => ({ pools: split.map(({ pool }) => pool), recipes: split.map(() => "native-bounded" as const),
+    nativeAccounts: split.map(({ pool, observation }) => ({ address: observation, owner: cpmmProgram, data: observationData(pool.pool, age, oldest) })) });
   const splitPlan = await creationFixture(1, [governanceAuthority], "classic", addr(9), splitArgs(5n));
   assert.deepEqual(splitPlan.plan.steps.map((step) => step.stepId), ["classic:proposal-init", "classic:activate", "classic:ready"]);
-  const notReady = await creationFixture(1, [governanceAuthority], "classic", addr(9), splitArgs(100n)).catch((error: unknown) => error);
+  const notReady = await creationFixture(1, [governanceAuthority], "classic", addr(9), splitArgs(100n, 880n)).catch((error: unknown) => error);
   assert.ok(notReady instanceof MimirClassicNativeNotReadyError && !notReady.activated && /^CLASSIC_NATIVE_NOT_READY:row 0/.test(notReady.message), String(notReady));
   const waiting = new MimirClassicNativeNotReadyError(notReady.readiness, true);
   assert.match(waiting.message, /^CLASSIC_NATIVE_NOT_READY:activation done; waiting for a fresh swap to publish: row 0/);

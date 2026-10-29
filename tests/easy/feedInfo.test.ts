@@ -58,4 +58,18 @@ assert.equal(recommendPools([{ exchange: "Orca", depth50Usdc: null }]), null);
 for (const bad of [NaN, -1, Infinity]) assert.equal(scoreFeed({ pools: [{ ...A, depth50Usdc: bad }] }), null, `depth ${bad}`);
 assert.equal(scoreFeed({ pools: [{ ...A, depthSlot: 1000n }], slot: 1151n }), null, "depth older than 150 slots");
 assert.ok(scoreFeed({ pools: [{ ...A, depthSlot: 1000n }], slot: 1150n }));
+// « Stays priced »: a native-bounded DLMM or CPMM row pauses while its pool is quiet; CLMM native, DUAL (temporal 6) and Default do not.
+{
+  const jup = { exchange: "meteora", depth50Usdc: 30_000, trades24h: 3_276, adapterType: 3 };
+  const dflt = scoreFeed({ pools: [{ ...jup, mode: 0 }] })!;
+  assert.deepEqual([dflt.score, dflt.band, dflt.pausesWhenQuiet, dflt.factors.stays], [71, "Strong", false, 1], "JUP-shaped single DLMM pool under Default keeps 71");
+  for (const adapterType of [2, 3]) {
+    const native = scoreFeed({ pools: [{ ...jup, adapterType, mode: 2 }] })!;
+    assert.deepEqual([native.pausesWhenQuiet, native.pauseCost, native.factors.stays, native.score], [true, 0, 0, 51], `adapter ${adapterType} native pauses when quiet`);
+  }
+  for (const row of [{ adapterType: 1, mode: 2 }, { adapterType: 3, mode: 2, temporalKind: 6 }]) {
+    const s = scoreFeed({ pools: [{ ...jup, ...row }] })!;
+    assert.deepEqual([s.pausesWhenQuiet, s.factors.stays, s.score], [false, 1, 71], JSON.stringify(row));
+  }
+}
 console.log("feedInfo OK");

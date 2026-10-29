@@ -1141,16 +1141,19 @@ export function mimirClassicNativeRowReadiness(a: Readonly<{ row: number; pool: 
       reason: dual === "STALE" ? "stale-oracle" : dual === "GAP" ? "interval-too-sparse" : "history-too-short" };
   }
   try {
-    const s = dlmm ? extractMeteoraDlmmNativeTwapSample({ oracleData: account.data, currentTimestamp: nowUnix, cluster: a.cluster })
+    const s = dlmm ? extractMeteoraDlmmNativeTwapSample({ oracleData: account.data, currentTimestamp: nowUnix, cluster: a.cluster,
+        activeId: new DataView(poolAccount.data.buffer, poolAccount.data.byteOffset, poolAccount.data.byteLength).getInt32(76, true) })
       : extractRaydiumClmmNativeTwapObservationSample({ observationState: account.data, expectedPoolState: addressBytes(pool.pool),
         currentTick: readRaydiumClmmPoolCurrentTick(poolAccount.data), nowTimestamp: nowUnix });
     const last = "newTimestamp" in s ? s.newTimestamp : s.latestTimestamp;
     return { ...base, ready: true, lastUpdate: last, ageSecs: nowUnix - last, maxEligibleSpanSecs: last - s.oldTimestamp, oldestSpanSecs: last - s.oldTimestamp };
   } catch (error) {
     if (!(error instanceof MimirNativeTwapUnavailableError)) betaError("PLAN_STALE", "native observation history is unsound", a.observation);
-    const { latestUnixTs, olderUnixTs } = (error as MimirNativeTwapUnavailableError).timestamps;
+    const { latestUnixTs, olderUnixTs, connectedUnixTs } = (error as MimirNativeTwapUnavailableError).timestamps;
     const last = latestUnixTs ?? 0n;
-    return { ...base, ready: false, lastUpdate: last, ageSecs: nowUnix - last, maxEligibleSpanSecs: null,
+    // DLMM with a fresh endpoint: ready once the connected history spans 240 s, assuming trading continues; none when stale.
+    const readyAt = dlmm && connectedUnixTs !== undefined && nowUnix - last <= 120n ? connectedUnixTs + BigInt(METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS) : undefined;
+    return { ...base, ready: false, ...(readyAt === undefined ? {} : { readyAtUnixTs: readyAt }), lastUpdate: last, ageSecs: nowUnix - last, maxEligibleSpanSecs: null,
       oldestSpanSecs: olderUnixTs === null ? 0n : last - olderUnixTs, reason: (error as MimirNativeTwapUnavailableError).reason };
   }
 }
@@ -1335,14 +1338,18 @@ export function mimirClassicNativeRebuild(adapterType: number, readiness: MimirC
   Readonly<{ state: MimirClassicNativeRebuildState; aboutSecs: bigint | null }> {
   if (readiness.ready && readiness.ageSecs >= 0n) return { state: "ready", aboutSecs: 0n };
   if (readiness.reason === "stale-oracle" || readiness.reason === "missing-oracle" ||
-      readiness.ageSecs > BigInt(METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS)) return { state: "waiting-for-activity", aboutSecs: null };
+      readiness.ageSecs > (adapterType === 3 ? 120n : BigInt(METEORA_DLMM_NATIVE_TWAP_MAX_LAST_UPDATE_AGE_SECS))) return { state: "waiting-for-activity", aboutSecs: null };
   if (adapterType !== 3) return { state: "history-rebuilding", aboutSecs: null };
   const span = readiness.reason === "history-too-short" ? readiness.oldestSpanSecs : 0n;
   const window = BigInt(METEORA_DLMM_NATIVE_TWAP_MIN_WINDOW_SECS);
   return { state: "history-rebuilding", aboutSecs: span >= window ? null : window - span };
 }
 
-/** Program-parity CPMM native-history readiness: a non-latest entry with raw span in [134, 1800] s and last update <= 60 s old. */
+/**
+ * Program-parity CPMM native-history readiness (e9e904e `native_cpmm_history_ready`): an entry with span in [134, 1800] s before the end,
+ * where the end is the last update, or now once the last update is > 60 s old. `readyAtUnixTs`: the oldest entry under 134 s + 134, when no
+ * entry is eligible yet; none when no entry is within 1800 s.
+ */
 export function mimirClassicCpmmNativeReadiness(data: Uint8Array, nowUnix: bigint, dual = false): Omit<MimirClassicNativeReadiness, "row" | "observation"> {
   if (data.length !== 4_075) return betaError("ACCOUNT_MALFORMED", "CPMM observation length");
   if (dual && mimirCpmmObservationCanonicalEmpty(data)) {
@@ -1354,7 +1361,8 @@ export function mimirClassicCpmmNativeReadiness(data: Uint8Array, nowUnix: bigin
   if (latest >= 100 || created === 0n || created > lastUpdate || lastUpdate > nowUnix || lastUpdate - created >= 15n) {
     return betaError("PLAN_STALE", "CPMM observation history is unsound");
   }
-  let previous = 0n; let oldest = 0n; let maxEligible: bigint | null = null;
+  const end = nowUnix - lastUpdate > 60n ? nowUnix : lastUpdate;
+  let previous = 0n; let oldest = 0n; let maxEligible: bigint | null = null; let recent: bigint | null = null;
   for (let step = 1; step <= 100; step += 1) {
     const i = (latest + step) % 100; const t = ts(i);
     if (t === 0n) {
@@ -1363,12 +1371,13 @@ export function mimirClassicCpmmNativeReadiness(data: Uint8Array, nowUnix: bigin
     }
     if (t <= previous || t > lastUpdate) betaError("PLAN_STALE", "CPMM observation history is unsound");
     if (oldest === 0n) oldest = t;
-    const span = lastUpdate - t;
-    if (i !== latest && span >= 134n && span <= 1_800n && (maxEligible === null || span > maxEligible)) maxEligible = span;
+    const span = end - t;
+    if (span >= 134n && span <= 1_800n && (maxEligible === null || span > maxEligible)) maxEligible = span;
+    if (span < 134n && recent === null) recent = t;
     previous = t;
   }
-  const ageSecs = nowUnix - lastUpdate;
-  return { ready: maxEligible !== null && ageSecs <= 60n, lastUpdate, ageSecs, maxEligibleSpanSecs: maxEligible, oldestSpanSecs: lastUpdate - oldest };
+  return { ready: maxEligible !== null, ...(maxEligible === null && recent !== null ? { readyAtUnixTs: recent + 134n } : {}),
+    lastUpdate, ageSecs: nowUnix - lastUpdate, maxEligibleSpanSecs: maxEligible, oldestSpanSecs: end - oldest };
 }
 
 /**

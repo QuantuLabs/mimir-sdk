@@ -58,7 +58,7 @@ assert.deepEqual([fresh.leg.eligible, fresh.leg.reason, fresh.leg.nativeAgeSecs,
 const fallback = await run([swap]);
 assert.deepEqual([fallback.leg.eligible, fallback.leg.lastActivitySlot, fallback.leg.activityAgeSlots, fallback.reads, fallback.calls],
   [true, 895n, 5n, 1, ["cohort", "gsfa"]], "a ready native observation is judged on the transaction proof after the cohort");
-const notReady = await run([swap], 50, oracleAt([[400n, 300n], [250n, 150n], [130n, 90n]]));
+const notReady = await run([swap], 50, oracleAt([[400n, 300n], [250n, 150n], [130n, 121n]]));
 assert.deepEqual([notReady.leg.reason, notReady.reads, notReady.calls], ["native-not-ready", 0, ["cohort"]], "native-not-ready needs no transaction history");
 const unproven = await run([]);
 assert.deepEqual([unproven.leg.reason, unproven.calls], ["activity-unproven", ["cohort", "gsfa"]], "no proof stays unproven");

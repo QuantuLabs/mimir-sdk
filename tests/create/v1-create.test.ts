@@ -13,6 +13,7 @@ import * as Definition from '../../src/v1/definition.js';
 import * as Decoders from '../../src/v1/decoders.js';
 import * as Reconciliation from '../../src/beta/reconciliation.js';
 import { fixtureAddress, makeBetaCaptureFixture } from '../fixtures/betaCaptureFixtures.js';
+import { withReadyNativeHistory } from '../fixtures/nativeReadyHistory.js';
 import { SolCreationContext } from '../../src/create/creation-context.js';
 import { USDC_QUOTE_MINT } from '../../src/create/helpers.js';
 import { MEDIA_MEMO_PROGRAM } from '../../src/create/helpers.js';
@@ -230,6 +231,7 @@ it('V1 all-new composite journey reviews the first child CREATE_CLASSIC and proj
   if (!store.has(c.baseMint)) store.set(c.baseMint, mint(9));
   if (!store.has(c.quoteMint)) store.set(c.quoteMint, mint(6));
   await classicAt(store, 'reference_usdc_cpmm_m0', addr(63));
+  withReadyNativeHistory(store, 9n);
   const rpc = await chain(store);
   const identity = { asset: addr(70), agentUri: '' };
   const input = { authority: payer, ticker: 'NEWB', quoteMint: c.quoteMint, displayName: '', policy: compositePolicy, identity,

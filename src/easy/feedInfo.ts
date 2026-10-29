@@ -142,8 +142,10 @@ export type FeedScore = {
   band: "Excellent" | "Strong" | "Good" | "Fair" | "Thin";
   /** USDC to move the feed 50 bps. */
   costToMove: number;
-  /** USDC to force Degraded on the default spot path; null with one exchange (no dispersion pause). */
+  /** USDC to force Degraded on the default spot path; null with one exchange (no dispersion pause); 0 when `pausesWhenQuiet`. */
   pauseCost: number | null;
+  /** True when a native-bounded Meteora DLMM or Raydium CPMM row pauses while its pool is quiet. */
+  pausesWhenQuiet: boolean;
   exchanges: number;
   /** Each in [0, 1]. */
   factors: { depth: number; stays: number; exchanges: number; activity: number };
@@ -202,7 +204,8 @@ export function scoreFeed(input: { pools: readonly ScorePool[]; capBps?: number;
   const sum = (k: number) => reps.slice(0, k).reduce((a, b) => a + b, 0);
   const M = G % 2 ? sum((G + 1) / 2) : Math.min(2 * sum(G / 2), sum(G / 2 + 1));
   const P = G === 1 ? Infinity : reps[0]! * (G === 2 ? 2 : 1) * capBps / 50;
-  const factors = { depth: logScale(M), stays: G === 1 ? 1 : logScale(P), exchanges: Math.min(G, 3) / 3, activity: Math.min(...pools.map(activityOf)) };
+  const pausesWhenQuiet = pools.some((p) => p.mode === 2 && p.temporalKind !== 6 && (p.adapterType === 2 || p.adapterType === 3));
+  const factors = { depth: logScale(M), stays: pausesWhenQuiet ? 0 : G === 1 ? 1 : logScale(P), exchanges: Math.min(G, 3) / 3, activity: Math.min(...pools.map(activityOf)) };
   const gate = clamp(factors.depth / 0.25);
   const intent = input.fit?.intent ?? {};
   const verdict = marketFit(input.fit?.definition ?? { kind: "classic", quote: input.quote, variant: input.fit?.variant,
@@ -216,7 +219,7 @@ export function scoreFeed(input: { pools: readonly ScorePool[]; capBps?: number;
     : verdict.reason === "CONFIDENCE" ? `conf ${verdict.limits.confBps ?? pools[0]!.confBps} > ${verdict.limits.parentMaxConfBps}`
     : fit === false ? verdict.reason : null;
   const score = Math.round(100 * (0.5 * factors.depth + gate * (0.2 * factors.stays + 0.15 * factors.exchanges + 0.15 * factors.activity)));
-  return { score, band: band(score), costToMove: M, pauseCost: Number.isFinite(P) ? P : null, exchanges: G, factors,
+  return { score, band: band(score), costToMove: M, pauseCost: pausesWhenQuiet ? 0 : Number.isFinite(P) ? P : null, pausesWhenQuiet, exchanges: G, factors,
     marketFit: { fit, eligible, confFloorBps, reason }, fitVerdict: verdict };
 }
 

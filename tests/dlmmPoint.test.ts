@@ -64,7 +64,8 @@ const oracle = (latest: number, samples: readonly (readonly [bigint, bigint])[],
 };
 const hist = [[T + 600n, T + 690n], [T + 700n, T + 790n], [T + 800n, T + 890n], [T + 900n, T + 990n]] as const;
 assert.equal(classifyMeteoraDlmmDualReadiness(oracle(3, hist), T + 1_000n), "ready");
-assert.equal(classifyMeteoraDlmmDualReadiness(oracle(3, hist), T + 1_051n), "STALE");
+for (const now of [T + 1_051n, T + 1_110n]) assert.equal(classifyMeteoraDlmmDualReadiness(oracle(3, hist), now), "ready", "a 61–120 s tail extends to now (e9e904e)");
+assert.equal(classifyMeteoraDlmmDualReadiness(oracle(3, hist), T + 1_111n), "STALE");
 assert.equal(classifyMeteoraDlmmDualReadiness(oracle(2, hist.slice(1)), T + 1_000n), "INSUFFICIENT");
 assert.equal(classifyMeteoraDlmmDualReadiness(oracle(3, [hist[0], [T + 700n, T + 790n], [T + 950n, T + 960n], [T + 970n, T + 990n]]), T + 1_000n), "GAP");
 assert.equal(classifyMeteoraDlmmDualReadiness(oracle(3, hist), T + 900n), "INVALID");
