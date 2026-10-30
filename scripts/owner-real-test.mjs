@@ -1,5 +1,5 @@
 // Owner real test: plan through the Mimir API, confirm, create one feed on mainnet, read it back through the API.
-// MIMIR_KEYPAIR=<keypair.json> [MIMIR_RPC=<rpc>] [MIMIR_AFTER='<json>'] node scripts/owner-real-test.mjs <mint> [ticker]
+// MIMIR_KEYPAIR=<keypair.json> MIMIR_RPC=<rpc> [MIMIR_AFTER='<json>'] node scripts/owner-real-test.mjs <mint> [ticker]
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { Mimir } from "@quantulabs/mimir-sdk";
@@ -7,13 +7,14 @@ import { Mimir } from "@quantulabs/mimir-sdk";
 const [mint, ticker] = process.argv.slice(2);
 if (!mint) { console.error("usage: node scripts/owner-real-test.mjs <mint> [ticker]"); process.exit(1); }
 if (!process.env.MIMIR_KEYPAIR) { console.error("MIMIR_KEYPAIR is required (path to your keypair json)."); process.exit(1); }
+if (!process.env.MIMIR_RPC) { console.error("MIMIR_RPC is required (your RPC URL): creation finds pools and sends through it."); process.exit(1); }
 
 const wallet = JSON.parse(readFileSync(process.env.MIMIR_KEYPAIR, "utf8"));
 const after = process.env.MIMIR_AFTER ? JSON.parse(process.env.MIMIR_AFTER) : undefined;
 const sol = (l) => `${(Number(l) / 1e9).toFixed(6)} SOL`;
 const args = { mint, ticker, after };
 
-const plan = await new Mimir({ wallet }).createFeed({ ...args, dryRun: true });
+const plan = await new Mimir({ wallet, rpc: process.env.MIMIR_RPC }).createFeed({ ...args, dryRun: true });
 console.log(`ticker: ${plan.ticker}`);
 console.log(`feed:   ${plan.feed}`);
 console.log(`pools:  ${plan.pools.map((p) => `${p.venue} ${p.pool}`).join("\n        ")}`);

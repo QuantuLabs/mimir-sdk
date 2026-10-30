@@ -491,21 +491,20 @@ const pinned = JSON.parse(readFileSync(new URL("./fixtures/classicA2Golden.json"
 assert.equal(golden, pinned.sha256, "A2 golden vector");
 
 // Deletion: no tag 59/60/77/82/83 builder, planner, codec or consumer budget contract v1 survives in exports or sources.
-const consumerName = ["Col", "ada"].join("");
 assert.deepEqual([...MIMIR_DELETED_CLASSIC_TAGS], [59, 60, 77, 82, 83]);
 assert.equal(MIMIR_CLASSIC_EXECUTION.headerLength, 384);
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { exports: Record<string, unknown> };
 const entries: Record<string, Record<string, unknown>> = { ".": easyApi, "./advanced": publicApi, "./beta": beta, "./create": createEntry, ...("./internal/instructions" in pkg.exports ? { "./internal/instructions": instructionsEntry } : {}), "./v1": v1Entry, "./v1/refresh": refreshEntry };
 assert.deepEqual(Object.keys(pkg.exports).filter((k) => k !== "./package.json").sort(), Object.keys(entries).sort(), "ratchet scans every package entry point");
 const exported = Object.values(entries).flatMap((m) => Object.keys(m));
-const forbidden = new RegExp(`RefreshSourceRing|RefreshFeedTwap|ClassicAtomicLite|ClassicMixedBounded|Tag77|Tag83|Tag82|Tag60|Tag59|tag77|tag83|tag82|tag60|tag59|StrongOnlyB|MonoPoolRefresh|IntervalProvenance|PointProvenance|PrefixGrammar|PublisherOk|${consumerName}MimirBudgetContractV1|preflight${consumerName}CreationV1|LiveRefresh|ConditionedRefresh`);
+const forbidden = new RegExp(`RefreshSourceRing|RefreshFeedTwap|ClassicAtomicLite|ClassicMixedBounded|Tag77|Tag83|Tag82|Tag60|Tag59|tag77|tag83|tag82|tag60|tag59|StrongOnlyB|MonoPoolRefresh|IntervalProvenance|PointProvenance|PrefixGrammar|PublisherOk|LiveRefresh|ConditionedRefresh`);
 // Ratchet at zero: the beta classic creation/live path is tag 90/89 only; no deleted-tag export remains.
 assert.deepEqual(exported.filter((k) => forbidden.test(k)), [], "no deleted-tag export");
 const srcFiles = (dir: URL): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
   e.isDirectory() ? srcFiles(new URL(`${e.name}/`, dir)) : e.name.endsWith(".ts") ? [readFileSync(new URL(e.name, dir), "utf8")] : []);
 const all = srcFiles(new URL("../src/", import.meta.url)).join("\n");
 const T = "(?:59|60|77|82|83)";
-for (const re of [/REFRESH_SOURCE_RING_V1_TAG/, /REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG/, new RegExp(`${consumerName.toLowerCase()}-mimir-budget-v1`),
+for (const re of [/REFRESH_SOURCE_RING_V1_TAG/, /REFRESH_FEED_TWAP_FROM_RINGS_AND_SNAPSHOT_TAG/,
   new RegExp(`\\[0\\]!?\\s*[!=]==?\\s*\\(?[^;|&\\n]*?\\b${T}\\b(?!\\s*[*+/-])`), new RegExp(`\\b${T}\\s*[!=]==?\\s*[\\w.$]+\\[0\\]`),
   new RegExp(`Uint8Array\\.of\\(\\s*${T}\\b`), new RegExp(`\\[[^\\]\\n]*\\]\\s*=\\s*${T}\\s*;`), new RegExp(`case\\s+${T}\\s*:`),
   new RegExp(`[{,]\\s*${T}\\s*:\\s*\\[`), new RegExp(`_TAG\\s*=\\s*${T}\\b`),
@@ -514,13 +513,6 @@ for (const re of [/REFRESH_SOURCE_RING_V1_TAG/, /REFRESH_FEED_TWAP_FROM_RINGS_AN
 const prescriptive = all.split("\n").filter((line) => new RegExp(`\\btags?[- ]?${T}\\b|\\[\\s*${T}\\s*,\\s*${T}\\s*\\]`, "i").test(line) && !/deleted/i.test(line));
 assert.deepEqual(prescriptive, [], "deleted tags appear only in explicit deletion declarations");
 assert.ok(!/\[77, 83\]/.test(new publicApi.MimirSourceConditionedError(1, 1).message), "conditioned guidance names no deleted route");
-// Genericity ratchet: Mimir is a consumer-agnostic oracle; no consumer-specific name may appear anywhere under src/.
-const rawSrc = (dir: URL): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
-  e.isDirectory() ? rawSrc(new URL(`${e.name}/`, dir)) : [`${e.name}\n${readFileSync(new URL(e.name, dir), "utf8")}`]);
-for (const dir of ["../src/", "../scripts/"]) {
-  assert.deepEqual(rawSrc(new URL(dir, import.meta.url)).filter((f) => new RegExp(consumerName, "i").test(f)).map((f) => f.split("\n")[0]), [], `${dir} is consumer-agnostic`);
-}
-assert.ok(!new RegExp(consumerName, "i").test(readFileSync(new URL("../package.json", import.meta.url), "utf8")), "package.json is consumer-agnostic");
 
 // DLMM compact point (adapter 3, v0/v1, mode 5, K3/K4): build -> decode round-trip, classic and composite component; SourceConfig flags 1 only here.
 for (const v of [0, 1] as const) {

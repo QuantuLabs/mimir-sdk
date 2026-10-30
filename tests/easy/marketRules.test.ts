@@ -57,7 +57,7 @@ assert.equal(MARKET_RULES.converterRecipes, MIMIR_CLASSIC_ADMITTED_CONVERTER_REC
 assert.equal(fit(N()).rules, "87607828");
 assert.equal(fit(N(), withRules((r) => { r.revision = "next"; })).rules, "next");
 
-// Authenticated caps are intersected with 3× / 10× D50, never a replacement (mixed_bounded.rs:34-35; collateral_vnext.rs:5555-5567).
+// Authenticated caps are intersected with 3× / 10× D50, never a replacement (mixed_bounded.rs:34-35).
 const capped = fit(edit(PT(), (k) => { k.c.capacity = { ...OI, d50Usdc6: 100_000_000n, positionUsdc6: 500_000n, marketUsdc6: 2_000_000n }; }));
 assert.deepEqual([capped.status, capped.failures, capped.limits.positionCapUsdc6, capped.limits.marketCapUsdc6],
   ["not-as-is", ["ACTIVATION_CAPACITY", "TRADE_CAPACITY"], 500_000n, 2_000_000n], "0.5 USDC cap: activation 0.5 < 1, trade 1 > 0.5");

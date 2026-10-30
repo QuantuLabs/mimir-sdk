@@ -2,7 +2,7 @@
 
 > TypeScript SDK (`@quantulabs/mimir-sdk`) for Mimir, a Solana oracle that calculates token and index prices onchain from liquidity-pool accounts. One client: `new Mimir(opts?)`. Mainnet program id: `hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR`. Status: beta.
 
-Root exports: `Mimir` and `MimirError`. Options: `wallet?` (64-byte secret key, base58, web3.js Keypair, CryptoKeyPair, @solana/kit signer, Wallet Standard wallet, wallet-adapter, or `{ address, sign(step) }`; Transaction v1 only), `rpc?` (RPC mode: everything on your RPC, zero Mimir API calls; without it reads use the free keyless Mimir API and transactions Solana's public RPC, which refuses browsers: pass your own `rpc` to send transactions). Properties: `address`, `mode` ("api" | "rpc"), `canWrite`.
+Root exports: `Mimir` and `MimirError`. Options: `wallet?` (64-byte secret key, base58, web3.js Keypair, CryptoKeyPair, @solana/kit signer, Wallet Standard wallet, wallet-adapter; Transaction v1 only), `rpc?` (RPC mode: everything on your RPC, zero Mimir API calls; without it reads use the free keyless Mimir API and transactions Solana's public RPC, which refuses browsers: pass your own `rpc` to send transactions). Properties: `address`, `mode` ("api" | "rpc"), `canWrite`.
 
 Methods: `price(tickerOrFeed)`, `prices(list)` (input order), `watch(list, onPrice, onError?, { intervalMs? })` (polls one batch request, default 5 s, min 2 s; returns unsubscribe), `createFeed({ mint, ticker?, quote?, pools?, require?, variant?, onStep?, dryRun?, skipSend?, payer?, resume?, signed? })` → `{ state: "ready", ticker, feed, price, signatures, cost }`, `createIndex({ ticker, components: { TICKER: quantity }, dryRun? })`, `withFreshPrice(feeds, instructions, { payer?, simulate? })` (same instruction type back), `sign(step)` (browser half of `skipSend`).
 
@@ -30,7 +30,7 @@ const stop = mimir.watch(["SOL", "TSLAX"], (p) => console.log(p.ticker, p.price,
 setTimeout(stop, 60_000);
 ```
 
-**3. Create a feed** (Node; in a browser pass the connected wallet: `new Mimir({ wallet })`)
+**3. Create a feed** (Node; in a browser pass the connected wallet and your RPC: `new Mimir({ wallet, rpc })`)
 
 ```ts
 import { Mimir } from "@quantulabs/mimir-sdk";
@@ -61,7 +61,7 @@ const tx = new Transaction().add(...await mimir.withFreshPrice("SOL", [yourInstr
 ```
 
 Variants, one line each:
-- **Dry run:** `await mimir.createFeed({ mint, dryRun: true })` returns the steps, the approvals and the full SOL cost; it needs no wallet and signs nothing.
+- **Dry run:** `await mimir.createFeed({ mint, dryRun: true })` returns the steps, the approvals and the full SOL cost; it needs `rpc` but no wallet, and signs nothing.
 - **RPC mode:** `new Mimir({ rpc })` reads and finds pools on your RPC only, with zero Mimir API calls.
 - **Server + browser:** the server calls `createFeed({ mint, skipSend: true, payer })` and returns the next unsigned step; the browser signs it with `mimir.sign(step)` and posts it back with `resume` and `signed` (below).
 
@@ -70,7 +70,7 @@ Variants, one line each:
 - [README](README.md): the snippets, modes, creation, errors, onchain reading
 - [Quickstart](docs/QUICKSTART.md): the `Price` fields and onchain paths
 - [AGENTS.md](AGENTS.md): rules for coding agents integrating Mimir
-- [Advanced entry points](docs/ADVANCED.md): `./advanced` (every 0.7 name), `./v1` and `./beta`, which may change
+- [Advanced entry points](docs/ADVANCED.md): `./advanced` (every exported name), `./v1` and `./beta`, which may change
 
 ## Optional
 

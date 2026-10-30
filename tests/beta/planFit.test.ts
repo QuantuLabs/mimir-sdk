@@ -189,7 +189,7 @@ assert.deepEqual([fit7.intents.default.policy!.minCoverageBps, fit7.intents.defa
 assert.ok(!p2.verdict.failures.includes("POLICY_INVALID"), "P7");
 
 // P8: PumpSwap USDC point. Live budget min(3·D50, LP cap seed × min(kappa 1000, maxTraderOi 2000)) and market 10·D50, never F/10
-// (mixed_bounded.rs:34-35, lib.rs:2005, collateral_vnext.rs:5555-5567; wrapper state.rs:3823-3843). At the reference seed 2 the LP cap
+// (mixed_bounded.rs:34-35). At the reference seed 2 the LP cap
 // is 0.2 USDC < the 1 USDC trade: every point market is Not as is under the 2/1 reference (SPEC §3b), whatever its depth.
 const PUMP = await made("pumpswap", 10);
 const pump = (depth: bigint): PlanFitPlan => ({ pools: [{ ...PUMP.pool, minDepthTo50BpsNative: depth }], quote: "USDC", programId: HBYR, variant: 0 });

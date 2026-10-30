@@ -23,11 +23,11 @@ Every error the SDK throws is a `MimirError` with `code`, `message`, `hint` and 
 | `REVIEW_CHANGED` | The wallet edited the transaction beyond the network fee; nothing was sent | never | Use a wallet that signs as is |
 | `EXPIRED` | The approval was too slow, or the blockhash expired | now | Call again with `after: error.signatures` |
 | `PENDING` | A step was sent and its outcome is unknown | later | Call again with `after: error.signatures`; the COLA bought is reused. Never re-sign the step by hand. |
-| `NOT_FOUND`, `TICKER_NOT_FOUND` | Unknown feed or ticker, a mint that is not a token, or a pool that does not hold the mint (« … is not a pool of … ») | never | Check the ticker, address, mint or pools |
+| `NOT_FOUND`, `TICKER_NOT_FOUND` | Unknown feed or ticker (`NOT_FOUND` through the API; `TICKER_NOT_FOUND`, or `WRONG_OWNER` for an address that is not a feed, through your RPC), a mint that is not a token, or a pool that does not hold the mint (« … is not a pool of … ») | never | Check the ticker, address, mint or pools |
 | `TOKEN_AMBIGUOUS` | Several verified tokens share the symbol you gave | never | Pass the mint you mean |
 | `FEED_EXISTS` | The token already has a feed (`error.feeds`) | never | Use that feed, or pass `variant: "new"` |
 | `NO_POOL` | No eligible pool, or no pool set meets `require` | never | Pass other `pools`, or relax `require` |
-| `UNPRICEABLE` | The pools cannot make a price right now | later | Try later, or choose other pools |
+| `UNPRICEABLE` | The first price would not be fresh: a pool, or an index component, cannot price right now. COLA already bought stays in the wallet. | never | Choose other pools or components, or call again with `after: error.signatures` once each one prices (`simulatePrice` shows `"fresh"`) |
 | `TICKER_TAKEN` | The ticker, or all 20 automatic candidates, are claimed | never | Pass another `ticker` |
 | `INSUFFICIENT_SOL` | The payer cannot fund this step and the next | later | Fund the wallet, then call again; a dry run gives the cost |
 | `SWAP_UNAVAILABLE` | The COLA purchase route could not be built | later | Try again later |
@@ -36,8 +36,8 @@ Every error the SDK throws is a `MimirError` with `code`, `message`, `hint` and 
 | `CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT` | The pools' recipes cannot give enough bounded evidence | never | Use the same recipe on every pool: all `default`, or `native-bounded` on every venue |
 | `COMPOSITE_CHILD_MULTI_ROW` | An index component is a classic feed with several pools, and its mint has no single-pool feed | never | Create one with `createFeed({ mint, pools: [onePool] })`, then use it |
 | `INVALID_INPUT` | A bad argument: an `rpc` that is not an http(s) URL, an index component that is not a live classic feed, fewer than 2 or more than 5 components, refreshes above 1,400,000 compute units | never | Fix the argument; for an index, [create the missing component feed](./CREATE.md#index-components) first |
-| `RATE_LIMITED`, `CAPACITY`, `UPSTREAM_UNAVAILABLE` | The Mimir API is busy or down | later | Wait for `Retry-After`, or pass your own `rpc` |
-| `RPC` | The RPC failed | later | Retry, or use another RPC |
+| `RATE_LIMITED`, `CAPACITY`, `UPSTREAM_UNAVAILABLE` | The Mimir API is busy | later | Wait for `Retry-After`, or pass your own `rpc` |
+| `RPC` | The RPC failed, or the Mimir API is unreachable | later | Retry, or use another RPC |
 | `PLAN_STALE` | A pool moved while the refresh was prepared | now | Rebuild and resend |
 | `UNKNOWN` | Anything else | — | Read `message` and `hint` |
 

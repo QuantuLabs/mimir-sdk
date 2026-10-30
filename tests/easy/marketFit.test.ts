@@ -147,7 +147,7 @@ t("F2 multi-pool proven conf", () => {
 });
 t("F3 DUAL 3·D50", () => {
   const dual = () => edit(N(), (k) => { (k.d.rows[0] as { temporalKind?: number }).temporalKind = 6; k.c.existing = false; k.c.capacity = { ...OI, d50Usdc6: 10_000_000n }; });
-  // Activation is clamped to the normalized cap too: min(12,500, 30) < 250 (collateral_vnext_oracle.rs:193-219).
+  // Activation is clamped to the normalized cap too: min(12,500, 30) < 250.
   const r = no(dual(), "ACTIVATION_CAPACITY", "F3 activation 30 < 250");
   assert.ok(r.failures.includes("TRADE_CAPACITY") && r.missing.includes("MISSING_CAPACITY"), "F3 trade 50 > 30; DUAL native arm cap unknown");
   assert.deepEqual([r.limits.positionCapUsdc6, r.limits.activationDepthUsdc6], [30_000_000n, 30_000_000n]);

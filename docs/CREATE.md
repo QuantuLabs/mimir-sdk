@@ -2,6 +2,8 @@
 
 The short version is in the [README](../README.md#create-a-feed). This page has the details: what happens, every option, wallets, resuming, and the server + browser split.
 
+Creation needs `rpc`, `dryRun` included: `new Mimir({ wallet, rpc })`.
+
 ## What happens
 
 ```text
@@ -50,7 +52,7 @@ All fees are set on chain by the protocol admin and read at each creation, so th
 | `dryRun` | Return the plan and cost; send nothing. Needs no wallet. |
 | `skipSend`, `payer`, `resume`, `signed` | [Server + browser split](#server--browser-build-on-the-server-sign-in-the-browser) |
 
-The result is `{ state: "ready", ticker, feed, price, signatures, cost }`: `price` as in [Read a price](../README.md#read-a-price), `signatures` each step's `{ kind, signature, slot }`, `cost` what the wallet spent, `{ sol, lamports }`.
+The result is `{ state: "ready", ticker, feed, price, signatures, cost }`: `price` as in [Read a price](../README.md#read-a-price), `signatures` each step's `{ kind, signature, slot }`, `cost` what the wallet spent, `{ sol, lamports }` (`"0"` in the server + browser split, which does not track it).
 
 Display name, image and categories are managed in the [Mimir App](https://app.mimirfeeds.io).
 
@@ -66,11 +68,13 @@ Display name, image and categories are managed in the [Mimir App](https://app.mi
 
 No match gives `COMPOSITE_CHILD_MULTI_ROW` (the feed has several pools) or `INVALID_INPUT` (not a live classic feed): [ERRORS.md](./ERRORS.md).
 
+Every component must have a fresh price when the index is created; otherwise the creation stops with `UNPRICEABLE` before the index is written. The COLA already bought stays in the wallet: call again with `after: error.signatures` once each component prices.
+
 | `createIndex` option | Meaning |
 |---|---|
 | `ticker` | The index ticker (required), 1–12 of `A-Z0-9` |
 | `components` | `{ [tickerFeedOrMint]: quantity }`: each component and its quantity in the basket |
-| `quote` | `"USDC"` (default) or `"SOL"` |
+| `quote` | `"USDC"` (default) or `"SOL"`. Each component must be quoted in the index's quote or in SOL; a USDC index converts SOL-quoted components. |
 | `dryRun` | Return the plan and cost, with `activationFeeLamports`; send nothing |
 | `onStep`, `after` | As in `createFeed` |
 
@@ -78,7 +82,7 @@ An index refresh that records a new price pays a refresh fee in SOL.
 
 ## Which wallet can I pass?
 
-Any signer that can sign Transaction v1: a 64-byte secret key (CLI key file as JSON, `Uint8Array` or base58), a web3.js `Keypair`, a WebCrypto Ed25519 `CryptoKeyPair`, a `@solana/kit` signer, a Wallet Standard wallet (wallet-adapter: `useWallet().wallet`), or your own `{ address, sign(step) }`. Others are refused with `WALLET_UNSUPPORTED`.
+Any signer that can sign Transaction v1: a 64-byte secret key (CLI key file as JSON, `Uint8Array` or base58), a web3.js `Keypair`, a WebCrypto Ed25519 `CryptoKeyPair`, a `@solana/kit` signer, a Wallet Standard wallet (wallet-adapter: `useWallet().wallet`). Others are refused with `WALLET_UNSUPPORTED`.
 
 ## Resume after an interruption
 
@@ -92,6 +96,7 @@ try {
   await mimir.createFeed({ mint });
 } catch (e) {
   if (e instanceof MimirError && e.signatures?.length) await mimir.createFeed({ mint, after: e.signatures });
+  else throw e;
 }
 ```
 

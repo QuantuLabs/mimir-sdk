@@ -105,7 +105,7 @@ const stop = mimir.watch(["SOL", "TSLAX"], (p) => console.log(p.ticker, p.price,
 setTimeout(stop, 60_000);
 ```
 
-Errors go to the third argument; one with `retry: "never"` stops the watch.
+Errors go to the third argument; one with `retry: "never"` stops the watch. The list is read as one batch, so an unknown ticker stops it too.
 
 ## Use a price in a program
 
@@ -130,7 +130,7 @@ Your program must check the feed's owner, its pin, the refresh just before it, f
 
 ## Create a feed
 
-`createFeed` creates a classic feed for any token mint, with its first price, in two wallet approvals.
+`createFeed` creates a classic feed for any token mint, with its first price, in two wallet approvals. Creation needs `rpc`: the SDK finds the pools and sends through it.
 
 ```ts
 import { Mimir } from "@quantulabs/mimir-sdk";

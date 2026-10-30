@@ -215,7 +215,7 @@ const instructions = [
 2. Through the Instructions sysvar, the Mimir refreshes sit just before it: with k feeds, at relative positions −k to −1, in the order given.
 3. The price's status, then its own limits.
 
-The [README](../README.md#read-the-price-onchain) has the full checklist and offsets; the [cookbook](https://github.com/QuantuLabs/mimir-cookbook) has consumer programs.
+[ONCHAIN.md](./ONCHAIN.md) has the full checklist and offsets; the [cookbook](https://github.com/QuantuLabs/mimir-cookbook) has consumer programs.
 
 A token feed refresh carries no Mimir fee. An index refresh that records a new price pays a refresh fee in SOL ([Fees](https://mimirfeeds.io/docs/guides/fees.html)).
 
@@ -262,7 +262,7 @@ sequenceDiagram
 - **Recipes:** chosen per pool (native-bounded, else current-point, else default); `recipe` overrides. Interval recipes throw `NOT_SUPPORTED` for now.
 - **The COLA purchase** uses Jupiter's keyless `GET /swap/v2/build` (public, rate-limited). Every build is checked and simulated before you sign.
 
-Options, wallets, resume and the server + browser split: [README, Create a feed](../README.md#create-a-feed).
+Options, wallets, resume and the server + browser split: [CREATE.md](./CREATE.md).
 
 ## Errors
 
@@ -289,7 +289,7 @@ Every error is a `MimirError` with `code`, `name`, `retry` and `hint`. `MimirErr
 | `RPC` | The RPC failed |
 | `EXPIRED` | The blockhash expired |
 | `PLAN_STALE` | A pool moved while the refresh was prepared |
-| `TICKER_TAKEN`, `UNPRICEABLE`, `INSUFFICIENT_SOL`, `SWAP_UNAVAILABLE`, `REVIEW_CHANGED`, `NOT_SUPPORTED` | Creation errors (see the README) |
+| `TICKER_TAKEN`, `UNPRICEABLE`, `INSUFFICIENT_SOL`, `SWAP_UNAVAILABLE`, `REVIEW_CHANGED`, `NOT_SUPPORTED` | Creation errors ([ERRORS.md](./ERRORS.md)) |
 | `UNKNOWN` | Anything else |
 
 Program errors keep their numeric code and name. Without program logs, `MimirError.from(error, { instructions })` attributes a custom error to Mimir only when Mimir is the instruction at the failing index.

@@ -1,7 +1,7 @@
 import { MARKET_RULES, MARKET_STANDARD_STABLE, MARKET_STANDARD_VOLATILE, type MarketRules } from "./marketRules.js";
 
 /**
- * Market fit: can this feed back a lending market (matcher/wrapper 87607828) as created, under a named profile?
+ * Market fit: can this feed back a lending market as created, under a named profile?
  * Pure. Each check is PASS, FAIL (a known fact breaks a rule) or MISSING (the fact was not supplied). Any FAIL → "not-as-is";
  * else any MISSING → "unknown"; else "ready". A missing fact is never guessed from a score.
  */
@@ -34,7 +34,7 @@ export type MarketProfile = {
   /** BAND+VAULT LP cap: floor(equity × min(kappa, maxTraderOi) / 10000), and the policy max position. */
   kappaBps: number; maxTraderOiBps: number; maxPositionUsdc: number;
   minActivationUsdc: number;
-  /** Market minimum position: an Open below it fails (C m/collateral_vnext.rs:5418-5425, 6052-6063). Absent: the BAND rule
+  /** Market minimum position: an Open below it fails. Absent: the BAND rule
    * `MARKET_RULES.minPosition` at the seed; point, sampled and DUAL have no default (MISSING_MARKET_TERMS). */
   minPositionUsdc?: number;
 };
@@ -95,8 +95,8 @@ export type MarketFitCohort = {
    * `positionUsdc6` / `marketUsdc6`: other authenticated caps, always intersected, never a replacement; DUAL needs `positionUsdc6` (its native arm).
    * `converterUsdc6`: the SOL converter's cap (F/10 of its floor), required for a SOL quote unless live point. A supplied invalid cap is MISSING_CAPACITY.
    * `feedOiHeadroomUsdc6` (always) and `conversionOiHeadroomUsdc6` (SOL quote: the converter's FeedOI, shared by every SOL-quoted market): what an
-   * Open may still add, min(min(limit, budget, F/4 off live point) − risk, budget − total) as the matcher reads it (C m/lib.rs:1694-1760;
-   * the market SDK's `capV2FeedRemainingQuoteE6`). Absent or invalid is MISSING_OI; a new feed's FeedOI does not exist yet, so only the caller knows it. */
+   * Open may still add, min(min(limit, budget, F/4 off live point) − risk, budget − total) as the market reads it.
+   * Absent or invalid is MISSING_OI; a new feed's FeedOI does not exist yet, so only the caller knows it. */
   capacity?: { d50Usdc6?: bigint; floorUsdc6?: bigint; positionUsdc6?: bigint; marketUsdc6?: bigint; converterUsdc6?: bigint;
     feedOiHeadroomUsdc6?: bigint; conversionOiHeadroomUsdc6?: bigint };
 };

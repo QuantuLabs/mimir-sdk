@@ -7,6 +7,15 @@ The sub-paths below expose the lower layers the root is built on.
 > [!WARNING]
 > Sub-paths are advanced and **may change in any release**, including a minor one. Pin the exact SDK version if you depend on them.
 
+## `new Mimir()` options
+
+| Option | Meaning |
+|---|---|
+| `wallet` | Signs the creation steps; omit it to read only. The kinds it accepts: [CREATE.md](./CREATE.md#which-wallet-can-i-pass). |
+| `rpc` | Your RPC URL. Every read and transaction goes there, nothing to the Mimir API. Without it, reads use the Mimir API and transactions Solana's public RPC. Creation needs it. |
+| `cluster` | `"mainnet"` (default) or `"devnet"`. Devnet needs `rpc`; Mimir has no published devnet deployment yet. |
+| `api` | The Mimir API base URL, for self-hosting or tests. |
+
 ## Which entry point?
 
 | Import from | What it is for | Use it instead of the root when… |
@@ -41,7 +50,7 @@ import { getPrice } from "@quantulabs/mimir-sdk/advanced";
 | Refresh | `withFreshPrice`, `refreshInstructions`, `mergeFreshPrice`, `toWeb3Instruction` |
 | Pools and scores | `scoreFeed`, `recommendPools`, `recommend`, `poolCandidates`, `dlmmRouteableDepth`, `venueLabel` |
 | Create | `planFeed`, `createFeed(plan, opts)`, `planComposite`, `createComposite`, `prepareFeedStep`, `prepareCompositeStep`, `jupiterSwapBuild` |
-| Tokens and tickers | `resolveToken`, `searchTokens`, `autoTicker`, `existingFeeds` |
+| Tokens and tickers | `resolveToken`, `autoTicker`, `existingFeeds` |
 | Wallets | `keyPairSigner`, `normaliseWallet` |
 | Constants | `MIMIR_PROGRAM_IDS` |
 | V0 helpers | Account codecs, instruction builders, PDAs, source graph, routeable depth, mint oracle and consumer helpers |
