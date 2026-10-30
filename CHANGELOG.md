@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0 - 2026-10-30
+
+- First public npm release; same code as 0.8.3.
+
 ## 0.8.3 - 2026-10-29
 
 ### Fixed
