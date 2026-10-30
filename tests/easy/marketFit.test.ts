@@ -224,7 +224,7 @@ t("R3-3 profile checked without market terms; integer policy", () => {
     no(edit(B(), (k) => { (k.i.policy as Record<string, number>)[f] = ((k.i.policy as Record<string, number>)[f] ?? 99) + 0.5; }), "POLICY_INVALID", `fractional ${f}`);
   ready(B(), "default profile");
 });
-// Codex 4188e475 counterexamples (each was Ready or threw there).
+// Counterexamples (each was Ready or threw before the fix).
 t("C1 converter freshness", () => {
   is(edit(jup(), (k) => { k.c.converter = { valid: true, confBps: 5 }; }), "unknown", "MISSING_CONVERTER", "fresh not proved");
   no(edit(jup(), (k) => { k.c.converter = { valid: true, fresh: false, confBps: 5 }; }), "EXPIRED", "expired, refresh not ready");
@@ -288,7 +288,7 @@ t("C10 composite dispersion required", () => {
   no(edit(c(), (k) => { k.d.cfcMaxDispersionBps = 201; }), "POLICY_INVALID", "201 > 200");
   ready(edit(c(), (k) => { k.d.cfcMaxDispersionBps = 200; }), "200");
 });
-// Codex 4c81841a counterexamples (each was Ready or threw there).
+// Counterexamples (each was Ready or threw before the fix).
 t("D3 SOL converter cap", () => {
   is(edit(jup(), (k) => { k.c.capacity = { ...OI }; }), "unknown", "MISSING_CAPACITY", "converter cap not proved");
   const r = no(edit(jup(), (k) => { k.c.capacity = { ...OI, converterUsdc6: 1_000_000n }; }), "ACTIVATION_CAPACITY", "F/10 = 1 USDC");
@@ -383,4 +383,4 @@ t("E5 no throw", () => {
   for (const mode of [Symbol("m"), Object.create(null), "3"])
     assert.equal(scoreFeed({ pools: [{ exchange: "x", depth50Usdc: 1000, mode: mode as never }] })!.marketFit.eligible, null);
 });
-console.log(`marketFit OK: ${V} V vectors (FIT V01-V31), ${n - V} more (J1-J3, converter, audit 2/6/13)`);
+console.log(`marketFit OK: ${V} V vectors (FIT V01-V31), ${n - V} more (J1-J3, converter, cases 2/6/13)`);

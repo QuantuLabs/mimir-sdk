@@ -244,7 +244,7 @@ const v1 = { ...MARKET_RULES, layout: { ...MARKET_RULES.layout, snapshotVersion:
 const p13l = await planFit({ ...pump(222_222_223n), accounts: boundTo(PUMP), slot, rules: v1 });
 assert.deepEqual([p13l.cohort.target!.layout, marketFitForPlan(p13l).verdict.reason], [false, "LAYOUT_VERSION"], "P13 layout version");
 
-// Codex 4c81841a counterexamples (each was Ready there).
+// Counterexamples (each was Ready before the fix).
 const never = (v: { status: string }, label: string) => assert.notEqual(v.status, "ready", label);
 // 1. Pool authentication: a present account that is not the planned pool fails; unread or unauthenticatable is missing.
 const badDisc = withBin(meanBin); { const d = badDisc.get(fx.pool)!.data.slice(); d[0]! ^= 1; badDisc.set(fx.pool, { ...badDisc.get(fx.pool)!, data: d }); }

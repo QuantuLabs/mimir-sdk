@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { decodeFeedInfo, recommendPools, scoreFeed, type ScorePool } from "../../src/easy/index.js";
 
-// Spec v1 CHECK cases (recommender-audit calib/run.mjs).
+// Spec v1 CHECK cases (recommender calibration).
 const pool = (exchange: string, depth50Usdc: number): ScorePool => ({ exchange, depth50Usdc, trades24h: 2000, lastTradeMin: 1 });
 const A = pool("Orca", 100_000);
 assert.deepEqual([scoreFeed({ pools: [A] })!.score, scoreFeed({ pools: [A] })!.band, scoreFeed({ pools: [A] })!.pauseCost], [78, "Strong", null]);
