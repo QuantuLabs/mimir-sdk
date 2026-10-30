@@ -87,7 +87,7 @@ async function assertBundle(p: MimirRefreshPlan, c: MimirConsumer) {
   await assertBundle(p, c);
 }
 
-// (a) Colada: classic 5 sources + SOL conversion [77,60], consumer 28 accounts / 1,400 B / 300k CU.
+// (a) Lending consumer: classic 5 sources + SOL conversion [77,60], consumer 28 accounts / 1,400 B / 300k CU.
 {
   const feed = keys(6); const sol = keys(4);
   const publish = [...keys(5).map(() => ix(77, [...feed, ...keys(5)], 120)), ix(77, [...sol, ...keys(5)], 120), ix(60, sol), ix(83, [...feed, ...keys(5)], 160)];
@@ -98,7 +98,7 @@ async function assertBundle(p: MimirRefreshPlan, c: MimirConsumer) {
   if (unitBytes !== null) {
     const r = await p; assert.equal(r.mode, "split"); await assertBundle(r, c);
   } else await rejects(p, "TRANSACTION_TOO_LARGE");
-  console.log(`colada (a) atomic unit: ${distinct} accounts, ${unitBytes ?? "uncompilable"} B`);
+  console.log(`consumer (a) atomic unit: ${distinct} accounts, ${unitBytes ?? "uncompilable"} B`);
 }
 
 // Point refresh bound + 1M-CU consumer: never inline; the unit goes to prep.

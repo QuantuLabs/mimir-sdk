@@ -42,7 +42,7 @@ const index = await decodeFeedInfo(account("EjccovzYj9TW7xAYRV13TLPdqzFtfBgpprsh
 assert.deepEqual([index.kind, index.pools.length, index.components.length], ["index", 0, 3]);
 assert.deepEqual([sol.pools[0]!.mode, sol.pools[0]!.confBps], [2, 1]);
 
-// Spec v2 (score-check §2): unknown activity, Colada fit reported, never applied to the score.
+// Spec v2 (score-check §2): unknown activity, market fit reported, never applied to the score.
 const v2 = (pools: ScorePool[], capBps?: number) => scoreFeed({ pools, capBps })!;
 const one = (exchange: string, depth50Usdc: number, mode: number, confBps: number): ScorePool => ({ exchange, depth50Usdc, mode, confBps });
 assert.deepEqual([v2([one("Meteora", 1075, 2, 1)]).score, v2([one("Meteora", 5462, 2, 1)]).score, v2([one("Meteora", 5462, 2, 1)]).band], [45, 54, "Good"]);

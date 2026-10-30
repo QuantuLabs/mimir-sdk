@@ -6,11 +6,11 @@
   "both_refuse": 445833,
   "verdict_mismatch": 0,
   "output_mismatch": 0,
-  "writer_vs_colada_support_floor_mismatch": 0,
+  "writer_vs_consumer_support_floor_mismatch": 0,
   "validator_failures": 0,
   "ineligible_publications": 25570,
   "ineligible_by_clip_only": 15124,
-  "writer_vs_colada_eligibility_mismatch": 0,
+  "writer_vs_consumer_eligibility_mismatch": 0,
   "r2_route_verdict_mismatch": 3757
  },
  "first_problem": null,

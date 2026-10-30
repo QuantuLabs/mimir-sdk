@@ -52,7 +52,7 @@ const pick = <T>(xs: readonly T[]) => xs[Math.floor(rnd() * xs.length)]!;
 type Row = MimirFrontierRow & { metaOk: boolean };
 const present = (rows: Row[], mask: number) => rows.filter(r => (mask >> r.index) & 1);
 const less = (a: Row["score"], b: Row["score"]) => a[0] !== b[0] ? a[0] < b[0] : a[1] !== b[1] ? a[1] < b[1] : a[2] < b[2];
-function coladaSupportFloor(rows: Row[], mask: number, sampled: boolean) {
+function consumerSupportFloor(rows: Row[], mask: number, sampled: boolean) {
   const p = present(rows, mask);
   let support: [number, number] | null = null, floor: bigint | null = null;
   for (const r of p) {
@@ -62,7 +62,7 @@ function coladaSupportFloor(rows: Row[], mask: number, sampled: boolean) {
   }
   return { support, floor: sampled ? floor ?? 0n : null };
 }
-function coladaIntrinsic(rows: Row[], mask: number, sampled: boolean): boolean {
+function consumerIntrinsic(rows: Row[], mask: number, sampled: boolean): boolean {
   if (!rows.every(r => r.metaOk)) return false;
   if (!sampled) return true;
   const best = new Map<number, Row>();
@@ -107,12 +107,12 @@ while (stats.cases < 120_000) {
   });
   if (!rows.some(r => (mask >> r.index) & 1 && r.kind !== 0)) mask |= 1 << rows.find(r => r.kind !== 0)!.index;
   const sampled = src === 6;
-  const sdk = frontierSupportAndFloor(rows, BigInt(mask), sampled), col = coladaSupportFloor(rows, mask, sampled);
+  const sdk = frontierSupportAndFloor(rows, BigInt(mask), sampled), col = consumerSupportFloor(rows, mask, sampled);
   if (!sdk.support) continue;
   stats.publications++;
   if (JSON.stringify([sdk.support, String(sdk.floor)]) !== JSON.stringify([col.support, String(col.floor)])) stats.supportMismatch++;
   const eligible = rows.every(r => r.metaOk) && (!sampled || frontierSelectedClipOk(rows, BigInt(mask)));
-  const colOk = coladaIntrinsic(rows, mask, sampled);
+  const colOk = consumerIntrinsic(rows, mask, sampled);
   if (eligible !== colOk) stats.eligibilityMismatch++;
   if (!colOk) stats.ineligible++;
   const timed = [...qEnd, ...rows.filter(r => r.kind === 9).map(r => Number(r.window![1]))];

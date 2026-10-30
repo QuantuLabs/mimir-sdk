@@ -703,7 +703,7 @@ const accepted: Array<[string, typeof transaction, Uint8Array]> = [
   ["config priority fee", transaction, withPriorityFee.serializedMessage],
   ["config CU limit", transaction, rewrite(transaction.serializedMessage, (message) => ({ ...message,
     configValues: message.configValues.map((value, at) => at === message.configValues.length - 2 ? { kind: "u32", value: 200_000 } : value) }))],
-  // Formerly rejected in r2: inserting account-free CB 2/3 instructions plus the readonly CB key is fee-only (Colada rule).
+  // Formerly rejected in r2: inserting account-free CB 2/3 instructions plus the readonly CB key is fee-only (consumer budget rule).
   ["insert CB disc-3 + key", transaction, rewrite(transaction.serializedMessage, (message) => insertIx(message, computeBudget, cuPrice))],
   ["insert CB disc-2 + key", transaction, rewrite(transaction.serializedMessage, (message) => insertIx(message, computeBudget, cuLimit))],
   ["insert both CB + key", transaction, rewrite(transaction.serializedMessage, (message) => insertIx(insertIx(message, computeBudget, cuPrice), computeBudget, cuLimit))],
