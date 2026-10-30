@@ -7,13 +7,12 @@ From a first price to a price used on chain, one step at a time.
 | You need | For |
 |---|---|
 | Node.js 20.18 or later | every step |
-| A Solana RPC URL in `SOLANA_RPC_URL` | steps 5 and 6; optional, recommended, in step 2 ([what to put there](../README.md#what-do-i-put-in-rpc)) |
+| A Solana RPC URL in `SOLANA_RPC_URL` | steps 5 and 6; optional, recommended, in step 2 ([what to put there](../README.md#through-your-rpc)) |
 | A funded wallet | step 6 only |
 
 In the examples, `RPC_URL` stands for your RPC URL, `FEED_ADDRESS` for a feed account address, `MINT` for a token mint, and `wallet` / `walletAddress` for your wallet and its base58 address.
 
-> [!NOTE]
-> Steps 2 and 6 use the root client, `Mimir`. Steps 3 to 5 use lower-level functions from `@quantulabs/mimir-sdk/advanced`, which return the exact on-chain fields. See [ADVANCED.md](./ADVANCED.md).
+Steps 2 and 6 use the root client, `Mimir`. Steps 3 to 5 use lower-level functions from `@quantulabs/mimir-sdk/advanced`, which return the exact on-chain fields. See [ADVANCED.md](./ADVANCED.md).
 
 ## 1. Install
 
@@ -48,9 +47,6 @@ Expected output, either way:
 ```text
 COLA 0.00014310791290546743 SOL 463266182n undefined
 ```
-
-> [!TIP]
-> The price lives on chain, so any RPC can read and check it. The API is a convenience served by Mimir's indexer.
 
 | Part | Meaning |
 |---|---|
@@ -221,8 +217,7 @@ const instructions = [
 
 The [README](../README.md#read-the-price-onchain) has the full checklist and offsets; the [cookbook](https://github.com/QuantuLabs/mimir-cookbook) has consumer programs.
 
-> [!NOTE]
-> A token feed refresh carries no Mimir fee. An index refresh that records a new price pays a refresh fee in SOL ([Fees](https://mimirfeeds.io/docs/guides/fees.html)).
+A token feed refresh carries no Mimir fee. An index refresh that records a new price pays a refresh fee in SOL ([Fees](https://mimirfeeds.io/docs/guides/fees.html)).
 
 ## 6. Create a feed
 

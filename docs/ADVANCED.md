@@ -48,8 +48,7 @@ import { getPrice } from "@quantulabs/mimir-sdk/advanced";
 
 </details>
 
-> [!NOTE]
-> The V0 helpers expect a global `Buffer`: Node, or a polyfill in a browser.
+The V0 helpers expect a global `Buffer`: Node, or a polyfill in a browser.
 
 Code written for the earlier root API keeps working with one change: import from `/advanced`.
 
@@ -81,8 +80,7 @@ Feed creation and ownership, as the [Mimir App](https://app.mimirfeeds.io) uses 
 | `compileMimirBetaTransactionV1` | Compile instructions to a Transaction v1 message |
 | Instruction builders, account codecs, rent and error helpers | The parts the client uses |
 
-> [!IMPORTANT]
-> `/beta` never sends a transaction and never picks an RPC endpoint: your code does both.
+`/beta` never sends a transaction and never picks an RPC endpoint: your code does both.
 
 Creating a feed costs a ticker fee and account rent: see [Fees](https://mimirfeeds.io/docs/guides/fees.html).
 
