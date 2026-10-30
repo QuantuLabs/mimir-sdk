@@ -68,7 +68,7 @@ Variants, one line each:
 
 - `mimir.price` returns `price` (USDC, `null` with a `reason` when not priced), `quote`, `slot`, `updatedAt`, `confidenceBps`. The fields below come from `getPrice` in `/advanced`.
 - Check `p.status` before using `p.price`: `"fresh"` use it; `"needs-refresh"` display only, or refresh in the same transaction (`withFreshPrice`); `"degraded"` display only; `"none"` no price.
-- `p.mode === "current-point"`: one pool's price at this slot, no history.
+- `p.mode === "current-point"`: one pool's price at this slot, no history; the standard recipe suits larger amounts.
 - `p.price` is a `number` for display. For math, use `p.priceX64` (exact, Q64.64, in the feed's own quote).
 - `mimir.watch(feeds, onPrice, onError)` polls one batch request every 5 s (minimum 2 s); an error with `retry: "never"` stops it. It returns the unsubscribe function.
 

@@ -110,7 +110,7 @@ Pass `{ live: false }` to read only the stored account. On chain, put the refres
 | `kind` | `"token"` or `"index"` |
 | `quote` | `"USDC"`, `"SOL"`, or the quote mint address |
 | `status` | `"fresh"`, `"needs-refresh"`, `"degraded"` or `"none"` |
-| `mode` | `"standard"`: the feed's recipe. `"current-point"`: one pool's price at this slot, no history. |
+| `mode` | `"standard"`: the feed's recipe. `"current-point"`: one pool's price at this slot, no history; the standard recipe suits larger amounts. |
 | `live` | `true`: simulated now. `false`: stored account. |
 | `price` | `number` for display; `null` when `status` is `"none"` |
 | `priceX64`, `lowerX64`, `upperX64` | Exact price and its bounds, Q64.64 (`bigint`) |
