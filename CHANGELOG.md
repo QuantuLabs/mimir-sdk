@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.3 - 2026-10-30
+
+### Fixed
+
+- Large indexes never fail after the COLA purchase. Mainnet locks at most 64 accounts per transaction. The planner counts, from the compiled messages, the accounts of CREATE + first price and of the refresh alone: above 64 fused, the index is created in two transactions (CREATE, then its first price, one more approval), each component simulated fresh before the purchase; a refresh above 64 is refused with `INVALID_INPUT` before any purchase.
+- `dryRun` of `createIndex` returns `accounts: { createAndPrice, refresh, limit, mode }`; `steps` lists the extra approval.
+- `createIndex` resumes an index created without a price (`after`, `skipSend`): only its first price remains, instead of `TICKER_TAKEN`. Its `UNPRICEABLE` says the index exists without a price yet.
+- An error after a resume keeps every landed step in `error.signatures` (wallet and `skipSend`).
+- A first-price simulation error with a numeric program code no longer throws a `BigInt` serialization error.
+- RPC « Minimum context slot has not been reached » (-32016) maps to `RPC`, retry `later`.
+
 ## 0.9.2 - 2026-10-30
 
 ### Added

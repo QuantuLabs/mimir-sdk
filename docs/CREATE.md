@@ -80,6 +80,8 @@ Every component must have a fresh price when the index is created; otherwise the
 
 An index refresh that records a new price pays a refresh fee in SOL.
 
+A transaction locks at most 64 accounts. When CREATE and the first price together need more, the index is created in two transactions, CREATE then its first price, with one more approval. `dryRun` shows it: `accounts` holds `createAndPrice`, `refresh`, `limit` and `mode` (`"single"` or `"split"`), and `steps` lists both transactions. In split mode each component is simulated fresh before the COLA purchase. If the first price fails after CREATE landed, `UNPRICEABLE` says the index exists without a price yet, and `after: error.signatures` retries only the first price. An index whose refresh alone needs more than 64 accounts is refused with `INVALID_INPUT` before anything is bought.
+
 ## Which wallet can I pass?
 
 Any signer that can sign Transaction v1: a 64-byte secret key (CLI key file as JSON, `Uint8Array` or base58), a web3.js `Keypair`, a WebCrypto Ed25519 `CryptoKeyPair`, a `@solana/kit` signer, a Wallet Standard wallet (wallet-adapter: `useWallet().wallet`). Others are refused with `WALLET_UNSUPPORTED`.

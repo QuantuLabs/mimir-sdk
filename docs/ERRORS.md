@@ -35,9 +35,9 @@ Every error the SDK throws is a `MimirError` with `code`, `message`, `hint` and 
 | `CLASSIC_NATIVE_NOT_READY` | The pool's native price history is not ready yet | later | Retry after a fresh swap, or use recipe `default` |
 | `CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT` | The pools' recipes cannot give enough bounded evidence | never | Use the same recipe on every pool: all `default`, or `native-bounded` on every venue |
 | `COMPOSITE_CHILD_MULTI_ROW` | An index component is a classic feed with several pools, and its mint has no single-pool feed | never | Create one with `createFeed({ mint, pools: [onePool] })`, then use it |
-| `INVALID_INPUT` | A bad argument: an `rpc` that is not an http(s) URL, `createFeed` without `rpc`, an index component that is not a live classic feed, fewer than 2 or more than 5 components, refreshes above 1,400,000 compute units | never | Fix the argument; for an index, [create the missing component feed](./CREATE.md#index-components) first |
+| `INVALID_INPUT` | A bad argument: an `rpc` that is not an http(s) URL, `createFeed` without `rpc`, an index component that is not a live classic feed, fewer than 2 or more than 5 components, refreshes above 1,400,000 compute units, an index whose refresh needs more than 64 accounts (« This index needs 71 accounts to refresh; a transaction allows 64 ») | never | Fix the argument; for an index, [create the missing component feed](./CREATE.md#index-components) first, or remove a component or pick pools on fewer accounts |
 | `RATE_LIMITED`, `CAPACITY`, `UPSTREAM_UNAVAILABLE` | The Mimir API is busy | later | Wait for `Retry-After`, or pass your own `rpc` |
-| `RPC` | The RPC failed, or the Mimir API is unreachable | later | Retry, or use another RPC |
+| `RPC` | The RPC failed or lags a slot behind (« Minimum context slot has not been reached »), or the Mimir API is unreachable | later | Retry, or use another RPC |
 | `PLAN_STALE` | A pool moved while the refresh was prepared | now | Rebuild and resend |
 | `UNKNOWN` | Anything else | — | Read `message` and `hint` |
 
