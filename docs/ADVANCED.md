@@ -1,32 +1,96 @@
 # Advanced entry points
 
-The root entry (`@quantulabs/mimir-sdk`) exports the `Mimir` client and `MimirError`, and bundles for a browser. Three subpaths expose the lower layers. They are advanced and **may change in any release**, including a minor one.
+The root entry, `@quantulabs/mimir-sdk`, exports the `Mimir` client and `MimirError`. Start there: it covers reading, refreshing and creating.
 
-## `@quantulabs/mimir-sdk/advanced`
+The sub-paths below expose the lower layers the root is built on.
 
-Every 0.7 root and `./create` name, unchanged: `getPrice`, `getPrices`, `watchPrices`, `withFreshPrice`, `refreshInstructions`, `mergeFreshPrice`, `toWeb3Instruction`, `simulatePrice`, `listFeeds`, `decodePrice`, `getFeedInfo`, `scoreFeed`, `recommendPools`, `dlmmRouteableDepth`, `venueLabel`, `MIMIR_PROGRAM_IDS`, `planFeed`, `createFeed(plan, opts)`, `planComposite`, `createComposite`, `prepareFeedStep`, `prepareCompositeStep`, `keyPairSigner`, `jupiterSwapBuild`; and the client's parts: `recommend`, `poolCandidates`, `resolveToken`, `searchTokens`, `autoTicker`, `existingFeeds`, `normaliseWallet`. `./create` still re-exports the create names for 0.7 code.
+> [!WARNING]
+> Sub-paths are advanced and **may change in any release**, including a minor one. Pin the exact SDK version if you depend on them.
 
-Also, moved from the root in 0.6.0: the V0 account codecs, instruction builders, PDAs, source graph, routeable depth, mint oracle and consumer helpers that earlier versions exported from `@quantulabs/mimir-sdk`. It expects a global `Buffer` (Node, or a polyfill in a browser). Replace `from "@quantulabs/mimir-sdk"` with `from "@quantulabs/mimir-sdk/advanced"` for these names.
+## Which entry point?
 
-## `@quantulabs/mimir-sdk/v1`
+| Import from | What it is for | Use it instead of the root when… |
+|---|---|---|
+| `@quantulabs/mimir-sdk` | The `Mimir` client: read, watch, refresh, create | (the default) |
+| `/advanced` | Function-style API with exact on-chain fields, step-level creation, V0 helpers | you need `status`, `priceX64`, `generation`, your own `Connection`, or code written for the earlier root API |
+| `/v1` | V1 account layouts, decoders and instruction builders | you decode feed accounts or build Mimir instructions yourself |
+| `/v1/refresh` | Single-feed refresh preparation through a web3.js `Connection` | you build a refresh with your own connection and no Mimir client |
+| `/create` | The create functions, under their earlier import path | existing code imports them from there; new code uses the root or `/advanced` |
+| `/beta` | The injected client the Mimir App uses for creation and ownership | you build a creation UI and control every deployment value |
 
-The V1 account layouts and instruction builders the root API is built on.
+```mermaid
+flowchart TD
+  root["@quantulabs/mimir-sdk<br/>Mimir, MimirError"] --> adv["/advanced"]
+  adv --> v1["/v1 · /v1/refresh"]
+  adv --> beta["/beta"]
+  create["/create"] -. same names as .-> adv
+```
 
-- `V1Layout`: byte offsets of the feed and composite accounts.
-- Decoders: `decodeV1ClassicFeed`, `decodeV1CompositeFeed` and related, plus `checkV1ConsumerPin` to check a pinned program id, address and generation.
-- Discovery: `listV1ClassicFeeds`, `listV1Composites` (these use `getProgramAccounts`, which many RPC providers restrict).
-- Refresh: `prepareMimirV1ClassicRefresh`, `prepareMimirV1CompositeRefresh` (also at `./v1/refresh`), single-feed, reading through a `@solana/web3.js` `Connection`.
+## `/advanced`
 
-## `@quantulabs/mimir-sdk/beta`
+```ts
+import { getPrice } from "@quantulabs/mimir-sdk/advanced";
+```
 
-Feed creation and ownership, as used by the [Mimir app](https://app.mimirfeeds.io). Browser-safe.
+<details>
+<summary>Everything it exports</summary>
 
-- `createMimirBetaClient`: an injected client. Every deployment value (program ids, collection) is passed explicitly; there are no cluster defaults. Its methods (`listPoolSources`, `searchSpotPools`, `prepareSimpleFeed`, `prepareCompositeFeed`, `inspectFeedOwnership`, …) return the next unsigned transaction with a review of what it writes. The SDK never sends a transaction or picks an RPC endpoint.
-- `compileMimirBetaTransactionV1`: compiles instructions to a Transaction v1 message.
-- Instruction builders, account codecs, rent and error helpers used by the client.
+| Group | Names |
+|---|---|
+| Read | `getPrice`, `getPrices`, `watchPrices`, `decodePrice`, `simulatePrice`, `listFeeds`, `getFeedInfo` |
+| Refresh | `withFreshPrice`, `refreshInstructions`, `mergeFreshPrice`, `toWeb3Instruction` |
+| Pools and scores | `scoreFeed`, `recommendPools`, `recommend`, `poolCandidates`, `dlmmRouteableDepth`, `venueLabel` |
+| Create | `planFeed`, `createFeed(plan, opts)`, `planComposite`, `createComposite`, `prepareFeedStep`, `prepareCompositeStep`, `jupiterSwapBuild` |
+| Tokens and tickers | `resolveToken`, `searchTokens`, `autoTicker`, `existingFeeds` |
+| Wallets | `keyPairSigner`, `normaliseWallet` |
+| Constants | `MIMIR_PROGRAM_IDS` |
+| V0 helpers | Account codecs, instruction builders, PDAs, source graph, routeable depth, mint oracle and consumer helpers |
+
+</details>
+
+> [!NOTE]
+> The V0 helpers expect a global `Buffer`: Node, or a polyfill in a browser.
+
+Code written for the earlier root API keeps working with one change: import from `/advanced`.
+
+```diff
+- import { getPrice } from "@quantulabs/mimir-sdk";
++ import { getPrice } from "@quantulabs/mimir-sdk/advanced";
+```
+
+## `/v1`
+
+The V1 account layouts and instruction builders.
+
+| Export | What it does |
+|---|---|
+| `V1Layout` | Byte offsets of the feed and index accounts |
+| `decodeV1ClassicFeed`, `decodeV1CompositeFeed`, … | Decode a token feed or an index account |
+| `checkV1ConsumerPin` | Check a pinned program id, address and generation |
+| `listV1ClassicFeeds`, `listV1Composites` | List feeds with `getProgramAccounts`, which many RPC providers restrict |
+| `prepareMimirV1ClassicRefresh`, `prepareMimirV1CompositeRefresh` | Prepare one feed's refresh through a web3.js `Connection` (also in `/v1/refresh`) |
+
+## `/beta`
+
+Feed creation and ownership, as the [Mimir App](https://app.mimirfeeds.io) uses them. Browser-safe.
+
+| Export | What it does |
+|---|---|
+| `createMimirBetaClient` | An injected client. You pass every deployment value (program ids, collection); there are no cluster defaults. |
+| its methods (`listPoolSources`, `searchSpotPools`, `prepareSimpleFeed`, `prepareCompositeFeed`, `inspectFeedOwnership`, …) | Return the next unsigned transaction, with a review of what it writes |
+| `compileMimirBetaTransactionV1` | Compile instructions to a Transaction v1 message |
+| Instruction builders, account codecs, rent and error helpers | The parts the client uses |
+
+> [!IMPORTANT]
+> `/beta` never sends a transaction and never picks an RPC endpoint: your code does both.
 
 Creating a feed costs a ticker fee and account rent: see [Fees](https://mimirfeeds.io/docs/guides/fees.html).
 
 ## Deprecated exports
 
-In `./advanced`: `createMimirRefreshReadConsumerInstructions`, `createMimirAuditedDirectReadConsumerInstructions` and `createMimirCompositeRefreshReadConsumerInstructions` remain exported for compatibility and are deprecated. Use `withFreshPrice`.
+| In | Deprecated | Use instead |
+|---|---|---|
+| `/advanced` | `createMimirRefreshReadConsumerInstructions` | `withFreshPrice` |
+| `/advanced` | `createMimirAuditedDirectReadConsumerInstructions` | `withFreshPrice` |
+| `/advanced` | `createMimirCompositeRefreshReadConsumerInstructions` | `withFreshPrice` |
+| `/create`, `/advanced` | `prepareFeed` | `planFeed` |
