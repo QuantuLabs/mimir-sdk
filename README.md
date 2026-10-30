@@ -7,7 +7,7 @@ TypeScript SDK for [Mimir](https://mimirfeeds.io/docs/), a Solana oracle that co
 
 ## How it works
 
-![Liquidity pools feed the Mimir program, which computes the price on chain. Your app reads it with the SDK or the API; your program refreshes and reads it in the same transaction.](https://raw.githubusercontent.com/QuantuLabs/mimir-sdk/main/docs/assets/how-it-works.svg)
+![Liquidity pools feed the Mimir program, which computes the price on chain. Your app reads it with the SDK or the API; your program refreshes and reads it in the same transaction.](docs/assets/how-it-works.svg)
 
 - Each **feed** stores its latest price in a feed account on Solana.
 - A **refresh** instruction recomputes that price from the pools. Anyone can send it.
