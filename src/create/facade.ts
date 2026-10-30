@@ -346,7 +346,7 @@ async function firstPriceStep(c: { rpc: Rpc; rpcUrl: string }, plan: { feed: str
   const refresh = await refreshInstructions(plan.feed, { rpc: c.rpcUrl, payer: plan.args.payer });
   const block = (await c.rpc.getLatestBlockhash({ commitment: 'confirmed' }).send()).value;
   const compile = (cu: number) => compileMimirBetaTransactionV1({ feePayer: plan.args.payer as Address, recentBlockhash: block.blockhash,
-    lastValidBlockHeight: block.lastValidBlockHeight, instructions: [buildMimirBetaComputeUnitLimitInstruction(cu), ...refresh.instructions as never[]] });
+    lastValidBlockHeight: block.lastValidBlockHeight, instructions: [buildMimirBetaComputeUnitLimitInstruction(cu), ...refresh.instructions as never[]], keepComputeUnitLimitInstruction: true });
   const simulate = async (tx: MimirBetaUnsignedTransaction) => {
     const sim = (await c.rpc.simulateTransaction(base64(tx.serializedTransaction) as never,
       { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: false, commitment: 'confirmed' } as never).send()) as unknown as { context: { slot: bigint }; value: { err: unknown; unitsConsumed?: bigint } };
@@ -374,7 +374,7 @@ export async function freshPriceTransaction(rpcUrl: string, feeds: string | read
     if (sim.value.err) throw MimirError.from({ message: JSON.stringify(sim.value.err, (_k, v) => typeof v === 'bigint' ? Number(v) : v), logs: sim.value.logs ?? [] }, { instructions: ixs });
     return sim;
   };
-  const t = await compileMimirBetaTransactionV1({ feePayer: payer as Address, recentBlockhash: block.blockhash, lastValidBlockHeight: block.lastValidBlockHeight, instructions: ixs })
+  const t = await compileMimirBetaTransactionV1({ feePayer: payer as Address, recentBlockhash: block.blockhash, lastValidBlockHeight: block.lastValidBlockHeight, instructions: ixs, keepComputeUnitLimitInstruction: true })
     .catch((e) => { throw MimirError.from(e); });
   if (t.requiredSigners.length !== 1) fail('INVALID_INPUT', `your instructions need ${t.requiredSigners.length - 1} signer(s) besides the payer; sendWithFreshPrice signs with the payer only`);
   await simulate(t);
@@ -388,13 +388,15 @@ const STEP_PROGRAMS = new Set(["hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR", "C
   "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
   "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4", "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"]);
 
-/** The TxV1 config compute-unit limit (mask bit 2, after the u64 priority fee); a ComputeBudget SetComputeUnitLimit instruction counts as a change. */
+/** The TxV1 config compute-unit limit (mask bit 2, after the u64 priority fee); a ComputeBudget SetComputeUnitLimit instruction with another value counts as a change. */
 export function computeUnitLimitOf(message: Uint8Array): number | null {
   const m = getCompiledTransactionMessageDecoder().decode(message) as unknown as { version: number; configMask: number; configValues: { value: unknown }[];
     staticAccounts: string[]; instructionHeaders: { programAccountIndex: number }[]; instructionPayloads: { instructionData: Uint8Array }[] };
-  if (m.version !== 1 || !(m.configMask & 4) || m.instructionHeaders.some((h, i) => m.staticAccounts[h.programAccountIndex] === 'ComputeBudget111111111111111111111111111111'
-    && m.instructionPayloads[i]!.instructionData[0] === 2)) return null;
-  return Number(m.configValues[(m.configMask & 3) === 3 ? 1 : 0]!.value);
+  if (m.version !== 1 || !(m.configMask & 4)) return null;
+  const limit = Number(m.configValues[(m.configMask & 3) === 3 ? 1 : 0]!.value);
+  return m.instructionHeaders.some((h, i) => { const d = m.instructionPayloads[i]!.instructionData;
+    return m.staticAccounts[h.programAccountIndex] === 'ComputeBudget111111111111111111111111111111' && d[0] === 2
+      && (d.length !== 5 || new DataView(d.buffer, d.byteOffset).getUint32(1, true) !== limit); }) ? null : limit;
 }
 
 /** @internal The wallet admission of a signed step and its fee-payer signature: TxV1 is message-first, the signature slots trail the message. */
@@ -659,7 +661,7 @@ async function componentsFresh(c: CompositeContext, payer: string, ticker: strin
   for (const k of c.components) {
     const refresh = await refreshInstructions(k.feed, { rpc: c.rpcUrl, payer });
     const tx = await compileMimirBetaTransactionV1({ feePayer: payer as Address, recentBlockhash: block.blockhash, lastValidBlockHeight: block.lastValidBlockHeight,
-      instructions: [buildMimirBetaComputeUnitLimitInstruction(1_400_000), ...refresh.instructions as never[]] });
+      instructions: [buildMimirBetaComputeUnitLimitInstruction(1_400_000), ...refresh.instructions as never[]], keepComputeUnitLimitInstruction: true });
     const sim = (await c.rpc.simulateTransaction(base64(tx.serializedTransaction) as never, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed',
       accounts: { encoding: 'base64', addresses: [k.feed] } } as never).send()) as unknown as { context: { slot: bigint }; value: { err: unknown; accounts?: ({ owner: string; data: [string, string] } | null)[] } };
     const err = sim.value.err as { InstructionError?: unknown } | null, account = sim.value.accounts?.[0];

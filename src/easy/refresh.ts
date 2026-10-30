@@ -119,7 +119,7 @@ async function simulateTransaction(read: Read, payer: string, instructions: read
   let bytes: Uint8Array;
   try {
     bytes = (await compileMimirBetaTransactionV1({ feePayer: payer as Address, recentBlockhash: "11111111111111111111111111111111",
-      lastValidBlockHeight: 0n, instructions: [...instructions] })).serializedTransaction;
+      lastValidBlockHeight: 0n, instructions: [...instructions], keepComputeUnitLimitInstruction: true })).serializedTransaction;
   } catch (e) {
     throw MimirError.from(e, { program: read.program });
   }

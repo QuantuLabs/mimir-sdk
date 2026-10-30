@@ -484,6 +484,8 @@ export function normalizeMimirBetaComputeBudgetV1(instructions: readonly MimirBe
     ...(price !== undefined ? { priorityFeeLamports: (BigInt(computeUnitLimit ?? max.computeUnitLimit) * price + 999_999n) / 1_000_000n } : {}) };
 }
 
+const setLimitData = (units: number) => { const d = new Uint8Array(5); d[0] = 2; new DataView(d.buffer).setUint32(1, units, true); return d; };
+
 export async function compileMimirBetaTransactionV1(args: Readonly<{
   feePayer: Address;
   recentBlockhash: string;
@@ -491,6 +493,8 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
   instructions: readonly MimirBetaInstruction[];
   /** TxV1 message-config priority fee; raised to at least 10,000 µlamports per CU. */
   priorityFeeLamports?: bigint;
+  /** Also keep the SetComputeUnitLimit instruction in the message, for runtimes that cap each instruction and ignore the config limit. */
+  keepComputeUnitLimitInstruction?: boolean;
 }>): Promise<MimirBetaUnsignedTransaction> {
   if (!Array.isArray(args.instructions) || args.instructions.length === 0) {
     betaError("INVALID_ARGUMENT", "unsigned step has no instructions");
@@ -499,7 +503,9 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
   const limits = { computeUnitLimit: budget.computeUnitLimit ?? MIMIR_BETA_TRANSACTION_V1_CONFIG.computeUnitLimit,
     loadedAccountsDataSizeLimit: budget.loadedAccountsDataSizeLimit ?? MIMIR_BETA_TRANSACTION_V1_CONFIG.loadedAccountsDataSizeLimit,
     ...(budget.heapSize !== undefined ? { heapSize: budget.heapSize } : {}) };
-  args = { ...args, instructions: budget.instructions,
+  const kept = args.keepComputeUnitLimitInstruction && budget.computeUnitLimit !== undefined
+    ? [{ programAddress: COMPUTE_BUDGET_PROGRAM as Address, accounts: [], data: setLimitData(budget.computeUnitLimit) }] : [];
+  args = { ...args, instructions: [...kept, ...budget.instructions],
     ...(budget.priorityFeeLamports !== undefined && (args.priorityFeeLamports === undefined || budget.priorityFeeLamports > args.priorityFeeLamports)
       ? { priorityFeeLamports: budget.priorityFeeLamports } : {}) };
   if (args.instructions.length === 0) betaError("INVALID_ARGUMENT", "unsigned step has no instructions");
