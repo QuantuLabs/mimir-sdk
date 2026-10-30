@@ -1,5 +1,5 @@
 // Every live feed: its fresh-price Transaction v1 with a memo, built for a funded public payer and simulated on mainnet. Nothing is signed or sent.
-// Usage: MIMIR_RPC=<mainnet rpc> npm run check:live [-- out.md]
+// Usage: MIMIR_RPC=<mainnet rpc> [MIMIR_ONLY=SOL,HBM5] npm run check:live [-- out.md]
 import { writeFileSync } from "node:fs";
 import { Mimir } from "../dist/src/root.js";
 
@@ -28,9 +28,10 @@ for (let page = 1; ; page++) {
   feeds.push(...r.items);
   if (page >= r.lastPage) break;
 }
+const only = process.env.MIMIR_ONLY?.split(",");
 const mimir = new Mimir({ rpc: RPC });
 const rows = [];
-for (const f of feeds) {
+for (const f of feeds.filter((f) => !only || only.includes(f.ticker))) {
   const row = { ticker: f.ticker, kind: f.kind, address: f.address, bytes: "", accounts: "", cu: "", err: "", status: "" };
   try {
     const step = await mimir.buildWithFreshPrice(f.address, [MEMO], { payer: PAYER });
