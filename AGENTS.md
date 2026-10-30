@@ -7,7 +7,7 @@ For coding agents adding Mimir prices to an application or a Solana program.
 - Mainnet program id: `hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR`. Do not use any other id for mainnet.
 - Package: `@quantulabs/mimir-sdk`, Node.js 20.18+, ESM and CJS. The root exports one client, `Mimir`, and `MimirError`; it also runs in a browser. Everything else is in `@quantulabs/mimir-sdk/advanced` and may change.
 - `new Mimir()` reads from the free keyless Mimir API (no RPC, no key). `new Mimir({ rpc })` reads on chain from your RPC only. Transactions always go to your `rpc`, else Solana's public RPC (rate-limited, refuses browsers): pass your own `rpc` to send transactions.
-- Prices are in USDC. A SOL-quoted feed is converted through Mimir's own SOL/USDC feed and carries `price.native` (`{ price, quote: "SOL", priceX64, lowerX64, upperX64, mantissa, exponent }`); the top-level exact fields are then null. Mimir uses no external price feed.
+- `mimir.price` returns USDC prices, also for a SOL-quoted feed (converted through Mimir's own SOL/USDC feed). `getPrice` (`/advanced`) returns the feed's own quote: for a SOL-quoted feed, `quote: "SOL"` and `price` in SOL. Mimir uses no external price feed.
 
 ## The 5 snippets
 
@@ -17,7 +17,7 @@ For coding agents adding Mimir prices to an application or a Solana program.
 import { Mimir } from "@quantulabs/mimir-sdk";
 const mimir = new Mimir();
 const sol = await mimir.price("SOL");
-console.log(sol.price, sol.quote, sol.status); // e.g. 182.41 USDC fresh
+console.log(sol.price, sol.slot, sol.confidenceBps); // e.g. 182.41 462544186n 12
 ```
 
 **2. Live**
@@ -25,7 +25,7 @@ console.log(sol.price, sol.quote, sol.status); // e.g. 182.41 USDC fresh
 ```ts
 import { Mimir } from "@quantulabs/mimir-sdk";
 const mimir = new Mimir();
-const stop = mimir.watch(["SOL", "WIF"], (p) => console.log(p.ticker, p.price, p.quote));
+const stop = mimir.watch(["SOL", "TSLAX"], (p) => console.log(p.ticker, p.price, p.quote?.symbol));
 setTimeout(stop, 60_000);
 ```
 
@@ -45,7 +45,7 @@ console.log(feed.ticker, feed.price.price, feed.price.quote);
 import { Mimir } from "@quantulabs/mimir-sdk";
 import { readFileSync } from "node:fs";
 const mimir = new Mimir({ wallet: JSON.parse(readFileSync("wallet.json", "utf8")), rpc: process.env.RPC });
-const index = await mimir.createIndex({ ticker: "MEME3", components: { WIF: 100, BONK: 1_000_000, POPCAT: 50 } });
+const index = await mimir.createIndex({ ticker: "CHIPS", components: { MRVL: 1, INTC: 1, SKHY: 1 } });
 console.log(index.ticker, index.price.price);
 ```
 
@@ -66,6 +66,7 @@ Variants, one line each:
 
 ## Read a price (offchain)
 
+- `mimir.price` returns `price` (USDC, `null` with a `reason` when not priced), `quote`, `slot`, `updatedAt`, `confidenceBps`. The fields below come from `getPrice` in `/advanced`.
 - Check `p.status` before using `p.price`: `"fresh"` use it; `"needs-refresh"` display only, or refresh in the same transaction (`withFreshPrice`); `"degraded"` display only; `"none"` no price.
 - `p.source`: `"shadow"` (the API's live off-chain computation from the pools), `"storage"` (the stored feed account) or `"simulation"` (RPC mode, a simulated refresh, never sent).
 - `p.mode === "current-point"`: one pool's price at this slot, no history; cap what you risk on it.
@@ -75,12 +76,12 @@ Variants, one line each:
 ## Use a price in a transaction (onchain)
 
 ```ts
-const ixs = await mimir.withFreshPrice("COLA", [yourIx]); // [compute budget, refresh(COLA), yourIx]
+const ixs = await mimir.withFreshPrice("COLA", [yourInstruction]); // [compute budget, refresh(COLA), yourInstruction]
 ```
 
 - Keep the returned order. Do not insert any instruction (compute budget, ATA creation, another refresh) between the last refresh and the consumer instruction.
 - `withFreshPrice` takes SDK or `@solana/web3.js` `TransactionInstruction`s and returns the same type. `simulate: true` sets the compute limit to the simulated units plus the planned refresh units.
-- Pin `(p.feed, p.generation)` in your program.
+- Pin `(p.feed, p.generation)` from `getPrice` (`/advanced`) in your program.
 - In the consumer program: check the feed account owner equals the program id, check through the Instructions sysvar that the Mimir refreshes sit just before it (with k feeds, at relative positions -k to -1, in the order given), then read the feed account. Examples: https://github.com/QuantuLabs/mimir-cookbook.
 - Onchain freshness (cookbook `fresh_at`): snapshot revision non-zero, status byte 0, quote status 0, routeability below 4, `valid_from_slot <= Clock.slot <= valid_until_slot`, lower bound non-zero. For a classic feed the refresh at −k..−1 has program id = Mimir, data[0] = 89, account 0 = the feed. A composite refresh is 87 with the composite at account 1 (account 0 = payer) and a different layout; no composite consumer example yet. A Rust consumer crate is coming.
 
@@ -93,7 +94,7 @@ const ixs = await mimir.withFreshPrice("COLA", [yourIx]); // [compute budget, re
 - `WALLET_REJECTED` or `PENDING`: call `createFeed` again with `after: error.signatures`: it checks the chain first and reuses the COLA already bought. Never re-sign a `PENDING` step by hand.
 - Server + browser: `createFeed({ mint, skipSend: true, payer })` on the server, `mimir.sign(step)` in the browser, then post `{ resume, signed }` back (README).
 - Costs: ticker fee in COLA (base × a multiplier by ticker length, set on chain by the protocol admin in AdminConfig and read at each creation; `dryRun` returns the live `tariffCola`/`totalLamports`), bought with SOL in its own transaction and burned, always in full, locked rent (V1 feeds cannot be closed), network fees. No Mimir fee on the classic first price or refreshes.
-- Index: `mimir.createIndex({ ticker, components: { WIF: 100, BONK: 1_000_000 } })`, 2 to 5 existing feeds; the activation and price fees come from AdminConfig too (`dryRun` → `activationFeeLamports`).
+- Index: `mimir.createIndex({ ticker, components: { MRVL: 1, INTC: 1 } })`, 2 to 5 existing feeds; the activation and price fees come from AdminConfig too (`dryRun` → `activationFeeLamports`).
 - Metadata (display name, image, categories) is managed in the Mimir App: https://app.mimirfeeds.io
 
 ## Errors

@@ -14,7 +14,7 @@ Node.js 20.18 or later. The package works with `import` and `require`. The root 
 import { Mimir } from "@quantulabs/mimir-sdk";
 const mimir = new Mimir();
 const price = await mimir.price("COLA");
-console.log(price.ticker, price.price, price.quote.symbol, price.slot, price.reason); // COLA 0.00033 SOL 462544186n undefined (price in USDC; null with a reason when not priced)
+console.log(price.ticker, price.price, price.quote?.symbol, price.slot, price.reason); // COLA 0.00014 SOL 462544186n undefined (price in USDC; null with a reason when not priced)
 ```
 
 - `price(feedOrTicker)` takes a ticker (`"COLA"`, case-insensitive) or a feed account address; `prices(list)` returns several in input order.
@@ -22,6 +22,8 @@ console.log(price.ticker, price.price, price.quote.symbol, price.slot, price.rea
 - `new Mimir({ rpc })`: read on chain from your RPC only (the 0.7 path below: stored, or simulated live when not fresh).
 
 ### `live`
+
+`live`, `status` and the `Price` object below are what `getPrice` (`/advanced`) returns; `mimir.price` returns the shorter object in the README.
 
 - Default (`live: true`): feeds whose stored price is not `"fresh"` get their refresh simulated, with signature verification off and nothing sent. The result is what the refresh would record now, with `live: true`. `payer` is the simulation's fee payer for every feed (default: in `getPrices`, the creator of the first feed that needs a live simulation in that call; in `simulatePrice`, each feed's own creator).
 - When a simulation cannot run, that feed keeps its stored price, with `live: false`. The live part never throws.
@@ -135,7 +137,7 @@ const [p] = await simulatePrice("COLA");
 
 ```ts
 import { Mimir } from "@quantulabs/mimir-sdk";
-const mimir = new Mimir({ wallet, rpc });
+const mimir = new Mimir({ wallet, rpc: process.env.RPC });
 const plan = await mimir.createFeed({ mint: MINT, dryRun: true });
 console.log(plan.ticker, plan.steps.map((s) => s.kind), plan.totalLamports, plan.tariffCola, plan.warnings); // ["buy-cola", "create+price"]
 const feed = await mimir.createFeed({ mint: MINT });

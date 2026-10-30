@@ -33,7 +33,7 @@ console.log(sol.price, sol.slot, sol.confidenceBps); // e.g. 182.41 462544186n 1
 ```ts
 import { Mimir } from "@quantulabs/mimir-sdk";
 const mimir = new Mimir();
-const stop = mimir.watch(["SOL", "WIF"], (p) => console.log(p.ticker, p.price, p.quote?.symbol));
+const stop = mimir.watch(["SOL", "TSLAX"], (p) => console.log(p.ticker, p.price, p.quote?.symbol));
 setTimeout(stop, 60_000);
 ```
 
@@ -53,7 +53,7 @@ console.log(feed.ticker, feed.price.price, feed.price.address);
 import { Mimir } from "@quantulabs/mimir-sdk";
 import { readFileSync } from "node:fs";
 const mimir = new Mimir({ wallet: JSON.parse(readFileSync("wallet.json", "utf8")), rpc: process.env.RPC });
-const index = await mimir.createIndex({ ticker: "MEME3", components: { WIF: 100, BONK: 1_000_000, POPCAT: 50 } });
+const index = await mimir.createIndex({ ticker: "CHIPS", components: { MRVL: 1, INTC: 1, SKHY: 1 } });
 console.log(index.ticker, index.price.price);
 ```
 
