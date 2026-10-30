@@ -106,7 +106,7 @@ let classify: Classify = (error, options) => {
   if ((error as { code?: unknown })?.code === "PLAN_STALE") return other("PLAN_STALE", "now");
   const typed = sdkCodeError(error) ?? plainError(error, message); if (typed) return typed;
   if ((error as Error)?.name === "TransactionExpiredBlockheightExceededError" || /block ?height exceeded/i.test(message)) return other("EXPIRED", "now");
-  if (/too many requests/i.test(message)) return other("RPC", "later");
+  if (/too many requests|minimum context slot has not been reached/i.test(message)) return other("RPC", "later");
   const e = error as { logs?: unknown; context?: { logs?: unknown } } | null;
   const logs = [message, ...[e?.logs, e?.context?.logs].flat().filter((l): l is string => typeof l === "string")].join("\n");
   const custom = new RegExp(`Program ${options.program ?? MIMIR_MAINNET_PROGRAM} failed: custom program error: 0x([0-9a-f]+)`, "i").exec(logs);

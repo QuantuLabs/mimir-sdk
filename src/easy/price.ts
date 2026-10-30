@@ -91,7 +91,7 @@ registerMimirErrorClassifier((error: unknown, options: { program?: string; instr
   if ((error as { code?: unknown })?.code === "PLAN_STALE") return other("PLAN_STALE", "now");
   const typed = sdkCodeError(error) ?? plainError(error, message); if (typed) return typed;
   if ((error as Error)?.name === "TransactionExpiredBlockheightExceededError" || /block ?height exceeded/i.test(message)) return other("EXPIRED", "now");
-  if (/too many requests/i.test(message)) return other("RPC", "later");
+  if (/too many requests|minimum context slot has not been reached/i.test(message)) return other("RPC", "later");
   if (isMimirBetaCohortNotConverged(error)) return other("RPC", "now");
   const parsed = parseMimirProgramError(error, { programId: program });
   const named = parsed !== null && `${parsed.rawMessage}\n${parsed.logs.join("\n")}`.includes(program);
