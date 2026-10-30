@@ -68,7 +68,7 @@ const tx = new Transaction().add(...await mimir.withFreshPrice("SOL", [yourInstr
 ```
 
 Variants, one line each:
-- **Dry run:** `await mimir.createFeed({ mint, dryRun: true })` returns the steps, the approvals and the full SOL cost; it needs no wallet and signs nothing.
+- **Dry run:** `await mimir.createFeed({ mint, dryRun: true })` returns the steps, the approvals and the full SOL cost; it needs no wallet and signs nothing. Creating a feed needs an `rpc` (`new Mimir({ rpc })`): pool discovery through the Mimir API is not available.
 - **RPC mode:** `new Mimir({ rpc })` reads and finds pools on your RPC only, with zero Mimir API calls.
 - **Server + browser:** the server calls `createFeed({ mint, skipSend: true, payer })` and returns the next unsigned step; the browser signs it with `mimir.sign(step)` and posts it back with `resume` and `signed` (below).
 
