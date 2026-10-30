@@ -50,7 +50,8 @@ type V1ClassicRefreshReads = import('../../src/create/v1-create.js').V1ClassicRe
 const addr = (byte: number): Address => getAddressDecoder().decode(Uint8Array.from({ length: 32 }, () => byte));
 const TOKEN = MIMIR_BETA_SPL_TOKEN_PROGRAM_ID as Address;
 /** The program id the app's vendored SDK carried (hMuPD): the specs sha below are the app's, byte for byte. */
-const programId = 'hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR' as Address, payer = addr(50), cola = addr(51);
+const CLOSED_SPEC_PROGRAM_ID = 'hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR' as Address;
+const programId = CLOSED_SPEC_PROGRAM_ID, payer = addr(50), cola = addr(51);
 const policy = { profile: 0, riskTier: 1, priceExponent: -8, maxDispersionBps: 100, maxSourceActivityAgeSlots: 150, minCoverageRatioBps: 10_000,
   maxConfidenceBps: 500, maxSnapshotAgeSlots: 150, anchorPolicyHash: new Uint8Array(32).fill(7), nativeExceptionHash: new Uint8Array(32).fill(8) };
 type Acc = { owner: Address; executable: boolean; data: Uint8Array };
