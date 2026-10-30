@@ -31,7 +31,7 @@ try {
   const packedDocs = [...packedFiles].filter((path) => path === "docs" || path.startsWith("docs/"));
   assert.deepEqual(packedDocs.sort(), ["docs/ADVANCED.md", "docs/QUICKSTART.md"]);
   const tarball = join(smokeRoot, packed[0].filename);
-  execFileSync("npm", ["install", "--prefix", smokeRoot, tarball, "--ignore-scripts", "--offline", "--no-audit", "--no-fund"], { stdio: "inherit" });
+  execFileSync("npm", ["install", "--prefix", smokeRoot, tarball, "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"], { stdio: "inherit" });
   const installedSdk = join(smokeRoot, "node_modules/@quantulabs/mimir-sdk");
   if (lstatSync(installedSdk).isSymbolicLink() || !realpathSync(installedSdk).startsWith(realpathSync(smokeRoot))) {
     throw new Error("Persona must consume a copied packed SDK");

@@ -65,7 +65,7 @@ try {
       tarballPath,
       "--ignore-scripts",
       "--omit=dev",
-      "--offline",
+      "--prefer-offline",
       "--no-audit",
       "--no-fund",
     ],

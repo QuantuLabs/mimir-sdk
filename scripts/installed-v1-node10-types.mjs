@@ -10,7 +10,7 @@ const tarball = resolve(process.argv[2] ?? "");
 const tsc = join(dirname(dirname(fileURLToPath(import.meta.url))), "node_modules", "typescript", "bin", "tsc");
 const root = mkdtempSync(join(tmpdir(), "mimir-sdk-node10-"));
 try {
-  execFileSync("npm", ["install", "--prefix", root, tarball, "--ignore-scripts", "--omit=dev", "--offline", "--no-audit", "--no-fund"], { stdio: "inherit" });
+  execFileSync("npm", ["install", "--prefix", root, tarball, "--ignore-scripts", "--omit=dev", "--prefer-offline", "--no-audit", "--no-fund"], { stdio: "inherit" });
   writeFileSync(join(root, "check.ts"), `import { observeMimirV1Deployment, verifyMimirAbi2Capability, type MimirV1CapabilityManifest } from "@quantulabs/mimir-sdk/v1";
 import { prepareMimirV1ClassicRefresh, type MimirV1PreparedRefresh } from "@quantulabs/mimir-sdk/v1/refresh";
 export const checks: [typeof observeMimirV1Deployment, typeof verifyMimirAbi2Capability, typeof prepareMimirV1ClassicRefresh] =
