@@ -493,7 +493,7 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
   instructions: readonly MimirBetaInstruction[];
   /** TxV1 message-config priority fee; raised to at least 10,000 µlamports per CU. */
   priorityFeeLamports?: bigint;
-  /** Also keep the SetComputeUnitLimit instruction in the message, for runtimes that cap each instruction and ignore the config limit. */
+  /** Also keep the SetComputeUnitLimit instruction in the message when the account cap allows, for runtimes that cap each instruction and ignore the config limit. */
   keepComputeUnitLimitInstruction?: boolean;
 }>): Promise<MimirBetaUnsignedTransaction> {
   if (!Array.isArray(args.instructions) || args.instructions.length === 0) {
@@ -503,7 +503,8 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
   const limits = { computeUnitLimit: budget.computeUnitLimit ?? MIMIR_BETA_TRANSACTION_V1_CONFIG.computeUnitLimit,
     loadedAccountsDataSizeLimit: budget.loadedAccountsDataSizeLimit ?? MIMIR_BETA_TRANSACTION_V1_CONFIG.loadedAccountsDataSizeLimit,
     ...(budget.heapSize !== undefined ? { heapSize: budget.heapSize } : {}) };
-  const kept = args.keepComputeUnitLimitInstruction && budget.computeUnitLimit !== undefined
+  const keys = new Set<string>([args.feePayer, ...budget.instructions.flatMap((ix) => [ix.programAddress, ...ix.accounts.map((a) => a.address)])]);
+  const kept = args.keepComputeUnitLimitInstruction && budget.computeUnitLimit !== undefined && keys.size < MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS
     ? [{ programAddress: COMPUTE_BUDGET_PROGRAM as Address, accounts: [], data: setLimitData(budget.computeUnitLimit) }] : [];
   args = { ...args, instructions: [...kept, ...budget.instructions],
     ...(budget.priorityFeeLamports !== undefined && (args.priorityFeeLamports === undefined || budget.priorityFeeLamports > args.priorityFeeLamports)

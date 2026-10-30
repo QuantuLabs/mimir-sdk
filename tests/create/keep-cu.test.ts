@@ -27,3 +27,10 @@ const m = new Uint8Array(kept.serializedMessage), at = Buffer.from(m).indexOf(Bu
 new DataView(m.buffer).setUint32(at + 1, 380_000, true);
 assert.equal(computeUnitLimitOf(m), null, 'a kept limit that differs from the config is a change');
 console.log('keep-cu ok');
+
+const full = { programAddress: program, accounts: Array.from({ length: 62 }, (_, i) => ({ address: addr(10 + i), isSigner: false, isWritable: false })), data: Uint8Array.of(1) };
+const at64 = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: 'EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N', lastValidBlockHeight: 9n,
+  instructions: [buildMimirBetaComputeUnitLimitInstruction(375_000), full] as never, keepComputeUnitLimitInstruction: true });
+assert.equal(budgetIxs(at64.serializedMessage).length, 0, 'at 64 accounts the limit stays in the config only');
+assert.equal(at64.config.computeUnitLimit, 375_000);
+console.log('keep-cu cap ok');
