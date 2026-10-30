@@ -21,6 +21,7 @@ mock.module(new URL('../../src/v1/decoders.ts', import.meta.url).href, { namedEx
   return { ...v1, header: { ...v1.header, n: s.n }, definition: { ...v1.definition, feedImage: image } };
 } } });
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
+  compositeFit: async () => ({ createAndPrice: 40, refresh: 30, limit: 64, mode: 'single' }),
   prepareV1CompositeFeedJourney: async () => { journeys++; throw new MimirBetaCollateralRequiredError({ authority: payer, mint: 'CoLAyH8CRuBLyr2BRDozka3dJ5XH97BSa6WpZL9NAqWL',
     tokenAccount: payer, decimals: 6, requiredAmountRaw: 1n, balanceRaw: 0n, shortfallRaw: 1n, accountMissing: false, draftHash: 'd',
     fundingCosts: { totalLamports: 1n, protocolFeeLamports: 0n }, compositeJourney: { root: { feed: composite, feedId: payer } } } as never); } } });

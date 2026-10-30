@@ -8,10 +8,11 @@ import * as V1Layout from '../v1/layout/index.js';
 import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
 import { authenticateMimirBetaReviewedStep, createDraftHash, type MimirBetaProvenObservation, type MimirBetaPreparedCreation, type MimirBetaStageReceipt } from '../beta/review.js';
 import { canonicalizeMimirBetaCompositeComponents } from '../beta/abi.js';
-import { compileMimirBetaTransactionV1 } from '../beta/transactionV1.js';
+import { compileMimirBetaTransactionV1, MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS } from '../beta/transactionV1.js';
+import { measureMimirV1Transaction } from '../v1/tx.js';
 import { decodeMimirBetaAdminContext, decodeMimirBetaSplTokenAccount } from '../beta/context.js';
 import { FinalizedRpcReader, type MimirBetaReconciliationRpc } from '../beta/rpc.js';
-import { MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaExpiryFinalizingError } from '../beta/errors.js';
+import { betaError, MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaExpiryFinalizingError } from '../beta/errors.js';
 import { mimirAutoCompositePolicy, mimirMeasureSlotMs } from '../beta/params.js';
 import { isMimirClassicIntervalRecipe } from '../beta/live.js';
 import { buildMimirBetaComputeUnitLimitInstruction as mimirComputeUnitLimitInstruction } from '../beta/liveAbi.js';
@@ -460,7 +461,7 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
     request: { compositeFeedId: Uint8Array.from(getAddressEncoder().encode(a.feedId)), expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
       componentSourceConfigRevisions: rows.map(() => 1n), maxRefreshFeeLamports: a.admin.compositeRefreshFeeLamports,
       componentRingNewestSlots: rows.map(() => 0n), converterRingNewestSlots: converterRows.map(() => 0n), maxReuseAgeSlots: 0 } });
-  return async (): Promise<FirstPrice | void> => {
+  return Object.assign(async (): Promise<FirstPrice | void> => {
     const bytes = await simulateFirstPrice(deps, args.ticker, args.authority, a.core, refresh, vectors.length, a.composite);
     if (!bytes) return;
     const after = decodeV1CompositeFeed(bytes, a.composite), s = after.snapshot;
@@ -471,7 +472,22 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
         ...(ring.lastSpreadBps > a.policy.maxComponentDispersionBps ? [`${who}: pool spread ${pct(ring.lastSpreadBps)} · limit ${pct(a.policy.maxComponentDispersionBps)}`] : [])];
     });
     throw new UnpriceableFeedError(`${named.length ? named.join('; ') : `${args.ticker}: its first price would not be fresh (conditions ${s.conditions}, rows ${s.conditionedRows})`}. Choose other components. Nothing was sent.`);
-  };
+  }, { refresh });
+}
+
+/**
+ * Exact account counts, from the compiled messages, of CREATE + first price in one transaction and of the refresh alone. `split`: CREATE,
+ * then the first price in its own transaction. A refresh above the limit is refused, since the index could never be priced.
+ */
+export async function compositeFit(deps: V1CreationDependencies, args: PrepareCompositeFeedArgs) {
+  const d = await draftV1Composite(deps, args);
+  return compositeFitOf(args.authority, d.core, (await d.gate()).refresh);
+}
+export function compositeFitOf(payer: Address, core: readonly MimirBetaInstruction[], refresh: MimirBetaInstruction) {
+  const cu = mimirComputeUnitLimitInstruction(1_400_000), limit = MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS;
+  const fused = measureMimirV1Transaction(payer, [cu, ...core, refresh]), alone = measureMimirV1Transaction(payer, [cu, refresh]);
+  if (!alone.fits) betaError('INVALID_ARGUMENT', `This index needs ${alone.keys} accounts to refresh; a transaction allows ${limit}. Remove a component or pick pools on fewer accounts.`);
+  return { createAndPrice: fused.keys, refresh: alone.keys, limit, mode: fused.fits ? 'single' as const : 'split' as const };
 }
 
 /** Cost-only child projection from the SDK's exact definition. Never used as landed state or receipt evidence. */

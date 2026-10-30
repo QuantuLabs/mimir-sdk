@@ -15,7 +15,7 @@ import { isMimirClassicIntervalRecipe, type MimirClassicRowRecipe } from '../bet
 import type { MimirBetaEligiblePool } from '../beta/discovery.js';
 import { deriveMimirV1ClassicFeedId, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda } from '../v1/build.js';
 import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
-import { prepareV1SimpleFeed, prepareV1CompositeFeedJourney, observeV1Operation, type V1CreationDependencies } from './v1-create.js';
+import { compositeFit, prepareV1SimpleFeed, prepareV1CompositeFeedJourney, observeV1Operation, type V1CreationDependencies } from './v1-create.js';
 import { prepareCollateralPurchase } from './collateral-purchase.js';
 import { quoteTxV1Fee } from './txv1-fee.js';
 import { buildQuote, type BuildSwap } from './collateral-quote.js';
@@ -350,7 +350,7 @@ async function firstPriceStep(c: { rpc: Rpc; rpcUrl: string }, plan: { feed: str
   const simulate = async (tx: MimirBetaUnsignedTransaction) => {
     const sim = (await c.rpc.simulateTransaction(base64(tx.serializedTransaction) as never,
       { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: false, commitment: 'confirmed' } as never).send()) as unknown as { context: { slot: bigint }; value: { err: unknown; unitsConsumed?: bigint } };
-    if (sim.value.err) fail('UNPRICEABLE', `${plan.ticker}: its first price fails (${JSON.stringify(sim.value.err)})`);
+    if (sim.value.err) fail('UNPRICEABLE', `${plan.ticker} exists without a price yet: its first price fails (${JSON.stringify(sim.value.err, (_k, v) => typeof v === 'bigint' ? Number(v) : v)}). Call again with after: error.signatures to retry it; nothing is bought or created again.`);
     return sim;
   };
   const t = await compile(tightComputeUnitLimit((await simulate(await compile(1_400_000))).value.unitsConsumed, mimirV1RefreshComputeUnitLimit(refresh.instructions.length)));
@@ -493,7 +493,8 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
     if (reused) signatures.push(reused);
     for (let i = reused ? 1 : 0; i < steps.length; i++) {
       const step = await prepare({ ...plan, steps }, i);
-      if (step.kind === 'create') steps.splice(i, 1, { kind: 'create', costLamports: steps[i]!.costLamports }, { kind: 'first-price', costLamports: step.review.networkFeeLamports });
+      if (step.kind === 'create' && steps[i]!.kind !== 'create') steps.splice(i, 1, { kind: 'create', costLamports: steps[i]!.costLamports }, { kind: 'first-price', costLamports: step.review.networkFeeLamports });
+      if (step.kind === 'create+price' && steps[i + 1]?.kind === 'first-price') steps.splice(i + 1, 1);
       const at = { index: i + 1, of: steps.length };
       await opts.onStep?.({ kind: step.kind, state: 'prepared', ...at });
       const sentSlot = step.kind === 'buy-cola' ? await Promise.resolve().then(() => rpc.getSlot({ commitment: 'confirmed' }).send()).then(String, () => undefined) : undefined;
@@ -533,7 +534,9 @@ export type CompositeArgs = { payer: string; ticker: string; components: Composi
   rpc?: string; wsUrl?: string; buildSwap?: BuildSwap };
 export type CompositePlan = { kind: 'composite'; args: CompositeArgs; feed: string; feedId: string; ticker: string;
   components: { feed: string; feedId: string; ticker: string; quantityX64: bigint }[]; steps: PlannedStep[]; prompts: number; totalLamports: bigint;
-  activationFeeLamports: bigint; warnings: string[] } & Tariff;
+  activationFeeLamports: bigint; warnings: string[]; accounts?: CompositeAccounts } & Tariff;
+/** Accounts locked by CREATE + first price in one transaction and by the refresh alone. `split`: CREATE, then the first price, one more approval. */
+export type CompositeAccounts = { createAndPrice: number; refresh: number; limit: number; mode: 'single' | 'split' };
 
 const Q64 = 1n << 64n;
 function quantityX64(text: string): bigint {
@@ -611,22 +614,59 @@ export function planComposite(args: CompositeArgs): Promise<CompositePlan> {
 async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
   const c = await compositeContext(args);
   const [claim] = await findMimirV1TickerClaimPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, args.ticker);
-  if ((await c.rpc.getAccountInfo(claim, { commitment: 'confirmed', encoding: 'base64' }).send()).value) fail('TICKER_TAKEN', `${args.ticker} is already claimed (ticker claim ${claim})`);
-  const facts = await compositeFunding(c), firstPrice = networkFee(mimirV1RefreshComputeUnitLimit(c.components.length));
-  const plan = (feed: string, feedId: string, steps: PlannedStep[], activationFeeLamports: bigint, warnings: string[], tariff = NO_TARIFF): CompositePlan => ({ kind: 'composite',
+  const held = (await c.rpc.getAccountInfo(claim, { commitment: 'confirmed', encoding: 'base64' }).send()).value;
+  const firstPrice = networkFee(mimirV1RefreshComputeUnitLimit(c.components.length));
+  const plan = (feed: string, feedId: string, steps: PlannedStep[], activationFeeLamports: bigint, warnings: string[], tariff = NO_TARIFF, accounts?: CompositeAccounts): CompositePlan => ({ kind: 'composite',
     args: planArgs(args, {}), feed, feedId, ticker: args.ticker, components: c.components, steps, prompts: steps.length,
-    totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), activationFeeLamports, warnings, ...tariff });
+    totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), activationFeeLamports, warnings, ...tariff, ...(accounts ? { accounts } : {}) });
+  if (held) {
+    const own = await ownUnpricedComposite(c.rpc, args.payer, fromBase64(held.data[0])) ?? fail('TICKER_TAKEN', `${args.ticker} is already claimed (ticker claim ${claim})`);
+    return plan(own.feed, own.feedId, [{ kind: 'first-price', costLamports: firstPrice }], 0n, [`${args.ticker} is your index without a price yet: only its first price remains`]);
+  }
+  const accounts = await fresh(() => compositeFit(c.deps, c.input as never)).catch(typed);
+  const priced = (cost: bigint): PlannedStep[] => accounts.mode === 'single' ? [{ kind: 'create+price', costLamports: cost + firstPrice }]
+    : [{ kind: 'create', costLamports: cost }, { kind: 'first-price', costLamports: firstPrice }];
+  const facts = await compositeFunding(c);
+  if (accounts.mode === 'split') await componentsFresh(c, args.payer, args.ticker);
   if (!(facts instanceof MimirBetaCollateralRequiredError)) {
     const next = facts.next?.operationId === 'root' ? facts.next.preparedStep : fail('PLAN_STALE', `${args.ticker} is already created`);
     const root = facts.root ?? fail('PLAN_STALE', `${args.ticker}: no composite root`);
-    return plan(root.feed, root.feedId, [{ kind: 'create+price', costLamports: debitOf(await exactFee(c.rpc, next.transaction), next, args.payer) + (next.review.firstPrice ? 0n : firstPrice) }],
-      facts.fundingCosts?.protocolFeeLamports ?? 0n, []);
+    return plan(root.feed, root.feedId, priced(debitOf(await exactFee(c.rpc, next.transaction), next, args.payer) - (next.review.firstPrice ? firstPrice : 0n)),
+      facts.fundingCosts?.protocolFeeLamports ?? 0n, [], NO_TARIFF, accounts);
   }
   const root = facts.compositeJourney?.root ?? fail('PLAN_STALE', `${args.ticker}: no composite root in the funding facts`);
   const ataRent = facts.accountMissing ? await readRentExemptLamports(c.rpc as never, 165n) : 0n;
-  return plan(root.feed, root.feedId, [{ kind: 'buy-cola', costLamports: networkFee(49_000) + ataRent },
-    { kind: 'create+price', costLamports: (facts.fundingCosts?.totalLamports ?? 0n) + firstPrice }], facts.fundingCosts?.protocolFeeLamports ?? 0n,
-    ['totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount'], tariffOf(facts));
+  return plan(root.feed, root.feedId, [{ kind: 'buy-cola', costLamports: networkFee(49_000) + ataRent }, ...priced(facts.fundingCosts?.totalLamports ?? 0n)],
+    facts.fundingCosts?.protocolFeeLamports ?? 0n, ['totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount'], tariffOf(facts), accounts);
+}
+
+/** `payer`'s created index without a price yet, behind a held ticker claim; null otherwise. */
+async function ownUnpricedComposite(rpc: Rpc, payer: string, claim: Uint8Array) {
+  const feed = decodeMimirTickerClaim(claim).config;
+  const read = (await rpc.getAccountInfo(feed, { commitment: 'confirmed', encoding: 'base64' }).send()).value;
+  if (!read || read.owner !== MIMIR_MAINNET_DEPLOYMENT.mimirProgramId) return null;
+  const data = fromBase64(read.data[0]);
+  try {
+    const v1 = decodeV1CompositeFeed(data, feed);
+    return v1.config.creator === payer && (await decodePrice({ address: feed, owner: read.owner, executable: read.executable, data }, { slot: 0n })).status === 'none'
+      ? { feed: feed as string, feedId: getAddressDecoder().decode(v1.config.feedId) as string } : null;
+  } catch { return null; }
+}
+
+/** Split mode, before any purchase: each component's own refresh, simulated, must leave it fresh. A transaction-level failure (an unfunded payer) gives no verdict. */
+async function componentsFresh(c: CompositeContext, payer: string, ticker: string) {
+  const block = (await c.rpc.getLatestBlockhash({ commitment: 'confirmed' }).send()).value;
+  for (const k of c.components) {
+    const refresh = await refreshInstructions(k.feed, { rpc: c.rpcUrl, payer });
+    const tx = await compileMimirBetaTransactionV1({ feePayer: payer as Address, recentBlockhash: block.blockhash, lastValidBlockHeight: block.lastValidBlockHeight,
+      instructions: [buildMimirBetaComputeUnitLimitInstruction(1_400_000), ...refresh.instructions as never[]] });
+    const sim = (await c.rpc.simulateTransaction(base64(tx.serializedTransaction) as never, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed',
+      accounts: { encoding: 'base64', addresses: [k.feed] } } as never).send()) as unknown as { context: { slot: bigint }; value: { err: unknown; accounts?: ({ owner: string; data: [string, string] } | null)[] } };
+    const err = sim.value.err as { InstructionError?: unknown } | null, account = sim.value.accounts?.[0];
+    if (err && !err.InstructionError) continue;
+    const price = !err && account ? await decodePrice({ address: k.feed, owner: account.owner, executable: false, data: fromBase64(account.data[0]) }, { slot: BigInt(sim.context.slot) }) : null;
+    if (price?.status !== 'fresh' && !(price?.status === 'needs-refresh' && price.slot >= BigInt(sim.context.slot))) fail('UNPRICEABLE', `${k.ticker}: its price is not fresh now (${err ? JSON.stringify(err, (_k, v) => typeof v === 'bigint' ? Number(v) : v) : price?.status ?? 'unread'}), so ${ticker} would get no first price. Choose other components. Nothing was sent.`);
+  }
 }
 
 /** Builds composite step `index` just in time with its exact simulation. */

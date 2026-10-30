@@ -2,21 +2,21 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mock } from 'node:test';
-import { getAddressEncoder } from '@solana/kit';
+import { getAddressDecoder, getAddressEncoder } from '@solana/kit';
 import * as V1Create from '../../src/create/v1-create.js';
 import { MimirBetaCollateralRequiredError } from '../../src/beta/errors.js';
 import * as K from '../../src/v1/layout/classic.js';
 
 const payer = '6Ba7yenKXHuauCn451XN8UotWgKtZyvxPMFwcPZza2Kz', composite = 'Bb4vQ7vh6ftkZqHpZ7zFNu3eDeGHQzVdcBbSxLfzNJ2E';
 const feeds: Record<string, string> = { AAA: 'So11111111111111111111111111111111111111112', BBB: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' };
-let journeys = 0, outcome: () => unknown;
+let journeys = 0, outcome: () => unknown, fit: () => unknown = () => ({ createAndPrice: 40, refresh: 30, limit: 64, mode: 'single' });
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
-  prepareV1CompositeFeedJourney: async () => { journeys++; return outcome(); }, observeV1Operation: async () => undefined } });
+  prepareV1CompositeFeedJourney: async () => { journeys++; return outcome(); }, observeV1Operation: async () => undefined, compositeFit: async () => fit() } });
 mock.module(new URL('../../src/easy/refresh.ts', import.meta.url).href, { namedExports: { refreshInstructions: async () => ({ instructions: [{ programAddress: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr', accounts: [], data: Uint8Array.of(1) }] }) } });
 const Price = await import('../../src/easy/price.js');
-let priced = false;
+let priced = false, forced: string | undefined;
 mock.module(new URL('../../src/easy/price.ts', import.meta.url).href, { namedExports: { ...Price,
-  decodePrice: async (a: never, o: never) => priced ? { feed: composite, ticker: 'MYIDX', status: 'fresh' } : Price.decodePrice(a, o) } });
+  decodePrice: async (a: never, o: never) => forced ? { status: forced } : priced ? { feed: composite, ticker: 'MYIDX', status: 'fresh' } : Price.decodePrice(a, o) } });
 const Review = await import('../../src/beta/review.js');
 mock.module(new URL('../../src/beta/review.ts', import.meta.url).href, { namedExports: { ...Review, createMimirBetaStageReceipt: () => ({}) } });
 const { planComposite, prepareComposite, createComposite, keyPairSigner } = await import('../../src/create/facade.js');
@@ -61,6 +61,7 @@ assert.deepEqual([plan.kind, plan.feed, plan.feedId, plan.steps.map((s) => s.kin
   ['composite', composite, payer, ['buy-cola', 'create+price'], 2, 3_200_000n, [1n << 64n, 1n << 63n]]);
 assert.ok(plan.steps[1]!.costLamports > fundingCosts.totalLamports && plan.totalLamports === plan.steps[0]!.costLamports + plan.steps[1]!.costLamports);
 assert.deepEqual([plan.tariffColaRaw, plan.tariffCola], [4_000_000_000n, '4000']);
+assert.deepEqual(plan.accounts, { createAndPrice: 40, refresh: 30, limit: 64, mode: 'single' });
 assert.doesNotMatch(JSON.stringify(plan, (_k, v) => typeof v === 'bigint' ? String(v) : v), /SECRET|127\.0\.0\.1/);
 // Tickers are case-insensitive: the plan's ticker and component tickers come back upper-cased.
 const lower = await planComposite({ ...args, ticker: 'myidx', components: [{ feed: 'aaa', quantity: '1' }, { feed: 'bbb', quantity: '0.5' }] });
@@ -137,3 +138,70 @@ const split = await Promise.race([createComposite({ ...createOnly, args: { ...cr
 assert.deepEqual([split.state, split.signatures.map((x) => x.kind)], ['ready', ['create', 'first-price']], String(split.error?.message));
 globalThis.fetch = fetched;
 console.log('composite create then first-price: ok');
+
+// Above 64 accounts fused: CREATE, then the first price, one more approval, decided before any purchase.
+{
+  fit = () => ({ createAndPrice: 67, refresh: 54, limit: 64, mode: 'split' });
+  outcome = () => { throw new MimirBetaCollateralRequiredError({ authority: payer, mint: 'CoLAyH8CRuBLyr2BRDozka3dJ5XH97BSa6WpZL9NAqWL', tokenAccount: payer, decimals: 6,
+    requiredAmountRaw: 4_000_000_000n, balanceRaw: 0n, shortfallRaw: 1n, accountMissing: false, draftHash: 'd', fundingCosts, compositeJourney: { root: { feed: composite, feedId: payer } } } as never); };
+  let fresh = 'fresh';
+  const P = await import('../../src/easy/price.js');
+  globalThis.fetch = (async (u: unknown, init: { body: string }) => {
+    const { id, method } = JSON.parse(init.body), ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id, result });
+    if (method === 'getLatestBlockhash') return ok({ context: { slot: 9 }, value: { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 99 } });
+    if (method === 'simulateTransaction') return ok({ context: { slot: 9 }, value: fresh === 'unfunded' ? { err: 'AccountNotFound' } : fresh === 'fails' ? { err: { InstructionError: [0, { Custom: 46 }] } }
+      : { err: null, accounts: [{ owner: program, data: [Buffer.from(classic(feeds.AAA!, 1)).toString('base64'), 'base64'] }] } });
+    return (reads as typeof fetch)(u as never, init as never);
+  }) as never;
+  priced = true;
+  const s = await planComposite(args);
+  assert.deepEqual([s.steps.map((x) => x.kind), s.prompts, s.accounts?.mode, s.totalLamports === s.steps.reduce((t, x) => t + x.costLamports, 0n)],
+    [['buy-cola', 'create', 'first-price'], 3, 'split', true]);
+  fresh = 'unfunded';
+  assert.equal((await planComposite(args)).accounts?.mode, 'split');
+  fresh = 'fails';
+  await assert.rejects(planComposite(args), (e: { code?: string; message?: string }) => e.code === 'UNPRICEABLE' && /Nothing was sent/.test(e.message!));
+  // A refresh above the limit: refused before any purchase, in plain words.
+  fit = () => { throw new (P.MimirError)('INVALID_INPUT', 'This index needs 71 accounts to refresh; a transaction allows 64. Remove a component or pick pools on fewer accounts.', 'never'); };
+  const before = journeys;
+  await assert.rejects(planComposite(args), (e: { code?: string; message?: string }) => e.code === 'INVALID_INPUT' && /71 accounts to refresh/.test(e.message!));
+  assert.equal(journeys, before);
+  // The planned create step is not doubled at run time: create, first-price, ready.
+  fit = () => ({ createAndPrice: 67, refresh: 54, limit: 64, mode: 'split' });
+  fresh = 'fresh';
+  outcome = () => ({ root: { feed: composite, feedId: payer }, next: { operationId: 'root', preparedStep: { ...step, review: { ...step.review, firstPrice: null } } } });
+  const own = await planComposite({ ...args, payer: signer });
+  assert.deepEqual(own.steps.map((x) => x.kind), ['create', 'first-price']);
+  globalThis.fetch = (async (u: unknown, init: { body: string }) => {
+    const { id, method } = JSON.parse(init.body), ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id, result });
+    if (method === 'getLatestBlockhash') return ok({ context: { slot: 9 }, value: { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 99 } });
+    if (method === 'simulateTransaction') return ok({ context: { slot: 9 }, value: { err: null, unitsConsumed: 1000, logs: [] } });
+    if (method === 'sendTransaction') return ok('1'.repeat(64));
+    if (method === 'getSignatureStatuses') return ok({ context: { slot: 9 }, value: [{ slot: 9, err: null, confirmationStatus: 'finalized', confirmations: null }] });
+    if (method === 'getBlockHeight') return ok(1);
+    if (method === 'getFeeForMessage') return ok({ context: { slot: 9 }, value: 5000 });
+    if (method === 'getAccountInfo' && JSON.parse(init.body).params[0] === composite) return ok({ context: { slot: 9 }, value: wire(new Uint8Array(8)) });
+    return (reads as typeof fetch)(u as never, init as never);
+  }) as never;
+  const seen: string[] = [];
+  const run = await createComposite(own, { sign: await keyPairSigner(pair), rpc: 'http://127.0.0.1:1', onStep: (e) => { if (e.state === 'prepared') seen.push(`${e.kind} ${e.index}/${e.of}`); } });
+  assert.deepEqual([run.state, run.signatures.map((x) => x.kind), seen], ['ready', ['create', 'first-price'], ['create 1/2', 'first-price 2/2']], String(run.error?.message));
+  globalThis.fetch = fetched;
+  console.log('composite split mode: ok');
+}
+
+// Resume after CREATE landed (after: error.signatures): the payer's own index without a price plans its first price only; another payer gets TICKER_TAKEN.
+{
+  const idx = new Uint8Array(readFileSync('tests/fixtures/layout_v1/composite/two_comp_reuse.bin')), at = getAddressDecoder().decode(idx.subarray(48, 80));
+  const [claim] = await findMimirV1TickerClaimPda(program, 'MYIDX');
+  const { decodeV1CompositeFeed } = await import('../../src/v1/decoders.js');
+  accounts.set(claim, claimOf(at)); accounts.set(at, idx); forced = 'none'; globalThis.fetch = reads;
+  const owner = decodeV1CompositeFeed(idx, at).config.creator;
+  const r = await planComposite({ ...args, payer: owner });
+  assert.deepEqual([r.feed, r.steps.map((x) => x.kind), r.prompts], [at, ['first-price'], 1]);
+  await assert.rejects(planComposite(args), (e: { code?: string }) => e.code === 'TICKER_TAKEN');
+  forced = 'fresh';
+  await assert.rejects(planComposite({ ...args, payer: owner }), (e: { code?: string }) => e.code === 'TICKER_TAKEN');
+  accounts.delete(claim); accounts.delete(at); forced = undefined; globalThis.fetch = fetched;
+  console.log('composite resume first price: ok');
+}

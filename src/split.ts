@@ -61,5 +61,7 @@ export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, pre
     const price = (await toUsdc([await getPrice(feed, { rpc: rpcUrl, live: false })]))[0]!;
     return { state: "ready", ticker: price.ticker!, feed, price: JSON.parse(JSON.stringify(price, (_k, v) => (typeof v === "bigint" ? v.toString() : v))), signatures: after, cost: { sol: "0" }, after };
   }
-  return next(await plan(payer));
+  try { return await next(await plan(payer)); } catch (e) {
+    throw e instanceof MimirError && !e.signatures?.length && after.length ? new MimirError(e.code, e.message, e.retry, { hint: e.hint, cause: e.cause ?? e, signatures: after }) : e;
+  }
 }

@@ -284,7 +284,8 @@ export class Mimir {
       }
       const e = receipt.error ?? new MimirError("UNPRICEABLE", `${p.ticker} was created but has no fresh price yet`, "later");
       if (e.code === "PLAN_STALE" && attempt === 0 && !signatures.length) continue;
-      const sent = signatures.map((s) => ({ ...s, slot: String(s.slot) }));
+      const sent = [...(after ?? []).filter((a) => !signatures.some((s) => s.signature === a.signature)).map((a) => ({ slot: "0", ...a, kind: a.kind as Facade.StepKind })),
+        ...signatures.map((s) => ({ ...s, slot: String(s.slot) }))];
       const message = e.code === "UNPRICEABLE" && signatures.length ? e.message.replace(/Nothing was sent\.?/, "The create step was not sent; the COLA bought is kept: pass after: error.signatures to reuse it.") : e.message;
       if (receipt.state === "pending") throw new MimirError("PENDING", e.message, "later", { cause: e, signatures: sent });
       throw new MimirError(e.code, message, e.retry, { hint: e.code === "RPC" && !this.#rpc ? "Pass your own { rpc } to send transactions: Solana's public RPC refuses browsers and rate-limits." : e.hint, cause: e.cause ?? e, signatures: sent });
