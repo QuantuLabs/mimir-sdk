@@ -42,8 +42,8 @@ npm install @quantulabs/mimir-sdk
 
 | I want to… | Needs a wallet | Needs an `rpc` | Go to |
 |---|:-:|:-:|---|
-| Read a price | no | no | [Read a price](#read-a-price) |
-| Follow prices live | no | no | [Follow prices live](#follow-prices-live) |
+| Read a price | no | optional (recommended) | [Read a price](#read-a-price) |
+| Follow prices live | no | optional (recommended) | [Follow prices live](#follow-prices-live) |
 | Use a price in my Solana program | yes (fee payer) | yes | [Use a price in a program](#use-a-price-in-a-program) |
 | Create a feed for a token | yes | yes | [Create a feed](#create-a-feed) |
 | Create an index | yes | yes | [Create an index](#create-an-index) |
@@ -52,7 +52,18 @@ Not sure what to put in `rpc`? See [What do I put in `rpc`?](#what-do-i-put-in-r
 
 ## Read a price
 
-One call, no key, no RPC: the price comes from the free Mimir API.
+Two ways, same call: read the feed account on chain through your RPC, or ask the free Mimir API.
+
+### From the chain, through your RPC
+
+```ts
+import { Mimir } from "@quantulabs/mimir-sdk";
+const mimir = new Mimir({ rpc: process.env.SOLANA_RPC_URL });
+const sol = await mimir.price("SOL");
+console.log(sol.price, sol.slot, sol.confidenceBps); // e.g. 96.75 463266644n 1
+```
+
+### Through the free Mimir API (no setup)
 
 ```ts
 import { Mimir } from "@quantulabs/mimir-sdk";
@@ -60,6 +71,15 @@ const mimir = new Mimir();
 const sol = await mimir.price("SOL");
 console.log(sol.price, sol.slot, sol.confidenceBps); // e.g. 96.75 463266644n 1
 ```
+
+> [!TIP]
+> The price is computed and stored on chain, in the feed account. Any RPC can read it and check it; no Mimir server is involved. The API is a convenience on top.
+
+| Source | Trust | When to use |
+|---|---|---|
+| `new Mimir({ rpc })` | The chain itself, read through your RPC | Production, servers, anything that must not depend on Mimir |
+| `new Mimir()` | Mimir's indexer, which reads the same accounts | Quick tests, prototypes; adds `token`, `sources`, `score` and `components` |
+| `getPrice` in [`/advanced`](./docs/ADVANCED.md) | The chain, with the exact on-chain fields | Checking status, bounds and validity before you act |
 
 ### What you get
 
@@ -84,7 +104,7 @@ console.log(sol.price, sol.slot, sol.confidenceBps); // e.g. 96.75 463266644n 1
 
 - `price(tickerOrAddress)` takes a ticker (case-insensitive) or a feed address. `prices(list)` returns several, in input order.
 - Fields the API cannot fill are `null`, for example `token.symbol` or a component's `weight` without a price.
-- With `new Mimir({ rpc })`, prices are read from the feed accounts on your RPC. `token`, `sources`, `components` and `score` are then absent.
+- With `rpc`, `mimir.mode` is `"rpc"` and nothing goes to the Mimir API; `token`, `sources`, `components` and `score` are then absent. Without it, `mimir.mode` is `"api"` (`https://api.mimirfeeds.io`).
 - An unreachable API is an error with the hint « pass your own rpc ». The SDK never switches to another endpoint on its own.
 - Exact on-chain fields (`priceX64`, `status`, `generation`): `getPrice` in [`/advanced`](./docs/ADVANCED.md).
 
@@ -92,11 +112,11 @@ console.log(sol.price, sol.slot, sol.confidenceBps); // e.g. 96.75 463266644n 1
 
 ## Follow prices live
 
-`watch` calls you back with each price, every 5 seconds by default.
+`watch` calls you back with each price, every 5 seconds by default. It reads like `price`: through your `rpc` if you pass one, else the Mimir API.
 
 ```ts
 import { Mimir } from "@quantulabs/mimir-sdk";
-const mimir = new Mimir();
+const mimir = new Mimir({ rpc: process.env.SOLANA_RPC_URL });
 const stop = mimir.watch(["SOL", "TSLAX"], (p) => console.log(p.ticker, p.price, p.quote?.symbol));
 setTimeout(stop, 60_000);
 ```
@@ -114,6 +134,8 @@ setTimeout(stop, 60_000);
 ## Use a price in a program
 
 Put a Mimir refresh just before your own instruction, in the same transaction. Your program then reads a price computed in that transaction.
+
+This path always reads the chain through an RPC: the `rpc` you pass, or Solana's public RPC if you pass none (rate-limited, refused from browsers). It never uses the Mimir API.
 
 ```ts
 import { Mimir } from "@quantulabs/mimir-sdk";
@@ -201,6 +223,30 @@ console.log(feed.ticker, feed.price.price, feed.price.address);
 
 In a browser, pass the connected wallet instead: `new Mimir({ wallet, rpc })` ([which wallets](#which-wallet-can-i-pass)).
 
+By default the SDK finds the token's pools on your RPC and picks the set the Mimir App would. That set can hold several pools.
+
+### Choose the pools yourself
+
+Pass `pools` to price the token from the pools you name, and nothing else.
+
+```ts
+import { Mimir } from "@quantulabs/mimir-sdk";
+const mimir = new Mimir({ wallet, rpc: process.env.SOLANA_RPC_URL });
+const MINT = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm"; // WIF
+const POOL_ADDRESS = "EP2ib6dYdEeqD8MfE2ezHCxX3kP3K2eLKkirfPm5eyMx"; // Raydium AMM v4 WIF/SOL
+const feed = await mimir.createFeed({ mint: MINT, pools: [POOL_ADDRESS], quote: "SOL", ticker: "MYTOKEN" });
+console.log(feed.ticker, feed.feed);
+```
+
+| Rule | |
+|---|---|
+| Every pool must hold the mint | Otherwise `NOT_FOUND`: « … is not a pool of … » |
+| `quote` | The quote of your pools, `"USDC"` (default) or `"SOL"`. Prices are returned in USDC either way. |
+| Without `pools` | The SDK picks, possibly several pools |
+
+> [!NOTE]
+> A feed meant to be an [index](#create-an-index) component must have exactly one pool: create it with `pools: [onePool]`.
+
 ### What you get
 
 | Field | Meaning |
@@ -256,7 +302,7 @@ console.log(plan.ticker, plan.steps.map((s) => s.kind), plan.tariffCola, plan.to
 | `mint` | The token mint to price (required) |
 | `ticker` | Your own ticker instead of the automatic one |
 | `quote` | `"USDC"` or `"SOL"`: only use pools with that quote. By default, USDC pools unless the SOL pools score at least 5 higher. |
-| `pools` | Your own list of pool addresses |
+| `pools` | Your own pool addresses; each must hold the mint. Default: the SDK's pick, possibly several pools. |
 | `recipe` | Override the pricing recipe per pool |
 | `require` | `"market-grade"` or `{ minScore }`: refuse a weaker pool set (`NO_POOL`) |
 | `variant` | `"new"`: create another feed even if the token has one |
@@ -351,6 +397,29 @@ if (e instanceof MimirError && e.signatures) await post({ mint, skipSend: true, 
 
 `createIndex` creates a basket of existing feeds, with its first price.
 
+### Index components
+
+| | |
+|---|---|
+| What a component is | An existing **classic feed** (a token feed): give its ticker, its feed address or its mint |
+| Pools | For now each component must be a **single-pool** classic feed |
+| Missing feed | Create it first with `createFeed({ mint, pools: [onePool] })` |
+| With a mint | The SDK looks for that mint's one-pool classic feed, USDC-quoted first, then SOL |
+
+The flow, in two steps:
+
+```ts
+import { Mimir } from "@quantulabs/mimir-sdk";
+const mimir = new Mimir({ wallet, rpc: process.env.SOLANA_RPC_URL });
+// 1. each missing component: a classic feed with one pool
+const mine = await mimir.createFeed({ mint: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm", pools: ["EP2ib6dYdEeqD8MfE2ezHCxX3kP3K2eLKkirfPm5eyMx"], quote: "SOL" });
+// 2. the index, from its components' tickers
+const basket = await mimir.createIndex({ ticker: "MYINDEX", components: { [mine.ticker]: 1, MRVL: 2 } });
+console.log(basket.ticker, basket.price.price);
+```
+
+An index of existing single-pool feeds is one call:
+
 ```ts
 import { Mimir } from "@quantulabs/mimir-sdk";
 import { readFileSync } from "node:fs";
@@ -366,7 +435,7 @@ The same result as [Create a feed](#create-a-feed): `{ state: "ready", ticker, f
 | Option | Meaning |
 |---|---|
 | `ticker` | The index ticker (required) |
-| `components` | Each component feed's ticker and its quantity in the basket |
+| `components` | Each component (ticker, feed address or mint of a single-pool classic feed) and its quantity in the basket |
 | `quote` | `"USDC"` (default) or `"SOL"` |
 | `dryRun` | Return the plan and cost, with `activationFeeLamports`; send nothing |
 | `onStep`, `after` | As in `createFeed` |
@@ -401,7 +470,7 @@ console.log(mimir.mode, (await mimir.price("SOL")).price); // "rpc" 96.75 when S
 
 | Task | `rpc` |
 |---|---|
-| Read prices (`price`, `prices`, `watch`) | optional: without it, the free Mimir API answers |
+| Read prices (`price`, `prices`, `watch`) | optional, recommended: with it you read the chain; without it, the free Mimir API answers |
 | Create a feed or an index | **required** |
 | Use a price on chain (`withFreshPrice`) | **required** |
 | Anything that sends a transaction from a browser | **required**: the public RPC answers 403 to web pages |
@@ -446,13 +515,14 @@ Every error is a `MimirError` with `code`, `message`, a `hint`, and `retry`:
 | `REVIEW_CHANGED` | The wallet edited the transaction; nothing was sent | Use a wallet that signs as is |
 | `EXPIRED` | The approval was too slow | Call again with `after: error.signatures` |
 | `PENDING` | A step was sent and its outcome is unknown | Call again with `after: error.signatures`; the COLA bought is reused |
-| `NOT_FOUND` | Unknown feed or ticker, or a mint that is not a token | Check the ticker, address or mint |
+| `NOT_FOUND` | Unknown feed or ticker, a mint that is not a token, or a pool that does not hold the mint | Check the ticker, address, mint or pools |
+| `COMPOSITE_CHILD_MULTI_ROW` | An index component is a classic feed with several pools, and its mint has no single-pool feed | Create one: `createFeed({ mint, pools: [onePool] })`, then use it |
 | `FEED_EXISTS` | The token already has a feed (`error.feeds`) | Use that feed, or pass `variant: "new"` |
 | `NO_POOL` | No eligible pool, or no pool set meets `require` | Pass `pools`, or relax `require` |
 | `UNPRICEABLE` | The pools cannot make a price right now | Try later, or choose other pools |
 | `TICKER_TAKEN` | The ticker, or all 20 automatic candidates, are claimed | Pass another `ticker` |
 | `INSUFFICIENT_SOL` | The payer cannot fund this step and the next | Fund the wallet; a dry run gives the cost |
-| `INVALID_INPUT` | A bad argument, e.g. an `rpc` that is not an http(s) URL | Fix the argument |
+| `INVALID_INPUT` | A bad argument, e.g. an `rpc` that is not an http(s) URL, or an index component that is not a live classic feed | Fix the argument; create the missing component feed first |
 | `RATE_LIMITED`, `CAPACITY`, `UPSTREAM_UNAVAILABLE`, `RPC` | The API or the RPC is unavailable | Wait for `Retry-After`; pass your own `rpc` |
 
 > [!TIP]

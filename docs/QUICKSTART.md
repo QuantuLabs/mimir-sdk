@@ -7,7 +7,7 @@ From a first price to a price used on chain, one step at a time.
 | You need | For |
 |---|---|
 | Node.js 20.18 or later | every step |
-| A Solana RPC URL in `SOLANA_RPC_URL` | steps 5 and 6 ([what to put there](../README.md#what-do-i-put-in-rpc)) |
+| A Solana RPC URL in `SOLANA_RPC_URL` | steps 5 and 6; optional, recommended, in step 2 ([what to put there](../README.md#what-do-i-put-in-rpc)) |
 | A funded wallet | step 6 only |
 
 In the examples, `RPC_URL` stands for your RPC URL, `FEED_ADDRESS` for a feed account address, `MINT` for a token mint, and `wallet` / `walletAddress` for your wallet and its base58 address.
@@ -25,6 +25,17 @@ The package works with `import` and `require`, and bundles for a browser.
 
 ## 2. Read a price
 
+Read the feed account on chain through your RPC:
+
+```ts
+import { Mimir } from "@quantulabs/mimir-sdk";
+const mimir = new Mimir({ rpc: process.env.SOLANA_RPC_URL });
+const price = await mimir.price("COLA");
+console.log(price.ticker, price.price, price.quote?.symbol, price.slot, price.reason);
+```
+
+Or, with no setup, ask the free Mimir API:
+
 ```ts
 import { Mimir } from "@quantulabs/mimir-sdk";
 const mimir = new Mimir();
@@ -32,11 +43,14 @@ const price = await mimir.price("COLA");
 console.log(price.ticker, price.price, price.quote?.symbol, price.slot, price.reason);
 ```
 
-Expected output:
+Expected output, either way:
 
 ```text
 COLA 0.00014310791290546743 SOL 463266182n undefined
 ```
+
+> [!TIP]
+> The price lives on chain, so any RPC can read and check it. The API is a convenience served by Mimir's indexer.
 
 | Part | Meaning |
 |---|---|
@@ -48,8 +62,8 @@ COLA 0.00014310791290546743 SOL 463266182n undefined
 <details>
 <summary>Where the price comes from</summary>
 
+- With `new Mimir({ rpc })`: the feed accounts on your RPC only, no Mimir server involved.
 - Without `rpc`: the free Mimir API. No key, works from a browser. HTTP 429 is retried twice after `Retry-After`, then `RATE_LIMITED`.
-- With `new Mimir({ rpc })`: the feed accounts on your RPC only.
 - `price` takes a ticker (case-insensitive) or a feed address. `prices(list)` reads several, in input order.
 
 </details>
