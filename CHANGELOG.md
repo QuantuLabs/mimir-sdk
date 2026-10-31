@@ -11,6 +11,7 @@
 - A first-price simulation error with a numeric program code no longer throws a `BigInt` serialization error.
 - The first price, `sendWithFreshPrice` and price simulations keep a SetComputeUnitLimit instruction in the Transaction V1 next to its config limit when it fits the 64 accounts, so runtimes that cap each instruction at 200,000 units (surfpool) price large indexes too.
 - RPC « Minimum context slot has not been reached » (-32016) maps to `RPC`, retry `later`.
+- `createFeed` without the API (RPC mode) reads the symbol of Token-2022 mints. A malformed Token-2022 program id rejected them with `NOT_FOUND`.
 
 ## 0.9.2 - 2026-10-30
 

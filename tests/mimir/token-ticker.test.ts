@@ -8,9 +8,14 @@ import type { MimirError } from '../../src/root.js';
 const str = (s: string) => { const b = new TextEncoder().encode(s), out = new Uint8Array(4 + b.length); new DataView(out.buffer).setUint32(0, b.length, true); out.set(b, 4); return out; };
 const metadata = Uint8Array.from([4, ...new Uint8Array(64), ...str('Other\0\0'), ...str('OTH\0\0')]);
 const TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', META = 'metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s';
+const TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb', T22_MINT = 'US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx';
+const t22Metadata = Uint8Array.from([...new Uint8Array(64), ...str('Anthropic'), ...str('ANTH')]);
+const t22Mint = new Uint8Array(170 + t22Metadata.length);
+t22Mint[165] = 1; new DataView(t22Mint.buffer).setUint16(166, 19, true); new DataView(t22Mint.buffer).setUint16(168, t22Metadata.length, true); t22Mint.set(t22Metadata, 170);
 const taken = new Set<string>();
 const rpc = await fakeRpc((method, params) => {
   const keys = (params as [string[]])[0];
+  if (keys.length === 2 && keys[0] === T22_MINT) return { context: { slot: 1 }, value: [{ owner: TOKEN_2022, executable: false, data: [b64(t22Mint), 'base64'] }, null] };
   if (keys.length === 2) return { context: { slot: 1 }, value: [{ owner: TOKEN, executable: false, data: [b64(new Uint8Array(82)), 'base64'] }, { owner: META, executable: false, data: [b64(metadata), 'base64'] }] };
   return { context: { slot: 1 }, value: keys.map((k) => (taken.has(k) ? { owner: MIMIR_V1_MAINNET_PROGRAM_ID, executable: false, data: [b64(new Uint8Array(8)), 'base64'] } : null)) };
 });
@@ -24,6 +29,7 @@ try {
   const rpcMode = await resolveToken(WIF_MINT, { rpc: rpc.url, apiMode: false });
   assert.equal(rpcMode.symbol, 'OTH'); assert.equal(api.requests.length, 2, 'RPC mode makes no API call');
   await assert.rejects(resolveToken('WIF', { rpc: rpc.url, apiMode: true }), (e: MimirError) => e.code === 'INVALID_INPUT' && /mint/.test(e.hint));
+  assert.equal((await resolveToken(T22_MINT, { rpc: rpc.url, apiMode: false })).symbol, 'ANTH', 'RPC mode reads a Token-2022 metadata extension');
 
   assert.deepEqual(tickerCandidates('$wif', 'x').slice(0, 3), ['WIF', 'WIF1', 'WIF2']);
   assert.equal(tickerCandidates('$wif', 'x').length, 20);

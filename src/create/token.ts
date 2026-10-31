@@ -7,7 +7,7 @@ import { deriveMimirV1ClassicFeedId, findMimirV1ClassicFeedPda, findMimirV1Ticke
 import { SOL_QUOTE_MINT, USDC_QUOTE_MINT } from "./helpers.js";
 
 const METADATA_PROGRAM = "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s";
-const TOKEN_PROGRAMS = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EnSAAvaWqm8PoCGTj7Lw7"];
+const TOKEN_PROGRAMS = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"];
 const isAddress = (s: string) => { try { return bs58.decode(s).length === 32; } catch { return false; } };
 const utf8 = new TextDecoder();
 
