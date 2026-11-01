@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.10.0 - 2026-11-01
+
+For the Mimir program upgrade (refresh fee, pause, Token-2022 transfer fee, mode-7 indexes, DLMM quiet path, DLMM edge window).
+
+### Added
+
+- Refresh fee: every refresh re-reads the registry fee (`@90`) and share (`@94`). A classic refresh appends `[payer, System]` while the fee is above 0, and only then. An index refresh caps its payer at the AdminConfig fee while the registry fee is 0, else at fee × embedded rows (a mode-7 row counts 0). `sendWithFreshPrice` re-checks the registry fee and the simulated payer debit at signing, and its review shows the Mimir fee.
+- Admin builders: `buildMimirV1SetRefreshFeeInstruction` (tag 104), `buildMimirV1SetPauseInstruction` (tag 105).
+- `buildMimirV1ReclaimExcessRentInstruction({ classic })`: the classic form `[feed, owner (signer), treasury, registry]`, signed by the live owner. `assertMimirV1ReclaimNotBatched` refuses tag 91 next to tag 104 or 19.
+- Token-2022 transfer-fee mints (extensions 1 and 16, vault extension 2) on CLMM and DLMM pools, under the 100 bps effective-epoch rule. The auto confidence cap is raised by the fee; index components are held to floor + fee client-side.
+- Mode-7 indexes: `prepareMimirV1Mode7CompositeCreation` (components read their child's published snapshot, K = 16 slots by default, wSOL children only with the SOL converter, a clear refusal otherwise), `planMimirV1ChildFirstRefresh`, `mimirV1Mode7ChildReceiptBound`. The refresh of an index refreshes its mode-7 children first, in the same Transaction V1 when it fits 64 accounts; `sendWithFreshPrice` otherwise sends the children first and the index after `confirmed`.
+- New feeds default to native-bounded on Raydium CLMM, Meteora DLMM (sealed with the quiet bit) and Raydium CPMM (oracle written within 1,800 s). Orca, DAMM v2, PumpSwap and AMM v4 keep Default. A native default whose first price would not be Fresh is created as spot, with a « reduced security » warning. `nativeQuiet: false` opts out of the quiet bit.
+- `mimirV1ClassicQuietStatus`: the sealed quiet bit, the receipt flag 0x10 and `snapshot_unix − support_end` (above 60 s, quiet).
+- A direct DLMM row adds the canonical neighbour array on the edge side when its active bin is within 7 bins of the edge.
+- Orca Whirlpool Token-2022 pools (adapter V1): feeds are read and refreshed, and a registry whose Orca mask enables V1 stays valid. Creating them is off until `setMimirOrcaV1Creation(true)`.
+- `getFeedInfo` sets `untrusted` on an Orca feed whose sealed decimals differ from its mints' (`mimirV1OrcaDecimalsMismatch`).
+
+### Changed
+
+- Errors: 131 `ClassicRefreshFeeAccountsMissing` (retry `now`), 132 `RefreshFeeOutOfBounds`; 40 reads « Mimir is paused » (retry `later`); 23 names the owner signature; 3, 24 and 46 are window refusals (retry `now`, `isMimirWindowRefusal`).
+- A DEGRADED snapshot carried with `price_state` NO_PRICE has no usable price.
+
 ## 0.9.3 - 2026-10-30
 
 ### Fixed

@@ -57,3 +57,11 @@ All `never`: the account is not the feed you asked for.
 ## Program errors
 
 Program errors keep their numeric code and name. Without program logs, `MimirError.from(error, { instructions })` attributes a custom error to Mimir only when Mimir is the instruction at the failing index.
+
+| Code | Meaning | `retry` |
+|---|---|---|
+| 40 | Mimir is paused: prices, refreshes and creations stop until the admin lifts it. Reads, claims and transfers still work. | later |
+| 131 | A token feed refresh lacks `[payer, System]` while the program charges a refresh fee (an SDK older than 0.10) | now |
+| 132 | Refresh fee out of bounds (admin) | never |
+| 23 | A classic reclaim (tag 91) not signed by the feed's owner | never |
+| 3, 24, 46 | The pool's active price left the window the refresh was built for (`isMimirWindowRefusal`) | now |
