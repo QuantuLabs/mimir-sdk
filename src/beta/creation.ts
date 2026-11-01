@@ -211,6 +211,8 @@ export interface PrepareSimpleFeedArgs extends MimirBetaResumeInput {
    * point source resolves to `"current-point"` (returned as `temporalMode`); a resume must pass its bound mode.
    */
   readonly temporalMode?: MimirTemporalMode;
+  /** `false`: never seal the DLMM quiet bit (an index can embed the feed; a quiet one only as a mode-7 child). Default true. */
+  readonly nativeQuiet?: boolean;
   /** Feed variant: omitted means 0; `"new"` draws a free variant and is accepted only before any receipt. */
   readonly variant?: number | "new";
   /** Frozen id from a prior preparation; must equal the variant's derivation. */

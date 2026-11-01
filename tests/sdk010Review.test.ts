@@ -1,0 +1,127 @@
+// Mode-7 2-transaction send (per-group fee, checks before each send, approvals up front, no re-send within K), child order,
+// skipSend « reduced security » label, window-refusal helper default program.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { mock } from "node:test";
+import bs58 from "bs58";
+import { Keypair } from "@solana/web3.js";
+import { v1RegistryAccount } from "./helpers/staticConnection.js";
+
+const HBYR = "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR";
+const kp = Keypair.fromSeed(new Uint8Array(32).fill(7)), payer = kp.publicKey.toBase58();
+const { compileMimirBetaTransactionV1 } = await import("../src/beta/transactionV1.js");
+const tx = (tag: number) => compileMimirBetaTransactionV1({ feePayer: payer as never, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 9n,
+  instructions: [{ programAddress: HBYR as never, accounts: [{ address: payer as never, isSigner: true, isWritable: true }], data: Uint8Array.of(tag) }] });
+
+// --- mocks: facade (send path + split), refresh preparers (child order) ---
+const events: string[] = [];
+let debits: bigint[] = [], errs: unknown[] = [], slot = 100n;
+const landedSlot = 100n;
+const facadeUrl = new URL("../src/create/facade.ts", import.meta.url), facade = await import(facadeUrl.href);
+mock.module(facadeUrl.href, { namedExports: { ...facade,
+  freshPriceTransaction: async () => {
+    events.push("build");
+    const pre = Object.assign(await tx(89), { isPre: true, mimirFee: { refreshFeeLamports: 15_000n, classicRefreshFeeLamports: 5_000, writesPayer: false } });
+    return Object.assign(await tx(87), { mimirFee: { refreshFeeLamports: 0n, classicRefreshFeeLamports: 5_000, writesPayer: false }, pre: [pre], childAgeSlots: 16 });
+  },
+  admitSigned: async (t: { isPre?: boolean }) => ({ signature: `sig-${t.isPre ? "pre" : "last"}` }),
+  submit: async (_r: unknown, _w: unknown, _s: unknown, signature: string) => { events.push(`submit:${signature}`); return { outcome: "confirmed", slot: landedSlot }; },
+  landedBuy: async () => null,
+  facadeRpc: () => ({
+    simulateTransaction: () => ({ send: async () => { events.push("simulate"); return { value: { err: errs.shift() ?? null, accounts: [{ lamports: 1_000_000_000n - (debits.shift() ?? 0n) }] } }; } }),
+    getBalance: () => ({ send: async () => ({ value: 1_000_000_000n }) }),
+    getAccountInfo: () => ({ send: async () => { events.push("registry-read"); return { value: { data: [v1RegistryAccount(5_000).data, "base64"] } }; } }),
+    getSlot: () => ({ send: async () => slot }),
+  }),
+} });
+const fx = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/v1Refresh/${name}`, import.meta.url), "utf8"));
+const f = fx("composite_n2.json"), clmm = fx("sol_usdc_clmm.json");
+const refreshUrl = new URL("../src/v1/refresh.ts", import.meta.url), refresh = await import(refreshUrl.href);
+const prep = (tag: number) => async (_c: unknown, feed: string) => ({
+  instruction: { programAddress: f.programId, accounts: [{ address: feed, isSigner: false, isWritable: true }], data: Uint8Array.of(tag) },
+  computeUnitLimit: 100_000, contextSlot: 1n, classicRefreshFeeLamports: 0, refreshFeeLamports: 0n });
+mock.module(refreshUrl.href, { namedExports: { ...refresh, prepareMimirV1ClassicRefresh: prep(89), prepareMimirV1CompositeRefresh: prep(87) } });
+
+const { Mimir } = await import("../src/root.js");
+const reviews: { index: number; of: number; debitSol: string; networkFeeSol: string }[] = [];
+const wallet = { address: payer, sign: async (step: { index: number; of: number; review: { debitSol: string; networkFeeSol: string }; transaction: { serializedTransaction: Uint8Array } }) => {
+  reviews.push({ index: step.index, of: step.of, ...step.review }); events.push("sign");
+  return step.transaction.serializedTransaction;
+} };
+const mimir = new Mimir({ wallet, rpc: "http://rpc" });
+const fee = (r: { debitSol: string; networkFeeSol: string }) => Math.round((Number(r.debitSol) - Number(r.networkFeeSol)) * 1e9);
+
+// M-1: each group shows and is bounded by its own Mimir fee; the pre group is checked before it is sent. M-3: approvals up front.
+{
+  debits = [20_000n, 5_000n];
+  assert.deepEqual(await mimir.sendWithFreshPrice("IDX", []), { signature: "sig-last", slot: 100n });
+  assert.deepEqual(reviews.map((r) => [r.index, r.of, fee(r)]), [[1, 2, 15_000], [2, 2, 0]], "pre review = its 3 child fees; last = its own");
+  assert.deepEqual(events, ["build", "sign", "sign", "simulate", "registry-read", "submit:sig-pre", "simulate", "registry-read", "submit:sig-last"]);
+}
+// M-1: a pre group debiting above its own plan is refused before it is sent.
+{
+  events.length = 0; reviews.length = 0; debits = [1_000_000n, 1_000_000n];
+  await assert.rejects(mimir.sendWithFreshPrice("IDX", []), /would pay 1000000 lamports, above the \d+ planned/);
+  assert.ok(!events.some((e) => e.startsWith("submit")), "nothing sent");
+}
+// M-3: the last transaction fails its signed simulation after the group landed: the rebuild does not re-send the group within K.
+{
+  events.length = 0; reviews.length = 0; debits = [20_000n]; errs = [null, { InstructionError: [2, { Custom: 50 }] }]; slot = 105n;
+  await mimir.sendWithFreshPrice("IDX", []);
+  assert.equal(events.filter((e) => e === "submit:sig-pre").length, 1, "the landed group is not re-sent");
+  assert.deepEqual(reviews.map((r) => [r.index, r.of]), [[1, 2], [2, 2], [1, 1]]);
+  // Past K, the group is sent again.
+  events.length = 0; reviews.length = 0; debits = [20_000n, 5_000n, 20_000n]; errs = [null, { InstructionError: [2, { Custom: 50 }] }]; slot = 200n;
+  await mimir.sendWithFreshPrice("IDX", []);
+  assert.equal(events.filter((e) => e === "submit:sig-pre").length, 2, "past K the group is sent again");
+}
+// L-2: the same window refusal on the rebuilt transaction is permanent.
+{
+  events.length = 0; errs = [{ InstructionError: [1, { Custom: 46 }] }, { InstructionError: [1, { Custom: 46 }] }];
+  await assert.rejects(mimir.sendWithFreshPrice("IDX", []), (e: { retry: string }) => e.retry === "never");
+}
+
+// L-1: a child listed after its index is still refreshed first.
+{
+  const C = await import("../src/v1/layout/common.js"), K = await import("../src/v1/layout/classic.js"), X = await import("../src/v1/layout/composite.js");
+  const INDEX = f.request.composite as string, CHILD = clmm.request.feed as string;
+  const data = Uint8Array.from(Buffer.from(f.accounts[INDEX].data, "base64"));
+  const row0 = X.ROWS_AT_FIXED + X.ROWS_AT_PER_COMPONENT * 2;
+  data[row0 + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_CHILD_SNAPSHOT; data[row0 + C.ROW_DESCRIPTOR + C.D_ADAPTER_TYPE] = C.SOURCE_ADAPTER_MIMIR_CHILD;
+  data[row0 + C.ROW_DESCRIPTOR + C.D_EXTERNAL_WIDTH] = 1;
+  data[row0 + C.ROW_SOURCE + K.SRC_OFFSET_ADAPTER_TYPE] = C.SOURCE_ADAPTER_MIMIR_CHILD;
+  data.set(bs58.decode(CHILD), row0 + C.ROW_SOURCE + K.SRC_OFFSET_POOL_OR_MARKET);
+  const accounts: Record<string, { owner: string; executable: boolean; data: string }> = {
+    [INDEX]: { ...f.accounts[INDEX], data: Buffer.from(data).toString("base64") }, [CHILD]: clmm.accounts[CHILD] };
+  globalThis.fetch = (async (_: unknown, init: { body: string }) => {
+    const { params } = JSON.parse(init.body);
+    return new Response(JSON.stringify({ result: { context: { slot: f.slot }, value: params[0].map((k: string) => ({ ...accounts[k], data: [accounts[k]!.data, "base64"] })) } }));
+  }) as typeof fetch;
+  const { refreshInstructions } = await import("../src/easy/index.js");
+  const order = (r: { readonly instructions: readonly { readonly data: Uint8Array; readonly accounts: readonly { readonly address: string }[] }[] }) =>
+    r.instructions.map((x) => `${x.data[0]}:${x.accounts[0]!.address === INDEX ? "INDEX" : "CHILD"}`);
+  for (const feeds of [[INDEX], [INDEX, CHILD], [CHILD, INDEX]]) {
+    assert.deepEqual(order(await refreshInstructions(feeds, { payer: f.request.payer, rpc: "http://rpc" })), ["89:CHILD", "87:INDEX"], feeds.join(","));
+  }
+}
+
+// M-2: the skipSend step carries the « reduced security » label.
+{
+  const t = await tx(93);
+  const { serverStep } = await import("../src/split.js");
+  const warning = "reduced security: the native price of Meteora DLMM cannot publish a Fresh first price now (...); the feed is created as spot";
+  const plan = { kind: "feed", feed: "Feed111111111111111111111111111111111111111", steps: [{ kind: "create+price", costLamports: 1n }], warnings: ["other", warning] };
+  const out = await serverStep({ args: {}, payer, rpcUrl: "http://rpc", rebroadcastMs: 1, plan: async () => plan as never, bound: async () => false, toUsdc: async (p) => p as never,
+    prepare: async () => ({ kind: "create+price", transaction: t, review: { debitLamports: 1n, networkFeeLamports: 1n, firstPrice: true, reviewHash: t.messageHash } }) as never });
+  assert.equal(out.state, "sign");
+  assert.deepEqual(out.warnings, [warning]);
+}
+
+// L-3: the window-refusal helper reads hBYr by default.
+{
+  const { isMimirWindowRefusal } = await import("../src/errors.js");
+  const err = { message: "Simulation failed", logs: [`Program ${HBYR} invoke [1]`, `Program ${HBYR} failed: custom program error: 0x2e`] };
+  assert.equal(isMimirWindowRefusal(err), true);
+}
+
+console.log("sdk010Review ok");

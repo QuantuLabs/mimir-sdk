@@ -325,7 +325,7 @@ export function mimirProgramErrorUserMessage(
     case 3:
     case 24:
     case 46:
-      return "The pool's active price moved outside the tick or bin window this refresh was built for (or the pool is refused by this program). Rebuild the refresh from fresh reads and retry.";
+      return "The refresh's window or a source account was refused. Rebuild the refresh from fresh reads and retry once; the same error on the rebuilt refresh will not clear by retrying.";
     case 40:
       return "Mimir is paused: prices, refreshes and creations are stopped until the admin lifts the pause. Reads, claims and transfers still work. Retry later.";
     case 131:
@@ -354,9 +354,13 @@ export function formatMimirProgramErrorForUser(
  */
 export type MimirRetryOptions = Readonly<{ fusedPublish?: boolean }>;
 
-/** Custom 3 / 24 / 46: the refresh's pool window no longer covers the live active array; rebuild the window from fresh reads. */
+/**
+ * Custom 3 / 24 / 46: the refresh's window or a source account was refused; rebuild from fresh reads once. The same code on the
+ * rebuilt transaction is permanent (a Token-2022 fee above 100 bps, a writable pool or bin array in your instructions, a tag 91
+ * next to a registry writer). Program id default: Mimir V1 mainnet.
+ */
 export function isMimirWindowRefusal(error: unknown, options: ParseMimirProgramErrorOptions = {}): boolean {
-  const code = parseMimirProgramError(error, options)?.code;
+  const code = parseMimirProgramError(error, { ...options, programId: options.programId ?? "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR" })?.code;
   return code === 3 || code === 24 || code === 46;
 }
 

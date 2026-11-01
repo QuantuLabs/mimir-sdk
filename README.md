@@ -122,8 +122,9 @@ const { signature, slot } = await mimir.sendWithFreshPrice("SOL", [yourInstructi
 - It builds one Transaction V1, simulates it, has the wallet sign it, sends it and waits for `confirmed`. It fits every feed, indexes included.
 - Several feeds: `sendWithFreshPrice(["SOL", "WIF"], [ix])`. The refreshes come in that order, then your instructions, nothing in between. Instructions can be `@solana/kit` or `@solana/web3.js`. The wallet is the only signer.
 - A wallet elsewhere (browser, server): `const step = await mimir.buildWithFreshPrice(feeds, ixs, { payer })`, then `mimir.sign(step)` where the wallet is, then send the signed wire through your RPC.
-- To compose the transaction yourself, `withFreshPrice(feeds, ixs)` returns the instructions; put them in a Transaction V1. A token feed refresh pays the registry refresh fee, if the program charges one, from the payer.
-- An index whose components read their child feeds (mode 7) refreshes the children first. When they do not fit one transaction, `sendWithFreshPrice` sends them first and the index after `confirmed`; `withFreshPrice` and `buildWithFreshPrice` refuse.
+- To compose the transaction yourself, `withFreshPrice(feeds, ixs)` returns the instructions; put them in a Transaction V1. A token feed refresh pays the registry refresh fee, if the program charges one, from the payer. The program has no cap on that fee: before you sign, check that the registry fee (`@90`) still equals `classicRefreshFeeLamports`.
+- An index whose components read their child feeds (mode 7) refreshes the children first. When they do not fit one transaction, `sendWithFreshPrice` has the wallet approve every transaction up front, each with its own Mimir fee. It then sends the child groups, each checked and `confirmed`, and your transaction within the index's child age K (default 16 slots, about 3.4 s). A rebuild never re-sends a group that landed within K. The `Mimir` methods `withFreshPrice` and `buildWithFreshPrice` refuse this case. The free `withFreshPrice` returns the groups in `pre`: send them first, or the index reads its children as stale.
+- An Orca feed's decimals are set by its creator. Before you trust an Orca feed, or an index with an Orca component, check `getFeedInfo(...).untrusted`.
 
 ### Read the price onchain
 

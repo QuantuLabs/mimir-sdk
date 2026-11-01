@@ -13,6 +13,7 @@ import { measureMimirV1Transaction } from '../v1/tx.js';
 import { decodeMimirBetaAdminContext, decodeMimirBetaRegistryContext, decodeMimirBetaSplTokenAccount } from '../beta/context.js';
 import { FinalizedRpcReader, type MimirBetaReconciliationRpc } from '../beta/rpc.js';
 import { betaError, MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaExpiryFinalizingError } from '../beta/errors.js';
+import { mimirV1ClassicQuietStatus, mimirV1OrcaDecimalsMismatch } from '../v1/consumer.js';
 import { mimirAutoCompositePolicy, mimirMeasureSlotMs } from '../beta/params.js';
 import { isMimirClassicIntervalRecipe } from '../beta/live.js';
 import { buildMimirBetaComputeUnitLimitInstruction as mimirComputeUnitLimitInstruction } from '../beta/liveAbi.js';
@@ -341,7 +342,7 @@ export async function draftV1Classic(deps: V1CreationDependencies, args: Prepare
     baseMint: args.baseMint, quoteMint: args.quoteMint, pools: args.pools, policy: args.policy, variant: args.variant ?? 'new',
     auto: { slotMs: await sessionSlotMs(deps), observe },
     ...(args.recipes ? { recipes: args.recipes } : {}), ...(args.temporalMode ? { temporalMode: args.temporalMode } : {}),
-    cluster: deps.deployment.cluster === 'mainnet-beta' ? 'mainnet' : deps.deployment.cluster, ...(solFeed ? { solFeed } : {}) });
+    ...(args.nativeQuiet === false ? { nativeQuiet: false } : {}), cluster: deps.deployment.cluster === 'mainnet-beta' ? 'mainnet' : deps.deployment.cluster, ...(solFeed ? { solFeed } : {}) });
   const gate = await assertV1ClassicRefreshFits(deps, args, v1, solFeed, coherence, (args as PrepareSimpleFeedArgs & { refreshFitReads?: V1ClassicRefreshReads }).refreshFitReads).catch((error: unknown) => {
     if (error instanceof MimirBetaError || deps.isTransportError?.(error) || error instanceof UnpriceableFeedError) throw error;
     throw new MimirBetaError('PLAN_STALE', error instanceof Error ? error.message : String(error));
@@ -528,7 +529,7 @@ export async function prepareV1SimpleFeed(deps: V1CreationDependencies, args: Pr
       definition: data => addressOf(decodeV1ClassicFeed(data, feed).feedId) === feedId });
   }
   const key = JSON.stringify([programOf(deps), args.authority, args.ticker, args.baseMint, args.quoteMint, args.pools.map((pool) => pool.pool), args.variant ?? 'new',
-    args.policy, args.recipes ?? null, args.temporalMode ?? null, args.solConversionSourceConfig ?? null], (_key, value) => typeof value === 'bigint' ? value.toString() : value);
+    args.policy, args.recipes ?? null, args.temporalMode ?? null, args.solConversionSourceConfig ?? null, args.nativeQuiet ?? true], (_key, value) => typeof value === 'bigint' ? value.toString() : value);
   const kept = (args as { reusePurchaseDraft?: boolean }).reusePurchaseDraft ? purchaseDrafts.get(key) : undefined;
   purchaseDrafts.delete(key);
   if (kept && Date.now() - kept.at < PURCHASE_DRAFT_TTL_MS) {
@@ -615,6 +616,8 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
     if (!account || account.owner !== program) throw new Error('V1 composite component is not a V1 Classic feed');
     return decodeV1ClassicFeed(account.data, c.feed);
   });
+  const quiet = feeds.findIndex((f) => mimirV1ClassicQuietStatus(f).sealed);
+  if (quiet >= 0) betaError('INVALID_ARGUMENT', `${ordered[quiet]!.feed} is sealed with the DLMM quiet bit: an index holds it only as a mode-7 child (prepareMimirV1Mode7CompositeCreation), not embedded; or create the feed with nativeQuiet: false`);
   const solAccount = solFeed ? read[solChild ? 1 + ordered.findIndex((c) => c.feed === solFeed) : ordered.length + 1] : undefined;
   const sol = solFeed && solAccount?.owner === program ? { address: solFeed, feed: decodeV1ClassicFeed(solAccount.data, solFeed) } : undefined;
   mimirV1CompositeShape({ quoteMint: args.quoteMint, children: feeds, ...(sol ? { solFeed: sol } : {}) });
@@ -631,8 +634,14 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
   const poolList = [...new Set([...feeds.map(rowPool), ...converterPools])];
   const mintList = [...new Set(feeds.flatMap((f) => f.rows[0]?.descriptor.adapterVersion === 1 ? [V1Layout.SRC_OFFSET_BASE_MINT, V1Layout.SRC_OFFSET_QUOTE_MINT]
     .map((at) => getAddressDecoder().decode(f.rows[0]!.source.subarray(at, at + 32))) : []))];
-  const assetsRead = await reader.accounts([...unique, colaMint, ...poolList, ...mintList, composite], slot);
-  const assetRead = assetsRead.value;
+  const orca = feeds.filter((f) => f.rows.some((r) => r.source[V1Layout.SRC_OFFSET_ADAPTER_TYPE] === 0));
+  const orcaMints = orca.flatMap((f) => [V1Layout.CFG_OFFSET_BASE_MINT, V1Layout.CFG_OFFSET_QUOTE_MINT].map((at) => getAddressDecoder().decode(f.definition.feedImage.subarray(at, at + 32))));
+  const assetsRead = await reader.accounts([...unique, colaMint, ...poolList, ...mintList, ...orcaMints, composite], slot);
+  const assetRead = assetsRead.value, orcaAt = unique.length + 1 + poolList.length + mintList.length;
+  orca.forEach((f, i) => {
+    const bad = mimirV1OrcaDecimalsMismatch(f.definition.feedImage, [0], assetRead[orcaAt + 2 * i]?.data ?? null, assetRead[orcaAt + 2 * i + 1]?.data ?? null);
+    if (bad) betaError('INVALID_ARGUMENT', `${ordered[feeds.indexOf(f)]!.feed}: ${bad}; it cannot enter an index`);
+  });
   if (!landedOf(args)) existingComposite(program, composite, assetRead.at(-1));
   const quality = await mimirV1CompositeParamRows({ programId: program, quoteMint: args.quoteMint, children: feeds, ...(sol ? { solFeed: sol } : {}),
     pools: new Map(poolList.map((pool, i) => [pool, assetRead[unique.length + 1 + i]?.data])),

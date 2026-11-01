@@ -49,6 +49,11 @@ export function admittedRowChoices(pool: MimirBetaEligiblePool, kind: 'classic' 
     .flatMap((recipe) => (recipe === 'current-point' ? [false] : bindings).map((routeable) => Object.freeze({ recipe, routeable })));
 }
 
+/**
+ * Default recipe per family: native-bounded (direct) on Raydium CLMM, Meteora DLMM (sealed with the quiet bit) and Raydium CPMM (its
+ * oracle written within 1,800 s, checked at creation); Default (routeable spot, or current point on AMM v4 / PumpSwap) otherwise.
+ * A native default whose first price would not be Fresh falls back to spot, labelled reduced security.
+ */
 export function autoChoice(pool: MimirBetaEligiblePool): RowChoice | null {
   if (![1, 2, 3].includes(pool.creation?.adapterType as number)) return null;
   return admittedRowChoices(pool).find((choice) => choice.recipe === 'native-bounded' && !choice.routeable) ?? null;

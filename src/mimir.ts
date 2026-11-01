@@ -32,6 +32,8 @@ export type CreateFeedArgs = {
   quote?: "USDC" | "SOL";
   pools?: string[];
   recipe?: Facade.Recipe | Facade.Recipe[];
+  /** `false`: do not seal a Meteora DLMM native-bounded row with the quiet bit (default on). A quiet feed enters an index only as a mode-7 child. */
+  nativeQuiet?: boolean;
   require?: RecommendRequire;
   /** "new": create another feed when one exists for this token. */
   variant?: "new";
@@ -49,8 +51,9 @@ export type UnsignedStep = { kind: StepKind; index: number; of: number; payer: s
   review: { debitSol: string; networkFeeSol: string; colaMinOutRaw?: string; firstPrice: boolean; reviewHash: string } };
 /** The unsigned fresh-price Transaction v1 of `buildWithFreshPrice`, JSON-safe: sign it with `mimir.sign(step)`, then send the wire through your RPC before `lastValidBlockHeight`. */
 export type FreshPriceStep = Omit<UnsignedStep, "kind" | "feed"> & { kind: "fresh-price"; feeds: string[] };
-export type ServerStep = { state: "sign"; step: UnsignedStep; after: StepReceiptJson[] }
-  | { state: "ready"; ticker: string; feed: string; price: PriceJson; signatures: StepReceiptJson[]; cost: { sol: string }; after: StepReceiptJson[] };
+/** `warnings`: set when a native default fell back to spot (« reduced security »); show it before the wallet signs. */
+export type ServerStep = { state: "sign"; step: UnsignedStep; after: StepReceiptJson[]; warnings?: string[] }
+  | { state: "ready"; ticker: string; feed: string; price: PriceJson; signatures: StepReceiptJson[]; cost: { sol: string }; after: StepReceiptJson[]; warnings?: string[] };
 export type PriceJson = Record<string, string | number | boolean | null | object>;
 type SplitArgs = { skipSend: true; payer: string; resume?: ServerStep; signed?: string };
 
@@ -151,39 +154,60 @@ export class Mimir {
   /**
    * Builds, simulates, signs with the wallet, sends and confirms one Transaction v1: [compute budget, refresh(feeds), ...yours].
    * Fits every feed, indexes included. Prices that move during the approval rebuild it once. Instructions: kit or web3.js.
+   * A mode-7 index whose children do not fit one transaction sends child groups first: every transaction is approved up front, each
+   * group is re-checked and lands `confirmed`, then yours must land within the index's child age K (default 16 slots, about 3.4 s).
+   * A rebuild never re-sends a group that landed within K.
    */
   async sendWithFreshPrice<I>(feeds: string | readonly string[], instructions: readonly I[], opts: { commitment?: "confirmed" | "finalized" } = {}): Promise<{ signature: string; slot: bigint }> {
     this.#devnet();
-    const payer = this.#payer(), f = await facade(), rpc = f.facadeRpc(this.#txRpc);
-    for (let attempt = 0; ; attempt++) {
-      const t = await f.freshPriceTransaction(this.#txRpc, feeds, instructions, payer);
-      for (const p of t.pre) {
-        // Mode-7 children that do not fit: each group lands `confirmed` before the index reads it.
-        const signedPre = await this.#signer!.sign(p, { ...freshStep(p, payer, feeds), transaction: p });
-        const pre = await f.admitSigned(p, payer, signedPre);
-        const landed = await f.submit(rpc, this.#txRpc.replace(/^http/, "ws"), signedPre, pre.signature, p.lastValidBlockHeight, undefined, this.#rpc ? 1_000 : 2_000, undefined, "confirmed");
-        if (landed.outcome !== "confirmed") throw new MimirError(landed.outcome === "expired" ? "EXPIRED" : "PENDING", `${pre.signature}: a child refresh did not confirm (${landed.outcome}); the index was not sent`, landed.outcome === "expired" ? "now" : "later");
-      }
-      const signed = await this.#signer!.sign(t, { ...freshStep(t, payer, feeds), transaction: t });
-      const { signature } = await f.admitSigned(t, payer, signed);
-      const v1 = await import("./v1/build.js"), [registry] = await v1.findMimirV1RegistryPda(v1.MIMIR_V1_MAINNET_PROGRAM_ID);
+    const payer = this.#payer(), f = await facade(), rpc = f.facadeRpc(this.#txRpc), ws = this.#txRpc.replace(/^http/, "ws"), every = this.#rpc ? 1_000 : 2_000;
+    const v1 = await import("./v1/build.js"), [registry] = await v1.findMimirV1RegistryPda(v1.MIMIR_V1_MAINNET_PROGRAM_ID), { base64 } = await import("./beta/bytes.js");
+    const json = (v: unknown) => JSON.stringify(v, (_k, x) => typeof x === "bigint" ? Number(x) : x);
+    // The signed transaction simulates with the registry fee it was built for and debits the payer at most its own plan.
+    const refusal = async (t: Facade.FreshPriceTx, signed: Uint8Array): Promise<{ err?: unknown; drift?: string } | null> => {
       const [sim, before, reg] = await Promise.all([
-        rpc.simulateTransaction((await import("./beta/bytes.js")).base64(signed) as never, { encoding: "base64", sigVerify: true, commitment: "confirmed",
+        rpc.simulateTransaction(base64(signed) as never, { encoding: "base64", sigVerify: true, commitment: "confirmed",
           accounts: { encoding: "base64", addresses: [payer] } } as never).send().catch(() => undefined) as Promise<{ value: { err: unknown; accounts?: ({ lamports: number | bigint } | null)[] | null } } | undefined>,
         rpc.getBalance(payer as never, { commitment: "confirmed" } as never).send().then((b) => BigInt((b as { value: number | bigint }).value)).catch(() => null),
         rpc.getAccountInfo(registry, { encoding: "base64", commitment: "confirmed" } as never).send().then((x) => (x as { value: { data: [string, string] } | null }).value).catch(() => null)]);
-      const err = sim?.value?.err;
-      if (err && attempt === 0) continue;
-      if (err) throw new MimirError("PLAN_STALE", `the signed transaction no longer simulates (${JSON.stringify(err, (_k, v) => typeof v === "bigint" ? Number(v) : v)}); nothing was sent`, "now");
+      if (sim?.value?.err) return { err: sim.value.err };
       const after = sim?.value?.accounts?.[0];
-      const drift = f.freshPriceFeeDrift(t, reg ? Uint8Array.from(atob(reg.data[0]), (c) => c.charCodeAt(0)) : null, before, after ? BigInt(after.lamports) : null);
-      if (drift && attempt === 0) continue;
-      if (drift) throw new MimirError("PLAN_STALE", `${drift}; nothing was sent`, "now");
-      const { outcome, slot } = await f.submit(rpc, this.#txRpc.replace(/^http/, "ws"), signed, signature, t.lastValidBlockHeight, undefined, this.#rpc ? 1_000 : 2_000, undefined, opts.commitment ?? "confirmed");
-      if (outcome === "confirmed") return { signature, slot };
-      if (outcome === "expired") throw new MimirError("EXPIRED", `${signature} expired before it landed`, "now");
-      if (outcome === "failed") throw new MimirError("UNKNOWN", `${signature} landed and failed`, "never");
-      throw new MimirError("PENDING", `${signature} was sent; its outcome is unknown`, "later");
+      const drift = await f.freshPriceFeeDrift(t, reg ? { address: registry, data: Uint8Array.from(atob(reg.data[0]), (c) => c.charCodeAt(0)) } : null, before, after ? BigInt(after.lamports) : null);
+      return drift ? { drift } : null;
+    };
+    const slotNow = () => rpc.getSlot({ commitment: "confirmed" } as never).send().then(BigInt);
+    let landed: { groups: number; slot: bigint } | null = null;
+    for (let attempt = 0; ; attempt++) {
+      const t = await f.freshPriceTransaction(this.#txRpc, feeds, instructions, payer);
+      // Groups that landed within K of now (2 slots kept for the last transaction to land) are not sent again.
+      const skip: number = landed && landed.groups <= t.pre.length && (await slotNow()) - landed.slot + 2n <= BigInt(t.childAgeSlots) ? landed.groups : 0;
+      const txs = [...t.pre.slice(skip), t], signed: { tx: (typeof txs)[number]; wire: Uint8Array; signature: string }[] = [];
+      for (const [i, tx] of txs.entries()) {
+        const wire = await this.#signer!.sign(tx, { ...freshStep(tx, payer, feeds, i, txs.length), transaction: tx });
+        signed.push({ tx, wire, signature: (await f.admitSigned(tx, payer, wire)).signature });
+      }
+      let retry = false;
+      for (const [i, { tx, wire, signature }] of signed.entries()) {
+        const last = i === signed.length - 1, refused = await refusal(tx, wire);
+        if (refused && attempt === 0) { retry = true; break; }
+        if (refused?.err) {
+          const custom = (refused.err as { InstructionError?: [number, { Custom?: number }] }).InstructionError?.[1]?.Custom;
+          throw new MimirError("PLAN_STALE", `${last ? "the signed transaction" : "a signed child refresh"} no longer simulates (${json(refused.err)}); ${last && landed ? "the child refreshes landed, " : ""}it was not sent`,
+            custom === 3 || custom === 24 || custom === 46 ? "never" : "now");
+        }
+        if (refused) throw new MimirError("PLAN_STALE", `${refused.drift}; it was not sent`, "now");
+        const { outcome, slot } = await f.submit(rpc, ws, wire, signature, tx.lastValidBlockHeight, undefined, every, undefined, last ? opts.commitment ?? "confirmed" : "confirmed");
+        if (!last) {
+          if (outcome !== "confirmed") throw new MimirError(outcome === "expired" ? "EXPIRED" : "PENDING", `${signature}: a child refresh did not confirm (${outcome}); the index was not sent`, outcome === "expired" ? "now" : "later");
+          landed = { groups: skip + i + 1, slot: landed && (skip || i) ? landed.slot : slot };
+          continue;
+        }
+        if (outcome === "confirmed") return { signature, slot };
+        if (outcome === "expired") throw new MimirError("EXPIRED", `${signature} expired before it landed`, "now");
+        if (outcome === "failed") throw new MimirError("UNKNOWN", `${signature} landed and failed`, "never");
+        throw new MimirError("PENDING", `${signature} was sent; its outcome is unknown`, "later");
+      }
+      if (!retry) throw new MimirError("UNKNOWN", "nothing to send", "never");
     }
   }
 
@@ -240,7 +264,7 @@ export class Mimir {
     }
     const ticker = (own?.ticker ?? args.ticker ?? await autoTicker(token.symbol, rpc, args.mint)).toUpperCase();
     const plan = await f.prepareFeed({ payer, ticker, baseMint: args.mint, quote, rpc, ...(pools ? { pools } : {}), ...(recipe ? { recipe } : {}),
-      ...(args.recipe === undefined ? { autoRecipe: true } : {}),
+      ...(args.recipe === undefined ? { autoRecipe: true } : {}), ...(args.nativeQuiet === false ? { nativeQuiet: false } : {}),
       ...(this.mode === "rpc" ? { discovery: "rpc" as const } : { api: this.#api }), ...(this.#buildSwap ? { buildSwap: this.#buildSwap } : {}) });
     return { ...plan, symbol: token.symbol, warnings: [...warnings, ...plan.warnings] };
   }
@@ -342,9 +366,10 @@ export class Mimir {
   }
 }
 
-const freshStep = (t: Omit<Awaited<ReturnType<typeof Facade.freshPriceTransaction>>, "mimirFee" | "pre"> & { mimirFee?: { refreshFeeLamports: bigint } }, payer: string, feeds: string | readonly string[]): FreshPriceStep => {
+const freshStep = (t: Omit<Awaited<ReturnType<typeof Facade.freshPriceTransaction>>, "mimirFee" | "pre" | "childAgeSlots"> & { mimirFee?: { refreshFeeLamports: bigint } }, payer: string,
+  feeds: string | readonly string[], index = 0, of = 1): FreshPriceStep => {
   const network = 5_000n * BigInt(t.requiredSigners.length) + (t.config.priorityFeeLamports ?? 0n);
-  return { kind: "fresh-price", index: 1, of: 1, payer, feeds: typeof feeds === "string" ? [feeds] : [...feeds], transaction: btoa(String.fromCharCode(...t.serializedTransaction)),
+  return { kind: "fresh-price", index: index + 1, of, payer, feeds: typeof feeds === "string" ? [feeds] : [...feeds], transaction: btoa(String.fromCharCode(...t.serializedTransaction)),
     lastValidBlockHeight: String(t.lastValidBlockHeight), review: { debitSol: SOL(network + (t.mimirFee?.refreshFeeLamports ?? 0n)), networkFeeSol: SOL(network), firstPrice: false, reviewHash: t.messageHash } };
 };
 

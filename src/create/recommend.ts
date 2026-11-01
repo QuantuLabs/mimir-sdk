@@ -29,12 +29,6 @@ export function depthUsdc(pool: MimirBetaEligiblePool, usdcMint: string, solUsdc
   return pool.quoteMint === SOL_QUOTE_MINT && solUsdcX64 ? native / 1e9 * Number(solUsdcX64) / Q64 : null;
 }
 
-/**
- * Default recipe per family: native-bounded (direct) on Raydium CLMM, Meteora DLMM (sealed with the quiet bit) and Raydium CPMM (its
- * oracle written within 1,800 s, checked at creation); Default (routeable spot, or current point on AMM v4 / PumpSwap) otherwise.
- * A native default whose first price would not be Fresh falls back to spot, labelled reduced security.
- */
-
 /** Program-fixed pool confidence: CPMM family 1, Orca/CLMM/DAMM 5; DLMM (bin step) is not on the search result. */
 export const CONF_BPS: Readonly<Record<number, number>> = { 0: 5, 1: 5, 2: 1, 4: 1, 6: 1, 7: 5 };
 

@@ -26,9 +26,10 @@ export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, pre
   }
   // The full-purchase rule starts every pre-CREATE plan with buy-cola: once one landed, the next step is the one after it.
   const skip = (p: FeedPlan | CompositePlan) => bought && p.steps[0]?.kind === "buy-cola" ? 1 : 0;
+  const reduced = (warnings: readonly string[] = []) => { const w = warnings.filter((x) => x.startsWith("reduced security")); return w.length ? { warnings: w } : {}; };
   const next = async (p: FeedPlan | CompositePlan): Promise<ServerStep> => {
-    const i = skip(p);
-    return { state: "sign", after, step: stepJson(await prepare(p, i), { feed: p.feed, steps: p.steps.slice(i) }, after.length, payer) };
+    const i = skip(p), step = await prepare(p, i);
+    return { state: "sign", after, step: stepJson(step, { feed: p.feed, steps: p.steps.slice(i) }, after.length, payer), ...reduced(p.warnings) };
   };
   if (args.resume?.state === "sign" && args.signed) {
     const step = args.resume.step;
@@ -59,7 +60,7 @@ export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, pre
   if (feed && after.some((r) => r.kind === "create+price" || r.kind === "first-price") && await createdAndPriced(rpc, feed, payer) && await bound(feed, payer)) {
     const { getPrice } = await import("./easy/refresh.js");
     const price = (await toUsdc([await getPrice(feed, { rpc: rpcUrl, live: false })]))[0]!;
-    return { state: "ready", ticker: price.ticker!, feed, price: JSON.parse(JSON.stringify(price, (_k, v) => (typeof v === "bigint" ? v.toString() : v))), signatures: after, cost: { sol: "0" }, after };
+    return { state: "ready", ticker: price.ticker!, feed, price: JSON.parse(JSON.stringify(price, (_k, v) => (typeof v === "bigint" ? v.toString() : v))), signatures: after, cost: { sol: "0" }, after, ...reduced(args.resume?.warnings) };
   }
   try { return await next(await plan(payer)); } catch (e) {
     throw e instanceof MimirError && !e.signatures?.length && after.length ? new MimirError(e.code, e.message, e.retry, { hint: e.hint, cause: e.cause ?? e, signatures: after }) : e;

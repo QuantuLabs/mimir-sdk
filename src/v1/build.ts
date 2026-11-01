@@ -351,11 +351,17 @@ export function buildMimirV1ReclaimExcessRentInstruction(a: Readonly<{ programId
     : [w(a.target), w(a.creator), ...(a.tickerClaimOwner ? [r(a.tickerClaimOwner)] : asset)], Uint8Array.of(MIMIR_V1_TAG.RECLAIM_EXCESS_RENT));
 }
 
-/** Refuses a transaction that puts a V1 tag91 next to a tag104 or tag19 of the same program (the registry turns writable: 3). */
+/**
+ * Refuses a transaction that puts a V1 tag91 next to a registry writer: a tag104, tag105 or tag19 of the same program, or any
+ * instruction marking the registry of a classic tag91 writable (the registry turns writable for the whole transaction: 3).
+ */
 export function assertMimirV1ReclaimNotBatched(instructions: readonly MimirBetaInstruction[], programId: Address = MIMIR_V1_MAINNET_PROGRAM_ID): void {
-  const tags = instructions.filter((x) => x.programAddress === programId).map((x) => x.data[0]);
-  if (tags.includes(MIMIR_V1_TAG.RECLAIM_EXCESS_RENT) && (tags.includes(MIMIR_V1_TAG.SET_REFRESH_FEE) || tags.includes(19))) {
-    betaError("INVALID_ARGUMENT", "V1 tag91 cannot share a transaction with tag104 or tag19");
+  const own = instructions.filter((x) => x.programAddress === programId), reclaims = own.filter((x) => x.data[0] === MIMIR_V1_TAG.RECLAIM_EXCESS_RENT);
+  if (!reclaims.length) return;
+  const registries = new Set(reclaims.flatMap((x) => x.accounts.length >= 4 && x.accounts[1]!.isSigner ? [x.accounts[3]!.address] : []));
+  if (own.some((x) => [MIMIR_V1_TAG.SET_REFRESH_FEE, MIMIR_V1_TAG.SET_PAUSE, 19].includes(x.data[0]!))
+    || instructions.some((x) => x.accounts.some((m) => m.isWritable && registries.has(m.address)))) {
+    betaError("INVALID_ARGUMENT", "V1 tag91 cannot share a transaction with tag104, tag105, tag19 or another registry writer");
   }
 }
 
@@ -451,13 +457,15 @@ export function buildMimirV1FusedCompositeRefreshInstruction(a: Readonly<{
 /**
  * Mode-7 refresh plan: one transaction `[tag89 child_1 … child_N, tag87 index(es)]` when its unique keys (payer and programs included) fit
  * `maxKeys` (Transaction V1: 64 static keys, no ALT), else child groups of ≤ `maxKeys` keys and the index with the last group (alone
- * when it does not fit). Send each transaction after the previous one is `confirmed`: the index reads the children's snapshots.
+ * when it does not fit). `alongside` (the caller's own instructions) counts toward the last transaction's keys. Send each transaction
+ * after the previous one is `confirmed`: the index reads the children's snapshots.
  */
 export function planMimirV1ChildFirstRefresh(childIxs: readonly (readonly MimirBetaInstruction[])[], indexIxs: readonly MimirBetaInstruction[], payer: Address,
-  maxKeys = 64): MimirBetaInstruction[][] {
-  const keys = (ixs: readonly MimirBetaInstruction[]) => new Set([payer, ...ixs.flatMap((x) => [x.programAddress, ...x.accounts.map((m) => m.address)])]).size;
+  maxKeys = 64, alongside: readonly MimirBetaInstruction[] = []): MimirBetaInstruction[][] {
+  const keys = (ixs: readonly MimirBetaInstruction[], last = false) =>
+    new Set([payer, ...[...ixs, ...(last ? alongside : [])].flatMap((x) => [x.programAddress, ...x.accounts.map((m) => m.address)])]).size;
   const all = [...childIxs.flat(), ...indexIxs];
-  if (keys(all) <= maxKeys) return [all];
+  if (keys(all, true) <= maxKeys) return [all];
   const txs: MimirBetaInstruction[][] = [];
   let group: MimirBetaInstruction[] = [];
   for (const ixs of childIxs) {
@@ -465,7 +473,7 @@ export function planMimirV1ChildFirstRefresh(childIxs: readonly (readonly MimirB
     if (group.length && keys([...group, ...ixs]) > maxKeys) { txs.push(group); group = []; }
     group = [...group, ...ixs];
   }
-  if (keys([...group, ...indexIxs]) <= maxKeys) txs.push([...group, ...indexIxs]);
+  if (keys([...group, ...indexIxs], true) <= maxKeys) txs.push([...group, ...indexIxs]);
   else txs.push(...(group.length ? [group] : []), [...indexIxs]);
   return txs;
 }

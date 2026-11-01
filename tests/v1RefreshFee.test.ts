@@ -56,11 +56,13 @@ const SYSTEM = "11111111111111111111111111111111";
   assert.equal(flags(buildMimirV1ReclaimExcessRentInstruction({ programId: program, target: key(1), creator: key(2), tickerClaimOwner: key(3) })), "w,w,r");
   assert.throws(() => buildMimirV1ReclaimExcessRentInstruction({ programId: program, target: key(1), creator: key(2), tickerClaimOwner: key(3), classic }), /INVALID_ARGUMENT/);
   const fee = buildMimirV1SetRefreshFeeInstruction({ programId: program, admin: key(1), adminConfig: key(2), registry: key(5), classicRefreshFeeLamports: 0, refreshOwnerShareBps: 0 });
-  assert.throws(() => assertMimirV1ReclaimNotBatched([c, fee]), /tag104 or tag19/);
-  assert.throws(() => assertMimirV1ReclaimNotBatched([{ programAddress: program, accounts: [], data: Uint8Array.of(19, 1) }, c]), /tag104 or tag19/);
+  assert.throws(() => assertMimirV1ReclaimNotBatched([c, fee]), /tag104, tag105, tag19/);
+  assert.throws(() => assertMimirV1ReclaimNotBatched([{ programAddress: program, accounts: [], data: Uint8Array.of(19, 1) }, c]), /tag104, tag105, tag19/);
   assertMimirV1ReclaimNotBatched([c]);
   assertMimirV1ReclaimNotBatched([fee]);
-  assertMimirV1ReclaimNotBatched([c, { ...fee, programAddress: key(9) }]);
+  assert.throws(() => assertMimirV1ReclaimNotBatched([c, buildMimirV1SetPauseInstruction({ programId: program, admin: key(1), adminConfig: key(2), registry: key(5), paused: true })]), /tag105/);
+  assert.throws(() => assertMimirV1ReclaimNotBatched([c, { ...fee, programAddress: key(9) }]), /registry writer/, "any instruction marking the registry writable");
+  assertMimirV1ReclaimNotBatched([c, { ...fee, programAddress: key(9), accounts: fee.accounts.map((m) => ({ ...m, isWritable: false })) }]);
 }
 
 // Tag 87 cap: AdminConfig fee at registry fee 0, else base × embedded rows.
@@ -104,13 +106,13 @@ assert.equal(mimirV1CompositeRefreshFeeCap({ compositeRefreshFeeLamports: 20_000
 // Signing: the registry fee and the simulated payer debit must match the build.
 {
   const t = { requiredSigners: [key(1)], config: { priorityFeeLamports: 0n }, mimirFee: { refreshFeeLamports: 5_000n, classicRefreshFeeLamports: 5_000, writesPayer: false } } as never;
-  const reg = (fee: number) => Uint8Array.from(Buffer.from(v1RegistryAccount(fee).data, "base64"));
-  assert.equal(freshPriceFeeDrift(t, reg(5_000), 1_000_000n, 990_000n), null);
-  assert.match(freshPriceFeeDrift(t, reg(8_000), 1_000_000n, 990_000n)!, /changed from 5000 to 8000/);
-  assert.match(freshPriceFeeDrift(t, reg(5_000), 1_000_000n, 989_999n)!, /above the 10000 planned/);
-  assert.match(freshPriceFeeDrift(t, null, null, null)!, /could not be read/);
+  const reg = (fee: number) => ({ address: key(5), data: Uint8Array.from(Buffer.from(v1RegistryAccount(fee).data, "base64")) });
+  assert.equal(await freshPriceFeeDrift(t, reg(5_000), 1_000_000n, 990_000n), null);
+  assert.match((await freshPriceFeeDrift(t, reg(8_000), 1_000_000n, 990_000n))!, /changed from 5000 to 8000/);
+  assert.match((await freshPriceFeeDrift(t, reg(5_000), 1_000_000n, 989_999n))!, /above the 10000 planned/);
+  assert.match((await freshPriceFeeDrift(t, null, null, null))!, /could not be read/);
   const own = { ...(t as object), mimirFee: { refreshFeeLamports: 5_000n, classicRefreshFeeLamports: 5_000, writesPayer: true } } as never;
-  assert.equal(freshPriceFeeDrift(own, reg(5_000), 1_000_000n, 1n), null, "your instructions write the payer: no debit bound");
+  assert.equal(await freshPriceFeeDrift(own, reg(5_000), 1_000_000n, 1n), null, "your instructions write the payer: no debit bound");
 }
 
 // Errors: 131/132 named, 40 shows the pause, 131 rebuilds now, 40 later, 23 names the owner signature.

@@ -108,3 +108,14 @@ export function mimirV1ClassicQuietStatus(feed: Pick<V1ClassicFeed, "prefix" | "
   const tailSecs = e && e.flags & 8 ? unix - e.supportEnd : 0n, receipt = ((e?.flags ?? 0) & 16) !== 0;
   return { sealed, receipt, tailSecs, quiet: receipt || tailSecs > MIMIR_V1_QUIET_TAIL_SECS };
 }
+
+/**
+ * An Orca feed's base/quote decimals are asserted by its creator (a Whirlpool carries none): the mismatch with the mints' own
+ * decimals (byte 44), or null when they agree or the feed has no Orca row. A missing mint counts as a mismatch.
+ */
+export function mimirV1OrcaDecimalsMismatch(feedImage: Uint8Array, adapterTypes: readonly number[], baseMint: Uint8Array | null, quoteMint: Uint8Array | null): string | null {
+  if (!adapterTypes.includes(0)) return null;
+  const [b, q] = [feedImage[K.CFG_OFFSET_BASE_DECIMALS]!, feedImage[K.CFG_OFFSET_QUOTE_DECIMALS]!];
+  return baseMint?.[44] === b && quoteMint?.[44] === q ? null
+    : `Orca feed decimals ${b}/${q} differ from its mints' ${baseMint?.[44] ?? "missing"}/${quoteMint?.[44] ?? "missing"}`;
+}

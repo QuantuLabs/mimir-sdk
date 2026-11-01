@@ -1,3 +1,5 @@
+import { decodeMimirBetaRegistryContext } from '../beta/context.js';
+import type { MimirBetaInstruction } from '../beta/types.js';
 import { createSolanaRpc, getAddressDecoder, getAddressEncoder, getAddressFromPublicKey, isAddress, type Address } from '@solana/kit';
 import { decodeMimirTickerClaim } from '../beta/codecs.js';
 import { decodeMimirBetaTicker } from '../beta/abi.js';
@@ -37,7 +39,9 @@ export type PoolChoice = { pool: string; venue: string; recipes: RecipeChoice[] 
 export type FeedArgs = { payer: string; ticker: string; baseMint: string; quote: 'USDC' | 'SOL'; pools?: string[]; recipe?: Recipe | Recipe[];
   rpc?: string; wsUrl?: string; buildSwap?: BuildSwap; api?: string; discovery?: 'api' | 'rpc';
   /** `recipe` is the per-family default (not the caller's): a native default that cannot publish a Fresh first price falls back to spot. */
-  autoRecipe?: boolean };
+  autoRecipe?: boolean;
+  /** `false`: a DLMM native-bounded row is not sealed with the quiet bit. */
+  nativeQuiet?: boolean };
 export type StepKind = 'buy-cola' | 'create+price' | 'create' | 'first-price';
 export type PlannedStep = { kind: StepKind; costLamports: bigint };
 /** Ticker tariff in COLA (AdminConfig), burned at CREATE; `totalLamports` excludes it: the buy-cola step buys it with SOL and its review shows the SOL amount. */
@@ -164,7 +168,7 @@ async function context(args: FeedArgs): Promise<Context> {
   const [ata] = await findMimirV1AssociatedTokenAddress(authority, MIMIR_MAINNET_COLLATERAL_MINT);
   const base = { authority, ticker: args.ticker, baseMint: args.baseMint as Address, quoteMint, pools, policy: MIMIR_MAINNET_CLASSIC_POLICY,
     identity: { asset: authority, agentUri: '' } as never, creatorCollateralTokenAccount: ata, variant: 'new' as const,
-    ...(recipes.some((r) => r !== null) ? { recipes } : {}), ...(quoteMint === SOL_QUOTE_MINT ? { solConversionSourceConfig: MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG } : {}) };
+    ...(recipes.some((r) => r !== null) ? { recipes } : {}), ...(args.nativeQuiet === false ? { nativeQuiet: false } : {}), ...(quoteMint === SOL_QUOTE_MINT ? { solConversionSourceConfig: MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG } : {}) };
   return { rpc, rpcUrl, deps, base: base as never, pools, recipes: chosen as Recipe[] };
 }
 
@@ -291,13 +295,10 @@ async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
   const pools = c.pools.map((p) => ({ pool: p.pool, venue: venueLabel(p.family), recipes: recipesOf(p, c.pools.length) }));
   const chosen = c.recipes, auto = (args.recipe === undefined || !!args.autoRecipe) && chosen.includes('native-bounded');
   const facts = await fundingFacts(c).catch(async (e: unknown) => {
-    // A native default that cannot publish a Fresh first price now: spot, labelled.
-    if (!(args.recipe === undefined || args.autoRecipe) || !chosen.includes('native-bounded') || !(e instanceof MimirError)
-      || (e.code !== 'CLASSIC_NATIVE_NOT_READY' && e.code !== 'UNPRICEABLE')) throw e;
+    if (!nativeFallback(args.recipe === undefined || !!args.autoRecipe, chosen, e)) throw e;
     return { fallback: await prepareFeedRaw({ ...args, recipe: chosen.map(() => 'default' as const), autoRecipe: false }), reason: e.message };
   });
-  if ('fallback' in facts) return { ...facts.fallback, warnings: [...facts.fallback.warnings,
-    `reduced security: the native price of ${pools.map((p) => p.venue).join(', ')} cannot publish a Fresh first price now (${facts.reason}); the feed is created as spot`] };
+  if ('fallback' in facts) return { ...facts.fallback, warnings: [...facts.fallback.warnings, reducedSecurity(` of ${pools.map((p) => p.venue).join(', ')}`, facts.reason)] };
   const rows = c.pools.length;
   if (!(facts instanceof MimirBetaCollateralRequiredError)) {
     const next = facts.next ?? fail('PLAN_STALE', `${args.ticker} is already created`);
@@ -325,12 +326,16 @@ const samePlan = (plan: FeedPlan, feedId: string | undefined, feed = plan.feed) 
 export function prepareStep(plan: FeedPlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
   return prepareStepRaw(plan, index).catch(typed);
 }
-/** A native default refused at a later step (oracle not ready, first price not Fresh): the plan turns to spot, labelled, and the step is rebuilt. */
+/** A native default that cannot publish a Fresh first price now (oracle not ready, first price not Fresh): it falls back to spot, labelled. */
+const nativeFallback = (auto: boolean, recipes: readonly Recipe[], e: unknown): e is MimirError => auto && recipes.includes('native-bounded')
+  && e instanceof MimirError && (e.code === 'CLASSIC_NATIVE_NOT_READY' || e.code === 'UNPRICEABLE');
+const reducedSecurity = (of: string, reason: string) => `reduced security: the native price${of} cannot publish a Fresh first price now (${reason}); the feed is created as spot`;
+/** A native default refused at a later step: the plan turns to spot, labelled, and the step is rebuilt. */
 const autoSpot = (plan: FeedPlan, e: unknown) => {
   const recipes = [plan.args.recipe ?? []].flat();
-  if (!plan.args.autoRecipe || !recipes.includes('native-bounded') || !(e instanceof MimirError) || (e.code !== 'CLASSIC_NATIVE_NOT_READY' && e.code !== 'UNPRICEABLE')) return false;
+  if (!nativeFallback(!!plan.args.autoRecipe, recipes, e)) return false;
   plan.args.recipe = recipes.map(() => 'default' as const); plan.args.autoRecipe = false;
-  plan.warnings.push(`reduced security: the native price cannot publish a Fresh first price now (${e.message}); the feed is created as spot`);
+  plan.warnings.push(reducedSecurity('', e.message));
   return true;
 };
 async function prepareStepRaw(plan: FeedPlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
@@ -382,7 +387,11 @@ async function firstPriceStep(c: { rpc: Rpc; rpcUrl: string }, plan: { feed: str
     simulation: { slot: BigInt(sim.context.slot), unitsConsumed: sim.value.unitsConsumed ?? null, computeUnitLimit: t.config.computeUnitLimit, bytes: t.serializedTransaction.length } } };
 }
 
-/** @internal A fresh-price Transaction v1 for `payer`: [compute budget, refreshes, yours], simulated (sigVerify off) on a confirmed blockhash, signed by the payer only. */
+/**
+ * @internal A fresh-price Transaction v1 for `payer`: [compute budget, refreshes, yours], simulated (sigVerify off) on a confirmed blockhash,
+ * signed by the payer only. A mode-7 index whose children do not fit adds `pre`: child groups, each simulated now with its own Mimir fee;
+ * the last transaction is simulated only once they land (before, it reads its children as stale).
+ */
 export async function freshPriceTransaction(rpcUrl: string, feeds: string | readonly string[], instructions: readonly unknown[], payer: string) {
   const rpc = facadeRpc(rpcUrl);
   const { withFreshPrice } = await import('../easy/refresh.js');
@@ -395,24 +404,32 @@ export async function freshPriceTransaction(rpcUrl: string, feeds: string | read
     if (sim.value.err) throw MimirError.from({ message: JSON.stringify(sim.value.err, (_k, v) => typeof v === 'bigint' ? Number(v) : v), logs: sim.value.logs ?? [] }, { instructions: ixs });
     return sim;
   };
-  const t = await compileMimirBetaTransactionV1({ feePayer: payer as Address, recentBlockhash: block.blockhash, lastValidBlockHeight: block.lastValidBlockHeight, instructions: ixs, keepComputeUnitLimitInstruction: true })
-    .catch((e) => { throw MimirError.from(e); });
+  const compile = (instructions: readonly MimirBetaInstruction[]) => compileMimirBetaTransactionV1({ feePayer: payer as Address, recentBlockhash: block.blockhash,
+    lastValidBlockHeight: block.lastValidBlockHeight, instructions: [...instructions], keepComputeUnitLimitInstruction: true }).catch((e) => { throw MimirError.from(e); });
+  const t = await compile(ixs);
   if (t.requiredSigners.length !== 1) fail('INVALID_INPUT', `your instructions need ${t.requiredSigners.length - 1} signer(s) besides the payer; sendWithFreshPrice signs with the payer only`);
-  await simulate(t);
+  if (!fresh.pre) await simulate(t);
   const writesPayer = own.some((ix: { accounts: readonly { address: string; isWritable: boolean }[] }) => ix.accounts.some((a) => a.address === payer && a.isWritable));
-  const pre = await Promise.all((fresh.pre ?? []).map(async (group) => compileMimirBetaTransactionV1({ feePayer: payer as Address, recentBlockhash: block.blockhash,
-    lastValidBlockHeight: block.lastValidBlockHeight, instructions: [buildMimirBetaComputeUnitLimitInstruction(1_400_000), ...group], keepComputeUnitLimitInstruction: true })));
-  return Object.assign(t, { mimirFee: { refreshFeeLamports: fresh.refreshFeeLamports, classicRefreshFeeLamports: fresh.classicRefreshFeeLamports, writesPayer }, pre });
+  const classicRefreshFeeLamports = fresh.classicRefreshFeeLamports;
+  const pre = await Promise.all((fresh.pre ?? []).map(async (group, i) => {
+    const p = await compile([buildMimirBetaComputeUnitLimitInstruction(1_400_000), ...group]);
+    await simulate(p);
+    return Object.assign(p, { mimirFee: { refreshFeeLamports: fresh.preRefreshFeeLamports![i]!, classicRefreshFeeLamports, writesPayer: false } });
+  }));
+  return Object.assign(t, { mimirFee: { refreshFeeLamports: fresh.refreshFeeLamports, classicRefreshFeeLamports, writesPayer }, pre, childAgeSlots: fresh.childAgeSlots ?? 0 });
 }
+/** @internal One transaction of `freshPriceTransaction`, the last or a `pre` group. */
+export type FreshPriceTx = Pick<MimirBetaUnsignedTransaction, 'requiredSigners' | 'config'> & { mimirFee: { refreshFeeLamports: bigint; classicRefreshFeeLamports: number; writesPayer: boolean } };
 
 /**
  * At signing, the program has no tag-89 fee cap: the signed transaction's simulation must see the registry fee it was built for and
- * debit the payer at most the network fee plus the planned Mimir fees (unless your own instructions write the payer). Returns a
+ * debit the payer at most the network fee plus its own planned Mimir fees (unless your own instructions write the payer). Returns a
  * refusal message, or null.
  */
-export function freshPriceFeeDrift(t: Awaited<ReturnType<typeof freshPriceTransaction>>, registryData: Uint8Array | null, payerBefore: bigint | null, payerAfter: bigint | null): string | null {
-  if (!registryData || registryData.length < 96) return 'the Mimir registry could not be read at signing';
-  const fee = new DataView(registryData.buffer, registryData.byteOffset, registryData.byteLength).getUint32(90, true);
+export async function freshPriceFeeDrift(t: FreshPriceTx, registryAccount: { address: string; data: Uint8Array } | null, payerBefore: bigint | null, payerAfter: bigint | null): Promise<string | null> {
+  const registry = registryAccount && await decodeMimirBetaRegistryContext(registryAccount.address as Address, registryAccount.data).catch(() => null);
+  if (!registry) return 'the Mimir registry could not be read at signing';
+  const fee = registry.classicRefreshFeeLamports;
   if (fee !== t.mimirFee.classicRefreshFeeLamports) return `the Mimir refresh fee changed from ${t.mimirFee.classicRefreshFeeLamports} to ${fee} lamports`;
   const most = t.mimirFee.refreshFeeLamports + 5_000n * BigInt(t.requiredSigners.length) + (t.config.priorityFeeLamports ?? 0n);
   if (!t.mimirFee.writesPayer && payerBefore !== null && payerAfter !== null && payerBefore - payerAfter > most) {

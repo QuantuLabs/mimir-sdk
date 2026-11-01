@@ -15,7 +15,9 @@ import { decodePrice, DEFAULT_RPC, MimirError, MIMIR_PROGRAM_IDS, readFeeds, rpc
 const MAX_COMPUTE_UNITS = 1_400_000;
 const DEFAULT_IX_COMPUTE_UNITS = 200_000;
 
-export type RefreshOptions = PriceOptions & { payer: string };
+export type RefreshOptions = PriceOptions & { payer: string;
+  /** @internal Instructions that will share the last transaction: their keys count when a mode-7 refresh is split. */
+  alongside?: readonly MimirBetaInstruction[] };
 
 export type MimirRefresh = {
   /** Refresh instructions, in order, without any compute-budget instruction. */
@@ -24,8 +26,12 @@ export type MimirRefresh = {
   computeUnitLimit: number;
   /** Oldest slot the refreshes were planned at. */
   contextSlot: bigint;
-  /** Most the refreshes charge the payer in Mimir fees (classic refresh fees plus composite caps), in lamports. */
+  /** Most the refreshes of `instructions` charge the payer in Mimir fees (classic refresh fees plus composite caps), in lamports. */
   refreshFeeLamports?: bigint;
+  /** The same for each `pre` group, in order. */
+  preRefreshFeeLamports?: bigint[];
+  /** With `pre`: the smallest child age K (slots) of the mode-7 indexes; the last transaction must land within K of the groups. */
+  childAgeSlots?: number;
   /** Registry classic refresh fee these refreshes were built for; a different fee at signing means rebuild. */
   classicRefreshFeeLamports?: number;
   /**
@@ -54,14 +60,17 @@ const prepareRefresh = async (connection: Connection, program: string, account: 
 export async function refreshInstructions(feeds: string | readonly string[], opts: RefreshOptions): Promise<MimirRefresh> {
   const read = await readFeeds(typeof feeds === "string" ? [feeds] : feeds, opts);
   const connection = new Connection(read.rpc, "confirmed");
-  // A mode-7 index reads its children's snapshots: their own refreshes go first.
-  const children = [...new Set(read.accounts.flatMap(mode7Children))].filter((c) => !read.accounts.some((a) => a.address === c));
-  const kids = children.length ? (await readFeeds(children, opts)).accounts : [];
+  // A mode-7 index reads its children's snapshots: their own refreshes go first, even when a child is also listed after it.
+  const children = [...new Set(read.accounts.flatMap(mode7Children))], listed = new Map(read.accounts.map((a) => [a.address, a]));
+  const missing = children.filter((c) => !listed.has(c)), fetched = missing.length ? (await readFeeds(missing, opts)).accounts : [];
+  const kids = children.map((c) => listed.get(c) ?? fetched.find((a) => a.address === c)!);
   const unique = [...new Map([...kids, ...read.accounts].map((a) => [a.address, a])).values()];
   const prepared = await Promise.all(unique.map((account) => prepareRefresh(connection, read.program, account, opts.payer)));
   const groups = kids.length ? planMimirV1ChildFirstRefresh(prepared.slice(0, kids.length).map((p) => [p.instruction]),
-    prepared.slice(kids.length).map((p) => p.instruction), opts.payer as Address) : [prepared.map((p) => p.instruction)];
+    prepared.slice(kids.length).map((p) => p.instruction), opts.payer as Address, 64, opts.alongside) : [prepared.map((p) => p.instruction)];
   const units = new Map(prepared.map((p) => [p.instruction, p.computeUnitLimit]));
+  const fees = new Map(prepared.map((p) => [p.instruction, p.refreshFeeLamports ?? 0n]));
+  const fee = (group: readonly MimirBetaInstruction[]) => group.reduce((sum, ix) => sum + fees.get(ix)!, 0n);
   // A mode-7 refresh sizes its last transaction only; per-row hints are upper bounds, so it is capped and the simulation decides.
   const computeUnitLimit = kids.length ? Math.min(MAX_COMPUTE_UNITS, groups.at(-1)!.reduce((sum, ix) => sum + units.get(ix)!, 0))
     : prepared.reduce((sum, p) => sum + p.computeUnitLimit, 0);
@@ -70,21 +79,27 @@ export async function refreshInstructions(feeds: string | readonly string[], opt
   }
   return {
     instructions: groups.at(-1)!,
-    ...(groups.length > 1 ? { pre: groups.slice(0, -1) } : {}),
+    ...(groups.length > 1 ? { pre: groups.slice(0, -1), preRefreshFeeLamports: groups.slice(0, -1).map(fee), childAgeSlots: Math.min(...read.accounts
+      .filter((a) => mode7Children(a).length).map((a) => decodeV1CompositeFeed(a.data).config.maxComponentSnapshotAgeSlots)) } : {}),
     computeUnitLimit,
     contextSlot: prepared.reduce((min, p) => (p.contextSlot < min ? p.contextSlot : min), prepared[0]!.contextSlot),
-    refreshFeeLamports: prepared.reduce((sum, p) => sum + (p.refreshFeeLamports ?? 0n), 0n),
+    refreshFeeLamports: fee(groups.at(-1)!),
     classicRefreshFeeLamports: prepared[0]!.classicRefreshFeeLamports ?? 0,
   };
 }
 
 type FreshPriceArgs<I> = RefreshOptions & { feeds: string | readonly string[]; instructions: readonly I[];
   /** Set the compute-unit limit from a simulation of the whole transaction (sigVerify off, never sent): the simulated units plus
-   *  the planned refresh units, so a refresh that lands later and needs a full publish still fits. */
+   *  the planned refresh units, so a refresh that lands later and needs a full publish still fits. Skipped when `pre` groups
+   *  must land first (the index would read its children as stale). */
   simulate?: boolean };
 type FreshPrice<I> = { instructions: I[]; computeUnitLimit: number; contextSlot: bigint; refreshFeeLamports: bigint; classicRefreshFeeLamports: number;
-  /** Mode-7 child refreshes to land (`confirmed`) before this transaction, one transaction per group; absent when everything fits. */
-  pre?: MimirBetaInstruction[][] };
+  /**
+   * Mode-7 child refreshes to land (`confirmed`) before this transaction, one transaction per group; absent when everything fits.
+   * `instructions` alone then reads the children as stale: send every group first, then this transaction within the index's
+   * child age K (default 16 slots, about 3.4 s).
+   */
+  pre?: MimirBetaInstruction[][]; preRefreshFeeLamports?: bigint[]; childAgeSlots?: number };
 
 /**
  * Your instructions behind a fresh Mimir price: one compute budget first, the refreshes, then your instructions with nothing in
@@ -101,9 +116,9 @@ export async function withFreshPrice(args: FreshPriceArgs<MimirBetaInstruction |
     programAddress: ix.programId.toBase58() as Address, data: Uint8Array.from(ix.data),
     accounts: ix.keys.map((k) => ({ address: k.pubkey.toBase58() as Address, isSigner: k.isSigner, isWritable: k.isWritable })),
   } : ix));
-  const refresh = await refreshInstructions(args.feeds, args);
+  const refresh = await refreshInstructions(args.feeds, { ...args, alongside: [buildMimirBetaComputeUnitLimitInstruction(MAX_COMPUTE_UNITS), ...own] });
   let out = mergeFreshPrice(refresh, own);
-  if (args.simulate) {
+  if (args.simulate && !refresh.pre) {
     const read = { rpc: args.rpc ?? DEFAULT_RPC, program: args.program ?? MIMIR_PROGRAM_IDS.mainnet };
     const sim = await simulateTransaction(read, args.payer, out.instructions, []);
     if (sim.value.unitsConsumed === undefined) throw new MimirError("RPC", "simulation returned no unitsConsumed", "later");
@@ -123,7 +138,7 @@ export function mergeFreshPrice(refresh: MimirRefresh, instructions: readonly Mi
   const budget = instructions.filter((ix) => isBudget(ix) && ix.data[0] !== 2);
   return { instructions: [buildMimirBetaComputeUnitLimitInstruction(computeUnitLimit), ...budget, ...refresh.instructions, ...own],
     computeUnitLimit, contextSlot: refresh.contextSlot, refreshFeeLamports: refresh.refreshFeeLamports ?? 0n, classicRefreshFeeLamports: refresh.classicRefreshFeeLamports ?? 0,
-    ...(refresh.pre ? { pre: refresh.pre } : {}) };
+    ...(refresh.pre ? { pre: refresh.pre, preRefreshFeeLamports: refresh.preRefreshFeeLamports ?? [], childAgeSlots: refresh.childAgeSlots ?? 16 } : {}) };
 }
 
 /** A web3.js `TransactionInstruction` from an SDK instruction. */
@@ -157,10 +172,24 @@ async function simulateTransaction(read: Read, payer: string, instructions: read
   return sim;
 }
 
-/** One Transaction v1 holding these refreshes, simulated with sigVerify off; the post-state of each feed, `live: true`. */
-async function simulateRefreshes(read: Read, payer: string, batch: readonly { account: MimirAccount; refresh: Prepared }[]): Promise<Price[]> {
-  const units = batch.reduce((sum, b) => sum + b.refresh.computeUnitLimit, 0);
-  const instructions = [buildMimirBetaComputeUnitLimitInstruction(Math.min(MAX_COMPUTE_UNITS, units)), ...batch.map((b) => b.refresh.instruction)];
+type Live = { account: MimirAccount; refresh: Prepared; children?: { address: string; refresh: Prepared }[] };
+/** A refresh to simulate live; a mode-7 index brings its children's refreshes, simulated before it. */
+const prepareLive = async (connection: Connection, read: Read, account: MimirAccount, payer: string): Promise<Live> => {
+  const kids = mode7Children(account), refresh = await prepareRefresh(connection, read.program, account, payer);
+  if (!kids.length) return { account, refresh };
+  const children = await Promise.all((await readFeeds(kids, { rpc: read.rpc, program: read.program })).accounts
+    .map(async (a) => ({ address: a.address, refresh: await prepareRefresh(connection, read.program, a, payer) })));
+  return { account, refresh, children };
+};
+const liveUnits = (b: Live) => (b.children ?? []).reduce((sum, c) => sum + c.refresh.computeUnitLimit, b.refresh.computeUnitLimit);
+
+/** One Transaction v1 holding these refreshes (mode-7 children first), simulated with sigVerify off; the post-state of each feed, `live: true`. */
+async function simulateRefreshes(read: Read, payer: string, batch: readonly Live[]): Promise<Price[]> {
+  const first = new Map(batch.flatMap((b) => b.children ?? []).map((c) => [c.address, c.refresh]));
+  for (const b of batch) if (first.has(b.account.address)) first.set(b.account.address, b.refresh);
+  const ordered = [...first.values(), ...batch.filter((b) => !first.has(b.account.address)).map((b) => b.refresh)];
+  const units = ordered.reduce((sum, p) => sum + p.computeUnitLimit, 0);
+  const instructions = [buildMimirBetaComputeUnitLimitInstruction(Math.min(MAX_COMPUTE_UNITS, units)), ...ordered.map((p) => p.instruction)];
   const addresses = batch.map((b) => b.account.address);
   const sim = await simulateTransaction(read, payer, instructions, addresses);
   return Promise.all(addresses.map(async (address, i) => {
@@ -177,8 +206,9 @@ const postAccount = (sim: Simulation, address: string, i: number): MimirAccount 
 
 /** The feed account as its in-tx refresh would leave it now (simulated, never sent), with the simulation slot. Payer default: the creator. */
 export async function simulateRefreshedAccount(read: Read, account: MimirAccount, payer = creatorOf(account)): Promise<{ account: MimirAccount; slot: bigint }> {
-  const refresh = await prepareRefresh(new Connection(read.rpc, "confirmed"), read.program, account, payer);
-  const instructions = [buildMimirBetaComputeUnitLimitInstruction(Math.min(MAX_COMPUTE_UNITS, refresh.computeUnitLimit)), refresh.instruction];
+  const live = await prepareLive(new Connection(read.rpc, "confirmed"), read, account, payer);
+  const instructions = [buildMimirBetaComputeUnitLimitInstruction(Math.min(MAX_COMPUTE_UNITS, liveUnits(live))),
+    ...(live.children ?? []).map((c) => c.refresh.instruction), live.refresh.instruction];
   const sim = await simulateTransaction(read, payer, instructions, [account.address]);
   return { account: postAccount(sim, account.address, 0), slot: BigInt(sim.context.slot) };
 }
@@ -192,8 +222,7 @@ export async function simulatePrice(feeds: string | readonly string[], opts: Pri
   const connection = new Connection(read.rpc, "confirmed");
   return Promise.all(read.accounts.map(async (account) => {
     const payer = opts.payer ?? creatorOf(account);
-    const refresh = await prepareRefresh(connection, read.program, account, payer);
-    return (await simulateRefreshes(read, payer, [{ account, refresh }]))[0]!;
+    return (await simulateRefreshes(read, payer, [await prepareLive(connection, read, account, payer)]))[0]!;
   }));
 }
 
@@ -209,20 +238,19 @@ async function livePrices(read: Read, accounts: readonly MimirAccount[], payerOp
   try {
     const payer = payerOpt ?? creatorOf(accounts[0]!);
     const connection = new Connection(read.rpc, { commitment: "confirmed", disableRetryOnRateLimit: true });
-    const prepared: ({ account: MimirAccount; refresh: Prepared } | null)[] = [];
+    const prepared: (Live | null)[] = [];
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(LIVE_CONCURRENCY, accounts.length) }, async () => {
       for (let i = next++; i < accounts.length; i = next++) {
-        prepared[i] = await prepareRefresh(connection, read.program, accounts[i]!, payer).then((refresh) => ({ account: accounts[i]!, refresh }),
-          (e) => { fault([accounts[i]!.address], e); return null; });
+        prepared[i] = await prepareLive(connection, read, accounts[i]!, payer).catch((e) => { fault([accounts[i]!.address], e); return null; });
       }
     }));
-    const batches: { account: MimirAccount; refresh: Prepared }[][] = [];
+    const batches: Live[][] = [];
     let units = MAX_COMPUTE_UNITS;
     for (const p of prepared) {
       if (!p) continue;
-      if (units + p.refresh.computeUnitLimit > MAX_COMPUTE_UNITS) { batches.push([]); units = 0; }
-      batches.at(-1)!.push(p); units += p.refresh.computeUnitLimit;
+      if (units + liveUnits(p) > MAX_COMPUTE_UNITS) { batches.push([]); units = 0; }
+      batches.at(-1)!.push(p); units += liveUnits(p);
     }
     const run = async (batch: typeof batches[number]): Promise<void> => {
       try {

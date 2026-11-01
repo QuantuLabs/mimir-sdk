@@ -1,6 +1,8 @@
 import type { Address } from "@solana/kit";
 import bs58 from "bs58";
-import { decodeV1ClassicFeed, decodeV1CompositeFeed } from "../v1/decoders.js";
+import { decodeV1ClassicFeed, decodeV1CompositeFeed, V1_COMPOSITE_MAGIC } from "../v1/decoders.js";
+import { mimirV1OrcaDecimalsMismatch } from "../v1/consumer.js";
+export { mimirV1OrcaDecimalsMismatch };
 import * as K from "../v1/layout/classic.js";
 import { decodePrice, DEFAULT_RPC, getMultipleAccounts as readAccounts, MimirError, readFeeds, type MimirAccount, type PriceOptions } from "./price.js";
 import { getPrice, simulateRefreshedAccount } from "./refresh.js";
@@ -87,17 +89,6 @@ export async function decodeFeedInfo(account: MimirAccount, ctx: PriceOptions & 
 }
 
 /**
- * An Orca feed's base/quote decimals are asserted by its creator (a Whirlpool carries none): the mismatch with the mints' own
- * decimals (byte 44), or null when they agree or the feed has no Orca row. A missing mint counts as a mismatch.
- */
-export function mimirV1OrcaDecimalsMismatch(feedImage: Uint8Array, adapterTypes: readonly number[], baseMint: Uint8Array | null, quoteMint: Uint8Array | null): string | null {
-  if (!adapterTypes.includes(0)) return null;
-  const [b, q] = [feedImage[K.CFG_OFFSET_BASE_DECIMALS]!, feedImage[K.CFG_OFFSET_QUOTE_DECIMALS]!];
-  return baseMint?.[44] === b && quoteMint?.[44] === q ? null
-    : `Orca feed decimals ${b}/${q} differ from its mints' ${baseMint?.[44] ?? "missing"}/${quoteMint?.[44] ?? "missing"}`;
-}
-
-/**
  * Feed robustness inputs, read from chain: pools with their depth in USDC, components, the sealed dispersion cap. Read only.
  * A ring older than 150 slots is replaced by what the in-tx refresh would record now (simulated); if that fails, the stored ring
  * stands, `slot − depthSlot` shows its age, its depth is null and `scoreFeed` returns null.
@@ -109,18 +100,36 @@ export async function getFeedInfo(feedOrTicker: string, opts: PriceOptions & { p
   if (read.tickers[0] !== null && info.ticker !== read.tickers[0]) {
     throw new MimirError("TICKER_MISMATCH", `ticker ${read.tickers[0]} points at ${account.address} (${info.ticker})`, "never");
   }
-  if (info.kind !== "token") return info;
+  const rpc = opts.rpc ?? DEFAULT_RPC;
+  if (info.kind !== "token") {
+    const untrusted = await orcaUntrusted(rpc, (await readAccounts(rpc, info.components.map((c) => c.feed))).accounts.filter((a): a is MimirAccount => !!a), true);
+    return untrusted ? { ...info, untrusted } : info;
+  }
   if (info.pools.some((p) => slot - p.depthSlot > 150n)) {
     ({ account, slot } = await simulateRefreshedAccount(read, account, opts.payer).catch(() => ({ account, slot })));
   }
   const sol = info.quote === "SOL" ? await getPrice("SOL", opts).then((p) => p.price, () => null) : null;
   info = await decodeFeedInfo(account, { ...opts, slot, solUsdc: sol });
-  if (!info.pools.some((p) => p.adapterType === 0)) return info;
-  const image = decodeV1ClassicFeed(account.data, account.address as Address).definition.feedImage;
-  const mints = [K.CFG_OFFSET_BASE_MINT, K.CFG_OFFSET_QUOTE_MINT].map((at) => bs58.encode(image.subarray(at, at + 32)));
-  const [baseMint, quoteMint] = (await readAccounts(opts.rpc ?? DEFAULT_RPC, mints)).accounts.map((a) => a?.data ?? null);
-  const untrusted = mimirV1OrcaDecimalsMismatch(image, info.pools.map((p) => p.adapterType), baseMint!, quoteMint!);
+  const untrusted = await orcaUntrusted(rpc, [account]);
   return untrusted ? { ...info, untrusted } : info;
+}
+
+/** The Orca decimals mismatches of these classic feeds (`named`: each prefixed with its feed), or null when every Orca row agrees with its mints. */
+const isCompositeData = (data: Uint8Array) => V1_COMPOSITE_MAGIC.every((b, i) => data[i] === b);
+async function orcaUntrusted(rpc: string, accounts: readonly MimirAccount[], named = false): Promise<string | null> {
+  const orca = accounts.flatMap((a) => {
+    if (isCompositeData(a.data)) return [];
+    const f = decodeV1ClassicFeed(a.data, a.address as Address), types = f.rows.map((r) => r.source[K.SRC_OFFSET_ADAPTER_TYPE]!);
+    return types.includes(0) ? [{ feed: a.address, image: f.definition.feedImage, types }] : [];
+  });
+  if (!orca.length) return null;
+  const mints = (await readAccounts(rpc, orca.flatMap(({ image }) => [K.CFG_OFFSET_BASE_MINT, K.CFG_OFFSET_QUOTE_MINT]
+    .map((at) => bs58.encode(image.subarray(at, at + 32)))))).accounts.map((m) => m?.data ?? null);
+  const bad = orca.flatMap(({ feed, image, types }, i) => {
+    const m = mimirV1OrcaDecimalsMismatch(image, types, mints[2 * i]!, mints[2 * i + 1]!);
+    return m ? [named ? `${feed}: ${m}` : m] : [];
+  });
+  return bad.length ? bad.join("; ") : null;
 }
 
 /**
