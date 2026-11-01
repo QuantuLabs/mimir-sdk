@@ -1,3 +1,4 @@
+import { mimirToken2022MintTransferFeeBps } from "../token2022Clmm.js";
 import type { Address } from "@solana/kit";
 import bs58 from "bs58";
 import { betaError } from "../beta/errors.js";
@@ -31,6 +32,8 @@ const u16 = (bytes: Uint8Array, at: number) => bytes[at]! | bytes[at + 1]! << 8;
 export async function mimirV1CompositeParamRows(a: Readonly<{
   programId: Address; quoteMint: Address; children: readonly V1ClassicFeed[]; solFeed?: Readonly<{ address: Address; feed: V1ClassicFeed }>;
   pools: ReadonlyMap<Address, Uint8Array | null | undefined>;
+  /** Mint accounts of the Token-2022 (adapter V1) rows: their transfer fee is applied client-side (tag 95 reads no mint). */
+  mints?: ReadonlyMap<Address, Readonly<{ owner: Address; data: Uint8Array }> | null | undefined>;
   /** 1-based position of each child as entered (defaults to data order). */
   positions?: readonly number[];
 }>): Promise<Readonly<{ rows: readonly MimirCompositeParamRow[]; converter?: MimirCompositeParamConverter }>> {
@@ -38,7 +41,9 @@ export async function mimirV1CompositeParamRows(a: Readonly<{
     const { descriptor: d, source } = f.rows[index]!;
     const family = FAMILY_BY_ADAPTER[d.adapterType] ?? betaError("INVALID_ARGUMENT", "V1 row has an unknown pool family", f.selfAddress);
     const pool = mint(source, K.SRC_OFFSET_POOL_OR_MARKET);
-    return { family, pool, poolData: a.pools.get(pool), recipe: d.mode === C.MODE_ROUTEABLE_SPOT && d.temporalKind === C.TEMPORAL_NONE ? "spot" : "native-bounded" };
+    const fee = d.adapterVersion === 1 ? Math.max(...[K.SRC_OFFSET_BASE_MINT, K.SRC_OFFSET_QUOTE_MINT].map((at) => mimirToken2022MintTransferFeeBps(a.mints?.get(mint(source, at))))) : 0;
+    return { family, pool, poolData: a.pools.get(pool), recipe: d.mode === C.MODE_ROUTEABLE_SPOT && d.temporalKind === C.TEMPORAL_NONE ? "spot" : "native-bounded",
+      ...(fee ? { transferFeeBps: fee } : {}) };
   };
   const policy = (f: V1ClassicFeed, at: number) => u16(f.definition.feedImage, at);
   const sourceConfig = async (f: V1ClassicFeed) => (await findMimirV1SourceConfigAddress(a.programId, bs58.encode(f.feedId) as Address, 0))[0];

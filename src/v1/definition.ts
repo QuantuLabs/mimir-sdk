@@ -1,3 +1,4 @@
+import { mimirToken2022MintTransferFeeBps } from "../token2022Clmm.js";
 import type { Address } from "@solana/kit";
 import { addressBytes, utf8 } from "../beta/bytes.js";
 import { betaError } from "../beta/errors.js";
@@ -286,7 +287,8 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
       version: r === "damm-onlyb-interval-v1" ? 1 : 3, pool: a.pools[row]!.pool, poolAccount: accounts.get(a.pools[row]!.pool) });
     assertMimirClassicIntervalGeneration(r, accounts, cluster);
   });
-  const qualityRows = a.pools.map((pool, i) => ({ family: pool.family, pool: pool.pool, poolData: accounts.get(pool.pool)?.data, recipe: recipes[i] }));
+  const qualityRows = a.pools.map((pool, i) => ({ family: pool.family, pool: pool.pool, poolData: accounts.get(pool.pool)?.data, recipe: recipes[i],
+    transferFeeBps: pool.creation.token2022Mint ? mimirToken2022MintTransferFeeBps(accounts.get(pool.creation.token2022Mint)) : 0 }));
   const sealed = a.auto ? mimirAutoClassicPolicy({ ...a.auto, ...await a.auto.observe?.(accounts), rows: qualityRows, base: a.policy }) : undefined;
   const policy: PrepareMimirV1ClassicCreationArgs["policy"] = sealed?.policy ?? a.policy;
   assertMimirPriceable({ kind: "classic", policy, rows: qualityRows });

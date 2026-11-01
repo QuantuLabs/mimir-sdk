@@ -629,11 +629,14 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
   const converterPools = sol && feeds.some((f) => rowQuote(f) !== args.quoteMint) ? sol.feed.rows.map((r) => getAddressDecoder()
     .decode(r.source.subarray(V1Layout.SRC_OFFSET_POOL_OR_MARKET, V1Layout.SRC_OFFSET_POOL_OR_MARKET + 32))) : [];
   const poolList = [...new Set([...feeds.map(rowPool), ...converterPools])];
-  const assetsRead = await reader.accounts([...unique, colaMint, ...poolList, composite], slot);
+  const mintList = [...new Set(feeds.flatMap((f) => f.rows[0]?.descriptor.adapterVersion === 1 ? [V1Layout.SRC_OFFSET_BASE_MINT, V1Layout.SRC_OFFSET_QUOTE_MINT]
+    .map((at) => getAddressDecoder().decode(f.rows[0]!.source.subarray(at, at + 32))) : []))];
+  const assetsRead = await reader.accounts([...unique, colaMint, ...poolList, ...mintList, composite], slot);
   const assetRead = assetsRead.value;
   if (!landedOf(args)) existingComposite(program, composite, assetRead.at(-1));
   const quality = await mimirV1CompositeParamRows({ programId: program, quoteMint: args.quoteMint, children: feeds, ...(sol ? { solFeed: sol } : {}),
     pools: new Map(poolList.map((pool, i) => [pool, assetRead[unique.length + 1 + i]?.data])),
+    mints: new Map(mintList.map((m, i) => [m, assetRead[unique.length + 1 + poolList.length + i]])),
     positions: ordered.map((o) => args.components.findIndex((c) => c.feedId === o.feedId) + 1) });
   const { policy, widenedBy } = mimirAutoCompositePolicy({ rows: quality.rows, ...(quality.converter ? { converter: quality.converter } : {}),
     slotMs: await sessionSlotMs(deps), priceExponent: args.policy.priceExponent });

@@ -17,7 +17,11 @@ const EXT_CONFIDENTIAL_TRANSFER_MINT = 4;
 const EXT_CONFIDENTIAL_TRANSFER_ACCOUNT = 5;
 const EXT_DEFAULT_ACCOUNT_STATE = 6;
 const EXT_IMMUTABLE_OWNER = 7;
+const EXT_TRANSFER_FEE_CONFIG = 1;
 const EXT_TRANSFER_FEE_AMOUNT = 2;
+const EXT_CONFIDENTIAL_TRANSFER_FEE_CONFIG = 16;
+/** Program cap on a Token-2022 transfer fee (`TOKEN2022_MAX_TRANSFER_FEE_BPS`): above it the refresh refuses with 46. */
+export const MIMIR_TOKEN2022_MAX_TRANSFER_FEE_BPS = 100;
 const EXT_PERMANENT_DELEGATE = 12;
 const EXT_TRANSFER_HOOK = 14;
 const EXT_TRANSFER_HOOK_ACCOUNT = 15;
@@ -28,6 +32,27 @@ const EXT_PAUSABLE_CONFIG = 26;
 const EXT_PAUSABLE_ACCOUNT = 27;
 
 const U52_MASK = (1n << 52n) - 1n;
+
+/**
+ * Transfer fee (bps) a TransferFeeConfig (ext 1, 108 B) adds to every observation's confidence: the effective fee is `newer` once
+ * `epoch >= newer.epoch`, else `older`; both the effective and `newer` must be ≤ 100 bps, and the fee is max(effective, newer).
+ * Without `epoch`, an `older` above the cap is taken as already superseded (the program refuses it with 46 otherwise).
+ */
+export function mimirToken2022TransferFeeBps(config: Uint8Array, epoch?: bigint): number {
+  if (config.length !== 108) reject("transfer fee config is invalid");
+  const v = new DataView(config.buffer, config.byteOffset, config.byteLength);
+  const older = v.getUint16(88, true), newer = v.getUint16(106, true), newerEpoch = v.getBigUint64(90, true);
+  const effective = epoch === undefined ? (older > MIMIR_TOKEN2022_MAX_TRANSFER_FEE_BPS ? newer : older) : epoch >= newerEpoch ? newer : older;
+  if (effective > MIMIR_TOKEN2022_MAX_TRANSFER_FEE_BPS || newer > MIMIR_TOKEN2022_MAX_TRANSFER_FEE_BPS) reject(`Token-2022 transfer fee above ${MIMIR_TOKEN2022_MAX_TRANSFER_FEE_BPS} bps`);
+  return Math.max(effective, newer);
+}
+
+/** Transfer fee (bps) of a Token-2022 mint account, 0 without ext 1 or for a classic SPL mint. */
+export function mimirToken2022MintTransferFeeBps(account: Readonly<{ owner: Address; data: Uint8Array }> | null | undefined, epoch?: bigint): number {
+  if (!account || account.owner !== TOKEN_2022_PROGRAM_ID || account.data.length <= 166) return 0;
+  const config = classifyTlv(account.data, 166, MAX_MINT_EXTENSIONS).get(EXT_TRANSFER_FEE_CONFIG);
+  return config ? mimirToken2022TransferFeeBps(config, epoch) : 0;
+}
 
 export interface Token2022ClmmAccount {
   readonly address: Address;
@@ -207,7 +232,7 @@ function validateTokenMetadata(value: Uint8Array, expectedMint: Address): void {
   if (offset !== value.length) reject("token metadata has trailing bytes");
 }
 
-function validateMintExtensions(rows: ReadonlyMap<number, Uint8Array>, expectedMint: Address): Readonly<{ pausable: boolean; transferHookDisabled: boolean }> {
+function validateMintExtensions(rows: ReadonlyMap<number, Uint8Array>, expectedMint: Address): Readonly<{ pausable: boolean; transferHookDisabled: boolean; transferFee: boolean }> {
   let metadataPointer = false;
   let metadata = false;
   let pausable = false;
@@ -240,6 +265,12 @@ function validateMintExtensions(rows: ReadonlyMap<number, Uint8Array>, expectedM
         if (value.length !== 64 || !allZero(value.slice(32, 64))) reject("transfer hook must be disabled");
         transferHookDisabled = true;
         break;
+      case EXT_TRANSFER_FEE_CONFIG:
+        mimirToken2022TransferFeeBps(value);
+        break;
+      case EXT_CONFIDENTIAL_TRANSFER_FEE_CONFIG:
+        if (value.length !== 129 || !rows.has(EXT_TRANSFER_FEE_CONFIG)) reject("confidential transfer fee config is invalid");
+        break;
       case EXT_TOKEN_METADATA:
         validateTokenMetadata(value, expectedMint);
         metadata = true;
@@ -251,10 +282,10 @@ function validateMintExtensions(rows: ReadonlyMap<number, Uint8Array>, expectedM
   if (metadata && (!metadataPointer || !rows.get(EXT_METADATA_POINTER) || !sameBytes(rows.get(EXT_METADATA_POINTER)!.slice(32, 64), addressBytes(expectedMint)))) {
     reject("token metadata requires an exact metadata pointer");
   }
-  return { pausable, transferHookDisabled };
+  return { pausable, transferHookDisabled, transferFee: rows.has(EXT_TRANSFER_FEE_CONFIG) };
 }
 
-function validateVaultExtensions(rows: ReadonlyMap<number, Uint8Array>, mintPolicy: Readonly<{ pausable: boolean; transferHookDisabled: boolean }>): void {
+function validateVaultExtensions(rows: ReadonlyMap<number, Uint8Array>, mintPolicy: Readonly<{ pausable: boolean; transferHookDisabled: boolean; transferFee?: boolean }>): void {
   let pausable = false;
   let transferHook = false;
   for (const [type, value] of rows) {
@@ -270,8 +301,10 @@ function validateVaultExtensions(rows: ReadonlyMap<number, Uint8Array>, mintPoli
         if (value.length !== 1 || value[0] !== 0 || !mintPolicy.transferHookDisabled) reject("transfer hook account extension is invalid");
         transferHook = true;
         break;
-      case EXT_CONFIDENTIAL_TRANSFER_ACCOUNT:
       case EXT_TRANSFER_FEE_AMOUNT:
+        if (value.length !== 8 || !mintPolicy.transferFee) reject("transfer fee amount is invalid");
+        break;
+      case EXT_CONFIDENTIAL_TRANSFER_ACCOUNT:
       default:
         reject(`unsupported Token-2022 vault extension ${type}`);
     }
@@ -285,7 +318,7 @@ function parseClassicMint(account: Token2022ClmmAccount, expectedMint: Address, 
   return data[44]!;
 }
 
-export function parseToken2022ClmmMint(args: { readonly account: Token2022ClmmAccount; readonly expectedMint: Address; readonly expectedDecimals: number }): { readonly decimals: number; readonly policy: Readonly<{ pausable: boolean; transferHookDisabled: boolean }> } {
+export function parseToken2022ClmmMint(args: { readonly account: Token2022ClmmAccount; readonly expectedMint: Address; readonly expectedDecimals: number }): { readonly decimals: number; readonly policy: Readonly<{ pausable: boolean; transferHookDisabled: boolean; transferFee?: boolean }> } {
   const data = ensureAccount(args.account, args.expectedMint, TOKEN_2022_PROGRAM_ID, [MINT_BASE_LEN, ...Array.from({ length: MAX_MINT_LEN - 165 }, (_, index) => 166 + index)], "Token-2022 mint", malformed);
   if (data[45] !== 1 || data[44] !== args.expectedDecimals || args.expectedDecimals > 18) reject("Token-2022 mint policy is invalid");
   const { rows } = parseExtensions(data, MINT_BASE_LEN, MAX_MINT_LEN, MAX_MINT_EXTENSIONS, 1, "mint");
@@ -304,7 +337,7 @@ export function parseToken2022PumpSwapMetadataMint(args: { readonly account: Tok
   return { decimals: data[44]! };
 }
 
-export function parseToken2022ClmmVault(args: { readonly account: Token2022ClmmAccount; readonly expectedVault: Address; readonly expectedMint: Address; readonly expectedAuthority: Address; readonly mintPolicy: Readonly<{ pausable: boolean; transferHookDisabled: boolean }> }): { readonly amount: bigint } {
+export function parseToken2022ClmmVault(args: { readonly account: Token2022ClmmAccount; readonly expectedVault: Address; readonly expectedMint: Address; readonly expectedAuthority: Address; readonly mintPolicy: Readonly<{ pausable: boolean; transferHookDisabled: boolean; transferFee?: boolean }> }): { readonly amount: bigint } {
   const data = ensureAccount(args.account, args.expectedVault, TOKEN_2022_PROGRAM_ID, [TOKEN_ACCOUNT_BASE_LEN, ...Array.from({ length: MAX_TOKEN_ACCOUNT_LEN - 165 }, (_, index) => 166 + index)], "Token-2022 vault", malformed);
   if (!sameBytes(key(data, 0), addressBytes(args.expectedMint)) || !sameBytes(key(data, 32), addressBytes(args.expectedAuthority)) || u32(data, 72) !== 0 || data[108] !== 1 || u32(data, 109) !== 0 || u64(data, 121) !== 0n || u32(data, 129) !== 0) reject("Token-2022 vault policy is invalid");
   const amount = u64(data, 64);
@@ -372,6 +405,19 @@ export function classifyToken2022ClmmPair(args: {
   };
 }
 
+/** The extension envelope from `from` with the withheld fee amounts zeroed (ext 1 bytes 64..72, ext 16 bytes 65..129, all of ext 2): they move on every transfer. */
+function withoutWithheld(data: Uint8Array, from: number, tlv: number): Uint8Array {
+  const out = data.slice(from);
+  for (let at = tlv; at + 4 <= data.length;) {
+    const type = data[at]! | (data[at + 1]! << 8), length = data[at + 2]! | (data[at + 3]! << 8), value = at + 4 - from;
+    if (type === EXT_TRANSFER_FEE_CONFIG && length === 108) out.fill(0, value + 64, value + 72);
+    if (type === EXT_CONFIDENTIAL_TRANSFER_FEE_CONFIG && length === 129) out.fill(0, value + 65, value + 129);
+    if (type === EXT_TRANSFER_FEE_AMOUNT && length === 8) out.fill(0, value, value + 8);
+    at += 4 + length;
+  }
+  return out;
+}
+
 export async function computeToken2022ClmmPolicyHash(args: {
   readonly mint: Token2022ClmmAccount;
   readonly vault: Token2022ClmmAccount;
@@ -381,13 +427,13 @@ export async function computeToken2022ClmmPolicyHash(args: {
   return domainHash("MIMIR_TOKEN2022_CLMM_POLICY_V1\0", canonicalJson({
     mint: {
       address: canonical(args.mint.address), owner: canonical(args.mint.owner), dataLength: mint.length,
-      initializedDecimals: mint.slice(44, 46), extensionEnvelope: mint.slice(82),
+      initializedDecimals: mint.slice(44, 46), extensionEnvelope: withoutWithheld(mint, MINT_BASE_LEN, 166),
     },
     vault: {
       address: canonical(args.vault.address), owner: canonical(args.vault.owner), dataLength: vault.length,
       mint: vault.slice(0, 32), authority: vault.slice(32, 64), delegateTag: vault.slice(72, 76),
       state: vault.slice(108, 109), nativeTag: vault.slice(109, 113), delegatedAmount: vault.slice(121, 129),
-      closeAuthorityTag: vault.slice(129, 133), extensionEnvelope: vault.slice(165),
+      closeAuthorityTag: vault.slice(129, 133), extensionEnvelope: withoutWithheld(vault, TOKEN_ACCOUNT_BASE_LEN, 166),
     },
   }));
 }
@@ -396,9 +442,11 @@ export interface Token2022MintClass {
   readonly decimals: number;
   readonly conditions: number;
   readonly mask: number;
-  readonly policy: Readonly<{ pausable: boolean; transferHook: boolean }>;
+  readonly policy: Readonly<{ pausable: boolean; transferHook: boolean; transferFee?: boolean }>;
   /** Scaled-UI multiplier selected at `nowUnix` (Q64; 1.0 without the extension). */
   readonly multiplierQ64?: bigint;
+  /** Transfer fee (bps) the program adds to the row's confidence; 0 without ext 1. */
+  readonly transferFeeBps?: number;
 }
 
 export interface MimirVaultClass {
@@ -447,7 +495,9 @@ function classifyTlv(data: Uint8Array, start: number, maxCount: number): Map<num
   return rows;
 }
 
-export function classifyToken2022Mint(args: { readonly account: Token2022ClmmAccount; readonly expectedMint: Address; readonly expectedDecimals: number; readonly nowUnix: bigint }): Token2022MintClass {
+export function classifyToken2022Mint(args: { readonly account: Token2022ClmmAccount; readonly expectedMint: Address; readonly expectedDecimals: number; readonly nowUnix: bigint;
+  /** Clock epoch for the transfer-fee schedule (see `mimirToken2022TransferFeeBps`). */
+  readonly epoch?: bigint }): Token2022MintClass {
   const data = args.account.data;
   if (canonical(args.account.address) !== canonical(args.expectedMint) || canonical(args.account.owner) !== TOKEN_2022_PROGRAM_ID ||
       args.account.executable === true || (data.length !== MINT_BASE_LEN && data.length < 166)) malformed("Token-2022 mint envelope is invalid");
@@ -466,6 +516,11 @@ export function classifyToken2022Mint(args: { readonly account: Token2022ClmmAcc
   let multiplierQ64 = 1n << 64n;
   for (const [type, p] of rows) {
     switch (type) {
+      case EXT_TRANSFER_FEE_CONFIG:
+        break;
+      case EXT_CONFIDENTIAL_TRANSFER_FEE_CONFIG:
+        if (p.length !== 129 || !rows.has(EXT_TRANSFER_FEE_CONFIG)) reject("confidential transfer fee config is invalid");
+        break;
       case EXT_METADATA_POINTER:
         if (p.length !== 64) reject("metadata pointer is invalid");
         pointer = p.slice(32, 64);
@@ -517,7 +572,9 @@ export function classifyToken2022Mint(args: { readonly account: Token2022ClmmAcc
     if (pointer === null) reject("token metadata requires a metadata pointer");
     if (!sameBytes(pointer, mint)) conditions |= MIMIR_COND.TOKEN_PROFILE;
   }
-  return { decimals: data[44]!, conditions, mask, policy: { pausable, transferHook }, multiplierQ64 };
+  const fee = rows.get(EXT_TRANSFER_FEE_CONFIG);
+  return { decimals: data[44]!, conditions, mask, policy: { pausable, transferHook, transferFee: fee !== undefined }, multiplierQ64,
+    transferFeeBps: fee ? mimirToken2022TransferFeeBps(fee, args.epoch) : 0 };
 }
 
 export function classifyToken2022PumpSwapMetadataMint(args: { readonly account: Token2022ClmmAccount; readonly expectedMint: Address; readonly expectedDecimals: number; readonly nowUnix: bigint }): Token2022MintClass {
@@ -527,7 +584,7 @@ export function classifyToken2022PumpSwapMetadataMint(args: { readonly account: 
   return parsed;
 }
 
-export function classifyToken2022Vault(args: { readonly account: Token2022ClmmAccount; readonly expectedVault: Address; readonly expectedMint: Address; readonly expectedAuthority: Address; readonly mintPolicy: Readonly<{ pausable: boolean; transferHook: boolean }> }): MimirVaultClass {
+export function classifyToken2022Vault(args: { readonly account: Token2022ClmmAccount; readonly expectedVault: Address; readonly expectedMint: Address; readonly expectedAuthority: Address; readonly mintPolicy: Readonly<{ pausable: boolean; transferHook: boolean; transferFee?: boolean }> }): MimirVaultClass {
   const data = ensureAccount(args.account, args.expectedVault, TOKEN_2022_PROGRAM_ID, [TOKEN_ACCOUNT_BASE_LEN, ...Array.from({ length: MAX_TOKEN_ACCOUNT_LEN - 165 }, (_, index) => 166 + index)], "Token-2022 vault", malformed);
   if (!sameBytes(key(data, 0), addressBytes(args.expectedMint)) || !sameBytes(key(data, 32), addressBytes(args.expectedAuthority)) || u32(data, 72) !== 0 ||
       u32(data, 109) !== 0 || u64(data, 121) !== 0n || u32(data, 129) !== 0 || (data[108] !== 1 && data[108] !== 2)) reject("Token-2022 vault policy is invalid");
@@ -536,7 +593,7 @@ export function classifyToken2022Vault(args: { readonly account: Token2022ClmmAc
   let pausable = false;
   let transferHook = false;
   for (const [type, p] of rows) {
-    if (type === EXT_IMMUTABLE_OWNER && p.length === 0) continue;
+    if ((type === EXT_IMMUTABLE_OWNER && p.length === 0) || (type === EXT_TRANSFER_FEE_AMOUNT && p.length === 8 && args.mintPolicy.transferFee)) continue;
     if (type === EXT_PAUSABLE_ACCOUNT && p.length === 0 && args.mintPolicy.pausable) pausable = true;
     else if (type === EXT_TRANSFER_HOOK_ACCOUNT && p.length === 1 && p[0] === 0 && args.mintPolicy.transferHook) transferHook = true;
     else reject(`unsupported Token-2022 vault extension ${type}`);

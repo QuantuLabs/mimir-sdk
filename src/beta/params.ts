@@ -56,6 +56,8 @@ export interface MimirParamRow {
   readonly poolData: Uint8Array | null | undefined;
   /** Classic recipe; omitted or `"spot"` observes a fixed quality, any other recipe adds the native window width. */
   readonly recipe?: MimirClassicRowRecipe | null;
+  /** Token-2022 transfer fee (bps) of the row's mint: the program adds it to every observation's confidence. */
+  readonly transferFeeBps?: number;
 }
 
 /** One composite component row, with its child Classic's sealed policy when the child exists. */
@@ -109,6 +111,14 @@ export function mimirObservedCapBps(samples: readonly number[] | undefined): num
   return Math.ceil(sorted[Math.ceil(MIMIR_PARAM_MARGINS.observedPercentile * sorted.length) - 1]! * MIMIR_PARAM_MARGINS.observedHeadroom);
 }
 
+/** Largest Token-2022 transfer fee of the rows: the auto Classic confidence cap is raised by it. */
+const transferFee = (rows: readonly MimirParamRow[]) => Math.max(0, ...rows.map((row) => row.transferFeeBps ?? 0));
+/** The row's fixed quality floors, its transfer fee added to the confidence: floor + fee, client-side (tag 95 cannot see the fee). */
+const floorOf = (row: MimirParamRow) => {
+  const f = mimirBetaSourceQualityFloorBps(row.family, row.poolData);
+  return { ...f, confidenceBps: f.confidenceBps + (row.transferFeeBps ?? 0) };
+};
+
 const geometry = (bps: number) => Math.max(bps, Math.min(Math.ceil(bps * MIMIR_PARAM_MARGINS.geometryHeadroom), MIMIR_PARAM_MARGINS.autoRaiseMaxBps));
 
 /** Exponent keeping `priceDigits` significant digits after a `priceDropDecades` fall of `price` (quote per base), within the program's −36..19. */
@@ -130,7 +140,7 @@ function aboveAutoMax<V>(parameterOverridden: boolean, rows: readonly Readonly<{
 }
 /** A SOL conversion row is held to the confidence cap only; CLMM/Orca confidence is fixed, so their pool state is not needed. */
 const converterConfidenceBps = (row: MimirParamRow) => row.family === "raydium-clmm" || row.family === "orca-whirlpool" ? 5
-  : mimirBetaSourceQualityFloorBps(row.family, row.poolData).confidenceBps;
+  : floorOf(row).confidenceBps;
 const windowed = (row: MimirParamRow) => (row.recipe ?? "spot") !== "spot";
 
 function applyOverrides<T extends object>(auto: T, overrides: Partial<T> | undefined, bounds: Readonly<Record<string, readonly [number, number]>>, kind: string): T {
@@ -178,7 +188,7 @@ export function mimirAutoClassicPolicy(a: Readonly<{
   const window = (floor: number) => observed ? Math.min(MIMIR_PARAM_MARGINS.windowConfidenceMaxBps,
     Math.max(MIMIR_PARAM_MARGINS.capFloorBps, floor + MIMIR_PARAM_MARGINS.windowFloorMarginBps, observed)) : MIMIR_PARAM_MARGINS.windowConfidenceFloorBps;
   const confidence = Math.min(9_999, Math.max(MIMIR_PARAM_MARGINS.capFloorBps, ...floors.map((f) => geometry(f.confidenceBps)),
-    ...floors.map((f) => f.windowed ? window(f.confidenceBps) : 0)));
+    ...floors.map((f) => f.windowed ? window(f.confidenceBps) : 0)) + transferFee(a.rows));
   const dispersion = a.rows.length === 1 ? MIMIR_PARAM_MARGINS.capFloorBps : Math.min(10_000, Math.max(MIMIR_PARAM_MARGINS.multiSourceDispersionFloorBps,
     ...floors.map((f) => geometry(f.spreadBps)), mimirObservedCapBps(a.observedDispersionBps)));
   const policy = applyOverrides<MimirBetaClassicPolicy>({ ...a.base, priceExponent: priceExponent(a.observedPrice, a.base.priceExponent, a.overrides?.priceExponent),
@@ -204,7 +214,7 @@ export function mimirAutoCompositePolicy(a: Readonly<{
   overrides?: MimirCompositePolicyOverrides;
 }>): Readonly<{ policy: MimirBetaCompositePolicy; widenedBy: readonly MimirParamWidening[] }> {
   if (!a.rows.length) betaError("INVALID_ARGUMENT", "auto composite policy needs its components");
-  const floors = a.rows.map((row) => ({ ...mimirBetaSourceQualityFloorBps(row.family, row.poolData), position: row.position, pool: row.pool, row }));
+  const floors = a.rows.map((row) => ({ ...floorOf(row), position: row.position, pool: row.pool, row }));
   const converter = (a.converter?.rows ?? []).map(converterConfidenceBps);
   const violation = (f: (typeof floors)[number], metric: "confidence" | "dispersion", valueBps: number) => ({ role: "component" as const, position: f.position,
     sourceConfig: f.row.sourceConfig, pool: f.pool, family: f.row.family, metric, valueBps, capBps: MIMIR_PARAM_MARGINS.autoRaiseMaxBps, autoMax: true as const });
@@ -246,7 +256,7 @@ export function assertMimirPriceable(plan: MimirPriceablePlan): void {
   if (plan.kind === "classic") {
     const cap = plan.policy.maxConfidenceBps;
     const violations: MimirBetaQualityViolation[] = plan.rows.flatMap((row, i) => {
-      const floor = mimirBetaSourceQualityFloorBps(row.family, row.poolData).confidenceBps;
+      const floor = floorOf(row).confidenceBps;
       const value = Math.max(floor, row.recipe === "native-bounded" && row.family === "raydium-cpmm" ? CPMM_NATIVE_MIN_CONFIDENCE_BPS : 0);
       return value > cap ? [{ role: "source" as const, position: i + 1, pool: row.pool, family: row.family, metric: "confidence" as const, valueBps: value, capBps: cap }] : [];
     });
@@ -256,7 +266,7 @@ export function assertMimirPriceable(plan: MimirPriceablePlan): void {
   const { maxComponentConfidenceBps: confidence, maxComponentDispersionBps: dispersion } = plan.policy;
   const violations: MimirBetaCompositeQualityViolation[] = [];
   const check = (row: MimirParamRow, role: "component" | "converter", position: number, sourceConfig: Address) => {
-    const floor = role === "component" ? mimirBetaSourceQualityFloorBps(row.family, row.poolData) : { confidenceBps: converterConfidenceBps(row), spreadBps: 0 };
+    const floor = role === "component" ? floorOf(row) : { confidenceBps: converterConfidenceBps(row), spreadBps: 0 };
     const base = { role, position, sourceConfig, pool: row.pool, family: row.family };
     if (floor.confidenceBps > confidence) violations.push({ ...base, metric: "confidence", valueBps: floor.confidenceBps, capBps: confidence });
     if (floor.spreadBps > dispersion) violations.push({ ...base, metric: "dispersion", valueBps: floor.spreadBps, capBps: dispersion });
