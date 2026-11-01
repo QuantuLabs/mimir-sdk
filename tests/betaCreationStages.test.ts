@@ -1960,7 +1960,7 @@ await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", 
   creationBoundary: { source: "clmm-v1", token2022Side: "base", registryVersionMask: 1 },
 }), code("PLAN_STALE"));
 await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), {
-  supportedAdapterVersionMasks: [3],
+  supportedAdapterVersionMasks: [1, 1, 3],
 }), code("PLAN_STALE"), "version mask 3 remains invalid for an adapter without V1 support");
 await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", addr(9), {
   supportedAdapterVersionMasks: [0, 4],

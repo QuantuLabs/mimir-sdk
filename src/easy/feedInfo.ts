@@ -51,6 +51,8 @@ export type FeedInfo = {
   components: { feed: string; quantity: number }[];
   /** Sealed dispersion cap (an index: its component cap). */
   maxDispersionBps: number;
+  /** Set by `getFeedInfo` when the feed must not be trusted: an Orca feed whose sealed decimals differ from its mints'. */
+  untrusted?: string;
 };
 
 const u16 = (b: Uint8Array, at: number) => b[at]! | b[at + 1]! << 8;
@@ -85,6 +87,17 @@ export async function decodeFeedInfo(account: MimirAccount, ctx: PriceOptions & 
 }
 
 /**
+ * An Orca feed's base/quote decimals are asserted by its creator (a Whirlpool carries none): the mismatch with the mints' own
+ * decimals (byte 44), or null when they agree or the feed has no Orca row. A missing mint counts as a mismatch.
+ */
+export function mimirV1OrcaDecimalsMismatch(feedImage: Uint8Array, adapterTypes: readonly number[], baseMint: Uint8Array | null, quoteMint: Uint8Array | null): string | null {
+  if (!adapterTypes.includes(0)) return null;
+  const [b, q] = [feedImage[K.CFG_OFFSET_BASE_DECIMALS]!, feedImage[K.CFG_OFFSET_QUOTE_DECIMALS]!];
+  return baseMint?.[44] === b && quoteMint?.[44] === q ? null
+    : `Orca feed decimals ${b}/${q} differ from its mints' ${baseMint?.[44] ?? "missing"}/${quoteMint?.[44] ?? "missing"}`;
+}
+
+/**
  * Feed robustness inputs, read from chain: pools with their depth in USDC, components, the sealed dispersion cap. Read only.
  * A ring older than 150 slots is replaced by what the in-tx refresh would record now (simulated); if that fails, the stored ring
  * stands, `slot − depthSlot` shows its age, its depth is null and `scoreFeed` returns null.
@@ -101,7 +114,13 @@ export async function getFeedInfo(feedOrTicker: string, opts: PriceOptions & { p
     ({ account, slot } = await simulateRefreshedAccount(read, account, opts.payer).catch(() => ({ account, slot })));
   }
   const sol = info.quote === "SOL" ? await getPrice("SOL", opts).then((p) => p.price, () => null) : null;
-  return decodeFeedInfo(account, { ...opts, slot, solUsdc: sol });
+  info = await decodeFeedInfo(account, { ...opts, slot, solUsdc: sol });
+  if (!info.pools.some((p) => p.adapterType === 0)) return info;
+  const image = decodeV1ClassicFeed(account.data, account.address as Address).definition.feedImage;
+  const mints = [K.CFG_OFFSET_BASE_MINT, K.CFG_OFFSET_QUOTE_MINT].map((at) => bs58.encode(image.subarray(at, at + 32)));
+  const [baseMint, quoteMint] = (await readAccounts(opts.rpc ?? DEFAULT_RPC, mints)).accounts.map((a) => a?.data ?? null);
+  const untrusted = mimirV1OrcaDecimalsMismatch(image, info.pools.map((p) => p.adapterType), baseMint!, quoteMint!);
+  return untrusted ? { ...info, untrusted } : info;
 }
 
 /**

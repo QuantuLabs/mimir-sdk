@@ -787,8 +787,8 @@ async function staticBindingLeaf(args: {
   readonly semanticLeaf: Uint8Array;
   readonly accounts: readonly MimirBetaPhysicalAccountFact[];
 }): Promise<Uint8Array> {
-  const expected = args.source.adapterVersion === 1 && (args.source.adapterType === 1 || args.source.adapterType === 3)
-    ? args.source.adapterType === 1 ? 5 : 4
+  const expected = args.source.adapterVersion === 1 && (args.source.adapterType === 0 || args.source.adapterType === 1 || args.source.adapterType === 3)
+    ? args.source.adapterType === 3 ? 4 : 5
     : ({ 0: 4, 1: 4, 2: 4, 3: 3, 4: 6, 6: 7, 7: 3 } as const)[args.source.adapterType];
   if (args.accounts.length !== expected) betaError("PROGRAM_ABI_MISMATCH", "static binding account count mismatch");
   const prefix = new Uint8Array(80); prefix[0] = 1; prefix[1] = 1; prefix.set(addressBytes(args.source.feedId), 2);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { decodeFeedInfo, recommendPools, scoreFeed, type ScorePool } from "../../src/easy/index.js";
+import { decodeFeedInfo, mimirV1OrcaDecimalsMismatch, recommendPools, scoreFeed, type ScorePool } from "../../src/easy/index.js";
 
 // Spec v1 CHECK cases (recommender calibration).
 const pool = (exchange: string, depth50Usdc: number): ScorePool => ({ exchange, depth50Usdc, trades24h: 2000, lastTradeMin: 1 });
@@ -71,5 +71,14 @@ assert.ok(scoreFeed({ pools: [{ ...A, depthSlot: 1000n }], slot: 1150n }));
     const s = scoreFeed({ pools: [{ ...jup, ...row }] })!;
     assert.deepEqual([s.pausesWhenQuiet, s.factors.stays, s.score], [false, 1, 71], JSON.stringify(row));
   }
+}
+// Orca decimals are creator-asserted: a feed with an Orca row is untrusted unless both mints agree (byte 44).
+{
+  const image = new Uint8Array(200); image[118] = 6; image[119] = 6;
+  const mint = (d: number) => { const m = new Uint8Array(82); m[44] = d; return m; };
+  assert.equal(mimirV1OrcaDecimalsMismatch(image, [0], mint(6), mint(6)), null);
+  assert.match(mimirV1OrcaDecimalsMismatch(image, [0, 1], mint(9), mint(6))!, /6\/6 differ from its mints' 9\/6/);
+  assert.match(mimirV1OrcaDecimalsMismatch(image, [0], mint(6), null)!, /missing/);
+  assert.equal(mimirV1OrcaDecimalsMismatch(image, [1, 3], mint(9), mint(6)), null, "no Orca row: not checked");
 }
 console.log("feedInfo OK");

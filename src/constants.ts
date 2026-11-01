@@ -380,7 +380,7 @@ export function isSupportedSourceAdapterTypeV0(value: number): boolean {
   );
 }
 
-export { sourceAdapterSupportsVersion } from "./sourceAdapterVersion.js";
+export { setMimirOrcaV1Creation, sourceAdapterSupportsVersion } from "./sourceAdapterVersion.js";
 
 export const REGISTRY_ADAPTER_VERSION_MASK_COUNT = 8;
 export const REGISTRY_ADAPTER_VERSION_MASK_BYTES = 2;

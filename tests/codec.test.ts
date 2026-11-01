@@ -2880,7 +2880,8 @@ const adapterVersionPolicyCases = [
   { adapterType: 1, adapterVersion: 0, rawMask: 3, expected: true, registryExpected: true },
   { adapterType: 1, adapterVersion: 1, rawMask: 3, expected: true, registryExpected: true },
   { adapterType: 1, adapterVersion: 1, rawMask: 4, expected: true, registryExpected: false },
-  { adapterType: 0, adapterVersion: 1, rawMask: 3, expected: false, registryExpected: false },
+  { adapterType: 0, adapterVersion: 1, rawMask: 3, expected: true, registryExpected: false },
+  { adapterType: 2, adapterVersion: 1, rawMask: 3, expected: false, registryExpected: false },
   { adapterType: 8, adapterVersion: 0, rawMask: 0, expected: false, registryExpected: false },
   { adapterType: 1, adapterVersion: 2, rawMask: 3, expected: false, registryExpected: false },
 ] as const;
@@ -3054,16 +3055,15 @@ for (const adapterType of [SourceAdapterType.RaydiumClmm, SourceAdapterType.Pump
     }
   }
 }
-const nonClmmVersion3Registry = decodeOracleRegistryHeader(
+const version3Registry = (adapterType: number) => decodeOracleRegistryHeader(
   buildTestOracleRegistryHeader((data) => {
-    data.writeUInt16LE(
-      3,
-      REGISTRY_OFFSETS.adapterVersionMasks + SourceAdapterType.OrcaWhirlpool * REGISTRY_ADAPTER_VERSION_MASK_BYTES,
-    );
+    data.writeUInt16LE(3, REGISTRY_OFFSETS.adapterVersionMasks + adapterType * REGISTRY_ADAPTER_VERSION_MASK_BYTES);
   }),
 );
-assert.equal(registrySupportsAdapterVersion(nonClmmVersion3Registry, SourceAdapterType.OrcaWhirlpool, 1), false);
-assert.throws(() => verifyRegistryAdapterVersionPolicy(nonClmmVersion3Registry), /InvalidRegistry/);
+assert.equal(registrySupportsAdapterVersion(version3Registry(SourceAdapterType.OrcaWhirlpool), SourceAdapterType.OrcaWhirlpool, 1), true);
+assert.doesNotThrow(() => verifyRegistryAdapterVersionPolicy(version3Registry(SourceAdapterType.OrcaWhirlpool)));
+assert.equal(registrySupportsAdapterVersion(version3Registry(SourceAdapterType.RaydiumCpmm), SourceAdapterType.RaydiumCpmm, 1), false);
+assert.throws(() => verifyRegistryAdapterVersionPolicy(version3Registry(SourceAdapterType.RaydiumCpmm)), /InvalidRegistry/);
 assert.throws(
   () => verifyRegistryAdapterVersionPolicy(
     decodeOracleRegistryHeader(buildTestOracleRegistryHeader((data) => {

@@ -54,6 +54,7 @@ import {
 } from "../token2022Clmm.js";
 import { MIMIR_COND } from "../liveness.js";
 import type { MimirBetaAccount, MimirBetaAdapterVersion, MimirBetaSourceFamily } from "./types.js";
+import { mimirOrcaV1Creation } from "../sourceAdapterVersion.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
 
 const U64_MAX = (1n << 64n) - 1n;
@@ -1526,7 +1527,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     const quoteMintAccount = requiredAccount(roles, "quote-mint");
     baseDecimals = baseMintAccount.owner === MIMIR_BETA_SPL_TOKEN_PROGRAM_ID ? decodeMint(baseMintAccount, baseMint) : expectedBaseDecimals;
     quoteDecimals = quoteMintAccount.owner === MIMIR_BETA_SPL_TOKEN_PROGRAM_ID ? decodeMint(quoteMintAccount, quoteMint) : expectedQuoteDecimals;
-  } else if (descriptor.family === "meteora-dlmm") {
+  } else if (descriptor.family === "meteora-dlmm" || (descriptor.family === "orca-whirlpool" && mimirOrcaV1Creation())) {
     const baseMintAccount = requiredAccount(roles, "base-mint");
     const quoteMintAccount = requiredAccount(roles, "quote-mint");
     baseDecimals = baseMintAccount.owner === MIMIR_BETA_TOKEN_2022_PROGRAM_ID
@@ -1557,11 +1558,46 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
   let boost: Readonly<{ boostVaultLamports: bigint; maxBoostDriftBps: bigint; pumpSwapBaseIsA: boolean }> | null = null;
   let rangeRawQuotePerBaseX64: bigint | null = null;
   let conditions = 0; let powersMask = 0;
+  /** Raydium CLMM V1 and Orca V1: exactly one Token-2022 side, classified with its policy hash. */
+  const classifyT22Pair = async () => {
+    const baseMintAccount = requiredAccount(roles, "base-mint");
+    const quoteMintAccount = requiredAccount(roles, "quote-mint");
+    const classicPair = baseMintAccount.owner === MIMIR_BETA_SPL_TOKEN_PROGRAM_ID && quoteMintAccount.owner === MIMIR_BETA_SPL_TOKEN_PROGRAM_ID;
+    if (!classicPair) {
+      const classification: Token2022ClmmPairClassification = token2022Policy(() => classifyToken2022ClmmPair({
+        baseMint,
+        quoteMint,
+        baseMintAccount,
+        quoteMintAccount,
+        baseVaultAccount: requiredAccount(roles, "base-vault"),
+        quoteVaultAccount: requiredAccount(roles, "quote-vault"),
+        authority,
+        baseDecimals,
+        quoteDecimals,
+        nowUnix: input.context.observedUnixTimestamp,
+      }));
+      conditions |= classification.conditions; powersMask |= classification.mask;
+      adapterVersion = classification.adapterVersion;
+      token2022Mint = classification.token2022Mint;
+      tokenProgramId = classification.tokenProgramId;
+      baseDecimals = classification.baseDecimals;
+      quoteDecimals = classification.quoteDecimals;
+      reserveOverride = [classification.baseAmount, classification.quoteAmount];
+      if (classification.token2022Mint !== null) {
+        const selectedMintAccount = classification.token2022Mint === baseMint ? baseMintAccount : quoteMintAccount;
+        const selectedVaultAccount = classification.token2022Mint === baseMint
+          ? requiredAccount(roles, "base-vault")
+          : requiredAccount(roles, "quote-vault");
+        token2022PolicyHash = await computeToken2022ClmmPolicyHash({ mint: selectedMintAccount, vault: selectedVaultAccount });
+      }
+    }
+  };
   switch (descriptor.family) {
     case "orca-whirlpool": {
       const decoded = await decodeOrca(descriptor.programId, roles, pool, data, baseIsA, input.context.observedUnixTimestamp); authority = decoded.authority; familyConfig = decoded.config;
       depth = decoded.depth; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64 ?? 0n;
       if (decoded.rawQuotePerBaseX64 === null) conditions |= MIMIR_COND.SCALE_UNREPRESENTABLE;
+      if (mimirOrcaV1Creation()) await classifyT22Pair();
       break;
     }
     case "raydium-clmm": {
@@ -1569,37 +1605,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
       const decoded = await decodeRaydiumClmm(descriptor.programId, roles, pool, data, baseIsA, input.context.observedUnixTimestamp); authority = decoded.authority; familyConfig = decoded.config;
       depth = decoded.depth; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64 ?? 0n;
       if (decoded.rawQuotePerBaseX64 === null) conditions |= MIMIR_COND.SCALE_UNREPRESENTABLE;
-      const baseMintAccount = requiredAccount(roles, "base-mint");
-      const quoteMintAccount = requiredAccount(roles, "quote-mint");
-      const classicPair = baseMintAccount.owner === MIMIR_BETA_SPL_TOKEN_PROGRAM_ID && quoteMintAccount.owner === MIMIR_BETA_SPL_TOKEN_PROGRAM_ID;
-      if (!classicPair) {
-        const classification: Token2022ClmmPairClassification = token2022Policy(() => classifyToken2022ClmmPair({
-          baseMint,
-          quoteMint,
-          baseMintAccount,
-          quoteMintAccount,
-          baseVaultAccount: requiredAccount(roles, "base-vault"),
-          quoteVaultAccount: requiredAccount(roles, "quote-vault"),
-          authority,
-          baseDecimals,
-          quoteDecimals,
-          nowUnix: input.context.observedUnixTimestamp,
-        }));
-        conditions |= classification.conditions; powersMask |= classification.mask;
-        adapterVersion = classification.adapterVersion;
-        token2022Mint = classification.token2022Mint;
-        tokenProgramId = classification.tokenProgramId;
-        baseDecimals = classification.baseDecimals;
-        quoteDecimals = classification.quoteDecimals;
-        reserveOverride = [classification.baseAmount, classification.quoteAmount];
-        if (classification.token2022Mint !== null) {
-          const selectedMintAccount = classification.token2022Mint === baseMint ? baseMintAccount : quoteMintAccount;
-          const selectedVaultAccount = classification.token2022Mint === baseMint
-            ? requiredAccount(roles, "base-vault")
-            : requiredAccount(roles, "quote-vault");
-          token2022PolicyHash = await computeToken2022ClmmPolicyHash({ mint: selectedMintAccount, vault: selectedVaultAccount });
-        }
-      }
+      await classifyT22Pair();
       break;
     }
     case "raydium-cpmm": {

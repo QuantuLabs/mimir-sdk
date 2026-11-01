@@ -5,6 +5,7 @@ import { conservativeMintOracleSourceConfigFloor } from "../math.js";
 import { addressBytes, bytesAddress, canonicalJson, domainHash, fromBase64, isZeroBytes } from "./bytes.js";
 import type { MimirBetaCluster } from "./deployment.js";
 import { betaError, MimirBetaError, MimirBetaPoolIneligibleError, MimirBetaStalePreparationError, type MimirBetaIneligibleReason } from "./errors.js";
+import { mimirOrcaV1Creation } from "../sourceAdapterVersion.js";
 import { sourceAdapterSupportsVersion, type MimirBetaAdapterType, type MimirBetaAdapterVersion, type MimirBetaCount, type MimirBetaSourceFamily } from "./types.js";
 import {
   type PoolCoreAccount,
@@ -203,7 +204,7 @@ export function buildMimirBetaPoolCreationBinding(candidate: MimirBetaCaptureCan
     betaError("INVALID_ARGUMENT", `${candidate.family} does not support the ${String(bindingVariant)} binding variant`, candidate.pool);
   }
   const evidence = new Map(candidate.capacityEvidence.map((entry) => [entry.role, entry.address]));
-  const roles = (candidate.family === "raydium-clmm" || candidate.family === "meteora-dlmm") && candidate.adapterVersion === 1
+  const roles = t22Family(candidate.family) && candidate.adapterVersion === 1
     ? [...spec.roles, "token2022-mint" as const]
     : spec.roles;
   const staticAccounts = roles.map((role) => Object.freeze({
@@ -245,17 +246,20 @@ export function withMimirBetaPoolBindingVariant(pool: MimirBetaEligiblePool, bin
   return Object.freeze({ ...pool, creation: snapshotCreationBinding({ ...pool.creation, bindingVariant }) });
 }
 
+/** Families whose V1 binding adds the Token-2022 mint as a static account (Orca only with `setMimirOrcaV1Creation(true)`). */
+const t22Family = (family: string) => family === "raydium-clmm" || family === "meteora-dlmm" || (family === "orca-whirlpool" && mimirOrcaV1Creation());
+
 function validateCreation(candidate: MimirBetaCaptureCandidate, creation: MimirBetaPoolCreationBinding): void {
   const spec = FAMILY[candidate.family];
   if (creation.adapterType !== spec.adapterType || !sourceAdapterSupportsVersion(creation.adapterType, creation.adapterVersion) ||
     !(spec.variants as readonly string[]).includes(creation.bindingVariant)) betaError("PROGRAM_ABI_MISMATCH", "discovery binding family mismatch", candidate.pool);
-  if (candidate.family !== "raydium-clmm" && candidate.family !== "meteora-dlmm" && candidate.family !== "pumpswap" && creation.adapterVersion !== 0) {
+  if (!t22Family(candidate.family) && candidate.family !== "pumpswap" && creation.adapterVersion !== 0) {
     betaError("PROGRAM_ABI_MISMATCH", "adapter V1 binding is unsupported", candidate.pool);
   }
   if (candidate.family === "raydium-clmm" && creation.adapterVersion === 1 && creation.bindingVariant !== "routeable") {
     betaError("PROGRAM_ABI_MISMATCH", "CLMM V1 binding must be routeable", candidate.pool);
   }
-  const expectedRoles = ((candidate.family === "raydium-clmm" || candidate.family === "meteora-dlmm") && creation.adapterVersion === 1
+  const expectedRoles = (t22Family(candidate.family) && creation.adapterVersion === 1
     ? [...spec.roles, "token2022-mint"]
     : spec.roles) as readonly MimirBetaStaticAccountRole[];
   if (creation.staticAccounts.length !== expectedRoles.length ||
@@ -267,7 +271,7 @@ function validateCreation(candidate: MimirBetaCaptureCandidate, creation: MimirB
     : candidate.family === "raydium-amm-v4"
       ? [candidate.baseVault, candidate.quoteVault, candidate.pool, evidence.get("open-orders")?.address,
         evidence.get("market")?.address, evidence.get("market-program")?.address]
-      : candidate.family === "raydium-clmm" && creation.adapterVersion === 1
+      : (candidate.family === "raydium-clmm" || candidate.family === "orca-whirlpool") && creation.adapterVersion === 1
         ? [candidate.baseVault, candidate.quoteVault, candidate.pool, candidate.familyConfig ?? undefined, candidate.token2022Mint ?? undefined]
       : candidate.family === "meteora-dlmm" && creation.adapterVersion === 1
         ? [candidate.baseVault, candidate.quoteVault, candidate.pool, candidate.token2022Mint ?? undefined]
@@ -857,7 +861,7 @@ function validateRevalidationSnapshot(args: Readonly<{ pools: readonly MimirBeta
     if (pool.eligibility !== "eligible" || !FAMILY[pool.family] || pool.direction !== "quote-per-base" ||
         !sourceAdapterSupportsVersion(FAMILY[pool.family].adapterType, pool.adapterVersion) ||
         (pool.token2022Mint !== null && canonicalAddress(pool.token2022Mint, "selected pool Token-2022 mint") !== pool.token2022Mint) ||
-        ((pool.family === "raydium-clmm" || pool.family === "meteora-dlmm") && pool.adapterVersion === 1
+        (t22Family(pool.family) && pool.adapterVersion === 1
           ? typeof pool.token2022PolicyHash !== "string" || !/^[0-9a-f]{64}$/.test(pool.token2022PolicyHash)
           : pool.token2022PolicyHash !== null) ||
         typeof pool.canonicalPairKey !== "string" || !/^[0-9a-f]{64}$/.test(pool.descriptorHash) || typeof pool.descriptorId !== "string" ||
@@ -900,7 +904,7 @@ function validateRevalidationSnapshot(args: Readonly<{ pools: readonly MimirBeta
     exactKeys(creation, CREATION_KEYS, "selected creation binding");
     snapshotCreationBinding(creation);
     if (![0, 1, 2, 3, 4, 6, 7].includes(creation.adapterType) || !sourceAdapterSupportsVersion(creation.adapterType, creation.adapterVersion) ||
-        (creation.adapterType !== 1 && creation.adapterType !== 3 && !(creation.adapterType === 6 && creation.adapterVersion === 1) && creation.adapterVersion !== 0) ||
+        (creation.adapterType !== 1 && creation.adapterType !== 3 && !(creation.adapterType === 0 && mimirOrcaV1Creation()) && !(creation.adapterType === 6 && creation.adapterVersion === 1) && creation.adapterVersion !== 0) ||
         ((creation.adapterVersion === 1) !== (creation.token2022Mint !== null)) ||
         (creation.token2022Mint !== null && canonicalAddress(creation.token2022Mint, "selected creation Token-2022 mint") !== creation.token2022Mint) ||
         !(creation.bindingVariant === "direct" || creation.bindingVariant === "routeable") || !Array.isArray(creation.staticAccounts)) {
@@ -912,7 +916,7 @@ function validateRevalidationSnapshot(args: Readonly<{ pools: readonly MimirBeta
       canonicalAddress(account.address, "selected creation static account");
     }
     if (pool.adapterVersion !== creation.adapterVersion || pool.token2022Mint !== creation.token2022Mint ||
-        (pool.adapterVersion === 1 && pool.family !== "raydium-clmm" && pool.family !== "meteora-dlmm" && pool.family !== "pumpswap") ||
+        (pool.adapterVersion === 1 && !t22Family(pool.family) && pool.family !== "pumpswap") ||
         (pool.adapterVersion === 1 && pool.family === "pumpswap" &&
           (pool.token2022Mint !== pool.baseMint || pool.token2022PolicyHash !== null))) {
       betaError("INVALID_ARGUMENT", "selected pool/version binding differs");
