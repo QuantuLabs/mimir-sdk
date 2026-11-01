@@ -141,7 +141,9 @@ export class Mimir {
     this.#devnet();
     const payer = opts.payer ?? this.address ?? this.#noWallet("withFreshPrice needs a payer: a wallet, or { payer }");
     const { withFreshPrice } = await import("./easy/refresh.js");
-    return (await withFreshPrice({ feeds, instructions: instructions as never[], payer, rpc: this.#txRpc, ...(opts.simulate ? { simulate: true } : {}) })).instructions as I[];
+    const fresh = await withFreshPrice({ feeds, instructions: instructions as never[], payer, rpc: this.#txRpc, ...(opts.simulate ? { simulate: true } : {}) });
+    if (fresh.pre) throw new MimirError("INVALID_INPUT", `this mode-7 index refresh needs ${fresh.pre.length + 1} transactions (its children do not fit one); use sendWithFreshPrice`, "never");
+    return fresh.instructions as I[];
   }
 
   /**
@@ -153,6 +155,13 @@ export class Mimir {
     const payer = this.#payer(), f = await facade(), rpc = f.facadeRpc(this.#txRpc);
     for (let attempt = 0; ; attempt++) {
       const t = await f.freshPriceTransaction(this.#txRpc, feeds, instructions, payer);
+      for (const p of t.pre) {
+        // Mode-7 children that do not fit: each group lands `confirmed` before the index reads it.
+        const signedPre = await this.#signer!.sign(p, { ...freshStep(p, payer, feeds), transaction: p });
+        const pre = await f.admitSigned(p, payer, signedPre);
+        const landed = await f.submit(rpc, this.#txRpc.replace(/^http/, "ws"), signedPre, pre.signature, p.lastValidBlockHeight, undefined, this.#rpc ? 1_000 : 2_000, undefined, "confirmed");
+        if (landed.outcome !== "confirmed") throw new MimirError(landed.outcome === "expired" ? "EXPIRED" : "PENDING", `${pre.signature}: a child refresh did not confirm (${landed.outcome}); the index was not sent`, landed.outcome === "expired" ? "now" : "later");
+      }
       const signed = await this.#signer!.sign(t, { ...freshStep(t, payer, feeds), transaction: t });
       const { signature } = await f.admitSigned(t, payer, signed);
       const v1 = await import("./v1/build.js"), [registry] = await v1.findMimirV1RegistryPda(v1.MIMIR_V1_MAINNET_PROGRAM_ID);
@@ -179,7 +188,9 @@ export class Mimir {
   async buildWithFreshPrice<I>(feeds: string | readonly string[], instructions: readonly I[], opts: { payer?: string } = {}): Promise<FreshPriceStep> {
     this.#devnet();
     const payer = this.#payer(opts.payer);
-    return freshStep(await (await facade()).freshPriceTransaction(this.#txRpc, feeds, instructions, payer), payer, feeds);
+    const t = await (await facade()).freshPriceTransaction(this.#txRpc, feeds, instructions, payer);
+    if (t.pre.length) throw new MimirError("INVALID_INPUT", `this mode-7 index refresh needs ${t.pre.length + 1} transactions (its children do not fit one); use sendWithFreshPrice`, "never");
+    return freshStep(t, payer, feeds);
   }
 
   #noWallet(message = "this needs a wallet"): never {
@@ -325,10 +336,10 @@ export class Mimir {
   }
 }
 
-const freshStep = (t: Awaited<ReturnType<typeof Facade.freshPriceTransaction>>, payer: string, feeds: string | readonly string[]): FreshPriceStep => {
+const freshStep = (t: Omit<Awaited<ReturnType<typeof Facade.freshPriceTransaction>>, "mimirFee" | "pre"> & { mimirFee?: { refreshFeeLamports: bigint } }, payer: string, feeds: string | readonly string[]): FreshPriceStep => {
   const network = 5_000n * BigInt(t.requiredSigners.length) + (t.config.priorityFeeLamports ?? 0n);
   return { kind: "fresh-price", index: 1, of: 1, payer, feeds: typeof feeds === "string" ? [feeds] : [...feeds], transaction: btoa(String.fromCharCode(...t.serializedTransaction)),
-    lastValidBlockHeight: String(t.lastValidBlockHeight), review: { debitSol: SOL(network + t.mimirFee.refreshFeeLamports), networkFeeSol: SOL(network), firstPrice: false, reviewHash: t.messageHash } };
+    lastValidBlockHeight: String(t.lastValidBlockHeight), review: { debitSol: SOL(network + (t.mimirFee?.refreshFeeLamports ?? 0n)), networkFeeSol: SOL(network), firstPrice: false, reviewHash: t.messageHash } };
 };
 
 /** A fresh random planning payer with no SOL, no COLA and no token account: the upper bound of the cost. */

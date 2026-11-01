@@ -7,6 +7,7 @@ export * from "./build.js";
 export * from "./tx.js";
 export * from "./definition.js";
 export * from "./composite.js";
+export * from "./mode7.js";
 export * from "./abi2.js";
 export { mimirV1ClassicPublicationOutcome, mimirV1CompositePublicationOutcome, predictMimirV1ClassicPublication, predictMimirV1CompositePublication,
   mimirV1PriceClocks } from "./publication.js";

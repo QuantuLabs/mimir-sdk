@@ -262,7 +262,7 @@ async function dlmmNeighbours(a: Readonly<{ kind: "legacy" | "point" | "dual"; p
   try {
     let token2022: MeteoraDlmmToken2022Binding | null = null;
     if (point && t22) {
-      const c = classifyToken2022Mint({ account: accounts.get(t22)!, expectedMint: t22, expectedDecimals: decimals(t22), nowUnix: i64(accounts.get(CLOCK)!.data, 32) });
+      const c = classifyToken2022Mint({ account: accounts.get(t22)!, expectedMint: t22, expectedDecimals: decimals(t22), nowUnix: i64(accounts.get(CLOCK)!.data, 32), epoch: u64(accounts.get(CLOCK)!.data, 16) });
       if (c.conditions !== 0) return none;
       token2022 = { selectedBase: t22 === pool.baseMint, multiplierQ64: c.multiplierQ64 ?? 1n << 64n };
     }
@@ -428,26 +428,34 @@ export async function prepareMimirV1CompositeRefresh(connection: Connection, com
   if (decoded.header.status !== C.STATUS_ACTIVE) betaError("PLAN_STALE", "V1 composite is not active", composite);
   const admin = await decodeMimirBetaAdminContext(adminConfig, adminAccount.data);
   const { classicRefreshFeeLamports } = await decodeMimirBetaRegistryContext(registry, registryAccount.data);
+  const child = decoded.rows.map((r) => r.descriptor.mode === C.MODE_CHILD_SNAPSHOT
+    ? address(new PublicKey(r.source.subarray(K.SRC_OFFSET_POOL_OR_MARKET, K.SRC_OFFSET_POOL_OR_MARKET + 32)).toBase58()) : null);
+  const embedded = child.flatMap((c, i) => c ? [] : [i]);
   const feeCap = mimirV1CompositeRefreshFeeCap({ compositeRefreshFeeLamports: admin.compositeRefreshFeeLamports, classicRefreshFeeLamports,
-    embeddedRows: decoded.rows.length });
+    embeddedRows: embedded.length });
   const converterRows = decoded.converter?.rows ?? [];
   const confidence = (feedImage: Uint8Array) => u16(feedImage, K.CFG_OFFSET_MAX_CONFIDENCE_BPS);
-  const planned = [...decoded.rows.map((r) => ({ ...r, maxConfidenceBps: r.rowDef?.maxConfidenceBps ?? confidence(r.feedImage!) })),
+  // Mode-7 rows carry one child key and no pool: only embedded and converter rows are rediscovered.
+  const planned = [...embedded.map((i) => ({ ...decoded.rows[i]!, maxConfidenceBps: decoded.rows[i]!.rowDef?.maxConfidenceBps ?? confidence(decoded.rows[i]!.feedImage!) })),
     ...converterRows.map((r) => ({ ...r, maxConfidenceBps: confidence(decoded.converter!.definition.feedImage) }))];
-  const { vectors, unavailableRows, preparationDrift } = await mimirV1RowPlan(connection, planned, decoded.memberships, opts,
-    [payer, composite, registry, adminConfig, admin.feeTreasury]);
+  const n = decoded.rows.length;
+  const plan = planned.length ? await mimirV1RowPlan(connection, planned, [...embedded.map((i) => decoded.memberships[i]!), ...decoded.memberships.slice(n)], opts,
+    [payer, composite, registry, adminConfig, admin.feeTreasury]) : { vectors: [], unavailableRows: [], preparationDrift: () => undefined };
+  const at = embedded.length;
+  const vectors = [...child.map((c, i) => c ? [c] : plan.vectors[embedded.indexOf(i)]!), ...plan.vectors.slice(at)];
+  const unavailableRows = plan.unavailableRows.map((u) => ({ ...u, row: u.row < at ? embedded[u.row]! : n + u.row - at }));
+  const preparationDrift = plan.preparationDrift;
   const previous = decoded.snapshot.revision;
   const request: MimirFusedRefreshRequest = {
     compositeFeedId: decoded.config.feedId, expectedConfigRevision: decoded.config.configRevision,
     previousSnapshotRevision: previous, nextSnapshotRevision: mode === "publish" ? previous + 1n : previous,
-    componentSourceConfigRevisions: decoded.rows.map((r) => decodeSourceConfigHeader(r.source).sourceConfigRevision),
+    componentSourceConfigRevisions: decoded.rows.map((r, i) => child[i] ? u64(r.source, K.SRC_OFFSET_SOURCE_CONFIG_REVISION) : decodeSourceConfigHeader(r.source).sourceConfigRevision),
     maxRefreshFeeLamports: mode === "publish" ? feeCap : 0n,
     componentRingNewestSlots: decoded.rows.map((r) => u64(r.ring, RING_NEWEST_SLOT)),
     converterRingNewestSlots: converterRows.map((r) => u64(r.ring, RING_NEWEST_SLOT)),
     ...(mode === "sample" && opts.exactSample !== true ? { ensureSample: true } : {}),
     ...(mode === "publish" ? { maxReuseAgeSlots: opts.maxReuseAgeSlots ?? MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS } : {}),
   };
-  const n = decoded.rows.length;
   const instruction = buildMimirV1FusedCompositeRefreshInstruction({ programId, payer, composite, registry, adminConfig, treasury: admin.feeTreasury, decoded,
     componentAccounts: vectors.slice(0, n), converterAccounts: vectors.slice(n), request });
   return { instruction, computeUnitLimit: mimirV1RefreshComputeUnitLimit(vectors.length), contextSlot: account.slot, mode, unavailableRows, preparationDrift: preparationDrift(instruction),

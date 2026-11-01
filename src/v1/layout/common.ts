@@ -71,6 +71,9 @@ export const MODE_QUIET_INTERVAL_MARKER = 3;
 export const MODE_SAMPLED_INTERVAL = 4;
 export const MODE_CURRENT_POINT = 5;
 export const MODE_CPMM_COMPONENT_SPOT = 6;
+/** Index component over a child classic's published snapshot (one child key per row; adapter 0xFE, never in the registry mask). */
+export const MODE_CHILD_SNAPSHOT = 7;
+export const SOURCE_ADAPTER_MIMIR_CHILD = 0xfe;
 export const TEMPORAL_NONE = 0;
 export const TEMPORAL_CPMM_QUIET_V2 = 1;
 export const TEMPORAL_DAMM_ONLYB_V1 = 2;

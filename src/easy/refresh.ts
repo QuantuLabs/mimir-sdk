@@ -7,6 +7,9 @@ import { isMimirBetaCohortNotConverged } from "../chunkedAccounts.js";
 import { compileMimirBetaTransactionV1 } from "../beta/transactionV1.js";
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, V1_COMPOSITE_MAGIC } from "../v1/decoders.js";
 import type { prepareMimirV1ClassicRefresh } from "../v1/refresh.js";
+import { planMimirV1ChildFirstRefresh } from "../v1/build.js";
+import { MODE_CHILD_SNAPSHOT } from "../v1/layout/common.js";
+import { SRC_OFFSET_POOL_OR_MARKET } from "../v1/layout/classic.js";
 import { decodePrice, DEFAULT_RPC, MimirError, MIMIR_PROGRAM_IDS, readFeeds, rpcCall, type MimirAccount, type MimirErrorCode, type Price, type PriceOptions } from "./price.js";
 
 const MAX_COMPUTE_UNITS = 1_400_000;
@@ -25,9 +28,16 @@ export type MimirRefresh = {
   refreshFeeLamports?: bigint;
   /** Registry classic refresh fee these refreshes were built for; a different fee at signing means rebuild. */
   classicRefreshFeeLamports?: number;
+  /**
+   * Mode-7 index children that do not fit the same transaction: refresh groups to send first, each after the previous one is
+   * `confirmed`; `instructions` then carries the last group and the index refreshes.
+   */
+  pre?: MimirBetaInstruction[][];
 };
 
 const isComposite = (data: Uint8Array) => V1_COMPOSITE_MAGIC.every((b, i) => data[i] === b);
+const mode7Children = (account: MimirAccount) => !isComposite(account.data) ? [] : decodeV1CompositeFeed(account.data).rows
+  .flatMap((r) => r.descriptor.mode === MODE_CHILD_SNAPSHOT ? [new PublicKey(r.source.subarray(SRC_OFFSET_POOL_OR_MARKET, SRC_OFFSET_POOL_OR_MARKET + 32)).toBase58()] : []);
 
 type Prepared = Awaited<ReturnType<typeof prepareMimirV1ClassicRefresh>>;
 
@@ -44,14 +54,20 @@ const prepareRefresh = async (connection: Connection, program: string, account: 
 export async function refreshInstructions(feeds: string | readonly string[], opts: RefreshOptions): Promise<MimirRefresh> {
   const read = await readFeeds(typeof feeds === "string" ? [feeds] : feeds, opts);
   const connection = new Connection(read.rpc, "confirmed");
-  const unique = [...new Map(read.accounts.map((a) => [a.address, a])).values()];
+  // A mode-7 index reads its children's snapshots: their own refreshes go first.
+  const children = [...new Set(read.accounts.flatMap(mode7Children))].filter((c) => !read.accounts.some((a) => a.address === c));
+  const kids = children.length ? (await readFeeds(children, opts)).accounts : [];
+  const unique = [...new Map([...kids, ...read.accounts].map((a) => [a.address, a])).values()];
   const prepared = await Promise.all(unique.map((account) => prepareRefresh(connection, read.program, account, opts.payer)));
+  const groups = kids.length ? planMimirV1ChildFirstRefresh(prepared.slice(0, kids.length).map((p) => [p.instruction]),
+    prepared.slice(kids.length).map((p) => p.instruction), opts.payer as Address) : [prepared.map((p) => p.instruction)];
   const computeUnitLimit = prepared.reduce((sum, p) => sum + p.computeUnitLimit, 0);
   if (computeUnitLimit > MAX_COMPUTE_UNITS) {
     throw new MimirError("INVALID_INPUT", `these refreshes need ${computeUnitLimit} compute units, above the ${MAX_COMPUTE_UNITS} a transaction allows; split the feeds`, "never");
   }
   return {
-    instructions: prepared.map((p) => p.instruction),
+    instructions: groups.at(-1)!,
+    ...(groups.length > 1 ? { pre: groups.slice(0, -1) } : {}),
     computeUnitLimit,
     contextSlot: prepared.reduce((min, p) => (p.contextSlot < min ? p.contextSlot : min), prepared[0]!.contextSlot),
     refreshFeeLamports: prepared.reduce((sum, p) => sum + (p.refreshFeeLamports ?? 0n), 0n),
@@ -63,7 +79,9 @@ type FreshPriceArgs<I> = RefreshOptions & { feeds: string | readonly string[]; i
   /** Set the compute-unit limit from a simulation of the whole transaction (sigVerify off, never sent): the simulated units plus
    *  the planned refresh units, so a refresh that lands later and needs a full publish still fits. */
   simulate?: boolean };
-type FreshPrice<I> = { instructions: I[]; computeUnitLimit: number; contextSlot: bigint; refreshFeeLamports: bigint; classicRefreshFeeLamports: number };
+type FreshPrice<I> = { instructions: I[]; computeUnitLimit: number; contextSlot: bigint; refreshFeeLamports: bigint; classicRefreshFeeLamports: number;
+  /** Mode-7 child refreshes to land (`confirmed`) before this transaction, one transaction per group; absent when everything fits. */
+  pre?: MimirBetaInstruction[][] };
 
 /**
  * Your instructions behind a fresh Mimir price: one compute budget first, the refreshes, then your instructions with nothing in
@@ -101,7 +119,8 @@ export function mergeFreshPrice(refresh: MimirRefresh, instructions: readonly Mi
   const computeUnitLimit = Math.min(MAX_COMPUTE_UNITS, refresh.computeUnitLimit + userUnits);
   const budget = instructions.filter((ix) => isBudget(ix) && ix.data[0] !== 2);
   return { instructions: [buildMimirBetaComputeUnitLimitInstruction(computeUnitLimit), ...budget, ...refresh.instructions, ...own],
-    computeUnitLimit, contextSlot: refresh.contextSlot, refreshFeeLamports: refresh.refreshFeeLamports ?? 0n, classicRefreshFeeLamports: refresh.classicRefreshFeeLamports ?? 0 };
+    computeUnitLimit, contextSlot: refresh.contextSlot, refreshFeeLamports: refresh.refreshFeeLamports ?? 0n, classicRefreshFeeLamports: refresh.classicRefreshFeeLamports ?? 0,
+    ...(refresh.pre ? { pre: refresh.pre } : {}) };
 }
 
 /** A web3.js `TransactionInstruction` from an SDK instruction. */

@@ -38,7 +38,7 @@ const CONVERTER_FIXED_LEN = 1_797;
 const SEED = Object.freeze({
   feed: utf8("feed_snapshot"), composite: utf8("composite_snapshot"), ticker: utf8("ticker"), generation: utf8("generation"),
   identity: utf8("identity_claim"), admin: utf8("admin_config"), registry: utf8("mimir_registry"), treasury: utf8("protocol_treasury"),
-  sourceConfig: utf8("source_config"), oneChar: utf8("one-char"),
+  sourceConfig: utf8("source_config"), oneChar: utf8("one-char"), childSnapshot: utf8("child_snapshot"),
 });
 const u16le = (v: number) => Uint8Array.of(v & 0xff, v >> 8);
 const u32le = (v: number) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v, true); return b; };
@@ -65,6 +65,8 @@ export const findMimirV1TreasuryPda = (programId: Address): Pda => pda(programId
 /** R-08 address rule: the canonical would-be SourceConfig PDA, never materialised. */
 export const findMimirV1SourceConfigAddress = (programId: Address, feedId: Address, index: number): Pda =>
   pda(programId, SEED.sourceConfig, addressBytes(feedId), Uint8Array.of(index));
+/** Mode-7 component identity `["child_snapshot", child feed account]`: the index's SourceConfig address for that child, never created. */
+export const findMimirV1ChildSnapshotSourceConfig = (programId: Address, child: Address): Pda => pda(programId, SEED.childSnapshot, addressBytes(child));
 export const findMimirV1OneCharAllowancePda = (programId: Address, wallet: Address): Pda => pda(programId, SEED.oneChar, addressBytes(wallet));
 export const findMimirV1AssociatedTokenAddress = (owner: Address, mint: Address): Pda =>
   pda(MIMIR_V1_ATA_PROGRAM_ID, addressBytes(owner), addressBytes(MIMIR_V1_SPL_TOKEN_PROGRAM_ID), addressBytes(mint));
@@ -200,8 +202,8 @@ export interface MimirV1CompositeParams {
   readonly maxSnapshotAgeSlots: number; readonly maxComponentSnapshotAgeSlots: number;
   readonly maxComponentConfidenceBps: number; readonly maxComponentDispersionBps: number;
   readonly ticker: string; readonly quoteMint: Address;
-  /** Per component: quantity and which optional metas follow the child (bit0 owner destination, bit1 Core asset). */
-  readonly components: readonly Readonly<{ quantityX64: bigint; ownerDestination: boolean; coreAsset: boolean }>[];
+  /** Per component: quantity and which optional metas follow the child (bit0 owner destination, bit1 Core asset); bit2 a mode-7 child snapshot row. */
+  readonly components: readonly Readonly<{ quantityX64: bigint; ownerDestination: boolean; coreAsset: boolean; childSnapshot?: boolean }>[];
 }
 
 /**
@@ -237,7 +239,7 @@ export function encodeMimirV1CreateCompositeData(mode: SingleOrSeal, head: Mimir
       if (c.quantityX64 <= 0n || c.quantityX64 >= 1n << 128n) betaError("INVALID_ARGUMENT", "V1 component quantity out of range");
       const q = new Uint8Array(16); new DataView(q.buffer).setBigUint64(0, c.quantityX64 & 0xffff_ffff_ffff_ffffn, true);
       new DataView(q.buffer).setBigUint64(8, c.quantityX64 >> 64n, true);
-      return [q, Uint8Array.of((c.ownerDestination ? 1 : 0) | (c.coreAsset ? 2 : 0))];
+      return [q, Uint8Array.of((c.ownerDestination ? 1 : 0) | (c.coreAsset ? 2 : 0) | (c.childSnapshot ? 4 : 0))];
     }));
 }
 
@@ -445,3 +447,26 @@ export function buildMimirV1FusedCompositeRefreshInstruction(a: Readonly<{
   return ix(a.programId, [w(a.payer, true), w(a.composite), r(a.registry), r(a.adminConfig), w(a.treasury), r(MIMIR_BETA_SYSTEM_PROGRAM_ID),
     ...externals.map((x) => r(x)), ...sysvar], encodeMimirFusedRefreshData(a.request));
 }
+
+/**
+ * Mode-7 refresh plan: one transaction `[tag89 child_1 … child_N, tag87 index(es)]` when its unique keys (payer and programs included) fit
+ * `maxKeys` (Transaction V1: 64 static keys, no ALT), else child groups of ≤ `maxKeys` keys and the index with the last group (alone
+ * when it does not fit). Send each transaction after the previous one is `confirmed`: the index reads the children's snapshots.
+ */
+export function planMimirV1ChildFirstRefresh(childIxs: readonly (readonly MimirBetaInstruction[])[], indexIxs: readonly MimirBetaInstruction[], payer: Address,
+  maxKeys = 64): MimirBetaInstruction[][] {
+  const keys = (ixs: readonly MimirBetaInstruction[]) => new Set([payer, ...ixs.flatMap((x) => [x.programAddress, ...x.accounts.map((m) => m.address)])]).size;
+  const all = [...childIxs.flat(), ...indexIxs];
+  if (keys(all) <= maxKeys) return [all];
+  const txs: MimirBetaInstruction[][] = [];
+  let group: MimirBetaInstruction[] = [];
+  for (const ixs of childIxs) {
+    if (keys(ixs) > maxKeys) betaError("TRANSACTION_TOO_LARGE", "one child refresh exceeds the transaction key limit");
+    if (group.length && keys([...group, ...ixs]) > maxKeys) { txs.push(group); group = []; }
+    group = [...group, ...ixs];
+  }
+  if (keys([...group, ...indexIxs]) <= maxKeys) txs.push([...group, ...indexIxs]);
+  else txs.push(...(group.length ? [group] : []), [...indexIxs]);
+  return txs;
+}
+

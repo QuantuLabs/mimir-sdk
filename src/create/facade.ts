@@ -379,7 +379,9 @@ export async function freshPriceTransaction(rpcUrl: string, feeds: string | read
   if (t.requiredSigners.length !== 1) fail('INVALID_INPUT', `your instructions need ${t.requiredSigners.length - 1} signer(s) besides the payer; sendWithFreshPrice signs with the payer only`);
   await simulate(t);
   const writesPayer = own.some((ix: { accounts: readonly { address: string; isWritable: boolean }[] }) => ix.accounts.some((a) => a.address === payer && a.isWritable));
-  return Object.assign(t, { mimirFee: { refreshFeeLamports: fresh.refreshFeeLamports, classicRefreshFeeLamports: fresh.classicRefreshFeeLamports, writesPayer } });
+  const pre = await Promise.all((fresh.pre ?? []).map(async (group) => compileMimirBetaTransactionV1({ feePayer: payer as Address, recentBlockhash: block.blockhash,
+    lastValidBlockHeight: block.lastValidBlockHeight, instructions: [buildMimirBetaComputeUnitLimitInstruction(1_400_000), ...group], keepComputeUnitLimitInstruction: true })));
+  return Object.assign(t, { mimirFee: { refreshFeeLamports: fresh.refreshFeeLamports, classicRefreshFeeLamports: fresh.classicRefreshFeeLamports, writesPayer }, pre });
 }
 
 /**
