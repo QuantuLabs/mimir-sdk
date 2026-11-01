@@ -617,7 +617,7 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
     return decodeV1ClassicFeed(account.data, c.feed);
   });
   const quiet = feeds.findIndex((f) => mimirV1ClassicQuietStatus(f).sealed);
-  if (quiet >= 0) betaError('INVALID_ARGUMENT', `${ordered[quiet]!.feed} is sealed with the DLMM quiet bit: an index holds it only as a mode-7 child (prepareMimirV1Mode7CompositeCreation), not embedded; or create the feed with nativeQuiet: false`);
+  if (quiet >= 0) betaError('INVALID_ARGUMENT', `${ordered[quiet]!.feed} is sealed with the DLMM quiet bit: an index needs a non-quiet feed of that token (created with nativeQuiet: false)`);
   const solAccount = solFeed ? read[solChild ? 1 + ordered.findIndex((c) => c.feed === solFeed) : ordered.length + 1] : undefined;
   const sol = solFeed && solAccount?.owner === program ? { address: solFeed, feed: decodeV1ClassicFeed(solAccount.data, solFeed) } : undefined;
   mimirV1CompositeShape({ quoteMint: args.quoteMint, children: feeds, ...(sol ? { solFeed: sol } : {}) });

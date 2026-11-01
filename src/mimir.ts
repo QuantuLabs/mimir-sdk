@@ -32,7 +32,7 @@ export type CreateFeedArgs = {
   quote?: "USDC" | "SOL";
   pools?: string[];
   recipe?: Facade.Recipe | Facade.Recipe[];
-  /** `false`: do not seal a Meteora DLMM native-bounded row with the quiet bit (default on). A quiet feed enters an index only as a mode-7 child. */
+  /** `false`: do not seal a Meteora DLMM native-bounded row with the quiet bit (default on). A quiet feed cannot enter an index. */
   nativeQuiet?: boolean;
   require?: RecommendRequire;
   /** "new": create another feed when one exists for this token. */

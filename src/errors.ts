@@ -155,6 +155,7 @@ export interface ParseMimirProgramErrorOptions {
 export type MimirProgramErrorUserAction =
   | "activation"
   | "refresh"
+  | "index-creation"
   | "trade"
   | "generic";
 
@@ -301,6 +302,10 @@ export function parseMimirProgramError(
   };
 }
 
+/** Tag 95 error 94: a mode-7 child whose primary row carries the DLMM quiet bit. */
+export const MIMIR_MODE7_QUIET_CHILD_MESSAGE =
+  "An index component is a quiet DLMM feed: a mode-7 index cannot read its snapshot. Use a non-quiet feed of that token (created with nativeQuiet: false) as the component.";
+
 export function mimirProgramErrorUserMessage(
   error: MimirProgramError,
   options: Pick<FormatMimirProgramErrorForUserOptions, "action"> = {},
@@ -332,6 +337,8 @@ export function mimirProgramErrorUserMessage(
       return "This Mimir program charges a classic refresh fee: the refresh needs the fee payer and System program after its accounts. Rebuild the refresh with a current SDK and retry.";
     case 132:
       return "The refresh fee or owner share is out of bounds (fee at most 1,000,000 lamports, share at most 10,000 bps).";
+    case 94:
+      return options.action === "index-creation" ? MIMIR_MODE7_QUIET_CHILD_MESSAGE : null;
     case 23:
       return "A required signature is missing. To reclaim a classic feed's excess rent, its live owner must sign.";
     default:
