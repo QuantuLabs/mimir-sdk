@@ -20,7 +20,7 @@ import { prepareCollateralPurchase } from './collateral-purchase.js';
 import { quoteTxV1Fee } from './txv1-fee.js';
 import { buildQuote, type BuildSwap } from './collateral-quote.js';
 import { confirmSignature } from './confirm-signature.js';
-import { admittedRecipes, marketEligible } from './recipes.js';
+import { admittedRecipes, autoChoice, marketEligible } from './recipes.js';
 import { CompositeExistsError, exactSol, InsufficientSolError, ReviewIntentChangedError, UnpriceableFeedError } from './errors.js';
 import { readRentExemptLamports, SOL_QUOTE_MINT, tightComputeUnitLimit, USDC_QUOTE_MINT, venueLabel } from './helpers.js';
 import { resolveEligiblePoolsSplit } from './discovery.js';
@@ -35,7 +35,9 @@ export type RecipeChoice = { recipe: Recipe; marketEligible: boolean; mimirTrans
 export type PoolChoice = { pool: string; venue: string; recipes: RecipeChoice[] };
 /** Without `pools`, candidates come from the Mimir API (`api`, default) or a bounded scan of the venue programs on `rpc` (`discovery: 'rpc'`). */
 export type FeedArgs = { payer: string; ticker: string; baseMint: string; quote: 'USDC' | 'SOL'; pools?: string[]; recipe?: Recipe | Recipe[];
-  rpc?: string; wsUrl?: string; buildSwap?: BuildSwap; api?: string; discovery?: 'api' | 'rpc' };
+  rpc?: string; wsUrl?: string; buildSwap?: BuildSwap; api?: string; discovery?: 'api' | 'rpc';
+  /** `recipe` is the per-family default (not the caller's): a native default that cannot publish a Fresh first price falls back to spot. */
+  autoRecipe?: boolean };
 export type StepKind = 'buy-cola' | 'create+price' | 'create' | 'first-price';
 export type PlannedStep = { kind: StepKind; costLamports: bigint };
 /** Ticker tariff in COLA (AdminConfig), burned at CREATE; `totalLamports` excludes it: the buy-cola step buys it with SOL and its review shows the SOL amount. */
@@ -115,7 +117,7 @@ async function limited<T>(send: () => Promise<T>): Promise<T> {
     }
   }
 }
-type Context = { rpc: Rpc; rpcUrl: string; deps: V1CreationDependencies; base: Parameters<typeof prepareV1SimpleFeed>[1]; pools: MimirBetaEligiblePool[] };
+type Context = { rpc: Rpc; rpcUrl: string; deps: V1CreationDependencies; base: Parameters<typeof prepareV1SimpleFeed>[1]; pools: MimirBetaEligiblePool[]; recipes: Recipe[] };
 
 /** The plan carries no RPC URL (it may hold a key): it stays here, bound to the plan's args. */
 type Endpoints = { rpc?: string; wsUrl?: string; api?: string };
@@ -153,7 +155,8 @@ async function context(args: FeedArgs): Promise<Context> {
   const eligible = await fresh(() => resolveEligiblePoolsSplit(rpc as never, args.baseMint as Address, quoteMint, wanted), 10);
   const pools = args.pools ? eligible : eligible.slice(0, 1);
   if (!pools.length || (args.pools && pools.length !== args.pools.length)) fail('NO_POOL', `no eligible pool for ${args.baseMint}/${args.quote}${args.pools ? ` among ${args.pools.join(', ')}` : ''}`);
-  const chosen = pools.map((pool, i) => [args.recipe ?? []].flat()[i] ?? recipesOf(pool, pools.length)[0]!.recipe);
+  const natives = pools.map(autoChoice);
+  const chosen = pools.map((pool, i) => [args.recipe ?? []].flat()[i] ?? (natives.every(Boolean) ? 'native-bounded' : recipesOf(pool, pools.length)[0]!.recipe));
   const bad = chosen.find((r) => INTERVAL.includes(r));
   if (bad) fail('NOT_SUPPORTED', `${bad}: interval recipes are not supported yet in @quantulabs/mimir-sdk/create; use default, native-bounded or current-point`);
   const recipes = chosen.map((r) => r === 'default' ? null : r as MimirClassicRowRecipe);
@@ -162,7 +165,7 @@ async function context(args: FeedArgs): Promise<Context> {
   const base = { authority, ticker: args.ticker, baseMint: args.baseMint as Address, quoteMint, pools, policy: MIMIR_MAINNET_CLASSIC_POLICY,
     identity: { asset: authority, agentUri: '' } as never, creatorCollateralTokenAccount: ata, variant: 'new' as const,
     ...(recipes.some((r) => r !== null) ? { recipes } : {}), ...(quoteMint === SOL_QUOTE_MINT ? { solConversionSourceConfig: MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG } : {}) };
-  return { rpc, rpcUrl, deps, base: base as never, pools };
+  return { rpc, rpcUrl, deps, base: base as never, pools, recipes: chosen as Recipe[] };
 }
 
 const TOKEN_PROGRAMS = ['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'];
@@ -286,13 +289,20 @@ async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
   await checkMint(light.rpc, args.baseMint, args.pools);
   const c = await context(args);
   const pools = c.pools.map((p) => ({ pool: p.pool, venue: venueLabel(p.family), recipes: recipesOf(p, c.pools.length) }));
-  const chosen = pools.map((p, i) => [args.recipe ?? []].flat()[i] ?? p.recipes[0]!.recipe);
-  const facts = await fundingFacts(c);
+  const chosen = c.recipes, auto = (args.recipe === undefined || !!args.autoRecipe) && chosen.includes('native-bounded');
+  const facts = await fundingFacts(c).catch(async (e: unknown) => {
+    // A native default that cannot publish a Fresh first price now: spot, labelled.
+    if (!(args.recipe === undefined || args.autoRecipe) || !chosen.includes('native-bounded') || !(e instanceof MimirError)
+      || (e.code !== 'CLASSIC_NATIVE_NOT_READY' && e.code !== 'UNPRICEABLE')) throw e;
+    return { fallback: await prepareFeedRaw({ ...args, recipe: chosen.map(() => 'default' as const), autoRecipe: false }), reason: e.message };
+  });
+  if ('fallback' in facts) return { ...facts.fallback, warnings: [...facts.fallback.warnings,
+    `reduced security: the native price of ${pools.map((p) => p.venue).join(', ')} cannot publish a Fresh first price now (${facts.reason}); the feed is created as spot`] };
   const rows = c.pools.length;
   if (!(facts instanceof MimirBetaCollateralRequiredError)) {
     const next = facts.next ?? fail('PLAN_STALE', `${args.ticker} is already created`);
     const steps: PlannedStep[] = [{ kind: 'create+price', costLamports: debitOf(await exactFee(c.rpc, next.transaction), next, args.payer) + (next.review.firstPrice ? 0n : networkFee(mimirV1RefreshComputeUnitLimit(rows))) }];
-    return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen }), feed: facts.plan.feed, feedId: facts.plan.feedId, ticker: args.ticker, pools, steps,
+    return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen, ...(auto ? { autoRecipe: true } : {}) }), feed: facts.plan.feed, feedId: facts.plan.feedId, ticker: args.ticker, pools, steps,
       prompts: 1, totalLamports: steps[0]!.costLamports, warnings: [], ...NO_TARIFF };
   }
   const feedId = facts.feedId!, [feed] = await findMimirV1ClassicFeedPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, feedId);
@@ -302,7 +312,7 @@ async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
   const warnings = [...pools.flatMap((p, i) => p.recipes.find((r) => r.recipe === chosen[i])?.marketEligible ? []
       : [`${p.venue} ${p.pool}: ${chosen[i]} is not market-eligible (a 1-pool spot feed); native-bounded is, but may pause on a sharp jump`]),
     'totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount'];
-  return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen }), feed, feedId, ticker: args.ticker, pools, steps,
+  return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen, ...(auto ? { autoRecipe: true } : {}) }), feed, feedId, ticker: args.ticker, pools, steps,
     prompts: steps.length, totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), warnings, ...tariffOf(facts) };
 }
 
@@ -315,7 +325,18 @@ const samePlan = (plan: FeedPlan, feedId: string | undefined, feed = plan.feed) 
 export function prepareStep(plan: FeedPlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
   return prepareStepRaw(plan, index).catch(typed);
 }
+/** A native default refused at a later step (oracle not ready, first price not Fresh): the plan turns to spot, labelled, and the step is rebuilt. */
+const autoSpot = (plan: FeedPlan, e: unknown) => {
+  const recipes = [plan.args.recipe ?? []].flat();
+  if (!plan.args.autoRecipe || !recipes.includes('native-bounded') || !(e instanceof MimirError) || (e.code !== 'CLASSIC_NATIVE_NOT_READY' && e.code !== 'UNPRICEABLE')) return false;
+  plan.args.recipe = recipes.map(() => 'default' as const); plan.args.autoRecipe = false;
+  plan.warnings.push(`reduced security: the native price cannot publish a Fresh first price now (${e.message}); the feed is created as spot`);
+  return true;
+};
 async function prepareStepRaw(plan: FeedPlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
+  return prepareStepOnce(plan, index).catch((e: unknown) => autoSpot(plan, e) ? prepareStepOnce(plan, index) : Promise.reject(e));
+}
+async function prepareStepOnce(plan: FeedPlan, index: number): Promise<StepToSign & { prepared?: MimirBetaPreparedStep }> {
   const kind = plan.steps[index]!.kind;
   if (kind === 'first-price') return firstPriceStep(lightContext(plan.args), plan, index);
   const c = await context(plan.args);

@@ -182,8 +182,8 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
     await assert.rejects(vectors(accounts, d.memberships.map((m, j) => j === i ? { ...m, bindingVariant: 1, derived: true } : m)), /PLAN_STALE/, `${name} ${edge} edge routeable neighbour`);
   }
 }
-// On-demand canonical neighbour (bin 70, step 50, Legacy t=1, lower arm clipped): a visible window that passes appends nothing; a failing
-// one appends only the authentic lower array -1 -> 0 when it repairs the floor; thin, malformed or opted-out neighbours keep the base vector.
+// Canonical neighbour (bin 70, step 50, Legacy t=1, lower arm clipped): bin 70 is within 7 bins of its array edge, so the authentic lower
+// array -1 -> 0 is appended whether or not the visible window passes (item 3); a malformed, absent or opted-out neighbour keeps the base vector.
 {
   const f = load("usdc_dlmm.json"), d = decodeV1ClassicFeed(Buffer.from(f.accounts[f.request.feed].data, "base64"));
   const lowerKey = "2JGdvbwbKnfNTJhTDcrm9shbWiTqVgpKNvzxBGiF9FqW";
@@ -197,10 +197,10 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
     (await mimirV1RowVectors(staticConnection(f.slot, accounts), d.rows, d.memberships, { cluster: f.cluster, dlmmOptionalNeighbours }))[0]!;
   const base = await vectors(world(bin70[dlmmActive].data, null));
   assert.equal(base.length, 4);
-  assert.deepEqual(await vectors(world(bin70[dlmmActive].data, neighbour(10n ** 9n))), base, "clipped but passing: no neighbour");
+  assert.deepEqual(await vectors(world(bin70[dlmmActive].data, neighbour(10n ** 9n))), [...base, lowerKey], "clipped but passing: edge neighbour");
   assert.deepEqual(await vectors(world(thin.toString("base64"), neighbour(10n ** 9n))), [...base, lowerKey], "failing + clipped: lower only");
   assert.deepEqual(await vectors(world(thin.toString("base64"), neighbour(10n ** 9n)), false), base, "opt-out: base only");
-  assert.deepEqual(await vectors(world(thin.toString("base64"), neighbour(1n))), base, "thin neighbour: base only");
+  assert.deepEqual(await vectors(world(thin.toString("base64"), neighbour(1n))), [...base, lowerKey], "thin neighbour: still the edge neighbour");
   assert.deepEqual(await vectors(world(thin.toString("base64"), neighbour(10n ** 9n, 1n))), base, "wrong stored index: base only");
   assert.deepEqual(await vectors(world(thin.toString("base64"), null)), base, "absent neighbour: base only");
   const p = await prepare(f, world(thin.toString("base64"), neighbour(10n ** 9n)));
@@ -306,8 +306,9 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
       }
       accounts[nextKey] = nextGood;
       const fresh = await prepare(f, accounts);
-      assert.deepEqual(fresh.instruction.accounts, p.instruction.accounts.map((a) =>
-        a.address === worlds[before]!.key ? { ...a, address: worlds[after]!.key } : a), `${label} fresh canonical PDA`);
+      // Both bins sit within 7 bins of the shared edge: the old active array becomes the edge neighbour and vice versa.
+      assert.deepEqual(fresh.instruction.accounts, p.instruction.accounts.map((a) => a.address === worlds[before]!.key ? { ...a, address: worlds[after]!.key }
+        : a.address === worlds[after]!.key ? { ...a, address: worlds[before]!.key } : a), `${label} fresh canonical PDA`);
       assert.deepEqual(fresh.instruction.data, p.instruction.data, `${label} same instruction bytes`);
       assert.equal(fresh.instruction.accounts.length, p.instruction.accounts.length, `${label} same account count`);
       assert.equal(fresh.computeUnitLimit, p.computeUnitLimit, `${label} same CU`);
@@ -368,7 +369,7 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
           return { value: { err: { InstructionError: [0, { Custom: 3 }] },
             logs: [`Program ${dlmm.programId} invoke [1]`, `Program ${dlmm.programId} failed: custom program error: 0x3`] } };
         }
-        assert.ok(!message.staticAccounts.includes(worlds[0]!.key), "rebuilt simulation excludes stale PDA");
+        assert.ok(message.staticAccounts.includes(worlds[0]!.key), "rebuilt simulation: the old array is the new active array's edge neighbour");
         return { value: { err: null, unitsConsumed: 1_000n } };
       } }),
     } as never,

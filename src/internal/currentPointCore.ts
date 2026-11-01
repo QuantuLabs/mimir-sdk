@@ -5,6 +5,8 @@ import { computeMimirSampledContextHash, computeMimirSampledObservationHash,
 
 export type MimirTemporalMode = "sampled-interval" | "current-point";
 export const MIMIR_SOURCE_FLAG_CURRENT_POINT = 1;
+/** Meteora DLMM native-bounded row allowed the quiet path (U2 item 7); no temporal module, read as a native row. */
+export const MIMIR_SOURCE_FLAG_NATIVE_QUIET = 2;
 export const MIMIR_CURRENT_POINT_MODULE = Object.freeze({
   magic: "MTP4", moduleVersion: 4, length: 1280, kind: 10, capacity: 16, count: 1, nextIndex: 1, policy: 2,
   flagsReady: 5, recordsOffset: 256, recordLen: 64,
@@ -29,6 +31,7 @@ export function mimirCurrentPointAdmitted(adapterType: number, adapterVersion: n
 export function mimirTemporalModeFromSourceFlags(flags: number, adapterType: number, adapterVersion: number): MimirTemporalMode {
   if (flags === 0) return "sampled-interval";
   if (flags === MIMIR_SOURCE_FLAG_CURRENT_POINT && mimirCurrentPointAdmitted(adapterType, adapterVersion)) return "current-point";
+  if (flags === MIMIR_SOURCE_FLAG_NATIVE_QUIET && adapterType === 3) return "sampled-interval";
   throw new Error("InvalidSourceConfig");
 }
 

@@ -3,7 +3,8 @@ import * as C from "./layout/common.js";
 import * as X from "./layout/composite.js";
 import bs58 from "bs58";
 import { betaError } from "../beta/errors.js";
-import { v1CompositePrefixLen, V1_COMPOSITE_MAGIC, V1_SNAPSHOT_MAGIC, type V1NoticeKind } from "./decoders.js";
+import * as K from "./layout/classic.js";
+import { v1CompositePrefixLen, V1_COMPOSITE_MAGIC, V1_SNAPSHOT_MAGIC, type V1ClassicFeed, type V1NoticeKind } from "./decoders.js";
 import { fromBase64 } from "../beta/bytes.js";
 import type { MimirBetaFinalizedRpc } from "../beta/rpc.js";
 
@@ -90,4 +91,20 @@ export async function readV1ConsumerPin(rpc: Pick<MimirBetaFinalizedRpc, "getAcc
     betaError("RPC_CONTEXT_MISMATCH", "getAccountInfo returned a malformed account");
   }
   return checkV1ConsumerPin(pin, { owner: value.owner as Address, data: fromBase64(value.data[0] as string) });
+}
+
+/** Above this many seconds between a Fresh classic snapshot (`@132`) and its receipt's support end, the price came from a quiet window. */
+export const MIMIR_V1_QUIET_TAIL_SECS = 60n;
+
+/**
+ * Quiet status of a V1 Classic snapshot: `sealed` when a primary row carries the DLMM quiet bit (source flags 2), `receipt` when the
+ * publication receipt has EV_NATIVE_QUIET (0x10), `tailSecs` = snapshot unix − receipt support end (0 without a support receipt).
+ * Treat the price as quiet when `receipt` or `tailSecs > MIMIR_V1_QUIET_TAIL_SECS`; a DEGRADED snapshot of a quiet feed carries no price.
+ */
+export function mimirV1ClassicQuietStatus(feed: Pick<V1ClassicFeed, "prefix" | "proof"> & Readonly<{ rows: readonly Readonly<{ source: Uint8Array }>[] }>): Readonly<{ sealed: boolean; receipt: boolean; tailSecs: bigint; quiet: boolean }> {
+  const sealed = feed.rows.some((r) => new DataView(r.source.buffer, r.source.byteOffset, r.source.byteLength).getUint32(K.SRC_OFFSET_FLAGS, true) === 2);
+  const e = feed.proof?.primary;
+  const unix = new DataView(feed.prefix.buffer, feed.prefix.byteOffset, feed.prefix.byteLength).getBigInt64(K.OFFSET_SNAPSHOT_UNIX_TS, true);
+  const tailSecs = e && e.flags & 8 ? unix - e.supportEnd : 0n, receipt = ((e?.flags ?? 0) & 16) !== 0;
+  return { sealed, receipt, tailSecs, quiet: receipt || tailSecs > MIMIR_V1_QUIET_TAIL_SECS };
 }

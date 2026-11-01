@@ -21,5 +21,5 @@ const mimir = new Mimir({ api: 'http://127.0.0.1:1', rpc: 'http://127.0.0.1:1' }
 await mimir.createFeed({ mint: WIF_MINT, dryRun: true });
 adapterType = 1;
 await mimir.createFeed({ mint: WIF_MINT, dryRun: true });
-assert.deepEqual(recipes, [['default'], ['native-bounded']], 'DLMM → Default; CLMM → native-bounded');
+assert.deepEqual(recipes, [['native-bounded'], ['native-bounded']], 'DLMM and CLMM → native-bounded (DLMM sealed with the quiet bit)');
 console.log('mimir createFeed default recipe: ok');

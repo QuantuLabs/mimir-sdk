@@ -499,6 +499,8 @@ export interface MimirBetaCompactSourceArgs {
   readonly sourceConfigRevision: bigint;
   readonly sourceSetRevision: bigint;
   readonly temporalMode?: MimirTemporalMode;
+  /** Meteora DLMM native-bounded primary sealed with SOURCE_FLAG_NATIVE_QUIET_V1 (flags 2). */
+  readonly nativeQuiet?: boolean;
 }
 
 export function encodeMimirBetaCompactSource(args: MimirBetaCompactSourceArgs): Uint8Array {
@@ -766,6 +768,7 @@ async function sourceSemanticLeaf(args: {
   material[offset++] = args.bump;
   if (offset !== material.length) betaError("PROGRAM_ABI_MISMATCH", "source semantic leaf length mismatch");
   if (source.temporalMode === "current-point") return computeMimirCurrentPointSourceLeaf(material);
+  if (source.nativeQuiet) return mimirBetaHashv([utf8("MIMIR_SOURCE_CONFIG_NATIVE_QUIET_V1"), material, Uint8Array.of(2, 0, 0, 0)]);
   return mimirBetaHashv([utf8("MIMIR_SOURCE_CONFIG_LEAF_V1"), material]);
 }
 
@@ -842,6 +845,8 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
   /** Applies to AMMv4/PumpSwap sources, and to DLMM rows flagged in `dlmmPointRows`; other families keep sampled-interval. */
   readonly temporalMode?: MimirTemporalMode;
   readonly dlmmPointRows?: readonly boolean[];
+  /** Rows sealed with the DLMM quiet bit (`mimirDlmmQuietRows`). */
+  readonly nativeQuietRows?: readonly boolean[];
 }): Promise<Readonly<{
   sourceSetRoot: Uint8Array;
   staticAccountsRoot: Uint8Array;
@@ -905,6 +910,7 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
       sourceConfigRevision: 1n, sourceSetRevision: 1n,
       ...(args.temporalMode === "current-point" && (pool.creation.adapterType !== 3 || args.dlmmPointRows?.[index] === true) && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion)
         ? { temporalMode: "current-point" as const } : {}),
+      ...(args.nativeQuietRows?.[index] ? { nativeQuiet: true } : {}),
     };
     const semanticLeaf = await sourceSemanticLeaf({ source, baseMint: args.baseMint, quoteMint: args.quoteMint, bump });
     const staticFacts = pool.creation.staticAccounts.map((account) => facts.get(account.address) ?? betaError("CREATION_CONTEXT_REQUIRED", "static account fact missing", account.address));

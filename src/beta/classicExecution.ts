@@ -213,6 +213,8 @@ export interface MimirClassicEvidenceV1 {
   readonly minRingNewestSlot: bigint; readonly quietLastRefresh: bigint; readonly quietIntervalEnd: bigint; readonly quietIntervalEndSlot: bigint;
   readonly quietWidthBps: number; readonly sampledBandBps: number; readonly sampledCloseDeviationBps: number;
   readonly supportStart: bigint; readonly supportEnd: bigint; readonly nativeFloor: bigint;
+  /** EV_NATIVE_QUIET (0x10, with common support only): this Fresh publication priced a DLMM row through the quiet path. */
+  readonly nativeQuiet?: boolean;
 }
 export const MIMIR_CLASSIC_DUAL_PROFILE = "DUAL_NATIVE_POINT_V1" as const;
 const DUAL_MODES = [undefined, "NATIVE", "CURRENT_POINT"] as const;
@@ -242,8 +244,8 @@ export function decodeEvidence(e: Uint8Array): MimirClassicEvidenceV1 {
     minRingNewestSlot: v.getBigUint64(8, true), quietLastRefresh: v.getBigInt64(16, true), quietIntervalEnd: v.getBigInt64(24, true),
     quietIntervalEndSlot: v.getBigUint64(32, true), quietWidthBps: v.getUint16(40, true), sampledBandBps: v.getUint16(42, true),
     sampledCloseDeviationBps: v.getUint16(44, true), supportStart: v.getBigInt64(48, true), supportEnd: v.getBigInt64(56, true),
-    nativeFloor: v.getBigUint64(64, true) | (v.getBigUint64(72, true) << 64n) };
-  if (f > 15 || e[46] !== 0 || e[47] !== 0) reject("InvalidClassicExecution: evidence reserved bits");
+    nativeFloor: v.getBigUint64(64, true) | (v.getBigUint64(72, true) << 64n), ...(f & 16 ? { nativeQuiet: true } : {}) };
+  if (f > 31 || (f & 16 && (f & 15) !== 8) || e[46] !== 0 || e[47] !== 0) reject("InvalidClassicExecution: evidence reserved bits");
   const u32 = 0xffff_ffffn;
   if (ev.point) {
     if (f !== 4 || !isZeroBytes(e.subarray(16, 64))) reject("InvalidClassicExecution: point evidence carries duration fields");
@@ -260,7 +262,7 @@ export function encodeEvidence(ev: MimirClassicEvidenceV1): Uint8Array {
   if (!isU(ev.declaredWireAge, 0xffff) || !u64ok(ev.minRingNewestSlot) || ev.nativeFloor < 0n || ev.nativeFloor > U128_MAX) reject("InvalidClassicExecution: evidence field");
   v.setUint16(0, ev.declaredWireAge, true);
   out.set([ev.configuredSourceCount, ev.publishedK, ev.effectiveK, ev.venueCount, ev.correlationDomainCount,
-    (ev.quiet ? 1 : 0) | (ev.sampled ? 2 : 0) | (ev.point ? 4 : 0) | (ev.commonSupport ? 8 : 0)], 2);
+    (ev.quiet ? 1 : 0) | (ev.sampled ? 2 : 0) | (ev.point ? 4 : 0) | (ev.commonSupport ? 8 : 0) | (ev.nativeQuiet ? 16 : 0)], 2);
   v.setBigUint64(8, ev.minRingNewestSlot, true); v.setBigInt64(16, ev.quietLastRefresh, true); v.setBigInt64(24, ev.quietIntervalEnd, true);
   v.setBigUint64(32, ev.quietIntervalEndSlot, true); v.setUint16(40, ev.quietWidthBps, true); v.setUint16(42, ev.sampledBandBps, true);
   v.setUint16(44, ev.sampledCloseDeviationBps, true); v.setBigInt64(48, ev.supportStart, true); v.setBigInt64(56, ev.supportEnd, true);

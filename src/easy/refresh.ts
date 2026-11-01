@@ -61,7 +61,10 @@ export async function refreshInstructions(feeds: string | readonly string[], opt
   const prepared = await Promise.all(unique.map((account) => prepareRefresh(connection, read.program, account, opts.payer)));
   const groups = kids.length ? planMimirV1ChildFirstRefresh(prepared.slice(0, kids.length).map((p) => [p.instruction]),
     prepared.slice(kids.length).map((p) => p.instruction), opts.payer as Address) : [prepared.map((p) => p.instruction)];
-  const computeUnitLimit = prepared.reduce((sum, p) => sum + p.computeUnitLimit, 0);
+  const units = new Map(prepared.map((p) => [p.instruction, p.computeUnitLimit]));
+  // A mode-7 refresh sizes its last transaction only; per-row hints are upper bounds, so it is capped and the simulation decides.
+  const computeUnitLimit = kids.length ? Math.min(MAX_COMPUTE_UNITS, groups.at(-1)!.reduce((sum, ix) => sum + units.get(ix)!, 0))
+    : prepared.reduce((sum, p) => sum + p.computeUnitLimit, 0);
   if (computeUnitLimit > MAX_COMPUTE_UNITS) {
     throw new MimirError("INVALID_INPUT", `these refreshes need ${computeUnitLimit} compute units, above the ${MAX_COMPUTE_UNITS} a transaction allows; split the feeds`, "never");
   }

@@ -20,7 +20,9 @@ export type MimirOptions = {
 export type StepKind = Facade.StepKind;
 export type CreateEvent = Facade.StepEvent;
 export type CreatedFeed = { state: "ready"; ticker: string; feed: string; price: Price;
-  signatures: { kind: StepKind; signature: string; slot: bigint }[]; cost: { sol: string; lamports: bigint } };
+  signatures: { kind: StepKind; signature: string; slot: bigint }[]; cost: { sol: string; lamports: bigint };
+  /** Set when a native default fell back to spot (« reduced security »). */
+  warnings?: string[] };
 export type CreateFeedArgs = {
   /** The token mint to price. */
   mint: string;
@@ -165,14 +167,15 @@ export class Mimir {
       const signed = await this.#signer!.sign(t, { ...freshStep(t, payer, feeds), transaction: t });
       const { signature } = await f.admitSigned(t, payer, signed);
       const v1 = await import("./v1/build.js"), [registry] = await v1.findMimirV1RegistryPda(v1.MIMIR_V1_MAINNET_PROGRAM_ID);
-      const [sim, before] = await Promise.all([
+      const [sim, before, reg] = await Promise.all([
         rpc.simulateTransaction((await import("./beta/bytes.js")).base64(signed) as never, { encoding: "base64", sigVerify: true, commitment: "confirmed",
-          accounts: { encoding: "base64", addresses: [registry, payer] } } as never).send().catch(() => undefined) as Promise<{ value: { err: unknown; accounts?: ({ lamports: number | bigint; data: [string, string] } | null)[] | null } } | undefined>,
-        rpc.getBalance(payer as never, { commitment: "confirmed" } as never).send().then((b) => BigInt((b as { value: number | bigint }).value)).catch(() => null)]);
+          accounts: { encoding: "base64", addresses: [payer] } } as never).send().catch(() => undefined) as Promise<{ value: { err: unknown; accounts?: ({ lamports: number | bigint } | null)[] | null } } | undefined>,
+        rpc.getBalance(payer as never, { commitment: "confirmed" } as never).send().then((b) => BigInt((b as { value: number | bigint }).value)).catch(() => null),
+        rpc.getAccountInfo(registry, { encoding: "base64", commitment: "confirmed" } as never).send().then((x) => (x as { value: { data: [string, string] } | null }).value).catch(() => null)]);
       const err = sim?.value?.err;
       if (err && attempt === 0) continue;
       if (err) throw new MimirError("PLAN_STALE", `the signed transaction no longer simulates (${JSON.stringify(err, (_k, v) => typeof v === "bigint" ? Number(v) : v)}); nothing was sent`, "now");
-      const [reg, after] = sim?.value?.accounts ?? [];
+      const after = sim?.value?.accounts?.[0];
       const drift = f.freshPriceFeeDrift(t, reg ? Uint8Array.from(atob(reg.data[0]), (c) => c.charCodeAt(0)) : null, before, after ? BigInt(after.lamports) : null);
       if (drift && attempt === 0) continue;
       if (drift) throw new MimirError("PLAN_STALE", `${drift}; nothing was sent`, "now");
@@ -237,6 +240,7 @@ export class Mimir {
     }
     const ticker = (own?.ticker ?? args.ticker ?? await autoTicker(token.symbol, rpc, args.mint)).toUpperCase();
     const plan = await f.prepareFeed({ payer, ticker, baseMint: args.mint, quote, rpc, ...(pools ? { pools } : {}), ...(recipe ? { recipe } : {}),
+      ...(args.recipe === undefined ? { autoRecipe: true } : {}),
       ...(this.mode === "rpc" ? { discovery: "rpc" as const } : { api: this.#api }), ...(this.#buildSwap ? { buildSwap: this.#buildSwap } : {}) });
     return { ...plan, symbol: token.symbol, warnings: [...warnings, ...plan.warnings] };
   }
@@ -300,7 +304,9 @@ export class Mimir {
         sign: async (step) => { const wire = await this.#sign(step); spent += step.review.debitLamports; return wire; } });
       const signatures = receipt.signatures;
       if (receipt.state === "ready" && receipt.price) {
-        return { state: "ready", ticker: p.ticker, feed: p.feed, price: (await this.#toUsdc([receipt.price]))[0]!, signatures, cost: { sol: SOL(spent), lamports: spent } };
+        const reduced = p.warnings.filter((w) => w.startsWith("reduced security"));
+        return { state: "ready", ticker: p.ticker, feed: p.feed, price: (await this.#toUsdc([receipt.price]))[0]!, signatures, cost: { sol: SOL(spent), lamports: spent },
+          ...(reduced.length ? { warnings: reduced } : {}) };
       }
       const e = receipt.error ?? new MimirError("UNPRICEABLE", `${p.ticker} was created but has no fresh price yet`, "later");
       if (e.code === "PLAN_STALE" && attempt === 0 && !signatures.length) continue;

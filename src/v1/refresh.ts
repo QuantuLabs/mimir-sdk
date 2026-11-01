@@ -210,9 +210,39 @@ const i64 = (b: Uint8Array, at: number) => new DataView(b.buffer, b.byteOffset, 
  * `suffix` is the minimal clipped deficient side(s) (lower before upper) when the visible window fails its floor and the authenticated
  * neighbours repair it locally without failing a known independent check, else empty.
  */
-async function dlmmNeighbours(a: Readonly<{ kind: "legacy" | "point" | "dual"; pool: MimirBetaEligiblePool; vector: readonly Address[];
+/** Bins from an array edge within which a direct DLMM row also carries the canonical neighbour on that side (the active array may move by one). */
+export const MIMIR_DLMM_EDGE_NEIGHBOUR_BINS = 7;
+
+/** The array side (-1 lower, 1 upper) whose canonical neighbour a direct DLMM row adds at `activeId`, or 0 away from both edges. */
+export function mimirV1DlmmEdgeNeighbourSide(activeId: number): -1 | 0 | 1 {
+  const local = activeId - Math.floor(activeId / 70) * 70;
+  return local < MIMIR_DLMM_EDGE_NEIGHBOUR_BINS ? -1 : local >= 70 - MIMIR_DLMM_EDGE_NEIGHBOUR_BINS ? 1 : 0;
+}
+
+type NeighbourArgs = Readonly<{ kind: "legacy" | "point" | "dual"; pool: MimirBetaEligiblePool; vector: readonly Address[];
   source: ReturnType<typeof decodeSourceConfigHeader>; accounts: ReadonlyMap<Address, MimirBetaAccount | null>; observation: Address | null;
-  maxConfidenceBps?: number; row: number; cluster: MimirGenerationCluster }>): Promise<Readonly<{ need: Address[] } | { suffix: Address[] }>> {
+  maxConfidenceBps?: number; row: number; cluster: MimirGenerationCluster }>;
+
+/**
+ * The floor-repair neighbours, plus on a visible (legacy) window the canonical neighbour on the edge side when the active bin is within
+ * `MIMIR_DLMM_EDGE_NEIGHBOUR_BINS` of its array edge, so a one-array move keeps the row priced (else Custom 3/46). Point and DUAL stay exact.
+ */
+async function dlmmNeighbours(a: NeighbourArgs): Promise<Readonly<{ need: Address[] } | { suffix: Address[] }>> {
+  const repair = await dlmmRepairNeighbours(a);
+  const pair = a.accounts.get(a.pool.pool);
+  if ("need" in repair || a.kind !== "legacy" || !pair || pair.data.length !== 904) return repair;
+  const active = i32(pair.data, 76), side = mimirV1DlmmEdgeNeighbourSide(active);
+  if (!side) return repair;
+  const [key] = await mimirDlmmRouteableEdgeArrays(a.pool, active, [side]);
+  if (!key || repair.suffix.includes(key)) return repair;
+  if (!a.accounts.has(key)) return { need: [key] };
+  const x = a.accounts.get(key);
+  // An uninitialised neighbour array cannot be passed: the row keeps its exact window.
+  if (!x || x.owner !== a.pool.programId || x.executable || dlmmBinArraySchemaRefused(x.data) || i64(x.data, 8) !== BigInt(Math.floor(active / 70) + side)) return repair;
+  return { suffix: side < 0 ? [key, ...repair.suffix] : [...repair.suffix, key] };
+}
+
+async function dlmmRepairNeighbours(a: NeighbourArgs): Promise<Readonly<{ need: Address[] } | { suffix: Address[] }>> {
   const none = { suffix: [] }, { pool, accounts, source } = a;
   const pair = accounts.get(pool.pool), activeArray = accounts.get(a.vector[3 + pool.creation.adapterVersion]!);
   const [base, quote] = [accounts.get(a.vector[0]!), accounts.get(a.vector[1]!)];

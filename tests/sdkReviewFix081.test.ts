@@ -79,13 +79,16 @@ describe("0.8.1 review fixes", () => {
     getMultipleAccounts: (xs: readonly Address[]) => ({ send: async () => ({ context: { slot: 9n }, value: xs.map(rpcAccount) }) }) };
   const policy = { profile: 0, riskTier: 1, priceExponent: -8, maxDispersionBps: 100, maxSourceActivityAgeSlots: 150, minCoverageRatioBps: 10_000,
     maxConfidenceBps: 500, maxSnapshotAgeSlots: 150, anchorPolicyHash: new Uint8Array(32).fill(7), nativeExceptionHash: new Uint8Array(32).fill(8) };
-    const run = async (lastAgo: bigint, minSources: number) => {
+    const run = async (lastAgo: bigint, minSources: number, nativeQuiet?: boolean) => {
       setDlmm(lastAgo);
       return V1.prepareMimirV1ClassicCreation(rpc as never, { programId, payer: key(50), ticker: "SOLX", baseMint: clmm.c.baseMint, quoteMint: clmm.c.quoteMint,
-        pools: [clmm.pool, dlmm.pool], policy: { ...policy, minSources }, variant: 1, recipes: ["native-bounded", "native-bounded"] });
+        pools: [clmm.pool, dlmm.pool], policy: { ...policy, minSources }, variant: 1, recipes: ["native-bounded", "native-bounded"], ...(nativeQuiet === undefined ? {} : { nativeQuiet }) });
     };
     assert.equal((await run(500n, 1)).definition.planImage[K.PLAN_OFFSET_MIN_SOURCES], 1);
-    await assert.rejects(run(500n, 2), (e) => e instanceof MimirClassicNativeNotReadyError && e.readiness.row === 1 && e.readiness.reason === "stale-oracle");
+    await assert.rejects(run(500n, 2, false), (e) => e instanceof MimirClassicNativeNotReadyError && e.readiness.row === 1 && e.readiness.reason === "stale-oracle");
+    // The quiet-bit DLMM row is not held to native readiness: its first-price simulation decides.
+    const quiet = await run(500n, 2);
+    assert.equal(new DataView(quiet.definition.rows[1]!.sourceImage.buffer, quiet.definition.rows[1]!.sourceImage.byteOffset).getUint32(K.SRC_OFFSET_FLAGS, true), 2);
   });
 
   it("extractMeteoraDlmmNativeTwapSample throws stale-oracle on an extended record without activeId", () => {

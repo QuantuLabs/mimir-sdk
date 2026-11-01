@@ -49,6 +49,11 @@ export function admittedRowChoices(pool: MimirBetaEligiblePool, kind: 'classic' 
     .flatMap((recipe) => (recipe === 'current-point' ? [false] : bindings).map((routeable) => Object.freeze({ recipe, routeable })));
 }
 
+export function autoChoice(pool: MimirBetaEligiblePool): RowChoice | null {
+  if (![1, 2, 3].includes(pool.creation?.adapterType as number)) return null;
+  return admittedRowChoices(pool).find((choice) => choice.recipe === 'native-bounded' && !choice.routeable) ?? null;
+}
+
 export function autoRowChoice(pool: MimirBetaEligiblePool, solUsdc: boolean): RowChoice | null {
   return solUsdc ? admittedRowChoices(pool).find((choice) => choice.recipe === 'native-bounded' && !choice.routeable) ?? null : null;
 }

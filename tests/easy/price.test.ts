@@ -76,7 +76,7 @@ await rejects(getPrice("SOL", { program: CLOSED, rpc: "http://127.0.0.1:9" }), "
 // MimirError retry classes over the program error parser.
 const err = (code: number) => MimirError.from({ message: `Program ${HBYR} failed: custom program error: 0x${code.toString(16)}` });
 assert.deepEqual([14, 56, 130, 3].map((c) => [err(c).name, err(c).retry]),
-  [["StaleSnapshot", "after-refresh"], ["NonMonotonicSourceRing", "now"], ["VenueSourceUnavailable", "later"], ["InvalidAccountOwner", "never"]]);
+  [["StaleSnapshot", "after-refresh"], ["NonMonotonicSourceRing", "now"], ["VenueSourceUnavailable", "later"], ["InvalidAccountOwner", "now"]]);
 assert.match(err(130).hint, /venue/);
 assert.deepEqual([84, 88].map((c) => err(c).name), ["InvalidIdentityOwner", "PumpSwapBoostPending"]);
 const logless = { message: JSON.stringify({ InstructionError: [1, { Custom: 14 }] }), logs: [] };

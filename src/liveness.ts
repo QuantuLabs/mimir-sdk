@@ -142,7 +142,8 @@ export function validateDegradedSnapshot(input: Uint8Array): MimirDegradedSnapsh
   need(le(s, 116, 8) <= publicationSlot && i64(s, 132) > 0n && i64(s, 132) <= publicationUnix, "carried legacy clocks");
   const fstar = carriedRules(s);
   need(fstar === null || fstar === 0n, "F* must be zero while DEGRADED");
-  return { form: "carried", liveness, lastUsable: { slot: le(s, 116, 8), unix: i64(s, 132), observed: le(s, 140, 8),
+  // A NO_PRICE carry (a quiet DLMM receipt replaced by DEGRADED) keeps the old price bytes, which must not be used.
+  return { form: "carried", liveness, lastUsable: priceState === MIMIR_PRICE_STATE.NO_PRICE ? null : { slot: le(s, 116, 8), unix: i64(s, 132), observed: le(s, 140, 8),
     priceX64: le(s, 200, 16), lowerX64: le(s, 216, 16), upperX64: le(s, 232, 16) } };
 }
 

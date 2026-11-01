@@ -322,6 +322,10 @@ export function mimirProgramErrorUserMessage(
     }
     case 130:
       return "A selected pool cannot be used: its venue account is in an unsupported layout, or the venue has disabled it. Choose another pool or retry once the venue re-enables it.";
+    case 3:
+    case 24:
+    case 46:
+      return "The pool's active price moved outside the tick or bin window this refresh was built for (or the pool is refused by this program). Rebuild the refresh from fresh reads and retry.";
     case 40:
       return "Mimir is paused: prices, refreshes and creations are stopped until the admin lifts the pause. Reads, claims and transfers still work. Retry later.";
     case 131:
@@ -349,6 +353,12 @@ export function formatMimirProgramErrorForUser(
  * current revision below the signed floor; none is a race.
  */
 export type MimirRetryOptions = Readonly<{ fusedPublish?: boolean }>;
+
+/** Custom 3 / 24 / 46: the refresh's pool window no longer covers the live active array; rebuild the window from fresh reads. */
+export function isMimirWindowRefusal(error: unknown, options: ParseMimirProgramErrorOptions = {}): boolean {
+  const code = parseMimirProgramError(error, options)?.code;
+  return code === 3 || code === 24 || code === 46;
+}
 
 export function isRetryableMimirRevisionDrift(error: unknown, options: MimirRetryOptions = {}): boolean {
   const parsed = parseMimirProgramError(error);

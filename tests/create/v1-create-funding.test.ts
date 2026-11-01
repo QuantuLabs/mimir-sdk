@@ -657,7 +657,7 @@ it('S3 the facade plan reads its tariff from the AdminConfig account, and the sp
         review: { debitLamports: 1n, networkFeeLamports: 1n, writes: [], firstPrice: i > 0, reviewHash: 'h', simulation: {} } }) } });
     const { Mimir } = await import('../../src/mimir.js');
     const srv = new Mimir({ rpc: server.url }), browser = new Mimir({ wallet: kp });
-    const post = async (body: object) => JSON.parse(JSON.stringify(await srv.createFeed({ mint: c.baseMint, pools: [pool.pool], ticker: 'SOLX', skipSend: true, payer: me, ...body } as never)));
+    const post = async (body: object) => JSON.parse(JSON.stringify(await srv.createFeed({ mint: c.baseMint, pools: [pool.pool], recipe: 'default', ticker: 'SOLX', skipSend: true, payer: me, ...body } as never)));
     const first = await post({});
     const second = await post({ resume: first, signed: await browser.sign(first.step) });
     const replay = await post({ resume: { ...second, state: 'ready', feed: second.step.feed } });
@@ -665,15 +665,15 @@ it('S3 the facade plan reads its tariff from the AdminConfig account, and the sp
   } finally { await server.close(); }
 });
 
-it('an explicit native-bounded DLMM row is refused before any COLA purchase when its oracle is not ready (recorded C8Gr), and reaches funding when dense (HTvjz)', async () => {
+it('a native-bounded DLMM row (quiet bit) reaches funding with a dense (HTvjz) or a recently written stale oracle (recorded C8Gr), and is refused before any COLA purchase once the oracle is older than the 1,800 s quiet tail', async () => {
   const rec = JSON.parse(readFileSync('tests/create/fixtures/native-ready-dlmm-oracles.json', 'utf8'));
-  for (const [name, ready] of [['C8Gr', false], ['HTvjz', true]] as const) {
+  for (const [name, ready, later] of [['C8Gr', true, 0], ['C8Gr', false, 1_801], ['HTvjz', true, 0]] as const) {
     const { c, pool, store } = await classicCase(23, undefined, 'meteora-dlmm');
     const [oracle] = await beta.deriveMimirBetaPda({ programId: c.programId, seed: 'oracle', values: [getAddressEncoder().encode(c.pool) as Uint8Array] });
     const poolData = Uint8Array.from(store.get(c.pool)!.data); poolData.set(getAddressEncoder().encode(oracle), 552);
     store.set(c.pool, { ...store.get(c.pool)!, data: poolData });
     store.set(oracle, { owner: c.programId, executable: false, data: Uint8Array.from(Buffer.from(rec.oracles[name], 'base64')) });
-    const clock = new Uint8Array(40); new DataView(clock.buffer).setBigUint64(0, 1525n, true); new DataView(clock.buffer).setBigInt64(32, BigInt(rec.clockUnix), true);
+    const clock = new Uint8Array(40); new DataView(clock.buffer).setBigUint64(0, 1525n, true); new DataView(clock.buffer).setBigInt64(32, BigInt(rec.clockUnix) + BigInt(later), true);
     store.set('SysvarC1ock11111111111111111111111111111111' as Address, { owner: 'Sysvar1111111111111111111111111111111111111' as Address, executable: false, data: clock });
     const { ata, rpc } = await chain(store, null);
     const run = prepareV1SimpleFeed(deps(rpc), { authority: payer, ticker: 'SOLX', baseMint: c.baseMint, quoteMint: c.quoteMint, pools: [pool], recipes: ['native-bounded'],
