@@ -156,7 +156,7 @@ export class Mimir {
    * Fits every feed, indexes included. Prices that move during the approval rebuild it once. Instructions: kit or web3.js.
    * A mode-7 index whose children do not fit one transaction sends child groups first: every transaction is approved up front, each
    * group is re-checked and lands `confirmed`, then yours must land within the index's child age K (default 16 slots, about 3.4 s).
-   * A rebuild never re-sends a group that landed within K.
+   * A rebuild never re-sends a group whose every feed landed within K; a prompting wallet usually takes longer than K to re-approve, so then it does.
    */
   async sendWithFreshPrice<I>(feeds: string | readonly string[], instructions: readonly I[], opts: { commitment?: "confirmed" | "finalized" } = {}): Promise<{ signature: string; slot: bigint }> {
     this.#devnet();
@@ -176,38 +176,41 @@ export class Mimir {
       return drift ? { drift } : null;
     };
     const slotNow = () => rpc.getSlot({ commitment: "confirmed" } as never).send().then(BigInt);
-    let landed: { groups: number; slot: bigint } | null = null;
-    for (let attempt = 0; ; attempt++) {
+    const mimirId = v1.MIMIR_V1_MAINNET_PROGRAM_ID as string;
+    const feedsOf = (tx: { instructions: readonly { programAddress: string; data: Uint8Array; accounts?: readonly { address: string }[] }[] }) =>
+      tx.instructions.filter((ix) => ix.programAddress === mimirId && ix.data[0] === 89).map((ix) => ix.accounts![0]!.address);
+    const landed = { feeds: new Set<string>(), sigs: [] as string[], slot: null as bigint | null };
+    const paid = () => landed.sigs.length ? `; child refreshes ${landed.sigs.join(", ")} landed and were paid` : "";
+    let firstCustom: number | undefined;
+    attempts: for (let attempt = 0; ; attempt++) {
       const t = await f.freshPriceTransaction(this.#txRpc, feeds, instructions, payer);
-      // Groups that landed within K of now (2 slots kept for the last transaction to land) are not sent again.
-      const skip: number = landed && landed.groups <= t.pre.length && (await slotNow()) - landed.slot + 2n <= BigInt(t.childAgeSlots) ? landed.groups : 0;
-      const txs = [...t.pre.slice(skip), t], signed: { tx: (typeof txs)[number]; wire: Uint8Array; signature: string }[] = [];
+      // A group whose every feed landed within K of now (2 slots kept for the last transaction to land) is not sent again.
+      const inK = landed.slot !== null && (await slotNow()) - landed.slot + 2n <= BigInt(t.childAgeSlots);
+      if (!inK) Object.assign(landed, { feeds: new Set(), sigs: [], slot: null });
+      const txs: (typeof t.pre)[number][] = [...t.pre.filter((g) => !feedsOf(g).every((a) => landed.feeds.has(a)) || !feedsOf(g).length), t];
+      const signed: { tx: (typeof txs)[number]; wire: Uint8Array; signature: string }[] = [];
       for (const [i, tx] of txs.entries()) {
         const wire = await this.#signer!.sign(tx, { ...freshStep(tx, payer, feeds, i, txs.length), transaction: tx });
         signed.push({ tx, wire, signature: (await f.admitSigned(tx, payer, wire)).signature });
       }
-      let retry = false;
       for (const [i, { tx, wire, signature }] of signed.entries()) {
         const last = i === signed.length - 1, refused = await refusal(tx, wire);
-        if (refused && attempt === 0) { retry = true; break; }
-        if (refused?.err) {
-          const custom = (refused.err as { InstructionError?: [number, { Custom?: number }] }).InstructionError?.[1]?.Custom;
-          throw new MimirError("PLAN_STALE", `${last ? "the signed transaction" : "a signed child refresh"} no longer simulates (${json(refused.err)}); ${last && landed ? "the child refreshes landed, " : ""}it was not sent`,
-            custom === 3 || custom === 24 || custom === 46 ? "never" : "now");
-        }
-        if (refused) throw new MimirError("PLAN_STALE", `${refused.drift}; it was not sent`, "now");
+        const [at, e] = (refused?.err as { InstructionError?: [number, { Custom?: number }] } | undefined)?.InstructionError ?? [];
+        const custom = tx.instructions[at ?? -1]?.programAddress === mimirId ? e?.Custom : undefined;
+        if (refused && attempt === 0) { firstCustom = custom; continue attempts; }
+        if (refused?.err) throw new MimirError("PLAN_STALE", `${last ? "the signed transaction" : "a signed child refresh"} no longer simulates (${json(refused.err)}); it was not sent${paid()}`,
+          custom !== undefined && custom === firstCustom && [3, 24, 46].includes(custom) ? "never" : "now");
+        if (refused) throw new MimirError("PLAN_STALE", `${refused.drift}; it was not sent${paid()}`, "now");
         const { outcome, slot } = await f.submit(rpc, ws, wire, signature, tx.lastValidBlockHeight, undefined, every, undefined, last ? opts.commitment ?? "confirmed" : "confirmed");
-        if (!last) {
-          if (outcome !== "confirmed") throw new MimirError(outcome === "expired" ? "EXPIRED" : "PENDING", `${signature}: a child refresh did not confirm (${outcome}); the index was not sent`, outcome === "expired" ? "now" : "later");
-          landed = { groups: skip + i + 1, slot: landed && (skip || i) ? landed.slot : slot };
+        if (outcome === "confirmed" && !last) {
+          feedsOf(tx).forEach((a) => landed.feeds.add(a)); landed.sigs.push(signature); landed.slot ??= slot;
           continue;
         }
         if (outcome === "confirmed") return { signature, slot };
-        if (outcome === "expired") throw new MimirError("EXPIRED", `${signature} expired before it landed`, "now");
-        if (outcome === "failed") throw new MimirError("UNKNOWN", `${signature} landed and failed`, "never");
-        throw new MimirError("PENDING", `${signature} was sent; its outcome is unknown`, "later");
+        if (outcome === "expired") throw new MimirError("EXPIRED", `${signature} expired before it landed${paid()}`, "now");
+        if (outcome === "failed") throw new MimirError("UNKNOWN", `${signature} landed and failed${paid()}`, "never");
+        throw new MimirError("PENDING", `${signature} was sent; its outcome is unknown${paid()}`, "later");
       }
-      if (!retry) throw new MimirError("UNKNOWN", "nothing to send", "never");
     }
   }
 

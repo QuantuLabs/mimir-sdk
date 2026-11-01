@@ -11,7 +11,8 @@ const HBYR = "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR";
 const kp = Keypair.fromSeed(new Uint8Array(32).fill(7)), payer = kp.publicKey.toBase58();
 const { compileMimirBetaTransactionV1 } = await import("../src/beta/transactionV1.js");
 const tx = (tag: number) => compileMimirBetaTransactionV1({ feePayer: payer as never, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 9n,
-  instructions: [{ programAddress: HBYR as never, accounts: [{ address: payer as never, isSigner: true, isWritable: true }], data: Uint8Array.of(tag) }] });
+  instructions: [{ programAddress: "11111111111111111111111111111112" as never, accounts: [], data: Uint8Array.of(0) },
+    { programAddress: HBYR as never, accounts: [{ address: payer as never, isSigner: true, isWritable: true }], data: Uint8Array.of(tag) }] });
 
 // --- mocks: facade (send path + split), refresh preparers (child order) ---
 const events: string[] = [];
@@ -38,7 +39,7 @@ const fx = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/v1Refre
 const f = fx("composite_n2.json"), clmm = fx("sol_usdc_clmm.json");
 const refreshUrl = new URL("../src/v1/refresh.ts", import.meta.url), refresh = await import(refreshUrl.href);
 const prep = (tag: number) => async (_c: unknown, feed: string) => ({
-  instruction: { programAddress: f.programId, accounts: [{ address: feed, isSigner: false, isWritable: true }], data: Uint8Array.of(tag) },
+  instruction: { programAddress: HBYR, accounts: [{ address: feed, isSigner: false, isWritable: true }], data: Uint8Array.of(tag) },
   computeUnitLimit: 100_000, contextSlot: 1n, classicRefreshFeeLamports: 0, refreshFeeLamports: 0n });
 mock.module(refreshUrl.href, { namedExports: { ...refresh, prepareMimirV1ClassicRefresh: prep(89), prepareMimirV1CompositeRefresh: prep(87) } });
 
@@ -79,6 +80,11 @@ const fee = (r: { debitSol: string; networkFeeSol: string }) => Math.round((Numb
 {
   events.length = 0; errs = [{ InstructionError: [1, { Custom: 46 }] }, { InstructionError: [1, { Custom: 46 }] }];
   await assert.rejects(mimir.sendWithFreshPrice("IDX", []), (e: { retry: string }) => e.retry === "never");
+  // Not when attempt 0 failed with another code, nor when the failing instruction is not Mimir's (0 = a foreign program).
+  errs = [{ InstructionError: [1, { Custom: 50 }] }, { InstructionError: [1, { Custom: 46 }] }];
+  await assert.rejects(mimir.sendWithFreshPrice("IDX", []), (e: { retry: string }) => e.retry === "now");
+  errs = [{ InstructionError: [0, { Custom: 3 }] }, { InstructionError: [0, { Custom: 3 }] }];
+  await assert.rejects(mimir.sendWithFreshPrice("IDX", []), (e: { retry: string }) => e.retry === "now");
 }
 
 // L-1: a child listed after its index is still refreshed first.
@@ -122,6 +128,7 @@ const fee = (r: { debitSol: string; networkFeeSol: string }) => Math.round((Numb
   const { isMimirWindowRefusal } = await import("../src/errors.js");
   const err = { message: "Simulation failed", logs: [`Program ${HBYR} invoke [1]`, `Program ${HBYR} failed: custom program error: 0x2e`] };
   assert.equal(isMimirWindowRefusal(err), true);
+  assert.equal(isMimirWindowRefusal(new Error("Transaction simulation failed: custom program error: 0x3")), false, "the logs must name the failing program");
 }
 
 console.log("sdk010Review ok");

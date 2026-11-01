@@ -360,8 +360,9 @@ export type MimirRetryOptions = Readonly<{ fusedPublish?: boolean }>;
  * next to a registry writer). Program id default: Mimir V1 mainnet.
  */
 export function isMimirWindowRefusal(error: unknown, options: ParseMimirProgramErrorOptions = {}): boolean {
-  const code = parseMimirProgramError(error, { ...options, programId: options.programId ?? "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR" })?.code;
-  return code === 3 || code === 24 || code === 46;
+  const parsed = parseMimirProgramError(error, { ...options, programId: options.programId ?? "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR" });
+  const failed = findFailedProgramId(`${getErrorMessage(error)}\n${getErrorLogs(error).join("\n")}`);
+  return !!parsed && !!failed?.equals(parsed.programId) && (parsed.code === 3 || parsed.code === 24 || parsed.code === 46);
 }
 
 export function isRetryableMimirRevisionDrift(error: unknown, options: MimirRetryOptions = {}): boolean {
