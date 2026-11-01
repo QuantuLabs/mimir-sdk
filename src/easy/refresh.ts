@@ -21,6 +21,10 @@ export type MimirRefresh = {
   computeUnitLimit: number;
   /** Oldest slot the refreshes were planned at. */
   contextSlot: bigint;
+  /** Most the refreshes charge the payer in Mimir fees (classic refresh fees plus composite caps), in lamports. */
+  refreshFeeLamports?: bigint;
+  /** Registry classic refresh fee these refreshes were built for; a different fee at signing means rebuild. */
+  classicRefreshFeeLamports?: number;
 };
 
 const isComposite = (data: Uint8Array) => V1_COMPOSITE_MAGIC.every((b, i) => data[i] === b);
@@ -31,7 +35,7 @@ const prepareRefresh = async (connection: Connection, program: string, account: 
   const { prepareMimirV1ClassicRefresh, prepareMimirV1CompositeRefresh } = await import("../v1/refresh.js");
   const run = () => (isComposite(account.data)
     ? prepareMimirV1CompositeRefresh(connection, account.address as Address, payer as Address, { programId: program as Address })
-    : prepareMimirV1ClassicRefresh(connection, account.address as Address, { programId: program as Address }));
+    : prepareMimirV1ClassicRefresh(connection, account.address as Address, { programId: program as Address, payer: payer as Address }));
   return run().catch((e) => (isMimirBetaCohortNotConverged(e) ? run() : Promise.reject(e)))
     .catch((e) => { throw MimirError.from(e, { program }); });
 };
@@ -50,6 +54,8 @@ export async function refreshInstructions(feeds: string | readonly string[], opt
     instructions: prepared.map((p) => p.instruction),
     computeUnitLimit,
     contextSlot: prepared.reduce((min, p) => (p.contextSlot < min ? p.contextSlot : min), prepared[0]!.contextSlot),
+    refreshFeeLamports: prepared.reduce((sum, p) => sum + (p.refreshFeeLamports ?? 0n), 0n),
+    classicRefreshFeeLamports: prepared[0]!.classicRefreshFeeLamports ?? 0,
   };
 }
 
@@ -57,7 +63,7 @@ type FreshPriceArgs<I> = RefreshOptions & { feeds: string | readonly string[]; i
   /** Set the compute-unit limit from a simulation of the whole transaction (sigVerify off, never sent): the simulated units plus
    *  the planned refresh units, so a refresh that lands later and needs a full publish still fits. */
   simulate?: boolean };
-type FreshPrice<I> = { instructions: I[]; computeUnitLimit: number; contextSlot: bigint };
+type FreshPrice<I> = { instructions: I[]; computeUnitLimit: number; contextSlot: bigint; refreshFeeLamports: bigint; classicRefreshFeeLamports: number };
 
 /**
  * Your instructions behind a fresh Mimir price: one compute budget first, the refreshes, then your instructions with nothing in
@@ -95,7 +101,7 @@ export function mergeFreshPrice(refresh: MimirRefresh, instructions: readonly Mi
   const computeUnitLimit = Math.min(MAX_COMPUTE_UNITS, refresh.computeUnitLimit + userUnits);
   const budget = instructions.filter((ix) => isBudget(ix) && ix.data[0] !== 2);
   return { instructions: [buildMimirBetaComputeUnitLimitInstruction(computeUnitLimit), ...budget, ...refresh.instructions, ...own],
-    computeUnitLimit, contextSlot: refresh.contextSlot };
+    computeUnitLimit, contextSlot: refresh.contextSlot, refreshFeeLamports: refresh.refreshFeeLamports ?? 0n, classicRefreshFeeLamports: refresh.classicRefreshFeeLamports ?? 0 };
 }
 
 /** A web3.js `TransactionInstruction` from an SDK instruction. */

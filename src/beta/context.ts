@@ -7,6 +7,8 @@ import { sourceAdapterSupportsVersion, type MimirBetaAccount } from "./types.js"
 const REGISTRY_MAGIC = utf8("MIMIRREG");
 const ADMIN_MAGIC = utf8("MIMIRCFG");
 const MAX_ACTIVATION_FEE_LAMPORTS = 100_000_000n;
+/** Program bound on the registry classic refresh fee (tag 104 refuses above it with 132). */
+export const MIMIR_REFRESH_FEE_MAX_LAMPORTS = 1_000_000;
 
 export interface MimirBetaRegistryContext {
   readonly address: Address;
@@ -17,6 +19,10 @@ export interface MimirBetaRegistryContext {
   readonly supportedAdapterVersionMasks: readonly number[];
   readonly minFeedConfigVersion: number;
   readonly registryEpoch: bigint;
+  /** Classic refresh fee base (`@90` u32) and refresh owner share (`@94` u16); 0 before the fee upgrade. */
+  readonly classicRefreshFeeLamports: number;
+  readonly refreshOwnerShareBps: number;
+  /** 0 active, 1 safety-only, 2 paused. */
   readonly status: 0 | 1 | 2;
   readonly bump: number;
   readonly stateHash: Uint8Array;
@@ -83,6 +89,8 @@ export async function decodeMimirBetaRegistryContext(address: Address, data: Uin
   const supportedAdapterVersionMasks = Array.from({ length: 8 }, (_, index) => u16(data, 106 + index * 2));
   const status = data[104]!;
   if (status > 2) malformed("registry status invalid");
+  const fee = view(data).getUint32(90, true), share = u16(data, 94);
+  if (fee > MIMIR_REFRESH_FEE_MAX_LAMPORTS || share > 10_000) malformed("registry refresh fee out of bounds");
   const hash = await stateHash("MIMIR_FEED_REGISTRY_STATE_V1", address, data);
   return {
     address,
@@ -92,6 +100,8 @@ export async function decodeMimirBetaRegistryContext(address: Address, data: Uin
     supportedAdapterVersionMasks,
     minFeedConfigVersion: u16(data, 88),
     registryEpoch: u64(data, 96),
+    classicRefreshFeeLamports: fee,
+    refreshOwnerShareBps: share,
     status: status as 0 | 1 | 2,
     bump: data[105]!,
     stateHash: hash,

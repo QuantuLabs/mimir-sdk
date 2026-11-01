@@ -4,7 +4,7 @@ import { address, type Address } from "@solana/kit";
 import { addressBytes } from "../beta/bytes.js";
 import { betaError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaError } from "../beta/errors.js";
 import { deriveMimirBetaPda } from "../beta/abi.js";
-import { decodeMimirBetaAdminContext } from "../beta/context.js";
+import { decodeMimirBetaAdminContext, decodeMimirBetaRegistryContext } from "../beta/context.js";
 import { withMimirBetaPoolBindingVariant } from "../beta/discovery.js";
 import { classicRowExternals, freshAdapterAccounts, mimirClassicNativeRowReadiness, mimirDlmmRouteableEdgeArrays, nativeTailed,
   proveMimirBetaPreparationDrift } from "../beta/live.js";
@@ -25,7 +25,7 @@ import * as K from "./layout/classic.js";
 import { mimirV1RefreshComputeUnitLimit } from "./cost.js";
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, type V1Descriptor, type V1Membership } from "./decoders.js";
 import { buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction, findMimirV1AdminConfigPda, findMimirV1RegistryPda,
-  MIMIR_V1_MAINNET_PROGRAM_ID, mimirV1DirectDlmmWindow } from "./build.js";
+  MIMIR_V1_MAINNET_PROGRAM_ID, mimirV1CompositeRefreshFeeCap, mimirV1DirectDlmmWindow } from "./build.js";
 
 const RING_NEWEST_SLOT = 64;
 
@@ -48,6 +48,8 @@ export interface MimirV1RefreshOptions {
    * without row-local neighbour support). Mandatory routeable accounts are never affected.
    */
   readonly dlmmOptionalNeighbours?: boolean;
+  /** Classic: the fee payer (signer) of the `[payer, System]` tail, required while the registry classic refresh fee is > 0. */
+  readonly payer?: Address;
 }
 
 /** Planner row: `maxConfidenceBps` is the row's sealed feed policy, needed to plan a DLMM DUAL row's window (absent: base-only). */
@@ -60,6 +62,10 @@ export interface MimirV1PreparedRefresh {
   /** Slot of the V1 account read. */
   readonly contextSlot: bigint;
   readonly mode: "publish" | "sample";
+  /** Registry classic refresh fee read for this build (re-read it at signing: the program has no tag89 cap). */
+  readonly classicRefreshFeeLamports?: number;
+  /** Most this refresh charges the payer: the classic fee (tag89 publish), or the tag87 `max_refresh_fee_lamports` cap. */
+  readonly refreshFeeLamports?: bigint;
   /**
    * Rows (primary/component rows, then converter rows) the program refuses at this refresh as venue-unavailable (error 130, never
    * terminal): the venue's own disabled status, or an authenticated primary in an unsupported schema. The row keeps its ring and is
@@ -378,7 +384,11 @@ export async function prepareMimirV1ClassicRefresh(connection: Connection, feed:
   declaredMaxSnapshotAge?: number;
 }> = {}): Promise<MimirV1PreparedRefreshResult> {
   const programId = opts.programId ?? MIMIR_V1_MAINNET_PROGRAM_ID; const mode = opts.mode ?? "publish";
-  const account = await readProgramAccount(connection, feed, programId, opts.commitment ?? "confirmed");
+  const commitment = opts.commitment ?? "confirmed";
+  const [registry] = await findMimirV1RegistryPda(programId);
+  const [account, registryAccount] = await Promise.all([readProgramAccount(connection, feed, programId, commitment),
+    readProgramAccount(connection, registry, programId, commitment)]);
+  const { classicRefreshFeeLamports } = await decodeMimirBetaRegistryContext(registry, registryAccount.data);
   const decoded = decodeV1ClassicFeed(account.data, feed);
   if (decoded.header.status !== C.STATUS_ACTIVE) betaError("PLAN_STALE", "V1 Classic feed is not active", feed);
   if (mode === "sample" && decoded.header.s === 0 && decoded.definition.planImage[K.PLAN_OFFSET_MIN_SOURCES]! >= decoded.header.n &&
@@ -386,7 +396,7 @@ export async function prepareMimirV1ClassicRefresh(connection: Connection, feed:
   const confidence = (feedImage: Uint8Array) => u16(feedImage, K.CFG_OFFSET_MAX_CONFIDENCE_BPS);
   const rows = [...decoded.rows.map((r) => ({ ...r, maxConfidenceBps: confidence(decoded.definition.feedImage) })),
     ...(decoded.converter?.rows ?? []).map((r) => ({ ...r, maxConfidenceBps: confidence(decoded.converter!.definition.feedImage) }))];
-  const [registry] = await findMimirV1RegistryPda(programId);
+  if (classicRefreshFeeLamports > 0 && !opts.payer) betaError("INVALID_ARGUMENT", "this Mimir program charges a classic refresh fee: pass a payer", feed);
   const { vectors, unavailableRows, preparationDrift } = await mimirV1RowPlan(connection, rows, decoded.memberships, opts, [feed, registry]);
   const { feedImage, planImage } = decoded.definition;
   const previous = u64(decoded.prefix, K.OFFSET_SNAPSHOT_REVISION);
@@ -400,8 +410,10 @@ export async function prepareMimirV1ClassicRefresh(connection: Connection, feed:
     ...(mode === "sample" && opts.exactSample !== true ? { ensureSample: true } : {}),
     ...(mode === "publish" ? { maxReuseAgeSlots: opts.maxReuseAgeSlots ?? MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS } : {}),
   };
-  const instruction = buildMimirV1FusedClassicRefreshInstruction({ programId, feed, registry, decoded, sourceAccounts: vectors, request });
-  return { instruction, computeUnitLimit: mimirV1RefreshComputeUnitLimit(rows.length), contextSlot: account.slot, mode, unavailableRows, preparationDrift: preparationDrift(instruction) };
+  const instruction = buildMimirV1FusedClassicRefreshInstruction({ programId, feed, registry, decoded, sourceAccounts: vectors, request,
+    ...(classicRefreshFeeLamports > 0 ? { feePayer: opts.payer! } : {}) });
+  return { instruction, computeUnitLimit: mimirV1RefreshComputeUnitLimit(rows.length), contextSlot: account.slot, mode, unavailableRows, preparationDrift: preparationDrift(instruction),
+    classicRefreshFeeLamports, refreshFeeLamports: mode === "publish" ? BigInt(classicRefreshFeeLamports) : 0n };
 }
 
 /** tag87 for a V1 composite: one read of the composite + AdminConfig (fee cap, treasury), then the per-row vectors. `payer` signs and pays the fee. */
@@ -410,11 +422,14 @@ export async function prepareMimirV1CompositeRefresh(connection: Connection, com
   const programId = opts.programId ?? MIMIR_V1_MAINNET_PROGRAM_ID; const mode = opts.mode ?? "publish";
   const commitment = opts.commitment ?? "confirmed";
   const [[adminConfig], [registry]] = await Promise.all([findMimirV1AdminConfigPda(programId), findMimirV1RegistryPda(programId)]);
-  const [account, adminAccount] = await Promise.all([readProgramAccount(connection, composite, programId, commitment),
-    readProgramAccount(connection, adminConfig, programId, commitment)]);
+  const [account, adminAccount, registryAccount] = await Promise.all([readProgramAccount(connection, composite, programId, commitment),
+    readProgramAccount(connection, adminConfig, programId, commitment), readProgramAccount(connection, registry, programId, commitment)]);
   const decoded = decodeV1CompositeFeed(account.data, composite);
   if (decoded.header.status !== C.STATUS_ACTIVE) betaError("PLAN_STALE", "V1 composite is not active", composite);
   const admin = await decodeMimirBetaAdminContext(adminConfig, adminAccount.data);
+  const { classicRefreshFeeLamports } = await decodeMimirBetaRegistryContext(registry, registryAccount.data);
+  const feeCap = mimirV1CompositeRefreshFeeCap({ compositeRefreshFeeLamports: admin.compositeRefreshFeeLamports, classicRefreshFeeLamports,
+    embeddedRows: decoded.rows.length });
   const converterRows = decoded.converter?.rows ?? [];
   const confidence = (feedImage: Uint8Array) => u16(feedImage, K.CFG_OFFSET_MAX_CONFIDENCE_BPS);
   const planned = [...decoded.rows.map((r) => ({ ...r, maxConfidenceBps: r.rowDef?.maxConfidenceBps ?? confidence(r.feedImage!) })),
@@ -426,7 +441,7 @@ export async function prepareMimirV1CompositeRefresh(connection: Connection, com
     compositeFeedId: decoded.config.feedId, expectedConfigRevision: decoded.config.configRevision,
     previousSnapshotRevision: previous, nextSnapshotRevision: mode === "publish" ? previous + 1n : previous,
     componentSourceConfigRevisions: decoded.rows.map((r) => decodeSourceConfigHeader(r.source).sourceConfigRevision),
-    maxRefreshFeeLamports: mode === "publish" ? admin.compositeRefreshFeeLamports : 0n,
+    maxRefreshFeeLamports: mode === "publish" ? feeCap : 0n,
     componentRingNewestSlots: decoded.rows.map((r) => u64(r.ring, RING_NEWEST_SLOT)),
     converterRingNewestSlots: converterRows.map((r) => u64(r.ring, RING_NEWEST_SLOT)),
     ...(mode === "sample" && opts.exactSample !== true ? { ensureSample: true } : {}),
@@ -435,5 +450,6 @@ export async function prepareMimirV1CompositeRefresh(connection: Connection, com
   const n = decoded.rows.length;
   const instruction = buildMimirV1FusedCompositeRefreshInstruction({ programId, payer, composite, registry, adminConfig, treasury: admin.feeTreasury, decoded,
     componentAccounts: vectors.slice(0, n), converterAccounts: vectors.slice(n), request });
-  return { instruction, computeUnitLimit: mimirV1RefreshComputeUnitLimit(vectors.length), contextSlot: account.slot, mode, unavailableRows, preparationDrift: preparationDrift(instruction) };
+  return { instruction, computeUnitLimit: mimirV1RefreshComputeUnitLimit(vectors.length), contextSlot: account.slot, mode, unavailableRows, preparationDrift: preparationDrift(instruction),
+    classicRefreshFeeLamports, refreshFeeLamports: request.maxRefreshFeeLamports };
 }

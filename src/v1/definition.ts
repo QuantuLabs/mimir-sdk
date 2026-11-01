@@ -279,7 +279,7 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
   const accounts = new Map(addresses.map((x, i) => [x, read.value[i] ?? null]));
   const need = (x: Address) => accounts.get(x) ?? betaError("CREATION_CONTEXT_REQUIRED", "V1 creation account missing", x);
   const admin = await decodeMimirBetaAdminContext(adminConfig, need(adminConfig).data);
-  const epoch = (await decodeMimirBetaRegistryContext(registry, need(registry).data)).registryEpoch;
+  const { registryEpoch: epoch, classicRefreshFeeLamports } = await decodeMimirBetaRegistryContext(registry, need(registry).data);
   intervals.forEach((r, row) => {
     if (!r) return;
     if (r === "damm-onlyb-interval-v1" || r === "damm-reserve-interval-v3") assertMimirClassicDammRecipePolicy({ row,
@@ -332,7 +332,7 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
   }));
   const facts = [...new Set([a.baseMint, a.quoteMint, ...pools.flatMap((pool) => pool.creation.staticAccounts.map((x) => x.address))])]
     .map((address) => { const x = need(address); return { address, owner: x.owner, executable: x.executable }; });
-  return { policy, widenedBy: sealed?.widenedBy ?? [], ...await planMimirV1ClassicCreationFromPools({ programId: a.programId, payer: a.payer, ticker: a.ticker, baseMint: a.baseMint, quoteMint: a.quoteMint,
+  return { policy, widenedBy: sealed?.widenedBy ?? [], classicRefreshFeeLamports, ...await planMimirV1ClassicCreationFromPools({ programId: a.programId, payer: a.payer, ticker: a.ticker, baseMint: a.baseMint, quoteMint: a.quoteMint,
     baseDecimals: need(a.baseMint).data[44]!, quoteDecimals: need(a.quoteMint).data[44]!, variant, registryEpoch: epoch, policy, pools,
     physicalAccounts: facts, rows, colaMint: admin.collateralMint ?? betaError("CREATION_CONTEXT_REQUIRED", "V1 admin has no COLA mint"),
     colaBaseAmountRaw: admin.collateralAmountRaw, tickerTierTenths: admin.tickerTierTenths, ...(temporalMode ? { temporalMode, dlmmPointRows: dlmmPoints } : {}),

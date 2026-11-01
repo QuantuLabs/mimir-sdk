@@ -7,6 +7,7 @@ import { canonicalizeMimirBetaTicker, deriveMimirBetaClassicFeedId, deriveMimirB
 import { assertMimirClassicConverterAdmitted, encodeMimirFusedClassicData, type MimirFusedClassicRequest } from "../beta/classicExecution.js";
 import { encodeMimirFusedRefreshData, MIMIR_INSTRUCTIONS_SYSVAR_ID, type MimirFusedRefreshRequest } from "../beta/compositeExecution.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "../beta/deployment.js";
+import { MIMIR_REFRESH_FEE_MAX_LAMPORTS } from "../beta/context.js";
 import type { V1Descriptor } from "./decoders.js";
 
 /** V1 mainnet program id (public); builders take the id from config. */
@@ -18,6 +19,7 @@ export const MIMIR_V1_MPL_CORE_PROGRAM_ID = "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94r
 export const MIMIR_V1_TAG = Object.freeze({
   CLAIM_REFRESH_FEES: 63, REFRESH_FUSED_COMPOSITE: 87, REFRESH_FUSED_CLASSIC: 89, RECLAIM_EXCESS_RENT: 91,
   CREATE_CLASSIC: 93, GROW_CONSTRUCTING: 94, CREATE_COMPOSITE: 95, TRANSFER_FEED: 96, INIT_GENERATION_COUNTER: 103,
+  SET_REFRESH_FEE: 104, SET_PAUSE: 105,
 } as const);
 export const MIMIR_V1_WIRE_VERSION = 1;
 export const MIMIR_V1_CREATE_MODE = Object.freeze({ SINGLE: 0, BEGIN: 1, SEAL: 2 } as const);
@@ -333,9 +335,47 @@ export function buildMimirV1ClaimRefreshFeesInstruction(a: Readonly<{
   return ix(a.programId, [w(a.composite), w(a.destination), ...(a.asset ? [r(a.asset)] : [])],
     concatBytes(Uint8Array.of(MIMIR_V1_TAG.CLAIM_REFRESH_FEES), u64le(a.expectedOwnerClaimed), u64le(a.amount)));
 }
-/** V1 tag91 `[91]`: target, creator, and the owning feed/composite when the target is a ticker claim. */
-export function buildMimirV1ReclaimExcessRentInstruction(a: Readonly<{ programId: Address; target: Address; creator: Address; tickerClaimOwner?: Address }>): MimirBetaInstruction {
-  return ix(a.programId, [w(a.target), w(a.creator), ...(a.tickerClaimOwner ? [r(a.tickerClaimOwner)] : [])], Uint8Array.of(MIMIR_V1_TAG.RECLAIM_EXCESS_RENT));
+/**
+ * V1 tag91 `[91]`. Ticker claim: `[claim(w), creator(w), owning feed or composite]`. Composite: `[composite(w), payee(w), (Core asset)]`.
+ * Classic (`classic` set): `[feed(w), payee(w, s), treasury(w), registry, (Core asset)]`; the live owner signs for its share (else 23).
+ * Never batch it with tag 104 or 19: a writable registry refuses it with 3.
+ */
+export function buildMimirV1ReclaimExcessRentInstruction(a: Readonly<{ programId: Address; target: Address; creator: Address; tickerClaimOwner?: Address;
+  asset?: Address; classic?: Readonly<{ treasury: Address; registry: Address }> }>): MimirBetaInstruction {
+  if (a.tickerClaimOwner && (a.asset || a.classic)) betaError("INVALID_ARGUMENT", "V1 tag91 ticker-claim form takes no asset or classic accounts");
+  const asset = a.asset ? [r(a.asset)] : [];
+  return ix(a.programId, a.classic
+    ? [w(a.target), w(a.creator, true), w(a.classic.treasury), r(a.classic.registry), ...asset]
+    : [w(a.target), w(a.creator), ...(a.tickerClaimOwner ? [r(a.tickerClaimOwner)] : asset)], Uint8Array.of(MIMIR_V1_TAG.RECLAIM_EXCESS_RENT));
+}
+
+/** Refuses a transaction that puts a V1 tag91 next to a tag104 or tag19 of the same program (the registry turns writable: 3). */
+export function assertMimirV1ReclaimNotBatched(instructions: readonly MimirBetaInstruction[], programId: Address = MIMIR_V1_MAINNET_PROGRAM_ID): void {
+  const tags = instructions.filter((x) => x.programAddress === programId).map((x) => x.data[0]);
+  if (tags.includes(MIMIR_V1_TAG.RECLAIM_EXCESS_RENT) && (tags.includes(MIMIR_V1_TAG.SET_REFRESH_FEE) || tags.includes(19))) {
+    betaError("INVALID_ARGUMENT", "V1 tag91 cannot share a transaction with tag104 or tag19");
+  }
+}
+
+/** Tag104 SET_REFRESH_FEE `[104, 1, fee u32, share u16]`: admin(s), admin_config, registry(w). Fee ≤ 1,000,000, share ≤ 10,000 (else 132). */
+export function buildMimirV1SetRefreshFeeInstruction(a: Readonly<{ programId: Address; admin: Address; adminConfig: Address; registry: Address;
+  classicRefreshFeeLamports: number; refreshOwnerShareBps: number }>): MimirBetaInstruction {
+  const fee = byte(a.classicRefreshFeeLamports, 0, MIMIR_REFRESH_FEE_MAX_LAMPORTS, "refresh fee");
+  return ix(a.programId, [r(a.admin, true), r(a.adminConfig), w(a.registry)],
+    concatBytes(tagOnly(MIMIR_V1_TAG.SET_REFRESH_FEE), u32le(fee), u16le(byte(a.refreshOwnerShareBps, 0, 10_000, "refresh owner share"))));
+}
+
+/** Tag105 SET_PAUSE `[105, 1, paused]`: same accounts as tag104; paused blocks tags 87, 89, 93, 94 and 95 with 40. */
+export function buildMimirV1SetPauseInstruction(a: Readonly<{ programId: Address; admin: Address; adminConfig: Address; registry: Address; paused: boolean }>): MimirBetaInstruction {
+  return ix(a.programId, [r(a.admin, true), r(a.adminConfig), w(a.registry)], tagOnly(MIMIR_V1_TAG.SET_PAUSE, a.paused ? 1 : 0));
+}
+
+/**
+ * Tag87 payer cap (`max_refresh_fee_lamports`): the AdminConfig composite fee while the registry classic fee is 0, else the classic
+ * fee × the composite's embedded rows (a mode-7 child row counts 0, the converter never counts).
+ */
+export function mimirV1CompositeRefreshFeeCap(a: Readonly<{ compositeRefreshFeeLamports: bigint; classicRefreshFeeLamports: number; embeddedRows: number }>): bigint {
+  return a.classicRefreshFeeLamports === 0 ? a.compositeRefreshFeeLamports : BigInt(a.classicRefreshFeeLamports) * BigInt(a.embeddedRows);
 }
 
 // ---- tag89 / tag87 refresh metas on the V1 accounts (SPEC §4.4; data as 9bea223) ----
@@ -371,15 +411,21 @@ function refreshVectors(tag: 87 | 89, feed: MimirV1RefreshRows, primary: readonl
   return { descriptors, externals: vectors.flat(), sysvar: descriptors.some((d) => d.requiresIxSysvar === 1) ? [r(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : [] };
 }
 
-/** tag89: feed(w) = meta 0, registry, per-source vectors (primary then converter), instructions sysvar when a descriptor needs it. */
+/**
+ * tag89: feed(w) = meta 0, registry, per-source vectors (primary then converter), instructions sysvar when a descriptor needs it, then
+ * `[feePayer(s,w), System]` when `feePayer` is set (required while the registry classic fee is > 0, else 131; refused by pre-fee programs).
+ */
 export function buildMimirV1FusedClassicRefreshInstruction(a: Readonly<{
   programId: Address; feed: Address; registry: Address; decoded: MimirV1RefreshRows; sourceAccounts: readonly (readonly Address[])[]; request: MimirFusedClassicRequest;
+  feePayer?: Address;
 }>): MimirBetaInstruction {
   const n = a.request.componentCount;
   if (a.sourceAccounts.length !== n + a.request.converterSourceCount) betaError("INVALID_ARGUMENT", "V1 tag89 vector count");
   const { externals, sysvar } = refreshVectors(89, a.decoded, a.sourceAccounts.slice(0, n), a.sourceAccounts.slice(n));
   if (externals.includes(a.feed)) betaError("INVALID_ARGUMENT", "V1 tag89 writable alias");
-  return ix(a.programId, [w(a.feed), r(a.registry), ...externals.map((x) => r(x)), ...sysvar], encodeMimirFusedClassicData(a.request));
+  if (a.feePayer === a.feed) betaError("INVALID_ARGUMENT", "V1 tag89 fee payer is the feed");
+  return ix(a.programId, [w(a.feed), r(a.registry), ...externals.map((x) => r(x)), ...sysvar,
+    ...(a.feePayer ? [w(a.feePayer, true), r(MIMIR_BETA_SYSTEM_PROGRAM_ID)] : [])], encodeMimirFusedClassicData(a.request));
 }
 
 /** tag87: payer(s,w), composite(w) = meta 1, registry, admin_config, treasury(w), System, N×w (+s), instructions sysvar when needed. */

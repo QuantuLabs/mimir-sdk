@@ -155,9 +155,18 @@ export class Mimir {
       const t = await f.freshPriceTransaction(this.#txRpc, feeds, instructions, payer);
       const signed = await this.#signer!.sign(t, { ...freshStep(t, payer, feeds), transaction: t });
       const { signature } = await f.admitSigned(t, payer, signed);
-      const err = (await rpc.simulateTransaction((await import("./beta/bytes.js")).base64(signed) as never, { encoding: "base64", sigVerify: true, commitment: "confirmed" } as never).send().catch(() => undefined))?.value?.err;
+      const v1 = await import("./v1/build.js"), [registry] = await v1.findMimirV1RegistryPda(v1.MIMIR_V1_MAINNET_PROGRAM_ID);
+      const [sim, before] = await Promise.all([
+        rpc.simulateTransaction((await import("./beta/bytes.js")).base64(signed) as never, { encoding: "base64", sigVerify: true, commitment: "confirmed",
+          accounts: { encoding: "base64", addresses: [registry, payer] } } as never).send().catch(() => undefined) as Promise<{ value: { err: unknown; accounts?: ({ lamports: number | bigint; data: [string, string] } | null)[] | null } } | undefined>,
+        rpc.getBalance(payer as never, { commitment: "confirmed" } as never).send().then((b) => BigInt((b as { value: number | bigint }).value)).catch(() => null)]);
+      const err = sim?.value?.err;
       if (err && attempt === 0) continue;
       if (err) throw new MimirError("PLAN_STALE", `the signed transaction no longer simulates (${JSON.stringify(err, (_k, v) => typeof v === "bigint" ? Number(v) : v)}); nothing was sent`, "now");
+      const [reg, after] = sim?.value?.accounts ?? [];
+      const drift = f.freshPriceFeeDrift(t, reg ? Uint8Array.from(atob(reg.data[0]), (c) => c.charCodeAt(0)) : null, before, after ? BigInt(after.lamports) : null);
+      if (drift && attempt === 0) continue;
+      if (drift) throw new MimirError("PLAN_STALE", `${drift}; nothing was sent`, "now");
       const { outcome, slot } = await f.submit(rpc, this.#txRpc.replace(/^http/, "ws"), signed, signature, t.lastValidBlockHeight, undefined, this.#rpc ? 1_000 : 2_000, undefined, opts.commitment ?? "confirmed");
       if (outcome === "confirmed") return { signature, slot };
       if (outcome === "expired") throw new MimirError("EXPIRED", `${signature} expired before it landed`, "now");
@@ -317,9 +326,9 @@ export class Mimir {
 }
 
 const freshStep = (t: Awaited<ReturnType<typeof Facade.freshPriceTransaction>>, payer: string, feeds: string | readonly string[]): FreshPriceStep => {
-  const fee = SOL(5_000n * BigInt(t.requiredSigners.length) + (t.config.priorityFeeLamports ?? 0n));
+  const network = 5_000n * BigInt(t.requiredSigners.length) + (t.config.priorityFeeLamports ?? 0n);
   return { kind: "fresh-price", index: 1, of: 1, payer, feeds: typeof feeds === "string" ? [feeds] : [...feeds], transaction: btoa(String.fromCharCode(...t.serializedTransaction)),
-    lastValidBlockHeight: String(t.lastValidBlockHeight), review: { debitSol: fee, networkFeeSol: fee, firstPrice: false, reviewHash: t.messageHash } };
+    lastValidBlockHeight: String(t.lastValidBlockHeight), review: { debitSol: SOL(network + t.mimirFee.refreshFeeLamports), networkFeeSol: SOL(network), firstPrice: false, reviewHash: t.messageHash } };
 };
 
 /** A fresh random planning payer with no SOL, no COLA and no token account: the upper bound of the cost. */

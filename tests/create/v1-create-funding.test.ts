@@ -480,6 +480,7 @@ it.each(['direct', 'journey', 'mixed-pending'] as const)('F2 final-frame %s: bou
     const { ata, rpc: base } = await chain(store, 10_000n);
     const [registry] = await V1.findMimirV1RegistryPda(programId);
     const [admin] = await V1.findMimirV1AdminConfigPda(programId);
+    const [feed0] = await V1.findMimirV1ClassicFeedPda(programId, ids[0]!);
     let now = edge, seenAdmin = false, slotsAfterAdmin = 0, feeIndex = 0;
     const trace: { event: string; slot: string; minimum?: string }[] = [];
     const observe = (event: string, minimum?: bigint) => {
@@ -494,7 +495,7 @@ it.each(['direct', 'journey', 'mixed-pending'] as const)('F2 final-frame %s: bou
       } }),
       getMultipleAccounts: (xs: readonly Address[], config?: { minContextSlot?: bigint }) => ({ send: async () => {
         const response = await base.getMultipleAccounts(xs).send();
-        const event = xs.includes(admin) ? (xs.includes(registry) ? 'child' : 'root') : xs.includes(cola) ? 'assets'
+        const event = xs.includes(admin) ? (xs.includes(registry) && !xs.includes(feed0) ? 'child' : 'root') : xs.includes(cola) ? 'assets'
           : xs.includes(RENT_SYSVAR) ? 'rent' : xs.length === 1 && xs[0] === ata ? 'balance' : 'other';
         if (event === 'root') { seenAdmin = true; slotsAfterAdmin = 0; }
         return { ...response, context: { slot: observe(event, config?.minContextSlot) } };

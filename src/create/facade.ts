@@ -366,7 +366,7 @@ export async function freshPriceTransaction(rpcUrl: string, feeds: string | read
   const rpc = facadeRpc(rpcUrl);
   const { withFreshPrice } = await import('../easy/refresh.js');
   const own = instructions.map((ix) => (ix as { programId?: unknown }).programId ? kitOf(ix as never) : ix) as never[];
-  const ixs = (await withFreshPrice({ feeds, instructions: own, payer, rpc: rpcUrl, simulate: true })).instructions;
+  const fresh = await withFreshPrice({ feeds, instructions: own, payer, rpc: rpcUrl, simulate: true }), ixs = fresh.instructions;
   const block = (await rpc.getLatestBlockhash({ commitment: 'confirmed' }).send()).value;
   const simulate = async (t: MimirBetaUnsignedTransaction) => {
     const sim = (await rpc.simulateTransaction(base64(t.serializedTransaction) as never, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: false, commitment: 'confirmed' } as never)
@@ -378,7 +378,24 @@ export async function freshPriceTransaction(rpcUrl: string, feeds: string | read
     .catch((e) => { throw MimirError.from(e); });
   if (t.requiredSigners.length !== 1) fail('INVALID_INPUT', `your instructions need ${t.requiredSigners.length - 1} signer(s) besides the payer; sendWithFreshPrice signs with the payer only`);
   await simulate(t);
-  return t;
+  const writesPayer = own.some((ix: { accounts: readonly { address: string; isWritable: boolean }[] }) => ix.accounts.some((a) => a.address === payer && a.isWritable));
+  return Object.assign(t, { mimirFee: { refreshFeeLamports: fresh.refreshFeeLamports, classicRefreshFeeLamports: fresh.classicRefreshFeeLamports, writesPayer } });
+}
+
+/**
+ * At signing, the program has no tag-89 fee cap: the signed transaction's simulation must see the registry fee it was built for and
+ * debit the payer at most the network fee plus the planned Mimir fees (unless your own instructions write the payer). Returns a
+ * refusal message, or null.
+ */
+export function freshPriceFeeDrift(t: Awaited<ReturnType<typeof freshPriceTransaction>>, registryData: Uint8Array | null, payerBefore: bigint | null, payerAfter: bigint | null): string | null {
+  if (!registryData || registryData.length < 96) return 'the Mimir registry could not be read at signing';
+  const fee = new DataView(registryData.buffer, registryData.byteOffset, registryData.byteLength).getUint32(90, true);
+  if (fee !== t.mimirFee.classicRefreshFeeLamports) return `the Mimir refresh fee changed from ${t.mimirFee.classicRefreshFeeLamports} to ${fee} lamports`;
+  const most = t.mimirFee.refreshFeeLamports + 5_000n * BigInt(t.requiredSigners.length) + (t.config.priorityFeeLamports ?? 0n);
+  if (!t.mimirFee.writesPayer && payerBefore !== null && payerAfter !== null && payerBefore - payerAfter > most) {
+    return `the payer would pay ${payerBefore - payerAfter} lamports, above the ${most} planned`;
+  }
+  return null;
 }
 const kitOf = (ix: { programId: { toBase58(): string }; keys: { pubkey: { toBase58(): string }; isSigner: boolean; isWritable: boolean }[]; data: Uint8Array }) =>
   ({ programAddress: ix.programId.toBase58() as Address, data: Uint8Array.from(ix.data), accounts: ix.keys.map((k) => ({ address: k.pubkey.toBase58() as Address, isSigner: k.isSigner, isWritable: k.isWritable })) });

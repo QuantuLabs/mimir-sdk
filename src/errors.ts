@@ -134,6 +134,8 @@ export const MIMIR_ERROR_NAMES: Readonly<Record<number, string>> = {
   128: "InvalidProgramAccount",
   129: "PriceUnrepresentable",
   130: "VenueSourceUnavailable",
+  131: "ClassicRefreshFeeAccountsMissing",
+  132: "RefreshFeeOutOfBounds",
 };
 
 export interface MimirProgramError {
@@ -320,6 +322,14 @@ export function mimirProgramErrorUserMessage(
     }
     case 130:
       return "A selected pool cannot be used: its venue account is in an unsupported layout, or the venue has disabled it. Choose another pool or retry once the venue re-enables it.";
+    case 40:
+      return "Mimir is paused: prices, refreshes and creations are stopped until the admin lifts the pause. Reads, claims and transfers still work. Retry later.";
+    case 131:
+      return "This Mimir program charges a classic refresh fee: the refresh needs the fee payer and System program after its accounts. Rebuild the refresh with a current SDK and retry.";
+    case 132:
+      return "The refresh fee or owner share is out of bounds (fee at most 1,000,000 lamports, share at most 10,000 bps).";
+    case 23:
+      return "A required signature is missing. To reclaim a classic feed's excess rent, its live owner must sign.";
     default:
       return null;
   }

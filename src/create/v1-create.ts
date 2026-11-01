@@ -1,7 +1,7 @@
 import { getAddressDecoder, getAddressEncoder, type Address } from '@solana/kit';
 import { quoteTxV1Fee } from './txv1-fee.js';
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, decodeV1Descriptor } from '../v1/decoders.js';
-import { deriveMimirV1ClassicFeedId, deriveMimirV1CompositeFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1FreeClassicVariant, findMimirV1GenerationCounterPda, findMimirV1OneCharAllowancePda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, computeMimirV1CompositeActivationFeeLamports, computeMimirV1TickerTariff, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction } from '../v1/build.js';
+import { deriveMimirV1ClassicFeedId, deriveMimirV1CompositeFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1FreeClassicVariant, findMimirV1GenerationCounterPda, findMimirV1OneCharAllowancePda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, computeMimirV1CompositeActivationFeeLamports, computeMimirV1TickerTariff, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction, mimirV1CompositeRefreshFeeCap } from '../v1/build.js';
 import { findMimirV1SolFeedPda, planMimirV1CompositeCreationFromFeeds, mimirV1CompositeParamRows, mimirV1CompositeShape } from '../v1/composite.js';
 import { prepareMimirV1ClassicCreation } from '../v1/definition.js';
 import * as V1Layout from '../v1/layout/index.js';
@@ -10,7 +10,7 @@ import { authenticateMimirBetaReviewedStep, createDraftHash, type MimirBetaProve
 import { canonicalizeMimirBetaCompositeComponents } from '../beta/abi.js';
 import { compileMimirBetaTransactionV1, MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS } from '../beta/transactionV1.js';
 import { measureMimirV1Transaction } from '../v1/tx.js';
-import { decodeMimirBetaAdminContext, decodeMimirBetaSplTokenAccount } from '../beta/context.js';
+import { decodeMimirBetaAdminContext, decodeMimirBetaRegistryContext, decodeMimirBetaSplTokenAccount } from '../beta/context.js';
 import { FinalizedRpcReader, type MimirBetaReconciliationRpc } from '../beta/rpc.js';
 import { betaError, MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaExpiryFinalizingError } from '../beta/errors.js';
 import { mimirAutoCompositePolicy, mimirMeasureSlotMs } from '../beta/params.js';
@@ -389,7 +389,8 @@ async function assertV1ClassicRefreshFits(deps: V1CreationDependencies, args: Pr
   const instruction = buildMimirV1FusedClassicRefreshInstruction({ programId: programOf(deps), feed: v1.feed, registry,
     decoded: { rows: decoded.rows, converter: sol ? { rows: sol.rows } : null } as never, sourceAccounts,
     request: { feedId: decoded.feedId, declaredMaxSnapshotAge: v1.policy.maxSnapshotAgeSlots, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, componentCount: v1.n,
-      sourceSetRevision: 1n, planHash: v1.planHash, converterSourceCount: sol?.rows.length ?? 0, feedConfigRevision: 1n, ringNewestSlots: rows.map(() => 0n), maxReuseAgeSlots: 0 } });
+      sourceSetRevision: 1n, planHash: v1.planHash, converterSourceCount: sol?.rows.length ?? 0, feedConfigRevision: 1n, ringNewestSlots: rows.map(() => 0n), maxReuseAgeSlots: 0 },
+    ...(v1.classicRefreshFeeLamports > 0 ? { feePayer: args.authority } : {}) });
   await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: NO_IDENTITY, lastValidBlockHeight: 0n,
     instructions: [mimirComputeUnitLimitInstruction(mimirV1RefreshComputeUnitLimit(rows.length)), instruction] });
   const interval = args.recipes?.some((recipe) => isMimirClassicIntervalRecipe(recipe)) ?? false;
@@ -449,7 +450,7 @@ async function assertFirstPriceFresh(deps: V1CreationDependencies, args: Prepare
  */
 async function compositeFirstPriceGate(deps: V1CreationDependencies, args: PrepareCompositeFeedArgs, a: Readonly<{ composite: Address; feedId: Address;
   core: readonly MimirBetaInstruction[]; feeds: readonly ReturnType<typeof decodeV1ClassicFeed>[]; converter: ReturnType<typeof decodeV1ClassicFeed> | null;
-  admin: Awaited<ReturnType<typeof decodeMimirBetaAdminContext>>; adminConfig: Address; registry: Address;
+  admin: Awaited<ReturnType<typeof decodeMimirBetaAdminContext>>; adminConfig: Address; registry: Address; refreshFeeCap: bigint;
   policy: Readonly<{ maxComponentConfidenceBps: number; maxComponentDispersionBps: number }> }>) {
   if (!deps.rowVectors) throw new Error('Price refresh is not available');
   const rows = a.feeds.map((f) => f.rows[0]!), converterRows = a.converter?.rows ?? [];
@@ -459,7 +460,7 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
     adminConfig: a.adminConfig, treasury: a.admin.feeTreasury, decoded: { rows, converter: a.converter ? { rows: converterRows } : null },
     componentAccounts: vectors.slice(0, rows.length), converterAccounts: vectors.slice(rows.length),
     request: { compositeFeedId: Uint8Array.from(getAddressEncoder().encode(a.feedId)), expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
-      componentSourceConfigRevisions: rows.map(() => 1n), maxRefreshFeeLamports: a.admin.compositeRefreshFeeLamports,
+      componentSourceConfigRevisions: rows.map(() => 1n), maxRefreshFeeLamports: a.refreshFeeCap,
       componentRingNewestSlots: rows.map(() => 0n), converterRingNewestSlots: converterRows.map(() => 0n), maxReuseAgeSlots: 0 } });
   return Object.assign(async (): Promise<FirstPrice | void> => {
     const bytes = await simulateFirstPrice(deps, args.ticker, args.authority, a.core, refresh, vectors.length, a.composite);
@@ -603,9 +604,10 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
     findMimirV1RegistryPda(program), findMimirV1TreasuryPda(program), findMimirV1GenerationCounterPda(program), findMimirV1TickerClaimPda(program, args.ticker)]);
   const reader = new FinalizedRpcReader(deps.rpc as never, 'confirmed');
   const solChild = ordered.some((c) => c.feed === solFeed);
-  const adminRead = await reader.accounts([adminConfig, ...ordered.map((c) => c.feed), ...(solFeed && !solChild ? [solFeed] : [])], minContextSlot ?? coherence?.context.paidSlot());
+  const adminRead = await reader.accounts([adminConfig, ...ordered.map((c) => c.feed), ...(solFeed && !solChild ? [solFeed] : []), registry], minContextSlot ?? coherence?.context.paidSlot());
   const read = adminRead.value;
   const admin = await decodeMimirBetaAdminContext(adminConfig, read[0]?.data ?? new Uint8Array());
+  const { classicRefreshFeeLamports } = await decodeMimirBetaRegistryContext(registry, read.at(-1)?.data ?? new Uint8Array());
   const colaMint = admin.collateralMint ?? (() => { throw new Error('V1 admin has no COLA mint'); })();
   const feeds = ordered.map((c, i) => {
     const account = read[i + 1];
@@ -697,7 +699,8 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
       && protocolFeeLamports === computeMimirV1CompositeActivationFeeLamports(currentAdmin, latestFeeds.length,
         finalOwners.filter(owner => owner && owner !== args.authority).length, finalCredit.filter(Boolean).length, finalOwners.filter(owner => !owner).length).total;
   }, selectedEndpoints.length ? selectedEndpoints.reduce((a, b) => a < b ? a : b) : undefined);
-  const gate = () => compositeFirstPriceGate(deps, args, { composite, feedId, core, feeds, converter: converterPools.length ? sol!.feed : null, admin, adminConfig, registry, policy });
+  const refreshFeeCap = mimirV1CompositeRefreshFeeCap({ compositeRefreshFeeLamports: admin.compositeRefreshFeeLamports, classicRefreshFeeLamports, embeddedRows: feeds.length });
+  const gate = () => compositeFirstPriceGate(deps, args, { composite, feedId, core, feeds, converter: converterPools.length ? sol!.feed : null, admin, adminConfig, registry, policy, refreshFeeCap });
   const tickerAt = (position: number) => {
     const i = ordered.findIndex((o) => o.feedId === args.components[position - 1]?.feedId);
     return (i >= 0 ? decodeV1Ticker(feeds[i]!.definition.ticker) : null) ?? `Component ${position}`;
