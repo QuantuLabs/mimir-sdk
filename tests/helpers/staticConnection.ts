@@ -29,3 +29,32 @@ export function staticConnection(slot: number, accounts: Readonly<Record<string,
   };
   return connection;
 }
+
+/** Wraps a staticConnection transport: venue ProgramData answers at its on-chain size (2,229,821 B) unless `dataSlice` is asked, and any
+ * response over `cap` bytes is refused like a capped edge. `sliced` collects the ProgramData keys read with their slice. */
+export function capProgramData(connection: Connection, programData: ReadonlySet<string>, sliced = new Map<string, unknown>(), cap = 512 * 1024): Connection {
+  const transport = connection as unknown as { _rpcRequest: (method: string, params: unknown[]) => Promise<any> };
+  const request = transport._rpcRequest.bind(connection);
+  transport._rpcRequest = async (method, params) => {
+    const response = await request(method, params);
+    const keys = method === "getMultipleAccounts" ? params[0] as string[] : [params[0] as string];
+    const values = method === "getMultipleAccounts" ? response.result.value : [response.result.value];
+    const slice = (params[1] as { dataSlice?: { offset: number; length: number } } | undefined)?.dataSlice;
+    let bytes = 0;
+    keys.forEach((key, i) => {
+      const v = values[i];
+      if (!v) return;
+      let data = Buffer.from(v.data[0], "base64");
+      if (programData.has(key)) {
+        data = Buffer.concat([data, Buffer.alloc(Math.max(0, 2_229_821 - data.length))]);
+        if (slice) sliced.set(key, slice);
+      }
+      if (slice) data = data.subarray(slice.offset, slice.offset + slice.length);
+      v.data = [data.toString("base64"), "base64"];
+      bytes += data.length;
+    });
+    if (bytes > cap) throw new Error("HTTP 502 Upstream response too large");
+    return response;
+  };
+  return connection;
+}

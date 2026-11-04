@@ -5,7 +5,8 @@ import bs58 from "bs58";
 // The same R3 contract runs against source and freshly built package JS.
 const packed = process.argv.includes("--packed");
 const { prepareMimirV1ClassicRefresh } = await import(packed ? "../dist/src/v1/index.js" : "../src/v1/index.js");
-import { staticConnection } from "./helpers/staticConnection.js";
+import { capProgramData, staticConnection } from "./helpers/staticConnection.js";
+import { MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA } from "../src/beta/rpc.js";
 import * as C from "../src/v1/layout/common.js";
 import * as K from "../src/v1/layout/classic.js";
 const load = (name: string) => JSON.parse(readFileSync(new URL("./fixtures/v1Refresh/"+name,import.meta.url),"utf8"));
@@ -54,6 +55,15 @@ const transport = connection as typeof connection & { _rpcRequest: (...args: any
 const request = transport._rpcRequest.bind(connection);
 transport._rpcRequest = (...args: any[]) => { diagnosticReads++; return request(...args); };
 const p = await prepareMimirV1ClassicRefresh(connection, converter.request.feed, { programId: converter.programId, cluster: converter.cluster });
+{
+  // On-chain-size ProgramData behind a 512 KiB response cap: the plan reads its 45-byte header only, and builds the same instruction.
+  const sliced = new Map<string, unknown>();
+  const capped = await prepareMimirV1ClassicRefresh(capProgramData(staticConnection(converter.slot, accounts), MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA, sliced),
+    converter.request.feed, { programId: converter.programId, cluster: converter.cluster });
+  assert.deepEqual(sliced.get(pd), { offset: 0, length: 45 }, "DLMM ProgramData header-only");
+  assert.deepEqual(capped.instruction.accounts, p.instruction.accounts);
+  assert.deepEqual(capped.instruction.data, p.instruction.data);
+}
 const fixed = new Set(["11111111111111111111111111111111", "Sysvar1nstructions1111111111111111111111111"]);
 const cohort = [...new Set<string>(p.instruction.accounts.map((a: { address: string }) => a.address))].filter(k => !fixed.has(k));
 assert(cohort.every(k => read.has(k)), "every exact instruction role captured during preparation");

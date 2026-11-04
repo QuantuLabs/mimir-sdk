@@ -1,5 +1,7 @@
 import type { AccountInfo, Commitment, Connection, GetMultipleAccountsConfig, PublicKey } from "@solana/web3.js";
 import { betaError, MimirBetaError } from "./beta/errors.js";
+import { MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA } from "./beta/rpc.js";
+import type { Address } from "@solana/kit";
 
 export const MAX_MULTIPLE_ACCOUNTS = 100;
 export const MAX_COHORT_ATTEMPTS = 4;
@@ -83,13 +85,16 @@ export async function getMultipleAccountsInfoChunked<A = AccountInfo<Buffer>, C 
 export async function getMultipleAccountsInfoAndContextChunked(connection: Pick<Connection, "getMultipleAccountsInfoAndContext">,
   keys: readonly PublicKey[], config: GetMultipleAccountsConfig): Promise<{ context: { slot: number }; value: (AccountInfo<Buffer> | null)[] }> {
   const clockAddress = "SysvarC1ock11111111111111111111111111111111";
-  if (keys.length <= MAX_MULTIPLE_ACCOUNTS && !keys.some((key) => key.toBase58() === clockAddress)) {
+  const header = (key: PublicKey) => MIMIR_BETA_HEADER_ONLY_PROGRAM_DATA.has(key.toBase58() as Address);
+  const headers = keys.filter(header);
+  if (!headers.length && keys.length <= MAX_MULTIPLE_ACCOUNTS && !keys.some((key) => key.toBase58() === clockAddress)) {
     return connection.getMultipleAccountsInfoAndContext([...keys], config);
   }
-  const result = await readCoherentChunks<PublicKey, AccountInfo<Buffer> | null>(keys,
-    config.minContextSlot === undefined ? undefined : BigInt(config.minContextSlot), async (chunk, floor) => {
+  const full = keys.filter((key) => !header(key));
+  const result = await readCoherentPartitions<PublicKey, AccountInfo<Buffer> | null>([full, headers],
+    config.minContextSlot === undefined ? undefined : BigInt(config.minContextSlot), async (chunk, floor, partition) => {
       const response = await connection.getMultipleAccountsInfoAndContext(chunk,
-        { ...config, ...(floor === undefined ? {} : { minContextSlot: Number(floor) }) });
+        { ...config, ...(floor === undefined ? {} : { minContextSlot: Number(floor) }), ...(partition === 1 ? { dataSlice: { offset: 0, length: 45 } } : {}) });
       requireChunkLength(response.value, chunk);
       const index = chunk.findIndex((key) => key.toBase58() === clockAddress);
       let coherent = true, clockSlot: bigint | undefined;
@@ -105,5 +110,7 @@ export async function getMultipleAccountsInfoAndContextChunked(connection: Pick<
       }
       return { slot: BigInt(response.context.slot), value: response.value, coherent, clockSlot };
     });
-  return { context: { slot: Number(result.slot) }, value: result.value };
+  const byKey = new Map<string, AccountInfo<Buffer> | null>([...full.map((key, i) => [key.toBase58(), result.value[0]![i]!] as const),
+    ...headers.map((key, i) => [key.toBase58(), result.value[1]![i]!] as const)]);
+  return { context: { slot: Number(result.slot) }, value: keys.map((key) => byKey.get(key.toBase58())!) };
 }
