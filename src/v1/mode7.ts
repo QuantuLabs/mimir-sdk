@@ -16,7 +16,7 @@ import {
 
 const WSOL = "So11111111111111111111111111111111111111112" as Address;
 /** Default `max_component_snapshot_age_slots` (K) of a mode-7 index: a child snapshot older than K slots makes its row not ready. */
-export const MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS = 16;
+export const MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS = 64;
 
 export interface MimirV1Mode7Child {
   /** The child V1 Classic feed account. */

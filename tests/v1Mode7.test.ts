@@ -30,7 +30,7 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   assert.equal(data.length, 82 + 17 * 2);
   assert.deepEqual([data[82 + 16], data[82 + 17 + 16]], [5, 0]);
   assert.equal(view(data).getUint16(24, true), 16);
-  assert.equal(MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS, 16);
+  assert.equal(MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS, 64);
 }
 
 // Refresh plan: one transaction when the keys fit, else child groups with the index last (alone when it does not fit).
@@ -70,7 +70,7 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   const order = Buffer.compare(Buffer.from(ids[0]!), Buffer.from(ids[1]!)) < 0 ? [clmm.request.feed, dlmm.request.feed] : [dlmm.request.feed, clmm.request.feed];
   assert.deepEqual(created.children, order);
   const d = created.instruction.data;
-  assert.deepEqual([d[0], d[3], d[4], d[82 + 16]! & 4, d[99 + 16]! & 4, view(d).getUint16(24, true)], [95, 2, 0, 4, 4, 16]);
+  assert.deepEqual([d[0], d[3], d[4], d[82 + 16]! & 4, d[99 + 16]! & 4, view(d).getUint16(24, true)], [95, 2, 0, 4, 4, 64]);
   assert.deepEqual([created.instruction.accounts[11]!.address, created.instruction.accounts[13]!.address], order, "child metas in feed-id order, each with its owner");
   const [m7] = await findMimirV1ChildSnapshotSourceConfig(programId, order[0]!);
   assert.notEqual(m7, (await findMimirV1ChildSnapshotSourceConfig(programId, order[1]!))[0]);
