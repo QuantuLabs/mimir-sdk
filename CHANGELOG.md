@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.0 - 2026-11-01
+## 0.9.3 - 2026-11-13
 
 For the Mimir program upgrade (refresh fee, pause, Token-2022 transfer fee, mode-7 indexes, DLMM quiet path, DLMM edge window).
 
@@ -22,10 +22,9 @@ For the Mimir program upgrade (refresh fee, pause, Token-2022 transfer fee, mode
 - Errors: 131 `ClassicRefreshFeeAccountsMissing` (retry `now`), 132 `RefreshFeeOutOfBounds`; 40 reads « Mimir is paused » (retry `later`); 23 names the owner signature; 3, 24 and 46 are window refusals (retry `now` once; `isMimirWindowRefusal` matches the mainnet program by default and needs the logs to name the failing program); in `sendWithFreshPrice` the same code from a Mimir instruction on the rebuilt transaction is permanent (`never`).
 - A DEGRADED snapshot carried with `price_state` NO_PRICE has no usable price.
 
-## 0.9.3 - 2026-10-30
-
 ### Fixed
 
+- Chunked account reads: when a cohort of at most 100 addresses never settles on one context slot, it is read once in a single call with the same slot, Clock and truncation checks, instead of failing with `RPC_CONTEXT_MISMATCH`.
 - Large indexes never fail after the COLA purchase. Mainnet locks at most 64 accounts per transaction. The planner counts, from the compiled messages, the accounts of CREATE + first price and of the refresh alone: above 64 fused, the index is created in two transactions (CREATE, then its first price, one more approval), each component simulated fresh before the purchase; a refresh above 64 is refused with `INVALID_INPUT` before any purchase.
 - `dryRun` of `createIndex` returns `accounts: { createAndPrice, refresh, limit, mode }`; `steps` lists the extra approval.
 - `createIndex` resumes an index created without a price (`after`, `skipSend`): only its first price remains, instead of `TICKER_TAKEN`. Its `UNPRICEABLE` says the index exists without a price yet.
