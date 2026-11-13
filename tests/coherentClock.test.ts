@@ -111,3 +111,18 @@ for (const mutate of [
   assert.deepEqual([reads, sleeps], [MAX_COHORT_ATTEMPTS, [200, 400, 800]]);
 }
 console.log("coherentClock: OK");
+
+{
+  const header = new PublicKey("DMawCQzbgNTmbzaESc7o6pvL1KAeetY8zA7jNpzntHhU");
+  const full = new PublicKey(new Uint8Array(32).fill(7));
+  let calls = 0;
+  const connection = { getMultipleAccountsInfoAndContext: async (keys: PublicKey[], config: any) => {
+    const slot = 100 + calls++;
+    assert.ok(config.minContextSlot === undefined || slot >= config.minContextSlot);
+    return { context: { slot }, value: keys.map(() => ({ owner: full, executable: false, lamports: 1, rentEpoch: 0,
+      data: Buffer.alloc(Math.min(config.dataSlice?.length ?? 64, 64)) })) };
+  } } as any;
+  const result = await getMultipleAccountsInfoAndContextChunked(connection, [full, header], { commitment: "confirmed" });
+  assert.equal(result.value[1]!.data.length, 45);
+  assert.ok(calls <= 6);
+}

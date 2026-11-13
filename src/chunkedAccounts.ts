@@ -73,6 +73,21 @@ export async function readCoherentPartitions<K, V>(partitions: readonly (readonl
   betaError("RPC_CONTEXT_MISMATCH", COHORT_NOT_CONVERGED);
 }
 
+export const MAX_COHORT_PREFIX_BYTES = 65_536;
+
+export async function readAtomicCohort<K, V>(keys: readonly K[], observed: () => bigint | undefined,
+  read: (keys: readonly K[], floor: bigint | undefined) => Promise<{ slot: bigint; value: unknown; coherent?: boolean }>, attempts = MAX_COHORT_ATTEMPTS): Promise<{ slot: bigint; value: V[] }> {
+  for (let attempt = 0; ; attempt++) {
+    if (attempt > 0) await cohortClockRetryWait(attempt);
+    const floor = observed();
+    const atomic = await read(keys, floor);
+    if (floor !== undefined && atomic.slot < floor) betaError("RPC_CONTEXT_MISMATCH", "context regressed");
+    const value = requireChunkLength<V>(atomic.value, keys);
+    if (atomic.coherent !== false) return { slot: atomic.slot, value };
+    if (attempt + 1 >= attempts) betaError("RPC_CONTEXT_MISMATCH", COHORT_NOT_CONVERGED);
+  }
+}
+
 export async function getMultipleAccountsInfoChunked<A = AccountInfo<Buffer>, C = Commitment | GetMultipleAccountsConfig>(
   connection: { getMultipleAccountsInfo(keys: PublicKey[], config?: C): Promise<(A | null)[]> },
   keys: readonly PublicKey[], config?: C): Promise<(A | null)[]> {
@@ -91,11 +106,12 @@ export async function getMultipleAccountsInfoAndContextChunked(connection: Pick<
     return connection.getMultipleAccountsInfoAndContext([...keys], config);
   }
   const full = keys.filter((key) => !header(key));
-  const result = await readCoherentPartitions<PublicKey, AccountInfo<Buffer> | null>([full, headers],
-    config.minContextSlot === undefined ? undefined : BigInt(config.minContextSlot), async (chunk, floor, partition) => {
-      const response = await connection.getMultipleAccountsInfoAndContext(chunk,
-        { ...config, ...(floor === undefined ? {} : { minContextSlot: Number(floor) }), ...(partition === 1 ? { dataSlice: { offset: 0, length: 45 } } : {}) });
+  let observed = config.minContextSlot === undefined ? undefined : BigInt(config.minContextSlot), fullLength = 0;
+  const readChunk = async (chunk: readonly PublicKey[], floor: bigint | undefined, length?: number) => {
+      const response = await connection.getMultipleAccountsInfoAndContext([...chunk],
+        { ...config, ...(floor === undefined ? {} : { minContextSlot: Number(floor) }), ...(length === undefined ? {} : { dataSlice: { offset: 0, length } }) });
       requireChunkLength(response.value, chunk);
+      if (observed === undefined || BigInt(response.context.slot) > observed) observed = BigInt(response.context.slot);
       const index = chunk.findIndex((key) => key.toBase58() === clockAddress);
       let coherent = true, clockSlot: bigint | undefined;
       if (index !== -1) {
@@ -107,9 +123,31 @@ export async function getMultipleAccountsInfoAndContextChunked(connection: Pick<
         // Retry the entire cohort, including Clock; never relabel bytes with another call's context.
         clockSlot = clock.data.readBigUInt64LE(0);
         coherent = clockSlot === BigInt(response.context.slot);
+        if (clockSlot > observed!) observed = clockSlot;
       }
       return { slot: BigInt(response.context.slot), value: response.value, coherent, clockSlot };
-    });
+    };
+  let result;
+  try {
+    result = await readCoherentPartitions<PublicKey, AccountInfo<Buffer> | null>([full, headers],
+      config.minContextSlot === undefined ? undefined : BigInt(config.minContextSlot), async (chunk, floor, partition) => {
+        const response = await readChunk(chunk, floor, partition === 1 ? 45 : undefined);
+        if (partition === 0 && headers.length && keys.length <= MAX_MULTIPLE_ACCOUNTS) for (const account of response.value) fullLength = Math.max(fullLength, account?.data.length ?? 0);
+        return response;
+      });
+  } catch (error) {
+    const length = Math.max(45, fullLength + 1);
+    if (config.dataSlice || !headers.length || keys.length > MAX_MULTIPLE_ACCOUNTS || length > MAX_COHORT_PREFIX_BYTES || !isMimirBetaCohortNotConverged(error)) throw error;
+    const atomic = await readAtomicCohort<PublicKey, AccountInfo<Buffer> | null>(keys, () => observed, (chunk, floor) => readChunk(chunk, floor, length), 1);
+    return { context: { slot: Number(atomic.slot) }, value: atomic.value.map((account, index) => {
+      if (account && header(keys[index]!)) {
+        if (account.data.length < 45) betaError("RPC_CONTEXT_MISMATCH", "cohort ProgramData header is short");
+        return { ...account, data: account.data.subarray(0, 45) };
+      }
+      if (account && account.data.length >= length) betaError("RPC_CONTEXT_MISMATCH", "cohort account may be truncated");
+      return account;
+    }) };
+  }
   const byKey = new Map<string, AccountInfo<Buffer> | null>([...full.map((key, i) => [key.toBase58(), result.value[0]![i]!] as const),
     ...headers.map((key, i) => [key.toBase58(), result.value[1]![i]!] as const)]);
   return { context: { slot: Number(result.slot) }, value: keys.map((key) => byKey.get(key.toBase58())!) };
