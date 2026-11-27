@@ -3,6 +3,7 @@ import type { Address } from "@solana/kit";
 import { decodePrice, getMultipleAccounts, MimirError, type MimirAccount } from "../easy/price.js";
 import { api, type TokenItem } from "../api/client.js";
 import { decodeV1ClassicFeed } from "../v1/decoders.js";
+import * as K from "../v1/layout/classic.js";
 import { deriveMimirV1ClassicFeedId, findMimirV1ClassicFeedPda, findMimirV1TickerClaimPda, MIMIR_V1_MAINNET_PROGRAM_ID } from "../v1/build.js";
 import { SOL_QUOTE_MINT, USDC_QUOTE_MINT } from "./helpers.js";
 
@@ -85,7 +86,7 @@ export async function existingFeeds(mint: string, rpc: string): Promise<Existing
     if (!a || a.owner !== program) continue;
     try {
       const p = await decodePrice(a, { slot: read.slot }), v1 = decodeV1ClassicFeed(a.data, a.address as Address);
-      out.push({ feed: a.address, ticker: p.ticker, quote: keys[i]!.quote, creator: v1.owner.creator as string, priced: v1.proof !== null });
+      out.push({ feed: a.address, ticker: p.ticker, quote: keys[i]!.quote, creator: v1.owner.creator as string, priced: ((v1.proof?.flags ?? 0) & K.PROOF_FLAG_VALID) !== 0 });
     } catch { /* not a live feed */ }
   }
   return out;

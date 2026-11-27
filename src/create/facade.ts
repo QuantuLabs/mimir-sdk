@@ -258,7 +258,7 @@ async function ownUnpricedFeed(c: { rpc: Rpc }, payer: string, claim: Uint8Array
   if (!read || read.owner !== MIMIR_MAINNET_DEPLOYMENT.mimirProgramId) return null;
   let v1: ReturnType<typeof decodeV1ClassicFeed>;
   try { v1 = decodeV1ClassicFeed(fromBase64(read.data[0]), feed); } catch { return null; }
-  return v1.owner.creator === payer && v1.proof === null
+  return v1.owner.creator === payer && ((v1.proof?.flags ?? 0) & K.PROOF_FLAG_VALID) === 0
     ? { feed, feedId: getAddressDecoder().decode(v1.feedId) as string, rows: v1.header.n + v1.header.s } : null;
 }
 
@@ -267,7 +267,7 @@ export async function createdAndPriced(rpc: Rpc, feed: string, payer: string): P
   const read = (await rpc.getAccountInfo(feed as Address, { commitment: 'finalized', encoding: 'base64' }).send()).value;
   if (!read || read.owner !== MIMIR_MAINNET_DEPLOYMENT.mimirProgramId) return false;
   const data = fromBase64(read.data[0]);
-  try { const v1 = decodeV1ClassicFeed(data, feed as Address); return v1.owner.creator === payer && v1.proof !== null; } catch { /* not a classic */ }
+  try { const v1 = decodeV1ClassicFeed(data, feed as Address); return v1.owner.creator === payer && ((v1.proof?.flags ?? 0) & K.PROOF_FLAG_VALID) !== 0; } catch { /* not a classic */ }
   try {
     const v1 = decodeV1CompositeFeed(data, feed as Address);
     return v1.config.creator === payer && (await decodePrice({ address: feed, owner: read.owner, executable: read.executable, data }, { slot: 0n })).status !== 'none';
