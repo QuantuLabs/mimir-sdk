@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import bs58 from "bs58";
 import type { Address } from "@solana/kit";
 import {
-  checkV1ConsumerPin, createV1RentReader, decodeV1ClassicFeed, decodeV1CompositeFeed, listV1ClassicFeeds, listV1Composites,
+  checkV1ConsumerPin, createV1RentReader, decodeV1ClassicFeed, decodeV1CompositeFeed, isObservedRecord, listV1ClassicFeeds, listV1Composites,
+  observedBandUsable,
   readV1ConsumerPin, v1ClassicAccountLen, v1CompositeAccountLen, v1CreationRentLamports, V1_CONSUMER_READ_LEN,
   type V1RowShape,
 } from "../src/v1/index.js";
@@ -108,6 +109,47 @@ for (const [name, n, s] of [["reference_usdc_cpmm_m0", 1, 0], ["sol_quoted_cpmm_
   }
   const stray = degraded.slice(); stray[700] = 1;
   assert.throws(() => decodeV1ClassicFeed(stray), isErr("ACCOUNT_MALFORMED"));
+
+  // Degraded OBSERVED record (flags 4): only header, revision, slot and lower/upper; usable only at prefix revision/slot = clock.
+  const rev = u64(d, 96), pslot = u64(d, 156), LO = 5n << 64n, HI = 6n << 64n;
+  const recordBytes = (edit: (b: Uint8Array, v: DataView) => void = () => {}) => {
+    const b = degraded.slice(), v = view(b);
+    b.set(Buffer.from("MIMIRCPR"), 657); v.setUint16(665, 1, true); v.setUint16(667, 256, true); v.setUint32(669, 4, true);
+    v.setBigUint64(673, rev, true); v.setBigUint64(681, pslot, true);
+    v.setBigUint64(873, LO & 0xffffffffffffffffn, true); v.setBigUint64(881, LO >> 64n, true);
+    v.setBigUint64(889, HI & 0xffffffffffffffffn, true); v.setBigUint64(897, HI >> 64n, true);
+    edit(b, v); return b;
+  };
+  const record = (edit?: (b: Uint8Array, v: DataView) => void) => decodeV1ClassicFeed(recordBytes(edit), addr(d, 48));
+  const rf = record();
+  assert.deepEqual({ ...rf, proof: null }, { ...f, proof: null });
+  assert.deepEqual(rf.proof, { version: 1, len: 256, flags: 4, revision: rev, slot: pslot, observedLower: LO, observedUpper: HI, raw: bytes(recordBytes(), 657, 256) });
+  assert.ok(isObservedRecord(rf.proof) && !isObservedRecord(f.proof) && !isObservedRecord(null));
+  assert.ok(!("converterFeedId" in rf.proof!) && !("primary" in rf.proof!));
+  assert.equal(observedBandUsable(rf.proof, rf.prefix, pslot), true);
+  assert.equal(observedBandUsable(record((_, v) => { v.setBigUint64(889, 0n, true); v.setBigUint64(897, 5n, true); }).proof, rf.prefix, pslot), true); // lower == upper
+  assert.equal(observedBandUsable(f.proof, f.prefix, pslot), false);
+  assert.equal(observedBandUsable({ ...rf.proof!, len: 255 } as typeof rf.proof, rf.prefix, pslot), false);
+  const prefixWith = (o: number, x: bigint) => { const q = rf.prefix.slice(); view(q).setBigUint64(o, x, true); return q; };
+  assert.equal(observedBandUsable(rf.proof, prefixWith(96, rev + 1n), pslot), false);
+  assert.equal(observedBandUsable(rf.proof, prefixWith(156, pslot + 1n), pslot), false);
+  assert.equal(observedBandUsable(rf.proof, rf.prefix, pslot + 1n), false);
+  for (const [name, edit] of [
+    ["flags 5", (_: Uint8Array, v: DataView) => v.setUint32(669, 5, true)],
+    ["flags 6", (_: Uint8Array, v: DataView) => v.setUint32(669, 6, true)],
+    ["version 2", (_: Uint8Array, v: DataView) => v.setUint16(665, 2, true)],
+    ["revision", (_: Uint8Array, v: DataView) => v.setBigUint64(673, rev + 1n, true)],
+    ["slot", (_: Uint8Array, v: DataView) => v.setBigUint64(681, pslot + 1n, true)],
+    ["byte @32", (b: Uint8Array) => { b[657 + 32] = 1; }],
+    ["byte @215", (b: Uint8Array) => { b[657 + 215] = 1; }],
+    ["byte @248", (b: Uint8Array) => { b[657 + 248] = 1; }],
+    ["byte @255", (b: Uint8Array) => { b[657 + 255] = 1; }],
+    ["lower 0", (_: Uint8Array, v: DataView) => { v.setBigUint64(873, 0n, true); v.setBigUint64(881, 0n, true); }],
+    ["lower > upper", (_: Uint8Array, v: DataView) => v.setBigUint64(881, 7n, true)],
+  ] as const) {
+    const g = record(edit);
+    assert.equal(observedBandUsable(g.proof, rf.prefix, pslot), false, name);
+  }
 }
 
 // ---- Composite goldens: every field against make_goldens.py values (LAYOUT_V1_COMPOSITE.md).

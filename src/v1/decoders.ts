@@ -244,17 +244,50 @@ export interface V1ClassicProof {
   readonly converterValidUntil: bigint; readonly converterFeedId: Uint8Array; readonly dual: Uint8Array;
 }
 
-function decodeClassicProof(p: Reader): V1ClassicProof {
+/**
+ * Degraded tag89 OBSERVED record (proof flags & 4, VALID clear): the hull of the clean rows' last observations, not a pricing
+ * proof. Usable only through `observedBandUsable`: valid in slot `slot` only, and only while `revision` equals the prefix revision.
+ */
+export interface V1ClassicObservedRecord {
+  readonly version: number; readonly len: number; readonly flags: number; readonly revision: bigint; readonly slot: bigint;
+  /** Q64 quote per base, proof @216 / @232. */
+  readonly observedLower: bigint; readonly observedUpper: bigint;
+  /** The 256 proof bytes. */
+  readonly raw: Uint8Array;
+}
+
+export const isObservedRecord = (proof: V1ClassicProof | V1ClassicObservedRecord | null | undefined): proof is V1ClassicObservedRecord =>
+  !!proof && (proof.flags & K.PROOF_FLAG_OBSERVED) !== 0;
+
+/**
+ * True when `proof` is an OBSERVED record usable at `clockSlot`: flags exactly 4, version 1, len 256, revision = prefix @96,
+ * slot = prefix @156 = `clockSlot`, every byte outside the header and @216..248 zero, and 0 < lower <= upper.
+ */
+export function observedBandUsable(proof: V1ClassicProof | V1ClassicObservedRecord | null | undefined, prefix: Uint8Array, clockSlot: bigint): boolean {
+  if (!isObservedRecord(proof) || prefix.length < K.OFFSET_OLDEST_SOURCE_ACTIVITY_SLOT + 8) return false;
+  const v = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength), r = proof.raw;
+  return proof.flags === K.PROOF_FLAG_OBSERVED && proof.version === K.PROOF_VERSION && proof.len === K.PROOF_LEN && r.length === K.PROOF_LEN &&
+    proof.revision === v.getBigUint64(K.OFFSET_SNAPSHOT_REVISION, true) &&
+    proof.slot === v.getBigUint64(K.OFFSET_OLDEST_SOURCE_ACTIVITY_SLOT, true) && proof.slot === clockSlot &&
+    isZero(r.subarray(K.P_PRIMARY, K.P_OBS_LOWER)) && isZero(r.subarray(K.P_DUAL, K.PROOF_LEN)) &&
+    proof.observedLower > 0n && proof.observedLower <= proof.observedUpper;
+}
+
+function decodeClassicProof(p: Reader): V1ClassicProof | V1ClassicObservedRecord {
   if (!p.magic(K.P_MAGIC, ascii(K.PROOF_MAGIC))) malformed("proof magic is not MIMIRCPR");
-  const proof: V1ClassicProof = {
-    version: p.u16(K.P_VERSION), len: p.u16(K.P_LEN), flags: p.u32(K.P_FLAGS), revision: p.u64(K.P_REVISION), slot: p.u64(K.P_SLOT),
+  const version = p.u16(K.P_VERSION), len = p.u16(K.P_LEN), flags = p.u32(K.P_FLAGS);
+  if (version !== K.PROOF_VERSION && version !== K.PROOF_VERSION_DUAL) malformed(`proof version ${version}`);
+  if (len !== K.PROOF_LEN) malformed(`proof len ${len}`);
+  const revision = p.u64(K.P_REVISION), slot = p.u64(K.P_SLOT);
+  if ((flags & K.PROOF_FLAG_OBSERVED) !== 0) {
+    return { version, len, flags, revision, slot, observedLower: p.u128(K.P_OBS_LOWER), observedUpper: p.u128(K.P_OBS_UPPER), raw: p.bytes(0, K.PROOF_LEN) };
+  }
+  return {
+    version, len, flags, revision, slot,
     primary: decodeEvidence(p.at(K.P_PRIMARY)), converter: decodeEvidence(p.at(K.P_CONVERTER)),
     converterRevision: p.u64(K.P_CONV_REVISION), converterSlot: p.u64(K.P_CONV_SLOT), converterValidUntil: p.u64(K.P_CONV_VALID_UNTIL),
     converterFeedId: p.bytes(K.P_CONV_FEED_ID, 32), dual: p.bytes(K.P_DUAL, 4),
   };
-  if (proof.version !== K.PROOF_VERSION && proof.version !== K.PROOF_VERSION_DUAL) malformed(`proof version ${proof.version}`);
-  if (proof.len !== K.PROOF_LEN) malformed(`proof len ${proof.len}`);
-  return proof;
 }
 
 export interface V1ClassicFeed {
@@ -264,8 +297,11 @@ export interface V1ClassicFeed {
   readonly selfAddress: Address;
   readonly owner: V1OwnerRecord;
   readonly header: V1ClassicHeader;
-  /** Null while all zero: before the first Fresh tag89 and after every non-Fresh publication. */
-  readonly proof: V1ClassicProof | null;
+  /**
+   * Null while all zero: before the first Fresh tag89 and after a non-Fresh publication that writes no record. A Degraded
+   * publication may write a `V1ClassicObservedRecord` instead (`isObservedRecord`); only `flags & PROOF_FLAG_VALID` is a Fresh proof.
+   */
+  readonly proof: V1ClassicProof | V1ClassicObservedRecord | null;
   readonly definition: V1Definition;
   readonly rows: readonly V1Row[];
   readonly converter: V1ConverterBlock | null;

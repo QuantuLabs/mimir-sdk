@@ -190,7 +190,8 @@ export type MimirV1PublicationPrediction =
   | Readonly<{ kind: "fresh" }>
   /** Composite only: a newly computed price published Degraded with these conditions. */
   | Readonly<{ kind: "degraded-recomputed"; conditions: MimirV1PublicationConditions }>
-  /** The exact Degraded post prefix (Classic 512 B, composite P B); a Classic one also zeroes the proof. */
+  /** The exact Degraded post prefix (Classic 512 B, composite P B); a Classic one also writes 256 zero bytes or a flags-4 OBSERVED
+   * record (lower u128 @216, upper @232) to the proof; this predicts the prefix only. */
   | Readonly<{ kind: "degraded"; prefix: Uint8Array }>;
 
 /**
