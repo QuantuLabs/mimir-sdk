@@ -159,6 +159,14 @@ badProof((_, v) => v.setUint32(12, 1, true), /converter proof fields/);
 badProof((p) => { p[32 + 40] = 1; }, /point evidence/, point);
 badProof((p) => { p[32 + 7] = 0x09; p[32 + 42] = 1; }, /sampled fields/);
 throws(() => decodeMimirClassicPublicationProof(new Uint8Array(255)), /proof length/);
+const observed = new Uint8Array(256), ov = new DataView(observed.buffer);
+observed.set(new TextEncoder().encode("MIMIRCPR")); ov.setUint16(8, 1, true); ov.setUint16(10, 256, true); ov.setUint32(12, 4, true);
+ov.setBigUint64(16, 7n, true); ov.setBigUint64(24, 4_000n, true); ov.setBigUint64(224, 5n, true); ov.setBigUint64(240, 6n, true);
+assert.equal(decodeMimirClassicPublicationProof(observed), null);
+badProof((_, v) => v.setUint32(12, 5, true), /proof header/, observed);
+badProof((_, v) => v.setUint16(8, 2, true), /proof header/, observed);
+badProof((p) => { p[32] = 1; }, /proof header/, observed);
+badProof((p) => { p[248] = 1; }, /proof header/, observed);
 // R8: converter evidence is slot-coherent: flags 0, no support tuple, counts/floor/age/slots proof-locally coherent.
 badProof((p) => { p[112 + 7] = 8; }, /converter evidence/);
 badProof((p) => { p[112 + 48] = 1; }, /converter evidence/);
