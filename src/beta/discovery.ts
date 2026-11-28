@@ -1202,7 +1202,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
         plan = rebindPlan(entry, loaded);
         const planAccounts = plan.allAddresses.map((address) => loaded.accounts.get(address)!);
         const candidate = await decodeMimirBetaCaptureCandidate({ descriptor, pair: { baseMint: plan.baseMint, quoteMint: plan.quoteMint },
-          context: plan.context, expectedPlan: plan, accounts: planAccounts, existingFeed,
+          context: plan.context, expectedPlan: plan, accounts: planAccounts, existingFeed, existingRow: existingFeed,
           ...(entry.boostVault ? { pumpSwapBoostVault: loaded.accounts.get(entry.boostVault) ?? null } : {}) });
         if (maxConfidenceBps !== undefined && descriptor.planRule.kind === "meteora-dlmm") {
           const primary = planAccounts.find((row) => row.address === plan.pool)!;

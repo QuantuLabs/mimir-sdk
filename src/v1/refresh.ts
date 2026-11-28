@@ -364,7 +364,7 @@ async function mimirV1RowPlan(connection: Connection, rows: readonly MimirV1Plan
       const x = read.value[i];
       return [k, x ? { address: k, owner: address(x.owner.toBase58()), executable: x.executable, lamports: BigInt(x.lamports), data: Uint8Array.from(x.data) } : null];
     }));
-    const built = externals(await Promise.all(pools.map(async (pool, i) => [...await freshAdapterAccounts(pool, accounts, true), ...nativeTails[i]!])));
+    const built = externals(await Promise.all(pools.map(async (pool, i) => [...await freshAdapterAccounts(pool, accounts, true, undefined, true), ...nativeTails[i]!])));
     const neighbours = await Promise.all(kinds.map((kind, k) => kind ? dlmmNeighbours({ kind, pool: pools[k]!, vector: built[k]!, source: sources[live[k]!.i]!,
       accounts, observation: observations[k] ?? null, maxConfidenceBps: rows[live[k]!.i]!.maxConfidenceBps, row: live[k]!.i, cluster }) : { suffix: [] }));
     return { read, accounts, built, neighbours };

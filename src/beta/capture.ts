@@ -195,6 +195,8 @@ export interface MimirBetaCaptureCandidateInput {
   readonly pumpSwapBoostVault?: MimirBetaCapturedAccount | null;
   /** Existing-feed rediscovery: no CREATE-only admission witness (the adaptive Orca Oracle) is planned, read or required. */
   readonly existingFeed?: boolean;
+  /** A row of a feed that exists onchain: a pool state the program stamps as a row condition decodes with that condition. */
+  readonly existingRow?: boolean;
 }
 
 export interface MimirBetaCaptureEvidenceAccount {
@@ -558,7 +560,7 @@ function decodeMint(account: CapacityAccount, expected: Address): number {
   return data[44]!;
 }
 
-function decodeVault(account: CapacityAccount, expected: Address, mint: Address, authority: Address): bigint {
+function decodeVault(account: CapacityAccount, expected: Address, mint: Address, authority: Address, allowZero = false): bigint {
   const data = requireEnvelope(account, expected, MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, 165);
   const nativeTag = u32(data, 109);
   if (key(data, 0) !== mint || key(data, 32) !== authority || u32(data, 72) !== 0 || (data[108] !== 1 && data[108] !== 2) ||
@@ -566,7 +568,7 @@ function decodeVault(account: CapacityAccount, expected: Address, mint: Address,
     fail("invalid classic SPL vault", account.address);
   }
   const amount = u64(data, 64);
-  if (amount === 0n && data[108] === 1) fail("zero vault reserve", account.address);
+  if (amount === 0n && data[108] === 1 && !allowZero) fail("zero vault reserve", account.address);
   return amount;
 }
 
@@ -1114,8 +1116,8 @@ async function decodeRaydiumCpmm(
 
 function decodeRaydiumAmmV4(
   ammProgram: Address, roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean,
-  baseDecimals: number, quoteDecimals: number,
-): Readonly<{ authority: Address; baseReserve: bigint; quoteReserve: bigint; depth: bigint; pointOnly: boolean }> {
+  baseDecimals: number, quoteDecimals: number, existingRow: boolean,
+): Readonly<{ authority: Address; baseReserve: bigint; quoteReserve: bigint; depth: bigint; pointOnly: boolean; conditions: number }> {
   const vaultAuthority = derivePdaSync(ammProgram, [utf8("amm authority")]);
   const poolBaseDecimals = u64(data, 32); const poolQuoteDecimals = u64(data, 40);
   if (poolBaseDecimals > 18n || poolQuoteDecimals > 18n ||
@@ -1146,18 +1148,20 @@ function decodeRaydiumAmmV4(
     openBase = u64(open, 85); openQuote = u64(open, 101);
   }
   const poolBaseVault = decodeVault(requiredAccount(roles, baseIsA ? "base-vault" : "quote-vault"),
-    baseIsA ? key(data, 336) : key(data, 336), key(data, 400), vaultAuthority);
+    baseIsA ? key(data, 336) : key(data, 336), key(data, 400), vaultAuthority, existingRow);
   const poolQuoteVault = decodeVault(requiredAccount(roles, baseIsA ? "quote-vault" : "base-vault"),
-    baseIsA ? key(data, 368) : key(data, 368), key(data, 432), vaultAuthority);
+    baseIsA ? key(data, 368) : key(data, 368), key(data, 432), vaultAuthority, existingRow);
   const basePnl = u64(data, 192); const quotePnl = u64(data, 200);
   const poolBaseGross = poolBaseVault + openBase; const poolQuoteGross = poolQuoteVault + openQuote;
-  if (poolBaseGross > U128_MAX || poolQuoteGross > U128_MAX || poolBaseGross <= basePnl || poolQuoteGross <= quotePnl) {
+  if (poolBaseGross > U128_MAX || poolQuoteGross > U128_MAX || ((poolBaseGross <= basePnl || poolQuoteGross <= quotePnl) &&
+      !(existingRow && poolBaseVault >= basePnl && poolQuoteVault >= quotePnl))) {
     fail("AMM-v4 corrected reserve underflow", pool);
   }
   const poolBase = poolBaseGross - basePnl; const poolQuote = poolQuoteGross - quotePnl;
   const baseReserve = baseIsA ? poolBase : poolQuote; const quoteReserve = baseIsA ? poolQuote : poolBase;
-  return { authority: vaultAuthority, baseReserve, quoteReserve,
-    ...pointDepth(baseReserve, quoteReserve, feeNumerator * 1_000_000n / feeDenominator) };
+  const conditions = poolBase === 0n || poolQuote === 0n ? MIMIR_COND.CP_RATIO_UNDEFINED : 0;
+  return { authority: vaultAuthority, baseReserve, quoteReserve, conditions,
+    ...(conditions !== 0 ? { depth: 0n, pointOnly: true } : pointDepth(baseReserve, quoteReserve, feeNumerator * 1_000_000n / feeDenominator)) };
 }
 
 function pointDepth(baseReserve: bigint, quoteReserve: bigint, feePpm: bigint): Readonly<{ depth: bigint; pointOnly: boolean }> {
@@ -1210,7 +1214,7 @@ function decodePumpFeeConfig(data: Uint8Array, account: Address, expectedBump: n
 }
 
 function decodePumpSwap(
-  roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean,
+  roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean, existingRow: boolean,
 ): Readonly<{ authority: Address; tokenProgram: Address; baseDecimals: number; quoteDecimals: number;
   baseReserve: bigint; quoteReserve: bigint; depth: bigint; adapterVersion: MimirBetaAdapterVersion; token2022Mint: Address | null;
   pointOnly: boolean; effectiveQuote: bigint; quoteTokenProgram: Address; conditions: number; powersMask: number }> {
@@ -1244,7 +1248,7 @@ function decodePumpSwap(
     : decodeExtensionFreeMint(baseMintAccount, poolBaseMint);
   const poolQuote = decodeExtensionFreeMint(quoteMintAccount, poolQuoteMint);
   if (poolQuote.program !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID) fail("Pump mint policy is invalid", pool);
-  if (poolBase.supply === 0n) {
+  if (poolBase.supply === 0n && !existingRow) {
     throw new MimirBetaPoolIneligibleError("PUMPSWAP_POOL_BASE_SUPPLY_ZERO", "PumpSwap pool-native base mint supply is zero; orientation unsupported", pool);
   }
   let adapterVersion: MimirBetaAdapterVersion = 0;
@@ -1295,14 +1299,21 @@ function decodePumpSwap(
   const poolCreatorFee = u64(data, 261);
   canonicalBool(data, 269, "Pump pool creator fee editable", pool);
   const effectiveQuote = poolQuoteReserve + i128(data, 245);
-  if (poolBaseReserve === 0n || effectiveQuote <= 0n || effectiveQuote > U128_MAX) fail("Pump effective/real reserve is invalid", pool);
+  const early = existingRow && effectiveQuote >= 0n && effectiveQuote <= U128_MAX
+    ? conditions | (sourceBaseVault.data[108] === 2 || requiredAccount(roles, "quote-vault").data[108] === 2 ? MIMIR_COND.VAULT_FROZEN : 0) |
+      (poolBaseReserve === 0n || effectiveQuote === 0n ? MIMIR_COND.CP_RATIO_UNDEFINED : poolQuoteReserve === 0n ? MIMIR_COND.DEPTH_BELOW_FLOOR : 0)
+    : 0;
+  if (early === 0 && (poolBaseReserve === 0n || effectiveQuote <= 0n || effectiveQuote > U128_MAX)) fail("Pump effective/real reserve is invalid", pool);
   const spendableQuote = poolQuoteReserve - u64(data, 271) - u64(data, 279);
-  if (poolQuoteReserve === 0n ? spendableQuote < 0n : spendableQuote <= 0n) fail("Pump retained fees exhaust the real quote reserve", pool);
+  if (early === 0 && !(existingRow && spendableQuote === 0n) && (poolQuoteReserve === 0n ? spendableQuote < 0n : spendableQuote <= 0n)) {
+    fail("Pump retained fees exhaust the real quote reserve", pool);
+  }
+  conditions |= early;
   if (poolQuoteReserve === 0n) conditions |= MIMIR_COND.DEPTH_BELOW_FLOOR;
   const marketCapNumerator = effectiveQuote * (isMayhemMode ? 1_000_000_000_000_000n : poolBase.supply);
   if (marketCapNumerator > U256_MAX) fail("Pump market-cap arithmetic overflow", pool);
-  const marketCap = marketCapNumerator / poolBaseReserve;
-  if (marketCap > U128_MAX) fail("Pump market cap is out of range", pool);
+  const marketCap = poolBaseReserve === 0n ? 0n : marketCapNumerator / poolBaseReserve;
+  if (early === 0 && marketCap > U128_MAX) fail("Pump market cap is out of range", pool);
   const selectTier = (tiers: readonly Readonly<{ threshold: bigint; fees: PumpFees }>[]): PumpFees => {
     let selected = tiers[0]!.fees;
     for (const tier of tiers) if (tier.threshold <= marketCap) selected = tier.fees;
@@ -1323,11 +1334,13 @@ function decodePumpSwap(
     creator: isZeroBytes(addressBytes(coinCreator)) ? 0n : selectedCreator }, "Pump effective", pool);
   const aggregatePpm = (effectiveFees.lp + effectiveFees.protocol + effectiveFees.creator) * 100n;
   if (aggregatePpm > 1_000_000n) fail("Pump aggregate fee is out of range", pool);
-  const baseReserve = baseIsA ? poolBaseReserve : spendableQuote;
-  const quoteReserve = baseIsA ? spendableQuote : poolBaseReserve;
+  const executableQuote = spendableQuote < 0n ? 0n : spendableQuote;
+  const baseReserve = baseIsA ? poolBaseReserve : executableQuote;
+  const quoteReserve = baseIsA ? executableQuote : poolBaseReserve;
   return { authority: pool, tokenProgram: baseIsA ? poolBase.program : poolQuote.program,
     baseDecimals: baseIsA ? poolBase.decimals : poolQuote.decimals, quoteDecimals: baseIsA ? poolQuote.decimals : poolBase.decimals,
-    baseReserve, quoteReserve, ...(poolQuoteReserve === 0n ? { depth: 0n, pointOnly: true } : pointDepth(baseReserve, quoteReserve, aggregatePpm)),
+    baseReserve, quoteReserve, ...(poolQuoteReserve === 0n || poolBaseReserve === 0n || executableQuote === 0n
+      ? { depth: 0n, pointOnly: true } : pointDepth(baseReserve, quoteReserve, aggregatePpm)),
     adapterVersion, token2022Mint, effectiveQuote,
     quoteTokenProgram: poolQuote.program, conditions, powersMask };
 }
@@ -1356,7 +1369,7 @@ function pumpSwapBoostDisclosure(vault: MimirBetaCapturedAccount | null, pool: A
       amount = u64(data, 64);
     }
   }
-  return { boostVaultLamports: amount, maxBoostDriftBps: amount * (2n * effectiveQuote + amount) * 10_000n / (effectiveQuote * effectiveQuote) };
+  return { boostVaultLamports: amount, maxBoostDriftBps: effectiveQuote === 0n ? 0n : amount * (2n * effectiveQuote + amount) * 10_000n / (effectiveQuote * effectiveQuote) };
 }
 
 function baseNativeToQuoteNative(amount: bigint, normalizedPrice: bigint, baseDecimals: number, quoteDecimals: number): bigint {
@@ -1366,7 +1379,7 @@ function baseNativeToQuoteNative(amount: bigint, normalizedPrice: bigint, baseDe
 
 async function decodeMeteoraDlmm(
   roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean,
-  baseDecimals: number, quoteDecimals: number, routeableLegacy = false,
+  baseDecimals: number, quoteDecimals: number, routeableLegacy = false, existingRow = false,
 ): Promise<{ authority: Address; depth: bigint; rawQuotePerBaseX64: bigint; conditions: number }> {
   const program = PROGRAMS["meteora-dlmm"]; const active = i32(data, 76); const step = u16(data, 80);
   if (step <= 0 || step > 400) fail("invalid DLMM bin step", pool);
@@ -1394,7 +1407,7 @@ async function decodeMeteoraDlmm(
     return { x: u64(array, offset), y: u64(array, offset + 8), price: u128(array, offset + 16) };
   };
   const rawPrice = meteoraDlmmPriceFromIdX64(active, step); const activeBin = bin(active);
-  const conditions = activeBin.x === 0n && activeBin.y === 0n ? MIMIR_COND.DEPTH_BELOW_FLOOR : 0;
+  let conditions = activeBin.x === 0n && activeBin.y === 0n ? MIMIR_COND.DEPTH_BELOW_FLOOR : 0;
   if (activeBin.price !== 0n && activeBin.price !== rawPrice) fail("DLMM active price mismatch", pool);
   let x = 0n; let y = 0n;
   for (let id = lower; id <= active; id += 1) y = assertU128(y + bin(id).y);
@@ -1406,7 +1419,8 @@ async function decodeMeteoraDlmm(
     : baseNativeToQuoteNative(y, normalized, baseDecimals, quoteDecimals);
   const xQuote = !baseIsA ? x : routeableLegacy ? assertU128(x * rawPrice / Q64)
     : baseNativeToQuoteNative(x, normalized, baseDecimals, quoteDecimals);
-  const depth = min(xQuote, yQuote); if (depth <= 0n && conditions === 0) fail("zero DLMM depth", pool);
+  const depth = min(xQuote, yQuote);
+  if (depth <= 0n && conditions === 0) { if (!existingRow) fail("zero DLMM depth", pool); conditions = MIMIR_COND.DEPTH_BELOW_FLOOR; }
   return { authority: pool, depth, rawQuotePerBaseX64: rawQuotePerBaseX64(rawPrice, baseIsA), conditions };
 }
 
@@ -1504,7 +1518,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     else if (node.role === "orca-oracle") addRole("orca-oracle", node.address);
     else betaError("CAPTURE_PLAN_MISMATCH", "unknown capture plan role", node.address);
   }
-  const pool = actualPlan.pool; const programId = actualPlan.program;
+  const pool = actualPlan.pool; const programId = actualPlan.program; const existingRow = input.existingRow === true;
   const poolAccount = requiredAccount(roles, "pool"); const data = requireEnvelope(poolAccount, pool, programId, descriptor.allocationSize);
   const mintA = key(data, descriptor.mintAOffset); const baseMint = actualPlan.baseMint; const quoteMint = actualPlan.quoteMint;
   const canonicalMint0 = actualPlan.canonicalMint0; const canonicalMint1 = actualPlan.canonicalMint1;
@@ -1614,12 +1628,12 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
       observationState = decoded.observation; baseFees = decoded.baseFees; quoteFees = decoded.quoteFees; depth = 0n; break;
     }
     case "raydium-amm-v4": {
-      const decoded = decodeRaydiumAmmV4(descriptor.programId, roles, pool, data, baseIsA, baseDecimals, quoteDecimals);
+      const decoded = decodeRaydiumAmmV4(descriptor.programId, roles, pool, data, baseIsA, baseDecimals, quoteDecimals, existingRow);
       authority = decoded.authority; depth = decoded.depth; reserveOverride = [decoded.baseReserve, decoded.quoteReserve];
-      pointOnly = decoded.pointOnly; break;
+      pointOnly = decoded.pointOnly; conditions |= decoded.conditions; break;
     }
     case "pumpswap": {
-      const decoded = decodePumpSwap(roles, pool, data, baseIsA); authority = decoded.authority; tokenProgramId = decoded.tokenProgram;
+      const decoded = decodePumpSwap(roles, pool, data, baseIsA, existingRow); authority = decoded.authority; tokenProgramId = decoded.tokenProgram;
       baseDecimals = decoded.baseDecimals; quoteDecimals = decoded.quoteDecimals; depth = decoded.depth;
       adapterVersion = decoded.adapterVersion; token2022Mint = decoded.token2022Mint;
       reserveOverride = [decoded.baseReserve, decoded.quoteReserve]; pointOnly = decoded.pointOnly;
@@ -1651,7 +1665,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
         if (selectedMintAccount.data.length <= 82) betaError("TOKEN_2022_POLICY_UNSUPPORTED", "DLMM V1 requires an extended mint", pool);
         token2022PolicyHash = await computeToken2022ClmmPolicyHash({ mint: selectedMintAccount, vault: selectedVaultAccount });
       }
-      const decoded = await decodeMeteoraDlmm(roles, pool, data, baseIsA, baseDecimals, quoteDecimals); authority = decoded.authority;
+      const decoded = await decodeMeteoraDlmm(roles, pool, data, baseIsA, baseDecimals, quoteDecimals, false, existingRow); authority = decoded.authority;
       depth = decoded.depth; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64; conditions |= decoded.conditions; break;
     }
     case "meteora-damm-v2": {
@@ -1663,12 +1677,17 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
   let baseReserve: bigint; let quoteReserve: bigint;
   if (reserveOverride) [baseReserve, quoteReserve] = reserveOverride;
   else {
-    const grossBase = decodeVault(requiredAccount(roles, "base-vault"), baseVault, baseMint, authority);
-    const grossQuote = decodeVault(requiredAccount(roles, "quote-vault"), quoteVault, quoteMint, authority);
-    if (grossBase <= baseFees || grossQuote <= quoteFees) fail("fees exhaust CPMM reserves", pool);
+    const grossBase = decodeVault(requiredAccount(roles, "base-vault"), baseVault, baseMint, authority, existingRow);
+    const grossQuote = decodeVault(requiredAccount(roles, "quote-vault"), quoteVault, quoteMint, authority, existingRow);
+    if ((grossBase <= baseFees || grossQuote <= quoteFees) && !(existingRow && grossBase >= baseFees && grossQuote >= quoteFees)) {
+      fail("fees exhaust CPMM reserves", pool);
+    }
     baseReserve = grossBase - baseFees; quoteReserve = grossQuote - quoteFees;
+    if (descriptor.family === "raydium-cpmm" && (baseReserve === 0n || quoteReserve === 0n)) conditions |= MIMIR_COND.CP_RATIO_UNDEFINED;
   }
-  if (descriptor.family === "raydium-cpmm") depth = cpmmZeroFeeImmediateUnwindBounds(baseReserve, quoteReserve, 50).capitalRequiredFloor;
+  if (descriptor.family === "raydium-cpmm") {
+    depth = baseReserve === 0n || quoteReserve === 0n ? 0n : cpmmZeroFeeImmediateUnwindBounds(baseReserve, quoteReserve, 50).capitalRequiredFloor;
+  }
   const minLiquidityNative = rangeRawQuotePerBaseX64 === null
     ? descriptor.family === "meteora-damm-v2" ? min(depth, min(baseReserve, quoteReserve)) : min(baseReserve, quoteReserve)
     : min(depth, min(quoteReserve, assertU128((baseReserve * rangeRawQuotePerBaseX64) / Q64)));
@@ -1677,7 +1696,10 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     descriptor.family === "meteora-damm-v2") && (depth <= 0n || minLiquidityNative <= 0n)) {
     conditions |= MIMIR_COND.DEPTH_BELOW_FLOOR;
   }
-  if (conditions === 0 && (minLiquidityNative <= 0n || depth <= 0n)) fail("zero capacity metric", pool);
+  if (conditions === 0 && (minLiquidityNative <= 0n || depth <= 0n)) {
+    if (!existingRow) fail("zero capacity metric", pool);
+    conditions = MIMIR_COND.DEPTH_BELOW_FLOOR;
+  }
   if (roles.size !== actualPlan.allAddresses.length) {
     fail("unexpected capacity closure role", pool);
   }

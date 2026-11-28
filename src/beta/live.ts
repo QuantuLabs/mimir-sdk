@@ -405,7 +405,7 @@ function currentCaptureReadPlan(pool: MimirBetaEligiblePool, descriptor: MimirBe
 
 /** @internal Authenticates the current capture-plan closure and returns its ordered refresh-only accounts. */
 export async function freshDynamicAccounts(pool: MimirBetaEligiblePool, rows: ReadonlyMap<Address, MimirBetaAccount | null>,
-  captureAlreadyRevalidated = false, context?: MimirBetaCaptureReadPlan["context"]): Promise<readonly Address[]> {
+  captureAlreadyRevalidated = false, context?: MimirBetaCaptureReadPlan["context"], existingRow = false): Promise<readonly Address[]> {
   if (pool.creation.adapterType !== 0 && pool.creation.adapterType !== 1 && pool.creation.adapterType !== 3) return [];
   const directPrimary = pool.creation.adapterType === 3 && pool.creation.bindingVariant === "direct" ? rows.get(pool.pool) : null;
   const directActiveIndex = directPrimary && directPrimary.data.length >= 80
@@ -426,7 +426,7 @@ export async function freshDynamicAccounts(pool: MimirBetaEligiblePool, rows: Re
     if (descriptors.length !== 1) betaError("PLAN_STALE", "live-refresh capture descriptor is no longer exact", pool.pool);
     const plan = context ? currentCaptureReadPlan(pool, descriptors[0]!, rows.get(pool.pool), context) : pool.readPlan;
     await decodeMimirBetaCaptureCandidate({ descriptor: descriptors[0]!, pair: { baseMint: pool.baseMint, quoteMint: pool.quoteMint },
-      context: plan.context, expectedPlan: plan, existingFeed: mimirExistingFeedPlan(pool),
+      context: plan.context, expectedPlan: plan, existingFeed: mimirExistingFeedPlan(pool), existingRow,
       accounts: captureRows.map((account, index) => account ?? decodeMimirBetaCaptureRpcAccount(pool.readPlan.allAddresses[index]!, null)) });
   }
   const role = (name: string, index?: string): Address => {
@@ -515,8 +515,9 @@ const mimirCpmmObservationCanonicalEmpty = (d: Uint8Array) => d[8] === 0 && d[9]
 
 /** @internal Exact authenticated adapter tail shared by creation and ordinary live refresh. */
 export async function freshAdapterAccounts(pool: MimirBetaEligiblePool,
-  rows: ReadonlyMap<Address, MimirBetaAccount | null>, captureAlreadyRevalidated = false, context?: MimirBetaCaptureReadPlan["context"]): Promise<readonly Address[]> {
-  const dynamic = await freshDynamicAccounts(pool, rows, captureAlreadyRevalidated, context);
+  rows: ReadonlyMap<Address, MimirBetaAccount | null>, captureAlreadyRevalidated = false, context?: MimirBetaCaptureReadPlan["context"],
+  existingRow = false): Promise<readonly Address[]> {
+  const dynamic = await freshDynamicAccounts(pool, rows, captureAlreadyRevalidated, context, existingRow);
   if (pool.creation.adapterType === 2) {
     const observationAddress = pool.creation.observationState ??
       betaError("PROGRAM_ABI_MISMATCH", "CPMM observation binding is missing", pool.pool);
