@@ -4,7 +4,7 @@ import * as X from "./layout/composite.js";
 import bs58 from "bs58";
 import { betaError } from "../beta/errors.js";
 import * as K from "./layout/classic.js";
-import { v1CompositePrefixLen, V1_COMPOSITE_MAGIC, V1_SNAPSHOT_MAGIC, type V1ClassicFeed, type V1NoticeKind } from "./decoders.js";
+import { isObservedRecord, v1CompositePrefixLen, V1_COMPOSITE_MAGIC, V1_SNAPSHOT_MAGIC, type V1ClassicFeed, type V1NoticeKind } from "./decoders.js";
 import { fromBase64 } from "../beta/bytes.js";
 import type { MimirBetaFinalizedRpc } from "../beta/rpc.js";
 
@@ -103,7 +103,7 @@ export const MIMIR_V1_QUIET_TAIL_SECS = 60n;
  */
 export function mimirV1ClassicQuietStatus(feed: Pick<V1ClassicFeed, "prefix" | "proof"> & Readonly<{ rows: readonly Readonly<{ source: Uint8Array }>[] }>): Readonly<{ sealed: boolean; receipt: boolean; tailSecs: bigint; quiet: boolean }> {
   const sealed = feed.rows.some((r) => new DataView(r.source.buffer, r.source.byteOffset, r.source.byteLength).getUint32(K.SRC_OFFSET_FLAGS, true) === 2);
-  const e = feed.proof?.primary;
+  const e = isObservedRecord(feed.proof) ? undefined : feed.proof?.primary;
   const unix = new DataView(feed.prefix.buffer, feed.prefix.byteOffset, feed.prefix.byteLength).getBigInt64(K.OFFSET_SNAPSHOT_UNIX_TS, true);
   const tailSecs = e && e.flags & 8 ? unix - e.supportEnd : 0n, receipt = ((e?.flags ?? 0) & 16) !== 0;
   return { sealed, receipt, tailSecs, quiet: receipt || tailSecs > MIMIR_V1_QUIET_TAIL_SECS };
