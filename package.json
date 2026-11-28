@@ -1,6 +1,6 @@
 {
   "name": "@quantulabs/mimir-sdk",
-  "version": "0.9.3",
+  "version": "0.9.3-observed.db483e45",
   "description": "TypeScript SDK for Mimir, a Solana oracle: onchain token and index price feeds computed from DEX liquidity pools (Raydium, Orca, Meteora, PumpSwap).",
   "type": "module",
   "main": "dist/cjs/src/root.js",
