@@ -273,14 +273,14 @@ export function encodeEvidence(ev: MimirClassicEvidenceV1): Uint8Array {
 
 /**
  * Strict 256-byte proof decoder. An all-zero proof is the unpublished state and decodes to `null`; so does a well-formed
- * Degraded OBSERVED record (flags exactly 4, version 1, only revision @16, slot @24 and lower/upper @216..248 set), which is not a pricing proof.
+ * Degraded OBSERVED record (flags exactly 4, version 1, only revision @16, slot @24, lower/upper @216..248 and rows @248 set), which is not a pricing proof.
  */
 export function decodeMimirClassicPublicationProof(p: Uint8Array): MimirClassicPublicationProofV1 | null {
   if (p.length !== C.proofLength) return reject("InvalidClassicExecution: proof length");
   if (isZeroBytes(p)) return null;
   const v = dv(p); const flags = v.getUint32(12, true); const version = v.getUint16(8, true);
   if (flags === 4 && version === 1 && v.getUint16(10, true) === C.proofLength && bytesEqual(p.subarray(0, 8), utf8(C.proofMagic)) &&
-      isZeroBytes(p.subarray(32, 216)) && isZeroBytes(p.subarray(248, 256))) return null;
+      isZeroBytes(p.subarray(32, 216)) && isZeroBytes(p.subarray(249, 256))) return null;
   if (!bytesEqual(p.subarray(0, 8), utf8(C.proofMagic)) || (version !== 1 && version !== 2) || v.getUint16(10, true) !== C.proofLength ||
       flags > 3 || (flags & 1) === 0 || !isZeroBytes(p.subarray(version === 2 ? 252 : 248, 256))) {
     return reject("InvalidClassicExecution: proof header");

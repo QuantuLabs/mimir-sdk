@@ -252,6 +252,10 @@ export interface V1ClassicObservedRecord {
   readonly version: number; readonly len: number; readonly flags: number; readonly revision: bigint; readonly slot: bigint;
   /** Q64 quote per base, proof @216 / @232. */
   readonly observedLower: bigint; readonly observedUpper: bigint;
+  /** Rows in the hull, proof @248 bits 0..6. */
+  readonly observedCount: number;
+  /** Proof @248 bit 7: a counted row is a native CLMM/DLMM window row; its band holds that row's window mean ± its base confidence, not the live price. */
+  readonly observedWindowRow: boolean;
   /** The 256 proof bytes. */
   readonly raw: Uint8Array;
 }
@@ -261,7 +265,7 @@ export const isObservedRecord = (proof: V1ClassicProof | V1ClassicObservedRecord
 
 /**
  * True when `proof` is an OBSERVED record usable at `clockSlot`: flags exactly 4, version 1, len 256, revision = prefix @96,
- * slot = prefix @156 = `clockSlot`, every byte outside the header and @216..248 zero, and 0 < lower <= upper.
+ * slot = prefix @156 = `clockSlot`, every byte outside the header and @216..249 zero, and 0 < lower <= upper.
  */
 export function observedBandUsable(proof: V1ClassicProof | V1ClassicObservedRecord | null | undefined, prefix: Uint8Array, clockSlot: bigint): boolean {
   if (!isObservedRecord(proof) || prefix.length < K.OFFSET_OLDEST_SOURCE_ACTIVITY_SLOT + 8) return false;
@@ -269,7 +273,7 @@ export function observedBandUsable(proof: V1ClassicProof | V1ClassicObservedReco
   return proof.flags === K.PROOF_FLAG_OBSERVED && proof.version === K.PROOF_VERSION && proof.len === K.PROOF_LEN && r.length === K.PROOF_LEN &&
     proof.revision === v.getBigUint64(K.OFFSET_SNAPSHOT_REVISION, true) &&
     proof.slot === v.getBigUint64(K.OFFSET_OLDEST_SOURCE_ACTIVITY_SLOT, true) && proof.slot === clockSlot &&
-    isZero(r.subarray(K.P_PRIMARY, K.P_OBS_LOWER)) && isZero(r.subarray(K.P_DUAL, K.PROOF_LEN)) &&
+    isZero(r.subarray(K.P_PRIMARY, K.P_OBS_LOWER)) && isZero(r.subarray(K.P_OBS_COUNT + 1, K.PROOF_LEN)) &&
     proof.observedLower > 0n && proof.observedLower <= proof.observedUpper;
 }
 
@@ -280,7 +284,8 @@ function decodeClassicProof(p: Reader): V1ClassicProof | V1ClassicObservedRecord
   if (len !== K.PROOF_LEN) malformed(`proof len ${len}`);
   const revision = p.u64(K.P_REVISION), slot = p.u64(K.P_SLOT);
   if ((flags & K.PROOF_FLAG_OBSERVED) !== 0) {
-    return { version, len, flags, revision, slot, observedLower: p.u128(K.P_OBS_LOWER), observedUpper: p.u128(K.P_OBS_UPPER), raw: p.bytes(0, K.PROOF_LEN) };
+    return { version, len, flags, revision, slot, observedLower: p.u128(K.P_OBS_LOWER), observedUpper: p.u128(K.P_OBS_UPPER),
+      observedCount: p.u8(K.P_OBS_COUNT) & 0x7f, observedWindowRow: (p.u8(K.P_OBS_COUNT) & K.P_OBS_WINDOW_ROW) !== 0, raw: p.bytes(0, K.PROOF_LEN) };
   }
   return {
     version, len, flags, revision, slot,

@@ -123,7 +123,15 @@ for (const [name, n, s] of [["reference_usdc_cpmm_m0", 1, 0], ["sol_quoted_cpmm_
   const record = (edit?: (b: Uint8Array, v: DataView) => void) => decodeV1ClassicFeed(recordBytes(edit), addr(d, 48));
   const rf = record();
   assert.deepEqual({ ...rf, proof: null }, { ...f, proof: null });
-  assert.deepEqual(rf.proof, { version: 1, len: 256, flags: 4, revision: rev, slot: pslot, observedLower: LO, observedUpper: HI, raw: bytes(recordBytes(), 657, 256) });
+  assert.deepEqual(rf.proof, { version: 1, len: 256, flags: 4, revision: rev, slot: pslot, observedLower: LO, observedUpper: HI,
+    observedCount: 0, observedWindowRow: false, raw: bytes(recordBytes(), 657, 256) });
+  // Rows counted @248 bits 0..6, window-row bit 7: the record decodes and stays usable.
+  for (const [rows, count, windowRow] of [[2, 2, false], [0x82, 2, true], [0x81, 1, true], [0x7f, 127, false]] as const) {
+    const counted = record((b) => { b[657 + 248] = rows; });
+    assert.deepEqual(counted.proof, { ...rf.proof!, observedCount: count, observedWindowRow: windowRow, raw: bytes(recordBytes((b) => { b[657 + 248] = rows; }), 657, 256) }, `rows ${rows}`);
+    assert.equal(observedBandUsable(counted.proof, rf.prefix, pslot), true, `rows ${rows}`);
+    assert.equal(observedBandUsable(record((b) => { b[657 + 248] = rows; b[657 + 249] = 1; }).proof, rf.prefix, pslot), false, `rows ${rows}, byte @249`);
+  }
   assert.ok(isObservedRecord(rf.proof) && !isObservedRecord(f.proof) && !isObservedRecord(null));
   assert.ok(!("converterFeedId" in rf.proof!) && !("primary" in rf.proof!));
   assert.equal(observedBandUsable(rf.proof, rf.prefix, pslot), true);
@@ -142,7 +150,7 @@ for (const [name, n, s] of [["reference_usdc_cpmm_m0", 1, 0], ["sol_quoted_cpmm_
     ["slot", (_: Uint8Array, v: DataView) => v.setBigUint64(681, pslot + 1n, true)],
     ["byte @32", (b: Uint8Array) => { b[657 + 32] = 1; }],
     ["byte @215", (b: Uint8Array) => { b[657 + 215] = 1; }],
-    ["byte @248", (b: Uint8Array) => { b[657 + 248] = 1; }],
+    ["byte @249", (b: Uint8Array) => { b[657 + 249] = 1; }],
     ["byte @255", (b: Uint8Array) => { b[657 + 255] = 1; }],
     ["lower 0", (_: Uint8Array, v: DataView) => { v.setBigUint64(873, 0n, true); v.setBigUint64(881, 0n, true); }],
     ["lower > upper", (_: Uint8Array, v: DataView) => v.setBigUint64(881, 7n, true)],

@@ -166,7 +166,13 @@ assert.equal(decodeMimirClassicPublicationProof(observed), null);
 badProof((_, v) => v.setUint32(12, 5, true), /proof header/, observed);
 badProof((_, v) => v.setUint16(8, 2, true), /proof header/, observed);
 badProof((p) => { p[32] = 1; }, /proof header/, observed);
-badProof((p) => { p[248] = 1; }, /proof header/, observed);
+badProof((p) => { p[249] = 1; }, /proof header/, observed);
+badProof((p) => { p[255] = 1; }, /proof header/, observed);
+for (const rows of [1, 2, 0x82]) {
+  const counted = observed.slice(); counted[248] = rows;
+  assert.equal(decodeMimirClassicPublicationProof(counted), null, `rows ${rows}`);
+  badProof((p) => { p[248] = rows; p[249] = 1; }, /proof header/, observed);
+}
 // R8: converter evidence is slot-coherent: flags 0, no support tuple, counts/floor/age/slots proof-locally coherent.
 badProof((p) => { p[112 + 7] = 8; }, /converter evidence/);
 badProof((p) => { p[112 + 48] = 1; }, /converter evidence/);
