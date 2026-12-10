@@ -39,9 +39,7 @@ export type PoolChoice = { pool: string; venue: string; recipes: RecipeChoice[] 
 export type FeedArgs = { payer: string; ticker: string; baseMint: string; quote: 'USDC' | 'SOL'; pools?: string[]; recipe?: Recipe | Recipe[];
   rpc?: string; wsUrl?: string; buildSwap?: BuildSwap; api?: string; discovery?: 'api' | 'rpc';
   /** `recipe` is the per-family default (not the caller's): a native default that cannot publish a Fresh first price falls back to spot. */
-  autoRecipe?: boolean;
-  /** `false`: a DLMM native-bounded row is not sealed with the quiet bit. */
-  nativeQuiet?: boolean };
+  autoRecipe?: boolean };
 export type StepKind = 'buy-cola' | 'create+price' | 'create' | 'first-price';
 export type PlannedStep = { kind: StepKind; costLamports: bigint };
 /** Ticker tariff in COLA (AdminConfig), burned at CREATE; `totalLamports` excludes it: the buy-cola step buys it with SOL and its review shows the SOL amount. */
@@ -168,7 +166,7 @@ async function context(args: FeedArgs): Promise<Context> {
   const [ata] = await findMimirV1AssociatedTokenAddress(authority, MIMIR_MAINNET_COLLATERAL_MINT);
   const base = { authority, ticker: args.ticker, baseMint: args.baseMint as Address, quoteMint, pools, policy: MIMIR_MAINNET_CLASSIC_POLICY,
     identity: { asset: authority, agentUri: '' } as never, creatorCollateralTokenAccount: ata, variant: 'new' as const,
-    ...(recipes.some((r) => r !== null) ? { recipes } : {}), ...(args.nativeQuiet === false ? { nativeQuiet: false } : {}), ...(quoteMint === SOL_QUOTE_MINT ? { solConversionSourceConfig: MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG } : {}) };
+    ...(recipes.some((r) => r !== null) ? { recipes } : {}), ...(quoteMint === SOL_QUOTE_MINT ? { solConversionSourceConfig: MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG } : {}) };
   return { rpc, rpcUrl, deps, base: base as never, pools, recipes: chosen as Recipe[] };
 }
 

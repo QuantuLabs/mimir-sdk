@@ -10,6 +10,7 @@ import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlanFields, decodeMimirBeta
 import { decodeFeedCollateralLockHeader, decodeFeedSnapshotHeader, decodeMimirBrowserCompositePublication, decodeFeedTwapStateHeader, decodeMimirBrowserCpmmQuietTemporalModuleV2, decodeMimirBrowserDammReserveTemporalModuleV3,
   decodeMimirBrowserSourceRingV1, decodeMimirBrowserSourceTemporalModuleV1 } from "../internal/nativeMonoRefreshCore.js";
 import { decodeMimirCurrentPointModule } from "../internal/currentPointCore.js";
+import { assertMimirAbi1LegacyProgram } from "./abi1Guard.js";
 import { decodeMimirSampledTemporalModule, initialMimirSampledReadiness, mimirSampledClosureFromRing, projectMimirSampledReadiness,
   type MimirSampledReadiness } from "../internal/sampledTemporalCore.js";
 
@@ -559,6 +560,7 @@ export function buildMimirInitFusedClosure(a: Readonly<{
   tag: InitTag; programId: Address; payer: Address; execution: Address; collateralLock: Address; feedId: Uint8Array; layout: MimirInitLayout;
   witnesses: readonly MimirInitSourceWitness[]; beginAccounts: readonly Address[]; beginWritable?: readonly Address[]; sealAccounts: readonly Address[];
 }>): MimirBetaInstruction[] {
+  assertMimirAbi1LegacyProgram(a.programId);
   const { layout, tag } = a;
   if (tag === 88) assertMimirClassicConverterAdmitted(layout.descriptors.slice(layout.componentCount));
   const payer = meta(a.payer, true, true); const exe = meta(a.execution, false, true);
@@ -599,6 +601,7 @@ export function buildMimirInitFusedCompositeClosure(a: Readonly<{
   layout: MimirCompositeExecutionLayout; witnesses: readonly MimirInitSourceWitness[];
   components: readonly MimirInitFusedComponentAccounts[]; converter?: MimirInitFusedConverterAccounts;
 }>): MimirBetaInstruction[] {
+  assertMimirAbi1LegacyProgram(a.programId);
   const { layout } = a;
   if (a.components.length !== layout.componentCount || (a.converter?.sources.length ?? 0) !== layout.converterSourceCount) {
     return reject("CompositeExecutionDefinitionMismatch: account rows");
@@ -679,6 +682,7 @@ export function buildMimirFusedCompositeRefreshInstruction(a: Readonly<{
   componentExternals: readonly (readonly Address[])[]; converterExternals: readonly (readonly Address[])[];
   request: MimirFusedRefreshRequest;
 }>): MimirBetaInstruction {
+  assertMimirAbi1LegacyProgram(a.programId);
   const { layout, request } = a;
   if (request.componentSourceConfigRevisions.length !== layout.componentCount || request.converterRingNewestSlots.length !== layout.converterSourceCount) {
     return reject("CompositeExecutionDefinitionMismatch: CAS width");

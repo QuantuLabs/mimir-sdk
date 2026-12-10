@@ -60,8 +60,9 @@ Program errors keep their numeric code and name. Without program logs, `MimirErr
 
 | Code | Meaning | `retry` |
 |---|---|---|
-| 40 | Mimir is paused: prices, refreshes and creations stop until the admin lifts it. Reads, claims and transfers still work. | later |
+| 40 | Mimir is paused: refresh, new BEGIN/create and final SEAL stop until the admin lifts it. A standalone GROW may append but cannot activate; reads, claims and transfers still work. | later |
 | 131 | A token feed refresh lacks `[payer, System]` while the program charges a refresh fee (an SDK older than 0.10) | now |
 | 132 | Refresh fee out of bounds (admin) | never |
+| 133 | The live classic refresh fee exceeds the signed tag89 cap, or legacy tag89 was used with a nonzero fee. Rebuild from the current Registry; unchanged bytes cannot succeed. | now |
 | 23 | A classic reclaim (tag 91) not signed by the feed's owner | never |
 | 3, 24, 46 | The refresh's window or a source account was refused (`isMimirWindowRefusal`). Rebuild once; the same code on the rebuilt refresh is permanent | now |

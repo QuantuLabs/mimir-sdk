@@ -4673,10 +4673,9 @@ assert.throws(
 const tag89PreRead = (programId: PublicKey) => new TransactionInstruction({ programId, keys: [
   { pubkey: findFeedSnapshotPda(TEST_FEED_ID, programId)[0], isSigner: false, isWritable: true },
   { pubkey: findOracleRegistryPda(0, programId)[0], isSigner: false, isWritable: false },
-  { pubkey: PublicKey.findProgramAddressSync([Buffer.from("classic_execution"), TEST_FEED_ID], programId)[0], isSigner: false, isWritable: true },
 ], data: Buffer.from(encodeMimirFusedClassicData({ feedId: TEST_FEED_ID, declaredMaxSnapshotAge: 5, previousSnapshotRevision: 1n,
   nextSnapshotRevision: 2n, componentCount: 1, sourceSetRevision: 1n, planHash: new Uint8Array(32), converterSourceCount: 0,
-  feedConfigRevision: 1n, ringNewestSlots: [0n] })) });
+  feedConfigRevision: 1n, ringNewestSlots: [0n], maxRefreshFeeLamports: 0n })) });
 const fusedRingsSnapshot = tag89PreRead(MIMIR_PROGRAM_ID);
 assert.throws(
   () => findSourceConfigPda(TEST_FEED_ID, 64),

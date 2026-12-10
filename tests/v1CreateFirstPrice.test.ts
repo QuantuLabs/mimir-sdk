@@ -39,7 +39,8 @@ const createData = new Uint8Array(16 + 313 + 12); createData.set([93, 1, 0]); cr
 createData.set(encodeMimirBetaTicker("MIMIR"), 16 + 313);
 const create: MimirBetaInstruction = { programAddress: program, accounts: [meta(payer, true, true), meta(feed, false, true), meta(ticker, false, true)], data: createData };
 const firstPriceData = (patch: object = {}) => encodeMimirFusedClassicData({ feedId: addressBytes(feedId), declaredMaxSnapshotAge: 150, previousSnapshotRevision: 0n,
-  nextSnapshotRevision: 1n, componentCount: 1, sourceSetRevision: 1n, planHash: new Uint8Array(32), converterSourceCount: 0, feedConfigRevision: 1n, ringNewestSlots: [0n], ...patch });
+  nextSnapshotRevision: 1n, componentCount: 1, sourceSetRevision: 1n, planHash: new Uint8Array(32), converterSourceCount: 0, feedConfigRevision: 1n,
+  ringNewestSlots: [0n], maxRefreshFeeLamports: 0n, ...patch });
 const tag89 = (patch: Partial<MimirBetaInstruction> = {}): MimirBetaInstruction =>
   ({ programAddress: program, accounts: [meta(feed, false, true), meta(registry)], data: firstPriceData(), ...patch });
 

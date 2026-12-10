@@ -43,11 +43,12 @@ for (const s of [1, 5]) {
   // Sample-only keeps new=previous; publish is previous+1. Ring heads are primary then converter.
   for (const [mode, next] of [["sample", 3n], ["publish", 4n]] as const) {
     const request = { feedId, declaredMaxSnapshotAge: 30, previousSnapshotRevision: 3n, nextSnapshotRevision: next, componentCount: 1, sourceSetRevision: 1n,
-      planHash: new Uint8Array(32).fill(3), converterSourceCount: s, feedConfigRevision: 1n, ringNewestSlots: Array.from({ length: w }, (_, r) => BigInt(50 + r)) };
+      planHash: new Uint8Array(32).fill(3), converterSourceCount: s, feedConfigRevision: 1n, ringNewestSlots: Array.from({ length: w }, (_, r) => BigInt(50 + r)),
+      maxRefreshFeeLamports: 0n };
     const ix = buildMimirFusedClassicInstruction({ programId: PROGRAM, snapshot: SNAPSHOT, registry: REGISTRY, execution: EXECUTION, layout,
       primaryExternals: primary.map((r) => r.externals), converterExternals: converter.map((r) => r.externals), request });
     assert.deepEqual([ix.data[0], ix.data.length, ix.data[51], ix.data[92]], [89, 104 + 8 * w, 1, s], mode);
-    assert.deepEqual(decodeMimirFusedClassicData(ix.data), request, `${mode} round-trips`);
+    assert.deepEqual(decodeMimirFusedClassicData(ix.data), { ...request, wireFormat: "legacy" }, `${mode} round-trips`);
     // classic_refresh.rs: snapshot W, registry R, execution W, primary then converter externals; no sysvar for CPMM rows.
     assert.deepEqual(ix.accounts.map((m) => [m.address, m.isWritable]), [[SNAPSHOT, true], [REGISTRY, false], [EXECUTION, true],
       ...[...primary, ...converter].flatMap((r) => r.externals.map((x) => [x, false]))]);

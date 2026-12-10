@@ -113,6 +113,8 @@ assert.equal(capability.manifestSha256, manifestSha);
   assert.throws(() => assertMimirAbi1Capable({ ...packet, cluster: "devnet", capability: main }), /canonical devnet genesis/);
   assert.throws(() => assertMimirAbi1Capable({ ...packet, cluster: "testnet" }), /canonical testnet genesis/);
   assert.doesNotThrow(() => assertMimirAbi1Capable({ ...packet, cluster: "localnet", capability: undefined }));
+  assert.throws(() => assertMimirAbi1Capable({ ...packet, cluster: "localnet", programId: "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR" as Address,
+    capability: undefined }), /ABI1 writer is not available/, "current hBYr rejects before the localnet capability escape");
 }
 
 // Every identity/frozen-field mismatch fails closed.
@@ -632,7 +634,7 @@ const initializer = buildMimirInitFusedCompositeClosure({ programId: PROGRAM, pa
   let built = 0; let simulated = 0;
   const groupM4 = { updates: [], publish: { instructions: [{ programAddress: PROGRAM, accounts: [], data: encodeMimirFusedClassicData({ feedId: new Uint8Array(32).fill(7),
     declaredMaxSnapshotAge: 30, previousSnapshotRevision: 1n, nextSnapshotRevision: 1n, componentCount: 1, sourceSetRevision: 1n, planHash: new Uint8Array(32).fill(3),
-    converterSourceCount: 0, feedConfigRevision: 1n, ringNewestSlots: [0n] }) }],
+    converterSourceCount: 0, feedConfigRevision: 1n, ringNewestSlots: [0n], maxRefreshFeeLamports: 0n }) }],
     abi1: { recipes: [recipe(A)], converterSourceCount: 0 } }, check: {} } as never;
   const standalone = { programId: PROGRAM, payer: roles.payer, cluster: "localnet" as const, target: { kind: "composite", compositeConfig: roles.cfc } as const,
     buildRefreshGroup: async () => { built += 1; return groupM4; }, recentBlockhash: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 9n },

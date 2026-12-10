@@ -62,7 +62,7 @@ export interface MimirV1PreparedRefresh {
   /** Slot of the V1 account read. */
   readonly contextSlot: bigint;
   readonly mode: "publish" | "sample";
-  /** Registry classic refresh fee read for this build (re-read it at signing: the program has no tag89 cap). */
+  /** Registry classic refresh fee authenticated for this build and signed into the tag89 cap; rebuild if it changes. */
   readonly classicRefreshFeeLamports?: number;
   /** Most this refresh charges the payer: the classic fee (tag89 publish), or the tag87 `max_refresh_fee_lamports` cap. */
   readonly refreshFeeLamports?: bigint;
@@ -405,10 +405,10 @@ async function mimirV1RowPlan(connection: Connection, rows: readonly MimirV1Plan
       BigInt(read.context.slot), instruction.programAddress, commitment,
       new MimirBetaSimulationError(mimirBetaSimulationFailure(err, logs, instruction.programAddress, [instruction])), [instruction], pools, cohort);
   };
-  return { vectors, unavailableRows, preparationDrift };
+  return { vectors, unavailableRows, preparationDrift, cohortAccounts: accounts, contextSlot: BigInt(read.context.slot) };
 }
 
-/** tag89 for a V1 Classic feed: one read of the feed account, then the per-row vectors (primary then converter). */
+/** tag89 for a V1 Classic feed: the signed request and row vectors come from the row planner's final coherent cohort. */
 export async function prepareMimirV1ClassicRefresh(connection: Connection, feed: Address, opts: MimirV1RefreshOptions & Readonly<{
   /** Proof `EV_AGE`; default the feed's `max_snapshot_age_slots`. */
   declaredMaxSnapshotAge?: number;
@@ -416,18 +416,30 @@ export async function prepareMimirV1ClassicRefresh(connection: Connection, feed:
   const programId = opts.programId ?? MIMIR_V1_MAINNET_PROGRAM_ID; const mode = opts.mode ?? "publish";
   const commitment = opts.commitment ?? "confirmed";
   const [registry] = await findMimirV1RegistryPda(programId);
-  const [account, registryAccount] = await Promise.all([readProgramAccount(connection, feed, programId, commitment),
-    readProgramAccount(connection, registry, programId, commitment)]);
-  const { classicRefreshFeeLamports } = await decodeMimirBetaRegistryContext(registry, registryAccount.data);
-  const decoded = decodeV1ClassicFeed(account.data, feed);
+  const initial = decodeV1ClassicFeed((await readProgramAccount(connection, feed, programId, commitment)).data, feed);
+  if (initial.header.status !== C.STATUS_ACTIVE) betaError("PLAN_STALE", "V1 Classic feed is not active", feed);
+  const confidence = (feedImage: Uint8Array) => u16(feedImage, K.CFG_OFFSET_MAX_CONFIDENCE_BPS);
+  const initialRows = [...initial.rows.map((r) => ({ ...r, maxConfidenceBps: confidence(initial.definition.feedImage) })),
+    ...(initial.converter?.rows ?? []).map((r) => ({ ...r, maxConfidenceBps: confidence(initial.converter!.definition.feedImage) }))];
+  const { vectors, unavailableRows, preparationDrift, cohortAccounts, contextSlot } =
+    await mimirV1RowPlan(connection, initialRows, initial.memberships, opts, [feed, registry]);
+  const finalFeed = cohortAccounts.get(feed), finalRegistry = cohortAccounts.get(registry);
+  if (!finalFeed || finalFeed.owner !== programId) betaError("ACCOUNT_OWNER_MISMATCH", "final V1 feed cohort account is missing or foreign", feed);
+  if (!finalRegistry || finalRegistry.owner !== programId) betaError("ACCOUNT_OWNER_MISMATCH", "final V1 Registry cohort account is missing or foreign", registry);
+  const decoded = decodeV1ClassicFeed(finalFeed.data, feed);
   if (decoded.header.status !== C.STATUS_ACTIVE) betaError("PLAN_STALE", "V1 Classic feed is not active", feed);
+  if (decoded.header.n !== initial.header.n || decoded.header.s !== initial.header.s ||
+      decoded.header.sourceSetRevision !== initial.header.sourceSetRevision ||
+      !Buffer.from(decoded.feedId).equals(Buffer.from(initial.feedId)) ||
+      !Buffer.from(decoded.header.definitionDigest).equals(Buffer.from(initial.header.definitionDigest))) {
+    betaError("PLAN_STALE", "V1 Classic definition changed during row planning", feed);
+  }
+  const { classicRefreshFeeLamports } = await decodeMimirBetaRegistryContext(registry, finalRegistry.data);
   if (mode === "sample" && decoded.header.s === 0 && decoded.definition.planImage[K.PLAN_OFFSET_MIN_SOURCES]! >= decoded.header.n &&
       decoded.rows.every((r) => r.descriptor.moduleLen === 0)) betaError("INVALID_ARGUMENT", "V1 Classic feed has no sample-eligible row: this feed requires publish", feed);
-  const confidence = (feedImage: Uint8Array) => u16(feedImage, K.CFG_OFFSET_MAX_CONFIDENCE_BPS);
   const rows = [...decoded.rows.map((r) => ({ ...r, maxConfidenceBps: confidence(decoded.definition.feedImage) })),
     ...(decoded.converter?.rows ?? []).map((r) => ({ ...r, maxConfidenceBps: confidence(decoded.converter!.definition.feedImage) }))];
   if (classicRefreshFeeLamports > 0 && !opts.payer) betaError("INVALID_ARGUMENT", "this Mimir program charges a classic refresh fee: pass a payer", feed);
-  const { vectors, unavailableRows, preparationDrift } = await mimirV1RowPlan(connection, rows, decoded.memberships, opts, [feed, registry]);
   const { feedImage, planImage } = decoded.definition;
   const previous = u64(decoded.prefix, K.OFFSET_SNAPSHOT_REVISION);
   const request: MimirFusedClassicRequest = {
@@ -437,12 +449,13 @@ export async function prepareMimirV1ClassicRefresh(connection: Connection, feed:
     planHash: Uint8Array.from(planImage.subarray(K.PLAN_OFFSET_PLAN_HASH, K.PLAN_OFFSET_PLAN_HASH + 32)),
     converterSourceCount: decoded.header.s, feedConfigRevision: u64(feedImage, K.CFG_OFFSET_FEED_CONFIG_REVISION),
     ringNewestSlots: rows.map((r) => u64(r.ring, RING_NEWEST_SLOT)),
+    maxRefreshFeeLamports: mode === "publish" ? BigInt(classicRefreshFeeLamports) : 0n,
     ...(mode === "sample" && opts.exactSample !== true ? { ensureSample: true } : {}),
     ...(mode === "publish" ? { maxReuseAgeSlots: opts.maxReuseAgeSlots ?? MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS } : {}),
   };
   const instruction = buildMimirV1FusedClassicRefreshInstruction({ programId, feed, registry, decoded, sourceAccounts: vectors, request,
     ...(classicRefreshFeeLamports > 0 ? { feePayer: opts.payer! } : {}) });
-  return { instruction, computeUnitLimit: mimirV1RefreshComputeUnitLimit(rows.length), contextSlot: account.slot, mode, unavailableRows, preparationDrift: preparationDrift(instruction),
+  return { instruction, computeUnitLimit: mimirV1RefreshComputeUnitLimit(rows.length), contextSlot, mode, unavailableRows, preparationDrift: preparationDrift(instruction),
     classicRefreshFeeLamports, refreshFeeLamports: mode === "publish" ? BigInt(classicRefreshFeeLamports) : 0n };
 }
 

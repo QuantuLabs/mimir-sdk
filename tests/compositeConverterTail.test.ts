@@ -12,6 +12,7 @@ const pk = (n: number) => new PublicKey(new Uint8Array(32).fill(n));
 const a = (k: PublicKey) => k.toBase58() as Address;
 const feed = Buffer.alloc(32, 31);
 const program = new PublicKey(K.MIMIR_MAINNET_PROGRAM_ID.toBytes());
+const HBYR = "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR" as Address;
 const [registry] = P.findOracleRegistryPda(0, program), [adminConfig] = P.findAdminConfigPda(1, program);
 const [snapshot] = P.findCompositeSnapshotPda(feed, program), [configAddress] = P.findCompositeFeedConfigPda(feed, program);
 const [feeVault] = P.findFeedFeeVaultPda(feed, program);
@@ -70,6 +71,19 @@ const admittedIx = buildMimirFusedCompositeRefreshInstruction({ programId: a(pro
   request: { compositeFeedId: feed, expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, componentSourceConfigRevisions: [1n],
     maxRefreshFeeLamports: 1_000n, componentRingNewestSlots: [0n], converterRingNewestSlots: [0n, 0n, 0n] } });
 assert.equal(admittedIx.data[0], 87);
+assert.throws(() => buildMimirFusedCompositeRefreshInstruction({ programId: HBYR, payer: a(pk(42)), compositeSnapshot: a(snapshot),
+  compositeConfig: a(configAddress), registry: a(registry), adminConfig: a(adminConfig), feeVault: a(feeVault), treasury: a(pk(51)), execution: a(execution),
+  layout: mimirCompositeExecutionLayout([cpmm], []), componentExternals: [ext(100, 4)], converterExternals: [],
+  request: { compositeFeedId: feed, expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
+    componentSourceConfigRevisions: [1n], maxRefreshFeeLamports: 1_000n, componentRingNewestSlots: [0n], converterRingNewestSlots: [] } }),
+  /ABI1 writer is not available/, "current hBYr tag87 writer");
+assert.throws(() => buildMimirInitFusedCompositeClosure({ programId: HBYR, payer: a(pk(42)), execution: a(execution), collateralLock: a(pk(43)),
+  compositeConfig: a(configAddress), registry: a(registry), compositeFeedId: feed, layout: mimirCompositeExecutionLayout([cpmm], []), witnesses: [],
+  components: [{ sourceConfig: a(pk(60)), feedConfig: a(pk(61)), sourcingPlan: a(pk(62)), externals: ext(100, 4) }] }),
+  /ABI1 writer is not available/, "current hBYr tag88 writer");
+assert.throws(() => buildMimirInitFusedClosure({ tag: 88, programId: HBYR, payer: a(pk(42)), execution: a(execution), collateralLock: a(pk(43)),
+  feedId: feed, layout: mimirCompositeExecutionLayout([cpmm], []), witnesses: [], beginAccounts: [a(configAddress)], sealAccounts: [] }),
+  /ABI1 writer is not available/, "current hBYr generic init writer");
 // The exported tag-87 and tag-88 builders refuse unadmitted converters themselves, before any instruction exists.
 const typed = (e: unknown) => (e as { code?: string }).code === "CLASSIC_CONVERTER_UNSUPPORTED";
 for (const [label, r] of [["CPMM native", { ...base, adapterType: 2, externalWidth: 5 }], ["CPMM spot", { ...base, adapterType: 2, externalWidth: 4 }],

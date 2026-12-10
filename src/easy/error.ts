@@ -114,7 +114,7 @@ let classify: Classify = (error, options) => {
   const code = parseInt(custom[1]!, 16), retry = retryOfProgramCode(code);
   return new MimirError(code, `Mimir program error ${code} (Custom${code})`, retry, { name: `Custom${code}`, cause: error });
 };
-const NOW_CODES = new Set([3, 15, 24, 46, 50, 56, 59, 131]), LATER_CODES = new Set([16, 28, 29, 30, 31, 32, 33, 40, 93, 129, 130]);
+const NOW_CODES = new Set([3, 15, 24, 46, 50, 56, 59, 131, 133]), LATER_CODES = new Set([16, 28, 29, 30, 31, 32, 33, 40, 93, 129, 130]);
 /** @internal The retry of a Mimir program error number. */
 export const retryOfProgramCode = (code: number): MimirRetry => NOW_CODES.has(code) ? "now" : code === 14 ? "after-refresh" : LATER_CODES.has(code) ? "later" : "never";
 /** @internal */

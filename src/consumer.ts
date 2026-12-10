@@ -1,9 +1,10 @@
 import {
   PublicKey,
+  SYSVAR_INSTRUCTIONS_PUBKEY,
   TransactionInstruction,
 } from "@solana/web3.js";
 import { MIMIR_FUSED_COMPOSITE_TAG } from "./constants.js";
-import { MIMIR_FUSED_CLASSIC_TAG } from "./beta/classicExecution.js";
+import { decodeMimirFusedClassicData, MIMIR_FUSED_CLASSIC_TAG } from "./beta/classicExecution.js";
 import {
   freshCanonicalAuthority,
   freshPublicKey,
@@ -173,25 +174,50 @@ function assertMimirInstruction(
   }
 }
 
-/** The only classic producer is the immediately preceding tag-89 publish (`new=previous+1`) over the canonical snapshot/execution pair. */
+/** The only current classic producer is the immediately preceding V1 tag-89 publish over `[feed, Registry, vectors...]`. */
 function tryDerive(derive: () => PublicKey): PublicKey | null {
   try { return derive(); } catch { return null; }
 }
 
 function assertClassicProducer(instruction: TransactionInstruction, snapshot: PublicKey, programId: PublicKey): void {
   assertMimirInstruction(instruction, programId);
-  const d = instruction.data; const w = (d[51] ?? 0) + (d[92] ?? 0);
-  const feedId = d.subarray(1, 33);
-  const view = new DataView(d.buffer, d.byteOffset, d.byteLength);
-  if (d[0] !== MIMIR_FUSED_CLASSIC_TAG || d.length < 104 || d.length !== 104 + 8 * w || instruction.keys.length < 3 ||
-      view.getBigUint64(43, true) !== view.getBigUint64(35, true) + 1n ||
+  const d = Uint8Array.from(instruction.data);
+  let decoded: ReturnType<typeof decodeMimirFusedClassicData>;
+  try { decoded = decodeMimirFusedClassicData(d); } catch { throw new Error("InvalidMimirAtomicRefreshInstruction"); }
+  const feedId = decoded.feedId, keys = instruction.keys;
+  if (d[0] !== MIMIR_FUSED_CLASSIC_TAG || decoded.nextSnapshotRevision !== decoded.previousSnapshotRevision + 1n || keys.length < 2 ||
       !tryDerive(() => findFeedSnapshotPda(feedId, programId)[0])?.equals(snapshot) ||
-      !tryDerive(() => findOracleRegistryPda(0, programId)[0])?.equals(instruction.keys[1]!.pubkey) ||
-      !tryDerive(() => PublicKey.findProgramAddressSync([Buffer.from("classic_execution"), feedId], programId)[0])?.equals(instruction.keys[2]!.pubkey) ||
-      instruction.keys.some((meta, index) => meta.isSigner || meta.isWritable !== (index === 0 || index === 2))) {
+      !tryDerive(() => findOracleRegistryPda(0, programId)[0])?.equals(keys[1]!.pubkey)) {
     throw new Error("InvalidMimirAtomicRefreshInstruction");
   }
-  assertInstructionMeta(instruction, 0, snapshot, true);
+  const feedMeta = keys[0]!, registryMeta = keys[1]!;
+  if (!feedMeta.pubkey.equals(snapshot) || feedMeta.isSigner || !feedMeta.isWritable || registryMeta.isSigner || registryMeta.isWritable) {
+    throw new Error("InvalidMimirAtomicRefreshInstruction");
+  }
+  let bodyEnd = keys.length;
+  const last = keys.at(-1);
+  if (last?.pubkey.equals(SYSTEM_PROGRAM_ID)) {
+    const payer = keys.at(-2);
+    if (!payer || !payer.isSigner || !payer.isWritable || last.isSigner || last.isWritable) {
+      throw new Error("InvalidMimirAtomicRefreshInstruction");
+    }
+    bodyEnd -= 2;
+    if (bodyEnd < 2 || keys.slice(0, bodyEnd).some((meta) => meta.pubkey.equals(payer.pubkey)) || payer.pubkey.equals(SYSTEM_PROGRAM_ID)) {
+      throw new Error("InvalidMimirAtomicRefreshInstruction");
+    }
+  }
+  const retiredExecution = tryDerive(() => PublicKey.findProgramAddressSync([Buffer.from("classic_execution"), feedId], programId)[0]);
+  let sawInstructions = false;
+  for (let i = 2; i < bodyEnd; i++) {
+    const meta = keys[i]!;
+    if (meta.isSigner || meta.isWritable || meta.pubkey.equals(SYSTEM_PROGRAM_ID) || retiredExecution?.equals(meta.pubkey)) {
+      throw new Error("InvalidMimirAtomicRefreshInstruction");
+    }
+    if (meta.pubkey.equals(SYSVAR_INSTRUCTIONS_PUBKEY)) {
+      if (sawInstructions || i !== bodyEnd - 1) throw new Error("InvalidMimirAtomicRefreshInstruction");
+      sawInstructions = true;
+    }
+  }
 }
 
 function assertSnapshotAtomicPreReadInstructions(

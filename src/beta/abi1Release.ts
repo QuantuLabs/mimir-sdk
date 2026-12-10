@@ -10,11 +10,12 @@ import type { MimirRefreshGroup, MimirRefreshTarget } from "./refreshPlanner.js"
 import type { MimirBetaUnsignedTransaction } from "./review.js";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
 import type { MimirBetaInstruction } from "./types.js";
+import { assertMimirAbi1LegacyProgram } from "./abi1Guard.js";
 
 import { deriveMimirBetaCanonicalPdas, deriveMimirBetaPda } from "./abi.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { decodeMimirCompositeConfig } from "./codecs.js";
-import { decodeMimirBetaAdminContext } from "./context.js";
+import { decodeMimirBetaAdminContext, decodeMimirBetaRegistryContext } from "./context.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { decodeFeedSnapshotHeader, decodeMimirBrowserCompositeSnapshotHeader, MIMIR_NATIVE_CLOCK_ADDRESS,
   mimirExecutableGenerationPins, verifyOrcaExecutableGeneration, verifyDammExecutableGeneration, verifyCpmmExecutableGeneration,
@@ -355,8 +356,9 @@ async function standaloneCohortAddresses(ix: MimirBetaInstruction, recipes: read
   const producer = standaloneProducer(ix); const programId = ix.programAddress; const id = ix.data.slice(1, 33);
   const bound = await Promise.all((producer.executionKind === "classic" ? ["feed_snapshot"] : ["composite_feed_config", "composite_snapshot"])
     .map(async (seed) => (await deriveMimirBetaPda({ programId, seed, values: [id] }))[0]));
+  const canonical = await deriveMimirBetaCanonicalPdas(programId);
   return [...ix.accounts.slice(producer.executionKind === "classic" ? 3 : 9).map((m) => m.address), ...bound,
-    ...(producer.executionKind === "classic" ? [] : [(await deriveMimirBetaCanonicalPdas(programId)).admin[0]]),
+    ...(producer.executionKind === "classic" ? [canonical.registry[0]] : [canonical.admin[0]]),
     ...(recipes.some((r) => r.externalWidth > r.bindingWidth && r.adapterType <= 3) ? [MIMIR_NATIVE_CLOCK_ADDRESS] : [])];
 }
 
@@ -382,8 +384,19 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
   if (!state.active || state.bump !== bump) mismatch("inactive execution or bump");
   const rows = "primary" in state ? [...state.primary, ...(state.converter?.sources ?? [])] : [...state.components, ...(state.converter?.sources ?? [])];
   const recipes = state.layout.descriptors;
-  const expectedCount = fixedCount + recipes.reduce((n, r) => n + r.externalWidth, 0) + (recipes.some((r) => r.requiresInstructionsSysvar) ? 1 : 0);
-  if (ix.accounts.length !== expectedCount || state.componentCount !== producer.n || state.converterSourceCount !== producer.s) mismatch("producer account or row count");
+  const expectedBaseCount = fixedCount + recipes.reduce((n, r) => n + r.externalWidth, 0) + (recipes.some((r) => r.requiresInstructionsSysvar) ? 1 : 0);
+  const classicWire = producer.executionKind === "classic" ? decodeMimirFusedClassicData(ix.data) : null;
+  if (ix.accounts.length !== expectedBaseCount) {
+    mismatch("producer account or row count");
+  }
+  if (state.componentCount !== producer.n || state.converterSourceCount !== producer.s) mismatch("producer account or row count");
+  if (classicWire) {
+    if (ix.accounts[1]!.address !== canonical.registry[0]) mismatch("classic registry PDA");
+    const registry = await decodeMimirBetaRegistryContext(canonical.registry[0], (await owned(canonical.registry[0], 128)).data);
+    if (classicWire.wireFormat !== "legacy" || registry.classicRefreshFeeLamports !== 0) {
+      mismatch("historical ABI1 tag-89 requires legacy wire and zero registry fee");
+    }
+  }
   prefetch(execution, await standaloneCohortAddresses(ix, recipes));
   let cursor = fixedCount;
   const vectors = [] as Address[][];
@@ -414,9 +427,9 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
     if (!bytesEqual(state.feedId, id) || state.snapshot !== snapshot) mismatch("classic feed/snapshot binding");
     const snap = decodeFeedSnapshotHeader((await owned(snapshot, 512)).data);
     if (!bytesEqual(snap.feedId, id) || bytesAddress(snap.feedConfig) !== feedConfig) mismatch("classic public snapshot binding");
-    const wire = decodeMimirFusedClassicData(ix.data);
+    const wire = classicWire!;
     const current = mimirFusedClassicRequest({ state, snapshotRevision: snap.snapshotRevision, mode: producer.action, declaredMaxSnapshotAge: wire.declaredMaxSnapshotAge,
-      maxReuseAgeSlots: wire.maxReuseAgeSlots ?? 0 });
+      maxReuseAgeSlots: wire.maxReuseAgeSlots ?? 0, maxRefreshFeeLamports: wire.maxRefreshFeeLamports });
     rebuilt = buildMimirFusedClassicInstruction({ programId, snapshot, registry: canonical.registry[0], execution, layout: state.layout,
       primaryExternals: vectors.slice(0, producer.n), converterExternals: vectors.slice(producer.n),
       request: producer.action === "publish" ? { ...current, ...publishFloors(wire.previousSnapshotRevision, current.previousSnapshotRevision,
@@ -473,7 +486,8 @@ async function authenticateStandaloneProducer(ix: MimirBetaInstruction, payer: A
       registry: canonical.registry[0], adminConfig: canonical.admin[0], feeVault, treasury: admin.feeTreasury, execution, layout: state.layout,
       componentExternals: vectors.slice(0, producer.n), converterExternals: vectors.slice(producer.n), request });
   }
-  if (!bytesEqual(rebuilt.data, ix.data) || rebuilt.accounts.some((m, i) => m.address !== ix.accounts[i]!.address ||
+  const dataMatches = bytesEqual(rebuilt.data, ix.data);
+  if (!dataMatches || rebuilt.accounts.length !== ix.accounts.length || rebuilt.accounts.some((m, i) => m.address !== ix.accounts[i]!.address ||
       m.isSigner !== ix.accounts[i]!.isSigner || m.isWritable !== ix.accounts[i]!.isWritable)) mismatch("authenticated producer bytes/metas");
   return { recipes, converterSourceCount: state.converterSourceCount };
 }
@@ -501,6 +515,7 @@ function assertStandaloneMetadata(claim: Readonly<{ recipes: readonly MimirFused
  */
 export function assertMimirAbi1Capable(args: Readonly<{ cluster: string; programId: Address; capability?: MimirAbi1Capability;
   recipes: readonly MimirFusedRecipe[]; releaseRecipeScope?: boolean } & MimirCapabilityPacketV1>): void {
+  assertMimirAbi1LegacyProgram(args.programId);
   if (args.releaseRecipeScope) assertMimirAbi1ReleaseRecipeScope(args.capability, args.recipes);
   if (args.cluster === "localnet") return;
   if (!args.capability || args.capability.manifest.programId !== args.programId) mismatch("no verified capability manifest for this program");

@@ -31,6 +31,7 @@ const { buildMimirInitFusedClassicClosure, deriveMimirClassicRecipe, encodeMimir
   decodeMimirClassicExecution } = await import("../src/beta/classicExecution.js");
 const { classicExecutionImageFromSeal, sealClassicExecution, validRingV1 } = await import("./fixtures/compositeExecutionImage.js");
 const { hex, sha256 } = await import("../src/beta/bytes.js");
+const { buildTestOracleRegistryHeader } = await import("../src/fixtures.js");
 
 // Tag-90 creation closure for one AMM-v4 sampled (mode 4) primary row; SEAL is what the image below materializes.
 const amm = deriveMimirClassicRecipe({ role: "primary", adapterType: 4, adapterVersion: 0, externalWidth: 8, temporalModuleVersion: 4, minSlotGap: 1 });
@@ -47,7 +48,9 @@ assert.equal(layout.exactLength, 4_191);
 const accounts = new Map<string, Uint8Array>();
 const exec = sealClassicExecution(classicExecutionImageFromSeal(closure[1]!.data, b58(snapshot)), b58(program), b58(execution));
 const snap = new Uint8Array(512);
-accounts.set(b58(execution), exec); accounts.set(b58(snapshot), snap); accounts.set(b58(pda("feed_config", FEED)), Uint8Array.from([...new Uint8Array(16), ...FEED]));
+const registry = b58(pda("mimir_registry", [0, 0])), registryData = buildTestOracleRegistryHeader();
+accounts.set(b58(execution), exec); accounts.set(b58(snapshot), snap); accounts.set(registry, registryData);
+accounts.set(b58(pda("feed_config", FEED)), Uint8Array.from([...new Uint8Array(16), ...FEED]));
 const info = (key: PublicKey) => accounts.has(key.toBase58()) ? { owner: program, executable: false, lamports: 1, data: Buffer.from(accounts.get(key.toBase58())!) } : null;
 let simulatedPost: Uint8Array | null = null;
 const connection = { getAccountInfo: async (key: PublicKey) => info(key), getMultipleAccountsInfo: async (keys: PublicKey[]) => keys.map(info),
@@ -73,6 +76,10 @@ assert.deepEqual(s89.accounts.slice(0, 3).map((m: { address: string }) => m.addr
 assert.deepEqual(s89.accounts.slice(3).map((m: { address: string }) => m.address), [...ext(8), "Sysvar1nstructions1111111111111111111111111"],
   "A2 §5: mode 4 requires the trailing Instructions sysvar");
 assert.equal(metas(s89), ["W", "R", "W", ...ext(8).map(() => "R"), "R"].join(","));
+const chargedRegistry = Uint8Array.from(registryData); new DataView(chargedRegistry.buffer).setUint32(90, 1, true); accounts.set(registry, chargedRegistry);
+await assert.rejects(builder.classicSample!(feedConfig), (error: Error & { code?: string }) =>
+  error.code === "PROGRAM_ABI_MISMATCH" && /zero Registry refresh fee/.test(error.message));
+accounts.set(registry, registryData);
 
 // 2. Sample-only advanced the private ring; the module has matured (it stays A1.1-absent here), so the next unit publishes 0 -> 1 with the new ring CAS.
 const ready = Uint8Array.from(exec); matured = true;

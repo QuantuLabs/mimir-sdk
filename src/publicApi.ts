@@ -20,6 +20,7 @@ export * from "./v0Alt.js";
 export * from "./refreshGroup.js";
 export * from "./creationExecutionInventoryEnvelope.js";
 export * from "./collateralOutputV1.js";
+/** @deprecated Exact legacy ABI1 API. It deterministically refuses the current hBYr V1 deployment; use `prepareMimirV1ClassicRefresh`. */
 export { prepareMimirBetaClassicRefresh } from "./beta/live.js";
 export type { PrepareMimirBetaClassicRefreshArgs } from "./beta/live.js";
 export { selectMimirDammTemporalVersion } from "./internal/nativeMonoRefreshCore.js";

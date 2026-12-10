@@ -5,10 +5,11 @@ import { buildTestSnapshotHeader, defaultTestSnapshotPolicy } from "../src/fixtu
 import { decodeFeedSnapshotHeader, decodeVerifySnapshotReturnData, encodeVerifySnapshotData, verifySnapshotHeader } from "../src/index.js";
 
 const sample = { feedId: new Uint8Array(32).fill(1), declaredMaxSnapshotAge: 150, previousSnapshotRevision: 4n, nextSnapshotRevision: 4n,
-  componentCount: 1, sourceSetRevision: 1n, planHash: new Uint8Array(32).fill(2), converterSourceCount: 0, feedConfigRevision: 1n, ringNewestSlots: [9n] };
+  componentCount: 1, sourceSetRevision: 1n, planHash: new Uint8Array(32).fill(2), converterSourceCount: 0, feedConfigRevision: 1n,
+  ringNewestSlots: [9n], maxRefreshFeeLamports: 0n };
 const exact = encodeMimirFusedClassicData(sample); const ensure = encodeMimirFusedClassicData({ ...sample, ensureSample: true });
 assert.deepEqual([exact[93], ensure[93]], [0, 1]);
-assert.deepEqual(decodeMimirFusedClassicData(ensure), { ...sample, ensureSample: true });
+assert.deepEqual(decodeMimirFusedClassicData(ensure), { ...sample, ensureSample: true, wireFormat: "capped" });
 assert.equal(decodeMimirFusedClassicData(exact).ensureSample, undefined);
 assert.throws(() => encodeMimirFusedClassicData({ ...sample, nextSnapshotRevision: 5n, ensureSample: true }));
 assert.throws(() => decodeMimirFusedClassicData(Uint8Array.from(ensure, (b, i) => i === 93 ? 2 : b)));

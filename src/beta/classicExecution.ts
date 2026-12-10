@@ -13,6 +13,7 @@ import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "./deployment.js";
 import { betaError } from "./errors.js";
 import { decodeMimirBetaLiveFeed, decodeMimirBetaLivePlanFields, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import type { MimirBetaInstruction } from "./types.js";
+import { assertMimirAbi1LegacyProgram } from "./abi1Guard.js";
 
 /** A2 fused classic publication: tag 89 sample/publish, tag 90 BEGIN/GROW/SEAL. Tags 59/60/77/82/83 are deleted and never reused. */
 export const MIMIR_FUSED_CLASSIC_TAG = 89;
@@ -213,8 +214,6 @@ export interface MimirClassicEvidenceV1 {
   readonly minRingNewestSlot: bigint; readonly quietLastRefresh: bigint; readonly quietIntervalEnd: bigint; readonly quietIntervalEndSlot: bigint;
   readonly quietWidthBps: number; readonly sampledBandBps: number; readonly sampledCloseDeviationBps: number;
   readonly supportStart: bigint; readonly supportEnd: bigint; readonly nativeFloor: bigint;
-  /** EV_NATIVE_QUIET (0x10, with common support only): this Fresh publication priced a DLMM row through the quiet path. */
-  readonly nativeQuiet?: boolean;
 }
 export const MIMIR_CLASSIC_DUAL_PROFILE = "DUAL_NATIVE_POINT_V1" as const;
 const DUAL_MODES = [undefined, "NATIVE", "CURRENT_POINT"] as const;
@@ -244,8 +243,8 @@ export function decodeEvidence(e: Uint8Array): MimirClassicEvidenceV1 {
     minRingNewestSlot: v.getBigUint64(8, true), quietLastRefresh: v.getBigInt64(16, true), quietIntervalEnd: v.getBigInt64(24, true),
     quietIntervalEndSlot: v.getBigUint64(32, true), quietWidthBps: v.getUint16(40, true), sampledBandBps: v.getUint16(42, true),
     sampledCloseDeviationBps: v.getUint16(44, true), supportStart: v.getBigInt64(48, true), supportEnd: v.getBigInt64(56, true),
-    nativeFloor: v.getBigUint64(64, true) | (v.getBigUint64(72, true) << 64n), ...(f & 16 ? { nativeQuiet: true } : {}) };
-  if (f > 31 || (f & 16 && (f & 15) !== 8) || e[46] !== 0 || e[47] !== 0) reject("InvalidClassicExecution: evidence reserved bits");
+    nativeFloor: v.getBigUint64(64, true) | (v.getBigUint64(72, true) << 64n) };
+  if (f > 15 || e[46] !== 0 || e[47] !== 0) reject("InvalidClassicExecution: evidence reserved bits");
   const u32 = 0xffff_ffffn;
   if (ev.point) {
     if (f !== 4 || !isZeroBytes(e.subarray(16, 64))) reject("InvalidClassicExecution: point evidence carries duration fields");
@@ -262,7 +261,7 @@ export function encodeEvidence(ev: MimirClassicEvidenceV1): Uint8Array {
   if (!isU(ev.declaredWireAge, 0xffff) || !u64ok(ev.minRingNewestSlot) || ev.nativeFloor < 0n || ev.nativeFloor > U128_MAX) reject("InvalidClassicExecution: evidence field");
   v.setUint16(0, ev.declaredWireAge, true);
   out.set([ev.configuredSourceCount, ev.publishedK, ev.effectiveK, ev.venueCount, ev.correlationDomainCount,
-    (ev.quiet ? 1 : 0) | (ev.sampled ? 2 : 0) | (ev.point ? 4 : 0) | (ev.commonSupport ? 8 : 0) | (ev.nativeQuiet ? 16 : 0)], 2);
+    (ev.quiet ? 1 : 0) | (ev.sampled ? 2 : 0) | (ev.point ? 4 : 0) | (ev.commonSupport ? 8 : 0)], 2);
   v.setBigUint64(8, ev.minRingNewestSlot, true); v.setBigInt64(16, ev.quietLastRefresh, true); v.setBigInt64(24, ev.quietIntervalEnd, true);
   v.setBigUint64(32, ev.quietIntervalEndSlot, true); v.setUint16(40, ev.quietWidthBps, true); v.setUint16(42, ev.sampledBandBps, true);
   v.setUint16(44, ev.sampledCloseDeviationBps, true); v.setBigInt64(48, ev.supportStart, true); v.setBigInt64(56, ev.supportEnd, true);
@@ -560,6 +559,7 @@ export function buildMimirInitFusedClassicClosure(a: Readonly<{
   primary: readonly MimirInitClassicRowAccounts[];
   converter?: Readonly<{ feedConfig: Address; sourcingPlan: Address; sources: readonly MimirInitClassicRowAccounts[] }>;
 }>): MimirBetaInstruction[] {
+  assertMimirAbi1LegacyProgram(a.programId);
   const { layout } = a;
   if (a.primary.length !== layout.componentCount || (a.converter?.sources.length ?? 0) !== layout.converterSourceCount) {
     return reject("ClassicExecutionDefinitionMismatch: account rows");
@@ -597,22 +597,35 @@ export interface MimirFusedClassicRequest {
   readonly feedConfigRevision: bigint;
   /** Private-ring newest slots, primary then converter. Publish or ensure-sample: per-row lower bounds. Exact sample-only: exact. */
   readonly ringNewestSlots: readonly bigint[];
+  /** Signed cap for the authenticated registry fee. Sample-only is canonical only with zero. */
+  readonly maxRefreshFeeLamports: bigint;
   /** Sample-only byte 93 = 1: a row already sampled past its floor is kept (no write), others sample from the actual predecessor. */
   readonly ensureSample?: boolean;
   /** Publish bytes 94..96: reuse a fresh publication only while `clock - snapshot_slot <= maxReuseAgeSlots` (capped at the max snapshot age). Absent = 0 = same slot only. */
   readonly maxReuseAgeSlots?: number;
 }
 
-export function encodeMimirFusedClassicData(r: MimirFusedClassicRequest): Uint8Array {
+export type MimirDecodedFusedClassicRequest = MimirFusedClassicRequest & Readonly<{
+  /** Legacy is decode-only compatibility and is admitted on chain only while the authenticated registry fee is zero. */
+  wireFormat: "legacy" | "capped";
+}>;
+
+function validateMimirFusedClassicRequest(r: MimirFusedClassicRequest): number {
   const w = r.componentCount + r.converterSourceCount;
   if (!isU(r.componentCount, 5) || r.componentCount < 1 || !isU(r.converterSourceCount, 5) || r.ringNewestSlots.length !== w ||
       !isU(r.declaredMaxSnapshotAge, 0xffff) || r.declaredMaxSnapshotAge === 0 || !u64ok(r.previousSnapshotRevision) || !u64ok(r.nextSnapshotRevision) ||
       (r.nextSnapshotRevision !== r.previousSnapshotRevision && r.nextSnapshotRevision !== r.previousSnapshotRevision + 1n) ||
       !u64ok(r.sourceSetRevision) || !u64ok(r.feedConfigRevision) || !(r.planHash instanceof Uint8Array) || r.planHash.length !== 32 ||
       r.ringNewestSlots.some((x) => !u64ok(x)) || (r.ensureSample === true && r.nextSnapshotRevision !== r.previousSnapshotRevision) ||
-      !isU(r.maxReuseAgeSlots ?? 0, 0xffff)) {
+      !isU(r.maxReuseAgeSlots ?? 0, 0xffff) || !u64ok(r.maxRefreshFeeLamports) ||
+      (r.nextSnapshotRevision === r.previousSnapshotRevision && r.maxRefreshFeeLamports !== 0n)) {
     return reject("InvalidInstruction: tag-89 CAS request");
   }
+  return w;
+}
+
+function encodeMimirFusedClassicBase(r: MimirFusedClassicRequest): Uint8Array {
+  const w = validateMimirFusedClassicRequest(r);
   const out = concatBytes(u8(MIMIR_FUSED_CLASSIC_TAG), feedId32(r.feedId), le(2, r.declaredMaxSnapshotAge), le(8, r.previousSnapshotRevision),
     le(8, r.nextSnapshotRevision), u8(r.componentCount), le(8, r.sourceSetRevision), r.planHash, u8(r.converterSourceCount), u8(r.ensureSample ? 1 : 0), le(2, r.maxReuseAgeSlots ?? 0),
     le(8, r.feedConfigRevision), ...r.ringNewestSlots.map((x) => le(8, x)));
@@ -620,16 +633,33 @@ export function encodeMimirFusedClassicData(r: MimirFusedClassicRequest): Uint8A
   return out;
 }
 
-export function decodeMimirFusedClassicData(d: Uint8Array): MimirFusedClassicRequest {
+/** Canonical current-program tag89 encoder: the signed fee cap follows every row head. */
+export function encodeMimirFusedClassicData(r: MimirFusedClassicRequest): Uint8Array {
+  const w = r.componentCount + r.converterSourceCount;
+  const out = concatBytes(encodeMimirFusedClassicBase(r), le(8, r.maxRefreshFeeLamports));
+  if (out.length !== 112 + 8 * w) return reject("InvalidInstruction: tag-89 length");
+  return out;
+}
+
+/** Exact historical ABI1 wire. Old programs have no signed fee cap or fee-payer tail. */
+function encodeMimirLegacyFusedClassicData(r: MimirFusedClassicRequest): Uint8Array {
+  if (r.maxRefreshFeeLamports !== 0n) return reject("InvalidInstruction: legacy tag-89 requires a zero refresh fee");
+  return encodeMimirFusedClassicBase(r);
+}
+
+export function decodeMimirFusedClassicData(d: Uint8Array): MimirDecodedFusedClassicRequest {
   if (d.length < 104 || d[0] !== MIMIR_FUSED_CLASSIC_TAG) return reject("InvalidInstruction: not tag 89");
   const v = dv(d); const n = d[51]!; const s = d[92]!;
-  if (d.length !== 104 + 8 * (n + s) || d[93]! > 1) return reject("InvalidInstruction: tag-89 length/reserved");
-  const r: MimirFusedClassicRequest = { feedId: Uint8Array.from(d.subarray(1, 33)), declaredMaxSnapshotAge: v.getUint16(33, true),
+  const legacyLength = 104 + 8 * (n + s); const cappedLength = legacyLength + 8;
+  if ((d.length !== legacyLength && d.length !== cappedLength) || d[93]! > 1) return reject("InvalidInstruction: tag-89 length/reserved");
+  const r: MimirDecodedFusedClassicRequest = { feedId: Uint8Array.from(d.subarray(1, 33)), declaredMaxSnapshotAge: v.getUint16(33, true),
     previousSnapshotRevision: v.getBigUint64(35, true), nextSnapshotRevision: v.getBigUint64(43, true), componentCount: n,
     sourceSetRevision: v.getBigUint64(52, true), planHash: Uint8Array.from(d.subarray(60, 92)), converterSourceCount: s,
     feedConfigRevision: v.getBigUint64(96, true), ringNewestSlots: Array.from({ length: n + s }, (_, i) => v.getBigUint64(104 + 8 * i, true)),
+    maxRefreshFeeLamports: d.length === cappedLength ? v.getBigUint64(legacyLength, true) : 0n,
+    wireFormat: d.length === cappedLength ? "capped" : "legacy",
     ...(d[93] === 1 ? { ensureSample: true } : {}), ...(v.getUint16(94, true) !== 0 ? { maxReuseAgeSlots: v.getUint16(94, true) } : {}) };
-  encodeMimirFusedClassicData(r);
+  validateMimirFusedClassicRequest(r);
   return r;
 }
 
@@ -644,7 +674,7 @@ export type MimirClassicRefreshMode = "sample" | "publish";
  */
 export function mimirFusedClassicRequest(a: Readonly<{
   state: MimirClassicExecution; snapshotRevision: bigint; mode: MimirClassicRefreshMode; declaredMaxSnapshotAge: number; ensure?: boolean;
-  maxReuseAgeSlots?: number;
+  maxReuseAgeSlots?: number; maxRefreshFeeLamports: bigint;
 }>): MimirFusedClassicRequest {
   const st = a.state;
   if (!st.active) return reject("ClassicExecutionNotReady: execution is not active");
@@ -654,6 +684,7 @@ export function mimirFusedClassicRequest(a: Readonly<{
     nextSnapshotRevision: a.mode === "publish" ? a.snapshotRevision + 1n : a.snapshotRevision, componentCount: st.componentCount,
     sourceSetRevision: st.sourceSetRevision, planHash: Uint8Array.from(plan.planHash), converterSourceCount: st.converterSourceCount,
     feedConfigRevision: feed.feedConfigRevision, ringNewestSlots: [...st.primary, ...(st.converter?.sources ?? [])].map((r) => r.ringNewestSlot),
+    maxRefreshFeeLamports: a.mode === "publish" ? a.maxRefreshFeeLamports : 0n,
     ...(a.ensure && a.mode === "sample" ? { ensureSample: true } : {}),
     ...(a.mode === "publish" ? { maxReuseAgeSlots: a.maxReuseAgeSlots ?? MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS } : a.maxReuseAgeSlots ? { maxReuseAgeSlots: a.maxReuseAgeSlots } : {}) };
 }
@@ -672,21 +703,26 @@ export function mimirClassicRefreshMode(state: MimirClassicExecution, ready: (ro
     data.subarray(state.layout.rowOffsets[r]! + ROW.ring, state.layout.rowOffsets[r]! + ROW.ring + C.ringLength))) ? "publish" : "sample";
 }
 
-/** §4.2 recurring metas: snapshot W, Registry R, execution W, primary then converter external vectors R, Instructions last iff required. */
+/** Historical ABI1 §4.2: 104+8W data; snapshot W, Registry R, execution W, vectors R, optional Instructions. Fee and payer tail are unsupported. */
 export function buildMimirFusedClassicInstruction(a: Readonly<{
   programId: Address; snapshot: Address; registry: Address; execution: Address; layout: MimirClassicExecutionLayout;
   primaryExternals: readonly (readonly Address[])[]; converterExternals: readonly (readonly Address[])[]; request: MimirFusedClassicRequest;
+  feePayer?: Address;
 }>): MimirBetaInstruction {
+  assertMimirAbi1LegacyProgram(a.programId);
   const { layout, request } = a;
   if (request.componentCount !== layout.componentCount || request.converterSourceCount !== layout.converterSourceCount) {
     return reject("ClassicExecutionDefinitionMismatch: CAS width");
+  }
+  if (request.maxRefreshFeeLamports !== 0n || a.feePayer !== undefined) {
+    return reject("InvalidInstruction: legacy tag-89 requires a zero refresh fee and no payer tail");
   }
   const externals = [...a.primaryExternals, ...a.converterExternals];
   checkVectors(layout, externals);
   if (a.snapshot === a.execution || externals.flat().some((x) => x === a.snapshot || x === a.execution || x === a.registry)) {
     return reject("InvalidInstruction: tag-89 external aliases a Mimir role");
   }
-  return { programAddress: a.programId, data: encodeMimirFusedClassicData(request), accounts: [
+  return { programAddress: a.programId, data: encodeMimirLegacyFusedClassicData(request), accounts: [
     meta(a.snapshot, false, true), ro(a.registry), meta(a.execution, false, true), ...externals.flat().map(ro),
     ...(layout.descriptors.some((d) => d.requiresInstructionsSysvar) ? [ro(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : []),
   ] };

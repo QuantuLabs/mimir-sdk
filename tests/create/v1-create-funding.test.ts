@@ -665,9 +665,9 @@ it('S3 the facade plan reads its tariff from the AdminConfig account, and the sp
   } finally { await server.close(); }
 });
 
-it('a native-bounded DLMM row (quiet bit) reaches funding with a dense (HTvjz) or a recently written stale oracle (recorded C8Gr), and is refused before any COLA purchase once the oracle is older than the 1,800 s quiet tail', async () => {
+it('a native-bounded DLMM row keeps dense HTvjz funding support while recent and later C8Gr refuse typed before any COLA purchase', async () => {
   const rec = JSON.parse(readFileSync('tests/create/fixtures/native-ready-dlmm-oracles.json', 'utf8'));
-  for (const [name, ready, later] of [['C8Gr', true, 0], ['C8Gr', false, 1_801], ['HTvjz', true, 0]] as const) {
+  for (const [name, later, reachesFunding] of [['C8Gr', 0, false], ['C8Gr', 1_801, false], ['HTvjz', 0, true]] as const) {
     const { c, pool, store } = await classicCase(23, undefined, 'meteora-dlmm');
     const [oracle] = await beta.deriveMimirBetaPda({ programId: c.programId, seed: 'oracle', values: [getAddressEncoder().encode(c.pool) as Uint8Array] });
     const poolData = Uint8Array.from(store.get(c.pool)!.data); poolData.set(getAddressEncoder().encode(oracle), 552);
@@ -678,9 +678,11 @@ it('a native-bounded DLMM row (quiet bit) reaches funding with a dense (HTvjz) o
     const { ata, rpc } = await chain(store, null);
     const run = prepareV1SimpleFeed(deps(rpc), { authority: payer, ticker: 'SOLX', baseMint: c.baseMint, quoteMint: c.quoteMint, pools: [pool], recipes: ['native-bounded'],
       policy, creatorCollateralTokenAccount: ata, ...FULL_SOL } as never);
-    if (ready) { await facts(run); continue; }
+    if (reachesFunding) { await facts(run); continue; }
     const error = await run.then(() => undefined, (e: unknown) => e) as beta.MimirClassicNativeNotReadyError;
     expect(error).toBeInstanceOf(beta.MimirClassicNativeNotReadyError);
+    expect(error instanceof beta.MimirBetaCollateralRequiredError).toBe(false);
+    expect(error.code).toBe('CLASSIC_NATIVE_NOT_READY');
     expect([error.readiness.ready, error.readiness.reason, error.readiness.readyAtUnixTs]).toEqual([false, 'stale-oracle', undefined]);
   }
 });

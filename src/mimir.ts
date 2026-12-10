@@ -32,8 +32,6 @@ export type CreateFeedArgs = {
   quote?: "USDC" | "SOL";
   pools?: string[];
   recipe?: Facade.Recipe | Facade.Recipe[];
-  /** `false`: do not seal a Meteora DLMM native-bounded row with the quiet bit (default on). A quiet feed cannot enter an index. */
-  nativeQuiet?: boolean;
   require?: RecommendRequire;
   /** "new": create another feed when one exists for this token. */
   variant?: "new";
@@ -267,7 +265,7 @@ export class Mimir {
     }
     const ticker = (own?.ticker ?? args.ticker ?? await autoTicker(token.symbol, rpc, args.mint)).toUpperCase();
     const plan = await f.prepareFeed({ payer, ticker, baseMint: args.mint, quote, rpc, ...(pools ? { pools } : {}), ...(recipe ? { recipe } : {}),
-      ...(args.recipe === undefined ? { autoRecipe: true } : {}), ...(args.nativeQuiet === false ? { nativeQuiet: false } : {}),
+      ...(args.recipe === undefined ? { autoRecipe: true } : {}),
       ...(this.mode === "rpc" ? { discovery: "rpc" as const } : { api: this.#api }), ...(this.#buildSwap ? { buildSwap: this.#buildSwap } : {}) });
     return { ...plan, symbol: token.symbol, warnings: [...warnings, ...plan.warnings] };
   }

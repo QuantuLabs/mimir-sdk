@@ -373,7 +373,7 @@ export function buildMimirV1SetRefreshFeeInstruction(a: Readonly<{ programId: Ad
     concatBytes(tagOnly(MIMIR_V1_TAG.SET_REFRESH_FEE), u32le(fee), u16le(byte(a.refreshOwnerShareBps, 0, 10_000, "refresh owner share"))));
 }
 
-/** Tag105 SET_PAUSE `[105, 1, paused]`: same accounts as tag104; paused blocks tags 87, 89, 93, 94 and 95 with 40. */
+/** Tag105 SET_PAUSE `[105, 1, paused]`: same accounts as tag104; paused blocks refresh and new BEGIN/create/SEAL. A standalone tag94 GROW has no Registry gate but cannot SEAL while paused. */
 export function buildMimirV1SetPauseInstruction(a: Readonly<{ programId: Address; admin: Address; adminConfig: Address; registry: Address; paused: boolean }>): MimirBetaInstruction {
   return ix(a.programId, [r(a.admin, true), r(a.adminConfig), w(a.registry)], tagOnly(MIMIR_V1_TAG.SET_PAUSE, a.paused ? 1 : 0));
 }
@@ -431,7 +431,9 @@ export function buildMimirV1FusedClassicRefreshInstruction(a: Readonly<{
   if (a.sourceAccounts.length !== n + a.request.converterSourceCount) betaError("INVALID_ARGUMENT", "V1 tag89 vector count");
   const { externals, sysvar } = refreshVectors(89, a.decoded, a.sourceAccounts.slice(0, n), a.sourceAccounts.slice(n));
   if (externals.includes(a.feed)) betaError("INVALID_ARGUMENT", "V1 tag89 writable alias");
-  if (a.feePayer === a.feed) betaError("INVALID_ARGUMENT", "V1 tag89 fee payer is the feed");
+  if (a.feePayer !== undefined && [a.feed, a.registry, ...externals].includes(a.feePayer)) {
+    betaError("INVALID_ARGUMENT", "V1 tag89 fee payer aliases an existing role");
+  }
   return ix(a.programId, [w(a.feed), r(a.registry), ...externals.map((x) => r(x)), ...sysvar,
     ...(a.feePayer ? [w(a.feePayer, true), r(MIMIR_BETA_SYSTEM_PROGRAM_ID)] : [])], encodeMimirFusedClassicData(a.request));
 }

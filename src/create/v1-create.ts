@@ -342,7 +342,7 @@ export async function draftV1Classic(deps: V1CreationDependencies, args: Prepare
     baseMint: args.baseMint, quoteMint: args.quoteMint, pools: args.pools, policy: args.policy, variant: args.variant ?? 'new',
     auto: { slotMs: await sessionSlotMs(deps), observe },
     ...(args.recipes ? { recipes: args.recipes } : {}), ...(args.temporalMode ? { temporalMode: args.temporalMode } : {}),
-    ...(args.nativeQuiet === false ? { nativeQuiet: false } : {}), cluster: deps.deployment.cluster === 'mainnet-beta' ? 'mainnet' : deps.deployment.cluster, ...(solFeed ? { solFeed } : {}) });
+    cluster: deps.deployment.cluster === 'mainnet-beta' ? 'mainnet' : deps.deployment.cluster, ...(solFeed ? { solFeed } : {}) });
   const gate = await assertV1ClassicRefreshFits(deps, args, v1, solFeed, coherence, (args as PrepareSimpleFeedArgs & { refreshFitReads?: V1ClassicRefreshReads }).refreshFitReads).catch((error: unknown) => {
     if (error instanceof MimirBetaError || deps.isTransportError?.(error) || error instanceof UnpriceableFeedError) throw error;
     throw new MimirBetaError('PLAN_STALE', error instanceof Error ? error.message : String(error));
@@ -390,7 +390,8 @@ async function assertV1ClassicRefreshFits(deps: V1CreationDependencies, args: Pr
   const instruction = buildMimirV1FusedClassicRefreshInstruction({ programId: programOf(deps), feed: v1.feed, registry,
     decoded: { rows: decoded.rows, converter: sol ? { rows: sol.rows } : null } as never, sourceAccounts,
     request: { feedId: decoded.feedId, declaredMaxSnapshotAge: v1.policy.maxSnapshotAgeSlots, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, componentCount: v1.n,
-      sourceSetRevision: 1n, planHash: v1.planHash, converterSourceCount: sol?.rows.length ?? 0, feedConfigRevision: 1n, ringNewestSlots: rows.map(() => 0n), maxReuseAgeSlots: 0 },
+      sourceSetRevision: 1n, planHash: v1.planHash, converterSourceCount: sol?.rows.length ?? 0, feedConfigRevision: 1n, ringNewestSlots: rows.map(() => 0n),
+      maxRefreshFeeLamports: BigInt(v1.classicRefreshFeeLamports), maxReuseAgeSlots: 0 },
     ...(v1.classicRefreshFeeLamports > 0 ? { feePayer: args.authority } : {}) });
   await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: NO_IDENTITY, lastValidBlockHeight: 0n,
     instructions: [mimirComputeUnitLimitInstruction(mimirV1RefreshComputeUnitLimit(rows.length)), instruction] });
@@ -529,7 +530,7 @@ export async function prepareV1SimpleFeed(deps: V1CreationDependencies, args: Pr
       definition: data => addressOf(decodeV1ClassicFeed(data, feed).feedId) === feedId });
   }
   const key = JSON.stringify([programOf(deps), args.authority, args.ticker, args.baseMint, args.quoteMint, args.pools.map((pool) => pool.pool), args.variant ?? 'new',
-    args.policy, args.recipes ?? null, args.temporalMode ?? null, args.solConversionSourceConfig ?? null, args.nativeQuiet ?? true], (_key, value) => typeof value === 'bigint' ? value.toString() : value);
+    args.policy, args.recipes ?? null, args.temporalMode ?? null, args.solConversionSourceConfig ?? null], (_key, value) => typeof value === 'bigint' ? value.toString() : value);
   const kept = (args as { reusePurchaseDraft?: boolean }).reusePurchaseDraft ? purchaseDrafts.get(key) : undefined;
   purchaseDrafts.delete(key);
   if (kept && Date.now() - kept.at < PURCHASE_DRAFT_TTL_MS) {
@@ -617,7 +618,7 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
     return decodeV1ClassicFeed(account.data, c.feed);
   });
   const quiet = feeds.findIndex((f) => mimirV1ClassicQuietStatus(f).sealed);
-  if (quiet >= 0) betaError('INVALID_ARGUMENT', `${ordered[quiet]!.feed} is sealed with the DLMM quiet bit: an index needs a non-quiet feed of that token (created with nativeQuiet: false)`);
+  if (quiet >= 0) betaError('INVALID_ARGUMENT', `${ordered[quiet]!.feed} is a legacy source-flag-2 feed, which is unsupported and cannot be used by an index`);
   const solAccount = solFeed ? read[solChild ? 1 + ordered.findIndex((c) => c.feed === solFeed) : ordered.length + 1] : undefined;
   const sol = solFeed && solAccount?.owner === program ? { address: solFeed, feed: decodeV1ClassicFeed(solAccount.data, solFeed) } : undefined;
   mimirV1CompositeShape({ quoteMint: args.quoteMint, children: feeds, ...(sol ? { solFeed: sol } : {}) });

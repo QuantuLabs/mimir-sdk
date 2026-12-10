@@ -50,7 +50,7 @@ export function admittedRowChoices(pool: MimirBetaEligiblePool, kind: 'classic' 
 }
 
 /**
- * Default recipe per family: native-bounded (direct) on Raydium CLMM, Meteora DLMM (sealed with the quiet bit) and Raydium CPMM (its
+ * Default recipe per family: native-bounded (direct) on Raydium CLMM, Meteora DLMM (source flag 2 is retired and never emitted) and Raydium CPMM (its
  * oracle written within 1,800 s, checked at creation); Default (routeable spot, or current point on AMM v4 / PumpSwap) otherwise.
  * A native default whose first price would not be Fresh falls back to spot, labelled reduced security.
  */

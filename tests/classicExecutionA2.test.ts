@@ -27,6 +27,7 @@ import type { MimirBetaInstruction } from "../src/beta/types.js";
 
 const key = (n: number) => bytesAddress(Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? n & 255 : i === 1 ? n >> 8 : 3)));
 const PROGRAM = "4kxKWPhWUZMj1x2D2BaCBW9BfeBZ6po4WagfzkUCsAt4" as Address;
+const HBYR = "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR" as Address;
 const FEED = new Uint8Array(32).fill(9);
 const CONV_FEED = new Uint8Array(32).fill(8);
 const throws = (f: () => unknown, re: RegExp) => assert.throws(f, (e: Error) => re.test(e.message));
@@ -383,13 +384,14 @@ const witness = (feedId: Uint8Array, i: number, minSlotGap = 1) => ({ feedId, so
   expectedSourceSetRevision: 1n, expectedPlanHash: new Uint8Array(32).fill(0xab), sourceSetSiblings: [0, 1, 2].map(() => new Uint8Array(32)),
   accountsSiblings: [0, 1, 2].map(() => new Uint8Array(32)) });
 const ext = (r: number, w: number) => Array.from({ length: w }, (_, i) => key(1_000 + 20 * r + i));
-const closure = (l: MimirClassicExecutionLayout) => buildMimirInitFusedClassicClosure({ programId: PROGRAM, payer: key(2), execution, collateralLock: key(3), snapshot: key(1),
+const closure = (l: MimirClassicExecutionLayout, programId: Address = PROGRAM) => buildMimirInitFusedClassicClosure({ programId, payer: key(2), execution, collateralLock: key(3), snapshot: key(1),
   feedConfig: key(20), sourcingPlan: key(21), registry: key(3), feedId: FEED, layout: l,
   witnesses: l.descriptors.map((d, r) => witness(r < l.componentCount ? FEED : CONV_FEED, r < l.componentCount ? r : r - l.componentCount, d.minSlotGap)),
   primary: l.descriptors.slice(0, l.componentCount).map((d, r) => ({ sourceConfig: key(40 + r), externals: ext(r, d.externalWidth) })),
   ...(l.converterSourceCount ? { converter: { feedConfig: key(22), sourcingPlan: key(23),
     sources: l.descriptors.slice(l.componentCount).map((d, j) => ({ sourceConfig: key(50 + j), externals: ext(10 + j, d.externalWidth) })) } } : {}) });
 const init = closure(layout);
+throws(() => closure(layout, HBYR), /ABI1 writer is not available/);
 assert.equal(layout.exactLength > 10_240, true); assert.equal(layout.growCount, 1);
 assert.deepEqual(init.map((ix) => [ix.data[0], ix.data[1], ix.data.length]), [[90, 0, 40], [90, 1, 38], [90, 2, 36 + 301 * 5]]);
 assert.equal(new DataView(init[0]!.data.buffer, init[0]!.data.byteOffset).getUint32(36, true), layout.exactLength);
@@ -413,10 +415,10 @@ throws(() => buildMimirInitFusedClassicClosure({ programId: PROGRAM, payer: key(
   registry: key(3), feedId: FEED, layout: mimirClassicExecutionLayout([cpmm], []), witnesses: [witness(FEED, 0)], primary: [{ sourceConfig: key(40), externals: ext(0, 3) }] }),
   /external vector width/);
 
-// §4 tag 89: exact 104+8W wire, CAS modes, metas.
+// §4 tag 89: current encoder is capped; the exact ABI1 writer remains legacy fee-zero/no-tail.
 const liveState = decodeMimirClassicExecution(live);
-const publish = mimirFusedClassicRequest({ state: liveState, snapshotRevision: 11n, mode: "publish", declaredMaxSnapshotAge: 30 });
-const sample = mimirFusedClassicRequest({ state: liveState, snapshotRevision: 11n, mode: "sample", declaredMaxSnapshotAge: 30 });
+const publish = mimirFusedClassicRequest({ state: liveState, snapshotRevision: 11n, mode: "publish", declaredMaxSnapshotAge: 30, maxRefreshFeeLamports: 7n });
+const sample = mimirFusedClassicRequest({ state: liveState, snapshotRevision: 11n, mode: "sample", declaredMaxSnapshotAge: 30, maxRefreshFeeLamports: 7n });
 assert.deepEqual([publish.previousSnapshotRevision, publish.nextSnapshotRevision, sample.nextSnapshotRevision], [11n, 12n, 11n]);
 assert.deepEqual([publish.feedConfigRevision, publish.sourceSetRevision, hex(publish.planHash), publish.ringNewestSlots],
   [7n, 3n, hex(data.subarray(741 + 196, 741 + 228)), [100n, 101n, 102n, 103n, 104n]]);
@@ -429,28 +431,37 @@ assert.deepEqual(mimirClassicSampleOnlyRows(liveState.layout, 2), [0, 1, 2, 3, 4
   assert.deepEqual(mimirClassicSampleOnlyRows(reviewer, 2), [1, 2], "R10: spot primary row is not sampled");
   assert.deepEqual(mimirClassicSampleOnlyRows(reviewer, 1), [0, 1, 2], "R10: quorum selects the spot primary row");
 }
-throws(() => mimirFusedClassicRequest({ state: liveState, snapshotRevision: 10n, mode: "publish", declaredMaxSnapshotAge: 30 }), /proof revision/);
+throws(() => mimirFusedClassicRequest({ state: liveState, snapshotRevision: 10n, mode: "publish", declaredMaxSnapshotAge: 30, maxRefreshFeeLamports: 7n }), /proof revision/);
 throws(() => mimirFusedClassicRequest({ state: decodeMimirClassicExecution(image(layout, { status: 0 })), snapshotRevision: 0n, mode: "sample",
-  declaredMaxSnapshotAge: 30 }), /not active/);
+  declaredMaxSnapshotAge: 30, maxRefreshFeeLamports: 0n }), /not active/);
 const wire = encodeMimirFusedClassicData(publish);
-assert.equal(wire.length, 104 + 8 * 5); assert.equal(wire[0], 89); assert.equal(wire[51], 3); assert.equal(wire[92], 2);
-assert.deepEqual(decodeMimirFusedClassicData(wire), publish);
+assert.equal(wire.length, 112 + 8 * 5); assert.equal(wire[0], 89); assert.equal(wire[51], 3); assert.equal(wire[92], 2);
+assert.deepEqual(decodeMimirFusedClassicData(wire), { ...publish, wireFormat: "capped" });
+assert.deepEqual(decodeMimirFusedClassicData(wire.subarray(0, wire.length - 8)), { ...publish, maxRefreshFeeLamports: 0n, wireFormat: "legacy" });
 throws(() => encodeMimirFusedClassicData({ ...publish, nextSnapshotRevision: 13n }), /CAS request/);
 throws(() => encodeMimirFusedClassicData({ ...publish, declaredMaxSnapshotAge: 0 }), /CAS request/);
 throws(() => decodeMimirFusedClassicData(Uint8Array.of(...wire, 0)), /length/);
+throws(() => decodeMimirFusedClassicData(wire.subarray(0, wire.length - 1)), /length/);
 assert.equal(decodeMimirFusedClassicData((() => { const w = Uint8Array.from(wire); w[94] = 7; w[95] = 0; return w; })()).maxReuseAgeSlots, 7);
 const externals = layout.descriptors.map((d, r) => ext(r, d.externalWidth));
+const legacyPublish = { ...publish, maxRefreshFeeLamports: 0n };
 const tag89 = buildMimirFusedClassicInstruction({ programId: PROGRAM, snapshot: key(1), registry: key(3), execution, layout,
-  primaryExternals: externals.slice(0, 3), converterExternals: externals.slice(3), request: publish });
+  primaryExternals: externals.slice(0, 3), converterExternals: externals.slice(3), request: legacyPublish });
+throws(() => buildMimirFusedClassicInstruction({ programId: HBYR, snapshot: key(1), registry: key(3), execution, layout,
+  primaryExternals: externals.slice(0, 3), converterExternals: externals.slice(3), request: publish }), /ABI1 writer is not available/);
+throws(() => buildMimirFusedClassicInstruction({ programId: PROGRAM, snapshot: key(1), registry: key(3), execution, layout,
+  primaryExternals: externals.slice(0, 3), converterExternals: externals.slice(3), request: publish }), /zero refresh fee/);
+assert.equal(tag89.data.length, 104 + 8 * 5, "ABI1 writer preserves the exact legacy wire length");
+assert.deepEqual(decodeMimirFusedClassicData(tag89.data), { ...legacyPublish, wireFormat: "legacy" });
 assert.equal(flags(tag89), ["W", "R", "W", ...externals.flat().map(() => "R"), "R"].join(","));
 assert.deepEqual(tag89.accounts.slice(0, 3).map((m) => m.address), [key(1), key(3), execution]);
 assert.equal(tag89.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111", "point mode 5 requires Instructions last");
 assert.equal(tag89.accounts.length, 3 + 4 + 7 + 8 + 5 + 7 + 1);
 const noIx = mimirClassicExecutionLayout([cpmm], []);
 assert.equal(buildMimirFusedClassicInstruction({ programId: PROGRAM, snapshot: key(1), registry: key(3), execution, layout: noIx, primaryExternals: [ext(0, 4)],
-  converterExternals: [], request: { ...publish, componentCount: 1, converterSourceCount: 0, ringNewestSlots: [0n] } }).accounts.length, 3 + 4);
+  converterExternals: [], request: { ...legacyPublish, componentCount: 1, converterSourceCount: 0, ringNewestSlots: [0n] } }).accounts.length, 3 + 4);
 throws(() => buildMimirFusedClassicInstruction({ programId: PROGRAM, snapshot: key(1), registry: key(3), execution, layout: noIx,
-  primaryExternals: [[key(1), ...ext(0, 3)]], converterExternals: [], request: { ...publish, componentCount: 1, converterSourceCount: 0, ringNewestSlots: [0n] } }), /aliases/);
+  primaryExternals: [[key(1), ...ext(0, 3)]], converterExternals: [], request: { ...legacyPublish, componentCount: 1, converterSourceCount: 0, ringNewestSlots: [0n] } }), /aliases/);
 // Sample-only scheduling from private module readiness: temporal rows gate publish; spot/point rows never do.
 assert.equal(mimirClassicRefreshMode(liveState, () => true, live), "publish");
 const seen: number[] = [];
@@ -492,7 +503,7 @@ assert.deepEqual(mimirConsumerClassicCellMetas({ snapshot: key(1), execution }),
 assert.deepEqual(orderMimirConsumerProducers({ ordinary: tag89 }), [tag89]);
 assert.deepEqual(orderMimirConsumerProducers({ ordinary: tag89, collateral: tag89 }), [tag89], "identical cell: one shared producer");
 const other = buildMimirFusedClassicInstruction({ programId: PROGRAM, snapshot: key(60), registry: key(3), execution: key(61), layout: noIx,
-  primaryExternals: [ext(0, 4)], converterExternals: [], request: { ...publish, feedId: CONV_FEED, componentCount: 1, converterSourceCount: 0, ringNewestSlots: [0n] } });
+  primaryExternals: [ext(0, 4)], converterExternals: [], request: { ...legacyPublish, feedId: CONV_FEED, componentCount: 1, converterSourceCount: 0, ringNewestSlots: [0n] } });
 assert.deepEqual(orderMimirConsumerProducers({ ordinary: tag89, collateral: other }), [other, tag89], "collateral -2, ordinary -1; shared readonly DEX roles admitted");
 throws(() => orderMimirConsumerProducers({ ordinary: tag89, collateral: { ...tag89, data: encodeMimirFusedClassicData(sample) } }), /different CAS/);
 throws(() => orderMimirConsumerProducers({ ordinary: tag89, collateral: { ...other, accounts: [other.accounts[0]!, other.accounts[1]!, { ...other.accounts[2]!, address: execution }, ...other.accounts.slice(3)] } }), /two writers/);

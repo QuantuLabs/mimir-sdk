@@ -21,7 +21,8 @@ import { admitFrontier, validateFrontier } from "../frontier.js";
 import { verifyFeedConfigForSnapshot, verifySnapshotConfidenceBounds, verifySnapshotHeaderPolicy } from "../internal/snapshotPolicyCore.js";
 import { decodeMimirCompositeConfig } from "./codecs.js";
 import { sha256 } from "@noble/hashes/sha256";
-import type { FeedSnapshotHeader, SnapshotPolicy } from "../types.js";
+import type { FeedConfigHeader, FeedSnapshotHeader, SnapshotPolicy } from "../types.js";
+import { decodeV1ClassicFeed, decodeV1EmbeddedFeedPolicy } from "../v1/decoders.js";
 
 export {
   buildMimirBetaComputeUnitLimitInstruction as mimirComputeUnitLimitInstruction,
@@ -466,8 +467,21 @@ export function verifyMimirPublicationForConsumer(args: Readonly<{
   readerPolicy?: MimirConsumerReaderPolicy;
 }>): MimirPublicationVerdict {
   const fail = (reason: Exclude<Extract<MimirPublicationVerdict, { ok: false }>["reason"], "FEED_POLICY" | "READER_POLICY">) => ({ ok: false, reason }) as const;
-  const { data, config, check, clockSlot: c } = args;
+  const { config, check, clockSlot: c } = args;
+  let data = args.data;
   const composite = check.kind === "composite-csp";
+  let v1Policy: FeedConfigHeader | null = null;
+  let v1Combined = false;
+  if (!composite) {
+    try {
+      v1Policy = decodeV1EmbeddedFeedPolicy(decodeV1ClassicFeed(config, check.config).definition.feedImage);
+      data = decodeV1ClassicFeed(data, check.account).prefix;
+      v1Combined = true;
+    } catch { v1Policy = null; }
+  }
+  // A sealed combined V1 account is structurally authenticated above, but its never-published/Halted prefix is not a
+  // standalone semantic snapshot yet. Classify that valid state as non-Fresh before the strict snapshot decoder.
+  if (v1Combined && data[check.statusOffset] !== check.expectedStatus) return fail("NOT_FRESH");
   try { if (composite) decodeMimirBrowserCompositeSnapshotHeader(data); else decodeFeedSnapshotHeader(data); } catch { return fail("MALFORMED"); }
   let cfg: { lifecycleOk: boolean; revision: bigint; epoch: bigint; exponent: number; maxSnapshotAgeSlots: number; maxSourceActivityAgeSlots?: number };
   let feedCheck: () => void, readerPolicyCheck: () => void = () => {};
@@ -493,7 +507,13 @@ export function verifyMimirPublicationForConsumer(args: Readonly<{
         if (header.dispersionBps > r.maxDispersionBps) throw new Error("DispersionTooWide");
       };
     } else {
-      const feed = decodeMimirBetaLiveFeed(config), lifecycle = decodeLifecycleFeedConfigHeader(config), header = decodeFeedSnapshotHeader(data);
+      let feed: FeedConfigHeader, lifecycle: FeedConfigHeader;
+      if (v1Policy) {
+        feed = v1Policy; lifecycle = v1Policy;
+      } else {
+        feed = decodeMimirBetaLiveFeed(config); lifecycle = decodeLifecycleFeedConfigHeader(config);
+      }
+      const header = decodeFeedSnapshotHeader(data);
       cfg = { lifecycleOk: feed.lifecycleState === 3, revision: feed.feedConfigRevision, epoch: feed.registryEpoch, exponent: feed.priceExponent,
         maxSnapshotAgeSlots: feed.maxSnapshotAgeSlots, maxSourceActivityAgeSlots: feed.maxSourceActivityAgeSlots };
       feedCheck = () => {

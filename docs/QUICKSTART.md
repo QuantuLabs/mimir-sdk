@@ -215,7 +215,7 @@ const instructions = [
 
 [ONCHAIN.md](./ONCHAIN.md) has the full checklist and offsets; the [cookbook](https://github.com/QuantuLabs/mimir-cookbook) has consumer programs.
 
-A token feed refresh carries no Mimir fee. An index refresh that records a new price pays a refresh fee in SOL ([Fees](https://mimirfeeds.io/docs/guides/fees.html)).
+A token-feed publish may charge the registry classic refresh fee, bounded by the signed tag89 cap; sample-only refreshes charge zero. The payer/System tail is required only for a nonzero live fee; a valid tail signed before a decrease is accepted at fee zero and debits zero. An index refresh that records a new price may also pay a refresh fee in SOL ([Fees](https://mimirfeeds.io/docs/guides/fees.html)).
 
 ## 6. Create a feed
 

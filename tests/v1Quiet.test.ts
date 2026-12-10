@@ -7,24 +7,10 @@ import { validateDegradedSnapshot } from "../src/liveness.js";
 import { mimirTemporalModeFromSourceFlags } from "../src/internal/currentPointCore.js";
 import { autoChoice } from "../src/create/recommend.js";
 import { makeBetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
-import { buildMimirV1ClassicDefinition, MIMIR_V1_MAINNET_PROGRAM_ID, mimirDlmmQuietRows, mimirV1ClassicQuietStatus } from "../src/v1/index.js";
+import { buildMimirV1ClassicDefinition, MIMIR_V1_MAINNET_PROGRAM_ID, mimirV1ClassicQuietStatus } from "../src/v1/index.js";
 import * as K from "../src/v1/layout/classic.js";
 
-const dlmm = { creation: { adapterType: 3 } } as Pick<MimirBetaEligiblePool, "creation">;
-const clmm = { creation: { adapterType: 1 } } as Pick<MimirBetaEligiblePool, "creation">;
-
-// Quiet bit: DLMM native-bounded primaries only, every row required, no current-point / DUAL / interval set.
-assert.deepEqual(mimirDlmmQuietRows({ pools: [dlmm], recipes: ["native-bounded"] }), [true]);
-assert.deepEqual(mimirDlmmQuietRows({ pools: [dlmm, clmm], recipes: ["native-bounded", "native-bounded"] }), [true, false]);
-assert.deepEqual(mimirDlmmQuietRows({ pools: [dlmm, dlmm], recipes: ["native-bounded", "native-bounded"], minSources: 1 }), [false, false], "quorum q < n");
-assert.deepEqual(mimirDlmmQuietRows({ pools: [dlmm], recipes: ["native-bounded"], temporalMode: "current-point" }), [false]);
-assert.deepEqual(mimirDlmmQuietRows({ pools: [dlmm, dlmm], recipes: ["native-bounded", "current-point"] }), [false, false], "point set");
-assert.deepEqual(mimirDlmmQuietRows({ pools: [dlmm], recipes: ["dual-native-point"] }), [false]);
-assert.deepEqual(mimirDlmmQuietRows({ pools: [dlmm, dlmm], recipes: ["native-bounded", "damm-onlyb-interval-v1"] }), [false, false], "interval set");
-assert.deepEqual(mimirDlmmQuietRows({ pools: [dlmm], recipes: [null] }), [false]);
-assert.deepEqual(mimirDlmmQuietRows({ pools: [dlmm], recipes: ["native-bounded"], enabled: false }), [false]);
-
-// Sealed at tag 93: source flags 2 and the NATIVE_QUIET_V1 leaf (a different source set hash); refresh decoders read it as a native row.
+// New definitions never emit retired source flag 2; legacy flags fail closed in the refresh-mode decoder.
 {
   const fixture = await makeBetaCaptureFixture("meteora-dlmm", { seed: 13 });
   const c = await decodeMimirBetaCaptureCandidate(fixture.input);
@@ -43,13 +29,11 @@ assert.deepEqual(mimirDlmmQuietRows({ pools: [dlmm], recipes: ["native-bounded"]
     maxConfidenceBps: 300, maxSnapshotAgeSlots: 150, anchorPolicyHash: new Uint8Array(32).fill(7), nativeExceptionHash: new Uint8Array(32).fill(8) };
   const args = { programId: MIMIR_V1_MAINNET_PROGRAM_ID, baseMint: c.baseMint, quoteMint: c.quoteMint, baseDecimals: 9, quoteDecimals: 6, ticker: "QDLMM", variant: 1,
     registryEpoch: 3n, policy, pools: [pool], physicalAccounts, rows: [{ recipe }] };
-  const plain = await buildMimirV1ClassicDefinition(args), quiet = await buildMimirV1ClassicDefinition({ ...args, nativeQuietRows: [true] });
+  const plain = await buildMimirV1ClassicDefinition(args);
   const flags = (d: typeof plain) => new DataView(d.definition.rows[0]!.sourceImage.buffer, d.definition.rows[0]!.sourceImage.byteOffset).getUint32(K.SRC_OFFSET_FLAGS, true);
-  assert.deepEqual([flags(plain), flags(quiet)], [0, 2]);
-  const setHash = (d: typeof plain) => Buffer.from(d.definition.planImage.subarray(K.PLAN_OFFSET_SOURCE_SET_HASH, K.PLAN_OFFSET_SOURCE_SET_HASH + 32)).toString("hex");
-  assert.notEqual(setHash(plain), setHash(quiet));
-  assert.deepEqual(autoChoice(pool), { recipe: "native-bounded", routeable: false }, "DLMM default: native-bounded (quiet bit at creation)");
-  assert.equal(mimirTemporalModeFromSourceFlags(2, 3, 0), "sampled-interval");
+  assert.equal(flags(plain), 0);
+  assert.deepEqual(autoChoice(pool), { recipe: "native-bounded", routeable: false }, "DLMM default remains native-bounded without source flag 2");
+  assert.throws(() => mimirTemporalModeFromSourceFlags(2, 3, 0), /InvalidSourceConfig/);
   assert.throws(() => mimirTemporalModeFromSourceFlags(2, 1, 0), /InvalidSourceConfig/);
 }
 
@@ -60,30 +44,28 @@ assert.deepEqual(mimirDlmmQuietRows({ pools: [dlmm], recipes: ["native-bounded"]
   assert.deepEqual([0, 4, 6, 7].map(pick), [null, null, null, null]);
 }
 
-// Receipt 0x10 (with common support only) decodes; other new bits stay refused.
+// The never-deployed receipt bit 0x10 and every higher bit stay reserved.
 {
   const base = { declaredWireAge: 150, configuredSourceCount: 1, publishedK: 1, effectiveK: 1, venueCount: 1, correlationDomainCount: 1, quiet: false, sampled: false,
     point: false, commonSupport: true, minRingNewestSlot: 9n, quietLastRefresh: 0n, quietIntervalEnd: 0n, quietIntervalEndSlot: 0n, quietWidthBps: 0, sampledBandBps: 0,
     sampledCloseDeviationBps: 0, supportStart: 100n, supportEnd: 400n, nativeFloor: 0n };
-  const bytes = encodeEvidence({ ...base, nativeQuiet: true });
-  assert.equal(bytes[7], 0x18);
-  assert.equal(decodeEvidence(bytes).nativeQuiet, true);
-  assert.equal(decodeEvidence(encodeEvidence(base)).nativeQuiet, undefined);
+  const bytes = encodeEvidence(base); bytes[7] = 0x18;
+  assert.throws(() => decodeEvidence(bytes), /evidence reserved bits/);
   const point = encodeEvidence({ ...base, commonSupport: false, point: true, supportStart: 0n, supportEnd: 0n });
   point[7] = 0x14;
   assert.throws(() => decodeEvidence(point), /evidence reserved bits/);
   const high = encodeEvidence(base); high[7] = 0x28;
   assert.throws(() => decodeEvidence(high), /evidence reserved bits/);
 
-  // Quiet status: sealed bit, receipt flag, snapshot unix − support end.
+  // Quiet status: unsupported sealed marker is reported, but only a supported duration receipt determines quiet age.
   const prefix = new Uint8Array(512); new DataView(prefix.buffer).setBigInt64(K.OFFSET_SNAPSHOT_UNIX_TS, 470n, true);
   const source = (f: number) => { const s = new Uint8Array(384); new DataView(s.buffer).setUint32(K.SRC_OFFSET_FLAGS, f, true); return { source: s }; };
   const proof = (flags: number) => ({ primary: { flags, supportEnd: 400n } }) as never;
-  assert.deepEqual(mimirV1ClassicQuietStatus({ prefix, proof: proof(0x18), rows: [source(2)] }), { sealed: true, receipt: true, tailSecs: 70n, quiet: true });
-  assert.deepEqual(mimirV1ClassicQuietStatus({ prefix, proof: proof(0x08), rows: [source(0)] }), { sealed: false, receipt: false, tailSecs: 70n, quiet: true });
+  assert.deepEqual(mimirV1ClassicQuietStatus({ prefix, proof: proof(0x08), rows: [source(2)] }), { sealed: true, tailSecs: 70n, quiet: true });
+  assert.deepEqual(mimirV1ClassicQuietStatus({ prefix, proof: proof(0x08), rows: [source(0)] }), { sealed: false, tailSecs: 70n, quiet: true });
   new DataView(prefix.buffer).setBigInt64(K.OFFSET_SNAPSHOT_UNIX_TS, 460n, true);
   assert.equal(mimirV1ClassicQuietStatus({ prefix, proof: proof(0x08), rows: [source(0)] }).quiet, false);
-  assert.equal(mimirV1ClassicQuietStatus({ prefix, proof: null, rows: [source(2)] }).quiet, false);
+  assert.deepEqual(mimirV1ClassicQuietStatus({ prefix, proof: null, rows: [source(2)] }), { sealed: true, tailSecs: 0n, quiet: false });
 }
 
 // A DEGRADED carry with PRICE_STATE_NO (quiet receipt replaced) has no usable price.

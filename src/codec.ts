@@ -1002,6 +1002,7 @@ function lifecycleSourceLeaf(source: SourceConfigHeader): Buffer {
   material[offset++] = source.bump;
   if (offset !== material.length) throw new Error("InvalidLifecycleSourceSet");
   if (source.flags === 1) return hashv([Buffer.from("MIMIR_SOURCE_CONFIG_POINT_V1", "ascii"), material, Buffer.from([1, 0, 0, 0])]);
+  // Decode-only compatibility for authenticating historical roots. Creation encoders do not expose source flag 2.
   if (source.flags === 2 && source.adapterType === 3) return hashv([Buffer.from("MIMIR_SOURCE_CONFIG_NATIVE_QUIET_V1", "ascii"), material, Buffer.from([2, 0, 0, 0])]);
   if (source.flags !== 0) throw new Error("InvalidLifecycleSourceSet");
   return hashv([Buffer.from("MIMIR_SOURCE_CONFIG_LEAF_V1", "ascii"), material]);

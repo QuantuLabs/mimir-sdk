@@ -12,7 +12,7 @@ import {
 import * as C from "../src/v1/layout/common.js";
 import * as K from "../src/v1/layout/classic.js";
 import * as X from "../src/v1/layout/composite.js";
-import { MIMIR_MODE7_QUIET_CHILD_MESSAGE, mimirProgramErrorUserMessage } from "../src/errors.js";
+import { mimirProgramErrorUserMessage } from "../src/errors.js";
 import { staticConnection } from "./helpers/staticConnection.js";
 
 const key = (i: number) => bytesAddress(Uint8Array.from({ length: 32 }, (_, j) => j < 2 ? (i >> (8 * j)) & 0xff : (j * 11 + 5) & 0xff));
@@ -79,7 +79,7 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
     children: [{ feed: clmm.request.feed, quantityX64: 1n << 64n }, { feed: dlmm.request.feed, quantityX64: 1n << 64n }] }), /cannot be a snapshot component: it publishes in/);
   await assert.rejects(prepareMimirV1Mode7CompositeCreation({ programId, payer, ticker: "MSEVEN", quoteMint: quote, priceExponent: -8, read,
     children: [{ feed: clmm.request.feed, quantityX64: 1n << 64n, embedded: true }, { feed: dlmm.request.feed, quantityX64: 1n << 64n, embedded: true }] }), /at least one snapshot child/);
-  // A child sealed with the DLMM quiet bit (source flags 2) is refused before any tx (program: 94 at tag 95).
+  // A child sealed with retired source flag 2 is refused by SDK validation before any transaction.
   const quietData = accounts.get(dlmm.request.feed)!.slice();
   const src = decodeV1ClassicFeed(quietData, dlmm.request.feed).rows[0]!.source;
   const at = Buffer.from(quietData).indexOf(Buffer.from(src)) + K.SRC_OFFSET_FLAGS;
@@ -87,8 +87,7 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   const quietRead = async (a: Address) => a === dlmm.request.feed ? quietData : read(a);
   await assert.rejects(prepareMimirV1Mode7CompositeCreation({ programId, payer, ticker: "MSEVEN", quoteMint: quote, priceExponent: -8, read: quietRead,
     children: [{ feed: clmm.request.feed, quantityX64: 1n << 64n }, { feed: dlmm.request.feed, quantityX64: 1n << 64n }] }),
-    (e: Error & { code?: string }) => e.code === "INVALID_ARGUMENT" && /it is a quiet DLMM feed; an index needs a non-quiet feed/.test(e.message));
-  assert.equal(mimirProgramErrorUserMessage({ code: 94 } as never, { action: "index-creation" }), MIMIR_MODE7_QUIET_CHILD_MESSAGE);
+    (e: Error & { code?: string }) => e.code === "INVALID_ARGUMENT" && /legacy source-flag-2 feed, which is unsupported/.test(e.message));
   assert.equal(mimirProgramErrorUserMessage({ code: 94 } as never), null);
 }
 

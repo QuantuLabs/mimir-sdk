@@ -77,6 +77,22 @@ The V1 account layouts and instruction builders.
 | `listV1ClassicFeeds`, `listV1Composites` | List feeds with `getProgramAccounts`, which many RPC providers restrict |
 | `prepareMimirV1ClassicRefresh`, `prepareMimirV1CompositeRefresh` | Prepare one feed's refresh through a web3.js `Connection` (also in `/v1/refresh`) |
 
+Current V1 administrative and reclaim boundaries:
+
+- `buildMimirV1SetRefreshFeeInstruction` (tag104) and `buildMimirV1SetPauseInstruction` (tag105) use the signer stored as
+  `admin_authority` in the canonical ACTIVE AdminConfig. They remain callable while the canonical Registry is ACTIVE or
+  PAUSED; SAFETY_ONLY is rejected. Tag104 frame-preserves every Registry byte except fee/share @90..96. Tag105
+  frame-preserves every byte except status @104. Losing that admin key is therefore a distinct resume/tariff availability
+  risk; these setters are not governance quorum.
+- While PAUSED, refresh and new BEGIN/create/SEAL fail before activation. A standalone tag94 GROW may append to an
+  existing CONSTRUCTING account because it has no Registry account, but it cannot SEAL while paused. Reads, claims,
+  transfers, tag91 reclaim, tag104, and tag105 follow their own gates and remain available. A classic tag91 computes current excess after the current rent floor,
+  reads the current Registry owner share, requires the live wallet owner to sign, and sends the remainder to treasury;
+  donations are included and no historical/minimum-payout share is frozen. Composite excess goes to its live resolved
+  owner (OWNERLESS to treasury); ticker-claim excess goes to its stored creator.
+- Do not batch a classic tag91 with tag104, tag105, tag19, or another Registry writer: transaction-wide writable
+  privilege violates tag91's authenticated read-only Registry requirement. `assertMimirV1ReclaimNotBatched` enforces it.
+
 ## `/beta`
 
 Feed creation and ownership, as the [Mimir App](https://app.mimirfeeds.io) uses them. Browser-safe.

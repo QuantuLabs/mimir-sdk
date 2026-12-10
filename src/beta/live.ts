@@ -887,12 +887,17 @@ export async function prepareMimirBetaClassicRefresh(dependencies: MimirBetaLive
     assertMimirClassicDammRecipePolicy({ row, version: d.temporalKind === 2 ? 1 : 3, pool, poolAccount: source.rows.get(pool) });
   });
   const contextSlot = converter && converter.coherentSlot > loaded.coherentSlot ? converter.coherentSlot : loaded.coherentSlot;
+  if (loaded.registry.classicRefreshFeeLamports !== 0) {
+    betaError("PROGRAM_ABI_MISMATCH", "historical ABI1 tag-89 requires a zero Registry refresh fee", loaded.registry.address);
+  }
   const instruction = buildMimirFusedClassicInstruction({ programId: program, snapshot: loaded.pdas.snapshot[0], registry: loaded.canonical.registry[0],
     execution, layout: state.layout, primaryExternals: classicRowExternals(state.layout.descriptors.slice(0, state.componentCount), loaded),
     converterExternals: converter ? classicRowExternals(state.layout.descriptors.slice(state.componentCount), converter) : [],
     request: mimirFusedClassicRequest({ state, snapshotRevision: new DataView(snapshotAccount.data.buffer, snapshotAccount.data.byteOffset).getBigUint64(96, true), mode: args.mode,
       declaredMaxSnapshotAge: args.declaredMaxSnapshotAge, ensure: args.exactSample !== true,
-      ...(args.maxReuseAgeSlots !== undefined ? { maxReuseAgeSlots: args.maxReuseAgeSlots } : {}) }) });
+      maxRefreshFeeLamports: 0n,
+      ...(args.maxReuseAgeSlots !== undefined ? { maxReuseAgeSlots: args.maxReuseAgeSlots } : {}) }),
+  });
   const blockhash = parseBlockhash(await dependencies.rpc.getLatestBlockhash({ commitment }).send());
   const transaction = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: blockhash.blockhash,
     lastValidBlockHeight: blockhash.lastValidBlockHeight, instructions: [instruction] });
@@ -1506,7 +1511,8 @@ export async function mimirClassicExecutionAttachFromState(a: Readonly<{
     execution, layout, primaryExternals: rows.map(({ externals }) => externals), converterExternals: [],
     request: { feedId: addressBytes(loaded.feedId), declaredMaxSnapshotAge: a.declaredMaxSnapshotAge, previousSnapshotRevision: previous,
       nextSnapshotRevision: next, componentCount: rows.length, sourceSetRevision: loaded.sourceStates[0]!.source.sourceSetRevision,
-      planHash: loaded.plan.planHash, converterSourceCount: 0, feedConfigRevision: loaded.feed.feedConfigRevision, ringNewestSlots: rows.map(() => 0n) } });
+      planHash: loaded.plan.planHash, converterSourceCount: 0, feedConfigRevision: loaded.feed.feedConfigRevision, ringNewestSlots: rows.map(() => 0n),
+      maxRefreshFeeLamports: 0n } });
   return { feedId: loaded.feedId, execution, snapshot: loaded.pdas.snapshot[0], contextSlot: read.slot, clockUnix: nowUnix,
     mode: warm ? "sample" as const : "publish" as const, previousSnapshotRevision: previous, nextSnapshotRevision: next,
     recipes: rows.map(({ recipe }) => recipe), descriptors: layout.descriptors, exactLength: layout.exactLength, readiness,

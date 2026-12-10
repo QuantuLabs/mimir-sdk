@@ -16,6 +16,11 @@ import { compileMimirBetaTransactionV1 } from "./beta/transactionV1.js";
 import { betaError, MimirBetaSimulationError, mimirBetaSimulationFailure } from "./beta/errors.js";
 import type { MimirBetaAccount, MimirBetaInstruction } from "./beta/types.js";
 import type { MimirSampledReadiness } from "./internal/sampledTemporalCore.js";
+import { decodeMimirBetaRegistryContext } from "./beta/context.js";
+import { prepareMimirV1ClassicRefresh } from "./v1/refresh.js";
+import { decodeV1ClassicFeed, decodeV1EmbeddedFeedPolicy } from "./v1/decoders.js";
+import { MIMIR_V1_MAINNET_PROGRAM_ID } from "./v1/build.js";
+import { assertMimirAbi1LegacyProgram } from "./beta/abi1Guard.js";
 
 /** A1 §5: a mode-4 composite row is still maturing; `refreshOnlyInstructions` is the permissionless sample-only tag 87. */
 export class MimirCompositeSamplingRequiredError extends Error {
@@ -129,6 +134,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
   const commitment = args.commitment ?? "confirmed";
   const program = new PublicKey(profile.programId);
   const payer = new PublicKey(args.payer);
+  const currentV1 = program.toBase58() === MIMIR_V1_MAINNET_PROGRAM_ID;
   const forConnection = (connection: Connection) => {
   const pda = (...seeds: (string | Uint8Array | number[])[]) =>
     findProgramAddressCached(seeds.map((s) => Buffer.from(s as Uint8Array)), program)[0];
@@ -148,32 +154,62 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
     return row.externals;
   };
 
-  /** One tag-89 unit over the active `ClassicExecutionV1`: publish (`+1`) or sample-only (`r/r`). */
+  /** One tag-89 unit: current hBYr uses the combined V1 feed; exact legacy deployments retain `ClassicExecutionV1`. */
   async function classicUnit(feedId: Uint8Array, mode: MimirClassicRefreshMode) {
+    if (currentV1) {
+      const snapshot = address(pda("feed_snapshot", feedId).toBase58());
+      const prepared = await prepareMimirV1ClassicRefresh(connection, snapshot, { programId: address(program.toBase58()), cluster: profile.cluster,
+        commitment, mode, exactSample: args.exactSample, payer: args.payer });
+      return { unit: { instructions: [prepared.instruction], computeUnitBound: prepared.computeUnitLimit }, recipes: [], converterSourceCount: 0,
+        belowFloorSources: [], snapshot, contextSlot: prepared.contextSlot, preparationDrift: prepared.preparationDrift };
+    }
     const execution = pda("classic_execution", feedId);
     const state = await decodeMimirClassicExecutionAccount({ programId: address(program.toBase58()), address: address(execution.toBase58()),
       owner: address(program.toBase58()), data: await read(execution), requireActive: true });
     const snapshot = pda("feed_snapshot", feedId);
+    const registryKey = pda("mimir_registry", [0, 0]);
     if (!state.active || !Buffer.from(state.feedId).equals(Buffer.from(feedId)) || state.snapshot !== snapshot.toBase58()) throw new Error("ClassicExecutionNotReady");
-    const [snapshotData, primaryRows, converterRows] = [started(read(snapshot)), started(rows(feedId, "primary", undefined, state.primary.map((r) => r.descriptor))),
-      started(state.converter ? rows(state.converter.feedConfigImage.subarray(16, 48), "converter", undefined, state.converter.sources.map((r) => r.descriptor)) : Promise.resolve([]))];
+    const [snapshotData, primaryRows, converterRows, registryData] = [started(read(snapshot)), started(rows(feedId, "primary", undefined, state.primary.map((r) => r.descriptor))),
+      started(state.converter ? rows(state.converter.feedConfigImage.subarray(16, 48), "converter", undefined, state.converter.sources.map((r) => r.descriptor)) : Promise.resolve([])),
+      started(read(registryKey))];
     const revision = new DataView((await snapshotData).buffer).getBigUint64(96, true);
+    const registry = await decodeMimirBetaRegistryContext(address(registryKey.toBase58()), await registryData);
+    if (registry.classicRefreshFeeLamports !== 0) {
+      betaError("PROGRAM_ABI_MISMATCH", "historical ABI1 tag-89 requires a zero Registry refresh fee", registry.address);
+    }
     const primary = await primaryRows; const converter = await converterRows;
     if (primary.length !== state.componentCount || converter.length !== state.converterSourceCount) throw new Error("ExecutionDefinitionMismatch: row count");
     assertMimirAbi1Capable({ cluster: profile.cluster, programId: address(program.toBase58()), capability: args.abi1Capability, releaseRecipeScope: args.abi1ReleaseRecipeScope, recipes: state.layout.descriptors,
       action: mode, executionKind: "classic", converterSourceCount: state.converterSourceCount });
     const ix = buildMimirFusedClassicInstruction({ programId: address(program.toBase58()), snapshot: address(snapshot.toBase58()),
-      registry: address(pda("mimir_registry", [0, 0]).toBase58()), execution: address(execution.toBase58()), layout: state.layout,
+      registry: registry.address, execution: address(execution.toBase58()), layout: state.layout,
       primaryExternals: primary.map((r, i) => width(r, state.primary[i]!.descriptor.externalWidth)),
       converterExternals: converter.map((r, j) => width(r, state.converter!.sources[j]!.descriptor.externalWidth)),
       request: mimirFusedClassicRequest({ state, snapshotRevision: revision, mode, declaredMaxSnapshotAge: decodeMimirBetaLiveFeed(state.feedConfigImage).maxSnapshotAgeSlots,
-        ensure: args.exactSample !== true }) });
+        ensure: args.exactSample !== true, maxRefreshFeeLamports: 0n }) });
     return { unit: { instructions: [ix], abi1: { recipes: state.layout.descriptors, converterSourceCount: state.converterSourceCount } }, recipes: state.layout.descriptors, converterSourceCount: state.converterSourceCount,
       belowFloorSources: primary.flatMap((r, i) => r.belowFloor ? [i] : []), snapshot: address(snapshot.toBase58()) };
   }
 
-  async function classicCheck(feedConfig: Address) {
-    const cfg = await read(new PublicKey(feedConfig));
+  async function classicCheck(feedConfig: Address, minContextSlot?: bigint) {
+    const cfg = currentV1 ? await (async () => {
+      const result = await connection.getAccountInfoAndContext(new PublicKey(feedConfig), minContextSlot === undefined ? commitment : {
+        commitment, minContextSlot: Number(minContextSlot) });
+      if (!result.value) throw new Error(`MimirAccountMissing ${feedConfig}`);
+      if (!result.value.owner.equals(program)) throw new Error(`MimirAccountOwnerMismatch ${feedConfig}`);
+      return Uint8Array.from(result.value.data);
+    })() : await read(new PublicKey(feedConfig));
+    if (currentV1) {
+      const decoded = decodeV1ClassicFeed(cfg, feedConfig), feedId = decoded.feedId;
+      if (!pda("feed_snapshot", feedId).equals(new PublicKey(feedConfig))) throw new Error("MimirFeedConfigMismatch");
+      const feed = decodeV1EmbeddedFeedPolicy(decoded.definition.feedImage), plan = await decodeMimirBetaLivePlan(decoded.definition.planImage);
+      const source = decoded.prefix[107];
+      return { feedId, expected: { feedId, configRevision: feed.feedConfigRevision, priceExponent: feed.priceExponent, planHash: [plan.planHash] },
+        check: { account: feedConfig, kind: "classic-snapshot" as const, slotOffset: 116, revisionOffset: 96, statusOffset: 104,
+          expectedStatus: 0, validUntilSlotOffset: 124, snapshotSourceOffset: 107, capModelVersionOffset: 420,
+          expectedCapModelVersion: source === 6 ? 0 : 2, config: feedConfig },
+        ageLimits: { maxSnapshotAgeSlots: feed.maxSnapshotAgeSlots, maxSourceActivityAgeSlots: feed.maxSourceActivityAgeSlots } };
+    }
     const feedId = cfg.slice(16, 48);
     if (!pda("feed_config", feedId).equals(new PublicKey(feedConfig))) throw new Error("MimirFeedConfigMismatch");
     const feed = decodeMimirBetaLiveFeed(cfg);
@@ -199,16 +235,20 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
   }
 
   async function classic(feedConfig: Address): Promise<MimirRefreshGroup> {
-    const { feedId, check, ageLimits } = await classicCheck(feedConfig);
-    const { unit, recipes, converterSourceCount, belowFloorSources, snapshot } = await classicUnit(feedId, "publish");
+    const first = await classicCheck(feedConfig);
+    const built = await classicUnit(first.feedId, "publish");
+    const { check, ageLimits } = currentV1 ? await classicCheck(feedConfig, built.contextSlot) : first;
+    const { unit, recipes, converterSourceCount, belowFloorSources, snapshot, preparationDrift } = built;
     const publication = belowFloorSources.length ? await mimirClassicBelowFloorPublication(connection, { payer: args.payer, programId: address(program.toBase58()), commitment,
       instruction: unit.instructions[0]!, snapshot, feedConfig, belowFloorSources,
       minContextSlot: BigInt((await connection.getAccountInfoAndContext(new PublicKey(snapshot), commitment)).context.slot) }) : undefined;
-    return { updates: [], publish: unit, check, ageLimits, abi1Recipes: recipes, abi1ConverterSourceCount: converterSourceCount, ...(publication ? { publication } : {}) };
+    return { updates: [], publish: unit, check, ageLimits, ...(!currentV1 ? { abi1Recipes: recipes, abi1ConverterSourceCount: converterSourceCount } : {}),
+      ...(preparationDrift ? { preparationDrift } : {}), ...(publication ? { publication } : {}) };
   }
 
   /** One indivisible tag-87 producer over the active execution PDA; its CU comes from simulation, never inferred. */
   async function composite(compositeConfig: Address): Promise<MimirRefreshGroup> {
+    assertMimirAbi1LegacyProgram(address(program.toBase58()));
     const { cfg, cid, csnap, check, ageLimits } = await compositeCheck(compositeConfig);
     const execution = pda("composite_execution", cid);
     const adminKey = pda("admin_config", [1, 0]);
@@ -281,6 +321,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
 
   /** Existing CFC cutover: the same complete tag-88 API as fresh creation; no migration mode, no lazy initialization. */
   async function compositeInitializer(compositeConfig: Address): Promise<MimirCompositeInitializer> {
+    assertMimirAbi1LegacyProgram(address(program.toBase58()));
     const { cfg, cid } = await compositeCheck(compositeConfig);
     const execution = pda("composite_execution", cid);
     const probe = await connection.getMultipleAccountsInfoAndContext([new PublicKey(compositeConfig), execution], commitment);

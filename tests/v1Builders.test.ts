@@ -197,14 +197,18 @@ console.log(report.join("\n"));
 // Refresh metas (SPEC §4.4): tag89 1 src = 6, SOL-quoted = 10; tag87 N=2 = 14, N=5 = 26.
 {
   const req89 = (c: number, s: number) => ({ feedId: new Uint8Array(32).fill(7), declaredMaxSnapshotAge: 150, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
-    componentCount: c, sourceSetRevision: 1n, planHash: new Uint8Array(32).fill(9), converterSourceCount: s, feedConfigRevision: 1n, ringNewestSlots: Array(c + s).fill(0n) });
+    componentCount: c, sourceSetRevision: 1n, planHash: new Uint8Array(32).fill(9), converterSourceCount: s, feedConfigRevision: 1n,
+    ringNewestSlots: Array(c + s).fill(0n), maxRefreshFeeLamports: 0n });
   const vec = (k: number) => Array.from({ length: k }, () => Array.from({ length: 4 }, () => key(next++)));
   const desc = (o: Partial<V1Descriptor> = {}): { descriptor: V1Descriptor } => ({ descriptor: { minSlotGap: 0, externalWidth: 4, temporalKind: 0, moduleOffset: 0, moduleLen: 0,
     mode: 0, requiresIxSysvar: 0, adapterType: 2, adapterVersion: 0, bindingWidth: 4, bindingVersion: 0, derived: false, ...o } });
   const conv = (o: Partial<V1Descriptor> = {}) => desc({ adapterType: 3, mode: 2, ...o });
   const feed = (n: number, c: { descriptor: V1Descriptor }[] = []) => ({ rows: Array.from({ length: n }, () => desc()), converter: c.length ? { rows: c } : null });
-  const t89 = buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(1), sourceAccounts: vec(1), request: req89(1, 0) });
+  const t89Request = { ...req89(1, 0), maxRefreshFeeLamports: 7n };
+  const t89 = buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(1), sourceAccounts: vec(1), request: t89Request });
   assert.equal(t89.accounts.length, 6); assert.deepEqual(t89.accounts[0], { address: key(11), isSigner: false, isWritable: true }); assert.equal(t89.data[0], 89);
+  assert.equal(t89.data.length, 112 + 8, "current V1 writer emits the exact capped tag89 wire");
+  assert.deepEqual([...t89.data.subarray(-8)], [7, 0, 0, 0, 0, 0, 0, 0]);
   assert.equal(buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(1, [conv()]), sourceAccounts: vec(2), request: req89(1, 1) }).accounts.length, 10);
   // Sysvar iff any row, converter rows included, has descriptor byte 11 == 1.
   const sysvar = buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(1, [conv({ requiresIxSysvar: 1 })]), sourceAccounts: vec(2), request: req89(1, 1) });

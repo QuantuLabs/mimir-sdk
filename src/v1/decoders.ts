@@ -144,6 +144,29 @@ export interface V1Definition {
   readonly ticker: Uint8Array;
 }
 
+/** Strict policy projection of the 325-byte V0 FeedConfig image sealed inside a combined V1 feed. */
+export function decodeV1EmbeddedFeedPolicy(data: Uint8Array) {
+  const r = new Reader(data);
+  if (data.length !== C.FEED_IMAGE_LEN || !r.magic(0, ascii(K.FEED_CONFIG_MAGIC)) || r.u16(K.CFG_OFFSET_VERSION) !== 0 ||
+      r.u16(K.CFG_OFFSET_HEADER_LEN) !== C.FEED_IMAGE_LEN) malformed("embedded feed policy header");
+  const feedId = r.bytes(K.CFG_OFFSET_FEED_ID, 32), baseMint = r.bytes(K.CFG_OFFSET_BASE_MINT, 32),
+    quoteMint = r.bytes(K.CFG_OFFSET_QUOTE_MINT, 32);
+  const out = { feedId, baseMint, quoteMint, priceExponent: r.i32(K.CFG_OFFSET_PRICE_EXPONENT), riskTier: r.u8(K.CFG_OFFSET_RISK_TIER),
+    lifecycleState: r.u8(K.CFG_OFFSET_LIFECYCLE_STATE), baseDecimals: r.u8(K.CFG_OFFSET_BASE_DECIMALS), quoteDecimals: r.u8(K.CFG_OFFSET_QUOTE_DECIMALS),
+    minSourceCount: r.u8(K.CFG_OFFSET_MIN_SOURCE_COUNT), minVenueCount: r.u8(K.CFG_OFFSET_MIN_VENUE_COUNT),
+    minCorrelationGroupCount: r.u8(K.CFG_OFFSET_MIN_CORRELATION_GROUP_COUNT), minCoverageRatioBps: r.u16(K.CFG_OFFSET_MIN_COVERAGE_RATIO_BPS),
+    maxConfidenceBps: r.u16(K.CFG_OFFSET_MAX_CONFIDENCE_BPS), maxDispersionBps: r.u16(K.CFG_OFFSET_MAX_DISPERSION_BPS),
+    maxSnapshotAgeSlots: r.u16(K.CFG_OFFSET_MAX_SNAPSHOT_AGE_SLOTS), maxSourceActivityAgeSlots: r.u16(K.CFG_OFFSET_MAX_SOURCE_ACTIVITY_AGE_SLOTS),
+    sourceSetHash: r.bytes(K.CFG_OFFSET_SOURCE_SET_HASH, 32), defaultSourcingPlan: r.bytes(K.CFG_OFFSET_DEFAULT_SOURCING_PLAN, 32),
+    fallbackSourcingPlan: r.bytes(K.CFG_OFFSET_FALLBACK_SOURCING_PLAN, 32), anchorPolicyHash: r.bytes(K.CFG_OFFSET_ANCHOR_POLICY_HASH, 32),
+    nativeExceptionHash: r.bytes(K.CFG_OFFSET_NATIVE_EXCEPTION_HASH, 32), feedConfigRevision: r.u64(K.CFG_OFFSET_FEED_CONFIG_REVISION),
+    registryEpoch: r.u64(K.CFG_OFFSET_REGISTRY_EPOCH), bump: r.u8(K.CFG_OFFSET_BUMP) };
+  if (out.riskTier > 3 || out.lifecycleState > 7 || isZero(feedId) || isZero(baseMint) || isZero(quoteMint) ||
+      baseMint.every((b, i) => b === quoteMint[i]) || out.minCoverageRatioBps > 10_000 || out.maxConfidenceBps > 10_000 ||
+      out.maxDispersionBps > 10_000 || data[123] !== 0 || data[134] !== 0 || data[135] !== 0) malformed("embedded feed policy fields");
+  return out;
+}
+
 function decodeDefinition(r: Reader): V1Definition {
   r.need(C.DEFINITION_LEN);
   return {
@@ -245,8 +268,9 @@ export interface V1ClassicProof {
 }
 
 /**
- * Degraded tag89 OBSERVED record (proof flags & 4, VALID clear): the hull of the clean rows' last observations, not a pricing
- * proof. Usable only through `observedBandUsable`: valid in slot `slot` only, and only while `revision` equals the prefix revision.
+ * Degraded tag89 OBSERVED record (proof flags & 4, VALID clear): the hull of selected clean rows' last observations,
+ * neither a Fresh pricing proof nor a bound on every venue's current live spot. Usable only through `observedBandUsable`:
+ * valid in slot `slot` only, and only while `revision` equals the prefix revision.
  */
 export interface V1ClassicObservedRecord {
   readonly version: number; readonly len: number; readonly flags: number; readonly revision: bigint; readonly slot: bigint;

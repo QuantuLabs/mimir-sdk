@@ -211,8 +211,6 @@ export interface PrepareSimpleFeedArgs extends MimirBetaResumeInput {
    * point source resolves to `"current-point"` (returned as `temporalMode`); a resume must pass its bound mode.
    */
   readonly temporalMode?: MimirTemporalMode;
-  /** `false`: never seal the DLMM quiet bit (an index needs a non-quiet feed). Default true. */
-  readonly nativeQuiet?: boolean;
   /** Feed variant: omitted means 0; `"new"` draws a free variant and is accepted only before any receipt. */
   readonly variant?: number | "new";
   /** Frozen id from a prior preparation; must equal the variant's derivation. */
@@ -1847,6 +1845,9 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       recipes: [...rows, ...converterRows].map(({ recipe }) => recipe), action: "fresh-creation", executionKind: "classic", converterSourceCount: converterRows.length });
     const [execution] = await deriveMimirClassicExecutionAddress(dependencies.deployment.mimirProgramId, addressBytes(feedId));
     const mode = mimirClassicSampleOnlyRows(layout, minSources).some((row) => mimirFusedRecipeNeedsWarmup(layout.descriptors[row]!)) ? "sample" as const : "publish" as const;
+    if (context.registry.classicRefreshFeeLamports !== 0) {
+      betaError("PROGRAM_ABI_MISMATCH", "historical ABI1 tag-89 requires a zero Registry refresh fee", context.registry.address);
+    }
     const closure = buildMimirInitFusedClassicClosure({ programId: dependencies.deployment.mimirProgramId, payer: args.authority, execution, collateralLock: pdas.collateralLock[0],
       snapshot: pdas.snapshot[0], feedConfig: pdas.feed[0], sourcingPlan: pdas.sourcingPlan[0], registry: context.registry.address,
       feedId: addressBytes(feedId), layout, witnesses: [...rows, ...converterRows].map(({ witness }) => witness), primary: rows,
@@ -1857,7 +1858,8 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       converterExternals: converterRows.map(({ externals }) => externals),
       request: { feedId: addressBytes(feedId), declaredMaxSnapshotAge: args.policy.maxSnapshotAgeSlots, previousSnapshotRevision: 0n,
         nextSnapshotRevision: mode === "publish" ? 1n : 0n, componentCount: rows.length, sourceSetRevision: 1n, planHash,
-        converterSourceCount: converterRows.length, feedConfigRevision: 1n, ringNewestSlots: [...rows, ...converterRows].map(() => 0n) } });
+        converterSourceCount: converterRows.length, feedConfigRevision: 1n, ringNewestSlots: [...rows, ...converterRows].map(() => 0n),
+        maxRefreshFeeLamports: 0n } });
     return { layout, execution, mode, closure, refresh };
   })();
   const assertNativeReady = (activated: boolean) => {

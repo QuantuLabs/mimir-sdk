@@ -74,7 +74,7 @@ for (const pass of ["sealed", "component", "inferred"] as const) {
     const snapshot = Buffer.from(initial.value[6 * i + 5].data[0], "base64");
     const ix = buildMimirFusedClassicInstruction({ programId: program, snapshot: t.snapshot, registry: registry as never, execution: t.execution, layout: state.layout,
       primaryExternals: rows.map((r) => r.externals), converterExternals: [], request: mimirFusedClassicRequest({ state, snapshotRevision: snapshot.readBigUInt64LE(96),
-        mode: "publish", declaredMaxSnapshotAge: decodeMimirBetaLiveFeed(state.feedConfigImage).maxSnapshotAgeSlots }) });
+        mode: "publish", declaredMaxSnapshotAge: decodeMimirBetaLiveFeed(state.feedConfigImage).maxSnapshotAgeSlots, maxRefreshFeeLamports: 0n }) });
     assert.equal(ix.data[0], 89); assert.equal(ix.accounts.length, 8, `${t.symbol} tag 89 = snapshot + registry + execution + 5 externals`);
   }
   if (pass !== "inferred") assert.equal(next, recorded.length);

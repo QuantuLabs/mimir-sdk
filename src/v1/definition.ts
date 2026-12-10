@@ -7,7 +7,7 @@ import { buildMimirBetaClassicSourceArtifacts, computeMimirBetaClassicPlanHash, 
 import { encodeMimirFusedDescriptor, MIMIR_FUSED_TEMPORAL_MODULE_LENGTH, type MimirFusedRecipe } from "../beta/compositeExecution.js";
 import type { MimirBetaEligiblePool } from "../beta/discovery.js";
 import type { MimirBetaClassicPolicy } from "../beta/creation.js";
-import { MIMIR_SOURCE_FLAG_NATIVE_QUIET, mimirCurrentPointAdmitted, mimirSourceFlagsFromTemporalMode, type MimirTemporalMode } from "../internal/currentPointCore.js";
+import { mimirCurrentPointAdmitted, mimirSourceFlagsFromTemporalMode, type MimirTemporalMode } from "../internal/currentPointCore.js";
 import * as C from "./layout/common.js";
 import * as K from "./layout/classic.js";
 import { decodeV1ClassicFeed, v1MembershipLen } from "./decoders.js";
@@ -66,8 +66,6 @@ export interface BuildMimirV1ClassicDefinitionArgs {
   readonly rows: readonly MimirV1ClassicRowRecipe[];
   readonly temporalMode?: MimirTemporalMode;
   readonly dlmmPointRows?: readonly boolean[];
-  /** Rows sealed with the DLMM quiet bit (flags 2). */
-  readonly nativeQuietRows?: readonly boolean[];
   /** Exact compact sources (e.g. golden vectors); default: derived from `pools` as v1 tag79/80 did. */
   readonly authoritativeSources?: readonly MimirBetaCompactSourceArgs[];
   /** SOL feed account bytes, required iff the quote is wSOL: its rows become the converter block (copied on chain). */
@@ -96,8 +94,7 @@ export async function buildMimirV1ClassicDefinition(a: BuildMimirV1ClassicDefini
   const [[feed, feedBump], pdas] = await Promise.all([findMimirV1ClassicFeedPda(a.programId, feedId), deriveMimirBetaFeedPdas({ programId: a.programId, feedId })]);
   const art = await buildMimirBetaClassicSourceArtifacts({ programId: a.programId, feedId, baseMint: a.baseMint, quoteMint: a.quoteMint,
     pools: a.pools, physicalAccounts: a.physicalAccounts, ...(a.authoritativeSources ? { authoritativeSources: a.authoritativeSources } : {}),
-    ...(a.temporalMode ? { temporalMode: a.temporalMode } : {}), ...(a.dlmmPointRows ? { dlmmPointRows: a.dlmmPointRows } : {}),
-    ...(a.nativeQuietRows ? { nativeQuietRows: a.nativeQuietRows } : {}) });
+    ...(a.temporalMode ? { temporalMode: a.temporalMode } : {}), ...(a.dlmmPointRows ? { dlmmPointRows: a.dlmmPointRows } : {}) });
   const minSources = p.minSources ?? n; const groups = art.lifecycleGroupCount;
   assertMimirV1MixedMajorityPossible(a.rows.map((r) => r.recipe), art.artifacts.map((x) => x.source.routeCorrelationGroup), minSources);
   const floors = TIER_FLOORS[p.riskTier] ?? betaError("INVALID_ARGUMENT", "V1 risk tier must be A, B or C");
@@ -139,7 +136,7 @@ export async function buildMimirV1ClassicDefinition(a: BuildMimirV1ClassicDefini
   const sourceImages = await Promise.all(art.artifacts.map(async ({ source: x }) => {
     const [, bump] = await deriveMimirBetaPda({ programId: a.programId, seed: "source_config", values: [addressBytes(feedId), Uint8Array.of(x.sourceIndex)] });
     return new Image(MIMIR_V1_SOURCE_IMAGE_LEN, K.SOURCE_CONFIG_MAGIC).u16(K.SRC_OFFSET_VERSION, 0).u16(K.SRC_OFFSET_HEADER_LEN, MIMIR_V1_SOURCE_IMAGE_LEN)
-      .u32(K.SRC_OFFSET_FLAGS, x.nativeQuiet ? MIMIR_SOURCE_FLAG_NATIVE_QUIET : mimirSourceFlagsFromTemporalMode(x.temporalMode, x.adapterType, x.adapterVersion)).put(K.SRC_OFFSET_FEED_ID, feedId)
+      .u32(K.SRC_OFFSET_FLAGS, mimirSourceFlagsFromTemporalMode(x.temporalMode, x.adapterType, x.adapterVersion)).put(K.SRC_OFFSET_FEED_ID, feedId)
       .u8(K.SRC_OFFSET_SOURCE_INDEX, x.sourceIndex).u8(K.SRC_OFFSET_ADAPTER_TYPE, x.adapterType).u8(K.SRC_OFFSET_STATUS, 0).u8(K.SRC_OFFSET_DIRECTION, x.direction)
       .u16(K.SRC_OFFSET_ADAPTER_VERSION, x.adapterVersion).u16(K.SRC_OFFSET_VENUE_GROUP, x.venueGroup).u16(K.SRC_OFFSET_OPERATOR_GROUP, x.operatorGroup)
       .u16(K.SRC_OFFSET_LIQUIDITY_OWNER_GROUP, x.liquidityOwnerGroup).u16(K.SRC_OFFSET_ROUTE_CORRELATION_GROUP, x.routeCorrelationGroup)
@@ -226,11 +223,6 @@ export interface PrepareMimirV1ClassicCreationArgs {
   readonly cluster?: "mainnet" | "devnet" | "localnet";
   readonly prefix?: readonly MimirBetaInstruction[];
   /**
-   * Default `true`: seal the quiet bit (flags 2) on every Meteora DLMM native-bounded primary row, so the row keeps pricing on a quiet
-   * pool (C = 300). Never on DUAL, current-point or interval sets, nor with `minSources` < n (the program refuses those).
-   */
-  readonly nativeQuiet?: boolean;
-  /**
    * Auto tolerances (`mimirAutoClassicPolicy`) from the selected pools read here: `policy` then supplies profile, risk tier, exponent,
    * hashes and `minSources`; `overrides` are the expert values, checked against the program bounds. The sealed policy is returned.
    */
@@ -246,22 +238,8 @@ export const mimirV1DerivedMembershipEligible = (adapterType: number, temporalKi
   temporalKind !== C.TEMPORAL_MTP4_SAMPLED && temporalKind !== C.TEMPORAL_MTP4_POINT && temporalKind !== C.TEMPORAL_DUAL_NATIVE_POINT_V1
   && [0, 1, 2, 3, 7].includes(adapterType);
 
-/** The DLMM quiet path's longest tail (`DLMM_QUIET_MAX_AGE_SECS`): an older oracle cannot price a quiet row. */
-export const MIMIR_DLMM_QUIET_MAX_AGE_SECS = 1_800n;
 /** A CPMM native-bounded default needs its oracle written within this many seconds at creation (else spot, reduced security). */
 export const MIMIR_CPMM_NATIVE_MAX_ORACLE_AGE_SECS = 1_800n;
-
-/**
- * Rows the program admits with the DLMM quiet bit: Meteora DLMM native-bounded primaries, in a set with no current-point, DUAL or
- * interval row and every row required (`minSources` = n). Converter rows and index components are never classic primaries here.
- */
-export function mimirDlmmQuietRows(a: Readonly<{ pools: readonly Pick<MimirBetaEligiblePool, "creation">[]; recipes: readonly (string | null)[];
-  temporalMode?: MimirTemporalMode; minSources?: number; enabled?: boolean }>): boolean[] {
-  const n = a.pools.length;
-  const set = a.enabled !== false && a.temporalMode !== "current-point" && (a.minSources ?? n) >= n
-    && a.recipes.every((r) => r === null || r === "spot" || r === "native-bounded");
-  return a.pools.map((pool, i) => set && pool.creation.adapterType === 3 && a.recipes[i] === "native-bounded");
-}
 
 /** RPC preparer: one coherent read (admin, registry, mints, pool closures, recipe tails, SOL feed) → `planMimirV1ClassicCreationFromPools`. */
 export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, a: PrepareMimirV1ClassicCreationArgs) {
@@ -319,13 +297,10 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
   assertMimirPriceable({ kind: "classic", policy, rows: qualityRows });
   const depthFloorBps = policy.depthFloorBps ?? MIMIR_PARAM_MARGINS.depthFloorBps;
   const nowUnix = clockRows ? mimirAuthenticClockUnix(accounts.get(MIMIR_NATIVE_CLOCK_ADDRESS), read.slot, "DLMM point Clock is not authentic") : 0n;
-  const quiet = mimirDlmmQuietRows({ pools: a.pools, recipes, temporalMode, minSources: policy.minSources, enabled: a.nativeQuiet !== false });
   const notReady = nativeObservations.flatMap((observation, row) => {
     if (!observation) return [];
     const readiness = mimirClassicNativeRowReadiness({ row, pool: a.pools[row]!, poolAccount: accounts.get(a.pools[row]!.pool), observation,
       observationAccount: accounts.get(observation), nowUnix, cluster });
-    // A quiet row whose oracle wrote within 1,800 s may price through the quiet path: the first-price simulation decides.
-    if (quiet[row] && !readiness.ready && readiness.ageSecs <= MIMIR_DLMM_QUIET_MAX_AGE_SECS) return [];
     if (readiness.ready && a.pools[row]!.creation.adapterType === 2 && readiness.ageSecs > MIMIR_CPMM_NATIVE_MAX_ORACLE_AGE_SECS) return [{ ...readiness, ready: false, reason: "stale-oracle" as const }];
     return readiness.ready ? [] : [readiness];
   });
@@ -367,6 +342,5 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
     baseDecimals: need(a.baseMint).data[44]!, quoteDecimals: need(a.quoteMint).data[44]!, variant, registryEpoch: epoch, policy, pools,
     physicalAccounts: facts, rows, colaMint: admin.collateralMint ?? betaError("CREATION_CONTEXT_REQUIRED", "V1 admin has no COLA mint"),
     colaBaseAmountRaw: admin.collateralAmountRaw, tickerTierTenths: admin.tickerTierTenths, ...(temporalMode ? { temporalMode, dlmmPointRows: dlmmPoints } : {}),
-    ...(quiet.includes(true) ? { nativeQuietRows: quiet } : {}),
     ...(a.solFeed ? { solFeed: a.solFeed, solFeedData: need(a.solFeed).data } : {}), ...(a.prefix ? { prefix: a.prefix } : {}) }) };
 }

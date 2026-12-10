@@ -38,7 +38,7 @@ export function mimirV1Mode7ChildRefusal(feed: V1ClassicFeed, data: Uint8Array, 
   if (feed.rows.some((r) => r.descriptor.mode === C.MODE_CURRENT_POINT || r.descriptor.temporalKind === C.TEMPORAL_DUAL_NATIVE_POINT_V1)) {
     return "a current-point or DUAL feed cannot be read as a snapshot";
   }
-  if (mimirV1ClassicQuietStatus(feed).sealed) return "it is a quiet DLMM feed; an index needs a non-quiet feed of that token (created with nativeQuiet: false)";
+  if (mimirV1ClassicQuietStatus(feed).sealed) return "it is a legacy source-flag-2 feed, which is unsupported";
   const quote = mimirV1ClassicPublishedQuote(data);
   if (quote === quoteMint) return null;
   if (quote === WSOL) return converter ? null

@@ -97,16 +97,16 @@ export async function readV1ConsumerPin(rpc: Pick<MimirBetaFinalizedRpc, "getAcc
 export const MIMIR_V1_QUIET_TAIL_SECS = 60n;
 
 /**
- * Quiet status of a V1 Classic snapshot: `sealed` when a primary row carries the DLMM quiet bit (source flags 2), `receipt` when the
- * publication receipt has EV_NATIVE_QUIET (0x10), `tailSecs` = snapshot unix − receipt support end (0 without a support receipt).
- * Treat the price as quiet when `receipt` or `tailSecs > MIMIR_V1_QUIET_TAIL_SECS`; a DEGRADED snapshot of a quiet feed carries no price.
+ * Quiet status of a V1 Classic snapshot: `sealed` identifies the unsupported source-flag-2 marker, while `tailSecs`
+ * measures the supported authenticated-duration receipt. The retired marker is decode-only and never makes a price
+ * usable or quiet; every creation and refresh builder rejects it.
  */
-export function mimirV1ClassicQuietStatus(feed: Pick<V1ClassicFeed, "prefix" | "proof"> & Readonly<{ rows: readonly Readonly<{ source: Uint8Array }>[] }>): Readonly<{ sealed: boolean; receipt: boolean; tailSecs: bigint; quiet: boolean }> {
+export function mimirV1ClassicQuietStatus(feed: Pick<V1ClassicFeed, "prefix" | "proof"> & Readonly<{ rows: readonly Readonly<{ source: Uint8Array }>[] }>): Readonly<{ sealed: boolean; tailSecs: bigint; quiet: boolean }> {
   const sealed = feed.rows.some((r) => new DataView(r.source.buffer, r.source.byteOffset, r.source.byteLength).getUint32(K.SRC_OFFSET_FLAGS, true) === 2);
   const e = isObservedRecord(feed.proof) ? undefined : feed.proof?.primary;
   const unix = new DataView(feed.prefix.buffer, feed.prefix.byteOffset, feed.prefix.byteLength).getBigInt64(K.OFFSET_SNAPSHOT_UNIX_TS, true);
-  const tailSecs = e && e.flags & 8 ? unix - e.supportEnd : 0n, receipt = ((e?.flags ?? 0) & 16) !== 0;
-  return { sealed, receipt, tailSecs, quiet: receipt || tailSecs > MIMIR_V1_QUIET_TAIL_SECS };
+  const tailSecs = e && e.flags & 8 ? unix - e.supportEnd : 0n;
+  return { sealed, tailSecs, quiet: tailSecs > MIMIR_V1_QUIET_TAIL_SECS };
 }
 
 /**

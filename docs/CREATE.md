@@ -21,12 +21,12 @@ Creation needs `rpc`, `dryRun` included: `new Mimir({ wallet, rpc })`.
 - **Each step** is built just in time. The wallet sees its exact review: simulated debit, network fee, writes, compute, size.
 - **The wallet must not change** anything but the network fee; otherwise `REVIEW_CHANGED`, and nothing is sent.
 - **Pools:** with `pools`, exactly those (each must hold the mint). Without, the SDK finds the token's pools on your RPC, checks them on chain, and picks the set the Mimir App would, possibly several pools.
-- **Recipes:** native-bounded on Raydium CLMM, Meteora DLMM (with the quiet path) and Raydium CPMM (oracle written within 1,800 s); Orca, DAMM v2, PumpSwap and AMM v4 keep their default. A native default whose first price would not be Fresh is created as spot, with a « reduced security » warning (`warnings` on the result). `recipe` overrides. Interval recipes throw `NOT_SUPPORTED` for now.
+- **Recipes:** native-bounded on Raydium CLMM, Meteora DLMM, and Raydium CPMM (oracle written within 1,800 s); Orca, DAMM v2, PumpSwap and AMM v4 keep their default. The retired Meteora DLMM source flag 2/native-quiet path is never emitted. A native default whose first price would not be Fresh is created as spot, with a « reduced security » warning (`warnings` on the result). `recipe` overrides. Unrelated interval recipes remain distinct; unsupported interval recipes throw `NOT_SUPPORTED`.
 - **The COLA purchase** uses Jupiter's keyless `GET /swap/v2/build` (public, rate-limited). Every build is checked and simulated before you sign.
 
 ## Costs
 
-All fees are set on chain by the protocol admin and read at each creation, so these docs quote no amount: run `createFeed({ mint, dryRun: true })`. A shorter ticker costs more. Feed rent stays locked: feeds cannot be closed. Token feed refreshes carry no Mimir fee. See [Fees](https://mimirfeeds.io/docs/guides/fees.html).
+All fees are set on chain by the protocol admin and read at each creation, so these docs quote no amount: run `createFeed({ mint, dryRun: true })`. A shorter ticker costs more. Feed rent stays locked: feeds cannot be closed. A token-feed publish may charge the live registry classic refresh fee; the signed tag89 cap bounds it, and sample-only never charges. The payer/System tail is required at a nonzero live fee and may remain on a prebuilt request after the fee falls to zero, where it debits nothing. See [Fees](https://mimirfeeds.io/docs/guides/fees.html).
 
 | Dry-run field | Meaning |
 |---|---|

@@ -12,6 +12,7 @@ import { MIMIR_ERROR_NAMES, mimirProgramErrorUserMessage, parseMimirProgramError
 import { retryOfProgramCode } from "../src/easy/error.js";
 import { freshPriceFeeDrift } from "../src/create/facade.js";
 import { staticConnection, v1RegistryAccount } from "./helpers/staticConnection.js";
+import { decodeMimirFusedClassicData } from "../src/beta/classicExecution.js";
 
 const program = MIMIR_V1_MAINNET_PROGRAM_ID;
 const key = (i: number) => bytesAddress(Uint8Array.from({ length: 32 }, (_, j) => j < 2 ? (i >> (8 * j)) & 0xff : (j * 7 + 1) & 0xff));
@@ -90,8 +91,42 @@ assert.equal(mimirV1CompositeRefreshFeeCap({ compositeRefreshFeeLamports: 20_000
   assert.deepEqual([paid.classicRefreshFeeLamports, paid.refreshFeeLamports], [5_000, 5_000n]);
   assert.deepEqual(paid.instruction.accounts.slice(0, -2), zero.instruction.accounts, "tail only appends");
   assert.deepEqual(paid.instruction.accounts.slice(-2), [{ address: payer, isSigner: true, isWritable: true }, { address: SYSTEM, isSigner: false, isWritable: false }]);
-  assert.deepEqual(paid.instruction.data, zero.instruction.data);
+  assert.deepEqual(paid.instruction.data.subarray(0, -8), zero.instruction.data.subarray(0, -8), "only the signed cap changes");
+  const signedCap = (data: Uint8Array) => new DataView(data.buffer, data.byteOffset + data.byteLength - 8, 8).getBigUint64(0, true);
+  assert.deepEqual([signedCap(zero.instruction.data), signedCap(paid.instruction.data)], [0n, 5_000n]);
   await assert.rejects(prepareMimirV1ClassicRefresh(staticConnection(c.slot, withFee(c, 5_000)), c.request.feed, { programId: c.programId, cluster: c.cluster }), /pass a payer/);
+
+  // The final row-planning cohort, not the seed feed read, binds revision, fee cap, tail and returned context slot.
+  const registry = registryOf(c.programId), finalSlot = c.slot + 9;
+  const finalFeedData = Buffer.from(c.accounts[c.request.feed].data, "base64");
+  const finalRevision = finalFeedData.readBigUInt64LE(96) + 7n;
+  finalFeedData.writeBigUInt64LE(finalRevision, 96);
+  const finalFeed = { ...c.accounts[c.request.feed], data: finalFeedData.toString("base64"), owner: c.programId };
+  const finalRegistry = { ...v1RegistryAccount(7_000, 8_000), owner: c.programId };
+  const coherent = staticConnection(c.slot, withFee(c, 0));
+  const transport = coherent as unknown as { _rpcRequest: (method: string, params: unknown[]) => Promise<any> };
+  const request = transport._rpcRequest.bind(coherent);
+  transport._rpcRequest = async (method, params) => {
+    if (method === "getAccountInfo" && params[0] === registry) throw new Error("classic Registry must be read only in the final cohort");
+    const response = await request(method, params);
+    const keys = method === "getMultipleAccounts" ? params[0] as string[] : [];
+    if (keys.includes(c.request.feed) && keys.includes(registry)) {
+      const wire = (a: typeof finalFeed) => ({ data: [a.data, "base64"], owner: a.owner, executable: a.executable, lamports: a.lamports,
+        rentEpoch: 0, space: Buffer.from(a.data, "base64").length });
+      response.result.context.slot = finalSlot;
+      response.result.value[keys.indexOf(c.request.feed)] = wire(finalFeed);
+      response.result.value[keys.indexOf(registry)] = wire(finalRegistry as typeof finalFeed);
+    }
+    return response;
+  };
+  const final = await prepareMimirV1ClassicRefresh(coherent, c.request.feed, { programId: c.programId, cluster: c.cluster, payer });
+  const finalRequest = decodeMimirFusedClassicData(final.instruction.data);
+  assert.deepEqual([final.contextSlot, final.classicRefreshFeeLamports, final.refreshFeeLamports, finalRequest.previousSnapshotRevision,
+    finalRequest.maxRefreshFeeLamports], [BigInt(finalSlot), 7_000, 7_000n, finalRevision, 7_000n]);
+  assert.deepEqual(final.instruction.accounts.slice(-2).map((m) => m.address), [payer, SYSTEM], "final nonzero fee emits one payer/System tail");
+  await assert.rejects(prepareMimirV1ClassicRefresh(coherent, c.request.feed, { programId: c.programId, cluster: c.cluster }), /pass a payer/,
+    "a seed fee of zero cannot bypass the final cohort fee");
+
   const k = load("composite_n2.json");
   registries.set(k.programId, (await findMimirV1RegistryPda(k.programId))[0]);
   const cap = async (fee: number) => {
@@ -115,14 +150,17 @@ assert.equal(mimirV1CompositeRefreshFeeCap({ compositeRefreshFeeLamports: 20_000
   assert.equal(await freshPriceFeeDrift(own, reg(5_000), 1_000_000n, 1n), null, "your instructions write the payer: no debit bound");
 }
 
-// Errors: 131/132 named, 40 shows the pause, 131 rebuilds now, 40 later, 23 names the owner signature.
+// Errors: fee-tail/cap failures are named, 40 shows the pause, rebuildable fee errors retry now, and 23 names the owner signature.
 {
   assert.equal(MIMIR_ERROR_NAMES[131], "ClassicRefreshFeeAccountsMissing");
   assert.equal(MIMIR_ERROR_NAMES[132], "RefreshFeeOutOfBounds");
+  assert.equal(MIMIR_ERROR_NAMES[133], "ClassicRefreshFeeCapExceeded");
   const parse = (code: number) => parseMimirProgramError({ message: `Program ${program} failed: custom program error: 0x${code.toString(16)}` }, { programId: program })!;
   assert.match(mimirProgramErrorUserMessage(parse(40))!, /Mimir is paused/);
   assert.match(mimirProgramErrorUserMessage(parse(131))!, /refresh fee/);
+  assert.match(mimirProgramErrorUserMessage(parse(133))!, /signed cap/);
+  assert.match(mimirProgramErrorUserMessage(parse(133))!, /current registry fee/);
   assert.match(mimirProgramErrorUserMessage(parse(23))!, /live owner must sign/);
-  assert.deepEqual([retryOfProgramCode(131), retryOfProgramCode(40), retryOfProgramCode(132)], ["now", "later", "never"]);
+  assert.deepEqual([retryOfProgramCode(131), retryOfProgramCode(40), retryOfProgramCode(132), retryOfProgramCode(133)], ["now", "later", "never", "now"]);
 }
 console.log("v1RefreshFee ok");
