@@ -165,6 +165,17 @@ function decodeStrictV1Message(messageBytes: Uint8Array): CompiledV1Message {
   return message;
 }
 
+/** For a new pre-sign preview only. A signed message must still keep its original blockhash. */
+export function sameMimirBetaIntentV1(reviewed: Uint8Array, renewed: Uint8Array): boolean {
+  try {
+    const message = decodeStrictV1Message(reviewed);
+    const { lifetimeToken } = decodeStrictV1Message(renewed);
+    return bytesEqual(renewed, new Uint8Array(getCompiledTransactionMessageEncoder().encode({ ...message, lifetimeToken })));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Accepts a wallet-returned message only when it equals the reviewed message except for the
  * TxV1 priority-fee/compute-unit-limit config and account-free ComputeBudget

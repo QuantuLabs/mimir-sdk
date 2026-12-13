@@ -3158,6 +3158,8 @@ export interface MimirBetaCompositeJourneyPreviewV1 {
 }
 
 export interface MimirBetaPreparedCompositeJourney extends Omit<MimirBetaCompositeJourneyPreviewV1, "root"> {
+  readonly maxRefreshFeeLamports?: bigint;
+  readonly refreshRows?: number;
   /** `null` only while `blocked` before any root definition could be projected. */
   readonly root: MimirBetaCompositeJourneyRootV1 | null;
   readonly schema: "mimir-beta-prepared-composite-journey";

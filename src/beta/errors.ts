@@ -179,6 +179,9 @@ export interface MimirBetaCollateralFundingFacts {
   readonly accountMissing: boolean;
   readonly observedSlot: bigint;
   readonly draftHash: string;
+  /** V1 first publication, separate from the CREATE costs below. */
+  readonly maxRefreshFeeLamports?: bigint;
+  readonly refreshRows?: number;
   readonly fundingCosts?: MimirBetaFundingCosts;
   readonly resolvedVariant?: number;
   readonly feedId?: Address;
@@ -207,6 +210,8 @@ export class MimirBetaCollateralRequiredError extends MimirBetaError implements 
   readonly accountMissing: boolean;
   readonly observedSlot: bigint;
   readonly draftHash: string;
+  readonly maxRefreshFeeLamports?: bigint;
+  readonly refreshRows?: number;
   readonly fundingCosts?: MimirBetaFundingCosts;
   readonly resolvedVariant?: number;
   readonly feedId?: Address;
@@ -226,6 +231,8 @@ export class MimirBetaCollateralRequiredError extends MimirBetaError implements 
     this.accountMissing = facts.accountMissing;
     this.observedSlot = facts.observedSlot;
     this.draftHash = facts.draftHash;
+    if (facts.maxRefreshFeeLamports !== undefined) this.maxRefreshFeeLamports = facts.maxRefreshFeeLamports;
+    if (facts.refreshRows !== undefined) this.refreshRows = facts.refreshRows;
     if (facts.fundingCosts) this.fundingCosts = Object.freeze({ ...facts.fundingCosts });
     if (facts.resolvedVariant !== undefined) this.resolvedVariant = facts.resolvedVariant;
     if (facts.feedId !== undefined) this.feedId = facts.feedId;

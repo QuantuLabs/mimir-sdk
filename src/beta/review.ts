@@ -11,7 +11,10 @@ import bs58 from "bs58";
 import { mimirBetaCallerPrefixViolationV1 } from "./callerPrefixIsolation.js";
 import { assertMimirBetaReviewedMessageV1, isMimirBetaWalletRewriteV1, mimirBetaReviewCollateralTokenAccountV1,
   mimirBetaReviewWalletGuardAccountsV1, validMimirBetaTransactionV1Limits, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, mimirBetaReviewedMessageOfWalletV1 } from "./transactionV1.js";
-import type { MimirBetaCluster } from "./deployment.js";
+import { MIMIR_BETA_SYSTEM_PROGRAM_ID, type MimirBetaCluster } from "./deployment.js";
+import { MIMIR_REFRESH_FEE_MAX_LAMPORTS } from "./context.js";
+import { MEDIA_MEMO_PROGRAM } from "../create/helpers.js";
+import { findMimirV1ClassicFeedPda, findMimirV1RegistryPda } from "../v1/build.js";
 import type { MimirBetaEligiblePool } from "./discovery.js";
 import { betaError } from "./errors.js";
 import { freshNumberRecord } from "../internal/canonicalAuthority.js";
@@ -299,21 +302,37 @@ async function validV1FirstPrice(review: MimirBetaCreationReviewV1): Promise<boo
 }
 
 /**
- * The created feed's first price, and nothing else: canonical tag-89 (classic) / tag-87 (composite) data on `feedId`, its first publication
- * (revision 0 -> 1); writable only the feed (tag 89: meta 0) or the payer, the composite and the protocol treasury (tag 87: metas 0, 1, 4); the
- * authority, at tag-87 meta 0, the only signer.
+ * The created feed's first publication (revision 0 -> 1). Classic writes only the feed and, for a positive
+ * signed cap, the CREATE authority immediately before System. Composite writes the authority, feed and treasury.
  */
 export async function isMimirV1FirstPriceSuffix(t: Readonly<{ kind: string; programId: Address; feedId: Address; feed: Address; authority: Address }>,
   ix: Readonly<{ programAddress: string; accounts: readonly Readonly<{ address: string; isSigner: boolean; isWritable: boolean }>[]; data: Uint8Array }>): Promise<boolean> {
-  const classic = t.kind === "classic";
   if (ix.programAddress !== t.programId) return false;
-  let request: { feedId?: Uint8Array; compositeFeedId?: Uint8Array; previousSnapshotRevision: bigint; nextSnapshotRevision: bigint };
-  try { request = classic ? decodeMimirFusedClassicData(ix.data) : decodeMimirFusedRefreshData(ix.data); } catch { return false; }
-  if (!bytesEqual(classic ? request.feedId! : request.compositeFeedId!, addressBytes(t.feedId)) || request.previousSnapshotRevision !== 0n || request.nextSnapshotRevision !== 1n) return false;
-  const writes = classic ? [t.feed] : [t.authority, t.feed, (await deriveMimirBetaPda({ programId: t.programId, seed: "protocol_treasury", values: [Uint8Array.of(1, 0)] }))[0]];
-  const at = classic ? [0] : [0, 1, 4];
+  let request;
+  try { request = t.kind === "classic" ? decodeMimirFusedClassicData(ix.data) : decodeMimirFusedRefreshData(ix.data); } catch { return false; }
+  if (request.previousSnapshotRevision !== 0n || request.nextSnapshotRevision !== 1n) return false;
+  if ("feedId" in request) {
+    const { accounts } = ix;
+    const registry = accounts[1]?.address;
+    if (!bytesEqual(request.feedId, addressBytes(t.feedId)) || accounts[0]?.address !== t.feed || !registry) return false;
+    const paid = request.maxRefreshFeeLamports > 0n;
+    const payer = paid ? accounts.length - 2 : -1;
+    if (paid) {
+      // The shortest Classic vector has three external accounts per row, after feed and registry.
+      if (request.maxRefreshFeeLamports > BigInt(MIMIR_REFRESH_FEE_MAX_LAMPORTS) || payer < 2 + 3 * request.ringNewestSlots.length ||
+        accounts[payer]?.address !== t.authority || accounts.at(-1)?.address !== MIMIR_BETA_SYSTEM_PROGRAM_ID ||
+        registry !== (await findMimirV1RegistryPda(t.programId))[0] || t.feed !== (await findMimirV1ClassicFeedPda(t.programId, t.feedId))[0]) return false;
+    }
+    // A read-only alias would inherit the writable or signer privileges of the same key in the message.
+    return accounts.every((a, i) => a.isSigner === (i === payer) && a.isWritable === (i === 0 || i === payer) &&
+      (i === 0 || a.address !== t.feed) && (i === 1 || a.address !== registry) && (i === payer || a.address !== t.authority) &&
+      (!paid || i === payer + 1 || a.address !== MIMIR_BETA_SYSTEM_PROGRAM_ID));
+  }
+  if (!bytesEqual(request.compositeFeedId, addressBytes(t.feedId))) return false;
+  const writes = [t.authority, t.feed, (await deriveMimirBetaPda({ programId: t.programId, seed: "protocol_treasury", values: [Uint8Array.of(1, 0)] }))[0]];
+  const at = [0, 1, 4];
   return at.every((i, k) => ix.accounts[i]?.address === writes[k]) &&
-    ix.accounts.every((a, i) => a.isWritable === at.includes(i) && a.isSigner === (!classic && i === 0));
+    ix.accounts.every((a, i) => a.isWritable === at.includes(i) && a.isSigner === (i === 0));
 }
 
 /** V1 CREATE envelope: SINGLE, or BEGIN + GROW × k + SEAL, every core ix on `review.feed`, ticker claim and signed feed_id / ticker bound to the review. */
@@ -375,15 +394,24 @@ function coreInstructionCount(review: MimirBetaCreationReviewV1): number {
   return review.instructions.length - (review.callerPrefix?.instructionCount ?? 0) - (review.firstPrice?.instructionCount ?? 0);
 }
 
-/** A caller prefix leads only the Classic activation, funds only its burn source (covering every burn when declared so) and stays isolated from the core. */
-function validCallerPrefix(stepId: MimirBetaStepId, review: MimirBetaCreationReviewV1): boolean {
+/** Only Classic may fund a burn. A validated V1 Composite may carry one accountless media memo. */
+function validCallerPrefix(stepId: MimirBetaStepId, review: MimirBetaCreationReviewV1, v1 = false): boolean {
   const prefix = review.callerPrefix;
   if (prefix === undefined) return true;
   const count = prefix.instructionCount;
   const funding = prefix.funding;
+  if (!isClassicActivationStep(stepId)) {
+    const memo = review.instructions[0];
+    if (!v1 || stepId !== "composite:activate" || review.kind !== "composite" || count !== 1 ||
+      funding !== null || prefix.maxAuthorityDebitLamports !== 0n || prefix.guardTokenAccounts.length || prefix.tokenDeltas.length ||
+      review.expectedWrites.some((write) => write.effect === "caller-prefix" || write.proof.kind === "caller-prefix") ||
+      memo?.programAddress !== MEDIA_MEMO_PROGRAM || memo.accounts.length !== 0) return false;
+    const data = fromBase64(memo.dataBase64);
+    if (data.length !== 79 || !/^mimir-media:v1:[0-9a-f]{64}$/.test(String.fromCharCode(...data))) return false;
+  }
   const burned = review.expectedWrites.reduce((sum, write) => write.proof.kind === "spl-token-burn-checked" &&
     write.proof.sourceTokenAccount === funding?.tokenAccount ? sum + write.proof.amountRaw : sum, 0n);
-  return isClassicActivationStep(stepId) && Number.isSafeInteger(count) && count >= 1 && count < review.instructions.length &&
+  return Number.isSafeInteger(count) && count >= 1 && count < review.instructions.length &&
     (funding === null || funding.tokenAccount === mimirBetaReviewCollateralTokenAccountV1(review) && typeof funding.coversBurn === "boolean" &&
       (!funding.coversBurn || funding.minimumCreditRaw >= burned)) &&
     mimirBetaCallerPrefixViolationV1({ authority: review.authority, programId: review.programId, fundingTokenAccount: funding?.tokenAccount ?? null,
@@ -635,6 +663,8 @@ export interface MimirBetaCreationReconciliation {
 
 export interface MimirBetaPreparedCreation {
   readonly schema: "mimir-beta-prepared-creation";
+  readonly maxRefreshFeeLamports?: bigint;
+  readonly refreshRows?: number;
   readonly version: 1;
   readonly canonicalDraftJson: string;
   readonly draftHash: string;
@@ -964,7 +994,7 @@ export async function authenticateMimirBetaReviewedStep(receipt: MimirBetaStageR
     (terminal && !v1 && (review.requiredSigners.length !== expectedSignerCount ||
       isClassicActivationStep(step.stepId) && review.requiredSigners.at(-1) !== review.identityAsset ||
       coreInstructionCount(review) !== expectedInstructionCount || review.packet.signatureCount !== expectedSignerCount)) ||
-    !validCallerPrefix(step.stepId, review) || (review.firstPrice !== undefined && !v1) ||
+    !validCallerPrefix(step.stepId, review, v1) || (review.firstPrice !== undefined && !v1) ||
     (step.stepId === "composite:activate" && !v1 && !validCompositeActivationEnvelope(step, review)) ||
     ((step.stepId === "composite:execution" || step.stepId === "composite:init") && !validFusedCompositeTail(step, review, true)) ||
     (step.stepId === "composite:publish" && !validCompositeFirstPublication(step, review)) ||

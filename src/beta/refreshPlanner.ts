@@ -22,7 +22,8 @@ import { verifyFeedConfigForSnapshot, verifySnapshotConfidenceBounds, verifySnap
 import { decodeMimirCompositeConfig } from "./codecs.js";
 import { sha256 } from "@noble/hashes/sha256";
 import type { FeedConfigHeader, FeedSnapshotHeader, SnapshotPolicy } from "../types.js";
-import { decodeV1ClassicFeed, decodeV1EmbeddedFeedPolicy } from "../v1/decoders.js";
+import { decodeV1ClassicFeed, decodeV1CompositeFeed, decodeV1EmbeddedFeedPolicy } from "../v1/decoders.js";
+import * as X from "../v1/layout/composite.js";
 
 export {
   buildMimirBetaComputeUnitLimitInstruction as mimirComputeUnitLimitInstruction,
@@ -472,33 +473,69 @@ export function verifyMimirPublicationForConsumer(args: Readonly<{
   const composite = check.kind === "composite-csp";
   let v1Policy: FeedConfigHeader | null = null;
   let v1Combined = false;
+  let currentComposite: Readonly<{ snapshot: ReturnType<typeof decodeV1CompositeFeed>; config: ReturnType<typeof decodeV1CompositeFeed>;
+    snapshotConfig: Uint8Array; configBytes: Uint8Array; paddedSnapshot: Uint8Array }> | null = null;
   if (!composite) {
     try {
       v1Policy = decodeV1EmbeddedFeedPolicy(decodeV1ClassicFeed(config, check.config).definition.feedImage);
       data = decodeV1ClassicFeed(data, check.account).prefix;
       v1Combined = true;
     } catch { v1Policy = null; }
+  } else if (check.account === check.config) {
+    try {
+      const snapshot = decodeV1CompositeFeed(data, check.account), configAccount = decodeV1CompositeFeed(config, check.config);
+      if (snapshot.snapshot.version !== 0 || snapshot.snapshot.headerLen !== 720 || snapshot.prefixLen > 720) throw new Error("InvalidCompositeSnapshot");
+      const cfc = (raw: Uint8Array, decoded: ReturnType<typeof decodeV1CompositeFeed>) => {
+        const at = X.CFC_AT_FIXED + X.CFC_AT_PER_COMPONENT * decoded.header.count;
+        return raw.subarray(at, at + X.CFC_LEN_FIXED + X.CFC_LEN_PER_COMPONENT * decoded.header.count);
+      };
+      const paddedSnapshot = new Uint8Array(720); paddedSnapshot.set(data.subarray(0, snapshot.prefixLen));
+      currentComposite = { snapshot, config: configAccount, snapshotConfig: cfc(data, snapshot), configBytes: cfc(config, configAccount), paddedSnapshot };
+      v1Combined = true;
+    } catch { currentComposite = null; }
   }
   // A sealed combined V1 account is structurally authenticated above, but its never-published/Halted prefix is not a
   // standalone semantic snapshot yet. Classify that valid state as non-Fresh before the strict snapshot decoder.
   if (v1Combined && data[check.statusOffset] !== check.expectedStatus) return fail("NOT_FRESH");
-  try { if (composite) decodeMimirBrowserCompositeSnapshotHeader(data); else decodeFeedSnapshotHeader(data); } catch { return fail("MALFORMED"); }
+  let compositeHeader: ReturnType<typeof decodeMimirBrowserCompositeSnapshotHeader> | null = null;
+  try {
+    if (composite) compositeHeader = decodeMimirBrowserCompositeSnapshotHeader(currentComposite?.paddedSnapshot ?? data);
+    else decodeFeedSnapshotHeader(data);
+  } catch { return fail("MALFORMED"); }
   let cfg: { lifecycleOk: boolean; revision: bigint; epoch: bigint; exponent: number; maxSnapshotAgeSlots: number; maxSourceActivityAgeSlots?: number };
   let feedCheck: () => void, readerPolicyCheck: () => void = () => {};
   try {
     if (composite) {
-      decodeMimirCompositeConfig(config);
-      const header = decodeMimirBrowserCompositeSnapshotHeader(data);
-      cfg = { lifecycleOk: true, revision: u64(config, 168), epoch: u64(config, 160), exponent: view(config).getInt32(112, true),
-        maxSnapshotAgeSlots: view(config).getUint16(120, true) };
-      feedCheck = () => {
-        const expectedConfig = addressBytes(check.config);
-        if (!args.programId) throw new Error("MissingProgramId");
-        if (!same(data, 48, expectedConfig)) throw new Error("InvalidCompositeSnapshot");
-        if (!same(hashv([ascii("composite_feed_config"), config.subarray(16, 48), config.subarray(184, 185), addressBytes(args.programId),
-          ascii("ProgramDerivedAddress")]), 0, expectedConfig)) throw new Error("InvalidCompositeFeed");
-        compositeFeedCheck(header, config, c);
-      };
+      const header = compositeHeader!;
+      if (currentComposite) {
+        const current = currentComposite.config.config;
+        cfg = { lifecycleOk: current.status === 1, revision: current.configRevision, epoch: current.registryEpoch,
+          exponent: current.priceExponent, maxSnapshotAgeSlots: current.maxSnapshotAgeSlots };
+        feedCheck = () => {
+          const expectedConfig = addressBytes(check.config);
+          if (!args.programId) throw new Error("MissingProgramId");
+          if (!same(data, X.CSP_FEED_ID, current.feedId) || !same(data, 48, expectedConfig) ||
+              currentComposite!.snapshotConfig.length !== currentComposite!.configBytes.length ||
+              !same(currentComposite!.snapshotConfig, 0, currentComposite!.configBytes, 0, currentComposite!.configBytes.length)) {
+            throw new Error("InvalidCompositeSnapshot");
+          }
+          if (!same(hashv([ascii("composite_snapshot"), current.feedId, Uint8Array.of(current.bump), addressBytes(args.programId),
+            ascii("ProgramDerivedAddress")]), 0, expectedConfig)) throw new Error("InvalidCompositeFeed");
+          compositeFeedCheck(header, currentComposite!.configBytes, c);
+        };
+      } else {
+        decodeMimirCompositeConfig(config);
+        cfg = { lifecycleOk: true, revision: u64(config, 168), epoch: u64(config, 160), exponent: view(config).getInt32(112, true),
+          maxSnapshotAgeSlots: view(config).getUint16(120, true) };
+        feedCheck = () => {
+          const expectedConfig = addressBytes(check.config);
+          if (!args.programId) throw new Error("MissingProgramId");
+          if (!same(data, 48, expectedConfig)) throw new Error("InvalidCompositeSnapshot");
+          if (!same(hashv([ascii("composite_feed_config"), config.subarray(16, 48), config.subarray(184, 185), addressBytes(args.programId),
+            ascii("ProgramDerivedAddress")]), 0, expectedConfig)) throw new Error("InvalidCompositeFeed");
+          compositeFeedCheck(header, config, c);
+        };
+      }
       const r = args.readerPolicy;
       if (r) readerPolicyCheck = () => {
         if (header.routeabilityStatus !== r.expectedRouteabilityStatus) throw new Error("InvalidRouteability");
@@ -558,7 +595,7 @@ export function verifyMimirPublicationForConsumer(args: Readonly<{
     if (c < a || c - a > BigInt(t)) return fail("STALE_ACTIVITY");
     lastUsable = minBig(lastUsable, a + BigInt(t));
   } else if (composite) {
-    const l = view(config).getUint16(122, true);
+    const l = currentComposite?.config.config.maxComponentSnapshotAgeSlots ?? view(config).getUint16(122, true);
     for (const [a, t] of [[u64(data, 136), l], [u64(data, 144), Math.min(l, args.consumerMaxSourceActivityAgeSlots ?? Infinity)]] as const) {
       if (a === 0n) continue;
       if (c < a || c - a > BigInt(t)) return fail("STALE_ACTIVITY");

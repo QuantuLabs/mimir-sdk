@@ -84,12 +84,14 @@ Current V1 administrative and reclaim boundaries:
   PAUSED; SAFETY_ONLY is rejected. Tag104 frame-preserves every Registry byte except fee/share @90..96. Tag105
   frame-preserves every byte except status @104. Losing that admin key is therefore a distinct resume/tariff availability
   risk; these setters are not governance quorum.
-- While PAUSED, refresh and new BEGIN/create/SEAL fail before activation. A standalone tag94 GROW may append to an
-  existing CONSTRUCTING account because it has no Registry account, but it cannot SEAL while paused. Reads, claims,
-  transfers, tag91 reclaim, tag104, and tag105 follow their own gates and remain available. A classic tag91 computes current excess after the current rent floor,
-  reads the current Registry owner share, requires the live wallet owner to sign, and sends the remainder to treasury;
-  donations are included and no historical/minimum-payout share is frozen. Composite excess goes to its live resolved
-  owner (OWNERLESS to treasury); ticker-claim excess goes to its stored creator.
+- PAUSED blocks refresh and creation. A tag94 GROW needs BEGIN and SEAL in the same transaction. Reads, claims,
+  transfers, tag91, tag104 and tag105 retain their own authority checks.
+- With `buildMimirV1ReclaimExcessRentInstruction`, pass the original creator for Classic rent recovery. This form
+  preserves pending refresh fees, even after transfer. A Classic fee claim instead takes the live owner as the payee
+  and `classic: { treasury, registry, expectedOwnerShareBps }`. The live owner signs the expected Registry share
+  in basis points. A changed share invalidates the plan. Only fees are split. If the owner is also the creator,
+  this instruction returns the non-fee excess too. After a transfer that excess stays available to the creator.
+  Composite excess follows the live owner and reserves its unpaid fees. Ticker-claim excess goes to the creator.
 - Do not batch a classic tag91 with tag104, tag105, tag19, or another Registry writer: transaction-wide writable
   privilege violates tag91's authenticated read-only Registry requirement. `assertMimirV1ReclaimNotBatched` enforces it.
 

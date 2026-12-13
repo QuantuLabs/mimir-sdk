@@ -5,24 +5,44 @@ import { normaliseWallet, type MimirSigner, type WalletInput } from "./wallet.js
 import type * as Facade from "./create/facade.js";
 import type { BuildSwap } from "./create/collateral-quote.js";
 import type { RecommendRequire } from "./create/recommend.js";
+import type { SessionStore } from "./session/store.js";
+import type { SessionEvent, SessionHost } from "./session/run.js";
 
 export type MimirOptions = {
   /** Signs the create steps; omit for read-only. */
   wallet?: WalletInput;
   /** Your RPC: every read and transaction goes there, nothing to the Mimir API. Without it, reads use the Mimir API and transactions Solana's public RPC. */
   rpc?: string;
+  /** The WebSocket for confirmations; default `rpc` with ws(s)://. */
+  wsUrl?: string;
   cluster?: "mainnet" | "devnet";
   /** @advanced The Mimir API base, for self-hosting or tests. */
   api?: string;
   /** @advanced The COLA swap route; default Jupiter's keyless build. */
   buildSwap?: BuildSwap;
+  /** Where temporary session wallets live (`via: "session"`); default IndexedDB with Web Locks in a browser. */
+  sessionStore?: SessionStore;
 };
+/** Session route only: `via: "session"` forces it; `mediaSha` goes to the CREATE memo; `agentUri(feed)` gives the 8004 link before the transfer. */
+export type SessionArgs = { via?: "session"; mediaSha?: string; agentUri?: (feed: string) => Promise<string>;
+  /** Terms reviewed in the session dry run. Without a preview the initial deposit plan sets the limits. */
+  sessionApproval?: { maxRefreshFeeLamports: bigint; reducedSecurity: boolean; tariffColaRaw?: bigint } };
+/** The session route's exact first deposit (§4) and its terms. */
+export type SessionPreview = { depositLamports: bigint; terms: { planLamports: bigint; tokenAccountRent: bigint; rentMin0: bigint; colaIn: bigint; firstTransfer: bigint } };
 export type StepKind = Facade.StepKind;
-export type CreateEvent = Facade.StepEvent;
+export type CreateEvent = (Facade.StepEvent | SessionEvent) & { session?: string };
 export type CreatedFeed = { state: "ready"; ticker: string; feed: string; price: Price;
-  signatures: { kind: StepKind; signature: string; slot: bigint }[]; cost: { sol: string; lamports: bigint };
+  signatures: { kind: StepKind; signature: string; slot: bigint }[];
+  /** Sum of the debits reviewed in this call. Includes the separate first-price fee cap when present. Actual charges can be lower. */
+  cost: { sol: string; lamports: bigint; maxRefreshFeeLamports?: bigint };
   /** Set when a native default fell back to spot (« reduced security »). */
-  warnings?: string[] };
+  warnings?: string[];
+  returnedLamports?: bigint;
+  /** Session route: the clean-up's inventory. */
+  returned?: { lamports: bigint; colaRaw: bigint; burnedColaRaw: bigint; left: string[] } };
+/** Session route errors: `SESSION_REFUNDED` carries the refund's inventory and its cause; others may name the `session`. */
+export type SessionError = MimirError & { session?: string; returnedLamports?: bigint; colaRaw?: bigint; burnedColaRaw?: bigint; left?: string[];
+  finished?: false; cause?: { code: string; message: string } };
 export type CreateFeedArgs = {
   /** The token mint to price. */
   mint: string;
@@ -38,15 +58,16 @@ export type CreateFeedArgs = {
   onStep?: (event: CreateEvent) => unknown;
   /** Resume: the `signatures` of an interrupted run (or its error's); a COLA purchase that landed there is reused, never bought again. */
   after?: Resume;
-};
+} & SessionArgs;
 export type FeedPlan = Facade.FeedPlan & { symbol: string };
-export type IndexArgs = { ticker: string; components: Record<string, number | string> | Facade.CompositeComponent[]; quote?: "USDC" | "SOL"; onStep?: (event: CreateEvent) => unknown; after?: Resume };
+export type IndexArgs = { ticker: string; components: Record<string, number | string> | Facade.CompositeComponent[]; quote?: "USDC" | "SOL"; onStep?: (event: CreateEvent) => unknown; after?: Resume } & SessionArgs;
 type Resume = Facade.CreateOptions["after"];
 /** `lastValidBlockHeight`: set on a sent step whose outcome is unknown (slot "0"); until the chain passes it, the step may still land. `sentSlot`: a slot before it was signed. */
 export type StepReceiptJson = { kind: StepKind; signature: string; slot: string; lastValidBlockHeight?: string; sentSlot?: string };
 /** The next unsigned step of a server-built creation, JSON-safe: no secret, no RPC URL. */
 export type UnsignedStep = { kind: StepKind; index: number; of: number; payer: string; feed: string; transaction: string; lastValidBlockHeight: string;
-  review: { debitSol: string; networkFeeSol: string; colaMinOutRaw?: string; firstPrice: boolean; reviewHash: string } };
+  /** For a separate first price, debitSol is the maximum debit including maxRefreshFeeSol. */
+  review: { debitSol: string; networkFeeSol: string; maxRefreshFeeSol?: string; colaMinOutRaw?: string; firstPrice: boolean; reviewHash: string } };
 /** The unsigned fresh-price Transaction v1 of `buildWithFreshPrice`, JSON-safe: sign it with `mimir.sign(step)`, then send the wire through your RPC before `lastValidBlockHeight`. */
 export type FreshPriceStep = Omit<UnsignedStep, "kind" | "feed"> & { kind: "fresh-price"; feeds: string[] };
 /** `warnings`: set when a native default fell back to spot (« reduced security »); show it before the wallet signs. */
@@ -59,6 +80,8 @@ const SOL = (l: bigint) => { const s = (l < 0n ? -l : l).toString().padStart(10,
 const facade = () => import("./create/facade.js");
 const fail = (code: "RPC" | "TICKER_MISMATCH", message: string): never => { throw new MimirError(code, message, code === "RPC" ? "later" : "never"); };
 const MIN_WATCH_MS = 2_000;
+/** The session route: drop the wallet route's « again with after: error.signatures » advice; the session error names resumeSessions(). */
+const noAfter = (m: string) => m.replace(/\s*[^.;:]*?\bafter: `?error\.signatures`?[^.]*\.?/g, "");
 
 /**
  * The Mimir client. `new Mimir()` reads prices from the free Mimir API; `new Mimir({ rpc })` reads on chain from your RPC only.
@@ -68,9 +91,11 @@ export class Mimir {
   readonly mode: "api" | "rpc";
   readonly cluster: "mainnet" | "devnet";
   readonly #rpc: string | undefined;
+  readonly #wsUrl: string | undefined;
   readonly #api: string;
   readonly #signer: MimirSigner | null;
   readonly #buildSwap: BuildSwap | undefined;
+  readonly #sessionStore: SessionStore | undefined;
 
   constructor(opts: MimirOptions = {}) {
     if (opts.rpc !== undefined && (typeof opts.rpc !== "string" || !/^https?:\/\//.test(opts.rpc))) throw new MimirError("INVALID_INPUT", "rpc must be an http(s) URL", "never");
@@ -78,10 +103,15 @@ export class Mimir {
     if (this.cluster === "devnet" && !opts.rpc) throw new MimirError("INVALID_INPUT", "devnet needs your rpc: the Mimir API serves mainnet", "never", { hint: "Pass new Mimir({ cluster: 'devnet', rpc })." });
     this.mode = opts.rpc ? "rpc" : "api";
     this.#rpc = opts.rpc;
+    this.#wsUrl = opts.wsUrl;
     this.#api = opts.api ?? DEFAULT_API;
     this.#signer = opts.wallet === undefined || opts.wallet === null ? null : normaliseWallet(opts.wallet);
     this.#buildSwap = opts.buildSwap;
+    this.#sessionStore = opts.sessionStore;
   }
+
+  /** How creation signs: "wallet" (the signer signs Transaction v1), "session" (a temporary session wallet funded by one legacy transfer), or null. */
+  get route(): "wallet" | "session" | null { return !this.#signer ? null : this.#signer.signsV1?.() === false ? "session" : "wallet"; }
 
   /** The wallet's address, or null (read-only or not connected). */
   get address(): string | null { return this.#signer?.address() ?? null; }
@@ -153,12 +183,13 @@ export class Mimir {
    * Builds, simulates, signs with the wallet, sends and confirms one Transaction v1: [compute budget, refresh(feeds), ...yours].
    * Fits every feed, indexes included. Prices that move during the approval rebuild it once. Instructions: kit or web3.js.
    * A mode-7 index whose children do not fit one transaction sends child groups first: every transaction is approved up front, each
-   * group is re-checked and lands `confirmed`, then yours must land within the index's child age K (default 16 slots, about 3.4 s).
+   * group is re-checked and lands `confirmed`, then yours must land within the index's sealed child age K (64 slots by default for
+   * newly created indexes; existing indexes and explicit overrides keep their configured K).
    * A rebuild never re-sends a group whose every feed landed within K; a prompting wallet usually takes longer than K to re-approve, so then it does.
    */
   async sendWithFreshPrice<I>(feeds: string | readonly string[], instructions: readonly I[], opts: { commitment?: "confirmed" | "finalized" } = {}): Promise<{ signature: string; slot: bigint }> {
     this.#devnet();
-    const payer = this.#payer(), f = await facade(), rpc = f.facadeRpc(this.#txRpc), ws = this.#txRpc.replace(/^http/, "ws"), every = this.#rpc ? 1_000 : 2_000;
+    const payer = this.#payer(), f = await facade(), rpc = f.facadeRpc(this.#txRpc), ws = this.#wsUrl ?? this.#txRpc.replace(/^http/, "ws"), every = this.#rpc ? 1_000 : 2_000;
     const v1 = await import("./v1/build.js"), [registry] = await v1.findMimirV1RegistryPda(v1.MIMIR_V1_MAINNET_PROGRAM_ID), { base64 } = await import("./beta/bytes.js");
     const json = (v: unknown) => JSON.stringify(v, (_k, x) => typeof x === "bigint" ? Number(x) : x);
     // The signed transaction simulates with the registry fee it was built for and debits the payer at most its own plan.
@@ -229,8 +260,8 @@ export class Mimir {
   }
   #sign = (step: Facade.StepToSign) => this.#signer ? this.#signer.sign(step.transaction, step) : this.#noWallet();
 
-  /** The plan to price `mint`: token, pools (checked on chain, the app's recommender), ticker, steps and full SOL cost. Signs nothing. */
-  async #plan(args: CreateFeedArgs, payer: string): Promise<FeedPlan> {
+  /** The plan to price `mint`: token, pools (checked on chain, the app's recommender), ticker, steps and estimated SOL cost. Signs nothing. */
+  async #plan(args: CreateFeedArgs, payer: string, extra: object = {}): Promise<FeedPlan> {
     const [{ resolveToken, existingFeeds, autoTicker }, f] = await Promise.all([import("./create/token.js"), facade()]);
     const rpc = this.#txRpc, token = await resolveToken(args.mint, { rpc, api: this.#api, apiMode: this.mode === "api" });
     const quotes = args.quote ? [args.quote] : (["USDC", "SOL"] as const);
@@ -242,9 +273,16 @@ export class Mimir {
         { hint: mine ? `This is your feed: read it with mimir.price('${mine.ticker}').` : `Read it with mimir.price('${first.ticker}'), or pass variant: 'new' to create your own.`, feeds: existing.map(({ feed, ticker, quote }) => ({ feed, ticker, quote })) });
     }
     let quote: "USDC" | "SOL", pools: string[] | undefined = args.pools, recipe = args.recipe, warnings = [...token.warnings];
+    let solUsdcX64: bigint | undefined;
+    const solPriceX64 = async () => {
+      const sol = await this.price("SOL").catch(() => null);
+      return sol?.price && Number.isFinite(sol.price) && sol.price > 0 ? BigInt(Math.round(sol.price * 2 ** 32)) << 32n : undefined;
+    };
     if (own) { quote = own.quote; }
-    else if (pools) { quote = args.quote ?? "USDC"; }
-    else {
+    else if (pools) {
+      quote = args.quote ?? "USDC";
+      if (args.require && quote === "SOL") solUsdcX64 = await solPriceX64();
+    } else {
       const { poolCandidates } = await import("./create/candidates.js");
       const { resolveEligiblePoolsSplit } = await import("./create/discovery.js");
       const { recommend } = await import("./create/recommend.js");
@@ -254,8 +292,8 @@ export class Mimir {
         const c = await poolCandidates(args.mint, q, this.mode === "rpc" ? { rpc } : { api: this.#api });
         return c.length ? resolveEligiblePoolsSplit(kit as never, args.mint as never, (q === "SOL" ? SOL_QUOTE_MINT : USDC_QUOTE_MINT), c.map((x) => x.pool) as never) : [];
       }))).flat();
-      const sol = eligible.some((p) => p.quoteMint === SOL_QUOTE_MINT) ? (await this.price("SOL").catch(() => null)) : null;
-      const rec = recommend(eligible, { usdcMint: USDC_QUOTE_MINT, ...(sol?.price ? { solUsdcX64: BigInt(Math.round(sol.price * 2 ** 32)) << 32n } : {}), ...(args.require ? { require: args.require } : {}) });
+      if (eligible.some((p) => p.quoteMint === SOL_QUOTE_MINT)) solUsdcX64 = await solPriceX64();
+      const rec = recommend(eligible, { usdcMint: USDC_QUOTE_MINT, solUsdcX64, require: args.require, recipe });
       if (!rec) throw new MimirError("NO_POOL", eligible.length ? `no pool set of ${args.mint} ${args.require ? `meets ${JSON.stringify(args.require)}` : "can be scored"}` : `no eligible pool for ${args.mint}`, "never",
         { hint: `Mimir prices pools on Orca, Raydium (CLMM, CPMM, AMM v4), Meteora (DLMM, DAMM v2) and PumpSwap; none can price this token${args.quote === "USDC" ? " in USDC: try quote: 'SOL'" : ""}.` });
       quote = rec.pools[0]!.quoteMint === SOL_QUOTE_MINT ? "SOL" : "USDC";
@@ -266,81 +304,145 @@ export class Mimir {
     const ticker = (own?.ticker ?? args.ticker ?? await autoTicker(token.symbol, rpc, args.mint)).toUpperCase();
     const plan = await f.prepareFeed({ payer, ticker, baseMint: args.mint, quote, rpc, ...(pools ? { pools } : {}), ...(recipe ? { recipe } : {}),
       ...(args.recipe === undefined ? { autoRecipe: true } : {}),
-      ...(this.mode === "rpc" ? { discovery: "rpc" as const } : { api: this.#api }), ...(this.#buildSwap ? { buildSwap: this.#buildSwap } : {}) });
+      ...(args.require ? { require: args.require, solUsdcX64 } : {}),
+      ...(this.mode === "rpc" ? { discovery: "rpc" as const } : { api: this.#api }), ...(this.#buildSwap ? { buildSwap: this.#buildSwap } : {}),
+      ...(args.mediaSha ? { mediaMemoSha: args.mediaSha } : {}), ...extra });
     return { ...plan, symbol: token.symbol, warnings: [...warnings, ...plan.warnings] };
   }
 
   /**
    * Creates and prices a feed for a token mint: finds and checks its pools, picks a free ticker from its symbol, buys the COLA, creates
-   * with the first price and waits for `finalized`. `dryRun` returns the plan and cost (no wallet needed). `skipSend` returns the next
+   * with the first price and waits for `finalized`. `dryRun` returns the plan and estimated cost (no wallet needed). `skipSend` returns the next
    * unsigned step for a browser wallet (`mimir.sign(step)`), stateless between calls.
    */
+  createFeed(args: CreateFeedArgs & { dryRun: true; via: "session" }): Promise<FeedPlan & { session: SessionPreview }>;
   createFeed(args: CreateFeedArgs & { dryRun: true; payer?: string }): Promise<FeedPlan>;
   createFeed(args: CreateFeedArgs & SplitArgs): Promise<ServerStep>;
   createFeed(args: CreateFeedArgs): Promise<CreatedFeed>;
   async createFeed(args: CreateFeedArgs & { dryRun?: boolean; skipSend?: boolean; payer?: string; resume?: ServerStep; signed?: string }): Promise<FeedPlan | ServerStep | CreatedFeed> {
     this.#devnet();
     if (!args || typeof args !== "object" || typeof args.mint !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(args.mint)) throw new MimirError("INVALID_INPUT", "createFeed takes { mint }", "never", { hint: "Pass the token's mint address: createFeed({ mint })." });
-    if (!args.dryRun && !args.skipSend) this.#payer();
+    const owner = !args.dryRun && !args.skipSend ? this.#payer() : null;
     if (!this.#rpc) throw new MimirError("INVALID_INPUT", "createFeed needs rpc", "never", { hint: "Pass your RPC: new Mimir({ wallet, rpc }). The dry run needs it too." });
     const f = await facade();
     try {
+      if (args.dryRun && args.via === "session") return await this.#preview("feed", args) as never;
       if (args.dryRun) return await this.#plan(args, args.payer ?? this.address ?? await freshPayer());
       if (args.skipSend) return await this.#server(args as CreateFeedArgs & SplitArgs, (payer) => this.#plan(args, payer),
         (plan, i) => f.prepareStep(plan as Facade.FeedPlan, i),
         async (feed, payer) => (await (await import("./create/token.js")).existingFeeds(args.mint, this.#txRpc)).some((e) => e.feed === feed && e.creator === payer));
+      if (args.via === "session" || this.route === "session") return await this.#session("feed", args, owner!);
       const payer = this.#payer();
       return await this.#run(() => this.#plan(args, payer), (plan, opts) => f.createFeed(plan as Facade.FeedPlan, opts), args.onStep, args.after ?? args.resume?.after);
     } catch (e) { return f.typed(e, args.after ?? args.resume?.after); }
   }
 
   /** Creates and prices an index over existing Mimir feeds: `components` maps a ticker or feed address to a quantity (2–5). */
+  createIndex(args: IndexArgs & { dryRun: true; via: "session" }): Promise<Facade.CompositePlan & { session: SessionPreview }>;
   createIndex(args: IndexArgs & { dryRun: true; payer?: string }): Promise<Facade.CompositePlan>;
   createIndex(args: IndexArgs & SplitArgs): Promise<ServerStep>;
   createIndex(args: IndexArgs): Promise<CreatedFeed>;
   async createIndex(args: IndexArgs & { dryRun?: boolean; skipSend?: boolean; payer?: string; resume?: ServerStep; signed?: string }): Promise<Facade.CompositePlan | ServerStep | CreatedFeed> {
     this.#devnet();
     if (!args || typeof args.ticker !== "string" || !args.components) throw new MimirError("INVALID_INPUT", "createIndex takes { ticker, components }", "never");
+    const owner = this.address;
     const f = await facade();
     const components = Array.isArray(args.components) ? args.components
       : Object.entries(args.components).map(([feed, q]) => ({ feed, quantity: typeof q === "number" ? q.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 9 }) : q }));
-    const plan = (payer: string) => f.planComposite({ payer, ticker: args.ticker, components, quote: args.quote ?? "USDC", rpc: this.#txRpc,
-      ...(this.#buildSwap ? { buildSwap: this.#buildSwap } : {}) }).catch((e) => {
+    const plan = (payer: string, extra: object = {}) => f.planComposite({ payer, ticker: args.ticker, components, quote: args.quote ?? "USDC", rpc: this.#txRpc,
+      ...(this.#buildSwap ? { buildSwap: this.#buildSwap } : {}), ...(args.mediaSha ? { mediaMemoSha: args.mediaSha } : {}), ...extra }).catch((e) => {
       if (e instanceof MimirError && e.code === "NOT_FOUND" && /no feed with this ticker/.test(e.message)) {
         throw new MimirError("NOT_FOUND", e.message, "never", { hint: "Create it first: createFeed({ mint, pools: [onePool] })." });
       }
       throw e;
     });
     try {
+      if (args.dryRun && args.via === "session") return await this.#preview("index", { ...args, components }) as never;
       if (args.dryRun) return await plan(args.payer ?? this.address ?? await freshPayer());
       if (args.skipSend) return await this.#server(args as IndexArgs & SplitArgs, plan, (p, i) => f.prepareComposite(p as Facade.CompositePlan, i),
         (feed) => f.claimsFeed(f.facadeRpc(this.#txRpc), args.ticker, feed));
+      if (args.via === "session" || this.route === "session") return await this.#session("index", { ...args, components }, owner ?? this.#payer());
       const payer = this.#payer();
       return await this.#run(() => plan(payer), (p, opts) => f.createComposite(p as Facade.CompositePlan, opts), args.onStep, args.after ?? args.resume?.after);
     } catch (e) { return f.typed(e, args.after ?? args.resume?.after); }
   }
 
   async #run(plan: () => Promise<Facade.FeedPlan | Facade.CompositePlan>, run: (plan: Facade.FeedPlan | Facade.CompositePlan, opts: Facade.CreateOptions) => Promise<Facade.FeedReceipt>,
-    onStep?: (event: CreateEvent) => unknown, after?: Resume): Promise<CreatedFeed> {
+    onStep?: (event: CreateEvent) => unknown, after?: Resume, sign?: Facade.SignStep): Promise<CreatedFeed> {
     for (let attempt = 0; ; attempt++) {
       const p = await plan();
-      let spent = 0n;
-      const receipt = await run(p, { rpc: this.#txRpc, rebroadcastMs: this.#rpc ? 1_000 : 2_000, ...(onStep ? { onStep } : {}), ...(after?.length ? { after } : {}),
-        sign: async (step) => { const wire = await this.#sign(step); spent += step.review.debitLamports; return wire; } });
+      let reviewed = 0n, maxRefreshFeeLamports = 0n;
+      const receipt = await run(p, { rpc: this.#txRpc, ...(this.#wsUrl ? { wsUrl: this.#wsUrl } : {}), rebroadcastMs: this.#rpc ? 1_000 : 2_000, ...(onStep ? { onStep } : {}), ...(after?.length ? { after } : {}),
+        sign: async (step) => {
+          const wire = await (sign ?? this.#sign)(step);
+          reviewed += step.review.debitLamports;
+          maxRefreshFeeLamports += step.review.maxRefreshFeeLamports ?? 0n;
+          return wire;
+        } });
       const signatures = receipt.signatures;
       if (receipt.state === "ready" && receipt.price) {
         const reduced = p.warnings.filter((w) => w.startsWith("reduced security"));
-        return { state: "ready", ticker: p.ticker, feed: p.feed, price: (await this.#toUsdc([receipt.price]))[0]!, signatures, cost: { sol: SOL(spent), lamports: spent },
+        return { state: "ready", ticker: p.ticker, feed: p.feed, price: (await this.#toUsdc([receipt.price]))[0]!, signatures,
+          cost: { sol: SOL(reviewed), lamports: reviewed, ...(maxRefreshFeeLamports > 0n ? { maxRefreshFeeLamports } : {}) },
           ...(reduced.length ? { warnings: reduced } : {}) };
       }
       const e = receipt.error ?? new MimirError("UNPRICEABLE", `${p.ticker} was created but has no fresh price yet`, "later");
       if (e.code === "PLAN_STALE" && attempt === 0 && !signatures.length) continue;
       const sent = [...(after ?? []).filter((a) => !signatures.some((s) => s.signature === a.signature)).map((a) => ({ slot: "0", ...a, kind: a.kind as Facade.StepKind })),
         ...signatures.map((s) => ({ ...s, slot: String(s.slot) }))];
-      const message = e.code === "UNPRICEABLE" && signatures.length ? e.message.replace(/Nothing was sent\.?/, "The create step was not sent; the COLA bought is kept: pass after: error.signatures to reuse it.") : e.message;
-      if (receipt.state === "pending") throw new MimirError("PENDING", e.message, "later", { cause: e, signatures: sent });
+      const message = sign ? noAfter(e.message) : e.code === "UNPRICEABLE" && signatures.length ? e.message.replace(/Nothing was sent\.?/, "The create step was not sent; the COLA bought is kept: pass after: error.signatures to reuse it.") : e.message;
+      if (receipt.state === "pending") throw new MimirError("PENDING", message, "later", { cause: e, signatures: sent });
       throw new MimirError(e.code, message, e.retry, { hint: e.code === "RPC" && !this.#rpc ? "Pass your own { rpc } to send transactions: Solana's public RPC refuses browsers and rate-limits." : e.hint, cause: e.cause ?? e, signatures: sent });
     }
+  }
+
+  /** The session runner's view of this client: planning and `#run` with the session as payer. */
+  async #host(opts: { onStep?: (event: CreateEvent) => unknown; agentUri?: (feed: string) => Promise<string>; mediaSha?: string } = {}, wallet = this.#signer, needStore = true): Promise<SessionHost> {
+    const f = await facade();
+    const store = needStore ? (this.#sessionStore ?? (await import("./session/store.js")).browserSessionStore() ?? (await import("./session/store.js")).unavailable("no session store (IndexedDB and Web Locks)")) : undefined as never;
+    const planOf = (rec: { kind: string; args: Record<string, unknown>; address: string }, extra: object) => rec.kind === "feed"
+      ? this.#plan(rec.args as CreateFeedArgs, rec.address, extra)
+      : f.planComposite({ payer: rec.address, ticker: String(rec.args.ticker), components: rec.args.components as Facade.CompositeComponent[], quote: (rec.args.quote as "USDC" | "SOL") ?? "USDC",
+        rpc: this.#txRpc, ...(this.#buildSwap ? { buildSwap: this.#buildSwap } : {}), ...(rec.args.mediaSha ? { mediaMemoSha: String(rec.args.mediaSha) } : {}), ...extra });
+    return { rpcUrl: this.#txRpc, ...(this.#wsUrl ? { wsUrl: this.#wsUrl } : {}), rebroadcastMs: this.#rpc ? 1_000 : 2_000, store, ...(wallet ? { wallet } : {}), ...(this.#buildSwap ? { buildSwap: this.#buildSwap } : {}),
+      ...(opts.onStep ? { onStep: opts.onStep } : {}), ...(opts.agentUri ? { agentUri: opts.agentUri } : {}), ...(opts.mediaSha ? { mediaSha: opts.mediaSha } : {}),
+      plan: planOf as SessionHost["plan"],
+      create: (rec, plan, sign, onStep, after) => this.#run(plan, (p, o) => rec.kind === "feed" ? f.createFeed(p as Facade.FeedPlan, o) : f.createComposite(p as Facade.CompositePlan, o),
+        onStep as (event: CreateEvent) => unknown, after.length ? after : undefined, sign) as never };
+  }
+  #stored(args: Record<string, unknown>) {
+    const { onStep: _o, agentUri: _g, after: _a, resume: _r, via: _v, dryRun: _d, ...rest } = args as CreateFeedArgs & { resume?: unknown; dryRun?: unknown };
+    return Object.fromEntries(Object.entries(rest).filter(([, v]) => typeof v !== "function"));
+  }
+  /** `{ via: "session", dryRun: true }`: the plan and `session: { depositLamports, terms }` from the run's own sizing, with a live quote. */
+  async #preview(kind: "feed" | "index", args: Record<string, unknown>) {
+    return (await import("./session/run.js")).previewSession(await this.#host({}, this.#signer, false), kind, this.#stored(args));
+  }
+  async #session(kind: "feed" | "index", args: Record<string, unknown>, owner: string): Promise<CreatedFeed> {
+    const { onStep, agentUri } = args as CreateFeedArgs;
+    const s = this.#signer!, moved = () => new MimirError("NO_WALLET", "the connected wallet account changed", "never", { hint: "Reconnect the account that started this creation." });
+    const bound: MimirSigner = { ...s, address: () => owner, sign: async (t, step) => { if (s.address() !== owner) throw moved(); return s.sign(t, step); },
+      ...(s.legacy ? { legacy: async (wire: Uint8Array) => { if (s.address() !== owner) throw moved(); return s.legacy!(wire); } } : {}) };
+    const stored = this.#stored(args);
+    const run = await import("./session/run.js");
+    const out = await run.startSession(await this.#host({ ...(onStep ? { onStep } : {}), ...(agentUri ? { agentUri } : {}), ...(args.mediaSha ? { mediaSha: String(args.mediaSha) } : {}) }, bound), kind, stored);
+    return out as unknown as CreatedFeed;
+  }
+
+  /** Finishes or refunds every interrupted session in this store, each under its lock; refunds need no signature. */
+  async resumeSessions(opts: { agentUri?: (feed: string) => Promise<string>; onStep?: (event: CreateEvent) => unknown } = {}) {
+    this.#devnet();
+    return (await import("./session/run.js")).resumeSessions(await this.#host(opts));
+  }
+  /** The sessions one batched read shows hold nothing and need no further read. */
+  async quietSessions() {
+    this.#devnet();
+    return (await import("./session/run.js")).quietSessions(await this.#host());
+  }
+  /** Finishes or refunds only the session `address`, under the same locks; a finished record replays its stored outcome. */
+  async resumeSession(address: string, opts: { agentUri?: (feed: string) => Promise<string>; onStep?: (event: CreateEvent) => unknown } = {}) {
+    this.#devnet();
+    return (await import("./session/run.js")).resumeSession(await this.#host(opts), address);
   }
 
   /** Onchain prices as `Price`s in USDC, SOL-quoted ones through Mimir's own SOL feed. */
@@ -353,7 +455,7 @@ export class Mimir {
   async #server(args: SplitArgs & { onStep?: unknown }, plan: (payer: string) => Promise<Facade.FeedPlan | Facade.CompositePlan>,
     prepare: (plan: Facade.FeedPlan | Facade.CompositePlan, index: number) => Promise<Facade.StepToSign>, bound: (feed: string, payer: string) => Promise<boolean>): Promise<ServerStep> {
     const payer = args.payer ?? this.#noWallet("skipSend needs payer: the browser wallet's address");
-    return (await import("./split.js")).serverStep({ args, payer, rpcUrl: this.#txRpc, rebroadcastMs: this.#rpc ? 1_000 : 2_000, plan, prepare, bound, toUsdc: (p) => this.#toUsdc(p) }) as Promise<ServerStep>;
+    return (await import("./split.js")).serverStep({ args, payer, rpcUrl: this.#txRpc, ...(this.#wsUrl ? { wsUrl: this.#wsUrl } : {}), rebroadcastMs: this.#rpc ? 1_000 : 2_000, plan, prepare, bound, toUsdc: (p) => this.#toUsdc(p) }) as Promise<ServerStep>;
   }
 
   /** The browser half of `skipSend`: checks the payer, signs once with the wallet, admits the result, returns the signed wire as base64. */

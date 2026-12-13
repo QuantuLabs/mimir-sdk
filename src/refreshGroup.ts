@@ -17,8 +17,8 @@ import { betaError, MimirBetaSimulationError, mimirBetaSimulationFailure } from 
 import type { MimirBetaAccount, MimirBetaInstruction } from "./beta/types.js";
 import type { MimirSampledReadiness } from "./internal/sampledTemporalCore.js";
 import { decodeMimirBetaRegistryContext } from "./beta/context.js";
-import { prepareMimirV1ClassicRefresh } from "./v1/refresh.js";
-import { decodeV1ClassicFeed, decodeV1EmbeddedFeedPolicy } from "./v1/decoders.js";
+import { prepareMimirV1ClassicRefresh, prepareMimirV1CompositeRefresh } from "./v1/refresh.js";
+import { decodeV1ClassicFeed, decodeV1CompositeFeed, decodeV1EmbeddedFeedPolicy } from "./v1/decoders.js";
 import { MIMIR_V1_MAINNET_PROGRAM_ID } from "./v1/build.js";
 import { assertMimirAbi1LegacyProgram } from "./beta/abi1Guard.js";
 
@@ -224,6 +224,20 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       ageLimits: { maxSnapshotAgeSlots: feed.maxSnapshotAgeSlots, maxSourceActivityAgeSlots: feed.maxSourceActivityAgeSlots } };
   }
 
+  async function currentCompositeCheck(composite: Address, minContextSlot?: bigint) {
+    const result = await connection.getAccountInfoAndContext(new PublicKey(composite), minContextSlot === undefined ? commitment : {
+      commitment, minContextSlot: Number(minContextSlot) });
+    if (!result.value) throw new Error(`MimirAccountMissing ${composite}`);
+    if (!result.value.owner.equals(program)) throw new Error(`MimirAccountOwnerMismatch ${composite}`);
+    const decoded = decodeV1CompositeFeed(Uint8Array.from(result.value.data), composite), cfg = decoded.config, cid = cfg.feedId;
+    if (!pda("composite_snapshot", cid).equals(new PublicKey(composite))) throw new Error("MimirCompositeConfigMismatch");
+    return { expected: { feedId: cid, configRevision: cfg.configRevision, priceExponent: cfg.priceExponent },
+      check: { account: composite, kind: "composite-csp" as const, slotOffset: 112, revisionOffset: 96,
+        statusOffset: 104, expectedStatus: 0, validUntilSlotOffset: 120, snapshotSourceOffset: 107, expectedSnapshotSource: 4,
+        config: composite },
+      ageLimits: { maxSnapshotAgeSlots: cfg.maxSnapshotAgeSlots, maxComponentSnapshotAgeSlots: cfg.maxComponentSnapshotAgeSlots } };
+  }
+
   async function compositeCheck(compositeConfig: Address) {
     const cfg = decodeCompositeFeedConfigHeader(await read(new PublicKey(compositeConfig)), program);
     const cid = Uint8Array.from(cfg.compositeFeedId);
@@ -248,6 +262,13 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
 
   /** One indivisible tag-87 producer over the active execution PDA; its CU comes from simulation, never inferred. */
   async function composite(compositeConfig: Address): Promise<MimirRefreshGroup> {
+    if (currentV1) {
+      const prepared = await prepareMimirV1CompositeRefresh(connection, compositeConfig, args.payer, {
+        programId: address(program.toBase58()), cluster: profile.cluster, commitment });
+      const { check, ageLimits } = await currentCompositeCheck(compositeConfig, prepared.contextSlot);
+      return { updates: [], publish: { instructions: [prepared.instruction], computeUnitBound: prepared.computeUnitLimit }, check, ageLimits,
+        preparationDrift: prepared.preparationDrift };
+    }
     assertMimirAbi1LegacyProgram(address(program.toBase58()));
     const { cfg, cid, csnap, check, ageLimits } = await compositeCheck(compositeConfig);
     const execution = pda("composite_execution", cid);
@@ -321,6 +342,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
 
   /** Existing CFC cutover: the same complete tag-88 API as fresh creation; no migration mode, no lazy initialization. */
   async function compositeInitializer(compositeConfig: Address): Promise<MimirCompositeInitializer> {
+    if (currentV1) throw new Error("MimirCompositeInitializerNotRequired: current V1 uses one combined Composite account");
     assertMimirAbi1LegacyProgram(address(program.toBase58()));
     const { cfg, cid } = await compositeCheck(compositeConfig);
     const execution = pda("composite_execution", cid);
@@ -355,7 +377,7 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       temporalWarmupRequired: [...components, ...converter].some((r) => mimirFusedRecipeNeedsWarmup(r.recipe)) };
   }
 
-  return { classic, composite, classicCheck, compositeCheck, classicUnit, compositeInitializer };
+  return { classic, composite, classicCheck, currentCompositeCheck, compositeCheck, classicUnit, compositeInitializer };
   };
   const session = (target: MimirRefreshTarget, reuse?: MimirPlanningReuse) => forConnection(mimirPlanSession(args.connection,
     { programId: program, commitment, key: target.kind === "classic" ? `classic:${target.feedConfig}` : `composite:${target.compositeConfig}`, ...reuse }));
@@ -374,7 +396,8 @@ export function createMimirRefreshGroupBuilder(args: CreateMimirRefreshGroupBuil
       key: `composite-init:${compositeConfig}` })).compositeInitializer(compositeConfig),
     publication: async (target: MimirRefreshTarget) => {
       const s = session(target);
-      const { check, ageLimits, expected } = target.kind === "classic" ? await s.classicCheck(target.feedConfig) : await s.compositeCheck(target.compositeConfig);
+      const { check, ageLimits, expected } = target.kind === "classic" ? await s.classicCheck(target.feedConfig) :
+        currentV1 ? await s.currentCompositeCheck(target.compositeConfig) : await s.compositeCheck(target.compositeConfig);
       return { check, ageLimits, expected };
     } });
 }

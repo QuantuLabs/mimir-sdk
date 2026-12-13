@@ -8,10 +8,12 @@ import * as C from "./layout/common.js";
 import * as K from "./layout/classic.js";
 import { decodeV1ClassicFeed, type V1ClassicFeed } from "./decoders.js";
 import { mimirV1ClassicQuietStatus } from "./consumer.js";
+import { mimirV1CompositeShape, type MimirV1CompositeShape } from "./composite.js";
+import { planMimirV1CompositeCreation, type MimirV1CreationPlan } from "./tx.js";
 import {
-  buildMimirV1CreateCompositeInstruction, computeMimirV1TickerTariff, deriveMimirV1CompositeFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress,
+  computeMimirV1TickerTariff, deriveMimirV1CompositeFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress,
   findMimirV1ChildSnapshotSourceConfig, findMimirV1CompositePda, findMimirV1GenerationCounterPda, findMimirV1OneCharAllowancePda, findMimirV1RegistryPda,
-  findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, MIMIR_V1_CREATE_MODE, MIMIR_V1_MAINNET_PROGRAM_ID,
+  findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, MIMIR_V1_MAINNET_PROGRAM_ID, MIMIR_V1_MAX_CREATE_LEN,
 } from "./build.js";
 
 const WSOL = "So11111111111111111111111111111111111111112" as Address;
@@ -46,17 +48,29 @@ export function mimirV1Mode7ChildRefusal(feed: V1ClassicFeed, data: Uint8Array, 
   return `it publishes in ${quote}, not the index quote ${quoteMint}`;
 }
 
+type Mode7CreationArgs = Readonly<{
+  programId?: Address; payer: Address; ticker: string; quoteMint: Address; priceExponent: number; children: readonly MimirV1Mode7Child[];
+  read: (address: Address) => Promise<Uint8Array | null>; solFeed?: Address;
+  maxSnapshotAgeSlots?: number; maxComponentSnapshotAgeSlots?: number; maxComponentConfidenceBps?: number; maxComponentDispersionBps?: number;
+}>;
+type Mode7Creation = Readonly<{ feedId: Address; composite: Address; colaAmountRaw: bigint; children: readonly Address[] }>;
+
+/** Single tag 95 only. Use `planMimirV1Mode7CompositeCreation` for layouts that need growth. */
+export async function prepareMimirV1Mode7CompositeCreation(a: Mode7CreationArgs): Promise<Mode7Creation & Readonly<{ instruction: MimirBetaInstruction }>> {
+  const { instructions, shape, feedId, composite, colaAmountRaw, children } = await planMimirV1Mode7CompositeCreation(a);
+  if (instructions.length !== 1) betaError("CREATION_TOO_LARGE",
+    `Mode-7 account needs ${shape.finalLen} bytes (SINGLE limit ${MIMIR_V1_MAX_CREATE_LEN}). Use planMimirV1Mode7CompositeCreation and send all instructions in one Transaction V1.`);
+  return { instruction: instructions[0]!, feedId, composite, colaAmountRaw, children };
+}
+
 /**
  * CREATE_COMPOSITE (tag 95) of an index whose components read their child's published snapshot (mode 7, flag 4; source_config
  * `["child_snapshot", child]`), optionally mixed with embedded children. Children are sorted by feed id as on chain. `solFeed` adds the
  * SOL converter for wSOL children (their snapshots are converted to the index quote). Owner-transferred children are refused.
+ * Send all instructions together in one Transaction V1 (SINGLE or BEGIN, GROW, SEAL).
  * Its first price is a tag 87 after the children's tag 89 (`planMimirV1ChildFirstRefresh`).
  */
-export async function prepareMimirV1Mode7CompositeCreation(a: Readonly<{
-  programId?: Address; payer: Address; ticker: string; quoteMint: Address; priceExponent: number; children: readonly MimirV1Mode7Child[];
-  read: (address: Address) => Promise<Uint8Array | null>; solFeed?: Address;
-  maxSnapshotAgeSlots?: number; maxComponentSnapshotAgeSlots?: number; maxComponentConfidenceBps?: number; maxComponentDispersionBps?: number;
-}>): Promise<Readonly<{ instruction: MimirBetaInstruction; feedId: Address; composite: Address; colaAmountRaw: bigint; children: readonly Address[] }>> {
+export async function planMimirV1Mode7CompositeCreation(a: Mode7CreationArgs): Promise<Mode7Creation & MimirV1CreationPlan & Readonly<{ shape: MimirV1CompositeShape }>> {
   const programId = a.programId ?? MIMIR_V1_MAINNET_PROGRAM_ID;
   if (a.children.length < 2 || a.children.length > 5) betaError("INVALID_ARGUMENT", "a V1 index needs 2-5 components");
   if (!a.children.some((c) => !c.embedded)) betaError("INVALID_ARGUMENT", "a mode-7 index needs at least one snapshot child");
@@ -67,18 +81,24 @@ export async function prepareMimirV1Mode7CompositeCreation(a: Readonly<{
   const kids = await Promise.all(a.children.map(async (c) => {
     const data = await a.read(c.feed) ?? betaError("CREATION_CONTEXT_REQUIRED", "V1 index child missing", c.feed);
     const feed = decodeV1ClassicFeed(data, c.feed);
-    const refusal = c.embedded ? null : mimirV1Mode7ChildRefusal(feed, data, a.quoteMint, sol !== null);
-    if (refusal) betaError("INVALID_ARGUMENT", `child ${c.feed} cannot be a snapshot component: ${refusal}`, c.feed);
+    const refusal = c.embedded
+      ? (feed.header.status !== C.STATUS_ACTIVE ? "it is not active" : mimirV1ClassicQuietStatus(feed).sealed ? "it is a legacy source-flag-2 feed, which is unsupported" : null)
+      : mimirV1Mode7ChildRefusal(feed, data, a.quoteMint, sol !== null);
+    if (refusal) betaError("INVALID_ARGUMENT", `child ${c.feed} cannot be ${c.embedded ? "an embedded" : "a snapshot"} component: ${refusal}`, c.feed);
     if (feed.owner.identityAsset) betaError("INVALID_ARGUMENT", "owner-transferred children are not supported in a mode-7 index", c.feed);
     const feedId = bs58.encode(feed.feedId) as Address;
     const [sourceConfig] = c.embedded ? await findMimirV1SourceConfigAddress(programId, feedId, 0) : await findMimirV1ChildSnapshotSourceConfig(programId, c.feed);
-    return { ...c, feedId, owner: feed.owner.creator!, sourceConfig, sol: mimirV1ClassicPublishedQuote(data) === WSOL };
+    return { ...c, feedId, owner: feed.owner.creator!, sourceConfig, decoded: feed };
   }));
-  if (sol && !kids.some((k) => k.sol)) betaError("INVALID_ARGUMENT", "the SOL converter needs a SOL-quoted child");
   kids.sort((x, y) => {
     const l = addressBytes(x.feedId), r = addressBytes(y.feedId), i = l.findIndex((b, j) => b !== r[j]);
     return i < 0 ? 0 : l[i]! - r[i]!;
   });
+  const foreign = (k: (typeof kids)[number]) => k.owner !== a.payer;
+  const components = kids.map((k) => ({ quantityX64: k.quantityX64, ownerDestination: foreign(k), coreAsset: false, childSnapshot: !k.embedded }));
+  const shape = mimirV1CompositeShape({ quoteMint: a.quoteMint, children: kids.map((k) => k.decoded), components,
+    ...(sol ? { solFeed: { address: sol.selfAddress, feed: sol } } : {}) });
+  if (sol && !shape.s) betaError("INVALID_ARGUMENT", "the SOL converter needs a SOL-quoted child");
   const solConversionSourceConfig = sol ? (await findMimirV1SourceConfigAddress(programId, bs58.encode(sol.feedId) as Address, 0))[0] : undefined;
   const feedId = await deriveMimirV1CompositeFeedId({ creator: a.payer, quoteMint: a.quoteMint, priceExponent: a.priceExponent,
     components: kids.map((k) => ({ feedId: k.feedId, sourceConfig: k.sourceConfig, quantityX64: k.quantityX64 })),
@@ -89,18 +109,18 @@ export async function prepareMimirV1Mode7CompositeCreation(a: Readonly<{
   const [[payerColaAta], oneChar] = await Promise.all([findMimirV1AssociatedTokenAddress(a.payer, colaMint),
     a.ticker.length === 1 ? findMimirV1OneCharAllowancePda(programId, a.payer) : undefined]);
   const colaAmountRaw = computeMimirV1TickerTariff(admin.collateralAmountRaw, a.ticker, admin.tickerTierTenths);
-  const foreign = (k: (typeof kids)[number]) => k.owner !== a.payer;
-  const instruction = buildMimirV1CreateCompositeInstruction({ programId, mode: MIMIR_V1_CREATE_MODE.SINGLE,
-    head: { n: kids.length, s: sol ? sol.header.n : 0, targetBump, tickerBump, counterBump },
+  const plan = planMimirV1CompositeCreation({ programId, feedId, finalLen: shape.finalLen,
+    head: { n: kids.length, s: shape.s, targetBump, tickerBump, counterBump },
     payer: a.payer, composite, tickerClaim, generationCounter, adminConfig, registry, treasury: admin.feeTreasury, colaMint, payerColaAta,
-    colaAmountRaw, expectedAdminConfigRevision: admin.configRevision,
+    colaAmountRaw, admin,
     params: { ticker: a.ticker, priceExponent: a.priceExponent, riskTier: 0, routeabilityCap: 4, quoteMint: a.quoteMint,
       maxSnapshotAgeSlots: a.maxSnapshotAgeSlots ?? 150, maxComponentSnapshotAgeSlots: a.maxComponentSnapshotAgeSlots ?? MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS,
       maxComponentConfidenceBps: a.maxComponentConfidenceBps ?? 1_000, maxComponentDispersionBps: a.maxComponentDispersionBps ?? 2_000,
-      components: kids.map((k) => ({ quantityX64: k.quantityX64, ownerDestination: foreign(k), coreAsset: false, childSnapshot: !k.embedded })) },
-    children: kids.map((k) => ({ feed: k.feed, ...(foreign(k) ? { ownerDestination: k.owner } : {}) })),
-    ...(a.solFeed ? { solFeed: a.solFeed } : {}), ...(oneChar ? { oneCharAllowance: oneChar[0] } : {}) });
-  return { instruction, feedId, composite, colaAmountRaw, children: kids.map((k) => k.feed) };
+      components },
+    // This builder flag only grants write access. Tag 95 decides F2 consumption at the execution slot.
+    children: kids.map((k) => ({ feed: k.feed, ...(foreign(k) ? { ownerDestination: k.owner } : { f2CreditConsumed: k.decoded.header.f2Credit === K.F2_CREDIT_AVAILABLE }) })),
+    ...(shape.solFeed ? { solFeed: shape.solFeed } : {}), ...(oneChar ? { oneCharAllowance: oneChar[0] } : {}) });
+  return { ...plan, shape, feedId, composite, colaAmountRaw, children: kids.map((k) => k.feed) };
 }
 
 /**

@@ -172,3 +172,61 @@ it('Alpenglow rebroadcasts an unobserved send every second, 30 times, within one
   expect(rebroadcast).toHaveBeenCalledTimes(30);
 });
 
+
+describe('fix5 P6: malformed status evidence is never success', () => {
+  it('statusOf admits only one well-formed entry under a valid context', async () => {
+    const { statusOf } = await import('../../src/create/confirm-signature.js');
+    const ok = { err: null, confirmationStatus: 'finalized', slot: 9, confirmations: null };
+    expect(statusOf({ context: { slot: 10 }, value: [ok] })?.status).toEqual(ok);
+    expect(statusOf({ context: { slot: 10n }, value: [null] })?.status).toBe(null);
+    for (const bad of [{ context: { slot: 10 }, value: { 0: ok } }, { value: [ok] }, { context: { slot: -1 }, value: [ok] }, { context: { slot: 2n ** 64n }, value: [ok] },
+      { context: { slot: 2 ** 53 }, value: [ok] }, { context: { slot: 10 }, value: [] }, { context: { slot: 10 }, value: [ok, ok] }, { context: { slot: 10 }, value: [{ ...ok, slot: 11 }] },
+      { context: { slot: 10 }, value: [{ ...ok, err: [] }] }, { context: { slot: 10 }, value: [{ ...ok, err: false }] }, { context: { slot: 10 }, value: [{ confirmationStatus: 'finalized', slot: 9 }] },
+      { context: { slot: 10 }, value: [{ ...ok, confirmationStatus: 'bogus' }] }, { context: { slot: 10 }, value: [{ ...ok, slot: 1.5 }] }, null, 7])
+      expect(statusOf(bad)).toBeUndefined();
+  });
+  it('a fractional subscription id is never registered', async () => {
+    const outcome = confirmSignature({ ...base(async () => null), commitment: 'finalized', timeoutMs: 150 });
+    const socket = FakeSocket.last;
+    socket.onopen?.({});
+    socket.message({ jsonrpc: '2.0', id: 3, result: 501.5 });
+    socket.message({ jsonrpc: '2.0', method: 'signatureNotification', params: { subscription: 501.5, result: { context: { slot: 10 }, value: { err: null } } } });
+    await expect(outcome).resolves.toBe('timeout');
+  });
+});
+
+describe('fix6 G1/G4: partial statuses and malformed WS correlation are never completion', () => {
+  it('statusOf needs a non-null slot and an explicit confirmations field', async () => {
+    const { statusOf } = await import('../../src/create/confirm-signature.js');
+    for (const v of [{ err: null, confirmationStatus: 'finalized', slot: 9 }, { err: null, confirmationStatus: 'finalized', slot: null, confirmations: null }, { err: null, confirmationStatus: 'finalized', confirmations: null }])
+      expect(statusOf({ context: { slot: 10 }, value: [v] })).toBeUndefined();
+  });
+  it('a second ack aliasing a subscription to another commitment never upgrades it', async () => {
+    const outcome = confirmSignature({ ...base(async () => null), commitment: 'finalized', timeoutMs: 150 });
+    const socket = FakeSocket.last;
+    socket.onopen?.({});
+    socket.message({ jsonrpc: '2.0', id: 2, result: 501 });
+    socket.message({ jsonrpc: '2.0', id: 3, result: 501 });
+    socket.message({ jsonrpc: '2.0', method: 'signatureNotification', params: { subscription: 501, result: { context: { slot: 10 }, value: { err: null } } } });
+    await expect(outcome).resolves.toBe('timeout');
+  });
+  it('a raw null message never throws and falls back to polling', async () => {
+    const getStatus = vi.fn(async () => null);
+    const outcome = confirmSignature({ ...base(getStatus), timeoutMs: 150 });
+    const socket = FakeSocket.last;
+    socket.onopen?.({});
+    expect(() => socket.onmessage?.({ data: 'null' })).not.toThrow();
+    await expect(outcome).resolves.toBe('timeout');
+    expect(getStatus.mock.calls.length).toBeGreaterThan(1);
+  });
+  it('an ack or notification without jsonrpc 2.0 never registers or confirms', async () => {
+    const outcome = confirmSignature({ ...base(async () => null), timeoutMs: 150 });
+    const socket = FakeSocket.last;
+    socket.onopen?.({});
+    socket.message({ id: 2, result: 102 });
+    socket.message({ jsonrpc: '2.0', id: 1, result: 101 });
+    socket.message({ method: 'signatureNotification', params: { subscription: 101, result: { context: { slot: 10 }, value: { err: null } } } });
+    socket.message({ jsonrpc: '2.0', method: 'signatureNotification', params: { subscription: 102, result: { context: { slot: 10 }, value: { err: null } } } });
+    await expect(outcome).resolves.toBe('timeout');
+  });
+});

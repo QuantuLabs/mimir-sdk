@@ -5,7 +5,8 @@ import { decodeMimirBetaCaptureCandidate, type MimirBetaEligiblePool } from "../
 import { deriveMimirClassicRecipe, decodeEvidence, encodeEvidence } from "../src/beta/classicExecution.js";
 import { validateDegradedSnapshot } from "../src/liveness.js";
 import { mimirTemporalModeFromSourceFlags } from "../src/internal/currentPointCore.js";
-import { autoChoice } from "../src/create/recommend.js";
+import { autoChoice, recommend, scoreInput } from "../src/create/recommend.js";
+import { autoRowChoice } from "../src/create/recipes.js";
 import { makeBetaCaptureFixture } from "./fixtures/betaCaptureFixtures.js";
 import { buildMimirV1ClassicDefinition, MIMIR_V1_MAINNET_PROGRAM_ID, mimirV1ClassicQuietStatus } from "../src/v1/index.js";
 import * as K from "../src/v1/layout/classic.js";
@@ -24,24 +25,39 @@ import * as K from "../src/v1/layout/classic.js";
     const account = fixture.fixtureAccounts.find((row) => row.address === address)!;
     return { address, owner: account.owner, executable: account.executable };
   });
-  const recipe = deriveMimirClassicRecipe({ role: "primary", adapterType: 3, adapterVersion: c.adapterVersion, externalWidth: 7, minSlotGap: 1 });
+  const recipe = (externalWidth: number) => deriveMimirClassicRecipe({ role: "primary", adapterType: 3, adapterVersion: c.adapterVersion, externalWidth, minSlotGap: 1 });
   const policy = { profile: 0, riskTier: 1, priceExponent: -8, maxDispersionBps: 100, maxSourceActivityAgeSlots: 150, minCoverageRatioBps: 10_000,
     maxConfidenceBps: 300, maxSnapshotAgeSlots: 150, anchorPolicyHash: new Uint8Array(32).fill(7), nativeExceptionHash: new Uint8Array(32).fill(8) };
   const args = { programId: MIMIR_V1_MAINNET_PROGRAM_ID, baseMint: c.baseMint, quoteMint: c.quoteMint, baseDecimals: 9, quoteDecimals: 6, ticker: "QDLMM", variant: 1,
-    registryEpoch: 3n, policy, pools: [pool], physicalAccounts, rows: [{ recipe }] };
-  const plain = await buildMimirV1ClassicDefinition(args);
-  const flags = (d: typeof plain) => new DataView(d.definition.rows[0]!.sourceImage.buffer, d.definition.rows[0]!.sourceImage.byteOffset).getUint32(K.SRC_OFFSET_FLAGS, true);
-  assert.equal(flags(plain), 0);
-  assert.deepEqual(autoChoice(pool), { recipe: "native-bounded", routeable: false }, "DLMM default remains native-bounded without source flag 2");
+    registryEpoch: 3n, policy, pools: [pool], physicalAccounts };
+  for (const row of [recipe(4), recipe(7)]) {
+    const { definition } = await buildMimirV1ClassicDefinition({ ...args, rows: [{ recipe: row }] });
+    const { sourceImage } = definition.rows[0]!;
+    assert.equal(new DataView(sourceImage.buffer, sourceImage.byteOffset).getUint32(K.SRC_OFFSET_FLAGS, true), 0);
+  }
+  assert.deepEqual([recipe(4).mode, recipe(7).mode], [1, 2], "direct DLMM spot and native");
+  assert.equal(autoChoice(pool), null);
+  assert.deepEqual(autoRowChoice(pool, true), { recipe: "native-bounded", routeable: false }, "SOL converter stays native");
+  const opts = { usdcMint: pool.quoteMint };
+  const pick = recommend([pool], opts)!;
+  assert.deepEqual([pick.choices, pick.score.pausesWhenQuiet, pick.score.marketFit.eligible], [{}, false, false]);
+  assert.equal(scoreInput(pool, autoRowChoice(pool, true), pool.quoteMint).confBps, undefined);
+  assert.equal(recommend([pool], { ...opts, require: "market-grade" }), null, "DLMM bin step unavailable");
+  const dlmm = { ...pool, minDepthTo50BpsNative: 20_000_000_000n };
+  const cpmm = { ...dlmm, pool: c.baseMint, family: "raydium-cpmm" as const, creation: { ...pool.creation, adapterType: 2 as const } };
+  const mixed = [dlmm, cpmm];
+  assert.deepEqual(recommend(mixed, { ...opts, require: "market-grade" })?.pools, [cpmm], "keep the qualifying native pool");
+  assert.deepEqual(Object.values(recommend(mixed, { ...opts, recipe: "native-bounded" })!.choices).map((r) => r.recipe),
+    ["native-bounded", "native-bounded"], "a scalar native override applies to the whole set");
   assert.throws(() => mimirTemporalModeFromSourceFlags(2, 3, 0), /InvalidSourceConfig/);
   assert.throws(() => mimirTemporalModeFromSourceFlags(2, 1, 0), /InvalidSourceConfig/);
 }
 
-// Defaults per family: native-bounded on CLMM, DLMM and CPMM; Default elsewhere.
+// Defaults per family: native-bounded on CLMM and CPMM, Default elsewhere.
 {
   const admitted = (adapterType: number) => ({ creation: { adapterType, adapterVersion: 0, bindingVariant: "direct" } } as never);
   const pick = (adapterType: number) => { try { return autoChoice(admitted(adapterType))?.recipe ?? null; } catch { return "error"; } };
-  assert.deepEqual([0, 4, 6, 7].map(pick), [null, null, null, null]);
+  assert.deepEqual([0, 1, 2, 3, 4, 6, 7].map(pick), [null, "native-bounded", "native-bounded", null, null, null, null]);
 }
 
 // The never-deployed receipt bit 0x10 and every higher bit stay reserved.

@@ -97,7 +97,7 @@ type FreshPrice<I> = { instructions: I[]; computeUnitLimit: number; contextSlot:
   /**
    * Mode-7 child refreshes to land (`confirmed`) before this transaction, one transaction per group; absent when everything fits.
    * `instructions` alone then reads the children as stale: send every group first, then this transaction within the index's
-   * child age K (default 16 slots, about 3.4 s).
+   * sealed child age K (64 slots by default for newly created indexes; existing indexes and explicit overrides keep their K).
    */
   pre?: MimirBetaInstruction[][]; preRefreshFeeLamports?: bigint[]; childAgeSlots?: number };
 

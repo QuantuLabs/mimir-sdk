@@ -135,6 +135,8 @@ export async function prepareCollateralPurchase(args: {
   readonly costs: MimirBetaFundingCosts;
   /** The automatic first price after CREATE, kept with the payer's rent-exempt minimum. */
   readonly firstPriceLamports?: bigint;
+  /** Session route: lamports kept on top (first transfer + return fee) and the SOL input cap fixed before funding. */
+  readonly session?: { readonly keptLamports: bigint; readonly maxInputLamports: bigint };
   readonly fundingContext?: SolCreationContext;
   readonly fingerprints: unknown;
   readonly buildSwap?: BuildSwap;
@@ -173,8 +175,9 @@ export async function prepareCollateralPurchase(args: {
   ]);
   const ataRentLamports = rentValue * BigInt(Number(sourceBeforeAccount === null) + Number(collateralBeforeAccount === null));
   const remainingCreationLamports = args.costs.totalLamports;
-  const keptLamports = baseRent + (args.firstPriceLamports ?? 0n);
-  const maxInputLamports = payerBefore.lamports - remainingCreationLamports - keptLamports - ataRentLamports;
+  const keptLamports = baseRent + (args.firstPriceLamports ?? 0n) + (args.session?.keptLamports ?? 0n);
+  const available = payerBefore.lamports - remainingCreationLamports - keptLamports - ataRentLamports;
+  const maxInputLamports = args.session && args.session.maxInputLamports < available ? args.session.maxInputLamports : available;
   if (maxInputLamports < PROBE_LAMPORTS) throw new InsufficientSolError(remainingCreationLamports + keptLamports + ataRentLamports + PROBE_LAMPORTS, payerBefore.lamports);
 
   const existing = args.existingPreparedPurchase;

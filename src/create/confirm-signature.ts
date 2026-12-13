@@ -34,6 +34,20 @@ const observedSlot = (status: SignatureStatus) => typeof status?.slot === 'bigin
 const confirmed = (status: SignatureStatus) => status?.err === null && observedSlot(status) &&
   (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized');
 
+const u64 = (n: unknown) => typeof n === 'bigint' ? n >= 0n && n < 1n << 64n : typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+const errOk = (e: unknown) => e === null || object(e) || (typeof e === 'string' && e.length > 0);
+/** The one status of a getSignatureStatuses answer for one signature, with its context slot; undefined (unknown) when the envelope, the context,
+ * the one-entry array or the status is malformed. */
+export function statusOf(read: unknown): { status: SignatureStatus; contextSlot: bigint } | undefined {
+  if (!object(read) || !object(read.context) || !u64(read.context.slot) || !Array.isArray(read.value) || read.value.length !== 1) return undefined;
+  const contextSlot = BigInt(read.context.slot as bigint), s = read.value[0];
+  if (s === null) return { status: null, contextSlot };
+  if (!object(s) || !errOk(s.err) || !(s.confirmationStatus == null || ['processed', 'confirmed', 'finalized'].includes(s.confirmationStatus as string))
+    || !(u64(s.slot) && BigInt(s.slot as bigint) <= contextSlot) || !(s.confirmations === null || u64(s.confirmations))) return undefined;
+  return { status: s as SignatureStatus, contextSlot };
+}
+
 export async function confirmedFailureSlot(getStatus: () => Promise<SignatureStatus>, attempts = 50, pollMs = 300): Promise<bigint | undefined> {
   for (let attempt = 0; attempt < attempts; attempt++) {
     const status = await getStatus();
@@ -117,31 +131,36 @@ export function confirmSignature(args: ConfirmSignatureArgs): Promise<SignatureO
       socket = (args.socketFactory ?? ((url) => new WebSocket(url) as unknown as Socket))(args.wsUrl);
     } catch { void poll(); return; }
     if (args.commitment === 'finalized' && args.expired) void poll();
-    const subscriptions = new Map<number, 'processed' | 'confirmed' | 'finalized'>();
+    const subscriptions = new Map<number, 'processed' | 'confirmed' | 'finalized'>(), outstanding = new Set<number>();
     const fallback = () => { if (!done) void poll(); };
     socket.onerror = fallback;
     socket.onclose = fallback;
     socket.onopen = () => {
       for (const [id, commitment] of [[1, 'processed'], [2, 'confirmed'], ...(args.commitment === 'finalized' ? [[3, 'finalized'] as const] : [])] as const) {
+        outstanding.add(id);
         socket!.send(JSON.stringify({ jsonrpc: '2.0', id, method: 'signatureSubscribe', params: [args.signature, { commitment }] }));
       }
       if (!(args.commitment === 'finalized' && args.expired)) void check();
     };
     socket.onmessage = ({ data }) => {
-      let message: { id?: number; result?: unknown; error?: unknown; method?: string; params?: { subscription?: number; result?: { context?: { slot?: unknown }; value?: { err?: unknown } | string } } };
+      let message: { jsonrpc?: unknown; id?: number; result?: unknown; error?: unknown; method?: string; params?: { subscription?: number; result?: { context?: { slot?: unknown }; value?: { err?: unknown } | string } } };
       try { message = JSON.parse(String(data)); } catch { return; }
+      if (!object(message) || message.jsonrpc !== '2.0') { fallback(); return; }
       if (message.id !== undefined) {
-        if (message.id !== 1 && message.id !== 2 && !(message.id === 3 && args.commitment === 'finalized')) return;
-        if (message.error || typeof message.result !== 'number') fallback();
-        else subscriptions.set(message.result, message.id === 1 ? 'processed' : message.id === 3 ? 'finalized' : 'confirmed');
+        if (!outstanding.delete(message.id)) return;
+        const commitment = message.id === 1 ? 'processed' : message.id === 3 ? 'finalized' : 'confirmed';
+        if (message.error || typeof message.result !== 'number' || !Number.isSafeInteger(message.result) || message.result < 0
+          || (subscriptions.has(message.result) && subscriptions.get(message.result) !== commitment)) fallback();
+        else subscriptions.set(message.result, commitment);
         return;
       }
+      if (message.method === 'signatureNotification' && (!object(message.params) || !object(message.params.result) || !object(message.params.result.context))) { fallback(); return; }
       if (message.method === 'subscriptionError') { fallback(); return; }
       if (message.method !== 'signatureNotification') return;
       const commitment = subscriptions.get(message.params?.subscription ?? -1);
       const value = message.params?.result?.value;
       const slot = message.params?.result?.context?.slot;
-      if (!commitment || !value || typeof value !== 'object' || !('err' in value) || typeof slot !== 'number' || !Number.isSafeInteger(slot) || slot <= 0) return;
+      if (!commitment || !object(value) || !('err' in value) || !errOk(value.err) || typeof slot !== 'number' || !Number.isSafeInteger(slot) || slot <= 0) return;
       apply({ err: value.err, confirmationStatus: commitment, slot });
     };
   });

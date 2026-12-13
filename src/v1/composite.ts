@@ -82,21 +82,24 @@ export interface MimirV1CompositeShape {
 }
 
 /**
- * CREATE_COMPOSITE shape from the decoded children (data order) and the SOL feed: every child is an n = 1 Classic quoting the
- * composite quote or SOL; a SOL-quoted child brings the SOL feed's rows as the converter (s = its n). The SOL feed may also be a
+ * CREATE_COMPOSITE shape from the decoded children (data order) and the SOL feed. Embedded children use their single row,
+ * snapshot children use their published quote and one full binding. A SOL-quoted child brings the SOL feed's rows as the converter (s = its n). The SOL feed may also be a
  * child. Length as the program geometry: rows, converter block, child memberships (a CPMM non-DUAL row becomes the derived
  * component spot row; other rows are derived iff M0-eligible), the SOL feed's memberships, child modules, the DUAL proof.
  */
 export function mimirV1CompositeShape(a: Readonly<{
   quoteMint: Address; children: readonly V1ClassicFeed[]; solFeed?: Readonly<{ address: Address; feed: V1ClassicFeed }>;
+  components?: MimirV1CompositeParams["components"];
 }>): MimirV1CompositeShape {
   const n = a.children.length;
   if (n < 2 || n > X.COMPOSITE_MAX_COMPONENTS) betaError("INVALID_ARGUMENT", "V1 composite needs 2-5 children");
-  const rows = a.children.map((f) => {
-    if (f.header.n !== 1) betaError("INVALID_ARGUMENT", "V1 composite child must be a one-row Classic", f.selfAddress);
-    const quote = rowQuote(f);
+  if (a.components && a.components.length !== n) betaError("INVALID_ARGUMENT", "V1 composite components must match N");
+  const rows = a.children.map((f, i) => {
+    const snapshot = a.components?.[i]?.childSnapshot;
+    if (!snapshot && f.header.n !== 1) betaError("INVALID_ARGUMENT", "V1 composite child must be a one-row Classic", f.selfAddress);
+    const quote = snapshot ? mint(f.definition.feedImage, K.CFG_OFFSET_QUOTE_MINT) : rowQuote(f);
     if (quote !== a.quoteMint && quote !== MIMIR_V1_NATIVE_MINT) betaError("INVALID_ARGUMENT", "V1 composite child quotes neither the composite quote nor SOL", f.selfAddress);
-    return { d: f.rows[0]!.descriptor, m: f.memberships[0]!, solQuoted: quote !== a.quoteMint };
+    return { snapshot, d: f.rows[0]!.descriptor, m: f.memberships[0]!, solQuoted: quote !== a.quoteMint };
   });
   const sol = rows.some((r) => r.solQuoted) ? a.solFeed ?? betaError("INVALID_ARGUMENT", "a SOL-quoted V1 composite child needs the SOL feed") : undefined;
   if (sol) {
@@ -107,7 +110,8 @@ export function mimirV1CompositeShape(a: Readonly<{
     assertMimirClassicConverterAdmitted(sol.feed.rows.map((r) => r.descriptor) as unknown as Parameters<typeof assertMimirClassicConverterAdmitted>[0]);
   }
   const s = sol?.feed.header.n ?? 0;
-  const recipes = rows.map(({ d, m }) => {
+  const recipes = rows.map(({ snapshot, d, m }) => {
+    if (snapshot) return { temporalKind: C.TEMPORAL_NONE, mtp4: false, membership: v1MembershipLen(false, 1) };
     const spot = d.adapterType === ADAPTER.CPMM && d.temporalKind !== C.TEMPORAL_DUAL_NATIVE_POINT_V1;
     const temporalKind = spot ? C.TEMPORAL_NONE : d.temporalKind;
     const mtp4 = temporalKind === C.TEMPORAL_MTP4_SAMPLED || temporalKind === C.TEMPORAL_MTP4_POINT;
@@ -116,6 +120,7 @@ export function mimirV1CompositeShape(a: Readonly<{
     return { temporalKind, mtp4, membership: v1MembershipLen(derived, m.bindingWidth) };
   });
   const dual = recipes.some((r) => r.temporalKind === C.TEMPORAL_DUAL_NATIVE_POINT_V1);
+  if (dual && rows.some((r) => r.snapshot)) betaError("INVALID_ARGUMENT", "a mode-7 index cannot include a DUAL row");
   const finalLen = X.ROWS_AT_FIXED + X.ROWS_AT_PER_COMPONENT * n + (recipes.some((r) => r.mtp4) ? X.ROW_FULL_LEN : X.ROW_COMPACT_LEN) * n
     + (s === 0 ? 0 : C.CONVERTER_FIXED_LEN + C.SOURCE_ROW_LEN * s)
     + recipes.reduce((len, r) => len + r.membership + v1TemporalModuleLen(r.temporalKind), 0)

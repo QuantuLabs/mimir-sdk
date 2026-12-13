@@ -152,7 +152,7 @@ export async function discoverExactExistingPool(
   const serializedLayouts = canonicalJson(descriptors.map(mimirBetaCapturePoolCoreLayout).map((layout) =>
     Object.fromEntries(Object.entries(layout).filter(([, value]) => value !== undefined))) as never);
   const accountAt = async (key: PublicKey) => {
-    const account = batch ? batch.accounts.get(key.toBase58()) ?? null : await connection.getAccountInfo(key, commitment);
+    const account = batch ? batch.accounts.get(key.toBase58()) ?? null : (await connection.getAccountInfoAndContext(key, commitment)).value;
     if (!account) throw new Error(`MimirExistingPoolAccountMissing:${key.toBase58()}`);
     return account;
   };

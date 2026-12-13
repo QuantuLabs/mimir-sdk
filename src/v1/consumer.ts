@@ -4,12 +4,12 @@ import * as X from "./layout/composite.js";
 import bs58 from "bs58";
 import { betaError } from "../beta/errors.js";
 import * as K from "./layout/classic.js";
-import { isObservedRecord, v1CompositePrefixLen, V1_COMPOSITE_MAGIC, V1_SNAPSHOT_MAGIC, type V1ClassicFeed, type V1NoticeKind } from "./decoders.js";
+import { decodeV1OwnerHead, isObservedRecord, v1CompositePrefixLen, V1_COMPOSITE_MAGIC, V1_SNAPSHOT_MAGIC, type V1ClassicFeed, type V1NoticeKind, type V1OwnerHead } from "./decoders.js";
 import { fromBase64 } from "../beta/bytes.js";
 import type { MimirBetaFinalizedRpc } from "../beta/rpc.js";
 
 const SYSTEM_PROGRAM = "11111111111111111111111111111111";
-/** generation, close_after_slot, notice_kind: `[P, P + 17)` for both kinds. */
+/** Generation, close slot or pending Classic fees, and notice kind. */
 const OWNER_HEAD_LEN = C.OWNER_NOTICE_KIND + 1;
 /** Largest consumer read: composite `P + 17` at count 5 (covers the Classic `[0, 529)`). */
 export const V1_CONSUMER_READ_LEN = v1CompositePrefixLen(X.COMPOSITE_MAX_COMPONENTS) + OWNER_HEAD_LEN;
@@ -33,13 +33,10 @@ export interface V1ConsumerAccount {
   readonly data: Uint8Array;
 }
 
-export interface V1ConsumerView {
+export interface V1ConsumerView extends V1OwnerHead {
   readonly kind: "classic" | "composite";
   /** Bytes consumers hash: `data[0, prefixLen)`. */
   readonly prefixLen: number;
-  readonly generation: bigint;
-  readonly closeAfterSlot: bigint;
-  readonly noticeKind: V1NoticeKind;
   readonly notice: V1NoticePolicy;
 }
 
@@ -68,15 +65,9 @@ export function checkV1ConsumerPin(pin: V1ConsumerPin, account: V1ConsumerAccoun
   if (bs58.encode(data.subarray(C.PREFIX_SELF_ADDRESS, C.PREFIX_SELF_ADDRESS + 32)) !== pin.address) {
     betaError("ACCOUNT_MALFORMED", "prefix @48 is not this account");
   }
-  const view = new DataView(data.buffer, data.byteOffset + prefixLen, OWNER_HEAD_LEN);
-  const generation = view.getBigUint64(C.OWNER_GENERATION, true);
-  const noticeKind = data[prefixLen + C.OWNER_NOTICE_KIND]!;
-  if (noticeKind > C.NOTICE_ABANDONED) betaError("ACCOUNT_MALFORMED", `notice_kind ${noticeKind}`);
-  if (generation !== pin.generation) betaError("GENERATION_MISMATCH", `${pin.address} generation ${generation} != pinned ${pin.generation}`);
-  return {
-    kind, prefixLen, generation, closeAfterSlot: view.getBigUint64(C.OWNER_CLOSE_AFTER_SLOT, true),
-    noticeKind: noticeKind as V1NoticeKind, notice: v1NoticePolicy(noticeKind as V1NoticeKind),
-  };
+  const head = decodeV1OwnerHead(data.subarray(prefixLen), kind);
+  if (head.generation !== pin.generation) betaError("GENERATION_MISMATCH", `${pin.address} generation ${head.generation} != pinned ${pin.generation}`);
+  return { kind, prefixLen, ...head, notice: v1NoticePolicy(head.noticeKind) };
 }
 
 /** One `getAccountInfo` of `[0, V1_CONSUMER_READ_LEN)`, then `checkV1ConsumerPin`. */

@@ -4,7 +4,7 @@ import { betaError } from "../beta/errors.js";
 import { getProgramDerivedAddressCached } from "../beta/pdaMemo.js";
 import type { MimirBetaInstruction, MimirBetaInstructionAccount } from "../beta/types.js";
 import { canonicalizeMimirBetaTicker, deriveMimirBetaClassicFeedId, deriveMimirBetaCompositeFeedId, encodeMimirBetaTicker } from "../beta/abi.js";
-import { assertMimirClassicConverterAdmitted, encodeMimirFusedClassicData, type MimirFusedClassicRequest } from "../beta/classicExecution.js";
+import { assertMimirClassicConverterAdmitted, encodeMimirFusedClassicData, encodeMimirLegacyFusedClassicData, type MimirFusedClassicRequest } from "../beta/classicExecution.js";
 import { encodeMimirFusedRefreshData, MIMIR_INSTRUCTIONS_SYSVAR_ID, type MimirFusedRefreshRequest } from "../beta/compositeExecution.js";
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "../beta/deployment.js";
 import { MIMIR_REFRESH_FEE_MAX_LAMPORTS } from "../beta/context.js";
@@ -338,17 +338,21 @@ export function buildMimirV1ClaimRefreshFeesInstruction(a: Readonly<{
     concatBytes(Uint8Array.of(MIMIR_V1_TAG.CLAIM_REFRESH_FEES), u64le(a.expectedOwnerClaimed), u64le(a.amount)));
 }
 /**
- * V1 tag91 `[91]`. Ticker claim: `[claim(w), creator(w), owning feed or composite]`. Composite: `[composite(w), payee(w), (Core asset)]`.
- * Classic (`classic` set): `[feed(w), payee(w, s), treasury(w), registry, (Core asset)]`; the live owner signs for its share (else 23).
- * Never batch it with tag 104 or 19: a writable registry refuses it with 3.
+ * V1 tag91 `[91]` returns Classic non-fee excess to the immutable creator with just `[feed(w), creator(w)]`, even after transfer.
+ * Ticker claims add the owning feed or composite. Composites use the live payee and optional Core asset.
+ * Set `classic` to split pending fees at the expected Registry share, encoded as `[91, share u16 LE]`.
+ * Pass the signing live owner as `creator`. If also the immutable creator, they receive non-fee excess in the same instruction.
  */
 export function buildMimirV1ReclaimExcessRentInstruction(a: Readonly<{ programId: Address; target: Address; creator: Address; tickerClaimOwner?: Address;
-  asset?: Address; classic?: Readonly<{ treasury: Address; registry: Address }> }>): MimirBetaInstruction {
+  asset?: Address; classic?: Readonly<{ treasury: Address; registry: Address; expectedOwnerShareBps: number }> }>): MimirBetaInstruction {
   if (a.tickerClaimOwner && (a.asset || a.classic)) betaError("INVALID_ARGUMENT", "V1 tag91 ticker-claim form takes no asset or classic accounts");
   const asset = a.asset ? [r(a.asset)] : [];
-  return ix(a.programId, a.classic
-    ? [w(a.target), w(a.creator, true), w(a.classic.treasury), r(a.classic.registry), ...asset]
-    : [w(a.target), w(a.creator), ...(a.tickerClaimOwner ? [r(a.tickerClaimOwner)] : asset)], Uint8Array.of(MIMIR_V1_TAG.RECLAIM_EXCESS_RENT));
+  const tag = Uint8Array.of(MIMIR_V1_TAG.RECLAIM_EXCESS_RENT);
+  if (a.classic) {
+    const share = byte(a.classic.expectedOwnerShareBps, 0, 10_000, "expected owner share");
+    return ix(a.programId, [w(a.target), w(a.creator, true), w(a.classic.treasury), r(a.classic.registry), ...asset], concatBytes(tag, u16le(share)));
+  }
+  return ix(a.programId, [w(a.target), w(a.creator), ...(a.tickerClaimOwner ? [r(a.tickerClaimOwner)] : asset)], tag);
 }
 
 /**
@@ -373,7 +377,7 @@ export function buildMimirV1SetRefreshFeeInstruction(a: Readonly<{ programId: Ad
     concatBytes(tagOnly(MIMIR_V1_TAG.SET_REFRESH_FEE), u32le(fee), u16le(byte(a.refreshOwnerShareBps, 0, 10_000, "refresh owner share"))));
 }
 
-/** Tag105 SET_PAUSE `[105, 1, paused]`: same accounts as tag104; paused blocks refresh and new BEGIN/create/SEAL. A standalone tag94 GROW has no Registry gate but cannot SEAL while paused. */
+/** Tag105 SET_PAUSE `[105, 1, paused]`: same accounts as tag104; paused blocks refresh and new BEGIN/create/SEAL. Tag94 GROW requires BEGIN and SEAL in the same transaction. */
 export function buildMimirV1SetPauseInstruction(a: Readonly<{ programId: Address; admin: Address; adminConfig: Address; registry: Address; paused: boolean }>): MimirBetaInstruction {
   return ix(a.programId, [r(a.admin, true), r(a.adminConfig), w(a.registry)], tagOnly(MIMIR_V1_TAG.SET_PAUSE, a.paused ? 1 : 0));
 }
@@ -425,6 +429,8 @@ function refreshVectors(tag: 87 | 89, feed: MimirV1RefreshRows, primary: readonl
  */
 export function buildMimirV1FusedClassicRefreshInstruction(a: Readonly<{
   programId: Address; feed: Address; registry: Address; decoded: MimirV1RefreshRows; sourceAccounts: readonly (readonly Address[])[]; request: MimirFusedClassicRequest;
+  /** Use legacy only for a zero-fee Registry. A free sample on a paid Registry needs a capped zero. */
+  wireFormat?: "legacy" | "capped";
   feePayer?: Address;
 }>): MimirBetaInstruction {
   const n = a.request.componentCount;
@@ -434,8 +440,10 @@ export function buildMimirV1FusedClassicRefreshInstruction(a: Readonly<{
   if (a.feePayer !== undefined && [a.feed, a.registry, ...externals].includes(a.feePayer)) {
     betaError("INVALID_ARGUMENT", "V1 tag89 fee payer aliases an existing role");
   }
+  if (a.wireFormat === "legacy" && a.feePayer !== undefined) betaError("INVALID_ARGUMENT", "legacy tag89 has no payer tail");
+  const data = a.wireFormat === "legacy" ? encodeMimirLegacyFusedClassicData(a.request) : encodeMimirFusedClassicData(a.request);
   return ix(a.programId, [w(a.feed), r(a.registry), ...externals.map((x) => r(x)), ...sysvar,
-    ...(a.feePayer ? [w(a.feePayer, true), r(MIMIR_BETA_SYSTEM_PROGRAM_ID)] : [])], encodeMimirFusedClassicData(a.request));
+    ...(a.feePayer ? [w(a.feePayer, true), r(MIMIR_BETA_SYSTEM_PROGRAM_ID)] : [])], data);
 }
 
 /** tag87: payer(s,w), composite(w) = meta 1, registry, admin_config, treasury(w), System, N×w (+s), instructions sysvar when needed. */

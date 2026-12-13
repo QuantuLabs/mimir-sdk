@@ -122,8 +122,8 @@ const { signature, slot } = await mimir.sendWithFreshPrice("SOL", [yourInstructi
 - It builds one Transaction V1, simulates it, has the wallet sign it, sends it and waits for `confirmed`. It fits every feed, indexes included.
 - Several feeds: `sendWithFreshPrice(["SOL", "WIF"], [ix])`. The refreshes come in that order, then your instructions, nothing in between. Instructions can be `@solana/kit` or `@solana/web3.js`. The wallet is the only signer.
 - A wallet elsewhere (browser, server): `const step = await mimir.buildWithFreshPrice(feeds, ixs, { payer })`, then `mimir.sign(step)` where the wallet is, then send the signed wire through your RPC.
-- To compose the transaction yourself, `withFreshPrice(feeds, ixs)` returns the instructions; put them in a Transaction V1. A token feed publish pays the authenticated registry refresh fee, if nonzero, from the payer. Current builders sign that fee into tag89's cap; a later fee increase fails closed (133) and requires rebuilding. The payer/System tail is required only while the live fee is nonzero; a valid tail signed before a decrease remains accepted at fee zero and debits zero. Sample-only refreshes sign cap 0 and never charge. Simulation remains a UX check, not the security boundary.
-- An index whose components read their child feeds (mode 7) refreshes the children first. When they do not fit one transaction, `sendWithFreshPrice` has the wallet approve every transaction up front, each with its own Mimir fee. It then sends the child groups, each checked and `confirmed`, and your transaction within the index's child age K (default 64 slots, about 13 s at 210 ms). A rebuild skips only a group whose every feed landed within K; a wallet that prompts again usually takes longer than K, so the groups are then re-sent. The `Mimir` methods `withFreshPrice` and `buildWithFreshPrice` refuse this case. The free `withFreshPrice` returns the groups in `pre`: send them first, or the index reads its children as stale.
+- To compose the transaction yourself, `withFreshPrice(feeds, ixs)` returns the instructions; put them in a Transaction V1. A token feed publish pays the authenticated registry refresh fee, if nonzero, from the payer. At a zero tariff, planners use legacy tag89 for compatibility. Otherwise they sign the current fee as a cap. A later increase requires rebuilding (133). The payer/System tail is required only while the live fee is nonzero; a valid tail signed before a decrease remains accepted at fee zero and debits zero. Samples have no refresh charge and use cap 0 under a paid tariff. Simulation remains a UX check, not the security boundary.
+- An index whose components read their child feeds (mode 7) refreshes the children first. Current V1 refreshes its one combined Composite account directly with tag 87; there is no initializer/tag-88 transaction or wallet prompt. When the children do not fit one transaction, `sendWithFreshPrice` has the wallet approve every transaction up front, each with its own Mimir fee. It then sends the child groups, each checked and `confirmed`, and your transaction within the index's sealed child age K. New indexes default to K = 64, four times the historical 16-slot setting, to leave availability and wallet-approval latency headroom; slots are chain state, not a wall-clock SLA. Existing indexes and explicit overrides keep their stored K. A rebuild skips only a group whose every feed landed within K; a wallet that prompts again usually takes longer than K, so the groups are then re-sent. The `Mimir` methods `withFreshPrice` and `buildWithFreshPrice` refuse this case. The free `withFreshPrice` returns the groups in `pre`: send them first, or the index reads its children as stale.
 - An Orca feed's decimals are set by its creator. Before you trust an Orca feed, or an index with an Orca component, check `getFeedInfo(...).untrusted`.
 
 ### Read the price onchain
@@ -132,13 +132,13 @@ Your program must check the feed's owner, its pin, the refresh just before it, f
 
 ## Create a feed
 
-`createFeed` creates a classic feed for any token mint, with its first price, in two wallet approvals. Creation needs `rpc`: the SDK finds the pools and sends through it.
+`createFeed` creates a classic feed for any token mint, with its first price. `dryRun.steps` is the approval contract: a fitting `create+price` with no COLA purchase is one approval, and a `buy-cola` step adds one. Creation needs `rpc`: the SDK finds the pools and sends through it.
 
 ```ts
 import { Mimir } from "@quantulabs/mimir-sdk";
 import { readFileSync } from "node:fs";
 const mimir = new Mimir({ wallet: JSON.parse(readFileSync("wallet.json", "utf8")), rpc: process.env.SOLANA_RPC_URL });
-const feed = await mimir.createFeed({ mint: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm" }); // WIF; 2 approvals
+const feed = await mimir.createFeed({ mint: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm" }); // WIF; approvals are listed by dryRun.steps
 console.log(feed.ticker, feed.price.price, feed.feed);
 ```
 

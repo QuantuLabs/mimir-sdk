@@ -13,6 +13,8 @@ import { retryOfProgramCode } from "../src/easy/error.js";
 import { freshPriceFeeDrift } from "../src/create/facade.js";
 import { staticConnection, v1RegistryAccount } from "./helpers/staticConnection.js";
 import { decodeMimirFusedClassicData } from "../src/beta/classicExecution.js";
+import * as C from "../src/v1/layout/common.js";
+import * as K from "../src/v1/layout/classic.js";
 
 const program = MIMIR_V1_MAINNET_PROGRAM_ID;
 const key = (i: number) => bytesAddress(Uint8Array.from({ length: 32 }, (_, j) => j < 2 ? (i >> (8 * j)) & 0xff : (j * 7 + 1) & 0xff));
@@ -44,18 +46,33 @@ const SYSTEM = "11111111111111111111111111111111";
   assert.deepEqual([...buildMimirV1SetPauseInstruction({ ...base, paused: false }).data], [105, 1, 0]);
 }
 
-// Tag 91 forms: classic owner-signed with treasury and registry (+asset), composite (+asset), ticker claim.
+// Tag 91 signs the share only for a Classic split. Creator, composite and ticker keep the one-byte form.
 {
-  const classic = { treasury: key(4), registry: key(5) };
-  const c = buildMimirV1ReclaimExcessRentInstruction({ programId: program, target: key(1), creator: key(2), classic });
-  assert.deepEqual([...c.data], [91]);
+  const base = { programId: program, target: key(1), creator: key(2) };
+  const accounts = { treasury: key(4), registry: key(5) };
+  const classic = { ...accounts, expectedOwnerShareBps: 0 };
+  const c = buildMimirV1ReclaimExcessRentInstruction({ ...base, classic });
+  assert.deepEqual([...c.data], [91, 0, 0]);
   assert.equal(flags(c), "w,sw,w,r");
   assert.deepEqual(c.accounts.map((a) => a.address), [key(1), key(2), key(4), key(5)]);
-  assert.equal(flags(buildMimirV1ReclaimExcessRentInstruction({ programId: program, target: key(1), creator: key(2), classic, asset: key(6) })), "w,sw,w,r,r");
-  assert.equal(flags(buildMimirV1ReclaimExcessRentInstruction({ programId: program, target: key(1), creator: key(2) })), "w,w");
-  assert.equal(flags(buildMimirV1ReclaimExcessRentInstruction({ programId: program, target: key(1), creator: key(2), asset: key(6) })), "w,w,r");
-  assert.equal(flags(buildMimirV1ReclaimExcessRentInstruction({ programId: program, target: key(1), creator: key(2), tickerClaimOwner: key(3) })), "w,w,r");
-  assert.throws(() => buildMimirV1ReclaimExcessRentInstruction({ programId: program, target: key(1), creator: key(2), tickerClaimOwner: key(3), classic }), /INVALID_ARGUMENT/);
+  const attached = buildMimirV1ReclaimExcessRentInstruction({ ...base, classic: { ...accounts, expectedOwnerShareBps: 10_000 }, asset: key(6) });
+  assert.deepEqual([...attached.data], [91, 0x10, 0x27]);
+  assert.equal(flags(attached), "w,sw,w,r,r");
+  // @ts-expect-error JavaScript callers must also supply the expected share.
+  assert.throws(() => buildMimirV1ReclaimExcessRentInstruction({ ...base, classic: accounts }), /INVALID_ARGUMENT/);
+  for (const expectedOwnerShareBps of [-1, 0.5, 10_001]) {
+    assert.throws(() => buildMimirV1ReclaimExcessRentInstruction({ ...base, classic: { ...accounts, expectedOwnerShareBps } }), /INVALID_ARGUMENT/);
+  }
+  const creator = buildMimirV1ReclaimExcessRentInstruction(base);
+  assert.deepEqual([...creator.data], [91]);
+  assert.equal(flags(creator), "w,w");
+  assert.deepEqual(creator.accounts.map((a) => a.address), [base.target, base.creator]);
+  for (const extra of [{ asset: key(6) }, { tickerClaimOwner: key(3) }]) {
+    const simple = buildMimirV1ReclaimExcessRentInstruction({ ...base, ...extra });
+    assert.deepEqual([...simple.data], [91]);
+    assert.equal(flags(simple), "w,w,r");
+  }
+  assert.throws(() => buildMimirV1ReclaimExcessRentInstruction({ ...base, tickerClaimOwner: key(3), classic }), /INVALID_ARGUMENT/);
   const fee = buildMimirV1SetRefreshFeeInstruction({ programId: program, admin: key(1), adminConfig: key(2), registry: key(5), classicRefreshFeeLamports: 0, refreshOwnerShareBps: 0 });
   assert.throws(() => assertMimirV1ReclaimNotBatched([c, fee]), /tag104, tag105, tag19/);
   assert.throws(() => assertMimirV1ReclaimNotBatched([{ programAddress: program, accounts: [], data: Uint8Array.of(19, 1) }, c]), /tag104, tag105, tag19/);
@@ -91,10 +108,43 @@ assert.equal(mimirV1CompositeRefreshFeeCap({ compositeRefreshFeeLamports: 20_000
   assert.deepEqual([paid.classicRefreshFeeLamports, paid.refreshFeeLamports], [5_000, 5_000n]);
   assert.deepEqual(paid.instruction.accounts.slice(0, -2), zero.instruction.accounts, "tail only appends");
   assert.deepEqual(paid.instruction.accounts.slice(-2), [{ address: payer, isSigner: true, isWritable: true }, { address: SYSTEM, isSigner: false, isWritable: false }]);
-  assert.deepEqual(paid.instruction.data.subarray(0, -8), zero.instruction.data.subarray(0, -8), "only the signed cap changes");
-  const signedCap = (data: Uint8Array) => new DataView(data.buffer, data.byteOffset + data.byteLength - 8, 8).getBigUint64(0, true);
-  assert.deepEqual([signedCap(zero.instruction.data), signedCap(paid.instruction.data)], [0n, 5_000n]);
+  assert.deepEqual(paid.instruction.data.subarray(0, -8), zero.instruction.data, "fee zero keeps the exact pre-upgrade wire");
+  assert.deepEqual([zero, paid].map(p => {
+    const r = decodeMimirFusedClassicData(p.instruction.data);
+    return [r.wireFormat, r.maxRefreshFeeLamports];
+  }), [["legacy", 0n], ["capped", 5_000n]]);
   await assert.rejects(prepareMimirV1ClassicRefresh(staticConnection(c.slot, withFee(c, 5_000)), c.request.feed, { programId: c.programId, cluster: c.cluster }), /pass a payer/);
+
+  // AMM V4 point → interval. Both have the same module size and external vector.
+  const f = load("usdc_ammv4_sampled.json"), feed = f.accounts[f.request.feed];
+  const data = Buffer.from(feed.data, "base64");
+  data[K.CLASSIC_ROWS + C.D_MODE] = C.MODE_SAMPLED_INTERVAL;
+  data[K.CLASSIC_ROWS + C.D_TEMPORAL_KIND] = C.TEMPORAL_MTP4_SAMPLED;
+  data.writeUInt16LE(1, K.CLASSIC_ROWS + C.D_MIN_SLOT_GAP);
+  data.writeUInt32LE(0, K.CLASSIC_ROWS + C.ROW_SOURCE + K.SRC_OFFSET_FLAGS);
+  feed.data = data.toString("base64");
+  // A full 16-observation MTP4 history consumed 289,802 CU on publish, 114,299 on sample.
+  for (const fee of [0, 7]) {
+    const publish = await prepareMimirV1ClassicRefresh(staticConnection(f.slot, withFee(f, fee)), f.request.feed,
+      { programId: f.programId, cluster: f.cluster, payer });
+    assert.equal(publish.computeUnitLimit, 340_000);
+    assert.equal(publish.refreshFeeLamports, BigInt(fee));
+  }
+  const freeSample = await prepareMimirV1ClassicRefresh(staticConnection(f.slot, withFee(f, 0)), f.request.feed,
+    { programId: f.programId, cluster: f.cluster, mode: "sample" });
+  assert.equal(freeSample.computeUnitLimit, 190_000);
+  assert.equal(decodeMimirFusedClassicData(freeSample.instruction.data).wireFormat, "legacy");
+  for (const exactSample of [false, true]) for (const samplePayer of [undefined, payer]) {
+    const sample = await prepareMimirV1ClassicRefresh(staticConnection(f.slot, withFee(f, 7)), f.request.feed,
+      { programId: f.programId, cluster: f.cluster, mode: "sample", exactSample, payer: samplePayer });
+    const wire = decodeMimirFusedClassicData(sample.instruction.data);
+    assert.equal(sample.computeUnitLimit, 190_000);
+    assert.deepEqual([sample.mode, sample.classicRefreshFeeLamports, sample.refreshFeeLamports, wire.wireFormat, wire.maxRefreshFeeLamports],
+      ["sample", 7, 0n, "capped", 0n]);
+    assert.equal(wire.nextSnapshotRevision, wire.previousSnapshotRevision);
+    assert.equal(wire.ensureSample, exactSample ? undefined : true);
+    assert.deepEqual(sample.instruction.accounts, f.expected.accounts, "sample never appends payer/System");
+  }
 
   // The final row-planning cohort, not the seed feed read, binds revision, fee cap, tail and returned context slot.
   const registry = registryOf(c.programId), finalSlot = c.slot + 9;

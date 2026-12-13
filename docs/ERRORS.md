@@ -32,13 +32,15 @@ Every error the SDK throws is a `MimirError` with `code`, `message`, `hint` and 
 | `INSUFFICIENT_SOL` | The payer cannot fund this step and the next, or has no SOL on this network (« AccountNotFound » in a simulation) | later | Fund the wallet, then call again; a dry run gives the cost |
 | `SWAP_UNAVAILABLE` | The COLA purchase route could not be built, `buildSwap` included | later | Try again later |
 | `NOT_SUPPORTED` | A recipe the SDK cannot create yet (interval recipes), or `cluster: "devnet"` (no devnet deployment yet) | never | Use `default`, `native-bounded` or `current-point`; use mainnet |
-| `CLASSIC_NATIVE_NOT_READY` | The pool's native price history is not ready yet | later | Retry after a fresh swap, or use recipe `default` |
+| `CLASSIC_NATIVE_NOT_READY` | The pool's native price history is not ready yet | later | Wait for the pool's native price history to recover (DLMM can need 240 s of connected history; one swap may not be enough), or use recipe `default` |
 | `CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT` | The pools' recipes cannot give enough bounded evidence | never | Use the same recipe on every pool: all `default`, or `native-bounded` on every venue |
 | `COMPOSITE_CHILD_MULTI_ROW` | An index component is a classic feed with several pools, and its mint has no single-pool feed | never | Create one with `createFeed({ mint, pools: [onePool] })`, then use it |
 | `INVALID_INPUT` | A bad argument: an `rpc` that is not an http(s) URL, `createFeed` without `rpc`, an index component that is not a live classic feed, fewer than 2 or more than 5 components, refreshes above 1,400,000 compute units, an index whose refresh needs more than 64 accounts (« This index needs 71 accounts to refresh; a transaction allows 64 ») | never | Fix the argument; for an index, [create the missing component feed](./CREATE.md#index-components) first, or remove a component or pick pools on fewer accounts |
 | `RATE_LIMITED`, `CAPACITY`, `UPSTREAM_UNAVAILABLE` | The Mimir API is busy | later | Wait for `Retry-After`, or pass your own `rpc` |
 | `RPC` | The RPC failed or lags a slot behind (« Minimum context slot has not been reached »), or the Mimir API is unreachable | later | Retry, or use another RPC |
 | `PLAN_STALE` | A pool moved while the refresh was prepared | now | Rebuild and resend |
+| `SESSION_UNAVAILABLE` | The session route cannot run (no store/WebCrypto/legacy signer, deposit or cumulative funding above 1 SOL, or a resume needs more SOL than the session holds) | never | Use a Transaction v1 wallet, pass a `sessionStore`, or start a fresh creation |
+| `SESSION_REFUNDED` | A session creation stopped before creating a feed and returned the session's remaining funds to the owner (`returnedLamports`, `colaRaw`, `burnedColaRaw`, `left`, `cause`) | never | Inspect `error.cause` and start a new creation once resolved |
 | `UNKNOWN` | Anything else | — | Read `message` and `hint` |
 
 `INSUFFICIENT_COLA` is part of the `MimirErrorCode` type but is not raised.
@@ -60,9 +62,11 @@ Program errors keep their numeric code and name. Without program logs, `MimirErr
 
 | Code | Meaning | `retry` |
 |---|---|---|
-| 40 | Mimir is paused: refresh, new BEGIN/create and final SEAL stop until the admin lifts it. A standalone GROW may append but cannot activate; reads, claims and transfers still work. | later |
+| 40 | Mimir is paused: refresh, new BEGIN/create and final SEAL stop until the admin lifts it. Tag 94 GROW requires BEGIN and SEAL in the same transaction; reads, claims and transfers still work. | later |
 | 131 | A token feed refresh lacks `[payer, System]` while the program charges a refresh fee (an SDK older than 0.10) | now |
 | 132 | Refresh fee out of bounds (admin) | never |
 | 133 | The live classic refresh fee exceeds the signed tag89 cap, or legacy tag89 was used with a nonzero fee. Rebuild from the current Registry; unchanged bytes cannot succeed. | now |
 | 23 | A classic reclaim (tag 91) not signed by the feed's owner | never |
 | 3, 24, 46 | The refresh's window or a source account was refused (`isMimirWindowRefusal`). Rebuild once; the same code on the rebuilt refresh is permanent | now |
+
+A legacy Meteora DLMM source-flag-2/native-quiet feed is unsupported current state. Do not retry unchanged, re-enable flag 2, rely on retired quiet proof kind 8, or rely on the retired receipt bit. Create a normal replacement feed through `createFeed` with `default` or `native-bounded`, validate its price, then migrate the consumer's pinned feed and generation. Any future stateful quiet replacement needs a persisted, pre-gap trusted anchor and a separately reviewed program/layout/economic gate; it is not a compatibility fallback.

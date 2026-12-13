@@ -1,7 +1,8 @@
 import { recommendPools, scoreFeed, type FeedScore, type ScorePool } from "../easy/feedInfo.js";
 import type { MimirBetaEligiblePool } from "../beta/discovery.js";
 import { mimirCurrentPointAdmitted } from "../internal/currentPointCore.js";
-import { admittedRowChoices, autoChoice, type RowChoice, type RowRecipe } from "./recipes.js";
+import { autoChoice, selectedRecipes, type RowChoice, type RowRecipe } from "./recipes.js";
+import type { Recipe } from "./facade.js";
 export { autoChoice };
 import { SOL_QUOTE_MINT } from "./helpers.js";
 
@@ -38,7 +39,7 @@ export function scoreInput(pool: MimirBetaEligiblePool, choice: RowChoice | null
     ...(pool.creation ? { adapterType: pool.creation.adapterType } : {}), ...(choice?.recipe === "dual-native-point" ? { temporalKind: 6 } : {}), ...(confBps === undefined ? {} : { confBps }) };
 }
 
-const passes = (score: FeedScore, require?: RecommendRequire) => {
+export const passes = (score: FeedScore, require?: RecommendRequire) => {
   if (!require) return true;
   const r = require === "market-grade" ? { marketGrade: true } : require;
   const m = score.marketFit;
@@ -46,27 +47,44 @@ const passes = (score: FeedScore, require?: RecommendRequire) => {
   return (!r.marketGrade || grade) && score.score >= (r.minScore ?? 0);
 };
 
+
+const rowChoice = (recipe: Recipe): RowChoice | null => recipe === "default" ? null : { recipe, routeable: false };
+type Scoring = { usdcMint: string; solUsdcX64?: bigint; require?: RecommendRequire };
+
+/** @internal Omitted recipes score the Default fallback on exactly these pools. */
+export function scoreRecipes(pools: readonly MimirBetaEligiblePool[], recipes: readonly Recipe[] | undefined, opts: Scoring): FeedScore | null {
+  const score = scoreFeed({ pools: pools.map((pool, i) => scoreInput(pool, recipes ? rowChoice(recipes[i]!) : null, opts.usdcMint, opts.solUsdcX64)) });
+  return score && passes(score, opts.require) ? score : null;
+}
+
 /**
  * The pools a new feed should use, the same pick as the Mimir App: per quote the best-scoring set, USDC unless SOL scores at least 5
  * higher. `require` keeps only sets that are market-grade or reach `minScore`. Null when no set qualifies.
  */
-export function recommend(pools: readonly MimirBetaEligiblePool[], opts: { usdcMint: string; solUsdcX64?: bigint; single?: boolean; require?: RecommendRequire }): Recommendation | null {
+export function recommend(pools: readonly MimirBetaEligiblePool[], opts: Scoring & { single?: boolean; recipe?: Recipe | Recipe[] }): Recommendation | null {
   const { usdcMint, solUsdcX64, single = false } = opts;
-  const final = (entries: readonly { pool: MimirBetaEligiblePool; choice: RowChoice | null }[]) =>
-    scoreFeed({ pools: entries.map((e) => scoreInput(e.pool, single ? null : e.choice, usdcMint, solUsdcX64)) });
   const pick = (quote: string) => {
     const candidates = pools.filter((pool) => pool.quoteMint === quote && pool.family && typeof pool.minDepthTo50BpsNative === "bigint")
-      .map((pool) => { const { mode: _, ...rest } = scoreInput(pool, autoChoice(pool), usdcMint, solUsdcX64); return rest as ScoredPool; });
+      .map((pool) => { const { mode: _, ...rest } = scoreInput(pool, null, usdcMint, solUsdcX64); return rest as ScoredPool; });
     type Set = { pools: ScoredPool[]; score: FeedScore };
     const singles = candidates.map((candidate) => ({ pools: [candidate], score: scoreFeed({ pools: [candidate] }) }))
       .filter((e): e is Set => e.score !== null).sort((a, b) => b.score.score - a.score.score);
     const sets = single ? singles : [recommendPools(candidates), ...(opts.require ? singles : [])].filter((e): e is Set => !!e);
-    return sets.find((e) => { const s = final(e.pools); return s !== null && passes(s, opts.require); }) ?? null;
+    for (const set of sets) {
+      const selected = set.pools.map((e) => e.pool);
+      const recipes = selectedRecipes(selected, opts.recipe);
+      if (recipes.length !== selected.length) continue;
+      const score = scoreRecipes(selected, single ? undefined : recipes, opts);
+      if (score) return { pools: selected, recipes, score, rank: set.score.score };
+    }
+    return null;
   };
   const usdc = pick(usdcMint), sol = pick(SOL_QUOTE_MINT);
-  const chosen = sol && (!usdc || sol.score.score >= usdc.score.score + 5) ? sol : usdc;
+  const chosen = sol && (!usdc || sol.rank >= usdc.rank + 5) ? sol : usdc;
   if (!chosen) return null;
-  const entries = chosen.pools.every((e) => e.choice) ? chosen.pools : chosen.pools.map((e) => ({ ...e, choice: null }));
-  const score = final(entries);
-  return score ? { pools: entries.map((e) => e.pool), choices: Object.fromEntries(entries.flatMap((e) => e.choice ? [[e.pool.pool, e.choice]] : [])), score } : null;
+  const choices = Object.fromEntries(chosen.pools.flatMap((pool, i) => {
+    const choice = rowChoice(chosen.recipes[i]!);
+    return choice ? [[pool.pool, choice]] : [];
+  }));
+  return { pools: chosen.pools, choices, score: chosen.score };
 }

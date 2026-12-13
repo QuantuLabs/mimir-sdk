@@ -68,7 +68,8 @@ export function createV1RentReader(rpc: Pick<MimirBetaFinalizedRpc, "getAccountI
   };
 }
 
-/** CU hint: 40k plus 150k per row, at least 1.15x every main9g fuzz/bank maximum (worst by rows: 1 = 161,879 CPMM near-max history,
+/** CU hint: 40k plus 150k per row. Count each sampled interval twice on publish (289,802 CU for one full MTP4 history).
+ * Base budget is at least 1.15x every main9g fuzz/bank maximum (worst by rows: 1 = 161,879 CPMM near-max history,
  * 2 = 175,794, 3 = 217,239, 4 = 307,970, 5 = 248,803, 6 = 302,730). */
 export function mimirV1RefreshComputeUnitLimit(rows: number): number {
   return Math.min(1_400_000, 40_000 + 150_000 * rows);

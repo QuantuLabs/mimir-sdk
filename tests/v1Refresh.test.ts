@@ -5,19 +5,30 @@ import bs58 from "bs58";
 import type { Address } from "@solana/kit";
 import { buildMimirV1FusedCompositeRefreshInstruction, decodeV1ClassicFeed, decodeV1CompositeFeed, mimirV1RefreshComputeUnitLimit,
   prepareMimirV1ClassicRefresh, prepareMimirV1CompositeRefresh } from "../src/v1/index.js";
+import { decodeMimirFusedRefreshData } from "../src/beta/compositeExecution.js";
 import { mimirV1RowVectors } from "../src/v1/refresh.js";
 import { mimirExecutableGenerationPins } from "../src/internal/nativeMonoRefreshCore.js";
 import { getProgramDerivedAddress } from "@solana/kit";
 import { orcaSqrtPriceX64FromTickIndex, raydiumSqrtPriceX64FromTickIndex } from "../src/beta/capture.js";
-import { staticConnection } from "./helpers/staticConnection.js";
+import { staticConnection, v1RegistryAccount } from "./helpers/staticConnection.js";
 import { MimirBetaStalePreparationError, MimirBetaSimulationError } from "../src/beta/errors.js";
 import * as C from "../src/v1/layout/common.js";
 import * as K from "../src/v1/layout/classic.js";
+import * as X from "../src/v1/layout/composite.js";
 
 // V1 worlds dumped by the v1-harness (`tests/v1_sdk_refresh.rs`, ELF f051ea1) after CREATE_CLASSIC / CREATE_COMPOSITE on captured
 // mainnet pools; `expected` is the instruction that published Fresh there. Only the accounts the preparer read are kept.
 const dir = new URL("./fixtures/v1Refresh/", import.meta.url);
-const load = (name: string) => JSON.parse(readFileSync(new URL(name, dir), "utf8"));
+const load = (name: string) => {
+  const f = JSON.parse(readFileSync(new URL(name, dir), "utf8"));
+  // Captured Classic messages had a trailing zero cap. The common zero-fee wire ends at the last ring head.
+  if (f.request.kind === "classic") {
+    const data = Buffer.from(f.expected.data, "hex"), end = 104 + 8 * (data[51]! + data[92]!);
+    assert.deepEqual(data.subarray(end), Buffer.alloc(8));
+    f.expected.data = data.toString("hex", 0, end);
+  }
+  return f;
+};
 const prepare = (f: ReturnType<typeof load>, accounts = f.accounts, read = new Set<string>()) => {
   const connection = staticConnection(f.slot, accounts, read);
   const opts = { programId: f.programId as Address, cluster: f.cluster };
@@ -42,20 +53,128 @@ for (const name of names) {
   assert.equal(p.instruction.data[0], f.request.kind === "classic" ? 89 : 87);
 }
 
-// Sample-only: new = previous, no reuse window; composite sample carries no fee.
+// Composite planning: mutable snapshot/ring bytes come from the final cohort; sealed config/header/row definitions and memberships cannot drift.
 {
-  const f = load("usdc_ammv4_sampled.json");
+  const f = load("composite_n2.json"), composite = f.request.composite as Address;
+  const [registry, admin, treasury] = f.expected.accounts.slice(2, 5).map((m: { address: Address }) => m.address);
+  const initialData = Buffer.from(f.accounts[composite].data, "base64");
+  const decoded = decodeV1CompositeFeed(initialData, composite), n = decoded.header.count;
+  const rowsAt = X.ROWS_AT_FIXED + X.ROWS_AT_PER_COMPONENT * n;
+  const stride = decoded.header.rowFormat === X.ROW_FORMAT_FULL ? X.ROW_FULL_LEN : X.ROW_COMPACT_LEN;
+  const ringAt = decoded.header.rowFormat === X.ROW_FORMAT_FULL ? X.ROW_FULL_RING : X.ROW_COMPACT_RING;
+  const membershipsAt = rowsAt + stride * n;
+  const finalAdmin = Buffer.from(f.accounts[admin].data, "base64");
+  finalAdmin.writeBigUInt64LE(33_000n, 96);
+  const account = (a: { data: string; owner: string; executable: boolean; lamports: number }) => ({ data: [a.data, "base64"], owner: a.owner,
+    executable: a.executable, lamports: a.lamports, rentEpoch: 0, space: Buffer.from(a.data, "base64").length });
+  const cohortConnection = (initial: Buffer, final: Buffer, fee: number, finalSlot: number, adminData = finalAdmin) => {
+    const accounts = { ...f.accounts, [composite]: { ...f.accounts[composite], data: initial.toString("base64") } };
+    const connection = staticConnection(f.slot, accounts);
+    const transport = connection as unknown as { _rpcRequest: (method: string, params: unknown[]) => Promise<any> };
+    const request = transport._rpcRequest.bind(connection);
+    transport._rpcRequest = async (method, params) => {
+      if (method === "getAccountInfo" && (params[0] === registry || params[0] === admin)) throw new Error("Admin/Registry must come from the final cohort");
+      const response = await request(method, params);
+      const keys = method === "getMultipleAccounts" ? params[0] as string[] : [];
+      if (keys.includes(composite) && keys.includes(registry) && keys.includes(admin) && keys.includes(treasury)) {
+        const replacements = new Map<string, ReturnType<typeof account>>([
+          [composite, account({ ...f.accounts[composite], data: final.toString("base64") })],
+          [admin, account({ ...f.accounts[admin], data: adminData.toString("base64") })],
+          [registry, account({ ...v1RegistryAccount(fee, 8_000), owner: f.programId })],
+        ]);
+        response.result.context.slot = finalSlot;
+        keys.forEach((key, i) => { if (replacements.has(key)) response.result.value[i] = replacements.get(key); });
+      }
+      return response;
+    };
+    return connection;
+  };
+
+  const finalData = Buffer.from(initialData), finalSlot = f.slot + 17;
+  const finalRevision = finalData.readBigUInt64LE(96) + 7n;
+  finalData.writeBigUInt64LE(finalRevision, 96);
+  finalData.writeBigUInt64LE(111n, rowsAt + ringAt + 64);
+  finalData.writeBigUInt64LE(222n, rowsAt + stride + ringAt + 64);
+  const final = await prepareMimirV1CompositeRefresh(cohortConnection(initialData, finalData, 7_000, finalSlot), composite,
+    f.request.payer, { programId: f.programId, cluster: f.cluster });
+  const request = decodeMimirFusedRefreshData(final.instruction.data);
+  assert.deepEqual([final.contextSlot, final.classicRefreshFeeLamports, final.refreshFeeLamports, request.previousSnapshotRevision,
+    request.nextSnapshotRevision, request.maxRefreshFeeLamports, request.componentRingNewestSlots],
+    [BigInt(finalSlot), 7_000, 14_000n, finalRevision, finalRevision + 1n, 14_000n, [111n, 222n]],
+    "final Composite/Registry bytes and planner slot form one construction cohort");
+  const adminFee = await prepareMimirV1CompositeRefresh(cohortConnection(initialData, finalData, 0, finalSlot), composite,
+    f.request.payer, { programId: f.programId, cluster: f.cluster });
+  assert.deepEqual([adminFee.classicRefreshFeeLamports, adminFee.refreshFeeLamports,
+    decodeMimirFusedRefreshData(adminFee.instruction.data).maxRefreshFeeLamports], [0, 33_000n, 33_000n],
+    "final AdminConfig fee is used when the final Registry fee is zero");
+  const wrongTreasuryAdmin = Buffer.from(finalAdmin); wrongTreasuryAdmin.set(bs58.decode(f.request.payer), 120);
+  await assert.rejects(prepareMimirV1CompositeRefresh(cohortConnection(initialData, finalData, 0, finalSlot, wrongTreasuryAdmin), composite,
+    f.request.payer, { programId: f.programId, cluster: f.cluster }), /canonical treasury/,
+    "the final AdminConfig must bind the canonical Treasury used by tag87");
+
+  const descriptorDrift = Buffer.from(finalData); descriptorDrift[rowsAt + C.D_MIN_SLOT_GAP]! ^= 1;
+  await assert.rejects(prepareMimirV1CompositeRefresh(cohortConnection(initialData, descriptorDrift, 0, finalSlot), composite,
+    f.request.payer, { programId: f.programId, cluster: f.cluster }), /Composite definition changed during row planning/,
+    "sealed descriptor drift is rejected");
+  const membershipDrift = Buffer.from(finalData); membershipDrift[membershipsAt + C.M_BINDING_VARIANT]! ^= 1;
+  await assert.rejects(prepareMimirV1CompositeRefresh(cohortConnection(initialData, membershipDrift, 0, finalSlot), composite,
+    f.request.payer, { programId: f.programId, cluster: f.cluster }), /Composite definition changed during row planning/,
+    "sealed membership drift is rejected");
+
+  // All-child mode 7 has no embedded or converter row to rediscover; it must still perform the final header cohort read.
+  const mode7 = Buffer.from(initialData), children = f.expected.accounts.slice(6, 8).map((m: { address: Address }) => m.address);
+  children.forEach((child: Address, i: number) => {
+    const at = rowsAt + stride * i;
+    mode7[at + C.D_EXTERNAL_WIDTH] = 1; mode7[at + C.D_MODE] = C.MODE_CHILD_SNAPSHOT;
+    mode7[at + C.D_ADAPTER_TYPE] = C.SOURCE_ADAPTER_MIMIR_CHILD;
+    mode7[at + C.ROW_SOURCE + K.SRC_OFFSET_ADAPTER_TYPE] = C.SOURCE_ADAPTER_MIMIR_CHILD;
+    mode7.set(bs58.decode(child), at + C.ROW_SOURCE + K.SRC_OFFSET_POOL_OR_MARKET);
+  });
+  const mode7Final = Buffer.from(mode7), mode7Slot = f.slot + 29;
+  mode7Final.writeBigUInt64LE(mode7Final.readBigUInt64LE(96) + 1n, 96);
+  const allChild = await prepareMimirV1CompositeRefresh(cohortConnection(mode7, mode7Final, 0, mode7Slot), composite,
+    f.request.payer, { programId: f.programId, cluster: f.cluster });
+  assert.equal(allChild.contextSlot, BigInt(mode7Slot), "zero planned rows still return the final cohort context slot");
+  assert.equal(allChild.computeUnitLimit, f.expected.computeUnitLimit, "mode 7 keeps the base budget for both rows");
+  assert.deepEqual(allChild.instruction.accounts.slice(0, 6).map((m) => [m.address, m.isSigner, m.isWritable]), [
+    [f.request.payer, true, true], [composite, false, true], [registry, false, false], [admin, false, false],
+    [treasury, false, true], ["11111111111111111111111111111111", false, false]], "all-child current tag87 fixed metas");
+  assert.deepEqual(allChild.instruction.accounts.slice(6).map((m) => m.address), children, "all-child vectors come from the combined final account");
+  assert.equal(allChild.refreshFeeLamports, 33_000n, "zero planned rows still use final AdminConfig");
+}
+
+// A mode-3 DAMM interval with an empty history can start warming up.
+{
+  const f = load("usdc_damm_v2_spot.json"), feed = f.accounts[f.request.feed];
+  const spot = Buffer.from(feed.data, "base64"), data = Buffer.concat([spot, Buffer.alloc(C.SOURCE_TEMPORAL_MODULE_V1_LEN)]);
+  data.writeUInt32LE(data.length, K.CLASSIC_HEADER + K.H_EXACT_LEN);
+  data[K.CLASSIC_ROWS + C.D_MODE] = C.MODE_QUIET_INTERVAL_MARKER;
+  data[K.CLASSIC_ROWS + C.D_TEMPORAL_KIND] = C.TEMPORAL_DAMM_ONLYB_V1;
+  data[K.CLASSIC_ROWS + C.D_EXTERNAL_WIDTH] = 5;
+  data.writeUInt32LE(spot.length, K.CLASSIC_ROWS + C.D_MODULE_OFFSET);
+  data.writeUInt16LE(C.SOURCE_TEMPORAL_MODULE_V1_LEN, K.CLASSIC_ROWS + C.D_MODULE_LEN);
+  feed.data = data.toString("base64");
   const p = await prepareMimirV1ClassicRefresh(staticConnection(f.slot, f.accounts), f.request.feed, { programId: f.programId, mode: "sample" });
+  assert.equal(p.computeUnitLimit, f.expected.computeUnitLimit);
+  assert.equal((await prepare(f)).computeUnitLimit, f.expected.computeUnitLimit, "mode 3 has no sampled publication surcharge");
   const v = new DataView(p.instruction.data.buffer, p.instruction.data.byteOffset);
   assert.equal(v.getBigUint64(35, true), v.getBigUint64(43, true), "sample: new == previous");
   assert.equal(p.instruction.data[93], 1, "sample: ensure floors by default");
+  assert.equal(v.getUint16(94, true), 0, "sample: no publish reuse window");
 }
-// Sample-only needs a temporal-module, converter or q<N row; an all-required S=0 feed without modules requires publish.
-for (const [name, ok] of [["usdc_ammv4_sampled.json", true], ["sol_quoted_orca.json", true], ["sol_usdc_clmm.json", false], ["usdc_2src_clmm_orca.json", false]] as const) {
+// A mode-5 point module, native converter, reduced quorum or module-less quiet marker cannot be sampled.
+for (const name of ["usdc_ammv4_sampled.json", "sol_quoted_orca.json", "sol_usdc_clmm.json", "usdc_2src_clmm_orca.json"]) {
   const f = load(name);
+  if (name === "usdc_2src_clmm_orca.json") {
+    const feed = f.accounts[f.request.feed], data = Buffer.from(feed.data, "base64");
+    data[K.CLASSIC_PLAN_IMAGE + K.PLAN_OFFSET_MIN_SOURCES] = 1;
+    data[K.CLASSIC_ROWS + C.SOURCE_ROW_LEN + C.D_MODE] = C.MODE_QUIET_INTERVAL_MARKER;
+    data[K.CLASSIC_ROWS + C.SOURCE_ROW_LEN + C.D_EXTERNAL_WIDTH] = 9;
+    feed.data = data.toString("base64");
+  }
   for (const exactSample of [false, true]) {
     const run = prepareMimirV1ClassicRefresh(staticConnection(f.slot, f.accounts), f.request.feed, { programId: f.programId, cluster: f.cluster, mode: "sample", exactSample });
-    if (ok) assert.equal((await run).mode, "sample", name); else await assert.rejects(run, (e: { code?: string; message: string }) => e.code === "INVALID_ARGUMENT" && /requires publish/.test(e.message), name);
+    await assert.rejects(run, { code: "INVALID_ARGUMENT", message: /requires publish/, address: f.request.feed }, name);
   }
 }
 
@@ -181,6 +300,20 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
     await assert.rejects(vectors({ ...accounts, [dlmmActive]: null }), /ACCOUNT_OWNER_MISMATCH/, `${name} ${edge} edge missing active array`);
     await assert.rejects(vectors(accounts, d.memberships.map((m, j) => j === i ? { ...m, bindingVariant: 1, derived: true } : m)), /PLAN_STALE/, `${name} ${edge} edge routeable neighbour`);
   }
+}
+// A rate limit during the pool scan must reach the caller unchanged without a venue probe.
+for (const limited of [Object.assign(new Error("rate limited"), { status: 429 }), new Error("429 Too Many Requests: rate limited")]) {
+  const f = load("usdc_dlmm.json"), connection = staticConnection(f.slot, f.accounts);
+  const transport = connection as unknown as { _rpcRequest: (method: string, params: unknown[]) => Promise<unknown> };
+  const request = transport._rpcRequest.bind(connection);
+  let injected = false, subsequent = 0;
+  transport._rpcRequest = async (method, params) => {
+    if (injected) subsequent++;
+    else if (method === "getAccountInfo" && params[0] === dlmmPool) { injected = true; throw limited; }
+    return request(method, params);
+  };
+  await assert.rejects(prepareMimirV1ClassicRefresh(connection, f.request.feed, { programId: f.programId, cluster: f.cluster }), (error) => error === limited);
+  assert.equal(subsequent, 0, "no reads after a rate-limited pool scan");
 }
 // Canonical neighbour (bin 70, step 50, Legacy t=1, lower arm clipped): bin 70 is within 7 bins of its array edge, so the authentic lower
 // array -1 -> 0 is appended whether or not the visible window passes (item 3); a malformed, absent or opted-out neighbour keeps the base vector.
@@ -482,6 +615,7 @@ for (const name of ["usdc_dlmm.json", "composite_n2.json"]) {
 for (const [rows, cu] of [[1, 161_879], [2, 175_794], [3, 217_239], [4, 307_970], [5, 248_803], [6, 302_730]] as const) {
   assert.ok(mimirV1RefreshComputeUnitLimit(rows) >= cu, `CU hint ${rows} rows`);
 }
+assert.equal(mimirV1RefreshComputeUnitLimit(10), 1_400_000, "five sampled rows at publication reach the protocol cap");
 // Source compatibility (strict tsc): a producer without `unavailableRows` still assigns; direct preparer readers need no optional chaining.
 execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", "--module", "NodeNext",
   "--moduleResolution", "NodeNext", "tests/fixtures/v1PreparedRefreshCompat.ts"], { stdio: "inherit" });

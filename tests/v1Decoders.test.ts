@@ -328,6 +328,16 @@ const classicGen = u64(classicGold, 512);
 const pin = { programId: PROGRAM, address: classicAddr, generation: classicGen };
 const ok = checkV1ConsumerPin(pin, { owner: PROGRAM, data: classicGold });
 assert.deepEqual(ok, { kind: "classic", prefixLen: 512, generation: classicGen, closeAfterSlot: u64(classicGold, 520), noticeKind: classicGold[528], notice: ["none", "wind-down", "keep"][classicGold[528]!] });
+// Only a Classic without a notice uses the close-slot word for pending fees.
+for (const fees of [0n, 0xfedc_ba98_7654_3210n]) {
+  const data = classicGold.slice();
+  data[528] = 0;
+  view(data).setBigUint64(520, fees, true);
+  const short = checkV1ConsumerPin(pin, { owner: PROGRAM, data: data.subarray(0, 529) });
+  for (const owner of [decodeV1ClassicFeed(data).owner, short]) {
+    assert.deepEqual([owner.pendingRefreshFeeLamports, owner.closeAfterSlot, owner.noticeKind], [fees, 0n, 0]);
+  }
+}
 assert.throws(() => checkV1ConsumerPin(pin, null), isErr("ACCOUNT_NOT_FOUND"));
 assert.throws(() => checkV1ConsumerPin(pin, { owner: "11111111111111111111111111111111" as Address, data: new Uint8Array(0) }), isErr("ACCOUNT_SYSTEM_OWNED"));
 assert.throws(() => checkV1ConsumerPin(pin, { owner: MIMIR_RENT_SYSVAR, data: classicGold }), isErr("ACCOUNT_OWNER_MISMATCH"));

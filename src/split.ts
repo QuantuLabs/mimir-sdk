@@ -6,7 +6,7 @@ import type { CompositePlan, FeedPlan, StepToSign } from "./create/facade.js";
 import type { ServerStep, StepReceiptJson } from "./mimir.js";
 
 /** One server call of the split: send the signed step if given, then return the next unsigned step or `ready`. */
-export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, prepare, bound, toUsdc }: { args: { resume?: ServerStep; signed?: string; after?: readonly StepReceiptJson[] }; payer: string; rpcUrl: string;
+export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, plan, prepare, bound, toUsdc }: { args: { resume?: ServerStep; signed?: string; after?: readonly StepReceiptJson[] }; payer: string; rpcUrl: string; wsUrl?: string;
   rebroadcastMs: number; plan: (payer: string) => Promise<FeedPlan | CompositePlan>; prepare: (plan: FeedPlan | CompositePlan, index: number) => Promise<StepToSign>;
   bound: (feed: string, payer: string) => Promise<boolean>; toUsdc: (prices: ChainPrice[]) => Promise<Price[]> }): Promise<ServerStep> {
   const { submit, facadeRpc, admitSigned, createdAndPriced, stepJson, unsignedFromWire, wireFacts, landedBuy } = await import("./create/facade.js");
@@ -47,7 +47,7 @@ export async function serverStep({ args, payer, rpcUrl, rebroadcastMs, plan, pre
     else {
       // A sent purchase comes back unverified (slot 0) in `signatures`: pass them as `after` and the next call checks it on chain before any new buy. Other steps carry only the verified receipts.
       const signatures = buy ? [...after, { kind, signature, slot: "0", lastValidBlockHeight: String(tx.lastValidBlockHeight) }] : after;
-      const sent = await submit(rpc, rpcUrl.replace(/^http/, "ws"), signed, signature, tx.lastValidBlockHeight, undefined, rebroadcastMs)
+      const sent = await submit(rpc, wsUrl ?? rpcUrl.replace(/^http/, "ws"), signed, signature, tx.lastValidBlockHeight, undefined, rebroadcastMs)
         .catch((cause) => { throw new MimirError("PENDING", `${kind} ${signature} was sent; its outcome is unknown`, "later", { cause, signatures }); });
       if (sent.outcome === "timeout") throw new MimirError("PENDING", `${kind} ${signature} was sent; its outcome is unknown`, "later", { signatures });
       if (sent.outcome !== "confirmed") throw new MimirError(sent.outcome === "expired" ? "EXPIRED" : "RPC", `${kind} ${signature} ${sent.outcome}`, sent.outcome === "expired" ? "now" : "later", { signatures });

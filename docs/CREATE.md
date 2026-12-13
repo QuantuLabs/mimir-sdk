@@ -21,19 +21,20 @@ Creation needs `rpc`, `dryRun` included: `new Mimir({ wallet, rpc })`.
 - **Each step** is built just in time. The wallet sees its exact review: simulated debit, network fee, writes, compute, size.
 - **The wallet must not change** anything but the network fee; otherwise `REVIEW_CHANGED`, and nothing is sent.
 - **Pools:** with `pools`, exactly those (each must hold the mint). Without, the SDK finds the token's pools on your RPC, checks them on chain, and picks the set the Mimir App would, possibly several pools.
-- **Recipes:** native-bounded on Raydium CLMM, Meteora DLMM, and Raydium CPMM (oracle written within 1,800 s); Orca, DAMM v2, PumpSwap and AMM v4 keep their default. The retired Meteora DLMM source flag 2/native-quiet path is never emitted. A native default whose first price would not be Fresh is created as spot, with a « reduced security » warning (`warnings` on the result). `recipe` overrides. Unrelated interval recipes remain distinct; unsupported interval recipes throw `NOT_SUPPORTED`.
+- **Recipes** use native-bounded on Raydium CLMM and CPMM (CPMM oracle updated within 1,800 s). Ordinary Meteora DLMM uses Default spot, which stays priced when quiet but has lower coverage. A single spot pool is ineligible for market grade. You can request DLMM native explicitly. SOL converters keep their native recipe. Neither emits retired source flag 2. Orca, DAMM v2, PumpSwap and AMM v4 keep their defaults. Automatic native pricing can fall back to spot with a reduced-security warning. Explicit native requests never switch. With discovered or supplied pools, the final recipes and any fallback must meet `require`. If the SDK cannot verify the grade or score, it returns `NO_POOL` before purchase. Unsupported interval recipes throw `NOT_SUPPORTED`.
 - **The COLA purchase** uses Jupiter's keyless `GET /swap/v2/build` (public, rate-limited). Every build is checked and simulated before you sign.
 
 ## Costs
 
-All fees are set on chain by the protocol admin and read at each creation, so these docs quote no amount: run `createFeed({ mint, dryRun: true })`. A shorter ticker costs more. Feed rent stays locked: feeds cannot be closed. A token-feed publish may charge the live registry classic refresh fee; the signed tag89 cap bounds it, and sample-only never charges. The payer/System tail is required at a nonzero live fee and may remain on a prebuilt request after the fee falls to zero, where it debits nothing. See [Fees](https://mimirfeeds.io/docs/guides/fees.html).
+All fees are set on chain by the protocol admin and read at each creation, so these docs quote no amount: run `createFeed({ mint, dryRun: true })`. A shorter ticker costs more. The rent floor stays locked. The original creator can reclaim excess rent separately from refresh fees. A token-feed publish may charge the registry fee once when the revision advances, including a degraded publication. Dry runs include the maximum refresh charge in the balance needed for a first price or its retry. Samples have no refresh charge. The payer/System tail is required at a nonzero live fee and may remain on a prebuilt request after the fee falls to zero, where it debits nothing. See [Fees](https://mimirfeeds.io/docs/guides/fees.html).
 
 | Dry-run field | Meaning |
 |---|---|
 | `ticker` | The ticker the creation would claim |
-| `steps` | Each step's `kind` (`"buy-cola"`, `"create+price"`) and cost |
+| `steps` | Each step's `kind` (`"buy-cola"`, `"create+price"`, `"create"`, `"first-price"`) and estimated cost |
 | `tariffCola` | The ticker fee, in COLA. The `buy-cola` step buys it with SOL. |
-| `totalLamports` | The SOL for rent and network fees, **without** the ticker fee |
+| `maxRefreshFeeLamports` | Maximum Mimir refresh fee cap for the first price (from live `Registry` / `AdminConfig`; `0n` when zero) |
+| `totalLamports` | Estimated SOL sum of `steps`: rent, missing COLA ATA rent, network fees, `maxRefreshFeeLamports`, and `activationFeeLamports` (for indexes). Excludes the Jupiter SOL input for `tariffCola` and any missing WSOL ATA rent (shown in the `buy-cola` review). |
 | `warnings` | Anything worth reading before you create |
 
 ## `createFeed` options

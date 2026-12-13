@@ -20,7 +20,7 @@ import { buildMimirBetaComputeUnitLimitInstruction as mimirComputeUnitLimitInstr
 import { observeMimirBetaReceipt, observeMimirBetaReceiptChain } from '../beta/reconciliation.js';
 import { type MimirBetaCompositeJourneyNextV1, type MimirBetaCompositeJourneyOperationId, type MimirBetaPreparedCompositeJourney, type PrepareCompositeFeedArgs, type PrepareCompositeFeedJourneyArgs, type PrepareSimpleFeedArgs } from '../beta/creation.js';
 import { MIMIR_ONE_CHAR_ALLOWANCE_LEN } from '../beta/oneChar.js';
-import { type MimirBetaInstruction } from '../beta/types.js';
+import type { MimirBetaAccount, MimirBetaInstruction } from '../beta/types.js';
 import { prepareReview } from './review.js';
 import { CompositeExistsError, ReviewIntentChangedError, UnpriceableFeedError } from './errors.js';
 import { SolCreationContext, type MimirBetaFundingCosts } from './creation-context.js';
@@ -98,7 +98,7 @@ function createSpecs(deps: V1CreationDependencies, a: Readonly<{ target: Address
 
 async function reviewed(deps: V1CreationDependencies, a: Readonly<{ kind: 'classic' | 'composite'; authority: Address; feedId: Address; feed: Address;
   ticker: string; displayName: string | null; variant?: number; coherence?: FundingFrame; contextSlot?: bigint; core: readonly MimirBetaInstruction[]; specs: Spec[]; draft: object;
-  selectedPools: MimirBetaPreparedCreation['selectedPools']; landed?: string; landedSlot?: bigint;
+  selectedPools: MimirBetaPreparedCreation['selectedPools']; landed?: string; landedSlot?: bigint; firstPriceCost?: FirstPriceCost;
   funding?: Pick<PrepareSimpleFeedArgs, 'authority' | 'creatorCollateralTokenAccount' | 'allowCollateralFunding' | 'estimateFundingCosts' | 'fullCollateralPurchase'>; protocolFeeLamports?: bigint; definition?: (data: Uint8Array) => boolean; memo?: string; gate?: () => Promise<FirstPrice | void>; tolerance?: string }>): Promise<MimirBetaPreparedCreation> {
   const { canonicalDraftJson, draftHash } = await createDraftHash(a.draft);
   const stepId = a.kind === 'classic' ? 'classic:activate' as const : 'composite:activate' as const;
@@ -118,7 +118,7 @@ async function reviewed(deps: V1CreationDependencies, a: Readonly<{ kind: 'class
       action: 'complete', nextStepId: null, observedSlot: contextSlot } };
   }
   if (a.landedSlot !== undefined) throw new Error(DEFINITION_CHANGED);
-  if (a.funding) await requireFunding(deps, a.funding, { draftHash, feedId: a.feedId, resolvedVariant: a.variant,
+  if (a.funding) await requireFunding(deps, a.funding, { draftHash, feedId: a.feedId, resolvedVariant: a.variant, ...a.firstPriceCost,
     selectedPools: a.selectedPools ?? undefined }, [{ core: a.core, specs: a.specs, protocolFeeLamports: a.protocolFeeLamports ?? 0n }], contextSlot, a.coherence, a.tolerance);
   const first = await a.gate?.();
   const review = (memo?: string, merged?: FirstPrice) => prepareReview({ dependencies: deps, contextSlot, strictSimulation: true, draftHash, plan, step, instructions: a.core,
@@ -138,13 +138,14 @@ async function reviewed(deps: V1CreationDependencies, a: Readonly<{ kind: 'class
     throw error;
   }) : await today();
   a.coherence?.context.observe(next.review.simulation.contextSlot);
-  return { ...base, plan: { ...plan, steps: [next.step] }, next,
+  return { ...base, ...a.firstPriceCost, plan: { ...plan, steps: [next.step] }, next,
     reconciliation: { steps: [{ stepId, state: 'reviewable', finalizedSignature: null, observedSlot: null }], action: 'review-next-step',
       nextStepId: stepId, observedSlot: next.review.simulation.contextSlot }, ...(a.tolerance ? { tolerance: a.tolerance } : {}) };
 }
 
 /** The created feed's first tag 89 / 87, built from the definition, and the row count its compute reserve covers. */
 type FirstPrice = Readonly<{ instruction: MimirBetaInstruction; rows: number }>;
+type FirstPriceCost = Readonly<{ maxRefreshFeeLamports: bigint; refreshRows: number }>;
 
 type FundingStep = Readonly<{ core: readonly MimirBetaInstruction[]; specs: readonly Spec[]; protocolFeeLamports: bigint }>;
 
@@ -196,7 +197,7 @@ async function fundingCosts(deps: V1CreationDependencies, authority: Address, st
 
 async function requireFunding(deps: V1CreationDependencies, args: Pick<PrepareSimpleFeedArgs, 'authority' | 'creatorCollateralTokenAccount' |
   'allowCollateralFunding' | 'estimateFundingCosts' | 'fullCollateralPurchase'>,
-  facts: Pick<ConstructorParameters<typeof MimirBetaCollateralRequiredError>[0], 'draftHash' | 'feedId' | 'resolvedVariant' | 'selectedPools' | 'compositeJourney'>,
+  facts: Pick<ConstructorParameters<typeof MimirBetaCollateralRequiredError>[0], 'draftHash' | 'feedId' | 'resolvedVariant' | 'selectedPools' | 'compositeJourney' | 'maxRefreshFeeLamports' | 'refreshRows'>,
   steps: readonly FundingStep[], minSlot: bigint, coherence: FundingFrame, tolerance?: string): Promise<MimirBetaFundingCosts | null> {
   if (!args.allowCollateralFunding) return null;
   coherence?.assert();
@@ -242,23 +243,29 @@ async function requireFunding(deps: V1CreationDependencies, args: Pick<PrepareSi
 
 export const v1GenerationCounter = async (programId: Address) => (await findMimirV1GenerationCounterPda(programId))[0];
 type ReadAccount = Readonly<{ owner: Address; lamports: bigint; data: Uint8Array }> | null | undefined;
-/** Accounts a SOL creation estimate reads with the payer: WSOL ATA, generation counter, `feeds`, then the admin config unless it is already read. */
+/** Accounts a SOL creation estimate reads with the payer: WSOL ATA, generation counter, `feeds`, optional admin config, and registry. */
 export const v1CreationAccounts = async (programId: Address, wsolAta: Address, feeds: readonly Address[], admin = true) =>
-  [wsolAta, await v1GenerationCounter(programId), ...feeds, ...admin ? [(await findMimirV1AdminConfigPda(programId))[0]] : []];
+  [wsolAta, await v1GenerationCounter(programId), ...feeds, ...(admin ? [(await findMimirV1AdminConfigPda(programId))[0]] : []),
+    (await findMimirV1RegistryPda(programId))[0]];
 
 /** Decodes `v1CreationAccounts` as preparation does: SOL feed converter rows, each existing component's shape, live owner and F2 credit at `slot`. */
 export async function v1CreationFacts(read: (addresses: Address[]) => Promise<readonly ReadAccount[]>, args: Readonly<{ programId: Address;
-  mplCore: Address; authority: Address; feeds: readonly Address[]; accounts: readonly ReadAccount[]; slot: bigint; admin?: Readonly<{ compositeRefreshFeeLamports: bigint }> }>) {
+  mplCore: Address; authority: Address; feeds: readonly Address[]; accounts: readonly (MimirBetaAccount | null)[]; slot: bigint; admin?: Readonly<{ compositeRefreshFeeLamports: bigint }> }>) {
   const [wsol, counter, ...feedAccounts] = args.accounts;
   const adminAccount = args.admin ? undefined : feedAccounts[args.feeds.length];
-  if (!args.admin && (!adminAccount || adminAccount.owner !== args.programId)) throw new Error('Mimir admin evidence is invalid');
-  const admin = args.admin ?? await decodeMimirBetaAdminContext((await findMimirV1AdminConfigPda(args.programId))[0], adminAccount!.data);
+  if (!args.admin && (!adminAccount || adminAccount.executable || adminAccount.owner !== args.programId ||
+      adminAccount.address !== (await findMimirV1AdminConfigPda(args.programId))[0])) throw new Error('Mimir admin evidence is invalid');
+  const registry = feedAccounts[args.feeds.length + (args.admin ? 0 : 1)];
+  if (!registry || registry.executable || registry.owner !== args.programId ||
+      registry.address !== (await findMimirV1RegistryPda(args.programId))[0]) throw new Error('Mimir registry evidence is invalid');
+  const { classicRefreshFeeLamports } = await decodeMimirBetaRegistryContext(registry.address, registry.data);
+  const admin = args.admin ?? await decodeMimirBetaAdminContext(adminAccount!.address, adminAccount!.data);
   const feeds = args.feeds.flatMap((address, i) => feedAccounts[i]?.owner === args.programId ? [{ address, feed: decodeV1ClassicFeed(feedAccounts[i]!.data, address) }] : []);
   const assets = [...new Set(feeds.flatMap(({ feed }) => feed.owner.identityAsset ? [feed.owner.identityAsset] : []))];
   const assetAccounts = assets.length ? await read(assets) : [];
   const shape = (row: ReturnType<typeof decodeV1ClassicFeed>['rows'][number], i: number, feed: ReturnType<typeof decodeV1ClassicFeed>) =>
     ({ derived: feed.memberships[i]!.derived, width: feed.memberships[i]!.bindingWidth, moduleLen: row.descriptor.moduleLen });
-  return { wsolMissing: !wsol, counterLamports: counter?.lamports ?? 0n, refreshFeeLamports: admin.compositeRefreshFeeLamports,
+  return { wsolMissing: !wsol, counterLamports: counter?.lamports ?? 0n, classicRefreshFeeLamports, refreshFeeLamports: admin.compositeRefreshFeeLamports,
     feeds: Object.fromEntries(feeds.map(({ address, feed }) => {
       const asset = feed.owner.identityAsset ? assetAccounts[assets.indexOf(feed.owner.identityAsset)] ?? null : null;
       const live = resolveV1Owner({ creator: feed.owner.creator!, identityAsset: feed.owner.identityAsset } as Parameters<typeof resolveV1Owner>[0], asset, args.mplCore);
@@ -330,7 +337,9 @@ export async function draftV1Classic(deps: V1CreationDependencies, args: Prepare
   const solFeed = args.quoteMint === SOL_MINT ? args.solConversionSourceConfig : undefined;
   // Prices come from the preparer's own coherent pool read: no extra RPC call.
   let priced = false;
-  const observe = async (accounts: ReadonlyMap<Address, { data: Uint8Array } | null>) => {
+  const observe = async (accounts: ReadonlyMap<Address, { data: Uint8Array; owner: Address } | null>) => {
+    const [registry] = await findMimirV1RegistryPda(programOf(deps));
+    if (accounts.get(registry)?.owner !== programOf(deps)) betaError('ACCOUNT_OWNER_MISMATCH', 'V1 registry is missing or foreign', registry);
     const prices = await readPoolPrices(args.pools, async (xs) => xs.map((x) => accounts.get(x) ?? null));
     const gap = args.pools.length > 1 ? classicLiveGap(args.pools, prices) : undefined;
     if (gap && gap.narrowest.dispersionBps > maxDispersion) throw new UnpriceableFeedError(liveGapRefusal(args.ticker, gap.narrowest, maxDispersion));
@@ -388,6 +397,7 @@ async function assertV1ClassicRefreshFits(deps: V1CreationDependencies, args: Pr
   }
   const [registry] = await findMimirV1RegistryPda(programOf(deps));
   const instruction = buildMimirV1FusedClassicRefreshInstruction({ programId: programOf(deps), feed: v1.feed, registry,
+    wireFormat: v1.classicRefreshFeeLamports === 0 ? 'legacy' : 'capped',
     decoded: { rows: decoded.rows, converter: sol ? { rows: sol.rows } : null } as never, sourceAccounts,
     request: { feedId: decoded.feedId, declaredMaxSnapshotAge: v1.policy.maxSnapshotAgeSlots, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, componentCount: v1.n,
       sourceSetRevision: 1n, planHash: v1.planHash, converterSourceCount: sol?.rows.length ?? 0, feedConfigRevision: 1n, ringNewestSlots: rows.map(() => 0n),
@@ -550,6 +560,7 @@ const PURCHASE_DRAFT_TTL_MS = 60_000;
 
 function reviewedClassic(deps: V1CreationDependencies, args: PrepareSimpleFeedArgs, d: Awaited<ReturnType<typeof draftV1Classic>>) {
   return reviewed(deps, { coherence: d.coherence, contextSlot: d.contextSlot, kind: 'classic', authority: args.authority, feedId: d.v1.feedId, feed: d.v1.feed, ticker: args.ticker, displayName: null,
+    firstPriceCost: { maxRefreshFeeLamports: BigInt(d.v1.classicRefreshFeeLamports), refreshRows: d.v1.n + d.v1.s },
     variant: d.v1.definition.variant, core: d.core, specs: d.specs, draft: d.draft, selectedPools: args.pools, funding: args, landed: landedOf(args),
     landedSlot: landedSlotOf(args), definition: (data) => addressOf(decodeV1ClassicFeed(data, d.v1.feed).feedId) === d.v1.feedId,
     memo: (args as PrepareSimpleFeedArgs & { mediaMemoSha?: string }).mediaMemoSha, gate: d.gate,
@@ -608,6 +619,8 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
   const solChild = ordered.some((c) => c.feed === solFeed);
   const adminRead = await reader.accounts([adminConfig, ...ordered.map((c) => c.feed), ...(solFeed && !solChild ? [solFeed] : []), registry], minContextSlot ?? coherence?.context.paidSlot());
   const read = adminRead.value;
+  if (read[0]?.owner !== program) betaError('ACCOUNT_OWNER_MISMATCH', 'V1 admin config is missing or foreign', adminConfig);
+  if (read.at(-1)?.owner !== program) betaError('ACCOUNT_OWNER_MISMATCH', 'V1 registry is missing or foreign', registry);
   const admin = await decodeMimirBetaAdminContext(adminConfig, read[0]?.data ?? new Uint8Array());
   const { classicRefreshFeeLamports } = await decodeMimirBetaRegistryContext(registry, read.at(-1)?.data ?? new Uint8Array());
   const colaMint = admin.collateralMint ?? (() => { throw new Error('V1 admin has no COLA mint'); })();
@@ -720,7 +733,8 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
   };
   const tolerance = toleranceLine('index', policy.maxComponentDispersionBps, policy.maxComponentConfidenceBps,
     widenedBy.map((w) => ({ who: `${tickerAt(w.position)}'s pool`, requiredBps: w.requiredBps, capBps: w.capBps })));
-  return { feedId, composite, core, specs, draft, metas, protocolFeeLamports, priced, coherence, contextSlot: assetsRead.slot > slot ? assetsRead.slot : slot, policy, tolerance, gate };
+  const firstPriceCost = { maxRefreshFeeLamports: refreshFeeCap, refreshRows: feeds.length + converterPools.length };
+  return { feedId, composite, core, specs, draft, metas, protocolFeeLamports, firstPriceCost, priced, coherence, contextSlot: assetsRead.slot > slot ? assetsRead.slot : slot, policy, tolerance, gate };
 }
 
 export async function prepareV1CompositeFeed(deps: V1CreationDependencies, args: PrepareCompositeFeedArgs): Promise<MimirBetaPreparedCreation> {
@@ -739,7 +753,7 @@ export async function prepareV1CompositeFeed(deps: V1CreationDependencies, args:
   const d = await draftV1Composite(deps, args);
   const program = programOf(deps);
   return reviewed(d.coherence?.dependencies ?? deps, { coherence: d.coherence, contextSlot: d.contextSlot, kind: 'composite', authority: args.authority, feedId: d.feedId, feed: d.composite, ticker: args.ticker,
-    displayName: args.displayName || null, core: d.core, specs: d.specs, draft: d.draft, selectedPools: null, funding: args, protocolFeeLamports: d.protocolFeeLamports, landed: landedOf(args), landedSlot: landedSlotOf(args),
+    displayName: args.displayName || null, core: d.core, specs: d.specs, draft: d.draft, selectedPools: null, funding: args, protocolFeeLamports: d.protocolFeeLamports, firstPriceCost: d.firstPriceCost, landed: landedOf(args), landedSlot: landedSlotOf(args),
     definition: v1CompositeDefinition(d.composite, { feedId: d.feedId, creator: args.authority, priceExponent: args.policy.priceExponent, components: d.draft.components }),
     memo: (args as PrepareCompositeFeedArgs & { mediaMemoSha?: string }).mediaMemoSha, gate: async () => (await d.gate())(), tolerance: d.tolerance }).catch(async (error: unknown) => {
     if (!(error instanceof MimirBetaSimulationError && error.customCode === 65 && error.programId === program)) throw error;
@@ -899,20 +913,24 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
   const rootState = await receiptState(rpc, rootReceipts, undefined, observations => publish?.('root', observations));
   const terminal = !next && !pending.length && action === 'review-next-step' && ['confirmed', 'finalized'].includes(rootState.state);
   let remainingCosts: MimirBetaFundingCosts | null = null;
+  let firstPriceCost: FirstPriceCost | undefined;
   if (input.allowCollateralFunding && action === 'review-next-step' && !terminal) {
     const projected = new Map<Address, ReturnType<typeof decodeV1ClassicFeed>>();
     const steps: FundingStep[] = [];
     let rootTolerance: string | undefined;
     const slot = BigInt(await ((coherence?.dependencies ?? deps).rpc as unknown as SlotRpc).getSlot({ commitment: 'confirmed' }).send());
     let fundingSlot = slot;
+    let childFees = 0n;
     for (const item of pending) {
       const d = await draftV1Classic(deps, childArgs(item.i, item.variant, item.receipts), coherence);
+      childFees += BigInt(d.v1.classicRefreshFeeLamports);
       projected.set(d.v1.feed, projectedClassic(d, input.authority, slot));
       drafts.set(`child:${item.i}` as OperationId, (await createDraftHash(d.draft)).canonicalDraftJson);
       steps.push({ core: d.core, specs: d.specs, protocolFeeLamports: 0n });
     }
     if (rootState.state === 'none' || rootState.state === 'retry') {
       const d = await draftV1Composite(deps, { ...input, components }, projected, coherence?.slot ?? slot, coherence);
+      firstPriceCost = { ...d.firstPriceCost, maxRefreshFeeLamports: childFees + d.firstPriceCost.maxRefreshFeeLamports };
       rootTolerance = d.tolerance;
       if (d.contextSlot > fundingSlot) fundingSlot = d.contextSlot;
       drafts.set('root', (await createDraftHash(d.draft)).canonicalDraftJson);
@@ -939,7 +957,7 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
         stepIds: ['composite:activate' as const], fusedComposite: undefined as never },
       packets: ids.map((operationId) => ({ operationId, stepId: operationId === 'root' ? 'composite:activate' as const : 'classic:activate' as const,
         bytes: 0, accounts: 0, instructions: 0, signatures: 0 })) };
-    remainingCosts = await requireFunding(coherence?.dependencies ?? deps, input, { draftHash: intent.draftHash, compositeJourney: preview }, steps, fundingSlot, coherence, rootTolerance);
+    remainingCosts = await requireFunding(coherence?.dependencies ?? deps, input, { draftHash: intent.draftHash, compositeJourney: preview, ...firstPriceCost }, steps, fundingSlot, coherence, rootTolerance);
   }
   if (action === 'review-next-step' && pending.length) {
     const { i, variant, receipts, retry } = pending[0]!;
@@ -957,6 +975,7 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
         ...(slot === undefined ? {} : { landedSlot: slot }) } as PrepareCompositeFeedArgs);
       drafts.set('root', prepared.canonicalDraftJson);
       if (prepared.next) {
+        firstPriceCost = { maxRefreshFeeLamports: prepared.maxRefreshFeeLamports!, refreshRows: prepared.refreshRows! };
         if (state === 'retry') await assertV1Replacement(rootReceipts[0]!, prepared.next.review as ReviewedCreate);
         next = wrap('root', prepared);
         if (state === 'retry') action = 'retry-once';
@@ -978,6 +997,6 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
       fusedComposite: undefined as never },
     packets: remaining.map((operationId) => ({ operationId, stepId: operationId === 'root' ? 'composite:activate' : 'classic:activate', ...packet(operationId) })),
     action, reusedComponentIndexes: [], remainingCollateralRaw: terminal ? 0n : tickers.reduce((sum, t) => sum + computeMimirV1TickerTariff(admin!.collateralAmountRaw, t, admin!.tickerTierTenths), 0n),
-    remainingOneCharActivations: tickers.filter((t) => t.length === 1).length, fundingCosts: remainingCosts, peakTemporaryLamports: remainingCosts ? 0n : null,
+    remainingOneCharActivations: tickers.filter((t) => t.length === 1).length, ...firstPriceCost, fundingCosts: remainingCosts, peakTemporaryLamports: remainingCosts ? 0n : null,
     retainedAccountRentLamports: remainingCosts?.accountRentLamports ?? null, next, childBatch: null };
 }

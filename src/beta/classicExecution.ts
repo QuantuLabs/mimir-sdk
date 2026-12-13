@@ -606,7 +606,7 @@ export interface MimirFusedClassicRequest {
 }
 
 export type MimirDecodedFusedClassicRequest = MimirFusedClassicRequest & Readonly<{
-  /** Legacy is decode-only compatibility and is admitted on chain only while the authenticated registry fee is zero. */
+  /** Legacy is admitted on chain only while the authenticated registry fee is zero. */
   wireFormat: "legacy" | "capped";
 }>;
 
@@ -642,7 +642,7 @@ export function encodeMimirFusedClassicData(r: MimirFusedClassicRequest): Uint8A
 }
 
 /** Exact historical ABI1 wire. Old programs have no signed fee cap or fee-payer tail. */
-function encodeMimirLegacyFusedClassicData(r: MimirFusedClassicRequest): Uint8Array {
+export function encodeMimirLegacyFusedClassicData(r: MimirFusedClassicRequest): Uint8Array {
   if (r.maxRefreshFeeLamports !== 0n) return reject("InvalidInstruction: legacy tag-89 requires a zero refresh fee");
   return encodeMimirFusedClassicBase(r);
 }

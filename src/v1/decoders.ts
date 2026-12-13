@@ -34,31 +34,44 @@ const isZero = (bytes: Uint8Array) => bytes.every((b) => b === 0);
 
 export type V1NoticeKind = typeof C.NOTICE_NONE | typeof C.NOTICE_DISCRETIONARY | typeof C.NOTICE_ABANDONED;
 
-export interface V1OwnerRecord {
+export interface V1OwnerHead {
   readonly generation: bigint;
+  readonly closeAfterSlot: bigint;
+  /** Present only on Classic feeds with no notice, including when the balance is zero. */
+  readonly pendingRefreshFeeLamports?: bigint;
+  readonly noticeKind: V1NoticeKind;
+}
+
+export interface V1OwnerRecord extends V1OwnerHead {
   readonly createdSlot: bigint;
   readonly generationSeq: number;
-  readonly closeAfterSlot: bigint;
-  readonly noticeKind: V1NoticeKind;
   /** Classic only; the composite creator is `cfc.creator`. */
   readonly creator: Address | null;
   /** Null until the first TRANSFER_FEED. */
   readonly identityAsset: Address | null;
 }
 
+/** The first 17 bytes of the owner record are also available in a consumer pin read. */
+export function decodeV1OwnerHead(data: Uint8Array, kind: "classic" | "composite"): V1OwnerHead {
+  const r = new Reader(data).need(C.OWNER_NOTICE_KIND + 1);
+  const generation = r.u64(C.OWNER_GENERATION);
+  const noticeKind = r.u8(C.OWNER_NOTICE_KIND) as V1NoticeKind;
+  if (noticeKind > C.NOTICE_ABANDONED) malformed(`notice_kind ${noticeKind}`);
+  const value = r.u64(C.OWNER_CLOSE_AFTER_SLOT);
+  return kind === "classic" && noticeKind === C.NOTICE_NONE
+    ? { generation, noticeKind, closeAfterSlot: 0n, pendingRefreshFeeLamports: value }
+    : { generation, noticeKind, closeAfterSlot: value };
+}
+
 /** Decodes an owner record from its first byte (Classic 81 B, composite 49 B). */
 export function decodeV1OwnerRecord(data: Uint8Array, kind: "classic" | "composite"): V1OwnerRecord {
   const r = new Reader(data).need(kind === "classic" ? C.OWNER_CLASSIC_LEN : C.OWNER_COMPOSITE_LEN);
-  const generation = r.u64(C.OWNER_GENERATION);
-  const noticeKind = r.u8(C.OWNER_NOTICE_KIND);
-  if (noticeKind > C.NOTICE_ABANDONED) malformed(`notice_kind ${noticeKind}`);
+  const head = decodeV1OwnerHead(data, kind);
   const identityAt = kind === "classic" ? C.OWNER_CLASSIC_IDENTITY_ASSET : C.OWNER_COMPOSITE_IDENTITY_ASSET;
   return {
-    generation,
-    createdSlot: generation >> BigInt(C.GENERATION_SEQ_BITS),
-    generationSeq: Number(generation & BigInt(C.GENERATION_SEQ_LIMIT - 1)),
-    closeAfterSlot: r.u64(C.OWNER_CLOSE_AFTER_SLOT),
-    noticeKind: noticeKind as V1NoticeKind,
+    ...head,
+    createdSlot: head.generation >> BigInt(C.GENERATION_SEQ_BITS),
+    generationSeq: Number(head.generation & BigInt(C.GENERATION_SEQ_LIMIT - 1)),
     creator: kind === "classic" ? r.address(C.OWNER_CLASSIC_CREATOR) : null,
     identityAsset: isZero(r.bytes(identityAt, 32)) ? null : r.address(identityAt),
   };

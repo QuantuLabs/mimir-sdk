@@ -3,10 +3,17 @@ import { mimirClassicIntervalRow, mimirClassicNativeAdmitted, type MimirClassicI
 import { mimirAdmittedRecipe } from '../beta/compositeExecution.js';
 import { withMimirBetaPoolBindingVariant, type MimirBetaEligiblePool } from '../beta/discovery.js';
 import { mimirCurrentPointAdmitted } from '../internal/currentPointCore.js';
-
+import type { Recipe } from './facade.js';
 
 export type RowRecipe = MimirClassicRowRecipe | null;
 export type RowChoice = Readonly<{ recipe: RowRecipe; routeable: boolean }>;
+
+/** @internal Resolve the whole set before scoring. A mixed automatic set seals Default on every row. */
+export function selectedRecipes(pools: readonly MimirBetaEligiblePool[], recipe?: Recipe | Recipe[]): Recipe[] {
+  if (Array.isArray(recipe)) return [...recipe];
+  const selected = recipe ?? (pools.every(autoChoice) ? 'native-bounded' : 'default');
+  return pools.map(() => selected);
+}
 
 export const INTERVAL_RECIPES: readonly MimirClassicIntervalRecipe[] = ['cpmm-quiet-interval-v2', 'orca-marker-quiet', 'damm-onlyb-interval-v1', 'damm-reserve-interval-v3'];
 export const RECIPE_LABELS: Readonly<Record<string, string>> = {
@@ -50,12 +57,12 @@ export function admittedRowChoices(pool: MimirBetaEligiblePool, kind: 'classic' 
 }
 
 /**
- * Default recipe per family: native-bounded (direct) on Raydium CLMM, Meteora DLMM (source flag 2 is retired and never emitted) and Raydium CPMM (its
- * oracle written within 1,800 s, checked at creation); Default (routeable spot, or current point on AMM v4 / PumpSwap) otherwise.
+ * Native-bounded on Raydium CLMM and CPMM (oracle written within 1,800 s). Ordinary DLMM uses Default
+ * spot because its native history can pause when quiet. Converters have their own selection below.
  * A native default whose first price would not be Fresh falls back to spot, labelled reduced security.
  */
 export function autoChoice(pool: MimirBetaEligiblePool): RowChoice | null {
-  if (![1, 2, 3].includes(pool.creation?.adapterType as number)) return null;
+  if (pool.creation?.adapterType !== 1 && pool.creation?.adapterType !== 2) return null;
   return admittedRowChoices(pool).find((choice) => choice.recipe === 'native-bounded' && !choice.routeable) ?? null;
 }
 

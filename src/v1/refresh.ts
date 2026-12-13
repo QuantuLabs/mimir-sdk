@@ -1,7 +1,7 @@
 import { Buffer } from "buffer";
 import { PublicKey, type Connection } from "@solana/web3.js";
 import { address, type Address } from "@solana/kit";
-import { addressBytes } from "../beta/bytes.js";
+import { addressBytes, bytesEqual } from "../beta/bytes.js";
 import { betaError, MimirBetaSimulationError, mimirBetaSimulationFailure, type MimirBetaError } from "../beta/errors.js";
 import { deriveMimirBetaPda } from "../beta/abi.js";
 import { decodeMimirBetaAdminContext, decodeMimirBetaRegistryContext } from "../beta/context.js";
@@ -22,10 +22,11 @@ import { MIMIR_COND } from "../liveness.js";
 import { decodeSourceConfigHeader, mimirExecutableGenerationPins, type MimirGenerationCluster } from "../internal/nativeMonoRefreshCore.js";
 import * as C from "./layout/common.js";
 import * as K from "./layout/classic.js";
+import * as X from "./layout/composite.js";
 import { mimirV1RefreshComputeUnitLimit } from "./cost.js";
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, type V1Descriptor, type V1Membership } from "./decoders.js";
 import { buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction, findMimirV1AdminConfigPda, findMimirV1RegistryPda,
-  MIMIR_V1_MAINNET_PROGRAM_ID, mimirV1CompositeRefreshFeeCap, mimirV1DirectDlmmWindow } from "./build.js";
+  findMimirV1TreasuryPda, MIMIR_V1_MAINNET_PROGRAM_ID, mimirV1CompositeRefreshFeeCap, mimirV1DirectDlmmWindow } from "./build.js";
 
 const RING_NEWEST_SLOT = 64;
 
@@ -48,7 +49,7 @@ export interface MimirV1RefreshOptions {
    * without row-local neighbour support). Mandatory routeable accounts are never affected.
    */
   readonly dlmmOptionalNeighbours?: boolean;
-  /** Classic: the fee payer (signer) of the `[payer, System]` tail, required while the registry classic refresh fee is > 0. */
+  /** Classic publish only: the `[payer, System]` tail requires a signer when the registry fee is positive. */
   readonly payer?: Address;
 }
 
@@ -62,7 +63,7 @@ export interface MimirV1PreparedRefresh {
   /** Slot of the V1 account read. */
   readonly contextSlot: bigint;
   readonly mode: "publish" | "sample";
-  /** Registry classic refresh fee authenticated for this build and signed into the tag89 cap; rebuild if it changes. */
+  /** Registry classic refresh fee authenticated for this build. Tag 89 signs it as the publish cap and caps samples at zero. */
   readonly classicRefreshFeeLamports?: number;
   /** Most this refresh charges the payer: the classic fee (tag89 publish), or the tag87 `max_refresh_fee_lamports` cap. */
   readonly refreshFeeLamports?: bigint;
@@ -88,8 +89,44 @@ export interface MimirV1UnavailableRow {
 
 export { mimirV1RefreshComputeUnitLimit };
 
+const refreshBudgetRows = (rows: readonly MimirV1PlannerRow[], mode: MimirV1PreparedRefresh["mode"]) =>
+  rows.length + (mode === "publish" ? rows.filter(({ descriptor: d }) => d.mode === C.MODE_SAMPLED_INTERVAL && d.moduleLen > 0).length : 0);
+
 const u64 = (b: Uint8Array, at: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).getBigUint64(at, true);
 const u16 = (b: Uint8Array, at: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).getUint16(at, true);
+const isRateLimit = (e: unknown) => {
+  const o = typeof e === "object" && e !== null ? e as { status?: unknown; statusCode?: unknown; context?: { statusCode?: unknown }; message?: unknown } : null;
+  return o?.status === 429 || o?.statusCode === 429 || o?.context?.statusCode === 429
+    || /\b429\s+too many requests|\b(?:http|status(?:\s*code)?|error)\s*[:=]?\s*429\b|too many requests/i.test(String(o?.message ?? e));
+};
+
+/** Mutable snapshots/rings may advance during planning; the account identity, sealed config and row/vector shape may not. */
+function assertStableCompositePlan(initialData: Uint8Array, initial: ReturnType<typeof decodeV1CompositeFeed>,
+  finalData: Uint8Array, final: ReturnType<typeof decodeV1CompositeFeed>, composite: Address) {
+  const n = initial.header.count;
+  if (final.header.count !== n || final.header.converterCount !== initial.header.converterCount ||
+      final.header.rowFormat !== initial.header.rowFormat || final.header.exactLen !== initial.header.exactLen) {
+    betaError("PLAN_STALE", "V1 Composite row shape changed during row planning", composite);
+  }
+  const cfcAt = X.CFC_AT_FIXED + X.CFC_AT_PER_COMPONENT * n, cfcLen = X.CFC_LEN_FIXED + X.CFC_LEN_PER_COMPONENT * n;
+  const hdrAt = X.HDR_AT_FIXED + X.HDR_AT_PER_COMPONENT * n;
+  const rowsAt = X.ROWS_AT_FIXED + X.ROWS_AT_PER_COMPONENT * n;
+  const stride = initial.header.rowFormat === X.ROW_FORMAT_FULL ? X.ROW_FULL_LEN : X.ROW_COMPACT_LEN;
+  const stableRowLen = initial.header.rowFormat === X.ROW_FORMAT_FULL ? X.ROW_FULL_RING : X.ROW_COMPACT_RING;
+  const rowsStable = Array.from({ length: n }, (_, i) => bytesEqual(
+    initialData.subarray(rowsAt + stride * i, rowsAt + stride * i + stableRowLen),
+    finalData.subarray(rowsAt + stride * i, rowsAt + stride * i + stableRowLen))).every(Boolean);
+  const converterStable = initial.converter === null ? final.converter === null : final.converter !== null &&
+    bytesEqual(initial.converter.definition.feedImage, final.converter.definition.feedImage) &&
+    bytesEqual(initial.converter.definition.planImage, final.converter.definition.planImage) &&
+    initial.converter.rows.length === final.converter.rows.length && initial.converter.rows.every((row, i) =>
+      JSON.stringify(row.descriptor) === JSON.stringify(final.converter!.rows[i]!.descriptor) && bytesEqual(row.source, final.converter!.rows[i]!.source));
+  if (!bytesEqual(initialData.subarray(cfcAt, cfcAt + cfcLen), finalData.subarray(cfcAt, cfcAt + cfcLen)) ||
+      !bytesEqual(initialData.subarray(hdrAt, hdrAt + X.HDR_LEN), finalData.subarray(hdrAt, hdrAt + X.HDR_LEN)) ||
+      !rowsStable || !converterStable || JSON.stringify(initial.memberships) !== JSON.stringify(final.memberships)) {
+    betaError("PLAN_STALE", "V1 Composite definition changed during row planning", composite);
+  }
+}
 
 async function readProgramAccount(connection: Connection, key: Address, programId: Address, commitment: "confirmed" | "finalized") {
   const { context, value } = await connection.getAccountInfoAndContext(new PublicKey(key), commitment);
@@ -186,7 +223,7 @@ async function rediscover(connection: Connection, profile: Parameters<typeof dis
     try { return (await discoverExactExistingPool(patch.size ? withVenueEnabled(connection, patch) : connection, profile, source, commitment)).pool; }
     catch (error) {
       const repair = (error as { venueSchemaRepair?: MimirVenueSchemaRepair }).venueSchemaRepair, key = (error as MimirBetaError).address;
-      const current = repair && key ? patch.get(key) ?? (await connection.getAccountInfo(new PublicKey(key), commitment))?.data : undefined;
+      const current = repair && key ? patch.get(key) ?? (await connection.getAccountInfoAndContext(new PublicKey(key), commitment)).value?.data : undefined;
       if (!current) throw error;
       const data = Uint8Array.from(current);
       for (const [at, bytes] of repair!) data.set(bytes, at);
@@ -318,6 +355,7 @@ async function mimirV1RowPlan(connection: Connection, rows: readonly MimirV1Plan
       const pool = await rediscover(connection, profile, source, commitment, patch);
       return { pool, patch, unavailable: patch.size ? { reason: "venue-schema" as const } : null };
     } catch (error) {
+      if (isRateLimit(error)) throw error;
       const unavailable = await venueUnavailable(connection, cluster, source, commitment);
       if (!unavailable) throw error;
       if (unavailable.reason === "venue-disabled") {
@@ -430,16 +468,18 @@ export async function prepareMimirV1ClassicRefresh(connection: Connection, feed:
   if (decoded.header.status !== C.STATUS_ACTIVE) betaError("PLAN_STALE", "V1 Classic feed is not active", feed);
   if (decoded.header.n !== initial.header.n || decoded.header.s !== initial.header.s ||
       decoded.header.sourceSetRevision !== initial.header.sourceSetRevision ||
-      !Buffer.from(decoded.feedId).equals(Buffer.from(initial.feedId)) ||
-      !Buffer.from(decoded.header.definitionDigest).equals(Buffer.from(initial.header.definitionDigest))) {
+      !bytesEqual(decoded.feedId, initial.feedId) ||
+      !bytesEqual(decoded.header.definitionDigest, initial.header.definitionDigest)) {
     betaError("PLAN_STALE", "V1 Classic definition changed during row planning", feed);
   }
   const { classicRefreshFeeLamports } = await decodeMimirBetaRegistryContext(registry, finalRegistry.data);
-  if (mode === "sample" && decoded.header.s === 0 && decoded.definition.planImage[K.PLAN_OFFSET_MIN_SOURCES]! >= decoded.header.n &&
-      decoded.rows.every((r) => r.descriptor.moduleLen === 0)) betaError("INVALID_ARGUMENT", "V1 Classic feed has no sample-eligible row: this feed requires publish", feed);
-  const rows = [...decoded.rows.map((r) => ({ ...r, maxConfidenceBps: confidence(decoded.definition.feedImage) })),
-    ...(decoded.converter?.rows ?? []).map((r) => ({ ...r, maxConfidenceBps: confidence(decoded.converter!.definition.feedImage) }))];
-  if (classicRefreshFeeLamports > 0 && !opts.payer) betaError("INVALID_ARGUMENT", "this Mimir program charges a classic refresh fee: pass a payer", feed);
+  const rows = [...decoded.rows, ...(decoded.converter?.rows ?? [])];
+  if (mode === "sample" && !rows.some(({ descriptor: d }) => d.moduleLen > 0 &&
+      (d.mode === C.MODE_QUIET_INTERVAL_MARKER || d.mode === C.MODE_SAMPLED_INTERVAL))) {
+    betaError("INVALID_ARGUMENT", "V1 Classic feed has no sample-eligible row: this feed requires publish", feed);
+  }
+  const refreshFeeLamports = mode === "publish" ? BigInt(classicRefreshFeeLamports) : 0n;
+  if (refreshFeeLamports > 0n && !opts.payer) betaError("INVALID_ARGUMENT", "this Mimir program charges a classic refresh fee: pass a payer", feed);
   const { feedImage, planImage } = decoded.definition;
   const previous = u64(decoded.prefix, K.OFFSET_SNAPSHOT_REVISION);
   const request: MimirFusedClassicRequest = {
@@ -449,41 +489,53 @@ export async function prepareMimirV1ClassicRefresh(connection: Connection, feed:
     planHash: Uint8Array.from(planImage.subarray(K.PLAN_OFFSET_PLAN_HASH, K.PLAN_OFFSET_PLAN_HASH + 32)),
     converterSourceCount: decoded.header.s, feedConfigRevision: u64(feedImage, K.CFG_OFFSET_FEED_CONFIG_REVISION),
     ringNewestSlots: rows.map((r) => u64(r.ring, RING_NEWEST_SLOT)),
-    maxRefreshFeeLamports: mode === "publish" ? BigInt(classicRefreshFeeLamports) : 0n,
+    maxRefreshFeeLamports: refreshFeeLamports,
     ...(mode === "sample" && opts.exactSample !== true ? { ensureSample: true } : {}),
     ...(mode === "publish" ? { maxReuseAgeSlots: opts.maxReuseAgeSlots ?? MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS } : {}),
   };
   const instruction = buildMimirV1FusedClassicRefreshInstruction({ programId, feed, registry, decoded, sourceAccounts: vectors, request,
-    ...(classicRefreshFeeLamports > 0 ? { feePayer: opts.payer! } : {}) });
-  return { instruction, computeUnitLimit: mimirV1RefreshComputeUnitLimit(rows.length), contextSlot, mode, unavailableRows, preparationDrift: preparationDrift(instruction),
-    classicRefreshFeeLamports, refreshFeeLamports: mode === "publish" ? BigInt(classicRefreshFeeLamports) : 0n };
+    wireFormat: classicRefreshFeeLamports === 0 ? "legacy" : "capped",
+    ...(refreshFeeLamports > 0n ? { feePayer: opts.payer! } : {}) });
+  const computeUnitLimit = mimirV1RefreshComputeUnitLimit(refreshBudgetRows(rows, mode));
+  return { instruction, computeUnitLimit, contextSlot, mode, unavailableRows, preparationDrift: preparationDrift(instruction),
+    classicRefreshFeeLamports, refreshFeeLamports };
 }
 
-/** tag87 for a V1 composite: one read of the composite + AdminConfig (fee cap, treasury), then the per-row vectors. `payer` signs and pays the fee. */
+/** tag87 for a V1 composite: plan rows, then build only from the final coherent Composite/Admin/Registry cohort. */
 export async function prepareMimirV1CompositeRefresh(connection: Connection, composite: Address, payer: Address,
   opts: MimirV1RefreshOptions = {}): Promise<MimirV1PreparedRefreshResult> {
   const programId = opts.programId ?? MIMIR_V1_MAINNET_PROGRAM_ID; const mode = opts.mode ?? "publish";
   const commitment = opts.commitment ?? "confirmed";
-  const [[adminConfig], [registry]] = await Promise.all([findMimirV1AdminConfigPda(programId), findMimirV1RegistryPda(programId)]);
-  const [account, adminAccount, registryAccount] = await Promise.all([readProgramAccount(connection, composite, programId, commitment),
-    readProgramAccount(connection, adminConfig, programId, commitment), readProgramAccount(connection, registry, programId, commitment)]);
-  const decoded = decodeV1CompositeFeed(account.data, composite);
-  if (decoded.header.status !== C.STATUS_ACTIVE) betaError("PLAN_STALE", "V1 composite is not active", composite);
-  const admin = await decodeMimirBetaAdminContext(adminConfig, adminAccount.data);
-  const { classicRefreshFeeLamports } = await decodeMimirBetaRegistryContext(registry, registryAccount.data);
-  const child = decoded.rows.map((r) => r.descriptor.mode === C.MODE_CHILD_SNAPSHOT
+  const [[adminConfig], [registry], [treasury]] = await Promise.all([
+    findMimirV1AdminConfigPda(programId), findMimirV1RegistryPda(programId), findMimirV1TreasuryPda(programId)]);
+  const initialAccount = await readProgramAccount(connection, composite, programId, commitment);
+  const initial = decodeV1CompositeFeed(initialAccount.data, composite);
+  if (initial.header.status !== C.STATUS_ACTIVE) betaError("PLAN_STALE", "V1 composite is not active", composite);
+  const child = initial.rows.map((r) => r.descriptor.mode === C.MODE_CHILD_SNAPSHOT
     ? address(new PublicKey(r.source.subarray(K.SRC_OFFSET_POOL_OR_MARKET, K.SRC_OFFSET_POOL_OR_MARKET + 32)).toBase58()) : null);
   const embedded = child.flatMap((c, i) => c ? [] : [i]);
-  const feeCap = mimirV1CompositeRefreshFeeCap({ compositeRefreshFeeLamports: admin.compositeRefreshFeeLamports, classicRefreshFeeLamports,
-    embeddedRows: embedded.length });
-  const converterRows = decoded.converter?.rows ?? [];
   const confidence = (feedImage: Uint8Array) => u16(feedImage, K.CFG_OFFSET_MAX_CONFIDENCE_BPS);
   // Mode-7 rows carry one child key and no pool: only embedded and converter rows are rediscovered.
-  const planned = [...embedded.map((i) => ({ ...decoded.rows[i]!, maxConfidenceBps: decoded.rows[i]!.rowDef?.maxConfidenceBps ?? confidence(decoded.rows[i]!.feedImage!) })),
-    ...converterRows.map((r) => ({ ...r, maxConfidenceBps: confidence(decoded.converter!.definition.feedImage) }))];
-  const n = decoded.rows.length;
-  const plan = planned.length ? await mimirV1RowPlan(connection, planned, [...embedded.map((i) => decoded.memberships[i]!), ...decoded.memberships.slice(n)], opts,
-    [payer, composite, registry, adminConfig, admin.feeTreasury]) : { vectors: [], unavailableRows: [], preparationDrift: () => undefined };
+  const planned = [...embedded.map((i) => ({ ...initial.rows[i]!, maxConfidenceBps: initial.rows[i]!.rowDef?.maxConfidenceBps ?? confidence(initial.rows[i]!.feedImage!) })),
+    ...(initial.converter?.rows ?? []).map((r) => ({ ...r, maxConfidenceBps: confidence(initial.converter!.definition.feedImage) }))];
+  const n = initial.rows.length;
+  const plan = await mimirV1RowPlan(connection, planned,
+    [...embedded.map((i) => initial.memberships[i]!), ...initial.memberships.slice(n)], opts,
+    [payer, composite, registry, adminConfig, treasury]);
+  const finalComposite = plan.cohortAccounts.get(composite), finalAdmin = plan.cohortAccounts.get(adminConfig);
+  const finalRegistry = plan.cohortAccounts.get(registry);
+  if (!finalComposite || finalComposite.owner !== programId) betaError("ACCOUNT_OWNER_MISMATCH", "final V1 Composite cohort account is missing or foreign", composite);
+  if (!finalAdmin || finalAdmin.owner !== programId) betaError("ACCOUNT_OWNER_MISMATCH", "final V1 AdminConfig cohort account is missing or foreign", adminConfig);
+  if (!finalRegistry || finalRegistry.owner !== programId) betaError("ACCOUNT_OWNER_MISMATCH", "final V1 Registry cohort account is missing or foreign", registry);
+  const decoded = decodeV1CompositeFeed(finalComposite.data, composite);
+  if (decoded.header.status !== C.STATUS_ACTIVE) betaError("PLAN_STALE", "V1 composite is not active", composite);
+  assertStableCompositePlan(initialAccount.data, initial, finalComposite.data, decoded, composite);
+  const admin = await decodeMimirBetaAdminContext(adminConfig, finalAdmin.data);
+  if (admin.feeTreasury !== treasury) betaError("PLAN_STALE", "V1 AdminConfig treasury is not the canonical treasury", adminConfig);
+  const { classicRefreshFeeLamports } = await decodeMimirBetaRegistryContext(registry, finalRegistry.data);
+  const converterRows = decoded.converter?.rows ?? [];
+  const feeCap = mimirV1CompositeRefreshFeeCap({ compositeRefreshFeeLamports: admin.compositeRefreshFeeLamports, classicRefreshFeeLamports,
+    embeddedRows: embedded.length });
   const at = embedded.length;
   const vectors = [...child.map((c, i) => c ? [c] : plan.vectors[embedded.indexOf(i)]!), ...plan.vectors.slice(at)];
   const unavailableRows = plan.unavailableRows.map((u) => ({ ...u, row: u.row < at ? embedded[u.row]! : n + u.row - at }));
@@ -501,6 +553,7 @@ export async function prepareMimirV1CompositeRefresh(connection: Connection, com
   };
   const instruction = buildMimirV1FusedCompositeRefreshInstruction({ programId, payer, composite, registry, adminConfig, treasury: admin.feeTreasury, decoded,
     componentAccounts: vectors.slice(0, n), converterAccounts: vectors.slice(n), request });
-  return { instruction, computeUnitLimit: mimirV1RefreshComputeUnitLimit(vectors.length), contextSlot: account.slot, mode, unavailableRows, preparationDrift: preparationDrift(instruction),
+  const computeUnitLimit = mimirV1RefreshComputeUnitLimit(refreshBudgetRows([...decoded.rows, ...converterRows], mode));
+  return { instruction, computeUnitLimit, contextSlot: plan.contextSlot, mode, unavailableRows, preparationDrift: preparationDrift(instruction),
     classicRefreshFeeLamports, refreshFeeLamports: request.maxRefreshFeeLamports };
 }

@@ -3,7 +3,11 @@ import { MimirError } from "./easy/error.js";
 import type { MimirBetaUnsignedTransaction } from "./beta/review.js";
 
 /** Signs one reviewed Transaction v1 and returns the signed wire. */
-export type MimirSigner = { readonly address: () => string | null; readonly prompts: boolean; sign(transaction: MimirBetaUnsignedTransaction, step?: object): Promise<Uint8Array> };
+export type MimirSigner = { readonly address: () => string | null; readonly prompts: boolean; sign(transaction: MimirBetaUnsignedTransaction, step?: object): Promise<Uint8Array>;
+  /** False for a Wallet Standard wallet that declares no Transaction v1 now (read at call time). */
+  signsV1?: () => boolean;
+  /** Signs, or signs and sends, one legacy transaction (the session `fund`): the sent signature, or the signed wire to send. */
+  legacy?: (wire: Uint8Array) => Promise<{ signature?: string; signed?: Uint8Array }> };
 /** A key pair (64 bytes, base58, web3.js `Keypair`, WebCrypto `CryptoKeyPair`), a @solana/kit signer, a Wallet Standard wallet, a wallet-adapter, or `{ address, sign }`. */
 export type WalletInput = unknown;
 
@@ -12,18 +16,20 @@ const unsupported = (message: string): never => { throw new MimirError("WALLET_U
 const PKCS8 = Uint8Array.from([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20]);
 type Obj = Record<string, unknown>;
 const isObj = (x: unknown): x is Obj => typeof x === "object" && x !== null;
+/** One failed `legacy` call, created inside it. `unsent`: the wallet proved it sent nothing (a sign-only error, or 4001 from the send route); anything else may follow a send. */
+export class LegacyFailure {
+  constructor(readonly route: "sign" | "send", readonly unsent: boolean, readonly cause: unknown) {}
+}
 const isKey = (x: unknown) => typeof CryptoKey !== "undefined" && x instanceof CryptoKey;
 
 /** A wallet that declined: 4001 or « rejected » in its message. */
 export function rejected(e: unknown): boolean {
   return (e as { code?: unknown })?.code === 4001 || /reject|declin|denied|cancel/i.test(String((e as Error)?.message ?? e));
 }
+/** The error to show for a wallet failure. Display only: never evidence of what the wallet did. */
+export const shownError = (e: unknown) => !(e instanceof MimirError) && rejected(e) ? new MimirError("WALLET_REJECTED", "the wallet declined the transaction", "now", { cause: e }) : e;
 async function guard<T>(run: () => Promise<T>): Promise<T> {
-  try { return await run(); } catch (e) {
-    if (e instanceof MimirError) throw e;
-    if (rejected(e)) throw new MimirError("WALLET_REJECTED", "the wallet declined the transaction", "now", { cause: e });
-    throw e;
-  }
+  try { return await run(); } catch (e) { throw shownError(e); }
 }
 
 /** The fee-payer signature in slot 0 of the TxV1 wire (message first, signatures trailing). */
@@ -99,22 +105,36 @@ export function normaliseWallet(w: WalletInput): MimirSigner {
   }
   const standard = standardOf(w);
   if (standard) {
-    const feature = (standard.features as Obj)["solana:signTransaction"] as Obj | undefined;
-    if (!feature || typeof feature.signTransaction !== "function") unsupported("this wallet has no solana:signTransaction");
-    const versions = feature!.supportedTransactionVersions as readonly unknown[] | undefined;
-    if (!versions?.some((v) => v === 1 || v === "1")) unsupported("this wallet cannot sign Transaction v1");
+    const features = standard.features as Obj, feature = features["solana:signTransaction"] as Obj | undefined, sender = features["solana:signAndSendTransaction"] as Obj | undefined;
+    const signs = typeof feature?.signTransaction === "function", sends = typeof sender?.signAndSendTransaction === "function";
+    if (!signs && !sends) unsupported("this wallet has no solana:signTransaction");
+    const signsV1 = () => signs && !!(feature!.supportedTransactionVersions as readonly unknown[] | undefined)?.some((v) => v === 1 || v === "1");
     const account = () => {
       const pk = (w as Obj).publicKey as { toBase58?: () => string } | null | undefined;
       const first = (standard.accounts as Obj[] | undefined)?.[0];
       const address = pk?.toBase58?.() ?? (typeof first?.address === "string" ? first.address : null);
       return { address, account: (standard.accounts as Obj[] | undefined)?.find((a) => a.address === address) ?? first };
     };
-    return { address: () => account().address, prompts: true, sign: (t) => guard(async () => {
-      const { account: a } = account();
-      if (!a) throw new MimirError("NO_WALLET", "the wallet is not connected", "never", { hint: "Connect the wallet first." });
+    const connected = () => account().account ?? (() => { throw new MimirError("NO_WALLET", "the wallet is not connected", "never", { hint: "Connect the wallet first." }); })();
+    let bound: Obj | undefined;
+    return { address: () => { const x = account(); bound = x.account; return x.address; }, prompts: true, signsV1, sign: (t) => guard(async () => {
+      if (!signsV1()) unsupported("this wallet cannot sign Transaction v1: retry with via: 'session'");
+      const a = connected();
       const [out] = await (feature!.signTransaction as (x: unknown) => Promise<{ signedTransaction: Uint8Array }[]>)({ account: a, transaction: t.serializedTransaction, chain: "solana:mainnet" });
       return out!.signedTransaction;
-    }) };
+    }), legacy: async (wire) => {
+      const a = bound ?? connected();
+      if (sends) {
+        try {
+          const [out] = await (sender!.signAndSendTransaction as (x: unknown) => Promise<{ signature: Uint8Array }[]>)({ account: a, transaction: wire, chain: "solana:mainnet" });
+          return { signature: bs58.encode(out!.signature) };
+        } catch (e) { throw new LegacyFailure("send", (e as { code?: unknown } | null | undefined)?.code === 4001, e); }
+      }
+      try {
+        const [out] = await (feature!.signTransaction as (x: unknown) => Promise<{ signedTransaction: Uint8Array }[]>)({ account: a, transaction: wire, chain: "solana:mainnet" });
+        return { signed: out!.signedTransaction };
+      } catch (e) { throw new LegacyFailure("sign", true, e); }
+    } };
   }
   if (typeof w.signTransaction === "function") return unsupported("a legacy adapter cannot sign Transaction v1: pass useWallet().wallet");
   return unsupported("unknown wallet shape");

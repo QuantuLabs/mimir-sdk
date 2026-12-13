@@ -11,7 +11,7 @@ export type MimirErrorCode =
   | "TICKER_TAKEN" | "UNPRICEABLE" | "INSUFFICIENT_SOL" | "SWAP_UNAVAILABLE" | "REVIEW_CHANGED" | "NOT_SUPPORTED"
   | "NO_WALLET" | "WALLET_UNSUPPORTED" | "WALLET_REJECTED" | "TOKEN_AMBIGUOUS" | "FEED_EXISTS" | "NO_POOL" | "PENDING" | "INSUFFICIENT_COLA"
   | "RATE_LIMITED" | "CAPACITY" | "UPSTREAM_UNAVAILABLE" | "COMPOSITE_CHILD_MULTI_ROW"
-  | "CLASSIC_NATIVE_NOT_READY" | "CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT";
+  | "CLASSIC_NATIVE_NOT_READY" | "CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT" | "SESSION_UNAVAILABLE" | "SESSION_REFUNDED";
 
 /** What to do next: retry now (rebuild from fresh reads), after an in-tx refresh, later, or never. */
 export type MimirRetry = "now" | "after-refresh" | "later" | "never";
@@ -44,7 +44,7 @@ const CODE_HINTS: Partial<Record<MimirErrorCode, (message: string) => string>> =
   CAPACITY: () => "Retry in a few seconds, or pass your own { rpc } to read on chain.",
   COMPOSITE_CHILD_MULTI_ROW: () => "Pass the token's one-row feed, or create one first: createFeed({ mint, pools: [onePool] }).",
   UPSTREAM_UNAVAILABLE: () => "Retry later, or read on chain with your own { rpc }.",
-  CLASSIC_NATIVE_NOT_READY: () => "The pool's native price history is not ready; retry after a fresh swap, or choose recipe default.",
+  CLASSIC_NATIVE_NOT_READY: () => "Wait for the pool's native price history to recover. DLMM can need 240 seconds of connected history. One swap may not be enough.",
   CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT: () => "Use the same recipe on every pool: all default, or native-bounded on every venue.",
 };
 
@@ -80,6 +80,8 @@ export class MimirError extends Error {
   readonly feeds?: readonly { feed: string; ticker: string; quote: string }[];
   /** Creation: the steps that landed before this error. */
   readonly signatures?: StepReceiptJson[];
+  /** Session route: the session wallet's address; `resumeSessions()` finishes or refunds it. */
+  readonly session?: string;
   constructor(readonly code: number | MimirErrorCode, message: string, readonly retry: MimirRetry,
     options?: { name?: string; hint?: string; cause?: unknown; candidates?: MimirError["candidates"]; feeds?: MimirError["feeds"]; signatures?: MimirError["signatures"] }) {
     super(message, { cause: options?.cause });

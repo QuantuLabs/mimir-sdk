@@ -7,7 +7,7 @@ import type { MimirBetaInstruction } from "../src/beta/types.js";
 import {
   decodeV1ClassicFeed, decodeV1CompositeFeed, encodeMimirV1CreateCompositeData, findMimirV1AdminConfigPda, findMimirV1ChildSnapshotSourceConfig,
   MIMIR_V1_CREATE_MODE, MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS, mimirV1ClassicPublishedQuote, mimirV1Mode7ChildReceiptBound,
-  planMimirV1ChildFirstRefresh, prepareMimirV1CompositeRefresh, prepareMimirV1Mode7CompositeCreation,
+  planMimirV1ChildFirstRefresh, planMimirV1Mode7CompositeCreation, prepareMimirV1CompositeRefresh, prepareMimirV1Mode7CompositeCreation,
 } from "../src/v1/index.js";
 import * as C from "../src/v1/layout/common.js";
 import * as K from "../src/v1/layout/classic.js";
@@ -64,14 +64,25 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   const quote = mimirV1ClassicPublishedQuote(accounts.get(dlmm.request.feed)!);
   assert.equal(mimirV1ClassicPublishedQuote(accounts.get(clmm.request.feed)!), quote, "both children publish in the same quote");
   const payer = key(7);
-  const created = await prepareMimirV1Mode7CompositeCreation({ programId, payer, ticker: "MSEVEN", quoteMint: quote, priceExponent: -8, read,
-    children: [{ feed: clmm.request.feed, quantityX64: 1n << 64n }, { feed: dlmm.request.feed, quantityX64: 2n << 64n }] });
+  const pair = { programId, payer, ticker: "MSEVEN", quoteMint: quote, priceExponent: -8, read,
+    children: [{ feed: clmm.request.feed, quantityX64: 1n << 64n }, { feed: dlmm.request.feed, quantityX64: 2n << 64n }] };
+  const created = await prepareMimirV1Mode7CompositeCreation(pair);
   const ids = [clmm.request.feed, dlmm.request.feed].map((f) => bs58.decode(bs58.encode(decodeV1ClassicFeed(accounts.get(f)!, f).feedId)));
   const order = Buffer.compare(Buffer.from(ids[0]!), Buffer.from(ids[1]!)) < 0 ? [clmm.request.feed, dlmm.request.feed] : [dlmm.request.feed, clmm.request.feed];
   assert.deepEqual(created.children, order);
   const d = created.instruction.data;
   assert.deepEqual([d[0], d[3], d[4], d[82 + 16]! & 4, d[99 + 16]! & 4, view(d).getUint16(24, true)], [95, 2, 0, 4, 4, 64]);
-  assert.deepEqual([created.instruction.accounts[11]!.address, created.instruction.accounts[13]!.address], order, "child metas in feed-id order, each with its owner");
+  const creator = decodeV1ClassicFeed(accounts.get(order[0])!).owner.creator!;
+  assert.deepEqual(created.instruction.accounts.slice(11).map((m) => [m.address, m.isWritable]),
+    order.flatMap((f) => [[f, false], [creator, true]]), "foreign children stay read-only and keep their owner destinations");
+  const own = { ...pair, payer: creator };
+  const single = (await prepareMimirV1Mode7CompositeCreation(own)).instruction;
+  assert.deepEqual(single.accounts.slice(11), order.map((address) => ({ address, isWritable: true, isSigner: false })));
+  assert.deepEqual([single.data[2], single.data[98], single.data[115]], [MIMIR_V1_CREATE_MODE.SINGLE, 4, 4]);
+  const spent = accounts.get(order[0])!.slice();
+  spent[K.CLASSIC_HEADER + K.H_F2_CREDIT] = K.F2_CREDIT_NONE;
+  const reused = await prepareMimirV1Mode7CompositeCreation({ ...own, read: async (a) => a === order[0] ? spent : read(a) });
+  assert.deepEqual(reused.instruction.accounts.slice(11).map((m) => m.isWritable), [false, true]);
   const [m7] = await findMimirV1ChildSnapshotSourceConfig(programId, order[0]!);
   assert.notEqual(m7, (await findMimirV1ChildSnapshotSourceConfig(programId, order[1]!))[0]);
   const wrong = key(99);
@@ -88,7 +99,44 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   await assert.rejects(prepareMimirV1Mode7CompositeCreation({ programId, payer, ticker: "MSEVEN", quoteMint: quote, priceExponent: -8, read: quietRead,
     children: [{ feed: clmm.request.feed, quantityX64: 1n << 64n }, { feed: dlmm.request.feed, quantityX64: 1n << 64n }] }),
     (e: Error & { code?: string }) => e.code === "INVALID_ARGUMENT" && /legacy source-flag-2 feed, which is unsupported/.test(e.message));
+  await assert.rejects(prepareMimirV1Mode7CompositeCreation({ programId, payer, ticker: "MSEVEN", quoteMint: quote, priceExponent: -8, read: quietRead,
+    children: [{ feed: clmm.request.feed, quantityX64: 1n << 64n }, { feed: dlmm.request.feed, quantityX64: 1n << 64n, embedded: true }] }),
+    (e: Error & { code?: string }) => e.code === "INVALID_ARGUMENT" && /legacy source-flag-2 feed, which is unsupported/.test(e.message));
+  const inactiveData = accounts.get(dlmm.request.feed)!.slice();
+  inactiveData[K.CLASSIC_HEADER + K.H_STATUS] = 0;
+  await assert.rejects(prepareMimirV1Mode7CompositeCreation({ programId, payer, ticker: "MSEVEN", quoteMint: quote, priceExponent: -8,
+    read: async (a: Address) => a === dlmm.request.feed ? inactiveData : read(a),
+    children: [{ feed: clmm.request.feed, quantityX64: 1n << 64n }, { feed: dlmm.request.feed, quantityX64: 1n << 64n, embedded: true }] }),
+    (e: Error & { code?: string }) => e.code === "INVALID_ARGUMENT" && /not active/.test(e.message));
   assert.equal(mimirProgramErrorUserMessage({ code: 94 } as never), null);
+
+  // The SOL converter is also a child. A multi-row snapshot still has just one 69-byte binding.
+  const child = (name: string, embedded = false) => {
+    const f = load(name + ".json"), feed = f.request.feed as Address;
+    accounts.set(feed, b64(f.accounts[feed].data));
+    return { feed, quantityX64: 1n << 64n, embedded };
+  };
+  const four = [...pair.children, child("sol_quoted_orca"), child("usdc_2src_clmm_orca")];
+  const five = (last: ReturnType<typeof child>) => ({ ...own, solFeed: clmm.request.feed, children: [...four, last] });
+  const large = five(child("usdc_damm_v2_spot"));
+  const plan = await planMimirV1Mode7CompositeCreation(large);
+  assert.deepEqual(plan.instructions.map((ix) => ix.data[0]), [95, 94, 95]);
+  const [begin, grow, seal] = plan.instructions;
+  assert.deepEqual([begin!.data[2], seal!.data[2], seal!.data[3], seal!.data[4], view(seal!.data).getUint16(24, true)], [1, 2, 5, 1, 64]);
+  assert.deepEqual([plan.shape.finalLen, view(begin!.data).getUint32(8, true), view(grow!.data).getUint32(2, true)], [10_285, 10_285, 10_285]);
+  assert.equal(bs58.encode(begin!.data.subarray(12)), plan.feedId);
+  assert.deepEqual(seal!.accounts.slice(11, 16).map((m) => [m.address, m.isWritable]), plan.children.map((f) => [f, true]));
+  assert.ok(plan.size.fits);
+  assert.deepEqual([...new Set(plan.instructions.flatMap((ix) => ix.accounts.filter((m) => m.isSigner).map((m) => m.address)))], [creator]);
+  await assert.rejects(prepareMimirV1Mode7CompositeCreation(large), { code: "CREATION_TOO_LARGE", message: /planMimirV1Mode7CompositeCreation/ });
+
+  const mixed = five(child("usdc_damm_v2_spot", true));
+  const compact = await planMimirV1Mode7CompositeCreation(mixed);
+  assert.equal(compact.shape.finalLen, 10_220, "one derived binding replaces a snapshot");
+  assert.deepEqual(compact.instructions, [(await prepareMimirV1Mode7CompositeCreation(mixed)).instruction]);
+  const full = await planMimirV1Mode7CompositeCreation(five(child("usdc_ammv4_sampled", true)));
+  assert.equal(view(full.instructions[0]!.data).getUint32(8, true), 14_110, "MTP4 adds full rows, six binding tuples and its module");
+  await assert.rejects(planMimirV1Mode7CompositeCreation(five(child("usdc_cpmm_dual", true))), /DUAL/);
 }
 
 // Refresh: a mode-7 row passes its child account only (no pool rediscovery) and counts 0 in the tag 87 fee cap.

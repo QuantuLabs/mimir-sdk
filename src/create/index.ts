@@ -32,3 +32,5 @@ export const createComposite = async (plan: Facade.CompositePlan, opts: Facade.C
 export const jupiterSwapBuild = (opts?: { apiKey?: string }): import("./collateral-quote.js").BuildSwap => async (q) => (await facade()).jupiterSwapBuild(opts)(q);
 /** Node/bot signer over `partiallySignMimirBetaTransactionV1`. */
 export const keyPairSigner = async (keyPair: CryptoKeyPair) => (await facade()).keyPairSigner(keyPair);
+/** The first transfer (8004 register + pointer + tag 96 + Core transfer) or a later Core transfer, as instructions. */
+export const transferFeedInstructions = async (args: Parameters<typeof Facade.transferFeedInstructions>[0]) => (await facade()).transferFeedInstructions(args);

@@ -257,7 +257,7 @@ sequenceDiagram
 - **Each step** is built just in time. The wallet sees its exact review: simulated debit, network fee, writes, compute, size.
 - **The wallet must not change** anything but the network fee; otherwise `REVIEW_CHANGED`, and nothing is sent.
 - **Pools:** pass `pools`, or the SDK finds them on your RPC, checks them on chain, and picks the set the Mimir App would.
-- **Recipes:** chosen per pool (native-bounded, else current-point, else default); `recipe` overrides. Interval recipes throw `NOT_SUPPORTED` for now.
+- **Recipes:** automatic selection uses `native-bounded` on Raydium CLMM and CPMM sets (falling back to spot with a reduced-security warning if not fresh) and `default` on ordinary Meteora DLMM (Default spot), Orca, DAMM v2, PumpSwap, AMM v4, and any mixed set (all `default`); `recipe` overrides. Interval recipes throw `NOT_SUPPORTED` for now.
 - **The COLA purchase** uses Jupiter's keyless `GET /swap/v2/build` (public, rate-limited). Every build is checked and simulated before you sign.
 
 Options, wallets, resume and the server + browser split: [CREATE.md](./CREATE.md).

@@ -1,10 +1,12 @@
 import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
 import { gunzipSync } from 'node:zlib';
 import { getAddressDecoder, getAddressEncoder, type Address } from '@solana/kit';
 import { expect, it, vi } from './vitest.js';
 import * as V1 from '../../src/v1/index.js';
 import { decodeMimirBetaCaptureCandidate, MIMIR_BETA_SPL_TOKEN_PROGRAM_ID, type MimirBetaEligiblePool } from '../../src/beta/index.js';
-import { draftV1Classic, draftV1Composite, prepareV1CompositeFeed, prepareV1CompositeFeedJourney, prepareV1SimpleFeed } from '../../src/create/v1-create.js';
+import { draftV1Classic, draftV1Composite, prepareV1CompositeFeed, prepareV1CompositeFeedJourney, prepareV1SimpleFeed, v1CreationAccounts, v1CreationFacts } from '../../src/create/v1-create.js';
 import { getCompiledTransactionMessageDecoder } from '@solana/transaction-messages';
 import * as beta from '../../src/beta/index.js';
 import { ReviewIntentChangedError } from '../../src/create/errors.js';
@@ -12,7 +14,7 @@ import { SolCreationContext } from '../../src/create/creation-context.js';
 import { RENT_SYSVAR } from '../../src/create/helpers.js';
 import { USDC_QUOTE_MINT } from '../../src/create/helpers.js';
 import { makeBetaCaptureFixture } from '../fixtures/betaCaptureFixtures.js';
-import { gateOr } from './first-price-sim.js';
+import { firstPriceFeed, gateOr } from './first-price-sim.js';
 let next = 1;
 const rowVectors = async (rows: readonly { descriptor: { externalWidth: number } }[]) =>
     rows.map((r) => Array.from({ length: r.descriptor.externalWidth }, () => {
@@ -622,6 +624,106 @@ it('explicit current-terms preparation replaces refused terms while retaining th
   context.select('burn', 600n); context.assertTerms(101n);
   expect(context.slot).toBe(101n);
   expect(() => context.observe(100n)).toThrow(ReviewIntentChangedError);
+});
+
+test('creation estimates use the same Classic and Composite fees for both account layouts', async () => {
+  const store = new Map<Address, Acc>();
+  await chain(store, 10_000n);
+  const [registry] = await V1.findMimirV1RegistryPda(programId), [admin] = await V1.findMimirV1AdminConfigPda(programId);
+  new DataView(store.get(registry)!.data.buffer).setUint32(90, 7, true);
+  new DataView(store.get(admin)!.data.buffer).setBigUint64(96, 19n, true);
+  for (const includeAdmin of [true, false]) {
+    const addresses = await v1CreationAccounts(programId, addr(62), [], includeAdmin);
+    const accounts = addresses.map(address => store.has(address) ? { ...store.get(address)!, address, lamports: 1n } : null);
+    const read = () => v1CreationFacts(async () => assert.fail('unexpected RPC'), { programId, mplCore: addr(50), authority: payer,
+      feeds: [], accounts, slot: 1n, ...(includeAdmin ? {} : { admin: { compositeRefreshFeeLamports: 19n } }) });
+    const facts = await read();
+    assert.equal(facts.classicRefreshFeeLamports, 7);
+    assert.equal(facts.refreshFeeLamports, 19n);
+    const feeAccount = accounts.at(-1)!;
+    for (const invalid of [null, { ...feeAccount, address: admin }, { ...feeAccount, owner: addr(1) }, { ...feeAccount, executable: true }]) {
+      accounts[accounts.length - 1] = invalid;
+      await assert.rejects(read, /registry evidence/);
+    }
+  }
+});
+
+test('first-price caps reach the actual facade plans and reserve before any purchase', async (t) => {
+  const { c, pool, store } = await classicCase(23);
+  const ids = [addr(60), addr(61)];
+  for (const id of ids) await classicAt(store, id);
+  const { rpc } = await chain(store, 10_000n);
+  const [registry] = await V1.findMimirV1RegistryPda(programId), [admin] = await V1.findMimirV1AdminConfigPda(programId);
+  new DataView(store.get(admin)!.data.buffer).setBigUint64(96, 19n, true);
+  const Policy = await import('../../src/create/policy.js');
+  t.mock.module(new URL('../../src/create/policy.ts', import.meta.url).href, { namedExports: { ...Policy, MIMIR_MAINNET_COLLATERAL_MINT: cola,
+    MIMIR_MAINNET_DEPLOYMENT: { ...Policy.MIMIR_MAINNET_DEPLOYMENT, mimirProgramId: programId } } });
+  t.mock.module(new URL('../../src/create/discovery.ts', import.meta.url).href, { namedExports: { resolveEligiblePoolsSplit: async () => [pool] } });
+  t.mock.module(new URL('../../src/v1/refresh.ts', import.meta.url).href, { namedExports: { ...await import('../../src/v1/refresh.js'),
+    mimirV1RowVectors: async (_c: unknown, rows: never) => rowVectors(rows) } });
+  const reserves: bigint[] = [];
+  let prepared: object | undefined;
+  t.mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...await import('../../src/create/v1-create.js'),
+    prepareV1SimpleFeed: async (...a: Parameters<typeof prepareV1SimpleFeed>) => prepared ?? prepareV1SimpleFeed(...a),
+    prepareV1CompositeFeedJourney: async (...a: Parameters<typeof prepareV1CompositeFeedJourney>) => prepared ?? prepareV1CompositeFeedJourney(...a) } });
+  t.mock.module(new URL('../../src/create/collateral-purchase.ts', import.meta.url).href, { namedExports: {
+    prepareCollateralPurchase: async ({ firstPriceLamports }: { firstPriceLamports: bigint }) => { reserves.push(firstPriceLamports); throw new Error('purchase boundary'); } } });
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: { body: string }) => {
+    const { id, method, params } = JSON.parse(init.body);
+    const result = await (rpc as Record<string, (...a: unknown[]) => { send: () => Promise<unknown> }>)[method]!(...params).send();
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id, result }, (_, v) => typeof v === 'bigint' ? Number(v) : v), { headers: { 'content-type': 'application/json' } });
+  });
+  const { prepareFeed, prepareStep, planComposite, prepareComposite } = await import(new URL('../../src/create/facade.ts?cost', import.meta.url).href) as typeof import('../../src/create/facade.js');
+  const common = { payer, quote: 'USDC' as const, rpc: 'http://127.0.0.1:1' };
+  const feed = () => prepareFeed({ ...common, ticker: 'SOLX', baseMint: c.baseMint, pools: [pool.pool], recipe: 'default' });
+  const index = () => planComposite({ ...common, ticker: 'PAIR', components: ids.map((feed) => ({ feed, quantity: '1' })) });
+  const zero = await feed(), legacy = await index();
+  assert.deepEqual([zero.maxRefreshFeeLamports, legacy.maxRefreshFeeLamports], [0n, 19n]);
+  new DataView(store.get(registry)!.data.buffer).setUint32(90, 1_000_000, true);
+  await assert.rejects(prepareStep(zero, 0), { code: 'REVIEW_CHANGED' });
+  await assert.rejects(prepareComposite(legacy, 0), { code: 'REVIEW_CHANGED' });
+  assert.deepEqual(reserves, []);
+  const paid = await feed(), pair = await index();
+  assert.deepEqual([paid.maxRefreshFeeLamports, paid.totalLamports - zero.totalLamports], [1_000_000n, 1_000_000n]);
+  assert.deepEqual([pair.maxRefreshFeeLamports, pair.totalLamports - legacy.totalLamports], [2_000_000n, 2_000_000n - 19n]);
+  await assert.rejects(prepareStep(paid, 0), /purchase boundary/);
+  await assert.rejects(prepareComposite(pair, 0), /purchase boundary/);
+  assert.deepEqual(reserves, [1_006_900n, 2_008_400n]);
+  // The merged review already counts the publication in the simulated payer delta.
+  const { compileMimirBetaTransactionV1 } = await import('../../src/beta/transactionV1.js');
+  const transaction = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: addr(90), lastValidBlockHeight: 100n,
+    instructions: [{ programAddress: programId, accounts: [{ address: payer, isSigner: true, isWritable: true }], data: Uint8Array.of(1) }] });
+  for (const p of [paid, pair]) {
+    const cap = p.maxRefreshFeeLamports!, prepare = () => p.kind === 'feed' ? prepareStep(p, 1) : prepareComposite(p, 1);
+    const result = (merged: boolean, fee = cap) => {
+      const step = { transaction, review: { firstPrice: merged ? { instructionCount: 1 } : undefined, simulation: { contextSlot: 1525n },
+        expectedWrites: [{ address: payer, proof: { kind: 'lamports', programDeltaLamports: -4_000_000n - (merged ? fee : 0n) } }] } };
+      return { plan: p, root: p, maxRefreshFeeLamports: fee, next: p.kind === 'feed' ? step : { operationId: 'root', preparedStep: step } };
+    };
+    prepared = result(true);
+    const { review } = await prepare();
+    assert.deepEqual([review.maxRefreshFeeLamports, review.debitLamports - review.networkFeeLamports], [cap, 4_000_000n + cap]);
+    prepared = result(false);
+    const split = await (p.kind === 'feed' ? feed() : index()), step = await prepare();
+    assert.deepEqual(split.steps, [{ kind: 'create', costLamports: step.review.debitLamports },
+      { kind: 'first-price', costLamports: p.kind === 'feed' ? 1_006_900n : 2_008_400n }]);
+    assert.equal(step.remainingFirstPriceLamports, split.steps[1]!.costLamports);
+    assert.equal(step.review.maxRefreshFeeLamports, undefined);
+    prepared = result(true, cap + 1n);
+    await assert.rejects(prepare(), { code: 'REVIEW_CHANGED' });
+  }
+  prepared = undefined;
+  const claim = new Uint8Array(43), enc = getAddressEncoder(), layout = V1.V1Layout;
+  claim.set(new TextEncoder().encode('MIMIRTIK')); claim.set([1, 2, 255], 8); claim.set(enc.encode(paid.feed as Address), 11);
+  const data = firstPriceFeed(paid.feed as Address);
+  data.set(enc.encode(payer), layout.CLASSIC_CREATOR);
+  data.fill(0, layout.CLASSIC_PROOF, layout.CLASSIC_PROOF + layout.PROOF_LEN);
+  store.set((await V1.findMimirV1TickerClaimPda(programId, paid.ticker))[0], { owner: programId, executable: false, data: claim });
+  store.set(paid.feed as Address, { owner: programId, executable: false, data });
+  const retry = await feed();
+  assert.deepEqual([retry.maxRefreshFeeLamports, retry.steps, retry.totalLamports], [1_000_000n, [{ kind: 'first-price', costLamports: 1_006_900n }], 1_006_900n]);
+  store.get(registry)!.owner = TOKEN;
+  await assert.rejects(feed(), { code: 'WRONG_OWNER' });
 });
 
 it('S3 the facade plan reads its tariff from the AdminConfig account, and the split starts on that full-purchase plan', async () => {

@@ -35,7 +35,7 @@ setTimeout(stop, 60_000);
 import { Mimir } from "@quantulabs/mimir-sdk";
 import { readFileSync } from "node:fs";
 const mimir = new Mimir({ wallet: JSON.parse(readFileSync("wallet.json", "utf8")), rpc: process.env.RPC });
-const feed = await mimir.createFeed({ mint: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm" }); // WIF; 2 approvals
+const feed = await mimir.createFeed({ mint: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm" }); // WIF; dryRun.steps is the approval contract
 console.log(feed.ticker, feed.price.price, feed.price.quote);
 ```
 
@@ -59,7 +59,7 @@ const { signature } = await mimir.sendWithFreshPrice("SOL", [yourInstruction]);
 ```
 
 Variants, one line each:
-- **Dry run:** `await mimir.createFeed({ mint, dryRun: true })` returns the steps, the approvals and the full SOL cost; it needs `rpc` but no wallet, and signs nothing.
+- **Dry run:** `await mimir.createFeed({ mint, dryRun: true })` returns `steps` (the approval contract) and the estimated SOL cost (`totalLamports`, excluding the COLA purchase SOL input); it needs `rpc` but no wallet, and signs nothing.
 - **RPC mode:** `new Mimir({ rpc })` reads and finds pools on your RPC only, with zero Mimir API calls.
 - **Server + browser:** the server calls `createFeed({ mint, skipSend: true, payer })` and returns the next unsigned step; the browser signs it with `mimir.sign(step)` and posts it back with `resume` and `signed` (below).
 
@@ -89,11 +89,11 @@ const { signature } = await mimir.sendWithFreshPrice("COLA", [yourInstruction]);
 
 - `mimir.createFeed({ mint })` takes the token's MINT address, never a symbol (symbols are not unique). The ticker comes from the token's verified symbol (first free of `SYMBOL`, `SYMBOL1` … `SYMBOL19`); `ticker` overrides it.
 - Run `createFeed({ mint, dryRun: true })` first and show `plan.steps`, `plan.totalLamports`, `plan.tariffCola` and `plan.warnings` before asking for any approval. It needs `rpc`, not a wallet.
-- Two approvals by default: the COLA purchase (`buy-cola`), then CREATE with the first price (`create+price`). Never merge them.
+- `dryRun.steps` is the approval contract (typically `buy-cola` then `create+price`, or split `create` + `first-price`, or `first-price` alone when resuming an unpriced feed). Never merge `buy-cola` with CREATE.
 - An existing feed for the mint → `FEED_EXISTS` with `error.feeds` (read it with `mimir.price(ticker)`); `variant: "new"` creates another one on purpose.
 - `WALLET_REJECTED` or `PENDING`: call `createFeed` again with `after: error.signatures`: it checks the chain first and reuses the COLA already bought. Never re-sign a `PENDING` step by hand.
 - Server + browser: `createFeed({ mint, skipSend: true, payer })` on the server, `mimir.sign(step)` in the browser, then post `{ resume, signed }` back (docs/CREATE.md).
-- Costs: ticker fee in COLA (base × a multiplier by ticker length, set on chain by the protocol admin in AdminConfig and read at each creation; `dryRun` returns the live `tariffCola`/`totalLamports`), bought with SOL in its own transaction and burned, always in full, locked rent (V1 feeds cannot be closed), network fees. No Mimir fee on the classic first price or refreshes.
+- Costs: ticker fee in COLA (base × a multiplier by ticker length, set on chain by the protocol admin in `AdminConfig` and read at each creation; `dryRun` returns the live `tariffCola`/`totalLamports`/`maxRefreshFeeLamports`), bought with SOL in its own transaction and burned, always in full; locked rent floor (V1 feeds cannot be closed; the original creator can reclaim non-fee excess rent via tag 91); network fees; and the live `Registry` classic refresh fee on publish/first-price (zero under pre-U3 ABI-2 or when the live tariff is zero; live tariff under U3; samples pay zero).
 - Index: `mimir.createIndex({ ticker, components: { MRVL: 1, INTC: 1 } })`, 2 to 5 existing feeds; the activation and price fees come from AdminConfig too (`dryRun` → `activationFeeLamports`).
 - Metadata (display name, image, categories) is managed in the Mimir App: https://app.mimirfeeds.io
 

@@ -13,6 +13,7 @@ import {
   MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS,
   compileMimirBetaTransactionV1,
   isMimirBetaFeeOnlyWalletRewriteV1,
+  sameMimirBetaIntentV1,
   isMimirBetaWalletRewriteV1,
   admitMimirBetaWalletSignedBatchV1,
   admitMimirBetaWalletSignedTransactionV1,
@@ -876,7 +877,10 @@ const rejected: Array<[string, Uint8Array]> = [
   ["removed non-fee config field", rewrite(budgetedMessage, (message) => ({ ...message, configMask: message.configMask & ~0b1000,
     configValues: message.configValues.slice(0, -1) }))],
 ];
+assert.equal(sameMimirBetaIntentV1(solo.serializedMessage, rewrittenMessage), false, "renewal cannot change priority fee");
+assert.equal(sameMimirBetaIntentV1(budgetedMessage, budgetedMessage.slice(1)), false);
 for (const [label, walletMessage] of rejected) {
+  assert.equal(sameMimirBetaIntentV1(budgetedMessage, walletMessage), label === "blockhash", label);
   const reviewed = label === "writable inserted CB key" ? transaction : label === "instruction order" || label === "inserted CB + reordered" ? twoPrograms : budgeted;
   assert.equal(isMimirBetaFeeOnlyWalletRewriteV1(reviewed.serializedMessage, walletMessage), false, label);
   let walletSigned: Uint8Array;

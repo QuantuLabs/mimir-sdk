@@ -31,5 +31,36 @@ assert.equal(await run([{ slot: 600, status: null }]), 'expired', 'absent at the
 let hookAt = -1;
 await assert.rejects(run([{ slot: 400, status: null }, { slot: 600, status: landed }], 0, () => { hookAt = historyReads; throw new Error('hook'); }), /hook/, 'B5 a sent-hook throw is rethrown');
 assert.ok(hookAt === 0 && historyReads >= 2, 'B5 the wait still reaches the outcome after a sent-hook throw');
+// fix6 G2: an answer below the effective minContextSlot (raised by an earlier higher context) is asked again, never returned.
+{
+  let stale = 0; const asked: unknown[] = [];
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => {
+    const body = JSON.parse(init.body), cfg = body.params.at(-1);
+    const reply = (result: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }), { headers: { 'content-type': 'application/json' } });
+    if (cfg?.minContextSlot !== undefined) asked.push([body.method, cfg.minContextSlot]);
+    const slot = cfg?.minContextSlot === 3000 && stale-- > 0 ? 2000 : 3000;
+    if (body.method === 'getLatestBlockhash') return reply({ context: { slot }, value: { blockhash: '1'.repeat(32), lastValidBlockHeight: 1151 } });
+    return reply({ context: { slot }, value: null });
+  }) as never;
+  const r = facadeRpc('http://127.0.0.1:1');
+  await r.getAccountInfo('1'.repeat(32) as never, { encoding: 'base64' }).send();
+  stale = 1;
+  assert.equal((await r.getLatestBlockhash({ commitment: 'finalized' }).send() as { context: { slot: bigint } }).context.slot, 3000n, 'G2 latest below the raised minimum');
+  stale = 1;
+  assert.equal((await r.getAccountInfo('1'.repeat(32) as never, { commitment: 'finalized', encoding: 'base64', minContextSlot: 2000n }).send() as { context: { slot: bigint } }).context.slot, 3000n, 'G2 account below the raised minimum');
+  stale = 99;
+  await assert.rejects(r.getAccountInfo('1'.repeat(32) as never, { encoding: 'base64' }).send(), /Minimum context slot/, 'G2 bounded');
+}
+// fix7 H7: an invalid response context is a retryable RPC error, never a permanent refusal.
+{
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => {
+    const body = JSON.parse(init.body);
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { context: { slot: -1 }, value: null } }), { headers: { 'content-type': 'application/json' } });
+  }) as never;
+  const { MimirError } = await import('../../src/easy/error.js');
+  const e = await facadeRpc('http://127.0.0.1:1').getAccountInfo('1'.repeat(32) as never, { encoding: 'base64' }).send().then(() => undefined, (x) => x);
+  const c = MimirError.from(e);
+  assert.equal(c.code, 'RPC', `H7 code ${c.code}`); assert.equal(c.retry, 'later', 'H7 retryable');
+}
 console.log('submit expiry fence: ok');
 process.exit(0);

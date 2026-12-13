@@ -31,7 +31,7 @@ for (const [name, w] of inputs) {
   assert.ok(await valid(await s.sign(tx)), name);
 }
 const refused = (w: unknown, re: RegExp) => assert.throws(() => normaliseWallet(w), (e: MimirError) => e.code === 'WALLET_UNSUPPORTED' && re.test(e.message) && /useWallet\(\)\.wallet/.test(e.hint));
-refused(standard(['legacy', 0]), /Transaction v1/);
+await assert.rejects(normaliseWallet(standard(['legacy', 0])).sign(tx), (e: MimirError) => e.code === 'WALLET_UNSUPPORTED' && /Transaction v1/.test(e.message));
 refused({ publicKey: kp.publicKey, signTransaction: async () => null }, /legacy adapter/);
 refused({ foo: 1 }, /unknown wallet shape/);
 refused(new Uint8Array(32), /64 bytes/);

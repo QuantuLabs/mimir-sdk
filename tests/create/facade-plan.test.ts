@@ -1,6 +1,8 @@
 // The facade's plan binding: a CREATE rebuilt for another variant than the planned feed is PLAN_STALE before any prompt.
 import assert from 'node:assert/strict';
 import { mock } from 'node:test';
+import type { FeedArgs } from '../../src/create/facade.js';
+import { v1RegistryAccount } from '../helpers/staticConnection.js';
 import * as Discovery from '../../src/create/discovery.js';
 import * as V1Create from '../../src/create/v1-create.js';
 const payer = '6Ba7yenKXHuauCn451XN8UotWgKtZyvxPMFwcPZza2Kz', other = 'So11111111111111111111111111111111111111112';
@@ -24,17 +26,18 @@ const pair = await createKeyPairFromPrivateKeyBytes(new Uint8Array(32).fill(3)),
 const transaction = await compileMimirBetaTransactionV1({ feePayer: await signer, recentBlockhash: '11111111111111111111111111111111', lastValidBlockHeight: 9n,
   instructions: [{ programAddress: other as never, accounts: [{ address: await signer, isSigner: true, isWritable: true }], data: Uint8Array.of(1) }] });
 Object.assign(built, { plan: { feedId: other, feed: payer }, next: { transaction, reviewHash: 'h', review: { firstPrice: { instructionCount: 1 }, expectedWrites: [], simulation: { contextSlot: 1n, unitsConsumed: 1n } } } });
-const saved = globalThis.Buffer, fetched = globalThis.fetch; delete (globalThis as { Buffer?: unknown }).Buffer;
+const saved = globalThis.Buffer, fetched = globalThis.fetch, headers = new Headers(); delete (globalThis as { Buffer?: unknown }).Buffer;
 globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
   const body = JSON.parse(init.body);
   if (body.method !== 'getFeeForMessage') throw new Error('offline');
   const text = JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { context: { slot: 1 }, value: 5000 } });
-  return { ok: true, status: 200, headers: new Headers(), text: async () => text, json: async () => JSON.parse(text) };
+  return { ok: true, status: 200, headers, text: async () => text, json: async () => JSON.parse(text) };
 }) as unknown as typeof fetch;
 const receipt = await createFeed({ ...(plan as object), args: { ...(plan as { args: object }).args, payer: await signer } } as never, { sign: await keyPairSigner(pair) })
   .finally(() => { globalThis.Buffer = saved; globalThis.fetch = fetched; });
-assert.equal(receipt.state, 'pending');
-assert.match(String((receipt.error?.cause as Error)?.message ?? receipt.error?.message), /offline|outcome unknown/);
+assert.equal(receipt.state, 'failed');
+assert.match(String((receipt.error?.cause as Error)?.message ?? receipt.error?.message), /offline/);
+assert.equal(receipt.error?.code, 'RPC');
 console.log('create facade browser globals: ok');
 
 // Blocker 9: the payer's own claimed feed without a price resumes as [first-price]; anyone else's claim stays TICKER_TAKEN.
@@ -47,14 +50,38 @@ const unpriced = (creator: string) => { const b = new Uint8Array(readFileSync('t
   b.set(enc.encode(mine as never), 48); b.set(enc.encode(creator as never), K.CLASSIC_OWNER + C.OWNER_CLASSIC_CREATOR); b.fill(0, K.CLASSIC_PROOF, K.CLASSIC_PROOF + K.PROOF_LEN); return b; };
 const claimBytes = new Uint8Array(43); claimBytes.set(new TextEncoder().encode('MIMIRTIK')); claimBytes.set([1, 2, 255], 8); claimBytes.set(enc.encode(mine as never), 11);
 const account = (data: Uint8Array) => ({ owner: 'hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR', executable: false, lamports: 1, rentEpoch: 0, space: data.length, data: [Buffer.from(data).toString('base64'), 'base64'] });
-const resume = async (creator: string) => {
-  globalThis.fetch = (async (_u: unknown, init: { body: string }) => { const { id, params } = JSON.parse(init.body);
-    return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 1 }, value: account(params[0] === mine ? unpriced(creator) : claimBytes) } }); }) as never;
-  return prepareFeed({ payer, ticker: 'ABC', baseMint: other, quote: 'USDC', pools: [other], recipe: 'native-bounded', rpc: 'http://127.0.0.1:1' }).finally(() => { globalThis.fetch = fetched; });
+const resume = async (creator: string, fee = 0, require?: FeedArgs['require'], data = unpriced(creator), ticker = 'ABC') => {
+  const claim = claimBytes.slice();
+  claim.set(data.subarray(C.PREFIX_SELF_ADDRESS, C.PREFIX_SELF_ADDRESS + 32), 11);
+  let reads = 0;
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => { const { id, method, params } = JSON.parse(init.body);
+    reads++;
+    const value = method === 'getMultipleAccounts' ? [account(data), account(Buffer.from(v1RegistryAccount(fee).data, 'base64'))].slice(0, params[0].length) : account(claim);
+    return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 460423183 }, value } }); }) as never;
+  return prepareFeed({ payer, ticker, baseMint: other, quote: 'USDC', pools: [other], recipe: 'native-bounded', require, rpc: 'http://127.0.0.1:1' })
+    .finally(() => { globalThis.fetch = fetched; if (!require) assert.equal(reads, 2); });
 };
 const resumed = await resume(payer);
 assert.deepEqual([resumed.feed, resumed.steps.map((s) => s.kind)], [mine, ['first-price']]);
+assert.equal(resumed.maxRefreshFeeLamports, 0n);
+assert.equal((await resume(payer, 7)).totalLamports, resumed.totalLamports + 7n);
 await assert.rejects(resume(other), (e: { code?: string }) => e.code === 'TICKER_TAKEN');
+await assert.rejects(resume(payer, 7, 'market-grade'), { code: 'NO_POOL' });
+await assert.rejects(resume(payer, 7, { minScore: 101 }), { code: 'NO_POOL' });
+
+// Captured SOL/USDC with no valid proof. The sealed native DLMM scores 25 at its ring slot.
+const capture = JSON.parse(readFileSync('tests/fixtures/hbyr/accounts.json', 'utf8'));
+const bounded = Uint8Array.from(Buffer.from(capture.accounts['F5fXuWuVFwBF3eBVtFkxXS5PMY651uVQ1bL4W4mse5Qj'].data, 'base64'));
+bounded.set(enc.encode(payer as never), K.CLASSIC_OWNER + C.OWNER_CLASSIC_CREATOR);
+bounded.fill(0, K.CLASSIC_PROOF, K.CLASSIC_PROOF + K.PROOF_LEN);
+const qualified = await resume(payer, 7, { marketGrade: true, minScore: 25 }, bounded, 'SOL');
+assert.deepEqual(qualified.steps.map((s) => s.kind), ['first-price']);
+await assert.rejects(resume(payer, 7, { minScore: 26 }, bounded, 'SOL'), { code: 'NO_POOL' });
+await assert.rejects(resume(payer, 7, 'market-grade', bounded, 'ABC'), { code: 'NO_POOL' });
+bounded[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_VISIBLE_SPOT;
+await assert.rejects(resume(payer, 7, 'market-grade', bounded, 'SOL'), { code: 'NO_POOL' });
+bounded.fill(0, K.CLASSIC_ROWS + C.ROW_RING + K.RING_OFFSET_COMPLETED_MIN_DEPTH_TO_50BPS_NATIVE, K.CLASSIC_ROWS + C.ROW_RING + K.RING_OFFSET_COMPLETED_MIN_DEPTH_TO_50BPS_NATIVE + 16);
+await assert.rejects(resume(payer, 7, { minScore: 0 }, bounded, 'SOL'), { code: 'NO_POOL' });
 console.log('create facade resume: ok');
 
 // The base mint (So11…, an SPL mint) and its pool (the same address here): both hold the mint's key.
@@ -62,11 +89,14 @@ const mintRead = (body: string) => { const { id, params } = JSON.parse(body), d 
   return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 1 }, value: params[0].map(() => ({ ...account(d), owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' })) } }); };
 
 // Blocker 10: a creation that burns no COLA (one-character ticker, tariff 0) plans CREATE alone, no purchase and no refusal.
-globalThis.fetch = (async (_u: unknown, init: { body: string }) => JSON.parse(init.body).method === 'getMultipleAccounts' ? mintRead(init.body)
-  : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: JSON.parse(init.body).method === 'getFeeForMessage' ? 5000 : null } })) as never;
-const oneChar = await prepareFeed({ payer, ticker: 'a', baseMint: other, quote: 'USDC', pools: [other], recipe: 'native-bounded', rpc: 'http://127.0.0.1:1' })
-  .finally(() => { globalThis.fetch = fetched; });
-assert.deepEqual([oneChar.ticker, oneChar.feed, oneChar.feedId, oneChar.steps.map((s) => s.kind), oneChar.tariffColaRaw, oneChar.tariffCola], ['A', built.plan.feed, built.plan.feedId, ['create+price'], 0n, '0']);
+// Dust SOL on an unclaimed ticker claim PDA (System-owned, 0 bytes) is treated as unclaimed, not ACCOUNT_MALFORMED.
+for (const claimValue of [null, { ...account(new Uint8Array(0)), owner: '11111111111111111111111111111111' }]) {
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => JSON.parse(init.body).method === 'getMultipleAccounts' ? mintRead(init.body)
+    : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: JSON.parse(init.body).method === 'getFeeForMessage' ? 5000 : claimValue } })) as never;
+  const oneChar = await prepareFeed({ payer, ticker: 'a', baseMint: other, quote: 'USDC', pools: [other], recipe: 'native-bounded', rpc: 'http://127.0.0.1:1' })
+    .finally(() => { globalThis.fetch = fetched; });
+  assert.deepEqual([oneChar.ticker, oneChar.feed, oneChar.feedId, oneChar.steps.map((s) => s.kind), oneChar.tariffColaRaw, oneChar.tariffCola], ['A', built.plan.feed, built.plan.feedId, ['create+price'], 0n, '0']);
+}
 console.log('create facade one-char: ok');
 
 // The post-send wait rides out a 429 burst (Retry-After honoured) and still finalizes; the plan carries no RPC URL.
@@ -78,6 +108,7 @@ assert.doesNotMatch(JSON.stringify(planned, (_k, v) => typeof v === 'bigint' ? S
 let limited = 0;
 globalThis.fetch = (async (_u: unknown, init: { body: string }) => {
   const { id, method } = JSON.parse(init.body);
+  if (method === 'simulateTransaction') return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 9 }, value: { err: null } } });
   if (method === 'sendTransaction') return Response.json({ jsonrpc: '2.0', id, result: '1'.repeat(64) });
   if (method === 'getSignatureStatuses' && limited++ < 3) return new Response('busy', { status: 429, headers: { 'retry-after': '1' } });
   if (method === 'getSignatureStatuses') return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 9 }, value: [{ slot: 9, err: null, confirmationStatus: 'finalized', confirmations: null }] } });

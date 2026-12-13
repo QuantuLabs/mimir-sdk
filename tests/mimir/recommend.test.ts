@@ -29,12 +29,12 @@ assert.ok(gaps.some((g) => g < 5) && gaps.some((g) => g >= 5), `both sides of th
 assert.equal(recommend([sol(10n ** 12n)], { usdcMint: USDC_MINT }), null, 'SOL depth unknown without the SOL price');
 assert.equal(recommend([], { usdcMint: USDC_MINT }), null);
 assert.deepEqual(recommend([usdc], { usdcMint: USDC_MINT, require: 'market-grade' })?.choices, { U1: { recipe: 'native-bounded', routeable: false } }, 'a single CPMM pool, native-bounded by default, is market-grade');
-// Default recipes after U2: native-bounded on Raydium CLMM, Meteora DLMM (quiet bit) and Raydium CPMM; Default elsewhere.
+// Ordinary DLMM stays on Default so quiet pools can still publish. Native is an explicit choice.
 const [dlmm, cpmm, clmm] = [3, 2, 1].map((t) => pool(`A${t}`, t === 3 ? 'meteora-dlmm' : t === 2 ? 'raydium-cpmm' : 'raydium-clmm', USDC_MINT, 20_000n * 10n ** 6n, t));
 const native = { recipe: 'native-bounded', routeable: false };
-assert.deepEqual([autoChoice(dlmm), autoChoice(cpmm), autoChoice(clmm)], [native, native, native], 'CLMM/CPMM/DLMM: native-bounded:direct');
+assert.deepEqual([autoChoice(dlmm), autoChoice(cpmm), autoChoice(clmm)], [null, native, native], 'DLMM Default, CPMM and CLMM native-bounded:direct');
 assert.equal(autoChoice(sol(1n)), null, 'Orca: Default');
-assert.deepEqual(recommend([dlmm], { usdcMint: USDC_MINT })!.choices, { A3: native }, 'a DLMM pick seals native-bounded');
+assert.deepEqual(recommend([dlmm], { usdcMint: USDC_MINT })!.choices, {}, 'ordinary DLMM uses Default');
 assert.deepEqual(recommend([clmm], { usdcMint: USDC_MINT })!.choices, { A1: { recipe: 'native-bounded', routeable: false } });
 assert.deepEqual([scoreInput(dlmm, null, USDC_MINT).adapterType, scoreInput(clmm, autoChoice(clmm), USDC_MINT).mode], [3, 2], 'scoreInput passes the adapter type');
 assert.equal(recommend([usdc], { usdcMint: USDC_MINT, require: { minScore: 101 } }), null);
