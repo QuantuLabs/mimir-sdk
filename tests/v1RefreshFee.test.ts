@@ -83,10 +83,11 @@ const SYSTEM = "11111111111111111111111111111111";
   assertMimirV1ReclaimNotBatched([c, { ...fee, programAddress: key(9), accounts: fee.accounts.map((m) => ({ ...m, isWritable: false })) }]);
 }
 
-// Tag 87 cap: AdminConfig fee at registry fee 0, else base × embedded rows.
+// Tag 87 cap: zero without an embedded row, else AdminConfig fee at registry fee 0, else base × embedded rows.
 assert.equal(mimirV1CompositeRefreshFeeCap({ compositeRefreshFeeLamports: 20_000n, classicRefreshFeeLamports: 0, embeddedRows: 5 }), 20_000n);
 assert.equal(mimirV1CompositeRefreshFeeCap({ compositeRefreshFeeLamports: 20_000n, classicRefreshFeeLamports: 5_000, embeddedRows: 5 }), 25_000n);
 assert.equal(mimirV1CompositeRefreshFeeCap({ compositeRefreshFeeLamports: 20_000n, classicRefreshFeeLamports: 5_000, embeddedRows: 0 }), 0n);
+assert.equal(mimirV1CompositeRefreshFeeCap({ compositeRefreshFeeLamports: 20_000n, classicRefreshFeeLamports: 0, embeddedRows: 0 }), 0n);
 
 // Preparers re-read the registry on every build: the tail and the cap follow the fee, and vanish at fee 0 (rollback precondition).
 {

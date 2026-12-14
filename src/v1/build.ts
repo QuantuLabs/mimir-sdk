@@ -387,7 +387,7 @@ export function buildMimirV1SetPauseInstruction(a: Readonly<{ programId: Address
  * fee × the composite's embedded rows (a mode-7 child row counts 0, the converter never counts).
  */
 export function mimirV1CompositeRefreshFeeCap(a: Readonly<{ compositeRefreshFeeLamports: bigint; classicRefreshFeeLamports: number; embeddedRows: number }>): bigint {
-  return a.classicRefreshFeeLamports === 0 ? a.compositeRefreshFeeLamports : BigInt(a.classicRefreshFeeLamports) * BigInt(a.embeddedRows);
+  return a.embeddedRows === 0 ? 0n : a.classicRefreshFeeLamports === 0 ? a.compositeRefreshFeeLamports : BigInt(a.classicRefreshFeeLamports) * BigInt(a.embeddedRows);
 }
 
 // ---- tag89 / tag87 refresh metas on the V1 accounts (SPEC §4.4; data as 9bea223) ----
