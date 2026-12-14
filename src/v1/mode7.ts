@@ -19,6 +19,9 @@ import {
 const WSOL = "So11111111111111111111111111111111111111112" as Address;
 /** Default `max_component_snapshot_age_slots` (K) of a mode-7 index: a child snapshot older than K slots makes its row not ready. */
 export const MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS = 64;
+/** Default index-level caps on a component's confidence interval and on its own spread, in bps. */
+export const MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_CONFIDENCE_BPS = 1_000;
+export const MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_DISPERSION_BPS = 2_000;
 
 export interface MimirV1Mode7Child {
   /** The child V1 Classic feed account. */
@@ -115,7 +118,8 @@ export async function planMimirV1Mode7CompositeCreation(a: Mode7CreationArgs): P
     colaAmountRaw, admin,
     params: { ticker: a.ticker, priceExponent: a.priceExponent, riskTier: 0, routeabilityCap: 4, quoteMint: a.quoteMint,
       maxSnapshotAgeSlots: a.maxSnapshotAgeSlots ?? 150, maxComponentSnapshotAgeSlots: a.maxComponentSnapshotAgeSlots ?? MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS,
-      maxComponentConfidenceBps: a.maxComponentConfidenceBps ?? 1_000, maxComponentDispersionBps: a.maxComponentDispersionBps ?? 2_000,
+      maxComponentConfidenceBps: a.maxComponentConfidenceBps ?? MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_CONFIDENCE_BPS,
+      maxComponentDispersionBps: a.maxComponentDispersionBps ?? MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_DISPERSION_BPS,
       components },
     // This builder flag only grants write access. Tag 95 decides F2 consumption at the execution slot.
     children: kids.map((k) => ({ feed: k.feed, ...(foreign(k) ? { ownerDestination: k.owner } : { f2CreditConsumed: k.decoded.header.f2Credit === K.F2_CREDIT_AVAILABLE }) })),

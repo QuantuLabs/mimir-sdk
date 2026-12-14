@@ -146,4 +146,9 @@ const sent = (await post({ mint: WIF_MINT, skipSend: true, payer: browser.addres
 const twice = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...one, after: [kid, sent] }, signed: signedKid });
 assert.deepEqual([twice.step.kind, twice.after.filter((r: { signature: string }) => r.signature === sent.signature).length], ['first-price', 1], 'a submitted receipt already in after counts once');
 groups = 0; unpriced = false;
+// A refusal on the first call (no receipt yet) leaves as thrown: an existing feed keeps its `feeds`.
+created = true;
+const exists = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address }).catch((e: MimirError) => e) as MimirError;
+assert.deepEqual([exists.code, exists.feeds, exists.signatures], ['FEED_EXISTS', [{ feed: FEED, ticker: 'WIF', quote: 'USDC' }], undefined], 'a first-call refusal keeps its feeds');
+created = false;
 console.log('mimir server split: ok');

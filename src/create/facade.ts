@@ -16,10 +16,10 @@ import { createMimirBetaStageReceipt, type MimirBetaExpectedWrite, type MimirBet
 import { buildMimirBetaComputeUnitLimitInstruction } from '../beta/liveAbi.js';
 import { isMimirClassicIntervalRecipe, type MimirClassicRowRecipe } from '../beta/live.js';
 import type { MimirBetaEligiblePool } from '../beta/discovery.js';
-import { deriveMimirV1ClassicFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, mimirV1CompositeRefreshFeeCap } from '../v1/build.js';
+import { deriveMimirV1ClassicFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, mimirV1CompositeRefreshFeeCap, planMimirV1ChildFirstRefresh } from '../v1/build.js';
 import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
 import { mimirV1Mode7ChildRefusal } from '../v1/mode7.js';
-import { planMimirV1ChildFirstRefresh } from '../v1/build.js';
+import { MIMIR_FUSED_CLASSIC_TAG } from '../beta/classicExecution.js';
 import { compositeFit, prepareV1SimpleFeed, prepareV1CompositeFeedJourney, observeV1Operation, type V1CreationDependencies } from './v1-create.js';
 import { prepareCollateralPurchase } from './collateral-purchase.js';
 import { quoteTxV1Fee } from './txv1-fee.js';
@@ -474,7 +474,7 @@ async function firstPriceStep(c: { rpc: Rpc; rpcUrl: string }, plan: { feed: str
   const full = await refreshInstructions(plan.feed, { rpc: c.rpcUrl, payer: plan.args.payer });
   if ((full.pre?.length ?? 0) !== group.of) fail('PLAN_STALE', `${plan.ticker}: its first price now needs ${(full.pre?.length ?? 0) + 1} transactions; plan again`, undefined, 'later');
   const refresh = kind === 'child-price' ? { instructions: full.pre![group.at]!, refreshFeeLamports: full.preRefreshFeeLamports![group.at]!, computeUnitLimit: 1_400_000 } : full;
-  const checked = kind === 'child-price' ? refresh.instructions.flatMap((ix) => ix.data[0] === 89 ? [ix.accounts[0]!.address as string] : []) : [plan.feed];
+  const checked = kind === 'child-price' ? refresh.instructions.flatMap((ix) => ix.data[0] === MIMIR_FUSED_CLASSIC_TAG ? [ix.accounts[0]!.address as string] : []) : [plan.feed];
   const maxRefreshFeeLamports = refresh.refreshFeeLamports ?? 0n;
   const block = (await c.rpc.getLatestBlockhash({ commitment: 'confirmed' }).send()).value;
   const compile = (cu: number) => compileMimirBetaTransactionV1({ feePayer: plan.args.payer as Address, recentBlockhash: block.blockhash,

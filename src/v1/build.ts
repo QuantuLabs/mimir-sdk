@@ -383,8 +383,8 @@ export function buildMimirV1SetPauseInstruction(a: Readonly<{ programId: Address
 }
 
 /**
- * Tag87 payer cap (`max_refresh_fee_lamports`): the AdminConfig composite fee while the registry classic fee is 0, else the classic
- * fee × the composite's embedded rows (a mode-7 child row counts 0, the converter never counts).
+ * Tag87 payer cap (`max_refresh_fee_lamports`): 0 for a composite without an embedded row; else the AdminConfig composite fee while the
+ * registry classic fee is 0, else the classic fee × the composite's embedded rows (a mode-7 child row counts 0, the converter never counts).
  */
 export function mimirV1CompositeRefreshFeeCap(a: Readonly<{ compositeRefreshFeeLamports: bigint; classicRefreshFeeLamports: number; embeddedRows: number }>): bigint {
   return a.embeddedRows === 0 ? 0n : a.classicRefreshFeeLamports === 0 ? a.compositeRefreshFeeLamports : BigInt(a.classicRefreshFeeLamports) * BigInt(a.embeddedRows);

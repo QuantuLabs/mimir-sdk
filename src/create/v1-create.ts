@@ -6,7 +6,8 @@ import { findMimirV1SolFeedPda, planMimirV1CompositeCreationFromFeeds, mimirV1Co
 import { prepareMimirV1ClassicCreation } from '../v1/definition.js';
 import * as V1Layout from '../v1/layout/index.js';
 import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
-import { mimirV1ClassicPublishedQuote, mimirV1Mode7ChildRefusal, MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS } from '../v1/mode7.js';
+import { mimirV1ClassicPublishedQuote, mimirV1Mode7ChildRefusal, MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_CONFIDENCE_BPS, MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_DISPERSION_BPS,
+  MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS } from '../v1/mode7.js';
 import { authenticateMimirBetaReviewedStep, createDraftHash, type MimirBetaProvenObservation, type MimirBetaPreparedCreation, type MimirBetaStageReceipt } from '../beta/review.js';
 import { canonicalizeMimirBetaCompositeComponents } from '../beta/abi.js';
 import { compileMimirBetaTransactionV1, MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS } from '../beta/transactionV1.js';
@@ -693,7 +694,8 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
   const auto = quality.rows.length ? mimirAutoCompositePolicy({ rows: quality.rows, ...(quality.converter ? { converter: quality.converter } : {}), slotMs, priceExponent: args.policy.priceExponent }) : undefined;
   const policy = !mode7 ? auto!.policy : { priceExponent: args.policy.priceExponent, maxSnapshotAgeSlots: mimirAgeSlots(slotMs),
     maxComponentSnapshotAgeSlots: Math.max(MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS, auto?.policy.maxComponentSnapshotAgeSlots ?? 0),
-    maxComponentConfidenceBps: Math.max(1_000, auto?.policy.maxComponentConfidenceBps ?? 0), maxComponentDispersionBps: Math.max(2_000, auto?.policy.maxComponentDispersionBps ?? 0) };
+    maxComponentConfidenceBps: Math.max(MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_CONFIDENCE_BPS, auto?.policy.maxComponentConfidenceBps ?? 0),
+    maxComponentDispersionBps: Math.max(MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_DISPERSION_BPS, auto?.policy.maxComponentDispersionBps ?? 0) };
   const widenedBy = auto?.widenedBy ?? [];
   const decimals = account(colaMint)?.data[44] ?? (() => { throw new Error('COLA mint missing'); })();
   const owners = records.map((record, i) => {
