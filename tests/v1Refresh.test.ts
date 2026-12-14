@@ -140,7 +140,7 @@ for (const name of names) {
     [f.request.payer, true, true], [composite, false, true], [registry, false, false], [admin, false, false],
     [treasury, false, true], ["11111111111111111111111111111111", false, false]], "all-child current tag87 fixed metas");
   assert.deepEqual(allChild.instruction.accounts.slice(6).map((m) => m.address), children, "all-child vectors come from the combined final account");
-  assert.equal(allChild.refreshFeeLamports, 33_000n, "zero planned rows still use final AdminConfig");
+  assert.equal(allChild.refreshFeeLamports, 0n, "an all-child index pays no index fee");
 }
 
 // A mode-3 DAMM interval with an empty history can start warming up.
