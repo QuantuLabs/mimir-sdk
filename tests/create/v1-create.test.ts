@@ -18,13 +18,15 @@ import { withReadyNativeHistory } from '../fixtures/nativeReadyHistory.js';
 import { SolCreationContext } from '../../src/create/creation-context.js';
 import { USDC_QUOTE_MINT } from '../../src/create/helpers.js';
 import { MEDIA_MEMO_PROGRAM } from '../../src/create/helpers.js';
+import { ADMIN_CONFIG_OFFSETS } from '../../src/constants.js';
 import { firstPriceComposite, freshFirstPrice, slotSamples } from './first-price-sim.js';
 
 const seen = { classic: [] as { recipes?: unknown; temporalMode?: unknown }[], composite: undefined as ((data: Uint8Array) => unknown) | undefined, rows: undefined as number | undefined };
 let next = 1;
-const rowVectors = async (rows: readonly { descriptor: { externalWidth: number } }[]) =>
+const vectorOpts: ({ dlmmOptionalNeighbours?: boolean } | undefined)[] = [];
+const rowVectors = async (rows: readonly { descriptor: { externalWidth: number } }[], _m?: unknown, o?: { dlmmOptionalNeighbours?: boolean }) => (vectorOpts.push(o),
   rows.map((r) => Array.from({ length: r.descriptor.externalWidth }, () => {
-    const b = new Uint8Array(32); new DataView(b.buffer).setUint32(0, next++); b[31] = 9; return getAddressDecoder().decode(b); }));
+    const b = new Uint8Array(32); new DataView(b.buffer).setUint32(0, next++); b[31] = 9; return getAddressDecoder().decode(b); })));
 /** The app spied on its `beta` module; here the moved code's review and receipt-chain imports delegate to this object. */
 const review = { ...Reconciliation, ...BetaReview, prepareReview: tightReview };
 type AnyFn = (...a: any[]) => any;
@@ -649,6 +651,8 @@ async function multiRow(decimals?: number) {
 
 it('an index over multi-row classics: draft and journey CREATE equal planMimirV1Mode7CompositeCreation, first price never merged', async () => {
   const { store, feeds, rpc, quoteMint, input } = await multiRow();
+  const [admin] = await V1.findMimirV1AdminConfigPda(programId);
+  new DataView(store.get(admin)!.data.buffer, store.get(admin)!.data.byteOffset).setBigUint64(ADMIN_CONFIG_OFFSETS.compositeRefreshFeeLamports, 20_000n, true);
   const d = await draftV1Composite(deps(rpc), input as never);
   const plan = await V1.planMimirV1Mode7CompositeCreation({ programId, payer, ticker: 'MULTI', quoteMint,
     read: async (a) => store.get(a)?.data ?? null, children: feeds.map((feed) => ({ feed, quantityX64: 1n << 64n })), ...d.policy });
@@ -670,6 +674,7 @@ it('a multi-row index: compositeFit counts the refresh keys with each snapshot c
   const { feeds, rpc, input } = await multiRow();
   const d = await draftV1Composite(deps(rpc), input as never);
   const refresh = (await d.gate()).refresh;
+  expect(vectorOpts.at(-1)?.dlmmOptionalNeighbours).toBe(undefined);
   expect(refresh.accounts.slice(-feeds.length).map((m) => m.address).sort()).toEqual([...feeds].sort());
   const fit = await compositeFit(deps(rpc), input as never);
   expect(fit.mode).toBe('split');
@@ -703,7 +708,10 @@ async function orcaPair(colaAt?: 'base' | 'quote') {
 
 it('an all-one-row index of two Orca children sharing their mints drafts', async () => {
   const { rpc, input } = await orcaPair();
-  expect((await draftV1Composite(deps(rpc), input as never)).mode7).toBe(false);
+  const d = await draftV1Composite(deps(rpc), input as never);
+  expect(d.mode7).toBe(false);
+  await d.gate();
+  expect(vectorOpts.at(-1)?.dlmmOptionalNeighbours).toBe(false);
 });
 
 it('an index whose Orca child has the COLA mint as a mint drafts', async () => {

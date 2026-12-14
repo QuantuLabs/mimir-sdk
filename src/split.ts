@@ -56,7 +56,7 @@ export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, pl
       if (sent.outcome !== "confirmed") throw new MimirError(sent.outcome === "expired" ? "EXPIRED" : "RPC", `${kind} ${signature} ${sent.outcome}`, sent.outcome === "expired" ? "now" : "later", { signatures });
       slot = sent.slot;
     }
-    after.push({ kind, signature, slot: String(slot) });
+    if (!after.some((r) => r.signature === signature)) after.push({ kind, signature, slot: String(slot) });
     if (buy) bought = true;
   }
   const feed = args.resume?.state === "sign" ? args.resume.step.feed : args.resume?.state === "ready" ? args.resume.feed : null;
@@ -66,6 +66,6 @@ export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, pl
     return { state: "ready", ticker: price.ticker!, feed, price: JSON.parse(JSON.stringify(price, (_k, v) => (typeof v === "bigint" ? v.toString() : v))), signatures: after, cost: { sol: "0" }, after, ...reduced(args.resume?.warnings) };
   }
   try { return await next(await plan(payer)); } catch (e) {
-    throw e instanceof MimirError && !e.signatures?.length && kept(after).length ? new MimirError(e.code, e.message, e.retry, { hint: e.hint, cause: e.cause ?? e, signatures: kept(after) }) : e;
+    throw e instanceof MimirError && !e.signatures?.length ? new MimirError(e.code, e.message, e.retry, { hint: e.hint, cause: e.cause ?? e, signatures: kept(after) }) : e;
   }
 }

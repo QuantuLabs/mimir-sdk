@@ -138,5 +138,12 @@ await assert.rejects(post({ mint: WIF_MINT, skipSend: true, payer: browser.addre
 prepareFails = true;
 const failed = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, after: [kid, { kind: 'create', signature: 'made2', slot: '4' }] }).catch((e: MimirError) => e) as MimirError;
 assert.deepEqual([failed.code, failed.signatures?.map((s) => s.kind)], ['RPC', ['create']], 'an error hands back no child-price receipt');
-prepareFails = false; groups = 0; unpriced = false;
+const bare = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, after: [kid] }).catch((e: MimirError) => e) as MimirError;
+assert.deepEqual([bare.code, bare.signatures], ['RPC', []], 'an error with only child-price receipts hands back an empty list');
+prepareFails = false;
+const one = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, after: [kid] }), signedKid = await browser.sign(one.step);
+const sent = (await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: one, signed: signedKid })).after.at(-1);
+const twice = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...one, after: [kid, sent] }, signed: signedKid });
+assert.deepEqual([twice.step.kind, twice.after.filter((r: { signature: string }) => r.signature === sent.signature).length], ['first-price', 1], 'a submitted receipt already in after counts once');
+groups = 0; unpriced = false;
 console.log('mimir server split: ok');

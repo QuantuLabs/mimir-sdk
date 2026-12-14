@@ -513,7 +513,7 @@ async function continueSession(host: SessionHost, rec: SessionRecord, live: bool
   const planned = { current: plan };
   let first: Plan | undefined = plan;
   const sign: Facade.SignStep = async (step) => {
-    const p = reviewedPlan(rec, planned.current, step), cost = p.steps.find((x) => x.kind === step.kind)?.costLamports ?? step.review.debitLamports;
+    const p = reviewedPlan(rec, planned.current, step), cost = (p.steps[step.index]?.kind === step.kind ? p.steps[step.index] : p.steps.find((x) => x.kind === step.kind))?.costLamports ?? step.review.debitLamports;
     const reserve = rent0 + big(rec.firstTransfer) + RETURN_FEE;
     const shortfall = step.kind === "buy-cola" ? p.tariffColaRaw - await colaBalance(rpc, rec) : 0n;
     if (step.kind === "buy-cola" && shortfall <= 0n) throw new MimirError("PENDING", "the session already holds the tariff's COLA; nothing was signed", "later");

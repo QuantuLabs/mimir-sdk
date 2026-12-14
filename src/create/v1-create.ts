@@ -470,7 +470,7 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
   if (!deps.rowVectors) throw new Error('Price refresh is not available');
   const rows = a.feeds.map((f) => f.rows[0]!), converterRows = a.converter?.rows ?? [];
   const vectors = await deps.rowVectors([...rows, ...converterRows] as never, [...a.feeds.map((f) => f.memberships[0]!), ...(a.converter?.memberships ?? [])] as never,
-    { dlmmOptionalNeighbours: false, cluster: deps.deployment.cluster === 'mainnet-beta' ? 'mainnet' : deps.deployment.cluster, commitment: 'confirmed' });
+    { ...(a.children.length ? {} : { dlmmOptionalNeighbours: false }), cluster: deps.deployment.cluster === 'mainnet-beta' ? 'mainnet' : deps.deployment.cluster, commitment: 'confirmed' });
   // The first price of such an index follows its children in its own transaction: only the key set of its refresh is measured here; this instruction is never sent.
   if (a.children.length) return Object.assign(async (): Promise<FirstPrice | void> => undefined, { refresh: { programAddress: programOf(deps), data: new Uint8Array(),
     accounts: [a.composite, a.registry, a.adminConfig, a.admin.feeTreasury, MIMIR_BETA_SYSTEM_PROGRAM_ID, ...vectors.flat(), ...a.children,
