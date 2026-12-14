@@ -31,6 +31,8 @@ import { CREATE_COMPUTE_UNIT_LIMIT, classicLiveGap, liveGapRefusal, mediaMemoIns
   resolveV1Owner, toleranceLine, toleranceOf, venueLabel } from './helpers.js';
 import { decodeMimirBetaTicker } from '../beta/abi.js';
 import { MIMIR_PARAM_BOUNDS } from '../beta/params.js';
+import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from '../beta/deployment.js';
+import { MIMIR_INSTRUCTIONS_SYSVAR_ID } from '../beta/compositeExecution.js';
 import type { mimirV1RowVectors } from '../v1/refresh.js';
 
 type Review = Parameters<typeof prepareReview>[0];
@@ -470,16 +472,16 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
   const rows = a.feeds.map((f) => f.rows[0]!), converterRows = a.converter?.rows ?? [];
   const vectors = await deps.rowVectors([...rows, ...converterRows] as never, [...a.feeds.map((f) => f.memberships[0]!), ...(a.converter?.memberships ?? [])] as never,
     { dlmmOptionalNeighbours: false, cluster: deps.deployment.cluster === 'mainnet-beta' ? 'mainnet' : deps.deployment.cluster, commitment: 'confirmed' });
-  const meta = (address: Address, isWritable = false, isSigner = false) => ({ address, isSigner, isWritable });
-  const refresh = !rows.length ? { programAddress: programOf(deps), data: new Uint8Array(), accounts: [meta(args.authority, true, true), meta(a.composite, true), meta(a.registry),
-    meta(a.adminConfig), meta(a.admin.feeTreasury, true), meta('11111111111111111111111111111111' as Address), ...vectors.flat().map((x) => meta(x))] } : buildMimirV1FusedCompositeRefreshInstruction({ programId: programOf(deps), payer: args.authority, composite: a.composite, registry: a.registry,
+  // The first price of such an index follows its children in its own transaction: only the key set of its refresh is measured here; this instruction is never sent.
+  if (a.children.length) return Object.assign(async (): Promise<FirstPrice | void> => undefined, { refresh: { programAddress: programOf(deps), data: new Uint8Array(),
+    accounts: [a.composite, a.registry, a.adminConfig, a.admin.feeTreasury, MIMIR_BETA_SYSTEM_PROGRAM_ID, ...vectors.flat(), ...a.children,
+      ...([...rows, ...converterRows].some((r) => r.descriptor.requiresIxSysvar === 1) ? [MIMIR_INSTRUCTIONS_SYSVAR_ID] : [])].map((address) => ({ address, isSigner: false, isWritable: false })) } });
+  const refresh = buildMimirV1FusedCompositeRefreshInstruction({ programId: programOf(deps), payer: args.authority, composite: a.composite, registry: a.registry,
     adminConfig: a.adminConfig, treasury: a.admin.feeTreasury, decoded: { rows, converter: a.converter ? { rows: converterRows } : null },
     componentAccounts: vectors.slice(0, rows.length), converterAccounts: vectors.slice(rows.length),
     request: { compositeFeedId: Uint8Array.from(getAddressEncoder().encode(a.feedId)), expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
       componentSourceConfigRevisions: rows.map(() => 1n), maxRefreshFeeLamports: a.refreshFeeCap,
       componentRingNewestSlots: rows.map(() => 0n), converterRingNewestSlots: converterRows.map(() => 0n), maxReuseAgeSlots: 0 } });
-  if (a.children.length) return Object.assign(async (): Promise<FirstPrice | void> => undefined,
-    { refresh: { ...refresh, accounts: [...refresh.accounts, ...a.children.map((address) => meta(address))] } });
   return Object.assign(async (): Promise<FirstPrice | void> => {
     const bytes = await simulateFirstPrice(deps, args.ticker, args.authority, a.core, refresh, vectors.length, a.composite);
     if (!bytes) return;
@@ -674,18 +676,18 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
     .map((at) => getAddressDecoder().decode(f.rows[0]!.source.subarray(at, at + 32))) : []))];
   const orca = feeds.filter((f) => f.rows.some((r) => r.source[V1Layout.SRC_OFFSET_ADAPTER_TYPE] === 0));
   const orcaMintsOf = (f: ReturnType<typeof decodeV1ClassicFeed>) => [V1Layout.CFG_OFFSET_BASE_MINT, V1Layout.CFG_OFFSET_QUOTE_MINT].map((at) => getAddressDecoder().decode(f.definition.feedImage.subarray(at, at + 32)));
-  const orcaMints = [...new Set(orca.flatMap(orcaMintsOf))];
-  const assetsRead = await reader.accounts([...unique, colaMint, ...poolList, ...mintList, ...orcaMints, composite], slot);
-  const assetRead = assetsRead.value, orcaAt = unique.length + 1 + poolList.length + mintList.length;
+  const addresses = [...new Set([...unique, colaMint, ...poolList, ...mintList, ...orca.flatMap(orcaMintsOf), composite])];
+  const assetsRead = await reader.accounts(addresses, slot);
+  const account = (address: Address) => assetsRead.value[addresses.indexOf(address)] ?? null;
   orca.forEach((f) => {
-    const [base, quote] = orcaMintsOf(f).map((m) => assetRead[orcaAt + orcaMints.indexOf(m)]?.data ?? null);
-    const bad = mimirV1OrcaDecimalsMismatch(f.definition.feedImage, [0], base!, quote!);
+    const [base, quote] = orcaMintsOf(f);
+    const bad = mimirV1OrcaDecimalsMismatch(f.definition.feedImage, [0], account(base!)?.data ?? null, account(quote!)?.data ?? null);
     if (bad) betaError('INVALID_ARGUMENT', `${ordered[feeds.indexOf(f)]!.feed}: ${bad}; it cannot enter an index`);
   });
-  if (!landedOf(args)) existingComposite(program, composite, assetRead.at(-1));
+  if (!landedOf(args)) existingComposite(program, composite, account(composite));
   const quality = await mimirV1CompositeParamRows({ programId: program, quoteMint: args.quoteMint, children: embedded, solQuoted, ...(sol ? { solFeed: sol } : {}),
-    pools: new Map(poolList.map((pool, i) => [pool, assetRead[unique.length + 1 + i]?.data])),
-    mints: new Map(mintList.map((m, i) => [m, assetRead[unique.length + 1 + poolList.length + i]])),
+    pools: new Map(poolList.map((pool) => [pool, account(pool)?.data])),
+    mints: new Map(mintList.map((m) => [m, account(m)])),
     positions: ordered.flatMap((o, i) => snapshot[i] ? [] : [args.components.findIndex((c) => c.feedId === o.feedId) + 1]) });
   const slotMs = await sessionSlotMs(deps);
   const auto = quality.rows.length ? mimirAutoCompositePolicy({ rows: quality.rows, ...(quality.converter ? { converter: quality.converter } : {}), slotMs, priceExponent: args.policy.priceExponent }) : undefined;
@@ -693,9 +695,9 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
     maxComponentSnapshotAgeSlots: Math.max(MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS, auto?.policy.maxComponentSnapshotAgeSlots ?? 0),
     maxComponentConfidenceBps: Math.max(1_000, auto?.policy.maxComponentConfidenceBps ?? 0), maxComponentDispersionBps: Math.max(2_000, auto?.policy.maxComponentDispersionBps ?? 0) };
   const widenedBy = auto?.widenedBy ?? [];
-  const decimals = assetRead[unique.length]?.data[44] ?? (() => { throw new Error('COLA mint missing'); })();
+  const decimals = account(colaMint)?.data[44] ?? (() => { throw new Error('COLA mint missing'); })();
   const owners = records.map((record, i) => {
-    const asset = assets[i] ? assetRead[unique.indexOf(assets[i]!)] ?? null : null;
+    const asset = assets[i] ? account(assets[i]!) : null;
     const live = resolveV1Owner(record as Parameters<typeof resolveV1Owner>[0], asset, deps.deployment.mplCoreProgramId);
     return live.state === 'ownerless' ? undefined : live.owner;
   });

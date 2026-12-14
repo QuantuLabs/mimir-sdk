@@ -3,6 +3,7 @@ import { getAddressDecoder, getAddressEncoder, type Address } from '@solana/kit'
 import { expect, it, vi } from './vitest.js';
 import * as V1 from '../../src/v1/index.js';
 import { decodeMimirBetaCaptureCandidate, MIMIR_BETA_SPL_TOKEN_PROGRAM_ID } from '../../src/beta/capture.js';
+import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from '../../src/beta/deployment.js';
 import type { MimirBetaEligiblePool } from '../../src/beta/discovery.js';
 import * as BetaReview from '../../src/beta/review.js';
 const { createDraftHash } = BetaReview;
@@ -671,8 +672,41 @@ it('a multi-row index: compositeFit counts the refresh keys with each snapshot c
   expect(refresh.accounts.slice(-feeds.length).map((m) => m.address).sort()).toEqual([...feeds].sort());
   const fit = await compositeFit(deps(rpc), input as never);
   expect(fit.mode).toBe('split');
-  expect(fit.refresh).toBeGreaterThan(feeds.length);
+  const [admin] = await V1.findMimirV1AdminConfigPda(programId), [registry] = await V1.findMimirV1RegistryPda(programId), [treasury] = await V1.findMimirV1TreasuryPda(programId);
+  expect(fit.refresh).toBe(new Set([payer, programId, d.composite, registry, admin, treasury, MIMIR_BETA_SYSTEM_PROGRAM_ID, ...feeds]).size);
   expect(fit.maxComponentConfidenceBps).toBe(1_000);
+});
+
+async function orcaPair(colaAt?: 'base' | 'quote') {
+  const f = JSON.parse(readFileSync('tests/fixtures/v1Refresh/sol_quoted_orca.json', 'utf8'));
+  const raw = Uint8Array.from(Buffer.from(f.accounts[f.request.feed].data, 'base64'));
+  const store = new Map<Address, Acc>(Object.entries(f.accounts as Record<string, { owner: string; data: string }>).map(([a, x]) =>
+    [a as Address, { owner: x.owner as Address, executable: false, data: Uint8Array.from(Buffer.from(x.data, 'base64')) }]));
+  const ids = [addr(87), addr(88)];
+  for (const id of ids) {
+    const [feed] = await V1.findMimirV1ClassicFeedPda(programId, id), bytes = raw.slice();
+    bytes.set(getAddressEncoder().encode(feed), 48); bytes.set(getAddressEncoder().encode(id), 16);
+    store.set(feed, { owner: programId, executable: false, data: bytes });
+  }
+  const rpc = await chain(store);
+  await asTreasury(store);
+  if (colaAt) {
+    const image = V1.decodeV1ClassicFeed(raw).definition.feedImage, at = colaAt === 'base' ? V1.V1Layout.CFG_OFFSET_BASE_MINT : V1.V1Layout.CFG_OFFSET_QUOTE_MINT;
+    const [admin] = await V1.findMimirV1AdminConfigPda(programId);
+    store.get(admin)!.data.set(image.subarray(at, at + 32), 48);
+  }
+  return { rpc, input: { authority: payer, ticker: 'ORCAS', quoteMint: V1.mimirV1ClassicPublishedQuote(raw), displayName: '', policy: compositePolicy,
+    components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) } };
+}
+
+it('an all-one-row index of two Orca children sharing their mints drafts', async () => {
+  const { rpc, input } = await orcaPair();
+  expect((await draftV1Composite(deps(rpc), input as never)).mode7).toBe(false);
+});
+
+it('an index whose Orca child has the COLA mint as a mint drafts', async () => {
+  const { rpc, input } = await orcaPair('base');
+  expect((await draftV1Composite(deps(rpc), input as never)).mode7).toBe(false);
 });
 
 it('a snapshot child with an Orca row is refused when its creator-asserted decimals differ from its mints', async () => {
