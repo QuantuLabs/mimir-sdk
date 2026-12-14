@@ -16,18 +16,24 @@ mock.module(new URL('../../src/v1/decoders.ts', import.meta.url).href, { namedEx
   const v1 = Decoders.decodeV1ClassicFeed(data, address);
   return rows[address] ? { ...v1, header: { ...v1.header, n: rows[address]! }, owner: { ...v1.owner, identityAsset: null } } : v1;
 } } });
-let journeys = 0, cap = 1_000;
+let journeys = 0, cap = 1_000, idxIx: unknown;
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
-  compositeFit: async () => ({ createAndPrice: 40, refresh: 0, limit: 64, mode: 'split', maxComponentConfidenceBps: cap }),
+  compositeFit: async () => ({ createAndPrice: 40, refresh: 0, limit: 64, mode: 'split', maxComponentConfidenceBps: cap, refreshInstruction: idxIx }),
   prepareV1CompositeFeedJourney: async () => { journeys++; throw new MimirBetaCollateralRequiredError({ authority: payer, mint: 'CoLAyH8CRuBLyr2BRDozka3dJ5XH97BSa6WpZL9NAqWL',
     tokenAccount: payer, decimals: 6, requiredAmountRaw: 1n, balanceRaw: 0n, shortfallRaw: 1n, accountMissing: false, draftHash: 'd', maxRefreshFeeLamports: 30n, refreshRows: 3,
     fundingCosts: { totalLamports: 1_000n, protocolFeeLamports: 0n }, compositeJourney: { root: { feed: composite, feedId: payer } } } as never); } } });
 const key = (i: number) => getAddressDecoder().decode(Uint8Array.from({ length: 32 }, (_, j) => j < 2 ? (i >> (8 * j)) & 0xff : 7));
 const ix = (tag: number, feed: string, base: number, width = 40) => ({ programAddress: 'hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR', data: Uint8Array.of(tag),
   accounts: [feed, ...Array.from({ length: width }, (_, i) => key(base + i))].map((address) => ({ address, isSigner: false, isWritable: false })) });
-const child = { [feeds.AAA!]: ix(89, feeds.AAA!, 100), [feeds.BBB!]: ix(89, feeds.BBB!, 200), [feeds.CCC!]: ix(89, feeds.CCC!, 300) };
-const index = { instructions: [child[feeds.CCC!], ix(87, composite, 400, 10)], refreshFeeLamports: 9n, computeUnitLimit: 300_000, pre: [[child[feeds.AAA!]]], preRefreshFeeLamports: [5n] };
-mock.module(new URL('../../src/easy/refresh.ts', import.meta.url).href, { namedExports: { refreshInstructions: async (feed: string) => !child[feed] ? index
+const { planMimirV1ChildFirstRefresh } = await import('../../src/v1/build.js');
+let child: Record<string, ReturnType<typeof ix>> = {};
+const shape = (width: number, indexWidth: number) => { child = { [feeds.AAA!]: ix(89, feeds.AAA!, 100, width), [feeds.BBB!]: ix(89, feeds.BBB!, 200, width), [feeds.CCC!]: ix(89, feeds.CCC!, 300, width) };
+  idxIx = ix(87, composite, 400, indexWidth); };
+shape(40, 10);
+// Execution: the snapshot children in row order (ascending feed id: AAA, CCC) grouped with the index refresh.
+const index = () => { const groups = planMimirV1ChildFirstRefresh([[child[feeds.AAA!]!], [child[feeds.CCC!]!]] as never, [idxIx] as never, payer as never);
+  return { instructions: groups.at(-1)!, refreshFeeLamports: 9n, computeUnitLimit: 300_000, ...(groups.length > 1 ? { pre: groups.slice(0, -1), preRefreshFeeLamports: groups.slice(0, -1).map((g) => 5n * BigInt(g.length)) } : {}) }; };
+mock.module(new URL('../../src/easy/refresh.ts', import.meta.url).href, { namedExports: { refreshInstructions: async (feed: string) => !child[feed] ? index()
   : { instructions: [child[feed]], refreshFeeLamports: 5n, computeUnitLimit: 100_000 } } });
 const Price = await import('../../src/easy/price.js');
 let confidence = 50;
@@ -66,6 +72,27 @@ assert.deepEqual([step.kind, step.review.maxRefreshFeeLamports, step.review.firs
 const last = await prepareComposite(plan, 3);
 assert.deepEqual([last.kind, last.review.maxRefreshFeeLamports], ['first-price', 9n]);
 console.log('mode-7 child-price then first-price: ok');
+
+// Children that fit one transaction together but not with the index refresh keys: one more child-price step, planned as executed.
+for (const components of [args.components, [...args.components].reverse()]) {
+  shape(20, 30);
+  const p = await planComposite({ ...args, components });
+  assert.deepEqual([p.steps.map((s) => s.kind), p.prompts], [['buy-cola', 'create', 'child-price', 'first-price'], 4]);
+  assert.equal(p.totalLamports, p.steps.reduce((sum, s) => sum + s.costLamports, 0n));
+  assert.equal(p.steps.reduce((sum, s) => sum + (s.maxRefreshFeeLamports ?? 0n), 0n), p.maxRefreshFeeLamports);
+  for (const i of [2, 3]) assert.equal((await prepareComposite(p, i)).kind, p.steps[i]!.kind);
+}
+shape(40, 10);
+console.log('mode-7 child groups planned with the index refresh keys, in row order: ok');
+
+// One fee cap per step: a tariff that doubles between the plan and a child step is refused before signing.
+{
+  const p = await planComposite(args);
+  const doubled = { ...p, steps: p.steps.map((s) => s.kind === 'child-price' ? { ...s, maxRefreshFeeLamports: 2n } : s) };
+  await assert.rejects(prepareComposite(doubled, 2), (e: { code?: string }) => e.code === 'REVIEW_CHANGED');
+  assert.equal((await prepareComposite(p, 2)).kind, 'child-price');
+  console.log('mode-7 step fee cap: ok');
+}
 
 // Resume (index created, not priced): the same child-price and first-price steps.
 {

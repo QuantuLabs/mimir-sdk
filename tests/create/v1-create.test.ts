@@ -655,6 +655,7 @@ it('an index over multi-row classics: draft and journey CREATE equal planMimirV1
   expect([d.feedId, d.composite]).toEqual([plan.feedId, plan.composite]);
   expect(d.core).toEqual(plan.instructions);
   expect(d.mode7).toBe(true);
+  expect(d.firstPriceCost.maxRefreshFeeLamports).toBe(0n);
   expect([d.policy.maxComponentSnapshotAgeSlots, d.policy.maxComponentConfidenceBps, d.policy.maxComponentDispersionBps]).toEqual([64, 1_000, 2_000]);
   const reviewed: { instructions: unknown[]; firstPrice?: unknown }[] = [];
   const spy = vi.spyOn(review, 'prepareReview').mockImplementation(async (a) => { reviewed.push(a as never); return { step: a.step, review: { simulation: { contextSlot: 9n } },
@@ -675,6 +676,7 @@ it('a multi-row index: compositeFit counts the refresh keys with each snapshot c
   const [admin] = await V1.findMimirV1AdminConfigPda(programId), [registry] = await V1.findMimirV1RegistryPda(programId), [treasury] = await V1.findMimirV1TreasuryPda(programId);
   expect(fit.refresh).toBe(new Set([payer, programId, d.composite, registry, admin, treasury, MIMIR_BETA_SYSTEM_PROGRAM_ID, ...feeds]).size);
   expect(fit.maxComponentConfidenceBps).toBe(1_000);
+  expect([fit.refreshInstruction.accounts, fit.refreshInstruction.data.length]).toEqual([refresh.accounts, 0]);
 });
 
 async function orcaPair(colaAt?: 'base' | 'quote') {

@@ -54,7 +54,7 @@ export type FeedArgs = { payer: string; ticker: string; baseMint: string; quote:
 export type PurchaseSession = { keptLamports: bigint; maxInputLamports: bigint };
 /** `child-price`: one group of an index's snapshot children refreshed before its first price, in its own transaction. */
 export type StepKind = 'buy-cola' | 'create+price' | 'create' | 'child-price' | 'first-price';
-export type PlannedStep = { kind: StepKind; costLamports: bigint };
+export type PlannedStep = { kind: StepKind; costLamports: bigint; maxRefreshFeeLamports?: bigint };
 /** Ticker tariff in COLA (AdminConfig), burned at CREATE; `totalLamports` excludes it: the buy-cola step buys it with SOL and its review shows the SOL amount. */
 export type Tariff = { tariffColaRaw: bigint; tariffCola: string };
 export type FeedPlan = { kind: 'feed'; args: FeedArgs; feed: string; feedId: string; ticker: string; pools: PoolChoice[]; steps: PlannedStep[];
@@ -80,9 +80,9 @@ const firstPriceCost = (rows: number, cap: bigint) => networkFee(mimirV1RefreshC
 const creationSteps = (costLamports: bigint, firstPrice: bigint, merged: boolean): PlannedStep[] => merged
   ? [{ kind: 'create+price', costLamports: costLamports + firstPrice }]
   : [{ kind: 'create', costLamports }, { kind: 'first-price', costLamports: firstPrice }];
-function checkRefreshFee(plan: FeedPlan | CompositePlan, fee: bigint) {
-  if (plan.maxRefreshFeeLamports !== undefined && fee > plan.maxRefreshFeeLamports) {
-    throw new MimirError('REVIEW_CHANGED', `${plan.ticker}: the first-price fee rose from ${plan.maxRefreshFeeLamports} to ${fee} lamports`, 'never',
+function checkRefreshFee(plan: FeedPlan | CompositePlan, fee: bigint, cap = plan.maxRefreshFeeLamports) {
+  if (cap !== undefined && fee > cap) {
+    throw new MimirError('REVIEW_CHANGED', `${plan.ticker}: the first-price fee rose from ${cap} to ${fee} lamports`, 'never',
       { hint: 'Review a new plan before continuing. Pass after: error.signatures to reuse a completed purchase.' });
   }
 }
@@ -809,21 +809,21 @@ async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
   if (held && held.owner === MIMIR_MAINNET_DEPLOYMENT.mimirProgramId) {
     const own = await ownUnpricedFeed(c.rpc, args.payer, fromBase64(held.data[0]), 'composite') ?? fail('TICKER_TAKEN', `${args.ticker} is already claimed (ticker claim ${claim})`);
     const group = own.hasChildren ? await refreshInstructions(own.feed, { rpc: c.rpcUrl, payer: args.payer }) : undefined;
-    const pre = (group?.pre ?? []).map((_, i): PlannedStep => ({ kind: 'child-price', costLamports: networkFee(1_400_000) + group!.preRefreshFeeLamports![i]! }));
+    const pre = (group?.pre ?? []).map((_, i): PlannedStep => ({ kind: 'child-price', costLamports: networkFee(1_400_000) + group!.preRefreshFeeLamports![i]!, maxRefreshFeeLamports: group!.preRefreshFeeLamports![i]! }));
     const last = group?.refreshFeeLamports ?? own.maxRefreshFeeLamports, cap = (group?.preRefreshFeeLamports ?? []).reduce((sum, fee) => sum + fee, last);
     const costLamports = group ? networkFee(group.computeUnitLimit) + last : firstPriceCost(own.rows, last);
-    return plan(own.feed, own.feedId, [...pre, { kind: 'first-price', costLamports }],
+    return plan(own.feed, own.feedId, [...pre, { kind: 'first-price', costLamports, ...(pre.length ? { maxRefreshFeeLamports: last } : {}) }],
       cap, 0n, [`${args.ticker} is your index without a price yet: only its first price remains`, FIRST_PRICE_ESTIMATE]);
   }
-  const { maxComponentConfidenceBps, ...accounts } = await fresh(() => compositeFit(c.deps, c.input as never)).catch(typed) as CompositeAccounts & { maxComponentConfidenceBps?: number };
+  const { maxComponentConfidenceBps, refreshInstruction, ...accounts } = await fresh(() => compositeFit(c.deps, c.input as never)).catch(typed) as CompositeAccounts & { maxComponentConfidenceBps?: number; refreshInstruction?: MimirBetaInstruction };
   const facts = await compositeFunding(c);
   const maxRefreshFeeLamports = facts.maxRefreshFeeLamports ?? 0n;
   const refreshes = accounts.mode === 'split' ? await componentsFresh(c, args.payer, args.ticker, maxComponentConfidenceBps) : [];
-  const { steps: childSteps, feeLamports: childFees } = childPriceSteps(c, refreshes, args.payer);
+  const { steps: childSteps, feeLamports: childFees } = childPriceSteps(c, refreshes, args.payer, refreshInstruction);
   const firstPrice = firstPriceCost(facts.refreshRows ?? c.components.length, maxRefreshFeeLamports - childFees);
   const indexSteps = (costLamports: bigint, firstPrice: bigint, merged: boolean) => {
     const steps = creationSteps(costLamports, firstPrice, merged);
-    return merged ? steps : [steps[0]!, ...childSteps, steps[1]!];
+    return merged ? steps : [steps[0]!, ...childSteps, childSteps.length ? { ...steps[1]!, maxRefreshFeeLamports: maxRefreshFeeLamports - childFees } : steps[1]!];
   };
   if (!(facts instanceof MimirBetaCollateralRequiredError)) {
     const next = facts.next?.operationId === 'root' ? facts.next.preparedStep : fail('PLAN_STALE', `${args.ticker} is already created`);
@@ -862,14 +862,16 @@ async function componentsFresh(c: CompositeContext, payer: string, ticker: strin
   return refreshes;
 }
 
-/** The child groups an index refreshes before its first price, from its snapshot children's own refreshes; the last group goes with the index. */
-function childPriceSteps(c: CompositeContext, refreshes: readonly Awaited<ReturnType<typeof refreshInstructions>>[], payer: string): { steps: PlannedStep[]; feeLamports: bigint } {
-  const kids = c.components.flatMap((k, i) => k.snapshot && refreshes[i] ? [refreshes[i]!] : []);
+/** The child groups an index refreshes before its first price, its snapshot children in row order (ascending feed id) with the index refresh, as executed. */
+function childPriceSteps(c: CompositeContext, refreshes: readonly Awaited<ReturnType<typeof refreshInstructions>>[], payer: string, index?: MimirBetaInstruction): { steps: PlannedStep[]; feeLamports: bigint } {
+  const id = (k: { feedId: string }) => getAddressEncoder().encode(k.feedId as Address), order = (a: { feedId: string }, b: { feedId: string }) => {
+    const x = id(a), y = id(b), i = x.findIndex((v, j) => v !== y[j]); return i < 0 ? 0 : x[i]! - y[i]!; };
+  const kids = c.components.flatMap((k, i) => k.snapshot && refreshes[i] ? [{ ...k, refresh: refreshes[i]! }] : []).sort(order).map((k) => k.refresh);
   if (!kids.length) return { steps: [], feeLamports: 0n };
   const fee = new Map(kids.flatMap((r) => r.instructions.map((ix) => [ix, r.refreshFeeLamports ?? 0n] as const)));
-  const fees = planMimirV1ChildFirstRefresh(kids.map((r) => r.instructions), [], payer as Address).slice(0, -1)
+  const fees = planMimirV1ChildFirstRefresh(kids.map((r) => r.instructions), index ? [index] : [], payer as Address).slice(0, -1)
     .map((group) => group.reduce((sum, ix) => sum + (fee.get(ix) ?? 0n), 0n));
-  return { steps: fees.map((f): PlannedStep => ({ kind: 'child-price', costLamports: networkFee(1_400_000) + f })), feeLamports: fees.reduce((sum, f) => sum + f, 0n) };
+  return { steps: fees.map((f): PlannedStep => ({ kind: 'child-price', costLamports: networkFee(1_400_000) + f, maxRefreshFeeLamports: f })), feeLamports: fees.reduce((sum, f) => sum + f, 0n) };
 }
 
 /** Builds composite step `index` just in time with its exact simulation. */
@@ -880,7 +882,7 @@ async function prepareCompositeRaw(plan: CompositePlan, index: number): Promise<
   if (plan.steps[index]!.kind === 'first-price' || plan.steps[index]!.kind === 'child-price') {
     const children = (to: number) => plan.steps.slice(0, to).filter((s) => s.kind === 'child-price').length;
     const step = await firstPriceStep(lightContext(plan.args as never), plan, index, { at: children(index), of: children(plan.steps.length) });
-    checkRefreshFee(plan, step.review.maxRefreshFeeLamports ?? 0n);
+    checkRefreshFee(plan, step.review.maxRefreshFeeLamports ?? 0n, plan.steps[index]!.maxRefreshFeeLamports);
     return step;
   }
   const c = await compositeContext(plan.args), kind = plan.steps[index]!.kind;

@@ -6,7 +6,6 @@ import { findMimirV1SolFeedPda, planMimirV1CompositeCreationFromFeeds, mimirV1Co
 import { prepareMimirV1ClassicCreation } from '../v1/definition.js';
 import * as V1Layout from '../v1/layout/index.js';
 import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
-import { assertMimirPriceable } from '../beta/params.js';
 import { mimirV1ClassicPublishedQuote, mimirV1Mode7ChildRefusal, MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS } from '../v1/mode7.js';
 import { authenticateMimirBetaReviewedStep, createDraftHash, type MimirBetaProvenObservation, type MimirBetaPreparedCreation, type MimirBetaStageReceipt } from '../beta/review.js';
 import { canonicalizeMimirBetaCompositeComponents } from '../beta/abi.js';
@@ -502,7 +501,8 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
  */
 export async function compositeFit(deps: V1CreationDependencies, args: PrepareCompositeFeedArgs) {
   const d = await draftV1Composite(deps, args);
-  return { ...compositeFitOf(args.authority, d.core, (await d.gate()).refresh, d.mode7), maxComponentConfidenceBps: d.policy.maxComponentConfidenceBps };
+  const { refresh } = await d.gate();
+  return { ...compositeFitOf(args.authority, d.core, refresh, d.mode7), maxComponentConfidenceBps: d.policy.maxComponentConfidenceBps, refreshInstruction: refresh };
 }
 export function compositeFitOf(payer: Address, core: readonly MimirBetaInstruction[], refresh: MimirBetaInstruction, mode7 = false) {
   const cu = mimirComputeUnitLimitInstruction(1_400_000), limit = MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS;
