@@ -62,7 +62,8 @@ export type Price = {
   liveError?: MimirErrorCode;
   confidenceBps: number;
   dispersionBps: number;
-  /** Slot of the price (an index: its oldest component). */
+  /** Slot of the price (an index: its oldest component). An index with a several-pool component counts it back from that component's expiry,
+   *  so `ageSlots` can reach the index's component window on a fresh price: `status` and `validUntilSlot` say whether it is usable. */
   slot: bigint;
   validUntilSlot: bigint;
   /** Read slot − `slot`, floored at 0. */
