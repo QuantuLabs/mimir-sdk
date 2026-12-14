@@ -112,7 +112,7 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   assert.equal(group.publish.computeUnitBound, undefined, "CU is measured by simulation, never inferred");
   const ix = group.publish.instructions[0]!;
   assert.equal(ix.accounts[8]!.address, executionKey);
-  assert.deepEqual(ix.accounts.slice(9).map((a) => a.address), [...ext(1, 4), ...ext(2, 7), ...ext(9, 7)]);
+  assert.deepEqual(ix.accounts.slice(9).map((a) => a.address), [...ext(1, 4), ...ext(2, 7), ...ext(9, 7), "Sysvar1nstructions1111111111111111111111111"]);
   assert.ok(ix.accounts.slice(9).every((a) => !a.isWritable && !a.isSigner));
   assert.ok(!ix.accounts.some((a) => [pda("source_ring", id(1), [0], [1, 0]), pda("feed_snapshot", id(9)), pda("source_config", id(1), [0])]
     .some((k) => k.toBase58() === a.address)), "no recurring ring/snapshot/source-config metas");
@@ -128,7 +128,7 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   components = [2]; conversion = false;
   accounts.set(executionKey, executionImage([clmm], []));
   const ix = (await builder(target)).publish.instructions[0]!;
-  assert.deepEqual(ix.accounts.slice(9).map((a) => a.address), ext(2, 7));
+  assert.deepEqual(ix.accounts.slice(9).map((a) => a.address), [...ext(2, 7), "Sysvar1nstructions1111111111111111111111111"]);
 }
 
 // A1 §5 sampler: an unready mode-4 row yields only the permissionless r/r fee-zero tag 87 (absent CSP => 0/0), never a publish.
@@ -170,7 +170,7 @@ const target = { kind: "composite", compositeConfig: b58(pda("composite_feed_con
   await assert.rejects(builder(target), /CompositeExecutionNotReady/);
   accounts.set(executionKey, executionImage([clmm], [], 1, pda("other", id(1))));
   await assert.rejects(builder(target), /CompositeExecutionNotReady/);
-  accounts.set(executionKey, executionImage([{ ...clmm, externalWidth: 8, mode: 2 }], []));
+  accounts.set(executionKey, executionImage([{ ...clmm, externalWidth: 8, mode: 2, requiresInstructionsSysvar: false }], []));
   await assert.rejects(builder(target), /ExecutionDefinitionMismatch/);
   const live = accounts.get(executionKey)!; accounts.set(executionKey, new Uint8Array(live.length));
   const { getAccountInfo, getMultipleAccountsInfoAndContext } = connection;

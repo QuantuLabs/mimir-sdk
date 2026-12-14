@@ -63,14 +63,21 @@ const quality = (children: readonly V1ClassicFeed[], pool = poolBytes) => mimirV
   assert.deepEqual(metas(ix), [...fixedMetas, [solFeedAddress, false, false], [key(101), false, true], [solFeedAddress, false, false]]);
 }
 
-// N5S1: one SOL-quoted child, four USDC children (Orca, CPMM → derived spot row, DLMM, DAMM v2), all compact M0: 670 + 800 + 5,725 + 2,741 + 6·4 = 9,960 B.
+// N5S1: one SOL-quoted child, four USDC children (Orca, CPMM native, DLMM, DAMM v2): 9,960 B; embedded CPMM quiet rejected (NEW-02).
 {
-  const usdc = [feed(key(102), 3, USDC, { d: { adapterType: 0 } }), feed(key(103), 4, USDC, { d: { adapterType: 2, temporalKind: 1, bindingVersion: 0, derived: false, bindingWidth: 7 } }),
+  const cpmmQuiet = feed(key(103), 4, USDC, { d: { adapterType: 2, temporalKind: 1, bindingVersion: 0, derived: false, bindingWidth: 7 } });
+  const usdc = [feed(key(102), 3, USDC, { d: { adapterType: 0 } }), feed(key(103), 4, USDC, { d: { adapterType: 2, mode: 2, temporalKind: 0, bindingVersion: 0, derived: false, bindingWidth: 4 } }),
     feed(key(104), 5, USDC, { d: { adapterType: 3 } }), feed(key(105), 6, USDC, { d: { adapterType: 7 } })];
+  assert.throws(() => mimirV1CompositeShape({ quoteMint: USDC, children: [solQuoted, usdc[0]!, cpmmQuiet, usdc[2]!, usdc[3]!], solFeed: { address: solFeedAddress, feed: solFeed } }),
+    /embedded CPMM quiet child is unsupported/);
   const children = [solQuoted, ...usdc];
   const plan = planMimirV1CompositeCreationFromFeeds({ ...accounts, children: children.map((f) => ({ feed: f.selfAddress })), head, colaAmountRaw: cola, admin,
     feedId: key(35), params: params(5), childFeeds: children, solFeed: { address: solFeedAddress, feed: solFeed }, quality: await quality(children) });
   assert.deepEqual(plan.shape, { s: 1, solFeed: solFeedAddress, finalLen: 9_960 });
+  // Routeable-spot CPMM (mode 0, temporalKind 0) still maps to the 4-role compact spot row (9,960 B).
+  const usdcSpot = [usdc[0]!, feed(key(103), 4, USDC, { d: { adapterType: 2, mode: 0, temporalKind: 0, bindingVersion: 0, derived: false, bindingWidth: 4 } }), usdc[2]!, usdc[3]!];
+  assert.deepEqual(mimirV1CompositeShape({ quoteMint: USDC, children: [solQuoted, ...usdcSpot], solFeed: { address: solFeedAddress, feed: solFeed } }),
+    { s: 1, solFeed: solFeedAddress, finalLen: 9_960 });
   assert.deepEqual([...plan.instructions[0]!.data], wire(5));
   assert.deepEqual(metas(plan.instructions[0]!), [...fixedMetas, ...children.map((f) => [f.selfAddress, false, false]), [solFeedAddress, false, false]]);
   // A non-derived Orca row keeps its 4 + 65·4 membership; an MTP4 row makes every row FULL and adds its module.

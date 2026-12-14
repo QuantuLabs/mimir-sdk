@@ -2465,7 +2465,8 @@ const cpmmOmitted = await creationFixture(1, [governanceAuthority], "classic", a
 assert.ok(cpmmOmitted instanceof Error && /captured activation simulation/.test(cpmmOmitted.message),
   "an omitted single-pool CPMM recipe is spot: a not-ready native history is not consulted and creation reaches the exact simulation");
 assert.deepEqual(decodeMimirInstructions(cpmmOmittedWire.value!).find(({ data }) => data[0] === 89)!.accounts.slice(3),
-  cpmmPool.creation.staticAccounts.map(({ address }) => address), "omitted CPMM recipe = spot tag89 over the four static roles");
+  [...cpmmPool.creation.staticAccounts.map(({ address }) => address), "Sysvar1nstructions1111111111111111111111111"],
+  "omitted CPMM recipe = spot tag89 over the four static roles + Instructions sysvar");
 const cpmmExplicitDual = await creationFixture(1, [governanceAuthority], "classic", addr(9), { pools: [cpmmPool], recipes: ["dual-native-point"],
   simulationWire: { value: null as string | null }, allowCollateralFunding: true,
   nativeAccounts: [{ address: cpmmObservation, owner: cpmmProgram, data: staleCpmmObservation }] }).then(() => null, (error: unknown) => error);
@@ -2476,8 +2477,8 @@ await assert.rejects(() => creationFixture(1, [governanceAuthority], "classic", 
   { pools: [cpmmPool], recipes: ["spot"], simulationWire: cpmmWire }), /captured activation simulation/);
 const cpmmRefresh = decodeMimirInstructions(cpmmWire.value!).find(({ data }) => data[0] === 89)!;
 assert.deepEqual(cpmmRefresh.accounts.slice(3),
-  cpmmPool.creation.staticAccounts.map(({ address }) => address),
-  "prepareSimpleFeed CPMM spot tag89 uses exactly four canonical static roles");
+  [...cpmmPool.creation.staticAccounts.map(({ address }) => address), "Sysvar1nstructions1111111111111111111111111"],
+  "prepareSimpleFeed CPMM spot tag89 uses four canonical static roles + Instructions sysvar");
 const existingCpmmFeedId = await deriveMimirBetaClassicFeedId(cpmmPool.baseMint, cpmmPool.quoteMint);
 const [existingCpmmSourceConfig] = await deriveMimirBetaPda({ programId: addr(10), seed: "source_config",
   values: [addressBytes(existingCpmmFeedId), Uint8Array.of(0)] });

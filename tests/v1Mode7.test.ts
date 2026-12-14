@@ -6,7 +6,8 @@ import { bytesAddress } from "../src/beta/bytes.js";
 import type { MimirBetaInstruction } from "../src/beta/types.js";
 import {
   decodeV1ClassicFeed, decodeV1CompositeFeed, encodeMimirV1CreateCompositeData, findMimirV1AdminConfigPda, findMimirV1ChildSnapshotSourceConfig,
-  MIMIR_V1_CREATE_MODE, MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS, mimirV1ClassicPublishedQuote, mimirV1Mode7ChildReceiptBound,
+  MIMIR_V1_CREATE_MODE, MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS, mimirV1ClassicPublishedQuote, mimirV1CompositeShape,
+  mimirV1Mode7ChildReceiptBound, mimirV1Mode7ChildRefusal,
   planMimirV1ChildFirstRefresh, planMimirV1Mode7CompositeCreation, prepareMimirV1CompositeRefresh, prepareMimirV1Mode7CompositeCreation,
 } from "../src/v1/index.js";
 import * as C from "../src/v1/layout/common.js";
@@ -51,6 +52,17 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
 
 // Creation: children sorted by feed id, flag 4, source_config ["child_snapshot", child], quote rule with a clear refusal.
 {
+  // NEW-01: mode-7 snapshot children must not use spot recipes; promote spot fixtures to mode 2 when testing mode-7 layout/creation,
+  // and verify raw spot children are refused.
+  const asNonSpot = (raw: Uint8Array) => {
+    const out = raw.slice();
+    const n = out[K.CLASSIC_HEADER + K.H_N]!;
+    for (let i = 0; i < n; i++) {
+      const at = K.CLASSIC_ROWS + i * C.SOURCE_ROW_LEN + C.ROW_DESCRIPTOR + C.D_MODE;
+      if (out[at] === 0 || out[at] === 1 || out[at] === 6) out[at] = 2;
+    }
+    return out;
+  };
   const clmm = load("sol_usdc_clmm.json"), dlmm = load("usdc_dlmm.json");
   const programId = clmm.programId as Address;
   const [adminConfig] = await findMimirV1AdminConfigPda(programId);
@@ -58,14 +70,32 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   admin.set(new TextEncoder().encode("MIMIRCFG")); av.setUint16(8, 1, true); av.setUint16(10, 192, true); admin[12] = 1;
   admin.fill(1, 16, 48); admin.set(new Uint8Array(32).fill(51), 48); av.setBigUint64(80, 1_000n, true); admin[88] = 1; admin[89] = 3;
   admin.set([150, 30, 5, 2], 116); admin.fill(2, 120, 152); av.setBigUint64(152, 1n, true); admin.fill(3, 160, 192);
+  const dlmmSpotRaw = b64(dlmm.accounts[dlmm.request.feed].data);
   const accounts = new Map<string, Uint8Array>([[adminConfig, admin], [clmm.request.feed, b64(clmm.accounts[clmm.request.feed].data)],
-    [dlmm.request.feed, b64(dlmm.accounts[dlmm.request.feed].data)]]);
+    [dlmm.request.feed, asNonSpot(dlmmSpotRaw)]]);
   const read = async (a: Address) => accounts.get(a) ?? null;
   const quote = mimirV1ClassicPublishedQuote(accounts.get(dlmm.request.feed)!);
   assert.equal(mimirV1ClassicPublishedQuote(accounts.get(clmm.request.feed)!), quote, "both children publish in the same quote");
   const payer = key(7);
   const pair = { programId, payer, ticker: "MSEVEN", quoteMint: quote, priceExponent: -8, read,
     children: [{ feed: clmm.request.feed, quantityX64: 1n << 64n }, { feed: dlmm.request.feed, quantityX64: 2n << 64n }] };
+  assert.match(mimirV1Mode7ChildRefusal(decodeV1ClassicFeed(dlmmSpotRaw, dlmm.request.feed), dlmmSpotRaw, quote, false) ?? "",
+    /spot, current-point, or DUAL/);
+  await assert.rejects(prepareMimirV1Mode7CompositeCreation({ ...pair, read: async (a) => a === dlmm.request.feed ? dlmmSpotRaw : read(a) }),
+    /spot, current-point, or DUAL/);
+  // SDK-DRIFT-01: multi-row mixed Classic (row 0 native-bounded, row 1 spot) must be refused by both refusal helper and shape check.
+  const twoSrc = load("usdc_2src_clmm_orca.json");
+  const mixedRow1Spot = b64(twoSrc.accounts[twoSrc.request.feed].data);
+  mixedRow1Spot[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_NATIVE_BOUNDED;
+  const mixedFeed = decodeV1ClassicFeed(mixedRow1Spot, twoSrc.request.feed);
+  assert.equal(mixedFeed.rows[0]!.descriptor.mode, C.MODE_NATIVE_BOUNDED);
+  assert.equal(mixedFeed.rows[1]!.descriptor.mode, C.MODE_ROUTEABLE_SPOT);
+  assert.match(mimirV1Mode7ChildRefusal(mixedFeed, mixedRow1Spot, quote, false) ?? "", /spot, current-point, or DUAL/);
+  assert.throws(() => mimirV1CompositeShape({ quoteMint: quote,
+    children: [decodeV1ClassicFeed(accounts.get(clmm.request.feed)!, clmm.request.feed), mixedFeed],
+    components: [{ quantityX64: 1n << 64n, ownerDestination: false, coreAsset: false, childSnapshot: true },
+      { quantityX64: 1n << 64n, ownerDestination: false, coreAsset: false, childSnapshot: true }] }),
+    /mode-7 index child cannot use a spot recipe/);
   const created = await prepareMimirV1Mode7CompositeCreation(pair);
   const ids = [clmm.request.feed, dlmm.request.feed].map((f) => bs58.decode(bs58.encode(decodeV1ClassicFeed(accounts.get(f)!, f).feedId)));
   const order = Buffer.compare(Buffer.from(ids[0]!), Buffer.from(ids[1]!)) < 0 ? [clmm.request.feed, dlmm.request.feed] : [dlmm.request.feed, clmm.request.feed];
@@ -113,7 +143,8 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   // The SOL converter is also a child. A multi-row snapshot still has just one 69-byte binding.
   const child = (name: string, embedded = false) => {
     const f = load(name + ".json"), feed = f.request.feed as Address;
-    accounts.set(feed, b64(f.accounts[feed].data));
+    const raw = b64(f.accounts[feed].data);
+    accounts.set(feed, embedded ? raw : asNonSpot(raw));
     return { feed, quantityX64: 1n << 64n, embedded };
   };
   const four = [...pair.children, child("sol_quoted_orca"), child("usdc_2src_clmm_orca")];

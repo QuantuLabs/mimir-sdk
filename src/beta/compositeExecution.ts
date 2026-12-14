@@ -78,7 +78,7 @@ type Conv = "any" | "only" | "never" | "point";
 // [adapterType, versions, mode, E, temporal kinds, converter rule, binding variant, legacy K, static K, source-shape roles] = frozen admitted_recipe arms.
 // Legacy K 0 = static-binding-only arm.
 const RECIPES: readonly (readonly [number, readonly number[], MimirFusedRecipeMode, number, readonly MimirFusedTemporalKind[], Conv, 0 | 1, number, number, number])[] = [
-  [2, [0], 6, 4, [0], "never", 0, 4, 4, 4], [2, [0], 0, 4, [0], "only", 0, 4, 4, 4], [2, [0], 2, 5, [0], "only", 0, 4, 4, 5],
+  [2, [0], 6, 4, [0], "never", 0, 4, 4, 4], [2, [0], 0, 4, [0], "only", 0, 4, 4, 4], [2, [0], 2, 5, [0], "any", 0, 4, 4, 5],
   [2, [0], 3, 7, [1], "only", 0, 4, 4, 5], [2, [0], 2, 7, [6], "point", 0, 4, 4, 5],
   [1, [0], 0, 7, [0], "any", 1, 7, 4, 7], [1, [0], 2, 8, [0], "any", 1, 7, 4, 8], [1, [1], 0, 8, [0], "any", 1, 8, 5, 8], [1, [1], 2, 9, [0], "any", 1, 8, 5, 9],
   [0, [0], 0, 7, [0], "any", 1, 7, 4, 7], [0, [0], 3, 9, [0], "any", 1, 7, 4, 7], [0, [1], 0, 8, [0], "any", 1, 8, 5, 8],
@@ -109,7 +109,8 @@ export function mimirAdmittedRecipe(a: Readonly<{ adapterType: number; adapterVe
     e === a.externalWidth && (kinds as readonly number[]).includes(a.temporalKind) && convOk(conv, a.converterRow, a.pointOk));
   if (!row || (row[7] === 0 && a.accountsBindingVersion !== 1)) return reject(`UnsupportedCompositeExecutionRecipe: adapter ${a.adapterType} v${a.adapterVersion} mode ${a.mode} E=${a.externalWidth}`);
   const [, , mode, e, , , bindingVariant, legacy, fixed, tag77Roles] = row;
-  return { mode, temporalKind: a.temporalKind as MimirFusedTemporalKind, externalWidth: e, requiresInstructionsSysvar: mode === 4 || mode === 5 || a.temporalKind === 6,
+  return { mode, temporalKind: a.temporalKind as MimirFusedTemporalKind, externalWidth: e,
+    requiresInstructionsSysvar: mode === 4 || mode === 5 || a.temporalKind === 6 || mode === 0 || mode === 1 || mode === 6,
     bindingVariant, bindingWidth: a.accountsBindingVersion === 1 ? fixed : legacy, tag77Roles };
 }
 
@@ -252,8 +253,10 @@ export function assertMimirSealedRow(a: Readonly<{ what: string; data: Uint8Arra
   const recipe = mimirAdmittedRecipe({ adapterType: source.adapterType, adapterVersion: source.adapterVersion,
     accountsBindingVersion: plan.accountsBindingVersion, mode: d.mode, externalWidth: d.externalWidth, temporalKind: d.temporalKind, converterRow: a.converterRow,
     ...(a.pointOk !== undefined ? { pointOk: a.pointOk } : {}) });
-  if (!bytesEqual(encodeMimirFusedDescriptor(mimirExpectedDescriptor(recipe, source, plan.accountsBindingVersion, d.moduleOffset)),
-      encodeMimirFusedDescriptor(d)) || a.membership.bindingVariant !== recipe.bindingVariant) {
+  const expected = mimirExpectedDescriptor(recipe, source, plan.accountsBindingVersion, d.moduleOffset);
+  const legacySpotSysvar = (d.mode === 0 || d.mode === 1 || d.mode === 6) && !d.requiresInstructionsSysvar;
+  const comparable = legacySpotSysvar ? { ...expected, requiresInstructionsSysvar: false } : expected;
+  if (!bytesEqual(encodeMimirFusedDescriptor(comparable), encodeMimirFusedDescriptor(d)) || a.membership.bindingVariant !== recipe.bindingVariant) {
     reject(`${what}: descriptor differs from the frozen derived layout`);
   }
   const ringBytes = data.subarray(a.ringOffset, a.ringOffset + 544);
@@ -699,7 +702,7 @@ export function buildMimirFusedCompositeRefreshInstruction(a: Readonly<{
     meta(a.payer, true, true), meta(a.compositeSnapshot, false, true), ro(a.compositeConfig), ro(a.registry), ro(a.adminConfig),
     meta(a.feeVault, false, true), meta(a.treasury, false, true), ro(MIMIR_BETA_SYSTEM_PROGRAM_ID), meta(a.execution, false, true),
     ...externals.flat().map(ro),
-    ...(layout.descriptors.some((d) => d.requiresInstructionsSysvar) ? [ro(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : []),
+    ...(layout.descriptors.some((d, i) => d.requiresInstructionsSysvar || (i < layout.componentCount && (d.mode === 0 || d.mode === 1 || d.mode === 6))) ? [ro(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : []),
   ] };
 }
 
