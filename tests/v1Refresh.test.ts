@@ -192,6 +192,8 @@ for (const name of ["usdc_ammv4_sampled.json", "sol_quoted_orca.json", "sol_usdc
   data[at] ^= 1;
   await assert.rejects(prepare(f, { ...f.accounts, [feed]: { ...f.accounts[feed], data: data.toString("base64") } }), /PLAN_STALE/);
 }
+// No rows: no vectors and no account read.
+assert.deepEqual(await mimirV1RowVectors({ getMultipleAccountsInfoAndContext: () => assert.fail("account read for no rows") } as never, [], []), []);
 // Orca sparse (uninitialized) lower/active/upper tick array: same tag89 instruction and CU; spot (7) and quiet marker (9) vectors keep L/A/U.
 for (const name of ["sol_quoted_orca.json", "usdc_2src_clmm_orca.json"]) {
   const f = load(name);

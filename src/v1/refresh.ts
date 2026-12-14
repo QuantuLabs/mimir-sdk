@@ -143,6 +143,7 @@ async function readProgramAccount(connection: Connection, key: Address, programI
  */
 export async function mimirV1RowVectors(connection: Connection, rows: readonly MimirV1PlannerRow[],
   memberships: readonly V1Membership[], opts: Pick<MimirV1RefreshOptions, "cluster" | "commitment" | "dlmmOptionalNeighbours"> = {}): Promise<Address[][]> {
+  if (!rows.length && !memberships.length) return [];
   return (await mimirV1RowPlan(connection, rows, memberships, opts)).vectors;
 }
 
