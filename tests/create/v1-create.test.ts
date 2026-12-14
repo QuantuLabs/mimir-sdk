@@ -37,7 +37,7 @@ mock.module(new URL('../../src/v1/definition.ts', import.meta.url).href, { named
 mock.module(new URL('../../src/v1/decoders.ts', import.meta.url).href, { namedExports: { ...Decoders,
   decodeV1CompositeFeed: (...args: Parameters<typeof Decoders.decodeV1CompositeFeed>) => seen.composite ? seen.composite(args[0]) as never : Decoders.decodeV1CompositeFeed(...args),
   decodeV1ClassicFeed: (...args: Parameters<typeof Decoders.decodeV1ClassicFeed>) => { const f = Decoders.decodeV1ClassicFeed(...args); return seen.rows ? { ...f, header: { ...f.header, n: seen.rows } } : f; } } });
-const { draftV1Classic, draftV1Composite, prepareV1CompositeFeed, prepareV1CompositeFeedJourney, prepareV1SimpleFeed } = await import('../../src/create/v1-create.js');
+const { compositeFit, draftV1Classic, draftV1Composite, prepareV1CompositeFeed, prepareV1CompositeFeedJourney, prepareV1SimpleFeed } = await import('../../src/create/v1-create.js');
 
 const addr = (byte: number): Address => getAddressDecoder().decode(Uint8Array.from({ length: 32 }, () => byte));
 const TOKEN = MIMIR_BETA_SPL_TOKEN_PROGRAM_ID as Address;
@@ -158,7 +158,7 @@ it('a multi-row child that cannot be a snapshot child is refused by name before 
   try {
     await expect(draftV1Composite(deps(rpc), { authority: payer, ticker: 'PAIR', quoteMint: USDC_QUOTE_MINT, displayName: '',
       policy: { priceExponent: -8, maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150, maxComponentConfidenceBps: 500, maxComponentDispersionBps: 100 },
-      components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) } as never)).rejects.toThrow('owner-transferred children are not supported in a mode-7 index');
+      components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) } as never)).rejects.toThrow('owner-transferred components are not supported in an index with a multi-row component');
   } finally { seen.rows = undefined; }
   expect(asked).not.toContain(cola);
 });
@@ -620,25 +620,41 @@ it('one-character Classic and composite spend the allowance, never a COLA burn, 
   colaFree(d.specs);
 });
 
-it('an index over multi-row classics: draft and journey CREATE equal planMimirV1Mode7CompositeCreation, first price never merged', async () => {
+const asTreasury = async (store: Map<Address, Acc>) => {
+  const [admin] = await V1.findMimirV1AdminConfigPda(programId), [treasury] = await V1.findMimirV1TreasuryPda(programId);
+  store.get(admin)!.data.set(getAddressEncoder().encode(treasury), 120);
+};
+async function multiRow(decimals?: number) {
   const two = JSON.parse(readFileSync('tests/fixtures/v1Refresh/usdc_2src_clmm_orca.json', 'utf8'));
   const raw = Uint8Array.from(Buffer.from(two.accounts[two.request.feed].data, 'base64'));
   const store = new Map<Address, Acc>(), ids = [addr(80), addr(81)], feeds: Address[] = [];
+  for (const [a, x] of Object.entries(two.accounts as Record<string, { owner: string; data: string }>)) {
+    store.set(a as Address, { owner: x.owner as Address, executable: false, data: Uint8Array.from(Buffer.from(x.data, 'base64')) });
+  }
   for (const id of ids) {
     const [feed] = await V1.findMimirV1ClassicFeedPda(programId, id), bytes = raw.slice();
     bytes.set(getAddressEncoder().encode(feed), 48); bytes.set(getAddressEncoder().encode(id), 16);
     store.set(feed, { owner: programId, executable: false, data: bytes }); feeds.push(feed);
   }
+  const image = V1.decodeV1ClassicFeed(store.get(feeds[0]!)!.data, feeds[0]!).definition.feedImage;
+  if (decimals !== undefined) store.set(getAddressDecoder().decode(image.subarray(V1.V1Layout.CFG_OFFSET_BASE_MINT, V1.V1Layout.CFG_OFFSET_BASE_MINT + 32)), mint(decimals));
   const rpc = await chain(store);
+  await asTreasury(store);
   const quoteMint = V1.mimirV1ClassicPublishedQuote(raw);
   const input = { authority: payer, ticker: 'MULTI', quoteMint, displayName: '', policy: compositePolicy, identity: { asset: addr(82), agentUri: '' },
     creatorCollateralTokenAccount: addr(83), components: ids.map((feedId) => ({ feedId, sourceConfig: addr(84), quantityX64: 1n << 64n })) };
-  const plan = await V1.planMimirV1Mode7CompositeCreation({ programId, payer, ticker: 'MULTI', quoteMint, priceExponent: -8,
-    read: async (a) => store.get(a)?.data ?? null, children: feeds.map((feed) => ({ feed, quantityX64: 1n << 64n })) });
+  return { store, feeds, rpc, quoteMint, input };
+}
+
+it('an index over multi-row classics: draft and journey CREATE equal planMimirV1Mode7CompositeCreation, first price never merged', async () => {
+  const { store, feeds, rpc, quoteMint, input } = await multiRow();
   const d = await draftV1Composite(deps(rpc), input as never);
+  const plan = await V1.planMimirV1Mode7CompositeCreation({ programId, payer, ticker: 'MULTI', quoteMint,
+    read: async (a) => store.get(a)?.data ?? null, children: feeds.map((feed) => ({ feed, quantityX64: 1n << 64n })), ...d.policy });
   expect([d.feedId, d.composite]).toEqual([plan.feedId, plan.composite]);
   expect(d.core).toEqual(plan.instructions);
-  expect('mode7' in d && d.policy).toEqual({ priceExponent: -8, maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 64, maxComponentConfidenceBps: 1_000, maxComponentDispersionBps: 2_000 });
+  expect(d.mode7).toBe(true);
+  expect([d.policy.maxComponentSnapshotAgeSlots, d.policy.maxComponentConfidenceBps, d.policy.maxComponentDispersionBps]).toEqual([64, 1_000, 2_000]);
   const reviewed: { instructions: unknown[]; firstPrice?: unknown }[] = [];
   const spy = vi.spyOn(review, 'prepareReview').mockImplementation(async (a) => { reviewed.push(a as never); return { step: a.step, review: { simulation: { contextSlot: 9n } },
     transaction: { serializedTransaction: new Uint8Array(900), packet: { accountCount: 20, instructionCount: 1, signatureCount: 1 } } } as never; });
@@ -646,6 +662,22 @@ it('an index over multi-row classics: draft and journey CREATE equal planMimirV1
   expect([j.next?.operationId, j.root?.feed, j.root?.feedId]).toEqual(['root', plan.composite, plan.feedId]);
   expect(reviewed[0]!.instructions.slice(-plan.instructions.length)).toEqual(plan.instructions);
   expect(reviewed[0]!.firstPrice).toBe(undefined);
+});
+
+it('a multi-row index: compositeFit counts the refresh keys with each snapshot child, always split', async () => {
+  const { feeds, rpc, input } = await multiRow();
+  const d = await draftV1Composite(deps(rpc), input as never);
+  const refresh = (await d.gate()).refresh;
+  expect(refresh.accounts.slice(-feeds.length).map((m) => m.address).sort()).toEqual([...feeds].sort());
+  const fit = await compositeFit(deps(rpc), input as never);
+  expect(fit.mode).toBe('split');
+  expect(fit.refresh).toBeGreaterThan(feeds.length);
+  expect(fit.maxComponentConfidenceBps).toBe(1_000);
+});
+
+it('a snapshot child with an Orca row is refused when its creator-asserted decimals differ from its mints', async () => {
+  const { rpc, input } = await multiRow(3);
+  await expect(draftV1Composite(deps(rpc), input as never)).rejects.toThrow('it cannot enter an index');
 });
 
 it('a mixed index (one multi-row, one one-row child) embeds the one-row child as planMimirV1Mode7CompositeCreation does', async () => {
@@ -662,12 +694,15 @@ it('a mixed index (one multi-row, one one-row child) embeds the one-row child as
     store.set(feed, { owner: programId, executable: false, data: bytes }); feeds.push(feed);
   }
   const rpc = await chain(store);
+  await asTreasury(store);
   const input = { authority: payer, ticker: 'MIXED', quoteMint, displayName: '', policy: compositePolicy, components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) };
   const d = await draftV1Composite(deps(rpc), input as never);
   const policy = d.policy as { maxComponentConfidenceBps: number; maxComponentDispersionBps: number };
   expect(policy.maxComponentConfidenceBps >= 1_000 && policy.maxComponentDispersionBps >= 2_000).toBe(true);
-  const plan = await V1.planMimirV1Mode7CompositeCreation({ programId, payer, ticker: 'MIXED', quoteMint, priceExponent: -8, read: async (a) => store.get(a)?.data ?? null,
-    children: [{ feed: feeds[0]!, quantityX64: 1n << 64n }, { feed: feeds[1]!, quantityX64: 1n << 64n, embedded: true }],
-    maxComponentConfidenceBps: policy.maxComponentConfidenceBps, maxComponentDispersionBps: policy.maxComponentDispersionBps });
+  const activity = new DataView(bytesOf(one).buffer).getUint16(V1.V1Layout.CFG_OFFSET_MAX_SOURCE_ACTIVITY_AGE_SLOTS, true);
+  expect(d.policy.maxComponentSnapshotAgeSlots).toBe(Math.max(64, activity, d.policy.maxSnapshotAgeSlots));
+  expect(d.policy.maxComponentSnapshotAgeSlots).toBeGreaterThan(64);
+  const plan = await V1.planMimirV1Mode7CompositeCreation({ programId, payer, ticker: 'MIXED', quoteMint, read: async (a) => store.get(a)?.data ?? null,
+    children: [{ feed: feeds[0]!, quantityX64: 1n << 64n }, { feed: feeds[1]!, quantityX64: 1n << 64n, embedded: true }], ...d.policy });
   expect([d.feedId, d.core]).toEqual([plan.feedId, plan.instructions]);
 });

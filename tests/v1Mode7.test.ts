@@ -94,8 +94,7 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   assert.equal(mimirV1Mode7ChildRefusal(mixedFeed, mixedRow1Spot, quote, false), null);
   mimirV1CompositeShape({ quoteMint: quote,
     children: [decodeV1ClassicFeed(accounts.get(clmm.request.feed)!, clmm.request.feed), mixedFeed],
-    components: [{ quantityX64: 1n << 64n, ownerDestination: false, coreAsset: false, childSnapshot: true },
-      { quantityX64: 1n << 64n, ownerDestination: false, coreAsset: false, childSnapshot: true }] });
+    components: [{ childSnapshot: true }, { childSnapshot: true }] });
   const created = await prepareMimirV1Mode7CompositeCreation(pair);
   const ids = [clmm.request.feed, dlmm.request.feed].map((f) => bs58.decode(bs58.encode(decodeV1ClassicFeed(accounts.get(f)!, f).feedId)));
   const order = Buffer.compare(Buffer.from(ids[0]!), Buffer.from(ids[1]!)) < 0 ? [clmm.request.feed, dlmm.request.feed] : [dlmm.request.feed, clmm.request.feed];

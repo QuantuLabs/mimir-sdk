@@ -353,7 +353,11 @@ async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
       // Recovery can only price the sealed rows, regardless of the requested pools or recipes.
       const [{ getFeedInfo, scoreFeed }, { passes }] = await Promise.all([import('../easy/feedInfo.js'), import('./recommend.js')]);
       const info = !held.executable
-        ? await getFeedInfo(own.feed, { rpc: light.rpcUrl, payer: args.payer }).catch(() => null) : null;
+        ? await getFeedInfo(own.feed, { rpc: light.rpcUrl, payer: args.payer }).catch((error) => {
+          const e = MimirError.from(error);
+          if (e.retry === 'later') throw e;
+          return null;
+        }) : null;
       const score = info && !info.untrusted && info.kind === 'token' && info.feed === own.feed && info.creator === args.payer &&
         info.ticker === args.ticker && info.quote === args.quote && info.slot >= claimContext.slot &&
         info.pools.every((p) => p.depthSlot > 0n && p.depthSlot <= info.slot)
@@ -683,7 +687,7 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
       inFlight = signature;
       sent = { kind: step.kind, signature, lastValidBlockHeight: String(step.transaction.lastValidBlockHeight), ...(sentSlot ? { sentSlot } : {}) };
       const { outcome, slot } = await submit(rpc, wsUrl, signed, signature, step.transaction.lastValidBlockHeight, patient, opts.rebroadcastMs,
-        () => opts.onStep?.({ kind: step.kind, state: 'sent', signature, ...at }));
+        () => opts.onStep?.({ kind: step.kind, state: 'sent', signature, ...at }), step.kind === 'child-price' ? 'confirmed' : 'finalized');
       if (outcome === 'timeout') fail('RPC', `${step.kind} ${signature}: outcome unknown`);
       if (outcome !== 'confirmed') inFlight = undefined;
       if (outcome !== 'confirmed') fail(outcome === 'expired' ? 'EXPIRED' : 'RPC', `${step.kind} ${signature} ${outcome}`);
@@ -748,8 +752,8 @@ async function compositeContext(args: CompositeArgs): Promise<CompositeContext> 
   direct.forEach((address, k) => { const i = args.components.findIndex((c) => c.feed === address), account = both[feeds.length + k];
     if (decode(account, address)) { feeds[i] = address; read[i] = account; } });
   const quotes = args.quote === 'SOL' ? [SOL_QUOTE_MINT] : [USDC_QUOTE_MINT, SOL_QUOTE_MINT];
-  /** A one-row classic of `mint`: the composite quote first, then SOL (the converter). */
-  const oneRow = async (mint: Address) => {
+  /** A classic of `mint`, one-row first, else multi-row: the composite quote first, then SOL (the converter). */
+  const classicOf = async (mint: Address) => {
     const keys = await Promise.all(quotes.filter((q) => q !== mint).flatMap((q) => Array.from({ length: 17 }, async (_, v) => (await findMimirV1ClassicFeedPda(program, await deriveMimirV1ClassicFeedId(mint, q, v)))[0])));
     const value = (await rpc.getMultipleAccounts(keys, { commitment: 'confirmed', encoding: 'base64' }).send()).value;
     const found = keys.map((k, i) => ({ k, v1: decode(value[i], k) })).filter((x) => x.v1);
@@ -760,7 +764,7 @@ async function compositeContext(args: CompositeArgs): Promise<CompositeContext> 
     const given = args.components[i]!.feed;
     let v1 = decode(account, feeds[i]!), data = account ? fromBase64(account.data[0]) : undefined;
     if (!v1) {
-      const { pick, data: of } = await oneRow(given as Address);
+      const { pick, data: of } = await classicOf(given as Address);
       if (!pick) return fail('INVALID_INPUT', `${given}: not a live classic feed`);
       feeds[i] = pick.k; v1 = pick.v1!; data = of(pick.k);
     }
@@ -806,7 +810,7 @@ async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
     const own = await ownUnpricedFeed(c.rpc, args.payer, fromBase64(held.data[0]), 'composite') ?? fail('TICKER_TAKEN', `${args.ticker} is already claimed (ticker claim ${claim})`);
     const group = own.hasChildren ? await refreshInstructions(own.feed, { rpc: c.rpcUrl, payer: args.payer }) : undefined;
     const pre = (group?.pre ?? []).map((_, i): PlannedStep => ({ kind: 'child-price', costLamports: networkFee(1_400_000) + group!.preRefreshFeeLamports![i]! }));
-    const last = group?.refreshFeeLamports ?? own.maxRefreshFeeLamports, cap = pre.reduce((sum, x) => sum + x.costLamports - networkFee(1_400_000), last);
+    const last = group?.refreshFeeLamports ?? own.maxRefreshFeeLamports, cap = (group?.preRefreshFeeLamports ?? []).reduce((sum, fee) => sum + fee, last);
     const costLamports = group ? networkFee(group.computeUnitLimit) + last : firstPriceCost(own.rows, last);
     return plan(own.feed, own.feedId, [...pre, { kind: 'first-price', costLamports }],
       cap, 0n, [`${args.ticker} is your index without a price yet: only its first price remains`, FIRST_PRICE_ESTIMATE]);
@@ -815,8 +819,7 @@ async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
   const facts = await compositeFunding(c);
   const maxRefreshFeeLamports = facts.maxRefreshFeeLamports ?? 0n;
   const refreshes = accounts.mode === 'split' ? await componentsFresh(c, args.payer, args.ticker, maxComponentConfidenceBps) : [];
-  const childSteps = childPriceSteps(c, refreshes, args.payer);
-  const childFees = childSteps.reduce((sum, x) => sum + x.costLamports - networkFee(1_400_000), 0n);
+  const { steps: childSteps, feeLamports: childFees } = childPriceSteps(c, refreshes, args.payer);
   const firstPrice = firstPriceCost(facts.refreshRows ?? c.components.length, maxRefreshFeeLamports - childFees);
   const indexSteps = (costLamports: bigint, firstPrice: bigint, merged: boolean) => {
     const steps = creationSteps(costLamports, firstPrice, merged);
@@ -860,12 +863,13 @@ async function componentsFresh(c: CompositeContext, payer: string, ticker: strin
 }
 
 /** The child groups an index refreshes before its first price, from its snapshot children's own refreshes; the last group goes with the index. */
-function childPriceSteps(c: CompositeContext, refreshes: readonly Awaited<ReturnType<typeof refreshInstructions>>[], payer: string): PlannedStep[] {
+function childPriceSteps(c: CompositeContext, refreshes: readonly Awaited<ReturnType<typeof refreshInstructions>>[], payer: string): { steps: PlannedStep[]; feeLamports: bigint } {
   const kids = c.components.flatMap((k, i) => k.snapshot && refreshes[i] ? [refreshes[i]!] : []);
-  if (!kids.length) return [];
+  if (!kids.length) return { steps: [], feeLamports: 0n };
   const fee = new Map(kids.flatMap((r) => r.instructions.map((ix) => [ix, r.refreshFeeLamports ?? 0n] as const)));
-  return planMimirV1ChildFirstRefresh(kids.map((r) => r.instructions), [], payer as Address).slice(0, -1)
-    .map((group) => ({ kind: 'child-price', costLamports: networkFee(1_400_000) + group.reduce((sum, ix) => sum + (fee.get(ix) ?? 0n), 0n) }));
+  const fees = planMimirV1ChildFirstRefresh(kids.map((r) => r.instructions), [], payer as Address).slice(0, -1)
+    .map((group) => group.reduce((sum, ix) => sum + (fee.get(ix) ?? 0n), 0n));
+  return { steps: fees.map((f): PlannedStep => ({ kind: 'child-price', costLamports: networkFee(1_400_000) + f })), feeLamports: fees.reduce((sum, f) => sum + f, 0n) };
 }
 
 /** Builds composite step `index` just in time with its exact simulation. */

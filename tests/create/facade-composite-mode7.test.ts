@@ -91,3 +91,30 @@ await assert.rejects(planComposite(args), (e: { code?: string; message: string }
 assert.ok(!methods.includes('sendTransaction'));
 confidence = 50;
 console.log('mode-7 snapshot interval refused: ok');
+
+// runPlan: a child-price step lands at `confirmed` (the index must follow within K slots), every other step at `finalized`.
+{
+  const { runPlan, keyPairSigner } = await import('../../src/create/facade.js');
+  const { compileMimirBetaTransactionV1 } = await import('../../src/beta/transactionV1.js');
+  const { createKeyPairFromPrivateKeyBytes, getAddressFromPublicKey } = await import('@solana/kit');
+  const pair = await createKeyPairFromPrivateKeyBytes(new Uint8Array(32).fill(4)), signer = await getAddressFromPublicKey(pair.publicKey);
+  const tx = (tag: number) => compileMimirBetaTransactionV1({ feePayer: signer, recentBlockhash: '11111111111111111111111111111111', lastValidBlockHeight: 9n,
+    instructions: [{ programAddress: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr' as Address, accounts: [{ address: signer, isSigner: true, isWritable: true }], data: Uint8Array.of(tag) }] });
+  const txs = [await tx(1), await tx(2)], polls = new Map<string, number>(), landedAt: string[] = [];
+  let last = '';
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => { const { id, method, params } = JSON.parse(init.body);
+    let value: unknown = null;
+    if (method === 'simulateTransaction') value = { err: null, logs: [] };
+    else if (method === 'getSignatureStatuses') {
+      const n = (polls.get(params[0][0]) ?? 0) + 1; polls.set(params[0][0], n);
+      last = n === 1 ? 'confirmed' : 'finalized';
+      value = [{ slot: 5, confirmations: null, err: null, confirmationStatus: last }];
+    }
+    return Response.json({ jsonrpc: '2.0', id, result: method === 'sendTransaction' ? params[0].slice(0, 8) : method === 'getSlot' || method === 'getBlockHeight' ? 1 : { context: { slot: 5 }, value } }); }) as never;
+  const steps = [{ kind: 'child-price', costLamports: 1n }, { kind: 'first-price', costLamports: 1n }];
+  const r = await runPlan({ feed: signer, args: { payer: signer, rpc: 'http://127.0.0.1:1' }, steps } as never,
+    async (_p, index) => ({ kind: steps[index]!.kind, index, transaction: txs[index]!, review: {} as never }) as never,
+    { sign: await keyPairSigner(pair), rebroadcastMs: 60_000, onStep: (e) => { if (e.state === 'finalized') landedAt.push(`${e.kind}:${last}`); } }, ['createComposite', 'planComposite']);
+  assert.deepEqual([r.signatures.map((s) => s.kind), landedAt], [['child-price', 'first-price'], ['child-price:confirmed', 'first-price:finalized']]);
+  console.log('mode-7 child-price awaited at confirmed, others at finalized: ok');
+}

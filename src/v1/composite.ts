@@ -36,6 +36,8 @@ export async function mimirV1CompositeParamRows(a: Readonly<{
   mints?: ReadonlyMap<Address, Readonly<{ owner: Address; data: Uint8Array }> | null | undefined>;
   /** 1-based position of each child as entered (defaults to data order). */
   positions?: readonly number[];
+  /** A child (embedded or not) quotes SOL; defaults to the embedded children's quotes. */
+  solQuoted?: boolean;
 }>): Promise<Readonly<{ rows: readonly MimirCompositeParamRow[]; converter?: MimirCompositeParamConverter }>> {
   const row = (f: V1ClassicFeed, index: number): MimirParamRow => {
     const { descriptor: d, source } = f.rows[index]!;
@@ -49,7 +51,7 @@ export async function mimirV1CompositeParamRows(a: Readonly<{
   const sourceConfig = async (f: V1ClassicFeed) => (await findMimirV1SourceConfigAddress(a.programId, bs58.encode(f.feedId) as Address, 0))[0];
   const rows = await Promise.all(a.children.map(async (f, i) => ({ ...row(f, 0), position: a.positions?.[i] ?? i + 1, sourceConfig: await sourceConfig(f),
     child: { maxConfidenceBps: policy(f, K.CFG_OFFSET_MAX_CONFIDENCE_BPS), maxSourceActivityAgeSlots: policy(f, K.CFG_OFFSET_MAX_SOURCE_ACTIVITY_AGE_SLOTS) } })));
-  const sol = a.children.some((f) => rowQuote(f) !== a.quoteMint) ? a.solFeed ?? betaError("INVALID_ARGUMENT", "a SOL-quoted V1 composite child needs the SOL feed") : undefined;
+  const sol = a.solQuoted ?? a.children.some((f) => rowQuote(f) !== a.quoteMint) ? a.solFeed ?? betaError("INVALID_ARGUMENT", "a SOL-quoted V1 composite child needs the SOL feed") : undefined;
   return { rows, ...(sol ? { converter: { sourceConfig: await sourceConfig(sol.feed), rows: sol.feed.rows.map((_, i) => row(sol.feed, i)),
     maxConfidenceBps: policy(sol.feed, K.CFG_OFFSET_MAX_CONFIDENCE_BPS), maxDispersionBps: policy(sol.feed, K.CFG_OFFSET_MAX_DISPERSION_BPS) } } : {}) };
 }
@@ -89,7 +91,7 @@ export interface MimirV1CompositeShape {
  */
 export function mimirV1CompositeShape(a: Readonly<{
   quoteMint: Address; children: readonly V1ClassicFeed[]; solFeed?: Readonly<{ address: Address; feed: V1ClassicFeed }>;
-  components?: MimirV1CompositeParams["components"];
+  components?: readonly Readonly<{ childSnapshot?: boolean }>[];
 }>): MimirV1CompositeShape {
   const n = a.children.length;
   if (n < 2 || n > X.COMPOSITE_MAX_COMPONENTS) betaError("INVALID_ARGUMENT", "V1 composite needs 2-5 children");
@@ -150,8 +152,9 @@ export function planMimirV1CompositeCreationFromFeeds(a: Omit<MimirV1CreateCompo
     betaError("INVALID_ARGUMENT", "V1 composite children must be in strictly ascending feed_id");
   }
   const { childFeeds, solFeed, quality, ...rest } = a;
-  const shape = mimirV1CompositeShape({ quoteMint: a.params.quoteMint, children: childFeeds, ...(solFeed ? { solFeed } : {}) });
-  if (quality?.rows.length !== childFeeds.length || quality.rows.some((r, i) => r.pool !== mint(childFeeds[i]!.rows[0]!.source, K.SRC_OFFSET_POOL_OR_MARKET))
+  const shape = mimirV1CompositeShape({ quoteMint: a.params.quoteMint, children: childFeeds, components: a.params.components, ...(solFeed ? { solFeed } : {}) });
+  const embedded = childFeeds.filter((_, i) => !a.params.components[i]?.childSnapshot);
+  if (quality?.rows.length !== embedded.length || quality.rows.some((r, i) => r.pool !== mint(embedded[i]!.rows[0]!.source, K.SRC_OFFSET_POOL_OR_MARKET))
     || (quality.converter?.rows.length ?? 0) !== shape.s) {
     betaError("INVALID_ARGUMENT", "V1 composite quality rows must cover the same children and SOL conversion rows");
   }

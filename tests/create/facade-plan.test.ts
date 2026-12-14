@@ -50,12 +50,14 @@ const unpriced = (creator: string) => { const b = new Uint8Array(readFileSync('t
   b.set(enc.encode(mine as never), 48); b.set(enc.encode(creator as never), K.CLASSIC_OWNER + C.OWNER_CLASSIC_CREATOR); b.fill(0, K.CLASSIC_PROOF, K.CLASSIC_PROOF + K.PROOF_LEN); return b; };
 const claimBytes = new Uint8Array(43); claimBytes.set(new TextEncoder().encode('MIMIRTIK')); claimBytes.set([1, 2, 255], 8); claimBytes.set(enc.encode(mine as never), 11);
 const account = (data: Uint8Array) => ({ owner: 'hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR', executable: false, lamports: 1, rentEpoch: 0, space: data.length, data: [Buffer.from(data).toString('base64'), 'base64'] });
+let throttle = false;
 const resume = async (creator: string, fee = 0, require?: FeedArgs['require'], data = unpriced(creator), ticker = 'ABC') => {
   const claim = claimBytes.slice();
   claim.set(data.subarray(C.PREFIX_SELF_ADDRESS, C.PREFIX_SELF_ADDRESS + 32), 11);
   let reads = 0;
   globalThis.fetch = (async (_u: unknown, init: { body: string }) => { const { id, method, params } = JSON.parse(init.body);
     reads++;
+    if (throttle && reads > 2) return new Response('rate limited', { status: 429 });
     const value = method === 'getMultipleAccounts' ? [account(data), account(Buffer.from(v1RegistryAccount(fee).data, 'base64'))].slice(0, params[0].length) : account(claim);
     return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 460423183 }, value } }); }) as never;
   return prepareFeed({ payer, ticker, baseMint: other, quote: 'USDC', pools: [other], recipe: 'native-bounded', require, rpc: 'http://127.0.0.1:1' })
@@ -82,6 +84,9 @@ bounded[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_VISIBLE_SPOT;
 await assert.rejects(resume(payer, 7, 'market-grade', bounded, 'SOL'), { code: 'NO_POOL' });
 bounded.fill(0, K.CLASSIC_ROWS + C.ROW_RING + K.RING_OFFSET_COMPLETED_MIN_DEPTH_TO_50BPS_NATIVE, K.CLASSIC_ROWS + C.ROW_RING + K.RING_OFFSET_COMPLETED_MIN_DEPTH_TO_50BPS_NATIVE + 16);
 await assert.rejects(resume(payer, 7, { minScore: 0 }, bounded, 'SOL'), { code: 'NO_POOL' });
+throttle = true;
+await assert.rejects(resume(payer, 7, { minScore: 0 }, bounded, 'SOL'), (e: { code?: string; retry?: string }) => e.code !== 'NO_POOL' && e.retry === 'later');
+throttle = false;
 console.log('create facade resume: ok');
 
 // The base mint (So11…, an SPL mint) and its pool (the same address here): both hold the mint's key.
