@@ -159,7 +159,7 @@ const feed = await mimir.createFeed({
 });
 ```
 
-A feed meant to be an index component must have exactly one pool.
+An index component with one pool is embedded in the index; a component with several pools is read through its published price.
 
 ### Check the cost first
 
@@ -178,7 +178,7 @@ Every option, the wallets you can pass, resuming an interrupted creation and the
 
 `createIndex` creates a weighted basket of 2 to 5 feeds, with its first price.
 
-**Index components.** Components are existing **classic feeds**: give their tickers, feed addresses or mints. For now each must be a **single-pool** classic feed. If one does not exist, create it first with `createFeed({ mint, pools: [onePool] })`.
+**Index components.** Components are existing **classic feeds**: give their tickers, feed addresses or mints. A single-pool feed is embedded in the index; a feed with several pools is read through its published price, refreshed before the index in the same transaction when it fits, else in its own transactions first. If a component does not exist, create it first with `createFeed({ mint })`.
 
 ```ts
 import { Mimir } from "@quantulabs/mimir-sdk";

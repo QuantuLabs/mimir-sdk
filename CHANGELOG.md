@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.3 - 2026-11-13
+## 0.9.3 - 2026-12-14
 
 For the Mimir program upgrade (refresh fee, pause, Token-2022 transfer fee, mode-7 indexes, DLMM edge window).
 
@@ -15,11 +15,13 @@ For the Mimir program upgrade (refresh fee, pause, Token-2022 transfer fee, mode
 - `mimirV1ClassicQuietStatus` reports authenticated duration-tail quietness and detects legacy source-flag-2 as unsupported, decode-only state. It does not interpret or emit the retired receipt bit `0x10`.
 - A direct DLMM row adds the canonical neighbour array on the edge side when its active bin is within 7 bins of the edge.
 - Orca Whirlpool Token-2022 pools (adapter V1): feeds are read and refreshed, and a registry whose Orca mask enables V1 stays valid. Creating them is off until `setMimirOrcaV1Creation(true)`, and needs a program with Orca V1 and a registry whose Orca mask enables it.
+- Indexes over multi-pool classic feeds: `createIndex`, `planComposite`/`createComposite` and `prepareV1CompositeFeed`/`prepareV1CompositeFeedJourney` read a component with several rows through its published snapshot (mode 7) and embed a one-row component as before. Such an index is created alone (CREATE, never merged with its first price), then each child group that does not fit the index transaction is its own `child-price` step before `first-price`; `prompts`, `totalLamports` and the resume path count them. Its caps are 150 / K = 64 slots and the larger of 1,000 / 2,000 bps and the embedded rows' auto policy. Before any purchase, each snapshot child is simulated fresh within the index interval cap.
 - `getFeedInfo` sets `untrusted` on an Orca feed, or an index with an Orca component, whose sealed decimals differ from its mints' (`mimirV1OrcaDecimalsMismatch`). `createIndex` refuses such a component.
 
 ### Changed
 
 - The refresh account list of existing feeds is unchanged.
+- `createIndex` components: a ticker or a feed address designates that feed as is; only a mint resolves to its one-pool feed (USDC, then SOL), else its first multi-pool feed. `COMPOSITE_CHILD_MULTI_ROW` now means a multi-pool feed that cannot be read as a snapshot, with the reason.
 - A price keeps its feed's validity window.
 - An index accepts children that have spot rows.
 - Errors: 131 `ClassicRefreshFeeAccountsMissing` (retry `now`), 132 `RefreshFeeOutOfBounds`; 40 reads « Mimir is paused » (retry `later`); 23 names the owner signature; 3, 24 and 46 are window refusals (retry `now` once; `isMimirWindowRefusal` matches the mainnet program by default and needs the logs to name the failing program); in `sendWithFreshPrice` the same code from a Mimir instruction on the rebuilt transaction is permanent (`never`).

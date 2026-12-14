@@ -59,15 +59,15 @@ Display name, image and categories are managed in the [Mimir App](https://app.mi
 
 ## Index components
 
-`createIndex` takes 2 to 5 components. Each one names an existing classic (token) feed, by ticker, feed address or mint, and must resolve to a live classic feed with **exactly one pool**.
+`createIndex` takes 2 to 5 components. Each one names an existing classic (token) feed, by ticker, feed address or mint, and must resolve to a live classic feed. A one-pool feed is embedded in the index; a component with several pools is read through its published price (its snapshot); it must be active, without current-point or DUAL rows, and publish in the index quote (or SOL in a USDC index).
 
 | You give | The SDK uses |
 |---|---|
-| A ticker | That feed if it has one pool; otherwise a one-pool feed of the same mint, if one exists |
-| A feed address | That feed; it must have one pool |
-| A mint | That mint's one-pool feed, USDC-quoted first, then SOL |
+| A ticker | That feed |
+| A feed address | That feed |
+| A mint | That mint's one-pool feed, USDC-quoted first, then SOL; otherwise its first feed with several pools |
 
-No match gives `COMPOSITE_CHILD_MULTI_ROW` (the feed has several pools) or `INVALID_INPUT` (not a live classic feed): [ERRORS.md](./ERRORS.md).
+A feed with several pools that cannot be read through its published price gives `COMPOSITE_CHILD_MULTI_ROW` with the reason; no live classic feed gives `INVALID_INPUT`: [ERRORS.md](./ERRORS.md).
 
 Every component must have a fresh price when the index is created; otherwise the creation stops with `UNPRICEABLE` before the index is written. The COLA already bought stays in the wallet: call again with `after: error.signatures` once each component prices.
 
@@ -82,6 +82,8 @@ Every component must have a fresh price when the index is created; otherwise the
 An index refresh that records a new price pays a refresh fee in SOL.
 
 A transaction locks at most 64 accounts. When CREATE and the first price together need more, the index is created in two transactions, CREATE then its first price, with one more approval. `dryRun` shows it: `accounts` holds `createAndPrice`, `refresh`, `limit` and `mode` (`"single"` or `"split"`), and `steps` lists both transactions. In split mode each component is simulated fresh before the COLA purchase. If the first price fails after CREATE landed, `UNPRICEABLE` says the index exists without a price yet, and `after: error.signatures` retries only the first price. An index whose refresh alone needs more than 64 accounts is refused with `INVALID_INPUT` before anything is bought.
+
+An index with a several-pool component is always created in split mode, and its first price is never merged with CREATE. When its components do not fit one transaction with the index, each group of components is refreshed in its own `child-price` step, then the `first-price` step publishes the index. Each step is one approval and appears in `steps` and `totalLamports`.
 
 ## Which wallet can I pass?
 
