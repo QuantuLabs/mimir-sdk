@@ -80,9 +80,10 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   assert.equal(mimirV1Mode7ChildRefusal(decodeV1ClassicFeed(dlmmSpotRaw, dlmm.request.feed), dlmmSpotRaw, quote, false), null);
   await prepareMimirV1Mode7CompositeCreation({ ...pair, read: async (a) => a === dlmm.request.feed ? dlmmSpotRaw : read(a) });
   for (const patch of [(o: Uint8Array) => { o[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_CURRENT_POINT; },
+    (o: Uint8Array) => { o[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_SAMPLED_INTERVAL; },
     (o: Uint8Array) => { o[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_TEMPORAL_KIND] = C.TEMPORAL_DUAL_NATIVE_POINT_V1; }]) {
     const raw = dlmmSpotRaw.slice(); patch(raw);
-    assert.equal(mimirV1Mode7ChildRefusal(decodeV1ClassicFeed(raw, dlmm.request.feed), raw, quote, false), "a current-point or DUAL feed cannot be read as a snapshot");
+    assert.equal(mimirV1Mode7ChildRefusal(decodeV1ClassicFeed(raw, dlmm.request.feed), raw, quote, false), "a current-point, sampled or DUAL feed cannot be read as a snapshot");
   }
   const twoSrc = load("usdc_2src_clmm_orca.json");
   const mixedRow1Spot = b64(twoSrc.accounts[twoSrc.request.feed].data);
@@ -167,6 +168,14 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   const full = await planMimirV1Mode7CompositeCreation(five(child("usdc_ammv4_sampled", true)));
   assert.equal(view(full.instructions[0]!.data).getUint32(8, true), 14_110, "MTP4 adds full rows, six binding tuples and its module");
   await assert.rejects(planMimirV1Mode7CompositeCreation(five(child("usdc_cpmm_dual", true))), /DUAL/);
+  // A Raydium CPMM native row is refused beside a snapshot child and stays admitted between embedded rows.
+  const cpmm = load("usdc_cpmm_dual.json"), nativeRaw = b64(cpmm.accounts[cpmm.request.feed].data);
+  nativeRaw[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_TEMPORAL_KIND] = C.TEMPORAL_NONE;
+  const native = decodeV1ClassicFeed(nativeRaw, cpmm.request.feed), one = decodeV1ClassicFeed(accounts.get(clmm.request.feed)!, clmm.request.feed);
+  assert.deepEqual([native.header.n, native.rows[0]!.descriptor.adapterType, native.rows[0]!.descriptor.mode, one.header.n], [1, 2, C.MODE_NATIVE_BOUNDED, 1]);
+  assert.throws(() => mimirV1CompositeShape({ quoteMint: quote, children: [one, native], components: [{ childSnapshot: true }, {}] }),
+    /cannot include a DUAL or Raydium CPMM native row/);
+  mimirV1CompositeShape({ quoteMint: quote, children: [one, native] });
 }
 
 // Refresh: a mode-7 row passes its child account only (no pool rediscovery) and counts 0 in the tag 87 fee cap.

@@ -125,7 +125,10 @@ export function mimirV1CompositeShape(a: Readonly<{
     return { temporalKind, mtp4, membership: v1MembershipLen(derived, m.bindingWidth) };
   });
   const dual = recipes.some((r) => r.temporalKind === C.TEMPORAL_DUAL_NATIVE_POINT_V1);
-  if (dual && rows.some((r) => r.snapshot)) betaError("INVALID_ARGUMENT", "a mode-7 index cannot include a DUAL row");
+  const cpmmNative = rows.some((r) => !r.snapshot && r.d.adapterType === ADAPTER.CPMM && r.d.mode === C.MODE_NATIVE_BOUNDED);
+  if ((dual || cpmmNative) && rows.some((r) => r.snapshot)) {
+    betaError("INVALID_ARGUMENT", "a mode-7 index cannot include a DUAL or Raydium CPMM native row");
+  }
   const finalLen = X.ROWS_AT_FIXED + X.ROWS_AT_PER_COMPONENT * n + (recipes.some((r) => r.mtp4) ? X.ROW_FULL_LEN : X.ROW_COMPACT_LEN) * n
     + (s === 0 ? 0 : C.CONVERTER_FIXED_LEN + C.SOURCE_ROW_LEN * s)
     + recipes.reduce((len, r) => len + r.membership + v1TemporalModuleLen(r.temporalKind), 0)

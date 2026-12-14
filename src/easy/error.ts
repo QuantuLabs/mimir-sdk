@@ -42,7 +42,7 @@ const CODE_HINTS: Partial<Record<MimirErrorCode, (message: string) => string>> =
   PENDING: () => "Call createFeed again with `after: error.signatures`: the COLA bought is reused.",
   RATE_LIMITED: () => "Retry after the wait in the message, or pass your own { rpc } to read on chain.",
   CAPACITY: () => "Retry in a few seconds, or pass your own { rpc } to read on chain.",
-  COMPOSITE_CHILD_MULTI_ROW: () => "A multi-row component must be active, without current-point or DUAL rows, publish in the index quote (or SOL in a USDC index) and keep its creator as owner. Otherwise pass a one-row feed: createFeed({ mint, pools: [onePool] }).",
+  COMPOSITE_CHILD_MULTI_ROW: () => "A multi-row component must be active, without current-point, sampled or DUAL rows, publish in the index quote (or SOL in a USDC index) and keep its creator as owner. Otherwise pass a one-row feed: createFeed({ mint, pools: [onePool] }).",
   UPSTREAM_UNAVAILABLE: () => "Retry later, or read on chain with your own { rpc }.",
   CLASSIC_NATIVE_NOT_READY: () => "Wait for the pool's native price history to recover. DLMM can need 240 seconds of connected history. One swap may not be enough.",
   CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT: () => "Use the same recipe on every pool: all default, or native-bounded on every venue.",
