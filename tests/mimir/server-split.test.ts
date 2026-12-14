@@ -9,6 +9,8 @@ import type { MimirError } from '../../src/easy/price.js';
 
 const kp = Keypair.fromSeed(new Uint8Array(32).fill(9)), PAYER = kp.publicKey.toBase58(), FEED = 'Feed111111111111111111111111111111111111111';
 const landed = new Map<string, number>(), wires = new Map<string, string>(), sends: string[] = [];
+let groups = 0, prepareFails = false;
+const confirmedOnly = new Set<string>();
 let ledgerFrom = 0n, readFails = false, created = false, unpriced = false, nonFused = false, pendingOnce: boolean | 'throw' | 'expired' = false;
 mock.module(new URL('../../src/create/token.ts', import.meta.url).href, { namedExports: {
   resolveToken: async (mint: string) => ({ mint, symbol: 'WIF', verified: true, warnings: [] }), existingFeeds: async (mint: string) => (created || unpriced) && mint === WIF_MINT ? [{ feed: FEED, ticker: 'WIF', quote: 'USDC', creator: PAYER, priced: created }] : [], autoTicker: async () => 'WIF' } });
@@ -20,14 +22,15 @@ const tx = (memo: number) => compileMimirBetaTransactionV1({ feePayer: PAYER as 
   instructions: [{ programAddress: (memo === 3 ? 'Vote111111111111111111111111111111111111111' : memo === 1 ? 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4' : 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr') as never, accounts: [{ address: PAYER as never, isSigner: true, isWritable: true }], data: Uint8Array.of(memo) }] });
 mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { namedExports: { ...Facade,
   createdAndPriced: async (_r: unknown, feed: string, payer: string) => created && feed === FEED && payer === PAYER,
-  facadeRpc: () => ({ getSlot: () => ({ send: async () => 10 }), getBlockHeight: () => ({ send: async () => 200n }), getFirstAvailableBlock: () => ({ send: async () => ledgerFrom }), minimumLedgerSlot: () => ({ send: async () => 0n }), getSignatureStatuses: ([s]: string[]) => ({ send: async () => readFails ? Promise.reject(new Error('Node is behind')) : ({ context: { slot: 10 }, value: [landed.has(s) ? { slot: landed.get(s), err: null, confirmationStatus: 'finalized' } : null] }) }),
+  facadeRpc: () => ({ getSlot: () => ({ send: async () => 10 }), getBlockHeight: () => ({ send: async () => 200n }), getFirstAvailableBlock: () => ({ send: async () => ledgerFrom }), minimumLedgerSlot: () => ({ send: async () => 0n }), getSignatureStatuses: ([s]: string[]) => ({ send: async () => readFails ? Promise.reject(new Error('Node is behind')) : ({ context: { slot: 10 }, value: [landed.has(s) ? { slot: landed.get(s), err: null, confirmationStatus: confirmedOnly.has(s) ? 'confirmed' : 'finalized' } : null] }) }),
     getTransaction: (s: string) => ({ send: async () => { if (!wires.has(s)) return null; const f = await Facade.wireFacts(Buffer.from(wires.get(s)!, 'base64')); return { version: 'legacy', transaction: { message: { accountKeys: [f.signers[0], ...f.programs], instructions: f.programs.map((_, i) => ({ programIdIndex: i + 1 })) } } }; } }) }),
   submit: async (_r: unknown, _w: string, signed: Uint8Array, signature: string) => { sends.push(signature); landed.set(signature, 5); wires.set(signature, Buffer.from(signed).toString('base64'));
     if (sends.length > 1) { if (nonFused && sends.length === 2) unpriced = true; else created = true; }
     if (pendingOnce) { const t = pendingOnce; pendingOnce = false; if (t === 'throw') throw new Error('Node is behind'); if (t === 'expired') { landed.delete(signature); return { outcome: 'expired' }; } return { outcome: 'timeout' }; } return { outcome: 'confirmed', slot: 5n }; },
-  prepareFeed: async (args: Facade.FeedArgs) => { const steps = unpriced && !created ? [{ kind: 'first-price', costLamports: 1n }] : [{ kind: 'buy-cola', costLamports: 1n }, { kind: 'create+price', costLamports: 2n }];
+  prepareFeed: async (args: Facade.FeedArgs) => { const steps = groups ? [...Array.from({ length: groups }, () => ({ kind: 'child-price', costLamports: 1n })), { kind: 'first-price', costLamports: 1n }]
+    : unpriced && !created ? [{ kind: 'first-price', costLamports: 1n }] : [{ kind: 'buy-cola', costLamports: 1n }, { kind: 'create+price', costLamports: 2n }];
     return { kind: 'feed', args, feed: FEED, feedId: FEED, ticker: args.ticker, pools: [], steps, prompts: steps.length, totalLamports: 3n, warnings: [], tariffColaRaw: 0n, tariffCola: '0' }; },
-  prepareStep: async (plan: Facade.FeedPlan, i: number) => ({ kind: nonFused && plan.steps[i]!.kind === 'create+price' ? 'create' : plan.steps[i]!.kind, index: i, transaction: await tx(plan.steps[i]!.kind === 'buy-cola' ? 1 : plan.steps[i]!.kind === 'first-price' ? 4 : 2),
+  prepareStep: async (plan: Facade.FeedPlan, i: number) => prepareFails ? Promise.reject(new (await import('../../src/easy/error.js')).MimirError('RPC', 'down', 'later')) : ({ kind: nonFused && plan.steps[i]!.kind === 'create+price' ? 'create' : plan.steps[i]!.kind, index: i, transaction: await tx(plan.steps[i]!.kind === 'buy-cola' ? 1 : plan.steps[i]!.kind === 'first-price' ? 4 : 2),
     review: { debitLamports: 1_000_000n, networkFeeLamports: 5_000n, writes: [], firstPrice: plan.steps[i]!.kind !== 'buy-cola', reviewHash: 'h', simulation: {} } }) } });
 const { Mimir } = await import('../../src/mimir.js');
 const server = new Mimir({ rpc: 'http://127.0.0.1:1/?api-key=SEKRET' }), browser = new Mimir({ wallet: kp });
@@ -122,4 +125,18 @@ for (const t of [true, 'expired'] as const) {
 }
 // S4: a malformed browser `after` is a MimirError, never a raw TypeError.
 for (const after of ['abc', [null]]) await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, after }).then(() => {}, (e: MimirError) => assert.ok(!(e instanceof TypeError) && typeof e.code === 'string', String(e)));
+// Index child steps: a child-price receipt is a cursor (confirmed is enough), never handed back by an error.
+sends.length = 0; landed.clear(); created = false; unpriced = true; groups = 1;
+landed.set('kid1', 6); confirmedOnly.add('kid1'); landed.set('made', 4); confirmedOnly.add('made'); landed.set('made2', 4);
+const kid = { kind: 'child-price', signature: 'kid1', slot: '6' };
+assert.equal((await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, after: [kid] })).step.kind, 'first-price', 'one group landed: the index price follows');
+groups = 2;
+const second = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, after: [kid] });
+assert.deepEqual([second.step.kind, second.step.index], ['child-price', 2], 'two groups: the second child-price follows');
+await assert.rejects(post({ mint: WIF_MINT, skipSend: true, payer: browser.address, after: [{ kind: 'create', signature: 'made', slot: '4' }] }),
+  (e: MimirError) => e.code === 'INVALID_INPUT', 'a create receipt at confirmed is refused');
+prepareFails = true;
+const failed = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, after: [kid, { kind: 'create', signature: 'made2', slot: '4' }] }).catch((e: MimirError) => e) as MimirError;
+assert.deepEqual([failed.code, failed.signatures?.map((s) => s.kind)], ['RPC', ['create']], 'an error hands back no child-price receipt');
+prepareFails = false; groups = 0; unpriced = false;
 console.log('mimir server split: ok');
