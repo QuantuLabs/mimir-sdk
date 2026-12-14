@@ -16,9 +16,9 @@ mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { na
 let refreshQuote: { refreshFeeLamports?: bigint; computeUnitLimit?: number; pre?: unknown[][] } = {};
 mock.module(new URL('../../src/easy/refresh.ts', import.meta.url).href, { namedExports: { refreshInstructions: async () => ({ ...refreshQuote, instructions: [{ programAddress: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr', accounts: [], data: Uint8Array.of(1) }] }) } });
 const Price = await import('../../src/easy/price.js');
-let priced = false, forced: string | undefined;
+let priced = false, forced: string | undefined, landedRead: { status: string; validUntilSlot: bigint } | undefined;
 mock.module(new URL('../../src/easy/price.ts', import.meta.url).href, { namedExports: { ...Price,
-  decodePrice: async (a: never, o: never) => forced ? { status: forced } : priced ? { feed: composite, ticker: 'MYIDX', status: 'fresh' } : Price.decodePrice(a, o) } });
+  decodePrice: async (a: never, o: never) => landedRead ?? (forced ? { status: forced } : priced ? { feed: composite, ticker: 'MYIDX', status: 'fresh' } : Price.decodePrice(a, o)) } });
 const Review = await import('../../src/beta/review.js');
 mock.module(new URL('../../src/beta/review.ts', import.meta.url).href, { namedExports: { ...Review, createMimirBetaStageReceipt: () => ({}) } });
 const { planComposite, prepareComposite, createComposite, keyPairSigner } = await import('../../src/create/facade.js');
@@ -153,6 +153,13 @@ priced = true;
 const split = await Promise.race([createComposite({ ...createOnly, args: { ...createOnly.args, payer: signer } }, { sign: await keyPairSigner(pair), rpc: 'http://127.0.0.1:1' }),
   new Promise<never>((_, no) => setTimeout(() => no(new Error('createComposite did not finish in 10 s')), 10_000).unref())]);
 assert.deepEqual([split.state, split.signatures.map((x) => x.kind)], ['ready', ['create', 'first-price']], String(split.error?.message));
+// A price valid only in its own slot is past its window at the finalized read: ready when it was valid at the landing slot (9), failed when older.
+for (const [validUntilSlot, state] of [[9n, 'ready'], [8n, 'failed']] as const) {
+  const run = await createComposite({ ...createOnly, args: { ...createOnly.args, payer: signer } }, { sign: await keyPairSigner(pair), rpc: 'http://127.0.0.1:1',
+    onStep: (e) => { if (e.kind === 'first-price' && e.state === 'finalized') landedRead = { status: 'needs-refresh', validUntilSlot }; } });
+  landedRead = undefined;
+  assert.equal(run.state, state, String(run.error?.message));
+}
 // A failed signed preflight keeps the finalized CREATE but never journals or sends the first price.
 for (const [value, code] of [[new TypeError('offline'), 'RPC'], [{}, 'RPC'], [{ err: false }, 'RPC'], [{ err: 'AccountNotFound' }, 'PLAN_STALE']] as const) {
   signedPrice = value;

@@ -421,7 +421,7 @@ function refreshVectors(tag: 87 | 89, feed: MimirV1RefreshRows, primary: readonl
     if (new Set(roles).size !== roles.length) betaError("INVALID_ARGUMENT", `V1 tag${tag} duplicate role inside one external vector`);
   });
   return { descriptors, externals: vectors.flat(),
-    sysvar: descriptors.some((d, i) => d.requiresIxSysvar === 1 || (i < ps.length && (d.mode === 0 || d.mode === 1 || d.mode === 6)))
+    sysvar: descriptors.some((d) => d.requiresIxSysvar === 1)
       ? [r(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : [] };
 }
 

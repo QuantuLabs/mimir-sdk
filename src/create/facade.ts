@@ -693,7 +693,8 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
     const read = await rpc.getAccountInfo(plan.feed as Address, { commitment: 'finalized', encoding: 'base64' }).send();
     const price = read.value ? await decodePrice({ address: plan.feed, owner: read.value.owner, executable: read.value.executable,
       data: fromBase64(read.value.data[0]) }, { slot: read.context.slot }) : null;
-    return { state: price?.status === 'fresh' ? 'ready' : 'failed', feed: plan.feed, signatures, price };
+    const landed = signatures.at(-1)?.slot ?? 0n;
+    return { state: price?.status === 'fresh' || (price?.status === 'needs-refresh' && price.validUntilSlot >= landed) ? 'ready' : 'failed', feed: plan.feed, signatures, price };
   } catch (error) {
     if (sent) signatures.push({ ...sent, slot: 0n });
     if (inFlight) return { state: 'pending', feed: plan.feed, signatures, price: null,

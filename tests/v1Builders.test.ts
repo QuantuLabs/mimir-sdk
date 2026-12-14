@@ -205,16 +205,17 @@ console.log(report.join("\n"));
   const conv = (o: Partial<V1Descriptor> = {}) => desc({ adapterType: 3, mode: 2, ...o });
   const feed = (n: number, c: { descriptor: V1Descriptor }[] = [], row: Partial<V1Descriptor> = {}) => ({ rows: Array.from({ length: n }, () => desc(row)), converter: c.length ? { rows: c } : null });
   const t89Request = { ...req89(1, 0), maxRefreshFeeLamports: 7n };
-  // Non-spot primary row without sysvar flag: 6 accounts; spot primary row always appends Instructions sysvar (NEW-01).
   const t89Native = buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(1, [], { mode: 2 }), sourceAccounts: vec(1), request: t89Request });
   assert.equal(t89Native.accounts.length, 6);
   const t89 = buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(1), sourceAccounts: vec(1), request: t89Request });
-  assert.equal(t89.accounts.length, 7); assert.equal(t89.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111");
+  assert.equal(t89.accounts.length, 6);
+  const t89Sealed = buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(1, [], { requiresIxSysvar: 1 }), sourceAccounts: vec(1), request: t89Request });
+  assert.equal(t89Sealed.accounts.length, 7); assert.equal(t89Sealed.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111");
   assert.deepEqual(t89.accounts[0], { address: key(11), isSigner: false, isWritable: true }); assert.equal(t89.data[0], 89);
   assert.equal(t89.data.length, 112 + 8, "current V1 writer emits the exact capped tag89 wire");
   assert.deepEqual([...t89.data.subarray(-8)], [7, 0, 0, 0, 0, 0, 0, 0]);
   assert.equal(buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(1, [conv()], { mode: 2 }), sourceAccounts: vec(2), request: req89(1, 1) }).accounts.length, 10);
-  // Sysvar iff any row has descriptor byte 11 == 1 OR any primary row is spot (mode 0/1/6).
+  // Sysvar iff any row, converter rows included, has descriptor byte 11 == 1.
   const sysvar = buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(1, [conv({ requiresIxSysvar: 1 })], { mode: 2 }), sourceAccounts: vec(2), request: req89(1, 1) });
   assert.equal(sysvar.accounts.length, 11); assert.equal(sysvar.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111");
   assert.throws(() => buildMimirV1FusedClassicRefreshInstruction({ programId: program, feed: key(11), registry: key(15), decoded: feed(1, [conv({ externalWidth: 7 })]), sourceAccounts: vec(2), request: req89(1, 1) }), /vector width/);
@@ -223,10 +224,10 @@ console.log(report.join("\n"));
   const req87 = (n: number) => ({ compositeFeedId: new Uint8Array(32).fill(8), expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
     componentSourceConfigRevisions: Array(n).fill(1n), maxRefreshFeeLamports: 0n, componentRingNewestSlots: Array(n).fill(0n), converterRingNewestSlots: [] });
   const base87 = { programId: program, payer: key(10), composite: key(20), registry: key(15), adminConfig: key(14), treasury: key(21), converterAccounts: [] };
-  for (const [n, metas] of [[2, 15], [5, 27]] as const) {
+  for (const [n, metas] of [[2, 14], [5, 26]] as const) {
     const t87 = buildMimirV1FusedCompositeRefreshInstruction({ ...base87, decoded: feed(n), componentAccounts: vec(n), request: { ...req87(n), maxRefreshFeeLamports: 1n } });
     assert.equal(t87.accounts.length, metas); assert.deepEqual(t87.accounts[1], { address: key(20), isSigner: false, isWritable: true }); assert.equal(t87.data[0], 87);
-    assert.equal(t87.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111");
+    assert.notEqual(t87.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111");
   }
   const s87 = buildMimirV1FusedCompositeRefreshInstruction({ ...base87, decoded: feed(2, [conv({ requiresIxSysvar: 1 })]), componentAccounts: vec(2), converterAccounts: vec(1),
     request: { ...req87(2), converterRingNewestSlots: [0n], maxRefreshFeeLamports: 1n } });
@@ -242,7 +243,7 @@ console.log(report.join("\n"));
     decoded, sourceAccounts: [v as Address[]], request: req89(1, 0) });
   const trailed = wide(6);
   assert.deepEqual(t89n({ rows: [dlmm(4)], converter: null }, trailed).accounts.slice(2).map((a) => a.address),
-    [...trailed, "Sysvar1nstructions1111111111111111111111111"], "row-local trailers keep order + spot sysvar");
+    trailed, "row-local trailers keep order");
   assert.throws(() => t89n({ rows: [dlmm(4)], converter: null }, wide(7)), /vector width/);
   assert.throws(() => t89n({ rows: [dlmm(6, { mode: 0 })], converter: null }, wide(7)), /vector width/);
   assert.throws(() => t89n(feed(1), wide(5)), /vector width/);

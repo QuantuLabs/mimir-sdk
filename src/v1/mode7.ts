@@ -33,14 +33,16 @@ export const mimirV1ClassicPublishedQuote = (data: Uint8Array) => bs58.encode(da
 
 /**
  * Why a classic cannot be a mode-7 child of an index quoted in `quoteMint` (with or without the SOL converter), or null. A child must be
- * ACTIVE, with no spot (mode 0/1/6), CURRENT_POINT, DUAL or quiet-bit row (94), and publish in the index quote, or in wSOL when the index carries the converter (else 16).
+ * ACTIVE, with no CURRENT_POINT, DUAL or quiet-bit row (94), every spot row (mode 0/1/6) sealed (`requiresIxSysvar` 1), and publish in the index quote, or in wSOL when the index carries the converter (else 16).
  */
 export function mimirV1Mode7ChildRefusal(feed: V1ClassicFeed, data: Uint8Array, quoteMint: Address, converter: boolean): string | null {
   if (feed.header.status !== C.STATUS_ACTIVE) return "it is not active";
-  if (feed.rows.some((r) => r.descriptor.mode === C.MODE_CURRENT_POINT
-    || r.descriptor.mode === C.MODE_ROUTEABLE_SPOT || r.descriptor.mode === C.MODE_VISIBLE_SPOT || r.descriptor.mode === C.MODE_CPMM_COMPONENT_SPOT
-    || r.descriptor.temporalKind === C.TEMPORAL_DUAL_NATIVE_POINT_V1)) {
-    return "a spot, current-point, or DUAL feed cannot be read as a snapshot";
+  if (feed.rows.some((r) => r.descriptor.mode === C.MODE_CURRENT_POINT || r.descriptor.temporalKind === C.TEMPORAL_DUAL_NATIVE_POINT_V1)) {
+    return "a current-point or DUAL feed cannot be read as a snapshot";
+  }
+  if (feed.rows.some((r) => (r.descriptor.mode === C.MODE_ROUTEABLE_SPOT || r.descriptor.mode === C.MODE_VISIBLE_SPOT
+    || r.descriptor.mode === C.MODE_CPMM_COMPONENT_SPOT) && r.descriptor.requiresIxSysvar !== 1)) {
+    return "it has a spot row created before the readonly rule, which an index cannot read as a snapshot";
   }
   if (mimirV1ClassicQuietStatus(feed).sealed) return "it is a legacy source-flag-2 feed, which is unsupported";
   const quote = mimirV1ClassicPublishedQuote(data);

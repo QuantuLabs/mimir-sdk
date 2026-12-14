@@ -26,15 +26,6 @@ const load = (name: string) => {
     const data = Buffer.from(f.expected.data, "hex"), end = 104 + 8 * (data[51]! + data[92]!);
     assert.deepEqual(data.subarray(end), Buffer.alloc(8));
     f.expected.data = data.toString("hex", 0, end);
-    // NEW-01: spot primary rows require trailing Instructions sysvar on tag 89.
-    const decoded = decodeV1ClassicFeed(Buffer.from(f.accounts[f.request.feed].data, "base64"), f.request.feed);
-    if (decoded.rows.some((r) => r.descriptor.mode === 0 || r.descriptor.mode === 1 || r.descriptor.mode === 6)
-        && f.expected.accounts.at(-1)?.address !== "Sysvar1nstructions1111111111111111111111111") {
-      f.expected.accounts = [...f.expected.accounts, { address: "Sysvar1nstructions1111111111111111111111111", isSigner: false, isWritable: false }];
-    }
-  } else if (f.request.kind === "composite") {
-    // F-03: spot component rows require trailing Instructions sysvar on tag 87.
-    f.expected.accounts = [...f.expected.accounts, { address: "Sysvar1nstructions1111111111111111111111111", isSigner: false, isWritable: false }];
   }
   return f;
 };

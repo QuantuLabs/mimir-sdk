@@ -702,7 +702,7 @@ export function buildMimirFusedCompositeRefreshInstruction(a: Readonly<{
     meta(a.payer, true, true), meta(a.compositeSnapshot, false, true), ro(a.compositeConfig), ro(a.registry), ro(a.adminConfig),
     meta(a.feeVault, false, true), meta(a.treasury, false, true), ro(MIMIR_BETA_SYSTEM_PROGRAM_ID), meta(a.execution, false, true),
     ...externals.flat().map(ro),
-    ...(layout.descriptors.some((d, i) => d.requiresInstructionsSysvar || (i < layout.componentCount && (d.mode === 0 || d.mode === 1 || d.mode === 6))) ? [ro(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : []),
+    ...(layout.descriptors.some((d) => d.requiresInstructionsSysvar) ? [ro(MIMIR_INSTRUCTIONS_SYSVAR_ID)] : []),
   ] };
 }
 

@@ -52,8 +52,6 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
 
 // Creation: children sorted by feed id, flag 4, source_config ["child_snapshot", child], quote rule with a clear refusal.
 {
-  // NEW-01: mode-7 snapshot children must not use spot recipes; promote spot fixtures to mode 2 when testing mode-7 layout/creation,
-  // and verify raw spot children are refused.
   const asNonSpot = (raw: Uint8Array) => {
     const out = raw.slice();
     const n = out[K.CLASSIC_HEADER + K.H_N]!;
@@ -80,22 +78,35 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   const pair = { programId, payer, ticker: "MSEVEN", quoteMint: quote, priceExponent: -8, read,
     children: [{ feed: clmm.request.feed, quantityX64: 1n << 64n }, { feed: dlmm.request.feed, quantityX64: 2n << 64n }] };
   assert.match(mimirV1Mode7ChildRefusal(decodeV1ClassicFeed(dlmmSpotRaw, dlmm.request.feed), dlmmSpotRaw, quote, false) ?? "",
-    /spot, current-point, or DUAL/);
+    /spot row created before the readonly rule/);
   await assert.rejects(prepareMimirV1Mode7CompositeCreation({ ...pair, read: async (a) => a === dlmm.request.feed ? dlmmSpotRaw : read(a) }),
-    /spot, current-point, or DUAL/);
-  // SDK-DRIFT-01: multi-row mixed Classic (row 0 native-bounded, row 1 spot) must be refused by both refusal helper and shape check.
+    /spot row created before the readonly rule/);
+  const sealed = (raw: Uint8Array) => {
+    const out = raw.slice();
+    for (let i = 0; i < out[K.CLASSIC_HEADER + K.H_N]!; i++) out[K.CLASSIC_ROWS + i * C.SOURCE_ROW_LEN + C.ROW_DESCRIPTOR + C.D_REQUIRES_IX_SYSVAR] = 1;
+    return out;
+  };
+  const dlmmSealed = sealed(dlmmSpotRaw);
+  assert.ok([0, 1, 6].includes(decodeV1ClassicFeed(dlmmSealed, dlmm.request.feed).rows[0]!.descriptor.mode));
+  assert.equal(mimirV1Mode7ChildRefusal(decodeV1ClassicFeed(dlmmSealed, dlmm.request.feed), dlmmSealed, quote, false), null);
+  await prepareMimirV1Mode7CompositeCreation({ ...pair, read: async (a) => a === dlmm.request.feed ? dlmmSealed : read(a) });
   const twoSrc = load("usdc_2src_clmm_orca.json");
   const mixedRow1Spot = b64(twoSrc.accounts[twoSrc.request.feed].data);
   mixedRow1Spot[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_NATIVE_BOUNDED;
   const mixedFeed = decodeV1ClassicFeed(mixedRow1Spot, twoSrc.request.feed);
   assert.equal(mixedFeed.rows[0]!.descriptor.mode, C.MODE_NATIVE_BOUNDED);
   assert.equal(mixedFeed.rows[1]!.descriptor.mode, C.MODE_ROUTEABLE_SPOT);
-  assert.match(mimirV1Mode7ChildRefusal(mixedFeed, mixedRow1Spot, quote, false) ?? "", /spot, current-point, or DUAL/);
+  assert.match(mimirV1Mode7ChildRefusal(mixedFeed, mixedRow1Spot, quote, false) ?? "", /spot row created before the readonly rule/);
   assert.throws(() => mimirV1CompositeShape({ quoteMint: quote,
     children: [decodeV1ClassicFeed(accounts.get(clmm.request.feed)!, clmm.request.feed), mixedFeed],
     components: [{ quantityX64: 1n << 64n, ownerDestination: false, coreAsset: false, childSnapshot: true },
       { quantityX64: 1n << 64n, ownerDestination: false, coreAsset: false, childSnapshot: true }] }),
-    /mode-7 index child cannot use a spot recipe/);
+    /mode-7 index child cannot have an unsealed spot row/);
+  const mixedSealed = sealed(mixedRow1Spot);
+  mimirV1CompositeShape({ quoteMint: quote,
+    children: [decodeV1ClassicFeed(accounts.get(clmm.request.feed)!, clmm.request.feed), decodeV1ClassicFeed(mixedSealed, twoSrc.request.feed)],
+    components: [{ quantityX64: 1n << 64n, ownerDestination: false, coreAsset: false, childSnapshot: true },
+      { quantityX64: 1n << 64n, ownerDestination: false, coreAsset: false, childSnapshot: true }] });
   const created = await prepareMimirV1Mode7CompositeCreation(pair);
   const ids = [clmm.request.feed, dlmm.request.feed].map((f) => bs58.decode(bs58.encode(decodeV1ClassicFeed(accounts.get(f)!, f).feedId)));
   const order = Buffer.compare(Buffer.from(ids[0]!), Buffer.from(ids[1]!)) < 0 ? [clmm.request.feed, dlmm.request.feed] : [dlmm.request.feed, clmm.request.feed];
