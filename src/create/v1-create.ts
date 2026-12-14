@@ -1,11 +1,13 @@
 import { getAddressDecoder, getAddressEncoder, type Address } from '@solana/kit';
 import { quoteTxV1Fee } from './txv1-fee.js';
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, decodeV1Descriptor } from '../v1/decoders.js';
-import { deriveMimirV1ClassicFeedId, deriveMimirV1CompositeFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1FreeClassicVariant, findMimirV1GenerationCounterPda, findMimirV1OneCharAllowancePda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, computeMimirV1CompositeActivationFeeLamports, computeMimirV1TickerTariff, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction, mimirV1CompositeRefreshFeeCap } from '../v1/build.js';
+import { deriveMimirV1ClassicFeedId, deriveMimirV1CompositeFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ChildSnapshotSourceConfig, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1FreeClassicVariant, findMimirV1GenerationCounterPda, findMimirV1OneCharAllowancePda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, computeMimirV1CompositeActivationFeeLamports, computeMimirV1TickerTariff, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction, mimirV1CompositeRefreshFeeCap } from '../v1/build.js';
 import { findMimirV1SolFeedPda, planMimirV1CompositeCreationFromFeeds, mimirV1CompositeParamRows, mimirV1CompositeShape } from '../v1/composite.js';
 import { prepareMimirV1ClassicCreation } from '../v1/definition.js';
 import * as V1Layout from '../v1/layout/index.js';
 import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
+import { assertMimirPriceable } from '../beta/params.js';
+import { mimirV1ClassicPublishedQuote, planMimirV1Mode7CompositeCreation, MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS } from '../v1/mode7.js';
 import { authenticateMimirBetaReviewedStep, createDraftHash, type MimirBetaProvenObservation, type MimirBetaPreparedCreation, type MimirBetaStageReceipt } from '../beta/review.js';
 import { canonicalizeMimirBetaCompositeComponents } from '../beta/abi.js';
 import { compileMimirBetaTransactionV1, MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS } from '../beta/transactionV1.js';
@@ -494,6 +496,8 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
  */
 export async function compositeFit(deps: V1CreationDependencies, args: PrepareCompositeFeedArgs) {
   const d = await draftV1Composite(deps, args);
+  if ('mode7' in d) return { createAndPrice: measureMimirV1Transaction(args.authority, [mimirComputeUnitLimitInstruction(1_400_000), ...d.core]).keys,
+    refresh: 0, limit: MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS, mode: 'split' as const, maxComponentConfidenceBps: d.policy.maxComponentConfidenceBps };
   return compositeFitOf(args.authority, d.core, (await d.gate()).refresh);
 }
 export function compositeFitOf(payer: Address, core: readonly MimirBetaInstruction[], refresh: MimirBetaInstruction) {
@@ -571,10 +575,13 @@ function reviewedClassic(deps: V1CreationDependencies, args: PrepareSimpleFeedAr
 /** The SOL/quote variant-0 feed: converter of SOL-quoted children (none for a SOL-quoted composite). */
 const solFeedOf = async (program: Address, quoteMint: Address) => quoteMint === SOL_MINT ? undefined : (await findMimirV1SolFeedPda(program, quoteMint))[0];
 
-/** Canonical (ascending feed_id) children with their V1 feed and R-08 SourceConfig addresses. */
-async function orderedChildren(program: Address, components: readonly Readonly<{ feedId: Address; quantityX64: bigint }>[]) {
-  const children = await Promise.all(components.map(async (c) => ({ feedId: c.feedId, quantityX64: c.quantityX64,
-    feed: (await findMimirV1ClassicFeedPda(program, c.feedId))[0], sourceConfig: (await findMimirV1SourceConfigAddress(program, c.feedId, 0))[0] })));
+/** Canonical (ascending feed_id) children with their V1 feed and R-08 SourceConfig addresses (`["child_snapshot", feed]` for `snapshot` feed ids). */
+async function orderedChildren(program: Address, components: readonly Readonly<{ feedId: Address; quantityX64: bigint }>[], snapshot: ReadonlySet<Address> = new Set()) {
+  const children = await Promise.all(components.map(async (c) => {
+    const [feed] = await findMimirV1ClassicFeedPda(program, c.feedId);
+    const [sourceConfig] = snapshot.has(c.feedId) ? await findMimirV1ChildSnapshotSourceConfig(program, feed) : await findMimirV1SourceConfigAddress(program, c.feedId, 0);
+    return { feedId: c.feedId, quantityX64: c.quantityX64, feed, sourceConfig };
+  }));
   return canonicalizeMimirBetaCompositeComponents(children.map(({ feedId, sourceConfig, quantityX64 }) => ({ feedId, sourceConfig, quantityX64 })))
     .map((c) => children.find((x) => x.feedId === c.feedId)!);
 }
@@ -592,6 +599,11 @@ async function compositeTarget(program: Address, args: Pick<PrepareCompositeFeed
 
 const rowQuote = (f: ReturnType<typeof decodeV1ClassicFeed>) =>
   getAddressDecoder().decode(f.rows[0]!.source.subarray(V1Layout.SRC_OFFSET_QUOTE_MINT, V1Layout.SRC_OFFSET_QUOTE_MINT + 32));
+/** A child with several rows is read through its published snapshot (mode 7); its quote is the published one. */
+const isSnapshotChild = (f: ReturnType<typeof decodeV1ClassicFeed>) => f.header.n >= 2;
+const childQuote = (f: ReturnType<typeof decodeV1ClassicFeed>, data: Uint8Array) => isSnapshotChild(f) ? mimirV1ClassicPublishedQuote(data) : rowQuote(f);
+const snapshotIds = (feeds: readonly (ReturnType<typeof decodeV1ClassicFeed> | undefined)[]) =>
+  new Set(feeds.flatMap((f) => f && isSnapshotChild(f) ? [addressOf(f.feedId)] : []));
 const rowPool = (f: ReturnType<typeof decodeV1ClassicFeed>) =>
   getAddressDecoder().decode(f.rows[0]!.source.subarray(V1Layout.SRC_OFFSET_POOL_OR_MARKET, V1Layout.SRC_OFFSET_POOL_OR_MARKET + 32));
 
@@ -601,6 +613,78 @@ function existingComposite(program: Address, composite: Address, account: ReadAc
   let ticker: string | null = null;
   try { ticker = decodeV1Ticker(decodeV1CompositeFeed(account.data).config.ticker); } catch { /* unnamed */ }
   throw new CompositeExistsError(composite, ticker);
+}
+
+type Feed = ReturnType<typeof decodeV1ClassicFeed>;
+/**
+ * CREATE_COMPOSITE of an index with at least one snapshot child (several rows, mode 7): `planMimirV1Mode7CompositeCreation` over the same
+ * children, one-row children embedded. Pool-quality rows cover the embedded children and the SOL converter; the caps are the larger of the
+ * mode-7 defaults and their auto policy. The first price is never merged with CREATE.
+ */
+async function draftV1Mode7Composite(deps: V1CreationDependencies, args: PrepareCompositeFeedArgs, x: Readonly<{ program: Address;
+  ordered: Awaited<ReturnType<typeof orderedChildren>>; feeds: readonly Feed[]; read: readonly ReadAccount[]; projected: ReadonlyMap<Address, Feed>;
+  solFeed: Address | undefined; sol: { address: Address; feed: Feed } | undefined; solData: Uint8Array | undefined; admin: Awaited<ReturnType<typeof decodeMimirBetaAdminContext>>;
+  classicRefreshFeeLamports: number; colaMint: Address; adminConfig: Address; registry: Address; tickerClaim: Address; counter: Address;
+  reader: FinalizedRpcReader; coherence: FundingFrame | undefined; slot: bigint }>) {
+  const { program, ordered, feeds, admin } = x;
+  if (ordered.some((c) => x.projected.has(c.feed))) betaError('INVALID_ARGUMENT', 'an index with a multi-row component is created over existing feeds: create the new components first');
+  const data = (i: number) => x.read[i + 1]!.data;
+  const snapshot = feeds.map(isSnapshotChild), embedded = feeds.filter((_, i) => !snapshot[i]);
+  const converter = args.quoteMint !== SOL_MINT && feeds.some((f, i) => childQuote(f, data(i)) !== args.quoteMint);
+  const sol = converter ? x.sol : undefined;
+  const converterPools = sol ? sol.feed.rows.map((r) => getAddressDecoder().decode(r.source.subarray(V1Layout.SRC_OFFSET_POOL_OR_MARKET, V1Layout.SRC_OFFSET_POOL_OR_MARKET + 32))) : [];
+  const poolList = [...new Set([...embedded.map(rowPool), ...converterPools])];
+  const mintList = [...new Set(embedded.flatMap((f) => f.rows[0]?.descriptor.adapterVersion === 1 ? [V1Layout.SRC_OFFSET_BASE_MINT, V1Layout.SRC_OFFSET_QUOTE_MINT]
+    .map((at) => getAddressDecoder().decode(f.rows[0]!.source.subarray(at, at + 32))) : []))];
+  const embeddedQuote = embedded.some((f) => rowQuote(f) !== args.quoteMint);
+  const quality = embedded.length || sol ? await (async () => {
+    const pools = (await x.reader.accounts([...poolList, ...mintList], x.slot)).value;
+    return mimirV1CompositeParamRows({ programId: program, quoteMint: args.quoteMint, children: embedded, ...(sol ? { solFeed: sol } : {}),
+      pools: new Map(poolList.map((pool, i) => [pool, pools[i]?.data])), mints: new Map(mintList.map((m, i) => [m, pools[poolList.length + i]])),
+      positions: ordered.flatMap((o, i) => snapshot[i] ? [] : [args.components.findIndex((c) => c.feedId === o.feedId) + 1]) });
+  })() : undefined;
+  const auto = quality?.rows.length ? mimirAutoCompositePolicy({ rows: quality.rows, ...(quality.converter && embeddedQuote ? { converter: quality.converter } : {}),
+    slotMs: await sessionSlotMs(deps), priceExponent: args.policy.priceExponent }).policy : undefined;
+  const policy = { priceExponent: args.policy.priceExponent, maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS,
+    maxComponentConfidenceBps: Math.max(1_000, auto?.maxComponentConfidenceBps ?? 0), maxComponentDispersionBps: Math.max(2_000, auto?.maxComponentDispersionBps ?? 0) };
+  if (quality) assertMimirPriceable({ kind: 'composite', policy, rows: quality.rows, ...(quality.converter ? { converter: quality.converter } : {}) });
+  const priced = pricedOf(args) ?? admin;
+  if (args.allowCollateralFunding && (priced.configRevision !== admin.configRevision || priced.collateralAmountRaw !== admin.collateralAmountRaw
+    || priced.tickerTierTenths.some((tier, i) => tier !== admin.tickerTierTenths[i]))) {
+    throw new ReviewIntentChangedError('Composite pricing changed; prepare a new review before purchasing collateral');
+  }
+  const accounts = new Map<Address, Uint8Array>([[x.adminConfig, x.read[0]!.data], ...ordered.map((c, i) => [c.feed, data(i)] as [Address, Uint8Array]),
+    ...(sol && x.solData ? [[sol.address, x.solData] as [Address, Uint8Array]] : [])]);
+  const plan = await planMimirV1Mode7CompositeCreation({ programId: program, payer: args.authority, ticker: args.ticker, quoteMint: args.quoteMint,
+    priceExponent: args.policy.priceExponent, read: async (a) => accounts.get(a) ?? null, ...(converter && x.solFeed ? { solFeed: x.solFeed } : {}),
+    children: ordered.map((c, i) => ({ feed: c.feed, quantityX64: c.quantityX64, ...(snapshot[i] ? {} : { embedded: true }) })),
+    maxSnapshotAgeSlots: policy.maxSnapshotAgeSlots, maxComponentSnapshotAgeSlots: policy.maxComponentSnapshotAgeSlots,
+    maxComponentConfidenceBps: policy.maxComponentConfidenceBps, maxComponentDispersionBps: policy.maxComponentDispersionBps });
+  const { feedId, composite, colaAmountRaw } = plan, core = plan.instructions;
+  const assetRead = await x.reader.accounts([x.colaMint, composite], x.slot);
+  if (!landedOf(args)) existingComposite(program, composite, assetRead.value[1]);
+  const decimals = assetRead.value[0]?.data[44] ?? (() => { throw new Error('COLA mint missing'); })();
+  const [[ata], oneChar] = await Promise.all([findMimirV1AssociatedTokenAddress(args.authority, x.colaMint),
+    args.ticker.length === 1 ? findMimirV1OneCharAllowancePda(program, args.authority) : undefined]);
+  const foreign = feeds.map((f) => f.owner.creator !== args.authority);
+  const credit = feeds.map((f, i) => !foreign[i] && f.header.f2Credit === V1Layout.F2_CREDIT_AVAILABLE
+    && x.slot >= f.owner.createdSlot && x.slot - f.owner.createdSlot <= BigInt(V1Layout.F2_WINDOW_SLOTS));
+  const specs = createSpecs(deps, { target: composite, targetLen: plan.shape.finalLen, tickerClaim: x.tickerClaim, counter: x.counter, colaMint: x.colaMint, ata,
+    authority: args.authority, amountRaw: colaAmountRaw, decimals, burnIndex: core.length - 1, oneChar: oneChar?.[0] })
+    .concat(ordered.flatMap((c, i) => !foreign[i] && feeds[i]!.header.f2Credit === V1Layout.F2_CREDIT_AVAILABLE ? [{ kind: 'account' as const, address: c.feed,
+      transition: 'write' as const, ownerAfter: program, dataLengthAfter: data(i).length, description: 'consume the child F2 credit' }] : []));
+  const draft = { schema: 'mimir-v1-composite-draft', programId: program, authority: args.authority, ticker: args.ticker, feedId,
+    components: ordered.map((c) => ({ feedId: c.feedId, quantityX64: c.quantityX64.toString() })) };
+  const protocolFeeLamports = computeMimirV1CompositeActivationFeeLamports(admin, feeds.length, foreign.filter(Boolean).length, credit.filter(Boolean).length, 0).total;
+  x.coherence?.context.select('burn:' + composite, [ata, x.colaMint, args.authority, decimals, colaAmountRaw]);
+  const snapshots = snapshot.filter(Boolean).length;
+  const firstPriceCost = { maxRefreshFeeLamports: mimirV1CompositeRefreshFeeCap({ compositeRefreshFeeLamports: admin.compositeRefreshFeeLamports,
+    classicRefreshFeeLamports: x.classicRefreshFeeLamports, embeddedRows: embedded.length }) + BigInt(x.classicRefreshFeeLamports) * BigInt(snapshots),
+    refreshRows: feeds.length + (plan.shape.s ?? 0) };
+  const gate = async () => Object.assign(async (): Promise<FirstPrice | void> => undefined, { refresh: undefined });
+  const tolerance = toleranceLine('index', policy.maxComponentDispersionBps, policy.maxComponentConfidenceBps, []);
+  return { feedId, composite, core, specs, draft, metas: [], protocolFeeLamports, firstPriceCost, priced, coherence: x.coherence,
+    contextSlot: assetRead.slot > x.slot ? assetRead.slot : x.slot, policy, tolerance, gate, mode7: true as const };
 }
 
 /** CREATE_COMPOSITE over existing V1 Classics: canonical child order, per-child owner/asset metas, the SOL feed converter (s) and the exact
@@ -634,6 +718,8 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
   if (quiet >= 0) betaError('INVALID_ARGUMENT', `${ordered[quiet]!.feed} is a legacy source-flag-2 feed, which is unsupported and cannot be used by an index`);
   const solAccount = solFeed ? read[solChild ? 1 + ordered.findIndex((c) => c.feed === solFeed) : ordered.length + 1] : undefined;
   const sol = solFeed && solAccount?.owner === program ? { address: solFeed, feed: decodeV1ClassicFeed(solAccount.data, solFeed) } : undefined;
+  if (feeds.some(isSnapshotChild)) return draftV1Mode7Composite(deps, args, { program, ordered, feeds, read, projected, solFeed, sol, solData: solAccount?.data, admin,
+    classicRefreshFeeLamports, colaMint, adminConfig, registry, tickerClaim, counter, reader, coherence, slot: adminRead.slot });
   mimirV1CompositeShape({ quoteMint: args.quoteMint, children: feeds, ...(sol ? { solFeed: sol } : {}) });
   const { feedId, composite, bump } = await compositeTarget(program, args, ordered, feeds.some((f) => rowQuote(f) !== args.quoteMint));
   const records = feeds.map((f) => ({ creator: f.owner.creator!, identityAsset: f.owner.identityAsset }));
@@ -740,9 +826,11 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
 export async function prepareV1CompositeFeed(deps: V1CreationDependencies, args: PrepareCompositeFeedArgs): Promise<MimirBetaPreparedCreation> {
   if (landedOf(args) && landedSlotOf(args) !== undefined) {
     const observer = { ...deps, rpc: contextOf(args)?.rpc(deps.rpc, undefined, false) ?? deps.rpc };
-    const program = programOf(deps), ordered = await orderedChildren(program, args.components);
-    const children = (await new FinalizedRpcReader(observer.rpc as never, 'confirmed').accounts(ordered.map(c => c.feed), landedSlotOf(args))).value;
-    const solQuoted = children.some((child, i) => child?.owner === program && rowQuote(decodeV1ClassicFeed(child.data, ordered[i]!.feed)) !== args.quoteMint);
+    const program = programOf(deps), byRow = await orderedChildren(program, args.components);
+    const children = (await new FinalizedRpcReader(observer.rpc as never, 'confirmed').accounts(byRow.map(c => c.feed), landedSlotOf(args))).value;
+    const decoded = children.map((child, i) => child?.owner === program ? decodeV1ClassicFeed(child.data, byRow[i]!.feed) : undefined);
+    const solQuoted = decoded.some((f, i) => f && childQuote(f, children[i]!.data) !== args.quoteMint);
+    const ordered = await orderedChildren(program, args.components, snapshotIds(decoded));
     const { feedId, composite } = await compositeTarget(program, args, ordered, solQuoted);
     const draft = { schema: 'mimir-v1-composite-draft', programId: program, authority: args.authority, ticker: args.ticker, feedId,
       components: ordered.map(c => ({ feedId: c.feedId, quantityX64: c.quantityX64.toString() })) };
@@ -905,9 +993,9 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
   const existing = await Promise.all(input.components.filter((c) => !c.createClassic).map(async (c) => ({ feedId: c.feedId,
     feed: (await findMimirV1ClassicFeedPda(program, c.feedId))[0] })));
   const existingRead = existing.length ? (await reader.accounts(existing.map((c) => c.feed), coherence?.context.paidSlot())).value : [];
-  const solQuotedFeeds = new Set(existing.flatMap((c, i) => existingRead[i]?.owner === program
-    && rowQuote(decodeV1ClassicFeed(existingRead[i]!.data, c.feed)) === SOL_MINT ? [c.feedId] : []));
-  const target = await compositeTarget(program, input, await orderedChildren(program, components), input.quoteMint !== SOL_MINT && input.components.some((c) =>
+  const existingFeeds = existing.map((c, i) => existingRead[i]?.owner === program ? decodeV1ClassicFeed(existingRead[i]!.data, c.feed) : undefined);
+  const solQuotedFeeds = new Set(existing.flatMap((c, i) => existingFeeds[i] && childQuote(existingFeeds[i]!, existingRead[i]!.data) === SOL_MINT ? [c.feedId] : []));
+  const target = await compositeTarget(program, input, await orderedChildren(program, components, snapshotIds(existingFeeds)), input.quoteMint !== SOL_MINT && input.components.some((c) =>
     c.createClassic ? c.createClassic.pool.quoteMint === SOL_MINT : solQuotedFeeds.has(c.feedId)));
   const rootReceipts = receiptsOf('root');
   const rootState = await receiptState(rpc, rootReceipts, undefined, observations => publish?.('root', observations));

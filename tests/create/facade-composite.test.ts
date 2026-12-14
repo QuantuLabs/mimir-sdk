@@ -13,7 +13,7 @@ const feeds: Record<string, string> = { AAA: 'So11111111111111111111111111111111
 let journeys = 0, outcome: () => unknown, fit: () => unknown = () => ({ createAndPrice: 40, refresh: 30, limit: 64, mode: 'single' });
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
   prepareV1CompositeFeedJourney: async () => { journeys++; return outcome(); }, observeV1Operation: async () => undefined, compositeFit: async () => fit() } });
-let refreshQuote: { refreshFeeLamports?: bigint; computeUnitLimit?: number; pre?: unknown[][] } = {};
+let refreshQuote: { refreshFeeLamports?: bigint; computeUnitLimit?: number; pre?: unknown[][]; preRefreshFeeLamports?: bigint[] } = {};
 mock.module(new URL('../../src/easy/refresh.ts', import.meta.url).href, { namedExports: { refreshInstructions: async () => ({ ...refreshQuote, instructions: [{ programAddress: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr', accounts: [], data: Uint8Array.of(1) }] }) } });
 const Price = await import('../../src/easy/price.js');
 let priced = false, forced: string | undefined, landedRead: { status: string; validUntilSlot: bigint } | undefined;
@@ -246,10 +246,11 @@ console.log('composite create then first-price: ok');
   refreshQuote = { refreshFeeLamports: 14n, computeUnitLimit: 720_000 };
   const retry = await planComposite({ ...args, payer: owner });
   assert.deepEqual([retry.prompts, retry.maxRefreshFeeLamports, retry.totalLamports], [1, 14n, 12_214n]);
-  refreshQuote.pre = [[]];
-  for (const pending of [() => planComposite({ ...args, payer: owner }), () => prepareComposite(retry, 0)]) {
-    await assert.rejects(pending(), (e: { code?: string; message?: string }) => e.code === 'INVALID_INPUT' && !!e.message?.includes('sendWithFreshPrice'));
-  }
+  // Children that do not fit the index transaction: one child-price step per group, then the first price; a plan with another count is stale.
+  refreshQuote.pre = [[]]; refreshQuote.preRefreshFeeLamports = [3n];
+  const split = await planComposite({ ...args, payer: owner });
+  assert.deepEqual([split.steps.map((x) => x.kind), split.prompts, split.maxRefreshFeeLamports], [['child-price', 'first-price'], 2, 17n]);
+  await assert.rejects(prepareComposite(retry, 0), (e: { code?: string }) => e.code === 'PLAN_STALE');
   refreshQuote = {};
   await assert.rejects(planComposite(args), (e: { code?: string }) => e.code === 'TICKER_TAKEN');
   forced = 'fresh';

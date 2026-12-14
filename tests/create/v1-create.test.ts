@@ -141,7 +141,7 @@ it('V1 composite draft is one CREATE_COMPOSITE over existing V1 Classics', async
   await expect(simulate()).rejects.toThrow('PAIR: its first price would not be fresh (conditions 4, rows 0). Choose other components. Nothing was sent.');
 });
 
-it('a multi-row child is refused by name before any pool is read', async () => {
+it('a multi-row child that cannot be a snapshot child is refused by name before any pool is read', async () => {
   const data = new Uint8Array(readFileSync('tests/fixtures/layout_v1/classic/reference_usdc_cpmm_m0.bin'));
   const store = new Map<Address, Acc>();
   const ids = [addr(62), addr(63)];
@@ -158,7 +158,7 @@ it('a multi-row child is refused by name before any pool is read', async () => {
   try {
     await expect(draftV1Composite(deps(rpc), { authority: payer, ticker: 'PAIR', quoteMint: USDC_QUOTE_MINT, displayName: '',
       policy: { priceExponent: -8, maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150, maxComponentConfidenceBps: 500, maxComponentDispersionBps: 100 },
-      components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) } as never)).rejects.toThrow('V1 composite child must be a one-row Classic');
+      components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) } as never)).rejects.toThrow('owner-transferred children are not supported in a mode-7 index');
   } finally { seen.rows = undefined; }
   expect(asked).not.toContain(cola);
 });
@@ -618,4 +618,56 @@ it('one-character Classic and composite spend the allowance, never a COLA burn, 
   expect(d.core.at(-1)!.accounts.map((m) => m.address)).toContain(allowance);
   expect(d.specs).toContainEqual(spend);
   colaFree(d.specs);
+});
+
+it('an index over multi-row classics: draft and journey CREATE equal planMimirV1Mode7CompositeCreation, first price never merged', async () => {
+  const two = JSON.parse(readFileSync('tests/fixtures/v1Refresh/usdc_2src_clmm_orca.json', 'utf8'));
+  const raw = Uint8Array.from(Buffer.from(two.accounts[two.request.feed].data, 'base64'));
+  const store = new Map<Address, Acc>(), ids = [addr(80), addr(81)], feeds: Address[] = [];
+  for (const id of ids) {
+    const [feed] = await V1.findMimirV1ClassicFeedPda(programId, id), bytes = raw.slice();
+    bytes.set(getAddressEncoder().encode(feed), 48); bytes.set(getAddressEncoder().encode(id), 16);
+    store.set(feed, { owner: programId, executable: false, data: bytes }); feeds.push(feed);
+  }
+  const rpc = await chain(store);
+  const quoteMint = V1.mimirV1ClassicPublishedQuote(raw);
+  const input = { authority: payer, ticker: 'MULTI', quoteMint, displayName: '', policy: compositePolicy, identity: { asset: addr(82), agentUri: '' },
+    creatorCollateralTokenAccount: addr(83), components: ids.map((feedId) => ({ feedId, sourceConfig: addr(84), quantityX64: 1n << 64n })) };
+  const plan = await V1.planMimirV1Mode7CompositeCreation({ programId, payer, ticker: 'MULTI', quoteMint, priceExponent: -8,
+    read: async (a) => store.get(a)?.data ?? null, children: feeds.map((feed) => ({ feed, quantityX64: 1n << 64n })) });
+  const d = await draftV1Composite(deps(rpc), input as never);
+  expect([d.feedId, d.composite]).toEqual([plan.feedId, plan.composite]);
+  expect(d.core).toEqual(plan.instructions);
+  expect('mode7' in d && d.policy).toEqual({ priceExponent: -8, maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 64, maxComponentConfidenceBps: 1_000, maxComponentDispersionBps: 2_000 });
+  const reviewed: { instructions: unknown[]; firstPrice?: unknown }[] = [];
+  const spy = vi.spyOn(review, 'prepareReview').mockImplementation(async (a) => { reviewed.push(a as never); return { step: a.step, review: { simulation: { contextSlot: 9n } },
+    transaction: { serializedTransaction: new Uint8Array(900), packet: { accountCount: 20, instructionCount: 1, signatureCount: 1 } } } as never; });
+  const j = await prepareV1CompositeFeedJourney(deps(rpc), { input } as never, rpc as never).finally(() => spy.mockRestore());
+  expect([j.next?.operationId, j.root?.feed, j.root?.feedId]).toEqual(['root', plan.composite, plan.feedId]);
+  expect(reviewed[0]!.instructions.slice(-plan.instructions.length)).toEqual(plan.instructions);
+  expect(reviewed[0]!.firstPrice).toBe(undefined);
+});
+
+it('a mixed index (one multi-row, one one-row child) embeds the one-row child as planMimirV1Mode7CompositeCreation does', async () => {
+  const load = (name: string) => JSON.parse(readFileSync(`tests/fixtures/v1Refresh/${name}.json`, 'utf8'));
+  const two = load('usdc_2src_clmm_orca'), one = load('sol_usdc_clmm');
+  const bytesOf = (f: { accounts: Record<string, { data: string }>; request: { feed: string } }) => Uint8Array.from(Buffer.from(f.accounts[f.request.feed]!.data, 'base64'));
+  const store = new Map<Address, Acc>(Object.entries(one.accounts as Record<string, { owner: string; data: string }>).map(([a, x]) =>
+    [a as Address, { owner: x.owner as Address, executable: false, data: Uint8Array.from(Buffer.from(x.data, 'base64')) }]));
+  const quoteMint = V1.mimirV1ClassicPublishedQuote(bytesOf(two)), ids = [addr(85), addr(86)], feeds: Address[] = [];
+  expect(V1.mimirV1ClassicPublishedQuote(bytesOf(one))).toBe(quoteMint);
+  for (const [k, id] of ids.entries()) {
+    const [feed] = await V1.findMimirV1ClassicFeedPda(programId, id), bytes = bytesOf(k ? one : two);
+    bytes.set(getAddressEncoder().encode(feed), 48); bytes.set(getAddressEncoder().encode(id), 16);
+    store.set(feed, { owner: programId, executable: false, data: bytes }); feeds.push(feed);
+  }
+  const rpc = await chain(store);
+  const input = { authority: payer, ticker: 'MIXED', quoteMint, displayName: '', policy: compositePolicy, components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) };
+  const d = await draftV1Composite(deps(rpc), input as never);
+  const policy = d.policy as { maxComponentConfidenceBps: number; maxComponentDispersionBps: number };
+  expect(policy.maxComponentConfidenceBps >= 1_000 && policy.maxComponentDispersionBps >= 2_000).toBe(true);
+  const plan = await V1.planMimirV1Mode7CompositeCreation({ programId, payer, ticker: 'MIXED', quoteMint, priceExponent: -8, read: async (a) => store.get(a)?.data ?? null,
+    children: [{ feed: feeds[0]!, quantityX64: 1n << 64n }, { feed: feeds[1]!, quantityX64: 1n << 64n, embedded: true }],
+    maxComponentConfidenceBps: policy.maxComponentConfidenceBps, maxComponentDispersionBps: policy.maxComponentDispersionBps });
+  expect([d.feedId, d.core]).toEqual([plan.feedId, plan.instructions]);
 });

@@ -1,0 +1,93 @@
+// An index over multi-row classics through the facade: snapshot components, CREATE alone, then one child-price step per child group and the
+// first price; the resume path plans the same steps; a snapshot child above the index interval is refused before any purchase.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { mock } from 'node:test';
+import { getAddressDecoder, getAddressEncoder, type Address } from '@solana/kit';
+import * as V1Create from '../../src/create/v1-create.js';
+import * as Decoders from '../../src/v1/decoders.js';
+import * as K from '../../src/v1/layout/classic.js';
+import { MimirBetaCollateralRequiredError } from '../../src/beta/errors.js';
+
+const payer = '6Ba7yenKXHuauCn451XN8UotWgKtZyvxPMFwcPZza2Kz', composite = 'Bb4vQ7vh6ftkZqHpZ7zFNu3eDeGHQzVdcBbSxLfzNJ2E';
+const feeds: Record<string, string> = { AAA: 'So11111111111111111111111111111111111111112', BBB: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', CCC: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263' };
+const rows: Record<string, number> = { [feeds.AAA!]: 3, [feeds.BBB!]: 1, [feeds.CCC!]: 2 };
+mock.module(new URL('../../src/v1/decoders.ts', import.meta.url).href, { namedExports: { ...Decoders, decodeV1ClassicFeed: (data: Uint8Array, address: Address) => {
+  const v1 = Decoders.decodeV1ClassicFeed(data, address);
+  return rows[address] ? { ...v1, header: { ...v1.header, n: rows[address]! }, owner: { ...v1.owner, identityAsset: null } } : v1;
+} } });
+let journeys = 0, cap = 1_000;
+mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
+  compositeFit: async () => ({ createAndPrice: 40, refresh: 0, limit: 64, mode: 'split', maxComponentConfidenceBps: cap }),
+  prepareV1CompositeFeedJourney: async () => { journeys++; throw new MimirBetaCollateralRequiredError({ authority: payer, mint: 'CoLAyH8CRuBLyr2BRDozka3dJ5XH97BSa6WpZL9NAqWL',
+    tokenAccount: payer, decimals: 6, requiredAmountRaw: 1n, balanceRaw: 0n, shortfallRaw: 1n, accountMissing: false, draftHash: 'd', maxRefreshFeeLamports: 30n, refreshRows: 3,
+    fundingCosts: { totalLamports: 1_000n, protocolFeeLamports: 0n }, compositeJourney: { root: { feed: composite, feedId: payer } } } as never); } } });
+const key = (i: number) => getAddressDecoder().decode(Uint8Array.from({ length: 32 }, (_, j) => j < 2 ? (i >> (8 * j)) & 0xff : 7));
+const ix = (tag: number, feed: string, base: number, width = 40) => ({ programAddress: 'hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR', data: Uint8Array.of(tag),
+  accounts: [feed, ...Array.from({ length: width }, (_, i) => key(base + i))].map((address) => ({ address, isSigner: false, isWritable: false })) });
+const child = { [feeds.AAA!]: ix(89, feeds.AAA!, 100), [feeds.BBB!]: ix(89, feeds.BBB!, 200), [feeds.CCC!]: ix(89, feeds.CCC!, 300) };
+const index = { instructions: [child[feeds.CCC!], ix(87, composite, 400, 10)], refreshFeeLamports: 9n, computeUnitLimit: 300_000, pre: [[child[feeds.AAA!]]], preRefreshFeeLamports: [5n] };
+mock.module(new URL('../../src/easy/refresh.ts', import.meta.url).href, { namedExports: { refreshInstructions: async (feed: string) => !child[feed] ? index
+  : { instructions: [child[feed]], refreshFeeLamports: 5n, computeUnitLimit: 100_000 } } });
+const Price = await import('../../src/easy/price.js');
+let confidence = 50;
+mock.module(new URL('../../src/easy/price.ts', import.meta.url).href, { namedExports: { ...Price,
+  decodePrice: async () => !priced ? { status: 'none' } : { status: 'fresh', confidenceBps: confidence, slot: 1n } } });
+let priced = true;
+const { planComposite, prepareComposite } = await import('../../src/create/facade.js');
+const { findMimirV1TickerClaimPda, findMimirV1AdminConfigPda, findMimirV1RegistryPda } = await import('../../src/v1/build.js');
+const program = 'hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR' as never, enc = getAddressEncoder();
+const classic = (address: string, id: number) => { const b = new Uint8Array(readFileSync('tests/fixtures/layout_v1/classic/reference_usdc_cpmm_m0.bin'));
+  b.set(enc.encode(address as never), 48); b.fill(id, K.OFFSET_FEED_ID, K.OFFSET_FEED_ID + 32); return b; };
+const claimOf = (feed: string) => { const b = new Uint8Array(43); b.set(new TextEncoder().encode('MIMIRTIK')); b.set([1, 2, 255], 8); b.set(enc.encode(feed as never), 11); return b; };
+const accounts = new Map<string, Uint8Array>(Object.values(feeds).map((f, i) => [f, classic(f, i + 1)]));
+for (const [t, f] of Object.entries(feeds)) accounts.set((await findMimirV1TickerClaimPda(program, t))[0], claimOf(f));
+const wire = (data?: Uint8Array) => data ? { owner: program, executable: false, lamports: 1, rentEpoch: 0, space: data.length, data: [Buffer.from(data).toString('base64'), 'base64'] } : null;
+const methods: string[] = [];
+globalThis.fetch = (async (_u: unknown, init: { body: string }) => { const { id, method, params } = JSON.parse(init.body); methods.push(method);
+  const value = method === 'getFeeForMessage' ? 5000 : method === 'getLatestBlockhash' ? { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 99 }
+    : method === 'simulateTransaction' ? { err: null, unitsConsumed: 1000, accounts: (params[1].accounts?.addresses ?? []).map((a: string) => wire(accounts.get(a) ?? new Uint8Array(8))) }
+    : method === 'getMultipleAccounts' ? params[0].map((a: string) => wire(accounts.get(a))) : wire(accounts.get(params[0]));
+  return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 1 }, value } }); }) as never;
+const args = { payer, ticker: 'MYIDX', quote: 'USDC' as const, rpc: 'http://127.0.0.1:1/',
+  components: [{ feed: 'AAA', quantity: '1' }, { feed: 'BBB', quantity: '1' }, { feed: 'CCC', quantity: '1' }] };
+
+// Two snapshot children that do not fit one transaction with the index: buy, CREATE alone, one child group, then the first price.
+const plan = await planComposite(args);
+assert.deepEqual(plan.components.map((c) => [c.feed, c.snapshot ?? false]), [[feeds.AAA, true], [feeds.BBB, false], [feeds.CCC, true]]);
+assert.deepEqual([plan.steps.map((s) => s.kind), plan.prompts], [['buy-cola', 'create', 'child-price', 'first-price'], 4]);
+assert.equal(plan.totalLamports, plan.steps.reduce((sum, s) => sum + s.costLamports, 0n));
+assert.equal(plan.steps[2]!.costLamports, 19_000n + 5n);
+console.log('mode-7 plan: ok');
+
+// Each child group is its own just-in-time step, simulated, its children fresh; the first price follows.
+const step = await prepareComposite(plan, 2);
+assert.deepEqual([step.kind, step.review.maxRefreshFeeLamports, step.review.firstPrice], ['child-price', 5n, true]);
+const last = await prepareComposite(plan, 3);
+assert.deepEqual([last.kind, last.review.maxRefreshFeeLamports], ['first-price', 9n]);
+console.log('mode-7 child-price then first-price: ok');
+
+// Resume (index created, not priced): the same child-price and first-price steps.
+{
+  const idx = new Uint8Array(readFileSync('tests/fixtures/layout_v1/composite/two_comp_reuse.bin')), at = getAddressDecoder().decode(idx.subarray(48, 80));
+  const { decodeV1CompositeFeed } = await import('../../src/v1/decoders.js');
+  const X = await import('../../src/v1/layout/composite.js'), C = await import('../../src/v1/layout/common.js');
+  idx[X.ROWS_AT_FIXED + X.ROWS_AT_PER_COMPONENT * 2 + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_CHILD_SNAPSHOT;
+  const { v1RegistryAccount } = await import('../helpers/staticConnection.js');
+  const fixture = JSON.parse(readFileSync('tests/fixtures/v1Refresh/composite_n2.json', 'utf8'));
+  accounts.set((await findMimirV1TickerClaimPda(program, 'MYIDX'))[0], claimOf(at)); accounts.set(at, idx);
+  accounts.set((await findMimirV1AdminConfigPda(program))[0], Buffer.from(fixture.accounts[(await findMimirV1AdminConfigPda(fixture.programId))[0]].data, 'base64'));
+  accounts.set((await findMimirV1RegistryPda(program))[0], Buffer.from(v1RegistryAccount(7).data, 'base64'));
+  priced = false;
+  const resume = await planComposite({ ...args, payer: decodeV1CompositeFeed(idx, at).config.creator });
+  assert.deepEqual([resume.feed, resume.steps.map((s) => s.kind), resume.prompts, resume.maxRefreshFeeLamports], [at, ['child-price', 'first-price'], 2, 14n]);
+  accounts.delete((await findMimirV1TickerClaimPda(program, 'MYIDX'))[0]); accounts.delete(at); priced = true;
+  console.log('mode-7 resume: ok');
+}
+
+// A snapshot child whose interval is above the index limit: UNPRICEABLE before any purchase step.
+confidence = 1_500; methods.length = 0;
+await assert.rejects(planComposite(args), (e: { code?: string; message: string }) => e.code === 'UNPRICEABLE' && /its interval 1500 bps is above the index limit 1000 bps/.test(e.message));
+assert.ok(!methods.includes('sendTransaction'));
+confidence = 50;
+console.log('mode-7 snapshot interval refused: ok');

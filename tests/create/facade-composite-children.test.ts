@@ -1,5 +1,5 @@
-// Index components resolve to one-row classics: a multi-row ticker falls back to the token's one-row feed (composite quote, then SOL),
-// a mint resolves the same way, an explicit multi-row feed is COMPOSITE_CHILD_MULTI_ROW before any write.
+// Index components: a ticker or a feed designates its feed as is (several rows: a snapshot child); a mint resolves to its one-row classic
+// (composite quote, then SOL), else its first multi-row classic. A multi-row feed that cannot be a snapshot child is COMPOSITE_CHILD_MULTI_ROW before any write.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mock } from 'node:test';
@@ -7,18 +7,20 @@ import { getAddressEncoder, type Address } from '@solana/kit';
 import * as V1Create from '../../src/create/v1-create.js';
 import * as Decoders from '../../src/v1/decoders.js';
 import * as K from '../../src/v1/layout/classic.js';
+import * as C from '../../src/v1/layout/common.js';
 import { MimirBetaCollateralRequiredError } from '../../src/beta/errors.js';
 
 const payer = '6Ba7yenKXHuauCn451XN8UotWgKtZyvxPMFwcPZza2Kz', composite = 'Bb4vQ7vh6ftkZqHpZ7zFNu3eDeGHQzVdcBbSxLfzNJ2E';
 const SOL = 'So11111111111111111111111111111111111111112', CBBTC = 'cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij', USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const LONE = 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';
-const shape = new Map<string, { n: number; base: string }>();
+const shape = new Map<string, { n: number; base: string; asset?: string; point?: boolean }>();
 let journeys = 0;
 mock.module(new URL('../../src/v1/decoders.ts', import.meta.url).href, { namedExports: { ...Decoders, decodeV1ClassicFeed: (data: Uint8Array, address: Address) => {
   const v1 = Decoders.decodeV1ClassicFeed(data, address), s = shape.get(address);
   if (!s) return v1;
   const image = new Uint8Array(v1.definition.feedImage); image.set(getAddressEncoder().encode(s.base as Address), K.CFG_OFFSET_BASE_MINT);
-  return { ...v1, header: { ...v1.header, n: s.n }, definition: { ...v1.definition, feedImage: image } };
+  const rows = s.point ? [{ ...v1.rows[0]!, descriptor: { ...v1.rows[0]!.descriptor, mode: C.MODE_CURRENT_POINT } }] : v1.rows;
+  return { ...v1, rows, header: { ...v1.header, n: s.n }, owner: { ...v1.owner, identityAsset: (s.asset ?? null) as never }, definition: { ...v1.definition, feedImage: image } };
 } } });
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
   compositeFit: async () => ({ createAndPrice: 40, refresh: 30, limit: 64, mode: 'single' }),
@@ -55,27 +57,28 @@ globalThis.fetch = (async (_u: unknown, init: { body: string }) => { const { id,
   return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 1 }, value } }); }) as never;
 const args = { payer, ticker: 'MYIDX', quote: 'USDC' as const, rpc: 'http://127.0.0.1:1/', components: [{ feed: 'SOL', quantity: '1' }, { feed: 'BTC', quantity: '1' }] };
 
-// By ticker: SOL and BTC pick their one-row classics (composite quote first, then SOL-quoted).
+// By ticker: the ticker's feed as is, multi-row ones as snapshot children.
 const plan = await planComposite(args);
-assert.deepEqual(plan.components.map((c) => c.feed), [solOne, btcOne]);
-// By mint: the same one-row classics.
-assert.deepEqual((await planComposite({ ...args, components: [{ feed: SOL, quantity: '1' }, { feed: CBBTC, quantity: '1' }] })).components.map((c) => c.feed), [solOne, btcOne]);
-// By feed account address: a one-row account is the component itself.
-assert.deepEqual((await planComposite({ ...args, components: [{ feed: solOne, quantity: '1' }, { feed: 'BTC', quantity: '1' }] })).components.map((c) => c.feed), [solOne, btcOne]);
-console.log('one-row component resolution: ok');
+assert.deepEqual(plan.components.map((c) => [c.feed, c.snapshot ?? false]), [[solMulti, true], [btcMulti, true]]);
+// By mint: the one-row classics (composite quote first, then SOL-quoted).
+assert.deepEqual((await planComposite({ ...args, components: [{ feed: SOL, quantity: '1' }, { feed: CBBTC, quantity: '1' }] })).components.map((c) => [c.feed, c.snapshot ?? false]),
+  [[solOne, false], [btcOne, false]]);
+// By feed account address or feed id: the feed itself, one-row embedded, multi-row a snapshot child.
+assert.deepEqual((await planComposite({ ...args, components: [{ feed: solOne, quantity: '1' }, { feed: explicitId, quantity: '1' }] })).components.map((c) => [c.feed, c.snapshot ?? false]),
+  [[solOne, false], [explicitFeed, true]]);
+// A mint with only a multi-row classic: that classic, as a snapshot child.
+assert.deepEqual((await planComposite({ ...args, components: [{ feed: LONE, quantity: '1' }, { feed: 'BTC', quantity: '1' }] })).components.map((c) => [c.feed, c.snapshot ?? false]),
+  [[loneMulti, true], [btcMulti, true]]);
+console.log('component resolution: ok');
 
-// An explicit multi-row feed id: COMPOSITE_CHILD_MULTI_ROW naming the feed, before the journey and any write.
-const before = journeys; methods.length = 0;
-await assert.rejects(planComposite({ ...args, components: [{ feed: explicitId, quantity: '1' }, { feed: 'BTC', quantity: '1' }] }),
-  (e: { code?: string; message: string; hint: string }) => e.code === 'COMPOSITE_CHILD_MULTI_ROW' && e.message.includes(explicitFeed) && /createFeed/.test(e.hint));
-assert.equal(journeys, before);
-assert.ok(methods.every((m) => m === 'getMultipleAccounts' || m === 'getAccountInfo'), methods.join());
-// An explicit multi-row feed account address: the same named refusal, before any write.
-await assert.rejects(planComposite({ ...args, components: [{ feed: solMulti, quantity: '1' }, { feed: 'BTC', quantity: '1' }] }),
-  (e: { code?: string; message: string }) => e.code === 'COMPOSITE_CHILD_MULTI_ROW' && e.message.includes(solMulti));
-assert.equal(journeys, before);
-// A token with no one-row classic: COMPOSITE_CHILD_MULTI_ROW (create its one-row feed with createFeed first), never INVALID_ARGUMENT.
-await assert.rejects(planComposite({ ...args, components: [{ feed: 'LONE', quantity: '1' }, { feed: 'BTC', quantity: '1' }] }),
-  (e: { code?: string; message: string }) => e.code === 'COMPOSITE_CHILD_MULTI_ROW' && e.message.includes(LONE));
-assert.equal(journeys, before);
-console.log('multi-row components refused: ok');
+// A multi-row feed that cannot be a snapshot child (owner-transferred, current-point row): COMPOSITE_CHILD_MULTI_ROW naming the feed and the reason,
+// before the journey and any write.
+for (const [extra, reason] of [[{ asset: CBBTC }, /ownership was transferred/], [{ point: true }, /current-point/]] as const) {
+  shape.set(explicitFeed, { n: 3, base: SOL, ...extra });
+  const before = journeys; methods.length = 0;
+  await assert.rejects(planComposite({ ...args, components: [{ feed: explicitId, quantity: '1' }, { feed: 'BTC', quantity: '1' }] }),
+    (e: { code?: string; message: string; hint: string }) => e.code === 'COMPOSITE_CHILD_MULTI_ROW' && e.message.includes(explicitFeed) && reason.test(e.message) && /createFeed/.test(e.hint));
+  assert.equal(journeys, before);
+  assert.ok(methods.every((m) => m === 'getMultipleAccounts' || m === 'getAccountInfo'), methods.join());
+}
+console.log('refused multi-row components: ok');
