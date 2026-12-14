@@ -109,8 +109,7 @@ export function mimirAdmittedRecipe(a: Readonly<{ adapterType: number; adapterVe
     e === a.externalWidth && (kinds as readonly number[]).includes(a.temporalKind) && convOk(conv, a.converterRow, a.pointOk));
   if (!row || (row[7] === 0 && a.accountsBindingVersion !== 1)) return reject(`UnsupportedCompositeExecutionRecipe: adapter ${a.adapterType} v${a.adapterVersion} mode ${a.mode} E=${a.externalWidth}`);
   const [, , mode, e, , , bindingVariant, legacy, fixed, tag77Roles] = row;
-  return { mode, temporalKind: a.temporalKind as MimirFusedTemporalKind, externalWidth: e,
-    requiresInstructionsSysvar: mode === 4 || mode === 5 || a.temporalKind === 6 || mode === 0 || mode === 1 || mode === 6,
+  return { mode, temporalKind: a.temporalKind as MimirFusedTemporalKind, externalWidth: e, requiresInstructionsSysvar: mode === 4 || mode === 5 || a.temporalKind === 6,
     bindingVariant, bindingWidth: a.accountsBindingVersion === 1 ? fixed : legacy, tag77Roles };
 }
 
@@ -253,10 +252,8 @@ export function assertMimirSealedRow(a: Readonly<{ what: string; data: Uint8Arra
   const recipe = mimirAdmittedRecipe({ adapterType: source.adapterType, adapterVersion: source.adapterVersion,
     accountsBindingVersion: plan.accountsBindingVersion, mode: d.mode, externalWidth: d.externalWidth, temporalKind: d.temporalKind, converterRow: a.converterRow,
     ...(a.pointOk !== undefined ? { pointOk: a.pointOk } : {}) });
-  const expected = mimirExpectedDescriptor(recipe, source, plan.accountsBindingVersion, d.moduleOffset);
-  const legacySpotSysvar = (d.mode === 0 || d.mode === 1 || d.mode === 6) && !d.requiresInstructionsSysvar;
-  const comparable = legacySpotSysvar ? { ...expected, requiresInstructionsSysvar: false } : expected;
-  if (!bytesEqual(encodeMimirFusedDescriptor(comparable), encodeMimirFusedDescriptor(d)) || a.membership.bindingVariant !== recipe.bindingVariant) {
+  if (!bytesEqual(encodeMimirFusedDescriptor(mimirExpectedDescriptor(recipe, source, plan.accountsBindingVersion, d.moduleOffset)),
+      encodeMimirFusedDescriptor(d)) || a.membership.bindingVariant !== recipe.bindingVariant) {
     reject(`${what}: descriptor differs from the frozen derived layout`);
   }
   const ringBytes = data.subarray(a.ringOffset, a.ringOffset + 544);

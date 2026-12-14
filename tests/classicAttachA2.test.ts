@@ -64,8 +64,8 @@ assert.deepEqual([cas.previousSnapshotRevision, cas.nextSnapshotRevision, cas.ri
 assert.equal(native.readiness[0]!.maxEligibleSpanSecs, 600n);
 
 const spot = await attach("spot", null);
-assert.equal(hex(encodeMimirFusedDescriptor(spot.descriptors[0]!)), "01000400000000000000000102000401");
-assert.deepEqual(spot.instructions[2]!.accounts.slice(3).map((m) => m.address), [B, Q, P, C, "Sysvar1nstructions1111111111111111111111111"]);
+assert.equal(hex(encodeMimirFusedDescriptor(spot.descriptors[0]!)), "01000400000000000000000002000401");
+assert.deepEqual(spot.instructions[2]!.accounts.slice(3).map((m) => m.address), [B, Q, P, C]);
 
 const rejects = async (p: Promise<unknown>, code: string) => assert.rejects(p, (e: MimirBetaError) => e.code === code);
 await rejects(attach("native-bounded", ready, { owner: PROGRAM, data: new Uint8Array(2_781) }), "CLASSIC_EXECUTION_EXISTS");

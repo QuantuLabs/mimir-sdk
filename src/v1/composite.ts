@@ -99,9 +99,7 @@ export function mimirV1CompositeShape(a: Readonly<{
     if (!snapshot && f.header.n !== 1) betaError("INVALID_ARGUMENT", "V1 composite child must be a one-row Classic", f.selfAddress);
     const quote = snapshot ? mint(f.definition.feedImage, K.CFG_OFFSET_QUOTE_MINT) : rowQuote(f);
     if (quote !== a.quoteMint && quote !== MIMIR_V1_NATIVE_MINT) betaError("INVALID_ARGUMENT", "V1 composite child quotes neither the composite quote nor SOL", f.selfAddress);
-    const hasUnsealedSpot = f.rows.some((r) => (r.descriptor.mode === C.MODE_ROUTEABLE_SPOT
-      || r.descriptor.mode === C.MODE_VISIBLE_SPOT || r.descriptor.mode === C.MODE_CPMM_COMPONENT_SPOT) && r.descriptor.requiresIxSysvar !== 1);
-    return { snapshot, hasUnsealedSpot, d: f.rows[0]!.descriptor, m: f.memberships[0]!, solQuoted: quote !== a.quoteMint };
+    return { snapshot, d: f.rows[0]!.descriptor, m: f.memberships[0]!, solQuoted: quote !== a.quoteMint };
   });
   const sol = rows.some((r) => r.solQuoted) ? a.solFeed ?? betaError("INVALID_ARGUMENT", "a SOL-quoted V1 composite child needs the SOL feed") : undefined;
   if (sol) {
@@ -112,13 +110,8 @@ export function mimirV1CompositeShape(a: Readonly<{
     assertMimirClassicConverterAdmitted(sol.feed.rows.map((r) => r.descriptor) as unknown as Parameters<typeof assertMimirClassicConverterAdmitted>[0]);
   }
   const s = sol?.feed.header.n ?? 0;
-  const recipes = rows.map(({ snapshot, hasUnsealedSpot, d, m }) => {
-    if (snapshot) {
-      if (hasUnsealedSpot) {
-        betaError("INVALID_ARGUMENT", "a mode-7 index child cannot have an unsealed spot row");
-      }
-      return { temporalKind: C.TEMPORAL_NONE, mtp4: false, membership: v1MembershipLen(false, 1) };
-    }
+  const recipes = rows.map(({ snapshot, d, m }) => {
+    if (snapshot) return { temporalKind: C.TEMPORAL_NONE, mtp4: false, membership: v1MembershipLen(false, 1) };
     if (d.adapterType === ADAPTER.CPMM && d.temporalKind === C.TEMPORAL_CPMM_QUIET_V2) {
       betaError("INVALID_ARGUMENT", "an embedded CPMM quiet child is unsupported; use mode 7 or CPMM native/DUAL");
     }

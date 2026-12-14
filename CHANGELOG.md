@@ -19,9 +19,9 @@ For the Mimir program upgrade (refresh fee, pause, Token-2022 transfer fee, mode
 
 ### Changed
 
-- A refresh carries the Instructions sysvar account only when a stored source row has its sysvar byte at 1 (spot rows of new feeds); spot rows of existing feeds keep their account list.
-- A spot snapshot keeps its feed's validity window, like any other snapshot.
-- A mode-7 index accepts a child whose spot rows all have the sysvar byte at 1, and refuses a child with an older spot row; current-point, DUAL and quiet children stay refused.
+- The refresh account list of existing feeds is unchanged.
+- A price keeps its feed's validity window.
+- An index accepts children that have spot rows.
 - Errors: 131 `ClassicRefreshFeeAccountsMissing` (retry `now`), 132 `RefreshFeeOutOfBounds`; 40 reads « Mimir is paused » (retry `later`); 23 names the owner signature; 3, 24 and 46 are window refusals (retry `now` once; `isMimirWindowRefusal` matches the mainnet program by default and needs the logs to name the failing program); in `sendWithFreshPrice` the same code from a Mimir instruction on the rebuilt transaction is permanent (`never`).
 - A DEGRADED snapshot carried with `price_state` NO_PRICE has no usable price.
 

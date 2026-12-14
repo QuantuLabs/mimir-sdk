@@ -35,16 +35,16 @@ const throws = (f: () => unknown, re: RegExp) => assert.throws(f, (e: Error) => 
 // §5 adapter matrix: exact E / K / module / Instructions per family, version and mode, from the one shared recipe table.
 type Row = [label: string, t: number, v: number, e: number, tm: number | undefined, point: boolean, mode: number, k: number, module: number, ix: boolean];
 const MATRIX: Row[] = [
-  ["CPMM spot", 2, 0, 4, undefined, false, 0, 4, 0, true], ["CPMM native", 2, 0, 5, undefined, false, 2, 4, 0, false],
+  ["CPMM spot", 2, 0, 4, undefined, false, 0, 4, 0, false], ["CPMM native", 2, 0, 5, undefined, false, 2, 4, 0, false],
   ["CPMM quiet", 2, 0, 7, 2, false, 3, 4, 192, false],
-  ["CLMM v0 route", 1, 0, 7, undefined, false, 0, 4, 0, true], ["CLMM v0 native", 1, 0, 8, undefined, false, 2, 4, 0, false],
-  ["CLMM v1 route", 1, 1, 8, undefined, false, 0, 5, 0, true], ["CLMM v1 native", 1, 1, 9, undefined, false, 2, 5, 0, false],
-  ["Orca route", 0, 0, 7, undefined, false, 0, 4, 0, true], ["Orca marker", 0, 0, 9, undefined, false, 3, 4, 0, false],
-  ["DLMM v0 visible", 3, 0, 4, undefined, false, 1, 3, 0, true], ["DLMM v0 route", 3, 0, 6, undefined, false, 0, 3, 0, true],
+  ["CLMM v0 route", 1, 0, 7, undefined, false, 0, 4, 0, false], ["CLMM v0 native", 1, 0, 8, undefined, false, 2, 4, 0, false],
+  ["CLMM v1 route", 1, 1, 8, undefined, false, 0, 5, 0, false], ["CLMM v1 native", 1, 1, 9, undefined, false, 2, 5, 0, false],
+  ["Orca route", 0, 0, 7, undefined, false, 0, 4, 0, false], ["Orca marker", 0, 0, 9, undefined, false, 3, 4, 0, false],
+  ["DLMM v0 visible", 3, 0, 4, undefined, false, 1, 3, 0, false], ["DLMM v0 route", 3, 0, 6, undefined, false, 0, 3, 0, false],
   ["DLMM v0 native-visible", 3, 0, 7, undefined, false, 2, 3, 0, false], ["DLMM v0 native-route", 3, 0, 9, undefined, false, 2, 3, 0, false],
-  ["DLMM v1 visible", 3, 1, 5, undefined, false, 1, 4, 0, true], ["DLMM v1 route", 3, 1, 7, undefined, false, 0, 4, 0, true],
+  ["DLMM v1 visible", 3, 1, 5, undefined, false, 1, 4, 0, false], ["DLMM v1 route", 3, 1, 7, undefined, false, 0, 4, 0, false],
   ["DLMM v1 native-visible", 3, 1, 8, undefined, false, 2, 4, 0, false], ["DLMM v1 native-route", 3, 1, 10, undefined, false, 2, 4, 0, false],
-  ["DAMM spot", 7, 0, 3, undefined, false, 0, 3, 0, true], ["DAMM OnlyB", 7, 0, 5, 1, false, 3, 3, 256, false],
+  ["DAMM spot", 7, 0, 3, undefined, false, 0, 3, 0, false], ["DAMM OnlyB", 7, 0, 5, 1, false, 3, 3, 256, false],
   ["DAMM reserve", 7, 0, 5, 3, false, 3, 3, 320, false],
   ["AMM-v4 mode4", 4, 0, 8, 4, false, 4, 6, 1_280, true], ["AMM-v4 mode5", 4, 0, 8, 4, true, 5, 6, 1_280, true],
   ["Pump v0 mode4", 6, 0, 9, 4, false, 4, 7, 1_280, true], ["Pump v1 mode5", 6, 1, 9, 4, true, 5, 7, 1_280, true],
@@ -457,15 +457,10 @@ assert.equal(flags(tag89), ["W", "R", "W", ...externals.flat().map(() => "R"), "
 assert.deepEqual(tag89.accounts.slice(0, 3).map((m) => m.address), [key(1), key(3), execution]);
 assert.equal(tag89.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111", "point mode 5 requires Instructions last");
 assert.equal(tag89.accounts.length, 3 + 4 + 7 + 8 + 5 + 7 + 1);
-const noIx = mimirClassicExecutionLayout([recipe(R["CPMM native"]!)], []);
-assert.equal(buildMimirFusedClassicInstruction({ programId: PROGRAM, snapshot: key(1), registry: key(3), execution, layout: noIx, primaryExternals: [ext(0, 5)],
-  converterExternals: [], request: { ...legacyPublish, componentCount: 1, converterSourceCount: 0, ringNewestSlots: [0n] } }).accounts.length, 3 + 5);
-const spotIx = mimirClassicExecutionLayout([cpmm], []);
-const spotBuilt = buildMimirFusedClassicInstruction({ programId: PROGRAM, snapshot: key(1), registry: key(3), execution, layout: spotIx, primaryExternals: [ext(0, 4)],
-  converterExternals: [], request: { ...legacyPublish, componentCount: 1, converterSourceCount: 0, ringNewestSlots: [0n] } });
-assert.equal(spotBuilt.accounts.length, 3 + 4 + 1);
-assert.equal(spotBuilt.accounts.at(-1)!.address, "Sysvar1nstructions1111111111111111111111111", "spot mode 0 requires Instructions last (NEW-01)");
-throws(() => buildMimirFusedClassicInstruction({ programId: PROGRAM, snapshot: key(1), registry: key(3), execution, layout: spotIx,
+const noIx = mimirClassicExecutionLayout([cpmm], []);
+assert.equal(buildMimirFusedClassicInstruction({ programId: PROGRAM, snapshot: key(1), registry: key(3), execution, layout: noIx, primaryExternals: [ext(0, 4)],
+  converterExternals: [], request: { ...legacyPublish, componentCount: 1, converterSourceCount: 0, ringNewestSlots: [0n] } }).accounts.length, 3 + 4);
+throws(() => buildMimirFusedClassicInstruction({ programId: PROGRAM, snapshot: key(1), registry: key(3), execution, layout: noIx,
   primaryExternals: [[key(1), ...ext(0, 3)]], converterExternals: [], request: { ...legacyPublish, componentCount: 1, converterSourceCount: 0, ringNewestSlots: [0n] } }), /aliases/);
 // Sample-only scheduling from private module readiness: temporal rows gate publish; spot/point rows never do.
 assert.equal(mimirClassicRefreshMode(liveState, () => true, live), "publish");
@@ -507,7 +502,7 @@ assert.deepEqual(mimirConsumerClassicCellMetas({ snapshot: key(1), execution }),
   { address: key(1), isSigner: false, isWritable: false }, { address: execution, isSigner: false, isWritable: false }]);
 assert.deepEqual(orderMimirConsumerProducers({ ordinary: tag89 }), [tag89]);
 assert.deepEqual(orderMimirConsumerProducers({ ordinary: tag89, collateral: tag89 }), [tag89], "identical cell: one shared producer");
-const other = buildMimirFusedClassicInstruction({ programId: PROGRAM, snapshot: key(60), registry: key(3), execution: key(61), layout: spotIx,
+const other = buildMimirFusedClassicInstruction({ programId: PROGRAM, snapshot: key(60), registry: key(3), execution: key(61), layout: noIx,
   primaryExternals: [ext(0, 4)], converterExternals: [], request: { ...legacyPublish, feedId: CONV_FEED, componentCount: 1, converterSourceCount: 0, ringNewestSlots: [0n] } });
 assert.deepEqual(orderMimirConsumerProducers({ ordinary: tag89, collateral: other }), [other, tag89], "collateral -2, ordinary -1; shared readonly DEX roles admitted");
 throws(() => orderMimirConsumerProducers({ ordinary: tag89, collateral: { ...tag89, data: encodeMimirFusedClassicData(sample) } }), /different CAS/);

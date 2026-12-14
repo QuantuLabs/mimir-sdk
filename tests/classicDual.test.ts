@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { deriveMimirClassicRecipe, decodeMimirClassicPublicationProof, encodeMimirClassicPublicationProof, deriveMimirFusedRecipe } from "../src/beta/index.js";
+import { deriveMimirClassicRecipe, decodeMimirClassicPublicationProof, encodeMimirClassicPublicationProof, deriveMimirFusedRecipe, mimirAdmittedRecipe, assertMimirClassicDescriptorAdmitted } from "../src/beta/index.js";
 import { mimirSnapshotPricingMode } from "../src/liveness.js";
 
 const base = { adapterType: 2, adapterVersion: 0, externalWidth: 7, minSlotGap: 1, dual: true } as const;
@@ -40,3 +40,15 @@ assert.throws(() => mimirClassicCpmmNativeReadiness(dirty, 1_000n, true));
 const init = Uint8Array.from(cold); init[8] = 1;
 assert.throws(() => mimirClassicCpmmNativeReadiness(init, 1_000n, true));
 console.log("classicDual cold observation ok");
+
+for (const [mode, converterRow] of [[6, false], [0, true]] as const) {
+  const r = mimirAdmittedRecipe({ adapterType: 2, adapterVersion: 0, accountsBindingVersion: 1, mode, externalWidth: 4, temporalKind: 0, converterRow });
+  assert.deepEqual([r.mode, r.requiresInstructionsSysvar], [mode, false], "a spot composite recipe has the sysvar byte at 0");
+}
+for (const [adapterType, externalWidth] of [[2, 4], [1, 7]] as const) {
+  const r = deriveMimirClassicRecipe({ adapterType, adapterVersion: 0, externalWidth, minSlotGap: 1, role: "primary", accountsBindingVersion: 1 });
+  assert.deepEqual([r.mode, r.requiresInstructionsSysvar], [0, false], "a spot classic recipe has the sysvar byte at 0");
+  const desc = { ...r, moduleOffset: 0, moduleLength: 0 } as unknown as Parameters<typeof assertMimirClassicDescriptorAdmitted>[0];
+  assertMimirClassicDescriptorAdmitted(desc, "primary");
+  assert.throws(() => assertMimirClassicDescriptorAdmitted({ ...desc, requiresInstructionsSysvar: true }, "primary"), /row recipe/);
+}

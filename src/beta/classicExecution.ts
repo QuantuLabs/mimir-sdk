@@ -97,9 +97,8 @@ export function assertMimirClassicDescriptorAdmitted(d: MimirFusedDescriptor, ro
       ...(tm !== undefined ? { temporalModuleVersion: tm } : {}), currentPoint: d.mode === 5, minSlotGap: d.minSlotGap, accountsBindingVersion: d.accountsBindingVersion,
       ...(d.temporalKind === 6 ? { dual: true } : {}) });
   } catch { r = undefined; }
-  const legacySpotSysvar = (d.mode === 0 || d.mode === 1 || d.mode === 6) && !d.requiresInstructionsSysvar;
   if (!r || r.mode !== d.mode || r.temporalKind !== d.temporalKind || r.bindingWidth !== d.bindingWidth ||
-      (!legacySpotSysvar && r.requiresInstructionsSysvar !== d.requiresInstructionsSysvar) || r.accountsBindingVersion !== d.accountsBindingVersion) {
+      r.requiresInstructionsSysvar !== d.requiresInstructionsSysvar || r.accountsBindingVersion !== d.accountsBindingVersion) {
     reject(`InvalidClassicExecution: ${role} row recipe`);
   }
 }

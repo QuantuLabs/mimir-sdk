@@ -49,10 +49,10 @@ for (const s of [1, 5]) {
       primaryExternals: primary.map((r) => r.externals), converterExternals: converter.map((r) => r.externals), request });
     assert.deepEqual([ix.data[0], ix.data.length, ix.data[51], ix.data[92]], [89, 104 + 8 * w, 1, s], mode);
     assert.deepEqual(decodeMimirFusedClassicData(ix.data), { ...request, wireFormat: "legacy" }, `${mode} round-trips`);
-    // classic_refresh.rs: snapshot W, registry R, execution W, primary then converter externals; spot primary appends Instructions sysvar (NEW-01).
+    // classic_refresh.rs: snapshot W, registry R, execution W, primary then converter externals; no sysvar for CPMM rows.
     assert.deepEqual(ix.accounts.map((m) => [m.address, m.isWritable]), [[SNAPSHOT, true], [REGISTRY, false], [EXECUTION, true],
-      ...[...primary, ...converter].flatMap((r) => r.externals.map((x) => [x, false])), [IXS, false]]);
-    assert.equal(ix.accounts.length, 4 + 4 + 5 * s);
+      ...[...primary, ...converter].flatMap((r) => r.externals.map((x) => [x, false]))]);
+    assert.equal(ix.accounts.length, 3 + 4 + 5 * s);
   }
   assert.deepEqual(mimirClassicSampleOnlyRows(layout, 1), Array.from({ length: s }, (_, r) => 1 + r), "R10: sample-only selects every converter row, not the spot primary");
   assert.throws(() => mimirClassicRow({ role: "converter", adapterType: 2, adapterVersion: 0, currentPoint: false, sourceConfig: key(300), feedConfig: CONV_FEED,

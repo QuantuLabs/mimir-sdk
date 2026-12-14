@@ -77,34 +77,23 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   const payer = key(7);
   const pair = { programId, payer, ticker: "MSEVEN", quoteMint: quote, priceExponent: -8, read,
     children: [{ feed: clmm.request.feed, quantityX64: 1n << 64n }, { feed: dlmm.request.feed, quantityX64: 2n << 64n }] };
-  assert.match(mimirV1Mode7ChildRefusal(decodeV1ClassicFeed(dlmmSpotRaw, dlmm.request.feed), dlmmSpotRaw, quote, false) ?? "",
-    /spot row created before the readonly rule/);
-  await assert.rejects(prepareMimirV1Mode7CompositeCreation({ ...pair, read: async (a) => a === dlmm.request.feed ? dlmmSpotRaw : read(a) }),
-    /spot row created before the readonly rule/);
-  const sealed = (raw: Uint8Array) => {
-    const out = raw.slice();
-    for (let i = 0; i < out[K.CLASSIC_HEADER + K.H_N]!; i++) out[K.CLASSIC_ROWS + i * C.SOURCE_ROW_LEN + C.ROW_DESCRIPTOR + C.D_REQUIRES_IX_SYSVAR] = 1;
-    return out;
-  };
-  const dlmmSealed = sealed(dlmmSpotRaw);
-  assert.ok([0, 1, 6].includes(decodeV1ClassicFeed(dlmmSealed, dlmm.request.feed).rows[0]!.descriptor.mode));
-  assert.equal(mimirV1Mode7ChildRefusal(decodeV1ClassicFeed(dlmmSealed, dlmm.request.feed), dlmmSealed, quote, false), null);
-  await prepareMimirV1Mode7CompositeCreation({ ...pair, read: async (a) => a === dlmm.request.feed ? dlmmSealed : read(a) });
+  assert.equal(mimirV1Mode7ChildRefusal(decodeV1ClassicFeed(dlmmSpotRaw, dlmm.request.feed), dlmmSpotRaw, quote, false), null);
+  await prepareMimirV1Mode7CompositeCreation({ ...pair, read: async (a) => a === dlmm.request.feed ? dlmmSpotRaw : read(a) });
+  for (const patch of [(o: Uint8Array) => { o[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_CURRENT_POINT; },
+    (o: Uint8Array) => { o[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_TEMPORAL_KIND] = C.TEMPORAL_DUAL_NATIVE_POINT_V1; }]) {
+    const raw = dlmmSpotRaw.slice(); patch(raw);
+    assert.equal(mimirV1Mode7ChildRefusal(decodeV1ClassicFeed(raw, dlmm.request.feed), raw, quote, false), "a current-point or DUAL feed cannot be read as a snapshot");
+  }
   const twoSrc = load("usdc_2src_clmm_orca.json");
   const mixedRow1Spot = b64(twoSrc.accounts[twoSrc.request.feed].data);
   mixedRow1Spot[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_NATIVE_BOUNDED;
   const mixedFeed = decodeV1ClassicFeed(mixedRow1Spot, twoSrc.request.feed);
   assert.equal(mixedFeed.rows[0]!.descriptor.mode, C.MODE_NATIVE_BOUNDED);
   assert.equal(mixedFeed.rows[1]!.descriptor.mode, C.MODE_ROUTEABLE_SPOT);
-  assert.match(mimirV1Mode7ChildRefusal(mixedFeed, mixedRow1Spot, quote, false) ?? "", /spot row created before the readonly rule/);
-  assert.throws(() => mimirV1CompositeShape({ quoteMint: quote,
-    children: [decodeV1ClassicFeed(accounts.get(clmm.request.feed)!, clmm.request.feed), mixedFeed],
-    components: [{ quantityX64: 1n << 64n, ownerDestination: false, coreAsset: false, childSnapshot: true },
-      { quantityX64: 1n << 64n, ownerDestination: false, coreAsset: false, childSnapshot: true }] }),
-    /mode-7 index child cannot have an unsealed spot row/);
-  const mixedSealed = sealed(mixedRow1Spot);
+  assert.equal(mixedFeed.rows[1]!.descriptor.requiresIxSysvar, 0);
+  assert.equal(mimirV1Mode7ChildRefusal(mixedFeed, mixedRow1Spot, quote, false), null);
   mimirV1CompositeShape({ quoteMint: quote,
-    children: [decodeV1ClassicFeed(accounts.get(clmm.request.feed)!, clmm.request.feed), decodeV1ClassicFeed(mixedSealed, twoSrc.request.feed)],
+    children: [decodeV1ClassicFeed(accounts.get(clmm.request.feed)!, clmm.request.feed), mixedFeed],
     components: [{ quantityX64: 1n << 64n, ownerDestination: false, coreAsset: false, childSnapshot: true },
       { quantityX64: 1n << 64n, ownerDestination: false, coreAsset: false, childSnapshot: true }] });
   const created = await prepareMimirV1Mode7CompositeCreation(pair);
