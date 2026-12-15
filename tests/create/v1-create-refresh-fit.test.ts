@@ -251,7 +251,9 @@ it('the first-price gate refuses a Classic whose CREATE + first refresh is not F
   expect((refused as Error).message).toBe(`FIT: pools 2.5% from their median · limit ${d.v1.policy.maxDispersionBps / 100}%. Choose other pools. Nothing was sent.`);
   degraded.fill(0, 250, 252);
   r.simulateTransaction = simulated({ err: null, accounts: [{ data: [Buffer.from(degraded).toString('base64'), 'base64'] }] });
-  await expect(d.gate()).rejects.toThrow('FIT: its first price would not be fresh (conditions 3, rows 1). Choose other pools. Nothing was sent.');
+  const conditioned = await d.gate().catch((e: Error) => e) as Error;
+  expect([conditioned.message, conditioned.cause]).toEqual([`FIT · ${Helpers.rowLabel(Decoders.decodeV1ClassicFeed(degraded, d.v1.feed).rows[0]!)}: pool paused, vault frozen. Choose other pools. Nothing was sent.`,
+    'status 1, conditions 3, conditioned rows 1']);
   // TxV1 folds the ComputeBudget instruction into its config: the compiled message is [...core, refresh].
   r.simulateTransaction = simulated({ err: { InstructionError: [d.core.length, { Custom: 15 }] }, logs: [] });
   await expect(d.gate()).rejects.toThrow(/^FIT: its first price fails \(15\)\. Choose other pools/);

@@ -141,7 +141,9 @@ it('V1 composite draft is one CREATE_COMPOSITE over existing V1 Classics', async
   degraded[104] = 1; degraded[319] = 2; new DataView(degraded.buffer).setUint16(314, 4, true);
   (rpc as { simulateTransaction: unknown }).simulateTransaction = () => ({ send: async () => ({ context: { slot: 9n },
     value: { err: null, accounts: [{ data: [Buffer.from(degraded).toString('base64'), 'base64'] }] } }) });
-  await expect(simulate()).rejects.toThrow('PAIR: its first price would not be fresh (conditions 4, rows 0). Choose other components. Nothing was sent.');
+  await expect(simulate()).rejects.toThrow('PAIR: its first price would not be fresh (transfer hook active). Choose other components. Nothing was sent.');
+  degraded[318] = 2;
+  await expect(simulate()).rejects.toThrow(/^Component 2: transfer hook active\. Choose other components\. Nothing was sent\.$|^\S+: transfer hook active\. Choose other components/);
 });
 
 it('a transferred child beside a mode-7 child is accepted: its Core asset owner is the fee destination, also when it aliases another account', async () => {

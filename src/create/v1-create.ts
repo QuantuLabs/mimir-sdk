@@ -29,7 +29,7 @@ import { MimirError } from '../easy/error.js';
 import { SolCreationContext, type MimirBetaFundingCosts } from './creation-context.js';
 import { decodeMimirBrowserSourceRingV1 as decodeSourceObservationRingV1Header } from '../internal/nativeMonoRefreshCore.js';
 import { CREATE_COMPUTE_UNIT_LIMIT, classicLiveGap, liveGapRefusal, mediaMemoInstruction, medianX64, readPoolPrices, RENT_SYSVAR, rentExemptLamports,
-  resolveV1Owner, toleranceLine, toleranceOf, venueLabel } from './helpers.js';
+  resolveV1Owner, toleranceLine, toleranceOf, venueLabel, rowLabel, conditionWords, conditionedRowWords } from './helpers.js';
 import { decodeMimirBetaTicker } from '../beta/abi.js';
 import { MIMIR_PARAM_BOUNDS } from '../beta/params.js';
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from '../beta/deployment.js';
@@ -457,7 +457,7 @@ async function assertFirstPriceFresh(deps: V1CreationDependencies, args: Prepare
   const bytes = await simulateFirstPrice(deps, args.ticker, args.authority, v1.plan.instructions, refresh, rowCount, v1.feed);
   if (!bytes) return;
   const feed = decodeV1ClassicFeed(bytes, v1.feed);
-  const p = feed.prefix, view = new DataView(p.buffer, p.byteOffset, p.byteLength), degraded = p[104] === 1;
+  const p = feed.prefix, view = new DataView(p.buffer, p.byteOffset, p.byteLength);
   if (p[104] === 0 && view.getBigUint64(116, true) > 0n && view.getBigUint64(188, true) > 0n) return;
   const named = feed.rows.flatMap((row, i) => {
     const ring = ringOf(row.ring), pool = args.pools[i];
@@ -466,11 +466,32 @@ async function assertFirstPriceFresh(deps: V1CreationDependencies, args: Prepare
   });
   const dispersion = view.getUint16(250, true);
   if (dispersion > v1.policy.maxDispersionBps) named.push(`${args.ticker}: pools ${pct(dispersion)} from their median · limit ${pct(v1.policy.maxDispersionBps)}`);
-  throw new UnpriceableFeedError(`${named.length ? named.join('; ') : `${args.ticker}: its first price would not be fresh (conditions ${degraded ? view.getUint16(180, true) : 0}, rows ${degraded ? p[186] : 0})`}. Choose other pools. Nothing was sent.`);
+  const why = classicNoPrice(feed, (row) => `${args.ticker} · ${rowLabel(row)}`);
+  throw new UnpriceableFeedError(`${named.length ? named.join('; ') : why.rows.join('; ') || `${args.ticker}: its first price would not be fresh${why.conditions ? ` (${conditionWords(why.conditions)})` : ''}`
+  }. Choose other pools. Nothing was sent.`, { cause: why.detail });
 }
 
 const u16 = (b: Uint8Array, at: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).getUint16(at, true);
 const u64 = (b: Uint8Array, at: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).getBigUint64(at, true);
+type ClassicRow = ReturnType<typeof decodeV1ClassicFeed>['rows'][number];
+const classicNoPrice = (f: ReturnType<typeof decodeV1ClassicFeed>, name: (row: ClassicRow) => string = rowLabel) => {
+  const p = f.prefix, degraded = p[V1Layout.OFFSET_STATUS] === 1, conditions = degraded ? u16(p, V1Layout.OFFSET_LB_CONDITIONS) : 0, marked = degraded ? p[V1Layout.OFFSET_LB_SOURCES]! : 0;
+  return { rows: conditionedRowWords(f.rows, marked, conditions, (i) => name(f.rows[i]!)), conditions,
+    detail: `status ${p[V1Layout.OFFSET_STATUS]}, conditions ${conditions}, conditioned rows ${marked}` };
+};
+const compositeNoPrice = (c: ReturnType<typeof decodeV1CompositeFeed>, name: (i: number) => string) => {
+  const s = c.snapshot;
+  return { rows: conditionedRowWords(c.rows, s.conditionedRows, s.conditions, name), conditions: s.conditions,
+    detail: `status ${s.status}, price state ${s.priceState}, conditions ${s.conditions}, conditioned rows ${s.conditionedRows}` };
+};
+/** Why a simulated feed or index account holds no fresh price: its conditioned rows (venue and pool, or component) in words; `detail` holds the numbers. */
+export function noPriceWords(data: Uint8Array, address: Address): Readonly<{ words: string; detail: string }> | null {
+  let why;
+  try { why = classicNoPrice(decodeV1ClassicFeed(data, address)); } catch {
+    try { why = compositeNoPrice(decodeV1CompositeFeed(data, address), (i) => `component ${i + 1}`); } catch { return null; }
+  }
+  return { words: why.rows.join('; ') || conditionWords(why.conditions), detail: why.detail };
+}
 
 /** A mode-7 child's tag 89 as `prepareMimirV1ClassicRefresh` publishes it (no reuse), from its decoded account and live vectors. */
 async function childRefresh(deps: V1CreationDependencies, f: ReturnType<typeof decodeV1ClassicFeed>, registry: Address, feeLamports: number, payer: Address) {
@@ -547,12 +568,15 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
     if (!bytes) return;
     const after = decodeV1CompositeFeed(bytes, a.composite), s = after.snapshot;
     if (s.status === 0 && s.priceState === 0 && s.conditions === 0 && s.conditionedRows === 0 && s.priceMantissa > 0n) return { instruction: refresh, rows: vectors.length };
+    const who = (i: number) => a.feeds[i] ? decodeV1Ticker(a.feeds[i]!.definition.ticker) ?? `Component ${i + 1}` : `Component ${i + 1}`;
     const named = after.rows.flatMap((row, i) => {
-      const ring = ringOf(row.ring), who = a.feeds[i] ? decodeV1Ticker(a.feeds[i]!.definition.ticker) ?? `Component ${i + 1}` : `Component ${i + 1}`;
-      return !ring ? [] : [...(ring.lastConfidenceBps > a.policy.maxComponentConfidenceBps ? [`${who}: pool confidence ${pct(ring.lastConfidenceBps)} · limit ${pct(a.policy.maxComponentConfidenceBps)}`] : []),
-        ...(ring.lastSpreadBps > a.policy.maxComponentDispersionBps ? [`${who}: pool spread ${pct(ring.lastSpreadBps)} · limit ${pct(a.policy.maxComponentDispersionBps)}`] : [])];
+      const ring = ringOf(row.ring);
+      return !ring ? [] : [...(ring.lastConfidenceBps > a.policy.maxComponentConfidenceBps ? [`${who(i)}: pool confidence ${pct(ring.lastConfidenceBps)} · limit ${pct(a.policy.maxComponentConfidenceBps)}`] : []),
+        ...(ring.lastSpreadBps > a.policy.maxComponentDispersionBps ? [`${who(i)}: pool spread ${pct(ring.lastSpreadBps)} · limit ${pct(a.policy.maxComponentDispersionBps)}`] : [])];
     });
-    throw new UnpriceableFeedError(`${named.length ? named.join('; ') : `${args.ticker}: its first price would not be fresh (conditions ${s.conditions}, rows ${s.conditionedRows})`}. Choose other components. Nothing was sent.`);
+    const why = compositeNoPrice(after, who);
+    throw new UnpriceableFeedError(`${named.length ? named.join('; ') : why.rows.join('; ') || `${args.ticker}: its first price would not be fresh${why.conditions ? ` (${conditionWords(why.conditions)})` : ''}`
+    }. Choose other components. Nothing was sent.`, { cause: why.detail });
   }, { refresh });
 }
 

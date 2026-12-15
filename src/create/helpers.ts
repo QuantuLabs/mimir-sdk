@@ -3,6 +3,7 @@ import type { MimirBetaEligiblePool } from '../beta/discovery.js';
 import type { MimirBetaInstruction } from '../beta/types.js';
 import type { PrepareSimpleFeedArgs } from '../beta/creation.js';
 import { meteoraDlmmPriceFromIdX64, normalizedDirectQ64PriceX64, squareQ64ToX64 } from '../math.js';
+import { MIMIR_COND, readMimirRingStamp } from '../liveness.js';
 
 /** The compute a transaction reserves: 1.2× its simulated units rounded up to 1,000, plus 10,000 for wallet-appended guard instructions, at least 20,000; `fallback` when no units were simulated. */
 export const tightComputeUnitLimit = (unitsConsumed: bigint | number | null | undefined, fallback: number) =>
@@ -41,6 +42,24 @@ export function venueLabel(slug: string): string {
     'meteora-dlmm': 'Meteora DLMM', 'meteora-damm-v2': 'Meteora DAMM v2', pumpswap: 'PumpSwap',
     'raydium-amm-v4': 'Raydium AMM v4' } as Record<string, string>)[slug] ?? slug;
 }
+
+export const shortAddress = (value: string) => `${value.slice(0, 4)}…${value.slice(-4)}`;
+const ADAPTER_SLUGS = ['orca-whirlpool', 'raydium-clmm', 'raydium-cpmm', 'meteora-dlmm', 'raydium-amm-v4', '', 'pumpswap', 'meteora-damm-v2'];
+/** A feed row's venue and short pool address, from its descriptor and source image. */
+export const rowLabel = (row: Readonly<{ descriptor: Readonly<{ adapterType: number }>; source: Uint8Array }>) =>
+  `${venueLabel(ADAPTER_SLUGS[row.descriptor.adapterType] || `adapter ${row.descriptor.adapterType}`)} pool ${shortAddress(getAddressDecoder().decode(row.source.subarray(136, 168)))}`;
+
+const CONDITION_WORDS: readonly (readonly [number, string])[] = [
+  [MIMIR_COND.PAUSED, 'pool paused'], [MIMIR_COND.VAULT_FROZEN, 'vault frozen'], [MIMIR_COND.HOOK_ACTIVE, 'transfer hook active'],
+  [MIMIR_COND.VAULT_SHORTFALL, 'vault holds less than the pool reports'], [MIMIR_COND.DEPTH_BELOW_FLOOR, 'depth below the floor'],
+  [MIMIR_COND.CP_RATIO_UNDEFINED, 'a reserve is empty'], [MIMIR_COND.NOT_READY, 'not ready, price history still building (retry in a few minutes)'],
+  [MIMIR_COND.TOKEN_PROFILE, 'token transfer fee above the limit'], [MIMIR_COND.SCALE_UNREPRESENTABLE, 'price outside the representable range']];
+/** Source conditions (`MIMIR_COND` bits) in words, one phrase per bit. */
+export const conditionWords = (bits: number) => CONDITION_WORDS.filter(([bit]) => bits & bit).map(([, words]) => words).join(', ');
+const stampCond = (ring: Uint8Array) => { try { return readMimirRingStamp(ring).cond; } catch { return 0; } };
+/** The rows a Degraded snapshot marks (`marked` bit i: row i), each named with its own ring conditions in words, else the snapshot's. */
+export const conditionedRowWords = (rows: readonly Readonly<{ ring: Uint8Array }>[], marked: number, conditions: number, name: (i: number) => string) =>
+  rows.flatMap((row, i) => marked >> i & 1 ? [`${name(i)}: ${conditionWords(stampCond(row.ring) || conditions)}`] : []);
 
 
 export type ClassicQuotePreference = 'auto' | 'USDC' | 'SOL';
