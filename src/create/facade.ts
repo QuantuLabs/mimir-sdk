@@ -21,7 +21,7 @@ import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
 import { mimirV1SnapshotChildren } from '../v1/composite.js';
 import { mimirV1Mode7ChildOverLimit, mimirV1Mode7ChildRefusal } from '../v1/mode7.js';
 import { MIMIR_FUSED_CLASSIC_TAG } from '../beta/classicExecution.js';
-import { compositeFit, prepareV1SimpleFeed, prepareV1CompositeFeedJourney, observeV1Operation, type V1CreationDependencies } from './v1-create.js';
+import { compositeFit, noPriceWords, prepareV1SimpleFeed, prepareV1CompositeFeedJourney, observeV1Operation, type V1CreationDependencies } from './v1-create.js';
 import { prepareCollateralPurchase } from './collateral-purchase.js';
 import { quoteTxV1Fee } from './txv1-fee.js';
 import { buildQuote, type BuildSwap } from './collateral-quote.js';
@@ -490,16 +490,20 @@ async function firstPriceStep(c: { rpc: Rpc; rpcUrl: string }, plan: { feed: str
     return sim;
   };
   const t = await compile(tightComputeUnitLimit((await simulate(await compile(1_400_000))).value.unitsConsumed, refresh.computeUnitLimit));
-  const sim = await simulate(t, maxRefreshFeeLamports > 0n);
-  for (const [i, address] of (maxRefreshFeeLamports > 0n ? checked : []).entries()) {
+  const sim = await simulate(t, true);
+  for (const [i, address] of checked.entries()) {
     const account = sim.value.accounts?.[i];
+    const data = account?.data?.[1] === 'base64' && account.executable === false ? fromBase64(account.data[0]) : undefined;
     let price: Price | undefined;
-    if (account?.data?.[1] === 'base64' && account.executable === false) {
+    if (data) {
       try {
-        price = await decodePrice({ address, owner: account.owner, executable: false, data: fromBase64(account.data[0]) }, { slot: sim.context.slot });
-      } catch { /* Missing or malformed evidence never authorizes a paid first price. */ }
+        price = await decodePrice({ address, owner: account!.owner, executable: false, data }, { slot: sim.context.slot });
+      } catch { /* Missing or malformed evidence never authorizes a first price. */ }
     }
-    if (price?.status !== 'fresh') fail('UNPRICEABLE', `${plan.ticker} already exists. The paid first price is ${price?.status ?? 'unverified'}. Retry the price when the pools are ready. No fee was sent.`, undefined, 'later');
+    if (price?.status === 'fresh') continue;
+    const why = data ? noPriceWords(data, address as Address) : null;
+    fail('UNPRICEABLE', `${plan.ticker} exists without a price yet: ${kind === 'child-price' ? `its component ${price?.ticker || address}` : 'its first price'} would not publish now${why?.words ? ` (${why.words})` : ''
+    }. Call again with after: error.signatures to give it its first price; nothing is bought or created again.`, why?.detail ?? `price ${price?.status ?? 'unverified'}`, 'later');
   }
   const fee = await exactFee(c.rpc, t, BigInt(sim.context.slot));
   return { kind, index, transaction: t, review: { debitLamports: fee + maxRefreshFeeLamports, networkFeeLamports: fee, maxRefreshFeeLamports,
@@ -653,7 +657,7 @@ export function createFeed(plan: FeedPlan, opts: CreateOptions): Promise<FeedRec
 /** `after`: the signatures of an interrupted run (its receipt's or error's `signatures`); a COLA purchase that landed there is reused, never bought again. */
 export type CreateOptions = { sign: SignStep; onStep?: (event: StepEvent) => unknown; rpc?: string; wsUrl?: string; rebroadcastMs?: number;
   after?: readonly { kind: string; signature: string; lastValidBlockHeight?: string; sentSlot?: string }[] };
-type RunnablePlan = { feed: string; args: Endpoints & { payer: string }; steps: PlannedStep[] };
+type RunnablePlan = { feed: string; ticker: string; args: Endpoints & { payer: string }; steps: PlannedStep[] };
 /** @internal The shared sign/send/wait loop of `createFeed` and `createComposite`. */
 export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P, index: number) => Promise<PreparedStep>,
   opts: CreateOptions, [create, resume]: [string, string]): Promise<FeedReceipt> {
@@ -700,10 +704,13 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
       await opts.onStep?.({ kind: step.kind, state: 'finalized', signature, slot, ...at });
     }
     const read = await rpc.getAccountInfo(plan.feed as Address, { commitment: 'finalized', encoding: 'base64' }).send();
-    const price = read.value ? await decodePrice({ address: plan.feed, owner: read.value.owner, executable: read.value.executable,
-      data: fromBase64(read.value.data[0]) }, { slot: read.context.slot }) : null;
+    const data = read.value ? fromBase64(read.value.data[0]) : null;
+    const price = read.value && data ? await decodePrice({ address: plan.feed, owner: read.value.owner, executable: read.value.executable, data }, { slot: read.context.slot }) : null;
     const landed = signatures.at(-1)?.slot ?? 0n;
-    return { state: price?.status === 'fresh' || (price?.status === 'needs-refresh' && price.validUntilSlot >= landed) ? 'ready' : 'failed', feed: plan.feed, signatures, price };
+    if (price?.status === 'fresh' || (price?.status === 'needs-refresh' && price.validUntilSlot >= landed)) return { state: 'ready', feed: plan.feed, signatures, price };
+    const why = data ? noPriceWords(data, plan.feed as Address) : null;
+    return { state: 'failed', feed: plan.feed, signatures, price, error: new MimirError('UNPRICEABLE', `${plan.ticker} exists without a fresh price: after its last step it is ${price?.status ?? 'unreadable'}${
+      why?.words ? ` (${why.words})` : ''}. Call ${create} again with after: error.signatures to give it its first price; nothing is bought or created again.`, 'later', { cause: why?.detail }) };
   } catch (error) {
     if (sent) signatures.push({ ...sent, slot: 0n });
     if (inFlight) return { state: 'pending', feed: plan.feed, signatures, price: null,

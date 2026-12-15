@@ -62,3 +62,15 @@ for (post of [null, { ...fresh, owner: payer }, { ...fresh, data: ['AQ==', 'base
 post = fresh;
 bank += 1_000;
 await assert.rejects(prepareFeedStep(plan, 0), { code: 'UNPRICEABLE' });
+// Free or paid, a first price that would not publish is never offered for signature: the refusal names each conditioned row in words.
+bank -= 1_000;
+post = { ...fresh, data: [Buffer.concat([degraded, data.subarray(512)]).toString('base64'), 'base64'] };
+const { decodeV1ClassicFeed } = await import('../../src/v1/decoders.js'), { rowLabel } = await import('../../src/create/helpers.js');
+const row = rowLabel(decodeV1ClassicFeed(Uint8Array.from(data), feed as never).rows[0]!);
+for (fee of [0, 7]) {
+  const refused = await prepareFeedStep(plan, 0).catch((e) => e);
+  assert.deepEqual([refused.code, refused.retry, refused.message, refused.cause], ['UNPRICEABLE', 'later',
+    `SOL exists without a price yet: its first price would not publish now (${row}: pool paused). Call again with after: error.signatures to give it its first price; nothing is bought or created again.`,
+    'status 1, conditions 1, conditioned rows 1']);
+}
+console.log('first-price gate: ok');

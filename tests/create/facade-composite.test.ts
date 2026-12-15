@@ -141,7 +141,7 @@ globalThis.fetch = (async (u: unknown, init: { body: string }) => {
     if (signedPrice instanceof Error) throw signedPrice;
     return ok({ context: { slot: 9 }, value: signedPrice });
   }
-  if (method === 'simulateTransaction') return ok({ context: { slot: 9 }, value: { err: null, unitsConsumed: 1000, logs: [] } });
+  if (method === 'simulateTransaction') return ok({ context: { slot: 9 }, value: { err: null, unitsConsumed: 1000, logs: [], accounts: params[1].accounts?.addresses.map(() => wire(new Uint8Array(8))) } });
   if (method === 'sendTransaction') { sends++; return ok('1'.repeat(64)); }
   if (method === 'getSignatureStatuses') return ok({ context: { slot: 9 }, value: [{ slot: 9, err: null, confirmationStatus: 'finalized', confirmations: null }] });
   if (method === 'getBlockHeight') return ok(1);
@@ -159,6 +159,8 @@ for (const [validUntilSlot, state] of [[9n, 'ready'], [8n, 'failed']] as const) 
     onStep: (e) => { if (e.kind === 'first-price' && e.state === 'finalized') landedRead = { status: 'needs-refresh', validUntilSlot }; } });
   landedRead = undefined;
   assert.equal(run.state, state, String(run.error?.message));
+  assert.deepEqual([run.error?.code, run.error?.retry, /^MYIDX exists without a fresh price: after its last step it is needs-refresh\. Call createComposite again with after: error\.signatures/.test(String(run.error?.message))],
+    state === 'failed' ? ['UNPRICEABLE', 'later', true] : [undefined, undefined, false]);
 }
 // A failed signed preflight keeps the finalized CREATE but never journals or sends the first price.
 for (const [value, code] of [[new TypeError('offline'), 'RPC'], [{}, 'RPC'], [{ err: false }, 'RPC'], [{ err: 'AccountNotFound' }, 'PLAN_STALE']] as const) {
@@ -211,7 +213,7 @@ console.log('composite create then first-price: ok');
     const { id, method, params } = JSON.parse(init.body), ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id, result });
     if (method === 'getLatestBlockhash') return ok({ context: { slot: 9 }, value: { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 99 } });
     if (method === 'simulateTransaction') return ok({ context: { slot: 9 }, value: { err: fresh === 'fails' && params[1].accounts ? { InstructionError: [0, { Custom: 46 }] } : null,
-      unitsConsumed: 1000, logs: [], ...(params[1].accounts ? { accounts: [{ owner: program, data: [Buffer.from(classic(feeds.AAA!, 1)).toString('base64'), 'base64'] }] } : {}) } });
+      unitsConsumed: 1000, logs: [], ...(params[1].accounts ? { accounts: [{ owner: program, executable: false, data: [Buffer.from(classic(feeds.AAA!, 1)).toString('base64'), 'base64'] }] } : {}) } });
     if (method === 'sendTransaction') { sent++; return ok('1'.repeat(64)); }
     if (method === 'getSignatureStatuses') return ok({ context: { slot: 9 }, value: [{ slot: 9, err: null, confirmationStatus: 'finalized', confirmations: null }] });
     if (method === 'getBlockHeight') return ok(1);
