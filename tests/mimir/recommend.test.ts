@@ -41,4 +41,25 @@ assert.equal(recommend([usdc], { usdcMint: USDC_MINT, require: { minScore: 101 }
 // One recipe class per set: CLMM native beside a Default Orca would be a bounded minority the program refuses, so the set seals Default.
 const mixed = recommend([clmm, pool('O1', 'orca-whirlpool', USDC_MINT, 20_000n * 10n ** 6n, 0)], { usdcMint: USDC_MINT })!;
 assert.ok(mixed.pools.length < 2 || Object.keys(mixed.choices).length === 0, 'a mixed set seals Default on every pool');
+
+// Token-2022 (adapter version 1): PumpSwap and Meteora DLMM pools mix only with each other, and PumpSwap point + DLMM spot never reaches
+// the majority; no such set is recommended, and the artifact builder refuses the mix as an input error naming the pool.
+{
+  const { mimirV1Token2022MixRefusal, buildMimirBetaClassicSourceArtifacts } = await import('../../src/beta/abi.js');
+  const { mimirV1SetPrices } = await import('../../src/create/recommend.js');
+  const depth = 20_000n * 10n ** 6n;
+  const [pump, dlmm, dlmm2, clmm] = [pool('PUMP', 'pumpswap', USDC_MINT, depth, 6), pool('DLMM', 'meteora-dlmm', USDC_MINT, depth, 3),
+    pool('DLMM2', 'meteora-dlmm', USDC_MINT, depth, 3), pool('CLMM', 'raydium-clmm', USDC_MINT, depth, 1)];
+  const pumpRule = 'Token-2022 PumpSwap pools mix only with Meteora DLMM pools', dlmmRule = 'Token-2022 Meteora DLMM pools mix only with PumpSwap pools';
+  assert.deepEqual([[pump, dlmm, clmm], [pump, clmm], [dlmm, clmm], [clmm, dlmm]].map((set) => mimirV1Token2022MixRefusal(set)),
+    [{ pool: 'CLMM', reason: pumpRule }, { pool: 'CLMM', reason: pumpRule }, { pool: 'CLMM', reason: dlmmRule }, { pool: 'CLMM', reason: dlmmRule }]);
+  assert.deepEqual([[pump, dlmm], [dlmm, dlmm2], [pump], [clmm], [usdc, clmm]].map((set) => mimirV1Token2022MixRefusal(set)), [null, null, null, null, null]);
+  assert.deepEqual([mimirV1SetPrices([pump, dlmm], ['default', 'default']), mimirV1SetPrices([pump, dlmm], ['default', 'current-point']),
+    mimirV1SetPrices([pump, dlmm, clmm], ['default', 'current-point', 'current-point']), mimirV1SetPrices([pump], ['default']), mimirV1SetPrices([dlmm, dlmm2], ['default', 'default'])],
+    [false, true, false, true, true]);
+  const picked = recommend([pump, dlmm, clmm], { usdcMint: USDC_MINT })!;
+  assert.equal(picked.pools.length, 1, `a set the program never prices is never recommended: ${picked.pools.map((p) => p.pool)}`);
+  await assert.rejects(buildMimirBetaClassicSourceArtifacts({ programId: 'P', feedId: 'F', baseMint: 'B', quoteMint: USDC_MINT, pools: [pump, dlmm, clmm], physicalAccounts: [] } as never),
+    (e: { code?: string; message?: string }) => e.code === 'INVALID_ARGUMENT' && e.message === `INVALID_ARGUMENT:remove pool CLMM: ${pumpRule}`);
+}
 console.log('mimir recommend: ok');

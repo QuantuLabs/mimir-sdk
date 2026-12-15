@@ -829,6 +829,18 @@ export function lifecycleDomain(adapterType: MimirBetaAdapterType): 0 | 1 | 2 | 
   return betaError("PROGRAM_ABI_MISMATCH", "classic source adapter has no lifecycle domain");
 }
 
+/**
+ * The V1 program's Token-2022 venue rule: a set holding a Token-2022 PumpSwap or Meteora DLMM pool admits only Token-2022 DLMM pools,
+ * and PumpSwap ones when PumpSwap is in it. Null when `pools` meet it; else the first pool to remove and the rule in words.
+ */
+export function mimirV1Token2022MixRefusal(pools: readonly Pick<MimirBetaEligiblePool, "pool" | "creation">[]): Readonly<{ pool: Address; reason: string }> | null {
+  const t22 = (pool: Pick<MimirBetaEligiblePool, "creation">, adapterType: number) => pool.creation.adapterType === adapterType && pool.creation.adapterVersion === 1;
+  const pump = pools.some((pool) => t22(pool, 6));
+  if (!pump && !pools.some((pool) => t22(pool, 3))) return null;
+  const off = pools.find((pool) => !t22(pool, 3) && !(pump && t22(pool, 6)));
+  return off ? { pool: off.pool, reason: `Token-2022 ${pump ? "PumpSwap" : "Meteora DLMM"} pools mix only with ${pump ? "Meteora DLMM" : "PumpSwap"} pools` } : null;
+}
+
 export async function buildMimirBetaClassicSourceArtifacts(args: {
   readonly programId: Address;
   readonly feedId: Address;
@@ -850,6 +862,8 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
   lifecycleGroupCount: number;
 }>> {
   if (args.pools.length < 1 || args.pools.length > 5) betaError("POOL_COUNT_OUT_OF_RANGE", "classic pools must total 1..5");
+  const mix = mimirV1Token2022MixRefusal(args.pools);
+  if (mix) betaError("INVALID_ARGUMENT", `remove pool ${mix.pool}: ${mix.reason}`, mix.pool);
   const facts = new Map(args.physicalAccounts.map((account) => [account.address, account]));
   const pumpV1Mixed = args.pools.some((pool) => pool.creation.adapterType === 6 && pool.creation.adapterVersion === 1) &&
     args.pools.some((pool) => pool.creation.adapterType !== 6);
@@ -867,7 +881,7 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
       pool.creation.tokenProgramId !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID || pool.creation.token2022Mint !== args.baseMint);
   if (pumpV1 && (!validPumpV1Set || facts.get(args.baseMint)?.owner !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID ||
       facts.get(args.quoteMint)?.owner !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID)) {
-    betaError("PROGRAM_ABI_MISMATCH", "PumpSwap Token-2022 requires bound V1 sources; mixed feeds permit only independently bound DLMM V1 with classic quote");
+    betaError("INVALID_ARGUMENT", "PumpSwap Token-2022 requires bound V1 sources; mixed feeds permit only independently bound DLMM V1 with classic quote");
   }
   if (dlmmV1 && !pumpV1Mixed && (args.pools.some((pool) =>
       pool.creation.adapterType !== 3 || pool.creation.adapterVersion !== 1 ||
@@ -879,7 +893,7 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
       ![args.baseMint, args.quoteMint].includes(args.pools[0]!.creation.token2022Mint) ||
       facts.get(args.pools[0]!.creation.token2022Mint)?.owner !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID ||
       facts.get(args.pools[0]!.creation.token2022Mint === args.baseMint ? args.quoteMint : args.baseMint)?.owner !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID)) {
-    betaError("PROGRAM_ABI_MISMATCH", "DLMM V1 Token-2022 requires an independently bound DLMM V1 source set");
+    betaError("INVALID_ARGUMENT", "DLMM V1 Token-2022 requires an independently bound DLMM V1 source set");
   }
   const semanticLeaves = await Promise.all(Array.from({ length: 8 }, (_, index) => emptyLeaf(1, args.feedId, index)));
   const staticLeaves = await Promise.all(Array.from({ length: 8 }, (_, index) => emptyStaticLeaf(args.feedId, index)));

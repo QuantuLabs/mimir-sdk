@@ -2,6 +2,8 @@ import { recommendPools, scoreFeed, type FeedScore, type ScorePool } from "../ea
 import type { MimirBetaEligiblePool } from "../beta/discovery.js";
 import { mimirCurrentPointAdmitted } from "../internal/currentPointCore.js";
 import { autoChoice, selectedRecipes, type RowChoice, type RowRecipe } from "./recipes.js";
+import { lifecycleDomain, mimirV1Token2022MixRefusal } from "../beta/abi.js";
+import { assertMimirV1MixedMajorityPossible } from "../beta/classicExecution.js";
 import type { Recipe } from "./facade.js";
 export { autoChoice };
 import { SOL_QUOTE_MINT } from "./helpers.js";
@@ -49,6 +51,18 @@ export const passes = (score: FeedScore, require?: RecommendRequire) => {
 
 
 const rowChoice = (recipe: Recipe): RowChoice | null => recipe === "default" ? null : { recipe, routeable: false };
+
+/** A pool set the V1 program can price with these recipes: its Token-2022 venues mix (`mimirV1Token2022MixRefusal`) and its spot rows stay a minority. */
+export function mimirV1SetPrices(pools: readonly MimirBetaEligiblePool[], recipes: readonly Recipe[]): boolean {
+  if (!pools.every((pool) => pool.creation)) return true;
+  if (mimirV1Token2022MixRefusal(pools)) return false;
+  if (recipes.length !== pools.length) return true;
+  try {
+    assertMimirV1MixedMajorityPossible(pools.map((pool, i) => ({ mode: recipeMode(recipes[i] === "default" ? undefined : recipes[i] as RowRecipe, pool) as 0 })),
+      pools.map((pool) => lifecycleDomain(pool.creation.adapterType)), pools.length);
+    return true;
+  } catch { return false; }
+}
 type Scoring = { usdcMint: string; solUsdcX64?: bigint; require?: RecommendRequire };
 
 /** @internal Omitted recipes score the Default fallback on exactly these pools. */
@@ -63,7 +77,7 @@ export function scoreRecipes(pools: readonly MimirBetaEligiblePool[], recipes: r
  */
 export function recommend(pools: readonly MimirBetaEligiblePool[], opts: Scoring & { single?: boolean; recipe?: Recipe | Recipe[];
   admit?: (pools: readonly MimirBetaEligiblePool[]) => boolean }): Recommendation | null {
-  const admit = opts.admit ?? (() => true);
+  const admit = (set: readonly MimirBetaEligiblePool[]) => (opts.admit?.(set) ?? true) && mimirV1SetPrices(set, selectedRecipes(set, opts.recipe));
   const { usdcMint, solUsdcX64, single = false } = opts;
   const pick = (quote: string) => {
     const candidates = pools.filter((pool) => pool.quoteMint === quote && pool.family && typeof pool.minDepthTo50BpsNative === "bigint")

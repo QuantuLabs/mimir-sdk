@@ -82,7 +82,8 @@ export { planFeed, prepareFeed, prepareFeedStep, prepareStep, planComposite, pre
   createFeed } from "./create/index.js";
 export type { CompositeArgs, CompositeComponent, CompositePlan, CreateOptions, FeedArgs, FeedPlan, FeedReceipt, PlannedStep, PoolChoice, Recipe, RecipeChoice, SignStep, StepEvent,
   StepKind, StepReview, StepToSign, Tariff } from "./create/facade.js";
-export { recommend, autoChoice, scoreInput } from "./create/recommend.js";
+export { recommend, autoChoice, scoreInput, mimirV1SetPrices } from "./create/recommend.js";
+export { mimirV1Token2022MixRefusal } from "./beta/abi.js";
 export type { Recommendation, RecommendRequire, ScoredPool } from "./create/recommend.js";
 export { poolCandidates } from "./create/candidates.js";
 export type { PoolCandidate, CandidateSource } from "./create/candidates.js";

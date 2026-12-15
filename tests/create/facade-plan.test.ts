@@ -170,3 +170,15 @@ console.log('create facade mint typed before pools: ok');
   globalThis.fetch = fetched; split = eligible;
 }
 console.log('create facade refused pools named: ok');
+
+// A Token-2022 venue mix the V1 program refuses is an input error at selection, naming the pool to remove; never PROGRAM_ABI_MISMATCH.
+{
+  const pump = 'FnzKY6x7entQ1eR3D225dQyT7ybfka4PskBMQhb8L3CC', clmm = '74UCGDNEXVH26DWfswmFbVDZA7VG9Dp7yYP2CG4F76DN';
+  split = async () => [{ pool: pump, family: 'pumpswap', creation: { adapterType: 6, adapterVersion: 1 } }, { pool: clmm, family: 'raydium-clmm', creation: { adapterType: 1, adapterVersion: 1 } }];
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => JSON.parse(init.body).method === 'getMultipleAccounts' ? mintRead(init.body)
+    : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } })) as never;
+  const mixed = await prepareFeed({ payer, ticker: 'ABC', baseMint: other, quote: 'USDC', pools: [pump, clmm], rpc: 'http://127.0.0.1:1' }).catch((e) => e);
+  globalThis.fetch = fetched; split = eligible;
+  assert.deepEqual([mixed.code, mixed.message], ['INVALID_INPUT', 'Remove the Raydium CLMM pool 74UC…76DN: Token-2022 PumpSwap pools mix only with Meteora DLMM pools']);
+}
+console.log('create facade Token-2022 mix refused at selection: ok');

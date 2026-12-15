@@ -45,7 +45,7 @@ const CODE_HINTS: Partial<Record<MimirErrorCode, (message: string) => string>> =
   COMPOSITE_CHILD_MULTI_ROW: () => "A multi-row component must be active, without sampled rows, and publish in the index quote (or SOL in a USDC index). Otherwise pass a one-row feed: createFeed({ mint, pools: [onePool] }).",
   UPSTREAM_UNAVAILABLE: () => "Retry later, or read on chain with your own { rpc }.",
   CLASSIC_NATIVE_NOT_READY: () => "Wait for the pool's native price history to recover. DLMM can need 240 seconds of connected history. One swap may not be enough.",
-  CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT: () => "Use the same recipe on every pool: all default, or native-bounded on every venue.",
+  CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT: () => "Remove the spot-priced pools, or price every pool the same way: all spot, or all bounded or current point.",
 };
 
 const SDK_CODES: Partial<Record<MimirErrorCode, MimirRetry>> = { CLASSIC_NATIVE_NOT_READY: "later", CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT: "never" };

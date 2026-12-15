@@ -3895,7 +3895,7 @@ console.log("beta creation-stage tests passed");
   assertMimirClassicBoundedMajorityPossible(m(0, 0), [0, 1], 2); // all spot: atomic-lite path
   assertMimirClassicBoundedMajorityPossible(m(5, 2, 0), [1, 2, 0], 3);
   assertMimirClassicBoundedMajorityPossible(m(2, 0), [1, 2], 1); // quorum shapes are not mixed-majority bound here
-  // V1 mixed_majority_ok: the worst representative per domain counts; a domain holding a spot row is not bounded.
+  // V1 mixed majority: the worst representative per domain counts; a domain holding a spot row is not bounded; point and sampled rows count as bounded.
   const v1Refuse = (modes: number[], domains: number[]) => assert.throws(() => assertMimirV1MixedMajorityPossible(m(...modes), domains, modes.length),
     code("CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT"));
   v1Refuse([2, 0], [0, 1]);
@@ -3903,7 +3903,11 @@ console.log("beta creation-stage tests passed");
   v1Refuse([2, 2, 0, 0], [0, 1, 2, 3]);
   assertMimirV1MixedMajorityPossible(m(2, 2, 0), [0, 1, 2], 3);
   assertMimirV1MixedMajorityPossible(m(2, 0), [0, 0], 1); // quorum
-  assertMimirV1MixedMajorityPossible(m(5, 0), [0, 1], 2); // a point row exempts it
+  v1Refuse([5, 1], [3, 2]); // PumpSwap point + DLMM spot: 5000 bps, never above
+  v1Refuse([5, 0, 1], [1, 0, 2]); // AMM v4 point + Orca spot + DLMM spot
+  v1Refuse([4, 0], [1, 2]); // sampled + spot
+  assertMimirV1MixedMajorityPossible(m(5, 5), [3, 2], 2);
+  assertMimirV1MixedMajorityPossible(m(5, 2, 0), [3, 1, 0], 3);
   assertMimirV1MixedMajorityPossible(m(0, 0), [0, 1], 2);
 }
 

@@ -2,7 +2,7 @@ import { decodeMimirBetaAdminContext, decodeMimirBetaRegistryContext } from '../
 import type { MimirBetaInstruction } from '../beta/types.js';
 import { createSolanaRpc, getAddressDecoder, getAddressEncoder, getAddressFromPublicKey, isAddress, type Address } from '@solana/kit';
 import { decodeMimirTickerClaim } from '../beta/codecs.js';
-import { decodeMimirBetaTicker } from '../beta/abi.js';
+import { decodeMimirBetaTicker, mimirV1Token2022MixRefusal } from '../beta/abi.js';
 import { decodeV1ClassicFeed, decodeV1CompositeFeed } from '../v1/decoders.js';
 import * as K from '../v1/layout/classic.js';
 import { MODE_CHILD_SNAPSHOT } from '../v1/layout/common.js';
@@ -202,6 +202,8 @@ async function context(args: FeedArgs): Promise<Context> {
     fail(pools.length ? 'INVALID_INPUT' : 'NO_POOL', `${pools.length} of the ${wanted.length} listed pools can price ${args.baseMint}/${args.quote}. Remove ${named.join('; ')}`);
   }
   if (!pools.length) fail('NO_POOL', `no eligible pool for ${args.baseMint}/${args.quote}`);
+  const mix = mimirV1Token2022MixRefusal(pools), mixed = mix && pools.find((p) => p.pool === mix.pool)!;
+  if (mix) fail('INVALID_INPUT', `Remove the ${venueLabel(mixed!.family)} pool ${shortAddress(mix.pool)}: ${mix.reason}`);
   const chosen = selectedRecipes(pools, args.recipe);
   if (chosen.length !== pools.length) fail('INVALID_INPUT', 'Provide one recipe for all pools or one recipe per pool.');
   const bad = chosen.find((r) => INTERVAL.includes(r));
