@@ -405,7 +405,7 @@ export class Mimir {
         } });
       const signatures = receipt.signatures;
       if (receipt.state === "ready" && receipt.price) {
-        const reduced = (await facade()).shownWarnings(p.warnings);
+        const reduced = receipt.warnings ?? (await facade()).shownWarnings(p.warnings);
         return { state: "ready", ticker: p.ticker, feed: p.feed, price: (await this.#toUsdc([receipt.price]))[0]!, signatures,
           cost: { sol: SOL(reviewed), lamports: reviewed, ...(maxRefreshFeeLamports > 0n ? { maxRefreshFeeLamports } : {}) },
           ...(reduced.length ? { warnings: reduced } : {}) };

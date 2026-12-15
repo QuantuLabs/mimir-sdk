@@ -86,15 +86,18 @@ export type FeedPlan = { kind: 'feed'; args: FeedArgs; feed: string; feedId: str
 export type StepReview = { debitLamports: bigint; networkFeeLamports: bigint; maxRefreshFeeLamports?: bigint; writes: readonly MimirBetaExpectedWrite[];
   simulation: { slot: bigint; unitsConsumed: bigint | null; computeUnitLimit: number; bytes: number };
   cola?: { minimumOutRaw: bigint; inputLamports: bigint }; firstPrice: boolean; reviewHash: string };
-export type StepToSign = { kind: StepKind; index: number; transaction: MimirBetaUnsignedTransaction; review: StepReview };
+/** `unchecked`: the latest first-price check the step made: why none gave a verdict, `null` when one did; absent when it made none. */
+export type StepToSign = { kind: StepKind; index: number; transaction: MimirBetaUnsignedTransaction; review: StepReview; unchecked?: string | null };
 type PreparedStep = StepToSign & { prepared?: MimirBetaPreparedStep; remainingFirstPriceLamports?: bigint };
 export type SignStep = (step: StepToSign) => Promise<Uint8Array>;
 /** A landed step reports the commitment it was awaited at: `confirmed` for a `child-price` step (the index follows within its component window), else `finalized`. */
 /** `warnings` (prepared): the plan's pools not used, reduced security and a first price not checked before payment, once each. */
 export type StepEvent = { kind: StepKind; state: 'prepared' | 'signed' | 'sent' | 'expired'; signature?: string; index?: number; of?: number; warnings?: string[] }
   | { kind: StepKind; state: 'confirmed' | 'finalized'; signature: string; slot: bigint; index?: number; of?: number };
-/** `pending`: a step was sent but its outcome is unknown (RPC unreachable); call `planFeed` again later to resume. `signatures` holds every sent step (slot 0n: not confirmed). */
-export type FeedReceipt = { state: 'ready' | 'failed' | 'pending'; feed: string; signatures: { kind: StepKind; signature: string; slot: bigint; lastValidBlockHeight?: string; sentSlot?: string }[]; price: Price | null; error?: MimirError };
+/** `pending`: a step was sent but its outcome is unknown (RPC unreachable); call `planFeed` again later to resume. `signatures` holds every sent step (slot 0n: not confirmed).
+ *  `warnings` (ready): those shown before each signed step, once each. */
+export type FeedReceipt = { state: 'ready' | 'failed' | 'pending'; feed: string; signatures: { kind: StepKind; signature: string; slot: bigint; lastValidBlockHeight?: string; sentSlot?: string }[]; price: Price | null; error?: MimirError;
+  warnings?: string[] };
 
 const fail = (code: MimirErrorCode, message: string, cause?: unknown, retry: 'never' | 'later' | 'now' = code === 'PLAN_STALE' || code === 'EXPIRED' ? 'now' : 'never'): never => { throw new MimirError(code, message, retry, { cause }); };
 const SIGNATURE_FEE = 5_000n, PRIORITY_MICRO_LAMPORTS = 10_000n;
@@ -457,6 +460,9 @@ const unverified = (unchecked?: string) => unchecked ? [`${NOT_CHECKED}${uncheck
 /** The warnings shown before a signature and at completion: pools not used, reduced security, a first price not checked; once each. */
 export const shownWarnings = (warnings: readonly string[] = []) =>
   [...new Set(warnings.filter((w) => w.startsWith('not used:') || w.startsWith('reduced security') || w.startsWith(NOT_CHECKED)))];
+/** `warnings` with their first-price verdict replaced by a step's latest check, when it made one. */
+export const checkedWarnings = (warnings: readonly string[] = [], unchecked?: string | null) =>
+  unchecked === undefined ? warnings : [...warnings.filter((w) => !w.startsWith(NOT_CHECKED)), ...unverified(unchecked ?? undefined)];
 
 /** Another creator took the planned variant since: the SDK would now build a different feed. */
 const samePlan = (plan: FeedPlan, feedId: string | undefined, feed = plan.feed) => {
@@ -497,8 +503,10 @@ async function prepareStepOnce(plan: FeedPlan, index: number): Promise<PreparedS
   }
   const c = await context(plan.args);
   if (kind === 'buy-cola') {
+    let unchecked: string | undefined;
     const purchase = await fresh(async () => {
       const e = collateral(await fundingFacts(c));
+      unchecked = e.unchecked;
       samePlan(plan, e.feedId);
       checkRefreshFee(plan, e.maxRefreshFeeLamports ?? 0n);
       return prepareCollateralPurchase({ cluster: 'mainnet-beta', rpc: c.rpc as never, authority: e.authority, collateralMint: e.mint,
@@ -506,7 +514,7 @@ async function prepareStepOnce(plan: FeedPlan, index: number): Promise<PreparedS
       accountMissing: e.accountMissing, costs: e.fundingCosts!, firstPriceLamports: firstPriceCost(e.refreshRows ?? c.pools.length, e.maxRefreshFeeLamports ?? 0n), fingerprints: plan.feed, buildSwap: plan.args.buildSwap ?? jupiterSwapBuild(),
       ...(plan.args.session ? { session: plan.args.session } : {}) }); }).catch((e: unknown) => typed(withRows(c, e)));
     const t = purchase.transaction;
-    return { kind, index, transaction: t, review: { debitLamports: purchase.inputLamports + purchase.networkFeeLamports + purchase.ataRentLamports,
+    return { kind, index, transaction: t, unchecked: unchecked ?? null, review: { debitLamports: purchase.inputLamports + purchase.networkFeeLamports + purchase.ataRentLamports,
       networkFeeLamports: purchase.networkFeeLamports, writes: [], firstPrice: false, reviewHash: t.messageHash,
       simulation: { slot: purchase.simulationSlot, unitsConsumed: null, computeUnitLimit: t.config.computeUnitLimit, bytes: t.serializedTransaction.length },
       cola: { minimumOutRaw: purchase.minimumOutputRaw, inputLamports: purchase.inputLamports } } };
@@ -518,7 +526,7 @@ async function prepareStepOnce(plan: FeedPlan, index: number): Promise<PreparedS
   checkRefreshFee(plan, maxRefreshFeeLamports);
   const t = next.transaction, merged = !!next.review.firstPrice;
   const fee = await exactFee(c.rpc, t, next.review.simulation.contextSlot);
-  return { kind: merged ? 'create+price' : 'create', index, transaction: t, prepared: next,
+  return { kind: merged ? 'create+price' : 'create', index, transaction: t, prepared: next, unchecked: prepared.unchecked ?? null,
     ...(merged ? {} : { remainingFirstPriceLamports: firstPriceCost(prepared.refreshRows ?? c.pools.length, maxRefreshFeeLamports) }),
     review: { debitLamports: debitOf(fee, next, plan.args.payer), networkFeeLamports: fee,
     writes: next.review.expectedWrites, firstPrice: merged, ...(merged ? { maxRefreshFeeLamports } : {}), reviewHash: next.reviewHash,
@@ -746,8 +754,8 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
   const rpc = monotonic(createSolanaRpc(rpcUrl)), wsUrl = opts.wsUrl ?? endpoints.get(plan.args)?.wsUrl ?? plan.args.wsUrl ?? rpcUrl.replace(/^http/, 'ws');
   const patient = backoff();
   const signatures: FeedReceipt['signatures'] = [];
-  let inFlight: string | undefined, sent: { kind: StepKind; signature: string; lastValidBlockHeight: string; sentSlot?: string } | undefined;
-  const steps = [...plan.steps];
+  let inFlight: string | undefined, sent: { kind: StepKind; signature: string; lastValidBlockHeight: string; sentSlot?: string } | undefined, checked: string | null | undefined;
+  const steps = [...plan.steps], reviewed: string[] = [];
   const reused = opts.after?.length && steps[0]?.kind === 'buy-cola' ? await landedBuy(rpc, opts.after, plan.args.payer).catch((error: MimirError) => error) : undefined;
   if (reused instanceof MimirError) return { state: 'pending', feed: plan.feed, price: null, error: reused,
     signatures: opts.after!.map((r) => ({ kind: r.kind as StepKind, signature: r.signature, slot: 0n, ...(r.lastValidBlockHeight ? { lastValidBlockHeight: r.lastValidBlockHeight } : {}), ...(r.sentSlot ? { sentSlot: r.sentSlot } : {}) })) };
@@ -759,10 +767,12 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
         ...creationSteps(step.review.debitLamports, step.remainingFirstPriceLamports ?? step.review.networkFeeLamports, false));
       if (step.kind === 'create+price' && steps[i + 1]?.kind === 'first-price') steps.splice(i, 2, { kind: step.kind, costLamports: step.review.debitLamports });
       const at = { index: i + 1, of: steps.length };
-      const shown = shownWarnings(plan.warnings);
+      if (step.unchecked !== undefined) checked = step.unchecked;
+      const shown = shownWarnings([...reviewed, ...checkedWarnings(plan.warnings, checked)]);
       await opts.onStep?.({ kind: step.kind, state: 'prepared', ...at, ...(shown.length ? { warnings: shown } : {}) });
       const sentSlot = step.kind === 'buy-cola' ? await Promise.resolve().then(() => rpc.getSlot({ commitment: 'confirmed' }).send()).then(String, () => undefined) : undefined;
       const signed = await opts.sign(step);
+      reviewed.push(...shown);
       const { admission, signature } = await admitSigned(step.transaction, plan.args.payer, signed);
       const err = (await rpc.simulateTransaction(base64(signed) as never, { encoding: 'base64', sigVerify: true, commitment: 'confirmed' } as never).send()
         .catch((cause) => fail('RPC', `${step.kind}: signed simulation unavailable. This step was not sent.`, cause, 'later')))?.value?.err;
@@ -787,7 +797,7 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
     const data = read.value ? fromBase64(read.value.data[0]) : null;
     const price = read.value && data ? await decodePrice({ address: plan.feed, owner: read.value.owner, executable: read.value.executable, data }, { slot: read.context.slot }) : null;
     const landed = signatures.at(-1)?.slot ?? 0n;
-    if (price?.status === 'fresh' || (price?.status === 'needs-refresh' && price.validUntilSlot >= landed)) return { state: 'ready', feed: plan.feed, signatures, price };
+    if (price?.status === 'fresh' || (price?.status === 'needs-refresh' && price.validUntilSlot >= landed)) return { state: 'ready', feed: plan.feed, signatures, price, warnings: shownWarnings(reviewed) };
     const why = data ? noPriceWords(data, plan.feed as Address) : null;
     return { state: 'failed', feed: plan.feed, signatures, price, error: new MimirError('UNPRICEABLE', `${plan.ticker} exists without a fresh price: after its last step it is ${price?.status ?? 'unreadable'}${
       why?.words ? ` (${why.words})` : ''}. Call ${create} again with after: error.signatures to give it its first price; nothing is bought or created again.`, 'later', { cause: why?.detail }) };
@@ -968,9 +978,11 @@ async function prepareCompositeRaw(plan: CompositePlan, index: number): Promise<
   const c = await compositeContext(plan.args), kind = plan.steps[index]!.kind;
   const same = (feed: string | undefined) => { if (feed !== plan.feed) fail('PLAN_STALE', `${plan.ticker}: the planned composite ${plan.feed} changed; plan again`); };
   if (kind === 'buy-cola') {
+    let unchecked: string | undefined;
     const purchase = await fresh(async () => {
       const e = await compositeFunding(c);
       if (!(e instanceof MimirBetaCollateralRequiredError)) return fail('PLAN_STALE', 'this creation burns no COLA: no purchase step');
+      unchecked = e.unchecked;
       same(e.compositeJourney?.root.feed);
       checkRefreshFee(plan, e.maxRefreshFeeLamports ?? 0n);
       return prepareCollateralPurchase({ cluster: 'mainnet-beta', rpc: c.rpc as never, authority: e.authority, collateralMint: e.mint,
@@ -979,7 +991,7 @@ async function prepareCompositeRaw(plan: CompositePlan, index: number): Promise<
         buildSwap: plan.args.buildSwap ?? jupiterSwapBuild(), ...(plan.args.session ? { session: plan.args.session } : {}) });
     }).catch(typed);
     const t = purchase.transaction;
-    return { kind, index, transaction: t, review: { debitLamports: purchase.inputLamports + purchase.networkFeeLamports + purchase.ataRentLamports,
+    return { kind, index, transaction: t, unchecked: unchecked ?? null, review: { debitLamports: purchase.inputLamports + purchase.networkFeeLamports + purchase.ataRentLamports,
       networkFeeLamports: purchase.networkFeeLamports, writes: [], firstPrice: false, reviewHash: t.messageHash,
       simulation: { slot: purchase.simulationSlot, unitsConsumed: null, computeUnitLimit: t.config.computeUnitLimit, bytes: t.serializedTransaction.length },
       cola: { minimumOutRaw: purchase.minimumOutputRaw, inputLamports: purchase.inputLamports } } };
@@ -991,7 +1003,7 @@ async function prepareCompositeRaw(plan: CompositePlan, index: number): Promise<
   checkRefreshFee(plan, maxRefreshFeeLamports);
   const t = next.transaction, merged = !!next.review.firstPrice;
   const fee = await exactFee(c.rpc, t, next.review.simulation.contextSlot);
-  return { kind: merged ? 'create+price' : 'create', index, transaction: t, prepared: next,
+  return { kind: merged ? 'create+price' : 'create', index, transaction: t, prepared: next, unchecked: j.unchecked ?? null,
     ...(merged ? {} : { remainingFirstPriceLamports: firstPriceCost(j.refreshRows ?? c.components.length, maxRefreshFeeLamports) }),
     review: { debitLamports: debitOf(fee, next, plan.args.payer),
     networkFeeLamports: fee, writes: next.review.expectedWrites, firstPrice: merged, ...(merged ? { maxRefreshFeeLamports } : {}), reviewHash: next.reviewHash,

@@ -828,6 +828,26 @@ test('an index whose CREATE and first price fit one transaction but exceed its c
   assert.equal(split.steps[1]!.costLamports + split.steps[2]!.costLamports, priced.steps[1]!.costLamports);
 });
 
+test('the paid step shows its own recheck in place of the plan verdict, both ways, through the real journey and gate', async (t) => {
+  const purchase = async () => ({ transaction: { config: { computeUnitLimit: 1 }, serializedTransaction: new Uint8Array(1) }, inputLamports: 1n, networkFeeLamports: 1n,
+    ataRentLamports: 1n, minimumOutputRaw: 1n, simulationSlot: 1525n });
+  const { feeds, sim, facade: { prepareComposite, runPlan }, plan } = await indexCase(t, 'latest', purchase);
+  let index: (composite: Address) => object = () => ({});
+  sim.answer = (at) => at && !feeds.includes(at) ? index(at) : undefined;
+  const priced = (at: Address) => ({ accounts: [{ data: [Buffer.from(firstPriceComposite(at)).toString('base64'), 'base64'] }] }), none = () => ({ accounts: [null] });
+  /** The plan's verdict under `before`, then its first step's prepared warnings under `after`. */
+  const shown = async (before: typeof index, after: typeof index) => {
+    index = before;
+    const p = await plan();
+    index = after;
+    let warnings: unknown;
+    await runPlan(p, prepareComposite, { onStep: (e) => { warnings = 'warnings' in e ? e.warnings : []; throw new Error('stop'); }, sign: async () => assert.fail('signed') }, ['createComposite', 'planComposite']);
+    return [p.steps[0]!.kind, p.warnings.filter((w) => w.startsWith('first price not checked')), warnings];
+  };
+  const missing = 'first price not checked before payment: PAIR: its simulation returned no account';
+  assert.deepEqual([await shown(none, priced), await shown(priced, none)], [['buy-cola', [missing], []], ['buy-cola', [], [missing]]]);
+});
+
 it('S3 the facade plan reads its tariff from the AdminConfig account, and the split starts on that full-purchase plan', async () => {
   const { mock } = await import('node:test'), { fakeRpc } = await import('../mimir/fixtures.js'), Policy = await import('../../src/create/policy.js');
   const Discovery = await import('../../src/create/discovery.js');

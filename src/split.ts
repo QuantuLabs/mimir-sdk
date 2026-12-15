@@ -9,7 +9,7 @@ import type { ServerStep, StepReceiptJson } from "./mimir.js";
 export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, plan, prepare, bound, toUsdc }: { args: { resume?: ServerStep; signed?: string; after?: readonly StepReceiptJson[] }; payer: string; rpcUrl: string; wsUrl?: string;
   rebroadcastMs: number; plan: (payer: string) => Promise<FeedPlan | CompositePlan>; prepare: (plan: FeedPlan | CompositePlan, index: number) => Promise<StepToSign>;
   bound: (feed: string, payer: string) => Promise<boolean>; toUsdc: (prices: ChainPrice[]) => Promise<Price[]> }): Promise<ServerStep> {
-  const { submit, facadeRpc, admitSigned, createdAndPriced, stepJson, unsignedFromWire, wireFacts, landedBuy, shownWarnings, withSignatures } = await import("./create/facade.js");
+  const { submit, facadeRpc, admitSigned, createdAndPriced, stepJson, unsignedFromWire, wireFacts, landedBuy, shownWarnings, checkedWarnings, withSignatures } = await import("./create/facade.js");
   const { base64, fromBase64 } = await import("./beta/bytes.js");
   const rpc = facadeRpc(rpcUrl), after: StepReceiptJson[] = [];
   const finalized = async (signature: string) => (await rpc.getSignatureStatuses([signature as never], { searchTransactionHistory: true }).send()).value[0];
@@ -33,7 +33,7 @@ export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, pl
     const child = (rs: readonly { kind: string }[]) => rs.filter((r) => r.kind === "child-price").length;
     const i = skip(p) + Math.min(child(after), child(p.steps)), step = await prepare(p, i);
     const reviewed = args.resume?.state === "sign" && args.resume.step.feed === p.feed ? args.resume.warnings ?? [] : [];
-    return { state: "sign", after, step: stepJson(step, { feed: p.feed, steps: p.steps.slice(i) }, after.length, payer), ...reduced([...reviewed, ...p.warnings]) };
+    return { state: "sign", after, step: stepJson(step, { feed: p.feed, steps: p.steps.slice(i) }, after.length, payer), ...reduced([...reviewed, ...checkedWarnings(p.warnings, step.unchecked)]) };
   };
   if (args.resume?.state === "sign" && args.signed) {
     const step = args.resume.step;

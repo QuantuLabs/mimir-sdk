@@ -9,7 +9,7 @@ import type { MimirError } from '../../src/easy/price.js';
 
 const kp = Keypair.fromSeed(new Uint8Array(32).fill(9)), PAYER = kp.publicKey.toBase58(), FEED = 'Feed111111111111111111111111111111111111111';
 const landed = new Map<string, number>(), wires = new Map<string, string>(), sends: string[] = [];
-let groups = 0, prepareFails: boolean | Error = false, planWarnings: string[] = [];
+let groups = 0, prepareFails: boolean | Error = false, planWarnings: string[] = [], latest: { unchecked?: string | null } = {};
 const confirmedOnly = new Set<string>();
 let ledgerFrom = 0n, readFails = false, created = false, unpriced = false, nonFused = false, pendingOnce: boolean | 'throw' | 'expired' = false;
 let simulated: unknown = { err: null }, landedFailed = false;
@@ -34,7 +34,7 @@ mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { named
     : unpriced && !created ? [{ kind: 'first-price', costLamports: 1n }] : [{ kind: 'buy-cola', costLamports: 1n }, { kind: 'create+price', costLamports: 2n }];
     return { kind: 'feed', args, feed: FEED, feedId: FEED, ticker: args.ticker, pools: [], steps, prompts: steps.length, totalLamports: 3n, warnings: [...planWarnings], tariffColaRaw: 0n, tariffCola: '0' }; },
   prepareStep: async (plan: Facade.FeedPlan, i: number) => prepareFails ? Promise.reject(prepareFails === true ? new (await import('../../src/easy/error.js')).MimirError('RPC', 'down', 'later') : prepareFails) : ({ kind: nonFused && plan.steps[i]!.kind === 'create+price' ? 'create' : plan.steps[i]!.kind, index: i, transaction: await tx(plan.steps[i]!.kind === 'buy-cola' ? 1 : plan.steps[i]!.kind === 'first-price' ? 4 : 2),
-    review: { debitLamports: 1_000_000n, networkFeeLamports: 5_000n, writes: [], firstPrice: plan.steps[i]!.kind !== 'buy-cola', reviewHash: 'h', simulation: {} } }) } });
+    review: { debitLamports: 1_000_000n, networkFeeLamports: 5_000n, writes: [], firstPrice: plan.steps[i]!.kind !== 'buy-cola', reviewHash: 'h', simulation: {} }, ...latest }) } });
 const { Mimir } = await import('../../src/mimir.js');
 const server = new Mimir({ rpc: 'http://127.0.0.1:1/?api-key=SEKRET' }), browser = new Mimir({ wallet: kp });
 const post = async (body: object) => { const text = JSON.stringify(await server.createFeed(JSON.parse(JSON.stringify(body))));
@@ -175,6 +175,15 @@ planWarnings = [];
 const nextStep = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: warned, signed: await browser.sign(warned.step) });
 const result = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: nextStep, signed: await browser.sign(nextStep.step) });
 assert.deepEqual([warned.warnings, nextStep.step.kind, nextStep.warnings, result.state, result.warnings], [[skipped, unchecked], 'create+price', [skipped, unchecked], 'ready', [skipped, unchecked]]);
+// A step's own recheck replaces the plan's verdict, both ways.
+sends.length = 0; landed.clear(); wires.clear(); created = false;
+const missing = 'first price not checked before payment: WIF: its simulation returned no account';
+planWarnings = [skipped, unchecked]; latest = { unchecked: null };
+const verified = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address });
+planWarnings = [skipped]; latest = { unchecked: 'WIF: its simulation returned no account' };
+const lost = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address });
+planWarnings = []; latest = {};
+assert.deepEqual([verified.warnings, lost.warnings], [[skipped], [skipped, missing]]);
 // A refusal on the first call (no receipt yet) leaves as thrown: an existing feed keeps its `feeds`.
 created = true;
 const exists = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address }).catch((e: MimirError) => e) as MimirError;

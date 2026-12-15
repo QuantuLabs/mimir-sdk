@@ -7,7 +7,7 @@ import { MimirError } from '../../src/easy/price.js';
 import { computeMimirV1TickerTariff } from '../../src/v1/build.js';
 
 const admin = { rev: 6, base: 15_000_000_000n, tiers: [100, 15, 3, 2] };
-let plans = 0, buys = 0, bumpAfter: 'plan' | 'buy' | null = null, planWarnings: string[] = [], refused: MimirError | null = null;
+let plans = 0, buys = 0, bumpAfter: 'plan' | 'buy' | null = null, planWarnings: string[] = [], refused: MimirError | null = null, shown: string[] | undefined;
 mock.module(new URL('../../src/create/token.ts', import.meta.url).href, { namedExports: {
   resolveToken: async (mint: string) => ({ mint, symbol: 'WIF', verified: true, warnings: [] }), existingFeeds: async () => [], autoTicker: async () => 'WIF' } });
 mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { namedExports: { ...Facade,
@@ -28,7 +28,7 @@ mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { named
       signatures.push({ kind: s.kind, signature: `sig-${s.kind}`, slot: 1n });
       if (bumpAfter === 'buy') { admin.rev++; bumpAfter = null; }
     }
-    return { state: 'ready', feed: plan.feed, signatures, price: { ticker: plan.ticker, price: 1, quote: 'USDC', status: 'fresh' } as never };
+    return { state: 'ready', feed: plan.feed, signatures, price: { ticker: plan.ticker, price: 1, quote: 'USDC', status: 'fresh' } as never, ...(shown ? { warnings: shown } : {}) };
   } } });
 const { Mimir } = await import('../../src/mimir.js');
 const mimir = new Mimir({ wallet: { address: '6Ba7yenKXHuauCn451XN8UotWgKtZyvxPMFwcPZza2Kz', sign: async () => new Uint8Array(0) }, api: 'http://127.0.0.1:1', rpc: 'http://127.0.0.1:1' });
@@ -51,6 +51,10 @@ planWarnings = ['not used: CNTP…nMue (Orca Whirlpool): no liquidity now', 'tot
   'reduced security: the native price cannot publish a Fresh first price now (x); the feed is created as spot',
   'first price not checked before payment: no COLA holder to lend', 'not used: CNTP…nMue (Orca Whirlpool): no liquidity now'];
 assert.deepEqual((await mimir.createFeed({ mint: WIF_MINT, pools: ['P1', 'P2'] })).warnings, [planWarnings[0], planWarnings[2], planWarnings[3]]);
+// The run's own warnings (each step's latest check, as signed) replace the plan's.
+shown = [planWarnings[0]!, 'first price not checked before payment: WIF: its simulation returned no account'];
+assert.deepEqual((await mimir.createFeed({ mint: WIF_MINT, pools: ['P1', 'P2'] })).warnings, shown);
+shown = undefined;
 
 // A refusal raised at a step keeps its typed fields through the public client.
 const rows = [{ index: 1, pool: 'P2', recipe: 'current-point', shareBps: 5_000 }], size = { keys: 70, bytes: null, maxKeys: 64, maxBytes: 4_096 };
