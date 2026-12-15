@@ -353,16 +353,16 @@ export async function draftV1Classic(deps: V1CreationDependencies, args: Prepare
     return { ...(observed ? { observedPrice: Number(observed) / 2 ** 64 } : {}), ...(gap ? { observedDispersionBps: [gap.dispersionBps] } : {}) };
   };
   const slotMs = await sessionSlotMs(deps);
-  const creation = (pools: typeof args.pools, recipes = args.recipes) => prepareMimirV1ClassicCreation(deps.rpc as never, { programId: programOf(deps), payer: args.authority,
+  const creation = (pools: typeof args.pools, recipes = args.recipes, weights = args.weights) => prepareMimirV1ClassicCreation(deps.rpc as never, { programId: programOf(deps), payer: args.authority,
     ticker: args.ticker, baseMint: args.baseMint, quoteMint: args.quoteMint, pools, policy: args.policy, variant: args.variant ?? 'new',
-    auto: { slotMs, observe }, ...(recipes ? { recipes } : {}), ...(args.temporalMode ? { temporalMode: args.temporalMode } : {}),
+    auto: { slotMs, observe }, ...(recipes ? { recipes } : {}), ...(weights ? { weights } : {}), ...(args.temporalMode ? { temporalMode: args.temporalMode } : {}),
     cluster: deps.deployment.cluster === 'mainnet-beta' ? 'mainnet' : deps.deployment.cluster, ...(solFeed ? { solFeed } : {}) });
   const v1 = await creation(args.pools).catch(async (error: unknown) => {
     if (!(error instanceof MimirV1CreationTooLargeError) || args.pools.length < 2) throw error;
     let best: { i: number; bytes?: number; keys: number } | undefined;
     for (const [i] of args.pools.entries()) {
       const others = <T>(xs: readonly T[] | undefined) => xs?.filter((_, j) => j !== i);
-      const size = await creation(others(args.pools)!, others(args.recipes)).then((v) => v.plan.size,
+      const size = await creation(others(args.pools)!, others(args.recipes), others(args.weights)).then((v) => v.plan.size,
         (e: unknown) => e instanceof MimirV1CreationTooLargeError ? { bytes: e.bytes, keys: e.keys } : null);
       if (size && (!best || (size.bytes ?? Infinity) < (best.bytes ?? Infinity) || ((size.bytes ?? Infinity) === (best.bytes ?? Infinity) && size.keys < best.keys))) best = { i, ...size };
     }
@@ -694,7 +694,7 @@ export async function prepareV1SimpleFeed(deps: V1CreationDependencies, args: Pr
       definition: data => addressOf(decodeV1ClassicFeed(data, feed).feedId) === feedId });
   }
   const key = JSON.stringify([programOf(deps), args.authority, args.ticker, args.baseMint, args.quoteMint, args.pools.map((pool) => pool.pool), args.variant ?? 'new',
-    args.policy, args.recipes ?? null, args.temporalMode ?? null, args.solConversionSourceConfig ?? null], (_key, value) => typeof value === 'bigint' ? value.toString() : value);
+    args.policy, args.recipes ?? null, args.weights ?? null, args.temporalMode ?? null, args.solConversionSourceConfig ?? null], (_key, value) => typeof value === 'bigint' ? value.toString() : value);
   const kept = (args as { reusePurchaseDraft?: boolean }).reusePurchaseDraft ? purchaseDrafts.get(key) : undefined;
   purchaseDrafts.delete(key);
   if (kept && Date.now() - kept.at < PURCHASE_DRAFT_TTL_MS) {

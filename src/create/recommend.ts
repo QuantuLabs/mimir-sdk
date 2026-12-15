@@ -3,7 +3,7 @@ import type { MimirBetaEligiblePool } from "../beta/discovery.js";
 import { mimirCurrentPointAdmitted } from "../internal/currentPointCore.js";
 import { autoChoice, selectedRecipes, type RowChoice, type RowRecipe } from "./recipes.js";
 import { lifecycleDomain, mimirV1Token2022MixRefusal } from "../beta/abi.js";
-import { assertMimirV1MixedMajorityPossible } from "../beta/classicExecution.js";
+import { mimirV1NormalizedWeights, mimirV1PricingWeights, mimirV1ProofKind, mimirV1QualifiedShare } from "../beta/classicExecution.js";
 import type { Recipe } from "./facade.js";
 export { autoChoice };
 import { SOL_QUOTE_MINT } from "./helpers.js";
@@ -52,16 +52,34 @@ export const passes = (score: FeedScore, require?: RecommendRequire) => {
 
 const rowChoice = (recipe: Recipe): RowChoice | null => recipe === "default" ? null : { recipe, routeable: false };
 
-/** A pool set the V1 program can price with these recipes: its Token-2022 venues mix (`mimirV1Token2022MixRefusal`) and its spot rows stay a minority. */
+/** The set as the V1 program reads it: each pool's proof kind (0 spot, 1 bounded, 9 sampled, 10 current point) and correlation domain. */
+export function mimirV1SetShape(pools: readonly MimirBetaEligiblePool[], recipes: readonly Recipe[]) {
+  return { kinds: pools.map((pool, i) => mimirV1ProofKind(recipeMode(recipes[i] === "default" ? undefined : recipes[i] as RowRecipe, pool))),
+    domains: pools.map((pool) => lifecycleDomain(pool.creation.adapterType)) };
+}
+
+/**
+ * Weights with which the V1 program publishes this set at its first refresh, or null: its Token-2022 venues mix
+ * (`mimirV1Token2022MixRefusal`) and, when it mixes spot with bounded, sampled or current-point pools, those hold more than 5000 bps for
+ * every choice of correlation representative. An equal share when it does, else 10,000 per non-spot pool and 1/d per spot pool (d domains).
+ */
+export function mimirV1SetWeights(pools: readonly MimirBetaEligiblePool[], recipes: readonly Recipe[]): number[] | null {
+  if (mimirV1Token2022MixRefusal(pools)) return null;
+  const { kinds, domains } = mimirV1SetShape(pools, recipes);
+  return mimirV1PricingWeights(kinds, domains, pools.map(() => Math.ceil(10_000 / pools.length)));
+}
+
+/** A pool set the V1 program prices with these recipes at its first refresh (`mimirV1SetWeights`). */
 export function mimirV1SetPrices(pools: readonly MimirBetaEligiblePool[], recipes: readonly Recipe[]): boolean {
   if (!pools.every((pool) => pool.creation)) return true;
-  if (mimirV1Token2022MixRefusal(pools)) return false;
-  if (recipes.length !== pools.length) return true;
-  try {
-    assertMimirV1MixedMajorityPossible(pools.map((pool, i) => ({ mode: recipeMode(recipes[i] === "default" ? undefined : recipes[i] as RowRecipe, pool) as 0 })),
-      pools.map((pool) => lifecycleDomain(pool.creation.adapterType)), pools.length);
-    return true;
-  } catch { return false; }
+  return recipes.length !== pools.length || mimirV1SetWeights(pools, recipes) !== null;
+}
+
+/** The plan's report on a set: distinct exchanges and correlation domains, weights in bps as the program normalizes them, and the lowest non-spot share. */
+export function mimirV1SetMix(pools: readonly MimirBetaEligiblePool[], recipes: readonly Recipe[], weights: readonly number[]) {
+  const { kinds, domains } = mimirV1SetShape(pools, recipes);
+  return { venues: new Set(pools.map((pool) => pool.family)).size, domains: new Set(domains).size, weightsBps: mimirV1NormalizedWeights(weights),
+    qualifiedBps: mimirV1QualifiedShare(kinds, domains, weights).minBps };
 }
 type Scoring = { usdcMint: string; solUsdcX64?: bigint; require?: RecommendRequire };
 

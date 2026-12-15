@@ -223,6 +223,8 @@ export interface PrepareSimpleFeedArgs extends MimirBetaResumeInput {
    * a mode-3 arm (`"cpmm-quiet-interval-v2"`, `"orca-marker-quiet"`, `"damm-onlyb-interval-v1"`, `"damm-reserve-interval-v3"`) only for its v0 family.
    */
   readonly recipes?: readonly (MimirClassicRowRecipe | null)[];
+  /** Per pool `max_source_weight_bps`, 1 to 10,000; default an equal share. */
+  readonly weights?: readonly number[];
 }
 
 export interface MimirBetaCompositeComponentInput {
@@ -1661,7 +1663,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
     minLiquidityNative: 1n,
     minDepthTo50BpsNative: sealedFloors[i] ?? dlmmPointFloors[i] ?? legacyFloors[i]! }));
   const sourceArtifacts = await buildMimirBetaClassicSourceArtifacts({ programId: dependencies.deployment.mimirProgramId,
-    feedId, baseMint: args.baseMint, quoteMint: args.quoteMint, pools: configuredPools, physicalAccounts: facts,
+    feedId, baseMint: args.baseMint, quoteMint: args.quoteMint, pools: configuredPools, physicalAccounts: facts, ...(args.weights ? { weights: args.weights } : {}),
     ...(temporalMode ? { temporalMode, dlmmPointRows: dlmmPoints } : {}) });
   const pointMode = sourceArtifacts.artifacts.some((artifact) => artifact.source.temporalMode === "current-point");
   const planHash = await computeMimirBetaClassicPlanHash({ feedId, profile: args.policy.profile, riskTier: args.policy.riskTier,

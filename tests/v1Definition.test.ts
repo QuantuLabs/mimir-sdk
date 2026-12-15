@@ -74,8 +74,9 @@ assert.equal(view(ix.data).getUint16(ix.data.length - 2, true), 1);
 assert.equal(ix.accounts.length, 10 + 7);
 assert.equal(ix.accounts[1]!.address, def.feed);
 
-// Refusals: variant/feed mismatch is impossible by construction; quote wSOL needs the SOL feed; tier floors.
-await assert.rejects(buildMimirV1ClassicDefinition({ ...args, policy: { ...policy, riskTier: 3 } }), /risk-tier floors/);
+// A tier the set cannot reach seals the one it reaches (one pool, one domain: tier 1), reported as `riskTier`; variant/feed mismatch is impossible by construction.
+const lowered = await buildMimirV1ClassicDefinition({ ...args, policy: { ...policy, riskTier: 3 } });
+assert.deepEqual([lowered.riskTier, lowered.venues, lowered.definition.feedImage[K.CFG_OFFSET_RISK_TIER], def.riskTier], [1, 1, 1, policy.riskTier]);
 await assert.rejects(buildMimirV1ClassicDefinition({ ...args, rows: [] }), /1-5 pools/);
 
 // RPC preparer: one coherent read → the same definition (spot row over the captured CLMM closure).

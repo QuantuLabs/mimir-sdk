@@ -46,7 +46,8 @@ import { MimirBetaCollateralRequiredError, MimirBetaConverterIneligibleError, Mi
 import { MimirClassicNativeNotReadyError, rankMimirBetaConverterEligibility, type MimirBetaConverterEligibility } from "../src/beta/live.js";
 import { decodeMimirCompositeConfig } from "../src/beta/codecs.js";
 import type { MimirBetaEligiblePool } from "../src/beta/discovery.js";
-import { assertMimirClassicBoundedMajorityPossible, assertMimirV1MixedMajorityPossible, mimirV1SplitRefusal, type MimirV1SplitRow } from "../src/beta/classicExecution.js";
+import { assertMimirClassicBoundedMajorityPossible, assertMimirV1MixedMajorityPossible, mimirV1NormalizedWeights, mimirV1PricingWeights, mimirV1ProofKind, mimirV1QualifiedShare,
+  mimirV1SplitRefusal, type MimirV1SplitRow } from "../src/beta/classicExecution.js";
 import { createMimir8004IdentityAdapter } from "../src/beta/identity8004.js";
 import { observeMimirBetaConfirmedReceiptChain, observeMimirBetaReceiptChain, observeMimirBetaReceipt, verifyMimirBetaFinalizedReceiptEvidence } from "../src/beta/reconciliation.js";
 import { decodeMimirBetaFinalizedTransactionResponse } from "../src/beta/rpc.js";
@@ -3909,6 +3910,41 @@ console.log("beta creation-stage tests passed");
   assertMimirV1MixedMajorityPossible(m(5, 5), [3, 2], 2);
   assertMimirV1MixedMajorityPossible(m(5, 2, 0), [3, 1, 0], 3);
   assertMimirV1MixedMajorityPossible(m(0, 0), [0, 1], 2);
+  // The program's cohort arithmetic (REPORT-P9 §8 table): modes 5 point, 4 sampled, 2 native, 0 spot; domains P 3, D 2, C 1; weights in bps.
+  // Each row: whether the weights alone let the first refresh publish (readiness, maturity and the dispersion filter aside) and its qualified share.
+  const P = 3, D = 2, C = 1;
+  const table: [modes: number[], domains: number[], weights: number[], priced: boolean, share: number][] = [
+    [[5, 0], [P, C], [6000, 4000], true, 6000], [[5, 0], [P, C], [5001, 4999], true, 5001], [[5, 0], [P, C], [5000, 5000], false, 5000],
+    [[5, 0], [P, C], [4000, 6000], false, 4000], [[5, 2], [P, C], [3000, 7000], true, 10_000], [[4, 0], [P, C], [6000, 4000], true, 6000],
+    [[4, 0], [P, C], [5000, 5000], false, 5000], [[4, 2], [P, C], [4000, 6000], true, 10_000],
+    [[5, 0, 0], [P, D, C], [3400, 3300, 3300], false, 3400], [[5, 0, 0], [P, D, C], [5100, 2450, 2450], true, 5100],
+    [[5, 2, 0], [P, D, C], [3400, 3300, 3300], true, 6700], [[5, 0, 2], [P, D, C], [3400, 3300, 3300], true, 6700],
+    [[5, 5, 0], [P, D, C], [2000, 2000, 6000], false, 4000], [[5, 5, 0], [P, D, C], [2600, 2600, 4800], true, 5200],
+    [[4, 2, 0], [P, D, C], [3400, 3300, 3300], true, 6700], [[4, 0, 0], [P, D, C], [3400, 3300, 3300], false, 3400],
+    [[0, 0], [D, C], [5000, 5000], true, 0], [[0, 0], [D, C], [1000, 9000], true, 0], [[2, 0], [D, C], [6000, 4000], true, 6000],
+    [[0, 2], [D, C], [4000, 6000], true, 6000], [[2, 2], [D, C], [5000, 5000], true, 10_000], [[5, 0], [D, C], [6000, 4000], true, 6000],
+    [[5, 0], [D, C], [5000, 5000], false, 5000], [[5, 2], [D, C], [1000, 9000], true, 10_000],
+    [[5, 0], [P, C], [10_000, 9_999], false, 5000], // largest remainder: 5000.25 / 4999.75 normalize to 5000 / 5000
+  ];
+  for (const [modes, domains, weights, priced, share] of table) {
+    const kinds = modes.map(mimirV1ProofKind), q = mimirV1QualifiedShare(kinds, domains, weights);
+    assert.deepEqual([q.minBps, q.minBps > 5_000 || kinds.every((k) => k === 0)], [share, priced], `${modes} ${weights}`);
+  }
+  // Creation: a native majority is required without a point or sampled row (D native 5000 + C spot 5000 refused, 6000 + 4000 admitted).
+  assert.throws(() => assertMimirV1MixedMajorityPossible(m(2, 0), [D, C], 2, [5000, 5000]), code("CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT"));
+  assertMimirV1MixedMajorityPossible(m(2, 0), [D, C], 2, [6000, 4000]);
+  // A point set the weights can never price is refused before payment, naming weights that would; one that can price is left to the refresh.
+  assert.throws(() => assertMimirV1MixedMajorityPossible(m(5, 0, 0), [P, D, C], 3, [3400, 3300, 3300]),
+    (e: Error) => /holds? at most 3400 bps/.test(e.message) && /weights 10000, 3333, 3333 give them more than half/.test(e.message));
+  assertMimirV1MixedMajorityPossible(m(5, 0, 0), [P, D, C], 3, [5100, 2450, 2450]);
+  assert.throws(() => assertMimirV1MixedMajorityPossible(m(5, 0), [P, C], 2, [1, 10_000]), (e: Error) => /never prices: .* at most 1 bps .*; weights 10000, 5000 give/.test(e.message));
+  assert.throws(() => assertMimirV1MixedMajorityPossible(m(5, 0, 0), [P, D, C], 3, [1, 10_000, 10_000]), (e: Error) => /rounds to zero/.test(e.message));
+  // Weights that price: equal when they do; else 10,000 per non-spot row and 1/d per spot row, checked over every representative choice.
+  assert.deepEqual([mimirV1PricingWeights([10, 0, 0], [P, D, C], [3334, 3334, 3334]), mimirV1PricingWeights([10, 10, 0], [P, D, C], [3334, 3334, 3334]),
+    mimirV1PricingWeights([1, 0], [D, C], [5000, 5000]), mimirV1PricingWeights([0, 0], [D, C], [5000, 5000]), mimirV1PricingWeights([10, 0, 0], [P, D, D], [3334, 3334, 3334]),
+    mimirV1PricingWeights([0, 10], [D, D], [5000, 5000])],
+    [[10_000, 3_333, 3_333], [3334, 3334, 3334], [10_000, 5_000], [5000, 5000], [10_000, 5_000, 5_000], null]);
+  assert.deepEqual(mimirV1NormalizedWeights([10_000, 3_333, 3_333]), [6000, 2000, 2000]);
 }
 
 // Split creation: the program's cross-row rule over rows each priced alone (engine.rs spot and mixed paths, sampled.rs select_cohort/project_cohort).

@@ -188,21 +188,66 @@ export function assertMimirClassicBoundedMajorityPossible(primary: readonly Pick
 }
 
 /**
- * The deployed V1 program's mixed majority (`mixed_majority_ok` at CREATE, `select_cohort` at every refresh): with `Q = N`, a set mixing
- * spot rows (modes 0/1/6) with bounded, sampled or point rows publishes only when every choice of one representative per lifecycle domain
- * gives the non-spot rows strictly more than 5000 bps.
+ * The program's weight normalization (create_classic.rs `mixed_majority_ok`, sampled.rs `collapse`): each weight's floor share of
+ * 10,000 bps, then one more bps to each of the largest remainders, ties to the lower index.
  */
-export function assertMimirV1MixedMajorityPossible(primary: readonly Pick<MimirFusedRecipe, "mode">[], domains: readonly number[], minSources: number): void {
-  const spot = (r: Pick<MimirFusedRecipe, "mode">) => r.mode === 0 || r.mode === 1 || r.mode === 6;
-  if (minSources < primary.length || primary.every(spot) || !primary.some(spot)) return;
-  const all = new Set(domains).size;
-  const bounded = new Set(domains.filter((d) => domains.every((e, j) => e !== d || !spot(primary[j]!)))).size;
-  const share = Math.floor(10_000 / all), extra = 10_000 - share * all;
-  const minBps = bounded * share + Math.max(0, extra - (all - bounded));
-  if (minBps <= 5_000) {
-    betaError("CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT", `this pool mix never prices: its bounded, sampled or point pools (${bounded} of ${all} venue groups) can hold ` +
-      `as little as ${minBps} bps of its weight, and Mimir publishes a mixed feed only above 5000 bps`);
-  }
+export function mimirV1NormalizedWeights(weights: readonly number[]): number[] {
+  const total = weights.reduce((sum, x) => sum + x, 0), out = weights.map((x) => Math.floor(x * 10_000 / total));
+  weights.map((_, i) => i).sort((a, b) => weights[b]! * 10_000 % total - weights[a]! * 10_000 % total || a - b)
+    .slice(0, 10_000 - out.reduce((sum, x) => sum + x, 0)).forEach((i) => { out[i]! += 1; });
+  return out;
+}
+
+/** Proof kind of a row recipe: 0 spot (modes 0, 1, 6), 9 sampled (mode 4), 10 current point (mode 5), 1 any other bounded mode. */
+export const mimirV1ProofKind = (mode: number) => mode === 0 || mode === 1 || mode === 6 ? 0 : mode === 4 ? 9 : mode === 5 ? 10 : 1;
+
+/**
+ * The non-spot share of a set over every choice of one row per correlation domain, normalized as the program does: the lowest and highest
+ * share in bps, and whether a chosen row's weight normalizes to zero. CREATE (`mixed_majority_ok`) refuses a set without a sampled or point
+ * row whose spot and non-spot rows mix unless every choice holds more than 5000 bps; each refresh (`select_cohort`) publishes a set with a
+ * sampled or point row only when the chosen cohort does.
+ */
+export function mimirV1QualifiedShare(kinds: readonly number[], domains: readonly number[], weights: readonly number[]): Readonly<{ minBps: number; maxBps: number; zero: boolean }> {
+  const groups = [...new Set(domains)].map((d) => domains.flatMap((x, i) => x === d ? [i] : []));
+  let minBps = 10_000, maxBps = 0, zero = false;
+  const walk = (g: number, chosen: readonly number[]): void => {
+    if (g < groups.length) { for (const i of groups[g]!) walk(g + 1, [...chosen, i]); return; }
+    const rows = [...chosen].sort((a, b) => a - b), w = mimirV1NormalizedWeights(rows.map((i) => weights[i]!));
+    const share = rows.reduce((sum, i, k) => sum + (kinds[i] === 0 ? 0 : w[k]!), 0);
+    zero ||= w.includes(0); minBps = Math.min(minBps, share); maxBps = Math.max(maxBps, share);
+  };
+  walk(0, []);
+  return { minBps, maxBps, zero };
+}
+
+/**
+ * Weights that let a set publish at its first refresh, or null: the given ones when every choice of correlation representative gives the
+ * non-spot rows more than 5000 bps (or the set is all spot or all non-spot), else 10,000 for each non-spot row and an equal 1/d share for
+ * each spot row (d correlation domains) when that does.
+ */
+export function mimirV1PricingWeights(kinds: readonly number[], domains: readonly number[], weights: readonly number[]): number[] | null {
+  const prices = (w: readonly number[]) => { const q = mimirV1QualifiedShare(kinds, domains, w); return !q.zero && (q.minBps > 5_000 || kinds.every((k) => k === 0) || kinds.every((k) => k !== 0)); };
+  if (prices(weights)) return [...weights];
+  const spot = Math.floor(10_000 / new Set(domains).size), auto = kinds.map((k) => k === 0 ? spot : 10_000);
+  return prices(auto) ? auto : null;
+}
+
+/**
+ * The deployed V1 program's mixed majority (`mixed_majority_ok` at CREATE, `select_cohort` at every refresh), `Q = N`: a set without a
+ * sampled or point row that mixes spot and non-spot rows is created only when every choice of one row per correlation domain gives the
+ * non-spot rows more than 5000 bps; a set with one never publishes when no choice does. Any set needs every normalized weight positive.
+ */
+export function assertMimirV1MixedMajorityPossible(primary: readonly Pick<MimirFusedRecipe, "mode">[], domains: readonly number[], minSources: number,
+  weights: readonly number[] = primary.map(() => Math.ceil(10_000 / primary.length))): void {
+  const kinds = primary.map((r) => mimirV1ProofKind(r.mode));
+  if (minSources < primary.length) return;
+  const q = mimirV1QualifiedShare(kinds, domains, weights), source6 = kinds.some((k) => k === 9 || k === 10);
+  if (q.zero) betaError("CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT", "a pool's weight rounds to zero beside the others; Mimir needs every pool above 0 bps");
+  if (kinds.every((k) => k === 0) || kinds.every((k) => k !== 0) || (source6 ? q.maxBps : q.minBps) > 5_000) return;
+  const fix = mimirV1PricingWeights(kinds, domains, weights);
+  betaError("CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT", `this pool mix never prices: its bounded, sampled or current-point pools hold ` +
+    `${source6 ? "at most" : "as little as"} ${source6 ? q.maxBps : q.minBps} bps of its weight, and Mimir publishes a mixed feed only above 5000 bps` +
+    (fix ? `; weights ${fix.join(", ")} give them more than half` : ""));
 }
 
 /** One row priced alone (its one-row CREATE + first refresh), with its weight and route correlation group in the full definition. */
@@ -243,10 +288,8 @@ export function mimirV1SplitRefusal(rows: readonly MimirV1SplitRow[], maxDispers
     const j = pick.get(rows[i]!.group);
     if (j === undefined || cheaper(i, j)) pick.set(rows[i]!.group, i);
   }
-  const kept = [...pick.values()], total = kept.reduce((s, i) => s + rows[i]!.weightBps, 0);
-  const w = new Map(kept.map((i) => [i, Math.floor(rows[i]!.weightBps * 10_000 / total)]));
-  const rest = (i: number) => rows[i]!.weightBps * 10_000 % total;
-  [...kept].sort((a, b) => rest(b) - rest(a) || a - b).slice(0, 10_000 - kept.reduce((s, i) => s + w.get(i)!, 0)).forEach((i) => w.set(i, w.get(i)! + 1));
+  const kept = [...pick.values()], order = [...kept].sort((a, b) => a - b), normalized = mimirV1NormalizedWeights(order.map((i) => rows[i]!.weightBps));
+  const w = new Map(order.map((i, k) => [i, normalized[k]!]));
   /** Null is +infinity, ordered last; `up` rounds the midpoint up. */
   const median = (value: (r: MimirV1SplitRow) => bigint | null, up = false) => {
     const order = [...kept].sort((a, b) => {

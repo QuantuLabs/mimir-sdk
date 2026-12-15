@@ -66,6 +66,8 @@ export interface BuildMimirV1ClassicDefinitionArgs {
   readonly rows: readonly MimirV1ClassicRowRecipe[];
   readonly temporalMode?: MimirTemporalMode;
   readonly dlmmPointRows?: readonly boolean[];
+  /** Per row `max_source_weight_bps` (1 to 10,000, normalized by the program); default an equal share. */
+  readonly weights?: readonly number[];
   /** Exact compact sources (e.g. golden vectors); default: derived from `pools` as v1 tag79/80 did. */
   readonly authoritativeSources?: readonly MimirBetaCompactSourceArgs[];
   /** SOL feed account bytes, required iff the quote is wSOL: its rows become the converter block (copied on chain). */
@@ -77,6 +79,8 @@ export interface MimirV1ClassicDefinitionResult {
   readonly definition: MimirV1ClassicDefinition;
   readonly n: number; readonly s: number; readonly exactLen: number;
   readonly planHash: Uint8Array;
+  /** The highest risk tier up to the policy's whose source and correlation-domain floors the set meets; `venues` is its domain count. */
+  readonly riskTier: number; readonly venues: number;
   /** Per row: the PumpSwap boost vault appended after its vector (v1 tag78 8th account), else null. */
   readonly boostVaults: readonly (Address | null)[];
 }
@@ -94,27 +98,30 @@ export async function buildMimirV1ClassicDefinition(a: BuildMimirV1ClassicDefini
   const [[feed, feedBump], pdas] = await Promise.all([findMimirV1ClassicFeedPda(a.programId, feedId), deriveMimirBetaFeedPdas({ programId: a.programId, feedId })]);
   const art = await buildMimirBetaClassicSourceArtifacts({ programId: a.programId, feedId, baseMint: a.baseMint, quoteMint: a.quoteMint,
     pools: a.pools, physicalAccounts: a.physicalAccounts, ...(a.authoritativeSources ? { authoritativeSources: a.authoritativeSources } : {}),
-    ...(a.temporalMode ? { temporalMode: a.temporalMode } : {}), ...(a.dlmmPointRows ? { dlmmPointRows: a.dlmmPointRows } : {}) });
+    ...(a.temporalMode ? { temporalMode: a.temporalMode } : {}), ...(a.dlmmPointRows ? { dlmmPointRows: a.dlmmPointRows } : {}),
+    ...(a.weights ? { weights: a.weights } : {}) });
   const minSources = p.minSources ?? n; const groups = art.lifecycleGroupCount;
-  assertMimirV1MixedMajorityPossible(a.rows.map((r) => r.recipe), art.artifacts.map((x) => x.source.routeCorrelationGroup), minSources);
-  const floors = TIER_FLOORS[p.riskTier] ?? betaError("INVALID_ARGUMENT", "V1 risk tier must be A, B or C");
-  if (minSources < floors[0] || groups < floors[1] || minSources > n) betaError("INVALID_ARGUMENT", "V1 plan is below its risk-tier floors");
+  assertMimirV1MixedMajorityPossible(a.rows.map((r) => r.recipe), art.artifacts.map((x) => x.source.routeCorrelationGroup), minSources,
+    art.artifacts.map((x) => x.source.maxSourceWeightBps));
+  if (!TIER_FLOORS[p.riskTier]) betaError("INVALID_ARGUMENT", "V1 risk tier must be A, B or C");
+  if (minSources < 1 || minSources > n) betaError("INVALID_ARGUMENT", "V1 minSources must be 1 to the pool count");
+  const riskTier = [3, 2, 1].find((t) => t <= p.riskTier && minSources >= TIER_FLOORS[t]![0] && groups >= TIER_FLOORS[t]![1])!;
   if (a.registryEpoch <= 0n) betaError("INVALID_ARGUMENT", "V1 registry epoch must be nonzero");
   // Policy and init-args domain checks (validate_lifecycle_init_args) via the v1 encoder.
   encodeMimirBetaClassicInitArgs({ baseMint: a.baseMint, quoteMint: a.quoteMint, sourceSetRoot: art.sourceSetRoot, staticAccountsRoot: art.staticAccountsRoot,
     anchorPolicyHash: p.anchorPolicyHash, nativeExceptionHash: p.nativeExceptionHash, adapterMask: art.adapterMask, namespaceVersion: 1, planId: 0, planVersion: 0,
-    hashSchemeVersion: 1, ringVersion: 1, profile: p.profile, riskTier: p.riskTier, sourceCount: n, minSources, minVenues: groups, minCorrelationGroups: groups,
+    hashSchemeVersion: 1, ringVersion: 1, profile: p.profile, riskTier, sourceCount: n, minSources, minVenues: groups, minCorrelationGroups: groups,
     baseDecimals: a.baseDecimals, quoteDecimals: a.quoteDecimals, bindingVariants: [...a.pools.map((x) => x.creation.bindingVariant === "routeable" ? 1 : 0), ...Array(5 - n).fill(0)],
     priceExponent: p.priceExponent, maxDispersionBps: p.maxDispersionBps, maxSourceActivityAgeSlots: p.maxSourceActivityAgeSlots,
     minCoverageRatioBps: p.minCoverageRatioBps, maxConfidenceBps: p.maxConfidenceBps, maxSnapshotAgeSlots: p.maxSnapshotAgeSlots });
-  const planHash = await computeMimirBetaClassicPlanHash({ feedId, profile: p.profile, riskTier: p.riskTier, minSources, minVenues: groups,
+  const planHash = await computeMimirBetaClassicPlanHash({ feedId, profile: p.profile, riskTier, minSources, minVenues: groups,
     minCorrelationGroups: groups, maxDispersionBps: p.maxDispersionBps, maxSourceActivityAgeSlots: p.maxSourceActivityAgeSlots, priceExponent: p.priceExponent,
     baseMint: a.baseMint, quoteMint: a.quoteMint, sourceSetRoot: art.sourceSetRoot, staticAccountsRoot: art.staticAccountsRoot, twap: pdas.twap[0],
     anchorPolicyHash: p.anchorPolicyHash, adapterMask: art.adapterMask });
 
   const feedImage = new Image(MIMIR_V1_FEED_IMAGE_LEN, K.FEED_CONFIG_MAGIC).u16(K.CFG_OFFSET_VERSION, 0).u16(K.CFG_OFFSET_HEADER_LEN, MIMIR_V1_FEED_IMAGE_LEN)
     .u32(K.CFG_OFFSET_FLAGS, PRIMARY_TICKER_PRESENT).put(K.CFG_OFFSET_FEED_ID, feedId).put(K.CFG_OFFSET_BASE_MINT, a.baseMint).put(K.CFG_OFFSET_QUOTE_MINT, a.quoteMint)
-    .i32(K.CFG_OFFSET_PRICE_EXPONENT, p.priceExponent).u8(K.CFG_OFFSET_RISK_TIER, p.riskTier).u8(K.CFG_OFFSET_LIFECYCLE_STATE, FEED_LIFECYCLE_ACTIVE)
+    .i32(K.CFG_OFFSET_PRICE_EXPONENT, p.priceExponent).u8(K.CFG_OFFSET_RISK_TIER, riskTier).u8(K.CFG_OFFSET_LIFECYCLE_STATE, FEED_LIFECYCLE_ACTIVE)
     .u8(K.CFG_OFFSET_BASE_DECIMALS, a.baseDecimals).u8(K.CFG_OFFSET_QUOTE_DECIMALS, a.quoteDecimals).u8(K.CFG_OFFSET_MIN_SOURCE_COUNT, minSources)
     .u8(K.CFG_OFFSET_MIN_VENUE_COUNT, groups).u8(K.CFG_OFFSET_MIN_CORRELATION_GROUP_COUNT, groups).u16(K.CFG_OFFSET_MIN_COVERAGE_RATIO_BPS, p.minCoverageRatioBps)
     .u16(K.CFG_OFFSET_MAX_CONFIDENCE_BPS, p.maxConfidenceBps).u16(K.CFG_OFFSET_MAX_DISPERSION_BPS, p.maxDispersionBps)
@@ -124,7 +131,7 @@ export async function buildMimirV1ClassicDefinition(a: BuildMimirV1ClassicDefini
     .u64(K.CFG_OFFSET_FEED_CONFIG_REVISION, 1n).u64(K.CFG_OFFSET_REGISTRY_EPOCH, a.registryEpoch).u8(K.CFG_OFFSET_BUMP, pdas.feed[1])
     .put(K.FEED_CONFIG_PRIMARY_TICKER_OFFSET, encodeMimirBetaTicker(a.ticker)).bytes;
   const planImage = new Image(MIMIR_V1_PLAN_IMAGE_LEN, K.SOURCING_PLAN_MAGIC).u16(K.PLAN_OFFSET_VERSION, 0).u16(K.PLAN_OFFSET_HEADER_LEN, MIMIR_V1_PLAN_IMAGE_LEN)
-    .put(K.PLAN_OFFSET_FEED_ID, feedId).u8(K.PLAN_OFFSET_PROFILE, p.profile).u8(K.PLAN_OFFSET_STATUS, 0).u8(K.PLAN_OFFSET_RISK_TIER, p.riskTier)
+    .put(K.PLAN_OFFSET_FEED_ID, feedId).u8(K.PLAN_OFFSET_PROFILE, p.profile).u8(K.PLAN_OFFSET_STATUS, 0).u8(K.PLAN_OFFSET_RISK_TIER, riskTier)
     .u8(K.PLAN_OFFSET_MIN_SOURCES, minSources).u8(K.PLAN_OFFSET_MIN_VENUES, groups).u8(K.PLAN_OFFSET_MIN_CORRELATION_GROUPS, groups)
     .u16(K.PLAN_OFFSET_MAX_DISPERSION_BPS, p.maxDispersionBps).u16(K.PLAN_OFFSET_MAX_SOURCE_ACTIVITY_AGE_SLOTS, p.maxSourceActivityAgeSlots)
     .i32(K.PLAN_OFFSET_PRICE_EXPONENT, p.priceExponent).put(K.PLAN_OFFSET_BASE_MINT, a.baseMint).put(K.PLAN_OFFSET_QUOTE_MINT, a.quoteMint)
@@ -168,7 +175,7 @@ export async function buildMimirV1ClassicDefinition(a: BuildMimirV1ClassicDefini
   });
   const exactLen = mimirV1ClassicExactLen(descriptors, converterDescriptors);
   if (exactLen !== cursor) betaError("PROGRAM_ABI_MISMATCH", "V1 Classic geometry mismatch");
-  return { feedId, feed, feedBump, n, s, exactLen, planHash, boostVaults: art.artifacts.map((x) => x.boostVault),
+  return { feedId, feed, feedBump, n, s, exactLen, planHash, riskTier, venues: groups, boostVaults: art.artifacts.map((x) => x.boostVault),
     definition: { feedImage, planImage, rows: descriptors.map((descriptor, i) => ({ descriptor, sourceImage: sourceImages[i]! })), variant: a.variant } };
 }
 
@@ -214,6 +221,8 @@ export interface PrepareMimirV1ClassicCreationArgs {
    * A SOL converter feed must pass `"native-bounded"` explicitly: a default spot CLMM SOL feed is not an admitted converter.
    */
   readonly recipes?: readonly (MimirClassicRowRecipe | null)[];
+  /** Per pool `max_source_weight_bps`, 1 to 10,000; default an equal share. */
+  readonly weights?: readonly number[];
   /** Defaults to `"current-point"` when a `current-point` DLMM row, or (without `rows`) an AMMv4/PumpSwap source, is selected. */
   readonly temporalMode?: MimirTemporalMode;
   /** Override the recipe rows (recipe + live vector); default: one `mimirClassicRow` per resolved recipe. */
@@ -345,6 +354,7 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
       policy: only === undefined ? policy : { ...policy, minSources: 1 }, pools: pick(pools),
       physicalAccounts: facts, rows: pick(rows), colaMint: admin.collateralMint ?? betaError("CREATION_CONTEXT_REQUIRED", "V1 admin has no COLA mint"),
       colaBaseAmountRaw: admin.collateralAmountRaw, tickerTierTenths: admin.tickerTierTenths, ...(temporalMode ? { temporalMode, dlmmPointRows: pick(dlmmPoints) } : {}),
+      ...(a.weights ? { weights: pick(a.weights) } : {}),
       ...(a.solFeed ? { solFeed: a.solFeed, solFeedData: need(a.solFeed).data } : {}), ...(a.prefix && only === undefined ? { prefix: a.prefix } : {}) });
   };
   const sealedPolicy = { policy, widenedBy: sealed?.widenedBy ?? [], classicRefreshFeeLamports };

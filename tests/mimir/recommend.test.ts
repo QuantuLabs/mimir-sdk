@@ -42,24 +42,39 @@ assert.equal(recommend([usdc], { usdcMint: USDC_MINT, require: { minScore: 101 }
 const mixed = recommend([clmm, pool('O1', 'orca-whirlpool', USDC_MINT, 20_000n * 10n ** 6n, 0)], { usdcMint: USDC_MINT })!;
 assert.ok(mixed.pools.length < 2 || Object.keys(mixed.choices).length === 0, 'a mixed set seals Default on every pool');
 
-// Token-2022 (adapter version 1): PumpSwap and Meteora DLMM pools mix only with each other, and PumpSwap point + DLMM spot never reaches
-// the majority; no such set is recommended, and the artifact builder refuses the mix as an input error naming the pool.
+// Token-2022 (program processor.rs `token2022_venue_set`): a Token-2022 base or quote is read by any set of Raydium CLMM, Meteora DLMM and
+// PumpSwap pools, PumpSwap only as the base; any other venue in the set is refused, the first such pool named, the others kept.
 {
   const { mimirV1Token2022MixRefusal, buildMimirBetaClassicSourceArtifacts } = await import('../../src/beta/abi.js');
-  const { mimirV1SetPrices } = await import('../../src/create/recommend.js');
-  const depth = 20_000n * 10n ** 6n;
-  const [pump, dlmm, dlmm2, clmm] = [pool('PUMP', 'pumpswap', USDC_MINT, depth, 6), pool('DLMM', 'meteora-dlmm', USDC_MINT, depth, 3),
-    pool('DLMM2', 'meteora-dlmm', USDC_MINT, depth, 3), pool('CLMM', 'raydium-clmm', USDC_MINT, depth, 1)];
-  const pumpRule = 'Token-2022 PumpSwap pools mix only with Meteora DLMM pools', dlmmRule = 'Token-2022 Meteora DLMM pools mix only with PumpSwap pools';
-  assert.deepEqual([[pump, dlmm, clmm], [pump, clmm], [dlmm, clmm], [clmm, dlmm]].map((set) => mimirV1Token2022MixRefusal(set)),
-    [{ pool: 'CLMM', reason: pumpRule }, { pool: 'CLMM', reason: pumpRule }, { pool: 'CLMM', reason: dlmmRule }, { pool: 'CLMM', reason: dlmmRule }]);
-  assert.deepEqual([[pump, dlmm], [dlmm, dlmm2], [pump], [clmm], [usdc, clmm]].map((set) => mimirV1Token2022MixRefusal(set)), [null, null, null, null, null]);
-  assert.deepEqual([mimirV1SetPrices([pump, dlmm], ['default', 'default']), mimirV1SetPrices([pump, dlmm], ['default', 'current-point']),
-    mimirV1SetPrices([pump, dlmm, clmm], ['default', 'current-point', 'current-point']), mimirV1SetPrices([pump], ['default']), mimirV1SetPrices([dlmm, dlmm2], ['default', 'default'])],
-    [false, true, false, true, true]);
-  const picked = recommend([pump, dlmm, clmm], { usdcMint: USDC_MINT })!;
-  assert.equal(picked.pools.length, 1, `a set the program never prices is never recommended: ${picked.pools.map((p) => p.pool)}`);
-  await assert.rejects(buildMimirBetaClassicSourceArtifacts({ programId: 'P', feedId: 'F', baseMint: 'B', quoteMint: USDC_MINT, pools: [pump, dlmm, clmm], physicalAccounts: [] } as never),
-    (e: { code?: string; message?: string }) => e.code === 'INVALID_ARGUMENT' && e.message === `INVALID_ARGUMENT:remove pool CLMM: ${pumpRule}`);
+  const { mimirV1SetPrices, mimirV1SetWeights } = await import('../../src/create/recommend.js');
+  const T22 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb', SPL = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', depth = 20_000n * 10n ** 6n;
+  const FAMILY: Record<number, string> = { 0: 'orca-whirlpool', 1: 'raydium-clmm', 2: 'raydium-cpmm', 3: 'meteora-dlmm', 4: 'raydium-amm-v4', 6: 'pumpswap', 7: 'meteora-damm-v2' };
+  const venue = (t: number, side: 'base' | 'quote' | null) => ({ ...pool(`V${t}`, FAMILY[t]!, USDC_MINT, depth, t) as object, baseMint: 'B',
+    creation: { adapterType: t, adapterVersion: side ? 1 : 0, tokenProgramId: side ? T22 : SPL, token2022Mint: side === 'quote' ? USDC_MINT : side ? 'B' : null } }) as never;
+  const types = [0, 1, 2, 3, 4, 6, 7];
+  let cases = 0;
+  for (let mask = 1; mask < 1 << types.length; mask++) {
+    const set = types.filter((_, i) => mask >> i & 1);
+    for (const side of ['base', 'quote'] as const) {
+      const off = set.find((t) => ![1, 3, 6].includes(t) || (t === 6 && side === 'quote'));
+      const got = mimirV1Token2022MixRefusal(set.map((t) => venue(t, side)));
+      assert.equal(got?.pool ?? null, off === undefined ? null : `V${off}`, `${side} ${set}`);
+      if (got) assert.equal(got.reason, off === 6 ? 'PumpSwap reads a Token-2022 token only as the base; Raydium CLMM and Meteora DLMM pools can price it as the quote'
+        : 'Mimir reads Token-2022 tokens only from Raydium CLMM, Meteora DLMM and PumpSwap pools');
+      cases++;
+    }
+    assert.equal(mimirV1Token2022MixRefusal(set.map((t) => venue(t, null))), null, `classic SPL pair ${set}`);
+  }
+  assert.equal(cases, 254);
+  const [pump, dlmm, clmm, orca] = [venue(6, 'base'), venue(3, 'base'), venue(1, 'base'), venue(0, 'base')];
+  // Recipes that price now: PumpSwap's Default is current point, DLMM and CLMM spot. Equal weights leave the point a minority, so the set
+  // takes 10,000 for the point and an equal 1/d share for each spot pool (6000 bps for the point after normalization).
+  assert.deepEqual([[pump, dlmm, clmm], [pump, clmm], [pump, dlmm], [dlmm, clmm], [pump]].map((set) => mimirV1SetWeights(set, set.map(() => 'default'))),
+    [[10_000, 3_333, 3_333], [10_000, 5_000], [10_000, 5_000], [5_000, 5_000], [10_000]]);
+  assert.deepEqual([mimirV1SetPrices([pump, dlmm, clmm], ['default', 'default', 'default']), mimirV1SetPrices([pump, dlmm, orca], ['default', 'default', 'default'])], [true, false]);
+  const picked = recommend([pump, dlmm, clmm, orca], { usdcMint: USDC_MINT })!;
+  assert.ok(picked.pools.length > 1 && !picked.pools.includes(orca), `a priced Token-2022 set without the refused Orca pool: ${picked.pools.map((p) => (p as { pool: string }).pool)}`);
+  await assert.rejects(buildMimirBetaClassicSourceArtifacts({ programId: 'P', feedId: 'F', baseMint: 'B', quoteMint: USDC_MINT, pools: [pump, dlmm, orca], physicalAccounts: [] } as never),
+    (e: { code?: string; message?: string }) => e.code === 'INVALID_ARGUMENT' && e.message === 'INVALID_ARGUMENT:remove pool V0: Mimir reads Token-2022 tokens only from Raydium CLMM, Meteora DLMM and PumpSwap pools');
 }
 console.log('mimir recommend: ok');
