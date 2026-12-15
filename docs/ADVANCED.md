@@ -1,26 +1,25 @@
 # Advanced entry points
 
-The root entry, `@quantulabs/mimir-sdk`, exports the `Mimir` client and `MimirError`. Start there: it covers reading, refreshing and creating.
-
-The sub-paths below expose the lower layers the root is built on.
-
-These sub-paths can change from one release to the next; if you use them, pin the SDK version.
+The root entry, `@quantulabs/mimir-sdk`, exports the `Mimir` client, `MimirError`, and the session stores `memorySessionStore` and `browserSessionStore`. It covers reading, refreshing and creating. The sub-paths below expose the layers it is built on; they can change between releases, so pin the SDK version when you use them.
 
 ## `new Mimir()` options
 
 | Option | Meaning |
 |---|---|
-| `wallet` | Signs the creation steps; omit it to read only. The kinds it accepts: [CREATE.md](./CREATE.md#which-wallet-can-i-pass). |
+| `wallet` | Signs transactions; omit it to read only. The kinds it accepts: [CREATE.md](./CREATE.md#which-wallet-can-i-pass). |
 | `rpc` | Your RPC URL. Every read and transaction goes there, nothing to the Mimir API. Without it, reads use the Mimir API and transactions Solana's public RPC. Creation needs it. |
+| `wsUrl` | The WebSocket for confirmations. Default: `rpc` with `ws(s)://`. |
 | `cluster` | `"mainnet"` (default) or `"devnet"`. Devnet needs `rpc`; Mimir has no published devnet deployment yet. |
 | `api` | The Mimir API base URL, for self-hosting or tests. |
+| `buildSwap` | The builder of the COLA purchase. Default: Jupiter's keyless build. |
+| `sessionStore` | Where session wallets are kept ([`via: "session"`](./CREATE.md#wallets-that-sign-only-legacy-transactions)). Default: IndexedDB with Web Locks, in a browser. |
 
 ## Which entry point?
 
 | Import from | What it is for | Use it instead of the root when… |
 |---|---|---|
 | `@quantulabs/mimir-sdk` | The `Mimir` client: read, watch, refresh, create | (the default) |
-| `/advanced` | Function-style API with exact on-chain fields, step-level creation, V0 helpers | you need `status`, `priceX64`, `generation`, your own `Connection`, or code written for the earlier root API |
+| `/advanced` | Function-style API with exact onchain fields, step-level creation, V0 helpers | you need `status`, `priceX64`, `generation`, your own `Connection`, or code written for the earlier root API |
 | `/v1` | V1 account layouts, decoders and instruction builders | you decode feed accounts or build Mimir instructions yourself |
 | `/v1/refresh` | Single-feed refresh preparation through a web3.js `Connection` | you build a refresh with your own connection and no Mimir client |
 | `/create` | The create functions, under their earlier import path | existing code imports them from there; new code uses the root or `/advanced` |
@@ -76,39 +75,35 @@ The V1 account layouts and instruction builders.
 | `checkV1ConsumerPin` | Check a pinned program id, address and generation |
 | `listV1ClassicFeeds`, `listV1Composites` | List feeds with `getProgramAccounts`, which many RPC providers restrict |
 | `prepareMimirV1ClassicRefresh`, `prepareMimirV1CompositeRefresh` | Prepare one feed's refresh through a web3.js `Connection` (also in `/v1/refresh`) |
+| `buildMimirV1SetRefreshFeeInstruction`, `buildMimirV1SetPauseInstruction` | Set the refresh fee and owner share, or pause and resume Mimir. Signed by the admin authority stored in `AdminConfig`. |
+| `buildMimirV1ReclaimExcessRentInstruction` | Return an account's rent above its minimum (below) |
 
-Current V1 administrative and reclaim boundaries:
+While Mimir is paused, refreshes and creations wait; reads, claims and transfers continue.
 
-- `buildMimirV1SetRefreshFeeInstruction` (tag104) and `buildMimirV1SetPauseInstruction` (tag105) use the signer stored as
-  `admin_authority` in the canonical ACTIVE AdminConfig. They remain callable while the canonical Registry is ACTIVE or
-  PAUSED; SAFETY_ONLY is rejected. Tag104 frame-preserves every Registry byte except fee/share @90..96. Tag105
-  frame-preserves every byte except status @104. Losing that admin key is therefore a distinct resume/tariff availability
-  risk; these setters are not governance quorum.
-- PAUSED blocks refresh and creation. A tag94 GROW needs BEGIN and SEAL in the same transaction. Reads, claims,
-  transfers, tag91, tag104 and tag105 retain their own authority checks.
-- With `buildMimirV1ReclaimExcessRentInstruction`, pass the original creator for Classic rent recovery. This form
-  preserves pending refresh fees, even after transfer. A Classic fee claim instead takes the live owner as the payee
-  and `classic: { treasury, registry, expectedOwnerShareBps }`. The live owner signs the expected Registry share
-  in basis points. A changed share invalidates the plan. Only fees are split. If the owner is also the creator,
-  this instruction returns the non-fee excess too. After a transfer that excess stays available to the creator.
-  Composite excess follows the live owner and reserves its unpaid fees. Ticker-claim excess goes to the creator.
-- Do not batch a classic tag91 with tag104, tag105, tag19, or another Registry writer: transaction-wide writable
-  privilege violates tag91's authenticated read-only Registry requirement. `assertMimirV1ReclaimNotBatched` enforces it.
+Where `buildMimirV1ReclaimExcessRentInstruction` sends the rent:
+
+| Account | Form | Goes to |
+|---|---|---|
+| Token feed | `creator`: the original creator | The creator. Refresh fees not yet paid stay in the feed, also after a transfer. |
+| Token feed | The live owner as payee, with `classic: { treasury, registry, expectedOwnerShareBps }` | The owner's share of the refresh fees, signed by the owner at the expected share; a changed share invalidates it. When the owner is also the creator, the rent excess too. |
+| Index | — | The live owner, after its unpaid fees |
+| Ticker claim | — | The creator |
+
+Keep a token-feed reclaim out of any transaction that writes the Registry, such as a fee or pause change: `assertMimirV1ReclaimNotBatched` checks it.
 
 ## `/beta`
 
-Feed creation and ownership, as the [Mimir App](https://app.mimirfeeds.io) uses them. Browser-safe.
+Feed creation and ownership, as the [Mimir App](https://app.mimirfeeds.io) uses them, in a browser or in Node.
 
 | Export | What it does |
 |---|---|
-| `createMimirBetaClient` | An injected client. You pass every deployment value (program ids, collection); there are no cluster defaults. |
+| `createMimirBetaClient` | An injected client. You pass every deployment value: program ids and collection. |
 | its methods (`listPoolSources`, `searchSpotPools`, `prepareSimpleFeed`, `prepareCompositeFeed`, `inspectFeedOwnership`, …) | Return the next unsigned transaction, with a review of what it writes |
+| `prepareV1CompositeFeedJourney` | Create an index and any missing component feeds, each in its own step. The whole set is checked before the first paid step. |
 | `compileMimirBetaTransactionV1` | Compile instructions to a Transaction v1 message |
 | Instruction builders, account codecs, rent and error helpers | The parts the client uses |
 
-`/beta` never sends a transaction and never picks an RPC endpoint: your code does both.
-
-Creating a feed costs a ticker fee and account rent: see [Fees](https://mimirfeeds.io/docs/guides/fees.html).
+Your code picks the RPC and sends the transactions. Creation costs: [CREATE.md](./CREATE.md#costs).
 
 ## Deprecated exports
 

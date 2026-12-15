@@ -1,44 +1,66 @@
 # Create feeds and indexes
 
-The short version is in the [README](../README.md#create-a-feed). This page has the details: what happens, every option, wallets, resuming, and the server + browser split.
-
-Creation needs `rpc`, `dryRun` included: `new Mimir({ wallet, rpc })`.
+The basics are in the [README](../README.md#create-a-feed). This page has the details. Creation needs `rpc`, dry runs included.
 
 ## What happens
 
 ```text
  createFeed({ mint })
    │
-   ├─ find the token's symbol, refuse it if it already has a feed  (FEED_EXISTS)
-   ├─ find its pools on your RPC, check each on chain, pick the set
-   ├─ pick the first free ticker: WIF, WIF1 … WIF19
+   ├─ read the token's symbol; stop if it already has a feed    (FEED_EXISTS)
+   ├─ find its pools on your RPC, check each onchain, pick the set
+   ├─ take the first free ticker: WIF, WIF1 … WIF19
    │
    ├─ approval 1   buy-cola       buys the ticker's COLA with SOL
-   └─ approval 2   create+price   creates the feed, records its first price
+   └─ approval 2   create+price   creates the feed and records its first price
                                   └─ waits for "finalized" → { state: "ready", … }
 ```
 
-- **Each step** is built just in time. The wallet sees its exact review: simulated debit, network fee, writes, compute, size.
-- **The wallet must not change** anything but the network fee; otherwise `REVIEW_CHANGED`, and nothing is sent.
-- **Pools:** with `pools`, those that can price (each must hold the mint); a pool that cannot is left out and named with its reason in `warnings` and `poolStatus`. Without, the SDK finds the token's pools on your RPC, checks them on chain, and picks the set the Mimir App would, possibly several pools.
-- **Recipes** use native-bounded on Raydium CLMM and CPMM (CPMM oracle updated within 1,800 s). Ordinary Meteora DLMM uses Default spot, which stays priced when quiet but has lower coverage. A single spot pool is ineligible for market grade. You can request DLMM native explicitly. SOL converters keep their native recipe. Neither emits retired source flag 2. Orca, DAMM v2, PumpSwap and AMM v4 keep their defaults. Automatic native pricing can fall back to spot with a reduced-security warning. Explicit native requests never switch. With discovered or supplied pools, the final recipes and any fallback must meet `require`. If the SDK cannot verify the grade or score, it returns `NO_POOL` before purchase. Unsupported interval recipes throw `NOT_SUPPORTED`.
-- **Token-2022 tokens** are read from Raydium CLMM, Meteora DLMM and PumpSwap pools, PumpSwap only when the Token-2022 token is the base; the other side is a classic SPL token. Other pools are left out with that reason.
-- **The COLA purchase** uses Jupiter's keyless `GET /swap/v2/build` (public, rate-limited). Every build is checked and simulated before you sign.
+- Each step is built and simulated just before you approve it. The wallet may raise the network fee and add its own safety checks, such as Solflare's Lighthouse assertions: any other change gives `REVIEW_CHANGED`, and nothing is sent.
+- The COLA purchase is built by Jupiter (`GET /swap/v2/build`, public and rate-limited), then checked and simulated before you sign. `new Mimir({ buildSwap })` replaces the builder.
+
+## Pools
+
+Without `pools`, the SDK checks up to 8 pools, 4 per exchange, and picks the best-scoring set whose creation fits one transaction: USDC pools, unless the SOL pools score at least 5 higher. The others appear in `poolStatus` as `not-shown`; list one in `pools` to check it.
+
+With `pools`, each pool must hold the mint (`NOT_FOUND` otherwise). A pool that cannot price is left out and named with its reason in `warnings` and `poolStatus`; `NO_POOL` when none can.
+
+Each pool is priced by a recipe:
+
+| Recipe | Price |
+|---|---|
+| `"native-bounded"` | The pool's own price history. Default on Raydium CLMM and CPMM (a CPMM pool's oracle must be written within the last 1,800 s). |
+| `"default"` | The pool's current price. On PumpSwap and Raydium AMM v4, a one-pool feed uses the current point. Default everywhere else, Meteora DLMM included. |
+| `"current-point"` | The price at the pool's current point. |
+
+A default native recipe whose first price would not be fresh falls back to `"default"`, with a « reduced security » warning; a source that is only busy is tried again instead. A recipe you pass in `recipe` is used as given.
+
+A feed is **market grade**, the grade lending and perps markets look for, when it has two or more pools or one pool priced by its history or current point. `require: "market-grade"` refuses anything less with `NO_POOL`.
+
+A feed that mixes current-price pools with history or current-point pools publishes only while the latter hold more than half the weight. The default weights ensure it; your own `weights` that cannot are refused with `CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT`.
+
+A Token-2022 token is priced from Raydium CLMM, Meteora DLMM and PumpSwap pools, and from PumpSwap only when it is the pool's base token.
 
 ## Costs
 
-All fees are set on chain by the protocol admin and read at each creation, so these docs quote no amount: run `createFeed({ mint, dryRun: true })`. A shorter ticker costs more. The rent floor stays locked. The original creator can reclaim excess rent separately from refresh fees. A token-feed publish may charge the registry fee once when the revision advances, including a degraded publication. Dry runs include the maximum refresh charge in the balance needed for a first price or its retry. Samples have no refresh charge. The payer/System tail is required at a nonzero live fee and may remain on a prebuilt request after the fee falls to zero, where it debits nothing. See [Fees](https://mimirfeeds.io/docs/guides/fees.html).
+The fees are set onchain and read at each creation: a dry run shows the live amounts.
+
+- **Ticker:** COLA, burned. The amount depends on the ticker's length: 2 characters cost the most, then 3, then 4, then 5 to 12.
+- **Rent:** the feed account's rent stays in the feed. Its creator can reclaim rent above the minimum with `buildMimirV1ReclaimExcessRentInstruction` (`/v1`).
+- **First price:** the refresh fee, at most `maxRefreshFeeLamports`.
+- **Index:** an activation fee, `activationFeeLamports`.
 
 | Dry-run field | Meaning |
 |---|---|
 | `ticker` | The ticker the creation would claim |
-| `steps` | Each step's `kind` (`"buy-cola"`, `"create+price"`, `"create"`, `"first-price"`) and estimated cost |
-| `tariffCola` | The ticker fee, in COLA. The `buy-cola` step buys it with SOL. |
-| `maxRefreshFeeLamports` | Maximum Mimir refresh fee cap for the first price (from live `Registry` / `AdminConfig`; `0n` when zero) |
-| `totalLamports` | Estimated SOL sum of `steps`: rent, missing COLA ATA rent, network fees, `maxRefreshFeeLamports`, and `activationFeeLamports` (for indexes). Excludes the Jupiter SOL input for `tariffCola` and any missing WSOL ATA rent (shown in the `buy-cola` review). |
-| `warnings` | Anything worth reading before you create |
-| `mix` | The pools' distinct `venues` and correlation `domains`, each pool's normalized weight (`weightsBps`), and the lowest share of the bounded, sampled and current-point pools (`qualifiedBps`; a mixed feed publishes only above 5,000) |
-| `poolStatus` | Every pool listed or found: `eligible`, `refused` (with the reason), `unavailable` (paused, opening later, no liquidity now, or an RPC read that failed) or `not-shown` (beyond the 8 pools a search checks) |
+| `steps` | Each step's `kind` (`"buy-cola"`, `"create+price"`, `"create"`, `"child-price"`, `"first-price"`) and its estimated cost |
+| `tariffCola` | The ticker fee, in COLA |
+| `maxRefreshFeeLamports` | The most the first price can pay in refresh fee |
+| `totalLamports` | The SOL the steps need: rent, network fees, the refresh fee and, for an index, the activation fee. The SOL spent on COLA shows in the `buy-cola` step's review. |
+| `warnings` | Read these before you create |
+| `pools` | Each pool and the recipes it supports |
+| `mix` | The set's exchanges and correlation domains, each pool's weight (`weightsBps`), and the lowest weight share of its history and current-point pools (`qualifiedBps`) |
+| `poolStatus` | Every pool listed or found: `eligible`, `refused` (with the reason), `unavailable` (paused, opening later, no liquidity now, or a failed read) or `not-shown` |
 
 ## `createFeed` options
 
@@ -46,60 +68,72 @@ All fees are set on chain by the protocol admin and read at each creation, so th
 |---|---|
 | `mint` | The token mint to price (required) |
 | `ticker` | Your own ticker instead of the automatic one |
-| `quote` | `"USDC"` or `"SOL"`: only use pools with that quote. With `pools`, the quote of those pools (default `"USDC"`). Without, USDC pools unless the SOL pools score at least 5 higher. |
-| `pools` | Your own pool addresses; each must hold the mint (else `NOT_FOUND`). Pools whose CREATE does not fit one transaction are refused with `CREATION_TOO_LARGE`: `size` gives the measured bytes and accounts and the limits, `pools` the pool to remove first. A listed pool that cannot price is left out and named with its reason (« not used: … ») in `warnings`, on the created feed and on each server step too, and in `poolStatus` (`NO_POOL` when none can). Default: the SDK's pick, the best-scoring set whose CREATE fits. |
-| `recipe` | Override the pricing recipe, one for all pools or one per listed pool, in the order of `pools`; a pool left out takes its entry with it |
-| `weights` | With `pools`, one integer from 1 to 10,000 per listed pool, in the order of `pools`, its weight in the price; a pool left out takes its weight with it. A mix that never publishes is refused with `CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT`, each pool's share in `rows`. Default: equal, or, when equal weights would not always publish a mix of spot and bounded, sampled or current-point pools, weights that give the latter more than half (named in `warnings`). The program keeps one pool per correlation domain: its first sampled or current-point pool when it has one. |
-| `require` | `"market-grade"` or `{ minScore }`: refuse a weaker pool set (`NO_POOL`) |
-| `variant` | `"new"`: create another feed even if the token has one |
-| `onStep` | Awaited progress events. `prepared` means « approve step `index` of `of` in your wallet »; its `warnings` name the pools not used, a reduced security and a first price not checked before payment. |
+| `quote` | `"USDC"` or `"SOL"`: use pools with that quote. Prices are returned in USDC either way. |
+| `pools` | Your own pool addresses. A set whose creation does not fit one transaction gives `CREATION_TOO_LARGE`, naming the pool to remove first. |
+| `recipe` | One recipe for all pools, or one per pool in the order of `pools` |
+| `weights` | One integer from 1 to 10,000 per pool, in the order of `pools`. Default: equal, or the weights that make a mixed set publish (named in `warnings`). |
+| `require` | `"market-grade"` or `{ minScore }`: refuse a weaker set (`NO_POOL`) |
+| `variant` | `"new"`: create another feed for a token that already has one |
+| `via` | `"session"`: create through a session wallet ([below](#wallets-that-sign-only-legacy-transactions)) |
+| `onStep` | Awaited progress events. `prepared` means « approve step `index` of `of` in your wallet ». |
 | `after` | Resume an interrupted creation ([below](#resume-after-an-interruption)) |
-| `dryRun` | Return the plan and cost; send nothing. Needs no wallet. |
-| `skipSend`, `payer`, `resume`, `signed` | [Server + browser split](#server--browser-build-on-the-server-sign-in-the-browser) |
+| `dryRun` | Return the plan and its cost; send nothing. Needs no wallet. |
+| `skipSend`, `payer`, `resume`, `signed` | [Server + browser](#server--browser-build-on-the-server-sign-in-the-browser) |
 
-The result is `{ state: "ready", ticker, feed, price, signatures, cost }`: `price` as in [Read a price](../README.md#read-a-price), `signatures` each step's `{ kind, signature, slot }`, `cost` what the wallet spent, `{ sol, lamports }` (`"0"` in the server + browser split, which does not track it). `warnings`, when present, repeats the same three: pools not used, reduced security, a first price not checked before payment.
+The result is `{ state: "ready", ticker, feed, price, signatures, cost }`: `price` as in [Read a price](../README.md#read-a-price), `signatures` each step's `{ kind, signature, slot }`, and `cost` the sum of the debits you approved, `{ sol, lamports }`. `warnings` names the pools not used, a reduced security and a first price not checked before payment.
 
 Display name, image and categories are managed in the [Mimir App](https://app.mimirfeeds.io).
 
 ## Index components
 
-`createIndex` takes 1 to 5 components. Each one names an existing classic (token) feed, by ticker, feed address or mint, and must resolve to a live classic feed. A one-pool feed is embedded in the index; a component with several pools is read through its published price (its snapshot), and so is a one-pool Raydium CPMM native-bounded or DUAL feed beside it. A component read this way must be active, without sampled rows, and publish in the index quote (or SOL in a USDC index). Current-point and DUAL rows qualify, and so does a feed whose ownership was transferred. One-pool and several-pool components mix in any order.
+`createIndex` takes 1 to 5 existing feeds. Name each by ticker, feed address or mint:
 
 | You give | The SDK uses |
 |---|---|
-| A ticker | That feed |
-| A feed address | That feed |
-| A mint | That mint's one-pool feed, USDC-quoted first, then SOL; otherwise its first feed with several pools |
+| A ticker or a feed address | That feed |
+| A mint | Its one-pool feed, else its feed with several pools; in each case quoted in the index's quote first, then SOL |
 
-A component read through its published price that does not qualify gives `COMPOSITE_CHILD_MULTI_ROW` with the reason, its address in `components`; no live classic feed gives `INVALID_INPUT`: [ERRORS.md](./ERRORS.md).
-
-Every component must have a fresh price when the index is created; otherwise the creation stops with `UNPRICEABLE` before the index is written. The COLA already bought stays in the wallet: call again with `after: error.signatures` once each component prices.
-
-`createIndex` takes existing feeds only. The `/beta` journey `prepareV1CompositeFeedJourney` also creates new components, each in its own step before the index, under the same rules. It checks the whole set, new components and the index, before the first paid step: a component the index cannot read, quotes that do not match, or a refresh that does not fit one transaction is refused before any component is created or COLA bought.
+A one-pool component is copied into the index, unless its pool is read as a sampled interval: that history would start empty in a new index, and `UNPRICEABLE` names it. A component with several pools is read through its own published price: it must be active, use no sampled pools, and be quoted in the index's quote or in SOL; otherwise `COMPOSITE_CHILD_MULTI_ROW` names it.
 
 | `createIndex` option | Meaning |
 |---|---|
-| `ticker` | The index ticker (required), 1–12 of `A-Z0-9` |
+| `ticker` | The index ticker (required): 1 to 12 characters, `A-Z` and `0-9` |
 | `components` | `{ [tickerFeedOrMint]: quantity }`: each component and its quantity in the basket |
-| `quote` | `"USDC"` (default) or `"SOL"`. Each component must be quoted in the index's quote or in SOL; a USDC index converts SOL-quoted components. |
-| `dryRun` | Return the plan and cost, with `activationFeeLamports`; send nothing |
-| `onStep`, `after` | As in `createFeed` |
+| `quote` | `"USDC"` (default) or `"SOL"`. A USDC index converts SOL-quoted components. |
+| `dryRun`, `onStep`, `after`, `via` | As in `createFeed` |
 
-An index refresh that records a new price pays a refresh fee in SOL.
+Every component needs a fresh price when the index is created; otherwise the creation stops with `UNPRICEABLE` before the index is written. Call again with `after: error.signatures` once each component prices: the COLA already bought is reused.
 
-A transaction locks at most 64 accounts. When CREATE and the first price together need more, the index is created in two transactions, CREATE then its first price, with one more approval. `dryRun` shows it: `accounts` holds `createAndPrice`, `refresh`, `limit` and `mode` (`"single"` or `"split"`), and `steps` lists both transactions. In split mode each component is simulated fresh before the COLA purchase and again before CREATE; a component read through its published price whose confidence, interval width or dispersion is above the index limit is refused with `UNPRICEABLE`, naming the component (also in `components`), the metric and the limit. The index's own limits are at least each such component's sealed limits. A payer without SOL cannot simulate them: `unchecked` then holds the simulation error, and once the payer is funded a paid step of that plan answers `PLAN_STALE` until it is planned again. If the first price fails after CREATE landed, `UNPRICEABLE` says the index exists without a price yet, and `after: error.signatures` retries it: an index with several-pool components prices them again, then the index. An index whose refresh alone needs more than 64 accounts is refused with `TRANSACTION_TOO_LARGE` before anything is bought: `size` gives the measured accounts and the limits, `components` the component to remove first.
+### Large indexes
 
-An index with a several-pool component is always created in split mode, and its first price is never merged with CREATE. When its components do not fit one transaction with the index, each group of components is refreshed in its own `child-price` step, then the `first-price` step publishes the index. A component with a current-point or DUAL row counts for the index only when its price was published in the same slot, so it is always refreshed in the index's own transaction, just before the index refresh, at the first price and at every later refresh. When those components and the index do not fit one transaction (64 accounts, 4,096 bytes), the index is refused with `TRANSACTION_TOO_LARGE` naming them (also in `components`), before anything is bought. Each step is one approval and appears in `steps` and `totalLamports`. A `child-price` step is awaited at `confirmed` and reports `confirmed` in `onStep`; every other step reports `finalized`. The index price must land within the index's component window after its components' prices (64 slots, about 25 seconds, for a new index of several-pool feeds): a slower approval is asked again from the components. `ready` is judged at the slot where the last step landed: the price was valid there, even when the read that follows finalization finds its window already passed.
+A transaction holds at most 64 accounts, 64 instructions, 4,096 bytes and 1,400,000 compute units.
 
-An index price has two clocks: the slot its refresh wrote it, and the slot of its oldest component price, which the price's `slot` reports. Its `validUntilSlot` ends no later than its components' own validity, and a price written from a current-point component is not reused in a later slot.
+- When creating the index and its first price do not fit one transaction, the first price gets its own step and approval (`dryRun` shows it in `accounts.mode`: `"single"` or `"split"`). An index with a several-pool component is always created this way.
+- Several-pool components that do not fit the index's transaction are refreshed first, in `child-price` steps. The index price must then land within 64 slots, about 25 seconds, of theirs; a slower approval is asked again.
+- A component priced from a current point is refreshed in the index's own transaction, at creation and at every refresh.
+- An index whose refresh cannot fit one transaction is refused with `TRANSACTION_TOO_LARGE`, naming the component to remove, before anything is bought.
+
+An index price's `slot` is the slot of its oldest component price, and its `validUntilSlot` ends no later than its components' own.
 
 ## Which wallet can I pass?
 
-Any signer that can sign Transaction v1: a 64-byte secret key (CLI key file as JSON, `Uint8Array` or base58), a web3.js `Keypair`, a WebCrypto Ed25519 `CryptoKeyPair`, a `@solana/kit` signer, a Wallet Standard wallet (wallet-adapter: `useWallet().wallet`). Others are refused with `WALLET_UNSUPPORTED`.
+`wallet` takes a 64-byte secret key (a CLI key file's JSON array, a `Uint8Array` or base58), a web3.js `Keypair`, a WebCrypto Ed25519 `CryptoKeyPair`, a `@solana/kit` signer, or a Wallet Standard wallet (wallet-adapter: `useWallet().wallet`). `mimir.route` says how it creates: `"wallet"` when it signs Transaction v1 itself, `"session"` otherwise.
+
+### Wallets that sign only legacy transactions
+
+A Wallet Standard wallet that signs only legacy transactions creates through a session wallet. The SDK switches to it on its own; `via: "session"` asks for it with a Wallet Standard wallet that signs both.
+
+1. The SDK makes a temporary session wallet and keeps its key in `sessionStore`: IndexedDB in a browser, or the store you pass to `new Mimir({ sessionStore })` (`memorySessionStore()` keeps it in memory).
+2. Your wallet approves one SOL transfer to it, at most 1 SOL. `createFeed({ mint, via: "session", dryRun: true })` returns the amount as `session.depositLamports`.
+3. The session wallet buys the COLA, creates the feed and records its first price.
+4. It gives the feed an 8004 agent identity, a Metaplex Core asset, and sends that asset to your wallet: the feed is yours. `agentUri(feed)` sets the identity's link.
+5. It sends everything left back to your wallet: `returnedLamports`.
+
+`mimir.resumeSessions()` finishes or refunds every interrupted session in the store; a refund needs no signature. `resumeSession(address)` does one.
 
 ## Resume after an interruption
 
-If a creation stops after the COLA purchase (declined approval, network drop), the error carries `signatures`. Pass them back as `after`: the COLA already bought is reused. A new creation without `after` always buys its own COLA.
+If a creation stops after the COLA purchase (declined approval, network drop), the error carries `signatures`. Pass them back as `after`: the COLA already bought is reused. A new creation without `after` buys its own COLA.
 
 ```ts
 import { Mimir, MimirError } from "@quantulabs/mimir-sdk";
@@ -137,12 +171,12 @@ let r = await post({ mint, skipSend: true, payer: mimir.address });
 while (r.state === "sign") r = await post({ mint, skipSend: true, payer: mimir.address, resume: r, signed: await mimir.sign(r.step) });
 ```
 
-- Each step is JSON-safe: no secret, no RPC URL.
-- The server re-checks the signed transaction against the step. Any change beyond the network fee is `REVIEW_CHANGED`, and nothing is sent.
-- It relays only the creation programs (Mimir, compute budget, system, SPL Token, Token-2022, associated token, Jupiter, Memo).
-- One call can wait up to 120 s for `finalized`. Give the endpoint a longer timeout and cap its concurrency per payer.
+- Each step is JSON: no secret, no RPC URL.
+- The server checks the signed transaction against the step before sending it: any change beyond the network fee and the wallet's safety checks gives `REVIEW_CHANGED`.
+- A step calls only the creation programs: Mimir, compute budget, System, SPL Token, Token-2022, associated token, Jupiter and Memo.
+- One call can wait up to 120 s for `finalized`: give the endpoint a longer timeout, and one call at a time per payer.
 
-To resume a split creation, pass the error's `signatures` back as `resume.after`:
+To resume, pass the error's `signatures` back as `resume.after`:
 
 ```ts
 import { MimirError, type ServerStep } from "@quantulabs/mimir-sdk";
