@@ -129,6 +129,14 @@ it('a Classic whose minimal first refresh locks more than 64 accounts is refused
   expect(seen.widths).toHaveLength(1);
   expect(seen.widths[0]!.reduce((a, b) => a + b, 0) + 5).toBe(73);
   expect(rpc.sendTransaction).not.toHaveBeenCalled();
+  const pools = (args as { pools: MimirBetaEligiblePool[] }).pools.map((p) => p.pool);
+  expect((refused as MimirBetaError).details).toEqual({ size: { keys: 72, bytes: null, maxKeys: 64, maxBytes: 4096 }, pools: [pools[0]] });
+  // The pool named is the one with the most accounts of its own: removing the CPMM pool (4) leaves 65 accounts, a CLMM pool (7) leaves 62.
+  const mixed = await shape(['raydium-cpmm', 'raydium-clmm', 'raydium-clmm', 'raydium-clmm'], 4, true);
+  const cpmm = await prepareV1SimpleFeed({ deployment, rpc: mixed.rpc, ...reach } as never, { ...mixed.args as object, allowCollateralFunding: true, refreshFitReads: new Map() } as never)
+    .catch((e: unknown) => e) as MimirBetaError;
+  expect([cpmm.code, cpmm.details]).toEqual(['TRANSACTION_TOO_LARGE', { size: { keys: 69, bytes: null, maxKeys: 64, maxBytes: 4096 }, pools: [(mixed.args as { pools: MimirBetaEligiblePool[] }).pools[1]!.pool] }]);
+  expect(cpmm.message).toContain('Remove the Raydium CLMM pool 2Him…cz1j first (7 accounts of its own)');
   seen.solRows = 1;
 });
 

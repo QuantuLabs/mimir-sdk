@@ -46,10 +46,11 @@ plans = 0; buys = 0; bumpAfter = 'buy';
 await assert.rejects(mimir.createFeed({ mint: WIF_MINT, pools: ['P1'] }), (e: MimirError) => e.code === 'PLAN_STALE' && e.signatures!.length === 1);
 assert.deepEqual([plans, buys], [1, 1], 'after a signature: a typed error, no second purchase');
 
-// The created feed's result names the listed pools it does not use beside a spot fallback; plan-only notes stay in the plan.
+// The created feed's result names the listed pools it does not use beside a spot fallback and a first price not checked, once each; plan-only notes stay in the plan.
 planWarnings = ['not used: CNTP…nMue (Orca Whirlpool): no liquidity now', 'totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount',
-  'reduced security: the native price cannot publish a Fresh first price now (x); the feed is created as spot'];
-assert.deepEqual((await mimir.createFeed({ mint: WIF_MINT, pools: ['P1', 'P2'] })).warnings, [planWarnings[0], planWarnings[2]]);
+  'reduced security: the native price cannot publish a Fresh first price now (x); the feed is created as spot',
+  'first price not checked before payment: no COLA holder to lend', 'not used: CNTP…nMue (Orca Whirlpool): no liquidity now'];
+assert.deepEqual((await mimir.createFeed({ mint: WIF_MINT, pools: ['P1', 'P2'] })).warnings, [planWarnings[0], planWarnings[2], planWarnings[3]]);
 
 // A refusal raised at a step keeps its typed fields through the public client.
 const rows = [{ index: 1, pool: 'P2', recipe: 'current-point', shareBps: 5_000 }], size = { keys: 70, bytes: null, maxKeys: 64, maxBytes: 4_096 };

@@ -15,7 +15,8 @@ export type SessionRecord = {
   transferAssets?: string[];
   after: { kind: string; signature: string; lastValidBlockHeight: string }[];
 };
-export type SessionOutcome = { action: "transfer" | "refund" | "cleanup"; feed?: string; address: string; owner: string; kind: "feed" | "index"; id: string; finished?: boolean; returnedLamports: string; at: number; cause?: { code: string; message: string; components?: readonly string[] } };
+export type SessionOutcome = { action: "transfer" | "refund" | "cleanup"; feed?: string; address: string; owner: string; kind: "feed" | "index"; id: string; finished?: boolean; returnedLamports: string; at: number;
+  cause?: { code: string; message: string } & Partial<Pick<MimirError, "components" | "pools" | "size" | "rows">> };
 /** `lock` runs `fn` while holding the address's lock; another holder makes it skip (undefined). */
 export type SessionStore = {
   get(address: string): Promise<SessionRecord | undefined>; put(record: SessionRecord): Promise<void>; delete(address: string): Promise<void>;

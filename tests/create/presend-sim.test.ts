@@ -18,3 +18,14 @@ async function run(err: unknown) {
 assert.deepEqual(await run({ InstructionError: [2, { Custom: 3 }] }), ['failed', 'PLAN_STALE', true, false], 'ix-2 error after signing: refused, unsent');
 assert.deepEqual(await run(null), ['failed', 'UNKNOWN', true, false], 'clean simulation: admitted to the send');
 console.log('create pre-send simulation: ok');
+
+// The prepared event shows the plan's pools not used, reduced security and a first price not checked, once each, before the signature.
+{
+  const events: unknown[] = [], skipped = 'not used: P2 (Orca Whirlpool): no liquidity now', unchecked = 'first price not checked before payment: no COLA holder to lend';
+  const plan = { feed: payer, args: { payer, rpc: 'http://127.0.0.1:1' }, steps: [{ kind: 'create+price', costLamports: 1n }],
+    warnings: [skipped, 'totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount', unchecked, skipped] } as never;
+  await runPlan(plan, async (_p, index) => ({ kind: 'create+price', index, transaction, review: {} as never }),
+    { sign: async () => { throw new Error('declined'); }, onStep: (e) => { events.push(e); } }, ['createFeed', 'planFeed']);
+  assert.deepEqual(events, [{ kind: 'create+price', state: 'prepared', index: 1, of: 1, warnings: [skipped, unchecked] }]);
+}
+console.log('create prepared event warnings: ok');

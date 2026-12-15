@@ -401,9 +401,16 @@ type V1Creation = Omit<Awaited<ReturnType<typeof prepareMimirV1ClassicCreation>>
 /** The minimal first tag89 (no optional DLMM neighbours) must compile, and CREATE + that first refresh, simulated in one unsigned transaction, must publish a Fresh price. */
 async function assertV1ClassicRefreshFits(deps: V1CreationDependencies, args: PrepareSimpleFeedArgs,
   v1: Awaited<ReturnType<typeof prepareMimirV1ClassicCreation>>, solFeed: Address | undefined, coherence?: FundingFrame, reads?: V1ClassicRefreshReads) {
-  const { instruction, rows } = await firstRefresh(deps, args.authority, v1, args.pools, solFeed, coherence, reads);
-  await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: NO_IDENTITY, lastValidBlockHeight: 0n,
-    instructions: [mimirComputeUnitLimitInstruction(mimirV1RefreshComputeUnitLimit(rows)), instruction] });
+  const { instruction, rows, vectors } = await firstRefresh(deps, args.authority, v1, args.pools, solFeed, coherence, reads);
+  const instructions = [mimirComputeUnitLimitInstruction(mimirV1RefreshComputeUnitLimit(rows)), instruction];
+  await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: NO_IDENTITY, lastValidBlockHeight: 0n, instructions }).catch((e: unknown) => {
+    const size = measureMimirV1Transaction(args.authority, instructions);
+    if ((e as { code?: unknown })?.code !== 'TRANSACTION_TOO_LARGE' || size.fits) throw e;
+    const own = args.pools.map((_, i) => new Set((vectors[i] ?? []).filter((k) => !vectors.some((v, j) => j !== i && v.includes(k)))).size), top = own.indexOf(Math.max(...own));
+    const pool = args.pools[top]!, need = `${size.bytes === undefined ? '' : `${size.bytes} bytes and `}${size.keys} accounts`;
+    betaError('TRANSACTION_TOO_LARGE', `${args.ticker}: its first price needs ${need}; a transaction allows ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} bytes and ${MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS
+    } accounts. Remove the ${venueLabel(pool.family)} pool ${shortAddress(pool.pool)} first (${own[top]} accounts of its own).`, undefined, { size: sizeOf(size), pools: [pool.pool] });
+  });
   const interval = args.recipes?.some((recipe) => isMimirClassicIntervalRecipe(recipe)) ?? false;
   return Object.assign(async (): Promise<Gated> => {
     const lend: Lend = { mint: colaMintOf(v1.plan.instructions), amountRaw: args.ticker.length === 1 ? 0n : v1.colaAmountRaw };
@@ -445,7 +452,7 @@ async function firstRefresh(deps: V1CreationDependencies, authority: Address, v1
       sourceSetRevision: 1n, planHash: v1.planHash, converterSourceCount: sol?.rows.length ?? 0, feedConfigRevision: 1n, ringNewestSlots: rows.map(() => 0n),
       maxRefreshFeeLamports: BigInt(v1.classicRefreshFeeLamports), maxReuseAgeSlots: 0 },
     ...(v1.classicRefreshFeeLamports > 0 ? { feePayer: authority } : {}) });
-  return { instruction, rows: rows.length };
+  return { instruction, rows: rows.length, vectors: sourceAccounts as readonly (readonly Address[])[] };
 }
 
 type SimulationRpc = { simulateTransaction(wire: string, config: object): { send(): Promise<{ value: { err: unknown; logs?: unknown; accounts?: readonly ({ data: readonly string[] } | null)[] | null } }> } };

@@ -864,6 +864,7 @@ it('a mixed V1 set the program refuses (DLMM native + CLMM spot: bounded 5000 bp
   const error = await prepareV1SimpleFeed(deps(rpc), { authority: payer, ticker: 'MIXD', baseMint: a.c.baseMint, quoteMint: a.c.quoteMint, pools: [a.pool, b.pool],
     recipes: ['native-bounded', null], policy, creatorCollateralTokenAccount: ata, ...FULL_SOL } as never).then(() => undefined, (e: unknown) => e) as beta.MimirBetaError;
   expect([error?.code, error instanceof beta.MimirBetaCollateralRequiredError, error?.message]).toEqual(['CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT', false, error?.message]);
+  expect(error.details?.rows).toEqual([{ index: 0, pool: a.pool.pool, recipe: 'native-bounded', shareBps: 5000 }, { index: 1, pool: b.pool.pool, recipe: 'spot', shareBps: 5000 }]);
 });
 
 const SOL = 'So11111111111111111111111111111111111111112' as Address;

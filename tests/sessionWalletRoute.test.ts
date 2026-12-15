@@ -1,13 +1,14 @@
 // The wallet route is unchanged by the session work: same planner args, the step handed to the wallet as is, same events, no store, no new fields.
 import assert from "node:assert/strict";
 import { mock } from "node:test";
+import { shownWarnings } from "../src/create/facade.js";
 
 const PAYER = "6Ba7yenKXHuauCn451XN8UotWgKtZyvxPMFwcPZza2Kz", FEED = "Feed111111111111111111111111111111111111111", MINT = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
 const planned: unknown[] = [], ran: unknown[] = [];
 const tx = { serializedTransaction: Uint8Array.of(1, 2, 3) };
 mock.module(new URL("../src/create/token.ts", import.meta.url).href, { namedExports: {
   resolveToken: async (mint: string) => ({ mint, symbol: "WIF", verified: true, warnings: [] }), existingFeeds: async () => [], autoTicker: async () => "WIF" } });
-mock.module(new URL("../src/create/facade.ts", import.meta.url).href, { namedExports: { facadeRpc: () => ({}), typed: (e: unknown) => { throw e; },
+mock.module(new URL("../src/create/facade.ts", import.meta.url).href, { namedExports: { facadeRpc: () => ({}), typed: (e: unknown) => { throw e; }, shownWarnings,
   prepareFeed: async (args: Record<string, unknown>) => { planned.push(args); return { kind: "feed", args, feed: FEED, feedId: FEED, ticker: "WIF", pools: [], steps: [{ kind: "create+price", costLamports: 1n }], prompts: 1, totalLamports: 1n, warnings: [], tariffColaRaw: 0n, tariffCola: "0" }; },
   createFeed: async (plan: unknown, opts: { sign: (s: unknown) => Promise<Uint8Array>; onStep?: (e: unknown) => unknown } & Record<string, unknown>) => {
     ran.push(Object.keys(opts).sort());

@@ -9,7 +9,7 @@ import type { ServerStep, StepReceiptJson } from "./mimir.js";
 export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, plan, prepare, bound, toUsdc }: { args: { resume?: ServerStep; signed?: string; after?: readonly StepReceiptJson[] }; payer: string; rpcUrl: string; wsUrl?: string;
   rebroadcastMs: number; plan: (payer: string) => Promise<FeedPlan | CompositePlan>; prepare: (plan: FeedPlan | CompositePlan, index: number) => Promise<StepToSign>;
   bound: (feed: string, payer: string) => Promise<boolean>; toUsdc: (prices: ChainPrice[]) => Promise<Price[]> }): Promise<ServerStep> {
-  const { submit, facadeRpc, admitSigned, createdAndPriced, stepJson, unsignedFromWire, wireFacts, landedBuy } = await import("./create/facade.js");
+  const { submit, facadeRpc, admitSigned, createdAndPriced, stepJson, unsignedFromWire, wireFacts, landedBuy, shownWarnings, withSignatures } = await import("./create/facade.js");
   const { base64, fromBase64 } = await import("./beta/bytes.js");
   const rpc = facadeRpc(rpcUrl), after: StepReceiptJson[] = [];
   const finalized = async (signature: string) => (await rpc.getSignatureStatuses([signature as never], { searchTransactionHistory: true }).send()).value[0];
@@ -28,11 +28,12 @@ export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, pl
   }
   // The full-purchase rule starts every pre-CREATE plan with buy-cola: once one landed, the next step is the one after it.
   const skip = (p: FeedPlan | CompositePlan) => bought && p.steps[0]?.kind === "buy-cola" ? 1 : 0;
-  const reduced = (warnings: readonly string[] = []) => { const w = warnings.filter((x) => x.startsWith("not used:") || x.startsWith("reduced security")); return w.length ? { warnings: w } : {}; };
+  const reduced = (warnings: readonly string[] = []) => { const w = shownWarnings(warnings); return w.length ? { warnings: w } : {}; };
   const next = async (p: FeedPlan | CompositePlan): Promise<ServerStep> => {
     const child = (rs: readonly { kind: string }[]) => rs.filter((r) => r.kind === "child-price").length;
     const i = skip(p) + Math.min(child(after), child(p.steps)), step = await prepare(p, i);
-    return { state: "sign", after, step: stepJson(step, { feed: p.feed, steps: p.steps.slice(i) }, after.length, payer), ...reduced(p.warnings) };
+    const reviewed = args.resume?.state === "sign" && args.resume.step.feed === p.feed ? args.resume.warnings ?? [] : [];
+    return { state: "sign", after, step: stepJson(step, { feed: p.feed, steps: p.steps.slice(i) }, after.length, payer), ...reduced([...reviewed, ...p.warnings]) };
   };
   if (args.resume?.state === "sign" && args.signed) {
     const step = args.resume.step;
@@ -74,6 +75,6 @@ export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, pl
     return { state: "ready", ticker: price.ticker!, feed, price: JSON.parse(JSON.stringify(price, (_k, v) => (typeof v === "bigint" ? v.toString() : v))), signatures: after, cost: { sol: "0" }, after, ...reduced(args.resume?.warnings) };
   }
   try { return await next(await plan(payer)); } catch (e) {
-    throw e instanceof MimirError && !e.signatures?.length && (prior.length || after.length) ? new MimirError(e.code, e.message, e.retry, { hint: e.hint, cause: e.cause ?? e, signatures: kept(after) }) : e;
+    throw e instanceof MimirError && !e.signatures?.length && (prior.length || after.length) ? withSignatures(e, kept(after)) : e;
   }
 }

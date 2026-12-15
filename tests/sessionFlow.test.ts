@@ -1175,6 +1175,16 @@ for (const [kind, stale, landedKinds, code] of [["create+price", 1, ["buy-cola",
   assert.deepEqual([e?.code, e?.cause?.code, e?.cause?.components], ["SESSION_REFUNDED", "COMPOSITE_CHILD_MULTI_ROW", [child]]);
   assert.deepEqual((await store.get(await sessionOf()))?.outcome?.cause, e?.cause);
   for (const r of await store.list()) await store.delete(r.address);
+  // A size refusal keeps its measured size and the pool to remove; a refused mix keeps its rows.
+  const size = { keys: 69, bytes: null, maxKeys: 64, maxBytes: 4096 }, rows = [{ index: 1, pool: "P2", recipe: "current-point", shareBps: 5000 }];
+  for (const [code, named] of [["TRANSACTION_TOO_LARGE", { pools: ["P2"], size }], ["CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT", { rows }]] as const) {
+    reset();
+    const refused = { ...base, create: () => Promise.reject(new MimirError(code, "refused", "never", named)) };
+    const f = await startSession(refused as never, "feed", { mint: "M" }).then(() => null, (x: MimirError & { cause?: object }) => x);
+    assert.deepEqual([f?.code, f?.cause], ["SESSION_REFUNDED", { code, message: "refused", ...named }]);
+    assert.deepEqual((await store.get(await sessionOf()))?.outcome?.cause, f?.cause);
+    for (const r of await store.list()) await store.delete(r.address);
+  }
 }
 // The session alone owns its three rebuilds: an UNPRICEABLE that answers `now` is one of them, never a pool wait; then the session refunds.
 {

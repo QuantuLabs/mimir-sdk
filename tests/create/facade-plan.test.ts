@@ -209,9 +209,24 @@ console.log('create facade listed pools keep their status: ok');
     rpc: 'http://127.0.0.1:1' }).catch((x) => x);
   assert.deepEqual([e.code, e.retry, e.rows], ['CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT', 'never',
     [{ index: 1, pool: listed[1], recipe: 'current-point', shareBps: 5000 }, { index: 2, pool: listed[2], recipe: 'default', shareBps: 5000 }]]);
+  const buy = await prepareStep({ kind: 'feed', args: { payer, ticker: 'ABC', baseMint: other, quote: 'USDC', pools: listed, recipe: ['default', 'current-point', 'default'], weights: [9, 5000, 5000],
+    rpc: 'http://127.0.0.1:1' }, feed: payer, feedId: other, ticker: 'ABC', pools: [], steps: [{ kind: 'buy-cola', costLamports: 0n }], prompts: 1, totalLamports: 0n, warnings: [] } as never, 0).catch((x) => x);
+  assert.deepEqual([buy.code, buy.rows], [e.code, e.rows]);
   refuse = null; globalThis.fetch = fetched; split = eligible;
 }
 console.log('create facade refused mix names its rows: ok');
+
+// A refusal resumed after a landed step keeps what it names: components, pools, size, rows and its cause.
+{
+  const { typed } = await import('../../src/create/facade.js');
+  const { MimirError } = await import('../../src/easy/error.js');
+  const details = { components: ['C1'], pools: ['P1'], size: { keys: 66, bytes: null, maxKeys: 64, maxBytes: 4096 }, rows: [{ index: 0, pool: 'P1', recipe: 'default', shareBps: 10_000 }] };
+  const raw = new Error('raw'), refused = new MimirError('TRANSACTION_TOO_LARGE', 'too large', 'never', { cause: raw, ...details });
+  const e = (() => { try { return typed(refused, [{ kind: 'buy-cola', signature: 'S1' }]); } catch (x) { return x as InstanceType<typeof MimirError>; } })();
+  assert.deepEqual([e.code, e.retry, e.components, e.pools, e.size, e.rows, e.cause, e.signatures],
+    ['TRANSACTION_TOO_LARGE', 'never', details.components, details.pools, details.size, details.rows, raw, [{ kind: 'buy-cola', signature: 'S1', slot: '0' }]]);
+}
+console.log('create facade resumed refusal keeps its details: ok');
 
 // A paid plan lists the steps the creation signs: CREATE and the first price apart when they do not fit one transaction together.
 {

@@ -90,7 +90,8 @@ export type StepToSign = { kind: StepKind; index: number; transaction: MimirBeta
 type PreparedStep = StepToSign & { prepared?: MimirBetaPreparedStep; remainingFirstPriceLamports?: bigint };
 export type SignStep = (step: StepToSign) => Promise<Uint8Array>;
 /** A landed step reports the commitment it was awaited at: `confirmed` for a `child-price` step (the index follows within its component window), else `finalized`. */
-export type StepEvent = { kind: StepKind; state: 'prepared' | 'signed' | 'sent' | 'expired'; signature?: string; index?: number; of?: number }
+/** `warnings` (prepared): the plan's pools not used, reduced security and a first price not checked before payment, once each. */
+export type StepEvent = { kind: StepKind; state: 'prepared' | 'signed' | 'sent' | 'expired'; signature?: string; index?: number; of?: number; warnings?: string[] }
   | { kind: StepKind; state: 'confirmed' | 'finalized'; signature: string; slot: bigint; index?: number; of?: number };
 /** `pending`: a step was sent but its outcome is unknown (RPC unreachable); call `planFeed` again later to resume. `signatures` holds every sent step (slot 0n: not confirmed). */
 export type FeedReceipt = { state: 'ready' | 'failed' | 'pending'; feed: string; signatures: { kind: StepKind; signature: string; slot: bigint; lastValidBlockHeight?: string; sentSlot?: string }[]; price: Price | null; error?: MimirError };
@@ -284,10 +285,13 @@ async function fresh<T>(run: () => Promise<T>, attempts = 6): Promise<T> {
 /** `typedError`, keeping a resume call's `after` on an error raised before any step was sent. */
 export const typed = (error: unknown, after?: CreateOptions['after']): never => {
   try { return typedError(error); } catch (e) {
-    throw Array.isArray(after) && after.length && e instanceof MimirError && !e.signatures ? Object.assign(new MimirError(e.code, e.message, e.retry, { hint: e.hint, cause: e.cause ?? e, signatures: after.filter((r) => r && typeof r === 'object').map((r) => ({ slot: '0', ...r, kind: r.kind as StepKind })) }),
+    throw Array.isArray(after) && after.length && e instanceof MimirError && !e.signatures ? Object.assign(withSignatures(e, after.filter((r) => r && typeof r === 'object').map((r) => ({ slot: '0', ...r, kind: r.kind as StepKind }))),
       'session' in e ? { session: (e as { session: unknown }).session } : {}) : e;
   }
 };
+/** `e` with `signatures`, its other fields kept. */
+export const withSignatures = (e: MimirError, signatures: NonNullable<MimirError['signatures']>) => new MimirError(e.code, e.message, e.retry, { name: e.name, hint: e.hint,
+  cause: e.cause ?? e, candidates: e.candidates, feeds: e.feeds, components: e.components, pools: e.pools, size: e.size, rows: e.rows, signatures });
 const typedError = (error: unknown): never => {
   if (error instanceof MimirError) throw error;
   if ((error as Error)?.name === 'SolanaError' || /fetch failed|HTTP error \(/.test(String((error as Error)?.message))) fail('RPC', String((error as Error)?.message ?? error), error, 'later');
@@ -451,7 +455,11 @@ const withRows = (c: Context, e: unknown) => {
     rows: c.pools.map((p, i) => ({ index: c.indexes[i]!, pool: p.pool, recipe: c.recipes[i]!, shareBps: c.mix.weightsBps[i]! })) });
 };
 /** A missing first-price verdict, named for the plan's warnings. */
-const unverified = (unchecked?: string) => unchecked ? [`first price not checked before payment: ${unchecked}`] : [];
+const NOT_CHECKED = 'first price not checked before payment: ';
+const unverified = (unchecked?: string) => unchecked ? [`${NOT_CHECKED}${unchecked}`] : [];
+/** The warnings shown before a signature and at completion: pools not used, reduced security, a first price not checked; once each. */
+export const shownWarnings = (warnings: readonly string[] = []) =>
+  [...new Set(warnings.filter((w) => w.startsWith('not used:') || w.startsWith('reduced security') || w.startsWith(NOT_CHECKED)))];
 
 /** Another creator took the planned variant since: the SDK would now build a different feed. */
 const samePlan = (plan: FeedPlan, feedId: string | undefined, feed = plan.feed) => {
@@ -499,7 +507,7 @@ async function prepareStepOnce(plan: FeedPlan, index: number): Promise<PreparedS
       return prepareCollateralPurchase({ cluster: 'mainnet-beta', rpc: c.rpc as never, authority: e.authority, collateralMint: e.mint,
       collateralTokenAccount: e.tokenAccount, decimals: e.decimals, shortfallRaw: e.shortfallRaw, draftHash: e.draftHash, observedBalanceRaw: e.balanceRaw,
       accountMissing: e.accountMissing, costs: e.fundingCosts!, firstPriceLamports: firstPriceCost(e.refreshRows ?? c.pools.length, e.maxRefreshFeeLamports ?? 0n), fingerprints: plan.feed, buildSwap: plan.args.buildSwap ?? jupiterSwapBuild(),
-      ...(plan.args.session ? { session: plan.args.session } : {}) }); }).catch(typed);
+      ...(plan.args.session ? { session: plan.args.session } : {}) }); }).catch((e: unknown) => typed(withRows(c, e)));
     const t = purchase.transaction;
     return { kind, index, transaction: t, review: { debitLamports: purchase.inputLamports + purchase.networkFeeLamports + purchase.ataRentLamports,
       networkFeeLamports: purchase.networkFeeLamports, writes: [], firstPrice: false, reviewHash: t.messageHash,
@@ -730,7 +738,7 @@ export function createFeed(plan: FeedPlan, opts: CreateOptions): Promise<FeedRec
 /** `after`: the signatures of an interrupted run (its receipt's or error's `signatures`); a COLA purchase that landed there is reused, never bought again. */
 export type CreateOptions = { sign: SignStep; onStep?: (event: StepEvent) => unknown; rpc?: string; wsUrl?: string; rebroadcastMs?: number;
   after?: readonly { kind: string; signature: string; lastValidBlockHeight?: string; sentSlot?: string }[] };
-type RunnablePlan = { feed: string; ticker: string; args: Endpoints & { payer: string }; steps: PlannedStep[] };
+type RunnablePlan = { feed: string; ticker: string; args: Endpoints & { payer: string }; steps: PlannedStep[]; warnings?: readonly string[] };
 /** @internal The shared sign/send/wait loop of `createFeed` and `createComposite`. */
 export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P, index: number) => Promise<PreparedStep>,
   opts: CreateOptions, [create, resume]: [string, string]): Promise<FeedReceipt> {
@@ -754,7 +762,8 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
         ...creationSteps(step.review.debitLamports, step.remainingFirstPriceLamports ?? step.review.networkFeeLamports, false));
       if (step.kind === 'create+price' && steps[i + 1]?.kind === 'first-price') steps.splice(i, 2, { kind: step.kind, costLamports: step.review.debitLamports });
       const at = { index: i + 1, of: steps.length };
-      await opts.onStep?.({ kind: step.kind, state: 'prepared', ...at });
+      const shown = shownWarnings(plan.warnings);
+      await opts.onStep?.({ kind: step.kind, state: 'prepared', ...at, ...(shown.length ? { warnings: shown } : {}) });
       const sentSlot = step.kind === 'buy-cola' ? await Promise.resolve().then(() => rpc.getSlot({ commitment: 'confirmed' }).send()).then(String, () => undefined) : undefined;
       const signed = await opts.sign(step);
       const { admission, signature } = await admitSigned(step.transaction, plan.args.payer, signed);

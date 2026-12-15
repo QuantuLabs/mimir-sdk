@@ -52,12 +52,12 @@ All fees are set on chain by the protocol admin and read at each creation, so th
 | `weights` | With `pools`, one integer from 1 to 10,000 per listed pool, in the order of `pools`, its weight in the price; a pool left out takes its weight with it. A mix that never publishes is refused with `CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT`, each pool's share in `rows`. Default: equal, or, when equal weights would not always publish a mix of spot and bounded, sampled or current-point pools, weights that give the latter more than half (named in `warnings`). The program keeps one pool per correlation domain: its first sampled or current-point pool when it has one. |
 | `require` | `"market-grade"` or `{ minScore }`: refuse a weaker pool set (`NO_POOL`) |
 | `variant` | `"new"`: create another feed even if the token has one |
-| `onStep` | Awaited progress events. `prepared` means « approve step `index` of `of` in your wallet ». |
+| `onStep` | Awaited progress events. `prepared` means « approve step `index` of `of` in your wallet »; its `warnings` name the pools not used, a reduced security and a first price not checked before payment. |
 | `after` | Resume an interrupted creation ([below](#resume-after-an-interruption)) |
 | `dryRun` | Return the plan and cost; send nothing. Needs no wallet. |
 | `skipSend`, `payer`, `resume`, `signed` | [Server + browser split](#server--browser-build-on-the-server-sign-in-the-browser) |
 
-The result is `{ state: "ready", ticker, feed, price, signatures, cost }`: `price` as in [Read a price](../README.md#read-a-price), `signatures` each step's `{ kind, signature, slot }`, `cost` what the wallet spent, `{ sol, lamports }` (`"0"` in the server + browser split, which does not track it).
+The result is `{ state: "ready", ticker, feed, price, signatures, cost }`: `price` as in [Read a price](../README.md#read-a-price), `signatures` each step's `{ kind, signature, slot }`, `cost` what the wallet spent, `{ sol, lamports }` (`"0"` in the server + browser split, which does not track it). `warnings`, when present, repeats the same three: pools not used, reduced security, a first price not checked before payment.
 
 Display name, image and categories are managed in the [Mimir App](https://app.mimirfeeds.io).
 

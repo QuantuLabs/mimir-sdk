@@ -405,7 +405,7 @@ export class Mimir {
         } });
       const signatures = receipt.signatures;
       if (receipt.state === "ready" && receipt.price) {
-        const reduced = p.warnings.filter((w) => w.startsWith("not used:") || w.startsWith("reduced security"));
+        const reduced = (await facade()).shownWarnings(p.warnings);
         return { state: "ready", ticker: p.ticker, feed: p.feed, price: (await this.#toUsdc([receipt.price]))[0]!, signatures,
           cost: { sol: SOL(reviewed), lamports: reviewed, ...(maxRefreshFeeLamports > 0n ? { maxRefreshFeeLamports } : {}) },
           ...(reduced.length ? { warnings: reduced } : {}) };

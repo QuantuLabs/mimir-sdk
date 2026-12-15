@@ -1,7 +1,7 @@
 import { mimirToken2022MintTransferFeeBps } from "../token2022Clmm.js";
 import type { Address } from "@solana/kit";
 import { addressBytes, utf8 } from "../beta/bytes.js";
-import { betaError } from "../beta/errors.js";
+import { betaError, MimirBetaError } from "../beta/errors.js";
 import { buildMimirBetaClassicSourceArtifacts, computeMimirBetaClassicPlanHash, deriveMimirBetaFeedPdas, deriveMimirBetaPda,
   encodeMimirBetaClassicInitArgs, encodeMimirBetaTicker, type MimirBetaCompactSourceArgs, type MimirBetaPhysicalAccountFact } from "../beta/abi.js";
 import { encodeMimirFusedDescriptor, MIMIR_FUSED_TEMPORAL_MODULE_LENGTH, type MimirFusedRecipe } from "../beta/compositeExecution.js";
@@ -22,7 +22,7 @@ import { assertMimirClassicDammRecipePolicy, assertMimirClassicIntervalGeneratio
   mimirClassicDualAdmitted, mimirClassicIntervalPins, mimirClassicIntervalRow, mimirClassicNativeAdmitted, mimirClassicNativeRowReadiness, mimirClassicNativeTail,
   MimirClassicNativeNotReadyError, mimirDlmmPointAdmitted,
   mimirDlmmPointPreflight, mimirDlmmPointTemporal, type MimirClassicRowRecipe } from "../beta/live.js";
-import { assertMimirClassicConverterAdmitted, assertMimirV1MixedMajorityPossible, mimirClassicRow } from "../beta/classicExecution.js";
+import { assertMimirClassicConverterAdmitted, assertMimirV1MixedMajorityPossible, mimirClassicRow, mimirV1NormalizedWeights } from "../beta/classicExecution.js";
 import { MIMIR_NATIVE_CLOCK_ADDRESS, mimirExecutableGenerationPins } from "../internal/nativeMonoRefreshCore.js";
 import { conservativeMintOracleSourceConfigFloor } from "../math.js";
 import { mimirOrcaAdaptive, mimirOrcaAdmissionOracle } from "../beta/capture.js";
@@ -360,5 +360,9 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
   const sealedPolicy = { policy, widenedBy: sealed?.widenedBy ?? [], classicRefreshFeeLamports };
   /** Row `i` alone: the CREATE of a one-row definition with the same descriptor, recipe, floors and policy caps. */
   const row = async (i: number) => ({ ...sealedPolicy, ...await create(i) });
-  return { ...sealedPolicy, row, ...await create() };
+  const shares = mimirV1NormalizedWeights(a.weights ?? pools.map(() => 1));
+  return { ...sealedPolicy, row, ...await create().catch((e: unknown) => {
+    throw e instanceof MimirBetaError && e.code === "CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT"
+      ? Object.assign(e, { details: { ...e.details, rows: pools.map((p, i) => ({ index: i, pool: p.pool, recipe: recipes[i]!, shareBps: shares[i]! })) } }) : e;
+  }) };
 }

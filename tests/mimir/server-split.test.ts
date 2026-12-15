@@ -9,7 +9,7 @@ import type { MimirError } from '../../src/easy/price.js';
 
 const kp = Keypair.fromSeed(new Uint8Array(32).fill(9)), PAYER = kp.publicKey.toBase58(), FEED = 'Feed111111111111111111111111111111111111111';
 const landed = new Map<string, number>(), wires = new Map<string, string>(), sends: string[] = [];
-let groups = 0, prepareFails = false;
+let groups = 0, prepareFails: boolean | Error = false, planWarnings: string[] = [];
 const confirmedOnly = new Set<string>();
 let ledgerFrom = 0n, readFails = false, created = false, unpriced = false, nonFused = false, pendingOnce: boolean | 'throw' | 'expired' = false;
 let simulated: unknown = { err: null }, landedFailed = false;
@@ -32,8 +32,8 @@ mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { named
     if (pendingOnce) { const t = pendingOnce; pendingOnce = false; if (t === 'throw') throw new Error('Node is behind'); if (t === 'expired') { landed.delete(signature); return { outcome: 'expired' }; } return { outcome: 'timeout' }; } return { outcome: 'confirmed', slot: 5n }; },
   prepareFeed: async (args: Facade.FeedArgs) => { const steps = groups ? [...Array.from({ length: groups }, () => ({ kind: 'child-price', costLamports: 1n })), { kind: 'first-price', costLamports: 1n }]
     : unpriced && !created ? [{ kind: 'first-price', costLamports: 1n }] : [{ kind: 'buy-cola', costLamports: 1n }, { kind: 'create+price', costLamports: 2n }];
-    return { kind: 'feed', args, feed: FEED, feedId: FEED, ticker: args.ticker, pools: [], steps, prompts: steps.length, totalLamports: 3n, warnings: [], tariffColaRaw: 0n, tariffCola: '0' }; },
-  prepareStep: async (plan: Facade.FeedPlan, i: number) => prepareFails ? Promise.reject(new (await import('../../src/easy/error.js')).MimirError('RPC', 'down', 'later')) : ({ kind: nonFused && plan.steps[i]!.kind === 'create+price' ? 'create' : plan.steps[i]!.kind, index: i, transaction: await tx(plan.steps[i]!.kind === 'buy-cola' ? 1 : plan.steps[i]!.kind === 'first-price' ? 4 : 2),
+    return { kind: 'feed', args, feed: FEED, feedId: FEED, ticker: args.ticker, pools: [], steps, prompts: steps.length, totalLamports: 3n, warnings: [...planWarnings], tariffColaRaw: 0n, tariffCola: '0' }; },
+  prepareStep: async (plan: Facade.FeedPlan, i: number) => prepareFails ? Promise.reject(prepareFails === true ? new (await import('../../src/easy/error.js')).MimirError('RPC', 'down', 'later') : prepareFails) : ({ kind: nonFused && plan.steps[i]!.kind === 'create+price' ? 'create' : plan.steps[i]!.kind, index: i, transaction: await tx(plan.steps[i]!.kind === 'buy-cola' ? 1 : plan.steps[i]!.kind === 'first-price' ? 4 : 2),
     review: { debitLamports: 1_000_000n, networkFeeLamports: 5_000n, writes: [], firstPrice: plan.steps[i]!.kind !== 'buy-cola', reviewHash: 'h', simulation: {} } }) } });
 const { Mimir } = await import('../../src/mimir.js');
 const server = new Mimir({ rpc: 'http://127.0.0.1:1/?api-key=SEKRET' }), browser = new Mimir({ wallet: kp });
@@ -154,12 +154,27 @@ const failed = await post({ mint: WIF_MINT, skipSend: true, payer: browser.addre
 assert.deepEqual([failed.code, failed.signatures?.map((s) => s.kind)], ['RPC', ['create']], 'an error hands back no child-price receipt');
 const bare = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, after: [kid] }).catch((e: MimirError) => e) as MimirError;
 assert.deepEqual([bare.code, bare.signatures], ['RPC', []], 'an error with only child-price receipts hands back an empty list');
+const { MimirError: Refusal } = await import('../../src/easy/error.js');
+const named = { components: ['C1'], pools: ['P1'], size: { keys: 66, bytes: null, maxKeys: 64, maxBytes: 4096 }, rows: [{ index: 0, pool: 'P1', recipe: 'default', shareBps: 10_000 }] };
+prepareFails = new Refusal('TRANSACTION_TOO_LARGE', 'too large', 'never', named);
+const sized = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, after: [kid, { kind: 'create', signature: 'made2', slot: '4' }] }).catch((e: MimirError) => e) as MimirError;
+assert.deepEqual([sized.code, sized.retry, sized.components, sized.pools, sized.size, sized.rows, sized.signatures?.map((s) => s.kind)],
+  ['TRANSACTION_TOO_LARGE', 'never', named.components, named.pools, named.size, named.rows, ['create']], 'a refusal after a landed step keeps what it names');
 prepareFails = false;
 const one = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, after: [kid] }), signedKid = await browser.sign(one.step);
 const sent = (await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: one, signed: signedKid })).after.at(-1);
 const twice = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...one, after: [kid, sent] }, signed: signedKid });
 assert.deepEqual([twice.step.kind, twice.after.filter((r: { signature: string }) => r.signature === sent.signature).length], ['first-price', 1], 'a submitted receipt already in after counts once');
 groups = 0; unpriced = false;
+// The reviewed warnings reach every later step of the same feed and the result, once each; the no-verdict warning is shown too.
+sends.length = 0; landed.clear(); wires.clear(); created = false;
+const skipped = 'not used: P2 (Orca Whirlpool): no liquidity now', unchecked = 'first price not checked before payment: no COLA holder to lend';
+planWarnings = [skipped, unchecked, 'totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount'];
+const warned = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address });
+planWarnings = [];
+const nextStep = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: warned, signed: await browser.sign(warned.step) });
+const result = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: nextStep, signed: await browser.sign(nextStep.step) });
+assert.deepEqual([warned.warnings, nextStep.step.kind, nextStep.warnings, result.state, result.warnings], [[skipped, unchecked], 'create+price', [skipped, unchecked], 'ready', [skipped, unchecked]]);
 // A refusal on the first call (no receipt yet) leaves as thrown: an existing feed keeps its `feeds`.
 created = true;
 const exists = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address }).catch((e: MimirError) => e) as MimirError;
