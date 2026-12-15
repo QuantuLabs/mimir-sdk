@@ -1199,6 +1199,11 @@ assert.equal(failed, 0, `${failed} R2 checks failed`);
   await assert.rejects(startSession(choosing([B, B]) as never, "feed", approved(previewA) as never),
     (e: MimirError) => e.code === "REVIEW_CHANGED" && e.message.includes("the plan selects pools B instead of A; nothing was funded"));
   assert.deepEqual([s.fundCalls - funds, s.landed], [0, []]);
+  // A plan that does not list its steps is compared all the same.
+  const stepless = (h: { plan: (...a: never[]) => Promise<object> }) => ({ ...h, plan: async (...a: never[]) => ({ ...await h.plan(...a), steps: undefined }) });
+  reset(); funds = s.fundCalls;
+  await assert.rejects(startSession(stepless(choosing([B, B])) as never, "feed", approved(previewA) as never), (e: MimirError) => e.code === "REVIEW_CHANGED");
+  assert.equal(s.fundCalls - funds, 0);
   reset();
   const previewB = await previewSession(choosing([A, B]) as never, "feed", { mint: "M" });
   assert.equal((await startSession(choosing([A, B]) as never, "feed", approved(previewB) as never)).state, "ready");

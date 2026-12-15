@@ -345,7 +345,7 @@ function selectionOf(p: unknown): NonNullable<Selection> {
  *  recipes' own fallback to spot (approved apart, `reducedSecurity`). */
 function sameSelection(rec: SessionRecord, plan: Plan) {
   const shown = rec.sessionApproval?.selection;
-  if (!shown || !plan.steps?.some((x) => x.kind === "create" || x.kind === "create+price")) return;
+  if (!shown || plan.steps?.every((x) => x.kind !== "create" && x.kind !== "create+price")) return;
   const got = selectionOf(plan), text = (xs?: readonly string[]) => xs?.length ? xs.join(", ") : "none";
   const sorted = (xs?: readonly string[]) => JSON.stringify(Array.isArray(xs) ? [...xs].sort() : []);
   const pairs = (x: NonNullable<Selection>) => sorted(x.pools?.map((pool, i) => `${pool} ${x.recipe?.[i]}`));
