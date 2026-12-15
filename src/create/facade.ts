@@ -895,7 +895,7 @@ async function prepareCompositeRaw(plan: CompositePlan, index: number): Promise<
   const c = await compositeContext(plan.args), kind = plan.steps[index]!.kind;
   const same = (feed: string | undefined) => { if (feed !== plan.feed) fail('PLAN_STALE', `${plan.ticker}: the planned composite ${plan.feed} changed; plan again`); };
   /** A paid step the payer can fund is not returned from a plan whose components got no verdict. */
-  const verified = () => { if (plan.unchecked) fail('PLAN_STALE', `${plan.ticker}: its components could not be simulated when planned (${plan.unchecked}); plan again. Nothing was sent.`); };
+  const verified = () => { if (plan.unchecked) fail('PLAN_STALE', `${plan.ticker}: its components could not be simulated when planned (${plan.unchecked}); plan again`); };
   if (kind === 'buy-cola') {
     const purchase = await fresh(async () => {
       const e = await compositeFunding(c);

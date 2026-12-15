@@ -136,7 +136,7 @@ simErr = 'AccountNotFound';
   assert.deepEqual([p.unchecked, p.steps.slice(0, 2).map((s) => s.kind)], ['"AccountNotFound"', ['buy-cola', 'create']]);
   await assert.rejects(prepareComposite(p, 0), (e: { code?: string }) => e.code === 'INSUFFICIENT_SOL');
   simErr = null;
-  const stale = (e: { code?: string; message: string }) => e.code === 'PLAN_STALE' && /could not be simulated when planned \("AccountNotFound"\); plan again/.test(e.message);
+  const stale = (e: { code?: string; message: string }) => e.code === 'PLAN_STALE' && /could not be simulated when planned \("AccountNotFound"\); plan again$/.test(e.message);
   await assert.rejects(prepareComposite(p, 0), stale);
   rootReady = true;
   await assert.rejects(prepareComposite(p, 1), stale);
