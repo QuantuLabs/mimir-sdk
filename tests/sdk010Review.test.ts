@@ -111,16 +111,17 @@ const fee = (r: { debitSol: string; networkFeeSol: string }) => Math.round((Numb
   }
 }
 
-// M-2: the skipSend step carries the « reduced security » label.
+// M-2: the skipSend step carries the « reduced security » label and the listed pools it does not use.
 {
   const t = await tx(93);
   const { serverStep } = await import("../src/split.js");
   const warning = "reduced security: the native price of Meteora DLMM cannot publish a Fresh first price now (...); the feed is created as spot";
-  const plan = { kind: "feed", feed: "Feed111111111111111111111111111111111111111", steps: [{ kind: "create+price", costLamports: 1n }], warnings: ["other", warning] };
+  const notUsed = "not used: CNTP…nMue (Orca Whirlpool): Mimir reads Token-2022 tokens only from Raydium CLMM, Meteora DLMM and PumpSwap pools";
+  const plan = { kind: "feed", feed: "Feed111111111111111111111111111111111111111", steps: [{ kind: "create+price", costLamports: 1n }], warnings: ["other", notUsed, warning] };
   const out = await serverStep({ args: {}, payer, rpcUrl: "http://rpc", rebroadcastMs: 1, plan: async () => plan as never, bound: async () => false, toUsdc: async (p) => p as never,
     prepare: async () => ({ kind: "create+price", transaction: t, review: { debitLamports: 1n, networkFeeLamports: 1n, firstPrice: true, reviewHash: t.messageHash } }) as never });
   assert.equal(out.state, "sign");
-  assert.deepEqual(out.warnings, [warning]);
+  assert.deepEqual(out.warnings, [notUsed, warning]);
 }
 
 // L-3: the window-refusal helper reads hBYr by default.

@@ -12,6 +12,7 @@ import { mock } from 'node:test';
 import { prepareReview as tightReview } from '../../src/create/review.js';
 import * as Definition from '../../src/v1/definition.js';
 import * as Decoders from '../../src/v1/decoders.js';
+import * as K from '../../src/v1/layout/classic.js';
 import * as Reconciliation from '../../src/beta/reconciliation.js';
 import { fixtureAddress, makeBetaCaptureFixture } from '../fixtures/betaCaptureFixtures.js';
 import { withReadyNativeHistory } from '../fixtures/nativeReadyHistory.js';
@@ -198,6 +199,16 @@ it('a snapshot child the index cannot read is refused by name before any pool is
     components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) } as never).then(() => null, (e: Error) => e).finally(() => { seen.rows = undefined; });
   expect(feeds.some((feed) => error?.message.includes(`${feed} cannot be read through its published price: it publishes in ${USDC_QUOTE_MINT}, not the index quote ${SOL}`))).toBe(true);
   expect(asked).not.toContain(cola);
+  const named = (error as BetaError | null)?.details?.components ?? [];
+  expect([(error as BetaError | null)?.code, named.length, feeds.includes(named[0] as Address), !!error?.message.includes(`${named[0]} cannot be read`)])
+    .toEqual(['COMPOSITE_CHILD_MULTI_ROW', 1, true, true]);
+  // A legacy source-flag-2 child is refused with its address too.
+  const sealed = store.get(feeds[1]!)!.data.slice(), src = Decoders.decodeV1ClassicFeed(sealed, feeds[1]!).rows[0]!.source;
+  new DataView(sealed.buffer).setUint32(Buffer.from(sealed).indexOf(Buffer.from(src)) + K.SRC_OFFSET_FLAGS, 2, true);
+  store.set(feeds[1]!, { ...store.get(feeds[1]!)!, data: sealed });
+  const legacy = await draftV1Composite(deps(rpc), { authority: payer, ticker: 'PAIR', quoteMint: USDC_QUOTE_MINT, displayName: '', policy: compositePolicy,
+    components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) } as never).then(() => null, (e: BetaError) => e);
+  expect([legacy?.code, legacy?.details?.components, legacy?.message.includes('legacy source-flag-2')]).toEqual(['INVALID_ARGUMENT', [feeds[1]], true]);
 });
 
 const SOL = 'So11111111111111111111111111111111111111112' as Address;

@@ -19,12 +19,13 @@ import {
 /** A shape whose single creation transaction exceeds Transaction v1 (4,096 B or 64 keys). `remove`: of `pools` given, the one whose removal shrinks it most, and the size without it. */
 export class MimirV1CreationTooLargeError extends MimirBetaError {
   constructor(readonly bytes: number | undefined, readonly keys: number,
-    readonly remove?: Readonly<{ pools: number; pool: string; venue: string; bytes?: number; keys: number }>) {
+    readonly remove?: Readonly<{ pools: number; pool: string; venue: string; bytes?: number; keys: number; address?: string }>) {
     const size = (b: number | undefined, k: number) => `${b === undefined ? "" : `${b} bytes and `}${k} accounts`;
     super("CREATION_TOO_LARGE", remove
       ? `${remove.pools} pools need a creation transaction of ${size(bytes, keys)}; one transaction allows ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} bytes and ${MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS} accounts. `
         + `Remove the ${remove.venue} pool ${remove.pool} first: it adds the most (without it, ${size(remove.bytes, remove.keys)})`
-      : `V1 creation transaction is ${bytes ?? "unserializable"} B / ${keys} keys; Transaction v1 allows ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} B / ${MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS} keys`);
+      : `V1 creation transaction is ${bytes ?? "unserializable"} B / ${keys} keys; Transaction v1 allows ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} B / ${MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS} keys`,
+      undefined, { size: { keys, bytes: bytes ?? null, maxKeys: MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS, maxBytes: MIMIR_BETA_TRANSACTION_V1_MAX_BYTES }, ...(remove ? { pools: [remove.address ?? remove.pool] } : {}) });
     this.name = "MimirV1CreationTooLargeError";
   }
 }

@@ -11,7 +11,7 @@ export type MimirErrorCode =
   | "TICKER_TAKEN" | "UNPRICEABLE" | "INSUFFICIENT_SOL" | "SWAP_UNAVAILABLE" | "REVIEW_CHANGED" | "NOT_SUPPORTED"
   | "NO_WALLET" | "WALLET_UNSUPPORTED" | "WALLET_REJECTED" | "TOKEN_AMBIGUOUS" | "FEED_EXISTS" | "NO_POOL" | "PENDING" | "INSUFFICIENT_COLA"
   | "RATE_LIMITED" | "CAPACITY" | "UPSTREAM_UNAVAILABLE" | "COMPOSITE_CHILD_MULTI_ROW"
-  | "CLASSIC_NATIVE_NOT_READY" | "CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT" | "SESSION_UNAVAILABLE" | "SESSION_REFUNDED";
+  | "CLASSIC_NATIVE_NOT_READY" | "CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT" | "SESSION_UNAVAILABLE" | "SESSION_REFUNDED" | "TRANSACTION_TOO_LARGE" | "CREATION_TOO_LARGE";
 
 /** What to do next: retry now (rebuild from fresh reads), after an in-tx refresh, later, or never. */
 export type MimirRetry = "now" | "after-refresh" | "later" | "never";
@@ -46,9 +46,12 @@ const CODE_HINTS: Partial<Record<MimirErrorCode, (message: string) => string>> =
   UPSTREAM_UNAVAILABLE: () => "Retry later, or read on chain with your own { rpc }.",
   CLASSIC_NATIVE_NOT_READY: () => "Wait for the pool's native price history to recover. DLMM can need 240 seconds of connected history. One swap may not be enough.",
   CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT: () => "Pass the weights the message gives, remove the spot-priced pools, or price every pool the same way: all spot, or all bounded or current point.",
+  TRANSACTION_TOO_LARGE: () => "Remove the component or pool the error names (components, pools), or pick pools on fewer accounts.",
+  CREATION_TOO_LARGE: () => "Remove the pool the error names (pools), or pick pools on fewer accounts.",
 };
 
-const SDK_CODES: Partial<Record<MimirErrorCode, MimirRetry>> = { CLASSIC_NATIVE_NOT_READY: "later", CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT: "never" };
+const SDK_CODES: Partial<Record<MimirErrorCode, MimirRetry>> = { CLASSIC_NATIVE_NOT_READY: "later", CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT: "never",
+  TRANSACTION_TOO_LARGE: "never", CREATION_TOO_LARGE: "never", COMPOSITE_CHILD_MULTI_ROW: "never" };
 /** @internal The message of any thrown value: a raw RPC error object is shown as JSON, never `[object Object]`. */
 export const messageOf = (error: unknown): string => {
   const m = (error as Error)?.message ?? error;
@@ -67,7 +70,7 @@ export const plainError = (error: unknown, message: string): MimirError | null =
 export const sdkCodeError = (error: unknown): MimirError | null => {
   const code = (error as { code?: unknown })?.code as MimirErrorCode;
   const retry = typeof code === "string" ? SDK_CODES[code] : undefined;
-  return retry ? new MimirError(code, String((error as Error).message ?? error), retry, { cause: error }) : null;
+  return retry ? new MimirError(code, String((error as Error).message ?? error).replace(`${code}:`, ""), retry, { cause: error, ...(error as { details?: object }).details }) : null;
 };
 
 /** Every error the easy API throws. `code` is a Mimir program error number or an SDK code. */
@@ -82,12 +85,21 @@ export class MimirError extends Error {
   readonly signatures?: StepReceiptJson[];
   /** Session route: the session wallet's address; `resumeSessions()` finishes or refunds it. */
   readonly session?: string;
+  /** An index refusing some of its components (`COMPOSITE_CHILD_MULTI_ROW`, a size code, `INVALID_INPUT`): their feed addresses. */
+  readonly components?: readonly string[];
+  /** A classic feed too large to create (`CREATION_TOO_LARGE`): the pool to remove first. */
+  readonly pools?: readonly string[];
+  /** `TRANSACTION_TOO_LARGE`, `CREATION_TOO_LARGE`: the measured accounts and bytes (`bytes` null when the accounts alone exceed the limit), and the limits. */
+  readonly size?: Readonly<{ keys: number; bytes: number | null; maxKeys: number; maxBytes: number }>;
+  /** `CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT`: every pool of the refused mix, by its index in the listed pools, with its recipe and its share of the weight in bps. */
+  readonly rows?: readonly Readonly<{ index: number; pool: string; recipe: string; shareBps: number }>[];
   constructor(readonly code: number | MimirErrorCode, message: string, readonly retry: MimirRetry,
-    options?: { name?: string; hint?: string; cause?: unknown; candidates?: MimirError["candidates"]; feeds?: MimirError["feeds"]; signatures?: MimirError["signatures"] }) {
+    options?: { name?: string; hint?: string; cause?: unknown; candidates?: MimirError["candidates"]; feeds?: MimirError["feeds"]; signatures?: MimirError["signatures"];
+      components?: MimirError["components"]; pools?: MimirError["pools"]; size?: MimirError["size"]; rows?: MimirError["rows"] }) {
     super(message, { cause: options?.cause });
     this.name = options?.name ?? String(code);
     this.hint = options?.hint ?? (typeof code === "string" ? CODE_HINTS[code]?.(message) : undefined) ?? HINTS[retry];
-    for (const k of ["candidates", "feeds", "signatures"] as const) if (options?.[k]) Object.defineProperty(this, k, { value: options[k], enumerable: true });
+    for (const k of ["candidates", "feeds", "signatures", "components", "pools", "size", "rows"] as const) if (options?.[k]) Object.defineProperty(this, k, { value: options[k], enumerable: true });
   }
 
   /**

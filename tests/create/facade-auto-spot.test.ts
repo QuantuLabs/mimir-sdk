@@ -9,7 +9,9 @@ import { SOL_MINT } from '../mimir/fixtures.js';
 
 const mint = bytesAddress(new Uint8Array(32).fill(1)), pool = bytesAddress(new Uint8Array(32).fill(2)), payer = bytesAddress(new Uint8Array(32).fill(3));
 const data = Buffer.alloc(82, 1).toString('base64');
-mock.method(globalThis, 'fetch', async (_url: unknown, init: { body: string }) => {
+const urls: string[] = [];
+mock.method(globalThis, 'fetch', async (url: unknown, init: { body: string }) => {
+  urls.push(String(url));
   const { id, method } = JSON.parse(init.body);
   assert.ok(['getAccountInfo', 'getMultipleAccounts'].includes(method), method);
   const value = method === 'getAccountInfo' ? null : [mint, pool].map(() => ({ data: [data, 'base64'], owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' }));
@@ -81,3 +83,16 @@ for (const input of inputs) {
   assert.ok(!step.warnings?.some((w) => w.startsWith('reduced security')));
   await assert.rejects(mimir.createFeed({ ...input, recipe: 'native-bounded' }), { code: 'CLASSIC_NATIVE_NOT_READY' });
 }
+
+// A re-plan from a plan's own args keeps its RPC through the native fallback to spot.
+{
+  adapterType = 2; late = true; attempts.length = 0;
+  const { prepareFeed } = await import('../../src/create/facade.js');
+  const custom = 'http://127.0.0.1:7/';
+  const plan = await prepareFeed({ payer, ticker: 'ABC', baseMint: mint, quote: 'USDC', pools: [pool], rpc: custom });
+  urls.length = 0;
+  const again = await prepareFeed(plan.args);
+  assert.deepEqual([attempts, again.warnings.some((w) => w.startsWith('reduced security'))], [['native-bounded', 'native-bounded', 'default'], true]);
+  assert.deepEqual([...new Set(urls)], [custom]);
+}
+console.log('auto spot keeps endpoints: ok');

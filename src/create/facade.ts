@@ -173,7 +173,9 @@ async function limited<T>(send: () => Promise<T>): Promise<T> {
   }
 }
 type Context = { rpc: Rpc; rpcUrl: string; deps: V1CreationDependencies; base: Parameters<typeof prepareV1SimpleFeed>[1]; pools: MimirBetaEligiblePool[]; recipes: Recipe[];
-  mix: PoolMix; autoWeights?: number[]; statuses: PoolStatus[] };
+  mix: PoolMix; autoWeights?: number[]; weights?: number[]; statuses: PoolStatus[];
+  /** Each pool's index in the listed pools. */
+  indexes: number[] };
 
 /** The plan carries no RPC URL (it may hold a key): it stays here, bound to the plan's args. */
 type Endpoints = { rpc?: string; wsUrl?: string; api?: string };
@@ -184,14 +186,17 @@ function planArgs<A extends Endpoints>(args: A, extra: Partial<A>): A {
   endpoints.set(out, { ...bound, ...(rpc ? { rpc } : {}), ...(wsUrl ? { wsUrl } : {}), ...(api ? { api } : {}) });
   return out;
 }
-/** Tickers are case-insensitive like `getPrice`: upper-cased, keeping the args' bound endpoints. */
-const tickerCase = /^[a-z0-9]{1,12}$/i;
-function upperTickers<A extends Endpoints & { ticker: string; components?: CompositeComponent[] }>(args: A): A {
-  const out = { ...args, ticker: typeof args.ticker === 'string' ? args.ticker.toUpperCase() : args.ticker,
-    ...(Array.isArray(args.components) ? { components: args.components.map((c) => typeof c?.feed === 'string' && tickerCase.test(c.feed) ? { ...c, feed: c.feed.toUpperCase() } : c) } : {}) };
+/** `out`, bound to the endpoints of `args`. */
+function withEndpoints<A extends object>(args: object, out: A): A {
   const bound = endpoints.get(args);
   if (bound) endpoints.set(out, bound);
   return out;
+}
+/** Tickers are case-insensitive like `getPrice`: upper-cased, keeping the args' bound endpoints. */
+const tickerCase = /^[a-z0-9]{1,12}$/i;
+function upperTickers<A extends Endpoints & { ticker: string; components?: CompositeComponent[] }>(args: A): A {
+  return withEndpoints(args, { ...args, ticker: typeof args.ticker === 'string' ? args.ticker.toUpperCase() : args.ticker,
+    ...(Array.isArray(args.components) ? { components: args.components.map((c) => typeof c?.feed === 'string' && tickerCase.test(c.feed) ? { ...c, feed: c.feed.toUpperCase() } : c) } : {}) });
 }
 
 const rowVectorsOf = (rpcUrl: string): V1CreationDependencies['rowVectors'] => async (rows, memberships, opts) => {
@@ -212,8 +217,10 @@ async function context(args: FeedArgs): Promise<Context> {
   const eligible = await fresh(() => { statuses.length = 0; return resolveEligiblePoolsSplit(rpc as never, args.baseMint as Address, quoteMint, found.wanted as Address[], statuses); }, 10);
   statuses.push(...found.statuses);
   const usable = plannedPools(eligible, statuses, !!args.pools, `${args.baseMint}/${args.quote}`), pools = args.pools ? usable : usable.slice(0, 1);
-  const chosen = selectedRecipes(pools, args.recipe);
-  if (chosen.length !== pools.length) fail('INVALID_INPUT', 'Provide one recipe for all pools or one recipe per pool.');
+  // Positional arrays follow the listed pools: each kept pool takes its own entry.
+  const listed = args.pools ?? pools.map((p) => p.pool), at = pools.map((p) => listed.indexOf(p.pool));
+  if (Array.isArray(args.recipe) && args.recipe.length !== listed.length) fail('INVALID_INPUT', `Provide one recipe for all pools or one recipe per listed pool, ${listed.length} here.`);
+  const chosen = selectedRecipes(pools, Array.isArray(args.recipe) ? at.map((i) => args.recipe![i] as Recipe) : args.recipe);
   const bad = chosen.find((r) => INTERVAL.includes(r));
   if (bad) fail('NOT_SUPPORTED', `${bad}: interval recipes are not supported yet in @quantulabs/mimir-sdk/create; use default, native-bounded or current-point`);
   if (args.require) {
@@ -224,19 +231,20 @@ async function context(args: FeedArgs): Promise<Context> {
       args.spotMeetsRequire = !!scoreRecipes(pools, undefined, scoring);
     }
   }
-  if (args.weights !== undefined && (!Array.isArray(args.weights) || args.weights.length !== pools.length || args.weights.some((w) => !Number.isInteger(w) || w < 1 || w > 10_000))) {
-    fail('INVALID_INPUT', `weights takes one integer from 1 to 10000 per pool, ${pools.length} here`);
+  if (args.weights !== undefined && (!Array.isArray(args.weights) || args.weights.length !== listed.length || args.weights.some((w) => !Number.isInteger(w) || w < 1 || w > 10_000))) {
+    fail('INVALID_INPUT', `weights takes one integer from 1 to 10000 per listed pool, ${listed.length} here`);
   }
+  const given = args.weights && at.map((i) => args.weights![i]!);
   const { mimirV1SetWeights, mimirV1SetMix } = await import('./recommend.js');
-  const equal = pools.map(() => Math.ceil(10_000 / pools.length)), auto = args.weights ? null : mimirV1SetWeights(pools, chosen);
-  const autoWeights = auto?.some((w, i) => w !== equal[i]) ? auto : undefined, weights = args.weights ?? autoWeights;
+  const equal = pools.map(() => Math.ceil(10_000 / pools.length)), auto = given ? null : mimirV1SetWeights(pools, chosen);
+  const autoWeights = auto?.some((w, i) => w !== equal[i]) ? auto : undefined, weights = given ?? autoWeights;
   const recipes = chosen.map((r) => r === 'default' ? null : r as MimirClassicRowRecipe);
   const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, rowVectors: rowVectorsOf(rpcUrl), isTransportError } as unknown as V1CreationDependencies;
   const [ata] = await findMimirV1AssociatedTokenAddress(authority, MIMIR_MAINNET_COLLATERAL_MINT);
   const base = { authority, ticker: args.ticker, baseMint: args.baseMint as Address, quoteMint, pools, policy: MIMIR_MAINNET_CLASSIC_POLICY,
     identity: { asset: authority, agentUri: '' } as never, creatorCollateralTokenAccount: ata, variant: 'new' as const, ...(args.mediaMemoSha ? { mediaMemoSha: args.mediaMemoSha } : {}),
     ...(recipes.some((r) => r !== null) ? { recipes } : {}), ...(weights ? { weights } : {}), ...(quoteMint === SOL_QUOTE_MINT ? { solConversionSourceConfig: MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG } : {}) };
-  return { rpc, rpcUrl, deps, base: base as never, pools, recipes: chosen, mix: mimirV1SetMix(pools, chosen, weights ?? equal), ...(autoWeights ? { autoWeights } : {}), statuses };
+  return { rpc, rpcUrl, deps, base: base as never, pools, recipes: chosen, mix: mimirV1SetMix(pools, chosen, weights ?? equal), ...(autoWeights ? { autoWeights } : {}), ...(given ? { weights: given } : {}), statuses, indexes: at };
 }
 
 const TOKEN_PROGRAMS = ['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'];
@@ -287,10 +295,12 @@ const typedError = (error: unknown): never => {
     throw new MimirError('UNPRICEABLE', error.message.replace(/^DLMM_POINT_UNQUALIFIED:/, ''), 'later', { cause: error,
       hint: 'The pool cannot publish a current point now (market state): retry later, or pass recipe: "native-bounded" or "default".' });
   }
-  if (error instanceof MimirBetaError && (error.code === 'CREATION_TOO_LARGE' || error.code === 'TRANSACTION_TOO_LARGE')) fail('INVALID_INPUT', error.message.replace(/^[A-Z_]+:/, ''), error);
+  if (error instanceof MimirBetaError && (error.code === 'CREATION_TOO_LARGE' || error.code === 'TRANSACTION_TOO_LARGE' || error.code === 'COMPOSITE_CHILD_MULTI_ROW')) {
+    throw new MimirError(error.code, error.message.replace(/^[A-Z_]+:/, ''), 'never', { cause: error, ...error.details });
+  }
   if (error instanceof MimirBetaError && error.code === 'INVALID_ARGUMENT') {
     const reason = error.message.replace(/^INVALID_ARGUMENT:/, ''), mint = /^(base|quote) mint address invalid$/.exec(reason);
-    fail('INVALID_INPUT', mint ? `${mint[1]}Mint is not a valid mint address` : reason, error);
+    throw new MimirError('INVALID_INPUT', mint ? `${mint[1]}Mint is not a valid mint address` : reason, 'never', { cause: error, ...error.details });
   }
   throw MimirError.from(error);
 };
@@ -405,8 +415,8 @@ async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
   const mixed = [...unused, ...c.autoWeights ? [`weights ${c.autoWeights.join(', ')}: the bounded, sampled or current-point pools hold at least ${c.mix.qualifiedBps} bps, above the 5000 bps Mimir needs to publish a mixed feed`] : []];
   const chosen = c.recipes, auto = (args.recipe === undefined || !!args.autoRecipe) && chosen.includes('native-bounded');
   const facts = await fundingFacts(c).catch(async (e: unknown) => {
-    if (!nativeFallback(args, chosen, e)) throw e;
-    return { fallback: await prepareFeedRaw({ ...args, recipe: chosen.map(() => 'default' as const), autoRecipe: false }), reason: e.message };
+    if (!nativeFallback(args, chosen, e)) throw withRows(c, e);
+    return { fallback: await prepareFeedRaw(withEndpoints(args, { ...args, recipe: 'default', autoRecipe: false })), reason: e.message };
   });
   if ('fallback' in facts) return { ...facts.fallback, warnings: [...facts.fallback.warnings, reducedSecurity(` of ${pools.map((p) => p.venue).join(', ')}`, facts.reason)] };
   const maxRefreshFeeLamports = facts.maxRefreshFeeLamports ?? 0n;
@@ -416,7 +426,7 @@ async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
   if (!(facts instanceof MimirBetaCollateralRequiredError)) {
     const next = facts.next ?? fail('PLAN_STALE', `${args.ticker} is already created`);
     const steps = creationSteps(debitOf(await exactFee(c.rpc, next.transaction), next, args.payer), next.review.firstPrice ? 0n : firstPrice, !!next.review.firstPrice);
-    return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen, ...(auto ? { autoRecipe: true } : {}) }), feed: facts.plan.feed, feedId: facts.plan.feedId, ticker: args.ticker, pools, mix: c.mix, poolStatus: c.statuses, steps,
+    return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen, ...(c.weights ? { weights: c.weights } : {}), ...(auto ? { autoRecipe: true } : {}) }), feed: facts.plan.feed, feedId: facts.plan.feedId, ticker: args.ticker, pools, mix: c.mix, poolStatus: c.statuses, steps,
       prompts: steps.length, totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), maxRefreshFeeLamports, warnings: [...mixed, ...next.review.firstPrice ? [] : [FIRST_PRICE_ESTIMATE]], ...payerless, ...NO_TARIFF };
   }
   const feedId = facts.feedId!, [feed] = await findMimirV1ClassicFeedPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, feedId);
@@ -426,9 +436,16 @@ async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
   const warnings = [...mixed, ...pools.flatMap((p, i) => p.recipes.find((r) => r.recipe === chosen[i])?.marketEligible ? []
       : [`${p.venue} ${p.pool}: ${chosen[i]} is not market-eligible (a 1-pool spot feed); native-bounded is, but may pause on a sharp jump`]),
     'totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount', FIRST_PRICE_ESTIMATE];
-  return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen, ...(auto ? { autoRecipe: true } : {}) }), feed, feedId, ticker: args.ticker, pools, mix: c.mix, poolStatus: c.statuses, steps,
+  return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen, ...(c.weights ? { weights: c.weights } : {}), ...(auto ? { autoRecipe: true } : {}) }), feed, feedId, ticker: args.ticker, pools, mix: c.mix, poolStatus: c.statuses, steps,
     prompts: steps.length, totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), maxRefreshFeeLamports, warnings, ...payerless, ...tariffOf(facts) };
 }
+/** A refused mix names every pool: its index in the listed pools, its recipe and its share of the weight. */
+const withRows = (c: Context, e: unknown) => {
+  if ((e as { code?: unknown })?.code !== 'CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT') return e;
+  const m = MimirError.from(e);
+  return new MimirError(m.code, m.message, m.retry, { cause: m.cause ?? e, hint: m.hint,
+    rows: c.pools.map((p, i) => ({ index: c.indexes[i]!, pool: p.pool, recipe: c.recipes[i]!, shareBps: c.mix.weightsBps[i]! })) });
+};
 /** A missing first-price verdict, named for the plan's warnings. */
 const unverified = (unchecked?: string) => unchecked ? [`first price not checked before payment: ${unchecked}`] : [];
 
@@ -485,7 +502,7 @@ async function prepareStepOnce(plan: FeedPlan, index: number): Promise<PreparedS
       simulation: { slot: purchase.simulationSlot, unitsConsumed: null, computeUnitLimit: t.config.computeUnitLimit, bytes: t.serializedTransaction.length },
       cola: { minimumOutRaw: purchase.minimumOutputRaw, inputLamports: purchase.inputLamports } } };
   }
-  const prepared = await fresh(() => prepareV1SimpleFeed(c.deps, c.base)).catch(typed);
+  const prepared = await fresh(() => prepareV1SimpleFeed(c.deps, c.base)).catch((e: unknown) => typed(withRows(c, e)));
   const next = prepared.next ?? fail('PLAN_STALE', `${plan.ticker} is already created`);
   samePlan(plan, prepared.plan.feedId, prepared.plan.feed);
   const maxRefreshFeeLamports = prepared.maxRefreshFeeLamports ?? 0n;
@@ -828,7 +845,7 @@ async function compositeContext(args: CompositeArgs): Promise<CompositeContext> 
     return { pick: found.find((x) => x.v1!.header.n === 1) ?? found[0], data: (k: Address) => fromBase64(value[keys.indexOf(k)]!.data[0]) };
   };
   const quoteMint = args.quote === 'SOL' ? SOL_QUOTE_MINT : USDC_QUOTE_MINT;
-  const v1s = await Promise.all(read.map(async (account, i) => {
+  const children = await Promise.all(read.map(async (account, i) => {
     const given = args.components[i]!.feed;
     let v1 = decode(account, feeds[i]!), data = account ? fromBase64(account.data[0]) : undefined;
     if (!v1) {
@@ -836,11 +853,14 @@ async function compositeContext(args: CompositeArgs): Promise<CompositeContext> 
       if (!pick) return fail('INVALID_INPUT', `${given}: not a live classic feed`);
       feeds[i] = pick.k; v1 = pick.v1!; data = of(pick.k);
     }
-    const refusal = v1.header.n < 2 ? null : mimirV1Mode7ChildRefusal(v1, data!, quoteMint, quoteMint !== SOL_QUOTE_MINT);
-    if (refusal) fail('COMPOSITE_CHILD_MULTI_ROW', `${given}: feed ${feeds[i]} has ${v1.header.n} rows and cannot be read as a snapshot: ${refusal}`);
-    return v1;
+    return { v1, data: data! };
   }));
-  const snapshot = mimirV1SnapshotChildren(v1s);
+  const v1s = children.map((c) => c.v1), snapshot = mimirV1SnapshotChildren(v1s);
+  children.forEach(({ v1, data }, i) => {
+    const refusal = snapshot[i] ? mimirV1Mode7ChildRefusal(v1, data, quoteMint, quoteMint !== SOL_QUOTE_MINT) : null;
+    if (refusal) throw new MimirError('COMPOSITE_CHILD_MULTI_ROW', `${args.components[i]!.feed}: feed ${feeds[i]} ${v1.header.n > 1 ? `has ${v1.header.n} rows and ` : ''}cannot be read as a snapshot: ${refusal}`,
+      'never', { cause: refusal, components: [feeds[i]!] });
+  });
   const components = v1s.map((v1, i) => ({ feed: feeds[i]! as string, feedId: getAddressDecoder().decode(v1.feedId) as string,
     ticker: (() => { try { return decodeMimirBetaTicker(v1.definition.ticker); } catch { return args.components[i]!.feed; } })(), quantityX64: quantities[i]!,
     ...(snapshot[i] ? { snapshot: true as const, ...(mimirV1PointChild(v1) ? { point: true as const } : {}) } : {}) }));
@@ -930,10 +950,12 @@ async function componentsFresh(c: CompositeContext, payer: string, ticker: strin
     const price = !err && account ? await decodePrice({ address: k.feed, owner: account.owner, executable: false, data: fromBase64(account.data[0]) }, { slot: BigInt(sim.context.slot) }) : null;
     if (price?.status !== 'fresh' && !(price?.status === 'needs-refresh' && price.slot >= BigInt(sim.context.slot))) {
       const failed = err ? simulationFailure(tx, err, sim.value.logs) : null;
-      fail('UNPRICEABLE', `${k.ticker}: its price is not fresh now (${failed ? `its refresh fails: ${failed.words}` : price?.status ?? 'unread'}), so ${ticker} would get no first price. Choose other components. Nothing was sent.`, failed?.plain);
+      throw new MimirError('UNPRICEABLE', `${k.ticker}: its price is not fresh now (${failed ? `its refresh fails: ${failed.words}` : price?.status ?? 'unread'}), so ${ticker} would get no first price. Choose other components. Nothing was sent.`,
+        'never', { cause: failed?.plain, components: [k.feed] });
     }
     const over = k.snapshot && limits && price ? mimirV1Mode7ChildOverLimit(price, limits) : null;
-    if (over) fail('UNPRICEABLE', `${k.ticker}: its ${over.metric} ${over.valueBps} bps is above the index limit ${over.limitBps} bps, so ${ticker} would get no first price. Choose other components. Nothing was sent.`);
+    if (over) throw new MimirError('UNPRICEABLE', `${k.ticker}: its ${over.metric} ${over.valueBps} bps is above the index limit ${over.limitBps} bps, so ${ticker} would get no first price. Choose other components. Nothing was sent.`,
+      'never', { components: [k.feed] });
   }
   return { refreshes, unchecked };
 }

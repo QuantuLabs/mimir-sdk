@@ -372,7 +372,7 @@ export async function draftV1Classic(deps: V1CreationDependencies, args: Prepare
     }
     if (!best) throw error;
     const pool = args.pools[best.i]!;
-    throw new MimirV1CreationTooLargeError(error.bytes, error.keys, { pools: args.pools.length, pool: shortAddress(pool.pool), venue: venueLabel(pool.family),
+    throw new MimirV1CreationTooLargeError(error.bytes, error.keys, { pools: args.pools.length, pool: shortAddress(pool.pool), address: pool.pool, venue: venueLabel(pool.family),
       ...(best.bytes === undefined ? {} : { bytes: best.bytes }), keys: best.keys });
   });
   const gate = await assertV1ClassicRefreshFits(deps, args, v1, solFeed, coherence, (args as PrepareSimpleFeedArgs & { refreshFitReads?: V1ClassicRefreshReads }).refreshFitReads).catch((error: unknown) => {
@@ -682,6 +682,8 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
   const rows = a.feeds.map((f) => f.rows[0]!), converterRows = a.converter?.rows ?? [];
   const vectors = await deps.rowVectors([...rows, ...converterRows] as never, [...a.feeds.map((f) => f.memberships[0]!), ...(a.converter?.memberships ?? [])] as never,
     { ...(a.children.length ? {} : { dlmmOptionalNeighbours: false }), cluster: deps.deployment.cluster === 'mainnet-beta' ? 'mainnet' : deps.deployment.cluster, commitment: 'confirmed' });
+  const parts: RefreshPart[] = [...a.feeds.map((f, i) => ({ feed: f.selfAddress, who: decodeV1Ticker(f.definition.ticker) ?? f.selfAddress, accounts: vectors[i]! })),
+    ...a.children.map((c) => ({ feed: c.feed, who: decodeV1Ticker(c.decoded.definition.ticker) ?? c.feed, accounts: [c.feed] }))];
   const request = (n: number) => ({ compositeFeedId: Uint8Array.from(getAddressEncoder().encode(a.feedId)), expectedConfigRevision: 1n, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n,
     componentSourceConfigRevisions: Array.from({ length: n }, () => 1n), maxRefreshFeeLamports: a.refreshFeeCap,
     componentRingNewestSlots: Array.from({ length: n }, () => 0n), converterRingNewestSlots: converterRows.map(() => 0n), maxReuseAgeSlots: 0 });
@@ -691,18 +693,19 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
       accounts: [a.composite, a.registry, a.adminConfig, a.admin.feeTreasury, MIMIR_BETA_SYSTEM_PROGRAM_ID, ...vectors.flat(), ...a.children.map((c) => c.feed),
         ...([...rows, ...converterRows].some((r) => r.descriptor.requiresIxSysvar === 1) ? [MIMIR_INSTRUCTIONS_SYSVAR_ID] : [])].map((address) => ({ address, isSigner: false, isWritable: false })) };
     const points = await Promise.all(a.children.filter((c) => mimirV1PointChild(c.decoded)).map(async (c) =>
-      ({ who: decodeV1Ticker(c.decoded.definition.ticker) ?? c.feed, ix: c.refresh ?? await childRefresh(deps, c.decoded, a.registry, a.classicRefreshFeeLamports, args.authority) })));
+      ({ feed: c.feed, who: decodeV1Ticker(c.decoded.definition.ticker) ?? c.feed, ix: c.refresh ?? await childRefresh(deps, c.decoded, a.registry, a.classicRefreshFeeLamports, args.authority) })));
     const size = points.length ? measureMimirV1Transaction(args.authority, [mimirComputeUnitLimitInstruction(1_400_000), ...points.map((p) => p.ix), refresh]) : null;
     if (size && !size.fits) {
-      betaError('INVALID_ARGUMENT', `${points.map((p) => p.who).join(', ')} publish a current point, refreshed in the index's own transaction: it needs ${size.keys} accounts and ${size.bytes ?? 'over ' + MIMIR_BETA_TRANSACTION_V1_MAX_BYTES
-      } bytes; a transaction allows ${MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS} and ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES}. Remove a component or pick feeds on fewer pools.`);
+      betaError('TRANSACTION_TOO_LARGE', `${points.map((p) => p.who).join(', ')} publish a current point, refreshed in the index's own transaction: it needs ${size.keys} accounts and ${size.bytes ?? 'over ' + MIMIR_BETA_TRANSACTION_V1_MAX_BYTES
+      } bytes; a transaction allows ${MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS} and ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES}. Remove a component or pick feeds on fewer pools.`, undefined,
+      { components: points.map((p) => p.feed), size: sizeOf(size) });
     }
     return Object.assign(async (): Promise<Gated> => {
       const unchecked: string[] = [];
       for (const f of a.feeds) if (!a.pending.has(f.selfAddress)) unchecked.push(await assertEmbeddedRowPriced(deps, args, f, a.registry, a.classicRefreshFeeLamports, a.policy) ?? '');
       for (const c of a.children) if (!c.projected) unchecked.push(await assertChildPriced(deps, args, c.decoded, a.registry, a.classicRefreshFeeLamports, a.policy) ?? '');
       return unchecked.some(Boolean) ? { unchecked: unchecked.filter(Boolean).join('; ') } : {};
-    }, { refresh });
+    }, { refresh, parts });
   }
   const refresh = buildMimirV1FusedCompositeRefreshInstruction({ programId: programOf(deps), payer: args.authority, composite: a.composite, registry: a.registry,
     adminConfig: a.adminConfig, treasury: a.admin.feeTreasury, decoded: { rows, converter: a.converter ? { rows: converterRows } : null },
@@ -722,8 +725,13 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
     const why = compositeNoPrice(after, who);
     throw new UnpriceableFeedError(`${named.length ? named.join('; ') : why.rows.join('; ') || `${args.ticker}: its first price would not be fresh${why.conditions ? ` (${conditionWords(why.conditions)})` : ''}`
     }. Choose other components. Nothing was sent.`, { cause: why.detail });
-  }, { refresh });
+  }, { refresh, parts });
 }
+
+/** One component's accounts in the index refresh, to name the one whose removal shrinks it most. */
+type RefreshPart = Readonly<{ feed: Address; who: string; accounts: readonly Address[] }>;
+const sizeOf = (s: Readonly<{ keys: number; bytes?: number }>) =>
+  ({ keys: s.keys, bytes: s.bytes ?? null, maxKeys: MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS, maxBytes: MIMIR_BETA_TRANSACTION_V1_MAX_BYTES });
 
 /**
  * Exact account counts, from the compiled messages, of CREATE + first price in one transaction and of the refresh alone. `split`: CREATE,
@@ -731,14 +739,19 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
  */
 export async function compositeFit(deps: V1CreationDependencies, args: PrepareCompositeFeedArgs) {
   const d = await draftV1Composite(deps, args);
-  const { refresh } = await d.gate();
-  return { ...compositeFitOf(args.authority, d.core, refresh, d.mode7), limits: { maxComponentConfidenceBps: d.policy.maxComponentConfidenceBps,
+  const { refresh, parts } = await d.gate();
+  return { ...compositeFitOf(args.authority, d.core, refresh, d.mode7, parts), limits: { maxComponentConfidenceBps: d.policy.maxComponentConfidenceBps,
     maxComponentDispersionBps: d.policy.maxComponentDispersionBps }, refreshInstruction: refresh };
 }
-export function compositeFitOf(payer: Address, core: readonly MimirBetaInstruction[], refresh: MimirBetaInstruction, mode7 = false) {
+export function compositeFitOf(payer: Address, core: readonly MimirBetaInstruction[], refresh: MimirBetaInstruction, mode7 = false, parts: readonly RefreshPart[] = []) {
   const cu = mimirComputeUnitLimitInstruction(1_400_000), limit = MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS;
   const fused = measureMimirV1Transaction(payer, [cu, ...core, refresh]), alone = measureMimirV1Transaction(payer, [cu, refresh]);
-  if (!alone.fits) betaError('INVALID_ARGUMENT', `This index needs ${alone.keys} accounts to refresh; a transaction allows ${limit}. Remove a component or pick pools on fewer accounts.`);
+  if (!alone.fits) {
+    const own = parts.map((p, i) => new Set(p.accounts.filter((k) => !parts.some((q, j) => j !== i && q.accounts.includes(k)))).size), top = own.indexOf(Math.max(...own));
+    const need = alone.keys > limit ? `${alone.keys} accounts` : `${alone.bytes} bytes`, allows = alone.keys > limit ? `${limit}` : `${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} bytes`;
+    betaError('TRANSACTION_TOO_LARGE', `This index needs ${need} to refresh; a transaction allows ${allows}. ${top < 0 ? 'Remove a component' : `Remove ${parts[top]!.who} first (${own[top]} accounts of its own)`
+    } or pick pools on fewer accounts.`, undefined, { ...(top < 0 ? {} : { components: [parts[top]!.feed] }), size: sizeOf(alone) });
+  }
   return { createAndPrice: fused.keys, refresh: alone.keys, limit, mode: fused.fits && !mode7 ? 'single' as const : 'split' as const };
 }
 
@@ -882,13 +895,13 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
   const colaMint = admin.collateralMint ?? (() => { throw new Error('V1 admin has no COLA mint'); })();
   const feeds = ordered.map((c, i) => projected.get(c.feed) ?? componentClassic(program, c.feed, read[i + 1]));
   const quiet = feeds.findIndex((f) => mimirV1ClassicQuietStatus(f).sealed);
-  if (quiet >= 0) betaError('INVALID_ARGUMENT', `${ordered[quiet]!.feed} is a legacy source-flag-2 feed, which is unsupported and cannot be used by an index`);
+  if (quiet >= 0) betaError('INVALID_ARGUMENT', `${ordered[quiet]!.feed} is a legacy source-flag-2 feed, which is unsupported and cannot be used by an index`, ordered[quiet]!.feed, { components: [ordered[quiet]!.feed] });
   const solAccount = solFeed ? read[solChild ? 1 + ordered.findIndex((c) => c.feed === solFeed) : ordered.length + 1] : undefined;
   const sol = solFeed && solAccount?.owner === program ? { address: solFeed, feed: decodeV1ClassicFeed(solAccount.data, solFeed) } : undefined;
   const snapshot = mimirV1SnapshotChildren(feeds), mode7 = snapshot.some(Boolean), embedded = feeds.filter((_, i) => !snapshot[i]);
   feeds.forEach((f, i) => {
     const refusal = snapshot[i] ? mimirV1Mode7ChildRefusal(f, projected.has(ordered[i]!.feed) ? null : read[i + 1]!.data, args.quoteMint, args.quoteMint !== SOL_MINT) : null;
-    if (refusal) betaError('INVALID_ARGUMENT', `${ordered[i]!.feed} cannot be read through its published price: ${refusal}`, ordered[i]!.feed);
+    if (refusal) betaError('COMPOSITE_CHILD_MULTI_ROW', `${ordered[i]!.feed} cannot be read through its published price: ${refusal}`, ordered[i]!.feed, { components: [ordered[i]!.feed] });
   });
   const solQuoted = feeds.some((f, i) => childQuote(f, snapshot[i]!) !== args.quoteMint);
   mimirV1CompositeShape({ quoteMint: args.quoteMint, children: feeds, components: snapshot.map((childSnapshot) => ({ childSnapshot })), ...(sol ? { solFeed: sol } : {}) });
@@ -913,7 +926,7 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
   orca.forEach((f) => {
     const [base, quote] = orcaMintsOf(f);
     const bad = mimirV1OrcaDecimalsMismatch(f.definition.feedImage, [0], account(base!)?.data ?? null, account(quote!)?.data ?? null);
-    if (bad) betaError('INVALID_ARGUMENT', `${ordered[feeds.indexOf(f)]!.feed}: ${bad}; it cannot enter an index`);
+    if (bad) betaError('INVALID_ARGUMENT', `${ordered[feeds.indexOf(f)]!.feed}: ${bad}; it cannot enter an index`, ordered[feeds.indexOf(f)]!.feed, { components: [ordered[feeds.indexOf(f)]!.feed] });
   });
   if (!landedOf(args)) existingComposite(program, composite, account(composite));
   const quality = await mimirV1CompositeParamRows({ programId: program, quoteMint: args.quoteMint, children: embedded, solQuoted, ...(sol ? { solFeed: sol } : {}),
@@ -1214,7 +1227,7 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
       if (d.contextSlot > fundingSlot) fundingSlot = d.contextSlot;
       drafts.set('root', (await createDraftHash(d.draft)).canonicalDraftJson);
       const gate = await d.gate();
-      compositeFitOf(input.authority, d.core, gate.refresh, d.mode7);
+      compositeFitOf(input.authority, d.core, gate.refresh, d.mode7, gate.parts);
       if (judge) gates.push(gate);
       // Paid children are historical receipts; only pending packets must match the root pricing frame: an allowance-covered ticker
       // reserves its allowance and burns nothing, a paid one burns its exact tariff through the same collateral binding.

@@ -14,11 +14,11 @@ import { MimirBetaCollateralRequiredError } from '../../src/beta/errors.js';
 const payer = '6Ba7yenKXHuauCn451XN8UotWgKtZyvxPMFwcPZza2Kz', composite = 'Bb4vQ7vh6ftkZqHpZ7zFNu3eDeGHQzVdcBbSxLfzNJ2E';
 const feeds: Record<string, string> = { AAA: 'So11111111111111111111111111111111111111112', BBB: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', CCC: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263' };
 const rows: Record<string, number> = { [feeds.AAA!]: 3, [feeds.BBB!]: 1, [feeds.CCC!]: 2 };
-const pointRows = new Set<string>();
+const pointRows = new Set<string>(), inactiveDual = new Set<string>();
 mock.module(new URL('../../src/v1/decoders.ts', import.meta.url).href, { namedExports: { ...Decoders, decodeV1ClassicFeed: (data: Uint8Array, address: Address) => {
-  const v1 = Decoders.decodeV1ClassicFeed(data, address);
-  const point = pointRows.has(address) ? [{ ...v1.rows[0]!, descriptor: { ...v1.rows[0]!.descriptor, mode: 5 } }, ...v1.rows.slice(1)] : v1.rows;
-  return rows[address] ? { ...v1, rows: point, header: { ...v1.header, n: rows[address]! }, owner: { ...v1.owner, identityAsset: null } } : v1;
+  const v1 = Decoders.decodeV1ClassicFeed(data, address), dual = inactiveDual.has(address);
+  const point = pointRows.has(address) || dual ? [{ ...v1.rows[0]!, descriptor: { ...v1.rows[0]!.descriptor, ...(dual ? { temporalKind: 6 } : { mode: 5 }) } }, ...v1.rows.slice(1)] : v1.rows;
+  return rows[address] ? { ...v1, rows: point, header: { ...v1.header, n: rows[address]!, ...(dual ? { status: 0 } : {}) }, owner: { ...v1.owner, identityAsset: null } } : v1;
 } } });
 let journeys = 0, cap = 1_000, idxIx: unknown, simErr: unknown = null, rootReady = false;
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
@@ -110,11 +110,21 @@ for (const components of [args.components, [...args.components].reverse()]) {
   for (const i of [2, 3]) assert.equal((await prepareComposite(p, i)).kind, p.steps[i]!.kind);
 }
 pointRows.add(feeds.AAA!); methods.length = 0;
-await assert.rejects(planComposite(args), (e: { code?: string; message: string }) => e.code === 'INVALID_INPUT'
-  && e.message.includes(feeds.AAA!) && e.message.includes(feeds.CCC!) && /a transaction allows 64/.test(e.message));
+await assert.rejects(planComposite(args), (e: { code?: string; message: string; components?: string[]; size?: { keys: number; maxKeys: number; maxBytes: number } }) =>
+  e.code === 'TRANSACTION_TOO_LARGE' && e.message.includes(feeds.AAA!) && e.message.includes(feeds.CCC!) && /a transaction allows 64/.test(e.message)
+  && JSON.stringify(e.components) === JSON.stringify([feeds.AAA, feeds.CCC]) && e.size!.keys > 64 && e.size!.maxKeys === 64 && e.size!.maxBytes === 4096);
 assert.ok(!methods.includes('sendTransaction'));
 pointRows.clear(); shape(40, 10);
 console.log('mode-7 point children in the index transaction: ok');
+
+// A one-row DUAL child beside multi-row children is read through its published price too: not active, it is refused by name before any purchase.
+inactiveDual.add(feeds.BBB!); methods.length = 0;
+await assert.rejects(planComposite(args), (e: { code?: string; message: string; components?: string[]; cause?: unknown }) => e.code === 'COMPOSITE_CHILD_MULTI_ROW'
+  && e.message === `BBB: feed ${feeds.BBB} cannot be read as a snapshot: it is not active` && JSON.stringify(e.components) === JSON.stringify([feeds.BBB])
+  && e.cause === 'it is not active');
+assert.ok(!methods.includes('sendTransaction'));
+inactiveDual.clear();
+console.log('mode-7 one-row snapshot child checked: ok');
 
 // One fee cap per step: a tariff that doubles between the plan and a child step is refused before signing.
 {
@@ -149,8 +159,9 @@ for (const [metric, set, limit] of [['confidence', (v: number) => { confidence =
   set(limit);
   assert.equal((await planComposite(args)).steps[0]!.kind, 'buy-cola');
   set(limit + 1); methods.length = 0;
-  await assert.rejects(planComposite(args), (e: { code?: string; message: string }) => e.code === 'UNPRICEABLE'
-    && e.message.includes(`its ${metric} ${limit + 1} bps is above the index limit ${limit} bps`) && /Nothing was sent/.test(e.message));
+  await assert.rejects(planComposite(args), (e: { code?: string; message: string; components?: string[] }) => e.code === 'UNPRICEABLE'
+    && e.message.includes(`its ${metric} ${limit + 1} bps is above the index limit ${limit} bps`) && /Nothing was sent/.test(e.message)
+    && JSON.stringify(e.components) === JSON.stringify([feeds.AAA]));
   assert.ok(!methods.includes('sendTransaction'));
   confidence = widthBps = 50; dispersion = 0;
 }
@@ -158,9 +169,9 @@ console.log('mode-7 snapshot limits refused: ok');
 
 // A component whose own refresh fails is named with its program error in words; the raw error stays in `cause`.
 simErr = { InstructionError: [1, { Custom: 15 }] }; methods.length = 0;
-await assert.rejects(planComposite(args), (e: { code?: string; message: string; cause?: unknown }) => e.code === 'UNPRICEABLE'
+await assert.rejects(planComposite(args), (e: { code?: string; message: string; cause?: unknown; components?: string[] }) => e.code === 'UNPRICEABLE'
   && e.message.startsWith('BONK: its price is not fresh now (its refresh fails: StaleSourceActivity), so MYIDX would get no first price.')
-  && JSON.stringify(e.cause) === '{"InstructionError":[1,{"Custom":15}]}');
+  && JSON.stringify(e.cause) === '{"InstructionError":[1,{"Custom":15}]}' && JSON.stringify(e.components) === JSON.stringify([feeds.AAA]));
 assert.ok(!methods.includes('sendTransaction'));
 simErr = null;
 console.log('mode-7 component refresh failure named: ok');

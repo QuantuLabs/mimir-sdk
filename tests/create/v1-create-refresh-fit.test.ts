@@ -203,7 +203,8 @@ it('an N5 Classic too large to create is refused naming its size, the limit and 
   expect(without.every((w) => w.fits)).toBe(true);
   const i = without.findIndex((w) => w.bytes === Math.min(...without.map((x) => x.bytes!))), named = given.pools[i]!;
   const { bytes, keys, remove } = refused as V1.MimirV1CreationTooLargeError, short = Helpers.shortAddress(named.pool), venue = Helpers.venueLabel(named.family);
-  expect(remove).toEqual({ pools: 5, pool: short, venue, bytes: without[i]!.bytes, keys: without[i]!.keys });
+  expect(remove).toEqual({ pools: 5, pool: short, address: named.pool, venue, bytes: without[i]!.bytes, keys: without[i]!.keys });
+  expect((refused as MimirBetaError).details).toEqual({ size: { keys, bytes: bytes ?? null, maxKeys: 64, maxBytes: 4_096 }, pools: [named.pool] });
   expect((refused as Error).message).toBe(`CREATION_TOO_LARGE:5 pools need a creation transaction of ${bytes === undefined ? '' : `${bytes} bytes and `}${keys} accounts; one transaction allows 4096 bytes and 64 accounts. `
     + `Remove the ${venue} pool ${short} first: it adds the most (without it, ${without[i]!.bytes} bytes and ${without[i]!.keys} accounts)`);
   expect(rpc.sendTransaction).not.toHaveBeenCalled();

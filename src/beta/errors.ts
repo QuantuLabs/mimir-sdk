@@ -6,6 +6,7 @@ import type { MimirBetaConverterEligibility } from "./live.js";
 
 export type MimirBetaErrorCode =
   | "INVALID_ARGUMENT"
+  | "COMPOSITE_CHILD_MULTI_ROW"
   | "POOL_COUNT_OUT_OF_RANGE"
   | "DUPLICATE_POOL"
   | "POOL_INELIGIBLE"
@@ -67,11 +68,20 @@ export type MimirBetaErrorCode =
   | "ACCOUNT_SYSTEM_OWNED"
   | "GENERATION_MISMATCH";
 
+/** What a refusal names, so an app can place it without reading the message: the index components or pools to remove and the measured size. */
+export type MimirBetaRefusalDetails = Readonly<{
+  components?: readonly string[];
+  pools?: readonly string[];
+  /** `bytes` is null when the accounts alone exceed the limit. */
+  size?: Readonly<{ keys: number; bytes: number | null; maxKeys: number; maxBytes: number }>;
+}>;
+
 export class MimirBetaError extends Error {
   constructor(
     readonly code: MimirBetaErrorCode,
     message: string,
     readonly address?: string,
+    readonly details?: MimirBetaRefusalDetails,
   ) {
     super(`${code}:${message}`);
     this.name = "MimirBetaError";
@@ -441,8 +451,9 @@ export function betaError(
   code: MimirBetaErrorCode,
   message: string,
   address?: string,
+  details?: MimirBetaRefusalDetails,
 ): never {
-  throw new MimirBetaError(code, message, address);
+  throw new MimirBetaError(code, message, address, details);
 }
 
 export function explainMimirBetaTokenRefusal(code: string | null | undefined, reason?: MimirBetaIneligibleReason | null): string | null {

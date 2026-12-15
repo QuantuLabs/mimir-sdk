@@ -1143,4 +1143,18 @@ for (const [stale, landedKinds, code] of [[1, ["buy-cola", "create+price", "tran
   assert.deepEqual([out, s.landed, s.chain.has(S), tokensOf(S)], [code, landedKinds, false, 0], `stale ${stale}`);
   for (const r of await store.list()) await store.delete(r.address);
 }
+// An index component refused before the deposit keeps its code, component and cause; refused after it, the refund's cause keeps them too, stored as well.
+{
+  reset();
+  const child = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", refusal = () => new MimirError("COMPOSITE_CHILD_MULTI_ROW",
+    `CCC: feed ${child} cannot be read as a snapshot: it is not active`, "never", { cause: "it is not active", components: [child] });
+  const base = host({}, { cap: 7n, step: 7n, warnings: [] }) as unknown as { create: (...a: unknown[]) => Promise<unknown> };
+  await assert.rejects(startSession({ ...base, plan: async () => { throw refusal(); } } as never, "index", { ticker: "IDX", components: [] }),
+    (e: MimirError) => e.code === "COMPOSITE_CHILD_MULTI_ROW" && JSON.stringify(e.components) === JSON.stringify([child]) && e.cause === "it is not active");
+  const late = { ...base, create: () => Promise.reject(refusal()) };
+  const e = await startSession(late as never, "feed", { mint: "M" }).then(() => null, (x: MimirError & { cause?: { code: string; components?: string[] } }) => x);
+  assert.deepEqual([e?.code, e?.cause?.code, e?.cause?.components], ["SESSION_REFUNDED", "COMPOSITE_CHILD_MULTI_ROW", [child]]);
+  assert.deepEqual((await store.get(await sessionOf()))?.outcome?.cause, e?.cause);
+  for (const r of await store.list()) await store.delete(r.address);
+}
 console.log("sessionFlow ok");

@@ -28,7 +28,7 @@ export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, pl
   }
   // The full-purchase rule starts every pre-CREATE plan with buy-cola: once one landed, the next step is the one after it.
   const skip = (p: FeedPlan | CompositePlan) => bought && p.steps[0]?.kind === "buy-cola" ? 1 : 0;
-  const reduced = (warnings: readonly string[] = []) => { const w = warnings.filter((x) => x.startsWith("reduced security")); return w.length ? { warnings: w } : {}; };
+  const reduced = (warnings: readonly string[] = []) => { const w = warnings.filter((x) => x.startsWith("not used:") || x.startsWith("reduced security")); return w.length ? { warnings: w } : {}; };
   const next = async (p: FeedPlan | CompositePlan): Promise<ServerStep> => {
     const child = (rs: readonly { kind: string }[]) => rs.filter((r) => r.kind === "child-price").length;
     const i = skip(p) + Math.min(child(after), child(p.steps)), step = await prepare(p, i);

@@ -7,14 +7,14 @@ import { MimirError } from '../../src/easy/price.js';
 import { computeMimirV1TickerTariff } from '../../src/v1/build.js';
 
 const admin = { rev: 6, base: 15_000_000_000n, tiers: [100, 15, 3, 2] };
-let plans = 0, buys = 0, bumpAfter: 'plan' | 'buy' | null = null;
+let plans = 0, buys = 0, bumpAfter: 'plan' | 'buy' | null = null, planWarnings: string[] = [], refused: MimirError | null = null;
 mock.module(new URL('../../src/create/token.ts', import.meta.url).href, { namedExports: {
   resolveToken: async (mint: string) => ({ mint, symbol: 'WIF', verified: true, warnings: [] }), existingFeeds: async () => [], autoTicker: async () => 'WIF' } });
 mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { namedExports: { ...Facade,
   prepareFeed: async (args: Facade.FeedArgs) => {
     plans++;
     const raw = computeMimirV1TickerTariff(admin.base, args.ticker, admin.tiers), steps = [{ kind: 'buy-cola', costLamports: 1n }, { kind: 'create+price', costLamports: 1n }];
-    const plan = { kind: 'feed', args, feed: 'F', feedId: `rev${admin.rev}`, ticker: args.ticker, pools: [], steps, prompts: 2, totalLamports: 2n, warnings: [], tariffColaRaw: raw, tariffCola: String(raw / 1_000_000n) };
+    const plan = { kind: 'feed', args, feed: 'F', feedId: `rev${admin.rev}`, ticker: args.ticker, pools: [], steps, prompts: 2, totalLamports: 2n, warnings: planWarnings, tariffColaRaw: raw, tariffCola: String(raw / 1_000_000n) };
     if (bumpAfter === 'plan') { admin.rev++; bumpAfter = null; }
     return plan;
   },
@@ -22,6 +22,7 @@ mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { named
     const signatures: Facade.FeedReceipt['signatures'] = [];
     for (const s of plan.steps) {
       if (plan.feedId !== `rev${admin.rev}`) return { state: 'failed', feed: plan.feed, signatures, price: null, error: new MimirError('PLAN_STALE', 'AdminConfig revision changed', 'never') };
+      if (refused && s.kind !== 'buy-cola') return { state: 'failed', feed: plan.feed, signatures, price: null, error: refused };
       await opts.sign({ kind: s.kind, index: 0, transaction: {}, review: { debitLamports: 0n } } as never);
       if (s.kind === 'buy-cola') buys++;
       signatures.push({ kind: s.kind, signature: `sig-${s.kind}`, slot: 1n });
@@ -44,4 +45,16 @@ assert.deepEqual([plans, buys], [2, 1], 'a revision change before the first sign
 plans = 0; buys = 0; bumpAfter = 'buy';
 await assert.rejects(mimir.createFeed({ mint: WIF_MINT, pools: ['P1'] }), (e: MimirError) => e.code === 'PLAN_STALE' && e.signatures!.length === 1);
 assert.deepEqual([plans, buys], [1, 1], 'after a signature: a typed error, no second purchase');
+
+// The created feed's result names the listed pools it does not use beside a spot fallback; plan-only notes stay in the plan.
+planWarnings = ['not used: CNTP…nMue (Orca Whirlpool): no liquidity now', 'totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount',
+  'reduced security: the native price cannot publish a Fresh first price now (x); the feed is created as spot'];
+assert.deepEqual((await mimir.createFeed({ mint: WIF_MINT, pools: ['P1', 'P2'] })).warnings, [planWarnings[0], planWarnings[2]]);
+
+// A refusal raised at a step keeps its typed fields through the public client.
+const rows = [{ index: 1, pool: 'P2', recipe: 'current-point', shareBps: 5_000 }], size = { keys: 70, bytes: null, maxKeys: 64, maxBytes: 4_096 };
+refused = new MimirError('CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT' as never, 'the bounded rows hold 5000 bps', 'never', { rows, pools: ['P2'], components: ['C1'], size });
+await assert.rejects(mimir.createFeed({ mint: WIF_MINT, pools: ['P1', 'P2'] }), (e: MimirError) => e.code === 'CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT'
+  && JSON.stringify([e.rows, e.pools, e.components, e.size]) === JSON.stringify([rows, ['P2'], ['C1'], size]) && e.signatures!.length === 1);
+refused = null;
 console.log('admin tariff follows AdminConfig: ok');

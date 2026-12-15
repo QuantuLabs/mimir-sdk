@@ -35,14 +35,14 @@ export type CreatedFeed = { state: "ready"; ticker: string; feed: string; price:
   signatures: { kind: StepKind; signature: string; slot: bigint }[];
   /** Sum of the debits reviewed in this call. Includes the separate first-price fee cap when present. Actual charges can be lower. */
   cost: { sol: string; lamports: bigint; maxRefreshFeeLamports?: bigint };
-  /** Set when a native default fell back to spot (« reduced security »). */
+  /** Set when a listed pool is not used (« not used: », with its reason) or a native default fell back to spot (« reduced security »). */
   warnings?: string[];
   returnedLamports?: bigint;
   /** Session route: the clean-up's inventory. */
   returned?: { lamports: bigint; colaRaw: bigint; burnedColaRaw: bigint; left: string[] } };
 /** Session route errors: `SESSION_REFUNDED` carries the refund's inventory and its cause; others may name the `session`. */
 export type SessionError = MimirError & { session?: string; returnedLamports?: bigint; colaRaw?: bigint; burnedColaRaw?: bigint; left?: string[];
-  finished?: false; cause?: { code: string; message: string } };
+  finished?: false; cause?: { code: string; message: string; components?: readonly string[] } };
 export type CreateFeedArgs = {
   /** The token mint to price. */
   mint: string;
@@ -72,7 +72,7 @@ export type UnsignedStep = { kind: StepKind; index: number; of: number; payer: s
   review: { debitSol: string; networkFeeSol: string; maxRefreshFeeSol?: string; colaMinOutRaw?: string; firstPrice: boolean; reviewHash: string } };
 /** The unsigned fresh-price Transaction v1 of `buildWithFreshPrice`, JSON-safe: sign it with `mimir.sign(step)`, then send the wire through your RPC before `lastValidBlockHeight`. */
 export type FreshPriceStep = Omit<UnsignedStep, "kind" | "feed"> & { kind: "fresh-price"; feeds: string[] };
-/** `warnings`: set when a native default fell back to spot (« reduced security »); show it before the wallet signs. */
+/** `warnings`: set when a listed pool is not used (« not used: », with its reason) or a native default fell back to spot (« reduced security »); show it before the wallet signs. */
 export type ServerStep = { state: "sign"; step: UnsignedStep; after: StepReceiptJson[]; warnings?: string[] }
   | { state: "ready"; ticker: string; feed: string; price: PriceJson; signatures: StepReceiptJson[]; cost: { sol: string }; after: StepReceiptJson[]; warnings?: string[] };
 export type PriceJson = Record<string, string | number | boolean | null | object>;
@@ -405,7 +405,7 @@ export class Mimir {
         } });
       const signatures = receipt.signatures;
       if (receipt.state === "ready" && receipt.price) {
-        const reduced = p.warnings.filter((w) => w.startsWith("reduced security"));
+        const reduced = p.warnings.filter((w) => w.startsWith("not used:") || w.startsWith("reduced security"));
         return { state: "ready", ticker: p.ticker, feed: p.feed, price: (await this.#toUsdc([receipt.price]))[0]!, signatures,
           cost: { sol: SOL(reviewed), lamports: reviewed, ...(maxRefreshFeeLamports > 0n ? { maxRefreshFeeLamports } : {}) },
           ...(reduced.length ? { warnings: reduced } : {}) };
@@ -416,7 +416,8 @@ export class Mimir {
         ...signatures.map((s) => ({ ...s, slot: String(s.slot) }))];
       const message = sign ? noAfter(e.message) : e.code === "UNPRICEABLE" && signatures.length ? e.message.replace(/Nothing was sent\.?/, "The create step was not sent; the COLA bought is kept: pass after: error.signatures to reuse it.") : e.message;
       if (receipt.state === "pending") throw new MimirError("PENDING", message, "later", { cause: e, signatures: sent });
-      throw new MimirError(e.code, message, e.retry, { hint: e.code === "RPC" && !this.#rpc ? "Pass your own { rpc } to send transactions: Solana's public RPC refuses browsers and rate-limits." : e.hint, cause: e.cause ?? e, signatures: sent });
+      throw new MimirError(e.code, message, e.retry, { hint: e.code === "RPC" && !this.#rpc ? "Pass your own { rpc } to send transactions: Solana's public RPC refuses browsers and rate-limits." : e.hint, cause: e.cause ?? e, signatures: sent,
+        components: e.components, pools: e.pools, size: e.size, rows: e.rows });
     }
   }
 

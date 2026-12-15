@@ -11,7 +11,8 @@ const eligible = async () => [{ pool: other, family: 'raydium-clmm', creation: {
 let split: (...args: never[]) => Promise<unknown[]> = eligible;
 mock.module(new URL('../../src/create/discovery.ts', import.meta.url).href, { namedExports: { ...Discovery, resolveEligiblePools: eligible, resolveEligiblePoolsSplit: (...args: never[]) => split(...args) } });
 const preparedArgs: { weights?: number[] }[] = [];
-mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create, prepareV1SimpleFeed: async (_d: unknown, a: { weights?: number[] }) => { preparedArgs.push(a); return built; }, observeV1Operation: async () => undefined } });
+let refuse: unknown = null;
+mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create, prepareV1SimpleFeed: async (_d: unknown, a: { weights?: number[] }) => { preparedArgs.push(a); if (refuse) throw refuse; return built; }, observeV1Operation: async () => undefined } });
 const Review = await import('../../src/beta/review.js');
 mock.module(new URL('../../src/beta/review.ts', import.meta.url).href, { namedExports: { ...Review, createMimirBetaStageReceipt: () => ({}) } });
 const { prepareStep } = await import('../../src/create/facade.js');
@@ -170,6 +171,16 @@ console.log('create facade mint typed before pools: ok');
   assert.deepEqual([some.pools.map((p: { pool: string }) => p.pool), some.poolStatus.map((x: { status: string }) => x.status), some.warnings.slice(0, 2)],
     [[listed[2]], ['refused', 'refused', 'eligible'], [orca, `not used: FeRh…WNaD (Meteora DAMM v2): ${capture.reason}`]]);
   assert.deepEqual(some.args.pools, [listed[2]], 'the plan binds the pools it uses');
+  // Positional weights and recipes follow the listed pools: the kept pool takes its own entry, the others are named in warnings; an array
+  // sized for the kept pools alone is refused, never applied to another pool.
+  const own = (extra: object) => prepareFeed({ payer, ticker: 'ABC', baseMint: other, quote: 'USDC', pools: listed, rpc: 'http://127.0.0.1:1', ...extra }).catch((e) => e);
+  preparedArgs.length = 0;
+  const projected = await own({ weights: [1, 2, 3], recipe: ['native-bounded', 'default', 'current-point'] });
+  assert.deepEqual([projected.args?.weights, projected.args?.recipe, preparedArgs.at(-1)?.weights, projected.warnings?.slice(0, 2)],
+    [[3], ['current-point'], [3], some.warnings.slice(0, 2)]);
+  assert.deepEqual([await own({ weights: [3] }), await own({ recipe: ['current-point'] })].map((e) => [e.code, e.message]), [
+    ['INVALID_INPUT', 'weights takes one integer from 1 to 10000 per listed pool, 3 here'],
+    ['INVALID_INPUT', 'Provide one recipe for all pools or one recipe per listed pool, 3 here.']]);
   kept = [];
   const none = await listedPlan();
   assert.deepEqual([none.code, none.message], ['NO_POOL', `no pool can price ${other}/USDC: CNTP…nMue: not a pool of a supported venue for this pair; `
@@ -177,6 +188,27 @@ console.log('create facade mint typed before pools: ok');
   globalThis.fetch = fetched; split = eligible;
 }
 console.log('create facade listed pools keep their status: ok');
+
+// A mix the program refuses names each pool it keeps: its index in the listed pools, its recipe and its share of the weight.
+{
+  const listed = ['CNTPTpytHK9txrsPCvaEnc3PoN9ZVWDDcSnFSZZonMue', 'FeRhUAxoURTqJDC5XhW7dHmRr38skVyXMGcuptLBWNaD', 'FnzKY6x7entQ1eR3D225dQyT7ybfka4PskBMQhb8L3CC'];
+  const pools = [{ pool: listed[1], family: 'pumpswap', baseMint: other, creation: { adapterType: 6, adapterVersion: 0 } },
+    { pool: listed[2], family: 'meteora-dlmm', baseMint: other, creation: { adapterType: 3, adapterVersion: 0 } }];
+  split = async (_r: never, _b: never, _q: never, _p: never, statuses: unknown[]) => {
+    statuses.push({ pool: listed[0], venue: null, status: 'refused', reason: 'not a pool of a supported venue for this pair' }, ...pools.map((p) => ({ pool: p.pool, venue: null, status: 'eligible' })));
+    return pools;
+  };
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => JSON.parse(init.body).method === 'getMultipleAccounts' ? mintRead(init.body)
+    : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } })) as never;
+  const { MimirBetaError } = await import('../../src/beta/errors.js');
+  refuse = new MimirBetaError('CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT', 'this pool mix never prices: its bounded, sampled or current-point pools hold at most 5000 bps of its weight');
+  const e = await prepareFeed({ payer, ticker: 'ABC', baseMint: other, quote: 'USDC', pools: listed, recipe: ['default', 'current-point', 'default'], weights: [9, 5000, 5000],
+    rpc: 'http://127.0.0.1:1' }).catch((x) => x);
+  assert.deepEqual([e.code, e.retry, e.rows], ['CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT', 'never',
+    [{ index: 1, pool: listed[1], recipe: 'current-point', shareBps: 5000 }, { index: 2, pool: listed[2], recipe: 'default', shareBps: 5000 }]]);
+  refuse = null; globalThis.fetch = fetched; split = eligible;
+}
+console.log('create facade refused mix names its rows: ok');
 
 // Raydium AMM v4's current point beside Orca, Raydium CLMM and Meteora DLMM spot pools plans, in either order, with 10,000 for the point
 // and 3,333 per spot pool: the point represents Raydium, so it holds 6000 bps of the published cohort.

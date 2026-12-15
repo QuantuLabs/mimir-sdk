@@ -26,7 +26,7 @@ const { MimirV1CreationTooLargeError } = await import('../../src/v1/tx.js');
 const step = (kind: string) => ({ kind, index: 0, transaction: {}, review: { debitLamports: kind === 'buy-cola' ? 10_000_000n : 6_000_000n } });
 mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { namedExports: { ...Facade, facadeRpc: () => ({}),
   prepareFeed: async (args: Facade.FeedArgs) => { log.push(`plan ${args.ticker} ${args.quote} ${args.pools} ${args.recipe} ${args.payer === PAYER}`);
-    if (wide && args.pools!.length > 1) return Facade.typed(new MimirV1CreationTooLargeError(4_210, 60, { pools: args.pools!.length, pool: 'P2', venue: 'PumpSwap', bytes: 3_900, keys: 41 }));
+    if (wide && args.pools!.length > 1) return Facade.typed(new MimirV1CreationTooLargeError(4_210, 60, { pools: args.pools!.length, pool: 'P2', address: 'P2-full', venue: 'PumpSwap', bytes: 3_900, keys: 41 }));
     const steps = existing.length ? [{ kind: 'first-price', costLamports: 1n }] : [...(bought ? [] : [{ kind: 'buy-cola', costLamports: 1n }]), { kind: 'create+price', costLamports: 2n }];
     return { kind: 'feed', args, feed: FEED, feedId: FEED, ticker: args.ticker, pools: [], steps, prompts: steps.length, totalLamports: 3n, warnings: [], tariffColaRaw: 0n, tariffCola: '0' }; },
   createFeed: async (plan: Facade.FeedPlan, opts: Facade.CreateOptions) => {
@@ -86,8 +86,9 @@ assert.deepEqual([fitting.steps.map((s) => s.kind), log.filter((l) => /^(recomme
   [['buy-cola', 'create+price'], ['recommend', 'plan WIF USDC P1,P2 native-bounded,default false', 'recommend', 'plan WIF USDC P1 native-bounded false']]);
 log.length = 0;
 await assert.rejects(new Mimir({ api: 'http://127.0.0.1:1', rpc: 'http://127.0.0.1:1' }).createFeed({ mint: WIF_MINT, pools: ['P1', 'P2'], dryRun: true }),
-  (e: MimirError) => e.code === 'INVALID_INPUT' && e.retry === 'never'
-    && e.message === '2 pools need a creation transaction of 4210 bytes and 60 accounts; one transaction allows 4096 bytes and 64 accounts. Remove the PumpSwap pool P2 first: it adds the most (without it, 3900 bytes and 41 accounts)');
+  (e: MimirError) => e.code === 'CREATION_TOO_LARGE' && e.retry === 'never'
+    && e.message === '2 pools need a creation transaction of 4210 bytes and 60 accounts; one transaction allows 4096 bytes and 64 accounts. Remove the PumpSwap pool P2 first: it adds the most (without it, 3900 bytes and 41 accounts)'
+    && JSON.stringify([e.pools, e.size]) === JSON.stringify([['P2-full'], { keys: 60, bytes: 4_210, maxKeys: 64, maxBytes: 4_096 }]));
 assert.equal(log.filter((l) => l.startsWith('plan')).length, 1);
 wide = false;
 console.log('mimir createFeed auto path: ok');

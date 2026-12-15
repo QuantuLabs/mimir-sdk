@@ -603,9 +603,10 @@ async function replanFailed(host: SessionHost, rpc: Rpc, rec: SessionRecord, e: 
 
 async function refund(host: SessionHost, rpc: Rpc, rec: SessionRecord, cause: unknown): Promise<never> {
   if (await mayHaveCreated(rpc, rec, host.rpcUrl)) throw cause;
-  const c = MimirError.from(cause), r = await cleanup(host, rpc, rec, { action: "refund", finished: false, cause: { code: String(c.code), message: c.message } });
+  const c = MimirError.from(cause), why = { code: String(c.code), message: c.message, ...(c.components ? { components: c.components } : {}) };
+  const r = await cleanup(host, rpc, rec, { action: "refund", finished: false, cause: why });
   throw Object.assign(new MimirError("SESSION_REFUNDED", `nothing was created; ${r.lamports} lamports went back to ${rec.owner} (${c.message})`, "never", { cause }),
-    { returnedLamports: r.lamports, colaRaw: r.colaRaw, burnedColaRaw: r.burnedColaRaw, left: r.left, cause: { code: String(c.code), message: c.message }, finished: false });
+    { returnedLamports: r.lamports, colaRaw: r.colaRaw, burnedColaRaw: r.burnedColaRaw, left: r.left, cause: why, finished: false });
 }
 
 /** Step 5: 8004 register + pointer + tag 96 + Core TransferV1(→ owner), one TxV1 with a fresh asset key. */

@@ -3,12 +3,13 @@ import { readFileSync } from "node:fs";
 import bs58 from "bs58";
 import type { Address } from "@solana/kit";
 import { bytesAddress } from "../src/beta/bytes.js";
+import type { MimirBetaError } from "../src/beta/errors.js";
 import type { MimirBetaInstruction } from "../src/beta/types.js";
 import {
   decodeV1ClassicFeed, decodeV1CompositeFeed, encodeMimirV1CreateCompositeData, findMimirV1AdminConfigPda, findMimirV1ChildSnapshotSourceConfig,
   MIMIR_V1_CREATE_MODE, MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS, mimirV1ClassicPublishedQuote, mimirV1CompositeShape, mimirV1SnapshotChildren,
   mimirV1Mode7ChildOverLimit, mimirV1Mode7ChildReceiptBound, mimirV1Mode7ChildRefusal, mimirV1PointChild,
-  planMimirV1ChildFirstRefresh, planMimirV1Mode7CompositeCreation, prepareMimirV1CompositeRefresh, prepareMimirV1Mode7CompositeCreation,
+  measureMimirV1Transaction, planMimirV1ChildFirstRefresh, planMimirV1Mode7CompositeCreation, prepareMimirV1CompositeRefresh, prepareMimirV1Mode7CompositeCreation,
 } from "../src/v1/index.js";
 import * as C from "../src/v1/layout/common.js";
 import * as K from "../src/v1/layout/classic.js";
@@ -60,6 +61,23 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   // Point children and the index that cannot share one transaction are refused, naming the children.
   assert.throws(() => planMimirV1ChildFirstRefresh([child(100), child(200), child(300), child(400)], [index], payer, 64, [], [true, true, true, false]),
     (e: Error) => /TRANSACTION_TOO_LARGE/.test(e.message) && [100, 200, 300].every((b) => e.message.includes(key(b))) && !e.message.includes(key(400)));
+  // Every transaction is measured, keys and bytes: the index with the caller's instructions, and point children whose data exceed 4,096 bytes.
+  const tooLarge = (components: string[], over: (s: { keys: number; bytes: number | null }) => boolean) => (e: MimirBetaError) => {
+    assert.equal(e.code, "TRANSACTION_TOO_LARGE");
+    assert.deepEqual(e.details?.components, components);
+    assert.deepEqual([e.details?.size?.maxKeys, e.details?.size?.maxBytes], [64, 4_096]);
+    assert.ok(over(e.details!.size!), JSON.stringify(e.details!.size));
+    return true;
+  };
+  assert.throws(() => planMimirV1ChildFirstRefresh([[ix(89, ...Array.from({ length: 70 }, (_, i) => i + 10))]], [index], payer), tooLarge([key(10)], (s) => s.keys === 72 && s.bytes === null));
+  const alongside = [ix(7, ...Array.from({ length: 60 }, (_, i) => 6000 + i))];
+  assert.throws(() => planMimirV1ChildFirstRefresh([child(100), child(200)], [index], payer, 64, alongside, [false, false]), tooLarge([], (s) => s.keys > 64));
+  const heavy = (base: number) => [{ ...ix(89, ...Array.from({ length: 25 }, (_, i) => base + i)), data: new Uint8Array(1_500).fill(89) }];
+  assert.throws(() => planMimirV1ChildFirstRefresh([heavy(100), heavy(200), heavy(300)], [index], payer, 64, [], [true, false, true]),
+    tooLarge([key(100), key(300)], (s) => s.keys <= 64 && s.bytes! > 4_096));
+  assert.throws(() => planMimirV1ChildFirstRefresh([[{ ...ix(89, 100), data: new Uint8Array(4_200).fill(89) }], child(200), child(300)], [index], payer),
+    tooLarge([key(100)], (s) => s.keys <= 64 && s.bytes! > 4_096));
+  for (const t of planMimirV1ChildFirstRefresh([heavy(100), heavy(200), heavy(300)], [index], payer)) assert.ok(measureMimirV1Transaction(payer, t).fits);
 }
 
 // Index limits: confidence, asymmetric interval width and dispersion, each at its limit admitted and one above refused.

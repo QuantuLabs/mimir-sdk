@@ -10,6 +10,8 @@ import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "../beta/deployment.js";
 import { MIMIR_REFRESH_FEE_MAX_LAMPORTS } from "../beta/context.js";
 import type { V1Descriptor } from "./decoders.js";
 import { MODE_CURRENT_POINT, TEMPORAL_DUAL_NATIVE_POINT_V1 } from "./layout/common.js";
+import { measureMimirV1Transaction } from "./tx.js";
+import { MIMIR_BETA_TRANSACTION_V1_MAX_BYTES } from "../beta/transactionV1.js";
 
 /** V1 mainnet program id (public); builders take the id from config. */
 export const MIMIR_V1_MAINNET_PROGRAM_ID = "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR" as Address;
@@ -478,27 +480,32 @@ export const mimirV1PointChild = (feed: Readonly<{ rows: readonly Readonly<{ des
  * when it does not fit). `point[i]` marks a child with a current-point or DUAL row (`mimirV1PointChild`): the index reads its current
  * point only in the slot it was published, so its refresh always sits in the index's transaction, before the index refresh; when those
  * do not fit one transaction the plan is refused, naming them. `alongside` (the caller's own instructions) counts toward the last
- * transaction's keys. Send each transaction after the previous one is `confirmed`: the index reads the children's snapshots.
+ * transaction. Every transaction fits `maxKeys` keys and the Transaction V1 byte limit. Send each transaction after the previous one is
+ * `confirmed`: the index reads the children's snapshots.
  */
 export function planMimirV1ChildFirstRefresh(childIxs: readonly (readonly MimirBetaInstruction[])[], indexIxs: readonly MimirBetaInstruction[], payer: Address,
   maxKeys = 64, alongside: readonly MimirBetaInstruction[] = [], point: readonly boolean[] = []): MimirBetaInstruction[][] {
-  const keys = (ixs: readonly MimirBetaInstruction[], last = false) =>
-    new Set([payer, ...[...ixs, ...(last ? alongside : [])].flatMap((x) => [x.programAddress, ...x.accounts.map((m) => m.address)])]).size;
+  const size = (ixs: readonly MimirBetaInstruction[], last = false) => {
+    const m = measureMimirV1Transaction(payer, last ? [...ixs, ...alongside] : ixs);
+    return { keys: m.keys, bytes: m.bytes ?? null, maxKeys, maxBytes: MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, fits: m.fits && m.keys <= maxKeys };
+  };
+  const tooLarge = (what: string, s: ReturnType<typeof size>, components: readonly (string | undefined)[]): never => betaError("TRANSACTION_TOO_LARGE",
+    `${what}: ${s.keys} keys${s.bytes === null ? "" : ` and ${s.bytes} bytes`}; a transaction allows ${maxKeys} keys and ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} bytes`, undefined,
+    { components: components.filter((c): c is string => !!c), size: { keys: s.keys, bytes: s.bytes, maxKeys, maxBytes: MIMIR_BETA_TRANSACTION_V1_MAX_BYTES } });
   const all = [...childIxs.flat(), ...indexIxs];
-  if (keys(all, true) <= maxKeys) return [all];
-  const tail = [...childIxs.filter((_, i) => point[i]).flat(), ...indexIxs];
-  if (tail.length > indexIxs.length && keys(tail, true) > maxKeys) {
-    betaError("TRANSACTION_TOO_LARGE", `the current-point children ${childIxs.flatMap((ixs, i) => point[i] ? [ixs[0]?.accounts[0]?.address] : []).join(", ")
-    } refresh in the index transaction: ${keys(tail, true)} keys; a transaction allows ${maxKeys}`);
-  }
+  if (size(all, true).fits) return [all];
+  const tail = [...childIxs.filter((_, i) => point[i]).flat(), ...indexIxs], points = childIxs.flatMap((ixs, i) => point[i] ? [ixs[0]?.accounts[0]?.address] : []);
+  const last = size(tail, true);
+  if (!last.fits) tooLarge(points.length ? `the current-point children ${points.join(", ")} refresh in the index transaction` : "the index refresh with the instructions sent beside it", last, points);
   const txs: MimirBetaInstruction[][] = [];
   let group: MimirBetaInstruction[] = [];
   for (const ixs of childIxs.filter((_, i) => !point[i])) {
-    if (keys(ixs) > maxKeys) betaError("TRANSACTION_TOO_LARGE", "one child refresh exceeds the transaction key limit");
-    if (group.length && keys([...group, ...ixs]) > maxKeys) { txs.push(group); group = []; }
+    const alone = size(ixs);
+    if (!alone.fits) tooLarge(`the child refresh of ${ixs[0]?.accounts[0]?.address} exceeds one transaction`, alone, [ixs[0]?.accounts[0]?.address]);
+    if (group.length && !size([...group, ...ixs]).fits) { txs.push(group); group = []; }
     group = [...group, ...ixs];
   }
-  if (keys([...group, ...tail], true) <= maxKeys) txs.push([...group, ...tail]);
+  if (size([...group, ...tail], true).fits) txs.push([...group, ...tail]);
   else txs.push(...(group.length ? [group] : []), tail);
   return txs;
 }
