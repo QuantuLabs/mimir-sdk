@@ -3943,8 +3943,17 @@ console.log("beta creation-stage tests passed");
   assert.deepEqual([mimirV1PricingWeights([10, 0, 0], [P, D, C], [3334, 3334, 3334]), mimirV1PricingWeights([10, 10, 0], [P, D, C], [3334, 3334, 3334]),
     mimirV1PricingWeights([1, 0], [D, C], [5000, 5000]), mimirV1PricingWeights([0, 0], [D, C], [5000, 5000]), mimirV1PricingWeights([10, 0, 0], [P, D, D], [3334, 3334, 3334]),
     mimirV1PricingWeights([0, 10], [D, D], [5000, 5000])],
-    [[10_000, 3_333, 3_333], [3334, 3334, 3334], [10_000, 5_000], [5000, 5000], [10_000, 5_000, 5_000], null]);
+    [[10_000, 3_333, 3_333], [3334, 3334, 3334], [10_000, 5_000], [5000, 5000], [10_000, 5_000, 5_000], [5000, 5000]]);
   assert.deepEqual(mimirV1NormalizedWeights([10_000, 3_333, 3_333]), [6000, 2000, 2000]);
+  // A domain holding a sampled or current-point row is represented by its first such row (its score is (0, 0, index)): Raydium AMM v4's
+  // current point stands for Raydium beside a CLMM spot row, whichever comes first, among Orca and DLMM spot rows.
+  const O = 0, cohort = (kinds: number[], weights: number[]) => mimirV1QualifiedShare(kinds, [C, O, C, D].slice(0, kinds.length), weights);
+  assert.deepEqual([cohort([10, 0, 0, 0], [10_000, 3_333, 3_333, 3_333]), cohort([0, 0, 10, 0], [3_333, 3_333, 10_000, 3_333]), cohort([9, 0, 10, 0], [1, 1, 1, 1])],
+    [{ minBps: 6000, maxBps: 6000, zero: false }, { minBps: 6000, maxBps: 6000, zero: false }, { minBps: 3334, maxBps: 3334, zero: false }]);
+  assert.deepEqual([mimirV1PricingWeights([10, 0, 0, 0], [C, O, C, D], [2500, 2500, 2500, 2500]), mimirV1PricingWeights([0, 0, 10, 0], [C, O, C, D], [2500, 2500, 2500, 2500]),
+    mimirV1PricingWeights([1, 0, 0, 0], [C, O, C, D], [2500, 2500, 2500, 2500])], [[10_000, 3_333, 3_333, 3_333], [3_333, 3_333, 10_000, 3_333], null]);
+  assert.throws(() => assertMimirV1MixedMajorityPossible(m(0, 0, 5, 0), [C, O, C, D], 4), (e: Error) => /at most 3333 bps/.test(e.message) && /weights 3333, 3333, 10000, 3333 give them more than half/.test(e.message));
+  assertMimirV1MixedMajorityPossible(m(0, 0, 5, 0), [C, O, C, D], 4, [3_333, 3_333, 10_000, 3_333]);
 }
 
 // Split creation: the program's cross-row rule over rows each priced alone (engine.rs spot and mixed paths, sampled.rs select_cohort/project_cohort).

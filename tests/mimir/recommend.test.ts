@@ -72,6 +72,10 @@ assert.ok(mixed.pools.length < 2 || Object.keys(mixed.choices).length === 0, 'a 
   assert.deepEqual([[pump, dlmm, clmm], [pump, clmm], [pump, dlmm], [dlmm, clmm], [pump]].map((set) => mimirV1SetWeights(set, set.map(() => 'default'))),
     [[10_000, 3_333, 3_333], [10_000, 5_000], [10_000, 5_000], [5_000, 5_000], [10_000]]);
   assert.deepEqual([mimirV1SetPrices([pump, dlmm, clmm], ['default', 'default', 'default']), mimirV1SetPrices([pump, dlmm, orca], ['default', 'default', 'default'])], [true, false]);
+  // Raydium AMM v4's current point represents Raydium beside a Raydium CLMM spot pool, in either order: 10,000 for the point, 1/3 per spot pool.
+  const [ammV4, orcaSpl, clmmSpl, dlmmSpl] = [venue(4, null), venue(0, null), venue(1, null), venue(3, null)];
+  assert.deepEqual([[ammV4, orcaSpl, clmmSpl, dlmmSpl], [clmmSpl, orcaSpl, ammV4, dlmmSpl]].map((set) => mimirV1SetWeights(set, set.map(() => 'default'))),
+    [[10_000, 3_333, 3_333, 3_333], [3_333, 3_333, 10_000, 3_333]]);
   const picked = recommend([pump, dlmm, clmm, orca], { usdcMint: USDC_MINT })!;
   assert.ok(picked.pools.length > 1 && !picked.pools.includes(orca), `a priced Token-2022 set without the refused Orca pool: ${picked.pools.map((p) => (p as { pool: string }).pool)}`);
   await assert.rejects(buildMimirBetaClassicSourceArtifacts({ programId: 'P', feedId: 'F', baseMint: 'B', quoteMint: USDC_MINT, pools: [pump, dlmm, orca], physicalAccounts: [] } as never),

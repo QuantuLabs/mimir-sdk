@@ -203,12 +203,16 @@ export const mimirV1ProofKind = (mode: number) => mode === 0 || mode === 1 || mo
 
 /**
  * The non-spot share of a set over every choice of one row per correlation domain, normalized as the program does: the lowest and highest
- * share in bps, and whether a chosen row's weight normalizes to zero. CREATE (`mixed_majority_ok`) refuses a set without a sampled or point
- * row whose spot and non-spot rows mix unless every choice holds more than 5000 bps; each refresh (`select_cohort`) publishes a set with a
- * sampled or point row only when the chosen cohort does.
+ * share in bps, and whether a chosen row's weight normalizes to zero. A domain holding a sampled or current-point row is always represented
+ * by its first such row (`collapse` scores it (0, 0, index)); any other domain by any of its rows. CREATE (`mixed_majority_ok`) refuses a set
+ * without a sampled or point row whose spot and non-spot rows mix unless every choice holds more than 5000 bps; each refresh
+ * (`select_cohort`) publishes a set with a sampled or point row only when the chosen cohort does.
  */
 export function mimirV1QualifiedShare(kinds: readonly number[], domains: readonly number[], weights: readonly number[]): Readonly<{ minBps: number; maxBps: number; zero: boolean }> {
-  const groups = [...new Set(domains)].map((d) => domains.flatMap((x, i) => x === d ? [i] : []));
+  const groups = [...new Set(domains)].map((d) => {
+    const rows = domains.flatMap((x, i) => x === d ? [i] : []), point = rows.find((i) => kinds[i] === 9 || kinds[i] === 10);
+    return point === undefined ? rows : [point];
+  });
   let minBps = 10_000, maxBps = 0, zero = false;
   const walk = (g: number, chosen: readonly number[]): void => {
     if (g < groups.length) { for (const i of groups[g]!) walk(g + 1, [...chosen, i]); return; }

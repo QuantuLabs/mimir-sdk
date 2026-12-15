@@ -49,7 +49,7 @@ All fees are set on chain by the protocol admin and read at each creation, so th
 | `quote` | `"USDC"` or `"SOL"`: only use pools with that quote. With `pools`, the quote of those pools (default `"USDC"`). Without, USDC pools unless the SOL pools score at least 5 higher. |
 | `pools` | Your own pool addresses; each must hold the mint (else `NOT_FOUND`). Pools whose CREATE does not fit one transaction are refused with `INVALID_INPUT`, which gives the size, the limit and the pool to remove first; a listed pool that cannot price is left out and named with its reason in `warnings` and `poolStatus` (`NO_POOL` when none can). Default: the SDK's pick, the best-scoring set whose CREATE fits. |
 | `recipe` | Override the pricing recipe, one for all pools or one per pool |
-| `weights` | With `pools`, one integer from 1 to 10,000 per pool, its weight in the price. Default: equal, or, when equal weights would not always publish a mix of spot and bounded, sampled or current-point pools, weights that give the latter more than half (named in `warnings`). |
+| `weights` | With `pools`, one integer from 1 to 10,000 per pool, its weight in the price. Default: equal, or, when equal weights would not always publish a mix of spot and bounded, sampled or current-point pools, weights that give the latter more than half (named in `warnings`). The program keeps one pool per correlation domain: its first sampled or current-point pool when it has one. |
 | `require` | `"market-grade"` or `{ minScore }`: refuse a weaker pool set (`NO_POOL`) |
 | `variant` | `"new"`: create another feed even if the token has one |
 | `onStep` | Awaited progress events. `prepared` means « approve step `index` of `of` in your wallet ». |

@@ -10,7 +10,8 @@ const built = { plan: { feedId: payer, feed: payer }, next: {} };
 const eligible = async () => [{ pool: other, family: 'raydium-clmm', creation: { adapterType: 1, adapterVersion: 0 } }];
 let split: (...args: never[]) => Promise<unknown[]> = eligible;
 mock.module(new URL('../../src/create/discovery.ts', import.meta.url).href, { namedExports: { ...Discovery, resolveEligiblePools: eligible, resolveEligiblePoolsSplit: (...args: never[]) => split(...args) } });
-mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create, prepareV1SimpleFeed: async () => built, observeV1Operation: async () => undefined } });
+const preparedArgs: { weights?: number[] }[] = [];
+mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create, prepareV1SimpleFeed: async (_d: unknown, a: { weights?: number[] }) => { preparedArgs.push(a); return built; }, observeV1Operation: async () => undefined } });
 const Review = await import('../../src/beta/review.js');
 mock.module(new URL('../../src/beta/review.ts', import.meta.url).href, { namedExports: { ...Review, createMimirBetaStageReceipt: () => ({}) } });
 const { prepareStep } = await import('../../src/create/facade.js');
@@ -176,3 +177,23 @@ console.log('create facade mint typed before pools: ok');
   globalThis.fetch = fetched; split = eligible;
 }
 console.log('create facade listed pools keep their status: ok');
+
+// Raydium AMM v4's current point beside Orca, Raydium CLMM and Meteora DLMM spot pools plans, in either order, with 10,000 for the point
+// and 3,333 per spot pool: the point represents Raydium, so it holds 6000 bps of the published cohort.
+{
+  const four = ['CNTPTpytHK9txrsPCvaEnc3PoN9ZVWDDcSnFSZZonMue', 'FeRhUAxoURTqJDC5XhW7dHmRr38skVyXMGcuptLBWNaD', 'FnzKY6x7entQ1eR3D225dQyT7ybfka4PskBMQhb8L3CC', '7qbRF6YsyGuLUVs6Y1q64bdVrfe4ZcUUz1JRdoVNUJnm'];
+  const venues = [['raydium-amm-v4', 4, 0], ['orca-whirlpool', 0, 1], ['raydium-clmm', 1, 0], ['meteora-dlmm', 3, 0]] as const;
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => JSON.parse(init.body).method === 'getMultipleAccounts' ? mintRead(init.body)
+    : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: JSON.parse(init.body).method === 'getFeeForMessage' ? 5000 : null } })) as never;
+  for (const order of [[0, 1, 2, 3], [2, 1, 0, 3]]) {
+    const pools = order.map((i) => ({ pool: four[i], family: venues[i]![0], baseMint: other, creation: { adapterType: venues[i]![1], adapterVersion: venues[i]![2] } }));
+    split = async (_r: never, _b: never, _q: never, _p: never, statuses: unknown[]) => { statuses.push(...pools.map((p) => ({ pool: p.pool, venue: null, status: 'eligible' }))); return pools; };
+    preparedArgs.length = 0;
+    const got = await prepareFeed({ payer, ticker: 'ABC', baseMint: other, quote: 'USDC', pools: pools.map((p) => p.pool), rpc: 'http://127.0.0.1:1' });
+    const weights = order.map((i) => i === 0 ? 10_000 : 3_333);
+    assert.deepEqual([preparedArgs.map((a) => a.weights), got.mix?.qualifiedBps, got.warnings[0]], [preparedArgs.map(() => weights), 6000,
+      `weights ${weights.join(', ')}: the bounded, sampled or current-point pools hold at least 6000 bps, above the 5000 bps Mimir needs to publish a mixed feed`]);
+  }
+  globalThis.fetch = fetched; split = eligible;
+}
+console.log('create facade AMM v4 point beside CLMM spot: ok');
