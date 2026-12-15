@@ -316,11 +316,11 @@ for (const [n, width] of [[2, 17], [3, 16], [3, 17], [4, 16]] as const) {
   assert.deepEqual(["AB", "SOL", "ABCD", "ABCDE"].map((t) => computeMimirV1TickerTariff(10n, t, [0, 10, 25, 1])), [0n, 10n, 25n, 1n]);
   assert.equal(new DataView(encodeMimirV1CreateCompositeData(0, { ...head, n: 2 }, 0n, 1n, { ...compositeParams, ticker: "AB" }).buffer).getBigUint64(8, true), 0n);
   const fees = { compositeActivationOwnerFeeLamports: 800_000n, compositeActivationTreasuryComponentFeeLamports: 700_000n, compositeActivationTreasuryCreationFeeLamports: 1_000_000n };
-  for (let n = 2; n <= 5; n++) {
+  for (let n = 1; n <= 5; n++) {
     assert.deepEqual(computeMimirV1CompositeActivationFeeLamports(fees, n), { owners: 800_000n * BigInt(n), treasury: 700_000n * BigInt(n) + 1_000_000n, total: 1_500_000n * BigInt(n) + 1_000_000n });
   }
   assert.equal(computeMimirV1CompositeActivationFeeLamports(fees, 3, 1).total, 800_000n + 3n * 700_000n + 1_000_000n);
-  assert.throws(() => computeMimirV1CompositeActivationFeeLamports(fees, 1), /INVALID_ARGUMENT/);
+  for (const n of [0, 6]) assert.throws(() => computeMimirV1CompositeActivationFeeLamports(fees, n), /INVALID_ARGUMENT/);
   for (const [credits, treasury] of [[0, 3_100_000n], [2, 1_700_000n], [3, 1_000_000n]] as const) {
     assert.deepEqual(computeMimirV1CompositeActivationFeeLamports(fees, 3, 0, credits), { owners: 0n, treasury, total: treasury });
   }

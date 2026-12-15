@@ -116,9 +116,9 @@ export function computeMimirV1CompositeActivationFeeLamports(admin: Readonly<{
   compositeActivationOwnerFeeLamports: bigint; compositeActivationTreasuryComponentFeeLamports: bigint; compositeActivationTreasuryCreationFeeLamports: bigint;
 }>, components: number, ownerPaidComponents = components, credits = 0, redirectedComponents = 0): Readonly<{ owners: bigint; treasury: bigint; total: bigint }> {
   const count = (v: number, max: number) => Number.isInteger(v) && v >= 0 && v <= max;
-  if (!Number.isInteger(components) || components < 2 || components > 5 || !count(credits, components)
+  if (!Number.isInteger(components) || components < 1 || components > 5 || !count(credits, components)
     || !count(ownerPaidComponents, components) || !count(redirectedComponents, components - ownerPaidComponents)) {
-    betaError("INVALID_ARGUMENT", "V1 composite activation needs 2-5 components and counts within them");
+    betaError("INVALID_ARGUMENT", "V1 composite activation needs 1-5 components and counts within them");
   }
   const owners = admin.compositeActivationOwnerFeeLamports * BigInt(ownerPaidComponents);
   const treasury = admin.compositeActivationTreasuryComponentFeeLamports * BigInt(components - credits) + admin.compositeActivationTreasuryCreationFeeLamports
@@ -154,7 +154,7 @@ const byte = (v: number, min: number, max: number, label: string) => {
 };
 
 function createHead(tag: 93 | 95, mode: MimirV1CreateMode, h: MimirV1CreateHead): Uint8Array {
-  return Uint8Array.of(tag, MIMIR_V1_WIRE_VERSION, mode, byte(h.n, tag === 93 ? 1 : 2, 5, "n"), byte(h.s, 0, 5, "s"),
+  return Uint8Array.of(tag, MIMIR_V1_WIRE_VERSION, mode, byte(h.n, 1, 5, "n"), byte(h.s, 0, 5, "s"),
     byte(h.targetBump, 0, 255, "target bump"), byte(h.tickerBump, 0, 255, "ticker bump"), byte(h.counterBump, 0, 255, "counter bump"));
 }
 

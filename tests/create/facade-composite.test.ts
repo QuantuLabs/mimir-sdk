@@ -40,7 +40,7 @@ globalThis.fetch = reads;
 const args = { payer, ticker: 'MYIDX', quote: 'USDC' as const, rpc: 'http://127.0.0.1:1/?key=SECRET', components: [{ feed: 'AAA', quantity: '1' }, { feed: 'BBB', quantity: '0.5' }] };
 
 // Invalid components are refused before the journey (so before any purchase).
-for (const [bad, code] of [[[{ feed: 'AAA', quantity: '0' }, { feed: 'BBB', quantity: '1' }], 'INVALID_INPUT'], [[], 'INVALID_INPUT'], [[{ feed: 'AAA', quantity: '1' }], 'INVALID_INPUT'], [Array(6).fill({ feed: 'AAA', quantity: '1' }), 'INVALID_INPUT'],
+for (const [bad, code] of [[[{ feed: 'AAA', quantity: '0' }, { feed: 'BBB', quantity: '1' }], 'INVALID_INPUT'], [[], 'INVALID_INPUT'], [Array(6).fill({ feed: 'AAA', quantity: '1' }), 'INVALID_INPUT'],
   [[{ feed: 'NOPE', quantity: '1' }, { feed: 'BBB', quantity: '1' }], 'NOT_FOUND'], [[{ feed: composite, quantity: '1' }, { feed: 'BBB', quantity: '1' }], 'INVALID_INPUT'], [[{ feed: 'AAA', quantity: '1' }, { feed: 'AAA', quantity: '2' }], 'INVALID_INPUT']] as const) {
   await assert.rejects(planComposite({ ...args, components: bad as never }), (e: { code?: string }) => e.code === code, JSON.stringify(bad));
 }
@@ -68,6 +68,9 @@ assert.doesNotMatch(JSON.stringify(plan, (_k, v) => typeof v === 'bigint' ? Stri
 // Tickers are case-insensitive: the plan's ticker and component tickers come back upper-cased.
 const lower = await planComposite({ ...args, ticker: 'myidx', components: [{ feed: 'aaa', quantity: '1' }, { feed: 'bbb', quantity: '0.5' }] });
 assert.deepEqual([lower.args.ticker, lower.args.components.map((c) => c.feed), lower.feed], ['MYIDX', ['AAA', 'BBB'], composite]);
+// One component is an index too (tag 95 takes 1 to 5): planned with its feed and quantity.
+const one = await planComposite({ ...args, components: [{ feed: 'BBB', quantity: '2' }] });
+assert.deepEqual([one.steps.map((s) => s.kind), one.components.map((c) => [c.feed, c.quantityX64])], [['buy-cola', 'create+price'], [[feeds.BBB, 2n << 64n]]]);
 // Dust SOL on an unclaimed composite ticker PDA (System-owned, 0 bytes) is treated as unclaimed, not ACCOUNT_MALFORMED.
 const [idxClaim] = await findMimirV1TickerClaimPda(program, 'MYIDX');
 globalThis.fetch = (async (u: unknown, init: { body: string }) => {

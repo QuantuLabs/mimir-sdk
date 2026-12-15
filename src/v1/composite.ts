@@ -113,7 +113,7 @@ export function mimirV1CompositeShape(a: Readonly<{
   components?: readonly Readonly<{ childSnapshot?: boolean }>[];
 }>): MimirV1CompositeShape {
   const n = a.children.length;
-  if (n < 2 || n > X.COMPOSITE_MAX_COMPONENTS) betaError("INVALID_ARGUMENT", "V1 composite needs 2-5 children");
+  if (n < X.COMPOSITE_MIN_COMPONENTS || n > X.COMPOSITE_MAX_COMPONENTS) betaError("INVALID_ARGUMENT", "V1 composite needs 1-5 children");
   if (a.components && a.components.length !== n) betaError("INVALID_ARGUMENT", "V1 composite components must match N");
   const rows = a.children.map((f, i) => {
     const snapshot = a.components?.[i]?.childSnapshot;

@@ -358,7 +358,7 @@ export class Mimir {
     } catch (e) { return f.typed(e, args.after ?? args.resume?.after); }
   }
 
-  /** Creates and prices an index over existing Mimir feeds: `components` maps a ticker or feed address to a quantity (2–5). */
+  /** Creates and prices an index over existing Mimir feeds: `components` maps a ticker or feed address to a quantity (1–5). */
   createIndex(args: IndexArgs & { dryRun: true; via: "session" }): Promise<Facade.CompositePlan & { session: SessionPreview }>;
   createIndex(args: IndexArgs & { dryRun: true; payer?: string }): Promise<Facade.CompositePlan>;
   createIndex(args: IndexArgs & SplitArgs): Promise<ServerStep>;

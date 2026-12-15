@@ -769,7 +769,7 @@ type CompositeContext = { rpc: Rpc; rpcUrl: string; deps: V1CreationDependencies
 
 async function compositeContext(args: CompositeArgs): Promise<CompositeContext> {
   if (!/^[A-Z0-9]{1,12}$/.test(args.ticker)) fail('INVALID_INPUT', 'ticker must be 1-12 of A-Z0-9');
-  if (!Array.isArray(args.components) || args.components.length < 2 || args.components.length > 5) fail('INVALID_INPUT', 'a composite takes 2 to 5 components');
+  if (!Array.isArray(args.components) || args.components.length < 1 || args.components.length > 5) fail('INVALID_INPUT', 'a composite takes 1 to 5 components');
   const quantities = args.components.map((c) => quantityX64(c.quantity));
   const rpcUrl = rpcOf(args) ?? DEFAULT_RPC, rpc = monotonic(createSolanaRpc(rpcUrl)), program = MIMIR_MAINNET_DEPLOYMENT.mimirProgramId;
   const ticker = (f: string) => /^[A-Z0-9]{1,12}$/.test(f);

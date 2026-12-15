@@ -95,6 +95,11 @@ const quality = (children: readonly V1ClassicFeed[], pool = poolBytes) => mimirV
   const s0 = planMimirV1CompositeCreationFromFeeds({ ...accounts, children: [{ feed: key(102) }, { feed: key(104) }], head, colaAmountRaw: cola, admin, feedId: key(35),
     params: params(2), childFeeds: [a, b], solFeed: { address: solFeedAddress, feed: solFeed }, quality: await quality([a, b]) });
   assert.equal(s0.instructions[0]!.data[4], 0); assert.equal(s0.instructions[0]!.accounts.length, 13);
+  // One component (tag 95 takes 1 to 5): N = 1 on the wire, one 17 B component row.
+  const one = planMimirV1CompositeCreationFromFeeds({ ...accounts, children: [{ feed: key(102) }], head, colaAmountRaw: cola, admin, feedId: key(35),
+    params: params(1), childFeeds: [a], quality: await quality([a]) });
+  assert.deepEqual([one.shape.s, one.instructions[0]!.data[3], one.instructions[0]!.data.length], [0, 1, 82 + 17]);
+  assert.throws(() => mimirV1CompositeShape({ quoteMint: USDC, children: [] }), /needs 1-5 children/);
   assert.throws(() => mimirV1CompositeShape({ quoteMint: USDC, children: [a, solQuoted] }), /needs the SOL feed/);
   assert.throws(() => mimirV1CompositeShape({ quoteMint: USDC, children: [a, feed(key(107), 8, key(901))] }), /neither the composite quote nor SOL/);
   assert.throws(() => mimirV1CompositeShape({ quoteMint: USDC, children: [a, feed(key(108), 9, USDC, { n: 2 })] }), /one-row Classic/);

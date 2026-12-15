@@ -59,7 +59,7 @@ Display name, image and categories are managed in the [Mimir App](https://app.mi
 
 ## Index components
 
-`createIndex` takes 2 to 5 components. Each one names an existing classic (token) feed, by ticker, feed address or mint, and must resolve to a live classic feed. A one-pool feed is embedded in the index; a component with several pools is read through its published price (its snapshot), and so is a one-pool Raydium CPMM native-bounded or DUAL feed beside it. A component read this way must be active, without sampled rows, and publish in the index quote (or SOL in a USDC index). Current-point and DUAL rows qualify, and so does a feed whose ownership was transferred. One-pool and several-pool components mix in any order.
+`createIndex` takes 1 to 5 components. Each one names an existing classic (token) feed, by ticker, feed address or mint, and must resolve to a live classic feed. A one-pool feed is embedded in the index; a component with several pools is read through its published price (its snapshot), and so is a one-pool Raydium CPMM native-bounded or DUAL feed beside it. A component read this way must be active, without sampled rows, and publish in the index quote (or SOL in a USDC index). Current-point and DUAL rows qualify, and so does a feed whose ownership was transferred. One-pool and several-pool components mix in any order.
 
 | You give | The SDK uses |
 |---|---|

@@ -176,7 +176,7 @@ Every option, the wallets you can pass, resuming an interrupted creation and the
 
 ## Create an index
 
-`createIndex` creates a weighted basket of 2 to 5 feeds, with its first price.
+`createIndex` creates a weighted basket of 1 to 5 feeds, with its first price.
 
 **Index components.** Components are existing **classic feeds**: give their tickers, feed addresses or mints. A single-pool feed is embedded in the index; a feed with several pools is read through its published price, refreshed before the index in the same transaction when it fits, else in its own transactions first. One with a current-point or DUAL row is always refreshed in the index's own transaction. If a component does not exist, create it first with `createFeed({ mint })`.
 

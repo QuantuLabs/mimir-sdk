@@ -92,7 +92,7 @@ export async function prepareMimirV1Mode7CompositeCreation(a: Mode7CreationArgs)
  */
 export async function planMimirV1Mode7CompositeCreation(a: Mode7CreationArgs): Promise<Mode7Creation & MimirV1CreationPlan & Readonly<{ shape: MimirV1CompositeShape }>> {
   const programId = a.programId ?? MIMIR_V1_MAINNET_PROGRAM_ID;
-  if (a.children.length < 2 || a.children.length > 5) betaError("INVALID_ARGUMENT", "a V1 index needs 2-5 components");
+  if (a.children.length < 1 || a.children.length > 5) betaError("INVALID_ARGUMENT", "a V1 index needs 1-5 components");
   if (!a.children.some((c) => !c.embedded)) betaError("INVALID_ARGUMENT", "a mode-7 index needs at least one snapshot child");
   const [[adminConfig], [registry]] = await Promise.all([findMimirV1AdminConfigPda(programId), findMimirV1RegistryPda(programId)]);
   const admin = await decodeMimirBetaAdminContext(adminConfig, await a.read(adminConfig) ?? betaError("CREATION_CONTEXT_REQUIRED", "AdminConfig missing"));
