@@ -942,9 +942,14 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
     feed: (await findMimirV1ClassicFeedPda(program, c.feedId))[0] })));
   const existingRead = existing.length ? (await reader.accounts(existing.map((c) => c.feed), coherence?.context.paidSlot())).value : [];
   const existingFeeds = existing.map((c, i) => existingRead[i]?.owner === program ? decodeV1ClassicFeed(existingRead[i]!.data, c.feed) : undefined);
-  const existingSnapshot = mimirV1SnapshotChildren(existingFeeds);
-  const solQuotedFeeds = new Set(existing.flatMap((c, i) => existingFeeds[i] && childQuote(existingFeeds[i]!, existingRead[i]!.data, existingSnapshot[i]!) === SOL_MINT ? [c.feedId] : []));
-  const target = await compositeTarget(program, input, await orderedChildren(program, components, snapshotIds(existingFeeds, existingSnapshot)), input.quoteMint !== SOL_MINT && input.components.some((c) =>
+  const decoded = new Map(existing.map((c, i) => [c.feedId, existingFeeds[i]]));
+  /** A new child created native-bounded carries one native row on its pool's adapter; `mimirV1SnapshotChildren` reads no other new row. */
+  const created = (i: number) => ({ header: { n: 1 }, rows: input.componentRecipes?.[i] === 'native-bounded' ? [{ descriptor: {
+    adapterType: input.components[i]!.createClassic!.pool.creation.adapterType, mode: V1Layout.MODE_NATIVE_BOUNDED, temporalKind: V1Layout.TEMPORAL_NONE } }] : [] });
+  const snapshot = mimirV1SnapshotChildren(input.components.map((c, i) => c.createClassic ? created(i) : decoded.get(c.feedId)));
+  const published = new Set(components.flatMap((c, i) => snapshot[i] ? [c.feedId] : []));
+  const solQuotedFeeds = new Set(existing.flatMap((c, i) => existingFeeds[i] && childQuote(existingFeeds[i]!, existingRead[i]!.data, published.has(c.feedId)) === SOL_MINT ? [c.feedId] : []));
+  const target = await compositeTarget(program, input, await orderedChildren(program, components, published), input.quoteMint !== SOL_MINT && input.components.some((c) =>
     c.createClassic ? c.createClassic.pool.quoteMint === SOL_MINT : solQuotedFeeds.has(c.feedId)));
   const rootReceipts = receiptsOf('root');
   const rootState = await receiptState(rpc, rootReceipts, undefined, observations => publish?.('root', observations));

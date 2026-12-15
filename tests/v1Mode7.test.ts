@@ -172,7 +172,8 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   const cpmm = load("usdc_cpmm_dual.json"), nativeRaw = b64(cpmm.accounts[cpmm.request.feed].data);
   nativeRaw[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_TEMPORAL_KIND] = C.TEMPORAL_NONE;
   const native = decodeV1ClassicFeed(nativeRaw, cpmm.request.feed), one = decodeV1ClassicFeed(accounts.get(clmm.request.feed)!, clmm.request.feed);
-  assert.deepEqual([native.header.n, native.rows[0]!.descriptor.adapterType, native.rows[0]!.descriptor.mode, one.header.n], [1, 2, C.MODE_NATIVE_BOUNDED, 1]);
+  assert.deepEqual([native.header.n, native.rows[0]!.descriptor.adapterType, native.rows[0]!.descriptor.mode, one.header.n, one.rows[0]!.descriptor.adapterType, one.rows[0]!.descriptor.mode],
+    [1, 2, C.MODE_NATIVE_BOUNDED, 1, 1, C.MODE_NATIVE_BOUNDED]);
   assert.throws(() => mimirV1CompositeShape({ quoteMint: quote, children: [one, native], components: [{ childSnapshot: true }, {}] }),
     /cannot include a DUAL or Raydium CPMM native row/);
   mimirV1CompositeShape({ quoteMint: quote, children: [one, native] });

@@ -716,7 +716,7 @@ export type CompositeComponent = { feed: string; quantity: string };
 export type CompositeArgs = { payer: string; ticker: string; components: CompositeComponent[]; quote: 'USDC' | 'SOL'; displayName?: string;
   rpc?: string; wsUrl?: string; buildSwap?: BuildSwap; mediaMemoSha?: string; session?: PurchaseSession };
 export type CompositePlan = { kind: 'composite'; args: CompositeArgs; feed: string; feedId: string; ticker: string;
-  /** `snapshot`: a classic with several rows, read through its published snapshot; others embed their one row. */
+  /** `snapshot`: a classic read through its published snapshot (`mimirV1SnapshotChildren`); others embed their one row. */
   components: { feed: string; feedId: string; ticker: string; quantityX64: bigint; snapshot?: true }[]; steps: PlannedStep[]; prompts: number; totalLamports: bigint;
   activationFeeLamports: bigint; maxRefreshFeeLamports?: bigint; warnings: string[]; accounts?: CompositeAccounts } & Tariff;
 /** Accounts locked by CREATE + first price in one transaction and by the refresh alone. `split`: CREATE, then the first price, one more approval. */

@@ -9,7 +9,7 @@ import * as C from "./layout/common.js";
 import * as K from "./layout/classic.js";
 import * as X from "./layout/composite.js";
 import { v1MembershipLen, v1TemporalModuleLen, type V1ClassicFeed } from "./decoders.js";
-import { deriveMimirV1ClassicFeedId, deriveMimirV1CompositeFeedId, findMimirV1ClassicFeedPda, findMimirV1SourceConfigAddress, type MimirV1CompositeParams, type MimirV1CreateCompositeAccounts, type MimirV1CreateHead } from "./build.js";
+import { deriveMimirV1ClassicFeedId, deriveMimirV1CompositeFeedId, findMimirV1ChildSnapshotSourceConfig, findMimirV1ClassicFeedPda, findMimirV1SourceConfigAddress, type MimirV1CompositeParams, type MimirV1CreateCompositeAccounts, type MimirV1CreateHead } from "./build.js";
 import { planMimirV1CompositeCreation, type MimirV1CreationPlan } from "./tx.js";
 import { assertMimirPriceable, type MimirCompositeParamConverter, type MimirCompositeParamRow, type MimirParamRow } from "../beta/params.js";
 import type { MimirBetaSourceFamily } from "../beta/types.js";
@@ -57,17 +57,19 @@ export async function mimirV1CompositeParamRows(a: Readonly<{
 }
 
 /**
- * Composite feed_id from the decoded children: components at their R-08 SourceConfig addresses; with a SOL-quoted child the
- * converter source (the SOL feed's row-0 SourceConfig address) is part of the identity, as on chain.
+ * Composite feed_id from the decoded children: components at their R-08 SourceConfig addresses (`["child_snapshot", feed]` for the
+ * children `mimirV1SnapshotChildren` names); with a SOL-quoted child the converter source (the SOL feed's row-0 SourceConfig address)
+ * is part of the identity, as on chain.
  */
 export async function deriveMimirV1CompositeFeedIdFromFeeds(a: Readonly<{
   programId: Address; creator: Address; quoteMint: Address; priceExponent: number;
   children: readonly Readonly<{ feed: V1ClassicFeed; quantityX64: bigint }>[]; solFeed?: V1ClassicFeed;
 }>): Promise<Address> {
   const id = (f: V1ClassicFeed) => bs58.encode(f.feedId) as Address;
-  const components = await Promise.all(a.children.map(async (c) => ({ feedId: id(c.feed),
-    sourceConfig: (await findMimirV1SourceConfigAddress(a.programId, id(c.feed), 0))[0], quantityX64: c.quantityX64 })));
-  const converter = a.children.some((c) => rowQuote(c.feed) !== a.quoteMint)
+  const snapshot = mimirV1SnapshotChildren(a.children.map((c) => c.feed));
+  const components = await Promise.all(a.children.map(async (c, i) => ({ feedId: id(c.feed), quantityX64: c.quantityX64, sourceConfig: (snapshot[i]
+    ? await findMimirV1ChildSnapshotSourceConfig(a.programId, c.feed.selfAddress) : await findMimirV1SourceConfigAddress(a.programId, id(c.feed), 0))[0] })));
+  const converter = a.children.some((c, i) => (snapshot[i] ? mint(c.feed.definition.feedImage, K.CFG_OFFSET_QUOTE_MINT) : rowQuote(c.feed)) !== a.quoteMint)
     ? (await findMimirV1SourceConfigAddress(a.programId, id(a.solFeed ?? betaError("INVALID_ARGUMENT", "a SOL-quoted V1 composite child needs the SOL feed")), 0))[0]
     : undefined;
   return deriveMimirV1CompositeFeedId({ creator: a.creator, quoteMint: a.quoteMint, priceExponent: a.priceExponent, components,
