@@ -26,8 +26,7 @@ const skew = <T>(p: Promise<T>) => p.catch((e) => {
   throw e;
 });
 
-/** The SDK's own eligibility (captured layouts, read plans, evidence) over the given pool addresses, read from `rpc`. */
-/** The listed pools that can price `baseMint`/`quoteMint`, in list order; `statuses` gets one entry per listed pool: eligible, or why not. */
+/** The listed pools that can price `baseMint`/`quoteMint`, read from `rpc`, in list order; `statuses` gets one entry per listed pool: eligible, or why not. */
 export async function resolveEligiblePools(rpc: Rpc, baseMint: Address, quoteMint: Address, pools: readonly Address[], statuses?: PoolStatus[]): Promise<MimirBetaEligiblePool[]> {
   const descriptors = mimirBetaCaptureScanDescriptors('mainnet-beta');
   const families = [...new Set(descriptors.map((d) => d.family))];

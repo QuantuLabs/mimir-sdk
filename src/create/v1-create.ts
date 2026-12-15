@@ -576,13 +576,12 @@ async function assertChildPriced(deps: V1CreationDependencies, args: PrepareComp
   const who = decodeV1Ticker(f.definition.ticker) ?? f.selfAddress, rows = f.rows.length + (f.converter?.rows.length ?? 0);
   const bytes = await simulateFirstPrice(deps, who, args.authority, [], await childRefresh(deps, f, registry, feeLamports, args.authority), rows, f.selfAddress);
   if (!(bytes instanceof Uint8Array)) return;
-  const p = decodeV1ClassicFeed(bytes, f.selfAddress).prefix, view = new DataView(p.buffer, p.byteOffset, p.byteLength);
-  const u128 = (at: number) => view.getBigUint64(at, true) | view.getBigUint64(at + 8, true) << 64n;
-  if (p[V1Layout.OFFSET_STATUS] !== 0 || p[V1Layout.OFFSET_QUOTE_STATUS] !== 0 || view.getBigUint64(V1Layout.OFFSET_SNAPSHOT_SLOT, true) === 0n) {
+  const p = decodeV1ClassicFeed(bytes, f.selfAddress).prefix;
+  if (p[V1Layout.OFFSET_STATUS] !== 0 || p[V1Layout.OFFSET_QUOTE_STATUS] !== 0 || u64(p, V1Layout.OFFSET_SNAPSHOT_SLOT) === 0n) {
     throw new UnpriceableFeedError(`${who}: its price is not fresh now (status ${p[V1Layout.OFFSET_STATUS]}, quote status ${p[V1Layout.OFFSET_QUOTE_STATUS]}), so ${args.ticker} would get no first price. Choose other components. Nothing was sent.`);
   }
-  const over = mimirV1Mode7ChildOverLimit({ priceX64: u128(V1Layout.OFFSET_PRICE_X64), lowerX64: u128(V1Layout.OFFSET_PRICE_LOWER_X64), upperX64: u128(V1Layout.OFFSET_PRICE_UPPER_X64),
-    confidenceBps: view.getUint16(V1Layout.OFFSET_CONFIDENCE_BPS, true), dispersionBps: view.getUint16(V1Layout.OFFSET_DISPERSION_BPS, true) }, policy);
+  const over = mimirV1Mode7ChildOverLimit({ priceX64: u128(p, V1Layout.OFFSET_PRICE_X64), lowerX64: u128(p, V1Layout.OFFSET_PRICE_LOWER_X64), upperX64: u128(p, V1Layout.OFFSET_PRICE_UPPER_X64),
+    confidenceBps: u16(p, V1Layout.OFFSET_CONFIDENCE_BPS), dispersionBps: u16(p, V1Layout.OFFSET_DISPERSION_BPS) }, policy);
   if (over) throw new UnpriceableFeedError(`${who}: its ${over.metric} ${over.valueBps} bps is above the index limit ${over.limitBps} bps, so ${args.ticker} would get no first price. Choose other components. Nothing was sent.`);
 }
 
