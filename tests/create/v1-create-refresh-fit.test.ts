@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { getAddressDecoder, getAddressEncoder, type Address } from '@solana/kit';
+import { getAddressDecoder, getAddressEncoder, isOffCurveAddress, type Address } from '@solana/kit';
 import { expect, it, vi } from './vitest.js';
 import * as V1 from '../../src/v1/index.js';
 import { mock } from 'node:test';
@@ -13,6 +13,7 @@ import * as Decoders from '../../src/v1/decoders.js';
 import * as Build from '../../src/v1/build.js';
 import * as TxV1 from '../../src/beta/transactionV1.js';
 import { UnpriceableFeedError } from '../../src/create/errors.js';
+import { MIMIR_BETA_SYSTEM_PROGRAM_ID as SYSTEM } from '../../src/beta/deployment.js';
 import { makeBetaCaptureFixture } from '../fixtures/betaCaptureFixtures.js';
 import { firstPriceFeed, freshFirstPrice, slotSamples } from './first-price-sim.js';
 const { medianX64, readPoolPrices, USDC_QUOTE_MINT } = Helpers;
@@ -341,11 +342,18 @@ it('a split creation refuses where the fused first price would, before CREATE: e
     .toEqual([undefined, undefined, 2, true]);
 });
 
+/** A COLA account at `address` holding 10^15, owned by `owner`, a plain wallet unless `ownerAccount` says otherwise. */
+function colaHeldBy(store: Map<Address, Acc>, address: Address, owner: Address, ownerAccount: Acc | null = { owner: SYSTEM, executable: false, data: new Uint8Array(0) }) {
+  const account = new Uint8Array(165);
+  account.set(getAddressEncoder().encode(cola)); account.set(getAddressEncoder().encode(owner), 32); new DataView(account.buffer).setBigUint64(64, 10n ** 15n, true); account[108] = 1;
+  store.set(address, { owner: TOKEN, executable: false, data: account });
+  if (ownerAccount) store.set(owner, ownerAccount);
+}
+
 it('no purchase before a verdict: the first price is simulated before the collateral purchase, the tariff lent in the simulation only', async () => {
   const { rpc, args, store } = await shape(['orca-whirlpool', 'raydium-clmm'], 2);
-  const holder = addr(77), holderOwner = addr(78), account = new Uint8Array(165), av = new DataView(account.buffer);
-  account.set(getAddressEncoder().encode(cola)); account.set(getAddressEncoder().encode(holderOwner), 32); av.setBigUint64(64, 10n ** 15n, true); account[108] = 1;
-  store.set(holder, { owner: TOKEN, executable: false, data: account });
+  const holder = addr(77);
+  colaHeldBy(store, holder, addr(78));
   const d = await draftV1Classic({ deployment, rpc, ...reach } as never, args);
   const r = rpc as unknown as { simulateTransaction: unknown; getTokenLargestAccounts: unknown };
   let holders = [holder], post = firstPrice(d.v1.feed, { conditions: 1 });
@@ -374,6 +382,46 @@ it('no purchase before a verdict: the first price is simulated before the collat
   const unchecked = await prepareV1SimpleFeed({ deployment, rpc, ...reach } as never, funded).catch((e: unknown) => e) as MimirBetaError & { unchecked?: string };
   expect([unchecked.code, unchecked.unchecked]).toEqual(['COLLATERAL_REQUIRED', 'FIT: its CREATE fails in simulation ({"Custom":1}); no COLA account could lend the tariff to its simulation']);
   expect(calls.filter((x) => x.lent).every((x) => x.sigVerify === false && x.replace === true)).toBe(true);
+  expect(rpc.sendTransaction).not.toHaveBeenCalled();
+});
+
+it('the simulation borrows COLA only from a holder outside its transaction, owned by a plain wallet: the next one when the loan fails, at most 3; a lent pair too large is named, never split', async () => {
+  const { rpc, args, store } = await shape(['orca-whirlpool', 'raydium-clmm'], 2);
+  const d = await draftV1Classic({ deployment, rpc, ...reach } as never, args), r = rpc as unknown as { simulateTransaction: unknown; getTokenLargestAccounts: unknown };
+  // A pool vault the transaction reads; a multisig, a PDA and an executable as owners; holders whose loan fails; one that lends.
+  const vault = d.gate.refresh.accounts.map((a) => a.address).find((a) => getAddressEncoder().encode(a)[31] === 9 && !store.has(a))!;
+  colaHeldBy(store, vault, addr(98));
+  colaHeldBy(store, addr(92), addr(91), { owner: TOKEN, executable: false, data: new Uint8Array(355) });
+  colaHeldBy(store, addr(94), addr(95), { owner: SYSTEM, executable: false, data: new Uint8Array(0) });
+  colaHeldBy(store, addr(96), addr(83), { owner: SYSTEM, executable: true, data: new Uint8Array(0) });
+  const failing = [addr(100), addr(101), addr(102), addr(103)], good = addr(77);
+  for (const [i, h] of failing.entries()) colaHeldBy(store, h, addr([71, 73, 76, 81][i]!));
+  colaHeldBy(store, good, addr(78));
+  expect([addr(95), addr(91), addr(98)].map((o) => isOffCurveAddress(o))).toEqual([true, false, false]);
+  let holders: Address[] = [];
+  r.getTokenLargestAccounts = () => ({ send: async () => ({ context: { slot: 9n }, value: holders.map((address) => ({ address, amount: '1', decimals: 6, uiAmount: 0 })) }) });
+  const calls: string[] = [];
+  r.simulateTransaction = (wire: string) => ({ send: async () => {
+    const has = (a: Address) => Buffer.from(wire, 'base64').includes(Buffer.from(getAddressEncoder().encode(a)));
+    const lent = has(Build.MIMIR_V1_ATA_PROGRAM_ID as Address), from = [vault, addr(92), addr(94), addr(96), ...failing, good].find((a) => a !== vault && has(a));
+    calls.push(!lent ? 'none' : from ?? 'vault');
+    return { context: { slot: 9n }, value: !lent ? { err: { InstructionError: [d.core.length - 1, { Custom: 1 }] }, logs: [] }
+      : from === good ? { err: null, logs: [], accounts: [{ data: [Buffer.from(firstPrice(d.v1.feed)).toString('base64'), 'base64'] }] }
+      : from && failing.includes(from) ? { err: { InstructionError: [1, { Custom: 4 }] }, logs: [] } : { err: { InstructionError: [d.core.length + 1, { Custom: 24 }] }, logs: [] } };
+  } });
+  /** The gate's verdict, whether the first price stays with CREATE, and each simulation: unlent, or lent from which holder. */
+  const verdict = async () => { calls.length = 0; const g = await d.gate(); return [g.unchecked, !!g.instruction, [...calls]]; };
+  // The vault, the multisig, PDA and executable owners are never tried; a loan that fails moves to the next holder.
+  holders = [vault, addr(92), addr(94), addr(96), failing[0]!, good];
+  expect(await verdict()).toEqual([undefined, true, ['none', failing[0], good]]);
+  // At most 3 holders are tried.
+  holders = [...failing, good];
+  expect(await verdict()).toEqual(['FIT: its CREATE fails in simulation ({"Custom":1}); its COLA loan fails in simulation ({"Custom":4})', true, ['none', ...failing.slice(0, 3)]]);
+  // CREATE and its first price fit one transaction; with the loan they do not: no verdict, named, and the first price stays with CREATE.
+  holders = [good];
+  seen.tooLarge = (ix) => ix.programAddress === Build.MIMIR_V1_ATA_PROGRAM_ID;
+  const apart = await verdict().finally(() => { seen.tooLarge = null; });
+  expect(apart).toEqual(['FIT: its CREATE fails in simulation ({"Custom":1}); with COLA lent, its simulation is too large', true, ['none']]);
   expect(rpc.sendTransaction).not.toHaveBeenCalled();
 });
 

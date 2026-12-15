@@ -1,4 +1,4 @@
-import { getAddressDecoder, getAddressEncoder, type Address } from '@solana/kit';
+import { getAddressDecoder, getAddressEncoder, isOffCurveAddress, type Address } from '@solana/kit';
 import { quoteTxV1Fee } from './txv1-fee.js';
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, decodeV1Descriptor } from '../v1/decoders.js';
 import { deriveMimirV1ClassicFeedId, deriveMimirV1CompositeFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ChildSnapshotSourceConfig, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1FreeClassicVariant, findMimirV1GenerationCounterPda, findMimirV1OneCharAllowancePda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, computeMimirV1CompositeActivationFeeLamports, computeMimirV1TickerTariff, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction, mimirV1CompositeRefreshFeeCap, mimirV1PointChild , MIMIR_V1_ATA_PROGRAM_ID} from '../v1/build.js';
@@ -455,20 +455,20 @@ const json = (x: unknown) => JSON.stringify(x, (_k, v) => typeof v === 'bigint' 
 /** A program error that passes (its program-code retry is not `never`) as `UnpriceableFeedError` options. */
 const programRetry = (code: number | null) => { const retry = code === null ? 'never' : retryOfProgramCode(code); return retry === 'never' ? {} : { retry }; };
 
-/** The COLA a CREATE burns, lent to its authority in the first-price simulation only; `held` keeps the lending instructions, or why there are none. */
-type Lend = { readonly mint: Address; readonly amountRaw: bigint; held?: Promise<readonly MimirBetaInstruction[] | string> };
+/** The COLA a CREATE burns, lent to its authority in the first-price simulation only; `held` keeps what it lacks and who could lend it, or why none. */
+type Lend = { readonly mint: Address; readonly amountRaw: bigint; held?: Promise<Holders | string> };
+type Holders = Readonly<{ ata: Address; need: bigint; holders: readonly Readonly<{ address: Address; owner: Address; decimals: number }>[] }>;
 type LendRpc = { getTokenLargestAccounts(mint: Address, c: object): { send(): Promise<{ value: readonly Readonly<{ address: Address; decimals: number }>[] }> };
   getMultipleAccounts(xs: readonly Address[], c: object): { send(): Promise<{ value: readonly (Readonly<{ owner: Address; executable: boolean; data: readonly string[] }> | null)[] }> } };
-const LEND_COMPUTE_UNITS = 40_000;
+const LEND_COMPUTE_UNITS = 40_000, LEND_TRIES = 3;
 /** The no-verdict reason of a payer without SOL: its plan is re-made once the payer is funded (the session route asks its owner's wallet). */
 export const PAYER_WITHOUT_SOL = 'its payer has no SOL to simulate it';
 
 /**
- * Simulation only, never signed or sent: the authority's canonical COLA account created (idempotent) and credited with the amount it lacks
- * by an SPL TransferChecked from the first initialized, unfrozen account among the mint's largest holding it, its owner the transfer
- * authority. Why not, in words, when no holder is found or the reads fail.
+ * The initialized, unfrozen accounts among the mint's largest that hold what the authority lacks, each owned by a plain wallet: an existing,
+ * system-owned, non-executable account on the curve (no multisig, no program account, no PDA). Why none, in words.
  */
-async function lending(deps: V1CreationDependencies, authority: Address, lend: Lend): Promise<readonly MimirBetaInstruction[] | string> {
+async function colaHolders(deps: V1CreationDependencies, authority: Address, lend: Lend): Promise<Holders | string> {
   const token = tokenOf(deps);
   try {
     const rpc = deps.rpc as unknown as LendRpc, [ata] = await findMimirV1AssociatedTokenAddress(authority, lend.mint);
@@ -480,12 +480,12 @@ async function lending(deps: V1CreationDependencies, authority: Address, lend: L
     };
     const need = lend.amountRaw - (spl(0, ata)?.amount ?? 0n);
     if (need <= 0n) return 'its CREATE fails with the COLA its authority already holds';
-    const holder = largest.map((x, i) => ({ x, t: spl(i + 1, x.address) })).find(({ x, t }) => x.address !== ata && t?.mint === lend.mint && t.amount >= need);
-    if (!holder) return 'no COLA account could lend the tariff to its simulation';
-    const data = new Uint8Array(10), meta = (address: Address, isSigner = false, isWritable = false) => ({ address, isSigner, isWritable });
-    data[0] = 12; new DataView(data.buffer).setBigUint64(1, need, true); data[9] = holder.x.decimals;
-    return [{ programAddress: MIMIR_V1_ATA_PROGRAM_ID, accounts: [meta(authority, true, true), meta(ata, false, true), meta(authority), meta(lend.mint), meta(MIMIR_BETA_SYSTEM_PROGRAM_ID), meta(token)],
-      data: Uint8Array.of(1) }, { programAddress: token, accounts: [meta(holder.x.address, false, true), meta(lend.mint), meta(ata, false, true), meta(holder.t!.owner, true)], data }];
+    const holding = largest.flatMap((x, i) => { const t = spl(i + 1, x.address);
+      return x.address !== ata && t?.mint === lend.mint && t.amount >= need ? [{ address: x.address, owner: t.owner, decimals: x.decimals }] : []; });
+    const owners = [...new Set(holding.map((h) => h.owner))];
+    const wallets = owners.length ? (await rpc.getMultipleAccounts(owners, { commitment: 'confirmed', encoding: 'base64' }).send()).value : [];
+    const wallet = new Set(owners.filter((o, i) => wallets[i]?.owner === MIMIR_BETA_SYSTEM_PROGRAM_ID && !wallets[i]!.executable && !isOffCurveAddress(o)));
+    return { ata, need, holders: holding.filter((h) => wallet.has(h.owner)) };
   } catch (error) {
     if (error instanceof ReviewIntentChangedError) throw error;
     return `the COLA holders could not be read (${error instanceof Error ? error.message : String(error)})`;
@@ -493,9 +493,31 @@ async function lending(deps: V1CreationDependencies, authority: Address, lend: L
 }
 
 /**
+ * Simulation only, never signed or sent: the authority's canonical COLA account created (idempotent) and credited with the amount it lacks
+ * by an SPL TransferChecked from a holder (`colaHolders`) whose account and owner the transaction does not use, its owner the transfer
+ * authority; up to `LEND_TRIES` holders, in order. Why none, in words.
+ */
+async function lending(deps: V1CreationDependencies, authority: Address, lend: Lend, used: readonly MimirBetaInstruction[]): Promise<readonly (readonly MimirBetaInstruction[])[] | string> {
+  const held = await (lend.held ??= colaHolders(deps, authority, lend));
+  if (typeof held === 'string') return held;
+  const taken = new Set<Address>([authority, held.ata, ...used.flatMap((ix) => ix.accounts.map((a) => a.address))]);
+  const free = held.holders.filter((h) => !taken.has(h.address) && !taken.has(h.owner)).slice(0, LEND_TRIES);
+  if (!free.length) return 'no COLA account could lend the tariff to its simulation';
+  const token = tokenOf(deps), meta = (address: Address, isSigner = false, isWritable = false) => ({ address, isSigner, isWritable });
+  return free.map((h) => {
+    const data = new Uint8Array(10);
+    data[0] = 12; new DataView(data.buffer).setBigUint64(1, held.need, true); data[9] = h.decimals;
+    return [{ programAddress: MIMIR_V1_ATA_PROGRAM_ID, accounts: [meta(authority, true, true), meta(held.ata, false, true), meta(authority), meta(lend.mint),
+      meta(MIMIR_BETA_SYSTEM_PROGRAM_ID), meta(token)], data: Uint8Array.of(1) },
+      { programAddress: token, accounts: [meta(h.address, false, true), meta(lend.mint), meta(held.ata, false, true), meta(h.owner, true)], data }];
+  });
+}
+
+/**
  * CREATE + its first refresh in one unsigned simulation (one RPC call); returns the post-state of `target`. When CREATE fails before the
- * refresh and `lend` burns COLA, the simulation runs again with that COLA lent (`lending`). No verdict gives `unchecked` (why, in words);
- * a pair too large or out of compute for one transaction gives `'split'`.
+ * refresh and `lend` burns COLA, the simulation runs again with that COLA lent (`lending`), from the next holder while the loan itself
+ * fails. No verdict gives `unchecked` (why, in words); a pair too large or out of compute for one transaction gives `'split'`, and only
+ * with COLA lent, `unchecked`.
  */
 async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, authority: Address, core: readonly MimirBetaInstruction[],
   refresh: MimirBetaInstruction, rowCount: number, target: Address, lend?: Lend): Promise<Uint8Array | 'split' | Readonly<{ unchecked: string }>> {
@@ -514,6 +536,7 @@ async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, 
       if (/BlockhashNotFound|AccountInUse/.test(json(value.err))) throw new MimirError('PLAN_STALE', `${ticker}: its first price could not be simulated now (${json(value.err)}). Nothing was sent.`, 'now', { cause: value.err });
       return { unchecked: /AccountNotFound|InsufficientFundsForFee/.test(json(value.err)) ? PAYER_WITHOUT_SOL : `its simulation fails (${json(value.err)})` };
     }
+    if (value.err && failed![0] < pre.length) return { unchecked: `its COLA loan fails in simulation (${json(failed![1])})`, loan: true };
     if (value.err && failed![0] !== tx.instructions.length - 1) return { unchecked: `${pre.length ? 'with COLA lent, ' : ''}its CREATE fails in simulation (${json(failed![1])})`, create: true };
     if (value.err) {
       const why = mimirBetaSimulationFailure(value.err, value.logs, programOf(deps), tx.instructions);
@@ -524,10 +547,17 @@ async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, 
   };
   const out = await run([]);
   if (out instanceof Uint8Array || out === 'split' || !('create' in out) || !lend?.amountRaw || !core.length) return out instanceof Uint8Array || out === 'split' ? out : { unchecked: out.unchecked };
-  const pre = await (lend.held ??= lending(deps, authority, lend));
-  if (typeof pre === 'string') return { unchecked: `${out.unchecked}; ${pre}` };
-  const lent = await run(pre);
-  return lent instanceof Uint8Array || lent === 'split' ? lent : { unchecked: lent.unchecked };
+  const loans = await lending(deps, authority, lend, [...core, refresh]);
+  if (typeof loans === 'string') return { unchecked: `${out.unchecked}; ${loans}` };
+  let why = '';
+  for (const pre of loans) {
+    const lent = await run(pre);
+    if (lent instanceof Uint8Array) return lent;
+    if (lent === 'split') return { unchecked: `${out.unchecked}; with COLA lent, its simulation is too large` };
+    if (!('loan' in lent)) return { unchecked: lent.unchecked };
+    why = lent.unchecked;
+  }
+  return { unchecked: `${out.unchecked}; ${why}` };
 }
 
 /** C5: the Classic's first price must be Fresh (status 0, a snapshot slot and a non-zero mantissa); otherwise each row and limit is named. */
