@@ -376,9 +376,9 @@ async function ownUnpricedFeed(rpc: Rpc, payer: string, claim: Uint8Array, kind:
   return { feed, feedId: getAddressDecoder().decode(id) as string, rows, maxRefreshFeeLamports, hasChildren };
 }
 
-/** @internal The feed at finalized is a Mimir account created by `payer` and priced: the server split's `ready`, decided from chain state only. */
-export async function createdAndPriced(rpc: Rpc, feed: string, payer: string): Promise<boolean> {
-  const read = (await rpc.getAccountInfo(feed as Address, { commitment: 'finalized', encoding: 'base64' }).send()).value;
+/** @internal The feed at finalized, read at `slot` or later, is a Mimir account created by `payer` and priced: the server split's `ready`, decided from chain state only. */
+export async function createdAndPriced(rpc: Rpc, feed: string, payer: string, slot?: bigint): Promise<boolean> {
+  const read = (await rpc.getAccountInfo(feed as Address, { commitment: 'finalized', encoding: 'base64', ...(slot ? { minContextSlot: slot } : {}) }).send()).value;
   if (!read || read.owner !== MIMIR_MAINNET_DEPLOYMENT.mimirProgramId) return false;
   const data = fromBase64(read.data[0]);
   try { const v1 = decodeV1ClassicFeed(data, feed as Address); return v1.owner.creator === payer && ((v1.proof?.flags ?? 0) & K.PROOF_FLAG_VALID) !== 0; } catch { /* not a classic */ }
@@ -796,10 +796,10 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
       inFlight = sent = undefined;
       await opts.onStep?.({ kind: step.kind, state: commitment, signature, slot, ...at });
     }
-    const read = await rpc.getAccountInfo(plan.feed as Address, { commitment: 'finalized', encoding: 'base64' }).send();
+    const landed = signatures.at(-1)?.slot ?? 0n;
+    const read = await rpc.getAccountInfo(plan.feed as Address, { commitment: 'finalized', encoding: 'base64', ...(landed ? { minContextSlot: landed } : {}) }).send();
     const data = read.value ? fromBase64(read.value.data[0]) : null;
     const price = read.value && data ? await decodePrice({ address: plan.feed, owner: read.value.owner, executable: read.value.executable, data }, { slot: read.context.slot }) : null;
-    const landed = signatures.at(-1)?.slot ?? 0n;
     if (price?.status === 'fresh' || (price?.status === 'needs-refresh' && price.validUntilSlot >= landed)) return { state: 'ready', feed: plan.feed, signatures, price, warnings: shownWarnings(reviewed) };
     const why = data ? noPriceWords(data, plan.feed as Address) : null;
     return { state: 'failed', feed: plan.feed, signatures, price, error: new MimirError('UNPRICEABLE', `${plan.ticker} exists without a fresh price: after its last step it is ${price?.status ?? 'unreadable'}${

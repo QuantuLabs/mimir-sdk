@@ -13,7 +13,7 @@ let groups = 0, prepareFails: boolean | Error = false, planWarnings: string[] = 
 const confirmedOnly = new Set<string>();
 let ledgerFrom = 0n, readFails = false, created = false, unpriced = false, nonFused = false, pendingOnce: boolean | 'throw' | 'expired' = false;
 let simulated: unknown = { err: null }, landedFailed = false;
-const sims: boolean[] = [];
+const sims: boolean[] = [], pricedAt: (bigint | undefined)[] = [];
 mock.module(new URL('../../src/create/token.ts', import.meta.url).href, { namedExports: {
   resolveToken: async (mint: string) => ({ mint, symbol: 'WIF', verified: true, warnings: [] }), existingFeeds: async (mint: string) => (created || unpriced) && mint === WIF_MINT ? [{ feed: FEED, ticker: 'WIF', quote: 'USDC', creator: PAYER, priced: created }] : [], autoTicker: async () => 'WIF' } });
 mock.module(new URL('../../src/create/candidates.ts', import.meta.url).href, { namedExports: { poolCandidates: async (_m: string, q: string) => q === 'USDC' ? [{ pool: 'P1' }] : [] } });
@@ -23,7 +23,7 @@ mock.module(new URL('../../src/easy/refresh.ts', import.meta.url).href, { namedE
 const tx = (memo: number) => compileMimirBetaTransactionV1({ feePayer: PAYER as never, recentBlockhash: '11111111111111111111111111111111', lastValidBlockHeight: 99n,
   instructions: [{ programAddress: (memo === 3 ? 'Vote111111111111111111111111111111111111111' : memo === 1 ? 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4' : 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr') as never, accounts: [{ address: PAYER as never, isSigner: true, isWritable: true }], data: Uint8Array.of(memo) }] });
 mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { namedExports: { ...Facade,
-  createdAndPriced: async (_r: unknown, feed: string, payer: string) => created && feed === FEED && payer === PAYER,
+  createdAndPriced: async (_r: unknown, feed: string, payer: string, slot?: bigint) => { pricedAt.push(slot); return created && feed === FEED && payer === PAYER; },
   facadeRpc: () => ({ getSlot: () => ({ send: async () => 10 }), getBlockHeight: () => ({ send: async () => 200n }), getFirstAvailableBlock: () => ({ send: async () => ledgerFrom }), minimumLedgerSlot: () => ({ send: async () => 0n }), getSignatureStatuses: ([s]: string[]) => ({ send: async () => readFails ? Promise.reject(new Error('Node is behind')) : ({ context: { slot: 10 }, value: [landed.has(s) ? { slot: landed.get(s), err: null, confirmationStatus: confirmedOnly.has(s) ? 'confirmed' : 'finalized' } : landedFailed ? { slot: 5, err: { InstructionError: [0, { Custom: 1 }] }, confirmationStatus: 'finalized' } : null] }) }),
     simulateTransaction: (_wire: string, config: { sigVerify?: boolean }) => ({ send: async () => { sims.push(!!config.sigVerify); if (simulated instanceof Error) throw simulated; return { value: simulated }; } }),
     getTransaction: (s: string) => ({ send: async () => { if (!wires.has(s)) return null; const f = await Facade.wireFacts(Buffer.from(wires.get(s)!, 'base64')); return { version: 'legacy', transaction: { message: { accountKeys: [f.signers[0], ...f.programs], instructions: f.programs.map((_, i) => ({ programIdIndex: i + 1 })) } } }; } }) }),
@@ -85,6 +85,7 @@ pendingOnce = true;
 await assert.rejects(post(finalBody), (e: MimirError) => e.code === 'PENDING');
 r = await post(finalBody);
 assert.deepEqual([r.state, r.ticker, r.feed, r.price.price, r.signatures.map((s: { kind: string }) => s.kind)], ['ready', 'WIF', FEED, 0.75, ['buy-cola', 'create+price']]);
+assert.equal(pricedAt.at(-1), 5n, 'ready is read at the slot where create+price landed or later');
 assert.equal(sends.length, 2, 'exactly 1 buy-cola, then create+price');
 const replay = await post(finalBody);
 assert.deepEqual([replay.state, replay.signatures, sends.length], ['ready', r.signatures, 2], 'a re-POST of the landed create+price answers ready with the same signatures');

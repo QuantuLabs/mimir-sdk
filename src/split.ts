@@ -69,7 +69,8 @@ export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, pl
     if (buy) bought = true;
   }
   const feed = args.resume?.state === "sign" ? args.resume.step.feed : args.resume?.state === "ready" ? args.resume.feed : null;
-  if (feed && after.some((r) => r.kind === "create+price" || r.kind === "first-price") && await createdAndPriced(rpc, feed, payer) && await bound(feed, payer)) {
+  const priced = after.flatMap((r) => r.kind === "create+price" || r.kind === "first-price" ? [BigInt(r.slot)] : []);
+  if (feed && priced.length && await createdAndPriced(rpc, feed, payer, priced.reduce((a, b) => a > b ? a : b)) && await bound(feed, payer)) {
     const { getPrice } = await import("./easy/refresh.js");
     const price = (await toUsdc([await getPrice(feed, { rpc: rpcUrl, live: false })]))[0]!;
     return { state: "ready", ticker: price.ticker!, feed, price: JSON.parse(JSON.stringify(price, (_k, v) => (typeof v === "bigint" ? v.toString() : v))), signatures: after, cost: { sol: "0" }, after, ...reduced(args.resume?.warnings) };
