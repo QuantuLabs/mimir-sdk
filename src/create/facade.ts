@@ -21,7 +21,7 @@ import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
 import { mimirV1SnapshotChildren } from '../v1/composite.js';
 import { mimirV1Mode7ChildOverLimit, mimirV1Mode7ChildRefusal } from '../v1/mode7.js';
 import { MIMIR_FUSED_CLASSIC_TAG } from '../beta/classicExecution.js';
-import { compositeFit, noPriceWords, prepareV1SimpleFeed, prepareV1CompositeFeedJourney, observeV1Operation, type V1CreationDependencies } from './v1-create.js';
+import { compositeFit, noPriceWords, prepareV1SimpleFeed, prepareV1CompositeFeedJourney, observeV1Operation, PAYER_WITHOUT_SOL, type V1CreationDependencies } from './v1-create.js';
 import { prepareCollateralPurchase } from './collateral-purchase.js';
 import { quoteTxV1Fee } from './txv1-fee.js';
 import { buildQuote, type BuildSwap } from './collateral-quote.js';
@@ -71,9 +71,13 @@ export type Tariff = { tariffColaRaw: bigint; tariffCola: string };
  * spot pools publishes only above 5000 bps).
  */
 export type PoolMix = { venues: number; domains: number; weightsBps: number[]; qualifiedBps: number };
-/** `poolStatus`: every pool listed or found, eligible or why not; `pools` are the ones the feed uses. */
+/**
+ * `poolStatus`: every pool listed or found, eligible or why not; `pools` are the ones the feed uses. `unchecked`: its payer has no SOL to
+ * simulate the first price, so the plan has no verdict yet (plan again once funded; the session route asks its owner's wallet). Any other
+ * missing verdict is named in `warnings`.
+ */
 export type FeedPlan = { kind: 'feed'; args: FeedArgs; feed: string; feedId: string; ticker: string; pools: PoolChoice[]; mix?: PoolMix; poolStatus?: PoolStatus[]; steps: PlannedStep[];
-  prompts: number; totalLamports: bigint; maxRefreshFeeLamports?: bigint; warnings: string[] } & Tariff;
+  prompts: number; totalLamports: bigint; maxRefreshFeeLamports?: bigint; warnings: string[]; unchecked?: string } & Tariff;
 /** A first price carries its cap. The merged debit already includes the simulated fee. */
 export type StepReview = { debitLamports: bigint; networkFeeLamports: bigint; maxRefreshFeeLamports?: bigint; writes: readonly MimirBetaExpectedWrite[];
   simulation: { slot: bigint; unitsConsumed: bigint | null; computeUnitLimit: number; bytes: number };
@@ -405,11 +409,13 @@ async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
   if ('fallback' in facts) return { ...facts.fallback, warnings: [...facts.fallback.warnings, reducedSecurity(` of ${pools.map((p) => p.venue).join(', ')}`, facts.reason)] };
   const maxRefreshFeeLamports = facts.maxRefreshFeeLamports ?? 0n;
   const firstPrice = firstPriceCost(facts.refreshRows ?? c.pools.length, maxRefreshFeeLamports);
+  mixed.push(...unverified(facts.unchecked));
+  const payerless = facts.unchecked?.includes(PAYER_WITHOUT_SOL) ? { unchecked: facts.unchecked } : {};
   if (!(facts instanceof MimirBetaCollateralRequiredError)) {
     const next = facts.next ?? fail('PLAN_STALE', `${args.ticker} is already created`);
     const steps = creationSteps(debitOf(await exactFee(c.rpc, next.transaction), next, args.payer), next.review.firstPrice ? 0n : firstPrice, !!next.review.firstPrice);
     return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen, ...(auto ? { autoRecipe: true } : {}) }), feed: facts.plan.feed, feedId: facts.plan.feedId, ticker: args.ticker, pools, mix: c.mix, poolStatus: c.statuses, steps,
-      prompts: steps.length, totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), maxRefreshFeeLamports, warnings: [...mixed, ...next.review.firstPrice ? [] : [FIRST_PRICE_ESTIMATE]], ...NO_TARIFF };
+      prompts: steps.length, totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), maxRefreshFeeLamports, warnings: [...mixed, ...next.review.firstPrice ? [] : [FIRST_PRICE_ESTIMATE]], ...payerless, ...NO_TARIFF };
   }
   const feedId = facts.feedId!, [feed] = await findMimirV1ClassicFeedPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, feedId);
   const ataRent = facts.accountMissing ? await readRentExemptLamports(c.rpc as never, 165n) : 0n;
@@ -419,8 +425,10 @@ async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
       : [`${p.venue} ${p.pool}: ${chosen[i]} is not market-eligible (a 1-pool spot feed); native-bounded is, but may pause on a sharp jump`]),
     'totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount', FIRST_PRICE_ESTIMATE];
   return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen, ...(auto ? { autoRecipe: true } : {}) }), feed, feedId, ticker: args.ticker, pools, mix: c.mix, poolStatus: c.statuses, steps,
-    prompts: steps.length, totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), maxRefreshFeeLamports, warnings, ...tariffOf(facts) };
+    prompts: steps.length, totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), maxRefreshFeeLamports, warnings, ...payerless, ...tariffOf(facts) };
 }
+/** A missing first-price verdict, named for the plan's warnings. */
+const unverified = (unchecked?: string) => unchecked ? [`first price not checked before payment: ${unchecked}`] : [];
 
 /** Another creator took the planned variant since: the SDK would now build a different feed. */
 const samePlan = (plan: FeedPlan, feedId: string | undefined, feed = plan.feed) => {
@@ -752,7 +760,7 @@ export type CompositePlan = { kind: 'composite'; args: CompositeArgs; feed: stri
    *  classic with a current-point or DUAL row, refreshed in the index's own transaction (`mimirV1PointChild`). */
   components: { feed: string; feedId: string; ticker: string; quantityX64: bigint; snapshot?: true; point?: true }[]; steps: PlannedStep[]; prompts: number; totalLamports: bigint;
   activationFeeLamports: bigint; maxRefreshFeeLamports?: bigint; warnings: string[]; accounts?: CompositeAccounts;
-  /** The transaction-level error of a component's simulated refresh at planning (a payer without SOL): no verdict, so a paid step is refused until planned again. */
+  /** The transaction-level error of a simulated refresh or first price at planning (a payer without SOL): no verdict, so a paid step is refused until planned again. */
   unchecked?: string } & Tariff;
 /** Accounts locked by CREATE + first price in one transaction and by the refresh alone. `split`: CREATE, then the first price, one more approval. */
 /** `limits`: the index's per-component caps, checked against each snapshot child's simulated price before a split-mode purchase and CREATE. */
@@ -858,7 +866,7 @@ async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
   const facts = await compositeFunding(c);
   const maxRefreshFeeLamports = facts.maxRefreshFeeLamports ?? 0n;
   const check = accounts.mode === 'split' ? await componentsFresh(c, args.payer, args.ticker, accounts.limits) : undefined;
-  unchecked = check?.unchecked;
+  unchecked = check?.unchecked ?? (facts.unchecked?.includes(PAYER_WITHOUT_SOL) ? facts.unchecked : undefined);
   const { steps: childSteps, feeLamports: childFees } = childPriceSteps(c, check?.refreshes ?? [], args.payer, refreshInstruction);
   const firstPrice = firstPriceCost(facts.refreshRows ?? c.components.length, maxRefreshFeeLamports - childFees);
   const indexSteps = (costLamports: bigint, firstPrice: bigint, merged: boolean) => {
@@ -870,13 +878,13 @@ async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
     const root = facts.root ?? fail('PLAN_STALE', `${args.ticker}: no composite root`);
     const steps = indexSteps(debitOf(await exactFee(c.rpc, next.transaction), next, args.payer), next.review.firstPrice ? 0n : firstPrice, !!next.review.firstPrice);
     return plan(root.feed, root.feedId, steps, maxRefreshFeeLamports,
-      facts.fundingCosts?.protocolFeeLamports ?? 0n, next.review.firstPrice ? [] : [FIRST_PRICE_ESTIMATE], NO_TARIFF, accounts);
+      facts.fundingCosts?.protocolFeeLamports ?? 0n, [...unverified(facts.unchecked), ...next.review.firstPrice ? [] : [FIRST_PRICE_ESTIMATE]], NO_TARIFF, accounts);
   }
   const root = facts.compositeJourney?.root ?? fail('PLAN_STALE', `${args.ticker}: no composite root in the funding facts`);
   const ataRent = facts.accountMissing ? await readRentExemptLamports(c.rpc as never, 165n) : 0n;
   return plan(root.feed, root.feedId, [{ kind: 'buy-cola', costLamports: networkFee(49_000) + ataRent },
     ...indexSteps(facts.fundingCosts?.totalLamports ?? 0n, firstPrice, accounts.mode === 'single')], maxRefreshFeeLamports,
-    facts.fundingCosts?.protocolFeeLamports ?? 0n, ['totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount', FIRST_PRICE_ESTIMATE], tariffOf(facts), accounts);
+    facts.fundingCosts?.protocolFeeLamports ?? 0n, [...unverified(facts.unchecked), 'totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount', FIRST_PRICE_ESTIMATE], tariffOf(facts), accounts);
 }
 
 /**

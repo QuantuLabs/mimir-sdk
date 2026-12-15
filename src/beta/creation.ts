@@ -3104,6 +3104,8 @@ export interface MimirBetaCompositeJourneyPreviewV1 {
 export interface MimirBetaPreparedCompositeJourney extends Omit<MimirBetaCompositeJourneyPreviewV1, "root"> {
   readonly maxRefreshFeeLamports?: bigint;
   readonly refreshRows?: number;
+  /** Why no simulation gave a first-price verdict (a pending child's or the index's) before payment, in words; absent when every one did. */
+  readonly unchecked?: string;
   /** `null` only while `blocked` before any root definition could be projected. */
   readonly root: MimirBetaCompositeJourneyRootV1 | null;
   readonly schema: "mimir-beta-prepared-composite-journey";

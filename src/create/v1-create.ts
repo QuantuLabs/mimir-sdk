@@ -1,7 +1,7 @@
 import { getAddressDecoder, getAddressEncoder, type Address } from '@solana/kit';
 import { quoteTxV1Fee } from './txv1-fee.js';
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, decodeV1Descriptor } from '../v1/decoders.js';
-import { deriveMimirV1ClassicFeedId, deriveMimirV1CompositeFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ChildSnapshotSourceConfig, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1FreeClassicVariant, findMimirV1GenerationCounterPda, findMimirV1OneCharAllowancePda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, computeMimirV1CompositeActivationFeeLamports, computeMimirV1TickerTariff, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction, mimirV1CompositeRefreshFeeCap, mimirV1PointChild } from '../v1/build.js';
+import { deriveMimirV1ClassicFeedId, deriveMimirV1CompositeFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ChildSnapshotSourceConfig, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1FreeClassicVariant, findMimirV1GenerationCounterPda, findMimirV1OneCharAllowancePda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, computeMimirV1CompositeActivationFeeLamports, computeMimirV1TickerTariff, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction, mimirV1CompositeRefreshFeeCap, mimirV1PointChild , MIMIR_V1_ATA_PROGRAM_ID} from '../v1/build.js';
 import { findMimirV1SolFeedPda, planMimirV1CompositeCreationFromFeeds, mimirV1CompositeParamRows, mimirV1CompositeShape, mimirV1SnapshotChildren } from '../v1/composite.js';
 import { prepareMimirV1ClassicCreation } from '../v1/definition.js';
 import * as V1Layout from '../v1/layout/index.js';
@@ -34,6 +34,7 @@ import { CREATE_COMPUTE_UNIT_LIMIT, classicLiveGap, liveGapRefusal, mediaMemoIns
 import { decodeMimirBetaTicker } from '../beta/abi.js';
 import { MIMIR_PARAM_BOUNDS } from '../beta/params.js';
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from '../beta/deployment.js';
+import { MIMIR_ERROR_NAMES } from '../errors.js';
 import { encodeMimirFusedRefreshData, MIMIR_INSTRUCTIONS_SYSVAR_ID } from '../beta/compositeExecution.js';
 import type { mimirV1RowVectors } from '../v1/refresh.js';
 
@@ -106,7 +107,7 @@ function createSpecs(deps: V1CreationDependencies, a: Readonly<{ target: Address
 async function reviewed(deps: V1CreationDependencies, a: Readonly<{ kind: 'classic' | 'composite'; authority: Address; feedId: Address; feed: Address;
   ticker: string; displayName: string | null; variant?: number; coherence?: FundingFrame; contextSlot?: bigint; core: readonly MimirBetaInstruction[]; specs: Spec[]; draft: object;
   selectedPools: MimirBetaPreparedCreation['selectedPools']; landed?: string; landedSlot?: bigint; firstPriceCost?: FirstPriceCost;
-  funding?: Pick<PrepareSimpleFeedArgs, 'authority' | 'creatorCollateralTokenAccount' | 'allowCollateralFunding' | 'estimateFundingCosts' | 'fullCollateralPurchase'>; protocolFeeLamports?: bigint; definition?: (data: Uint8Array) => boolean; memo?: string; gate?: () => Promise<FirstPrice | void>; tolerance?: string }>): Promise<MimirBetaPreparedCreation> {
+  funding?: Pick<PrepareSimpleFeedArgs, 'authority' | 'creatorCollateralTokenAccount' | 'allowCollateralFunding' | 'estimateFundingCosts' | 'fullCollateralPurchase'>; protocolFeeLamports?: bigint; definition?: (data: Uint8Array) => boolean; memo?: string; gate?: () => Promise<Gated | void>; tolerance?: string }>): Promise<MimirBetaPreparedCreation> {
   const { canonicalDraftJson, draftHash } = await createDraftHash(a.draft);
   const stepId = a.kind === 'classic' ? 'classic:activate' as const : 'composite:activate' as const;
   const step = { stepId, stage: 'mimir-create' as const, ordinal: 0, prerequisiteStepIds: [], requiredSigners: [a.authority], expectedWrites: [] };
@@ -125,9 +126,10 @@ async function reviewed(deps: V1CreationDependencies, a: Readonly<{ kind: 'class
       action: 'complete', nextStepId: null, observedSlot: contextSlot } };
   }
   if (a.landedSlot !== undefined) throw new Error(DEFINITION_CHANGED);
+  const gated = await a.gate?.(), unchecked = gated?.unchecked ? { unchecked: gated.unchecked } : {};
+  const first = gated?.instruction ? { instruction: gated.instruction, rows: gated.rows! } : undefined;
   if (a.funding) await requireFunding(deps, a.funding, { draftHash, feedId: a.feedId, resolvedVariant: a.variant, ...a.firstPriceCost,
-    selectedPools: a.selectedPools ?? undefined }, [{ core: a.core, specs: a.specs, protocolFeeLamports: a.protocolFeeLamports ?? 0n }], contextSlot, a.coherence, a.tolerance);
-  const first = await a.gate?.();
+    selectedPools: a.selectedPools ?? undefined, ...unchecked }, [{ core: a.core, specs: a.specs, protocolFeeLamports: a.protocolFeeLamports ?? 0n }], contextSlot, a.coherence, a.tolerance);
   const review = (memo?: string, merged?: FirstPrice) => prepareReview({ dependencies: deps, contextSlot, strictSimulation: true, draftHash, plan, step, instructions: a.core,
     specs: a.specs, target, ...(memo ? { callerPrefix: { instructions: [mediaMemoInstruction(memo)], maxAuthorityDebitLamports: 0n } } : {}),
     ...(merged ? { firstPrice: { instructions: [merged.instruction] }, refreshRows: merged.rows } : {}) });
@@ -140,18 +142,20 @@ async function reviewed(deps: V1CreationDependencies, a: Readonly<{ kind: 'class
     if (error instanceof MimirBetaError && ['TRANSACTION_TOO_LARGE', 'CREATION_TOO_LARGE', 'CALLER_PREFIX_REFUSED'].includes(error.code)) return today();
     if (error instanceof MimirBetaSimulationError && error.logs.some((log) => /exceeded CUs meter|Computational budget exceeded/.test(log))) return today();
     if (error instanceof MimirBetaSimulationError && error.instructionIndex === (a.memo ? 1 : 0) + a.core.length) {
-      throw new UnpriceableFeedError(`${a.ticker}: its first price fails (${error.rejection ?? error.customCode ?? error.errorKind}). Choose other pools. Nothing was sent.`);
+      throw new UnpriceableFeedError(`${a.ticker}: its first price fails (${programWords(error)}). Choose other pools. Nothing was sent.`, { cause: error });
     }
     throw error;
   }) : await today();
   a.coherence?.context.observe(next.review.simulation.contextSlot);
-  return { ...base, ...a.firstPriceCost, plan: { ...plan, steps: [next.step] }, next,
+  return { ...base, ...a.firstPriceCost, ...unchecked, plan: { ...plan, steps: [next.step] }, next,
     reconciliation: { steps: [{ stepId, state: 'reviewable', finalizedSignature: null, observedSlot: null }], action: 'review-next-step',
       nextStepId: stepId, observedSlot: next.review.simulation.contextSlot }, ...(a.tolerance ? { tolerance: a.tolerance } : {}) };
 }
 
 /** The created feed's first tag 89 / 87, built from the definition, and the row count its compute reserve covers. */
 type FirstPrice = Readonly<{ instruction: MimirBetaInstruction; rows: number }>;
+/** A first-price gate's outcome: the refresh to merge into CREATE, if any, and why no simulation gave a verdict, when none did. */
+type Gated = Partial<FirstPrice> & Readonly<{ unchecked?: string }>;
 type FirstPriceCost = Readonly<{ maxRefreshFeeLamports: bigint; refreshRows: number }>;
 
 type FundingStep = Readonly<{ core: readonly MimirBetaInstruction[]; specs: readonly Spec[]; protocolFeeLamports: bigint }>;
@@ -204,7 +208,7 @@ async function fundingCosts(deps: V1CreationDependencies, authority: Address, st
 
 async function requireFunding(deps: V1CreationDependencies, args: Pick<PrepareSimpleFeedArgs, 'authority' | 'creatorCollateralTokenAccount' |
   'allowCollateralFunding' | 'estimateFundingCosts' | 'fullCollateralPurchase'>,
-  facts: Pick<ConstructorParameters<typeof MimirBetaCollateralRequiredError>[0], 'draftHash' | 'feedId' | 'resolvedVariant' | 'selectedPools' | 'compositeJourney' | 'maxRefreshFeeLamports' | 'refreshRows'>,
+  facts: Pick<ConstructorParameters<typeof MimirBetaCollateralRequiredError>[0], 'draftHash' | 'feedId' | 'resolvedVariant' | 'selectedPools' | 'compositeJourney' | 'maxRefreshFeeLamports' | 'refreshRows' | 'unchecked'>,
   steps: readonly FundingStep[], minSlot: bigint, coherence: FundingFrame, tolerance?: string): Promise<MimirBetaFundingCosts | null> {
   if (!args.allowCollateralFunding) return null;
   coherence?.assert();
@@ -399,9 +403,10 @@ async function assertV1ClassicRefreshFits(deps: V1CreationDependencies, args: Pr
   await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: NO_IDENTITY, lastValidBlockHeight: 0n,
     instructions: [mimirComputeUnitLimitInstruction(mimirV1RefreshComputeUnitLimit(rows)), instruction] });
   const interval = args.recipes?.some((recipe) => isMimirClassicIntervalRecipe(recipe)) ?? false;
-  return Object.assign(async (): Promise<FirstPrice | void> => {
-    await assertFirstPriceFresh(deps, args, v1, instruction, rows, () => assertSplitFirstPriceFresh(deps, args, v1, solFeed, coherence, reads));
-    if (!interval) return { instruction, rows };
+  return Object.assign(async (): Promise<Gated> => {
+    const lend: Lend = { mint: colaMintOf(v1.plan.instructions), amountRaw: args.ticker.length === 1 ? 0n : v1.colaAmountRaw };
+    const unchecked = await assertFirstPriceFresh(deps, args, v1, instruction, rows, lend, () => assertSplitFirstPriceFresh(deps, args, v1, solFeed, lend, coherence, reads));
+    return { ...(interval ? {} : { instruction, rows }), ...(unchecked ? { unchecked } : {}) };
   }, { refresh: instruction });
 }
 
@@ -442,37 +447,91 @@ async function firstRefresh(deps: V1CreationDependencies, authority: Address, v1
 
 type SimulationRpc = { simulateTransaction(wire: string, config: object): { send(): Promise<{ value: { err: unknown; logs?: unknown; accounts?: readonly ({ data: readonly string[] } | null)[] | null } }> } };
 
+/** A failed Mimir instruction in words: its rejection or program error name; the numbers stay in the error's cause. */
+const programWords = (why: Readonly<{ rejection: string | null; customCode: number | null; errorKind?: string | null }>) =>
+  why.rejection ?? (why.customCode === null ? why.errorKind ?? 'an error' : MIMIR_ERROR_NAMES[why.customCode] ?? 'a program error');
+const json = (x: unknown) => JSON.stringify(x, (_k, v) => typeof v === 'bigint' ? String(v) : v);
+
+/** The COLA a CREATE burns, lent to its authority in the first-price simulation only; `held` keeps the lending instructions, or why there are none. */
+type Lend = { readonly mint: Address; readonly amountRaw: bigint; held?: Promise<readonly MimirBetaInstruction[] | string> };
+type LendRpc = { getTokenLargestAccounts(mint: Address, c: object): { send(): Promise<{ value: readonly Readonly<{ address: Address; decimals: number }>[] }> };
+  getMultipleAccounts(xs: readonly Address[], c: object): { send(): Promise<{ value: readonly (Readonly<{ owner: Address; executable: boolean; data: readonly string[] }> | null)[] }> } };
+const LEND_COMPUTE_UNITS = 40_000;
+/** The no-verdict reason of a payer without SOL: its plan is re-made once the payer is funded (the session route asks its owner's wallet). */
+export const PAYER_WITHOUT_SOL = 'its payer has no SOL to simulate it';
+
 /**
- * CREATE + its first refresh in one unsigned simulation (one RPC call); returns the post-state of `target`. A CREATE failure (e.g.
- * collateral not bought yet) gives no verdict (null); a pair too large or out of compute for one transaction gives `'split'`.
+ * Simulation only, never signed or sent: the authority's canonical COLA account created (idempotent) and credited with the amount it lacks
+ * by an SPL TransferChecked from the first initialized, unfrozen account among the mint's largest holding it, its owner the transfer
+ * authority. Why not, in words, when no holder is found or the reads fail.
+ */
+async function lending(deps: V1CreationDependencies, authority: Address, lend: Lend): Promise<readonly MimirBetaInstruction[] | string> {
+  const token = tokenOf(deps);
+  try {
+    const rpc = deps.rpc as unknown as LendRpc, [ata] = await findMimirV1AssociatedTokenAddress(authority, lend.mint);
+    const largest = (await rpc.getTokenLargestAccounts(lend.mint, { commitment: 'confirmed' }).send()).value;
+    const read = (await rpc.getMultipleAccounts([ata, ...largest.map((x) => x.address)], { commitment: 'confirmed', encoding: 'base64' }).send()).value;
+    const spl = (i: number, address: Address) => {
+      const a = read[i];
+      try { return a ? decodeMimirBetaSplTokenAccount({ address, owner: a.owner, executable: a.executable, data: Uint8Array.from(atob(a.data[0]!), (c) => c.charCodeAt(0)) } as never, token) : null; } catch { return null; }
+    };
+    const need = lend.amountRaw - (spl(0, ata)?.amount ?? 0n);
+    if (need <= 0n) return 'its CREATE fails with the COLA its authority already holds';
+    const holder = largest.map((x, i) => ({ x, t: spl(i + 1, x.address) })).find(({ x, t }) => x.address !== ata && t?.mint === lend.mint && t.amount >= need);
+    if (!holder) return 'no COLA account could lend the tariff to its simulation';
+    const data = new Uint8Array(10), meta = (address: Address, isSigner = false, isWritable = false) => ({ address, isSigner, isWritable });
+    data[0] = 12; new DataView(data.buffer).setBigUint64(1, need, true); data[9] = holder.x.decimals;
+    return [{ programAddress: MIMIR_V1_ATA_PROGRAM_ID, accounts: [meta(authority, true, true), meta(ata, false, true), meta(authority), meta(lend.mint), meta(MIMIR_BETA_SYSTEM_PROGRAM_ID), meta(token)],
+      data: Uint8Array.of(1) }, { programAddress: token, accounts: [meta(holder.x.address, false, true), meta(lend.mint), meta(ata, false, true), meta(holder.t!.owner, true)], data }];
+  } catch (error) {
+    if (error instanceof ReviewIntentChangedError) throw error;
+    return `the COLA holders could not be read (${error instanceof Error ? error.message : String(error)})`;
+  }
+}
+
+/**
+ * CREATE + its first refresh in one unsigned simulation (one RPC call); returns the post-state of `target`. When CREATE fails before the
+ * refresh and `lend` burns COLA, the simulation runs again with that COLA lent (`lending`). No verdict gives `unchecked` (why, in words);
+ * a pair too large or out of compute for one transaction gives `'split'`.
  */
 async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, authority: Address, core: readonly MimirBetaInstruction[],
-  refresh: MimirBetaInstruction, rowCount: number, target: Address): Promise<Uint8Array | 'split' | null> {
-  const instructions = [mimirComputeUnitLimitInstruction(Math.min(1_400_000, CREATE_COMPUTE_UNIT_LIMIT + mimirV1RefreshComputeUnitLimit(rowCount))), ...core, refresh];
-  const tx = await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: NO_IDENTITY, lastValidBlockHeight: 0n, instructions })
-    .catch((error: unknown) => { if (error instanceof MimirBetaError && error.code === 'TRANSACTION_TOO_LARGE') return null; throw error; });
-  if (!tx) return 'split';
-  const { value } = await (deps.rpc as unknown as SimulationRpc).simulateTransaction(btoa(String.fromCharCode(...tx.serializedTransaction)), { commitment: 'confirmed',
-    encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, accounts: { encoding: 'base64', addresses: [target] } }).send();
-  const failed = (value.err as { InstructionError?: readonly [number, unknown] } | null)?.InstructionError;
-  if (value.err && (failed?.[1] === 'ComputationalBudgetExceeded'
-    || (Array.isArray(value.logs) && value.logs.some((log) => /exceeded CUs meter|Computational budget exceeded/.test(String(log)))))) return 'split';
-  if (value.err && failed?.[0] !== tx.instructions.length - 1) return null;
-  if (value.err) {
-    const why = mimirBetaSimulationFailure(value.err, value.logs, programOf(deps), tx.instructions);
-    throw new UnpriceableFeedError(`${ticker}: its first price fails (${why.rejection ?? why.customCode ?? why.errorKind}). Choose other pools. Nothing was sent.`);
-  }
-  const data = value.accounts?.[0]?.data[0];
-  if (!data) throw new MimirBetaError('SIMULATION_FAILED', 'first price simulation did not return the feed');
-  return Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+  refresh: MimirBetaInstruction, rowCount: number, target: Address, lend?: Lend): Promise<Uint8Array | 'split' | Readonly<{ unchecked: string }>> {
+  const run = async (pre: readonly MimirBetaInstruction[]) => {
+    const units = CREATE_COMPUTE_UNIT_LIMIT + mimirV1RefreshComputeUnitLimit(rowCount) + (pre.length ? LEND_COMPUTE_UNITS : 0);
+    const instructions = [mimirComputeUnitLimitInstruction(Math.min(1_400_000, units)), ...pre, ...core, refresh];
+    const tx = await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: NO_IDENTITY, lastValidBlockHeight: 0n, instructions })
+      .catch((error: unknown) => { if (error instanceof MimirBetaError && error.code === 'TRANSACTION_TOO_LARGE') return null; throw error; });
+    if (!tx) return 'split' as const;
+    const { value } = await (deps.rpc as unknown as SimulationRpc).simulateTransaction(btoa(String.fromCharCode(...tx.serializedTransaction)), { commitment: 'confirmed',
+      encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, accounts: { encoding: 'base64', addresses: [target] } }).send();
+    const failed = (value.err as { InstructionError?: readonly [number, unknown] } | null)?.InstructionError;
+    if (value.err && (failed?.[1] === 'ComputationalBudgetExceeded'
+      || (Array.isArray(value.logs) && value.logs.some((log) => /exceeded CUs meter|Computational budget exceeded/.test(String(log)))))) return 'split' as const;
+    if (value.err && !failed) return { unchecked: /AccountNotFound|InsufficientFundsForFee/.test(json(value.err)) ? PAYER_WITHOUT_SOL : `its simulation fails (${json(value.err)})` };
+    if (value.err && failed![0] !== tx.instructions.length - 1) return { unchecked: `${pre.length ? 'with COLA lent, ' : ''}its CREATE fails in simulation (${json(failed![1])})`, create: true };
+    if (value.err) {
+      const why = mimirBetaSimulationFailure(value.err, value.logs, programOf(deps), tx.instructions);
+      throw new UnpriceableFeedError(`${ticker}: its first price fails (${programWords(why)}). Choose other pools. Nothing was sent.`, { cause: json(value.err) });
+    }
+    const data = value.accounts?.[0]?.data[0];
+    if (!data) throw new MimirBetaError('SIMULATION_FAILED', 'first price simulation did not return the feed');
+    return Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+  };
+  const out = await run([]);
+  if (out instanceof Uint8Array || out === 'split' || !('create' in out) || !lend?.amountRaw || !core.length) return out instanceof Uint8Array || out === 'split' ? out : { unchecked: out.unchecked };
+  const pre = await (lend.held ??= lending(deps, authority, lend));
+  if (typeof pre === 'string') return { unchecked: `${out.unchecked}; ${pre}` };
+  const lent = await run(pre);
+  return lent instanceof Uint8Array || lent === 'split' ? lent : { unchecked: lent.unchecked };
 }
 
 /** C5: the Classic's first price must be Fresh (status 0, a snapshot slot and a non-zero mantissa); otherwise each row and limit is named. */
 async function assertFirstPriceFresh(deps: V1CreationDependencies, args: PrepareSimpleFeedArgs, v1: V1Creation,
-  refresh: MimirBetaInstruction, rowCount: number, split: () => Promise<void>) {
-  const bytes = await simulateFirstPrice(deps, args.ticker, args.authority, v1.plan.instructions, refresh, rowCount, v1.feed);
+  refresh: MimirBetaInstruction, rowCount: number, lend: Lend, split: () => Promise<string | undefined>): Promise<string | undefined> {
+  const bytes = await simulateFirstPrice(deps, args.ticker, args.authority, v1.plan.instructions, refresh, rowCount, v1.feed, lend);
   if (bytes === 'split') return split();
-  const no = bytes && notFresh(decodeV1ClassicFeed(bytes, v1.feed), args.ticker, v1.policy, (row) => `${args.ticker} · ${rowLabel(row)}`);
+  if (!(bytes instanceof Uint8Array)) return `${args.ticker}: ${bytes.unchecked}`;
+  const no = notFresh(decodeV1ClassicFeed(bytes, v1.feed), args.ticker, v1.policy, (row) => `${args.ticker} · ${rowLabel(row)}`);
   if (no) throw new UnpriceableFeedError(`${no.words}. Choose other pools. Nothing was sent.`, { cause: no.detail });
 }
 
@@ -497,18 +556,21 @@ function notFresh(feed: ReturnType<typeof decodeV1ClassicFeed>, ticker: string, 
  * (`mimirV1SplitRefusal`) over those prices. A quorum feed (`minSources` below n) and a CREATE that fails alone give no verdict.
  */
 async function assertSplitFirstPriceFresh(deps: V1CreationDependencies, args: PrepareSimpleFeedArgs, v1: Awaited<ReturnType<typeof prepareMimirV1ClassicCreation>>,
-  solFeed: Address | undefined, coherence?: FundingFrame, reads?: V1ClassicRefreshReads) {
-  if ((v1.policy.minSources ?? v1.n) < v1.n) return;
+  solFeed: Address | undefined, lend: Lend, coherence?: FundingFrame, reads?: V1ClassicRefreshReads): Promise<string | undefined> {
+  if ((v1.policy.minSources ?? v1.n) < v1.n) return `${args.ticker}: a quorum feed too large for one simulation is checked only when its first price is sent`;
   const who = (i: number) => `${args.ticker} · ${venueLabel(args.pools[i]!.family)} pool ${shortAddress(args.pools[i]!.pool)}`;
-  const rows: MimirV1SplitRow[] = [], refused: { words: string; detail: string }[] = [];
+  const rows: MimirV1SplitRow[] = [], refused: { words: string; detail: string }[] = [], unchecked: string[] = [];
   for (const [i, pool] of args.pools.entries()) {
     const one = await v1.row(i), refresh = await firstRefresh(deps, args.authority, one, [pool], solFeed, coherence, reads);
-    const bytes = await simulateFirstPrice(deps, who(i), args.authority, one.plan.instructions, refresh.instruction, refresh.rows, one.feed);
-    if (!(bytes instanceof Uint8Array)) return;
+    const bytes = await simulateFirstPrice(deps, who(i), args.authority, one.plan.instructions, refresh.instruction, refresh.rows, one.feed, lend).catch((error: unknown) => {
+      if (!deps.isTransportError?.(error)) throw error;
+      throw new MimirError('RPC', `${who(i)}: its first price could not be simulated (the RPC failed). Nothing was sent.`, 'later', { cause: error });
+    });
+    if (!(bytes instanceof Uint8Array)) { unchecked.push(`${who(i)}: ${bytes === 'split' ? 'too large to simulate alone' : bytes.unchecked}`); continue; }
     const feed = decodeV1ClassicFeed(bytes, one.feed), no = notFresh(feed, who(i), one.policy, () => who(i));
     if (no) { refused.push(no); continue; }
     const p = feed.prefix, ring = ringOf(feed.rows[0]!.ring), image = v1.definition.rows[i]!;
-    if (!ring) return;
+    if (!ring) { unchecked.push(`${who(i)}: its price ring is not readable`); continue; }
     const mode = image.descriptor[V1Layout.D_MODE]!, kind = [0, 1, 6].includes(mode) ? 0 : mode === 4 ? 9 : mode === 5 ? 10 : 1;
     const price = u128(p, V1Layout.OFFSET_PRICE_X64);
     rows.push({ weightBps: u16(image.sourceImage, V1Layout.SRC_OFFSET_MAX_SOURCE_WEIGHT_BPS), group: u16(image.sourceImage, V1Layout.SRC_OFFSET_ROUTE_CORRELATION_GROUP),
@@ -520,6 +582,7 @@ async function assertSplitFirstPriceFresh(deps: V1CreationDependencies, args: Pr
   if (refused.length) {
     throw new UnpriceableFeedError(`${refused.map((r) => r.words).join('; ')}. Choose other pools. Nothing was sent.`, { cause: refused.map((r) => r.detail).join('; ') });
   }
+  if (unchecked.length) return unchecked.join('; ');
   const no = mimirV1SplitRefusal(rows, v1.policy.maxDispersionBps, v1.policy.maxConfidenceBps);
   if (!no) return;
   throw new UnpriceableFeedError(`${no.rule === 'dispersion' ? `${who(no.row)}: ${pct(no.valueBps)} from the pools' median · limit ${pct(no.limitBps)}`
@@ -570,19 +633,39 @@ async function childRefresh(deps: V1CreationDependencies, f: ReturnType<typeof d
     ...(feeLamports > 0 ? { feePayer: payer } : {}) });
 }
 
-/** A mode-7 child's own refresh, simulated: its published price must be fresh and within the index limits (`mimirV1Mode7ChildOverLimit`). */
+/**
+ * A mode-7 child's own refresh, simulated: its published price must be fresh and within the index limits (`mimirV1Mode7ChildOverLimit`).
+ * Why no simulation gave a verdict, in words, when none did.
+ */
 async function assertChildPriced(deps: V1CreationDependencies, args: PrepareCompositeFeedArgs, f: ReturnType<typeof decodeV1ClassicFeed>, registry: Address,
-  feeLamports: number, policy: Readonly<{ maxComponentConfidenceBps: number; maxComponentDispersionBps: number }>) {
+  feeLamports: number, policy: Readonly<{ maxComponentConfidenceBps: number; maxComponentDispersionBps: number }>): Promise<string | undefined> {
   const who = decodeV1Ticker(f.definition.ticker) ?? f.selfAddress, rows = f.rows.length + (f.converter?.rows.length ?? 0);
   const bytes = await simulateFirstPrice(deps, who, args.authority, [], await childRefresh(deps, f, registry, feeLamports, args.authority), rows, f.selfAddress);
-  if (!(bytes instanceof Uint8Array)) return;
-  const p = decodeV1ClassicFeed(bytes, f.selfAddress).prefix;
+  if (!(bytes instanceof Uint8Array)) return `${who}: ${bytes === 'split' ? 'its refresh is too large to simulate' : bytes.unchecked}`;
+  const after = decodeV1ClassicFeed(bytes, f.selfAddress), p = after.prefix;
   if (p[V1Layout.OFFSET_STATUS] !== 0 || p[V1Layout.OFFSET_QUOTE_STATUS] !== 0 || u64(p, V1Layout.OFFSET_SNAPSHOT_SLOT) === 0n) {
-    throw new UnpriceableFeedError(`${who}: its price is not fresh now (status ${p[V1Layout.OFFSET_STATUS]}, quote status ${p[V1Layout.OFFSET_QUOTE_STATUS]}), so ${args.ticker} would get no first price. Choose other components. Nothing was sent.`);
+    const why = classicNoPrice(after, () => who);
+    throw new UnpriceableFeedError(`${why.rows.join('; ') || `${who}: its price is not fresh now`}, so ${args.ticker} would get no first price. Choose other components. Nothing was sent.`,
+      { cause: `${why.detail}, quote status ${p[V1Layout.OFFSET_QUOTE_STATUS]}` });
   }
   const over = mimirV1Mode7ChildOverLimit({ priceX64: u128(p, V1Layout.OFFSET_PRICE_X64), lowerX64: u128(p, V1Layout.OFFSET_PRICE_LOWER_X64), upperX64: u128(p, V1Layout.OFFSET_PRICE_UPPER_X64),
     confidenceBps: u16(p, V1Layout.OFFSET_CONFIDENCE_BPS), dispersionBps: u16(p, V1Layout.OFFSET_DISPERSION_BPS) }, policy);
   if (over) throw new UnpriceableFeedError(`${who}: its ${over.metric} ${over.valueBps} bps is above the index limit ${over.limitBps} bps, so ${args.ticker} would get no first price. Choose other components. Nothing was sent.`);
+}
+
+/**
+ * A mode-7 index's embedded row through its feed's own refresh, simulated: the row's conditions, and its pool's confidence and spread
+ * against the index limits. Why no simulation gave a verdict, in words, when none did.
+ */
+async function assertEmbeddedRowPriced(deps: V1CreationDependencies, args: PrepareCompositeFeedArgs, f: ReturnType<typeof decodeV1ClassicFeed>, registry: Address,
+  feeLamports: number, policy: Readonly<{ maxComponentConfidenceBps: number; maxComponentDispersionBps: number }>): Promise<string | undefined> {
+  const who = decodeV1Ticker(f.definition.ticker) ?? f.selfAddress, rows = f.rows.length + (f.converter?.rows.length ?? 0);
+  const bytes = await simulateFirstPrice(deps, who, args.authority, [], await childRefresh(deps, f, registry, feeLamports, args.authority), rows, f.selfAddress);
+  if (!(bytes instanceof Uint8Array)) return `${who}: ${bytes === 'split' ? 'its refresh is too large to simulate' : bytes.unchecked}`;
+  const after = decodeV1ClassicFeed(bytes, f.selfAddress), ring = ringOf(after.rows[0]!.ring), why = classicNoPrice(after, () => who);
+  const named = [...why.rows, ...(ring && ring.lastConfidenceBps > policy.maxComponentConfidenceBps ? [`${who}: pool confidence ${pct(ring.lastConfidenceBps)} · limit ${pct(policy.maxComponentConfidenceBps)}`] : []),
+    ...(ring && ring.lastSpreadBps > policy.maxComponentDispersionBps ? [`${who}: pool spread ${pct(ring.lastSpreadBps)} · limit ${pct(policy.maxComponentDispersionBps)}`] : [])];
+  if (named.length) throw new UnpriceableFeedError(`${named.join('; ')}, so ${args.ticker} would get no first price. Choose other components. Nothing was sent.`, { cause: why.detail });
 }
 
 /**
@@ -594,7 +677,7 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
   /** `projected`: a child drafted, not created yet; its price is checked once it exists. */
   children: readonly Readonly<{ feed: Address; decoded: ReturnType<typeof decodeV1ClassicFeed>; refresh?: MimirBetaInstruction; projected?: true }>[];
   admin: Awaited<ReturnType<typeof decodeMimirBetaAdminContext>>; adminConfig: Address; registry: Address; refreshFeeCap: bigint; classicRefreshFeeLamports: number;
-  policy: Readonly<{ maxComponentConfidenceBps: number; maxComponentDispersionBps: number }> }>) {
+  policy: Readonly<{ maxComponentConfidenceBps: number; maxComponentDispersionBps: number }>; lend: Lend; pending: ReadonlySet<Address> }>) {
   if (!deps.rowVectors) throw new Error('Price refresh is not available');
   const rows = a.feeds.map((f) => f.rows[0]!), converterRows = a.converter?.rows ?? [];
   const vectors = await deps.rowVectors([...rows, ...converterRows] as never, [...a.feeds.map((f) => f.memberships[0]!), ...(a.converter?.memberships ?? [])] as never,
@@ -614,17 +697,20 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
       betaError('INVALID_ARGUMENT', `${points.map((p) => p.who).join(', ')} publish a current point, refreshed in the index's own transaction: it needs ${size.keys} accounts and ${size.bytes ?? 'over ' + MIMIR_BETA_TRANSACTION_V1_MAX_BYTES
       } bytes; a transaction allows ${MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS} and ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES}. Remove a component or pick feeds on fewer pools.`);
     }
-    return Object.assign(async (): Promise<FirstPrice | void> => {
-      for (const c of a.children) if (!c.projected) await assertChildPriced(deps, args, c.decoded, a.registry, a.classicRefreshFeeLamports, a.policy);
+    return Object.assign(async (): Promise<Gated> => {
+      const unchecked: string[] = [];
+      for (const f of a.feeds) if (!a.pending.has(f.selfAddress)) unchecked.push(await assertEmbeddedRowPriced(deps, args, f, a.registry, a.classicRefreshFeeLamports, a.policy) ?? '');
+      for (const c of a.children) if (!c.projected) unchecked.push(await assertChildPriced(deps, args, c.decoded, a.registry, a.classicRefreshFeeLamports, a.policy) ?? '');
+      return unchecked.some(Boolean) ? { unchecked: unchecked.filter(Boolean).join('; ') } : {};
     }, { refresh });
   }
   const refresh = buildMimirV1FusedCompositeRefreshInstruction({ programId: programOf(deps), payer: args.authority, composite: a.composite, registry: a.registry,
     adminConfig: a.adminConfig, treasury: a.admin.feeTreasury, decoded: { rows, converter: a.converter ? { rows: converterRows } : null },
     componentAccounts: vectors.slice(0, rows.length), converterAccounts: vectors.slice(rows.length),
     request: request(rows.length) });
-  return Object.assign(async (): Promise<FirstPrice | void> => {
-    const bytes = await simulateFirstPrice(deps, args.ticker, args.authority, a.core, refresh, vectors.length, a.composite);
-    if (!(bytes instanceof Uint8Array)) return;
+  return Object.assign(async (): Promise<Gated> => {
+    const bytes = await simulateFirstPrice(deps, args.ticker, args.authority, a.core, refresh, vectors.length, a.composite, a.lend);
+    if (!(bytes instanceof Uint8Array)) return { unchecked: `${args.ticker}: ${bytes === 'split' ? 'its CREATE and first price do not fit one simulation' : bytes.unchecked}` };
     const after = decodeV1CompositeFeed(bytes, a.composite), s = after.snapshot;
     if (s.status === 0 && s.priceState === 0 && s.conditions === 0 && s.conditionedRows === 0 && s.priceMantissa > 0n) return { instruction: refresh, rows: vectors.length };
     const who = (i: number) => a.feeds[i] ? decodeV1Ticker(a.feeds[i]!.definition.ticker) ?? `Component ${i + 1}` : `Component ${i + 1}`;
@@ -910,7 +996,7 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
   const children = ordered.flatMap((c, i) => !snapshot[i] ? [] : [{ feed: c.feed, decoded: feeds[i]!,
     ...(projected.has(c.feed) ? { projected: true as const, ...(projected.get(c.feed)!.refresh ? { refresh: projected.get(c.feed)!.refresh } : {}) } : {}) }]);
   const gate = () => compositeFirstPriceGate(deps, args, { composite, feedId, core, feeds: embedded, children, converter: converterPools.length ? sol!.feed : null, admin, adminConfig, registry,
-    policy, refreshFeeCap, classicRefreshFeeLamports });
+    policy, refreshFeeCap, classicRefreshFeeLamports, lend: { mint: colaMint, amountRaw: oneChar ? 0n : colaAmountRaw }, pending: new Set(projected.keys()) });
   const tickerAt = (position: number) => {
     const i = ordered.findIndex((o) => o.feedId === args.components[position - 1]?.feedId);
     return (i >= 0 ? decodeV1Ticker(feeds[i]!.definition.ticker) : null) ?? `Component ${position}`;
@@ -1102,11 +1188,13 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
   const rootState = await receiptState(rpc, rootReceipts, undefined, observations => publish?.('root', observations));
   const terminal = !next && !pending.length && action === 'review-next-step' && ['confirmed', 'finalized'].includes(rootState.state);
   let remainingCosts: MimirBetaFundingCosts | null = null;
-  let firstPriceCost: FirstPriceCost | undefined;
+  let firstPriceCost: FirstPriceCost | undefined, unchecked: string | undefined;
   // Every pending child and the index are drafted together before the first payable step, on both funding paths.
   if (action === 'review-next-step' && !terminal) {
     const projected = new Map<Address, ProjectedChild>();
     const steps: FundingStep[] = [];
+    // Before a purchase or a new child's CREATE, once all are drafted: each pending child's first price and the index's, as far as created accounts allow.
+    const judge = !!input.allowCollateralFunding || pending.length > 0, gates: (() => Promise<Gated>)[] = [];
     let rootTolerance: string | undefined;
     const slot = BigInt(await ((coherence?.dependencies ?? deps).rpc as unknown as SlotRpc).getSlot({ commitment: 'confirmed' }).send());
     let fundingSlot = slot;
@@ -1115,6 +1203,7 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
       const d = await draftV1Classic(deps, childArgs(item.i, item.variant, item.receipts), coherence);
       childFees += BigInt(d.v1.classicRefreshFeeLamports);
       projected.set(d.v1.feed, { ...projectedClassic(d, input.authority, slot), refresh: d.gate.refresh });
+      if (judge) gates.push(d.gate);
       drafts.set(`child:${item.i}` as OperationId, (await createDraftHash(d.draft)).canonicalDraftJson);
       steps.push({ core: d.core, specs: d.specs, protocolFeeLamports: 0n });
     }
@@ -1124,7 +1213,9 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
       rootTolerance = d.tolerance;
       if (d.contextSlot > fundingSlot) fundingSlot = d.contextSlot;
       drafts.set('root', (await createDraftHash(d.draft)).canonicalDraftJson);
-      compositeFitOf(input.authority, d.core, (await d.gate()).refresh, d.mode7);
+      const gate = await d.gate();
+      compositeFitOf(input.authority, d.core, gate.refresh, d.mode7);
+      if (judge) gates.push(gate);
       // Paid children are historical receipts; only pending packets must match the root pricing frame: an allowance-covered ticker
       // reserves its allowance and burns nothing, a paid one burns its exact tariff through the same collateral binding.
       const burnOf = (specs: readonly Spec[]) => specs.find((spec) => spec.kind === 'spl-token-burn-checked');
@@ -1152,7 +1243,11 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
         stepIds: ['composite:activate' as const], fusedComposite: undefined as never },
       packets: ids.map((operationId) => ({ operationId, stepId: operationId === 'root' ? 'composite:activate' as const : 'classic:activate' as const,
         bytes: 0, accounts: 0, instructions: 0, signatures: 0 })) };
-    remainingCosts = await requireFunding(coherence?.dependencies ?? deps, input, { draftHash: intent.draftHash, compositeJourney: preview, ...firstPriceCost }, steps, fundingSlot, coherence, rootTolerance);
+    const verdicts: string[] = [];
+    for (const gate of gates) verdicts.push((await gate()).unchecked ?? '');
+    unchecked = verdicts.filter(Boolean).join('; ') || undefined;
+    remainingCosts = await requireFunding(coherence?.dependencies ?? deps, input, { draftHash: intent.draftHash, compositeJourney: preview, ...firstPriceCost,
+      ...(unchecked ? { unchecked } : {}) }, steps, fundingSlot, coherence, rootTolerance);
   }
   if (action === 'review-next-step' && pending.length) {
     const { i, variant, receipts, retry } = pending[0]!;
@@ -1193,5 +1288,5 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
     packets: remaining.map((operationId) => ({ operationId, stepId: operationId === 'root' ? 'composite:activate' : 'classic:activate', ...packet(operationId) })),
     action, reusedComponentIndexes: [], remainingCollateralRaw: terminal ? 0n : tickers.reduce((sum, t) => sum + computeMimirV1TickerTariff(admin!.collateralAmountRaw, t, admin!.tickerTierTenths), 0n),
     remainingOneCharActivations: tickers.filter((t) => t.length === 1).length, ...firstPriceCost, fundingCosts: remainingCosts, peakTemporaryLamports: remainingCosts ? 0n : null,
-    retainedAccountRentLamports: remainingCosts?.accountRentLamports ?? null, next, childBatch: null };
+    retainedAccountRentLamports: remainingCosts?.accountRentLamports ?? null, next, childBatch: null, ...(unchecked ? { unchecked } : {}) };
 }

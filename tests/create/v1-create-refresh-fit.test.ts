@@ -261,7 +261,8 @@ it('the first-price gate refuses a Classic whose CREATE + first refresh is not F
     'status 1, conditions 3, conditioned rows 1']);
   // TxV1 folds the ComputeBudget instruction into its config: the compiled message is [...core, refresh].
   r.simulateTransaction = simulated({ err: { InstructionError: [d.core.length, { Custom: 15 }] }, logs: [] });
-  await expect(d.gate()).rejects.toThrow(/^FIT: its first price fails \(15\)\. Choose other pools/);
+  const named = await d.gate().catch((e: Error) => e) as Error;
+  expect([named.message, named.cause]).toEqual(['FIT: its first price fails (StaleSourceActivity). Choose other pools. Nothing was sent.', `{"InstructionError":[${d.core.length},{"Custom":15}]}`]);
   r.simulateTransaction = simulated({ err: null, accounts: [null] });
   await expect(d.gate()).rejects.toMatchObject({ code: 'SIMULATION_FAILED' });
   r.simulateTransaction = simulated({ err: { InstructionError: [d.core.length - 1, { Custom: 1 }] }, logs: [] });
@@ -325,10 +326,46 @@ it('a split creation refuses where the fused first price would, before CREATE: e
     firstPrice(d.v1.feed, { conditions: PAUSED })], wires);
   await expect(d.gate()).rejects.toThrow(`${name(args, 1)}: pool paused. Choose other pools. Nothing was sent.`);
   expect(wires).toHaveLength(3);
+  // A row without a verdict keeps every other row's verdict: a refusal still refuses, and a set with no refusal names the unchecked row.
   seen.tooLarge = d.core; wires.length = 0;
-  r.simulateTransaction = answers([{ err: { InstructionError: [0, { Custom: 1 }] } }], wires);
-  await expect(d.gate().finally(() => { seen.tooLarge = null; })).resolves.toMatchObject({ rows: 2 });
-  expect(wires).toHaveLength(1);
+  r.simulateTransaction = answers([{ err: { InstructionError: [0, { Custom: 1 }] } }, firstPrice(d.v1.feed, { conditions: PAUSED })], wires);
+  await expect(d.gate()).rejects.toThrow(`${name(args, 1)}: pool paused. Choose other pools. Nothing was sent.`);
+  expect(wires).toHaveLength(2);
+  wires.length = 0;
+  r.simulateTransaction = answers([{ err: { InstructionError: [0, { Custom: 1 }] } }, firstPrice(d.v1.feed)], wires);
+  const unchecked = await d.gate().finally(() => { seen.tooLarge = null; });
+  expect([unchecked.rows, wires.length, unchecked.unchecked?.startsWith(`${name(args, 0)}: its CREATE fails in simulation ({"Custom":1})`)]).toEqual([2, 2, true]);
+});
+
+it('no purchase before a verdict: the first price is simulated before the collateral purchase, the tariff lent in the simulation only', async () => {
+  const { rpc, args, store } = await shape(['orca-whirlpool', 'raydium-clmm'], 2);
+  const holder = addr(77), holderOwner = addr(78), account = new Uint8Array(165), av = new DataView(account.buffer);
+  account.set(getAddressEncoder().encode(cola)); account.set(getAddressEncoder().encode(holderOwner), 32); av.setBigUint64(64, 10n ** 15n, true); account[108] = 1;
+  store.set(holder, { owner: TOKEN, executable: false, data: account });
+  const d = await draftV1Classic({ deployment, rpc, ...reach } as never, args);
+  const r = rpc as unknown as { simulateTransaction: unknown; getTokenLargestAccounts: unknown };
+  let holders = [holder], post = firstPrice(d.v1.feed, { conditions: 1 });
+  const calls: { lent: boolean; sigVerify?: boolean; replace?: boolean }[] = [];
+  r.getTokenLargestAccounts = () => ({ send: async () => ({ context: { slot: 9n }, value: holders.map((address) => ({ address, amount: '1', decimals: 6, uiAmount: 0 })) }) });
+  // CREATE burns COLA the payer lacks: it fails unless the simulation lends it (the holder's account in the message).
+  r.simulateTransaction = (wire: string, c: { sigVerify?: boolean; replaceRecentBlockhash?: boolean }) => ({ send: async () => {
+    const lent = Buffer.from(wire, 'base64').includes(Buffer.from(getAddressEncoder().encode(holder)));
+    calls.push({ lent, sigVerify: c.sigVerify, replace: c.replaceRecentBlockhash });
+    return { context: { slot: 9n }, value: lent ? { err: null, logs: [], accounts: [{ data: [Buffer.from(post).toString('base64'), 'base64'] }] }
+      : { err: { InstructionError: [d.core.length - 1, { Custom: 1 }] }, logs: [] } };
+  } });
+  const funded = { ...args as object, allowCollateralFunding: true, fullCollateralPurchase: true } as never;
+  const refused = await prepareV1SimpleFeed({ deployment, rpc, ...reach } as never, funded).catch((e: unknown) => e);
+  expect([refused instanceof UnpriceableFeedError, (refused as Error).message.endsWith(': pool paused. Choose other pools. Nothing was sent.')]).toEqual([true, true]);
+  expect(calls.map((x) => x.lent)).toEqual([false, true]);
+  post = firstPrice(d.v1.feed);
+  const priced = await prepareV1SimpleFeed({ deployment, rpc, ...reach } as never, funded).catch((e: unknown) => e) as MimirBetaError & { unchecked?: string };
+  expect([priced.code, priced.unchecked]).toEqual(['COLLATERAL_REQUIRED', undefined]);
+  holders = [];
+  const unchecked = await prepareV1SimpleFeed({ deployment, rpc, ...reach } as never, funded).catch((e: unknown) => e) as MimirBetaError & { unchecked?: string };
+  expect([unchecked.code, unchecked.unchecked]).toEqual(['COLLATERAL_REQUIRED', 'FIT: its CREATE fails in simulation ({"Custom":1}); no COLA account could lend the tariff to its simulation']);
+  expect(calls.filter((x) => x.lent).every((x) => x.sigVerify === false && x.replace === true)).toBe(true);
+  expect(rpc.sendTransaction).not.toHaveBeenCalled();
 });
 
 it('the live gap counts one pool per venue group, against the equal-weight median; the observed price sets the exponent', async () => {

@@ -1113,4 +1113,18 @@ await check("Finding 3: resume with large COLA jump refunds without mutating sto
   assert.equal(s.chain.has(S), false);
 });
 assert.equal(failed, 0, `${failed} R2 checks failed`);
+
+// A plan without a first-price verdict (the session address holds no SOL yet) is judged with the owner's wallet before any deposit:
+// a refusal there stops the run with nothing funded or stored.
+{
+  reset();
+  const base = host({}, { cap: 7n, step: 7n, warnings: [] }), planned: string[] = [], fundsBefore = s.fundCalls;
+  const judged = { ...base, plan: async (rec: { address: string }) => {
+    planned.push(rec.address);
+    if (rec.address === OWNER) throw new MimirError("UNPRICEABLE", "WIF · Orca pool abcd…wxyz: pool paused. Choose other pools. Nothing was sent.", "never");
+    return { ...await base.plan(rec), unchecked: "WIF: its payer has no SOL to simulate it" } as never;
+  } };
+  await assert.rejects(startSession(judged as never, "feed", { mint: "M" }), (e: MimirError) => e.code === "UNPRICEABLE" && /pool paused/.test(e.message));
+  assert.deepEqual([planned.length, planned[1], s.fundCalls - fundsBefore, s.landed, await store.get(planned[0]!)], [2, OWNER, 0, [], undefined]);
+}
 console.log("sessionFlow ok");

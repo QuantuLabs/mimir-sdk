@@ -682,6 +682,8 @@ export interface MimirBetaPreparedCreation {
   readonly fusedComposite?: MimirBetaFusedCompositeCreation;
   /** SDK compile admission against the hash-pinned consumer budget contract; render verbatim, never re-assemble packets. */
   readonly consumerAdmission?: MimirConsumerAdmissionV1;
+  /** Why no simulation gave a first-price verdict before payment, in words; absent when one did. */
+  readonly unchecked?: string;
 }
 
 /** Fresh fused Composite creation: one transaction carries definitions/CFC, the complete tag-88 closure, and tag 87 when ready (or two when staged). */

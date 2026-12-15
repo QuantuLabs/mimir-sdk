@@ -190,6 +190,8 @@ export interface MimirBetaCollateralFundingFacts {
   readonly selectedPools?: readonly MimirBetaEligiblePool[];
   /** Whole remaining journey (operations, root, packets) when a multi-transaction Composite journey needs funding. */
   readonly compositeJourney?: MimirBetaCompositeJourneyPreviewV1;
+  /** Why no simulation gave a first-price verdict before this payment, in words; absent when one did. */
+  readonly unchecked?: string;
 }
 
 export interface MimirBetaFundingCosts {
@@ -219,6 +221,7 @@ export class MimirBetaCollateralRequiredError extends MimirBetaError implements 
   readonly feedId?: Address;
   readonly selectedPools?: readonly MimirBetaEligiblePool[];
   readonly compositeJourney?: MimirBetaCompositeJourneyPreviewV1;
+  readonly unchecked?: string;
 
   constructor(facts: MimirBetaCollateralFundingFacts) {
     super("COLLATERAL_REQUIRED", "creator collateral balance cannot cover remaining activation burns", facts.tokenAccount);
@@ -240,6 +243,7 @@ export class MimirBetaCollateralRequiredError extends MimirBetaError implements 
     if (facts.feedId !== undefined) this.feedId = facts.feedId;
     if (facts.selectedPools !== undefined) this.selectedPools = frozenCopy(facts.selectedPools);
     if (facts.compositeJourney !== undefined) this.compositeJourney = frozenCopy(facts.compositeJourney);
+    if (facts.unchecked !== undefined) this.unchecked = facts.unchecked;
     Object.freeze(this);
   }
 }

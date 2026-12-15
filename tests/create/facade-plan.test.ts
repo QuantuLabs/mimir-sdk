@@ -197,3 +197,19 @@ console.log('create facade listed pools keep their status: ok');
   globalThis.fetch = fetched; split = eligible;
 }
 console.log('create facade AMM v4 point beside CLMM spot: ok');
+
+// A creation whose first price no simulation could judge says so in its warnings; a payer without SOL also sets `unchecked` (plan again once funded).
+{
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => JSON.parse(init.body).method === 'getMultipleAccounts' ? mintRead(init.body)
+    : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: JSON.parse(init.body).method === 'getFeeForMessage' ? 5000 : null } })) as never;
+  const verdict = async (unchecked: string) => {
+    Object.assign(built, { unchecked });
+    return prepareFeed({ payer, ticker: 'A', baseMint: other, quote: 'USDC', pools: [other], recipe: 'native-bounded', rpc: 'http://127.0.0.1:1' }).finally(() => { delete (built as { unchecked?: string }).unchecked; });
+  };
+  const payerless = await verdict('A: its payer has no SOL to simulate it'), holderless = await verdict('A: its CREATE fails in simulation ({"Custom":1}); no COLA account could lend the tariff to its simulation');
+  assert.deepEqual([payerless.unchecked, payerless.warnings.includes('first price not checked before payment: A: its payer has no SOL to simulate it'), holderless.unchecked,
+    holderless.warnings.some((w) => w.startsWith('first price not checked before payment: A: its CREATE fails')), holderless.steps.map((x) => x.kind)],
+    ['A: its payer has no SOL to simulate it', true, undefined, true, ['create+price']]);
+  globalThis.fetch = fetched;
+}
+console.log('create facade missing verdict named: ok');

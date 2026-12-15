@@ -291,6 +291,8 @@ async function startLocked(host: SessionHost, kind: "feed" | "index", args: Reco
   const out = await host.store.lock(address, async () => {
     const rpc = rpcOf(host);
     const d = await sizeDeposit(host, rpc, rec);
+    // The session address holds no SOL yet: the first-price verdict comes from the owner's funded wallet, before any deposit.
+    if (d.plan.unchecked) await host.plan({ ...rec, address: owner }, {});
     const initial = approval(d.plan.maxRefreshFeeLamports ?? 0n, reducedSecurity(d.plan), d.plan.tariffColaRaw);
     rec.sessionApproval = reviewed ? { ...reviewed, tariffColaRaw: reviewed.tariffColaRaw ?? initial.tariffColaRaw } : initial;
     reviewedPlan(rec, d.plan);
