@@ -12,7 +12,7 @@ const landed = new Map<string, number>(), wires = new Map<string, string>(), sen
 let groups = 0, prepareFails = false;
 const confirmedOnly = new Set<string>();
 let ledgerFrom = 0n, readFails = false, created = false, unpriced = false, nonFused = false, pendingOnce: boolean | 'throw' | 'expired' = false;
-let simulated: unknown = { err: null };
+let simulated: unknown = { err: null }, landedFailed = false;
 const sims: boolean[] = [];
 mock.module(new URL('../../src/create/token.ts', import.meta.url).href, { namedExports: {
   resolveToken: async (mint: string) => ({ mint, symbol: 'WIF', verified: true, warnings: [] }), existingFeeds: async (mint: string) => (created || unpriced) && mint === WIF_MINT ? [{ feed: FEED, ticker: 'WIF', quote: 'USDC', creator: PAYER, priced: created }] : [], autoTicker: async () => 'WIF' } });
@@ -24,7 +24,7 @@ const tx = (memo: number) => compileMimirBetaTransactionV1({ feePayer: PAYER as 
   instructions: [{ programAddress: (memo === 3 ? 'Vote111111111111111111111111111111111111111' : memo === 1 ? 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4' : 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr') as never, accounts: [{ address: PAYER as never, isSigner: true, isWritable: true }], data: Uint8Array.of(memo) }] });
 mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { namedExports: { ...Facade,
   createdAndPriced: async (_r: unknown, feed: string, payer: string) => created && feed === FEED && payer === PAYER,
-  facadeRpc: () => ({ getSlot: () => ({ send: async () => 10 }), getBlockHeight: () => ({ send: async () => 200n }), getFirstAvailableBlock: () => ({ send: async () => ledgerFrom }), minimumLedgerSlot: () => ({ send: async () => 0n }), getSignatureStatuses: ([s]: string[]) => ({ send: async () => readFails ? Promise.reject(new Error('Node is behind')) : ({ context: { slot: 10 }, value: [landed.has(s) ? { slot: landed.get(s), err: null, confirmationStatus: confirmedOnly.has(s) ? 'confirmed' : 'finalized' } : null] }) }),
+  facadeRpc: () => ({ getSlot: () => ({ send: async () => 10 }), getBlockHeight: () => ({ send: async () => 200n }), getFirstAvailableBlock: () => ({ send: async () => ledgerFrom }), minimumLedgerSlot: () => ({ send: async () => 0n }), getSignatureStatuses: ([s]: string[]) => ({ send: async () => readFails ? Promise.reject(new Error('Node is behind')) : ({ context: { slot: 10 }, value: [landed.has(s) ? { slot: landed.get(s), err: null, confirmationStatus: confirmedOnly.has(s) ? 'confirmed' : 'finalized' } : landedFailed ? { slot: 5, err: { InstructionError: [0, { Custom: 1 }] }, confirmationStatus: 'finalized' } : null] }) }),
     simulateTransaction: (_wire: string, config: { sigVerify?: boolean }) => ({ send: async () => { sims.push(!!config.sigVerify); if (simulated instanceof Error) throw simulated; return { value: simulated }; } }),
     getTransaction: (s: string) => ({ send: async () => { if (!wires.has(s)) return null; const f = await Facade.wireFacts(Buffer.from(wires.get(s)!, 'base64')); return { version: 'legacy', transaction: { message: { accountKeys: [f.signers[0], ...f.programs], instructions: f.programs.map((_, i) => ({ programIdIndex: i + 1 })) } } }; } }) }),
   submit: async (_r: unknown, _w: string, signed: Uint8Array, signature: string) => { sends.push(signature); landed.set(signature, 5); wires.set(signature, Buffer.from(signed).toString('base64'));
@@ -53,7 +53,11 @@ for (const [value, code, retry] of [[{ err: { InstructionError: [0, { Custom: 1 
   const e = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: first, signed: signed1 }).catch((x: MimirError) => x) as never as MimirError;
   assert.deepEqual([e.code, e.retry, sims, sends.length], [code, retry, [true], 0]);
 }
-simulated = { err: null }; sims.length = 0;
+// A signed step that already landed and failed is PLAN_STALE (call again now): never simulated or sent again.
+simulated = { err: null }; sims.length = 0; landedFailed = true;
+const failedOnChain = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: first, signed: signed1 }).catch((x: MimirError) => x) as never as MimirError;
+landedFailed = false;
+assert.deepEqual([failedOnChain.code, failedOnChain.retry, sims, sends.length], ['PLAN_STALE', 'now', [], 0]);
 r = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: first, signed: signed1 });
 assert.deepEqual([r.state, r.step.kind, r.step.index, r.step.of, r.after.map((a: { kind: string }) => a.kind)], ['sign', 'create+price', 2, 2, ['buy-cola']]);
 const again = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: first, signed: signed1 });

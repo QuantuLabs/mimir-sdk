@@ -156,6 +156,15 @@ for (const [metric, set, limit] of [['confidence', (v: number) => { confidence =
 }
 console.log('mode-7 snapshot limits refused: ok');
 
+// A component whose own refresh fails is named with its program error in words; the raw error stays in `cause`.
+simErr = { InstructionError: [1, { Custom: 15 }] }; methods.length = 0;
+await assert.rejects(planComposite(args), (e: { code?: string; message: string; cause?: unknown }) => e.code === 'UNPRICEABLE'
+  && e.message.startsWith('BONK: its price is not fresh now (its refresh fails: StaleSourceActivity), so MYIDX would get no first price.')
+  && JSON.stringify(e.cause) === '{"InstructionError":[1,{"Custom":15}]}');
+assert.ok(!methods.includes('sendTransaction'));
+simErr = null;
+console.log('mode-7 component refresh failure named: ok');
+
 // A payer without SOL when the plan is made: no component refresh can be simulated and the plan holds that error. Still unfunded, a paid
 // step fails on its own funding; once funded, each paid step is refused until planned again.
 simErr = 'AccountNotFound';

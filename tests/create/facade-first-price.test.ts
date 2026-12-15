@@ -73,4 +73,15 @@ for (fee of [0, 7]) {
     `SOL exists without a price yet: its first price would not publish now (${row}: pool paused). Call again with after: error.signatures to give it its first price; nothing is bought or created again.`,
     'status 1, conditions 1, conditioned rows 1']);
 }
+// A first price that fails in simulation: an unknown blockhash is rebuilt now; a program error is named in words and retried as its code
+// says (15 StaleSourceActivity: now; 12 InvalidStatus: never), its numbers in `cause`.
+post = fresh;
+for (const [err, code, retry, words] of [['BlockhashNotFound', 'PLAN_STALE', 'now', null], [{ InstructionError: [1, { Custom: 15 }] }, 'UNPRICEABLE', 'now', 'StaleSourceActivity'],
+  [{ InstructionError: [1, { Custom: 12 }] }, 'UNPRICEABLE', 'never', 'InvalidStatus']] as const) {
+  responses.simulateTransaction = { err, logs: [] };
+  const refused = await prepareFeedStep(plan, 0).catch((e) => e);
+  assert.deepEqual([refused.code, refused.retry, words === null || refused.message === `SOL exists without a price yet: its first price fails (${words}). Call again with after: error.signatures to retry it; nothing is bought or created again.`,
+    refused.cause], [code, retry, true, err]);
+}
+responses.simulateTransaction = { err: null, unitsConsumed: 151390 };
 console.log('first-price gate: ok');

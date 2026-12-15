@@ -10,7 +10,9 @@ import { getCompiledTransactionMessageDecoder } from '@solana/transaction-messag
 import { MimirError, DEFAULT_RPC, decodePrice, type MimirErrorCode, type Price } from '../easy/price.js';
 import { refreshInstructions } from '../easy/refresh.js';
 import { base64, fromBase64 } from '../beta/bytes.js';
-import { MimirBetaCollateralRequiredError, MimirBetaError } from '../beta/errors.js';
+import { MimirBetaCollateralRequiredError, MimirBetaError, mimirBetaSimulationFailure } from '../beta/errors.js';
+import { MIMIR_ERROR_NAMES } from '../errors.js';
+import { retryOfProgramCode } from '../easy/error.js';
 import { compileMimirBetaTransactionV1, admitMimirBetaWalletSignedTransactionV1, partiallySignMimirBetaTransactionV1 } from '../beta/transactionV1.js';
 import { createMimirBetaStageReceipt, type MimirBetaExpectedWrite, type MimirBetaPreparedStep, type MimirBetaUnsignedTransaction } from '../beta/review.js';
 import { buildMimirBetaComputeUnitLimitInstruction } from '../beta/liveAbi.js';
@@ -315,7 +317,7 @@ const debitOf = (fee: bigint, next: MimirBetaPreparedStep, payer: string) => {
 const exactFee = async (rpc: Rpc, t: MimirBetaUnsignedTransaction, minContextSlot?: bigint) => {
   const quote = await quoteTxV1Fee(rpc as never, t, { commitment: 'confirmed', ...(minContextSlot === undefined ? {} : { minContextSlot }) });
   if (minContextSlot !== undefined && quote.context.slot < minContextSlot) fail('RPC', 'the fee quote is behind the reviewed simulation', undefined, 'later');
-  return quote.value ?? fail('PLAN_STALE', 'the step blockhash expired', undefined, 'later');
+  return quote.value ?? fail('PLAN_STALE', 'the step blockhash expired');
 };
 
 /** The claimed feed when the payer created it and it was never priced (a CREATE whose separate first price failed), else null. */
@@ -499,6 +501,26 @@ async function prepareStepOnce(plan: FeedPlan, index: number): Promise<PreparedS
 }
 
 /**
+ * A failed first-price simulation of an existing feed: an unknown blockhash is rebuilt now; a program error names the feed or the component
+ * whose refresh failed, retried as its program error says, the numbers kept in `cause`.
+ */
+function firstPriceFailure(ticker: string, children: boolean, tx: MimirBetaUnsignedTransaction, err: unknown, logs: unknown): MimirError {
+  const { raw, plain, why, ix, mimir, words } = simulationFailure(tx, err, logs);
+  if (/BlockhashNotFound/.test(raw)) return new MimirError('PLAN_STALE', `${ticker}: its first-price transaction's blockhash is unknown to the RPC; nothing was sent, call again`, 'now', { cause: plain });
+  const component = mimir && ix!.data[0] === MIMIR_FUSED_CLASSIC_TAG && (children || why.instructionIndex !== tx.instructions.length - 1) ? ix!.accounts[0]!.address : null;
+  return new MimirError('UNPRICEABLE', `${ticker} exists without a price yet: ${component ? `its component ${component}` : 'its first price'} fails (${words}). Call again with after: error.signatures to retry it; nothing is bought or created again.`,
+    why.customCode !== null && mimir ? retryOfProgramCode(why.customCode) : 'never', { cause: plain });
+}
+
+/** A failed simulation of Mimir refreshes (the last instruction is Mimir's): its failing instruction, and its reason in words. */
+function simulationFailure(tx: MimirBetaUnsignedTransaction, err: unknown, logs: unknown) {
+  const raw = JSON.stringify(err, (_k, v) => typeof v === 'bigint' ? Number(v) : v), plain = JSON.parse(raw) as unknown;
+  const program = tx.instructions.at(-1)!.programAddress, why = mimirBetaSimulationFailure(plain, logs, program, tx.instructions);
+  const ix = why.instructionIndex === null ? undefined : tx.instructions[why.instructionIndex], mimir = ix?.programAddress === program;
+  return { raw, plain, why, ix, mimir, words: why.rejection ?? (why.customCode !== null && mimir ? MIMIR_ERROR_NAMES[why.customCode] : null) ?? why.errorKind ?? 'an error' };
+}
+
+/**
  * The first price of a created, unpriced feed (classic or composite), tight compute-unit limit from its simulation. Each step is one transaction:
  * with `group`, child group `at` of `of` planned child-price steps (`at === of`: the index itself); a different group count is PLAN_STALE.
  */
@@ -506,7 +528,7 @@ async function firstPriceStep(c: { rpc: Rpc; rpcUrl: string }, plan: { feed: str
   group: { at: number; of: number } = { at: 0, of: 0 }): Promise<StepToSign> {
   const kind = group.at < group.of ? 'child-price' as const : 'first-price' as const;
   const full = await refreshInstructions(plan.feed, { rpc: c.rpcUrl, payer: plan.args.payer });
-  if ((full.pre?.length ?? 0) !== group.of) fail('PLAN_STALE', `${plan.ticker}: its first price now needs ${(full.pre?.length ?? 0) + 1} transactions; plan again`, undefined, 'later');
+  if ((full.pre?.length ?? 0) !== group.of) fail('PLAN_STALE', `${plan.ticker}: its first price now needs ${(full.pre?.length ?? 0) + 1} transactions; plan again`);
   const refresh = kind === 'child-price' ? { instructions: full.pre![group.at]!, refreshFeeLamports: full.preRefreshFeeLamports![group.at]!, computeUnitLimit: 1_400_000 } : full;
   const checked = kind === 'child-price' ? refresh.instructions.flatMap((ix) => ix.data[0] === MIMIR_FUSED_CLASSIC_TAG ? [ix.accounts[0]!.address as string] : []) : [plan.feed];
   const maxRefreshFeeLamports = refresh.refreshFeeLamports ?? 0n;
@@ -517,8 +539,8 @@ async function firstPriceStep(c: { rpc: Rpc; rpcUrl: string }, plan: { feed: str
     const sim = (await c.rpc.simulateTransaction(base64(tx.serializedTransaction) as never,
       { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: false, commitment: 'confirmed',
         ...(review ? { accounts: { addresses: checked, encoding: 'base64' } } : {}) } as never).send()) as unknown as {
-          context: { slot: bigint }; value: { err: unknown; unitsConsumed?: bigint; accounts?: ({ owner: string; executable: boolean; data: [string, string] } | null)[] } };
-    if (sim.value.err) fail('UNPRICEABLE', `${plan.ticker} exists without a price yet: its first price fails (${JSON.stringify(sim.value.err, (_k, v) => typeof v === 'bigint' ? Number(v) : v)}). Call again with after: error.signatures to retry it; nothing is bought or created again.`);
+          context: { slot: bigint }; value: { err: unknown; logs?: unknown; unitsConsumed?: bigint; accounts?: ({ owner: string; executable: boolean; data: [string, string] } | null)[] } };
+    if (sim.value.err) throw firstPriceFailure(plan.ticker, kind === 'child-price', tx, sim.value.err, sim.value.logs);
     return sim;
   };
   const t = await compile(tightComputeUnitLimit((await simulate(await compile(1_400_000))).value.unitsConsumed, refresh.computeUnitLimit));
@@ -902,11 +924,14 @@ async function componentsFresh(c: CompositeContext, payer: string, ticker: strin
     const tx = await compileMimirBetaTransactionV1({ feePayer: payer as Address, recentBlockhash: block.blockhash, lastValidBlockHeight: block.lastValidBlockHeight,
       instructions: [buildMimirBetaComputeUnitLimitInstruction(1_400_000), ...refresh.instructions as never[]], keepComputeUnitLimitInstruction: true });
     const sim = (await c.rpc.simulateTransaction(base64(tx.serializedTransaction) as never, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed',
-      accounts: { encoding: 'base64', addresses: [k.feed] } } as never).send()) as unknown as { context: { slot: bigint }; value: { err: unknown; accounts?: ({ owner: string; data: [string, string] } | null)[] } };
+      accounts: { encoding: 'base64', addresses: [k.feed] } } as never).send()) as unknown as { context: { slot: bigint }; value: { err: unknown; logs?: unknown; accounts?: ({ owner: string; data: [string, string] } | null)[] } };
     const err = sim.value.err as { InstructionError?: unknown } | null, account = sim.value.accounts?.[0];
     if (err && !err.InstructionError) { unchecked ??= JSON.stringify(err, (_k, v) => typeof v === 'bigint' ? Number(v) : v); continue; }
     const price = !err && account ? await decodePrice({ address: k.feed, owner: account.owner, executable: false, data: fromBase64(account.data[0]) }, { slot: BigInt(sim.context.slot) }) : null;
-    if (price?.status !== 'fresh' && !(price?.status === 'needs-refresh' && price.slot >= BigInt(sim.context.slot))) fail('UNPRICEABLE', `${k.ticker}: its price is not fresh now (${err ? JSON.stringify(err, (_k, v) => typeof v === 'bigint' ? Number(v) : v) : price?.status ?? 'unread'}), so ${ticker} would get no first price. Choose other components. Nothing was sent.`);
+    if (price?.status !== 'fresh' && !(price?.status === 'needs-refresh' && price.slot >= BigInt(sim.context.slot))) {
+      const failed = err ? simulationFailure(tx, err, sim.value.logs) : null;
+      fail('UNPRICEABLE', `${k.ticker}: its price is not fresh now (${failed ? `its refresh fails: ${failed.words}` : price?.status ?? 'unread'}), so ${ticker} would get no first price. Choose other components. Nothing was sent.`, failed?.plain);
+    }
     const over = k.snapshot && limits && price ? mimirV1Mode7ChildOverLimit(price, limits) : null;
     if (over) fail('UNPRICEABLE', `${k.ticker}: its ${over.metric} ${over.valueBps} bps is above the index limit ${over.limitBps} bps, so ${ticker} would get no first price. Choose other components. Nothing was sent.`);
   }

@@ -99,5 +99,12 @@ const refreshed = new Set([1, 2, 3, 4]);  // g0 + h0 + h1
 out.regroupChildNeverRefreshed = [1, 2, 3, 4].filter((k) => !refreshed.has(k));
 assert.deepEqual(sent, ["g0", "h0", "h1", "last"], "fixed: h0 holds child 3, which never landed, so it is sent");
 
+// 9. Mimir's own refresh refused with the same window code after the rebuild: a permanent program error (never), named in words; PLAN_STALE stays "now".
+reset(); sims = [{ InstructionError: [0, { Custom: 46 }] }, { InstructionError: [0, { Custom: 46 }] }];
+plans = [plan([], [[1], 0n]), plan([], [[1], 0n])];
+const again = await mimir.sendWithFreshPrice("IDX", []).then(() => null, (e: { code: unknown; retry: string; message: string; cause?: unknown }) => e);
+assert.deepEqual([again?.code, again?.retry, again?.message, again?.cause, sent], [46, "never", "the signed transaction is refused again after a rebuild (InvalidSourceConfig); it was not sent",
+  { InstructionError: [0, { Custom: 46 }] }, []]);
+
 console.log(JSON.stringify(out, null, 1));
 console.log("sendPath PoC: done");

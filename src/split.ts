@@ -48,6 +48,7 @@ export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, pl
     let slot: bigint | number;
     if (landedOk(kind, landed)) slot = landed!.slot;
     else {
+      if (landed?.err) throw new MimirError("PLAN_STALE", `${kind} ${signature} landed and failed; it is not sent again. Call again to rebuild it from fresh reads.`, "now", { cause: landed.err, signatures: kept(after) });
       if (!landed) {
         const simulated = await rpc.simulateTransaction(base64(signed) as never, { encoding: "base64", sigVerify: true, commitment: "confirmed" } as never).send()
           .catch((cause: unknown) => { throw new MimirError("RPC", `${kind}: signed simulation unavailable. This step was not sent.`, "later", { cause, signatures: kept(after) }); });

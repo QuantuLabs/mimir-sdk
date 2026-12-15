@@ -1118,13 +1118,29 @@ assert.equal(failed, 0, `${failed} R2 checks failed`);
 // a refusal there stops the run with nothing funded or stored.
 {
   reset();
-  const base = host({}, { cap: 7n, step: 7n, warnings: [] }), planned: string[] = [], fundsBefore = s.fundCalls;
+  const base = host({}, { cap: 7n, step: 7n, warnings: [] }) as unknown as { plan: (rec: { address: string }) => Promise<object> }, planned: string[] = [], fundsBefore = s.fundCalls;
   const judged = { ...base, plan: async (rec: { address: string }) => {
     planned.push(rec.address);
     if (rec.address === OWNER) throw new MimirError("UNPRICEABLE", "WIF · Orca pool abcd…wxyz: pool paused. Choose other pools. Nothing was sent.", "never");
-    return { ...await base.plan(rec), unchecked: "WIF: its payer has no SOL to simulate it" } as never;
+    return { ...await base.plan(rec), unchecked: "WIF: its payer has no SOL to simulate it" };
   } };
   await assert.rejects(startSession(judged as never, "feed", { mint: "M" }), (e: MimirError) => e.code === "UNPRICEABLE" && /pool paused/.test(e.message));
   assert.deepEqual([planned.length, planned[1], s.fundCalls - fundsBefore, s.landed, await store.get(planned[0]!)], [2, OWNER, 0, [], undefined]);
+}
+// A step refused PLAN_STALE (retry now) after the purchase landed is rebuilt with that purchase as `after`, a bounded number of times;
+// past the bound the session refunds, so no SOL or bought COLA waits in it without the runner acting.
+for (const [stale, landedKinds, code] of [[1, ["buy-cola", "create+price", "transfer", "return"], null], [99, ["buy-cola", "return"], "SESSION_REFUNDED"]] as const) {
+  reset();
+  let left: number = stale;
+  const base = host({}, { cap: 7n, step: 7n, warnings: [] }) as unknown as { create: (...a: unknown[]) => Promise<unknown> };
+  const flaky = { ...base, create: (rec: unknown, plan: unknown, sign: (step: { kind: string }) => Promise<Uint8Array>, onStep: unknown, after: unknown) =>
+    base.create(rec, plan, async (step: { kind: string }) => {
+      if (step.kind === "create+price" && left-- > 0) throw new MimirError("PLAN_STALE", "create+price: the signed transaction no longer simulates; nothing was sent", "now");
+      return sign(step);
+    }, onStep, after) };
+  const out = await startSession(flaky as never, "feed", { mint: "M" }).then(() => null, (e: MimirError) => e.code);
+  const S = await sessionOf();
+  assert.deepEqual([out, s.landed, s.chain.has(S), tokensOf(S)], [code, landedKinds, false, 0], `stale ${stale}`);
+  for (const r of await store.list()) await store.delete(r.address);
 }
 console.log("sessionFlow ok");
