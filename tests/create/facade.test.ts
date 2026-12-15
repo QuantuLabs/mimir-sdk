@@ -1,8 +1,9 @@
 // S4: ./create facade seams — the keyless Jupiter builder, captured-build validation, market flags, refusals, and the wallet admission.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import { createKeyPairFromPrivateKeyBytes } from "@solana/keys";
-import { getAddressFromPublicKey, type Address } from "@solana/addresses";
+import { getAddressEncoder, getAddressFromPublicKey, type Address } from "@solana/addresses";
 import * as create from "../../src/create/index.js";
 import { jupiterSwapBuild, keyPairSigner, prepareFeed } from "../../src/create/index.js";
 import { admitSigned, typed } from "../../src/create/facade.js";
@@ -14,7 +15,7 @@ import type { MimirBetaInstruction } from "../../src/beta/types.js";
 import bs58 from "bs58";
 import { validateJupiterCollateralBuild } from "../../src/create/collateral-funding.js";
 import { marketEligible } from "../../src/create/recipes.js";
-import { compileMimirBetaTransactionV1, admitMimirBetaWalletSignedTransactionV1 } from "../../src/beta/transactionV1.js";
+import { compileMimirBetaTransactionV1, admitMimirBetaWalletSignedTransactionV1, isMimirBetaWalletRewriteV1 } from "../../src/beta/transactionV1.js";
 import { buildMimirBetaComputeUnitLimitInstruction } from "../../src/beta/liveAbi.js";
 import { MimirError } from "../../src/easy/price.js";
 
@@ -107,6 +108,19 @@ const guarded = await solflare(oneSigner, [guard(payer, payerGuard!)]);
 assert.equal((await admitSigned(transaction, payer, guarded)).signature, bs58.encode(new Uint8Array(getTransactionDecoder().decode(guarded).signatures[payer]!)));
 const otherData = Uint8Array.from(payerGuard!); otherData[0] ^= 1;
 await assert.rejects(admitSigned(transaction, payer, await solflare(oneSigner, [guard(payer, otherData)])), (e: MimirError) => e.code === "REVIEW_CHANGED");
+// A COLA-paid CREATE (the archived localnet CREATE_CLASSIC, paid by the test key): the payer assertion, then the 16/10 token assertion
+// retargeted to the step's COLA source and owned by its payer; on a read-only account it is refused.
+const archived = JSON.parse(gunzipSync(readFileSync(new URL("./fixtures/v1-create-receipt.json.gz", import.meta.url))).toString("utf8")).reviewedStep.review;
+const createIxs: MimirBetaInstruction[] = archived.instructions.map((ix: { programAddress: Address; accounts: { address: string; isSigner: boolean; isWritable: boolean }[]; dataBase64: string }) =>
+  ({ programAddress: ix.programAddress, accounts: ix.accounts.map((a) => ({ ...a, address: (a.address === archived.authority ? payer : a.address) as Address })), data: Buffer.from(ix.dataBase64, "base64") }));
+const colaSource = archived.expectedWrites.find((w: { proof: { kind: string } }) => w.proof.kind === "spl-token-burn-checked").proof.sourceTokenAccount as Address;
+const createStep = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 9n, instructions: createIxs });
+const tokenGuard = guardsOf("solflareGuardColaCreation.json")[1]!; tokenGuard.set(getAddressEncoder().encode(payer), 28);
+const created = await solflare(createIxs, [guard(payer, payerGuard!), guard(colaSource, tokenGuard)]);
+await admitSigned(createStep, payer, created);
+assert.equal(isMimirBetaWalletRewriteV1(createStep.serializedMessage, new Uint8Array(getTransactionDecoder().decode(created).messageBytes), colaSource), true, "the receipt's burn-source form");
+const readOnly = createIxs[0]!.accounts.find((a) => !a.isWritable)!.address;
+await assert.rejects(admitSigned(createStep, payer, await solflare(createIxs, [guard(payer, payerGuard!), guard(readOnly, tokenGuard)])), (e: MimirError) => e.code === "REVIEW_CHANGED");
 assert.throws(() => typed(new CompositeExistsError("Idx1111111111111111111111111111111111111111", "IDX")),
   (e: MimirError) => e.code === "FEED_EXISTS" && e.feeds?.[0]?.feed === "Idx1111111111111111111111111111111111111111" && e.feeds[0].ticker === "IDX");
 assert.throws(() => typed(new MimirBetaDlmmPointError("one-sided", "DLMM active bin is not two-sided")),

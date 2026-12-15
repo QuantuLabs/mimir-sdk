@@ -672,7 +672,9 @@ export function computeUnitLimitOf(message: Uint8Array): number | null {
 
 /** @internal The wallet admission of a signed step and its fee-payer signature: TxV1 is message-first, the signature slots trail the message. */
 export async function admitSigned(transaction: MimirBetaUnsignedTransaction, payer: string, signed: Uint8Array) {
-  const admission = await admitMimirBetaWalletSignedTransactionV1({ transaction, walletAddress: payer as Address, walletSignedTransaction: signed })
+  const m = getCompiledTransactionMessageDecoder().decode(transaction.serializedMessage) as { staticAccounts: readonly Address[]; header: { numSignerAccounts: number; numReadonlyNonSignerAccounts: number } };
+  const tokenAccounts = m.staticAccounts.slice(m.header.numSignerAccounts, m.staticAccounts.length - m.header.numReadonlyNonSignerAccounts);
+  const admission = await admitMimirBetaWalletSignedTransactionV1({ transaction, walletAddress: payer as Address, walletSignedTransaction: signed, collateralTokenAccount: { tokenAccounts } })
     .catch((e) => fail('REVIEW_CHANGED', 'the wallet changed this transaction beyond the network fee; nothing was sent', e));
   if (computeUnitLimitOf(admission.serializedMessage) !== transaction.config.computeUnitLimit) {
     fail('REVIEW_CHANGED', 'the wallet changed the compute-unit limit; nothing was sent');
